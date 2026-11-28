@@ -566,9 +566,10 @@ artlite-server --models-dir DIR --models-max 2   # another directory, two models
   A Hugging Face checkpoint directory ([Models](models/README.md)) is named by its path, `<account>/<repository>`.
   Files Artlite does not run (another architecture, tensor types without kernels) are skipped with a log line that
   says why. Drafters (`mtp-`, `<name>-mtp-`, the `-DFlash2-GGUF` repositories) and vision encoders are not listed as
-  separate models. Gemma 4 and the qwen35moe models (Qwen3.6 35B-A3B, Occamy 1.0) find their drafters automatically
-  (Qwen3.8 27B uses the DFlash2 repository's drafter, else the MTP layer in a separate file; Flint uses its DFlash2
-  repository's drafter; a preset's `spec-type` and `spec-draft-model` choose another). A model gets the `mmproj` file
+  separate models. Gemma 4, the qwen35moe models (Qwen3.6 35B-A3B, Occamy 1.0) and a dense Qwen file without an MTP
+  layer (Qwen3.6 27B) find their `mtp-` drafters automatically (Qwen3.8 27B uses the DFlash2 repository's drafter, else
+  its own MTP layer, as a file of unsloth's `-MTP-GGUF` repositories does; Flint uses its DFlash2 repository's
+  drafter; a preset's `spec-type` and `spec-draft-model` choose another). A model gets the `mmproj` file
   in its directory that matches its type and width (Qwen3.5 / 3.6 / 3.8: Qwen3-VL's; LFM3-VL-2B: its own; MiniCPM-V
   4.7: its own, `mmproj-model-f16.gguf`, preferred over the 4x one; Inkling 2: its own, `mmproj-F16.gguf`;
   LFM3-Audio-2B: its speech encoder, and `/v1/models` lists the model's `audio` input).
