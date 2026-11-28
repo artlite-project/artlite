@@ -11,6 +11,8 @@ The cores' arithmetic (their rounding points, float64 elsewhere): ``core_gdn_ste
 attention column); the GDN state's panel layout: ``state_panels`` and its inverse.
 """
 
+import dataclasses
+
 import numpy as np
 
 from artlite.decode.attn256 import HD, ROT
@@ -182,6 +184,17 @@ def mtp_block(gguf: object, cfg: QwenConfig, emb: np.ndarray, h: np.ndarray, pos
 # ----------------------------------------------------------------------
 # The cores' arithmetic (float64 where the kernels are accurate to ~2^-16)
 # ----------------------------------------------------------------------
+
+
+def plane_rows(gguf: object, ids: np.ndarray, name: str = "output.weight") -> np.ndarray:
+    """(len(ids), cols) fp64: the rows ``ids`` of a Q6_K head's plane (``formats.q6h``: 16 bf16(d) sc (c - 1.5), c = q >>
+    4), what a plane head's logits sum (``decode.screen``)."""
+    t = gguf.tensor(name)
+    assert t.qtype == "Q6_K", t.qtype
+    f = dataclasses.replace(t, rows=len(ids), raw=np.asarray(t.raw)[ids]).fields()
+    d = bf16_round(np.asarray(f["d"], np.float32)).astype(np.float64)
+    sc = np.repeat(np.asarray(f["sc"], np.float64), 16, -1).reshape(len(ids), -1)
+    return (16 * np.repeat(d, 256, -1) * sc * ((np.asarray(f["q"]) >> 4) - 1.5)).reshape(len(ids), -1)
 
 
 def state_panels(m: np.ndarray) -> np.ndarray:

@@ -21,14 +21,15 @@ An MoE layer (``qwen35moe``: ``QwenConfig.moe``) has instead of gate_up and down
 row "sgate"), "sdown" (its K 512 as row groups of 2 per tile row) and the expert slabs "exp_gu", "exp_down".
 
 A file that holds its own multi-token-prediction block (Qwen3.8: ``QwenConfig.nextn_layers``, the block at layer
-``num_hidden_layers``) holds it after the LM head in a region-major image (the 27B's): "eh" (``nextn.eh_proj``, rows
+``num_hidden_layers``) drafts with it from a buffer of its own, as an MTP file's (``qwen.drafter_file``), where the
+LM head is screened; else (``LM_SCREEN`` off) it holds it after the LM head in a region-major image (the 27B's): "eh" (``nextn.eh_proj``, rows
 hidden / 8 c .. over K 2 hidden), then the block's attention layer and its FFN as a layer's regions; only its drafter's
 steps stream them (``draft.QwenDraft``). Its drafter's head is the first ``draft_cols`` rows of each column of the
 model's "lm" region (``mtp_view``): the head's fixed tokens (``head_tokens``: the special tokens and the first ids),
 then ``TABLE_ROWS`` / 8 rows of a table of the sequence's own tokens (the drafter's alone: they repeat other rows), then
 the column's other tokens; ``order``: the LM row of each token id (the model's logits, ``QwenOverlay._logits``). A
-column-major image (unsloth's Qwen3.5-9B with its block) leaves the block out and screens its head: the block drafts
-from a buffer of its own, as an MTP file's (``qwen.drafter_file``).
+column-major image (unsloth's Qwen3.5-9B with its block) never holds the block. A DFlash2 drafter's head is such rows
+too (``dflash``: their rows alone, the head unscreened).
 
 Column-major (``decode.image``: a column's regions in step order, each normed phase's norm-weight objects before its
 tiles, data region "<name>_norm") when every region's decode K groups are whole chunk groups of the image
@@ -169,7 +170,12 @@ class QwenImage(RotatedImage, MoeImage, TileImage):
                 self._layer(layer)
         trunk = all(contiguous(r) for r in self.regions)
         lm = "output.weight" if "output.weight" in gguf else "token_embd.weight"
-        if cfg.nextn_layers == 1 and not cfg.moe and not trunk and not self.paro:  # (its head: a view of a region-major image's rows)
+        # (the LM head as its high plane, the logits that matter exactly on the host: ``decode.screen``)
+        screens = self.SCREEN and screened(self.qtype(lm), self.formats(), max_formats=None if eight else FILE_FORMATS)
+        if (cfg.nextn_layers == 1 and not cfg.moe and not trunk and not self.paro
+                and (dflash is not None or not screens)):  # (a drafter's head: a view of a region-major image's rows, its
+            # DFlash2 drafter's, or its MTP block's where the head is not screened; else the block drafts from a buffer of
+            # its own, ``qwen.drafter_file``)
             self.draft_cols = self._draft_cols(self.R[self.fmt(lm)], HEAD_ROWS if mtp else DFLASH_HEAD_ROWS)
         elif self.paro and dflash is not None and not cfg.moe:  # (a PARO checkpoint's DFlash2 drafter: its head on the
             # screened head's plane, the logits of its drafts only)
@@ -180,11 +186,7 @@ class QwenImage(RotatedImage, MoeImage, TileImage):
                                       (np.arange(F), np.arange(F, F + TABLE_ROWS)))
             self.vocab = self.n_ids + TABLE_ROWS
         self.lm = lm
-        # (the LM head as its high plane, the logits that matter exactly on the host: ``decode.screen``. Not where a
-        # drafter head's rows lead it, ``draft_cols``: its drafters read them in place; a column-major image's MTP block
-        # drafts from a buffer of its own, ``qwen.drafter_file``)
-        self.screen = (self.SCREEN and not (self.draft_cols and not self.paro)
-                       and screened(self.qtype(lm), self.formats(), max_formats=None if eight else FILE_FORMATS))
+        self.screen = screens and not (self.draft_cols and not self.paro)  # (not where a drafter reads its rows in place)
         assert not (self.paro and self.draft_cols) or self.screen, "a PARO checkpoint's drafter head: the screened plane"
         self._add(-1, "lm", [("lm", (lm,), self.head_rows(),
                               *((plane(self.qtype(lm)),) if self.screen or self.head_plane else ()))], H)

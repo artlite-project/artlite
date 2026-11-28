@@ -679,7 +679,7 @@ def test_overlay_sequences(size: str) -> None:
     one.dev = None
     ov = QwenOverlay(g, layers=layers, vocab=COLS * 64, max_positions=128, sequences=nseq, image=image())
     ov.load()
-    assert ov.SLOTS == 8 and bool(ov.screen) == (size != "3.8-27B")
+    assert ov.SLOTS == 8 and ov.screen
 
     def check(got: object, at: list[tuple[int, int]], what: str, a: int = 0) -> None:
         bad = [(s, p) for k, (s, p) in enumerate(at) if not np.array_equal(bits(got[a + k]), want[s][p])]

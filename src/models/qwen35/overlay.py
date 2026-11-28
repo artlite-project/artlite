@@ -188,10 +188,11 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         gu_rows = img.gu_rows() | gu  # (``decode.design``'s gate / up windows: tiles of gate / up phases of other rows; a
         # PARO checkpoint has none, since its gate and up run as separate phases)
         gu_win = bool(gu_rows) and gu_rows != {16} or img.split
-        # (several sequences: the design of 8 slots where the file's formats run on one)
+        # (several sequences, an image laid out for it (``QwenImage``'s ``eight``): the design of 8 slots where the file's
+        # formats run on one)
         # (a PARO checkpoint: as a model with drafts, its design of 8 slots no slower at S 1: the 27B int5's 3.52 tok/s
         # against 3.47 on 4)
-        slots = slots or (8 if sequences > 1 and runs_eight(cfg, fmts) else
+        slots = slots or (8 if (sequences > 1 or getattr(img, "eight", False)) and runs_eight(cfg, fmts) else
                           slots_of(cfg, fmts, self.paro or (bool(cfg.nextn_layers) if drafts is None else drafts)))
         if sequences > 1 and (slots != 8 or cfg.moe):  # (a GDN chain per sequence: the core whose rows come through DDR)
             raise ValueError(f"{sequences} sequences: a dense model whose formats run on the design of 8 slots "

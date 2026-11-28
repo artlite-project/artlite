@@ -28,8 +28,9 @@ from artlite.gguf_model import GGUFFile
 from artlite.model_config import qwen_dflash_of
 from artlite.operators.bfp16 import block_bytes, block_values
 from artlite.operators.design import COLS
+from models.qwen35.image import QwenImage
 from models.qwen35.overlay import QwenOverlay
-from models.qwen35.qwen import NpuQwen, Qwen
+from models.qwen35.qwen import NpuQwen, Qwen, dflash_taps
 from models.sampling import Sampling, seed
 from models.server.cache import PromptCache
 from models.tokenizer import BpeTokenizer
@@ -104,15 +105,17 @@ def test_ref_window() -> None:
 
 
 def test_options(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The drafter of ``Qwen``'s ``spec_type`` / ``draft_model``: the DFlash2 file by default, the MTP block (the image lays
-    it out), none (the image leaves it out), the file given; one asked for where it cannot run says so; by default none for
-    a file without an MTP block (unsloth's UD-IQ1_M: the DFlash2 drafter's head is the MTP block's)."""
+    """The drafter of ``Qwen``'s ``spec_type`` / ``draft_model``: the DFlash2 file by default (its head the image's rows,
+    unscreened), the MTP block (from a buffer of its own: the image screens its head and holds no block), none, the file
+    given; one asked for where it cannot run says so; by default none for a file without an MTP block (unsloth's
+    UD-IQ1_M: the DFlash2 drafter's head is the MTP block's)."""
     model, path = _files()
     monkeypatch.setattr("models.qwen35.qwen.WeightBuffer", lambda image: SimpleNamespace(image=image))  # (no packing)
     for spec, draft, dflash, mtp in [("auto", None, path, None), ("draft-mtp", None, None, ""), ("none", None, None, None),
                                      ("auto", path, path, None)]:
         q = Qwen(model, spec_type=spec, draft_model=draft)
-        assert (q.dflash, q.mtp, q.weights.image.mtp_layer >= 0) == (dflash, mtp, mtp == ""), spec
+        img = q.weights.image
+        assert (q.dflash, q.mtp, img.mtp_layer, img.screen) == (dflash, mtp, -1, dflash is None), spec
     with pytest.raises(ValueError, match="images in prompts"):
         Qwen(model, mmproj="mmproj.gguf", spec_type="draft-dflash")
     with pytest.raises(ValueError, match="a draft-dflash drafter, not draft-mtp"):
@@ -130,7 +133,9 @@ class _Npu:
     """The drafter on the model's overlay (nothing else runs the model: taps go straight into its x)."""
 
     def __init__(self, model: str, path: str):
-        self.target = QwenOverlay(GGUFFile(model), max_positions=4096)
+        g = GGUFFile(model)
+        image = QwenImage(g, mtp=False, dflash=dflash_taps(path))  # (the app's: the drafter's head rows in the image)
+        self.target = QwenOverlay(g, max_positions=4096, image=image)
         self.target.load()
         self.d = DFlashOverlay(self.target, GGUFFile(path))
         self.d.load()

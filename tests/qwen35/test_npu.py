@@ -80,10 +80,10 @@ def test_prefill(size: str) -> None:
     assert float(kl.clamp(max=0.5).mean()) < 1.5 * float(kl_llama.clamp(max=0.5).mean()) + 2e-3 and agree > agree_llama - 0.05
 
 
-@pytest.mark.parametrize("size", ["35B-A3B", "3.8-27B"])
+@pytest.mark.parametrize("size", ["35B-A3B", "3.8-27B", "27B", "9B-mtp"])
 def test_mtp(size: str) -> None:
-    """Qwen3.6-35B-A3B with its MTP drafter, Qwen3.8-27B with its file's own block (``NpuQwen.generate``, up to
-    SLOTS - 1 drafts per step: 3, the 27B's design 7): greedy replies to two user turns of
+    """Qwen3.6-35B-A3B and Qwen3.6-27B with their MTP files, Qwen3.8-27B and unsloth's Qwen3.5-9B with their files' own
+    blocks (``NpuQwen.generate``, up to SLOTS - 1 drafts per step: 3, the dense designs 7): greedy replies to two user turns of
     a chat, the second after the first reply (decode steps up to a cache group, then a chunk from the host's carry). Every token is the argmax of the
     model's one-token steps over the same text (steps of S slots give the numbers of S steps of one; an exact tie of the
     bf16 logits takes either); most drafts are accepted (the drafter's cache follows the model's positions; up to 7

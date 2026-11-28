@@ -10,8 +10,6 @@ steps of S rows from position 0. The prompt's records (``QwenPrefill(draft=)``, 
 drafter steps from the same inputs."""
 
 
-import dataclasses
-
 import numpy as np
 import pytest
 from ml_dtypes import bfloat16
@@ -50,16 +48,6 @@ TABLE8 = {"9B-mtp": 6e-2}  # (test_table's logits on a design of 8 slots, where 
 # 9B's design of 8 slots row 1's 0.19 comes out -0.06, its h 4.7% off)
 CLEAR = {"9B-mtp": 0.25}
 
-
-def plane_rows(gguf: GGUFFile, ids: np.ndarray) -> np.ndarray:
-    """(len(ids), cols) fp64: the rows ``ids`` of a Q6_K head's plane (``formats.q6h``: 16 bf16(d) sc (c - 1.5), c = q >>
-    4), what a plane head's logits sum."""
-    t = gguf.tensor("output.weight")
-    assert t.qtype == "Q6_K", t.qtype
-    f = dataclasses.replace(t, rows=len(ids), raw=np.asarray(t.raw)[ids]).fields()
-    d = np.asarray(f["d"], np.float32).astype(bfloat16).astype(np.float64)
-    sc = np.repeat(np.asarray(f["sc"], np.float64), 16, -1).reshape(len(ids), -1)
-    return (16 * np.repeat(d, 256, -1) * sc * ((np.asarray(f["q"]) >> 4) - 1.5)).reshape(len(ids), -1)
 SIZES = ["35B-A3B", "35B-A3B-Q8_0", "occamy", "27B", "3.8-27B", "9B-mtp"]
 PREFILL_TOL = {"3.8-27B": (1.5e-2, 3e-2)}  # (test_draft_prefill's records and carry, where not 1% and 2%)
 # (designs of 8 slots: the steps' records 1.7% from the prefill's, the 27B's 1.8%; the 9B's carry 2.3%)
@@ -79,19 +67,19 @@ def _files(size: str) -> tuple[str, str]:
     return model, mtp
 
 
-def _slice(model: str, mtp: str, max_positions: int) -> tuple[QwenOverlay, QwenDraft]:
-    """Layers 0 and 3 of the model and its drafter (an MTP file's, or a block that a column-major image leaves out: the
-    vocabulary's first 4096 rows; the model's own block in a region-major image: on the model's image, its head the first
-    rows of the model's whole one)."""
+def _slice(model: str, mtp: str, max_positions: int, sequences: int = 1) -> tuple[QwenOverlay, QwenDraft]:
+    """Layers 0 and 3 of the model (``sequences``: of that many) and its drafter (an MTP file's, or a block that the
+    image does not hold, the head screened: the vocabulary's first 4096 rows; the model's own block in an image whose head
+    is not screened: on the model's image, its head the first rows of the model's whole one)."""
     g = GGUFFile(model)
     if mtp == model and QwenImage(g, layers=[0, 3]).mtp_layer >= 0:
-        target = QwenOverlay(g, layers=[0, 3], max_positions=max_positions)
+        target = QwenOverlay(g, layers=[0, 3], max_positions=max_positions, sequences=sequences)
         return target, QwenDraft(target)
     gm = GGUFFile(mtp)
     cfg = QwenConfig.from_gguf(g)
     image = QwenImage(g, layers=[0, 3], vocab=4096, eight=not cfg.moe and drafts_eight(g, cfg))  # (the app's: ``Qwen``'s)
     target = QwenOverlay(g, layers=[0, 3], vocab=4096, max_positions=max_positions, formats=draft_formats(gm),
-                         gu=draft_gate_up(gm), drafts=True, image=image)  # (the app's design: ``NpuQwen``'s)
+                         gu=draft_gate_up(gm), drafts=True, image=image, sequences=sequences)  # (``NpuQwen``'s design)
     return target, QwenDraft(target, gm)
 
 
@@ -178,7 +166,7 @@ def test_table(setup: tuple, request: pytest.FixtureRequest) -> None:
     t.see(seq)
     assert np.array_equal(t.ids, ids)
     lg = np.concatenate([d.step(emb[p:p + 4], h[p:p + 4], p).astype(np.float32)[:, t.rows] for p in range(0, N, 4)])
-    w = plane_rows(d.gguf, t.ids[t.rows]) if d.head_screen is not None else \
+    w = ref.plane_rows(d.gguf, t.ids[t.rows]) if d.head_screen is not None else \
         d.gguf.rows("output.weight", t.ids[t.rows]).astype(np.float64)  # (a plane head: its rows' plane)
     e, _ = _nearest(lg, [r["h_nextn"].astype(np.float64) @ w.T for r in refs])
     # (8 slots: 3.6%; the h bound of ``TOL`` where larger: Occamy's row 4, a near tie routed as the oracle, h 2.1% off, its
@@ -203,8 +191,8 @@ def test_interleaved(setup: tuple) -> None:
 
 
 def test_draft_sequences() -> None:
-    """The model's own block as the drafter of a model of three sequences (the 27B's ``QwenDraft`` on
-    ``QwenOverlay(sequences=3)``: a cache of each, selected with the model's): each sequence's drafter steps (separate
+    """The model's own block as the drafter of a model of three sequences (the 27B's, from a buffer of its own:
+    ``QwenDraft`` on ``QwenOverlay(sequences=3)``: a cache of each, selected with the model's): each sequence's drafter steps (separate
     rows per sequence, some written again as after rejected drafts), between the model's steps of one sequence and of
     several on the same hardware context, give the logits (bf16 bits) of a drafter of a model of one sequence."""
     from artlite.decode.step import Part
@@ -236,8 +224,7 @@ def test_draft_sequences() -> None:
         draft.reset()
         want.append([run(draft, s, i) for i in range(len(plan[s]))])
     draft.dev = target.dev = None
-    target = QwenOverlay(g, layers=[0, 3], max_positions=256, sequences=nseq)
-    draft = QwenDraft(target)
+    target, draft = _slice(model, mtp, 256, nseq)
     target.load()
     draft.load()
     assert draft.sequences == nseq and draft.SLOTS == 8

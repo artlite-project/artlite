@@ -499,7 +499,11 @@ class Qwen(Model):
 
     def _eight(self) -> bool:
         """Whether the model's design runs steps of 8 tokens with a drafter (``drafts_eight``)."""
-        return drafts_eight(self.gguf, self.cfg)
+        if self._eight_ is None:
+            self._eight_ = drafts_eight(self.gguf, self.cfg)
+        return self._eight_
+
+    _eight_: bool | None = None
 
     def __init__(self, path: str, *, mmproj: str | None = None, max_slices: int | None = None,
                  image_min_tokens: int | None = None, image_max_tokens: int | None = None, spec_type: str = "auto",
@@ -534,6 +538,12 @@ class Qwen(Model):
             self.mtp = None
             if eight and self.dflash is None:  # (no drafter: the design its formats choose)
                 image = lay_out(False)
+        if self.generates and not image.screen and not image.eight and self._eight():
+            # (a head that screens on a design of 8 slots alone, which then runs without a drafter too: a file of more
+            # formats than a design of 4 screens, unsloth's dense Qwen3.5 / 3.6 with their GDN alpha and beta F32; its
+            # S 1 a few percent slower there, the head 60% fewer bytes)
+            wide = lay_out(True)
+            image = wide if wide.screen else image
         self.weights = WeightBuffer(image)
         self.tokenizer = BpeTokenizer(self.gguf)
         self.eos_token_ids = self.cfg.eos_token_ids
