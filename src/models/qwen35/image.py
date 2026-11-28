@@ -21,12 +21,14 @@ An MoE layer (``qwen35moe``: ``QwenConfig.moe``) has instead of gate_up and down
 row "sgate"), "sdown" (its K 512 as row groups of 2 per tile row) and the expert slabs "exp_gu", "exp_down".
 
 A file that holds its own multi-token-prediction block (Qwen3.8: ``QwenConfig.nextn_layers``, the block at layer
-``num_hidden_layers``) holds it after the LM head: "eh" (``nextn.eh_proj``, rows hidden / 8 c .. over K 2 hidden), then
-the block's attention layer and its FFN as a layer's regions; only its drafter's steps stream them
-(``draft.QwenDraft``). Its drafter's head is the first ``draft_cols`` rows of each column of the model's "lm" region
-(``mtp_view``): the head's fixed tokens (``head_tokens``: the special tokens and the first ids), then ``TABLE_ROWS`` /
-8 rows of a table of the sequence's own tokens (the drafter's alone: they repeat other rows), then the column's other
-tokens; ``order``: the LM row of each token id (the model's logits, ``QwenOverlay._logits``).
+``num_hidden_layers``) holds it after the LM head in a region-major image (the 27B's): "eh" (``nextn.eh_proj``, rows
+hidden / 8 c .. over K 2 hidden), then the block's attention layer and its FFN as a layer's regions; only its drafter's
+steps stream them (``draft.QwenDraft``). Its drafter's head is the first ``draft_cols`` rows of each column of the
+model's "lm" region (``mtp_view``): the head's fixed tokens (``head_tokens``: the special tokens and the first ids),
+then ``TABLE_ROWS`` / 8 rows of a table of the sequence's own tokens (the drafter's alone: they repeat other rows), then
+the column's other tokens; ``order``: the LM row of each token id (the model's logits, ``QwenOverlay._logits``). A
+column-major image (unsloth's Qwen3.5-9B with its block) leaves the block out and screens its head: the block drafts
+from a buffer of its own, as an MTP file's (``qwen.drafter_file``).
 
 Column-major (``decode.image``: a column's regions in step order, each normed phase's norm-weight objects before its
 tiles, data region "<name>_norm") when every region's decode K groups are whole chunk groups of the image
@@ -79,7 +81,7 @@ from artlite.decode.image import Block, Region, TileImage, column_rows, gate_up_
 from artlite.decode.phases import group_chunks
 from artlite.decode.protocol import C_LEN, NX_PER_NORM, OBJ_K, norm_objects
 from artlite.decode.rotated import RotatedImage, column_groups, copy_inverse, folded
-from artlite.decode.screen import plane, screened
+from artlite.decode.screen import FILE_FORMATS, plane, screened
 from artlite.gguf_model import GGUFFile, QTensor
 from artlite.model_config import QwenConfig
 from artlite.moe.image import MoeImage
@@ -125,7 +127,7 @@ class QwenImage(RotatedImage, MoeImage, TileImage):
 
     def __init__(self, gguf: GGUFFile, cfg: QwenConfig | None = None, *, layers: list[int] | None = None,
                  vocab: int | None = None, tile_bytes: int = 0, mtp: bool = True, tails: bool = True,
-                 pairs: bool = True, dflash: tuple[int, ...] | None = None, rotated: bool = False):
+                 pairs: bool = True, dflash: tuple[int, ...] | None = None, rotated: bool = False, eight: bool = False):
         """layers: the layers to lay out (default: all); vocab: LM rows (default: the padded vocabulary; tests take
         fewer: the ids below it, ``n_ids``, and with an MTP block the drafter's table besides); mtp: the MTP block's regions
         (False: the drafter head's rows alone, a DFlash2 drafter reads them and not the block); tails: a dense model's
@@ -133,14 +135,16 @@ class QwenImage(RotatedImage, MoeImage, TileImage):
         (module docstring); dflash: a PARO checkpoint's DFlash2 drafter's taps (its head's rows without an MTP block, on
         the screened head's plane; the tap layers' inputs a plain copy more each: ``taps``); rotated: plain linears laid
         out as a PARO checkpoint's, every rotation the identity (the norms' weights in the copies: a PARO checkpoint's
-        MTP drafter, ``draft.DraftImage``)."""
+        MTP drafter, ``draft.DraftImage``); eight: its design runs steps of 8 slots (``overlay.slots_of``), whose code
+        pages every format past two: the head screened whatever its file's count of formats (``decode.screen.screened``;
+        unsloth's Qwen3.5-9B: its F32 GDN alpha and beta a fourth, BFP16)."""
         self.cfg = cfg = cfg or QwenConfig.from_gguf(gguf)
         self.layers = list(range(cfg.num_hidden_layers)) if layers is None else list(layers)
         H, I = cfg.hidden_size, cfg.intermediate_size
         self.n_ids = cfg.vocab_size if vocab is None else vocab  # (the token ids of the LM rows: 0 .. ids - 1)
         if vocab is None:
             vocab = -(-cfg.vocab_size // (COLS * C_LEN)) * COLS * C_LEN
-        self.paired = pairs
+        self.paired, self.eight = pairs, eight
         L0 = self.layers[0]
         first = f"blk.{L0}.{'attn_q' if cfg.attention[L0] else 'attn_qkv'}.weight"  # (module docstring)
         self.paro = first in gguf.tensor_info and isinstance(gguf.tensor(first), ParoTensor)
@@ -175,11 +179,11 @@ class QwenImage(RotatedImage, MoeImage, TileImage):
                                       (np.arange(F), np.arange(F, F + TABLE_ROWS)))
             self.vocab = self.n_ids + TABLE_ROWS
         self.lm = lm
-        # (the LM head as its high plane, the logits that matter exactly on the host: ``decode.screen``. Not a dense
-        # model's with an MTP block, whatever rows of it the image holds: its drafters read the head's rows in place,
-        # ``draft_cols``)
-        self.screen = (self.SCREEN and not (cfg.nextn_layers and not cfg.moe and not self.paro)
-                       and screened(self.qtype(lm), self.formats()))
+        # (the LM head as its high plane, the logits that matter exactly on the host: ``decode.screen``. Not where a
+        # drafter head's rows lead it, ``draft_cols``: its drafters read them in place; a column-major image's MTP block
+        # drafts from a buffer of its own, ``qwen.drafter_file``)
+        self.screen = (self.SCREEN and not (self.draft_cols and not self.paro)
+                       and screened(self.qtype(lm), self.formats(), max_formats=None if eight else FILE_FORMATS))
         assert not (self.paro and self.draft_cols) or self.screen, "a PARO checkpoint's drafter head: the screened plane"
         self._add(-1, "lm", [("lm", (lm,), self.head_rows(), *((plane(self.qtype(lm)),) if self.screen else ()))], H)
         if self.draft_cols:

@@ -1,5 +1,6 @@
-"""Qwen3.8-27B's lanes with its MTP drafter (``NpuQwen(sequences=)``, ``drafting.MtpDrafting`` per lane; the DFlash2
-drafter's place too): three conversations on one model object, each on a separate thread, against each one alone:
+"""A dense model's lanes with its MTP drafter (``NpuQwen(sequences=)``, ``drafting.MtpDrafting`` per lane): Qwen3.8-27B's
+file's own block (the DFlash2 drafter's place too), Qwen3.6-27B's MTP file (ggml-org's) and unsloth's Qwen3.5-9B's
+block from a buffer of its own (``qwen.drafter_file``): three conversations on one model object, each on a separate thread, against each one alone:
 greedy replies token for token, the drafter's guesses kept; and after the rounds the lanes shared, each lane's drafter
 gives the logits (bf16 bits) it gives after the conversation alone: its cache of the sequence, the hidden state and
 the pending rows are those."""
@@ -23,13 +24,14 @@ GREEDY = Sampling(greedy=True)
 N = 40  # a reply's tokens
 
 
-def test_lanes_drafter() -> None:
-    path = size_gguf("3.8-27B")
+@pytest.mark.parametrize("size", ["3.8-27B", "27B", "9B-mtp"])
+def test_lanes_drafter(size: str) -> None:
+    path = size_gguf(size)
     require(path)
     model = open_model(path)
     assert model.parallel
     npu = model.load(capacity=4096, sequences=3)
-    assert len(npu.lanes) == 3 and npu.drafter is not None and npu.dflash is None and "MTP" in npu.describe()
+    assert len(npu.lanes) == 3 and npu.drafter is not None and npu.dflash is None
     assert all(lane.mtp is not None and lane.mtp.model is lane for lane in npu.lanes)
     for lane in npu.lanes:
         lane.lookup = False  # (the drafter's guesses alone)

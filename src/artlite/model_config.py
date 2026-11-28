@@ -94,6 +94,14 @@ def unsloth_qwen_gguf(quant: str = "UD-IQ4_XS") -> str:
     return os.path.join(MODELS_DIR, "unsloth", "Qwen3.8-27B-GGUF", f"Qwen3.8-27B-{quant}.gguf")
 
 
+def unsloth_mtp_gguf(size: str = "9B", quant: str = "Q4_K_M") -> str:
+    """A file of unsloth's ``<model>-MTP-GGUF`` repositories (GGUF architecture ``qwen35`` with the model's MTP block,
+    which their ``<model>-GGUF`` files and lmstudio's leave out): Qwen3.5-9B (``size="9B"``; Q4_K_M: Q4_K, Q5_K, Q6_K
+    tensors, the GDN layers' alpha and beta F32, the block's eh_proj Q8_0), Qwen3.6-27B (``"27B"``)."""
+    name = {"9B": "Qwen3.5-9B", "27B": "Qwen3.6-27B"}[size]
+    return os.path.join(MODELS_DIR, "unsloth", f"{name}-MTP-GGUF", f"{name}-{quant}.gguf")
+
+
 def minicpmv_gguf(quant: str = "Q4_K_M") -> str:
     """A file of openbmb's MiniCPM-V 4.7 1B GGUF repository: the language model of a quantization (GGUF architecture
     ``qwen35``)."""

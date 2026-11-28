@@ -24,9 +24,9 @@ decode steps of up to 4 tokens. An MoE model's chunk routes its tokens on the ho
 (``artlite.moe.prefill``).
 
 Multi-token steps (``OverlayModel.generate``): the sampled token's step takes up to SLOTS - 1 draft tokens along - the
-context's (``models.drafts``), or with an MTP drafter (``models.qwen35.draft.QwenDraft``: a Qwen3.8 file's own block, a
-qwen35moe model's MTP file, ``model_config.qwen_mtp_of``) its guesses of what follows, a dispatch of the same design
-each (2.4-3.4 ms on the 35B-A3B), while their chain's probability pays for the step's slot and the drafter's step
+context's (``models.drafts``), or with an MTP drafter (``models.qwen35.draft.QwenDraft``: a Qwen3.8 file's own block, the
+MTP file of a qwen35moe model or of a dense file without a block, ``model_config.qwen_mtp_of``: ggml-org's for the
+35B-A3B and Qwen3.6-27B) its guesses of what follows, a dispatch of the same design each (2.4-3.4 ms on the 35B-A3B), while their chain's probability pays for the step's slot and the drafter's step
 (``OverlayModel._worth``) - and a draft is kept where the token sampled from the model's logits at its position is that
 draft. A step of drafts leaves the GDN states uncommitted: the next one
 replays the accepted tokens.
@@ -89,6 +89,23 @@ MINICPMV_SAMPLING = {"temp": 0.7, "top_k": 100, "top_p": 0.95, "penalty_repeat":
 log = logging.getLogger("artlite")
 
 
+def drafter_file(path: str, cfg: QwenConfig, image: QwenImage | None) -> str | None:
+    """The file whose MTP block drafts in a buffer of its own (``draft.QwenDraft``) for a model whose drafter is its
+    default (``NpuQwen``'s ``drafter`` ""), its weight image ``image``: a qwen35moe model's MTP file
+    (``model_config.qwen_mtp_of``; its image never lays out a block), a dense file's without a block (lmstudio's
+    Qwen3.6-27B: ggml-org's ``mtp-Qwen3.6-27B-Q4_0.gguf``), the model's own file where its image leaves its block out (a
+    column-major image: unsloth's Qwen3.5-9B with its block, ``image.QwenImage``); None: none, or the block drafts in
+    the model's image (``QwenImage.mtp_layer``: Qwen3.8-27B's)."""
+    if cfg.moe or not cfg.nextn_layers:
+        return qwen_mtp_of(path)
+    return path if image is not None and image.mtp_layer < 0 and not image.paro else None
+
+
+def drafts_eight(gguf: GGUFFile, cfg: QwenConfig) -> bool:
+    """Whether a model's design runs steps of 8 tokens with a drafter (its image's tile formats: ``overlay.slots_of``)."""
+    return slots_of(cfg, QwenImage(gguf, cfg, mtp=False).formats(), True) == 8
+
+
 def dflash_taps(path: str | None) -> tuple[int, ...] | None:
     """A DFlash2 drafter's taps (None: no drafter): a PARO checkpoint's image and overlay copy those layers' inputs plain
     (``image.QwenImage``'s ``dflash``)."""
@@ -98,8 +115,8 @@ def dflash_taps(path: str | None) -> tuple[int, ...] | None:
 class NpuQwen(OverlayModel):
     """The model on the NPU. ``capacity``: the positions the full-attention layers' caches hold; ``prefill``: prompts
     in chunks through the prefill ELFs (else as decode steps), of the sizes ``sizes`` (default ``QwenPrefill``'s);
-    ``drafter``: the multi-token-prediction drafter's file ("": the model file's own MTP block, else a qwen35moe model's
-    ``model_config.qwen_mtp_of`` file, when there is one; None: none, and an image without the block); ``dflash``: a
+    ``drafter``: the multi-token-prediction drafter's file ("": the model file's own MTP block, else its ``drafter_file``,
+    when there is one; None: none, and an image without the block); ``dflash``: a
     DFlash2 drafter's file, in the place of any of those (``dflash.DFlashOverlay``); ``sequences``: the sequences the
     device holds (module docstring: no DFlash2 drafter then; ``lanes``: the model of each)."""
 
@@ -123,11 +140,14 @@ class NpuQwen(OverlayModel):
             raise ValueError("several sequences: without a DFlash2 drafter (its records follow one sequence)")
         self.gguf = gguf
         cfg = QwenConfig.from_gguf(gguf)
-        path = None if dflash else qwen_mtp_of(gguf.path) if drafter == "" and cfg.moe else drafter
-        mtp = GGUFFile(path) if path else None
         own = drafter == "" and not dflash  # (the file's own MTP block may draft: the image lays it out)
         taps = dflash_taps(dflash)
-        image = QwenImage(gguf, cfg, mtp=False, dflash=taps) if not own and weights is None else None
+        image = QwenImage(gguf, cfg, mtp=own, dflash=taps) if weights is None else None
+        path = None if dflash else drafter_file(gguf.path, cfg, weights.image if weights else image) if drafter == "" \
+            else drafter
+        if image is not None and (path or dflash or image.mtp_layer >= 0) and drafts_eight(gguf, cfg):
+            image = QwenImage(gguf, cfg, mtp=own, dflash=taps, eight=True)  # (a drafter's design of 8 slots: ``Qwen``'s)
+        mtp = (gguf if path == gguf.path else GGUFFile(path)) if path else None  # (the model's own file: its mapping)
         self.overlay = QwenOverlay(gguf, max_positions=capacity, weights=weights, image=image,
                                    formats=draft_formats(mtp) if mtp is not None else (),
                                    gu=draft_gate_up(mtp) if mtp is not None else frozenset(),
@@ -467,9 +487,8 @@ class Qwen(Model):
     (``model_config.qwen_dflash_of``; not with images) where its file exists, the model's has an MTP block (the drafter's
     head) and its design runs steps of 8 tokens (every tile format's GEMV at 8 slots: ``overlay.slots_of``) or it is a PARO
     checkpoint (its design of 4 slots, the drafter's head on the screened head's plane, its taps as plain copies:
-    ``image.QwenImage``'s ``dflash``), else its MTP block, else a qwen35moe model's
-    MTP file (``model_config.qwen_mtp_of``); none (the image leaves the MTP block out); draft-mtp, draft-dflash: that
-    one, which must exist; ``draft_model``: that file."""
+    ``image.QwenImage``'s ``dflash``), else its MTP block, else its MTP file (``drafter_file``); none (the image leaves the
+    MTP block out); draft-mtp, draft-dflash: that one, which must exist; ``draft_model``: that file."""
 
     name = "Qwen3.5"
     thinks = True
@@ -479,8 +498,8 @@ class Qwen(Model):
     projectors = minicpmv_npu.PROJECTORS + qwen3vl_npu.PROJECTORS
 
     def _eight(self) -> bool:
-        """Whether the model's design runs steps of 8 tokens with a drafter (its image's tile formats: ``slots_of``)."""
-        return slots_of(self.cfg, QwenImage(self.gguf, self.cfg, mtp=False).formats(), True) == 8
+        """Whether the model's design runs steps of 8 tokens with a drafter (``drafts_eight``)."""
+        return drafts_eight(self.gguf, self.cfg)
 
     def __init__(self, path: str, *, mmproj: str | None = None, max_slices: int | None = None,
                  image_min_tokens: int | None = None, image_max_tokens: int | None = None, spec_type: str = "auto",
@@ -499,15 +518,22 @@ class Qwen(Model):
                        and (self.paro or self.cfg.nextn_layers and self._eight()) else None)
         if kind == "draft-dflash" and self.dflash is None:
             raise ValueError(f"{path}: no DFlash2 drafter (a <repository>-DFlash2-GGUF of Q4_K_M) in the models directory")
-        # (the MTP drafter, ``NpuQwen``'s: "" the file's own block, else a qwen35moe model's MTP file; a file; None)
+        # (the MTP drafter, ``NpuQwen``'s: "" the file's own block, else its ``drafter_file``; a file; None)
         self.mtp = None if self.dflash is not None or kind == "none" else draft_model or ""
-        # (a readout model's image: no LM head, its half regions unpaired; ``qwen35.image``)
-        image = QwenImage(self.gguf, self.cfg, mtp=self.mtp == "", vocab=None if self.generates else READOUT_VOCAB,
-                          pairs=self.generates, dflash=dflash_taps(self.dflash))
-        if self.mtp == "" and image.mtp_layer < 0 and not (self.cfg.moe and qwen_mtp_of(path)):
+        # (a readout model's image: no LM head, its half regions unpaired; ``qwen35.image``; a drafter's design of 8
+        # slots pages every format, the head screened whatever the file's count of them: ``eight``)
+        def lay_out(eight: bool) -> QwenImage:
+            return QwenImage(self.gguf, self.cfg, mtp=self.mtp == "", vocab=None if self.generates else READOUT_VOCAB,
+                             pairs=self.generates, dflash=dflash_taps(self.dflash), eight=eight)
+
+        eight = (self.mtp is not None or self.dflash is not None) and self._eight()
+        image = lay_out(eight)
+        if self.mtp == "" and image.mtp_layer < 0 and not drafter_file(path, self.cfg, image):
             if kind == "draft-mtp":
                 raise ValueError(f"{path}: no MTP drafter (no MTP block in the file, no mtp-*.gguf beside it)")
             self.mtp = None
+            if eight and self.dflash is None:  # (no drafter: the design its formats choose)
+                image = lay_out(False)
         self.weights = WeightBuffer(image)
         self.tokenizer = BpeTokenizer(self.gguf)
         self.eos_token_ids = self.cfg.eos_token_ids
@@ -573,7 +599,7 @@ class Qwen(Model):
 
     def load(self, *, capacity: int, prefill: bool = True, sequences: int = 1) -> NpuQwen:
         """(``sequences``: ``NpuQwen``'s; several: the file's MTP block as the drafter where it has one and a drafter is
-        asked for, a DFlash2 drafter's place too)"""
+        asked for, a DFlash2 drafter's place too, else the MTP drafter asked for: an MTP file's, ``drafter_file``)"""
         if sequences == 1:
             self._npu = NpuQwen(self.gguf, capacity=capacity, prefill=prefill, weights=self.weights, drafter=self.mtp,
                                 dflash=self.dflash, readout=not self.generates)
@@ -583,10 +609,12 @@ class Qwen(Model):
             log.warning("%s with %d sequences %s (the DFlash2 drafter's records follow one sequence)", self.name,
                         sequences, "drafts with its MTP layer" if own else "runs without a drafter")
         weights = self.weights
-        if (weights.image.mtp_layer >= 0) != own or weights.image.taps:
-            # (the image packed again: the MTP block where it drafts, no DFlash2 drafter's taps)
+        want = QwenImage(self.gguf, self.cfg, mtp=own, pairs=self.generates, eight=True)
+        if (weights.image.mtp_layer, weights.image.screen, bool(weights.image.taps)) != (want.mtp_layer, want.screen, False):
+            # (the image packed again: the MTP block where it drafts in the image, the head screened as the design of 8
+            # slots pages every format, no DFlash2 drafter's taps)
             weights.wait()
-            self.weights = weights = WeightBuffer(QwenImage(self.gguf, self.cfg, mtp=own, pairs=self.generates))
+            self.weights = weights = WeightBuffer(want)
         self._npu = NpuQwen(self.gguf, capacity=capacity, prefill=prefill, weights=weights,
-                            drafter="" if own else None, readout=not self.generates, sequences=sequences)
+                            drafter="" if own else self.mtp, readout=not self.generates, sequences=sequences)
         return self._npu

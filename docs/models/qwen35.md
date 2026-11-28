@@ -16,12 +16,14 @@ repetition penalty 1.03).
 
 ```
 $ARTLITE_MODELS_DIR/lmstudio-community/Qwen3.6-27B-GGUF/Qwen3.6-27B-Q4_K_M.gguf   (the main model)
+$ARTLITE_MODELS_DIR/ggml-org/Qwen3.6-27B-GGUF/mtp-Qwen3.6-27B-Q4_0.gguf          (its MTP drafter)
 $ARTLITE_MODELS_DIR/lmstudio-community/Qwen3.8-27B-GGUF/Qwen3.8-27B-Q4_K_M.gguf   (with its MTP layer)
 $ARTLITE_MODELS_DIR/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-IQ4_XS.gguf           (unsloth's dynamic quantization, with its MTP layer)
 $ARTLITE_MODELS_DIR/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-IQ3_XXS.gguf          (smaller ones, with IQ1_S and IQ1_M tensors;
 $ARTLITE_MODELS_DIR/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-IQ1_M.gguf             UD-IQ1_M without an MTP layer)
 $ARTLITE_MODELS_DIR/z-lab/Qwen3.8-27B-DFlash2-GGUF/Qwen3.8-27B-DFlash2-Q4_K_M.gguf   (its DFlash2 drafter, optional, the default where it is here)
 $ARTLITE_MODELS_DIR/lmstudio-community/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf     (the development model)
+$ARTLITE_MODELS_DIR/unsloth/Qwen3.5-9B-MTP-GGUF/Qwen3.5-9B-Q4_K_M.gguf            (with its MTP layer)
 $ARTLITE_MODELS_DIR/lmstudio-community/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-Q4_K_M.gguf
 $ARTLITE_MODELS_DIR/lmstudio-community/Qwen3.6-35B-A3B-GGUF/mmproj-Qwen3.6-35B-A3B-BF16.gguf  (its vision encoder; the 27B models' likewise)
 $ARTLITE_MODELS_DIR/ggml-org/Qwen3.6-35B-A3B-GGUF/mtp-Qwen3.6-35B-A3B-Q4_0.gguf          (its MTP drafter)
@@ -48,11 +50,13 @@ up to 8 tokens per dispatch where its file holds Q4_K and Q6_K tensors only, a d
 ten formats; else up to 4 (`overlay.slots_of`). Qwen3.8's drafter is its DFlash2 file (`model_config.qwen_dflash_of`:
 the Q4_K_M file of a `<repository>-DFlash2-GGUF` of any account; a PARO checkpoint's: its base model's) where the
 design runs 8 tokens and the file has its MTP layer (the DFlash2 drafter's head), or the model is a PARO checkpoint (no MTP
-tensors), else its file's own MTP layer (unsloth's UD-IQ1_M has none: no drafter); a qwen35moe
-model's (`model_config.qwen_mtp_of`): an `mtp-*.gguf` (or an uploader's `<name>-mtp-*.gguf`) next to the model, else in
-another account's repository of the same name (ggml-org publishes its drafters separately from the models; a PARO
-checkpoint's: in its base model's `<base>-GGUF` repositories); of several, Q4_0, then Q4_K_M, then Q8_0.
-`--spec-draft-model FILE` takes another file, `--spec-type none` none ([artlite-cli](../cli.md)).
+tensors), else its file's own MTP layer (unsloth's UD-IQ1_M has none: no drafter; unsloth's `<model>-MTP-GGUF`
+files have one where their `<model>-GGUF` files and lmstudio's do not: Qwen3.5-9B, Qwen3.6-27B); a qwen35moe model's,
+and a dense model's whose file has no MTP layer (`model_config.qwen_mtp_of`): an `mtp-*.gguf` (or an uploader's
+`<name>-mtp-*.gguf`) next to the model, else in another account's repository of the same name (ggml-org publishes its
+drafters separately from the models: Qwen3.6-35B-A3B's, Qwen3.6-27B's; a PARO checkpoint's: in its base model's
+`<base>-GGUF` repositories); of several, Q4_0, then Q4_K_M, then Q8_0. `--spec-draft-model FILE` takes another file,
+`--spec-type none` none ([artlite-cli](../cli.md)).
 
 ## How the NPU path works
 
@@ -73,8 +77,9 @@ cores read what to do from their input streams. Per column:
   over the cache; on the 35B-A3B and Occamy, steps of 3 and 4 tokens split a chain of 4 into two halves on shared
   streams, also in one pass).
 
-The LM head is screened where it is Q6_K and the design has room for its tiles (`artlite/decode/screen.py`; not the 27B
-models with an MTP layer: their design of 8 tokens has none, and their drafters read the head's rows in place): the NPU
+The LM head is screened where it is Q6_K and the design has room for its tiles: a file of up to three tile formats, or
+any number on a design of 8 tokens, which loads them as code pages (`artlite/decode/screen.py`; not Qwen3.8-27B with
+its MTP layer, whose drafters read the head's rows in place): the NPU
 reads only the head's scales and the top 2 bits of its codes (39% of its bytes: 7 - 40% of what these models stream per
 token is their head), which gives every token's logit to within ~0.7. The host then computes the logits that can still
 be among the largest exactly, from the head's rows in the model file (a few rows for the most likely token, ~100 for a
@@ -101,14 +106,16 @@ second in all (the 9B: 3.1x and 4.4x). The LM head stays screened, as for one re
 formats, the head's plane among them (the 9B's four, the 27B's and MiniCPM-V's three), loads each format's kernels as a
 code page (a main core of that design holds two): one request alone gets 12.3 tokens per second there instead of 12.6 on
 the 9B (MiniCPM-V, whose single-request design also has 4 tokens: 119 instead of 122, and 148 / 165 / 166 for 2 / 4 / 8
-requests). A file's MTP layer (Qwen3.8-27B's, Swift 1.5's) drafts for every request (with a separate cache per sequence;
+requests). A dense model's MTP drafter (Qwen3.8-27B's and Swift 1.5's layer, Qwen3.6-27B's file, the 9B's layer)
+drafts for every request (with a separate cache per sequence;
 it guesses for each request ahead of the step the requests share, filling that request's share of the step's slots: 8.9
 / 13.5 / 18.0 tokens per second for 1 / 2 / 4 requests); the DFlash2 drafter, whose records follow one sequence, does
 not load then: [artlite-server](../server.md#several-requests-at-a-time). The mixture-of-experts models serve `-np N`
 one request at a time.
 
-Memory: the weights the NPU streams (15.95 GB of a 27B's file, and 0.27 GB of Qwen3.8's MTP layer; 4.60 GB of the
-9B's, 0.41 GB of MiniCPM-V's, 20.77 GB of the 35B-A3B's, and 0.56 GB of its drafter's; 15.82 GB of Occamy's, and
+Memory: the weights the NPU streams (15.95 GB of a 27B's file, 0.27 GB of Qwen3.8's MTP layer and 0.43 GB of
+Qwen3.6's MTP file; 4.60 GB of the 9B's, 4.66 GB of unsloth's MTP file and 0.40 GB of its layer, 0.41 GB of
+MiniCPM-V's, 20.77 GB of the 35B-A3B's, and 0.56 GB of its drafter's; 15.82 GB of Occamy's, and
 0.66 GB of its drafter's) are re-laid-out into a device buffer at load, in memory, at their quantization's size (of a
 screened LM head only the part the NPU reads, 41% of it: the host reads the rest from the file).
 Nothing is written to disk. The prefill's buffers (a chunk's activations) take 0.12 GB (MiniCPM-V) to 0.97 GB (the
@@ -195,14 +202,15 @@ dispatch. Their IQ tiles keep the cores busier than their bytes keep the DMA, so
 proportionally faster: without a drafter a step of UD-IQ4_XS (14.4 GB of weights on the NPU) takes 308 ms, of UD-IQ3_XXS
 (11.5 GB) 296 ms, of UD-IQ1_M (8.7 GB) 253 ms.
 
-## Multi-token prediction (Qwen3.8-27B, Qwen3.6-35B-A3B, Occamy 1.0)
+## Multi-token prediction (Qwen3.8-27B, Qwen3.6-27B, Qwen3.5-9B, Qwen3.6-35B-A3B, Occamy 1.0)
 
 With its drafter (the model's MTP layer: a separate attention layer and FFN; Qwen3.8-27B's FFN is dense and lives in its
-model file, while the 35B-A3B's is an MoE layer in a separate file with a separate LM head), a generation step takes up
-to three draft tokens along (Qwen3.8-27B and Swift 1.5 up to seven; `qwen35/draft.py`, `OverlayModel.generate`): the
-drafter's guesses of what follows, one dispatch of the model's design each on the drafter's weights and KV cache
-(2.4-3.4 ms for 1-4 rows with ggml-org's Q4_0 drafter, 3.2-4.7 ms with Occamy's Q4_K_M one, ~11 ms with Qwen3.8-27B's:
-14 ms at 32K), as long as their chain's probability pays for what they cost: a draft's slot in the step and the
+model file, as in unsloth's `Qwen3.5-9B-MTP` file; Qwen3.6-27B's is dense too, in ggml-org's separate file with a
+separate LM head, as the 35B-A3B's MoE layer), a generation step takes up to three draft tokens along (the dense models
+up to seven; `qwen35/draft.py`, `OverlayModel.generate`): the drafter's guesses of what follows, one dispatch of the
+model's design each on the drafter's weights and KV cache (2.4-3.4 ms for 1-4 rows with ggml-org's Q4_0 drafter of the
+35B-A3B, 3.2-4.7 ms with Occamy's Q4_K_M one, ~8 ms with the 9B's, ~9 ms with ggml-org's Qwen3.6-27B one, ~11 ms with
+Qwen3.8-27B's: 14 ms at 32K), as long as their chain's probability pays for what they cost: a draft's slot in the step and the
 drafter's step for the next one, against the tokens per second the model's rounds give (`OverlayModel._worth`; a dense
 model's slot costs ~1.5% of its step, so its chains go on down to a probability of ~0.1, an MoE's slots route to more
 experts: ~0.4-0.5). The step runs the token and its drafts, and a draft is kept where the model's own token at its
@@ -212,14 +220,18 @@ first ids (the most frequent tokens) and 512 of the sequence's own tokens past t
 turns repeat the identifiers of the code it reads: 0.2% of their tokens are outside the head, 2.7% outside the first
 65536 ids). Qwen3.8-27B's MTP layer shares the model's LM head: the model's head rows put those first in each column
 (67584 rows: whole tiles), so the drafter streams the first rows of the model's own head, and the model's logits are
-gathered back into token order. Its row at a position takes that position's token and the model's hidden state of the
+gathered back into token order. The 9B's image is column-major (a column's weights between two attentions stream as one
+run), which leaves no room for the MTP layer in it: the layer and its head's rows load into a buffer of the drafter's
+own, as an MTP file's (0.39 GB), and the model's head stays screened (4.66 GB of weights a step instead of 5.15). Its row at a position takes that position's token and the model's hidden state of the
 position before, so its KV cache follows the model's: a prompt chunk also writes the drafter's records of its rows (its
 eh_proj, attn_norm and K / V after the model's last layer: `qwen35/draft_prefill.py`), and the accepted tokens' rows run
 with the next draft. The design runs the drafter's formats as code pages.
 
 On the 35B-A3B models a step of several tokens sums the experts' outputs in another order than a step of one, so
 greedy text with drafts can differ from greedy text without where the top two logits are within ~0.1 of each other; the
-dense models' steps give the numbers of steps of one, so their greedy text is the same with drafts or without.
+dense models' steps give the numbers of steps of one, so their greedy text is the same with drafts or without, except
+where the drafter's design is another than the model's own: the 9B's design of 8 tokens (x as single bfp16 rows; its
+own design runs 4, x as bfp16 hi + lo) takes another token at near ties.
 
 Qwen3.8-27B drafts with z-lab's DFlash2 block drafter where its file is in the models directory
 (`--spec-type draft-mtp`: with its MTP layer, whose 263 MB the image otherwise leaves out, as with `--spec-type none`;

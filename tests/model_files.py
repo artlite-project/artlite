@@ -11,6 +11,7 @@ from artlite.model_config import (
     qwen3_gguf,
     qwen_gguf,
     swift_gguf,
+    unsloth_mtp_gguf,
     unsloth_qwen_gguf,
 )
 
@@ -22,7 +23,10 @@ def size_gguf(size: str) -> str:
     MiniCPM-V's shapes, every tensor Q8_0: gate / up tiles of 8 rows), "swift": Swift 1.5 (``swift_gguf``: Qwen3.8-27B's
     shapes in IQ4_XS, IQ3_S, IQ3_XXS, Q4_K, Q5_K, Q6_K, Q8_0, Q4_0 and F32 tensors), "ud-iq4xs" / "ud-iq3xxs" / "ud-iq1m":
     unsloth's Qwen3.8-27B UD-IQ4_XS (``unsloth_qwen_gguf``: IQ2_XS and IQ2_S tensors, gate and up of two formats in 24 layers)
-    / UD-IQ3_XXS (14 tile formats, IQ1_S and IQ1_M FFN tensors in layers 0, 12 .. 15, 17) / UD-IQ1_M (no MTP block)."""
+    / UD-IQ3_XXS (14 tile formats, IQ1_S and IQ1_M FFN tensors in layers 0, 12 .. 15, 17) / UD-IQ1_M (no MTP block),
+    "9B-mtp": unsloth's Qwen3.5-9B with its MTP block (``unsloth_mtp_gguf``: a column-major image, F32 alpha and beta)."""
+    if size == "9B-mtp":
+        return unsloth_mtp_gguf("9B")
     if size in ("kev", "d3-lite"):
         return decision_gguf(size)
     if size == "swift":

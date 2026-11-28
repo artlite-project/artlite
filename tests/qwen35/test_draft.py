@@ -1,8 +1,10 @@
 """The multi-token-prediction drafter (``qwen35.draft.QwenDraft``) of Qwen3.6-35B-A3B (ggml-org's Q4_0 MTP file, and its
 Q8_0 one: gate / up tiles of 8 rows, row-group downs), of
-Occamy 1.0 (its Q4_K_M MTP file: Q4_K and Q6_K) and of Qwen3.8-27B (its file's own block, on the model's image: its
-head the first rows of the model's, the vocabulary whole) on the decode overlay of a 2-layer slice (layers 0 and 3: the
-model's design, its formats with the drafter's), against ``ref.mtp_block`` on llama.cpp's hidden states of an essay
+Occamy 1.0 (its Q4_K_M MTP file: Q4_K and Q6_K), of Qwen3.6-27B (ggml-org's Q4_0 MTP file, a dense model's), of
+Qwen3.8-27B (its file's own block, on the model's image: its head the first rows of the model's, the vocabulary whole)
+and of unsloth's Qwen3.5-9B with its block (a column-major image leaves it out: from a buffer of its own, as an MTP
+file's, ``qwen.drafter_file``) on the decode overlay of a 2-layer slice (layers 0 and 3: the model's design, its formats
+with the drafter's), against ``ref.mtp_block`` on llama.cpp's hidden states of an essay
 (golden(mtp=): the rows' h and the drafter's token embeddings): per row the next draft's h and the head's logits, in
 steps of S rows from position 0. The prompt's records (``QwenPrefill(draft=)``, ``draft_prefill``) against those of
 drafter steps from the same inputs."""
@@ -15,6 +17,7 @@ from ml_dtypes import bfloat16
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import QwenConfig, qwen_mtp_of
 from models.qwen35.draft import TABLE_ROWS, QwenDraft, draft_formats, draft_gate_up
+from models.qwen35.image import QwenImage
 from models.qwen35.overlay import QwenOverlay
 from models.qwen35.prefill import QwenPrefill
 
@@ -35,16 +38,23 @@ N = 100
 # K so rounded)
 TOL = {"35B-A3B": (0.03, 7.5e-3, 2e-2), "35B-A3B-Q8_0": (0.03, 7.5e-3, 2e-2), "occamy": (0.03, 1.5e-2, 3e-2),
        "3.8-27B": (0.0, 1.5e-2, 3e-2)}
-# (designs of 8 slots: x as single bfp16 rows, ``decode.gemv``; the 27B's h 1.4% median, 4.3% at most)
-TOL8 = {"3.8-27B": (0.0, 2e-2, 5e-2)}
-SIZES = ["35B-A3B", "35B-A3B-Q8_0", "occamy", "3.8-27B"]
+# (designs of 8 slots: x as single bfp16 rows, ``decode.gemv``; the 27B's h 1.4% median, 4.3% at most; the 9B's 1.55%,
+# 6.0% at most: rows 1 and 19, whose h has dimensions at 17-27 times its rms, 4.7% and 6.0% against 3.1% each on a
+# design of 4 slots, 0.95% median there)
+TOL8 = {"3.8-27B": (0.0, 2e-2, 5e-2), "27B": (0.0, 2e-2, 5e-2), "9B-mtp": (0.0, 2e-2, 7e-2)}
+TABLE8 = {"9B-mtp": 6e-2}  # (test_table's logits on a design of 8 slots, where not 4%: the 9B's 4.9%, its row 1)
+# (test_draft_steps: the oracle's top two logits apart by more than this where the head's argmax is the oracle's; on the
+# 9B's design of 8 slots row 1's 0.19 comes out -0.06, its h 4.7% off)
+CLEAR = {"9B-mtp": 0.25}
+SIZES = ["35B-A3B", "35B-A3B-Q8_0", "occamy", "27B", "3.8-27B", "9B-mtp"]
 PREFILL_TOL = {"3.8-27B": (1.5e-2, 3e-2)}  # (test_draft_prefill's records and carry, where not 1% and 2%)
-PREFILL_TOL8 = {"3.8-27B": (2.5e-2, 3e-2)}  # (designs of 8 slots: the steps' records 1.7% from the prefill's)
+# (designs of 8 slots: the steps' records 1.7% from the prefill's, the 27B's 1.8%; the 9B's carry 2.3%)
+PREFILL_TOL8 = {"3.8-27B": (2.5e-2, 3e-2), "27B": (2.5e-2, 3e-2), "9B-mtp": (2.5e-2, 3e-2)}
 
 
 def _files(size: str) -> tuple[str, str]:
-    """The model file of a size ("35B-A3B", "occamy", "3.8-27B"; "35B-A3B-Q8_0": its Q8_0 drafter) and its drafter's
-    (the model's own, with a block)."""
+    """The model file of a size (``size_gguf``'s; "35B-A3B-Q8_0": its Q8_0 drafter) and its drafter's (the model's own,
+    with a block)."""
     size, _, quant = size.partition("-Q")
     model = size_gguf(size)
     require(model)
@@ -56,14 +66,16 @@ def _files(size: str) -> tuple[str, str]:
 
 
 def _slice(model: str, mtp: str, max_positions: int) -> tuple[QwenOverlay, QwenDraft]:
-    """Layers 0 and 3 of the model and its drafter (an MTP file's: the vocabulary's first 4096 rows; the model's own
-    block: on the model's image, its head the first rows of the model's whole one)."""
-    if mtp == model:
-        target = QwenOverlay(GGUFFile(model), layers=[0, 3], max_positions=max_positions)
+    """Layers 0 and 3 of the model and its drafter (an MTP file's, or a block that a column-major image leaves out: the
+    vocabulary's first 4096 rows; the model's own block in a region-major image: on the model's image, its head the first
+    rows of the model's whole one)."""
+    g = GGUFFile(model)
+    if mtp == model and QwenImage(g, layers=[0, 3]).mtp_layer >= 0:
+        target = QwenOverlay(g, layers=[0, 3], max_positions=max_positions)
         return target, QwenDraft(target)
     gm = GGUFFile(mtp)
-    target = QwenOverlay(GGUFFile(model), layers=[0, 3], vocab=4096, max_positions=max_positions,
-                         formats=draft_formats(gm), gu=draft_gate_up(gm))
+    target = QwenOverlay(g, layers=[0, 3], vocab=4096, max_positions=max_positions, formats=draft_formats(gm),
+                         gu=draft_gate_up(gm), drafts=True)  # (the app's design: ``NpuQwen``'s)
     return target, QwenDraft(target, gm)
 
 
@@ -100,15 +112,17 @@ def _nearest(got: np.ndarray, wants: list[np.ndarray]) -> tuple[np.ndarray, np.n
 
 # (the steps of S rows per drafter: S 3 leaves a partial last step of the 100 rows, kept on the 35B-A3B alone; the Q8_0
 # drafter differs only in its tile formats: one S; S 8: the designs of 8 slots, the 27B's)
-STEPS = {"35B-A3B": (1, 3, 4), "35B-A3B-Q8_0": (4,), "occamy": (1, 4), "3.8-27B": (1, 4, 8)}
+STEPS = {"35B-A3B": (1, 3, 4), "35B-A3B-Q8_0": (4,), "occamy": (1, 4), "27B": (1, 4, 8), "3.8-27B": (1, 4, 8),
+         "9B-mtp": (1, 4, 8)}
 
 
 def test_draft_steps(setup: tuple, request: pytest.FixtureRequest) -> None:
     """Steps of S rows (``STEPS``) from position 0: rows within ``TOL`` of the oracle's h (rows whose router's 8th and
     9th experts nearly tie: of the oracle that routes them as the NPU did); the head's argmax that oracle's on those
-    rows where its top two logits are 0.1 apart."""
+    rows where its top two logits are 0.1 apart (``CLEAR``)."""
     draft, emb, h, refs, (med, top) = setup
-    for S in STEPS[request.node.callspec.params["setup"]]:
+    size = request.node.callspec.params["setup"]
+    for S in STEPS[size]:
         draft.reset()
         lg, hs = [], []
         for p in range(0, N, S):
@@ -120,17 +134,17 @@ def test_draft_steps(setup: tuple, request: pytest.FixtureRequest) -> None:
         assert np.median(e) < med and e.max() < top, (S, np.median(e), e.max(), int(e.argmax()))
         want = np.choose(which[:, None], [r["logits"] for r in refs])
         top2 = np.sort(want, -1)[:, -2:]
-        clear = top2[:, 1] - top2[:, 0] > 0.1
+        clear = top2[:, 1] - top2[:, 0] > CLEAR.get(size, 0.1)
         assert (lg.argmax(-1) == want.argmax(-1))[clear].all(), S
 
 
-def test_table(setup: tuple) -> None:
+def test_table(setup: tuple, request: pytest.FixtureRequest) -> None:
     """The head's table (``HeadTable.see``), on a separate drafter (a model's own block: the module's, whose table has
     seen nothing yet; its rows are the model's buffer): the special tokens are fixed rows; after a
     sequence of more tokens past the fixed rows than the table holds, the table holds the ``TABLE_ROWS`` seen last (by
     their last occurrence), and the sequence seen again rewrites nothing; a step's logits of the table's tokens within
     2.5% rms of the oracle's (its h, the file's rows of those tokens; a near tie's row: of the oracle that routes it as
-    the NPU did, as ``test_draft_steps``) (8 slots: 4%; Occamy: its h bound, 3%)."""
+    the NPU did, as ``test_draft_steps``) (8 slots: 4%, ``TABLE8``; Occamy: its h bound, 3%)."""
     draft, emb, h, refs, (_, top) = setup
     d = draft if draft.w_of is not None else QwenDraft(draft.target, draft.gguf)  # (the model's own block: its buffer)
     if d is not draft:
@@ -150,7 +164,8 @@ def test_table(setup: tuple) -> None:
     e, _ = _nearest(lg, [r["h_nextn"].astype(np.float64) @ w.T for r in refs])
     # (8 slots: 3.6%; the h bound of ``TOL`` where larger: Occamy's row 4, a near tie routed as the oracle, h 2.1% off, its
     # logits 2.7%)
-    assert e.max() < (max(2.5e-2, top) if d.SLOTS == 4 else 4e-2), (np.median(e), e.max())
+    size = request.node.callspec.params["setup"]
+    assert e.max() < (max(2.5e-2, top) if d.SLOTS == 4 else TABLE8.get(size, 4e-2)), (np.median(e), e.max())
 
 
 def test_interleaved(setup: tuple) -> None:
@@ -323,5 +338,5 @@ def test_draft_paro() -> None:
         assert np.median(e) < med and e.max() < top, (S, np.median(e), e.max(), int(e.argmax()))
         want = np.choose(which[:, None], [x["logits"] for x in refs])
         top2 = np.sort(want, -1)[:, -2:]
-        clear = top2[:, 1] - top2[:, 0] > 0.1
+        clear = top2[:, 1] - top2[:, 0] > CLEAR.get(size, 0.1)
         assert (lg.argmax(-1) == want.argmax(-1))[clear].all(), S
