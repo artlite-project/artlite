@@ -3,7 +3,9 @@
 hardware context, with the drafter's inputs and KV cache in separate buffers. Its block comes either from an MTP file
 (``model_config.qwen_mtp_of``: Qwen3.6-35B-A3B's; the design runs the file's formats too, ``QwenOverlay(formats=)``),
 with its weights in a separate buffer, or from the model file itself (Qwen3.8-27B: ``QwenImage``'s MTP block, which
-the drafter streams from the model's buffer, its head the first rows of the model's: ``QwenImage.mtp_view``).
+the drafter streams from the model's buffer, its head the first rows of the model's: ``QwenImage.mtp_view``). A
+separate image's head is the plane of its rows where the model's head is screened by that plane (the 9B's block, which
+its column-major image leaves out: 0.27 GB of a draft's 0.40), its guesses chosen exactly on the host (``pick``).
 
 The block (layer L = the model's layer count): x0 = eh_proj [enorm(emb(t_q)) | hnorm(h_{q-1})], then a full-attention
 layer with a separate KV cache and an FFN (an MoE layer, or a dense one), both as the model's (``QwenOverlay``'s phases
@@ -28,15 +30,18 @@ import dataclasses
 
 import numpy as np
 
+from artlite import _native
 from artlite.decode.attn256 import OBJ_BYTES
 from artlite.decode.head import HEAD_ROWS, TABLE_ROWS, HeadTable, head_tokens
 from artlite.decode.image import column_rows
 from artlite.decode.protocol import interleave, norm_objects
+from artlite.decode.screen import Screen, plane, screens
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import QwenConfig
 from artlite.operators.design import COLS
 from artlite.overlay import Sequence
 
+from ..sampling import max_prob
 from .image import QwenImage
 from .overlay import QwenOverlay
 
@@ -61,9 +66,11 @@ class DraftImage(QwenImage):
     ROT_IN = False  # (rotated: its layer's copies come from its eh phase)
 
     def __init__(self, gguf: GGUFFile, cfg: QwenConfig, *, layers: list[int], vocab: int | None = None,
-                 rotated: bool = False):
+                 rotated: bool = False, plane: bool = False):
         """rotated: the drafter of a PARO checkpoint (its design's phases: ``QwenImage``'s ``rotated``, the eh phase's
-        copies of the residual for the layer's q, k, v, "eh_rot")."""
+        copies of the residual for the layer's q, k, v, "eh_rot"); plane: the head's rows as their plane
+        (``decode.screen``: a Q6_K head's 39%; the logits estimates, ``QwenDraft.pick`` chooses exactly)."""
+        self.head_plane = plane
         self.fixed, self.table = head_tokens(gguf, (vocab or HEAD_ROWS + TABLE_ROWS) - TABLE_ROWS)
         super().__init__(gguf, cfg, layers=layers, vocab=len(self.fixed) + len(self.table), tile_bytes=OBJ_BYTES,
                          rotated=rotated)
@@ -136,10 +143,20 @@ class QwenDraft(QwenOverlay):
                 tc.n_experts_used, tc.expert_ffn, tc.shared_ffn):
             raise ValueError(f"{gguf.path}: the drafter of another model than {target.gguf.path}")
         self.L = cfg.num_hidden_layers - 1
-        image = target.image.mtp_view(cfg) if own else (DraftImage(gguf, cfg, layers=[self.L], rotated=True)
-                                                         if target.paro else None)
+        lm = "output.weight" if "output.weight" in gguf else "token_embd.weight"
+        # (its own head as the plane of its rows where the model's head is screened by the same plane: no format more)
+        planed = (not own and not target.paro and target.image.screen and screens(gguf.tensor_info[lm][1])
+                  and plane(gguf.tensor_info[lm][1]) in target.op.rows)
+        image = (target.image.mtp_view(cfg) if own else DraftImage(gguf, cfg, layers=[self.L], rotated=True)
+                 if target.paro else DraftImage(gguf, cfg, layers=[self.L], plane=planed))
         super().__init__(gguf, layers=[self.L], max_positions=target.max_positions, image=image, slots=target.SLOTS,
                          sequences=target.sequences)
+        # (the host side of a plane head: the file's rows, the model's own screen where they are its head's)
+        self.head_screen: Screen | None = None
+        if planed:
+            same = gguf is target.gguf and target.image.lm == lm and target.screen.n >= cfg.vocab_size
+            self.head_screen = target.screen if same else Screen(
+                gguf, lm, self._f32(f"blk.{self.L}.nextn.shared_head_norm.weight"), cfg.rms_norm_eps, cfg.vocab_size)
         target.followers.append(self)  # (its cache of each of the model's sequences: selected with the model's)
         self.w_of = target if own else None
         assert vars(self.ash) == vars(target.ash), "the drafter's attention: the design's"
@@ -201,6 +218,32 @@ class QwenDraft(QwenOverlay):
         eps = np.float32(self.cfg.rms_norm_eps)
         r = 1 / np.sqrt((x * x).mean(dtype=np.float32) + eps)
         return x * r * self._f32(f"blk.{self.L}.nextn.shared_head_norm.weight")
+
+    def pick(self, logits: np.ndarray, slot: int) -> tuple[int, float]:
+        """A step's guess in a slot: the index of its largest logit (the token ``table.ids[i]``) and its probability. A
+        plane head (``head_screen``): the ``PICK`` largest of the plane's logits (``decode.screen``: each ~0.75 from its
+        exact one) computed exactly from the file's rows against the head's input (``hidden_state``: the same h); the
+        probability's tail from the plane's logits (their sum past the candidates, at the candidates' mean 1 / (1 -
+        rho))."""
+        row = logits[slot]
+        if self.head_screen is None:
+            return max_prob(row)
+        ids, sc = self.table.ids, self.head_screen
+        cand = np.asarray(_native.top_logits(row.view(np.uint16), PICK)[1], np.int64)
+        tok = ids[cand].astype(np.int32)
+        exact = sc.exact(tok, self.hidden_state(slot).astype(np.float32)).astype(np.float64)
+        j = int(np.argmax(exact))
+        i0, p0 = max_prob(row)  # (the plane's: its largest logit r0 and their sum, 1 / p0 times e^r0)
+        raw = row[cand].astype(np.float64)
+        r0 = float(row[i0])
+        tail = max(1.0 / p0 - float(np.exp(raw - r0).sum()), 0.0)
+        s = float(sc.scale[tok].mean())
+        z = float(np.exp(exact - exact[j]).sum()) + tail * np.exp(s * r0 - exact[j])
+        return int(cand[j]), float(1.0 / z)
+
+
+PICK = 64  # a plane head's largest logits that ``QwenDraft.pick`` computes exactly (32 already choose as the exact
+# head's argmax on the 9B's oracle rows, 8 do not: two rows 0.3 apart)
 
 
 __all__ = ["HEAD_ROWS", "TABLE_ROWS", "DraftImage", "HeadTable", "QwenDraft", "draft_formats", "draft_gate_up", "head_tokens",

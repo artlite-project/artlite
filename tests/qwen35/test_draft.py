@@ -10,6 +10,8 @@ steps of S rows from position 0. The prompt's records (``QwenPrefill(draft=)``, 
 drafter steps from the same inputs."""
 
 
+import dataclasses
+
 import numpy as np
 import pytest
 from ml_dtypes import bfloat16
@@ -20,6 +22,7 @@ from models.qwen35.draft import TABLE_ROWS, QwenDraft, draft_formats, draft_gate
 from models.qwen35.image import QwenImage
 from models.qwen35.overlay import QwenOverlay
 from models.qwen35.prefill import QwenPrefill
+from models.qwen35.qwen import drafts_eight
 
 from .. import np_ops
 from ..common import essay
@@ -46,6 +49,17 @@ TABLE8 = {"9B-mtp": 6e-2}  # (test_table's logits on a design of 8 slots, where 
 # (test_draft_steps: the oracle's top two logits apart by more than this where the head's argmax is the oracle's; on the
 # 9B's design of 8 slots row 1's 0.19 comes out -0.06, its h 4.7% off)
 CLEAR = {"9B-mtp": 0.25}
+
+
+def plane_rows(gguf: GGUFFile, ids: np.ndarray) -> np.ndarray:
+    """(len(ids), cols) fp64: the rows ``ids`` of a Q6_K head's plane (``formats.q6h``: 16 bf16(d) sc (c - 1.5), c = q >>
+    4), what a plane head's logits sum."""
+    t = gguf.tensor("output.weight")
+    assert t.qtype == "Q6_K", t.qtype
+    f = dataclasses.replace(t, rows=len(ids), raw=np.asarray(t.raw)[ids]).fields()
+    d = np.asarray(f["d"], np.float32).astype(bfloat16).astype(np.float64)
+    sc = np.repeat(np.asarray(f["sc"], np.float64), 16, -1).reshape(len(ids), -1)
+    return (16 * np.repeat(d, 256, -1) * sc * ((np.asarray(f["q"]) >> 4) - 1.5)).reshape(len(ids), -1)
 SIZES = ["35B-A3B", "35B-A3B-Q8_0", "occamy", "27B", "3.8-27B", "9B-mtp"]
 PREFILL_TOL = {"3.8-27B": (1.5e-2, 3e-2)}  # (test_draft_prefill's records and carry, where not 1% and 2%)
 # (designs of 8 slots: the steps' records 1.7% from the prefill's, the 27B's 1.8%; the 9B's carry 2.3%)
@@ -74,8 +88,10 @@ def _slice(model: str, mtp: str, max_positions: int) -> tuple[QwenOverlay, QwenD
         target = QwenOverlay(g, layers=[0, 3], max_positions=max_positions)
         return target, QwenDraft(target)
     gm = GGUFFile(mtp)
+    cfg = QwenConfig.from_gguf(g)
+    image = QwenImage(g, layers=[0, 3], vocab=4096, eight=not cfg.moe and drafts_eight(g, cfg))  # (the app's: ``Qwen``'s)
     target = QwenOverlay(g, layers=[0, 3], vocab=4096, max_positions=max_positions, formats=draft_formats(gm),
-                         gu=draft_gate_up(gm), drafts=True)  # (the app's design: ``NpuQwen``'s)
+                         gu=draft_gate_up(gm), drafts=True, image=image)  # (the app's design: ``NpuQwen``'s)
     return target, QwenDraft(target, gm)
 
 
@@ -118,24 +134,26 @@ STEPS = {"35B-A3B": (1, 3, 4), "35B-A3B-Q8_0": (4,), "occamy": (1, 4), "27B": (1
 
 def test_draft_steps(setup: tuple, request: pytest.FixtureRequest) -> None:
     """Steps of S rows (``STEPS``) from position 0: rows within ``TOL`` of the oracle's h (rows whose router's 8th and
-    9th experts nearly tie: of the oracle that routes them as the NPU did); the head's argmax that oracle's on those
-    rows where its top two logits are 0.1 apart (``CLEAR``)."""
+    9th experts nearly tie: of the oracle that routes them as the NPU did); the drafter's guess (``QwenDraft.pick``: the
+    head's argmax; a plane head's from its candidates' exact logits) that oracle's on those rows where its top two
+    logits are 0.1 apart (``CLEAR``)."""
     draft, emb, h, refs, (med, top) = setup
     size = request.node.callspec.params["setup"]
     for S in STEPS[size]:
         draft.reset()
-        lg, hs = [], []
+        picks, hs = [], []
         for p in range(0, N, S):
             k = min(S, N - p)
-            lg.append(draft.step(emb[p:p + k], h[p:p + k], p).astype(np.float32))
+            raw = draft.step(emb[p:p + k], h[p:p + k], p)
+            picks += [draft.pick(raw, s)[0] for s in range(k)]
             hs += [draft.hidden_state(s) for s in range(k)]
-        lg, hs = np.concatenate(lg), np.stack(hs)
+        picks, hs = np.array(picks), np.stack(hs)
         e, which = _nearest(hs, [r["h_nextn"].astype(np.float64) for r in refs])
         assert np.median(e) < med and e.max() < top, (S, np.median(e), e.max(), int(e.argmax()))
         want = np.choose(which[:, None], [r["logits"] for r in refs])
         top2 = np.sort(want, -1)[:, -2:]
         clear = top2[:, 1] - top2[:, 0] > CLEAR.get(size, 0.1)
-        assert (lg.argmax(-1) == want.argmax(-1))[clear].all(), S
+        assert (picks == want.argmax(-1))[clear].all(), S
 
 
 def test_table(setup: tuple, request: pytest.FixtureRequest) -> None:
@@ -160,7 +178,8 @@ def test_table(setup: tuple, request: pytest.FixtureRequest) -> None:
     t.see(seq)
     assert np.array_equal(t.ids, ids)
     lg = np.concatenate([d.step(emb[p:p + 4], h[p:p + 4], p).astype(np.float32)[:, t.rows] for p in range(0, N, 4)])
-    w = d.gguf.rows("output.weight", t.ids[t.rows]).astype(np.float64)
+    w = plane_rows(d.gguf, t.ids[t.rows]) if d.head_screen is not None else \
+        d.gguf.rows("output.weight", t.ids[t.rows]).astype(np.float64)  # (a plane head: its rows' plane)
     e, _ = _nearest(lg, [r["h_nextn"].astype(np.float64) @ w.T for r in refs])
     # (8 slots: 3.6%; the h bound of ``TOL`` where larger: Occamy's row 4, a near tie routed as the oracle, h 2.1% off, its
     # logits 2.7%)
@@ -338,5 +357,5 @@ def test_draft_paro() -> None:
         assert np.median(e) < med and e.max() < top, (S, np.median(e), e.max(), int(e.argmax()))
         want = np.choose(which[:, None], [x["logits"] for x in refs])
         top2 = np.sort(want, -1)[:, -2:]
-        clear = top2[:, 1] - top2[:, 0] > CLEAR.get(size, 0.1)
+        clear = top2[:, 1] - top2[:, 0] > 0.1
         assert (lg.argmax(-1) == want.argmax(-1))[clear].all(), S

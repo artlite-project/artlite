@@ -114,7 +114,7 @@ not load then: [artlite-server](../server.md#several-requests-at-a-time). The mi
 one request at a time.
 
 Memory: the weights the NPU streams (15.95 GB of a 27B's file, 0.27 GB of Qwen3.8's MTP layer and 0.43 GB of
-Qwen3.6's MTP file; 4.60 GB of the 9B's, 4.66 GB of unsloth's MTP file and 0.40 GB of its layer, 0.41 GB of
+Qwen3.6's MTP file; 4.60 GB of the 9B's, 4.66 GB of unsloth's MTP file and 0.27 GB of its layer, 0.41 GB of
 MiniCPM-V's, 20.77 GB of the 35B-A3B's, and 0.56 GB of its drafter's; 15.82 GB of Occamy's, and
 0.66 GB of its drafter's) are re-laid-out into a device buffer at load, in memory, at their quantization's size (of a
 screened LM head only the part the NPU reads, 41% of it: the host reads the rest from the file).
@@ -209,7 +209,7 @@ model file, as in unsloth's `Qwen3.5-9B-MTP` file; Qwen3.6-27B's is dense too, i
 separate LM head, as the 35B-A3B's MoE layer), a generation step takes up to three draft tokens along (the dense models
 up to seven; `qwen35/draft.py`, `OverlayModel.generate`): the drafter's guesses of what follows, one dispatch of the
 model's design each on the drafter's weights and KV cache (2.4-3.4 ms for 1-4 rows with ggml-org's Q4_0 drafter of the
-35B-A3B, 3.2-4.7 ms with Occamy's Q4_K_M one, ~8 ms with the 9B's, ~9 ms with ggml-org's Qwen3.6-27B one, ~11 ms with
+35B-A3B, 3.2-4.7 ms with Occamy's Q4_K_M one, ~6 ms with the 9B's, ~9 ms with ggml-org's Qwen3.6-27B one, ~11 ms with
 Qwen3.8-27B's: 14 ms at 32K), as long as their chain's probability pays for what they cost: a draft's slot in the step and the
 drafter's step for the next one, against the tokens per second the model's rounds give (`OverlayModel._worth`; a dense
 model's slot costs ~1.5% of its step, so its chains go on down to a probability of ~0.1, an MoE's slots route to more
@@ -222,7 +222,9 @@ turns repeat the identifiers of the code it reads: 0.2% of their tokens are outs
 (67584 rows: whole tiles), so the drafter streams the first rows of the model's own head, and the model's logits are
 gathered back into token order. The 9B's image is column-major (a column's weights between two attentions stream as one
 run), which leaves no room for the MTP layer in it: the layer and its head's rows load into a buffer of the drafter's
-own, as an MTP file's (0.39 GB), and the model's head stays screened (4.66 GB of weights a step instead of 5.15). Its row at a position takes that position's token and the model's hidden state of the
+own, as an MTP file's, and the model's head stays screened (4.66 GB of weights a step instead of 5.15). The drafter's
+head is then the plane of its rows, as the model's (0.27 GB of a draft's 0.40): the host computes the 64 largest of its
+logits exactly from the file's rows and takes the largest (`QwenDraft.pick`), which chooses as the exact head does. Its row at a position takes that position's token and the model's hidden state of the
 position before, so its KV cache follows the model's: a prompt chunk also writes the drafter's records of its rows (its
 eh_proj, attn_norm and K / V after the model's last layer: `qwen35/draft_prefill.py`), and the accepted tokens' rows run
 with the next draft. The design runs the drafter's formats as code pages.

@@ -122,6 +122,7 @@ class QwenImage(RotatedImage, MoeImage, TileImage):
     draft_cols = 0
     mtp_layer = -1
     SCREEN = True  # (the model's own LM head may be screened: ``screen``)
+    head_plane = False  # (an MTP drafter's own head as its plane, its logits estimates: ``draft.DraftImage``)
     ROT_IN = True  # (PARO: the first layer's copies from the loaded residual, "rot_in"; a drafter's from its eh phase)
     identity = False
 
@@ -185,7 +186,8 @@ class QwenImage(RotatedImage, MoeImage, TileImage):
         self.screen = (self.SCREEN and not (self.draft_cols and not self.paro)
                        and screened(self.qtype(lm), self.formats(), max_formats=None if eight else FILE_FORMATS))
         assert not (self.paro and self.draft_cols) or self.screen, "a PARO checkpoint's drafter head: the screened plane"
-        self._add(-1, "lm", [("lm", (lm,), self.head_rows(), *((plane(self.qtype(lm)),) if self.screen else ()))], H)
+        self._add(-1, "lm", [("lm", (lm,), self.head_rows(),
+                              *((plane(self.qtype(lm)),) if self.screen or self.head_plane else ()))], H)
         if self.draft_cols:
             self.order = self._order()
         if self.draft_cols and mtp:

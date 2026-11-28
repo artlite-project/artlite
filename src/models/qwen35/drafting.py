@@ -24,8 +24,6 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from ..sampling import max_prob
-
 if TYPE_CHECKING:
     from .qwen import NpuQwen
 
@@ -143,7 +141,7 @@ class MtpDrafting:
                 raw = self.step(rows, logits=n > 0)
                 chain, slot = 1.0, len(rows) - 1
                 while len(out) < n:
-                    i, p = max_prob(raw[slot])
+                    i, p = m.drafter.pick(raw, slot)
                     chain *= p
                     if not m._keep(chain, len(out)):
                         break
