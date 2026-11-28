@@ -72,8 +72,9 @@ For a model with a drafter, S = drafts + 1 tokens per dispatch. The drafters are
 
 - Gemma 4: its `mtp-<file>` next to the model.
 - Qwen3.8 27B: z-lab's DFlash2 file (`model_config.qwen_dflash_of`); `--spec-type draft-mtp` uses the MTP layer inside
-  the model file instead.
-- Qwen3.6 35B-A3B: ggml-org's `mtp-Qwen3.6-35B-A3B-Q4_0.gguf` (`model_config.qwen_mtp_of`).
+  the model file instead (the entry charts both: `mtp` as a list).
+- Qwen3.6 35B-A3B, Qwen3.6 27B: ggml-org's `mtp-<model>-Q4_0.gguf` (`model_config.qwen_mtp_of`).
+- Qwen3.5 9B: the MTP layer of unsloth's `Qwen3.5-9B-MTP-GGUF` file (lmstudio's file has none).
 - `-md FILE` selects another drafter.
 
 A block drafter's rounds depend only on the text, so a run repeats exactly. An MTP chain's length follows the run's
@@ -125,6 +126,8 @@ iGPU's sessions (a server start and its requests) differ by up to 8%, so take th
 ```
 
 - `model` names the chart group: use the same string for every file of a model (groups keep the file's order).
+- `mtp` is one drafter's runs, or a list of them (a bar each: `"mtp": [{"drafter": "DFlash2", ...}, {"drafter":
+  "MTP", ...}]`); `drafter` names the bar (default "MTP").
 - Write TTFT with 3 significant digits (0.44, 3.14, 16.7), prefill in whole tok/s, and decode with one decimal.
   Without a drafter, omit `mtp`.
 - Image prompts: `"image_ttft_s": {"16x": {"airplane.jpeg": 0.570, ...}, "4x": {...}}`, with the encoders and images

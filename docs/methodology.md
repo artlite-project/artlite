@@ -74,7 +74,9 @@ The step-by-step procedure, with its prompt and draft-count scripts, is the
 | | Q4_K_S | [bartowski/Meta-Llama-3.1-8B-Instruct-GGUF](https://huggingface.co/bartowski/Meta-Llama-3.1-8B-Instruct-GGUF/blob/main/Meta-Llama-3.1-8B-Instruct-Q4_K_S.gguf) `Meta-Llama-3.1-8B-Instruct-Q4_K_S.gguf` | `7b04439ae150` | 2026-10-15 |
 | Gemma 4 E4B it | Q4_0 | [ggml-org/gemma-4-E4B-it-GGUF](https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/blob/main/gemma-4-E4B-it-Q4_0.gguf) `gemma-4-E4B-it-Q4_0.gguf`, its drafter `mtp-gemma-4-E4B-it-Q4_0.gguf` | `a555b900214b`, `d19a11e4fd50` | 2026-10-15 |
 | | PARO int4 | [z-lab/gemma-4-E4B-it-PARO](https://huggingface.co/z-lab/gemma-4-E4B-it-PARO) (a checkpoint directory) | commit `9dc686c0da46` | 2026-11-22 |
-| Qwen3.8 27B | Q4_K_M | [lmstudio-community/Qwen3.8-27B-GGUF](https://huggingface.co/lmstudio-community/Qwen3.8-27B-GGUF/blob/main/Qwen3.8-27B-Q4_K_M.gguf) `Qwen3.8-27B-Q4_K_M.gguf`, its drafter [z-lab/Qwen3.8-27B-DFlash2-GGUF](https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2-GGUF/blob/main/Qwen3.8-27B-DFlash2-Q4_K_M.gguf) `Qwen3.8-27B-DFlash2-Q4_K_M.gguf` | `e00082f779fa`, `1a25c56858e1` | 2026-10-21; DFlash2 2026-11-01 |
+| Qwen3.5 9B | Q4_K_M | [unsloth/Qwen3.5-9B-MTP-GGUF](https://huggingface.co/unsloth/Qwen3.5-9B-MTP-GGUF/blob/main/Qwen3.5-9B-Q4_K_M.gguf) `Qwen3.5-9B-Q4_K_M.gguf` (with its MTP layer, the drafter) | `e8dd94817e95` | 2026-11-29 |
+| Qwen3.6 27B | Q4_K_M | [lmstudio-community/Qwen3.6-27B-GGUF](https://huggingface.co/lmstudio-community/Qwen3.6-27B-GGUF/blob/main/Qwen3.6-27B-Q4_K_M.gguf) `Qwen3.6-27B-Q4_K_M.gguf`, its drafter [ggml-org/Qwen3.6-27B-GGUF](https://huggingface.co/ggml-org/Qwen3.6-27B-GGUF/blob/main/mtp-Qwen3.6-27B-Q4_0.gguf) `mtp-Qwen3.6-27B-Q4_0.gguf` | `33625d8dc3a5`, `42ff91fcb8bf` | 2026-11-29 |
+| Qwen3.8 27B | Q4_K_M | [lmstudio-community/Qwen3.8-27B-GGUF](https://huggingface.co/lmstudio-community/Qwen3.8-27B-GGUF/blob/main/Qwen3.8-27B-Q4_K_M.gguf) `Qwen3.8-27B-Q4_K_M.gguf`, its drafter [z-lab/Qwen3.8-27B-DFlash2-GGUF](https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2-GGUF/blob/main/Qwen3.8-27B-DFlash2-Q4_K_M.gguf) `Qwen3.8-27B-DFlash2-Q4_K_M.gguf` | `e00082f779fa`, `1a25c56858e1` | 2026-10-21; decode, DFlash2 and its MTP layer 2026-11-29 |
 | | PARO int5 | [Launch80/Qwen3.8-27B-PARO-int5](https://huggingface.co/Launch80/Qwen3.8-27B-PARO-int5) (a checkpoint directory), its drafter the DFlash2 file above | commit `668cb0d71371`, `1a25c56858e1` | 2026-11-22 |
 | Qwen3.6 35B-A3B | Q4_K_M | [lmstudio-community/Qwen3.6-35B-A3B-GGUF](https://huggingface.co/lmstudio-community/Qwen3.6-35B-A3B-GGUF/blob/main/Qwen3.6-35B-A3B-Q4_K_M.gguf) `Qwen3.6-35B-A3B-Q4_K_M.gguf`, its drafter [ggml-org/Qwen3.6-35B-A3B-GGUF](https://huggingface.co/ggml-org/Qwen3.6-35B-A3B-GGUF/blob/main/mtp-Qwen3.6-35B-A3B-Q4_0.gguf) `mtp-Qwen3.6-35B-A3B-Q4_0.gguf` | `4ac6a06bce55`, `606fca331adc` | 2026-10-24; MTP at 1K 2026-10-29 |
 | | PARO int4 | [z-lab/Qwen3.6-35B-A3B-PARO](https://huggingface.co/z-lab/Qwen3.6-35B-A3B-PARO) (a checkpoint directory), its drafter the MTP file above | commit `0c62664e71c1`, `606fca331adc` | 2026-11-22 |
@@ -103,10 +105,13 @@ repository's commit). Recorded: the date of the runs, with the toolchain pinned 
 | 2026-11-17 | 1.4.6.dev15+ge5a3fa1 | 22.0.0.2026111101+81af12b7 |
 | 2026-11-22 | 1.4.6.dev63+g0f76700 | 22.0.0.2026112001+ec5614f1 |
 | 2026-11-25 | 1.4.6.dev63+g0f76700 | 22.0.0.2026112001+ec5614f1 |
+| 2026-11-29 | 1.4.6.dev63+g0f76700 | 22.0.0.2026112001+ec5614f1 |
 
 The decode speeds of the files whose LM head is screened (Qwen3 0.6B, the Llama files but the BF16 ones and 3B Q3_K_M,
 Qwen3.6 35B-A3B, MiniCPM-V 4.7 1B) are runs of 2026-11-16; those of Qwen3.6 35B-A3B, Occamy 1.0 and MiniCPM-V 4.7 1B, and
-the drafters' of Qwen3.6 35B-A3B, Occamy 1.0 and Gemma 4 E4B, runs of 2026-11-17 (the same toolchain).
+the drafters' of Qwen3.6 35B-A3B, Occamy 1.0 and Gemma 4 E4B, runs of 2026-11-17 (the same toolchain). Qwen3.8 27B's decode
+(its head screened since: with its MTP layer or without a drafter, and with its DFlash2 drafter, whose head is the
+plane's rows) and its drafters', runs of 2026-11-29.
 
 ## FastFlowLM and OpenFlowLM
 
@@ -140,11 +145,12 @@ superscript, and the charts' legend names its build.
 | | Llama 3.2 1B Instruct | `llama3.2:1b` | FastFlowLM's container of the same Q4_1 | Q4_1 |
 | | Llama 3.2 3B Instruct | `llama3.2:3b` | imatrix Q4_1 GGUF (FastFlowLM's container) | Q4_K_M |
 | | Llama 3.1 8B Instruct | `llama3.1:8b` | imatrix Q4_1 GGUF (FastFlowLM's container) | Q4_K_M |
+| | Qwen3.5 9B | `qwen3.5:9b` | Q4_1 linears, Q8_0 lm_head and ssm_out (FastFlowLM's container) | Q4_K_M (unsloth's, with its MTP layer) |
 | | Qwen3.8 27B | `qwen3.8:27b` | Q4_1 linears, Q8_0 lm_head and ssm_out, converted from a Q8_0 GGUF; no MTP head; 131072 positions; prefill with `--prefill-precision single`, which gives these prompts the default's answers 4x sooner (the default's four products a projection: 118.5 s to the first token at 1k) | Q4_K_M |
 | | Qwen3.6 35B-A3B | `qwen3.6-moe:35b-a3b` | FastFlowLM's container: Q4_1 routed experts, Q8_0 shared expert, attention, DeltaNet projections and lm_head | Q4_K_M |
 
 OpenFlowLM runs that take over 5 minutes were not measured; the charts mark the missing values. The data files also
-hold models with no Artlite row yet (FastFlowLM's Gemma 4 E2B, OpenFlowLM's Qwen3.5 9B), which the charts leave out.
+hold models with no Artlite row yet (FastFlowLM's Gemma 4 E2B), which the charts leave out.
 
 ## llama.cpp
 
@@ -158,7 +164,7 @@ of 3.
 
 | file | |
 |---|---|
-| `data/artlite.json` | Artlite's results: per model and quant, `ttft_s`, `prefill_tps`, `decode_tps` (keys: prompt lengths in tokens), `mtp`, `image_ttft_s` (keys: the vision encoder, then the image), `notes` (footnotes); `image_prompts`: the question, the encoders and the images (size, slice grid) |
+| `data/artlite.json` | Artlite's results: per model and quant, `ttft_s`, `prefill_tps`, `decode_tps` (keys: prompt lengths in tokens), `mtp` (a drafter's runs, or a list of them: a bar each), `image_ttft_s` (keys: the vision encoder, then the image), `notes` (footnotes); `image_prompts`: the question, the encoders and the images (size, slice grid) |
 | `data/fastflowlm.json`, `data/openflowlm.json`, `data/llama.cpp.json` | the other runtimes' results in the same schema; `comparable_quants` pairs a row with Artlite's files, `same_shapes_as` charts it under a model of the same architecture and sizes |
 | `charts.py` | draws `images/{decode,prefill,ttft,image-ttft}.svg` and their `-dark` variants from the data |
 

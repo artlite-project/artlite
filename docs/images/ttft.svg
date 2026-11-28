@@ -312,13 +312,11 @@
 <text x="101.9" y="595.3" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 101.9 595.3)">1k tok/s</text>
 <text x="171.2" y="598.3" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 171.2 598.3)">10k tok/s</text>
 <text x="186.7" y="638.0" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 186.7 638.0)">100k tok/s</text>
-<text x="265.0" y="464.4" class="h">Qwen3.8 27B</text>
+<text x="265.0" y="464.4" class="h">Qwen3.5 9B</text>
 <circle cx="268.5" cy="476.4" r="3.5" class="d0"/>
 <text x="275.0" y="480.4">Q4_K_M</text>
-<circle cx="333.9" cy="476.4" r="3.5" class="d1"/>
-<text x="340.4" y="480.4">q4nx</text>
-<circle cx="379.8" cy="476.4" r="3.5" class="d3"/>
-<text x="386.3" y="480.4">q4nx²</text>
+<circle cx="333.9" cy="476.4" r="3.5" class="d3"/>
+<text x="340.4" y="480.4">q4nx²</text>
 <line x1="265.0" y1="686.9" x2="408.0" y2="686.9" class="grid"/>
 <line x1="265.0" y1="631.6" x2="408.0" y2="631.6" class="grid"/>
 <line x1="265.0" y1="576.4" x2="408.0" y2="576.4" class="grid"/>
@@ -342,41 +340,30 @@
 <line x1="369.8" y1="694.7" x2="369.8" y2="698.7" class="axis"/>
 <text x="369.8" y="710.7" text-anchor="middle">64k</text>
 <line x1="386.4" y1="694.7" x2="386.4" y2="698.7" class="axis"/>
-<polygon points="270.0,603.2 319.9,552.8 353.1,516.7 369.8,497.0 369.8,503.6 353.1,524.6 319.9,561.7 270.0,612.2" class="b0"/>
-<polyline points="270.0,577.8 286.6,562.3 303.2,546.1 319.9,529.2 336.1,511.8" class="l1"/>
-<circle cx="270.0" cy="577.8" r="3.5" class="d1"><title>FastFlowLM q4nx, 1k tokens: 9.43 s</title></circle>
-<circle cx="286.6" cy="562.3" r="3.5" class="d1"><title>FastFlowLM q4nx, 2k tokens: 18.0 s</title></circle>
-<circle cx="303.2" cy="546.1" r="3.5" class="d1"><title>FastFlowLM q4nx, 4k tokens: 35.3 s</title></circle>
-<circle cx="319.9" cy="529.2" r="3.5" class="d1"><title>FastFlowLM q4nx, 8k tokens: 71.5 s</title></circle>
-<circle cx="336.1" cy="511.8" r="3.5" class="d1"><title>FastFlowLM q4nx, 16121 tokens: 148 s</title></circle>
-<polyline points="270.0,550.0 286.6,533.3 303.2,514.6" class="l3"/>
-<circle cx="270.0" cy="550.0" r="3.5" class="d3"><title>OpenFlowLM q4nx, 1k tokens: 30.0 s</title></circle>
-<circle cx="286.6" cy="533.3" r="3.5" class="d3"><title>OpenFlowLM q4nx, 2k tokens: 60.1 s</title></circle>
-<circle cx="303.2" cy="514.6" r="3.5" class="d3"><title>OpenFlowLM q4nx, 4k tokens: 131 s</title></circle>
-<polyline points="270.0,612.2 319.9,561.7 353.1,524.6 369.8,503.6" class="l0"/>
-<circle cx="270.0" cy="612.2" r="3.5" class="d0"><title>Artlite Q4_K_M, 1k tokens: 2.25 s</title></circle>
-<circle cx="319.9" cy="561.7" r="3.5" class="d0"><title>Artlite Q4_K_M, 8k tokens: 18.4 s</title></circle>
-<circle cx="353.1" cy="524.6" r="3.5" class="d0"><title>Artlite Q4_K_M, 32k tokens: 86.4 s</title></circle>
-<circle cx="369.8" cy="503.6" r="3.5" class="d0"><title>Artlite Q4_K_M, 64k tokens: 207 s</title></circle>
-<text x="376.8" y="507.6" class="halo">207 s</text>
-<text x="343.1" y="515.8" class="halo">148 s</text>
-<text x="310.2" y="518.6" class="halo">131 s</text>
-<path d="M267.0,606.2h6M270.0,606.2V583.8M267.0,583.8h6" class="bracket"/>
-<text x="277.0" y="599.0" class="lbl halo">4.2×</text>
-<path d="M316.9,555.7h6M319.9,555.7V535.2M316.9,535.2h6" class="bracket"/>
-<text x="326.9" y="549.4" class="lbl halo">3.9×</text>
+<polyline points="270.0,582.0 286.6,566.7 303.2,550.3 319.9,533.3 336.5,515.2" class="l3"/>
+<circle cx="270.0" cy="582.0" r="3.5" class="d3"><title>OpenFlowLM q4nx, 1k tokens: 7.90 s</title></circle>
+<circle cx="286.6" cy="566.7" r="3.5" class="d3"><title>OpenFlowLM q4nx, 2k tokens: 15.0 s</title></circle>
+<circle cx="303.2" cy="550.3" r="3.5" class="d3"><title>OpenFlowLM q4nx, 4k tokens: 29.6 s</title></circle>
+<circle cx="319.9" cy="533.3" r="3.5" class="d3"><title>OpenFlowLM q4nx, 8k tokens: 60.2 s</title></circle>
+<circle cx="336.5" cy="515.2" r="3.5" class="d3"><title>OpenFlowLM q4nx, 16k tokens: 128 s</title></circle>
+<polyline points="270.0,640.3 319.9,589.9 353.1,552.4 369.8,531.4" class="l0"/>
+<circle cx="270.0" cy="640.3" r="3.5" class="d0"><title>Artlite Q4_K_M, 1k tokens: 0.698 s</title></circle>
+<circle cx="319.9" cy="589.9" r="3.5" class="d0"><title>Artlite Q4_K_M, 8k tokens: 5.68 s</title></circle>
+<circle cx="353.1" cy="552.4" r="3.5" class="d0"><title>Artlite Q4_K_M, 32k tokens: 27.1 s</title></circle>
+<circle cx="369.8" cy="531.4" r="3.5" class="d0"><title>Artlite Q4_K_M, 64k tokens: 65.0 s</title></circle>
+<text x="343.5" y="519.2" class="halo">128 s</text>
+<text x="376.8" y="535.4" class="halo">65.0 s</text>
+<path d="M267.0,634.3h6M270.0,634.3V588.0M267.0,588.0h6" class="bracket"/>
+<text x="277.0" y="615.1" class="lbl halo">11×</text>
+<path d="M316.9,583.9h6M319.9,583.9V539.3M316.9,539.3h6" class="bracket"/>
+<text x="326.9" y="565.6" class="lbl halo">11×</text>
 <text x="287.9" y="516.8" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 287.9 516.8)">10 tok/s</text>
 <text x="297.5" y="545.5" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 297.5 545.5)">100 tok/s</text>
-<text x="332.8" y="582.3" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 332.8 582.3)">1k tok/s</text>
-<text x="289.9" y="680.5" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 289.9 680.5)">10k tok/s</text>
-<text x="387.7" y="638.0" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 387.7 638.0)">100k tok/s</text>
-<text x="466.0" y="464.4" class="h">Qwen3.6 35B-A3B</text>
+<text x="297.1" y="673.3" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 297.1 673.3)">10k tok/s</text>
+<text x="376.3" y="649.4" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 376.3 649.4)">100k tok/s</text>
+<text x="466.0" y="464.4" class="h">Qwen3.6 27B</text>
 <circle cx="469.5" cy="476.4" r="3.5" class="d0"/>
 <text x="476.0" y="480.4">Q4_K_M</text>
-<circle cx="534.9" cy="476.4" r="3.5" class="d1"/>
-<text x="541.4" y="480.4">q4nx</text>
-<circle cx="580.8" cy="476.4" r="3.5" class="d3"/>
-<text x="587.3" y="480.4">q4nx²</text>
 <line x1="466.0" y1="686.9" x2="609.0" y2="686.9" class="grid"/>
 <line x1="466.0" y1="631.6" x2="609.0" y2="631.6" class="grid"/>
 <line x1="466.0" y1="576.4" x2="609.0" y2="576.4" class="grid"/>
@@ -400,41 +387,24 @@
 <line x1="570.8" y1="694.7" x2="570.8" y2="698.7" class="axis"/>
 <text x="570.8" y="710.7" text-anchor="middle">64k</text>
 <line x1="587.4" y1="694.7" x2="587.4" y2="698.7" class="axis"/>
-<polygon points="471.0,636.2 520.9,594.9 554.1,557.7 570.8,535.3 570.8,537.5 554.1,558.1 520.9,596.4 471.0,636.7" class="b0"/>
-<polyline points="471.0,585.5 487.6,578.2 504.2,568.3 520.9,552.3 537.5,534.6 554.1,516.0" class="l1"/>
-<circle cx="471.0" cy="585.5" r="3.5" class="d1"><title>FastFlowLM q4nx, 1k tokens: 6.83 s</title></circle>
-<circle cx="487.6" cy="578.2" r="3.5" class="d1"><title>FastFlowLM q4nx, 2k tokens: 9.27 s</title></circle>
-<circle cx="504.2" cy="568.3" r="3.5" class="d1"><title>FastFlowLM q4nx, 4k tokens: 14.0 s</title></circle>
-<circle cx="520.9" cy="552.3" r="3.5" class="d1"><title>FastFlowLM q4nx, 8k tokens: 27.3 s</title></circle>
-<circle cx="537.5" cy="534.6" r="3.5" class="d1"><title>FastFlowLM q4nx, 16k tokens: 57.0 s</title></circle>
-<circle cx="554.1" cy="516.0" r="3.5" class="d1"><title>FastFlowLM q4nx, 32k tokens: 124 s</title></circle>
-<polyline points="471.0,591.6 487.6,577.2 504.2,561.6 520.9,543.5 537.5,523.8 554.1,502.3" class="l3"/>
-<circle cx="471.0" cy="591.6" r="3.5" class="d3"><title>OpenFlowLM q4nx, 1k tokens: 5.29 s</title></circle>
-<circle cx="487.6" cy="577.2" r="3.5" class="d3"><title>OpenFlowLM q4nx, 2k tokens: 9.65 s</title></circle>
-<circle cx="504.2" cy="561.6" r="3.5" class="d3"><title>OpenFlowLM q4nx, 4k tokens: 18.5 s</title></circle>
-<circle cx="520.9" cy="543.5" r="3.5" class="d3"><title>OpenFlowLM q4nx, 8k tokens: 39.4 s</title></circle>
-<circle cx="537.5" cy="523.8" r="3.5" class="d3"><title>OpenFlowLM q4nx, 16k tokens: 89.2 s</title></circle>
-<circle cx="554.1" cy="502.3" r="3.5" class="d3"><title>OpenFlowLM q4nx, 32k tokens: 219 s</title></circle>
-<polyline points="471.0,636.7 520.9,596.4 554.1,557.7 570.8,535.3" class="l0"/>
-<circle cx="471.0" cy="636.7" r="3.5" class="d0"><title>Artlite Q4_K_M, 1k tokens: 0.811 s</title></circle>
-<circle cx="520.9" cy="596.4" r="3.5" class="d0"><title>Artlite Q4_K_M, 8k tokens: 4.34 s</title></circle>
-<circle cx="554.1" cy="557.7" r="3.5" class="d0"><title>Artlite Q4_K_M, 32k tokens: 21.8 s</title></circle>
-<circle cx="570.8" cy="535.3" r="3.5" class="d0"><title>Artlite Q4_K_M, 64k tokens: 55.4 s</title></circle>
-<text x="561.1" y="506.3" class="halo">219 s</text>
-<text x="561.1" y="520.0" class="halo">124 s</text>
-<text x="577.8" y="539.3" class="halo">55.4 s</text>
-<path d="M468.0,630.7h6M471.0,630.7V591.5M468.0,591.5h6" class="bracket"/>
-<text x="478.0" y="615.1" class="lbl halo">8.4×</text>
-<path d="M551.1,551.7h6M554.1,551.7V522.0M551.1,522.0h6" class="bracket"/>
-<text x="547.1" y="540.8" text-anchor="end" class="lbl halo">5.7×</text>
-<text x="489.8" y="515.9" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 489.8 515.9)">10 tok/s</text>
-<text x="491.7" y="552.2" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 491.7 552.2)">100 tok/s</text>
-<text x="518.2" y="581.0" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 518.2 581.0)">1k tok/s</text>
+<polyline points="471.0,613.1 520.9,562.4 554.1,525.2 570.8,504.1" class="l0"/>
+<circle cx="471.0" cy="613.1" r="3.5" class="d0"><title>Artlite Q4_K_M, 1k tokens: 2.16 s</title></circle>
+<circle cx="520.9" cy="562.4" r="3.5" class="d0"><title>Artlite Q4_K_M, 8k tokens: 17.9 s</title></circle>
+<circle cx="554.1" cy="525.2" r="3.5" class="d0"><title>Artlite Q4_K_M, 32k tokens: 84.4 s</title></circle>
+<circle cx="570.8" cy="504.1" r="3.5" class="d0"><title>Artlite Q4_K_M, 64k tokens: 203 s</title></circle>
+<text x="577.8" y="508.1" class="halo">203 s</text>
+<text x="488.9" y="516.8" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 488.9 516.8)">10 tok/s</text>
+<text x="487.2" y="556.8" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 487.2 556.8)">100 tok/s</text>
+<text x="569.6" y="546.6" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 569.6 546.6)">1k tok/s</text>
 <text x="490.9" y="680.5" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 490.9 680.5)">10k tok/s</text>
-<text x="588.7" y="638.0" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 588.7 638.0)">100k tok/s</text>
-<text x="667.0" y="464.4" class="h">Occamy 1.0 (35B-A3B)</text>
+<text x="591.0" y="635.7" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 591.0 635.7)">100k tok/s</text>
+<text x="667.0" y="464.4" class="h">Qwen3.8 27B</text>
 <circle cx="670.5" cy="476.4" r="3.5" class="d0"/>
-<text x="677.0" y="480.4">APEX-I-MiniPlus</text>
+<text x="677.0" y="480.4">Q4_K_M</text>
+<circle cx="735.9" cy="476.4" r="3.5" class="d1"/>
+<text x="742.4" y="480.4">q4nx</text>
+<circle cx="781.8" cy="476.4" r="3.5" class="d3"/>
+<text x="788.3" y="480.4">q4nx²</text>
 <line x1="667.0" y1="686.9" x2="810.0" y2="686.9" class="grid"/>
 <line x1="667.0" y1="631.6" x2="810.0" y2="631.6" class="grid"/>
 <line x1="667.0" y1="576.4" x2="810.0" y2="576.4" class="grid"/>
@@ -458,23 +428,42 @@
 <line x1="771.8" y1="694.7" x2="771.8" y2="698.7" class="axis"/>
 <text x="771.8" y="710.7" text-anchor="middle">64k</text>
 <line x1="788.4" y1="694.7" x2="788.4" y2="698.7" class="axis"/>
-<polyline points="672.0,633.3 721.9,593.3 755.1,555.3 771.8,533.3" class="l0"/>
-<circle cx="672.0" cy="633.3" r="3.5" class="d0"><title>Artlite APEX-I-MiniPlus, 1k tokens: 0.932 s</title></circle>
-<circle cx="721.9" cy="593.3" r="3.5" class="d0"><title>Artlite APEX-I-MiniPlus, 8k tokens: 4.93 s</title></circle>
-<circle cx="755.1" cy="555.3" r="3.5" class="d0"><title>Artlite APEX-I-MiniPlus, 32k tokens: 24.1 s</title></circle>
-<circle cx="771.8" cy="533.3" r="3.5" class="d0"><title>Artlite APEX-I-MiniPlus, 64k tokens: 60.1 s</title></circle>
-<text x="778.8" y="537.3" class="halo">60.1 s</text>
+<polygon points="672.0,603.2 721.9,552.8 755.1,516.7 771.8,497.0 771.8,503.6 755.1,524.6 721.9,561.7 672.0,612.2" class="b0"/>
+<polyline points="672.0,577.8 688.6,562.3 705.2,546.1 721.9,529.2 738.1,511.8" class="l1"/>
+<circle cx="672.0" cy="577.8" r="3.5" class="d1"><title>FastFlowLM q4nx, 1k tokens: 9.43 s</title></circle>
+<circle cx="688.6" cy="562.3" r="3.5" class="d1"><title>FastFlowLM q4nx, 2k tokens: 18.0 s</title></circle>
+<circle cx="705.2" cy="546.1" r="3.5" class="d1"><title>FastFlowLM q4nx, 4k tokens: 35.3 s</title></circle>
+<circle cx="721.9" cy="529.2" r="3.5" class="d1"><title>FastFlowLM q4nx, 8k tokens: 71.5 s</title></circle>
+<circle cx="738.1" cy="511.8" r="3.5" class="d1"><title>FastFlowLM q4nx, 16121 tokens: 148 s</title></circle>
+<polyline points="672.0,550.0 688.6,533.3 705.2,514.6" class="l3"/>
+<circle cx="672.0" cy="550.0" r="3.5" class="d3"><title>OpenFlowLM q4nx, 1k tokens: 30.0 s</title></circle>
+<circle cx="688.6" cy="533.3" r="3.5" class="d3"><title>OpenFlowLM q4nx, 2k tokens: 60.1 s</title></circle>
+<circle cx="705.2" cy="514.6" r="3.5" class="d3"><title>OpenFlowLM q4nx, 4k tokens: 131 s</title></circle>
+<polyline points="672.0,612.2 721.9,561.7 755.1,524.6 771.8,503.6" class="l0"/>
+<circle cx="672.0" cy="612.2" r="3.5" class="d0"><title>Artlite Q4_K_M, 1k tokens: 2.25 s</title></circle>
+<circle cx="721.9" cy="561.7" r="3.5" class="d0"><title>Artlite Q4_K_M, 8k tokens: 18.4 s</title></circle>
+<circle cx="755.1" cy="524.6" r="3.5" class="d0"><title>Artlite Q4_K_M, 32k tokens: 86.4 s</title></circle>
+<circle cx="771.8" cy="503.6" r="3.5" class="d0"><title>Artlite Q4_K_M, 64k tokens: 207 s</title></circle>
+<text x="778.8" y="507.6" class="halo">207 s</text>
+<text x="745.1" y="515.8" class="halo">148 s</text>
+<text x="712.2" y="518.6" class="halo">131 s</text>
+<path d="M669.0,606.2h6M672.0,606.2V583.8M669.0,583.8h6" class="bracket"/>
+<text x="679.0" y="599.0" class="lbl halo">4.2×</text>
+<path d="M718.9,555.7h6M721.9,555.7V535.2M718.9,535.2h6" class="bracket"/>
+<text x="728.9" y="549.4" class="lbl halo">3.9×</text>
 <text x="689.9" y="516.8" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 689.9 516.8)">10 tok/s</text>
-<text x="690.4" y="554.5" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 690.4 554.5)">100 tok/s</text>
-<text x="719.2" y="581.0" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 719.2 581.0)">1k tok/s</text>
+<text x="699.5" y="545.5" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 699.5 545.5)">100 tok/s</text>
+<text x="734.8" y="582.3" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 734.8 582.3)">1k tok/s</text>
 <text x="691.9" y="680.5" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 691.9 680.5)">10k tok/s</text>
-<text x="751.0" y="676.7" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 751.0 676.7)">100k tok/s</text>
+<text x="789.7" y="638.0" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 789.7 638.0)">100k tok/s</text>
 <text x="437.0" y="730.7" text-anchor="middle" class="muted">prompt length, tokens</text>
-<text x="64.0" y="764.7" class="h">MiniCPM-V 4.7 1B</text>
+<text x="64.0" y="764.7" class="h">Qwen3.6 35B-A3B</text>
 <circle cx="67.5" cy="776.7" r="3.5" class="d0"/>
 <text x="74.0" y="780.7">Q4_K_M</text>
 <circle cx="132.9" cy="776.7" r="3.5" class="d1"/>
 <text x="139.4" y="780.7">q4nx</text>
+<circle cx="178.8" cy="776.7" r="3.5" class="d3"/>
+<text x="185.3" y="780.7">q4nx²</text>
 <line x1="64.0" y1="987.3" x2="207.0" y2="987.3" class="grid"/>
 <text x="58.0" y="991.3" text-anchor="end">0.1 s</text>
 <line x1="64.0" y1="932.0" x2="207.0" y2="932.0" class="grid"/>
@@ -502,38 +491,41 @@
 <line x1="168.8" y1="995.1" x2="168.8" y2="999.1" class="axis"/>
 <text x="168.8" y="1011.1" text-anchor="middle">64k</text>
 <line x1="185.4" y1="995.1" x2="185.4" y2="999.1" class="axis"/>
-<polyline points="69.0,959.3 85.6,951.2 102.2,939.9 118.9,923.7 135.5,906.2 152.1,887.1 168.8,865.6 185.4,841.0 202.0,813.8" class="l1"/>
-<circle cx="69.0" cy="959.3" r="3.5" class="d1"><title>FastFlowLM q4nx, 1k tokens: 0.320 s</title></circle>
-<circle cx="85.6" cy="951.2" r="3.5" class="d1"><title>FastFlowLM q4nx, 2k tokens: 0.450 s</title></circle>
-<circle cx="102.2" cy="939.9" r="3.5" class="d1"><title>FastFlowLM q4nx, 4k tokens: 0.720 s</title></circle>
-<circle cx="118.9" cy="923.7" r="3.5" class="d1"><title>FastFlowLM q4nx, 8k tokens: 1.41 s</title></circle>
-<circle cx="135.5" cy="906.2" r="3.5" class="d1"><title>FastFlowLM q4nx, 16k tokens: 2.93 s</title></circle>
-<circle cx="152.1" cy="887.1" r="3.5" class="d1"><title>FastFlowLM q4nx, 32k tokens: 6.50 s</title></circle>
-<circle cx="168.8" cy="865.6" r="3.5" class="d1"><title>FastFlowLM q4nx, 64k tokens: 15.9 s</title></circle>
-<circle cx="185.4" cy="841.0" r="3.5" class="d1"><title>FastFlowLM q4nx, 128k tokens: 44.3 s</title></circle>
-<circle cx="202.0" cy="813.8" r="3.5" class="d1"><title>FastFlowLM q4nx, 261888 tokens: 138 s</title></circle>
-<polyline points="69.0,986.3 118.9,937.2 152.1,899.3 168.8,877.4 185.4,852.6" class="l0"/>
-<circle cx="69.0" cy="986.3" r="3.5" class="d0"><title>Artlite Q4_K_M, 1k tokens: 0.104 s</title></circle>
-<circle cx="118.9" cy="937.2" r="3.5" class="d0"><title>Artlite Q4_K_M, 8k tokens: 0.804 s</title></circle>
-<circle cx="152.1" cy="899.3" r="3.5" class="d0"><title>Artlite Q4_K_M, 32k tokens: 3.90 s</title></circle>
-<circle cx="168.8" cy="877.4" r="3.5" class="d0"><title>Artlite Q4_K_M, 64k tokens: 9.74 s</title></circle>
-<circle cx="185.4" cy="852.6" r="3.5" class="d0"><title>Artlite Q4_K_M, 128k tokens: 27.3 s</title></circle>
-<text x="209.0" y="817.8" class="halo">138 s</text>
-<text x="192.4" y="856.6" class="halo">27.3 s</text>
-<path d="M66.0,980.3h6M69.0,980.3V965.3M66.0,965.3h6" class="bracket"/>
-<text x="76.0" y="976.8" class="lbl halo">3.1×</text>
-<path d="M182.4,846.6h6M185.4,846.6V847.0M182.4,847.0h6" class="bracket"/>
-<text x="178.4" y="850.8" text-anchor="end" class="lbl halo">1.6×</text>
-<text x="86.9" y="817.1" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 86.9 817.1)">10 tok/s</text>
-<text x="85.2" y="857.1" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 85.2 857.1)">100 tok/s</text>
-<text x="94.8" y="902.8" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 94.8 902.8)">1k tok/s</text>
-<text x="181.9" y="887.9" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 181.9 887.9)">10k tok/s</text>
-<text x="189.0" y="936.1" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 189.0 936.1)">100k tok/s</text>
-<text x="265.0" y="764.7" class="h">LFM3 1.7B</text>
+<polygon points="69.0,936.6 118.9,895.3 152.1,858.0 168.8,835.7 168.8,837.9 152.1,858.5 118.9,896.8 69.0,937.0" class="b0"/>
+<polyline points="69.0,885.9 85.6,878.6 102.2,868.7 118.9,852.6 135.5,835.0 152.1,816.3" class="l1"/>
+<circle cx="69.0" cy="885.9" r="3.5" class="d1"><title>FastFlowLM q4nx, 1k tokens: 6.83 s</title></circle>
+<circle cx="85.6" cy="878.6" r="3.5" class="d1"><title>FastFlowLM q4nx, 2k tokens: 9.27 s</title></circle>
+<circle cx="102.2" cy="868.7" r="3.5" class="d1"><title>FastFlowLM q4nx, 4k tokens: 14.0 s</title></circle>
+<circle cx="118.9" cy="852.6" r="3.5" class="d1"><title>FastFlowLM q4nx, 8k tokens: 27.3 s</title></circle>
+<circle cx="135.5" cy="835.0" r="3.5" class="d1"><title>FastFlowLM q4nx, 16k tokens: 57.0 s</title></circle>
+<circle cx="152.1" cy="816.3" r="3.5" class="d1"><title>FastFlowLM q4nx, 32k tokens: 124 s</title></circle>
+<polyline points="69.0,892.0 85.6,877.6 102.2,862.0 118.9,843.8 135.5,824.2 152.1,802.6" class="l3"/>
+<circle cx="69.0" cy="892.0" r="3.5" class="d3"><title>OpenFlowLM q4nx, 1k tokens: 5.29 s</title></circle>
+<circle cx="85.6" cy="877.6" r="3.5" class="d3"><title>OpenFlowLM q4nx, 2k tokens: 9.65 s</title></circle>
+<circle cx="102.2" cy="862.0" r="3.5" class="d3"><title>OpenFlowLM q4nx, 4k tokens: 18.5 s</title></circle>
+<circle cx="118.9" cy="843.8" r="3.5" class="d3"><title>OpenFlowLM q4nx, 8k tokens: 39.4 s</title></circle>
+<circle cx="135.5" cy="824.2" r="3.5" class="d3"><title>OpenFlowLM q4nx, 16k tokens: 89.2 s</title></circle>
+<circle cx="152.1" cy="802.6" r="3.5" class="d3"><title>OpenFlowLM q4nx, 32k tokens: 219 s</title></circle>
+<polyline points="69.0,937.0 118.9,896.8 152.1,858.0 168.8,835.7" class="l0"/>
+<circle cx="69.0" cy="937.0" r="3.5" class="d0"><title>Artlite Q4_K_M, 1k tokens: 0.811 s</title></circle>
+<circle cx="118.9" cy="896.8" r="3.5" class="d0"><title>Artlite Q4_K_M, 8k tokens: 4.34 s</title></circle>
+<circle cx="152.1" cy="858.0" r="3.5" class="d0"><title>Artlite Q4_K_M, 32k tokens: 21.8 s</title></circle>
+<circle cx="168.8" cy="835.7" r="3.5" class="d0"><title>Artlite Q4_K_M, 64k tokens: 55.4 s</title></circle>
+<text x="159.1" y="806.6" class="halo">219 s</text>
+<text x="159.1" y="820.3" class="halo">124 s</text>
+<text x="175.8" y="839.7" class="halo">55.4 s</text>
+<path d="M66.0,931.0h6M69.0,931.0V891.9M66.0,891.9h6" class="bracket"/>
+<text x="76.0" y="915.5" class="lbl halo">8.4×</text>
+<path d="M149.1,852.0h6M152.1,852.0V822.3M149.1,822.3h6" class="bracket"/>
+<text x="145.1" y="841.2" text-anchor="end" class="lbl halo">5.7×</text>
+<text x="87.8" y="816.3" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 87.8 816.3)">10 tok/s</text>
+<text x="89.7" y="852.6" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 89.7 852.6)">100 tok/s</text>
+<text x="116.2" y="881.4" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 116.2 881.4)">1k tok/s</text>
+<text x="88.9" y="980.9" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 88.9 980.9)">10k tok/s</text>
+<text x="186.7" y="938.3" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 186.7 938.3)">100k tok/s</text>
+<text x="265.0" y="764.7" class="h">Occamy 1.0 (35B-A3B)</text>
 <circle cx="268.5" cy="776.7" r="3.5" class="d0"/>
-<text x="275.0" y="780.7">QAD-Q4_0</text>
-<circle cx="344.9" cy="776.7" r="3.5" class="d1"/>
-<text x="351.4" y="780.7">q4nx</text>
+<text x="275.0" y="780.7">APEX-I-MiniPlus</text>
 <line x1="265.0" y1="987.3" x2="408.0" y2="987.3" class="grid"/>
 <line x1="265.0" y1="932.0" x2="408.0" y2="932.0" class="grid"/>
 <line x1="265.0" y1="876.7" x2="408.0" y2="876.7" class="grid"/>
@@ -557,35 +549,22 @@
 <line x1="369.8" y1="995.1" x2="369.8" y2="999.1" class="axis"/>
 <text x="369.8" y="1011.1" text-anchor="middle">64k</text>
 <line x1="386.4" y1="995.1" x2="386.4" y2="999.1" class="axis"/>
-<polygon points="270.0,974.0 319.9,924.8 353.1,886.8 369.8,865.0 369.8,867.0 353.1,889.3 319.9,927.8 270.0,977.0" class="b0"/>
-<polyline points="270.0,927.8 286.6,920.3 303.2,905.4 319.9,889.1 336.5,871.5 353.1,852.7 369.8,831.5 386.4,808.3" class="l1"/>
-<circle cx="270.0" cy="927.8" r="3.5" class="d1"><title>FastFlowLM q4nx, 1k tokens: 1.19 s</title></circle>
-<circle cx="286.6" cy="920.3" r="3.5" class="d1"><title>FastFlowLM q4nx, 2k tokens: 1.63 s</title></circle>
-<circle cx="303.2" cy="905.4" r="3.5" class="d1"><title>FastFlowLM q4nx, 4k tokens: 3.03 s</title></circle>
-<circle cx="319.9" cy="889.1" r="3.5" class="d1"><title>FastFlowLM q4nx, 8k tokens: 5.97 s</title></circle>
-<circle cx="336.5" cy="871.5" r="3.5" class="d1"><title>FastFlowLM q4nx, 16k tokens: 12.4 s</title></circle>
-<circle cx="353.1" cy="852.7" r="3.5" class="d1"><title>FastFlowLM q4nx, 32k tokens: 27.3 s</title></circle>
-<circle cx="369.8" cy="831.5" r="3.5" class="d1"><title>FastFlowLM q4nx, 64k tokens: 65.7 s</title></circle>
-<circle cx="386.4" cy="808.3" r="3.5" class="d1"><title>FastFlowLM q4nx, 128k tokens: 173 s</title></circle>
-<polyline points="270.0,977.0 319.9,927.8 353.1,889.3 369.8,867.0" class="l0"/>
-<circle cx="270.0" cy="977.0" r="3.5" class="d0"><title>Artlite QAD-Q4_0, 1k tokens: 0.153 s</title></circle>
-<circle cx="319.9" cy="927.8" r="3.5" class="d0"><title>Artlite QAD-Q4_0, 8k tokens: 1.19 s</title></circle>
-<circle cx="353.1" cy="889.3" r="3.5" class="d0"><title>Artlite QAD-Q4_0, 32k tokens: 5.93 s</title></circle>
-<circle cx="369.8" cy="867.0" r="3.5" class="d0"><title>Artlite QAD-Q4_0, 64k tokens: 15.0 s</title></circle>
-<text x="393.4" y="812.3" class="halo">173 s</text>
-<text x="376.8" y="871.0" class="halo">15.0 s</text>
-<path d="M267.0,971.0h6M270.0,971.0V933.8M267.0,933.8h6" class="bracket"/>
-<text x="277.0" y="956.4" class="lbl halo">7.8×</text>
-<path d="M366.8,861.0h6M369.8,861.0V837.5M366.8,837.5h6" class="bracket"/>
-<text x="376.8" y="853.3" class="lbl halo">4.4×</text>
+<polyline points="270.0,933.7 319.9,893.7 353.1,855.6 369.8,833.7" class="l0"/>
+<circle cx="270.0" cy="933.7" r="3.5" class="d0"><title>Artlite APEX-I-MiniPlus, 1k tokens: 0.932 s</title></circle>
+<circle cx="319.9" cy="893.7" r="3.5" class="d0"><title>Artlite APEX-I-MiniPlus, 8k tokens: 4.93 s</title></circle>
+<circle cx="353.1" cy="855.6" r="3.5" class="d0"><title>Artlite APEX-I-MiniPlus, 32k tokens: 24.1 s</title></circle>
+<circle cx="369.8" cy="833.7" r="3.5" class="d0"><title>Artlite APEX-I-MiniPlus, 64k tokens: 60.1 s</title></circle>
+<text x="376.8" y="837.7" class="halo">60.1 s</text>
 <text x="287.9" y="817.1" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 287.9 817.1)">10 tok/s</text>
-<text x="286.2" y="857.1" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 286.2 857.1)">100 tok/s</text>
-<text x="310.1" y="888.5" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 310.1 888.5)">1k tok/s</text>
-<text x="365.0" y="905.8" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 365.0 905.8)">10k tok/s</text>
-<text x="380.9" y="945.2" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 380.9 945.2)">100k tok/s</text>
-<text x="466.0" y="764.7" class="h">Spark-X2.6 4B</text>
+<text x="288.4" y="854.9" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 288.4 854.9)">100 tok/s</text>
+<text x="317.2" y="881.4" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 317.2 881.4)">1k tok/s</text>
+<text x="289.9" y="980.9" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 289.9 980.9)">10k tok/s</text>
+<text x="349.0" y="977.1" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 349.0 977.1)">100k tok/s</text>
+<text x="466.0" y="764.7" class="h">MiniCPM-V 4.7 1B</text>
 <circle cx="469.5" cy="776.7" r="3.5" class="d0"/>
 <text x="476.0" y="780.7">Q4_K_M</text>
+<circle cx="534.9" cy="776.7" r="3.5" class="d1"/>
+<text x="541.4" y="780.7">q4nx</text>
 <line x1="466.0" y1="987.3" x2="609.0" y2="987.3" class="grid"/>
 <line x1="466.0" y1="932.0" x2="609.0" y2="932.0" class="grid"/>
 <line x1="466.0" y1="876.7" x2="609.0" y2="876.7" class="grid"/>
@@ -609,21 +588,38 @@
 <line x1="570.8" y1="995.1" x2="570.8" y2="999.1" class="axis"/>
 <text x="570.8" y="1011.1" text-anchor="middle">64k</text>
 <line x1="587.4" y1="995.1" x2="587.4" y2="999.1" class="axis"/>
-<polygon points="471.0,950.5 520.9,900.0 554.1,860.2 570.8,837.3 570.8,837.8 554.1,860.8 520.9,900.8 471.0,951.5" class="b0"/>
-<polyline points="471.0,950.5 520.9,900.0 554.1,860.2 570.8,837.3" class="l0"/>
-<circle cx="471.0" cy="950.5" r="3.5" class="d0"><title>Artlite Q4_K_M, 1k tokens: 0.462 s</title></circle>
-<circle cx="520.9" cy="900.0" r="3.5" class="d0"><title>Artlite Q4_K_M, 8k tokens: 3.80 s</title></circle>
-<circle cx="554.1" cy="860.2" r="3.5" class="d0"><title>Artlite Q4_K_M, 32k tokens: 19.9 s</title></circle>
-<circle cx="570.8" cy="837.3" r="3.5" class="d0"><title>Artlite Q4_K_M, 64k tokens: 51.8 s</title></circle>
-<text x="577.8" y="841.3" class="halo">51.8 s</text>
+<polyline points="471.0,959.3 487.6,951.2 504.2,939.9 520.9,923.7 537.5,906.2 554.1,887.1 570.8,865.6 587.4,841.0 604.0,813.8" class="l1"/>
+<circle cx="471.0" cy="959.3" r="3.5" class="d1"><title>FastFlowLM q4nx, 1k tokens: 0.320 s</title></circle>
+<circle cx="487.6" cy="951.2" r="3.5" class="d1"><title>FastFlowLM q4nx, 2k tokens: 0.450 s</title></circle>
+<circle cx="504.2" cy="939.9" r="3.5" class="d1"><title>FastFlowLM q4nx, 4k tokens: 0.720 s</title></circle>
+<circle cx="520.9" cy="923.7" r="3.5" class="d1"><title>FastFlowLM q4nx, 8k tokens: 1.41 s</title></circle>
+<circle cx="537.5" cy="906.2" r="3.5" class="d1"><title>FastFlowLM q4nx, 16k tokens: 2.93 s</title></circle>
+<circle cx="554.1" cy="887.1" r="3.5" class="d1"><title>FastFlowLM q4nx, 32k tokens: 6.50 s</title></circle>
+<circle cx="570.8" cy="865.6" r="3.5" class="d1"><title>FastFlowLM q4nx, 64k tokens: 15.9 s</title></circle>
+<circle cx="587.4" cy="841.0" r="3.5" class="d1"><title>FastFlowLM q4nx, 128k tokens: 44.3 s</title></circle>
+<circle cx="604.0" cy="813.8" r="3.5" class="d1"><title>FastFlowLM q4nx, 261888 tokens: 138 s</title></circle>
+<polyline points="471.0,986.3 520.9,937.2 554.1,899.3 570.8,877.4 587.4,852.6" class="l0"/>
+<circle cx="471.0" cy="986.3" r="3.5" class="d0"><title>Artlite Q4_K_M, 1k tokens: 0.104 s</title></circle>
+<circle cx="520.9" cy="937.2" r="3.5" class="d0"><title>Artlite Q4_K_M, 8k tokens: 0.804 s</title></circle>
+<circle cx="554.1" cy="899.3" r="3.5" class="d0"><title>Artlite Q4_K_M, 32k tokens: 3.90 s</title></circle>
+<circle cx="570.8" cy="877.4" r="3.5" class="d0"><title>Artlite Q4_K_M, 64k tokens: 9.74 s</title></circle>
+<circle cx="587.4" cy="852.6" r="3.5" class="d0"><title>Artlite Q4_K_M, 128k tokens: 27.3 s</title></circle>
+<text x="611.0" y="817.8" class="halo">138 s</text>
+<text x="594.4" y="856.6" class="halo">27.3 s</text>
+<path d="M468.0,980.3h6M471.0,980.3V965.3M468.0,965.3h6" class="bracket"/>
+<text x="478.0" y="976.8" class="lbl halo">3.1×</text>
+<path d="M584.4,846.6h6M587.4,846.6V847.0M584.4,847.0h6" class="bracket"/>
+<text x="580.4" y="850.8" text-anchor="end" class="lbl halo">1.6×</text>
 <text x="488.9" y="817.1" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 488.9 817.1)">10 tok/s</text>
 <text x="487.2" y="857.1" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 487.2 857.1)">100 tok/s</text>
-<text x="486.0" y="913.5" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 486.0 913.5)">1k tok/s</text>
-<text x="576.7" y="895.1" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 576.7 895.1)">10k tok/s</text>
+<text x="496.8" y="902.8" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 496.8 902.8)">1k tok/s</text>
+<text x="583.9" y="887.9" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 583.9 887.9)">10k tok/s</text>
 <text x="591.0" y="936.1" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 591.0 936.1)">100k tok/s</text>
-<text x="667.0" y="764.7" class="h">Spark-X2.6 1.7B</text>
+<text x="667.0" y="764.7" class="h">LFM3 1.7B</text>
 <circle cx="670.5" cy="776.7" r="3.5" class="d0"/>
-<text x="677.0" y="780.7">Q4_K_M</text>
+<text x="677.0" y="780.7">QAD-Q4_0</text>
+<circle cx="746.9" cy="776.7" r="3.5" class="d1"/>
+<text x="753.4" y="780.7">q4nx</text>
 <line x1="667.0" y1="987.3" x2="810.0" y2="987.3" class="grid"/>
 <line x1="667.0" y1="932.0" x2="810.0" y2="932.0" class="grid"/>
 <line x1="667.0" y1="876.7" x2="810.0" y2="876.7" class="grid"/>
@@ -647,21 +643,36 @@
 <line x1="771.8" y1="995.1" x2="771.8" y2="999.1" class="axis"/>
 <text x="771.8" y="1011.1" text-anchor="middle">64k</text>
 <line x1="788.4" y1="995.1" x2="788.4" y2="999.1" class="axis"/>
-<polyline points="672.0,969.6 721.9,920.7 755.1,883.7 771.8,862.2" class="l0"/>
-<circle cx="672.0" cy="969.6" r="3.5" class="d0"><title>Artlite Q4_K_M, 1k tokens: 0.209 s</title></circle>
-<circle cx="721.9" cy="920.7" r="3.5" class="d0"><title>Artlite Q4_K_M, 8k tokens: 1.60 s</title></circle>
-<circle cx="755.1" cy="883.7" r="3.5" class="d0"><title>Artlite Q4_K_M, 32k tokens: 7.48 s</title></circle>
-<circle cx="771.8" cy="862.2" r="3.5" class="d0"><title>Artlite Q4_K_M, 64k tokens: 18.3 s</title></circle>
-<text x="778.8" y="866.2" class="halo">18.3 s</text>
+<polygon points="672.0,974.0 721.9,924.8 755.1,886.8 771.8,865.0 771.8,867.0 755.1,889.3 721.9,927.8 672.0,977.0" class="b0"/>
+<polyline points="672.0,927.8 688.6,920.3 705.2,905.4 721.9,889.1 738.5,871.5 755.1,852.7 771.8,831.5 788.4,808.3" class="l1"/>
+<circle cx="672.0" cy="927.8" r="3.5" class="d1"><title>FastFlowLM q4nx, 1k tokens: 1.19 s</title></circle>
+<circle cx="688.6" cy="920.3" r="3.5" class="d1"><title>FastFlowLM q4nx, 2k tokens: 1.63 s</title></circle>
+<circle cx="705.2" cy="905.4" r="3.5" class="d1"><title>FastFlowLM q4nx, 4k tokens: 3.03 s</title></circle>
+<circle cx="721.9" cy="889.1" r="3.5" class="d1"><title>FastFlowLM q4nx, 8k tokens: 5.97 s</title></circle>
+<circle cx="738.5" cy="871.5" r="3.5" class="d1"><title>FastFlowLM q4nx, 16k tokens: 12.4 s</title></circle>
+<circle cx="755.1" cy="852.7" r="3.5" class="d1"><title>FastFlowLM q4nx, 32k tokens: 27.3 s</title></circle>
+<circle cx="771.8" cy="831.5" r="3.5" class="d1"><title>FastFlowLM q4nx, 64k tokens: 65.7 s</title></circle>
+<circle cx="788.4" cy="808.3" r="3.5" class="d1"><title>FastFlowLM q4nx, 128k tokens: 173 s</title></circle>
+<polyline points="672.0,977.0 721.9,927.8 755.1,889.3 771.8,867.0" class="l0"/>
+<circle cx="672.0" cy="977.0" r="3.5" class="d0"><title>Artlite QAD-Q4_0, 1k tokens: 0.153 s</title></circle>
+<circle cx="721.9" cy="927.8" r="3.5" class="d0"><title>Artlite QAD-Q4_0, 8k tokens: 1.19 s</title></circle>
+<circle cx="755.1" cy="889.3" r="3.5" class="d0"><title>Artlite QAD-Q4_0, 32k tokens: 5.93 s</title></circle>
+<circle cx="771.8" cy="867.0" r="3.5" class="d0"><title>Artlite QAD-Q4_0, 64k tokens: 15.0 s</title></circle>
+<text x="795.4" y="812.3" class="halo">173 s</text>
+<text x="778.8" y="871.0" class="halo">15.0 s</text>
+<path d="M669.0,971.0h6M672.0,971.0V933.8M669.0,933.8h6" class="bracket"/>
+<text x="679.0" y="956.4" class="lbl halo">7.8×</text>
+<path d="M768.8,861.0h6M771.8,861.0V837.5M768.8,837.5h6" class="bracket"/>
+<text x="778.8" y="853.3" class="lbl halo">4.4×</text>
 <text x="689.9" y="817.1" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 689.9 817.1)">10 tok/s</text>
 <text x="688.2" y="857.1" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 688.2 857.1)">100 tok/s</text>
-<text x="790.7" y="809.9" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 790.7 809.9)">1k tok/s</text>
+<text x="712.1" y="888.5" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 712.1 888.5)">1k tok/s</text>
 <text x="767.0" y="905.8" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 767.0 905.8)">10k tok/s</text>
 <text x="782.9" y="945.2" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 782.9 945.2)">100k tok/s</text>
 <text x="437.0" y="1031.1" text-anchor="middle" class="muted">prompt length, tokens</text>
-<text x="64.0" y="1065.1" class="h">Flint</text>
+<text x="64.0" y="1065.1" class="h">Spark-X2.6 4B</text>
 <circle cx="67.5" cy="1077.1" r="3.5" class="d0"/>
-<text x="74.0" y="1081.1">int4</text>
+<text x="74.0" y="1081.1">Q4_K_M</text>
 <line x1="64.0" y1="1287.6" x2="207.0" y2="1287.6" class="grid"/>
 <text x="58.0" y="1291.6" text-anchor="end">0.1 s</text>
 <line x1="64.0" y1="1232.4" x2="207.0" y2="1232.4" class="grid"/>
@@ -689,20 +700,21 @@
 <line x1="168.8" y1="1295.5" x2="168.8" y2="1299.5" class="axis"/>
 <text x="168.8" y="1311.5" text-anchor="middle">64k</text>
 <line x1="185.4" y1="1295.5" x2="185.4" y2="1299.5" class="axis"/>
-<polyline points="69.0,1237.4 118.9,1200.6 152.1,1158.7 168.8,1133.6" class="l0"/>
-<circle cx="69.0" cy="1237.4" r="3.5" class="d0"><title>Artlite int4, 1k tokens: 0.811 s</title></circle>
-<circle cx="118.9" cy="1200.6" r="3.5" class="d0"><title>Artlite int4, 8k tokens: 3.76 s</title></circle>
-<circle cx="152.1" cy="1158.7" r="3.5" class="d0"><title>Artlite int4, 32k tokens: 21.5 s</title></circle>
-<circle cx="168.8" cy="1133.6" r="3.5" class="d0"><title>Artlite int4, 64k tokens: 61.4 s</title></circle>
-<text x="175.8" y="1137.6" class="halo">61.4 s</text>
+<polygon points="69.0,1250.9 118.9,1200.3 152.1,1160.6 168.8,1137.6 168.8,1138.1 152.1,1161.2 118.9,1201.2 69.0,1251.9" class="b0"/>
+<polyline points="69.0,1250.9 118.9,1200.3 152.1,1160.6 168.8,1137.6" class="l0"/>
+<circle cx="69.0" cy="1250.9" r="3.5" class="d0"><title>Artlite Q4_K_M, 1k tokens: 0.462 s</title></circle>
+<circle cx="118.9" cy="1200.3" r="3.5" class="d0"><title>Artlite Q4_K_M, 8k tokens: 3.80 s</title></circle>
+<circle cx="152.1" cy="1160.6" r="3.5" class="d0"><title>Artlite Q4_K_M, 32k tokens: 19.9 s</title></circle>
+<circle cx="168.8" cy="1137.6" r="3.5" class="d0"><title>Artlite Q4_K_M, 64k tokens: 51.8 s</title></circle>
+<text x="175.8" y="1141.6" class="halo">51.8 s</text>
 <text x="86.9" y="1117.5" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 86.9 1117.5)">10 tok/s</text>
 <text x="85.2" y="1157.5" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 85.2 1157.5)">100 tok/s</text>
-<text x="109.1" y="1188.9" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 109.1 1188.9)">1k tok/s</text>
-<text x="88.9" y="1281.2" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 88.9 1281.2)">10k tok/s</text>
-<text x="148.0" y="1277.5" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 148.0 1277.5)">100k tok/s</text>
-<text x="265.0" y="1065.1" class="h">Inkling 2 Mini</text>
+<text x="84.0" y="1213.9" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 84.0 1213.9)">1k tok/s</text>
+<text x="174.7" y="1195.4" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 174.7 1195.4)">10k tok/s</text>
+<text x="189.0" y="1236.4" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 189.0 1236.4)">100k tok/s</text>
+<text x="265.0" y="1065.1" class="h">Spark-X2.6 1.7B</text>
 <circle cx="268.5" cy="1077.1" r="3.5" class="d0"/>
-<text x="275.0" y="1081.1">UD-Q4_K_XL</text>
+<text x="275.0" y="1081.1">Q4_K_M</text>
 <line x1="265.0" y1="1287.6" x2="408.0" y2="1287.6" class="grid"/>
 <line x1="265.0" y1="1232.4" x2="408.0" y2="1232.4" class="grid"/>
 <line x1="265.0" y1="1177.1" x2="408.0" y2="1177.1" class="grid"/>
@@ -726,17 +738,91 @@
 <line x1="369.8" y1="1295.5" x2="369.8" y2="1299.5" class="axis"/>
 <text x="369.8" y="1311.5" text-anchor="middle">64k</text>
 <line x1="386.4" y1="1295.5" x2="386.4" y2="1299.5" class="axis"/>
-<polyline points="270.0,1213.8 319.9,1171.2 353.1,1135.5 369.8,1115.2" class="l0"/>
-<circle cx="270.0" cy="1213.8" r="3.5" class="d0"><title>Artlite UD-Q4_K_XL, 1k tokens: 2.17 s</title></circle>
-<circle cx="319.9" cy="1171.2" r="3.5" class="d0"><title>Artlite UD-Q4_K_XL, 8k tokens: 12.8 s</title></circle>
-<circle cx="353.1" cy="1135.5" r="3.5" class="d0"><title>Artlite UD-Q4_K_XL, 32k tokens: 56.7 s</title></circle>
-<circle cx="369.8" cy="1115.2" r="3.5" class="d0"><title>Artlite UD-Q4_K_XL, 64k tokens: 132 s</title></circle>
-<text x="376.8" y="1119.2" class="halo">132 s</text>
+<polyline points="270.0,1269.9 319.9,1221.1 353.1,1184.1 369.8,1162.6" class="l0"/>
+<circle cx="270.0" cy="1269.9" r="3.5" class="d0"><title>Artlite Q4_K_M, 1k tokens: 0.209 s</title></circle>
+<circle cx="319.9" cy="1221.1" r="3.5" class="d0"><title>Artlite Q4_K_M, 8k tokens: 1.60 s</title></circle>
+<circle cx="353.1" cy="1184.1" r="3.5" class="d0"><title>Artlite Q4_K_M, 32k tokens: 7.48 s</title></circle>
+<circle cx="369.8" cy="1162.6" r="3.5" class="d0"><title>Artlite Q4_K_M, 64k tokens: 18.3 s</title></circle>
+<text x="376.8" y="1166.6" class="halo">18.3 s</text>
 <text x="287.9" y="1117.5" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 287.9 1117.5)">10 tok/s</text>
-<text x="302.0" y="1141.7" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 302.0 1141.7)">100 tok/s</text>
-<text x="289.9" y="1226.0" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 289.9 1226.0)">1k tok/s</text>
-<text x="289.9" y="1281.2" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 289.9 1281.2)">10k tok/s</text>
-<text x="349.0" y="1277.5" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 349.0 1277.5)">100k tok/s</text>
-<text x="236.0" y="1331.5" text-anchor="middle" class="muted">prompt length, tokens</text>
+<text x="286.2" y="1157.5" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 286.2 1157.5)">100 tok/s</text>
+<text x="388.7" y="1110.2" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 388.7 1110.2)">1k tok/s</text>
+<text x="365.0" y="1206.2" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 365.0 1206.2)">10k tok/s</text>
+<text x="380.9" y="1245.6" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 380.9 1245.6)">100k tok/s</text>
+<text x="466.0" y="1065.1" class="h">Flint</text>
+<circle cx="469.5" cy="1077.1" r="3.5" class="d0"/>
+<text x="476.0" y="1081.1">int4</text>
+<line x1="466.0" y1="1287.6" x2="609.0" y2="1287.6" class="grid"/>
+<line x1="466.0" y1="1232.4" x2="609.0" y2="1232.4" class="grid"/>
+<line x1="466.0" y1="1177.1" x2="609.0" y2="1177.1" class="grid"/>
+<line x1="466.0" y1="1121.8" x2="609.0" y2="1121.8" class="grid"/>
+<line x1="466.0" y1="1126.3" x2="501.1" y2="1091.1" class="guide"/>
+<line x1="466.0" y1="1181.5" x2="556.4" y2="1091.1" class="guide"/>
+<line x1="466.0" y1="1236.8" x2="609.0" y2="1093.8" class="guide"/>
+<line x1="466.0" y1="1292.0" x2="609.0" y2="1149.0" class="guide"/>
+<line x1="517.8" y1="1295.5" x2="609.0" y2="1204.3" class="guide"/>
+<line x1="466.0" y1="1295.5" x2="609.0" y2="1295.5" class="axis"/>
+<line x1="466.0" y1="1091.1" x2="466.0" y2="1295.5" class="axis"/>
+<line x1="471.0" y1="1295.5" x2="471.0" y2="1299.5" class="axis"/>
+<text x="471.0" y="1311.5" text-anchor="middle">1k</text>
+<line x1="487.6" y1="1295.5" x2="487.6" y2="1299.5" class="axis"/>
+<line x1="504.2" y1="1295.5" x2="504.2" y2="1299.5" class="axis"/>
+<text x="504.2" y="1311.5" text-anchor="middle">4k</text>
+<line x1="520.9" y1="1295.5" x2="520.9" y2="1299.5" class="axis"/>
+<line x1="537.5" y1="1295.5" x2="537.5" y2="1299.5" class="axis"/>
+<text x="537.5" y="1311.5" text-anchor="middle">16k</text>
+<line x1="554.1" y1="1295.5" x2="554.1" y2="1299.5" class="axis"/>
+<line x1="570.8" y1="1295.5" x2="570.8" y2="1299.5" class="axis"/>
+<text x="570.8" y="1311.5" text-anchor="middle">64k</text>
+<line x1="587.4" y1="1295.5" x2="587.4" y2="1299.5" class="axis"/>
+<polyline points="471.0,1237.4 520.9,1200.6 554.1,1158.7 570.8,1133.6" class="l0"/>
+<circle cx="471.0" cy="1237.4" r="3.5" class="d0"><title>Artlite int4, 1k tokens: 0.811 s</title></circle>
+<circle cx="520.9" cy="1200.6" r="3.5" class="d0"><title>Artlite int4, 8k tokens: 3.76 s</title></circle>
+<circle cx="554.1" cy="1158.7" r="3.5" class="d0"><title>Artlite int4, 32k tokens: 21.5 s</title></circle>
+<circle cx="570.8" cy="1133.6" r="3.5" class="d0"><title>Artlite int4, 64k tokens: 61.4 s</title></circle>
+<text x="577.8" y="1137.6" class="halo">61.4 s</text>
+<text x="488.9" y="1117.5" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 488.9 1117.5)">10 tok/s</text>
+<text x="487.2" y="1157.5" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 487.2 1157.5)">100 tok/s</text>
+<text x="511.1" y="1188.9" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 511.1 1188.9)">1k tok/s</text>
+<text x="490.9" y="1281.2" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 490.9 1281.2)">10k tok/s</text>
+<text x="550.0" y="1277.5" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 550.0 1277.5)">100k tok/s</text>
+<text x="667.0" y="1065.1" class="h">Inkling 2 Mini</text>
+<circle cx="670.5" cy="1077.1" r="3.5" class="d0"/>
+<text x="677.0" y="1081.1">UD-Q4_K_XL</text>
+<line x1="667.0" y1="1287.6" x2="810.0" y2="1287.6" class="grid"/>
+<line x1="667.0" y1="1232.4" x2="810.0" y2="1232.4" class="grid"/>
+<line x1="667.0" y1="1177.1" x2="810.0" y2="1177.1" class="grid"/>
+<line x1="667.0" y1="1121.8" x2="810.0" y2="1121.8" class="grid"/>
+<line x1="667.0" y1="1126.3" x2="702.1" y2="1091.1" class="guide"/>
+<line x1="667.0" y1="1181.5" x2="757.4" y2="1091.1" class="guide"/>
+<line x1="667.0" y1="1236.8" x2="810.0" y2="1093.8" class="guide"/>
+<line x1="667.0" y1="1292.0" x2="810.0" y2="1149.0" class="guide"/>
+<line x1="718.8" y1="1295.5" x2="810.0" y2="1204.3" class="guide"/>
+<line x1="667.0" y1="1295.5" x2="810.0" y2="1295.5" class="axis"/>
+<line x1="667.0" y1="1091.1" x2="667.0" y2="1295.5" class="axis"/>
+<line x1="672.0" y1="1295.5" x2="672.0" y2="1299.5" class="axis"/>
+<text x="672.0" y="1311.5" text-anchor="middle">1k</text>
+<line x1="688.6" y1="1295.5" x2="688.6" y2="1299.5" class="axis"/>
+<line x1="705.2" y1="1295.5" x2="705.2" y2="1299.5" class="axis"/>
+<text x="705.2" y="1311.5" text-anchor="middle">4k</text>
+<line x1="721.9" y1="1295.5" x2="721.9" y2="1299.5" class="axis"/>
+<line x1="738.5" y1="1295.5" x2="738.5" y2="1299.5" class="axis"/>
+<text x="738.5" y="1311.5" text-anchor="middle">16k</text>
+<line x1="755.1" y1="1295.5" x2="755.1" y2="1299.5" class="axis"/>
+<line x1="771.8" y1="1295.5" x2="771.8" y2="1299.5" class="axis"/>
+<text x="771.8" y="1311.5" text-anchor="middle">64k</text>
+<line x1="788.4" y1="1295.5" x2="788.4" y2="1299.5" class="axis"/>
+<polyline points="672.0,1213.8 721.9,1171.2 755.1,1135.5 771.8,1115.2" class="l0"/>
+<circle cx="672.0" cy="1213.8" r="3.5" class="d0"><title>Artlite UD-Q4_K_XL, 1k tokens: 2.17 s</title></circle>
+<circle cx="721.9" cy="1171.2" r="3.5" class="d0"><title>Artlite UD-Q4_K_XL, 8k tokens: 12.8 s</title></circle>
+<circle cx="755.1" cy="1135.5" r="3.5" class="d0"><title>Artlite UD-Q4_K_XL, 32k tokens: 56.7 s</title></circle>
+<circle cx="771.8" cy="1115.2" r="3.5" class="d0"><title>Artlite UD-Q4_K_XL, 64k tokens: 132 s</title></circle>
+<text x="778.8" y="1119.2" class="halo">132 s</text>
+<text x="689.9" y="1117.5" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 689.9 1117.5)">10 tok/s</text>
+<text x="704.0" y="1141.7" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 704.0 1141.7)">100 tok/s</text>
+<text x="691.9" y="1226.0" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 691.9 1226.0)">1k tok/s</text>
+<text x="691.9" y="1281.2" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 691.9 1281.2)">10k tok/s</text>
+<text x="751.0" y="1277.5" text-anchor="middle" class="muted small halo" transform="rotate(-45.0 751.0 1277.5)">100k tok/s</text>
+<text x="437.0" y="1331.5" text-anchor="middle" class="muted">prompt length, tokens</text>
 <text x="24.0" y="1359.5">* DeepSeek R1 Distill Llama 8B: the shapes of Llama 3.1 8B Instruct, other weights</text>
 </svg>

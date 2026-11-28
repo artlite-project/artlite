@@ -7,7 +7,8 @@ the same schema; its rows are drawn next to the Artlite row of the same model wh
 comparable_quants (default: the row's own quant), and left out when no Artlite row matches. same_shapes_as charts a
 model under another model's group (same architecture and sizes, other weights); a row's own version (one measured
 with another release than its file's) is a superscript after its runtime's name, spelled out in the legend, and its
-notes are footnotes as Artlite's. The image-ttft chart
+notes are footnotes as Artlite's. A row's mtp (one drafter, or a list of them: Qwen3.8 27B's DFlash2 and its MTP layer)
+is a bar per drafter under the row's own. The image-ttft chart
 draws the rows with image_ttft_s (per vision encoder and image) under artlite.json's image_prompts: a group per image,
 its glyph the image's outline cut into its slices, all glyphs to one scale. Standard library only: the SVGs use the
 platform's sans-serif font, and text widths are estimated from Helvetica's metrics.
@@ -33,7 +34,7 @@ PAD = 24
 FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif'
 # color order: a runtime keeps its color whoever else is drawn
 RUNTIMES = ("Artlite", "FastFlowLM", "llama.cpp", "OpenFlowLM")
-NOTE_MARKS = "*†‡§¶‖"
+NOTE_MARKS = (*"*†‡§¶‖", *(2 * m for m in "*†‡§¶‖"))  # (past six notes: the marks doubled)
 VERSION_MARKS = "¹²³⁴⁵⁶⁷⁸⁹"
 
 
@@ -120,8 +121,11 @@ class Row:
     def get(self, key: str, n: int) -> float | None:
         return self.raw.get(key, {}).get(str(n))
 
-    def mtp(self, key: str, n: int) -> float | None:
-        return self.raw.get("mtp", {}).get(key, {}).get(str(n))
+    @property
+    def drafters(self) -> list[dict]:
+        """The row's runs with a drafter (``mtp``: one, or a list)."""
+        m = self.raw.get("mtp", [])
+        return [m] if isinstance(m, dict) else m
 
     def shapes_note(self) -> str | None:
         if self.group == self.raw["model"]:
@@ -424,11 +428,14 @@ def bar_chart(data: Data, key: str, title: str, subtitle: list[str], contexts: t
                     items.append(BarRow(label, f"f{data.color(c.runtime)}",
                                         {n: c.get(key, n) for n in contexts},
                                         f"{c.runtime}, {c.raw['model']} {c.quant}", marks, partner=main))
-            if any(r.mtp(key, n) is not None for n in contexts):
+            for d in r.drafters:
+                values = {n: d.get(key, {}).get(str(n)) for n in contexts}
+                if all(v is None for v in values.values()):
+                    continue
                 mtp = True
-                steps = r.raw["mtp"].get("tokens_per_step", {})
-                items.append(BarRow(f"{r.quant} + {r.raw['mtp'].get('drafter', 'MTP')}", "ft", {n: r.mtp(key, n) for n in contexts},
-                                    f"Artlite with its drafter, {g} {r.quant}",
+                steps = d.get("tokens_per_step", {})
+                name = d.get("drafter", "MTP")
+                items.append(BarRow(f"{r.quant} + {name}", "ft", values, f"Artlite with its drafter ({name}), {g} {r.quant}",
                                     suffix={n: f"S={steps[str(n)]}" for n in contexts if str(n) in steps}))
 
     svg = Svg(title, subtitle)

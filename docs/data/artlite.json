@@ -154,12 +154,32 @@
       "notes": {"decode_tps": {"1024": "stopped at an end-of-sequence token after 234 of the 256 tokens"}}
     },
     {
+      "model": "Qwen3.5 9B",
+      "quant": "Q4_K_M",
+      "ttft_s": {"1024": 0.698, "8192": 5.68, "32768": 27.1, "65536": 65.0},
+      "prefill_tps": {"1024": 1468, "32768": 1210},
+      "decode_tps": {"1024": 11.4, "32768": 10.1},
+      "mtp": {"decode_tps": {"1024": 30.0, "32768": 21.6}, "tokens_per_step": {"1024": 8, "32768": 8}}
+    },
+    {
+      "model": "Qwen3.6 27B",
+      "quant": "Q4_K_M",
+      "ttft_s": {"1024": 2.16, "8192": 17.9, "32768": 84.4, "65536": 203},
+      "prefill_tps": {"1024": 475, "32768": 388},
+      "decode_tps": {"1024": 3.5, "32768": 3.3},
+      "mtp": {"decode_tps": {"1024": 9.4, "32768": 6.8}, "tokens_per_step": {"1024": 8, "32768": 8}},
+      "notes": {"decode_tps": {"1024": "stopped at an end-of-sequence token after 250 of the 256 tokens"}}
+    },
+    {
       "model": "Qwen3.8 27B",
       "quant": "Q4_K_M",
       "ttft_s": {"1024": 2.25, "8192": 18.4, "32768": 86.4, "65536": 207},
       "prefill_tps": {"1024": 455, "32768": 379},
-      "decode_tps": {"1024": 3.3, "32768": 3.0},
-      "mtp": {"drafter": "DFlash2", "decode_tps": {"1024": 8.6, "32768": 6.5}, "tokens_per_step": {"1024": 8, "32768": 8}}
+      "decode_tps": {"1024": 3.5, "32768": 3.3},
+      "mtp": [
+        {"drafter": "DFlash2", "decode_tps": {"1024": 8.6, "32768": 6.6}, "tokens_per_step": {"1024": 8, "32768": 8}},
+        {"drafter": "MTP", "decode_tps": {"1024": 8.1, "32768": 6.5}, "tokens_per_step": {"1024": 8, "32768": 5}}
+      ]
     },
     {
       "model": "Qwen3.8 27B",
