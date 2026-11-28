@@ -80,7 +80,7 @@ cores read what to do from their input streams. Per column:
 The LM head is screened where it is Q6_K and the design has room for its tiles: a file of up to three tile formats, or
 any number on a design of 8 tokens, which loads them as code pages (a file of more formats than a design of 4 screens
 runs on that design without a drafter too: unsloth's dense files, their GDN alpha and beta F32; `artlite/decode/screen.py`;
-not Qwen3.8-27B with its DFlash2 drafter, whose head reads the head's rows in place): the NPU
+a drafter's head reads the first rows of each column of the plane: its logits estimates): the NPU
 reads only the head's scales and the top 2 bits of its codes (39% of its bytes: 7 - 40% of what these models stream per
 token is their head), which gives every token's logit to within ~0.7. The host then computes the logits that can still
 be among the largest exactly, from the head's rows in the model file (a few rows for the most likely token, ~100 for a
@@ -240,11 +240,14 @@ own design runs 4, x as bfp16 hi + lo) takes another token at near ties.
 Qwen3.8-27B drafts with z-lab's DFlash2 block drafter where its file is in the models directory
 (`--spec-type draft-mtp`: with its MTP layer, whose 263 MB the image otherwise leaves out, as with `--spec-type none`;
 the drafter takes 1.07 GB; `artlite/decode/dflash/`). Instead of a chain of drafts, one dispatch guesses a whole block
-of 7 tokens at once for ~31 ms (~11 ms per draft for the MTP layer), on a separate design, which adds under 1 s to a
+of 7 tokens at once for ~27 ms (~8 ms per draft for the MTP layer), on a separate design, which adds under 1 s to a
 load and no visible time to a prompt. Its cache takes the model's hidden states at layers 6, 20, 34, 48 and 62 of the
-last 2048 positions, from each step and prompt chunk; its head is the first 84480 rows of the model's LM head (the
-special tokens, the first ids and 512 of the sequence's own tokens: a few rows' cost, for the rare tokens that end a
-chain), and a selector on the host picks the block's path among each position's 16 best logits. Where the selector's
+last 2048 positions, from each step and prompt chunk; its head is the first 82944 rows of the model's screened LM head's
+plane (the special tokens, the first ids and 512 of the sequence's own tokens: a few rows' cost, for the rare tokens that
+end a chain; the plane's logits each ~0.75 from the exact ones: teacher-forced over the same texts a round keeps as many
+tokens as on the exact rows, 2.20 / 7.05 / 3.64 against 2.34 / 7.33 / 3.29 on an essay, code and a summary, and the
+model's steps stream 0.63 GB less), and a selector on the host picks the block's path among each position's 16 best
+logits. Where the selector's
 first guess is uncertain (its second candidate over twice as likely as the whole chain) and the branch fits in the 8
 positions that hold the round's token (its attention record and GDN block), the round's step gives the chain's last two
 slots to a branch: the second candidate and its successor, after the round's token (the attention and GDN cores compute

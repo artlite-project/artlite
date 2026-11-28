@@ -7,6 +7,7 @@ from artlite.model_config import DFlashConfig
 
 from ..moe.ref import swiglu
 from ..np_ops import f32, rms_norm
+from . import ref
 from .ref import rope_partial
 
 
@@ -28,11 +29,12 @@ class DFlash:
     rows into its caches (the rows' K and V per layer), ``block`` at a position over them. ``head``: the LM rows it reads
     (token ids; None: the whole vocabulary). Its tensors load at their first use and stay."""
 
-    def __init__(self, path: str, model: str, capacity: int, *, head: np.ndarray | None = None):
+    def __init__(self, path: str, model: str, capacity: int, *, head: np.ndarray | None = None, plane: bool = False):
         self.gguf, self.model = GGUFFile(path), GGUFFile(model)
         self.cfg = cfg = DFlashConfig.from_gguf(self.gguf)
         self._w: dict[str, np.ndarray] = {}
         self.head = None if head is None else np.asarray(head, np.int64)
+        self.plane = plane  # (the head's rows as their plane: a screened head's, ``ref.plane_rows``)
         shape = (cfg.layers, capacity, cfg.kv_heads, cfg.head_dim)
         self.K, self.V = np.zeros(shape, np.float32), np.zeros(shape, np.float32)
 
@@ -126,7 +128,7 @@ class DFlash:
         if "lm" not in self._w:
             t = self.model.tensor("output.weight")
             ids = np.arange(t.rows) if self.head is None else self.head
-            self._w["lm"] = f32(self.model.rows("output.weight", ids))
+            self._w["lm"] = f32(ref.plane_rows(self.model, ids) if self.plane else self.model.rows("output.weight", ids))
         return self._w["lm"]
 
     def lattice(self, logits: np.ndarray, gate: np.ndarray, anchor: int) -> tuple[np.ndarray, np.ndarray]:

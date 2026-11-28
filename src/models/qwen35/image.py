@@ -28,8 +28,9 @@ steps stream them (``draft.QwenDraft``). Its drafter's head is the first ``draft
 model's "lm" region (``mtp_view``): the head's fixed tokens (``head_tokens``: the special tokens and the first ids),
 then ``TABLE_ROWS`` / 8 rows of a table of the sequence's own tokens (the drafter's alone: they repeat other rows), then
 the column's other tokens; ``order``: the LM row of each token id (the model's logits, ``QwenOverlay._logits``). A
-column-major image (unsloth's Qwen3.5-9B with its block) never holds the block. A DFlash2 drafter's head is such rows
-too (``dflash``: their rows alone, the head unscreened).
+column-major image (unsloth's Qwen3.5-9B with its block) never holds the block. A DFlash2 drafter's head (``dflash``)
+is such rows of the screened head's plane (its logits estimates: the drafter's top candidates), the exact rows where the
+head is not screened.
 
 Column-major (``decode.image``: a column's regions in step order, each normed phase's norm-weight objects before its
 tiles, data region "<name>_norm") when every region's decode K groups are whole chunk groups of the image
@@ -172,21 +173,20 @@ class QwenImage(RotatedImage, MoeImage, TileImage):
         lm = "output.weight" if "output.weight" in gguf else "token_embd.weight"
         # (the LM head as its high plane, the logits that matter exactly on the host: ``decode.screen``)
         screens = self.SCREEN and screened(self.qtype(lm), self.formats(), max_formats=None if eight else FILE_FORMATS)
-        if (cfg.nextn_layers == 1 and not cfg.moe and not trunk and not self.paro
-                and (dflash is not None or not screens)):  # (a drafter's head: a view of a region-major image's rows, its
-            # DFlash2 drafter's, or its MTP block's where the head is not screened; else the block drafts from a buffer of
-            # its own, ``qwen.drafter_file``)
-            self.draft_cols = self._draft_cols(self.R[self.fmt(lm)], HEAD_ROWS if mtp else DFLASH_HEAD_ROWS)
-        elif self.paro and dflash is not None and not cfg.moe:  # (a PARO checkpoint's DFlash2 drafter: its head on the
-            # screened head's plane, the logits of its drafts only)
+        if dflash is not None and not cfg.moe and not trunk and (self.paro or screens):  # (a DFlash2 drafter's head: the
+            # first rows of each column of the screened head's plane, the logits of its drafts only)
             self.draft_cols = self._draft_cols(self.R[plane(self.qtype(lm))], DFLASH_HEAD_ROWS)
+        elif cfg.nextn_layers == 1 and not cfg.moe and not trunk and not self.paro and not screens:  # (an unscreened
+            # head: a drafter's head a view of its rows, its MTP block's or its DFlash2 drafter's; else the block drafts
+            # from a buffer of its own, ``qwen.drafter_file``)
+            self.draft_cols = self._draft_cols(self.R[self.fmt(lm)], HEAD_ROWS if mtp else DFLASH_HEAD_ROWS)
         if self.draft_cols:
             F = COLS * self.draft_cols - TABLE_ROWS
             self.fixed, self.table = (head_tokens(gguf, F) if self.n_ids == cfg.vocab_size else
                                       (np.arange(F), np.arange(F, F + TABLE_ROWS)))
             self.vocab = self.n_ids + TABLE_ROWS
         self.lm = lm
-        self.screen = screens and not (self.draft_cols and not self.paro)  # (not where a drafter reads its rows in place)
+        self.screen = screens
         assert not (self.paro and self.draft_cols) or self.screen, "a PARO checkpoint's drafter head: the screened plane"
         self._add(-1, "lm", [("lm", (lm,), self.head_rows(),
                               *((plane(self.qtype(lm)),) if self.screen or self.head_plane else ()))], H)

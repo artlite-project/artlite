@@ -105,17 +105,17 @@ def test_ref_window() -> None:
 
 
 def test_options(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The drafter of ``Qwen``'s ``spec_type`` / ``draft_model``: the DFlash2 file by default (its head the image's rows,
-    unscreened), the MTP block (from a buffer of its own: the image screens its head and holds no block), none, the file
-    given; one asked for where it cannot run says so; by default none for a file without an MTP block (unsloth's
-    UD-IQ1_M: the DFlash2 drafter's head is the MTP block's)."""
+    """The drafter of ``Qwen``'s ``spec_type`` / ``draft_model``: the DFlash2 file by default (its head the first rows of
+    the screened head's plane), the MTP block (from a buffer of its own: the image holds no block), none, the file given
+    (the head screened with each); one asked for where it cannot run says so; by default none for a file without an MTP
+    block (unsloth's UD-IQ1_M)."""
     model, path = _files()
     monkeypatch.setattr("models.qwen35.qwen.WeightBuffer", lambda image: SimpleNamespace(image=image))  # (no packing)
     for spec, draft, dflash, mtp in [("auto", None, path, None), ("draft-mtp", None, None, ""), ("none", None, None, None),
                                      ("auto", path, path, None)]:
         q = Qwen(model, spec_type=spec, draft_model=draft)
         img = q.weights.image
-        assert (q.dflash, q.mtp, img.mtp_layer, img.screen) == (dflash, mtp, -1, dflash is None), spec
+        assert (q.dflash, q.mtp, img.mtp_layer, img.screen) == (dflash, mtp, -1, True), spec
     with pytest.raises(ValueError, match="images in prompts"):
         Qwen(model, mmproj="mmproj.gguf", spec_type="draft-dflash")
     with pytest.raises(ValueError, match="a draft-dflash drafter, not draft-mtp"):
@@ -140,6 +140,7 @@ class _Npu:
         self.d = DFlashOverlay(self.target, GGUFFile(path))
         self.d.load()
         self.head = self.d.head.block("lm").rows.reshape(-1).copy()
+        self.plane = self.d.head.block("lm").fmt == "Q6_KH"  # (the screened head's plane)
 
     def taps(self, rows: np.ndarray) -> None:
         """Rows (S, taps, hidden) as a step of S slots leaves them in the model's activations."""
@@ -280,7 +281,7 @@ def test_block(npu: _Npu, P: int) -> None:
     d = npu.d
     d.reset()
     _inject(npu, taps, None)
-    rf = dflash_ref.DFlash(path, model, P + 8, head=npu.head)
+    rf = dflash_ref.DFlash(path, model, P + 8, head=npu.head, plane=npu.plane)
     rf.inject(taps, np.arange(P))
     emb = _emb(rf, ids[P])
     d.step(0, 0, P, emb, P)
@@ -618,7 +619,7 @@ def test_record_edges(app: tuple[NpuQwen, BpeTokenizer], n: int) -> None:
     m.forward(ids[:n])
     d = m.dflash
     head = d.table.ids
-    rf = dflash_ref.DFlash(path, model, n + 8, head=head)
+    rf = dflash_ref.DFlash(path, model, n + 8, head=head, plane=d.head.block("lm").fmt == "Q6_KH")
     rf.inject(np.ascontiguousarray(g.dflash("taps"))[:n], np.arange(n))
     emb = _emb(rf, ids[n])
     m._inject()
