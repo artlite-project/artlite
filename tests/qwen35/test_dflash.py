@@ -382,8 +382,10 @@ def test_prefill(n: int, kind: str) -> None:
         ek = [rel_max(x, y) for x, y in zip(ka, kb, strict=True)]
         ev = [rel_max(x, y) for x, y in zip(va, vb, strict=True)]
         # (the 98th percentiles follow the unstable tokens: the decode GEMV's fp32 summation order alone moves K's at 301
-        # tokens from 0.070 to 0.080, the model's KL against llama.cpp the same, 0.0040)
-        assert np.quantile(ek, 0.98) < 0.09 and np.quantile(ev, 0.98) < 0.15, (np.quantile(ek, 0.98), np.quantile(ev, 0.98))
+        # tokens from 0.070 to 0.080, the model's KL against llama.cpp the same, 0.0040; DSpine's designs of 16 slots sum
+        # in K groups of 2048: 0.091)
+        tk = 0.1 if kind == "dspine" else 0.09
+        assert np.quantile(ek, 0.98) < tk and np.quantile(ev, 0.98) < 0.15, (np.quantile(ek, 0.98), np.quantile(ev, 0.98))
         if n & 7:
             for part in (0, 2):
                 assert rel_max(oa[part + (r & 1)][:, :n & 7], ob[part + (r & 1)][:, :n & 7]) < 0.08
@@ -466,6 +468,8 @@ def test_branch(app: tuple[NpuQwen, BpeTokenizer]) -> None:
     a tie."""
     m, tk = app
     ov = m.overlay
+    if not ov.can_branch:
+        pytest.skip("a design of 16 slots (DSpine's): no sibling branches")
     rng = np.random.default_rng(5)
     text = _tokens(m.gguf.path, 1200)
 
@@ -662,7 +666,7 @@ def test_prompt_cache(app: tuple[NpuQwen, BpeTokenizer]) -> None:
     greedy = Sampling(greedy=True)
 
     def block() -> tuple[torch.Tensor, np.ndarray]:
-        x = np.stack([m._rows([cont[-1]])[0], *[m._mask] * 7])
+        x = np.stack([m._rows([cont[-1]])[0], *[m._mask] * (d.block - 1)])
         m._inject()
         d.step(0, 0, m.position, x, m.position, anchor=cont[-1])
         fixed = np.setdiff1d(np.arange(d.vocab), d.table.rows)

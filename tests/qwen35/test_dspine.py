@@ -238,37 +238,3 @@ def test_block(npu: _Npu, P: int) -> None:
     for i, t in enumerate(drafts, 1):
         c = 0 if i == 1 else list(cand[i - 1]).index(drafts[i - 2])
         assert t in cand[i] and score[i, c].max() - score[i, c, list(cand[i]).index(t)] < 1, (i, drafts)
-
-
-@pytest.mark.parametrize("P", [80, 301])
-def test_block16(npu: _Npu, P: int) -> None:
-    """A block of 16 (two passes of 8: the first's rows written back as the window of the second, its slot 7's code the second's
-    slot 0's predecessor) on llama.cpp's taps of an essay against the reference's block of 16: as ``test_block``, 15 drafts; then
-    a block of 8 at the same position is the first 8 rows (the write-back left the sequence's records as they were)."""
-    model, path = _files()
-    ids = _tokens(model, P + 16)
-    d = npu.d
-    G = golden(model, ids, ubatch=len(ids), layers=tuple(t - 1 for t in d.cfg.taps), names="l_out", logits="none")
-    taps = np.asarray(bf16_round(np.stack([np.asarray(G["l_out", t - 1], np.float32)[:P] for t in d.cfg.taps], 1)), np.float32)
-    d.reset()
-    _inject(npu, taps, None)
-    rf = dspine_ref.DSpine(path, model, P + 16, head=npu.head, plane=npu.plane)
-    rf.inject(taps, np.arange(P))
-    emb = _emb(rf, ids[P], 16)
-    d.step(0, 0, P, emb, P, anchor=ids[P])
-    out = rf.block(emb, P, ids[P])
-    logits = d.logits(16).astype(np.float32)
-    raw, rms, q = d.gates(16)
-    L = d.cfg.layers - 1
-    assert rel_max(logits, out["logits"]) < 0.035
-    assert rel_max(raw, out[f"raw-{L}"]) < 0.03 and rel_max(rms, out["rms"]) < 0.02 and rel_max(q[1:], out["q"][1:]) < 0.05
-    top = [len(set(np.argsort(-logits[s])[:16].tolist()) & set(np.argsort(-out["logits"][s])[:16].tolist())) for s in range(1, 16)]
-    assert min(top) >= 14, top
-    drafts = d.selector.walk(d.logits(16), (raw, rms, q), ids[P], npu.head, 15, set())
-    cand, score = rf.lattice(out, ids[P])
-    for i, t in enumerate(drafts, 1):
-        c = 0 if i == 1 else list(cand[i - 1]).index(drafts[i - 2])
-        assert t in cand[i] and score[i, c].max() - score[i, c, list(cand[i]).index(t)] < 1, (i, drafts)
-    first = logits[:8].copy()
-    d.step(0, 0, P, emb[:8], P, anchor=ids[P])
-    assert np.array_equal(d.logits().astype(np.float32), first)

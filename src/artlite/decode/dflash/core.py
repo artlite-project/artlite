@@ -40,9 +40,17 @@ core's place: res as the conv core's, the attention core causal in its open pair
 - ``RS_MSG``: the payload [b | sp | vp] fp32 of the column's ``RQ`` rank dims (the gate's bias, the anchor's G_p and A of its code),
   then the gate rows [slot 8][q RQ | s RQ | v RQ] bf16 (the pack phase's), then the columns' sums of squares [column 8][slot 8]:
   one D object of m_t = sigmoid(q_t + s_(t - 1) + b) v_(t - 1) rms_t ([k block RQ / 8][slot 8][8] bf16; slot 0, the anchor's
-  row, none; slot 1's predecessor the anchor), the write phase's x. Each keeps its slot 7's s, v rows as the layer's carry
-  (``M_CVL``); a block of 16 runs as two passes of 8 (``overlay.DSpineOverlay``), whose second (``M_CVC``) gives slot 0 the
-  carry as its predecessor and slot 1 slot 0's.
+  row, none; slot 1's predecessor the anchor), the write phase's x.
+
+On the decode design of 16 slots (``DFlashShape(slots=16)``, ``overlay.DSpine16Overlay``: a block of 16 in one pass) the
+residual lives in the memtile, as the model's does (``decode.design``'s "Designs of 16 slots"), and the residual core keeps
+two jobs:
+
+- ``RS_SQ``: the input objects of a phase flagged F_SQ (the read: x of the layer's output) squared into the slots' sums by
+  lane (fp32 [128], from its first K group on): every column sees the whole input, so no column sums are exchanged;
+- ``RS_MSG`` of the block's 16 rows at once: the payload [b | sp | vp], the gate rows [slot 16][q | s | v] in two objects,
+  then (``M_CVNE``) D objects of m, write's x [k block RQ / 8][slot sp][8] bf16 (``M_CVC``: the rows; slot 1's predecessor
+  the anchor).
 """
 
 import numpy as np
@@ -58,7 +66,7 @@ from artlite.decode.attn256 import (  # (POS_PER_GROUP: an A object of the ring:
 )
 from artlite.decode.design import DecodeOverlayOperator, _Streams
 from artlite.decode.kv import Records
-from artlite.decode.protocol import C_LEN, M_MODEL, META, PHASE, XMETA, XPAY
+from artlite.decode.protocol import C_LEN, M_MODEL, META, PHASE, W_IN, XMETA, XPAY, max_k_of
 from artlite.model_config import DFlashConfig, DSpineConfig
 from artlite.operators import templating
 from artlite.operators.bfp16 import PANEL_BYTES
@@ -79,7 +87,7 @@ PAIR = 2 * REC_K  # a pair of records
 PO = 288  # an octet's P panels of 4 records
 CHUNK = 4 * PO  # the 4 octets' P panels of 4 records
 CV_LOAD, CV_IN, CV_OUT = range(3)
-RS_LOAD, RS_ADD, RS_MSG = range(3)  # (a DSpine drafter's residual core)
+RS_LOAD, RS_ADD, RS_MSG, RS_SQ = range(4)  # (a DSpine drafter's residual core)
 D_BYTES = 2048  # a conv core's D object: 16 k blocks of x (a residual core's: ``D_SPINE``, 4: the columns' sums of squares, one
 # such object each, are one X object's payload)
 D_SPINE = 512
@@ -87,17 +95,16 @@ D_SPINE = 512
 # object (``ATT``: ``decode.attn256.F_ATT``)
 CONV = XMETA.kind("dflash conv")
 F_CV = CONV.flag("F_CV", 11)  # M_FLAGS of a conv core's object
+F_SQ = CONV.flag("F_SQ", 17)  # (16 slots) a main phase whose input objects the residual core sums the slots' squares of (RS_SQ)
 M_CVOP, M_CVNE = CONV.words("M_CVOP M_CVNE", at=M_MODEL)
-# (RS_MSG) the layer (its carry: the slot 7 rows of s, v the layer's last RS_MSG had) and whether slot 0 continues a block from
-# the carry (a block of 16's second pass of 8: slot 0's predecessor the first pass's slot 7)
-M_CVL, M_CVC = CONV.words("M_CVL M_CVC")
+M_CVC = CONV.word("M_CVC")  # (16 slots: RS_MSG) the block's rows
 ATT = XMETA.kind("dflash attention")
-# (M_INJ: 0 a block, 1 an injection of a verify's rows, 2 one of a block's own rows from its q objects: a block of 16's first
-# pass written back as the sequence's, its second pass's window)
+# (M_INJ: 0 a block, 1 an injection of a verify's rows, 2 one of a block's own rows from its q objects: a block of 16's part a
+# written back as the sequence's, part b's window, ``overlay.DSpine16Overlay``)
 M_POS, M_INJ, M_KEEP, M_ANOBJ, M_G0 = ATT.words("M_POS M_INJ M_KEEP M_ANOBJ M_G0", at=M_MODEL + 2)
 # conv core state words (the first ones are trip counts of its program)
 CONV_STATE = WordMap("conv core state", 16)
-V_NSKIP, V_NOBJ, V_NE, V_OP, V_I, V_IE, V_L, V_C = CONV_STATE.common.words("V_NSKIP V_NOBJ V_NE V_OP V_I V_IE V_L V_C", at=0)
+V_NSKIP, V_NOBJ, V_NE, V_OP, V_I, V_IE, V_C, V_SP = CONV_STATE.common.words("V_NSKIP V_NOBJ V_NE V_OP V_I V_IE V_C V_SP", at=0)
 # attention core state words (the first ones are trip counts of its program)
 STATE_WORDS = 32
 STATE = WordMap("attention core state", STATE_WORDS)
@@ -130,11 +137,13 @@ class DFlashShape:
     size: the drafter's head reads the model's LM tiles); ``max_chunk``, ``max_padding``: the model's prefill chunks' and
     their padding rows' at most (the ring's room: Flint's chunks of up to 8192 tokens and 2048 of padding). A DSpine
     drafter's (``spine``): the residual core's sizes (``d_bytes`` its D objects, ``rq`` a column's rank dims), no conv, a
-    causal block of 8 of its positions."""
+    causal block of 8 of its positions (``slots`` 16: the residual core of a design of 16 slots, the module docstring)."""
 
     def __init__(self, cfg: DFlashConfig | DSpineConfig, *, a_bytes: int = OBJ_BYTES, max_chunk: int = MAX_CHUNK,
-                 max_padding: int = MAX_PADDING):
+                 max_padding: int = MAX_PADDING, slots: int = 8):
         self.spine = isinstance(cfg, DSpineConfig)
+        self.slots = slots
+        assert slots == 8 or self.spine, slots
         assert cfg.head_dim == HD and cfg.kv_heads == COLS and cfg.heads == QC * COLS and cfg.hidden % (COLS * 32) == 0
         self.h8 = cfg.hidden // COLS
         self.xk = self.h8 // 8
@@ -169,8 +178,11 @@ class DFlashShape:
         core's: state words, res, an RS_MSG's constants, gate rows and the columns' sums of squares, the messages)."""
         if self.spine:
             rq = self.rq
+            if self.slots == 16:  # (the residual in the memtile: RS_SQ and RS_MSG alone, 16 rows at once)
+                return regions([("st", 4 * 16), ("cs", 4 * 3 * rq), ("rows", 2 * 16 * 3 * rq), ("sq", 4 * 128),
+                                ("m", 4 * 16 * rq)])
             return regions([("st", 4 * 16), ("res", 4 * 8 * 8 * self.xk), ("cs", 4 * 3 * rq), ("rows", 2 * 8 * 3 * rq),
-                            ("psq", 4 * 8 * COLS), ("m", 4 * 8 * rq), ("carry", 2 * 2 * rq * self.cfg.layers)])
+                            ("psq", 4 * 8 * COLS), ("m", 4 * 8 * rq)])
         return regions([("st", 4 * 16), ("res", 4 * 8 * 8 * self.xk), ("cs", 2 * 3 * self.h8), ("dyn", 2 * 8 * self.dyn_rows),
                         ("ir", 4 * 64)])
 
@@ -192,10 +204,11 @@ class DFlashShape:
                  PAIR=PAIR, REC_K=REC_K, REC_V=REC_V, ROWS_B=ROWS_B, OPEN_BYTES=OPEN_BYTES, C_LEN=C_LEN, eps=repr(self.eps),
                  WINDOW=self.window, META=META, XPAY=XPAY, H8=self.h8, XK=self.xk, NX_PER_NORM=nx_per_norm, GROUPS=self.groups,
                  DYN_ROWS=self.dyn_rows, H=self.cfg.hidden,
-                 NO_OBJ=NE_BLOCK, NE_INJ=NE_INJ, CV_LOAD=CV_LOAD, CV_IN=CV_IN, CV_OUT=CV_OUT,
+                 NO_OBJ=NE_BLOCK, NE_INJ=NE_INJ, CV_LOAD=CV_LOAD, CV_IN=CV_IN, CV_OUT=CV_OUT, SLOTS=self.slots,
                  **consts())
         if self.spine:
-            v |= {"RQ": self.rq, "DK": self.dk, "DB": self.d_bytes, "RS_LOAD": RS_LOAD, "RS_ADD": RS_ADD, "RS_MSG": RS_MSG, "COLS": COLS}
+            v |= {"RQ": self.rq, "DK": self.dk, "DB": self.d_bytes, "RS_LOAD": RS_LOAD, "RS_ADD": RS_ADD, "RS_MSG": RS_MSG, "COLS": COLS,
+                  "RS_SQ": RS_SQ, "W_IN": W_IN}
             return _RES.render(**v) + _ATT.render(**v, CAUSAL=True)
         return _CONV.render(**v) + _ATT.render(**v, CAUSAL=False)
 
@@ -212,10 +225,15 @@ class DFlashOperator(DecodeOverlayOperator):
     CONV_ROW, ATTN_ROW = 2, 5
     CONV_AT = REGION  # (the conv workspace: regions 1 .. 3, below the helper's scratch)
 
-    def __init__(self, *, hidden: int, rows: dict[str, int], shape: DFlashShape, tile_bytes: int = OBJ_BYTES, eps: float = 1e-6):
+    def __init__(self, *, hidden: int, rows: dict[str, int], shape: DFlashShape, tile_bytes: int = OBJ_BYTES, eps: float = 1e-6,
+                 slots: int = 8, paged: tuple[str, ...] = (), rows_bytes: int = 0):
+        """slots 16 (a DSpine drafter's block of 16 in one pass, ``overlay.DSpine16Overlay``): the design of 16 slots (its
+        row windows' memtile rows buffer of ``rows_bytes``; ``paged`` formats), the residual in the memtile."""
         self.shape = shape
         self.relay = True
-        super().__init__(hidden=hidden, rows=rows, tile_bytes=tile_bytes, eps=eps, nsb=4, slots=8, packed=True, bcast=True)
+        kw = {"max_k": max_k_of(16), "rows_bytes": rows_bytes} if slots == 16 else {}
+        super().__init__(hidden=hidden, rows=rows, tile_bytes=tile_bytes, eps=eps, nsb=4, slots=slots, packed=True, bcast=True,
+                         paged=paged, **kw)
 
     def _extra_src(self, p: str) -> str:
         W = self.workspace()

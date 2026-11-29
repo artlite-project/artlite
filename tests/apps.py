@@ -103,7 +103,7 @@ def _qwen_drafts(path: str, dflash: bool, spine: bool = False) -> AppBuild:
     """A dense qwen35 file with an MTP block (Qwen3.8 27B: a design of 8 slots, the one-pass attention) as its app
     builds it: the file's own block as the drafter, or (``dflash``) its DFlash2 drafter's file
     (``model_config.qwen_dflash_of``, the app's default where there is one; ``spine``: its DSpine drafter's,
-    ``model_config.qwen_dspine_of``) on a separate design beside the model's."""
+    ``model_config.qwen_dspine_of``: both on the design of 16 slots) on a separate design beside the model's."""
     from artlite.model_config import QwenConfig
     from models.qwen35.draft import QwenDraft, draft_formats, draft_gate_up
     from models.qwen35.image import QwenImage
@@ -124,8 +124,12 @@ def _qwen_drafts(path: str, dflash: bool, spine: bool = False) -> AppBuild:
         return _built([ov.op, pf.lib], pf, ov)
     if (file := (qwen_dspine_of if spine else qwen_dflash_of)(path)) is None:
         pytest.skip(f"no {'DSpine' if spine else 'DFlash2'} drafter of {path}")
-    image = QwenImage(gguf, cfg, mtp=False, dflash=dflash_taps(file), eight=drafts_eight(gguf, cfg))
-    ov = QwenOverlay(gguf, max_positions=4096, image=image, drafts=True)
+    if spine:  # (the model on the design of 16 slots, the drafter too: ``NpuQwen``'s)
+        image = QwenImage(gguf, cfg, mtp=False, dflash=dflash_taps(file), sixteen=True, tails=False)
+        ov = QwenOverlay(gguf, max_positions=4096, image=image, drafts=True, slots=16)
+    else:
+        image = QwenImage(gguf, cfg, mtp=False, dflash=dflash_taps(file), eight=drafts_eight(gguf, cfg))
+        ov = QwenOverlay(gguf, max_positions=4096, image=image, drafts=True)
     drafter = block_drafter(ov, file)
     pf = QwenPrefill(ov, draft=None, dflash=drafter)
     return _built([ov.op, drafter.op, pf.lib], pf, ov)

@@ -270,6 +270,8 @@ class Sequence:
 class OverlayDevice:
     """The compiled decode design on the NPU and its host buffers."""
 
+    _last_prog: ClassVar[object] = None  # (the hardware context of this process's last overlay dispatch: ``set_prologue``)
+
     def __init__(self, op: OverlayOperator, *, device: object = None):
         """device: an ``artlite.Device`` to share (buffers of both designs, one per hardware context). An op that
         another OverlayDevice attached keeps its program: the devices' dispatches share its hardware context (a
@@ -307,9 +309,9 @@ class OverlayDevice:
     def set_prologue(self, words: np.ndarray) -> None:
         """A transaction run before the next dispatch whenever the array may have lost the state the design keeps on it
         beyond its configuration (code pages' stores: ``paging.Store``): another hardware context ran on the device, of
-        this process (its owner then sets ``stale``) or of another (the NPU's turn says so: ``npu_turn``), or the
-        device's last dispatch ended ``IDLE_S`` ago (the NPU powered down since: the context comes back with its
-        configuration alone). Stale from here on."""
+        this process (another overlay device's: noticed, ``_last_prog``; any other's: its owner then sets ``stale``) or
+        of another (the NPU's turn says so: ``npu_turn``), or the device's last dispatch ended ``IDLE_S`` ago (the NPU
+        powered down since: the context comes back with its configuration alone). Stale from here on."""
         self._prologue = Transaction(self, words)
         self.stale = True
 
@@ -321,9 +323,11 @@ class OverlayDevice:
     def _fresh(self) -> None:
         """(In the NPU's turn, before a dispatch.)"""
         turns = _native.turn_foreign()
+        other = OverlayDevice._last_prog not in (None, self._prog)
+        OverlayDevice._last_prog = self._prog
         if self._prologue is not None:
             idle = portable.uptime() - self._last >= IDLE_S
-            if self.stale or idle or turns != self._turns:
+            if self.stale or idle or turns != self._turns or other:
                 self.stale = False
                 try:
                     for _ in range(portable.WAKE_DISPATCHES if idle else 1):

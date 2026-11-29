@@ -67,9 +67,6 @@ from artlite.decode.attn256_steps import AttentionSteps, pass_subs
 from artlite.decode.design import PG_ONE_CHANNEL, WIN_FLOATS
 from artlite.decode.model import CacheRows, ModelOverlay, Snapshot, StepKey, host_bytes, paged_formats
 from artlite.decode.protocol import (
-    BC_COL,
-    BC_ID,
-    C_LEN,
     F_EMITR,
     F_GU,
     F_MSG,
@@ -86,7 +83,6 @@ from artlite.decode.protocol import (
     OBJ_K,
     XB,
     XPAY,
-    input_fill,
     max_k_of,
 )
 from artlite.decode.screen import Screen, Screened
@@ -282,6 +278,9 @@ class QwenOverlay(ParoSteps, ModelOverlay):
     # Layout
     # ------------------------------------------------------------------
 
+    def _flags(self, L: int, name: str) -> int:
+        return self.flags[name]
+
     def _groups(self, L: int, name: str, S: int) -> list[mp.Group]:
         if self.paro:
             return self.paro_groups(L, name, S)
@@ -309,63 +308,8 @@ class QwenOverlay(ParoSteps, ModelOverlay):
     def _meta_writes(self, S: int) -> list[tuple[int, np.ndarray]]:
         """(and an MoE model's: per layer its route object's and expert objects' templates, the combine's; 16 slots: the LM
         head's ranges', ``_lm_ranges``)"""
-        out = super()._meta_writes(S)
-        if len(self.lm_ranges) > 1:
-            region, sp = self.image.region(-1, "lm"), self._sp(S, (-1, "lm"))
-            for j, (t0, m) in enumerate(self.lm_ranges):
-                for g, gr in enumerate(mp.groups(mp.row_range(region, t0, m), self.flags["lm"], S, slots=self.SLOTS)):
-                    gr.meta[M_SP] = sp
-                    out.append((self.lm_meta + (j * len(self.inp[(-1, "lm")]) + g) * XB, gr.meta.view(np.uint8)))
+        out = super()._meta_writes(S) + self._lm_meta_writes(S)
         return out + self.moe_steps.meta_writes(S) if self.moe else out
-
-    def _lm_ranges(self) -> None:
-        """(16 slots) The LM head's ranges of row tiles: of a head of several K groups, as many as the memtile's rows
-        buffer holds the windows of (``decode.design``'s "Row windows (16 slots)": two a tile of more than 16 rows), a
-        multiple of 64 (whole C objects of the logits); each a phase of its own metadata objects (``lm_meta``: per range
-        and K group) over the head's input."""
-        region = self.image.region(-1, "lm")
-        self.lm_ranges = [(0, region.n_rt)]
-        if self.SLOTS != 16 or len(self.inp[(-1, "lm")]) == 1:
-            return
-        R = max(self.image.R[b.fmt] for b in region.blocks)
-        per = self.op.rows_bytes // (4 * WIN_FLOATS * (2 if R > 16 else 1))
-        m = per // 64 * 64
-        assert m, (per, R)
-        self.lm_ranges = [(t, min(m, region.n_rt - t)) for t in range(0, region.n_rt, m)]
-        self.lm_meta = self._take("ACT", len(self.lm_ranges) * len(self.inp[(-1, "lm")]) * XB)
-
-    def _lm_ranged(self, seq: Sequence, S: int) -> None:
-        """(16 slots) The LM head of several K groups in its ranges (``_lm_ranges``): per range and K group its windows'
-        memtile tasks, norm-weight objects and tiles, its metadata object and the head's input x; per range the logits of
-        its rows into LOGITS."""
-        dev, region = self.dev, self.image.region(-1, "lm")
-        regs, sp = self.inp[(-1, "lm")], self._sp(S, (-1, "lm"))
-        nw = NX_PER_NORM * OBJ_K
-        for j, (t0, m) in enumerate(self.lm_ranges):
-            sub = mp.row_range(region, t0, m)
-            for gi, (rg, gr) in enumerate(zip(regs, mp.groups(sub, self.flags["lm"], 1, slots=self.SLOTS), strict=True)):
-                for c in range(COLS):
-                    if gr.meta[M_WIN]:
-                        self.op.win_tasks(seq, c, sub, gr.meta)
-                    seq.fill("A", c, dev.address("NORM", self.norm_off[(-1, "output_norm")] + 2 * sub.kc * gr.k0),
-                             -(-gr.K // nw) * self.T, (self.T // 16, 4, self.T // 16, nw // 2))
-                    for o, n, dims, rep, it in mp.a_reads(sub, c, gr):
-                        seq.fill("A", c, dev.address("W", o), n, dims, rep, it)
-                if j == 0 and gi == 0:
-                    seq.sync()  # (its producers' drains)
-                nbytes, dims = input_fill(rg.K, sp, self.SLOTS)
-                meta = self.lm_meta + (j * len(regs) + gi) * XB
-                for at, n, d in ((meta, XB, None), (rg.off + XPAY, nbytes - XB, dims)):
-                    if self.op.bcast:  # (``decode.design``'s "Broadcast inputs")
-                        seq.fill("X", BC_COL, dev.address("ACT", at), n, d, packet=BC_ID)
-                        continue
-                    for c in range(COLS):
-                        seq.fill("X", c, dev.address("ACT", at), n, d)
-            per, R = self.vocab // COLS, sub.blocks[0].R
-            nv = mp.valid_rows(sub)[0]
-            for c in range(COLS):
-                seq.drain("C", c, dev.address("LOGITS", 2 * (per * c + t0 * R)), S * 2 * nv,
-                          (C_LEN // 2, S, self.vocab // 2, C_LEN // 2))
 
     def _phases(self) -> list[tuple[int, str]]:
         if self.paro:
@@ -701,7 +645,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             self._phase(seq, (L, "gate_up"), S, (L, "down"))
             self._phase(seq, (L, "down"), S, nxt)
         if lm and len(self.lm_ranges) > 1:
-            self._lm_ranged(seq, S)
+            self._lm_ranged(seq, S, self.norm_off[(-1, "output_norm")])
         elif lm:
             self._phase(seq, (-1, "lm"), S, "LOGITS")
         seq.sync(fills=True)
@@ -745,7 +689,14 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             self.ends = ends
 
     def prepare(self, S: int, logits: bool = True, start: int | None = None) -> None:
-        """(chunkwise: the steps that end their block and those that do not)"""
+        """(chunkwise: the steps that end their block and those that do not; a design of 16 slots: a step of more than
+        8 its two parts', all 16 slots, ``_step_parts``)"""
+        if self.SLOTS == 16 and S > 8:
+            self._mode(start)
+            self._meta_of(16)
+            self.ends = True
+            self._transaction(self._key(16, logits, pass_subs(2)))
+            return
         for ends in (True, False) if self.blocks else (True,):
             self.ends = ends
             super().prepare(S, logits, start)
@@ -1024,6 +975,9 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             return
         if self.image.column_major:
             self._weight_run(seq, [(-1, "lm")])
+        if len(self.lm_ranges) > 1:  # (16 slots: ``ModelOverlay._lm_ranged``)
+            self._lm_ranged(seq, 1, self.norm_off[(-1, "output_norm")])
+            return
         self._phase(seq, (-1, "lm"), 1, "LOGITS")
 
     def logits_of(self, x: np.ndarray) -> np.ndarray:

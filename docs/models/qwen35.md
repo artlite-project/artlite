@@ -22,6 +22,7 @@ $ARTLITE_MODELS_DIR/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-IQ4_XS.gguf         
 $ARTLITE_MODELS_DIR/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-IQ3_XXS.gguf          (smaller ones, with IQ1_S and IQ1_M tensors;
 $ARTLITE_MODELS_DIR/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-IQ1_M.gguf             UD-IQ1_M without an MTP layer)
 $ARTLITE_MODELS_DIR/z-lab/Qwen3.8-27B-DFlash2-GGUF/Qwen3.8-27B-DFlash2-Q4_K_M.gguf   (its DFlash2 drafter, optional, the default where it is here)
+$ARTLITE_MODELS_DIR/aj9o9/Qwen3.8-27B-DSpine-b16-GGUF/Qwen3.8-27B-DSpine-b16-Q4_K_M.gguf  (its DSpine drafter, optional: -md)
 $ARTLITE_MODELS_DIR/lmstudio-community/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf     (the development model)
 $ARTLITE_MODELS_DIR/unsloth/Qwen3.5-9B-MTP-GGUF/Qwen3.5-9B-Q4_K_M.gguf            (with its MTP layer)
 $ARTLITE_MODELS_DIR/lmstudio-community/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-Q4_K_M.gguf
@@ -262,6 +263,16 @@ layer (32K-token prompts: 6.73 against 6.64 tokens/s on three prompts) and sligh
 (11.8 against 11.6), whose text reaches back past its window. It takes no drafts from the context: wherever the context
 could guess, the block already does. A prompt cache's checkpoints hold its cache (27 MB each). A model with images (an
 mmproj file) drafts without it: its positions in an image are not the drafter's.
+
+Qwen3.8-27B also drafts with Tencent's DSpine block drafter (`-md` its GGUF, Ajay9o9's conversion above;
+`artlite/decode/dflash/`'s `DSpine16Overlay`). Its blocks are 16 positions long, so the model runs its design of 16 slots
+(a round verifies up to 15 drafts; a step of 9 to 16 tokens takes ~1.2x one of 8) and the drafter that design too: one
+dispatch of ~31 ms a round. Its cache takes the model's hidden states at layers 2, 17, 32, 47 and 62 of the last 8192
+positions; its head is the screened head's plane, as DFlash2's. A round verifies as many of the 15 drafts as pay at the
+measured step times. On 256 greedy tokens after short prompts it is ahead of DFlash2 on code (25.2 against 23.0
+tokens/s) and about even on math (19.0 against 18.7), behind on prose (essays 6.6 against 7.4, general text 9.0 against
+9.6): at an equal count of drafts this file's DFlash2 is the more accurate, and DSpine gains where its chains run past 8
+tokens.
 
 Every qwen35 model, with a drafter or not, also takes draft tokens from the prompt where the text repeats it
 (`models/drafts.py`, [artlite-cli](../cli.md#text)); a step of them leaves the GDN states uncommitted as a drafter's

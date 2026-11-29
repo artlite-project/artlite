@@ -39,14 +39,19 @@ from ..operators.util import rup
 from ..overlay import OverlayDevice, Sequence, Transaction, Transactions, WeightBuffer
 from ..txn import HardwareLimitError
 from . import phases as mp
+from .design import WIN_FLOATS
 from .head import LogitsOrder
-from .image import TileImage
+from .image import Region, TileImage
 from .protocol import (
     BC_COL,
     BC_ID,
     C_LEN,
     DIMS_OBJ,
+    M_SP,
+    M_WIN,
     META,
+    NX_PER_NORM,
+    OBJ_K,
     STAGED_X,
     XB,
     XPAY,
@@ -557,6 +562,70 @@ class ModelOverlay:
         per = self.vocab // COLS
         seq.drain("C", c, self.dev.address("LOGITS", 2 * per * c), S * 2 * per,
                   (C_LEN // 2, S, self.vocab // 2, C_LEN // 2))
+
+    def _lm_region(self) -> Region:
+        """The LM head's tile region."""
+        return self.image.region(-1, "lm")
+
+    def _lm_ranges(self) -> None:
+        """(16 slots) The LM head's ranges of row tiles: of a head of several K groups, as many as the memtile's rows
+        buffer holds the windows of (``decode.design``'s "Row windows (16 slots)": two a tile of more than 16 rows), a
+        multiple of 64 (whole C objects of the logits); each a phase of its own metadata objects (``lm_meta``: per range
+        and K group) over the head's input."""
+        region = self._lm_region()
+        self.lm_ranges = [(0, region.n_rt)]
+        if self.SLOTS != 16 or len(self.inp[(-1, "lm")]) == 1:
+            return
+        R = max(b.R for b in region.blocks)
+        per = self.op.rows_bytes // (4 * WIN_FLOATS * (2 if R > 16 else 1))
+        m = per // 64 * 64
+        assert m, (per, R)
+        self.lm_ranges = [(t, min(m, region.n_rt - t)) for t in range(0, region.n_rt, m)]
+        self.lm_meta = self._take("ACT", len(self.lm_ranges) * len(self.inp[(-1, "lm")]) * XB)
+
+    def _lm_meta_writes(self, S: int) -> list[tuple[int, np.ndarray]]:
+        """(16 slots) The LM head's ranges' metadata objects for S slots (``_lm_ranges``): (ACT offset, bytes) each."""
+        if len(self.lm_ranges) < 2:
+            return []
+        region, sp, out = self._lm_region(), self._sp(S, (-1, "lm")), []
+        for j, (t0, m) in enumerate(self.lm_ranges):
+            for g, gr in enumerate(mp.groups(mp.row_range(region, t0, m), self._flags(-1, "lm"), S, slots=self.SLOTS)):
+                gr.meta[M_SP] = sp
+                out.append((self.lm_meta + (j * len(self.inp[(-1, "lm")]) + g) * XB, gr.meta.view(np.uint8)))
+        return out
+
+    def _lm_ranged(self, seq: Sequence, S: int, norm: int, buf: str = "W") -> None:
+        """(16 slots) The LM head of several K groups in its ranges (``_lm_ranges``): per range and K group its windows'
+        memtile tasks, norm-weight objects (from NORM offset ``norm``) and tiles (in ``buf``), its metadata object and the
+        head's input x; per range the logits of its rows into LOGITS."""
+        dev, region = self.dev, self._lm_region()
+        regs, sp = self.inp[(-1, "lm")], self._sp(S, (-1, "lm"))
+        nw = NX_PER_NORM * OBJ_K
+        for j, (t0, m) in enumerate(self.lm_ranges):
+            sub = mp.row_range(region, t0, m)
+            for gi, (rg, gr) in enumerate(zip(regs, mp.groups(sub, self._flags(-1, "lm"), 1, slots=self.SLOTS), strict=True)):
+                for c in range(COLS):
+                    if gr.meta[M_WIN]:
+                        self.op.win_tasks(seq, c, sub, gr.meta)
+                    seq.fill("A", c, dev.address("NORM", norm + 2 * sub.kc * gr.k0), -(-gr.K // nw) * self.T,
+                             (self.T // 16, 4, self.T // 16, nw // 2))
+                    for o, n, dims, rep, it in mp.a_reads(sub, c, gr):
+                        seq.fill("A", c, dev.address(buf, o), n, dims, rep, it)
+                if j == 0 and gi == 0:
+                    seq.sync()  # (its producers' drains)
+                nbytes, dims = input_fill(rg.K, sp, self.SLOTS)
+                meta = self.lm_meta + (j * len(regs) + gi) * XB
+                for at, n, d in ((meta, XB, None), (rg.off + XPAY, nbytes - XB, dims)):
+                    if self.op.bcast:  # (``decode.design``'s "Broadcast inputs")
+                        seq.fill("X", BC_COL, dev.address("ACT", at), n, d, packet=BC_ID)
+                        continue
+                    for c in range(COLS):
+                        seq.fill("X", c, dev.address("ACT", at), n, d)
+            per, R = self.vocab // COLS, sub.blocks[0].R
+            nv = mp.valid_rows(sub)[0]
+            for c in range(COLS):
+                seq.drain("C", c, dev.address("LOGITS", 2 * (per * c + t0 * R)), S * 2 * nv,
+                          (C_LEN // 2, S, self.vocab // 2, C_LEN // 2))
 
     def _build(self, S: int, lm: bool, subs: tuple, b: int) -> Any:
         """The transaction of a step of S slots (``lm``: with the LM head; ``subs``: the attention's sub-steps; ``b``: which

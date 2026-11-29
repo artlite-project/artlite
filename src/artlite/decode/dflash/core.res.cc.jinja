@@ -7,10 +7,11 @@ namespace {
 {% set sig = km.sigmoid(16, prec="bf16") %}
 {{ sig.src }}
 
-// m (fp32 [slot 8][RQ]): m_t = sigmoid(q_t + s_(t - 1) + b) v_(t - 1) rms_t for t >= t0 (slot t0's predecessor: cs' sp, vp; t0 1:
-// m_0 = 0, t0 0: a second pass, slot 0's predecessor the carry); rms_t from the columns' sums of squares psq [column][slot 8]
+{% if SLOTS == 8 %}
+// m (fp32 [slot 8][RQ]): m_t = sigmoid(q_t + s_(t - 1) + b) v_(t - 1) rms_t for t >= 1 (slot 1's predecessor: cs' sp, vp; m_0 =
+// 0); rms_t from the columns' sums of squares psq [column][slot 8]
 __attribute__((noinline)) void {{ p }}_msg(const float *__restrict cs, const bfloat16 *__restrict rows, const float *__restrict psq,
-                                           float *__restrict mm, int t0)
+                                           float *__restrict mm)
 {
     aie::vector<float, 8> acc = aie::load_v<8>(psq);
     AIE_LOOP_UNROLL_FULL
@@ -21,15 +22,15 @@ __attribute__((noinline)) void {{ p }}_msg(const float *__restrict cs, const bfl
                                                     al::inv_rms<{{ H }}, 8>(ss, 1e-30f));  // (rms of each slot)
     al::zero<{{ RQ }}, 16>(mm);
     AIE_LOOP_NO_UNROLL
-    for (int t = t0; t < 8; t++) {
+    for (int t = 1; t < 8; t++) {
         const float r = rv[t];
         const bfloat16 *__restrict qt = rows + {{ 3 * RQ }} * t, *__restrict pt = rows + {{ 3 * RQ }} * (t - 1);
         AIE_LOOP_NO_UNROLL
         for (int h = 0; h < {{ RQ }}; h += 16) {
             const aie::vector<float, 16> q = aie::accum<accfloat, 16>(aie::load_v<16>(qt + h)).template to_vector<float>();
-            const aie::vector<float, 16> s = t == t0 ? aie::load_v<16>(cs + {{ RQ }} + h)
+            const aie::vector<float, 16> s = t == 1 ? aie::load_v<16>(cs + {{ RQ }} + h)
                                                     : aie::accum<accfloat, 16>(aie::load_v<16>(pt + {{ RQ }} + h)).template to_vector<float>();
-            const aie::vector<float, 16> v = t == t0 ? aie::load_v<16>(cs + {{ 2 * RQ }} + h)
+            const aie::vector<float, 16> v = t == 1 ? aie::load_v<16>(cs + {{ 2 * RQ }} + h)
                                                     : aie::accum<accfloat, 16>(aie::load_v<16>(pt + {{ 2 * RQ }} + h)).template to_vector<float>();
             const aie::vector<bfloat16, 16> z = aie::accum<accfloat, 16>(aie::add(aie::add(q, s), aie::load_v<16>(cs + h))).template to_vector<bfloat16>();
             const aie::vector<float, 16> g = aie::accum<accfloat, 16>({{ sig }}(z)).template to_vector<float>();  // (a bf16 gate)
@@ -37,6 +38,35 @@ __attribute__((noinline)) void {{ p }}_msg(const float *__restrict cs, const bfl
         }
     }
 }
+{% else %}
+// (16 slots) m (fp32 [slot 16][RQ]) for t in 1 .. n - 1 (slot 0, the anchor's: zero; slot 1's predecessor cs' sp, vp); rms_t from
+// the read phase's sums of squares sq ([128] fp32 by an input k block's lanes: [slot 16][8] at sp 16, [k block 2][slot 8][8] at 8)
+__attribute__((noinline)) void {{ p }}_msg16(const float *__restrict cs, const bfloat16 *__restrict rows, const float *__restrict sq,
+                                             float *__restrict mm, int n, int sp)
+{
+    const aie::vector<float, 8> g0 = al::group8<false>(aie::load_v<64>(sq)), g1 = al::group8<false>(aie::load_v<64>(sq + 64));
+    const aie::vector<float, 16> ss = sp == 16 ? aie::concat(g0, g1) : aie::add(g0, g1).template grow<16>();
+    const aie::vector<float, 16> rv = al::mulff<16>(al::mulff<16>(ss, aie::broadcast<float, 16>({{ 1.0 / H }}f)),
+                                                    al::inv_rms<{{ H }}, 16>(ss, 1e-30f));  // (rms of each slot)
+    al::zero<{{ 16 * RQ }}, 16>(mm);
+    AIE_LOOP_NO_UNROLL
+    for (int t = 1; t < n; t++) {
+        const float r = rv[t];
+        const bfloat16 *__restrict qt = rows + {{ 3 * RQ }} * t, *__restrict pt = rows + {{ 3 * RQ }} * (t - 1);
+        AIE_LOOP_NO_UNROLL
+        for (int h = 0; h < {{ RQ }}; h += 16) {
+            const aie::vector<float, 16> q = aie::accum<accfloat, 16>(aie::load_v<16>(qt + h)).template to_vector<float>();
+            const aie::vector<float, 16> s = t == 1 ? aie::load_v<16>(cs + {{ RQ }} + h)
+                                                    : aie::accum<accfloat, 16>(aie::load_v<16>(pt + {{ RQ }} + h)).template to_vector<float>();
+            const aie::vector<float, 16> v = t == 1 ? aie::load_v<16>(cs + {{ 2 * RQ }} + h)
+                                                    : aie::accum<accfloat, 16>(aie::load_v<16>(pt + {{ 2 * RQ }} + h)).template to_vector<float>();
+            const aie::vector<bfloat16, 16> z = aie::accum<accfloat, 16>(aie::add(aie::add(q, s), aie::load_v<16>(cs + h))).template to_vector<bfloat16>();
+            const aie::vector<float, 16> g = aie::accum<accfloat, 16>({{ sig }}(z)).template to_vector<float>();  // (a bf16 gate)
+            aie::store_v(mm + {{ RQ }} * t + h, al::mulff<16>(al::mulff<16>(g, v), aie::broadcast<float, 16>(r)));
+        }
+    }
+}
+{% endif %}
 
 }  // namespace
 
@@ -57,19 +87,28 @@ __attribute__((minsize)) void {{ p }}_vbegin(const bfloat16 *__restrict x, int32
         st[{{ V_OP }}] = m[{{ M_CVOP }}];
         st[{{ V_I }}] = 0;
         st[{{ V_IE }}] = 0;
-        if (m[{{ M_CVOP }}] == {{ RS_MSG }}) {
-            const int L = m[{{ M_CVL }}], cont = m[{{ M_CVC }}];
-            st[{{ V_L }}] = L;
-            st[{{ V_C }}] = cont;
-            float *__restrict cs = VW(float, {{ v.cs }});
-            al::copy<{{ 3 * RQ }}, 16>(cs, (const float *)(x + {{ 2 * META }}));
-            if (cont) {  // (slot 0's predecessor: the carry, [s | v] bf16)
-                const bfloat16 *__restrict cy = VW(const bfloat16, {{ v.carry }}) + {{ 2 * RQ }} * L;
-                AIE_LOOP_NO_UNROLL
-                for (int h = 0; h < {{ 2 * RQ }}; h += 16)
-                    aie::store_v(cs + {{ RQ }} + h, aie::accum<accfloat, 16>(aie::load_v<16>(cy + h)).template to_vector<float>());
-            }
+{% if SLOTS == 16 %}
+        st[{{ V_C }}] = m[{{ M_CVC }}];  // (RS_MSG: [b | sp | vp] fp32; M_CVC the block's rows)
+        al::copy<{{ 3 * RQ }}, 16>(VW(float, {{ v.cs }}), (const float *)(x + {{ 2 * META }}));
+    } else if (!(flags & {{ F_MAIN }})) {
+        st[{{ V_NSKIP }}] = m[{{ M_SKIP }}];
+    } else if (!(flags & {{ F_LOADR }})) {  // (its input objects: of 16 / M_SP strips)
+        const int sp = m[{{ M_SP }}], lper = sp == 1 ? 4 : (sp == 2 ? 3 : (sp == 4 ? 2 : (sp == 8 ? 1 : 0)));
+        const int n = (m[{{ M_NX }}] + (1 << lper) - 1) >> lper;
+        if (flags & {{ F_SQ }}) {  // (their slots' sums of squares; from its first K group on)
+            if (!(m[{{ M_WIN }}] & {{ W_IN }}))
+                al::zero<128, 16>(VW(float, {{ v.sq }}));
+            st[{{ V_NOBJ }}] = n;
+            st[{{ V_OP }}] = {{ RS_SQ }};
+            st[{{ V_SP }}] = sp;
+        } else {
+            st[{{ V_NSKIP }}] = n;
         }
+    }
+}
+{% else %}
+        if (m[{{ M_CVOP }}] == {{ RS_MSG }})
+            al::copy<{{ 3 * RQ }}, 16>(VW(float, {{ v.cs }}), (const float *)(x + {{ 2 * META }}));
     } else if (!(flags & {{ F_MAIN }})) {
         st[{{ V_NSKIP }}] = m[{{ M_SKIP }}];
     } else if (!(flags & {{ F_LOADR }})) {  // (its input objects: of 8 / M_SP strips)
@@ -77,6 +116,7 @@ __attribute__((minsize)) void {{ p }}_vbegin(const bfloat16 *__restrict x, int32
         st[{{ V_NSKIP }}] = (m[{{ M_NX }}] + (1 << lper) - 1) >> lper;
     }
 }
+{% endif %}
 
 // The next object after an ``RS_*`` object: res (RS_LOAD), y added into res (RS_ADD), the gate rows or the columns' sums of
 // squares (RS_MSG)
@@ -87,16 +127,36 @@ __attribute__((minsize)) void {{ p }}_vobj(const bfloat16 *__restrict x, int32_t
     const int op = st[{{ V_OP }}], i = st[{{ V_I }}];
     st[{{ V_I }}] = i + 1;
     const bfloat16 *__restrict pay = x + {{ 2 * META }};
+{% if SLOTS == 16 %}
+    if (op == {{ RS_SQ }}) {  // (an input object's [k block][slot sp][8] bf16 squared into sq by lane)
+        float *__restrict sq = VW(float, {{ v.sq }});
+        aie::accum<accfloat, 64> a0(aie::load_v<64>(sq)), a1(aie::load_v<64>(sq + 64));
+        AIE_LOOP_NO_UNROLL
+        for (int k = 0; k < {{ XPAY // 256 }}; k++) {
+            const aie::vector<bfloat16, 64> x0 = aie::load_v<64>(pay + 128 * k), x1 = aie::load_v<64>(pay + 128 * k + 64);
+            a0 = aie::mac(a0, x0, x0);
+            a1 = aie::mac(a1, x1, x1);
+        }
+        aie::store_v(sq, a0.template to_vector<float>());
+        aie::store_v(sq + 64, a1.template to_vector<float>());
+        return;
+    }
+    // (RS_MSG: the gate rows [slot 16][q RQ | s RQ | v RQ] bf16 in two objects)
+    bfloat16 *__restrict rows = VW(bfloat16, {{ v.rows }});
+    if (i == 0)
+        al::copy<{{ XPAY // 2 }}, 32>(rows, pay);
+    else
+        al::copy<{{ 16 * 3 * RQ - XPAY // 2 }}, 32>(rows + {{ XPAY // 2 }}, pay);
+}
+{% else %}
     float *__restrict r = VW(float, {{ v.res }});
     if (op == {{ RS_LOAD }}) {
         al::copy<{{ XPAY // 4 }}, 16>(r + {{ XPAY // 4 }} * i, (const float *)pay);
         return;
     }
     if (op == {{ RS_MSG }}) {
-        if (i == 0) {  // (the gate rows; slot 7's s, v the layer's carry)
+        if (i == 0)  // (the gate rows)
             al::copy<{{ 8 * 3 * RQ }}, 32>(VW(bfloat16, {{ v.rows }}), pay);
-            al::copy<{{ 2 * RQ }}, 16>(VW(bfloat16, {{ v.carry }}) + {{ 2 * RQ }} * st[{{ V_L }}], pay + {{ 3 * RQ * 7 + RQ }});
-        }
         else  // ([column][{{ DB // 4 }}] fp32: the first 8 of each, a column's sums)
             AIE_LOOP_NO_UNROLL
             for (int c = 0; c < {{ COLS }}; c++)
@@ -114,6 +174,7 @@ __attribute__((minsize)) void {{ p }}_vobj(const bfloat16 *__restrict x, int32_t
         aie::store_v(r + 64 * k, a.template to_vector<float>());
     }
 }
+{% endif %}
 
 // The next D object: x of res ({{ DK }} k blocks), the slots' sums of squares of the column's res (fp32 [slot 8], an RS_ADD's one
 // more object past x's), or the messages (RS_MSG: {{ DK }} k blocks of [k block {{ RQ // 8 }}][slot 8][8] bf16 of the column's rank dims)
@@ -123,15 +184,33 @@ void {{ p }}_vout(int32_t *__restrict ws, bfloat16 *__restrict d)
     int32_t *__restrict st = VW(int32_t, {{ v.st }});
     const int e = st[{{ V_IE }}];
     st[{{ V_IE }}] = e + 1;
+{% if SLOTS == 16 %}
+    // (RS_MSG: the messages, D object e of write's x [k block {{ RQ // 8 }}][slot sp][8] bf16 of the column's rank dims)
+    float *__restrict mm = VW(float, {{ v.m }});
+    const int sp = st[{{ V_SP }}];
+    if (e == 0)
+        {{ p }}_msg16(VW(const float, {{ v.cs }}), VW(const bfloat16, {{ v.rows }}), VW(const float, {{ v.sq }}), mm, st[{{ V_C }}], sp);
+    const int nl = sp >> 3, kd = {{ DB // 128 }} >> (nl >> 1);  // (lanes of 8 slots a k block, k blocks a D object)
+    AIE_LOOP_NO_UNROLL
+    for (int k = 0; k < kd; k++)
+        AIE_LOOP_NO_UNROLL
+        for (int l = 0; l < nl; l++) {
+            const float *__restrict mk = mm + {{ 8 * RQ }} * l + 8 * (kd * e + k);
+            aie::vector<float, 64> o;
+            AIE_LOOP_UNROLL_FULL
+            for (int t = 0; t < 8; t++)
+                o.insert(t, aie::load_v<8>(mk + {{ RQ }} * t));
+            aie::store_v(d + 64 * (nl * k + l), aie::accum<accfloat, 64>(o).template to_vector<bfloat16>());
+        }
+}
+{% else %}
     const float *__restrict r = VW(float, {{ v.res }});
     if (st[{{ V_OP }}] == {{ RS_MSG }}) {
         // rms_t from the columns' sums of squares; m_t = sigmoid(q_t + s_(t - 1) + b) v_(t - 1) rms_t, the predecessor of slot 1
-        // the host's (sp, vp: a block's anchor), slot 0's own m the anchor's: zero (a second pass: slot 0's predecessor the
-        // carry; all of it before the first D object)
+        // the host's (sp, vp: a block's anchor), slot 0's own m the anchor's: zero (all of it before the first D object)
         float *__restrict mm = VW(float, {{ v.m }});
         if (e == 0)
-            {{ p }}_msg(VW(const float, {{ v.cs }}), VW(const bfloat16, {{ v.rows }}), VW(const float, {{ v.psq }}), mm,
-                        st[{{ V_C }}] ? 0 : 1);
+            {{ p }}_msg(VW(const float, {{ v.cs }}), VW(const bfloat16, {{ v.rows }}), VW(const float, {{ v.psq }}), mm);
         AIE_LOOP_NO_UNROLL
         for (int k = 0; k < {{ DK }}; k++) {
             const int kb = {{ DK }} * e + k;
@@ -158,5 +237,6 @@ void {{ p }}_vout(int32_t *__restrict ws, bfloat16 *__restrict d)
     for (int k = 0; k < {{ DK }}; k++)
         aie::store_v(d + 64 * k, aie::accum<accfloat, 64>(aie::load_v<64>(r + 64 * k)).template to_vector<bfloat16>());
 }
+{% endif %}
 
 }  // extern "C"

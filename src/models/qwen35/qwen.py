@@ -54,7 +54,7 @@ from collections.abc import Callable, Iterator
 
 import numpy as np
 
-from artlite.decode.dflash.overlay import DFlashOverlay, DSpineOverlay
+from artlite.decode.dflash.overlay import DFlashOverlay, DSpine16Overlay, DSpineOverlay
 from artlite.gguf_model import GGUFFile
 from artlite.hf_model import open_mmproj, open_weights
 from artlite.model_config import ClipConfig, DFlashConfig, DSpineConfig, QwenConfig, qwen_dflash_of, qwen_mtp_of
@@ -115,10 +115,19 @@ def dflash_taps(path: str | None) -> tuple[int, ...] | None:
     return (DSpineConfig if DSpineConfig.of(g) else DFlashConfig).from_gguf(g).taps
 
 
+def spine16(gguf: GGUFFile, cfg: QwenConfig, dflash: str | None) -> bool:
+    """Whether a model with the block drafter of file ``dflash`` runs the design of 16 slots: a DSpine drafter of a dense
+    model (rounds of up to 15 drafts, the drafter on that design too: ``DSpine16Overlay``), not a PARO checkpoint's (its
+    design of 4 slots)."""
+    return bool(dflash) and bool(DSpineConfig.of(GGUFFile(dflash))) and not cfg.moe and not getattr(gguf, "paro_bits", 0)
+
+
 def block_drafter(target: QwenOverlay, path: str) -> DFlashOverlay:
     """The block drafter of a file on the model's overlay: DSpine's (a code bridge in the file) or DFlash2's."""
     g = GGUFFile(path)
-    return (DSpineOverlay if DSpineConfig.of(g) else DFlashOverlay)(target, g)
+    if not DSpineConfig.of(g):
+        return DFlashOverlay(target, g)
+    return (DSpine16Overlay if target.SLOTS == 16 else DSpineOverlay)(target, g)
 
 
 class NpuQwen(OverlayModel):
@@ -154,9 +163,10 @@ class NpuQwen(OverlayModel):
         image = QwenImage(gguf, cfg, mtp=own, dflash=taps) if weights is None else None
         path = None if dflash else drafter_file(gguf.path, cfg, weights.image if weights else image) if drafter == "" \
             else drafter
-        # (a DSpine drafter of a dense model of one sequence: the design of 16 slots, rounds of up to 15 drafts)
-        sixteen = bool(dflash) and DSpineConfig.of(GGUFFile(dflash)) and not cfg.moe and sequences == 1 and weights is None
-        if sixteen:
+        # (a DSpine drafter of a dense model of one sequence: the design of 16 slots, ``spine16``; a weight buffer's image
+        # laid out for it, ``Qwen``'s)
+        sixteen = spine16(gguf, cfg, dflash) and sequences == 1 and (weights is None or weights.image.slots_k == 16)
+        if sixteen and weights is None:
             image = QwenImage(gguf, cfg, mtp=False, dflash=taps, sixteen=True, tails=False)
         elif image is not None and (path or dflash or image.mtp_layer >= 0) and drafts_eight(gguf, cfg):
             image = QwenImage(gguf, cfg, mtp=own, dflash=taps, eight=True)  # (a drafter's design of 8 slots: ``Qwen``'s)
@@ -260,7 +270,7 @@ class NpuQwen(OverlayModel):
         d = "" if self.drafter is None else ", its MTP block as the drafter" if self.drafter.w_of is not None else \
             f", drafter {os.path.basename(self.drafter.gguf.path)}"
         if f is not None:
-            d = f", DFlash2 drafter {os.path.basename(f.gguf.path)} ({f.image.nbytes / 1e9:.2f} GB, {f.sizes['KV'] / 1e6:.0f} MB of records)"
+            d = f", {'DSpine' if isinstance(f.cfg, DSpineConfig) else 'DFlash2'} drafter {os.path.basename(f.gguf.path)} ({f.image.nbytes / 1e9:.2f} GB, {f.sizes['KV'] / 1e6:.0f} MB of records)"
         each = "" if ov.sequences == 1 else f"{ov.sequences} sequences, each "
         return (f"{ov.image.nbytes / 1e9:.2f} GB of weights, {each}{ov.sizes['KV'] / 1e6:.0f} MB of KV cache "
                 f"({self.capacity} positions), {ov.sizes['GSTATE'] / 1e6:.0f} MB of GDN states{d}")
@@ -542,7 +552,11 @@ class Qwen(Model):
         self.mtp = None if self.dflash is not None or kind == "none" else draft_model or ""
         # (a readout model's image: no LM head, its half regions unpaired; ``qwen35.image``; a drafter's design of 8
         # slots pages every format, the head screened whatever the file's count of them: ``eight``)
+        sixteen = spine16(self.gguf, self.cfg, self.dflash)  # (the design of 16 slots: ``NpuQwen``'s)
+
         def lay_out(eight: bool) -> QwenImage:
+            if sixteen:
+                return QwenImage(self.gguf, self.cfg, mtp=False, dflash=dflash_taps(self.dflash), sixteen=True, tails=False)
             return QwenImage(self.gguf, self.cfg, mtp=self.mtp == "", vocab=None if self.generates else READOUT_VOCAB,
                              pairs=self.generates, dflash=dflash_taps(self.dflash), eight=eight)
 

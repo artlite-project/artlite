@@ -89,23 +89,28 @@ def format_word(b: Block) -> int:
 
 
 def group_chunks(region: Region, slots: int = gemv.SLOTS) -> list[tuple[int, int]]:
-    """(first chunk, chunks) of the K groups: the region's own groups of chunks (``kc_group``) when they fit, a row
-    tile's chunks split evenly into groups of at most MAX_G = MAX_K / kc (27B o: 6 -> 3 + 3; a design of 16 slots:
-    ``max_k_of``), or groups of MAX_G of a chunk-major region (27B down: 17 -> 5, 5, 5, 2)."""
+    """(first chunk, chunks) of the K groups: the region's own groups of chunks (``kc_group``) when they fit, else each
+    of them split evenly into groups of at most MAX_G = MAX_K / kc (27B o: 6 -> 3 + 3; a design of 16 slots,
+    ``max_k_of``: 5 -> 2 + 2 + 1, a drafter's fc over its 5 taps of 5 chunks each so, as the model's inputs are), or
+    groups of MAX_G of a chunk-major region (27B down: 17 -> 5, 5, 5, 2)."""
     n, g = region.n_kc, region.kc_group
     max_g = max_k_of(slots) // region.kc
-    if g <= max_g and n % g == 0 and (g == n or g > 1):
+    if g <= max_g and (g == n or g > 1):
         return [(k, g) for k in range(0, n, g)]
-    if g == n:
-        parts = -(-n // max_g)
-        sizes = [n // parts + (i < n % parts) for i in range(parts)]
-        out, k = [], 0
-        for s in sizes:
-            out.append((k, s))
-            k += s
-        return out
-    assert g == 1, (n, g)
+    if g > 1:
+        return [(k0 + k, s) for k0 in range(0, n, g) for k, s in _even(g, max_g)]
     return [(k, min(max_g, n - k)) for k in range(0, n, max_g)]
+
+
+def _even(n: int, max_g: int) -> list[tuple[int, int]]:
+    """n chunks split evenly into groups of at most max_g: (first chunk, chunks) each."""
+    parts = -(-n // max_g)
+    out, k = [], 0
+    for i in range(parts):
+        s = n // parts + (i < n % parts)
+        out.append((k, s))
+        k += s
+    return out
 
 
 def row_range(region: Region, t0: int, m: int) -> Region:
@@ -182,15 +187,18 @@ def a_reads(region: Region, c: int, group: Group) -> list[AFill]:
     """The A fill of column c's tiles of a group, the tiles in the order the cores run them (row tile major, the group's
     chunks in a row)."""
     base = region.offset + c * region.col_stride
-    S, n, g_img, n_rt = region.tile_bytes, region.n_kc, region.kc_group, region.n_rt
+    S, g_img, n_rt = region.tile_bytes, region.kc_group, region.n_rt
     tw = S // 4  # words of a tile, read in n0-word pieces (a BD's inner dimension is < 1024 words)
     n0 = next(k for k in range(1023, 0, -1) if tw % k == 0)
     if region.half or region.qt:  # (one group: the column's tiles)
         return [AFill(base, region.col_bytes, None, 1, None)]
     if group.g == g_img:  # a block of whole row tiles' chunk groups: contiguous
         return [AFill(base + group.k0 * n_rt * S, n_rt * group.g * S, None, 1, None)]
-    if g_img == n:  # part of each row tile's chunks: per row tile g tiles, n tiles apart
-        return [AFill(base + group.k0 * S, n_rt * group.g * S, (n0, group.g * tw // n0, n0, n * tw), 1, None)]
+    if g_img > 1:  # part of each row tile's chunk group G: per row tile g tiles, g_img tiles apart
+        G, k = divmod(group.k0, g_img)
+        assert k + group.g <= g_img, (group.k0, group.g, g_img)
+        return [AFill(base + (G * n_rt * g_img + k) * S, n_rt * group.g * S, (n0, group.g * tw // n0, n0, g_img * tw), 1,
+                      None)]
     # chunk-major (g_img = 1): per row tile (repeat, iteration) its g chunks, n_rt tiles apart; a fill per 64 row tiles (a
     # shim BD's iteration count)
     return [AFill(base + (group.k0 * n_rt + j) * S, group.g * S, (n0, tw // n0, n0, n_rt * tw), m, (tw, m))
