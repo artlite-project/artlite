@@ -1002,6 +1002,9 @@ __attribute__((noinline)) void {{ p }}_rows(int32_t *__restrict ws, int flags{{ 
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     float *__restrict yt = WS(float, {{ w_.yt }});
+{% if LANES > 1 %}
+    const int nl = WS(int32_t, {{ w_.st }})[{{ S_NS }}] > 8 ? 2 : 1;  // (the step's lanes: lane 1 in a step of more than 8 slots)
+{% endif %}
 {% if moe and rot %}
     if (flags & {{ F_NORM + F_PSQ + F_WS }}) {  // (F_WS: the slots' scales; F_PSQ: a rotated copy's 1 / rms)
         const aie::vector<float, 32> iv = aie::load_v<32>(WS(float, (flags & {{ F_NORM + F_PSQ }}) ? {{ w_.inv }} : {{ w_.wsc }}));
@@ -1012,7 +1015,7 @@ __attribute__((noinline)) void {{ p }}_rows(int32_t *__restrict ws, int flags{{ 
     if (flags & {{ F_NORM + F_PSQ if rot else F_NORM }}) {
 {% if LS == 8 %}
         AIE_LOOP_NO_UNROLL
-        for (int l = 0; l < {{ LANES }}; l++) {  // ([g][slot 8][r 8]: slots 0 .. 3, then 4 .. 7{{ "; per lane" if LANES > 1 else "" }})
+        for (int l = 0; l < {{ "nl" if LANES > 1 else LANES }}; l++) {  // ([g][slot 8][r 8]: slots 0 .. 3, then 4 .. 7{{ "; per lane" if LANES > 1 else "" }})
             const aie::vector<float, 32> iv0 = aie::load_v<32>(WS(float, {{ w_.inv }}) + 64 * l), iv1 = aie::load_v<32>(WS(float, {{ w_.inv }}) + 64 * l + 32);
             float *__restrict yl = yt + {{ YT // LANES }} * l;
             AIE_LOOP_NO_UNROLL
@@ -1038,7 +1041,7 @@ __attribute__((noinline)) void {{ p }}_rows(int32_t *__restrict ws, int flags{{ 
         volatile int32_t ta[2] = {{ "{%d, %d}" % (ACT8[0], ACT8[1]) }};  // (the helper's copies: the gathers' operands need pointers)
         AIE_LOOP_NO_UNROLL
 {% if LANES > 1 %}
-        for (int hl = 0; hl < {{ LANES }} * 128 * ng; hl += 128) {  // (each lane's windows: lane hl / (128 ng))
+        for (int hl = 0; hl < nl * 128 * ng; hl += 128) {  // (each lane's windows: lane hl / (128 ng))
             const int h = hl >= 128 * ng ? hl - 128 * ng + {{ YT // LANES }} : hl;
 {% else %}
         for (int h = 0; h < 128 * ng; h += 128) {
@@ -2160,17 +2163,22 @@ __attribute__((noinline)) void {{ p }}_cend(int32_t *__restrict ws{{ ", int32_t 
 __attribute__((noinline)) bool {{ p }}_wins(int32_t *__restrict st, float *__restrict yt, float *__restrict wo,
                                             const float *__restrict wi, int tl, int R)
 {
-    const int win = st[{{ S_WIN }}];
+    const int win = st[{{ S_WIN }}], nl = st[{{ S_NS }}] > 8 ? 2 : 1;  // (a step of 8 slots or fewer: lane 0's rows alone,
+    // lane 1's halves of the windows left as they are: unused, a step of more rewrites them from its first group, and the
+    // residual's slots 8 .. 15 keep their rows)
     int wp = st[{{ S_WP }}];
     if (R < 16 || (R > 16 && R < 32)) {  // (rows R .. 31: of each lane's g R / 8 on (R >= 8))
         AIE_LOOP_NO_UNROLL
         for (int g = R >> 3; g < 4; g++) {
             const int v = R - 8 * g < 0 ? 0 : R - 8 * g;
             const aie::mask<32> m = aie::mask<32>::from_uint32(((0xFFu << v) & 0xFFu) * 0x01010101u);
-            AIE_LOOP_UNROLL_FULL
-            for (int j = 0; j < 4; j++) {  // (j = 2 l + half)
-                float *__restrict py = yt + {{ YT // 2 }} * (j >> 1) + 64 * g + 32 * (j & 1);
-                aie::store_v(py, aie::select(aie::load_v<32>(py), aie::zeros<float, 32>(), m));
+            AIE_LOOP_NO_UNROLL
+            for (int l = 0; l < nl; l++) {
+                AIE_LOOP_UNROLL_FULL
+                for (int h = 0; h < 2; h++) {
+                    float *__restrict py = yt + {{ YT // 2 }} * l + 64 * g + 32 * h;
+                    aie::store_v(py, aie::select(aie::load_v<32>(py), aie::zeros<float, 32>(), m));
+                }
             }
         }
     }
@@ -2180,10 +2188,13 @@ __attribute__((noinline)) bool {{ p }}_wins(int32_t *__restrict st, float *__res
         for (int w = 0; w < nw; w++) {
             acquire_greater_equal({{ L_WF }}, 1);
             const float *__restrict pv = wi + {{ WIN_FLOATS }} * (wp & 1);
-            AIE_LOOP_UNROLL_FULL
-            for (int j = 0; j < 8; j++) {  // (j = 2 (2 g + l) + half)
-                float *__restrict py = yt + {{ YT // 2 }} * ((j >> 1) & 1) + 64 * (j >> 2) + 128 * w + 32 * (j & 1);
-                aie::store_v(py, aie::add(aie::load_v<32>(py), aie::load_v<32>(pv + 32 * j)));
+            AIE_LOOP_NO_UNROLL
+            for (int l = 0; l < nl; l++) {
+                AIE_LOOP_UNROLL_FULL
+                for (int q = 0; q < 4; q++) {  // (q = 2 g + half: the window's [g 2][slot 16][r 8] at 32 (2 (2 g + l) + half))
+                    float *__restrict py = yt + {{ YT // 2 }} * l + 64 * (q >> 1) + 128 * w + 32 * (q & 1);
+                    aie::store_v(py, aie::add(aie::load_v<32>(py), aie::load_v<32>(pv + 32 * (4 * (q >> 1) + 2 * l + (q & 1)))));
+                }
             }
             release({{ L_WE }}, 1);
             wp ^= 1;
@@ -2194,17 +2205,24 @@ __attribute__((noinline)) bool {{ p }}_wins(int32_t *__restrict st, float *__res
         for (int w = 0; w < nw; w++) {
             acquire_greater_equal({{ 48 + L_WE }}, 1);
             float *__restrict po = wo + {{ WIN_FLOATS }} * ((wp >> 1) & 1);
-            AIE_LOOP_UNROLL_FULL
-            for (int j = 0; j < 8; j++)
-                aie::store_v(po + 32 * j, aie::load_v<32>(yt + {{ YT // 2 }} * ((j >> 1) & 1) + 64 * (j >> 2) + 128 * w + 32 * (j & 1)));
+            AIE_LOOP_NO_UNROLL
+            for (int l = 0; l < nl; l++) {
+                AIE_LOOP_UNROLL_FULL
+                for (int q = 0; q < 4; q++)
+                    aie::store_v(po + 32 * (4 * (q >> 1) + 2 * l + (q & 1)),
+                                 aie::load_v<32>(yt + {{ YT // 2 }} * l + 64 * (q >> 1) + 128 * w + 32 * (q & 1)));
+            }
             release({{ 48 + L_WF }}, 1);
             wp ^= 2;
         }
         st[{{ S_WP }}] = wp;
         if (!(win & {{ W_RES }})) {  // (no epilogue)
-            AIE_LOOP_UNROLL_FULL
-            for (int i = 0; i < {{ YT }}; i += 64)
-                aie::store_v(yt + i, aie::zeros<float, 64>());
+            AIE_LOOP_NO_UNROLL
+            for (int l = 0; l < nl; l++) {
+                AIE_LOOP_UNROLL_FULL
+                for (int i = 0; i < {{ YT // 2 }}; i += 64)
+                    aie::store_v(yt + {{ YT // 2 }} * l + i, aie::zeros<float, 64>());
+            }
             if (tl == 0)
                 {{ p }}_fin(st);
             return true;
@@ -2327,10 +2345,14 @@ void {{ p }}_collect(const float *__restrict r, int32_t *__restrict ws{{ ", int3
         return;
     }
 {% if SLOTS == 16 %}
-    const float *__restrict ha = hacc + {{ YN }} * (st[{{ S_RT }}] & 1);  // (the helper's partial rows of the row tile)
-    AIE_LOOP_UNROLL_FULL
-    for (int i = 0; i < {{ YN }}; i += 64)
-        aie::store_v(yt + i, aie::add(aie::load_v<64>(yt + i), aie::load_v<64>(ha + i)));
+    const float *__restrict ha = hacc + {{ YN }} * (st[{{ S_RT }}] & 1);  // (the helper's partial rows of the row tile: lane
+    // 0's, and lane 1's in a step of more than 8 slots)
+    AIE_LOOP_NO_UNROLL
+    for (int l = 0; l < (st[{{ S_NS }}] > 8 ? 2 : 1); l++) {
+        AIE_LOOP_UNROLL_FULL
+        for (int i = 0; i < {{ YN // 2 }}; i += 64)
+            aie::store_v(yt + {{ YN // 2 }} * l + i, aie::add(aie::load_v<64>(yt + {{ YN // 2 }} * l + i), aie::load_v<64>(ha + {{ YN // 2 }} * l + i)));
+    }
 {% endif %}
 {% endif %}
 {% if qtails %}
