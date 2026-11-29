@@ -301,6 +301,10 @@ S_NQGU = QT_STATE.word("S_NQGU", at=31)
 # (bit 0 / 1: which of the two buffers)
 WIN_STATE = STATE.kind("win", exclusive_with=(ROT_STATE, STATES_STATE, QT_STATE, MOE_STATE))
 S_WIN, S_WP = WIN_STATE.words("S_WIN S_WP", at=S_WORDS)
+# (designs of 16 slots: the tiles' loop software-pipelined, ``decode.design``'s "Designs of 16 slots") the phase's first
+# tile (1: it has tiles), its tiles past it, 1 once the helper has the first one's command, and the A object of the
+# helper's last command (the main core's next tile's)
+S_NT1, S_NTM1, S_NC, S_AP = WIN_STATE.words("S_NT1 S_NTM1 S_NC S_AP")
 
 # ----------------------------------------------------------------------
 # The helper's command

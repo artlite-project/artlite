@@ -68,7 +68,11 @@ design: the GEMV kernels take both lanes (``gemv.render(lanes=)``), the helper c
 slots into each lane's panels (x panels [core half][chunk][lane][half a chunk's], sum panels [chunk][lane], its 16-k sums
 [lane][strip]), and the row epilogues run per lane on yt [lane][g][slot 8][r 8]. A K group holds 2048 k (``max_k_of``:
 two lanes' panels of 2048 k, 36.9 KB, in the helper's memory). Dense designs of plain features only (no MoE, post norms,
-rotations, states, row groups, gather tables, half chunks); the residual lives in the memtile (below).
+rotations, states, row groups, gather tables, half chunks); the residual lives in the memtile (below). The main core's
+tile loop is software-pipelined (``tiles16``): the helper's command for tile i + 1 goes out before tile i's collect (two
+A objects held, three in L1), so the helper's half of the next tile runs during the collect; the helper sums a row
+tile's partial rows over its chunks into one of two accumulators by the row tile's parity (``hacc``), which the main
+core adds at the row tile's end.
 
 Row windows (16 slots): a phase of several K groups carries each row tile's partial rows (a window [g 2][slot 16][r 8]
 fp32, ``WIN_FLOATS``: tiles of up to 16 rows, the rows past the tile's zeroed) from group to group through its memtile
@@ -253,6 +257,8 @@ from .protocol import (
     S_NSUB,
     S_NSUBC,
     S_NT,
+    S_NT1,
+    S_NTM1,
     S_NWP,
     S_NXN,
     S_NXP,
@@ -342,8 +348,9 @@ class DecodeOverlayOperator(ArtcOperator):
     # through pointers: they are on its stack)
     INDIRECT_CALLS = ((r"_mmv_[0-9a-f]{8}ILi([01])E", r"_pgf\1_"),)
     A_DEPTH, X_DEPTH = 8, 2  # memtile objects of the A and X streams
-    # (the A stream's L1 objects: the main core's; A_FWD, the forward's own depth, differs where a model core holds two of
-    # them at once: MLIR-AIE then takes each end's depth at its word instead of its largest acquire + 1)
+    # (the A stream's L1 objects: the main core's, 3 in a design of 16 slots, whose tile loop holds two: ``tiles16``;
+    # A_FWD, the forward's own depth, differs where a model core holds two of them at once: MLIR-AIE then takes each
+    # end's depth at its word instead of its largest acquire + 1)
     A_L1, A_FWD = 2, 2
     STACK, HELPER_STACK = 2048, 2048
     MAIN_ROW, HELPER_ROW = 4, 3
@@ -538,9 +545,10 @@ class DecodeOverlayOperator(ArtcOperator):
     @property
     def x_l1_depth(self) -> int:
         """The main core's X objects: two in a design of 8 slots (the next object comes in while the helper converts this
-        one's strips), one with gather tables (``l1_8``: their room); two in a states design (its fp32 state objects: the
-        next one's 4.3 KB come in while the helper mixes this one, ``hsacc``)."""
-        return 2 if (self.slots >= 8 and not self.tables) or self.states else 1
+        one's strips), one with gather tables (``l1_8``: their room) or of 16 slots (the room of its third A object:
+        ``tiles16``); two in a states design (its fp32 state objects: the next one's 4.3 KB come in while the helper
+        mixes this one, ``hsacc``)."""
+        return 2 if (self.slots == 8 and not self.tables) or self.states else 1
 
     def l1_8(self) -> dict[str, int]:
         """(8 slots with gather tables) The pinned buffers (local addresses) of the main core (``m_*``): A object 0 and the
@@ -861,7 +869,9 @@ class DecodeOverlayOperator(ArtcOperator):
         c_ty = np.ndarray[(C_LEN,), bf]
         rr_ty = np.ndarray[(self.R_LEN,), bf]  # (an R object)
         cmd_ty = np.ndarray[(CMD_WORDS,), i32]
-        r_ty = np.ndarray[(self.yn,), f32]
+        # (16 slots: the answers' 1 / rms alone; the helper's partial rows in its accumulators, hacc)
+        r_ty = np.ndarray[(8 * self.slots if self.slots == 16 else self.yn,), f32]
+        hacc_ty = np.ndarray[(2 * self.yn,), f32]
         W = self.workspace()
         ws_ty = np.ndarray[(W["size"] // 4,), i32]
         xp_ty = np.ndarray[(self.xp_bytes,), u8]
@@ -883,8 +893,9 @@ class DecodeOverlayOperator(ArtcOperator):
         k_input = Kernel(f"{p}_input", "kernel.o", [ws_ty, cmd_ty, xs_ty])
         k_inv = Kernel(f"{p}_inv", "kernel.o", [r_ty, ws_ty])
         k_cmd = Kernel(f"{p}_cmd", "kernel.o", [a_ty, ws_ty, cmd_ty, xs_ty])
-        k_tile = Kernel(f"{p}_tile", "kernel.o", [a_ty, ws_ty, xp_ty, xs_ty])
-        k_collect = Kernel(f"{p}_collect", "kernel.o", [r_ty, ws_ty, *[hres_ty] * s8, *[win_ty, win_ty] * s16])
+        k_cmdn = Kernel(f"{p}_cmdn", "kernel.o", [a_ty, ws_ty, cmd_ty, xs_ty]) if self.slots == 16 else None
+        k_tile = Kernel(f"{p}_tile", "kernel.o", [*([] if self.slots == 16 else [a_ty]), ws_ty, xp_ty, xs_ty])
+        k_collect = Kernel(f"{p}_collect", "kernel.o", [r_ty, ws_ty, *[hres_ty] * s8, *[win_ty, win_ty, hacc_ty] * s16])
         k_emit = Kernel(f"{p}_emit", "kernel.o", [ws_ty, c_ty, *[hres_ty] * s8])
         k_relay = (Kernel(f"{p}_mrelay", "kernel.o", [rr_ty, c_ty, ws_ty, xp_ty]) if self.gate else
                    Kernel(f"{p}_relay", "kernel.o", [c_ty, c_ty]))
@@ -893,7 +904,7 @@ class DecodeOverlayOperator(ArtcOperator):
         # (states: the column's states, the banks, a blend's f / gn and its g (then its output) and scratch, ``hink``,
         # ``hblend``)
         ist_ty = np.ndarray[((INK_STATES + 2 * INK_BANKS + 3) * SLOTS * self.h8,), f32]
-        k_htask = Kernel(f"{p}_htask", "kernel.o", [cmd_ty, r_ty, hs_ty, sq_ty, xp_ty, *[hres_ty, oh_ty] * s8,
+        k_htask = Kernel(f"{p}_htask", "kernel.o", [cmd_ty, r_ty, hs_ty, sq_ty, xp_ty, *[hacc_ty] * s16, *[hres_ty, oh_ty] * s8,
                                                     *[ist_ty] * self.states, *[hst_ty] * bool(self.help_flag)])
         k_psums = Kernel(f"{p}_psums", "kernel.o", [x_ty, ws_ty]) if self.post else None
         k_ccoef = [Kernel(f"{p}_ccoef", "kernel.o", [x_ty, ws_ty, cmd_ty])] if self.states else []
@@ -933,8 +944,7 @@ class DecodeOverlayOperator(ArtcOperator):
         m_fifos = [ObjectFifo(c_ty, name=f"{P}_M{c}", depth=2) for c in range(COLS)] if self.msg else []
         r_fifos = [ObjectFifo(rr_ty, name=f"{P}_R{c}", depth=2) for c in range(COLS)] if self.relay else []
         # (16 slots: one buffer, the helper's partial rows of a row tile's chunks accumulated in it)
-        ress = [ObjectFifo(r_ty, name=f"{P}_res{c}", depth=1 if s8 and self.tables or self.slots == 16 else 2)
-                for c in range(COLS)]
+        ress = [ObjectFifo(r_ty, name=f"{P}_res{c}", depth=1 if s8 and self.tables else 2) for c in range(COLS)]
 
         def main_fn(a_f, x_f, c_f, cmd_f, res_f, *rest):
             rest = list(rest)
@@ -953,7 +963,8 @@ class DecodeOverlayOperator(ArtcOperator):
                 acc, *rest = rest
             elif s8:
                 acc, *rest = rest  # (8 slots: hres)
-            wins = (rest.pop(0), rest.pop(0)) if s16 else ()  # (16 slots: the window buffers, out and in)
+            wins = (rest.pop(0), rest.pop(0), rest.pop(0)) if s16 else ()  # (16 slots: the window buffers, out and in;
+            # the helper's accumulators)
             xgate = rest.pop(0) if self.gate else None
             psq, rote, rotx = (rest.pop(0), rest.pop(0), rest.pop(0)) if self.rot else (None, None, None)
             wpupd = rest.pop(0) if self.rot and self.post else None
@@ -961,7 +972,8 @@ class DecodeOverlayOperator(ArtcOperator):
             cinkh, cink, cips = [rest.pop(0) for _ in range(3)] if self.states else [None] * 3
             begin, *rest = rest
             nbegin, strip_n = (rest.pop(0), rest.pop(0)) if self.norm_objs else (None, None)
-            strip, inp, inv, tcmd, tile, collect, emit, relay, *psums, ws, xp, xs, col = rest
+            strip, inp, inv, tcmd, tile, collect, emit, relay, *psums, ws, xp, xs, col = rest  # (16 slots: tcmd is
+            # ``cmdn``, a tile's command, the next one's before this one's collect: ``tiles16``)
             ea = (acc,) if self.moe or s8 else ()  # (collect's and emit's last argument: moe's acc buffer, 8 slots' hres)
 
             def command(call: object) -> None:  # a strip of the input object: the helper's command
@@ -1038,7 +1050,33 @@ class DecodeOverlayOperator(ArtcOperator):
                         inv(r, ws)
                         res_f.release(1)
 
+                def tiles16() -> None:  # (16 slots) tile i + 1's command before tile i's collect: the helper runs it
+                    # meanwhile (two A objects held; the helper's partial rows in its accumulators, a row tile's by its
+                    # parity: ``htask``'s K_TILE). Our half reads the A object the helper's last command named
+                    # (``cmdn``): the last tile acquires none, as the lowering's acquire of an object already held is a
+                    # lock acquire of 0, "equal to 0", which waits for the next object to have left
+                    for _ in range_(ws[i_st + S_NT1]):  # (once: a phase with tiles)
+                        a = a_f.acquire(1)
+                        command(lambda k, a=a: tcmd(a, ws, k, xs))
+                        for _ in range_(ws[i_st + S_NTM1]):
+                            w = a_f.acquire(2)
+                            tile(ws, xp, xs)
+                            r = res_f.acquire(1)
+                            command(lambda k, w=w: tcmd(w[1], ws, k, xs))
+                            collect(r, ws, *ea, *wins)
+                            res_f.release(1)
+                            a_f.release(1)
+                            emits()
+                        tile(ws, xp, xs)
+                        r = res_f.acquire(1)
+                        collect(r, ws, *ea, *wins)
+                        res_f.release(1)
+                        a_f.release(1)
+                        emits()
+
                 def tiles() -> None:
+                    if s16:
+                        return tiles16()
                     for _ in range_(ws[i_st + S_NT]):
                         a = a_f.acquire(1)
                         c = cmd_f.acquire(1)
@@ -1142,6 +1180,8 @@ class DecodeOverlayOperator(ArtcOperator):
                         r_f.release(1)
 
         def helper_fn(cmd_f, res_f, htask, hs, sq, xp, *rest):
+            ha = rest[:1] if s16 else ()  # (16 slots: the accumulators of its partial rows)
+            rest = rest[len(ha):]
             eh = rest[:2] if s8 else ()  # (8 slots: hres, the one-hot panels; else the pager's state words, the grid
             # tables: placed)
             ih = rest[len(eh):len(eh) + 1] if self.states else ()  # (states: the column's states)
@@ -1149,7 +1189,7 @@ class DecodeOverlayOperator(ArtcOperator):
             for _ in forever_():
                 c = cmd_f.acquire(1)
                 r = res_f.acquire(1)
-                htask(c, r, hs, sq, xp, *eh, *ih, *hp[:1])
+                htask(c, r, hs, sq, xp, *ha, *eh, *ih, *hp[:1])
                 res_f.release(1)
                 cmd_f.release(1)
                 if hp:
@@ -1206,7 +1246,8 @@ class DecodeOverlayOperator(ArtcOperator):
             m_ws.append(ws)
             moe_args = [k_sub, k_lstrip, *k_qgu, self._acc(c)] if self.moe else []
             hres = [Buffer(hres_ty, name=f"{P}_hres{c}", tile=Tile(c, hr))] if s8 else []
-            wins = self._windows(c, win_ty) if s16 else []
+            # (16 slots: the row windows' buffers, the helper's accumulators)
+            wins = self._windows(c, win_ty) + [Buffer(hacc_ty, name=f"{P}_hacc{c}", tile=Tile(c, hr))] if s16 else []
             oh = [Buffer(oh_ty, name=f"{P}_oh{c}", tile=Tile(c, self.HS8_ROW), initial_value=ONEHOT)] if s8 else []
             xp = Buffer(xp_ty, name=f"{P}_xp{c}", tile=Tile(c, hr))  # (the x panels in the helper's memory)
             xps.append(xp)
@@ -1215,11 +1256,12 @@ class DecodeOverlayOperator(ArtcOperator):
             hs = Buffer(hs_ty, name=f"{P}_hs{c}", tile=Tile(c, self.HS8_ROW if s8 else hr))
             sq = Buffer(sq_ty, name=f"{P}_sq{c}", tile=Tile(c, self.HS8_ROW if s8 else hr))
             sqs.append(sq)
-            workers.append(Worker(main_fn, [a_l1[c].cons(depth=self.A_L1), x_l1[c].cons(depth=self.x_l1_depth, **x_kw), c_fifos[c].prod(), cmds[c].prod(),
+            workers.append(Worker(main_fn, [a_l1[c].cons(depth=3 if s16 else self.A_L1), x_l1[c].cons(depth=self.x_l1_depth, **x_kw), c_fifos[c].prod(), cmds[c].prod(),
                                             ress[c].cons(), *([m_fifos[c].prod()] if self.msg else []),
                                             *([r_fifos[c].cons()] if self.relay else []), *moe_args, *hres, *wins,
                                             *([k_xgate] if self.gate else []), *k_rot, *k_ccoef, *k_ink, k_begin, *k_norm,
-                                            k_strip, k_input, k_inv, k_cmd, k_tile, k_collect, k_emit, k_relay,
+                                            k_strip, k_input, k_inv, *([k_cmdn] if s16 else [k_cmd]), k_tile, k_collect,
+                                            k_emit, k_relay,
                                             *([k_psums] if self.post else []), ws, xp, xs,
                                             (COLS if self.paged else 0) + c, *pg_main.get(c, []),
                                             *grids.get((c, 0), []), *act_tab(c)],
@@ -1232,7 +1274,8 @@ class DecodeOverlayOperator(ArtcOperator):
                              hk, hb]
             # (states: the column's states in the helper's south neighbour, idle in these designs)
             ist = [Buffer(ist_ty, name=f"{P}_ist{c}", tile=Tile(c, self.HS8_ROW))] if self.states else []
-            workers.append(Worker(helper_fn, [cmds[c].cons(), ress[c].prod(), k_htask, hs, sq, xp, *hres, *oh, *ist, *help_args,
+            workers.append(Worker(helper_fn, [cmds[c].cons(), ress[c].prod(), k_htask, hs, sq, xp, *wins[2:], *hres, *oh, *ist,
+                                              *help_args,
                                               *pg_help.get(c, []), *grids.get((c, 1), [])],
                                   tile=Tile(c, hr),
                                   stack_size=self.stacks[1], dynamic_objfifo_lowering=True, while_true=False))

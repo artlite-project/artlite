@@ -1011,17 +1011,16 @@ __attribute__((noinline)) void {{ p }}_rows(int32_t *__restrict ws, int flags{{ 
 {% else %}
     if (flags & {{ F_NORM + F_PSQ if rot else F_NORM }}) {
 {% if LS == 8 %}
-{% for l in range(LANES) %}
-        {  // ([g][slot 8][r 8]: slots 0 .. 3, then 4 .. 7{{ "; lane %d" % l if LANES > 1 else "" }})
-            const aie::vector<float, 32> iv0 = aie::load_v<32>(WS(float, {{ w_.inv }}) + {{ 64 * l }}), iv1 = aie::load_v<32>(WS(float, {{ w_.inv }}) + {{ 64 * l + 32 }});
-            float *__restrict yl = yt + {{ (YT // LANES) * l }};
+        AIE_LOOP_NO_UNROLL
+        for (int l = 0; l < {{ LANES }}; l++) {  // ([g][slot 8][r 8]: slots 0 .. 3, then 4 .. 7{{ "; per lane" if LANES > 1 else "" }})
+            const aie::vector<float, 32> iv0 = aie::load_v<32>(WS(float, {{ w_.inv }}) + 64 * l), iv1 = aie::load_v<32>(WS(float, {{ w_.inv }}) + 64 * l + 32);
+            float *__restrict yl = yt + {{ YT // LANES }} * l;
             AIE_LOOP_NO_UNROLL
             for (int g = 0; g < {{ YT // LANES }}; g += 64) {
                 aie::store_v(yl + g, al::mulff<32>(aie::load_v<32>(yl + g), iv0));
                 aie::store_v(yl + g + 32, al::mulff<32>(aie::load_v<32>(yl + g + 32), iv1));
             }
         }
-{% endfor %}
     }
 {% else %}
         const aie::vector<float, 32> iv = aie::load_v<32>(WS(float, {{ w_.inv }}));
@@ -1276,6 +1275,7 @@ __attribute__((noinline)) int {{ p }}_slots(int32_t *__restrict ws, int S, int f
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const float *__restrict yt = WS(float, {{ w_.yt }}){{ " + 128 * h" if wide else "" }};
+{% if SLOTS != 16 %}{# (16 slots: the residual is the memtile's, ``collect``) #}
     if (flags & {{ F_RESID }}) {  // (a window of 32 floats at the 16-aligned base)
         const int b = q & ~15, sh = q & 15;
         const aie::mask<16> m = aie::mask<16>::from_uint32(0xFFFFu << nv);
@@ -1291,6 +1291,7 @@ __attribute__((noinline)) int {{ p }}_slots(int32_t *__restrict ws, int S, int f
         }
         return 0;
     }
+{% endif %}
     bfloat16 *__restrict stg = WS(bfloat16, {{ w_.stg }});
 {% if pairs %}
     const bool pr = fw & {{ B_PAIR }};
@@ -1618,6 +1619,11 @@ __attribute__((minsize)) void {{ p }}_begin(const bfloat16 *__restrict x, int32_
     st[{{ S_FLAGS }}] = flags;
     for (int i = 0; i < {{ S_FLAGS }}; i++)
         st[i] = 0;
+{% if SLOTS == 16 %}
+    st[{{ S_NT1 }}] = 0;
+    st[{{ S_NTM1 }}] = 0;
+    st[{{ S_NC }}] = 0;
+{% endif %}
 {% if moe %}
     st[{{ S_NSUB }}] = 1;  // (one pass: the object's own; an expert object's are its sub-phases, ``hexpert``)
     st[{{ S_NSUBC }}] = 0;
@@ -2001,13 +2007,43 @@ __attribute__((minsize)) void {{ p }}_cmd(uint8_t *__restrict a, int32_t *__rest
     cmd[1] = kc;
     cmd[2] = (int32_t)(uintptr_t)(xs + {{ gv.XS_CHUNK }} * kc) + ({{ SHM }});
     cmd[3] = st[{{ S_FMT }}]{{ " | (st[%d] > 8 ? %d : 0)" % (S_NS, B_TWO) if SLOTS == 16 else "" }};  // (16 slots: lane 1 too, ``gemv.B_TWO``)
+{% if SLOTS == 16 %}
+    cmd[{{ C_SP }}] = st[{{ S_RT }}];  // (the row tile's accumulator, ``htask``)
+{% endif %}
     cmd[{{ C_KIND }}] = {{ K_TILE }};
 }
 
-// Our half of the tile
-void {{ p }}_tile(uint8_t *__restrict a, int32_t *__restrict ws, uint8_t *__restrict xp, uint8_t *__restrict xs)
+{% if SLOTS == 16 %}
+// (16 slots) A tile's command: the phase's first (S_NC 0), else the next one's, before this one's collect (``tiles16``):
+// its chunk, past the row tile's last the next row tile's first (its block's format), as collect then leaves the state
+__attribute__((minsize)) void {{ p }}_cmdn(uint8_t *__restrict a, int32_t *__restrict ws, int32_t *__restrict cmd, uint8_t *__restrict xs)
+{
+    int32_t *__restrict st = WS(int32_t, {{ w_.st }});
+    int kc = st[{{ S_KC }}] + st[{{ S_NC }}], rt = st[{{ S_RT }}], fmt = st[{{ S_FMT }}];
+    st[{{ S_NC }}] = 1;
+    st[{{ S_AP }}] = (int32_t)(uintptr_t)a;  // (our half of the tile: ``tile``)
+    if (kc == st[{{ S_G }}]) {
+        int rt0, row0;
+        kc = 0;
+        rt = rt + 1 < st[{{ S_NRT }}] ? rt + 1 : 0;
+        fmt = st[{{ S_B }} + 3 * {{ p }}_block(st, rt, rt0, row0) + 1] & 255;
+    }
+    cmd[0] = (int32_t)(uintptr_t)a + ({{ SHM }});
+    cmd[1] = kc;
+    cmd[2] = (int32_t)(uintptr_t)(xs + {{ gv.XS_CHUNK }} * kc) + ({{ SHM }});
+    cmd[3] = fmt | (st[{{ S_NS }}] > 8 ? {{ B_TWO }} : 0);
+    cmd[{{ C_SP }}] = rt;
+    cmd[{{ C_KIND }}] = {{ K_TILE }};
+}
+
+{% endif %}
+// Our half of the tile{{ " (16 slots: of the A object of the helper's last command, ``cmdn``)" if SLOTS == 16 else "" }}
+void {{ p }}_tile({{ "" if SLOTS == 16 else "uint8_t *__restrict a, " }}int32_t *__restrict ws, uint8_t *__restrict xp, uint8_t *__restrict xs)
 {
     const int32_t *__restrict st = WS(int32_t, {{ w_.st }});
+{% if SLOTS == 16 %}
+    uint8_t *__restrict a = (uint8_t *)(uintptr_t)st[{{ S_AP }}];
+{% endif %}
     const int kc = st[{{ S_KC }}];
 {% if moe and rot %}
     if (!st[{{ S_TL }}])  // (the helper's ``hrot``)
@@ -2182,7 +2218,7 @@ __attribute__((noinline)) bool {{ p }}_wins(int32_t *__restrict st, float *__res
 {% endif %}
 // The helper's partial rows: a complete row tile's rows per slot -> the residual or the staging buffers (st[S_NE]
 // C objects / st[S_NM] M objects to emit); after the phase's last tile its last outputs (fin)
-void {{ p }}_collect(const float *__restrict r, int32_t *__restrict ws{{ ", int32_t *__restrict aw" if moe else "" }}{{ ", float *__restrict hres" if LS == 8 else "" }}{{ ", float *__restrict wo, const float *__restrict wi" if SLOTS == 16 else "" }})
+void {{ p }}_collect(const float *__restrict r, int32_t *__restrict ws{{ ", int32_t *__restrict aw" if moe else "" }}{{ ", float *__restrict hres" if LS == 8 else "" }}{{ ", float *__restrict wo, const float *__restrict wi, const float *__restrict hacc" if SLOTS == 16 else "" }})
 {
     {{ p }}_Win<3> w_;
     aie::set_rounding(aie::rounding_mode::conv_even);
@@ -2291,9 +2327,10 @@ void {{ p }}_collect(const float *__restrict r, int32_t *__restrict ws{{ ", int3
         return;
     }
 {% if SLOTS == 16 %}
+    const float *__restrict ha = hacc + {{ YN }} * (st[{{ S_RT }}] & 1);  // (the helper's partial rows of the row tile)
     AIE_LOOP_UNROLL_FULL
     for (int i = 0; i < {{ YN }}; i += 64)
-        aie::store_v(yt + i, aie::add(aie::load_v<64>(yt + i), aie::load_v<64>(r + i)));
+        aie::store_v(yt + i, aie::add(aie::load_v<64>(yt + i), aie::load_v<64>(ha + i)));
 {% endif %}
 {% endif %}
 {% if qtails %}
@@ -2644,7 +2681,7 @@ __attribute__((minsize)) void {{ p }}_emit(int32_t *__restrict ws, bfloat16 *__r
             st[{{ S_ESRC }}] = 0;
         return;
     }
-{% else %}
+{% elif SLOTS != 16 %}{# (16 slots: the residual's outputs are staged rows, ``collect``) #}
     if (st[{{ S_ESRC }}]) {
         const int j = st[{{ S_EJ }}];
         st[{{ S_EJ }}] = last ? j + 1 : j;
@@ -3377,6 +3414,10 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const bfloat16 *__restric
 {% endif %}
     st[{{ S_K8 }}] = m[{{ M_K }}] >> 3;
     st[{{ S_NT }}] = m[{{ M_NT }}];
+{% if SLOTS == 16 %}
+    st[{{ S_NT1 }}] = m[{{ M_NT }}] > 0;  // (the tiles' loop's first and others, ``tiles16``)
+    st[{{ S_NTM1 }}] = m[{{ M_NT }}] > 0 ? m[{{ M_NT }}] - 1 : 0;
+{% endif %}
     st[{{ S_G }}] = m[{{ M_G }}];
     st[{{ S_NRT }}] = m[{{ M_NRT }}];
     st[{{ S_NB }}] = m[{{ M_NB }}];
@@ -3573,7 +3614,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const bfloat16 *__restric
 // object (its x panels into xp, its 16-k sums into the scratch); K_INPUT: the sum panels of every chunk (into the main
 // core's xs), the slots' 1 / rms -> r (8 lanes per slot); K_BEGIN: a phase's metadata (hbegin)
 void {{ p }}_htask(const int32_t *__restrict cmd, float *__restrict r, uint8_t *__restrict scr, float *__restrict sq,
-                   uint8_t *__restrict xp{{ ", float *__restrict hres, const int8_t *__restrict oh" if LS == 8 else "" }}{{ ", float *__restrict ist" if states else "" }}{{ ", int32_t *__restrict hst" if help_flag else "" }})
+                   uint8_t *__restrict xp{{ ", float *__restrict hacc" if SLOTS == 16 else "" }}{{ ", float *__restrict hres, const int8_t *__restrict oh" if LS == 8 else "" }}{{ ", float *__restrict ist" if states else "" }}{{ ", int32_t *__restrict hst" if help_flag else "" }})
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const int kind = cmd[{{ C_KIND }}];
@@ -3671,7 +3712,10 @@ void {{ p }}_htask(const int32_t *__restrict cmd, float *__restrict r, uint8_t *
     if (kind == {{ K_TILE }}) {
         {{ p }}_Win<2> w_;
 {% if SLOTS == 16 %}
-        if (cmd[1] == 0)  // (a row tile's first chunk: r holds its chunks' partial rows, one buffer: ``collect``)
+        // (a row tile's partial rows over its chunks in its accumulator, the row tile's parity's (C_SP): the main core
+        // adds it at the row tile's end, ``collect``, while we run the next tile)
+        r = hacc + {{ YN }} * (cmd[{{ C_SP }}] & 1);
+        if (cmd[1] == 0)
 {% endif %}
         al::zero<{{ YN }}, 32>(r);
 {% if rowsplit %}

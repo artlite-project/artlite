@@ -108,6 +108,10 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
   sequence awaits a task on that channel (`wait=True`): aiecc routes them for those alone, and a sync on another
   channel's token waits forever (`vision.design`, `decode.design`'s window probe). Push a task that a core needs
   before the fills that the core consumes only after it: a full queue holds the transaction on those fills.
+- A core's `acquire(n)` of an ObjectFifo where it already holds n objects lowers (dynamic lowering) to a lock acquire
+  of 0, which AIE2P reads as "equal to 0": the core waits until no further object is in L1, and hangs once the next
+  one has come in. Read a held object through a pointer kept in state instead (`decode.design`'s `tiles16`). A pool
+  that more than one consumer drains keeps its declared depth under `acquire(2)`; declare 3 where a core holds two.
 
 
 ## Kernel tools
