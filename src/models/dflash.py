@@ -46,7 +46,8 @@ class DFlashDrafting:
     """The DFlash2 drafter's injections and sibling branch of the model ``model`` (module docstring)."""
 
     BRANCH = 2  # the tokens of a sibling branch that rounds may run (``block``; 0: none)
-    WIDE = 6  # (a drafter's block of up to 16 rows: two dispatch passes) the tokens a round keeps for the next block to take 16
+    WIDE = 8  # (a drafter's block of up to 16 rows: two dispatch passes) the tokens a round keeps for the next block to take 16
+    # (a saturated round of 8: the second pass's 22 ms pay only where the drafts run on, as code)
     LIMIT = 256  # (several lanes) a lane's rows that wait for the drafter at most: 64 injections to catch up
 
     def __init__(self, model: Any):
