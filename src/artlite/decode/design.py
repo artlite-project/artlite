@@ -664,6 +664,7 @@ class DecodeOverlayOperator(ArtcOperator):
                                  META=META, C_LEN=C_LEN, NBLK=NBLK,
                                  SLOTS=self.slots, LANES=L, LS=self.ls, T_LANE=self.max_k // 128 * 64 if L > 1 else 0,
                                  W_IN=W_IN, W_OUT=W_OUT, W_RES=W_RES, L_WE=L_WE, L_WF=L_WF, WIN_FLOATS=WIN_FLOATS,
+                                 B_TWO=gemv.B_TWO,
                                  XPAY=XPAY, OBJ_K=self.obj_k, NX_PER_NORM=self.nx_per_norm,
                                  RES_SLOTS=self.res_slots, wide=self.wide, gv=Attr(gv),
                                  rows=list(self.rows.items()), fid={n: f.fid for n, f in FORMATS.items()},

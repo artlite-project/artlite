@@ -1,8 +1,11 @@
-{# a format's kernel on a tile: once, or (a design of lanes, the format without lanes of its own) once per lane #}
+{# a format's kernel on a tile: once, or (a design of lanes, the format without lanes of its own) once per lane of the nl
+   the step uses (B_TWO: both) #}
 {% macro call(f, h) -%}
 {% if lanes > 1 and f not in lane_fmts %}
-for (int l = 0; l < {{ lanes }}; l++)
+for (int l = 0; l < nl; l++)
     {{ p }}_{{ fn[f] }}<{{ h }}>(a, xp + {{ XPL }} * l, xs + {{ XSL }} * l, y + {{ YL }} * l, scr{{ ", ys" if f in rg_fmts else "" }});
+{%- elif lanes > 1 %}
+{{ p }}_{{ fn[f] }}<{{ h }}>(a, xp, xs, y, scr, nl);
 {%- else %}
 {{ p }}_{{ fn[f] }}<{{ h }}>(a, xp, xs, y, scr{{ ", ys" if f in rg_fmts else "" }});
 {%- endif %}
@@ -195,6 +198,11 @@ __attribute__((noinline)) void {{ p }}_mmv(uint8_t *__restrict a, const uint8_t 
                                            const uint8_t *__restrict xs, float *__restrict y, uint8_t *__restrict scr,
                                            int32_t fmt)
 {
+{% if lanes > 1 %}
+    const int32_t fw = fmt;  // (the lanes of the step: lane 1 only with B_TWO, a step of more than 8 slots)
+    const int nl = (fmt & {{ B_TWO }}) ? 2 : 1;
+    fmt &= ~{{ B_TWO }};
+{% endif %}
 {% if rg and rg_all %}
     const int ys = (fmt & {{ B_G4 }}) ? {{ yb }} : ((fmt & {{ B_G8 }}) ? -{{ yb }} : 0);  // (B_G8: half super-blocks)
     fmt &= 255;
@@ -225,9 +233,9 @@ __attribute__((noinline)) void {{ p }}_mmv(uint8_t *__restrict a, const uint8_t 
 {% endfor %}
     {{ p }}_pg_need<H>(page, scr);
     using entry = void (*)(uint8_t *, const uint8_t *, const uint8_t *, float *, uint8_t *{{ ", int" if rg else "" }}
-                           {{- ", int32_t" if shared else "" }});
+                           {{- ", int32_t" if shared or lanes > 1 else "" }});
     ((entry)(intptr_t)((const volatile int32_t *){{ pg.state }})[1])(a, xp, xs, y, scr{{ ", ys" if rg else "" }}
-                                                                     {{- ", fmt" if shared else "" }});
+                                                                     {{- ", fw" if lanes > 1 else (", fmt" if shared else "") }});
 {% endif %}
 }
 
@@ -240,8 +248,12 @@ __attribute__((noinline)) void {{ p }}_mmv(uint8_t *__restrict a, const uint8_t 
 void {{ p }}_pgf{{ h }}_{{ g | join("_") | lower }}(uint8_t *__restrict a, const uint8_t *__restrict xp,
                                                  const uint8_t *__restrict xs, float *__restrict y,
                                                  uint8_t *__restrict scr{{ ", int ys" if rg else "" }}
-                                                 {{- ", int32_t fmt" if shared else "" }})
+                                                 {{- ", int32_t fmt" if shared or lanes > 1 else "" }})
 {
+{% if lanes > 1 %}
+    const int nl = (fmt & {{ B_TWO }}) ? 2 : 1;
+    fmt &= ~{{ B_TWO }};
+{% endif %}
 {% for f in g[:-1] %}
     if (fmt == {{ fid[f] }}) {
         {{ call(f, h) | indent(8) }}

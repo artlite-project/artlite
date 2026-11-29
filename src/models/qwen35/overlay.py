@@ -67,6 +67,8 @@ from artlite.decode.attn256_steps import AttentionSteps, pass_subs
 from artlite.decode.design import PG_ONE_CHANNEL, WIN_FLOATS
 from artlite.decode.model import CacheRows, ModelOverlay, Snapshot, StepKey, host_bytes, paged_formats
 from artlite.decode.protocol import (
+    BC_COL,
+    BC_ID,
     C_LEN,
     F_EMITR,
     F_GU,
@@ -249,7 +251,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
                                       moe=(cfg.n_experts, cfg.n_experts_used) if cfg.moe else None,
                                       max_k=MOE_MAX_K if cfg.moe else max_k_of(slots),
                                       paged=paged,
-                                      slots=slots, bcast=slots == 8, gu_win=gu_win, split=img.split,
+                                      slots=slots, bcast=slots >= 8, gu_win=gu_win, split=img.split,
                                       **({"rows_bytes": rows_bytes(img)} if slots == 16 else {}),
                                       pairs=not cfg.moe and any(b.pairs for r in img.regions for b in r.blocks),
                                       tails=any(r.half for r in img.regions),
@@ -356,9 +358,12 @@ class QwenOverlay(ParoSteps, ModelOverlay):
                     seq.sync()  # (its producers' drains)
                 nbytes, dims = input_fill(rg.K, sp, self.SLOTS)
                 meta = self.lm_meta + (j * len(regs) + gi) * XB
-                for c in range(COLS):
-                    seq.fill("X", c, dev.address("ACT", meta), XB)
-                    seq.fill("X", c, dev.address("ACT", rg.off + XPAY), nbytes - XB, dims)
+                for at, n, d in ((meta, XB, None), (rg.off + XPAY, nbytes - XB, dims)):
+                    if self.op.bcast:  # (``decode.design``'s "Broadcast inputs")
+                        seq.fill("X", BC_COL, dev.address("ACT", at), n, d, packet=BC_ID)
+                        continue
+                    for c in range(COLS):
+                        seq.fill("X", c, dev.address("ACT", at), n, d)
             per, R = self.vocab // COLS, sub.blocks[0].R
             nv = mp.valid_rows(sub)[0]
             for c in range(COLS):

@@ -38,7 +38,7 @@ from aie.iron import (
 from aie.iron.controlflow import range_
 from aie.iron.device import NPU2, Tile
 
-from artlite.decode.gemv import Chunk, helper_y, render, scr_bytes, tile_rows_of, y_floats
+from artlite.decode.gemv import B_TWO, Chunk, helper_y, render, scr_bytes, tile_rows_of, y_floats
 from artlite.formats import FORMATS
 from artlite.operators.base import ArgSpec, ArtcOperator
 
@@ -86,7 +86,7 @@ class GroupOperator(ArtcOperator):
 
     def get_kernel_src(self) -> str:
         ch, L, yt = self.chunk, LANES, LANES * self.yn
-        fid = FORMATS[self.fmt].fid
+        fid = FORMATS[self.fmt].fid | B_TWO  # (both lanes)
         return render("grp", [self.fmt], tile_bytes=self.tile_bytes, nsb=ch.nsb, slots=8,
                       lanes=(L, ch.xp, ch.xs, self.yn)) + f"""
 extern "C" {{

@@ -75,6 +75,7 @@ RG_FORMATS = ("Q4_0", "Q4_K", "Q5_K", "Q6_K", "Q3_K", "IQ3_XXS", "Q8_0", "Q4_1_6
 # row-group tiles
 RG_ALL = ("BFP16", "Q8_0H")  # (``render(rg_all=)``) and these, in a design whose every format's tiles may be row groups
 G8_FORMATS = ("NVFP4", "Q8_0")  # (``render(rg_all=)``) the formats of B_G8 tiles (an expert unit's down of K 128)
+B_TWO = 1 << 30  # (``render(lanes=)``) the dispatcher's format word: lane 1 too (a step of more than 8 slots; else lane 0 alone)
 LANE_FORMATS = ("Q6_K",)  # (``render(lanes=)``) the formats whose kernels take a step's lanes themselves (the work that
 # does not depend on x once a tile); the others run once per lane
 NZ_FORMATS = ("Q4_0", "Q4_1", "Q4_1_64", "Q4_K", "Q5_K", "P4_128", "P5_128")  # the formats whose kernels read the -z e_i panels (``_nz``)
@@ -191,4 +192,4 @@ def render(p: str, fmts: list[str], *, tile_bytes: int = 9280, nsb: int = 4, pag
                             fid={f: FORMATS[f].fid for f in FORMATS}, fn={f: FORMATS[f].mmv for f in FORMATS}, NSB=nsb,
                             PANEL=PANEL, XS_SLOT=xs_slot(slots), slots=slots, L=8 * slots,
                             lanes=lanes[0] if lanes else 1, XPL=lanes[1] if lanes else 0, XSL=lanes[2] if lanes else 0,
-                            YL=lanes[3] if lanes else 0, lane_fmts=LANE_FORMATS, **var)
+                            YL=lanes[3] if lanes else 0, lane_fmts=LANE_FORMATS, B_TWO=B_TWO, **var)

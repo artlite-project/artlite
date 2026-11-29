@@ -16,6 +16,7 @@ from aie.iron.controlflow import range_
 from aie.iron.device import NPU2, Tile
 
 from artlite.decode.gemv import (
+    B_TWO,
     KB,
     PANEL,
     SLOTS,
@@ -560,6 +561,8 @@ class MmvOperator(ArtcOperator):
 
     def get_kernel_src(self) -> str:
         fid, ch = FORMATS[self.fmt].fid | {1: 0, 4: B_G4, 8: B_G8}[self.G], self.chunk
+        if self.lanes > 1:  # (every lane: ``gemv.B_TWO``)
+            fid |= B_TWO
         L = self.lanes
         n = L * (ch.xp + ch.xs)
         x1 = 0 if row_split(self.fmt, ch.nsb) else ch.xp // 2  # (the second core's panels)

@@ -2000,7 +2000,7 @@ __attribute__((minsize)) void {{ p }}_cmd(uint8_t *__restrict a, int32_t *__rest
 {% endif %}
     cmd[1] = kc;
     cmd[2] = (int32_t)(uintptr_t)(xs + {{ gv.XS_CHUNK }} * kc) + ({{ SHM }});
-    cmd[3] = st[{{ S_FMT }}];
+    cmd[3] = st[{{ S_FMT }}]{{ " | (st[%d] > 8 ? %d : 0)" % (S_NS, B_TWO) if SLOTS == 16 else "" }};  // (16 slots: lane 1 too, ``gemv.B_TWO``)
     cmd[{{ C_KIND }}] = {{ K_TILE }};
 }
 
@@ -2025,7 +2025,7 @@ void {{ p }}_tile(uint8_t *__restrict a, int32_t *__restrict ws, uint8_t *__rest
 {% endif %}
     {{ p }}_Win<1> w_;
     {{ mp }}_mmv<0>(a, xp + {{ gv.XPHC if xh else gv.XP_CHUNK }} * kc, xs + {{ gv.XS_CHUNK }} * kc, WS(float, {{ w_.yt }}){{ " + st[%d]" % S_QY if qtails else "" }},
-                    WS(uint8_t, {{ w_.scr }}), st[{{ S_FMT }}]);
+                    WS(uint8_t, {{ w_.scr }}), st[{{ S_FMT }}]{{ " | (st[%d] > 8 ? %d : 0)" % (S_NS, B_TWO) if SLOTS == 16 else "" }});
 }
 
 // The phase's tiles are through: its last outputs, the residual (F_EMITR) or the staged values' last objects (the
