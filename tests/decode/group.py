@@ -9,7 +9,12 @@ group's partial rows in its memory and puts each row tile out after its last chu
 ``mem``: the chunks come into the memtile once (one shim fill, a memtile lock on its completion) and the memtile sends
 them again per group (one memtile BD over the buffer, a task of n_groups runs), into the second core's two chunk
 buffers by its own BDs (locks empty / full, taken by its kernels); without it the X stream reads the chunks from DDR
-again per group (the harness's X: the chunks repeated per group)."""
+again per group (the harness's X: the chunks repeated per group).
+
+``resid`` (with ``mem``): a residual phase's epilogue as the D16 design keeps the residual, [row tile][slot 16][row 16] fp32
+in the memtile: per group the second core's second channel brings the group's window into its memory (two windows deep),
+the first core adds the group's rows into it there (a handshake at the group's end gives its address, a second command
+says it is done), and the second core's other channel writes it back; the residual goes out at the end (after Y)."""
 
 import numpy as np
 from aie.dialects._aie_enum_gen import DMAChannelDir
@@ -38,22 +43,27 @@ from artlite.formats import FORMATS
 from artlite.operators.base import ArgSpec, ArtcOperator
 
 LANES = 2
+RW_FLOATS = 16 * 16  # (resid) a row tile's residual window: [slot 16][row 16] fp32
+SCR = {"Q4_K": 6144, "Q6_K": 4672}  # a core's GEMV scratch at 8 slots (``gemv.scr_bytes`` covers every format: 9216)
 XE, XF = 14, 15  # (mem) the second core's locks of its chunk buffers: empty, full
 XR, XW = 60, 61  # (mem) the memtile's locks: the chunks in; the buffer free (a memtile BD takes both or no lock)
+RO, RE, RF = 11, 12, 13  # (resid) the second core's locks of its windows: to write back, empty, full
+RR, RW, RD, RDW = 56, 57, 58, 59  # (resid) the memtile's: the residual in / free, written back / its drain done
 
 
 class GroupOperator(ArtcOperator):
     """n_groups x G row tiles over n_kc K chunks of one format, 16 slots as two lanes of 8.
 
     Args: A (the tiles in the cores' order: per group, per chunk, its G row tiles' tiles), X (per group, per chunk: both
-    lanes' x panels, then both lanes' sum panels), OUT (per row tile its lanes' outputs: [lane][g][slot][r] fp32)."""
+    lanes' x panels, then both lanes' sum panels; resid: then the residual, ``RW_FLOATS`` fp32 per row tile), OUT (per row
+    tile its lanes' outputs: [lane][g][slot][r] fp32; resid: then the residual)."""
 
     def __init__(self, *, fmt: str = "Q4_K", G: int = 4, n_groups: int = 2, n_kc: int = 5, tile_bytes: int = 9280,
-                 nsb: int = 4, win: bool = False, mem: bool = False):
+                 nsb: int = 4, win: bool = False, mem: bool = False, resid: bool = False):
         """win: event0 / event1 around each core's half tile (the profiling skill's counters); mem: x re-sent by the
-        memtile (module docstring)."""
+        memtile; resid: the residual's windows (module docstring)."""
         self.fmt, self.G, self.n_groups, self.n_kc, self.tile_bytes, self.win = fmt, G, n_groups, n_kc, tile_bytes, win
-        self.mem = mem
+        self.mem, self.resid = mem or resid, resid
         self.chunk = Chunk(nsb, 8)
         self.rows = tile_rows_of(fmt, tile_bytes, nsb)
         assert self.rows <= 16 and helper_y(fmt, nsb) == 0, (fmt, self.rows)
@@ -67,8 +77,12 @@ class GroupOperator(ArtcOperator):
 
     def get_arg_spec(self) -> list[ArgSpec]:
         return [ArgSpec("in", (self.n_rt * self.n_kc * self.tile_bytes,), np.uint8),
-                ArgSpec("in", ((1 if self.mem else self.n_groups) * self.n_kc * self.xc,), np.uint8),
-                ArgSpec("out", (self.n_rt * LANES * self.yn,), np.float32)]
+                ArgSpec("in", ((1 if self.mem else self.n_groups) * self.n_kc * self.xc + self._rbytes,), np.uint8),
+                ArgSpec("out", (self.n_rt * LANES * self.yn + self._rbytes // 4,), np.float32)]
+
+    @property
+    def _rbytes(self) -> int:
+        return 4 * RW_FLOATS * self.n_rt if self.resid else 0
 
     def get_kernel_src(self) -> str:
         ch, L, yt = self.chunk, LANES, LANES * self.yn
@@ -127,6 +141,44 @@ void grp_out0(int32_t *__restrict ws)
     ws[1] = 0;
 }}
 
+// (resid) the group's window as the first core sees it; its rows added: window [t][slot 16][row 16] += yg [t][lane][g][slot
+// 8][r 8]
+void grp_rwin(const int32_t *__restrict r, int32_t *__restrict ws)
+{{
+    ws[2] = r[0] - 0x10000;
+}}
+
+void grp_radd(const int32_t *__restrict ws, const float *__restrict yg)
+{{
+    float *__restrict w = (float *)(uintptr_t)ws[2];
+    for (int t = 0; t < {self.G}; t++)
+        for (int l = 0; l < {L}; l++)
+            for (int g = 0; g < 2; g++)
+                for (int k = 0; k < 8; k++) {{
+                    float *__restrict pw = w + {RW_FLOATS} * t + 16 * (8 * l + k) + 8 * g;
+                    aie::store_v(pw, aie::add(aie::load_v<8>(pw), aie::load_v<8>(yg + {yt} * t + {self.yn} * l + 64 * g + 8 * k)));
+                }}
+}}
+
+// (resid, the second core) the group's window, once its BD filled it: its address (hs[2]: its index); its write-back
+void grp_racq(int32_t *__restrict hs, int32_t *__restrict r)
+{{
+    acquire_greater_equal({48 + RF}, 1);
+    r[0] = hs[3] + {4 * RW_FLOATS * self.G} * hs[2];
+}}
+
+void grp_rrel(int32_t *__restrict hs)
+{{
+    release({48 + RO}, 1);
+    hs[2] = hs[2] ^ 1;
+}}
+
+void grp_rinit(const uint8_t *__restrict rw, int32_t *__restrict hs)
+{{
+    hs[2] = 0;
+    hs[3] = (int32_t)(uintptr_t)rw;
+}}
+
 // (the second core) the chunk's address
 void grp_addr(const uint8_t *__restrict x, int32_t *__restrict r)
 {{
@@ -172,7 +224,7 @@ void grp_tile1(const int32_t *__restrict cmd, const uint8_t *__restrict xo, uint
         x_ty = np.ndarray[(self.xc,), u8]
         y_ty = np.ndarray[(L * self.yn,), f32]
         yg_ty = np.ndarray[(G * L * self.yn,), f32]
-        s_ty = np.ndarray[(scr_bytes(8),), u8]
+        s_ty = np.ndarray[(SCR.get(self.fmt, scr_bytes(8)),), u8]
         w_ty = np.ndarray[(16,), i32]
         k_zero = Kernel("grp_zero", "kernel.o", [yg_ty, w_ty])
         k_chunk = Kernel("grp_chunk", "kernel.o", [y_ty, w_ty])
@@ -182,6 +234,12 @@ void grp_tile1(const int32_t *__restrict cmd, const uint8_t *__restrict xo, uint
         k_out = Kernel("grp_out", "kernel.o", [w_ty, yg_ty, y_ty])
         k_out0 = Kernel("grp_out0", "kernel.o", [w_ty])
         k_addr = Kernel("grp_addr", "kernel.o", [x_ty, y_ty])
+        rw_ty = np.ndarray[(2 * 4 * RW_FLOATS * G,), u8]
+        k_rwin = Kernel("grp_rwin", "kernel.o", [y_ty, w_ty])
+        k_radd = Kernel("grp_radd", "kernel.o", [w_ty, yg_ty])
+        k_racq = Kernel("grp_racq", "kernel.o", [w_ty, y_ty])
+        k_rrel = Kernel("grp_rrel", "kernel.o", [w_ty])
+        k_rinit = Kernel("grp_rinit", "kernel.o", [rw_ty, w_ty])
         hs_t = Tile(0, 3)
         xb_ty = np.ndarray[(2 * self.xc,), u8]
         if self.mem:
@@ -202,7 +260,9 @@ void grp_tile1(const int32_t *__restrict cmd, const uint8_t *__restrict xo, uint
         scr0, scr1 = Buffer(s_ty, name="g_scr0"), Buffer(s_ty, name="g_scr1")
         yg, ws = Buffer(yg_ty, name="g_yg"), Buffer(w_ty, name="g_ws")
 
-        def core0(af, cf, rf, yf, yg, ws, s, kz, kc, kcmd, kt, ka, ko, ko0):
+        resid = self.resid
+
+        def core0(af, cf, rf, yf, yg, ws, s, kz, kc, kcmd, kt, ka, ko, ko0, *kr):
             for _ in range_(ng):
                 kz(yg, ws)
                 for _ in range_(n_kc):
@@ -222,6 +282,16 @@ void grp_tile1(const int32_t *__restrict cmd, const uint8_t *__restrict xo, uint
                         rf.release(1)
                         af.release(1)
                     c = cf.acquire(1)  # (the chunk's end: the second core frees it)
+                    cf.release(1)
+                if resid:  # (the group's end: its residual window, the rows into it, done)
+                    krwin, kradd = kr
+                    c = cf.acquire(1)
+                    cf.release(1)
+                    r = rf.acquire(1)
+                    krwin(r, ws)
+                    rf.release(1)
+                    kradd(ws, yg)
+                    c = cf.acquire(1)
                     cf.release(1)
                 ko0(ws)
                 for _ in range_(G):
@@ -248,8 +318,11 @@ void grp_tile1(const int32_t *__restrict cmd, const uint8_t *__restrict xo, uint
                     cf.release(1)
                     xf.release(1)
 
-        def core1m(cf, rf, s, xb, hs, kxi, kxa, kxr, kt):
+        def core1m(cf, rf, s, xb, hs, kxi, kxa, kxr, kt, *rest):
             kxi(xb, hs)
+            if resid:
+                rwb, kri, kra, krr = rest
+                kri(rwb, hs)
             for _ in range_(ng):
                 for _ in range_(n_kc):
                     c = cf.acquire(1)
@@ -266,9 +339,19 @@ void grp_tile1(const int32_t *__restrict cmd, const uint8_t *__restrict xo, uint
                     c = cf.acquire(1)
                     cf.release(1)
                     kxr(hs)
+                if resid:
+                    c = cf.acquire(1)
+                    r = rf.acquire(1)
+                    kra(hs, r)  # (its BD brought the group's window)
+                    rf.release(1)
+                    cf.release(1)
+                    c = cf.acquire(1)
+                    krr(hs)  # (its rows in: written back)
+                    cf.release(1)
 
         w0 = Worker(core0, [a_fifo.cons(), cmd.prod(), res.cons(), y_fifo.prod(), yg, ws, scr0,
-                            k_zero, k_chunk, k_cmd, k_t0, k_add, k_out, k_out0], tile=Tile(0, 2), stack_size=2048)
+                            k_zero, k_chunk, k_cmd, k_t0, k_add, k_out, k_out0, *((k_rwin, k_radd) if self.resid else ())],
+                    tile=Tile(0, 2), stack_size=2048)
         flows, dmas = [], []
         if self.mem:
             xb = Buffer(xb_ty, tile=hs_t, name="g_xb")
@@ -283,10 +366,31 @@ void grp_tile1(const int32_t *__restrict cmd, const uint8_t *__restrict xo, uint
 
             def part(i: int) -> TensorAccessPattern:
                 return TensorAccessPattern((2 * self.xc,), i * self.xc, [self.xc], [1])
-            dmas = [TileDma(hs_t, [DmaChannel(DMAChannelDir.S2MM, x_out.endpoint(hs_t),
-                                              [Bd(xb, tap=part(i), acquires=[Acquire(xe)], releases=[Release(xfl)])
-                                               for i in range(2)])])]
-            w1 = Worker(core1m, [cmd.cons(), res.prod(), scr1, xb, hs, k_xinit, k_xacq, k_xrel, k_t1], tile=hs_t,
+            chans = [DmaChannel(DMAChannelDir.S2MM, x_out.endpoint(hs_t),
+                                [Bd(xb, tap=part(i), acquires=[Acquire(xe)], releases=[Release(xfl)]) for i in range(2)])]
+            extra = []
+            if self.resid:
+                rwb = Buffer(rw_ty, tile=hs_t, name="g_rwb")
+                ro, re_, rfl = (Lock(hs_t, lock_id=RO, init=0, name="g_ro"), Lock(hs_t, lock_id=RE, init=2, name="g_re"),
+                                Lock(hs_t, lock_id=RF, init=0, name="g_rf"))
+                rmem = Buffer(np.ndarray[(self._rbytes,), u8], tile=mt, name="g_rmem")
+                rr, rw = Lock(mt, lock_id=RR, init=0, name="g_rr"), Lock(mt, lock_id=RW, init=1, name="g_rw")
+                rd, rdw = Lock(mt, lock_id=RD, init=0, name="g_rd"), Lock(mt, lock_id=RDW, init=1, name="g_rdw")
+                r_out = Flow(mt, hs_t, src_channel=3, dst_channel=1, name="g_rout")
+                r_back = Flow(hs_t, mt, src_channel=1, dst_channel=3, name="g_rback")
+                r_drain = Flow(mt, Tile(0, 0), src_channel=4, dst_channel=1, name="g_rdrain")
+                flows += [r_out, r_back, r_drain]
+                wb = 4 * RW_FLOATS * G
+
+                def wpart(i: int) -> TensorAccessPattern:
+                    return TensorAccessPattern((2 * wb,), i * wb, [wb], [1])
+                chans += [DmaChannel(DMAChannelDir.S2MM, r_out.endpoint(hs_t),
+                                     [Bd(rwb, tap=wpart(i), acquires=[Acquire(re_)], releases=[Release(rfl)]) for i in range(2)]),
+                          DmaChannel(DMAChannelDir.MM2S, r_back.endpoint(hs_t),
+                                     [Bd(rwb, tap=wpart(i), acquires=[Acquire(ro)], releases=[Release(re_)]) for i in range(2)])]
+                extra = [rwb, k_rinit, k_racq, k_rrel]
+            dmas = [TileDma(hs_t, chans)]
+            w1 = Worker(core1m, [cmd.cons(), res.prod(), scr1, xb, hs, k_xinit, k_xacq, k_xrel, k_t1, *extra], tile=hs_t,
                         stack_size=2048)
         else:
             w1 = Worker(core1, [x_fifo.cons(), cmd.cons(), res.prod(), scr1, k_addr, k_t1], tile=hs_t,
@@ -294,13 +398,19 @@ void grp_tile1(const int32_t *__restrict cmd, const uint8_t *__restrict xo, uint
         n_a = self.n_rt * n_kc * self.tile_bytes
         n_x = (1 if self.mem else ng) * n_kc * self.xc
         n_y = self.n_rt * L * self.yn
+        n_r = self._rbytes
 
         def seq(A, X, OUT, a_h, *rest):
             a_h.fill(A, TensorAccessPattern((n_a,), 0, [1, 1, 1, n_a], [0, 0, 0, 1]))
             if self.mem:
                 y_h, = rest
-                x_in.fill(X, tap=TensorAccessPattern((n_x,), 0, [1, 1, 1, n_x], [0, 0, 0, 1]))
+                x_in.fill(X, tap=TensorAccessPattern((n_x + n_r,), 0, [1, 1, 1, n_x + n_r], [0, 0, 0, 1]))
                 tasks = [x_in.endpoint(mt).task(Bd(xmem, acquires=[Acquire(xw)], releases=[Release(xr)]))]  # (the chunks in)
+                if resid:  # (the residual in after them, its windows out to the second core, back, then out)
+                    tasks += [x_in.endpoint(mt).task(Bd(rmem, acquires=[Acquire(rw)], releases=[Release(rr)])),
+                              r_out.endpoint(mt).task(Bd(rmem, acquires=[Acquire(rr)], releases=[Release(rw)])),
+                              r_back.endpoint(mt).task(Bd(rmem, acquires=[Acquire(rdw)], releases=[Release(rd)])),
+                              r_drain.endpoint(mt).task(Bd(rmem, acquires=[Acquire(rd)], releases=[Release(rdw)]))]
                 tasks.append(x_out.endpoint(mt).task(Bd(xmem, acquires=[Acquire(xr)], releases=[Release(xw)])))  # (group 0's)
                 if ng > 1:
                     tasks.append(x_out.endpoint(mt).task(Bd(xmem), runs=ng - 1))  # (the other groups')
@@ -309,14 +419,19 @@ void grp_tile1(const int32_t *__restrict cmd, const uint8_t *__restrict xo, uint
             else:
                 x_h, y_h = rest
                 x_h.fill(X, TensorAccessPattern((n_x,), 0, [1, 1, 1, n_x], [0, 0, 0, 1]))
-            y_h.drain(OUT, wait=True)
+            if resid:
+                y_h.drain(OUT, TensorAccessPattern((n_y + n_r // 4,), 0, [1, 1, 1, n_y], [0, 0, 0, 1]), wait=True)
+                r_drain.drain(OUT, tap=TensorAccessPattern((n_y + n_r // 4,), n_y, [1, 1, 1, n_r // 4], [0, 0, 0, 1]),
+                              wait=True)
+            else:
+                y_h.drain(OUT, wait=True)
             if self.mem:
                 for t in tasks:
                     t.free()
 
         ends = [a_l3.prod(tile=Tile(0, 0))] + ([] if self.mem else [x_l3.prod(tile=Tile(0, 0))]) + \
             [y_fifo.cons(tile=Tile(0, 0))]
-        rt = Runtime(seq, [np.ndarray[(n_a,), u8], np.ndarray[(n_x,), u8], np.ndarray[(n_y,), f32], *ends])
+        rt = Runtime(seq, [np.ndarray[(n_a,), u8], np.ndarray[(n_x + n_r,), u8], np.ndarray[(n_y + n_r // 4,), f32], *ends])
         for f in flows:
             rt.add_flow(f)
         for d in dmas:
