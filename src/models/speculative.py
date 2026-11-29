@@ -164,6 +164,11 @@ class SpeculativeMixin:
                 c.append(c[-1] if d else chain)
             k[d] += EWMA * ((kept > d) - k[d])
             c[d] += EWMA * (chain - c[d])
+        if n := len(self._chains):  # (the depths the round did not verify: toward its deepest one's kappa, or a text whose
+            # drafts run on, as code after prose, would never verify the deep drafts whose kappa its rounds left low)
+            r = k[n - 1] / c[n - 1] if c[n - 1] else 0.0
+            for d in range(n, len(c)):
+                k[d] += EWMA * (r * c[d] - k[d])
         self._kept_at, self._chain_at = tuple(k), tuple(c)
 
     def _row_time(self, seconds: float) -> None:
