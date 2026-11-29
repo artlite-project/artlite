@@ -372,3 +372,47 @@ def test_gemv_groups(fmt: str, S_BYTES: int, G: int, key: tuple[str, ...], name:
         assert np.array_equal(gs, rs), (S, np.argwhere(gs != rs)[:8])
         host = np.stack([mmv.ref_tile(fmt, f, x)[:S] for f in fields]).reshape(gs.shape)
         assert not (np.abs(gs - host) > 1e-5 * np.abs(host).max()).any(), S
+
+
+# (format, the 27B's tensor of K 5120: 5 chunks)
+GROUPS16 = [("Q4_K", "blk.0.ffn_gate.weight"), ("Q6_K", "blk.0.attn_qkv.weight")]
+
+
+@pytest.mark.parametrize("mem", [False, True], ids=["ddr", "mem"])
+@pytest.mark.parametrize(("fmt", "name"), GROUPS16, ids=[c[0] for c in GROUPS16])
+def test_gemv16_groups(fmt: str, name: str, mem: bool) -> None:
+    """A 16-slot phase in row-tile groups (``group.GroupOperator``: the D16 dataflow's GEMV part): row tiles in groups of
+    G, each group's chunks in turn, the chunks' x panels in the second core's memory behind a handshake (``mem``: sent
+    again per group by the memtile); per row tile the host model's rows of its chunks summed, each lane against its
+    slots."""
+    from artlite.model_config import qwen_gguf
+
+    from .group import LANES, GroupOperator
+
+    path = qwen_gguf("Q4_K_M", "3.8-27B")
+    require(path)
+    t = open_weights(path).tensor(name)
+    assert tile_format(t.qtype) == fmt
+    G, ng, KC = 4, 2, 1024
+    n_kc = t.cols // KC
+    op = GroupOperator(fmt=fmt, G=G, n_groups=ng, n_kc=n_kc, mem=mem)
+    R, n_rt = op.rows, op.n_rt
+    t.rows, t.raw = n_rt * R, t.raw[:n_rt * R]
+    f = t.fields()
+    fc = [[slice_fields(f, np.arange(R * r, R * (r + 1)), k0=KC * k, cols=t.cols, kc=KC) for k in range(n_kc)]
+          for r in range(n_rt)]
+    tiles = [[pack_tile(fmt, fc[r][k], 9280) for k in range(n_kc)] for r in range(n_rt)]
+    A = np.concatenate([tiles[g * G + i][k] for g in range(ng) for k in range(n_kc) for i in range(G)])
+    rng = np.random.default_rng(0)
+    x = (rng.standard_normal((16, t.cols)) * np.exp(rng.standard_normal((16, t.cols)))).astype(np.float32)
+    x = torch.from_numpy(x).bfloat16().float().numpy()
+    xl = [x[8 * i:8 * (i + 1)] for i in range(LANES)]
+    chunks = [np.concatenate([mmv.x_panels(v[:, KC * k:KC * (k + 1)], 8).reshape(-1) for v in xl]
+                             + [mmv.xs_panels(v[:, KC * k:KC * (k + 1)], 4, 8).reshape(-1) for v in xl]) for k in range(n_kc)]
+    X = np.concatenate(chunks * (1 if mem else ng))
+    got = op.compile().run(A, X).reshape(n_rt, LANES, op.yn)
+    gs = np.concatenate([mmv.tile_rows(got[:, i], R, 8) for i in range(LANES)], 1)  # (n_rt, 16, R)
+    ref = np.stack([np.concatenate([sum(mmv.ref_tile(fmt, fc[r][k], v[:, KC * k:KC * (k + 1)], 8) for k in range(n_kc))
+                                    for v in xl]) for r in range(n_rt)])
+    bad = np.abs(gs - ref) > 1e-5 * np.abs(ref).max()
+    assert not bad.any(), np.argwhere(bad)[:8]
