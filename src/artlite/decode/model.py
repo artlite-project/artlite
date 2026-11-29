@@ -694,8 +694,16 @@ class ModelOverlay:
 
     def _write_input(self, rg: InputRegion, xi: np.ndarray) -> None:
         """A plain input's x (``protocol.interleave``, as bytes) -> the x of its (first) K group's region."""
+        assert xi.size <= 2 * self.SLOTS * rg.K, (xi.size, rg.K)  # (x past the group: ``_write_phase_input``)
         self.dev.view("ACT")[rg.off + rg.x0:rg.off + rg.x0 + xi.size] = xi
         self.dev.flush("ACT", rg.off + rg.x0, xi.size)
+
+    def _write_phase_input(self, phase: tuple[int, str], x: np.ndarray, S: int) -> None:
+        """A phase's plain input x (S, K) fp32 -> each K group's region its k range (a design of 16 slots: the first
+        layer's input phase in groups of 2048)."""
+        sp = self._sp(S, phase)
+        for rg in self.inp[phase]:
+            self._write_input(rg, interleave(x[:, rg.k0:rg.k0 + rg.K], sp).view(np.uint8).reshape(-1))
 
     def _read_input(self, rg: InputRegion, slot: int, n: int) -> np.ndarray:
         """The first n input elements of a plain input's region in the last step, of a slot ([k block][slot sp][8] bf16:

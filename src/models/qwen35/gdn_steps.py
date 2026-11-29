@@ -88,9 +88,11 @@ class GdnTransfers:
             for name in ("gin_q", "gin_z"):
                 ov.paro_phase(seq, st, (L, name))
             return
-        ov._weights(seq, (L, "gdn_in"), 0)
-        seq.sync()
-        ov._inputs(seq, ov.inp[(L, "gdn_in")][0], S, (L, "gdn_in"))
+        for gi, rg in enumerate(ov.inp[(L, "gdn_in")]):  # (16 slots: K groups of 2048)
+            ov._weights(seq, (L, "gdn_in"), gi)
+            if gi == 0:
+                seq.sync()
+            ov._inputs(seq, rg, S, (L, "gdn_in"))
 
     def _token(self, seq: Sequence, L: int, S: int, st: Step | None = None) -> None:
         """The token-by-token core: its objects whole, the conv q / k and K objects, then per pair of v heads."""

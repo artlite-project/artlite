@@ -263,9 +263,11 @@ class AttentionSteps:
         dev, ash = ov.dev, ov.ash
         qkv = phase == "attn_in"
         gh = ash.spec.gate == "head" and qkv  # (the heads' gate logits after K and V: one C object, its first QC values)
-        ov._weights(seq, (L, phase), 0)
-        seq.sync()
-        ov._inputs(seq, ov.inp[(L, phase)][0], S, (L, phase))
+        for gi, rg in enumerate(ov.inp[(L, phase)]):  # (a design of 16 slots: K groups of 2048)
+            ov._weights(seq, (L, phase), gi)
+            if gi == 0:
+                seq.sync()
+            ov._inputs(seq, rg, S, (L, phase))
         for c in range(COLS):  # [q + gate | K part | V part (| gates)] per slot -> its q object, the slot's raw K, V object
             q0 = ov.q_object(L, c, 0) + 4 * META
             if qkv:
@@ -385,17 +387,20 @@ class AttentionSteps:
                 h0, nh = (((kh * nph + 2 * (c // nph)) * qc, 2 * qc) if rnd else
                           (qc * (c - nph + 1), nph * qc) if split else (qc * c, qc))
                 sp = ov._sp(S, (L, out))
-                at, left, _ = ov.x_slot((L, out), attn.HD * h0, S)
-                assert left >= 4 * sp * 128 * nh
                 # (words of an x k block: [slot sp][8] bf16; the slots out: one pass, an octet's rows)
                 sw, m = 4 * sp, ash.sub1 if ash.one else n
-                if ov.staged((L, out)):  # (a pass's octets from its first slot on: a k block's into its cell)
-                    hd = seq.drain("C", c, dev.address("ACT", at + 16 * a), 16 * m * 32 * nh,
-                                   (4 * m, 32 * nh, 2 * sw, 2 * sw * 32 * nh))
-                    self._span(st, hd[0], u, at, 16, fixed=True)
-                else:
-                    seq.drain("C", c, dev.address("ACT", at + 16 * a), 16 * m * 32 * nh,
-                              None if m == sp else (4 * m, 32 * nh, sw, sw * 32 * nh))
+                while nh:  # (the heads of each K group of the phase's input: a design of 16 slots' groups of 8 heads)
+                    at, left, _ = ov.x_slot((L, out), attn.HD * h0, S)
+                    k = min(nh, left // (4 * sp * 128))
+                    assert k > 0, (h0, nh, left)
+                    if ov.staged((L, out)):  # (a pass's octets from its first slot on: a k block's into its cell)
+                        hd = seq.drain("C", c, dev.address("ACT", at + 16 * a), 16 * m * 32 * k,
+                                       (4 * m, 32 * k, 2 * sw, 2 * sw * 32 * k))
+                        self._span(st, hd[0], u, at, 16, fixed=True)
+                    else:
+                        seq.drain("C", c, dev.address("ACT", at + 16 * a), 16 * m * 32 * k,
+                                  None if m == sp else (4 * m, 32 * k, sw, sw * 32 * k))
+                    h0, nh = h0 + k, nh - k
             nk = attn.REC_K if ash.one else 2 * attn.REC_K  # (one pass: a K record; sub-steps: its pair)
             nr = ash.records(n)
             sizes = {attn.ROLE_K: (nk,) * nr, attn.ROLE_V: (attn.REC_V, attn.ROWS_B) * nr, attn.ROLE_O: ()}[role]

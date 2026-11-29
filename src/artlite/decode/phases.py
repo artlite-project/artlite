@@ -7,6 +7,7 @@ memory): each group is a separate input (a metadata object and the slots' x inte
 followed by its tiles, a row tile's chunks of the group in a row.
 """
 
+import dataclasses
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -105,6 +106,16 @@ def group_chunks(region: Region, slots: int = gemv.SLOTS) -> list[tuple[int, int
         return out
     assert g == 1, (n, g)
     return [(k, min(max_g, n - k)) for k in range(0, n, max_g)]
+
+
+def row_range(region: Region, t0: int, m: int) -> Region:
+    """Row tiles t0 .. t0 + m of a region of one block whose row tiles' chunks are consecutive, as a region (a design
+    of 16 slots runs an LM head of several K groups in such ranges: their row windows fit the memtile)."""
+    b, = region.blocks
+    assert region.kc_group == region.n_kc and not (region.half or region.qt) and b.G == 1 and not b.fmt2, region.name
+    rows = b.rows[:, t0 * b.R:(t0 + m) * b.R]
+    return dataclasses.replace(region, blocks=[dataclasses.replace(b, rows=rows)],
+                               offset=region.offset + t0 * region.n_kc * region.tile_bytes, rt0={}, t0={})
 
 
 def group_K(region: Region, k0: int, g: int) -> int:

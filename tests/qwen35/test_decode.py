@@ -293,7 +293,7 @@ def setup16(request: pytest.FixtureRequest) -> tuple[_Phases, int, int]:
     return _Phases(path, [Lg, La], 16), Lg, La
 
 
-@pytest.mark.parametrize("S", [16, 9, 3])
+@pytest.mark.parametrize("S", [16, 9, 8, 3])
 @pytest.mark.parametrize("phase", ["gdn_in", "attn_in", "gate_up", "lm", "gdn_out", "attn_out", "down"])
 def test_phase16(setup16: tuple, phase: str, S: int) -> None:
     """A design of 16 slots (two lanes of 8: ``decode.design``'s "Designs of 16 slots"), random inputs, against the cores'

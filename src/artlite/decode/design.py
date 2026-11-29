@@ -1309,7 +1309,7 @@ class DecodeOverlayOperator(ArtcOperator):
 
     def win_tasks(self, seq: object, col: int, region: object, meta: np.ndarray) -> None:
         """(16 slots) The memtile tasks of a K group's row windows (its metadata's ``M_WIN``) on column ``col``'s row tiles
-        of the region (tiles of at most 16 rows: a window's), each one BD over all of them: W_IN the windows the earlier
+        of the region (a window a tile of at most 16 rows, two of up to 32), each one BD over all of them: W_IN the windows the earlier
         groups wrote (after ML_DONE; a residual phase's first group: the residual's, after its last writer, ML_RES),
         W_OUT the group's own (then ML_DONE; a residual phase's last: ML_RES). A group that reads and writes them reads each window
         before it overwrites it (the helper's buffers run ahead), a residual phase's in place: its windows' rows of the
@@ -1318,10 +1318,12 @@ class DecodeOverlayOperator(ArtcOperator):
         first row tile waits for its windows, so an A read that a full queue holds the transaction on would never
         complete."""
         win = int(meta[M_WIN])
-        assert all(8 <= self.rows[b.fmt] <= WIN_FLOATS // 16 for b in region.blocks), [b.fmt for b in region.blocks]
-        nw = region.n_rt * WIN_FLOATS
+        R = max(self.rows[b.fmt] for b in region.blocks)
+        assert all(8 <= self.rows[b.fmt] for b in region.blocks) and R <= 32, [b.fmt for b in region.blocks]
+        nw = region.n_rt * WIN_FLOATS * (2 if R > 16 else 1)  # (a tile of more than 16 rows: two windows)
         if meta[M_FLAGS] & F_RESID:
             R, = {self.rows[b.fmt] for b in region.blocks}
+            assert R <= 16, R
             at, dims = self.res_at, [(8, 1), (16, self.h8), (2, 8), (0, R)]
         else:
             assert 4 * nw <= self.rows_bytes, (region.n_rt, self.rows_bytes)
