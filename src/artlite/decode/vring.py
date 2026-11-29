@@ -49,7 +49,8 @@ class VRing:
     record's values are its V panels, exact as bf16 rows - a step reads them instead: record mode; qwen35's host decodes
     them into the ring before the step)."""
 
-    def __init__(self) -> None:
+    def __init__(self, n: int = 2) -> None:
+        self.n = n  # (a ring's slots: record r at slot r % n; 3 where a step spans three records, 16 slots)
         self.slots: dict[int, dict[int, tuple[int, int]]] = {}
         self.from_prefill: set[int] = set()
 
@@ -58,7 +59,7 @@ class VRing:
         self.from_prefill.clear()
 
     def copy(self) -> "VRing":
-        out = VRing()
+        out = VRing(self.n)
         out.assign(self)
         return out
 
@@ -66,6 +67,7 @@ class VRing:
         """Hold what ``other`` holds (a copy)."""
         self.slots = {L: dict(d) for L, d in other.slots.items()}
         self.from_prefill = set(other.from_prefill)
+        self.n = other.n
 
     def check(self, layer: int, p: int, end: int) -> None:
         """A step at p reads the rows of record p >> 3 up to ``end`` (exclusive) from the ring of ``layer``: the ring
@@ -73,15 +75,14 @@ class VRing:
         rejected drafts do)."""
         if p % 8 == 0 and end <= p:
             return
-        r, e = self.slots.get(layer, {}).get((p >> 3) & 1, (-1, 0))
+        r, e = self.slots.get(layer, {}).get((p >> 3) % self.n, (-1, 0))
         if r != p >> 3 or e < end:
             raise RingStateError(f"layer {layer}: the ring holds rows of record {r} to {e}, not {p >> 3} to {end}")
 
     def ran(self, layer: int, p: int, S: int) -> None:
         """A step of S slots at p wrote the rows of its records into the ring of ``layer``."""
         ring = self.slots.setdefault(layer, {})
-        r0, r1 = p >> 3, (p + S - 1) >> 3
-        ring[r0 & 1] = (r0, min(p + S, 8 * r0 + 8))
-        if r1 != r0:
-            ring[r1 & 1] = (r1, p + S)
+        for r in range(p >> 3, ((p + S - 1) >> 3) + 1):
+            assert r - (p >> 3) < self.n, (p, S, self.n)
+            ring[r % self.n] = (r, min(p + S, 8 * r + 8))
         self.from_prefill.discard(layer)

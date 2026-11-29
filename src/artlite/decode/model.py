@@ -769,7 +769,8 @@ class ModelOverlay:
         if parts is not None:
             if not self.SEQ:
                 raise NotImplementedError(f"{type(self).__name__}: a step's slots are one sequence's")
-            assert sum(q.n for q in parts) == S and len({q.seq for q in parts}) == len(parts), parts
+            # (an overlay of one sequence, 16 slots: its two parts of 8 positions)
+            assert sum(q.n for q in parts) == S and (len({q.seq for q in parts}) == len(parts) or self.SLOTS == 16), parts
             assert all(q.n > 0 and 0 <= q.seq < self.sequences for q in parts), parts
             position = parts
 

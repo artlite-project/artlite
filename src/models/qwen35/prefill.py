@@ -634,11 +634,12 @@ class QwenPrefill(ChunkPrefill):
         ov = self.ov
         if not (ov.blocks and ov.cur.gcur):
             return super()._program(key)
-        k1 = ("half", key)
+        h = ov.cur.gcur  # (of two halves, or of three: an overlay of 16 slots)
+        k1 = ("half", h, key)
         if k1 not in self._items:
             def other(name: str) -> str:
                 base, a, b = parse_name(name)
-                return f"GSTATE[{a + ov.ghalf}:{b + ov.ghalf}]" if base == "GSTATE" else name
+                return f"GSTATE[{a + h * ov.ghalf}:{b + h * ov.ghalf}]" if base == "GSTATE" else name
 
             rl = [(op, *map(other, names)) for op, *names in self.runlists[key]]
             self._items[k1] = self.lib.items(rl, self._buffers())

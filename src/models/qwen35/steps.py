@@ -26,16 +26,17 @@ class StatePanel(NamedTuple):
 
 class ChainBD(NamedTuple):
     """A GDN chain's transfer that follows its sequence or its slots (an overlay of several sequences,
-    ``gdn_steps.GdnTransfers._chains``): its BD word index, the chain, its kind and its byte offset - in GOBJ (``GOBJ``; its
-    rows of gdn_in, ``ROWS``: of the chain's slots' bytes), in a half of GSTATE (``PANEL``: the block's; ``UPDATE``: the
-    other), or in ACT (``OUT``: its outputs, from its first slot's bytes on)."""
+    ``gdn_steps.GdnTransfers._chains``): its BD word index, the chain, its kind and its byte offset - in GOBJ (``GOBJ``: the
+    objects the chain reads; its rows of gdn_in, ``ROWS``: of the chain's slots' bytes; ``GOUT``: its histories out, into the
+    objects the next chain or step reads: 16 slots, ``cursor``), in a half of GSTATE (``PANEL``: the block's; ``UPDATE``:
+    the next block's), or in ACT (``OUT``: its outputs, from its first slot's bytes on)."""
 
     at: int
     chain: int
     kind: int
     offset: int
 
-    GOBJ, ROWS, PANEL, UPDATE, OUT = range(5)
+    GOBJ, ROWS, PANEL, UPDATE, OUT, GOUT = range(6)
 
 
 @dataclasses.dataclass(eq=False)

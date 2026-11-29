@@ -283,14 +283,30 @@ class GdnTransfers:
         seq.sync()
         last = hc - 1  # (the last v head the core runs: k head 1's last)
         cell = staged_cell(ov.SLOTS)
+        # (an overlay of one sequence, 16 slots: a step of two parts of its positions, the second chain reading the first's
+        # histories from the other conv objects, whose rows of gdn_in the first chain's history drains then pass by:
+        # their tails past the histories into the sink; a sync between the chains)
+        two = ov.sequences == 1 and len(chains) == 2
+        sink = dev.address("ACT", ov.gsink) if two else 0
+
+        def hist(c: int, u: int, o: int, nb: int, keep: int) -> None:
+            if two and u == 0 and keep < nb:
+                rec(seq.drain("D", c, gobj + o, keep)[0], u, ChainBD.GOUT, o)
+                seq.drain("D", c, sink, nb - keep)
+            else:
+                rec(seq.drain("D", c, gobj + o, nb)[0], u, ChainBD.GOUT, o)
+
         for u, (a, n) in enumerate(chains):
+            if two and u:
+                seq.sync()
             def kh_x(kh: int, c: int, u: int = u) -> None:  # (k head 0's group after the header)
                 o = pay(c, sh.kh_slot(kh) - (1 if kh == 0 else 0)) - 256
                 rec(seq.fill("X", c, gobj + o, (gdn.KH_SPAN + 1 - kh) * XB, DIMS_OBJ), u, ChainBD.GOBJ, o)
 
-            def kh_d(kh: int, c: int, u: int = u) -> None:
-                for o, nb in ((pay(c, sh.kh_slot(kh)) + 2048, gdn.D_BYTES), (pay(c, sh.kh_slot(kh) + 2) + 2048, 2 * gdn.D_BYTES)):
-                    rec(seq.drain("D", c, gobj + o, nb)[0], u, ChainBD.GOBJ, o)
+            def kh_d(kh: int, c: int, u: int = u) -> None:  # (q: rows 0 .. 10 of 16 (the next chain's base: 8 .. 10); k:
+                # its 24 rows of 32)
+                hist(c, u, pay(c, sh.kh_slot(kh)) + 2048, gdn.D_BYTES, 2048 + 3 * 2 * gdn.D)
+                hist(c, u, pay(c, sh.kh_slot(kh) + 2) + 2048, 2 * gdn.D_BYTES, 3 * 2048)
 
             def v_xa(h: int, c: int, u: int = u) -> None:
                 o = pay(c, sh.v_slot(h)) - 256
@@ -304,9 +320,8 @@ class GdnTransfers:
                 o = ov.gstate[L] + c * ov.ps + 16 * h * gdn.PANEL
                 rec(seq.drain("D", c, gstate + o, 16 * gdn.PANEL)[0], u, ChainBD.UPDATE, o)
 
-            def v_dh(h: int, c: int, u: int = u) -> None:
-                o = pay(c, sh.v_slot(h)) + 2048
-                rec(seq.drain("D", c, gobj + o, 2 * gdn.D_BYTES)[0], u, ChainBD.GOBJ, o)
+            def v_dh(h: int, c: int, u: int = u) -> None:  # (its 24 rows of 32)
+                hist(c, u, pay(c, sh.v_slot(h)) + 2048, 2 * gdn.D_BYTES, 3 * 2048)
 
             def v_do(h: int, c: int, u: int = u, a: int = a) -> None:
                 # (its gated outputs (2 KB: [k block 16][slot 8][8]) into the cells of its head in the staged x of gdn_out (a
@@ -321,7 +336,7 @@ class GdnTransfers:
                 rec(at, u, ChainBD.OUT, x)
                 if h == last:
                     o = pay(c, gdn.H_SLOT) + gdn.H_DN
-                    rec(seq.drain("D", c, gobj + o, gdn.D_BYTES // 2)[0], u, ChainBD.GOBJ, o)
+                    rec(seq.drain("D", c, gobj + o, gdn.D_BYTES // 2)[0], u, ChainBD.GOUT, o)
                 else:
                     sink = rg.off + rg.x0 + cell * (rg.K // 8) + 2 * ov.SLOTS * (e - rg.k0)
                     seq.drain("D", c, dev.address("ACT", sink), gdn.D_BYTES // 2)
@@ -329,23 +344,40 @@ class GdnTransfers:
             units(hc, ((kh_x,), (kh_d,)), ((v_xa, v_xp), (v_dp,) * ov.ends + (v_dh, v_do)))
 
     def patch_chains(self, st: Step, parts: tuple[Part, ...]) -> None:
-        """(an overlay of several sequences) A step's GDN chains for its parts: every transfer of chain u in the buffers
-        of part u's sequence (the state panels from its block's half, their updates into the other), its rows' drains of
-        its slots' bytes, its outputs' from its first slot's place on."""
+        """(an overlay of several sequences, or of 16 slots) A step's GDN chains for its parts: every transfer of chain u in
+        the buffers of part u's sequence (the state panels from its block's half, their updates into the next block's),
+        its rows' drains of its slots' bytes, its outputs' from its first slot's place on. Two parts of one sequence (16
+        slots, ``cursor``): the first chain reads the conv objects ``gb`` and writes its histories into the others, which
+        the second reads and writes back."""
         ov = self.ov
-        key = tuple((q.seq, q.n, ov._curs[q.seq].half(q.position)) for q in parts)
+        two = ov.sequences == 1 and len(parts) == 2
+        gb = [ov._curs[q.seq].gb for q in parts]
+        key = (two, tuple((q.seq, q.n, ov._curs[q.seq].half(q.position), g) for q, g in zip(parts, gb, strict=True)))
         if st.chained == key or not st.chains:
             return
         (t, lines), dev = self.chain_table(st), ov.dev
         at, u, kind, off = t.T
         n = np.array([q.n for q in parts], np.int64)
         a = np.cumsum(n) - n
-        half = np.array([ov._curs[q.seq].half(q.position) for q in parts], np.int64)
-        base = np.array([[dev.address(ov.seq_name(b, q.seq), own=True) for q in parts] for b in ("GOBJ", "GSTATE")], np.int64)
+        curs = [ov._curs[q.seq] for q in parts]
+        half = np.array([c.half(q.position) for c, q in zip(curs, parts, strict=True)], np.int64)
+        nxt = np.array([(h + 1) % c.nh for h, c in zip(half, curs, strict=True)], np.int64)
+
+        def gobj(q: Part, g: int) -> int:
+            return dev.address(ov.gobj_buf(g) if ov.sequences == 1 else ov.seq_name("GOBJ", q.seq), own=True)
+
+        if two:  # (the second chain's objects are the first's others)
+            rd = np.array([gobj(parts[0], gb[0]), gobj(parts[0], 1 - gb[0])], np.int64)
+            wr = rd[::-1].copy()
+        else:
+            rd = np.array([gobj(q, g) for q, g in zip(parts, gb, strict=True)], np.int64)
+            wr = rd
+        gst = np.array([dev.address(ov.seq_name("GSTATE", q.seq), own=True) for q in parts], np.int64)
         addr = np.select(
-            [kind == ChainBD.OUT, kind == ChainBD.PANEL, kind == ChainBD.UPDATE],
-            [dev.address("ACT") + off + 16 * a[u], base[1][u] + off + half[u] * ov.ghalf, base[1][u] + off + (1 - half[u]) * ov.ghalf],
-            base[0][u] + off)
+            [kind == ChainBD.OUT, kind == ChainBD.PANEL, kind == ChainBD.UPDATE, kind == ChainBD.GOUT],
+            [dev.address("ACT") + off + 16 * a[u], gst[u] + off + half[u] * ov.ghalf, gst[u] + off + nxt[u] * ov.ghalf,
+             wr[u] + off],
+            rd[u] + off)
         nbytes = np.where(kind == ChainBD.ROWS, n[u] * 2 * C_LEN, st.tr.words[at].astype(np.int64) * 4)
         ov._bd_words(st.tr.words, at, addr, nbytes)
         st.tr.flush_lines(lines)
@@ -370,12 +402,15 @@ class GdnTransfers:
         if not ov.gobj:
             return
         hdr = np.array([(ov.gobj[L] + c * ov.gcol) // 4 for L in ov.gobj for c in range(COLS)], np.int64)
-        for q in parts:
-            cur, name = ov._curs[q.seq], ov.seq_name("GOBJ", q.seq)
+        two = ov.sequences == 1 and len(parts) == 2  # (16 slots: the second part continues the first, ``patch_chains``)
+        for u, q in enumerate(parts):
+            cur = ov._curs[q.seq]
+            name = ov.gobj_buf(cur.gb if u == 0 else 1 - cur.gb) if ov.sequences == 1 else ov.seq_name("GOBJ", q.seq)
             g32 = ov.dev.view(name, own=True).view(np.int32)
             ns = q.n if len(parts) == 1 else max(q.n, 8 - q.position % 8)
-            g32[hdr + M_NS], g32[hdr + M_NREP], g32[hdr + M_CSHIFT] = ns, q.position % 8, cur.cshift
-            g32[hdr + M_KSHIFT], g32[hdr + M_COMMIT], g32[hdr + M_BRANCH] = cur.kshift, 0, 0
+            cshift, kshift = (8, 8) if two and u else (cur.cshift, cur.kshift)
+            g32[hdr + M_NS], g32[hdr + M_NREP], g32[hdr + M_CSHIFT] = ns, q.position % 8, cshift
+            g32[hdr + M_KSHIFT], g32[hdr + M_COMMIT], g32[hdr + M_BRANCH] = kshift, 0, 0
             words = np.array([M_NS, M_NREP, M_CSHIFT, M_COMMIT, M_KSHIFT, M_BRANCH])
             ov.dev.buffers[name].sync_lines(np.unique(4 * (hdr[:, None] + words) & ~63))
 

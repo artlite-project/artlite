@@ -75,8 +75,8 @@ class ConvHandoff:
         assert not ov.blocks or cur.gnext % 8 == 0, "a prefill from a GDN block's start"
         dev = ov.dev
         src, dst, kv = self._conv_index()
-        dev.fetch("GOBJ")
-        dev.view("GHDR").view(np.uint16)[dst] = dev.view("GOBJ").view(np.uint16)[src + self._rows_at(kv, cur.gnext)]
+        dev.fetch(ov.gobj_buf())
+        dev.view("GHDR").view(np.uint16)[dst] = dev.view(ov.gobj_buf()).view(np.uint16)[src + self._rows_at(kv, cur.gnext)]
         dev.flush("GHDR")
         cur.gcur = cur.half(cur.gnext)
         cur.conv_in_ghdr = True
@@ -106,16 +106,16 @@ class ConvHandoff:
         cur.nrep, cur.cshift, cur.kshift = 0, 0, 0
         src, dst, kv = self._conv_index()
         dev.fetch("GHDR")
-        g16 = dev.view("GOBJ").view(np.uint16)
+        g16 = dev.view(ov.gobj_buf()).view(np.uint16)
         g16[src + self._rows_at(kv, p)] = dev.view("GHDR").view(np.uint16)[dst]
         if ov.blocks:
             cur.gp, cur.gh, cur.gnext = p, cur.gcur, p
-            gobj = dev.view("GOBJ")
+            gobj = dev.view(ov.gobj_buf())
             for L in ov.gobj:
                 for c in range(COLS):
                     for a in ([ov.gdn_payload(L, c, gdn.H_SLOT) + gdn.H_DN] if ov.g8 else
                               [ov.gdn_payload(L, c, ov.gsh.kh_slot(kh)) + gdn.P_D for kh in range(2)]):
                         gobj[a:a + 64 * (p % 8)] = 0
-        dev.flush("GOBJ")
+        dev.flush(ov.gobj_buf())
         cur.conv_in_ghdr = False
         ov._once(t0)

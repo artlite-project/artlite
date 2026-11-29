@@ -301,7 +301,9 @@ class AttentionSteps:
             rnd = split & 3 == attn.SPLIT_ROUND  # (a round: both chains on its KV head, the cache shared 4 columns apart)
             last = u == len(st.subs) - 1 and run
             if not split & attn.SPLIT_KV:  # (a sub-step's second round: issued with its first)
-                if (u and not ash.one) or rnd:  # (one pass: sub-step u is another sequence's pass, which reads none of them)
+                # (one pass: sub-step u is another sequence's pass, which reads none of them; but of an overlay of one
+                # sequence, 16 slots: its next 8 positions, which read them)
+                if (u and (not ash.one or ov.sequences == 1)) or rnd:
                     seq.sync()  # (sub-step u - 1's records in DDR; a shared stream: every column's objects before it through)
                 self._cache(seq, st, L, u)
                 if last and not rnd and ov.a_bds > nf + attn.TAILS:  # (a later block's after the X objects: ``_weight_run``)
@@ -455,11 +457,14 @@ class AttentionSteps:
         ov = self.ov
         assert ov.ash.one and st.mode == "step" and len(parts) == len(st.subs), (parts, st.subs)
         assert sum(q.n for q in parts) == st.S, (parts, st.S)
+        rings: dict[int, VRing] = {}  # (per sequence its rings as its earlier passes of the step leave them)
         for q in parts:
             assert 0 <= q.position and q.position + q.n <= ov.max_positions, parts
             self._rings_from_prefill(q.position, q.seq)
+            v = rings.setdefault(q.seq, ov._vrings[q.seq].copy())
             for L in ov.fatt:
-                ov._vrings[q.seq].check(L, q.position, q.position)
+                v.check(L, q.position, q.position)
+                v.ran(L, q.position, q.n)
         gr, su = self._window_words(st, parts, cs) if self.window else self._pass_words(st, parts, cs)
         kv0 = np.array([ov.dev.address(ov.seq_name("KV", q.seq), own=True) for q in parts], np.int64)
         if st.patch is None:
@@ -601,7 +606,7 @@ class AttentionSteps:
         """The ring slots of the sub-step's first and last records."""
         T = self.ov.T
         r = (su[t[:, SUB], 0] + np.where(t[:, ARG], su[t[:, SUB], 1] - 1, 0)) >> 3
-        self.ov._bd_words(words, t[:, AT], kv0 + t[:, RING] + (r & 1) * T, np.full(len(r), T, np.int64))
+        self.ov._bd_words(words, t[:, AT], kv0 + t[:, RING] + (r % self.ov.vring.n) * T, np.full(len(r), T, np.int64))
 
     def patch_drains(self, words: np.ndarray, d: np.ndarray, su: np.ndarray, kv0: int, t: dict[str, np.ndarray]) -> None:
         """The record drains: the first column's K records, the last's V panels (into their pairs) and rows, of record 0, 1
@@ -614,7 +619,7 @@ class AttentionSteps:
         kind = np.where(v, 1 + d[:, ARG] % 2, 0)  # (K, V panels, rows)
         pair = j // 2 * 2 * attn.REC_K  # (a record in its pair; sub-steps: the K records' pairs whole)
         off = np.choose(kind, [head + pair + (j % 2 * RECORD_STRIDE if ash.one else 0),
-                               head + T + pair + j % 2 * RECORD_STRIDE, d[:, RING] + (r & 1) * T])
+                               head + T + pair + j % 2 * RECORD_STRIDE, d[:, RING] + (r % ov.vring.n) * T])
         nk = attn.REC_K if ash.one else 2 * attn.REC_K
         ov._bd_words(words, d[:, AT], kv0 + off, np.array([nk, attn.REC_V, attn.ROWS_B])[kind])
 
@@ -648,10 +653,10 @@ class AttentionSteps:
                     a = ov.kv_off[L] + h * self.head_bytes(L) + attn.OBJS * g * T + T + (r % 4 // 2) * 2 * attn.REC_V
                     dev.fetch(name, a, 2 * attn.REC_V, own=own)
                     v = block_values(kv[a:a + 2 * attn.REC_V].reshape(attn.ND, 2, 8, 9)[:, r % 2])  # ([d-block][dim][position])
-                    o = ov.ring(L, h) + (r & 1) * T
+                    o = ov.ring(L, h) + (r % vring.n) * T
                     kv[o:o + attn.ROWS_B] = np.ascontiguousarray(v.transpose(0, 2, 1), bfloat16).view(np.uint8).reshape(-1)
                     dev.flush(name, o, attn.ROWS_B, own=own)
         for L in layers:
-            vring.slots.setdefault(L, {})[r & 1] = (r, p)
+            vring.slots.setdefault(L, {})[r % vring.n] = (r, p)
             vring.from_prefill.discard(L)
         ov._once(t0)

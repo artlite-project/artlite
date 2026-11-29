@@ -372,8 +372,13 @@ class QwenOverlay(ParoSteps, ModelOverlay):
                 self.gstate[L] = take("GSTATE", COLS * self.ps)
                 self.ghdr[L] = take("GHDR", COLS * HSLOT)
         self.ghalf = 0
-        if self.blocks:  # (the states twice: a block's base, and the state at its end, ``GdnCursor.half``)
+        if self.blocks:  # (the states twice: a block's base, and the state at its end, ``GdnCursor.half``; 16 slots: three
+            # times, a step's two chains each write a block's end)
             self.ghalf = take("GSTATE", self._layout["GSTATE"] - 256) - 256
+            if self.SLOTS == 16:
+                take("GSTATE", self.ghalf)
+                for cur in self._curs:
+                    cur.nh = 3
         self.xch, self.cp = {}, {}
         if self.moe:  # (per MoE layer its route object, per column its routing's objects and expert object; PART)
             for L in self.layers:
@@ -390,11 +395,17 @@ class QwenOverlay(ParoSteps, ModelOverlay):
                              for n in (("gin_q", "gin_z") if self.paro else ("gdn_in",))], np.int64)
         self._branch: tuple | None = None  # (the step words as the metadata objects hold them: ``_set_branch``; None: unknown)
         r0 = self._layout["KV"]
-        for L in self.kv_off:  # (per KV head two slots: ``ring``)
-            self.ring_off[L] = take("KV", self.ash.kvh * 2 * self.T)
+        nring = 3 if self.SLOTS == 16 else 2  # (16 slots: a step's records span three)
+        for v in self._vrings:
+            v.n = nring
+        for L in self.kv_off:  # (per KV head two slots (three): ``ring``)
+            self.ring_off[L] = take("KV", self.ash.kvh * nring * self.T)
         self.rings = (r0, self._layout["KV"] - r0)
         if self.ash is not None:  # (the prefill's slices past the end; a step's second record; a tail fill's T bytes)
             take("KV", (KV_PAD // attn.POS_PER_GROUP + 1) * attn.OBJS * self.T)
+        if self.SLOTS == 16:  # (the other conv objects, ``cursor``; the sink of a first chain's history drains' tails)
+            self._layout["GOBJ2"] = self._layout["GOBJ"]
+            self.gsink = take("ACT", 2048)
         self._sizes()
 
     @property
@@ -406,9 +417,9 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         return XB + 2 * self.SLOTS * XPAY
 
     def ring(self, L: int, h: int) -> int:
-        """Byte offset in KV of KV head h's ring of attention layer L: 2 slots of T bytes, slot r & 1 the V values of
-        record r ([d-block][position 8][8] bf16: ``decode.vring``)."""
-        return self.ring_off[L] + 2 * h * self.T
+        """Byte offset in KV of KV head h's ring of attention layer L: 2 slots (16 slots: 3) of T bytes, slot r % n the V
+        values of record r ([d-block][position 8][8] bf16: ``decode.vring``)."""
+        return self.ring_off[L] + self.vring.n * h * self.T
 
     def fatt_object(self, L: int, c: int, u: int, b: int = 0) -> int:
         """ACT offset of column c's F_ATT object of sub-step u of layer L (b: of the second transaction buffer, ``AHEAD``)."""
@@ -417,6 +428,11 @@ class QwenOverlay(ParoSteps, ModelOverlay):
     def q_object(self, L: int, c: int, s: int) -> int:
         """ACT offset of column c's q object of slot s of layer L."""
         return self.fatt[L] + (COLS * self.ash.u + c * self.SLOTS + s) * XB
+
+    def gobj_buf(self, gb: int | None = None) -> str:
+        """The buffer of the conv objects the selected sequence's next step reads (``cursor``'s gb; an overlay of 16 slots
+        keeps two: GOBJ, GOBJ2)."""
+        return "GOBJ2" if (self.cur.gb if gb is None else gb) else "GOBJ"
 
     def gdn_payload(self, L: int, c: int, k: int) -> int:
         """GOBJ offset of layer L's column c's object k's payload (k: conv q / k 0 .. 3, K 4, pair p 5 + 3 p ..; 8 slots:
@@ -512,6 +528,9 @@ class QwenOverlay(ParoSteps, ModelOverlay):
                     self._load_gdn(L)
                     self._gobj0[L] = gobj[o:o + n].copy()
             dev.flush("GOBJ")
+            if self.SLOTS == 16 and self.gobj:  # (the other conv objects: the same, ``cursor``)
+                dev.view("GOBJ2")[:] = gobj
+                dev.flush("GOBJ2")
         self.cur.reset()
         self.reset_rope()
 
@@ -813,10 +832,12 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         if isinstance(position, tuple):
             return self._step_parts(x, position, logits)
         if self.SLOTS == 16:  # (a step of the selected sequence as its parts of 8 slots: a GDN chain, an attention pass
-            # each)
-            assert branch is None and S <= 8, "a design of 16 slots: steps of one part (8 slots) for now"
+            # each; the second part continues the first, ``cursor``)
+            assert branch is None, "a design of 16 slots: no branches"
             self.conv.for_decode(position)
-            out = self._step_parts(x, (Part(self.seq, position, S),), logits)
+            q = self.seq
+            parts = (Part(q, position, S),) if S <= 8 else (Part(q, position, 8), Part(q, position + 8, S - 8))
+            out = self._step_parts(x, parts, logits)
             if commit:
                 self.accept(S)
             return out
@@ -880,6 +901,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             S += pad
         curs = [self._curs[q.seq] for q in parts]
         assert all(c.committed or c.accepted for c in curs), "accept() the previous lazy step's tokens first"
+        first = {q.seq: i for i, q in reversed(list(enumerate(parts)))}  # (a sequence's first part: its cursor's)
         before = self.seq
         for q, cur in zip(parts, curs, strict=True):  # (after a prefill: the sequence's conv states into its objects)
             if cur.conv_in_ghdr:
@@ -888,9 +910,11 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         self.select(before)
         if self._metas_s != (S, self.start):
             self._metas(S)
-        for q, cur in zip(parts, curs, strict=True):
-            assert q.position == cur.gnext or not self.gobj, (q, cur.gnext)
-            cur.gpos, cur.committed = q.position, False
+        for i, (q, cur) in enumerate(zip(parts, curs, strict=True)):
+            if first[q.seq] == i:
+                assert q.position == cur.gnext or not self.gobj, (q, cur.gnext)
+                cur.gpos, cur.committed = q.position, False
+                cur.parts = sum(r.seq == q.seq for r in parts)
         self.ends = len(parts) > 1 or parts[0].position % 8 + parts[0].n >= 8
         self._kept_rows = keep
         self.gdn_steps.set_chain_words(parts)
