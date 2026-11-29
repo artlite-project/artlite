@@ -570,11 +570,14 @@ void mmvh_copy(const uint8_t *__restrict x, uint8_t *__restrict xb)
 }}
 
 // the first core: the command for the second (a as the second core sees it: the first core's memory is its south
-// neighbour's), its part of the tile a
-void mmvh_tile0(uint8_t *__restrict a, const uint8_t *__restrict x, int32_t *__restrict cmd, uint8_t *__restrict scr,
-                float *__restrict y)
+// neighbour's), released before its part of the tile a runs (both parts at once)
+void mmvh_cmd(uint8_t *__restrict a, int32_t *__restrict cmd)
 {{
     cmd[0] = (int32_t)(uintptr_t)a - 0x30000;
+}}
+
+void mmvh_tile0(uint8_t *__restrict a, const uint8_t *__restrict x, uint8_t *__restrict scr, float *__restrict y)
+{{
     al::zero<{yn}, 32>(y);
     {"event0();" if self.win else ""}
     mmvh_mmv<0>(a, x, x + {L * ch.xp}, y, scr, {fid});
@@ -615,7 +618,8 @@ void mmvh_add(const float *__restrict r, const float *__restrict y, float *__res
         s_ty = np.ndarray[(scr_bytes(self.slots),), u8]
         cmd_ty = np.ndarray[(16,), i32]
         k_copy = Kernel("mmvh_copy", "kernel.o", [x_ty, x_ty])
-        k0 = Kernel("mmvh_tile0", "kernel.o", [a_ty, x_ty, cmd_ty, s_ty, y_ty])
+        k_cmd = Kernel("mmvh_cmd", "kernel.o", [a_ty, cmd_ty])
+        k0 = Kernel("mmvh_tile0", "kernel.o", [a_ty, x_ty, s_ty, y_ty])
         k1 = Kernel("mmvh_tile1", "kernel.o", [cmd_ty, x_ty, s_ty, y_ty])
         k_add = Kernel("mmvh_add", "kernel.o", [y_ty, y_ty, o_ty])
         a_l3 = ObjectFifo(a_ty, name="mA", depth=4)
@@ -628,15 +632,16 @@ void mmvh_add(const float *__restrict r, const float *__restrict y, float *__res
         scr0, scr1, yb = Buffer(s_ty, name="m_scr0"), Buffer(s_ty, name="m_scr1"), Buffer(y_ty, name="m_y0")
         n = self.n_tiles
 
-        def body0(af, xf, cf, rf, yf, xb, s, y0, kc, kt, ka):
+        def body0(af, xf, cf, rf, yf, xb, s, y0, kc, kcmd, kt, ka):
             x = xf.acquire(1)
             kc(x, xb)
             xf.release(1)
             for _ in range_(n):
                 a = af.acquire(1)
                 c = cf.acquire(1)
-                kt(a, xb, c, s, y0)
+                kcmd(a, c)
                 cf.release(1)
+                kt(a, xb, s, y0)
                 r = rf.acquire(1)
                 y = yf.acquire(1)
                 ka(r, y0, y)
@@ -660,14 +665,14 @@ void mmvh_add(const float *__restrict r, const float *__restrict y, float *__res
             grid = [[Buffer(t_ty, tile=Tile(0, 2 + h), name=f"m_grid{h}{i}", address=TAB[h][i] - 0x70000,
                             initial_value=copies[i]) for i in range(2)] for h in range(2)]
 
-        def core0(af, xf, cf, rf, yf, xb, s, y0, kc, kt, ka, *tabs):
-            body0(af, xf, cf, rf, yf, xb, s, y0, kc, kt, ka)
+        def core0(af, xf, cf, rf, yf, xb, s, y0, kc, kcmd, kt, ka, *tabs):
+            body0(af, xf, cf, rf, yf, xb, s, y0, kc, kcmd, kt, ka)
 
         def core1(cf, rf, xb, s, kt, *tabs):
             body1(cf, rf, xb, s, kt)
 
         w0 = Worker(core0, [a_fifo.cons(), x_fifo.cons(), cmd.prod(), res.cons(), y_fifo.prod(), x_buf, scr0, yb,
-                            k_copy, k0, k_add, *(grid[0] if grid else [])], tile=Tile(0, 2), stack_size=2048)
+                            k_copy, k_cmd, k0, k_add, *(grid[0] if grid else [])], tile=Tile(0, 2), stack_size=2048)
         w1 = Worker(core1, [cmd.cons(), res.prod(), x_buf, scr1, k1, *(grid[1] if grid else [])], tile=Tile(0, 3),
                     stack_size=2048)
         n_a = n * self.tile_bytes
