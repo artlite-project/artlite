@@ -133,6 +133,7 @@ def test_overlay_idle_prologue(monkeypatch: pytest.MonkeyPatch) -> None:
     dev._prologue = types.SimpleNamespace(buffer="prologue")
     dev.stale, dev._turns, dev._last = True, 0, now[0]
     step = types.SimpleNamespace(buffer="step", durations=[], spin_after_us=lambda: -1)
+    monkeypatch.setattr(overlay.portable, "WINDOWS", False)
     monkeypatch.setattr(overlay.portable, "uptime", lambda: now[0])
     monkeypatch.setattr(overlay._native, "turn_foreign", lambda: turns[0])
     monkeypatch.setattr(overlay._native, "turn_enter", lambda: None)
@@ -159,6 +160,63 @@ def test_overlay_idle_prologue(monkeypatch: pytest.MonkeyPatch) -> None:
     assert run(0.1) == ["prologue", "step"] and not other.stale
     dev._prologue = None  # (a design that keeps nothing on the array)
     assert run(10 * IDLE_S) == ["step"]
+
+    # A DispatchError marks the device stale so the next dispatch reloads the prologue.
+    dev._prologue = types.SimpleNamespace(buffer="prologue")
+    dev.stale = False
+
+    def fail(*_a: object, **_kw: object) -> None:
+        raise overlay.DispatchError("TIMEOUT", 8)
+
+    dev._prog = types.SimpleNamespace(_kernel=lambda: types.SimpleNamespace(dispatch=fail))
+    with pytest.raises(overlay.DispatchError):
+        dev.dispatch(step)
+    assert dev.stale
+
+
+def test_overlay_windows_pipelined_prologue(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On Windows, OverlayDevice pipelines the prologue ahead of every transaction (protecting against foreign
+    Windows NPU processes preempting the context without updating turn_foreign), and runs WAKE_DISPATCHES - 1
+    blocking wake dispatches before the pipelined prologue after idle."""
+    events: list[tuple[str, object]] = []
+    now = [100.0]
+    kernel = types.SimpleNamespace(
+        dispatch=lambda buf, bufs, **spin: events.append(("sync", buf)),
+        dispatch_async=lambda buf, bufs: events.append(("async", buf)),
+        dispatch_wait=lambda **spin: events.append(("wait", None)),
+    )
+    dev = object.__new__(OverlayDevice)
+    dev._shared = {"stale": False}
+    dev._prog = types.SimpleNamespace(_kernel=lambda: kernel)
+    dev.buffers = {"W": object()}
+    dev._prologue = types.SimpleNamespace(buffer="prologue")
+    dev._submitted = None
+    dev.stale, dev._turns, dev._last = False, 0, now[0]
+    step = types.SimpleNamespace(buffer="step", durations=[], spin_after_us=lambda: -1)
+    monkeypatch.setattr(overlay.portable, "WINDOWS", True)
+    monkeypatch.setattr(overlay.portable, "WAKE_DISPATCHES", 2)
+    monkeypatch.setattr(overlay.portable, "uptime", lambda: now[0])
+    monkeypatch.setattr(overlay._native, "turn_foreign", lambda: 0)
+    monkeypatch.setattr(overlay._native, "turn_enter", lambda: None)
+    monkeypatch.setattr(overlay._native, "turn_leave", lambda: None)
+
+    # Consecutive dispatch (not stale, not idle): still pipelines prologue + step + wait.
+    now[0] += 0.1
+    dev.dispatch(step)
+    assert events == [("async", "prologue"), ("async", "step"), ("wait", None)]
+
+    # Idle dispatch: 1 blocking wake prologue + pipelined prologue + step + wait.
+    events.clear()
+    now[0] += IDLE_S
+    dev.dispatch(step)
+    assert events == [("sync", "prologue"), ("async", "prologue"), ("async", "step"), ("wait", None)]
+
+    # submit() + wait() pipelines prologue + step cleanly too.
+    events.clear()
+    now[0] += 0.1
+    dev.submit(step)
+    dev.wait()
+    assert events == [("async", "prologue"), ("async", "step"), ("wait", None)]
 
 
 def test_kept_transactions_reclaim(monkeypatch: pytest.MonkeyPatch) -> None:

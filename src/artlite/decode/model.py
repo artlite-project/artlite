@@ -395,6 +395,7 @@ class ModelOverlay:
         """A new sequence (the selected one starts over). The KV caches keep their bytes: a step or chunk reads only the
         positions before its own, which are written by then (zeroing them would flush the whole cache: milliseconds)."""
         self.vring.clear()
+        self._ahead = None
 
     def _alias(self) -> dict[str, str]:
         """The plain names of ``SEQ`` as the selected sequence's buffers (``OverlayDevice.alias``)."""

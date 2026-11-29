@@ -139,6 +139,49 @@ def test_ram_limit() -> None:
         assert r["timings"]["cache_n"] == at and ("write", 2, at) in npu.calls
 
 
+def test_skip_redundant_save_under_tight_ram() -> None:
+    """When ``ram`` is tight and the active sequence already holds its first checkpoint's records, branching back to
+    that checkpoint skips saving a sequence that ``_fit`` would drop at once."""
+    ram = 10096
+    with served(exact=True, turns=TURNS, cache={"cache_ram": ram}) as (_model, npu, engine, client):
+        system = {"role": "system", "content": words(20, "s")}
+        npu.replies = [["r0"], ["r1"], ["r2"]]
+        chat(client, [system, {"role": "user", "content": words(30, "q0_")}])
+        chat(client, [system, {"role": "user", "content": words(30, "q1_")}])
+        # Tighten ram so the active sequence fits, but saving q1's suffix past the first checkpoint would exceed ram.
+        engine.cache.ram = engine.cache._entry_bytes(engine.cache.active) + 64
+        reads_before = sum(c[0] == "read" for c in npu.calls)
+        chat(client, [system, {"role": "user", "content": words(30, "q2_")}])
+        assert sum(c[0] == "read" for c in npu.calls) == reads_before
+        assert engine.cache.nbytes() <= engine.cache.ram
+
+
+def test_skip_initial_save_when_even_low_exceeds_ram() -> None:
+    """When ``_overlays().cache_rows()`` is available, ``PromptCache`` initializes ``_bpp`` upfront and skips even
+    the very first save if both the full sequence and cutting back to its lowest checkpoint exceed ``ram``."""
+    import types
+
+    import numpy as np
+
+    from .fakes import FakeModel, FakeNpu
+
+    model = FakeModel()
+    model.turn, model.user_turn = TURNS
+    npu = FakeNpu(model, capacity=4096, exact=True)
+    npu._overlays = lambda: [types.SimpleNamespace(cache_rows=lambda: [(np.array([0]), 64, 8)])]  # 8 bytes/pos
+
+    with served(load=lambda: (model, npu), cache={"cache_ram": 200}) as (_m, _n, engine, client):
+        assert engine.cache._bpp == 8
+        system = {"role": "system", "content": words(40, "s")}
+        npu.replies = [["r0"], ["r1"]]
+        chat(client, [system, {"role": "user", "content": words(30, "q0_")}])
+        # Force a different prompt so _freeze(0) runs with valid == 0 and a checkpoint > ram (FakeNpu checkpoint ~8 KB).
+        reads_before = sum(c[0] == "read" for c in npu.calls)
+        chat(client, [{"role": "system", "content": words(10, "t")}, {"role": "user", "content": "other"}])
+        assert sum(c[0] == "read" for c in npu.calls) == reads_before
+        assert engine.cache.nbytes() <= engine.cache.ram
+
+
 def test_checkpoints_per_sequence() -> None:
     """At most ``checkpoints`` per conversation: the oldest go, the lowest (its first user message) stays."""
     with served(exact=True, turns=TURNS, cache={"checkpoints": 3}) as (model, npu, engine, client):

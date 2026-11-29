@@ -278,20 +278,42 @@ class OverlayDevice:
         process wakes the NPU (~40 ms)."""
         self._prog._kernel()
 
+    def _prologue_runs(self) -> tuple[int, bool]:
+        """(blocking wake dispatches, whether to pipeline a prologue before the next transaction).
+        On Windows, foreign processes (e.g. WorkloadsSessionHost.exe) can preempt our HW context between consecutive
+        dispatches without updating ``turn_foreign()``, wiping the memtile code-page stores; pipelining the prologue
+        right ahead of the transaction on the same HW context eliminates the preemption gap and avoids an extra wait
+        round-trip."""
+        turns = _native.turn_foreign()
+        if self._prologue is None:
+            self._turns = turns
+            return 0, False
+        idle = portable.uptime() - self._last >= IDLE_S
+        need = self.stale or idle or turns != self._turns or portable.WINDOWS
+        self._turns = turns
+        if not need:
+            return 0, False
+        self.stale = False
+        if idle:
+            return max(0, portable.WAKE_DISPATCHES - 1), True
+        return 0, True
+
+    def _wake(self, kern: Any, bufs: list[Any], count: int) -> None:
+        if not count:
+            return
+        try:
+            for _ in range(count):
+                kern.dispatch(self._prologue.buffer, bufs)
+        except DispatchError as e:
+            self.stale = True
+            self._note(e, self._prologue, what="the prologue's transaction (code pages)")
+            raise
+
     def _fresh(self) -> None:
         """(In the NPU's turn, before a dispatch.)"""
-        turns = _native.turn_foreign()
-        if self._prologue is not None:
-            idle = portable.uptime() - self._last >= IDLE_S
-            if self.stale or idle or turns != self._turns:
-                self.stale = False
-                try:
-                    for _ in range(portable.WAKE_DISPATCHES if idle else 1):
-                        self._prog._kernel().dispatch(self._prologue.buffer, list(self.buffers.values()))
-                except DispatchError as e:
-                    self._note(e, self._prologue, what="the prologue's transaction (code pages)")
-                    raise
-        self._turns = turns
+        wake, pipe = self._prologue_runs()
+        if wake or pipe:
+            self._wake(self._prog._kernel(), list(self.buffers.values()), wake + int(pipe))
 
     def alloc(self, name: str, nbytes: int) -> np.ndarray:
         """A zeroed host buffer the NPU can read and write; returns its uint8 view. The NPU's DMA
@@ -353,25 +375,62 @@ class OverlayDevice:
         """Run a transaction; blocking. The DispatchError of a transaction the driver's hang detection stopped names
         the operations where the firmware was."""
         with npu_turn():
-            self._fresh()  # (_fresh reports a prologue failure under the prologue's name)
-            try:
-                t0 = time.perf_counter()
-                self._prog._kernel().dispatch(transaction.buffer, list(self.buffers.values()),
-                                              spin_after_us=transaction.spin_after_us(), spin_cpu=irq_cpu())
-            except DispatchError as e:
-                self._note(e, transaction)
-                raise
-            finally:
-                self._last = portable.uptime()
+            kern, bufs = self._prog._kernel(), list(self.buffers.values())
+            wake, pipe = self._prologue_runs()
+            if pipe and hasattr(kern, "dispatch_async") and hasattr(kern, "dispatch_wait"):
+                self._wake(kern, bufs, wake)
+                try:
+                    t0 = time.perf_counter()
+                    kern.dispatch_async(self._prologue.buffer, bufs)
+                    try:
+                        kern.dispatch_async(transaction.buffer, bufs)
+                    except BaseException:
+                        with contextlib.suppress(DispatchError):
+                            kern.dispatch_wait()
+                        raise
+                    kern.dispatch_wait(spin_after_us=transaction.spin_after_us(), spin_cpu=irq_cpu())
+                except DispatchError as e:
+                    self.stale = True
+                    self._note(e, transaction)
+                    raise
+                except BaseException:
+                    self.stale = True
+                    raise
+                finally:
+                    self._last = portable.uptime()
+            else:
+                self._wake(kern, bufs, wake + int(pipe))
+                try:
+                    t0 = time.perf_counter()
+                    kern.dispatch(transaction.buffer, bufs,
+                                  spin_after_us=transaction.spin_after_us(), spin_cpu=irq_cpu())
+                except DispatchError as e:
+                    self.stale = True
+                    self._note(e, transaction)
+                    raise
+                finally:
+                    self._last = portable.uptime()
         transaction.durations.append(time.perf_counter() - t0)
 
     def submit(self, transaction: Transaction) -> None:
         """Start a transaction and return: ``wait`` waits for it (the host prepares the next one meanwhile)."""
         assert self._submitted is None, "a transaction is running"
         with npu_turn():
-            self._fresh()
-            self._submitted = (transaction, time.perf_counter())
-            self._prog._kernel().dispatch_async(transaction.buffer, list(self.buffers.values()))
+            kern, bufs = self._prog._kernel(), list(self.buffers.values())
+            wake, pipe = self._prologue_runs()
+            self._wake(kern, bufs, wake)
+            if pipe:
+                kern.dispatch_async(self._prologue.buffer, bufs)
+            try:
+                self._submitted = (transaction, time.perf_counter())
+                kern.dispatch_async(transaction.buffer, bufs)
+            except BaseException:
+                self._submitted = None
+                self.stale = True
+                if pipe:
+                    with contextlib.suppress(DispatchError):
+                        kern.dispatch_wait()
+                raise
 
     def wait(self) -> None:
         """Wait for the submitted transaction (``submit``), polling near its end as ``dispatch`` does."""
@@ -381,6 +440,7 @@ class OverlayDevice:
             self._prog._kernel().dispatch_wait(spin_after_us=transaction.spin_after_us(), spin_cpu=irq_cpu())
             transaction.durations.append(time.perf_counter() - t0)
         except DispatchError as e:
+            self.stale = True
             self._note(e, transaction)
             raise
         finally:

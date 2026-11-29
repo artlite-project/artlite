@@ -102,6 +102,10 @@ class PromptCache:
         self.turn, self.user_turn = turn, user_turn
         self.active = Entry()
         self.entries: list[Entry] = []  # (the others, saved: least recently used first)
+        self._bpp = 0.0  # (observed or overlay-reported bytes of host records per position, for ``_would_drop``)
+        if callable(overlays := getattr(npu, "_overlays", None)) and callable(getattr(npu, "read_records", None)):
+            self._bpp = sum(len(offs) * gb / pg for ov in overlays() for offs, gb, pg in ov.cache_rows())
+        self._cp_bytes = 0  # (observed bytes of one checkpoint)
 
     @property
     def tokens(self) -> list[int] | Sequence:
@@ -184,12 +188,39 @@ class PromptCache:
         self._fit()
         return kept, self.active.logits.get(kept) if kept == len(ids) else None, how
 
+    @staticmethod
+    def _entry_bytes(e: Entry) -> int:
+        seen: dict[int, int] = {}
+        for seg in e.segments:
+            seen.update((id(r), r.nbytes) for r in seg)
+        seen.update((id(c), c.nbytes) for c in e.checkpoints.values())
+        seen.update((id(x), x.nbytes) for x in e.logits.values())
+        return sum(seen.values())
+
+    def _would_drop(self, n: int) -> bool:
+        """Whether saving the device's sequence now would exceed ``ram`` even alone and be dropped at once by ``_fit``
+        (avoiding copying hundreds of MB of records only to evict them immediately)."""
+        if self.ram <= 0 or not self._bpp:
+            return False
+        act = self.active
+        cp_est = act.checkpoints[n].nbytes if n in act.checkpoints else max(
+            (c.nbytes for c in act.checkpoints.values()), default=self._cp_bytes)
+        add = int((len(act.tokens) - act.valid) * self._bpp) + (0 if len(act.tokens) in act.checkpoints else cp_est)
+        if self._entry_bytes(act) + add <= self.ram:
+            return False
+        low = min(act.checkpoints, default=0)
+        if not self.npu.recurrent or not low or (low <= n and act.valid >= low):
+            return True
+        low_bytes = int(low * self._bpp) + act.checkpoints[low].nbytes + (
+            act.logits[low].nbytes if low in act.logits else 0)
+        return low_bytes > self.ram
+
     def _freeze(self, n: int) -> Entry | None:
         """Before the device keeps only positions 0 .. n - 1 of its sequence: a copy of it stays in RAM (returned) when
         RAM would hold more than MIN_SAVE positions past n - the device's sequence itself, the records RAM lacks
         saved when more than MIN_SAVE, else what RAM holds of it."""
         act = self.active
-        if len(act.tokens) - max(n, act.valid) > MIN_SAVE and self._save():
+        if len(act.tokens) - max(n, act.valid) > MIN_SAVE and not self._would_drop(n) and self._save():
             out = act
         elif act.valid - n > MIN_SAVE:
             out = act.branch(act.valid)
@@ -204,14 +235,17 @@ class PromptCache:
             return False
         npu, act = self.npu, self.active
         t0 = time.perf_counter()
-        n = len(act.tokens)
-        seg = npu.read_records(act.valid, n)  # (it supersedes the records past ``valid`` of the segments before)
-        act.segments = [s for s in act.segments if s[0].start < act.valid] + [seg]
+        prev, n = act.valid, len(act.tokens)
+        seg = npu.read_records(prev, n)  # (it supersedes the records past ``valid`` of the segments before)
+        nbytes = sum(r.nbytes for r in seg)
+        if n > prev:
+            self._bpp = nbytes / (n - prev)
+        act.segments = [s for s in act.segments if s[0].start < prev] + [seg]
         act.valid = n
         if n not in act.checkpoints:
             self._add(act, npu.checkpoint())
         log.info("prompt cache: a %d-token sequence saved (%.2f GB of records in %.2f s)", n,
-                 sum(r.nbytes for r in seg) / 1e9, time.perf_counter() - t0)
+                 nbytes / 1e9, time.perf_counter() - t0)
         return True
 
     # ------------------------------------------------------------------
@@ -279,6 +313,7 @@ class PromptCache:
 
     def _add(self, e: Entry, cp: Checkpoint) -> None:
         """A checkpoint of entry e (beyond ``checkpoints`` of them: its oldest but the lowest go)."""
+        self._cp_bytes = cp.nbytes
         e.checkpoints[cp.position] = cp
         while len(e.checkpoints) > max(self.max_checkpoints, 1):
             low = min(e.checkpoints)
