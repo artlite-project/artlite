@@ -61,10 +61,10 @@ class _Phases:
             rows = max(r.n_rt for r in img.regions if r.layer >= 0) * 4 * MDS.WIN_FLOATS
             self.op = DecodeOverlayOperator(hidden=self.H, rows={f: img.R[f] for f in fmts}, tile_bytes=img.tile_bytes,
                                             eps=cfg.rms_norm_eps, slots=16, max_k=PR.max_k_of(16), packed=True,
-                                            paged=paged_formats(self.g, fmts), rows_bytes=rows)
+                                            paged=paged_formats(self.g, fmts, slots=16), rows_bytes=rows)
         else:
             self.op = MD.QwenDecodeOperator(hidden=self.H, rows={f: img.R[f] for f in fmts}, tile_bytes=img.tile_bytes,
-                                             eps=cfg.rms_norm_eps, slots=slots, paged=paged_formats(self.g, fmts))
+                                             eps=cfg.rms_norm_eps, slots=slots, paged=paged_formats(self.g, fmts, slots=slots))
         self.dev = dev = OverlayDevice(self.op)
         if (store := self.op.page_store()) is not None:  # (paged formats: a screened head's, ``ModelOverlay.load``)
             dev.set_prologue(self.op.page_prologue(store))
