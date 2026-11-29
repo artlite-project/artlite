@@ -467,7 +467,12 @@ def norm_input(x: np.ndarray, w: np.ndarray, eps: float) -> tuple[np.ndarray, np
 def ref_rows(image: TileImage, region: Region, c: int, x: np.ndarray, slots: int = SLOTS) -> list[np.ndarray]:
     """The rows of column c's blocks against S slots' inputs x (S, K) (fp32 values as the cores take them): per block
     (S, valid rows) float64, as the cores of a design of ``slots`` compute them (``ref_tile`` per tile and K chunk,
-    summed)."""
+    summed; 16 slots: two lanes of 8, each as a design of 8)."""
+    if slots == 16:
+        S = x.shape[0]
+        lanes = [x[:8], x[8:] if S > 8 else np.zeros((1, x.shape[1]), x.dtype)]
+        parts = [ref_rows(image, region, c, v, 8) for v in lanes]
+        return [np.concatenate([a, b], 0)[:S] for a, b in zip(*parts)]
     S, KC = x.shape[0], region.kc
     g = image.gguf
     out = []

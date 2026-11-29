@@ -10,6 +10,7 @@ import torch
 
 from artlite.decode import phases as mp
 from artlite.decode import protocol as PR
+from artlite.decode.design import DecodeOverlayOperator
 from artlite.decode.model import paged_formats
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import QwenConfig, qwen_gguf
@@ -51,10 +52,15 @@ class _Phases:
         self.g = GGUFFile(path)
         self.cfg = cfg = QwenConfig.from_gguf(self.g)
         self.H = cfg.hidden_size
-        self.img = img = (QwenImage if slots == PR.SLOTS else _PlainImage)(self.g, cfg, layers=layers, vocab=COLS * 1024)
+        self.img = img = (QwenImage if slots in (PR.SLOTS, 16) else _PlainImage)(self.g, cfg, layers=layers, vocab=COLS * 1024)
         fmts = {b.fmt for r in img.regions for b in r.blocks}
-        self.op = MD.QwenDecodeOperator(hidden=self.H, rows={f: img.R[f] for f in fmts}, tile_bytes=img.tile_bytes,
-                                         eps=cfg.rms_norm_eps, slots=slots, paged=paged_formats(self.g, fmts))
+        if slots == 16:  # (the shared overlay alone: a GEMV phase runs on the main and helper cores)
+            self.op = DecodeOverlayOperator(hidden=self.H, rows={f: img.R[f] for f in fmts}, tile_bytes=img.tile_bytes,
+                                            eps=cfg.rms_norm_eps, slots=16, max_k=PR.max_k_of(16), packed=True,
+                                            paged=paged_formats(self.g, fmts))
+        else:
+            self.op = MD.QwenDecodeOperator(hidden=self.H, rows={f: img.R[f] for f in fmts}, tile_bytes=img.tile_bytes,
+                                             eps=cfg.rms_norm_eps, slots=slots, paged=paged_formats(self.g, fmts))
         self.dev = dev = OverlayDevice(self.op)
         if (store := self.op.page_store()) is not None:  # (paged formats: a screened head's, ``ModelOverlay.load``)
             dev.set_prologue(self.op.page_prologue(store))
@@ -256,6 +262,57 @@ def test_phase(setup: tuple, phase: str) -> None:
     # (a screened head's phase: its high plane's logits, within ~0.7 of a logit of the model's: ``decode.screen``, whose
     # exact logits ``test_screened`` holds against llama.cpp's)
     check.done(0.3 if phase == "lm" and img.screen else 5e-2)
+
+
+@pytest.fixture(scope="module")
+def setup16() -> tuple[_Phases, int, int]:
+    path = qwen_gguf("Q4_K_M", "1B")
+    require(path)
+    cfg = QwenConfig.from_gguf(GGUFFile(path))
+    Lg, La = cfg.gdn_layers[0], cfg.attention_layers[0]
+    return _Phases(path, [Lg, La], 16), Lg, La
+
+
+@pytest.mark.parametrize("S", [16, 9, 3])
+@pytest.mark.parametrize("phase", ["gdn_in", "attn_in", "gate_up", "lm"])
+def test_phase16(setup16: tuple, phase: str, S: int) -> None:
+    """A design of 16 slots (two lanes of 8: ``decode.design``'s "Designs of 16 slots") on the 1B's phases of one K group,
+    random inputs, against the cores' numerics (each lane as a design of 8 slots)."""
+    P, Lg, La = setup16
+    rng = np.random.default_rng(1)
+    L = {"gdn_in": Lg, "attn_in": La, "gate_up": Lg, "lm": -1}[phase]
+    r = P.img.region(L, phase)
+    x = bf16_round(rng.standard_normal((S, r.n_kc * 1024)).astype(np.float32))
+    norm = ("output_norm.weight" if L < 0 else f"blk.{L}.post_attention_norm.weight" if phase == "gate_up"
+            else f"blk.{L}.attn_norm.weight")
+    xn, inv = mmv.norm_input(x, P.norm_w(norm), P.cfg.rms_norm_eps)
+    if phase == "gate_up":
+        out = P.run(r, x, PR.F_NORM | PR.F_GU, norm=norm)
+        ffn = P.cfg.intermediate_size // COLS
+        for c in range(COLS):
+            y = mmv.ref_rows(P.img, r, c, xn, 16)[0].reshape(S, -1, 2, 8) * inv[:, None, None, None]
+            kern = bf16_round(kmath_sim.emulate(kmath.act(kmath.SILU), bf16_round(y[:, :, 0])).astype(np.float64)
+                              * y[:, :, 1]).reshape(S, -1)
+            got = from_bf16_bits(out[c, :, :ffn])
+            assert rel_max(got, kern) < 1e-2, (c, rel_max(got, kern))
+        return
+    f32_ab = phase == "gdn_in"
+    out = P.run(r, x, PR.F_NORM, norm=norm, f32_ab=f32_ab)
+    for c in range(COLS):
+        k0, got, kern = 0, [], []
+        for b, y in zip(r.blocks, mmv.ref_rows(P.img, r, c, xn, 16)):
+            y = y * inv[:, None]
+            n = y.shape[1]
+            if f32_ab and b.name == "ab":
+                got.append(np.ascontiguousarray(out[c, :, k0:k0 + 2 * n]).view(np.float32))
+                kern.append(y.astype(np.float32))
+                k0 += 2 * n
+            else:
+                got.append(from_bf16_bits(out[c, :, k0:k0 + n]))
+                kern.append(bf16_round(y))
+                k0 += n
+        got, kern = np.concatenate(got, -1), np.concatenate(kern, -1)
+        assert rel_max(got, kern) < 4e-3, (c, rel_max(got, kern))
 
 
 @pytest.fixture(scope="module")

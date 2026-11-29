@@ -63,6 +63,13 @@ copy, smaller stacks (``STACK8``: the pages' frames counted, ``operators.checks`
 Their memtiles' channels leave a side 14 BDs: each core half's pages have a dedicated channel (``pg_split``). No moe,
 post, packed designs.
 
+Designs of 16 slots (``slots=16``: a step's verify of 15 drafts, or 16 sequences' tokens) run as two lanes of the 8-slot
+design: the GEMV kernels take both lanes (``gemv.render(lanes=)``), the helper converts an input strip's two halves of
+slots into each lane's panels (x panels [core half][chunk][lane][half a chunk's], sum panels [chunk][lane], its 16-k sums
+[lane][strip]), and the row epilogues run per lane on yt [lane][g][slot 8][r 8]. A K group holds 2048 k (``max_k_of``:
+two lanes' panels of 2048 k, 36.9 KB, in the helper's memory). Dense designs of plain features only (no MoE, post norms,
+rotations, states, row groups, gather tables); the residual is not in their L1 (its phases are refused for now).
+
 Shared A objects (``a_bcast``): a fill on column c's A stream with a pair's packet id reaches the memtile of column c
 and of the pair's other column, whose cores consume the objects as if their own shim had read them: one read of DDR
 serves both. A stream's shim -> memtile segment is packet-switched for it (so that a memtile input takes two sources),
@@ -226,6 +233,7 @@ from .protocol import (
     XID,
     XMETA,
     XPAY,
+    max_k_of,
 )
 
 _SRC = templating.load("artlite/decode/design.cc.jinja")  # (the main and helper cores' kernels)
@@ -346,7 +354,9 @@ class DecodeOverlayOperator(ArtcOperator):
         phases of ``decode.image.Region.qt`` regions (B_QT blocks: row tiles in tail-last groups sharing a tail tile, run
         as row groups; their input's last chunk the tail's super-blocks repeated, ``hinput``; a states design's, row-group
         tiles of every format)."""
-        assert slots in (4, 8) and (slots == 4 or not (post or pli or tok or moe)), slots
+        assert slots in (4, 8, 16) and (slots == 4 or not (post or pli or tok or moe)), slots
+        assert slots != 16 or not (rot or states or split or pairs or tails or qtails or rg or units or a_bcast), \
+            "designs of 16 slots: dense, plain features (``decode.design``'s \"Designs of 16 slots\")"
         assert not rot or (post or hidden // COLS % ROT_GROUP == 0), \
             "rotated inputs: residual slices of whole rotation groups (a post design's: R phases)"
         # (a ``post`` design has TOK_STATE's words too: S_NAS is always declared)
@@ -362,12 +372,13 @@ class DecodeOverlayOperator(ArtcOperator):
         # (the design's words and flags: each name and bit once; a rotated post design's R phases: RPOST)
         XMETA.consts(PHASE, TOKEN, MOE, *self.META_KINDS, *([RPOST] if rot and post else []), *([INK, EGRP] if states else []))
         self.slots, self.bcast = slots, bcast
-        assert not (bcast and moe) and (slots == 8 or not bcast), "bcast: designs of 8 slots (placed: ``pin_l1_buffers``)"
+        assert not (bcast and moe) and (slots >= 8 or not bcast), "bcast: designs of 8 slots (placed: ``pin_l1_buffers``)"
+        self.lanes, self.ls = (2, 8) if slots == 16 else (1, slots)  # (16 slots: two lanes of 8, ``gemv.render(lanes=)``)
         if bcast:
             self.PACKET, self.AIECC_FLAGS = {"X": XID}, ("--allow-deadlock-prone-routing",)  # (module docstring)
         self.obj_k = XPAY // (2 * slots)  # (k of an input object)
         self.nx_per_norm = NORM_K // self.obj_k  # (input objects per norm-weight object)
-        self.chunk = gemv.Chunk(nsb, slots)
+        self.chunk = gemv.Chunk(nsb, self.ls)  # (a lane's)
         self.moe = moe is not None
         assert not qtails or (states and not gu_win), \
             "qtails: states designs (the longer state: QT_STATE); a tail group's gate / up rows are whole windows"
@@ -376,17 +387,17 @@ class DecodeOverlayOperator(ArtcOperator):
         self.rg = rg or self.moe or qtails  # (row-group tiles; qtails: a group's tail tile, its yt blocks)
         self.pairs = pairs
         self.experts, self.top = moe or (0, 0)
-        assert max_k % self.chunk.k == 0 and max_k <= MAX_K
+        assert max_k % self.chunk.k == 0 and max_k <= max_k_of(slots), (max_k, slots)
         self.max_k = max_k
         self.max_g = max_k // self.chunk.k + int(self.moe)  # K chunks of a phase's group (moe: and the side chunk)
         # (a column's residual slice in whole C objects: bf16, or fp32 in a states design, ``protocol.F_STATES``)
-        assert hidden % (COLS * C_LEN // (2 if states else 1)) == 0 and hidden <= max_k
+        assert hidden % (COLS * C_LEN // (2 if states else 1)) == 0 and (hidden <= max_k or slots == 16)
         assert not moe or not (post or pli) and act in ("silu", "situ") and nsb == 4
         self.gating, self.shared_gate = gating, shared_gate
         assert not units or moe, "units: an MoE design's"
         self.units, self.situ = units, situ
         assert all(gemv.tile_rows_of(f, tile_bytes, nsb) == r for f, r in rows.items()), rows
-        assert all(gemv.supported(f, nsb, slots) for f in rows), (rows, slots)
+        assert all(gemv.supported(f, nsb, self.ls) for f in rows), (rows, slots)  # (16 slots: lanes of 8)
         assert act in ("silu", "gelu", "gelu_erf", "situ") and (not pli or act == "gelu") and (act != "situ" or states)
         self.hidden, self.rows, self.tile_bytes, self.eps = hidden, dict(sorted(rows.items())), tile_bytes, eps
         self.act, self.post, self.pli, self.packed, self.tok, self.gu_win = act, post, pli, packed, tok or post, gu_win
@@ -400,6 +411,7 @@ class DecodeOverlayOperator(ArtcOperator):
         # one in its format's page)
         self.tables = [f for f in self.rows if slot(f).mmv_table(f) is not None]
         # (the tables' copies per core half)
+        assert slots != 16 or not self.tables, "designs of 16 slots: formats without gather tables"
         self.tab = TAB8 if slots == 8 and self.tables else TAB_PIN if self.pin else TAB
         self.stacks = STACK8 if slots == 8 and self.tables else (self.STACK, self.HELPER_STACK)  # (main, helper)
         assert len([f for f in self.tables if f not in self.paged]) <= 1 and \
@@ -419,7 +431,7 @@ class DecodeOverlayOperator(ArtcOperator):
         # (floats of the helper's partial rows: its row groups of a tile in the super-block split, or half a row-split's)
         # (floats of the helper's partial rows: [g][slot][r] of its row groups of a tile: 4 at 4 slots, the formats' at 8)
         wide_r = max([r for f, r in rows.items() if r > 16 and f not in self.rowsplit], default=0)
-        self.yn = (8 * slots * (4 if slots == 4 else -(-wide_r // 8))) if wide_r else gemv.y_floats(slots)
+        self.yn = self.lanes * ((8 * self.ls * (4 if slots == 4 else -(-wide_r // 8))) if wide_r else gemv.y_floats(self.ls))
         self.yb = self.yt  # (floats of a tile's row block: 16 rows [g 2][slot][r], 32 rows [g 4][slot][r])
         if self.rg:  # (row groups: a tile's 4 blocks, the helper's two; an MoE design's tiles of more than 16 rows: blocks of
             # 32 rows, their gate / up rows through the windows, ``gu_win``)
@@ -447,7 +459,8 @@ class DecodeOverlayOperator(ArtcOperator):
         # (fp32 per slot: the window adds reach 32 past a row's 16-aligned base, 16 past the row's end; 8 slots with gather
         # tables: just that, ``l1_8``)
         self.res_pitch = -(-(self.h8 + (16 if slots == 8 and self.tables else 32)) // 16) * 16
-        self.res_slots = min(slots, 4)  # (the slots of the residual in the main core's workspace; the others' in hres)
+        self.res_slots = 0 if slots == 16 else min(slots, 4)  # (the slots of the residual in the main core's workspace;
+        # the others' in hres; 16 slots: in the memtile)
         super().__init__()
 
     def moe_a_depth(self) -> int:
@@ -466,7 +479,7 @@ class DecodeOverlayOperator(ArtcOperator):
         """The main core's X objects: two in a design of 8 slots (the next object comes in while the helper converts this
         one's strips), one with gather tables (``l1_8``: their room); two in a states design (its fp32 state objects: the
         next one's 4.3 KB come in while the helper mixes this one, ``hsacc``)."""
-        return 2 if (self.slots == 8 and not self.tables) or self.states else 1
+        return 2 if (self.slots >= 8 and not self.tables) or self.states else 1
 
     def l1_8(self) -> dict[str, int]:
         """(8 slots with gather tables) The pinned buffers (local addresses) of the main core (``m_*``): A object 0 and the
@@ -499,7 +512,7 @@ class DecodeOverlayOperator(ArtcOperator):
     def act8_addresses(self) -> list[int]:
         """(8 slots) The activation table's two copies as the main core reads them in the helper's memory (at
         0x40000), with gather tables its one copy twice (``l1_8``)."""
-        if self.slots != 8:
+        if self.slots == 4:
             return [0, 0]
         return [0x40000 + self.l1_8()["h_act"]] * 2 if self.tables else [0x40000 + a for a in self._act8_at()]
 
@@ -509,18 +522,18 @@ class DecodeOverlayOperator(ArtcOperator):
 
     @property
     def xp_bytes(self) -> int:
-        """The x panels of a K group (in the helper's memory)."""
-        return self.max_g * self.chunk.xp
+        """The x panels of a K group (in the helper's memory; 16 slots: each lane's)."""
+        return self.lanes * self.max_g * self.chunk.xp
 
     @property
     def xs_bytes(self) -> int:
-        """The sum panels of a K group (in the main core's memory)."""
-        return self.max_g * self.chunk.xs
+        """The sum panels of a K group (in the main core's memory; 16 slots: each lane's)."""
+        return self.lanes * self.max_g * self.chunk.xs
 
     @property
     def hs_bytes(self) -> int:
         """The helper's scratch: its GEMV scratch and a K group's 16-k sums (fp32: 8 slots' 2 MAX_K bytes)."""
-        return max(gemv.scr_bytes(self.slots), MAX_K * self.slots // 4)
+        return max(gemv.scr_bytes(self.ls), self.max_k * self.slots // 4 if self.slots == 16 else MAX_K * self.slots // 4)
 
     @property
     def hres_bytes(self) -> int:
@@ -534,7 +547,7 @@ class DecodeOverlayOperator(ArtcOperator):
                  ("yt", 4 * self.yt), ("stg", 2 * (2 * S + (2 if self.rot and S == 8 else 0)) * C_LEN),  # (rot, 8 slots:
                  # a rotated copy's group after its two partial sums objects, ``rote``)
                  ("gs", 2 * 16 * (max(S, 8) if self.split else S)),
-                 ("scr", gemv.scr_bytes(S))]  # (gs: a split design's gate tiles go through 64 floats of it, ``gusplit``)
+                 ("scr", gemv.scr_bytes(self.ls))]  # (gs: a split design's gate tiles go through 64 floats of it, ``gusplit``)
         if self.post:
             sizes += [("pend", 4 * S * self.res_pitch), ("ivv", 4 * 32)]
         if self.pli:  # ([g 4][slot][r 8] bf16: p, then pli; e; [slot][8] fp32 sums, then the slots' 1 / rms(p) [slot][r 8]
@@ -547,7 +560,7 @@ class DecodeOverlayOperator(ArtcOperator):
             sizes += [("wsc", 4 * 32), ("hold", 2 * S * self.obj_k), ("rbuf", 2 * C_LEN * moe_k.RBUF_OBJECTS),
                       ("plan", 4 * moe_k.plan_layout(self.units)[2])]
         out = regions(sizes)
-        assert self.slots == 8 or MAX_K + 2048 <= self.hs_bytes  # (the 16-k sums of a K group, fp32, and hpstrip's nb
+        assert self.slots >= 8 or MAX_K + 2048 <= self.hs_bytes  # (the 16-k sums of a K group, fp32, and hpstrip's nb
         # in the helper's scratch)
         return out
 
@@ -570,13 +583,16 @@ class DecodeOverlayOperator(ArtcOperator):
         consts = protocol.consts(rpost=self.rot and self.post, states=self.states)
         fmts = list(self.rows)
         assert not self.xh or self.obj_k * 2 * self.slots // 4 == self.chunk.k
-        src = gemv.render(f"{p}m", fmts, tile_bytes=self.tile_bytes, nsb=self.chunk.nsb, paged=self.paged,
-                          pg=self._page_spec() if self.paged else None, rg=self.rg, yb=self.yb, slots=self.slots,
-                          tab=self.tab, rg_all=self.qtails, compact=self.COMPACT, pages=self.pages)
+        L, ch = self.lanes, self.chunk
+        # (16 slots: the x panels [core half][chunk][lane][half a chunk's], the sum panels [chunk][lane], yt [lane][...])
+        src = gemv.render(f"{p}m", fmts, tile_bytes=self.tile_bytes, nsb=ch.nsb, paged=self.paged,
+                          pg=self._page_spec() if self.paged else None, rg=self.rg, yb=self.yb, slots=self.ls,
+                          tab=self.tab, rg_all=self.qtails, compact=self.COMPACT, pages=self.pages,
+                          lanes=(L, ch.xp // 2 if self.xh else ch.xp, ch.xs, self.yn // L) if L > 1 else None)
         src += self._extra_src(p)
-        gv = {"NSB": self.chunk.nsb, "XP_CHUNK": self.chunk.xp, "XS_CHUNK": self.chunk.xs,
-              "XS_SLOT": gemv.xs_slot(self.slots),
-              "XPH": self.max_g * self.chunk.xp // 2, "XPHC": self.chunk.xp // 2,
+        gv = {"NSB": ch.nsb, "XP_CHUNK": L * ch.xp, "XS_CHUNK": L * ch.xs, "XP_LANE": ch.xp // 2 if self.xh else ch.xp,
+              "XS_LANE": ch.xs, "XS_SLOT": gemv.xs_slot(self.ls),
+              "XPH": L * self.max_g * ch.xp // 2, "XPHC": L * ch.xp // 2,
               "PANEL": gemv.PANEL,
               "Y_FLOATS": gemv.Y_FLOATS}
         return src + _SRC.render(p=p, mp=f"{p}m", w_=Attr(self.workspace()), H=self.hidden, H8=self.h8, SHM=self.SHM,
@@ -584,7 +600,8 @@ class DecodeOverlayOperator(ArtcOperator):
                                  WIN=WINS.get(self.win, 0),
                                  RES_PITCH=self.res_pitch, eps=repr(self.eps), ple_eps=repr(self.eps * self.hidden),
                                  META=META, C_LEN=C_LEN, NBLK=NBLK,
-                                 SLOTS=self.slots, XPAY=XPAY, OBJ_K=self.obj_k, NX_PER_NORM=self.nx_per_norm,
+                                 SLOTS=self.slots, LANES=L, LS=self.ls, T_LANE=self.max_k // 128 * 64 if L > 1 else 0,
+                                 XPAY=XPAY, OBJ_K=self.obj_k, NX_PER_NORM=self.nx_per_norm,
                                  RES_SLOTS=self.res_slots, wide=self.wide, gv=Attr(gv),
                                  rows=list(self.rows.items()), fid={n: f.fid for n, f in FORMATS.items()},
                                  rowsplit=bool(self.rowsplit), rows_split=self.rowsplit,
@@ -643,7 +660,7 @@ class DecodeOverlayOperator(ArtcOperator):
         memtile channels take BDs 0-9 and 24-33, leaves no side room for the BDs of both halves; an MoE design of more
         than 4 paged formats, whose page BDs then take both halves of the memtile's BDs alike and leave the A stream's
         FIFO the more (``moe_a_depth``)."""
-        return self.slots == 8 or (self.moe and len(self.pages) > 4)
+        return self.slots >= 8 or (self.moe and len(self.pages) > 4)
 
     @property
     def pg_channels(self) -> tuple[int, int]:
@@ -790,7 +807,7 @@ class DecodeOverlayOperator(ArtcOperator):
         sq_ty = np.ndarray[(8 * self.slots + (256 if self.states else 0),), f32]
         hres_ty = np.ndarray[(max(self.hres_bytes, 4) // 4,), f32]  # (8 slots: slots 4 .. 7's residual)
         oh_ty = np.ndarray[(ONEHOT.size,), np.dtype[np.int8]]  # (8 slots: the B operands of the helper's 16-k sums)
-        s8 = self.slots == 8
+        s8 = self.slots >= 8  # (16 slots: the 8-slot machinery per lane)
         i_st = W["st"] // 4
 
         k_begin = Kernel(f"{p}_begin", "kernel.o", [x_ty, ws_ty, cmd_ty, np.int32])

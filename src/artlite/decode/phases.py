@@ -2,9 +2,9 @@
 metadata and weight reads.
 
 A phase is one region of the image (``image.Region``) against the inputs of S <= ``slots`` (the design's) slots. Its K
-chunks run in groups of at most ``protocol.MAX_K`` elements (the x panels of a group live in the helper core's memory):
-each group is a separate input (a metadata object and the slots' x interleaved: ``protocol.input_fill``) followed by
-its tiles, a row tile's chunks of the group in a row.
+chunks run in groups of at most ``protocol.max_k_of(slots)`` elements (the x panels of a group live in the helper core's
+memory): each group is a separate input (a metadata object and the slots' x interleaved: ``protocol.input_fill``)
+followed by its tiles, a row tile's chunks of the group in a row.
 """
 
 from dataclasses import dataclass
@@ -45,11 +45,11 @@ from .protocol import (
     M_NT,
     M_NX,
     M_SLOT,
-    MAX_K,
     META,
     NBLK,
     POST_K,
     XPAY,
+    max_k_of,
     n_inputs,
 )
 
@@ -80,12 +80,12 @@ def format_word(b: Block) -> int:
     return FORMATS[b.fmt].fid | B_SPLIT | FORMATS[b.fmt2].fid << B_FMT2 | b.na << B_NA | b.nb << B_NB
 
 
-def group_chunks(region: Region) -> list[tuple[int, int]]:
+def group_chunks(region: Region, slots: int = gemv.SLOTS) -> list[tuple[int, int]]:
     """(first chunk, chunks) of the K groups: the region's own groups of chunks (``kc_group``) when they fit, a row
-    tile's chunks split evenly into groups of at most MAX_G = MAX_K / kc (27B o: 6 -> 3 + 3), or groups of MAX_G of
-    a chunk-major region (27B down: 17 -> 5, 5, 5, 2)."""
+    tile's chunks split evenly into groups of at most MAX_G = MAX_K / kc (27B o: 6 -> 3 + 3; a design of 16 slots:
+    ``max_k_of``), or groups of MAX_G of a chunk-major region (27B down: 17 -> 5, 5, 5, 2)."""
     n, g = region.n_kc, region.kc_group
-    max_g = MAX_K // region.kc
+    max_g = max_k_of(slots) // region.kc
     if g <= max_g and n % g == 0 and (g == n or g > 1):
         return [(k, g) for k in range(0, n, g)]
     if g == n:
@@ -122,7 +122,7 @@ def groups(region: Region, flags: int, S: int, *, f32_ab: bool = False,
         assert b.G in (1, 2, 4, 8), b.G
         g = {1: 0, 2: B_G2, 4: B_G4, 8: B_G8}[b.G] | (B_PT if b.pt else 0)
         blk += [rt, format_word(b) | f32 | g | qt | (block_flags or {}).get(b.name, 0), nv]
-    parts = group_chunks(region)
+    parts = group_chunks(region, slots)
     out = []
     for i, (k0, g) in enumerate(parts):
         m = np.zeros(META, np.int32)

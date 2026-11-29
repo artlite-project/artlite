@@ -66,7 +66,7 @@ NX_PER_NORM = 8  # input objects per norm-weight object (8 x 512 bf16 weights; 8
 NORM_K = NX_PER_NORM * OBJ_K  # weights of a norm-weight object
 C_LEN = 64  # bf16 elements of a C object
 NBLK = 4  # blocks of row tiles a phase may have
-MAX_K = 5120  # k of a phase's K group: its x panels (46 KB) in the helper's memory
+MAX_K = 5120  # k of a phase's K group: its x panels (46 KB) in the helper's memory (16 slots: ``max_k_of``)
 CMD_WORDS = 16  # words of the helper's command
 S_WORDS = 64  # state words of the main core's workspace (a ``rot``, ``moe`` or ``states`` design's: ``S_WORDS_ROT``, words past them)
 S_WORDS_ROT = 80
@@ -364,9 +364,15 @@ def hidden_meta(m: np.ndarray, hidden: int) -> None:
 
 def packed_slots(S: int) -> int:
     """(``packed`` designs) The slots of an input k block in a step of S slots: 1, 2 or 4 (S = 3 pads a slot; a design
-    of 8: 8 from S 5 on). An input object then holds the k blocks of slots / SP strips (the helper's input commands:
-    OBJ_K or POST_K k each)."""
-    return 1 if S == 1 else (2 if S == 2 else (4 if S <= 4 else 8))
+    of 8: 8 from S 5 on; of 16: 16 from S 9 on). An input object then holds the k blocks of slots / SP strips (the
+    helper's input commands: OBJ_K or POST_K k each)."""
+    return 1 if S == 1 else (2 if S == 2 else (4 if S <= 4 else (8 if S <= 8 else 16)))
+
+
+def max_k_of(slots: int) -> int:
+    """The k of a phase's K group in a design of ``slots``: its x panels in the helper's memory (16 slots: two lanes of
+    8 slots' panels of 2048 k, 36.9 KB)."""
+    return 2048 if slots == 16 else MAX_K
 
 
 def n_inputs(K: int, slots: int = SLOTS) -> int:
