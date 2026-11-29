@@ -269,7 +269,7 @@ __attribute__((minsize)) void {{ p }}_aq(const bfloat16 *__restrict x, int32_t *
     } else if (s >= st[{{ A_KEEP }}]) {
         return;
     }
-    const bfloat16 *__restrict kv = pay + (inj ? 0 : {{ QC * HD }});
+    const bfloat16 *__restrict kv = pay + (inj == 1 ? 0 : {{ QC * HD }});  // (inj 2: a block's own q objects, its write-back)
     const int q = st[{{ A_P }}] + s, slot = (q >> 3) & 1, j = q & 7;
     float *__restrict kf = AW(float, {{ a.sc }});  // (the scores' region, before the cache)
     {{ p }}_norm_rope(kv, nrm + {{ HD }}, cs, kf);

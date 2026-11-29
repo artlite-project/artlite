@@ -762,7 +762,10 @@ class QwenOverlay(ParoSteps, ModelOverlay):
                 st.patch = self.attn_steps.patch_tables(st)
 
     def patch_ahead(self, S: int, p: int) -> None:
-        """(a step of a chain)"""
+        """(a step of a chain; a design of 16 slots: none, its step patches itself: its parts' chain words follow the
+        conv objects that the last step's ``accept`` chooses, ``cursor``)"""
+        if self.SLOTS == 16:
+            return
         if self.blocks:
             self.ends = p % 8 + S >= 8
         super().patch_ahead(S, p)
@@ -1102,21 +1105,17 @@ class QwenOverlay(ParoSteps, ModelOverlay):
     def hiddens(self, n: int) -> np.ndarray:
         """``hidden(-1, .)`` of the first n rows the last step's caller gave it (n, hidden) fp32: copies (a step of
         several sequences' slots: the rows in the caller's order, whatever slots ran them)."""
-        off, sp = self.tap_x(-1), self._sp(self._last_s, self._input(-1))
-        self.dev.fetch("ACT", off, 2 * sp * self.H)
-        v = self.dev.view("ACT")[off:off + 2 * sp * self.H].view(np.uint16).reshape(-1, sp, 8)
         rows = np.arange(n) if self._kept_rows is None else self._kept_rows[:n]
-        h = np.ascontiguousarray(v[:, rows].transpose(1, 0, 2)).reshape(n, self.H).view(bfloat16).astype(np.float32)
+        v = self.phase_rows(self._tap(-1), self._sp(self._last_s, self._input(-1)), rows)[:, :self.H]
+        h = np.ascontiguousarray(v).view(bfloat16).astype(np.float32)
         return h / self._lm_w() if self.paro else h
 
     def hidden(self, L: int = -1, slot: int = 0) -> np.ndarray:
         """The residual stream that layer L (-1: the LM head) read in the last step, of a slot (bf16 values, fp32; a PARO
         checkpoint's, of the LM head only: its copy over the output norm's bf16 weights, ``paro_steps``)."""
         assert not self.paro or L == -1, "a PARO checkpoint's layers read rotated copies"
-        off, sp = self.tap_x(L), self._sp(self._last_s, self._input(L))
-        self.dev.fetch("ACT", off, 2 * sp * self.H)
-        v = self.dev.view("ACT")[off:off + 2 * sp * self.H].view(np.uint16).reshape(-1, sp, 8)[:, slot].reshape(-1)
-        h = v.view(bfloat16).astype(np.float32)
+        v = self.phase_rows(self._tap(L), self._sp(self._last_s, self._input(L)), [slot])[0, :self.H]
+        h = np.ascontiguousarray(v).view(bfloat16).astype(np.float32)
         return h / self._lm_w() if self.paro else h
 
     def _lm_x(self, S: int) -> np.ndarray:

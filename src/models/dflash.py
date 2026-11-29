@@ -4,7 +4,7 @@ the model's sequence and what it still owes the model's steps.
 
 The drafter takes the rows of the model's steps from the taps its step left in its ACT (``Injection``), one dispatch per
 round with its block of drafts, of which the round's step verifies those that pay at the model's step times (the walk's
-chain probabilities, calibrated by the rounds: ``SpeculativeMixin._keep``; an MoE's slots route to more experts, so it
+chain probabilities, calibrated by the rounds: ``SpeculativeMixin._width``; an MoE's slots route to more experts, so it
 takes fewer); a block may carry a sibling branch (a model whose overlay ``can_branch``: steps of 8).
 
 The model supplies: ``dflash`` (the drafter), ``overlay``, ``position``, ``capacity``, ``carry``, ``rounds``,
@@ -46,11 +46,13 @@ class DFlashDrafting:
     """The DFlash2 drafter's injections and sibling branch of the model ``model`` (module docstring)."""
 
     BRANCH = 2  # the tokens of a sibling branch that rounds may run (``block``; 0: none)
+    WIDE = 6  # (a drafter's block of up to 16 rows: two dispatch passes) the tokens a round keeps for the next block to take 16
     LIMIT = 256  # (several lanes) a lane's rows that wait for the drafter at most: 64 injections to catch up
 
     def __init__(self, model: Any):
         self.model = model
         self.inj: Injection | None = None
+        self.prev = 0  # (the tokens the last round kept: ``rows``)
         self.sibling: list[int] | None = None  # (the round's sibling branch: ``block``)
         self.siblings = self.siblings_won = 0  # sibling branches run and kept (their first token)
         # several lanes: the taps of the sequence's rows that wait, from the position ``rows_from`` (the drafter's
@@ -149,7 +151,7 @@ class DFlashDrafting:
             self._run(x, m.position, token)
             out = d.selector.walk(d.logits(), d.gates(), token, d.table.ids, n, set(m.eos_token_ids), sibling=0)
             chains = d.selector.chains
-            out = out[:next((i for i in range(len(out)) if not m._keep(chains[i], i)), len(out))]
+            out = out[:m._width(chains[:len(out)])]
             m._chains = tuple(chains[:len(out)])
         m._row_time(time.perf_counter() - t0)  # (a block's seconds: ``OverlayModel._block_pays``)
         m.t_draft += time.perf_counter() - t0
@@ -207,12 +209,13 @@ class DFlashDrafting:
         t0 = time.perf_counter()
         d = m.dflash
         c = len(m.carry)
-        x = np.stack([m._rows([token])[0], *[m._mask] * (d.block - 1)])
+        rows = self.rows_of()
+        x = np.stack([m._rows([token])[0], *[m._mask] * (rows - 1)])
         if self.inj is not None:
             self.move_taps()
         inj = self.inj or Injection(0, 0, 0)
         self.inj = None
-        n, p = min(k, d.block - 1), m.position
+        n, p = min(k, rows - 1), m.position
 
         def ahead() -> None:
             if p + c + n + 1 <= m.capacity:
@@ -223,26 +226,33 @@ class DFlashDrafting:
         L = self.BRANCH if (m.rounds and n > self.BRANCH and c + n + 1 == m.overlay.SLOTS
                             and getattr(m.overlay, "can_branch", False)
                             and p % 8 + c + self.BRANCH <= 7) else 0  # (a branch inside its parent's 8 positions: ``QwenOverlay.step``)
-        out = d.selector.walk(d.logits(), d.gates(), token, d.table.ids, n, set(m.eos_token_ids), sibling=L)
+        out = d.selector.walk(d.logits(rows), d.gates(rows), token, d.table.ids, n, set(m.eos_token_ids), sibling=L)
         self.sibling = d.selector.sibling if L else None
         if self.sibling is not None:  # (its step's slots all run; no calibration: a won branch's tokens are no drafts)
             out = out[:n - L]
             self.siblings += 1
             m._chains = ()
-        else:  # (the drafts that pay at the model's step times: ``SpeculativeMixin._keep``, calibrated by the rounds)
+        else:  # (the drafts that pay at the model's step times: ``SpeculativeMixin._width``, calibrated by the rounds)
             chains = d.selector.chains
-            out = out[:next((i for i in range(len(out)) if not m._keep(chains[i], i)), len(out))]
+            out = out[:m._width(chains[:len(out)])]
             m._chains = tuple(chains[:len(out)])
         m.t_draft += time.perf_counter() - t0
         m.drafted += len(out) + len(self.sibling or ())
         m.blocks += 1
         return out
 
+    def rows_of(self) -> int:
+        """The rows of a round's block: 8, or of a drafter of 16 (its second pass a dispatch's time more) 16 after a round
+        that kept ``WIDE`` tokens or more (the drafts run on past 8 where they are kept, as code)."""
+        d = self.model.dflash
+        return 16 if d.block == 16 and self.prev >= self.WIDE else 8
+
     def kept(self, p: int, accepted: int, won: int, S: int, L: int) -> None:
         """A round after its step of S slots (its sibling branch's L last): the kept drafts' rows and a kept sibling branch's
         from its slots, the carry's not, injected after the step that kept it."""
         m = self.model
         c = len(m.carry)
+        self.prev = accepted - c
         src = [*range(c, accepted), *range(S - L, S - L + won)]
         self.inj = Injection(S, len(src), p + c, src if c or won else None) if m._drafting else None
 

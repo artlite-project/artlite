@@ -65,6 +65,7 @@ from artlite.decode.protocol import (
     XB,
     XPAY,
     input_fill,
+    n_inputs,
     region_bytes,
 )
 from artlite.gguf_model import GGUFFile, tensor_f32
@@ -79,6 +80,8 @@ from .core import (
     F_CV,
     HD,
     M_ANOBJ,
+    M_CVC,
+    M_CVL,
     M_CVNE,
     M_CVOP,
     M_G0,
@@ -112,7 +115,8 @@ SLOTS_OF = 8  # the model's steps' slots at most (the drafter's injections read 
 
 
 class Run(NamedTuple):
-    """A ring fill: its BD word index, the layer, the column and which of the block's two runs."""
+    """A ring fill: its BD word index, the layer, the column and which of the block's two runs (2, 3: a block of 16's second
+    pass's)."""
 
     at: int
     layer: int
@@ -121,7 +125,7 @@ class Run(NamedTuple):
 
 
 class Rec(NamedTuple):
-    """An injection's record drain: its BD word index, the layer, the column and 0: K, 1: V."""
+    """An injection's record drain: its BD word index, the layer, the column and 0: K, 1: V (2, 3: a block of 16's write-back's)."""
 
     at: int
     layer: int
@@ -135,7 +139,7 @@ class Step:
     drains."""
 
     S: int
-    block: bool
+    block: int  # (the block's rows: 0 none, 8, or a DSpine drafter's 16 in two passes)
     tr: Transaction | None = None
     runs: list[Run] = dataclasses.field(default_factory=list)
     recs: list[Rec] = dataclasses.field(default_factory=list)
@@ -175,6 +179,7 @@ class DFlashOverlay(ModelOverlay):
     CONFIG: Any = DFlashConfig
     IMAGE: Any = DFlashImage
     FLAGS = FLAGS
+    TARGET_SLOTS = SLOTS_OF  # the model's steps' slots at most
 
     def __init__(self, target: DFlashTarget, gguf: GGUFFile, *, max_chunk: int = MAX_CHUNK, max_padding: int = MAX_PADDING):
         self.target = target
@@ -184,11 +189,13 @@ class DFlashOverlay(ModelOverlay):
                 or max(cfg.taps) >= tc.num_hidden_layers):
             raise ValueError(f"{gguf.path}: the drafter of another model than {target.gguf.path}")
         view = target.drafter_view()
-        if view is None or target.SLOTS > SLOTS_OF:
-            raise ValueError(f"{gguf.path}: a block drafter goes with a model of steps of at most {SLOTS_OF} tokens and "
+        if view is None or target.SLOTS > self.TARGET_SLOTS:
+            raise ValueError(f"{gguf.path}: a block drafter goes with a model of steps of at most {self.TARGET_SLOTS} tokens and "
                              f"a drafter head, not {target.gguf.path}")
         self.shape = DFlashShape(cfg, a_bytes=target.T, max_chunk=max_chunk, max_padding=max_padding)
-        self.block = 8  # (a dispatch's block: its rows, the anchor's and mask tokens'; DSpine's trained 16's first 8)
+        # (a dispatch's block at most: its rows, the anchor's and mask tokens'; DSpine's trained 16's first 8, or all 16 on a
+        # model's design of 16 slots: two passes, ``DSpineOverlay._block``)
+        self.block = 16 if target.SLOTS == 16 else 8
         self.image = self.IMAGE(gguf, cfg, kc=target.image.kc, payload=target.image.payload, tile_bytes=target.T)
         self.table = HeadTable(view, tc.vocab_size, lambda: target.dev)
         self.head = view.region(-1, "lm")
@@ -374,6 +381,8 @@ class DFlashOverlay(ModelOverlay):
             if name not in ("fc", "ikv"):
                 for rg, gr in zip(regs, self._groups(L, name, self.SLOTS), strict=True):
                     act[rg.off:rg.off + 4 * META] = gr.meta.view(np.uint8)
+                    if (L, name) == (cfg.layers - 1, "read"):
+                        act[self.read2.off:self.read2.off + 4 * META] = gr.meta.view(np.uint8)
 
     def reset(self) -> None:
         """A new sequence: no cached positions."""
@@ -429,8 +438,32 @@ class DFlashOverlay(ModelOverlay):
 
     def _inject(self, seq: Sequence, st: Step, staged: bool = False) -> None:
         """fc over the rows' taps, g normed, per layer K and V, the attention core's records. ``staged``: the taps' x
-        from ``stage`` (``step``'s ``rows``), else the target's ACT in place."""
-        dev, S, cfg, tgt = self.dev, st.S, self.cfg, self.target
+        from ``stage`` (``step``'s ``rows``), else the target's ACT in place (``_tap_fills``). A step of more than 8 slots (a
+        target of 16: its taps [k block][slot 16][8]): two passes of 8 rows (the second's at q + 8, keeping the rows past 8,
+        its F_ATT slot 4), each reading its half of every k block."""
+        if st.S <= 8:
+            self._inject_pass(seq, st, staged, half=None)
+            return
+        assert not staged, "a target of 16 slots: one sequence"
+        for half in range(2):
+            self._inject_pass(seq, st, False, half=half)
+
+    def _tap_fills(self, seq: Sequence, c: int, L: int, sp: int, half: int | None) -> None:
+        """The X objects after fc's metadata object of tap layer L's x, region by region (``ModelOverlay.tap_regions``: a
+        design of 16 slots has a region per K group): read in place, of sp slots a k block, as overlapping objects; or
+        (``half``: an injection pass of a step of 16 slots) its half of each k block of 16, each object 34 units of
+        128 B, a k block's slots 8 half .. (the first two of an object its header, the 256 B before its payload: unread)."""
+        dev, tgt = self.dev, self.target
+        for x, K in tgt.tap_regions(L):
+            if half is None:
+                n = -(-K * sp * 2 // XPAY)
+                seq.fill("X", c, dev.address("MACT", x - 4 * META), n * XB, DIMS_OBJ)
+            else:
+                seq.fill("X", c, dev.address("MACT", x - 2 * 256 + 128 * half), n_inputs(K, 8) * XB, (32, 34, 64, 32 * 64))
+
+    def _inject_pass(self, seq: Sequence, st: Step, staged: bool, *, half: int | None) -> None:
+        dev, cfg = self.dev, self.cfg
+        S = st.S if half is None else 8
         sp = self._sp(S)
         for c in range(COLS):  # (the main cores' residual zero; fc's K groups local: nothing drained yet)
             seq.fill("X", c, dev.address("ACT", self.loadr + c * self.SLOTS * XB), S * XB)
@@ -438,11 +471,12 @@ class DFlashOverlay(ModelOverlay):
         for gi, rg in enumerate(self.inp[phase]):
             self._weights(seq, phase, gi)
             nbytes, dims = input_fill(rg.K, sp, self.SLOTS)
-            tap = dev.address("ACT", self.stage[gi] - 4 * META) if staged else \
-                dev.address("MACT", tgt.tap_x(cfg.taps[gi]) - 4 * META)
             for c in range(COLS):
                 seq.fill("X", c, dev.address("ACT", rg.off), XB)
-                seq.fill("X", c, tap, nbytes - XB, dims)
+                if staged:
+                    seq.fill("X", c, dev.address("ACT", self.stage[gi] - 4 * META), nbytes - XB, dims)
+                else:
+                    self._tap_fills(seq, c, cfg.taps[gi], sp, half)
         for c in range(COLS):
             self._x_drains(seq, c, (0, "ikv"), S)
         g0 = self.inp[(0, "ikv")][0]
@@ -456,14 +490,15 @@ class DFlashOverlay(ModelOverlay):
             seq.sync()
             for c in range(COLS):
                 seq.fill("A", c, dev.address("KV", self._open(L, c)), self.T)
+            g = 2 if half else 0  # (the record drains' group, ``_patch``)
             for c in range(COLS):
-                seq.fill("X", c, dev.address("ACT", self.fatt + 2 * XB), 2 * XB)
+                seq.fill("X", c, dev.address("ACT", self.fatt + (8 if half else 2) * XB), 2 * XB)
                 seq.fill("X", c, dev.address("ACT", self.norms + L * XB), XB)
                 seq.fill("X", c, dev.address("ACT", self._kv(L, c)), S * XB)
             for c in range(COLS):
                 seq.drain("C", c, dev.address("KV", self._open(L, c)), OPEN_BYTES)
-                st.recs.append(Rec(seq.drain("C", c, dev.address("KV", self.sink), REC_K, SCATTER)[0], L, c, 0))
-                st.recs.append(Rec(seq.drain("C", c, dev.address("KV", self.sink + PAIR), REC_K, SCATTER)[0], L, c, 1))
+                st.recs.append(Rec(seq.drain("C", c, dev.address("KV", self.sink), REC_K, SCATTER)[0], L, c, 2 * g))
+                st.recs.append(Rec(seq.drain("C", c, dev.address("KV", self.sink + PAIR), REC_K, SCATTER)[0], L, c, 2 * g + 1))
 
     def _conv_in(self, seq: Sequence, L: int, b: int, to: tuple[int, str]) -> None:
         """After a phase's rows: the conv core's objects; its x -> ``to``."""
@@ -549,9 +584,9 @@ class DFlashOverlay(ModelOverlay):
         for c in range(COLS):
             self._logits_out(seq, c, S)
 
-    def _build(self, S: int, block: bool, staged: bool = False) -> Step:
+    def _build(self, S: int, block: int, staged: bool = False) -> Step:
         """The transaction of a dispatch: an injection of a verify's S rows (0: none; ``staged``: from ``stage``), the
-        block."""
+        block of ``block`` rows (0: none)."""
         seq = Sequence(self.op, inputs=("X",))
         st = Step(S, block)
         if S:
@@ -573,10 +608,11 @@ class DFlashOverlay(ModelOverlay):
     # Run
     # ------------------------------------------------------------------
 
-    def _fatt(self, kind: int, p: int, S: int, *, keep: int = 0, nobj: int = 0, g0: int = 0) -> None:
-        """The F_ATT and rope objects of a dispatch's block (kind 0) or injection (1)."""
+    def _fatt(self, kind: int, p: int, S: int, *, keep: int = 0, nobj: int = 0, g0: int = 0, slot: int | None = None) -> None:
+        """The F_ATT and rope objects of a dispatch's block (kind 0), injection (1) or block's write-back (2: ``core.M_INJ``),
+        in F_ATT slot ``slot`` (default: kind's; a block of 16's second pass: 3)."""
         act = self.dev.view("ACT")
-        o = self.fatt + kind * 2 * XB
+        o = self.fatt + (kind if slot is None else slot) * 2 * XB
         m = act[o:o + 4 * META].view(np.int32)
         m[:] = 0
         m[M_FLAGS], m[M_NS], m[M_POS], m[M_INJ], m[M_KEEP], m[M_ANOBJ], m[M_G0] = F_ATT, S, p, kind, keep, nobj, g0
@@ -585,6 +621,11 @@ class DFlashOverlay(ModelOverlay):
         cs[:S] = self._angles(p, S)
         act[o + XB + 4 * META:][:cs.nbytes] = cs.view(np.uint8).reshape(-1)
         self.dev.flush("ACT", o, 2 * XB)
+
+    def _block_fatts(self, p: int, nobj: int, n: int) -> None:
+        """The F_ATT objects of a block of n rows at p (its ring's objects nobj)."""
+        _, first = self._window(p)
+        self._fatt(0, p, 8, nobj=nobj, g0=first)
 
     def _angles(self, p: int, S: int) -> np.ndarray:
         """[cos | sin] (S, HD) fp32 of positions p .. p + S - 1, from tables of 64 positions (``rope_theta``'s loop over a head's pairs
@@ -608,33 +649,42 @@ class DFlashOverlay(ModelOverlay):
         n1 = min(n, G - a)
         return [(a, n1), (0, n - n1) if n > n1 else (G, 1)], first
 
-    def _patch(self, st: Step, *, p: int | None, rec: tuple[int, int] | None) -> int:
-        """The ring's fills of a block at p; an injection's record drains (rec: (record, its object in the ring), or None: into the sink).
-        Returns the ring's objects."""
+    def _patch(self, st: Step, *, p: int | None, recs: dict[int, tuple[int, int]]) -> None:
+        """The ring's fills of a block at p (a block of 16's second pass's: of the window at p + 8), the ring's objects of
+        each pass in ``nobjs``; the record drains of each group (``Rec.kv // 2``: 0 an injection, 1 a block of 16's
+        write-back, 2 a second injection pass) into the ring (recs[group]: (record, its object in the ring)) or into the
+        sink (no record closes)."""
         words = st.tr.words
         kv0, T = self.dev.address("KV"), self.T
-        nobj = 0
         t = st.patch
+        self.nobjs = [0, 0]
         if p is not None and len(t["r"]):
-            runs, _ = self._window(p)
-            nobj = sum(n for _, n in runs)
             r = t["r"]
-            base = self.ring_off + (r[:, 1] * COLS + r[:, 2]) * self.ring_bytes
-            a = np.array(runs)[r[:, 3]]
-            self._bd_words(words, r[:, 0], kv0 + base + a[:, 0] * T, a[:, 1] * T)
+            for g in range(2):
+                sel = r[:, 3] >> 1 == g
+                if not sel.any():
+                    continue
+                runs, _ = self._window(p + 8 * g)
+                self.nobjs[g] = sum(n for _, n in runs)
+                base = self.ring_off + (r[sel, 1] * COLS + r[sel, 2]) * self.ring_bytes
+                a = np.array(runs)[r[sel, 3] & 1]
+                self._bd_words(words, r[sel, 0], kv0 + base + a[:, 0] * T, a[:, 1] * T)
         k = t["k"]
         if len(k):
-            if rec is None:
-                off = self.sink + k[:, 3] * PAIR
-            else:
-                r0, g = rec
-                base = self.ring_off + (k[:, 1] * COLS + k[:, 2]) * self.ring_bytes
-                off = base + g * T + k[:, 3] * 2 * PAIR + ((r0 & 3) >> 1) * PAIR + (r0 & 1) * 72
+            off = self.sink + (k[:, 3] & 1) * PAIR
+            for g, (r0, obj) in recs.items():
+                sel = k[:, 3] >> 1 == g
+                base = self.ring_off + (k[sel, 1] * COLS + k[sel, 2]) * self.ring_bytes
+                off[sel] = base + obj * T + (k[sel, 3] & 1) * 2 * PAIR + ((r0 & 3) >> 1) * PAIR + (r0 & 1) * 72
             self._bd_words(words, k[:, 0], kv0 + off, np.full(len(off), REC_K, np.int64))
         st.tr.flush_lines(t["lines"])
-        return nobj
 
-    def _transaction_of(self, S: int, block: bool, staged: bool = False) -> Step:
+    def _closes(self, q: int, keep: int) -> tuple[int, int] | None:
+        """The record an injection of ``keep`` rows at q closes (record, its object in the ring), or None."""
+        rc = ((q + keep) >> 3) - 1
+        return (rc, (rc >> 2) % self.shape.ring) if keep and rc >= q >> 3 else None
+
+    def _transaction_of(self, S: int, block: int, staged: bool = False) -> Step:
         key = (S, block, staged and S > 0)
         if key not in self._steps:
             self._steps[key] = self._build(*key)
@@ -644,10 +694,11 @@ class DFlashOverlay(ModelOverlay):
         """The transactions of an injection of S rows (0: none) with the block and of one alone (a target of several
         sequences: of rows from ``stage``)."""
         staged = bool(self.stage)
-        self._transaction_of(S, True, staged)
+        for rows in sorted({8, self.block}):  # (a drafter of 16: its rounds' blocks of 8 and of 16)
+            self._transaction_of(S, rows, staged)
         if S:
-            self._transaction_of(S, False, staged)
-            self._meta_of(S)
+            self._transaction_of(S, 0, staged)
+            self._meta_of(min(S, 8))  # (a step of more than 8 slots: injected in passes of 8)
 
     def step(self, S: int, keep: int, q: int, x: np.ndarray | None, p: int, *, meanwhile: Callable[[], None] | None = None,
              rows: np.ndarray | None = None, anchor: int | None = None) -> None:
@@ -662,7 +713,7 @@ class DFlashOverlay(ModelOverlay):
         if S and not self.target.op.packed:  # (an unpacked target's taps, x of all its slots a k block: every slot
             # injected, ``keep`` of them kept)
             S = self.target.SLOTS
-        st = self._transaction_of(S, x is not None, rows is not None)
+        st = self._transaction_of(S, 0 if x is None else len(x), rows is not None)
         if rows is not None:
             act, sp = self.dev.view("ACT"), self._sp(S)
             for i, off in enumerate(self.stage):
@@ -670,20 +721,23 @@ class DFlashOverlay(ModelOverlay):
                 v[:, :S] = rows[:, i].reshape(S, -1, 8).transpose(1, 0, 2)
                 act[off:off + v.nbytes] = v.view(np.uint8).reshape(-1)
                 self.dev.flush("ACT", off, v.nbytes)
-        rec = None
+        recs = {}
         if S:
-            if self._metas_s[0] != S:
-                self._metas(S)
+            if self._metas_s[0] != min(S, 8):
+                self._metas(min(S, 8))
             self.next = q + keep
-            rc = (self.next >> 3) - 1
-            if rc >= q >> 3:
-                rec = (rc, (rc >> 2) % self.shape.ring)
-        nobj = self._patch(st, p=p if x is not None else None, rec=rec)
+            k0 = min(keep, 8)  # (a step of more than 8 slots: two passes of 8, ``_inject``)
+            recs = {g: r for g, r in ((0, self._closes(q, k0)), (2, self._closes(q + 8, keep - k0) if S > 8 else None))
+                    if r is not None}
+        if x is not None and len(x) == 16:  # (the first pass's write-back closes the record of p)
+            recs[1] = (p >> 3, ((p >> 3) >> 2) % self.shape.ring)
+        self._patch(st, p=p if x is not None else None, recs=recs)
         if S:
-            self._fatt(1, q, S, keep=keep)
+            self._fatt(1, q, min(S, 8), keep=min(keep, 8))
+            if S > 8:
+                self._fatt(1, q + 8, 8, keep=keep - 8, slot=4)
         if x is not None:
-            _, first = self._window(p)
-            self._fatt(0, p, 8, nobj=nobj, g0=first)
+            self._block_fatts(p, self.nobjs[0], len(x))
             self._block_rows(x, anchor)
         self.ready()
         if meanwhile is None:
@@ -736,13 +790,15 @@ class DFlashOverlay(ModelOverlay):
         dev.flush("KV", self.open_off, opened.size)
         self.next = snapshot["next"]
 
-    def logits(self) -> np.ndarray:
-        """The block's head logits (8, vocab) bf16 (a view of the NPU's buffer; [slot][the head's rows])."""
+    def logits(self, n: int = 8) -> np.ndarray:
+        """The block's head logits (8, vocab) bf16 (a view of the NPU's buffer; [slot][the head's rows]; n: its rows)."""
+        assert n == 8, n
         self.dev.fetch("LOGITS")
         return self.dev.view("LOGITS").view(bfloat16).reshape(8, self.vocab)
 
-    def gates(self) -> np.ndarray:
-        """The block's selector gates (8, rank) fp32."""
+    def gates(self, n: int = 8) -> np.ndarray:
+        """The block's selector gates (8, rank) fp32 (n: its rows)."""
+        assert n == 8, n
         self.dev.fetch("GATE")
         g = self.dev.view("GATE").view(np.uint16).reshape(COLS, 8, C_LEN)
         per = self.cfg.rank // COLS
@@ -772,6 +828,7 @@ class DSpineOverlay(DFlashOverlay):
     CONFIG = DSpineConfig
     IMAGE = DSpineImage
     FLAGS = SPINE_FLAGS
+    TARGET_SLOTS = 16  # (a step of 16: its injection in two passes of 8, ``_inject``; its block of 16 in two, ``_block``)
     WRITES = 3  # (RS_ADD objects a layer: after aout, down, write)
 
     def _selector(self, gguf: GGUFFile) -> Any:
@@ -802,31 +859,39 @@ class DSpineOverlay(DFlashOverlay):
             self.norm_off[(L, "attn")] = take("NORM", nw)
             self.norm_off[(L, "ffn")] = take("NORM", nw)
         self.norm_off["one"] = take("NORM", T)  # (pack's: over the code, one object)
-        self.cload = take("ACT", COLS * (XB + sh.nobj_r * XPAY))  # [column][RS_LOAD object | res]
+        # (per pass of a block of 16, ``_block``: the second's own RS_LOAD rows, RS_MSG objects, sums of squares, last read's x)
+        self.cload = [take("ACT", COLS * (XB + sh.nobj_r * XPAY)) for _ in range(2)]  # [column][RS_LOAD object | res]
         self.cvy = take("ACT", cfg.layers * self.WRITES * COLS * (XB + sh.y_objs * XPAY))  # [RS_ADD object | y]
-        self.rmsg = take("ACT", cfg.layers * COLS * (XB + XPAY))  # [RS_MSG object | gate rows]
-        self.psq = take("ACT", cfg.layers * XB)  # (per layer an X object: the columns' sums of squares, d_bytes each)
-        self.fatt = take("ACT", 2 * 2 * XB)
+        self.rmsg = [take("ACT", cfg.layers * COLS * (XB + XPAY)) for _ in range(2)]  # [RS_MSG object | gate rows]
+        self.psq = [take("ACT", cfg.layers * XB) for _ in range(2)]  # (per layer an X object: the columns' sums of squares)
+        last = self.inp[(cfg.layers - 1, "read")][0]
+        self.read2 = dataclasses.replace(last, off=take("ACT", region_bytes(last.K, self.SLOTS)))
+        # (F_ATT objects: the block's, an injection's, a write-back's, a second block pass's, a second injection pass's)
+        self.fatt = take("ACT", 5 * 2 * XB)
         self.norms = take("ACT", cfg.layers * XB)
         self.qobj = take("ACT", cfg.layers * COLS * self.SLOTS * XB)
         self.kvobj = take("ACT", cfg.layers * COLS * self.SLOTS * XB)
         self.ring_bytes = (self.shape.ring + 1 + self.shape.over) * T
         self.ring_off = take("KV", cfg.layers * COLS * self.ring_bytes)
         self.open_off = take("KV", cfg.layers * COLS * T)
+        self.open2 = take("KV", cfg.layers * COLS * T)  # (a first pass's open objects written back: the second's)
         self.sink = take("KV", 2 * PAIR)
         take("KV", self.target.KV_PAD // POS_PER_GROUP * T)
         self._sizes()
+        self.sizes["LOGITS"] *= 2  # (a block of 16's rows)
+        self._pass = 0  # (``_block``'s pass of a block of 16: whose areas ``_rmsg``, ``_psq`` give)
 
     def _cvy(self, L: int, b: int, c: int) -> int:
         """ACT offset of RS_ADD object b of layer L (0 after aout, 1 down, 2 write), its y's objects overlapping it."""
         return self.cvy + ((L * self.WRITES + b) * COLS + c) * (XB + self.shape.y_objs * XPAY)
 
-    def _rmsg(self, L: int, c: int) -> int:
-        """ACT offset of layer L's RS_MSG object of column c, its gate rows' object overlapping it."""
-        return self.rmsg + (L * COLS + c) * (XB + XPAY)
+    def _rmsg(self, L: int, c: int, pas: int | None = None) -> int:
+        """ACT offset of layer L's RS_MSG object of column c (of a block of 16's pass ``pas``; default the one being built),
+        its gate rows' object overlapping it."""
+        return self.rmsg[self._pass if pas is None else pas] + (L * COLS + c) * (XB + XPAY)
 
-    def _psq(self, L: int) -> int:
-        return self.psq + L * XB
+    def _psq(self, L: int, pas: int | None = None) -> int:
+        return self.psq[self._pass if pas is None else pas] + L * XB
 
     # ------------------------------------------------------------------
     # Load
@@ -857,14 +922,17 @@ class DSpineOverlay(DFlashOverlay):
                 for w in range(self.WRITES):  # (RS_ADD after down: the sums of squares one more D object)
                     m[M_SKIP], m[M_CVNE] = sh.y_objs, sh.ne + (w == 1)
                     act[self._cvy(L, w, c):][:4 * META] = m.view(np.uint8)
-                m[M_CVOP], m[M_SKIP], m[M_CVNE] = RS_MSG, 2, sh.rq * 8 * 2 // sh.d_bytes
-                o = self._rmsg(L, c)
-                act[o:o + 4 * META] = m.view(np.uint8)
-                act[o + 4 * META:][:4 * sh.rq] = b[c].view(np.uint8)
+                m[M_CVOP], m[M_SKIP], m[M_CVNE], m[M_CVL] = RS_MSG, 2, sh.rq * 8 * 2 // sh.d_bytes, L
+                for pas in range(2):  # (a second pass: slot 0's predecessor the carry)
+                    m[M_CVC] = pas
+                    o = self._rmsg(L, c, pas)
+                    act[o:o + 4 * META] = m.view(np.uint8)
+                    act[o + 4 * META:][:4 * sh.rq] = b[c].view(np.uint8)
         m = np.zeros(META, np.int32)
         m[M_FLAGS], m[M_CVOP], m[M_SKIP], m[M_CVNE] = F_CV, RS_LOAD, sh.nobj_r, sh.ne
-        for c in range(COLS):
-            act[self.cload + c * (XB + sh.nobj_r * XPAY):][:4 * META] = m.view(np.uint8)
+        for cload in self.cload:
+            for c in range(COLS):
+                act[cload + c * (XB + sh.nobj_r * XPAY):][:4 * META] = m.view(np.uint8)
         for s in range(self.SLOTS):
             for c in range(COLS):
                 act[self.loadr + (c * self.SLOTS + s) * XB:][:4 * META] = mp.loadr_meta(s).view(np.uint8)
@@ -872,6 +940,8 @@ class DSpineOverlay(DFlashOverlay):
             if name not in ("fc", "ikv"):
                 for rg, gr in zip(regs, self._groups(L, name, self.SLOTS), strict=True):
                     act[rg.off:rg.off + 4 * META] = gr.meta.view(np.uint8)
+                    if (L, name) == (cfg.layers - 1, "read"):
+                        act[self.read2.off:self.read2.off + 4 * META] = gr.meta.view(np.uint8)
 
     # ------------------------------------------------------------------
     # The transaction
@@ -897,27 +967,56 @@ class DSpineOverlay(DFlashOverlay):
                 seq.drain("D", c, self.dev.address("ACT", self._psq(L) + 4 * META + self.shape.d_bytes * c), self.shape.d_bytes)
 
     def _block(self, seq: Sequence, st: Step) -> None:
-        dev, cfg, S, sh = self.dev, self.cfg, self.SLOTS, self.shape
+        """The block: of 8 rows one pass; of 16 two passes of 8, the first's rows written back per layer as the sequence's
+        (an injection of its q objects: its open objects into ``open2``, the record they close into the ring), so that the
+        second, a block at p + 8, attends to them as the window; its RS_MSG's slot 0 continues the first's slot 7 (the
+        residual core's carry). The second pass has its own RS_LOAD rows, RS_MSG objects, sums of squares, last read's x and
+        logits' rows: the first's stay for the lattice."""
+        last = (self.cfg.layers - 1, "read")
+        self._pass = 0
+        self._pass_of(seq, st, writeback=st.block == 16)
+        if st.block == 16:
+            self._pass, keep = 1, self.inp[last]
+            self.inp[last] = [self.read2]
+            try:
+                self._pass_of(seq, st, writeback=False)
+            finally:
+                self.inp[last], self._pass = keep, 0
+
+    def _pass_of(self, seq: Sequence, st: Step, *, writeback: bool) -> None:
+        dev, cfg, S, sh, pas = self.dev, self.cfg, self.SLOTS, self.shape, self._pass
         nr, rq = sh.nobj_r, sh.rq
+        fatt = self.fatt + (6 if pas else 0) * XB  # (F_ATT slot 0, or 3: a second pass's)
         for c in range(COLS):
-            seq.fill("X", c, dev.address("ACT", self.cload + c * (XB + nr * XPAY)), (1 + nr) * XB, DIMS_OBJ)
+            seq.fill("X", c, dev.address("ACT", self.cload[pas] + c * (XB + nr * XPAY)), (1 + nr) * XB, DIMS_OBJ)
         self._d_to(seq, (0, "aqkv"))
         for L in range(cfg.layers):
             self._phase_in(seq, (L, "aqkv"), (L, "attn"))
             for c in range(COLS):
                 seq.drain("C", c, dev.address("ACT", self._q(L, c) + 4 * META), S * 2 * (QC + 2) * HD, (C_LEN // 2, S, XB // 4, C_LEN // 2))
             seq.sync()
-            for c in range(COLS):
-                seq.fill("A", c, dev.address("KV", self._open(L, c)), self.T)
+            for c in range(COLS):  # (a second pass: the first's open objects with its rows)
+                seq.fill("A", c, dev.address("KV", (self.open2 + (L * COLS + c) * self.T) if pas else self._open(L, c)), self.T)
                 for run in range(2):
-                    st.runs.append(Run(seq.fill("A", c, dev.address("KV", self._ring(L, c)), self.T), L, c, run))
+                    st.runs.append(Run(seq.fill("A", c, dev.address("KV", self._ring(L, c)), self.T), L, c, 2 * pas + run))
             for c in range(COLS):
                 seq.fill("X", c, dev.address("ACT", self.loadr + c * S * XB), S * XB)  # (aout's sum: zero first)
-                seq.fill("X", c, dev.address("ACT", self.fatt), 2 * XB)
+                seq.fill("X", c, dev.address("ACT", fatt), 2 * XB)
                 seq.fill("X", c, dev.address("ACT", self.norms + L * XB), XB)
                 seq.fill("X", c, dev.address("ACT", self._q(L, c)), S * XB)
+            if writeback:  # (an injection of the rows, M_INJ 2: the open object, its q objects again)
+                for c in range(COLS):
+                    seq.fill("A", c, dev.address("KV", self._open(L, c)), self.T)
+                for c in range(COLS):
+                    seq.fill("X", c, dev.address("ACT", self.fatt + 4 * XB), 2 * XB)
+                    seq.fill("X", c, dev.address("ACT", self.norms + L * XB), XB)
+                    seq.fill("X", c, dev.address("ACT", self._q(L, c)), S * XB)
             for c in range(COLS):
                 self._values_to(seq, c, (L, "aout"), e0=QC * HD * c, n=QC * HD, S=S, whole=True)
+                if writeback:
+                    seq.drain("C", c, dev.address("KV", self.open2 + (L * COLS + c) * self.T), OPEN_BYTES)
+                    st.recs.append(Rec(seq.drain("C", c, dev.address("KV", self.sink), REC_K, SCATTER)[0], L, c, 2))
+                    st.recs.append(Rec(seq.drain("C", c, dev.address("KV", self.sink + PAIR), REC_K, SCATTER)[0], L, c, 3))
             self._phase_in(seq, (L, "aout"))
             self._y_drains(seq, L, 0)
             self._add(seq, L, 0, (L, "gu"), zero=True)  # (down's sum)
@@ -948,40 +1047,68 @@ class DSpineOverlay(DFlashOverlay):
         for c in range(COLS):
             self._logits_out(seq, c, S)
 
+    def _logits_out(self, seq: Sequence, c: int, S: int) -> None:
+        """(a second pass: into LOGITS' rows 8 .. 15)"""
+        per = self.vocab // COLS
+        seq.drain("C", c, self.dev.address("LOGITS", 2 * per * c + 2 * 8 * self.vocab * self._pass), S * 2 * per,
+                  (C_LEN // 2, S, self.vocab // 2, C_LEN // 2))
+
+    def _block_fatts(self, p: int, nobj: int, n: int) -> None:
+        """(a block of 16: the first pass's write-back, M_INJ 2 at p, and the second pass at p + 8)"""
+        super()._block_fatts(p, nobj, n)
+        if n == 16:
+            self._fatt(2, p, 8, keep=8)
+            _, first = self._window(p + 8)
+            self._fatt(0, p + 8, 8, nobj=self.nobjs[1], g0=first, slot=3)
+
     # ------------------------------------------------------------------
     # Run
     # ------------------------------------------------------------------
 
     def _block_rows(self, x: np.ndarray, anchor: int | None) -> None:
-        """The block's rows and its anchor's G_p e, A e (each RS_MSG object's sp, vp)."""
+        """The block's rows (8 or 16: a pass's 8 each) and its anchor's G_p e, A e (each first pass RS_MSG object's sp, vp)."""
         assert anchor is not None, "a DSpine block: its anchor's token"
-        self._write_rows(x)
+        act, sh = self.dev.view("ACT"), self.shape
+        for pas in range(len(x) // 8):
+            n = x[8 * pas:8 * pas + 8].reshape(8, COLS, sh.xk, 8).transpose(1, 2, 0, 3).astype(np.float32)
+            for c in range(COLS):
+                o = self.cload[pas] + c * (XB + sh.nobj_r * XPAY)
+                act[o + XB:][:n[c].nbytes] = n[c].view(np.uint8).reshape(-1)
+            self.dev.flush("ACT", self.cload[pas], COLS * (XB + sh.nobj_r * XPAY))
         s, v = self.selector.code(anchor)
-        sh, act = self.shape, self.dev.view("ACT")
         sv = np.concatenate([s.reshape(COLS, 1, sh.rq), v.reshape(COLS, 1, sh.rq)], 1).astype(np.float32)
         for L in range(self.cfg.layers):
             for c in range(COLS):
-                o = self._rmsg(L, c) + 4 * META + 4 * sh.rq
+                o = self._rmsg(L, c, 0) + 4 * META + 4 * sh.rq
                 act[o:o + 8 * sh.rq] = sv[c].view(np.uint8).reshape(-1)
-        self.dev.flush("ACT", self.rmsg, self.cfg.layers * COLS * (XB + XPAY))
+        self.dev.flush("ACT", self.rmsg[0], self.cfg.layers * COLS * (XB + XPAY))
 
-    def gates(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """The lattice's parts of the last block (``host.Lattice``): raw (8, hidden) (the last layer's output before its
-        write, bf16 values as fp32), rms (8,), q (8, rank)."""
+    def logits(self, n: int = 8) -> np.ndarray:
+        """The block's head logits (n, vocab) bf16 (a view of the NPU's buffer; [row][the head's rows]; n 16: both passes')."""
+        self.dev.fetch("LOGITS", 0, 2 * n * self.vocab)
+        return self.dev.view("LOGITS")[:2 * n * self.vocab].view(bfloat16).reshape(n, self.vocab)
+
+    def gates(self, n: int = 8) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The lattice's parts of the last block (``host.Lattice``) of n rows (16: both passes'): raw (n, hidden) (the last layer's
+        output before its write, bf16 values as fp32), rms (n,), q (n, rank)."""
+        parts = [self._gates_of(pas) for pas in range(n // 8)]
+        return tuple(np.concatenate(x) for x in zip(*parts, strict=True))
+
+    def _gates_of(self, pas: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         L, sh, dev = self.cfg.layers - 1, self.shape, self.dev
         act = dev.view("ACT")
-        rg = self.inp[(L, "read")][0]
+        rg = self.read2 if pas else self.inp[(L, "read")][0]
         n = 2 * self.SLOTS * self.H
         dev.fetch("ACT", rg.off + XB, n)
         raw = act[rg.off + XB:rg.off + XB + n].view(np.uint16).reshape(self.H // 8, self.SLOTS, 8).transpose(1, 0, 2)
         raw = (raw.astype(np.uint32) << 16).view(np.float32).reshape(self.SLOTS, self.H)
-        o, db = self._psq(L) + 4 * META, sh.d_bytes
+        o, db = self._psq(L, pas) + 4 * META, sh.d_bytes
         dev.fetch("ACT", o, COLS * db)
         ss = act[o:o + COLS * db].view(np.float32).reshape(COLS, db // 4)[:, :self.SLOTS].sum(0, dtype=np.float64)
         rms = np.sqrt(ss / self.H).astype(np.float32)
         q = np.empty((self.SLOTS, self.cfg.rank), np.float32)
         for c in range(COLS):
-            o = self._rmsg(L, c) + XB
+            o = self._rmsg(L, c, pas) + XB
             dev.fetch("ACT", o, 2 * self.SLOTS * 3 * sh.rq)
             rows = act[o:o + 2 * self.SLOTS * 3 * sh.rq].view(np.uint16).reshape(self.SLOTS, 3 * sh.rq)[:, :sh.rq]
             q[:, sh.rq * c:sh.rq * (c + 1)] = (rows.astype(np.uint32) << 16).view(np.float32)

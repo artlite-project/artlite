@@ -118,6 +118,23 @@ class SpeculativeMixin:
         plan = self.planner
         return c >= rate * (plan.step_time(s + 1) - plan.step_time(s) + extra)
 
+    def _width(self, chains: Sequence[float]) -> int:
+        """How many of a block drafter's drafts (their chains' probabilities) a round's step verifies: the n of most kept
+        tokens (the chains as the model keeps them, ``_kappa``) less what the step's time for them gives at the rounds'
+        rate. Drafts pay together: past a jump of the step's cost (a design of 16 slots past 8: both lanes of its GEMVs, its
+        GDN and attention cores twice) the drafts beyond it pay for it where no single one does (``_keep``'s test, which
+        this equals where the cost grows evenly). ``P_MIN``'s chains until the rate is measured."""
+        rate = self.planner.rate()
+        if rate is None:
+            return next((i for i, c in enumerate(chains) if c * self._kappa(i) < self.P_MIN), len(chains))
+        plan, best, top, gain = self.planner, 0, 0.0, 0.0
+        t1 = plan.step_time(1)
+        for i, c in enumerate(chains):
+            gain += c * self._kappa(i)
+            if (v := gain - rate * (plan.step_time(i + 2) - t1)) > top:
+                best, top = i + 1, v
+        return best
+
     def _keep(self, chain: float, n: int) -> bool:
         """With n drafts so far, whether the drafter's next guess (chain: the probability of all n + 1) joins them (the
         chain's probability as the model keeps such chains: ``_kappa``)."""

@@ -40,7 +40,9 @@ core's place: res as the conv core's, the attention core causal in its open pair
 - ``RS_MSG``: the payload [b | sp | vp] fp32 of the column's ``RQ`` rank dims (the gate's bias, the anchor's G_p and A of its code),
   then the gate rows [slot 8][q RQ | s RQ | v RQ] bf16 (the pack phase's), then the columns' sums of squares [column 8][slot 8]:
   one D object of m_t = sigmoid(q_t + s_(t - 1) + b) v_(t - 1) rms_t ([k block RQ / 8][slot 8][8] bf16; slot 0, the anchor's
-  row, none; slot 1's predecessor the anchor), the write phase's x.
+  row, none; slot 1's predecessor the anchor), the write phase's x. Each keeps its slot 7's s, v rows as the layer's carry
+  (``M_CVL``); a block of 16 runs as two passes of 8 (``overlay.DSpineOverlay``), whose second (``M_CVC``) gives slot 0 the
+  carry as its predecessor and slot 1 slot 0's.
 """
 
 import numpy as np
@@ -86,11 +88,16 @@ D_SPINE = 512
 CONV = XMETA.kind("dflash conv")
 F_CV = CONV.flag("F_CV", 11)  # M_FLAGS of a conv core's object
 M_CVOP, M_CVNE = CONV.words("M_CVOP M_CVNE", at=M_MODEL)
+# (RS_MSG) the layer (its carry: the slot 7 rows of s, v the layer's last RS_MSG had) and whether slot 0 continues a block from
+# the carry (a block of 16's second pass of 8: slot 0's predecessor the first pass's slot 7)
+M_CVL, M_CVC = CONV.words("M_CVL M_CVC")
 ATT = XMETA.kind("dflash attention")
+# (M_INJ: 0 a block, 1 an injection of a verify's rows, 2 one of a block's own rows from its q objects: a block of 16's first
+# pass written back as the sequence's, its second pass's window)
 M_POS, M_INJ, M_KEEP, M_ANOBJ, M_G0 = ATT.words("M_POS M_INJ M_KEEP M_ANOBJ M_G0", at=M_MODEL + 2)
 # conv core state words (the first ones are trip counts of its program)
 CONV_STATE = WordMap("conv core state", 16)
-V_NSKIP, V_NOBJ, V_NE, V_OP, V_I, V_IE = CONV_STATE.common.words("V_NSKIP V_NOBJ V_NE V_OP V_I V_IE", at=0)
+V_NSKIP, V_NOBJ, V_NE, V_OP, V_I, V_IE, V_L, V_C = CONV_STATE.common.words("V_NSKIP V_NOBJ V_NE V_OP V_I V_IE V_L V_C", at=0)
 # attention core state words (the first ones are trip counts of its program)
 STATE_WORDS = 32
 STATE = WordMap("attention core state", STATE_WORDS)
@@ -163,7 +170,7 @@ class DFlashShape:
         if self.spine:
             rq = self.rq
             return regions([("st", 4 * 16), ("res", 4 * 8 * 8 * self.xk), ("cs", 4 * 3 * rq), ("rows", 2 * 8 * 3 * rq),
-                            ("psq", 4 * 8 * COLS), ("m", 4 * 8 * rq)])
+                            ("psq", 4 * 8 * COLS), ("m", 4 * 8 * rq), ("carry", 2 * 2 * rq * self.cfg.layers)])
         return regions([("st", 4 * 16), ("res", 4 * 8 * 8 * self.xk), ("cs", 2 * 3 * self.h8), ("dyn", 2 * 8 * self.dyn_rows),
                         ("ir", 4 * 64)])
 

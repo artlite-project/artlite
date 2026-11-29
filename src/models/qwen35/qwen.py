@@ -154,14 +154,18 @@ class NpuQwen(OverlayModel):
         image = QwenImage(gguf, cfg, mtp=own, dflash=taps) if weights is None else None
         path = None if dflash else drafter_file(gguf.path, cfg, weights.image if weights else image) if drafter == "" \
             else drafter
-        if image is not None and (path or dflash or image.mtp_layer >= 0) and drafts_eight(gguf, cfg):
+        # (a DSpine drafter of a dense model of one sequence: the design of 16 slots, rounds of up to 15 drafts)
+        sixteen = bool(dflash) and DSpineConfig.of(GGUFFile(dflash)) and not cfg.moe and sequences == 1 and weights is None
+        if sixteen:
+            image = QwenImage(gguf, cfg, mtp=False, dflash=taps, sixteen=True, tails=False)
+        elif image is not None and (path or dflash or image.mtp_layer >= 0) and drafts_eight(gguf, cfg):
             image = QwenImage(gguf, cfg, mtp=own, dflash=taps, eight=True)  # (a drafter's design of 8 slots: ``Qwen``'s)
         mtp = (gguf if path == gguf.path else GGUFFile(path)) if path else None  # (the model's own file: its mapping)
         self.overlay = QwenOverlay(gguf, max_positions=capacity, weights=weights, image=image,
                                    formats=draft_formats(mtp) if mtp is not None else (),
                                    gu=draft_gate_up(mtp) if mtp is not None else frozenset(),
                                    drafts=mtp is not None or bool(dflash) or (own and bool(cfg.nextn_layers)),
-                                   sequences=sequences, taps=taps or ())
+                                   sequences=sequences, taps=taps or (), slots=16 if sixteen else None)
         self.cfg = self.overlay.cfg
         self.causal = self.cfg.causal
         self.generates = not readout
@@ -171,6 +175,9 @@ class NpuQwen(OverlayModel):
         self.DRAFTS = self.overlay.SLOTS - 1
         if cfg.moe:
             self.STEP_COST = (1.0, 1.33, 1.60, 1.86)  # (35B-A3B at 1K: the slots route to different experts)
+        elif self.overlay.SLOTS == 16:  # (27B's design of 16 slots: past 8 its GEMVs run both lanes, its GDN and attention
+            # cores two parts)
+            self.STEP_COST = (1.0, 1.003, 1.006, 1.009, 1.012, 1.015, 1.018, 1.021) + (1.207,) * 8
         else:  # (27B at 1K: the weights stream once)
             self.STEP_COST = (1.0, 1.002, 1.006, 1.008, 1.014, 1.018, 1.02, 1.02)[:self.overlay.SLOTS]
         self.dflash = block_drafter(self.overlay, dflash) if dflash else None

@@ -297,28 +297,38 @@ class ModelOverlay:
         rg = self.inp[self._tap(L)][0]
         return rg.off + rg.x0
 
+    def tap_regions(self, L: int) -> list[tuple[int, int]]:
+        """(ACT offset of its x, its K) of each K group's region of layer L's tap (``tap_x``: the first's; a design of 16
+        slots has K groups of 2048, each region its metadata object before its x)."""
+        return [(rg.off + rg.x0, rg.K) for rg in self.inp[self._tap(L)]]
+
+    def phase_bits(self, phase: tuple[int, str], sp: int, *, fetch: bool = True) -> list[np.ndarray]:
+        """A phase's plain input x of sp slots a k block, per K group's region (a design of 16 slots has a region per
+        group of 2048): views [k block][slot sp][8] of bf16 bits into ACT (``fetch``: the NPU's writes read first)."""
+        out = []
+        for rg in self.inp[phase]:
+            off, n = rg.off + rg.x0, 2 * sp * rg.K
+            if fetch:
+                self.dev.fetch("ACT", off, n)
+            out.append(self.dev.view("ACT")[off:off + n].view(np.uint16).reshape(-1, sp, 8))
+        return out
+
+    def phase_rows(self, phase: tuple[int, str], sp: int, rows: object) -> np.ndarray:
+        """The rows (slots) ``rows`` of a phase's plain input x of sp slots a k block: (len(rows), K) bf16 bits, copies."""
+        v = np.concatenate(self.phase_bits(phase, sp))[:, rows]
+        return np.ascontiguousarray(v.transpose(1, 0, 2)).reshape(v.shape[1], -1)
+
     def tap_rows(self, taps: tuple[int, ...], n: int) -> np.ndarray:
         """The x of the layers ``taps``' first phase (``tap_x``) of the last step's first n slots: (n, taps, K) bf16
         bits, copies (a block drafter's injection of a sequence's rows from a dedicated staging region: a model of
         several sequences, whose next step is another's too)."""
-        out = []
-        for L in taps:
-            rg = self.inp[self._tap(L)][0]
-            sp = self._sp(self._last_s, self._input(L))
-            off = rg.off + rg.x0
-            self.dev.fetch("ACT", off, 2 * sp * rg.K)
-            v = self.dev.view("ACT")[off:off + 2 * sp * rg.K].view(np.uint16).reshape(-1, sp, 8)[:, :n]
-            out.append(v.transpose(1, 0, 2).reshape(n, rg.K))
-        return np.stack(out, 1)
+        return np.stack([self.phase_rows(self._tap(L), self._sp(self._last_s, self._input(L)), slice(0, n)) for L in taps], 1)
 
     def move_tap_slots(self, L: int, S: int, src: list[int]) -> None:
         """After a step of S slots: layer L's tap of the slots ``src`` moved to its first slots."""
-        sp = self._sp(S)
-        off, n = self.tap_x(L), self.H * sp * 2
-        self.dev.fetch("ACT", off, n)
-        x = self.dev.view("ACT")[off:off + n].view(np.uint16).reshape(self.H // 8, sp, 8)
-        x[:, :len(src)] = x[:, src].copy()
-        self.dev.flush("ACT", off, n)
+        for rg, x in zip(self.inp[self._tap(L)], self.phase_bits(self._tap(L), self._sp(S)), strict=True):
+            x[:, :len(src)] = x[:, src].copy()
+            self.dev.flush("ACT", rg.off + rg.x0, x.nbytes)
 
     # ------------------------------------------------------------------
     # Layout
@@ -740,11 +750,8 @@ class ModelOverlay:
 
     def _lm_x(self, S: int) -> np.ndarray:
         """The residuals (S, hidden) the LM head read in the last dispatch of S slots (bf16 values, fp32; a copy)."""
-        rg = self.inp[(-1, "lm")][0]
-        sp, off = self._sp(S, (-1, "lm")), rg.off + rg.x0
-        self.dev.fetch("ACT", off, 2 * sp * self.H)
-        v = self.dev.view("ACT")[off:off + 2 * sp * self.H].view(np.uint16).reshape(-1, sp, 8)[:, :S]
-        return np.ascontiguousarray(v.transpose(1, 0, 2)).reshape(S, self.H).view(bfloat16).astype(np.float32)
+        x = self.phase_rows((-1, "lm"), self._sp(S, (-1, "lm")), slice(0, S))[:, :self.H]
+        return np.ascontiguousarray(x).view(bfloat16).astype(np.float32)
 
     def _clear_pads(self, sp: int) -> None:
         """Before a step whose inputs are laid out for sp slots: zero the padding k of the normed phases' inputs
@@ -853,7 +860,7 @@ class ModelOverlay:
             seq.sync(fills=True)
             self._tr_lm = Transaction(self.dev, seq.words())
         self._clear_pads(self._sp(1))
-        self._write_input(rg, interleave(np.asarray(x, np.float32).reshape(1, -1), self._sp(1)).view(np.uint8).reshape(-1))
+        self._write_phase_input((-1, "lm"), np.asarray(x, np.float32).reshape(1, -1), 1)
         self.ready()
         self.dev.dispatch(self._tr_lm)
         return self._logits(1)[0]
