@@ -21,11 +21,11 @@ import pytest
 import torch
 
 from artlite.decode.dflash.core import HD, PAIR, POS_PER_GROUP, QC, ROWS_B
-from artlite.decode.dflash.overlay import DFlashOverlay
+from artlite.decode.dflash.overlay import DFlashOverlay, DSpineOverlay
 from artlite.decode.kv import kv_from_groups
 from artlite.decode.protocol import META, XB, interleave
 from artlite.gguf_model import GGUFFile
-from artlite.model_config import qwen_dflash_of
+from artlite.model_config import qwen_dflash_of, qwen_dspine_of
 from artlite.operators.bfp16 import block_bytes, block_values
 from artlite.operators.design import COLS
 from models.qwen35.image import QwenImage
@@ -47,12 +47,16 @@ pytestmark = pytest.mark.slow  # the whole 27B: its taps from llama.cpp's CPU ru
 NAMES = ("noise_norm", "attn_conv_in", "Qcur", "Kcur", "Vcur", "attn_conv_out", "ffn_inp", "ffn_conv_in", "ffn_out", "ffn_conv_out", "l_out")
 
 
-def _files() -> tuple[str, str]:
+DRAFTERS = ("dflash2", "dspine")  # (the block drafters whose rounds and paths the app tests run: DSpine's design is DFlash2's
+# with its residual core, ``test_dspine``)
+
+
+def _files(kind: str = "dflash2") -> tuple[str, str]:
     model = size_gguf("3.8-27B")
     require(model)
-    path = qwen_dflash_of(model)
+    path = qwen_dflash_of(model) if kind == "dflash2" else qwen_dspine_of(model)
     if path is None:
-        pytest.skip(f"no DFlash2 drafter of {model}")
+        pytest.skip(f"no {kind} drafter of {model}")
     return model, path
 
 
@@ -300,10 +304,11 @@ def test_block(npu: _Npu, P: int) -> None:
     assert d.selector.walk(raw, gates, ids[P], npu.head, 7, set()) == drafts
 
 
-def test_rounds() -> None:
+@pytest.mark.parametrize("kind", DRAFTERS)
+def test_rounds(kind: str) -> None:
     """Greedy rounds on prompts run as decode steps: every token the argmax of one-token steps over the same text but at a tie, code
     keeping most of a block."""
-    model, path = _files()
+    model, path = _files(kind)
     g = GGUFFile(model)
     tk = BpeTokenizer(g)
     m = NpuQwen(g, capacity=1024, prefill=False, dflash=path)
@@ -349,13 +354,14 @@ def _state(d: DFlashOverlay) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
     return out
 
 
+@pytest.mark.parametrize("kind", DRAFTERS)
 @pytest.mark.parametrize("n", [301, 2301])
-def test_prefill(n: int) -> None:
+def test_prefill(n: int, kind: str) -> None:
     """The records of a prompt's chunks (``prefill.dflash``) are the injections' of the same rows, within the two paths' rounding (the
     model's rows differ between a chunk and decode steps: K ~2%, V ~4%, and by far more at its unstable tokens, 1 in 300 of this text, up to 3%
     of others: tokens the layers from 20 on reshape, whose rows part ways between any two graphs, llama.cpp's own too, ' colloquial' 26-29%,
     with the GDN and attention cores within their rounding of the cores' operands there); a chunk's last record's rows open."""
-    model, path = _files()
+    model, path = _files(kind)
     g = GGUFFile(model)
     ids = _tokens(model, n)
     m = NpuQwen(g, capacity=4096, prefill=True, dflash=path)
@@ -381,10 +387,10 @@ def test_prefill(n: int) -> None:
                 assert rel_max(oa[part + (r & 1)][:, :n & 7], ob[part + (r & 1)][:, :n & 7]) < 0.08
 
 
-@pytest.fixture(scope="module")
-def app() -> tuple[NpuQwen, BpeTokenizer]:
-    """The whole path, prompts through the prefill; a test's first ``reset``."""
-    model, path = _files()
+@pytest.fixture(scope="module", params=DRAFTERS)
+def app(request: pytest.FixtureRequest) -> tuple[NpuQwen, BpeTokenizer]:
+    """The whole path, prompts through the prefill, with each drafter (``DRAFTERS``); a test's first ``reset``."""
+    model, path = _files(request.param)
     g = GGUFFile(model)
     m = NpuQwen(g, capacity=8192, prefill=True, dflash=path)
     m.prepare(1)
@@ -566,6 +572,11 @@ def test_second_turn(app: tuple[NpuQwen, BpeTokenizer]) -> None:
     assert m.accepted - a0 >= 8, (len(out), m.accepted - a0)
 
 
+def _dflash2_only(m: NpuQwen) -> None:
+    if isinstance(m.dflash, DSpineOverlay):
+        pytest.skip("llama.cpp runs DFlash2's drafter, not DSpine's")
+
+
 def _llama_records(n: int) -> tuple[list[int], dflash_ref.DFlash]:
     model, path = _files()
     ids = _tokens(model, n + 8)
@@ -578,8 +589,9 @@ def _llama_records(n: int) -> tuple[list[int], dflash_ref.DFlash]:
 def test_ring_wraps(app: tuple[NpuQwen, BpeTokenizer]) -> None:
     """A prompt of several chunks over wraps of the ring, its last one padded: every closed record of the window against the injection of
     llama.cpp's taps of the same tokens (K, V: as ``test_prefill``'s paths differ, and the rare token with them), the padding rows' records
-    past the window."""
+    past the window (DFlash2's: llama.cpp runs its drafter)."""
     m, _ = app
+    _dflash2_only(m)
     m.lookup = False
     n = 5000
     ids, rf = _llama_records(n)
@@ -609,8 +621,9 @@ def test_ring_wraps(app: tuple[NpuQwen, BpeTokenizer]) -> None:
 @pytest.mark.parametrize("n", [256, 264, 320, 325])
 def test_record_edges(app: tuple[NpuQwen, BpeTokenizer], n: int) -> None:
     """A prompt ending on a chunk's end, a record's, a cache group's, and past it: the block after it has the drafts of the same taps
-    run through ``dflash_ref.DFlash``."""
+    run through ``dflash_ref.DFlash`` (DFlash2's: llama.cpp runs its drafter)."""
     m, _ = app
+    _dflash2_only(m)
     m.lookup = False
     model, path = _files()
     ids = _tokens(model, n + 8)
@@ -649,9 +662,10 @@ def test_prompt_cache(app: tuple[NpuQwen, BpeTokenizer]) -> None:
     def block() -> tuple[torch.Tensor, np.ndarray]:
         x = np.stack([m._rows([cont[-1]])[0], *[m._mask] * 7])
         m._inject()
-        d.step(0, 0, m.position, x, m.position)
+        d.step(0, 0, m.position, x, m.position, anchor=cont[-1])
         fixed = np.setdiff1d(np.arange(d.vocab), d.table.rows)
-        return to_torch(d.logits()[:, fixed]), d.gates().copy()
+        gates = d.gates()  # (DSpine's: the last write's parts)
+        return to_torch(d.logits()[:, fixed]), np.concatenate([np.ravel(g) for g in (gates if isinstance(gates, tuple) else (gates,))])
 
     m.reset()
     m.forward(A)

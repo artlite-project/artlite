@@ -27,7 +27,8 @@
 //
 // --dflash: then the DFlash2 drafter as llama.cpp's draft-dflash runs it (``common/speculative.cpp``'s
 // common_speculative_impl_draft_dflash): the model's rows 0 .. P - 1 injected (their target layers' inputs, in ubatches of
-// UBATCH), then the block at P: tokens[P] and mask tokens at P .. P + block_size - 1, non-causal. OUTDIR/dflash.taps.npy:
+// UBATCH), then the block at P: tokens[P] and mask tokens at P .. P + block_size - 1, non-causal (causal where the file's
+// dflash.attention.causal says: a DSpine drafter). OUTDIR/dflash.taps.npy:
 // (P, taps, hidden); its tensors matching REGEX (of every layer and without one) as OUTDIR/dflash.<name>-<il>.npy, stacked
 // over the rows of each graph (the injection's, the block's); OUTDIR/dflash.lattice.npy: (block_size, hidden): per block
 // position the candidates' ids (as float32 values), then their scores [predecessor][candidate]. --dflash-random: the taps
@@ -575,7 +576,9 @@ int main(int argc, char ** argv) {
             return 1;
         }
         llama_set_embeddings_nextn(cd, true, false);
-        llama_set_causal_attn(cd, false);
+        char causal[8] = {};  // (DFlash2's block is non-causal, DSpine's causal: the file says)
+        llama_model_meta_val_str(dfm, "dflash.attention.causal", causal, sizeof(causal));
+        llama_set_causal_attn(cd, std::string(causal) == "true");
         Npy tf;
         tf.open(st.outdir + "/dflash.taps.npy");
         tf.tail = {nt, n_embd_t};

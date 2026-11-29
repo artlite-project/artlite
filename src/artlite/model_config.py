@@ -265,6 +265,29 @@ def qwen_dflash_of(model: str) -> str | None:
     return None
 
 
+DSPINE_QUANTS = ("Q4_K_M", "Q8_0", "BF16")  # (``qwen_dspine_of``'s order of preference)
+
+
+def qwen_dspine_of(model: str, quant: str | None = None) -> str | None:
+    """The DSpine drafter (``DSpineConfig``) of a qwen35 model file: the file of a repository ``<model's
+    repository>-DSpine[-...]-GGUF`` of any organization (aj9o9's ``Qwen3.8-27B-DSpine-b16-GGUF`` for Qwen3.8-27B) whose
+    name ends with ``-<quant>.gguf`` (None: the first of ``DSPINE_QUANTS`` there), or None."""
+    d = os.path.abspath(model) if os.path.isdir(model) else os.path.dirname(os.path.abspath(model))
+    root, repo = os.path.dirname(os.path.dirname(d)), os.path.basename(d).removesuffix("-GGUF")
+    repo = re.sub(r"-PARO(-[\w.]+)?$", "", repo)
+    found: list[str] = []
+    for org in sorted(os.listdir(root)):
+        for name in sorted(os.listdir(os.path.join(root, org))) if os.path.isdir(os.path.join(root, org)) else ():
+            x = os.path.join(root, org, name)
+            if re.fullmatch(re.escape(repo) + r"-DSpine(-[\w.]+)?-GGUF", name) and os.path.isdir(x):
+                found += [os.path.join(x, f) for f in sorted(os.listdir(x)) if f.endswith(".gguf")]
+    for q in (quant,) if quant else DSPINE_QUANTS:
+        hit = [f for f in found if f.endswith(f"-{q}.gguf")]
+        if hit:
+            return hit[0]
+    return None
+
+
 SPARK_QUANTS = ("Q4_K_M", "Q8_0", "BF16")
 
 
@@ -1284,6 +1307,57 @@ class DFlashConfig:
             out[:, i] = th
             th = (th * scale).astype(np.float32)
         return out
+
+
+@dataclass(frozen=True)
+class DSpineConfig:
+    """A DSpine block drafter (Tencent's DSpine, arXiv 2609.36173; GGUF architecture ``dflash`` with a code bridge,
+    ``dspine_codebook``: Ajay9o9's llama.cpp fork's ``src/models/dspine.cpp``), from the metadata of its file: a DFlash
+    backbone (``layers`` of ``hidden`` with SwiGLU ``ffn``, ``heads`` query heads over ``kv_heads`` KV heads of
+    ``head_dim``, RMS-normed per dim, NeoX pairs on all of them) over a block of ``block`` positions (``mask_token`` past
+    the anchor), each layer's attention causal over the block and the ``window`` positions up to a row; after every
+    layer a write of the predecessor row's code (``code`` dims, a message of ``rank``); the last write redone for the
+    ``top_k`` best candidates of each position's predecessor; ``taps``: the model's layers whose inputs feed its
+    cache."""
+
+    layers: int
+    hidden: int
+    ffn: int
+    heads: int
+    kv_heads: int
+    head_dim: int
+    block: int
+    window: int
+    code: int
+    rank: int
+    top_k: int
+    taps: tuple[int, ...]
+    mask_token: int
+    rms_norm_eps: float
+    rope_base: float
+
+    hidden_size = DFlashConfig.hidden_size
+    rope_theta = DFlashConfig.rope_theta
+
+    @staticmethod
+    def of(gguf: Any) -> bool:
+        """Whether an ``artlite.gguf_model.GGUFFile`` is a DSpine drafter."""
+        return gguf.arch == "dflash" and "dspine_codebook.weight" in gguf
+
+    @classmethod
+    def from_gguf(cls, gguf: Any) -> DSpineConfig:
+        """From an ``artlite.gguf_model.GGUFFile``."""
+        assert cls.of(gguf), f"{gguf.path}: not a DSpine drafter"
+        m = gguf.arch_meta
+        assert m("attention.causal", True), f"{gguf.path}: a DSpine block is causal"
+        code, rank = gguf.tensor("dspine_codebook.weight").cols, gguf.tensor("dspine_gate.weight").rows
+        return cls(layers=int(m("block_count")), hidden=int(m("embedding_length")), ffn=int(m("feed_forward_length")),
+                   heads=int(m("attention.head_count")), kv_heads=int(m("attention.head_count_kv")),
+                   head_dim=int(m("attention.key_length")), block=int(m("block_size")),
+                   window=int(m("attention.sliding_window")), code=code, rank=rank, top_k=int(m("selector_top_k")),
+                   taps=tuple(int(x) for x in m("target_layers")),
+                   mask_token=int(gguf.meta["tokenizer.ggml.mask_token_id"]),
+                   rms_norm_eps=float(m("attention.layer_norm_rms_epsilon")), rope_base=float(m("rope.freq_base")))
 
 
 @dataclass(frozen=True)

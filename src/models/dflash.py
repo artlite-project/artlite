@@ -1,6 +1,6 @@
-"""A DFlash2 drafter's rounds in a model on the NPU (qwen35's ``NpuQwen``, Flint's ``NpuFlint``; the drafter:
-``artlite.decode.dflash.overlay.DFlashOverlay``): what it has seen of the model's sequence and what it still owes the
-model's steps.
+"""A block drafter's rounds in a model on the NPU (qwen35's ``NpuQwen``, Flint's ``NpuFlint``; the drafter:
+``artlite.decode.dflash.overlay.DFlashOverlay``, DFlash2's, or its ``DSpineOverlay``, Qwen3.8 27B's DSpine): what it has seen of
+the model's sequence and what it still owes the model's steps.
 
 The drafter takes the rows of the model's steps from the taps its step left in its ACT (``Injection``), one dispatch per
 round with its block of drafts, of which the round's step verifies those that pay at the model's step times (the walk's
@@ -115,9 +115,9 @@ class DFlashDrafting:
         follow them."""
         self.rows, self.rows_from, self.lost = (), self.model.dflash.next, False
 
-    def _run(self, x: np.ndarray | None, p: int) -> None:
-        """The sequence's rows that wait, injected (as many as a step's slots a dispatch); with ``x`` the block's rows:
-        the block at p in the last dispatch."""
+    def _run(self, x: np.ndarray | None, p: int, token: int | None = None) -> None:
+        """The sequence's rows that wait, injected (as many as a step's slots a dispatch); with ``x`` the block's rows
+        (``token`` its anchor's): the block at p in the last dispatch."""
         m = self.model
         d, S = m.dflash, m.overlay.SLOTS
         q = self.rows_from
@@ -128,7 +128,7 @@ class DFlashDrafting:
             m._dispatch(lambda part=part, q=q: d.step(len(part), len(part), q, None, 0, rows=np.stack(part)))
             q += len(part)
         if x is not None:
-            m._dispatch(lambda: d.step(len(rows), len(rows), q, x, p, rows=np.stack(rows) if rows else None))
+            m._dispatch(lambda: d.step(len(rows), len(rows), q, x, p, rows=np.stack(rows) if rows else None, anchor=token))
         self.rows_from = d.next
         m.stale()
 
@@ -144,9 +144,9 @@ class DFlashDrafting:
             if not free or self.lost:
                 return out
             self.own()
-            x = np.stack([m._rows([token])[0], *[m._mask] * (d.cfg.block - 1)])
-            n = min(k, d.cfg.block - 1)
-            self._run(x, m.position)
+            x = np.stack([m._rows([token])[0], *[m._mask] * (d.block - 1)])
+            n = min(k, d.block - 1)
+            self._run(x, m.position, token)
             out = d.selector.walk(d.logits(), d.gates(), token, d.table.ids, n, set(m.eos_token_ids), sibling=0)
             chains = d.selector.chains
             out = out[:next((i for i in range(len(out)) if not m._keep(chains[i], i)), len(out))]
@@ -207,18 +207,18 @@ class DFlashDrafting:
         t0 = time.perf_counter()
         d = m.dflash
         c = len(m.carry)
-        x = np.stack([m._rows([token])[0], *[m._mask] * (d.cfg.block - 1)])
+        x = np.stack([m._rows([token])[0], *[m._mask] * (d.block - 1)])
         if self.inj is not None:
             self.move_taps()
         inj = self.inj or Injection(0, 0, 0)
         self.inj = None
-        n, p = min(k, d.cfg.block - 1), m.position
+        n, p = min(k, d.block - 1), m.position
 
         def ahead() -> None:
             if p + c + n + 1 <= m.capacity:
                 m._dflash_ahead(c + n + 1, p)
 
-        m._dispatch(lambda: d.step(inj.S, inj.keep, inj.q, x, p + c, meanwhile=ahead))
+        m._dispatch(lambda: d.step(inj.S, inj.keep, inj.q, x, p + c, meanwhile=ahead, anchor=token))
         m.stale()
         L = self.BRANCH if (m.rounds and n > self.BRANCH and c + n + 1 == m.overlay.SLOTS
                             and getattr(m.overlay, "can_branch", False)

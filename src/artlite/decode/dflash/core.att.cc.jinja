@@ -128,15 +128,15 @@ __attribute__((noinline)) void {{ p }}_vpair(const bfloat16 *__restrict r0, cons
     }
 }
 
-// Of rows s0 .. s0 + 3 of an octet the lanes of record r whose positions are not attended: past ``end`` (exclusive; every row) or
-// before the row's window (row s: from lo + s on)
-__attribute__((noinline, minsize)) uint32_t {{ p }}_masked(int s0, int r, int lo, int end)
+// Of rows s0 .. s0 + 3 of an octet the lanes of record r whose positions are not attended: past ``end`` (exclusive; every row,
+// cz 1: row s past end + s, a causal block's) or before the row's window (row s: from lo + s on)
+__attribute__((noinline, minsize)) uint32_t {{ p }}_masked(int s0, int r, int lo, int end, int cz)
 {
-    const int hi = end - 8 * r;  // (valid below it)
-    const uint32_t past = hi <= 0 ? 0xFFu : hi >= 8 ? 0u : (0xFFu << hi) & 0xFFu;
     uint32_t m = 0;
     AIE_LOOP_NO_UNROLL
     for (int q = 0; q < 4; q++) {
+        const int hi = end + cz * (s0 + q) - 8 * r;  // (valid below it)
+        const uint32_t past = hi <= 0 ? 0xFFu : hi >= 8 ? 0u : (0xFFu << hi) & 0xFFu;
         int n = lo + s0 + q - 8 * r;
         n = n < 0 ? 0 : (n > 8 ? 8 : n);
         m |= (past | ((1u << n) - 1)) << (8 * q);
@@ -144,8 +144,8 @@ __attribute__((noinline, minsize)) uint32_t {{ p }}_masked(int s0, int r, int lo
     return m;
 }
 
-// Scores of 4 records from r on that the rows do not attend: -16384 (P exactly 0)
-__attribute__((noinline, minsize)) void {{ p }}_kmask(int32_t *__restrict ws, int r, int lo, int end)
+// Scores of 4 records from r on that the rows do not attend: -16384 (P exactly 0); cz: ``masked``'s
+__attribute__((noinline, minsize)) void {{ p }}_kmask(int32_t *__restrict ws, int r, int lo, int end, int cz)
 {
     const aie::vector<float, 32> neg = aie::broadcast<float, 32>(-16384.0f);
     AIE_LOOP_NO_UNROLL
@@ -153,8 +153,8 @@ __attribute__((noinline, minsize)) void {{ p }}_kmask(int32_t *__restrict ws, in
         const int a = r + q;
         if (8 * a >= lo + 7 && 8 * (a + 1) <= end)
             continue;
-        const aie::mask<32> m0 = aie::mask<32>::from_uint32({{ p }}_masked(0, a, lo, end));
-        const aie::mask<32> m1 = aie::mask<32>::from_uint32({{ p }}_masked(4, a, lo, end));
+        const aie::mask<32> m0 = aie::mask<32>::from_uint32({{ p }}_masked(0, a, lo, end, cz));
+        const aie::mask<32> m1 = aie::mask<32>::from_uint32({{ p }}_masked(4, a, lo, end, cz));
         float *__restrict so = AW(float, {{ a.sc }}) + 32 * q;
         AIE_LOOP_NO_UNROLL
         for (int set = 0; set < {{ SETS }}; set += 2) {
@@ -296,7 +296,7 @@ __attribute__((minsize)) void {{ p }}_aopen(int32_t *__restrict ws, uint8_t *__r
         }
         return;
     }
-    const int S = st[{{ A_S }}], last = p + S;  // (the rows see the whole block)
+    const int S = st[{{ A_S }}], last = p + S;  // (the rows see the whole block{{ ", a causal one up to their own" if CAUSAL }})
     float *__restrict q = AW(float, {{ a.y }});
     {{ p }}_qpan<2>(q, AW(uint8_t, {{ a.qa0 }}));
     {{ p }}_qpan<2>(q + {{ 16 * HD }}, AW(uint8_t, {{ a.qa1 }}));
@@ -308,7 +308,7 @@ __attribute__((minsize)) void {{ p }}_aopen(int32_t *__restrict ws, uint8_t *__r
     float *__restrict sc = AW(float, {{ a.sc }});
     {{ p }}_qk1(ko, AW(const uint8_t, {{ a.qa0 }}), AW(const float, {{ a.ml }}), sc, 0);
     {{ p }}_qk1(ko, AW(const uint8_t, {{ a.qa1 }}), AW(const float, {{ a.ml }}) + 256, sc + 512, 0);
-    {{ p }}_kmask(ws, r, -(1 << 30), last);
+    {{ p }}_kmask(ws, r, -(1 << 30), {{ "p + 1, 1" if CAUSAL else "last, 0" }});
     {{ p }}_m0(ws);
     uint8_t *__restrict pp = AW(uint8_t, {{ a.pp }});
     {{ p }}_soft4(ws, pp);
@@ -331,7 +331,7 @@ void {{ p }}_aobj(uint8_t *__restrict a, int32_t *__restrict ws)
         {{ p }}_qk1(a + {{ PAIR }} * k, AW(const uint8_t, {{ a.qa0 }}), AW(const float, {{ a.ml }}), sc, 64 * k);
         {{ p }}_qk1(a + {{ PAIR }} * k, AW(const uint8_t, {{ a.qa1 }}), AW(const float, {{ a.ml }}) + 256, sc + 512, 64 * k);
     }
-    {{ p }}_kmask(ws, r, lo, end);
+    {{ p }}_kmask(ws, r, lo, end, 0);
     uint8_t *__restrict pp = AW(uint8_t, {{ a.pp }});
     {{ p }}_soft4(ws, pp);
     {{ p }}_pvs(a + {{ 2 * PAIR }}, a + {{ 3 * PAIR }}, pp, AW(float, {{ a.y }}));

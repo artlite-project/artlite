@@ -30,6 +30,7 @@ from artlite.model_config import (
     occamy_gguf,
     qwen3_gguf,
     qwen_dflash_of,
+    qwen_dspine_of,
     qwen_gguf,
     qwen_mtp_of,
     sd15_dir,
@@ -98,26 +99,29 @@ def _qwen(path: str, mtp: bool = False) -> AppBuild:
     return _built([ov.op, pf.lib], pf, ov)
 
 
-def _qwen_drafts(path: str, dflash: bool) -> AppBuild:
+def _qwen_drafts(path: str, dflash: bool, spine: bool = False) -> AppBuild:
     """A dense qwen35 file with an MTP block (Qwen3.8 27B: a design of 8 slots, the one-pass attention) as its app
     builds it: the file's own block as the drafter, or (``dflash``) its DFlash2 drafter's file
-    (``model_config.qwen_dflash_of``, the app's default where there is one) on a separate design beside the model's."""
-    from artlite.decode.dflash.overlay import DFlashOverlay
+    (``model_config.qwen_dflash_of``, the app's default where there is one; ``spine``: its DSpine drafter's,
+    ``model_config.qwen_dspine_of``) on a separate design beside the model's."""
     from artlite.model_config import QwenConfig
     from models.qwen35.draft import QwenDraft
     from models.qwen35.image import QwenImage
     from models.qwen35.overlay import QwenOverlay
     from models.qwen35.prefill import QwenPrefill
+    from models.qwen35.qwen import block_drafter, dflash_taps, drafts_eight
 
     gguf = GGUFFile(path)
     if not dflash:
         ov = QwenOverlay(gguf, max_positions=4096, drafts=True)
         pf = QwenPrefill(ov, draft=QwenDraft(ov))
         return _built([ov.op, pf.lib], pf, ov)
-    if (file := qwen_dflash_of(path)) is None:
-        pytest.skip(f"no DFlash2 drafter of {path}")
-    ov = QwenOverlay(gguf, max_positions=4096, image=QwenImage(gguf, QwenConfig.from_gguf(gguf), mtp=False), drafts=True)
-    drafter = DFlashOverlay(ov, GGUFFile(file))
+    if (file := (qwen_dspine_of if spine else qwen_dflash_of)(path)) is None:
+        pytest.skip(f"no {'DSpine' if spine else 'DFlash2'} drafter of {path}")
+    cfg = QwenConfig.from_gguf(gguf)  # (the image ``NpuQwen`` lays out: the drafter's head rows, a design of 8 slots)
+    image = QwenImage(gguf, cfg, mtp=False, dflash=dflash_taps(file), eight=drafts_eight(gguf, cfg))
+    ov = QwenOverlay(gguf, max_positions=4096, image=image, drafts=True)
+    drafter = block_drafter(ov, file)
     pf = QwenPrefill(ov, draft=None, dflash=drafter)
     return _built([ov.op, drafter.op, pf.lib], pf, ov)
 
@@ -235,6 +239,7 @@ APPS: dict[str, tuple[str, Callable[[str], AppBuild]]] = {
     "qwen-27B-Q4_K_M-np8": (qwen_gguf("Q4_K_M", "27B"), _qwen_lanes),
     "qwen-3.8-27B-Q4_K_M-mtp": (qwen_gguf("Q4_K_M", "3.8-27B"), lambda path: _qwen_drafts(path, dflash=False)),
     "qwen-3.8-27B-Q4_K_M-dflash": (qwen_gguf("Q4_K_M", "3.8-27B"), lambda path: _qwen_drafts(path, dflash=True)),
+    "qwen-3.8-27B-Q4_K_M-dspine": (qwen_gguf("Q4_K_M", "3.8-27B"), lambda path: _qwen_drafts(path, dflash=True, spine=True)),
     "qwen-1B-Q4_K_M": (qwen_gguf("Q4_K_M", "1B"), _qwen),
     "qwen-1B-Q4_K_M-np8": (qwen_gguf("Q4_K_M", "1B"), _qwen_lanes),
     "qwen-35B-A3B-Q4_K_M": (qwen_gguf("Q4_K_M", "35B-A3B"), _qwen),

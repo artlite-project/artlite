@@ -54,10 +54,10 @@ from collections.abc import Callable, Iterator
 
 import numpy as np
 
-from artlite.decode.dflash.overlay import DFlashOverlay
+from artlite.decode.dflash.overlay import DFlashOverlay, DSpineOverlay
 from artlite.gguf_model import GGUFFile
 from artlite.hf_model import open_mmproj, open_weights
-from artlite.model_config import ClipConfig, DFlashConfig, QwenConfig, qwen_dflash_of, qwen_mtp_of
+from artlite.model_config import ClipConfig, DFlashConfig, DSpineConfig, QwenConfig, qwen_dflash_of, qwen_mtp_of
 from artlite.overlay import WeightBuffer
 
 from ..dflash import DFlashDrafting
@@ -107,9 +107,18 @@ def drafts_eight(gguf: GGUFFile, cfg: QwenConfig) -> bool:
 
 
 def dflash_taps(path: str | None) -> tuple[int, ...] | None:
-    """A DFlash2 drafter's taps (None: no drafter): a PARO checkpoint's image and overlay copy those layers' inputs plain
-    (``image.QwenImage``'s ``dflash``)."""
-    return None if path is None else DFlashConfig.from_gguf(GGUFFile(path)).taps
+    """A block drafter's taps (DFlash2's, DSpine's; None: no drafter): a PARO checkpoint's image and overlay copy those
+    layers' inputs plain (``image.QwenImage``'s ``dflash``)."""
+    if path is None:
+        return None
+    g = GGUFFile(path)
+    return (DSpineConfig if DSpineConfig.of(g) else DFlashConfig).from_gguf(g).taps
+
+
+def block_drafter(target: QwenOverlay, path: str) -> DFlashOverlay:
+    """The block drafter of a file on the model's overlay: DSpine's (a code bridge in the file) or DFlash2's."""
+    g = GGUFFile(path)
+    return (DSpineOverlay if DSpineConfig.of(g) else DFlashOverlay)(target, g)
 
 
 class NpuQwen(OverlayModel):
@@ -164,7 +173,7 @@ class NpuQwen(OverlayModel):
             self.STEP_COST = (1.0, 1.33, 1.60, 1.86)  # (35B-A3B at 1K: the slots route to different experts)
         else:  # (27B at 1K: the weights stream once)
             self.STEP_COST = (1.0, 1.002, 1.006, 1.008, 1.014, 1.018, 1.02, 1.02)[:self.overlay.SLOTS]
-        self.dflash = DFlashOverlay(self.overlay, GGUFFile(dflash)) if dflash else None
+        self.dflash = block_drafter(self.overlay, dflash) if dflash else None
         self.mtp = MtpDrafting(self) if self.drafter is not None else None  # (the drafters' bookkeeping: ``drafting``)
         self.flash = DFlashDrafting(self) if self.dflash is not None else None
         self.prefill = QwenPrefill(self.overlay, sizes=sizes, draft=None if self.dflash is not None else self.drafter,

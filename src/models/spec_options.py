@@ -45,7 +45,7 @@ def add_spec_options(p: argparse.ArgumentParser | argparse._ArgumentGroup, *, n_
                         "Spark-X2.6: its DSpark file); none (the draft tokens from the context stay); draft-mtp, "
                         "draft-dflash, draft-dspark: that drafter, which must exist (default: auto)")
     p.add_argument("-md", "--spec-draft-model", "--model-draft", metavar="FILE", type=model_path,
-                   help="the drafter's GGUF file (an MTP, DFlash2 or DSpark drafter, by its architecture) in place of the one "
+                   help="the drafter's GGUF file (an MTP, DFlash2, DSpine or DSpark drafter, by its architecture) in place of the one "
                         "found by name; a relative path is also looked up in the models directory")
     if n_max:
         p.add_argument("--spec-draft-n-max", type=draft_count, metavar="N",

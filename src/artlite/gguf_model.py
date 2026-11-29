@@ -610,8 +610,10 @@ def _hint(data: np.ndarray, hint: str, offsets: np.ndarray | int, nbytes: int) -
 
 
 def tensor_f32(gguf: GGUFFile, name: str) -> np.ndarray:
-    """A tensor of the file as a flat fp32 copy (an F32 / F16 / BF16 vector or matrix)."""
-    return np.asarray(gguf.tensor(name).raw, np.float32).reshape(-1).copy()
+    """A tensor of the file as a flat fp32 copy (an F32 / F16 / BF16 vector or matrix: the 16-bit types' values, not their
+    bits)."""
+    t = gguf.tensor(name)
+    return np.asarray(t.raw if t.qtype == "F32" else t.dequantize(), np.float32).reshape(-1).copy()
 
 
 def bf16_exact(t: QTensor) -> bool:
