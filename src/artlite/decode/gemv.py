@@ -31,10 +31,15 @@ A weight panel is 8 rows x 8 k of the tile's integer codes as bfp16 mantissas at
 MMUL sums exact products: C[a][r] = sum_k X[a][k] W[r][k] in fp32. The codes of a row are words of 8 consecutive k
 (``formats``' layouts): a word-major tile's panels are loaded as they lie (Q4_K: 32 B of a word's 16 rows), a row-major
 tile's 8 rows' words are transposed into panels first (``_tr8``: two shuffle stages per 8x8 words). Per sub-block (32 k, Q6_K, Q2_K, Q3_K: 16 k) the partial sums of the hi and lo rows are added and rounded
-once to bf16 (c, 32 lanes [slot 4][r 8]), with the codes centered (q - 8, - 16, - 32: the sum panels against -z e_i
-start each chain; Q2_K, Q3_K: x against a constant -z panel), so that c stays small; then y += c (d sc) with d sc
-(exact in fp32) as bf16 hi + lo (``_sc``; Q2_K, Q3_K: the integer scales, ``formats.k23``). Each core
+once to bf16 (c, 32 lanes [slot 4][r 8]), with the codes centered (q - 8, - 16: the sum panels against -z e_i start
+each chain; Q6_K: its high bits as signed nibbles, q - 32 in the panels; Q2_K, Q3_K: x against a constant -z panel), so
+that c stays small; then y += c (d sc) with d sc (exact in fp32) as bf16 hi + lo (``_sc``; Q2_K, Q3_K: the integer
+scales, ``formats.k23``; Q6_K of 8 slots: y += (sum c sc) d per super-block, the sum as three bf16 parts). Each core
 keeps its transposed codes, its tables and partial sums in its scratch (``SCR_BYTES``).
+
+Designs of 16 slots (``render(lanes=)``) take a step as two lanes of 8 slots, each with its x and sum panels and y:
+a format's kernels run once per lane, except those of ``LANE_FORMATS``, which take both lanes and do the work that
+does not depend on x once (Q6_K: the codes' transposition and the tables).
 
 Output: y [g 2][slot][r 8] fp32 (rows 8 g ..), accumulated.
 """
@@ -63,14 +68,16 @@ def y_floats(slots: int = SLOTS) -> int:
 
 
 def scr_bytes(slots: int = SLOTS) -> int:
-    """A core's scratch (Q6_K's of 8 slots: c [i][h][g][64] bf16 after its 5 KB of codes and tables)."""
+    """A core's scratch (designs of 8 slots: IQ3_XXS's tables up to 8 KB; Q6_K's 4 KB of codes and 576 B of tables)."""
     return SCR_BYTES if slots == 4 else 9216
 SCR_BYTES = 8192  # a core's scratch: transposed codes, tables, partial sums
 RG_FORMATS = ("Q4_0", "Q4_K", "Q5_K", "Q6_K", "Q3_K", "IQ3_XXS", "Q8_0", "Q4_1_64", "P4_128", "NVFP4")  # (``render(rg=)``) the formats of
 # row-group tiles
 RG_ALL = ("BFP16", "Q8_0H")  # (``render(rg_all=)``) and these, in a design whose every format's tiles may be row groups
 G8_FORMATS = ("NVFP4", "Q8_0")  # (``render(rg_all=)``) the formats of B_G8 tiles (an expert unit's down of K 128)
-NZ_FORMATS = ("Q4_0", "Q4_1", "Q4_1_64", "Q4_K", "Q5_K", "Q6_K", "P4_128", "P5_128")  # the formats whose kernels read the -z e_i panels (``_nz``)
+LANE_FORMATS = ("Q6_K",)  # (``render(lanes=)``) the formats whose kernels take a step's lanes themselves (the work that
+# does not depend on x once a tile); the others run once per lane
+NZ_FORMATS = ("Q4_0", "Q4_1", "Q4_1_64", "Q4_K", "Q5_K", "P4_128", "P5_128")  # the formats whose kernels read the -z e_i panels (``_nz``)
 
 
 def supported(fmt: str, nsb: int, slots: int = SLOTS) -> bool:
@@ -135,7 +142,8 @@ def page_entries(p: str, pages: tuple[tuple[str, ...], ...], h: int) -> dict[str
 def render(p: str, fmts: list[str], *, tile_bytes: int = 9280, nsb: int = 4, paged: tuple[str, ...] = (),
            pg: paging.PageSpec | None = None, rg: bool = False, yb: int = 64, slots: int = SLOTS,
            tab: tuple[tuple[int, int], tuple[int, int]] | None = None, rg_all: bool = False,
-           compact: tuple[str, ...] = (), pages: tuple[tuple[str, ...], ...] = ()) -> str:
+           compact: tuple[str, ...] = (), pages: tuple[tuple[str, ...], ...] = (),
+           lanes: tuple[int, int, int, int] | None = None) -> str:
     """The kernel source of ``{p}_mmv<H>`` for the tile formats ``fmts`` (tiles of ``tile_bytes`` over nsb
     super-blocks): the frame and the slots' ``mmv/<fmt>`` sources (``Slot.mmv_parts``). ``paged``: formats whose kernels
     are code pages (``pg``: their pager); ``pages``: their pages in page-id order (from 1), the formats of each (default:
@@ -148,8 +156,11 @@ def render(p: str, fmts: list[str], *, tile_bytes: int = 9280, nsb: int = 4, pag
     design's token slots (module docstring). ``tab``: the gather tables' two copies per core half (default
     ``formats.TAB``). ``compact``: formats whose kernels trade cycles for program memory (a design's code pages of
     little room: their loops of the fewest cycles a byte unpipelined; Q5_K: 608 B less, ~20% more cycles a half
-    tile)."""
+    tile). ``lanes``: (n, x panel bytes, sum panel bytes, output floats) of a step of n lanes of 8 slots (a design of 16
+    slots: n 2): each lane's panels and outputs those strides after the previous lane's (``slots`` 8); a format of
+    ``LANE_FORMATS`` takes them in one call, the others' kernels run once per lane."""
     assert all(supported(f, nsb, slots) for f in fmts), (fmts, nsb, slots)
+    assert lanes is None or (slots == 8 and lanes[0] >= 2), (lanes, slots)
     assert all(f in fmts and not row_split(f, nsb) for f in paged) and (pg is not None or not paged), (paged, fmts)
     pages = pages or tuple((f,) for f in paged)
     assert sorted(f for g in pages for f in g) == sorted(paged), (pages, paged)
@@ -178,4 +189,6 @@ def render(p: str, fmts: list[str], *, tile_bytes: int = 9280, nsb: int = 4, pag
                             rg_fmts=(RG_FORMATS + (RG_ALL if rg_all else ())) if rg else (), B_G4=B_G4, B_G8=B_G8, yb=yb,
                             rowsplit=any(row_split(f, nsb) for f in fmts),
                             fid={f: FORMATS[f].fid for f in FORMATS}, fn={f: FORMATS[f].mmv for f in FORMATS}, NSB=nsb,
-                            PANEL=PANEL, XS_SLOT=xs_slot(slots), slots=slots, L=8 * slots, **var)
+                            PANEL=PANEL, XS_SLOT=xs_slot(slots), slots=slots, L=8 * slots,
+                            lanes=lanes[0] if lanes else 1, XPL=lanes[1] if lanes else 0, XSL=lanes[2] if lanes else 0,
+                            YL=lanes[3] if lanes else 0, lane_fmts=LANE_FORMATS, **var)

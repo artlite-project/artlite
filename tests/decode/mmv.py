@@ -275,12 +275,16 @@ def _q5k(fmt: str, f: dict[str, np.ndarray], x: MmvX) -> np.ndarray:
 
 
 def _q6k(fmt: str, f: dict[str, np.ndarray], x: MmvX) -> np.ndarray:
-    # (centered by the rows of the 16-k sum panels: sum q X_a - 32 XS16_a)
-    q = f["q"].astype(np.float64)
+    # (the codes centered in the panels: sum (q - 32) X_a; per sub-block c (d sc) with d sc as hi + lo, 8 slots: per
+    # super-block fp32(sum c sc) d)
+    q = f["q"].astype(np.float64) - 32
     R, K = q.shape
-    C = np.einsum("ask,rsk->asr", x.X.reshape(8, K // 16, 16), q.reshape(R, K // 16, 16)) - 32 * x.xs16[..., None]
-    TD = _hilo(np.repeat(_bf64(f["d"]).reshape(R, K // 256), 16, 1) * f["sc"].astype(np.float64).reshape(R, K // 16))
-    return (x.csum(C) * TD.T[None]).sum(1)
+    C = np.einsum("ask,rsk->asr", x.X.reshape(8, K // 16, 16), q.reshape(R, K // 16, 16))
+    sc, d = f["sc"].astype(np.float64).reshape(R, K // 16), _bf64(f["d"]).reshape(R, K // 256)
+    if x.slots == 4:
+        return (x.csum(C) * _hilo(np.repeat(d, 16, 1) * sc).T[None]).sum(1)
+    cs = (x.csum(C) * sc.T[None]).reshape(x.slots, K // 256, 16, R).sum(2)
+    return (np.asarray(cs, np.float32).astype(np.float64) * d.T[None]).sum(1)
 
 
 def _q2k(fmt: str, f: dict[str, np.ndarray], x: MmvX) -> np.ndarray:
@@ -523,13 +527,15 @@ class MmvOperator(ArtcOperator):
     [g][slot][r]; row groups: G blocks of ``y_floats(slots)``, the first core's G / 2, then the second's)."""
 
     def __init__(self, *, fmt: str = "Q4_K", n_tiles: int = 4, tile_bytes: int = 9280, nsb: int = 4, win: bool = False,
-                 slots: int = SLOTS, G: int = 1, compact: bool = False):
+                 slots: int = SLOTS, G: int = 1, compact: bool = False, lanes: int = 1):
         """win: event0 / event1 around each core's half tile (the profiling skill's counters); slots: the design's token
         slots (``decode.gemv``); G: the tiles as row groups of a qtails design (``render(rg_all=)``: 4, B_G4, gives each
         super-block's rows a separate group; 8, B_G8, each half super-block's); compact: the format's compact kernels
-        (``render(compact=)``)."""
+        (``render(compact=)``); lanes: a step of that many lanes of 8 slots (``render(lanes=)``: X holds each lane's x
+        panels, then each lane's sum panels; OUT a tile's lanes' outputs in a row)."""
         self.fmt, self.n_tiles, self.tile_bytes, self.win, self.slots, self.G = fmt, n_tiles, tile_bytes, win, slots, G
-        self.compact = compact
+        self.compact, self.lanes = compact, lanes
+        assert lanes == 1 or (slots == 8 and G == 1), (lanes, slots, G)
         assert G in (1, 4, 8) and (G == 1 or (slots == 4 and not row_split(fmt, nsb))), (G, fmt)
         self.chunk = Chunk(nsb, slots)
         self.rows = tile_rows_of(fmt, tile_bytes, nsb)
@@ -539,21 +545,24 @@ class MmvOperator(ArtcOperator):
         if G > 1:  # (a core's G / 2 groups of R <= 16 rows, ``y_floats`` apart; the second core's after the first's)
             assert self.rows <= 16, self.rows
             self.yn = self.hy = G // 2 * y_floats(slots)
-        self.y_floats = self.yn + self.hy
+        self.y_floats = (self.yn + self.hy) * lanes
         super().__init__()
 
     def get_arg_spec(self) -> list[ArgSpec]:
         return [ArgSpec("in", (self.n_tiles * self.tile_bytes,), np.uint8),
-                ArgSpec("in", (self.chunk.xp + self.chunk.xs,), np.uint8),
+                ArgSpec("in", (self.lanes * (self.chunk.xp + self.chunk.xs),), np.uint8),
                 ArgSpec("out", (self.n_tiles * self.y_floats,), np.float32)]
 
     def get_kernel_src(self) -> str:
         fid, ch = FORMATS[self.fmt].fid | {1: 0, 4: B_G4, 8: B_G8}[self.G], self.chunk
-        n = ch.xp + ch.xs
+        L = self.lanes
+        n = L * (ch.xp + ch.xs)
         x1 = 0 if row_split(self.fmt, ch.nsb) else ch.xp // 2  # (the second core's panels)
         rg = self.G > 1
+        yn = self.yn * L
         return render("mmvh", [self.fmt], tile_bytes=self.tile_bytes, nsb=ch.nsb, slots=self.slots, rg=rg, rg_all=rg,
-                      yb=y_floats(self.slots), compact=(self.fmt,) if self.compact else ()) + f"""
+                      yb=y_floats(self.slots), compact=(self.fmt,) if self.compact else (),
+                      lanes=(L, ch.xp, ch.xs, self.yn) if L > 1 else None) + f"""
 extern "C" {{
 void mmvh_copy(const uint8_t *__restrict x, uint8_t *__restrict xb)
 {{
@@ -566,25 +575,25 @@ void mmvh_tile0(uint8_t *__restrict a, const uint8_t *__restrict x, int32_t *__r
                 float *__restrict y)
 {{
     cmd[0] = (int32_t)(uintptr_t)a - 0x30000;
-    al::zero<{self.yn}, 32>(y);
+    al::zero<{yn}, 32>(y);
     {"event0();" if self.win else ""}
-    mmvh_mmv<0>(a, x, x + {ch.xp}, y, scr, {fid});
+    mmvh_mmv<0>(a, x, x + {L * ch.xp}, y, scr, {fid});
     {"event1();" if self.win else ""}
 }}
 
 void mmvh_tile1(const int32_t *__restrict cmd, const uint8_t *__restrict x, uint8_t *__restrict scr,
                 float *__restrict y)
 {{
-    al::zero<{self.yn}, 32>(y);
+    al::zero<{yn}, 32>(y);
     {"event0();" if self.win else ""}
-    mmvh_mmv<1>((uint8_t *)(uintptr_t)cmd[0], x + {x1}, x + {ch.xp}, y, scr, {fid});
+    mmvh_mmv<1>((uint8_t *)(uintptr_t)cmd[0], x + {x1}, x + {L * ch.xp}, y, scr, {fid});
     {"event1();" if self.win else ""}
 }}
 
 // the tile's output: the second core's rows added (K-quants) or after the first's (row-split formats)
 void mmvh_add(const float *__restrict r, const float *__restrict y, float *__restrict out)
 {{
-    for (int i = 0; i < {self.yn}; i += 32) {{
+    for (int i = 0; i < {yn}; i += 32) {{
         const aie::vector<float, 32> a = aie::load_v<32>(y + i), b = aie::load_v<32>(r + i);
         if ({self.hy}) {{
             aie::store_v(out + i, a);
@@ -600,8 +609,8 @@ void mmvh_add(const float *__restrict r, const float *__restrict y, float *__res
     def get_mlir_artifact(self) -> Module:
         u8, f32, i32 = np.dtype[np.uint8], np.dtype[np.float32], np.dtype[np.int32]
         a_ty = np.ndarray[(self.tile_bytes,), u8]
-        x_ty = np.ndarray[(self.chunk.xp + self.chunk.xs,), u8]
-        y_ty = np.ndarray[(self.yn,), f32]
+        x_ty = np.ndarray[(self.lanes * (self.chunk.xp + self.chunk.xs),), u8]
+        y_ty = np.ndarray[(self.yn * self.lanes,), f32]
         o_ty = np.ndarray[(self.y_floats,), f32]
         s_ty = np.ndarray[(scr_bytes(self.slots),), u8]
         cmd_ty = np.ndarray[(16,), i32]

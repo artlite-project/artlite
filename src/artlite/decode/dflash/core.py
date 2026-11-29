@@ -199,7 +199,7 @@ class DFlashOperator(DecodeOverlayOperator):
 
     PREFIX = "dfl"
     META_KINDS = (FLAGS, CONV, ATT)  # (the conv and attention cores')
-    COMPACT = ("BFP16",)  # (a DSpine drafter's code writes: their main core's 336 B of program memory past DFlash2's)
+    COMPACT = ("BFP16", "Q6_K")  # (a DSpine drafter's code writes: their main core's 336 B of program memory past DFlash2's)
     A_FWD = 2
     LENDS_WS = True
     CONV_ROW, ATTN_ROW = 2, 5

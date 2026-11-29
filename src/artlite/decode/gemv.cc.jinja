@@ -1,3 +1,12 @@
+{# a format's kernel on a tile: once, or (a design of lanes, the format without lanes of its own) once per lane #}
+{% macro call(f, h) -%}
+{% if lanes > 1 and f not in lane_fmts %}
+for (int l = 0; l < {{ lanes }}; l++)
+    {{ p }}_{{ fn[f] }}<{{ h }}>(a, xp + {{ XPL }} * l, xs + {{ XSL }} * l, y + {{ YL }} * l, scr{{ ", ys" if f in rg_fmts else "" }});
+{%- else %}
+{{ p }}_{{ fn[f] }}<{{ h }}>(a, xp, xs, y, scr{{ ", ys" if f in rg_fmts else "" }});
+{%- endif %}
+{%- endmacro %}
 
 namespace {
 
@@ -194,9 +203,9 @@ __attribute__((noinline)) void {{ p }}_mmv(uint8_t *__restrict a, const uint8_t 
     fmt &= 255;
 {% endif %}
 {% for f in fmts if f not in paged %}
-{% if paged %}
+{% if paged or lanes > 1 %}
     if (fmt == {{ fid[f] }}) {
-        {{ p }}_{{ fn[f] }}<H>(a, xp, xs, y, scr{{ ", ys" if f in rg_fmts else "" }});
+        {{ call(f, "H") | indent(8) }}
         return;
     }
 {% else %}
@@ -235,11 +244,11 @@ void {{ p }}_pgf{{ h }}_{{ g | join("_") | lower }}(uint8_t *__restrict a, const
 {
 {% for f in g[:-1] %}
     if (fmt == {{ fid[f] }}) {
-        {{ p }}_{{ fn[f] }}<{{ h }}>(a, xp, xs, y, scr{{ ", ys" if f in rg_fmts else "" }});
+        {{ call(f, h) | indent(8) }}
         return;
     }
 {% endfor %}
-    {{ p }}_{{ fn[g[-1]] }}<{{ h }}>(a, xp, xs, y, scr{{ ", ys" if g[-1] in rg_fmts else "" }});
+    {{ call(g[-1], h) | indent(4) }}
 }
 {% endfor %}
 {% endfor %}

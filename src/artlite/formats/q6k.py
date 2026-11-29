@@ -74,7 +74,7 @@ class Q6KSlot(Slot):
         return (4, 8)
 
     def mmv_parts(self, fmt: str, nsb: int) -> tuple[str, ...]:
-        return ("mmv/trq", f"mmv/{fmt}")
+        return (f"mmv/{fmt}",)
 
     def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, int]:
         R6 = self.format(fmt).rows(tile_bytes, nsb)

@@ -316,7 +316,6 @@ SOURCES = {
 "mmv/g16": templating.source("artlite/formats/common.mmv_g16.cc.jinja"),
 # the decode GEMV's scale tables and per-super-block scaling of the formats with a bf16 scale per 32-k group (Q4_0, Q4_1,
 # Q8_0)
-"mmv/trq": templating.source("artlite/formats/common.mmv_trq.cc.jinja"),
 "mmv/dtab": templating.source("artlite/formats/common.mmv_dtab.cc.jinja"),
 # the 6-bit scale expansion of Q4_K and Q5_K (``outs``: Q4_K's scattered group stores)
 "gemm/plane8": templating.source("artlite/formats/common.gemm_plane8.cc.jinja"),

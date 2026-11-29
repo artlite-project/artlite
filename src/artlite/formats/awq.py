@@ -84,7 +84,7 @@ class Awq5Slot(Q5KSlot):
         return [rec, q5k_codes(f["q"], R, nsb)]
 
     def mmv_parts(self, fmt: str, nsb: int) -> tuple[str, ...]:
-        return ("mmv/trq", "mmv/Q5_K", f"mmv/{fmt}")
+        return ("mmv/Q5_K", f"mmv/{fmt}")
 
 
 SLOT = AwqSlot()

@@ -257,8 +257,26 @@ def test_gemv8(fmt: str, S_BYTES: int, NSB: int, key: tuple[str, ...], name: str
     _check_gemv(fmt, S_BYTES, NSB, key, name, (1, 8), slots=8)
 
 
+COMPACT8 = [c for c in GEMV8 if c[0] in ("BFP16", "Q6_K")]
+
+
+@pytest.mark.parametrize(("fmt", "S_BYTES", "NSB", "key", "name"), COMPACT8, ids=[f"{c[0]}-{c[1]}" for c in COMPACT8])
+def test_gemv8_compact(fmt: str, S_BYTES: int, NSB: int, key: tuple[str, ...], name: str) -> None:
+    """The compact kernels of the drafters' designs of 8 slots (``decode.dflash.core.DFlashOperator.COMPACT``)."""
+    _check_gemv(fmt, S_BYTES, NSB, key, name, (1, 8), slots=8, compact=True)
+
+
+GEMV16 = [c for c in GEMV8 if c[0] in ("Q4_K", "Q6_K", "Q6_KH", "BFP16")]
+
+
+@pytest.mark.parametrize(("fmt", "S_BYTES", "NSB", "key", "name"), GEMV16, ids=[f"{c[0]}-{c[1]}" for c in GEMV16])
+def test_gemv16(fmt: str, S_BYTES: int, NSB: int, key: tuple[str, ...], name: str) -> None:
+    """Designs of 16 slots, two lanes of 8 (``render(lanes=)``): each lane as a design of 8 slots, on the same tiles."""
+    _check_gemv(fmt, S_BYTES, NSB, key, name, (9, 16), slots=8, lanes=2)
+
+
 def _check_gemv(fmt: str, S_BYTES: int, NSB: int, key: tuple[str, ...], name: str, slot_counts: tuple[int, ...],
-                slots: int = 4) -> None:
+                slots: int = 4, lanes: int = 1, compact: bool = False) -> None:
     if key[0] == "random":
         t = random_tensor(name, 256, 2048, 4)
     else:
@@ -268,7 +286,7 @@ def _check_gemv(fmt: str, S_BYTES: int, NSB: int, key: tuple[str, ...], name: st
     assert t.qtype == DERIVED[fmt] if fmt in DERIVED else tile_format(t.qtype) == fmt
     KC = 256 * NSB
     n_tiles = 3
-    op = mmv.MmvOperator(fmt=fmt, n_tiles=n_tiles, tile_bytes=S_BYTES, nsb=NSB, slots=slots)
+    op = mmv.MmvOperator(fmt=fmt, n_tiles=n_tiles, tile_bytes=S_BYTES, nsb=NSB, slots=slots, lanes=lanes, compact=compact)
     R = op.rows
     if isinstance(t, ParoTensor):
         t = dataclasses.replace(t, rows=n_tiles * R, rows_of=np.arange(n_tiles * R))
@@ -283,11 +301,13 @@ def _check_gemv(fmt: str, S_BYTES: int, NSB: int, key: tuple[str, ...], name: st
     for S in slot_counts:
         x = (rng.standard_normal((S, KC)) * np.exp(rng.standard_normal((S, KC)))).astype(np.float32)
         x = torch.from_numpy(x).bfloat16().float().numpy()
-        ref = [mmv.ref_tile(fmt, fc, x, slots)[:S] for fc in fcs]
+        xl = [x[slots * i:slots * (i + 1)] for i in range(lanes)]  # (a lane's slots; a step of fewer: zero rows)
+        xl = [v if len(v) else np.zeros((1, KC), np.float32) for v in xl]
+        ref = [np.concatenate([mmv.ref_tile(fmt, fc, v, slots)[:len(v)] for v in xl])[:S] for fc in fcs]
         exact = [x.astype(np.float64) @ _weights(fmt, fc).T for fc in fcs]
-        X = np.concatenate([mmv.x_panels(x, slots).reshape(-1), mmv.xs_panels(x, NSB, slots).reshape(-1)])
-        got = compiled.run(np.concatenate(tiles), X)
-        gs = mmv.tile_rows(got.reshape(n_tiles, op.y_floats), R, slots)[:, :S]
+        X = np.concatenate([mmv.x_panels(v, slots).reshape(-1) for v in xl] + [mmv.xs_panels(v, NSB, slots).reshape(-1) for v in xl])
+        got = compiled.run(np.concatenate(tiles), X).reshape(n_tiles, lanes, op.y_floats // lanes)
+        gs = np.concatenate([mmv.tile_rows(got[:, i], R, slots) for i in range(lanes)], 1)[:, :S]
         rs, ex = np.stack(ref), np.stack(exact)
         bad = np.abs(gs - rs) > 1e-5 * np.abs(rs).max()
         assert not bad.any(), (S, np.argwhere(bad)[:8])
