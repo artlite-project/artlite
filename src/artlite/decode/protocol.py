@@ -95,10 +95,12 @@ M_SCALE = PHASE.word("M_SCALE")
 # model's hidden size or a drafter's (``hidden_meta``)
 M_H8, M_IH = PHASE.words("M_H8 M_IH", at=42)
 M_XC0 = PHASE.word("M_XC0", at=55)  # (moe) a phase's first chunk of x / sum panels
-# (designs of 16 slots) a K group's row windows (``decode.design``'s "Row windows"): W_IN its row tiles' partial rows come
-# in (not the phase's first group), W_OUT they go out (not its last)
+# (designs of 16 slots) a K group's row windows (``decode.design``'s "Row windows (16 slots)"): W_IN its row tiles'
+# partial rows come in (not a plain phase's first group), W_OUT they go out (not its last); a residual phase's (F_RESID)
+# windows are the residual's: every group's come in and go out, W_HEAD its first one's (the residual: no lock), W_RES its
+# last one's (out, then the epilogue: the updated residual staged as F_EMITR's outputs)
 M_WIN = PHASE.word("M_WIN")
-W_IN, W_OUT = 1, 2
+W_IN, W_OUT, W_RES, W_HEAD = 1, 2, 4, 8
 # (rot) the rotation objects (A objects of 2 groups' ``paro.TanForm.objects``: counted in M_NT, after the tiles), the
 # copies of an F_ROTE emission (each of the column's residual slice), F_ROTX's groups (of the column's slice)
 M_NRA, M_NRC, M_RGN = PHASE.words("M_NRA M_NRC M_RGN", at=28)

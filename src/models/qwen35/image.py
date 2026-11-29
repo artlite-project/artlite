@@ -81,7 +81,7 @@ from artlite.decode.head import (
 )
 from artlite.decode.image import Block, Region, TileImage, column_rows, gate_up_rows
 from artlite.decode.phases import group_chunks
-from artlite.decode.protocol import C_LEN, NX_PER_NORM, OBJ_K, norm_objects
+from artlite.decode.protocol import C_LEN, NX_PER_NORM, OBJ_K, SLOTS, max_k_of, norm_objects
 from artlite.decode.rotated import RotatedImage, column_groups, copy_inverse, folded
 from artlite.decode.screen import FILE_FORMATS, plane, screened
 from artlite.gguf_model import GGUFFile, QTensor
@@ -110,10 +110,10 @@ def gdn_v_heads(cfg: QwenConfig, c: int) -> list[int]:
     return [j for j in range(cfg.ssm_v_heads) if j % cfg.ssm_k_heads // kpc == c]
 
 
-def contiguous(region: Region) -> bool:
-    """Whether the decode's K groups of a region (``phases.group_chunks``) are whole chunk groups of the image: the
-    tiles stream in the image's order."""
-    return all(g == region.kc_group for _, g in group_chunks(region))
+def contiguous(region: Region, slots: int = SLOTS) -> bool:
+    """Whether the decode's K groups of a region (``phases.group_chunks``, a design of ``slots``) are whole chunk groups
+    of the image: the tiles stream in the image's order."""
+    return all(g == region.kc_group for _, g in group_chunks(region, slots))
 
 
 class QwenImage(RotatedImage, MoeImage, TileImage):
@@ -130,7 +130,8 @@ class QwenImage(RotatedImage, MoeImage, TileImage):
 
     def __init__(self, gguf: GGUFFile, cfg: QwenConfig | None = None, *, layers: list[int] | None = None,
                  vocab: int | None = None, tile_bytes: int = 0, mtp: bool = True, tails: bool = True,
-                 pairs: bool = True, dflash: tuple[int, ...] | None = None, rotated: bool = False, eight: bool = False):
+                 pairs: bool = True, dflash: tuple[int, ...] | None = None, rotated: bool = False, eight: bool = False,
+                 sixteen: bool = False):
         """layers: the layers to lay out (default: all); vocab: LM rows (default: the padded vocabulary; tests take
         fewer: the ids below it, ``n_ids``, and with an MTP block the drafter's table besides); mtp: the MTP block's regions
         (False: the drafter head's rows alone, a DFlash2 drafter reads them and not the block); tails: a dense model's
@@ -140,7 +141,8 @@ class QwenImage(RotatedImage, MoeImage, TileImage):
         out as a PARO checkpoint's, every rotation the identity (the norms' weights in the copies: a PARO checkpoint's
         MTP drafter, ``draft.DraftImage``); eight: its design runs steps of 8 slots (``overlay.slots_of``), whose code
         pages every format past two: the head screened whatever its file's count of formats (``decode.screen.screened``;
-        unsloth's Qwen3.5-9B: its F32 GDN alpha and beta a fourth, BFP16)."""
+        unsloth's Qwen3.5-9B: its F32 GDN alpha and beta a fourth, BFP16); sixteen: its design runs steps of 16 slots
+        (its K groups of ``max_k_of(16)``: the regions' chunk groups)."""
         self.cfg = cfg = cfg or QwenConfig.from_gguf(gguf)
         self.layers = list(range(cfg.num_hidden_layers)) if layers is None else list(layers)
         H, I = cfg.hidden_size, cfg.intermediate_size
@@ -158,7 +160,9 @@ class QwenImage(RotatedImage, MoeImage, TileImage):
         if self.paro:
             mtp = False  # (a PARO checkpoint's drafters are separate GGUF files)
         # (the overlay's objects: ``OBJ_BYTES`` whatever the file's formats; a file of Q8_0 alone would choose 9792)
-        super().__init__(gguf, kc=KC, payload=payload(H, cfg.moe), tile_bytes=tile_bytes or OBJ_BYTES, vocab=vocab,
+        self.slots_k = 16 if sixteen else SLOTS  # (the design whose K groups the chunk groups follow: ``contiguous``)
+        super().__init__(gguf, kc=KC, payload=max_k_of(16) if sixteen else payload(H, cfg.moe),
+                         tile_bytes=tile_bytes or OBJ_BYTES, vocab=vocab,
                          tails=TAILS if tails and not cfg.moe else frozenset())
         assert H % (64 * COLS) == 0 and I % (64 * COLS) == 0
         assert cfg.ssm_k_heads % COLS == 0 and cfg.num_attention_heads % COLS == 0
@@ -169,7 +173,7 @@ class QwenImage(RotatedImage, MoeImage, TileImage):
                 self._paro_layer(layer)
             else:
                 self._layer(layer)
-        trunk = all(contiguous(r) for r in self.regions)
+        trunk = all(contiguous(r, self.slots_k) for r in self.regions)
         lm = "output.weight" if "output.weight" in gguf else "token_embd.weight"
         # (the LM head as its high plane, the logits that matter exactly on the host: ``decode.screen``)
         screens = self.SCREEN and screened(self.qtype(lm), self.formats(), max_formats=None if eight else FILE_FORMATS)
@@ -197,7 +201,7 @@ class QwenImage(RotatedImage, MoeImage, TileImage):
             self._add(L, "eh", [("eh", (f"blk.{L}.nextn.eh_proj.weight",), column_rows(H))], 2 * H)
             self._layer(L, attention=True)
         self.n_norm = -(-H // (NX_PER_NORM * OBJ_K))  # norm-weight objects of a normed phase
-        self.column_major = all(contiguous(r) for r in self.regions) and not self.paro
+        self.column_major = all(contiguous(r, self.slots_k) for r in self.regions) and not self.paro
         if self.column_major:  # (each normed phase's norm-weight objects before its tiles)
             regions, self.regions = self.regions, []
             for r in regions:

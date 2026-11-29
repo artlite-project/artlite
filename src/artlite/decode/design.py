@@ -68,16 +68,23 @@ design: the GEMV kernels take both lanes (``gemv.render(lanes=)``), the helper c
 slots into each lane's panels (x panels [core half][chunk][lane][half a chunk's], sum panels [chunk][lane], its 16-k sums
 [lane][strip]), and the row epilogues run per lane on yt [lane][g][slot 8][r 8]. A K group holds 2048 k (``max_k_of``:
 two lanes' panels of 2048 k, 36.9 KB, in the helper's memory). Dense designs of plain features only (no MoE, post norms,
-rotations, states, row groups, gather tables); the residual is not in their L1 (its phases are refused for now).
+rotations, states, row groups, gather tables, half chunks); the residual lives in the memtile (below).
 
-Row windows (16 slots): a phase of several K groups carries each row tile's partial rows (each lane's [g 2][slot 8][r 8]
-fp32, ``WIN_FLOATS``: tiles of up to 16 rows) from group to group through its memtile (``M_WIN``). A group that is not
-the last copies a row tile's rows into one of the main core's two window-out buffers (its own locks) and skips the
-epilogue; their BDs stream them out on its MM2S 1 into the memtile's rows buffer [row tile][window] (``ROWS_AT``). A
-group that is not the first adds the earlier groups' rows from one of the helper's two window-in buffers, which the
-memtile fills from that buffer on the helper's S2MM 0 (the main core takes their locks as its south neighbour's): the
-helper runs no code for them. The host's memtile tasks run both streams per group (``win_tasks``), ordered by a memtile
-lock (``ML_DONE``); every group is normed (its norm weights), its 1 / rms and scaling at the last one.
+Row windows (16 slots): a phase of several K groups carries each row tile's partial rows (a window [g 2][slot 16][r 8]
+fp32, ``WIN_FLOATS``: tiles of up to 16 rows, the rows past the tile's zeroed) from group to group through its memtile
+(``M_WIN``). A group that is not the last copies a row tile's rows into one of the main core's two window-out buffers
+(its own locks) and skips the epilogue; their BDs stream them out on its MM2S 1 into the memtile's rows buffer [row
+tile][window] (``ROWS_AT``). A group that is not the first adds the earlier groups' rows from one of the helper's two
+window-in buffers, which the memtile fills from that buffer on the helper's S2MM 0 (the main core takes their locks as
+its south neighbour's): the helper runs no code for them. The host's memtile tasks run both streams per group
+(``win_tasks``), ordered by a memtile lock (``ML_DONE``); every group is normed (its norm weights), its 1 / rms and
+scaling at the last one.
+
+The residual (16 slots) stays in the memtile across a step, [slot 16][H / 8] fp32 (``res_at``): the step's F_LOADR objects
+carry it in (``phases.loadr16``: the helper copies each one's 4 windows into the main core's window-out buffers, the
+memtile's ``loadr_task`` writes them), and a residual phase's windows are the residual's own rows, read and written back
+in place by every group (a row tile's 16 rows from R t on: overlapping windows rewrite in order what they read); its
+last group then stages the updated rows as F_EMITR's outputs (bf16 per slot).
 
 Shared A objects (``a_bcast``): a fill on column c's A stream with a pair's packet id reaches the memtile of column c
 and of the pair's other column, whose cores consume the objects as if their own shim had read them: one read of DDR
@@ -193,10 +200,13 @@ from .protocol import (
     C_LEN,
     CMD_WORDS,
     EGRP,
+    F_RESID,
     INK,
     INK_BANKS,
     INK_STATES,
     ITEM_WORDS,
+    M_FLAGS,
+    M_WIN,
     MAX_K,
     META,
     MOE,
@@ -254,8 +264,10 @@ from .protocol import (
     STATES_STATE,
     TOK_STATE,
     TOKEN,
+    W_HEAD,
     W_IN,
     W_OUT,
+    W_RES,
     WIN_STATE,
     WINS,
     X_CH,
@@ -417,6 +429,9 @@ class DecodeOverlayOperator(ArtcOperator):
         self.lanes, self.ls = (2, 8) if slots == 16 else (1, slots)  # (16 slots: two lanes of 8, ``gemv.render(lanes=)``)
         assert rows_bytes % (4 * WIN_FLOATS) == 0 and (slots == 16 or not rows_bytes) and ROWS_AT + rows_bytes <= 0x70000
         self.rows_bytes = rows_bytes  # (16 slots: the memtile's rows buffer of the row windows, module docstring)
+        # (16 slots: the residual in the memtile after it, [slot 16][H / 8] fp32 and a row tile's overreach)
+        self.res_at, self.res_bytes = ROWS_AT + rows_bytes, (16 * 4 * hidden // COLS + 64 if slots == 16 else 0)
+        assert self.res_at + self.res_bytes <= 0x70000
         if bcast:
             self.PACKET, self.AIECC_FLAGS = {"X": XID}, ("--allow-deadlock-prone-routing",)  # (module docstring)
         self.obj_k = XPAY // (2 * slots)  # (k of an input object)
@@ -644,7 +659,7 @@ class DecodeOverlayOperator(ArtcOperator):
                                  RES_PITCH=self.res_pitch, eps=repr(self.eps), ple_eps=repr(self.eps * self.hidden),
                                  META=META, C_LEN=C_LEN, NBLK=NBLK,
                                  SLOTS=self.slots, LANES=L, LS=self.ls, T_LANE=self.max_k // 128 * 64 if L > 1 else 0,
-                                 W_IN=W_IN, W_OUT=W_OUT, L_WE=L_WE, L_WF=L_WF, WIN_FLOATS=WIN_FLOATS,
+                                 W_IN=W_IN, W_OUT=W_OUT, W_RES=W_RES, L_WE=L_WE, L_WF=L_WF, WIN_FLOATS=WIN_FLOATS,
                                  XPAY=XPAY, OBJ_K=self.obj_k, NX_PER_NORM=self.nx_per_norm,
                                  RES_SLOTS=self.res_slots, wide=self.wide, gv=Attr(gv),
                                  rows=list(self.rows.items()), fid={n: f.fid for n, f in FORMATS.items()},
@@ -854,7 +869,9 @@ class DecodeOverlayOperator(ArtcOperator):
         s8 = self.slots >= 8  # (16 slots: the 8-slot machinery per lane)
         i_st = W["st"] // 4
 
-        k_begin = Kernel(f"{p}_begin", "kernel.o", [x_ty, ws_ty, cmd_ty, np.int32])
+        s16 = self.slots == 16
+        win_ty = np.ndarray[(2 * WIN_FLOATS,), f32]  # (16 slots: two windows)
+        k_begin = Kernel(f"{p}_begin", "kernel.o", [x_ty, ws_ty, cmd_ty, np.int32, *[win_ty] * s16])
         k_norm = [Kernel(f"{p}_nbegin", "kernel.o", [a_ty, ws_ty]),
                   Kernel(f"{p}_strip_n", "kernel.o", [x_ty, a_ty, ws_ty, cmd_ty])] if self.norm_objs else []
         k_strip = Kernel(f"{p}_strip", "kernel.o", [x_ty, ws_ty, cmd_ty])
@@ -862,8 +879,6 @@ class DecodeOverlayOperator(ArtcOperator):
         k_inv = Kernel(f"{p}_inv", "kernel.o", [r_ty, ws_ty])
         k_cmd = Kernel(f"{p}_cmd", "kernel.o", [a_ty, ws_ty, cmd_ty, xs_ty])
         k_tile = Kernel(f"{p}_tile", "kernel.o", [a_ty, ws_ty, xp_ty, xs_ty])
-        s16 = self.slots == 16
-        win_ty = np.ndarray[(2 * WIN_FLOATS,), f32]  # (16 slots: two windows)
         k_collect = Kernel(f"{p}_collect", "kernel.o", [r_ty, ws_ty, *[hres_ty] * s8, *[win_ty, win_ty] * s16])
         k_emit = Kernel(f"{p}_emit", "kernel.o", [ws_ty, c_ty, *[hres_ty] * s8])
         k_relay = (Kernel(f"{p}_mrelay", "kernel.o", [rr_ty, c_ty, ws_ty, xp_ty]) if self.gate else
@@ -973,7 +988,7 @@ class DecodeOverlayOperator(ArtcOperator):
             for _ in forever_():
                 x = x_f.acquire(1)
                 c = cmd_f.acquire(1)
-                begin(x, ws, c, col)  # (a phase's metadata: the helper's command fills our state)
+                begin(x, ws, c, col, *wins[:1])  # (a phase's metadata: the helper's command fills our state)
                 cmd_f.release(1)
                 answer()
                 x_f.release(1)
@@ -1236,8 +1251,8 @@ class DecodeOverlayOperator(ArtcOperator):
                 d_h[c].drain(OUT, linear_tap(c_n, COLS * C_LEN + sum(d_len[:c]), d_len[c]), wait=True)
             # (the rows buffers' streams, which the host's tasks run: awaited tasks make aiecc route the memtiles'
             # task-complete tokens, which ``Sequence.mem_task`` waits for)
-            wins = [f.endpoint(mem).task(Bd(rows, tap=TAP((self.rows_bytes // 4,), 0, [WIN_FLOATS], [1])), wait=True)
-                    for mem, f_out, f_in, rows in self._win_probe for f in (f_out, f_in)]
+            wins = [f.endpoint(mem).task(Bd(b, tap=TAP((WIN_FLOATS,), 0, [WIN_FLOATS], [1])), wait=True)
+                    for mem, f_out, f_in, bufs in self._win_probe for f in (f_out, f_in) for b in bufs]
             for t in wins:
                 t.start()
             for t in wins:
@@ -1286,22 +1301,43 @@ class DecodeOverlayOperator(ArtcOperator):
     WIN_BDS: ClassVar[dict[int, tuple[int, ...]]] = {WIN_MT_IN: (16, 17, 18), WIN_MT_OUT: (40, 41, 42)}  # (the memtile
     # BDs the static channels leave the window streams: an even channel's 10 .. 20, an odd one's 34 .. 44)
 
-    def win_tasks(self, seq: object, col: int, region: object, win: int) -> None:
-        """(16 slots) The memtile tasks of a K group's row windows (its ``M_WIN``) on column ``col``'s row tiles of the
-        region (tiles of at most 16 rows: a window's):
-        W_IN the windows the earlier groups wrote (after ML_DONE), W_OUT the group's own (then ML_DONE); a group that
-        reads and writes them reads each window one row tile before it overwrites it (the helper's buffers run ahead).
-        Pushed before the group's A reads: its first row tile waits for its windows, so an A read that a full queue
-        holds the transaction on would never complete."""
+    def win_tasks(self, seq: object, col: int, region: object, meta: np.ndarray) -> None:
+        """(16 slots) The memtile tasks of a K group's row windows (its metadata's ``M_WIN``) on column ``col``'s row tiles
+        of the region (tiles of at most 16 rows: a window's), each one BD over all of them: W_IN the windows the earlier
+        groups wrote (after ML_DONE; a residual phase's first group: the residual's, after ``res_sync``), W_OUT the
+        group's own (then ML_DONE; not a residual phase's last). A group that reads and writes them reads each window
+        before it overwrites it (the helper's buffers run ahead), a residual phase's in place: its windows' rows of the
+        residual [slot][H / 8] (``res_at``), [g 2][slot 16][r 8] of rows R t .. R t + 15 (R the tile's rows; past them
+        the rows are zero, so that an overlapping window rewrites what it read). Pushed before the group's A reads: its
+        first row tile waits for its windows, so an A read that a full queue holds the transaction on would never
+        complete."""
+        win = int(meta[M_WIN])
         assert all(self.rows[b.fmt] <= WIN_FLOATS // 16 for b in region.blocks), [b.fmt for b in region.blocks]
         nw = region.n_rt * WIN_FLOATS
-        assert 4 * nw <= self.rows_bytes, (region.n_rt, self.rows_bytes)
+        if meta[M_FLAGS] & F_RESID:
+            R, = {self.rows[b.fmt] for b in region.blocks}
+            at, dims = self.res_at, [(8, 1), (16, self.h8), (2, 8), (0, R)]
+        else:
+            assert 4 * nw <= self.rows_bytes, (region.n_rt, self.rows_bytes)
+            at, dims = ROWS_AT, None
+        lock = (txn.mem_lock(ML_DONE), 1)
         if win & W_IN:
             seq.mem_task(col, txn.MM2S, WIN_MT_OUT, self.WIN_BDS[WIN_MT_OUT],
-                         txn.mem_bd_words(addr=ROWS_AT, nwords=nw, acquire=(txn.mem_lock(ML_DONE), 1, True)))
+                         txn.mem_bd_words(addr=at, nwords=nw, dims=dims, acquire=None if win & W_HEAD else (*lock, True)))
         if win & W_OUT:
             seq.mem_task(col, txn.S2MM, WIN_MT_IN, self.WIN_BDS[WIN_MT_IN],
-                         txn.mem_bd_words(addr=ROWS_AT, nwords=nw, release=(txn.mem_lock(ML_DONE), 1)))
+                         txn.mem_bd_words(addr=at, nwords=nw, dims=dims, release=None if win & W_RES else lock))
+
+    def loadr_task(self, seq: object, col: int) -> None:
+        """(16 slots) The memtile task that writes the residual from the main core's F_LOADR objects (``loadr_objects``)
+        into ``res_at``; ``res_sync`` before a residual phase reads it."""
+        seq.mem_task(col, txn.S2MM, WIN_MT_IN, self.WIN_BDS[WIN_MT_IN],
+                     txn.mem_bd_words(addr=self.res_at, nwords=16 * self.h8))
+
+    def res_sync(self, seq: object, col: int) -> None:
+        """(16 slots) Wait for the column's residual writes (its window-out tasks so far: a residual phase's first group
+        reads the residual without a lock)."""
+        seq.mem_sync(col, txn.S2MM, WIN_MT_IN)
 
     def _windows(self, c: int, win_ty: type) -> list[Buffer]:
         """(16 slots) Column c's row windows (module docstring "Row windows (16 slots)"): the main core's two window-out buffers and
@@ -1314,9 +1350,12 @@ class DecodeOverlayOperator(ArtcOperator):
         ie, if_ = Lock(helper, lock_id=L_WE, init=2, name=f"{P}_wie{c}"), Lock(helper, lock_id=L_WF, init=0, name=f"{P}_wif{c}")
         f_out = Flow(main, mem, src_channel=1, dst_channel=WIN_MT_IN, name=f"{P}_wout{c}")
         f_in = Flow(mem, helper, src_channel=WIN_MT_OUT, dst_channel=0, name=f"{P}_win{c}")
-        if self.rows_bytes:  # (the probe's tasks on the streams keep it: the host's BDs alone do not)
-            rows = Buffer(np.ndarray[(self.rows_bytes // 4,), f32], tile=mem, name=f"{P}_rows{c}", address=ROWS_AT)
-            self._win_probe.append((mem, f_out, f_in, rows))
+        # (the memtile's buffers: the rows, the residual; the probe's tasks on the streams keep them, the host's BDs
+        # alone do not)
+        bufs = [Buffer(np.ndarray[(self.res_bytes // 4,), f32], tile=mem, name=f"{P}_mres{c}", address=self.res_at)]
+        if self.rows_bytes:
+            bufs.append(Buffer(np.ndarray[(self.rows_bytes // 4,), f32], tile=mem, name=f"{P}_rows{c}", address=ROWS_AT))
+        self._win_probe.append((mem, f_out, f_in, bufs))
         self._flows += [f_out, f_in]
         self._locks += [oe, of_, ie, if_] + [Lock(mem, lock_id=ML_DONE, init=0, name=f"{P}_wml{c}")]
 

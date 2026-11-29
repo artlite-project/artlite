@@ -199,13 +199,18 @@ class Sequence:
         q.append(push)
         return push
 
+    def mem_sync(self, col: int, direction: int, channel: int) -> None:
+        """Wait for the memtile channel's tasks so far (``mem_task``: a token on its last one)."""
+        q = self._mem_queued.get((col, direction, channel))
+        if q:
+            self.txn.set_token(q[-1])
+            q.clear()
+            self.txn.sync(col=col, direction=direction, channel=channel, row=1)
+
     def _retire_mem(self) -> None:
         """Wait for every queued memtile task (a token on each channel's last one)."""
-        for (col, direction, channel), q in self._mem_queued.items():
-            if q:
-                self.txn.set_token(q[-1])
-                q.clear()
-                self.txn.sync(col=col, direction=direction, channel=channel, row=1)
+        for col, direction, channel in list(self._mem_queued):
+            self.mem_sync(col, direction, channel)
 
     def device_task(self, stream: str, col: int) -> None:
         """A task of the stream that the array pushes (into the column's queue, without a token) after the transfers

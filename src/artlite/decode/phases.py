@@ -35,6 +35,7 @@ from .protocol import (
     F_NORM,
     F_POST,
     F_PZERO,
+    F_RESID,
     M_B,
     M_FLAGS,
     M_G,
@@ -49,8 +50,11 @@ from .protocol import (
     META,
     NBLK,
     POST_K,
+    W_HEAD,
     W_IN,
     W_OUT,
+    W_RES,
+    XB,
     XPAY,
     max_k_of,
     n_inputs,
@@ -116,6 +120,9 @@ def groups(region: Region, flags: int, S: int, *, f32_ab: bool = False,
     of row groups (``Block.G``) gets B_G2 / B_G4 / B_G8; ``slots``: the design's (its input objects of ``protocol.n_inputs``). A
     ``Region.qt`` region's row tiles are its groups (B_QT: the block's last group's row tiles at B_QM)."""
     assert len(region.blocks) <= NBLK and 1 <= S <= slots
+    if slots == 16 and (region.half or region.qt):
+        raise ValueError(f"{region.name}: a design of 16 slots runs whole chunks of plain row tiles (no half chunk, no "
+                         f"qt tails)")
     blk, rt = [], 0
     for b, nv in zip(region.blocks, valid_rows(region)):
         rt += region.groups(b) if region.qt else b.tiles
@@ -140,7 +147,9 @@ def groups(region: Region, flags: int, S: int, *, f32_ab: bool = False,
         m[M_FLAGS], m[M_NS], m[M_NX], m[M_K] = f, S, nx, K
         nt = region.n_t if region.half or region.qt else region.n_rt * g  # (a half or qt region: one group, its tiles)
         m[M_NT], m[M_G], m[M_NRT], m[M_NB] = nt, g, region.n_grp, len(region.blocks)
-        if slots == 16:
+        if slots == 16 and flags & F_RESID:  # (the residual's windows: ``M_WIN``)
+            m[M_WIN] = W_IN | W_OUT | (0 if i else W_HEAD) | (W_RES if last else 0)
+        elif slots == 16:
             m[M_WIN] = (W_IN if i else 0) | (0 if last else W_OUT)
         m[M_B:M_B + len(blk)] = blk
         out.append(Group(k0, g, m, region.kc, K))
@@ -180,3 +189,13 @@ def loadr_meta(slot: int) -> np.ndarray:
     m = np.zeros(META, np.int32)
     m[M_FLAGS], m[M_SLOT] = F_LOADR | F_MAIN, slot
     return m
+
+
+def loadr16(res: np.ndarray) -> np.ndarray:
+    """(16 slots) A column's F_LOADR objects (n, XB) bytes: its residual slice [slot 16][H / 8] fp32 in payloads of XPAY
+    bytes, which the main core writes into the memtile's residual (``design.DecodeOverlayOperator.loadr_task``)."""
+    pay = np.ascontiguousarray(res, np.float32).reshape(-1, XPAY // 4)
+    out = np.zeros((len(pay), XB), np.uint8)
+    out[:, :4 * META] = loadr_meta(0).view(np.uint8)
+    out[:, 4 * META:] = pay.view(np.uint8)
+    return out

@@ -53,7 +53,8 @@ class _Phases:
         self.g = GGUFFile(path)
         self.cfg = cfg = QwenConfig.from_gguf(self.g)
         self.H = cfg.hidden_size
-        self.img = img = (QwenImage if slots in (PR.SLOTS, 16) else _PlainImage)(self.g, cfg, layers=layers, vocab=COLS * 1024)
+        self.img = img = (QwenImage if slots in (PR.SLOTS, 16) else _PlainImage)(
+            self.g, cfg, layers=layers, vocab=COLS * 1024, **({"sixteen": True} if slots == 16 else {}))
         fmts = {b.fmt for r in img.regions for b in r.blocks}
         if slots == 16:  # (the shared overlay alone: a GEMV phase runs on the main and helper cores; the row windows of
             # the phases of several K groups in its memtile)
@@ -97,7 +98,13 @@ class _Phases:
             inputs.append((off, gr.K))
             off += -(-PR.region_bytes(gr.K, slots) // 64) * 64
         loadr = off
-        if resid is not None:  # per column and slot an F_LOADR object
+        if resid is not None and slots == 16:  # per column its residual slice in F_LOADR objects
+            res16 = np.zeros((COLS, 16, h8), np.float32)
+            res16[:, :S] = np.asarray(resid, np.float32).reshape(S, COLS, h8).transpose(1, 0, 2)
+            for c in range(COLS):
+                objs = mp.loadr16(res16[c])
+                act[loadr + c * objs.nbytes:loadr + (c + 1) * objs.nbytes] = objs.reshape(-1)
+        elif resid is not None:  # per column and slot an F_LOADR object
             for c in range(COLS):
                 for s in range(S):
                     o = loadr + (c * slots + s) * PR.XB
@@ -126,12 +133,17 @@ class _Phases:
                 seq.drain("C", c, dev.address("OUT", c * self.ob), S * n_obj * 2 * PR.C_LEN,
                           (PR.C_LEN // 2, S, n_obj * PR.C_LEN // 2, PR.C_LEN // 2))
         for c in range(COLS):
-            if resid is not None:
+            if resid is not None and slots == 16:  # (the residual into the memtile before the phase reads it)
+                nb = 16 * h8 * 4 // PR.XPAY * PR.XB
+                op.loadr_task(seq, c)
+                seq.fill("X", c, dev.address("ACT", loadr + c * nb), nb)
+                op.res_sync(seq, c)
+            elif resid is not None:
                 for s in range(S):
                     seq.fill("X", c, dev.address("ACT", loadr + (c * slots + s) * PR.XB), PR.XB)
             for i, gr in enumerate(groups):
                 if slots == 16 and gr.meta[PR.M_WIN]:  # (before the group's A reads: ``win_tasks``)
-                    op.win_tasks(seq, c, region, int(gr.meta[PR.M_WIN]))
+                    op.win_tasks(seq, c, region, gr.meta)
                 nbytes, dims = PR.input_fill(gr.K, sp, slots)
                 seq.fill("X", c, dev.address("ACT", inputs[i][0]), nbytes, dims)
                 if n_norm and (i == 0 or slots == 16):
@@ -281,17 +293,30 @@ def setup16(request: pytest.FixtureRequest) -> tuple[_Phases, int, int]:
 
 
 @pytest.mark.parametrize("S", [16, 9, 3])
-@pytest.mark.parametrize("phase", ["gdn_in", "attn_in", "gate_up", "lm"])
+@pytest.mark.parametrize("phase", ["gdn_in", "attn_in", "gate_up", "lm", "gdn_out", "attn_out", "down"])
 def test_phase16(setup16: tuple, phase: str, S: int) -> None:
     """A design of 16 slots (two lanes of 8: ``decode.design``'s "Designs of 16 slots"), random inputs, against the cores'
     numerics (each lane as a design of 8 slots): the 1B's phases (one K group), the 9B's (K 4096: two groups, their row
-    windows in the memtile; not its LM head: the wide plane's partial rows go through DDR)."""
+    windows in the memtile; not its LM head: the wide plane's partial rows go through DDR); the residual phases on the
+    residual in the memtile (F_LOADR objects, its windows in place: the 9B's down of 6 K groups and tiles of 11 rows)."""
     P, Lg, La = setup16
     if phase == "lm" and P.H > PR.max_k_of(16):
         pytest.skip("an LM head of several K groups: its partial rows through DDR (not built)")
     rng = np.random.default_rng(1)
-    L = {"gdn_in": Lg, "attn_in": La, "gate_up": Lg, "lm": -1}[phase]
+    L = {"gdn_in": Lg, "attn_in": La, "gate_up": Lg, "lm": -1, "gdn_out": Lg, "attn_out": La, "down": Lg}[phase]
     r = P.img.region(L, phase)
+    if phase in ("gdn_out", "attn_out", "down"):  # (the residual in the memtile: its windows in place, F_EMITR staged)
+        if r.half:
+            pytest.skip("a K of half a chunk more (the 1B's down): not on the design of 16 slots")
+        h8 = P.H // COLS
+        x = bf16_round(rng.standard_normal((S, r.n_kc * 1024)).astype(np.float32))
+        resid = (4 * rng.standard_normal((S, P.H))).astype(np.float32)
+        out = P.run(r, x, PR.F_RESID | PR.F_EMITR, resid=resid)
+        for c in range(COLS):
+            kern = bf16_round(resid[:, h8 * c:h8 * (c + 1)] + mmv.ref_rows(P.img, r, c, x, 16)[0])
+            got = from_bf16_bits(out[c, :, :h8])
+            assert rel_max(got, kern) < 4e-3, (c, rel_max(got, kern))
+        return
     x = bf16_round(rng.standard_normal((S, r.n_kc * 1024)).astype(np.float32))
     norm = ("output_norm.weight" if L < 0 else f"blk.{L}.post_attention_norm.weight" if phase == "gate_up"
             else f"blk.{L}.attn_norm.weight")
