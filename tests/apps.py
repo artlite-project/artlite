@@ -105,20 +105,25 @@ def _qwen_drafts(path: str, dflash: bool, spine: bool = False) -> AppBuild:
     (``model_config.qwen_dflash_of``, the app's default where there is one; ``spine``: its DSpine drafter's,
     ``model_config.qwen_dspine_of``) on a separate design beside the model's."""
     from artlite.model_config import QwenConfig
-    from models.qwen35.draft import QwenDraft
+    from models.qwen35.draft import QwenDraft, draft_formats, draft_gate_up
     from models.qwen35.image import QwenImage
     from models.qwen35.overlay import QwenOverlay
     from models.qwen35.prefill import QwenPrefill
-    from models.qwen35.qwen import block_drafter, dflash_taps, drafts_eight
+    from models.qwen35.qwen import block_drafter, dflash_taps, drafter_file, drafts_eight
 
     gguf = GGUFFile(path)
-    if not dflash:
-        ov = QwenOverlay(gguf, max_positions=4096, drafts=True)
-        pf = QwenPrefill(ov, draft=QwenDraft(ov))
+    cfg = QwenConfig.from_gguf(gguf)  # (the image ``NpuQwen`` lays out: the drafter's head rows, a design of 8 slots)
+    if not dflash:  # (the block in the image, or, past a screened head, from its own buffer: ``qwen.drafter_file``)
+        image = QwenImage(gguf, cfg, mtp=True)
+        own = drafter_file(path, cfg, image)
+        image = QwenImage(gguf, cfg, mtp=True, eight=drafts_eight(gguf, cfg))
+        mtp = gguf if own == path else GGUFFile(own) if own else None
+        ov = QwenOverlay(gguf, max_positions=4096, image=image, drafts=True,
+                         formats=draft_formats(mtp) if mtp else (), gu=draft_gate_up(mtp) if mtp else frozenset())
+        pf = QwenPrefill(ov, draft=QwenDraft(ov, mtp) if mtp else QwenDraft(ov))
         return _built([ov.op, pf.lib], pf, ov)
     if (file := (qwen_dspine_of if spine else qwen_dflash_of)(path)) is None:
         pytest.skip(f"no {'DSpine' if spine else 'DFlash2'} drafter of {path}")
-    cfg = QwenConfig.from_gguf(gguf)  # (the image ``NpuQwen`` lays out: the drafter's head rows, a design of 8 slots)
     image = QwenImage(gguf, cfg, mtp=False, dflash=dflash_taps(file), eight=drafts_eight(gguf, cfg))
     ov = QwenOverlay(gguf, max_positions=4096, image=image, drafts=True)
     drafter = block_drafter(ov, file)
