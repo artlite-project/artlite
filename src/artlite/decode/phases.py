@@ -180,8 +180,10 @@ def a_reads(region: Region, c: int, group: Group) -> list[AFill]:
         return [AFill(base + group.k0 * n_rt * S, n_rt * group.g * S, None, 1, None)]
     if g_img == n:  # part of each row tile's chunks: per row tile g tiles, n tiles apart
         return [AFill(base + group.k0 * S, n_rt * group.g * S, (n0, group.g * tw // n0, n0, n * tw), 1, None)]
-    # chunk-major (g_img = 1): per row tile (repeat, iteration) its g chunks, n_rt tiles apart
-    return [AFill(base + group.k0 * n_rt * S, group.g * S, (n0, tw // n0, n0, n_rt * tw), n_rt, (tw, n_rt))]
+    # chunk-major (g_img = 1): per row tile (repeat, iteration) its g chunks, n_rt tiles apart; a fill per 64 row tiles (a
+    # shim BD's iteration count)
+    return [AFill(base + (group.k0 * n_rt + j) * S, group.g * S, (n0, tw // n0, n0, n_rt * tw), m, (tw, m))
+            for j in range(0, n_rt, 64) for m in [min(64, n_rt - j)]]
 
 
 def loadr_meta(slot: int) -> np.ndarray:

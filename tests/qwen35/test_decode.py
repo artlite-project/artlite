@@ -73,7 +73,7 @@ class _Phases:
         self.act = 4 << 20
         dev.alloc("ACT", self.act)
         dev.alloc("NORM", 8 * img.tile_bytes)
-        self.ob = 1 << 16  # bytes of a column's outputs
+        self.ob = 1 << (18 if slots == 16 else 16)  # bytes of a column's outputs
         dev.alloc("OUT", COLS * self.ob)
 
     def norm_w(self, name: str) -> np.ndarray:
@@ -137,11 +137,15 @@ class _Phases:
                 nb = 16 * h8 * 4 // PR.XPAY * PR.XB
                 op.loadr_task(seq, c)
                 seq.fill("X", c, dev.address("ACT", loadr + c * nb), nb)
-                op.res_sync(seq, c)
             elif resid is not None:
                 for s in range(S):
                     seq.fill("X", c, dev.address("ACT", loadr + (c * slots + s) * PR.XB), PR.XB)
-            for i, gr in enumerate(groups):
+        if resid is not None and slots == 16:
+            for c in range(COLS):
+                op.res_sync(seq, c)
+        for i, gr in enumerate(groups):  # (per group the columns in turn, as a step: a column's full queue then holds
+            # the transaction on that column's work of one group, not of the phase)
+            for c in range(COLS):
                 if slots == 16 and gr.meta[PR.M_WIN]:  # (before the group's A reads: ``win_tasks``)
                     op.win_tasks(seq, c, region, gr.meta)
                 nbytes, dims = PR.input_fill(gr.K, sp, slots)

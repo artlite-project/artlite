@@ -927,7 +927,9 @@ class DecodeOverlayOperator(ArtcOperator):
         cmds = [ObjectFifo(cmd_ty, name=f"{P}_cmd{c}", depth=2) for c in range(COLS)]
         m_fifos = [ObjectFifo(c_ty, name=f"{P}_M{c}", depth=2) for c in range(COLS)] if self.msg else []
         r_fifos = [ObjectFifo(rr_ty, name=f"{P}_R{c}", depth=2) for c in range(COLS)] if self.relay else []
-        ress = [ObjectFifo(r_ty, name=f"{P}_res{c}", depth=1 if s8 and self.tables else 2) for c in range(COLS)]
+        # (16 slots: one buffer, the helper's partial rows of a row tile's chunks accumulated in it)
+        ress = [ObjectFifo(r_ty, name=f"{P}_res{c}", depth=1 if s8 and self.tables or self.slots == 16 else 2)
+                for c in range(COLS)]
 
         def main_fn(a_f, x_f, c_f, cmd_f, res_f, *rest):
             rest = list(rest)
@@ -1312,7 +1314,7 @@ class DecodeOverlayOperator(ArtcOperator):
         first row tile waits for its windows, so an A read that a full queue holds the transaction on would never
         complete."""
         win = int(meta[M_WIN])
-        assert all(self.rows[b.fmt] <= WIN_FLOATS // 16 for b in region.blocks), [b.fmt for b in region.blocks]
+        assert all(8 <= self.rows[b.fmt] <= WIN_FLOATS // 16 for b in region.blocks), [b.fmt for b in region.blocks]
         nw = region.n_rt * WIN_FLOATS
         if meta[M_FLAGS] & F_RESID:
             R, = {self.rows[b.fmt] for b in region.blocks}

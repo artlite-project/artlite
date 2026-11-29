@@ -81,7 +81,7 @@ from artlite.decode.head import (
 )
 from artlite.decode.image import Block, Region, TileImage, column_rows, gate_up_rows
 from artlite.decode.phases import group_chunks
-from artlite.decode.protocol import C_LEN, NX_PER_NORM, OBJ_K, SLOTS, max_k_of, norm_objects
+from artlite.decode.protocol import C_LEN, NX_PER_NORM, OBJ_K, SLOTS, norm_objects
 from artlite.decode.rotated import RotatedImage, column_groups, copy_inverse, folded
 from artlite.decode.screen import FILE_FORMATS, plane, screened
 from artlite.gguf_model import GGUFFile, QTensor
@@ -142,7 +142,7 @@ class QwenImage(RotatedImage, MoeImage, TileImage):
         MTP drafter, ``draft.DraftImage``); eight: its design runs steps of 8 slots (``overlay.slots_of``), whose code
         pages every format past two: the head screened whatever its file's count of formats (``decode.screen.screened``;
         unsloth's Qwen3.5-9B: its F32 GDN alpha and beta a fourth, BFP16); sixteen: its design runs steps of 16 slots
-        (its K groups of ``max_k_of(16)``: the regions' chunk groups)."""
+        (K groups of ``max_k_of(16)``: every row tile's chunks consecutive)."""
         self.cfg = cfg = cfg or QwenConfig.from_gguf(gguf)
         self.layers = list(range(cfg.num_hidden_layers)) if layers is None else list(layers)
         H, I = cfg.hidden_size, cfg.intermediate_size
@@ -161,7 +161,9 @@ class QwenImage(RotatedImage, MoeImage, TileImage):
             mtp = False  # (a PARO checkpoint's drafters are separate GGUF files)
         # (the overlay's objects: ``OBJ_BYTES`` whatever the file's formats; a file of Q8_0 alone would choose 9792)
         self.slots_k = 16 if sixteen else SLOTS  # (the design whose K groups the chunk groups follow: ``contiguous``)
-        super().__init__(gguf, kc=KC, payload=max_k_of(16) if sixteen else payload(H, cfg.moe),
+        # (16 slots: every row tile's chunks consecutive, whose K groups of 2048 one BD reads, ``phases.a_reads``: a
+        # chunk-major read takes a task per 64 row tiles)
+        super().__init__(gguf, kc=KC, payload=1 << 30 if sixteen else payload(H, cfg.moe),
                          tile_bytes=tile_bytes or OBJ_BYTES, vocab=vocab,
                          tails=TAILS if tails and not cfg.moe else frozenset())
         assert H % (64 * COLS) == 0 and I % (64 * COLS) == 0
