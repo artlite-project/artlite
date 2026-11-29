@@ -283,11 +283,15 @@ class AttnShape:
     memory."""
 
     def __init__(self, cfg: AttnConfig, max_positions: int, *, c_len: int = 64, a_bytes: int = OBJ_BYTES, xpay: int = 4096,
-                 slots: int = SLOTS, spec: AttnSpec = QWEN, passes: int = 1, core_gates: bool = False):
+                 slots: int = SLOTS, spec: AttnSpec = QWEN, passes: int = 1, core_gates: bool = False,
+                 ext: tuple[int, int] | None = None):
         """slots: a step's slots at most (a design of 8: ``one``); spec: the model's attention (``AttnSpec``); passes:
         (one pass) a step's passes at most (the sequences whose slots a step may hold: module docstring); core_gates: a
         dense model's gates in the attention core all the same (its sub-steps of fewer slots: the main core's program
-        memory for other code, a PARO checkpoint's rotations)."""
+        memory for other code, a PARO checkpoint's rotations); ext: (one pass) the bytes of the main core's workspace
+        past its residual and of its sum panels that the core may use (default: a design of 8 slots', ``EXT_W8``,
+        ``EXT_X8``; a design of 16 slots runs this core per part of 8)."""
+        self._ext_sizes = ext
         assert cfg.head_dim == HD and cfg.rope_dims == 2 * ROT and cfg.num_attention_heads % COLS == 0
         self.one = slots == 8  # (module docstring "One pass")
         self.spec = spec
@@ -341,7 +345,7 @@ class AttnShape:
                ("pp", self.ps)]
         self.gate_tab = not self.one and not self.main_gates  # (the sigmoid's table in the core's L1)
         fixed = 2 * self.a_bytes + XB + 2 * self.r_bytes + 64 + STACK + (SIGMOID.table_words().nbytes if self.gate_tab else 0)
-        self.ext_w, self.ext_x = (EXT_W8, EXT_X8) if self.one else (EXT_W, EXT_X)
+        self.ext_w, self.ext_x = (self._ext_sizes or (EXT_W8, EXT_X8)) if self.one else (EXT_W, EXT_X)
         free = {"mw": self.ext_w, "mx": self.ext_x}
         self.ext: dict[str, Addr] = {}
 
@@ -450,13 +454,13 @@ class AttnShape:
         (qa1: octets 1, 2 of three; done with in the tails: qa1 a tail's V pair)."""
         return dict(self._ws)
 
-    def render(self, p: str, *, tail: int, nx_per_norm: int, packed8: bool = False) -> str:
+    def render(self, p: str, *, tail: int, nx_per_norm: int, packed8: bool = False, xslots: int = 8) -> str:
         """nx_per_norm: the design's input objects per norm-weight object; packed8: the main core's inputs packed in a design of
-        8 slots (``decode.protocol.M_SP``)."""
+        8 (xslots: or 16) slots (``decode.protocol.M_SP``)."""
         v = dict(p=p, a=Attr(self.workspace()), at=self.at(tail), QC=self.qc, NPH=self.nph, SETS=self.sets, NO=self.octets, SMAX=self.smax,
                  HD=HD, ND=ND, HOLD=HOLD, PS=self.ps, PO=self.po, REC_K=REC_K, REC_V=REC_V, ROWS_B=ROWS_B, eps=repr(self.eps),
                  C_LEN=self.c_len, META=META, NX_PER_NORM=nx_per_norm, OBJ=self.a_bytes, PAIR_K=2 * REC_K, NO_OBJ=32 * self.qc,
-                 GATE_MAIN=self.main_gates, PACKED8=packed8, ROUNDS=self.rounds, NORMS=self.spec.norms,
+                 GATE_MAIN=self.main_gates, PACKED8=packed8, XS=xslots, ROUNDS=self.rounds, NORMS=self.spec.norms,
                  GATE_HEAD=self.spec.gate == "head", WINDOW=self.spec.window, BRANCH=self.spec.branch,
                  KIND_SWA=KIND_SWA, LOG2E16=repr(float(np.float32(math.log2(math.e) / 16))),
                  SPLIT_ROUND=SPLIT_ROUND, SPLIT_NOREC=SPLIT_NOREC,

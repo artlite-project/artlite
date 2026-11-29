@@ -72,7 +72,7 @@ class GdnTransfers:
 
     def build(self, seq: Sequence, st: Step, L: int, S: int) -> None:
         """gdn_in and the GDN step of layer L."""
-        if self.ov.sequences > 1:
+        if self.ov.sequences > 1 or self.ov.SLOTS == 16:  # (16 slots: a chain per part of 8)
             self._chains(seq, st, L, S)
         elif self.ov.g8:
             self._chunkwise(seq, st, L, S, wide=True)
@@ -316,8 +316,8 @@ class GdnTransfers:
                 rg = next(r for r in ov.inp[phase] if r.k0 <= e < r.k0 + r.K)
                 assert rg.staged, phase
                 x = rg.off + rg.x0 + cell * ((e - rg.k0) // 8)
-                kb = cell // 8  # (words of a k block)
-                at = seq.drain("D", c, dev.address("ACT", x + 16 * a), gdn.D_BYTES // 2, (kb, gdn.D // 8, 2 * kb, 2 * kb * gdn.D // 8))[0]
+                kw, cw = 4 * sh.slots, cell // 4  # (words of the core's k block [slot 8][8]; of a cell)
+                at = seq.drain("D", c, dev.address("ACT", x + 16 * a), gdn.D_BYTES // 2, (kw, gdn.D // 8, cw, cw * gdn.D // 8))[0]
                 rec(at, u, ChainBD.OUT, x)
                 if h == last:
                     o = pay(c, gdn.H_SLOT) + gdn.H_DN

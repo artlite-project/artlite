@@ -385,10 +385,11 @@ class AttentionSteps:
                 sp = ov._sp(S, (L, out))
                 at, left, _ = ov.x_slot((L, out), attn.HD * h0, S)
                 assert left >= 4 * sp * 128 * nh
-                sw, m = 4 * sp, sp if ash.one else n  # (words of an x k block: [slot sp][8] bf16; the slots out)
+                # (words of an x k block: [slot sp][8] bf16; the slots out: one pass, an octet's rows)
+                sw, m = 4 * sp, ash.sub1 if ash.one else n
                 if ov.staged((L, out)):  # (a pass's octets from its first slot on: a k block's into its cell)
                     hd = seq.drain("C", c, dev.address("ACT", at + 16 * a), 16 * m * 32 * nh,
-                                   (sw, 32 * nh, 2 * sw, 2 * sw * 32 * nh))
+                                   (4 * m, 32 * nh, 2 * sw, 2 * sw * 32 * nh))
                     self._span(st, hd[0], u, at, 16, fixed=True)
                 else:
                     seq.drain("C", c, dev.address("ACT", at + 16 * a), 16 * m * 32 * nh,

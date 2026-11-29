@@ -344,10 +344,11 @@ class Gdn8(GdnShape):
         assert out["vh"] + 2 * 24 * D + D_BYTES // 2 <= out["size"], out
         return out
 
-    def render(self, p: str) -> str:
+    def render(self, p: str, xslots: int = 8) -> str:
+        """xslots: the main cores' slots (a design of 16 runs this core per part of 8: the input objects it skips)."""
         strict, lower = mask64(lambda t, j: j < t), mask64(lambda t, j: j <= t)
         return _SRC8.render(p=p, g=Attr(self.workspace()), gm=MATH, HC=self.hc, D=D, C_LEN=self.c_len, META=self.meta,
-                            SMAX=self.slots, eps=repr(self.eps), rs=bf16_hilo(1 / math.sqrt(D)),
+                            SMAX=self.slots, XS=xslots, eps=repr(self.eps), rs=bf16_hilo(1 / math.sqrt(D)),
                             H_AB=H_AB, H_PRM=H_PRM, H_DN=H_DN, HS_OFF=HS8_AT - GWS_AT, HB_V=HB_V, HB_K=HB_K, HB_Q=HB_Q, HB_R=HB_R,
                             PAN=PANEL_BYTES, strict=f"{strict:016X}", lower=f"{lower:016X}", L_HRDY=L_HRDY, L_HDONE=L_HDONE,
                             TAB=SILU_TAB, **consts())

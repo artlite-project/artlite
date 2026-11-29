@@ -64,7 +64,7 @@ from artlite.decode import gemv
 from artlite.decode import phases as mp
 from artlite.decode.attn256 import F_ATT, M_ALANE, M_AMASK, M_BRANCH
 from artlite.decode.attn256_steps import AttentionSteps, pass_subs
-from artlite.decode.design import PG_ONE_CHANNEL
+from artlite.decode.design import PG_ONE_CHANNEL, WIN_FLOATS
 from artlite.decode.model import CacheRows, ModelOverlay, Snapshot, StepKey, host_bytes, paged_formats
 from artlite.decode.protocol import (
     F_EMITR,
@@ -76,14 +76,15 @@ from artlite.decode.protocol import (
     M_FLAGS,
     M_SKIP,
     M_SP,
+    M_WIN,
     M_XC0,
-    MAX_K,
     META,
     NX_PER_NORM,
     OBJ_K,
     XB,
     XPAY,
     interleave,
+    max_k_of,
 )
 from artlite.decode.screen import Screen, Screened
 from artlite.decode.step import Part
@@ -129,6 +130,17 @@ def runs_eight(cfg: QwenConfig, fmts: set[str]) -> bool:
     """Whether a model's formats run on the design of 8 slots: a dense model whose formats' GEMV does (what a model of
     several sequences takes, whatever ``slots_of`` prefers for one: a GDN chain per sequence is that design's)."""
     return not cfg.moe and all(gemv.supported(f, 4, 8) for f in fmts)
+
+
+# (a design of 16 slots: the attention core's regions in the main core's memory, its workspace past the residual's place
+# and its sum panels, all of them: ``attn256.AttnShape``'s ext)
+EXT16 = (16384, 7680)
+
+
+def rows_bytes(img: QwenImage) -> int:
+    """(a design of 16 slots) Its memtile's rows buffer: a window a row tile of the widest region of the layers
+    (``decode.design``'s "Row windows (16 slots)")."""
+    return max((r.n_rt for r in img.regions if r.layer >= 0), default=0) * 4 * WIN_FLOATS
 
 
 def chunk_of(cfg: QwenConfig) -> bool:
@@ -177,11 +189,16 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         """slots: a step's token slots at most (default ``slots_of``, ``drafts``: whether a drafter's steps of several
         tokens run, default: whether the file has its own MTP layer); taps: a DFlash2 drafter's (a PARO checkpoint's: the
         layers whose input goes out as a plain copy too, ``paro_steps``; the image's ``taps``)."""
+        if slots == 16 and image is None and weights is None:  # (its K groups of 2048: every row tile's chunks
+            # consecutive, inputs of half a chunk padded: ``QwenImage``'s sixteen)
+            image = QwenImage(gguf, layers=layers, vocab=vocab, sixteen=True, tails=False)
         super().__init__(gguf, layers=layers, vocab=vocab, weights=weights, image=image, sequences=sequences)
         cfg, img = self.cfg, self.image
         self.paro = img.paro  # (a PARO checkpoint's rotated inputs: ``paro_steps``)
         self.taps = tuple(L for L in taps if L in self.layers) if self.paro else ()
         assert set(self.taps) <= set(img.taps), (self.taps, img.taps)
+        if slots == 16 and (cfg.moe or self.paro or not runs_eight(cfg, img.formats() | set(formats))):
+            raise ValueError("a design of 16 slots: a dense model whose formats run on the design of 8 slots")
         if self.paro and (slots not in (None, 4, 8) or (slots == 8 and cfg.moe)):
             raise ValueError("a PARO checkpoint: a design of 4 slots (a dense model's: 8)")
         fmts = img.formats() | set(formats)
@@ -194,17 +211,20 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         # against 3.47 on 4)
         slots = slots or (8 if (sequences > 1 or getattr(img, "eight", False)) and runs_eight(cfg, fmts) else
                           slots_of(cfg, fmts, self.paro or (bool(cfg.nextn_layers) if drafts is None else drafts)))
-        if sequences > 1 and (slots != 8 or cfg.moe):  # (a GDN chain per sequence: the core whose rows come through DDR)
+        if sequences > 1 and (slots not in (8, 16) or cfg.moe):  # (a GDN chain per sequence: the core whose rows come through DDR)
             raise ValueError(f"{sequences} sequences: a dense model whose formats run on the design of 8 slots "
                              f"(``runs_eight``: its tile formats, a screened LM head's plane among them)")
         if sequences > 8:
             raise ValueError(f"{sequences} sequences: a step has 8 slots, a sequence each at most")
         att = [cfg.attention[L] for L in self.layers]
-        self.gsh = gdn.GdnShape(cfg, slots=slots, chunk=chunk_of(cfg), parts=self.paro and slots == 4) \
+        # (a design of 16 slots: the GDN and attention cores of 8, a step's GDN chain and attention pass per part of 8)
+        self.gsh = gdn.GdnShape(cfg, slots=min(slots, 8), chunk=chunk_of(cfg), parts=self.paro and slots == 4) \
             if not all(att) else None
         # (a PARO checkpoint's: the gates in the attention core, the main core's program memory for the rotations and a
         # page of the formats: the 27B's int5)
-        self.ash = attn.AttnShape(cfg, max_positions, a_bytes=img.tile_bytes, slots=slots, passes=sequences,
+        self.ash = attn.AttnShape(cfg, max_positions, a_bytes=img.tile_bytes, slots=min(slots, 8),
+                                  passes=max(sequences, 2 if slots == 16 else 1),
+                                  **({"ext": EXT16} if slots == 16 else {}),
                                   core_gates=self.paro) if any(att) else None
         self.max_positions = self.ash.max_positions if self.ash else max_positions
         self.AHEAD = self.STEPS_AHEAD and slots == 4 and self.ash is not None
@@ -218,7 +238,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         tiles = {f: sum(len(b.rows[0]) for r in img.regions for b in r.blocks if b.fmt == f) for f in fmts}
         paged = paged_formats(gguf, fmts, wide=cfg.moe and max(img.R[f] for f in fmts) > 16, rot=self.paro,
                               nbytes=tiles if self.paro else None)  # (PARO: its image's rows, not the file's F16 tensors)
-        if slots == 8 and len(fmts) > 2:  # (a design of 8 slots holds two formats' kernels: Qwen3.5 9B's three
+        if slots >= 8 and len(fmts) > 2:  # (a design of 8 slots holds two formats' kernels: Qwen3.5 9B's three
             # overflow the main core's program by 0.7 KB, and one of them beside a page slot leaves the slot 0.1 KB
             # short of a page; past two, every format is a page, a screened head's plane among them)
             paged = tuple(sorted(fmts))
@@ -226,16 +246,17 @@ class QwenOverlay(ParoSteps, ModelOverlay):
                                       **({"rot": True} if self.paro else {}),
                                       eps=cfg.rms_norm_eps, gdn=self.gsh, attn=self.ash,
                                       moe=(cfg.n_experts, cfg.n_experts_used) if cfg.moe else None,
-                                      max_k=MOE_MAX_K if cfg.moe else MAX_K,
+                                      max_k=MOE_MAX_K if cfg.moe else max_k_of(slots),
                                       paged=paged,
                                       slots=slots, bcast=slots == 8, gu_win=gu_win, split=img.split,
+                                      **({"rows_bytes": rows_bytes(img)} if slots == 16 else {}),
                                       pairs=not cfg.moe and any(b.pairs for r in img.regions for b in r.blocks),
                                       tails=any(r.half for r in img.regions),
                                       tail_pairs=any(b.pt for r in img.regions for b in r.blocks))
-        self.g8 = self.gsh is not None and slots == 8  # (the GDN core of 8 slots: ``gdn``'s "8 slots")
+        self.g8 = self.gsh is not None and self.gsh.slots == 8  # (the GDN core of 8 slots: ``gdn``'s "8 slots")
         self.g4 = self.gsh is not None and slots == 4 and self.gsh.chunk  # (chunkwise of 4: ``gdn``'s "Chunkwise", "4 slots")
         self.blocks = self.g4 or self.g8  # (a chunkwise core: the states at the ends of blocks of 8 positions, ``GdnCursor.half``)
-        self.flags = FLAGS | ({"gdn_in": F_NORM | F_GIN} if slots == 8 else {})
+        self.flags = FLAGS | ({"gdn_in": F_NORM | F_GIN} if self.g8 else {})
         self._curs = [GdnCursor() for _ in range(sequences)]  # (the GDN layers' lazy commit and blocks, per sequence: ``cur``)
         # (chunkwise) whether the step's chain ends its block: its state panels drain (``_variant``); a step of several
         # sequences: every chain does (``_step_parts``)
@@ -266,7 +287,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             return self.paro_groups(L, name, S)
         out = mp.groups(self.image.region(L, name), self.flags[name], S, block_flags=MOE_BLOCKS if name == "moe_in" else None,
                         f32_ab=name == "gdn_in" and self.g8, slots=self.SLOTS)
-        if self.op.packed and self.SLOTS == 8:  # (the input's slots per k block, the host's per phase)
+        if self.op.packed and self.SLOTS >= 8:  # (the input's slots per k block, the host's per phase)
             for g in out:
                 g.meta[M_SP] = self._sp(S, (L, name))
         return out
@@ -308,13 +329,14 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         cfg = self.cfg
         self._layout = dict.fromkeys(("ACT", "NORM", "GOBJ", "GSTATE", "KV", "GHDR"), 0)
         take = self._take
-        self.loadr = take("ACT", COLS * self.SLOTS * XB)  # [column][slot]
+        self.loadr = take("ACT", COLS * self.n_loadr * XB)  # [column][slot] (16 slots: [column][object], ``n_loadr``)
         if self.paro:  # (rot_down's padding groups' outputs: ``decode.rotated.sink_out``)
             self.rot_sink = take("ACT", 2 * self.SLOTS * QwenImage.down_slice(self.cfg))
         for L, name in self._phases():  # (the GDN step's outputs' x (gdn_out's, PARO's rot_g): the GDN pads' sink past
             # it; several sequences: the x that the attention's passes and the GDN chains write staged)
             sink = 2 * self.SLOTS if name == ("rot_g" if self.paro else "gdn_out") else 0
-            staged = self.sequences > 1 and name in (("rot_o", "rot_g") if self.paro else ("attn_out", "gdn_out"))
+            staged = (self.sequences > 1 or self.SLOTS == 16) and name in (("rot_o", "rot_g") if self.paro else
+                                                                           ("attn_out", "gdn_out"))
             if self.rot_kind(name) is not None:
                 self._add_rot_inputs((L, name), extra=sink, staged=staged)
                 continue
@@ -445,7 +467,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         norm = self._f32(f"blk.{L}.ssm_norm.weight")
         m = np.zeros(META, np.int32)
         # (several sequences: the header also gives the core its chain's words, ``GdnTransfers.set_words``)
-        m[M_FLAGS], m[M_SKIP] = F_GDN | (F_GIN if self.sequences > 1 else 0), sh.n_objects - 1
+        m[M_FLAGS], m[M_SKIP] = F_GDN | (F_GIN if self.sequences > 1 or self.SLOTS == 16 else 0), sh.n_objects - 1
         if self.g8:  # (the helper's requests per step: ``gdn``'s ``hgdn``, its heads' and the step's end)
             m[M_HPAN] = sh.hc + 3
         for c in range(COLS):
@@ -519,12 +541,17 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             return
         dev, (L, name) = self.dev, phase
         region = self.image.region(L, name)
-        gr = mp.groups(region, FLAGS[name], 1)[gi]
+        gr = mp.groups(region, self.flags[name], 1, slots=self.SLOTS)[gi]
+        s16 = self.SLOTS == 16  # (every K group normed, by its k range's norm-weight objects; its row windows' memtile
+        # tasks first: ``decode.design``'s "Row windows (16 slots)")
         for c in range(COLS):
-            if gi == 0 and FLAGS[name] & F_NORM:  # (object n: T bytes from weight 4096 n on)
+            if s16 and gr.meta[M_WIN]:
+                self.op.win_tasks(seq, c, region, gr.meta)
+            if (gi == 0 or s16) and FLAGS[name] & F_NORM:  # (object n: T bytes from weight 4096 n on)
                 key = (-1, "output_norm") if L < 0 else (L, NORMS[name])
-                seq.fill("A", c, dev.address("NORM", self.norm_off[key]), self.n_norm * self.T,
-                         (self.T // 16, 4, self.T // 16, NX_PER_NORM * OBJ_K // 2))
+                nw = NX_PER_NORM * OBJ_K  # (weights of an object)
+                seq.fill("A", c, dev.address("NORM", self.norm_off[key] + 2 * region.kc * gr.k0),
+                         -(-gr.K // nw) * self.T if s16 else self.n_norm * self.T, (self.T // 16, 4, self.T // 16, nw // 2))
             for o, n, dims, rep, it in mp.a_reads(region, c, gr):
                 seq.fill("A", c, dev.address("W", o), n, dims, rep, it)
 
@@ -573,8 +600,11 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         st = Step(S, subs, b=b)
         if self.moe:  # (the control packets' route; the routing's shim locks)
             self.moe_steps.route(seq)
-        for c in range(COLS):
-            seq.fill("X", c, dev.address("ACT", self.loadr + c * self.SLOTS * XB), S * XB)
+        for c in range(COLS):  # (16 slots: the residual into the memtile, ``decode.design``'s loadr_task)
+            if self.SLOTS == 16:
+                self.op.loadr_task(seq, c)
+            n = self.n_loadr if self.SLOTS == 16 else S
+            seq.fill("X", c, dev.address("ACT", self.loadr + c * self.n_loadr * XB), n * XB)
         runs = self._runs(lm) if self.image.column_major else []
         if runs:
             self._weight_run(seq, runs[0])
@@ -695,7 +725,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             if self.vring.from_prefill & set(self.fatt):
                 return False
             rope = np.repeat(int(self.rope[p - 1].max()) + 1 + np.arange(st.S, dtype=self.rope.dtype)[:, None], 3, 1)
-        if self.sequences > 1:
+        if self.sequences > 1 or self.SLOTS == 16:
             return self._set_parts(st, (Part(self.seq, p, st.S),))
         if self.blocks:
             self.gdn_steps.patch_panels(st, p)
@@ -708,7 +738,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         """``_set_position`` of a step of several sequences' slots (or of one sequence of an overlay of several): each
         GDN chain's transfers in its sequence's buffers and its slots (``GdnTransfers.patch_chains``), each
         attention's passes (``AttentionSteps.set_parts``) with their sequences' ``rope`` rows."""
-        assert not ahead and self.sequences > 1, parts
+        assert not ahead and (self.sequences > 1 or self.SLOTS == 16), parts
         if self.gobj:
             self.gdn_steps.patch_chains(st, parts)
         if self.ash is not None:
@@ -782,6 +812,14 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         assert 1 <= S <= self.SLOTS
         if isinstance(position, tuple):
             return self._step_parts(x, position, logits)
+        if self.SLOTS == 16:  # (a step of the selected sequence as its parts of 8 slots: a GDN chain, an attention pass
+            # each)
+            assert branch is None and S <= 8, "a design of 16 slots: steps of one part (8 slots) for now"
+            self.conv.for_decode(position)
+            out = self._step_parts(x, (Part(self.seq, position, S),), logits)
+            if commit:
+                self.accept(S)
+            return out
         assert branch is None or self.sequences == 1, "a branching step: a model of one sequence"
         cur = self.cur
         assert cur.committed or cur.accepted, "accept() the previous lazy step's tokens first"
@@ -829,7 +867,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         there (``GdnTransfers.set_chain_words``): its state's update into the half the next block starts from, which
         that block's real end writes again (0.7 ms a chain of the 27B's step of 325 ms)."""
         S = x.shape[0]
-        assert self.sequences > 1 and sum(q.n for q in parts) == S, parts
+        assert (self.sequences > 1 or self.SLOTS == 16) and sum(q.n for q in parts) == S, parts
         keep = np.arange(S)  # (the caller's rows in the step's)
         pad = self.SLOTS - S if len(parts) > 1 else 0
         fit = [i for i, q in enumerate(parts) if q.position + q.n + pad <= self.max_positions] if pad else []

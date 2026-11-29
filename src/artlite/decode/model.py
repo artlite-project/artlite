@@ -49,6 +49,7 @@ from .protocol import (
     META,
     STAGED_X,
     XB,
+    XPAY,
     input_fill,
     interleave,
     packed_slots,
@@ -277,6 +278,12 @@ class ModelOverlay:
         """Token slots of a step at most (the design's)."""
         return self.op.slots
 
+    @property
+    def n_loadr(self) -> int:
+        """A column's F_LOADR objects of a step: one a slot (a design of 16 slots: its residual slice [slot 16][H / 8]
+        fp32 in payloads, ``phases.loadr16``)."""
+        return 16 * 4 * (self.H // COLS) // XPAY if self.SLOTS == 16 else self.SLOTS
+
     def _tap(self, L: int) -> tuple[int, str]:
         """The input region whose x is layer L's tap (``tap_x``): its first phase's (for a rotated overlay, a separate plain
         copy: ``decode.rotated``)."""
@@ -331,7 +338,7 @@ class ModelOverlay:
         an input of the design's slots per k block that several producers write)."""
         r = self.image.region(*phase)
         regs = []
-        for k0, g in mp.group_chunks(r):
+        for k0, g in mp.group_chunks(r, self.SLOTS):
             K = mp.group_K(r, k0, g)
             n = staged_region_bytes(K, self.SLOTS) if staged else post_region_bytes(K) if post else region_bytes(K, self.SLOTS)
             regs.append(InputRegion(self._take("ACT", n + extra * K), k0 * r.kc, K, post, staged,
@@ -380,8 +387,8 @@ class ModelOverlay:
         dev.alias = self._alias()
         act = dev.view("ACT")
         for c in range(COLS):
-            for s in range(self.SLOTS):
-                act[self.loadr + (c * self.SLOTS + s) * XB:][:4 * META] = mp.loadr_meta(s).view(np.uint8)
+            for s in range(self.n_loadr):
+                act[self.loadr + (c * self.n_loadr + s) * XB:][:4 * META] = mp.loadr_meta(s).view(np.uint8)
         self._load()
         dev.flush("ACT")
         if (store := self.op.page_store()) is not None:  # (paged formats: their pages loadable before every dispatch)
@@ -674,10 +681,16 @@ class ModelOverlay:
 
     def _write_loadr(self, x: np.ndarray) -> None:
         """The slots' residual slices (F_LOADR payloads, fp32) of x (S, hidden) fp32."""
-        S, h8 = x.shape[0], self.H // COLS
-        lr = self.dev.view("ACT")[self.loadr:self.loadr + COLS * self.SLOTS * XB].reshape(COLS, self.SLOTS, XB)
-        lr[:, :S, 4 * META:4 * META + 4 * h8] = x.reshape(S, COLS, h8).transpose(1, 0, 2).view(np.uint8).reshape(COLS, S, -1)
-        self.dev.flush("ACT", self.loadr, COLS * self.SLOTS * XB)
+        S, h8, n = x.shape[0], self.H // COLS, self.n_loadr
+        lr = self.dev.view("ACT")[self.loadr:self.loadr + COLS * n * XB].reshape(COLS, n, XB)
+        if self.SLOTS == 16:  # (per column [slot 16][H / 8], the slots past S zero)
+            res = np.zeros((COLS, 16, h8), np.float32)
+            res[:, :S] = x.reshape(S, COLS, h8).transpose(1, 0, 2)
+            lr[:, :, 4 * META:] = res.reshape(COLS, n, XPAY // 4).view(np.uint8)
+        else:
+            lr[:, :S, 4 * META:4 * META + 4 * h8] = \
+                x.reshape(S, COLS, h8).transpose(1, 0, 2).view(np.uint8).reshape(COLS, S, -1)
+        self.dev.flush("ACT", self.loadr, COLS * n * XB)
 
     def _write_input(self, rg: InputRegion, xi: np.ndarray) -> None:
         """A plain input's x (``protocol.interleave``, as bytes) -> the x of its (first) K group's region."""

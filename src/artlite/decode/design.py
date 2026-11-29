@@ -292,6 +292,9 @@ ROWS_AT = 0x20000
 # (16 slots) the memtile lock of the rows buffer's tasks (``win_tasks``): a group's windows written (its window-out task
 # releases it, the next group's window-in task acquires it)
 ML_DONE = 63
+# (16 slots) the memtile lock of the residual's writers (``loadr_task``, a residual phase's last group: release) and the
+# next one's first access (acquire), one at a time: initially 1, each step's F_LOADR task takes it first
+ML_RES = 62
 # (8 slots) the main core's activation table (SiLU's, GELU's), its two copies in regions 0, 3 of the helper's memory: the
 # room of a second X object (``ACT8_PAGED``: the second one under the pager's state, a paged design without gather tables)
 ACT8_AT = (0x0800, 0xF9C0)
@@ -408,7 +411,7 @@ class DecodeOverlayOperator(ArtcOperator):
         as row groups; their input's last chunk the tail's super-blocks repeated, ``hinput``; a states design's, row-group
         tiles of every format)."""
         assert slots in (4, 8, 16) and (slots == 4 or not (post or pli or tok or moe)), slots
-        assert slots != 16 or not (rot or states or split or pairs or tails or qtails or rg or units or a_bcast), \
+        assert slots != 16 or not (rot or states or split or pairs or tails or qtails or rg or units), \
             "designs of 16 slots: dense, plain features (``decode.design``'s \"Designs of 16 slots\")"
         assert not rot or (post or hidden // COLS % ROT_GROUP == 0), \
             "rotated inputs: residual slices of whole rotation groups (a post design's: R phases)"
@@ -590,8 +593,9 @@ class DecodeOverlayOperator(ArtcOperator):
 
     @property
     def hs_bytes(self) -> int:
-        """The helper's scratch: its GEMV scratch and a K group's 16-k sums (fp32: 8 slots' 2 MAX_K bytes)."""
-        return max(gemv.scr_bytes(self.ls), self.max_k * self.slots // 4 if self.slots == 16 else MAX_K * self.slots // 4)
+        """The helper's scratch: its GEMV scratch and a K group's 16-k sums (fp32: 8 slots' 2 MAX_K bytes; 16 slots: two
+        lanes' of 2048, as much as 8 slots', which the GDN core of 8 shares)."""
+        return max(gemv.scr_bytes(self.ls), MAX_K * self.ls // 4)
 
     @property
     def hres_bytes(self) -> int:
@@ -1306,8 +1310,8 @@ class DecodeOverlayOperator(ArtcOperator):
     def win_tasks(self, seq: object, col: int, region: object, meta: np.ndarray) -> None:
         """(16 slots) The memtile tasks of a K group's row windows (its metadata's ``M_WIN``) on column ``col``'s row tiles
         of the region (tiles of at most 16 rows: a window's), each one BD over all of them: W_IN the windows the earlier
-        groups wrote (after ML_DONE; a residual phase's first group: the residual's, after ``res_sync``), W_OUT the
-        group's own (then ML_DONE; not a residual phase's last). A group that reads and writes them reads each window
+        groups wrote (after ML_DONE; a residual phase's first group: the residual's, after its last writer, ML_RES),
+        W_OUT the group's own (then ML_DONE; a residual phase's last: ML_RES). A group that reads and writes them reads each window
         before it overwrites it (the helper's buffers run ahead), a residual phase's in place: its windows' rows of the
         residual [slot][H / 8] (``res_at``), [g 2][slot 16][r 8] of rows R t .. R t + 15 (R the tile's rows; past them
         the rows are zero, so that an overlapping window rewrites what it read). Pushed before the group's A reads: its
@@ -1322,24 +1326,20 @@ class DecodeOverlayOperator(ArtcOperator):
         else:
             assert 4 * nw <= self.rows_bytes, (region.n_rt, self.rows_bytes)
             at, dims = ROWS_AT, None
-        lock = (txn.mem_lock(ML_DONE), 1)
+        done, res = (txn.mem_lock(ML_DONE), 1), (txn.mem_lock(ML_RES), 1)
         if win & W_IN:
             seq.mem_task(col, txn.MM2S, WIN_MT_OUT, self.WIN_BDS[WIN_MT_OUT],
-                         txn.mem_bd_words(addr=at, nwords=nw, dims=dims, acquire=None if win & W_HEAD else (*lock, True)))
+                         txn.mem_bd_words(addr=at, nwords=nw, dims=dims, acquire=(*(res if win & W_HEAD else done), True)))
         if win & W_OUT:
             seq.mem_task(col, txn.S2MM, WIN_MT_IN, self.WIN_BDS[WIN_MT_IN],
-                         txn.mem_bd_words(addr=at, nwords=nw, dims=dims, release=None if win & W_RES else lock))
+                         txn.mem_bd_words(addr=at, nwords=nw, dims=dims, release=res if win & W_RES else done))
 
     def loadr_task(self, seq: object, col: int) -> None:
-        """(16 slots) The memtile task that writes the residual from the main core's F_LOADR objects (``loadr_objects``)
-        into ``res_at``; ``res_sync`` before a residual phase reads it."""
+        """(16 slots) The memtile task that writes the residual from the main core's F_LOADR objects (``phases.loadr16``)
+        into ``res_at``, after the last writer of the previous step's (ML_RES)."""
+        res = (txn.mem_lock(ML_RES), 1)
         seq.mem_task(col, txn.S2MM, WIN_MT_IN, self.WIN_BDS[WIN_MT_IN],
-                     txn.mem_bd_words(addr=self.res_at, nwords=16 * self.h8))
-
-    def res_sync(self, seq: object, col: int) -> None:
-        """(16 slots) Wait for the column's residual writes (its window-out tasks so far: a residual phase's first group
-        reads the residual without a lock)."""
-        seq.mem_sync(col, txn.S2MM, WIN_MT_IN)
+                     txn.mem_bd_words(addr=self.res_at, nwords=16 * self.h8, acquire=(*res, True), release=res))
 
     def _windows(self, c: int, win_ty: type) -> list[Buffer]:
         """(16 slots) Column c's row windows (module docstring "Row windows (16 slots)"): the main core's two window-out buffers and
@@ -1359,7 +1359,8 @@ class DecodeOverlayOperator(ArtcOperator):
             bufs.append(Buffer(np.ndarray[(self.rows_bytes // 4,), f32], tile=mem, name=f"{P}_rows{c}", address=ROWS_AT))
         self._win_probe.append((mem, f_out, f_in, bufs))
         self._flows += [f_out, f_in]
-        self._locks += [oe, of_, ie, if_] + [Lock(mem, lock_id=ML_DONE, init=0, name=f"{P}_wml{c}")]
+        self._locks += [oe, of_, ie, if_, Lock(mem, lock_id=ML_DONE, init=0, name=f"{P}_wml{c}"),
+                        Lock(mem, lock_id=ML_RES, init=1, name=f"{P}_wmr{c}")]
 
         def part(i: int) -> TAP:
             return TAP((2 * WIN_FLOATS,), i * WIN_FLOATS, [WIN_FLOATS], [1])

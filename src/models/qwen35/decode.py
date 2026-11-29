@@ -73,29 +73,31 @@ class QwenDecodeOperator(Attn256DecodeOperator):
                  gdn: GD.GdnShape | None = None, attn: AT.AttnShape | None = None, moe: tuple[int, int] | None = None,
                  max_k: int = MAX_K, paged: tuple[str, ...] = (), win: str = "", slots: int = SLOTS,
                  bcast: bool = False, gu_win: bool = False, pairs: bool = False, split: bool = False,
-                 tails: bool = False, tail_pairs: bool = False, rot: bool = False):
+                 tails: bool = False, tail_pairs: bool = False, rot: bool = False, rows_bytes: int = 0):
         """moe: (experts, experts per token) of an MoE model (``decode.design``'s "MoE"; its router's BFP16 tiles),
         max_k: the K of a phase's group at most; paged: formats whose kernels are code pages (``decode.model.paged_formats``:
         a drafter's Q4_0 beside the model's three); slots: a step's token slots at most (4, 8); bcast: phase inputs on
         one broadcast stream (``decode.design``); gu_win: gate / up tiles of other than 16 rows (``decode.design``);
         pairs: a dense model's F32 alpha planes; split: gate / up blocks of two formats; tails, tail_pairs: half
         regions' inputs and their pairs of row tiles (``decode.design``); rot: rotated inputs (a PARO checkpoint's:
-        ``paro_steps``)."""
-        assert all(gemv.supported(f, 4, slots) for f in rows) and tile_bytes == AT.OBJ_BYTES, rows
-        assert gdn is None or (gdn.c_len == C_LEN and gdn.xpay == XPAY and gdn.meta == META and gdn.slots == slots)
+        ``paro_steps``); rows_bytes: (16 slots) the memtile's rows buffer (``decode.design``)."""
+        assert all(gemv.supported(f, 4, min(slots, 8)) for f in rows) and tile_bytes == AT.OBJ_BYTES, rows
+        # (a design of 16 slots: the GDN core of 8, a chain per part of a step: ``overlay``)
+        assert gdn is None or (gdn.c_len == C_LEN and gdn.xpay == XPAY and gdn.meta == META and gdn.slots == min(slots, 8))
         self.gdn = gdn
-        if gdn is not None and slots == 8:  # (the helper computes the v heads' constants: gdn's ``vhead``)
+        if gdn is not None and gdn.slots == 8:  # (the helper computes the v heads' constants: gdn's ``vhead``)
             self.help_flag, self.help_word = F_GDN, M_HPAN
         self._gws: dict[int, Buffer] = {}
         self._tabs: list[Buffer] = []
         self.msg = gdn is not None and slots == 4
         super().__init__(attn=attn, hidden=hidden, rows=rows, tile_bytes=tile_bytes, eps=eps, nsb=4, moe=moe, max_k=max_k,
-                         paged=paged, win=win, slots=slots, packed=slots == 8, bcast=bcast, gu_win=gu_win, pairs=pairs,
-                         split=split, tails=tails, tail_pairs=tail_pairs,
+                         paged=paged, win=win, slots=slots, packed=slots >= 8, bcast=bcast, gu_win=gu_win, pairs=pairs,
+                         split=split, tails=tails, tail_pairs=tail_pairs, rows_bytes=rows_bytes,
                          **({"rot": True, "norm_objs": False} if rot else {}))  # (``paro_steps``: the LM head's copy too)
 
     def _extra_src(self, p: str) -> str:
-        return (self.gdn.render(p) if self.gdn is not None else "") + super()._extra_src(p)
+        gdn = (self.gdn.render(p, xslots=self.slots) if self.slots == 16 else self.gdn.render(p)) if self.gdn is not None else ""
+        return gdn + super()._extra_src(p)
 
     @property
     def d_cols(self) -> list[int]:

@@ -47,7 +47,8 @@ class Attn256DecodeOperator(DecodeOverlayOperator):
         W = self.workspace()  # (the main core's: its regions past the residual, idle in an attention sub-step)
         assert W["size"] - W["inv"] >= self.attn.ext_w and self.xs_bytes >= self.attn.mx_bytes, W
         assert not self.gate or self.xp_bytes >= 2 * self.attn.rows * AT.HD  # (the gate table in the helper's xp)
-        return self.attn.render(p, tail=W["inv"], nx_per_norm=self.nx_per_norm, packed8=self.packed and self.slots == 8)
+        return self.attn.render(p, tail=W["inv"], nx_per_norm=self.nx_per_norm, packed8=self.packed and self.slots >= 8,
+                                xslots=self.slots)
 
     def _extra_workers(self, s: _Streams) -> tuple[list[Worker], list[tuple[int, ObjectFifo]]]:
         workers: list[Worker] = []

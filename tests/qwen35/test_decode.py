@@ -140,9 +140,6 @@ class _Phases:
             elif resid is not None:
                 for s in range(S):
                     seq.fill("X", c, dev.address("ACT", loadr + (c * slots + s) * PR.XB), PR.XB)
-        if resid is not None and slots == 16:
-            for c in range(COLS):
-                op.res_sync(seq, c)
         for i, gr in enumerate(groups):  # (per group the columns in turn, as a step: a column's full queue then holds
             # the transaction on that column's work of one group, not of the phase)
             for c in range(COLS):
