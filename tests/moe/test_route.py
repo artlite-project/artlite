@@ -4,7 +4,7 @@ union over the columns, the control packets of a column's items."""
 import numpy as np
 import pytest
 
-from artlite import txn
+from artlite import _native, txn
 from artlite.decode.model import ModelOverlay
 from artlite.moe import route as MR
 from artlite.operators.design import COLS
@@ -88,6 +88,31 @@ def test_top_k_bias(n: int) -> None:
     for s in range(16):
         top = np.argsort(-keys[s].astype(np.float64), kind="stable")[:8]
         assert ids[s].tolist() == top.tolist()
+
+
+@pytest.mark.parametrize("n", [16, 5000])
+def test_top_k_bias_pair(n: int) -> None:
+    """Fused strided ``moe_route_bias_pair`` matches ``top_k_bias(lg1 + lg2)`` bit-for-bit and rejects NaN logits."""
+    rng = np.random.default_rng(2)
+    pitch, col_off, per_col, E, k = 40, 8, 16, 128, 8
+    row = COLS * pitch
+    lg1 = rng.standard_normal((n, COLS, pitch), dtype=np.float32) * 2
+    lg2 = rng.standard_normal((n, COLS, pitch), dtype=np.float32) * 2
+    lg1[:, 0, col_off + 7] = lg1[:, 0, col_off + 3]
+    lg2[:, 0, col_off + 7] = lg2[:, 0, col_off + 3]
+    bias = rng.standard_normal(E, dtype=np.float32) * 0.1
+    bias[7] = bias[3]
+    dsc = rng.uniform(0.5, 2.0, E)
+    summed = (lg1[:, :, col_off:col_off + per_col] + lg2[:, :, col_off:col_off + per_col]).reshape(n, E)
+    ref_ids, ref_w = MR.top_k_bias(summed, k, bias, dsc)
+    ids = np.empty((n, k), np.int32)
+    w = np.empty((n, k), np.float64)
+    _native.moe_route_bias_pair(lg1.reshape(-1), lg2.reshape(-1), n, row, col_off, per_col, pitch, E, bias, dsc, ids, w)
+    assert np.array_equal(ids, ref_ids) and np.array_equal(w, ref_w)
+    lg1[n - 1, 3, col_off + 5] = np.nan
+    with pytest.raises(_native.Error, match="NaN"):
+        _native.moe_route_bias_pair(lg1.reshape(-1), lg2.reshape(-1), n, row, col_off, per_col, pitch, E, bias, dsc,
+                                    ids, w)
 
 
 def test_check_route() -> None:

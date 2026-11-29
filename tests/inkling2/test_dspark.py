@@ -186,9 +186,9 @@ def test_prefill() -> None:
 
 
 def test_prefill_ring() -> None:
-    """The drafter's records from prefill chunks on the model's sliding-window rings (40 groups: chunks at the wrap; its
-    local layers on the same ring) = on linear caches after the same chunks, bit for bit: the full layer's of every
-    position, the local layers' of the last window."""
+    """The drafter's records from prefill chunks on the model's sliding-window rings (40 groups: chunks at the wrap and
+    a 64-token chunk in the ring's last group; its local layers on the same ring) = on linear caches after the same
+    chunks, bit for bit: the full layer's of every position, the local layers' of the last window."""
     path, dpath = _paths()
     g = GGUFFile(path)
     toks = llama_tokenize(path, essays())[:3000]
@@ -197,11 +197,15 @@ def test_prefill_ring() -> None:
         m = NpuInkling(g, capacity=4096, wrap=wrap, prefill=True, dspark=dpath)
         chunks, fits, run = [], m.prefill.fits, m.prefill.run
         m.prefill.fits = lambda T, p0, fits=fits: fits(T, p0) and (p0 // 64) % W + -(-T // 64) <= W  # (the ring's)
-        m.prefill.run = lambda e, p0, T=0, run=run, chunks=chunks: (chunks.append(p0), run(e, p0, T))[1]
-        m.prompt(toks)
+        m.prefill.run = lambda e, p0, T=0, run=run, chunks=chunks: (chunks.append((p0, T)), run(e, p0, T))[1]
+        # Stop at group W - 1 (position 64 * (W - 1)) and run a 64-token chunk in the ring's last group (pa_kvr max).
+        m.prompt(toks[:64 * (W - 1)])
+        m.prompt(toks[64 * (W - 1):64 * W])
+        m.prompt(toks[64 * W:])
         m._inject()
         d = m.dspark
-        assert d.next == len(toks) and (not wrap or any(p // 64 % W == 0 for p in chunks[1:])), (d.next, chunks)
+        assert d.next == len(toks) and any(p // 64 % W == W - 1 and T == 64 for p, T in chunks), (d.next, chunks)
+        assert not wrap or any(p // 64 % W == 0 for p, _ in chunks[1:]), (d.next, chunks)
         got[wrap] = [d.read_kv(L, range(0 if not d.cfg.local[L] else len(toks) - d.cfg.window, len(toks)))
                      for L in d.layers]
         del m, d

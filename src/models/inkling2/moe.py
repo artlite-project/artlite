@@ -25,7 +25,7 @@ from collections.abc import Callable
 
 import numpy as np
 
-from artlite import txn
+from artlite import _native, txn
 from artlite.moe import plan as MP
 from artlite.moe.expert_gemm import CHUNK, MARKER, MAX_REPEAT, N_GROUPS, N_PARAM, ExpertGemmOperator, M
 from artlite.moe.gather import CHAIN, CombineOperator, GatherNormOperator, ds_row
@@ -180,12 +180,30 @@ class InkMoE:
         docstring's step 2): the gathered norm reads XF's rows (``xf``: its buffer). ``buf``: a buffer name's device
         buffer and offset (the prefill's pooled buffers)."""
         bias, dsc, gsc = self.tab[L]
-        ids, wts = top_k_bias(self.logits(L, n=n, t=t, dev=dev), self.K, bias, dsc)
-        plan = MP.Plan.of(ids.astype(np.int32), cap=self.cap, E=self.E)
+        lay = self.router(L, t).layout
+        rb = 2 * lay.N
+        o, per = lay.off["router"] // 2, self.E // COLS
+        if per % 16 == 0:
+            dev.fetch("LG", 0, n * rb)
+            dev.fetch("LG2", 0, n * rb)
+            ids = np.empty((n, self.K), np.int32)
+            wts = np.empty((n, self.K), np.float64)
+            _native.moe_route_bias_pair(dev.view("LG")[:n * rb].view(np.float32),
+                                        dev.view("LG2")[:n * rb].view(np.float32),
+                                        n, rb // 4, o, per, lay.pitch // 2, self.E,
+                                        np.ascontiguousarray(bias, np.float32),
+                                        np.ascontiguousarray(dsc, np.float64), ids, wts)
+        else:
+            ids, wts = top_k_bias(self.logits(L, n=n, t=t, dev=dev), self.K, bias, dsc)
+        plan = MP.Plan.of(ids.astype(np.int32, copy=False), cap=self.cap, E=self.E)
+
+        base: dict[str, int] = {}
 
         def addr(name: str, off: int = 0) -> int:
-            b, o = buf(name) if buf is not None else (name, 0)
-            return txn.device_address(dev.buffers[b], o + off, lib._ctx)
+            if name not in base:
+                b, o0 = buf(name) if buf is not None else (name, 0)
+                base[name] = txn.device_address(dev.buffers[b], o0, lib._ctx)
+            return base[name] + off
 
         g = self.gnorm
         px = addr(xf) + 2 * self.H * np.arange(T, dtype=np.int64)

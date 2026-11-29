@@ -96,7 +96,7 @@ CHUNK_S, MOE_TOK_S, ROUTE_TOK_S, ROUTE_S = 1.29e-3, 2.6e-6, 0.7e-6, 1.5e-3
 class InklingPrefill(ChunkPrefill):
     """The prefill of an overlay's visits in chunks of the sizes ``sizes`` (module docstring); ``run`` runs one.
     ``dspark``: the drafter whose records the chunks write (its local layers' ring: ``ring``'s, its caches ``MAX_T`` -
-    ``SUB`` positions of padding)."""
+    ``SMALL[0]`` positions of padding)."""
 
     SUB, SMALL, MAX_T, NAME, KV_PAD = SUB, SMALL, SIZES[-1], "inkling_prefill", KV_PAD
     MIN_TOKENS = 3  # (the post convs' windows: the chunk's last 3 valid tokens' inputs)
@@ -148,7 +148,8 @@ class InklingPrefill(ChunkPrefill):
             # (its preps share the chunk's cache parameters: P_KV, P_KVR)
             self.dshape = PA.Shape(hd=ds.hd, qh=2, kp=ds.kp, a_bytes=ds.T)
             assert (self.dshape.pg, self.dshape.group) == (self.shape.pg, self.shape.group) and ds.pg == self.shape.pg
-            assert ds.kinds[0].wrap == self.wrap and ds.pad >= self.MAX_T - SUB, (ds.kinds[0].wrap, self.wrap, ds.pad)
+            assert ds.kinds[0].wrap == self.wrap and ds.pad >= self.MAX_T - min(self.sizes), (
+                ds.kinds[0].wrap, self.wrap, ds.pad)
             self.dsz = {t: self._drafter_ops(t) for t in self.sz}
         self._rows()
         self._library()
@@ -201,7 +202,8 @@ class InklingPrefill(ChunkPrefill):
         s, ov = self.shape, self.ov
         kv0 = self.guard * s.group
         first = next(v for v in self.layers if self.vis[v].kind == kind)
-        return PA.AttnOperator(T=T, shape=s, kv_bytes=ov.kv_bytes(first), kv_pad=self.pad, sub=self._pt(T),
+        kv_pad = self.pad + (kv0 if kind == "full" else 0)
+        return PA.AttnOperator(T=T, shape=s, kv_bytes=ov.kv_bytes(first), kv_pad=kv_pad, sub=self._pt(T),
                                swa=self.cfg.sliding_window if kind == "swa" else 0, kv0=kv0, ink=True, part=part,
                                wrap=self.wrap if kind == "swa" else 0)
 
@@ -222,10 +224,12 @@ class InklingPrefill(ChunkPrefill):
         v = next(v for v in self.layers if self.vis[v].kind == kind)
         plans, ov = self.sz[self._t(T)].plans, self.ov
         L = self.vis[v].layer
+        kv0 = self.guard * self.shape.group
+        kv_pad = self.pad + (kv0 if kind == "full" else 0)
         return [InkPrepOperator(T=pt, shape=self.shape, lq=plans[(L, "q")].layout, lk=plans[(L, "k")].layout,
                                 lv=plans[(L, "v")].layout, full=kind == "full", kv_bytes=ov.kv_bytes(v),
-                                tau_positions=ov.max_positions + self.MAX_T, kv_pad=self.pad, eps=self.cfg.rms_norm_eps,
-                                kv0=self.guard * self.shape.group, part=k, wrap=self.wrap if kind == "swa" else 0)
+                                tau_positions=ov.max_positions + self.MAX_T, kv_pad=kv_pad, eps=self.cfg.rms_norm_eps,
+                                kv0=kv0, part=k, wrap=self.wrap if kind == "swa" else 0)
                 for k in range(T // pt)]
 
     @property
@@ -277,10 +281,12 @@ class InklingPrefill(ChunkPrefill):
         for L in ds.layers:
             lay, kind = plans[L].layout, ds.kinds[ds.uses[L].kind]
             key = (lay.key, kind.guard, kind.wrap, ds.kv_bytes(L))
-            if key not in made:  # (its queries read the K / V rows: QS is a sink)
+            if key not in made:  # (its queries read the K / V rows: QS is a sink; kv_pad keeps the shared P_KVR / P_KV
+                # upper bound at the smallest chunk's last group of the ring / cache)
+                kv_pad = (t - min(self.sizes)) // self.shape.pg * self.shape.group
                 made[key] = PA.PrepOperator(T=t, shape=self.dshape, layout=PG.Layout(lay.pitch, {"q": 0, **lay.off}),
-                                            kv_bytes=ds.kv_bytes(L), cs_positions=t, norm=True, eps=dc.rms_norm_eps,
-                                            kv0=kind.guard * self.dshape.group, wrap=kind.wrap)
+                                            kv_bytes=ds.kv_bytes(L), cs_positions=t, kv_pad=kv_pad, norm=True,
+                                            eps=dc.rms_norm_eps, kv0=kind.guard * self.dshape.group, wrap=kind.wrap)
             prep[L] = made[key]
         norm = self.sz[t].norm if dc.rms_norm_eps == self.cfg.rms_norm_eps else \
             PrefillNormOperator(T=t, add=False, E=self.H, eps=dc.rms_norm_eps, cols=4 if t < SUB else COLS)

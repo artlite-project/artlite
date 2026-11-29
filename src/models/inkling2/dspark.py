@@ -634,6 +634,10 @@ class MarkovChain:
             self.who = np.asarray(t.raw).view(bfloat16).reshape(t.rows, t.cols).astype(np.float32)
             self.bho = tensor_f32(gguf, "dspark_hidden_out.bias")
         self.gguf, self.cfg, self.screen, self.fb = gguf, cfg, screen, fb
+        self._est = np.empty(len(fb), np.float32)
+        self._est_fb = np.empty(len(fb), np.float32)
+        w1t = gguf.tensor("markov_w1.weight")
+        self._w1_bf16 = np.asarray(w1t.raw).view(np.uint16).reshape(w1t.rows, w1t.cols) if w1t.qtype == "BF16" else None
         self.chains: list[float] = []  # (``walk``: per draft its chain's probability)
 
     def resident(self) -> None:
@@ -658,17 +662,23 @@ class MarkovChain:
         nv = len(self.fb)
         ctx = fc + jh[1:n + 1]
         state, prev = np.zeros(R, np.float32), anchor
+        est, est_fb, w1_bf16 = self._est, self._est_fb, self._w1_bf16
+        f32_max = float(np.finfo(np.float32).max)
         out, self.chains, chain = [], [], 1.0
         for i in range(n):
-            w1 = self.gguf.rows("markov_w1.weight", [prev], prefetch=False)[0]
-            raw = ctx[i] + self.ws @ state + self.wp @ w1
+            if w1_bf16 is not None:
+                w1 = (w1_bf16[prev].astype(np.uint32) << 16).view(np.float32)
+            else:
+                w1 = self.gguf.rows("markov_w1.weight", [prev], prefetch=False)[0]
+            raw = ctx[i] + np.vecdot(self.ws, state) + np.vecdot(self.wp, w1)
             gate = 1 / (1 + np.exp(-raw[:R]))
             state = (gate * state + (1 - gate) * np.tanh(raw[R:2 * R])).astype(np.float32)
             lat = np.tanh(raw[2 * R:])
-            est = screened[i + 1, :nv].astype(np.float32) * sc.scale[:nv]
-            c = np.union1d(_native.top_logits(est, self.CAND)[1], _native.top_logits(est + self.fb, self.CAND)[1])
+            _native.screen_dense(screened[i + 1, :nv].view(np.uint16), sc.scale[:nv], f32_max, est)
+            np.add(est, self.fb, out=est_fb)
+            c = np.union1d(_native.top_logits(est, self.CAND)[1], _native.top_logits(est_fb, self.CAND)[1])
             if self.who is not None:  # (unsloth's form: the latent's projection added to the head's input)
-                col = sc.exact(c.astype(np.int64), (h[i + 1] + self.who @ lat + self.bho).astype(np.float32))
+                col = sc.exact(c.astype(np.int64), (h[i + 1] + np.vecdot(self.who, lat) + self.bho).astype(np.float32))
             else:  # (mainline: the candidates' markov_w2 rows, its bias fb)
                 w2 = self.gguf.rows("markov_w2.weight", c, prefetch=False)
                 col = sc.exact(c.astype(np.int64), h[i + 1]) + w2 @ lat + self.fb[c]

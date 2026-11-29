@@ -906,15 +906,19 @@ class InklingOverlay(AttentionOverlay):
         self._counts = counts, pos  # (``_patch_more``'s)
         if not super()._set_parts(st, parts, ahead):
             return False
-        act = self.dev.view("ACT")
-        for v, s in changed:
-            ne, nt = skips.get((self.uses[v].kind, s), (0, 0))
-            for h in range(self.kv_heads):
-                off = self.att_reg[(v, h)] + (SLOTS + s) * XB
-                m = act[off:off + 4 * META].view(np.int32)
-                m[M_EGRP], m[M_EGA], m[M_ETAIL] = ne, self.G, nt
-                self.dev.flush("ACT", off, 4 * META)
-            self._eskip[(v, s)] = (ne, nt)
+        if changed:
+            act = self.dev.view("ACT")
+            offs = []
+            for v, s in changed:
+                ne, nt = skips.get((self.uses[v].kind, s), (0, 0))
+                for h in range(self.kv_heads):
+                    off = self.att_reg[(v, h)] + (SLOTS + s) * XB
+                    m = act[off:off + 4 * META].view(np.int32)
+                    m[M_EGRP], m[M_EGA], m[M_ETAIL] = ne, self.G, nt
+                    offs.append(off)
+                self._eskip[(v, s)] = (ne, nt)
+            lines = (np.asarray(offs, np.int64)[:, None] + np.arange(0, 4 * META, 64, dtype=np.int64)).ravel()
+            self.dev.flush_at("ACT", lines)
         return True
 
     def _ink_fills(self, st: StepPlan) -> SimpleNamespace:
@@ -1004,7 +1008,8 @@ class InklingOverlay(AttentionOverlay):
         if vis.messages:
             x[n:, :S] = bank
         ST = self.state_bytes(sp)
-        if sp != self._sa_sp:  # (another layout: every state's padding past the hidden zero, which the NPU's drains
+        pad_cleared = sp != self._sa_sp
+        if pad_cleared:  # (another layout: every state's padding past the hidden zero, which the NPU's drains
             # leave as they find it and the mixes' sums of squares read; a step of other slots put values there)
             for b in range(SA_SLOTS):
                 act[self.sa + b * ST + 4 * H * sp:self.sa + (b + 1) * ST] = 0
@@ -1013,15 +1018,24 @@ class InklingOverlay(AttentionOverlay):
             xs = np.zeros((self.state_k(sp) // 8, sp, 8), np.float32)
             xs[:H // 8] = x[b].reshape(sp, H // 8, 8).transpose(1, 0, 2)
             act[self.sa + slot * ST:self.sa + (slot + 1) * ST] = xs.reshape(-1).view(np.uint8)
-        self.dev.flush("ACT", self.sa, SA_SLOTS * ST)
+        if pad_cleared:
+            self.dev.flush("ACT", self.sa, SA_SLOTS * ST)
+        else:
+            for slot in slots:
+                self.dev.flush("ACT", self.sa + slot * ST, ST)
         lr = act[self.loadr:self.loadr + COLS * self.LOADS * SLOTS * XB].reshape(COLS, self.LOADS * SLOTS, XB)
+        m = np.zeros(META, np.int32)
+        m[M_FLAGS] = F_LOADR | F_MAIN
         for b, idx in enumerate(loads):
+            m[M_INKN] = idx
             for s in range(sp):
-                m = np.zeros(META, np.int32)
-                m[M_FLAGS], m[M_SLOT], m[M_INKN] = F_LOADR | F_MAIN, s, idx
+                m[M_SLOT] = s
                 lr[:, b * sp + s, :4 * META] = m.view(np.uint8)
                 lr[:, b * sp + s, 4 * META:4 * META + 4 * h8] = x[b, s].reshape(COLS, h8).view(np.uint8)
-        self.dev.flush("ACT", self.loadr, COLS * self.LOADS * SLOTS * XB)
+        written = len(loads) * sp * XB
+        stride = self.LOADS * SLOTS * XB
+        for c in range(COLS):
+            self.dev.flush("ACT", self.loadr + c * stride, written)
         L = self.layer(v)
         parts = []
         if vis.queries:

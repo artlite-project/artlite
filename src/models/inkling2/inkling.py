@@ -48,7 +48,7 @@ from ..spec_options import drafter_type
 from ..tokenizer import BpeTokenizer, chat_prompt
 from .dspark import DSparkOverlay, MarkovChain
 from .overlay import InklingOverlay
-from .prefill import SUB, InklingPrefill
+from .prefill import InklingPrefill
 
 
 class NpuInkling(OverlayModel):
@@ -94,7 +94,7 @@ class NpuInkling(OverlayModel):
         if dg is not None and self.overlay.screen is None:  # (its Markov head walks the screened head's candidates)
             raise ValueError("the DSpark drafter drafts from the screened LM head (ARTLITE_LM_SCREEN is off)")
         # (with the prefill: its chunks write the drafter's records, in caches of the model's ring)
-        rings = {"wrap": wrap, "pad": InklingPrefill.MAX_T - SUB} if prefill else {}
+        rings = {"wrap": wrap, "pad": InklingPrefill.MAX_T - InklingPrefill.SMALL[0]} if prefill else {}
         self.dspark = DSparkOverlay(self.overlay, dg, **rings) if dg is not None else None
         self.drafter = self.dspark
         self.chain: MarkovChain | None = None
@@ -219,6 +219,12 @@ class NpuInkling(OverlayModel):
     def _calibrate(self, kept: int) -> None:
         """(a round's: from its drafts before ``_keep`` cut them, as the tokens come, ``_kept``)"""
 
+    @property
+    def _drafting(self) -> bool:
+        """DSpark's block always runs ``SLOTS`` positions [P .. P + SLOTS - 1], so stop drafting within ``SLOTS`` - 1
+        positions of its cache limit."""
+        return super()._drafting and self.position + SLOTS <= self.dspark.max_positions
+
     def _drafter_once(self) -> float:
         return self._catch_up
 
@@ -248,6 +254,9 @@ class NpuInkling(OverlayModel):
         Markov chain's drafts (up to k)."""
         t0 = time.perf_counter()
         d, P = self.dspark, self.position
+        if P + SLOTS > d.max_positions:
+            self._chains = ()  # (a 4-slot block at P .. P + SLOTS - 1 would exceed d.max_positions)
+            return []
         if P - d.next > SLOTS:  # (the rows of steps that ran without the drafter: not the round's rate, ``_drafter_once``)
             self._inject(P - SLOTS)
         self._catch_up = time.perf_counter() - t0
@@ -261,6 +270,8 @@ class NpuInkling(OverlayModel):
         ctx: list[np.ndarray] = []
 
         def meanwhile() -> None:
+            if self.overlay._metas_s != (self._round_s, self.overlay.start):
+                self.overlay._metas(self._round_s)
             self.overlay.patch_ahead(self._round_s, P)  # (the round's step: as long as the last one's, a guess)
             ctx.append(self.chain.context(f_rnn))
 

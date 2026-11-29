@@ -56,6 +56,31 @@ void bind_moe(nb::module_& m) {
       "The top k (ids.shape[1]) of n tokens' biased keys float(sigmoid(l)) + bias into ids, and weights sigmoid(l) / "
       "(their sum + 1e-20) times dscale: artlite::moe_route_bias.");
   m.def(
+      "moe_route_bias_pair",
+      [](nb::ndarray<const float, nb::ndim<1>, nb::c_contig, nb::device::cpu> lg1,
+         nb::ndarray<const float, nb::ndim<1>, nb::c_contig, nb::device::cpu> lg2, int64_t n, int64_t row, int col_off,
+         int per_col, int64_t pitch, int E, nb::ndarray<const float, nb::ndim<1>, nb::c_contig, nb::device::cpu> bias,
+         nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu> dscale,
+         nb::ndarray<int32_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> ids,
+         nb::ndarray<double, nb::ndim<2>, nb::c_contig, nb::device::cpu> weights) {
+        const int k = int(ids.shape(1));
+        const size_t need = n ? size_t((n - 1) * row + (E / per_col - 1) * pitch + col_off + per_col) : 0;
+        if (bias.shape(0) != size_t(E) || dscale.shape(0) != size_t(E) || ids.shape(0) < size_t(n) ||
+            weights.shape(0) < size_t(n) || weights.shape(1) != size_t(k) || lg1.shape(0) < need ||
+            lg2.shape(0) < need)
+          throw artlite::Error("moe_route_bias_pair: array shapes");
+        nb::gil_scoped_release release;
+        artlite::moe_route_bias_pair(lg1.data(), lg2.data(), n, row, col_off, per_col, pitch, E, k, bias.data(),
+                                     dscale.data(), ids.data(), weights.data());
+      },
+      "lg1"_a, "lg2"_a, "n"_a, "row"_a, "col_off"_a, "per_col"_a, "pitch"_a, "E"_a, "bias"_a, "dscale"_a, "ids"_a,
+      "weights"_a,
+      nb::sig("def moe_route_bias_pair(lg1: numpy.ndarray[numpy.float32], lg2: numpy.ndarray[numpy.float32], n: int, "
+              "row: int, col_off: int, per_col: int, pitch: int, E: int, bias: numpy.ndarray[numpy.float32], "
+              "dscale: numpy.ndarray[numpy.float64], ids: numpy.ndarray[numpy.int32], "
+              "weights: numpy.ndarray[numpy.float64]) -> None"),
+      "Fused strided LG + LG2 biased top-k routing: artlite::moe_route_bias_pair.");
+  m.def(
       "moe_plan",
       [](nb::ndarray<const int32_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> ids, int E, int chunk,
          nb::ndarray<int32_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> experts,

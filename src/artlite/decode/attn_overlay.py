@@ -598,13 +598,17 @@ class AttentionOverlay(ModelOverlay):
                 if not m and not before:  # (from the ring: the rows before p, or those of the step's positions too)
                     use = self.uses[L]
                     self._vrings[q.seq].check(use.ring, q.position, q.position if use.source == L else q.position + q.n)
-        act = self.dev.view("ACT")
-        for L, a, ma in changes:  # (the F_ATT objects of the sub-steps from slot a on)
-            for h in range(self.kv_heads):
-                off = self.att_reg[(L, h)] + a * XB
-                act[off:off + 4 * META].view(np.int32)[M_ATREC] = ma
-                self.dev.flush("ACT", off, 4 * META)
-            self._trec[(L, a)] = ma
+        if changes:
+            act = self.dev.view("ACT")
+            offs = []
+            for L, a, ma in changes:  # (the F_ATT objects of the sub-steps from slot a on)
+                for h in range(self.kv_heads):
+                    off = self.att_reg[(L, h)] + a * XB
+                    act[off:off + 4 * META].view(np.int32)[M_ATREC] = ma
+                    offs.append(off)
+                self._trec[(L, a)] = ma
+            lines = (np.asarray(offs, np.int64)[:, None] + np.arange(0, 4 * META, 64, dtype=np.int64)).ravel()
+            self.dev.flush_at("ACT", lines)
         return True
 
     def _ran(self, p: int, S: int, seq: int | None = None) -> None:

@@ -219,3 +219,32 @@ def test_blocks(model: Inkling) -> None:
     tools = [{"type": "function", "function": {"name": "f", "parameters": {}}}]
     text = model.chat_text([{"role": "system", "content": "S"}, {"role": "user", "content": "Q"}], tools=tools)
     assert text.count(model.user_turn) == 1 and text.index(model.user_turn) > text.index("tool_declare")
+
+
+def test_dspark_near_capacity_guard() -> None:
+    """DSpark's 4-slot block runs [P .. P + SLOTS - 1], so near dspark.max_positions (position=65534 at 65536
+    capacity) _drafting becomes False and _mtp returns [] cleanly without calling round/block out of bounds."""
+    import types
+
+    from artlite.decode.protocol import SLOTS
+    from models.inkling2.inkling import NpuInkling
+    from models.sampling import Penalties, Sampling
+
+    called = False
+
+    def fail_round(*_a: object, **_kw: object) -> None:
+        nonlocal called
+        called = True
+        raise AssertionError("dspark round/block must not be called past max_positions - SLOTS")
+
+    m = object.__new__(NpuInkling)
+    m.dspark = types.SimpleNamespace(max_positions=65536, next=65533, round=fail_round, block=fail_round)
+    m.drafter = m.dspark
+    m._pend = {65533: np.zeros((1, 4), np.float32)}
+    m._chains = (0.9,)
+    m.position = 65536 - SLOTS  # 65532: 4-slot block still fits
+    assert m._drafting
+    m.position = 65534  # 65534 + 4 > 65536: must skip drafting and return []
+    assert not m._drafting
+    assert m._mtp(1, 1, Penalties(Sampling(greedy=True))) == []
+    assert not called and m._chains == ()
