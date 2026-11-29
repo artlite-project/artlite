@@ -116,6 +116,9 @@ class Sequence:
         # per channel the push ops not waited for (None: a task the array pushed)
         self._queued: dict[tuple[int, str], list[int | None]] = {}
         self._array_tasks = False  # (``device_task`` was used: the words do not show those tasks' retirement)
+        self._mem_ctl: set[tuple[int, int, int]] = set()  # (memtile tasks: ``mem_task``)
+        self._mem_queued: dict[tuple[int, int, int], list[int]] = {}
+        self._mem_next: dict[tuple[int, int, int], int] = {}
         for col, row, reg, value in self.TILE_WRITES:
             self.txn.write32(txn.tile_address(col, row, reg), value)
 
@@ -175,6 +178,35 @@ class Sequence:
             del queued[:i + 1]
             self.txn.sync(col=col, direction=direction, channel=channel)
 
+    def mem_task(self, col: int, direction: int, channel: int, bds: tuple[int, ...], words: list[int],
+                 repeat: int = 1) -> int:
+        """A memtile task: its BD's words (``txn.mem_bd_words``) written at the next BD of ``bds`` (a pool the design
+        leaves the channel: a BD is rewritten once the task that last ran it completed, so a channel queues at most as
+        many tasks as its pool has BDs), pushed on the channel ``repeat`` times. Returns the push's operation number."""
+        key = (col, direction, channel)
+        if key not in self._mem_ctl:
+            self.txn.mem_token_controller(col, direction, channel)
+            self._mem_ctl.add(key)
+        q = self._mem_queued.setdefault(key, [])
+        while len(q) >= min(txn.QUEUE_DEPTH, len(bds)):
+            self.txn.set_token(q.pop(0))
+            self.txn.sync(col=col, direction=direction, channel=channel, row=1)
+        k = self._mem_next.get(key, 0)
+        self._mem_next[key] = k + 1
+        bd = bds[k % len(bds)]
+        self.txn.mem_bd(col, bd, words)
+        push = self.txn.mem_push(col, direction, channel, bd, repeat=repeat)
+        q.append(push)
+        return push
+
+    def _retire_mem(self) -> None:
+        """Wait for every queued memtile task (a token on each channel's last one)."""
+        for (col, direction, channel), q in self._mem_queued.items():
+            if q:
+                self.txn.set_token(q[-1])
+                q.clear()
+                self.txn.sync(col=col, direction=direction, channel=channel, row=1)
+
     def device_task(self, stream: str, col: int) -> None:
         """A task of the stream that the array pushes (into the column's queue, without a token) after the transfers
         issued so far; the queue keeps a slot for it."""
@@ -218,9 +250,12 @@ class Sequence:
         drains = [s for s, (d, _) in self.op.ENDPOINTS.items() if d == txn.S2MM]
         fill_streams = [s for s, (d, _) in self.op.ENDPOINTS.items() if d == txn.MM2S and s not in self.inputs]
         self._retire([*self.inputs, *drains, *(fill_streams if fills else [])])
+        if fills:
+            self._retire_mem()
 
     def words(self) -> np.ndarray:
-        assert not any(self._queued.values()), "tasks whose tokens are not waited for (sync(fills=True))"
+        assert not any(self._queued.values()) and not any(self._mem_queued.values()), \
+            "tasks whose tokens are not waited for (sync(fills=True))"
         words = self.txn.words()
         # the queue model sees only the host's tasks: the array's own (``device_task``) retire without a trace
         txn.verify_if_enabled(words, queues=not self._array_tasks)

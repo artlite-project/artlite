@@ -95,6 +95,10 @@ M_SCALE = PHASE.word("M_SCALE")
 # model's hidden size or a drafter's (``hidden_meta``)
 M_H8, M_IH = PHASE.words("M_H8 M_IH", at=42)
 M_XC0 = PHASE.word("M_XC0", at=55)  # (moe) a phase's first chunk of x / sum panels
+# (designs of 16 slots) a K group's row windows (``decode.design``'s "Row windows"): W_IN its row tiles' partial rows come
+# in (not the phase's first group), W_OUT they go out (not its last)
+M_WIN = PHASE.word("M_WIN")
+W_IN, W_OUT = 1, 2
 # (rot) the rotation objects (A objects of 2 groups' ``paro.TanForm.objects``: counted in M_NT, after the tiles), the
 # copies of an F_ROTE emission (each of the column's residual slice), F_ROTX's groups (of the column's slice)
 M_NRA, M_NRC, M_RGN = PHASE.words("M_NRA M_NRC M_RGN", at=28)
@@ -291,6 +295,11 @@ S_QY = QT_STATE.word("S_QY", at=S_WORDS + 15)
 # (qtails, moe) a group of gate / up row tiles is through: the helper's epilogue of it (K_QGU, a trip count)
 S_NQGU = QT_STATE.word("S_NQGU", at=31)
 
+# (designs of 16 slots: the longer state; no rot, states, qt or moe kinds) the group's M_WIN, the next window in / out
+# (bit 0 / 1: which of the two buffers)
+WIN_STATE = STATE.kind("win", exclusive_with=(ROT_STATE, STATES_STATE, QT_STATE, MOE_STATE))
+S_WIN, S_WP = WIN_STATE.words("S_WIN S_WP", at=S_WORDS)
+
 # ----------------------------------------------------------------------
 # The helper's command
 # ----------------------------------------------------------------------
@@ -347,7 +356,7 @@ def consts(rpost: bool = False, states: bool = False) -> dict[str, int]:
     """The words, flags and values the decode design's kernels take (``DecodeOverlayOperator.get_kernel_src``; ``rpost``:
     a rotated post design's, RPOST's flags too; ``states``: INK's)."""
     return XMETA.consts(PHASE, TOKEN, MOE, *([RPOST] if rpost else []), *([INK, EGRP] if states else [])) | \
-        STATE.consts(POST_STATE, TOK_STATE, MOE_STATE, ROT_STATE, STATES_STATE, QT_STATE, PT_STATE) | CMD.consts() | \
+        STATE.consts(POST_STATE, TOK_STATE, MOE_STATE, ROT_STATE, STATES_STATE, QT_STATE, PT_STATE, WIN_STATE) | CMD.consts() | \
         {"B_FMT2": B_FMT2, "B_NA": B_NA, "B_NB": B_NB, "B_QM": B_QM}
 
 

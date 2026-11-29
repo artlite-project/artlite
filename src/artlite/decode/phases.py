@@ -45,9 +45,12 @@ from .protocol import (
     M_NT,
     M_NX,
     M_SLOT,
+    M_WIN,
     META,
     NBLK,
     POST_K,
+    W_IN,
+    W_OUT,
     XPAY,
     max_k_of,
     n_inputs,
@@ -127,7 +130,9 @@ def groups(region: Region, flags: int, S: int, *, f32_ab: bool = False,
     for i, (k0, g) in enumerate(parts):
         m = np.zeros(META, np.int32)
         last = i + 1 == len(parts)
-        first = F_NORM | F_POST | F_PZERO
+        # (a design of 16 slots: F_NORM on every group, the norm weights of each one's k range, 1 / rms and the scaling
+        # at the last one; the row windows between the groups: ``M_WIN``)
+        first = (F_POST | F_PZERO) if slots == 16 else (F_NORM | F_POST | F_PZERO)
         f = F_MAIN | flags & ~(first | F_EMITR) | (flags & first if i == 0 else 0) | (flags & F_EMITR if last else 0)
         K = group_K(region, k0, g)
         ok = XPAY // (2 * slots)  # (an input object's k: a qt region's last one part of it)
@@ -135,6 +140,8 @@ def groups(region: Region, flags: int, S: int, *, f32_ab: bool = False,
         m[M_FLAGS], m[M_NS], m[M_NX], m[M_K] = f, S, nx, K
         nt = region.n_t if region.half or region.qt else region.n_rt * g  # (a half or qt region: one group, its tiles)
         m[M_NT], m[M_G], m[M_NRT], m[M_NB] = nt, g, region.n_grp, len(region.blocks)
+        if slots == 16:
+            m[M_WIN] = (W_IN if i else 0) | (0 if last else W_OUT)
         m[M_B:M_B + len(blk)] = blk
         out.append(Group(k0, g, m, region.kc, K))
     return out

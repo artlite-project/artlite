@@ -1818,6 +1818,9 @@ __attribute__((noinline, minsize)) void {{ p }}_post(const bfloat16 *x, const ui
 {% endif %}
     cmd[1] = w ? (int32_t)(uintptr_t)(w + {{ 2 * OBJ_K }} * (d & {{ NX_PER_NORM - 1 }})) + ({{ SHM }}) : 0;
     cmd[2] = d;
+{% if SLOTS == 16 %}
+    cmd[3] = st[{{ S_WIN }}] & {{ W_IN }};  // (a later K group: the squares of the earlier ones kept)
+{% endif %}
     cmd[{{ C_KIND }}] = {{ K_STRIP }};
 {% if moe %}
     cmd[3] = st[{{ S_XC0 }}];
@@ -1924,7 +1927,11 @@ __attribute__((minsize)) void {{ p }}_input(int32_t *__restrict ws, int32_t *__r
 {
     const int32_t *__restrict st = WS(int32_t, {{ w_.st }});
     cmd[0] = (int32_t)(uintptr_t){{ "(xs + %d * st[%d])" % (gv.XS_CHUNK, S_XC0) if moe else "xs" }} + ({{ SHM }});
+{% if SLOTS == 16 %}
+    cmd[1] = (st[{{ S_FLAGS }}] & {{ F_NORM }}) && !(st[{{ S_WIN }}] & {{ W_OUT }});  // (1 / rms: the last K group's)
+{% else %}
     cmd[1] = st[{{ S_FLAGS }}] & {{ F_NORM }};
+{% endif %}
     cmd[2] = st[{{ S_K8 }}];
 {% if post %}
     cmd[3] = st[{{ S_IH }}];
@@ -2101,7 +2108,7 @@ __attribute__((noinline)) void {{ p }}_cend(int32_t *__restrict ws{{ ", int32_t 
 {% endif %}
 // The helper's partial rows: a complete row tile's rows per slot -> the residual or the staging buffers (st[S_NE]
 // C objects / st[S_NM] M objects to emit); after the phase's last tile its last outputs (fin)
-void {{ p }}_collect(const float *__restrict r, int32_t *__restrict ws{{ ", int32_t *__restrict aw" if moe else "" }}{{ ", float *__restrict hres" if LS == 8 else "" }})
+void {{ p }}_collect(const float *__restrict r, int32_t *__restrict ws{{ ", int32_t *__restrict aw" if moe else "" }}{{ ", float *__restrict hres" if LS == 8 else "" }}{{ ", float *__restrict wo, const float *__restrict wi" if SLOTS == 16 else "" }})
 {
     {{ p }}_Win<3> w_;
     aie::set_rounding(aie::rounding_mode::conv_even);
@@ -2263,6 +2270,39 @@ __attribute__((noinline)) void {{ p }}_cend(int32_t *__restrict ws{{ ", int32_t 
 {% endif %}
     const int flags = st[{{ S_FLAGS }}], S = st[{{ S_NS }}];
     const int n = st[{{ S_STG }}];
+{% if SLOTS == 16 %}
+    // (row windows, ``decode.design``: a group's row tile's partial rows, each lane's rows 0 .. 15, from the previous
+    // groups (W_IN: the helper's window wp & 1, its locks as our south neighbour's) and to the next ones (W_OUT: into our
+    // window wp & 2, its BD streams it to the memtile; no epilogue))
+    const int win = st[{{ S_WIN }}];
+    if (win) {
+        int wp = st[{{ S_WP }}];
+        if (win & {{ W_IN }}) {
+            acquire_greater_equal({{ L_WF }}, 1);
+            const float *__restrict pv = wi + {{ WIN_FLOATS }} * (wp & 1);
+            for (int l = 0; l < 2; l++)
+                for (int i = 0; i < {{ WIN_FLOATS // 2 }}; i += 32)
+                    aie::store_v(yt + {{ YT // 2 }} * l + i, aie::add(aie::load_v<32>(yt + {{ YT // 2 }} * l + i), aie::load_v<32>(pv + {{ WIN_FLOATS // 2 }} * l + i)));
+            release({{ L_WE }}, 1);
+            wp ^= 1;
+        }
+        if (win & {{ W_OUT }}) {
+            acquire_greater_equal({{ 48 + L_WE }}, 1);
+            float *__restrict po = wo + {{ WIN_FLOATS }} * ((wp >> 1) & 1);
+            for (int l = 0; l < 2; l++)
+                for (int i = 0; i < {{ WIN_FLOATS // 2 }}; i += 32)
+                    aie::store_v(po + {{ WIN_FLOATS // 2 }} * l + i, aie::load_v<32>(yt + {{ YT // 2 }} * l + i));
+            release({{ 48 + L_WF }}, 1);
+            st[{{ S_WP }}] = wp ^ 2;
+            for (int i = 0; i < {{ YT }}; i += 32)
+                aie::store_v(yt + i, aie::zeros<float, 32>());
+            if (tl == 0)
+                {{ p }}_fin(st);
+            return;
+        }
+        st[{{ S_WP }}] = wp;
+    }
+{% endif %}
 {% if moe %}
     const int gu = (flags & {{ F_GU }}) | ((fw & {{ B_GU }}) ? {{ F_GU }} : 0);  // (F_GU, or this block's B_GU)
 {% if wide %}
@@ -3263,6 +3303,9 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const bfloat16 *__restric
 {% endif %}
     st[{{ S_NX }}] = nx;
     st[{{ S_NIN }}] = 1;
+{% if SLOTS == 16 %}
+    st[{{ S_WIN }}] = m[{{ M_WIN }}];
+{% endif %}
     st[{{ S_K8 }}] = m[{{ M_K }}] >> 3;
     st[{{ S_NT }}] = m[{{ M_NT }}];
     st[{{ S_G }}] = m[{{ M_G }}];
@@ -3575,7 +3618,7 @@ void {{ p }}_htask(const int32_t *__restrict cmd, float *__restrict r, uint8_t *
 {% endif %}
         const int d = cmd[2];
 {% for i in range(0, 8 * SLOTS, 32) %}
-        if (d == 0)
+        if (d == 0{{ " && !cmd[3]" if SLOTS == 16 else "" }})
             aie::store_v(sq + {{ i }}, aie::zeros<float, 32>());
 {% endfor %}
         const bfloat16 *x = (const bfloat16 *)(uintptr_t)cmd[0];

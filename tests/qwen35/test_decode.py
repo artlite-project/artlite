@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 import torch
 
+from artlite.decode import design as MDS
 from artlite.decode import phases as mp
 from artlite.decode import protocol as PR
 from artlite.decode.design import DecodeOverlayOperator
@@ -54,10 +55,12 @@ class _Phases:
         self.H = cfg.hidden_size
         self.img = img = (QwenImage if slots in (PR.SLOTS, 16) else _PlainImage)(self.g, cfg, layers=layers, vocab=COLS * 1024)
         fmts = {b.fmt for r in img.regions for b in r.blocks}
-        if slots == 16:  # (the shared overlay alone: a GEMV phase runs on the main and helper cores)
+        if slots == 16:  # (the shared overlay alone: a GEMV phase runs on the main and helper cores; the row windows of
+            # the phases of several K groups in its memtile)
+            rows = max(r.n_rt for r in img.regions if r.layer >= 0) * 4 * MDS.WIN_FLOATS
             self.op = DecodeOverlayOperator(hidden=self.H, rows={f: img.R[f] for f in fmts}, tile_bytes=img.tile_bytes,
                                             eps=cfg.rms_norm_eps, slots=16, max_k=PR.max_k_of(16), packed=True,
-                                            paged=paged_formats(self.g, fmts))
+                                            paged=paged_formats(self.g, fmts), rows_bytes=rows)
         else:
             self.op = MD.QwenDecodeOperator(hidden=self.H, rows={f: img.R[f] for f in fmts}, tile_bytes=img.tile_bytes,
                                              eps=cfg.rms_norm_eps, slots=slots, paged=paged_formats(self.g, fmts))
@@ -68,7 +71,7 @@ class _Phases:
         dev.flush("W")
         self.act = 4 << 20
         dev.alloc("ACT", self.act)
-        dev.alloc("NORM", 2 * img.tile_bytes)
+        dev.alloc("NORM", 8 * img.tile_bytes)
         self.ob = 1 << 16  # bytes of a column's outputs
         dev.alloc("OUT", COLS * self.ob)
 
@@ -102,13 +105,15 @@ class _Phases:
                     act[o + 4 * PR.META:o + 4 * PR.META + 4 * h8] = \
                         np.asarray(resid[s, h8 * c:h8 * (c + 1)], np.float32).view(np.uint8)
         dev.flush("ACT")
-        n_norm = 0
-        if norm:
+        n_norm, norm_at = 0, [0] * len(groups)
+        if norm:  # (16 slots: each K group's weights of its k range, every group normed)
             nv = dev.view("NORM")
             nv[:] = 0
-            objs = PR.norm_objects(self.norm_w(norm), op.tile_bytes)
-            nv[:objs.nbytes] = objs.view(np.uint8).reshape(-1)
-            n_norm = len(objs)
+            w, at = self.norm_w(norm), 0
+            for i, gr in enumerate(groups if slots == 16 else groups[:1]):
+                objs = PR.norm_objects(w[gr.k0 * 1024:gr.k0 * 1024 + gr.K] if slots == 16 else w, op.tile_bytes)
+                nv[at:at + objs.nbytes] = objs.view(np.uint8).reshape(-1)
+                norm_at[i], n_norm, at = at, len(objs), at + objs.nbytes
             dev.flush("NORM")
         n_obj = mmv.out_objects(region, flags, self.H, f32_ab=f32_ab)
         assert slots * n_obj * 2 * PR.C_LEN <= self.ob
@@ -125,10 +130,12 @@ class _Phases:
                 for s in range(S):
                     seq.fill("X", c, dev.address("ACT", loadr + (c * slots + s) * PR.XB), PR.XB)
             for i, gr in enumerate(groups):
+                if slots == 16 and gr.meta[PR.M_WIN]:  # (before the group's A reads: ``win_tasks``)
+                    op.win_tasks(seq, c, region, int(gr.meta[PR.M_WIN]))
                 nbytes, dims = PR.input_fill(gr.K, sp, slots)
                 seq.fill("X", c, dev.address("ACT", inputs[i][0]), nbytes, dims)
-                if n_norm and i == 0:
-                    seq.fill("A", c, dev.address("NORM"), n_norm * op.tile_bytes)
+                if n_norm and (i == 0 or slots == 16):
+                    seq.fill("A", c, dev.address("NORM", norm_at[i]), n_norm * op.tile_bytes)
                 for o, n, dims_, rep, it in mp.a_reads(region, c, gr):
                     seq.fill("A", c, dev.address("W", o), n, dims_, rep, it)
         seq.sync(fills=True)
@@ -264,9 +271,9 @@ def test_phase(setup: tuple, phase: str) -> None:
     check.done(0.3 if phase == "lm" and img.screen else 5e-2)
 
 
-@pytest.fixture(scope="module")
-def setup16() -> tuple[_Phases, int, int]:
-    path = qwen_gguf("Q4_K_M", "1B")
+@pytest.fixture(scope="module", params=["1B", "9B"])
+def setup16(request: pytest.FixtureRequest) -> tuple[_Phases, int, int]:
+    path = qwen_gguf("Q4_K_M", request.param)
     require(path)
     cfg = QwenConfig.from_gguf(GGUFFile(path))
     Lg, La = cfg.gdn_layers[0], cfg.attention_layers[0]
@@ -276,9 +283,12 @@ def setup16() -> tuple[_Phases, int, int]:
 @pytest.mark.parametrize("S", [16, 9, 3])
 @pytest.mark.parametrize("phase", ["gdn_in", "attn_in", "gate_up", "lm"])
 def test_phase16(setup16: tuple, phase: str, S: int) -> None:
-    """A design of 16 slots (two lanes of 8: ``decode.design``'s "Designs of 16 slots") on the 1B's phases of one K group,
-    random inputs, against the cores' numerics (each lane as a design of 8 slots)."""
+    """A design of 16 slots (two lanes of 8: ``decode.design``'s "Designs of 16 slots"), random inputs, against the cores'
+    numerics (each lane as a design of 8 slots): the 1B's phases (one K group), the 9B's (K 4096: two groups, their row
+    windows in the memtile; not its LM head: the wide plane's partial rows go through DDR)."""
     P, Lg, La = setup16
+    if phase == "lm" and P.H > PR.max_k_of(16):
+        pytest.skip("an LM head of several K groups: its partial rows through DDR (not built)")
     rng = np.random.default_rng(1)
     L = {"gdn_in": Lg, "attn_in": La, "gate_up": Lg, "lm": -1}[phase]
     r = P.img.region(L, phase)
