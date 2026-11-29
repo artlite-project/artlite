@@ -104,7 +104,10 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
 - Host-built transactions (overlays): issue a phase's input fills and drains before the bulk of its weight fills, or
   the queues deadlock; clflush host writes before a dispatch and fetch NPU writes before reading them. A dispatch ends
   with every task it queued complete: the next one rewrites the BDs from its start, and a task still queued runs with
-  its words.
+  its words. A memtile channel's task-complete tokens reach the firmware only if the design's (never run) runtime
+  sequence awaits a task on that channel (`wait=True`): aiecc routes them for those alone, and a sync on another
+  channel's token waits forever (`vision.design`, `decode.design`'s window probe). Push a task that a core needs
+  before the fills that the core consumes only after it: a full queue holds the transaction on those fills.
 
 
 ## Kernel tools
