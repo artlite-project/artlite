@@ -417,6 +417,8 @@ _BLOCKS = {name: (per, nb) for name, per, nb in _GGML_TYPES.values()}
 # the names of ggml's other tensor types (unsupported: their tensors raise, ``tensor``; their files' errors name them)
 _GGML_NAMES = {6: "Q5_0", 7: "Q5_1", 9: "Q8_1", 15: "Q8_K", 24: "I8", 25: "I16", 26: "I32", 27: "I64", 28: "F64",
                34: "TQ1_0", 35: "TQ2_0", 39: "MXFP4", 41: "Q1_0"}
+# llama.cpp's fused tensors (rows concatenated) -> the separate tensors they hold, in order (``GGUFFile`` splits them)
+_FUSED = {"attn_qkv_gate": ("attn_qkv", "attn_gate"), "ssm_beta_alpha": ("ssm_beta", "ssm_alpha")}
 
 
 class GGUFFile:
@@ -479,7 +481,20 @@ class GGUFFile:
         for name, dims, ttype, off in infos:
             tname, per, nb = _GGML_TYPES.get(ttype, (_GGML_NAMES.get(ttype, f"type{ttype}"), 1, None))
             n = math.prod(dims)
-            self.tensor_info[name] = (dims, tname, base + off, None if nb is None else n // per * nb)
+            nbytes = None if nb is None else n // per * nb
+            fused = next((f for f in _FUSED if name.endswith(f".{f}.weight")), None)
+            if fused is None or nbytes is None:
+                self.tensor_info[name] = (dims, tname, base + off, nbytes)
+                continue
+            # (a qwen35 GDN layer's projections as llama.cpp's converter writes them: [attn_qkv | attn_gate] and
+            # [ssm_beta | ssm_alpha], their rows concatenated; here the separate tensors of other files, views of
+            # the rows)
+            rows, row = dims[1], nbytes // dims[1]
+            first = rows - int(self.arch_meta("ssm.inner_size")) if fused == "attn_qkv_gate" else rows // 2
+            blk = name[:-len(f".{fused}.weight")]
+            for part, r0, r1 in zip(_FUSED[fused], (0, first), (first, rows), strict=True):
+                self.tensor_info[f"{blk}.{part}.weight"] = ((dims[0], r1 - r0), tname, base + off + r0 * row,
+                                                            (r1 - r0) * row)
 
     def strings(self, key: str, first: int = 0) -> list[str]:
         """A string array of the metadata (e.g. ``tokenizer.ggml.tokens``), from index ``first`` on (the ones before

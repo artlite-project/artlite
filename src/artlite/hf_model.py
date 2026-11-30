@@ -9,8 +9,10 @@ tokens with their types, ``[PAD<i>]`` up to the config's ``vocab_size``) and ggu
 special token ids, the chat template), the sampling defaults of generation_config.json. The tensors carry their GGUF
 names and are read in place from the memory-mapped safetensors; the converter's transforms (Qwen3.5's norm offsets,
 ``A_log`` -> A, the conv1d squeeze, its V heads in tiled order) are computed on read as F32 (vectors) or in memory
-(row permutations). One difference: a Llama's Q / K rows stay in the checkpoint's rotate-half order (``unpermuted``;
-the converter interleaves them and the weight images undo it, ``gguf_model.unpermute_rows``).
+(row permutations). Two differences: a Llama's Q / K rows stay in the checkpoint's rotate-half order (``unpermuted``;
+the converter interleaves them and the weight images undo it, ``gguf_model.unpermute_rows``), and a Qwen3.5 GDN layer's
+projections stay separate tensors (the converter concatenates attn_qkv and attn_gate, ssm_beta and ssm_alpha, which
+``GGUFFile`` splits back).
 
 Supported: ``Qwen3ForCausalLM`` (``qwen3``), ``LlamaForCausalLM`` (``llama``), ``Qwen3_5ForConditionalGeneration`` /
 ``Qwen3_5ForCausalLM`` (``qwen35``; its MTP block as the nextn layer), ``Qwen3_5MoeForConditionalGeneration``
