@@ -257,12 +257,12 @@ def test_gemv8(fmt: str, S_BYTES: int, NSB: int, key: tuple[str, ...], name: str
     _check_gemv(fmt, S_BYTES, NSB, key, name, (1, 8), slots=8)
 
 
-COMPACT8 = [c for c in GEMV8 if c[0] in ("BFP16", "Q6_K")]
+COMPACT8 = [c for c in GEMV8 if c[0] == "Q6_K"]
 
 
 @pytest.mark.parametrize(("fmt", "S_BYTES", "NSB", "key", "name"), COMPACT8, ids=[f"{c[0]}-{c[1]}" for c in COMPACT8])
 def test_gemv8_compact(fmt: str, S_BYTES: int, NSB: int, key: tuple[str, ...], name: str) -> None:
-    """The compact kernels of the drafters' designs of 8 slots (``decode.dflash.core.DFlashOperator.COMPACT``)."""
+    """The compact kernels of the drafters' designs (``decode.dflash.core.DFlashOperator.COMPACT``)."""
     _check_gemv(fmt, S_BYTES, NSB, key, name, (1, 8), slots=8, compact=True)
 
 
@@ -373,54 +373,3 @@ def test_gemv_groups(fmt: str, S_BYTES: int, G: int, key: tuple[str, ...], name:
         host = np.stack([mmv.ref_tile(fmt, f, x)[:S] for f in fields]).reshape(gs.shape)
         assert not (np.abs(gs - host) > 1e-5 * np.abs(host).max()).any(), S
 
-
-# (format, the 27B's tensor of K 5120: 5 chunks)
-GROUPS16 = [("Q4_K", "blk.0.ffn_gate.weight"), ("Q6_K", "blk.0.attn_qkv.weight")]
-
-
-@pytest.mark.parametrize("mode", ["ddr", "mem", "resid"])
-@pytest.mark.parametrize(("fmt", "name"), GROUPS16, ids=[c[0] for c in GROUPS16])
-def test_gemv16_groups(fmt: str, name: str, mode: str) -> None:
-    """A 16-slot phase in row-tile groups (``group.GroupOperator``: the D16 dataflow's GEMV part): row tiles in groups of
-    G, each group's chunks in turn, the chunks' x panels in the second core's memory behind a handshake ("mem": sent
-    again per group by the memtile); per row tile the host model's rows of its chunks summed, each lane against its
-    slots ("resid": also added into the residual's windows, in the memtile)."""
-    from artlite.model_config import qwen_gguf
-
-    from .group import LANES, RW_FLOATS, GroupOperator
-
-    path = qwen_gguf("Q4_K_M", "3.8-27B")
-    require(path)
-    t = open_weights(path).tensor(name)
-    assert tile_format(t.qtype) == fmt
-    G, ng, KC = 4, 2, 1024
-    n_kc = t.cols // KC
-    mem, resid = mode != "ddr", mode == "resid"
-    op = GroupOperator(fmt=fmt, G=G, n_groups=ng, n_kc=n_kc, mem=mem, resid=resid)
-    R, n_rt = op.rows, op.n_rt
-    t.rows, t.raw = n_rt * R, t.raw[:n_rt * R]
-    f = t.fields()
-    fc = [[slice_fields(f, np.arange(R * r, R * (r + 1)), k0=KC * k, cols=t.cols, kc=KC) for k in range(n_kc)]
-          for r in range(n_rt)]
-    tiles = [[pack_tile(fmt, fc[r][k], 9280) for k in range(n_kc)] for r in range(n_rt)]
-    A = np.concatenate([tiles[g * G + i][k] for g in range(ng) for k in range(n_kc) for i in range(G)])
-    rng = np.random.default_rng(0)
-    x = (rng.standard_normal((16, t.cols)) * np.exp(rng.standard_normal((16, t.cols)))).astype(np.float32)
-    x = torch.from_numpy(x).bfloat16().float().numpy()
-    xl = [x[8 * i:8 * (i + 1)] for i in range(LANES)]
-    chunks = [np.concatenate([mmv.x_panels(v[:, KC * k:KC * (k + 1)], 8).reshape(-1) for v in xl]
-                             + [mmv.xs_panels(v[:, KC * k:KC * (k + 1)], 4, 8).reshape(-1) for v in xl]) for k in range(n_kc)]
-    res = rng.standard_normal((n_rt, 16, 16)).astype(np.float32) if resid else np.zeros((0,), np.float32)
-    X = np.concatenate(chunks * (1 if mem else ng) + [res.reshape(-1).view(np.uint8)])
-    out = op.compile().run(A, X)
-    got = out[:n_rt * LANES * op.yn].reshape(n_rt, LANES, op.yn)
-    gs = np.concatenate([mmv.tile_rows(got[:, i], R, 8) for i in range(LANES)], 1)  # (n_rt, 16, R)
-    ref = np.stack([np.concatenate([sum(mmv.ref_tile(fmt, fc[r][k], v[:, KC * k:KC * (k + 1)], 8) for k in range(n_kc))
-                                    for v in xl]) for r in range(n_rt)])
-    bad = np.abs(gs - ref) > 1e-5 * np.abs(ref).max()
-    assert not bad.any(), np.argwhere(bad)[:8]
-    if resid:  # (the windows [slot 16][row 16]: the tile's R rows)
-        rg = out[n_rt * LANES * op.yn:].reshape(n_rt, 16, 16)[:, :, :R]
-        want = res[:, :, :R] + ref
-        bad = np.abs(rg - want) > 1e-5 * np.abs(want).max()
-        assert not bad.any() and RW_FLOATS == 256, np.argwhere(bad)[:8]

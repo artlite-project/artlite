@@ -47,8 +47,8 @@ pytestmark = pytest.mark.slow  # the whole 27B: its taps from llama.cpp's CPU ru
 NAMES = ("noise_norm", "attn_conv_in", "Qcur", "Kcur", "Vcur", "attn_conv_out", "ffn_inp", "ffn_conv_in", "ffn_out", "ffn_conv_out", "l_out")
 
 
-DRAFTERS = ("dflash2", "dspine")  # (the block drafters whose rounds and paths the app tests run: DSpine's design is DFlash2's
-# with its residual core, ``test_dspine``)
+DRAFTERS = ("dflash2", "dspine")  # (the block drafters whose rounds and paths the app tests run: DSpine's on the model's design
+# of 16 slots, its blocks against its reference: ``test_dspine``)
 
 
 def _files(kind: str = "dflash2") -> tuple[str, str]:

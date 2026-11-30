@@ -54,7 +54,7 @@ from collections.abc import Callable, Iterator
 
 import numpy as np
 
-from artlite.decode.dflash.overlay import DFlashOverlay, DSpine16Overlay, DSpineOverlay
+from artlite.decode.dflash.overlay import DFlashOverlay, DSpineOverlay
 from artlite.gguf_model import GGUFFile
 from artlite.hf_model import open_mmproj, open_weights
 from artlite.model_config import ClipConfig, DFlashConfig, DSpineConfig, QwenConfig, qwen_dflash_of, qwen_mtp_of
@@ -117,17 +117,15 @@ def dflash_taps(path: str | None) -> tuple[int, ...] | None:
 
 def spine16(gguf: GGUFFile, cfg: QwenConfig, dflash: str | None) -> bool:
     """Whether a model with the block drafter of file ``dflash`` runs the design of 16 slots: a DSpine drafter of a dense
-    model (rounds of up to 15 drafts, the drafter on that design too: ``DSpine16Overlay``), not a PARO checkpoint's (its
-    design of 4 slots)."""
+    model (rounds of up to 15 drafts, the drafter on that design too: ``DSpineOverlay``; with a PARO checkpoint, of a
+    design of 4 slots, an MoE model or several sequences it refuses the model)."""
     return bool(dflash) and bool(DSpineConfig.of(GGUFFile(dflash))) and not cfg.moe and not getattr(gguf, "paro_bits", 0)
 
 
 def block_drafter(target: QwenOverlay, path: str) -> DFlashOverlay:
     """The block drafter of a file on the model's overlay: DSpine's (a code bridge in the file) or DFlash2's."""
     g = GGUFFile(path)
-    if not DSpineConfig.of(g):
-        return DFlashOverlay(target, g)
-    return (DSpine16Overlay if target.SLOTS == 16 else DSpineOverlay)(target, g)
+    return (DSpineOverlay if DSpineConfig.of(g) else DFlashOverlay)(target, g)
 
 
 class NpuQwen(OverlayModel):

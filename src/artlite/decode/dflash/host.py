@@ -87,12 +87,11 @@ class Lattice:
     per block position t of the walk, from its predecessor's token j (the anchor at t = 1, else the walk's draft at t - 1)
     the last code write redone with j's exact code e_j = sqrt(code) codebook[j]: refined = raw_t + rms_t W (sigmoid(q_t +
     G_p e_j + b) A e_j), the logits of t's top_k candidates (the head's: ``table``'s ids) on the output-normed refined row,
-    their best the draft. ``parts``: the block's raw (8, hidden) (the last layer's output before its write, bf16 values),
-    rms (8,) and q (8, rank) (G_q of the rows' own codes). The codebook's rows (dequantized from the mapped file) and their
-    G_p e, A e stay per token (``LRU`` tokens), the candidates' logits from the model's LM rows (``model``'s head: exact,
-    its raw tensor)."""
+    their best the draft. ``parts``: the block's raw (block, hidden) (the last layer's output before its write, bf16 values),
+    rms (block,) and q (block, rank) (G_q of the rows' own codes). The codebook's rows (dequantized from the mapped file) and
+    their G_p e, A e stay per token (``LRU`` tokens), the candidates' logits from the model's LM rows (``model``'s head:
+    exact, its raw tensor). No sibling branches (its model's design of 16 slots runs none)."""
 
-    SIBLING = Selector.SIBLING
     LRU = 4096
 
     def __init__(self, gguf: GGUFFile, model: GGUFFile, cfg: Any):
@@ -160,33 +159,22 @@ class Lattice:
     def walk(self, logits: np.ndarray, parts: tuple[np.ndarray, np.ndarray, np.ndarray], anchor: int, ids: np.ndarray, n: int,
              stop: set[int], *, sibling: int = 0) -> list[int]:
         """Up to n drafts after the anchor token (``Selector.walk``'s contract: logits (block, vocab) rows of the tokens
-        ``ids``, ``stop``, ``sibling``, ``chains``; the probabilities the softmax over a position's candidates)."""
-        self.sibling, self.chains = None, []
+        ``ids``, ``stop``, ``chains``; the probabilities the softmax over a position's candidates; ``sibling`` 0)."""
+        assert not sibling, "DSpine: no sibling branches"
+        self.chains = []
         if n <= 0:
             return []
-        k = self.top_k
         bits = logits.view(np.uint16) if logits.dtype == bfloat16 else logits
-        cand = [_native.top_logits(bits[i], k, 0.0, rows=ids)[1] for i in range(1, n + 1)]
+        cand = [_native.top_logits(bits[i], self.top_k, 0.0, rows=ids)[1] for i in range(1, n + 1)]
         out: list[int] = []
-        j, chain, p2, b2, sc0 = anchor, 1.0, 0.0, 0, None
+        j, chain = anchor, 1.0
         for i in range(n):
             sc = self.row(parts, i + 1, j, cand[i])
             a = int(np.argmax(sc))
-            e = np.exp(sc - sc[a])
-            chain /= float(e.sum())
-            if sibling and i == 0:
-                sc0 = e.copy()
-                e[a] = 0.0
-                b2 = int(np.argmax(e))
-                p2 = e[b2] * chain
+            chain /= float(np.exp(sc - sc[a]).sum())
             j = int(cand[i][a])
             out.append(j)
             self.chains.append(chain)
             if j in stop:
                 break
-        if sibling and len(out) == n and p2 > self.SIBLING * chain and sc0 is not None:
-            self.sibling = [int(cand[0][b2])]
-            for i in range(1, sibling):
-                sc = self.row(parts, i + 1, self.sibling[-1], cand[i])
-                self.sibling.append(int(cand[i][int(np.argmax(sc))]))
         return out

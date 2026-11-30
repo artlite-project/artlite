@@ -207,13 +207,12 @@ class DFlashDrafting:
         t0 = time.perf_counter()
         d = m.dflash
         c = len(m.carry)
-        rows = d.block
-        x = np.stack([m._rows([token])[0], *[m._mask] * (rows - 1)])
+        x = np.stack([m._rows([token])[0], *[m._mask] * (d.block - 1)])
         if self.inj is not None:
             self.move_taps()
         inj = self.inj or Injection(0, 0, 0)
         self.inj = None
-        n, p = min(k, rows - 1), m.position
+        n, p = min(k, d.block - 1), m.position
 
         def ahead() -> None:
             if p + c + n + 1 <= m.capacity:
@@ -224,7 +223,7 @@ class DFlashDrafting:
         L = self.BRANCH if (m.rounds and n > self.BRANCH and c + n + 1 == m.overlay.SLOTS
                             and getattr(m.overlay, "can_branch", False)
                             and p % 8 + c + self.BRANCH <= 7) else 0  # (a branch inside its parent's 8 positions: ``QwenOverlay.step``)
-        out = d.selector.walk(d.logits(rows), d.gates(rows), token, d.table.ids, n, set(m.eos_token_ids), sibling=L)
+        out = d.selector.walk(d.logits(), d.gates(), token, d.table.ids, n, set(m.eos_token_ids), sibling=L)
         self.sibling = d.selector.sibling if L else None
         if self.sibling is not None:  # (its step's slots all run; no calibration: a won branch's tokens are no drafts)
             out = out[:n - L]

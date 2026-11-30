@@ -30,27 +30,17 @@ Conv core objects (``F_CV``, for the others an object of another core; ``M_CVOP`
 - ``CV_OUT``: the payload [b0 H8 | b1 H8], then objects of y ([k block][slot 8][8] bf16, 32 k blocks each): res += (b0 + d0_s) y_s +
   (b1 + d1_s) y_(s - 1), then x from res on D.
 
-A DSpine drafter (``DSpineConfig``: no conv, a causal block, a code write after every layer) has the residual core in the conv
-core's place: res as the conv core's, the attention core causal in its open pair (a row up to its own position), and its objects
-(``M_CVOP``):
-
-- ``RS_LOAD``: payload objects of res, then x on D (``DK`` k blocks a D object);
-- ``RS_ADD``: objects of y as ``CV_OUT``'s: res += y, then x on D; one more D object (``M_CVNE``) with the slots' sums of squares
-  of the column's res (fp32 [slot 8]): the code write's rms is the columns' sums';
-- ``RS_MSG``: the payload [b | sp | vp] fp32 of the column's ``RQ`` rank dims (the gate's bias, the anchor's G_p and A of its code),
-  then the gate rows [slot 8][q RQ | s RQ | v RQ] bf16 (the pack phase's), then the columns' sums of squares [column 8][slot 8]:
-  one D object of m_t = sigmoid(q_t + s_(t - 1) + b) v_(t - 1) rms_t ([k block RQ / 8][slot 8][8] bf16; slot 0, the anchor's
-  row, none; slot 1's predecessor the anchor), the write phase's x.
-
-On the decode design of 16 slots (``DFlashShape(slots=16)``, ``overlay.DSpine16Overlay``: a block of 16 in one pass) the
-residual lives in the memtile, as the model's does (``decode.design``'s "Designs of 16 slots"), and the residual core keeps
-two jobs:
+A DSpine drafter (``DSpineConfig``: no conv, a causal block of 16, a code write after every layer) runs on the decode design of
+16 slots (``overlay.DSpineOverlay``: a block of 16 in one pass), its residual in the memtile as a model's on that design
+(``decode.design``'s "Designs of 16 slots"), the attention core causal in its open pair (a row up to its own position), and the
+residual core in the conv core's place, its objects (``M_CVOP``):
 
 - ``RS_SQ``: the input objects of a phase flagged F_SQ (the read: x of the layer's output) squared into the slots' sums by
   lane (fp32 [128], from its first K group on): every column sees the whole input, so no column sums are exchanged;
-- ``RS_MSG`` of the block's 16 rows at once: the payload [b | sp | vp], the gate rows [slot 16][q | s | v] in two objects,
-  then (``M_CVNE``) D objects of m, write's x [k block RQ / 8][slot sp][8] bf16 (``M_CVC``: the rows; slot 1's predecessor
-  the anchor).
+- ``RS_MSG``: the payload [b | sp | vp] fp32 of the column's ``RQ`` rank dims (the gate's bias, the anchor's G_p and A of its
+  code), the gate rows [slot 16][q RQ | s RQ | v RQ] bf16 (the pack phase's) in two objects, then (``M_CVNE``) D objects of
+  m_t = sigmoid(q_t + s_(t - 1) + b) v_(t - 1) rms_t, write's x [k block RQ / 8][slot 16][8] bf16 (slot 0, the anchor's row,
+  none; slot 1's predecessor the anchor).
 """
 
 import numpy as np
@@ -87,24 +77,22 @@ PAIR = 2 * REC_K  # a pair of records
 PO = 288  # an octet's P panels of 4 records
 CHUNK = 4 * PO  # the 4 octets' P panels of 4 records
 CV_LOAD, CV_IN, CV_OUT = range(3)
-RS_LOAD, RS_ADD, RS_MSG, RS_SQ = range(4)  # (a DSpine drafter's residual core)
-D_BYTES = 2048  # a conv core's D object: 16 k blocks of x (a residual core's: ``D_SPINE``, 4: the columns' sums of squares, one
-# such object each, are one X object's payload)
-D_SPINE = 512
+RS_MSG, RS_SQ = range(2)  # (a DSpine drafter's residual core)
+D_BYTES = 2048  # a conv core's D object: 16 k blocks of x
+D_SPINE = 512  # a residual core's: two k blocks of m
 # metadata words: a conv core's object (``CONV``: the flag ``F_CV``, the op and the objects' count) and an attention step's first
 # object (``ATT``: ``decode.attn256.F_ATT``)
 CONV = XMETA.kind("dflash conv")
 F_CV = CONV.flag("F_CV", 11)  # M_FLAGS of a conv core's object
-F_SQ = CONV.flag("F_SQ", 17)  # (16 slots) a main phase whose input objects the residual core sums the slots' squares of (RS_SQ)
+F_SQ = CONV.flag("F_SQ", 17)  # a main phase whose input objects the residual core sums the slots' squares of (RS_SQ)
 M_CVOP, M_CVNE = CONV.words("M_CVOP M_CVNE", at=M_MODEL)
-M_CVC = CONV.word("M_CVC")  # (16 slots: RS_MSG) the block's rows
 ATT = XMETA.kind("dflash attention")
 # (M_INJ: 0 a block, 1 an injection of a verify's rows, 2 one of a block's own rows from its q objects: a block of 16's part a
-# written back as the sequence's, part b's window, ``overlay.DSpine16Overlay``)
+# written back as the sequence's, part b's window, ``overlay.DSpineOverlay``)
 M_POS, M_INJ, M_KEEP, M_ANOBJ, M_G0 = ATT.words("M_POS M_INJ M_KEEP M_ANOBJ M_G0", at=M_MODEL + 2)
 # conv core state words (the first ones are trip counts of its program)
 CONV_STATE = WordMap("conv core state", 16)
-V_NSKIP, V_NOBJ, V_NE, V_OP, V_I, V_IE, V_C, V_SP = CONV_STATE.common.words("V_NSKIP V_NOBJ V_NE V_OP V_I V_IE V_C V_SP", at=0)
+V_NSKIP, V_NOBJ, V_NE, V_OP, V_I, V_IE = CONV_STATE.common.words("V_NSKIP V_NOBJ V_NE V_OP V_I V_IE", at=0)
 # attention core state words (the first ones are trip counts of its program)
 STATE_WORDS = 32
 STATE = WordMap("attention core state", STATE_WORDS)
@@ -136,20 +124,19 @@ class DFlashShape:
     the conv and attention workspaces, the ring of groups a window spans; ``a_bytes``: the objects' size (the model's tile
     size: the drafter's head reads the model's LM tiles); ``max_chunk``, ``max_padding``: the model's prefill chunks' and
     their padding rows' at most (the ring's room: Flint's chunks of up to 8192 tokens and 2048 of padding). A DSpine
-    drafter's (``spine``): the residual core's sizes (``d_bytes`` its D objects, ``rq`` a column's rank dims), no conv, a
-    causal block of 8 of its positions (``slots`` 16: the residual core of a design of 16 slots, the module docstring)."""
+    drafter's (``spine``): the design of 16 slots (``slots``), the residual core's sizes (``d_bytes`` its D objects, ``rq`` a
+    column's rank dims), no conv, a causal block of 16 of its positions (the module docstring)."""
 
     def __init__(self, cfg: DFlashConfig | DSpineConfig, *, a_bytes: int = OBJ_BYTES, max_chunk: int = MAX_CHUNK,
-                 max_padding: int = MAX_PADDING, slots: int = 8):
+                 max_padding: int = MAX_PADDING):
         self.spine = isinstance(cfg, DSpineConfig)
-        self.slots = slots
-        assert slots == 8 or self.spine, slots
+        self.slots = 16 if self.spine else 8
         assert cfg.head_dim == HD and cfg.kv_heads == COLS and cfg.heads == QC * COLS and cfg.hidden % (COLS * 32) == 0
         self.h8 = cfg.hidden // COLS
         self.xk = self.h8 // 8
-        if self.spine:
-            assert cfg.block >= 8 and cfg.rank % (8 * COLS) == 0 and 3 * cfg.rank // COLS * 8 * 2 <= XPAY, cfg
-            assert COLS * D_SPINE <= XPAY and cfg.rank // COLS * 8 * 2 % D_SPINE == 0
+        if self.spine:  # (the gate rows of 16 slots in two X objects, m in whole D objects)
+            assert cfg.block >= 16 and cfg.rank % (8 * COLS) == 0 and 16 * 3 * cfg.rank // COLS * 2 <= 2 * XPAY, cfg
+            assert cfg.rank // COLS * 16 * 2 % D_SPINE == 0
             self.d_bytes, self.rq = D_SPINE, cfg.rank // COLS
             self.groups = self.dyn_rows = 0
         else:
@@ -158,7 +145,6 @@ class DFlashShape:
             self.groups = self.h8 // 16
             self.dyn_rows = -(-4 * self.groups // C_LEN) * C_LEN
             assert 3 * self.h8 * 2 <= XPAY and 8 * self.dyn_rows * 2 <= XPAY
-        self.dk = self.d_bytes // (2 * 8 * 8)  # (k blocks of a D object)
         self.ne = self.xk * 2 * 8 * 8 // self.d_bytes
         self.y_objs = -(-self.xk * 128 // XPAY)
         self.nobj_r = -(-self.xk * 8 * 8 * 4 // XPAY)
@@ -175,14 +161,10 @@ class DFlashShape:
 
     def conv_workspace(self) -> dict[str, int]:
         """The conv core's workspace: state words, res, the constants of an object, dyn, the slots' 1 / rms (a residual
-        core's: state words, res, an RS_MSG's constants, gate rows and the columns' sums of squares, the messages)."""
+        core's: state words, an RS_MSG's constants, its gate rows, the read's sums of squares, the messages)."""
         if self.spine:
             rq = self.rq
-            if self.slots == 16:  # (the residual in the memtile: RS_SQ and RS_MSG alone, 16 rows at once)
-                return regions([("st", 4 * 16), ("cs", 4 * 3 * rq), ("rows", 2 * 16 * 3 * rq), ("sq", 4 * 128),
-                                ("m", 4 * 16 * rq)])
-            return regions([("st", 4 * 16), ("res", 4 * 8 * 8 * self.xk), ("cs", 4 * 3 * rq), ("rows", 2 * 8 * 3 * rq),
-                            ("psq", 4 * 8 * COLS), ("m", 4 * 8 * rq)])
+            return regions([("st", 4 * 16), ("cs", 4 * 3 * rq), ("rows", 2 * 16 * 3 * rq), ("sq", 4 * 128), ("m", 4 * 16 * rq)])
         return regions([("st", 4 * 16), ("res", 4 * 8 * 8 * self.xk), ("cs", 2 * 3 * self.h8), ("dyn", 2 * 8 * self.dyn_rows),
                         ("ir", 4 * 64)])
 
@@ -207,8 +189,7 @@ class DFlashShape:
                  NO_OBJ=NE_BLOCK, NE_INJ=NE_INJ, CV_LOAD=CV_LOAD, CV_IN=CV_IN, CV_OUT=CV_OUT, SLOTS=self.slots,
                  **consts())
         if self.spine:
-            v |= {"RQ": self.rq, "DK": self.dk, "DB": self.d_bytes, "RS_LOAD": RS_LOAD, "RS_ADD": RS_ADD, "RS_MSG": RS_MSG, "COLS": COLS,
-                  "RS_SQ": RS_SQ, "W_IN": W_IN}
+            v |= {"RQ": self.rq, "DB": self.d_bytes, "RS_MSG": RS_MSG, "RS_SQ": RS_SQ, "W_IN": W_IN}
             return _RES.render(**v) + _ATT.render(**v, CAUSAL=True)
         return _CONV.render(**v) + _ATT.render(**v, CAUSAL=False)
 
@@ -219,21 +200,22 @@ class DFlashOperator(DecodeOverlayOperator):
 
     PREFIX = "dfl"
     META_KINDS = (FLAGS, CONV, ATT)  # (the conv and attention cores')
-    COMPACT = ("BFP16", "Q6_K")  # (a DSpine drafter's code writes: their main core's 336 B of program memory past DFlash2's)
+    COMPACT = ("Q6_K",)  # (DFlash2's design: its main core 96 B over its program memory with Q6_K's kernel of two sub-blocks
+    # an iteration; DSpine's, every format a code page: no faster without it)
     A_FWD = 2
     LENDS_WS = True
     CONV_ROW, ATTN_ROW = 2, 5
     CONV_AT = REGION  # (the conv workspace: regions 1 .. 3, below the helper's scratch)
 
     def __init__(self, *, hidden: int, rows: dict[str, int], shape: DFlashShape, tile_bytes: int = OBJ_BYTES, eps: float = 1e-6,
-                 slots: int = 8, paged: tuple[str, ...] = (), rows_bytes: int = 0):
-        """slots 16 (a DSpine drafter's block of 16 in one pass, ``overlay.DSpine16Overlay``): the design of 16 slots (its
-        row windows' memtile rows buffer of ``rows_bytes``; ``paged`` formats), the residual in the memtile."""
+                 paged: tuple[str, ...] = (), rows_bytes: int = 0):
+        """A DSpine drafter's (``shape.slots`` 16): the design of 16 slots, its row windows' memtile rows buffer of
+        ``rows_bytes``, ``paged`` formats."""
         self.shape = shape
         self.relay = True
-        kw = {"max_k": max_k_of(16), "rows_bytes": rows_bytes} if slots == 16 else {}
-        super().__init__(hidden=hidden, rows=rows, tile_bytes=tile_bytes, eps=eps, nsb=4, slots=slots, packed=True, bcast=True,
-                         paged=paged, **kw)
+        kw = {"max_k": max_k_of(16), "rows_bytes": rows_bytes} if shape.slots == 16 else {}
+        super().__init__(hidden=hidden, rows=rows, tile_bytes=tile_bytes, eps=eps, nsb=4, slots=shape.slots, packed=True,
+                         bcast=True, paged=paged, **kw)
 
     def _extra_src(self, p: str) -> str:
         W = self.workspace()
@@ -275,7 +257,7 @@ class DFlashOperator(DecodeOverlayOperator):
         k_aemit = Kernel(f"{p}_aemit", "kernel.o", [aws_ty, s.r_ty])
         k_aemit1 = Kernel(f"{p}_aemit1", "kernel.o", [aws_ty, s.r_ty, a_ty])
 
-        def conv_fn(x_f, d_f, vbegin, vobj, vout, ws, sq):
+        def conv_fn(x_f, d_f, vbegin, vobj, vout, ws, *sq):  # (the conv core, or the residual core: no sq)
             for _ in forever_():
                 x = x_f.acquire(1)
                 vbegin(x, ws)
@@ -289,24 +271,7 @@ class DFlashOperator(DecodeOverlayOperator):
                     x_f.release(1)
                 for _ in range_(ws[i_v + V_NE]):
                     d = d_f.acquire(1)
-                    vout(ws, d, sq)
-                    d_f.release(1)
-
-        def res_fn(x_f, d_f, vbegin, vobj, vout, ws):
-            for _ in forever_():
-                x = x_f.acquire(1)
-                vbegin(x, ws)
-                x_f.release(1)
-                for _ in range_(ws[i_v + V_NSKIP]):
-                    x_f.acquire(1)
-                    x_f.release(1)
-                for _ in range_(ws[i_v + V_NOBJ]):
-                    x = x_f.acquire(1)
-                    vobj(x, ws)
-                    x_f.release(1)
-                for _ in range_(ws[i_v + V_NE]):
-                    d = d_f.acquire(1)
-                    vout(ws, d)
+                    vout(ws, d, *sq)
                     d_f.release(1)
 
         def attn_fn(a_f, x_f, r_f, abegin, anb, arope, anorm, aq, aopen, aobj, aend, aemit, aemit1, ws, mws):
@@ -359,8 +324,8 @@ class DFlashOperator(DecodeOverlayOperator):
         for c in range(COLS):
             d_fifos.append((c, ObjectFifo(d_ty, name=f"{P}_D{c}", depth=1)))
             vws = Buffer(vws_ty, name=f"{P}_vws{c}", initial_value=np.zeros(VW["size"] // 4, np.int32), tile=Tile(c, self.CONV_ROW))
-            vargs = [s.x_l1[c].cons(depth=1, **s.x_kw), d_fifos[c][1].prod(), k_vbegin, k_vobj, k_vout, vws]
-            workers.append(Worker(res_fn if sh.spine else conv_fn, vargs if sh.spine else [*vargs, s.sq[c]],
+            workers.append(Worker(conv_fn, [s.x_l1[c].cons(depth=1, **s.x_kw), d_fifos[c][1].prod(), k_vbegin, k_vobj, k_vout, vws,
+                                            *([] if sh.spine else [s.sq[c]])],
                                   tile=Tile(c, self.CONV_ROW), stack_size=V_STACK, dynamic_objfifo_lowering=True, while_true=False))
             aws = Buffer(aws_ty, name=f"{P}_aws{c}", initial_value=np.zeros(AW["size"] // 4, np.int32), tile=Tile(c, self.ATTN_ROW))
             workers.append(Worker(attn_fn, [s.a_l1[c].cons(depth=2), s.x_l1[c].cons(depth=1, **s.x_kw), s.r_fifos[c].prod(), k_abegin, k_anb,
