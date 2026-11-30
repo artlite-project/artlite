@@ -136,8 +136,8 @@ class QwenImage(RotatedImage, MoeImage, TileImage):
         fewer: the ids below it, ``n_ids``, and with an MTP block the drafter's table besides); mtp: the MTP block's regions
         (False: the drafter head's rows alone, a DFlash2 drafter reads them and not the block); tails: a dense model's
         regions of the hidden's input half regions where it is half a chunk short, pairs: their pairs of row tiles
-        (module docstring); dflash: a PARO checkpoint's DFlash2 drafter's taps (its head's rows without an MTP block, on
-        the screened head's plane; the tap layers' inputs a plain copy more each: ``taps``); rotated: plain linears laid
+        (module docstring); dflash: a DFlash2 drafter's taps (its head's rows without an MTP block, on the screened head's
+        plane; a PARO checkpoint's tap layers' inputs a plain copy more each: ``taps``); rotated: plain linears laid
         out as a PARO checkpoint's, every rotation the identity (the norms' weights in the copies: a PARO checkpoint's
         MTP drafter, ``draft.DraftImage``); eight: its design runs steps of 8 slots (``overlay.slots_of``), whose code
         pages every format past two: the head screened whatever its file's count of formats (``decode.screen.screened``;
@@ -177,8 +177,9 @@ class QwenImage(RotatedImage, MoeImage, TileImage):
         lm = "output.weight" if "output.weight" in gguf else "token_embd.weight"
         # (the LM head as its high plane, the logits that matter exactly on the host: ``decode.screen``)
         screens = self.SCREEN and screened(self.qtype(lm), self.formats(), max_formats=None if eight else FILE_FORMATS)
-        if dflash is not None and not cfg.moe and not trunk and (self.paro or screens):  # (a DFlash2 drafter's head: the
-            # first rows of each column of the screened head's plane, the logits of its drafts only)
+        if dflash is not None and not cfg.moe and (self.paro or screens and not trunk):  # (a DFlash2 drafter's head: the
+            # first rows of each column of the screened head's plane, the logits of its drafts only; in a region-major
+            # image, which a PARO image always is)
             self.draft_cols = self._draft_cols(self.R[plane(self.qtype(lm))], DFLASH_HEAD_ROWS)
         elif cfg.nextn_layers == 1 and not cfg.moe and not trunk and not self.paro and not screens:  # (an unscreened
             # head: a drafter's head a view of its rows, its MTP block's or its DFlash2 drafter's; else the block drafts
