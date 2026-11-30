@@ -204,13 +204,13 @@ def _inkling(path: str) -> AppBuild:
     records, the drafter's design."""
     from models.inkling2.dspark import DSparkOverlay
     from models.inkling2.overlay import InklingOverlay
-    from models.inkling2.prefill import SUB, InklingPrefill
+    from models.inkling2.prefill import InklingPrefill
 
     file = inkling_dspark_of(path)
     dg = GGUFFile(file) if file is not None else None
     taps = InklingDSparkConfig.from_gguf(dg).taps[:-1] if dg is not None else ()
     ov = InklingOverlay(GGUFFile(path), max_positions=4096, wrap=0, taps=taps)
-    ds = DSparkOverlay(ov, dg, wrap=0, pad=InklingPrefill.MAX_T - SUB) if dg is not None else None
+    ds = DSparkOverlay(ov, dg, wrap=0, pad=InklingPrefill.DRAFTER_PAD) if dg is not None else None
     pf = InklingPrefill(ov, dspark=ds)
     return _built([ov.op, pf.lib, *([ds.op] if ds is not None else [])], pf, ov)
 

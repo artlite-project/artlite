@@ -4,7 +4,7 @@
 {"section": "a6e6bbe747f3", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1024, kv_bytes=1262080, kv_pad=1187840, sub=1024, swa=256, kv0=74240, causal=True"}
 {"section": "22f6e6960eda", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1024, kv_bytes=14155776, kv_pad=3538944, sub=1024, swa=0, kv0=0, part=0, wrap=0"}
 {"section": "1ded66e11523", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1024, kv_bytes=1769472, kv_pad=1769472, sub=1024"}
-{"section": "d505d7c691e5", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1024, kv_bytes=1769472, kv_pad=3538944, sub=512, swa=0, kv0=442368, ink=True, part=0, wrap=0"}
+{"section": "8ebee7918111", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1024, kv_bytes=1769472, kv_pad=3981312, sub=512, swa=0, kv0=442368, ink=True, part=0, wrap=0"}
 {"section": "08a2a4e0df5b", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1024, kv_bytes=1781760, kv_pad=1781760, sub=1024"}
 {"section": "c3ad127dd728", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1024, kv_bytes=1966080, kv_pad=1966080, sub=1024"}
 {"section": "3da31730e3b1", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1024, kv_bytes=2211840, kv_pad=3538944, sub=512, swa=1024, kv0=442368, ink=True, part=0, wrap=0"}
@@ -16,7 +16,7 @@
 {"section": "f96464832f92", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=128, kv_bytes=1262080, kv_pad=1187840, sub=128, swa=256, kv0=74240, causal=True"}
 {"section": "eb21b6f1ebd9", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=128, kv_bytes=14155776, kv_pad=3538944, sub=128, swa=0, kv0=0, part=0, wrap=0"}
 {"section": "4637c65ccdfb", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=128, kv_bytes=1769472, kv_pad=1769472, sub=128"}
-{"section": "d72f046e7db0", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=128, kv_bytes=1769472, kv_pad=3538944, sub=128, swa=0, kv0=442368, ink=True, part=0, wrap=0"}
+{"section": "7b6ad12dddb8", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=128, kv_bytes=1769472, kv_pad=3981312, sub=128, swa=0, kv0=442368, ink=True, part=0, wrap=0"}
 {"section": "3d88852e5605", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=128, kv_bytes=1781760, kv_pad=1781760, sub=128"}
 {"section": "afeb2a4d0b57", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=128, kv_bytes=1966080, kv_pad=1966080, sub=128"}
 {"section": "bbdebd255ef2", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=128, kv_bytes=2211840, kv_pad=3538944, sub=128, swa=1024, kv0=442368, ink=True, part=0, wrap=0"}
@@ -38,7 +38,7 @@
 {"section": "bff863637657", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1536, kv_bytes=1262080, kv_pad=1187840, sub=512, swa=256, kv0=74240, causal=True"}
 {"section": "3bc99265a3f9", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1536, kv_bytes=14155776, kv_pad=3538944, sub=512, swa=0, kv0=0, part=0, wrap=0"}
 {"section": "0cde7645ab9d", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1536, kv_bytes=1769472, kv_pad=1769472, sub=512"}
-{"section": "3c1eb95399f2", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1536, kv_bytes=1769472, kv_pad=3538944, sub=512, swa=0, kv0=442368, ink=True, part=0, wrap=0"}
+{"section": "9640b031d14f", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1536, kv_bytes=1769472, kv_pad=3981312, sub=512, swa=0, kv0=442368, ink=True, part=0, wrap=0"}
 {"section": "47307b95207d", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1536, kv_bytes=1781760, kv_pad=1781760, sub=512"}
 {"section": "9b9af3863a72", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1536, kv_bytes=1966080, kv_pad=1966080, sub=512"}
 {"section": "e88da86c989a", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=1536, kv_bytes=2211840, kv_pad=3538944, sub=512, swa=1024, kv0=442368, ink=True, part=0, wrap=0"}
@@ -63,8 +63,8 @@
 {"section": "a7c1b940bbea", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=14155776, kv_pad=3538944, sub=1024, swa=0, kv0=0, part=2, wrap=0"}
 {"section": "b8d68fb5c50c", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=14155776, kv_pad=3538944, sub=1024, swa=0, kv0=0, part=3, wrap=0"}
 {"section": "733df5b73661", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=1769472, kv_pad=1769472, sub=1024"}
-{"section": "4bc0ef5bdfcc", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=1769472, kv_pad=3538944, sub=512, swa=0, kv0=442368, ink=True, part=0, wrap=0"}
-{"section": "53a229deadaf", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=1769472, kv_pad=3538944, sub=512, swa=0, kv0=442368, ink=True, part=1, wrap=0"}
+{"section": "2e932aa6a7ce", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=1769472, kv_pad=3981312, sub=512, swa=0, kv0=442368, ink=True, part=0, wrap=0"}
+{"section": "9d16cac0274e", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=1769472, kv_pad=3981312, sub=512, swa=0, kv0=442368, ink=True, part=1, wrap=0"}
 {"section": "eef7a08d76c7", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=1781760, kv_pad=1781760, sub=1024"}
 {"section": "c7dcbb1a4d20", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=1966080, kv_pad=1966080, sub=1024"}
 {"section": "bdc941c41e61", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=2048, kv_bytes=2211840, kv_pad=3538944, sub=512, swa=1024, kv0=442368, ink=True, part=0, wrap=0"}
@@ -80,7 +80,7 @@
 {"section": "53840dac312d", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=256, kv_bytes=1262080, kv_pad=1187840, sub=256, swa=256, kv0=74240, causal=True"}
 {"section": "f6a58d08b92e", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=256, kv_bytes=14155776, kv_pad=3538944, sub=256, swa=0, kv0=0, part=0, wrap=0"}
 {"section": "0edd47991489", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=256, kv_bytes=1769472, kv_pad=1769472, sub=256"}
-{"section": "e04d83ed4ee7", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=256, kv_bytes=1769472, kv_pad=3538944, sub=256, swa=0, kv0=442368, ink=True, part=0, wrap=0"}
+{"section": "78f773c347b3", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=256, kv_bytes=1769472, kv_pad=3981312, sub=256, swa=0, kv0=442368, ink=True, part=0, wrap=0"}
 {"section": "9e9bfe3f405d", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=256, kv_bytes=1781760, kv_pad=1781760, sub=256"}
 {"section": "d72e177b1dc5", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=256, kv_bytes=1966080, kv_pad=1966080, sub=256"}
 {"section": "4acd194ab18b", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=256, kv_bytes=2211840, kv_pad=3538944, sub=256, swa=1024, kv0=442368, ink=True, part=0, wrap=0"}
@@ -106,7 +106,7 @@
 {"section": "2b7b51fe883f", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=512, kv_bytes=1262080, kv_pad=1187840, sub=512, swa=256, kv0=74240, causal=True"}
 {"section": "efe9489260e5", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=512, kv_bytes=14155776, kv_pad=3538944, sub=512, swa=0, kv0=0, part=0, wrap=0"}
 {"section": "11be6978b9f9", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=512, kv_bytes=1769472, kv_pad=1769472, sub=512"}
-{"section": "b02c32380899", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=512, kv_bytes=1769472, kv_pad=3538944, sub=512, swa=0, kv0=442368, ink=True, part=0, wrap=0"}
+{"section": "e8d57b04850c", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=512, kv_bytes=1769472, kv_pad=3981312, sub=512, swa=0, kv0=442368, ink=True, part=0, wrap=0"}
 {"section": "ff46cb722952", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=512, kv_bytes=1781760, kv_pad=1781760, sub=512"}
 {"section": "ec67702a1ad5", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=512, kv_bytes=1966080, kv_pad=1966080, sub=512"}
 {"section": "103894da63ea", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=512, kv_bytes=2211840, kv_pad=3538944, sub=512, swa=1024, kv0=442368, ink=True, part=0, wrap=0"}
@@ -117,7 +117,7 @@
 {"section": "69e4d1d77147", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=64, kv_bytes=1187840, kv_pad=1187840, sub=64, swa=0, kv0=0, causal=True"}
 {"section": "cccb62cacbf2", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=64, kv_bytes=1262080, kv_pad=1187840, sub=64, swa=256, kv0=74240, causal=True"}
 {"section": "35c3a7eea469", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=64, kv_bytes=14155776, kv_pad=3538944, sub=64, swa=0, kv0=0, part=0, wrap=0"}
-{"section": "f4ff79edcd75", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=64, kv_bytes=1769472, kv_pad=3538944, sub=64, swa=0, kv0=442368, ink=True, part=0, wrap=0"}
+{"section": "fef8b6fb87f1", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=64, kv_bytes=1769472, kv_pad=3981312, sub=64, swa=0, kv0=442368, ink=True, part=0, wrap=0"}
 {"section": "838843bba29a", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=64, kv_bytes=1781760, kv_pad=1781760, sub=64"}
 {"section": "68ac73f7baab", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=64, kv_bytes=1966080, kv_pad=1966080, sub=64"}
 {"section": "911d1a5d05e9", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=64, kv_bytes=2211840, kv_pad=3538944, sub=64, swa=1024, kv0=442368, ink=True, part=0, wrap=0"}
@@ -127,7 +127,7 @@
 {"section": "fa8f2eb0f826", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=768, kv_bytes=1262080, kv_pad=1187840, sub=256, swa=256, kv0=74240, causal=True"}
 {"section": "d862f9e7e81f", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=768, kv_bytes=14155776, kv_pad=3538944, sub=256, swa=0, kv0=0, part=0, wrap=0"}
 {"section": "f27b53a9b382", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=768, kv_bytes=1769472, kv_pad=1769472, sub=256"}
-{"section": "33b13e8d9819", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=768, kv_bytes=1769472, kv_pad=3538944, sub=384, swa=0, kv0=442368, ink=True, part=0, wrap=0"}
+{"section": "16c68a4ac031", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=768, kv_bytes=1769472, kv_pad=3981312, sub=384, swa=0, kv0=442368, ink=True, part=0, wrap=0"}
 {"section": "6a012390668d", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=768, kv_bytes=1781760, kv_pad=1781760, sub=256"}
 {"section": "1ac08562329e", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=768, kv_bytes=1966080, kv_pad=1966080, sub=256"}
 {"section": "29dc10f1e704", "label": "AttnOperator (artlite/prefill/attn/attention.py)", "detail": "T=768, kv_bytes=2211840, kv_pad=3538944, sub=384, swa=1024, kv0=442368, ink=True, part=0, wrap=0"}
@@ -944,13 +944,13 @@
 {"section": "ff35bbc639fb", "label": "InkMixOperator (artlite/prefill/ink_stream.py)", "detail": "T=64, n=4, H=2304"}
 {"section": "828aa1b99e69", "label": "InkMixOperator (artlite/prefill/ink_stream.py)", "detail": "T=64, n=5, H=2304"}
 {"section": "c22c779c9a35", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=128, full=False, kv_bytes=2211840, tau_positions=12288, kv_pad=3538944, eps=1e-06, kv0=442368, part=0, wrap=0"}
-{"section": "e8a31dd5bda0", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=128, full=True, kv_bytes=1769472, tau_positions=12288, kv_pad=3538944, eps=1e-06, kv0=442368, part=0, wrap=0"}
+{"section": "909775260f1e", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=128, full=True, kv_bytes=1769472, tau_positions=12288, kv_pad=3981312, eps=1e-06, kv0=442368, part=0, wrap=0"}
 {"section": "d4352b0b2706", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=256, full=False, kv_bytes=2211840, tau_positions=12288, kv_pad=3538944, eps=1e-06, kv0=442368, part=0, wrap=0"}
-{"section": "00b092f09307", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=256, full=True, kv_bytes=1769472, tau_positions=12288, kv_pad=3538944, eps=1e-06, kv0=442368, part=0, wrap=0"}
+{"section": "a337f16dc833", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=256, full=True, kv_bytes=1769472, tau_positions=12288, kv_pad=3981312, eps=1e-06, kv0=442368, part=0, wrap=0"}
 {"section": "bc838056a506", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=384, full=False, kv_bytes=2211840, tau_positions=12288, kv_pad=3538944, eps=1e-06, kv0=442368, part=0, wrap=0"}
 {"section": "3d3298b5aa46", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=384, full=False, kv_bytes=2211840, tau_positions=12288, kv_pad=3538944, eps=1e-06, kv0=442368, part=1, wrap=0"}
-{"section": "7d612192c520", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=384, full=True, kv_bytes=1769472, tau_positions=12288, kv_pad=3538944, eps=1e-06, kv0=442368, part=0, wrap=0"}
-{"section": "7e6e565a1ce7", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=384, full=True, kv_bytes=1769472, tau_positions=12288, kv_pad=3538944, eps=1e-06, kv0=442368, part=1, wrap=0"}
+{"section": "49acac3b0b12", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=384, full=True, kv_bytes=1769472, tau_positions=12288, kv_pad=3981312, eps=1e-06, kv0=442368, part=0, wrap=0"}
+{"section": "ad9eff839ff9", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=384, full=True, kv_bytes=1769472, tau_positions=12288, kv_pad=3981312, eps=1e-06, kv0=442368, part=1, wrap=0"}
 {"section": "6dcb11912b14", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=512, full=False, kv_bytes=2211840, tau_positions=12288, kv_pad=3538944, eps=1e-06, kv0=442368, part=0, wrap=0"}
 {"section": "b0307a18df1d", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=512, full=False, kv_bytes=2211840, tau_positions=12288, kv_pad=3538944, eps=1e-06, kv0=442368, part=1, wrap=0"}
 {"section": "36d00968c303", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=512, full=False, kv_bytes=2211840, tau_positions=12288, kv_pad=3538944, eps=1e-06, kv0=442368, part=2, wrap=0"}
@@ -959,16 +959,16 @@
 {"section": "ff25c2942045", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=512, full=False, kv_bytes=2211840, tau_positions=12288, kv_pad=3538944, eps=1e-06, kv0=442368, part=5, wrap=0"}
 {"section": "8961cbff16bc", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=512, full=False, kv_bytes=2211840, tau_positions=12288, kv_pad=3538944, eps=1e-06, kv0=442368, part=6, wrap=0"}
 {"section": "c3bab95e372a", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=512, full=False, kv_bytes=2211840, tau_positions=12288, kv_pad=3538944, eps=1e-06, kv0=442368, part=7, wrap=0"}
-{"section": "d8b34838cd69", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=512, full=True, kv_bytes=1769472, tau_positions=12288, kv_pad=3538944, eps=1e-06, kv0=442368, part=0, wrap=0"}
-{"section": "0924f70e93dc", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=512, full=True, kv_bytes=1769472, tau_positions=12288, kv_pad=3538944, eps=1e-06, kv0=442368, part=1, wrap=0"}
-{"section": "4d0937611db6", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=512, full=True, kv_bytes=1769472, tau_positions=12288, kv_pad=3538944, eps=1e-06, kv0=442368, part=2, wrap=0"}
-{"section": "0498b0d85183", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=512, full=True, kv_bytes=1769472, tau_positions=12288, kv_pad=3538944, eps=1e-06, kv0=442368, part=3, wrap=0"}
-{"section": "20fe1ead179d", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=512, full=True, kv_bytes=1769472, tau_positions=12288, kv_pad=3538944, eps=1e-06, kv0=442368, part=4, wrap=0"}
-{"section": "9668f96ffcd5", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=512, full=True, kv_bytes=1769472, tau_positions=12288, kv_pad=3538944, eps=1e-06, kv0=442368, part=5, wrap=0"}
-{"section": "3f213dc6e743", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=512, full=True, kv_bytes=1769472, tau_positions=12288, kv_pad=3538944, eps=1e-06, kv0=442368, part=6, wrap=0"}
-{"section": "e880c639414e", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=512, full=True, kv_bytes=1769472, tau_positions=12288, kv_pad=3538944, eps=1e-06, kv0=442368, part=7, wrap=0"}
+{"section": "fd16871149de", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=512, full=True, kv_bytes=1769472, tau_positions=12288, kv_pad=3981312, eps=1e-06, kv0=442368, part=0, wrap=0"}
+{"section": "f9824b2f4217", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=512, full=True, kv_bytes=1769472, tau_positions=12288, kv_pad=3981312, eps=1e-06, kv0=442368, part=1, wrap=0"}
+{"section": "372446dd1a29", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=512, full=True, kv_bytes=1769472, tau_positions=12288, kv_pad=3981312, eps=1e-06, kv0=442368, part=2, wrap=0"}
+{"section": "6f8855a9268b", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=512, full=True, kv_bytes=1769472, tau_positions=12288, kv_pad=3981312, eps=1e-06, kv0=442368, part=3, wrap=0"}
+{"section": "2e8e3b3ef8dd", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=512, full=True, kv_bytes=1769472, tau_positions=12288, kv_pad=3981312, eps=1e-06, kv0=442368, part=4, wrap=0"}
+{"section": "be7a6d06ba92", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=512, full=True, kv_bytes=1769472, tau_positions=12288, kv_pad=3981312, eps=1e-06, kv0=442368, part=5, wrap=0"}
+{"section": "d89667b4271d", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=512, full=True, kv_bytes=1769472, tau_positions=12288, kv_pad=3981312, eps=1e-06, kv0=442368, part=6, wrap=0"}
+{"section": "30133c1f9dff", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=512, full=True, kv_bytes=1769472, tau_positions=12288, kv_pad=3981312, eps=1e-06, kv0=442368, part=7, wrap=0"}
 {"section": "e69addbc4394", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=64, full=False, kv_bytes=2211840, tau_positions=12288, kv_pad=3538944, eps=1e-06, kv0=442368, part=0, wrap=0"}
-{"section": "779c38327ac3", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=64, full=True, kv_bytes=1769472, tau_positions=12288, kv_pad=3538944, eps=1e-06, kv0=442368, part=0, wrap=0"}
+{"section": "4f216b6f2acb", "label": "InkPrepOperator (artlite/prefill/attn/ink.py)", "detail": "T=64, full=True, kv_bytes=1769472, tau_positions=12288, kv_pad=3981312, eps=1e-06, kv0=442368, part=0, wrap=0"}
 {"section": "cf9ad32c5990", "label": "InkResidOperator (artlite/prefill/ink_stream.py)", "detail": "T=1024, block=False, y_pitch=2304, y_col=288, hist_rows=8"}
 {"section": "acad7e2ff885", "label": "InkResidOperator (artlite/prefill/ink_stream.py)", "detail": "T=1024, block=True, y_pitch=2560, y_col=320, hist_rows=8"}
 {"section": "e54431e1412c", "label": "InkResidOperator (artlite/prefill/ink_stream.py)", "detail": "T=128, block=False, y_pitch=2304, y_col=288, hist_rows=8"}
@@ -1286,18 +1286,18 @@
 {"section": "d5a512204546", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=128, kv_bytes=1769472, cs_positions=8192, kv_pad=1769472, norm=True, eps=1e-06"}
 {"section": "73a99e2c1678", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=128, kv_bytes=1781760, cs_positions=8192, kv_pad=1781760, norm=True, eps=1e-06"}
 {"section": "39e5e4dc0c87", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=128, kv_bytes=1966080, cs_positions=8192, kv_pad=1966080, norm=True, eps=1e-06"}
-{"section": "3c284442eb67", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=128, kv_bytes=2211840, cs_positions=128, norm=True, eps=1e-06, kv0=442368, wrap=0"}
+{"section": "5ab978383523", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=128, kv_bytes=2239488, cs_positions=128, kv_pad=27648, norm=True, eps=1e-06, kv0=442368, wrap=0"}
 {"section": "68c911c8c9bd", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=128, kv_bytes=593920, cs_positions=8192, kv_pad=593920, norm=False, eps=1e-05"}
 {"section": "0e4d9095e33a", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=128, kv_bytes=7299072, cs_positions=40960, kv_pad=110592, norm=True, eps=1e-06, kv0=221184, wrap=256"}
 {"section": "a6ba46859db0", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=128, kv_bytes=890880, cs_positions=8192, kv_pad=890880, norm=False, eps=1e-05"}
 {"section": "2870bc889cd3", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=1187840, cs_positions=8192, kv_pad=1187840, norm=False, eps=1e-05"}
 {"section": "abfb06ada06d", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=1187840, cs_positions=8192, kv_pad=74240, norm=True, eps=1e-05, kv0=0"}
 {"section": "f5cc94be68ff", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=14155776, cs_positions=40960, kv_pad=110592, norm=True, eps=1e-06, kv0=0, wrap=0"}
-{"section": "3b2910754388", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=1769472, cs_positions=256, norm=True, eps=1e-06, kv0=0, wrap=0"}
 {"section": "fde861bdbc97", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=1769472, cs_positions=8192, kv_pad=1769472, norm=True, eps=1e-06"}
 {"section": "b49d28f5e881", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=1781760, cs_positions=8192, kv_pad=1781760, norm=True, eps=1e-06"}
+{"section": "ee2ecbbf6f62", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=1797120, cs_positions=256, kv_pad=82944, norm=True, eps=1e-06, kv0=0, wrap=0"}
 {"section": "769ff28b9dd8", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=1966080, cs_positions=8192, kv_pad=1966080, norm=True, eps=1e-06"}
-{"section": "ffcc5682ed12", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=2211840, cs_positions=256, norm=True, eps=1e-06, kv0=442368, wrap=0"}
+{"section": "90ea554c30bc", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=2239488, cs_positions=256, kv_pad=82944, norm=True, eps=1e-06, kv0=442368, wrap=0"}
 {"section": "daa72945efe3", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=593920, cs_positions=8192, kv_pad=593920, norm=False, eps=1e-05"}
 {"section": "a8e23357f31b", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=7299072, cs_positions=40960, kv_pad=110592, norm=True, eps=1e-06, kv0=221184, wrap=256"}
 {"section": "c6672309375b", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=256, kv_bytes=890880, cs_positions=8192, kv_pad=890880, norm=False, eps=1e-05"}
@@ -1315,7 +1315,7 @@
 {"section": "aef2301a8c0a", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=64, kv_bytes=14155776, cs_positions=40960, kv_pad=110592, norm=True, eps=1e-06, kv0=0, wrap=0"}
 {"section": "4b22e7f857ca", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=64, kv_bytes=1781760, cs_positions=8192, kv_pad=1781760, norm=True, eps=1e-06"}
 {"section": "0591a0fb2f5b", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=64, kv_bytes=1966080, cs_positions=8192, kv_pad=1966080, norm=True, eps=1e-06"}
-{"section": "9f408b96eb8f", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=64, kv_bytes=2211840, cs_positions=64, norm=True, eps=1e-06, kv0=442368, wrap=0"}
+{"section": "11e2c024bdeb", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=64, kv_bytes=2239488, cs_positions=64, kv_pad=0, norm=True, eps=1e-06, kv0=442368, wrap=0"}
 {"section": "120cf8e1ff51", "label": "PrepOperator (artlite/prefill/attn/prep.py)", "detail": "T=64, kv_bytes=7299072, cs_positions=40960, kv_pad=110592, norm=True, eps=1e-06, kv0=221184, wrap=256"}
 {"section": "e670d2477856", "label": "QwenDecodeOperator (models/qwen35/decode.py)", "detail": "hidden=1024, tile_bytes=9280, eps=1e-06, moe=None, max_k=5120, slots=4, bcast=False, gu_win=False, split=False, pairs=False, tails=True, tail_pairs=False"}
 {"section": "9fc28bb77f9e", "label": "QwenDecodeOperator (models/qwen35/decode.py)", "detail": "hidden=1024, tile_bytes=9280, eps=1e-06, moe=None, max_k=5120, slots=8, bcast=True, gu_win=False, split=False, pairs=False, tails=True, tail_pairs=False"}
@@ -1412,12 +1412,12 @@
 {"fn": "paa_raise", "in": "b8d68fb5c50c", "apps": ["flint-int4"], "cycles": 7240, "upper": true, "bytes": 1136, "stack": 320, "calls": [], "loops": [{"at": "paa_raise+8", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 112}, {"at": "paa_raise+9", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 4, "bytes": 458}, {"at": "paa_raise+12", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 3, "spills": 0, "bytes": 56}, {"at": "paa_raise+22", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 126}, {"at": "paa_raise+29", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 144}]}
 {"fn": "paa_soft", "in": "b8d68fb5c50c", "apps": ["flint-int4"], "cycles": 7894, "upper": true, "bytes": 368, "stack": 64, "calls": [["b8d68fb5c50c", "paa_mask", 1], ["b8d68fb5c50c", "paa_ppan", 1], ["b8d68fb5c50c", "paa_raise", 1]], "loops": []}
 {"fn": "paa_ssel", "in": "b8d68fb5c50c", "apps": ["flint-int4"], "cycles": 84, "upper": true, "bytes": 128, "stack": 0, "calls": [], "loops": [{"at": "paa_ssel+7", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 82}]}
-{"fn": "paa_ebias", "in": "53a229deadaf", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 5214, "upper": true, "bytes": 1216, "stack": 128, "calls": [["53a229deadaf", "paa_grp", 1], ["796dc7711b29", "paa_epan", 10], ["796dc7711b29", "paa_tmul", 15]], "loops": [{"at": "paa_ebias+17", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 2, "bytes": 128}, {"at": "paa_ebias+24", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 10, "spills": 0, "bytes": 120}, {"at": "paa_ebias+29", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 3, "spills": 9, "bytes": 168}, {"at": "paa_ebias+31", "parent": 2, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 5, "spills": 0, "bytes": 88}, {"at": "paa_ebias+34", "parent": 2, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 68}, {"at": "paa_ebias+36", "parent": 4, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 108}, {"at": "paa_ebias+43", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 80}]}
-{"fn": "paa_efar", "in": "53a229deadaf", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 441, "upper": true, "bytes": 272, "stack": 64, "calls": [["53a229deadaf", "paa_grp", 1]], "loops": [{"at": "paa_efar+9", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 112}]}
-{"fn": "paa_grp", "in": "53a229deadaf", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 50, "upper": true, "bytes": 192, "stack": 0, "calls": [], "loops": []}
-{"fn": "paa_init", "in": "53a229deadaf", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 361, "upper": true, "bytes": 448, "stack": 0, "calls": [], "loops": [{"at": "paa_init+7", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 70}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 64, "spills": 0, "bytes": 64}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 4, "spills": 0, "bytes": 64}]}
-{"fn": "paa_pv", "in": "53a229deadaf", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 8170, "upper": true, "bytes": 528, "stack": 64, "calls": [["796dc7711b29", "paa_lsum", 1], ["796dc7711b29", "paa_mask", 1], ["796dc7711b29", "paa_ppan", 1], ["796dc7711b29", "paa_pvh", 1], ["796dc7711b29", "paa_raise", 1]], "loops": []}
-{"fn": "paa_soft", "in": "53a229deadaf", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 7889, "upper": true, "bytes": 336, "stack": 64, "calls": [["796dc7711b29", "paa_mask", 1], ["796dc7711b29", "paa_ppan", 1], ["796dc7711b29", "paa_raise", 1]], "loops": []}
+{"fn": "paa_ebias", "in": "9d16cac0274e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 5214, "upper": true, "bytes": 1216, "stack": 128, "calls": [["796dc7711b29", "paa_epan", 10], ["796dc7711b29", "paa_tmul", 15], ["9d16cac0274e", "paa_grp", 1]], "loops": [{"at": "paa_ebias+17", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 2, "bytes": 128}, {"at": "paa_ebias+24", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 10, "spills": 0, "bytes": 120}, {"at": "paa_ebias+29", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 3, "spills": 9, "bytes": 168}, {"at": "paa_ebias+31", "parent": 2, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 5, "spills": 0, "bytes": 88}, {"at": "paa_ebias+34", "parent": 2, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 68}, {"at": "paa_ebias+36", "parent": 4, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 108}, {"at": "paa_ebias+43", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 80}]}
+{"fn": "paa_efar", "in": "9d16cac0274e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 441, "upper": true, "bytes": 272, "stack": 64, "calls": [["9d16cac0274e", "paa_grp", 1]], "loops": [{"at": "paa_efar+9", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 112}]}
+{"fn": "paa_grp", "in": "9d16cac0274e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 50, "upper": true, "bytes": 192, "stack": 0, "calls": [], "loops": []}
+{"fn": "paa_init", "in": "9d16cac0274e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 361, "upper": true, "bytes": 448, "stack": 0, "calls": [], "loops": [{"at": "paa_init+7", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 70}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 64, "spills": 0, "bytes": 64}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 4, "spills": 0, "bytes": 64}]}
+{"fn": "paa_pv", "in": "9d16cac0274e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 8170, "upper": true, "bytes": 528, "stack": 64, "calls": [["796dc7711b29", "paa_lsum", 1], ["796dc7711b29", "paa_mask", 1], ["796dc7711b29", "paa_ppan", 1], ["796dc7711b29", "paa_pvh", 1], ["796dc7711b29", "paa_raise", 1]], "loops": []}
+{"fn": "paa_soft", "in": "9d16cac0274e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 7889, "upper": true, "bytes": 336, "stack": 64, "calls": [["796dc7711b29", "paa_mask", 1], ["796dc7711b29", "paa_ppan", 1], ["796dc7711b29", "paa_raise", 1]], "loops": []}
 {"fn": "paa_fin", "in": "eef7a08d76c7", "apps": ["qwen3-embedding-4B-Q4_K_M"], "cycles": 718, "upper": true, "bytes": 656, "stack": 0, "calls": [], "loops": [{"at": "paa_fin+12", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 146}]}
 {"fn": "paa_grp", "in": "eef7a08d76c7", "apps": ["qwen3-embedding-4B-Q4_K_M"], "cycles": 15, "upper": false, "bytes": 64, "stack": 0, "calls": [], "loops": []}
 {"fn": "paa_init", "in": "eef7a08d76c7", "apps": ["qwen3-embedding-4B-Q4_K_M"], "cycles": 360, "upper": true, "bytes": 432, "stack": 0, "calls": [], "loops": [{"at": "paa_init+7", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 70}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 64, "spills": 0, "bytes": 64}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 4, "spills": 0, "bytes": 64}]}
@@ -3316,10 +3316,10 @@
 {"fn": "pik_vprm", "in": "8961cbff16bc", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 114, "upper": false, "bytes": 368, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:49", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 57, "spills": 0, "bytes": 16}, {"at": "kernel_lib.h:49", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 25, "spills": 0, "bytes": 16}]}
 {"fn": "pik_kprm", "in": "c3bab95e372a", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 114, "upper": false, "bytes": 368, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:49", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 57, "spills": 0, "bytes": 16}, {"at": "kernel_lib.h:49", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 25, "spills": 0, "bytes": 16}]}
 {"fn": "pik_vprm", "in": "c3bab95e372a", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 114, "upper": false, "bytes": 368, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:49", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 57, "spills": 0, "bytes": 16}, {"at": "kernel_lib.h:49", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 25, "spills": 0, "bytes": 16}]}
-{"fn": "pik_conv", "in": "d8b34838cd69", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 1550, "upper": true, "bytes": 1232, "stack": 64, "calls": [], "loops": [{"at": "pik_conv+10", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 4, "bound": 3, "iters": 1, "spills": 0, "bytes": 48}, {"at": "pik_conv+14", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 512}, {"at": "pik_conv+16", "parent": 1, "sched": "post-RA", "ii": 6, "ns": 4, "bound": 6, "iters": 1, "spills": 0, "bytes": 96}, {"at": "pik_conv+23", "parent": 1, "sched": "post-RA", "ii": 25, "ns": 2, "bound": 7, "iters": 3, "spills": 0, "bytes": 128}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 8, "spills": 0, "bytes": 16}]}
-{"fn": "pik_k", "in": "d8b34838cd69", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": null, "upper": null, "bytes": 912, "stack": 320, "calls": [["6dcb11912b14", "pik_clip", 8], ["d8b34838cd69", "pik_conv", 8]], "loops": [{"at": "pik_k+9", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 300}, {"at": "kernel_lib.h:675", "parent": 0, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 9, "spills": 0, "bytes": 16}, {"at": "kernel_lib.h:699", "parent": -1, "sched": "post-RA", "ii": 13, "ns": 3, "bound": 9, "iters": 14, "spills": 8, "bytes": 96}]}
-{"fn": "pik_q", "in": "d8b34838cd69", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": null, "upper": null, "bytes": 2256, "stack": 1024, "calls": [["6dcb11912b14", "pik_clip", 48]], "loops": [{"at": "pik_q+16", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 3, "spills": 32, "bytes": 492}, {"at": "pik_q+17", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 19, "bytes": 700}, {"at": "pik_q+21", "parent": 1, "sched": "post-RA", "ii": 16, "ns": 2, "bound": 4, "iters": 3, "spills": 0, "bytes": 112}, {"at": "kernel_lib.h:675", "parent": 1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 9, "spills": 0, "bytes": 16}, {"at": "kernel_lib.h:675", "parent": 1, "sched": "pre-RA", "ii": 5, "ns": 2, "bound": 1, "iters": 1, "spills": 0, "bytes": 80}, {"at": "kernel_lib.h:699", "parent": 0, "sched": "post-RA", "ii": 14, "ns": 2, "bound": 9, "iters": 15, "spills": 8, "bytes": 112}, {"at": "kernel_lib.h:699", "parent": 0, "sched": "post-RA", "ii": 14, "ns": 2, "bound": 9, "iters": 1, "spills": 8, "bytes": 112}, {"at": "pik_q+34", "parent": -1, "sched": "post-RA", "ii": 27, "ns": 2, "bound": 9, "iters": 7, "spills": 1, "bytes": 144}]}
-{"fn": "pik_v", "in": "d8b34838cd69", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 15586, "upper": true, "bytes": 1440, "stack": 384, "calls": [["d8b34838cd69", "pik_conv", 8]], "loops": [{"at": "pik_v+9", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 10, "bytes": 636}, {"at": "pik_v+12", "parent": 0, "sched": "post-RA", "ii": 9, "ns": 3, "bound": 5, "iters": 6, "spills": 0, "bytes": 112}, {"at": "pik_v+20", "parent": 0, "sched": "pre-RA", "ii": 23, "ns": 2, "bound": 5, "iters": 7, "spills": 0, "bytes": 112}, {"at": "pik_v+25", "parent": -1, "sched": "pre-RA", "ii": 13, "ns": 3, "bound": 11, "iters": 14, "spills": 0, "bytes": 96}]}
+{"fn": "pik_conv", "in": "fd16871149de", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 1550, "upper": true, "bytes": 1232, "stack": 64, "calls": [], "loops": [{"at": "pik_conv+10", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 4, "bound": 3, "iters": 1, "spills": 0, "bytes": 48}, {"at": "pik_conv+14", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 512}, {"at": "pik_conv+16", "parent": 1, "sched": "post-RA", "ii": 6, "ns": 4, "bound": 6, "iters": 1, "spills": 0, "bytes": 96}, {"at": "pik_conv+23", "parent": 1, "sched": "post-RA", "ii": 25, "ns": 2, "bound": 7, "iters": 3, "spills": 0, "bytes": 128}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 8, "spills": 0, "bytes": 16}]}
+{"fn": "pik_k", "in": "fd16871149de", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": null, "upper": null, "bytes": 912, "stack": 320, "calls": [["6dcb11912b14", "pik_clip", 8], ["fd16871149de", "pik_conv", 8]], "loops": [{"at": "pik_k+9", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 300}, {"at": "kernel_lib.h:675", "parent": 0, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 9, "spills": 0, "bytes": 16}, {"at": "kernel_lib.h:699", "parent": -1, "sched": "post-RA", "ii": 13, "ns": 3, "bound": 9, "iters": 14, "spills": 8, "bytes": 96}]}
+{"fn": "pik_q", "in": "fd16871149de", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": null, "upper": null, "bytes": 2256, "stack": 1024, "calls": [["6dcb11912b14", "pik_clip", 48]], "loops": [{"at": "pik_q+16", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 3, "spills": 32, "bytes": 492}, {"at": "pik_q+17", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 19, "bytes": 700}, {"at": "pik_q+21", "parent": 1, "sched": "post-RA", "ii": 16, "ns": 2, "bound": 4, "iters": 3, "spills": 0, "bytes": 112}, {"at": "kernel_lib.h:675", "parent": 1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 9, "spills": 0, "bytes": 16}, {"at": "kernel_lib.h:675", "parent": 1, "sched": "pre-RA", "ii": 5, "ns": 2, "bound": 1, "iters": 1, "spills": 0, "bytes": 80}, {"at": "kernel_lib.h:699", "parent": 0, "sched": "post-RA", "ii": 14, "ns": 2, "bound": 9, "iters": 15, "spills": 8, "bytes": 112}, {"at": "kernel_lib.h:699", "parent": 0, "sched": "post-RA", "ii": 14, "ns": 2, "bound": 9, "iters": 1, "spills": 8, "bytes": 112}, {"at": "pik_q+34", "parent": -1, "sched": "post-RA", "ii": 27, "ns": 2, "bound": 9, "iters": 7, "spills": 1, "bytes": 144}]}
+{"fn": "pik_v", "in": "fd16871149de", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 15586, "upper": true, "bytes": 1440, "stack": 384, "calls": [["fd16871149de", "pik_conv", 8]], "loops": [{"at": "pik_v+9", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 10, "bytes": 636}, {"at": "pik_v+12", "parent": 0, "sched": "post-RA", "ii": 9, "ns": 3, "bound": 5, "iters": 6, "spills": 0, "bytes": 112}, {"at": "pik_v+20", "parent": 0, "sched": "pre-RA", "ii": 23, "ns": 2, "bound": 5, "iters": 7, "spills": 0, "bytes": 112}, {"at": "pik_v+25", "parent": -1, "sched": "pre-RA", "ii": 13, "ns": 3, "bound": 11, "iters": 14, "spills": 0, "bytes": 96}]}
 {"fn": "irs_conv", "in": "cfa52c447c10", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 546, "upper": false, "bytes": 432, "stack": 64, "calls": [], "loops": [{"at": "irs_conv+8", "parent": -1, "sched": "none", "ii": 58, "ns": 1, "bound": 13, "iters": 9, "spills": 0, "bytes": 272}]}
 {"fn": "irs_run", "in": "cfa52c447c10", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 3118, "upper": true, "bytes": 928, "stack": 128, "calls": [["cfa52c447c10", "irs_conv", 4]], "loops": [{"at": "irs_run+12", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 5, "bytes": 642}, {"at": "irs_run+16", "parent": 0, "sched": "post-RA", "ii": 14, "ns": 2, "bound": 5, "iters": 8, "spills": 0, "bytes": 80}, {"at": "kernel_lib.h:49", "parent": 0, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 11, "spills": 0, "bytes": 16}]}
 {"fn": "irs_conv", "in": "2dc4659c624d", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 271, "upper": false, "bytes": 752, "stack": 64, "calls": [], "loops": [{"at": "irs_conv+8", "parent": -1, "sched": "pre-RA", "ii": 26, "ns": 3, "bound": 13, "iters": 7, "spills": 0, "bytes": 208}]}
@@ -4627,15 +4627,15 @@
 {"fn": "pap_rope", "in": "73ee75d4c39b", "apps": ["llama-1B-Q4_K_M-hilo"], "cycles": 65, "upper": false, "bytes": 384, "stack": 0, "calls": [], "loops": [{"at": "pap_rope+4", "parent": -1, "sched": "pre-RA", "ii": 7, "ns": 2, "bound": 5, "iters": 1, "spills": 0, "bytes": 112}]}
 {"fn": "pap_scatter", "in": "73ee75d4c39b", "apps": ["llama-1B-Q4_K_M-hilo"], "cycles": 19, "upper": false, "bytes": 192, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:675", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 1, "spills": 0, "bytes": 16}]}
 {"fn": "pap_v", "in": "73ee75d4c39b", "apps": ["llama-1B-Q4_K_M-hilo"], "cycles": 118, "upper": false, "bytes": 384, "stack": 0, "calls": [], "loops": [{"at": "pap_v+8", "parent": -1, "sched": "post-RA", "ii": 11, "ns": 3, "bound": 10, "iters": 6, "spills": 0, "bytes": 96}]}
-{"fn": "pap_hilo", "in": "3b2910754388", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 225, "upper": false, "bytes": 400, "stack": 256, "calls": [], "loops": [{"at": "kernel_lib.h:699", "parent": -1, "sched": "post-RA", "ii": 13, "ns": 3, "bound": 10, "iters": 14, "spills": 8, "bytes": 112}]}
-{"fn": "pap_k", "in": "3b2910754388", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 2824, "upper": false, "bytes": 800, "stack": 64, "calls": [["3b2910754388", "pap_hilo", 1], ["3b2910754388", "pap_rope", 8], ["3b2910754388", "pap_scatter", 8]], "loops": []}
-{"fn": "pap_prm", "in": "3b2910754388", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 26, "upper": false, "bytes": 176, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:49", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 9, "spills": 0, "bytes": 16}]}
-{"fn": "pap_q0", "in": "3b2910754388", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 3407, "upper": false, "bytes": 16, "stack": 0, "calls": [["3b2910754388", "pap_qh", 1]], "loops": []}
-{"fn": "pap_q1", "in": "3b2910754388", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 3407, "upper": false, "bytes": 16, "stack": 0, "calls": [["3b2910754388", "pap_qh", 1]], "loops": []}
-{"fn": "pap_qh", "in": "3b2910754388", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 3401, "upper": false, "bytes": 768, "stack": 320, "calls": [["3b2910754388", "pap_rope", 8], ["3b2910754388", "pap_scatter", 8]], "loops": [{"at": "pap_qh+10", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 7, "bytes": 194}, {"at": "pap_qh+12", "parent": 0, "sched": "none", "ii": 36, "ns": 1, "bound": 8, "iters": 2, "spills": 0, "bytes": 144}, {"at": "kernel_lib.h:714", "parent": -1, "sched": "pre-RA", "ii": 5, "ns": 3, "bound": 4, "iters": 14, "spills": 0, "bytes": 80}]}
-{"fn": "pap_rope", "in": "3b2910754388", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 283, "upper": false, "bytes": 848, "stack": 0, "calls": [], "loops": [{"at": "km_rope_64_i+4", "parent": -1, "sched": "none", "ii": 46, "ns": 1, "bound": 16, "iters": 2, "spills": 0, "bytes": 224}, {"at": "km_rms_128_l64_w_e1em06_i+10", "parent": -1, "sched": "none", "ii": 41, "ns": 1, "bound": 13, "iters": 2, "spills": 0, "bytes": 192}]}
-{"fn": "pap_scatter", "in": "3b2910754388", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 27, "upper": false, "bytes": 192, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:675", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 9, "spills": 0, "bytes": 16}]}
-{"fn": "pap_v", "in": "3b2910754388", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 206, "upper": false, "bytes": 384, "stack": 0, "calls": [], "loops": [{"at": "pap_v+8", "parent": -1, "sched": "post-RA", "ii": 11, "ns": 3, "bound": 10, "iters": 14, "spills": 0, "bytes": 96}]}
+{"fn": "pap_hilo", "in": "ee2ecbbf6f62", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 225, "upper": false, "bytes": 400, "stack": 256, "calls": [], "loops": [{"at": "kernel_lib.h:699", "parent": -1, "sched": "post-RA", "ii": 13, "ns": 3, "bound": 10, "iters": 14, "spills": 8, "bytes": 112}]}
+{"fn": "pap_k", "in": "ee2ecbbf6f62", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 2824, "upper": false, "bytes": 800, "stack": 64, "calls": [["ee2ecbbf6f62", "pap_hilo", 1], ["ee2ecbbf6f62", "pap_rope", 8], ["ee2ecbbf6f62", "pap_scatter", 8]], "loops": []}
+{"fn": "pap_prm", "in": "ee2ecbbf6f62", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 26, "upper": false, "bytes": 176, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:49", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 9, "spills": 0, "bytes": 16}]}
+{"fn": "pap_q0", "in": "ee2ecbbf6f62", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 3407, "upper": false, "bytes": 16, "stack": 0, "calls": [["ee2ecbbf6f62", "pap_qh", 1]], "loops": []}
+{"fn": "pap_q1", "in": "ee2ecbbf6f62", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 3407, "upper": false, "bytes": 16, "stack": 0, "calls": [["ee2ecbbf6f62", "pap_qh", 1]], "loops": []}
+{"fn": "pap_qh", "in": "ee2ecbbf6f62", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 3401, "upper": false, "bytes": 768, "stack": 320, "calls": [["ee2ecbbf6f62", "pap_rope", 8], ["ee2ecbbf6f62", "pap_scatter", 8]], "loops": [{"at": "pap_qh+10", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 7, "bytes": 194}, {"at": "pap_qh+12", "parent": 0, "sched": "none", "ii": 36, "ns": 1, "bound": 8, "iters": 2, "spills": 0, "bytes": 144}, {"at": "kernel_lib.h:714", "parent": -1, "sched": "pre-RA", "ii": 5, "ns": 3, "bound": 4, "iters": 14, "spills": 0, "bytes": 80}]}
+{"fn": "pap_rope", "in": "ee2ecbbf6f62", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 283, "upper": false, "bytes": 848, "stack": 0, "calls": [], "loops": [{"at": "km_rope_64_i+4", "parent": -1, "sched": "none", "ii": 46, "ns": 1, "bound": 16, "iters": 2, "spills": 0, "bytes": 224}, {"at": "km_rms_128_l64_w_e1em06_i+10", "parent": -1, "sched": "none", "ii": 41, "ns": 1, "bound": 13, "iters": 2, "spills": 0, "bytes": 192}]}
+{"fn": "pap_scatter", "in": "ee2ecbbf6f62", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 27, "upper": false, "bytes": 192, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:675", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 9, "spills": 0, "bytes": 16}]}
+{"fn": "pap_v", "in": "ee2ecbbf6f62", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 206, "upper": false, "bytes": 384, "stack": 0, "calls": [], "loops": [{"at": "pap_v+8", "parent": -1, "sched": "post-RA", "ii": 11, "ns": 3, "bound": 10, "iters": 14, "spills": 0, "bytes": 96}]}
 {"fn": "km_exp2_v16_fp32", "in": "e670d2477856", "apps": ["qwen-1B-Q4_K_M"], "cycles": 202, "upper": false, "bytes": 736, "stack": 0, "calls": [], "loops": []}
 {"fn": "km_exp2_v32_zero", "in": "e670d2477856", "apps": ["qwen-1B-Q4_K_M"], "cycles": 70, "upper": false, "bytes": 336, "stack": 0, "calls": [], "loops": []}
 {"fn": "km_expm1_16", "in": "e670d2477856", "apps": ["qwen-1B-Q4_K_M"], "cycles": 399, "upper": false, "bytes": 848, "stack": 1088, "calls": [["e670d2477856", "km_exp2_v16_fp32", 1]], "loops": []}
@@ -7270,38 +7270,38 @@
 {"core": 2, "design": "gemma_prefill", "entry": "009eb71783bf", "apps": ["gemma-E4B-Q4_0"], "bytes": 8016}
 {"core": 2, "design": "gemma_prefill", "entry": "7538b74fccde", "apps": ["gemma-E4B-Q4_0"], "bytes": 8144}
 {"core": 2, "design": "gemma_prefill", "entry": "390f21cb71c3", "apps": ["gemma-E4B-PARO"], "bytes": 5504}
-{"core": 2, "design": "inkling_prefill", "entry": "d505d7c691e5", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 3, "design": "inkling_prefill", "entry": "d505d7c691e5", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 4, "design": "inkling_prefill", "entry": "d505d7c691e5", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 5, "design": "inkling_prefill", "entry": "d505d7c691e5", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
+{"core": 2, "design": "inkling_prefill", "entry": "8ebee7918111", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
+{"core": 3, "design": "inkling_prefill", "entry": "8ebee7918111", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
+{"core": 4, "design": "inkling_prefill", "entry": "8ebee7918111", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
+{"core": 5, "design": "inkling_prefill", "entry": "8ebee7918111", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
 {"core": 2, "design": "inkling_prefill", "entry": "3da31730e3b1", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
 {"core": 3, "design": "inkling_prefill", "entry": "3da31730e3b1", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
 {"core": 4, "design": "inkling_prefill", "entry": "3da31730e3b1", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
 {"core": 5, "design": "inkling_prefill", "entry": "3da31730e3b1", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 2, "design": "inkling_prefill", "entry": "d72f046e7db0", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14336}
-{"core": 3, "design": "inkling_prefill", "entry": "d72f046e7db0", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14336}
-{"core": 4, "design": "inkling_prefill", "entry": "d72f046e7db0", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14336}
-{"core": 5, "design": "inkling_prefill", "entry": "d72f046e7db0", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14336}
+{"core": 2, "design": "inkling_prefill", "entry": "7b6ad12dddb8", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14336}
+{"core": 3, "design": "inkling_prefill", "entry": "7b6ad12dddb8", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14336}
+{"core": 4, "design": "inkling_prefill", "entry": "7b6ad12dddb8", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14336}
+{"core": 5, "design": "inkling_prefill", "entry": "7b6ad12dddb8", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14336}
 {"core": 2, "design": "inkling_prefill", "entry": "bbdebd255ef2", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
 {"core": 3, "design": "inkling_prefill", "entry": "bbdebd255ef2", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
 {"core": 4, "design": "inkling_prefill", "entry": "bbdebd255ef2", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
 {"core": 5, "design": "inkling_prefill", "entry": "bbdebd255ef2", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 2, "design": "inkling_prefill", "entry": "3c1eb95399f2", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 3, "design": "inkling_prefill", "entry": "3c1eb95399f2", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 4, "design": "inkling_prefill", "entry": "3c1eb95399f2", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 5, "design": "inkling_prefill", "entry": "3c1eb95399f2", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
+{"core": 2, "design": "inkling_prefill", "entry": "9640b031d14f", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
+{"core": 3, "design": "inkling_prefill", "entry": "9640b031d14f", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
+{"core": 4, "design": "inkling_prefill", "entry": "9640b031d14f", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
+{"core": 5, "design": "inkling_prefill", "entry": "9640b031d14f", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
 {"core": 2, "design": "inkling_prefill", "entry": "e88da86c989a", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
 {"core": 3, "design": "inkling_prefill", "entry": "e88da86c989a", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
 {"core": 4, "design": "inkling_prefill", "entry": "e88da86c989a", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
 {"core": 5, "design": "inkling_prefill", "entry": "e88da86c989a", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 2, "design": "inkling_prefill", "entry": "4bc0ef5bdfcc", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 3, "design": "inkling_prefill", "entry": "4bc0ef5bdfcc", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 4, "design": "inkling_prefill", "entry": "4bc0ef5bdfcc", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 5, "design": "inkling_prefill", "entry": "4bc0ef5bdfcc", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 2, "design": "inkling_prefill", "entry": "53a229deadaf", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14448}
-{"core": 3, "design": "inkling_prefill", "entry": "53a229deadaf", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14448}
-{"core": 4, "design": "inkling_prefill", "entry": "53a229deadaf", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14448}
-{"core": 5, "design": "inkling_prefill", "entry": "53a229deadaf", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14448}
+{"core": 2, "design": "inkling_prefill", "entry": "2e932aa6a7ce", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
+{"core": 3, "design": "inkling_prefill", "entry": "2e932aa6a7ce", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
+{"core": 4, "design": "inkling_prefill", "entry": "2e932aa6a7ce", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
+{"core": 5, "design": "inkling_prefill", "entry": "2e932aa6a7ce", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
+{"core": 2, "design": "inkling_prefill", "entry": "9d16cac0274e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14448}
+{"core": 3, "design": "inkling_prefill", "entry": "9d16cac0274e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14448}
+{"core": 4, "design": "inkling_prefill", "entry": "9d16cac0274e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14448}
+{"core": 5, "design": "inkling_prefill", "entry": "9d16cac0274e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14448}
 {"core": 2, "design": "inkling_prefill", "entry": "bdc941c41e61", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
 {"core": 3, "design": "inkling_prefill", "entry": "bdc941c41e61", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
 {"core": 4, "design": "inkling_prefill", "entry": "bdc941c41e61", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
@@ -7310,34 +7310,34 @@
 {"core": 3, "design": "inkling_prefill", "entry": "796dc7711b29", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14528}
 {"core": 4, "design": "inkling_prefill", "entry": "796dc7711b29", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14528}
 {"core": 5, "design": "inkling_prefill", "entry": "796dc7711b29", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14528}
-{"core": 2, "design": "inkling_prefill", "entry": "e04d83ed4ee7", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 3, "design": "inkling_prefill", "entry": "e04d83ed4ee7", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 4, "design": "inkling_prefill", "entry": "e04d83ed4ee7", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 5, "design": "inkling_prefill", "entry": "e04d83ed4ee7", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
+{"core": 2, "design": "inkling_prefill", "entry": "78f773c347b3", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
+{"core": 3, "design": "inkling_prefill", "entry": "78f773c347b3", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
+{"core": 4, "design": "inkling_prefill", "entry": "78f773c347b3", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
+{"core": 5, "design": "inkling_prefill", "entry": "78f773c347b3", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
 {"core": 2, "design": "inkling_prefill", "entry": "4acd194ab18b", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
 {"core": 3, "design": "inkling_prefill", "entry": "4acd194ab18b", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
 {"core": 4, "design": "inkling_prefill", "entry": "4acd194ab18b", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
 {"core": 5, "design": "inkling_prefill", "entry": "4acd194ab18b", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 2, "design": "inkling_prefill", "entry": "b02c32380899", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 3, "design": "inkling_prefill", "entry": "b02c32380899", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 4, "design": "inkling_prefill", "entry": "b02c32380899", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 5, "design": "inkling_prefill", "entry": "b02c32380899", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
+{"core": 2, "design": "inkling_prefill", "entry": "e8d57b04850c", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
+{"core": 3, "design": "inkling_prefill", "entry": "e8d57b04850c", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
+{"core": 4, "design": "inkling_prefill", "entry": "e8d57b04850c", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
+{"core": 5, "design": "inkling_prefill", "entry": "e8d57b04850c", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
 {"core": 2, "design": "inkling_prefill", "entry": "103894da63ea", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
 {"core": 3, "design": "inkling_prefill", "entry": "103894da63ea", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
 {"core": 4, "design": "inkling_prefill", "entry": "103894da63ea", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
 {"core": 5, "design": "inkling_prefill", "entry": "103894da63ea", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 2, "design": "inkling_prefill", "entry": "f4ff79edcd75", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14384}
-{"core": 3, "design": "inkling_prefill", "entry": "f4ff79edcd75", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14384}
-{"core": 4, "design": "inkling_prefill", "entry": "f4ff79edcd75", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14384}
-{"core": 5, "design": "inkling_prefill", "entry": "f4ff79edcd75", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14384}
+{"core": 2, "design": "inkling_prefill", "entry": "fef8b6fb87f1", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14384}
+{"core": 3, "design": "inkling_prefill", "entry": "fef8b6fb87f1", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14384}
+{"core": 4, "design": "inkling_prefill", "entry": "fef8b6fb87f1", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14384}
+{"core": 5, "design": "inkling_prefill", "entry": "fef8b6fb87f1", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14384}
 {"core": 2, "design": "inkling_prefill", "entry": "911d1a5d05e9", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 13856}
 {"core": 3, "design": "inkling_prefill", "entry": "911d1a5d05e9", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 13856}
 {"core": 4, "design": "inkling_prefill", "entry": "911d1a5d05e9", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 13856}
 {"core": 5, "design": "inkling_prefill", "entry": "911d1a5d05e9", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 13856}
-{"core": 2, "design": "inkling_prefill", "entry": "33b13e8d9819", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 3, "design": "inkling_prefill", "entry": "33b13e8d9819", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 4, "design": "inkling_prefill", "entry": "33b13e8d9819", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 5, "design": "inkling_prefill", "entry": "33b13e8d9819", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
+{"core": 2, "design": "inkling_prefill", "entry": "16c68a4ac031", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
+{"core": 3, "design": "inkling_prefill", "entry": "16c68a4ac031", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
+{"core": 4, "design": "inkling_prefill", "entry": "16c68a4ac031", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
+{"core": 5, "design": "inkling_prefill", "entry": "16c68a4ac031", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
 {"core": 2, "design": "inkling_prefill", "entry": "29dc10f1e704", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
 {"core": 3, "design": "inkling_prefill", "entry": "29dc10f1e704", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
 {"core": 4, "design": "inkling_prefill", "entry": "29dc10f1e704", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
@@ -7521,27 +7521,27 @@
 {"core": 2, "design": "inkling_prefill", "entry": "c22c779c9a35", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3088}
 {"core": 4, "design": "inkling_prefill", "entry": "c22c779c9a35", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4176}
 {"core": 5, "design": "inkling_prefill", "entry": "c22c779c9a35", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4032}
-{"core": 2, "design": "inkling_prefill", "entry": "e8a31dd5bda0", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3232}
-{"core": 4, "design": "inkling_prefill", "entry": "e8a31dd5bda0", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4480}
-{"core": 5, "design": "inkling_prefill", "entry": "e8a31dd5bda0", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4352}
+{"core": 2, "design": "inkling_prefill", "entry": "909775260f1e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3232}
+{"core": 4, "design": "inkling_prefill", "entry": "909775260f1e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4480}
+{"core": 5, "design": "inkling_prefill", "entry": "909775260f1e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4352}
 {"core": 2, "design": "inkling_prefill", "entry": "d4352b0b2706", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3088}
 {"core": 4, "design": "inkling_prefill", "entry": "d4352b0b2706", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4976}
 {"core": 5, "design": "inkling_prefill", "entry": "d4352b0b2706", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4832}
-{"core": 2, "design": "inkling_prefill", "entry": "00b092f09307", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3232}
-{"core": 4, "design": "inkling_prefill", "entry": "00b092f09307", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 5280}
-{"core": 5, "design": "inkling_prefill", "entry": "00b092f09307", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 5152}
+{"core": 2, "design": "inkling_prefill", "entry": "a337f16dc833", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3232}
+{"core": 4, "design": "inkling_prefill", "entry": "a337f16dc833", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 5280}
+{"core": 5, "design": "inkling_prefill", "entry": "a337f16dc833", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 5152}
 {"core": 2, "design": "inkling_prefill", "entry": "bc838056a506", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3088}
 {"core": 4, "design": "inkling_prefill", "entry": "bc838056a506", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4224}
 {"core": 5, "design": "inkling_prefill", "entry": "bc838056a506", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4080}
 {"core": 2, "design": "inkling_prefill", "entry": "3d3298b5aa46", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3088}
 {"core": 4, "design": "inkling_prefill", "entry": "3d3298b5aa46", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4224}
 {"core": 5, "design": "inkling_prefill", "entry": "3d3298b5aa46", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4080}
-{"core": 2, "design": "inkling_prefill", "entry": "7d612192c520", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3232}
-{"core": 4, "design": "inkling_prefill", "entry": "7d612192c520", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4528}
-{"core": 5, "design": "inkling_prefill", "entry": "7d612192c520", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4400}
-{"core": 2, "design": "inkling_prefill", "entry": "7e6e565a1ce7", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3232}
-{"core": 4, "design": "inkling_prefill", "entry": "7e6e565a1ce7", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4528}
-{"core": 5, "design": "inkling_prefill", "entry": "7e6e565a1ce7", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4400}
+{"core": 2, "design": "inkling_prefill", "entry": "49acac3b0b12", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3232}
+{"core": 4, "design": "inkling_prefill", "entry": "49acac3b0b12", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4528}
+{"core": 5, "design": "inkling_prefill", "entry": "49acac3b0b12", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4400}
+{"core": 2, "design": "inkling_prefill", "entry": "ad9eff839ff9", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3232}
+{"core": 4, "design": "inkling_prefill", "entry": "ad9eff839ff9", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4528}
+{"core": 5, "design": "inkling_prefill", "entry": "ad9eff839ff9", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4400}
 {"core": 2, "design": "inkling_prefill", "entry": "6dcb11912b14", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3088}
 {"core": 4, "design": "inkling_prefill", "entry": "6dcb11912b14", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4224}
 {"core": 5, "design": "inkling_prefill", "entry": "6dcb11912b14", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4080}
@@ -7566,36 +7566,36 @@
 {"core": 2, "design": "inkling_prefill", "entry": "c3bab95e372a", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3088}
 {"core": 4, "design": "inkling_prefill", "entry": "c3bab95e372a", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4224}
 {"core": 5, "design": "inkling_prefill", "entry": "c3bab95e372a", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4080}
-{"core": 2, "design": "inkling_prefill", "entry": "d8b34838cd69", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3232}
-{"core": 4, "design": "inkling_prefill", "entry": "d8b34838cd69", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4528}
-{"core": 5, "design": "inkling_prefill", "entry": "d8b34838cd69", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4400}
-{"core": 2, "design": "inkling_prefill", "entry": "0924f70e93dc", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3232}
-{"core": 4, "design": "inkling_prefill", "entry": "0924f70e93dc", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4528}
-{"core": 5, "design": "inkling_prefill", "entry": "0924f70e93dc", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4400}
-{"core": 2, "design": "inkling_prefill", "entry": "4d0937611db6", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3232}
-{"core": 4, "design": "inkling_prefill", "entry": "4d0937611db6", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4528}
-{"core": 5, "design": "inkling_prefill", "entry": "4d0937611db6", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4400}
-{"core": 2, "design": "inkling_prefill", "entry": "0498b0d85183", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3232}
-{"core": 4, "design": "inkling_prefill", "entry": "0498b0d85183", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4528}
-{"core": 5, "design": "inkling_prefill", "entry": "0498b0d85183", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4400}
-{"core": 2, "design": "inkling_prefill", "entry": "20fe1ead179d", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3232}
-{"core": 4, "design": "inkling_prefill", "entry": "20fe1ead179d", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4528}
-{"core": 5, "design": "inkling_prefill", "entry": "20fe1ead179d", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4400}
-{"core": 2, "design": "inkling_prefill", "entry": "9668f96ffcd5", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3232}
-{"core": 4, "design": "inkling_prefill", "entry": "9668f96ffcd5", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4528}
-{"core": 5, "design": "inkling_prefill", "entry": "9668f96ffcd5", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4400}
-{"core": 2, "design": "inkling_prefill", "entry": "3f213dc6e743", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3232}
-{"core": 4, "design": "inkling_prefill", "entry": "3f213dc6e743", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4528}
-{"core": 5, "design": "inkling_prefill", "entry": "3f213dc6e743", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4400}
-{"core": 2, "design": "inkling_prefill", "entry": "e880c639414e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3232}
-{"core": 4, "design": "inkling_prefill", "entry": "e880c639414e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4528}
-{"core": 5, "design": "inkling_prefill", "entry": "e880c639414e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4400}
+{"core": 2, "design": "inkling_prefill", "entry": "fd16871149de", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3232}
+{"core": 4, "design": "inkling_prefill", "entry": "fd16871149de", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4528}
+{"core": 5, "design": "inkling_prefill", "entry": "fd16871149de", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4400}
+{"core": 2, "design": "inkling_prefill", "entry": "f9824b2f4217", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3232}
+{"core": 4, "design": "inkling_prefill", "entry": "f9824b2f4217", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4528}
+{"core": 5, "design": "inkling_prefill", "entry": "f9824b2f4217", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4400}
+{"core": 2, "design": "inkling_prefill", "entry": "372446dd1a29", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3232}
+{"core": 4, "design": "inkling_prefill", "entry": "372446dd1a29", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4528}
+{"core": 5, "design": "inkling_prefill", "entry": "372446dd1a29", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4400}
+{"core": 2, "design": "inkling_prefill", "entry": "6f8855a9268b", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3232}
+{"core": 4, "design": "inkling_prefill", "entry": "6f8855a9268b", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4528}
+{"core": 5, "design": "inkling_prefill", "entry": "6f8855a9268b", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4400}
+{"core": 2, "design": "inkling_prefill", "entry": "2e8e3b3ef8dd", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3232}
+{"core": 4, "design": "inkling_prefill", "entry": "2e8e3b3ef8dd", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4528}
+{"core": 5, "design": "inkling_prefill", "entry": "2e8e3b3ef8dd", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4400}
+{"core": 2, "design": "inkling_prefill", "entry": "be7a6d06ba92", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3232}
+{"core": 4, "design": "inkling_prefill", "entry": "be7a6d06ba92", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4528}
+{"core": 5, "design": "inkling_prefill", "entry": "be7a6d06ba92", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4400}
+{"core": 2, "design": "inkling_prefill", "entry": "d89667b4271d", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3232}
+{"core": 4, "design": "inkling_prefill", "entry": "d89667b4271d", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4528}
+{"core": 5, "design": "inkling_prefill", "entry": "d89667b4271d", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4400}
+{"core": 2, "design": "inkling_prefill", "entry": "30133c1f9dff", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3232}
+{"core": 4, "design": "inkling_prefill", "entry": "30133c1f9dff", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4528}
+{"core": 5, "design": "inkling_prefill", "entry": "30133c1f9dff", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4400}
 {"core": 2, "design": "inkling_prefill", "entry": "e69addbc4394", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3088}
 {"core": 4, "design": "inkling_prefill", "entry": "e69addbc4394", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3760}
 {"core": 5, "design": "inkling_prefill", "entry": "e69addbc4394", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3616}
-{"core": 2, "design": "inkling_prefill", "entry": "779c38327ac3", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3232}
-{"core": 4, "design": "inkling_prefill", "entry": "779c38327ac3", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4064}
-{"core": 5, "design": "inkling_prefill", "entry": "779c38327ac3", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3936}
+{"core": 2, "design": "inkling_prefill", "entry": "4f216b6f2acb", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3232}
+{"core": 4, "design": "inkling_prefill", "entry": "4f216b6f2acb", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4064}
+{"core": 5, "design": "inkling_prefill", "entry": "4f216b6f2acb", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3936}
 {"core": 2, "design": "inkling_prefill", "entry": "cf9ad32c5990", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 2864}
 {"core": 2, "design": "inkling_prefill", "entry": "acad7e2ff885", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3168}
 {"core": 2, "design": "inkling_prefill", "entry": "e54431e1412c", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4624}
@@ -7620,18 +7620,18 @@
 {"core": 2, "design": "inkling_prefill", "entry": "650115bdd86e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3472}
 {"core": 2, "design": "inkling_prefill", "entry": "83fcb43abd51", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4448}
 {"core": 2, "design": "inkling_prefill", "entry": "4e687c272b2b", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4432}
-{"core": 2, "design": "inkling_prefill", "entry": "3c284442eb67", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3760}
-{"core": 3, "design": "inkling_prefill", "entry": "3c284442eb67", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3760}
-{"core": 4, "design": "inkling_prefill", "entry": "3c284442eb67", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3728}
-{"core": 5, "design": "inkling_prefill", "entry": "3c284442eb67", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 1008}
-{"core": 2, "design": "inkling_prefill", "entry": "ffcc5682ed12", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 2640}
-{"core": 3, "design": "inkling_prefill", "entry": "ffcc5682ed12", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 2640}
-{"core": 4, "design": "inkling_prefill", "entry": "ffcc5682ed12", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4816}
-{"core": 5, "design": "inkling_prefill", "entry": "ffcc5682ed12", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 1008}
-{"core": 2, "design": "inkling_prefill", "entry": "9f408b96eb8f", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 2992}
-{"core": 3, "design": "inkling_prefill", "entry": "9f408b96eb8f", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 2992}
-{"core": 4, "design": "inkling_prefill", "entry": "9f408b96eb8f", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3200}
-{"core": 5, "design": "inkling_prefill", "entry": "9f408b96eb8f", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 976}
+{"core": 2, "design": "inkling_prefill", "entry": "5ab978383523", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3760}
+{"core": 3, "design": "inkling_prefill", "entry": "5ab978383523", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3760}
+{"core": 4, "design": "inkling_prefill", "entry": "5ab978383523", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3728}
+{"core": 5, "design": "inkling_prefill", "entry": "5ab978383523", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 1008}
+{"core": 2, "design": "inkling_prefill", "entry": "90ea554c30bc", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 2640}
+{"core": 3, "design": "inkling_prefill", "entry": "90ea554c30bc", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 2640}
+{"core": 4, "design": "inkling_prefill", "entry": "90ea554c30bc", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4816}
+{"core": 5, "design": "inkling_prefill", "entry": "90ea554c30bc", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 1008}
+{"core": 2, "design": "inkling_prefill", "entry": "11e2c024bdeb", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 2992}
+{"core": 3, "design": "inkling_prefill", "entry": "11e2c024bdeb", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 2992}
+{"core": 4, "design": "inkling_prefill", "entry": "11e2c024bdeb", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3200}
+{"core": 5, "design": "inkling_prefill", "entry": "11e2c024bdeb", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 976}
 {"core": 2, "design": "lfm_prefill", "entry": "aa2c75de4401", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
 {"core": 3, "design": "lfm_prefill", "entry": "aa2c75de4401", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
 {"core": 4, "design": "lfm_prefill", "entry": "aa2c75de4401", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
