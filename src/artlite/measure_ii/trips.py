@@ -8,6 +8,10 @@ from pathlib import Path
 from ..cxx_scan import Token, function_bodies, function_definitions, tokenize
 from .demangle import demangle, function_name, unqualified
 
+# sources whose tokens and lines stay cached: more than the translation units measured at once (the ledger measures
+# one per pool thread; a smaller cache made every thread tokenize its 200 KB source again for each loop)
+CACHED_SOURCES = 128
+
 _FOR_HEADER = re.compile(
     r"\bfor\s*\(\s*(?:[\w:]+\s+)*(\w+)\s*=\s*([^;]+?)\s*;"  # [type] i = A;
     r"\s*(\w+)\s*(<=|<|!=)\s*([^;]+?)\s*;"  # i < B;
@@ -15,13 +19,13 @@ _FOR_HEADER = re.compile(
 )
 
 
-@functools.lru_cache(maxsize=8)
+@functools.lru_cache(maxsize=CACHED_SOURCES)
 def _tokens(text: str) -> list[Token]:
     """A source's tokens (by its text: a kernel's loops are looked up in the same file)."""
     return tokenize(text)
 
 
-@functools.lru_cache(maxsize=8)
+@functools.lru_cache(maxsize=CACHED_SOURCES)
 def _lines(text: str) -> list[str]:
     return text.splitlines()
 

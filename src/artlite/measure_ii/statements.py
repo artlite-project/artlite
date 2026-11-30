@@ -5,10 +5,10 @@ from pathlib import Path
 
 from ..cxx_scan import Statement, loop_statements, tokenize
 from .report import SourceLoop
-from .trips import parse_source_trip
+from .trips import CACHED_SOURCES, parse_source_trip
 
 
-@functools.lru_cache(maxsize=8)
+@functools.lru_cache(maxsize=CACHED_SOURCES)
 def _statements(text: str) -> list[Statement]:
     """A source's loop statements (by its text: each function's loops are located in the same files)."""
     return loop_statements(tokenize(text))
