@@ -1,6 +1,6 @@
 """A Gemma 4 PARO checkpoint on the NPU (models/gemma4/paro_steps.py): z-lab's E4B PARO, a slice of its first layers
 (sliding-window and full-attention layers) through ``GemmaOverlay.step`` in steps of one, three and four tokens, against
-the fp32 model (gemma_cpu.GemmaCpu) of the slice's pseudo-quantized GGUF (``goldens.paro.pseudo_gguf``: the effective
+the fp32 model (gemma_cpu.GemmaCpu) of the slice's pseudo-quantized GGUF (``goldens.paro.PseudoGguf``: the effective
 weights deq(Q) M^T as F16): the logits of the first ``VOCAB`` rows (the screened head's exact ones) and the residual
 after the slice, each token's the same bit for bit at every step size; the prefill (models/gemma4/prefill.py's PARO
 path) of the same slice: its caches against the decode path's, the residual it leaves and the last token's logits after
@@ -21,7 +21,7 @@ from models.gemma4.overlay import GemmaOverlay
 from models.gemma4.tokenizer import GemmaTokenizer
 
 from ..common import cached_ref, essay
-from ..goldens.paro import pseudo_gguf
+from ..goldens.paro import PseudoGguf
 from ..model_files import require
 from ..numerics import rel, rel_finite
 from . import cpu as gemma_cpu
@@ -34,29 +34,29 @@ T = 12
 
 def _ref(path: str, ids: list[int]) -> dict[str, torch.Tensor]:
     """The fp32 slice's raw logits of the first VOCAB rows and its residual per token (cached)."""
-    ref = GGUFFile(pseudo_gguf(path, f16=True, layers=LAYERS))
+    ref = PseudoGguf(path, f16=True, layers=LAYERS)
 
     def run() -> dict[str, torch.Tensor]:
-        cpu = gemma_cpu.GemmaCpu(ref)
+        cpu = gemma_cpu.GemmaCpu(GGUFFile(ref.file()))
         trace: dict[str, torch.Tensor] = {}
         h = cpu.hidden(ids, trace=trace)
         return {"logits": (h @ cpu.mat("token_embd.weight")[:VOCAB].T).float(), "r": trace[f"l_out.{LAYERS - 1}"]}
 
-    return cached_ref(ref.path, "paro_slice", (ids, VOCAB), run, sources=gemma_cpu.SOURCES)
+    return cached_ref(ref.name, "paro_slice", (ids, VOCAB), run, sources=gemma_cpu.SOURCES)
 
 
 def _ref_prefill(path: str, ids: list[int]) -> dict[str, torch.Tensor]:
     """The fp32 slice's residual into its last layer per token and the last token's raw logits of the first VOCAB rows
     (cached)."""
-    ref = GGUFFile(pseudo_gguf(path, f16=True, layers=LAYERS))
+    ref = PseudoGguf(path, f16=True, layers=LAYERS)
 
     def run() -> dict[str, torch.Tensor]:
-        cpu = gemma_cpu.GemmaCpu(ref)
+        cpu = gemma_cpu.GemmaCpu(GGUFFile(ref.file()))
         trace: dict[str, torch.Tensor] = {}
         h = cpu.hidden(ids, trace=trace)
         return {"logits": (h[-1:] @ cpu.mat("token_embd.weight")[:VOCAB].T).float(), "r": trace[f"l_out.{LAYERS - 2}"]}
 
-    return cached_ref(ref.path, "paro_prefill", (ids, VOCAB), run, sources=gemma_cpu.SOURCES)
+    return cached_ref(ref.name, "paro_prefill", (ids, VOCAB), run, sources=gemma_cpu.SOURCES)
 
 
 @pytest.mark.parametrize(("n", "p0"), [(200, 0), (300, 64), (1000, 0)], ids=["256", "512-after-decode", "1024"])

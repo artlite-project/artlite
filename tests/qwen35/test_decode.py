@@ -902,16 +902,16 @@ def test_overlay_paro(case: str, S: int, slots: int) -> None:
     from artlite.model_config import checkpoint
     from models.qwen35.overlay import QwenOverlay
 
-    from ..goldens.paro import pseudo_gguf
+    from ..goldens.paro import PseudoGguf
 
     path = checkpoint(case)
     require(path)
     g = HfModel(path)
     La = QwenConfig.from_gguf(g).attention_layers[0]
     # (a slice one layer past the compared one: llama.cpp keeps a last layer's output rows of the logits only)
-    ref = pseudo_gguf(path) if case == "qwen3.5-0.8B-paro" else pseudo_gguf(path, f16=True, layers=La + 2)
+    ref = PseudoGguf(path) if case == "qwen3.5-0.8B-paro" else PseudoGguf(path, f16=True, layers=La + 2)
     n, layers = 34, list(range(La + 1))
-    tokens = llama_tokenize(ref, essay("apple.txt"))[:n]
+    tokens = ref.tokenize(essay("apple.txt"))[:n]
     G_ = golden(ref, tokens, ubatch=1, layers=("g", La), names="l_out|model.input_embed", logits="none")
     ov = QwenOverlay(g, layers=layers, vocab=COLS * 64, max_positions=128, slots=slots)
     ov.load()
@@ -935,7 +935,7 @@ def test_overlay_paro_taps() -> None:
     from models.qwen35.image import QwenImage
     from models.qwen35.overlay import QwenOverlay
 
-    from ..goldens.paro import pseudo_gguf
+    from ..goldens.paro import PseudoGguf
 
     path = checkpoint("qwen3.8-27B-paro-int5")
     require(path)
@@ -943,8 +943,8 @@ def test_overlay_paro_taps() -> None:
     cfg = QwenConfig.from_gguf(g)
     La, tap = cfg.attention_layers[0], 2
     layers = list(range(La + 1))
-    ref = pseudo_gguf(path, f16=True, layers=La + 2)
-    tokens = llama_tokenize(ref, essay("apple.txt"))[:12]
+    ref = PseudoGguf(path, f16=True, layers=La + 2)
+    tokens = ref.tokenize(essay("apple.txt"))[:12]
     want = np.asarray(golden(ref, tokens, layers=(tap - 1,), names="l_out", logits="none")["l_out", tap - 1], np.float32)
     img = QwenImage(g, cfg, layers=layers, vocab=512, mtp=False, dflash=(tap,))
     ov = QwenOverlay(g, layers=layers, vocab=512, max_positions=128, image=img, taps=(tap,))

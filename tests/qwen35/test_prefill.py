@@ -115,16 +115,16 @@ def test_prefill_paro(case: str) -> None:
     from models.qwen35.overlay import QwenOverlay
     from models.qwen35.prefill import QwenPrefill
 
-    from ..goldens.paro import pseudo_gguf
+    from ..goldens.paro import PseudoGguf
 
     path = checkpoint(case)
     require(path)
     g = HfModel(path)
     La = QwenConfig.from_gguf(g).attention_layers[0]
-    ref = pseudo_gguf(path) if "0.8B" in case else pseudo_gguf(path, f16=True, layers=La + 2)
+    ref = PseudoGguf(path) if "0.8B" in case else PseudoGguf(path, f16=True, layers=La + 2)
     n1, n2, K = 288, 100, 16
     P = n1 + n2
-    tokens = llama_tokenize(ref, essay("apple.txt"))[:P + K]
+    tokens = ref.tokenize(essay("apple.txt"))[:P + K]
     want = np.asarray(golden(ref, tokens, layers=("g", La), names="l_out", logits="none")["l_out", La], np.float32)
     emb = g.rows("token_embd.weight", tokens)
     ov = QwenOverlay(g, layers=list(range(La + 1)), vocab=512, max_positions=1024)

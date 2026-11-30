@@ -29,6 +29,7 @@ import numpy as np
 
 from .. import common
 from ..llama_cpp import lib_identity
+from .paro import PseudoGguf
 from .runner import build_tool, cached_golden, run_tool
 
 DUMP_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qwen35_dump.cpp")
@@ -79,13 +80,14 @@ class Golden:
         return self[("dflash." + name, layer) if layer is not None else "dflash." + name]
 
 
-def golden(model: str, tokens: np.ndarray | list[int], *, ubatch: int = 0, split: int = -1,
+def golden(model: str | PseudoGguf, tokens: np.ndarray | list[int], *, ubatch: int = 0, split: int = -1,
            layers: tuple[int | str, ...] = (), names: str = "", logits: str = "f16", logits_from: int = 0,
            states: str = "last",
            threads: int = 16, mtp: str = "", dflash: str = "", dflash_at: int = -1, dflash_names: str = "",
            dflash_random: bool = False) -> Golden:
-    """llama.cpp's tensors for the token sequence (teacher forcing). ``ubatch``: tokens per graph (0: all in
-    one; 1: decode graphs); ``split`` = P: the first P tokens in ubatches of ``ubatch``, then one per graph.
+    """llama.cpp's tensors for the token sequence (teacher forcing) on ``model``, a GGUF file or a PARO checkpoint's
+    pseudo-quantized one (keyed by its name, written only when the golden is missing). ``ubatch``: tokens per graph
+    (0: all in one; 1: decode graphs); ``split`` = P: the first P tokens in ubatches of ``ubatch``, then one per graph.
     ``layers``: layer indices whose tensors matching ``names`` (a regex over the names without the layer
     suffix) are dumped ("g": the tensors without a layer, "all": every layer). ``logits``: "f32", "f16" or
     "none"; ``logits_from``: only the rows of tokens ``logits_from`` .. n - 1 (``g.logits[0]`` is token
@@ -95,8 +97,9 @@ def golden(model: str, tokens: np.ndarray | list[int], *, ubatch: int = 0, split
     at ``dflash_at`` (``qwen35_dump.cpp``: ``g.dflash(name, layer)``, ``g["dflash.taps"]``, ``g["dflash.lattice"]``;
     ``dflash_names``: a regex over its tensors' names; ``dflash_random``: random taps, the model does not run)."""
     tokens = np.ascontiguousarray(tokens, np.int32)
-    key = (common.model_key(model), hashlib.sha256(tokens.tobytes()).hexdigest(), ubatch, split,
-           tuple(str(x) for x in layers), names, logits, logits_from, states)
+    pseudo = isinstance(model, PseudoGguf)
+    key = ((model.name,) if pseudo else common.model_key(model), hashlib.sha256(tokens.tobytes()).hexdigest(), ubatch,
+           split, tuple(str(x) for x in layers), names, logits, logits_from, states)
     if mtp:
         key += (common.model_key(mtp),)
     if dflash:
@@ -104,7 +107,8 @@ def golden(model: str, tokens: np.ndarray | list[int], *, ubatch: int = 0, split
 
     def run(tmp: str) -> None:
         tokens.tofile(os.path.join(tmp, "tokens.i32"))
-        cmd = [build_tool("qwen35_dump", DUMP_SRC), "-m", model, "-t", os.path.join(tmp, "tokens.i32"), "-o", tmp,
+        cmd = [build_tool("qwen35_dump", DUMP_SRC), "-m", model.file() if pseudo else model,
+               "-t", os.path.join(tmp, "tokens.i32"), "-o", tmp,
                "-u", str(ubatch), "--split", str(split), "--logits", logits, "--logits-from", str(logits_from), "--states",
                states, "--threads", str(threads)]
         if layers:
@@ -116,4 +120,4 @@ def golden(model: str, tokens: np.ndarray | list[int], *, ubatch: int = 0, split
             cmd += ["--dflash-random"] if dflash_random else []
         run_tool(cmd)
 
-    return Golden(cached_golden(model, "golden", key, DUMP_SRC, run, version=lib_identity()))
+    return Golden(cached_golden(model.name if pseudo else model, "golden", key, DUMP_SRC, run, version=lib_identity()))

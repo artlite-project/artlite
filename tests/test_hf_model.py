@@ -1,8 +1,9 @@
-"""Hugging Face checkpoint directories as model files (``artlite.hf_model``) against llama.cpp's own conversion of each
-(``tests/goldens/hf.py``, made once; skipped without it): every metadata key of the converted GGUF but general.* (the
-architecture and the sampling defaults kept) and the decode option llama.cpp alone reads (``tokenizer.ggml.clean_spaces``),
+"""Hugging Face checkpoint directories as model files (``artlite.hf_model``) against llama.cpp's conversion of each as
+published (``CONVERTED``: BF16 files of the models dir; skipped without one): every metadata key of the converted GGUF
+but general.* (the architecture and the sampling defaults kept) and the decode option llama.cpp alone reads
+(``tokenizer.ggml.clean_spaces``; a file converted before llama.cpp wrote a key lacks it: ``NEWER_KEYS``),
 every tensor equal as float32 (a Llama's Q / K rows in the checkpoint's rotate-half order: ``HfModel.unpermuted``;
-Qwen3.5's A = -exp(A_log) within an ulp: another exp); the virtual GGUF's tokenizer against the checkpoint's
+Qwen3.5's A = -exp(A_log) within an ulp: another exp; its fused GDN projections as ``GGUFFile`` splits them); the virtual GGUF's tokenizer against the checkpoint's
 tokenizer.json (gigatoken; Gemma 4: its tokenizer on the converted file) on the essay corpus and the TEXTS of
 test_tokenizer.py, its chat prompt against the converted file's (no NPU). On the NPU (slow) a checkpoint gives the same teacher-forced logits as its converted file."""
 
@@ -12,18 +13,24 @@ import pytest
 
 from artlite.gguf_model import GGUFFile, bpe_tokenizer_json, unpermute_rows
 from artlite.hf_model import HfModel, has_vision_tower, is_checkpoint, open_mmproj, open_weights
-from artlite.model_config import AudioConfig, LlamaConfig, checkpoint
+from artlite.model_config import AudioConfig, LlamaConfig, checkpoint, gemma_gguf, llama_gguf, qwen3_gguf, qwen_gguf
 from models import architecture, open_model
 from models.llama.tokenizer import LLAMA3_PATTERN
 from models.templating import render_chat
 from models.tokenizer import BpeTokenizer
 
 from .common import essays
-from .goldens.hf import converted
 from .model_files import require
 from .test_tokenizer import MESSAGES, TEXTS
 
 CASES = ["qwen3-0.6B", "qwen3.5-0.8B", "llama-1B", "gemma-4-E2B"]
+# llama.cpp's conversion of each checkpoint as published: ggml-org's BF16 files, lmstudio-community's Llama 3.2 1B
+CONVERTED = {"qwen3-0.6B": qwen3_gguf("0.6B-BF16"), "qwen3.5-0.8B": qwen_gguf("BF16", "0.8B"),
+             "llama-1B": llama_gguf("BF16"), "gemma-4-E2B": gemma_gguf("BF16", "E2B")}
+# the keys llama.cpp's converter writes that a published file converted before it did lacks
+NEWER_KEYS = {"llama-1B": {"general.sampling.temp", "general.sampling.top_p", "tokenizer.ggml.add_eos_token",
+                           "tokenizer.ggml.add_sep_token"},
+              "qwen3-0.6B": {"tokenizer.ggml.add_eos_token", "tokenizer.ggml.normalizer.nfc"}}
 SKIP_KEYS = ("general.", "tokenizer.ggml.clean_spaces")
 KEEP_KEYS = ("general.architecture", "general.sampling.")
 _FILES: dict[str, tuple[HfModel, GGUFFile]] = {}
@@ -31,8 +38,8 @@ _FILES: dict[str, tuple[HfModel, GGUFFile]] = {}
 
 def _files(case: str) -> tuple[HfModel, GGUFFile]:
     if case not in _FILES:
-        require(checkpoint(case), converted(case))
-        _FILES[case] = HfModel(checkpoint(case)), GGUFFile(converted(case))
+        require(checkpoint(case), CONVERTED[case])
+        _FILES[case] = HfModel(checkpoint(case)), GGUFFile(CONVERTED[case])
     return _FILES[case]
 
 
@@ -43,7 +50,8 @@ def test_metadata(case: str) -> None:
     assert is_checkpoint(checkpoint(case)) and isinstance(open_weights(checkpoint(case)), HfModel)
     want = {k for k in [*gg.meta, *gg._string_arrays] if not k.startswith(SKIP_KEYS) or k.startswith(KEEP_KEYS)}
     got = {*hf.meta, *hf._strings}
-    assert want == got, (sorted(want - got), sorted(got - want))
+    newer = NEWER_KEYS.get(case, set())
+    assert want == got - newer and newer <= got, (sorted(want - got), sorted(got - want))
     for k in sorted(want):
         if k in gg._string_arrays:
             assert hf.strings(k) == gg.strings(k), k
@@ -134,10 +142,10 @@ def test_moss() -> None:
 def test_npu_logits(case: str) -> None:
     """A checkpoint and its converted file: the same weight image and logits (Qwen3.5: its A within an ulp, the logits
     within 1e-3 of their range)."""
-    require(checkpoint(case), converted(case))
+    require(checkpoint(case), CONVERTED[case])
     text = "Photosynthesis is the process by which plants convert light energy into chemical energy."
     out = []
-    for path in (checkpoint(case), converted(case)):
+    for path in (checkpoint(case), CONVERTED[case]):
         model = open_model(path)
         seq = model.chat([{"role": "user", "content": "Explain photosynthesis."}]) + model.encode(text)
         out.append(model.load(capacity=256).forced_logits(seq, len(seq) - 24, batch=1))

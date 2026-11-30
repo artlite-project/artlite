@@ -22,7 +22,9 @@ background while the tests run. Whole-model tests (`slow`) need the model files;
 corpus (`python tests/datasets/fetch_datasets.py`); the reference tests need a llama.cpp CPU build
 (`ARTLITE_LLAMA_CPP_DIR`; Inkling 2's: one with `inkling2_loop`, master of 2026-11-22 on) and skip without one. Their
 references (llama.cpp's runs, the CPU models' logits) are cached in `tests/refs/` (gitignored), keyed by their inputs;
-a new llama.cpp build or reference source replaces an entry's older version. An entry no test reads any more stays
+a new llama.cpp build or reference source replaces an entry's older version. Model files stay out of it: the tests'
+files are in the models dir, and a model a reference computes on (a PARO checkpoint's pseudo-quantized GGUF) is written
+into a temporary folder only while that reference is computed. An entry no test reads any more stays
 until deleted; a read marks it used, so
 `find tests/refs -mindepth 2 -maxdepth 2 -mtime +30 -exec rm -rf {} +` removes those unused for 30 days.
 

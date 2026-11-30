@@ -62,12 +62,15 @@ def gemma_gguf(quant: str = "Q4_0", size: str = "E4B") -> str:
 
 def qwen_gguf(quant: str = "Q4_K_M", size: str = "27B") -> str:
     """The GGUF file of a qwen35-architecture model: Qwen3.6-27B (``size="27B"``), its MTP variant
-    Qwen3.8-27B (``"3.8-27B"``), Qwen3.5-9B (``"9B"``), the language model of MiniCPM-V 4.7 1B (``"1B"``,
-    openbmb's: ``minicpmv_gguf``); the MoE Qwen3.6-35B-A3B (``"35B-A3B"``, GGUF architecture ``qwen35moe``)."""
+    Qwen3.8-27B (``"3.8-27B"``), Qwen3.5-9B (``"9B"``), Qwen3.5-0.8B (``"0.8B"``: ggml-org's BF16), the language model
+    of MiniCPM-V 4.7 1B (``"1B"``, openbmb's: ``minicpmv_gguf``); the MoE Qwen3.6-35B-A3B (``"35B-A3B"``, GGUF
+    architecture ``qwen35moe``)."""
     if size == "1B":
         return minicpmv_gguf(quant)
-    name = {"27B": "Qwen3.6-27B", "3.8-27B": "Qwen3.8-27B", "9B": "Qwen3.5-9B", "35B-A3B": "Qwen3.6-35B-A3B"}[size]
-    return os.path.join(MODELS_DIR, "lmstudio-community", f"{name}-GGUF", f"{name}-{quant}.gguf")
+    name = {"27B": "Qwen3.6-27B", "3.8-27B": "Qwen3.8-27B", "9B": "Qwen3.5-9B", "0.8B": "Qwen3.5-0.8B",
+            "35B-A3B": "Qwen3.6-35B-A3B"}[size]
+    org = "ggml-org" if size == "0.8B" else "lmstudio-community"
+    return os.path.join(MODELS_DIR, org, f"{name}-GGUF", f"{name}-{quant}.gguf")
 
 
 def occamy_gguf() -> str:
@@ -117,6 +120,7 @@ def minicpmv_mmproj(compression: int = 16) -> str:
 
 
 QWEN3_FILES = {"0.6B": "unsloth/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q4_1.gguf",
+               "0.6B-BF16": "ggml-org/Qwen3-0.6B-GGUF/Qwen3-0.6B-BF16.gguf",
                "embedding-0.6B": "Qwen/Qwen3-Embedding-0.6B-GGUF/Qwen3-Embedding-0.6B-Q8_0.gguf",
                "embedding-4B": "Qwen/Qwen3-Embedding-4B-GGUF/Qwen3-Embedding-4B-Q4_K_M.gguf",
                "reranker-0.6B": "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF/qwen3-reranker-0.6b-q8_0.gguf",
@@ -124,9 +128,10 @@ QWEN3_FILES = {"0.6B": "unsloth/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q4_1.gguf",
 
 
 def qwen3_gguf(name: str = "0.6B") -> str:
-    """A GGUF file of the ``qwen3`` architecture: Qwen3 0.6B (``"0.6B"``: unsloth's Q4_1), Qwen's Qwen3-Embedding 0.6B
-    (Q8_0) and 4B (Q4_K_M), ggml-org's Qwen3-Reranker-0.6B (Q8_0), giladgd's Qwen3-Reranker-4B (Q4_K_M: llama.cpp's
-    converter, its classifier head; other 4B conversions of before it have none)."""
+    """A GGUF file of the ``qwen3`` architecture: Qwen3 0.6B (``"0.6B"``: unsloth's Q4_1; ``"0.6B-BF16"``: ggml-org's
+    BF16), Qwen's Qwen3-Embedding 0.6B (Q8_0) and 4B (Q4_K_M), ggml-org's Qwen3-Reranker-0.6B (Q8_0), giladgd's
+    Qwen3-Reranker-4B (Q4_K_M: llama.cpp's converter, its classifier head; other 4B conversions of before it have
+    none)."""
     return os.path.join(MODELS_DIR, QWEN3_FILES[name])
 
 
