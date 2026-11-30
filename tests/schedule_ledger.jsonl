@@ -1386,7 +1386,7 @@
 {"section": "6e61be239995", "label": "SplitAttnOperator (artlite/prefill/attn256_split.py)", "detail": "T=2304, head_bytes=2375680"}
 {"section": "384421ae6f3e", "label": "VisionDesign (artlite/vision/design.py)", "detail": ""}
 {"fn": "aie::vector_elem_ref<bfloat16, 64u>::operator=", "in": "6e340b9cffb3", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 20, "upper": false, "bytes": 80, "stack": 0, "calls": [], "loops": []}
-{"fn": "paa_fin", "in": "ba04553a13b1", "apps": ["llama-8B-Q4_K_S"], "cycles": 718, "upper": true, "bytes": 656, "stack": 0, "calls": [], "loops": [{"at": "paa_fin+12", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 146}]}
+{"fn": "paa_fin", "in": "ba04553a13b1", "apps": ["llama-8B-Q4_K_S"], "cycles": 660, "upper": true, "bytes": 480, "stack": 0, "calls": [], "loops": [{"at": "paa_fin+12", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 146}]}
 {"fn": "paa_grp", "in": "ba04553a13b1", "apps": ["llama-8B-Q4_K_S"], "cycles": 15, "upper": false, "bytes": 64, "stack": 0, "calls": [], "loops": []}
 {"fn": "paa_init", "in": "ba04553a13b1", "apps": ["llama-8B-Q4_K_S"], "cycles": 360, "upper": true, "bytes": 432, "stack": 0, "calls": [], "loops": [{"at": "paa_init+7", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 70}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 64, "spills": 0, "bytes": 64}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 4, "spills": 0, "bytes": 64}]}
 {"fn": "paa_lsum", "in": "ba04553a13b1", "apps": ["llama-8B-Q4_K_S"], "cycles": 43, "upper": false, "bytes": 272, "stack": 0, "calls": [], "loops": []}
@@ -1399,7 +1399,7 @@
 {"fn": "paa_raise", "in": "ba04553a13b1", "apps": ["llama-8B-Q4_K_S"], "cycles": 7240, "upper": true, "bytes": 1136, "stack": 320, "calls": [], "loops": [{"at": "paa_raise+8", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 112}, {"at": "paa_raise+9", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 4, "bytes": 458}, {"at": "paa_raise+12", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 3, "spills": 0, "bytes": 56}, {"at": "paa_raise+22", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 126}, {"at": "paa_raise+29", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 144}]}
 {"fn": "paa_soft", "in": "ba04553a13b1", "apps": ["llama-8B-Q4_K_S"], "cycles": 7894, "upper": true, "bytes": 368, "stack": 64, "calls": [["ba04553a13b1", "paa_mask", 1], ["ba04553a13b1", "paa_ppan", 1], ["ba04553a13b1", "paa_raise", 1]], "loops": []}
 {"fn": "km_exp2_v16_fp32", "in": "b8d68fb5c50c", "apps": ["flint-int4"], "cycles": 202, "upper": false, "bytes": 736, "stack": 0, "calls": [], "loops": []}
-{"fn": "paa_fin", "in": "b8d68fb5c50c", "apps": ["flint-int4"], "cycles": 1113, "upper": true, "bytes": 1248, "stack": 512, "calls": [["b8d68fb5c50c", "km_exp2_v16_fp32", 1]], "loops": [{"at": "paa_fin+18", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 2, "bytes": 162}]}
+{"fn": "paa_fin", "in": "b8d68fb5c50c", "apps": ["flint-int4"], "cycles": 1012, "upper": true, "bytes": 928, "stack": 256, "calls": [["b8d68fb5c50c", "km_exp2_v16_fp32", 1]], "loops": [{"at": "paa_fin+18", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 2, "bytes": 162}]}
 {"fn": "paa_grp", "in": "b8d68fb5c50c", "apps": ["flint-int4"], "cycles": 15, "upper": false, "bytes": 64, "stack": 0, "calls": [], "loops": []}
 {"fn": "paa_init", "in": "b8d68fb5c50c", "apps": ["flint-int4"], "cycles": 360, "upper": true, "bytes": 432, "stack": 0, "calls": [], "loops": [{"at": "paa_init+7", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 70}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 64, "spills": 0, "bytes": 64}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 4, "spills": 0, "bytes": 64}]}
 {"fn": "paa_lsum", "in": "b8d68fb5c50c", "apps": ["flint-int4"], "cycles": 43, "upper": false, "bytes": 272, "stack": 0, "calls": [], "loops": []}
@@ -1418,7 +1418,7 @@
 {"fn": "paa_init", "in": "9d16cac0274e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 361, "upper": true, "bytes": 448, "stack": 0, "calls": [], "loops": [{"at": "paa_init+7", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 70}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 64, "spills": 0, "bytes": 64}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 4, "spills": 0, "bytes": 64}]}
 {"fn": "paa_pv", "in": "9d16cac0274e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 8170, "upper": true, "bytes": 528, "stack": 64, "calls": [["796dc7711b29", "paa_lsum", 1], ["796dc7711b29", "paa_mask", 1], ["796dc7711b29", "paa_ppan", 1], ["796dc7711b29", "paa_pvh", 1], ["796dc7711b29", "paa_raise", 1]], "loops": []}
 {"fn": "paa_soft", "in": "9d16cac0274e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 7889, "upper": true, "bytes": 336, "stack": 64, "calls": [["796dc7711b29", "paa_mask", 1], ["796dc7711b29", "paa_ppan", 1], ["796dc7711b29", "paa_raise", 1]], "loops": []}
-{"fn": "paa_fin", "in": "eef7a08d76c7", "apps": ["qwen3-embedding-4B-Q4_K_M"], "cycles": 718, "upper": true, "bytes": 656, "stack": 0, "calls": [], "loops": [{"at": "paa_fin+12", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 146}]}
+{"fn": "paa_fin", "in": "eef7a08d76c7", "apps": ["qwen3-embedding-4B-Q4_K_M"], "cycles": 660, "upper": true, "bytes": 480, "stack": 0, "calls": [], "loops": [{"at": "paa_fin+12", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 146}]}
 {"fn": "paa_grp", "in": "eef7a08d76c7", "apps": ["qwen3-embedding-4B-Q4_K_M"], "cycles": 15, "upper": false, "bytes": 64, "stack": 0, "calls": [], "loops": []}
 {"fn": "paa_init", "in": "eef7a08d76c7", "apps": ["qwen3-embedding-4B-Q4_K_M"], "cycles": 360, "upper": true, "bytes": 432, "stack": 0, "calls": [], "loops": [{"at": "paa_init+7", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 70}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 64, "spills": 0, "bytes": 64}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 4, "spills": 0, "bytes": 64}]}
 {"fn": "paa_lsum", "in": "eef7a08d76c7", "apps": ["qwen3-embedding-4B-Q4_K_M"], "cycles": 43, "upper": false, "bytes": 272, "stack": 0, "calls": [], "loops": []}
@@ -1434,7 +1434,7 @@
 {"fn": "paa_ebias", "in": "796dc7711b29", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 5212, "upper": true, "bytes": 1216, "stack": 128, "calls": [["796dc7711b29", "paa_epan", 10], ["796dc7711b29", "paa_grp", 1], ["796dc7711b29", "paa_tmul", 15]], "loops": [{"at": "paa_ebias+17", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 2, "bytes": 128}, {"at": "paa_ebias+24", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 10, "spills": 0, "bytes": 120}, {"at": "paa_ebias+29", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 3, "spills": 9, "bytes": 168}, {"at": "paa_ebias+31", "parent": 2, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 5, "spills": 0, "bytes": 88}, {"at": "paa_ebias+34", "parent": 2, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 68}, {"at": "paa_ebias+36", "parent": 4, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 108}, {"at": "paa_ebias+43", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 80}]}
 {"fn": "paa_efar", "in": "796dc7711b29", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 439, "upper": true, "bytes": 272, "stack": 64, "calls": [["796dc7711b29", "paa_grp", 1]], "loops": [{"at": "paa_efar+9", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 112}]}
 {"fn": "paa_epan", "in": "796dc7711b29", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 38, "upper": false, "bytes": 176, "stack": 0, "calls": [], "loops": []}
-{"fn": "paa_fin", "in": "796dc7711b29", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 1107, "upper": true, "bytes": 1200, "stack": 512, "calls": [["796dc7711b29", "km_exp2_v16_fp32", 1]], "loops": [{"at": "paa_fin+18", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 2, "bytes": 162}]}
+{"fn": "paa_fin", "in": "796dc7711b29", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 1006, "upper": true, "bytes": 864, "stack": 256, "calls": [["796dc7711b29", "km_exp2_v16_fp32", 1]], "loops": [{"at": "paa_fin+18", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 2, "bytes": 162}]}
 {"fn": "paa_grp", "in": "796dc7711b29", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 48, "upper": true, "bytes": 192, "stack": 0, "calls": [], "loops": []}
 {"fn": "paa_init", "in": "796dc7711b29", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 361, "upper": true, "bytes": 448, "stack": 0, "calls": [], "loops": [{"at": "paa_init+7", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 70}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 64, "spills": 0, "bytes": 64}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 4, "spills": 0, "bytes": 64}]}
 {"fn": "paa_lsum", "in": "796dc7711b29", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "cycles": 43, "upper": false, "bytes": 272, "stack": 0, "calls": [], "loops": []}
@@ -1455,7 +1455,7 @@
 {"fn": "paa_pv", "in": "f5558c9ef6ce", "apps": ["flint-int4"], "cycles": 8420, "upper": true, "bytes": 720, "stack": 64, "calls": [["b8d68fb5c50c", "paa_lsum", 1], ["b8d68fb5c50c", "paa_mask", 1], ["b8d68fb5c50c", "paa_ppan", 1], ["b8d68fb5c50c", "paa_pvh", 1], ["b8d68fb5c50c", "paa_raise", 1], ["f5558c9ef6ce", "paa_maskw", 1]], "loops": []}
 {"fn": "paa_qk", "in": "f5558c9ef6ce", "apps": ["flint-int4"], "cycles": 298, "upper": true, "bytes": 896, "stack": 64, "calls": [], "loops": [{"at": "paa_qk+19", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 404}, {"at": "paa_qk+28", "parent": 0, "sched": "post-RA", "ii": 8, "ns": 3, "bound": 8, "iters": 6, "spills": 0, "bytes": 112}]}
 {"fn": "paa_soft", "in": "f5558c9ef6ce", "apps": ["flint-int4"], "cycles": 8128, "upper": true, "bytes": 432, "stack": 64, "calls": [["b8d68fb5c50c", "paa_mask", 1], ["b8d68fb5c50c", "paa_ppan", 1], ["b8d68fb5c50c", "paa_raise", 1], ["f5558c9ef6ce", "paa_maskw", 1]], "loops": []}
-{"fn": "paa_fin", "in": "8d656bfdf161", "apps": ["llama-3B-Q4_K_M"], "cycles": 1503, "upper": true, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "paa_fin+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 456}, {"at": "paa_fin+12", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 152}]}
+{"fn": "paa_fin", "in": "8d656bfdf161", "apps": ["llama-3B-Q4_K_M"], "cycles": 1373, "upper": true, "bytes": 560, "stack": 0, "calls": [], "loops": [{"at": "paa_fin+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 296}, {"at": "paa_fin+12", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 152}]}
 {"fn": "paa_grp", "in": "8d656bfdf161", "apps": ["llama-3B-Q4_K_M"], "cycles": 15, "upper": false, "bytes": 80, "stack": 0, "calls": [], "loops": []}
 {"fn": "paa_init", "in": "8d656bfdf161", "apps": ["llama-3B-Q4_K_M"], "cycles": 524, "upper": true, "bytes": 432, "stack": 0, "calls": [], "loops": [{"at": "paa_init+7", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 6, "spills": 0, "bytes": 70}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 96, "spills": 0, "bytes": 64}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 6, "spills": 0, "bytes": 64}]}
 {"fn": "paa_lsum", "in": "8d656bfdf161", "apps": ["llama-3B-Q4_K_M"], "cycles": 68, "upper": false, "bytes": 432, "stack": 0, "calls": [], "loops": [{"at": "paa_lsum+6", "parent": -1, "sched": "pre-RA", "ii": 15, "ns": 3, "bound": 9, "iters": 1, "spills": 0, "bytes": 128}]}
@@ -1467,7 +1467,7 @@
 {"fn": "paa_qsel", "in": "8d656bfdf161", "apps": ["llama-3B-Q4_K_M"], "cycles": 255, "upper": true, "bytes": 416, "stack": 0, "calls": [], "loops": [{"at": "paa_qsel+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 96}, {"at": "paa_qsel+12", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 192}, {"at": "kernel_lib.h:49", "parent": 1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 2, "spills": 0, "bytes": 16}]}
 {"fn": "paa_raise", "in": "8d656bfdf161", "apps": ["llama-3B-Q4_K_M"], "cycles": 10844, "upper": true, "bytes": 1152, "stack": 320, "calls": [], "loops": [{"at": "paa_raise+8", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 6, "spills": 0, "bytes": 112}, {"at": "paa_raise+9", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 4, "bytes": 458}, {"at": "paa_raise+12", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 3, "spills": 0, "bytes": 56}, {"at": "paa_raise+22", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 126}, {"at": "paa_raise+29", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 144}]}
 {"fn": "paa_soft", "in": "8d656bfdf161", "apps": ["llama-3B-Q4_K_M"], "cycles": 11797, "upper": true, "bytes": 336, "stack": 64, "calls": [["8d656bfdf161", "paa_mask", 1], ["8d656bfdf161", "paa_ppan", 1], ["8d656bfdf161", "paa_raise", 1]], "loops": []}
-{"fn": "paa_fin", "in": "e361339eb8da", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 1533, "upper": true, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "paa_fin+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 540}, {"at": "paa_fin+13", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 148}]}
+{"fn": "paa_fin", "in": "e361339eb8da", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 1418, "upper": true, "bytes": 672, "stack": 0, "calls": [], "loops": [{"at": "paa_fin+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 396}, {"at": "paa_fin+13", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 148}]}
 {"fn": "paa_grp", "in": "e361339eb8da", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 15, "upper": false, "bytes": 80, "stack": 0, "calls": [], "loops": []}
 {"fn": "paa_gsel", "in": "e361339eb8da", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 810, "upper": true, "bytes": 240, "stack": 0, "calls": [], "loops": [{"at": "paa_gsel+7", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 56}, {"at": "paa_gsel+8", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 104}]}
 {"fn": "paa_init", "in": "e361339eb8da", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 359, "upper": true, "bytes": 432, "stack": 0, "calls": [], "loops": [{"at": "paa_init+7", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 70}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 64, "spills": 0, "bytes": 64}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 4, "spills": 0, "bytes": 64}]}
@@ -1486,7 +1486,7 @@
 {"fn": "paa_pv", "in": "95e1a1261a04", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 8680, "upper": true, "bytes": 720, "stack": 64, "calls": [["95e1a1261a04", "paa_maskw", 1], ["e361339eb8da", "paa_lsum", 1], ["e361339eb8da", "paa_mask", 1], ["e361339eb8da", "paa_ppan", 1], ["e361339eb8da", "paa_pvh", 1], ["e361339eb8da", "paa_raise", 1]], "loops": []}
 {"fn": "paa_qk", "in": "95e1a1261a04", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 515, "upper": true, "bytes": 928, "stack": 192, "calls": [], "loops": [{"at": "paa_qk+17", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 2, "bytes": 484}, {"at": "paa_qk+25", "parent": 0, "sched": "post-RA", "ii": 8, "ns": 3, "bound": 8, "iters": 6, "spills": 0, "bytes": 112}]}
 {"fn": "paa_soft", "in": "95e1a1261a04", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "cycles": 8263, "upper": true, "bytes": 432, "stack": 64, "calls": [["95e1a1261a04", "paa_maskw", 1], ["e361339eb8da", "paa_mask", 1], ["e361339eb8da", "paa_ppan", 1], ["e361339eb8da", "paa_raise", 1]], "loops": []}
-{"fn": "paa_fin", "in": "f19f822ee4ef", "apps": ["qwen3-0.6B-PARO"], "cycles": 1503, "upper": true, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "paa_fin+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 456}, {"at": "paa_fin+12", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 152}]}
+{"fn": "paa_fin", "in": "f19f822ee4ef", "apps": ["qwen3-0.6B-PARO"], "cycles": 1373, "upper": true, "bytes": 560, "stack": 0, "calls": [], "loops": [{"at": "paa_fin+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 296}, {"at": "paa_fin+12", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 152}]}
 {"fn": "paa_grp", "in": "f19f822ee4ef", "apps": ["qwen3-0.6B-PARO"], "cycles": 15, "upper": false, "bytes": 80, "stack": 0, "calls": [], "loops": []}
 {"fn": "paa_init", "in": "f19f822ee4ef", "apps": ["qwen3-0.6B-PARO"], "cycles": 358, "upper": true, "bytes": 432, "stack": 0, "calls": [], "loops": [{"at": "paa_init+7", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 70}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 64, "spills": 0, "bytes": 64}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 4, "spills": 0, "bytes": 64}]}
 {"fn": "paa_lsum", "in": "f19f822ee4ef", "apps": ["qwen3-0.6B-PARO"], "cycles": 43, "upper": false, "bytes": 272, "stack": 0, "calls": [], "loops": []}
@@ -1498,7 +1498,7 @@
 {"fn": "paa_qsel", "in": "f19f822ee4ef", "apps": ["qwen3-0.6B-PARO"], "cycles": 157, "upper": true, "bytes": 320, "stack": 0, "calls": [], "loops": [{"at": "paa_qsel+11", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 192}, {"at": "kernel_lib.h:49", "parent": 0, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 11, "spills": 0, "bytes": 16}]}
 {"fn": "paa_raise", "in": "f19f822ee4ef", "apps": ["qwen3-0.6B-PARO"], "cycles": 7240, "upper": true, "bytes": 1136, "stack": 320, "calls": [], "loops": [{"at": "paa_raise+8", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 112}, {"at": "paa_raise+9", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 4, "bytes": 458}, {"at": "paa_raise+12", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 3, "spills": 0, "bytes": 56}, {"at": "paa_raise+22", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 126}, {"at": "paa_raise+29", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 144}]}
 {"fn": "paa_soft", "in": "f19f822ee4ef", "apps": ["qwen3-0.6B-PARO"], "cycles": 7925, "upper": true, "bytes": 336, "stack": 64, "calls": [["f19f822ee4ef", "paa_mask", 1], ["f19f822ee4ef", "paa_ppan", 1], ["f19f822ee4ef", "paa_raise", 1]], "loops": []}
-{"fn": "paa_fin", "in": "347308d712f4", "apps": ["qwen3-0.6B-Q4_1"], "cycles": 1503, "upper": true, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "paa_fin+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 456}, {"at": "paa_fin+12", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 152}]}
+{"fn": "paa_fin", "in": "347308d712f4", "apps": ["qwen3-0.6B-Q4_1"], "cycles": 1373, "upper": true, "bytes": 560, "stack": 0, "calls": [], "loops": [{"at": "paa_fin+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 296}, {"at": "paa_fin+12", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 152}]}
 {"fn": "paa_grp", "in": "347308d712f4", "apps": ["qwen3-0.6B-Q4_1"], "cycles": 15, "upper": false, "bytes": 80, "stack": 0, "calls": [], "loops": []}
 {"fn": "paa_init", "in": "347308d712f4", "apps": ["qwen3-0.6B-Q4_1"], "cycles": 358, "upper": true, "bytes": 432, "stack": 0, "calls": [], "loops": [{"at": "paa_init+7", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 70}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 64, "spills": 0, "bytes": 64}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 4, "spills": 0, "bytes": 64}]}
 {"fn": "paa_lsum", "in": "347308d712f4", "apps": ["qwen3-0.6B-Q4_1"], "cycles": 43, "upper": false, "bytes": 272, "stack": 0, "calls": [], "loops": []}
@@ -1510,7 +1510,7 @@
 {"fn": "paa_qsel", "in": "347308d712f4", "apps": ["qwen3-0.6B-Q4_1"], "cycles": 157, "upper": true, "bytes": 320, "stack": 0, "calls": [], "loops": [{"at": "paa_qsel+11", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 192}, {"at": "kernel_lib.h:49", "parent": 0, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 11, "spills": 0, "bytes": 16}]}
 {"fn": "paa_raise", "in": "347308d712f4", "apps": ["qwen3-0.6B-Q4_1"], "cycles": 7240, "upper": true, "bytes": 1136, "stack": 320, "calls": [], "loops": [{"at": "paa_raise+8", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 112}, {"at": "paa_raise+9", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 4, "bytes": 458}, {"at": "paa_raise+12", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 3, "spills": 0, "bytes": 56}, {"at": "paa_raise+22", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 126}, {"at": "paa_raise+29", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 144}]}
 {"fn": "paa_soft", "in": "347308d712f4", "apps": ["qwen3-0.6B-Q4_1"], "cycles": 7925, "upper": true, "bytes": 336, "stack": 64, "calls": [["347308d712f4", "paa_mask", 1], ["347308d712f4", "paa_ppan", 1], ["347308d712f4", "paa_raise", 1]], "loops": []}
-{"fn": "paa_fin", "in": "cd673e10f58a", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "cycles": 895, "upper": true, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "paa_fin+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 456}, {"at": "paa_fin+12", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 152}]}
+{"fn": "paa_fin", "in": "cd673e10f58a", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "cycles": 765, "upper": true, "bytes": 560, "stack": 0, "calls": [], "loops": [{"at": "paa_fin+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 296}, {"at": "paa_fin+12", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 152}]}
 {"fn": "paa_grp", "in": "cd673e10f58a", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "cycles": 15, "upper": false, "bytes": 80, "stack": 0, "calls": [], "loops": []}
 {"fn": "paa_init", "in": "cd673e10f58a", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "cycles": 435, "upper": true, "bytes": 432, "stack": 0, "calls": [], "loops": [{"at": "paa_init+7", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 70}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 64, "spills": 0, "bytes": 64}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 8, "spills": 0, "bytes": 64}]}
 {"fn": "paa_lsum", "in": "cd673e10f58a", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "cycles": 83, "upper": false, "bytes": 432, "stack": 0, "calls": [], "loops": [{"at": "paa_lsum+6", "parent": -1, "sched": "pre-RA", "ii": 15, "ns": 3, "bound": 9, "iters": 2, "spills": 0, "bytes": 128}]}
@@ -1522,7 +1522,7 @@
 {"fn": "paa_qsel", "in": "cd673e10f58a", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "cycles": 158, "upper": true, "bytes": 400, "stack": 0, "calls": [], "loops": [{"at": "paa_qsel+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 96}, {"at": "paa_qsel+12", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 192}, {"at": "kernel_lib.h:49", "parent": 1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 2, "spills": 0, "bytes": 16}]}
 {"fn": "paa_raise", "in": "cd673e10f58a", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "cycles": 9966, "upper": true, "bytes": 1152, "stack": 320, "calls": [], "loops": [{"at": "paa_raise+8", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 112}, {"at": "paa_raise+9", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 4, "bytes": 458}, {"at": "paa_raise+12", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 3, "spills": 0, "bytes": 56}, {"at": "paa_raise+22", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 126}, {"at": "paa_raise+29", "parent": 1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 144}]}
 {"fn": "paa_soft", "in": "cd673e10f58a", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "cycles": 11188, "upper": true, "bytes": 336, "stack": 64, "calls": [["cd673e10f58a", "paa_mask", 1], ["cd673e10f58a", "paa_ppan", 1], ["cd673e10f58a", "paa_raise", 1]], "loops": []}
-{"fn": "paa_fin", "in": "c25c2ae644a1", "apps": ["llama-1B-Q4_K_M-hilo"], "cycles": 895, "upper": true, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "paa_fin+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 456}, {"at": "paa_fin+12", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 152}]}
+{"fn": "paa_fin", "in": "c25c2ae644a1", "apps": ["llama-1B-Q4_K_M-hilo"], "cycles": 765, "upper": true, "bytes": 560, "stack": 0, "calls": [], "loops": [{"at": "paa_fin+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 296}, {"at": "paa_fin+12", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 152}]}
 {"fn": "paa_grp", "in": "c25c2ae644a1", "apps": ["llama-1B-Q4_K_M-hilo"], "cycles": 15, "upper": false, "bytes": 80, "stack": 0, "calls": [], "loops": []}
 {"fn": "paa_init", "in": "c25c2ae644a1", "apps": ["llama-1B-Q4_K_M-hilo"], "cycles": 435, "upper": true, "bytes": 432, "stack": 0, "calls": [], "loops": [{"at": "paa_init+7", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 70}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 64, "spills": 0, "bytes": 64}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": 8, "spills": 0, "bytes": 64}]}
 {"fn": "paa_lsum", "in": "c25c2ae644a1", "apps": ["llama-1B-Q4_K_M-hilo"], "cycles": 83, "upper": false, "bytes": 432, "stack": 0, "calls": [], "loops": [{"at": "paa_lsum+6", "parent": -1, "sched": "pre-RA", "ii": 15, "ns": 3, "bound": 9, "iters": 2, "spills": 0, "bytes": 128}]}
@@ -6696,110 +6696,110 @@
 {"core": 3, "design": "", "entry": "384421ae6f3e", "apps": ["sd15"], "bytes": 16256}
 {"core": 4, "design": "", "entry": "384421ae6f3e", "apps": ["sd15"], "bytes": 16256}
 {"core": 5, "design": "", "entry": "384421ae6f3e", "apps": ["sd15"], "bytes": 16256}
-{"core": 2, "design": "flint_prefill", "entry": "22f6e6960eda", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 3, "design": "flint_prefill", "entry": "22f6e6960eda", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 4, "design": "flint_prefill", "entry": "22f6e6960eda", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 5, "design": "flint_prefill", "entry": "22f6e6960eda", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 2, "design": "flint_prefill", "entry": "0605928ef06a", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 3, "design": "flint_prefill", "entry": "0605928ef06a", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 4, "design": "flint_prefill", "entry": "0605928ef06a", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 5, "design": "flint_prefill", "entry": "0605928ef06a", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 2, "design": "flint_prefill", "entry": "eb21b6f1ebd9", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 3, "design": "flint_prefill", "entry": "eb21b6f1ebd9", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 4, "design": "flint_prefill", "entry": "eb21b6f1ebd9", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 5, "design": "flint_prefill", "entry": "eb21b6f1ebd9", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 2, "design": "flint_prefill", "entry": "1fd050762958", "apps": ["flint-int4"], "bytes": 11968}
-{"core": 3, "design": "flint_prefill", "entry": "1fd050762958", "apps": ["flint-int4"], "bytes": 11968}
-{"core": 4, "design": "flint_prefill", "entry": "1fd050762958", "apps": ["flint-int4"], "bytes": 11968}
-{"core": 5, "design": "flint_prefill", "entry": "1fd050762958", "apps": ["flint-int4"], "bytes": 11968}
-{"core": 2, "design": "flint_prefill", "entry": "1e8bcae5e9fa", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 3, "design": "flint_prefill", "entry": "1e8bcae5e9fa", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 4, "design": "flint_prefill", "entry": "1e8bcae5e9fa", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 5, "design": "flint_prefill", "entry": "1e8bcae5e9fa", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 2, "design": "flint_prefill", "entry": "3c99f12977ba", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 3, "design": "flint_prefill", "entry": "3c99f12977ba", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 4, "design": "flint_prefill", "entry": "3c99f12977ba", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 5, "design": "flint_prefill", "entry": "3c99f12977ba", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 2, "design": "flint_prefill", "entry": "3bc99265a3f9", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 3, "design": "flint_prefill", "entry": "3bc99265a3f9", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 4, "design": "flint_prefill", "entry": "3bc99265a3f9", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 5, "design": "flint_prefill", "entry": "3bc99265a3f9", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 2, "design": "flint_prefill", "entry": "4c6bb01ea5ab", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 3, "design": "flint_prefill", "entry": "4c6bb01ea5ab", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 4, "design": "flint_prefill", "entry": "4c6bb01ea5ab", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 5, "design": "flint_prefill", "entry": "4c6bb01ea5ab", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 2, "design": "flint_prefill", "entry": "c464be643fec", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 3, "design": "flint_prefill", "entry": "c464be643fec", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 4, "design": "flint_prefill", "entry": "c464be643fec", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 5, "design": "flint_prefill", "entry": "c464be643fec", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 2, "design": "flint_prefill", "entry": "ea042b411b26", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 3, "design": "flint_prefill", "entry": "ea042b411b26", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 4, "design": "flint_prefill", "entry": "ea042b411b26", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 5, "design": "flint_prefill", "entry": "ea042b411b26", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 2, "design": "flint_prefill", "entry": "f586ee308f69", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 3, "design": "flint_prefill", "entry": "f586ee308f69", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 4, "design": "flint_prefill", "entry": "f586ee308f69", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 5, "design": "flint_prefill", "entry": "f586ee308f69", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 2, "design": "flint_prefill", "entry": "7556648b9073", "apps": ["flint-int4"], "bytes": 10800}
-{"core": 3, "design": "flint_prefill", "entry": "7556648b9073", "apps": ["flint-int4"], "bytes": 10800}
-{"core": 4, "design": "flint_prefill", "entry": "7556648b9073", "apps": ["flint-int4"], "bytes": 10800}
-{"core": 5, "design": "flint_prefill", "entry": "7556648b9073", "apps": ["flint-int4"], "bytes": 10800}
-{"core": 2, "design": "flint_prefill", "entry": "a7c1b940bbea", "apps": ["flint-int4"], "bytes": 10800}
-{"core": 3, "design": "flint_prefill", "entry": "a7c1b940bbea", "apps": ["flint-int4"], "bytes": 10800}
-{"core": 4, "design": "flint_prefill", "entry": "a7c1b940bbea", "apps": ["flint-int4"], "bytes": 10800}
-{"core": 5, "design": "flint_prefill", "entry": "a7c1b940bbea", "apps": ["flint-int4"], "bytes": 10800}
-{"core": 2, "design": "flint_prefill", "entry": "b8d68fb5c50c", "apps": ["flint-int4"], "bytes": 10800}
-{"core": 3, "design": "flint_prefill", "entry": "b8d68fb5c50c", "apps": ["flint-int4"], "bytes": 10800}
-{"core": 4, "design": "flint_prefill", "entry": "b8d68fb5c50c", "apps": ["flint-int4"], "bytes": 10800}
-{"core": 5, "design": "flint_prefill", "entry": "b8d68fb5c50c", "apps": ["flint-int4"], "bytes": 10800}
-{"core": 2, "design": "flint_prefill", "entry": "c2369f534d21", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 3, "design": "flint_prefill", "entry": "c2369f534d21", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 4, "design": "flint_prefill", "entry": "c2369f534d21", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 5, "design": "flint_prefill", "entry": "c2369f534d21", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 2, "design": "flint_prefill", "entry": "684fb6ec6a44", "apps": ["flint-int4"], "bytes": 11984}
-{"core": 3, "design": "flint_prefill", "entry": "684fb6ec6a44", "apps": ["flint-int4"], "bytes": 11984}
-{"core": 4, "design": "flint_prefill", "entry": "684fb6ec6a44", "apps": ["flint-int4"], "bytes": 11984}
-{"core": 5, "design": "flint_prefill", "entry": "684fb6ec6a44", "apps": ["flint-int4"], "bytes": 11984}
-{"core": 2, "design": "flint_prefill", "entry": "d6e14627baa0", "apps": ["flint-int4"], "bytes": 11984}
-{"core": 3, "design": "flint_prefill", "entry": "d6e14627baa0", "apps": ["flint-int4"], "bytes": 11984}
-{"core": 4, "design": "flint_prefill", "entry": "d6e14627baa0", "apps": ["flint-int4"], "bytes": 11984}
-{"core": 5, "design": "flint_prefill", "entry": "d6e14627baa0", "apps": ["flint-int4"], "bytes": 11984}
-{"core": 2, "design": "flint_prefill", "entry": "f5558c9ef6ce", "apps": ["flint-int4"], "bytes": 11984}
-{"core": 3, "design": "flint_prefill", "entry": "f5558c9ef6ce", "apps": ["flint-int4"], "bytes": 11984}
-{"core": 4, "design": "flint_prefill", "entry": "f5558c9ef6ce", "apps": ["flint-int4"], "bytes": 11984}
-{"core": 5, "design": "flint_prefill", "entry": "f5558c9ef6ce", "apps": ["flint-int4"], "bytes": 11984}
-{"core": 2, "design": "flint_prefill", "entry": "f6a58d08b92e", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 3, "design": "flint_prefill", "entry": "f6a58d08b92e", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 4, "design": "flint_prefill", "entry": "f6a58d08b92e", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 5, "design": "flint_prefill", "entry": "f6a58d08b92e", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 2, "design": "flint_prefill", "entry": "0cf64027fa27", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 3, "design": "flint_prefill", "entry": "0cf64027fa27", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 4, "design": "flint_prefill", "entry": "0cf64027fa27", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 5, "design": "flint_prefill", "entry": "0cf64027fa27", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 2, "design": "flint_prefill", "entry": "efe9489260e5", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 3, "design": "flint_prefill", "entry": "efe9489260e5", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 4, "design": "flint_prefill", "entry": "efe9489260e5", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 5, "design": "flint_prefill", "entry": "efe9489260e5", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 2, "design": "flint_prefill", "entry": "238dcb50c6bd", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 3, "design": "flint_prefill", "entry": "238dcb50c6bd", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 4, "design": "flint_prefill", "entry": "238dcb50c6bd", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 5, "design": "flint_prefill", "entry": "238dcb50c6bd", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 2, "design": "flint_prefill", "entry": "35c3a7eea469", "apps": ["flint-int4"], "bytes": 10816}
-{"core": 3, "design": "flint_prefill", "entry": "35c3a7eea469", "apps": ["flint-int4"], "bytes": 10816}
-{"core": 4, "design": "flint_prefill", "entry": "35c3a7eea469", "apps": ["flint-int4"], "bytes": 10816}
-{"core": 5, "design": "flint_prefill", "entry": "35c3a7eea469", "apps": ["flint-int4"], "bytes": 10816}
-{"core": 2, "design": "flint_prefill", "entry": "00ec393f4e0f", "apps": ["flint-int4"], "bytes": 11936}
-{"core": 3, "design": "flint_prefill", "entry": "00ec393f4e0f", "apps": ["flint-int4"], "bytes": 11936}
-{"core": 4, "design": "flint_prefill", "entry": "00ec393f4e0f", "apps": ["flint-int4"], "bytes": 11936}
-{"core": 5, "design": "flint_prefill", "entry": "00ec393f4e0f", "apps": ["flint-int4"], "bytes": 11936}
-{"core": 2, "design": "flint_prefill", "entry": "d862f9e7e81f", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 3, "design": "flint_prefill", "entry": "d862f9e7e81f", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 4, "design": "flint_prefill", "entry": "d862f9e7e81f", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 5, "design": "flint_prefill", "entry": "d862f9e7e81f", "apps": ["flint-int4"], "bytes": 10832}
-{"core": 2, "design": "flint_prefill", "entry": "90f13c44df72", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 3, "design": "flint_prefill", "entry": "90f13c44df72", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 4, "design": "flint_prefill", "entry": "90f13c44df72", "apps": ["flint-int4"], "bytes": 11952}
-{"core": 5, "design": "flint_prefill", "entry": "90f13c44df72", "apps": ["flint-int4"], "bytes": 11952}
+{"core": 2, "design": "flint_prefill", "entry": "22f6e6960eda", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 3, "design": "flint_prefill", "entry": "22f6e6960eda", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 4, "design": "flint_prefill", "entry": "22f6e6960eda", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 5, "design": "flint_prefill", "entry": "22f6e6960eda", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 2, "design": "flint_prefill", "entry": "0605928ef06a", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 3, "design": "flint_prefill", "entry": "0605928ef06a", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 4, "design": "flint_prefill", "entry": "0605928ef06a", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 5, "design": "flint_prefill", "entry": "0605928ef06a", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 2, "design": "flint_prefill", "entry": "eb21b6f1ebd9", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 3, "design": "flint_prefill", "entry": "eb21b6f1ebd9", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 4, "design": "flint_prefill", "entry": "eb21b6f1ebd9", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 5, "design": "flint_prefill", "entry": "eb21b6f1ebd9", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 2, "design": "flint_prefill", "entry": "1fd050762958", "apps": ["flint-int4"], "bytes": 11648}
+{"core": 3, "design": "flint_prefill", "entry": "1fd050762958", "apps": ["flint-int4"], "bytes": 11648}
+{"core": 4, "design": "flint_prefill", "entry": "1fd050762958", "apps": ["flint-int4"], "bytes": 11648}
+{"core": 5, "design": "flint_prefill", "entry": "1fd050762958", "apps": ["flint-int4"], "bytes": 11648}
+{"core": 2, "design": "flint_prefill", "entry": "1e8bcae5e9fa", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 3, "design": "flint_prefill", "entry": "1e8bcae5e9fa", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 4, "design": "flint_prefill", "entry": "1e8bcae5e9fa", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 5, "design": "flint_prefill", "entry": "1e8bcae5e9fa", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 2, "design": "flint_prefill", "entry": "3c99f12977ba", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 3, "design": "flint_prefill", "entry": "3c99f12977ba", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 4, "design": "flint_prefill", "entry": "3c99f12977ba", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 5, "design": "flint_prefill", "entry": "3c99f12977ba", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 2, "design": "flint_prefill", "entry": "3bc99265a3f9", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 3, "design": "flint_prefill", "entry": "3bc99265a3f9", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 4, "design": "flint_prefill", "entry": "3bc99265a3f9", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 5, "design": "flint_prefill", "entry": "3bc99265a3f9", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 2, "design": "flint_prefill", "entry": "4c6bb01ea5ab", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 3, "design": "flint_prefill", "entry": "4c6bb01ea5ab", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 4, "design": "flint_prefill", "entry": "4c6bb01ea5ab", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 5, "design": "flint_prefill", "entry": "4c6bb01ea5ab", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 2, "design": "flint_prefill", "entry": "c464be643fec", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 3, "design": "flint_prefill", "entry": "c464be643fec", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 4, "design": "flint_prefill", "entry": "c464be643fec", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 5, "design": "flint_prefill", "entry": "c464be643fec", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 2, "design": "flint_prefill", "entry": "ea042b411b26", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 3, "design": "flint_prefill", "entry": "ea042b411b26", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 4, "design": "flint_prefill", "entry": "ea042b411b26", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 5, "design": "flint_prefill", "entry": "ea042b411b26", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 2, "design": "flint_prefill", "entry": "f586ee308f69", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 3, "design": "flint_prefill", "entry": "f586ee308f69", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 4, "design": "flint_prefill", "entry": "f586ee308f69", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 5, "design": "flint_prefill", "entry": "f586ee308f69", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 2, "design": "flint_prefill", "entry": "7556648b9073", "apps": ["flint-int4"], "bytes": 10480}
+{"core": 3, "design": "flint_prefill", "entry": "7556648b9073", "apps": ["flint-int4"], "bytes": 10480}
+{"core": 4, "design": "flint_prefill", "entry": "7556648b9073", "apps": ["flint-int4"], "bytes": 10480}
+{"core": 5, "design": "flint_prefill", "entry": "7556648b9073", "apps": ["flint-int4"], "bytes": 10480}
+{"core": 2, "design": "flint_prefill", "entry": "a7c1b940bbea", "apps": ["flint-int4"], "bytes": 10480}
+{"core": 3, "design": "flint_prefill", "entry": "a7c1b940bbea", "apps": ["flint-int4"], "bytes": 10480}
+{"core": 4, "design": "flint_prefill", "entry": "a7c1b940bbea", "apps": ["flint-int4"], "bytes": 10480}
+{"core": 5, "design": "flint_prefill", "entry": "a7c1b940bbea", "apps": ["flint-int4"], "bytes": 10480}
+{"core": 2, "design": "flint_prefill", "entry": "b8d68fb5c50c", "apps": ["flint-int4"], "bytes": 10480}
+{"core": 3, "design": "flint_prefill", "entry": "b8d68fb5c50c", "apps": ["flint-int4"], "bytes": 10480}
+{"core": 4, "design": "flint_prefill", "entry": "b8d68fb5c50c", "apps": ["flint-int4"], "bytes": 10480}
+{"core": 5, "design": "flint_prefill", "entry": "b8d68fb5c50c", "apps": ["flint-int4"], "bytes": 10480}
+{"core": 2, "design": "flint_prefill", "entry": "c2369f534d21", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 3, "design": "flint_prefill", "entry": "c2369f534d21", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 4, "design": "flint_prefill", "entry": "c2369f534d21", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 5, "design": "flint_prefill", "entry": "c2369f534d21", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 2, "design": "flint_prefill", "entry": "684fb6ec6a44", "apps": ["flint-int4"], "bytes": 11664}
+{"core": 3, "design": "flint_prefill", "entry": "684fb6ec6a44", "apps": ["flint-int4"], "bytes": 11664}
+{"core": 4, "design": "flint_prefill", "entry": "684fb6ec6a44", "apps": ["flint-int4"], "bytes": 11664}
+{"core": 5, "design": "flint_prefill", "entry": "684fb6ec6a44", "apps": ["flint-int4"], "bytes": 11664}
+{"core": 2, "design": "flint_prefill", "entry": "d6e14627baa0", "apps": ["flint-int4"], "bytes": 11664}
+{"core": 3, "design": "flint_prefill", "entry": "d6e14627baa0", "apps": ["flint-int4"], "bytes": 11664}
+{"core": 4, "design": "flint_prefill", "entry": "d6e14627baa0", "apps": ["flint-int4"], "bytes": 11664}
+{"core": 5, "design": "flint_prefill", "entry": "d6e14627baa0", "apps": ["flint-int4"], "bytes": 11664}
+{"core": 2, "design": "flint_prefill", "entry": "f5558c9ef6ce", "apps": ["flint-int4"], "bytes": 11664}
+{"core": 3, "design": "flint_prefill", "entry": "f5558c9ef6ce", "apps": ["flint-int4"], "bytes": 11664}
+{"core": 4, "design": "flint_prefill", "entry": "f5558c9ef6ce", "apps": ["flint-int4"], "bytes": 11664}
+{"core": 5, "design": "flint_prefill", "entry": "f5558c9ef6ce", "apps": ["flint-int4"], "bytes": 11664}
+{"core": 2, "design": "flint_prefill", "entry": "f6a58d08b92e", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 3, "design": "flint_prefill", "entry": "f6a58d08b92e", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 4, "design": "flint_prefill", "entry": "f6a58d08b92e", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 5, "design": "flint_prefill", "entry": "f6a58d08b92e", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 2, "design": "flint_prefill", "entry": "0cf64027fa27", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 3, "design": "flint_prefill", "entry": "0cf64027fa27", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 4, "design": "flint_prefill", "entry": "0cf64027fa27", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 5, "design": "flint_prefill", "entry": "0cf64027fa27", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 2, "design": "flint_prefill", "entry": "efe9489260e5", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 3, "design": "flint_prefill", "entry": "efe9489260e5", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 4, "design": "flint_prefill", "entry": "efe9489260e5", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 5, "design": "flint_prefill", "entry": "efe9489260e5", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 2, "design": "flint_prefill", "entry": "238dcb50c6bd", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 3, "design": "flint_prefill", "entry": "238dcb50c6bd", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 4, "design": "flint_prefill", "entry": "238dcb50c6bd", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 5, "design": "flint_prefill", "entry": "238dcb50c6bd", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 2, "design": "flint_prefill", "entry": "35c3a7eea469", "apps": ["flint-int4"], "bytes": 10496}
+{"core": 3, "design": "flint_prefill", "entry": "35c3a7eea469", "apps": ["flint-int4"], "bytes": 10496}
+{"core": 4, "design": "flint_prefill", "entry": "35c3a7eea469", "apps": ["flint-int4"], "bytes": 10496}
+{"core": 5, "design": "flint_prefill", "entry": "35c3a7eea469", "apps": ["flint-int4"], "bytes": 10496}
+{"core": 2, "design": "flint_prefill", "entry": "00ec393f4e0f", "apps": ["flint-int4"], "bytes": 11616}
+{"core": 3, "design": "flint_prefill", "entry": "00ec393f4e0f", "apps": ["flint-int4"], "bytes": 11616}
+{"core": 4, "design": "flint_prefill", "entry": "00ec393f4e0f", "apps": ["flint-int4"], "bytes": 11616}
+{"core": 5, "design": "flint_prefill", "entry": "00ec393f4e0f", "apps": ["flint-int4"], "bytes": 11616}
+{"core": 2, "design": "flint_prefill", "entry": "d862f9e7e81f", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 3, "design": "flint_prefill", "entry": "d862f9e7e81f", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 4, "design": "flint_prefill", "entry": "d862f9e7e81f", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 5, "design": "flint_prefill", "entry": "d862f9e7e81f", "apps": ["flint-int4"], "bytes": 10512}
+{"core": 2, "design": "flint_prefill", "entry": "90f13c44df72", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 3, "design": "flint_prefill", "entry": "90f13c44df72", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 4, "design": "flint_prefill", "entry": "90f13c44df72", "apps": ["flint-int4"], "bytes": 11632}
+{"core": 5, "design": "flint_prefill", "entry": "90f13c44df72", "apps": ["flint-int4"], "bytes": 11632}
 {"core": 2, "design": "flint_prefill", "entry": "b5e98c6a5413", "apps": ["flint-int4"], "bytes": 1872}
 {"core": 2, "design": "flint_prefill", "entry": "ce75e81e794e", "apps": ["flint-int4"], "bytes": 1872}
 {"core": 2, "design": "flint_prefill", "entry": "8fbb51b9fc09", "apps": ["flint-int4"], "bytes": 1872}
@@ -7272,78 +7272,78 @@
 {"core": 2, "design": "gemma_prefill", "entry": "009eb71783bf", "apps": ["gemma-E4B-Q4_0"], "bytes": 8016}
 {"core": 2, "design": "gemma_prefill", "entry": "7538b74fccde", "apps": ["gemma-E4B-Q4_0"], "bytes": 8144}
 {"core": 2, "design": "gemma_prefill", "entry": "390f21cb71c3", "apps": ["gemma-E4B-PARO"], "bytes": 5504}
-{"core": 2, "design": "inkling_prefill", "entry": "8ebee7918111", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 3, "design": "inkling_prefill", "entry": "8ebee7918111", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 4, "design": "inkling_prefill", "entry": "8ebee7918111", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 5, "design": "inkling_prefill", "entry": "8ebee7918111", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 2, "design": "inkling_prefill", "entry": "3da31730e3b1", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 3, "design": "inkling_prefill", "entry": "3da31730e3b1", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 4, "design": "inkling_prefill", "entry": "3da31730e3b1", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 5, "design": "inkling_prefill", "entry": "3da31730e3b1", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 2, "design": "inkling_prefill", "entry": "7b6ad12dddb8", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14336}
-{"core": 3, "design": "inkling_prefill", "entry": "7b6ad12dddb8", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14336}
-{"core": 4, "design": "inkling_prefill", "entry": "7b6ad12dddb8", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14336}
-{"core": 5, "design": "inkling_prefill", "entry": "7b6ad12dddb8", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14336}
-{"core": 2, "design": "inkling_prefill", "entry": "bbdebd255ef2", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 3, "design": "inkling_prefill", "entry": "bbdebd255ef2", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 4, "design": "inkling_prefill", "entry": "bbdebd255ef2", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 5, "design": "inkling_prefill", "entry": "bbdebd255ef2", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 2, "design": "inkling_prefill", "entry": "9640b031d14f", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 3, "design": "inkling_prefill", "entry": "9640b031d14f", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 4, "design": "inkling_prefill", "entry": "9640b031d14f", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 5, "design": "inkling_prefill", "entry": "9640b031d14f", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 2, "design": "inkling_prefill", "entry": "e88da86c989a", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 3, "design": "inkling_prefill", "entry": "e88da86c989a", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 4, "design": "inkling_prefill", "entry": "e88da86c989a", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 5, "design": "inkling_prefill", "entry": "e88da86c989a", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 2, "design": "inkling_prefill", "entry": "2e932aa6a7ce", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 3, "design": "inkling_prefill", "entry": "2e932aa6a7ce", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 4, "design": "inkling_prefill", "entry": "2e932aa6a7ce", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 5, "design": "inkling_prefill", "entry": "2e932aa6a7ce", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 2, "design": "inkling_prefill", "entry": "9d16cac0274e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14448}
-{"core": 3, "design": "inkling_prefill", "entry": "9d16cac0274e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14448}
-{"core": 4, "design": "inkling_prefill", "entry": "9d16cac0274e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14448}
-{"core": 5, "design": "inkling_prefill", "entry": "9d16cac0274e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14448}
-{"core": 2, "design": "inkling_prefill", "entry": "bdc941c41e61", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 3, "design": "inkling_prefill", "entry": "bdc941c41e61", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 4, "design": "inkling_prefill", "entry": "bdc941c41e61", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 5, "design": "inkling_prefill", "entry": "bdc941c41e61", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 2, "design": "inkling_prefill", "entry": "796dc7711b29", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14528}
-{"core": 3, "design": "inkling_prefill", "entry": "796dc7711b29", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14528}
-{"core": 4, "design": "inkling_prefill", "entry": "796dc7711b29", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14528}
-{"core": 5, "design": "inkling_prefill", "entry": "796dc7711b29", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14528}
-{"core": 2, "design": "inkling_prefill", "entry": "78f773c347b3", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 3, "design": "inkling_prefill", "entry": "78f773c347b3", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 4, "design": "inkling_prefill", "entry": "78f773c347b3", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 5, "design": "inkling_prefill", "entry": "78f773c347b3", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 2, "design": "inkling_prefill", "entry": "4acd194ab18b", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 3, "design": "inkling_prefill", "entry": "4acd194ab18b", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 4, "design": "inkling_prefill", "entry": "4acd194ab18b", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 5, "design": "inkling_prefill", "entry": "4acd194ab18b", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 2, "design": "inkling_prefill", "entry": "e8d57b04850c", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 3, "design": "inkling_prefill", "entry": "e8d57b04850c", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 4, "design": "inkling_prefill", "entry": "e8d57b04850c", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 5, "design": "inkling_prefill", "entry": "e8d57b04850c", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 2, "design": "inkling_prefill", "entry": "103894da63ea", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 3, "design": "inkling_prefill", "entry": "103894da63ea", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 4, "design": "inkling_prefill", "entry": "103894da63ea", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 5, "design": "inkling_prefill", "entry": "103894da63ea", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 2, "design": "inkling_prefill", "entry": "fef8b6fb87f1", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14384}
-{"core": 3, "design": "inkling_prefill", "entry": "fef8b6fb87f1", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14384}
-{"core": 4, "design": "inkling_prefill", "entry": "fef8b6fb87f1", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14384}
-{"core": 5, "design": "inkling_prefill", "entry": "fef8b6fb87f1", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14384}
-{"core": 2, "design": "inkling_prefill", "entry": "911d1a5d05e9", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 13856}
-{"core": 3, "design": "inkling_prefill", "entry": "911d1a5d05e9", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 13856}
-{"core": 4, "design": "inkling_prefill", "entry": "911d1a5d05e9", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 13856}
-{"core": 5, "design": "inkling_prefill", "entry": "911d1a5d05e9", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 13856}
-{"core": 2, "design": "inkling_prefill", "entry": "16c68a4ac031", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 3, "design": "inkling_prefill", "entry": "16c68a4ac031", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 4, "design": "inkling_prefill", "entry": "16c68a4ac031", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 5, "design": "inkling_prefill", "entry": "16c68a4ac031", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14400}
-{"core": 2, "design": "inkling_prefill", "entry": "29dc10f1e704", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 3, "design": "inkling_prefill", "entry": "29dc10f1e704", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 4, "design": "inkling_prefill", "entry": "29dc10f1e704", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
-{"core": 5, "design": "inkling_prefill", "entry": "29dc10f1e704", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14496}
+{"core": 2, "design": "inkling_prefill", "entry": "8ebee7918111", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14064}
+{"core": 3, "design": "inkling_prefill", "entry": "8ebee7918111", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14064}
+{"core": 4, "design": "inkling_prefill", "entry": "8ebee7918111", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14064}
+{"core": 5, "design": "inkling_prefill", "entry": "8ebee7918111", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14064}
+{"core": 2, "design": "inkling_prefill", "entry": "3da31730e3b1", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 3, "design": "inkling_prefill", "entry": "3da31730e3b1", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 4, "design": "inkling_prefill", "entry": "3da31730e3b1", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 5, "design": "inkling_prefill", "entry": "3da31730e3b1", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 2, "design": "inkling_prefill", "entry": "7b6ad12dddb8", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14000}
+{"core": 3, "design": "inkling_prefill", "entry": "7b6ad12dddb8", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14000}
+{"core": 4, "design": "inkling_prefill", "entry": "7b6ad12dddb8", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14000}
+{"core": 5, "design": "inkling_prefill", "entry": "7b6ad12dddb8", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14000}
+{"core": 2, "design": "inkling_prefill", "entry": "bbdebd255ef2", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 3, "design": "inkling_prefill", "entry": "bbdebd255ef2", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 4, "design": "inkling_prefill", "entry": "bbdebd255ef2", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 5, "design": "inkling_prefill", "entry": "bbdebd255ef2", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 2, "design": "inkling_prefill", "entry": "9640b031d14f", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14064}
+{"core": 3, "design": "inkling_prefill", "entry": "9640b031d14f", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14064}
+{"core": 4, "design": "inkling_prefill", "entry": "9640b031d14f", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14064}
+{"core": 5, "design": "inkling_prefill", "entry": "9640b031d14f", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14064}
+{"core": 2, "design": "inkling_prefill", "entry": "e88da86c989a", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 3, "design": "inkling_prefill", "entry": "e88da86c989a", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 4, "design": "inkling_prefill", "entry": "e88da86c989a", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 5, "design": "inkling_prefill", "entry": "e88da86c989a", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 2, "design": "inkling_prefill", "entry": "2e932aa6a7ce", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14064}
+{"core": 3, "design": "inkling_prefill", "entry": "2e932aa6a7ce", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14064}
+{"core": 4, "design": "inkling_prefill", "entry": "2e932aa6a7ce", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14064}
+{"core": 5, "design": "inkling_prefill", "entry": "2e932aa6a7ce", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14064}
+{"core": 2, "design": "inkling_prefill", "entry": "9d16cac0274e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14112}
+{"core": 3, "design": "inkling_prefill", "entry": "9d16cac0274e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14112}
+{"core": 4, "design": "inkling_prefill", "entry": "9d16cac0274e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14112}
+{"core": 5, "design": "inkling_prefill", "entry": "9d16cac0274e", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14112}
+{"core": 2, "design": "inkling_prefill", "entry": "bdc941c41e61", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 3, "design": "inkling_prefill", "entry": "bdc941c41e61", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 4, "design": "inkling_prefill", "entry": "bdc941c41e61", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 5, "design": "inkling_prefill", "entry": "bdc941c41e61", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 2, "design": "inkling_prefill", "entry": "796dc7711b29", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14192}
+{"core": 3, "design": "inkling_prefill", "entry": "796dc7711b29", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14192}
+{"core": 4, "design": "inkling_prefill", "entry": "796dc7711b29", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14192}
+{"core": 5, "design": "inkling_prefill", "entry": "796dc7711b29", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14192}
+{"core": 2, "design": "inkling_prefill", "entry": "78f773c347b3", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14064}
+{"core": 3, "design": "inkling_prefill", "entry": "78f773c347b3", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14064}
+{"core": 4, "design": "inkling_prefill", "entry": "78f773c347b3", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14064}
+{"core": 5, "design": "inkling_prefill", "entry": "78f773c347b3", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14064}
+{"core": 2, "design": "inkling_prefill", "entry": "4acd194ab18b", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 3, "design": "inkling_prefill", "entry": "4acd194ab18b", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 4, "design": "inkling_prefill", "entry": "4acd194ab18b", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 5, "design": "inkling_prefill", "entry": "4acd194ab18b", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 2, "design": "inkling_prefill", "entry": "e8d57b04850c", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14064}
+{"core": 3, "design": "inkling_prefill", "entry": "e8d57b04850c", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14064}
+{"core": 4, "design": "inkling_prefill", "entry": "e8d57b04850c", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14064}
+{"core": 5, "design": "inkling_prefill", "entry": "e8d57b04850c", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14064}
+{"core": 2, "design": "inkling_prefill", "entry": "103894da63ea", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 3, "design": "inkling_prefill", "entry": "103894da63ea", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 4, "design": "inkling_prefill", "entry": "103894da63ea", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 5, "design": "inkling_prefill", "entry": "103894da63ea", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 2, "design": "inkling_prefill", "entry": "fef8b6fb87f1", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14048}
+{"core": 3, "design": "inkling_prefill", "entry": "fef8b6fb87f1", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14048}
+{"core": 4, "design": "inkling_prefill", "entry": "fef8b6fb87f1", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14048}
+{"core": 5, "design": "inkling_prefill", "entry": "fef8b6fb87f1", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14048}
+{"core": 2, "design": "inkling_prefill", "entry": "911d1a5d05e9", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 13520}
+{"core": 3, "design": "inkling_prefill", "entry": "911d1a5d05e9", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 13520}
+{"core": 4, "design": "inkling_prefill", "entry": "911d1a5d05e9", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 13520}
+{"core": 5, "design": "inkling_prefill", "entry": "911d1a5d05e9", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 13520}
+{"core": 2, "design": "inkling_prefill", "entry": "16c68a4ac031", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14064}
+{"core": 3, "design": "inkling_prefill", "entry": "16c68a4ac031", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14064}
+{"core": 4, "design": "inkling_prefill", "entry": "16c68a4ac031", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14064}
+{"core": 5, "design": "inkling_prefill", "entry": "16c68a4ac031", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14064}
+{"core": 2, "design": "inkling_prefill", "entry": "29dc10f1e704", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 3, "design": "inkling_prefill", "entry": "29dc10f1e704", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 4, "design": "inkling_prefill", "entry": "29dc10f1e704", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
+{"core": 5, "design": "inkling_prefill", "entry": "29dc10f1e704", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 14160}
 {"core": 2, "design": "inkling_prefill", "entry": "281379c117ba", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 2480}
 {"core": 2, "design": "inkling_prefill", "entry": "b3a4444b26eb", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 2480}
 {"core": 2, "design": "inkling_prefill", "entry": "f6eddcc1f1f2", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 2480}
@@ -7634,102 +7634,102 @@
 {"core": 3, "design": "inkling_prefill", "entry": "11e2c024bdeb", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 2992}
 {"core": 4, "design": "inkling_prefill", "entry": "11e2c024bdeb", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 3200}
 {"core": 5, "design": "inkling_prefill", "entry": "11e2c024bdeb", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 976}
-{"core": 2, "design": "lfm_prefill", "entry": "aa2c75de4401", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 3, "design": "lfm_prefill", "entry": "aa2c75de4401", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 4, "design": "lfm_prefill", "entry": "aa2c75de4401", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 5, "design": "lfm_prefill", "entry": "aa2c75de4401", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 2, "design": "lfm_prefill", "entry": "a6e6bbe747f3", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 3, "design": "lfm_prefill", "entry": "a6e6bbe747f3", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 4, "design": "lfm_prefill", "entry": "a6e6bbe747f3", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 5, "design": "lfm_prefill", "entry": "a6e6bbe747f3", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 2, "design": "lfm_prefill", "entry": "74c99381e02e", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 3, "design": "lfm_prefill", "entry": "74c99381e02e", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 4, "design": "lfm_prefill", "entry": "74c99381e02e", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 5, "design": "lfm_prefill", "entry": "74c99381e02e", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 2, "design": "lfm_prefill", "entry": "f96464832f92", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 3, "design": "lfm_prefill", "entry": "f96464832f92", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 4, "design": "lfm_prefill", "entry": "f96464832f92", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 5, "design": "lfm_prefill", "entry": "f96464832f92", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 2, "design": "lfm_prefill", "entry": "e5acf4b809eb", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 3, "design": "lfm_prefill", "entry": "e5acf4b809eb", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 4, "design": "lfm_prefill", "entry": "e5acf4b809eb", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 5, "design": "lfm_prefill", "entry": "e5acf4b809eb", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 2, "design": "lfm_prefill", "entry": "0d78a2d3706e", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 3, "design": "lfm_prefill", "entry": "0d78a2d3706e", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 4, "design": "lfm_prefill", "entry": "0d78a2d3706e", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 5, "design": "lfm_prefill", "entry": "0d78a2d3706e", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 2, "design": "lfm_prefill", "entry": "65d7eb0d0cc7", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 3, "design": "lfm_prefill", "entry": "65d7eb0d0cc7", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 4, "design": "lfm_prefill", "entry": "65d7eb0d0cc7", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 5, "design": "lfm_prefill", "entry": "65d7eb0d0cc7", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 2, "design": "lfm_prefill", "entry": "bff863637657", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 3, "design": "lfm_prefill", "entry": "bff863637657", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 4, "design": "lfm_prefill", "entry": "bff863637657", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 5, "design": "lfm_prefill", "entry": "bff863637657", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 2, "design": "lfm_prefill", "entry": "d71f72a53cd6", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 3, "design": "lfm_prefill", "entry": "d71f72a53cd6", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 4, "design": "lfm_prefill", "entry": "d71f72a53cd6", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 5, "design": "lfm_prefill", "entry": "d71f72a53cd6", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 2, "design": "lfm_prefill", "entry": "f0919a53b71a", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 3, "design": "lfm_prefill", "entry": "f0919a53b71a", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 4, "design": "lfm_prefill", "entry": "f0919a53b71a", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 5, "design": "lfm_prefill", "entry": "f0919a53b71a", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 2, "design": "lfm_prefill", "entry": "8eb016dcfeb3", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 3, "design": "lfm_prefill", "entry": "8eb016dcfeb3", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 4, "design": "lfm_prefill", "entry": "8eb016dcfeb3", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 5, "design": "lfm_prefill", "entry": "8eb016dcfeb3", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 2, "design": "lfm_prefill", "entry": "cfd6a63f4de6", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 3, "design": "lfm_prefill", "entry": "cfd6a63f4de6", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 4, "design": "lfm_prefill", "entry": "cfd6a63f4de6", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 5, "design": "lfm_prefill", "entry": "cfd6a63f4de6", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 2, "design": "lfm_prefill", "entry": "03bc693241aa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 3, "design": "lfm_prefill", "entry": "03bc693241aa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 4, "design": "lfm_prefill", "entry": "03bc693241aa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 5, "design": "lfm_prefill", "entry": "03bc693241aa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 2, "design": "lfm_prefill", "entry": "53840dac312d", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 3, "design": "lfm_prefill", "entry": "53840dac312d", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 4, "design": "lfm_prefill", "entry": "53840dac312d", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 5, "design": "lfm_prefill", "entry": "53840dac312d", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 2, "design": "lfm_prefill", "entry": "d230979b9f56", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 3, "design": "lfm_prefill", "entry": "d230979b9f56", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 4, "design": "lfm_prefill", "entry": "d230979b9f56", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 5, "design": "lfm_prefill", "entry": "d230979b9f56", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 2, "design": "lfm_prefill", "entry": "819e0b678412", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 3, "design": "lfm_prefill", "entry": "819e0b678412", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 4, "design": "lfm_prefill", "entry": "819e0b678412", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 5, "design": "lfm_prefill", "entry": "819e0b678412", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 2, "design": "lfm_prefill", "entry": "e361339eb8da", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 3, "design": "lfm_prefill", "entry": "e361339eb8da", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 4, "design": "lfm_prefill", "entry": "e361339eb8da", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 5, "design": "lfm_prefill", "entry": "e361339eb8da", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 2, "design": "lfm_prefill", "entry": "95e1a1261a04", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 3, "design": "lfm_prefill", "entry": "95e1a1261a04", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 4, "design": "lfm_prefill", "entry": "95e1a1261a04", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 5, "design": "lfm_prefill", "entry": "95e1a1261a04", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 2, "design": "lfm_prefill", "entry": "160d4a2520b4", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 3, "design": "lfm_prefill", "entry": "160d4a2520b4", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 4, "design": "lfm_prefill", "entry": "160d4a2520b4", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 5, "design": "lfm_prefill", "entry": "160d4a2520b4", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 2, "design": "lfm_prefill", "entry": "2b7b51fe883f", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 3, "design": "lfm_prefill", "entry": "2b7b51fe883f", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 4, "design": "lfm_prefill", "entry": "2b7b51fe883f", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 5, "design": "lfm_prefill", "entry": "2b7b51fe883f", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 2, "design": "lfm_prefill", "entry": "69e4d1d77147", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8096}
-{"core": 3, "design": "lfm_prefill", "entry": "69e4d1d77147", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8096}
-{"core": 4, "design": "lfm_prefill", "entry": "69e4d1d77147", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8096}
-{"core": 5, "design": "lfm_prefill", "entry": "69e4d1d77147", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8096}
-{"core": 2, "design": "lfm_prefill", "entry": "cccb62cacbf2", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10016}
-{"core": 3, "design": "lfm_prefill", "entry": "cccb62cacbf2", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10016}
-{"core": 4, "design": "lfm_prefill", "entry": "cccb62cacbf2", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10016}
-{"core": 5, "design": "lfm_prefill", "entry": "cccb62cacbf2", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10016}
-{"core": 2, "design": "lfm_prefill", "entry": "9438dc387db7", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 3, "design": "lfm_prefill", "entry": "9438dc387db7", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 4, "design": "lfm_prefill", "entry": "9438dc387db7", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 5, "design": "lfm_prefill", "entry": "9438dc387db7", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8800}
-{"core": 2, "design": "lfm_prefill", "entry": "fa8f2eb0f826", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 3, "design": "lfm_prefill", "entry": "fa8f2eb0f826", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 4, "design": "lfm_prefill", "entry": "fa8f2eb0f826", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
-{"core": 5, "design": "lfm_prefill", "entry": "fa8f2eb0f826", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10704}
+{"core": 2, "design": "lfm_prefill", "entry": "aa2c75de4401", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 3, "design": "lfm_prefill", "entry": "aa2c75de4401", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 4, "design": "lfm_prefill", "entry": "aa2c75de4401", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 5, "design": "lfm_prefill", "entry": "aa2c75de4401", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 2, "design": "lfm_prefill", "entry": "a6e6bbe747f3", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 3, "design": "lfm_prefill", "entry": "a6e6bbe747f3", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 4, "design": "lfm_prefill", "entry": "a6e6bbe747f3", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 5, "design": "lfm_prefill", "entry": "a6e6bbe747f3", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 2, "design": "lfm_prefill", "entry": "74c99381e02e", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 3, "design": "lfm_prefill", "entry": "74c99381e02e", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 4, "design": "lfm_prefill", "entry": "74c99381e02e", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 5, "design": "lfm_prefill", "entry": "74c99381e02e", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 2, "design": "lfm_prefill", "entry": "f96464832f92", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 3, "design": "lfm_prefill", "entry": "f96464832f92", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 4, "design": "lfm_prefill", "entry": "f96464832f92", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 5, "design": "lfm_prefill", "entry": "f96464832f92", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 2, "design": "lfm_prefill", "entry": "e5acf4b809eb", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 3, "design": "lfm_prefill", "entry": "e5acf4b809eb", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 4, "design": "lfm_prefill", "entry": "e5acf4b809eb", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 5, "design": "lfm_prefill", "entry": "e5acf4b809eb", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 2, "design": "lfm_prefill", "entry": "0d78a2d3706e", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 3, "design": "lfm_prefill", "entry": "0d78a2d3706e", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 4, "design": "lfm_prefill", "entry": "0d78a2d3706e", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 5, "design": "lfm_prefill", "entry": "0d78a2d3706e", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 2, "design": "lfm_prefill", "entry": "65d7eb0d0cc7", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 3, "design": "lfm_prefill", "entry": "65d7eb0d0cc7", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 4, "design": "lfm_prefill", "entry": "65d7eb0d0cc7", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 5, "design": "lfm_prefill", "entry": "65d7eb0d0cc7", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 2, "design": "lfm_prefill", "entry": "bff863637657", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 3, "design": "lfm_prefill", "entry": "bff863637657", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 4, "design": "lfm_prefill", "entry": "bff863637657", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 5, "design": "lfm_prefill", "entry": "bff863637657", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 2, "design": "lfm_prefill", "entry": "d71f72a53cd6", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 3, "design": "lfm_prefill", "entry": "d71f72a53cd6", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 4, "design": "lfm_prefill", "entry": "d71f72a53cd6", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 5, "design": "lfm_prefill", "entry": "d71f72a53cd6", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 2, "design": "lfm_prefill", "entry": "f0919a53b71a", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 3, "design": "lfm_prefill", "entry": "f0919a53b71a", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 4, "design": "lfm_prefill", "entry": "f0919a53b71a", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 5, "design": "lfm_prefill", "entry": "f0919a53b71a", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 2, "design": "lfm_prefill", "entry": "8eb016dcfeb3", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 3, "design": "lfm_prefill", "entry": "8eb016dcfeb3", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 4, "design": "lfm_prefill", "entry": "8eb016dcfeb3", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 5, "design": "lfm_prefill", "entry": "8eb016dcfeb3", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 2, "design": "lfm_prefill", "entry": "cfd6a63f4de6", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 3, "design": "lfm_prefill", "entry": "cfd6a63f4de6", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 4, "design": "lfm_prefill", "entry": "cfd6a63f4de6", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 5, "design": "lfm_prefill", "entry": "cfd6a63f4de6", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 2, "design": "lfm_prefill", "entry": "03bc693241aa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 3, "design": "lfm_prefill", "entry": "03bc693241aa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 4, "design": "lfm_prefill", "entry": "03bc693241aa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 5, "design": "lfm_prefill", "entry": "03bc693241aa", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 2, "design": "lfm_prefill", "entry": "53840dac312d", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 3, "design": "lfm_prefill", "entry": "53840dac312d", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 4, "design": "lfm_prefill", "entry": "53840dac312d", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 5, "design": "lfm_prefill", "entry": "53840dac312d", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 2, "design": "lfm_prefill", "entry": "d230979b9f56", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 3, "design": "lfm_prefill", "entry": "d230979b9f56", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 4, "design": "lfm_prefill", "entry": "d230979b9f56", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 5, "design": "lfm_prefill", "entry": "d230979b9f56", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 2, "design": "lfm_prefill", "entry": "819e0b678412", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 3, "design": "lfm_prefill", "entry": "819e0b678412", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 4, "design": "lfm_prefill", "entry": "819e0b678412", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 5, "design": "lfm_prefill", "entry": "819e0b678412", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 2, "design": "lfm_prefill", "entry": "e361339eb8da", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 3, "design": "lfm_prefill", "entry": "e361339eb8da", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 4, "design": "lfm_prefill", "entry": "e361339eb8da", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 5, "design": "lfm_prefill", "entry": "e361339eb8da", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 2, "design": "lfm_prefill", "entry": "95e1a1261a04", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 3, "design": "lfm_prefill", "entry": "95e1a1261a04", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 4, "design": "lfm_prefill", "entry": "95e1a1261a04", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 5, "design": "lfm_prefill", "entry": "95e1a1261a04", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 2, "design": "lfm_prefill", "entry": "160d4a2520b4", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 3, "design": "lfm_prefill", "entry": "160d4a2520b4", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 4, "design": "lfm_prefill", "entry": "160d4a2520b4", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 5, "design": "lfm_prefill", "entry": "160d4a2520b4", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 2, "design": "lfm_prefill", "entry": "2b7b51fe883f", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 3, "design": "lfm_prefill", "entry": "2b7b51fe883f", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 4, "design": "lfm_prefill", "entry": "2b7b51fe883f", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 5, "design": "lfm_prefill", "entry": "2b7b51fe883f", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 2, "design": "lfm_prefill", "entry": "69e4d1d77147", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 7904}
+{"core": 3, "design": "lfm_prefill", "entry": "69e4d1d77147", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 7904}
+{"core": 4, "design": "lfm_prefill", "entry": "69e4d1d77147", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 7904}
+{"core": 5, "design": "lfm_prefill", "entry": "69e4d1d77147", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 7904}
+{"core": 2, "design": "lfm_prefill", "entry": "cccb62cacbf2", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9824}
+{"core": 3, "design": "lfm_prefill", "entry": "cccb62cacbf2", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9824}
+{"core": 4, "design": "lfm_prefill", "entry": "cccb62cacbf2", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9824}
+{"core": 5, "design": "lfm_prefill", "entry": "cccb62cacbf2", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 9824}
+{"core": 2, "design": "lfm_prefill", "entry": "9438dc387db7", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 3, "design": "lfm_prefill", "entry": "9438dc387db7", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 4, "design": "lfm_prefill", "entry": "9438dc387db7", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 5, "design": "lfm_prefill", "entry": "9438dc387db7", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 8608}
+{"core": 2, "design": "lfm_prefill", "entry": "fa8f2eb0f826", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 3, "design": "lfm_prefill", "entry": "fa8f2eb0f826", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 4, "design": "lfm_prefill", "entry": "fa8f2eb0f826", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
+{"core": 5, "design": "lfm_prefill", "entry": "fa8f2eb0f826", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 10512}
 {"core": 2, "design": "lfm_prefill", "entry": "318d483a28a4", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 2288}
 {"core": 2, "design": "lfm_prefill", "entry": "c10e01ff69bb", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 3216}
 {"core": 2, "design": "lfm_prefill", "entry": "5ee07cfaf456", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 2288}
@@ -7951,314 +7951,314 @@
 {"core": 2, "design": "lfm_prefill", "entry": "9c3c56e43fc1", "apps": ["lfm3-QAD-Q4_0"], "bytes": 8256}
 {"core": 2, "design": "lfm_prefill", "entry": "698e11cfbb78", "apps": ["lfm3-Q4_K_M"], "bytes": 7952}
 {"core": 2, "design": "lfm_prefill", "entry": "53dcae4ce20b", "apps": ["lfm3-Q4_K_M"], "bytes": 8256}
-{"core": 2, "design": "llama_prefill", "entry": "2fd977ca7594", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 2, "design": "llama_prefill", "entry": "2fd977ca7594", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 3, "design": "llama_prefill", "entry": "2fd977ca7594", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 3, "design": "llama_prefill", "entry": "2fd977ca7594", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 4, "design": "llama_prefill", "entry": "2fd977ca7594", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 4, "design": "llama_prefill", "entry": "2fd977ca7594", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 5, "design": "llama_prefill", "entry": "2fd977ca7594", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 5, "design": "llama_prefill", "entry": "2fd977ca7594", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 2, "design": "llama_prefill", "entry": "1ded66e11523", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 3, "design": "llama_prefill", "entry": "1ded66e11523", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 4, "design": "llama_prefill", "entry": "1ded66e11523", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 5, "design": "llama_prefill", "entry": "1ded66e11523", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 2, "design": "llama_prefill", "entry": "08a2a4e0df5b", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 3, "design": "llama_prefill", "entry": "08a2a4e0df5b", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 4, "design": "llama_prefill", "entry": "08a2a4e0df5b", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 5, "design": "llama_prefill", "entry": "08a2a4e0df5b", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 2, "design": "llama_prefill", "entry": "c3ad127dd728", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 3, "design": "llama_prefill", "entry": "c3ad127dd728", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 4, "design": "llama_prefill", "entry": "c3ad127dd728", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 5, "design": "llama_prefill", "entry": "c3ad127dd728", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 2, "design": "llama_prefill", "entry": "0cef364dbbd7", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 3, "design": "llama_prefill", "entry": "0cef364dbbd7", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 4, "design": "llama_prefill", "entry": "0cef364dbbd7", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 5, "design": "llama_prefill", "entry": "0cef364dbbd7", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 2, "design": "llama_prefill", "entry": "999a8f9e1f07", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 3, "design": "llama_prefill", "entry": "999a8f9e1f07", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 4, "design": "llama_prefill", "entry": "999a8f9e1f07", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 5, "design": "llama_prefill", "entry": "999a8f9e1f07", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 2, "design": "llama_prefill", "entry": "c39568656b4a", "apps": ["llama-3B-Q4_K_M"], "bytes": 7824}
-{"core": 2, "design": "llama_prefill", "entry": "c39568656b4a", "apps": ["llama-8B-Q4_K_S"], "bytes": 8288}
-{"core": 3, "design": "llama_prefill", "entry": "c39568656b4a", "apps": ["llama-3B-Q4_K_M"], "bytes": 7824}
-{"core": 3, "design": "llama_prefill", "entry": "c39568656b4a", "apps": ["llama-8B-Q4_K_S"], "bytes": 8288}
-{"core": 4, "design": "llama_prefill", "entry": "c39568656b4a", "apps": ["llama-3B-Q4_K_M"], "bytes": 7824}
-{"core": 4, "design": "llama_prefill", "entry": "c39568656b4a", "apps": ["llama-8B-Q4_K_S"], "bytes": 8288}
-{"core": 5, "design": "llama_prefill", "entry": "c39568656b4a", "apps": ["llama-3B-Q4_K_M"], "bytes": 7824}
-{"core": 5, "design": "llama_prefill", "entry": "c39568656b4a", "apps": ["llama-8B-Q4_K_S"], "bytes": 8288}
-{"core": 2, "design": "llama_prefill", "entry": "4637c65ccdfb", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 3, "design": "llama_prefill", "entry": "4637c65ccdfb", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 4, "design": "llama_prefill", "entry": "4637c65ccdfb", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 5, "design": "llama_prefill", "entry": "4637c65ccdfb", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 2, "design": "llama_prefill", "entry": "3d88852e5605", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 3, "design": "llama_prefill", "entry": "3d88852e5605", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 4, "design": "llama_prefill", "entry": "3d88852e5605", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 5, "design": "llama_prefill", "entry": "3d88852e5605", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 2, "design": "llama_prefill", "entry": "afeb2a4d0b57", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 3, "design": "llama_prefill", "entry": "afeb2a4d0b57", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 4, "design": "llama_prefill", "entry": "afeb2a4d0b57", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 5, "design": "llama_prefill", "entry": "afeb2a4d0b57", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 2, "design": "llama_prefill", "entry": "798e79e267fa", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 8624}
-{"core": 3, "design": "llama_prefill", "entry": "798e79e267fa", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 8624}
-{"core": 4, "design": "llama_prefill", "entry": "798e79e267fa", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 8624}
-{"core": 5, "design": "llama_prefill", "entry": "798e79e267fa", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 8624}
-{"core": 2, "design": "llama_prefill", "entry": "57332e25d7b0", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9088}
-{"core": 3, "design": "llama_prefill", "entry": "57332e25d7b0", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9088}
-{"core": 4, "design": "llama_prefill", "entry": "57332e25d7b0", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9088}
-{"core": 5, "design": "llama_prefill", "entry": "57332e25d7b0", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9088}
-{"core": 2, "design": "llama_prefill", "entry": "4e8c7b4ea54c", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 2, "design": "llama_prefill", "entry": "4e8c7b4ea54c", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 3, "design": "llama_prefill", "entry": "4e8c7b4ea54c", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 3, "design": "llama_prefill", "entry": "4e8c7b4ea54c", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 4, "design": "llama_prefill", "entry": "4e8c7b4ea54c", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 4, "design": "llama_prefill", "entry": "4e8c7b4ea54c", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 5, "design": "llama_prefill", "entry": "4e8c7b4ea54c", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 5, "design": "llama_prefill", "entry": "4e8c7b4ea54c", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 2, "design": "llama_prefill", "entry": "a8cd7208effd", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 3, "design": "llama_prefill", "entry": "a8cd7208effd", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 4, "design": "llama_prefill", "entry": "a8cd7208effd", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 5, "design": "llama_prefill", "entry": "a8cd7208effd", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 2, "design": "llama_prefill", "entry": "2f1ad2d93b3a", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 3, "design": "llama_prefill", "entry": "2f1ad2d93b3a", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 4, "design": "llama_prefill", "entry": "2f1ad2d93b3a", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 5, "design": "llama_prefill", "entry": "2f1ad2d93b3a", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 2, "design": "llama_prefill", "entry": "90a7900e432e", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 3, "design": "llama_prefill", "entry": "90a7900e432e", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 4, "design": "llama_prefill", "entry": "90a7900e432e", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 5, "design": "llama_prefill", "entry": "90a7900e432e", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 2, "design": "llama_prefill", "entry": "550b5ac0212d", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 3, "design": "llama_prefill", "entry": "550b5ac0212d", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 4, "design": "llama_prefill", "entry": "550b5ac0212d", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 5, "design": "llama_prefill", "entry": "550b5ac0212d", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 2, "design": "llama_prefill", "entry": "4355f20038b9", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 3, "design": "llama_prefill", "entry": "4355f20038b9", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 4, "design": "llama_prefill", "entry": "4355f20038b9", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 5, "design": "llama_prefill", "entry": "4355f20038b9", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 2, "design": "llama_prefill", "entry": "c202f12deefc", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 2, "design": "llama_prefill", "entry": "c202f12deefc", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 3, "design": "llama_prefill", "entry": "c202f12deefc", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 3, "design": "llama_prefill", "entry": "c202f12deefc", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 4, "design": "llama_prefill", "entry": "c202f12deefc", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 4, "design": "llama_prefill", "entry": "c202f12deefc", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 5, "design": "llama_prefill", "entry": "c202f12deefc", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 5, "design": "llama_prefill", "entry": "c202f12deefc", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 2, "design": "llama_prefill", "entry": "0cde7645ab9d", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 3, "design": "llama_prefill", "entry": "0cde7645ab9d", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 4, "design": "llama_prefill", "entry": "0cde7645ab9d", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 5, "design": "llama_prefill", "entry": "0cde7645ab9d", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 2, "design": "llama_prefill", "entry": "47307b95207d", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 3, "design": "llama_prefill", "entry": "47307b95207d", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 4, "design": "llama_prefill", "entry": "47307b95207d", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 5, "design": "llama_prefill", "entry": "47307b95207d", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 2, "design": "llama_prefill", "entry": "9b9af3863a72", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 3, "design": "llama_prefill", "entry": "9b9af3863a72", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 4, "design": "llama_prefill", "entry": "9b9af3863a72", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 5, "design": "llama_prefill", "entry": "9b9af3863a72", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 2, "design": "llama_prefill", "entry": "601c7a26bd70", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 3, "design": "llama_prefill", "entry": "601c7a26bd70", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 4, "design": "llama_prefill", "entry": "601c7a26bd70", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 5, "design": "llama_prefill", "entry": "601c7a26bd70", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 2, "design": "llama_prefill", "entry": "2d4aaa294e4b", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 3, "design": "llama_prefill", "entry": "2d4aaa294e4b", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 4, "design": "llama_prefill", "entry": "2d4aaa294e4b", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 5, "design": "llama_prefill", "entry": "2d4aaa294e4b", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 2, "design": "llama_prefill", "entry": "2824e7348b5a", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 2, "design": "llama_prefill", "entry": "2824e7348b5a", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 3, "design": "llama_prefill", "entry": "2824e7348b5a", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 3, "design": "llama_prefill", "entry": "2824e7348b5a", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 4, "design": "llama_prefill", "entry": "2824e7348b5a", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 4, "design": "llama_prefill", "entry": "2824e7348b5a", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 5, "design": "llama_prefill", "entry": "2824e7348b5a", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 5, "design": "llama_prefill", "entry": "2824e7348b5a", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 2, "design": "llama_prefill", "entry": "2f1ba1b4d53d", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 3, "design": "llama_prefill", "entry": "2f1ba1b4d53d", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 4, "design": "llama_prefill", "entry": "2f1ba1b4d53d", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 5, "design": "llama_prefill", "entry": "2f1ba1b4d53d", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 2, "design": "llama_prefill", "entry": "f3cf54f8b211", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 3, "design": "llama_prefill", "entry": "f3cf54f8b211", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 4, "design": "llama_prefill", "entry": "f3cf54f8b211", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 5, "design": "llama_prefill", "entry": "f3cf54f8b211", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 2, "design": "llama_prefill", "entry": "013cd4fa0d81", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 3, "design": "llama_prefill", "entry": "013cd4fa0d81", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 4, "design": "llama_prefill", "entry": "013cd4fa0d81", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 5, "design": "llama_prefill", "entry": "013cd4fa0d81", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 2, "design": "llama_prefill", "entry": "53310314cb58", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 3, "design": "llama_prefill", "entry": "53310314cb58", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 4, "design": "llama_prefill", "entry": "53310314cb58", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 5, "design": "llama_prefill", "entry": "53310314cb58", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 2, "design": "llama_prefill", "entry": "01a6588b542c", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 3, "design": "llama_prefill", "entry": "01a6588b542c", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 4, "design": "llama_prefill", "entry": "01a6588b542c", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 5, "design": "llama_prefill", "entry": "01a6588b542c", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 2, "design": "llama_prefill", "entry": "ba04553a13b1", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 2, "design": "llama_prefill", "entry": "ba04553a13b1", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 3, "design": "llama_prefill", "entry": "ba04553a13b1", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 3, "design": "llama_prefill", "entry": "ba04553a13b1", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 4, "design": "llama_prefill", "entry": "ba04553a13b1", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 4, "design": "llama_prefill", "entry": "ba04553a13b1", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 5, "design": "llama_prefill", "entry": "ba04553a13b1", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 5, "design": "llama_prefill", "entry": "ba04553a13b1", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 2, "design": "llama_prefill", "entry": "733df5b73661", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 3, "design": "llama_prefill", "entry": "733df5b73661", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 4, "design": "llama_prefill", "entry": "733df5b73661", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 5, "design": "llama_prefill", "entry": "733df5b73661", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 2, "design": "llama_prefill", "entry": "eef7a08d76c7", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 3, "design": "llama_prefill", "entry": "eef7a08d76c7", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 4, "design": "llama_prefill", "entry": "eef7a08d76c7", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 5, "design": "llama_prefill", "entry": "eef7a08d76c7", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 2, "design": "llama_prefill", "entry": "c7dcbb1a4d20", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 3, "design": "llama_prefill", "entry": "c7dcbb1a4d20", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 4, "design": "llama_prefill", "entry": "c7dcbb1a4d20", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 5, "design": "llama_prefill", "entry": "c7dcbb1a4d20", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 2, "design": "llama_prefill", "entry": "b516e33cd31d", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 3, "design": "llama_prefill", "entry": "b516e33cd31d", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 4, "design": "llama_prefill", "entry": "b516e33cd31d", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 5, "design": "llama_prefill", "entry": "b516e33cd31d", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 2, "design": "llama_prefill", "entry": "9780db8b86b6", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 3, "design": "llama_prefill", "entry": "9780db8b86b6", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 4, "design": "llama_prefill", "entry": "9780db8b86b6", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 5, "design": "llama_prefill", "entry": "9780db8b86b6", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 2, "design": "llama_prefill", "entry": "3dc079083d0b", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 2, "design": "llama_prefill", "entry": "3dc079083d0b", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 3, "design": "llama_prefill", "entry": "3dc079083d0b", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 3, "design": "llama_prefill", "entry": "3dc079083d0b", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 4, "design": "llama_prefill", "entry": "3dc079083d0b", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 4, "design": "llama_prefill", "entry": "3dc079083d0b", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 5, "design": "llama_prefill", "entry": "3dc079083d0b", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 5, "design": "llama_prefill", "entry": "3dc079083d0b", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 2, "design": "llama_prefill", "entry": "0edd47991489", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 3, "design": "llama_prefill", "entry": "0edd47991489", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 4, "design": "llama_prefill", "entry": "0edd47991489", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 5, "design": "llama_prefill", "entry": "0edd47991489", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 2, "design": "llama_prefill", "entry": "9e9bfe3f405d", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 3, "design": "llama_prefill", "entry": "9e9bfe3f405d", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 4, "design": "llama_prefill", "entry": "9e9bfe3f405d", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 5, "design": "llama_prefill", "entry": "9e9bfe3f405d", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 2, "design": "llama_prefill", "entry": "d72e177b1dc5", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 3, "design": "llama_prefill", "entry": "d72e177b1dc5", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 4, "design": "llama_prefill", "entry": "d72e177b1dc5", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 5, "design": "llama_prefill", "entry": "d72e177b1dc5", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 2, "design": "llama_prefill", "entry": "2bd1b43922dc", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9296}
-{"core": 3, "design": "llama_prefill", "entry": "2bd1b43922dc", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9296}
-{"core": 4, "design": "llama_prefill", "entry": "2bd1b43922dc", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9296}
-{"core": 5, "design": "llama_prefill", "entry": "2bd1b43922dc", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9296}
-{"core": 2, "design": "llama_prefill", "entry": "221d724f9a3c", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 3, "design": "llama_prefill", "entry": "221d724f9a3c", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 4, "design": "llama_prefill", "entry": "221d724f9a3c", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 5, "design": "llama_prefill", "entry": "221d724f9a3c", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 2, "design": "llama_prefill", "entry": "eec07f1a8f07", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 3, "design": "llama_prefill", "entry": "eec07f1a8f07", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 4, "design": "llama_prefill", "entry": "eec07f1a8f07", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 5, "design": "llama_prefill", "entry": "eec07f1a8f07", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 2, "design": "llama_prefill", "entry": "10d69cd57caf", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 3, "design": "llama_prefill", "entry": "10d69cd57caf", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 4, "design": "llama_prefill", "entry": "10d69cd57caf", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 5, "design": "llama_prefill", "entry": "10d69cd57caf", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 2, "design": "llama_prefill", "entry": "53dedb2bd61b", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 3, "design": "llama_prefill", "entry": "53dedb2bd61b", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 4, "design": "llama_prefill", "entry": "53dedb2bd61b", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 5, "design": "llama_prefill", "entry": "53dedb2bd61b", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 2, "design": "llama_prefill", "entry": "112c3f15eb8b", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 3, "design": "llama_prefill", "entry": "112c3f15eb8b", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 4, "design": "llama_prefill", "entry": "112c3f15eb8b", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 5, "design": "llama_prefill", "entry": "112c3f15eb8b", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 2, "design": "llama_prefill", "entry": "70fce8e7f323", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 3, "design": "llama_prefill", "entry": "70fce8e7f323", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 4, "design": "llama_prefill", "entry": "70fce8e7f323", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 5, "design": "llama_prefill", "entry": "70fce8e7f323", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 2, "design": "llama_prefill", "entry": "8d656bfdf161", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 3, "design": "llama_prefill", "entry": "8d656bfdf161", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 4, "design": "llama_prefill", "entry": "8d656bfdf161", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 5, "design": "llama_prefill", "entry": "8d656bfdf161", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 2, "design": "llama_prefill", "entry": "f19f822ee4ef", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 3, "design": "llama_prefill", "entry": "f19f822ee4ef", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 4, "design": "llama_prefill", "entry": "f19f822ee4ef", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 5, "design": "llama_prefill", "entry": "f19f822ee4ef", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 2, "design": "llama_prefill", "entry": "347308d712f4", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 3, "design": "llama_prefill", "entry": "347308d712f4", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 4, "design": "llama_prefill", "entry": "347308d712f4", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 5, "design": "llama_prefill", "entry": "347308d712f4", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 2, "design": "llama_prefill", "entry": "cd673e10f58a", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 3, "design": "llama_prefill", "entry": "cd673e10f58a", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 4, "design": "llama_prefill", "entry": "cd673e10f58a", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 5, "design": "llama_prefill", "entry": "cd673e10f58a", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 2, "design": "llama_prefill", "entry": "c25c2ae644a1", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 3, "design": "llama_prefill", "entry": "c25c2ae644a1", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 4, "design": "llama_prefill", "entry": "c25c2ae644a1", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 5, "design": "llama_prefill", "entry": "c25c2ae644a1", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 2, "design": "llama_prefill", "entry": "6f86afe4e3fe", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 2, "design": "llama_prefill", "entry": "6f86afe4e3fe", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 3, "design": "llama_prefill", "entry": "6f86afe4e3fe", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 3, "design": "llama_prefill", "entry": "6f86afe4e3fe", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 4, "design": "llama_prefill", "entry": "6f86afe4e3fe", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 4, "design": "llama_prefill", "entry": "6f86afe4e3fe", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 5, "design": "llama_prefill", "entry": "6f86afe4e3fe", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 5, "design": "llama_prefill", "entry": "6f86afe4e3fe", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 2, "design": "llama_prefill", "entry": "11be6978b9f9", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 3, "design": "llama_prefill", "entry": "11be6978b9f9", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 4, "design": "llama_prefill", "entry": "11be6978b9f9", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 5, "design": "llama_prefill", "entry": "11be6978b9f9", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 2, "design": "llama_prefill", "entry": "ff46cb722952", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 3, "design": "llama_prefill", "entry": "ff46cb722952", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 4, "design": "llama_prefill", "entry": "ff46cb722952", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 5, "design": "llama_prefill", "entry": "ff46cb722952", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 2, "design": "llama_prefill", "entry": "ec67702a1ad5", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 3, "design": "llama_prefill", "entry": "ec67702a1ad5", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 4, "design": "llama_prefill", "entry": "ec67702a1ad5", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 5, "design": "llama_prefill", "entry": "ec67702a1ad5", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 2, "design": "llama_prefill", "entry": "4c1bd40ddf16", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 3, "design": "llama_prefill", "entry": "4c1bd40ddf16", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 4, "design": "llama_prefill", "entry": "4c1bd40ddf16", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 5, "design": "llama_prefill", "entry": "4c1bd40ddf16", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 2, "design": "llama_prefill", "entry": "f57a51c9cbd0", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 3, "design": "llama_prefill", "entry": "f57a51c9cbd0", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 4, "design": "llama_prefill", "entry": "f57a51c9cbd0", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 5, "design": "llama_prefill", "entry": "f57a51c9cbd0", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 2, "design": "llama_prefill", "entry": "e02f396758b4", "apps": ["llama-3B-Q4_K_M"], "bytes": 7344}
-{"core": 2, "design": "llama_prefill", "entry": "e02f396758b4", "apps": ["llama-8B-Q4_K_S"], "bytes": 8000}
-{"core": 3, "design": "llama_prefill", "entry": "e02f396758b4", "apps": ["llama-3B-Q4_K_M"], "bytes": 7344}
-{"core": 3, "design": "llama_prefill", "entry": "e02f396758b4", "apps": ["llama-8B-Q4_K_S"], "bytes": 8000}
-{"core": 4, "design": "llama_prefill", "entry": "e02f396758b4", "apps": ["llama-3B-Q4_K_M"], "bytes": 7344}
-{"core": 4, "design": "llama_prefill", "entry": "e02f396758b4", "apps": ["llama-8B-Q4_K_S"], "bytes": 8000}
-{"core": 5, "design": "llama_prefill", "entry": "e02f396758b4", "apps": ["llama-3B-Q4_K_M"], "bytes": 7344}
-{"core": 5, "design": "llama_prefill", "entry": "e02f396758b4", "apps": ["llama-8B-Q4_K_S"], "bytes": 8000}
-{"core": 2, "design": "llama_prefill", "entry": "838843bba29a", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 8672}
-{"core": 3, "design": "llama_prefill", "entry": "838843bba29a", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 8672}
-{"core": 4, "design": "llama_prefill", "entry": "838843bba29a", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 8672}
-{"core": 5, "design": "llama_prefill", "entry": "838843bba29a", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 8672}
-{"core": 2, "design": "llama_prefill", "entry": "68ac73f7baab", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7248}
-{"core": 3, "design": "llama_prefill", "entry": "68ac73f7baab", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7248}
-{"core": 4, "design": "llama_prefill", "entry": "68ac73f7baab", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7248}
-{"core": 5, "design": "llama_prefill", "entry": "68ac73f7baab", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7248}
-{"core": 2, "design": "llama_prefill", "entry": "f846fd6c4fec", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 2, "design": "llama_prefill", "entry": "f846fd6c4fec", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 3, "design": "llama_prefill", "entry": "f846fd6c4fec", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 3, "design": "llama_prefill", "entry": "f846fd6c4fec", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 4, "design": "llama_prefill", "entry": "f846fd6c4fec", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 4, "design": "llama_prefill", "entry": "f846fd6c4fec", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 5, "design": "llama_prefill", "entry": "f846fd6c4fec", "apps": ["llama-3B-Q4_K_M"], "bytes": 7840}
-{"core": 5, "design": "llama_prefill", "entry": "f846fd6c4fec", "apps": ["llama-8B-Q4_K_S"], "bytes": 8304}
-{"core": 2, "design": "llama_prefill", "entry": "f27b53a9b382", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 3, "design": "llama_prefill", "entry": "f27b53a9b382", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 4, "design": "llama_prefill", "entry": "f27b53a9b382", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 5, "design": "llama_prefill", "entry": "f27b53a9b382", "apps": ["qwen3-0.6B-PARO"], "bytes": 7808}
-{"core": 2, "design": "llama_prefill", "entry": "6a012390668d", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 3, "design": "llama_prefill", "entry": "6a012390668d", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 4, "design": "llama_prefill", "entry": "6a012390668d", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 5, "design": "llama_prefill", "entry": "6a012390668d", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9360}
-{"core": 2, "design": "llama_prefill", "entry": "1ac08562329e", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 3, "design": "llama_prefill", "entry": "1ac08562329e", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 4, "design": "llama_prefill", "entry": "1ac08562329e", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 5, "design": "llama_prefill", "entry": "1ac08562329e", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7952}
-{"core": 2, "design": "llama_prefill", "entry": "d16b2a52363f", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 3, "design": "llama_prefill", "entry": "d16b2a52363f", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 4, "design": "llama_prefill", "entry": "d16b2a52363f", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 5, "design": "llama_prefill", "entry": "d16b2a52363f", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9312}
-{"core": 2, "design": "llama_prefill", "entry": "9259a4558541", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 3, "design": "llama_prefill", "entry": "9259a4558541", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 4, "design": "llama_prefill", "entry": "9259a4558541", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
-{"core": 5, "design": "llama_prefill", "entry": "9259a4558541", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9776}
+{"core": 2, "design": "llama_prefill", "entry": "2fd977ca7594", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 2, "design": "llama_prefill", "entry": "2fd977ca7594", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 3, "design": "llama_prefill", "entry": "2fd977ca7594", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 3, "design": "llama_prefill", "entry": "2fd977ca7594", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 4, "design": "llama_prefill", "entry": "2fd977ca7594", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 4, "design": "llama_prefill", "entry": "2fd977ca7594", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 5, "design": "llama_prefill", "entry": "2fd977ca7594", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 5, "design": "llama_prefill", "entry": "2fd977ca7594", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 2, "design": "llama_prefill", "entry": "1ded66e11523", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 3, "design": "llama_prefill", "entry": "1ded66e11523", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 4, "design": "llama_prefill", "entry": "1ded66e11523", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 5, "design": "llama_prefill", "entry": "1ded66e11523", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 2, "design": "llama_prefill", "entry": "08a2a4e0df5b", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 3, "design": "llama_prefill", "entry": "08a2a4e0df5b", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 4, "design": "llama_prefill", "entry": "08a2a4e0df5b", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 5, "design": "llama_prefill", "entry": "08a2a4e0df5b", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 2, "design": "llama_prefill", "entry": "c3ad127dd728", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 3, "design": "llama_prefill", "entry": "c3ad127dd728", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 4, "design": "llama_prefill", "entry": "c3ad127dd728", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 5, "design": "llama_prefill", "entry": "c3ad127dd728", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 2, "design": "llama_prefill", "entry": "0cef364dbbd7", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 3, "design": "llama_prefill", "entry": "0cef364dbbd7", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 4, "design": "llama_prefill", "entry": "0cef364dbbd7", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 5, "design": "llama_prefill", "entry": "0cef364dbbd7", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 2, "design": "llama_prefill", "entry": "999a8f9e1f07", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 3, "design": "llama_prefill", "entry": "999a8f9e1f07", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 4, "design": "llama_prefill", "entry": "999a8f9e1f07", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 5, "design": "llama_prefill", "entry": "999a8f9e1f07", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 2, "design": "llama_prefill", "entry": "c39568656b4a", "apps": ["llama-3B-Q4_K_M"], "bytes": 7616}
+{"core": 2, "design": "llama_prefill", "entry": "c39568656b4a", "apps": ["llama-8B-Q4_K_S"], "bytes": 8112}
+{"core": 3, "design": "llama_prefill", "entry": "c39568656b4a", "apps": ["llama-3B-Q4_K_M"], "bytes": 7616}
+{"core": 3, "design": "llama_prefill", "entry": "c39568656b4a", "apps": ["llama-8B-Q4_K_S"], "bytes": 8112}
+{"core": 4, "design": "llama_prefill", "entry": "c39568656b4a", "apps": ["llama-3B-Q4_K_M"], "bytes": 7616}
+{"core": 4, "design": "llama_prefill", "entry": "c39568656b4a", "apps": ["llama-8B-Q4_K_S"], "bytes": 8112}
+{"core": 5, "design": "llama_prefill", "entry": "c39568656b4a", "apps": ["llama-3B-Q4_K_M"], "bytes": 7616}
+{"core": 5, "design": "llama_prefill", "entry": "c39568656b4a", "apps": ["llama-8B-Q4_K_S"], "bytes": 8112}
+{"core": 2, "design": "llama_prefill", "entry": "4637c65ccdfb", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 3, "design": "llama_prefill", "entry": "4637c65ccdfb", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 4, "design": "llama_prefill", "entry": "4637c65ccdfb", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 5, "design": "llama_prefill", "entry": "4637c65ccdfb", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 2, "design": "llama_prefill", "entry": "3d88852e5605", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 3, "design": "llama_prefill", "entry": "3d88852e5605", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 4, "design": "llama_prefill", "entry": "3d88852e5605", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 5, "design": "llama_prefill", "entry": "3d88852e5605", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 2, "design": "llama_prefill", "entry": "afeb2a4d0b57", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 3, "design": "llama_prefill", "entry": "afeb2a4d0b57", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 4, "design": "llama_prefill", "entry": "afeb2a4d0b57", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 5, "design": "llama_prefill", "entry": "afeb2a4d0b57", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 2, "design": "llama_prefill", "entry": "798e79e267fa", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 8416}
+{"core": 3, "design": "llama_prefill", "entry": "798e79e267fa", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 8416}
+{"core": 4, "design": "llama_prefill", "entry": "798e79e267fa", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 8416}
+{"core": 5, "design": "llama_prefill", "entry": "798e79e267fa", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 8416}
+{"core": 2, "design": "llama_prefill", "entry": "57332e25d7b0", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 8880}
+{"core": 3, "design": "llama_prefill", "entry": "57332e25d7b0", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 8880}
+{"core": 4, "design": "llama_prefill", "entry": "57332e25d7b0", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 8880}
+{"core": 5, "design": "llama_prefill", "entry": "57332e25d7b0", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 8880}
+{"core": 2, "design": "llama_prefill", "entry": "4e8c7b4ea54c", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 2, "design": "llama_prefill", "entry": "4e8c7b4ea54c", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 3, "design": "llama_prefill", "entry": "4e8c7b4ea54c", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 3, "design": "llama_prefill", "entry": "4e8c7b4ea54c", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 4, "design": "llama_prefill", "entry": "4e8c7b4ea54c", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 4, "design": "llama_prefill", "entry": "4e8c7b4ea54c", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 5, "design": "llama_prefill", "entry": "4e8c7b4ea54c", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 5, "design": "llama_prefill", "entry": "4e8c7b4ea54c", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 2, "design": "llama_prefill", "entry": "a8cd7208effd", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 3, "design": "llama_prefill", "entry": "a8cd7208effd", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 4, "design": "llama_prefill", "entry": "a8cd7208effd", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 5, "design": "llama_prefill", "entry": "a8cd7208effd", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 2, "design": "llama_prefill", "entry": "2f1ad2d93b3a", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 3, "design": "llama_prefill", "entry": "2f1ad2d93b3a", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 4, "design": "llama_prefill", "entry": "2f1ad2d93b3a", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 5, "design": "llama_prefill", "entry": "2f1ad2d93b3a", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 2, "design": "llama_prefill", "entry": "90a7900e432e", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 3, "design": "llama_prefill", "entry": "90a7900e432e", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 4, "design": "llama_prefill", "entry": "90a7900e432e", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 5, "design": "llama_prefill", "entry": "90a7900e432e", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 2, "design": "llama_prefill", "entry": "550b5ac0212d", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 3, "design": "llama_prefill", "entry": "550b5ac0212d", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 4, "design": "llama_prefill", "entry": "550b5ac0212d", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 5, "design": "llama_prefill", "entry": "550b5ac0212d", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 2, "design": "llama_prefill", "entry": "4355f20038b9", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 3, "design": "llama_prefill", "entry": "4355f20038b9", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 4, "design": "llama_prefill", "entry": "4355f20038b9", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 5, "design": "llama_prefill", "entry": "4355f20038b9", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 2, "design": "llama_prefill", "entry": "c202f12deefc", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 2, "design": "llama_prefill", "entry": "c202f12deefc", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 3, "design": "llama_prefill", "entry": "c202f12deefc", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 3, "design": "llama_prefill", "entry": "c202f12deefc", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 4, "design": "llama_prefill", "entry": "c202f12deefc", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 4, "design": "llama_prefill", "entry": "c202f12deefc", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 5, "design": "llama_prefill", "entry": "c202f12deefc", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 5, "design": "llama_prefill", "entry": "c202f12deefc", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 2, "design": "llama_prefill", "entry": "0cde7645ab9d", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 3, "design": "llama_prefill", "entry": "0cde7645ab9d", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 4, "design": "llama_prefill", "entry": "0cde7645ab9d", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 5, "design": "llama_prefill", "entry": "0cde7645ab9d", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 2, "design": "llama_prefill", "entry": "47307b95207d", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 3, "design": "llama_prefill", "entry": "47307b95207d", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 4, "design": "llama_prefill", "entry": "47307b95207d", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 5, "design": "llama_prefill", "entry": "47307b95207d", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 2, "design": "llama_prefill", "entry": "9b9af3863a72", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 3, "design": "llama_prefill", "entry": "9b9af3863a72", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 4, "design": "llama_prefill", "entry": "9b9af3863a72", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 5, "design": "llama_prefill", "entry": "9b9af3863a72", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 2, "design": "llama_prefill", "entry": "601c7a26bd70", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 3, "design": "llama_prefill", "entry": "601c7a26bd70", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 4, "design": "llama_prefill", "entry": "601c7a26bd70", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 5, "design": "llama_prefill", "entry": "601c7a26bd70", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 2, "design": "llama_prefill", "entry": "2d4aaa294e4b", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 3, "design": "llama_prefill", "entry": "2d4aaa294e4b", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 4, "design": "llama_prefill", "entry": "2d4aaa294e4b", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 5, "design": "llama_prefill", "entry": "2d4aaa294e4b", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 2, "design": "llama_prefill", "entry": "2824e7348b5a", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 2, "design": "llama_prefill", "entry": "2824e7348b5a", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 3, "design": "llama_prefill", "entry": "2824e7348b5a", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 3, "design": "llama_prefill", "entry": "2824e7348b5a", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 4, "design": "llama_prefill", "entry": "2824e7348b5a", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 4, "design": "llama_prefill", "entry": "2824e7348b5a", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 5, "design": "llama_prefill", "entry": "2824e7348b5a", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 5, "design": "llama_prefill", "entry": "2824e7348b5a", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 2, "design": "llama_prefill", "entry": "2f1ba1b4d53d", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 3, "design": "llama_prefill", "entry": "2f1ba1b4d53d", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 4, "design": "llama_prefill", "entry": "2f1ba1b4d53d", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 5, "design": "llama_prefill", "entry": "2f1ba1b4d53d", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 2, "design": "llama_prefill", "entry": "f3cf54f8b211", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 3, "design": "llama_prefill", "entry": "f3cf54f8b211", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 4, "design": "llama_prefill", "entry": "f3cf54f8b211", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 5, "design": "llama_prefill", "entry": "f3cf54f8b211", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 2, "design": "llama_prefill", "entry": "013cd4fa0d81", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 3, "design": "llama_prefill", "entry": "013cd4fa0d81", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 4, "design": "llama_prefill", "entry": "013cd4fa0d81", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 5, "design": "llama_prefill", "entry": "013cd4fa0d81", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 2, "design": "llama_prefill", "entry": "53310314cb58", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 3, "design": "llama_prefill", "entry": "53310314cb58", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 4, "design": "llama_prefill", "entry": "53310314cb58", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 5, "design": "llama_prefill", "entry": "53310314cb58", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 2, "design": "llama_prefill", "entry": "01a6588b542c", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 3, "design": "llama_prefill", "entry": "01a6588b542c", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 4, "design": "llama_prefill", "entry": "01a6588b542c", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 5, "design": "llama_prefill", "entry": "01a6588b542c", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 2, "design": "llama_prefill", "entry": "ba04553a13b1", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 2, "design": "llama_prefill", "entry": "ba04553a13b1", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 3, "design": "llama_prefill", "entry": "ba04553a13b1", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 3, "design": "llama_prefill", "entry": "ba04553a13b1", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 4, "design": "llama_prefill", "entry": "ba04553a13b1", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 4, "design": "llama_prefill", "entry": "ba04553a13b1", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 5, "design": "llama_prefill", "entry": "ba04553a13b1", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 5, "design": "llama_prefill", "entry": "ba04553a13b1", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 2, "design": "llama_prefill", "entry": "733df5b73661", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 3, "design": "llama_prefill", "entry": "733df5b73661", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 4, "design": "llama_prefill", "entry": "733df5b73661", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 5, "design": "llama_prefill", "entry": "733df5b73661", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 2, "design": "llama_prefill", "entry": "eef7a08d76c7", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 3, "design": "llama_prefill", "entry": "eef7a08d76c7", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 4, "design": "llama_prefill", "entry": "eef7a08d76c7", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 5, "design": "llama_prefill", "entry": "eef7a08d76c7", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 2, "design": "llama_prefill", "entry": "c7dcbb1a4d20", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 3, "design": "llama_prefill", "entry": "c7dcbb1a4d20", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 4, "design": "llama_prefill", "entry": "c7dcbb1a4d20", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 5, "design": "llama_prefill", "entry": "c7dcbb1a4d20", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 2, "design": "llama_prefill", "entry": "b516e33cd31d", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 3, "design": "llama_prefill", "entry": "b516e33cd31d", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 4, "design": "llama_prefill", "entry": "b516e33cd31d", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 5, "design": "llama_prefill", "entry": "b516e33cd31d", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 2, "design": "llama_prefill", "entry": "9780db8b86b6", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 3, "design": "llama_prefill", "entry": "9780db8b86b6", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 4, "design": "llama_prefill", "entry": "9780db8b86b6", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 5, "design": "llama_prefill", "entry": "9780db8b86b6", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 2, "design": "llama_prefill", "entry": "3dc079083d0b", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 2, "design": "llama_prefill", "entry": "3dc079083d0b", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 3, "design": "llama_prefill", "entry": "3dc079083d0b", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 3, "design": "llama_prefill", "entry": "3dc079083d0b", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 4, "design": "llama_prefill", "entry": "3dc079083d0b", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 4, "design": "llama_prefill", "entry": "3dc079083d0b", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 5, "design": "llama_prefill", "entry": "3dc079083d0b", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 5, "design": "llama_prefill", "entry": "3dc079083d0b", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 2, "design": "llama_prefill", "entry": "0edd47991489", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 3, "design": "llama_prefill", "entry": "0edd47991489", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 4, "design": "llama_prefill", "entry": "0edd47991489", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 5, "design": "llama_prefill", "entry": "0edd47991489", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 2, "design": "llama_prefill", "entry": "9e9bfe3f405d", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 3, "design": "llama_prefill", "entry": "9e9bfe3f405d", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 4, "design": "llama_prefill", "entry": "9e9bfe3f405d", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 5, "design": "llama_prefill", "entry": "9e9bfe3f405d", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 2, "design": "llama_prefill", "entry": "d72e177b1dc5", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 3, "design": "llama_prefill", "entry": "d72e177b1dc5", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 4, "design": "llama_prefill", "entry": "d72e177b1dc5", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 5, "design": "llama_prefill", "entry": "d72e177b1dc5", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 2, "design": "llama_prefill", "entry": "2bd1b43922dc", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9088}
+{"core": 3, "design": "llama_prefill", "entry": "2bd1b43922dc", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9088}
+{"core": 4, "design": "llama_prefill", "entry": "2bd1b43922dc", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9088}
+{"core": 5, "design": "llama_prefill", "entry": "2bd1b43922dc", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9088}
+{"core": 2, "design": "llama_prefill", "entry": "221d724f9a3c", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 3, "design": "llama_prefill", "entry": "221d724f9a3c", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 4, "design": "llama_prefill", "entry": "221d724f9a3c", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 5, "design": "llama_prefill", "entry": "221d724f9a3c", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 2, "design": "llama_prefill", "entry": "eec07f1a8f07", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 3, "design": "llama_prefill", "entry": "eec07f1a8f07", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 4, "design": "llama_prefill", "entry": "eec07f1a8f07", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 5, "design": "llama_prefill", "entry": "eec07f1a8f07", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 2, "design": "llama_prefill", "entry": "10d69cd57caf", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 3, "design": "llama_prefill", "entry": "10d69cd57caf", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 4, "design": "llama_prefill", "entry": "10d69cd57caf", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 5, "design": "llama_prefill", "entry": "10d69cd57caf", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 2, "design": "llama_prefill", "entry": "53dedb2bd61b", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 3, "design": "llama_prefill", "entry": "53dedb2bd61b", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 4, "design": "llama_prefill", "entry": "53dedb2bd61b", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 5, "design": "llama_prefill", "entry": "53dedb2bd61b", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 2, "design": "llama_prefill", "entry": "112c3f15eb8b", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 3, "design": "llama_prefill", "entry": "112c3f15eb8b", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 4, "design": "llama_prefill", "entry": "112c3f15eb8b", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 5, "design": "llama_prefill", "entry": "112c3f15eb8b", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 2, "design": "llama_prefill", "entry": "70fce8e7f323", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 3, "design": "llama_prefill", "entry": "70fce8e7f323", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 4, "design": "llama_prefill", "entry": "70fce8e7f323", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 5, "design": "llama_prefill", "entry": "70fce8e7f323", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 2, "design": "llama_prefill", "entry": "8d656bfdf161", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 3, "design": "llama_prefill", "entry": "8d656bfdf161", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 4, "design": "llama_prefill", "entry": "8d656bfdf161", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 5, "design": "llama_prefill", "entry": "8d656bfdf161", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 2, "design": "llama_prefill", "entry": "f19f822ee4ef", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 3, "design": "llama_prefill", "entry": "f19f822ee4ef", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 4, "design": "llama_prefill", "entry": "f19f822ee4ef", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 5, "design": "llama_prefill", "entry": "f19f822ee4ef", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 2, "design": "llama_prefill", "entry": "347308d712f4", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 3, "design": "llama_prefill", "entry": "347308d712f4", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 4, "design": "llama_prefill", "entry": "347308d712f4", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 5, "design": "llama_prefill", "entry": "347308d712f4", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 2, "design": "llama_prefill", "entry": "cd673e10f58a", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 3, "design": "llama_prefill", "entry": "cd673e10f58a", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 4, "design": "llama_prefill", "entry": "cd673e10f58a", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 5, "design": "llama_prefill", "entry": "cd673e10f58a", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 2, "design": "llama_prefill", "entry": "c25c2ae644a1", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 3, "design": "llama_prefill", "entry": "c25c2ae644a1", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 4, "design": "llama_prefill", "entry": "c25c2ae644a1", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 5, "design": "llama_prefill", "entry": "c25c2ae644a1", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 2, "design": "llama_prefill", "entry": "6f86afe4e3fe", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 2, "design": "llama_prefill", "entry": "6f86afe4e3fe", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 3, "design": "llama_prefill", "entry": "6f86afe4e3fe", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 3, "design": "llama_prefill", "entry": "6f86afe4e3fe", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 4, "design": "llama_prefill", "entry": "6f86afe4e3fe", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 4, "design": "llama_prefill", "entry": "6f86afe4e3fe", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 5, "design": "llama_prefill", "entry": "6f86afe4e3fe", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 5, "design": "llama_prefill", "entry": "6f86afe4e3fe", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 2, "design": "llama_prefill", "entry": "11be6978b9f9", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 3, "design": "llama_prefill", "entry": "11be6978b9f9", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 4, "design": "llama_prefill", "entry": "11be6978b9f9", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 5, "design": "llama_prefill", "entry": "11be6978b9f9", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 2, "design": "llama_prefill", "entry": "ff46cb722952", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 3, "design": "llama_prefill", "entry": "ff46cb722952", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 4, "design": "llama_prefill", "entry": "ff46cb722952", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 5, "design": "llama_prefill", "entry": "ff46cb722952", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 2, "design": "llama_prefill", "entry": "ec67702a1ad5", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 3, "design": "llama_prefill", "entry": "ec67702a1ad5", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 4, "design": "llama_prefill", "entry": "ec67702a1ad5", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 5, "design": "llama_prefill", "entry": "ec67702a1ad5", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 2, "design": "llama_prefill", "entry": "4c1bd40ddf16", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 3, "design": "llama_prefill", "entry": "4c1bd40ddf16", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 4, "design": "llama_prefill", "entry": "4c1bd40ddf16", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 5, "design": "llama_prefill", "entry": "4c1bd40ddf16", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 2, "design": "llama_prefill", "entry": "f57a51c9cbd0", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 3, "design": "llama_prefill", "entry": "f57a51c9cbd0", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 4, "design": "llama_prefill", "entry": "f57a51c9cbd0", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 5, "design": "llama_prefill", "entry": "f57a51c9cbd0", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 2, "design": "llama_prefill", "entry": "e02f396758b4", "apps": ["llama-3B-Q4_K_M"], "bytes": 7136}
+{"core": 2, "design": "llama_prefill", "entry": "e02f396758b4", "apps": ["llama-8B-Q4_K_S"], "bytes": 7824}
+{"core": 3, "design": "llama_prefill", "entry": "e02f396758b4", "apps": ["llama-3B-Q4_K_M"], "bytes": 7136}
+{"core": 3, "design": "llama_prefill", "entry": "e02f396758b4", "apps": ["llama-8B-Q4_K_S"], "bytes": 7824}
+{"core": 4, "design": "llama_prefill", "entry": "e02f396758b4", "apps": ["llama-3B-Q4_K_M"], "bytes": 7136}
+{"core": 4, "design": "llama_prefill", "entry": "e02f396758b4", "apps": ["llama-8B-Q4_K_S"], "bytes": 7824}
+{"core": 5, "design": "llama_prefill", "entry": "e02f396758b4", "apps": ["llama-3B-Q4_K_M"], "bytes": 7136}
+{"core": 5, "design": "llama_prefill", "entry": "e02f396758b4", "apps": ["llama-8B-Q4_K_S"], "bytes": 7824}
+{"core": 2, "design": "llama_prefill", "entry": "838843bba29a", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 8496}
+{"core": 3, "design": "llama_prefill", "entry": "838843bba29a", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 8496}
+{"core": 4, "design": "llama_prefill", "entry": "838843bba29a", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 8496}
+{"core": 5, "design": "llama_prefill", "entry": "838843bba29a", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 8496}
+{"core": 2, "design": "llama_prefill", "entry": "68ac73f7baab", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7040}
+{"core": 3, "design": "llama_prefill", "entry": "68ac73f7baab", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7040}
+{"core": 4, "design": "llama_prefill", "entry": "68ac73f7baab", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7040}
+{"core": 5, "design": "llama_prefill", "entry": "68ac73f7baab", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7040}
+{"core": 2, "design": "llama_prefill", "entry": "f846fd6c4fec", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 2, "design": "llama_prefill", "entry": "f846fd6c4fec", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 3, "design": "llama_prefill", "entry": "f846fd6c4fec", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 3, "design": "llama_prefill", "entry": "f846fd6c4fec", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 4, "design": "llama_prefill", "entry": "f846fd6c4fec", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 4, "design": "llama_prefill", "entry": "f846fd6c4fec", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 5, "design": "llama_prefill", "entry": "f846fd6c4fec", "apps": ["llama-3B-Q4_K_M"], "bytes": 7632}
+{"core": 5, "design": "llama_prefill", "entry": "f846fd6c4fec", "apps": ["llama-8B-Q4_K_S"], "bytes": 8128}
+{"core": 2, "design": "llama_prefill", "entry": "f27b53a9b382", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 3, "design": "llama_prefill", "entry": "f27b53a9b382", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 4, "design": "llama_prefill", "entry": "f27b53a9b382", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 5, "design": "llama_prefill", "entry": "f27b53a9b382", "apps": ["qwen3-0.6B-PARO"], "bytes": 7600}
+{"core": 2, "design": "llama_prefill", "entry": "6a012390668d", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 3, "design": "llama_prefill", "entry": "6a012390668d", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 4, "design": "llama_prefill", "entry": "6a012390668d", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 5, "design": "llama_prefill", "entry": "6a012390668d", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9184}
+{"core": 2, "design": "llama_prefill", "entry": "1ac08562329e", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 3, "design": "llama_prefill", "entry": "1ac08562329e", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 4, "design": "llama_prefill", "entry": "1ac08562329e", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 5, "design": "llama_prefill", "entry": "1ac08562329e", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 7744}
+{"core": 2, "design": "llama_prefill", "entry": "d16b2a52363f", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 3, "design": "llama_prefill", "entry": "d16b2a52363f", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 4, "design": "llama_prefill", "entry": "d16b2a52363f", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 5, "design": "llama_prefill", "entry": "d16b2a52363f", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q5_K_M"], "bytes": 9104}
+{"core": 2, "design": "llama_prefill", "entry": "9259a4558541", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 3, "design": "llama_prefill", "entry": "9259a4558541", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 4, "design": "llama_prefill", "entry": "9259a4558541", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
+{"core": 5, "design": "llama_prefill", "entry": "9259a4558541", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 9568}
 {"core": 2, "design": "llama_prefill", "entry": "451ccaba8a3d", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 8512}
 {"core": 3, "design": "llama_prefill", "entry": "451ccaba8a3d", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 5632}
 {"core": 2, "design": "llama_prefill", "entry": "d63d93f96ed1", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 4864}

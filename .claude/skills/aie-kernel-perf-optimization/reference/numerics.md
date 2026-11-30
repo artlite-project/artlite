@@ -37,7 +37,11 @@ which also models the fp32 adder, bf16 rounding, and hi/lo products for precisio
   mv-slot ops (the signed order of fp32 bits, reversed where both are negative). Float min / abs are still emulated:
   - float `aie::neg` / `abs` may fail to legalize (`G_FNEG`): use `min(x, 0 - x)`, or operate on the integer bits
     directly.
-- **No fp32 multiply**: `aie::mul` on fp32 vectors is emulated. `aie::inv` / `aie::invsqrt` on an fp32 vector emit one
+- **No fp32 multiply**: `aie::mul` on fp32 vectors is emulated. Peano splits each operand into three bf16 parts and
+  adds all 9 products one at a time (II 36 per 32 lanes in a pipelined loop, ~2^-23 relative error). The 6 products
+  of the triangle (parts `i + j <= 2`) in two accumulator chains are as accurate, within 2 fp32 ULP, at II 19, while
+  `al::mulff`'s 3 products give ~2^-15 at II 13 (next section). A one-chain triangle does not pipeline. To multiply by a
+  power of two, add to the exponent bits as integers (exact; the prefill attention's `_x8`). `aie::inv` / `aie::invsqrt` on an fp32 vector emit one
   scalar `inv` per lane (`aie_api`'s elementary fallback), costing ~3 instructions of program memory per lane; only
   invert the lanes that matter (4 rows of a set, not 16 lanes: `al::rows4_inv`). Both are within 1 fp32 ULP of the correctly rounded
   result (~88% exact), depending deterministically on the mantissa (and exponent parity for `invsqrt`). `kmath_sim`
