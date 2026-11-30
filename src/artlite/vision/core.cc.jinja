@@ -566,7 +566,7 @@ static __attribute__((noinline)) void {{ p }}_apply_rb(const bfloat16 *__restric
     const aie::vector<bfloat16, 64> one = aie::broadcast<bfloat16, 64>(1.0f);
     const aie::vector<bfloat16, 64> ah = {{ p }}_tok64(tk), al_ = {{ p }}_tok64(tk + 8);
     const aie::accum<accfloat, 64> bt = aie::mac(aie::mul({{ p }}_tok64(tk + 16), one), {{ p }}_tok64(tk + 24), one);
-    for (int cb = 0; cb < 10; cb++) {  // (pipelined, II 30)
+    for (int cb = 0; cb < 10; cb++) {  // (post-RA pipelined, II 18)
       const aie::vector<bfloat16, 64> xv = aie::load_v<64>(x);
       const aie::vector<bfloat16, 64> v = aie::mac(aie::mac(bt, xv, ah), xv, al_).template to_vector<bfloat16>();
       const aie::accum<accfloat, 64> ta = aie::mac(aie::mul({{ p }}_rep(cf + 16), one), {{ p }}_rep(cf + 24), one);
@@ -809,13 +809,14 @@ static __attribute__((noinline)) int {{ p }}_attn_sm(float *__restrict sm, float
 }
 
 // a d-80 query pair and key group: S := Q K^T as ``{{ p }}_attn_qk``'s (16 queries, 4 blocks of 16 keys, 10 d-blocks)
-// with constant trip counts, the block loop outer-loop-pipelined (a block's stores and the next one's setup under the
-// d loop: 252 against ~520 cycles a pair; the d-blocks unrolled instead spill past the core's stack)
+// with constant trip counts, the block loop outer-loop-pipelined (a block's stores and the next one's loads under the
+// d loop; lean stage 0: 303 cycles a pair against 342 with the default one; the d-blocks unrolled instead spill past
+// the core's stack)
 template <int QS>
 static __attribute__((noinline)) void {{ p }}_attn_qk80(const int32_t *__restrict q, const int32_t *__restrict k,
                                                    float *__restrict sm) {
   al::BInR<aie_dm_resource::b> ks((const bfp16ebs8 *)k);
-  AIE_LOOP_NO_UNROLL AIE_LOOP_OUTER_PIPELINING
+  AIE_LOOP_NO_UNROLL AIE_LOOP_OUTER_PIPELINING AIE_LOOP_OUTER_LEAN_STAGE0
   for (int blk = 0; blk < 4; blk++) {
     al::BInR<aie_dm_resource::a> qs((const bfp16ebs8 *)q);
     al::BV A0 = qs.pop(), A1 = qs.pop(), B0 = ks.pop(), B1 = ks.pop();

@@ -60,8 +60,8 @@ operators), **aie2p-coding** (architecture facts and DMA limits; section 9 cover
    - For a loop far above its slot bound, don't try fixes one at a time. Generate the cross product in one
      `variant_search --variants FILE.py` run (dozens of variants compile in parallel): statement orders (e.g.
      interleaving accumulator chains), operand templates, the `operators.h` loop hints (`AIE_LOOP_REG_REWRITE_*`,
-     `*_REALLOC`), outer-loop unrolls, pragmas, and `__restrict` on each pointer (Peano is finicky about it). Rank by
-     cycles per call. One such sweep took the Q3_K decode loops from II 27 to 14 after single attempts had failed. Of
+     `*_REALLOC`, `AIE_LOOP_NO_PRESCHEDULER`), outer-loop unrolls, pragmas, and `__restrict` on each pointer (Peano is
+     finicky about it). Rank by cycles per call. One such sweep took the Q3_K decode loops from II 27 to 14 after single attempts had failed. Of
      the hints, `AIE_LOOP_REG_REWRITE_BASIC` helps when applied to individual loops, never file-wide (`loop-hints.md`).
 4. **Verify on hardware**, in this order:
    1. bit-exact against the previous kernel when the arithmetic order is unchanged (otherwise the tolerance test plus

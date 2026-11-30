@@ -144,6 +144,7 @@ __attribute__((noinline)) void {{ p }}_iq3g(const uint8_t *__restrict li, const 
     // (lists: i' by 4, then the next block's 16 rows; signs: i' by a group's, the next block 64 B)
     dims_2d_t wi = dims_2d_from_steps(2, {{ 4 * LS // 32 }}, 1);
     dims_2d_t wm = dims_2d_from_steps(2, {{ 4 * n // 32 }}, 2);
+    AIE_LOOP_NO_PRESCHEDULER  // (II 49 without spills against 51 with 2)
     for (int it = 0; it < {{ n_mac // 8 }}; it++) {  // (16-row block, i') = (it / 2, it % 2)
         const v16int32 m0 = set_v16int32(0, pm[0]), m1 = set_v16int32(0, pm[1]);
 {% for j in range(4) %}

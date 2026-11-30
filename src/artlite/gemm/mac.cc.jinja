@@ -68,6 +68,9 @@ static inline __attribute__((always_inline)) void {{ name }}(
   AIE_LOOP_MIN_ITERATION_COUNT(NB)
   for (int it = 0; it < nbr * NB; it++) {
 {% else %}
+{% if f32 %}
+  AIE_LOOP_NO_PRESCHEDULER  // (fp32 C: II 39 without spills, 46 with 8 after the pre-RA scheduler)
+{% endif %}
   for (int it = 0; it < NBR * NB; it++) {
 {% endif %}
 {% if zero %}

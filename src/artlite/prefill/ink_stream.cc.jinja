@@ -14,6 +14,7 @@ void {{ p }}_q(const bfloat16 *__restrict q, float *__restrict ws)
     aie::set_rounding(aie::rounding_mode::conv_even);
     const float *__restrict qf = (const float *)q;
     bfloat16 *__restrict qh = SW(bfloat16, {{ w.qh }}), *__restrict ql = SW(bfloat16, {{ w.ql }});
+    AIE_LOOP_NO_PRESCHEDULER  // (II 7 against 8)
     for (int i = 0; i < {{ H }}; i += 16) {
         aie::vector<bfloat16, 16> h, l;
         al::split2<16>(aie::load_v<16>(qf + i), h, l);
@@ -79,7 +80,7 @@ void {{ p }}_b(const bfloat16 *__restrict x, float *__restrict ws, bfloat16 *__r
     aie::set_rounding(aie::rounding_mode::conv_even);
     const float *__restrict xf = (const float *)x;
     const float *__restrict cf = SW(const float, {{ w.cf }});
-    AIE_LOOP_NO_UNROLL
+    AIE_LOOP_NO_UNROLL AIE_LOOP_OUTER_PIPELINING AIE_LOOP_OUTER_LEAN_STAGE0  // (inner II 19 against 25: -8 to -13%)
     for (int i = 0; i < {{ CH }}; i += 16) {
         aie::vector<float, 16> y = al::mulff<16>(aie::load_v<16>(xf + i), aie::broadcast<float, 16>(cf[0]));
         for (int b = 1; b < {{ N }}; b++)

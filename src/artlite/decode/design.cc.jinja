@@ -605,7 +605,7 @@ __attribute__((noinline)) void {{ p }}_hrows(const bfloat16 *__restrict ab, cons
 __attribute__((noinline)) void {{ p }}_tpa(const float *__restrict x, float *__restrict t, float *__restrict nb)
 {
     const aie::vector<float, 32> z = aie::zeros<float, 32>(), magic = aie::broadcast<float, 32>(12582912.0f);  // 1.5 2^23
-    AIE_LOOP_NO_UNROLL
+    AIE_LOOP_NO_UNROLL AIE_LOOP_NO_PRESCHEDULER  // (96 cycles an iteration, 4 spills; 99 and 12 after the pre-RA scheduler)
     for (int i = 0; i < {{ H8 }}; i += 32) {
         const aie::vector<float, 32> v = aie::load_v<32>(x + i), a = aie::max(v, aie::sub(z, v));
         const aie::vector<float, 32> y = aie::max(al::log2e<32>(aie::sub(z, aie::add(a, a))), aie::broadcast<float, 32>(-126.0f));
@@ -1017,7 +1017,7 @@ __attribute__((noinline)) void {{ p }}_rows(int32_t *__restrict ws, int flags{{ 
         for (int l = 0; l < {{ "nl" if LANES > 1 else LANES }}; l++) {  // ([g][slot 8][r 8]: slots 0 .. 3, then 4 .. 7{{ "; per lane" if LANES > 1 else "" }})
             const aie::vector<float, 32> iv0 = aie::load_v<32>(WS(float, {{ w_.inv }}) + 64 * l), iv1 = aie::load_v<32>(WS(float, {{ w_.inv }}) + 64 * l + 32);
             float *__restrict yl = yt + {{ YT // LANES }} * l;
-            AIE_LOOP_NO_UNROLL
+            AIE_LOOP_NO_UNROLL AIE_LOOP_NO_PRESCHEDULER  // (II 32 against 37, 256 B less stack)
             for (int g = 0; g < {{ YT // LANES }}; g += 64) {
                 aie::store_v(yl + g, al::mulff<32>(aie::load_v<32>(yl + g), iv0));
                 aie::store_v(yl + g + 32, al::mulff<32>(aie::load_v<32>(yl + g + 32), iv1));

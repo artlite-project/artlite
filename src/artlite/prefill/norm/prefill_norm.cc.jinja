@@ -137,6 +137,9 @@ void {{ p }}_ra{{ sfx }}(const bfloat16 *__restrict x, {{ "const bfloat16 *__res
     const bfloat16 *__restrict d2 = d + {{ 8 * C }};  // (the chunk object holds both deltas' chunks)
 {% endif %}
     aie::set_rounding(aie::rounding_mode::conv_even);
+{% if nd %}
+    AIE_LOOP_OUTER_PIPELINING AIE_LOOP_OUTER_LEAN_STAGE0  // (the next token's first loads under this one's loop: -8 to -10%)
+{% endif %}
     for (int t = 0; t < 8; t++) {
         const bfloat16 __aie_dm_resource_a *__restrict px = (const bfloat16 __aie_dm_resource_a *)(x + {{ C }} * t);
 {% if nd %}

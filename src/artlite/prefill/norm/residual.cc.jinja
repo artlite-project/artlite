@@ -148,6 +148,9 @@ void {{ p }}_upd(const bfloat16 *__restrict x_, const bfloat16 *__restrict d, bf
     const bfloat16 *__restrict pw = NW(bfloat16, {{ w.wp }}) + {{ CH }} * kc;
 {% endif %}
     AIE_LOOP_NO_UNROLL
+{% if mode in ("plain", "add") and deltas == 1 %}
+    AIE_LOOP_NO_PRESCHEDULER  // (plain: II 37, unpipelined after the pre-RA scheduler, 58 cycles; add: II 19 against 23)
+{% endif %}
     for (int kb = 0; kb < {{ CH // 8 }}; kb++) {
 {% if mode == "add" %}
         const aie::vector<float, 64> xp = {{ p }}_xa(al::gather<8, 8>(px, {{ CH }}), al::gather<8, 8>(d + 8 * kb, {{ CH }})

@@ -39,6 +39,7 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, uint
     // the next block)
     dims_2d_t wq = dims_2d_from_steps(8, 64, {{ 2 * UP }});
     dims_3d_t wd = dims_3d_from_steps(4, 0, 2, 64, 1024);
+    AIE_LOOP_NO_PRESCHEDULER  // (II 9 against 10)
     for (int it = 0; it < {{ n // 2 }}; it++) {  // (16-row block, k-step) = (it / 8, it % 8)
         const aie::vector<bfloat16, 64> D0 = aie::load_v<64>(pd), D1 = aie::load_v<64>(pd + 512);
         out.push(aie::mul(aie::to_float<bfloat16>(aie::load_v<64>(pq)), D0).template to_vector<bfp16ebs8>());

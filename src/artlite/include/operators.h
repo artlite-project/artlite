@@ -33,6 +33,9 @@
 // outer-loop-pipelined epilogue blocks
 #define AIE_LOOP_OLP_WAR_RENAME         AIE_LOOP_HINT(aie-olp-war-rename, 1)
 
+// The pre-RA scheduler skips this single-block loop (the pipeliners still run)
+#define AIE_LOOP_NO_PRESCHEDULER        AIE_LOOP_HINT(aie-disable-prescheduler, 1)
+
 // Loop-aware inter-block scheduling: ignore memory deps for this loop
 #define AIE_LOOP_IGNORE_MEM_DEPS        AIE_LOOP_HINT(aie-safe-to-ignore-memory-deps, 1)
 
