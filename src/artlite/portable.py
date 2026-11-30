@@ -18,6 +18,12 @@ EXE = ".exe" if WINDOWS else ""
 # driver resumes the device and re-creates the context before the dispatch runs: one. On Windows the dispatch that
 # wakes the array does not reliably leave the stores it writes there, the next one does (Krackan Point, Ryzen AI 1.9).
 WAKE_DISPATCHES = 2 if WINDOWS else 1
+# Whether other programs' hardware contexts may run on the NPU between two dispatches of a process without its turn
+# knowing (``overlay.npu_turn``: Artlite's processes alone). Windows' own services hold contexts on all the columns
+# (WorkloadsSessionHost.exe, in ``xrt-smi examine -r aie-partitions``) and run between them; a context switch loses an
+# overlay's state on the array, so its prologue runs before each of its dispatches there, queued ahead of it
+# (``overlay.OverlayDevice._fresh``: ~1 ms a dispatch on Krackan Point).
+FOREIGN_CONTEXTS = WINDOWS
 
 if WINDOWS:
     import msvcrt

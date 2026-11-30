@@ -130,6 +130,10 @@ Remove-Item Env:XILINX_XRT
 - A data buffer's region is one XRT buffer of the device, at one device address in every context, made once a
   context exists in the process (XRT's rule): a program opens its context before it resolves addresses. Instruction
   buffers are made in the memory group of the context that runs them (`Buffer.paddr_in`).
+- Windows' own services hold hardware contexts on all of the NPU's columns (WorkloadsSessionHost.exe, in
+  `xrt-smi examine -r aie-partitions`) and run between Artlite's dispatches, which loses the state an overlay keeps on
+  the array (its code pages). Its prologue therefore reloads that state before each of its dispatches, queued right
+  ahead of the dispatch (~1 ms each on Krackan Point); on Linux it runs only after another context or an idle gap.
 - Not available: the profiler's register reads (counters; traces work) and `Device.clocks()`, `busy_ns()`,
   `last_async_error()` (they return 0 or nothing).
 - The planning step of the tests and `python -m artlite.parallel_compile` work as on Linux.

@@ -3,6 +3,7 @@ shim BD iteration, the task sequence. No NPU."""
 
 import types
 
+import numpy as np
 import pytest
 
 from artlite import overlay, txn
@@ -120,45 +121,73 @@ def test_sequence_inputs() -> None:
 
 
 def test_overlay_idle_prologue(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``OverlayDevice._fresh`` runs the prologue before a dispatch when the device is stale, after another process's
-    turn, and when its last dispatch ended ``IDLE_S`` ago (the NPU may have powered down: as often as the platform's
-    wake takes, ``portable.WAKE_DISPATCHES``); not between dispatches that follow each other."""
-    dispatched: list[str] = []
+    """``OverlayDevice._fresh`` queues the prologue ahead of a dispatch when the device is stale, after another
+    process's turn, and when its last dispatch ended ``IDLE_S`` ago (the NPU may have powered down: as often as the
+    platform's wake takes, ``portable.WAKE_DISPATCHES``, all but the last blocking); not between dispatches that follow
+    each other, unless other programs' contexts may run between them (``portable.FOREIGN_CONTEXTS``). A failed
+    dispatch leaves the device stale, its notes on both transactions when the prologue was queued."""
+    ran: list[tuple[str, str]] = []
     now, turns = [100.0], [0]
-    kernel = types.SimpleNamespace(dispatch=lambda buf, bufs, **spin: dispatched.append(buf))
+    fail = [False]
+
+    def dispatch(buf: str, bufs: list, **spin: int) -> None:
+        ran.append(("run", buf))
+        if fail[0]:
+            e = overlay.DispatchError("TIMEOUT (state 8)")
+            e.health = None  # (no firmware report)
+            raise e
+
+    kernel = types.SimpleNamespace(dispatch=dispatch, dispatch_async=lambda buf, bufs: ran.append(("queue", buf)),
+                                   dispatch_wait=lambda **spin: ran.append(("wait", "")))
     dev = object.__new__(OverlayDevice)
     dev._shared = {"stale": False}  # (its hardware context's)
     dev._prog = types.SimpleNamespace(_kernel=lambda: kernel)
     dev.buffers = {"W": object()}
-    dev._prologue = types.SimpleNamespace(buffer="prologue")
+    dev._prologue = types.SimpleNamespace(buffer="prologue", words=np.zeros(4, np.uint32))
+    dev._submitted = None
     dev.stale, dev._turns, dev._last = True, 0, now[0]
-    step = types.SimpleNamespace(buffer="step", durations=[], spin_after_us=lambda: -1)
+    step = types.SimpleNamespace(buffer="step", durations=[], spin_after_us=lambda: -1, words=np.zeros(4, np.uint32))
+    monkeypatch.setattr(overlay.portable, "FOREIGN_CONTEXTS", False)
     monkeypatch.setattr(overlay.portable, "uptime", lambda: now[0])
     monkeypatch.setattr(overlay._native, "turn_foreign", lambda: turns[0])
     monkeypatch.setattr(overlay._native, "turn_enter", lambda: None)
     monkeypatch.setattr(overlay._native, "turn_leave", lambda: None)
+    pro, run = [("queue", "prologue")], [("run", "step")]
 
-    def run(after: float) -> list[str]:
-        dispatched.clear()
+    def go(after: float) -> list[tuple[str, str]]:
+        ran.clear()
         now[0] += after
         dev.dispatch(step)
-        return list(dispatched)
+        return list(ran)
 
     for wake in (1, 2):
         monkeypatch.setattr(overlay.portable, "WAKE_DISPATCHES", wake)
         dev.stale = True
-        assert run(0.1) == ["prologue", "step"]  # (stale)
-        assert run(IDLE_S / 2) == ["step"]
+        assert go(0.1) == pro + run  # (stale)
+        assert go(IDLE_S / 2) == run
         turns[0] += 1
-        assert run(0.1) == ["prologue", "step"]  # (another process's turn)
-        assert run(IDLE_S) == ["prologue"] * wake + ["step"]  # (idle)
-        assert run(0.1) == ["step"]
+        assert go(0.1) == pro + run  # (another process's turn)
+        assert go(IDLE_S) == [("run", "prologue")] * (wake - 1) + pro + run  # (idle)
+        assert go(0.1) == run
     other = object.__new__(OverlayDevice)  # (another device of the hardware context, a drafter's: stale with it)
     other._shared = dev._shared
     other.stale = True
-    assert run(0.1) == ["prologue", "step"] and not other.stale
+    assert go(0.1) == pro + run and not other.stale
+    monkeypatch.setattr(overlay.portable, "FOREIGN_CONTEXTS", True)  # (Windows)
+    assert go(0.1) == pro + run and go(0.1) == pro + run
+    ran.clear()
+    dev.submit(step)
+    dev.wait()
+    assert ran == [*pro, ("queue", "step"), ("wait", "")]
+    fail[0] = True
+    with pytest.raises(overlay.DispatchError) as e:
+        go(0.1)
+    assert dev.stale and len(e.value.__notes__) == 2 and "queued ahead" in e.value.__notes__[0]
+    fail[0] = False
+    monkeypatch.setattr(overlay.portable, "FOREIGN_CONTEXTS", False)
+    assert go(0.1) == pro + run and go(0.1) == run  # (stale after the failure)
     dev._prologue = None  # (a design that keeps nothing on the array)
-    assert run(10 * IDLE_S) == ["step"]
+    assert go(10 * IDLE_S) == run
 
 
 def test_kept_transactions_reclaim(monkeypatch: pytest.MonkeyPatch) -> None:

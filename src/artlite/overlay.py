@@ -288,7 +288,8 @@ class OverlayDevice:
         self.buffers: dict[str, object] = {}
         # (names that stand for other buffers: a model's selected sequence's, ``decode.model.ModelOverlay.select``)
         self.alias: dict[str, str] = {}
-        self._submitted: tuple[Transaction, float] | None = None  # (``submit``: the running one, its start)
+        # (``submit``: the running one, its start, whether the prologue was queued ahead of it)
+        self._submitted: tuple[Transaction, float, bool] | None = None
         self._prologue: Transaction | None = None
         # (what the devices of one hardware context share: ``stale``)
         self._shared: dict[str, bool] = vars(prog).setdefault("_overlay_shared", {"stale": False})
@@ -310,8 +311,10 @@ class OverlayDevice:
         """A transaction run before the next dispatch whenever the array may have lost the state the design keeps on it
         beyond its configuration (code pages' stores: ``paging.Store``): another hardware context ran on the device, of
         this process (another overlay device's: noticed, ``_last_prog``; any other's: its owner then sets ``stale``) or
-        of another (the NPU's turn says so: ``npu_turn``), or the device's last dispatch ended ``IDLE_S`` ago (the NPU
-        powered down since: the context comes back with its configuration alone). Stale from here on."""
+        of another (the NPU's turn says so: ``npu_turn``; another program's: ``portable.FOREIGN_CONTEXTS``), a dispatch
+        failed (the driver's recovery resets the context), or the device's last dispatch ended ``IDLE_S`` ago (the NPU
+        powered down since: the context comes back with its configuration alone). It is queued ahead of the dispatch,
+        with no wait between them. Stale from here on."""
         self._prologue = Transaction(self, words)
         self.stale = True
 
@@ -320,22 +323,28 @@ class OverlayDevice:
         process wakes the NPU (~40 ms)."""
         self._prog._kernel()
 
-    def _fresh(self) -> None:
-        """(In the NPU's turn, before a dispatch.)"""
-        turns = _native.turn_foreign()
+    def _fresh(self, kernel: Any, bufs: list[object]) -> bool:
+        """Queue the prologue (in the NPU's turn, before a dispatch) when the array may have lost the design's state
+        (``set_prologue``); returns whether it did. After an idle gap, all of its wake dispatches but the last run
+        first, blocking (``portable.WAKE_DISPATCHES``)."""
+        turns, seen = _native.turn_foreign(), self._turns
         other = OverlayDevice._last_prog not in (None, self._prog)
-        OverlayDevice._last_prog = self._prog
-        if self._prologue is not None:
-            idle = portable.uptime() - self._last >= IDLE_S
-            if self.stale or idle or turns != self._turns or other:
-                self.stale = False
-                try:
-                    for _ in range(portable.WAKE_DISPATCHES if idle else 1):
-                        self._prog._kernel().dispatch(self._prologue.buffer, list(self.buffers.values()))
-                except DispatchError as e:
-                    self._note(e, self._prologue, what="the prologue's transaction (code pages)")
-                    raise
-        self._turns = turns
+        OverlayDevice._last_prog, self._turns = self._prog, turns
+        if self._prologue is None:
+            return False
+        idle = portable.uptime() - self._last >= IDLE_S
+        if not (self.stale or idle or turns != seen or other or portable.FOREIGN_CONTEXTS):
+            return False
+        self.stale = True  # (until it is queued)
+        try:
+            for _ in range(portable.WAKE_DISPATCHES - 1 if idle else 0):
+                kernel.dispatch(self._prologue.buffer, bufs)
+        except DispatchError as e:
+            self._note(e, self._prologue, what="the prologue's transaction (code pages)")
+            raise
+        kernel.dispatch_async(self._prologue.buffer, bufs)
+        self.stale = False
+        return True
 
     def alloc(self, name: str, nbytes: int) -> np.ndarray:
         """A zeroed host buffer the NPU can read and write; returns its uint8 view. The NPU's DMA
@@ -397,13 +406,13 @@ class OverlayDevice:
         """Run a transaction; blocking. The DispatchError of a transaction the driver's hang detection stopped names
         the operations where the firmware was."""
         with npu_turn():
-            self._fresh()  # (_fresh reports a prologue failure under the prologue's name)
+            kernel, bufs = self._prog._kernel(), list(self.buffers.values())
+            queued = self._fresh(kernel, bufs)
             try:
                 t0 = time.perf_counter()
-                self._prog._kernel().dispatch(transaction.buffer, list(self.buffers.values()),
-                                              spin_after_us=transaction.spin_after_us(), spin_cpu=irq_cpu())
+                kernel.dispatch(transaction.buffer, bufs, spin_after_us=transaction.spin_after_us(), spin_cpu=irq_cpu())
             except DispatchError as e:
-                self._note(e, transaction)
+                self._failed(e, transaction, queued)
                 raise
             finally:
                 self._last = portable.uptime()
@@ -413,22 +422,32 @@ class OverlayDevice:
         """Start a transaction and return: ``wait`` waits for it (the host prepares the next one meanwhile)."""
         assert self._submitted is None, "a transaction is running"
         with npu_turn():
-            self._fresh()
-            self._submitted = (transaction, time.perf_counter())
-            self._prog._kernel().dispatch_async(transaction.buffer, list(self.buffers.values()))
+            kernel, bufs = self._prog._kernel(), list(self.buffers.values())
+            queued = self._fresh(kernel, bufs)
+            t0 = time.perf_counter()
+            kernel.dispatch_async(transaction.buffer, bufs)
+            self._submitted = (transaction, t0, queued)
 
     def wait(self) -> None:
         """Wait for the submitted transaction (``submit``), polling near its end as ``dispatch`` does."""
-        transaction, t0 = self._submitted
+        transaction, t0, queued = self._submitted
         self._submitted = None
         try:
             self._prog._kernel().dispatch_wait(spin_after_us=transaction.spin_after_us(), spin_cpu=irq_cpu())
             transaction.durations.append(time.perf_counter() - t0)
         except DispatchError as e:
-            self._note(e, transaction)
+            self._failed(e, transaction, queued)
             raise
         finally:
             self._last = portable.uptime()
+
+    def _failed(self, e: DispatchError, transaction: Transaction, queued: bool) -> None:
+        """A dispatch failed: the array's state is unknown from here on (``stale``), and e's notes say where the
+        firmware was, in the transaction or in the prologue queued ahead of it (``queued``: either may have failed)."""
+        self.stale = True
+        if queued:
+            self._note(e, self._prologue, what="the prologue's transaction (code pages), queued ahead of it")
+        self._note(e, transaction)
 
     def _note(self, e: DispatchError, transaction: Transaction, *, what: str = "a transaction") -> None:
         """Add where the firmware was to a DispatchError (``txn.hang_note``): in the transaction ``transaction`` (a
