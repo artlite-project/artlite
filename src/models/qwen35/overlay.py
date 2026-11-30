@@ -851,8 +851,9 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             q = self.seq
             parts = (Part(q, position, S),) if S <= 8 else (Part(q, position, 8), Part(q, position + 8, S - 8))
             out = self._step_parts(x, parts, logits)
-            if commit:
+            if commit:  # (all S accepted; as a committing step's, a further ``accept`` of all of them stays allowed)
                 self.accept(S)
+                self.cur.committed, self.cur.accepted = True, False
             return out
         assert branch is None or self.sequences == 1, "a branching step: a model of one sequence"
         cur = self.cur

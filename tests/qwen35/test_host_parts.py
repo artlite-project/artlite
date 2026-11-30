@@ -18,8 +18,9 @@ from models.qwen35.steps import PanelTable, StatePanel
 
 
 def test_cursor() -> None:
-    """A cursor's blocks alternate between GSTATE's halves, a step's acceptance advances it, reset keeps the commit state,
-    and a copy assigned back restores every field."""
+    """A cursor's blocks alternate between GSTATE's halves (three at 16 slots), a step's acceptance advances it (a step of
+    two parts: from the conv objects of the part its accepted tokens end in), reset keeps the commit state and the halves, and
+    a copy assigned back restores every field."""
     cur = GdnCursor(gp=16, gh=1, gpos=19, committed=False)
     assert [cur.half(p) for p in (16, 23, 24, 31, 32, 40)] == [1, 1, 0, 0, 1, 0]
     cur.advance(5)  # (the step at 19 ends its block: past 24)
@@ -32,8 +33,15 @@ def test_cursor() -> None:
     cur.assign(distinct)
     assert cur == saved and cur is not distinct
     cur.reset()
-    assert (cur.committed, cur.accepted) == (saved.committed, saved.accepted)
-    assert all(getattr(cur, f.name) == f.default for f in fields if f.name not in ("committed", "accepted"))
+    assert (cur.committed, cur.accepted, cur.nh) == (saved.committed, saved.accepted, saved.nh)
+    assert all(getattr(cur, f.name) == f.default for f in fields if f.name not in ("committed", "accepted", "nh"))
+    cur = GdnCursor(nh=3, gpos=16, parts=2)
+    assert [cur.half(p) for p in (0, 8, 16, 24)] == [0, 1, 2, 0]
+    cur.advance(5)  # (in the first part: its histories in the other conv objects)
+    assert (cur.gb, cur.gnext, cur.parts) == (1, 21, 1)
+    cur.parts = 2
+    cur.advance(11)  # (in the second part, at gpos + 8: its histories where the step's were)
+    assert (cur.gb, cur.gpos, cur.gnext, cur.kshift) == (1, 24, 27, 0)
 
 
 def test_panel_table() -> None:

@@ -21,7 +21,8 @@ from models.qwen35 import gdn, words
 # the layout names a template may use: the words, flags and values of the layouts (their prefixes)
 _NAMES = re.compile(r"(M|F|S|B|K|C|A|G|V|MG|E|O|ST|DW|DW1|REC|ROLE)_[A-Z0-9_]+")
 # what the renderers pass besides the layouts' constants (sizes and addresses of the design, not words)
-_EXPLICIT = {"C_LEN", "B_G4", "B_G8", "V_NORM", "REC_K", "REC_V", "A_HI", "A_OBJ", "L_DONE", "L_HDONE", "L_HRDY", "H_AB", "H_DN", "H_PRM"}
+_EXPLICIT = {"C_LEN", "B_G4", "B_G8", "B_TWO", "V_NORM", "REC_K", "REC_V", "A_HI", "A_OBJ", "L_DONE", "L_HDONE", "L_HRDY", "H_AB",
+             "H_DN", "H_PRM"}
 
 
 def _templates() -> dict[str, dict[str, int]]:
@@ -35,7 +36,8 @@ def _templates() -> dict[str, dict[str, int]]:
     }
     out |= {f"artlite/decode/{t}": attn256.consts() for t in ("attn256.cc.jinja", "attn256.main.cc.jinja",
                                                               "attn256.main_one.cc.jinja", "attn256.one.cc.jinja")}
-    out |= {f"artlite/decode/dflash/{t}": dflash_core.consts() for t in ("core.att.cc.jinja", "core.conv.cc.jinja")}
+    out |= {f"artlite/decode/dflash/{t}": dflash_core.consts() for t in ("core.att.cc.jinja", "core.conv.cc.jinja",
+                                                                                   "core.res.cc.jinja")}
     root = os.path.dirname(os.path.dirname(templating.__file__))
     for path in glob.glob(os.path.join(os.path.dirname(root), "models", "qwen35", "gdn*.jinja")):
         out[f"models/qwen35/{os.path.basename(path)}"] = gdn.consts()

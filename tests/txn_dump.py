@@ -52,6 +52,7 @@ from artlite.model_config import (
     occamy_gguf,
     qwen3_gguf,
     qwen_dflash_of,
+    qwen_dspine_of,
     qwen_gguf,
     qwen_mtp_of,
     sd15_dir,
@@ -501,21 +502,24 @@ def _qwen_steps(ov: object, log: _Log, rng: np.random.Generator) -> None:
         ov.reset()
 
 
-def _qwen(path: str, *, draft: str | None = None, dflash: str | None = None
+def _qwen(path: str, *, draft: str | None = None, dflash: str | None = None, spine: bool = False
           ) -> Callable[[Callable[[object], _Log]], None]:
     """A qwen35 model's run; ``draft``: its MTP drafter ("": the file's own block, else a drafter file), ``dflash``: a
-    DFlash2 drafter's file (the drafter's steps follow the model's)."""
+    block drafter's file, DFlash2's or (``spine``) DSpine's on the model's design of 16 slots (the drafter's steps follow
+    the model's)."""
     def run(attach: Callable[[object], _Log]) -> None:
-        from artlite.decode.dflash.overlay import DFlashOverlay
         from models.qwen35.draft import QwenDraft, draft_formats, draft_gate_up
         from models.qwen35.image import QwenImage
         from models.qwen35.overlay import QwenOverlay
+        from models.qwen35.qwen import block_drafter, dflash_taps, drafts_eight
 
         gguf = open_weights(path)
         mtp = GGUFFile(draft) if draft else None
-        if dflash:
-            ov = QwenOverlay(gguf, max_positions=4096, image=QwenImage(gguf, QwenConfig.from_gguf(gguf), mtp=False),
-                             drafts=True)
+        if dflash:  # (the image ``NpuQwen`` lays out: the drafter's head rows; DSpine's model on the design of 16 slots)
+            cfg = QwenConfig.from_gguf(gguf)
+            image = QwenImage(gguf, cfg, mtp=False, dflash=dflash_taps(dflash), **(
+                {"sixteen": True, "tails": False} if spine else {"eight": drafts_eight(gguf, cfg)}))
+            ov = QwenOverlay(gguf, max_positions=4096, image=image, drafts=True, slots=16 if spine else None)
         elif draft is not None:
             ov = QwenOverlay(gguf, max_positions=4096, drafts=True, formats=draft_formats(mtp) if mtp else (),
                              gu=draft_gate_up(mtp) if mtp else frozenset())
@@ -529,10 +533,10 @@ def _qwen(path: str, *, draft: str | None = None, dflash: str | None = None
             drafter.load()
             _qwen_mtp(ov, drafter, log, rng)
         elif dflash:
-            drafter = DFlashOverlay(ov, GGUFFile(dflash))
+            drafter = block_drafter(ov, dflash)
             attach(drafter.op)
             drafter.load()
-            _qwen_dflash(ov, drafter, log, rng)
+            (_qwen_dspine if spine else _qwen_dflash)(ov, drafter, log, rng)
         else:
             _qwen_steps(ov, log, rng)
 
@@ -598,6 +602,29 @@ def _qwen_dflash(ov: object, drafter: object, log: _Log, rng: np.random.Generato
         drafter.step(0, 0, 0, _x(rng, 8, H), p)
         drafter.reset()
         ov.reset()
+    _qwen_steps(ov, log, rng)
+
+
+def _qwen_dspine(ov: object, drafter: object, log: _Log, rng: np.random.Generator) -> None:
+    """The DSpine drafter's dispatches on the model's design of 16 slots: the injection of the kept rows of a model's step
+    (S slots, ``keep`` of them; past 8 the attention core's two parts) with the block of 16 (its anchor's code), an
+    injection alone, a block alone."""
+    H = ov.H
+    p = 0
+    rounds = [(1, 1, True), (16, 11, True), (16, 16, True), (12, 3, False), (9, 9, True), (8, 8, True), (16, 6, True),
+              (2, 2, True), (10, 8, True)]
+    rounds += [(16, 16, True)] * 12
+    for i, (S, keep, block) in enumerate(rounds):
+        log.label = f"model step S={S} p={p} accept={keep}"
+        ov.step(_x(rng, S, H), p, logits=False, commit=S == 1)
+        ov.accept(keep)
+        log.label = f"dspine S={S} keep={keep} q={p} block={block} p={p + keep}"
+        drafter.step(S, keep, p, _x(rng, 16, H) if block else None, p + keep, anchor=1000 + i)
+        p += keep
+    log.label = f"dspine block alone p={p}"
+    drafter.step(0, 0, 0, _x(rng, 16, H), p, anchor=7)
+    drafter.reset()
+    ov.reset()
     _qwen_steps(ov, log, rng)
 
 
@@ -715,6 +742,7 @@ APPS: dict[str, tuple[str, Callable[[str], Callable[[Callable[[object], _Log]], 
     "qwen-35B-A3B-mtp": (qwen_gguf("Q4_K_M", "35B-A3B"), lambda p: _qwen(p, draft=qwen_mtp_of(p))),
     "swift-1.5-APEX-mtp": (swift_gguf(), lambda p: _qwen(p, draft="")),
     "qwen-3.8-27B-dflash": (qwen_gguf("Q4_K_M", "3.8-27B"), lambda p: _qwen(p, dflash=qwen_dflash_of(p))),
+    "qwen-3.8-27B-dspine": (qwen_gguf("Q4_K_M", "3.8-27B"), lambda p: _qwen(p, dflash=qwen_dspine_of(p), spine=True)),
     "lfm3-QAD-Q4_0": (lfm3_gguf("QAD-Q4_0"), _lfm),
     "lfm3-Q4_K_M": (lfm3_gguf("Q4_K_M"), _lfm),
     "lfm3-QAD-Q4_0-sequences": (lfm3_gguf("QAD-Q4_0"), _lfm_sequences),
