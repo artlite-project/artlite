@@ -209,6 +209,25 @@ def test_prefill_ring() -> None:
         assert np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1]), L
 
 
+def test_chunk_params() -> None:
+    """Every chunk the prefill may run (each size at each position where it fits, on a ring and on linear caches): its
+    parameters lie within the library's bounds. All sizes share P_KV / P_KVR, so the bounds are the tightest over every
+    size's operators, and the smallest chunk reaches the ring's and the caches' last group."""
+    path, dpath = _paths()
+    for wrap in (40, 0):
+        m = NpuInkling(GGUFFile(path), capacity=4096, wrap=wrap, prefill=True, dspark=dpath)
+        pf, ov, n = m.prefill, m.overlay, 0
+        for T in pf.sizes:
+            for p0 in range(0, m.capacity - T + 1, pf.group):
+                if pf.fits(T, p0):
+                    ov._hbase[ov.seq] = p0 - 3  # (the conv histories: a chunk that follows one ending at p0)
+                    pf.lib.set_params(pf.params(T, p0, T))
+                    n += 1
+        assert pf.fits(64, m.capacity - 64) and (not wrap or pf.fits(64, (wrap - 1) * 64)), wrap
+        print(f"wrap {wrap}: {n} chunks")
+        del m, pf
+
+
 def test_checkpoint() -> None:
     """A checkpoint after a prompt (the drafter's caches with the model's): the rounds after a restore give the text they
     gave before it, and the drafter drafts there."""

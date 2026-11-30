@@ -48,7 +48,7 @@ from ..spec_options import drafter_type
 from ..tokenizer import BpeTokenizer, chat_prompt
 from .dspark import DSparkOverlay, MarkovChain
 from .overlay import InklingOverlay
-from .prefill import SUB, InklingPrefill
+from .prefill import InklingPrefill
 
 
 class NpuInkling(OverlayModel):
@@ -94,7 +94,7 @@ class NpuInkling(OverlayModel):
         if dg is not None and self.overlay.screen is None:  # (its Markov head walks the screened head's candidates)
             raise ValueError("the DSpark drafter drafts from the screened LM head (ARTLITE_LM_SCREEN is off)")
         # (with the prefill: its chunks write the drafter's records, in caches of the model's ring)
-        rings = {"wrap": wrap, "pad": InklingPrefill.MAX_T - SUB} if prefill else {}
+        rings = {"wrap": wrap, "pad": InklingPrefill.DRAFTER_PAD} if prefill else {}
         self.dspark = DSparkOverlay(self.overlay, dg, **rings) if dg is not None else None
         self.drafter = self.dspark
         self.chain: MarkovChain | None = None
