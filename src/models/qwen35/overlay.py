@@ -64,7 +64,7 @@ from artlite.decode import gemv
 from artlite.decode import phases as mp
 from artlite.decode.attn256 import F_ATT, M_ALANE, M_AMASK, M_BRANCH
 from artlite.decode.attn256_steps import AttentionSteps, pass_subs
-from artlite.decode.design import PG_ONE_CHANNEL, WIN_FLOATS
+from artlite.decode.design import PG_ONE_CHANNEL, rows_bytes
 from artlite.decode.model import CacheRows, ModelOverlay, Snapshot, StepKey, host_bytes, paged_formats
 from artlite.decode.protocol import (
     F_EMITR,
@@ -76,7 +76,6 @@ from artlite.decode.protocol import (
     M_FLAGS,
     M_SKIP,
     M_SP,
-    M_WIN,
     M_XC0,
     META,
     NX_PER_NORM,
@@ -134,12 +133,6 @@ def runs_eight(cfg: QwenConfig, fmts: set[str]) -> bool:
 # (a design of 16 slots: the attention core's regions in the main core's memory, its workspace past the residual's place
 # and its sum panels, all of them: ``attn256.AttnShape``'s ext)
 EXT16 = (16384, 7680)
-
-
-def rows_bytes(img: QwenImage) -> int:
-    """(a design of 16 slots) Its memtile's rows buffer: a window a row tile of the widest region of the layers
-    (``decode.design``'s "Row windows (16 slots)")."""
-    return max((r.n_rt for r in img.regions if r.layer >= 0), default=0) * 4 * WIN_FLOATS
 
 
 def chunk_of(cfg: QwenConfig) -> bool:
@@ -562,16 +555,14 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         dev, (L, name) = self.dev, phase
         region = self.image.region(L, name)
         gr = mp.groups(region, self.flags[name], 1, slots=self.SLOTS)[gi]
-        s16 = self.SLOTS == 16  # (every K group normed, by its k range's norm-weight objects; its row windows' memtile
-        # tasks first: ``decode.design``'s "Row windows (16 slots)")
+        norm = self.norm_off[(-1, "output_norm") if L < 0 else (L, NORMS[name])] if FLAGS[name] & F_NORM else None
         for c in range(COLS):
-            if s16 and gr.meta[M_WIN]:
-                self.op.win_tasks(seq, c, region, gr.meta)
-            if (gi == 0 or s16) and FLAGS[name] & F_NORM:  # (object n: T bytes from weight 4096 n on)
-                key = (-1, "output_norm") if L < 0 else (L, NORMS[name])
-                nw = NX_PER_NORM * OBJ_K  # (weights of an object)
-                seq.fill("A", c, dev.address("NORM", self.norm_off[key] + 2 * region.kc * gr.k0),
-                         -(-gr.K // nw) * self.T if s16 else self.n_norm * self.T, (self.T // 16, 4, self.T // 16, nw // 2))
+            if self.SLOTS == 16:  # (every K group normed, its row windows' tasks: ``ModelOverlay._group_fills``)
+                self._group_fills(seq, c, region, gr, norm=norm)
+                continue
+            if gi == 0 and norm is not None:  # (object n: T bytes from weight 4096 n on)
+                seq.fill("A", c, dev.address("NORM", norm), self.n_norm * self.T,
+                         (self.T // 16, 4, self.T // 16, NX_PER_NORM * OBJ_K // 2))
             for o, n, dims, rep, it in mp.a_reads(region, c, gr):
                 seq.fill("A", c, dev.address("W", o), n, dims, rep, it)
 

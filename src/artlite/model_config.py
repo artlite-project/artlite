@@ -250,42 +250,33 @@ def qwen_mtp_of(model: str, quant: str = "") -> str | None:
     return None
 
 
+def _drafter_of(model: str, kind: str) -> str | None:
+    """The Q4_K_M file of a repository ``<model's repository>-<kind>-GGUF`` (``kind`` a regular expression) of any
+    organization, or None; a checkpoint directory's (a PARO one, ``<base>-PARO[-<variant>]``): its base model's."""
+    d = os.path.abspath(model) if os.path.isdir(model) else os.path.dirname(os.path.abspath(model))
+    root, repo = os.path.dirname(os.path.dirname(d)), os.path.basename(d).removesuffix("-GGUF")
+    repo = re.sub(r"-PARO(-[\w.]+)?$", "", repo)
+    for org in sorted(os.listdir(root)):
+        o = os.path.join(root, org)
+        for name in sorted(os.listdir(o)) if os.path.isdir(o) else ():
+            x = os.path.join(o, name)
+            if re.fullmatch(re.escape(repo) + f"-{kind}-GGUF", name) and os.path.isdir(x):
+                files = sorted(f for f in os.listdir(x) if f.endswith("-Q4_K_M.gguf"))
+                if files:
+                    return os.path.join(x, files[0])
+    return None
+
+
 def qwen_dflash_of(model: str) -> str | None:
-    """The DFlash2 drafter (GGUF architecture ``dflash``) of a qwen35 model file: the Q4_K_M file of a repository
-    ``<model's repository>-DFlash2-GGUF`` of any organization (z-lab's for Qwen3.8-27B), or None; a checkpoint directory's
-    (a PARO one, ``<base>-PARO[-<variant>]``): its base model's."""
-    d = os.path.abspath(model) if os.path.isdir(model) else os.path.dirname(os.path.abspath(model))
-    root, repo = os.path.dirname(os.path.dirname(d)), os.path.basename(d).removesuffix("-GGUF")
-    repo = re.sub(r"-PARO(-[\w.]+)?$", "", repo)
-    for org in sorted(os.listdir(root)):
-        x = os.path.join(root, org, f"{repo}-DFlash2-GGUF")
-        files = sorted(f for f in os.listdir(x) if f.endswith("-Q4_K_M.gguf")) if os.path.isdir(x) else []
-        if files:
-            return os.path.join(x, files[0])
-    return None
+    """The DFlash2 drafter (GGUF architecture ``dflash``) of a qwen35 model file: the file of a repository ``<model's
+    repository>-DFlash2-GGUF`` (z-lab's for Qwen3.8-27B; ``_drafter_of``)."""
+    return _drafter_of(model, "DFlash2")
 
 
-DSPINE_QUANTS = ("Q4_K_M", "Q8_0", "BF16")  # (``qwen_dspine_of``'s order of preference)
-
-
-def qwen_dspine_of(model: str, quant: str | None = None) -> str | None:
+def qwen_dspine_of(model: str) -> str | None:
     """The DSpine drafter (``DSpineConfig``) of a qwen35 model file: the file of a repository ``<model's
-    repository>-DSpine[-...]-GGUF`` of any organization (aj9o9's ``Qwen3.8-27B-DSpine-b16-GGUF`` for Qwen3.8-27B) whose
-    name ends with ``-<quant>.gguf`` (None: the first of ``DSPINE_QUANTS`` there), or None."""
-    d = os.path.abspath(model) if os.path.isdir(model) else os.path.dirname(os.path.abspath(model))
-    root, repo = os.path.dirname(os.path.dirname(d)), os.path.basename(d).removesuffix("-GGUF")
-    repo = re.sub(r"-PARO(-[\w.]+)?$", "", repo)
-    found: list[str] = []
-    for org in sorted(os.listdir(root)):
-        for name in sorted(os.listdir(os.path.join(root, org))) if os.path.isdir(os.path.join(root, org)) else ():
-            x = os.path.join(root, org, name)
-            if re.fullmatch(re.escape(repo) + r"-DSpine(-[\w.]+)?-GGUF", name) and os.path.isdir(x):
-                found += [os.path.join(x, f) for f in sorted(os.listdir(x)) if f.endswith(".gguf")]
-    for q in (quant,) if quant else DSPINE_QUANTS:
-        hit = [f for f in found if f.endswith(f"-{q}.gguf")]
-        if hit:
-            return hit[0]
-    return None
+    repository>-DSpine[-...]-GGUF`` (aj9o9's ``Qwen3.8-27B-DSpine-b16-GGUF`` for Qwen3.8-27B; ``_drafter_of``)."""
+    return _drafter_of(model, r"DSpine(-[\w.]+)?")
 
 
 SPARK_QUANTS = ("Q4_K_M", "Q8_0", "BF16")

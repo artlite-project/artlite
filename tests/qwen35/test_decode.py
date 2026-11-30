@@ -58,10 +58,9 @@ class _Phases:
         fmts = {b.fmt for r in img.regions for b in r.blocks}
         if slots == 16:  # (the shared overlay alone: a GEMV phase runs on the main and helper cores; the row windows of
             # the phases of several K groups in its memtile)
-            rows = max(r.n_rt for r in img.regions if r.layer >= 0) * 4 * MDS.WIN_FLOATS
             self.op = DecodeOverlayOperator(hidden=self.H, rows={f: img.R[f] for f in fmts}, tile_bytes=img.tile_bytes,
                                             eps=cfg.rms_norm_eps, slots=16, max_k=PR.max_k_of(16), packed=True,
-                                            paged=paged_formats(self.g, fmts, slots=16), rows_bytes=rows)
+                                            paged=paged_formats(self.g, fmts, slots=16), rows_bytes=MDS.rows_bytes(img))
         else:
             self.op = MD.QwenDecodeOperator(hidden=self.H, rows={f: img.R[f] for f in fmts}, tile_bytes=img.tile_bytes,
                                              eps=cfg.rms_norm_eps, slots=slots, paged=paged_formats(self.g, fmts, slots=slots))

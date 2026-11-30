@@ -594,23 +594,32 @@ class ModelOverlay:
                 out.append((self.lm_meta + (j * len(self.inp[(-1, "lm")]) + g) * XB, gr.meta.view(np.uint8)))
         return out
 
+    def _group_fills(self, seq: Sequence, c: int, region: Region, gr: mp.Group, *, norm: int | None = None,
+                     buf: str = "W") -> None:
+        """(16 slots) Column c's A fills of a K group: its row windows' memtile tasks (``M_WIN``: before its tiles), its k
+        range's norm-weight objects (a normed phase's: its weights at NORM offset ``norm``; every group normed), its tiles
+        (in ``buf``)."""
+        dev = self.dev
+        if gr.meta[M_WIN]:
+            self.op.win_tasks(seq, c, region, gr.meta)
+        if norm is not None:
+            nw = NX_PER_NORM * OBJ_K  # (weights of an object)
+            seq.fill("A", c, dev.address("NORM", norm + 2 * region.kc * gr.k0), -(-gr.K // nw) * self.T,
+                     (self.T // 16, 4, self.T // 16, nw // 2))
+        for o, n, dims, rep, it in mp.a_reads(region, c, gr):
+            seq.fill("A", c, dev.address(buf, o), n, dims, rep, it)
+
     def _lm_ranged(self, seq: Sequence, S: int, norm: int, buf: str = "W") -> None:
-        """(16 slots) The LM head of several K groups in its ranges (``_lm_ranges``): per range and K group its windows'
-        memtile tasks, norm-weight objects (from NORM offset ``norm``) and tiles (in ``buf``), its metadata object and the
-        head's input x; per range the logits of its rows into LOGITS."""
+        """(16 slots) The LM head of several K groups in its ranges (``_lm_ranges``): per range and K group its A fills
+        (``_group_fills``: its weights from NORM offset ``norm``, its tiles in ``buf``), its metadata object and the head's
+        input x; per range the logits of its rows into LOGITS."""
         dev, region = self.dev, self._lm_region()
         regs, sp = self.inp[(-1, "lm")], self._sp(S, (-1, "lm"))
-        nw = NX_PER_NORM * OBJ_K
         for j, (t0, m) in enumerate(self.lm_ranges):
             sub = mp.row_range(region, t0, m)
             for gi, (rg, gr) in enumerate(zip(regs, mp.groups(sub, self._flags(-1, "lm"), 1, slots=self.SLOTS), strict=True)):
                 for c in range(COLS):
-                    if gr.meta[M_WIN]:
-                        self.op.win_tasks(seq, c, sub, gr.meta)
-                    seq.fill("A", c, dev.address("NORM", norm + 2 * sub.kc * gr.k0), -(-gr.K // nw) * self.T,
-                             (self.T // 16, 4, self.T // 16, nw // 2))
-                    for o, n, dims, rep, it in mp.a_reads(sub, c, gr):
-                        seq.fill("A", c, dev.address(buf, o), n, dims, rep, it)
+                    self._group_fills(seq, c, sub, gr, norm=norm, buf=buf)
                 if j == 0 and gi == 0:
                     seq.sync()  # (its producers' drains)
                 nbytes, dims = input_fill(rg.K, sp, self.SLOTS)

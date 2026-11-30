@@ -194,7 +194,7 @@ from ..operators.l1_layout import pin_l1_buffers
 from ..operators.util import Attr, regions
 from ..operators.words import Kind
 from . import gemv, protocol
-from .image import SPLIT_ROWS
+from .image import SPLIT_ROWS, TileImage
 from .protocol import (
     A_MT,
     AB_ID,
@@ -301,6 +301,13 @@ ML_DONE = 63
 # (16 slots) the memtile lock of the residual's writers (``loadr_task``, a residual phase's last group: release) and the
 # next one's first access (acquire), one at a time: initially 1, each step's F_LOADR task takes it first
 ML_RES = 62
+
+
+def rows_bytes(image: TileImage) -> int:
+    """(16 slots) The memtile's rows buffer of a design for ``image`` (``DecodeOverlayOperator(rows_bytes=)``): a window per
+    row tile of its layers' widest region (module docstring "Row windows (16 slots)")."""
+    return max((r.n_rt for r in image.regions if r.layer >= 0), default=0) * 4 * WIN_FLOATS
+
 # (8 slots) the main core's activation table (SiLU's, GELU's), its two copies in regions 0, 3 of the helper's memory: the
 # room of a second X object (``ACT8_PAGED``: the second one under the pager's state, a paged design without gather tables)
 ACT8_AT = (0x0800, 0xF9C0)
