@@ -1,3 +1,4 @@
+{% from "artlite/decode/protocol.macros.cc.jinja" import lper %}
 // The slots' gates d = expm1(A softplus(alpha + dt)), beta = sigmoid(beta) from the header's ab (per slot its gdn_in object:
 // alpha HC | beta HC fp32; prm: dt 16 | A 16) into dn at their lanes t0 .. ([lane][d 8 | beta 8] fp32; a branch's slots after
 // the chain's)
@@ -106,11 +107,7 @@ __attribute__((minsize)) void {{ p }}_gbegin(const bfloat16 *__restrict x, int32
     } else if (!(flags & {{ F_MAIN }})) {
         st[{{ G_NSKIP }}] = m[{{ M_SKIP }}];
     } else if (!(flags & {{ F_LOADR }})) {  // (its input objects: of XS / M_SP strips, XS the main core's slots)
-{% if XS == 16 %}
-        const int sp = m[{{ M_SP }}], lper = sp == 1 ? 4 : (sp == 2 ? 3 : (sp == 4 ? 2 : (sp == 8 ? 1 : 0)));
-{% else %}
-        const int sp = m[{{ M_SP }}], lper = sp == 1 ? 3 : (sp == 2 ? 2 : (sp == 4 ? 1 : 0));
-{% endif %}
+        const int sp = m[{{ M_SP }}], lper = {{ lper("sp", XS) }};
         st[{{ G_NSKIP }}] = (m[{{ M_NX }}] + (1 << lper) - 1) >> lper;
     }
 }

@@ -1,3 +1,4 @@
+{% from "artlite/decode/protocol.macros.cc.jinja" import lper %}
 
 // The conv core (``decode.dflash.core``'s docstring). Offsets in bytes: DFlashShape.conv_workspace()
 #define VW(T, off) ((T *)((uint8_t *)ws + (off)))
@@ -45,7 +46,7 @@ __attribute__((minsize)) void {{ p }}_vbegin(const bfloat16 *__restrict x, int32
     } else if (!(flags & {{ F_MAIN }})) {
         st[{{ V_NSKIP }}] = m[{{ M_SKIP }}];
     } else if (!(flags & {{ F_LOADR }})) {  // (its input objects: of 8 / M_SP strips)
-        const int sp = m[{{ M_SP }}], lper = sp == 1 ? 3 : (sp == 2 ? 2 : (sp == 4 ? 1 : 0));
+        const int sp = m[{{ M_SP }}], lper = {{ lper("sp", 8) }};
         st[{{ V_NSKIP }}] = (m[{{ M_NX }}] + (1 << lper) - 1) >> lper;
     }
 }

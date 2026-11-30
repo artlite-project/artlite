@@ -1,3 +1,4 @@
+{% from "artlite/decode/protocol.macros.cc.jinja" import lper %}
 
 // The attention core's workspace (offsets in bytes: decode.attn.Attn.workspace())
 #define AW(T, off) ((T *)((uint8_t *)ws + (off)))
@@ -843,9 +844,9 @@ __attribute__((minsize)) void {{ p }}_abegin(const bfloat16 *__restrict x, int32
         if (!(flags & {{ F_LOADR }})) {  // its input objects (under its norm-weight objects), its tiles
 {% if MOE %}
             // (a combine's objects: whole, a slot's half's partials each)
-            const int nx = m[{{ M_NX }}], S = m[{{ M_NS }}], lper = (flags & {{ F_COMB }}) ? 0 : (S == 1 ? 2 : (S == 2 ? 1 : 0));
+            const int nx = m[{{ M_NX }}], S = m[{{ M_NS }}], lper = (flags & {{ F_COMB }}) ? 0 : ({{ lper("S", 4) }});
 {% else %}
-            const int nx = m[{{ M_NX }}], S = m[{{ M_NS }}], lper = S == 1 ? 2 : (S == 2 ? 1 : 0);
+            const int nx = m[{{ M_NX }}], S = m[{{ M_NS }}], lper = {{ lper("S", 4) }};
 {% endif %}
             st[{{ A_NPS }}] = (flags & {{ F_POST }}) ? 1 : 0;
             st[{{ A_LPER }}] = lper;
