@@ -262,35 +262,55 @@ def _hang(idx: int) -> _native.DispatchError:
 
 
 def test_dispatch_notes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A failure of the main transaction is noted as the main transaction's; a failure of the prologue's dispatch (the
-    code pages) as the prologue's only; the firmware's sentinel as no operation index; a note that cannot be made adds a
-    plain one."""
+    """A failure of the main transaction is noted as the main transaction's; a failure of a blocking prologue dispatch
+    (the code pages, a wake dispatch) as the prologue's only; a failure with the prologue queued ahead of the
+    transaction as both's; the firmware's sentinel as no operation index; a note that cannot be made adds a plain
+    one."""
     class Kernel:
         def __init__(self, fail: dict[int, int]):
-            self.fail, self.runs = fail, []
+            self.fail, self.runs, self.pending = fail, [], None
 
         def dispatch(self, buffer: object, bufs: list, **kw: object) -> None:
             self.runs.append(buffer)
+            pending, self.pending = self.pending, None
+            if pending is not None:  # (a queued transaction's hang shows at the next wait)
+                raise pending
             if len(self.runs) in self.fail:
                 raise _hang(self.fail[len(self.runs)])
 
+        def dispatch_async(self, buffer: object, bufs: list) -> None:
+            self.runs.append(buffer)
+            if len(self.runs) in self.fail:
+                self.pending = _hang(self.fail[len(self.runs)])
+
+    monkeypatch.setattr(portable, "FOREIGN_CONTEXTS", False)
     step = _fake_transaction(_transaction_words(9))
     dev = _fake_device(monkeypatch, Kernel({1: 5}), prologue=False)
     with pytest.raises(_native.DispatchError) as info:
         dev.dispatch(step)
     assert len(info.value.__notes__) == 1 and "a transaction: operations 4 .. 6 of 9" in info.value.__notes__[0]
 
+    monkeypatch.setattr(portable, "WAKE_DISPATCHES", 2)
     dev = _fake_device(monkeypatch, Kernel({1: txn.NO_OP_INDEX}), prologue=True)
-    with pytest.raises(_native.DispatchError) as info:  # (the prologue fails first)
+    dev._last -= overlay.IDLE_S  # (idle: a blocking wake dispatch of the prologue first, which fails)
+    with pytest.raises(_native.DispatchError) as info:
         dev.dispatch(step)
     assert len(info.value.__notes__) == 1
     assert "the prologue's transaction (code pages): 3 operations; the firmware reports no operation index" in \
         info.value.__notes__[0]
 
+    dev = _fake_device(monkeypatch, Kernel({1: 1}), prologue=True)  # (the queued prologue fails)
+    with pytest.raises(_native.DispatchError) as info:
+        dev.dispatch(step)
+    notes = info.value.__notes__
+    assert len(notes) == 2 and "the prologue's transaction (code pages), queued ahead of it: operations 0 .. 2 of 3" \
+        in notes[0] and "a transaction: operations 0 .. 2 of 9" in notes[1]
+
     dev = _fake_device(monkeypatch, Kernel({2: 1}), prologue=True)  # (the prologue passes, the main one fails)
     with pytest.raises(_native.DispatchError) as info:
         dev.dispatch(step)
-    assert len(info.value.__notes__) == 1 and "a transaction: operations 0 .. 2 of 9" in info.value.__notes__[0]
+    notes = info.value.__notes__
+    assert len(notes) == 2 and "queued ahead of it" in notes[0] and "a transaction: operations 0 .. 2 of 9" in notes[1]
 
     dev = _fake_device(monkeypatch, Kernel({1: 2}), prologue=False)
     with pytest.raises(_native.DispatchError) as info:
