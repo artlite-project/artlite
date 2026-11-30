@@ -21,6 +21,7 @@ panels of rms(x) ffn_norm; XF: the FFN's input x as bf16 rows):
 The buffers are the chunk's, shared by the visits (one visit's block in flight). ``cap``: chunks per column at most
 (a chunk of ``max(sizes)`` tokens: ceil((E + max_t k / CHUNK) / COLS))."""
 
+import functools
 from collections.abc import Callable
 
 import numpy as np
@@ -163,16 +164,22 @@ class InkMoE:
     # ------------------------------------------------------------------
 
     def logits(self, L: int, *, n: int, t: int, dev: object) -> np.ndarray:
-        """The n valid tokens' router logits (n, E) fp32: the sums of x hi's (LG) and x lo's (LG2), rows of the router's
-        layout at sub-chunks of t."""
+        """The n valid tokens' router logits (n, E) fp32: the sums of x hi's (LG) and x lo's (LG2), ``host_route``'s."""
+        (hi, lo), lay = self._router_rows(L, n=n, t=t, dev=dev)
+        c0, per = lay["col0"], lay["per_col"]
+        a, b = (r.reshape(n, COLS, lay["pitch"])[:, :, c0:c0 + per] for r in (hi, lo))
+        return (a + b).reshape(n, self.E)
+
+    def _router_rows(self, L: int, *, n: int, t: int, dev: object) -> tuple[list[np.ndarray], dict[str, int]]:
+        """The n valid tokens' router rows (n, row) fp32 of x hi (LG) and x lo (LG2), and where their logits lie
+        (``moe.route.top_k_bias``' layout: the router's layout at sub-chunks of t)."""
         lay = self.router(L, t).layout
         rb = 2 * lay.N
-        o, per = lay.off["router"] // 2, self.E // COLS
-        out = []
+        rows = []
         for name in ("LG", "LG2"):
             dev.fetch(name, 0, n * rb)
-            out.append(dev.view(name)[:n * rb].view(np.float32).reshape(n, COLS, lay.pitch // 2)[:, :, o:o + per])
-        return (out[0] + out[1]).reshape(n, self.E)
+            rows.append(dev.view(name)[:n * rb].view(np.float32).reshape(n, -1))
+        return rows, {"E": self.E, "per_col": self.E // COLS, "pitch": lay.pitch // 2, "col0": lay.off["router"] // 2}
 
     def host_route(self, L: int, *, n: int, T: int, t: int, xf: str, dev: object, lib: object,
                    buf: Callable[[str], tuple[str, int]] | None = None) -> MP.Plan:
@@ -180,12 +187,17 @@ class InkMoE:
         docstring's step 2): the gathered norm reads XF's rows (``xf``: its buffer). ``buf``: a buffer name's device
         buffer and offset (the prefill's pooled buffers)."""
         bias, dsc, gsc = self.tab[L]
-        ids, wts = top_k_bias(self.logits(L, n=n, t=t, dev=dev), self.K, bias, dsc)
-        plan = MP.Plan.of(ids.astype(np.int32), cap=self.cap, E=self.E)
+        (hi, lo), lay = self._router_rows(L, n=n, t=t, dev=dev)
+        ids, wts = top_k_bias(hi, self.K, bias, dsc, lo=lo, **lay)
+        plan = MP.Plan.of(ids, cap=self.cap, E=self.E)
+
+        @functools.cache
+        def base(name: str) -> int:
+            b, o = buf(name) if buf is not None else (name, 0)
+            return txn.device_address(dev.buffers[b], o, lib._ctx)
 
         def addr(name: str, off: int = 0) -> int:
-            b, o = buf(name) if buf is not None else (name, 0)
-            return txn.device_address(dev.buffers[b], o + off, lib._ctx)
+            return base(name) + off
 
         g = self.gnorm
         px = addr(xf) + 2 * self.H * np.arange(T, dtype=np.int64)

@@ -109,13 +109,20 @@ def route(logits: np.ndarray, k: int, cols: int, gating: str = "softmax") -> tup
     return ids, w, deal(sorted({int(e) for e in ids.reshape(-1)}), cols)
 
 
-def top_k_bias(logits: np.ndarray, k: int, bias: np.ndarray, dscale: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """``render(units=)``'s top k of each slot's fp32 logits (S, E): (ids (S, k): the k largest float(sigmoid(l)) + bias,
-    ties to the lower id; weights (S, k), float64: sigmoid(l) / (their sum + 1e-20) times dscale of the expert)
-    (``_native.moe_route_bias``: the prefill's routing per visit)."""
+def top_k_bias(logits: np.ndarray, k: int, bias: np.ndarray, dscale: np.ndarray, *, lo: np.ndarray | None = None,
+               E: int = 0, per_col: int = 0, pitch: int = 0, col0: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    """``render(units=)``'s top k of each token's fp32 logits: (T, E), or rows of the router GEMM's layout (expert e at
+    col0 + (e / per_col) pitch + e % per_col of its row; ``lo``: rows of the same layout added to them, Inkling's router
+    against x hi and x lo). (ids (T, k): the k largest float(sigmoid(l)) + bias, ties to the lower id; weights (T, k),
+    float64: sigmoid(l) / (their sum + 1e-20) times dscale of the expert) (``_native.moe_route_bias``: the prefill's
+    routing per visit; a NaN logit raises)."""
     lg = np.ascontiguousarray(logits, np.float32)
-    ids, w = np.empty((lg.shape[0], k), np.int32), np.empty((lg.shape[0], k), np.float64)
-    _native.moe_route_bias(lg, np.ascontiguousarray(bias, np.float32), np.ascontiguousarray(dscale, np.float64), ids, w)
+    T, row = lg.shape
+    E = E or row
+    flat = [None if x is None else np.ascontiguousarray(x, np.float32).reshape(-1)[col0:] for x in (lg, lo)]
+    ids, w = np.empty((T, k), np.int32), np.empty((T, k), np.float64)
+    _native.moe_route_bias(*flat, T, row, per_col or E, pitch, E, np.ascontiguousarray(bias, np.float32),
+                           np.ascontiguousarray(dscale, np.float64), ids, w)
     return ids, w
 
 

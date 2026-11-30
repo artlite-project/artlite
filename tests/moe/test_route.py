@@ -4,7 +4,7 @@ union over the columns, the control packets of a column's items."""
 import numpy as np
 import pytest
 
-from artlite import txn
+from artlite import _native, txn
 from artlite.decode.model import ModelOverlay
 from artlite.moe import route as MR
 from artlite.operators.design import COLS
@@ -88,6 +88,25 @@ def test_top_k_bias(n: int) -> None:
     for s in range(16):
         top = np.argsort(-keys[s].astype(np.float64), kind="stable")[:8]
         assert ids[s].tolist() == top.tolist()
+
+
+@pytest.mark.parametrize("n", [16, 5000])
+def test_top_k_bias_rows(n: int) -> None:
+    """The routing of the router GEMM's rows of x hi and of x lo (``top_k_bias``' layout: a column's 16 experts in rows
+    of a pitch, from col0; Inkling's prefill) = the routing of their sums as (n, E) logits, bit for bit (5000 tokens:
+    its threads); a NaN logit raises."""
+    rng = np.random.default_rng(2)
+    pitch, col0, per, E = 40, 8, 16, 128
+    hi, lo = (rng.standard_normal((n, COLS, pitch)).astype(np.float32) * 2 for _ in range(2))
+    bias = rng.standard_normal(E).astype(np.float32) * 0.1
+    dsc = rng.uniform(0.5, 2, E)
+    want = MR.top_k_bias((hi + lo)[:, :, col0:col0 + per].reshape(n, E), 8, bias, dsc)
+    rows = {"lo": lo.reshape(n, -1), "E": E, "per_col": per, "pitch": pitch, "col0": col0}
+    got = MR.top_k_bias(hi.reshape(n, -1), 8, bias, dsc, **rows)
+    assert np.array_equal(got[0], want[0]) and np.array_equal(got[1], want[1])
+    lo[n - 1, COLS - 1, col0 + 5] = np.nan
+    with pytest.raises(_native.Error, match="NaN"):
+        MR.top_k_bias(hi.reshape(n, -1), 8, bias, dsc, **rows | {"lo": lo.reshape(n, -1)})
 
 
 def test_check_route() -> None:

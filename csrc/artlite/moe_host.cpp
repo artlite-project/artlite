@@ -6,6 +6,7 @@
 #include <immintrin.h>
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -173,32 +174,47 @@ void route_rows_avx512(const float* logits, int64_t t0, int64_t t1, int64_t row,
   }
 }
 
-// moe_route_bias's tokens t0 .. t1: per token sigmoid(l) of its E logits in double (e = e^-|l| by exp_nonpos: 1 / (1 + e)
-// or e / (1 + e)), the keys float(sigmoid) + bias, their k largest as route_rows_avx512's (the k-th largest lane maximum
-// bounds them, the keys >= it compressed in id order, an insertion sort: ties to the lower id)
-void route_bias_rows(const float* logits, int64_t t0, int64_t t1, int E, int k, const float* bias, const double* dscale,
-                     int32_t* ids, double* weights) {
-  const int nv = E / 16;
+// moe_route_bias's tokens t0 .. t1 (false: one has a NaN logit): per token its E logits (16 a vector, lo's added),
+// sigmoid(l) in double (e = e^-|l| by exp_nonpos: 1 / (1 + e) or e / (1 + e)), the keys float(sigmoid) + bias, their k
+// largest as route_rows_avx512's (the k-th largest lane maximum bounds them, the keys >= it compressed in id order, an
+// insertion sort: ties to the lower id)
+bool route_bias_rows(const float* logits, const float* lo, int64_t t0, int64_t t1, int64_t row, int per_col,
+                     int64_t pitch, int E, int k, const float* bias, const double* dscale, int32_t* ids,
+                     double* weights) {
+  const int nv = E / 16, vpc = per_col / 16;
   const __m512i lane = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
-  const __m512d one = _mm512_set1_pd(1.0);
+  const __m512d one = _mm512_set1_pd(1.0), zero = _mm512_setzero_pd();
   alignas(64) double sg[512];
   alignas(64) float cv[512 + 16];
   alignas(64) int32_t ci[512 + 16];
   __m512 v[32];
+  constexpr int64_t kAhead = 8;  // (tokens prefetched ahead, as route_rows_avx512's)
   for (int64_t t = t0; t < t1; t++) {
-    const float* p = logits + t * E;
-    for (int j = 0; j < 2 * nv; j++) {  // (8 logits a step: sigmoid in double)
-      const __m512d l = _mm512_cvtps_pd(_mm256_loadu_ps(p + 8 * j));
-      const __m512d e = exp_nonpos(_mm512_sub_pd(_mm512_setzero_pd(), _mm512_abs_pd(l)));
-      const __m512d r = _mm512_div_pd(one, _mm512_add_pd(one, e));
-      const __mmask8 neg = _mm512_cmp_pd_mask(l, _mm512_setzero_pd(), _CMP_LT_OQ);
-      _mm512_store_pd(sg + 8 * j, _mm512_mask_mul_pd(r, neg, r, e));
-    }
-    for (int j = 0; j < nv; j++) {  // (the keys; +0: -0 as +0)
+    const float* p = logits + t * row;
+    const float* q = lo ? lo + t * row : nullptr;
+    if (t + kAhead < t1)
+      for (int j = 0; j < nv; j++) {
+        const int64_t o = kAhead * row + (j / vpc) * pitch + (j % vpc) * 16;
+        _mm_prefetch(reinterpret_cast<const char*>(p + o), _MM_HINT_T0);
+        if (q) _mm_prefetch(reinterpret_cast<const char*>(q + o), _MM_HINT_T0);
+      }
+    __mmask16 nan = 0;
+    for (int j = 0; j < nv; j++) {
+      const int64_t o = (j / vpc) * pitch + (j % vpc) * 16;
+      const __m512 l = q ? _mm512_add_ps(_mm512_loadu_ps(p + o), _mm512_loadu_ps(q + o)) : _mm512_loadu_ps(p + o);
+      nan |= _mm512_cmp_ps_mask(l, l, _CMP_UNORD_Q);
+      for (int h = 0; h < 2; h++) {  // (8 logits a step: sigmoid in double)
+        const __m512d d = _mm512_cvtps_pd(h ? _mm512_extractf32x8_ps(l, 1) : _mm512_castps512_ps256(l));
+        const __m512d e = exp_nonpos(_mm512_sub_pd(zero, _mm512_abs_pd(d)));
+        const __m512d r = _mm512_div_pd(one, _mm512_add_pd(one, e));
+        _mm512_store_pd(sg + 16 * j + 8 * h, _mm512_mask_mul_pd(r, _mm512_cmp_pd_mask(d, zero, _CMP_LT_OQ), r, e));
+      }
+      // (the keys; +0: -0 as +0)
       const __m512 s = _mm512_castps256_ps512(_mm512_cvtpd_ps(_mm512_load_pd(sg + 16 * j)));
       const __m512 key = _mm512_insertf32x8(s, _mm512_cvtpd_ps(_mm512_load_pd(sg + 16 * j + 8)), 1);
       v[j] = _mm512_add_ps(_mm512_add_ps(key, _mm512_loadu_ps(bias + 16 * j)), _mm512_setzero_ps());
     }
+    if (nan) return false;
     __m512 m[32];  // (a max tree)
     for (int j = 0; j < nv; j++) m[j] = v[j];
     for (int w = nv; w > 1;) {
@@ -241,6 +257,17 @@ void route_bias_rows(const float* logits, int64_t t0, int64_t t1, int E, int k, 
       weights[t * k + j] = e[j] / s * dscale[ti[j]];
     }
   }
+  return true;
+}
+
+// fn(t0, t1) over n tokens: in threads of at least `least` tokens (at most half the hardware threads), else at once
+template <class F>
+void in_threads(int64_t n, int64_t least, const F& fn) {
+  const int64_t nt = std::min<int64_t>(n / least, std::max(1u, std::thread::hardware_concurrency() / 2));
+  if (nt <= 1) return fn(0, n);
+  std::vector<std::thread> ts;
+  for (int64_t t = 0; t < nt; t++) ts.emplace_back(fn, n * t / nt, n * (t + 1) / nt);
+  for (auto& t : ts) t.join();
 }
 
 void route_rows(const float* logits, int64_t t0, int64_t t1, int64_t row, int per_col, int64_t pitch, int E, int k,
@@ -257,32 +284,22 @@ void moe_route(const float* logits, int64_t n, int64_t row, int per_col, int64_t
                int32_t* ids, float* weights) {
   if (k < 1 || k > E || E % per_col) throw Error(std::format("moe_route: k {} of E {} ({} per column)", k, E, per_col));
   // (threads of 4096 tokens at least: the vector path takes ~0.16 us per token, a thread's start ~0.1 ms)
-  const int64_t nt = std::min<int64_t>(n / 4096, std::max(1u, std::thread::hardware_concurrency() / 2));
-  if (nt <= 1) {
-    route_rows(logits, 0, n, row, per_col, pitch, E, k, sigmoid, ids, weights);
-    return;
-  }
-  std::vector<std::thread> ts;
-  for (int64_t t = 0; t < nt; t++)
-    ts.emplace_back(route_rows, logits, n * t / nt, n * (t + 1) / nt, row, per_col, pitch, E, k, sigmoid, ids, weights);
-  for (auto& t : ts) t.join();
+  in_threads(n, 4096, [&](int64_t t0, int64_t t1) {
+    route_rows(logits, t0, t1, row, per_col, pitch, E, k, sigmoid, ids, weights);
+  });
 }
 
-void moe_route_bias(const float* logits, int64_t n, int E, int k, const float* bias, const double* dscale, int32_t* ids,
-                    double* weights) {
-  if (k < 1 || k > 16 || k > E || E % 16 || E > 512) throw Error(std::format("moe_route_bias: k {} of E {}", k, E));
-  for (int64_t i = 0; i < n * E; i++)
-    if (std::isnan(logits[i])) throw Error("moe_route_bias: a NaN logit");
-  // (threads of 2048 tokens at least: ~0.15 us a token, a thread's start ~0.1 ms)
-  const int64_t nt = std::min<int64_t>(n / 2048, std::max(1u, std::thread::hardware_concurrency() / 2));
-  if (nt <= 1) {
-    route_bias_rows(logits, 0, n, E, k, bias, dscale, ids, weights);
-    return;
-  }
-  std::vector<std::thread> ts;
-  for (int64_t t = 0; t < nt; t++)
-    ts.emplace_back(route_bias_rows, logits, n * t / nt, n * (t + 1) / nt, E, k, bias, dscale, ids, weights);
-  for (auto& t : ts) t.join();
+void moe_route_bias(const float* logits, const float* lo, int64_t n, int64_t row, int per_col, int64_t pitch, int E,
+                    int k, const float* bias, const double* dscale, int32_t* ids, double* weights) {
+  if (k < 1 || k > 16 || k > E || E > 512 || per_col < 16 || per_col % 16 || E % per_col)
+    throw Error(std::format("moe_route_bias: k {} of E {} ({} per column)", k, E, per_col));
+  std::atomic<bool> nan = false;
+  // (threads of 1024 tokens at least: ~0.3 us a token whose logits come from DRAM; the threads overlap those reads:
+  // 8192 tokens took 2.6 ms in one thread, 0.6 ms in 8)
+  in_threads(n, 1024, [&](int64_t t0, int64_t t1) {
+    if (!route_bias_rows(logits, lo, t0, t1, row, per_col, pitch, E, k, bias, dscale, ids, weights)) nan = true;
+  });
+  if (nan) throw Error("moe_route_bias: a NaN logit");
 }
 
 void moe_plan(const int32_t* ids, int64_t n, int k, int E, int cols, int cap, int chunk, int32_t* experts,
