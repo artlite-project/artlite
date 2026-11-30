@@ -272,9 +272,10 @@ class NpuInkling(OverlayModel):
         else:
             self._dispatch(lambda: d.block(anchor, P, meanwhile=meanwhile))
         self.stale()
-        out = self.chain.walk(d.screened(), d.h(), d.jh_rows(), ctx[0], token, min(k, SLOTS - 1), set(self.eos_token_ids))
-        chains = list(self.chain.chains)  # (the drafts that pay at the model's step times: ``SpeculativeMixin._keep``;
-        # an MoE's slots each route to different experts)
+        out, chains = self.chain.walk(d.screened(), d.h(), d.jh_rows(), ctx[0], token, min(k, SLOTS - 1),
+                                      set(self.eos_token_ids))
+        # (the drafts that pay at the model's step times: ``SpeculativeMixin._keep``; an MoE's slots each route to
+        # different experts)
         if out:
             self._shadow.append((P + 1, list(out), chains))
         out = out[:next((i for i in range(len(out)) if not self._keep(chains[i], i)), len(out))]

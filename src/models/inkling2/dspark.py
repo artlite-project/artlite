@@ -635,7 +635,6 @@ class MarkovChain:
             self.who = np.asarray(t.raw).view(bfloat16).reshape(t.rows, t.cols).astype(np.float32)
             self.bho = tensor_f32(gguf, "dspark_hidden_out.bias")
         self.gguf, self.cfg, self.screen, self.fb = gguf, cfg, screen, fb
-        self.chains: list[float] = []  # (``walk``: per draft its chain's probability)
 
     def resident(self) -> None:
         """markov_w1's pages read ahead (a row per draft; markov_w2's: a row per candidate)."""
@@ -650,29 +649,31 @@ class MarkovChain:
         return self.bj + np.vecdot(self.wf, f_rnn)
 
     def walk(self, screened: np.ndarray, h: np.ndarray, jh: np.ndarray, fc: np.ndarray, anchor: int, n: int,
-             stop: set[int] | frozenset[int] = frozenset()) -> list[int]:
-        """Up to n drafts after the anchor token, ending with a token of ``stop``: screened (rows, vocab) the block's
-        screened logits, h (rows, hidden) its rows normed, jh (rows, 3 rank) their jh outputs (row i + 1 guesses draft
-        i), fc the round's ``context``; ``chains``: per draft the probability of its chain (each draft's softmax over
-        its candidates, softcapped)."""
+             stop: set[int] | frozenset[int] = frozenset()) -> tuple[list[int], list[float]]:
+        """Up to n drafts after the anchor token, ending with a token of ``stop``, and per draft the probability of its
+        chain (each draft's softmax over its candidates, softcapped): screened (rows, vocab) the block's screened
+        logits, h (rows, hidden) its rows normed, jh (rows, 3 rank) their jh outputs (row i + 1 guesses draft i), fc the
+        round's ``context``. Its matrix-vector products are not BLAS calls either (``context``)."""
         R, cap, sc = self.cfg.rank, self.cfg.softcap, self.screen
         nv = len(self.fb)
         ctx = fc + jh[1:n + 1]
         state, prev = np.zeros(R, np.float32), anchor
-        out, self.chains, chain = [], [], 1.0
+        est, biased = np.empty(nv, np.float32), np.empty(nv, np.float32)  # (a row's estimates, plus the bias)
+        out, chains, chain = [], [], 1.0
         for i in range(n):
             w1 = self.gguf.rows("markov_w1.weight", [prev], prefetch=False)[0]
-            raw = ctx[i] + self.ws @ state + self.wp @ w1
+            raw = ctx[i] + np.vecdot(self.ws, state) + np.vecdot(self.wp, w1)
             gate = 1 / (1 + np.exp(-raw[:R]))
             state = (gate * state + (1 - gate) * np.tanh(raw[R:2 * R])).astype(np.float32)
             lat = np.tanh(raw[2 * R:])
-            est = screened[i + 1, :nv].astype(np.float32) * sc.scale[:nv]
-            c = np.union1d(_native.top_logits(est, self.CAND)[1], _native.top_logits(est + self.fb, self.CAND)[1])
+            _native.screen_dense(screened[i + 1, :nv].view(np.uint16), sc.scale[:nv], np.inf, est)
+            np.add(est, self.fb, out=biased)
+            c = np.union1d(_native.top_logits(est, self.CAND)[1], _native.top_logits(biased, self.CAND)[1])
             if self.who is not None:  # (unsloth's form: the latent's projection added to the head's input)
-                col = sc.exact(c.astype(np.int64), (h[i + 1] + self.who @ lat + self.bho).astype(np.float32))
+                col = sc.exact(c.astype(np.int64), (h[i + 1] + np.vecdot(self.who, lat) + self.bho).astype(np.float32))
             else:  # (mainline: the candidates' markov_w2 rows, its bias fb)
                 w2 = self.gguf.rows("markov_w2.weight", c, prefetch=False)
-                col = sc.exact(c.astype(np.int64), h[i + 1]) + w2 @ lat + self.fb[c]
+                col = sc.exact(c.astype(np.int64), h[i + 1]) + np.vecdot(w2, lat) + self.fb[c]
             if cap:
                 col = np.tanh(col / cap) * cap
             a = int(np.argmax(col))
@@ -680,10 +681,10 @@ class MarkovChain:
             chain *= float(1 / e.sum())
             prev = int(c[a])
             out.append(prev)
-            self.chains.append(chain)
+            chains.append(chain)
             if prev in stop:
                 break
-        return out
+        return out, chains
 
 
 __all__ = ["INJ", "DSparkOverlay", "MarkovChain"]

@@ -742,10 +742,13 @@ class ModelOverlay:
                 self._transaction(self._key(S, logits, subs, b))
 
     def patch_ahead(self, S: int, p: int) -> None:
-        """Patch the step of S slots at p (with logits) while another hardware context's dispatch runs (a drafter's, before the
-        round's step): that step's ``_run`` then patches nothing, unless what ``_set_position`` reads changed meanwhile."""
+        """Patch the step of S slots at p (with logits) and write its phases' metadata objects (``_metas``) while another
+        hardware context's dispatch runs (a drafter's, before the round's step): that step's ``_run`` then patches
+        nothing, unless what ``_set_position`` reads changed meanwhile."""
         if p + S > self.max_positions:
             return
+        if self._metas_s != (S, self.start):
+            self._metas(S)
         subs = self.subs(p, S)
         key = self._key(S, True, subs)
         st, once = self._transaction(key), self._once_t

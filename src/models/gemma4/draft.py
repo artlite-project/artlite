@@ -484,9 +484,9 @@ class GemmaDraft:
             a = ov.kv_base(src, h) + ov.v_offset(0 if self.image.swa[L] else 1, pos - 1) if rec[src] else \
                 ov.ring(src, h) + ((pos - 1) >> 3 & 1) * T
             ov._bd_words(self._tr.words, np.array([at]), np.array([kv0 + a]), np.array([T]))
-        for (L, h), off in self.att.items():
-            act[off:off + 4 * META].view(np.int32)[M_ATREC] = int(rec[self.src[L]])
-            dev.flush("DACT", off, 4 * META)
+        words = np.array([off // 4 + M_ATREC for off in self.att.values()], np.int64)
+        act.view(np.int32)[words] = [int(rec[self.src[L]]) for L, _ in self.att]
+        dev.flush_lines("DACT", 4 * words)
         self._tkey = key
         return True
 

@@ -906,15 +906,15 @@ class InklingOverlay(AttentionOverlay):
         self._counts = counts, pos  # (``_patch_more``'s)
         if not super()._set_parts(st, parts, ahead):
             return False
-        act = self.dev.view("ACT")
+        act, words = self.dev.view("ACT").view(np.int32), []
         for v, s in changed:
             ne, nt = skips.get((self.uses[v].kind, s), (0, 0))
             for h in range(self.kv_heads):
-                off = self.att_reg[(v, h)] + (SLOTS + s) * XB
-                m = act[off:off + 4 * META].view(np.int32)
-                m[M_EGRP], m[M_EGA], m[M_ETAIL] = ne, self.G, nt
-                self.dev.flush("ACT", off, 4 * META)
+                w = (self.att_reg[(v, h)] + (SLOTS + s) * XB) // 4
+                act[w + M_EGRP], act[w + M_EGA], act[w + M_ETAIL] = ne, self.G, nt
+                words += [w + M_EGRP, w + M_EGA, w + M_ETAIL]
             self._eskip[(v, s)] = (ne, nt)
+        self.dev.flush_lines("ACT", 4 * np.array(words, np.int64))  # (the words' lines in one call)
         return True
 
     def _ink_fills(self, st: StepPlan) -> SimpleNamespace:
@@ -1008,20 +1008,22 @@ class InklingOverlay(AttentionOverlay):
             # leave as they find it and the mixes' sums of squares read; a step of other slots put values there)
             for b in range(SA_SLOTS):
                 act[self.sa + b * ST + 4 * H * sp:self.sa + (b + 1) * ST] = 0
+            self.dev.flush("ACT", self.sa, SA_SLOTS * ST)
             self._sa_sp = sp
-        for b, slot in enumerate(slots):
-            xs = np.zeros((self.state_k(sp) // 8, sp, 8), np.float32)
-            xs[:H // 8] = x[b].reshape(sp, H // 8, 8).transpose(1, 0, 2)
-            act[self.sa + slot * ST:self.sa + (slot + 1) * ST] = xs.reshape(-1).view(np.uint8)
-        self.dev.flush("ACT", self.sa, SA_SLOTS * ST)
+        for b, slot in enumerate(slots):  # (the states' hidden parts, flushed alone)
+            xs = act[self.sa + slot * ST:self.sa + slot * ST + 4 * H * sp].view(np.float32).reshape(H // 8, sp, 8)
+            xs[:] = x[b].reshape(sp, H // 8, 8).transpose(1, 0, 2)
+            self.dev.flush("ACT", self.sa + slot * ST, 4 * H * sp)
+        # (the F_LOADR objects of the loads' slots: per column the first len(loads) sp, flushed alone)
+        rows = len(loads) * sp
         lr = act[self.loadr:self.loadr + COLS * self.LOADS * SLOTS * XB].reshape(COLS, self.LOADS * SLOTS, XB)
-        for b, idx in enumerate(loads):
-            for s in range(sp):
-                m = np.zeros(META, np.int32)
-                m[M_FLAGS], m[M_SLOT], m[M_INKN] = F_LOADR | F_MAIN, s, idx
-                lr[:, b * sp + s, :4 * META] = m.view(np.uint8)
-                lr[:, b * sp + s, 4 * META:4 * META + 4 * h8] = x[b, s].reshape(COLS, h8).view(np.uint8)
-        self.dev.flush("ACT", self.loadr, COLS * self.LOADS * SLOTS * XB)
+        m = np.zeros((rows, META), np.int32)
+        m[:, M_FLAGS], m[:, M_SLOT], m[:, M_INKN] = F_LOADR | F_MAIN, np.tile(np.arange(sp), len(loads)), \
+            np.repeat(loads, sp)
+        lr[:, :rows, :4 * META] = m.view(np.uint8)
+        lr[:, :rows, 4 * META:4 * META + 4 * h8] = x.reshape(rows, COLS, h8).transpose(1, 0, 2).view(np.uint8)
+        for c in range(COLS):
+            self.dev.flush("ACT", self.loadr + c * self.LOADS * SLOTS * XB, rows * XB)
         L = self.layer(v)
         parts = []
         if vis.queries:
