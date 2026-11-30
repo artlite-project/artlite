@@ -439,6 +439,10 @@ class OverlayModel(SpeculativeMixin, NpuModel):
         self._set_state(state)
         self.position = position
 
+    @property
+    def record_bytes(self) -> float:
+        return sum(len(offs) * gb / pg for ov in self._overlays() for offs, gb, pg in ov.cache_rows())
+
     @alone
     def read_records(self, start: int, end: int) -> list[HostRecords]:
         return [ov.read_records(start, end) for ov in self._overlays()]

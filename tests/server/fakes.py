@@ -331,6 +331,8 @@ class FakeNpu(NpuModel):
                 "the caches hold another sequence than the checkpoint's"
         self.position, self.seq = position, self.seq[:position]
 
+    record_bytes = 8.0  # (``read_records``' token ids)
+
     def read_records(self, start: int, end: int) -> list[HostRecords]:
         self.calls.append(("read", start, end))
         return [HostRecords(start, end, [(1, np.array(self.seq[start:end], np.int64).view(np.uint8).reshape(1, -1, 8))])]

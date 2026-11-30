@@ -139,6 +139,19 @@ def test_ram_limit() -> None:
         assert r["timings"]["cache_n"] == at and ("write", 2, at) in npu.calls
 
 
+@pytest.mark.parametrize("exact", [True, False], ids=["recurrent", "rewinds"])
+def test_futile_save(exact: bool) -> None:
+    """A sequence that the RAM limit would drop at once is not saved (no records read): its records exceed RAM, and so
+    does a recurrent model's first checkpoint with the records before it."""
+    with served(exact=exact, cache={"cache_ram": 300}) as (model, npu, engine, client):
+        a, b = model.encode(words(40, "a")), model.encode(words(30, "b"))
+        npu.replies = [["r1"], ["r2"]]
+        complete(client, a)
+        complete(client, b)
+        assert not [c for c in npu.calls if c[0] == "read"] and not engine.cache.entries
+        assert engine.cached == npu.seq[:npu.position]
+
+
 def test_checkpoints_per_sequence() -> None:
     """At most ``checkpoints`` per conversation: the oldest go, the lowest (its first user message) stays."""
     with served(exact=True, turns=TURNS, cache={"checkpoints": 3}) as (model, npu, engine, client):

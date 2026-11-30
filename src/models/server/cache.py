@@ -29,7 +29,8 @@ stays). A model that rewinds takes one at a saved sequence's end only (exact the
 Memory: the saved records and every checkpoint (Qwen3.6-35B-A3B: 17.6 KB of records per position, 80 MB per
 checkpoint) within ``ram`` bytes (< 0: no limit; 0: nothing saved, the device's checkpoints only): the least recently
 used entry is cut back to its first checkpoint (the prefix later sessions share), then dropped; the device's own
-checkpoints go last.
+checkpoints go last. A sequence that this would drop at once, or cut back to what RAM holds already, is not saved
+(Inkling 2 Mini at 35K positions with 512 MB: ~1 GB of records copied for nothing, 0.4 s, at every switch).
 """
 
 import logging
@@ -37,6 +38,8 @@ import time
 from dataclasses import dataclass, field
 
 import numpy as np
+
+from artlite.decode.model import nbytes_of
 
 from ..npu_model import Checkpoint, NpuModel
 from ..sequence import Sequence
@@ -62,6 +65,17 @@ def _cut(segments: list[list], n: int) -> list[list]:
     if out and out[-1][0].end > n:
         out[-1] = [r.cut(n) for r in out[-1]]
     return out
+
+
+def _held(*entries: "Entry") -> int:
+    """Host memory of entries (records and checkpoints shared by them counted once)."""
+    seen: dict[int, int] = {}
+    for e in entries:
+        for seg in e.segments:
+            seen.update((id(r), r.nbytes) for r in seg)
+        seen.update((id(c), c.nbytes) for c in e.checkpoints.values())
+        seen.update((id(x), x.nbytes) for x in e.logits.values())
+    return sum(seen.values())
 
 
 @dataclass(eq=False)
@@ -102,6 +116,7 @@ class PromptCache:
         self.turn, self.user_turn = turn, user_turn
         self.active = Entry()
         self.entries: list[Entry] = []  # (the others, saved: least recently used first)
+        self._checkpoint_bytes = 0  # (the last checkpoint's: ``_kept``)
 
     @property
     def tokens(self) -> list[int] | Sequence:
@@ -110,13 +125,7 @@ class PromptCache:
 
     def nbytes(self) -> int:
         """Host memory the cache holds (records and checkpoints shared by entries counted once)."""
-        seen: dict[int, int] = {}
-        for e in (self.active, *self.entries):
-            for seg in e.segments:
-                seen.update((id(r), r.nbytes) for r in seg)
-            seen.update((id(c), c.nbytes) for c in e.checkpoints.values())
-            seen.update((id(x), x.nbytes) for x in e.logits.values())
-        return sum(seen.values())
+        return _held(self.active, *self.entries)
 
     # ------------------------------------------------------------------
     # A prompt
@@ -187,9 +196,11 @@ class PromptCache:
     def _freeze(self, n: int) -> Entry | None:
         """Before the device keeps only positions 0 .. n - 1 of its sequence: a copy of it stays in RAM (returned) when
         RAM would hold more than MIN_SAVE positions past n - the device's sequence itself, the records RAM lacks
-        saved when more than MIN_SAVE, else what RAM holds of it."""
+        saved when RAM keeps more than MIN_SAVE positions of it past what it holds (``_kept``), else what RAM holds of
+        it."""
         act = self.active
-        if len(act.tokens) - max(n, act.valid) > MIN_SAVE and self._save():
+        if self._kept(n) - max(n, act.valid) > MIN_SAVE:
+            self._save()
             out = act
         elif act.valid - n > MIN_SAVE:
             out = act.branch(act.valid)
@@ -198,10 +209,24 @@ class PromptCache:
         self.entries.append(out)
         return out
 
-    def _save(self) -> bool:
-        """The device's sequence into RAM: the records RAM lacks and a checkpoint at its end (False: saving is off)."""
-        if self.ram == 0:
-            return False
+    def _kept(self, n: int) -> int:
+        """The positions of the device's sequence that RAM would keep if it were saved now, before the device keeps
+        its first n alone: all of them within ``ram``, else those of its first checkpoint (``_fit``: a recurrent
+        model's, when the device does not keep that one and it fits), else none. Estimated: the records of the
+        positions RAM lacks (``NpuModel.record_bytes``), a checkpoint at the end as large as the last one."""
+        act, end = self.active, len(self.active.tokens)
+        if self.ram <= 0:
+            return end if self.ram < 0 else 0
+        bpp = self.npu.record_bytes
+        if _held(act) + (end - act.valid) * bpp + (0 if end in act.checkpoints else self._checkpoint_bytes) <= self.ram:
+            return end
+        low = min(act.checkpoints, default=end)
+        if not self.npu.recurrent or not n < low < end:
+            return 0
+        return low if low * bpp + act.checkpoints[low].nbytes + nbytes_of(act.logits.get(low)) <= self.ram else 0
+
+    def _save(self) -> None:
+        """The device's sequence into RAM: the records RAM lacks and a checkpoint at its end."""
         npu, act = self.npu, self.active
         t0 = time.perf_counter()
         n = len(act.tokens)
@@ -212,7 +237,6 @@ class PromptCache:
             self._add(act, npu.checkpoint())
         log.info("prompt cache: a %d-token sequence saved (%.2f GB of records in %.2f s)", n,
                  sum(r.nbytes for r in seg) / 1e9, time.perf_counter() - t0)
-        return True
 
     # ------------------------------------------------------------------
     # During and after a prompt
@@ -280,6 +304,7 @@ class PromptCache:
     def _add(self, e: Entry, cp: Checkpoint) -> None:
         """A checkpoint of entry e (beyond ``checkpoints`` of them: its oldest but the lowest go)."""
         e.checkpoints[cp.position] = cp
+        self._checkpoint_bytes = cp.nbytes
         while len(e.checkpoints) > max(self.max_checkpoints, 1):
             low = min(e.checkpoints)
             old = next(p for p in e.checkpoints if p != low)

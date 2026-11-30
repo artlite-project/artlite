@@ -165,6 +165,12 @@ class NpuModel:
         lands on (a multiple of ``group``; of a recurrent model: 0, a new sequence)."""
         raise NotImplementedError
 
+    @property
+    def record_bytes(self) -> float:
+        """Bytes of ``read_records``' copies per position (whole groups aside): what a prompt cache's RAM holds per
+        position of a saved sequence."""
+        raise NotImplementedError
+
     def read_records(self, start: int, end: int) -> "list[HostRecords]":
         """Host copies of the KV caches' records of positions start .. end - 1 (whole groups; one per cache: the
         model's, a drafter's)."""
