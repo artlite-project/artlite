@@ -30,7 +30,8 @@ A block of 4 rows (the trained block is 8: [anchor, mask x 7]) is the drafts a r
 chat).
 
 The caches: per layer and KV head linear groups (``decode.kv``), the local layers' a ring of ``WRAP`` groups past that
-many groups of capacity (``CacheKind.wrap``), the full layer's the capacity. An injection's attention reads and writes
+many groups of capacity (``CacheKind.wrap``), the full layer's the capacity. Their capacity is the model's and a block
+more: a round at the model's last positions runs its block of 4 past them. An injection's attention reads and writes
 its layer's cache under a separate layer index (L + ``INJ``: its K / V objects carry ``attn_k_ctx_norm``), using the
 same buffers and ring of open records (``kv_base``, ``ring``). Every step is one sub-step (``subs``: the block mask
 needs all its rows at once; its cache range to the last position's group, ``ranges``).
@@ -126,7 +127,7 @@ class DSparkOverlay(AttentionOverlay):
         self.op = DSparkDecodeOperator(hidden=self.H, rows={f: R[f] for f in sorted(fmts)}, tile_bytes=self.T,
                                        eps=cfg.rms_norm_eps, attn=at)
         self.pg = at.pg[self.hd]
-        full = -(-target.max_positions // self.pg)
+        full = -(-(target.max_positions + SLOTS) // self.pg)  # (module docstring: a block past the model's positions)
         self.max_positions = full * self.pg
         guard = -(-cfg.window // self.pg)
         wrap = (WRAP if full > WRAP else 0) if wrap is None else wrap

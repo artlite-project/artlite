@@ -228,6 +228,16 @@ def test_chunk_params() -> None:
         del m, pf
 
 
+def test_capacity_end() -> None:
+    """Rounds up to the caches' last position: a round's block runs 4 positions from it, past the model's capacity
+    (the drafter's caches hold them)."""
+    path, dpath = _paths()
+    m = NpuInkling(GGUFFile(path), capacity=128, dspark=dpath)
+    toks = llama_tokenize(path, essay("founders.txt"))[:m.capacity]
+    out = list(m.forced_drafts(toks, m.capacity - 8, prefill=False))
+    assert len(out) == 7 and m.position == m.capacity - 1
+
+
 def test_checkpoint() -> None:
     """A checkpoint after a prompt (the drafter's caches with the model's): the rounds after a restore give the text they
     gave before it, and the drafter drafts there."""
