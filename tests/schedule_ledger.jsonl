@@ -279,11 +279,11 @@
 {"section": "7ab4eb8a9a2c", "label": "GdnScanOperator (models/qwen35/gdn_prefill.py)", "detail": "T=512, sub=256"}
 {"section": "88639f0c2217", "label": "GdnScanOperator (models/qwen35/gdn_prefill.py)", "detail": "T=64, sub=64"}
 {"section": "12bab77baee9", "label": "GdnScanOperator (models/qwen35/gdn_prefill.py)", "detail": "T=768, sub=256"}
-{"section": "21e08db1351a", "label": "GemmQOperator (artlite/gemm/gemm_q.py)", "detail": "fmt='BFP16', rows=8, M=2304, K=1024, N=3072, tile_bytes=9216, col_bytes=442368, passes=6, kc=1024, tiles=8, nrows=4, c_l2=2"}
-{"section": "234fb56f411f", "label": "GemmQOperator (artlite/gemm/gemm_q.py)", "detail": "fmt='BFP16', rows=8, M=2304, K=3072, N=3072, tile_bytes=9216, col_bytes=1327104, passes=6, kc=1024, tiles=8, nrows=4, c_l2=2, gate=True"}
-{"section": "c4ce281e1d87", "label": "GemmQOperator (artlite/gemm/gemm_q.py)", "detail": "fmt='BFP16', rows=8, M=2304, K=3072, N=8192, tile_bytes=9216, col_bytes=7077888, passes=32, kc=1024, tiles=8, nrows=4, c_l2=2, silu=True, act='situ', c_bfp16=True"}
-{"section": "f5924380fb16", "label": "GemmQOperator (artlite/gemm/gemm_q.py)", "detail": "fmt='BFP16', rows=8, M=2304, K=3072, N=9216, tile_bytes=9216, col_bytes=3981312, passes=18, kc=1024, tiles=8, nrows=4, c_l2=2"}
-{"section": "ac2fd8a15f32", "label": "GemmQOperator (artlite/gemm/gemm_q.py)", "detail": "fmt='BFP16', rows=8, M=2304, K=8192, N=3072, tile_bytes=9216, col_bytes=3538944, passes=6, kc=1024, tiles=8, nrows=4, c_l2=2, gate=True"}
+{"section": "3efa4a3715e1", "label": "GemmQOperator (artlite/gemm/gemm_q.py)", "detail": "fmt='BFP16', rows=8, M=2240, K=1024, N=3072, tile_bytes=9216, col_bytes=442368, passes=6, kc=1024, tiles=8, nrows=4, c_l2=2, m=112"}
+{"section": "d12ed66b275a", "label": "GemmQOperator (artlite/gemm/gemm_q.py)", "detail": "fmt='BFP16', rows=8, M=2240, K=3072, N=3072, tile_bytes=9216, col_bytes=1327104, passes=6, kc=1024, tiles=8, nrows=4, c_l2=1, m=112, gate=True"}
+{"section": "1b42dc7df71d", "label": "GemmQOperator (artlite/gemm/gemm_q.py)", "detail": "fmt='BFP16', rows=8, M=2240, K=3072, N=8192, tile_bytes=9216, col_bytes=7077888, passes=32, kc=1024, tiles=8, nrows=4, c_l2=1, m=112, silu=True, act='situ', c_bfp16=True"}
+{"section": "573de1e4acf8", "label": "GemmQOperator (artlite/gemm/gemm_q.py)", "detail": "fmt='BFP16', rows=8, M=2240, K=3072, N=9216, tile_bytes=9216, col_bytes=3981312, passes=18, kc=1024, tiles=8, nrows=4, c_l2=1, m=112"}
+{"section": "b9b13498c8f0", "label": "GemmQOperator (artlite/gemm/gemm_q.py)", "detail": "fmt='BFP16', rows=8, M=2240, K=8192, N=3072, tile_bytes=9216, col_bytes=3538944, passes=6, kc=1024, tiles=8, nrows=4, c_l2=1, m=112, gate=True"}
 {"section": "3b240ac3785f", "label": "GemmQOperator (artlite/gemm/gemm_q.py)", "detail": "nrows=2, fmt='BFP16', rows=8, M=64, K=2048, N=1024, tile_bytes=9280, col_bytes=137625600, passes=2, kc=1024, kc_group=2, region_rt=17, k_rep=2, c_pairs=True, pace=0"}
 {"section": "02745f536f83", "label": "GemmQOperator (artlite/gemm/gemm_q.py)", "detail": "nrows=2, fmt='BFP16', rows=8, M=64, K=2048, N=1024, tile_bytes=9280, col_bytes=172228608, passes=2, kc=1024, kc_group=2, region_rt=19, k_rep=2, c_pairs=True, pace=0"}
 {"section": "7762be2265ee", "label": "GemmQOperator (artlite/gemm/gemm_q.py)", "detail": "nrows=2, fmt='BFP16', rows=8, M=64, K=2048, N=13312, tile_bytes=9280, col_bytes=172228608, passes=1, kc=1024, kc_group=2, region_rt=115, c_pairs=True, pace=0"}
@@ -2258,13 +2258,13 @@
 {"fn": "gdsc_vblock", "in": "9acd296761ae", "apps": ["occamy-1.0-APEX", "qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "cycles": 323, "upper": false, "bytes": 256, "stack": 64, "calls": [["9acd296761ae", "gdsc_conv8", 1], ["f63d216b9e53", "km_silu_lut<256>", 1]], "loops": []}
 {"fn": "gdsc_vinit", "in": "9acd296761ae", "apps": ["occamy-1.0-APEX", "qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp", "qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 38, "upper": true, "bytes": 160, "stack": 0, "calls": [], "loops": []}
 {"fn": "gdsc_xy", "in": "9acd296761ae", "apps": ["occamy-1.0-APEX", "qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp", "qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 314, "upper": false, "bytes": 512, "stack": 192, "calls": [], "loops": [{"at": "gdsc_xy+14", "parent": -1, "sched": "post-RA", "ii": 17, "ns": 2, "bound": 13, "iters": 15, "spills": 8, "bytes": 160}]}
-{"fn": "gq_situ", "in": "c4ce281e1d87", "apps": ["moss-image-512"], "cycles": 9784, "upper": false, "bytes": 256, "stack": 320, "calls": [["c4ce281e1d87", "km_situ_bf16_25", 64]], "loops": [{"at": "gq_situ+12", "parent": -1, "sched": "none", "ii": 31, "ns": 1, "bound": 8, "iters": 32, "spills": 4, "bytes": 126}]}
-{"fn": "km_situ_bf16_25", "in": "c4ce281e1d87", "apps": ["moss-image-512"], "cycles": 137, "upper": false, "bytes": 704, "stack": 0, "calls": [], "loops": [{"at": "km_situ_bf16_25+14", "parent": -1, "sched": "post-RA", "ii": 16, "ns": 1, "bound": 2, "iters": 2, "spills": 0, "bytes": 112}]}
-{"fn": "gq_dq", "in": "f5924380fb16", "apps": ["moss-image-512"], "cycles": 311, "upper": false, "bytes": 592, "stack": 128, "calls": [], "loops": [{"at": "gq_dq+18", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 7, "spills": 2, "bytes": 240}]}
-{"fn": "gq_mm", "in": "f5924380fb16", "apps": ["moss-image-512"], "cycles": 540, "upper": false, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+17", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 15, "spills": 0, "bytes": 320}]}
-{"fn": "gq_zero", "in": "f5924380fb16", "apps": ["moss-image-512"], "cycles": 143, "upper": false, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 128, "spills": 0, "bytes": 16}]}
-{"fn": "gq_gcopy", "in": "ac2fd8a15f32", "apps": ["moss-image-512"], "cycles": null, "upper": null, "bytes": 208, "stack": 0, "calls": [], "loops": [{"at": "gq_gcopy+7", "parent": -1, "sched": "pre-RA", "ii": 8, "ns": 2, "bound": 2, "iters": null, "spills": 0, "bytes": 96}]}
-{"fn": "gq_gres", "in": "ac2fd8a15f32", "apps": ["moss-image-512"], "cycles": 1074, "upper": false, "bytes": 304, "stack": 0, "calls": [], "loops": [{"at": "gq_gres+8", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 130}, {"at": "gq_gres+12", "parent": 0, "sched": "post-RA", "ii": 15, "ns": 2, "bound": 3, "iters": 7, "spills": 0, "bytes": 112}]}
+{"fn": "gq_situ", "in": "1b42dc7df71d", "apps": ["moss-image-512"], "cycles": 17104, "upper": false, "bytes": 256, "stack": 320, "calls": [["1b42dc7df71d", "km_situ_bf16_25", 112]], "loops": [{"at": "gq_situ+12", "parent": -1, "sched": "none", "ii": 31, "ns": 1, "bound": 8, "iters": 56, "spills": 4, "bytes": 126}]}
+{"fn": "km_situ_bf16_25", "in": "1b42dc7df71d", "apps": ["moss-image-512"], "cycles": 137, "upper": false, "bytes": 704, "stack": 0, "calls": [], "loops": [{"at": "km_situ_bf16_25+14", "parent": -1, "sched": "post-RA", "ii": 16, "ns": 1, "bound": 2, "iters": 2, "spills": 0, "bytes": 112}]}
+{"fn": "gq_dq", "in": "573de1e4acf8", "apps": ["moss-image-512"], "cycles": 311, "upper": false, "bytes": 592, "stack": 128, "calls": [], "loops": [{"at": "gq_dq+18", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 7, "spills": 2, "bytes": 240}]}
+{"fn": "gq_mm", "in": "573de1e4acf8", "apps": ["moss-image-512"], "cycles": 924, "upper": false, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+17", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 27, "spills": 0, "bytes": 320}]}
+{"fn": "gq_zero", "in": "573de1e4acf8", "apps": ["moss-image-512"], "cycles": 239, "upper": false, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 224, "spills": 0, "bytes": 16}]}
+{"fn": "gq_gcopy", "in": "b9b13498c8f0", "apps": ["moss-image-512"], "cycles": null, "upper": null, "bytes": 208, "stack": 0, "calls": [], "loops": [{"at": "gq_gcopy+7", "parent": -1, "sched": "pre-RA", "ii": 8, "ns": 2, "bound": 2, "iters": null, "spills": 0, "bytes": 96}]}
+{"fn": "gq_gres", "in": "b9b13498c8f0", "apps": ["moss-image-512"], "cycles": 1794, "upper": false, "bytes": 304, "stack": 0, "calls": [], "loops": [{"at": "gq_gres+8", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 130}, {"at": "gq_gres+12", "parent": 0, "sched": "post-RA", "ii": 15, "ns": 2, "bound": 3, "iters": 13, "spills": 0, "bytes": 112}]}
 {"fn": "gq_dq", "in": "dfc7e32bb3b8", "apps": ["qwen3.5-0.8B-PARO"], "cycles": 311, "upper": false, "bytes": 592, "stack": 128, "calls": [], "loops": [{"at": "gq_dq+18", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 7, "spills": 2, "bytes": 240}]}
 {"fn": "gq_mm", "in": "dfc7e32bb3b8", "apps": ["qwen3.5-0.8B-PARO"], "cycles": 284, "upper": false, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+17", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 7, "spills": 0, "bytes": 320}]}
 {"fn": "gq_mmf", "in": "dfc7e32bb3b8", "apps": ["qwen3.5-0.8B-PARO"], "cycles": 346, "upper": false, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+18", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 7, "spills": 0, "bytes": 368}]}
@@ -9075,26 +9075,26 @@
 {"core": 3, "design": "moss_block_paged", "entry": "e3187736019c", "apps": ["moss-image-512"], "bytes": 7504}
 {"core": 4, "design": "moss_block_paged", "entry": "e3187736019c", "apps": ["moss-image-512"], "bytes": 7504}
 {"core": 5, "design": "moss_block_paged", "entry": "e3187736019c", "apps": ["moss-image-512"], "bytes": 7504}
-{"core": 2, "design": "moss_block_paged", "entry": "21e08db1351a", "apps": ["moss-image-512"], "bytes": 2208}
-{"core": 3, "design": "moss_block_paged", "entry": "21e08db1351a", "apps": ["moss-image-512"], "bytes": 2208}
-{"core": 4, "design": "moss_block_paged", "entry": "21e08db1351a", "apps": ["moss-image-512"], "bytes": 2208}
-{"core": 5, "design": "moss_block_paged", "entry": "21e08db1351a", "apps": ["moss-image-512"], "bytes": 2208}
-{"core": 2, "design": "moss_block_paged", "entry": "234fb56f411f", "apps": ["moss-image-512"], "bytes": 2176}
-{"core": 3, "design": "moss_block_paged", "entry": "234fb56f411f", "apps": ["moss-image-512"], "bytes": 2176}
-{"core": 4, "design": "moss_block_paged", "entry": "234fb56f411f", "apps": ["moss-image-512"], "bytes": 2176}
-{"core": 5, "design": "moss_block_paged", "entry": "234fb56f411f", "apps": ["moss-image-512"], "bytes": 2176}
-{"core": 2, "design": "moss_block_paged", "entry": "c4ce281e1d87", "apps": ["moss-image-512"], "bytes": 2480}
-{"core": 3, "design": "moss_block_paged", "entry": "c4ce281e1d87", "apps": ["moss-image-512"], "bytes": 2480}
-{"core": 4, "design": "moss_block_paged", "entry": "c4ce281e1d87", "apps": ["moss-image-512"], "bytes": 2480}
-{"core": 5, "design": "moss_block_paged", "entry": "c4ce281e1d87", "apps": ["moss-image-512"], "bytes": 2480}
-{"core": 2, "design": "moss_block_paged", "entry": "f5924380fb16", "apps": ["moss-image-512"], "bytes": 1488}
-{"core": 3, "design": "moss_block_paged", "entry": "f5924380fb16", "apps": ["moss-image-512"], "bytes": 1488}
-{"core": 4, "design": "moss_block_paged", "entry": "f5924380fb16", "apps": ["moss-image-512"], "bytes": 1488}
-{"core": 5, "design": "moss_block_paged", "entry": "f5924380fb16", "apps": ["moss-image-512"], "bytes": 1488}
-{"core": 2, "design": "moss_block_paged", "entry": "ac2fd8a15f32", "apps": ["moss-image-512"], "bytes": 2176}
-{"core": 3, "design": "moss_block_paged", "entry": "ac2fd8a15f32", "apps": ["moss-image-512"], "bytes": 2176}
-{"core": 4, "design": "moss_block_paged", "entry": "ac2fd8a15f32", "apps": ["moss-image-512"], "bytes": 2176}
-{"core": 5, "design": "moss_block_paged", "entry": "ac2fd8a15f32", "apps": ["moss-image-512"], "bytes": 2176}
+{"core": 2, "design": "moss_block_paged", "entry": "3efa4a3715e1", "apps": ["moss-image-512"], "bytes": 2208}
+{"core": 3, "design": "moss_block_paged", "entry": "3efa4a3715e1", "apps": ["moss-image-512"], "bytes": 2208}
+{"core": 4, "design": "moss_block_paged", "entry": "3efa4a3715e1", "apps": ["moss-image-512"], "bytes": 2208}
+{"core": 5, "design": "moss_block_paged", "entry": "3efa4a3715e1", "apps": ["moss-image-512"], "bytes": 2208}
+{"core": 2, "design": "moss_block_paged", "entry": "d12ed66b275a", "apps": ["moss-image-512"], "bytes": 2176}
+{"core": 3, "design": "moss_block_paged", "entry": "d12ed66b275a", "apps": ["moss-image-512"], "bytes": 2176}
+{"core": 4, "design": "moss_block_paged", "entry": "d12ed66b275a", "apps": ["moss-image-512"], "bytes": 2176}
+{"core": 5, "design": "moss_block_paged", "entry": "d12ed66b275a", "apps": ["moss-image-512"], "bytes": 2176}
+{"core": 2, "design": "moss_block_paged", "entry": "1b42dc7df71d", "apps": ["moss-image-512"], "bytes": 2480}
+{"core": 3, "design": "moss_block_paged", "entry": "1b42dc7df71d", "apps": ["moss-image-512"], "bytes": 2480}
+{"core": 4, "design": "moss_block_paged", "entry": "1b42dc7df71d", "apps": ["moss-image-512"], "bytes": 2480}
+{"core": 5, "design": "moss_block_paged", "entry": "1b42dc7df71d", "apps": ["moss-image-512"], "bytes": 2480}
+{"core": 2, "design": "moss_block_paged", "entry": "573de1e4acf8", "apps": ["moss-image-512"], "bytes": 1488}
+{"core": 3, "design": "moss_block_paged", "entry": "573de1e4acf8", "apps": ["moss-image-512"], "bytes": 1488}
+{"core": 4, "design": "moss_block_paged", "entry": "573de1e4acf8", "apps": ["moss-image-512"], "bytes": 1488}
+{"core": 5, "design": "moss_block_paged", "entry": "573de1e4acf8", "apps": ["moss-image-512"], "bytes": 1488}
+{"core": 2, "design": "moss_block_paged", "entry": "b9b13498c8f0", "apps": ["moss-image-512"], "bytes": 2176}
+{"core": 3, "design": "moss_block_paged", "entry": "b9b13498c8f0", "apps": ["moss-image-512"], "bytes": 2176}
+{"core": 4, "design": "moss_block_paged", "entry": "b9b13498c8f0", "apps": ["moss-image-512"], "bytes": 2176}
+{"core": 5, "design": "moss_block_paged", "entry": "b9b13498c8f0", "apps": ["moss-image-512"], "bytes": 2176}
 {"core": 2, "design": "moss_block_paged", "entry": "82fb13ca5e11", "apps": ["moss-image-512"], "bytes": 4304}
 {"core": 2, "design": "moss_block_paged", "entry": "af3581ad0530", "apps": ["moss-image-512"], "bytes": 6208}
 {"core": 2, "design": "moss_block_paged", "entry": "8d3be65a04a2", "apps": ["moss-image-512"], "bytes": 2832}

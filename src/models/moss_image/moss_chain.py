@@ -66,7 +66,8 @@ def _col_bytes(rows_per_col: int, K: int) -> int:
 # projection, the pass width (8-row tiles: n = 8 tiles) and the C FIFO's memtile depth. The m's are the largest whose
 # A strips stay resident in the memtile (``dataflow.a_res``: m * K * 9 / 8 <= 448 KB and <= the memtile's rest) next
 # to the column's B and C objects; ``c_l2`` 1 single-buffers C where the 432-486 KB strip needs the last 32 KB.
-# 448: 10 weight reads at 4480 rows (4160 -> 4480, 320 pad rows), every GEMM n 64 and its L1 layout pinned.
+# 448: 10 weight reads at 4480 rows (4160 -> 4480, 320 pad rows), every GEMM n 64 and its L1 layout pinned: the
+# shipped default (`moss_block.CHUNK`); 256 (no plan: m 64) is the baseline of the A/B.
 # 384: 3 reads at 1088's 1152 rows (64 pad rows): the same, at 11 reads when 4160 rows are padded to 4224.
 # 512: 9 reads at 4608 rows, but at n 64 the 432 KB strips need C single-buffered *and* 6 KB more than the memtile
 # (526 336 B vs 524 288); n 32 (qkv / o, passes 36 / 12) is what fits -- measured slower than 448 (unpinned gate up,

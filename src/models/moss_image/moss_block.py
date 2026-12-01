@@ -49,23 +49,24 @@ The numbers are the one-branch block's, per branch, bit for bit - the panels' 8-
 64-row passes fall inside the branches (``chunk`` is a 64-row multiple), and the GEMM's arithmetic per row does not
 depend on the chunk it runs in.
 
-The five GEMMs' token rows are the chunk's padded to whole 256-row chunks (`rows_padded`: 1088 -> 1280, 2176 -> 2304,
-4160 -> 4352). A GEMM's weight stream is per token chunk (``gemm_q``: ``nrows`` 4 x m 64, the largest m the L1 plan
-takes), and the m chooser only takes an m that divides the prompt: at 1088 it falls to m = 16 (64-token chunks,
-1088 = 17 x 64), so the layer's 127 MB of weights is read 17 times (2.23 GB). Whole 256-row chunks read it 5 times
-(0.65 GB at 1088; 9 at the CFG path's 2 176-row chunk; 17 instead of 65 at 4160). The pad rows sit past the whole
-sequence's rows (past the last branch's too): all-zero A rows whose C lands past the sequence and is dropped, and the
-norms, the attention and the adds keep the sequence's T, so the attention's chunk ceiling, the branches' byte ranges
-and the head's rows are unchanged. The padding costs the GEMMs' MAC work for those rows (192 rows of the 1280 at
-1088, +17.6%) and nothing else; ``pad=False`` keeps the sequence's own rows (the m the divisibility chooses). The
-3072-K GEMMs' A strips stay in the memtile at m 64 (108 KB); down's 8192-K strip does not (36 KB K-chunk objects,
-refetched per pass).
+The five GEMMs' token rows are the chunk's padded to whole ``CHUNK``-row chunks (`rows_padded`: the shipped 448
+gives 1088 -> 1344, 2176 -> 2240 and 4160 -> 4480; the 256 baseline 1088 -> 1280, 2176 -> 2304, 4160 -> 4352). A GEMM's
+weight stream is per token chunk (``gemm_q``: ``nrows`` 4 x m, m 112 at the 448 chunk and 64 at 256), and the m chooser
+only takes an m that divides the prompt: at 1088 it falls to m = 16 (64-token chunks, 1088 = 17 x 64), so the layer's
+127 MB of weights is read 17 times (2.23 GB). Whole 448-row chunks read it 3 times at 1088, 5 at the CFG path's
+2 176-row chunk and 10 at 4160 (256: 5 / 9 / 17). The pad rows sit past the whole sequence's rows (past the last
+branch's too): all-zero A rows whose C lands past the sequence and is dropped, and the norms, the attention and the
+adds keep the sequence's T, so the attention's chunk ceiling, the branches' byte ranges and the head's rows are
+unchanged. The padding costs the GEMMs' MAC work for those rows (256 rows of the 1344 at 1088, +23.5%) and nothing
+else; ``pad=False`` keeps the sequence's own rows (the m the divisibility chooses). The 3072-K GEMMs' A strips stay in
+the memtile at m 112 (189 KB); down's 8192-K strip does not (36 KB K-chunk objects, refetched per pass).
 
-``chunk`` (`moss_chain.CHUNK_PLANS`) forces a larger token chunk: 384 (m 96, 3 reads at 1088's 1152 rows, 11 at 4160's
-4224) or 448 (m 112, 10 reads at 4480 rows: the measured best at 1024 x 1024), each keeping every GEMM's pass width
-at n 64 and its A strip resident (the memtile's 448 KB cap and the next to it B / C objects bound m: 448 at n 64;
-512 needs n 32 for qkv / o and leaves the gate up's L1 layout to aiecc). The chunk is the weight stream's
-granularity, not a rounding: the weights are read once a chunk (the layer's 127.4 MB x chunks).
+``chunk`` (`moss_chain.CHUNK_PLANS`) selects the GEMMs' token chunk; the default is 448 (m 112: 3 reads at 1088's
+1344 rows, 10 at 4160's 4480: the measured best at 1024 x 1024), 256 (m 64) the baseline of the A/B, 384 (m 96, 3 reads
+at 1088's 1152 rows, 11 at 4160's 4224) an experiment. Every plan keeps each GEMM's pass width at n 64 and its A strip
+resident (the memtile's 448 KB cap and the next to it B / C objects bound m: 448 at n 64; 512 needs n 32 for qkv / o
+and leaves the gate up's L1 layout to aiecc). The chunk is the weight stream's granularity, not a rounding: the
+weights are read once a chunk (the layer's 127.4 MB x chunks).
 
 The pipeline's walk (`moss_pipeline.ImagePipeline(block="m2")`) keeps the weights out of this module's own BO: every
 layer's image lies in the four segments' BOs (`moss_chain.Sharded`) and a layer's program addresses its byte offsets, so
@@ -104,9 +105,9 @@ TOKENS = MC.TOKENS
 D_MODEL = P.D_MODEL
 ARRAY = TOKENS * D_MODEL  # (bf16 of a token buffer: H1 / H3 / H5 -> 3 145 728 bytes)
 WEIGHT_BOS = ("qkv", "o", "gate_up", "down")  # (the segments whose W the layer BOs hold; the patch embed is one image)
-CHUNK = 4 * 64  # (a GEMM's token chunk: nrows 4 x m 64, the largest m the L1 plan takes; the weights stream once
-# a chunk, so the chunk is the weight-read granularity: 1088 tokens = 17 chunks of 64 at m 16 (the divisibility the m
-# chooser falls to), 5 chunks of 256 when the GEMMs' M is padded to whole chunks)
+CHUNK = 7 * 64  # (a GEMM's token chunk: nrows 4 x m 112, the largest m the L1 plan takes; the weights stream
+# once a chunk, so the chunk is the weight-read granularity: 1088 tokens = 3 chunks, 2176 = 5, 4160 = 10.  256 (4 * 64,
+# m 64) is kept for the A/B, `moss_chain.CHUNK_PLANS`)
 
 _ADD = templating.JINJA_ENV.from_string(r"""
 extern "C"
@@ -184,7 +185,7 @@ class AddRowsOperator(ArtcOperator):
 
 def rows_padded(tokens: int, chunk: int = CHUNK) -> int:
     """The GEMMs' token rows: ``tokens`` padded to whole ``chunk``-row chunks (the weight groups; default ``CHUNK``,
-    the 256-row chunk, or a forced one, ``moss_chain.CHUNK_PLANS``). The GEMMs' M is the only thing that grows: a
+    the 448-row chunk, or a forced one, ``moss_chain.CHUNK_PLANS``). The GEMMs' M is the only thing that grows: a
     padded row is an all-zero A row of its own (the padding rows' C is dropped), and the block's other operators keep
     ``tokens`` (the attention's chunk ceiling, the head's rows)."""
     return -(-tokens // chunk) * chunk
@@ -238,14 +239,15 @@ class Block:
         default: one up to 2048 rows, else the video rows' halves with the text's appended to the last).
         ``branches``: the CFG branches of one chunk (the class docstring; ``tokens`` the whole chunk, each branch
         ``tokens // branches`` rows and the attention's item size). ``chunk``: the GEMMs' token chunk (default
-        ``CHUNK`` 256; ``moss_chain.CHUNK_PLANS`` for a forced one: 448 = 10 weight reads at 4480 rows, the 1024 x
-        1024 best; 384 = 3 reads at 1088's 1152; 512 = 9 reads at 4608, the count floor but slower). ``qb``: the
+        ``CHUNK`` 448: m 112, 3 weight reads at 1088's 1344 rows, 10 at 4160's 4480; ``moss_chain.CHUNK_PLANS`` for
+        another: 256 = the 64-token baseline, 384 = 3 reads at 1088's 1152, 512 = 9 reads at 4608, the count floor but
+        slower). ``qb``: the
         attentions' row blocks per head and pass (``CA.ChunkAttention(qb)``: 4, 128-query passes, the multi-part
         chunk's; None: its default). ``pad``: the GEMMs' M is `rows_padded(tokens, chunk)` (whole token chunks: the
         weight reads once a chunk; default) or ``tokens`` (the divisibility-chosen m, the unpadded form: the same
         arithmetic, 17 chunks at 1088 instead of 5)."""
         assert tokens % branches == 0 and branches >= 1, (tokens, branches)
-        chunk = chunk or CHUNK  # (0: the default 256-row chunk)
+        chunk = chunk or CHUNK  # (0: the default 448-row chunk)
         self.tokens = tokens
         self.pad = pad
         self.branches = branches

@@ -137,8 +137,9 @@ class ImagePipeline:
         ``vae_dir``: the checkpoint's ``vae/`` directory, the model's pipeline passes it and this module spells
         no model path).
         ``npu``: a device the decoder runs on instead of the pipeline's own (tests restore one). ``chunk``: the m2
-        Block's GEMM token chunk (``moss_block.Block``; ``moss_chain.CHUNK_PLANS``: 448 for a 1024 x 1024 frame's
-        4 160 rows, 384 for 512 x 512's 1 088; the default ``moss_block.CHUNK`` 256 is the shipped path). ``qb``: the
+        Block's GEMM token chunk (``moss_block.Block``; the default ``moss_block.CHUNK`` 448: 3 weight reads at
+        512 x 512's 1 088 rows, 10 at 1024 x 1024's 4 160; ``moss_chain.CHUNK_PLANS``: 256 = the baseline, 384 / 512 =
+        the experiments). ``qb``: the
         block's attention row blocks per head and pass (``moss_block.Block(qb)``: 4, 128-query passes; None: the
         multi-part chunk's own, 2 for a single part)."""
         self.path = path

@@ -389,8 +389,10 @@ def test_the_block_is_twelve_designs_over_thirteen_items() -> None:
 
 
 def test_the_block_buffers_hold_the_chain_s_layout() -> None:
-    """The block's argument sizes are `moss_chain.fused`'s (so a buffer is never smaller than what an entry reads)."""
-    blk = MB.Block(build=False)
+    """The block's argument sizes are `moss_chain.fused`'s (so a buffer is never smaller than what an entry reads).
+    A chunk-exact token count (896 = 2 x 448) keeps the norms' T and the GEMMs' M one size; a padded block's GEMMs
+    read the whole chunks and the norms the sequence (the block's buffers take the larger)."""
+    blk = MB.Block(896, build=False)
     # (the norm's panel output and the GEMM's A are one size, as are gate_up's C and down's A)
     assert blk.group["norm1"][0].get_arg_spec()[3].nbytes == blk.group["qkv"][0].get_arg_spec()[0].nbytes
     assert blk.group["gate_up"][0].get_arg_spec()[2].nbytes == blk.group["down"][0].get_arg_spec()[0].nbytes
@@ -398,16 +400,17 @@ def test_the_block_buffers_hold_the_chain_s_layout() -> None:
 
 
 def test_the_gemms_token_rows_are_whole_chunks() -> None:
-    """The GEMMs run `rows_padded` token rows (whole 256-row chunks: 1088 -> 1280, 5 weight reads); the sequence's
-    operators stay at its T (the attention's ceiling), and `pad=False` is the divisibility-chosen baseline."""
-    assert MB.rows_padded(1088) == 1280 and MB.rows_padded(4160) == 4352
+    """The GEMMs run `rows_padded` token rows (whole 448-row chunks: 1088 -> 1344, 3 weight reads; 4160 -> 4480, 10);
+    the sequence's operators stay at its T (the attention's ceiling), and `pad=False` is the divisibility-chosen
+    baseline."""
+    assert MB.rows_padded(1088) == 1344 and MB.rows_padded(4160) == 4480
     blk = MB.Block(1088, build=False)
-    assert blk.rows == 1280 and blk.tokens == 1088
+    assert blk.rows == 1344 and blk.tokens == 1088
     for name in ("patch_embed", "qkv", "o", "gate_up", "down"):
         op = blk.group[name][0]
-        assert (op.geo.m, op.geo.mc) == (64, 5), (name, op.geo.m, op.geo.mc)
+        assert (op.geo.m, op.geo.mc) == (112, 3), (name, op.geo.m, op.geo.mc)
     # (the GEMMs' A / C are the padded rows; the norms' output and the attention's T are the sequence's)
-    assert blk.group["qkv"][0].get_arg_spec()[0].nbytes == 1280 * P.D_MODEL * 9 // 8
+    assert blk.group["qkv"][0].get_arg_spec()[0].nbytes == 1344 * P.D_MODEL * 9 // 8
     assert blk.group["norm1"][0].get_arg_spec()[3].nbytes == 1088 * P.D_MODEL * 9 // 8
     assert blk.group["attention"][1].get_arg_spec()[2].nbytes == 1088 * P.D_MODEL * 9 // 8
     base = MB.Block(1088, build=False, pad=False)
@@ -416,8 +419,8 @@ def test_the_gemms_token_rows_are_whole_chunks() -> None:
 
 def test_a_forced_token_chunk() -> None:
     """A forced token chunk (`Block(chunk=)`, `moss_chain.CHUNK_PLANS`): the GEMMs' M is whole chunks of it, m the
-    largest whose A strip stays in the memtile, and every core's L1 layout is pinned; the default 256-row chunk (the
-    shipped path) is unchanged."""
+    largest whose A strip stays in the memtile, and every core's L1 layout is pinned; the default is the shipped
+    448-row chunk (m 112, 3 reads at 1088), 256 (m 64) the baseline."""
     assert MB.rows_padded(1088, 384) == 1152 and MB.rows_padded(4160, 448) == 4480
     assert MB.rows_padded(4160, 512) == 4608
     for chunk, tokens, rows, m, mc in ((384, 1088, 1152, 96, 3), (448, 4160, 4480, 112, 10)):
@@ -433,9 +436,9 @@ def test_a_forced_token_chunk() -> None:
     blk = MB.Block(4160, build=False, chunk=512)
     assert (blk.rows, blk.group["qkv"][0].geo.m, blk.group["qkv"][0].geo.mc, blk.group["qkv"][0].geo.n) == (4608, 128, 9, 32)
     assert blk.group["qkv"][0].flow.a_res and blk.group["o"][0].flow.a_res
-    # (the default: the divisibility-chosen m 64, 5 reads at 1088)
+    # (the default: 448-row chunks, m 112, 3 reads at 1088)
     base = MB.Block(1088, build=False)
-    assert base.gemm_chunk == 256 and base.rows == 1280 and base.group["qkv"][0].geo.mc == 5
+    assert base.gemm_chunk == 448 and base.rows == 1344 and base.group["qkv"][0].geo.mc == 3
 
 
 @pytest.mark.slow
