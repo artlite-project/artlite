@@ -16,19 +16,26 @@ from ..overlay import OverlayDevice, Transaction
 from . import core as K
 from . import design as D
 from .images import ImageStore
-from .roles import ROLES, SPECS
+from .roles import ROLES, SPECS, Role
 from .seq import Seq
 
 
-def role_pages(work_dir: str) -> paging.Pager:
+def design_roles(*, roles: tuple[Role, ...] | None = None) -> tuple[Role, ...]:
+    """The roles a design links and enters: ``VisionDesign.roles`` (None: every role)."""
+    return tuple(roles) if roles else ROLES
+
+
+def role_pages(work_dir: str, *, gate: bool = False, roles: tuple[Role, ...] | None = None) -> paging.Pager:
     """The roles' pages (``roles.SPECS``: entries ``sd15_ext_<role>``, then the role's ``more``, called from the main loop
     ``sd15_run``; the GEMM calls the epilogues named by ``RoleSpec.gemm_calls``) of the compiled design in ``work_dir``,
-    the same on every core."""
+    the same on every core. roles: the pages a design of its own links (None: every role), which is what a model's
+    program may enter; gate: kept for the callers that pass it (the gate is resident in the DiT profile, no page)."""
     p = K.P
-    pages = {r: (f"{p}_ext_{r}", *(f"{p}_{e}" for e in SPECS[r].more)) for r in ROLES}
-    gemm_calls = dict.fromkeys(f"{p}_{e}" for r in ROLES for e in SPECS[r].gemm_calls)
+    sel = design_roles(roles=roles)
+    pages = {r: (f"{p}_ext_{r}", *(f"{p}_{e}" for e in SPECS[r].more)) for r in sel}
+    gemm_calls = dict.fromkeys(f"{p}_{e}" for r in sel for e in SPECS[r].gemm_calls)
     return paging.link(work_dir, pages=pages, pager=f"{p}_pg_self",
-                       calls={f"{p}_run": tuple(f"{p}_ext_{r}" for r in ROLES), f"{p}_gemm": tuple(gemm_calls)},
+                       calls={f"{p}_run": tuple(f"{p}_ext_{r}" for r in sel), f"{p}_gemm": tuple(gemm_calls)},
                        roots=(f"{p}_main",), stack=D.STACK, cores=[(c, r + 2) for c in range(COLS) for r in range(ROWS)],
                        state=D.L1["ext"], wake=D.L_WAKE)
 
@@ -45,13 +52,14 @@ class VisionDevice(ImageStore):
         if layout is not None:
             self.restore(layout)
         self._packing: Future[None] | None = None  # (``pack_behind``)
-        self.pager = role_pages(os.path.dirname(self.dev._prog.insts_path))
+        self.pager = role_pages(os.path.dirname(self.dev._prog.insts_path), gate=self.design.gate,
+                                roles=self.design.roles)
         nop = np.zeros(D.Q // 4, np.int32)
         nop[K.C_KIND] = K.K_NOP
         self.alloc("_nop", D.Q)
         self.write("_nop", nop.view(np.uint8))
         self.pages = {}
-        for role in ROLES:
+        for role in design_roles(roles=self.design.roles):
             pg = self.pager.slots(role, words=D.Q // 4, n=2)
             self.alloc(f"_page_{role}", pg.nbytes)
             self.write(f"_page_{role}", pg)

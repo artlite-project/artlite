@@ -104,14 +104,44 @@ class FusedOperator(FusedElf):
             [max(n, 2) for n in (sizes["input"], sizes["output"], scratch)])
         code, self._bds = self._control_program(
             elf, lambda bd: txn.device_address(*self._bo_at(bd.space, bd.start), self._ctx))
-        self._insts_bo = dev.alloc_insts_buffer(code.nbytes)
-        np.copyto(self._insts_bo.map(), code.view(np.uint8))
+        self._code = np.array(code, copy=True)  # (the patched control program: `repoint` rewrites its BDs' words)
+        self._insts_bo = dev.alloc_insts_buffer(self._code.nbytes)
+        np.copyto(self._insts_bo.map(), self._code.view(np.uint8))
         self._insts_bo.sync_to_device()
         # (the BOs a dispatch uses, for the drivers that pin a command's BOs for the job)
         self._dispatch_bufs = [self._in_bo, self._out_bo, self._scratch_bo, *self._pdis.values()]
         for *_, bo, _ in self._ext:
             if all(bo is not b for b in self._dispatch_bufs):
                 self._dispatch_bufs.append(bo)
+
+    def repoint(self, name: str, bo: Any, offset: int) -> None:
+        """Re-address an external buffer's transfers: ``name`` now lies at byte ``offset`` of ``bo``. Only the control
+        program's BDs' address words change (the buffer's bytes are not copied), so a model whose layers hold the
+        weights of one BO switches a layer for the price of its BDs (a few hundred bytes and their cache lines).
+
+        The BD's device address is a 48-bit value: word 1 the low 32 bits (word aligned), word 2 its bits 47:32 in the
+        low half (``elf_parser.patch_control_code``)."""
+        self.load()
+        span = self.layout.spans[name]
+        if name not in self.external_buffers:
+            raise ValueError(f"{self.name}: {name} is not an external buffer")
+        if offset + span.nbytes > bo.size:
+            raise ValueError(f"{self.name}: {name} of {span.nbytes} bytes at {offset} in a BO of {bo.size}")
+        self.external_buffers[name] = (bo, offset)
+        code, lines = self._code, set()
+        for bd in self._bds:
+            if bd.space != span.space or not span.offset <= bd.start < span.offset + span.nbytes:
+                continue
+            addr = txn.device_address(bo, offset + bd.start - span.offset, self._ctx)
+            i = bd.offset // 4
+            hi = int(code[i + 2])
+            code[i + 1] = addr & 0xFFFFFFFC
+            code[i + 2] = (hi & 0xFFFF0000) | ((addr >> 32) & 0xFFFF)
+            lines.update((bd.offset // 64 * 64, (bd.offset + 12) // 64 * 64))  # (a BD's address words may straddle lines)
+        view = self._insts_bo.map().view(np.uint8)
+        for line in lines:  # (the words' cache lines, patched in place: the BDs are 32 bytes, one line each)
+            view[line:line + 64] = code.view(np.uint8)[line:line + 64]
+        self._insts_bo.sync_lines(np.asarray(sorted(lines), np.int64))
 
     def _bo_at(self, space: str, offset: int) -> tuple[Any, int]:
         """(BO, byte offset in it) of a byte of a space."""

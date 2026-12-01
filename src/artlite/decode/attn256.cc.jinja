@@ -9,10 +9,10 @@ namespace {
 
 {# a head's row: x / rms(x) w (where this core gates o, no program memory to spare: the norm's loop no hardware loop),
    then the NeoX rotation of dims 0 .. 63 #}
-{% set nrm, rope = km.rms_norm(HD, eps=eps | float, weight=True, loop="" if GATE_MAIN else "min1"), km.rope(32) %}
+{% set nrm, rope = km.rms_norm(HD, eps=eps | float, weight=True, loop="" if GATE_MAIN else "min1"), km.rope(ROT) %}
 {{ nrm.src }}
 {{ rope.src }}
-// 256 bf16 x -> fp32 out = x / rms(x) w, its dims 0 .. 63 rotated by cs [cos 32 | sin 32]
+// {{ HD }} bf16 x -> fp32 out = x / rms(x) w, its dims 0 .. {{ 2 * ROT - 1 }} rotated by cs [cos {{ ROT }} | sin {{ ROT }}]
 __attribute__((noinline)) void {{ p }}_norm_rope(const bfloat16 *__restrict x, const float *__restrict w,
                                                  const float *__restrict cs, float *__restrict out)
 {
@@ -121,7 +121,11 @@ __attribute__((noinline{{ ", minsize" if QC > 2 }})) void {{ p }}_mrg(const floa
                                            const float __aie_dm_resource_b *__restrict yw, aie::vector<float, 32> d0,
                                            aie::vector<float, 32> d1)
 {
+{% if ND + 1 >= 32 %}
     al::merge(yi, y, yw, {{ exp2 }}(d0), {{ exp2 }}(d1), {{ ND + 1 }});
+{% else %}
+    al::merge<{{ ND + 1 }}>(yi, y, yw, {{ exp2 }}(d0), {{ exp2 }}(d1), {{ ND + 1 }});
+{% endif %}
 }
 
 // A slot's K blocks (src: [d-block]) into their panels (d: a block, then its place in the next d-block's)
@@ -152,7 +156,11 @@ __attribute__((noinline, minsize)) void {{ p }}_put_ks(uint8_t *__restrict a, in
 // A position's V (src: 256 bf16) into its row of a record's rows (dst: the row's first 8 values)
 __attribute__((noinline)) void {{ p }}_rowput(bfloat16 *__restrict dst, const bfloat16 *__restrict src)
 {
+{% if ND >= 32 %}
     al::v_put(dst, src, {{ ND }});
+{% else %}
+    al::v_put<{{ ND }}>(dst, src, {{ ND }});  // (a head's ND < the loop's minimum trips: a template count)
+{% endif %}
 }
 
 {% set VENC_ATTRS = "noinline" %}
@@ -167,6 +175,8 @@ __attribute__((noinline, minsize)) uint32_t {{ p }}_mask(int set, int r, int p, 
     for (int q = 0; q < 4; q++) {
 {% if ROUNDS %}
         const int row = 4 * set + q, s = QR == {{ QC }} ? al::div_small<{{ QC }}>(row) : QR == {{ 2 * QC }} ? al::div_small<{{ 2 * QC }}>(row) : al::div_small<{{ NPH * QC }}>(row);
+{% elif HEADS %}
+        const int row = 4 * set + q, s = row;  // (a round's one head: its row is the slot)
 {% else %}
         const int row = 4 * set + q, s = QR == {{ QC }} ? al::div_small<{{ QC }}>(row) : al::div_small<{{ NPH * QC }}>(row);
 {% endif %}
@@ -265,10 +275,16 @@ __attribute__((minsize)) void {{ p }}_abegin(const bfloat16 *__restrict x, int32
         return;
     }
     // (the column's place in its chain: its first core emits the K records, the last the V panels and rows; qn: the
-    // columns whose heads a split's core takes)
+    // columns whose heads a split's core takes{% if HEADS %}. Heads a column (HPC a column): its round's head is the
+    // split's bits 2, 3, the round's cache and K, V objects that one head's, and it emits both its K records and its V
+    // records{% endif %})
     const int S = m[{{ M_NS }}], sw = m[{{ M_SPLIT }}], split = sw & 3, k = col - {{ NPH }} * al::div_small<{{ NPH }}>(col);
     const int last = k == {{ NPH - 1 }};
-{% if ROUNDS %}
+{% if HEADS %}
+    const int qn = {{ RQC }};
+    st[{{ A_KH }}] = {{ HPC }} * col + (split == {{ SPLIT_HEADS }} ? (sw >> 2) & 3 : 0);
+    st[{{ A_KR }}] = (sw >> 2) & 3;  // (the round: its heads' q in the column's q object, at ``RQC`` a head of the round)
+{% elif ROUNDS %}
     const int qn = split == {{ SPLIT_ROUND }} ? 2 : {{ NPH }};
     st[{{ A_KH }}] = split == {{ SPLIT_ROUND }} ? (sw >> 2) & 1 : al::div_small<{{ NPH }}>(col);
 {% else %}
@@ -276,17 +292,30 @@ __attribute__((minsize)) void {{ p }}_abegin(const bfloat16 *__restrict x, int32
     st[{{ A_KH }}] = al::div_small<{{ NPH }}>(col);
 {% endif %}
     st[{{ A_S }}] = S;
+{% if HEADS %}
+    st[{{ A_QR }}] = {{ RQC }};  // (the round's query rows per slot)
+    st[{{ A_NQ }}] = S;
+{% else %}
     st[{{ A_QR }}] = split ? qn * {{ QC }} : {{ QC }};  // (query rows per slot: the column's heads, or the cores')
     st[{{ A_NQ }}] = split ? qn * S : S;
+{% endif %}
     st[{{ A_NQP }}] = 1;
     st[{{ A_NKV }}] = S;
-    st[{{ A_NOBJ }}] = m[{{ M_NASKIP }}] - {{ HOLD }};
+    st[{{ A_NOBJ }}] = m[{{ M_NASKIP }}] - {{ HOLD_OBJ }};
     st[{{ A_P }}] = m[{{ M_POS }}];
     st[{{ A_SA }}] = m[{{ M_SA }}];
     st[{{ A_NTAIL }}] = m[{{ M_NTAIL }}];
     st[{{ A_I }}] = 0;
+{% if HEADS %}
+    st[{{ A_ROLE }}] = {{ ROLE_H }};
+{% else %}
     st[{{ A_ROLE }}] = sw & {{ SPLIT_NOREC }} ? {{ ROLE_O }} : k == 0 ? {{ ROLE_K }} : last ? {{ ROLE_V }} : {{ ROLE_O }};
+{% endif %}
+{% if HEADS %}
+    st[{{ A_NKH }}] = {{ HOLD_OBJ }};  // (the held sub-step group's objects, for the round's records)
+{% else %}
     st[{{ A_NKH }}] = !split && k == 0 ? {{ HOLD }} : 0;
+{% endif %}
     st[{{ A_QS }}] = 0;
     st[{{ A_KS }}] = 0;
     st[{{ A_G0 }}] = m[{{ M_G0 }}];
@@ -294,11 +323,14 @@ __attribute__((minsize)) void {{ p }}_abegin(const bfloat16 *__restrict x, int32
     st[{{ A_GJ }}] = m[{{ M_GJ }}];
     st[{{ A_TP }}] = split && !last;  // (a split step: its partial to the east neighbour, which merges it; the last emits o)
     st[{{ A_TC }}] = split && k;
-    st[{{ A_NO }}] = 4 * S * (split ? (last ? qn * {{ QC }} : 0) : {{ QC }});
-{% for w, (r, off) in at %}
+{% if HEADS %}
+    st[{{ A_NO }}] = {{ ND_CHUNKS }} * S * {{ RQC }};
+{% else %}
+    st[{{ A_NO }}] = {% if ND == 32 %}4{% else %}{{ ND // 8 }}{% endif %} * S * (split ? (last ? qn * {{ QC }} : 0) : {{ QC }});
+{% endif %}{% for w, (r, off) in at %}
     st[{{ w }}] = (int32_t)((uintptr_t){{ r }} + {{ off }});
 {% endfor %}
-    al::copy<{{ 2 * HD + 64 * SMAX }}, 16>(AP(float, {{ A_NRM }}), (const float *)(x + {{ 2 * META }}));
+    al::copy<{{ 2 * HD + 2 * ROT * SMAX }}, 16>(AP(float, {{ A_NRM }}), (const float *)(x + {{ 2 * META }}));
 }
 
 // A main core's norm-weight object: the input objects under it
@@ -327,17 +359,27 @@ __attribute__((minsize)) void {{ p }}_aq(const bfloat16 *__restrict x, int32_t *
     if (!i)  // (the q rows' staging, rows past the sub-step's 0: in y, which holds the core's last partial until its east
         // neighbour has merged it, as the step's token says; abegin comes before the token)
         al::zero<{{ 32 * (ND + 1) * SETS }}, 32>(AW(float, {{ a.y }}));
+{% if HEADS %}
+    const int s = i, h0 = {{ RQC }} * st[{{ A_KR }}];  // (the round's own heads of the column's q object)
+{% else %}
     const int kc = QR == {{ QC }} ? 0 : {{ p }}_divs(i, S), s = i - S * kc, h0 = {{ QC }} * kc;
+{% endif %}
     const bfloat16 *__restrict pay = x + {{ 2 * META }};
     const float *__restrict nrm = AP(float, {{ A_NRM }});
-    const float *__restrict cs = nrm + {{ 2 * HD }} + 64 * (st[{{ A_SA }}] + s);
+    const float *__restrict cs = nrm + {{ 2 * HD }} + {{ 2 * ROT }} * (st[{{ A_SA }}] + s);
     AIE_LOOP_NO_UNROLL
+{% if HEADS %}
+    for (int h = 0; h < {{ RQC }}; h++) {  // (a round: its own heads only (its q object's, the round's from h0 on))
+{% else %}
     for (int h = 0; h < {{ QC }}; h++) {
-        const int r = QR * s + h0 + h;
+{% endif %}
+{% set rr = "QR * s + h" if HEADS else "QR * s + h0 + h" %}
+{% set hh = "(h0 + h)" if HEADS else "h" %}
+        const int r = {{ rr }};
         float *__restrict q = AW(float, {{ a.y }}) + {{ HD }} * r;
-        {{ p }}_norm_rope(pay + {{ 2 * HD }} * h, nrm, cs, q);
+        {{ p }}_norm_rope(pay + {{ 2 * HD }} * {{ hh }}, nrm, cs, q);
 {% if not GATE_MAIN %}
-        {{ sig }}<{{ HD }}>(pay + {{ 2 * HD }} * h + {{ HD }}, AP(bfloat16, {{ A_GS }}) + {{ HD }} * r, ta, tb);
+        {{ sig }}<{{ HD }}>(pay + {{ 2 * HD }} * {{ hh }} + {{ HD }}, AP(bfloat16, {{ A_GS }}) + {{ HD }} * r, ta, tb);
 {% endif %}
     }
 }
@@ -363,17 +405,31 @@ __attribute__((minsize)) void {{ p }}_akv(const bfloat16 *__restrict x, int32_t 
     int32_t *__restrict st = AW(int32_t, {{ a.st }});
     const int s = st[{{ A_KS }}];
     st[{{ A_KS }}] = s + 1;
+{% if HEADS %}
+    const bfloat16 *__restrict kv = x + {{ 2 * META }} + {{ HD }} * (st[{{ A_KH }}] - {{ HPC }} * col);
+{% else %}
     const bfloat16 *__restrict kv = x + {{ 2 * META }} + {{ 2 * HD }} * st[{{ A_KH }}];
+{% endif %}
     const float *__restrict nrm = AP(float, {{ A_NRM }});
-    const float *__restrict cs = nrm + {{ 2 * HD }} + 64 * (st[{{ A_SA }}] + s);
+    const float *__restrict cs = nrm + {{ 2 * HD }} + {{ 2 * ROT }} * (st[{{ A_SA }}] + s);
     float *__restrict kf = AW(float, {{ a.sc }});  // (the scores' region, before the cache)
     {{ p }}_norm_rope(kv, nrm + {{ HD }}, cs, kf);
     al::BOut<> ko((bfp16ebs8 *)(AW(uint8_t, {{ a.kb }}) + {{ 9 * ND }} * s));
     for (int i = 0; i < {{ ND // 8 }}; i++)
         ko.push(aie::accum<accfloat, 64>(aie::load_v<64>(kf + 64 * i)).template to_vector<bfp16ebs8>());
+{% if HEADS %}
+    al::copy<{{ HD }}, 64>(AP(bfloat16, {{ A_VN }}) + {{ HD }} * s, kv + {{ HD * HPC }});  // (the V half of the object)
+{% else %}
     al::copy<{{ HD }}, 64>(AP(bfloat16, {{ A_VN }}) + {{ HD }} * s, kv + {{ HD }});
+{% endif %}
 }
 
+{% if PACK %}
+// (a packed group's object is its two cache objects: ``aobj`` does the K half's arithmetic, the group's softmax and the
+// V half's; the design's ``asoft`` after the object then finds no softmax to run)
+__attribute__((minsize)) void {{ p }}_asoft(int32_t *__restrict ws);
+
+{% endif %}
 // A sub-step's A object i: a cache object (i = 2 k + ph: group k of its run, K object ph 0: the slots' K inserted into
 // its records, the records' scores of the sub-step's octets (then ``asoft``: the group's softmax); the V object ph 1: y +=
 // P V of its records before the open ones (the open ones: the tail objects, after the column's range, from their
@@ -387,7 +443,7 @@ __attribute__((minsize)) void {{ p }}_aobj(uint8_t *__restrict a, int32_t *__res
     const int i = st[{{ A_I }}], p = st[{{ A_P }}], S = st[{{ A_S }}], QR = st[{{ A_QR }}];
     st[{{ A_I }}] = i + 1;
     const int rp = p >> 3, rl = (p + S - 1) >> 3;  // the records of the first and last slot
-    const int n = st[{{ A_NOBJ }}] + {{ HOLD }}, nk = st[{{ A_NKH }}];
+    const int n = st[{{ A_NOBJ }}] + {{ HOLD_OBJ }}, nk = st[{{ A_NKH }}];
     if (i >= n - nk) {
         const int kh = i - (n - nk);
         if (!kh)
@@ -401,6 +457,48 @@ __attribute__((minsize)) void {{ p }}_aobj(uint8_t *__restrict a, int32_t *__res
         {{ p }}_tobj(a, ws, t);
         return;
     }
+{% if PACK %}
+    const int k2 = i;
+    // its group: the core's attention groups G0 .. GATT - 1, then the new positions' group from GJ on (held for the
+    // records); the object is the group's K and V objects, its K half at ``a``
+    const int na = st[{{ A_GATT }}] - st[{{ A_G0 }}];
+    const int att = k2 < na, g = att ? st[{{ A_G0 }}] + k2 : st[{{ A_GJ }}] + k2 - na;
+    float *__restrict sc = AW(float, {{ a.sc }});  // [set][record 4][8 q + j]
+    if (4 * g + 3 >= rp && 4 * g <= rl && (att || st[{{ A_ROLE }}] == {{ ROLE_K }}))
+        {{ p }}_put_ks(a, ws, 4 * g);
+    if (!att) {  // (the sub-step's group, for the records: held)
+        st[{{ A_HP }}] = (int32_t)(uintptr_t)a;
+        return;
+    }
+    {
+        const int no = {{ p }}_octets(st);
+        AIE_LOOP_NO_UNROLL
+        for (int k = 0; k < 2; k++) {
+            const int r = 4 * g + 2 * k;
+            if (r <= rl) {
+                {{ p }}_qk<2, 2>(a + {{ 2 * REC_K }} * k, AP(const uint8_t, {{ A_QA }}), sc + 64 * k);
+{% if NO > 2 %}
+                if (no > 2)
+                    {{ p }}_qk<1, 2>(a + {{ 2 * REC_K }} * k, AP(const uint8_t, {{ A_QA }} + 1), sc + 512 + 64 * k);
+{% endif %}
+            }
+            AIE_LOOP_NO_UNROLL
+            for (int j = 0; j < 2; j++) {
+                float *__restrict so = sc + 32 * (2 * k + j);
+                AIE_LOOP_NO_UNROLL
+                for (int set = 0; set < (r + j >= rp ? 2 * no : 0); set++)  // (masked: -16384, P 0)
+                    aie::store_v(so + 128 * set, r + j > rl ? aie::broadcast<float, 32>(-16384.0f) :
+                                 aie::select(aie::load_v<32>(so + 128 * set), aie::broadcast<float, 32>(-16384.0f),
+                                             aie::mask<32>::from_uint32({{ p }}_mask(set, r + j, p, S, QR))));
+            }
+        }
+        st[{{ A_SOFT }}] = g + 1;
+        {{ p }}_asoft(ws);  // (the group's softmax: its P panels, which the V half's products take)
+        if (rp > 4 * g)
+            {{ p }}_pvs(a + {{ OBJ }}, a + {{ OBJ + 2 * REC_V }}, AW(uint8_t, {{ a.pp }}), AW(float, {{ a.y }}), no);
+    }
+    return;
+{% else %}
     const int k2 = i >> 1, ph = i & 1;
     // its group: the core's attention groups G0 .. GATT - 1, then (split, even core) the new positions' group from GJ on
     const int na = st[{{ A_GATT }}] - st[{{ A_G0 }}];
@@ -443,6 +541,7 @@ __attribute__((minsize)) void {{ p }}_aobj(uint8_t *__restrict a, int32_t *__res
     }
     if (rp > 4 * g)  // (the records before the open ones: their P in pp, ``asoft``; P 0 from there on)
         {{ p }}_pvs(a, a + {{ 2 * REC_V }}, AW(uint8_t, {{ a.pp }}), AW(float, {{ a.y }}), {{ p }}_octets(st));
+{% endif %}
 }
 
 // A set's y, l and m at new row maxima max(m, m1): with ye another core's y, l (of maxima m1) added, else rescaled by
@@ -507,8 +606,13 @@ __attribute__((minsize)) void {{ p }}_aend(int32_t *__restrict ws, const int32_t
     st[{{ A_EIDX }}] = 0;
     const int S = st[{{ A_S }}], nsets = (st[{{ A_QR }}] * S + 3) >> 2;
     const int role = st[{{ A_ROLE }}];
+{% if HEADS %}
+    st[{{ A_NE }}] = st[{{ A_NO }}] + (S == 1 ? 1 : 2) * (role == {{ ROLE_H }} ?
+        {{ (PAIR_K + REC_V + ROWS_B) // (2 * C_LEN) }} : 0);
+{% else %}
     st[{{ A_NE }}] = st[{{ A_NO }}] + (S == 1 ? 1 : 2) * (role == {{ ROLE_V }} ? {{ (REC_V + ROWS_B) // (2 * C_LEN) }} :
                                                        role == {{ ROLE_K }} ? {{ PAIR_K // (2 * C_LEN) }} : 0);
+{% endif %}
     for (int set = 0; set < (st[{{ A_TC }}] ? nsets : 0); set++)  // m = max(m_e, m_o): y, l = both rescaled, summed
         {{ p }}_mset(ws, set, aie::load_v<32>((const float *)pw + {{ a.ml // 4 }} + 64 * set),
                      (const float *)pw + {{ a.y // 4 }} + {{ 32 * (ND + 1) }} * set);
@@ -534,6 +638,19 @@ __attribute__((minsize)) void {{ p }}_aemit(int32_t *__restrict ws, bfloat16 *__
     if (e >= no) {
         const int k = e - no, p = st[{{ A_P }}], one = (p >> 3) == ((p + S - 1) >> 3);
         const uint8_t *__restrict src;
+{% if HEADS %}
+        if (st[{{ A_ROLE }}] == {{ ROLE_H }} && k >= {{ PAIR_K // (2 * C_LEN) }} * (S == 1 ? 1 : 2)) {
+            const int kk = k - {{ PAIR_K // (2 * C_LEN) }} * (S == 1 ? 1 : 2), second = kk >= {{ (REC_V + ROWS_B) // (2 * C_LEN) }}, t = second && !one;
+            const int kv = kk - (second ? {{ (REC_V + ROWS_B) // (2 * C_LEN) }} : 0);
+            const uint8_t *__restrict rows = AP(const uint8_t, {{ A_RW }} + t);
+            if (kv == 0) {  // (its V panels up to the step's last position)
+                const int nv = p + S - 8 * ((t ? p + S - 1 : p) >> 3);
+                {{ p }}_venc((const bfloat16 *)rows, AW(uint8_t, {{ a.kb }}), nv < 8 ? nv : 8, 0);
+            }
+            src = kv < {{ REC_V // (2 * C_LEN) }} ? AW(const uint8_t, {{ a.kb }}) + {{ 2 * C_LEN }} * kv
+                                                  : rows + {{ 2 * C_LEN }} * (kv - {{ REC_V // (2 * C_LEN) }});
+        } else
+{% endif %}
         if (st[{{ A_ROLE }}] == {{ ROLE_V }}) {
             const int second = k >= {{ (REC_V + ROWS_B) // (2 * C_LEN) }}, t = second && !one;
             const int kk = k - (second ? {{ (REC_V + ROWS_B) // (2 * C_LEN) }} : 0);
@@ -559,7 +676,16 @@ __attribute__((minsize)) void {{ p }}_aemit(int32_t *__restrict ws, bfloat16 *__
 {% endif %}
         AIE_LOOP_UNROLL_FULL
         for (int k = 0; k < 2; k++) {
+{% if HEADS %}
+            const int c = 8 * e + i + k, hk = {{ p }}_divs(c, S), s = c - S * hk, row = QR * s + (hk / {{ ND }}),
+                      db = (hk % {{ ND }});
+{% else %}
+{% if ND == 32 %}
             const int c = 8 * e + i + k, hk = {{ p }}_divs(c, S), s = c - S * hk, row = QR * s + (hk >> 5), db = hk & 31;
+{% else %}
+            const int c = 8 * e + i + k, hk = {{ p }}_divs(c, S), s = c - S * hk, row = QR * s + (hk / {{ ND }}), db = hk % {{ ND }};
+{% endif %}
+{% endif %}
             const int set = row >> 2, q = row & 3;
             yv.insert(k, aie::load_v<8>(AW(float, {{ a.y }}) + {{ 32 * (ND + 1) }} * set + 32 * db + 8 * q));
             il.insert(k, aie::broadcast<float, 8>(AW(float, {{ a.ml }})[64 * set + 32 + 8 * q]));

@@ -33,7 +33,9 @@ class Attn256DecodeOperator(DecodeOverlayOperator):
     ATTN_ROW = 5
 
     def __init__(self, *, attn: AT.AttnShape | None, **kw: object):
-        assert attn is None or (attn.c_len == C_LEN and attn.a_bytes == kw.get("tile_bytes", AT.OBJ_BYTES))
+        # (the A stream's objects are the design's weight tiles: the cache's payload (``a_bytes``) is the attention's,
+        # a weight tile's (``a_obj``) the stream's, and only the latter is the design's ``tile_bytes``)
+        assert attn is None or (attn.c_len == C_LEN and attn.a_obj == kw.get("tile_bytes", AT.OBJ_BYTES))
         self.attn = attn
         self._aws: dict[int, Buffer] = {}
         self.relay = attn is not None
@@ -46,7 +48,7 @@ class Attn256DecodeOperator(DecodeOverlayOperator):
             return ""
         W = self.workspace()  # (the main core's: its regions past the residual, idle in an attention sub-step)
         assert W["size"] - W["inv"] >= self.attn.ext_w and self.xs_bytes >= self.attn.mx_bytes, W
-        assert not self.gate or self.xp_bytes >= 2 * self.attn.rows * AT.HD  # (the gate table in the helper's xp)
+        assert not self.gate or self.xp_bytes >= 2 * self.attn.rows * self.attn.hd  # (the gate table in the helper's xp)
         return self.attn.render(p, tail=W["inv"], nx_per_norm=self.nx_per_norm, packed8=self.packed and self.slots >= 8,
                                 xslots=self.slots)
 
@@ -79,6 +81,8 @@ class Attn256DecodeOperator(DecodeOverlayOperator):
         k_aend = Kernel(f"{p}_aend", "kernel.o", [aws_ty, aws_ty])
         tok_ty = np.ndarray[(16,), i32]
         k_aemit = Kernel(f"{p}_aemit", "kernel.o", [aws_ty, s.r_ty])
+
+        hold = attn.hold  # (the A objects the sub-step's group holds for its records: one where a group is packed)
 
         def attn_fn(a_f, x_f, r_f, t_in, t_out, abegin, anb, aq, aqpan, akv, aobj, asoft, aend, aemit, ws, pw, mws, mxs,
                     col, tabs):
@@ -120,13 +124,19 @@ class Attn256DecodeOperator(DecodeOverlayOperator):
                         aobj(a, ws)
                         a_f.release(1)
                         asoft(ws)  # (a group's softmax after its K objects)
-                    h = a_f.acquire(AT.HOLD)  # (the last two: held until the emission, which reads records from them)
-                    aobj(h[0], ws)
-                    if not attn.one:
-                        asoft(ws)
-                    aobj(h[1], ws)
-                    if not attn.one:
-                        asoft(ws)
+                    if hold > 1:  # (the last objects: held until the emission, which reads records from them)
+                        h = a_f.acquire(hold)
+                        aobj(h[0], ws)
+                        if not attn.one:
+                            asoft(ws)
+                        aobj(h[1], ws)
+                        if not attn.one:
+                            asoft(ws)
+                    else:  # (a packed group: one object, its K half and its V half)
+                        h = a_f.acquire(hold)
+                        aobj(h, ws)
+                        if not attn.one:
+                            asoft(ws)
                     if t_in:
                         t_in[0].acquire(1)
                         aend(ws, pw)
@@ -142,7 +152,7 @@ class Attn256DecodeOperator(DecodeOverlayOperator):
                         r = r_f.acquire(1)
                         aemit(ws, r)
                         r_f.release(1)
-                    a_f.release(AT.HOLD)
+                    a_f.release(hold)
 
         aws = [self._aws_of(c) for c in range(COLS)]
         tabs = {c: [Buffer(gt_ty, name=f"{P}_agt{c}", tile=Tile(c, self.ATTN_ROW), initial_value=gt)] * 2 if attn.gate_tab else []

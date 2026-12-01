@@ -17,7 +17,7 @@ __attribute__((noinline)) void {{ p }}_gates(const bfloat16 *__restrict g, bfloa
 {% endif %}
 
 {% if GATE_HEAD %}
-// A head's one gate g (``mgate`` of a gate per head): sigmoid(g) (as ``gates``) over its 256 dims (out)
+// A head's one gate g (``mgate`` of a gate per head): sigmoid(g) (as ``gates``) over its {{ HD }} dims (out)
 __attribute__((noinline)) void {{ p }}_gate1(bfloat16 g, bfloat16 *__restrict out)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
@@ -45,7 +45,7 @@ namespace {
 
 extern "C" {
 
-// A skipped X object: a q object: its heads' sigmoid(gate) into the gate table gt ([row 8 h + s][256] bf16 in the helper's x
+// A skipped X object: a q object: its heads' sigmoid(gate) into the gate table gt ([row 8 h + s][{{ HD }}] bf16 in the helper's x
 // panels, idle in the attention)
 __attribute__((minsize)) void {{ p }}_mgate(const bfloat16 *__restrict x, int32_t *__restrict ws, bfloat16 *__restrict gt)
 {

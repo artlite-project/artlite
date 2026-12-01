@@ -15,9 +15,11 @@ each (``b_chain``): per-pass groups blew the prefill's control code past a 64 MB
 queued fills on a channel stall the controller before the A fills are issued (a hang).
 """
 
+import functools
 import itertools
 from dataclasses import dataclass
 
+import numpy as np
 from aie.helpers.taplib import TensorAccessPattern
 
 from ..formats import FORMATS, KT, slot
@@ -102,7 +104,8 @@ class Dataflow:
         # A strip of a core row: resident in the memtile and resent per pass when it fits next to the
         # column's B and C FIFOs, else refetched per pass in K chunks
         c_obj = m * no * 9 // 8 * geo.c_parts if cb else (m * geo.n_c + geo.c_tail) * 2
-        others = 2 * obj_w * 4 + 2 * geo.nrows * c_obj  # (B, C: depth 2)
+        others = 2 * obj_w * 4 + geo.c_l2 * geo.nrows * c_obj  # (B: depth 2; C: ``Geometry.c_l2`` objects)
+        assert geo.c_l2 >= 1, geo.c_l2
         a_res = m * K * 9 // 8 <= min(A_RESIDENT_MAX, MEMTILE_BYTES - others - 4096)
         ak = K if a_res else geo.kc
         # bfp16 panels (36 bf16 units) arrive [kt][token group g = 2 band + half][k-step][panel] (shim
@@ -318,6 +321,37 @@ class Dataflow:
         return TensorAccessPattern((geo.M * aK * 9 // 16,),
                                    (ch * geo.nrows + row) * (m // 8) * (aK // 8) * 36 + geo.a_k0 // 8 * 36,
                                    [n, K // KT, m // 8, 8 * 36], [0, 8 * 36, aK // 8 * 36, 1])
+
+    def g_tap(self, c: int) -> TensorAccessPattern:
+        """(a gated GEMM) The gate of column ``c`` as one object of the runtime gate buffer (bf16 units): a memtile
+        B object's worth (``Geometry.gate_obj``), its front the column's channels (``gate_map``)."""
+        geo = self.geo
+        return TensorAccessPattern((geo.gate_n,), c * geo.gate_obj, [geo.gate_obj], [1])
+
+    @functools.cached_property
+    def gate_map(self) -> np.ndarray:
+        """(a gated GEMM) The gate argument's bf16 positions of the first ``gate_col`` values of a column's B
+        object: the shim->pool walk (``b_wdims``) inverted, composed with the pool->L1 walk (``b_rdims``), two
+        bf16 lanes per i32 word (GEMM's B stream: the gate rides one of its objects, ``g_tap``)."""
+        geo = self.geo
+        assert not geo.pair, "a gate: GemmQ's BFP16 tiles (no dequant pairs)"
+        n = geo.gate_obj // 2  # (the object in i32 words)
+
+        def walk(tap: TensorAccessPattern) -> np.ndarray:
+            offs, rem = np.zeros(n, np.int64), np.arange(n)
+            for size, stride in reversed(list(zip(tap.sizes, tap.strides, strict=True))):
+                offs += (rem % size) * stride  # (the last dim innermost: the walk's row-major order)
+                rem //= size
+            assert sorted(offs.tolist()) == list(range(n)), "the B walk is a bijection"
+            return offs
+
+        w = walk(self.b_wdims)
+        inv_w = np.empty(n, np.int64)
+        inv_w[w] = np.arange(n)
+        r = walk(self.b_rdims)
+        gw = inv_w[r[: -(-geo.gate_col // 2)]]
+        lanes = np.stack([2 * gw, 2 * gw + 1], axis=1).ravel()
+        return lanes[: geo.gate_col]
 
     @property
     def c_elems(self) -> int:

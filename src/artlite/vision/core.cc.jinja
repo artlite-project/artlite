@@ -139,6 +139,25 @@ __attribute__((noinline)) void {{ p }}_bias_f(const bfloat16 *__restrict bias, f
   }
 }
 
+{% if dit and gate %}
+// fp32 C := C g over nrb row blocks (the bias's walk): a pass's gate, bf16 [80], applied per output channel after the
+// MAC and before the residual add (``Gemm.gate``: a DiT's AdaLN gate, ``ops.adaln``); x * an exact bf16 g by ``mulc``
+// (two products, ~2^-16 rel.). Resident in the DiT profile, whose conv/shift/GroupNorm diet leaves room for it.
+__attribute__((noinline)) void {{ p }}_gres(const bfloat16 *__restrict g, float *__restrict c, int nrb) {
+  aie::set_rounding(aie::rounding_mode::conv_even);  // (``mulc``'s conversion)
+  for (int cb = 0; cb < 10; cb++) {
+    const aie::vector<bfloat16, 32> g32 = aie::load_v<8>(g + 8 * cb).grow_replicate<32>();
+    float *p = c + 64 * cb;
+    AIE_LOOP_MIN_ITERATION_COUNT(2)
+    for (int rb = 0; rb < nrb; rb++) {
+      aie::store_v(p, al::mulc<32>(aie::load_v<32>(p), g32).template to_vector<float>());
+      aie::store_v(p + 32, al::mulc<32>(aie::load_v<32>(p + 32), g32).template to_vector<float>());
+      p += 640;
+    }
+  }
+}
+{% endif %}
+
 // bf16(cl[i] + residual value i) -> cs[i], i < n (a multiple of 32): the fp32 C tile to bf16 in place with an A
 // object's values (rs 32, rj its halves' gap: ``design.A_HI`` / 2), or with zeros (rs, rj 0, r 32 zeros) (cl, cs: the
 // same values as distinct restrict parameters, each read before it is written; the residual a MAC operand: a plain load,
@@ -359,10 +378,18 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, int32_t *cb,
   for (int t = 0; t < ntile; t++) {
     if (stats == {{ S_LN }} && !(stf & {{ ST_KEEP }})) {{ p }}_zero(s.s1, 2 * m);
     for (int p = 0; p < npass; p++) {
+{% if gate %}
+      const bfloat16 *bp = (const bfloat16 *)(ws + {{ C_BIAS }}) + 80 * p;  // (the pass's bias, or its gate)
+      // (a gated pass has no bias: its C tile starts at zero, the gate's zeros at C_ZBIAS)
+      {{ p }}_bias_f(ws[{{ C_GATE }}] ? (const bfloat16 *)(ws + {{ C_ZBIAS }}) : bp, cf, nrb);
+{% else %}
       {{ p }}_bias_f((const bfloat16 *)(ws + {{ C_BIAS }}) + 80 * p, cf, nrb);
+{% endif %}
+{% if not dit %}
       if (ws[{{ C_CONV }}])
         {{ p }}_conv(s, ws, cf, (uint8_t *)tab, (unsigned)ws[{{ C_TPAR }}] >> t & 1);
       else
+{% endif %}
       for (int kt = 0; kt < nkt; kt += kpo) {
         int32_t *a = {{ p }}_take_a(s);
         const int n = nkt - kt < kpo ? nkt - kt : kpo;
@@ -379,6 +406,9 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, int32_t *cb,
         }
         {{ p }}_give_a(s, a);
       }
+{% if dit and gate %}
+      if (ws[{{ C_GATE }}]) {{ p }}_gres(bp, cf, nrb);  // (the MAC's output times the pass's gate)
+{% endif %}
       int left = m * 80;  // (the residual tile's bf16 values, with the conversion to bf16)
       if (om == {{ O_ROPE }}) {  // (page r's entry: the residual objects are the tokens' cos | sin; panels out)
         ((void (*)({{ p }}_st &, int32_t *, int32_t *, int32_t *))(intptr_t)s.ext[1])(s, cb, ws, tab);
@@ -392,9 +422,13 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, int32_t *cb,
         {{ p }}_give_a(s, a);
       }
       if (!nres) {{ p }}_res_f2b((const bfloat16 *)(ws + {{ C_ZERO }}), cf, c, m * 80, 0, 0);  // (zeros: the command's)
+{% if not dit %}
       if (stats == {{ S_GN }})
         {{ p }}_gnst(c, rec, nrb, ws[{{ C_CH0 }}] + 80 * p, ws[{{ C_GSIZE }}], ws[{{ C_GINV }}], ws[{{ C_G0 }}]);
       else if (stats == {{ S_LN }})
+{% else %}
+      if (stats == {{ S_LN }})
+{% endif %}
         {{ p }}_lnst(c, rec, nrb);
       int nbytes = m * 160;
       if (om == {{ O_BFP16 }}) {
@@ -1526,6 +1560,7 @@ __attribute__((noinline, minsize)) void {{ p }}_ext_w({{ p }}_st &s, int32_t *cb
   {{ p }}_wattn(s, cb, ws);
 }
 
+
 // a head's bf16 C tile [rb][cb][64] RMS-normed per token in place (C_QKN: LFM3-VL's q / k norm): the sum of squares
 // of its 80 channels (pads zero) times C_INVN plus C_EPS, c := bf16(c w) rsqrt(..) (the inverse as hi + lo bf16), w the
 // command's 80 bf16 at C_QKW
@@ -1633,6 +1668,27 @@ static __attribute__((noinline)) void {{ p }}_rope40(bfloat16 *__restrict c, con
   }
 }
 
+{% if dit %}
+// the DiT's head of 160 (a real 128 + 32 pads) in two passes A / B: the pairs (k, k + 64) cross them — k 0..15 the
+// second half in A's channels 64..79, k 16..63 in B's 0..47. t: per rb cos then sin, 64 channels x 8 tokens each
+static __attribute__((noinline)) void {{ p }}_rope_dit(bfloat16 *__restrict a, bfloat16 *__restrict b,
+                                                     const bfloat16 *__restrict t, int nrb) {
+  aie::set_rounding(aie::rounding_mode::conv_even);
+  for (int rb = 0; rb < nrb; rb++) {
+    for (int kb = 0; kb < 8; kb++) {  // (rolled: the unrolled body needs 2.4 KB of stack, the core has 1 280)
+      bfloat16 *x = a + 640 * rb + 64 * kb;
+      bfloat16 *y = kb < 2 ? a + 640 * rb + 64 * (kb + 8) : b + 640 * rb + 64 * (kb - 2);
+      const bfloat16 *cs = t + 1024 * rb + 64 * kb, *sn = cs + 512;  // (cos then sin per rb)
+      const aie::vector<bfloat16, 64> vx = aie::load_v<64>(x), vy = aie::load_v<64>(y);
+      const aie::vector<bfloat16, 64> vc = aie::load_v<64>(cs), vs = aie::load_v<64>(sn);
+      const aie::accum<accfloat, 64> o1 = aie::msc(aie::mul(vx, vc), vy, vs), o2 = aie::mac(aie::mul(vy, vc), vx, vs);
+      aie::store_v(x, o1.template to_vector<bfloat16>());
+      aie::store_v(y, o2.template to_vector<bfloat16>());
+    }
+  }
+}
+{% endif %}
+
 // K_GEMM's RoPE epilogue (role r, the module docstring): the pass's fp32 C tile to bf16 in place (with C_QKN each
 // head RMS-normed: ``{{ p }}_qkn``), its C_NRES residual objects (the tokens' cos | sin, m x 80 bf16) into the C buffer
 // after it, the pairs turned, the tile -> bfp16 panels out. C_ROPE2 (m 16, a head in two passes, A then B: the
@@ -1653,6 +1709,16 @@ __attribute__((noinline, minsize)) void {{ p }}_ext_r({{ p }}_st &s, int32_t *cb
     if ((ws[{{ C_ROPE2 }}] ^= 3) == 2)
       return;
     {{ p }}_qkn2((bfloat16 *)ka, (bfloat16 *)cb, ws, 2);
+{% if dit %}
+    if (ws[{{ C_EPI }}] == {{ E_DIT }}) {  // (the DiT's pairs across the two passes; one table for both)
+      {{ p }}_rope_dit((bfloat16 *)ka, (bfloat16 *)cb, (const bfloat16 *)t, 2);
+      {{ p }}_bfp(ka, ka, 20);
+      {{ p }}_out(s, ka, 1440);
+      {{ p }}_bfp(cb, cb, 20);
+      {{ p }}_out(s, cb, 1440);
+      return;
+    }
+{% endif %}
     {{ p }}_rope((bfloat16 *)ka, (const bfloat16 *)t, 2);
     {{ p }}_rope((bfloat16 *)cb, (const bfloat16 *)(t + 640), 2);
     {{ p }}_bfp(ka, ka, 20);

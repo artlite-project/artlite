@@ -8,10 +8,10 @@
 namespace {
 
 {% if NORMS %}
-{% set nrm, rope = km.rms_norm(HD, eps=eps | float, weight=True), km.rope(32) %}
+{% set nrm, rope = km.rms_norm(HD, eps=eps | float, weight=True), km.rope(ROT) %}
 {{ nrm.src }}
 {{ rope.src }}
-// 256 bf16 x -> fp32 out = x / rms(x) w, its dims 0 .. 63 rotated by cs [cos 32 | sin 32]
+// {{ HD }} bf16 x -> fp32 out = x / rms(x) w, its dims 0 .. {{ 2 * ROT - 1 }} rotated by cs [cos {{ ROT }} | sin {{ ROT }}]
 __attribute__((noinline, minsize)) void {{ p }}_norm_rope(const bfloat16 *__restrict x, const float *__restrict w,
                                                          const float *__restrict cs, float *__restrict out)
 {
@@ -20,12 +20,12 @@ __attribute__((noinline, minsize)) void {{ p }}_norm_rope(const bfloat16 *__rest
     {{ rope }}(out, cs);
 }
 {% else %}
-{% set rope, rope_b = km.rope(32), km.rope(HD // 2, table="bf16") %}
+{% set rope, rope_b = km.rope(ROT), km.rope(HD // 2, table="bf16") %}
 {{ rope.src }}
 {{ rope_b.src }}
-// 256 bf16 x -> fp32 out = x scale (scale's bf16 parts: two products), rotated as the layer's kind: a full layer's NeoX
-// pairs (i, i + 32) of dims 0 .. 63 by fp32 cos, sin (tab: [cos 32 | sin 32]), a sliding-window layer's (i, i + 128) of
-// every dim by bf16 ones (tab: [cos 128 | sin 128] bf16)
+// {{ HD }} bf16 x -> fp32 out = x scale (scale's bf16 parts: two products), rotated as the layer's kind: a full layer's NeoX
+// pairs (i, i + {{ ROT }}) of dims 0 .. {{ 2 * ROT - 1 }} by fp32 cos, sin (tab: [cos {{ ROT }} | sin {{ ROT }}]), a sliding-window layer's (i, i + {{ HD // 2 }}) of
+// every dim by bf16 ones (tab: [cos {{ HD // 2 }} | sin {{ HD // 2 }}] bf16)
 __attribute__((noinline, minsize)) void {{ p }}_rope(const bfloat16 *__restrict x, float scale, const uint8_t *__restrict tab,
                                                 int swa, float *__restrict out)
 {

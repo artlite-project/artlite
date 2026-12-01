@@ -202,11 +202,11 @@ def att_words(ash: attn.AttnShape, subs: tuple[tuple[int, int, int], ...], p: in
         for c in range(COLS):
             k = c % nph
             nt = ash.records(n) if not split or k == nph - 1 else 0
-            o = attn.OBJS
+            o = ash.a_objs  # (the A stream's objects of a cache group: one where the group is packed into a tile)
             if not split:  # (a chain's first column: then group g's K and V objects, for its K records; one pass: none)
-                na, g0, ga, gj = o * (G - first) + nt + (2 if k == 0 and not ash.one else 0), first, NO_END, 0
-            elif k == 0:  # (then group g's K and V objects for its K records)
-                na, g0, ga, gj = o * b[1] + 2, 0, b[1], g
+                na, g0, ga, gj = o * (G - first) + nt + (ash.hold if k == 0 and not ash.one else 0), first, NO_END, 0
+            elif k == 0:  # (then the sub-step group's objects again, for its records: heads a column, its tails too)
+                na, g0, ga, gj = o * b[1] + nt + ash.hold, 0, b[1], g
             else:
                 na, g0, ga, gj = o * (b[k + 1] - b[k]) + nt, b[k], NO_END, 0
             ana, na = na, 0 if ash.one and k else na  # (one pass: the chain's cores on the first column's stream)
@@ -239,7 +239,7 @@ class AttentionSteps:
     def head_bytes(self, L: int) -> int:
         """Bytes of a KV head's cache of layer L."""
         nr = self.ring_groups(L)
-        return nr * attn.OBJS * self.ov.T if nr else self.ov.ash.head_bytes
+        return nr * self.ov.ash.group_bytes if nr else self.ov.ash.head_bytes
 
     # ------------------------------------------------------------------
     # The transfers
@@ -287,6 +287,12 @@ class AttentionSteps:
     def kv_drain(self, seq: Sequence, L: int, S: int, c: int, part: int) -> None:
         """Column c's K (part 0) or V (part 1) rows of S slots -> the slots' raw K / V objects (its part of a KV head)."""
         ov = self.ov
+        if ov.ash.hpc > 1:  # ([part][the column's HPC heads][hd], a slot's object of its own)
+            per = ov.ash.hpc * attn.HD
+            seq.drain("C", c, ov.dev.address("ACT", ov.rawkv[L] + 4 * META + c * ov.SLOTS * XB
+                                             + 2 * ov.ash.hpc * attn.HD * part),
+                      S * 2 * per, (C_LEN // 2, S, XB // 4, C_LEN // 2))
+            return
         per = ov.ash.kvh * attn.HD // COLS
         h, e0 = divmod(per * c, attn.HD)
         raw = ov.rawkv[L] + 4 * META
@@ -338,18 +344,25 @@ class AttentionSteps:
         for c in range(0, COLS, nph if ash.one else 1):
             if rnd and c >= nph:  # (its objects: the column 4 away's)
                 continue
-            cc = kh * nph + c if rnd else c
+            cc = ash.hpc * c + ((split >> 2) & 3) if ash.hpc > 1 else kh * nph + c if rnd else c
             head = dev.address("KV", ov.kv_off[L] + cc // nph * self.head_bytes(L))
             pk = {"packet": AB_ID + ash.a_bcast.index((c, c + nph))} if rnd else {}
+            if ash.hpc > 1:  # (a round of the column's heads: its cache, its tails, then its group's objects for the records)
+                st.fills.append(Fill(seq.fill("A", c, head, ash.a_objs * T, **pk), L, cc, u, "run"))
+                st.tails += [Tail(seq.fill("A", c, dev.address("KV", ov.ring(L, cc)), T, **pk), L, cc, u, t)
+                             for t in range(ash.records(n))]
+                if not ash.one:
+                    st.fills.append(Fill(seq.fill("A", c, head, ash.a_objs * T, **pk), L, cc, u, "new"))
+                continue
             kinds = (("ra", "rb") if self.ring_groups(L) else ("all",)) if not split else \
                 ("run", "new") if c % nph == 0 else ("run",)
             for kind in kinds:  # (split: the chain's first column its run, then the new positions' group's K and V objects)
-                st.fills.append(Fill(seq.fill("A", c, head, attn.OBJS * T, **pk), L, cc, u, kind))
+                st.fills.append(Fill(seq.fill("A", c, head, ash.a_objs * T, **pk), L, cc, u, kind))
             if not split or ash.role(c) == attn.ROLE_V:  # (a column that attends to the newest group: the tails)
                 st.tails += [Tail(seq.fill("A", c, dev.address("KV", ov.ring(L, cc // nph)), T, **pk), L, cc, u, t)
                              for t in range(ash.records(n))]
             if not ash.one and not split and c % nph == 0:  # (then the new positions' group again, for their records)
-                st.fills.append(Fill(seq.fill("A", c, head, attn.OBJS * T), L, c, u, "new"))
+                st.fills.append(Fill(seq.fill("A", c, head, ash.a_objs * T), L, c, u, "new"))
 
     def _inputs(self, seq: Sequence, st: AttnStep, L: int, u: int) -> None:
         """The F_ATT object, the q objects, the slots' raw K, V objects."""
@@ -359,6 +372,10 @@ class AttentionSteps:
         rnd, kh = split & 3 == attn.SPLIT_ROUND, (split & attn.SPLIT_KV) >> 2
         for c in range(COLS):
             st.fatt.append((seq.fill("X", c, dev.address("ACT", ov.fatt_object(L, c, u, st.b)), XB), L, c, u))
+            if ov.ash.hpc > 1:  # (the round's q objects of the column, its own K / V objects: [part][its heads][hd] a slot)
+                seq.fill("X", c, dev.address("ACT", ov.q_object(L, c, a)), n * XB)
+                seq.fill("X", c, dev.address("ACT", ov.rawkv[L] + (c * ov.SLOTS + a) * XB), n * XB)
+                continue
             if split:  # (the q objects of the chain's columns in order; a round: of its half of the KV head's)
                 q0, nc = (kh * nph + 2 * (c // nph), 2) if rnd else (c - c % nph, nph)
                 seq.fill("X", c, dev.address("ACT", ov.q_object(L, q0, a)), nc * n * XB,
@@ -383,27 +400,29 @@ class AttentionSteps:
         rnd, kh = split & 3 == attn.SPLIT_ROUND, (split & attn.SPLIT_KV) >> 2
         for c in range(COLS):
             role = attn.ROLE_O if ash.round_word(split, c) & attn.SPLIT_NOREC else ash.role(c)
-            if not split or c % nph == nph - 1:
-                h0, nh = (((kh * nph + 2 * (c // nph)) * qc, 2 * qc) if rnd else
-                          (qc * (c - nph + 1), nph * qc) if split else (qc * c, qc))
+            if ash.hpc > 1 or not split or c % nph == nph - 1:
+                h0, nh = ((ash.hpc * c + ((split >> 2) & 3)) * ash.rqc, ash.rqc) if ash.hpc > 1 else \
+                    (((kh * nph + 2 * (c // nph)) * qc, 2 * qc) if rnd else
+                     (qc * (c - nph + 1), nph * qc) if split else (qc * c, qc))
                 sp = ov._sp(S, (L, out))
                 # (words of an x k block: [slot sp][8] bf16; the slots out: one pass, an octet's rows)
                 sw, m = 4 * sp, ash.sub1 if ash.one else n
                 while nh:  # (the heads of each K group of the phase's input: a design of 16 slots' groups of 8 heads)
-                    at, left, _ = ov.x_slot((L, out), attn.HD * h0, S)
-                    k = min(nh, left // (4 * sp * 128))
+                    at, left, _ = ov.x_slot((L, out), attn.HD * h0, S)  # (the head's bytes: nd * 16 a slot)
+                    k = min(nh, left // (16 * sp * ash.nd))
                     assert k > 0, (h0, nh, left)
                     if ov.staged((L, out)):  # (a pass's octets from its first slot on: a k block's into its cell)
-                        hd = seq.drain("C", c, dev.address("ACT", at + 16 * a), 16 * m * 32 * k,
-                                       (4 * m, 32 * k, 2 * sw, 2 * sw * 32 * k))
+                        hd = seq.drain("C", c, dev.address("ACT", at + 16 * a), 16 * m * ash.nd * k,
+                                       (4 * m, ash.nd * k, 2 * sw, 2 * sw * ash.nd * k))
                         self._span(st, hd[0], u, at, 16, fixed=True)
                     else:
-                        seq.drain("C", c, dev.address("ACT", at + 16 * a), 16 * m * 32 * k,
-                                  None if m == sp else (4 * m, 32 * k, sw, sw * 32 * k))
+                        seq.drain("C", c, dev.address("ACT", at + 16 * a), 16 * m * ash.nd * k,
+                                  None if m == sp else (4 * m, ash.nd * k, sw, sw * ash.nd * k))
                     h0, nh = h0 + k, nh - k
             nk = attn.REC_K if ash.one else 2 * attn.REC_K  # (one pass: a K record; sub-steps: its pair)
             nr = ash.records(n)
-            sizes = {attn.ROLE_K: (nk,) * nr, attn.ROLE_V: (attn.REC_V, attn.ROWS_B) * nr, attn.ROLE_O: ()}[role]
+            sizes = {attn.ROLE_K: (nk,) * nr, attn.ROLE_V: (attn.REC_V, attn.ROWS_B) * nr,
+                     attn.ROLE_H: (nk,) * nr + (attn.REC_V, attn.ROWS_B) * nr, attn.ROLE_O: ()}[role]
             for k, nb in enumerate(sizes):  # (a record's panels into its pair: V_SCATTER)
                 dims = attn.V_SCATTER if nb == attn.REC_V else None  # (REC_K == REC_V)
                 hd = seq.drain("C", c, dev.address("KV", ov.kv_off[L]), nb, dims)
@@ -419,14 +438,18 @@ class AttentionSteps:
         ov, ash = self.ov, self.ov.ash
         nph = ash.nph
         ix = {L: i for i, L in enumerate(ov.fatt)}
+        hpc = ash.hpc
+        rounds = tuple((sp >> 2) & 3 for _, _, sp in st.subs)  # (heads a column: the round of each sub-step)
 
-        def where(L: int, c: int) -> tuple[int, int, int, int]:
-            return ix[L], c % nph, ov.kv_off[L] + c // nph * self.head_bytes(L), ov.ring(L, c // nph)
+        def where(L: int, c: int, u: int) -> tuple[int, int, int, int]:
+            h = hpc * c + rounds[u] if hpc > 1 else c  # (the KV head of the column's round)
+            return ix[L], c % nph, ov.kv_off[L] + h // nph * self.head_bytes(L), ov.ring(L, h // nph)
 
-        f = np.array([(r.at, r.sub, *where(r.layer, r.column), FILLS.index(r.kind)) for r in st.fills],
+        f = np.array([(r.at, r.sub, *where(r.layer, r.column, r.sub), FILLS.index(r.kind)) for r in st.fills],
                      np.int64).reshape(-1, 7)
-        t = np.array([(r.at, r.sub, *where(r.layer, r.column), r.tail) for r in st.tails], np.int64).reshape(-1, 7)
-        r = np.array([(r.handle[0], r.sub, *where(r.layer, r.column), r.index) for r in st.drains],
+        t = np.array([(r.at, r.sub, *where(r.layer, r.column, r.sub), r.tail) for r in st.tails],
+                     np.int64).reshape(-1, 7)
+        r = np.array([(r.handle[0], r.sub, *where(r.layer, r.column, r.sub), r.index) for r in st.drains],
                      np.int64).reshape(-1, 7)
         s = np.array(st.spans, np.int64).reshape(-1, 5)  # (``Span``'s columns)
         at = np.concatenate([x[:, AT] for x in (f, t, r, s)] + [x[:, AT] + 2 for x in (f, t, r, s)])
@@ -593,10 +616,10 @@ class AttentionSteps:
         """The cache fills: the KV head's groups of the fill's kind (an object of a split column's new group: 2 T; a
         ring's groups g0 .. G - 1 at their slots g % NR: "ra" up to the ring's end and "rb" from its start where they
         wrap it, else "ra" all but the last object and "rb" that one). ``gr``: a windowed spec's per layer kind."""
-        T, O = self.ov.T, attn.OBJS
+        T, O = self.ov.T, self.ov.ash.a_objs
         g = gr[t["swa"][f[:, LAYER]].astype(np.int64), f[:, SUB], f[:, ARG], f[:, PLACE]] if self.window else \
             gr[f[:, SUB], f[:, ARG], f[:, PLACE]]
-        start, n = O * g[:, 0], np.where(f[:, ARG] == 1, 2, O * (g[:, 1] - g[:, 0]))  # (objects)
+        start, n = O * g[:, 0], np.where(f[:, ARG] == 1, self.ov.ash.hold, O * (g[:, 1] - g[:, 0]))  # (objects)
         if self.window and (ring := f[:, ARG] >= FILLS.index("ra")).any():
             nr = t["nr"][f[:, LAYER]]
             m = np.maximum(nr, 1)
@@ -620,7 +643,7 @@ class AttentionSteps:
         ash, T = ov.ash, ov.T
         v = d[:, PLACE] == ash.nph - 1
         r = (su[d[:, SUB], 0] + np.where(np.where(v, d[:, ARG] >= 2, d[:, ARG] > 0), su[d[:, SUB], 1] - 1, 0)) >> 3
-        head, j = d[:, BASE] + attn.OBJS * self._slot(r // 4, d[:, LAYER], t) * T, r % 4
+        head, j = d[:, BASE] + self.ov.ash.group_bytes * self._slot(r // 4, d[:, LAYER], t), r % 4
         kind = np.where(v, 1 + d[:, ARG] % 2, 0)  # (K, V panels, rows)
         pair = j // 2 * 2 * attn.REC_K  # (a record in its pair; sub-steps: the K records' pairs whole)
         off = np.choose(kind, [head + pair + (j % 2 * RECORD_STRIDE if ash.one else 0),
@@ -655,7 +678,8 @@ class AttentionSteps:
                 nr = self.ring_groups(L)
                 g = (r // 4) % nr if nr else r // 4
                 for h in range(ash.kvh):  # (the record in its pair [d-block][record 2] of the group's V object)
-                    a = ov.kv_off[L] + h * self.head_bytes(L) + attn.OBJS * g * T + T + (r % 4 // 2) * 2 * attn.REC_V
+                    a = ov.kv_off[L] + h * self.head_bytes(L) + ash.group_bytes * g + ash.a_bytes + \
+                        (r % 4 // 2) * 2 * attn.REC_V
                     dev.fetch(name, a, 2 * attn.REC_V, own=own)
                     v = block_values(kv[a:a + 2 * attn.REC_V].reshape(attn.ND, 2, 8, 9)[:, r % 2])  # ([d-block][dim][position])
                     o = ov.ring(L, h) + (r % vring.n) * T

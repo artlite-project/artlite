@@ -150,6 +150,8 @@ class GemmSpec:
     ptail_part: int = -1
     dual: int = 0
     qt: tuple[tuple[int, int, int], ...] = ()
+    gate: bool = False  # (a DiT's AdaLN gate: C = gate x (A @ W^T), the per-channel gate a runtime side buffer)
+    c_l2: int = 2  # (the C FIFO's memtile depth: 1 frees half of a column's C objects for an A strip too large otherwise)
 
     def __post_init__(self) -> None:
         for name in ("out_cols", "blocks", "a_cols", "ablate", "qt"):
@@ -244,6 +246,11 @@ class Geometry:
     win: int
     c_parts: int
     c_panels: int = 0  # (C as bf16 MMUL panels [M / 8][N / 8][c_panels]: the GEMM's 64 values first in each slot)
+    gate: bool = False  # (``GemmSpec.gate``)
+    c_l2: int = 2  # (``GemmSpec.c_l2``: the C FIFO's memtile objects in flight)
+    gate_n: int = 0  # (bf16 values of the gate argument: a column's object (``gate_obj``) per column)
+    gate_col: int = 0  # (bf16 values of a column's gate: its passes' n channels)
+    gate_obj: int = 0  # (bf16 of one column's object in the B stream (a memtile object, ``_gres`` reads its front))
     m: int = 0
 
     @property
@@ -472,6 +479,17 @@ class Geometry:
         assert groups % slots == 0 and (groups == 1 or slots == 1 or c_pack), (groups, rows)
         n_out = slots * TR if c_pack and groups > 1 else TR + TR % 2 if c_pack else nm // 2 if silu else n
         assert n_out % 2 == 0, "C rows of whole 32-bit words"
+        # the DiT's gate epilogue (``GemmSpec.gate``): the pass's output n channels, the passes n columns apart in C;
+        # the gate's bf16 argument indexes C's columns (``gate_n``: through the last pass's last channel)
+        gate, gate_n, gate_col, gate_obj = spec.gate, 0, 0, 0
+        if gate:
+            assert n_out == n and not (silu or c_pairs or dual or spec.c_pack or is_planar or dq_core or groups > 1
+                                       or spec.c_panels or FORMATS[fmt].dequant), "a gate: BFP16 tiles, a plain C, one slice"
+            assert all(o[p] == o[0] + n * p for o in out_cols for p in range(passes)), \
+                "a gate: the passes' output columns n apart"
+            gate_col = n * passes
+            gate_obj = tiles * (units or FORMATS[fmt].slice_bytes(rows)) // 2  # (a memtile B object in bf16)
+            gate_n = COLS * gate_obj
         # packed C object rows: whole 16-byte items, the memtile drops the columns past n_out
         n_c = -(-n_out // 8) * 8 if c_pack else n_out
         # whole-line drains (where they fit): C object rows of a pass's carry and its own columns, drained in windows
@@ -561,7 +579,7 @@ class Geometry:
             tail=tail, ptail=spec.ptail, pt_part=spec.ptail_part, dual=dual, run=spec.run, qt=spec.qt,
             KA=KA, a_k0=a_k0, a_K=a_K, overrun=overrun, w_bytes=w_bytes, halves=halves, n_read=n_read, n=n, nm=nm,
             c_pack=c_pack, slots=slots, vp=vp, n_out=n_out, n_c=n_c, carry=None, win=n_out, c_parts=1,
-            c_panels=spec.c_panels)
+            c_panels=spec.c_panels, gate=gate, gate_n=gate_n, gate_col=gate_col, gate_obj=gate_obj, c_l2=spec.c_l2)
         if spec.ptail:  # (a pass pair's even and odd row tiles: the two parts of one C object, their panels in turn)
             assert silu and c_parts == 2 and halves == 1, "ptail: gate / up passes in pairs (lines)"
             return replace(plain, c_parts=2), None

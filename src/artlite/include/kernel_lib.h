@@ -717,11 +717,11 @@ template <int ND>
     }
 }
 
-// The V panel of d-block db of 8 tokens' rows (bf16, HD per row): per dim of the 8 a block over the positions
-template <int HD>
+// The V panel of d-block db of 8 tokens' rows (bf16, RS: HD, or a column's heads' rows apart; 8 dims, 8 positions)
+template <int HD, int RS = HD>
 [[clang::always_inline]] inline BV vpan(const bfloat16 *__restrict v, int db)
 {
-    const aie::vector<bfloat16, 64> pd = gather<8, 8>(v + 8 * db, HD);  // [position][dim]
+    const aie::vector<bfloat16, 64> pd = gather<8, 8>(v + 8 * db, RS);  // [position][dim]
     return aie::accum<accfloat, 64>(aie::transpose(pd, 8, 8)).template to_vector<bfp16ebs8>();
 }
 

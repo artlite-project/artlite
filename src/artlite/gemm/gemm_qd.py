@@ -338,7 +338,7 @@ class GemmQdOperator(GemmQOperator):
                                   us=self.us, c_pairs=False, macf="", slots=self.slots, dual=False,
                                   pack_plan=pack_plan(self.nm, self.n_out, self.n_c, self.tiles, self.R)
                                   if self.c_pack and self.slots == 2 else None,
-                                  **self._pace_vars(), **slot(self.fmt).qd_template_vars(self))
+                                  gate=False, gate_col=0, **self._pace_vars(), **slot(self.fmt).qd_template_vars(self))
 
     def get_mlir_artifact(self) -> Module:
         MR = self.nrows  # MAC rows

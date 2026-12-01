@@ -107,7 +107,7 @@ K_DW, K_DW1 = _H.values("K_DW K_DW1", of="kind", start=8)  # (not paging.header(
 O_BF16, O_BFP16, O_GEGLU, O_VT, O_DS, O_GELU, O_ROPE = _H.values("O_BF16 O_BFP16 O_GEGLU O_VT O_DS O_GELU O_ROPE", of="out")
 S_NONE, S_GN, S_LN = _H.values("S_NONE S_GN S_LN", of="stats")
 A_GN, A_GNSILU, A_LN, A_RMS = _H.values("A_GN A_GNSILU A_LN A_RMS", of="apply", start=1)
-E_ROPE40, E_F32, E_GATE = _H.values("E_ROPE40 E_F32 E_GATE", of="epi", start=1)
+E_ROPE40, E_F32, E_GATE, E_DIT = _H.values("E_ROPE40 E_F32 E_GATE E_DIT", of="epi", start=1)
 # (C_STF: a statistics record continued from / kept for the next op: one record over several ops; LayerNorm's: ops of one tile)
 ST_KEEP, ST_HOLD = _H.values("ST_KEEP ST_HOLD", of="stf", start=1)
 
@@ -124,6 +124,7 @@ C_WALKS = WALKS.block("C_WALKS", 7, at=_PATS_AT - 7)
 # passes)
 GEMM = CMD.kind("gemm", extends=(WALKS,))
 C_BIAS = GEMM.word("C_BIAS", at=64)
+C_ZBIAS = GEMM.word("C_ZBIAS", at=64 + 640)  # (a gate's pass has no bias: the C tile's zeros, 160 B, past 16 passes')
 ROPE = CMD.kind("rope gemm", extends=(WALKS,))
 ROPE.word("C_BIAS", at=64)
 C_QKW = ROPE.block("C_QKW", 80, at=_PATS_AT - CALL * NCALL)  # (with C_QKN: its heads' norm weights, 80 bf16 (m 16: 160))
@@ -157,6 +158,7 @@ REC_SLOT = 22  # (GroupNorm records per B slot)
 def consts() -> dict[str, int]:
     """The command words and values the core's kernels take."""
     return (CMD.consts(GEMM, ROPE, CONV, ATTN, APPLY, DW1)
+            | {"C_ZBIAS": C_ZBIAS}
             | {"C_KMASK": C_KMASK, "DW_STRIP": DW_STRIP, "DW_C": DW_C, "DW_MASK": DW_MASK, "DW1_STRIP": DW1_STRIP,
                "REC_GN": REC_GN, "REC_SLOT": REC_SLOT})
 
@@ -208,7 +210,12 @@ def shift_masks(joined: bool = False) -> bytes:
     return bytes(0 if cut(d, i) else 0xFF for d in range(2) for i in range(576))
 
 
-def source(*, win: str = "") -> str:
+def source(*, win: str = "", gate: bool = False, dit: bool = False) -> str:
+    """win: a counter window (``WINS``); gate: the DiT's per-channel gate (role x's ``gres``: ``ops.adaln``), registered
+    only in a design that also asks for the DiT's resident (``dit``: the shared design's every page is within 64 B of
+    16 KB, the DiT profile's conv/shift/GroupNorm-stats diet leaves 2 576 B); dit: a single-stream
+    DiT's design, which runs no conv (nor its lane shift) and no GroupNorm statistics: 2 496 B off its resident code,
+    which is what lets the d-160 attention's page (7 184 B) into 16 KB."""
     from . import design as d
     assert win in ("",) + WINS, win
     assert paging.header() not in (K_NOP, K_TABLE, K_GEMM, K_APPLY, K_ATTN, K_WATTN, K_DW, K_DW1), "a command kind reads as a page"
@@ -216,5 +223,5 @@ def source(*, win: str = "") -> str:
         p=P, pager=paging.source(P, wake=d.L_WAKE, send=d.L_SEND), header=paging.header(), lock_base=paging.LOCK_BASE,
         L_DONE=d.L_DONE, macf=render_mac(name=f"{P}_macf", k=d.KT, f32=True, nbr_arg=True, pats=True, c2_bank="b"),
         pvm=render_mac(name=f"{P}_pvm", k=32, f32=True, nbr_arg=True), Q=d.Q,
-        gelu_tmax=kmath.GELU.t_max, win=win, CALL=CALL, CROSS=CROSS, A_OBJ=d.A_OBJ, WinGate=WIN_GATE, R23=d.R23, A_HI=d.A_HI, QS=(d.A_OBJ // 2 + d.A_HI) // 4, OCH=d.OCH, OSL=d.OSL, NO=d.NO, WS=d.WS, TAB=d.TAB,
+        gelu_tmax=kmath.GELU.t_max, win=win, gate=gate, dit=dit, CALL=CALL, CROSS=CROSS, A_OBJ=d.A_OBJ, WinGate=WIN_GATE, R23=d.R23, A_HI=d.A_HI, QS=(d.A_OBJ // 2 + d.A_HI) // 4, OCH=d.OCH, OSL=d.OSL, NO=d.NO, WS=d.WS, TAB=d.TAB,
         **consts())

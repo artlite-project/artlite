@@ -153,6 +153,8 @@ class GemmQOperator(ArtcOperator):
         dual: int = 0,
         qt: tuple[tuple[int, int, int], ...] = (),
         situ_lb: float = 25.0,
+        gate: bool = False,
+        c_l2: int = 2,
     ):
         """``tiles``: decode tiles per pass (default 64 rows' worth; planar tiles: any count, MMUL-padded
         to a multiple of 16 rows; with ``silu`` whole SiLU groups, ``formats.gu_tiles``, or half groups of
@@ -193,8 +195,12 @@ class GemmQOperator(ArtcOperator):
         gate), each part on its half of A (K columns each: the two regions' inputs side by side, 2 K in all); C = bf16
         act(first part's C tile) times the second's (``act``: the gate / up activation), one C object per pair. ``qt``: a
         ``decode.image.Region.qt`` region's blocks (``geometry.Geometry.qt``: row tiles in groups sharing their last
-        chunk's tile, a pass a group's; ``region_rt``: a column's tiles). ``act`` "situ" (Inkling's experts, GemmQd: C
-        = situ(gate, up), ``kmath.situ``): its linear beta ``situ_lb``.
+        chunk's tile, a pass a group's; ``region_rt``: a column's tiles). ``act`` "situ" (Inkling's experts and MOSS-Image's DiT: C
+        = situ(gate, up), ``kmath.situ``, GemmQ and GemmQd): its linear beta ``situ_lb``.
+        ``gate``: a DiT's AdaLN gate (``GemmSpec.gate``): after its MAC, each pass's C tile (n channels, the passes n
+        output columns apart) is multiplied by the pass's per-channel gate, bf16 ``(gate_n,)``, the GEMM's fourth
+        runtime argument (the step's side buffer, written every step: ``x + sub(x) * gate``'s sub(x) * gate); a plain
+        bf16 C, one channel slice (not with the gate / up epilogue, pairs, halves or packed C).
 
         Experiment switches (timing only, wrong results): ``ablate`` "dq" / "mm" compile the
         kernel bodies out ("hdr": GemmQd's Q4_K header expansion; "act": the gate/up epilogue), "ev_dq" / "ev_mm" /
@@ -206,7 +212,7 @@ class GemmQOperator(ArtcOperator):
             kc_group=kc_group, rt_stride=rt_stride, tiles=tiles, c_pack=c_pack, region_rt=region_rt, m=m,
             blocks=blocks, a_cols=a_cols, k_rep=k_rep, c_pairs=c_pairs, groups=groups, slots=slots,
             mc_param=mc_param, mc_unit=mc_unit, lines=lines, pace=pace, pass_step=pass_step, ptail=ptail, ptail_part=ptail_part,
-            c_panels=c_panels, run=run, dual=dual, qt=qt)
+            c_panels=c_panels, run=run, dual=dual, qt=qt, gate=gate, c_l2=c_l2)
         self.situ_lb = situ_lb
         self.geo, self.plan = self._size(*Geometry.variants(spec, dq_core=self.DQ_CORE), m=m)
         self.flow = Dataflow.make(self.geo)
@@ -319,15 +325,19 @@ class GemmQOperator(ArtcOperator):
         A, B, C, ``acc`` and ``st``, the SiLU scratch; a GELU epilogue's table copies ``lut``, ``lutb`` (``kmath.act``'s
         two). get_mlir_artifact asserts its buffer types against this."""
         m = g.m
-        lut = (1 if (g.silu and g.act != "silu") or g.dual else 0, kmath.TABLES[g.act].table_words().nbytes)
+        # (situ: kmath.situ's rational form, no table: the lut buffers count 0)
+        lut = (1 if (g.silu and g.act not in ("silu", "situ")) or g.dual else 0,
+               kmath.TABLES[g.act].table_words().nbytes if g.act in kmath.TABLES
+               else kmath.TABLES["silu"].table_words().nbytes)
+        gate_n = {"G": (1, g.gate_col * 2)} if g.gate else {}  # (a column's own channels, the fifo's one object)
         if g.pair:
-            return {"A": (2, m * 72), "B": (B_DEPTH, 4 * g.b_l1_words),
+            return {**gate_n, "A": (2, m * 72), "B": (B_DEPTH, 4 * g.b_l1_words),
                     "C": (2, m * g.n_out * 9 // 8 * g.c_parts if g.c_bfp16 else m * g.n_c * 2),
                     "acc": (1 if g.silu or g.dual else 0, m * g.n * 2),
                     "ws": (1, 1024 * g.nsb * g.ws_planes * g.tq // TILES),
                     "st": (1, max(m * g.n * 2, 16 * g.b_l1_words if slot(g.fmt).gemm_q_collects else 0)),
                     "X": (2, g.n // 2 * KT * 9 // 8), "lut": lut, "lutb": lut}
-        return {"A": (2, m * 72), "B": (B_DEPTH, 4 * g.b_l1_words),
+        return {**gate_n, "A": (2, m * 72), "B": (B_DEPTH, 4 * g.b_l1_words),
                 "C": (2, m * g.n_out * 9 // 8 * g.c_parts if g.c_bfp16 else m * g.n_c * 2),
                 "acc": (1 if g.silu or g.c_pairs else 0, m * g.n * (4 if g.c_pairs else 2)),
                 "st": (1, max(64, m * g.n if g.silu else 0)), "lut": lut, "lutb": lut}
@@ -352,12 +362,17 @@ class GemmQOperator(ArtcOperator):
         # (buffer, allowed regions in order of preference)
         if g.pair:  # the MAC streams X (or the partner's), A and the two C tiles: one region each; the dequant
             # reads B and ws and writes X: three regions; the C objects of the epilogue (cold) next to X
-            order = [("X", [0]), ("A", [1]), (target, [2]), ("st", [3]), ("ws", [2, 3, 0])]
-            order += [("C", [0, 3, 1])] if g.silu or g.dual else []
-            order += [("B", [3, 1, 0, 2])]
+            order = [("X", [0]), ("A", [1, 0, 2, 3]), (target, [2, 1, 3, 0]), ("st", [3]), ("ws", [2, 3, 0])]
+            order += [("C", [0, 3, 1, 2])] if g.silu or g.dual else []
+            order += [("B", [3, 0, 1, 2])]
         else:
-            order = [("st", [0]), ("A", [1]), (target, [2])] + ([("C", [0, 3, 1])] if g.silu or g.c_pairs else [])
-            order += [("B", [3])]
+            # (a stream wider than a region (m > 112 at n 64, m > 128 at n 32) puts its objects in the spare
+            # regions rather than leaving the whole layout to aiecc: the two A objects then alternate banks)
+            order = [("st", [0]), ("A", [1, 0, 2, 3]), (target, [2, 1, 3, 0])] + \
+                    ([("C", [0, 3, 1, 2])] if g.silu or g.c_pairs else [])
+            order += [("B", [3, 0, 1, 2])]
+        if g.gate:  # (the gate's object, read in the epilogue: with A's or st's region where it fits)
+            order += [("G", [1, 3, 0, 2])]
         if sizes["lut"][0]:  # (a GELU table's two copies in two regions: the gathers of the two halves of a vector)
             order += [("lut", [3, 2, 1, 0]), ("lutb", [0, 1, 2, 3])]
         free = [REGION - 2048] + [REGION] * 3
@@ -368,10 +383,12 @@ class GemmQOperator(ArtcOperator):
             need = n * align64(sz)
             r = next((r for r in regions if free[r] >= need and not (name == "lutb" and nxt[r] // REGION
                                                                       == layout["lut"][0] // REGION)), None)
-            if r is None and name == "C" and g.dual:  # (the epilogue's C objects, cold: one where each fits)
+            if r is None and n > 1:  # (the objects one by one, each where it fits: a stream of more than a region,
+                # or the epilogue's cold C objects; a space too small for one is taken and wasted otherwise)
                 layout[name] = []
                 for _ in range(n):
-                    r = next((r for r in regions if free[r] >= align64(sz)), None)
+                    r = next((r for r in regions if free[r] >= align64(sz)
+                              and not (name == "lutb" and nxt[r] // REGION == layout["lut"][0] // REGION)), None)
                     if r is None:
                         return None
                     layout[name].append(nxt[r])
@@ -386,16 +403,40 @@ class GemmQOperator(ArtcOperator):
         return layout
 
     def get_arg_spec(self) -> list[ArgSpec]:
-        return [
+        specs = [
             ArgSpec("in", (self.M * self.a_K * 9 // 16,), bfloat16),
             ArgSpec("in", (self.w_bytes // 2,), bfloat16),
             ArgSpec("out", (self.M, self.N) if self.c_elems == self.M * self.N else (self.c_elems,), bfloat16),
         ]
+        if self.gate:  # (the step's side buffer: after C, so A / W / C keep their argument indices)
+            specs.append(ArgSpec("in", (self.gate_n,), bfloat16))
+        return specs
 
     @property
     def c_elems(self) -> int:
         """bf16 elements of the C argument (``Dataflow.c_elems``)."""
         return self.flow.c_elems
+
+    @property
+    def gate_q(self) -> int:
+        """(a gated GEMM) The L1 objects a column's gate object (one of the B stream's memtile objects) is
+        forwarded as (``Dataflow``: ``b_obj`` i32 words a memtile object, ``b_l1`` its core objects)."""
+        flow = self.flow
+        assert self.gate and flow.b_obj % flow.b_l1 == 0, (flow.b_obj, flow.b_l1)
+        return flow.b_obj // flow.b_l1
+
+    def gate_bytes(self, gate: np.ndarray) -> np.ndarray:
+        """(a gated GEMM) The gate argument's bf16 values (``gate_n``): the per-output-channel gate ``gate`` (the
+        op's ``N`` channels; a DiT's AdaLN gate, ``models.moss_image.moss_plan.gate_slot``), each column's own channels placed
+        at the front of its B object (``Dataflow.gate_map``), the pads zero. Write this once per step."""
+        assert self.gate, "not a gated GEMM"
+        gate = np.asarray(gate, np.float32)
+        out = np.zeros(self.gate_n, np.float32)
+        cols = self.geo.out_cols
+        for c in range(COLS):
+            assert gate.size >= max(o[0] for o in cols) + self.gate_col, (gate.size, self.gate_n)
+            out[c * self.gate_obj + self.flow.gate_map] = gate[cols[c][0]: cols[c][0] + self.gate_col]
+        return np.asarray(out).astype(bfloat16)
 
     def get_kernel_src(self) -> str:
         # the MAC: B as the dequantized bfp16 panels, or BFP16 tiles
@@ -409,17 +450,15 @@ class GemmQOperator(ArtcOperator):
                                   c_pack=False, carry=None, win=0, c_parts=self.c_parts, pingpong=False, planar=False,
                                   sxp=1, csplit=0, tq=self.tq, pair=self.pair,
                                   c_pairs=self.c_pairs, macf=f"{MACF}<{self.m}, {self.n}>", slots=1, dual=bool(self.dual),
-                                  **self._pace_vars())
+                                  gate=self.gate, gate_col=self.gate_col, **self._pace_vars())
 
-    def _sequence(self, a_prods: list, b_prods: list, c_conses: list, ROWS: int) -> object:
+    def _sequence(self, a_prods: list, b_prods: list, c_conses: list, ROWS: int, gate: bool = False) -> object:
         """The runtime sequence (A, W, C): weight fills (``b_taps``), A strips (``a_tap``) of the
-        ``ROWS`` token rows and C drains (``c_taps``)."""
+        ``ROWS`` token rows and C drains (``c_taps``); ``gate`` (a gated GEMM): the gate's object a column and
+        token chunk (``Dataflow.g_tap``), filled first in the chunk's group on its B channel (the core copies its
+        front into a buffer, the pass's ``_gres`` reads it)."""
 
-        def sequence(A, W, C, _):
-            # per token chunk one task group: its B fills (one for all passes, a chained one, or <= 4
-            # per-pass ones: 1B down), A strips and C drains (one drain BD per run of evenly spaced
-            # pass outputs covers many C objects); at most 2 chunks in flight. A chunk's last drain
-            # completing proves its fills completed, so its BDs are recycled then.
+        def body(A, W, C, G):
             flow = self.flow
             taps = [flow.b_taps(c) for c in range(COLS)]
             chains = [flow.b_chain(c) for c in range(COLS)]
@@ -431,6 +470,9 @@ class GemmQOperator(ArtcOperator):
             inflight: list[TaskGroup] = []
             for ch in range(self.mc):
                 tg = TaskGroup()
+                if gate:  # (the gate: one B object a column (the memtile's walk takes its front to the core))
+                    for c in range(COLS):
+                        b_prods[c].fill(G, flow.g_tap(c), group=tg, wait=False)
                 for c in range(COLS):
                     if chains[c] is not None:
                         for chain in chains[c]:
@@ -452,6 +494,12 @@ class GemmQOperator(ArtcOperator):
             for tg in inflight:
                 tg.finish()
 
+        if gate:
+            def sequence(A, W, C, G, _):
+                body(A, W, C, G)
+        else:  # (the plain sequence: the arguments it always had)
+            def sequence(A, W, C, _):
+                body(A, W, C, None)
         return sequence
 
     def get_mlir_artifact(self) -> Module:
@@ -475,9 +523,10 @@ class GemmQOperator(ArtcOperator):
 
         p = self.p
         k_zero = Kernel(f"{p}_zerof" if self.c_pairs else f"{p}_zero", "kernel.o", [acc_ty])
-        gelu = self.silu and self.act != "silu"  # (a GELU form: its table's two copies, ``kmath.TABLES``)
-        assert self.act != "situ", "situ: GemmQd's"
-        lut_ty = np.ndarray[(kmath.TABLES[self.act].table_words().size,), np.dtype[np.uint32]]
+        # (a GELU form: its table's two copies, ``kmath.TABLES``; situ: no table, its kernel is the template's own)
+        gelu = self.silu and self.act not in ("silu", "situ")
+        lut_ty = np.ndarray[((kmath.TABLES[self.act].table_words().size if self.act in kmath.TABLES
+                              else kmath.TABLES["silu"].table_words().size),), np.dtype[np.uint32]]
         k_silu = Kernel(f"{p}_{self.act}", "kernel.o", [acc_ty, C_l1_ty, st_ty, *([lut_ty] * 2 if gelu else [np.int32]),
                                                          *[np.int32] * (self.c_parts - 1)]) if self.silu else None
         dual = bool(self.dual)
@@ -515,6 +564,12 @@ class GemmQOperator(ArtcOperator):
         a_l3, a_l1 = DP.a_chain(df, A_l2_ty, A_l1_ty, ROWS)
         # C: the column's cores join in its memtile
         c_l3, c_l1 = DP.c_join(df, C_l2_ty, C_l1_ty, ROWS, 2)
+        # a gated GEMM's gate (a DiT's AdaLN gate, the step's side buffer): one extra object of the B stream per
+        # token chunk and column, the memtile's walk taking its front to the core (``Dataflow.g_tap``), where a
+        # copy kernel puts the column's channels into a core buffer (``Geometry.gate_col``); the epilogue reads it
+        G_ty = np.ndarray[(self.gate_col,), np.dtype[bfloat16]] if self.gate else None
+        k_gcopy = Kernel(f"{p}_gcopy", "kernel.o", [B_l1_ty, G_ty, np.int32]) if self.gate else None
+        k_gres = Kernel(f"{p}_gres", "kernel.o", [G_ty, C_l1_ty, np.int32]) if self.gate else None
 
         planes = self.hdr_units
         q4k = k_hdr2 is not None  # (Q4_K: the header slots collected in st, expanded per K chunk)
@@ -526,7 +581,30 @@ class GemmQOperator(ArtcOperator):
         parts = 2 if dual else self.c_parts  # (C objects of two passes: their outputs in turn; dual: a pass pair's one)
 
         def core_fn(pc, prm, bf, af, cf, zero, mm, st, *extra):  # BFP16: the k-tile objects are MMUL panels already
-            run_paced(pc, self.pace, lambda b: core_item(prm, b, af, cf, zero, mm, st, *extra), bf)
+            run_paced(pc, self.pace, lambda b: (core_item_gate if self.gate else core_item)(
+                prm, b, af, cf, zero, mm, st, *extra), bf)
+
+        def core_item_gate(prm, bf, af, cf, zero, mm, st, *extra):
+            """A gated GEMM's item: per token chunk its gate (one B object, ``gate_q`` L1 objects; its front the
+            column's channels), then its passes' MACs and the gate's epilogue."""
+            kcp, gb, gres = extra[0], extra[1], extra[2]
+            for _ in self._chunk_passes(prm, step=self.passes):  # one iteration per token chunk
+                for q in range(self.gate_q):  # (the gate's memtile object: its L1 objects, front the column's)
+                    b = bf.acquire(1)
+                    if q == 0:
+                        kcp(b, gb, self.gate_col)
+                    bf.release(1)
+                for p in range_(self.passes):
+                    c = cf.acquire(1)
+                    zero(c)
+                    for _ in range_(self.k_tiles):
+                        b = bf.acquire(1)
+                        a = af.acquire(1)
+                        mm(a, b, c)
+                        af.release(1)
+                        bf.release(1)
+                    gres(gb, c, p)  # (the pass's C tile times its channels, before the drain)
+                    cf.release(1)
 
         def core_item(prm, bf, af, cf, zero, mm, st, *extra):
             for _ in self._chunk_passes(prm, step=parts):  # token chunks x passes
@@ -550,7 +628,7 @@ class GemmQOperator(ArtcOperator):
             run_paced(pc, self.pace, lambda b: pair_item(prm, b, af, cf, xo, xi, zero, hdr, dq, mm, ws, st, h, *extra), bf)
 
         def pair_item(prm, bf, af, cf, xo, xi, zero, hdr, dq, mm, ws, st, h, *extra):
-            for _ in self._chunk_passes(prm, step=parts):  # token chunks x passes
+            for p in self._chunk_passes(prm, step=parts):  # token chunks x passes
                 c = cf.acquire(1)
                 for part in range(parts):
                     pass_fn(bf, af, xo, xi, zero, hdr, dq, mm, ws, st, h, c, part, *extra)
@@ -600,7 +678,8 @@ class GemmQOperator(ArtcOperator):
                 pc = pcs.get((c, row + 2))
                 st = Buffer(st_ty, name=f"gq_st_{c}_{row}")
                 extra = ([k_silu, Buffer(acc_ty, name=f"gq_acc_{c}_{row}")] if self.silu or dual else
-                         [k_pairs, Buffer(acc_ty, name=f"gq_acc_{c}_{row}")] if self.c_pairs else [])
+                         [k_pairs, Buffer(acc_ty, name=f"gq_acc_{c}_{row}")] if self.c_pairs else
+                         [k_gcopy, Buffer(G_ty, name=f"gq_G_{c}_{row}"), k_gres] if self.gate else [])
                 if gelu:  # (extra[2:4]; Q4_K's header expansion stays last)
                     extra += [Buffer(lut_ty, name=f"gq_{key}_{c}_{row}", initial_value=kmath.TABLES[self.act].table_words())
                               for key in ("lut", "lutb")]
@@ -622,6 +701,7 @@ class GemmQOperator(ArtcOperator):
         # the L1 budget / pinned layout describe these buffers
         actual = {"A": DP.nbytes(A_l1_ty), "B": DP.nbytes(B_l1_ty), "C": DP.nbytes(C_l1_ty), "acc": DP.nbytes(acc_ty),
                   "st": DP.nbytes(st_ty), **({"ws": DP.nbytes(ws_ty), "X": DP.nbytes(X_ty)} if pair else {}),
+                  **({"G": DP.nbytes(G_ty)} if self.gate else {}),
                   "lut": DP.nbytes(lut_ty), "lutb": DP.nbytes(lut_ty)}
         assert actual == {k: b for k, (_, b) in bufs.items()}, (actual, bufs)
         layout = self._l1_layout()

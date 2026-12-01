@@ -43,9 +43,12 @@ class Bf16Slot(Slot):
         return rows == 8
 
     def tile_major_dims(self, op: object) -> tuple[list, list]:
-        # 8 tiles x [k8 32][8-row panel 18 words] per slice; S2MM writes [kt][tile][k8 8][18], MM2S reads k-tile
-        # objects [16-row block][k8][8-row half][panel] = the MAC pop order
-        return [(8, 144), (4, 1152), (144, 1)], [(16, 288), (8, 18), (2, 144), (18, 1)]
+        # ``op.tiles`` tiles x [k8 32][8-row panel] per slice (a k-tile of a tile: ``kt`` = slice / 4 words, its
+        # 8-row panel ``kt / 8``); S2MM writes [kt][tile][k8 8][panel], MM2S reads k-tile objects
+        # [16-row block][k8][8-row half][panel] = the MAC pop order. (Default tiles 8: kt 144 words, panel 18.)
+        t, kt = op.tiles, op.slice // 16  # (words: a k-tile of a tile, a slice being slice / 4 words)
+        return ([(t, kt), (4, t * kt), (kt, 1)],
+                [(2 * t, 2 * kt), (8, kt // 8), (2, kt), (kt // 8, 1)])
 
     def mmv_slots(self, fmt: str) -> tuple[int, ...]:
         return (4, 8)

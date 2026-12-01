@@ -204,6 +204,37 @@ void {{ p }}_{{ name }}(const bfloat16 *__restrict cacc_, bfloat16 *__restrict h
 }
 {%- endmacro %}
 
+{% if gate %}
+// a gated GEMM's gate: the column's channels (bf16 [{{ gate_col }}]: the passes' {{ n }} a pass) from the front of a B
+// object (the memtile's walk put them there, ``Dataflow.gate_map``) into the core's buffer (64-byte-aligned vectors)
+__attribute__((noinline)) void {{ p }}_gcopy(const void *__restrict src, bfloat16 *__restrict dst, int32_t n)
+{
+    const bfloat16 *__restrict s = (const bfloat16 *)src;
+    AIE_LOOP_MIN_ITERATION_COUNT(2)
+    for (int i = 0; i < n; i += 32)
+        aie::store_v(dst + i, aie::load_v<32>(s + i));
+}
+
+// a gated pass's epilogue (``GemmSpec.gate``): C (m x {{ n }}, 8x8 row-major sub-blocks) := C g, g the pass's
+// per-channel gate (bf16 [{{ n }}]: C's columns {{ n }} pass .., the step's side buffer): after the MAC, before the C
+// drain; an exact bf16 g, the product rounded once (the C tile is bf16 between k-tiles)
+__attribute__((noinline)) void {{ p }}_gres(const bfloat16 *__restrict g, bfloat16 *__restrict c, int32_t pass)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    const bfloat16 *__restrict pg = g + {{ n }} * pass;
+    for (int cb = 0; cb < {{ n // 8 }}; cb++) {
+        const aie::vector<bfloat16, 32> g32 = aie::load_v<8>(pg + 8 * cb).grow_replicate<32>();
+        bfloat16 *p = c + 64 * cb;
+        AIE_LOOP_MIN_ITERATION_COUNT(2)
+        for (int rb = 0; rb < {{ m // 8 }}; rb++) {
+            aie::store_v(p, aie::mul(aie::load_v<32>(p), g32).template to_vector<bfloat16>());
+            aie::store_v(p + 32, aie::mul(aie::load_v<32>(p + 32), g32).template to_vector<bfloat16>());
+            p += {{ 8 * n }};
+        }
+    }
+}
+{% endif %}
+
 {% if silu and act == "silu" %}
 // gate/up epilogue: C 8x8 sub-block pairs (2 t, 2 t + 1) of a tile are 8 gate and 8 up rows (acc: [gate
 // 64 | up 64] per 128 values); h = silu(gate) * up -> hout (m x {{ n // 2 }}, 8x8 sub-blocks; as bfp16ebs8 panels (8 tokens x 8 outputs)).

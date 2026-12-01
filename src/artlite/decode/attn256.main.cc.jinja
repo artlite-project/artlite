@@ -10,13 +10,26 @@ namespace {
 [[clang::always_inline]] inline void {{ p }}_gbegin(const int32_t *__restrict m, int32_t *__restrict st, int32_t col)
 {
     const int S = m[{{ M_NS }}], split = m[{{ M_SPLIT }}], k = col - {{ NPH }} * al::div_small<{{ NPH }}>(col);
+{% if HEADS %}
+    // (a round: the column emits its round's RQC heads' o; the gate table holds its q object's QC heads, the round's
+    // rows from its round's index on)
+    const int emit = m[{{ M_FLAGS }}] & {{ F_ATT }} ? 1 : 0, qr = {{ RQC }};
+    st[{{ MG_Q }}] = S;
+    st[{{ MG_I }}] = 0;
+    st[{{ MG_S }}] = S;
+    st[{{ MG_QR }}] = {{ QC }};
+    st[{{ MG_NO }}] = emit ? {{ ND // 8 }} * S * qr : 0;
+    st[{{ MG_SI }}] = (split >> 2) & 3;
+    st[{{ MG_E }}] = 0;
+{% else %}
     const int emit = (m[{{ M_FLAGS }}] & {{ F_ATT }}) && (!split || k == {{ NPH - 1 }}), qr = split ? {{ NPH * QC }} : {{ QC }};
     st[{{ MG_Q }}] = emit ? (split ? {{ NPH }} * S : S) : 0;
     st[{{ MG_I }}] = 0;
     st[{{ MG_S }}] = S;
     st[{{ MG_QR }}] = qr;
-    st[{{ MG_NO }}] = emit ? 4 * S * qr : 0;
+    st[{{ MG_NO }}] = emit ? {% if ND == 32 %}4{% else %}{{ ND // 8 }}{% endif %} * S * qr : 0;
     st[{{ MG_E }}] = 0;
+{% endif %}
 }
 
 }  // namespace
@@ -24,7 +37,7 @@ namespace {
 extern "C" {
 
 // A skipped X object: a q object of the column's o (aq's order): its heads' sigmoid(gate) into the gate table gt
-// ([row][256] bf16 in the helper's x panels, idle in the attention)
+// ([row][{{ HD }}] bf16 in the helper's x panels, idle in the attention)
 __attribute__((minsize)) void {{ p }}_mgate(const bfloat16 *__restrict x, int32_t *__restrict ws, bfloat16 *__restrict gt)
 {
     int32_t *__restrict st = ws;
@@ -64,7 +77,8 @@ __attribute__((minsize)) void {{ p }}_mrelay(const bfloat16 *__restrict r, bfloa
         AIE_LOOP_UNROLL_FULL
         for (int k = 0; k < 2; k++) {
             const int c = 8 * e + i + k, hk = {{ p }}_divs(c, S), s = c - S * hk;
-            gk[k] = aie::load_v<8>(gt + {{ HD }} * (QR * s + (hk >> 5)) + 8 * (hk & 31));
+            gk[k] = aie::load_v<8>(gt + {{ HD }} * (QR * s + ({% if HEADS %}st[{{ MG_SI }}] + hk / {{ ND }}{% elif ND == 32 %}hk >> 5{% else %}hk / {{ ND }}{% endif %}))
+                            + 8 * ({% if ND == 32 and not HEADS %}hk & 31{% else %}hk % {{ ND }}{% endif %}));
         }
         const aie::vector<bfloat16, 16> g = al::concat(gk[0], gk[1]);
         // (g bf16: mulff's products less g's lo part, 0)

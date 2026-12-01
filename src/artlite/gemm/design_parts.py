@@ -48,7 +48,7 @@ def c_join(df: Dataflow, l2_ty: Any, l1_ty: Any, rows: int, depth: int) -> tuple
     l3: list[ObjectFifo] = []
     l1: list[list[Any]] = [[] for _ in range(rows)]
     for c in range(COLS):
-        f = ObjectFifo(l2_ty, name=f"gqC_{c}", depth=2, to_stream=df.c_dims)
+        f = ObjectFifo(l2_ty, name=f"gqC_{c}", depth=df.geo.c_l2, to_stream=df.c_dims)
         l3.append(f)
         parts = f.prod().join([df.c_l1 * i for i in range(rows)], obj_types=[l1_ty] * rows,
                               names=[f"gqC1_{c}_{row}" for row in range(rows)], depths=[depth] * rows, tile=Tile(c, 1))
@@ -67,8 +67,13 @@ def resolve(op: Any, workers: list[Any], streams: tuple[list, list, list], rows:
     a_prods = [a_l3[row].prod(tile=Tile(2 * row, 0)) for row in range(rows)]
     b_prods = [b_l3[c].prod(tile=Tile(c, 0)) for c in range(COLS)]
     c_conses = [c_l3[c].cons(tile=Tile(c, 0)) for c in range(COLS)]
-    sequence = op._sequence(a_prods, b_prods, c_conses, rows)
-    rt = Runtime(sequence, [A_ty, W_ty, C_ty, [a_prods, b_prods, c_conses]])
+    if getattr(op, "gate", False):  # (a gated GEMM: the gate's object rides the B channel (``op._sequence``))
+        G_ty = np.ndarray[(op.gate_n,), np.dtype[bfloat16]]
+        sequence = op._sequence(a_prods, b_prods, c_conses, rows, gate=True)
+        rt = Runtime(sequence, [A_ty, W_ty, C_ty, G_ty, [a_prods, b_prods, c_conses]])
+    else:
+        sequence = op._sequence(a_prods, b_prods, c_conses, rows)
+        rt = Runtime(sequence, [A_ty, W_ty, C_ty, [a_prods, b_prods, c_conses]])
     return Program(NPU2(), rt, workers=workers).resolve_program()
 
 
