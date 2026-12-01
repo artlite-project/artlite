@@ -32,7 +32,7 @@ from ...operators.l1_layout import pin_l1_buffers
 from ...operators.util import Attr, mask64, regions
 
 # scratchpad parameters
-from .layout import OS, STACK, l1_layout, two_copies, workspace_regions
+from .layout import L1_LIMIT, OS, STACK, core_bytes, l1_layout, two_copies, workspace_regions
 from .mode import AttnMode, Kind, swa_groups
 from .ring import MT_BYTES, mt_bytes, ring_memtiles
 from .shape import P_FG, P_FH, P_FO, P_FQ, P_G0, P_HK, P_IF, P_IFQ, P_IFR, P_INO, P_P8, P_SW, Shape
@@ -66,7 +66,9 @@ class AttnOperator(ArtcOperator):
     row q sees the keys below the state's end S (``P_HK``) and its own keys lo .. hi - 1 (the SEG argument, ``set_seg``: an
     object per pass after the GATE object, per row lo then hi, int16): the state's rows and the padding's every key of
     the prompt, a question's rows the state's and their question's. Key chunks no row of a core sees are skipped, those
-    some row sees in part masked (-1e30).
+    some row sees in part masked (-1e30). ``keys``: the non-causal cache's positions (the default, T, a prompt's one
+    chunk; a chunk of more than a design's 4096 tokens runs as items of at most 4096 rows, each reading every key of
+    the one cache its parts built, ``PrepOperator(part=)``: its rows' SEG hi is ``keys``, not T).
 
     Sinks (``Shape.sink``: Flint's learned sink per query head, an extra logit with no value): the SK argument (``sinks``:
     the layer's, fp32 times log2 e) is stream B's first object of the chunk; each core keeps its column's heads' and
@@ -78,7 +80,10 @@ class AttnOperator(ArtcOperator):
 
     def __init__(self, *, T: int, shape: Shape, kv_bytes: int, kv_pad: int = 0, sub: int = 0,
                  ablate: tuple[str, ...] = (), window: int = 0, ring: int = 0, swa: int = 0, kv0: int = 0,
-                 bcast: bool = True, causal: bool = True, part: int = 0, wrap: int = 0, ink: bool = False):
+                 bcast: bool = True, causal: bool = True, part: int = 0, wrap: int = 0, ink: bool = False,
+                 keys: int = 0,
+                 qs_heads: int = 0, qs_head: int = 0, kv_heads: int = 0, kv_head0: int = 0, kv_head_step: int = 1,
+                 a_heads: int = 0, a_head0: int = 0, a_head_step: int = 0, qb: int = 0):
         """``ablate`` (timing experiments): kernel bodies compiled out ("qk", "soft", "pv": wrong results); "ev_<region>"
         (qk, soft, pv, raise, chunk: grp to the second pv) marks a region with event0 / event1 and the sequence programs the
         cores' performance counters (``CTRL``; "memstall": memory instead of lock stalls in counter 1). ``window``: the
@@ -88,33 +93,53 @@ class AttnOperator(ArtcOperator):
         (two columns per KV head, ``Shape.per``): the KV head's streams read once, by column 2 h's shim, and broadcast by
         its memtile to the cores of both columns (each taking its column's Q units and gates of both), else each column
         reads them (twice the cache's bytes: a reference); ``causal`` False: the non-causal design (class docstring);
+        ``qs_heads`` / ``qs_head``: the QS argument's heads per column (the prep's: a column's one head, or the
+        DiT's three) and this design's place among them (a design of the MHA-24's one head per column: its column c
+        reads the prep's Q units of head c, ``qs_head`` c-th); ``kv_heads`` / ``kv_head0`` / ``kv_head_step``: the
+        KV argument's heads (the whole array's, 24) and a column's head (``kv_head0`` + c ``kv_head_step``, a cache
+        whose heads are a column's 3); ``a_heads`` / ``a_head0`` / ``a_head_step``: the A argument's token row
+        (the array's heads) and a column's head there (a design of 8 heads writing one head of 24's row).
         ``part``: the item's place in a larger chunk whose attention runs as items of T tokens, each at its own position
         (its cores read the chunk's P_P8 and P_FQ plus the part's offsets, its fills' parameters are named with the suffix
         ``_<part>``, Inkling's but its far part's counts the chunk's with the part's offsets in the taps: a library's
         runtime sequence reads 32 at most; the cache holds the whole chunk's records before the first item:
-        ``PrepOperator``); ``wrap`` (sliding window): the cache a ring of that many groups, ``P_SW`` the chunk's
+        ``PrepOperator``); ``keys`` (non-causal: the cache's positions, see the class docstring); ``wrap`` (sliding window): the cache a ring of that many groups, ``P_SW`` the chunk's
         slot (``PrepOperator(wrap=)``); ``ink``: Inkling's attention (class docstring's "Inkling")."""
         s = shape
         self.ink = ink
         if ink:  # (``prefill.attn.ink``'s shape: 3 heads and a zero row block, hi + lo Q and K, single P; no sinks or gates)
             assert s.qh == 4 and s.qp == 2 and s.kp == 2 and s.pp == 1 and s.per == 1 and not (s.gate or s.sink)
             assert not (window or ring) and causal
-        self.qb, self.cr = s.blocks
+        self.qb, self.cr = (s.blocks if not qb else (qb, 4))
+        if qb:  # (a wider pass: the cores' L1 must hold it, and only the non-causal design's keys are data)
+            assert core_bytes(s, qb, 4) <= L1_LIMIT, (qb, core_bytes(s, qb, 4), "a pass of the cores' L1")
         self.pq = 32 * self.qb  # queries per pass
         self.m = s.pg // self.pq  # passes per cache group
+        if not causal and self.m < 1:  # (non-causal: a pass may span cache groups -- every pass streams the whole
+            self.m = 1  #  prompt's, and the pass's own record (P_P8) only picks the masks' diagonal, unused here)
         self.sub = sub or T
         assert T % s.pg == 0 and T // self.pq <= 64 and s.rg % self.cr == 0 and self.m >= 1
         assert self.qb * s.qh % 2 == 0 and T % self.sub == 0 and self.sub % self.pq == 0, "row blocks in pairs"
         assert 4 * self.qb * s.qh % 4 == 0  # (a pass's Q units: whole B objects of 4)
-        assert self.pq <= 72, "a pass's segment starts in its object's first 72 values (stream B's walk)"
+        # (a pass's segment starts: the object's first 72 values where the four cores' runs fit them, else a 72-value
+        # block a core: it must fit one)
+        assert self.pq <= 72 or (not causal and 8 * self.qb <= 72), (self.pq, "the SEG object's walks")
         self.T, self.shape, self.kv_bytes, self.kv_pad, self.ablate = T, s, kv_bytes, kv_pad, tuple(ablate)
         self.part, self.wrap = part, wrap
+        self.keys = keys or T
+        self.qs_heads, self.qs_head = qs_heads or s.qh, qs_head
+        self.kv_heads, self.kv_head0, self.kv_head_step = kv_heads or s.kvh, kv_head0, kv_head_step
+        self.a_heads, self.a_head0, self.a_head_step = a_heads or COLS * self.oh, a_head0, a_head_step or self.oh
+        assert self.qs_heads >= s.qh and 0 <= self.qs_head <= self.qs_heads - s.qh, (qs_heads, qs_head)
+        assert not s.gate or self.qs_heads == s.qh, "the gates: the prep's every head of a token group"
+        assert self.a_head_step * COLS <= self.a_heads, (self.a_head_step, self.a_heads)
         assert not wrap or swa, "a ring: a sliding window's cache"
         self.n_pass = T // self.pq
         self.mode = AttnMode.make(s, T=T, m=self.m, window=window, ring=ring, swa=swa, kv0=kv0, bcast=bcast,
                                   causal=causal)
         assert not (s.sink and (ring or self.mode.kind is Kind.NONCAUSAL)), "sinks: the causal and window designs"
         assert not part or self.mode.kind in (Kind.CAUSAL, Kind.SWA), "parts: the causal and sliding-window designs"
+        assert not keys or (self.nc and keys >= T and keys % s.pg == 0), (keys, "a non-causal cache: at least T, groups")
         if ring:
             assert mt_bytes(s, ring=ring, window=window, qb=self.qb) <= MT_BYTES, "a column's memory tile"
         self.oc = 2 if two_copies(self) is not None else 1  # (o's copies: ``l1_layout``)
@@ -209,9 +234,11 @@ class AttnOperator(ArtcOperator):
         tri, tril = mask64(lambda q, j: j > q), mask64(lambda q, j: j <= q - self.swa % 8)
         w = self.workspace()
         cur = f" + {OS} * AW(int32_t, {w['st']})[15]" if self.oc == 2 else ""
+        wide = self.nc and self.pq > 72  # (SEG: a core's rows in a 72-value block of their own)
         return _ATTN.render(p=p, w=Attr(w), ND=s.nd, QB=self.qb, QH=s.qh, RB=self.qb * s.qh, CR=self.cr,
                             OC=self.oc, OS=OS, CUR=cur, c=ACC_C,
                             KP=s.kp, QP=s.qp, PP=s.pp, M=self.m, QUNIT=s.qunit, tri=f"{tri:016X}", ablate=self.ablate,
+                            SEG_LOF=72 if wide else 8 * self.qb, SEG_HI=288,
                             WIN=self.win, RG=s.rg, RING=self.ring, R=self.win + 1, GQ=s.rg // self.cr,
                             HBC=self.ring * s.rg // self.cr, SWA=self.swa > 0, WR=self.swa // 8,
                             WG=self.iwg if self.ink else self.wg, tril=f"{tril:016X}", GATE=s.gate, NC=self.nc,
@@ -226,15 +253,15 @@ class AttnOperator(ArtcOperator):
 
     @property
     def n_qs(self) -> int:
-        return self.T // 8 * COLS * self.shape.tgu // 2
+        return self.T // 8 * COLS * (self.qs_heads * self.shape.qunit + self.shape.gw) // 2
 
     @property
     def n_kv(self) -> int:
-        return (self.shape.kvh * self.kv_bytes + self.kv_pad) // 2
+        return (self.kv_heads * self.kv_bytes + self.kv_pad) // 2
 
     @property
     def n_a(self) -> int:
-        return self.T * COLS * self.oh * self.shape.hd * 9 // 16
+        return self.T * self.a_heads * self.shape.hd * 9 // 16
 
     @property
     def oh(self) -> int:
@@ -292,15 +319,25 @@ class AttnOperator(ArtcOperator):
         """The SEG argument's bytes (uint8) of a non-causal prompt of n = sets[-1] tokens, a state and questions after it
         (``sets``: bounds S, e1, .., en, as ``NpuModel.outputs`` takes them) -> per pass its rows' lo (values 0 ..) and
         hi (values 72 ..: stream B's walk puts them 288 bf16 into the unit) as int16: the state's rows and the padding's
-        0, n; question k's e(k-1), ek."""
-        assert self.nc and len(sets) >= 1 and sets[0] >= 1 and list(sets) == sorted(sets) and sets[-1] <= self.T, sets
+        0, n; question k's e(k-1), ek. A pass of at most 72 queries keeps its rows' lo in the argument's first 72 values
+        and hi from value 72 (stream B's walk puts them 288 of the core's unit); a wider one (the non-causal design's
+        128) puts each core's 32 rows in a 72-value block of its own -- the read unit's blocks lie 72 apart, the walk's
+        source blocks 576: lo at 576 r, hi at 72 + 576 r (the core reads its unit's 72 r and 288 + 72 r, ``seg``)."""
+        assert self.nc and len(sets) >= 1 and sets[0] >= 1 and list(sets) == sorted(sets) and sets[-1] <= self.keys, sets
         n = sets[-1]
         lo, hi = np.zeros(self.T, np.int16), np.full(self.T, n, np.int16)
         for a, b in itertools.pairwise(sets):
             lo[a:b], hi[a:b] = a, b
         out = np.zeros((self.n_pass, self.shape.unit), np.int16)
-        out[:, :self.pq] = lo.reshape(self.n_pass, self.pq)
-        out[:, 72:72 + self.pq] = hi.reshape(self.n_pass, self.pq)
+        if self.pq <= 72:
+            out[:, :self.pq] = lo.reshape(self.n_pass, self.pq)
+            out[:, 72:72 + self.pq] = hi.reshape(self.n_pass, self.pq)
+        else:
+            q = 8 * self.qb  # (a core's rows, one 72-value block of the unit each: the walk's source 576 r / 72 + 576 r)
+            l, h = (x.reshape(self.n_pass, 4, q) for x in (lo, hi))
+            for r in range(4):
+                out[:, 576 * r:576 * r + q] = l[:, r]
+                out[:, 72 + 576 * r:72 + 576 * r + q] = h[:, r]
         return out.view(np.uint8).reshape(-1)
 
     def set_params(self, sets: tuple[int, ...]) -> dict[str, int]:
@@ -562,8 +599,7 @@ class AttnOperator(ArtcOperator):
                                  *([k_qink, k_ebias] if ink else []), *([k_efar, p_ifq, p_ifr] if inkf else [])],
                           tile=Tile(c, 2 + r), stack_size=STACK, dynamic_objfifo_lowering=True, while_true=False)
                    for c in range(COLS) for r in range(4)]
-        n_qs, n_kv, n_a, noh = self.n_qs, self.n_kv, self.n_a, self.oh
-        NH = COLS * noh
+        n_qs, n_kv, n_a = self.n_qs, self.n_kv, self.n_a
         uw, hb, g2, o2, ow = s.qunit // 2, self.kv_bytes // 2, s.group // 2, s.a_bytes // 2, s.used // 2
         rows, sg = ow // 576, self.sub // 8  # (a sub-chunk's token groups)
         if s.kp == 2:  # (a group's [K obj | padding | K obj])
@@ -597,9 +633,11 @@ class AttnOperator(ArtcOperator):
                         for reg, val in ctrl:
                             npu_write32(reg, val, column=c, row=r + 2)
             tg = TaskGroup()
+            ah_ = self.a_heads
             for c in range(COLS):  # pass b: token groups 4 qb b .. of the column's heads (a pass's 4 cores joined)
-                oh[c].drain(A, TensorAccessPattern((n_a,), c * noh * nd * 36, [n_pass, noh, 4 * qb, nd * 36],
-                                                   [4 * qb * NH * nd * 36, nd * 36, NH * nd * 36, 1]),
+                oh[c].drain(A, TensorAccessPattern((n_a,), (self.a_head0 + c * self.a_head_step) * nd * 36,
+                                                   [n_pass, self.oh, 4 * qb, nd * 36],
+                                                   [4 * qb * ah_ * nd * 36, nd * 36, ah_ * nd * 36, 1]),
                             group=tg, wait=True)
             if self.ring:
                 ring_fills(QS, KV, seg[0], ah, bh, tg)
@@ -610,17 +648,22 @@ class AttnOperator(ArtcOperator):
             # (a pass's fills: at most three in flight, within the shim tiles' BDs; packed or gated: two, their SEG / GATE
             # parts more)
             inflight = []
-            tw, gw2, wg = s.tgu // 2, s.gw // 2, self.wg  # (QS's token groups; a group's gates; window groups)
+            # (QS's token group: the prep's heads per column; this design's units are contiguous only where it reads
+            # every one of the prep's heads of a token group)
+            tw = s.tgu // 2 if self.qs_heads == s.qh else self.qs_heads * uw
+            qstep = uw if self.qs_heads == s.qh else self.qs_heads * uw
+            gw2, wg = s.gw // 2, self.wg  # (a group's gates; window groups)
             for b in range(n_pass):
                 tp = TaskGroup()
                 ng = b // m  # (the chunk's groups after its first that the pass streams; packed: the last win of them)
                 j0, nw = (max(1, ng - win + 1), min(ng, win)) if win else (1, 0 if self.nc else ng)
                 t0 = 4 * qb * b  # (the pass's first token group: its sub-chunk, the group in it)
-                q0 = t0 // sg * sg * COLS * tw + t0 % sg * tw
+                q0 = t0 // sg * sg * COLS * tw + t0 % sg * tw + self.qs_head * uw
                 for i, c in enumerate(scols):
                     h = c // s.per  # (the column's KV head)
-                    k0, v0 = h * hb + self.kv0 // 2, h * hb + self.kv0 // 2 + s.kp * o2
-                    if self.swa:  # (the window's groups before the pass's groups, then the pass's own, from the guard on)
+                    k0 = (self.kv_head0 + h * self.kv_head_step) * hb + self.kv0 // 2
+                    v0 = k0 + s.kp * o2
+                    if self.swa:  # (the window's groups before the pass's and its own, from the guard on)
                         w0 = (ng - wg) * g2
                         parts = [ChainPart(KV, TensorAccessPattern((n_kv,), k0 + w0, [1, wg + 1, *k_tap[0][2:]],
                                                                    [0, *k_tap[1][1:]]), offset_parameter=p_sw)]
@@ -639,9 +682,10 @@ class AttnOperator(ArtcOperator):
                                                                    [0, 0, 0, 1]))]
                     elif nc > 1:  # (the broadcast: both columns' Q units of the pass's token groups, contiguous per column)
                         parts = [ChainPart(QS, TensorAccessPattern((n_qs,), qc, [1, nc, 4 * qb * qh, uw],
-                                                                   [0, sg * tw, uw, 1]))]
+                                                                   [0, sg * tw, qstep, 1]))]
                     else:
-                        parts = [ChainPart(QS, TensorAccessPattern((n_qs,), qc, [1, 1, 4 * qb * qh, uw], [0, 0, uw, 1]))]
+                        parts = [ChainPart(QS, TensorAccessPattern((n_qs,), qc, [1, 1, 4 * qb * qh, uw],
+                                                                   [0, 0, qstep, 1]))]
                     if SK is not None and b == 0:  # (the chunk's SINK object first)
                         parts.insert(0, ChainPart(SK, TensorAccessPattern((n_sk,), 0, [1, 1, n_sk // 576, 576],
                                                                           [0, 0, 576, 1])))

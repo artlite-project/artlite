@@ -62,19 +62,22 @@ assert set(WHICH.values()) == set(PACE_ROLES), "a GEMM's role is a pace class's 
 
 @dataclass(frozen=True)
 class Layout:
-    """C rows of an input projection: column c's slice at c pitch, block b's rows from off[b] on."""
+    """C rows of an input projection: column c's slice at c pitch, block b's rows from off[b] on; ``stride``: the
+    tokens' row width when it is not the columns' (a projection of the model's own row order whose slice of a column
+    is not its whole row — the DiT's qkv: q | k | v of the model's 9 216, a column's three heads at 3 c hd)."""
 
     pitch: int
     off: dict[str, int]
+    stride: int = 0
 
     @property
     def N(self) -> int:
-        return COLS * self.pitch
+        return self.stride or COLS * self.pitch
 
     @property
     def key(self) -> tuple:
         """The layout as a dictionary key (the operators built over it are shared by equal layouts)."""
-        return self.pitch, tuple(sorted(self.off.items()))
+        return self.pitch, tuple(sorted(self.off.items())), self.stride
 
 
 @dataclass

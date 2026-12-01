@@ -35,7 +35,8 @@ class PrefillNormOperator(ArtcOperator):
 
     def __init__(self, *, T: int, add: bool = True, E: int = 2048, eps: float = 1e-5, d_pitch: int = 0,
                  cols: int = COLS, deltas: int = 1, d_stride: int = 0, lo: bool = False, pre: bool = False,
-                 out_pitch: int = 0, out_col: int = 0, raw: bool = False, bf16: bool = False):
+                 out_pitch: int = 0, out_col: int = 0, raw: bool = False, bf16: bool = False,
+                 shift: bool = False):
         """cols: cores (one per column) taking the token groups in turn: few for short prompts, where the
         op's reconfiguration costs more than its work. deltas = 2 (replay mode): x += d + d2 (a projection in two
         K parts: summed in fp32, rounded once), both at d_pitch, d2 ``d_stride`` elements after d
@@ -47,7 +48,9 @@ class PrefillNormOperator(ArtcOperator):
         in the hold design). raw (no add): xn = x w, without the norm (a drafter's taps as panels: w of ones). bf16:
         xn as bf16 blocks of 8 tokens x 8 columns in the panels' order (128 B each, ``unit``: a PARO checkpoint's
         rotations read them, ``prefill.rotate``: rounded once per element, where a block's shared exponent loses the
-        small channels beside an outlier one, which the rotation would spread)."""
+        small channels beside an outlier one, which the rotation would spread). shift: xn = (x (+ d) w) / rms(x (+ d))
+        + t, t a second weight argument of E bf16 (the shift of an AdaLN fold, whose scale is folded into w); with
+        ``add`` the sum x + d is the first output (bit for bit an AddRowsOperator's) and the norm reads it."""
         assert T % (8 * cols) == 0 and T > 0 and E % CH == 0 and 1 <= cols <= COLS
         self.T, self.add, self.E, self.eps, self.cols, self.lo = T, add, E, eps, cols, lo
         self.d_pitch = d_pitch or E // COLS  # (pitch of delta's column blocks)
@@ -68,6 +71,10 @@ class PrefillNormOperator(ArtcOperator):
         assert not lo or not (self.hold or (self.replay and (add or pre))), "lo panels: the plain design, or the replay's alone"
         self.pre, self.raw, self.bf16 = pre, raw, bf16
         assert not (bf16 and lo), "bf16 blocks: no lo panels"
+        self.shift = shift
+        # (the shift: the replay design's pass B; with ``add`` the t row rides the x stream (as the weight's rows
+        # do), so the core keeps its two input channels: x and the delta)
+        assert not shift or (self.replay and not (pre or lo or raw)), "shift: the replay design, no pre / lo / raw"
         assert not raw or not (add or pre or lo), "raw: x's own panels"
         self.out_pitch, self.out_col = out_pitch or E, out_col
         assert not pre or not add, "pre: a norm without a delta"
@@ -96,6 +103,8 @@ class PrefillNormOperator(ArtcOperator):
             specs.append(ArgSpec("in", ((self.deltas - 1) * self.d_stride + self.T * COLS * self.d_pitch,),
                                  bfloat16))
         specs.append(ArgSpec("in", ((2 if self.pre else 1) * EMB,), bfloat16))
+        if self.shift:  # (the shift's per-channel t: after the weight, before the output)
+            specs.append(ArgSpec("in", (EMB,), bfloat16))
         if self.add:
             specs.append(ArgSpec("out", (n,), bfloat16))
         specs.append(ArgSpec("out", ((2 if self.lo else 1) * self.T * self.out_pitch // 64 * self.unit,), bfloat16))
@@ -106,7 +115,7 @@ class PrefillNormOperator(ArtcOperator):
             return _HOLD_SRC.render(p=self.p, E=self.E, C=HCH, G=HG, eps=repr(self.eps), nd=self.deltas, bf16=self.bf16)
         # (the same source for add and no add: one copy in a fused ELF)
         return _SRC.render(p=self.p, E=self.E, C=self.ch, eps=repr(self.eps), replay=self.replay, lo=self.lo, pre=self.pre,
-                           raw=self.raw, bf16=self.bf16)
+                           raw=self.raw, bf16=self.bf16, shift=self.shift)
 
     def get_mlir_artifact(self) -> Module:
         return DESIGNS[self.design](self)

@@ -81,14 +81,14 @@ void {{ p }}_q{{ i }}(const bfloat16 *__restrict q, const bfloat16 *__restrict c
 {% endfor %}
 // 8 tokens of the KV head's K (rows of HD bf16), cs -> record r of the group's K objects in out
 void {{ p }}_k(const bfloat16 *__restrict k, const bfloat16 *__restrict cs_, float *__restrict ws, bfloat16 *__restrict out,
-               int32_t r)
+               int32_t r{% if HPC > 1 %}, int32_t h{% endif %})
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const float *__restrict cs = (const float *)cs_;
     float *__restrict row = PW(float, {{ w.row }});
     float *__restrict st = PW(float, {{ w.stage }});
     for (int t = 0; t < 8; t++) {
-        {{ p }}_rope(k + {{ HD }} * t, {% if NORM %}PW(float, {{ w.nrm }}) + {{ HD }}, {% endif %}cs + {{ HD }} * t, row);
+        {{ p }}_rope(k + {{ HD }}{% if HPC > 1 %} * {{ HPC }} * t + {{ HD }} * h{% else %} * t{% endif %}, {% if NORM %}PW(float, {{ w.nrm }}) + {{ HD }}, {% endif %}cs + {{ HD }} * t, row);
         {{ p }}_scatter(row, st, t);
     }
     uint8_t *__restrict rec = (uint8_t *)out + {{ KREC }} * r;
@@ -114,13 +114,13 @@ void {{ p }}_g(const bfloat16 *__restrict g, bfloat16 *__restrict out)
 {% endif %}
 // 8 tokens of the KV head's V (rows of HD bf16) -> record r of the group's V object in out: per 8 dims a panel of
 // blocks over the positions
-void {{ p }}_v(const bfloat16 *__restrict v, bfloat16 *__restrict out, int32_t r)
+void {{ p }}_v(const bfloat16 *__restrict v, bfloat16 *__restrict out, int32_t r{% if HPC > 1 %}, int32_t h{% endif %})
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     al::BOut<> o((bfp16ebs8 *)((uint8_t *)out + {{ 72 * ND }} * r));
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int db = 0; db < {{ ND }}; db++)
-        o.push(al::vpan<{{ HD }}>(v, db));
+        o.push(al::vpan<{{ HD }}{% if HPC > 1 %}, {{ HD * HPC }}{% endif %}>(v{% if HPC > 1 %} + {{ HD }} * h{% endif %}, db));
 }
 
 }  // extern "C"

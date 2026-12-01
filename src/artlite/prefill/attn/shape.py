@@ -49,10 +49,11 @@ class Shape:
     per: int = 1
     gate: bool = False
     sink: bool = False
+    hpc: int = 1  # KV heads per column (1: a column's one KV head; MHA-24's 3: the DiT's block attention)
 
     @cached_property
     def kvh(self) -> int:  # KV heads (of the array's columns)
-        return COLS // self.per
+        return COLS * self.hpc // self.per
 
     @cached_property
     def gw(self) -> int:  # bytes of a token group's gates of a column (8 tokens x qh bf16)

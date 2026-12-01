@@ -47,7 +47,9 @@ its own Q units). A unit is 144 ND bytes: a hi + lo K record (two single ones), 
   distinct regions;
 
 chunks past every one of the core's queries are skipped (their objects consumed). At the pass's end o / l per head as
-the O GEMM's A panels. QB = 2 (64-query passes: half the cache re-reads) where L1 holds it (1B, 3B), else 1 (8B).
+the O GEMM's A panels. QB = 2 (64-query passes: half the cache re-reads) where L1 holds it (1B, 3B), else 1 (8B);
+the non-causal design takes QB 4 (128-query passes: 49 024 B of a core, the cache streamed once per 128 rows) where the
+host asks for it (``AttnOperator(qb=)``: the DiT's 1024 x 1024 frame, whose chunk runs as parts).
 For 2048 tokens at p0 = 8K per layer: Llama's and Qwen3's shapes are cache-bound (3B 13.2 ms, 12.5 with the compute
 compiled out); LFM3's broadcast design (``Shape.per`` 2) binds on its cores: 9.6 ms with hi + lo P (~450 cycles per
 record and core: scores 124, softmax 110, P V 180, the rest calls and locks), 8.2 with single P, 6.2 with the compute

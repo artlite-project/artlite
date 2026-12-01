@@ -89,7 +89,7 @@ __attribute__((noinline, minsize)) void {{ p }}_mask(float *__restrict sc, int32
     AIE_LOOP_NO_UNROLL
     for (int b = 0; b < {{ RB }}; b++) {
         float *__restrict s = sc + {{ 128 * CR }} * (b >> 1) + 64 * (b & 1);
-        const int r = rho0 - (b >= {{ QH }}{% for j in range(2, QB) %} + b >= {{ QH * j }}{% endfor %});  // (block b / QH)
+        const int r = rho0 - ((b >= {{ QH }}){% for j in range(2, QB) %} + (b >= {{ QH * j }}){% endfor %});  // (block b / QH)
 {% for k in range(CR) %}
         {
             const uint64_t all = -(uint64_t)(r + {{ k }} > 0), diag = -(uint64_t)(r + {{ k }} == 0);
@@ -108,7 +108,7 @@ __attribute__((noinline, minsize)) void {{ p }}_maskw(float *__restrict sc, int3
     AIE_LOOP_NO_UNROLL
     for (int b = 0; b < {{ RB }}; b++) {
         float *__restrict s = sc + {{ 128 * CR }} * (b >> 1) + 64 * (b & 1);
-        const int r = rho0 - (b >= {{ QH }}{% for j in range(2, QB) %} + b >= {{ QH * j }}{% endfor %}) + {{ WR }};
+        const int r = rho0 - ((b >= {{ QH }}){% for j in range(2, QB) %} + (b >= {{ QH * j }}){% endfor %}) + {{ WR }};
 {% for k in range(CR) %}
         {
             const uint64_t all = -(uint64_t)(r + {{ k }} < 0), diag = -(uint64_t)(r + {{ k }} == 0);
@@ -129,7 +129,7 @@ __attribute__((noinline)) void {{ p }}_masklo(float *__restrict sc, const int16_
     AIE_LOOP_NO_UNROLL
     for (int b = 0; b < {{ RB }}; b++) {
         float *__restrict s = sc + {{ 128 * CR }} * (b >> 1) + 64 * (b & 1);
-        const aie::vector<int16, 64> lo = aie::load_v<64>(lv + 64 * (b >= {{ QH }}{% for j in range(2, QB) %} + b >= {{ QH * j }}{% endfor %}));
+        const aie::vector<int16, 64> lo = aie::load_v<64>(lv + 64 * ((b >= {{ QH }}){% for j in range(2, QB) %} + (b >= {{ QH * j }}){% endfor %}));
         for (int k = 0; k < {{ CR }}; k++) {
             {{ p }}_vfm(s + 128 * k, aie::lt(i, aie::sub(lo, aie::broadcast<int16, 64>((int16_t)(kc + 8 * k)))));
         }
@@ -410,16 +410,19 @@ __attribute__((minsize)) void {{ p }}_grp(float *__restrict ws, int32_t t, int32
     st[9] = kc;
 }
 {% elif NC %}
-// The pass's rows' own keys (its SEG object: per row of the pass lo, int16, then from value 72 on hi; a row sees the
-// keys below the state's end and lo .. hi - 1): the core's rows' into lh, their least and largest into st
+// The pass's rows' own keys (its SEG object: per row of the pass lo, int16, then hi: a row sees the
+// keys below the state's end and lo .. hi - 1): the core's rows' into lh, their least and largest into st. A pass of at
+// most 72 queries has its rows' lo in the object's first 72 values, hi from value 72 (the walk's 288 of the unit); a
+// wider pass (the non-causal design's 128) puts each core's {{ 8 * QB }} rows in a 72-value block of its own: lo in block r
+// (the unit's {{ SEG_LOF }} r), hi in block 4 + r ({{ SEG_HI }} + {{ SEG_LOF }} r)
 __attribute__((minsize)) void {{ p }}_seg(const bfloat16 *__restrict u, float *__restrict ws, int32_t r)
 {
-    const int16_t *__restrict s = (const int16_t *)u + {{ 8 * QB }} * r;
+    const int16_t *__restrict s = (const int16_t *)u;
     int16_t *__restrict lh = AW(int16_t, {{ w.lh }});
     int32_t *__restrict st = AW(int32_t, {{ w.st }});
-    int32_t l0 = s[0], l1 = s[0], h0 = s[288], h1 = s[288];  // (value 72 of the object: 288 of the unit, stream B's walk)
+    int32_t l0 = s[{{ SEG_LOF }} * r], l1 = l0, h0 = s[{{ SEG_HI }} + {{ SEG_LOF }} * r], h1 = h0;
     for (int i = 0; i < {{ 8 * QB }}; i++) {
-        const int32_t lo = s[i], hi = s[288 + i];
+        const int32_t lo = s[{{ SEG_LOF }} * r + i], hi = s[{{ SEG_HI }} + {{ SEG_LOF }} * r + i];
         lh[i] = lo;
         lh[{{ 8 * QB }} + i] = hi;
         l0 = lo < l0 ? lo : l0;

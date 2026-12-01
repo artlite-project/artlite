@@ -32,6 +32,7 @@ w1, row 2 the hi / lo bits of s) are d's first object.
 multiple of 1024, or above 2048 of 256 columns, Qwen3-Embedding-4B's 2560)
   add:    x += delta (bf16, written back), xn = rmsnorm(x) * w
   no add: xn = rmsnorm(x) * w
+  shift:  xn = rmsnorm(x) * w + t (no add; an AdaLN fold's shift, its scale folded into w)
 with xn as panels.
 
 ``cols`` cores (one per column), 8 tokens per step: core c takes token groups c, c + cols, ...
@@ -52,7 +53,7 @@ chunks straight from the shim, the deltas' chunks re-laid by the memtile) and pa
 group's 4 tokens of each panel's 8, two per 64-lane vector); the memtile joins two groups' halves into whole panel
 rows for the shim; every byte read once.
 
-Runtime sequence: (x, [delta,] w, [x_out,] xn) with x_out = x in place (add mode; ``deltas`` = n > 1:
+Runtime sequence: (x, [delta,] w, [t,] [x_out,] xn) with x_out = x in place (add mode; ``deltas`` = n > 1:
 delta = [d1 | d2 | ..] (``d_stride`` apart), x + d1 + .. + dn summed in fp32 and rounded once, the outputs of a
 projection in K parts; two: replay mode whatever E, more: hold mode).
 ``d_pitch``: delta's column c (E / 8 values) at c d_pitch of a row of 8 d_pitch (a Q6_K down
