@@ -1,5 +1,6 @@
 """Hugging Face checkpoints as model files: a directory of ``config.json``, safetensors (one file, or shards listed by
-``model.safetensors.index.json``), ``tokenizer.json`` (with ``tokenizer_config.json``, ``generation_config.json``,
+the checkpoint's index: ``model.safetensors.index.json`` or a diffusers checkpoint's
+``diffusion_pytorch_model.safetensors.index.json``), ``tokenizer.json`` (with ``tokenizer_config.json``, ``generation_config.json``,
 ``chat_template.jinja``) opens as a *virtual GGUF file* (``HfModel``, a ``GGUFFile``), so the models and their weight
 images take a checkpoint as they take a GGUF file (``open_weights``: either, by the path).
 
@@ -17,7 +18,8 @@ projections stay separate tensors (the converter concatenates attn_qkv and attn_
 Supported: ``Qwen3ForCausalLM`` (``qwen3``), ``LlamaForCausalLM`` (``llama``), ``Qwen3_5ForConditionalGeneration`` /
 ``Qwen3_5ForCausalLM`` (``qwen35``; its MTP block as the nextn layer), ``Qwen3_5MoeForConditionalGeneration``
 (``qwen35moe``), ``Gemma4ForConditionalGeneration`` / ``Gemma4ForCausalLM`` (``gemma4``),
-``MossTranscribeDiarizeForConditionalGeneration`` (``moss``).
+``MossTranscribeDiarizeForConditionalGeneration`` (``moss``), ``MOSSImageTransformer`` (``moss_image``: a diffusers
+DiT checkpoint without a tokenizer; its tensors' names have ``layers.`` renamed ``blk.``).
 
 A checkpoint's vision tower opens as the mmproj file the converter makes of it (``open_mmproj``, ``HfModel(mmproj=)``;
 ``--mmproj`` the checkpoint directory): Qwen3.5's / 3.6's (``model.visual.*``, ``conversion/qwen3vl.py``'s
@@ -86,12 +88,17 @@ def model_files(path: str) -> list[str]:
     return [os.path.join(path, n) for n in _shard_names(path)] if os.path.isdir(path) else [path]
 
 
+_INDEXES = ("model.safetensors.index.json", "diffusion_pytorch_model.safetensors.index.json")
+
+
 def _shard_names(path: str) -> list[str]:
-    """The safetensors files of a checkpoint (the index's shards in order, else every ``*.safetensors``)."""
-    index = os.path.join(path, "model.safetensors.index.json")
-    if os.path.isfile(index):
-        with open(index) as f:
-            return list(dict.fromkeys(json.load(f)["weight_map"].values()))
+    """The safetensors files of a checkpoint (the index's shards in order, else every ``*.safetensors``): a
+    transformers checkpoint's ``model`` index, or a diffusers one's (``diffusion_pytorch_model``)."""
+    for name in _INDEXES:
+        index = os.path.join(path, name)
+        if os.path.isfile(index):
+            with open(index) as f:
+                return list(dict.fromkeys(json.load(f)["weight_map"].values()))
     if not os.path.isdir(path):
         return []
     return sorted(n for n in os.listdir(path) if n.endswith(".safetensors"))
@@ -135,7 +142,7 @@ class HfModel(GGUFFile):
                 raise NotImplementedError(f"{path}: quantization method {qc.get('quant_method')!r} (Artlite runs "
                                           f"unquantized and ParoQuant checkpoints)")
             self.paro_bits, self.paro_group = paro.check_config(path, qc)
-        hf_arch = (self.config.get("architectures") or [""])[0]
+        hf_arch = (self.config.get("architectures") or [""])[0] or self.config.get("_class_name") or ""
         table = _TOWERS if mmproj else _ADAPTERS
         if hf_arch not in table:
             raise NotImplementedError(f"{path}: Hugging Face architecture {hf_arch!r} is not supported{' (a tower)' if mmproj else ''} "
@@ -950,6 +957,40 @@ _PARO_SHARED = ("_weight_theta", "_weight_pairs", "_weight_channel_scales")
 _NEXTN = {"eh_proj": "nextn.eh_proj", "enorm": "nextn.enorm", "hnorm": "nextn.hnorm",
           "shared_head.norm": "nextn.shared_head_norm"}
 
+
+class _MossImage(_Adapter):
+    """MOSS-Image's DiT (``_class_name`` "MOSSImageTransformer": a diffusers checkpoint, no ``architectures`` and no
+    tokenizer's keys) as architecture ``moss_image``.
+
+    Its 463 tensors carry their checkpoint names with ``layers.`` renamed ``blk.`` — the image's packer reads them by
+    those (``moss_image.CHECKPOINT_TABLE`` is the mapping's authority): the block's six projections, its four norms,
+    the video embedder / text projection, the step's modulations and the head. The *compositions* are the image's (the
+    qkv's ``q | k | v`` rows, the gate up's 8-row ``[gate | hidden]`` interleave, the gate up's two checkpoint halves),
+    so each GGUF tensor is one of the checkpoint's matrices in its own row order."""
+
+    arch = "moss_image"
+
+    def __init__(self, hf: HfModel):
+        self.hf, self.hp = hf, hf.hparams
+        self.block_count = int(self.hp["num_layers"])
+        self.dim = int(self.hp["dim"])
+        self.ffn = int(self.hp["ffn_dim"])
+        self.heads = int(self.hp["num_heads"])
+
+    def write_metadata(self, w: gguf.GGUFWriter) -> None:
+        """The config's geometry (the image's layout is ``moss_plan``'s, not these keys')."""
+        w.add_block_count(self.block_count)
+        self.key(w, "embedding_length", self.dim)
+        self.key(w, "feed_forward_length", self.ffn)
+        self.key(w, "head_count", self.heads)
+        self.key(w, "rope_freq_base", float(self.hp.get("rope_base", 10000.0)))
+
+    def tensors(self, name: str) -> list[tuple[str, _Entry]]:
+        """The tensor under its image-era GGUF name (``layers.`` -> ``blk.``; ``moss_image.gguf_name``'s rule)."""
+        g = name.replace("layers.", "blk.", 1)
+        return [(g, self.transform(name, g, self.hf._hf[name]))]
+
+
 _ADAPTERS: dict[str, type[_Adapter]] = {
     "Qwen3ForCausalLM": _Qwen3,
     "LlamaForCausalLM": _Llama,
@@ -960,6 +1001,7 @@ _ADAPTERS: dict[str, type[_Adapter]] = {
     "Gemma4ForConditionalGeneration": _Gemma4,
     "Gemma4ForCausalLM": _Gemma4,
     "MossTranscribeDiarizeForConditionalGeneration": _Moss,
+    "MOSSImageTransformer": _MossImage,
 }
 
 
@@ -1098,9 +1140,11 @@ _TOWERS: dict[str, type[_Adapter]] = {
 
 
 def architecture(path: str) -> str:
-    """The GGUF architecture a checkpoint directory opens as (from its config.json alone)."""
+    """The GGUF architecture a checkpoint directory opens as (from its config.json alone: ``architectures``, else a
+    diffusers checkpoint's ``_class_name``)."""
     with open(os.path.join(path, "config.json")) as f:
-        hf_arch = (json.load(f).get("architectures") or [""])[0]
+        config = json.load(f)
+    hf_arch = (config.get("architectures") or [""])[0] or config.get("_class_name") or ""
     if hf_arch not in _ADAPTERS:
         raise NotImplementedError(f"{path}: Hugging Face architecture {hf_arch!r} is not supported (supported: "
                                   f"{', '.join(_ADAPTERS)})")

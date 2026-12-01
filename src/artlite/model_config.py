@@ -421,6 +421,12 @@ def sd15_dir() -> str:
     return os.path.join(MODELS_DIR, "stable-diffusion-v1-5", "stable-diffusion-v1-5")
 
 
+def moss_image_dir() -> str:
+    """The diffusers directory of MOSS-Image (``model_index.json``: ``MOSSImagePipeline``; ``transformer/``, ``vae/``,
+    ``scheduler/``; its text encoder is the Qwen3.5-9B GGUF file, ``artlite.settings.MOSS_TEXT``)."""
+    return os.path.join(MODELS_DIR, "OpenMOSS-Team", "MOSS-Image-SFT")
+
+
 @dataclass(frozen=True)
 class LlamaConfig:
     """Architecture of a Llama 3.x or Qwen3 model, from the metadata of its GGUF file (llama.cpp's
