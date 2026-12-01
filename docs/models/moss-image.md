@@ -73,7 +73,8 @@ checkpoint is 9.5 GiB), the VAE's F32 weights 249.5 MB. The text encoder's file 
   with the SiTU epilogue, down with its gate and the residual. The step's two modulations (the time MLP's `mod[6]`
   and `head_mod[2]`, 132 MB of weights) are read once a prompt, not once a step; each norm's gamma and shift carry
   the modulation, and each GEMM's gate epilogue its half of it. The layer's weights are a byte offset of the five
-  preloaded BOs; swapping a layer re-points the transfers.
+  preloaded BOs; swapping a layer re-points the transfers. The five GEMMs' token chunk is 448 rows (m 112: the
+  layer's 127 MB of weights streams once a chunk, 5 reads at 512 x 512 and 19 at 1024 x 1024).
 - **Classifier-free guidance**: the two branches share every weight (only their text rows and the latents differ),
   so `block="cfg"` (the model's path) runs both in one chunk of `2 * branch` rows (2176 at 512 x 512, 8320 at
   1024 x 1024), one dispatch a layer for the two; the attention's SEG rows give each branch its own key window, and
@@ -117,11 +118,16 @@ Steady state (inside one process that keeps the pipeline: the encoder and the bu
 | | 512 x 512 | 1024 x 1024 |
 |---|---|---|
 | joint rows (one CFG branch) | 1088 (1024 video + 64 text) | 4160 (4096 video + 64 text; parts 2048 + 2048 + 64) |
-| one Euler step, both branches merged | 1.54 s | 7.22 s |
-| 8 steps | 12.32 s | 57.79 s |
+| one Euler step, both branches merged | 1.21 s | 5.24 s |
+| 8 steps | 9.67 s | 41.9 s |
 | the text encoder | 0.4-0.5 s | 0.4 s |
 | the VAE's decode | 0.25 s | 1.13 s |
-| **one image (steady)** | **~13.1 s** | **~59.3 s** |
+| **one image (steady)** | **~10.4 s** | **~43.4 s** |
+
+The GEMM chunk is the weight stream's granularity: the shipped 448-row chunk (m 112) reads the layer's 127.4 MB of
+projection weights 5 times a block at 512 x 512 and 19 at 1024 x 1024 (the 256-row baseline: 9 and 33). The wider
+chunk is 22% faster at 512 x 512 and 19% at 1024 x 1024 over 8 steps (12.47 / 51.50 s at 256; one forward's GEMMs
+27.0 -> 18.5 ms at 512, 90.9 -> 64.1 ms at 1024), and its outputs are the 256 chunk's bytes (`tests/moss_image`).
 
 The first image adds, once:
 
@@ -132,7 +138,8 @@ The first image adds, once:
 | the VAE's first decode (build and decode) | +5.4 s | +23.9 s |
 | **one CLI image, cold** | **55.5 s** | **1 m 57 s** |
 
-Sampling is the weight stream: a step reads the DiT's 4.98 GiB once (the two branches' rows in the same chunk).
+Sampling is the weight stream: a step reads the DiT's 4.98 GiB image in whole token chunks (448 rows: 5 a layer at
+512 x 512, 19 at 1024 x 1024; the two branches' rows in the same chunk).
 The 1024 x 1024 frame's steps add the attention's cache (the branch's 24 heads, 4160 keys: 51 MB of K / V a
 layer, streamed pass by pass) and the cross-part dispatches. The VAE's first decode includes its build and the decoder's
 7.8 GiB of DDR images at 1024 x 1024; a decode after it is one dispatch.
