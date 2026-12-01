@@ -16,8 +16,8 @@
   <img alt="NPU: XDNA 2 (AIE2P)" src="https://img.shields.io/badge/NPU-XDNA%202%20(AIE2P)-2a78d6">
 </p>
 
-Artlite runs language, vision and speech models and Stable Diffusion on the XDNA 2 NPU of AMD Strix Point, Krackan
-Point and Strix Halo processors, and serves them to apps and coding agents.
+Artlite runs language, vision and speech models, Stable Diffusion 1.5 and MOSS-Image on the XDNA 2 NPU of AMD
+Strix Point, Krackan Point and Strix Halo processors, and serves them to apps and coding agents.
 
 - **Fast prompts and generation.** Artlite processes prompts 1.7-11x faster than FastFlowLM, the next fastest engine,
   and generates text 1.1-2.3x faster ([Performance](#performance)).
@@ -85,6 +85,7 @@ All pages: [docs/](docs/README.md).
 | [Flint](docs/models/flint.md) | text |
 | [Inkling 2 Mini](docs/models/inkling2.md) | text, images |
 | [MOSS-Transcribe-Diarize](docs/models/moss.md) | transcripts with timestamps and speakers |
+| [MOSS-Image](docs/models/moss-image.md) | image generation, 512 x 512 and 1024 x 1024 |
 | [Stable Diffusion 1.5](docs/models/sd15.md) | image generation |
 
 Artlite loads GGUF files, Hugging Face checkpoints and ParoQuant checkpoints. The tested files of each model and the

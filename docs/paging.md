@@ -63,7 +63,10 @@ holds the code for every command.
 </picture>
 
 For Stable Diffusion the vision overlay's cores need 34 KB of code: the main loop, GEMM and convolution, plus five
-roles' code. The roles are attention of heads of 80 and 160 (`a`), attention of heads of 40 (`c`), the VAE's attention
+roles' code. The budget is now spent: the resident program takes 9136 B and the largest role (the d-160 attention, `s`)
+7184 B, 64 B short of the 16 KB. A new resident feature (a DiT's per-channel gate, a new epilogue) therefore needs a
+page of its own or a design of its own: `VisionDesign(gate=True)` registers the gate role (`x`, `vision/adaln.py`) and
+the shared design leaves it out, so its code and pages are what they were. The roles are attention of heads of 80 and 160 (`a`), attention of heads of 40 (`c`), the VAE's attention
 (`v`), GroupNorm (`gn`) and LayerNorm with GEGLU (`ln`); MiniCPM-V's window attention (`w`) is a sixth. Only one role is needed at a time. Each role becomes a **page**: code linked at the
 **slot**, the program memory after the resident code, and loaded into it when an operation needs it.
 

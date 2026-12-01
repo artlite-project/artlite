@@ -1,12 +1,12 @@
 # Artlite
 
 Artlite is an inference engine for the NPU of AMD Ryzen AI processors, the fastest one for it. It runs language,
-vision and speech models and Stable Diffusion on the NPU and serves them through `artlite-cli`, `artlite-bench` and
-`artlite-server` (OpenAI-, Anthropic- and llama-server-compatible APIs, a web chat, a backend for coding agents). Its
-kernels come from its own JIT toolchain: each operator renders Jinja2 C++ templates specialized for its shapes plus an
-IRON (`aie.iron`) array design, which Peano and MLIR-AIE compile at run time ("RTC"). Python packages: `artlite` (the
-nanobind bindings `artlite._native`, the operator framework `artlite.operators`, the subsystems the models share) and
-`models` (`src/models/`: each model on the NPU and its host side, the commands), built with scikit-build-core. The C++
+vision and speech models, Stable Diffusion 1.5 and MOSS-Image on the NPU, and serves them through `artlite-cli`,
+`artlite-bench` and `artlite-server` (OpenAI-, Anthropic- and llama-server-compatible APIs, a web chat, a backend
+for coding agents). Its kernels come from its own JIT toolchain: each operator renders Jinja2 C++ templates
+specialized for its shapes plus an IRON (`aie.iron`) array design, which Peano and MLIR-AIE compile at run
+time ("RTC"). Python packages: `artlite` (the nanobind bindings `artlite._native`, the operator framework
+`artlite.operators`, the subsystems the models share) and `models` (`src/models/`: each model on the NPU and its host side, the commands), built with scikit-build-core. The C++
 runtime (`csrc/`) talks to the `amdxdna` driver directly (no xclbin). On Windows 11 it goes through XRT (the XRT
 backend, `csrc/shim_xrt/`; on Linux too where XRT is installed: `ARTLITE_BACKEND=xrt`; setup and differences:
 `docs/install.md`, Windows).
@@ -35,7 +35,8 @@ use any modern SIMD (AVX-512 included).
 - Layers (Map): `models` -> `artlite`'s subsystems (`decode`, `prefill`, `moe`, `vision`, `gemm`, `formats`) -> the
   framework (`artlite.operators`, `artlite.overlay`) -> the runtime. Code that two models share lives in `artlite`, in
   the subsystem it belongs to, never in one model's package for another to import (a model package imports another
-  only to run that model: qwen35 runs MiniCPM-V's and Qwen3-VL's vision encoders); `artlite` never imports `models`.
+  only to run that model: qwen35 runs MiniCPM-V's and Qwen3-VL's vision encoders, moss_image runs qwen35's text
+  encoder); `artlite` never imports `models`.
 - `src/` holds what the apps and tools run: test harnesses (standalone operators of one kernel), CPU references and
   other test-only code live in `tests/`, a directory per package of `src/`
   (`tests/<subsystem or model>/test_<module>.py`; the top-level modules' tests at the top). Layout inverses and
@@ -114,8 +115,8 @@ or moved module updates its row).
 | `src/artlite/` | the runtime's Python side: `settings.py` (every `ARTLITE_*` switch), `backend.py`, control programs and overlays (`txn.py`, `elf_parser.py`, `overlay.py`), model files (`model_config.py`, `gguf_model.py`, `hf_model.py`, `paro.py`), `npu_regs.py`, `parallel_compile.py`, the schedule tools (`measure_ii/`, `variant_search/`) |
 | `src/artlite/operators/` | the operator framework (`base.py`, `build.py`, `templating.py`, `kernel_source.py`, `checks.py`, `words.py`), `kmath/` (math functions per contract), `paging.py` (code pages), `fused/` (several designs in one ELF) |
 | `src/artlite/include/` | the kernels' headers: `operators.h`, `kernel_lib.h` |
-| `src/artlite/{formats,gemm,decode,prefill,moe,vision}/` | the subsystems the models share: the GGUF tile formats, the GEMMs on them, the decode overlay, the chunk prefill, MoE layers, the vision overlay (image networks, speech) |
-| `src/models/<model>/` | a language model per GGUF architecture (`llama`, `gemma4`, `qwen35`, `lfm`, `spark`, `flint`, `inkling2`), the media encoders (`minicpmv`, `lfm3vl`, `lfm3a`, `qwen3vl`, `inkling2v`), MOSS-Transcribe-Diarize (`moss`: Qwen3 behind a Whisper encoder), Stable Diffusion 1.5 (`sd15`) |
+| `src/artlite/{formats,gemm,decode,prefill,moe,vision}/` | the subsystems the models share: the GGUF tile formats, the GEMMs on them, the decode overlay, the chunk prefill, MoE layers, the vision overlay (image networks, speech, a single-stream DiT's AdaLN on the host in `vision/adaln.py`) |
+| `src/models/<model>/` | a language model per GGUF architecture (`llama`, `gemma4`, `qwen35`, `lfm`, `spark`, `flint`, `inkling2`), the media encoders (`minicpmv`, `lfm3vl`, `lfm3a`, `qwen3vl`, `inkling2v`), MOSS-Transcribe-Diarize (`moss`: Qwen3 behind a Whisper encoder), MOSS-Image (`moss_image`: a 42-block DiT, its VAE decoder, Qwen3.5-9B's text rows), Stable Diffusion 1.5 (`sd15`) |
 | `src/models/server/` | `artlite-server`: the HTTP APIs, the NPU workers, the prompt cache, tool calls, router mode |
 | `src/models/*.py` | what the models share: `Model`, `NpuModel`, `OverlayModel`, several sequences (`lanes.py`), sampling, chat templates, structured output, drafts; `artlite-cli`, `artlite-bench`, `artlite-probe` |
 | `tests/` | a directory per package of `src/`; the shared helpers (`conftest.py`, `common.py`, `numerics.py`, `model_files.py`), llama.cpp's goldens (`goldens/`), CPU references, `dma_model.py`, `design_diff.py`, `txn_dump.py`, `schedule_ledger.py`, the C++ gtests (`csrc/`), `datasets/` |

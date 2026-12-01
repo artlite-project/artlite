@@ -91,16 +91,17 @@ stderr counts each kind's draft tokens and the accepted ones.
 
 ## Images
 
-A diffusers directory as `-m` generates a 512x512 PNG ([Stable Diffusion 1.5](models/sd15.md)). The PNG goes to
-`-o`; the load time and each phase's time go to stderr.
+A diffusers directory as `-m` generates a PNG ([Stable Diffusion 1.5](models/sd15.md) at 512x512, MOSS-Image at 512
+or 1024 square). The PNG goes to `-o`; the load time and each phase's time go to stderr. An option left out is the
+pipeline's own default.
 
 | option | |
 |---|---|
 | `-p TEXT`, `-f FILE` | the image's description, or a file holding it |
 | `--negative-prompt TEXT` | what the image should not show (default: none) |
-| `--steps N` | sampling steps (default 20) |
-| `--cfg-scale X` | classifier-free guidance scale (default 7.0) |
-| `--sampler NAME` | `euler_a` (default), `euler`, `ddim` |
+| `--steps N` | sampling steps (default: the pipeline's: 8 for MOSS-Image, 20 for Stable Diffusion 1.5) |
+| `--cfg-scale X` | classifier-free guidance scale (default: the pipeline's: 3.0 for MOSS-Image, 7.0 for Stable Diffusion 1.5) |
+| `--sampler NAME` | sampling method (default: the pipeline's: `euler_a` for Stable Diffusion 1.5, `euler`, `ddim`; MOSS-Image has the shift-5 Euler alone and ignores the name) |
 | `-s SEED`, `--seed` | the noise's seed (default 1608560892) |
 | `-o FILE`, `--output` | the PNG file (default `output.png`) |
-| `-W N`, `--width`; `-H N`, `--height` | image size (512 only for now) |
+| `-W N`, `--width`; `-H N`, `--height` | image size (512; 512 or 1024 for MOSS-Image) |
