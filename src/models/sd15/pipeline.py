@@ -31,6 +31,8 @@ from .tokenizer import ClipTokenizer
 SIZES = (512,)  # image widths and heights the pipeline runs (the NPU's designs are for 512 x 512)
 LATENT_CHANNELS = 4
 LATENT_SCALE = 8  # image pixels per latent pixel
+STEPS = 20  # the card's default run (``StableDiffusion.default_steps``: what the CLI leaves unset)
+GUIDANCE = 7.0  # the card's classifier-free guidance scale (``StableDiffusion.default_cfg_scale``)
 
 
 class TextEncoder(Protocol):
@@ -65,10 +67,10 @@ def load_backend(path: str, *, prompts: list[list[int]] = ()) -> Backend:
     return Backend(text_encoder=text, unet=unet, vae=vae)
 
 
-def check_request(*, width: int, height: int, steps: int) -> None:
-    """ValueError for a request the pipeline does not run."""
-    if width not in SIZES or height not in SIZES:
-        raise ValueError(f"{width}x{height}: only {' and '.join(f'{s}x{s}' for s in SIZES)} images for now")
+def check_request(*, width: int, height: int, steps: int, sizes: tuple[int, ...] = SIZES) -> None:
+    """ValueError for a request the pipeline does not run (``sizes``: the image widths and heights it runs)."""
+    if width not in sizes or height not in sizes:
+        raise ValueError(f"{width}x{height}: only {' and '.join(f'{s}x{s}' for s in sizes)} images for now")
     if steps < 1:
         raise ValueError(f"{steps} steps: at least one")
 
@@ -98,12 +100,18 @@ class Txt2Img:
     t_text: float  # seconds: text encoder
     t_steps: float  # the sampler's steps
     t_vae: float  # VAE decoder
+    png: bytes | None = None  # the encoded PNG file where the pipeline's own decoder wrote it (the reference's bytes)
 
 
 class StableDiffusion:
     """A diffusers directory of Stable Diffusion 1.5 (``backend``: what runs the networks, default ``load_backend``'s)."""
 
     name = "Stable Diffusion 1.5"
+    sizes = SIZES  # (the image widths and heights the UNet's designs run)
+    default_steps = STEPS  # (the request the CLI leaves unset: ``txt2img``'s own default)
+    default_cfg_scale = GUIDANCE
+    default_sampler = "euler_a"
+    check_request = staticmethod(check_request)
 
     def __init__(self, path: str, *, backend: Backend | None = None):
         check_pipeline(path)
@@ -111,7 +119,7 @@ class StableDiffusion:
         self.schedule = Schedule.from_config(os.path.join(path, "scheduler", "scheduler_config.json"))
         self.backend = backend or load_backend(path, prompts=[self.tokenizer.encode("")])  # (the usual negative prompt)
 
-    def txt2img(self, prompt: str, *, negative_prompt: str = "", steps: int = 20, cfg_scale: float = 7.0,
+    def txt2img(self, prompt: str, *, negative_prompt: str = "", steps: int = STEPS, cfg_scale: float = GUIDANCE,
                 sampler: str = "euler_a", seed: int = 42, width: int = 512, height: int = 512,
                 progress: Callable[[int, int], None] | None = None) -> Txt2Img:
         """An image of ``prompt``: ``steps`` steps of ``sampler`` (``SAMPLERS``) with guidance ``cfg_scale`` away from

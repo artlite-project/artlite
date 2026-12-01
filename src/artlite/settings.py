@@ -181,6 +181,10 @@ CACHE_DIR = _declare(
     "CACHE_DIR", "path", "~/.cache/artlite", "the build cache",
     _home_path(".cache", "artlite"), read="import",
     why="the cache's root is a module constant (``cache.ROOT``)")
+MOSS_TEXT = _declare(
+    "MOSS_TEXT", "path", "lmstudio-community/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf",
+    "the MOSS-Image text encoder's GGUF file (Qwen3.5-9B; a relative path is looked up in the models directory, "
+    "``model_config.model_path``)", _text("lmstudio-community/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf"))
 CACHE_GC = _declare(
     "CACHE_GC", "string", "auto",
     "the build cache's automatic cleaning, after a process that built something, once a day: ``auto`` "

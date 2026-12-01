@@ -20,6 +20,7 @@ directory: the GGUF architecture it opens as, ``artlite.hf_model``) and opens it
 | ``inkling2_loop``, ``inkling2`` | ``inkling2`` | Thinking Machines' Inkling 2 Mini (26B: 128 experts of which 8 per token, 12 of 24 layers looped 3 times; decode on the NPU, prompts in prefill chunks, its DSpark drafter) |
 | ``moss`` | ``moss`` | MOSS-Transcribe-Diarize 0.9B (a Qwen3-0.6B language model on Llama's path behind a Whisper encoder on the vision overlay: recordings in prompts, transcripts with times and speakers) |
 | ``StableDiffusionPipeline`` | ``sd15`` | Stable Diffusion 1.5, text to image (the UNet and the VAE decoder on the NPU) |
+| ``MOSSImagePipeline`` | ``moss_image`` | MOSS-Image (OpenMOSS-Team's MOSS-Image-SFT), text to image (the 42-block DiT, the VAE decoder and the Qwen3.5-9B text encoder on the NPU) |
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ from artlite.hf_model import is_checkpoint
 from .model import Model
 
 if TYPE_CHECKING:
+    from .moss_image.pipeline import MossImage
     from .sd15.pipeline import StableDiffusion
 
 # architecture -> (module, Model subclass), imported on use
@@ -57,6 +59,7 @@ ARCHITECTURES = {
 # diffusers pipeline class (``_class_name`` of model_index.json) -> (module, class), imported on use
 PIPELINES = {
     "StableDiffusionPipeline": ("models.sd15.pipeline", "StableDiffusion"),
+    "MOSSImagePipeline": ("models.moss_image.pipeline", "MossImage"),
 }
 
 
@@ -109,11 +112,16 @@ def is_diffusers(path: str) -> bool:
     return os.path.isfile(os.path.join(path, "model_index.json"))
 
 
-def open_pipeline(path: str, **options: object) -> StableDiffusion:
-    """Open a diffusers directory with the class of its pipeline; ``options``: that class's keyword arguments."""
+def pipeline_class(path: str) -> type[StableDiffusion | MossImage]:
+    """The class of the diffusers pipeline of ``path``'s ``model_index.json`` (``PIPELINES``)."""
     with open(os.path.join(path, "model_index.json")) as f:
         name = json.load(f).get("_class_name")
     if name not in PIPELINES:
         raise NotImplementedError(f"{path}: pipeline {name!r} is not supported (supported: {', '.join(PIPELINES)})")
     module, cls = PIPELINES[name]
-    return getattr(importlib.import_module(module), cls)(path, **options)
+    return getattr(importlib.import_module(module), cls)
+
+
+def open_pipeline(path: str, **options: object) -> StableDiffusion | MossImage:
+    """Open a diffusers directory with the class of its pipeline; ``options``: that class's keyword arguments."""
+    return pipeline_class(path)(path, **options)
