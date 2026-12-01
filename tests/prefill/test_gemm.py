@@ -19,6 +19,7 @@ from ml_dtypes import bfloat16
 import artlite
 from artlite.decode.image import pack_rows
 from artlite.formats import FORMATS
+from artlite.gemm.gemm_q import GemmQOperator
 from artlite.gemm.gemm_qd import GemmQdOperator
 from artlite.gemm.pacing import PACE, pace_word
 from artlite.gguf_model import GGUFFile
@@ -335,6 +336,54 @@ def test_prefill_gemm(model: str, quant: str, size: str, layers: tuple[int, ...]
             got = C[:, o + np.arange(rows.size)]
             assert rel_native(got, Aq[:T] @ _rows(img, b.tensors, rows, K).T) < _tol(K), (b.name, c)
             agree(lambda C, Cb, o=o, n=rows.size: C[:, o:o + n])
+
+
+def test_the_gate_epilogue() -> None:
+    """#3: a gated GEMM (``GemmSpec.gate``), ``C = gate * (A @ W^T)`` on the DiT's BFP16 tiles (the only BFP16 image
+    on this machine is synthetic: ``MossImage``). The gate is a runtime side buffer: one extra object of the B stream
+    per token chunk and column (its front the column's channels), the core copying it into a buffer (``gcopy``) and
+    the pass's epilogue multiplying the C tile (``gres``); the host pre-permutes it (``gate_bytes``)."""
+    from models.moss_image import moss_image as MI
+    from models.moss_image import moss_plan as P
+
+    M, K, N = 64, P.O_PROJ.K, P.O_PROJ.N
+    rng = np.random.default_rng(11)
+    w = rng.normal(0, 0.02, (N, K)).astype(np.float32)
+    img = MI.MossImage([P.O_PROJ])
+    data = np.frombuffer(img.pack({"o": w}), np.uint8)
+    off, _ = img.at("o")
+    n_rt, k_chunks = (N // 8) // 8, -(-K // 1024)
+    col_bytes = n_rt * k_chunks * 9216
+    op = GemmQOperator(fmt="BFP16", rows=8, M=M, K=K, N=N, tile_bytes=9216, col_bytes=col_bytes, passes=6,
+                       out_cols=[[c * 384 + 64 * p for p in range(6)] for c in range(8)], kc=1024,
+                       kc_group=k_chunks, nrows=4, gate=True).compile()
+    # the packed weights' values (the packer's walk: column, row tile, K chunk)
+    wq = np.zeros((N, K), np.float32)
+    for c in range(8):
+        for rt in range(n_rt):
+            for kc in range(k_chunks):
+                at = off + ((c * n_rt + rt) * k_chunks + kc) * 9216
+                tile = np.frombuffer(data[at:at + 9216], np.uint8).view(bfloat16)
+                wq[c * 384 + 8 * rt:c * 384 + 8 * rt + 8, kc * 1024:(kc + 1) * 1024] = \
+                    np.asarray(bfp16.from_panels(tile, 8, 1024), np.float32)
+    # (A's values exactly as the bfp16 panels hold them: small integers)
+    A = rng.integers(-4, 5, (M, K)).astype(np.float32).astype(bfloat16)
+    Aq = np.asarray(bfp16.from_panels(bfp16.to_panels(A), M, K), np.float32)
+    gate = rng.normal(1.0, 0.1, N).astype(np.float32)
+    gbf = gate.astype(bfloat16).astype(np.float32)
+    pane = bfp16.to_panels(A)
+    wb = np.frombuffer(data[off:off + 8 * col_bytes], np.uint8).view(bfloat16).copy()
+    dev = artlite.Device()
+    ab = artlite.from_numpy(np.asarray(pane, np.float32).astype(bfloat16), dev)
+    gw = artlite.from_numpy(np.asarray(op.gate_bytes(gate), np.float32).astype(bfloat16), dev)
+    out = artlite.empty((M, N), dtype=bfloat16, device=dev)
+    op.dispatch(ab, artlite.from_numpy(wb, dev), out, gw)
+    out.sync_from_device()
+    got = np.asarray(out.numpy(), np.float32)
+    want = gbf * (Aq @ wq.T)
+    rel = np.sqrt(np.mean((got - want) ** 2) / np.mean(want ** 2))
+    print("gate rel", rel)
+    assert rel < 2e-2, rel
 
 
 def _ratio(img: object, region: object) -> torch.Tensor:

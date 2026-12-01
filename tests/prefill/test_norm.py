@@ -52,6 +52,59 @@ def test_prefill_norm(T: int, add: bool, E: int, d_pitch: int, cols: int):
         assert torch.equal(to_torch(xb.numpy()).view(T, E), (x.float() + d.float()).bfloat16())
 
 
+@pytest.mark.parametrize(("T", "E", "cols"), [(512, 3072, 8), (64, 3072, 8)],
+                         ids=["T512-E3072", "T64-E3072"])
+def test_prefill_norm_shift(T: int, E: int, cols: int) -> None:
+    """``shift``: xn = x / rms(x) w + t, t the second weight argument (the shift of an AdaLN fold, whose scale folds
+    into w): within the bfp16 panels' rounding (~7e-3) plus the bf16 rounding of the lambda + t."""
+    g = torch.Generator().manual_seed(T)
+    x = (torch.randn(T, E, generator=g) * 2).bfloat16()
+    w = (torch.rand(E, generator=g) + 0.5).bfloat16()
+    t = (torch.randn(E, generator=g) * 1.5 - 0.5).bfloat16()
+    op = PrefillNormOperator(T=T, add=False, E=E, cols=cols, shift=True).compile()
+    dev = op.device
+    xb = artlite.from_numpy(to_numpy(x.clone().flatten()), dev)
+    wb, tb = artlite.from_numpy(to_numpy(w), dev), artlite.from_numpy(to_numpy(t), dev)
+    xnb = artlite.empty((T * E * 9 // 16,), dtype=bfloat16, device=dev)
+    op.dispatch(xb, wb, tb, xnb)
+    xnb.sync_from_device()
+    xs = x.float()
+    ref = xs * torch.rsqrt((xs ** 2).mean(-1, keepdim=True) + 1e-5) * w.float() + t.float()
+    xn = to_torch(_from_panels(xnb.numpy(), T, E))
+    rel = ((xn - ref).norm() / ref.norm()).item()
+    print(f"shift: xn rel-rms {rel:.2e}")
+    assert rel < 1e-2, f"xn rel-rms {rel}"
+
+
+@pytest.mark.parametrize(("T", "E", "cols"), [(512, 3072, 8), (64, 3072, 8)], ids=["T512-E3072", "T64-E3072"])
+def test_prefill_norm_add_shift(T: int, E: int, cols: int) -> None:
+    """``add`` and ``shift`` in one item (MOSS-Image's AdaLN norm: the o's residual and the norm): the first output is
+    the sum x + d bit for bit (an AddRowsOperator's ``bf16(x + d)``, one rounding), the second the panels
+    (x + d) / rms(x + d) w + t (within the bfp16 rounding plus the shift's bf16 rounding)."""
+    g = torch.Generator().manual_seed(T + 7)
+    x = (torch.randn(T, E, generator=g) * 2).bfloat16()
+    d = torch.randn(T, E, generator=g).bfloat16()
+    w = (torch.rand(E, generator=g) + 0.5).bfloat16()
+    t = (torch.randn(E, generator=g) * 1.5 - 0.5).bfloat16()
+    op = PrefillNormOperator(T=T, add=True, E=E, cols=cols, shift=True).compile()
+    dev = op.device
+    xb = artlite.from_numpy(to_numpy(x.clone().flatten()), dev)
+    db = artlite.from_numpy(to_numpy(d.clone().flatten()), dev)
+    wb, tb = artlite.from_numpy(to_numpy(w), dev), artlite.from_numpy(to_numpy(t), dev)
+    sb = artlite.empty((T * E,), dtype=bfloat16, device=dev)
+    xnb = artlite.empty((T * E * 9 // 16,), dtype=bfloat16, device=dev)
+    op.dispatch(xb, db, wb, tb, sb, xnb)
+    sb.sync_from_device()
+    xnb.sync_from_device()
+    xs = (x.float() + d.float()).bfloat16()
+    assert torch.equal(to_torch(sb.numpy()).view(T, E), xs)
+    ref = xs.float() * torch.rsqrt((xs.float() ** 2).mean(-1, keepdim=True) + 1e-5) * w.float() + t.float()
+    xn = to_torch(_from_panels(xnb.numpy(), T, E))
+    rel = ((xn - ref).norm() / ref.norm()).item()
+    print(f"add+shift: sum exact, xn rel-rms {rel:.2e}")
+    assert rel < 1e-2, f"xn rel-rms {rel}"
+
+
 @pytest.mark.parametrize(("T", "E", "d_pitch"), [(256, 2048, 264), (256, 2304, -1)], ids=["T256-dp264", "T256-E2304"])
 def test_prefill_norm_lo(T: int, E: int, d_pitch: int) -> None:
     """xn as hi + lo panels (``lo``: an MoE router's x; Qwen3.6-35B-A3B's hidden 2048 after a delta, the plain design;
@@ -60,6 +113,7 @@ def test_prefill_norm_lo(T: int, E: int, d_pitch: int) -> None:
     1 / rms 2.4e-6), hi the single panels' rounding."""
     add = d_pitch >= 0
     g = torch.Generator().manual_seed(T + E)
+
     x = (torch.randn(T, E, generator=g) * 2).bfloat16()
     d = torch.randn(T, E, generator=g).bfloat16() if add else torch.zeros(T, E).bfloat16()
     w = (torch.rand(E, generator=g) + 0.5).bfloat16()

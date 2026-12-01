@@ -27,6 +27,7 @@ from artlite.model_config import (
     inkling_gguf,
     lfm3_gguf,
     llama_gguf,
+    moss_image_dir,
     occamy_gguf,
     qwen3_gguf,
     qwen_dflash_of,
@@ -215,6 +216,20 @@ def _inkling(path: str) -> AppBuild:
     return _built([ov.op, pf.lib, *([ds.op] if ds is not None else [])], pf, ov)
 
 
+def _moss_image(path: str) -> AppBuild:
+    """MOSS-Image's 512 x 512 CLI path (``MossBackend``: ``block="cfg"``): ``moss_block.Block``'s one ELF over the two
+    CFG branches' joint chunk (2 176 rows: 2 x (1 024 video + 64 text)) for a layer -- the 42 layers swap the weight
+    BOs' bytes, not the design. The checkpoint's bytes do not change the design, so the synthetic weights build it. The
+    VAE decoder is a vision design of its own (``moss_image.vae``: a device at build, its gate
+    ``moss_image/test_vae.py``); the 9B text encoder is ``qwen-9B-Q4_K_M``'s app. 1024 x 1024 is the same design at
+    another M (8 320 rows; its own run is ``moss_image/test_npu.py``)."""
+    from models.moss_image import moss_block as MB
+
+    block = MB.Block(2 * ((512 // 16) ** 2 + 64), branches=2, build=False)
+    block.lib.compile()
+    return AppBuild([block.lib], None, None, [])
+
+
 def _sd15(path: str) -> AppBuild:
     from artlite.vision.design import VisionDesign
     from artlite.vision.device import role_pages
@@ -262,4 +277,5 @@ APPS: dict[str, tuple[str, Callable[[str], AppBuild]]] = {
     "inkling2-UD-Q4_K_XL": (inkling_gguf(), _inkling),
     "inkling2-UD-Q4_K_M": (inkling_gguf("UD-Q4_K_M"), _inkling),
     "sd15": (sd15_dir(), _sd15),
+    "moss-image-512": (moss_image_dir(), _moss_image),
 }

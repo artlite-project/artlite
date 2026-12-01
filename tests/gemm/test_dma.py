@@ -172,8 +172,9 @@ def _expected_b(op: GemmQOperator, c: int, half: int = 0) -> list[np.ndarray]:
                     w = [0 if t is None else (base[t] + (pl * R + r) * 8 if pm else at[t][r] + pl * 8) + 2 * kt + ii
                          for pl in range(P) for ii in range(2) for t, r in rows]
                 elif fmt == "BFP16":  # [16-row block][k8][8-row half][panel of 18 words]
-                    w = [base[2 * b + h] + (8 * kt + q) * 18 + e
-                         for b in range(4) for q in range(8) for h in range(2) for e in range(18)]
+                    kb = op.slice // 16  # (a k-tile of a tile, words)
+                    w = [base[2 * b + h] + (8 * kt + q) * (kb // 8) + e
+                         for b in range(op.n // 16) for q in range(8) for h in range(2) for e in range(kb // 8)]
                 else:  # [tile][i % 2][s][row 16]: word (s, i = 2 kt + i % 2) of each row (a word-major slice: [i][s][row])
                     wm = FORMATS[fmt].word_major
                     w = [base[t] + (((2 * kt + il) * 4 + s) * 16 + r if wm else r * 32 + s * 8 + 2 * kt + il)
@@ -236,6 +237,33 @@ def test_gemm_q_dataflow(tag: str, fmt: str, kw: dict) -> None:
     dm.check_memtile_object(df.b_obj * 4, df.b_wdims)
     dm.check_memtile_object(df.a_obj * 2, df.a_wdims, repeated=df.a_repeat > 1)
 
+    _check_weights(op, df)
+    _check_activations(op, df)
+    _check_outputs(op, df)
+    _check_l1_q(op)
+
+
+def _bfp16_tiles(*, M: int, K: int, tiles: int, passes: int, silu: bool = False) -> GemmQOperator:
+    """BFP16 tiles ``tiles`` to a pass (n = 8 * tiles output rows, 8-row tiles of 1024 columns), a column's K chunks
+    consecutive: the MOSS-Image DiT's pass widths (``moss_chain.CHUNK_PLANS``)."""
+    n = 8 * tiles
+    step = n // 2 if silu else n
+    out_cols = [[c * passes * step + step * p for p in range(passes)] for c in range(COLS)]
+    col_bytes = (passes * n // 8) * (-(-K // 1024)) * 9216
+    return GemmQOperator(fmt="BFP16", rows=8, M=M, K=K, N=COLS * passes * step, tile_bytes=9216,
+                         col_bytes=col_bytes, passes=passes, out_cols=out_cols, silu=silu, c_bfp16=silu,
+                         kc=1024, tiles=tiles, nrows=4, c_l2=1)
+
+
+@pytest.mark.parametrize("tiles,passes,silu", [(4, 12, False), (4, 24, True), (8, 6, False)])
+def test_gemm_q_bfp16_tiles_scale_the_memtile_walks(tiles: int, passes: int, silu: bool) -> None:
+    """BFP16 tiles four to a pass (n 32: the MOSS-Image 512-row chunk's qkv / o): the memtile's B walks scale with
+    ``tiles`` (S2MM [k-tile][tile][panel], MM2S [k-tile][block][k8][half][panel]); the L1 weight object is a k-tile
+    of the pass's tiles."""
+    op = _bfp16_tiles(M=512, K=3072, tiles=tiles, passes=passes, silu=silu)
+    df = op.flow
+    assert df.b_obj == tiles * 2304 // 4 and df.b_l1 == tiles * 2304 // 16, (df.b_obj, df.b_l1)
+    dm.check_memtile_object(df.b_obj * 4, df.b_wdims)
     _check_weights(op, df)
     _check_activations(op, df)
     _check_outputs(op, df)
