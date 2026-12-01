@@ -200,7 +200,7 @@ void {{ p }}_qblock(const bfloat16 *__restrict b, int32_t *__restrict ws, bfloat
     const aie::vector<float, 8> m8 = aie::load_v<8>(SW(float, {{ w.mask }}) + 16 * i + 8 * tb);
 {% if SEG %}
     const aie::vector<float, 16> mv = aie::concat(m8, m8);
-    const aie::vector<float, 16> m = aie::min(mv, aie::broadcast<float, 16>(1.0f));
+    const aie::vector<float, 16> m = al::fmin(mv, 1.0f);
 {% else %}
     const aie::vector<float, 16> m = aie::concat(m8, m8);
 {% endif %}

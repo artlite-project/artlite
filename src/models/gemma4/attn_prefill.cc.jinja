@@ -11,16 +11,11 @@
 
 namespace {
 
-// Rows whose maximum grew: o, l scaled by 2^(m - mn), m = mn = max(m, rm) (rm: the rows' group maxima)
+// Rows whose maximum grew: al::rescale
 __attribute__((noinline)) void {{ p }}_rescale(float *__restrict o, float *__restrict pl, float *__restrict pm,
                                                const float *__restrict prm)
 {
-    const aie::vector<float, 64> m = aie::load_v<64>(pm);
-    const aie::vector<float, 64> mn = al::fmax(m, aie::load_v<64>(prm));
-    const aie::vector<float, 64> a = {{ exp2 }}(aie::sub(m, mn));
-    al::scale<{{ ND }}>(o, o, a);
-    aie::store_v(pl, al::mulff<64>(aie::load_v<64>(pl), a));
-    aie::store_v(pm, mn);
+    al::rescale<{{ ND }}>(o, pl, pm, prm, [](aie::vector<float, 64> x) __attribute__((always_inline)) { return {{ exp2 }}(x); });
 }
 
 // P = 2^(s - m) of the group's RG score panels (A = s + 192 - m, clamped at ~2^-63.5), in place (sl, ss: the scores as
@@ -276,7 +271,7 @@ void {{ p }}_soft(float *__restrict ws, float *__restrict wo)
         float *__restrict pm = AW(float, {{ w.m }}) + 64 * bq;
         float *__restrict pl = AW(float, {{ w.l }}) + 64 * bq;
         // (each lane against its row's maximum: the rows' group maxima only when one is raised, rarely)
-        if (!aie::lt(aie::sub(v, aie::load_v<64>(pm)), aie::broadcast<float, 64>(16.0f)).full()) {
+        if (!al::flt(aie::sub(v, aie::load_v<64>(pm)), 16.0f).full()) {
             float *__restrict prm = AW(float, {{ w.rm }});
             aie::store_v(prm, al::max8(v));
             {{ p }}_rescale(wo + {{ 64 * ND }} * bq, pl, pm, prm);

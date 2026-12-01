@@ -13,5 +13,5 @@
     p = aie::add(aie::broadcast<float, {{ N }}>({{ k }}f), al::mulff<{{ N }}>(s2, p));
 {% endfor %}
     const aie::vector<float, {{ N }}> l = al::mulff<{{ N }}>(aie::add(s, s), p);
-    return aie::add(aie::max(x, aie::zeros<float, {{ N }}>()), l);
+    return aie::add(al::fmax(x, 0.0f), l);
 }

@@ -56,7 +56,14 @@ def rms_norm(n: int | tuple[int, ...], *, eps: float, weight: bool = False, lane
     check("loop", loop, tuple(PRAGMAS))
     ns = _extent("rms_norm n", n, 64)
     rt = len(ns) > 1
-    inv_n = " : ".join(f"n == {v} ? 1.0f / {v}" for v in ns[:-1]) + (" : " if rt else "") + f"1.0f / {ns[-1]}"
+    pow2 = [v & (v - 1) == 0 for v in ns]
+    if rt and any(pow2) and not all(pow2):
+        raise ValueError(f"kmath: rms_norm n = {ns} (all powers of two or none: ss / n exact by the exponent or not)")
+    if all(pow2):  # (al::inv_rms_k: n as its shift)
+        inv_n = (" : ".join(f"n == {v} ? {v.bit_length() - 1}" for v in ns[:-1]) + (" : " if rt else "")
+                 + str(ns[-1].bit_length() - 1))
+    else:
+        inv_n = " : ".join(f"n == {v} ? 1.0f / {v}" for v in ns[:-1]) + (" : " if rt else "") + f"1.0f / {ns[-1]}"
     local = (f"rms_{'x'.join(map(str, ns))}_l{lanes}" + ("_w" if weight else "") + (f"_{loop}" if loop else "")
              + f"_e{_tag(eps)}" + ("_ms" if minsize else ""))
     return make(local + ("_i" if inline else ""), "rows.rms_norm.cc.jinja", inline=inline, minsize=minsize, lanes=lanes,
@@ -64,7 +71,8 @@ def rms_norm(n: int | tuple[int, ...], *, eps: float, weight: bool = False, lane
                 ret="ptr", func="rms_norm",
                 params={"n": ns[0] if not rt else ns, "eps": eps, "weight": weight, "lanes": lanes, "loop": loop},
                 variables={"n": "n" if rt else ns[0], "rt": rt, "label": f"n = {' | '.join(map(str, ns))}" if rt else ns[0],
-                           "inv_n": inv_n, "eps": repr(float(eps)), "weight": weight, "L": lanes,
+                           "inv_n": inv_n, "inv_rms": "inv_rms_k" if all(pow2) else "inv_rms", "eps": repr(float(eps)),
+                           "weight": weight, "L": lanes,
                            "pragma": PRAGMAS[loop] or ("AIE_LOOP_NO_UNROLL" if rt else "")})
 
 

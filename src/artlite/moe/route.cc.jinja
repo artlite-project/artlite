@@ -39,12 +39,12 @@ __attribute__((noinline, minsize)) void {{ p }}_rsoft(float *__restrict v, float
 __attribute__((noinline, minsize)) void {{ p }}_rsig(float *__restrict v, float *__restrict t, float *__restrict r)
 {
     const aie::vector<float, 16> x = aie::load_v<16>(v);
-    aie::store_v(t, aie::min(x, aie::sub(aie::zeros<float, 16>(), x)));
+    aie::store_v(t, al::fnabs(x));
     {{ p }}_rexp(t);
     aie::store_v(r, aie::add(aie::broadcast<float, 16>(1.0f), aie::load_v<16>(t)));
     {{ p }}_rrcp(r);
     const aie::vector<float, 16> rv = aie::load_v<16>(r);
-    aie::store_v(v, aie::select(rv, al::mulff<16>(aie::load_v<16>(t), rv), aie::lt(aie::load_v<16>(v), aie::zeros<float, 16>())));
+    aie::store_v(v, aie::select(rv, al::mulff<16>(aie::load_v<16>(t), rv), al::flt(aie::load_v<16>(v), 0.0f)));
 }
 {% if sigmoid and not units %}
 
@@ -53,8 +53,7 @@ __attribute__((noinline, minsize)) void {{ p }}_rsig(float *__restrict v, float 
 __attribute__((noinline, minsize)) void {{ p }}_rsigw(float *__restrict v, float *__restrict t, float *__restrict r)
 {
     {{ p }}_rsig(v, t, r);
-    aie::store_v(t, aie::max(aie::broadcast<float, 16>(aie::reduce_add(aie::load_v<16>(v))),
-                             aie::broadcast<float, 16>(6.103515625e-5f)));
+    aie::store_v(t, al::fmax(aie::broadcast<float, 16>(aie::reduce_add(aie::load_v<16>(v))), 6.103515625e-5f));
     {{ p }}_rrcp(t);
     aie::store_v(v, al::mulff<16>(aie::load_v<16>(v), aie::load_v<16>(t)));
 }

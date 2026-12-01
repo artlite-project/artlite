@@ -106,18 +106,11 @@ __attribute__((noinline, minsize)) void {{ p }}_psoft(int32_t *__restrict ws, in
     {{ p2 }}<1>((const bfloat16 *)s, (const bfloat16 *)(s + 128), AW(float, {{ a.y }}) + {{ 64 * (ND + 1) }} * o + {{ 32 * ND }}, pp);
 }
 
-// The lanes of rows lo .. hi - 1 of the rows s0 .. s0 + 3 of a panel (8 per row)
-[[clang::always_inline]] inline uint32_t {{ p }}_lanes(int s0, int lo, int hi)
-{
-    const int a = lo - s0 < 0 ? 0 : lo - s0, b = hi - s0 > 4 ? 4 : hi - s0;
-    return a >= b ? 0u : (b == 4 ? ~0u : (1u << (8 * b)) - 1u) & ~((1u << (8 * a)) - 1u);
-}
-
 // The new K rows j0 .. j1 - 1 of kn into record ``odd`` of the pair at a ([d-block][record 2]), in place, and that
 // record to ks
 __attribute__((noinline, minsize)) void {{ p }}_kmerge(uint8_t *a, const uint8_t *__restrict kn, uint8_t *__restrict ks, int odd, int j0, int j1)
 {
-    const uint64_t mask = (uint64_t){{ p }}_lanes(4, j0, j1) << 32 | {{ p }}_lanes(0, j0, j1), em = (1u << j1) - (1u << j0);
+    const uint64_t mask = (uint64_t)al::rows_mask(4, j0, j1) << 32 | al::rows_mask(0, j0, j1), em = (1u << j1) - (1u << j0);
     const aie::mask<64> m0 = aie::mask<64>::from_uint64(odd ? 0 : mask), m1 = aie::mask<64>::from_uint64(odd ? mask : 0);
     const aie::mask<64> e0 = aie::mask<64>::from_uint64(odd ? 0 : em), e1 = aie::mask<64>::from_uint64(odd ? em : 0);
     {

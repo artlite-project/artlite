@@ -4,5 +4,5 @@
 {
     const aie::vector<float, {{ N }}> t = {{ expneg }}(x);
     const aie::vector<float, {{ N }}> r = {{ recip }}(aie::add(aie::broadcast<float, {{ N }}>(1.0f), t));
-    return aie::select(r, al::mulff<{{ N }}>(t, r), aie::lt(x, aie::zeros<float, {{ N }}>()));
+    return aie::select(r, al::mulff<{{ N }}>(t, r), al::flt(x, 0.0f));
 }

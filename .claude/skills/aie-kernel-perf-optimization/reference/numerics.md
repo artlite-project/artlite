@@ -32,18 +32,24 @@ which also models the fp32 adder, bf16 rounding, and hi/lo products for precisio
   it falls below `2^-126` (`km.sigmoid`'s error increases below `x = -79`).
 - **Float literals passed to `aie::broadcast<bfloat16>`** are rounded at compile time if they are not exact bf16
   values; write the exact bf16 value instead.
-- **fp32 max**: `aie::max` is emulated (an accfloat subtraction, its sign as a bf16 compare, a select: ~10 cycles per
-  16 lanes; a 64-lane clamp costs ~25 cycles and spills registers). `al::fmax` is exact from integer compares in 3
-  mv-slot ops (the signed order of fp32 bits, reversed where both are negative). Float min / abs are still emulated:
-  - float `aie::neg` / `abs` may fail to legalize (`G_FNEG`): use `min(x, 0 - x)`, or operate on the integer bits
-    directly.
+- **fp32 compares, max / min, negation** are emulated: a compare is an accfloat subtraction rounded to bf16 and a bf16
+  compare (a difference below the normals compares as 0), max / min add a select (~10 cycles per 16 lanes; a 64-lane
+  clamp costs ~25 cycles and spills registers), `0 - x` goes through an accumulator. Exact from the bits instead
+  (`kernel_lib.h`): `al::fmax(a, b)` of two vectors in 3 mv-slot ops (the signed order of fp32 bits, reversed where both
+  are negative); against a constant c one op, the signed order for c >= 0 and the unsigned one reversed for c < 0
+  (`al::fmax(x, c)`, `al::fmin`, `al::flt`, `al::fgt`, `al::fge`: c an `al::fconst`, whose consteval constructor makes
+  a run-time value, which would branch on its sign, a compile error); `al::fclamp(x, c)` (any c >= 0) and `al::fnabs`
+  (-|x|) in two.
+  The sign bit set by an or folds to `fneg(fabs(x))`, which Peano cannot select for vectors (`G_FNEG`), and an add of
+  INT_MIN to an emulated xor (`al::fnabs`: `vsub_lt` and a min).
 - **No fp32 multiply**: `aie::mul` on fp32 vectors is emulated. Peano splits each operand into three bf16 parts and
   adds all 9 products one at a time (II 36 per 32 lanes in a pipelined loop, ~2^-23 relative error). The 6 products
   of the triangle (parts `i + j <= 2`) in two accumulator chains are as accurate, within 2 fp32 ULP, at II 19, while
   `al::mulff`'s 3 products give ~2^-15 at II 13 (next section). A one-chain triangle does not pipeline. To multiply by a
-  power of two, add to the exponent bits as integers (exact; the prefill attention's `_x8`). `aie::inv` / `aie::invsqrt` on an fp32 vector emit one
-  scalar `inv` per lane (`aie_api`'s elementary fallback), costing ~3 instructions of program memory per lane; only
-  invert the lanes that matter (4 rows of a set, not 16 lanes: `al::rows4_inv`). Both are within 1 fp32 ULP of the correctly rounded
+  power of two, add to the exponent bits as integers (`al::ldexp`, exact while normal). `aie::inv` / `aie::invsqrt` on
+  an fp32 vector emit one scalar `inv` per lane (`aie_api`'s elementary fallback), costing ~3 instructions of program
+  memory per lane; only invert the lanes that matter (4 rows of a set, not 16 lanes: `al::rows4_inv`; lanes whose
+  results are never read cost nothing, the compiler drops them). Both are within 1 fp32 ULP of the correctly rounded
   result (~88% exact), depending deterministically on the mantissa (and exponent parity for `invsqrt`). `kmath_sim`
   models this using measured NPU outputs over `[1, 4)` (`load_inv`, read by `test_kmath`'s fixture). **Scalar float
   math** falls back to soft-float (`__mulsf3`, `__gtsf2`: function calls, 0.9 KB of program memory). `checks.py` warns

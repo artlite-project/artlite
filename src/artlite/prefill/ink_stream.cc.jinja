@@ -69,8 +69,7 @@ void {{ p }}_c(float *__restrict ws)
     aie::vector<float, 16> m = aie::zeros<float, 16>();
     for (int b = 0; b < {{ N }}; b++)
         m[b] = e[b];
-    aie::vector<float, 16> s = aie::broadcast<float, 16>(aie::reduce_add(m));
-    const aie::vector<float, 16> inv = aie::inv(s);
+    const aie::vector<float, 16> inv = aie::broadcast<float, 16>(aie::inv(aie::reduce_add(m)));
     aie::store_v(SW(float, {{ w.cf }}), al::mulff<16>(al::mulff<16>(m, inv), ir));
 }
 

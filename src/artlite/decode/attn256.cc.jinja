@@ -178,13 +178,6 @@ __attribute__((noinline, minsize)) uint32_t {{ p }}_mask(int set, int r, int p, 
     return m;
 }
 
-// The lanes of set q's rows (4 q .. 4 q + 3, 8 lanes each) among the rows lo .. hi - 1
-[[clang::always_inline]] inline uint32_t {{ p }}_rowmask(int q, int lo, int hi)
-{
-    const int a = lo - 4 * q < 0 ? 0 : lo - 4 * q, b = hi - 4 * q > 4 ? 4 : hi - 4 * q;
-    return a >= b ? 0u : (b == 4 ? ~0u : (1u << (8 * b)) - 1u) & ~((1u << (8 * a)) - 1u);
-}
-
 // Tail object t of a column that attends to the newest group, after its range: the open record r = (t ? p + S - 1 :
 // p) >> 3 as rows ([d-block 32][position 8][8] bf16): its ring slot (in place); t = 1 of a step in one record: nothing
 // more (the emission repeats the first's). The step's V rows in (the rows past its last position: as
@@ -217,7 +210,7 @@ __attribute__((noinline, minsize)) void {{ p }}_tobj(uint8_t *__restrict a, int3
         {{ p }}_venc(rows, v, j + 1, 1);
         AIE_LOOP_NO_UNROLL
         for (int o = 0; o < no; o++)
-            {{ p }}_psoft(ws, r & 3, o, pp + {{ PO }} * o, {{ p }}_rowmask(2 * o, lo, hi), {{ p }}_rowmask(2 * o + 1, lo, hi));
+            {{ p }}_psoft(ws, r & 3, o, pp + {{ PO }} * o, al::rows_mask(8 * o, lo, hi), al::rows_mask(8 * o + 4, lo, hi));
         {{ p }}_pvs(v, v, pp, AW(float, {{ a.y }}), no);
     }
 }

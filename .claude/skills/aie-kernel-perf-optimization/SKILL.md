@@ -200,7 +200,9 @@ Pick one based on the symptom; `restructurings.md` has each case study with its 
   in two statement orders (the same values gave II 11 vs. 13; one GEMM MAC loop got II 41 without it and 60 with it).
 - **Post-RA register rules.** Every value must be consumed within II cycles of its definition; the pipeliner never
   rotates a value through two registers and re-allocates only iteration-local values. Therefore:
-  - carry nothing in vector registers across iterations (no software prefetch into `x`);
+  - carry nothing in vector registers across iterations (no software prefetch into `x`), and hold nothing across the
+    loop: store a result before it, not after (the prefill attentions' rescale held its 64-lane new maxima for a store
+    after the loop: II 14, 8 once stored before it, `al::rescale`);
   - avoid variable pointer offsets (selects, index math): they need `m` / `r` registers that re-allocation cannot add;
   - make load / store independence provable (distinct `__restrict` parameters, section 2).
 - **II above ResMII without spills?** Look for a shared port first: the post-pipeliner's ResMII counts slots only, so

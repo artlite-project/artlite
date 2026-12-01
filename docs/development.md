@@ -54,10 +54,12 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
   (exp2, recip, sigmoid, SiLU, GELU, ...: `km.exp2(...)` in a template; arrays through the gather LUT:
   `km.act(km.SILU)`, `km.table_pass`; a head's norm and rope: `km.rms_norm`, `km.rope`; a softmax's P:
   `km.p_pass1`, `km.p_pass2`), `kernel_lib.h` (`inv_rms`, bfp16 panels, lane shuffles, vectors from 128-bit
-  pieces: `al::concat`, `al::gather`; an fp32 value's bf16 hi / lo parts: `al::split2`; the attention preps' stage
-  rows and panels: `al::stage_row`, `al::encode_hilo`, `al::vpan`), `design.py` (`COLS`, `ROWS`, `range32`: Worker
-  loops with an i32 induction variable, `linear_tap`), `bfp16.py` (host bfp16ebs8 conversions and panels),
-  `l1_layout.py` (`pin_l1_buffers`), `util.py` (template `Attr`, workspace `regions`, bf16 constants, `arg_bytes`).
+  pieces: `al::concat`, `al::gather`; an fp32 value's bf16 hi / lo parts: `al::split2`; fp32 compares, max / min,
+  -|x| and powers of two from the bits, which aie_api emulates: `al::fmax`, `al::flt`, `al::fnabs`, `al::ldexp`; the
+  attention preps' stage rows and panels: `al::stage_row`, `al::encode_hilo`, `al::vpan`), `design.py` (`COLS`,
+  `ROWS`, `range32`: Worker loops with an i32 induction variable, `linear_tap`), `bfp16.py` (host bfp16ebs8
+  conversions and panels), `l1_layout.py` (`pin_l1_buffers`), `util.py` (template `Attr`, workspace `regions`, bf16
+  constants, `arg_bytes`).
   Words a kernel and the host share (metadata, state, command words, flags) are declared in `words.py` layouts and
   reach a template as that layout's `consts()`, never by a name prefix of a module's globals.
 - A new operator lives with what it serves (an `artlite` subsystem, or its model's package: AGENTS.md's Layers) and is

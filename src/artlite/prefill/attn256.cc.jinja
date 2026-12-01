@@ -21,16 +21,11 @@
 
 namespace {
 
-// Rows whose maximum grew: o, l scaled by 2^(m - mn), m = mn = max(m, rm) (rm: the rows' group maxima)
+// Rows whose maximum grew: al::rescale
 __attribute__((noinline)) void {{ p }}_rescale(float *__restrict o, float *__restrict pl, float *__restrict pm,
                                                const float *__restrict prm)
 {
-    const aie::vector<float, 64> m = aie::load_v<64>(pm);
-    const aie::vector<float, 64> mn = al::fmax(m, aie::load_v<64>(prm));
-    const aie::vector<float, 64> a = {{ exp2 }}(aie::sub(m, mn));
-    al::scale<{{ ND }}>(o, o, a);
-    aie::store_v(pl, al::mulff<64>(aie::load_v<64>(pl), a));
-    aie::store_v(pm, mn);
+    al::rescale<{{ ND }}>(o, pl, pm, prm, [](aie::vector<float, 64> x) __attribute__((always_inline)) { return {{ exp2 }}(x); });
 }
 
 {% if WG %}

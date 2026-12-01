@@ -181,7 +181,7 @@ __attribute__((noinline, minsize)) void {{ p }}_raise(float *__restrict ws, floa
             if (aie::lt(v, aie::broadcast<bfloat16, 32>(208.0f)).full())
                 continue;
             const aie::vector<float, 32> am = aie::accum<accfloat, 32>(al::max8(v)).template to_vector<float>();
-            const aie::vector<float, 32> d = al::fmax(aie::sub(am, aie::broadcast<float, 32>(192.0f)), aie::zeros<float, 32>());
+            const aie::vector<float, 32> d = al::fmax(aie::sub(am, aie::broadcast<float, 32>(192.0f)), 0.0f);
             const aie::vector<bfloat16, 32> a = aie::mul(al::exp2_acc<32>(aie::accum<accfloat, 32>(
                 aie::sub(aie::broadcast<float, 32>(64.0f), d))), aie::broadcast<bfloat16, 32>(0x1p-64f)).template to_vector<bfloat16>();
             if (!first) {
@@ -285,13 +285,6 @@ __attribute__((noinline)) void {{ p }}_lsum(const uint8_t *__restrict pp, const 
         ll += 128;
         ls += 128;
     }
-}
-
-// 8 x by an add to the exponent bits, exact while x and 8 x are normal. (aie::mul by 8 would run the emulated fp32
-// product: 9 bf16 products and 8 adds.)
-[[clang::always_inline]] inline aie::vector<float, 8> {{ p }}_x8(aie::vector<float, 8> x)
-{
-    return aie::add(x.template cast_to<int32>(), aie::broadcast<int32, 8>(3 << 23)).template cast_to<float>();
 }
 
 }  // namespace
@@ -950,19 +943,19 @@ __attribute__((minsize)) void {{ p }}_fin(float *__restrict ws, float *__restric
         const aie::vector<float, 8> sb = aie::add(al::group8<true>(aie::load_v<64>(AW(float, {{ w.bias }}) + 64 * b)),
                                                   aie::broadcast<float, 8>(AW(float, {{ w.sk }})[h] - 128.0f));
 {% endif %}
-        const aie::vector<float, 16> st = {{ exp2s }}(aie::concat(aie::min(sb, aie::broadcast<float, 8>(124.0f)),
+        const aie::vector<float, 16> st = {{ exp2s }}(aie::concat(al::fmin(sb, 124.0f),
                                                                   aie::broadcast<float, 8>(-126.0f)));
         const aie::vector<float, 8> ls = aie::add(al::group8<false>(aie::load_v<64>(AW(float, {{ w.l }}) + 64 * b)),
-                                                  {{ p }}_x8(st.template extract<8>(0)));
+                                                  al::ldexp<3>(st.template extract<8>(0)));
 {% else %}
         const aie::vector<float, 8> ls = al::group8<false>(aie::load_v<64>(AW(float, {{ w.l }}) + 64 * b));  // (8 l)
 {% endif %}
         const aie::vector<float, 16> inv = aie::inv(aie::concat(ls, aie::broadcast<float, 8>(1.0f)));
 {% if GATE %}
         const aie::vector<float, 8> gs = aie::load_v<8>(AW(float, {{ w.gt }}) + {{ 8 * QB }} * h + 8 * j);  // (the rows' gates)
-        const aie::vector<float, 64> iv = al::bcast8(al::mulff<8>({{ p }}_x8(inv.template extract<8>(0)), gs));
+        const aie::vector<float, 64> iv = al::bcast8(al::mulff<8>(al::ldexp<3>(inv.template extract<8>(0)), gs));
 {% else %}
-        const aie::vector<float, 64> iv = al::bcast8({{ p }}_x8(inv.template extract<8>(0)));
+        const aie::vector<float, 64> iv = al::bcast8(al::ldexp<3>(inv.template extract<8>(0)));
 {% endif %}
         const float *__restrict o = wo{{ CUR }} + {{ 64 * ND }} * b;
         for (int db = 0; db < {{ ND }}; db++) {

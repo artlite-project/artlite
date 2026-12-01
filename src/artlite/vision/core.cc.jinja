@@ -429,13 +429,10 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, int32_t *cb,
 static __attribute__((noinline, minsize)) void {{ p }}_mrstd(const float *__restrict s1, const float *__restrict s2, const int32_t *ws,
                                                float *__restrict mean, float *__restrict rstd) {
   const aie::vector<float, 16> inv_n = aie::broadcast<int32, 16>(ws[{{ C_INVN }}]).template cast_to<float>();
-  const aie::vector<float, 16> eps = aie::broadcast<int32, 16>(ws[{{ C_EPS }}]).template cast_to<float>();
   const aie::vector<float, 16> m1 = al::mulff<16>(aie::load_v<16>(s1), inv_n);
-  const aie::vector<float, 16> ve = aie::add(aie::max(aie::sub(al::mulff<16>(aie::load_v<16>(s2), inv_n), al::mulff<16>(m1, m1)),
-                                                      aie::zeros<float, 16>()), eps);
-  aie::vector<float, 16> r;
-  AIE_LOOP_UNROLL_FULL
-  for (int k = 0; k < 16; k++) r.set(aie::invsqrt(ve[k]), k);
+  const aie::vector<float, 16> r = al::inv_sqrt_eps<16>(
+      aie::accum<accfloat, 16>(al::fmax(aie::sub(al::mulff<16>(aie::load_v<16>(s2), inv_n), al::mulff<16>(m1, m1)), 0.0f)),
+      __builtin_bit_cast(float, ws[{{ C_EPS }}]));
   aie::store_v(mean, m1);
   aie::store_v(rstd, r);
 }
@@ -753,7 +750,7 @@ static __attribute__((noinline, minsize)) void {{ p }}_attn_raise(const float *_
       continue;
     }
     const aie::vector<float, 16> mf = aie::load_v<16>(mbq);  // (192 - m)
-    const aie::mask<16> up = aie::ge(aie::add(rm, mf), aie::broadcast<float, 16>(208.0f));  // (rm - m >= 16)
+    const aie::mask<16> up = al::fge(aie::add(rm, mf), 208.0f);  // (rm - m >= 16)
     const aie::vector<float, 16> mn = aie::select(mf, mn0, up);
     const aie::vector<float, 16> A = aie::add(aie::sub(mn, mf), aie::broadcast<float, 16>(192.0f));
     const aie::vector<bfloat16, 16> a = {{ exp2 }}(aie::accum<accfloat, 32>(aie::concat(A, aie::broadcast<float, 16>(192.0f))))
@@ -1373,8 +1370,8 @@ static __attribute__((noinline, minsize)) void {{ p }}_wsm(const float *__restri
   al::BOut<> po(pd);
   for (int i = 0; i < 4; i++) {
     const aie::vector<float, 32> v = aie::load_v<32>(dd + 32 * i);  // ([j][w])
-    const aie::vector<float, 8> m = aie::max(aie::max(v.template extract<8>(0), v.template extract<8>(1)),
-                                             aie::max(v.template extract<8>(2), v.template extract<8>(3)));
+    const aie::vector<float, 16> mh = al::fmax(v.template extract<16>(0), v.template extract<16>(1));
+    const aie::vector<float, 8> m = al::fmax(mh.template extract<8>(0), mh.template extract<8>(1));
     const aie::vector<float, 32> e = {{ exp2 }}(aie::accum<accfloat, 32>(aie::add(
         aie::sub(v, aie::concat(m, m, m, m)), aie::broadcast<float, 32>(192.0f)))).template to_vector<float>();
     const aie::vector<float, 8> inv = aie::inv(aie::add(aie::add(e.template extract<8>(0), e.template extract<8>(1)),
@@ -1532,8 +1529,7 @@ __attribute__((noinline, minsize)) void {{ p }}_ext_w({{ p }}_st &s, int32_t *cb
 static __attribute__((noinline)) void {{ p }}_qkn(bfloat16 *__restrict c, const int32_t *ws, int nrb) {
   aie::set_rounding(aie::rounding_mode::conv_even);
   const bfloat16 *w = (const bfloat16 *)(ws + {{ C_QKW }});
-  const aie::vector<float, 16> inv_n = aie::broadcast<int32, 16>(ws[{{ C_INVN }}]).template cast_to<float>();
-  const aie::vector<float, 16> eps = aie::broadcast<int32, 16>(ws[{{ C_EPS }}]).template cast_to<float>();
+  const float inv_n = __builtin_bit_cast(float, ws[{{ C_INVN }}]), eps = __builtin_bit_cast(float, ws[{{ C_EPS }}]);
   for (int rb = 0; rb < nrb; rb++) {
     bfloat16 *x = c + 640 * rb;
     aie::accum<accfloat, 64> a2 = aie::zeros<accfloat, 64>();
@@ -1541,10 +1537,7 @@ static __attribute__((noinline)) void {{ p }}_qkn(bfloat16 *__restrict c, const 
       const aie::vector<bfloat16, 64> v = aie::load_v<64>(x + 64 * cb);
       a2 = aie::mac(a2, v, v);
     }
-    const aie::vector<float, 16> ve = aie::add(al::mulff<16>(al::group8<false>(a2.template to_vector<float>()).template grow<16>(), inv_n), eps);
-    aie::vector<float, 16> r = aie::zeros<float, 16>();
-    AIE_LOOP_UNROLL_FULL
-    for (int k = 0; k < 8; k++) r.set(aie::invsqrt(ve[k]), k);
+    const aie::vector<float, 16> r = al::inv_rms<8>(al::group8<false>(a2.template to_vector<float>()).template grow<16>(), inv_n, eps);
     aie::vector<bfloat16, 16> rh, rl;
     al::split2<16>(r, rh, rl);
     const aie::vector<bfloat16, 64> h = al::expand8(rh.extract<8>(0)), l = al::expand8(rl.extract<8>(0));
@@ -1561,18 +1554,14 @@ static __attribute__((noinline)) void {{ p }}_qkn(bfloat16 *__restrict c, const 
 static __attribute__((noinline)) void {{ p }}_qkn2(bfloat16 *__restrict a, bfloat16 *__restrict b, const int32_t *ws, int nrb) {
   aie::set_rounding(aie::rounding_mode::conv_even);
   const bfloat16 *w = (const bfloat16 *)(ws + {{ C_QKW }});
-  const aie::vector<float, 16> inv_n = aie::broadcast<int32, 16>(ws[{{ C_INVN }}]).template cast_to<float>();
-  const aie::vector<float, 16> eps = aie::broadcast<int32, 16>(ws[{{ C_EPS }}]).template cast_to<float>();
+  const float inv_n = __builtin_bit_cast(float, ws[{{ C_INVN }}]), eps = __builtin_bit_cast(float, ws[{{ C_EPS }}]);
   for (int rb = 0; rb < nrb; rb++) {
     aie::accum<accfloat, 64> a2 = aie::zeros<accfloat, 64>();
     for (int cb = 0; cb < 20; cb++) {
       const aie::vector<bfloat16, 64> v = aie::load_v<64>((cb < 10 ? a : b) + 640 * rb + 64 * (cb % 10));
       a2 = aie::mac(a2, v, v);
     }
-    const aie::vector<float, 16> ve = aie::add(al::mulff<16>(al::group8<false>(a2.template to_vector<float>()).template grow<16>(), inv_n), eps);
-    aie::vector<float, 16> r = aie::zeros<float, 16>();
-    AIE_LOOP_UNROLL_FULL
-    for (int k = 0; k < 8; k++) r.set(aie::invsqrt(ve[k]), k);
+    const aie::vector<float, 16> r = al::inv_rms<8>(al::group8<false>(a2.template to_vector<float>()).template grow<16>(), inv_n, eps);
     aie::vector<bfloat16, 16> rh, rl;
     al::split2<16>(r, rh, rl);
     const aie::vector<bfloat16, 64> h = al::expand8(rh.extract<8>(0)), l = al::expand8(rl.extract<8>(0));
@@ -1602,8 +1591,7 @@ static __attribute__((noinline)) void {{ p }}_rope40(bfloat16 *__restrict c, con
                                                 int nrb) {
   aie::set_rounding(aie::rounding_mode::conv_even);
   const bfloat16 *w = (const bfloat16 *)(ws + {{ C_QKW }});
-  const aie::vector<float, 16> inv_n = aie::broadcast<int32, 16>(ws[{{ C_INVN }}]).template cast_to<float>();
-  const aie::vector<float, 16> eps = aie::broadcast<int32, 16>(ws[{{ C_EPS }}]).template cast_to<float>();
+  const float inv_n = __builtin_bit_cast(float, ws[{{ C_INVN }}]), eps = __builtin_bit_cast(float, ws[{{ C_EPS }}]);
   for (int rb = 0; rb < nrb; rb++) {
     for (int hd = 0; hd < 2; hd++) {
       bfloat16 *x = c + 640 * rb + 320 * hd;
@@ -1612,10 +1600,7 @@ static __attribute__((noinline)) void {{ p }}_rope40(bfloat16 *__restrict c, con
         const aie::vector<bfloat16, 64> v = aie::load_v<64>(x + 64 * cb);
         a2 = aie::mac(a2, v, v);
       }
-      const aie::vector<float, 16> ve = aie::add(al::mulff<16>(al::group8<false>(a2.template to_vector<float>()).template grow<16>(), inv_n), eps);
-      aie::vector<float, 16> r = aie::zeros<float, 16>();
-      AIE_LOOP_UNROLL_FULL
-      for (int k = 0; k < 8; k++) r.set(aie::invsqrt(ve[k]), k);
+      const aie::vector<float, 16> r = al::inv_rms<8>(al::group8<false>(a2.template to_vector<float>()).template grow<16>(), inv_n, eps);
       aie::vector<bfloat16, 16> rh, rl;
       al::split2<16>(r, rh, rl);
       const aie::vector<bfloat16, 64> h = al::expand8(rh.extract<8>(0)), l = al::expand8(rl.extract<8>(0));

@@ -20,7 +20,17 @@ tool.
 | `AIE_TRY_INITIATION_INTERVAL` below the register bound; `-aie-postpipeliner-maxii` on register-bound loops | no effect |
 | WAW-rewrite / GPR-realloc hints; ignore-mem-deps alone on the MAC loop | ±0-3 cycles |
 | Pre-RA pipeliner with a forced small II (`AIE_TRY_INITIATION_INTERVAL(4)`) | reports a small II, then produces 10+ spills (NS 10, a 20-bundle body) |
+| `AIE_TRY_INITIATION_INTERVAL(12)` on `al::scale` (its 64-lane loop at II 22 after a shorter exp2 before it) | that caller -2%, but the plain caller (II 8) spills at II 12; the cause was a value held across the loop (SKILL.md section 4) |
 | Raising `-aie-postpipeliner-maxii` / `-maxtry-ii` for one operator in a fused ELF | flags apply to the whole ELF, not one operator; maxii 140 / maxtry 80 **miscompiled** a spilling loop (it was pipelined with stack accesses in its body and gave wrong results) |
+
+## Shared helpers (`kernel_lib.h`)
+
+| idea | result |
+|---|---|
+| `merge` with the second factor's three products in a second accumulator, added at the end | +24..+244 cycles a call, -80 B |
+| Pragmas on `merge` (II 16, bound 8) and `v_rows` (II 17, bound 3): none, ii8 / ii12 / ii4, rewrite / realloc hints, unroll 2; `eye()` hoisted out of `v_rows` | no change, or +80..+176 B (both off the decode step's critical path) |
+| `encode_hilo`'s two streams in two loops (one stream each, the split redone in the second) | spills 8 -> 0 but +47..+192 cycles a call, +64..+240 B |
+| A few scalar inverses broadcast and selected into lanes or rows instead of `aie::inv` of a vector | `aie::inv(concat(l, 1))` read as `extract<8>(0)` already computes 8 (the dead lanes are dropped); rows of 8 by broadcasts and selects: 32 vs 33 bundles |
 
 ## Dequant GEMV loops (Q5_K)
 

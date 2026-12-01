@@ -599,16 +599,15 @@ __attribute__((noinline)) void {{ p }}_hrows(const bfloat16 *__restrict ab, cons
 // parameters; in place where every value is read before it is written): sign (1 - e) / (1 + e) of x, e = e^-2|x| as
 // ``sexp``'s (exp2 of x log2 e: n = round, 2^f by its Taylor polynomial of degree 6 in fp32 products), 1 / (1 + e) as
 // ``srcp``'s (the mantissa's reciprocal: a linear guess, 3 Newton steps): the same operations per lane. An fp32 chain is
-// a recurrence of its whole length to the post-pipeliner (tpd: RecMII 51), so no pass pipelines; the Newton steps take
-// 3 vectors an iteration (their chains side by side). 4481 cycles a call (15.6 a value; 29 in 16-lane calls of sexp,
-// srcp)
+// a recurrence of its whole length to the post-pipeliner (tpd: RecMII 51), so the passes of one (tpa, tpb, tpd) do not
+// pipeline; the Newton steps take 3 vectors an iteration (their chains side by side). 4287 cycles a call (14.9 a value;
+// 29 in 16-lane calls of sexp, srcp)
 __attribute__((noinline)) void {{ p }}_tpa(const float *__restrict x, float *__restrict t, float *__restrict nb)
 {
-    const aie::vector<float, 32> z = aie::zeros<float, 32>(), magic = aie::broadcast<float, 32>(12582912.0f);  // 1.5 2^23
-    AIE_LOOP_NO_UNROLL AIE_LOOP_NO_PRESCHEDULER  // (96 cycles an iteration, 4 spills; 99 and 12 after the pre-RA scheduler)
+    const aie::vector<float, 32> magic = aie::broadcast<float, 32>(12582912.0f);  // 1.5 2^23
+    AIE_LOOP_NO_UNROLL  // (74 cycles an iteration)
     for (int i = 0; i < {{ H8 }}; i += 32) {
-        const aie::vector<float, 32> v = aie::load_v<32>(x + i), a = aie::max(v, aie::sub(z, v));
-        const aie::vector<float, 32> y = aie::max(al::log2e<32>(aie::sub(z, aie::add(a, a))), aie::broadcast<float, 32>(-126.0f));
+        const aie::vector<float, 32> y = al::fmax(al::log2e<32>(al::ldexp<1>(al::fnabs(aie::load_v<32>(x + i)))), -126.0f);  // (-2|x|)
         const aie::vector<float, 32> ym = aie::add(y, magic);
         aie::store_v(nb + i, aie::sub(ym.template cast_to<int32>(), aie::broadcast<int32, 32>(0x4B400000)).template cast_to<float>());
         aie::store_v(t + i, al::mul_hilo<32, {{ km.LN2[0] }}f, {{ km.LN2[1] }}f>(aie::sub(y, aie::sub(ym, magic))));  // (f ln 2)
@@ -662,13 +661,14 @@ __attribute__((noinline)) void {{ p }}_tpd(const float *__restrict m, const floa
 __attribute__((noinline)) void {{ p }}_tpe(const float *__restrict xi, const float *__restrict e, const float *__restrict r,
                                                 const float *__restrict eb, float *__restrict xo)
 {
-    const aie::vector<float, 32> z = aie::zeros<float, 32>(), one = aie::broadcast<float, 32>(1.0f);
-    AIE_LOOP_NO_UNROLL
+    const aie::vector<float, 32> one = aie::broadcast<float, 32>(1.0f);
+    // (no hardware loop: 474 cycles in 320 B; pipelined: 231 cycles in 704 B, which left its core 80 B)
+    AIE_LOOP_NO_UNROLL AIE_LOOP_HINT(enable-aie-hardware-loops, 0)
     for (int i = 0; i < {{ H8 }}; i += 32) {
         const aie::vector<float, 32> x = aie::load_v<32>(xi + i);
         const aie::vector<float, 32> rv = aie::sub(aie::load_v<32>(r + i).template cast_to<int32>(), aie::load_v<32>(eb + i).template cast_to<int32>()).template cast_to<float>();
         const aie::vector<float, 32> th = al::mulff<32>(aie::sub(one, aie::load_v<32>(e + i)), rv);
-        aie::store_v(xo + i, aie::select(th, aie::sub(z, th), aie::lt(x, z)));
+        aie::store_v(xo + i, aie::select(th, al::fnabs(th), al::flt(x, 0.0f)));  // (th >= 0)
     }
 }
 

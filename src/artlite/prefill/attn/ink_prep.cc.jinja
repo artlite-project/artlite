@@ -6,8 +6,10 @@
 namespace {
 
 // v (n fp32) times min(1, thr / |v|) mul (Inkling's L2 clip, then tau and the score constant): the factor through
-// vector lanes (the scalar unit has no floating point)
-__attribute__((noinline)) void {{ p }}_clip(float *__restrict v, int n, float thr, float mul)
+// vector lanes (the scalar unit has no floating point). n a template parameter: one block (16) is straight-line code
+// and the HD loops have a trip count (16: 120 cycles, 128: 426; 141 and 519 with n a run-time argument)
+template <int n>
+__attribute__((noinline)) void {{ p }}_clip(float *__restrict v, float thr, float mul)
 {
     aie::accum<accfloat, 16> ss = aie::zeros<accfloat, 16>();
     AIE_LOOP_NO_UNROLL
@@ -18,7 +20,7 @@ __attribute__((noinline)) void {{ p }}_clip(float *__restrict v, int n, float th
     }
     const float r = aie::invsqrt(aie::reduce_add(ss.template to_vector<float>()));
     aie::vector<float, 16> f = al::mulff<16>(aie::broadcast<float, 16>(r), aie::broadcast<float, 16>(thr));
-    f = al::mulff<16>(aie::min(f, aie::broadcast<float, 16>(1.0f)), aie::broadcast<float, 16>(mul));
+    f = al::mulff<16>(al::fmin(f, 1.0f), aie::broadcast<float, 16>(mul));
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < n; i += 16)
         aie::store_v(v + i, al::mulff<16>(aie::load_v<16>(v + i), f));
@@ -89,10 +91,10 @@ void {{ p }}_q(const bfloat16 *__restrict x, float *__restrict ws, bfloat16 *__r
             for (int i = 0; i < {{ HD }}; i += 32)
                 aie::store_v(row + i, aie::mul(aie::load_v<32>(xr + {{ HD }} * h + i),
                                                aie::load_v<32>(qc + {{ HD }} * h + i)).template to_vector<float>());
-            {{ p }}_clip(row, {{ HD }}, {{ 512 ** 0.5 }}f, qm);
+            {{ p }}_clip<{{ HD }}>(row, {{ 512 ** 0.5 }}f, qm);
             al::stage_row<{{ ND }}>(row, st, r);
             aie::store_v(row, aie::mul(aie::load_v<16>(xr + {{ OFF_R }} + 16 * h), aie::load_v<16>(rc + 16 * h)).template to_vector<float>());
-            {{ p }}_clip(row, 16, 8.0f, t);
+            {{ p }}_clip<16>(row, 8.0f, t);
             aie::store_v(row, al::log2e<16>(aie::load_v<16>(row)));
             al::stage_row<2>(row, rs, r);
         }
@@ -135,7 +137,7 @@ void {{ p }}_k(const bfloat16 *__restrict x, float *__restrict ws, bfloat16 *__r
     float *__restrict stg = PW(float, {{ wk.stage }});
     for (int i = 0; i < 8; i++) {
         {{ p }}_conv(x + {{ PK }} * i, PW(float, {{ wk.hist }}), PW(const bfloat16, {{ wk.taps }}), row, st[0] + i, n, {{ CSC }}f);
-        {{ p }}_clip(row, {{ HD }}, {{ 512 ** 0.5 }}f, 1.0f);
+        {{ p }}_clip<{{ HD }}>(row, {{ 512 ** 0.5 }}f, 1.0f);
         al::stage_row<{{ ND }}>(row, stg, i);
     }
     st[0] += 8;

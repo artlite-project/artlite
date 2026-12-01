@@ -7,7 +7,7 @@
     {{ pragma }}
     for (int i = 0; i < n; i += 64)
         ss = aie::mac_square(ss, aie::load_v<64>(x + i));
-    const float inv = al::inv_rms(aie::reduce_add(ss.template to_vector<float>()), {{ inv_n }}, {{ eps }}f);
+    const float inv = al::{{ inv_rms }}(aie::reduce_add(ss.template to_vector<float>()), {{ inv_n }}, {{ eps }}f);
 {% else %}
     aie::accum<accfloat, 64> ss = aie::mac_square(aie::zeros<accfloat, 64>(), aie::load_v<64>(x));
 {% for i in range(64, n, 64) %}

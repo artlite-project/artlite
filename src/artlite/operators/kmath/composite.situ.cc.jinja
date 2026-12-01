@@ -1,7 +1,6 @@
 {% macro term(src) %}
             const float *__restrict k = {{ name }}_c + 8 * j;
-            const aie::vector<float, 16> c = aie::broadcast<float, 16>(k[0]);
-            const aie::vector<float, 16> x = aie::max(aie::min(aie::load_v<16>({{ src }} + e), c), aie::sub(aie::zeros<float, 16>(), c));
+            const aie::vector<float, 16> x = al::fclamp(aie::load_v<16>({{ src }} + e), k[0]);
             const aie::vector<float, 16> z = al::mulff<16>(x, x);
             aie::vector<float, 16> P = aie::broadcast<float, 16>(k[4]), d = aie::broadcast<float, 16>(k[7]);
 {% if unroll %}

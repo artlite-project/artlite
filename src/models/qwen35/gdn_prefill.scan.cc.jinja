@@ -595,8 +595,7 @@ void {{ p }}_chunk(const bfloat16 *__restrict b, const bfloat16 *__restrict v, f
     bfloat16 *__restrict ys = SW(bfloat16, {{ w.ys }});
 {% if PACK %}
     int32_t *__restrict pk = SW(int32_t, {{ w.pk }});  // (``cuts``: d = -2 the segments' first tokens)
-    {{ p }}_cuts(aie::lt(aie::load_v<16>((const float *)(rec + {{ 2 * KP_BYTES }}) + 32 * (h >> 1)),
-                         aie::broadcast<float, 16>(-1.5f)).to_uint32(), pk);
+    {{ p }}_cuts(al::flt(aie::load_v<16>((const float *)(rec + {{ 2 * KP_BYTES }}) + 32 * (h >> 1)), -1.5f).to_uint32(), pk);
     {{ p }}_vblock(v, ws, ys, pk);
     {{ p }}_vblock(v + 256, ws, ys + 256, pk + 8);
 {% else %}

@@ -14,6 +14,13 @@ namespace al {
 // Scalar integer helpers
 // ---------------------------------------------------------------------------------------------
 
+// An int known at compile time: the consteval constructor makes a run-time value a compile error (al::gather's pitch,
+// which would cost address arithmetic before every load)
+struct iconst {
+    int v;
+    consteval iconst(int x) : v(x) {}
+};
+
 // t / D for 0 <= t < 65536 / D: a multiply and a shift (a signed division by a constant is a
 // __divsi3 call on this core, an unsigned one a __muldi3 call)
 template <int D>
@@ -62,6 +69,161 @@ template <int N, int V, typename T>
         aie::store_v(dst, aie::zeros<T, V>());
         dst += V;
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// fp32 compares, maxima, signs and powers of two from the bits
+// ---------------------------------------------------------------------------------------------
+
+// aie_api emulates fp32 compares (an accfloat subtraction rounded to bf16, then a bf16 compare: a difference below the
+// normals compares as 0), max / min (that compare and a select: per 16 lanes 4 mv-slot ops, a vec op, a conversion and
+// ~10 cycles), 0 - x (through an accumulator) and products. The bits order fp32 values instead: as signed integers like
+// the floats except where both are negative (reversed there), as unsigned ones the non-negative values below the
+// negative ones, each by magnitude. Against a scalar c one integer op is exact: for c >= 0 the signed order (a negative
+// x lies below c in both), for c < 0 the unsigned one reversed (c a compile-time constant: fconst). No NaNs; -0 equals
+// +0 in the compares, max(-0, +0) = +0.
+namespace detail {
+template <unsigned N>
+[[clang::always_inline]] inline aie::vector<int32, N> ibits(aie::vector<float, N> x)
+{
+    return x.template cast_to<int32>();
+}
+
+template <unsigned N>
+[[clang::always_inline]] inline aie::vector<uint32, N> ubits(aie::vector<float, N> x)
+{
+    return x.template cast_to<uint32>();
+}
+
+[[clang::always_inline]] inline int ibits(float c)
+{
+    const int k = __builtin_bit_cast(int, c);
+    return k == int(0x80000000u) ? 0 : k;  // (-0 as +0)
+}
+}  // namespace detail
+
+// An fp32 scalar known at compile time (its bits, -0 as +0): the consteval constructor makes a run-time value a compile
+// error where c's sign picks the op (a run-time c would branch)
+struct fconst {
+    int k;
+    consteval fconst(float c)
+        : k(__builtin_bit_cast(int, c) == int(0x80000000u) ? 0 : __builtin_bit_cast(int, c))
+    {
+    }
+};
+
+// max(a, b) of two vectors' bits in 3 ops: vmax_lt.32's cmp (a < b), flipped where its maximum is negative (both are),
+// selects
+[[clang::always_inline]] inline v16int32 fmax16(v16int32 a, v16int32 b)
+{
+    unsigned int cmp;
+    const v16int32 hi = ::max_lt(a, b, cmp);
+    return ::sel(a, b, cmp ^ ::lt(hi, ::broadcast_zero_to_v16int32()));
+}
+
+// 4 ops and a cycle shorter (the minimum beside the compare, no scalar xor after it): the steps of a reduction, where
+// the chain is the cost
+[[clang::always_inline]] inline v16int32 fmax16_chain(v16int32 a, v16int32 b)
+{
+    const v16int32 hi = ::max(a, b), lo = ::min(a, b);
+    return ::sel(hi, lo, ::lt(hi, ::broadcast_zero_to_v16int32()));
+}
+
+// elementwise, any N (straight-line halves: minsize code keeps even a 2-trip loop rolled)
+template <unsigned N>
+[[clang::always_inline]] inline aie::vector<float, N> fmax(aie::vector<float, N> a, aie::vector<float, N> b)
+{
+    if constexpr (N <= 16) {
+        const v16int32 x = (v16int32)a.template grow<16>().template cast_to<int32>(),
+                       y = (v16int32)b.template grow<16>().template cast_to<int32>();
+        return aie::vector<int32, 16>(fmax16(x, y)).template cast_to<float>().template extract<N>(0);
+    } else {
+        return aie::concat(fmax<N / 2>(a.template extract<N / 2>(0), b.template extract<N / 2>(0)),
+                           fmax<N / 2>(a.template extract<N / 2>(1), b.template extract<N / 2>(1)));
+    }
+}
+
+// max(x, c), min(x, c) for a constant c: one op (c's sign picks the order)
+template <unsigned N>
+[[clang::always_inline]] inline aie::vector<float, N> fmax(aie::vector<float, N> x, fconst c)
+{
+    if (c.k >= 0)
+        return aie::max(detail::ibits(x), aie::broadcast<int32, N>(c.k)).template cast_to<float>();
+    return aie::min(detail::ubits(x), aie::broadcast<uint32, N>(c.k)).template cast_to<float>();
+}
+
+template <unsigned N>
+[[clang::always_inline]] inline aie::vector<float, N> fmin(aie::vector<float, N> x, fconst c)
+{
+    if (c.k >= 0)
+        return aie::min(detail::ibits(x), aie::broadcast<int32, N>(c.k)).template cast_to<float>();
+    return aie::max(detail::ubits(x), aie::broadcast<uint32, N>(c.k)).template cast_to<float>();
+}
+
+// min(max(x, -c), c) for c >= 0 (any value: no branch): two ops
+template <unsigned N>
+[[clang::always_inline]] inline aie::vector<float, N> fclamp(aie::vector<float, N> x, float c)
+{
+    const int k = detail::ibits(c);
+    const aie::vector<int32, N> y = aie::min(detail::ibits(x), aie::broadcast<int32, N>(k));
+    return aie::min(y.template cast_to<uint32>(), aie::broadcast<uint32, N>(uint32(k) | 0x80000000u)).template cast_to<float>();
+}
+
+// x < c, x > c, x >= c for a constant c: one compare
+template <unsigned N>
+[[clang::always_inline]] inline aie::mask<N> flt(aie::vector<float, N> x, fconst c)
+{
+    if (c.k > 0)
+        return aie::lt(detail::ibits(x), aie::broadcast<int32, N>(c.k));
+    return aie::lt(aie::broadcast<uint32, N>(uint32(c.k) | 0x80000000u), detail::ubits(x));
+}
+
+template <unsigned N>
+[[clang::always_inline]] inline aie::mask<N> fgt(aie::vector<float, N> x, fconst c)
+{
+    if (c.k >= 0)
+        return aie::lt(aie::broadcast<int32, N>(c.k), detail::ibits(x));
+    return aie::lt(detail::ubits(x), aie::broadcast<uint32, N>(c.k));
+}
+
+template <unsigned N>
+[[clang::always_inline]] inline aie::mask<N> fge(aie::vector<float, N> x, fconst c)
+{
+    if (c.k > 0)
+        return aie::ge(detail::ibits(x), aie::broadcast<int32, N>(c.k));
+    return aie::ge(aie::broadcast<uint32, N>(uint32(c.k) | 0x80000000u), detail::ubits(x));
+}
+
+// -|x| (the sign bit set): min(b, b - INT_MIN) as signed integers, two ops. (b | INT_MIN folds to fneg(fabs(x)), which
+// Peano cannot select for vectors, and b - INT_MIN to an emulated xor: vsub_lt keeps the subtraction.)
+template <unsigned N>
+[[clang::always_inline]] inline aie::vector<float, N> fnabs(aie::vector<float, N> x)
+{
+    if constexpr (N < 16) {
+        return fnabs<16>(x.template grow<16>()).template extract<N>(0);
+    } else if constexpr (N > 16) {
+        return aie::concat(fnabs<N / 2>(x.template extract<N / 2>(0)), fnabs<N / 2>(x.template extract<N / 2>(1)));
+    } else {
+        const v16int32 b = (v16int32)detail::ibits(x);
+        unsigned int cmp;
+        return aie::vector<int32, 16>(::min(b, ::sub_lt(b, ::broadcast_s32(int(0x80000000u)), cmp))).template cast_to<float>();
+    }
+}
+
+// x 2^K: K added to the exponent bits (one integer add), exact while x and x 2^K are normal (aie::mul by a power of two
+// runs the emulated fp32 product, 9 bf16 products). For x >= 0 and K < 0, fmax(ldexp<K>(x), 0.0f) also takes 0 and what
+// falls below the normals to +0.
+template <int K, unsigned N>
+[[clang::always_inline]] inline aie::vector<float, N> ldexp(aie::vector<float, N> x)
+{
+    return aie::add(detail::ibits(x), aie::broadcast<int32, N>(K * (1 << 23))).template cast_to<float>();
+}
+
+// x 2^k, k known at run time
+template <unsigned N>
+[[clang::always_inline]] inline aie::vector<float, N> ldexp(aie::vector<float, N> x, int k)
+{
+    return aie::add(detail::ibits(x), aie::broadcast<int32, N>(k << 23)).template cast_to<float>();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -181,13 +343,15 @@ template <unsigned K>
 
 // 1 / sqrt(ss / N + eps) of the sums of squares ss of N values, lanes 0 .. K - 1 (the others 0). The scalar unit has
 // no floating point (a scalar product or sum is a soft-float call, ~1 KB of program memory each), so the mean and eps
-// go through vector lanes: ss / N as bf16 products (~2^-16; 1 / N is a bf16 for N a power of two, else hi / lo parts).
-// Several sums at once share that chain (8 tokens' norms: ~280 cycles less than 8 scalar calls).
+// go through vector lanes: ss / N exact by the exponent for N a power of two (ldexp; a sum of 0 stays 0), else mulff's
+// products (~2^-16). Several sums at once share that chain (8 tokens' norms: ~280 cycles less than 8 scalar calls).
 template <unsigned N, unsigned K>
 [[clang::always_inline]] inline aie::vector<float, 16> inv_rms(aie::vector<float, 16> ss, float eps)
 {
-    if constexpr ((N & (N - 1)) == 0)
-        return inv_sqrt_eps<K>(mulc<16>(ss, aie::broadcast<bfloat16, 16>(1.0f / N)), eps);
+    if constexpr (N == 1)
+        return inv_sqrt_eps<K>(aie::accum<accfloat, 16>(ss), eps);
+    else if constexpr ((N & (N - 1)) == 0)
+        return inv_sqrt_eps<K>(aie::accum<accfloat, 16>(fmax(ldexp<-__builtin_ctz(N)>(ss), 0.0f)), eps);
     else
         return inv_sqrt_eps<K>(aie::accum<accfloat, 16>(mulff<16>(ss, aie::broadcast<float, 16>(1.0f / N))), eps);
 }
@@ -197,6 +361,13 @@ template <unsigned K>
 [[clang::always_inline]] inline aie::vector<float, 16> inv_rms(aie::vector<float, 16> ss, float inv_n, float eps)
 {
     return inv_sqrt_eps<K>(aie::accum<accfloat, 16>(mulff<16>(ss, aie::broadcast<float, 16>(inv_n))), eps);
+}
+
+// inv_rms of a run-time length 2^k (as inv_rms<N> for N a power of two)
+template <unsigned K>
+[[clang::always_inline]] inline aie::vector<float, 16> inv_rms_k(aie::vector<float, 16> ss, int k, float eps)
+{
+    return inv_sqrt_eps<K>(aie::accum<accfloat, 16>(fmax(ldexp(ss, -k), 0.0f)), eps);
 }
 
 // one sum
@@ -209,6 +380,11 @@ template <unsigned N>
 [[clang::always_inline]] inline float inv_rms(float ss, float inv_n, float eps)
 {
     return inv_rms<1>(aie::broadcast<float, 16>(ss), inv_n, eps)[0];
+}
+
+[[clang::always_inline]] inline float inv_rms_k(float ss, int k, float eps)
+{
+    return inv_rms_k<1>(aie::broadcast<float, 16>(ss), k, eps)[0];
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -295,12 +471,12 @@ template <int E, typename T, int... I>
 }
 }  // namespace detail
 
-// K pieces of E elements at p, p + pitch, ..., p + (K - 1) pitch (pitch in elements; K rows of a panel) -> lanes
-// [piece K][E]: al::concat of the loads
+// K pieces of E elements at p, p + pitch, ..., p + (K - 1) pitch (pitch in elements, a constant: the loads' offsets;
+// K rows of a panel) -> lanes [piece K][E]: al::concat of the loads
 template <int K, int E, typename T>
-[[clang::always_inline]] inline auto gather(const T *p, int pitch)
+[[clang::always_inline]] inline auto gather(const T *p, iconst pitch)
 {
-    return detail::gather<E>(p, pitch, std::make_integer_sequence<int, K>());
+    return detail::gather<E>(p, pitch.v, std::make_integer_sequence<int, K>());
 }
 
 // The gather bases of a table's two copies: lanes 4 n, 4 n + 1 hold tab_ab, lanes 4 n + 2, 4 n + 3 tab_cd (the
@@ -308,44 +484,6 @@ template <int K, int E, typename T>
 [[clang::always_inline]] inline v16int32 table_b16(const uint32_t *tab_ab, const uint32_t *tab_cd)
 {
     return ::sel(broadcast_s32((long)tab_ab), broadcast_s32((long)tab_cd), 0xCCCC);
-}
-
-// ---------------------------------------------------------------------------------------------
-// fp32 maximum
-// ---------------------------------------------------------------------------------------------
-
-// aie::max of fp32 vectors is emulated (an accfloat subtraction, its sign as a bf16 compare, a select: per 16 lanes 4
-// mv-slot ops, a vec op, a conversion and ~10 cycles). Exact from integer compares instead: the signed order of fp32
-// bits is the float order unless both are negative, where it is the reverse (max(-0, +0) = +0; no NaNs).
-
-// 3 ops: vmax_lt.32's cmp (a < b), flipped where its maximum is negative (both are), selects
-[[clang::always_inline]] inline v16int32 fmax16(v16int32 a, v16int32 b)
-{
-    unsigned int cmp;
-    const v16int32 hi = ::max_lt(a, b, cmp);
-    return ::sel(a, b, cmp ^ ::lt(hi, ::broadcast_zero_to_v16int32()));
-}
-
-// 4 ops and a cycle shorter (the minimum beside the compare, no scalar xor after it): the steps of a reduction, where
-// the chain is the cost
-[[clang::always_inline]] inline v16int32 fmax16_chain(v16int32 a, v16int32 b)
-{
-    const v16int32 hi = ::max(a, b), lo = ::min(a, b);
-    return ::sel(hi, lo, ::lt(hi, ::broadcast_zero_to_v16int32()));
-}
-
-// elementwise, any N (straight-line halves: minsize code keeps even a 2-trip loop rolled)
-template <unsigned N>
-[[clang::always_inline]] inline aie::vector<float, N> fmax(aie::vector<float, N> a, aie::vector<float, N> b)
-{
-    if constexpr (N <= 16) {
-        const v16int32 x = (v16int32)a.template grow<16>().template cast_to<int32>(),
-                       y = (v16int32)b.template grow<16>().template cast_to<int32>();
-        return aie::vector<int32, 16>(fmax16(x, y)).template cast_to<float>().template extract<N>(0);
-    } else {
-        return aie::concat(fmax<N / 2>(a.template extract<N / 2>(0), b.template extract<N / 2>(0)),
-                           fmax<N / 2>(a.template extract<N / 2>(1), b.template extract<N / 2>(1)));
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -592,6 +730,13 @@ template <typename T, unsigned N>
     return aie::concat(pair(0), pair(2));
 }
 
+// the lanes of rows lo .. hi - 1 among the 4 rows s0 .. s0 + 3 in 32 lanes (row s0 + r: lanes 8 r .. 8 r + 7), a mask
+[[clang::always_inline]] inline uint32_t rows_mask(int s0, int lo, int hi)
+{
+    const int a = lo - s0 < 0 ? 0 : lo - s0, b = hi - s0 > 4 ? 4 : hi - s0;
+    return a >= b ? 0u : (b == 4 ? ~0u : (1u << (8 * b)) - 1u) & ~((1u << (8 * a)) - 1u);
+}
+
 // the maximum of lanes 0 .. K - 1 of 16 fp32 lanes (K a power of 2), in all 16: rotations by K / 2 .. 1 leave it in
 // lane 0 (in every lane for K = 16), then a broadcast
 template <unsigned K = 16>
@@ -774,6 +919,21 @@ template <int MIN = 32>
         aie::store_v(y, acc.template to_vector<float>());
         y += 32;
     }
+}
+
+// Flash attention's rows whose maximum grew (64 lanes: 8 rows of 8): mn = max(m, rm) (rm: the rows' group maxima),
+// m := mn, o (ND blocks of 64 fp32) and l scaled by 2^(m - mn) (exp2: the kernel's 2^x of 64 fp32). mn is stored and l
+// scaled before o's loop, so nothing stays live across it (II 8; 14 with mn held for a store after it).
+template <int ND, typename E>
+[[clang::always_inline]] inline void rescale(float *__restrict o, float *__restrict pl, float *__restrict pm,
+                                             const float *__restrict prm, E exp2)
+{
+    const aie::vector<float, 64> m = aie::load_v<64>(pm);
+    const aie::vector<float, 64> mn = fmax(m, aie::load_v<64>(prm));
+    aie::store_v(pm, mn);
+    const aie::vector<float, 64> a = exp2(aie::sub(m, mn));
+    aie::store_v(pl, mulff<64>(aie::load_v<64>(pl), a));
+    scale<ND>(o, o, a);
 }
 
 // 16 consecutive rows of a run of tiles of R rows (8 <= R <= 16), each tile's rows in lanes 0 .. R - 1 of a vector:

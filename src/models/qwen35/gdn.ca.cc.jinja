@@ -18,10 +18,10 @@ namespace {
     {{ silu }}<{{ 4 * D }}>(x, t, y, (const uint32_t *)(uintptr_t)st[{{ G_TA }}], (const uint32_t *)(uintptr_t)st[{{ G_TA + 1 }}]);
 }
 
-// 1 / rms of 8 rows' squares summed (16 lanes: the rows', 0) over n = 1 or D values (al::inv_rms<n, 8>: powers of two)
+// 1 / rms of 8 rows' squares summed (16 lanes: the rows', 0) over n = 1 or D values (as al::inv_rms<n, 8>)
 __attribute__((noinline)) aie::vector<float, 16> {{ p }}_irms(aie::vector<float, 16> ss, int n)
 {
-    return al::inv_sqrt_eps<8>(al::mulc<16>(ss, aie::broadcast<bfloat16, 16>(n == 1 ? 1.0f : {{ 1.0 / D }}f)), {{ eps }}f);
+    return al::inv_rms_k<8>(ss, n == 1 ? 0 : {{ D.bit_length() - 1 }}, {{ eps }}f);
 }
 
 {% if SMAX == 4 %}

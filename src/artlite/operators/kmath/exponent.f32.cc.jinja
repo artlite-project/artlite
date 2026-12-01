@@ -4,7 +4,7 @@
 {{ attr }} aie::vector<float, {{ N }}> {{ name }}(aie::vector<float, {{ N }}> x)
 {
 {% if below != "int" %}
-    x = aie::max(x, aie::broadcast<float, {{ N }}>({{ "-127.0f" if below == "zero" else "-126.0f" }}));{{ "  // (-127: 1.0 with the exponent bits cleared)" if below == "zero" else "" }}
+    x = al::fmax(x, {{ "-127.0f" if below == "zero" else "-126.0f" }});{{ "  // (-127: 1.0 with the exponent bits cleared)" if below == "zero" else "" }}
 {% endif %}
     const aie::vector<float, {{ N }}> magic = aie::broadcast<float, {{ N }}>(12582912.0f);  // 1.5 2^23
     const aie::vector<float, {{ N }}> y = aie::add(x, magic);

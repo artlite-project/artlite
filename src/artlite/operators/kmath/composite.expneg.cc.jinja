@@ -2,6 +2,5 @@
 // 2^-15.8 for |x| <= 1)
 {{ attr }} aie::vector<float, {{ N }}> {{ name }}(aie::vector<float, {{ N }}> x)
 {
-    const aie::vector<float, {{ N }}> ax = aie::max(x, aie::sub(aie::zeros<float, {{ N }}>(), x));
-    return {{ exp }}(aie::sub(aie::zeros<float, {{ N }}>(), ax));
+    return {{ exp }}(al::fnabs(x));
 }

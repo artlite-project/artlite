@@ -356,16 +356,19 @@ def reduce_add(v: np.ndarray) -> np.ndarray:
 
 
 def inv_rms(ss: np.ndarray, n: int, eps: float) -> np.ndarray:
-    """``al::inv_rms<n>``: 1 / sqrt(ss / n + eps), ss / n as bf16 products (1 / n a bf16 for n a power of two, else
-    al::mulff), the sum on the adder, aie::invsqrt."""
-    ms = mulc(_f32(ss), bf16(np.float32(1 / n))) if n & (n - 1) == 0 else mulff(_f32(ss), np.float32(1 / n))
+    """``al::inv_rms<n>``: 1 / sqrt(ss / n + eps), ss / n exact for n a power of two (the exponent lowered: below the
+    normals 0), else al::mulff; the sum on the adder, aie::invsqrt."""
+    if n & (n - 1) == 0:
+        ms = _f32(ss) / np.float32(n)
+        ms = np.where(ms < np.float32(2.0**-126), np.float32(0), ms).astype(np.float32)
+    else:
+        ms = mulff(_f32(ss), np.float32(1 / n))
     return inv(add(ms, np.float32(eps)), "invsqrt")
 
 
 def rms_norm(fn: kmath.Fn, x: np.ndarray, w: np.ndarray | None) -> np.ndarray:
     """``kmath.rms_norm``: rows x (bf16 values [rows, n]) -> fp32 x / rms(x) (times w); n: the rows' (a run-time n:
-    the same values as the compile-time form's: 1 / n is a bf16 when a power of two, and ``mulc`` and ``mulff`` agree
-    on it)."""
+    the same values as the compile-time form's, al::inv_rms_k's shift)."""
     n, eps = x.shape[-1], fn.params["eps"]
     x = bf16(x)
     xs = x.reshape(-1, n // 64, 64)

@@ -8,5 +8,5 @@
 {% endfor %}
     const aie::vector<float, {{ N }}> small = aie::add(g, al::mulff<{{ N }}>(al::mulff<{{ N }}>(g, g), p));
     const aie::vector<float, {{ N }}> big = aie::sub({{ exp }}(g), aie::broadcast<float, {{ N }}>(1.0f));
-    return aie::select(big, small, aie::gt(g, aie::broadcast<float, {{ N }}>(-0.5f)));
+    return aie::select(big, small, al::fgt(g, -0.5f));
 }
