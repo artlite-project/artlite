@@ -1,5 +1,5 @@
-"""Functions built on exp2 and recip: e^x, e^-|x|, e^g - 1, softplus, sigmoid, silu; situ (Inkling's experts' activation:
-rationals and recip) (templates: ``composite.*.cc.jinja``).
+"""Functions built on exp2 and recip: e^x, e^-|x|, e^g - 1, softplus, sigmoid, silu, tanh; situ (Inkling's experts'
+activation: rationals and recip) (templates: ``composite.*.cc.jinja``).
 A composite calls the functions a caller names (``exp_fn``, ``recip_fn``; a caller's own, e.g. one its template
 already defines) or the defaults, and its name carries the choice."""
 
@@ -11,6 +11,7 @@ from .exponent import exp2
 from .fn import KM, LANES, Fn, bound, check, make
 from .reciprocal import recip
 
+TANH_REL = 5.6e-5  # kmath.tanh's bound, of max(|tanh x|, 2^-8): 1 - e cancels below (2^-15.6 absolute)
 EXPM1_C = tuple(np.float32(1) / np.float32(k) for k in (5040, 720, 120, 24, 6, 2))  # (e^g - 1 - g) / g^2, highest first
 ATANH_C = tuple(np.float32(1) / np.float32(k) for k in (11, 9, 7, 5, 3, 1))  # atanh(s) / s in s^2, highest first
 # situ's tanh: tanh(x) ~ x P(x^2) / Q(x^2), P = p0 + p1 x^2 + p2 x^4 + p3 x^6, Q = 1 + q1 x^2 + q2 x^4 + q3 x^6, of x clamped
@@ -140,6 +141,21 @@ def sigmoid(lanes: int, *, prec: str = "fp32", exp_fn: Fn | None = None, recip_f
             raise ValueError("kmath: sigmoid prec bf16 takes aie::inv, no recip_fn")
         return _sigmoid_bf16(lanes, exp_fn, inline)
     return _logistic("sigmoid", lanes, exp_fn, recip_fn, inline, 1.8e-3)
+
+
+def tanh(lanes: int, *, inline: bool = False) -> Fn:
+    """tanh(x) of ``lanes`` fp32 lanes for |x| < 2^127: (1 - e) / (1 + e) with x's sign, e = e^-2|x| (``exp`` of the fp32
+    exp2), 1 / (1 + e) by ``recip`` (the normal domain, 3 steps); 2^-14.1 of max(|tanh x|, 2^-8), 2^-15.6 absolute. One
+    fp32 chain a call: an array runs it out of line in a loop (Inkling's decode blend: 288 values in 64-lane calls take
+    2498 cycles, 8.7 a value; 32-lane calls 12.8, 16-lane ones 26; inlined into the loop the chain's frame spills ~6 KB)."""
+    check("lanes", lanes, LANES)
+    x = exp(lanes, exp_fn=exp2(lanes, prec="fp32", inline=True))
+    r = recip(lanes, domain="normal", steps=3)
+    big = float(np.float32(2.0 ** 127) * np.float32(0.99999994))
+    return make(f"tanh_{lanes}" + ("_i" if inline else ""), "composite.tanh.cc.jinja", inline=inline, deps=(x, r),
+                lanes=lanes, arg="float", ret="float", func="tanh", params={"exp": x, "recip_fn": r},
+                domain=(-16.0, 16.0), valid=(-big, big), rel=TANH_REL, floor=2.0 ** -8,
+                variables={"N": lanes, "exp": x.name, "recip": r.name, "bound": bound(None, TANH_REL)})
 
 
 def silu(lanes: int, *, exp_fn: Fn | None = None, recip_fn: Fn | None = None, inline: bool = False) -> Fn:

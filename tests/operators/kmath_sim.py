@@ -310,6 +310,16 @@ def _logistic(fn: kmath.Fn, x: np.ndarray) -> np.ndarray:
     return add(np.maximum(x, np.float32(0)), mulff(add(s, s), p))
 
 
+def _tanh(fn: kmath.Fn, x: np.ndarray) -> np.ndarray:
+    """``kmath.tanh``: (1 - e) recip(1 + e) with x's sign, e = exp(-2|x|) (-2|x| from the bits: the sign set, the
+    exponent raised by one; -2^-126 for a zero)."""
+    x = _f32(x)
+    u = ((x.view(np.uint32) | np.uint32(0x80000000)).astype(np.uint64) + 0x00800000).astype(np.uint32)
+    e = emulate(fn.params["exp"], u.view(np.float32))
+    th = mulff(add(1.0, -e), emulate(fn.params["recip_fn"], add(1.0, e)))
+    return np.where(x.view(np.uint32) > np.uint32(0x80000000), -th, th).astype(np.float32)
+
+
 def _silu(fn: kmath.Fn, x: np.ndarray) -> np.ndarray:
     xf = bf16(x)
     t = bf16(emulate(fn.params["exp_fn"], log2e(-np.abs(xf))))
@@ -489,7 +499,8 @@ def emulate(fn: kmath.Fn, x: np.ndarray) -> np.ndarray:
         return _act(p["table"], x, p["f32"])
     if fn.func == "silu_tanh":
         return _silu_tanh(x)
-    models = {"expneg": _expneg, "expm1": _expm1, "sigmoid": _logistic, "softplus": _logistic, "silu": _silu}
+    models = {"expneg": _expneg, "expm1": _expm1, "sigmoid": _logistic, "softplus": _logistic, "silu": _silu,
+              "tanh": _tanh}
     if fn.func in models:
         return models[fn.func](fn, x)
     raise ValueError(f"{fn.name}: no model")
@@ -507,6 +518,7 @@ def exact(fn: kmath.Fn, x: np.ndarray) -> np.ndarray:
         "sigmoid": lambda: sig(x),
         "exp": lambda: np.exp(-x if fn.params.get("neg") else x),
         "silu": lambda: x * sig(x),
+        "tanh": lambda: np.tanh(x),
     }
     if fn.func == "act":
         return fn.params["table"].f64(x)

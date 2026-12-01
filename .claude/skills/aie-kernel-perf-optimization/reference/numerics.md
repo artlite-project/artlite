@@ -194,15 +194,16 @@ with a quadratic in bf16 MACs (minimax on `[-0.5, 0.5]`: 0.27% error, ~0.7 bf16 
 exponent as integers. This pipelines at II 15 per 32 lanes (1131 vs 6238 cycles per 2304 values; 1997 cycles for the
 cubic). On the GDN state, the quadratic's error is negligible (3.14e-3 vs 3.08e-3).
 
-### tanh of fp32 x at fp32 precision, batched (Inkling's decode blend, `decode/design.cc.jinja` `htanh`)
+### tanh of fp32 x at fp32 precision (`km.tanh`: Inkling's decode blend)
 
-Computed as `sign * (1 - e) / (1 + e)` with `e = e^-2|x|` using `km.exp`'s fp32 form and `km.recip`'s Newton steps.
-Called 16 lanes at a time, each call is a single latency-bound chain taking 29 cycles per value. Batching 288 values
-and splitting into L1 passes (range reduction, each Taylor step, reciprocal initial guess, each Newton step, and
-quotient) at 32 lanes per step cuts this to 15.6 cycles per value. Individual passes do not pipeline because each fp32
-chain is a full-length recurrence (e.g., RecMII 51 vs. ResMII 10 on a Newton step). To overlap chains, unroll each pass
-by 3 (491 -> 241 cycles), limited by code size and stack space (unrolling the quotient pass spilled into a 1.6 KB stack
-frame).
+`sign(x) (1 - e) / (1 + e)` with `e = e^-2|x|` from `km.exp`'s fp32 form (`-2|x|` exact from the bits) and `1 / (1 + e)`
+by `km.recip`'s normal domain with 3 Newton steps: 2^-14.1 of `max(|tanh x|, 2^-8)` (`1 - e` cancels near 0: 2^-15.6
+absolute). An array runs the chain out of line, 64 lanes a call, in a loop: Inkling's 288 values take 2498 cycles (8.7 a
+value; 32-lane calls 12.8, 16-lane ones 26). Measured against it: one L1 pass over the array per step of the chain (the
+range reduction, each Taylor step, the guess, each Newton step, the quotient) 4287 cycles in 2.8 KB of code; the chain
+inlined into the loop spills (2.4 KB of stack at 32 lanes, ~6 KB at 64), and with exp and recip out of line it takes 1.9
+KB. A length of 64 k + 32 runs its last 64 values overlapping the block before (both computed before either is stored)
+rather than a 32-lane copy of the chain (+1.1 KB).
 
 ### GELU through the gather LUT (`km.GELU`: Gemma prefill gate/up epilogue and per-layer-input op)
 

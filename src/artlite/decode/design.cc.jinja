@@ -595,98 +595,29 @@ __attribute__((noinline)) void {{ p }}_hrows(const bfloat16 *__restrict ab, cons
     }
 }
 
-// (htanh) The passes of a tanh of H8 fp32, 32 lanes a step, each a separate loop between the scratch arrays (distinct
-// parameters; in place where every value is read before it is written): sign (1 - e) / (1 + e) of x, e = e^-2|x| as
-// ``sexp``'s (exp2 of x log2 e: n = round, 2^f by its Taylor polynomial of degree 6 in fp32 products), 1 / (1 + e) as
-// ``srcp``'s (the mantissa's reciprocal: a linear guess, 3 Newton steps): the same operations per lane. An fp32 chain is
-// a recurrence of its whole length to the post-pipeliner (tpd: RecMII 51), so the passes of one (tpa, tpb, tpd) do not
-// pipeline; the Newton steps take 3 vectors an iteration (their chains side by side). 4287 cycles a call (14.9 a value;
-// 29 in 16-lane calls of sexp, srcp)
-__attribute__((noinline)) void {{ p }}_tpa(const float *__restrict x, float *__restrict t, float *__restrict nb)
-{
-    const aie::vector<float, 32> magic = aie::broadcast<float, 32>(12582912.0f);  // 1.5 2^23
-    AIE_LOOP_NO_UNROLL  // (74 cycles an iteration)
-    for (int i = 0; i < {{ H8 }}; i += 32) {
-        const aie::vector<float, 32> y = al::fmax(al::log2e<32>(al::ldexp<1>(al::fnabs(aie::load_v<32>(x + i)))), -126.0f);  // (-2|x|)
-        const aie::vector<float, 32> ym = aie::add(y, magic);
-        aie::store_v(nb + i, aie::sub(ym.template cast_to<int32>(), aie::broadcast<int32, 32>(0x4B400000)).template cast_to<float>());
-        aie::store_v(t + i, al::mul_hilo<32, {{ km.LN2[0] }}f, {{ km.LN2[1] }}f>(aie::sub(y, aie::sub(ym, magic))));  // (f ln 2)
-    }
-}
+{% set ktanh = km.tanh(64) %}
+{{ ktanh.src }}
 
-__attribute__((noinline)) void {{ p }}_tpb(const float *__restrict t, const float *__restrict pi, float *__restrict po, float cs)
-{
-    const aie::vector<float, 32> c = aie::broadcast<float, 32>(cs);
-    AIE_LOOP_NO_UNROLL
-    for (int i = 0; i < {{ H8 }}; i += 32)  // (a Horner step: c + t p)
-        aie::store_v(po + i, aie::add(c, al::mulff<32>(aie::load_v<32>(t + i), aie::load_v<32>(pi + i))));
-}
-
-__attribute__((noinline)) void {{ p }}_tpb0(const float *__restrict t, float *__restrict po, float cs, float c0s)
-{
-    const aie::vector<float, 32> c = aie::broadcast<float, 32>(cs), c0 = aie::broadcast<float, 32>(c0s);
-    AIE_LOOP_NO_UNROLL
-    for (int i = 0; i < {{ H8 }}; i += 32)  // (the first step: c + t c0)
-        aie::store_v(po + i, aie::add(c, al::mulff<32>(aie::load_v<32>(t + i), c0)));
-}
-
-__attribute__((noinline)) void {{ p }}_tpc(const float *__restrict pp, const float *__restrict nb, float *__restrict e,
-                                                float *__restrict m, float *__restrict eb, float *__restrict r)
-{
-    const aie::vector<float, 32> one = aie::broadcast<float, 32>(1.0f);
-    AIE_LOOP_NO_UNROLL
-    for (int i = 0; i < {{ H8 }}; i += 32) {  // (e = 2^n p; 1 + e's mantissa m, exponent bits, the guess)
-        const aie::vector<float, 32> ev = aie::add(aie::load_v<32>(pp + i).template cast_to<int32>(),
-                                                   aie::upshift(aie::load_v<32>(nb + i).template cast_to<int32>(), 23)).template cast_to<float>();
-        const aie::vector<int32, 32> b = aie::add(one, ev).template cast_to<int32>();
-        const aie::vector<int32, 32> x = aie::sub(aie::bit_and(b, aie::broadcast<int32, 32>(0x7F800000)), aie::broadcast<int32, 32>(0x3F800000));
-        const aie::vector<float, 32> mv = aie::sub(b, x).template cast_to<float>();
-        aie::store_v(e + i, ev);
-        aie::store_v(m + i, mv);
-        aie::store_v(eb + i, x.template cast_to<float>());
-        aie::store_v(r + i, aie::sub(aie::broadcast<float, 32>(1.4117647f), al::mulc<32>(mv, aie::broadcast<bfloat16, 32>(0.47058824f)).template to_vector<float>()));
-    }
-}
-
-__attribute__((noinline)) void {{ p }}_tpd(const float *__restrict m, const float *__restrict ri, float *__restrict ro)
-{
-    const aie::vector<float, 32> two = aie::broadcast<float, 32>(2.0f);
-    AIE_LOOP_UNROLL(3)
-    for (int i = 0; i < {{ H8 }}; i += 32) {  // (a Newton step)
-        const aie::vector<float, 32> r = aie::load_v<32>(ri + i);
-        aie::store_v(ro + i, al::mulff<32>(r, aie::sub(two, al::mulff<32>(aie::load_v<32>(m + i), r))));
-    }
-}
-
-__attribute__((noinline)) void {{ p }}_tpe(const float *__restrict xi, const float *__restrict e, const float *__restrict r,
-                                                const float *__restrict eb, float *__restrict xo)
-{
-    const aie::vector<float, 32> one = aie::broadcast<float, 32>(1.0f);
-    // (no hardware loop: 474 cycles in 320 B; pipelined: 231 cycles in 704 B, which left its core 80 B)
-    AIE_LOOP_NO_UNROLL AIE_LOOP_HINT(enable-aie-hardware-loops, 0)
-    for (int i = 0; i < {{ H8 }}; i += 32) {
-        const aie::vector<float, 32> x = aie::load_v<32>(xi + i);
-        const aie::vector<float, 32> rv = aie::sub(aie::load_v<32>(r + i).template cast_to<int32>(), aie::load_v<32>(eb + i).template cast_to<int32>()).template cast_to<float>();
-        const aie::vector<float, 32> th = al::mulff<32>(aie::sub(one, aie::load_v<32>(e + i)), rv);
-        aie::store_v(xo + i, aie::select(th, al::fnabs(th), al::flt(x, 0.0f)));  // (th >= 0)
-    }
-}
-
-// (hblend) tanh of H8 fp32 at x in place (``tpa`` ..; s: 4 H8 fp32 of scratch)
-__attribute__((noinline)) void {{ p }}_htanh(float *__restrict x, float *__restrict s)
+// (hblend) tanh of H8 fp32 at x in place, 64 lanes a kmath.tanh call (one fp32 chain out of line: 2498 cycles for
+// Inkling's 288 values; one pass over the array per step of the chain, an L1 round trip each, took 4287). H8 = 64 k + 32:
+// the last 64 values overlap the block before; both are computed from x before either is stored (no 32-lane copy)
+__attribute__((noinline)) void {{ p }}_htanh(float *__restrict x)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    float *__restrict s0 = s, *__restrict s1 = s + {{ H8 }}, *__restrict s2 = s + {{ 2 * H8 }}, *__restrict s3 = s + {{ 3 * H8 }};
-    {{ p }}_tpa(x, s0, s1);  // (s0: f ln 2, s1: n)
-    {{ p }}_tpb0(s0, s2, {{ km.TAYLOR[1] }}f, {{ km.TAYLOR[0] }}f);  // (s2: p)
-{% for c in km.TAYLOR[2:] %}
-    {{ p }}_tpb(s0, s2, s2, {{ c }}f);
-{% endfor %}
-    {{ p }}_tpc(s2, s1, s0, s1, s2, s3);  // (s0: e, s1: m, s2: its exponent bits, s3: the guess)
+{% if H8 % 64 %}
+    static_assert({{ H8 }} % 64 == 32 && {{ H8 }} >= 96, "H8: 64-lane blocks and an overlapping last one");
     AIE_LOOP_NO_UNROLL
-    for (int k = 0; k < 3; k++)
-        {{ p }}_tpd(s1, s3, s3);
-    {{ p }}_tpe(x, s0, s3, s2, x);
+    for (int i = 0; i < {{ H8 - 96 }}; i += 64)
+        aie::store_v(x + i, {{ ktanh }}(aie::load_v<64>(x + i)));
+    const aie::vector<float, 64> a = {{ ktanh }}(aie::load_v<64>(x + {{ H8 - 96 }})),
+                                 b = {{ ktanh }}(aie::load_v<64>(x + {{ H8 - 64 }}));
+    aie::store_v(x + {{ H8 - 96 }}, a);
+    aie::store_v(x + {{ H8 - 64 }}, b);
+{% else %}
+    AIE_LOOP_NO_UNROLL
+    for (int i = 0; i < {{ H8 }}; i += 64)
+        aie::store_v(x + i, {{ ktanh }}(aie::load_v<64>(x + i)));
+{% endif %}
 }
 
 // The helper, a blend's object (``protocol.F_BLEND``): i -1 its input object x ([half][column 8][slot 4][8] fp32): g = the
@@ -698,7 +629,7 @@ __attribute__((noinline)) void {{ p }}_hblend(const float *__restrict x, const b
                                              float *__restrict ist, const float *__restrict sets, int blend, int i, int sp)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    float *__restrict g = ist + {{ 4 * H8 * (INK_STATES + 2 * INK_BANKS + 2) }};  // ([slot 4][64]; at i 7 htanh's scratch)
+    float *__restrict g = ist + {{ 4 * H8 * (INK_STATES + 2 * INK_BANKS + 2) }};  // ([slot 4][64])
     float *__restrict fg = ist + {{ 4 * H8 * (INK_STATES + 2 * INK_BANKS) }};  // ([f | gn][slot 4][H8])
     uint8_t *__restrict gp = (uint8_t *)(g + 256);  // (g's 8 panels, ``hrows``)
     if (i < 0) {  // (the input object: g, its panels)
@@ -720,8 +651,8 @@ __attribute__((noinline)) void {{ p }}_hblend(const float *__restrict x, const b
         return;
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < sp; s++) {
-        {{ p }}_htanh(fg + {{ H8 }} * s, g);
-        {{ p }}_htanh(fg + {{ 4 * H8 }} + {{ H8 }} * s, g);
+        {{ p }}_htanh(fg + {{ H8 }} * s);
+        {{ p }}_htanh(fg + {{ 4 * H8 }} + {{ H8 }} * s);
     }
     const int j = blend & 15, m = (blend >> 4) & 15, n = (blend >> 8) & 15, w = (blend >> 12) & 1;
     const float *__restrict bank = ist + {{ 4 * H8 }} * ({{ INK_STATES }} + 2 * w);

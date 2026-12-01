@@ -908,8 +908,7 @@ class DecodeOverlayOperator(ArtcOperator):
                    Kernel(f"{p}_relay", "kernel.o", [c_ty, c_ty]))
         k_xgate = Kernel(f"{p}_mgate", "kernel.o", [x_ty, ws_ty, xp_ty]) if self.gate else None
         hst_ty = np.ndarray[(4,), i32]  # (help_flag: the helper's count of model work)
-        # (states: the column's states, the banks, a blend's f / gn and its g (then its output) and scratch, ``hink``,
-        # ``hblend``)
+        # (states: the column's states, the banks, a blend's f / gn and its g (then its output), ``hink``, ``hblend``)
         ist_ty = np.ndarray[((INK_STATES + 2 * INK_BANKS + 3) * SLOTS * self.h8,), f32]
         k_htask = Kernel(f"{p}_htask", "kernel.o", [cmd_ty, r_ty, hs_ty, sq_ty, xp_ty, *[hacc_ty] * s16, *[hres_ty, oh_ty] * s8,
                                                     *[ist_ty] * self.states, *[hst_ty] * bool(self.help_flag)])

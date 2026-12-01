@@ -1,0 +1,9 @@
+// tanh(x) of {{ N }} fp32 lanes (kmath.tanh: {{ bound }} of max(|tanh x|, 2^-8) for |x| < 2^127; 2^-15.6 absolute):
+// (1 - e) / (1 + e) with x's sign, e = e^-2|x| ({{ exp }}; -2|x| exact from the bits), 1 / (1 + e) by {{ recip }}
+{{ attr }} aie::vector<float, {{ N }}> {{ name }}(aie::vector<float, {{ N }}> x)
+{
+    const aie::vector<float, {{ N }}> one = aie::broadcast<float, {{ N }}>(1.0f);
+    const aie::vector<float, {{ N }}> e = {{ exp }}(al::ldexp<1>(al::fnabs(x)));
+    const aie::vector<float, {{ N }}> th = al::mulff<{{ N }}>(aie::sub(one, e), {{ recip }}(aie::add(one, e)));
+    return aie::select(th, al::fnabs(th), al::flt(x, 0.0f));  // (th >= 0)
+}

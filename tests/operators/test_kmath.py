@@ -39,6 +39,7 @@ CASES = {  # id: the function and its arguments
     "exp": ("exp", {"lanes": 16}),
     "exp-bf16-neg": ("exp", {"lanes": 64, "arg": "bfloat16", "neg": True}),
     "silu": ("silu", {"lanes": 32}),
+    "tanh": ("tanh", {"lanes": 64}),
     "act-silu": ("act", {"table": "silu"}),
     "act-silu-f32": ("act", {"table": "silu", "f32": True}),
     "act-sigmoid": ("act", {"table": "sigmoid"}),
@@ -83,7 +84,8 @@ def _contracts() -> list[kmath.Fn]:
         fns += [kmath.exp2(lanes, bias=0, prec=p, inline=inline) for p in ("chord", "chord2")]
         fns += [kmath.recip(lanes, domain=d, steps=n, unroll=u, inline=inline)
                 for d, n, u in itertools.product(("unit", "normal"), (2, 3), (False, True))]
-        fns += [f(lanes, inline=inline) for f in (kmath.expneg, kmath.expm1, kmath.softplus, kmath.sigmoid, kmath.exp)]
+        fns += [f(lanes, inline=inline) for f in (kmath.expneg, kmath.expm1, kmath.softplus, kmath.sigmoid, kmath.exp,
+                                                  kmath.tanh)]
         fns += [kmath.exp(lanes, exp_fn=kmath.exp2(lanes, below="zero", inline=True), inline=inline)]
         fns += [kmath.sigmoid(lanes, prec="bf16", exp_fn=e, inline=inline) for e in (None, kmath.exp2(lanes, below="zero"))]
         fns += [kmath.exp(lanes, arg="bfloat16", neg=n, inline=inline) for n in (False, True)]
@@ -180,8 +182,8 @@ def test_kmath(case: str, request: pytest.FixtureRequest) -> None:
         print(f"\n{fn.name}: max {e.max():.3f} bf16 ULP, mean {e.mean():.3f}")
         assert e.max() <= fn.ulp, f"max {e.max():.3f} bf16 ULP at {dom[np.argmax(e)]}"
     if fn.rel is not None:
-        r = np.abs(o / ref - 1)
-        print(f"\n{fn.name}: max rel. error {r.max():.3g}")
+        r = np.abs(o - ref) / np.maximum(np.abs(ref), fn.floor)
+        print(f"\n{fn.name}: max rel. error {r.max():.3g}" + (f" of max(|exact|, {fn.floor:g})" if fn.floor else ""))
         assert r.max() <= fn.rel, f"max rel. error {r.max():.3g} at {dom[np.argmax(r)]}"
 
 
