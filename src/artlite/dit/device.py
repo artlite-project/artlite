@@ -23,12 +23,12 @@ class DitDevice(ImageStore):
         self.alloc("_nop", D.Q)
         self.write("_nop", G.nop())
 
-    def commands(self, name: str, g: G.Gemm) -> dict[tuple[int, int], int]:
-        """The GEMM's command slots (per tile bands and first junk count) in image ``name``: their device addresses."""
-        keys = sorted({(s.nbr, j) for s in g.strips for j in (0, 1)})
+    def commands(self, name: str, g: G.Gemm) -> dict[tuple[int, int, int], int]:
+        """The GEMM's command slots (``gemm.Gemm.cmd_keys``) in image ``name``: their device addresses."""
+        keys = g.cmd_keys()
         self.alloc(name, len(keys) * D.Q)
-        for i, (nbr, j) in enumerate(keys):
-            self.write(name, g.command(nbr, j), i * D.Q)
+        for i, key in enumerate(keys):
+            self.write(name, g.command(key), i * D.Q)
         return {k: self.address(name, i * D.Q) for i, k in enumerate(keys)}
 
     def weights(self, name: str, g: G.Gemm, w: object, *, threads: int = 0) -> list[int]:

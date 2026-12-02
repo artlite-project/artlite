@@ -366,7 +366,9 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, int32_t *cb,
 {% if win == "gemm" %}
   event0();
 {% endif %}
-  const int nbr = ws[{{ C_NBR }}], kpo = ws[{{ C_KPO }}], npass = ws[{{ C_NPASS }}], nkt = ws[{{ C_NKT }}];
+  const int nhi = ws[{{ C_NBR }}], kpo = ws[{{ C_KPO }}], npass = ws[{{ C_NPASS }}], nkt = ws[{{ C_NKT }}];
+  const int nlo = ws[{{ C_NBRLO }}], phi = ws[{{ C_PHASE }} + ws[{{ WS_COL }}]];  // (the column's phase, ``core.py``)
+  const int plast = phi ? phi - 1 : npass - 1;  // (the pass ending a tile)
   const int nkb = ws[{{ C_NKB }}], part = ws[{{ C_PART }}];
   const int akt = {{ 8 * 36 }} * ws[{{ C_NBW }}];  // (an A object's k-tiles apart: its bands' panels)
   const int om = ws[{{ C_OUT }}], f32 = ws[{{ C_F32 }}], hdr = ws[{{ C_HDR }}], stats = ws[{{ C_STATS }}];
@@ -377,14 +379,15 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, int32_t *cb,
   float *cf = (float *)cb;
   bfloat16 *cbf = (bfloat16 *)cb;
   if (stats)
-    for (int i = 0; i < 16 * nbr; i += 16) aie::store_v(rec + i, aie::zeros<float, 16>());
+    for (int i = 0; i < 16 * nhi; i += 16) aie::store_v(rec + i, aie::zeros<float, 16>());
   for (int p = 0; p < npass; p++) {
+    const int nbr = p < phi ? nlo : nhi;
 {% if win == "pass" %}
     event0();
 {% elif win == "pass0" %}
-    if (p == 0) event0();
+    if (p == phi) event0();
 {% elif win == "passl" %}
-    if (p == npass - 1) event0();
+    if (p == plast) event0();
 {% endif %}
     {{ p }}_junk(s, p ? ws[{{ C_JUNK }}] : ws[{{ C_JUNK0 }}]);
     for (int i = 0; i < hdr; i++) {
@@ -399,7 +402,7 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, int32_t *cb,
 {% if win == "mac" %}
     const int ev = 1;
 {% elif win == "macl" %}
-    const int ev = p == npass - 1;
+    const int ev = p == plast;
 {% else %}
     const int ev = 0;
 {% endif %}
@@ -437,9 +440,9 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, int32_t *cb,
 {% if win == "pass" %}
     event1();
 {% elif win == "pass0" %}
-    if (p == 0) event1();
+    if (p == phi) event1();
 {% elif win == "passl" %}
-    if (p == npass - 1) event1();
+    if (p == plast) event1();
 {% endif %}
   }
 {% if win == "gemm" %}

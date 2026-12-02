@@ -4,7 +4,8 @@ Mapping (``design``): strips of 8 x m tokens, column c the c-th tile of m (``Str
 r's ``npass`` passes of 128 output channels (fp32 C: 64; global pass r npass + p) for its column's tile, over the K / 64
 k-tiles of its A strip (in the memtile: [band][k-step K / 8][half 2] panels, the column's bands; filled once a strip)
 and the row's weights (its B stream: per pass ``hdr`` header slots, then the pass's k-tiles). Strips take at most 6
-bands (m 96; fp32 C: an even count); the M tokens' bands spread evenly over the fewest strips.
+bands (m 96; fp32 C: an even count); the M tokens' bands spread evenly over the fewest strips. A column changes tiles at
+its own pass of a strip's command (``Gemm.phase``), so that the columns' A strips fill one after another.
 
 DDR layouts (``panels`` / ``xrows`` and their inverses: the tests', the host's boundaries):
 - panels (a GEMM's A, an ``O_BFP16`` output): bfp16 [band][k-step C / 8][half 2][8 tokens][9 B];
@@ -223,6 +224,10 @@ class Gemm:
         self.nkp = -(-self.nkt // self.kpo) * self.kpo
         self.seg = max(g for g in range(1, D.SEG + 1) if self.nkp // self.kpo % g == 0)
         self.seg_words = self.nbw * self.nkp // self.seg * WALK
+        # (per column the pass its tiles change at: ``issue``; 0 in a residual GEMM, whose statistics sum a tile's passes
+        # in one record)
+        self.phase = [c * self.npass // COLS if self.out != Out.RES and len(self.strips) > 1 else 0
+                      for c in range(COLS)]
         if self.max_nr() < 2:
             raise HardwareLimitError(f"a DiT GEMM of K {self.K}: its A strips and rings past the memtile")
 
@@ -285,15 +290,29 @@ class Gemm:
         return len(self.strips) * COLS * ROWS * D.OCH
 
     # -- the cores' commands
-    def command(self, nbr: int, junk0: int) -> np.ndarray:
-        """The strip's command slot (Q bytes)."""
+    def command(self, key: tuple[int, int, int]) -> np.ndarray:
+        """A strip's command slot (Q bytes); key (``cmd_keys``): the strip's tiles' bands, the previous strip's (the
+        passes below a column's phase), the first pass's junk A objects."""
+        nbr, nlo, junk0 = key
         w = np.zeros(D.Q // 4, np.int32)
         w[[K.C_KIND, K.C_NBR, K.C_KPO, K.C_NPASS, K.C_NKT, K.C_OUT, K.C_F32, K.C_NRES, K.C_JUNK0, K.C_JUNK, K.C_HDR,
-           K.C_STATS, K.C_BIAS, K.C_NBW, K.C_NKB, K.C_PART]] = (
+           K.C_STATS, K.C_BIAS, K.C_NBW, K.C_NKB, K.C_PART, K.C_NBRLO]] = (
             K.K_GEMM, nbr, self.kpo, self.npass, self.nkt, OUT_CODE[self.out], self.f32, self.nres(nbr), junk0,
-            self.junk(nbr), int(self.hdr), self.stats, self.bias, self.nbw, self.nkb, self.part)
+            self.junk(nbr), int(self.hdr), self.stats, self.bias, self.nbw, self.nkb, self.part, nlo)
         w[K.C_WALKS:K.C_WALKS + 21] = walks(self.f32, nbr)
+        w[K.C_PHASE:K.C_PHASE + COLS] = self.phase
         return w.view(np.uint8)
+
+    def tile_pass(self, si: int, c: int, p: int) -> tuple[int, int]:
+        """Pass p of strip si's command at column c: its index among its tile's passes, and their count (``issue``)."""
+        ph = self.phase[c]
+        if p < ph:
+            return (p, ph) if si == 0 else (self.npass - ph + p, self.npass)
+        return p - ph, self.npass - ph if si == len(self.strips) - 1 and ph else self.npass
+
+    def cmd_keys(self) -> list[tuple[int, int, int]]:
+        """The keys of the command slots a dispatch of this GEMM may take (``command``)."""
+        return sorted({(sp.nbr, self.strips[i - 1].nbr, j) for i, sp in enumerate(self.strips) for j in (0, 1)})
 
     def junk(self, nbr: int) -> int:
         """Junk A objects before each pass after the first (the A / B parity: ``seq``)."""
@@ -344,49 +363,57 @@ class Gemm:
 
     # -- the tasks
     def issue(self, s: DitSeq, *, x: int, w: list[int], y: int, cmd: dict, par: list[int], res: int = 0,
-              yp: int = 0, st: int = 0, fence: bool = False) -> list[tuple[int, int]]:
+              yp: int = 0, st: int = 0, fence: bool = False) -> list[tuple[int, int, int]]:
         """The GEMM's tasks into the dispatch s: device addresses of x, the core rows' weights w, the outputs y (yp: an
-        Out.RES's panels; st: its statistics), the residual res; cmd: (nbr, junk0) -> a command slot's device address
-        (``commands``); par: [the cores' A objects - B slots, mod 2] (kept across GEMMs); fence: the residual is the
+        Out.RES's panels; st: its statistics), the residual res; cmd: a command key (``cmd_keys``) -> its slot's device
+        address; par: [the cores' A objects - B slots, mod 2] (kept across GEMMs); fence: the residual is the
         dispatch's earlier GEMMs' output (a K part's partials), so its fills wait for their drains. Returns per strip
-        its command's (bands, first junk objects).
+        its command's key.
 
         The A strip in the memtile: ``seg`` segments of its k-tiles, segment g [band][k-tile of g][k-step][half]
         (``seg_words`` each); per segment the gate turns the four rows' FREEs into the fill and the fill into their
-        FULLs; a row's first pass takes its FULL per segment, its last pass gives its FREE per segment."""
+        FULLs; a tile's first pass takes its row's FULL per segment, its last pass gives its FREE per segment.
+
+        Phases (``phase``): the B streams carry strip i's command and every pass to all columns at once; column c's
+        passes below its phase are the last ones of its previous tile (in the first strip: the first ones of the last
+        strip's tile, whose other passes end the last strip). So the columns change tiles at different passes, and a
+        column's A strip fills next to the weight streams and the other columns' MACs (eight fills at once, at every
+        strip's end, starve the weight streams for longer than they take)."""
         if s.nr > self.max_nr():
             raise HardwareLimitError(f"output rings of {s.nr} chunks: this GEMM's strips leave room for "
                                      f"{self.max_nr()}")
         kb = self.K // 8 * 144  # (a band's bytes of x)
         kpo, nbw, nkp, g, sw = self.kpo, self.nbw, self.nkp, self.seg, self.seg_words
         nks = nkp // g  # (k-tiles of a segment)
+        ph = self.phase
         cmds = []
         for si, sp in enumerate(self.strips):
+            lo = self.strips[si - 1]  # (the strip whose tiles the passes below a column's phase end)
             nbr, nres, area = sp.nbr, self.nres(sp.nbr), self.area(sp.nbr)
             s.segments(g, sw)
             j0 = (1 + int(self.hdr) - par[0]) % 2 if kpo == 1 else 0
             jp = self.junk(nbr)
-            cmds.append((nbr, j0))
+            cmds.append((nbr, lo.nbr, j0))
             par[0] = (par[0] + j0 + (self.npass - 1) * jp + self.npass * (nkp // kpo + nres) - 1
                       - self.npass * (int(self.hdr) + self.nbs)) % 2
             for r in range(ROWS):  # (the B streams: the command, the passes' headers and k-tiles)
-                s.shim(D.B_SHIM[r], 1, 1, ShimTask([{"address": cmd[nbr, j0], "nbytes": D.Q},
+                s.shim(D.B_SHIM[r], 1, 1, ShimTask([{"address": cmd[cmds[-1]], "nbytes": D.Q},
                                                      {"address": w[r], "nbytes": self.w_bytes()}]))
-            nch = self.npass * self.opp(nbr)
+            nch = [ph[c] * self.opp(lo.nbr) + (self.npass - ph[c]) * self.opp(nbr) for c in range(COLS)]
             for c in range(COLS):
                 for r in range(ROWS):  # (what the cores' commands take and give: ``seq.DitSeq.check``)
                     s.core(c, r, a=j0 + (self.npass - 1) * jp + self.npass * (nkp // kpo + nres),
-                           b=1 + self.npass * (int(self.hdr) + self.nbs), o=nch)
+                           b=1 + self.npass * (int(self.hdr) + self.nbs), o=nch[c])
             for c in range(COLS):  # (the fills of every column first: a drain may wait for the last GEMM's, ``seq``)
-                b0 = sp.tile(c)
-                s.below(c, 4 * g * sw)
-                s.gate(c, g)
-                s.mem(c, 0, 4, Task([{"addr": 0, "nwords": nbr * nks * WALK, "iteration": (sw, g),
-                                      "acquire": (D.L_FILL_OK, 1), "release": (D.L_FILL_DONE, 1)}], repeat=g))
-                fill = {"dims": (WALK, nks, WALK, kb // 4)} if nks > 1 else {"dims": (WALK, nbr, kb // 4, kb // 4)} \
-                    if nbr > 1 else {}
-                s.shim(c, 1, 0, ShimTask([{"address": x + b0 * kb, "nbytes": nbr * nks * 1152, **fill,
-                                           "iteration": (nks * WALK, g)}], repeat=g))
+                for t in ([self.strips[-1]] if si == 0 and ph[c] else []) + [sp]:  # (the tiles starting this strip)
+                    s.below(c, 4 * g * sw)
+                    s.gate(c, g)
+                    s.mem(c, 0, 4, Task([{"addr": 0, "nwords": t.nbr * nks * WALK, "iteration": (sw, g),
+                                          "acquire": (D.L_FILL_OK, 1), "release": (D.L_FILL_DONE, 1)}], repeat=g))
+                    fill = {"dims": (WALK, nks, WALK, kb // 4)} if nks > 1 else \
+                        {"dims": (WALK, t.nbr, kb // 4, kb // 4)} if t.nbr > 1 else {}
+                    s.shim(c, 1, 0, ShimTask([{"address": x + t.tile(c) * kb, "nbytes": t.nbr * nks * 1152, **fill,
+                                               "iteration": (nks * WALK, g)}], repeat=g))
             if nres and fence and si == 0:
                 s.fence()
             for c in range(COLS):
@@ -412,54 +439,70 @@ class Gemm:
                 s.shim(c, 1, 0, ShimTask([{"address": res + 2 * sp.tile(c) * self.rbs, **sh}], repeat=self.npass))
             for c in range(COLS):
                 for r in range(ROWS):
-                    s.receive(c, r, nch)
-                s.drain(c, nch)
-                self._drains(s, c, sp.tile(c), nbr, y=y, yp=yp, st=st + (si * COLS + c) * ROWS * D.OCH)
+                    s.receive(c, r, nch[c])
+                s.drain(c, nch[c])
+                if ph[c]:
+                    self._drains(s, c, lo.tile(c), lo.nbr, passes=(0, ph[c]), y=y, yp=yp, st=0)
+                self._drains(s, c, sp.tile(c), nbr, passes=(ph[c], self.npass), y=y, yp=yp,
+                             st=st + (si * COLS + c) * ROWS * D.OCH)
             seg = {"addr": 0, "nwords": sw, "dims": mdims((WALK, 1), (nbw, nks * WALK), (nks, WALK)),
                    "iteration": (sw, g)}
             whole = {"addr": 0, "nwords": g * sw, "dims": mdims((WALK, 1), (nbw, nks * WALK), (nks, WALK), (g, sw))}
             seg, whole = ({k: v for k, v in bd.items() if v is not None} for bd in (seg, whole))
             junk = {"addr": 0, "nwords": D.A_OBJ // 4}
-            # (in rounds over the columns and rows, so that a queue's wait waits for work every core can do: the first
-            # pass, the middle ones in one task, the last)
-            rounds = [0, 1, self.npass - 1] if self.npass > 2 else list(range(self.npass))
-            for p in rounds:
-                for c in range(COLS):
+            # (per column its sends: a tile's first pass, its last, the middle ones of one tile and cycle in one task
+            # (the cycle's first pass alone: its junk); pushed in rounds of the passes they start at, over the columns
+            # and rows, so that a queue's wait waits for work every core can do)
+            rounds: dict[int, list[tuple[int, int, int, int]]] = {}  # start pass -> (column, tile pass, its passes, runs)
+            for c in range(COLS):
+                p = 0
+                while p < self.npass:
+                    q, nq = self.tile_pass(si, c, p)
+                    e = p + 1
+                    while p and 0 < q < nq - 1 and e < self.npass and e != ph[c] \
+                            and self.tile_pass(si, c, e)[0] < nq - 1:
+                        e += 1
+                    rounds.setdefault(p, []).append((c, q, nq, e - p))
+                    p = e
+            for p in sorted(rounds):
+                for c, q, nq, runs in rounds[p]:
                     for r in range(ROWS):
                         rs = [{"addr": area.base + r * area.na * D.OCH, "nwords": nres * D.A_OBJ // 4,
                                "acquire": (D.L_RF + r, 1)}] if nres else []
-                        if 0 < p < self.npass - 1:
-                            s.mem(c, 1, r, Task([junk] * jp + [whole] + rs, repeat=self.npass - 2))
+                        if 0 < q < nq - 1:
+                            s.mem(c, 1, r, Task([junk] * (j0 if p == 0 else jp) + [whole] + rs, repeat=runs))
                             continue
                         if j0 if p == 0 else jp:
                             s.mem(c, 1, r, Task([junk]))
                         kt = dict(seg)  # (per segment: the row's FULL taken (first pass), its FREE given (last))
-                        if p == 0:
+                        if q == 0:
                             kt["acquire"] = (D.L_FULL + r, 1)
-                        if p == self.npass - 1:
+                        if q == nq - 1:
                             kt["release"] = (D.L_FREE + r, 1)
                         s.mem(c, 1, r, Task([kt], repeat=g))
                         if rs:
                             s.mem(c, 1, r, Task(rs))
         return cmds
 
-    def _drains(self, s: DitSeq, c: int, b0: int, nbr: int, *, y: int, yp: int, st: int) -> None:
-        """Column c's shim tasks of the drained chunks (a round: core rows 0 .. 3), per pass: rows (row block q of
-        row r -> rb 2 b0 + q, pass r npass + p) then panels (band q -> band b0 + q) and the statistics (the tile's
-        at st). fp32 C: of the drained pieces (a round: a piece of each row), rows (row block q -> rb 2 b0 + q,
-        64-channel half r npass + p), then panels (band q -> band b0 + q, k-steps 8 (r npass + p) ..) and the
-        statistics (a row's record in its chunk's first half)."""
+    def _drains(self, s: DitSeq, c: int, b0: int, nbr: int, *, passes: tuple[int, int], y: int, yp: int,
+                st: int) -> None:
+        """Column c's shim tasks of the drained chunks of passes [p0, p1) of its tile from band b0 (a round: core rows
+        0 .. 3), per pass p: rows (row block q of row r -> rb 2 b0 + q, pass r npass + p) then panels (band q -> band
+        b0 + q) and the statistics (the tile's at st). fp32 C: of the drained pieces (a round: a piece of each row),
+        rows (row block q -> rb 2 b0 + q, 64-channel half r npass + p), then panels (band q -> band b0 + q, k-steps 8
+        (r npass + p) ..) and the statistics (a row's record in its chunk's first half)."""
         och = D.OCH // 4
         u = och // 2 if self.f32 else och  # (a round's piece, its words)
-        rows = {"address": y + 2 * b0 * self.rbs, "nbytes": 2 * nbr * ROWS * 4 * u,
-                "dims": (u, ROWS, self.npass * u, self.rbs // 4), "iteration": (u, self.npass)}
+        p0, np_ = passes[0], passes[1] - passes[0]
+        rows = {"address": y + 2 * b0 * self.rbs + 4 * u * p0, "nbytes": 2 * nbr * ROWS * 4 * u,
+                "dims": (u, ROWS, self.npass * u, self.rbs // 4), "iteration": (u, np_)}
         pb = self.N // 8 * 144
-        pan = {"address": (yp if self.out == Out.RES else y) + b0 * pb, "nbytes": nbr * ROWS * 4 * u,
-               "dims": (u, ROWS, self.npass * u, pb // 4), "iteration": (u, self.npass)}
+        pan = {"address": (yp if self.out == Out.RES else y) + b0 * pb + 4 * u * p0, "nbytes": nbr * ROWS * 4 * u,
+               "dims": (u, ROWS, self.npass * u, pb // 4), "iteration": (u, np_)}
         stats = [{"address": st, "nbytes": ROWS * D.OCH, **({"dims": (u, ROWS, och, u)} if self.f32 else {})}] \
             if self.stats else []
         chain = {Out.BF16: [rows], Out.BFP16: [pan], Out.RES: [rows, pan, *stats]}[self.out]
-        s.shim(c, 0, 0, ShimTask(chain, repeat=self.npass))
+        s.shim(c, 0, 0, ShimTask(chain, repeat=np_))
 
 
 @functools.cache

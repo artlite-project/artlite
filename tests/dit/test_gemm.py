@@ -99,7 +99,7 @@ def test_weights(hdr: bool, f32: bool) -> None:
 def addresses(g: G.Gemm) -> dict:
     return {"x": 0x2000_0000, "w": [0x3000_0000 + i * 0x100_0000 for i in range(4)], "y": 0x5000_0000,
             "res": 0x6000_0000, "yp": 0x7000_0000, "st": 0x7800_0000,
-            "cmd": {(sp.nbr, j): 0x1000_0000 for sp in g.strips for j in (0, 1)}}
+            "cmd": {k: 0x1000_0000 for k in g.cmd_keys()}}
 
 
 @pytest.mark.parametrize("shape", SHAPES)

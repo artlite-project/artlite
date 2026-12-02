@@ -31,8 +31,9 @@ from dataclasses import dataclass
 import numpy as np
 
 from .. import txn
-from ..operators.design import COLS
+from ..operators.design import COLS, ROWS
 from ..txn import HardwareLimitError
+from . import core as K
 from . import design as D
 
 SHIM_BDS = {(txn.MM2S, 0): (0, 1, 2, 3), (txn.MM2S, 1): (4, 5, 6, 7), (txn.S2MM, 0): tuple(range(8, 16))}
@@ -114,6 +115,9 @@ class DitSeq:
         self.t = txn.Txn()
         for col, row, reg, value in tile_writes:
             self.t.write32(txn.tile_address(col, row, reg), value)
+        for col in range(COLS):  # (each core's column, for its phase: ``core``)
+            for row in range(ROWS):
+                self.t.write32(txn.tile_address(col, row + 2, D.L1["ws"] + 4 * K.WS_COL), col)
         self._q: dict[tuple, _Queue] = collections.defaultdict(_Queue)  # (row 0 / 1, col, dir, ch) -> its pushes
         self._mem_held: list[list[list[int] | None]] = [[None] * txn.MEM_BDS for _ in range(COLS)]
         self._mem_user: list[list[tuple | None]] = [[None] * txn.MEM_BDS for _ in range(COLS)]  # (queue key, push)

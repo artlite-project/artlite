@@ -2,8 +2,9 @@
 
 A command is one B slot: the header words ``C_*`` (the core copies the first ``CMD_WORDS`` into its workspace). Kinds:
 - ``K_NOP``: nothing (the host's parity filler);
-- ``K_GEMM``: C_NPASS passes of the column's tile of C_NBR bands (m = 16 C_NBR tokens) x 128 output channels (C_F32: 64,
-  the C tile fp32). Per pass: C_JUNK0 (the first pass) / C_JUNK (the others) junk A objects taken and given back (the
+- ``K_GEMM``: C_NPASS passes of 128 output channels (C_F32: 64, the C tile fp32) for the column's tiles: a pass p below
+  the column's phase (C_PHASE + the column, the word ``WS_COL`` of the workspace) is the last passes' of its previous
+  tile of C_NBRLO bands, the others are its tile's of C_NBR bands (m = 16 bands tokens; ``gemm.Gemm.phase``). Per pass: C_JUNK0 (the first pass) / C_JUNK (the others) junk A objects taken and given back (the
   host's A / B parity: ``seq``), C_HDR header B slots (the pass's vectors: bias, gate, the next norm's factors, bf16
   [3][128], copied to the workspace after the command words), the C tile := 0 or the bias (C_BIAS), per k-tile (C_NKT;
   C_KPO of them an A object, C_NBW bands each: the first C_NBR the tile's) an A object and a B slot (C_F32: a B slot's
@@ -39,13 +40,15 @@ CMD_WORDS = 64
 CMD = WordMap("dit command", CMD_WORDS, objects=True)
 _H = CMD.common
 (C_KIND, C_NBR, C_KPO, C_NPASS, C_NKT, C_OUT, C_F32, C_NRES, C_JUNK0, C_JUNK, C_HDR, C_STATS, C_BIAS, C_NBW, C_NKB,
- C_PART) = _H.words("C_KIND C_NBR C_KPO C_NPASS C_NKT C_OUT C_F32 C_NRES C_JUNK0 C_JUNK C_HDR C_STATS C_BIAS C_NBW C_NKB "
-                    "C_PART", at=0)
+ C_PART, C_NBRLO) = _H.words("C_KIND C_NBR C_KPO C_NPASS C_NKT C_OUT C_F32 C_NRES C_JUNK0 C_JUNK C_HDR C_STATS C_BIAS "
+                             "C_NBW C_NKB C_PART C_NBRLO", at=0)
 K_NOP, K_GEMM = _H.values("K_NOP K_GEMM", of="kind", start=1)
 O_BF16, O_BFP16, O_RES = _H.values("O_BF16 O_BFP16 O_RES", of="out")
 GEMM = CMD.kind("gemm")
 C_WALKS = GEMM.block("C_WALKS", 21, at=32)
+C_PHASE = GEMM.block("C_PHASE", 8, at=53)
 VEC_WORDS = 192  # (the pass's vectors in the workspace, after the command: bias, gate, factors, bf16 [3][128])
+WS_COL = CMD_WORDS + VEC_WORDS  # (the workspace word holding the core's column: the transaction writes it, ``seq``)
 
 
 def consts() -> dict[str, int]:
@@ -54,7 +57,7 @@ def consts() -> dict[str, int]:
 
 
 P = kernel_prefix("dit")  # (the kernels' names: ``kernel_source``)
-WINS = ("mac", "macl", "epi", "pass", "pass0", "passl", "gemm", "nomac")  # (pass0 / passl: a strip's first / last
+WINS = ("mac", "macl", "epi", "pass", "pass0", "passl", "gemm", "nomac")  # (pass0 / passl: a tile's first / last
 # pass, macl: the last pass's MAC calls; nomac: no MAC, an ablation)
 
 _SRC = templating.load("artlite/dit/core.cc.jinja")
@@ -73,4 +76,4 @@ def source(*, win: str = "") -> str:
     macb, macf = _macs()
     return _SRC.render(p=P, macb=macb, macf=macf, win=win, CMD_WORDS=CMD_WORDS, VEC_WORDS=VEC_WORDS, A_OBJ=d.A_OBJ,
                        Q=d.Q, OCH=d.OCH, NO=d.NO, M_BF16=d.M_BF16, C_HALF=d.C_HALF, AB=d.AB,
-                       R2=d.L1["r2"], **consts())
+                       R2=d.L1["r2"], WS_COL=WS_COL, **consts())
