@@ -28,11 +28,12 @@
 #include <cerrno>
 #endif
 
-// A function that may use MOVDIR64B although the file is not compiled for it (MSVC needs no attribute).
+// A function that may use AVX-512 (BW) and MOVDIR64B although the file is not compiled for them (MSVC needs no
+// attribute).
 #if defined(_MSC_VER) && !defined(__clang__)
-#define ARTLITE_MOVDIR64B_FN
+#define ARTLITE_STREAM_FN
 #else
-#define ARTLITE_MOVDIR64B_FN __attribute__((target("movdir64b")))
+#define ARTLITE_STREAM_FN __attribute__((target("avx512f,avx512bw,movdir64b")))
 #endif
 
 namespace artlite::platform {

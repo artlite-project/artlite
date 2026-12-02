@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 
 #include "artlite/platform.h"
 
@@ -35,24 +34,28 @@ void populate_zeroed(void* mem, size_t n);
 int advise_pinned(void* mem, size_t n);
 #endif
 
+/// len (1 .. 63) bytes inside one 64-byte line, through a masked store and CLFLUSH: the line's other bytes may be
+/// another thread's, so it is not merged and written whole.
+ARTLITE_STREAM_FN inline void stream_part(uint8_t* dst, const uint8_t* src, size_t len) {
+  const __mmask64 m = ~0ull >> (64 - len);
+  _mm512_mask_storeu_epi8(dst, m, _mm512_maskz_loadu_epi8(m, src));
+  _mm_clflush(dst);
+}
+
 /// dst gets the n bytes of src in DRAM, where the device reads them (no flush needed after it): its whole 64-byte lines
-/// through MOVDIR64B, the partial ones at the ends through memcpy and CLFLUSH. A direct store first writes back and
+/// through MOVDIR64B, the partial ones at the ends through ``stream_part``. A direct store first writes back and
 /// invalidates a destination line the CPU caches. A non-temporal store does not: on Zen 5 it stays in the cache, and
 /// lines of a destination get cached while it is written (an item's first line; the prefetchers, most likely), so the
 /// NPU read single lines of an image's old contents. No fence: the caller issues ``_mm_sfence`` after its last copy,
 /// before the device may read dst.
-ARTLITE_MOVDIR64B_FN inline void stream_copy(void* dst_, const void* src_, size_t n) {
+ARTLITE_STREAM_FN inline void stream_copy(void* dst_, const void* src_, size_t n) {
   auto* dst = static_cast<uint8_t*>(dst_);
   auto* src = static_cast<const uint8_t*>(src_);
   const size_t head = std::min(n, (64 - reinterpret_cast<uintptr_t>(dst) % 64) % 64);
-  std::memcpy(dst, src, head);
-  if (head) _mm_clflush(dst);
+  if (head) stream_part(dst, src, head);
   size_t i = head;
   for (; i + 64 <= n; i += 64) _movdir64b(dst + i, src + i);
-  if (i < n) {
-    std::memcpy(dst + i, src + i, n - i);
-    _mm_clflush(dst + i);
-  }
+  if (i < n) stream_part(dst + i, src + i, n - i);
 }
 
 }  // namespace artlite::memory
