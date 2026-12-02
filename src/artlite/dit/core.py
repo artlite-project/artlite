@@ -17,9 +17,9 @@ A command is one B slot: the header words ``C_*`` (the core copies the first ``C
     row blocks of 64 channels the halves);
   - ``O_BFP16``: its bfp16 panels, a band an output chunk ([k-step 16][half 2]: the next GEMM's A layout; C_F32: two
     bands a chunk, [k-step 8][half 2] each);
-  - ``O_RES``: the residual update x' = bf16(x + bf16(C) gate) with x the pass's residual (C_NRES A objects after the
-    k-tiles: three row blocks an object, each as an ``O_BF16`` chunk; C_F32: six row blocks of 64 channels, with
-    C_PART three, each followed by its partial P, the other K part's bf16 C: x' = bf16(x + bf16(C + P) gate)), as
+  - ``O_RES``: the residual update x' = bf16(x + bf16(C) gate) with x the pass's residual (``gemm.Gemm.nres`` A objects
+    after the k-tiles: three row blocks an object, each as an ``O_BF16`` chunk; C_F32: six row blocks of 64 channels,
+    with C_PART three, each followed by its partial P, the other K part's bf16 C: x' = bf16(x + bf16(C + P) gate)), as
     ``O_BF16`` chunks; the per-token sums of x'^2 into the statistics record; then the bfp16 panels of bf16(x' times the
     next norm's factors) (``O_BFP16`` chunks: the two roundings of the official forward's bf16 norm output and of the
     GEMM operand).
@@ -41,9 +41,9 @@ from ..operators.words import WordMap
 CMD_WORDS = 64
 CMD = WordMap("dit command", CMD_WORDS, objects=True)
 _H = CMD.common
-(C_KIND, C_NBR, C_KPO, C_NPASS, C_NKT, C_OUT, C_F32, C_NRES, C_JUNK0, C_JUNK, C_HDR, C_STATS, C_BIAS, C_NBW, C_NKB,
- C_PART, C_NBRLO) = _H.words("C_KIND C_NBR C_KPO C_NPASS C_NKT C_OUT C_F32 C_NRES C_JUNK0 C_JUNK C_HDR C_STATS C_BIAS "
-                             "C_NBW C_NKB C_PART C_NBRLO", at=0)
+(C_KIND, C_NBR, C_KPO, C_NPASS, C_NKT, C_OUT, C_F32, C_JUNK0, C_JUNK, C_HDR, C_STATS, C_BIAS, C_NBW, C_NKB, C_PART,
+ C_NBRLO) = _H.words("C_KIND C_NBR C_KPO C_NPASS C_NKT C_OUT C_F32 C_JUNK0 C_JUNK C_HDR C_STATS C_BIAS C_NBW C_NKB "
+                     "C_PART C_NBRLO", at=0)
 K_NOP, K_GEMM = _H.values("K_NOP K_GEMM", of="kind", start=1)
 O_BF16, O_BFP16, O_RES = _H.values("O_BF16 O_BFP16 O_RES", of="out")
 GEMM = CMD.kind("gemm")
@@ -76,6 +76,6 @@ def source(*, win: str = "") -> str:
     from . import design as d
     assert win in ("",) + WINS, win
     macb, macf = _macs()
-    return _SRC.render(p=P, macb=macb, macf=macf, win=win, CMD_WORDS=CMD_WORDS, VEC_WORDS=VEC_WORDS, A_OBJ=d.A_OBJ,
-                       Q=d.Q, OCH=d.OCH, NO=d.NO, M_BF16=d.M_BF16, C_HALF=d.C_HALF, AB=d.AB,
-                       R2=d.L1["r2"], WS_COL=WS_COL, **consts())
+    return _SRC.render(p=P, macb=macb, macf=macf, win=win, CMD_WORDS=CMD_WORDS, VEC_WORDS=VEC_WORDS, Q=d.Q,
+                       OCH=d.OCH, M_BF16=d.M_BF16, C_HALF=d.C_HALF, AB=d.AB, R2=d.L1["r2"], WS_COL=WS_COL,
+                       **consts())

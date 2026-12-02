@@ -13,10 +13,9 @@ overlay's per-op gates.
 Core L1 (pinned, ``L1``; four 16 KB regions): the C tile (m <= 96 tokens x ``PASS`` 128 channels bf16, or x 64 fp32;
 its halves, the even and odd 16-channel blocks (fp32: the token halves), at the end of region 0 and the start of region
 1: the MAC alternates between them, so that a block's C stores and the next block's C loads never meet in one region),
-the stack,
-the output ring's two slots and the statistics record around it (regions 0, 1), the command workspace; A slot s and B
-slot s in opposite regions (A slot 0 + B slot 1 in region 2, A slot 1 + B slot 0 in region 3): a k-tile whose A and B
-are in slots of the same index reads them from two regions (the host keeps the parity with junk A objects:
+the stack, the output ring's two slots and the statistics record around it (regions 0, 1), the command workspace; A
+slot s and B slot s in opposite regions (A slot 0 + B slot 1 in region 2, A slot 1 + B slot 0 in region 3): a k-tile
+whose A and B are in slots of the same index reads them from two regions (the host keeps the parity with junk A objects:
 ``gemm.Gemm.junk``). A B slot is two halves of ``Q`` / 2 bytes, each its own BD and lock count (the chain: slot 0's
 halves, then slot 1's): a command, a header or a k-tile of 128 channels takes a whole slot, a GEMM of 64-channel passes
 a half per k-tile, alternating between the slots (``core``: so that its A and B are always in opposite regions).
@@ -119,7 +118,7 @@ class DitDesign(ArtcOperator):
 
     ENDPOINTS: ClassVar[dict[str, tuple[int, int]]] = {"D": (txn.MM2S, 0), "B": (txn.MM2S, 1), "O": (txn.S2MM, 0)}
 
-    def __init__(self, *, win: str = ""):
+    def __init__(self, *, win: str = "") -> None:
         """win: a region of the core program between event0 / event1 (counter windows: ``core.WINS``)."""
         super().__init__()
         self.win = win

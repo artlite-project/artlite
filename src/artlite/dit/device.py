@@ -17,7 +17,7 @@ from .seq import DitSeq, ShimTask
 class DitDevice(ImageStore):
     """The compiled design and its DDR images by name."""
 
-    def __init__(self, design: D.DitDesign | None = None):
+    def __init__(self, design: D.DitDesign | None = None) -> None:
         self.design = design or D.DitDesign()
         super().__init__(OverlayDevice(self.design))
         self.alloc("_nop", D.Q)
@@ -61,7 +61,7 @@ class Dispatch:
     """A dispatch under construction: GEMMs (``gemm``) into one transaction, the cores' A / B parity across them, a NOP
     command at the end where it is odd (every dispatch starts and ends even)."""
 
-    def __init__(self, npu: DitDevice, *, nr: int = 2, tile_writes: tuple = ()):
+    def __init__(self, npu: DitDevice, *, nr: int = 2, tile_writes: tuple = ()) -> None:
         self.npu, self.s, self.par = npu, DitSeq(nr=nr, tile_writes=tile_writes), [0]
 
     def gemm(self, g: G.Gemm, **addrs: object) -> None:

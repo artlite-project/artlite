@@ -40,6 +40,7 @@ from ..operators import bfp16 as _bfp16
 from ..operators.design import COLS, ROWS
 from ..txn import HardwareLimitError
 from ..vision.weights import Wt, as_wt
+from ..vision.weights.jobs import _runs
 from . import core as K
 from . import design as D
 from .seq import Area, DitSeq, ShimTask, Task
@@ -297,10 +298,10 @@ class Gemm:
         passes below a column's phase), the first pass's junk A objects."""
         nbr, nlo, junk0 = key
         w = np.zeros(D.Q // 4, np.int32)
-        w[[K.C_KIND, K.C_NBR, K.C_KPO, K.C_NPASS, K.C_NKT, K.C_OUT, K.C_F32, K.C_NRES, K.C_JUNK0, K.C_JUNK, K.C_HDR,
-           K.C_STATS, K.C_BIAS, K.C_NBW, K.C_NKB, K.C_PART, K.C_NBRLO]] = (
-            K.K_GEMM, nbr, self.kpo, self.npass, self.nkt, OUT_CODE[self.out], self.f32, self.nres(nbr), junk0,
-            self.junk(nbr), int(self.hdr), self.stats, self.bias, self.nbw, self.nkb, self.part, nlo)
+        w[[K.C_KIND, K.C_NBR, K.C_KPO, K.C_NPASS, K.C_NKT, K.C_OUT, K.C_F32, K.C_JUNK0, K.C_JUNK, K.C_HDR, K.C_STATS,
+           K.C_BIAS, K.C_NBW, K.C_NKB, K.C_PART, K.C_NBRLO]] = (
+            K.K_GEMM, nbr, self.kpo, self.npass, self.nkt, OUT_CODE[self.out], self.f32, junk0, self.junk(nbr),
+            int(self.hdr), self.stats, self.bias, self.nbw, self.nkb, self.part, nlo)
         w[K.C_WALKS:K.C_WALKS + 21] = walks(self.f32, nbr)
         w[K.C_PHASE:K.C_PHASE + COLS] = self.phase
         return w.view(np.uint8)
@@ -333,7 +334,6 @@ class Gemm:
         w = as_wt(w)
         kw = w.shape[1] * w.inner
         assert w.shape[0] == self.N and kw <= self.K, (w.shape, self.N, self.K)
-        from ..vision.weights.jobs import _runs
 
         def runs(p: object, cols: np.ndarray) -> np.ndarray:  # (a part's runs over the slots' columns: W's or -1)
             return _runs(np.where((cols >= 0) & (cols < kw), p.cols[np.clip(cols, 0, kw - 1)], -1))

@@ -84,7 +84,7 @@ def check_mem_bd(bd: dict) -> None:
 
 @dataclass
 class _Queue:
-    """A channel's pushes (their count), how many are known started and complete (from the polls of its status)."""
+    """A channel's pushes (their count) and how many of them are known complete (from the polls of its status)."""
 
     n: int = 0
     done: int = 0
@@ -207,7 +207,8 @@ class DitSeq:
         if q.n - q.done >= txn.QUEUE_DEPTH:
             self._poll(key, ROOM)
 
-    def _pushed(self, key: tuple, op: int) -> tuple:
+    def _pushed(self, key: tuple) -> tuple:
+        """A push onto the channel ``key`` counted: its (queue key, push number)."""
         q = self._q[key]
         q.n += 1
         return key, q.n - 1
@@ -249,8 +250,8 @@ class DitSeq:
             kw["release"] = (txn.mem_lock(lk), v)
         return txn.mem_bd_words(**kw, next_bd=nxt)
 
-    def mem(self, col: int, d: int, ch: int, task: Task) -> tuple:
-        """Push a memtile task; returns its (queue key, push number)."""
+    def mem(self, col: int, d: int, ch: int, task: Task) -> None:
+        """Push a memtile task."""
         if not 1 <= task.repeat <= 256:
             raise HardwareLimitError(f"memtile task repeat {task.repeat}: 1 .. 256")
         key = (1, col, d, ch)
@@ -263,15 +264,14 @@ class DitSeq:
                 self.locks[col, bd["release"][0]] += bd["release"][1] * task.repeat
         self._slot(key)
         ids = self._mem_bds(col, ch, task)
-        op = self.t.mem_push(col, d, ch, ids[0], repeat=task.repeat)
-        ref = self._pushed(key, op)
+        self.t.mem_push(col, d, ch, ids[0], repeat=task.repeat)
+        ref = self._pushed(key)
         for b in ids:
             self._mem_user[col][b] = ref
-        return ref
 
     # -- shim
-    def shim(self, col: int, d: int, ch: int, task: ShimTask) -> tuple:
-        """Push a shim task (its chain on the channel's next BDs); returns its (queue key, push number)."""
+    def shim(self, col: int, d: int, ch: int, task: ShimTask) -> None:
+        """Push a shim task (its chain on the channel's next BDs)."""
         key = (0, col, d, ch)
         for bd in task.chain:
             if bd.get("dims") is not None and 1 in bd["dims"][:2]:
@@ -291,10 +291,9 @@ class DitSeq:
         for i, (b, bd) in enumerate(zip(ids, task.chain, strict=True)):
             self.t.shim_bd(col, b, next_bd=ids[i + 1] if i + 1 < n else None, **bd)
         self.t.shim_push(col, d, ch, ids[0], repeat=task.repeat)
-        ref = self._pushed(key, 0)
+        ref = self._pushed(key)
         for b in ids:
             self._shim_user[(col, b)] = ref
-        return ref
 
     def core(self, col: int, row: int, *, a: int = 0, b: int = 0, o: int = 0) -> None:
         """What core (col, row)'s commands take and give: a A objects, b B slots, o output chunks (``check``)."""
@@ -312,7 +311,8 @@ class DitSeq:
         for k in range(0, chunks, 256):
             key = (1, col, txn.S2MM, row)
             self._slot(key)
-            self._pushed(key, self.t.mem_push(col, txn.S2MM, row, D.PINNED[row][0], repeat=min(256, chunks - k)))
+            self.t.mem_push(col, txn.S2MM, row, D.PINNED[row][0], repeat=min(256, chunks - k))
+            self._pushed(key)
 
     def drain(self, col: int, chunks: int) -> None:
         """The column's next ``chunks`` chunks of every core row to shim S2MM 0, in rounds (``mode``)."""
@@ -325,7 +325,8 @@ class DitSeq:
         rounds = chunks * (2 if halves else 1)
         for k in range(0, rounds, 256):
             self._slot(key)
-            self._pushed(key, self.t.mem_push(col, txn.MM2S, 4, D.PINNED[4][0], repeat=min(256, rounds - k)))
+            self.t.mem_push(col, txn.MM2S, 4, D.PINNED[4][0], repeat=min(256, rounds - k))
+            self._pushed(key)
 
     def segments(self, g: int, words: int) -> None:
         """The next strips' segments: g of ``words`` words from address 0. Where they change, every send so far is
@@ -357,10 +358,6 @@ class DitSeq:
             key = (0, c, txn.S2MM, 0)
             if self._q[key].n > self._q[key].done:
                 self._poll(key, IDLE)
-
-    def wait(self, ref: tuple) -> None:
-        """Until a pushed task is complete."""
-        self._wait(*ref)
 
     def check(self) -> None:
         """Every flow's bytes in = its bytes out, every memtile lock back to its start (HardwareLimitError)."""

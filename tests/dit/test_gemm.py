@@ -138,7 +138,7 @@ def test_checks_refuse() -> None:
 # -- on the NPU
 
 @pytest.fixture(scope="module")
-def dit():
+def dit() -> object:
     from artlite.dit.device import DitDevice
 
     return DitDevice()
