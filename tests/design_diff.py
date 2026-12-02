@@ -115,6 +115,7 @@ class Asm:
 
         self.cmd = [*toolchain.clang_cmd_common(), f"--target={toolchain.AIE_TARGET}"]
         self.pch = build.compile_pch(clang_cmd=self.cmd)
+        self.pch_flags = build.PCH_FLAGS
         self.tmp = tempfile.mkdtemp(prefix="design_diff_")
 
     def __call__(self, dump: Dump, design: str) -> dict[str, list[str]] | str | None:
@@ -129,8 +130,8 @@ class Asm:
             src = os.path.join(self.tmp, f"{abs(hash(dump.path))}_{design}.cc")
             with open(src, "w") as f:
                 f.write(text)
-            r = subprocess.run([*self.cmd, "-include-pch", self.pch, "-S", src, "-o", src + ".s"], capture_output=True,
-                               text=True, check=False)
+            r = subprocess.run([*self.cmd, *self.pch_flags, "-include-pch", self.pch, "-S", src, "-o", src + ".s"],
+                               capture_output=True, text=True, check=False)
             if r.returncode:
                 return "compile failed: " + r.stderr[-300:]
             with open(src + ".s") as f:

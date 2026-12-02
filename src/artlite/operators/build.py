@@ -115,10 +115,15 @@ def buildable(spec: BuildSpec) -> bool:
     return spec.kind is not BuildKind.RTC or spec.profile_key == profile_key(profiling.get_config())
 
 
+# a precompiled header's input files checked by their contents where their modification times differ (by the times
+# alone, clang refuses a header a reinstall of the same toolchain wheel touched)
+PCH_FLAGS = ("-Xclang", "-fvalidate-ast-input-files-content")
+
+
 def compile_pch(*, clang_cmd: list[str]) -> str:
-    """The precompiled header of ``operators.h`` for ``clang_cmd`` (built once per command and headers). Its key keeps
-    the command's paths and the headers' modification times: clang takes a precompiled header only where its input
-    files have the path, size and time it was built from."""
+    """The precompiled header of ``operators.h`` for ``clang_cmd`` (built once per command and headers' contents). Built
+    and used with ``PCH_FLAGS``: clang then takes it where an input file's modification time changed but not its
+    contents (a reinstalled toolchain wheel's, a checked-out header's)."""
     pch_dir = cache.toolchain_dir("pch")
     os.makedirs(pch_dir, exist_ok=True)
 
@@ -132,9 +137,7 @@ def compile_pch(*, clang_cmd: list[str]) -> str:
             continue
         pch_cmd.append(arg)
 
-    # operators.h and the headers it includes (kernel_lib.h): contents and modification times
-    mtimes = [os.path.getmtime(p) for p in sorted(glob.glob(os.path.join(INCLUDE_DIR, "*.h")))]
-    pch_hash = toolchain.cache_key(*clang_cmd, headers_key(), mtimes)
+    pch_hash = toolchain.cache_key(*clang_cmd, headers_key())
     pch_path = os.path.join(pch_dir, f"{pch_hash}.pch")
     # Lock around the exists-check AND the write: a fast-path read of a
     # partially-written .pch from a parallel process crashes clang.
@@ -144,7 +147,7 @@ def compile_pch(*, clang_cmd: list[str]) -> str:
         else:
             tmp = os.path.join(pch_dir, f"{pch_hash}.tmp.pch")
             try:
-                toolchain.run([*pch_cmd, "-x", "c++-header", OPERATORS_H, "-o", tmp])
+                toolchain.run([*pch_cmd, *PCH_FLAGS, "-x", "c++-header", OPERATORS_H, "-o", tmp])
                 os.replace(tmp, pch_path)
             finally:
                 if os.path.exists(tmp):
@@ -183,7 +186,7 @@ def compile_kernel(
     # compile cached). The key's lock serializes the builds, so a killed one's leftovers are overwritten by the next.
     stem = os.path.join(work_dir, "kernel.tmp")
     try:
-        toolchain.run([*clang_cmd, "-fstack-usage", "-include-pch", operators_pch_path, "-c", src_path,
+        toolchain.run([*clang_cmd, "-fstack-usage", *PCH_FLAGS, "-include-pch", operators_pch_path, "-c", src_path,
                        "-o", stem + ".o"])
         if os.path.exists(stem + ".su"):
             os.replace(stem + ".su", os.path.join(work_dir, "kernel.su"))
