@@ -202,6 +202,8 @@ class Gemm:
             raise HardwareLimitError(f"a DiT GEMM of K {self.K}, N {self.N}: K a multiple of 64, N of {ROWS * D.PASS}")
         if self.out == Out.RES and not self.hdr:
             raise HardwareLimitError("the residual epilogue takes its gate and factors from a header")
+        if self.bias and not self.hdr:
+            raise HardwareLimitError("a bias comes from a header")
         if self.part and not (self.out == Out.RES and self.f32 and self.planes):
             raise HardwareLimitError("a K part's partial C: the fp32 residual epilogue of rows in planes")
         if self.stats and self.out != Out.RES:

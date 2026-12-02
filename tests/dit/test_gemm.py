@@ -144,11 +144,13 @@ def dit():
     return DitDevice()
 
 
-def mac(x: np.ndarray, w: np.ndarray, f32: bool) -> np.ndarray:
-    """The C tile of x W^T of the bfp16 operands: per 64-deep k-tile the fp32 products added to C, C rounded to bf16
-    after each (``f32``: never)."""
+def mac(x: np.ndarray, w: np.ndarray, f32: bool, bias: np.ndarray | None = None) -> np.ndarray:
+    """The C tile of x W^T of the bfp16 operands: C from bf16(bias) (or zeros), per 64-deep k-tile the fp32 products
+    added to C, C rounded to bf16 after each (``f32``: never)."""
     xb, wb = bfp16.values(x), bfp16.values(w)
     c = np.zeros((x.shape[0], w.shape[0]), np.float32)
+    if bias is not None:
+        c += bf(bias)
     for k0 in range(0, x.shape[1], 64):
         c = c + xb[:, k0:k0 + 64] @ wb[:, k0:k0 + 64].T
         if not f32:
@@ -156,13 +158,14 @@ def mac(x: np.ndarray, w: np.ndarray, f32: bool) -> np.ndarray:
     return c
 
 
-def reference(x: np.ndarray, w: np.ndarray, f32: bool) -> np.ndarray:
-    return bf(mac(x, w, f32))
+def reference(x: np.ndarray, w: np.ndarray, f32: bool, bias: np.ndarray | None = None) -> np.ndarray:
+    return bf(mac(x, w, f32, bias))
 
 
 CASES = {  # (strips of 6, 5 and 3 bands: one and two k-tiles an A object, junk bands; one pass; a strip of 2 bands, a
     # partial object; segments of one k-tile; fp32 C: 64-channel passes, strips of 4 and 2 bands, junk k-tiles; an A
-    # strip of 72 k-tiles, over a residual GEMM's areas in ``test_two_gemms``)
+    # strip of 72 k-tiles, over a residual GEMM's areas in ``test_two_gemms``; C from a bias, every pass, instead of the
+    # C tile the epilogues zero)
     "bf16-strips": {"M": 2000, "K": 3072, "N": 1024}, "bf16-fp32": {"M": 1000, "K": 512, "N": 2048, "f32": True},
     "bfp16": {"M": 1500, "K": 256, "N": 1536, "out": "bfp16"},
     "bfp16-fp32": {"M": 1500, "K": 320, "N": 1024, "out": "bfp16", "f32": True},
@@ -171,6 +174,8 @@ CASES = {  # (strips of 6, 5 and 3 bands: one and two k-tiles an A object, junk 
     "res-fp32": {"M": 700, "K": 1024, "N": 512, "out": "res", "f32": True},
     "res-3-bands": {"M": 384, "K": 1024, "N": 1024, "out": "res"},
     "fp32-long-k": {"M": 700, "K": 4608, "N": 512, "f32": True},
+    "bias": {"M": 1000, "K": 512, "N": 1024, "bias": True},
+    "bias-fp32": {"M": 700, "K": 320, "N": 512, "out": "bfp16", "f32": True, "bias": True},
 }
 
 
@@ -185,6 +190,7 @@ def operands(dit: object, g: G.Gemm, rng: np.random.Generator, tag: str = "") ->
     addrs = {"x": dit.address("x" + tag), "w": dit.weights("w" + tag, g, w), "cmd": dit.commands("cmd" + tag, g)}
     dit.alloc("y" + tag, g.y_bytes())
     addrs["y"] = dit.address("y" + tag)
+    hv = {}  # (the headers' vectors)
     if g.out == G.Out.RES:
         xr = (4 * rng.standard_normal((T, N))).astype(np.float32)
         gate, fac = rng.standard_normal(N).astype(np.float32), (1 + 0.1 * rng.standard_normal(N)).astype(np.float32)
@@ -192,10 +198,14 @@ def operands(dit: object, g: G.Gemm, rng: np.random.Generator, tag: str = "") ->
             dit.alloc(name + tag, n)
             addrs[name] = dit.address(name + tag)
         dit.write("res" + tag, G.xrows(xr))
-        dit.headers("w" + tag, g, gate=gate, fac=fac)
+        hv.update(gate=gate, fac=fac)
+    if g.bias:
+        hv["bias"] = rng.standard_normal(N).astype(np.float32)
+    if hv:
+        dit.headers("w" + tag, g, **hv)
 
     def check() -> None:
-        ref = reference(x, w, g.f32)
+        ref = reference(x, w, g.f32, hv.get("bias"))
         if g.out == G.Out.BF16:
             np.testing.assert_array_equal(G.from_xrows(dit.read("y" + tag, g.y_bytes()), T, N), ref)
             return
@@ -217,7 +227,7 @@ def operands(dit: object, g: G.Gemm, rng: np.random.Generator, tag: str = "") ->
 def gemm(case: str) -> G.Gemm:
     kw = CASES[case]
     res = kw.get("out") == "res"
-    return G.Gemm(**kw, hdr=res, stats=res)
+    return G.Gemm(**kw, hdr=res or kw.get("bias", False), stats=res)
 
 
 @pytest.mark.parametrize("case", CASES)

@@ -4,12 +4,14 @@ A command is one B slot: the header words ``C_*`` (the core copies the first ``C
 - ``K_NOP``: nothing (the host's parity filler);
 - ``K_GEMM``: C_NPASS passes of 128 output channels (C_F32: 64, the C tile fp32) for the column's tiles: a pass p below
   the column's phase (C_PHASE + the column, the word ``WS_COL`` of the workspace) is the last passes' of its previous
-  tile of C_NBRLO bands, the others are its tile's of C_NBR bands (m = 16 bands tokens; ``gemm.Gemm.phase``). Per pass: C_JUNK0 (the first pass) / C_JUNK (the others) junk A objects taken and given back (the
-  host's A / B parity: ``seq``), C_HDR header B slots (the pass's vectors: bias, gate, the next norm's factors, bf16
-  [3][128], copied to the workspace after the command words), the C tile := 0 or the bias (C_BIAS), per k-tile (C_NKT;
-  C_KPO of them an A object, C_NBW bands each: the first C_NBR the tile's) an A object and a B slot (C_F32: a B slot's
-  half, C_NKB halves a pass: the k-tiles and junk ones to a multiple of 4) -> the MAC (``gemm/mac.py``), then the
-  epilogue (C_OUT):
+  tile of C_NBRLO bands, the others are its tile's of C_NBR bands (m = 16 bands tokens; ``gemm.Gemm.phase``). Per pass:
+  C_JUNK0 (the first pass) / C_JUNK (the others) junk A objects taken and given back (the host's A / B parity: ``seq``),
+  C_HDR header B slots (the pass's vectors: bias, gate, the next norm's factors, bf16 [3][128], copied to the workspace
+  after the command words), the C tile := the bias (C_BIAS) or 0 (without a bias the epilogue zeroes each band once its
+  chunk is given, while the output slots drain, so that a pass of as many bands as the last one finds it zeroed; not in
+  a 64-channel ``O_RES``, whose bf16 values overlay the fp32 ones), per k-tile (C_NKT; C_KPO of them an A object, C_NBW
+  bands each: the first C_NBR the tile's) an A object and a B slot (C_F32: a B slot's half, C_NKB halves a pass: the
+  k-tiles and junk ones to a multiple of 4) -> the MAC (``gemm/mac.py``), then the epilogue (C_OUT):
   - ``O_BF16``: the C tile as bf16 row blocks, one output chunk each (two halves of 1152 B: [block 4][cb 2][token 8]
     [ch 8], the pass's channel 64 half + 16 block + 8 cb + ch, then 128 B of padding; C_F32: a band a chunk, its two
     row blocks of 64 channels the halves);
