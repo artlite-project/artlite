@@ -8,9 +8,9 @@ row's weights (its B stream: per pass ``hdr`` header slots, then the pass's k-ti
 
 DDR layouts (``panels`` / ``xrows`` and their inverses: the tests', the host's boundaries):
 - panels (a GEMM's A, an ``O_BFP16`` output): bfp16 [band][k-step C / 8][half 2][8 tokens][9 B];
-- rows (bf16: the residual stream, an ``O_BF16`` output): [row block (8 tokens)][pass C / 128][``OCH``]: a chunk's
-  2048 B are [h 2][block 4][cb 2][token 8][ch 8] (the pass's channel 16 (2 block + h) + 8 cb + ch), then 256 B of
-  padding;
+- rows (bf16: the residual stream, an ``O_BF16`` output): [row block (8 tokens)][pass C / 128][``OCH``]: a chunk is
+  two halves of 1152 B, each [block 4][cb 2][token 8][ch 8] (the pass's channel 64 half + 16 block + 8 cb + ch: 64
+  channels' 1 KB in a row), then 128 B of padding;
 - statistics (``stats``): per tile (strip-major, column-minor) [core row 4][``OCH``]: the tile's tokens' fp32 sums of
   x'^2 over the row's channels first.
 - weights of core row r (``weights``): [pass][hdr header slots | k-tile slots], a slot [16-channel block 8][k-step 8]
@@ -64,18 +64,18 @@ def from_panels(b: np.ndarray, tokens: int, c: int) -> np.ndarray:
 def xrows(x: np.ndarray) -> np.ndarray:
     """(tokens, C) -> bf16 rows [rb][C / 128][OCH] (bytes; tokens a multiple of 8, C of 128)."""
     t, c = x.shape
-    v = np.asarray(x, np.float32).astype(bfloat16).reshape(t // 8, 8, c // 128, 4, 2, 2, 8)  # rb tok p blk h cb ch
-    v = np.ascontiguousarray(v.transpose(0, 2, 4, 3, 5, 1, 6)).reshape(t // 8, c // 128, -1)  # rb p h blk cb tok ch
-    out = np.zeros((t // 8, c // 128, D.OCH), np.uint8)
-    out[..., :D.RB_BYTES] = v.view(np.uint8)
+    v = np.asarray(x, np.float32).astype(bfloat16).reshape(t // 8, 8, c // 128, 2, 4, 2, 8)  # rb tok p hc blk cb ch
+    v = np.ascontiguousarray(v.transpose(0, 2, 3, 4, 5, 1, 6)).reshape(t // 8, c // 128, 2, -1)  # rb p hc blk cb tok ch
+    out = np.zeros((t // 8, c // 128, 2, D.OCH // 2), np.uint8)
+    out[..., :D.RB_BYTES // 2] = v.view(np.uint8)
     return out.reshape(-1)
 
 
 def from_xrows(b: np.ndarray, tokens: int, c: int) -> np.ndarray:
-    raw = np.asarray(b, np.uint8)[:tokens // 8 * c // 128 * D.OCH].reshape(tokens // 8, c // 128, D.OCH)
-    v = np.ascontiguousarray(raw[..., :D.RB_BYTES]).view(bfloat16).astype(np.float32)
-    v = v.reshape(tokens // 8, c // 128, 2, 4, 2, 8, 8)  # rb p h blk cb tok ch
-    return np.ascontiguousarray(v.transpose(0, 5, 1, 3, 2, 4, 6)).reshape(tokens, c)
+    raw = np.asarray(b, np.uint8)[:tokens // 8 * c // 128 * D.OCH].reshape(tokens // 8, c // 128, 2, D.OCH // 2)
+    v = np.ascontiguousarray(raw[..., :D.RB_BYTES // 2]).view(bfloat16).astype(np.float32)
+    v = v.reshape(tokens // 8, c // 128, 2, 4, 2, 8, 8)  # rb p hc blk cb tok ch
+    return np.ascontiguousarray(v.transpose(0, 5, 1, 2, 3, 4, 6)).reshape(tokens, c)
 
 
 def header(bias: np.ndarray | None = None, gate: np.ndarray | None = None, fac: np.ndarray | None = None) -> np.ndarray:

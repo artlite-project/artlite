@@ -38,9 +38,10 @@ def test_layouts() -> None:
     # (panels: band 1's k-step 3, half 1 is tokens 24 .. 31, channels 24 .. 31)
     raw = G.panels(x).reshape(4, 32, 2, 8, 9)
     np.testing.assert_array_equal(bfp16.block_values(raw[1, 3, 1]), bfp16.values(x[24:32, 24:32]))
-    # (rows: row block 2's pass 1, channel 16 (2 block + h) + 8 cb + ch at [h][block][cb][token][ch])
-    rows = G.xrows(x).reshape(8, 2, D.OCH)[2, 1, :D.RB_BYTES].view(bfloat16).astype(np.float32).reshape(2, 4, 2, 8, 8)
-    assert rows[1, 2, 0, 5, 3] == bf(x[16 + 5, 128 + 16 * 5 + 3])
+    # (rows: row block 2's pass 1, channel 64 half + 16 block + 8 cb + ch at [half][block][cb][token][ch], a half
+    # 1152 B)
+    rows = G.xrows(x).reshape(8, 2, 2, D.OCH // 2)[2, 1, :, :D.RB_BYTES // 2].copy().view(bfloat16)
+    assert float(rows.reshape(2, 4, 2, 8, 8)[1, 1, 1, 5, 3]) == bf(x[16 + 5, 128 + 64 + 16 + 8 + 3])
     h = G.header(gate=np.arange(128), fac=np.ones(128))
     assert h.size == D.Q and not h[:256].any() and h[256:512].view(bfloat16)[7] == 7
 

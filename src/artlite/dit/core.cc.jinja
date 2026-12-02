@@ -45,6 +45,9 @@ inline __attribute__((always_inline)) aie::vector<bfloat16, 64> {{ p }}_sub(cons
                      aie::accum<accfloat, 32>(aie::load_v<32>(c + 32)).template to_vector<bfloat16>());
 }
 
+// a rows chunk's offset (elements) of C block j's two 16-channel blocks (j's half-chunk 1152 B apart, 512 B in it)
+inline __attribute__((always_inline)) constexpr int {{ p }}_cj(int j) { return {{ OCH // 4 }} * (j >> 1) + 256 * (j & 1); }
+
 // the C halves' distance in elements
 inline __attribute__((always_inline)) constexpr int {{ p }}_ho(const bfloat16 *) { return {{ p }}_HB; }
 inline __attribute__((always_inline)) constexpr int {{ p }}_ho(const float *) { return {{ p }}_HF; }
@@ -139,7 +142,8 @@ __attribute__((noinline)) void {{ p }}_init(CT *__restrict c, const bfloat16 *__
   }
 }
 
-// O_BF16: the C tile's row blocks as bf16 chunks [h][block][cb][64] (a C half's row block: 512 values in a row)
+// O_BF16: the C tile's row blocks as bf16 chunks (``core``: a 64-channel half's blocks 1152 B apart; C half h's block j
+// is the chunk's block 2 j + h; a C half's row block: 512 values in a row)
 template <typename CT>
 __attribute__((noinline)) void {{ p }}_out_bf16({{ p }}_st &s, const CT *__restrict c, int nrb) {
   aie::set_rounding(aie::rounding_mode::conv_even);
@@ -147,10 +151,13 @@ __attribute__((noinline)) void {{ p }}_out_bf16({{ p }}_st &s, const CT *__restr
   for (int rb = 0; rb < nrb; rb++) {
     bfloat16 *d = (bfloat16 *){{ p }}_take_o(s);
     const CT *c0 = c + 512 * rb, *c1 = c0 + ho;
-    AIE_LOOP_MIN_ITERATION_COUNT(8)
-    for (int k = 0; k < 8; k++) {
-      aie::store_v(d + 64 * k, {{ p }}_sub(c0 + 64 * k));
-      aie::store_v(d + 512 + 64 * k, {{ p }}_sub(c1 + 64 * k));
+    AIE_LOOP_MIN_ITERATION_COUNT(4)
+    for (int j = 0; j < 4; j++) {
+      bfloat16 *dj = d + {{ p }}_cj(j);
+      aie::store_v(dj, {{ p }}_sub(c0 + 128 * j));
+      aie::store_v(dj + 64, {{ p }}_sub(c0 + 128 * j + 64));
+      aie::store_v(dj + 128, {{ p }}_sub(c1 + 128 * j));
+      aie::store_v(dj + 192, {{ p }}_sub(c1 + 128 * j + 64));
     }
     {{ p }}_give_o(s, (int32_t *)d);
   }
@@ -207,23 +214,23 @@ __attribute__((noinline)) void {{ p }}_out_res({{ p }}_st &s, bfloat16 *c, int n
     const bfloat16 *g = gate, *f = fac;
     AIE_LOOP_MIN_ITERATION_COUNT(4)
     for (int j = 0; j < 4; j++) {
+      const bfloat16 *__restrict xj = x + {{ p }}_cj(j);
+      bfloat16 *__restrict dj = d + {{ p }}_cj(j);
 #pragma unroll
       for (int i = 0; i < 4; i++) {
-        const int o = 512 * (i >> 1) + 64 * (i & 1), co = {{ p }}_HB * (i >> 1) + 64 * (i & 1);
-        aie::accum<accfloat, 64> acc(aie::load_v<64>(x + o));
+        const int o = 64 * i, co = {{ p }}_HB * (i >> 1) + 64 * (i & 1);  // (o: the chunk's block 2 j + i / 2, cb)
+        aie::accum<accfloat, 64> acc(aie::load_v<64>(xj + o));
         acc = aie::mac(acc, aie::load_v<64>(cp + co), {{ p }}_rep(g + 8 * i));
         const aie::vector<bfloat16, 64> v = acc.template to_vector<bfloat16>();
-        aie::store_v(d + o, v);
+        aie::store_v(dj + o, v);
         aie::store_v(cp + co, aie::mul(v, {{ p }}_rep(f + 8 * i)).template to_vector<bfloat16>());
         sq = aie::mac(sq, v, v);
       }
       cp += 128;
-      x += 128;
-      d += 128;
       g += 32;
       f += 32;
     }
-    {{ p }}_give_o(s, (int32_t *)(d - 512));
+    {{ p }}_give_o(s, (int32_t *)d);
     aie::store_v(rec + 8 * rb, aie::add(aie::load_v<8>(rec + 8 * rb), al::group8<false>(sq.template to_vector<float>())));
     if (++q == 3) {
       {{ p }}_give_a(s, a);
