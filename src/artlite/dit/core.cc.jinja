@@ -3,7 +3,7 @@
 
 struct {{ p }}_st {  // the static chains' positions (A, B slots, output slots)
   int32_t *a0, *a1, *b0, *b1, *o0, *o1;
-  int apos, bpos, opos;
+  int apos, bpos, opos;  // (apos, bpos adjacent: ``kts``)
 };
 
 namespace {
@@ -50,20 +50,61 @@ inline __attribute__((always_inline)) constexpr int {{ p }}_ho(const bfloat16 *)
 inline __attribute__((always_inline)) constexpr int {{ p }}_ho(const float *) { return {{ p }}_HF; }
 }  // namespace
 
-// (one k-tile into the C tile of nbr bands: bf16 / fp32, the MAC's walks pa (A), pb (B), pl (C))
-__attribute__((noinline)) void {{ p }}_ktb(const int32_t *__restrict a, const int32_t *__restrict b, bfloat16 *__restrict c, int nbr,
-                                      const dims_3d_t &pa, const dims_3d_t &pb, const dims_3d_t &pl) {
-  aie::set_rounding(aie::rounding_mode::conv_even);  // (the bf16 C after each k-tile)
+// one k-tile into the C tile of nbr bands: bf16 / fp32, the MAC's walks pa (A), pb (B), pl (C) (inlined: its __restrict
+// parameters keep the C stores apart from the next blocks' A / B loads)
+inline __attribute__((always_inline)) void {{ p }}_kt(const int32_t *__restrict a, const int32_t *__restrict b,
+                                                 bfloat16 *__restrict c, int nbr, const dims_3d_t &pa,
+                                                 const dims_3d_t &pb, const dims_3d_t &pl) {
   dims_3d_t patA = pa, patB = pb, patL = pl, patS = pl;
-  {{ p }}_macb<{{ M_BF16 }}, 128>((const bfp16ebs8 *)a, b, (const bfloat16 __aie_dm_resource_c *)c, (bfloat16 __aie_dm_resource_c *)c, nbr,
-                              patA, patB, patL, patS);
+  {{ p }}_macb<{{ M_BF16 }}, 128>((const bfp16ebs8 *)a, b, (const bfloat16 __aie_dm_resource_c *)c,
+                              (bfloat16 __aie_dm_resource_c *)c, nbr, patA, patB, patL, patS);
+}
+inline __attribute__((always_inline)) void {{ p }}_kt(const int32_t *__restrict a, const int32_t *__restrict b,
+                                                 float *__restrict c, int nbr, const dims_3d_t &pa,
+                                                 const dims_3d_t &pb, const dims_3d_t &pl) {
+  dims_3d_t patA = pa, patB = pb, patL = pl, patS = pl;
+  {{ p }}_macf<{{ M_F32 }}, 128>((const bfp16ebs8 *)a, b, (const float __aie_dm_resource_c *)c,
+                             (float __aie_dm_resource_c *)c, nbr, patA, patB, patL, patS);
 }
 
-__attribute__((noinline)) void {{ p }}_ktf(const int32_t *__restrict a, const int32_t *__restrict b, float *__restrict c, int nbr,
-                                      const dims_3d_t &pa, const dims_3d_t &pb, const dims_3d_t &pl) {
-  dims_3d_t patA = pa, patB = pb, patL = pl, patS = pl;
-  {{ p }}_macf<{{ M_F32 }}, 128>((const bfp16ebs8 *)a, b, (const float __aie_dm_resource_c *)c, (float __aie_dm_resource_c *)c, nbr,
-                             patA, patB, patL, patS);
+// a pass's nkt k-tiles into the C tile (bf16 / fp32 C): an A object per kpo k-tiles (akt words apart) in slots a0 / a1,
+// a B slot per k-tile in b0 / b1; pos: the A and B positions (``st``), advanced. The slots as __restrict parameters:
+// the MAC loop pipelines (an A / B slot chosen inside the loop does not let the scheduler move the next blocks'
+// loads past the C stores). (ev: the MAC windows' events)
+template <typename CT>
+__attribute__((noinline)) void {{ p }}_kts(int32_t *__restrict a0, int32_t *__restrict a1, int32_t *__restrict b0,
+                                      int32_t *__restrict b1, int *pos, CT *__restrict c, int nbr, int nkt, int kpo,
+                                      int akt, int ev, const dims_3d_t &pa, const dims_3d_t &pb,
+                                      const dims_3d_t &pl) {
+  if constexpr (sizeof(CT) == 2) aie::set_rounding(aie::rounding_mode::conv_even);  // (the bf16 C after each k-tile)
+  int apos = pos[0], bpos = pos[1], j = 0;
+  int32_t *a = a0;
+  for (int kt = 0; kt < nkt; kt++) {
+    if (j == 0) {
+      a = apos ? a1 : a0;
+      apos ^= 1;
+      acquire_greater_equal(a, {{ p }}_L_AA, 1);
+    }
+    int32_t *b = bpos ? b1 : b0;
+    bpos ^= 1;
+    acquire_greater_equal(b, {{ p }}_L_BB, 1);
+{% if win in ("mac", "macl") %}
+    if (ev) event0();
+{% endif %}
+{% if win != "nomac" %}
+    {{ p }}_kt(a + akt * j, b, c, nbr, pa, pb, pl);
+{% endif %}
+{% if win in ("mac", "macl") %}
+    if (ev) event1();
+{% endif %}
+    release(b, {{ p }}_L_BF, 1);
+    if (++j == kpo || kt == nkt - 1) {  // (the last object's k-tiles: the rest is padding)
+      release(a, {{ p }}_L_AF, 1);
+      j = 0;
+    }
+  }
+  pos[0] = apos;
+  pos[1] = bpos;
 }
 
 // n (a multiple of 8, >= 16: a statistics record of m 16) words between 32-B aligned addresses
@@ -232,31 +273,17 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, int32_t *cb,
       {{ p }}_init<float>(cf, bias, 2 * nbr);
     else
       {{ p }}_init<bfloat16>(cbf, bias, 2 * nbr);
-    for (int kt = 0; kt < nkt; kt += kpo) {
-      int32_t *a = {{ p }}_take_a(s);
-      const int n = nkt - kt < kpo ? nkt - kt : kpo;  // (the last object's k-tiles: the rest is padding)
-      for (int j = 0; j < n; j++) {
-        int32_t *b = {{ p }}_take_b(s);
 {% if win == "mac" %}
-        event0();
+    const int ev = 1;
 {% elif win == "macl" %}
-        if (p == npass - 1) event0();
+    const int ev = p == npass - 1;
+{% else %}
+    const int ev = 0;
 {% endif %}
-{% if win != "nomac" %}
-        if (f32)
-          {{ p }}_ktf(a + akt * j, b, cf, nbr, pa, pb, pl);
-        else
-          {{ p }}_ktb(a + akt * j, b, cbf, nbr, pa, pb, pl);
-{% endif %}
-{% if win == "mac" %}
-        event1();
-{% elif win == "macl" %}
-        if (p == npass - 1) event1();
-{% endif %}
-        {{ p }}_give_b(s, b);
-      }
-      {{ p }}_give_a(s, a);
-    }
+    if (f32)
+      {{ p }}_kts<float>(s.a0, s.a1, s.b0, s.b1, &s.apos, cf, nbr, nkt, kpo, akt, ev, pa, pb, pl);
+    else
+      {{ p }}_kts<bfloat16>(s.a0, s.a1, s.b0, s.b1, &s.apos, cbf, nbr, nkt, kpo, akt, ev, pa, pb, pl);
 {% if win == "epi" %}
     event0();
 {% endif %}
