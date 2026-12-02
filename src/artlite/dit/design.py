@@ -77,29 +77,34 @@ assert all(v % 64 == 0 for v in (*L1.values(), *AB.values()))
 
 # memtile (per column, ``MEMTILE`` bytes): the A strip from 0 (``SEG`` segments of its k-tiles, each [band][k-step]
 # [half] panels: a segment of the next strip fills as soon as every core row's last pass has read it); the gate's
-# landing words at the top (``GATE``), the output rings below them (``OUT_RING``: per core row NR chunks), the residual
-# rings below those (``res_ring``: per core row one slot of a pass's n residual A objects, filled during the pass)
+# landing words at the top (``GATE``), the output rings below them (``out_ring``: per core row nr chunks, as deep as a
+# dispatch's GEMMs leave room for: a pass's outputs land there while the drain catches up), the residual rings below
+# those (``res_ring``: per core row one slot of a pass's n residual A objects, filled during the pass)
 MEMTILE = 512 * 1024
 GATE = MEMTILE - 64
-NR = 2  # chunks of an output ring
-OUT_RING = GATE - ROWS * NR * OCH
+NR_MAX = 8  # chunks of an output ring at most (``gemm.Gemm.max_nr``)
 SEG = 4  # segments of an A strip (fewer where the k-tiles do not divide: ``gemm.Gemm.seg``)
 
 
-def res_ring(n: int) -> int:
-    """The memtile address of the residual rings of n objects a row (below the output rings)."""
-    return OUT_RING - ROWS * n * A_OBJ
+def out_ring(nr: int) -> int:
+    """The memtile address of the output rings of nr chunks a row."""
+    return GATE - ROWS * nr * OCH
+
+
+def res_ring(n: int, nr: int) -> int:
+    """The memtile address of the residual rings of n objects a row (below the output rings of nr chunks)."""
+    return out_ring(nr) - ROWS * n * A_OBJ
 
 
 # memtile locks (per column). The A strip, per core row r: FULL r (its segments filled: a fill gives every row one, the
 # row's first pass of the strip takes one per segment), FREE r (its segments read: the row's last pass gives one per
 # segment); the gate (MM2S 5 looped back to S2MM 5, one word a BD) turns a segment's four FREEs into the fill's
-# FILL_OK and its FILL_DONE into the four FULLs. Per core row r its output ring's (OE r: slots empty, OF r: full) and
-# its residual slot's (RE r: empty, RF r: full)
+# FILL_OK and its FILL_DONE into the four FULLs. Per core row r its output ring's (OE r: slots empty, the ring's depth
+# at the start, OF r: full) and its residual slot's (RE r: empty, RF r: full)
 L_FULL, L_FREE, L_FILL_OK, L_FILL_DONE = 0, 4, 8, 9
 L_OE, L_OF, L_RE, L_RF = 10, 14, 18, 22
 MEM_LOCKS = {**{L_FULL + r: 0 for r in range(ROWS)}, **{L_FREE + r: SEG for r in range(ROWS)}, L_FILL_OK: 0,
-             L_FILL_DONE: 0, **{L_OE + r: NR for r in range(ROWS)}, **{L_OF + r: 0 for r in range(ROWS)},
+             L_FILL_DONE: 0, **{L_OF + r: 0 for r in range(ROWS)},
              **{L_RE + r: 1 for r in range(ROWS)}, **{L_RF + r: 0 for r in range(ROWS)}}
 
 # memtile BDs (even channels 0 - 23, odd 24 - 47): per channel a pinned BD or chain (the output rings': written at every

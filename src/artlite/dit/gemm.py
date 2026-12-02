@@ -170,11 +170,17 @@ class Gemm:
         self.nbr_max = D.M_F32 // 16 if self.f32 else D.M_BF16 // 16
         self.strips = strips(self.M, self.nbr_max)
         self.bands = sum(COLS * s.nbr for s in self.strips)
-        for s in self.strips:
-            top = D.res_ring(self.nres(s.nbr)) if self.out == Out.RES else D.OUT_RING
-            if self.strip_bytes(s.nbr) > top:
-                raise HardwareLimitError(f"an A strip of {self.kpo(s.nbr)[1]} bands x K {self.K}: "
-                                         f"{self.strip_bytes(s.nbr)} B past the memtile's {top} B before its rings")
+        if self.max_nr() < 2:
+            raise HardwareLimitError(f"a DiT GEMM of K {self.K}: its A strips and rings past the memtile")
+
+    def top(self, nbr: int, nr: int) -> int:
+        """The memtile bytes below the rings of a strip of tiles of nbr bands with output rings of nr chunks."""
+        return D.res_ring(self.nres(nbr), nr) if self.out == Out.RES else D.out_ring(nr)
+
+    def max_nr(self) -> int:
+        """The deepest output rings (chunks a core row, at most ``design.NR_MAX``) the memtile leaves room for."""
+        return max((nr for nr in range(1, D.NR_MAX + 1)
+                    if all(self.strip_bytes(s.nbr) <= self.top(s.nbr, nr) for s in self.strips)), default=0)
 
     @property
     def tokens(self) -> int:
@@ -278,6 +284,9 @@ class Gemm:
         The A strip in the memtile: ``seg`` segments of its k-tiles, segment g [band][k-tile of g][k-step][half]
         (``strip_bytes``); per segment the gate turns the four rows' FREEs into the fill and the fill into their FULLs;
         a row's first pass takes its FULL per segment, its last pass gives its FREE per segment."""
+        if s.nr > self.max_nr():
+            raise HardwareLimitError(f"output rings of {s.nr} chunks: this GEMM's strips leave room for "
+                                     f"{self.max_nr()}")
         kb = self.K // 8 * 144  # (a band's bytes of x)
         npr = self.N // D.PASS  # (the output's passes)
         cmds = []
@@ -328,7 +337,7 @@ class Gemm:
             for p in rounds:
                 for c in range(COLS):
                     for r in range(ROWS):
-                        rs = [{"addr": D.res_ring(nres) + r * nres * D.A_OBJ, "nwords": nres * D.A_OBJ // 4,
+                        rs = [{"addr": D.res_ring(nres, s.nr) + r * nres * D.A_OBJ, "nwords": nres * D.A_OBJ // 4,
                                "acquire": (D.L_RF + r, 1), "release": (D.L_RE + r, 1)}] if nres else []
                         if 0 < p < self.npass - 1:
                             s.mem(c, 1, r, Task([junk] * jp + [whole] + rs, repeat=self.npass - 2))
@@ -345,9 +354,9 @@ class Gemm:
                             s.mem(c, 1, r, Task(rs))
             for c in range(COLS):
                 if nres:  # (the passes' residual objects, a row's pass a slot: rbs 0 .. 3 nres - 1 of pass r npass + p)
-                    s.mem(c, 0, 4, Task([{"addr": D.res_ring(nres) + r * nres * D.A_OBJ, "nwords": nres * D.A_OBJ // 4,
-                                          "acquire": (D.L_RE + r, 1), "release": (D.L_RF + r, 1)} for r in range(ROWS)],
-                                        repeat=self.npass))
+                    s.mem(c, 0, 4, Task([{"addr": D.res_ring(nres, s.nr) + r * nres * D.A_OBJ,
+                                          "nwords": nres * D.A_OBJ // 4, "acquire": (D.L_RE + r, 1),
+                                          "release": (D.L_RF + r, 1)} for r in range(ROWS)], repeat=self.npass))
                     och = D.OCH // 4
                     s.shim(c, 1, 0, ShimTask([{"address": res + 2 * sp.tile(c) * npr * D.OCH,
                                                "nbytes": ROWS * 3 * nres * D.OCH,

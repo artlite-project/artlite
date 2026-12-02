@@ -115,7 +115,7 @@ def test_checks_refuse() -> None:
     with pytest.raises(HardwareLimitError, match="size 1"):
         DitSeq().mem(0, 1, 0, Task([{"addr": 0, "nwords": 288, "dims": [(288, 1), (1, 288)]}]))
     with pytest.raises(HardwareLimitError, match="past the memtile"):
-        DitSeq().mem(0, 1, 0, Task([{"addr": D.OUT_RING, "nwords": 1728, "iteration": (1728, 4)}]))
+        DitSeq().mem(0, 1, 0, Task([{"addr": D.out_ring(2), "nwords": 1728, "iteration": (1728, 4)}]))
 
 
 # -- on the NPU
@@ -172,7 +172,7 @@ def test_gemm(dit: object, case: str) -> None:
             addrs[name] = dit.address(name)
         dit.write("res", G.xrows(xr))
         dit.headers("w", g, gate=gate, fac=fac)
-    d = dit.seq()
+    d = dit.seq(nr=g.max_nr())
     d.gemm(g, **addrs)
     dit.run(d.transaction())
     ref = reference(x, w, g.f32)

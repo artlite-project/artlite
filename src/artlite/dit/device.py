@@ -49,8 +49,9 @@ class DitDevice(ImageStore):
                 vecs = (None if v is None else np.asarray(v)[ch] for v in (bias, gate, fac))
                 self.write(f"{name}_{r}", G.header(*vecs), p * (1 + g.nkt) * D.Q)
 
-    def seq(self, *, tile_writes: tuple = ()) -> Dispatch:
-        return Dispatch(self, tile_writes=tile_writes)
+    def seq(self, *, nr: int = 2, tile_writes: tuple = ()) -> Dispatch:
+        """A dispatch (nr: its output rings' chunks: ``gemm.Gemm.max_nr`` of its GEMMs)."""
+        return Dispatch(self, nr=nr, tile_writes=tile_writes)
 
     def run(self, tr: Transaction) -> None:
         self.dev.dispatch(tr)
@@ -60,8 +61,8 @@ class Dispatch:
     """A dispatch under construction: GEMMs (``gemm``) into one transaction, the cores' A / B parity across them, a NOP
     command at the end where it is odd (every dispatch starts and ends even)."""
 
-    def __init__(self, npu: DitDevice, *, tile_writes: tuple = ()):
-        self.npu, self.s, self.par = npu, DitSeq(tile_writes=tile_writes), [0]
+    def __init__(self, npu: DitDevice, *, nr: int = 2, tile_writes: tuple = ()):
+        self.npu, self.s, self.par = npu, DitSeq(nr=nr, tile_writes=tile_writes), [0]
 
     def gemm(self, g: G.Gemm, **addrs: object) -> None:
         g.issue(self.s, par=self.par, **addrs)

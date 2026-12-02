@@ -88,9 +88,12 @@ def status_register(key: tuple) -> int:
 class DitSeq:
     """A dispatch's transaction under construction (``mem`` / ``shim`` / ``finish``)."""
 
-    def __init__(self, *, tile_writes: tuple[tuple[int, int, int, int], ...] = ()) -> None:
-        """tile_writes: (column, row, register, value) words the transaction starts with (performance counters:
+    def __init__(self, *, nr: int = 2, tile_writes: tuple[tuple[int, int, int, int], ...] = ()) -> None:
+        """nr: the output rings' chunks (``gemm.Gemm.max_nr``: what the dispatch's GEMMs leave room for); tile_writes:
+        (column, row, register, value) words the transaction starts with (performance counters:
         ``npu_regs.window_counter_writes``)."""
+        assert 2 <= nr <= D.NR_MAX, nr
+        self.nr = nr
         self.t = txn.Txn()
         for col, row, reg, value in tile_writes:
             self.t.write32(txn.tile_address(col, row, reg), value)
@@ -106,10 +109,11 @@ class DitSeq:
         self.locks: dict[tuple[int, int], int] = collections.Counter()  # (col, lock) -> net releases
         self.seg = D.SEG  # (the A strips' segments: the FREE locks' count between GEMMs)
         for c in range(COLS):
-            for lk, v in D.MEM_LOCKS.items():  # (every ring empty, the strip free)
+            # (every ring empty, the strip free)
+            for lk, v in {**D.MEM_LOCKS, **{D.L_OE + r: nr for r in range(4)}}.items():
                 self.t.lock_set(c, 1, lk, v)
             for r in range(4):  # (the output rings: S2MM r's receive BD, MM2S 4's drain chain over the rows)
-                ring = {"addr": D.OUT_RING + r * D.NR * D.OCH, "nwords": D.OCH // 4, "iteration": (D.OCH // 4, D.NR)}
+                ring = {"addr": D.out_ring(nr) + r * nr * D.OCH, "nwords": D.OCH // 4, "iteration": (D.OCH // 4, nr)}
                 self.t.mem_bd(c, D.PINNED[r][0], txn.mem_bd_words(**ring, acquire=(txn.mem_lock(D.L_OE + r), 1, True),
                                                                   release=(txn.mem_lock(D.L_OF + r), 1)))
                 nxt = D.PINNED[4][r + 1] if r + 1 < 4 else None
