@@ -32,6 +32,7 @@ _NAME = re.compile(r"\b__artlite_\w+")
 _TOKEN = re.compile(r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\w+|\s+|.""", re.DOTALL)
 _REST = re.compile(r"[ \t]*(//[^\n]*)?\n?")  # the rest of a line: blanks, a comment
 _HASH_SIGN = re.compile(r"[ \t]*#")  # (a directive, at the start of a line)
+_DEFINE = re.compile(r"[ \t]*#\s*define\s+(\w+)")  # (a directive token that defines a macro)
 _DIRECTIVE = re.compile(r"^[ \t]*#.*", re.DOTALL | re.MULTILINE)
 _HASH = 8  # hex digits of a name's hash
 _WRAPPERS = {"namespace": "namespace {", "C": 'extern "C" {'}
@@ -251,7 +252,7 @@ def split(text: str) -> list[Item]:
     for item in items:
         own = set(item.defines)
         item.refs = frozenset(_NAME.findall(item.text)) - own
-        m = re.match(r"(?:\s|//[^\n]*|/\*.*?\*/)*#\s*define\s+(\w+)", item.text, re.DOTALL)
+        m = _DEFINE.match(next((t.text for t in _tokens(item.text) if t.significant), ""))
         if m and not m.group(1).startswith(MARK):
             item.macro = m.group(1)
     return items

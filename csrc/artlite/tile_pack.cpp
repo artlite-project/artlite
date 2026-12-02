@@ -1171,6 +1171,7 @@ void pack_tiles(uint8_t* out, size_t out_size, const std::vector<PackBlock>& blo
           memory::stream_copy(col + (b.tile0 + rt / qg * (qg * (b.n_kc - 1) + 1) + m * (b.n_kc - 1)) * b.S, tile.get(), b.S);
         }
         for (int kc = 0; kc < b.n_kc - (b.qt ? 1 : 0); kc++) {
+          const size_t at = size_t(kc) * b.nsb * bb;  // (the chunk's first byte in a row)
           const bool tail = b.pair && kc == b.n_kc - 1;
           if (tail && odd) continue;  // (the pair's tail tile: its first row tile's)
           if (tail) {  // [this row tile's last nsb / 2 super-blocks | the next one's] per tile row
@@ -1179,8 +1180,8 @@ void pack_tiles(uint8_t* out, size_t out_size, const std::vector<PackBlock>& blo
             if (part->size() < size_t(b.R) * b.nsb * bb) part->assign(size_t(b.R) * b.nsb * bb, 0);
             for (int r = 0; r < b.R; r++) {
               uint8_t* p = part->data() + size_t(r) * b.nsb * bb;
-              std::memcpy(p, base[r] ? base[r] + kc * b.nsb * bb : kZeroRow, h * bb);
-              std::memcpy(p + h * bb, base2[r] ? base2[r] + kc * b.nsb * bb : kZeroRow, h * bb);
+              std::memcpy(p, base[r] ? base[r] + at : kZeroRow, h * bb);
+              std::memcpy(p + h * bb, base2[r] ? base2[r] + at : kZeroRow, h * bb);
               src[r] = p;
             }
             fi.pack(tile.get(), src, TileAux{lo, opt.iq1_masks}, b.R, b.nsb);
@@ -1188,7 +1189,7 @@ void pack_tiles(uint8_t* out, size_t out_size, const std::vector<PackBlock>& blo
             continue;
           }
           // (the chunk's bytes of a row: its super-blocks, a slice's last part of one)
-          const size_t have = std::min(kb - std::min(kb, kc * b.nsb * bb), size_t(b.nsb) * bb);
+          const size_t have = std::min(kb - std::min(kb, at), size_t(b.nsb) * bb);
           if ((have < b.nsb * bb || b.G > 1) && part->size() < size_t(b.R) * b.nsb * bb)
             part->assign(size_t(b.R) * b.nsb * bb, 0);
           for (int r = 0; r < b.R; r++) {
@@ -1203,10 +1204,10 @@ void pack_tiles(uint8_t* out, size_t out_size, const std::vector<PackBlock>& blo
             } else if (!base[r] || have == 0) {
               src[r] = kZeroRow;
             } else if (have == b.nsb * bb) {
-              src[r] = base[r] + kc * b.nsb * bb;
+              src[r] = base[r] + at;
             } else {
               uint8_t* p = part->data() + size_t(r) * b.nsb * bb;
-              std::memcpy(p, base[r] + kc * b.nsb * bb, have);
+              std::memcpy(p, base[r] + at, have);
               std::memset(p + have, 0, b.nsb * bb - have);
               src[r] = p;
             }
