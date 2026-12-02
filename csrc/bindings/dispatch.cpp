@@ -30,7 +30,7 @@ struct PyKernel {
 
 std::vector<std::reference_wrapper<shim_xdna::bo>> buffer_refs(const Buffers& data_bufs) {
   std::vector<std::reference_wrapper<shim_xdna::bo>> refs;
-  refs.reserve(nb::len(data_bufs));
+  refs.reserve(data_bufs.size());
   for (nb::handle b : data_bufs) refs.emplace_back(nb::cast<shim_xdna::bo&>(b));
   return refs;
 }

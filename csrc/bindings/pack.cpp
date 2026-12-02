@@ -38,7 +38,7 @@ void bind_pack(nb::module_& m) {
         using Rows = Array<const int64_t, 2>;
         using Raw = Array<const uint8_t, 2>;
         std::vector<artlite::PackBlock> bs;
-        bs.reserve(nb::len(blocks));
+        bs.reserve(blocks.size());
         for (nb::handle h : blocks) {
           auto t = nb::cast<nb::tuple>(h);
           if (t.size() != 14 && t.size() != 17 && t.size() != 19 && t.size() != 20)

@@ -175,11 +175,12 @@ namespace {
 struct EyeJob {
   std::vector<artlite::SlotTensor> tensors{{artlite::SlotSource::EYE, nullptr, 80, 64, 0, -1}};
   std::vector<int32_t> rows, runs{0, 64, 0, 1};  // (a run: first column, columns, source column, stride)
+  std::vector<float> rscales = std::vector<float>(80, 1.0f);  // (each row's own scale)
   std::vector<artlite::SlotPart> parts;
   std::vector<artlite::SlotJob> jobs;
   EyeJob(uint8_t* dst, int nkt = 1, bool hilo = false) {
     for (int i = 0; i < 80; i++) rows.push_back(i);
-    parts.push_back({0, 1.0f, rows.data(), runs.data(), 1});
+    parts.push_back({0, 1.0f, rows.data(), rscales.data(), runs.data(), 1});
     jobs.push_back({dst, 1, nkt, hilo, 0, 1});
   }
   void pack() const { artlite::pack_slots(tensors, parts, jobs, {}, 1); }
