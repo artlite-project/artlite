@@ -14,14 +14,15 @@ from artlite.operators import bfp16
 from artlite.txn import HardwareLimitError
 from artlite.vision.weights.jobs import job_arrays, pack_arrays
 
-# (the DiT's GEMMs at 1024² with CFG, M = 8320: qkv, o, up_gate, down; with a LoRA's 128 rank columns; small strips)
+# (the DiT's GEMMs at 1024² with CFG, M = 8320: qkv, o, up_gate, down's two K parts; with a LoRA's 128 rank columns;
+# small strips)
 SHAPES = {
     "qkv": {"M": 8320, "K": 3072, "N": 9216, "out": "bfp16"},
     "o": {"M": 8320, "K": 3072, "N": 3072, "out": "res", "hdr": True, "stats": True},
     "up_gate": {"M": 8320, "K": 3072, "N": 16384, "out": "bfp16"},
-    "down": {"M": 8320, "K": 8192, "N": 3072, "out": "res", "f32": True, "hdr": True, "stats": True},
+    "down-k1": {"M": 8320, "K": 4608, "N": 3072, "f32": True},
+    "down-k2": {"M": 8320, "K": 3584, "N": 3072, "out": "res", "f32": True, "hdr": True, "stats": True},
     "qkv-lora": {"M": 8320, "K": 3200, "N": 9216, "out": "bfp16"},
-    "down-lora": {"M": 8320, "K": 8320, "N": 3072, "out": "res", "f32": True, "hdr": True, "stats": True},
     "one-band": {"M": 100, "K": 128, "N": 512, "f32": True}, "one-k-tile": {"M": 256, "K": 64, "N": 512},
 }
 
@@ -47,34 +48,43 @@ def test_layouts() -> None:
 
 
 @pytest.mark.parametrize("m", [16, 100, 768, 1500, 8320, 16450])
-@pytest.mark.parametrize("nbr_max", [3, 6])
-def test_strips(m: int, nbr_max: int) -> None:
-    s = G.strips(m, nbr_max)
+@pytest.mark.parametrize(("nbr_max", "pairs"), [(3, False), (6, False), (6, True)])
+def test_strips(m: int, nbr_max: int, pairs: bool) -> None:
+    u = 2 if pairs else 1
+    s = G.strips(m, nbr_max, pairs=pairs)
     bands = [b for sp in s for c in range(8) for b in range(sp.tile(c), sp.tile(c) + sp.nbr)]
-    assert bands == list(range(len(bands))) and 16 * len(bands) >= m > 16 * (len(bands) - 8)
-    assert all(1 <= sp.nbr <= nbr_max for sp in s) and max(sp.nbr for sp in s) - min(sp.nbr for sp in s) <= 1
+    assert bands == list(range(len(bands))) and 16 * len(bands) >= m > 16 * (len(bands) - 8 * u)
+    assert all(u <= sp.nbr <= nbr_max and sp.nbr % u == 0 for sp in s)
+    assert max(sp.nbr for sp in s) - min(sp.nbr for sp in s) <= u
     assert len(s) == -(-m // (128 * nbr_max))
 
 
 def slot_ref(g: G.Gemm, w: np.ndarray, row: int) -> np.ndarray:
     """Core row ``row``'s weight image without its headers: per pass its k-tiles [16-row block 8][k-step 8][half 2][row
-    8][9 B] of bfp16 blocks (K padded to whole k-tiles)."""
-    ws = np.zeros((g.npass * D.PASS, g.K), np.float32)
+    8][9 B] of bfp16 blocks (K padded to whole k-tiles); fp32 C: the k-tiles [block 4] of the pass's 64 rows, the slots'
+    halves k-tiles 4 (j // 2) + j % 2 and that + 2 (K padded to the slots' k-tiles)."""
+    nk = g.nkb or g.nkt
+    ws = np.zeros((g.npass * g.pc, nk * D.KT), np.float32)
     ws[:, :w.shape[1]] = w[g.weight_rows(row)]
     b = bfp16.block_bytes(ws.reshape(ws.shape[0], -1, 8))
-    return b.reshape(g.npass, 8, 2, 8, g.nkt, 8, 9).transpose(0, 4, 1, 5, 2, 3, 6).reshape(g.npass, -1)
+    kt = b.reshape(g.npass, g.pc // 16, 2, 8, nk, 8, 9).transpose(0, 4, 1, 5, 2, 3, 6).reshape(g.npass, nk, -1)
+    if g.f32:
+        j = np.arange(g.nbs)
+        kt = kt[:, np.stack([4 * (j // 2) + j % 2, 4 * (j // 2) + j % 2 + 2], 1).reshape(-1)]
+    return kt.reshape(g.npass, -1)
 
 
 @pytest.mark.parametrize("hdr", [False, True])
-def test_weights(hdr: bool) -> None:
+@pytest.mark.parametrize("f32", [False, True])
+def test_weights(hdr: bool, f32: bool) -> None:
     """The native packer's 128-row passes (``Gemm.jobs``) bit for bit, a header slot before each pass untouched."""
-    g = G.Gemm(M=128, K=256, N=1024, hdr=hdr)  # (W: 200 columns, zero-padded to the k-tiles)
+    g = G.Gemm(M=128, K=320, N=1024, hdr=hdr, f32=f32)  # (W: 200 columns, zero-padded to the k-tiles)
     w = np.random.default_rng(1).standard_normal((1024, 200)).astype(np.float32)
     images = {f"w{r}": np.full(g.w_bytes(), 0xCC, np.uint8) for r in range(4)}
     jobs = g.jobs(w, [(f"w{r}", 0) for r in range(4)])
     pack_arrays(job_arrays(jobs, lambda n: (n, 0, images[n].size)), lambda n: images[n])
     for r in range(4):
-        img = images[f"w{r}"].reshape(g.npass, int(hdr) + g.nkt, D.Q)
+        img = images[f"w{r}"].reshape(g.npass, int(hdr) + g.nbs, D.Q)
         if hdr:
             assert (img[:, 0] == 0xCC).all()
         np.testing.assert_array_equal(img[:, int(hdr):].reshape(g.npass, -1), slot_ref(g, w, r))
@@ -141,9 +151,10 @@ def reference(x: np.ndarray, w: np.ndarray, f32: bool) -> np.ndarray:
 
 
 CASES = {  # (strips of 6, 5 and 3 bands: one and two k-tiles an A object, junk bands; one pass; a strip of 2 bands, a
-    # partial object; segments of one k-tile; fp32 C)
+    # partial object; segments of one k-tile; fp32 C: 64-channel passes, strips of 4 and 2 bands, junk k-tiles)
     "bf16-strips": {"M": 2000, "K": 3072, "N": 1024}, "bf16-fp32": {"M": 1000, "K": 512, "N": 2048, "f32": True},
     "bfp16": {"M": 1500, "K": 256, "N": 1536, "out": "bfp16"},
+    "bfp16-fp32": {"M": 1500, "K": 320, "N": 1024, "out": "bfp16", "f32": True},
     "bfp16-one-k-tile": {"M": 256, "K": 64, "N": 512, "out": "bfp16"},
     "res-bf16": {"M": 2000, "K": 3072, "N": 1024, "out": "res"},
     "res-fp32": {"M": 700, "K": 1024, "N": 512, "out": "res", "f32": True},
@@ -193,10 +204,11 @@ def test_gemm(dit: object, case: str) -> None:
                 np.testing.assert_allclose(st[si, c, :, :m], ss.T, rtol=2e-6)
 
 
-@pytest.mark.parametrize("pair", [("bf16-strips", "bf16-strips"), ("bf16-strips", "bf16-fp32")], ids=["same", "other"])
+@pytest.mark.parametrize("pair", [("bf16-strips", "bf16-strips"), ("bf16-strips", "bf16-fp32"),
+                                  ("bf16-fp32", "bf16-strips")], ids=["same", "other", "back"])
 def test_two_gemms(dit: object, pair: tuple[str, str]) -> None:
     """Two GEMMs in one dispatch: the second one's first strip fills behind the first one's last pass, or (other A
-    strip segments) after it."""
+    strip segments) after it; the drain from chunks to halves (64-channel passes) and back."""
     gs = [G.Gemm(**CASES[c]) for c in pair]
     rng = np.random.default_rng(7)
     d = dit.seq(nr=min(g.max_nr() for g in gs))

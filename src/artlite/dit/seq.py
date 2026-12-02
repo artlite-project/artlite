@@ -11,11 +11,13 @@ flow's bytes in equal its bytes out (the cores' side from ``core``: the A object
 commands take and give; every row's output chunks the drain's rounds), every memtile lock ends where it started (each
 BD run's acquires and releases), and every walk stays inside its memory with no dimension of size 1.
 
-Memtile BDs: the output rings' pinned ones (``design.PINNED``: written at the start, never moved: a ring's producer
-and consumer keep their iteration positions together), and per channel number a pool (``design.POOLS``): a BD that
+Memtile BDs: the output rings' pinned ones (``design.PINNED``: a ring's producer and consumer keep their iteration
+positions together; the rings' locks count halves of a chunk), and per channel number a pool (``design.POOLS``): a BD that
 holds a chain's BD (its words, its link included) is reused, else the pool's least recently used one is rewritten.
 Shim BDs: per channel a range (``SHIM_BDS``), a task's chain taking the next ones in turn (each BD's last task complete
-first).
+first). The drain takes a chunk of every row in turn, or (``drain``'s halves: a 64-channel pass's pieces) a half: where
+a column's drain changes between the two, its chain is rewritten after its last round (the queue idle) at the rings'
+positions; the receiving BDs stay.
 """
 
 import collections
@@ -108,17 +110,29 @@ class DitSeq:
         # col, row, "a" | "b" | "o")
         self.locks: dict[tuple[int, int], int] = collections.Counter()  # (col, lock) -> net releases
         self.seg: tuple[int, int] | None = None  # (the A strips' segments: count, words; ``segments``)
+        self._halves = [False] * COLS  # (per column: its drain chain's mode, the halves drained)
+        self._drained = [0] * COLS
         for c in range(COLS):
             # (every ring empty; the A strip's FREE locks: ``segments``)
-            for lk, v in {**D.MEM_LOCKS, **{D.L_OE + r: nr for r in range(4)}}.items():
+            for lk, v in {**D.MEM_LOCKS, **{D.L_OE + r: 2 * nr for r in range(4)}}.items():
                 self.t.lock_set(c, 1, lk, v)
             for r in range(4):  # (the output rings: S2MM r's receive BD, MM2S 4's drain chain over the rows)
                 ring = {"addr": D.out_ring(nr) + r * nr * D.OCH, "nwords": D.OCH // 4, "iteration": (D.OCH // 4, nr)}
-                self.t.mem_bd(c, D.PINNED[r][0], txn.mem_bd_words(**ring, acquire=(txn.mem_lock(D.L_OE + r), 1, True),
-                                                                  release=(txn.mem_lock(D.L_OF + r), 1)))
-                nxt = D.PINNED[4][r + 1] if r + 1 < 4 else None
-                self.t.mem_bd(c, D.PINNED[4][r], txn.mem_bd_words(**ring, acquire=(txn.mem_lock(D.L_OF + r), 1, True),
-                                                                  release=(txn.mem_lock(D.L_OE + r), 1), next_bd=nxt))
+                self.t.mem_bd(c, D.PINNED[r][0], txn.mem_bd_words(**ring, acquire=(txn.mem_lock(D.L_OE + r), 2, True),
+                                                                  release=(txn.mem_lock(D.L_OF + r), 2)))
+            self._drain_chain(c)
+
+    def _drain_chain(self, col: int) -> None:
+        """Write column col's drain chain (MM2S 4: a chunk, or half of one, of every row in turn) at the rings'
+        positions."""
+        h = 2 if self._halves[col] else 1
+        n = self.nr * h
+        for r in range(4):
+            nxt = D.PINNED[4][r + 1] if r + 1 < 4 else None
+            self.t.mem_bd(col, D.PINNED[4][r], txn.mem_bd_words(
+                addr=D.out_ring(self.nr) + r * self.nr * D.OCH, nwords=D.OCH // 4 // h, iteration=(D.OCH // 4 // h, n),
+                iteration_current=self._drained[col] * h // 2 % n, acquire=(txn.mem_lock(D.L_OF + r), 2 // h, True),
+                release=(txn.mem_lock(D.L_OE + r), 2 // h), next_bd=nxt))
 
     # -- completion: polls of the channels' status registers (a poll that never ends is a TDR the driver recovers
     # from, with the operation index of the poll; no task-complete tokens)
@@ -247,13 +261,21 @@ class DitSeq:
             self._slot(key)
             self._pushed(key, self.t.mem_push(col, txn.S2MM, row, D.PINNED[row][0], repeat=min(256, chunks - k)))
 
-    def drain(self, col: int, chunks: int) -> None:
-        """The column's next ``chunks`` rounds of the rings (a chunk of every core row in turn) to shim S2MM 0."""
+    def drain(self, col: int, chunks: int, *, halves: bool = False) -> None:
+        """The column's next ``chunks`` chunks of every core row to shim S2MM 0: in rounds of a chunk of every row in
+        turn, or (halves) of a half."""
         self.flows[("mem", col, txn.MM2S, 4)] += 4 * chunks * D.OCH
-        for k in range(0, chunks, 256):
-            key = (1, col, txn.MM2S, 4)
+        key = (1, col, txn.MM2S, 4)
+        if halves != self._halves[col]:
+            if self._q[key].n > self._q[key].done:
+                self._poll(key, IDLE)
+            self._halves[col] = halves
+            self._drain_chain(col)
+        self._drained[col] += 2 * chunks
+        rounds = chunks * (2 if halves else 1)
+        for k in range(0, rounds, 256):
             self._slot(key)
-            self._pushed(key, self.t.mem_push(col, txn.MM2S, 4, D.PINNED[4][0], repeat=min(256, chunks - k)))
+            self._pushed(key, self.t.mem_push(col, txn.MM2S, 4, D.PINNED[4][0], repeat=min(256, rounds - k)))
 
     def segments(self, g: int, words: int) -> None:
         """The next strips' segments: g of ``words`` words from address 0. Where they change, every send so far is

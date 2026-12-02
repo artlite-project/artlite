@@ -45,9 +45,9 @@ class DitDevice(ImageStore):
         assert g.hdr
         for r in range(ROWS):
             for p in range(g.npass):
-                ch = slice((r * g.npass + p) * D.PASS, (r * g.npass + p + 1) * D.PASS)
+                ch = slice((r * g.npass + p) * g.pc, (r * g.npass + p + 1) * g.pc)
                 vecs = (None if v is None else np.asarray(v)[ch] for v in (bias, gate, fac))
-                self.write(f"{name}_{r}", G.header(*vecs), p * (1 + g.nkt) * D.Q)
+                self.write(f"{name}_{r}", G.header(*vecs), p * (1 + g.nbs) * D.Q)
 
     def seq(self, *, nr: int = 2, tile_writes: tuple = ()) -> Dispatch:
         """A dispatch (nr: its output rings' chunks: ``gemm.Gemm.max_nr`` of its GEMMs)."""

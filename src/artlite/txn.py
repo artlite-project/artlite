@@ -266,10 +266,12 @@ def _s7(v: int) -> int:
 
 def mem_bd_words(*, addr: int, nwords: int, dims: list[tuple[int, int]] | None = None, base: int = MEM_OWN,
                  iteration: tuple[int, int] | None = None, acquire: tuple[int, int, bool] | None = None,
-                 release: tuple[int, int] | None = None, next_bd: int | None = None) -> list[int]:
+                 release: tuple[int, int] | None = None, next_bd: int | None = None,
+                 iteration_current: int = 0) -> list[int]:
     """A memory-tile BD's 8 words: ``nwords`` 32-bit words from byte ``addr`` of the memory ``base`` names; ``dims``
     innermost first as (size, stride) in words, d0..d2 with sizes (< 1024) and an optional (0, stride) d3; iteration
-    (step words, count <= 64): execution i of a repeated task starts at step * (i % count); acquire (lock, value,
+    (step words, count <= 64): execution i of the BD since it was written starts at step * ((iteration_current + i) %
+    count) (the count persists across tasks); acquire (lock, value,
     greater or equal: else equal), release (lock, value); next_bd: chain (the task runs it after this one)."""
     if not (addr % 4 == 0 and 0 <= addr < 1 << 19 and 0 < nwords < 1 << 17):
         raise HardwareLimitError(f"memory-tile BD: address {addr} (a word multiple below 2^19), {nwords} words "
@@ -295,7 +297,11 @@ def mem_bd_words(*, addr: int, nwords: int, dims: list[tuple[int, int]] | None =
         if not (0 < step <= 1 << 17 and count <= 64):
             raise HardwareLimitError(f"memory-tile BD iteration (step, count) = {iteration}: step 1 .. 2^17 words, "
                                  f"count <= 64")
-        w[6] = ((count - 1) << 17) | (step - 1)
+        if not 0 <= iteration_current < count:
+            raise HardwareLimitError(f"memory-tile BD iteration current {iteration_current}: 0 .. {count - 1}")
+        w[6] = iteration_current << 23 | ((count - 1) << 17) | (step - 1)
+    elif iteration_current:
+        raise HardwareLimitError("memory-tile BD iteration current without an iteration")
     w7 = 1 << 31
     if acquire is not None:
         lk, v, ge = acquire

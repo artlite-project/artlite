@@ -360,6 +360,10 @@ Silent wrong results:
 - `alignas()` does not work for `bfloat16` on AIE: use `__attribute__((aligned(64)))` (see NPU pitfalls in
   `docs/development.md`: 64-byte alignment of 128-byte loads).
 - `AIE_LOOP_IGNORE_MEM_DEPS` also drops the compiler's spill / reload ordering, so a spilling loop computes garbage.
+- **`acquire_greater_equal(lock, n)` with n = 0 is `acquire_equal(lock, 0)`** (it passes `-n`, and -0 is the
+  acquire-equal encoding): the core waits until the lock is empty, which a counting lock whose DMA keeps filling never
+  is (a hang). Where a count can be 0, use the conditional forms `acquire_greater_equal(lock, n, cond)` /
+  `release(lock, n, cond)` (the DiT's `_ktn`).
 - **A lock acquire before a call can land in the call's delay slots** (`jl p0` with `acq` in slot 4): the core then
   fetches the callee before the acquire completes. This is fatal when the wait is for that very code (pages written by
   control packets): the core runs stale code, and its fetch then blocks the writes. Put

@@ -10,9 +10,10 @@ a GEMM's A strip (the column's tokens over all of K, ``gemm``) and rings that re
 residuals from it, so its channels' tasks hand data over by their own locks (``MEM_LOCKS``) instead of the vision
 overlay's per-op gates.
 
-Core L1 (pinned, ``L1``; four 16 KB regions): the C tile (m tokens x ``PASS`` 128 channels: bf16 at m <= 96, fp32 at
-m <= 48; its halves, the even and odd 16-channel blocks, at the end of region 0 and the start of region 1: the MAC
-alternates between them, so that a block's C stores and the next block's C loads never meet in one region), the stack,
+Core L1 (pinned, ``L1``; four 16 KB regions): the C tile (m <= 96 tokens x ``PASS`` 128 channels bf16, or x 64 fp32;
+its halves, the even and odd 16-channel blocks (fp32: the token halves), at the end of region 0 and the start of region
+1: the MAC alternates between them, so that a block's C stores and the next block's C loads never meet in one region),
+the stack,
 the output ring's two slots and the statistics record around it (regions 0, 1), the command workspace; A slot s and B
 slot s in opposite regions (A slot 0 + B slot 1 in region 2, A slot 1 + B slot 0 in region 3): a k-tile whose A and B
 are in slots of the same index reads them from two regions (the host keeps the parity with junk A objects:
@@ -22,9 +23,9 @@ a half per k-tile, alternating between the slots (``core``: so that its A and B 
 
 Objects: an A object is ``A_OBJ`` bytes, 6 bands of 16 tokens x a k-tile of 64 (bfp16 panels [band][k-step 8][half
 2]): one k-tile at m 96, two at m 48; a B slot ``Q`` bytes, a k-tile of a pass's 128 output channels (bfp16 panels
-[16-channel block 8][k-step 8][half 2], ``gemm/mac.py``'s pop order); an output chunk ``OCH`` bytes: a band's bfp16
-panels of a pass (16 tokens x 128 channels), or a row block of the bf16 C tile (8 tokens x 128 channels, 2048 B, then
-256 B of padding).
+[16-channel block 8][k-step 8][half 2], ``gemm/mac.py``'s pop order; 64-channel passes: two k-tiles, one a half); an
+output chunk ``OCH`` bytes: a band's bfp16 panels of a pass (16 tokens x 128 channels), or a row block of the bf16 C
+tile (8 tokens x 128 channels, two 64-channel halves of 1024 B, each then 128 B of padding).
 """
 
 from typing import ClassVar
@@ -62,7 +63,7 @@ Q = PASS * KT * 9 // 8  # 9216 B: a B slot
 OCH = 16 * PASS * 9 // 8  # 2304 B: an output chunk
 RB_BYTES = 8 * PASS * 2  # 2048 B: a bf16 row block (8 tokens x 128 channels) in its chunk
 NO = 2  # output slots
-M_BF16, M_F32 = 96, 48  # the C tile's most tokens (bf16 / fp32)
+M_BF16 = 96  # the C tile's most tokens (bf16 x 128 channels, fp32 x 64)
 C_BYTES = M_BF16 * PASS * 2  # 24576 B
 C_HALF = C_BYTES // 2  # (the halves' distance)
 STACK = 1024

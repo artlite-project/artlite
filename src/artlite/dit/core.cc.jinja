@@ -53,8 +53,9 @@ inline __attribute__((always_inline)) constexpr int {{ p }}_ho(const bfloat16 *)
 inline __attribute__((always_inline)) constexpr int {{ p }}_ho(const float *) { return {{ p }}_HF; }
 }  // namespace
 
-// one k-tile into the C tile of nbr bands: bf16 / fp32, the MAC's walks pa (A), pb (B), pl (C) (inlined: its __restrict
-// parameters keep the C stores apart from the next blocks' A / B loads)
+// one k-tile into the C tile, the MAC's walks pa (A), pb (B), pl (C) (inlined: its __restrict parameters keep the C
+// stores apart from the next blocks' A / B loads): bf16 C of nbr bands x 128 channels, or fp32 C of 64-channel passes
+// (96 x 64 as the MAC's 48 x 128: nbr its bands, the tile's pairs)
 inline __attribute__((always_inline)) void {{ p }}_kt(const int32_t *__restrict a, const int32_t *__restrict b,
                                                  bfloat16 *__restrict c, int nbr, const dims_3d_t &pa,
                                                  const dims_3d_t &pb, const dims_3d_t &pl) {
@@ -66,20 +67,19 @@ inline __attribute__((always_inline)) void {{ p }}_kt(const int32_t *__restrict 
                                                  float *__restrict c, int nbr, const dims_3d_t &pa,
                                                  const dims_3d_t &pb, const dims_3d_t &pl) {
   dims_3d_t patA = pa, patB = pb, patL = pl, patS = pl;
-  {{ p }}_macf<{{ M_F32 }}, 128>((const bfp16ebs8 *)a, b, (const float __aie_dm_resource_c *)c,
-                             (float __aie_dm_resource_c *)c, nbr, patA, patB, patL, patS);
+  {{ p }}_macf<{{ M_BF16 // 2 }}, 128>((const bfp16ebs8 *)a, b, (const float __aie_dm_resource_c *)c,
+                                   (float __aie_dm_resource_c *)c, nbr, patA, patB, patL, patS);
 }
 
-// a pass's nkt k-tiles into the C tile (bf16 / fp32 C): an A object per kpo k-tiles (akt words apart) in slots a0 / a1,
-// a B slot per k-tile in b0 / b1; pos: the A and B positions (``st``), advanced. The slots as __restrict parameters:
-// the MAC loop pipelines (an A / B slot chosen inside the loop does not let the scheduler move the next blocks'
-// loads past the C stores). (ev: the MAC windows' events)
-template <typename CT>
+// a pass's nkt k-tiles into the bf16 C tile: an A object per kpo k-tiles (akt words apart) in slots a0 / a1, a B slot
+// per k-tile in b0 / b1; pos: the A and B positions (``st``), advanced. The slots as __restrict parameters: the MAC
+// loop pipelines (an A / B slot chosen inside the loop does not let the scheduler move the next blocks' loads past
+// the C stores). (ev: the MAC windows' events)
 __attribute__((noinline)) void {{ p }}_kts(int32_t *__restrict a0, int32_t *__restrict a1, int32_t *__restrict b0,
-                                      int32_t *__restrict b1, int *pos, CT *__restrict c, int nbr, int nkt, int kpo,
-                                      int akt, int ev, const dims_3d_t &pa, const dims_3d_t &pb,
+                                      int32_t *__restrict b1, int *pos, bfloat16 *__restrict c, int nbr, int nkt,
+                                      int kpo, int akt, int ev, const dims_3d_t &pa, const dims_3d_t &pb,
                                       const dims_3d_t &pl) {
-  if constexpr (sizeof(CT) == 2) aie::set_rounding(aie::rounding_mode::conv_even);  // (the bf16 C after each k-tile)
+  aie::set_rounding(aie::rounding_mode::conv_even);  // (the bf16 C after each k-tile)
   int apos = pos[0], bpos = pos[1], j = 0;
   int32_t *a = a0;
   for (int kt = 0; kt < nkt; kt++) {
@@ -110,6 +110,44 @@ __attribute__((noinline)) void {{ p }}_kts(int32_t *__restrict a0, int32_t *__re
   pos[1] = bpos;
 }
 
+// a 64-channel pass's k-tiles into the fp32 C tile (the B slots' halves, nkb of them: the k-tiles, then junk to a
+// multiple of 4): an A object per k-tile, a B slot's half per k-tile in fours (slot P's first half, the other slot's
+// first, P's second, the other's second), so that a k-tile's A and B halves are in opposite regions (the A parity: the
+// B slot's); a half is given back where no later one of the four waits behind it in the B chain. nbm: the MAC's
+// bands (the tile's band pairs)
+__attribute__((noinline)) void {{ p }}_ktn(int32_t *__restrict a0, int32_t *__restrict a1, int32_t *__restrict b0,
+                                      int32_t *__restrict b1, int *pos, float *__restrict c, int nbm, int nkt,
+                                      int nkb, int ev, const dims_3d_t &pa, const dims_3d_t &pb, const dims_3d_t &pl) {
+  int apos = pos[0], kt = 0;
+  int32_t *bp = pos[1] ? b1 : b0, *bq = pos[1] ? b0 : b1;
+  // (k-tile i of four takes 1, 2 (P's second and the other's first), 0, 1 halves; gives 1, 0, 2, 1: the conditional
+  // forms, since an acquire_greater_equal of 0 is an acquire_equal of 0, a wait for an empty B chain)
+  for (; kt < nkt; kt++) {
+    const int i = kt & 3;
+    acquire_greater_equal(bp, {{ p }}_L_BB, 1 + (i == 1), i != 2);
+    int32_t *a = apos ? a1 : a0;
+    apos ^= 1;
+    acquire_greater_equal(a, {{ p }}_L_AA, 1);
+{% if win in ("mac", "macl") %}
+    if (ev) event0();
+{% endif %}
+{% if win != "nomac" %}
+    {{ p }}_kt(a, ((i & 1) ? bq : bp) + {{ Q // 8 }} * (i >> 1), c, nbm, pa, pb, pl);
+{% endif %}
+{% if win in ("mac", "macl") %}
+    if (ev) event1();
+{% endif %}
+    release(a, {{ p }}_L_AF, 1);
+    release(bp, {{ p }}_L_BF, 1 + (i == 2), i != 1);
+  }
+  for (; kt < nkb; kt++) {  // (the junk halves)
+    const int i = kt & 3;
+    acquire_greater_equal(bp, {{ p }}_L_BB, 1 + (i == 1), i != 2);
+    release(bp, {{ p }}_L_BF, 1 + (i == 2), i != 1);
+  }
+  pos[0] = apos;  // (B: nkb / 2 slots, an even count)
+}
+
 // n (a multiple of 8, >= 16: a statistics record of m 16) words between 32-B aligned addresses
 __attribute__((noinline)) void {{ p }}_copy8(const int32_t *__restrict s, int32_t *__restrict d, int n) {
   AIE_LOOP_MIN_ITERATION_COUNT(2)
@@ -120,14 +158,15 @@ __attribute__((noinline)) void {{ p }}_copy8(const int32_t *__restrict s, int32_
   }
 }
 
-// C := the pass's bias (bf16 [128]) or zeros, nrb row blocks: sub-block (h, block, cb) holds channels 8 (2 (2 block + h)
-// + cb) ..
+// C := the pass's bias (bf16 [128]) or zeros, nrb row blocks a half: sub-block (h, block, cb) holds channels 8 (2 (2
+// block + h) + cb) .. of a bf16 C, 8 (2 block + cb) .. of an fp32 C (64-channel passes: the halves are token halves)
 template <typename CT>
 __attribute__((noinline)) void {{ p }}_init(CT *__restrict c, const bfloat16 *__restrict bias, int nrb) {
   constexpr int ho = {{ p }}_ho((const CT *)nullptr);
   for (int k = 0; k < 16; k++) {  // (k = 8 h + 2 block + cb)
     const int h = k >> 3, blk = (k >> 1) & 3, cb = k & 1;
-    const aie::vector<bfloat16, 64> b = bias ? {{ p }}_rep(bias + 8 * (2 * (2 * blk + h) + cb)) : aie::zeros<bfloat16, 64>();
+    const int ch = sizeof(CT) == 2 ? 8 * (2 * (2 * blk + h) + cb) : 8 * (2 * blk + cb);
+    const aie::vector<bfloat16, 64> b = bias ? {{ p }}_rep(bias + ch) : aie::zeros<bfloat16, 64>();
     CT *p = c + h * ho + 128 * blk + 64 * cb;
     AIE_LOOP_MIN_ITERATION_COUNT(2)
     for (int rb = 0; rb < nrb; rb++) {
@@ -144,13 +183,10 @@ __attribute__((noinline)) void {{ p }}_init(CT *__restrict c, const bfloat16 *__
 
 // O_BF16: the C tile's row blocks as bf16 chunks (``core``: a 64-channel half's blocks 1152 B apart; C half h's block j
 // is the chunk's block 2 j + h; a C half's row block: 512 values in a row)
-template <typename CT>
-__attribute__((noinline)) void {{ p }}_out_bf16({{ p }}_st &s, const CT *__restrict c, int nrb) {
-  aie::set_rounding(aie::rounding_mode::conv_even);
-  constexpr int ho = {{ p }}_ho((const CT *)nullptr);
+__attribute__((noinline)) void {{ p }}_out_bf16({{ p }}_st &s, const bfloat16 *__restrict c, int nrb) {
   for (int rb = 0; rb < nrb; rb++) {
     bfloat16 *d = (bfloat16 *){{ p }}_take_o(s);
-    const CT *c0 = c + 512 * rb, *c1 = c0 + ho;
+    const bfloat16 *c0 = c + 512 * rb, *c1 = c0 + {{ p }}_HB;
     AIE_LOOP_MIN_ITERATION_COUNT(4)
     for (int j = 0; j < 4; j++) {
       bfloat16 *dj = d + {{ p }}_cj(j);
@@ -165,19 +201,17 @@ __attribute__((noinline)) void {{ p }}_out_bf16({{ p }}_st &s, const CT *__restr
 
 // O_BFP16: the C tile's bfp16 panels, a band a chunk [k-step 16][half 2]; k-step 4 j + i is block j of half i / 2, its
 // cb i % 2
-template <typename CT>
-__attribute__((noinline)) void {{ p }}_out_bfp16({{ p }}_st &s, const CT *__restrict c, int nbr) {
+__attribute__((noinline)) void {{ p }}_out_bfp16({{ p }}_st &s, const bfloat16 *__restrict c, int nbr) {
   aie::set_rounding(aie::rounding_mode::conv_even);
-  constexpr int ho = {{ p }}_ho((const CT *)nullptr);
   for (int b = 0; b < nbr; b++) {
     int32_t *o = {{ p }}_take_o(s);
     aie::block_vector_output_buffer_stream<bfp16ebs8, 64> out((bfp16ebs8 *)o);
-    const CT *p = c + 1024 * b;
+    const bfloat16 *p = c + 1024 * b;
     AIE_LOOP_MIN_ITERATION_COUNT(4)
     for (int j = 0; j < 4; j++) {
 #pragma unroll
       for (int i = 0; i < 4; i++) {
-        const CT *q = p + (i >> 1) * ho + 64 * (i & 1);
+        const bfloat16 *q = p + (i >> 1) * {{ p }}_HB + 64 * (i & 1);
         out << aie::accum<accfloat, 64>({{ p }}_sub(q)).template to_vector<bfp16ebs8>();
         out << aie::accum<accfloat, 64>({{ p }}_sub(q + 512)).template to_vector<bfp16ebs8>();
       }
@@ -187,14 +221,95 @@ __attribute__((noinline)) void {{ p }}_out_bfp16({{ p }}_st &s, const CT *__rest
   }
 }
 
-// the fp32 C tile of nrb row blocks -> bf16 in place (its bf16 layout: a row block's 1 KB at 1 KB rb in each half; rb's
-// bf16 values land below its fp32 ones, each read before it is written)
-__attribute__((noinline)) void {{ p }}_f2b(float *c, int nrb) {
+// 64-channel passes (fp32 C of nbr bands: band q in half q / (nbr / 2), at 1024 values q % (nbr / 2) there; a row block
+// [block 4][cb 2][64], the layout of a rows chunk's 64-channel half)
+template <typename CT>
+inline __attribute__((always_inline)) CT *{{ p }}_band(CT *c, int q, int nbr) {
+  const int h = nbr >> 1, up = q >= h;
+  return c + (up ? {{ p }}_ho((const CT *)nullptr) : 0) + 1024 * (q - (up ? h : 0));
+}
+
+// O_BF16 of a 64-channel pass: a band a chunk, its two row blocks the chunk's halves
+__attribute__((noinline)) void {{ p }}_out_bf16n({{ p }}_st &s, float *c, int nbr) {
   aie::set_rounding(aie::rounding_mode::conv_even);
-  bfloat16 *d = (bfloat16 *)c;
-  for (int h = 0; h < 2; h++)
-    for (int i = 0; i < 8 * nrb; i++)
-      aie::store_v(d + {{ p }}_HB * h + 64 * i, {{ p }}_sub(c + {{ p }}_HF * h + 64 * i));
+  for (int q = 0; q < nbr; q++) {
+    bfloat16 *d = (bfloat16 *){{ p }}_take_o(s);
+    const float *cq = {{ p }}_band(c, q, nbr);
+    for (int h = 0; h < 2; h++) {
+      bfloat16 *__restrict dh = d + {{ OCH // 4 }} * h;
+      const float *__restrict ch = cq + 512 * h;
+      AIE_LOOP_MIN_ITERATION_COUNT(8)
+      for (int i = 0; i < 8; i++) aie::store_v(dh + 64 * i, {{ p }}_sub(ch + 64 * i));
+    }
+    {{ p }}_give_o(s, (int32_t *)d);
+  }
+}
+
+// O_BFP16 of a 64-channel pass: two bands a chunk, each [k-step 8][half 2]; k-step i is block i / 2, its cb i % 2
+template <typename CT>
+__attribute__((noinline)) void {{ p }}_out_bfp16n({{ p }}_st &s, CT *c, int nbr) {
+  aie::set_rounding(aie::rounding_mode::conv_even);
+  for (int q = 0; q < nbr; q += 2) {
+    int32_t *o = {{ p }}_take_o(s);
+    aie::block_vector_output_buffer_stream<bfp16ebs8, 64> out((bfp16ebs8 *)o);
+    for (int b = q; b < q + 2; b++) {
+      const CT *__restrict p = {{ p }}_band(c, b, nbr);
+      AIE_LOOP_MIN_ITERATION_COUNT(4)
+      for (int j = 0; j < 4; j++) {
+#pragma unroll
+        for (int i = 0; i < 2; i++) {
+          out << aie::accum<accfloat, 64>({{ p }}_sub(p + 64 * i)).template to_vector<bfp16ebs8>();
+          out << aie::accum<accfloat, 64>({{ p }}_sub(p + 512 + 64 * i)).template to_vector<bfp16ebs8>();
+        }
+        p += 128;
+      }
+    }
+    {{ p }}_give_o(s, o);
+  }
+}
+
+// O_RES of a 64-channel pass: per row block g (band g / 2) its residual piece x (with part: then its partial P, the
+// C's other K part: bf16 (C + P)), from the A objects (six pieces each), x' = bf16(x + bf16(C) gate) into a chunk (a
+// band's two row blocks), the sums of x'^2 into rec, bf16(x' times the factors) into the C tile's bf16 layout in place
+// (a half's row block u at 1 KB u: below its fp32 values, each sub-block's read before its store); then those as
+// O_BFP16 chunks
+template <int PART>
+__attribute__((noinline)) void {{ p }}_out_resn({{ p }}_st &s, float *c, int nbr, const bfloat16 *__restrict gate,
+                                           const bfloat16 *__restrict fac, float *__restrict rec) {
+  aie::set_rounding(aie::rounding_mode::conv_even);
+  bfloat16 *cb = (bfloat16 *)c;
+  constexpr int rpo = PART ? 3 : 6;  // (row blocks an A object)
+  int32_t *a = nullptr;
+  bfloat16 *d = nullptr;
+  int k = 0;
+  for (int g = 0; g < 2 * nbr; g++) {
+    if (k == 0) a = {{ p }}_take_a(s);
+    if (!(g & 1)) d = (bfloat16 *){{ p }}_take_o(s);
+    const bfloat16 *__restrict x = (const bfloat16 *)a + {{ OCH // 4 }} * (k << PART);
+    const bfloat16 *__restrict pp = x + {{ OCH // 4 }};
+    const float *cp = {{ p }}_band(c, g >> 1, nbr) + 512 * (g & 1);
+    bfloat16 *bp = {{ p }}_band(cb, g >> 1, nbr) + 512 * (g & 1);
+    bfloat16 *__restrict dd = d + {{ OCH // 4 }} * (g & 1);
+    aie::accum<accfloat, 64> sq = aie::zeros<accfloat, 64>();
+    AIE_LOOP_MIN_ITERATION_COUNT(8)
+    for (int i = 0; i < 8; i++) {  // (sub-block i: the pass's channels 8 i ..)
+      aie::accum<accfloat, 64> cc(aie::load_v<64>(cp + 64 * i));
+      if constexpr (PART) cc = aie::add(cc, aie::load_v<64>(pp + 64 * i));
+      aie::accum<accfloat, 64> acc(aie::load_v<64>(x + 64 * i));
+      acc = aie::mac(acc, cc.template to_vector<bfloat16>(), {{ p }}_rep(gate + 8 * i));
+      const aie::vector<bfloat16, 64> v = acc.template to_vector<bfloat16>();
+      aie::store_v(dd + 64 * i, v);
+      aie::store_v(bp + 64 * i, aie::mul(v, {{ p }}_rep(fac + 8 * i)).template to_vector<bfloat16>());
+      sq = aie::mac(sq, v, v);
+    }
+    aie::store_v(rec + 8 * g, aie::add(aie::load_v<8>(rec + 8 * g), al::group8<false>(sq.template to_vector<float>())));
+    if (g & 1) {{ p }}_give_o(s, (int32_t *)d);
+    if (++k == rpo || g == 2 * nbr - 1) {
+      {{ p }}_give_a(s, a);
+      k = 0;
+    }
+  }
+  {{ p }}_out_bfp16n<bfloat16>(s, cb, nbr);
 }
 
 // O_RES (a bf16 C tile): per row block rb, x' = bf16(x + C gate) (x: the residual chunks, three in an A object) as a
@@ -238,7 +353,7 @@ __attribute__((noinline)) void {{ p }}_out_res({{ p }}_st &s, bfloat16 *c, int n
     }
   }
   if (q) {{ p }}_give_a(s, a);
-  {{ p }}_out_bfp16<bfloat16>(s, c, nbr);
+  {{ p }}_out_bfp16(s, c, nbr);
 }
 
 // n A objects taken and given back (the host's parity fillers)
@@ -252,6 +367,7 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, int32_t *cb,
   event0();
 {% endif %}
   const int nbr = ws[{{ C_NBR }}], kpo = ws[{{ C_KPO }}], npass = ws[{{ C_NPASS }}], nkt = ws[{{ C_NKT }}];
+  const int nkb = ws[{{ C_NKB }}], part = ws[{{ C_PART }}];
   const int akt = {{ 8 * 36 }} * ws[{{ C_NBW }}];  // (an A object's k-tiles apart: its bands' panels)
   const int om = ws[{{ C_OUT }}], f32 = ws[{{ C_F32 }}], hdr = ws[{{ C_HDR }}], stats = ws[{{ C_STATS }}];
   const dims_3d_t &pa = *(const dims_3d_t *)(ws + {{ C_WALKS }}), &pb = *(const dims_3d_t *)(ws + {{ C_WALKS + 7 }});
@@ -277,7 +393,7 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, int32_t *cb,
       {{ p }}_give_b(s, b);
     }
     if (f32)
-      {{ p }}_init<float>(cf, bias, 2 * nbr);
+      {{ p }}_init<float>(cf, bias, nbr);
     else
       {{ p }}_init<bfloat16>(cbf, bias, 2 * nbr);
 {% if win == "mac" %}
@@ -288,18 +404,26 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, int32_t *cb,
     const int ev = 0;
 {% endif %}
     if (f32)
-      {{ p }}_kts<float>(s.a0, s.a1, s.b0, s.b1, &s.apos, cf, nbr, nkt, kpo, akt, ev, pa, pb, pl);
+      {{ p }}_ktn(s.a0, s.a1, s.b0, s.b1, &s.apos, cf, nbr >> 1, nkt, nkb, ev, pa, pb, pl);
     else
-      {{ p }}_kts<bfloat16>(s.a0, s.a1, s.b0, s.b1, &s.apos, cbf, nbr, nkt, kpo, akt, ev, pa, pb, pl);
+      {{ p }}_kts(s.a0, s.a1, s.b0, s.b1, &s.apos, cbf, nbr, nkt, kpo, akt, ev, pa, pb, pl);
 {% if win == "epi" %}
     event0();
 {% endif %}
-    if (om == {{ O_BF16 }}) {
-      if (f32) {{ p }}_out_bf16<float>(s, cf, 2 * nbr); else {{ p }}_out_bf16<bfloat16>(s, cbf, 2 * nbr);
+    if (f32) {
+      if (om == {{ O_BF16 }})
+        {{ p }}_out_bf16n(s, cf, nbr);
+      else if (om == {{ O_BFP16 }})
+        {{ p }}_out_bfp16n<float>(s, cf, nbr);
+      else if (part)
+        {{ p }}_out_resn<1>(s, cf, nbr, vec + 128, vec + 256, rec);
+      else
+        {{ p }}_out_resn<0>(s, cf, nbr, vec + 128, vec + 256, rec);
+    } else if (om == {{ O_BF16 }}) {
+      {{ p }}_out_bf16(s, cbf, 2 * nbr);
     } else if (om == {{ O_BFP16 }}) {
-      if (f32) {{ p }}_out_bfp16<float>(s, cf, nbr); else {{ p }}_out_bfp16<bfloat16>(s, cbf, nbr);
+      {{ p }}_out_bfp16(s, cbf, nbr);
     } else {
-      if (f32) {{ p }}_f2b(cf, 2 * nbr);
       {{ p }}_out_res(s, cbf, nbr, vec + 128, vec + 256, rec);
     }
 {% if win == "epi" %}
