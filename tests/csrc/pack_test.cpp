@@ -248,3 +248,37 @@ TEST(SlotPack, RefusesInconsistentJobs) {
     EXPECT_THROW(j.pack(), artlite::Error);
   }
 }
+
+// The DiT overlay's geometry (dit.gemm): 128-row passes (B slots of 9216 B), a header slot before each pass's k-tiles
+// (stride): the identity of 256 x 64 as 2 passes of one k-tile, every pass at dst + p 2 slots + one slot, the headers
+// untouched
+TEST(SlotPack, PassRowsAndStride) {
+  constexpr size_t kSlot = artlite::slot_bytes(128);
+  EXPECT_EQ(kSlot, 9216u);
+  EXPECT_EQ(artlite::slot_job_bytes(2, 1, 128, 2), 3u * kSlot);
+  auto buf = artlite::platform::aligned_buffer<uint8_t>(64, 4 * kSlot);
+  std::memset(buf.get(), 0xCC, 4 * kSlot);
+  std::vector<artlite::SlotTensor> tensors{{artlite::SlotSource::EYE, nullptr, 256, 64, 0, -1}};
+  std::vector<int32_t> rows(256), runs{0, 64, 0, 1};
+  for (int i = 0; i < 256; i++) rows[i] = i;
+  std::vector<float> rscales(256, 1.0f);
+  std::vector<artlite::SlotPart> parts{{0, 1.0f, rows.data(), rscales.data(), runs.data(), 1}};
+  std::vector<artlite::SlotJob> jobs{{buf.get() + kSlot, 2, 1, false, 0, 1, 128, 2}};
+  artlite::pack_slots(tensors, parts, jobs, {}, 1);
+  for (size_t i = 0; i < kSlot; i++) ASSERT_EQ(buf.get()[i], 0xCC) << i;  // (pass 0's header)
+  for (size_t i = 2 * kSlot; i < 3 * kSlot; i++) ASSERT_EQ(buf.get()[i], 0xCC) << i;  // (pass 1's header)
+  // (row i's block of columns 0 .. 7 at ((i / 16) 16 + (i / 8) % 2) 8 + i % 8: pass 1's row 0 (matrix row 128) holds
+  // the identity's 1 only in a block of columns 128 .., past this k-tile: zero; pass 0's row 0 its 1.0 first)
+  const uint8_t* p0 = buf.get() + kSlot;
+  EXPECT_EQ(p0[0], 127);
+  EXPECT_EQ(p0[1], 64);
+  const uint8_t* p1 = buf.get() + 3 * kSlot;
+  for (int j = 0; j < 9; j++) EXPECT_EQ(p1[j], 0) << j;
+  // (pass 0's row 127 (block 7, half 1, row 7) at ((7 16 + 1) 8 + 7) 9: zero (its 1 is past the k-tile's 64 columns))
+  for (int j = 0; j < 9; j++) EXPECT_EQ(p0[((7 * 16 + 1) * 8 + 7) * 9 + j], 0) << j;
+  jobs[0].rows = 80 + 8;  // (not a multiple of 16)
+  EXPECT_THROW(artlite::pack_slots(tensors, parts, jobs, {}, 1), artlite::Error);
+  jobs[0].rows = 128;
+  jobs[0].stride = 0;  // (no headers: the passes adjacent)
+  EXPECT_NO_THROW(artlite::pack_slots(tensors, parts, jobs, {}, 1));
+}

@@ -183,6 +183,13 @@ Walks:
 - A small-shape bring-up (`K == mtk`, one strip per fill) can be correct while the multi-window path (`K > mtk`)
   misdelivers. Verify layout changes at a shape with window refills, on the host first (`tests/dma_model.py`,
   `tests/gemm/test_dma.py`).
+- Host-built memtile BDs: give a contiguous walk as a linear BD and drop 1-dims (`vision.ops.common.dims`,
+  `dit.gemm.mdims`). The same contiguous transfers as dims (`[(288, 1), (6, 288)]` with an iteration,
+  `[(288, 1), (6, 288), (4, 1728)]`) hung the DMA and left the NPU's firmware dead (`smu cmd 4 failed`, `Access power
+  failed`: a reboot; a PCI remove and rescan of the device may recover it); as linear BDs they run. A push onto a full
+  task queue is dropped (aiecc polls `Task_Queue_Size` bit 22 before each shim push); wait for a channel by polling
+  its status register (memtile `0xA0660` / `0xA0680` + 4 ch, shim `txn.QUEUE_STATUS`) rather than by a task-complete
+  token: the hangs that killed the firmware waited on tokens, while TDRs inside polls have recovered.
 
 Links and FIFOs:
 - `cons().split` and `prod().join` offsets are in **elements**, not bytes.

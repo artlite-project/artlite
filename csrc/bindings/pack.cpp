@@ -229,9 +229,9 @@ void bind_pack(nb::module_& m) {
           x.row_bytes = rb;
           ts.push_back(x);
         }
-        if (parts.shape(1) != 4 || scales.shape(0) != parts.shape(0) || runs.shape(1) != 4 || jobs.shape(1) != 7 ||
+        if (parts.shape(1) != 4 || scales.shape(0) != parts.shape(0) || runs.shape(1) != 4 || jobs.shape(1) != 9 ||
             rscales.shape(0) != rows.shape(0))
-          throw artlite::Error("pack_slots: jobs (J, 7), parts (P, 4), scales (P,), rscales as rows, runs (R, 4)");
+          throw artlite::Error("pack_slots: jobs (J, 9), parts (P, 4), scales (P,), rscales as rows, runs (R, 4)");
         std::vector<artlite::SlotPart> ps;
         for (size_t i = 0; i < parts.shape(0); i++) {
           const int64_t* p = parts.data() + 4 * i;
@@ -243,27 +243,32 @@ void bind_pack(nb::module_& m) {
         }
         std::vector<artlite::SlotJob> js;
         for (size_t i = 0; i < jobs.shape(0); i++) {
-          const int64_t* j = jobs.data() + 7 * i;
-          const size_t bytes = artlite::slot_job_bytes(size_t(j[2]), size_t(j[3]));
+          const int64_t* j = jobs.data() + 9 * i;
+          if (j[7] <= 0 || j[7] % 16 || j[7] > artlite::kMaxPassRows || j[8] < 0 || (j[8] && j[8] < j[3]) || j[2] < 0 ||
+              j[3] < 0)
+            throw artlite::Error(std::format("pack_slots: job {}: {} passes of {} rows, {} k-tiles, stride {}", i, j[2],
+                                             j[7], j[3], j[8]));
+          const size_t bytes = artlite::slot_job_bytes(size_t(j[2]), size_t(j[3]), int(j[7]), size_t(j[8]));
           if (j[0] < 0 || size_t(j[0]) >= out.size() || j[1] < 0 || size_t(j[1]) + bytes > out[j[0]].second ||
               j[5] < 0 || j[6] < 0 || size_t(j[5] + j[6]) > ps.size())
             throw artlite::Error(std::format("pack_slots: job {}: {} B at {} of buffer {} ({} buffers), parts {} + {}",
                                              i, bytes, j[1], j[0], out.size(), j[5], j[6]));
           for (int64_t k = j[5]; k < j[5] + j[6]; k++)
-            if (parts.data()[4 * k + 1] + j[2] * artlite::kPassRows > int64_t(rows.shape(0)))
+            if (parts.data()[4 * k + 1] + j[2] * j[7] > int64_t(rows.shape(0)))
               throw artlite::Error(std::format("pack_slots: job {}: part {}: rows past the {} given", i, k, rows.shape(0)));
           js.push_back({out[j[0]].first + j[1], static_cast<int>(j[2]), static_cast<int>(j[3]), j[4] != 0,
-                        static_cast<int>(j[5]), static_cast<int>(j[6])});
+                        static_cast<int>(j[5]), static_cast<int>(j[6]), static_cast<int>(j[7]), static_cast<int>(j[8])});
         }
         nb::gil_scoped_release release_gil;
         artlite::pack_slots(ts, ps, js, fs, threads);
       },
       "dsts"_a.noconvert(), "tensors"_a, "jobs"_a, "parts"_a, "scales"_a, "rows"_a, "rscales"_a, "runs"_a,
       "files"_a.noconvert() = Files(), "threads"_a = 0,
-      "Pack the vision overlay's weight images (artlite::pack_slots, artlite.vision.weights): tensors (type \"F32\", "
-      "\"F16\", \"BF16\", \"Q8_0\" or \"EYE\", raw (rows, row bytes) uint8 or None for EYE, rows, cols, file: an index "
-      "into files or -1), jobs (J, 7) int64 [dst buffer, byte offset, passes, k-tiles, hilo, first part, parts], parts "
-      "(P, 4) int64 [tensor, first of its passes x 80 rows in rows (-1: a zero row) and rscales, first run, runs], "
+      "Pack the overlays' weight images (artlite::pack_slots, artlite.vision.weights, artlite.dit.gemm): tensors (type "
+      "\"F32\", \"F16\", \"BF16\", \"Q8_0\" or \"EYE\", raw (rows, row bytes) uint8 or None for EYE, rows, cols, file: an "
+      "index into files or -1), jobs (J, 9) int64 [dst buffer, byte offset, passes, k-tiles, hilo, first part, parts, a "
+      "pass's rows (80 vision, 128 DiT), slots from a pass to the next (0: its k-tiles)], parts "
+      "(P, 4) int64 [tensor, first of its passes x rows in rows (-1: a zero row) and rscales, first run, runs], "
       "scales (P,), rscales (as rows) float32: each row's own factor (times the part's scale in fp32), runs (R, 4) "
       "int32 [first column, columns, source column, stride]; files: (path, the caller's mapping of the whole file): their "
       "tensors through views of the packer's own, as pack_tiles; threads: 0 = one per physical core.");

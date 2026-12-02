@@ -2,6 +2,7 @@
 {% set r, s, t = 8, 8, 8 %}
 {% set ks = k // s %}
 {% set ct = "float" if f32 else "bfloat16" %}
+{% set crow = c_row if c_row else "N * " ~ r %}
 {% macro kstep(bfill) %}
 {#  B pops first on the fill k-steps (pops 0 and 8 trigger fifo_ld_fill), so the
     fill issues ahead of the A-stream ops: keeps RA from spilling on the C chain. #}
@@ -80,11 +81,11 @@ static inline __attribute__((always_inline)) void {{ name }}(
     MMUL acc0((aie::accum<accfloat, {{ r * t }}>(aie::load_v<{{ r * t }}>(pCld))));
     MMUL acc1((aie::accum<accfloat, {{ r * t }}>(aie::load_v<{{ r * t }}>(pCld + {{ r * t }}))));
 {% if c2_bank %}
-    MMUL acc2((aie::accum<accfloat, {{ r * t }}>(aie::load_v<{{ r * t }}>((const {{ ct }} __aie_dm_resource_{{ c2_bank }} *)(pCld + N * {{ r }})))));
-    MMUL acc3((aie::accum<accfloat, {{ r * t }}>(aie::load_v<{{ r * t }}>((const {{ ct }} __aie_dm_resource_{{ c2_bank }} *)(pCld + {{ r * t }} + N * {{ r }})))));
+    MMUL acc2((aie::accum<accfloat, {{ r * t }}>(aie::load_v<{{ r * t }}>((const {{ ct }} __aie_dm_resource_{{ c2_bank }} *)(pCld + {{ crow }})))));
+    MMUL acc3((aie::accum<accfloat, {{ r * t }}>(aie::load_v<{{ r * t }}>((const {{ ct }} __aie_dm_resource_{{ c2_bank }} *)(pCld + {{ r * t }} + {{ crow }})))));
 {% else %}
-    MMUL acc2((aie::accum<accfloat, {{ r * t }}>(aie::load_v<{{ r * t }}>(pCld + N * {{ r }}))));
-    MMUL acc3((aie::accum<accfloat, {{ r * t }}>(aie::load_v<{{ r * t }}>(pCld + {{ r * t }} + N * {{ r }}))));
+    MMUL acc2((aie::accum<accfloat, {{ r * t }}>(aie::load_v<{{ r * t }}>(pCld + {{ crow }}))));
+    MMUL acc3((aie::accum<accfloat, {{ r * t }}>(aie::load_v<{{ r * t }}>(pCld + {{ r * t }} + {{ crow }}))));
 {% endif %}
 {% endif %}
 {% for step in range(ks) %}
@@ -92,8 +93,8 @@ static inline __attribute__((always_inline)) void {{ name }}(
 {%- endfor %}
     aie::store_v(pCst, acc0.template to_vector<{{ ct }}>());
     aie::store_v(pCst + {{ r * t }}, acc1.template to_vector<{{ ct }}>());
-    aie::store_v(pCst + N * {{ r }}, acc2.template to_vector<{{ ct }}>());
-    aie::store_v(pCst + {{ r * t }} + N * {{ r }}, acc3.template to_vector<{{ ct }}>());
+    aie::store_v(pCst + {{ crow }}, acc2.template to_vector<{{ ct }}>());
+    aie::store_v(pCst + {{ r * t }} + {{ crow }}, acc3.template to_vector<{{ ct }}>());
 {% if pats %}
     a_stream.seek_byte(patA);
 {% else %}

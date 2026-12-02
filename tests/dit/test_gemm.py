@@ -1,0 +1,192 @@
+"""The DiT overlay's GEMM (``artlite.dit``): its layouts and strips, the weight images (``_native.pack_slots`` with
+128-row passes and their headers) against a numpy reference, the dispatches' checks (``seq.DitSeq.check``) for the DiT's
+shapes, and on the NPU every epilogue and C tile bit for bit against numpy (bfp16 operands, the C tile rounded to
+bf16 after each k-tile or kept in fp32, the residual update, its statistics and panels)."""
+
+import numpy as np
+import pytest
+from ml_dtypes import bfloat16
+
+from artlite.dit import design as D
+from artlite.dit import gemm as G
+from artlite.dit.seq import DitSeq, ShimTask, Task
+from artlite.operators import bfp16
+from artlite.txn import HardwareLimitError
+from artlite.vision.weights.jobs import job_arrays, pack_arrays
+
+# (the DiT's GEMMs at 1024² with CFG, M = 8320: qkv, o, up_gate, down; with a LoRA's 128 rank columns; small strips)
+SHAPES = {
+    "qkv": {"M": 8320, "K": 3072, "N": 9216, "out": "bfp16"},
+    "o": {"M": 8320, "K": 3072, "N": 3072, "out": "res", "hdr": True, "stats": True},
+    "up_gate": {"M": 8320, "K": 3072, "N": 16384, "out": "bfp16"},
+    "down": {"M": 8320, "K": 8192, "N": 3072, "out": "res", "f32": True, "hdr": True, "stats": True},
+    "qkv-lora": {"M": 8320, "K": 3200, "N": 9216, "out": "bfp16"},
+    "down-lora": {"M": 8320, "K": 8320, "N": 3072, "out": "res", "f32": True, "hdr": True, "stats": True},
+    "one-band": {"M": 100, "K": 128, "N": 512, "f32": True}, "one-k-tile": {"M": 256, "K": 64, "N": 512},
+}
+
+
+def bf(x: np.ndarray) -> np.ndarray:
+    return np.asarray(x, np.float32).astype(bfloat16).astype(np.float32)
+
+
+def test_layouts() -> None:
+    rng = np.random.default_rng(0)
+    x = rng.standard_normal((64, 256)).astype(np.float32)
+    np.testing.assert_array_equal(G.from_panels(G.panels(x), 64, 256), bfp16.values(x))
+    np.testing.assert_array_equal(G.from_xrows(G.xrows(x), 64, 256), bf(x))
+    # (panels: band 1's k-step 3, half 1 is tokens 24 .. 31, channels 24 .. 31)
+    raw = G.panels(x).reshape(4, 32, 2, 8, 9)
+    np.testing.assert_array_equal(bfp16.block_values(raw[1, 3, 1]), bfp16.values(x[24:32, 24:32]))
+    # (rows: row block 2's pass 1, channel 16 (2 block + h) + 8 cb + ch at [h][block][cb][token][ch])
+    rows = G.xrows(x).reshape(8, 2, D.OCH)[2, 1, :D.RB_BYTES].view(bfloat16).astype(np.float32).reshape(2, 4, 2, 8, 8)
+    assert rows[1, 2, 0, 5, 3] == bf(x[16 + 5, 128 + 16 * 5 + 3])
+    h = G.header(gate=np.arange(128), fac=np.ones(128))
+    assert h.size == D.Q and not h[:256].any() and h[256:512].view(bfloat16)[7] == 7
+
+
+@pytest.mark.parametrize("m", [16, 100, 768, 1500, 8320, 16450])
+@pytest.mark.parametrize("nbr_max", [3, 6])
+def test_strips(m: int, nbr_max: int) -> None:
+    s = G.strips(m, nbr_max)
+    bands = [b for sp in s for c in range(8) for b in range(sp.tile(c), sp.tile(c) + sp.nbr)]
+    assert bands == list(range(len(bands))) and 16 * len(bands) >= m > 16 * (len(bands) - 8)
+    assert all(1 <= sp.nbr <= nbr_max for sp in s) and max(sp.nbr for sp in s) - min(sp.nbr for sp in s) <= 1
+    assert len(s) == -(-m // (128 * nbr_max))
+
+
+def slot_ref(g: G.Gemm, w: np.ndarray, row: int) -> np.ndarray:
+    """Core row ``row``'s weight image without its headers: per pass its k-tiles [16-row block 8][k-step 8][half 2][row
+    8][9 B] of bfp16 blocks (K padded to whole k-tiles)."""
+    ws = np.zeros((g.npass * D.PASS, g.K), np.float32)
+    ws[:, :w.shape[1]] = w[g.weight_rows(row)]
+    b = bfp16.block_bytes(ws.reshape(ws.shape[0], -1, 8))
+    return b.reshape(g.npass, 8, 2, 8, g.nkt, 8, 9).transpose(0, 4, 1, 5, 2, 3, 6).reshape(g.npass, -1)
+
+
+@pytest.mark.parametrize("hdr", [False, True])
+def test_weights(hdr: bool) -> None:
+    """The native packer's 128-row passes (``Gemm.jobs``) bit for bit, a header slot before each pass untouched."""
+    g = G.Gemm(M=128, K=256, N=1024, hdr=hdr)  # (W: 200 columns, zero-padded to the k-tiles)
+    w = np.random.default_rng(1).standard_normal((1024, 200)).astype(np.float32)
+    images = {f"w{r}": np.full(g.w_bytes(), 0xCC, np.uint8) for r in range(4)}
+    jobs = g.jobs(w, [(f"w{r}", 0) for r in range(4)])
+    pack_arrays(job_arrays(jobs, lambda n: (n, 0, images[n].size)), lambda n: images[n])
+    for r in range(4):
+        img = images[f"w{r}"].reshape(g.npass, int(hdr) + g.nkt, D.Q)
+        if hdr:
+            assert (img[:, 0] == 0xCC).all()
+        np.testing.assert_array_equal(img[:, int(hdr):].reshape(g.npass, -1), slot_ref(g, w, r))
+
+
+def addresses(g: G.Gemm) -> dict:
+    return {"x": 0x2000_0000, "w": [0x3000_0000 + i * 0x100_0000 for i in range(4)], "y": 0x5000_0000,
+            "res": 0x6000_0000, "yp": 0x7000_0000, "st": 0x7800_0000,
+            "cmd": {(sp.nbr, j): 0x1000_0000 for sp in g.strips for j in (0, 1)}}
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_dispatch(shape: str) -> None:
+    """A GEMM's transaction balances (every flow's bytes, every lock) and every walk is legal."""
+    g = G.Gemm(**SHAPES[shape])
+    s, par = DitSeq(), [0]
+    g.issue(s, par=par, **addresses(g))
+    if par[0]:  # (the dispatch's closing NOP command: ``device.Dispatch``)
+        for r in range(4):
+            s.shim(D.B_SHIM[r], 1, 1, ShimTask([{"address": 0x1000_0000, "nbytes": D.Q}]))
+            for c in range(8):
+                s.core(c, r, b=1)
+    s.finish()
+
+
+def test_checks_refuse() -> None:
+    """An A object the cores take but no memtile sends, a lock left held, a walk of a size-1 dimension or past the
+    memtile: refused before any NPU sees them."""
+    g = G.Gemm(**SHAPES["one-k-tile"])
+    s = DitSeq()
+    g.issue(s, par=[0], **addresses(g))
+    s.core(0, 0, a=1)
+    with pytest.raises(HardwareLimitError, match="does not balance"):
+        s.check()
+    s = DitSeq()
+    s.mem(0, 1, 5, Task([{"addr": D.GATE, "nwords": 1, "acquire": (D.L_FILL_OK, 1)}]))
+    with pytest.raises(HardwareLimitError, match="lock"):
+        s.check()
+    with pytest.raises(HardwareLimitError, match="size 1"):
+        DitSeq().mem(0, 1, 0, Task([{"addr": 0, "nwords": 288, "dims": [(288, 1), (1, 288)]}]))
+    with pytest.raises(HardwareLimitError, match="past the memtile"):
+        DitSeq().mem(0, 1, 0, Task([{"addr": D.OUT_RING, "nwords": 1728, "iteration": (1728, 4)}]))
+
+
+# -- on the NPU
+
+@pytest.fixture(scope="module")
+def dit():
+    from artlite.dit.device import DitDevice
+
+    return DitDevice()
+
+
+def reference(x: np.ndarray, w: np.ndarray, f32: bool) -> np.ndarray:
+    """x W^T of the bfp16 operands: per 64-deep k-tile the fp32 products added to C, C rounded to bf16 after each
+    (``f32``: once, at the end)."""
+    xb, wb = bfp16.values(x), bfp16.values(w)
+    c = np.zeros((x.shape[0], w.shape[0]), np.float32)
+    for k0 in range(0, x.shape[1], 64):
+        c = c + xb[:, k0:k0 + 64] @ wb[:, k0:k0 + 64].T
+        if not f32:
+            c = bf(c)
+    return bf(c)
+
+
+CASES = {  # (strips of 6, 5 and 3 bands: one and two k-tiles an A object, junk bands; one pass; a strip of 2 bands, a
+    # partial object; segments of one k-tile; fp32 C)
+    "bf16-strips": {"M": 2000, "K": 3072, "N": 1024}, "bf16-fp32": {"M": 1000, "K": 512, "N": 2048, "f32": True},
+    "bfp16": {"M": 1500, "K": 256, "N": 1536, "out": "bfp16"},
+    "bfp16-one-k-tile": {"M": 256, "K": 64, "N": 512, "out": "bfp16"},
+    "res-bf16": {"M": 2000, "K": 3072, "N": 1024, "out": "res"},
+    "res-fp32": {"M": 700, "K": 1024, "N": 512, "out": "res", "f32": True},
+    "res-3-bands": {"M": 384, "K": 1024, "N": 1024, "out": "res"},
+}
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_gemm(dit: object, case: str) -> None:
+    kw = CASES[case]
+    res = kw.get("out") == "res"
+    g = G.Gemm(**kw, hdr=res, stats=res)
+    rng = np.random.default_rng(len(case))
+    T, K, N = g.tokens, g.K, g.N
+    x = rng.standard_normal((T, K)).astype(np.float32)
+    w = (rng.standard_normal((N, K)) / np.sqrt(K)).astype(np.float32)
+    dit.alloc("x", g.x_bytes())
+    dit.write("x", G.panels(x))
+    addrs = {"x": dit.address("x"), "w": dit.weights("w", g, w), "cmd": dit.commands("cmd", g)}
+    dit.alloc("y", g.y_bytes())
+    addrs["y"] = dit.address("y")
+    if res:
+        xr = (4 * rng.standard_normal((T, N))).astype(np.float32)
+        gate, fac = rng.standard_normal(N).astype(np.float32), (1 + 0.1 * rng.standard_normal(N)).astype(np.float32)
+        for name, n in (("res", g.y_bytes()), ("yp", g.yp_bytes()), ("st", g.st_bytes())):
+            dit.alloc(name, n)
+            addrs[name] = dit.address(name)
+        dit.write("res", G.xrows(xr))
+        dit.headers("w", g, gate=gate, fac=fac)
+    d = dit.seq()
+    d.gemm(g, **addrs)
+    dit.run(d.transaction())
+    ref = reference(x, w, g.f32)
+    if g.out == G.Out.BF16:
+        np.testing.assert_array_equal(G.from_xrows(dit.read("y", g.y_bytes()), T, N), ref)
+    elif g.out == G.Out.BFP16:
+        np.testing.assert_array_equal(G.from_panels(dit.read("y"), T, N), bfp16.values(ref))
+    else:
+        xp = bf(bf(xr) + ref * bf(gate))
+        np.testing.assert_array_equal(G.from_xrows(dit.read("y", g.y_bytes()), T, N), xp)
+        np.testing.assert_array_equal(G.from_panels(dit.read("yp"), T, N), bfp16.values(bf(xp * bf(fac))))
+        st = dit.read("st", g.st_bytes()).view(np.float32).reshape(len(g.strips), 8, 4, -1)
+        for si, sp in enumerate(g.strips):
+            for c in range(8):
+                t0, m = 16 * sp.tile(c), 16 * sp.nbr
+                ss = (xp[t0:t0 + m] ** 2).reshape(m, 4, -1).sum(-1)  # (per core row: its N / 4 channels)
+                np.testing.assert_allclose(st[si, c, :, :m], ss.T, rtol=2e-6)

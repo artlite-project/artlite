@@ -58,11 +58,12 @@ def _columns(g: Gemm, w: Wt) -> np.ndarray:
 
 class Slots:
     """Weight jobs of the vision overlay's DDR images (``add``: a Gemm's core rows; ``pack``: the pending ones), and the
-    table of every job packed (``table`` / ``restore``: a cached build's)."""
+    table of every job packed (``table`` / ``restore``: a cached build's). The DiT overlay's jobs (``dit.gemm``) take
+    the same path with their passes' rows and stride."""
 
     def __init__(self):
         self.pending: list[tuple] = []  # (image, offset, npo, nkt, hilo, [(source, scale, rows int32, runs int32,
-        # row scales float32)])
+        # row scales float32)][, a pass's rows, slots from a pass to the next])
         self.done: list[tuple] = []
 
     def add(self, g: Gemm, w: Wt, at: dict[int, tuple[str, int]]) -> None:
@@ -119,10 +120,12 @@ def job_arrays(jobs: list[tuple], place: Callable[[str], tuple[str, int, int]]) 
     runs_at: dict[int, int] = {}
     jt, pt, scales, rows, rscales, runs = [], [], [], [], [], []
     nrow = nrun = 0
-    for image, offset, npo, nkt, hilo, parts in jobs:
+    for image, offset, npo, nkt, hilo, parts, *geom in jobs:
+        prow, stride = geom or (D.Q // 72, 0)  # (a pass's rows, slots from a pass to the next: the vision overlay's)
         chunk, off, n = place(image)
-        assert offset + npo * nkt * D.Q <= n, (image, offset, npo, nkt, n)
-        jt.append((bufs.setdefault(chunk, len(bufs)), off + offset, npo, nkt, int(hilo), len(pt), len(parts)))
+        assert offset + ((npo - 1) * (stride or nkt) + nkt) * prow * 72 <= n, (image, offset, npo, nkt, n)
+        jt.append((bufs.setdefault(chunk, len(bufs)), off + offset, npo, nkt, int(hilo), len(pt), len(parts), prow,
+                   stride))
         for s, scale, r, u, rs in parts:
             if s.name not in src:
                 src[s.name] = len(srcs)
@@ -136,7 +139,7 @@ def job_arrays(jobs: list[tuple], place: Callable[[str], tuple[str, int, int]]) 
             rows.append(r)
             rscales.append(rs)
             nrow += len(r)
-    return {"sources": srcs, "buffers": list(bufs), "jobs": np.array(jt, np.int64).reshape(-1, 7),
+    return {"sources": srcs, "buffers": list(bufs), "jobs": np.array(jt, np.int64).reshape(-1, 9),
             "parts": np.array(pt, np.int64).reshape(-1, 4), "scales": np.array(scales, np.float32),
             "rows": np.concatenate(rows) if rows else np.zeros(0, np.int32),
             "rscales": np.concatenate(rscales) if rscales else np.zeros(0, np.float32),

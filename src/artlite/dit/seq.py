@@ -1,0 +1,307 @@
+"""Host-built transactions of the DiT overlay (``design``): memtile and shim tasks handed over by the memtile's locks.
+
+Unlike the vision overlay's ops (``vision.seq``: a gate per op, tensors resident in the memtiles), the DiT's tensors
+live in DDR and stream through the memtiles: every handover is a lock the tasks' BDs take and give
+(``design.MEM_LOCKS``; the GEMM's protocol: ``gemm.Gemm.issue``). So the command processor waits only for queue depth
+(4 tasks a channel: the oldest task's token) and BD reuse (a BD is rewritten once its last task is complete), never for
+an op.
+
+``finish`` checks the dispatch before it can reach the NPU (a hung DMA can leave the NPU dead until a reboot): every
+flow's bytes in equal its bytes out (the cores' side from ``core``: the A objects, B slots and output chunks their
+commands take and give; every row's output chunks the drain's rounds), every memtile lock ends where it started (each
+BD run's acquires and releases), and every walk stays inside its memory with no dimension of size 1.
+
+Memtile BDs: the output rings' pinned ones (``design.PINNED``: written at the start, never moved: a ring's producer
+and consumer keep their iteration positions together), and per channel number a pool (``design.POOLS``): a BD that
+holds a chain's BD (its words, its link included) is reused, else the pool's least recently used one is rewritten.
+Shim BDs: per channel a range (``SHIM_BDS``), a task's chain taking the next ones in turn (each BD's last task complete
+first).
+"""
+
+import collections
+from dataclasses import dataclass
+
+import numpy as np
+
+from .. import txn
+from ..operators.design import COLS
+from ..txn import HardwareLimitError
+from . import design as D
+
+SHIM_BDS = {(txn.MM2S, 0): (0, 1, 2, 3), (txn.MM2S, 1): (4, 5, 6, 7), (txn.S2MM, 0): tuple(range(8, 16))}
+
+
+@dataclass
+class Task:
+    """A memtile task: its chain of BDs (``txn.mem_bd_words`` keywords; locks (lock, value) per BD), its runs."""
+
+    chain: list[dict]
+    repeat: int = 1
+
+
+@dataclass
+class ShimTask:
+    """A shim task: its chain of BDs (``txn.Txn.shim_bd`` keywords: address, nbytes, dims, iteration), its runs."""
+
+    chain: list[dict]
+    repeat: int = 1
+
+
+def check_mem_bd(bd: dict) -> None:
+    """A memtile BD's walk: inside the memtile, no dimension of size 1 (one hangs the DMA)."""
+    n = bd["nwords"]
+    if any(size == 1 for size, _ in bd.get("dims") or []):
+        raise HardwareLimitError(f"memtile BD dims {bd['dims']}: a dimension of size 1")
+    dims = bd.get("dims") or [(n, 1)]
+    far, inner = 0, 1  # (the walk's farthest word: each dimension's last index, the outermost's from the length)
+    for i, (size, stride) in enumerate(dims):
+        k = (n - 1) // inner if i == len(dims) - 1 or not size else min(size - 1, (n - 1) // inner)
+        far += k * stride
+        inner *= size or 1
+    step, count = bd.get("iteration") or (0, 1)
+    if 4 * (bd["addr"] // 4 + far + 1 + (count - 1) * step) > D.MEMTILE:
+        raise HardwareLimitError(f"memtile BD at {bd['addr']} (dims {dims}, iteration {(step, count)}) walks past the "
+                                 f"memtile")
+
+
+@dataclass
+class _Queue:
+    """A channel's pushes (their count), how many are known started and complete (from the polls of its status)."""
+
+    n: int = 0
+    done: int = 0
+
+
+# a DMA channel's status register (memtile: S2MM 0xA0660 + 4 ch, MM2S 0xA0680 + 4 ch; shim: txn.QUEUE_STATUS):
+# Task_Queue_Size bits 22:20 (the tasks queued), Channel_Running bit 19 (a transfer or a queued task)
+ROOM, EMPTY, IDLE = 1 << 22, 7 << 20, 1 << 19  # (the masks a poll waits to read as zero)
+
+
+def status_register(key: tuple) -> int:
+    """The tile address of the status register of channel ``key`` (row 0 / 1, col, dir, ch)."""
+    row, col, d, ch = key
+    if row == 1:
+        return txn.tile_address(col, 1, (0xA0660 if d == txn.S2MM else 0xA0680) + 4 * ch)
+    return txn.tile_address(col, 0, txn.QUEUE_STATUS[d][ch])
+
+
+class DitSeq:
+    """A dispatch's transaction under construction (``mem`` / ``shim`` / ``finish``)."""
+
+    def __init__(self, *, tile_writes: tuple[tuple[int, int, int, int], ...] = ()) -> None:
+        """tile_writes: (column, row, register, value) words the transaction starts with (performance counters:
+        ``npu_regs.window_counter_writes``)."""
+        self.t = txn.Txn()
+        for col, row, reg, value in tile_writes:
+            self.t.write32(txn.tile_address(col, row, reg), value)
+        self._q: dict[tuple, _Queue] = collections.defaultdict(_Queue)  # (row 0 / 1, col, dir, ch) -> its pushes
+        self._mem_held: list[list[list[int] | None]] = [[None] * txn.MEM_BDS for _ in range(COLS)]
+        self._mem_user: list[list[tuple | None]] = [[None] * txn.MEM_BDS for _ in range(COLS)]  # (queue key, push)
+        self._lru = [[-1] * txn.MEM_BDS for _ in range(COLS)]
+        self._tick = 0
+        self._shim_user: dict[tuple[int, int], tuple] = {}  # (col, shim BD) -> (queue key, push)
+        self._shim_turn: dict[tuple, int] = collections.defaultdict(int)
+        self.flows: dict[tuple, int] = collections.Counter()  # (side, col, dir, ch) -> bytes; core sides: ("core",
+        # col, row, "a" | "b" | "o")
+        self.locks: dict[tuple[int, int], int] = collections.Counter()  # (col, lock) -> net releases
+        self.seg = D.SEG  # (the A strips' segments: the FREE locks' count between GEMMs)
+        for c in range(COLS):
+            for lk, v in D.MEM_LOCKS.items():  # (every ring empty, the strip free)
+                self.t.lock_set(c, 1, lk, v)
+            for r in range(4):  # (the output rings: S2MM r's receive BD, MM2S 4's drain chain over the rows)
+                ring = {"addr": D.OUT_RING + r * D.NR * D.OCH, "nwords": D.OCH // 4, "iteration": (D.OCH // 4, D.NR)}
+                self.t.mem_bd(c, D.PINNED[r][0], txn.mem_bd_words(**ring, acquire=(txn.mem_lock(D.L_OE + r), 1, True),
+                                                                  release=(txn.mem_lock(D.L_OF + r), 1)))
+                nxt = D.PINNED[4][r + 1] if r + 1 < 4 else None
+                self.t.mem_bd(c, D.PINNED[4][r], txn.mem_bd_words(**ring, acquire=(txn.mem_lock(D.L_OF + r), 1, True),
+                                                                  release=(txn.mem_lock(D.L_OE + r), 1), next_bd=nxt))
+
+    # -- completion: polls of the channels' status registers (a poll that never ends is a TDR the driver recovers
+    # from, with the operation index of the poll; no task-complete tokens)
+    def _poll(self, key: tuple, mask: int) -> None:
+        """Until the channel's status reads zero under ``mask`` (ROOM: fewer than 4 tasks queued, so all but the
+        newest 4 pushed are complete; EMPTY: none queued, all but the newest complete; IDLE: all complete)."""
+        q = self._q[key]
+        self.t.maskpoll32(status_register(key), 0, mask)
+        q.done = max(q.done, q.n - {ROOM: 4, EMPTY: 1, IDLE: 0}[mask])
+
+    def _wait(self, key: tuple, push: int) -> None:
+        """Until push number ``push`` of the channel ``key`` is complete (a channel completes in order): the weakest
+        poll that proves it."""
+        q = self._q[key]
+        if push < q.done:
+            return
+        self._poll(key, ROOM if push <= q.n - 5 else EMPTY if push <= q.n - 2 else IDLE)
+
+    def _slot(self, key: tuple) -> None:
+        """Room in the channel's queue before a push (a push onto a full queue is dropped: aiecc polls the same bit
+        before each shim push): polled where 4 tasks may be outstanding."""
+        q = self._q[key]
+        if q.n - q.done >= txn.QUEUE_DEPTH:
+            self._poll(key, ROOM)
+
+    def _pushed(self, key: tuple, op: int) -> tuple:
+        q = self._q[key]
+        q.n += 1
+        return key, q.n - 1
+
+    # -- memtile
+    def _mem_bds(self, col: int, ch: int, task: Task) -> list[int]:
+        """The BD ids of a task's chain on memtile channel number ``ch``, from its tail: a pool BD that holds a BD's
+        words (its link included) is reused, else the least recently used one is rewritten (its last task complete)."""
+        held, users, lru = self._mem_held[col], self._mem_user[col], self._lru[col]
+        pool = D.POOLS[ch]
+        if len(task.chain) > len(pool):
+            raise HardwareLimitError(f"memtile channel {ch}: a chain of {len(task.chain)} BDs, a pool of {len(pool)}")
+        ids: list[int] = []
+        nxt = None
+        for bd in reversed(task.chain):
+            w = self._words(bd, nxt)
+            b = next((b for b in pool if held[b] == w and b not in ids), None)
+            if b is None:
+                b = min((b for b in pool if b not in ids), key=lru.__getitem__)
+                if users[b] is not None:
+                    self._wait(*users[b])
+                self.t.mem_bd(col, b, w)
+                held[b] = w
+            ids.insert(0, b)
+            nxt = b
+        for b in ids:
+            self._tick += 1
+            lru[b] = self._tick
+        return ids
+
+    @staticmethod
+    def _words(bd: dict, nxt: int | None) -> list[int]:
+        kw = dict(bd)
+        if kw.get("acquire") is not None:
+            lk, v = kw["acquire"]
+            kw["acquire"] = (txn.mem_lock(lk), v, True)
+        if kw.get("release") is not None:
+            lk, v = kw["release"]
+            kw["release"] = (txn.mem_lock(lk), v)
+        return txn.mem_bd_words(**kw, next_bd=nxt)
+
+    def mem(self, col: int, d: int, ch: int, task: Task) -> tuple:
+        """Push a memtile task; returns its (queue key, push number)."""
+        if not 1 <= task.repeat <= 256:
+            raise HardwareLimitError(f"memtile task repeat {task.repeat}: 1 .. 256")
+        key = (1, col, d, ch)
+        for bd in task.chain:
+            check_mem_bd(bd)
+            self.flows[("mem", col, d, ch)] += 4 * bd["nwords"] * task.repeat
+            if bd.get("acquire") is not None:
+                self.locks[col, bd["acquire"][0]] -= bd["acquire"][1] * task.repeat
+            if bd.get("release") is not None:
+                self.locks[col, bd["release"][0]] += bd["release"][1] * task.repeat
+        self._slot(key)
+        ids = self._mem_bds(col, ch, task)
+        op = self.t.mem_push(col, d, ch, ids[0], repeat=task.repeat)
+        ref = self._pushed(key, op)
+        for b in ids:
+            self._mem_user[col][b] = ref
+        return ref
+
+    # -- shim
+    def shim(self, col: int, d: int, ch: int, task: ShimTask) -> tuple:
+        """Push a shim task (its chain on the channel's next BDs); returns its (queue key, push number)."""
+        key = (0, col, d, ch)
+        for bd in task.chain:
+            if bd.get("dims") is not None and 1 in bd["dims"][:2]:
+                raise HardwareLimitError(f"shim BD dims {bd['dims']}: a dimension of size 1")
+            self.flows[("shim", col, d, ch)] += bd["nbytes"] * task.repeat
+        self._slot(key)
+        bds = SHIM_BDS[(d, ch)]
+        n = len(task.chain)
+        if n > len(bds):
+            raise HardwareLimitError(f"shim channel {(d, ch)}: a chain of {n} BDs, {len(bds)} of them")
+        turn = self._shim_turn[key]
+        ids = [bds[(turn + i) % len(bds)] for i in range(n)]
+        self._shim_turn[key] = turn + n
+        for b in ids:
+            if (u := self._shim_user.get((col, b))) is not None:
+                self._wait(*u)
+        for i, (b, bd) in enumerate(zip(ids, task.chain, strict=True)):
+            self.t.shim_bd(col, b, next_bd=ids[i + 1] if i + 1 < n else None, **bd)
+        self.t.shim_push(col, d, ch, ids[0], repeat=task.repeat)
+        ref = self._pushed(key, 0)
+        for b in ids:
+            self._shim_user[(col, b)] = ref
+        return ref
+
+    def core(self, col: int, row: int, *, a: int = 0, b: int = 0, o: int = 0) -> None:
+        """What core (col, row)'s commands take and give: a A objects, b B slots, o output chunks (``check``)."""
+        self.flows[("core", col, row, "a")] += a * D.A_OBJ
+        self.flows[("core", col, row, "b")] += b * D.Q
+        self.flows[("core", col, row, "o")] += o * D.OCH
+
+    def receive(self, col: int, row: int, chunks: int) -> None:
+        """Core row ``row``'s next ``chunks`` output chunks into its ring (the pinned receive BD; tasks of <= 256)."""
+        self.flows[("mem", col, txn.S2MM, row)] += chunks * D.OCH
+        for k in range(0, chunks, 256):
+            key = (1, col, txn.S2MM, row)
+            self._slot(key)
+            self._pushed(key, self.t.mem_push(col, txn.S2MM, row, D.PINNED[row][0], repeat=min(256, chunks - k)))
+
+    def drain(self, col: int, chunks: int) -> None:
+        """The column's next ``chunks`` rounds of the rings (a chunk of every core row in turn) to shim S2MM 0."""
+        self.flows[("mem", col, txn.MM2S, 4)] += 4 * chunks * D.OCH
+        for k in range(0, chunks, 256):
+            key = (1, col, txn.MM2S, 4)
+            self._slot(key)
+            self._pushed(key, self.t.mem_push(col, txn.MM2S, 4, D.PINNED[4][0], repeat=min(256, chunks - k)))
+
+    def segments(self, g: int) -> None:
+        """The next strips' segment count g: where it changes, the FREE locks are set to it once every send so far is
+        complete (each row's last pass gave one per segment of the old count)."""
+        if g == self.seg:
+            return
+        for c in range(COLS):
+            for r in range(4):
+                key = (1, c, txn.MM2S, r)
+                if self._q[key].n > self._q[key].done:
+                    self._poll(key, IDLE)
+                self.t.lock_set(c, 1, D.L_FREE + r, g)
+        self.seg = g
+
+    def gate(self, col: int, g: int) -> None:
+        """The column's gate for a strip of g segments (MM2S 5, a word a BD, looped back): per segment the four rows'
+        FREEs -> FILL_OK (the fill), FILL_DONE -> the four rows' FULLs."""
+        w = {"addr": D.GATE, "nwords": 1}
+        chain = [w | {"acquire": (D.L_FREE + r, 1)} for r in range(4)]
+        chain[-1]["release"] = (D.L_FILL_OK, 1)
+        chain += [w | {"release": (D.L_FULL + r, 1)} for r in range(4)]
+        chain[4]["acquire"] = (D.L_FILL_DONE, 1)
+        self.mem(col, txn.MM2S, 5, Task(chain, repeat=g))
+
+    def wait(self, ref: tuple) -> None:
+        """Until a pushed task is complete."""
+        self._wait(*ref)
+
+    def check(self) -> None:
+        """Every flow's bytes in = its bytes out, every memtile lock back to its start (HardwareLimitError)."""
+        f, bad = self.flows, []
+        for c in range(COLS):
+            pairs = [(("shim", c, txn.MM2S, 0), ("mem", c, txn.S2MM, 4)),
+                     (("mem", c, txn.MM2S, 4), ("shim", c, txn.S2MM, 0))]
+            pairs += [(("mem", c, txn.MM2S, r), ("core", c, r, "a")) for r in range(4)]
+            pairs += [(("core", c, r, "o"), ("mem", c, txn.S2MM, r)) for r in range(4)]
+            pairs += [(("shim", D.B_SHIM[r], txn.MM2S, 1), ("core", c, r, "b")) for r in range(4)]
+            bad += [f"{a}: {f[a]} B, {b}: {f[b]} B" for a, b in pairs if f[a] != f[b]]
+            bad += [f"column {c} row {r}: {f['mem', c, txn.S2MM, r]} B received, the drain's rounds "
+                    f"{f['mem', c, txn.MM2S, 4] // 4} B" for r in range(4)
+                    if 4 * f["mem", c, txn.S2MM, r] != f["mem", c, txn.MM2S, 4]]  # (a round: a chunk of every row)
+            bad += [f"column {c} lock {lk}: {v:+d} at the end" for (cc, lk), v in self.locks.items() if cc == c and v]
+        if bad:
+            raise HardwareLimitError("the dispatch does not balance: " + "; ".join(bad[:8]))
+
+    def finish(self) -> np.ndarray:
+        """The transaction (``check``ed): every task complete (the last push of every channel)."""
+        self.check()
+        for key, q in list(self._q.items()):
+            if q.n > q.done:
+                self._poll(key, IDLE)
+        words = self.t.words()
+        txn.verify_if_enabled(words, queues=False)
+        return words
+

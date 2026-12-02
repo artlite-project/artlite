@@ -27,14 +27,14 @@ use any modern SIMD (AVX-512 included).
 - **Weights stay at their quantization's size.** Never expand them on the host; prefill and decode read one weight
   image in place. Lossless, same-size re-layouts are fine (images are packed at every load: nothing on disk).
 - **No file holds a copy of the weights.** Every load converts them from the model's files on the fly, with the native
-  AVX-512 packers (`csrc/artlite/tile_pack.cpp`: the GGUF tile formats; `slot_pack.cpp`: the vision overlay's B slots;
-  both on `pack_run.h`'s threads and read-ahead, `memory.h`'s non-temporal stores); preprocessing them (padding,
-  permutations, scales, folded normalizations) happens at load, never into a file. Caches keep only what the code
-  builds (designs, transactions, and a vision network's commands, which carry its biases and norm parameters).
+  AVX-512 packers (`csrc/artlite/tile_pack.cpp`: the GGUF tile formats; `slot_pack.cpp`: the vision and DiT overlays'
+  B slots; both on `pack_run.h`'s threads and read-ahead, `memory.h`'s non-temporal stores); preprocessing them
+  (padding, permutations, scales, folded normalizations) happens at load, never into a file. Caches keep only what the
+  code builds (designs, transactions, and a vision network's commands, which carry its biases and norm parameters).
 - Operators are self-contained: never import IRON operators.
-- Layers (Map): `models` -> `artlite`'s subsystems (`decode`, `prefill`, `moe`, `vision`, `gemm`, `formats`) -> the
-  framework (`artlite.operators`, `artlite.overlay`) -> the runtime. Code that two models share lives in `artlite`, in
-  the subsystem it belongs to, never in one model's package for another to import (a model package imports another
+- Layers (Map): `models` -> `artlite`'s subsystems (`decode`, `prefill`, `moe`, `vision`, `dit`, `gemm`, `formats`) ->
+  the framework (`artlite.operators`, `artlite.overlay`) -> the runtime. Code that two models share lives in `artlite`,
+  in the subsystem it belongs to, never in one model's package for another to import (a model package imports another
   only to run that model: qwen35 runs MiniCPM-V's and Qwen3-VL's vision encoders); `artlite` never imports `models`.
 - `src/` holds what the apps and tools run: test harnesses (standalone operators of one kernel), CPU references and
   other test-only code live in `tests/`, a directory per package of `src/`
@@ -114,7 +114,7 @@ or moved module updates its row).
 | `src/artlite/` | the runtime's Python side: `settings.py` (every `ARTLITE_*` switch), `backend.py`, control programs and overlays (`txn.py`, `elf_parser.py`, `overlay.py`), model files (`model_config.py`, `gguf_model.py`, `hf_model.py`, `paro.py`), `npu_regs.py`, `parallel_compile.py`, the schedule tools (`measure_ii/`, `variant_search/`) |
 | `src/artlite/operators/` | the operator framework (`base.py`, `build.py`, `templating.py`, `kernel_source.py`, `checks.py`, `words.py`), `kmath/` (math functions per contract), `paging.py` (code pages), `fused/` (several designs in one ELF) |
 | `src/artlite/include/` | the kernels' headers: `operators.h`, `kernel_lib.h` |
-| `src/artlite/{formats,gemm,decode,prefill,moe,vision}/` | the subsystems the models share: the GGUF tile formats, the GEMMs on them, the decode overlay, the chunk prefill, MoE layers, the vision overlay (image networks, speech) |
+| `src/artlite/{formats,gemm,decode,prefill,moe,vision,dit}/` | the subsystems the models share: the GGUF tile formats, the GEMMs on them, the decode overlay, the chunk prefill, MoE layers, the vision overlay (image networks, speech), the DiT overlay (diffusion transformers streaming through DDR) |
 | `src/models/<model>/` | a language model per GGUF architecture (`llama`, `gemma4`, `qwen35`, `lfm`, `spark`, `flint`, `inkling2`), the media encoders (`minicpmv`, `lfm3vl`, `lfm3a`, `qwen3vl`, `inkling2v`), MOSS-Transcribe-Diarize (`moss`: Qwen3 behind a Whisper encoder), Stable Diffusion 1.5 (`sd15`), MOSS-Image (`moss_image`) |
 | `src/models/server/` | `artlite-server`: the HTTP APIs, the NPU workers, the prompt cache, tool calls, router mode |
 | `src/models/*.py` | what the models share: `Model`, `NpuModel`, `OverlayModel`, several sequences (`lanes.py`), sampling, chat templates, structured output, drafts; `artlite-cli`, `artlite-bench`, `artlite-probe` |

@@ -1,4 +1,4 @@
-// The vision overlay's weight packer (slot_pack.h): each item a pass's 80 rows over at most 16 k-tiles. Per row the
+// The overlays' weight packer (slot_pack.h): each item a pass's rows over at most 16 k-tiles. Per row the
 // part rows' elements of the item's columns go into an fp32 row (a source of another type, or one that strided runs
 // gather from, first decoded into a span buffer: the needed columns of the row, contiguous), 16 at a time into two
 // bfp16ebs8 blocks at their places in the item's slots, which then stream out to the image. Compiled with
@@ -23,8 +23,7 @@ namespace artlite {
 namespace {
 
 constexpr int kKt = kTileCols;
-constexpr size_t kSlot = kSlotBytes;
-constexpr int kItemKt = 16;      // k-tiles of an item (92 KB of slots, twice with hilo)
+constexpr int kItemKt = 16;  // k-tiles of an item (at most 144 KB of slots, twice with hilo)
 
 struct Item {
   int job, pass, kt0, kt1;
@@ -137,9 +136,11 @@ void pack_slots(const std::vector<SlotTensor>& tensors, const std::vector<SlotPa
   for (size_t ji = 0; ji < jobs.size(); ji++) {
     const SlotJob& j = jobs[ji];
     if (j.npo <= 0 || j.nkt <= 0 || (j.hilo && j.nkt % 2) || j.part0 < 0 || j.n_parts < 0 ||
-        size_t(j.part0) + j.n_parts > parts.size())
-      throw Error(std::format("pack_slots: job {}: {} passes, {} k-tiles{}, parts {} + {} of {}", ji, j.npo, j.nkt,
-                              j.hilo ? " (hilo)" : "", j.part0, j.n_parts, parts.size()));
+        size_t(j.part0) + j.n_parts > parts.size() || j.rows <= 0 || j.rows % 16 || j.rows > kMaxPassRows ||
+        (j.stride && j.stride < j.nkt))
+      throw Error(std::format("pack_slots: job {}: {} passes of {} rows, {} k-tiles{}, stride {}, parts {} + {} of {}", ji,
+                              j.npo, j.rows, j.nkt, j.hilo ? " (hilo)" : "", j.stride, j.part0, j.n_parts,
+                              parts.size()));
     const int64_t cols = int64_t(j.hilo ? j.nkt / 2 : j.nkt) * kKt;
     std::vector<uint32_t> ts;
     double elem = 0;  // (source bytes per output element: the read-ahead window)
@@ -148,7 +149,7 @@ void pack_slots(const std::vector<SlotTensor>& tensors, const std::vector<SlotPa
       if (p.tensor < 0 || size_t(p.tensor) >= tensors.size() || p.n_runs < 0)
         throw Error(std::format("pack_slots: job {}: part {}: tensor {} of {}", ji, pi, p.tensor, tensors.size()));
       const SlotTensor& t = tensors[p.tensor];
-      for (int64_t r = 0; r < int64_t(j.npo) * kPassRows; r++)
+      for (int64_t r = 0; r < int64_t(j.npo) * j.rows; r++)
         if (p.rows[r] < -1 || p.rows[r] >= t.rows)
           throw Error(std::format("pack_slots: job {}: part {}: row {} of a tensor of {}", ji, pi, p.rows[r], t.rows));
       for (int k = 0; k < p.n_runs; k++) {
@@ -168,7 +169,7 @@ void pack_slots(const std::vector<SlotTensor>& tensors, const std::vector<SlotPa
     for (int p = 0; p < j.npo; p++)
       for (int kt = 0; kt < half; kt += kItemKt) {
         items.push_back({static_cast<int>(ji), p, kt, std::min(kt + kItemKt, half)});
-        run.add(ts, static_cast<size_t>(kPassRows * (items.back().kt1 - kt) * kKt * elem));
+        run.add(ts, static_cast<size_t>(j.rows * (items.back().kt1 - kt) * kKt * elem));
       }
   }
 
@@ -180,7 +181,7 @@ void pack_slots(const std::vector<SlotTensor>& tensors, const std::vector<SlotPa
                                       platform::AlignedFree{});
     auto span = std::shared_ptr<float>(platform::aligned_buffer<float>(64, sizeof(float) * (max_cols + 64)).release(),
                                        platform::AlignedFree{});
-    auto out = std::shared_ptr<uint8_t>(platform::aligned_buffer<uint8_t>(64, 2 * kItemKt * kSlot).release(),
+    auto out = std::shared_ptr<uint8_t>(platform::aligned_buffer<uint8_t>(64, 2 * kItemKt * slot_bytes(kMaxPassRows)).release(),
                                         platform::AlignedFree{});
     if (!row || !span || !out) throw std::bad_alloc();
     auto clips = std::make_shared<std::vector<Clip>>();
@@ -189,6 +190,7 @@ void pack_slots(const std::vector<SlotTensor>& tensors, const std::vector<SlotPa
       const SlotJob& j = jobs[it.job];
       const int half = j.hilo ? j.nkt / 2 : j.nkt, nkt = it.kt1 - it.kt0;
       const int k0 = it.kt0 * kKt, nk = nkt * kKt;
+      const size_t slot = slot_bytes(j.rows);
       // per part: its runs clipped to the item's columns, the source columns they read [lo, hi), whether they all
       // run contiguously
       struct Use {
@@ -219,12 +221,12 @@ void pack_slots(const std::vector<SlotTensor>& tensors, const std::vector<SlotPa
           use[n_use++] = u;
         }
       }
-      for (int i = 0; i < kPassRows; i++) {
+      for (int i = 0; i < j.rows; i++) {
         float* x = row.get();
         std::fill(x, x + nk, 0.0f);
         for (int ui = 0; ui < n_use; ui++) {
           const Use& u = use[ui];
-          const int64_t r = u.part->rows[int64_t(it.pass) * kPassRows + i];
+          const int64_t r = u.part->rows[int64_t(it.pass) * j.rows + i];
           if (r < 0) continue;
           const SlotTensor& t = mapped[u.part->tensor];
           const float* src;
@@ -236,7 +238,7 @@ void pack_slots(const std::vector<SlotTensor>& tensors, const std::vector<SlotPa
             base = decode(t, r, u.lo, u.hi, span.get());
             src = span.get();
           }
-          const float f = u.part->scale * u.part->rscale[int64_t(it.pass) * kPassRows + i];
+          const float f = u.part->scale * u.part->rscale[int64_t(it.pass) * j.rows + i];
           for (size_t c = u.c0; c < u.c1; c++) {
             const Clip& cl = (*clips)[c];
             gather(x + cl.k, src, cl.src - base, cl.stride, cl.n, f);
@@ -246,18 +248,18 @@ void pack_slots(const std::vector<SlotTensor>& tensors, const std::vector<SlotPa
         const size_t at = ((size_t(i / 16) * 8 * 2 + (i / 8) % 2) * 8 + i % 8) * 9;
         for (int kt = 0; kt < nkt; kt++)
           for (int s = 0; s < 8; s += 2) {
-            uint8_t* b0 = out.get() + kt * kSlot + at + s * 2 * 8 * 9;
+            uint8_t* b0 = out.get() + kt * slot + at + s * 2 * 8 * 9;
             const __m512 v = _mm512_loadu_ps(x + kt * kKt + s * 8);
             pack::bfp16_blocks(v, b0, b0 + 2 * 8 * 9);
             if (j.hilo) {
-              uint8_t* l0 = b0 + nkt * kSlot;
+              uint8_t* l0 = b0 + nkt * slot;
               pack::bfp16_blocks(_mm512_sub_ps(v, pack::bfp16_values(b0, b0 + 2 * 8 * 9)), l0, l0 + 2 * 8 * 9);
             }
           }
       }
-      uint8_t* dst = j.dst + (size_t(it.pass) * j.nkt + it.kt0) * kSlot;
-      memory::stream_copy(dst, out.get(), nkt * kSlot);
-      if (j.hilo) memory::stream_copy(dst + half * kSlot, out.get() + nkt * kSlot, nkt * kSlot);
+      uint8_t* dst = j.dst + (size_t(it.pass) * (j.stride ? j.stride : j.nkt) + it.kt0) * slot;
+      memory::stream_copy(dst, out.get(), nkt * slot);
+      if (j.hilo) memory::stream_copy(dst + half * slot, out.get() + nkt * slot, nkt * slot);
     });
   });
 }
