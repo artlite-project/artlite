@@ -3,6 +3,8 @@
 shapes, and on the NPU every epilogue and C tile bit for bit against numpy (bfp16 operands, the C tile rounded to
 bf16 after each k-tile or kept in fp32, the residual update, its statistics and panels)."""
 
+from collections.abc import Callable
+
 import numpy as np
 import pytest
 from ml_dtypes import bfloat16
@@ -159,7 +161,8 @@ def reference(x: np.ndarray, w: np.ndarray, f32: bool) -> np.ndarray:
 
 
 CASES = {  # (strips of 6, 5 and 3 bands: one and two k-tiles an A object, junk bands; one pass; a strip of 2 bands, a
-    # partial object; segments of one k-tile; fp32 C: 64-channel passes, strips of 4 and 2 bands, junk k-tiles)
+    # partial object; segments of one k-tile; fp32 C: 64-channel passes, strips of 4 and 2 bands, junk k-tiles; an A
+    # strip of 72 k-tiles, over a residual GEMM's areas in ``test_two_gemms``)
     "bf16-strips": {"M": 2000, "K": 3072, "N": 1024}, "bf16-fp32": {"M": 1000, "K": 512, "N": 2048, "f32": True},
     "bfp16": {"M": 1500, "K": 256, "N": 1536, "out": "bfp16"},
     "bfp16-fp32": {"M": 1500, "K": 320, "N": 1024, "out": "bfp16", "f32": True},
@@ -167,72 +170,84 @@ CASES = {  # (strips of 6, 5 and 3 bands: one and two k-tiles an A object, junk 
     "res-bf16": {"M": 2000, "K": 3072, "N": 1024, "out": "res"},
     "res-fp32": {"M": 700, "K": 1024, "N": 512, "out": "res", "f32": True},
     "res-3-bands": {"M": 384, "K": 1024, "N": 1024, "out": "res"},
+    "fp32-long-k": {"M": 700, "K": 4608, "N": 512, "f32": True},
 }
 
 
-@pytest.mark.parametrize("case", CASES)
-def test_gemm(dit: object, case: str) -> None:
-    kw = CASES[case]
-    res = kw.get("out") == "res"
-    g = G.Gemm(**kw, hdr=res, stats=res)
-    rng = np.random.default_rng(len(case))
+def operands(dit: object, g: G.Gemm, rng: np.random.Generator, tag: str = "") -> tuple[dict, Callable[[], None]]:
+    """Random operands of g on the device (buffers named with ``tag``): the GEMM's addresses, the check of its
+    outputs against the reference."""
     T, K, N = g.tokens, g.K, g.N
     x = rng.standard_normal((T, K)).astype(np.float32)
     w = (rng.standard_normal((N, K)) / np.sqrt(K)).astype(np.float32)
-    dit.alloc("x", g.x_bytes())
-    dit.write("x", G.panels(x))
-    addrs = {"x": dit.address("x"), "w": dit.weights("w", g, w), "cmd": dit.commands("cmd", g)}
-    dit.alloc("y", g.y_bytes())
-    addrs["y"] = dit.address("y")
-    if res:
+    dit.alloc("x" + tag, g.x_bytes())
+    dit.write("x" + tag, G.panels(x))
+    addrs = {"x": dit.address("x" + tag), "w": dit.weights("w" + tag, g, w), "cmd": dit.commands("cmd" + tag, g)}
+    dit.alloc("y" + tag, g.y_bytes())
+    addrs["y"] = dit.address("y" + tag)
+    if g.out == G.Out.RES:
         xr = (4 * rng.standard_normal((T, N))).astype(np.float32)
         gate, fac = rng.standard_normal(N).astype(np.float32), (1 + 0.1 * rng.standard_normal(N)).astype(np.float32)
         for name, n in (("res", g.y_bytes()), ("yp", g.yp_bytes()), ("st", g.st_bytes())):
-            dit.alloc(name, n)
-            addrs[name] = dit.address(name)
-        dit.write("res", G.xrows(xr))
-        dit.headers("w", g, gate=gate, fac=fac)
-    d = dit.seq(nr=g.max_nr())
-    d.gemm(g, **addrs)
-    dit.run(d.transaction())
-    ref = reference(x, w, g.f32)
-    if g.out == G.Out.BF16:
-        np.testing.assert_array_equal(G.from_xrows(dit.read("y", g.y_bytes()), T, N), ref)
-    elif g.out == G.Out.BFP16:
-        np.testing.assert_array_equal(G.from_panels(dit.read("y"), T, N), bfp16.values(ref))
-    else:
+            dit.alloc(name + tag, n)
+            addrs[name] = dit.address(name + tag)
+        dit.write("res" + tag, G.xrows(xr))
+        dit.headers("w" + tag, g, gate=gate, fac=fac)
+
+    def check() -> None:
+        ref = reference(x, w, g.f32)
+        if g.out == G.Out.BF16:
+            np.testing.assert_array_equal(G.from_xrows(dit.read("y" + tag, g.y_bytes()), T, N), ref)
+            return
+        if g.out == G.Out.BFP16:
+            np.testing.assert_array_equal(G.from_panels(dit.read("y" + tag), T, N), bfp16.values(ref))
+            return
         xp = bf(bf(xr) + ref * bf(gate))
-        np.testing.assert_array_equal(G.from_xrows(dit.read("y", g.y_bytes()), T, N), xp)
-        np.testing.assert_array_equal(G.from_panels(dit.read("yp"), T, N), bfp16.values(bf(xp * bf(fac))))
-        st = dit.read("st", g.st_bytes()).view(np.float32).reshape(len(g.strips), 8, 4, -1)
+        np.testing.assert_array_equal(G.from_xrows(dit.read("y" + tag, g.y_bytes()), T, N), xp)
+        np.testing.assert_array_equal(G.from_panels(dit.read("yp" + tag), T, N), bfp16.values(bf(xp * bf(fac))))
+        st = dit.read("st" + tag, g.st_bytes()).view(np.float32).reshape(len(g.strips), 8, 4, -1)
         for si, sp in enumerate(g.strips):
             for c in range(8):
                 t0, m = 16 * sp.tile(c), 16 * sp.nbr
                 ss = (xp[t0:t0 + m] ** 2).reshape(m, 4, -1).sum(-1)  # (per core row: its N / 4 channels)
                 np.testing.assert_allclose(st[si, c, :, :m], ss.T, rtol=2e-6)
+    return addrs, check
+
+
+def gemm(case: str) -> G.Gemm:
+    kw = CASES[case]
+    res = kw.get("out") == "res"
+    return G.Gemm(**kw, hdr=res, stats=res)
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_gemm(dit: object, case: str) -> None:
+    g = gemm(case)
+    addrs, check = operands(dit, g, np.random.default_rng(len(case)))
+    d = dit.seq(nr=g.max_nr())
+    d.gemm(g, **addrs)
+    dit.run(d.transaction())
+    check()
 
 
 @pytest.mark.parametrize("pair", [("bf16-strips", "bf16-strips"), ("bf16-strips", "bf16-fp32"),
-                                  ("bf16-fp32", "bf16-strips")], ids=["same", "other", "back"])
+                                  ("bf16-fp32", "bf16-strips"), ("res-fp32", "fp32-long-k")],
+                         ids=["same", "other", "back", "over-areas"])
 def test_two_gemms(dit: object, pair: tuple[str, str]) -> None:
     """Two GEMMs in one dispatch: the second one's first strip fills behind the first one's last pass, or (other A
-    strip segments) after it; the drain from chunks to halves (64-channel passes) and back."""
-    gs = [G.Gemm(**CASES[c]) for c in pair]
+    strip segments) after it; the drain from chunks to halves (64-channel passes) and back; from a residual GEMM's
+    areas to the rings, the second one's A strip over the areas (filled once they are drained)."""
+    gs = [gemm(c) for c in pair]
     rng = np.random.default_rng(7)
     d = dit.seq(nr=min(g.max_nr() for g in gs))
-    refs = []
+    checks = []
     for i, g in enumerate(gs):
-        x = rng.standard_normal((g.tokens, g.K)).astype(np.float32)
-        w = (rng.standard_normal((g.N, g.K)) / np.sqrt(g.K)).astype(np.float32)
-        dit.alloc(f"x{i}", g.x_bytes())
-        dit.write(f"x{i}", G.panels(x))
-        dit.alloc(f"y{i}", g.y_bytes())
-        d.gemm(g, x=dit.address(f"x{i}"), w=dit.weights(f"w{i}", g, w), cmd=dit.commands(f"cmd{i}", g),
-               y=dit.address(f"y{i}"))
-        refs.append(reference(x, w, g.f32))
+        addrs, check = operands(dit, g, rng, str(i))
+        d.gemm(g, **addrs)
+        checks.append(check)
     dit.run(d.transaction())
-    for i, (g, ref) in enumerate(zip(gs, refs, strict=True)):
-        np.testing.assert_array_equal(G.from_xrows(dit.read(f"y{i}", g.y_bytes()), g.tokens, g.N), ref)
+    for check in checks:
+        check()
 
 
 def test_split_k(dit: object) -> None:

@@ -13,7 +13,7 @@ DDR layouts (``panels`` / ``xrows`` and their inverses: the tests', the host's b
   channels' 1 KB in a row), then 128 B of padding; ``planes``: [row block][plane 2][pass][``OCH``], plane 1 a K
   part's partial C (``part``);
 - statistics (``stats``): per tile (strip-major, column-minor) [core row 4][``OCH``]: the tile's tokens' fp32 sums of
-  x'^2 over the row's channels first.
+  x'^2 over the row's channels first (a chunk every pass, the sums so far, over the last one's).
 - weights of core row r (``weights``): [pass][hdr header slots | k-tile slots], a slot [16-channel block 8][k-step 8]
   [half 2][8 outputs][9 B] (fp32 C: two k-tiles of the pass's 64 channels, [half 2][block 4][k-step 8][half 2][8][9]:
   per four k-tiles the slots (0, 2) and (1, 3), ``core``'s order); a header [bias | gate | factors] bf16 [3][128]
@@ -41,7 +41,7 @@ from ..txn import HardwareLimitError
 from ..vision.weights import Wt, as_wt
 from . import core as K
 from . import design as D
-from .seq import DitSeq, ShimTask, Task
+from .seq import Area, DitSeq, ShimTask, Task
 
 PANEL = 72
 WALK = 8 * 36  # (words of a band's k-tile: 8 k-steps x 2 panels)
@@ -203,6 +203,8 @@ class Gemm:
             raise HardwareLimitError("the residual epilogue takes its gate and factors from a header")
         if self.part and not (self.out == Out.RES and self.f32 and self.planes):
             raise HardwareLimitError("a K part's partial C: the fp32 residual epilogue of rows in planes")
+        if self.stats and self.out != Out.RES:
+            raise HardwareLimitError("statistics come from the residual epilogue")
         self.rbs = self.N // D.PASS * D.OCH * (2 if self.planes else 1)  # (a row block's rows' bytes)
         self.nkt = self.K // D.KT
         self.pc = D.PASS // 2 if self.f32 else D.PASS  # (a pass's channels)
@@ -224,14 +226,20 @@ class Gemm:
         if self.max_nr() < 2:
             raise HardwareLimitError(f"a DiT GEMM of K {self.K}: its A strips and rings past the memtile")
 
-    def top(self, nbr: int, nr: int) -> int:
-        """The memtile bytes below the rings of a strip of tiles of nbr bands with output rings of nr chunks."""
-        return D.res_ring(self.nres(nbr), nr) if self.out == Out.RES else D.out_ring(nr)
+    def area(self, nbr: int) -> Area | None:
+        """An Out.RES's areas for the passes of a strip of tiles of nbr bands (``seq.Area``: as wide as the widest
+        strip's residual objects or output chunks, so that its strips share them), else None (the rings)."""
+        if self.out != Out.RES:
+            return None
+        na = max(max(3 * self.nres(s.nbr), self.opp(s.nbr)) for s in self.strips)
+        return Area(D.GATE - ROWS * na * D.OCH, na, self.opp(nbr))
 
     def max_nr(self) -> int:
-        """The deepest output rings (chunks a core row, at most ``design.NR_MAX``) the memtile leaves room for."""
+        """The deepest output rings (chunks a core row, at most ``design.NR_MAX``) the memtile leaves room for above
+        the A strips (an Out.RES: any, if they fit below its areas)."""
+        a = self.area(self.strips[0].nbr)
         return max((nr for nr in range(1, D.NR_MAX + 1)
-                    if all(4 * self.seg * self.seg_words <= self.top(s.nbr, nr) for s in self.strips)), default=0)
+                    if 4 * self.seg * self.seg_words <= (a.base if a else D.out_ring(nr))), default=0)
 
     @property
     def tokens(self) -> int:
@@ -246,10 +254,14 @@ class Gemm:
         return -(-2 * nbr * (1 + self.part) // 6) if self.f32 else -(-2 * nbr // 3)
 
     def chunks(self, nbr: int) -> int:
-        """Output chunks of a pass of a core."""
+        """Output chunks of a pass of a core (the statistics' not included)."""
         if self.f32:
             return {Out.BF16: nbr, Out.BFP16: nbr // 2, Out.RES: nbr + nbr // 2}[self.out]
         return {Out.BF16: 2 * nbr, Out.BFP16: nbr, Out.RES: 3 * nbr}[self.out]
+
+    def opp(self, nbr: int) -> int:
+        """Chunks a pass of a core gives (with the statistics')."""
+        return self.chunks(nbr) + int(self.stats)
 
     # -- the tensors' bytes
     def x_bytes(self) -> int:
@@ -350,7 +362,7 @@ class Gemm:
         nks = nkp // g  # (k-tiles of a segment)
         cmds = []
         for si, sp in enumerate(self.strips):
-            nbr, nres = sp.nbr, self.nres(sp.nbr)
+            nbr, nres, area = sp.nbr, self.nres(sp.nbr), self.area(sp.nbr)
             s.segments(g, sw)
             j0 = (1 + int(self.hdr) - par[0]) % 2 if kpo == 1 else 0
             jp = self.junk(nbr)
@@ -360,13 +372,14 @@ class Gemm:
             for r in range(ROWS):  # (the B streams: the command, the passes' headers and k-tiles)
                 s.shim(D.B_SHIM[r], 1, 1, ShimTask([{"address": cmd[nbr, j0], "nbytes": D.Q},
                                                      {"address": w[r], "nbytes": self.w_bytes()}]))
-            nch = self.npass * self.chunks(nbr) + int(self.stats)
+            nch = self.npass * self.opp(nbr)
             for c in range(COLS):
                 for r in range(ROWS):  # (what the cores' commands take and give: ``seq.DitSeq.check``)
                     s.core(c, r, a=j0 + (self.npass - 1) * jp + self.npass * (nkp // kpo + nres),
                            b=1 + self.npass * (int(self.hdr) + self.nbs), o=nch)
             for c in range(COLS):  # (the fills of every column first: a drain may wait for the last GEMM's, ``seq``)
                 b0 = sp.tile(c)
+                s.below(c, 4 * g * sw)
                 s.gate(c, g)
                 s.mem(c, 0, 4, Task([{"addr": 0, "nwords": nbr * nks * WALK, "iteration": (sw, g),
                                       "acquire": (D.L_FILL_OK, 1), "release": (D.L_FILL_DONE, 1)}], repeat=g))
@@ -376,11 +389,13 @@ class Gemm:
                                            "iteration": (nks * WALK, g)}], repeat=g))
             if nres and fence and si == 0:
                 s.fence()
+            for c in range(COLS):
+                s.mode(c, halves=self.f32, area=area)
             for c in range(COLS if nres else 0):
-                # (the passes' residual objects, a row's pass a slot: rbs 0 .. 3 nres - 1 of pass r npass + p (fp32 C:
-                # the tile's 2 nbr pieces of 64 channels, with part each followed by its partial, the rest of the slot
-                # stale); pushed before the sends that take them: a wait for a send's BD never waits for an unpushed
-                # fill)
+                # (the passes' residual objects, a row's pass its area: rbs 0 .. 3 nres - 1 of pass r npass + p (fp32
+                # C: the tile's 2 nbr pieces of 64 channels, with part each followed by its partial, the rest of the
+                # objects stale), each once the previous pass's outputs are drained; pushed before the sends that take
+                # them: a wait for a send's BD never waits for an unpushed fill)
                 och = D.OCH // 4
                 if self.f32:
                     n1 = 2 * nbr * (1 + self.part)
@@ -391,20 +406,15 @@ class Gemm:
                     nw, sh = nres * D.A_OBJ // 4, {"nbytes": ROWS * 3 * nres * D.OCH,
                                                    "dims": (och, 3 * nres, self.rbs // 4, self.npass * och),
                                                    "iteration": (och, self.npass)}
-                s.mem(c, 0, 4, Task([{"addr": D.res_ring(nres, s.nr) + r * nres * D.A_OBJ, "nwords": nw,
-                                      "acquire": (D.L_RE + r, 1), "release": (D.L_RF + r, 1)}
+                s.mem(c, 0, 4, Task([{"addr": area.base + r * area.na * D.OCH, "nwords": nw,
+                                      "acquire": (D.L_RE + r, 2 * area.opp), "release": (D.L_RF + r, 1)}
                                      for r in range(ROWS)], repeat=self.npass))
                 s.shim(c, 1, 0, ShimTask([{"address": res + 2 * sp.tile(c) * self.rbs, **sh}], repeat=self.npass))
             for c in range(COLS):
-                b0 = sp.tile(c)
                 for r in range(ROWS):
                     s.receive(c, r, nch)
-                s.drain(c, nch, halves=self.f32)
-                self._drains(s, c, b0, nbr, y=y, yp=yp)
-                if self.stats:  # (fp32 C: a row's record in its chunk's first half)
-                    pw = D.OCH // 8
-                    s.shim(c, 0, 0, ShimTask([{"address": st + (si * COLS + c) * ROWS * D.OCH, "nbytes": ROWS * D.OCH,
-                                               **({"dims": (pw, ROWS, 2 * pw, pw)} if self.f32 else {})}]))
+                s.drain(c, nch)
+                self._drains(s, c, sp.tile(c), nbr, y=y, yp=yp, st=st + (si * COLS + c) * ROWS * D.OCH)
             seg = {"addr": 0, "nwords": sw, "dims": mdims((WALK, 1), (nbw, nks * WALK), (nks, WALK)),
                    "iteration": (sw, g)}
             whole = {"addr": 0, "nwords": g * sw, "dims": mdims((WALK, 1), (nbw, nks * WALK), (nks, WALK), (g, sw))}
@@ -416,8 +426,8 @@ class Gemm:
             for p in rounds:
                 for c in range(COLS):
                     for r in range(ROWS):
-                        rs = [{"addr": D.res_ring(nres, s.nr) + r * nres * D.A_OBJ, "nwords": nres * D.A_OBJ // 4,
-                               "acquire": (D.L_RF + r, 1), "release": (D.L_RE + r, 1)}] if nres else []
+                        rs = [{"addr": area.base + r * area.na * D.OCH, "nwords": nres * D.A_OBJ // 4,
+                               "acquire": (D.L_RF + r, 1)}] if nres else []
                         if 0 < p < self.npass - 1:
                             s.mem(c, 1, r, Task([junk] * jp + [whole] + rs, repeat=self.npass - 2))
                             continue
@@ -433,21 +443,22 @@ class Gemm:
                             s.mem(c, 1, r, Task(rs))
         return cmds
 
-    def _drains(self, s: DitSeq, c: int, b0: int, nbr: int, *, y: int, yp: int) -> None:
+    def _drains(self, s: DitSeq, c: int, b0: int, nbr: int, *, y: int, yp: int, st: int) -> None:
         """Column c's shim tasks of the drained chunks (a round: core rows 0 .. 3), per pass: rows (row block q of
-        row r -> rb 2 b0 + q, pass r npass + p) then panels (band q -> band b0 + q). fp32 C: of the drained pieces (a
-        round: a piece of each row), rows (row block q -> rb 2 b0 + q, 64-channel half r npass + p), then panels (band
-        q -> band b0 + q, k-steps 8 (r npass + p) ..)."""
+        row r -> rb 2 b0 + q, pass r npass + p) then panels (band q -> band b0 + q) and the statistics (the tile's
+        at st). fp32 C: of the drained pieces (a round: a piece of each row), rows (row block q -> rb 2 b0 + q,
+        64-channel half r npass + p), then panels (band q -> band b0 + q, k-steps 8 (r npass + p) ..) and the
+        statistics (a row's record in its chunk's first half)."""
         och = D.OCH // 4
         u = och // 2 if self.f32 else och  # (a round's piece, its words)
         rows = {"address": y + 2 * b0 * self.rbs, "nbytes": 2 * nbr * ROWS * 4 * u,
                 "dims": (u, ROWS, self.npass * u, self.rbs // 4), "iteration": (u, self.npass)}
         pb = self.N // 8 * 144
-
-        def pan(addr: int) -> dict:
-            return {"address": addr + b0 * pb, "nbytes": nbr * ROWS * 4 * u,
-                    "dims": (u, ROWS, self.npass * u, pb // 4), "iteration": (u, self.npass)}
-        chain = {Out.BF16: [rows], Out.BFP16: [pan(y)], Out.RES: [rows, pan(yp)]}[self.out]
+        pan = {"address": (yp if self.out == Out.RES else y) + b0 * pb, "nbytes": nbr * ROWS * 4 * u,
+               "dims": (u, ROWS, self.npass * u, pb // 4), "iteration": (u, self.npass)}
+        stats = [{"address": st, "nbytes": ROWS * D.OCH, **({"dims": (u, ROWS, och, u)} if self.f32 else {})}] \
+            if self.stats else []
+        chain = {Out.BF16: [rows], Out.BFP16: [pan], Out.RES: [rows, pan, *stats]}[self.out]
         s.shim(c, 0, 0, ShimTask(chain, repeat=self.npass))
 
 

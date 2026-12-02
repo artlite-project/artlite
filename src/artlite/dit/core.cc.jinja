@@ -429,6 +429,11 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, int32_t *cb,
 {% if win == "epi" %}
     event1();
 {% endif %}
+    if (stats) {  // (the sums so far, every pass: the passes give alike chunks, ``seq.Area``)
+      int32_t *o = {{ p }}_take_o(s);
+      {{ p }}_copy8((const int32_t *)rec, o, 16 * nbr);
+      {{ p }}_give_o(s, o);
+    }
 {% if win == "pass" %}
     event1();
 {% elif win == "pass0" %}
@@ -436,11 +441,6 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, int32_t *cb,
 {% elif win == "passl" %}
     if (p == npass - 1) event1();
 {% endif %}
-  }
-  if (stats) {
-    int32_t *o = {{ p }}_take_o(s);
-    {{ p }}_copy8((const int32_t *)rec, o, 16 * nbr);
-    {{ p }}_give_o(s, o);
   }
 {% if win == "gemm" %}
   event1();

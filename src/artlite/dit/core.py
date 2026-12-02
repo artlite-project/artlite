@@ -20,7 +20,7 @@ A command is one B slot: the header words ``C_*`` (the core copies the first ``C
     ``O_BF16`` chunks; the per-token sums of x'^2 into the statistics record; then the bfp16 panels of bf16(x' times the
     next norm's factors) (``O_BFP16`` chunks: the two roundings of the official forward's bf16 norm output and of the
     GEMM operand).
-  With C_STATS the record (fp32 per token, summed over the passes) is an output chunk after the last pass.
+  With C_STATS the record (fp32 per token, summed over the passes so far) is an output chunk after every pass.
 
 The C tile: bf16 [h 2][rb][block 4][cb 2][64] (h: the 16-channel block's parity, ``design.C_HALF`` bytes apart; a row
 block 1 KB), or fp32 of a 64-channel pass: [h 2][band][rb 2][block 4][cb 2][64] (h: the token half, its band pairs, a

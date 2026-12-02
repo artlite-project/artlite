@@ -80,9 +80,9 @@ assert all(v % 64 == 0 for v in (*L1.values(), *AB.values()))
 
 # memtile (per column, ``MEMTILE`` bytes): the A strip from 0 (``SEG`` segments of its k-tiles, each [band][k-step]
 # [half] panels: a segment of the next strip fills as soon as every core row's last pass has read it); the gate's
-# landing words at the top (``GATE``), the output rings below them (``out_ring``: per core row nr chunks, as deep as a
-# dispatch's GEMMs leave room for: a pass's outputs land there while the drain catches up), the residual rings below
-# those (``res_ring``: per core row one slot of a pass's n residual A objects, filled during the pass)
+# landing words at the top (``GATE``), below them the output rings (``out_ring``: per core row nr chunks, as deep as a
+# dispatch's GEMMs leave room for: a pass's outputs land there while the drain catches up) or a residual GEMM's areas
+# (``seq.Area``: per core row a pass's residual objects, then its outputs in the same bytes)
 MEMTILE = 512 * 1024
 GATE = MEMTILE - 64
 NR_MAX = 8  # chunks of an output ring at most (``gemm.Gemm.max_nr``)
@@ -94,25 +94,19 @@ def out_ring(nr: int) -> int:
     return GATE - ROWS * nr * OCH
 
 
-def res_ring(n: int, nr: int) -> int:
-    """The memtile address of the residual rings of n objects a row (below the output rings of nr chunks)."""
-    return out_ring(nr) - ROWS * n * A_OBJ
-
-
 # memtile locks (per column). The A strip, per core row r: FULL r (its segments filled: a fill gives every row one, the
 # row's first pass of the strip takes one per segment), FREE r (its segments read: the strip's segments at the start,
 # ``seq.DitSeq.segments``; the row's last pass gives one per segment); the gate (MM2S 5 looped back to S2MM 5, one word
 # a BD) turns a segment's four FREEs into the fill's FILL_OK and its FILL_DONE into the four FULLs. Per core row r its
-# output ring's (OE r: slots empty, the ring's depth at the start, OF r: full) and its residual slot's (RE r: empty,
-# RF r: full)
+# outputs' (``seq.DitSeq.mode`` sets them): OE r (a ring's empty half chunks), OF r (full ones), RE r (an area's
+# drained half chunks: a pass's residual fill takes them all), RF r (its residual filled)
 L_FULL, L_FREE, L_FILL_OK, L_FILL_DONE = 0, 4, 8, 9
 L_OE, L_OF, L_RE, L_RF = 10, 14, 18, 22
-MEM_LOCKS = {**{L_FULL + r: 0 for r in range(ROWS)}, L_FILL_OK: 0, L_FILL_DONE: 0, **{L_OF + r: 0 for r in range(ROWS)},
-             **{L_RE + r: 1 for r in range(ROWS)}, **{L_RF + r: 0 for r in range(ROWS)}}
+MEM_LOCKS = {**{L_FULL + r: 0 for r in range(ROWS)}, L_FILL_OK: 0, L_FILL_DONE: 0}
 
-# memtile BDs (even channels 0 - 23, odd 24 - 47): per channel a pinned BD or chain (the output rings': written at every
-# dispatch's start, never moved, so that a ring's producer and consumer keep their iteration positions together) and a
-# pool its two directions share (``seq``); S2MM 5's static landing BD (``GATE_LAND``)
+# memtile BDs (even channels 0 - 23, odd 24 - 47): per channel a pinned BD or chain (the outputs': rewritten only where
+# their memory changes, ``seq.DitSeq.mode``, so that a ring's producer and consumer keep their iteration positions
+# together) and a pool its two directions share (``seq``); S2MM 5's static landing BD (``GATE_LAND``)
 PINNED = {0: (0,), 2: (7,), 4: (14, 15, 16, 17), 1: (24,), 3: (31,)}  # (S2MM r's receive BD; MM2S 4's drain chain)
 POOLS = {0: tuple(range(1, 7)), 2: tuple(range(8, 14)), 4: tuple(range(18, 24)), 1: tuple(range(25, 31)),
          3: tuple(range(32, 39)), 5: tuple(range(39, 47))}
