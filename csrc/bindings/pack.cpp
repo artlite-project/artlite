@@ -1,8 +1,8 @@
 #include <nanobind/nanobind.h>
-#include <nanobind/ndarray.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -21,17 +21,24 @@
 
 using namespace nb::literals;
 
+namespace {
+
+// The callers' mappings of whole files: (path, mapping)
+using Files = std::vector<std::pair<std::string, artlite::bindings::Array<const uint8_t>>>;
+
+}  // namespace
+
 namespace artlite::bindings {
 
 void bind_pack(nb::module_& m) {
   m.def(
       "pack_tiles",
-      [](nb::ndarray<uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> out, nb::list blocks, unsigned threads,
-         nb::list files,
-         std::optional<nb::ndarray<const uint16_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>> iq1_masks) {
-        using Rows = nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
-        using Raw = nb::ndarray<const uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+      [](Array<uint8_t> out, const nb::typed<nb::list, nb::tuple>& blocks, unsigned threads, const Files& files,
+         std::optional<Array<const uint16_t>> iq1_masks) {
+        using Rows = Array<const int64_t, 2>;
+        using Raw = Array<const uint8_t, 2>;
         std::vector<artlite::PackBlock> bs;
+        bs.reserve(nb::len(blocks));
         for (nb::handle h : blocks) {
           auto t = nb::cast<nb::tuple>(h);
           if (t.size() != 14 && t.size() != 17 && t.size() != 19 && t.size() != 20)
@@ -79,10 +86,7 @@ void bind_pack(nb::module_& m) {
           bs.push_back(std::move(b));
         }
         artlite::PackOptions opt{threads};
-        for (nb::handle h : files) {
-          auto f = nb::cast<std::pair<std::string, nb::ndarray<const uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>>>(h);
-          opt.files.push_back({f.first, f.second.data(), f.second.shape(0)});
-        }
+        for (const auto& [path, map] : files) opt.files.push_back({path, map.data(), map.shape(0)});
         if (iq1_masks) {
           if (iq1_masks->shape(0) != 2048) throw artlite::Error("pack_tiles: iq1_masks holds the grid's 2048 entries");
           opt.iq1_masks = iq1_masks->data();
@@ -90,10 +94,7 @@ void bind_pack(nb::module_& m) {
         nb::gil_scoped_release release_gil;
         artlite::pack_tiles(out.data(), out.shape(0), bs, opt);
       },
-      "out"_a, "blocks"_a, "threads"_a = 0, "files"_a = nb::list(), "iq1_masks"_a = nb::none(),
-      nb::sig("def pack_tiles(out: numpy.ndarray[numpy.uint8], blocks: list[tuple], threads: int = 0, "
-              "files: list[tuple[str, numpy.ndarray[numpy.uint8]]] = [], "
-              "iq1_masks: numpy.ndarray[numpy.uint16] | None = None) -> None"),
+      "out"_a.noconvert(), "blocks"_a, "threads"_a = 0, "files"_a.noconvert() = Files(), "iq1_masks"_a = nb::none(),
       "Pack weight tiles (every tile format: bit-identical to the formats' pack_tile) into out. A block: "
       "(format, R, S, nsb, n_kc, kc_group, n_rt, rt0, offset, col_stride, tensors, rows, row_sb, G) as "
       "decode.image.TileImage.pack builds it (format: a tile format, BFP16 as \"BFP16/BF16\", \"BFP16/F16\" or "
@@ -112,15 +113,10 @@ void bind_pack(nb::module_& m) {
 
   m.def(
       "awq_rows",
-      [](nb::ndarray<uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> out,
-         nb::ndarray<const int32_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> qweight,
-         nb::ndarray<const int32_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> qzeros,
-         nb::ndarray<const uint16_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> scales, int group,
-         std::optional<nb::ndarray<const int32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>> chan,
-         std::optional<nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>> rows_of,
-         std::optional<nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>> groups_of,
-         std::optional<nb::ndarray<const int32_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>> qweight_hi,
-         std::optional<nb::ndarray<const int32_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>> qzeros_hi,
+      [](Array<uint8_t, 2> out, Array<const int32_t, 2> qweight, Array<const int32_t, 2> qzeros,
+         Array<const uint16_t, 2> scales, int group, std::optional<Array<const int32_t>> chan,
+         std::optional<Array<const int64_t>> rows_of, std::optional<Array<const int64_t>> groups_of,
+         std::optional<Array<const int32_t, 2>> qweight_hi, std::optional<Array<const int32_t, 2>> qzeros_hi,
          unsigned threads) {
         artlite::AwqSource s;
         s.qweight = qweight.data();
@@ -161,8 +157,9 @@ void bind_pack(nb::module_& m) {
         nb::gil_scoped_release release_gil;
         artlite::awq_rows(out.data(), s, threads);
       },
-      "out"_a, "qweight"_a, "qzeros"_a, "scales"_a, "group"_a, "chan"_a = nb::none(), "rows_of"_a = nb::none(),
-      "groups_of"_a = nb::none(), "qweight_hi"_a = nb::none(), "qzeros_hi"_a = nb::none(), "threads"_a = 0,
+      "out"_a.noconvert(), "qweight"_a.noconvert(), "qzeros"_a.noconvert(), "scales"_a.noconvert(), "group"_a,
+      "chan"_a = nb::none(), "rows_of"_a = nb::none(), "groups_of"_a = nb::none(),
+      "qweight_hi"_a.noconvert() = nb::none(), "qzeros_hi"_a.noconvert() = nb::none(), "threads"_a = 0,
       "An AWQ linear (artlite.paro.ParoTensor: qweight (K, N / 8) int32, qzeros (K / group, N / 8) int32, scales "
       "(K / group, N) fp16 bits; int5: qweight_hi (K, N / 32), qzeros_hi (K / group, N / 32) int32, the fifth bits) as "
       "rows of P4_128 blocks (int5: P5_128; artlite::awq_rows) into out (rows, K / 256 * 144, or 176): its rows "
@@ -171,14 +168,8 @@ void bind_pack(nb::module_& m) {
 
   m.def(
       "paro_rounds",
-      [](nb::ndarray<const int64_t, nb::ndim<3>, nb::c_contig, nb::device::cpu> pairs,
-         nb::ndarray<const double, nb::ndim<3>, nb::c_contig, nb::device::cpu> cs,
-         nb::ndarray<const double, nb::ndim<3>, nb::c_contig, nb::device::cpu> sn,
-         nb::ndarray<double, nb::ndim<2>, nb::c_contig, nb::device::cpu> d,
-         nb::ndarray<uint8_t, nb::ndim<3>, nb::c_contig, nb::device::cpu> partner,
-         nb::ndarray<double, nb::ndim<3>, nb::c_contig, nb::device::cpu> coef,
-         nb::ndarray<int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> pos,
-         nb::ndarray<int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> origin) {
+      [](Array<const int64_t, 3> pairs, Array<const double, 3> cs, Array<const double, 3> sn, Array<double, 2> d,
+         Array<uint8_t, 3> partner, Array<double, 3> coef, Array<int64_t, 2> pos, Array<int64_t, 2> origin) {
         const size_t R = pairs.shape(0), G = pairs.shape(1), g = pairs.shape(2);
         if (g % 2 || g > 256 || cs.shape(0) != R || cs.shape(1) != G || cs.shape(2) != g / 2 || sn.shape(0) != R ||
             sn.shape(1) != G || sn.shape(2) != g / 2 || d.shape(0) != G || d.shape(1) != g || partner.shape(0) != R ||
@@ -192,7 +183,8 @@ void bind_pack(nb::module_& m) {
         artlite::paro_rounds(int(R), int(G), int(g), p, cs.data(), sn.data(), d.data(), partner.data(), coef.data(),
                              pos.data(), origin.data());
       },
-      "pairs"_a, "cs"_a, "sn"_a, "d"_a, "partner"_a, "coef"_a, "pos"_a, "origin"_a,
+      "pairs"_a, "cs"_a, "sn"_a, "d"_a.noconvert(), "partner"_a.noconvert(), "coef"_a.noconvert(),
+      "pos"_a.noconvert(), "origin"_a.noconvert(),
       "A rotation's tan form (artlite.paro.Rotation._rounds; artlite::paro_rounds): pairs (rounds, groups, group) int64 "
       "group-local, cs / sn (rounds, groups, group / 2) the angles' cosines and sines, d (groups, group) the initial "
       "scales (the final ones per channel on return); out: partner (rounds, groups, group) uint8, coef (rounds, groups, "
@@ -201,27 +193,17 @@ void bind_pack(nb::module_& m) {
 
   m.def(
       "pack_slots",
-      [](nb::list dsts, nb::list tensors, nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> jobs,
-         nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> parts,
-         nb::ndarray<const float, nb::ndim<1>, nb::c_contig, nb::device::cpu> scales,
-         nb::ndarray<const int32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> rows,
-         nb::ndarray<const float, nb::ndim<1>, nb::c_contig, nb::device::cpu> rscales,
-         nb::ndarray<const int32_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> runs, nb::list files,
+      [](const std::vector<Array<uint8_t>>& dsts, const nb::typed<nb::list, nb::tuple>& tensors,
+         Array<const int64_t, 2> jobs, Array<const int64_t, 2> parts, Array<const float> scales,
+         Array<const int32_t> rows, Array<const float> rscales, Array<const int32_t, 2> runs, const Files& files,
          unsigned threads) {
-        using Out = nb::ndarray<uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
-        using Raw = nb::ndarray<const uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
-        using Map = nb::ndarray<const uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+        using Raw = Array<const uint8_t, 2>;
         std::vector<std::pair<uint8_t*, size_t>> out;
-        for (nb::handle h : dsts) {
-          auto a = nb::cast<Out>(h, false);
-          out.emplace_back(a.data(), a.shape(0));
-        }
+        out.reserve(dsts.size());
+        for (const auto& a : dsts) out.emplace_back(a.data(), a.shape(0));
         std::vector<artlite::pack::MappedFile> fs;
-        for (nb::handle h : files) {
-          auto t = nb::cast<nb::tuple>(h);
-          auto map = nb::cast<Map>(t[1], false);
-          fs.push_back({nb::cast<std::string>(t[0]), map.data(), map.shape(0)});
-        }
+        fs.reserve(files.size());
+        for (const auto& [path, map] : files) fs.push_back({path, map.data(), map.shape(0)});
         std::vector<artlite::SlotTensor> ts;
         for (nb::handle h : tensors) {
           auto t = nb::cast<nb::tuple>(h);
@@ -276,13 +258,8 @@ void bind_pack(nb::module_& m) {
         nb::gil_scoped_release release_gil;
         artlite::pack_slots(ts, ps, js, fs, threads);
       },
-      "dsts"_a, "tensors"_a, "jobs"_a, "parts"_a, "scales"_a, "rows"_a, "rscales"_a, "runs"_a,
-      "files"_a = nb::list(), "threads"_a = 0,
-      nb::sig("def pack_slots(dsts: list[numpy.ndarray[numpy.uint8]], tensors: list[tuple], "
-              "jobs: numpy.ndarray[numpy.int64], parts: numpy.ndarray[numpy.int64], "
-              "scales: numpy.ndarray[numpy.float32], rows: numpy.ndarray[numpy.int32], "
-              "rscales: numpy.ndarray[numpy.float32], runs: numpy.ndarray[numpy.int32], "
-              "files: list[tuple[str, numpy.ndarray[numpy.uint8]]] = [], threads: int = 0) -> None"),
+      "dsts"_a.noconvert(), "tensors"_a, "jobs"_a, "parts"_a, "scales"_a, "rows"_a, "rscales"_a, "runs"_a,
+      "files"_a.noconvert() = Files(), "threads"_a = 0,
       "Pack the vision overlay's weight images (artlite::pack_slots, artlite.vision.weights): tensors (type \"F32\", "
       "\"F16\", \"BF16\", \"Q8_0\" or \"EYE\", raw (rows, row bytes) uint8 or None for EYE, rows, cols, file: an index "
       "into files or -1), jobs (J, 7) int64 [dst buffer, byte offset, passes, k-tiles, hilo, first part, parts], parts "

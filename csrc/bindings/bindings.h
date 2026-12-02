@@ -3,10 +3,30 @@
 // The Python module's bindings, a function per domain (NB_MODULE in module.cpp calls them in this order).
 
 #include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
+
+#include <cstddef>
+#include <utility>
+#include <vector>
 
 namespace nb = nanobind;
 
 namespace artlite::bindings {
+
+/// The bindings' array argument: C-contiguous, in host memory (const T: read only, read-only arrays accepted). An
+/// argument the function writes into, one whose elements are bits rather than values (GGUF blocks, bf16 words) and a
+/// file's mapping are noconvert ("out"_a.noconvert()): nanobind would otherwise pass a converted copy of an array of
+/// another dtype or layout (the writes going to the copy, the bits converted as values, the whole file read).
+template <class T, size_t N = 1>
+using Array = nb::ndarray<T, nb::ndim<N>, nb::c_contig, nb::device::cpu>;
+
+/// A numpy array that takes over v's elements (no copy).
+template <class T>
+nb::ndarray<nb::numpy, T, nb::ndim<1>> owned(std::vector<T>&& v) {
+  auto* p = new std::vector<T>(std::move(v));
+  nb::capsule owner(p, [](void* q) noexcept { delete static_cast<std::vector<T>*>(q); });
+  return {p->data(), {p->size()}, owner};
+}
 
 /// The NPU's turn between processes, Buffer, HwContext, Executable, Device (the shim's objects).
 void bind_device(nb::module_& m);

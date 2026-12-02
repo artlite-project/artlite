@@ -22,9 +22,7 @@ void bind_profiler(nb::module_& m) {
   nb::class_<artlite::Profiler>(m, "Profiler")
       .def(nb::init<shim_xdna::hw_ctx&, std::vector<std::pair<uint32_t, uint32_t>>,
                     std::vector<std::pair<uint32_t, std::string>>, std::string>(),
-           "ctx"_a, "tiles"_a, "counters"_a, "out_path"_a, nb::keep_alive<1, 2>(),
-           nb::sig("def __init__(self, ctx: HwContext, tiles: list[tuple[int, int]], "
-                   "counters: list[tuple[int, str]], out_path: str) -> None"))
+           "ctx"_a, "tiles"_a, "counters"_a, "out_path"_a, nb::keep_alive<1, 2>())
       .def("sample", &artlite::Profiler::sample)
       .def("record", &artlite::Profiler::record, "name"_a, "value"_a,
            "Append a host-side counter event (process 'host', one track per name).")

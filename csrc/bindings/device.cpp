@@ -1,5 +1,6 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/string_view.h>
@@ -12,6 +13,7 @@
 #include <cstring>
 #include <format>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -24,10 +26,13 @@
 #include "bindings/bindings.h"
 
 using namespace nb::literals;
+using artlite::bindings::Array;
 
 namespace {
 
 std::atomic<size_t> user_bo_bytes{size_t(2) << 20};  // (alloc_host_buffer: from this size on, alloc_user_bo)
+
+using IntDict = nb::typed<nb::dict, nb::str, int>;
 
 }  // namespace
 
@@ -41,10 +46,10 @@ void bind_device(nb::module_& m) {
   m.def("user_bo_bytes", [] { return size_t(user_bo_bytes); }, "set_user_bo_bytes' size.");
   m.def(
       "large_pages",
-      []() -> nb::object {
+      []() -> std::optional<IntDict> {
 #ifdef ARTLITE_SHIM_XRT
         const shim_xdna::large_pages_state s = shim_xdna::large_pages();
-        nb::dict d;
+        IntDict d;
         d["page"] = s.page;
         d["asked"] = s.asked;
         d["privilege"] = s.privilege;
@@ -53,10 +58,9 @@ void bind_device(nb::module_& m) {
         d["refused"] = s.refused;
         return d;
 #else
-        return nb::none();
+        return std::nullopt;
 #endif
       },
-      nb::sig("def large_pages() -> dict[str, int | bool] | None"),
       "The XRT backend's host allocations of a large page or more so far (None on the xdna backend, whose pages "
       "transparent huge pages decide): page (the large page's size; 0 unless ARTLITE_LARGE_PAGES=1 on Windows "
       "found the account's 'Lock pages in memory' right), asked (ARTLITE_LARGE_PAGES=1), privilege, large_bytes "
@@ -102,15 +106,12 @@ void bind_device(nb::module_& m) {
       .def_prop_ro("size", [](shim_xdna::bo& self) -> size_t { return self.size(); })
       .def(
           "map",
-          [](shim_xdna::bo& self) {
-            void* ptr = self.map();
-            size_t shape[1] = {self.size()};
-            return nb::ndarray<nb::numpy, uint8_t, nb::ndim<1>>(ptr, 1, shape, nb::handle());
-          },
-          nb::rv_policy::reference_internal)
+          [](shim_xdna::bo& self) { return nb::ndarray<nb::numpy, uint8_t, nb::ndim<1>>(self.map(), {self.size()}); },
+          nb::rv_policy::reference_internal,  // (the array's owner: the Buffer)
+          "The buffer's host mapping as a uint8 array.")
       .def(
           "write",
-          [](shim_xdna::bo& self, nb::ndarray<uint8_t, nb::ndim<1>> data, size_t offset) {
+          [](shim_xdna::bo& self, Array<const uint8_t> data, size_t offset) {
             size_t nbytes = data.shape(0);
             if (offset > self.size() || nbytes > self.size() - offset)
               throw artlite::Error("write: offset + nbytes exceeds buffer size");
@@ -147,7 +148,7 @@ void bind_device(nb::module_& m) {
           "size"_a, "offset"_a)
       .def(
           "sync_lines",
-          [](shim_xdna::bo& self, nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig> offsets) {
+          [](shim_xdna::bo& self, Array<const int64_t> offsets) {
             self.sync_lines(offsets.data(), offsets.size());
           },
           "offsets"_a, "Host writes of 64-byte cache lines (their byte offsets) -> DDR.")
@@ -160,13 +161,12 @@ void bind_device(nb::module_& m) {
 
   // --- HwContext (wraps shim_xdna::hw_ctx directly) ---
   nb::class_<shim_xdna::hw_ctx>(m, "HwContext")
-      .def("read_aie_reg", &shim_xdna::hw_ctx::read_aie_reg, "col"_a, "row"_a, "reg_addr"_a,
-           nb::sig("def read_aie_reg(self, col: int, row: int, reg_addr: int) -> int"))
+      .def("read_aie_reg", &shim_xdna::hw_ctx::read_aie_reg, "col"_a, "row"_a, "reg_addr"_a)
       .def(
           "status",
           [](const shim_xdna::hw_ctx& self) {
             auto e = self.status();
-            nb::dict d;
+            IntDict d;
             d["start_col"] = e.start_col;
             d["num_col"] = e.num_col;
             d["command_submissions"] = e.command_submissions;
@@ -182,23 +182,19 @@ void bind_device(nb::module_& m) {
           },
           "The driver's entry of this context, with the firmware's health report (txn_op_idx, "
           "ctx_pc, fatal error fields). A firmware query: only after a clean failure, never while "
-          "a job may be hung.",
-          nb::sig("def status(self) -> dict[str, int]"));
+          "a job may be hung.");
 
   // --- KernelEntry ---
   nb::class_<artlite::KernelEntry>(m, "KernelEntry")
       .def_prop_ro(
           "asm_instr_runlist",
-          [](const artlite::KernelEntry& self) {
-            nb::list result;
-            for (auto& insts : self.asm_instr_runlist) {
-              size_t shape[1] = {insts.size()};
-              result.append(nb::ndarray<nb::numpy, const uint32_t, nb::ndim<1>>(
-                  insts.data(), 1, shape, nb::handle()));
-            }
-            return result;
+          [](nb::pointer_and_handle<artlite::KernelEntry> self) {
+            using Words = nb::ndarray<nb::numpy, const uint32_t, nb::ndim<1>>;
+            nb::list_builder out(self.p->asm_instr_runlist.size());
+            for (const auto& insts : self.p->asm_instr_runlist) out.put(Words(insts.data(), {insts.size()}, self.h));
+            return nb::typed<nb::list, Words>(out.commit());
           },
-          nb::rv_policy::reference_internal);
+          "The control programs' words: read-only views of the entry's.");
 
   // --- Executable ---
   nb::class_<artlite::Executable>(m, "Executable")
@@ -228,22 +224,21 @@ void bind_device(nb::module_& m) {
           "page run at a fraction of the rate: on Strix Halo 12 instead of 57 GB/s for 128-byte rows).")
       .def(
           "alloc_host_buffers",
-          [](nb::handle self, std::vector<size_t> sizes) {
-            auto& dev = nb::cast<shim_xdna::device&>(self);
+          [](nb::pointer_and_handle<shim_xdna::device> self, const std::vector<size_t>& sizes) {
             std::vector<std::unique_ptr<shim_xdna::bo>> bos;
             {
               nb::gil_scoped_release release;
-              bos = dev.alloc_bos(sizes, user_bo_bytes);
+              bos = self.p->alloc_bos(sizes, user_bo_bytes);
             }
-            nb::list out;
+            nb::list_builder out(bos.size());
             for (auto& b : bos) {
               nb::object o = nb::cast(std::move(b));
-              nb::detail::keep_alive(o.ptr(), self.ptr());
-              out.append(o);
+              nb::keep_alive_obj(o, self.h);  // (as alloc_host_buffer's keep_alive<0, 1>)
+              out.put(std::move(o));
             }
-            return out;
+            return nb::typed<nb::list, shim_xdna::bo>(out.commit());
           },
-          "sizes"_a, nb::sig("def alloc_host_buffers(self, sizes: list[int]) -> list[Buffer]"),
+          "sizes"_a,
           "Zeroed host buffers of the sizes, each as alloc_host_buffer's, allocated together. On the XRT backend they "
           "are ranges of one XRT buffer of exactly their size (a command lists at most 5 XRT buffers, and a buffer "
           "allocated alone lies in a shared 1 GB region that is pinned whole): what knows its buffers beforehand "
@@ -277,8 +272,7 @@ void bind_device(nb::module_& m) {
       // create_context from raw PDI + kernel name
       .def(
           "create_context",
-          [](shim_xdna::device& self, nb::ndarray<nb::numpy, const uint8_t, nb::ndim<1>> pdi,
-             std::string_view kernel_name) {
+          [](shim_xdna::device& self, Array<const uint8_t> pdi, std::string_view kernel_name) {
             std::span<const uint8_t> sp(pdi.data(), pdi.shape(0));
             return self.create_hw_context(sp, kernel_name);
           },
@@ -289,8 +283,7 @@ void bind_device(nb::module_& m) {
             auto c = self.query_clocks();
             return std::make_pair(c.mp_npu_mhz, c.h_mhz);
           },
-          "(MP-NPU clock, H clock) in MHz as the driver reports them.",
-          nb::sig("def clocks(self) -> tuple[int, int]"))
+          "(MP-NPU clock, H clock) in MHz as the driver reports them.")
       .def("driver_version", &shim_xdna::device::driver_version,
            "The DRM driver's name and version: amdxdna_accel_driver 0.6 / 0.8 / 0.10 are Linux 7.0 / 7.1 / 7.2's "
            "own (\"\" on XRT).")
@@ -321,18 +314,17 @@ void bind_device(nb::module_& m) {
            "response). Reads a /proc file: keep it out of timed regions.")
       .def(
           "last_async_error",
-          [](const shim_xdna::device& self) -> nb::object {
+          [](const shim_xdna::device& self) -> std::optional<IntDict> {
             auto e = self.last_async_error();
-            if (!e) return nb::none();
-            nb::dict d;
+            if (!e) return std::nullopt;
+            IntDict d;
             d["err_code"] = e->err_code;
             d["ts_us"] = e->ts_us;
             d["ex_err_code"] = e->ex_err_code;
             return d;
           },
           "The most recent asynchronous AIE error (device-wide), or None. A firmware query: only "
-          "after a clean failure, never while a job may be hung.",
-          nb::sig("def last_async_error(self) -> dict[str, int] | None"));
+          "after a clean failure, never while a job may be hung.");
 }
 
 }  // namespace artlite::bindings

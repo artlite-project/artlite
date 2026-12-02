@@ -1,4 +1,5 @@
 #include <nanobind/nanobind.h>
+#include <nanobind/stl/function.h>
 #include <nanobind/stl/string.h>
 
 #include <cerrno>
@@ -47,20 +48,11 @@ void bind_errors(nb::module_& m) {
         }
       },
       exc_dispatch.ptr());
-  m.def(
-      "set_heap_reclaim",
-      [](nb::callable f) {
-        // (the function stays referenced for the process: a static's release would follow the interpreter's end)
-        PyObject* fn = f.release().ptr();
-        shim_xdna::set_heap_reclaim([fn] {
-          nb::gil_scoped_acquire gil;
-          return nb::cast<bool>(nb::handle(fn)());
-        });
-      },
-      "f"_a,
-      "f() is called when a DEV BO does not fit a device heap that cannot grow (Linux before 7.2): it frees a DEV BO "
-      "the process can spare and returns True for the allocation to be tried again (f is called again while the BO "
-      "does not fit), False when nothing is left to free.");
+  // (nanobind's std::function takes the GIL for each call, and drops its reference unless the interpreter has ended)
+  m.def("set_heap_reclaim", &shim_xdna::set_heap_reclaim, "f"_a,
+        "f() is called when a DEV BO does not fit a device heap that cannot grow (Linux before 7.2): it frees a DEV BO "
+        "the process can spare and returns True for the allocation to be tried again (f is called again while the BO "
+        "does not fit), False when nothing is left to free.");
   // A full device heap (ENOSPC: a DEV BO that does not fit): HeapFullError, an Error.
   static PyObject* heap_full = PyErr_NewException("artlite._native.HeapFullError", exc_error.ptr(), nullptr);
   m.attr("HeapFullError") = nb::handle(heap_full);
