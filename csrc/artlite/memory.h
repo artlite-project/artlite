@@ -1,7 +1,7 @@
 #pragma once
 
 // The host memory operations both shims and the packers share: cache-line write-back for the device, fresh memory
-// made ready for DMA, non-temporal copies.
+// made ready for DMA, copies into DRAM.
 
 #include <immintrin.h>
 
@@ -35,26 +35,24 @@ void populate_zeroed(void* mem, size_t n);
 int advise_pinned(void* mem, size_t n);
 #endif
 
-/// dst gets the n bytes of src through non-temporal stores where dst is 64-byte aligned (the CPU never reads an image
-/// back: no cache flush needed for the device after them); the head up to the alignment and the tail go through
-/// memcpy. No fence: the caller issues ``_mm_sfence`` after its last copy, before the device may read dst.
-ARTLITE_AVX512_FN inline void stream_copy(void* dst_, const void* src_, size_t n) {
+/// dst gets the n bytes of src in DRAM, where the device reads them (no flush needed after it): its whole 64-byte lines
+/// through MOVDIR64B, the partial ones at the ends through memcpy and CLFLUSH. A direct store first writes back and
+/// invalidates a destination line the CPU caches. A non-temporal store does not: on Zen 5 it stays in the cache, and
+/// lines of a destination get cached while it is written (an item's first line; the prefetchers, most likely), so the
+/// NPU read single lines of an image's old contents. No fence: the caller issues ``_mm_sfence`` after its last copy,
+/// before the device may read dst.
+ARTLITE_MOVDIR64B_FN inline void stream_copy(void* dst_, const void* src_, size_t n) {
   auto* dst = static_cast<uint8_t*>(dst_);
   auto* src = static_cast<const uint8_t*>(src_);
   const size_t head = std::min(n, (64 - reinterpret_cast<uintptr_t>(dst) % 64) % 64);
   std::memcpy(dst, src, head);
+  if (head) _mm_clflush(dst);
   size_t i = head;
-  for (; i + 256 <= n; i += 256) {
-    __m512i a = _mm512_loadu_si512(src + i), b = _mm512_loadu_si512(src + i + 64);
-    __m512i c = _mm512_loadu_si512(src + i + 128), d = _mm512_loadu_si512(src + i + 192);
-    _mm512_stream_si512(reinterpret_cast<__m512i*>(dst + i), a);
-    _mm512_stream_si512(reinterpret_cast<__m512i*>(dst + i + 64), b);
-    _mm512_stream_si512(reinterpret_cast<__m512i*>(dst + i + 128), c);
-    _mm512_stream_si512(reinterpret_cast<__m512i*>(dst + i + 192), d);
+  for (; i + 64 <= n; i += 64) _movdir64b(dst + i, src + i);
+  if (i < n) {
+    std::memcpy(dst + i, src + i, n - i);
+    _mm_clflush(dst + i);
   }
-  for (; i + 64 <= n; i += 64)
-    _mm512_stream_si512(reinterpret_cast<__m512i*>(dst + i), _mm512_loadu_si512(src + i));
-  std::memcpy(dst + i, src + i, n - i);
 }
 
 }  // namespace artlite::memory

@@ -115,8 +115,8 @@ auto* out_span = static_cast<int32_t*>(buf_out->map());
   SHMEM BO has 4 KB pages, and the NPU translates each page a DMA row touches (rows on separate pages are written at a
   fifth of the rate, `docs/probe.md`). `artlite::read_file` (Python
   `Buffer.read_file`) loads a file range into a BO: parallel preads through cache-resident
-  bounce buffers and non-temporal AVX-512 stores (a page-cached 2 GB weight image: ~34 ms,
-  `read()` 124 ms).
+  bounce buffers and MOVDIR64B direct stores into DRAM, no sync needed (a page-cached 2 GB weight
+  image: ~33 ms, `read()` 124 ms).
 - **`hw_ctx` (hardware context)** - Bound to one PDI configuration.
   Created via `device::create_hw_context()`.
 

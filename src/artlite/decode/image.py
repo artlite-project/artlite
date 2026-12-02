@@ -537,7 +537,7 @@ class TileImage:
 
     def pack(self, out: np.ndarray, *, threads: int = 0) -> bool:
         """Pack every region into ``out`` (uint8, nbytes; the PAD bytes are left as they are): the C++ packer
-        (``_native.pack_tiles``: threads over items of 2048 rows, non-temporal stores; the file's tensors through dedicated
+        (``_native.pack_tiles``: threads over items of 2048 rows, direct stores into DRAM; the file's tensors through dedicated
         views, read ahead and unmapped tensor by tensor: the process never holds more of the file than the packer's
         window), then the data regions. Returns whether bytes went through the CPU caches (the data regions: flush a
         device buffer)."""

@@ -1,7 +1,7 @@
 """The weights' jobs: per core row of a GEMM its passes' rows and the runs of its k-tiles' columns (``Slots.add``: a conv's
 taps in its B slots' order, hilo's planes), which ``_native.pack_slots`` packs (the end of a build, and every restore of
 a cached build: the cache keeps the jobs, never the weights): threads over a pass's 16 k-tiles, the files read into the
-page cache ahead of them, AVX-512 bfp16 blocks, non-temporal stores into the device's buffers."""
+page cache ahead of them, AVX-512 bfp16 blocks, direct stores into the device's buffers' DRAM."""
 
 from __future__ import annotations
 

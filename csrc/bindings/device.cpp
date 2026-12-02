@@ -128,8 +128,7 @@ void bind_device(nb::module_& m) {
           },
           "path"_a, "offset"_a = 0, "file_offset"_a = 0, "nbytes"_a = -1,
           "Copy nbytes (default: the rest) of a file from file_offset into the buffer at offset: "
-          "parallel reads, non-temporal stores (bypassing the caches). Sync before the device reads "
-          "it.")
+          "parallel reads, direct stores into DRAM (no sync needed before the device reads it).")
       .def("sync_to_device",
            [](shim_xdna::bo& self) { self.sync(shim_xdna::direction::host2device); })
       .def("sync_from_device",

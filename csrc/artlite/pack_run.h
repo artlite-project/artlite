@@ -77,7 +77,7 @@ class Views {
 
 /// Run the items (claimed in order) on ``threads`` threads (0: one per physical core; the caller's among them), each
 /// thread packing them with the callable ``make()`` returns (its scratch with it); every thread ends with an sfence
-/// (its non-temporal stores visible). An item starts once its file tensors are in the page cache and mapped:
+/// (its direct stores visible). An item starts once its file tensors are in the page cache and mapped:
 /// kReadThreads threads read them in 8 MB pieces, in order of first use, at most a window ahead of the items (pread:
 /// the device's 128 KB readahead makes page faults and MADV_WILLNEED / POPULATE_READ stream from the disk at 1.2 - 1.8
 /// GB/s, 16 threads of 8 MB reads at 3.5 GB/s: a cold 27B packs in 5.3 s), then map them (MADV_POPULATE_READ; the

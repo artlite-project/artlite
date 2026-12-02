@@ -97,7 +97,7 @@ struct PackOptions {
 
 /// Write the tiles of every block into ``out`` (the PAD bytes and other gaps are left as they are), bit-identical
 /// to the slots' ``pack_tile``. Threads take items of about 2048 rows of a block's column; the tiles go out with
-/// non-temporal stores (the CPU never reads the image back: no flush needed for the device after it).
+/// direct stores into DRAM (``memory::stream_copy``: no flush needed for the device after it).
 void pack_tiles(uint8_t* out, size_t out_size, const std::vector<PackBlock>& blocks, const PackOptions& opt = {});
 
 }  // namespace artlite

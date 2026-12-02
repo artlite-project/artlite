@@ -99,6 +99,11 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
 - `FusedOperator` refuses to run while a buffer read before it is written was never written by the host (declare
   intentionally empty ones `uninitialized`). The host writes only input and scratch buffers: output BOs are never
   flushed, so cached host writes land over the NPU's (garbage in 64-byte runs).
+- The NPU reads DRAM, not the CPU's caches: a host write it reads goes through the caches and a clflush (`flush`), or
+  through `memory::stream_copy` (MOVDIR64B direct stores, the packers' and `read_file`'s). Non-temporal stores are not
+  enough: on Zen 5 one into a line the CPU caches stays in the cache, and lines of a destination get cached while it is
+  packed (an item's first line; the prefetchers, most likely), so the NPU read single 64-byte lines of a repacked
+  image's old weights.
 - No kernel statics in fused or overlay designs (rewritten on every reconfiguration; they also collide with pinned
   L1 buffers): scratch and tables are worker `Buffer`s. Every kernel entry that rounds sets
   `aie::set_rounding(conv_even)` (the default is floor).

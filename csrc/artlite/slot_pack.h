@@ -73,7 +73,7 @@ struct SlotJob {
 
 /// Pack every job (bit-identical to the host reference's bfp16 blocks of the same fp32 values: a source element
 /// converted to fp32 exactly, Q8_0's d q in fp32, times the part's row factor in fp32), on threads over items of a pass's
-/// 16 k-tiles, non-temporal stores (no cache flush needed for the device after it); the file tensors through views of
+/// 16 k-tiles, direct stores into DRAM (``memory::stream_copy``); the file tensors through views of
 /// the packer's own, read into the page cache ahead of the items and unmapped after their last item (pack::Views,
 /// pack::run_items).
 void pack_slots(const std::vector<SlotTensor>& tensors, const std::vector<SlotPart>& parts,
