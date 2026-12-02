@@ -83,7 +83,7 @@ assert all(v % 64 == 0 for v in (*L1.values(), *AB.values()))
 MEMTILE = 512 * 1024
 GATE = MEMTILE - 64
 NR_MAX = 8  # chunks of an output ring at most (``gemm.Gemm.max_nr``)
-SEG = 4  # segments of an A strip (fewer where the k-tiles do not divide: ``gemm.Gemm.seg``)
+SEG = 4  # segments of an A strip at most (fewer where its objects do not divide: ``gemm.Gemm.seg``)
 
 
 def out_ring(nr: int) -> int:
@@ -97,14 +97,14 @@ def res_ring(n: int, nr: int) -> int:
 
 
 # memtile locks (per column). The A strip, per core row r: FULL r (its segments filled: a fill gives every row one, the
-# row's first pass of the strip takes one per segment), FREE r (its segments read: the row's last pass gives one per
-# segment); the gate (MM2S 5 looped back to S2MM 5, one word a BD) turns a segment's four FREEs into the fill's
-# FILL_OK and its FILL_DONE into the four FULLs. Per core row r its output ring's (OE r: slots empty, the ring's depth
-# at the start, OF r: full) and its residual slot's (RE r: empty, RF r: full)
+# row's first pass of the strip takes one per segment), FREE r (its segments read: the strip's segments at the start,
+# ``seq.DitSeq.segments``; the row's last pass gives one per segment); the gate (MM2S 5 looped back to S2MM 5, one word
+# a BD) turns a segment's four FREEs into the fill's FILL_OK and its FILL_DONE into the four FULLs. Per core row r its
+# output ring's (OE r: slots empty, the ring's depth at the start, OF r: full) and its residual slot's (RE r: empty,
+# RF r: full)
 L_FULL, L_FREE, L_FILL_OK, L_FILL_DONE = 0, 4, 8, 9
 L_OE, L_OF, L_RE, L_RF = 10, 14, 18, 22
-MEM_LOCKS = {**{L_FULL + r: 0 for r in range(ROWS)}, **{L_FREE + r: SEG for r in range(ROWS)}, L_FILL_OK: 0,
-             L_FILL_DONE: 0, **{L_OF + r: 0 for r in range(ROWS)},
+MEM_LOCKS = {**{L_FULL + r: 0 for r in range(ROWS)}, L_FILL_OK: 0, L_FILL_DONE: 0, **{L_OF + r: 0 for r in range(ROWS)},
              **{L_RE + r: 1 for r in range(ROWS)}, **{L_RF + r: 0 for r in range(ROWS)}}
 
 # memtile BDs (even channels 0 - 23, odd 24 - 47): per channel a pinned BD or chain (the output rings': written at every

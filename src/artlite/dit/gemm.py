@@ -170,6 +170,13 @@ class Gemm:
         self.nbr_max = D.M_F32 // 16 if self.f32 else D.M_BF16 // 16
         self.strips = strips(self.M, self.nbr_max)
         self.bands = sum(COLS * s.nbr for s in self.strips)
+        # (the A objects, alike in every strip: kpo k-tiles of nbw bands, the widest strip's, the others' last bands
+        # junk; a pass's k-tiles nkp, the last object's padding included; seg segments of seg_words words a strip)
+        nb = max(s.nbr for s in self.strips)
+        self.kpo, self.nbw = (D.BANDS // nb, nb) if D.BANDS % nb == 0 else (1, D.BANDS)
+        self.nkp = -(-self.nkt // self.kpo) * self.kpo
+        self.seg = max(g for g in range(1, D.SEG + 1) if self.nkp // self.kpo % g == 0)
+        self.seg_words = self.nbw * self.nkp // self.seg * WALK
         if self.max_nr() < 2:
             raise HardwareLimitError(f"a DiT GEMM of K {self.K}: its A strips and rings past the memtile")
 
@@ -180,31 +187,12 @@ class Gemm:
     def max_nr(self) -> int:
         """The deepest output rings (chunks a core row, at most ``design.NR_MAX``) the memtile leaves room for."""
         return max((nr for nr in range(1, D.NR_MAX + 1)
-                    if all(self.strip_bytes(s.nbr) <= self.top(s.nbr, nr) for s in self.strips)), default=0)
+                    if all(4 * self.seg * self.seg_words <= self.top(s.nbr, nr) for s in self.strips)), default=0)
 
     @property
     def tokens(self) -> int:
         """The padded tokens the tensors hold (whole strips)."""
         return 16 * self.bands
-
-    @staticmethod
-    def kpo(nbr: int) -> tuple[int, int]:
-        """(k-tiles per A object, bands an A object's k-tile walks) of tiles of nbr bands."""
-        return (D.BANDS // nbr, nbr) if D.BANDS % nbr == 0 else (1, D.BANDS)
-
-    def nkp(self, nbr: int) -> int:
-        """The k-tiles of a pass's A objects (the last one's padding included)."""
-        kpo = self.kpo(nbr)[0]
-        return -(-self.nkt // kpo) * kpo
-
-    def seg(self, nbr: int) -> int:
-        """Segments of a strip of tiles of nbr bands: ``design.SEG``, or fewer where its objects do not divide."""
-        nobj = self.nkp(nbr) // self.kpo(nbr)[0]
-        return next(g for g in (D.SEG, 2, 1) if nobj % g == 0)
-
-    def strip_bytes(self, nbr: int) -> int:
-        """Memtile bytes of an A strip: its k-tiles of the bands an object walks."""
-        return self.kpo(nbr)[1] * self.nkp(nbr) * 1152
 
     def nres(self, nbr: int) -> int:
         """Residual A objects of a pass (three row blocks each)."""
@@ -239,16 +227,16 @@ class Gemm:
     def command(self, nbr: int, junk0: int) -> np.ndarray:
         """The strip's command slot (Q bytes)."""
         w = np.zeros(D.Q // 4, np.int32)
-        kpo, _ = self.kpo(nbr)
         w[[K.C_KIND, K.C_NBR, K.C_KPO, K.C_NPASS, K.C_NKT, K.C_OUT, K.C_F32, K.C_NRES, K.C_JUNK0, K.C_JUNK, K.C_HDR,
-           K.C_STATS, K.C_BIAS]] = (K.K_GEMM, nbr, kpo, self.npass, self.nkt, OUT_CODE[self.out], self.f32,
-                                    self.nres(nbr), junk0, self.junk(nbr), int(self.hdr), self.stats, self.bias)
+           K.C_STATS, K.C_BIAS, K.C_NBW]] = (K.K_GEMM, nbr, self.kpo, self.npass, self.nkt, OUT_CODE[self.out],
+                                             self.f32, self.nres(nbr), junk0, self.junk(nbr), int(self.hdr),
+                                             self.stats, self.bias, self.nbw)
         w[K.C_WALKS:K.C_WALKS + 21] = walks(self.f32)
         return w.view(np.uint8)
 
     def junk(self, nbr: int) -> int:
         """Junk A objects before each pass after the first (the A / B parity: ``seq``)."""
-        return (int(self.hdr) + self.nres(nbr)) % 2 if self.kpo(nbr)[0] == 1 else 0
+        return (int(self.hdr) + self.nres(nbr)) % 2 if self.kpo == 1 else 0
 
     # -- the weights
     def weight_rows(self, row: int) -> np.ndarray:
@@ -282,21 +270,19 @@ class Gemm:
         command's (bands, first junk objects).
 
         The A strip in the memtile: ``seg`` segments of its k-tiles, segment g [band][k-tile of g][k-step][half]
-        (``strip_bytes``); per segment the gate turns the four rows' FREEs into the fill and the fill into their FULLs;
-        a row's first pass takes its FULL per segment, its last pass gives its FREE per segment."""
+        (``seg_words`` each); per segment the gate turns the four rows' FREEs into the fill and the fill into their
+        FULLs; a row's first pass takes its FULL per segment, its last pass gives its FREE per segment."""
         if s.nr > self.max_nr():
             raise HardwareLimitError(f"output rings of {s.nr} chunks: this GEMM's strips leave room for "
                                      f"{self.max_nr()}")
         kb = self.K // 8 * 144  # (a band's bytes of x)
         npr = self.N // D.PASS  # (the output's passes)
+        kpo, nbw, nkp, g, sw = self.kpo, self.nbw, self.nkp, self.seg, self.seg_words
+        nks = nkp // g  # (k-tiles of a segment)
         cmds = []
         for si, sp in enumerate(self.strips):
-            nbr = sp.nbr
-            kpo, nbw = self.kpo(nbr)
-            nkp, nres, g = self.nkp(nbr), self.nres(nbr), self.seg(nbr)
-            nks = nkp // g  # (k-tiles of a segment)
-            sw = nbw * nks * WALK  # (a segment's words)
-            s.segments(g)
+            nbr, nres = sp.nbr, self.nres(sp.nbr)
+            s.segments(g, sw)
             j0 = (1 + int(self.hdr) - par[0]) % 2 if kpo == 1 else 0
             jp = self.junk(nbr)
             cmds.append((nbr, j0))
@@ -319,6 +305,16 @@ class Gemm:
                     if nbr > 1 else {}
                 s.shim(c, 1, 0, ShimTask([{"address": x + b0 * kb, "nbytes": nbr * nks * 1152, **fill,
                                            "iteration": (nks * WALK, g)}], repeat=g))
+                if nres:  # (the passes' residual objects, a row's pass a slot: rbs 0 .. 3 nres - 1 of pass r npass + p;
+                    # pushed before the sends that take them: a wait for a send's BD never waits for an unpushed fill)
+                    s.mem(c, 0, 4, Task([{"addr": D.res_ring(nres, s.nr) + r * nres * D.A_OBJ,
+                                          "nwords": nres * D.A_OBJ // 4, "acquire": (D.L_RE + r, 1),
+                                          "release": (D.L_RF + r, 1)} for r in range(ROWS)], repeat=self.npass))
+                    och = D.OCH // 4
+                    s.shim(c, 1, 0, ShimTask([{"address": res + 2 * b0 * npr * D.OCH,
+                                               "nbytes": ROWS * 3 * nres * D.OCH,
+                                               "dims": (och, 3 * nres, npr * och, self.npass * och),
+                                               "iteration": (och, self.npass)}], repeat=self.npass))
                 for r in range(ROWS):
                     s.receive(c, r, nch)
                 s.drain(c, nch)
@@ -352,16 +348,6 @@ class Gemm:
                         s.mem(c, 1, r, Task([kt], repeat=g))
                         if rs:
                             s.mem(c, 1, r, Task(rs))
-            for c in range(COLS):
-                if nres:  # (the passes' residual objects, a row's pass a slot: rbs 0 .. 3 nres - 1 of pass r npass + p)
-                    s.mem(c, 0, 4, Task([{"addr": D.res_ring(nres, s.nr) + r * nres * D.A_OBJ,
-                                          "nwords": nres * D.A_OBJ // 4, "acquire": (D.L_RE + r, 1),
-                                          "release": (D.L_RF + r, 1)} for r in range(ROWS)], repeat=self.npass))
-                    och = D.OCH // 4
-                    s.shim(c, 1, 0, ShimTask([{"address": res + 2 * sp.tile(c) * npr * D.OCH,
-                                               "nbytes": ROWS * 3 * nres * D.OCH,
-                                               "dims": (och, 3 * nres, npr * och, self.npass * och),
-                                               "iteration": (och, self.npass)}], repeat=self.npass))
         return cmds
 
     def _drains(self, s: DitSeq, c: int, b0: int, nbr: int, *, y: int, yp: int, npr: int) -> None:

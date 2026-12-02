@@ -107,9 +107,9 @@ class DitSeq:
         self.flows: dict[tuple, int] = collections.Counter()  # (side, col, dir, ch) -> bytes; core sides: ("core",
         # col, row, "a" | "b" | "o")
         self.locks: dict[tuple[int, int], int] = collections.Counter()  # (col, lock) -> net releases
-        self.seg = D.SEG  # (the A strips' segments: the FREE locks' count between GEMMs)
+        self.seg: tuple[int, int] | None = None  # (the A strips' segments: count, words; ``segments``)
         for c in range(COLS):
-            # (every ring empty, the strip free)
+            # (every ring empty; the A strip's FREE locks: ``segments``)
             for lk, v in {**D.MEM_LOCKS, **{D.L_OE + r: nr for r in range(4)}}.items():
                 self.t.lock_set(c, 1, lk, v)
             for r in range(4):  # (the output rings: S2MM r's receive BD, MM2S 4's drain chain over the rows)
@@ -255,18 +255,19 @@ class DitSeq:
             self._slot(key)
             self._pushed(key, self.t.mem_push(col, txn.MM2S, 4, D.PINNED[4][0], repeat=min(256, chunks - k)))
 
-    def segments(self, g: int) -> None:
-        """The next strips' segment count g: where it changes, the FREE locks are set to it once every send so far is
-        complete (each row's last pass gave one per segment of the old count)."""
-        if g == self.seg:
+    def segments(self, g: int, words: int) -> None:
+        """The next strips' segments: g of ``words`` words from address 0. Where they change, every send so far is
+        complete first (each row's last passes gave back every segment: no fill overwrites a segment still read),
+        then the FREE locks are set to g."""
+        if (g, words) == self.seg:
             return
         for c in range(COLS):
             for r in range(4):
                 key = (1, c, txn.MM2S, r)
-                if self._q[key].n > self._q[key].done:
+                if self.seg is not None and self._q[key].n > self._q[key].done:
                     self._poll(key, IDLE)
                 self.t.lock_set(c, 1, D.L_FREE + r, g)
-        self.seg = g
+        self.seg = (g, words)
 
     def gate(self, col: int, g: int) -> None:
         """The column's gate for a strip of g segments (MM2S 5, a word a BD, looped back): per segment the four rows'

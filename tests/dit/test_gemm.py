@@ -190,3 +190,25 @@ def test_gemm(dit: object, case: str) -> None:
                 t0, m = 16 * sp.tile(c), 16 * sp.nbr
                 ss = (xp[t0:t0 + m] ** 2).reshape(m, 4, -1).sum(-1)  # (per core row: its N / 4 channels)
                 np.testing.assert_allclose(st[si, c, :, :m], ss.T, rtol=2e-6)
+
+
+@pytest.mark.parametrize("pair", [("bf16-strips", "bf16-strips"), ("bf16-strips", "bf16-fp32")], ids=["same", "other"])
+def test_two_gemms(dit: object, pair: tuple[str, str]) -> None:
+    """Two GEMMs in one dispatch: the second one's first strip fills behind the first one's last pass, or (other A
+    strip segments) after it."""
+    gs = [G.Gemm(**CASES[c]) for c in pair]
+    rng = np.random.default_rng(7)
+    d = dit.seq(nr=min(g.max_nr() for g in gs))
+    refs = []
+    for i, g in enumerate(gs):
+        x = rng.standard_normal((g.tokens, g.K)).astype(np.float32)
+        w = (rng.standard_normal((g.N, g.K)) / np.sqrt(g.K)).astype(np.float32)
+        dit.alloc(f"x{i}", g.x_bytes())
+        dit.write(f"x{i}", G.panels(x))
+        dit.alloc(f"y{i}", g.y_bytes())
+        d.gemm(g, x=dit.address(f"x{i}"), w=dit.weights(f"w{i}", g, w), cmd=dit.commands(f"cmd{i}", g),
+               y=dit.address(f"y{i}"))
+        refs.append(reference(x, w, g.f32))
+    dit.run(d.transaction())
+    for i, (g, ref) in enumerate(zip(gs, refs, strict=True)):
+        np.testing.assert_array_equal(G.from_xrows(dit.read(f"y{i}", g.y_bytes()), g.tokens, g.N), ref)

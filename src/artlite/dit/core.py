@@ -6,8 +6,8 @@ A command is one B slot: the header words ``C_*`` (the core copies the first ``C
   pass: C_JUNK0 (the first pass) / C_JUNK (the others) junk A objects taken and given back (the host's A / B parity:
   ``seq``), C_HDR header B slots (the pass's vectors: bias, gate, the next norm's factors, bf16 [3][128], copied to
   the workspace after the command words), the C tile := 0 or the bias (C_BIAS), per k-tile (C_NKT; C_KPO of them an A
-  object, at 3 C_NBR panels' bytes apart) an A object and a B slot -> the MAC (``gemm/mac.py``: bf16 C, or fp32 C where
-  C_F32), then the epilogue (C_OUT):
+  object, C_NBW bands each: the first C_NBR the tile's) an A object and a B slot -> the MAC (``gemm/mac.py``: bf16 C,
+  or fp32 C where C_F32), then the epilogue (C_OUT):
   - ``O_BF16``: the C tile as bf16 row blocks, one output chunk each (2048 B: [h 2][block 4][cb 2][token 8][ch 8], the
     pass's channel 16 (2 block + h) + 8 cb + ch; then 256 B of padding);
   - ``O_BFP16``: its bfp16 panels, a band an output chunk ([k-step 16][half 2]: the next GEMM's A layout);
@@ -32,8 +32,8 @@ from ..operators.words import WordMap
 CMD_WORDS = 64
 CMD = WordMap("dit command", CMD_WORDS, objects=True)
 _H = CMD.common
-(C_KIND, C_NBR, C_KPO, C_NPASS, C_NKT, C_OUT, C_F32, C_NRES, C_JUNK0, C_JUNK, C_HDR, C_STATS, C_BIAS) = _H.words(
-    "C_KIND C_NBR C_KPO C_NPASS C_NKT C_OUT C_F32 C_NRES C_JUNK0 C_JUNK C_HDR C_STATS C_BIAS", at=0)
+(C_KIND, C_NBR, C_KPO, C_NPASS, C_NKT, C_OUT, C_F32, C_NRES, C_JUNK0, C_JUNK, C_HDR, C_STATS, C_BIAS,
+ C_NBW) = _H.words("C_KIND C_NBR C_KPO C_NPASS C_NKT C_OUT C_F32 C_NRES C_JUNK0 C_JUNK C_HDR C_STATS C_BIAS C_NBW", at=0)
 K_NOP, K_GEMM = _H.values("K_NOP K_GEMM", of="kind", start=1)
 O_BF16, O_BFP16, O_RES = _H.values("O_BF16 O_BFP16 O_RES", of="out")
 GEMM = CMD.kind("gemm")
@@ -47,7 +47,8 @@ def consts() -> dict[str, int]:
 
 
 P = kernel_prefix("dit")  # (the kernels' names: ``kernel_source``)
-WINS = ("mac", "epi", "pass", "gemm", "acqa", "acqb", "out", "nomac")  # (nomac: no MAC, an ablation)
+WINS = ("mac", "macl", "epi", "pass", "pass0", "passl", "gemm", "nomac")  # (pass0 / passl: a strip's first / last
+# pass, macl: the last pass's MAC calls; nomac: no MAC, an ablation)
 
 _SRC = templating.load("artlite/dit/core.cc.jinja")
 
