@@ -301,6 +301,13 @@ class DitSeq:
         chain[4]["acquire"] = (D.L_FILL_DONE, 1)
         self.mem(col, txn.MM2S, 5, Task(chain, repeat=g))
 
+    def fence(self) -> None:
+        """Until every drain so far is complete (their outputs in DDR: the next fills may read them)."""
+        for c in range(COLS):
+            key = (0, c, txn.S2MM, 0)
+            if self._q[key].n > self._q[key].done:
+                self._poll(key, IDLE)
+
     def wait(self, ref: tuple) -> None:
         """Until a pushed task is complete."""
         self._wait(*ref)

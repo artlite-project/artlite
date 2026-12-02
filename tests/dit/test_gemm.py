@@ -20,8 +20,9 @@ SHAPES = {
     "qkv": {"M": 8320, "K": 3072, "N": 9216, "out": "bfp16"},
     "o": {"M": 8320, "K": 3072, "N": 3072, "out": "res", "hdr": True, "stats": True},
     "up_gate": {"M": 8320, "K": 3072, "N": 16384, "out": "bfp16"},
-    "down-k1": {"M": 8320, "K": 4608, "N": 3072, "f32": True},
-    "down-k2": {"M": 8320, "K": 3584, "N": 3072, "out": "res", "f32": True, "hdr": True, "stats": True},
+    "down-k1": {"M": 8320, "K": 4608, "N": 3072, "f32": True, "planes": True},
+    "down-k2": {"M": 8320, "K": 3584, "N": 3072, "out": "res", "f32": True, "hdr": True, "stats": True, "planes": True,
+                "part": True},
     "qkv-lora": {"M": 8320, "K": 3200, "N": 9216, "out": "bfp16"},
     "one-band": {"M": 100, "K": 128, "N": 512, "f32": True}, "one-k-tile": {"M": 256, "K": 64, "N": 512},
 }
@@ -43,6 +44,9 @@ def test_layouts() -> None:
     # 1152 B)
     rows = G.xrows(x).reshape(8, 2, 2, D.OCH // 2)[2, 1, :, :D.RB_BYTES // 2].copy().view(bfloat16)
     assert float(rows.reshape(2, 4, 2, 8, 8)[1, 1, 1, 5, 3]) == bf(x[16 + 5, 128 + 64 + 16 + 8 + 3])
+    pl = G.xplanes(x).reshape(8, 2, 2, D.OCH)
+    assert (pl[:, 0] == G.xrows(x).reshape(8, 2, D.OCH)).all() and not pl[:, 1].any()
+    np.testing.assert_array_equal(G.from_xrows(G.plane(G.xplanes(x), 256, 0), 64, 256), bf(x))
     h = G.header(gate=np.arange(128), fac=np.ones(128))
     assert h.size == D.Q and not h[:256].any() and h[256:512].view(bfloat16)[7] == 7
 
@@ -138,16 +142,20 @@ def dit():
     return DitDevice()
 
 
-def reference(x: np.ndarray, w: np.ndarray, f32: bool) -> np.ndarray:
-    """x W^T of the bfp16 operands: per 64-deep k-tile the fp32 products added to C, C rounded to bf16 after each
-    (``f32``: once, at the end)."""
+def mac(x: np.ndarray, w: np.ndarray, f32: bool) -> np.ndarray:
+    """The C tile of x W^T of the bfp16 operands: per 64-deep k-tile the fp32 products added to C, C rounded to bf16
+    after each (``f32``: never)."""
     xb, wb = bfp16.values(x), bfp16.values(w)
     c = np.zeros((x.shape[0], w.shape[0]), np.float32)
     for k0 in range(0, x.shape[1], 64):
         c = c + xb[:, k0:k0 + 64] @ wb[:, k0:k0 + 64].T
         if not f32:
             c = bf(c)
-    return bf(c)
+    return c
+
+
+def reference(x: np.ndarray, w: np.ndarray, f32: bool) -> np.ndarray:
+    return bf(mac(x, w, f32))
 
 
 CASES = {  # (strips of 6, 5 and 3 bands: one and two k-tiles an A object, junk bands; one pass; a strip of 2 bands, a
@@ -225,3 +233,36 @@ def test_two_gemms(dit: object, pair: tuple[str, str]) -> None:
     dit.run(d.transaction())
     for i, (g, ref) in enumerate(zip(gs, refs, strict=True)):
         np.testing.assert_array_equal(G.from_xrows(dit.read(f"y{i}", g.y_bytes()), g.tokens, g.N), ref)
+
+
+def test_split_k(dit: object) -> None:
+    """down's K in two parts in one dispatch: the first's bf16 C into the residual's partial plane, the second's
+    residual epilogue x' = bf16(x + bf16(C + P) gate) (its K with junk halves)."""
+    M, K1, K2, N = 700, 512, 576, 512
+    g1 = G.Gemm(M=M, K=K1, N=N, f32=True, planes=True)
+    g2 = G.Gemm(M=M, K=K2, N=N, out="res", f32=True, hdr=True, stats=True, planes=True, part=True)
+    rng = np.random.default_rng(3)
+    T = g1.tokens
+    x = rng.standard_normal((T, K1 + K2)).astype(np.float32)
+    w = (rng.standard_normal((N, K1 + K2)) / np.sqrt(K1 + K2)).astype(np.float32)
+    xr = (4 * rng.standard_normal((T, N))).astype(np.float32)
+    gate, fac = rng.standard_normal(N).astype(np.float32), (1 + 0.1 * rng.standard_normal(N)).astype(np.float32)
+    for name, n in (("x1", g1.x_bytes()), ("x2", g2.x_bytes()), ("r", g2.y_bytes()), ("y", g2.y_bytes()),
+                    ("yp", g2.yp_bytes()), ("st", g2.st_bytes())):
+        dit.alloc(name, n)
+    dit.write("x1", G.panels(x[:, :K1]))
+    dit.write("x2", G.panels(x[:, K1:]))
+    dit.write("r", G.xplanes(xr))
+    w2 = dit.weights("w2", g2, w[:, K1:])
+    dit.headers("w2", g2, gate=gate, fac=fac)
+    d = dit.seq(nr=min(g1.max_nr(), g2.max_nr()))
+    d.gemm(g1, x=dit.address("x1"), w=dit.weights("w1", g1, w[:, :K1]), cmd=dit.commands("c1", g1),
+           y=dit.address("r") + N // D.PASS * D.OCH)
+    d.gemm(g2, x=dit.address("x2"), w=w2, cmd=dit.commands("c2", g2), y=dit.address("y"), res=dit.address("r"),
+           yp=dit.address("yp"), st=dit.address("st"), fence=True)
+    dit.run(d.transaction())
+    p = reference(x[:, :K1], w[:, :K1], True)
+    np.testing.assert_array_equal(G.from_xrows(G.plane(dit.read("r", g2.y_bytes()), N, 1), T, N), p)
+    xp = bf(bf(xr) + bf(mac(x[:, K1:], w[:, K1:], True) + p) * bf(gate))
+    np.testing.assert_array_equal(G.from_xrows(G.plane(dit.read("y", g2.y_bytes()), N, 0), T, N), xp)
+    np.testing.assert_array_equal(G.from_panels(dit.read("yp"), T, N), bfp16.values(bf(xp * bf(fac))))
