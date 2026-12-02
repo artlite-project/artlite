@@ -332,9 +332,8 @@ def test_paro_drafter_head() -> None:
     img.pack(out)
     rows = b.rows[3, :b.R].copy()
     b.rows[3, :b.R] = np.roll(rows, 5)  # (other tokens in column 3's first row tile)
-    spans = img.repack(out, r, b, 3, 0)
+    img.repack(out, r, b, 3, 0)
     fresh = np.zeros(img.nbytes, np.uint8)
     img.pack(fresh)
-    for off, n in spans:
-        assert np.array_equal(out[off:off + n], fresh[off:off + n]), off
+    assert np.array_equal(out, fresh)
     b.rows[3, :b.R] = rows

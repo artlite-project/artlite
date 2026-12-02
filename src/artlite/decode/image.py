@@ -578,9 +578,9 @@ class TileImage:
             return QTensor(name=name, qtype=b.qtype, rows=b.rows * n, cols=b.cols // n, raw=b.raw.reshape(b.rows * n, -1))
         return b
 
-    def repack(self, out: np.ndarray, r: Region, b: Block, col: int, rt: int) -> list[tuple[int, int]]:
+    def repack(self, out: np.ndarray, r: Region, b: Block, col: int, rt: int) -> None:
         """Pack row tile rt of block b in column ``col`` again (its ``rows`` changed) into out (``pack``'s buffer), with
-        the other row tile of its pair in a ``pt`` block (their shared tail tile): the (offset, bytes) of the tiles (a
+        the other row tile of its pair in a ``pt`` block (their shared tail tile), straight into DRAM as ``pack`` (a
         half-precision head's Q4_0 plane: those rows quantized again)."""
         assert not b.fmt2, "a split block's row tiles are of two formats"
         assert not r.qt, "a qt region's row tiles share tail tiles in groups"
@@ -607,8 +607,6 @@ class TileImage:
         if r.half:
             blk[14] = r.tile(r.rt0[b.name] + lo, 0)
         _pack_tiles(out, [tuple(blk)], threads=1)
-        tiles = sorted({r.tile(r.rt0[b.name] + t, k) for t in range(lo, hi) for k in range(r.n_kc)})
-        return [(r.offset + col * r.col_stride + i * r.tile_bytes, r.tile_bytes) for i in tiles]
 
 
 # ----------------------------------------------------------------------

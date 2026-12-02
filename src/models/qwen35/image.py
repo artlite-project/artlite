@@ -474,5 +474,5 @@ class MtpView:
         """The head's tokens (COLS, draft_cols): per column its fixed tokens, then its table's (the model's LM rows)."""
         return self.region(-1, "lm").block("lm").rows
 
-    def repack(self, out: np.ndarray, r: Region, b: Block, col: int, rt: int) -> list[tuple[int, int]]:
-        return self.model.repack(out, r, b, col, rt)
+    def repack(self, out: np.ndarray, r: Region, b: Block, col: int, rt: int) -> None:
+        self.model.repack(out, r, b, col, rt)

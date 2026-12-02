@@ -93,8 +93,8 @@ class HeadView:
         """The head's tokens (COLS, cols): per column its fixed tokens, then its table's (the model's LM rows)."""
         return self._lm.block("lm").rows
 
-    def repack(self, out: np.ndarray, r: Region, b: Block, col: int, rt: int) -> list[tuple[int, int]]:
-        return self.image.repack(out, r, b, col, rt)
+    def repack(self, out: np.ndarray, r: Region, b: Block, col: int, rt: int) -> None:
+        self.image.repack(out, r, b, col, rt)
 
 
 class HeadTable:
@@ -140,7 +140,8 @@ class HeadTable:
                 self._write([lru[t] for t in new], new)
 
     def _write(self, rows: list[int], tokens: list[int]) -> None:
-        """The head's logits ``rows`` are the ``tokens``' now: their row tiles packed again, flushed."""
+        """The head's logits ``rows`` are the ``tokens``' now: their row tiles packed again (straight into DRAM: no
+        flush)."""
         view, dev = self.view, self.device()
         r = view.region(-1, "lm")
         b = r.block("lm")
@@ -151,8 +152,7 @@ class HeadTable:
             tiles.add((c, j // (b.R * b.G)))
         w = dev.view("W")
         for c, rt in sorted(tiles):
-            for off, n in view.repack(w, r, b, c, rt):
-                dev.flush("W", off, n)
+            view.repack(w, r, b, c, rt)
 
 
 class LogitsOrder:
