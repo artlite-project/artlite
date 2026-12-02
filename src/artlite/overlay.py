@@ -575,8 +575,7 @@ class WeightBuffer:
             buf = dev.alloc_user_buffer(self.image.nbytes)
             self._out = [dev, buf]
             self._allocated.set()
-            if self.image.pack(buf.map(), threads=threads):  # (else direct stores into DRAM only)
-                buf.sync_to_device()
+            self.image.pack(buf.map(), threads=threads)  # (straight into DRAM: no flush)
         except BaseException as e:  # noqa: BLE001 (raised by buffer() and wait())
             self._out = [e]
             self._allocated.set()

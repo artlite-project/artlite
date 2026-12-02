@@ -177,14 +177,13 @@ class GemmaImage(RotatedImage, NormedImage):
         self._own[PLE_Q8] = QTensor(name=PLE_Q8, qtype="Q8_0", rows=t.rows, cols=t.cols, raw=raw)
         return PLE_Q8
 
-    def pack(self, out: np.ndarray, *, threads: int = 0) -> bool:
+    def pack(self, out: np.ndarray, *, threads: int = 0) -> None:
         """(once: the per-layer projection's copy is dropped after it)"""
-        dirty = super().pack(out, threads=threads)
+        super().pack(out, threads=threads)
         if PLE_Q8 in self._own:
             t = self._own[PLE_Q8]
             assert t.raw.size, "the image is packed once"
             self._own[PLE_Q8] = dataclasses.replace(t, raw=t.raw[:0])
-        return dirty
 
     def ple_rows(self) -> np.ndarray:
         """(COLS, PLE n) rows of the per-layer projection: column c's the PLE c .. of each of the n layers (an even

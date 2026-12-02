@@ -108,6 +108,25 @@ def test_pack_q4_1_64_checks() -> None:
             pack_rows([bad], rows, "Q4_1_64", 16, 9216, 1)
 
 
+def test_stream_copy() -> None:
+    """``_native.stream_copy`` (a decode image's data regions): pieces at any offset and of any length land, the bytes
+    around them stay; a piece past the end, a strided one and one of another type are refused."""
+    rng = np.random.default_rng(9)
+    out = np.full(4096, 0xEE, np.uint8)
+    want = out.copy()
+    pieces = [(o, rng.integers(0, 256, n, np.uint8)) for o, n in ((0, 64), (65, 1), (70, 200), (300, 0), (1000, 1000),
+                                                                   (4095, 1))]
+    for o, b in pieces:
+        want[o:o + b.size] = b
+    _native.stream_copy(out, pieces)
+    assert np.array_equal(out, want)
+    with pytest.raises(_native.Error, match="stream_copy"):
+        _native.stream_copy(out, [(4000, np.zeros(97, np.uint8))])
+    for bad in (np.zeros(16, np.uint8)[::2], np.zeros(8, np.uint16)):
+        with pytest.raises(TypeError):
+            _native.stream_copy(out, [(0, bad)])
+
+
 def test_pack_native_planes() -> None:
     """BFP16 tiles of F32 rows (an MoE router's): index 2 i + p is plane p of row i, as the slot's pack_tile packs w
     (hi = bfp16(w): its blocks, not hi's own, which a mantissa of -128 coarsens) and w - hi (lo); hi + lo within 3e-5

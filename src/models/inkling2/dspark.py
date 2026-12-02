@@ -240,8 +240,7 @@ class DSparkOverlay(AttentionOverlay):
         dev.alloc_all({"W": img.nbytes, **self.sizes,
                        **{self.seq_name(b, s): self.sizes[b] for b in self.SEQ for s in range(1, self.sequences)}})
         dev.alias = self._alias()
-        if img.pack(dev.view("W"), threads=threads):
-            dev.flush("W")
+        img.pack(dev.view("W"), threads=threads)
         dev.adopt("MW", tgt.dev.buffers["W"])
         act = dev.view("ACT")
         act[:] = 0

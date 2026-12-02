@@ -312,8 +312,7 @@ class GemmaDraft:
         dev = self.ov.dev
         assert dev is not None, "load the overlay first"
         dev.alloc_all(self.sizes)
-        if self.image.pack(dev.view("DW"), threads=threads):
-            dev.flush("DW")
+        self.image.pack(dev.view("DW"), threads=threads)
         self.image._own.clear()  # (the re-laid-out copies)
         act = dev.view("DACT")
         for kind in (0, 1):  # (the first sub-step's token of each layer kind)

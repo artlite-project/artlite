@@ -121,14 +121,14 @@ class FlintImage(MoeImage, NormedImage):
         self._add(L, "gate_up", [("gu", (b + "ffn_gate.weight", b + "ffn_up.weight"), gate_up_rows(I, R))], H)
         self._add(L, "down", [("down", (b + "ffn_down.weight",), column_rows(H))], I)
 
-    def pack(self, out: np.ndarray, *, threads: int = 0) -> bool:
+    def pack(self, out: np.ndarray, *, threads: int = 0) -> None:
         """(the router's tensors as their copies times w / bf16(w), ``moe.image``; dropped after)"""
         names = []
         for L in self.layers:
             if self.cfg.moe_layer(L):
                 names += self.scaled_planes(f"blk.{L}.ffn_norm.weight", self.router_planes(L))
         try:
-            return super().pack(out, threads=threads)
+            super().pack(out, threads=threads)
         finally:
             for name in names:
                 del self._own[name]

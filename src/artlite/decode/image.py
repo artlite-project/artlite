@@ -485,13 +485,16 @@ class TileImage:
         return self.norm_objects(layer, name.removesuffix("_norm"))
 
     def _fill_data(self, out: np.ndarray) -> None:
-        """Write the data regions and slabs: every column's copy of a region's ``data_objects`` (or its own)."""
+        """Write the data regions and slabs (every column's copy of a region's ``data_objects``, or its own) straight
+        into DRAM, as the tiles (``_native.stream_copy``)."""
+        pieces = []
         for r in self.regions + self.slabs:
             if r.data:
                 objs = self.data_objects(r.layer, r.name)
-                per = objs.reshape(objs.shape[0], -1) if objs.ndim == 3 else objs.reshape(1, -1)
-                for c in range(r.cols):  # (a slab's: objects of fewer columns than its halves repeat)
-                    out[r.offset + c * r.col_stride:][:per.shape[1]] = per[c % per.shape[0]]
+                per = np.ascontiguousarray(objs.reshape(objs.shape[0], -1) if objs.ndim == 3 else objs.reshape(1, -1))
+                # (a slab's: objects of fewer columns than its halves repeat)
+                pieces += [(r.offset + c * r.col_stride, per[c % per.shape[0]]) for c in range(r.cols)]
+        _native.stream_copy(out, pieces)
 
     def region(self, layer: int, name: str) -> Region:
         return self._index[(layer, name)]
@@ -535,12 +538,12 @@ class TileImage:
             out.append(blk)
         return out
 
-    def pack(self, out: np.ndarray, *, threads: int = 0) -> bool:
+    def pack(self, out: np.ndarray, *, threads: int = 0) -> None:
         """Pack every region into ``out`` (uint8, nbytes; the PAD bytes are left as they are): the C++ packer
-        (``_native.pack_tiles``: threads over items of 2048 rows, direct stores into DRAM; the file's tensors through dedicated
-        views, read ahead and unmapped tensor by tensor: the process never holds more of the file than the packer's
-        window), then the data regions. Returns whether bytes went through the CPU caches (the data regions: flush a
-        device buffer)."""
+        (``_native.pack_tiles``: threads over items of 2048 rows; the file's tensors through dedicated views, read ahead
+        and unmapped tensor by tensor: the process never holds more of the file than the packer's window), then the
+        data regions (``_fill_data``). Every byte goes straight into DRAM (``memory::stream_copy``): a device buffer
+        packed so needs no flush."""
         assert out.dtype == np.uint8 and out.size >= self.nbytes
         blocks = [(r, b) for r in self.regions + self.slabs for b in r.blocks]
         paro = [x for x in blocks if any(isinstance(self.tensor(t), ParoTensor) for t in x[1].tensors)]
@@ -561,7 +564,6 @@ class TileImage:
                 del self._own[t]
                 self.gguf.release(t)
         self._fill_data(out)
-        return any(r.data for r in self.regions)
 
     def paro_rows(self, name: str) -> QTensor:
         """A PARO linear's rows of blocks for the packer (``paro.ParoTensor.blocks``), its K in the storage order of its

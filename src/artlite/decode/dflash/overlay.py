@@ -344,8 +344,7 @@ class DFlashOverlay(ModelOverlay):
         img, dev0 = self.image, self.target.dev
         self.dev = dev = OverlayDevice(self.op, device=dev0.device)
         dev.alloc_all({"W": img.nbytes, **self.sizes})
-        if img.pack(dev.view("W"), threads=threads):
-            dev.flush("W")
+        img.pack(dev.view("W"), threads=threads)
         dev.adopt("MW", dev0.buffers["W"])
         dev.adopt("MACT", dev0.buffers["ACT"])
         self._load()

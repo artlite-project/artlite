@@ -116,7 +116,9 @@ auto* out_span = static_cast<int32_t*>(buf_out->map());
   fifth of the rate, `docs/probe.md`). `artlite::read_file` (Python
   `Buffer.read_file`) loads a file range into a BO: parallel preads through cache-resident
   bounce buffers and MOVDIR64B direct stores into DRAM, no sync needed (a page-cached 2 GB weight
-  image: ~33 ms, `read()` 124 ms).
+  image: ~33 ms, `read()` 124 ms). The weight packers store the same way (`memory::stream_copy`: the
+  tiles, the slots, and a decode image's data regions through `_native.stream_copy`), so a packed
+  image needs no sync either (a whole-buffer one of 4.2 GB: 34 ms).
 - **`hw_ctx` (hardware context)** - Bound to one PDI configuration.
   Created via `device::create_hw_context()`.
 

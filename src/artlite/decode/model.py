@@ -399,8 +399,7 @@ class ModelOverlay:
         else:
             self.dev = dev = OverlayDevice(self.op)
             dev.alloc_all({"W": img.nbytes, **sizes})
-            if img.pack(dev.view("W"), threads=threads):
-                dev.flush("W")
+            img.pack(dev.view("W"), threads=threads)  # (straight into DRAM: no flush)
         dev.alias = self._alias()
         act = dev.view("ACT")
         for c in range(COLS):

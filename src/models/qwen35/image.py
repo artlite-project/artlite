@@ -238,7 +238,7 @@ class QwenImage(RotatedImage, MoeImage, TileImage):
         assert self.draft_cols, "an image with a drafter head's rows (``draft_cols``)"
         return MtpView(self, cfg)
 
-    def pack(self, out: np.ndarray, *, threads: int = 0) -> bool:
+    def pack(self, out: np.ndarray, *, threads: int = 0) -> None:
         """(an MoE model's router tensors and an F32 alpha as their copies times w / bf16(w), module docstring; dropped
         after)"""
         names = []
@@ -251,7 +251,7 @@ class QwenImage(RotatedImage, MoeImage, TileImage):
             if not self.cfg.attention[L] and not self.paro and any(blk.name == "alpha" for blk in self.region(L, "gdn_in").blocks):
                 names += self.scaled_planes(b + "attn_norm.weight", (b + "ssm_alpha.weight",))
         try:
-            return super().pack(out, threads=threads)
+            super().pack(out, threads=threads)
         finally:
             for name in names:
                 del self._own[name]

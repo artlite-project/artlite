@@ -68,7 +68,6 @@ class _Phases:
         if (store := self.op.page_store()) is not None:  # (paged formats: a screened head's, ``ModelOverlay.load``)
             dev.set_prologue(self.op.page_prologue(store))
         img.pack(dev.alloc("W", img.nbytes))
-        dev.flush("W")
         self.act = 4 << 20
         dev.alloc("ACT", self.act)
         dev.alloc("NORM", 8 * img.tile_bytes)
@@ -427,7 +426,6 @@ class _Gdn:
                                               tile_bytes=img.tile_bytes, eps=cfg.rms_norm_eps, gdn=sh)
         self.dev = dev = OverlayDevice(op)
         img.pack(dev.alloc("W", img.nbytes))
-        dev.flush("W")
         self.r = r = img.region(layer, "gdn_in")
         dev.alloc("ACT", PR.region_bytes(self.H))
         nw = np.asarray(g.tensor(f"blk.{layer}.attn_norm.weight").raw, np.float32).reshape(-1)

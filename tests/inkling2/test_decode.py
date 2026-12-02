@@ -80,7 +80,6 @@ def test_qkv_states(ink: tuple[GGUFFile, InklingConfig], S: int) -> None:
     act_bytes = out_off + sum(out_bytes.values())
     dev.alloc_all({"W": img.nbytes, "ACT": act_bytes})
     img.pack(dev.view("W"))
-    dev.flush("W")
     act = dev.view("ACT")
     act[:] = 0
     tokens = [9707, 11, 1063, 2201][:S]
@@ -167,7 +166,6 @@ def test_mix(ink: tuple[GGUFFile, InklingConfig], S: int) -> None:
     act_bytes = out_off + sum(COLS * out_obj[m] * S * 2 * C_LEN for m in phases)
     dev.alloc_all({"W": img.nbytes, "ACT": act_bytes})
     img.pack(dev.view("W"))
-    dev.flush("W")
     act = dev.view("ACT")
     act[:] = 0
     rng = np.random.default_rng(1)

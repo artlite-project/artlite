@@ -15,6 +15,7 @@
 #include "artlite/awq_rows.h"
 #include "artlite/paro_rounds.h"
 #include "artlite/error.h"
+#include "artlite/memory.h"
 #include "artlite/slot_pack.h"
 #include "artlite/tile_pack.h"
 #include "bindings/bindings.h"
@@ -110,6 +111,22 @@ void bind_pack(nb::module_& m) {
       "packer's own, read into the page cache ahead of the workers and unmapped tensor by tensor (the caller's mapping "
       "stays untouched), any other as the memory it is; "
       "iq1_masks: the IQ1_S grid's masks (formats.iq1.grid_masks), which IQ1_S blocks need.");
+
+  m.def(
+      "stream_copy",
+      [](Array<uint8_t> out, const std::vector<std::pair<size_t, Array<const uint8_t>>>& pieces) {
+        for (const auto& [offset, bytes] : pieces)
+          if (offset > out.shape(0) || bytes.shape(0) > out.shape(0) - offset)
+            throw artlite::Error(std::format("stream_copy: {} bytes at offset {} of {}", bytes.shape(0), offset,
+                                             out.shape(0)));
+        nb::gil_scoped_release release_gil;
+        for (const auto& [offset, bytes] : pieces)
+          artlite::memory::stream_copy(out.data() + offset, bytes.data(), bytes.shape(0));
+        _mm_sfence();
+      },
+      "out"_a.noconvert(), "pieces"_a.noconvert(),
+      "Copy pieces (offset, bytes: uint8) into out at their offsets, straight into DRAM (artlite::memory::stream_copy), "
+      "then an sfence: a device reads them with no flush.");
 
   m.def(
       "awq_rows",
