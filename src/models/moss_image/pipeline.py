@@ -10,10 +10,11 @@ the VAE decoder, clamped to [-1, 1], as 8-bit pixels the way diffusers' ``VaeIma
 prompts and ``images`` images per prompt are one batch: sample k is prompt k // images, its initial noise the k-th of
 one draw of the whole batch's shape (the official's, with one CPU generator).
 
-A ``Backend`` runs the networks (``load_backend``: on the NPU, which does not run them yet; the tests pass the
-official classes in torch, tests/moss_image/ref.py):
-- ``text_encoder(prompt, max_length)``: the prompt's rows (L, text_dim) fp32: Qwen3.5-9B's output-normed hidden states
-  of the prompt in its chat template with thinking enabled, at most ``max_length`` tokens;
+A ``Backend`` runs the networks (``load_backend``: on the NPU, which does not run the DiT and the VAE yet; the tests
+pass the official classes in torch, tests/moss_image/ref.py):
+- ``text_encoder(prompts, max_length)``: each prompt's rows (L, text_dim) fp32: Qwen3.5-9B's output-normed hidden
+  states of the prompt alone in its chat template with thinking enabled, at most ``max_length`` tokens
+  (``text_encoder.TextEncoder``: a run's prompts in one call, positive and negative ones together);
 - ``transformer(latents, timestep, branches)``: the DiT's velocity (B, 128, H / 16, W / 16) fp32 per ``Branch`` (its
   samples' text rows and the blocks it skips), all from the same latents (B, 128, H / 16, W / 16) fp32;
 - ``decoder(latents)``: images (B, 3, H, W) fp32 in about [-1, 1] (the VAE's BatchNorm statistics undone, the 2 x 2
@@ -51,7 +52,7 @@ class Branch:
 
 
 class TextEncoder(Protocol):
-    def __call__(self, prompt: str, max_length: int) -> np.ndarray: ...
+    def __call__(self, prompts: Sequence[str], max_length: int) -> list[np.ndarray]: ...
 
 
 class Transformer(Protocol):
@@ -85,8 +86,8 @@ class Txt2Img:
 
 
 def load_backend(path: str) -> Backend:
-    """The networks of a MOSS-Image directory on the NPU."""
-    raise NotImplementedError(f"{path}: MOSS-Image's networks do not run on the NPU yet")
+    """The networks of a MOSS-Image directory on the NPU (the text encoder: ``text_encoder.TextEncoder``)."""
+    raise NotImplementedError(f"{path}: MOSS-Image's DiT and VAE do not run on the NPU yet")
 
 
 def check_pipeline(path: str) -> None:
@@ -173,28 +174,22 @@ class MossImage:
         timesteps = scheduler.timesteps(sigmas)
         b = self.backend
         t0 = time.perf_counter()
-
-        def encode(texts: Sequence[str]) -> list[np.ndarray]:
-            rows = {t: b.text_encoder(t, max_sequence_length) for t in dict.fromkeys(texts)}  # (each prompt once)
-            return [rows[t] for t in texts]
-
-        positive = list(prompt_rows) if prompt_rows is not None else \
-            encode([prompt] if isinstance(prompt, str) else list(prompt))
-        batch = len(positive)
+        guidance = cfg_scale != 1.0
+        prompts = [] if prompt is None else [prompt] if isinstance(prompt, str) else list(prompt)
+        batch = len(prompts) if prompt_rows is None else len(prompt_rows)
         if not batch:
             raise ValueError("no prompt")
-        guidance = cfg_scale != 1.0
-        negative: list[np.ndarray] = []
-        if guidance:
-            if negative_rows is not None:
-                negative = list(negative_rows)
-            else:
-                negatives = [negative_prompt] * batch if isinstance(negative_prompt, str) else list(negative_prompt)
-                if len(negatives) != batch:
-                    raise ValueError("negative_prompt must match the prompts' count")
-                negative = encode(negatives)
-            if len(negative) != batch:
-                raise ValueError("negative_rows must match the prompts' count")
+        negatives = [] if not guidance or negative_rows is not None else \
+            [negative_prompt] * batch if isinstance(negative_prompt, str) else list(negative_prompt)
+        if len(negatives) not in (0, batch):
+            raise ValueError("negative_prompt must match the prompts' count")
+        texts = list(dict.fromkeys(prompts + negatives))  # (each prompt once, all in one call)
+        rows = dict(zip(texts, b.text_encoder(texts, max_sequence_length), strict=True)) if texts else {}
+        positive = list(prompt_rows) if prompt_rows is not None else [rows[t] for t in prompts]
+        negative = [] if not guidance else list(negative_rows) if negative_rows is not None else \
+            [rows[t] for t in negatives]
+        if guidance and len(negative) != batch:
+            raise ValueError("negative_rows must match the prompts' count")
         pos = tuple(r for r in positive for _ in range(images))  # (each prompt's images in turn)
         neg = tuple(r for r in negative for _ in range(images))
         t1 = time.perf_counter()

@@ -175,8 +175,8 @@ def test_moss_image_dit() -> None:
 def test_moss_image_text_encoder() -> None:
     """MOSS-Image's text encoder (``Qwen3_5Model``: Qwen3.5-9B's text model without a head, the tokenizer in the
     pipeline's ``tokenizer/``) against llama.cpp's conversion of Qwen3.5-9B (the same network): its keys and values
-    (but the pre-tokenizer, Qwen2's in this tokenizer.json, and the keys the converter writes since that file), its
-    tensors and their shapes (no ``output.weight``); its tokenizer as the checkpoint's tokenizer.json (combining marks
+    (but the pre-tokenizer, Qwen2's in this tokenizer.json, the keys the converter writes since that file, and pooling
+    none: an embedding model), its tensors and their shapes (no ``output.weight``); its tokenizer as the checkpoint's tokenizer.json (combining marks
     split as Qwen2's), the official prompt of a caption."""
     path, converted = f"{moss_image_dir()}/text_encoder", qwen_gguf("Q4_K_M", "9B")
     require(path, converted)
@@ -184,7 +184,7 @@ def test_moss_image_text_encoder() -> None:
     assert hf.arch == architecture(path) == "qwen35" and hf.meta["tokenizer.ggml.pre"] == "qwen2"
     want = {k for k in [*gg.meta, *gg._string_arrays] if not k.startswith(SKIP_KEYS) or k.startswith(KEEP_KEYS)}
     newer = {"qwen35.attention.recurrent_layers", "tokenizer.ggml.add_eos_token", "tokenizer.ggml.normalizer.nfc"}
-    assert want == {*hf.meta, *hf._strings} - newer
+    assert want == {*hf.meta, *hf._strings} - newer - {"qwen35.pooling_type"} and hf.meta["qwen35.pooling_type"] == 0
     for k in sorted(want - {"tokenizer.ggml.pre"}):
         if k in gg._string_arrays:
             assert hf.strings(k) == gg.strings(k), k

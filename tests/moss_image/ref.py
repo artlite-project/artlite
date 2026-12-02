@@ -443,7 +443,7 @@ def backend(transformer: nn.Module | Memo, vae: Vae | None = None) -> Backend:
             out.append(v.numpy())
         return out
 
-    def no_text(prompt: str, max_length: int) -> np.ndarray:
+    def no_text(prompts: Sequence[str], max_length: int) -> list[np.ndarray]:
         raise AssertionError("the reference backend encodes no text: pass prompt_rows")
 
     return Backend(text_encoder=no_text, transformer=dit,

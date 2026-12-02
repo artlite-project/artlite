@@ -20,7 +20,7 @@ directory: the GGUF architecture it opens as, ``artlite.hf_model``) and opens it
 | ``inkling2_loop``, ``inkling2`` | ``inkling2`` | Thinking Machines' Inkling 2 Mini (26B: 128 experts of which 8 per token, 12 of 24 layers looped 3 times; decode on the NPU, prompts in prefill chunks, its DSpark drafter) |
 | ``moss`` | ``moss`` | MOSS-Transcribe-Diarize 0.9B (a Qwen3-0.6B language model on Llama's path behind a Whisper encoder on the vision overlay: recordings in prompts, transcripts with times and speakers) |
 | ``StableDiffusionPipeline`` | ``sd15`` | Stable Diffusion 1.5, text to image (the UNet and the VAE decoder on the NPU) |
-| ``MOSSImagePipeline`` | ``moss_image`` | MOSS-Image SFT / Base, text to image (the host's pipeline; its networks do not run on the NPU yet) |
+| ``MOSSImagePipeline`` | ``moss_image`` | MOSS-Image SFT / Base, text to image (the host's pipeline, the text encoder on the NPU; the DiT and the VAE do not run on the NPU yet) |
 """
 
 from __future__ import annotations

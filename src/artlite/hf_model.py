@@ -869,8 +869,9 @@ class _Qwen35Moe(_Qwen35):
 
 class _Qwen35Text(_Qwen35):
     """Qwen3_5Model, Qwen3.5's text model without a head (``language_model.*``; the vision tower's tensors skipped):
-    MOSS-Image's text encoder, whose output is the output-normed hidden states. No ``output.weight`` (llama.cpp then
-    reads the tokens' embedding as the head: ``src/models/qwen35.cpp``). Its pre-tokenizer is the split of its
+    MOSS-Image's text encoder, whose output is the output-normed hidden states. No ``output.weight``, and pooling none:
+    an embedding model of every token's rows, not a chat model (llama.cpp would read the tokens' embedding as the head,
+    ``src/models/qwen35.cpp``, which Qwen3.5-9B does not tie). Its pre-tokenizer is the split of its
     tokenizer.json, which may be Qwen2's (``\\p{L}+``: MOSS-Image's tokenizer) instead of Qwen3.5's
     (``[\\p{L}\\p{M}]+``): text with combining marks (Devanagari, Thai, ...) splits differently."""
 
@@ -879,6 +880,10 @@ class _Qwen35Text(_Qwen35):
         with open(os.path.join(self.tokenizer_path, "tokenizer.json"), encoding="utf-8") as f:
             if _split_regex(json.load(f)) == _QWEN2_SPLIT:
                 self.pre, self.split = "qwen2", _QWEN2_SPLIT
+
+    def params(self, w: gguf.GGUFWriter) -> None:
+        super().params(w)
+        w.add_pooling_type(gguf.PoolingType.NONE)
 
     def filter(self, name: str) -> str | None:
         return super().filter("model." + name) if name.startswith("language_model.") else None

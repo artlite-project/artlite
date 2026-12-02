@@ -123,6 +123,33 @@ def test_pixels(tiny: tuple[MossImage, ref.Memo]) -> None:
     assert len(out.images) == 1 and out.images[0].shape == (16, 32, 3) and out.images[0].dtype == np.uint8
 
 
+def test_prompts(tiny: tuple[MossImage, ref.Memo]) -> None:
+    """Prompts go to the text encoder in one call per run, each distinct one once (the positive ones, then the negative
+    ones not among them; none without guidance), and their rows reach the branches as given rows do."""
+    pipe, model = tiny
+    table = dict(zip(("a", "b", "", "c"), rows(9, 5, 7, 3, 4), strict=True))
+    calls = []
+
+    def encoder(prompts: list[str], max_length: int) -> list[np.ndarray]:
+        calls.append((list(prompts), max_length))
+        return [table[p] for p in prompts]
+
+    b = ref.backend(model)
+    b.text_encoder = encoder
+    pipe2 = MossImage(pipe.path, backend=b)
+    o = {"width": 32, "height": 32, "steps": 3, "output": "latents"}
+    got = pipe2.txt2img(["a", "b", "a"], negative_prompt=["", "c", "b"], max_sequence_length=77, **o)
+    assert calls == [(["a", "b", "", "c"], 77)]
+    want = pipe.txt2img(prompt_rows=[table[p] for p in "aba"], negative_rows=[table[p] for p in ("", "c", "b")], **o)
+    assert np.array_equal(got.latents, want.latents)
+    pipe2.txt2img("c", cfg_scale=1.0, **o)
+    assert calls[-1] == (["c"], 4096)
+    pipe2.txt2img(prompt_rows=[table["a"]], negative_prompt="b", **o)
+    assert calls[-1] == (["b"], 4096)
+    with pytest.raises(ValueError, match="negative_prompt must match"):
+        pipe2.txt2img(["a", "b"], negative_prompt=["c"], **o)
+
+
 @pytest.mark.parametrize(("options", "message"), [
     ({"uncond_skip_layers": (24,)}, "uncond_skip_layers must contain integer block indices"),
     ({"slg_layers": (1.0,)}, "slg_layers must contain integer block indices"),

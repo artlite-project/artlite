@@ -512,7 +512,9 @@ class Qwen(Model):
     head) and its design runs steps of 8 tokens (every tile format's GEMV at 8 slots: ``overlay.slots_of``) or it is a PARO
     checkpoint (its design of 4 slots, the drafter's head on the screened head's plane, its taps as plain copies:
     ``image.QwenImage``'s ``dflash``), else its MTP block, else its MTP file (``drafter_file``); none (the image leaves the
-    MTP block out); draft-mtp, draft-dflash: that one, which must exist; ``draft_model``: that file."""
+    MTP block out); draft-mtp, draft-dflash: that one, which must exist; ``draft_model``: that file. ``readout``: open
+    any file as a readout model (``readouts.readout_model``: its prompts' rows alone, no LM head on the NPU; MOSS-Image's
+    text encoder from a chat model's file)."""
 
     name = "Qwen3.5"
     thinks = True
@@ -531,10 +533,10 @@ class Qwen(Model):
 
     def __init__(self, path: str, *, mmproj: str | None = None, max_slices: int | None = None,
                  image_min_tokens: int | None = None, image_max_tokens: int | None = None, spec_type: str = "auto",
-                 draft_model: str | None = None):
+                 draft_model: str | None = None, readout: bool = False):
         self.gguf = open_weights(path)
         self.cfg = QwenConfig.from_gguf(self.gguf)
-        self.generates = not readout_model(self.gguf.meta, self.gguf.arch)
+        self.generates = not (readout or readout_model(self.gguf.meta, self.gguf.arch))
         # (a readout model drafts nothing: its prompts only)
         kind = (drafter_type(spec_type, draft_model, ("draft-mtp", "draft-dflash"), self.name) if self.generates
                 else "none")
