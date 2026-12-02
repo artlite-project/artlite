@@ -16,7 +16,9 @@ alternates between them, so that a block's C stores and the next block's C loads
 the output ring's two slots and the statistics record around it (regions 0, 1), the command workspace; A slot s and B
 slot s in opposite regions (A slot 0 + B slot 1 in region 2, A slot 1 + B slot 0 in region 3): a k-tile whose A and B
 are in slots of the same index reads them from two regions (the host keeps the parity with junk A objects:
-``gemm.Gemm.junk``).
+``gemm.Gemm.junk``). A B slot is two halves of ``Q`` / 2 bytes, each its own BD and lock count (the chain: slot 0's
+halves, then slot 1's): a command, a header or a k-tile of 128 channels takes a whole slot, a GEMM of 64-channel passes
+a half per k-tile, alternating between the slots (``core``: so that its A and B are always in opposite regions).
 
 Objects: an A object is ``A_OBJ`` bytes, 6 bands of 16 tokens x a k-tile of 64 (bfp16 panels [band][k-step 8][half
 2]): one k-tile at m 96, two at m 48; a B slot ``Q`` bytes, a k-tile of a pass's 128 output channels (bfp16 panels
@@ -168,7 +170,7 @@ class DitDesign(ArtcOperator):
 
                 def part(off: int, n: int) -> TAP:  # (n bytes at byte off of the A / B regions)
                     return TAP((0x2000,), (off - L1["r2"]) // 4, [n // 4], [1])
-                inits = (("af", 2), ("aa", 0), ("bf", 2), ("bb", 0), ("of", NO), ("oo", 0))
+                inits = (("af", 2), ("aa", 0), ("bf", 4), ("bb", 0), ("of", NO), ("oo", 0))
                 af, aa, bf, bb, of, oo = (Lock(t, lock_id=i, init=v, name=f"dit_{n}_{c}_{r}")
                                           for i, (n, v) in enumerate(inits))
                 dmas.append(TileDma(t, [
@@ -176,8 +178,8 @@ class DitDesign(ArtcOperator):
                                [Bd(ab, tap=part(AB[n], A_OBJ), acquires=[Acquire(af)], releases=[Release(aa)])
                                 for n in ("a0", "a1")]),
                     DmaChannel(DMAChannelDir.S2MM, b[r].endpoint(t),
-                               [Bd(ab, tap=part(AB[n], Q), acquires=[Acquire(bf)], releases=[Release(bb)])
-                                for n in ("b0", "b1")]),
+                               [Bd(ab, tap=part(AB[n] + h * Q // 2, Q // 2), acquires=[Acquire(bf)],
+                                   releases=[Release(bb)]) for n in ("b0", "b1") for h in (0, 1)]),
                     DmaChannel(DMAChannelDir.MM2S, o[c, r].endpoint(t),
                                [Bd(bufs[n], tap=TAP((OCH // 4,), 0, [OCH // 4], [1]), acquires=[Acquire(oo)],
                                    releases=[Release(of)]) for n in ("o0", "o1")]),

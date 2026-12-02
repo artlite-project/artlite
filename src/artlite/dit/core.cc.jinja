@@ -18,13 +18,13 @@ inline __attribute__((always_inline)) int32_t *{{ p }}_take_a({{ p }}_st &s) {
   return p;
 }
 inline __attribute__((always_inline)) void {{ p }}_give_a({{ p }}_st &, int32_t *p) { release(p, {{ p }}_L_AF, 1); }
-inline __attribute__((always_inline)) int32_t *{{ p }}_take_b({{ p }}_st &s) {
+inline __attribute__((always_inline)) int32_t *{{ p }}_take_b({{ p }}_st &s) {  // (a whole B slot: its two halves)
   int32_t *p = s.bpos ? s.b1 : s.b0;
   s.bpos ^= 1;
-  acquire_greater_equal(p, {{ p }}_L_BB, 1);
+  acquire_greater_equal(p, {{ p }}_L_BB, 2);
   return p;
 }
-inline __attribute__((always_inline)) void {{ p }}_give_b({{ p }}_st &, int32_t *p) { release(p, {{ p }}_L_BF, 1); }
+inline __attribute__((always_inline)) void {{ p }}_give_b({{ p }}_st &, int32_t *p) { release(p, {{ p }}_L_BF, 2); }
 inline __attribute__((always_inline)) int32_t *{{ p }}_take_o({{ p }}_st &s) {
   int32_t *p = s.opos ? s.o1 : s.o0;
   s.opos ^= 1;
@@ -90,7 +90,7 @@ __attribute__((noinline)) void {{ p }}_kts(int32_t *__restrict a0, int32_t *__re
     }
     int32_t *b = bpos ? b1 : b0;
     bpos ^= 1;
-    acquire_greater_equal(b, {{ p }}_L_BB, 1);
+    acquire_greater_equal(b, {{ p }}_L_BB, 2);
 {% if win in ("mac", "macl") %}
     if (ev) event0();
 {% endif %}
@@ -100,7 +100,7 @@ __attribute__((noinline)) void {{ p }}_kts(int32_t *__restrict a0, int32_t *__re
 {% if win in ("mac", "macl") %}
     if (ev) event1();
 {% endif %}
-    release(b, {{ p }}_L_BF, 1);
+    release(b, {{ p }}_L_BF, 2);
     if (++j == kpo || kt == nkt - 1) {  // (the last object's k-tiles: the rest is padding)
       release(a, {{ p }}_L_AF, 1);
       j = 0;
