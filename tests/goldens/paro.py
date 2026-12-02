@@ -1,10 +1,12 @@
-"""A PARO checkpoint's reference (``artlite.paro``): its pseudo-quantized model, an F32 GGUF whose every PARO linear is
-the plain linear it computes, W_eff = W M^T (W = s (q - z), M the exact fp64 matrix of its input transform), every other
+"""A checkpoint's reference GGUF for llama.cpp: a PARO checkpoint's (``artlite.paro``) pseudo-quantized model, an F32
+GGUF whose every PARO linear is the plain linear it computes, W_eff = W M^T (W = s (q - z), M the exact fp64 matrix of its input transform), every other
 tensor as the virtual GGUF has it (``artlite.hf_model``, whose metadata and names llama.cpp's converter agrees with:
 tests/test_hf_model.py), so that llama.cpp runs the PARO model exactly (``goldens.text.golden`` on the file; Gemma 4:
 ``tests/gemma4/cpu.py``). Written tensor by tensor (an 8B's F32 file is 32 GB: large models get F16 tensors, or a slice
 of their first layers as a model of that many, Gemma's per-layer tables cut to them and its layers' KV sharing to the
-slice's: a 27B's F16 file would be 54 GB).
+slice's: a 27B's F16 file would be 54 GB); an unquantized checkpoint's conversion with its BF16 matrices as stored
+(``bf16``: what llama.cpp's converter writes of it, e.g. MOSS-Image's Qwen3.5-9B text encoder, which it does not
+convert: 16.8 GB).
 
 The file is the input of references, not one: it is written into a temporary folder (``tempfile``: ``TMPDIR``) only
 when a reference that runs on it is missing (Qwen3.5-0.8B's 3 GB in ~20 s, a 27B's slice of 9 GB in ~70 s), and
@@ -29,14 +31,15 @@ _KEPT: dict[str, tempfile.TemporaryDirectory] = {}  # (the folder of the last fi
 
 class PseudoGguf:
     """The pseudo-quantized GGUF of a PARO checkpoint directory (``f16``: F16 tensors; ``layers``: its first layers
-    only, a model of that many layers without an MTP block). ``name``: its references' key, from the checkpoint files'
-    identity, the options and this module's source."""
+    only, a model of that many layers without an MTP block; ``bf16``: the BF16 tensors as stored). ``name``: its
+    references' key, from the checkpoint files' identity, the options and this module's source."""
 
-    def __init__(self, path: str, *, f16: bool = False, layers: int = 0) -> None:
+    def __init__(self, path: str, *, f16: bool = False, bf16: bool = False, layers: int = 0) -> None:
         self.hf = HfModel(path)
-        self.f16, self.layers = f16, layers
+        self.f16, self.bf16, self.layers = f16, bf16, layers
         ident = [(n, os.path.getsize(f), os.path.getmtime(f)) for n, (f, _) in enumerate(self.hf.files)]
-        key = (os.path.basename(os.path.normpath(path)), ident, f16) + ((layers,) if layers else ())
+        key = (os.path.basename(os.path.normpath(path)), ident, f16) + ((layers,) if layers else ()) + \
+            (("bf16",) if bf16 else ())
         self.name = os.path.basename(common.ref_entry(path, "pseudo", key, common.source_version([__file__])))
 
     def tokenize(self, text: str) -> list[int]:
@@ -92,13 +95,21 @@ class PseudoGguf:
         half = ("token_embd.weight", "output.weight", "per_layer_token_embd.weight", "per_layer_model_proj.weight")
         dts = {n: np.dtype(np.float16 if self.f16 and (hf.tensor_info[n][1].startswith("P") or n in half) else np.float32)
                for n in names}
+        raw = {n for n in names if self.bf16 and hf.tensor_info[n][1] == "BF16"}  # (as stored: their bits)
         for n in names:
-            w.add_tensor_info(n, shapes[n], dts[n], dts[n].itemsize * int(np.prod(shapes[n])))
+            if n in raw:
+                w.add_tensor_info(n, shapes[n], np.dtype(np.uint16), 2 * int(np.prod(shapes[n])),
+                                  raw_dtype=gguf.GGMLQuantizationType.BF16)
+            else:
+                w.add_tensor_info(n, shapes[n], dts[n], dts[n].itemsize * int(np.prod(shapes[n])))
         w.write_header_to_file()
         w.write_kv_data_to_file()
         w.write_ti_data_to_file()
         for n in names:
             t = hf.tensor(n)
+            if n in raw:
+                w.write_tensor_data(np.ascontiguousarray(t.raw, np.uint16).reshape(shapes[n]))
+                continue
             if n in cut:  # (the slice's rows of a per-layer table, read in place: a whole one is 11 GB of fp32)
                 a = np.asarray(t.raw)[:, :shapes[n][1]] if cut[n] else np.asarray(t.raw)[:shapes[n][0]]
             else:

@@ -1,5 +1,5 @@
-"""PNG files of RGB images, written without an imaging library: 8-bit truecolor, every row unfiltered, one
-zlib-compressed IDAT chunk."""
+"""PNG files of RGB images (the image pipelines': Stable Diffusion 1.5's, MOSS-Image's), written without an imaging
+library: 8-bit truecolor, every row unfiltered, one zlib-compressed IDAT chunk."""
 
 import struct
 import zlib

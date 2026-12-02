@@ -37,9 +37,9 @@ from .detokenizer import StreamDecoder
 from .hostenv import memory_note, performance_mode, stale_install
 from .model import MEDIA_MARKER, Model, media_parts
 from .npu_model import NpuModel, auto_capacity
+from .png import write_png
 from .sampling import seed
 from .sd15.pipeline import check_request
-from .sd15.png import write_png
 from .sd15.sampling import SAMPLERS
 from .sequence import token_ids
 from .spec_options import add_spec_options, spec_options

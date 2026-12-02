@@ -1,4 +1,4 @@
-"""PNG writing (models.sd15.png): a written file parsed back chunk by chunk (no NPU)."""
+"""PNG writing (models.png): a written file parsed back chunk by chunk (no NPU)."""
 
 import struct
 import zlib
@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from models.sd15.png import SIGNATURE, encode_png, write_png
+from models.png import SIGNATURE, encode_png, write_png
 
 
 def read_png(data: bytes) -> np.ndarray:

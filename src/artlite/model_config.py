@@ -421,6 +421,15 @@ def sd15_dir() -> str:
     return os.path.join(MODELS_DIR, "stable-diffusion-v1-5", "stable-diffusion-v1-5")
 
 
+def moss_image_dir(variant: str = "SFT") -> str:
+    """The diffusers directory of MOSS-Image (``model_index.json``: ``MOSSImagePipeline``; ``transformer/`` the DiT,
+    ``text_encoder/`` Qwen3.5-9B's text model, ``tokenizer/``, ``vae/`` FLUX.2's, ``scheduler/``): OpenMOSS-Team's
+    MOSS-Image-SFT, or MOSS-Image-Base (``variant`` "Base": the same architecture, text encoder and VAE)."""
+    if variant not in ("SFT", "Base"):
+        raise ValueError(f"MOSS-Image variant {variant!r}: SFT or Base")
+    return os.path.join(MODELS_DIR, "OpenMOSS-Team", f"MOSS-Image-{variant}")
+
+
 @dataclass(frozen=True)
 class LlamaConfig:
     """Architecture of a Llama 3.x or Qwen3 model, from the metadata of its GGUF file (llama.cpp's

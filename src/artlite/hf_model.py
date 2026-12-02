@@ -1,7 +1,9 @@
 """Hugging Face checkpoints as model files: a directory of ``config.json``, safetensors (one file, or shards listed by
-``model.safetensors.index.json``), ``tokenizer.json`` (with ``tokenizer_config.json``, ``generation_config.json``,
-``chat_template.jinja``) opens as a *virtual GGUF file* (``HfModel``, a ``GGUFFile``), so the models and their weight
-images take a checkpoint as they take a GGUF file (``open_weights``: either, by the path).
+``model.safetensors.index.json``, a diffusers component's by ``diffusion_pytorch_model.safetensors.index.json``),
+``tokenizer.json`` (with ``tokenizer_config.json``, ``generation_config.json``, ``chat_template.jinja``; a diffusers
+pipeline's text encoder: in the pipeline's ``tokenizer/``) opens as a *virtual GGUF file* (``HfModel``, a
+``GGUFFile``), so the models and their weight images take a checkpoint as they take a GGUF file (``open_weights``:
+either, by the path).
 
 The metadata is what llama.cpp's converter writes for the checkpoint (``convert_hf_to_gguf.py``,
 ``conversion/{llama,qwen}.py``): the architecture's keys from config.json, the vocabulary from tokenizer.json (the
@@ -15,9 +17,10 @@ projections stay separate tensors (the converter concatenates attn_qkv and attn_
 ``GGUFFile`` splits back).
 
 Supported: ``Qwen3ForCausalLM`` (``qwen3``), ``LlamaForCausalLM`` (``llama``), ``Qwen3_5ForConditionalGeneration`` /
-``Qwen3_5ForCausalLM`` (``qwen35``; its MTP block as the nextn layer), ``Qwen3_5MoeForConditionalGeneration``
-(``qwen35moe``), ``Gemma4ForConditionalGeneration`` / ``Gemma4ForCausalLM`` (``gemma4``),
-``MossTranscribeDiarizeForConditionalGeneration`` (``moss``).
+``Qwen3_5ForCausalLM`` (``qwen35``; its MTP block as the nextn layer), ``Qwen3_5Model`` (``qwen35`` without a head:
+MOSS-Image's text encoder), ``Qwen3_5MoeForConditionalGeneration`` (``qwen35moe``), ``Gemma4ForConditionalGeneration``
+/ ``Gemma4ForCausalLM`` (``gemma4``), ``MossTranscribeDiarizeForConditionalGeneration`` (``moss``), and a diffusers
+component by its ``_class_name``: ``MOSSImageTransformer`` (``moss_image``, MOSS-Image's DiT).
 
 A checkpoint's vision tower opens as the mmproj file the converter makes of it (``open_mmproj``, ``HfModel(mmproj=)``;
 ``--mmproj`` the checkpoint directory): Qwen3.5's / 3.6's (``model.visual.*``, ``conversion/qwen3vl.py``'s
@@ -78,7 +81,7 @@ def has_vision_tower(path: str) -> bool:
             cfg = json.load(f)
     except OSError:
         return False
-    return bool(cfg.get("vision_config")) and (cfg.get("architectures") or [""])[0] in _TOWERS
+    return bool(cfg.get("vision_config")) and _hf_arch(cfg) in _TOWERS
 
 
 def model_files(path: str) -> list[str]:
@@ -86,15 +89,23 @@ def model_files(path: str) -> list[str]:
     return [os.path.join(path, n) for n in _shard_names(path)] if os.path.isdir(path) else [path]
 
 
+_INDEXES = ("model.safetensors.index.json", "diffusion_pytorch_model.safetensors.index.json")
+
+
 def _shard_names(path: str) -> list[str]:
-    """The safetensors files of a checkpoint (the index's shards in order, else every ``*.safetensors``)."""
-    index = os.path.join(path, "model.safetensors.index.json")
-    if os.path.isfile(index):
-        with open(index) as f:
-            return list(dict.fromkeys(json.load(f)["weight_map"].values()))
+    """The safetensors files of a checkpoint (its index's shards in order, else every ``*.safetensors``)."""
+    for name in _INDEXES:
+        if os.path.isfile(index := os.path.join(path, name)):
+            with open(index) as f:
+                return list(dict.fromkeys(json.load(f)["weight_map"].values()))
     if not os.path.isdir(path):
         return []
     return sorted(n for n in os.listdir(path) if n.endswith(".safetensors"))
+
+
+def _hf_arch(config: dict) -> str:
+    """The class a config.json names: its ``architectures``' first, else a diffusers component's ``_class_name``."""
+    return (config.get("architectures") or [""])[0] or config.get("_class_name") or ""
 
 
 @dataclass(frozen=True)
@@ -135,7 +146,7 @@ class HfModel(GGUFFile):
                 raise NotImplementedError(f"{path}: quantization method {qc.get('quant_method')!r} (Artlite runs "
                                           f"unquantized and ParoQuant checkpoints)")
             self.paro_bits, self.paro_group = paro.check_config(path, qc)
-        hf_arch = (self.config.get("architectures") or [""])[0]
+        hf_arch = _hf_arch(self.config)
         table = _TOWERS if mmproj else _ADAPTERS
         if hf_arch not in table:
             raise NotImplementedError(f"{path}: Hugging Face architecture {hf_arch!r} is not supported{' (a tower)' if mmproj else ''} "
@@ -299,6 +310,19 @@ class _Adapter:
                 rp["partial_rotary_factor"] = hp["partial_rotary_factor"]
         return rp
 
+    @property
+    def tokenizer_path(self) -> str:
+        """The directory of the tokenizer's files: the checkpoint's, or for a diffusers pipeline's component without
+        them (its ``text_encoder/``) the pipeline's ``tokenizer/``."""
+        path = self.hf.path
+        root = os.path.dirname(os.path.normpath(path))
+        sibling = os.path.join(root, "tokenizer")
+        if not os.path.isfile(os.path.join(path, "tokenizer.json")) and \
+                os.path.isfile(os.path.join(root, "model_index.json")) and \
+                os.path.isfile(os.path.join(sibling, "tokenizer.json")):
+            return sibling
+        return path
+
     # metadata
 
     def write_metadata(self, w: gguf.GGUFWriter) -> None:
@@ -377,7 +401,7 @@ class _Adapter:
     def vocab(self, w: gguf.GGUFWriter) -> None:
         """TextModel._set_vocab_gpt2: GPT-2 byte-level BPE (get_vocab_base: transformers' vocabulary of the
         tokenizer.json, its added tokens CONTROL when special or special-looking, else USER_DEFINED)."""
-        path = os.path.join(self.hf.path, "tokenizer.json")
+        path = os.path.join(self.tokenizer_path, "tokenizer.json")
         with open(path, encoding="utf-8") as f:
             tj = json.load(f)
         model = tj["model"]
@@ -388,7 +412,7 @@ class _Adapter:
             raise NotImplementedError(f"{path}: pre-tokenizer split {split!r}, not {self.arch}'s")
         n = int(self.hp.get("vocab_size", 0))
         added = {t["id"]: t for t in tj.get("added_tokens", [])}
-        cfg = os.path.join(self.hf.path, "tokenizer_config.json")
+        cfg = os.path.join(self.tokenizer_path, "tokenizer_config.json")
         tc: dict = {}
         if os.path.isfile(cfg):
             with open(cfg, encoding="utf-8") as f:
@@ -420,7 +444,7 @@ class _Adapter:
         w.add_token_types(types)
         if (aps := tc.get("add_prefix_space")) is not None and self.arch == "llama":
             w.add_add_space_prefix(aps)
-        _special_vocab(self.hf.path, tj, w)
+        _special_vocab(self.tokenizer_path, tj, w, self.hf.config)
 
     def sampling(self, w: gguf.GGUFWriter) -> None:
         """gguf-py's Metadata: the sampling defaults of generation_config.json."""
@@ -534,11 +558,12 @@ _ARRAY_DTYPES = {gguf.GGUFValueType.UINT8: np.uint8, gguf.GGUFValueType.INT8: np
                  gguf.GGUFValueType.BOOL: np.bool_}
 
 
-def _special_vocab(path: str, tj: dict, w: gguf.GGUFWriter) -> None:
+def _special_vocab(path: str, tj: dict, w: gguf.GGUFWriter, config: dict) -> None:
     """llama.cpp's gguf-py ``SpecialVocab(path, load_merges=True).add_to_gguf`` (its current form, which the installed
-    gguf-py may predate): the merges, the special token ids (tokenizer_config.json's ``<typ>_token`` found among the
-    added tokens, else config.json's ``<typ>_token_id``), ``add_bos`` / ``add_eos`` (the post-processor's: ByteLevel adds
-    none, a TemplateProcessing its single template's leading / trailing special tokens; else tokenizer_config.json's),
+    gguf-py may predate) of the tokenizer's files in ``path``: the merges, the special token ids (tokenizer_config.json's
+    ``<typ>_token`` found among the added tokens, else the model's ``config``'s ``<typ>_token_id``), ``add_bos`` /
+    ``add_eos`` (the post-processor's: ByteLevel adds none, a TemplateProcessing its single template's leading /
+    trailing special tokens; else tokenizer_config.json's),
     the chat template (chat_template.jinja, chat_template.json, tokenizer_config.json's, in that order); an NFC
     normalizer as ``tokenizer.ggml.normalizer.nfc`` (llama.cpp then normalizes a text before it splits it)."""
     merges = tj.get("model", {}).get("merges") or []
@@ -613,8 +638,6 @@ def _special_vocab(path: str, tj: dict, w: gguf.GGUFWriter) -> None:
             tid = next((a.get("id") for a in added if a.get("content") == content), None)
             if isinstance(tid, int):
                 ids.setdefault(typ, tid)
-    with open(os.path.join(path, "config.json")) as f:
-        config = json.load(f)
     for typ in types:
         tid = config.get(f"{typ}_token_id", config.get("text_config", {}).get(f"{typ}_token_id"))
         if isinstance(tid, int):
@@ -844,6 +867,55 @@ class _Qwen35Moe(_Qwen35):
         return super().transform(name, hf_name, e)
 
 
+class _Qwen35Text(_Qwen35):
+    """Qwen3_5Model, Qwen3.5's text model without a head (``language_model.*``; the vision tower's tensors skipped):
+    MOSS-Image's text encoder, whose output is the output-normed hidden states. No ``output.weight`` (llama.cpp then
+    reads the tokens' embedding as the head: ``src/models/qwen35.cpp``). Its pre-tokenizer is the split of its
+    tokenizer.json, which may be Qwen2's (``\\p{L}+``: MOSS-Image's tokenizer) instead of Qwen3.5's
+    (``[\\p{L}\\p{M}]+``): text with combining marks (Devanagari, Thai, ...) splits differently."""
+
+    def __init__(self, hf: HfModel):
+        super().__init__(hf)
+        with open(os.path.join(self.tokenizer_path, "tokenizer.json"), encoding="utf-8") as f:
+            if _split_regex(json.load(f)) == _QWEN2_SPLIT:
+                self.pre, self.split = "qwen2", _QWEN2_SPLIT
+
+    def filter(self, name: str) -> str | None:
+        return super().filter("model." + name) if name.startswith("language_model.") else None
+
+
+class _MossImage(_Adapter):
+    """MOSSImageTransformer, MOSS-Image's DiT (a diffusers component: ``_class_name``, no ``architectures``, no
+    tokenizer), as architecture ``moss_image``: its config's geometry (``block_count``, ``embedding_length`` = dim,
+    ``feed_forward_length``, ``attention.head_count``, ``rope.freq_base``, ``text_embedding_length``,
+    ``time_embedding_length`` = the sinusoid's width, ``latent_channels``), its tensors under their checkpoint names with
+    ``layers.<i>.`` as ``blk.<i>.`` (vectors as F32, matrices as stored), but ``rope.bands`` (constants the official
+    makes again at load, in fp32)."""
+
+    arch = "moss_image"
+
+    def __init__(self, hf: HfModel):
+        self.hf, self.hp = hf, hf.hparams
+        self.block_count = int(self.hp.get("num_layers", 42))
+
+    def write_metadata(self, w: gguf.GGUFWriter) -> None:
+        hp = self.hp
+        w.add_block_count(self.block_count)
+        w.add_embedding_length(int(hp.get("dim", 3072)))
+        w.add_feed_forward_length(int(hp.get("ffn_dim", 8192)))
+        w.add_head_count(int(hp.get("num_heads", 24)))
+        w.add_rope_freq_base(float(hp.get("rope_base", 10000.0)))
+        self.key(w, "text_embedding_length", int(hp.get("text_dim", 4096)))
+        self.key(w, "time_embedding_length", int(hp.get("freq_dim", 256)))
+        self.key(w, "latent_channels", int(hp.get("latent_channels", 128)))
+
+    def tensors(self, name: str) -> list[tuple[str, _Entry]]:
+        if name == "rope.bands":
+            return []
+        g = "blk." + name.removeprefix("layers.") if name.startswith("layers.") else name
+        return [(g, self.transform(name, g, self.hf._hf[name]))]
+
+
 class _Gemma4(_Adapter):
     """Gemma4ForConditionalGeneration (Gemma3Model, Gemma4Model; its text model: the towers are not read here): the
     per-layer inputs, KV-shared layers (a PARO checkpoint has no K / V projections there), sliding-window layers with
@@ -920,7 +992,7 @@ class _Gemma4(_Adapter):
         w.add_token_list(tokens)
         w.add_token_scores([-1000.0] * len(tokens))
         w.add_token_types(types)
-        _special_vocab(self.hf.path, tj, w)
+        _special_vocab(self.hf.path, tj, w, self.hf.config)
         w.add_add_space_prefix(False)
         w.add_add_bos_token(True)
 
@@ -960,6 +1032,8 @@ _ADAPTERS: dict[str, type[_Adapter]] = {
     "Gemma4ForConditionalGeneration": _Gemma4,
     "Gemma4ForCausalLM": _Gemma4,
     "MossTranscribeDiarizeForConditionalGeneration": _Moss,
+    "Qwen3_5Model": _Qwen35Text,
+    "MOSSImageTransformer": _MossImage,
 }
 
 
@@ -1098,9 +1172,9 @@ _TOWERS: dict[str, type[_Adapter]] = {
 
 
 def architecture(path: str) -> str:
-    """The GGUF architecture a checkpoint directory opens as (from its config.json alone)."""
+    """The GGUF architecture a checkpoint directory opens as (from its config.json alone: ``_hf_arch``)."""
     with open(os.path.join(path, "config.json")) as f:
-        hf_arch = (json.load(f).get("architectures") or [""])[0]
+        hf_arch = _hf_arch(json.load(f))
     if hf_arch not in _ADAPTERS:
         raise NotImplementedError(f"{path}: Hugging Face architecture {hf_arch!r} is not supported (supported: "
                                   f"{', '.join(_ADAPTERS)})")

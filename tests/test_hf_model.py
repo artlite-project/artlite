@@ -13,7 +13,17 @@ import pytest
 
 from artlite.gguf_model import GGUFFile, bpe_tokenizer_json, unpermute_rows
 from artlite.hf_model import HfModel, has_vision_tower, is_checkpoint, open_mmproj, open_weights
-from artlite.model_config import AudioConfig, LlamaConfig, checkpoint, gemma_gguf, llama_gguf, qwen3_gguf, qwen_gguf
+from artlite.model_config import (
+    AudioConfig,
+    LlamaConfig,
+    QwenConfig,
+    checkpoint,
+    gemma_gguf,
+    llama_gguf,
+    moss_image_dir,
+    qwen3_gguf,
+    qwen_gguf,
+)
 from models import architecture, open_model
 from models.llama.tokenizer import LLAMA3_PATTERN
 from models.templating import render_chat
@@ -135,6 +145,66 @@ def test_moss() -> None:
     assert mm.tensor_info["a.conv1d.2.weight"][:2] == ((3, 1024, 1024), "BF16")
     w = hf.hf_f32("model.whisper_encoder.conv1.weight")  # ((out, in, taps): a filter's elements in the file's order)
     assert np.array_equal(mm.tensor("a.conv1d.1.weight").dequantize().reshape(w.shape), w)
+
+
+def test_moss_image_dit() -> None:
+    """MOSS-Image's DiT (a diffusers component, its class in ``_class_name``; llama.cpp converts none) as architecture
+    ``moss_image``: the config's geometry as keys, the checkpoint's tensors under their names with ``layers.<i>.`` as
+    ``blk.<i>.`` (matrices as stored, vectors F32), the RoPE bands left out."""
+    path = f"{moss_image_dir()}/transformer"
+    require(path)
+    hf = HfModel(path)
+    assert hf.arch == architecture(path) == "moss_image" and is_checkpoint(path) and not has_vision_tower(path)
+    assert {k: v for k, v in hf.meta.items() if k.startswith("moss_image.")} == {
+        "moss_image.block_count": 42, "moss_image.embedding_length": 3072, "moss_image.feed_forward_length": 8192,
+        "moss_image.attention.head_count": 24, "moss_image.rope.freq_base": 10000.0,
+        "moss_image.text_embedding_length": 4096, "moss_image.time_embedding_length": 256,
+        "moss_image.latent_channels": 128}
+    assert len(hf.tensor_info) == len(hf.hf_names()) - 1 and "rope.bands" not in hf.tensor_info
+    assert not any(n.startswith("layers.") for n in hf.tensor_info)
+    assert sum(n.startswith("blk.41.") for n in hf.tensor_info) == 10
+    for name, hf_name, info in (
+            ("blk.7.proj.ffn_up_gate.weight", "layers.7.proj.ffn_up_gate.weight", ((3072, 16384), "BF16")),
+            ("blk.0.q_norm.weight", "layers.0.q_norm.weight", ((128,), "F32")),
+            ("text_embedder.blocks.1.qkv.bias", "text_embedder.blocks.1.qkv.bias", ((9216,), "F32")),
+            ("shared_block_modulation.weight", "shared_block_modulation.weight", ((3072, 18432), "BF16"))):
+        assert hf.tensor_info[name][:2] == info, name
+        assert np.array_equal(hf.tensor(name).dequantize().reshape(hf.hf_f32(hf_name).shape), hf.hf_f32(hf_name)), name
+
+
+def test_moss_image_text_encoder() -> None:
+    """MOSS-Image's text encoder (``Qwen3_5Model``: Qwen3.5-9B's text model without a head, the tokenizer in the
+    pipeline's ``tokenizer/``) against llama.cpp's conversion of Qwen3.5-9B (the same network): its keys and values
+    (but the pre-tokenizer, Qwen2's in this tokenizer.json, and the keys the converter writes since that file), its
+    tensors and their shapes (no ``output.weight``); its tokenizer as the checkpoint's tokenizer.json (combining marks
+    split as Qwen2's), the official prompt of a caption."""
+    path, converted = f"{moss_image_dir()}/text_encoder", qwen_gguf("Q4_K_M", "9B")
+    require(path, converted)
+    hf, gg = HfModel(path), GGUFFile(converted)
+    assert hf.arch == architecture(path) == "qwen35" and hf.meta["tokenizer.ggml.pre"] == "qwen2"
+    want = {k for k in [*gg.meta, *gg._string_arrays] if not k.startswith(SKIP_KEYS) or k.startswith(KEEP_KEYS)}
+    newer = {"qwen35.attention.recurrent_layers", "tokenizer.ggml.add_eos_token", "tokenizer.ggml.normalizer.nfc"}
+    assert want == {*hf.meta, *hf._strings} - newer
+    for k in sorted(want - {"tokenizer.ggml.pre"}):
+        if k in gg._string_arrays:
+            assert hf.strings(k) == gg.strings(k), k
+        elif isinstance(gg.meta[k], np.ndarray):
+            assert np.array_equal(hf.meta[k], gg.meta[k]), k
+        else:
+            assert hf.meta[k] == gg.meta[k] or np.float32(hf.meta[k]) == np.float32(gg.meta[k]), k
+    assert set(gg.tensor_info) - set(hf.tensor_info) == {"output.weight"} and set(hf.tensor_info) < set(gg.tensor_info)
+    assert all(hf.tensor_info[n][0] == gg.tensor_info[n][0] for n in hf.tensor_info)
+    assert QwenConfig.from_gguf(hf).hidden_size == 4096
+    with open(f"{moss_image_dir()}/tokenizer/tokenizer.json", "rb") as f:
+        ref = gigatoken.Tokenizer.from_json(f.read())
+    encode = BpeTokenizer(hf).encode
+    marks = "नमस्ते दुनिया, สวัสดีครับ"  # (the official tokenizer's ids, transformers 5.24)
+    assert encode(marks) == [58069, 84237, 75681, 196965, 33228, 148799, 70184, 58069, 153503, 23121, 11, 148340, 35982,
+                             22547, 149082, 27399, 148323, 80665]
+    for text in [*TEXTS, marks, essays()[:200_000]]:
+        assert encode(text) == ref.encode(text).tolist(), text[:80]
+    prompt = render_chat(hf, [{"role": "user", "content": "A cat"}], enable_thinking=True)
+    assert prompt == "<|im_start|>user\nA cat<|im_end|>\n<|im_start|>assistant\n<think>\n"
 
 
 @pytest.mark.slow

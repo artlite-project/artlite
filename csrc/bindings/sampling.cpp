@@ -11,6 +11,7 @@
 
 #include "artlite/error.h"
 #include "artlite/sampling.h"
+#include "artlite/torch_randn.h"
 #include "bindings/bindings.h"
 
 using namespace nb::literals;
@@ -262,6 +263,16 @@ void bind_sampling(nb::module_& m) {
       "raw"_a.noconvert(), "bf16"_a, "ids"_a, "g"_a,
       "The exact logits of rows ids of a half-precision matrix (bf16 or fp16 words) against g (cols,) fp32: "
       "artlite::screen_exact_half.");
+  // --- An image's initial noise (models.moss_image.sampling) ---
+  m.def(
+      "torch_randn",
+      [](uint64_t seed, FloatsOut out) {
+        nb::gil_scoped_release release;
+        artlite::torch_randn(seed, out.data(), out.shape(0));
+      },
+      "seed"_a, "out"_a.noconvert(),
+      "out (n >= 16 fp32) = torch.randn(n, generator=torch.Generator(\"cpu\").manual_seed(seed)) bit for bit: "
+      "artlite::torch_randn.");
 }
 
 }  // namespace artlite::bindings
