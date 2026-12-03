@@ -82,7 +82,7 @@ def operands(dit: object, a: A.Attn, rng: np.random.Generator, tag: str = "") ->
     for name, data in (("q", G.panels(q)), ("k", G.panels(k)), ("vt", A.vt_panels(v, a.nk))):
         dit.alloc(name + tag, data.size)
         dit.write(name + tag, data)
-    dit.alloc("o" + tag, a.q_bytes())
+    dit.alloc("o" + tag, a.o_bytes())
     addrs = {n: dit.address(n + tag) for n in ("q", "k", "vt", "o")} | {"cmd": dit.attn_commands("acmd" + tag, a)}
 
     def check() -> None:
@@ -127,7 +127,7 @@ def test_between_gemms(dit: object) -> None:
     dit.run(d.transaction())
     for check in (check0, checka, check1):
         check()
-    dit.write("oa", np.zeros(a.q_bytes(), np.uint8))
+    dit.write("oa", np.zeros(a.o_bytes(), np.uint8))
     d = dit.seq()
     d.attn(a, **aa)
     dit.run(d.transaction())

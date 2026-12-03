@@ -3,11 +3,13 @@ on all 32 cores (``core``'s K_ATTN, its arithmetic).
 
 DDR layouts (bfp16 panels, ``gemm.panels``; heads of ``HD`` channels):
 - Q, K, O: panels of the (tokens, H x 128) matrix: per band of 16 tokens [head][d-step 16][half 2] (a head's band:
-  ``BAND`` bytes, a core's output chunk), ``pitch`` bytes a band. Q holds the scores' scale log2(e) / sqrt(128) (the
-  cores' scores are in log2 units). Q and O are padded to whole passes of ``PASS_Q`` queries (their padding: any finite
-  values, its outputs not read), K to whole blocks of 64 keys (any finite values: masked);
-- V^T: per head the panels of its (128, keys) transpose: [d-band 8][key panel nk / 8][half 2] (blocks of 8 keys share
-  an exponent, the P V MMUL's reduction), keys padded to the blocks with finite values (zeros: P is 0 there).
+  ``BAND`` bytes, a core's output chunk), ``pitch`` bytes a band of Q and K (``gemm.Out.QKV``'s: Q's heads and K's
+  side by side), ``opitch`` of O. Q holds the scores' scale log2(e) / sqrt(128) (the cores' scores are in log2 units).
+  Q and O are padded to whole passes of ``PASS_Q`` queries (their padding: any finite values, its outputs not read), K
+  to whole blocks of 64 keys (any finite values: masked);
+- V^T: per head the panels of its (128, keys) transpose: [d-band 8][key panel vk / 8][half 2] (blocks of 8 keys share
+  an exponent, the P V MMUL's reduction; ``vk`` keys a row, at least nk), keys padded to the blocks with finite values
+  (zeros: P is 0 there).
 
 Work: a pass is ``PASS_Q`` queries of one head, core (c, r) holding bands 12 c + 3 r .. + 2 of it (48 queries). Core
 rows 0 / 2 receive the head's key blocks on their B streams (64 keys: four bands of K), rows 1 / 3 its V^T blocks (the
@@ -41,19 +43,25 @@ assert BAND == D.OCH and QB * BAND == D.A_OBJ and KB * HD * 9 // 8 == D.Q
 
 @dataclass
 class Attn:
-    """The attention of S tokens (queries and keys) of H heads; pitch: the bytes of a band of Q, K and O (default H
-    bands of a head: the panels of their own matrices)."""
+    """The attention of S tokens (queries and keys) of H heads; pitch, opitch: the bytes of a band of Q and K, of O
+    (default H bands of a head: the panels of their own matrices); vk: V^T's keys a row (default the padded keys)."""
 
     S: int
     H: int
     pitch: int = 0
+    opitch: int = 0
+    vk: int = 0
 
     def __post_init__(self) -> None:
         if self.S < 1 or self.H < 1:
             raise HardwareLimitError(f"an attention of {self.S} tokens, {self.H} heads")
         self.pitch = self.pitch or self.H * BAND
+        self.opitch = self.opitch or self.H * BAND
         self.nkb = -(-self.S // KB)  # (key blocks)
         self.nk = KB * self.nkb  # (padded keys)
+        self.vk = self.vk or self.nk
+        if self.vk < self.nk or self.vk % 8:
+            raise HardwareLimitError(f"V^T rows of {self.vk} keys for {self.nk}")
         self.npass = -(-self.S // PASS_Q)
         self.nq = PASS_Q * self.npass  # (padded queries)
         self.execs = self.npass * self.H
@@ -63,14 +71,17 @@ class Attn:
 
     # -- the tensors' bytes
     def q_bytes(self) -> int:
-        """Q's (and O's) padded bands."""
+        """Q's padded bands."""
         return self.nq // 16 * self.pitch
+
+    def o_bytes(self) -> int:
+        return self.nq // 16 * self.opitch
 
     def k_bytes(self) -> int:
         return self.nk // 16 * self.pitch
 
     def vt_bytes(self) -> int:
-        return self.H * self.nk * HD * 9 // 8
+        return self.H * self.vk * HD * 9 // 8
 
     # -- the cores' commands
     def mask(self) -> np.ndarray:
@@ -88,8 +99,9 @@ class Attn:
     def issue(self, s: DitSeq, *, q: int, k: int, vt: int, o: int, cmd: dict[int, int], par: list[int]) -> None:
         """The attention's tasks into the dispatch s: device addresses of Q, K, V^T and O (module docstring), cmd: role
         -> its command's address (``command``), par: [the cores' A objects - B slots, mod 2] (``gemm.Gemm.issue``)."""
-        E, H, pitch = self.execs, self.H, self.pitch
+        E, H, pitch, opitch = self.execs, self.H, self.pitch, self.opitch
         par[0] = (par[0] + 2 * E - 1 - E * self.nkb) % 2
+        s.fence()  # (Q, K and V^T may be the dispatch's earlier GEMM's outputs, every token's read from the start)
         s.segments(2, SEG // 4)
         for c in range(COLS):
             s.mode(c)
@@ -98,8 +110,8 @@ class Attn:
         run = H * max(1, 256 // H)
         kv = {0: {"address": k, "nbytes": self.nkb * D.Q, "dims": (BAND // 4, 4, pitch // 4, pitch),
                   "iteration": (BAND // 4, H)},
-              1: {"address": vt, "nbytes": self.nkb * D.Q, "dims": (BAND // 8, 8, self.nk * 9 // 2, BAND // 8),
-                  "iteration": (self.nk * HD * 9 // 32, H)}}
+              1: {"address": vt, "nbytes": self.nkb * D.Q, "dims": (BAND // 8, 8, self.vk * 9 // 2, BAND // 8),
+                  "iteration": (self.vk * HD * 9 // 32, H)}}
         for r in range(ROWS):
             s.shim(D.B_SHIM[r], 1, 1, ShimTask([{"address": cmd[r % 2], "nbytes": D.Q}]))
             for e0 in range(0, E, run):
@@ -133,8 +145,8 @@ class Attn:
                 s.shim(c, 1, 0, ShimTask([{"address": q + b0 * pitch, "nbytes": SEG, "dims": (BAND // 4, ROWS * QB,
                                                                                                pitch // 4, pitch),
                                            "iteration": (BAND // 4, H)}], repeat=H))
-                s.shim(c, 0, 0, ShimTask([{"address": o + b0 * pitch, "nbytes": SEG,
-                                           "dims": (BAND // 4, ROWS, QB * pitch // 4, pitch // 4),
+                s.shim(c, 0, 0, ShimTask([{"address": o + b0 * opitch, "nbytes": SEG,
+                                           "dims": (BAND // 4, ROWS, QB * opitch // 4, opitch // 4),
                                            "iteration": (BAND // 4, H)}], repeat=H))
 
 

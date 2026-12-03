@@ -79,6 +79,17 @@ class DitDevice(ImageStore):
                 vecs = (None if v is None else np.asarray(v)[ch] for v in (bias, gate, fac))
                 self.write(f"{name}_{r}", G.header(*vecs), p * (1 + g.nbs) * D.Q)
 
+    def qkv_headers(self, name: str, g: G.Gemm, *, q_norm: np.ndarray, k_norm: np.ndarray) -> None:
+        """An Out.QKV GEMM's pass headers (``gemm.qkv_header``): Q's passes q_norm and the scores' scale, K's k_norm,
+        V's none (q_norm, k_norm: a head's 128 weights)."""
+        scale = np.log2(np.e) / np.sqrt(D.PASS)
+        for r in range(ROWS):
+            for p in range(g.npass):
+                kind = g.pass_head(r, p)[0]
+                h = (G.qkv_header(q_norm, K.QKV_QK, scale), G.qkv_header(k_norm, K.QKV_QK),
+                     G.qkv_header(None, K.QKV_V))[kind]
+                self.write(f"{name}_{r}", h, p * (1 + g.nbs) * D.Q)
+
     def seq(self, *, nr: int = 2, tile_writes: tuple = ()) -> Dispatch:
         """A dispatch (nr: its output rings' chunks: ``gemm.Gemm.max_nr`` of its GEMMs)."""
         return Dispatch(self, nr=nr, tile_writes=tile_writes)
@@ -130,7 +141,7 @@ class Dispatch:
         self.page = name
 
     def gemm(self, g: G.Gemm, **addrs: object) -> None:
-        self._page(K.K_GEMM)
+        self._page(g.kind)
         g.issue(self.s, par=self.par, **addrs)
 
     def attn(self, a: A.Attn, **addrs: object) -> None:
