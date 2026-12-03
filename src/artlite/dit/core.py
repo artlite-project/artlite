@@ -1,7 +1,13 @@
 """The cores' program of the DiT overlay (``design``): a C++ main reading commands from the row's B stream.
 
+Program memory holds the main loop (resident) and a page (``paging``, self-DMA): the code of a command kind, ``PAGES``
+(the GEMM's, the attention's: together they do not fit 16 KB), entered through the pager's state words (the ext buffer:
+page id, entry). A page arrives in the B stream (``device.Dispatch``: B slots 0 and 1, its first word
+``paging.header()``): the core holds both slots, its MM2S 1 streams their four halves into its program memory while it
+sleeps in ``dit_pg_self``, then gives them back.
+
 A command is one B slot: the header words ``C_*`` (the core copies the first ``CMD_WORDS`` into its workspace). Kinds:
-- ``K_NOP``: nothing (the host's parity filler);
+- ``K_NOP``: N_JUNK junk A objects taken and given back (the host's parity fillers: ``device.Dispatch``);
 - ``K_GEMM``: C_NPASS passes of 128 output channels (C_F32: 64, the C tile fp32) for the column's tiles: a pass p below
   the column's phase (C_PHASE + the column, the word ``WS_COL`` of the workspace) is the last passes' of its previous
   tile of C_NBRLO bands, the others are its tile's of C_NBR bands (m = 16 bands tokens; ``gemm.Gemm.phase``). Per pass:
@@ -25,6 +31,19 @@ A command is one B slot: the header words ``C_*`` (the core copies the first ``C
     GEMM operand).
   With C_STATS the record (fp32 per token, summed over the passes so far) is an output chunk after every pass.
 
+- ``K_ATTN``: A_NPASS executions of an attention (``attn``: a pass of one head, the core's 48 queries) over A_NKB key
+  blocks of 64. A_ROLE 0 (core rows 0, 2): the core's B slots hold the key blocks; 1 (rows 1, 3): the V^T blocks; each
+  core reads the other operand in its partner's slot (rows 0 and 1, 2 and 3: the slot at the same address in the
+  neighbour's memory), handed over by core locks 6 (R: its block landed; the partner's taken before reading) and 7 (D:
+  the partner's given once read; its own taken before its slot is given back). Per execution Q (an A object: 3 pairs of
+  row blocks, ``design.ATT_QP`` bytes apart) and a junk A object, the scratch (``design.ATT``: a pair's fp32 S, its P
+  panels, l); O fp32 in the C tile, the rows' references -m bf16 in the workspace after the command words. Per block and
+  pair: S = Q K^T (fp32), in the last block (A_MASKED) A_MASK's offsets (``attn.MASKED`` past the sequence) added, P =
+  kmath's chord2 of S - m as bfp16 blocks of 8 keys; where a vexp2(S - m) reaches 4 (and in each pass's first block)
+  the pair's references rise to the rows' maxima rounded to integers (O and l times 2^(m - m') by their exponents) and
+  P is computed again; l += P's row sums, O += P V. Then per pair an output chunk: O / l as bfp16 panels [d-block 16]
+  [row block 2] (the o GEMM's A layout).
+
 The C tile: bf16 [h 2][rb][block 4][cb 2][64] (h: the 16-channel block's parity, ``design.C_HALF`` bytes apart; a row
 block 1 KB), or fp32 of a 64-channel pass: [h 2][band][rb 2][block 4][cb 2][64] (h: the token half, its band pairs, a
 row block 2 KB), as the MAC's 48 x 128 tile (a block of h 1 is the block of the band pair's second band). The MAC's
@@ -34,33 +53,42 @@ walks (``C_WALKS``: three dims_3d_t, A's, B's, C's) are the host's (``gemm.walks
 import functools
 
 from ..gemm.mac import render_mac
-from ..operators import templating
+from ..operators import paging, templating
 from ..operators.kernel_source import kernel_prefix
+from ..operators.kmath.exponent import CHORD2_C
 from ..operators.words import WordMap
 
 CMD_WORDS = 64
 CMD = WordMap("dit command", CMD_WORDS, objects=True)
 _H = CMD.common
-(C_KIND, C_NBR, C_KPO, C_NPASS, C_NKT, C_OUT, C_F32, C_JUNK0, C_JUNK, C_HDR, C_STATS, C_BIAS, C_NBW, C_NKB, C_PART,
- C_NBRLO) = _H.words("C_KIND C_NBR C_KPO C_NPASS C_NKT C_OUT C_F32 C_JUNK0 C_JUNK C_HDR C_STATS C_BIAS C_NBW C_NKB "
-                     "C_PART C_NBRLO", at=0)
-K_NOP, K_GEMM = _H.values("K_NOP K_GEMM", of="kind", start=1)
-O_BF16, O_BFP16, O_RES = _H.values("O_BF16 O_BFP16 O_RES", of="out")
+C_KIND = _H.word("C_KIND", at=0)
+K_NOP, K_GEMM, K_ATTN = _H.values("K_NOP K_GEMM K_ATTN", of="kind", start=1)
 GEMM = CMD.kind("gemm")
+(C_NBR, C_KPO, C_NPASS, C_NKT, C_OUT, C_F32, C_JUNK0, C_JUNK, C_HDR, C_STATS, C_BIAS, C_NBW, C_NKB, C_PART,
+ C_NBRLO) = GEMM.words("C_NBR C_KPO C_NPASS C_NKT C_OUT C_F32 C_JUNK0 C_JUNK C_HDR C_STATS C_BIAS C_NBW C_NKB C_PART "
+                       "C_NBRLO", at=1)
+O_BF16, O_BFP16, O_RES = GEMM.values("O_BF16 O_BFP16 O_RES", of="out")
 C_WALKS = GEMM.block("C_WALKS", 21, at=32)
 C_PHASE = GEMM.block("C_PHASE", 8, at=53)
+ATTN = CMD.kind("attn")
+A_ROLE, A_NPASS, A_NKB, A_MASKED = ATTN.words("A_ROLE A_NPASS A_NKB A_MASKED", at=1)
+A_MASK = ATTN.block("A_MASK", 32, at=32)
+NOP = CMD.kind("nop")
+N_JUNK = NOP.word("N_JUNK", at=1)
+PAGES = {K_GEMM: "gemm", K_ATTN: "attn"}  # (the page whose entry ``{P}_ext_<name>`` runs a command kind)
 VEC_WORDS = 192  # (the pass's vectors in the workspace, after the command: bias, gate, factors, bf16 [3][128])
 WS_COL = CMD_WORDS + VEC_WORDS  # (the workspace word holding the core's column: the transaction writes it, ``seq``)
 
 
 def consts() -> dict[str, int]:
     """The command words and values the core's kernels take."""
-    return CMD.consts(GEMM)
+    return CMD.consts(GEMM, ATTN, NOP)
 
 
 P = kernel_prefix("dit")  # (the kernels' names: ``kernel_source``)
-WINS = ("mac", "macl", "epi", "pass", "pass0", "passl", "gemm", "nomac")  # (pass0 / passl: a tile's first / last
-# pass, macl: the last pass's MAC calls; nomac: no MAC, an ablation)
+WINS = ("mac", "macl", "epi", "pass", "pass0", "passl", "gemm", "nomac", "attn", "ablk")  # (pass0 / passl: a tile's
+# first / last pass, macl: the last pass's MAC calls; nomac: no MAC, an ablation; attn: an attention command, ablk: its
+# key blocks)
 
 _SRC = templating.load("artlite/dit/core.cc.jinja")
 
@@ -76,6 +104,9 @@ def source(*, win: str = "") -> str:
     from . import design as d
     assert win in ("",) + WINS, win
     macb, macf = _macs()
+    assert paging.header() not in (K_NOP, K_GEMM, K_ATTN), "a command kind reads as a page"
     return _SRC.render(p=P, macb=macb, macf=macf, win=win, CMD_WORDS=CMD_WORDS, VEC_WORDS=VEC_WORDS, Q=d.Q,
+                       pager=paging.source(P, wake=d.L_WAKE, send=d.L_SEND, nslots=4), header=paging.header(),
+                       lock_base=paging.LOCK_BASE, L_DONE=d.L_DONE, PAGES=PAGES,
                        OCH=d.OCH, M_BF16=d.M_BF16, C_HALF=d.C_HALF, AB=d.AB, R2=d.L1["r2"], WS_COL=WS_COL,
-                       **consts())
+                       ATT_P=d.ATT["p"], ATT_L=d.ATT["l"], ATT_QP=d.ATT_QP, ch2c=CHORD2_C, **consts())

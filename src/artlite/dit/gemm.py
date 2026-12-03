@@ -508,9 +508,10 @@ class Gemm:
 
 
 @functools.cache
-def nop() -> np.ndarray:
+def nop(junk: int = 0) -> np.ndarray:
+    """A NOP command (junk: the A objects it takes and gives back)."""
     w = np.zeros(D.Q // 4, np.int32)
-    w[K.C_KIND] = K.K_NOP
+    w[[K.C_KIND, K.N_JUNK]] = K.K_NOP, junk
     return w.view(np.uint8)
 
 

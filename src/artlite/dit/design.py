@@ -5,7 +5,8 @@ The flows are the vision overlay's (``vision.design``): column c's memtile holds
 core row r's output channels for them, row r's B stream (shim ``B_SHIM[r]`` MM2S 1, broadcast to the row's 8 cores)
 carries the commands and the row's weights, A objects come from memtile c's MM2S r, a core's outputs go to memtile c's
 S2MM r, DDR <-> memtile through shim c's MM2S 0 / S2MM 0 and memtile channels 4, and memtile channel 5 loops back to
-itself (the gate: lock handovers, a word a BD). What differs is what streams: every tensor is in DDR, the memtile holds
+itself (the gate: lock handovers, a word a BD); core (c, r)'s MM2S 1 streams the code pages that came in its B slots into
+its own TileControl (``paging.loop_flow``, ``core``). What differs is what streams: every tensor is in DDR, the memtile holds
 a GEMM's A strip (the column's tokens over all of K, ``gemm``) and rings that relay the outputs to DDR and the
 residuals from it, so its channels' tasks hand data over by their own locks (``MEM_LOCKS``) instead of the vision
 overlay's per-op gates.
@@ -13,7 +14,8 @@ overlay's per-op gates.
 Core L1 (pinned, ``L1``; four 16 KB regions): the C tile (m <= 96 tokens x ``PASS`` 128 channels bf16, or x 64 fp32;
 its halves, the even and odd 16-channel blocks (fp32: the token halves), at the end of region 0 and the start of region
 1: the MAC alternates between them, so that a block's C stores and the next block's C loads never meet in one region),
-the stack, the output ring's two slots and the statistics record around it (regions 0, 1), the command workspace; A
+the stack, the output ring's two slots and the statistics record around it (regions 0, 1), the pager's state words, the
+command workspace; A
 slot s and B slot s in opposite regions (A slot 0 + B slot 1 in region 2, A slot 1 + B slot 0 in region 3): a k-tile
 whose A and B are in slots of the same index reads them from two regions (the host keeps the parity with junk A objects:
 ``gemm.Gemm.junk``). A B slot is two halves of ``Q`` / 2 bytes, each its own BD and lock count (the chain: slot 0's
@@ -50,6 +52,7 @@ from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
 from .. import txn
+from ..operators import paging
 from ..operators.base import ArgDirection, ArgSpec, ArtcOperator
 from ..operators.design import COLS, ROWS
 from . import core
@@ -69,12 +72,18 @@ STACK = 1024
 WS = 1792  # the command workspace (``core.CMD_WORDS`` words, then the pass's vectors)
 REC = 4 * M_BF16  # a statistics record (fp32 per token)
 B_SHIM = (0, 2, 4, 6)
-# pinned L1 offsets: region 0 the stack, output slot 0, the record, C's first half (its end); region 1 C's second half,
-# output slot 1, the workspace; regions 2 and 3 the A / B slots (``ab_offsets``)
-L1 = {"stack": 0, "o0": STACK, "rec": STACK + OCH, "c": 0x4000 - C_HALF, "o1": 0x4000 + C_HALF,
-      "ws": 0x4000 + C_HALF + OCH, "r2": 0x8000, "r3": 0xC000}
+L_SEND, L_DONE, L_WAKE = 8, 9, 10  # (core locks of the pages: ``paging``)
+# pinned L1 offsets: region 0 the stack, output slot 0, the record, the pager's state words (ext), C's first half (its
+# end); region 1 C's second half, output slot 1, the workspace; regions 2 and 3 the A / B slots (``AB``)
+L1 = {"stack": 0, "o0": STACK, "rec": STACK + OCH, "ext": 0x4000 - C_HALF - 64, "c": 0x4000 - C_HALF,
+      "o1": 0x4000 + C_HALF, "ws": 0x4000 + C_HALF + OCH, "r2": 0x8000, "r3": 0xC000}
 AB = {"a0": 0x8000, "b1": 0x8000 + A_OBJ, "a1": 0xC000, "b0": 0xC000 + A_OBJ}
-assert L1["rec"] + REC <= L1["c"] and L1["ws"] + WS <= 0x8000 and AB["b1"] + Q <= 0xC000 and AB["b0"] + Q <= 0x10000
+# attention (``core``'s K_ATTN): a pass's scratch in its junk A object (a pair's fp32 S [key panel 8][row block 2][64],
+# its P panels [key panel 8][row block 2], l fp32 [row block 6][64]); Q's pairs ATT_QP bytes apart
+ATT = {"s": 0, "p": 4096, "l": 4096 + 16 * 72}
+ATT_QP = 32 * 72
+assert ATT["l"] + 6 * 64 * 4 <= A_OBJ and 3 * ATT_QP == A_OBJ and all(v % 64 == 0 for v in ATT.values())
+assert L1["rec"] + REC <= L1["ext"] and L1["ws"] + WS <= 0x8000 and AB["b1"] + Q <= 0xC000 and AB["b0"] + Q <= 0x10000
 assert all(v % 64 == 0 for v in (*L1.values(), *AB.values()))
 
 # memtile (per column, ``MEMTILE`` bytes): the A strip from 0 (``SEG`` segments of its k-tiles, each [band][k-step]
@@ -134,7 +143,7 @@ class DitDesign(ArtcOperator):
 
         def ty(n: int) -> type[np.ndarray]:
             return np.ndarray[(n // 4,), i32]
-        bufs_l1 = (("ab", 0x8000), ("o0", OCH), ("o1", OCH), ("c", C_BYTES), ("ws", WS), ("rec", REC))
+        bufs_l1 = (("ab", 0x8000), ("o0", OCH), ("o1", OCH), ("c", C_BYTES), ("ws", WS), ("rec", REC), ("ext", 16))
         k_main = Kernel(f"{core.P}_main", "kernel.o", [ty(n) for _, n in bufs_l1])
         mems = [Tile(c, 1) for c in range(COLS)]
         shims = [Tile(c, 0) for c in range(COLS)]
@@ -149,7 +158,8 @@ class DitDesign(ArtcOperator):
         o = {(c, r): Flow(cores[c][r], mems[c], src_channel=0, dst_channel=r, name=f"dit_o{c}_{r}")
              for c in range(COLS) for r in range(ROWS)}
         gate = [Flow(mems[c], mems[c], src_channel=5, dst_channel=5, name=f"dit_gate{c}") for c in range(COLS)]
-        flows = d_in + d_out + b + list(a.values()) + list(o.values()) + gate
+        loops = [paging.loop_flow(cores[c][r]) for c in range(COLS) for r in range(ROWS)]
+        flows = d_in + d_out + b + list(a.values()) + list(o.values()) + gate + loops
         dmas, workers = [], []
         for c in range(COLS):  # (the gate's words land in a scratch word: a static chain, no locks)
             gs = Buffer(type=ty(64), tile=mems[c], name=f"dit_gs_{c}", address=GATE)
@@ -164,9 +174,11 @@ class DitDesign(ArtcOperator):
 
                 def part(off: int, n: int) -> TAP:  # (n bytes at byte off of the A / B regions)
                     return TAP((0x2000,), (off - L1["r2"]) // 4, [n // 4], [1])
-                inits = (("af", 2), ("aa", 0), ("bf", 4), ("bb", 0), ("of", NO), ("oo", 0))
-                af, aa, bf, bb, of, oo = (Lock(t, lock_id=i, init=v, name=f"dit_{n}_{c}_{r}")
-                                          for i, (n, v) in enumerate(inits))
+                # (locks 6, 7: the attention's pair handover, ``core``: no BD takes them; 8 - 10 the pages')
+                inits = (("af", 2), ("aa", 0), ("bf", 4), ("bb", 0), ("of", NO), ("oo", 0), ("rd", 0), ("dn", 0),
+                         ("ps", 0), ("pd", 0), ("pw", 0))
+                af, aa, bf, bb, of, oo, _, _, ps, pd, _ = (Lock(t, lock_id=i, init=v, name=f"dit_{n}_{c}_{r}")
+                                                           for i, (n, v) in enumerate(inits))
                 dmas.append(TileDma(t, [
                     DmaChannel(DMAChannelDir.S2MM, a[c, r].endpoint(t),
                                [Bd(ab, tap=part(AB[n], A_OBJ), acquires=[Acquire(af)], releases=[Release(aa)])
@@ -177,10 +189,13 @@ class DitDesign(ArtcOperator):
                     DmaChannel(DMAChannelDir.MM2S, o[c, r].endpoint(t),
                                [Bd(bufs[n], tap=TAP((OCH // 4,), 0, [OCH // 4], [1]), acquires=[Acquire(oo)],
                                    releases=[Release(of)]) for n in ("o0", "o1")]),
+                    DmaChannel(DMAChannelDir.MM2S, 1,  # (a page's B slots, held by the core: ``paging.loop_flow``)
+                               [Bd(ab, tap=part(AB[n] + h * Q // 2, Q // 2), acquires=[Acquire(ps)],
+                                   releases=[Release(pd)]) for n in ("b0", "b1") for h in (0, 1)]),
                 ]))
 
-                def core_fn(ab_, o0, o1, cb, w, rec, km):
-                    km(ab_, o0, o1, cb, w, rec)
+                def core_fn(ab_, o0, o1, cb, w, rec, ext, km):
+                    km(ab_, o0, o1, cb, w, rec, ext)
                 workers.append(Worker(core_fn, [*(bufs[n] for n, _ in bufs_l1), k_main], tile=t, stack_size=STACK,
                                       while_true=False))
         ty_arg = np.ndarray[(4096,), np.dtype[bfloat16]]
