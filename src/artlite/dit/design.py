@@ -14,7 +14,7 @@ overlay's per-op gates.
 Core L1 (pinned, ``L1``; four 16 KB regions): the C tile (m <= 96 tokens x ``PASS`` 128 channels bf16, or x 64 fp32;
 its halves, the even and odd 16-channel blocks (fp32: the token halves), at the end of region 0 and the start of region
 1: the MAC alternates between them, so that a block's C stores and the next block's C loads never meet in one region),
-the stack, the output ring's two slots and the statistics record around it (regions 0, 1), the pager's state words, the
+the stack, the output ring's two slots and the record around it (regions 0, 1), the pager's state words, the
 command workspace; A
 slot s and B slot s in opposite regions (A slot 0 + B slot 1 in region 2, A slot 1 + B slot 0 in region 3): a k-tile
 whose A and B are in slots of the same index reads them from two regions (the host keeps the parity with junk A objects:
@@ -70,7 +70,7 @@ C_BYTES = M_BF16 * PASS * 2  # 24576 B
 C_HALF = C_BYTES // 2  # (the halves' distance)
 STACK = 1024
 WS = 1792  # the command workspace (``core.CMD_WORDS`` words, then the pass's vectors)
-REC = 4 * M_BF16  # a statistics record (fp32 per token)
+REC = 4 * M_BF16  # the record (fp32 per token: the residual epilogue's sums of x'^2, a norm GEMM's 1 / rms)
 B_SHIM = (0, 2, 4, 6)
 L_SEND, L_DONE, L_WAKE = 8, 9, 10  # (core locks of the pages: ``paging``)
 # pinned L1 offsets: region 0 the stack, output slot 0, the record, the pager's state words (ext), C's first half (its
@@ -87,7 +87,8 @@ assert L1["rec"] + REC <= L1["ext"] and L1["ws"] + WS <= 0x8000 and AB["b1"] + Q
 assert all(v % 64 == 0 for v in (*L1.values(), *AB.values()))
 
 # memtile (per column, ``MEMTILE`` bytes): the A strip from 0 (``SEG`` segments of its k-tiles, each [band][k-step]
-# [half] panels: a segment of the next strip fills as soon as every core row's last pass has read it); the gate's
+# [half] panels: a segment of the next strip fills as soon as every core row's last pass has read it), a norm GEMM's
+# statistics object after it (``A_OBJ`` bytes); the gate's
 # landing words at the top (``GATE``), below them the output rings (``out_ring``: per core row nr chunks, as deep as a
 # dispatch's GEMMs leave room for: a pass's outputs land there while the drain catches up) or a residual GEMM's areas
 # (``seq.Area``: per core row a pass's residual objects, then its outputs in the same bytes)
@@ -107,10 +108,13 @@ def out_ring(nr: int) -> int:
 # ``seq.DitSeq.segments``; the row's last pass gives one per segment); the gate (MM2S 5 looped back to S2MM 5, one word
 # a BD) turns a segment's four FREEs into the fill's FILL_OK and its FILL_DONE into the four FULLs. Per core row r its
 # outputs' (``seq.DitSeq.mode`` sets them): OE r (a ring's empty half chunks), OF r (full ones), RE r (an area's
-# drained half chunks: a pass's residual fill takes them all), RF r (its residual filled)
+# drained half chunks: a pass's residual fill takes them all), RF r (its residual filled). A norm GEMM's statistics
+# object (``gemm.Gemm.issue``: past its A strip): SE (the rows' given back: a fill takes all four), SF (filled: each
+# row's send takes one)
 L_FULL, L_FREE, L_FILL_OK, L_FILL_DONE = 0, 4, 8, 9
 L_OE, L_OF, L_RE, L_RF = 10, 14, 18, 22
-MEM_LOCKS = {**{L_FULL + r: 0 for r in range(ROWS)}, L_FILL_OK: 0, L_FILL_DONE: 0}
+L_SE, L_SF = 26, 27
+MEM_LOCKS = {**{L_FULL + r: 0 for r in range(ROWS)}, L_FILL_OK: 0, L_FILL_DONE: 0, L_SE: ROWS, L_SF: 0}
 
 # memtile BDs (even channels 0 - 23, odd 24 - 47): per channel a pinned BD or chain (the outputs': rewritten only where
 # their memory changes, ``seq.DitSeq.mode``, so that a ring's producer and consumer keep their iteration positions

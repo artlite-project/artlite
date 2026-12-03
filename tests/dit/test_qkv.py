@@ -1,6 +1,7 @@
 """The DiT overlay's Q / K / V epilogue (``gemm.Out.QKV``, ``core``'s O_QKV): its layouts, the dispatches' checks, and on
-the NPU its Q, K and V^T bit for bit against numpy's emulation of the cores' arithmetic (the heads' norms, the
-rotation, the bfp16 panels), then a qkv GEMM and the attention on its outputs in one dispatch."""
+the NPU its Q, K, V^T and K's sums bit for bit against numpy's emulation of the cores' arithmetic (the block's norm,
+the heads' norms, the rotation, K smoothing, the bfp16 panels), then a qkv GEMM and the attention on its outputs in one
+dispatch."""
 
 import numpy as np
 import pytest
@@ -18,15 +19,15 @@ from . import attn_ref, test_gemm
 
 SCALE = np.float32(np.log2(np.e) / np.sqrt(D.PASS))
 SHAPES = {  # (the DiT's at 1024² with CFG; strips of 6 bands (one k-tile an A object), 3 (two), 2 (three: the rope
-    # k-tiles' last object half padding))
-    "dit": {"M": 8320, "K": 3072, "H": 24}, "six": {"M": 1500, "K": 256, "H": 4}, "three": {"M": 384, "K": 256, "H": 8},
-    "two": {"M": 256, "K": 192, "H": 4},
+    # k-tiles' last object half padding); Kn: K with the block's norm, a multiple of 512)
+    "dit": {"M": 8320, "K": 3072, "Kn": 3072, "H": 24}, "six": {"M": 1500, "K": 256, "Kn": 512, "H": 4},
+    "three": {"M": 384, "K": 256, "Kn": 512, "H": 8}, "two": {"M": 256, "K": 192, "Kn": 1536, "H": 4},
 }
 
 
-def gemm(shape: str) -> G.Gemm:
+def gemm(shape: str, norm: bool = False) -> G.Gemm:
     kw = SHAPES[shape]
-    return G.Gemm(M=kw["M"], K=kw["K"], N=3 * kw["H"] * D.PASS, out="qkv", hdr=True)
+    return G.Gemm(M=kw["M"], K=kw["Kn" if norm else "K"], N=3 * kw["H"] * D.PASS, out="qkv", hdr=True, norm=norm)
 
 
 def rope_rows(tokens: int, rng: np.random.Generator) -> np.ndarray:
@@ -50,14 +51,17 @@ def test_layouts() -> None:
     assert [g.pass_head(r, p) for r, p in ((0, 0), (3, 0), (1, 1), (2, 2))] == [(0, 0), (0, 3), (1, 1), (2, 2)]
     np.testing.assert_array_equal(g.weight_rows(2)[[0, 128, 256]], [256, 512 + 256, 1024 + 256])
     assert (gemm("three").kpo, gemm("three").nro, gemm("two").kpo, gemm("two").nro) == (2, 2, 3, 2)
-    h = G.qkv_header(np.arange(128), K.QKV_QK, SCALE).view(np.int32)
-    assert h[K.H_KIND] == K.QKV_QK and h[K.H_SCALE] == SCALE.view(np.int32)
+    h = G.qkv_header(np.arange(128), K.QKV_Q, SCALE).view(np.int32)
+    assert h[K.H_KIND] == K.QKV_Q and h[K.H_SCALE] == SCALE.view(np.int32)
+    h = G.qkv_header(np.arange(128), K.QKV_K, c=np.full(128, 0.5), v=np.ones(128))
+    assert (h[512:768].view(bfloat16) == 0.5).all() and (h[768:1280].view(np.float32) == 1).all()
 
 
+@pytest.mark.parametrize("norm", [False, True])
 @pytest.mark.parametrize("shape", SHAPES)
-def test_dispatch(shape: str) -> None:
+def test_dispatch(shape: str, norm: bool) -> None:
     """A Q / K / V GEMM's transaction balances (every flow's bytes, every lock) and every walk is legal."""
-    g = gemm(shape)
+    g = gemm(shape, norm)
     s, par = DitSeq(), [0]
     g.issue(s, par=par, **test_gemm.addresses(g), vt=0x6000_0000)
     if par[0]:
@@ -81,25 +85,52 @@ def _sumsq(c: np.ndarray) -> np.ndarray:
     return ks.add(r2[:, 0], r2[:, 1])
 
 
-def qk_head(c: np.ndarray, w: np.ndarray, sc: np.ndarray, scale: np.float32) -> np.ndarray:
+def qk_head(c: np.ndarray, w: np.ndarray, sc: np.ndarray, scale: np.float32,
+            cm: np.ndarray | None = None) -> np.ndarray:
     """``core``'s Q / K of a head: c the bf16 C (tokens, 128), w its norm weights, sc the tokens' rope rows [sin |
-    cos], scale the pass's: the rotated bf16 values (tokens, 128), before the panels' bfp16."""
-    r = ks.mulff(ks.inv_rms(_sumsq(c), D.PASS, K.QKN_EPS), scale)
+    cos], scale the pass's, cm K's mean key (K smoothing; None: zeros): the rotated bf16 values (tokens, 128), before
+    the panels' bfp16."""
+    r = ks.mulff(ks.inv_rms(_sumsq(c), D.PASS, K.EPS), scale)
     rh, rl = ks.split(r[:, None])
     n = ks.bf16(ks.mul(ks.bf16(ks.mac(ks.mul(c, rh), c, rl)), ks.bf16(w)))
     a, b, co, si = n[:, :64], n[:, 64:], sc[:, 64:], sc[:, :64]
-    return np.concatenate([ks.bf16(ks.mac(ks.mul(a, co), -b, si)), ks.bf16(ks.mac(ks.mul(b, co), a, si))], 1)
+    cm = np.zeros(D.PASS, np.float32) if cm is None else ks.bf16(cm)
+    return np.concatenate([ks.bf16(ks.mac(ks.mac(ks.mul(a, co), -b, si), -cm[:64], 1)),
+                           ks.bf16(ks.mac(ks.mac(ks.mul(b, co), a, si), -cm[64:], 1))], 1)
 
 
-def reference(x: np.ndarray, w: np.ndarray, qn: np.ndarray, kn: np.ndarray, sc: np.ndarray,
-              H: int) -> tuple[np.ndarray, np.ndarray]:
-    """Q's and K's values (tokens, 2 H 128: y's panels), V's (tokens, H 128: V^T's blocks of 8 tokens)."""
-    c = test_gemm.mac(x, w, False)
+def reference(x: np.ndarray, w: np.ndarray, qn: np.ndarray, kn: np.ndarray, sc: np.ndarray, H: int, *,
+              r: np.ndarray | None = None, v: np.ndarray | None = None,
+              cm: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Q's and K's values (tokens, 2 H 128: y's panels), V's (tokens, H 128: V^T's blocks of 8 tokens), K's before
+    the panels (tokens, H, 128); r, v: the block's norm (``test_gemm.reference``), cm: K's mean keys (H, 128)."""
+    c = test_gemm.reference(x, w, False, r=r, v=v)
     hd = D.PASS
+    kv = np.stack([qk_head(c[:, hd * (H + h):hd * (H + h + 1)], kn, sc, np.float32(1), None if cm is None else cm[h])
+                   for h in range(H)], 1)
     qk = np.concatenate([qk_head(c[:, hd * h:hd * (h + 1)], qn, sc, SCALE) for h in range(H)]
-                        + [qk_head(c[:, hd * (H + h):hd * (H + h + 1)], kn, sc, np.float32(1)) for h in range(H)], 1)
-    v = c[:, 2 * H * hd:]
-    return bfp16.values(qk), bfp16.values(v.T).T
+                        + [kv.reshape(len(c), -1)], 1)
+    return bfp16.values(qk), bfp16.values(c[:, 2 * H * hd:].T).T, kv
+
+
+def ksums_ref(g: G.Gemm, kv: np.ndarray) -> np.ndarray:
+    """``core``'s K sums per command, column, K pass and core row (fp32 [128]: ``gemm.Gemm.ks_bytes``) of the K values
+    kv (tokens, H, 128): over the tile's row blocks in order (lanes [token 8][channel 8]), then a row block's tokens
+    as a tree (lanes j and j + 32, + 16, + 8)."""
+    n = g.heads // 4
+    out = np.zeros((len(g.strips), 8, n, 4, D.PASS), np.float32)
+    for si, sp in enumerate(g.strips):
+        for c in range(8):
+            for p in range(n, 2 * n):
+                t = g.strips[si - 1] if p < g.phase[c] else sp
+                v = kv[16 * t.tile(c):16 * (t.tile(c) + t.nbr), 4 * (p - n):4 * (p - n + 1)]
+                acc = v[:8]
+                for rb in range(1, 2 * t.nbr):
+                    acc = ks.add(acc, v[8 * rb:8 * rb + 8])
+                a4 = ks.add(acc[:4], acc[4:])
+                a2 = ks.add(a4[:2], a4[2:])
+                out[si, c, p - n] = ks.add(a2[0], a2[1])
+    return out
 
 
 @pytest.fixture(scope="module")
@@ -109,13 +140,7 @@ def dit() -> object:
     return DitDevice()
 
 
-@pytest.fixture(scope="module")
-def invsqrt() -> None:
-    """aie::invsqrt's results as the NPU computes them (``kmath_sim.load_inv``: the heads' norms)."""
-    from ..operators.elementwise import InvOperator
-
-    x = ks.inv_arguments()
-    ks.load_inv("invsqrt", InvOperator(size=len(x), op="invsqrt").compile().run(x))
+invsqrt = test_gemm.invsqrt
 
 
 def operands(dit: object, g: G.Gemm, rng: np.random.Generator, vk: int = 0, ypad: int = 0) -> tuple[dict, dict]:
@@ -133,23 +158,38 @@ def operands(dit: object, g: G.Gemm, rng: np.random.Generator, vk: int = 0, ypad
     dit.write("y", np.zeros(max(g.y_bytes(), ypad), np.uint8))
     dit.alloc("vt", g.vt_bytes(vk))
     dit.write("vt", np.zeros(g.vt_bytes(vk), np.uint8))
+    dit.alloc("ks", g.ks_bytes())
     addrs = {"x": dit.address("x"), "w": dit.weights("w", g, w), "cmd": dit.commands("cmd", g),
-             "y": dit.address("y"), "vt": dit.address("vt"), "vk": vk}
-    dit.qkv_headers("w", g, q_norm=qn, k_norm=kn)
-    return addrs, {"x": x, "w": w, "qn": qn, "kn": kn, "sc": sc, "vk": vk}
+             "y": dit.address("y"), "vt": dit.address("vt"), "vk": vk, "ks": dit.address("ks")}
+    h = {"x": x, "w": w, "qn": qn, "kn": kn, "sc": sc, "vk": vk}
+    if g.norm:  # (the block's norm and K smoothing)
+        st, sums = test_gemm.stat_rows(x)
+        dit.alloc("st", st.size)
+        dit.write("st", st)
+        addrs.update(st=dit.address("st"), st_rbs=g.K // D.PASS * D.OCH)
+        h.update(r=test_gemm.rstd(sums, g.K), v=(0.5 * rng.standard_normal(g.N)).astype(np.float32),
+                 cm=(0.3 * rng.standard_normal((g.heads, D.PASS))).astype(np.float32))
+    dit.qkv_headers("w", g, q_norm=qn, k_norm=kn, c=h.get("cm"), v=h.get("v"))
+    return addrs, h
 
 
+@pytest.mark.parametrize("norm", [False, True], ids=["plain", "norm"])
 @pytest.mark.parametrize("shape", ["six", "three", "two"])
-def test_qkv(invsqrt: None, dit: object, shape: str) -> None:
-    g = gemm(shape)
+def test_qkv(invsqrt: None, dit: object, shape: str, norm: bool) -> None:
+    """Q, K and V^T; with the block's norm (the statistics: at pass 0 and the columns' phases) and K smoothing."""
+    g = gemm(shape, norm)
     addrs, h = operands(dit, g, np.random.default_rng(len(shape)))
     d = dit.seq(nr=g.max_nr())
     d.gemm(g, **addrs)
     dit.run(d.transaction())
     T, H = g.tokens, g.heads
-    qk, v = reference(h["x"], h["w"], h["qn"], h["kn"], h["sc"], H)
+    qk, v, kv = reference(h["x"], h["w"], h["qn"], h["kn"], h["sc"], H, r=h.get("r"), v=h.get("v"), cm=h.get("cm"))
     np.testing.assert_array_equal(G.from_panels(dit.read("y"), T, 2 * H * D.PASS), qk)
     np.testing.assert_array_equal(A.from_vt_panels(dit.read("vt"), T, H * D.PASS, h["vk"]), v)
+    b = dit.read("ks", g.ks_bytes())
+    sums = np.ascontiguousarray(b.reshape(len(g.strips), 8, H // 4, 4, D.OCH)[..., :512]).view(np.float32)
+    np.testing.assert_array_equal(sums, ksums_ref(g, kv))
+    np.testing.assert_allclose(g.ksums(b), kv.sum(0, dtype=np.float64), rtol=1e-5, atol=1e-4 * T)
 
 
 def test_qkv_attention(invsqrt: None, dit: object) -> None:
@@ -166,7 +206,7 @@ def test_qkv_attention(invsqrt: None, dit: object) -> None:
     d.attn(a, q=addrs["y"], k=addrs["y"] + Hh * D.OCH, vt=addrs["vt"], o=dit.address("o"),
            cmd=dit.attn_commands("acmd", a))
     dit.run(d.transaction())
-    qk, v = reference(h["x"], h["w"], h["qn"], h["kn"], h["sc"], Hh)
+    qk, v, _ = reference(h["x"], h["w"], h["qn"], h["kn"], h["sc"], Hh)
     out = G.from_panels(dit.read("o"), a.nq, Hh * D.PASS)[:S]
     T = g.tokens  # (the queries past S: the GEMM's outputs of x's padding up to T, then zeros: a pair's raise is its
     # padding's too)

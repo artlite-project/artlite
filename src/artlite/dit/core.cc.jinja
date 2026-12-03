@@ -1,5 +1,7 @@
 {{ macb }}
 {{ macf }}
+{% set situ_f = km.situ(32, beta=4.0, linear_beta=SITU_LB, prec="bf16") %}
+{{ situ_f.src }}
 
 struct {{ p }}_st {  // the static chains' positions (A, B slots, output slots)
   int32_t *a0, *a1, *b0, *b1, *o0, *o1;
@@ -148,7 +150,7 @@ __attribute__((noinline)) void {{ p }}_ktn(int32_t *__restrict a0, int32_t *__re
   pos[0] = apos;  // (B: nkb / 2 slots, an even count)
 }
 
-// n (a multiple of 8, >= 16: a statistics record of m 16) words between 32-B aligned addresses
+// n (a multiple of 8, >= 16) words between 32-B aligned addresses
 __attribute__((noinline)) void {{ p }}_copy8(const int32_t *__restrict s, int32_t *__restrict d, int n) {
   AIE_LOOP_MIN_ITERATION_COUNT(2)
   for (int i = 0; i < n; i += 8) {
@@ -292,9 +294,9 @@ __attribute__((noinline)) void {{ p }}_out_bfp16n({{ p }}_st &s, CT *c, int nbr,
 
 // O_RES of a 64-channel pass: per row block g (band g / 2) its residual piece x (with part: then its partial P, the
 // C's other K part: bf16 (C + P)), from the A objects (six pieces each), x' = bf16(x + bf16(C) gate) into a chunk (a
-// band's two row blocks), the sums of x'^2 into rec, bf16(x' times the factors) into the C tile's bf16 layout in place
-// (a half's row block u at 1 KB u: below its fp32 values, each sub-block's read before its store); then those as
-// O_BFP16 chunks
+// band's two row blocks), the sums of x'^2 into rec and the piece's padding, bf16(x' times the factors) into the C
+// tile's bf16 layout in place (a half's row block u at 1 KB u: below its fp32 values, each sub-block's read before its
+// store); then those as O_BFP16 chunks
 template <int PART>
 __attribute__((noinline)) void {{ p }}_out_resn({{ p }}_st &s, float *c, int nbr, const bfloat16 *__restrict gate,
                                            const bfloat16 *__restrict fac, float *__restrict rec) {
@@ -324,7 +326,9 @@ __attribute__((noinline)) void {{ p }}_out_resn({{ p }}_st &s, float *c, int nbr
       aie::store_v(bp + 64 * i, aie::mul(v, {{ p }}_rep(fac + 8 * i)).template to_vector<bfloat16>());
       sq = aie::mac(sq, v, v);
     }
-    aie::store_v(rec + 8 * g, aie::add(aie::load_v<8>(rec + 8 * g), al::group8<false>(sq.template to_vector<float>())));
+    const aie::vector<float, 8> r8 = aie::add(aie::load_v<8>(rec + 8 * g), al::group8<false>(sq.template to_vector<float>()));
+    aie::store_v(rec + 8 * g, r8);
+    aie::store_v((float *)(dd + 512), r8);
     if (g & 1) {{ p }}_give_o(s, (int32_t *)d);
     if (++k == rpo || g == 2 * nbr - 1) {
       {{ p }}_give_a(s, a);
@@ -335,8 +339,8 @@ __attribute__((noinline)) void {{ p }}_out_resn({{ p }}_st &s, float *c, int nbr
 }
 
 // O_RES (a bf16 C tile): per row block rb, x' = bf16(x + C gate) (x: the residual chunks, three in an A object) as a
-// bf16 chunk, its tokens' sums of x'^2 added to rec, the C tile's row block := bf16(x' times the factors); then those
-// as bfp16 panels. Sub-block (j, i): block j of half i / 2, its cb i % 2, the pass's channels 8 (4 j + i) ..
+// bf16 chunk, its tokens' sums of x'^2 added to rec and stored in the chunk's last padding, the C tile's row block :=
+// bf16(x' times the factors); then those as bfp16 panels. Sub-block (j, i): block j of half i / 2, its cb i % 2, the pass's channels 8 (4 j + i) ..
 __attribute__((noinline)) void {{ p }}_out_res({{ p }}_st &s, bfloat16 *c, int nbr, const bfloat16 *__restrict gate,
                                           const bfloat16 *__restrict fac, float *__restrict rec, int z) {
   aie::set_rounding(aie::rounding_mode::conv_even);
@@ -367,8 +371,10 @@ __attribute__((noinline)) void {{ p }}_out_res({{ p }}_st &s, bfloat16 *c, int n
       g += 32;
       f += 32;
     }
+    const aie::vector<float, 8> r8 = aie::add(aie::load_v<8>(rec + 8 * rb), al::group8<false>(sq.template to_vector<float>()));
+    aie::store_v(rec + 8 * rb, r8);
+    aie::store_v((float *)(d + {{ OCH // 4 + 512 }}), r8);
     {{ p }}_give_o(s, (int32_t *)d);
-    aie::store_v(rec + 8 * rb, aie::add(aie::load_v<8>(rec + 8 * rb), al::group8<false>(sq.template to_vector<float>())));
     if (++q == 3) {
       {{ p }}_give_a(s, a);
       q = 0;
@@ -381,6 +387,94 @@ __attribute__((noinline)) void {{ p }}_out_res({{ p }}_st &s, bfloat16 *c, int n
 // n A objects taken and given back (the host's parity fillers)
 __attribute__((noinline, minsize)) void {{ p }}_junk({{ p }}_st &s, int n) {
   for (int i = 0; i < n; i++) {{ p }}_give_a(s, {{ p }}_take_a(s));
+}
+
+// C_NORM: the tile's 1 / rms per token into rec from its statistics object and a junk A object (``core``: per band
+// [row block 2][core row 4][token 8] fp32 sums of x^2, the four core rows' in order) for nbr bands: r = 1 / sqrt(((s0 +
+// s1) + s2) + s3) inv_n + eps) (al::inv_rms: the scaling by al::mulff, whose bf16 parts round by the mode: set here,
+// as a context's first command finds it otherwise)
+__attribute__((noinline)) void {{ p }}_rstd({{ p }}_st &s, float *__restrict rec, int nbr, float inv_n) {
+  aie::set_rounding(aie::rounding_mode::conv_even);
+  const float *a = (const float *){{ p }}_take_a(s);
+  for (int b = 0; b < nbr; b++) {
+    const float *q = a + 64 * b;
+    aie::vector<float, 16> t = aie::concat(aie::load_v<8>(q), aie::load_v<8>(q + 32));
+    for (int r = 1; r < 4; r++) t = aie::add(t, aie::concat(aie::load_v<8>(q + 8 * r), aie::load_v<8>(q + 32 + 8 * r)));
+    aie::store_v(rec + 16 * b, al::inv_rms<16>(t, inv_n, {{ EPS }}f));
+  }
+  {{ p }}_give_a(s, (int32_t *)a);
+  {{ p }}_junk(s, 1);
+}
+
+// C_NORM's prologue of a bf16 C tile (nrb row blocks): C := bf16(r C + v), r the token's 1 / rms (rec), v the
+// channel's fp32 vector (the header's fourth): r C as al::mulff's products with r's bf16 parts, then v on the adder
+// (sub-block k: half k / 8, block (k / 2) % 4, cb k % 2: channels 32 block + 16 half + 8 cb ..)
+__attribute__((noinline)) void {{ p }}_pro(bfloat16 *__restrict c, const float *__restrict rec, const float *__restrict v,
+                                       int nrb) {
+  aie::set_rounding(aie::rounding_mode::conv_even);
+  for (int rb = 0; rb < nrb; rb++) {
+    aie::vector<bfloat16, 64> rh, rl;
+    al::split2<64>(al::bcast8(aie::load_v<8>(rec + 8 * rb)), rh, rl);
+    bfloat16 *q = c + 512 * rb;
+    const float *w = v;
+    dims_3d_t wq = dims_3d_from_steps(2, 64, 4, 128, {{ p }}_HB), wv = dims_3d_from_steps(2, 8, 4, 32, 16);
+    AIE_LOOP_MIN_ITERATION_COUNT(16)
+    for (int k = 0; k < 16; k++) {
+      const aie::vector<float, 64> vr = aie::load_v<8>(w).template grow_replicate<64>();
+      const aie::vector<bfloat16, 64> x = aie::load_v<64>(q);
+      aie::store_v(q, aie::add(aie::mac(aie::mul(x, rh), x, rl), vr).template to_vector<bfloat16>());
+      q = add_3d_ptr(q, wq);
+      w = add_3d_ptr(w, wv);
+    }
+  }
+}
+
+// ... of an fp32 C tile (a 64-channel pass of nbr bands): C := bf16(r C + v) as fp32, r C al::mulff's (sub-block k:
+// block k / 2, cb k % 2: channels 16 block + 8 cb ..)
+__attribute__((noinline)) void {{ p }}_pro(float *__restrict c, const float *__restrict rec, const float *__restrict v,
+                                       int nbr) {
+  aie::set_rounding(aie::rounding_mode::conv_even);
+  for (int g = 0; g < 2 * nbr; g++) {  // (row block g: band g / 2's)
+    aie::vector<bfloat16, 64> rh, rl;
+    al::split2<64>(al::bcast8(aie::load_v<8>(rec + 8 * g)), rh, rl);
+    float *p = {{ p }}_band(c, g >> 1, nbr) + 512 * (g & 1);
+    AIE_LOOP_MIN_ITERATION_COUNT(8)
+    for (int k = 0; k < 8; k++) {
+      float *q = p + 64 * k;
+      const aie::vector<float, 64> vr = aie::load_v<8>(v + 8 * k).template grow_replicate<64>();
+      aie::vector<bfloat16, 64> xh, xl;
+      al::split2<64>(aie::load_v<64>(q), xh, xl);
+      const aie::vector<bfloat16, 64> y =
+          aie::add(aie::mac(aie::mac(aie::mul(xh, rh), xh, rl), xl, rh), vr).template to_vector<bfloat16>();
+      aie::store_v(q, aie::accum<accfloat, 64>(y).template to_vector<float>());
+    }
+  }
+}
+
+// O_SITU (``core``): per two bands an output chunk of the bfp16 panels of h = situ(gate, up), each band [k-step 8][half
+// 2] (k-step 2 block + cb: the sub-block pair (0, block, cb) up, (1, block, cb) gate of the half's row block)
+__attribute__((noinline)) void {{ p }}_out_situ({{ p }}_st &s, bfloat16 *__restrict c, int nbr, int z) {
+  aie::set_rounding(aie::rounding_mode::conv_even);
+  for (int q = 0; q < nbr; q += 2) {
+    int32_t *o = {{ p }}_take_o(s);
+    aie::block_vector_output_buffer_stream<bfp16ebs8, 64> out((bfp16ebs8 *)o);
+    for (int b = q; b < q + 2; b++) {
+      const bfloat16 *pb = c + 1024 * b;
+      AIE_LOOP_MIN_ITERATION_COUNT(8)
+      for (int k = 0; k < 8; k++) {
+#pragma unroll
+        for (int hf = 0; hf < 2; hf++) {
+          const bfloat16 *u = pb + 512 * hf + 128 * (k >> 1) + 64 * (k & 1);
+          const aie::vector<bfloat16, 64> uu = aie::load_v<64>(u), gg = aie::load_v<64>(u + {{ p }}_HB);
+          const aie::vector<bfloat16, 64> h = aie::concat({{ situ_f }}(gg.template extract<32>(0), uu.template extract<32>(0)),
+                                                          {{ situ_f }}(gg.template extract<32>(1), uu.template extract<32>(1)));
+          out << aie::accum<accfloat, 64>(h).template to_vector<bfp16ebs8>();
+        }
+      }
+    }
+    {{ p }}_give_o(s, o);
+    if (z) {{ p }}_zero2(c + 1024 * q, c + 1024 * q + {{ p }}_HB, 4096);
+  }
 }
 
 // O_QKV's Q / K, two row blocks of c (c0 and c0 + 512, in place: the loads' and the stores' pointers the same bytes,
@@ -437,7 +531,7 @@ __attribute__((noinline)) void {{ p }}_qkn(bfloat16 *__restrict c, int nrb, cons
     {{ p }}_qkn_ss(p0, p1, s0, s1);
     const aie::vector<float, 8> t0 = al::group8<false>(s0.template to_vector<float>());
     const aie::vector<float, 8> t1 = al::group8<false>(s1.template to_vector<float>());
-    const aie::vector<float, 16> r = al::mulff<16>(al::inv_rms<128, 16>(aie::concat(t0, t1), {{ QKN_EPS }}f), sc);
+    const aie::vector<float, 16> r = al::mulff<16>(al::inv_rms<128, 16>(aie::concat(t0, t1), {{ EPS }}f), sc);
     aie::vector<bfloat16, 64> h0, l0, h1, l1;
     al::split2<64>(al::bcast8(r.template extract<8>(0)), h0, l0);
     al::split2<64>(al::bcast8(r.template extract<8>(1)), h1, l1);
@@ -447,28 +541,52 @@ __attribute__((noinline)) void {{ p }}_qkn(bfloat16 *__restrict c, int nrb, cons
 
 // O_QKV's Q / K: the rotation by a rope k-tile's pieces (``gemm.rope_pieces``: piece i of band b, 1152 B, is row
 // block 2 b + i / 2's pairs half j = i % 2, cos | sin [half 2][cb 2][2][64]): sub-blocks (half, j, cb) and (half, j +
-// 2, cb) of the row block, the channels 8 (4 j + 2 half + cb) .. and those + 64: a c - b s, b c + a s (one rounding
-// each, to bf16) in place (pi, po the same bytes; per band its 4 sub-block pairs half, cb)
+// 2, cb) of the row block, the channels 8 (4 j + 2 half + cb) .. and those + 64: a c - b s - k_a, b c + a s - k_b
+// (k: the header's mean key c, K smoothing; one rounding each, to bf16) in place (pi, po the same bytes; per band its
+// 4 sub-block pairs half, cb; kc: c's channels 32 j ..)
 inline __attribute__((always_inline)) void {{ p }}_qkr_run(const bfloat16 *__restrict pi, bfloat16 *__restrict po,
-                                                           const bfloat16 *__restrict cs, int n) {
+                                                           const bfloat16 *__restrict cs, const bfloat16 *__restrict kc,
+                                                           int n) {
   dims_3d_t wi = dims_3d_from_steps(2, 64, 2, {{ p }}_HB, 1024), wo = dims_3d_from_steps(2, 64, 2, {{ p }}_HB, 1024);
+  dims_3d_t wk = dims_3d_from_steps(2, 8, 2, 16, 0);
   dims_2d_t wc = dims_2d_from_steps(4, 128, 576);
+  const aie::vector<bfloat16, 64> one = aie::broadcast<bfloat16, 64>(1.0f);
   AIE_LOOP_MIN_ITERATION_COUNT(4)
   for (int j = 0; j < n; j++) {
     const aie::vector<bfloat16, 64> a = aie::load_v<64>(pi), v = aie::load_v<64>(pi + 256);
     const aie::vector<bfloat16, 64> cv = aie::load_v<64>(cs), sv = aie::load_v<64>(cs + 64);
-    aie::store_v(po, aie::msc(aie::mul(a, cv), v, sv).template to_vector<bfloat16>());
-    aie::store_v(po + 256, aie::mac(aie::mul(v, cv), a, sv).template to_vector<bfloat16>());
+    const aie::vector<bfloat16, 64> ka = {{ p }}_rep(kc), kb = {{ p }}_rep(kc + 64);
+    aie::store_v(po, aie::msc(aie::msc(aie::mul(a, cv), v, sv), ka, one).template to_vector<bfloat16>());
+    aie::store_v(po + 256, aie::msc(aie::mac(aie::mul(v, cv), a, sv), kb, one).template to_vector<bfloat16>());
     pi = add_3d_ptr(pi, wi);
     po = add_3d_ptr(po, wo);
     cs = add_2d_ptr(cs, wc);
+    kc = add_3d_ptr(kc, wk);
   }
 }
 
-__attribute__((noinline)) void {{ p }}_qkr(bfloat16 *__restrict c, const bfloat16 *__restrict cs, int nbr, int i) {
+__attribute__((noinline)) void {{ p }}_qkr(bfloat16 *__restrict c, const bfloat16 *__restrict cs,
+                                       const bfloat16 *__restrict kc, int nbr, int i) {
   aie::set_rounding(aie::rounding_mode::conv_even);
   bfloat16 *cp = c + 512 * (i >> 1) + 128 * (i & 1);
-  {{ p }}_qkr_run(cp, cp, cs, 4 * nbr);
+  {{ p }}_qkr_run(cp, cp, cs, kc + 32 * (i & 1), 4 * nbr);
+}
+
+// O_QKV's K: its tokens' sums per channel (fp32 [128] in channel order, at the chunk's start) as an output chunk
+__attribute__((noinline)) void {{ p }}_out_ks({{ p }}_st &s, const bfloat16 *__restrict c, int nrb) {
+  float *o = (float *){{ p }}_take_o(s);
+  for (int k = 0; k < 16; k++) {
+    const int h = k >> 3, blk = (k >> 1) & 3, cb = k & 1;
+    const bfloat16 *q = c + h * {{ p }}_HB + 128 * blk + 64 * cb;
+    aie::accum<accfloat, 64> acc = aie::zeros<accfloat, 64>();
+    AIE_LOOP_MIN_ITERATION_COUNT(2)
+    for (int rb = 0; rb < nrb; rb++) acc = aie::add(acc, aie::load_v<64>(q + 512 * rb));
+    const aie::vector<float, 64> t = acc.template to_vector<float>();
+    const aie::vector<float, 32> t32 = aie::add(t.template extract<32>(0), t.template extract<32>(1));
+    const aie::vector<float, 16> t16 = aie::add(t32.template extract<16>(0), t32.template extract<16>(1));
+    aie::store_v(o + 32 * blk + 16 * h + 8 * cb, aie::add(t16.template extract<8>(0), t16.template extract<8>(1)));
+  }
+  {{ p }}_give_o(s, (int32_t *)o);
 }
 
 // O_QKV's V: the sub-blocks' transposes as bfp16 chunks, a band a chunk [d-band 8][key panel 2][half 2] (``attn``'s
@@ -498,7 +616,8 @@ __attribute__((noinline)) void {{ p }}_out_vt({{ p }}_st &s, bfloat16 *__restric
 __attribute__((noinline)) void {{ p }}_out_qkv({{ p }}_st &s, bfloat16 *c, int nbr, const bfloat16 *vec, int nro,
                                           int kpo, int akt, int z) {
   const int32_t *hw = (const int32_t *)vec;
-  if (hw[{{ H_KIND }}] == {{ QKV_V }}) {
+  const int kind = hw[{{ H_KIND }}];
+  if (kind == {{ QKV_V }}) {
     {{ p }}_junk(s, nro);
     {{ p }}_out_vt(s, c, nbr, z);
     return;
@@ -508,14 +627,15 @@ __attribute__((noinline)) void {{ p }}_out_qkv({{ p }}_st &s, bfloat16 *c, int n
   for (int o = 0; o < nro; o++) {
     int32_t *a = {{ p }}_take_a(s);
     for (int j = 0; j < kpo; j++, i++)
-      if (i < 4) {{ p }}_qkr(c, (const bfloat16 *)(a + akt * j), nbr, i);
+      if (i < 4) {{ p }}_qkr(c, (const bfloat16 *)(a + akt * j), vec + 256, nbr, i);
     {{ p }}_give_a(s, a);
   }
+  if (kind == {{ QKV_K }}) {{ p }}_out_ks(s, c, 2 * nbr);
   {{ p }}_out_bfp16(s, c, nbr, z);
 }
 
-// a GEMM (the module docstring) with E's epilogues: 0 bf16 C's but O_QKV (``K_GEMM``), 1 fp32 C's (``K_GEMMF``), 2
-// O_QKV (``K_QKV``)
+// a GEMM (the module docstring) with E's epilogues: 0 bf16 C's but O_QKV and O_SITU, no C_NORM (``K_GEMM``), 1 fp32
+// C's (``K_GEMMF``), 2 O_QKV (``K_QKV``), 3 O_SITU (``K_SITU``)
 template <int E>
 __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, int32_t *cb, int32_t *ws, float *rec) {
 {% if win == "gemm" %}
@@ -526,14 +646,17 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, int32_t *cb,
   const int plast = phi ? phi - 1 : npass - 1;  // (the pass ending a tile)
   const int nkb = ws[{{ C_NKB }}], part = ws[{{ C_PART }}];
   const int akt = {{ 8 * 36 }} * ws[{{ C_NBW }}];  // (an A object's k-tiles apart: its bands' panels)
-  const int om = ws[{{ C_OUT }}], f32 = E == 1, hdr = ws[{{ C_HDR }}], stats = E == 2 ? 0 : ws[{{ C_STATS }}];
-  const dims_3d_t &pa = *(const dims_3d_t *)(ws + {{ C_WALKS }}), &pb = *(const dims_3d_t *)(ws + {{ C_WALKS + 7 }});
+  const int om = ws[{{ C_OUT }}], f32 = E == 1, hdr = ws[{{ C_HDR }}], norm = E ? ws[{{ C_NORM }}] : 0;
+  const float inv_n = __builtin_bit_cast(float, ws[{{ C_INVN }}]);
+  const dims_3d_t &pahi = *(const dims_3d_t *)(ws + {{ C_WALKS }}), &pb = *(const dims_3d_t *)(ws + {{ C_WALKS + 7 }});
+  const dims_3d_t &palo = *(const dims_3d_t *)(ws + {{ C_WALKLO }});  // (A's walk of the passes below the phase)
   const dims_3d_t &pl = *(const dims_3d_t *)(ws + {{ C_WALKS + 14 }});
-  const bfloat16 *vec = (const bfloat16 *)(ws + {{ CMD_WORDS }});  // (the pass's vectors: bias, gate, factors)
+  const bfloat16 *vec = (const bfloat16 *)(ws + {{ CMD_WORDS }});  // (the pass's vectors: bias, gate, factors, v)
   const bfloat16 *bias = ws[{{ C_BIAS }}] ? vec : nullptr;
+  const float *vf = (const float *)(vec + 384);
   float *cf = (float *)cb;
   bfloat16 *cbf = (bfloat16 *)cb;
-  if (stats)
+  if (E < 2 && om == {{ O_RES }})  // (the sums of x'^2: a residual GEMM's command is a tile, its phase 0)
     for (int i = 0; i < 16 * nhi; i += 16) aie::store_v(rec + i, aie::zeros<float, 16>());
   // (z: the epilogues zero the bands they read, so that a next pass of as many bands starts from the C tile they leave;
   // not with a bias, nor in a 64-channel residual pass, whose bf16 values overlay its fp32 ones)
@@ -541,6 +664,7 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, int32_t *cb,
   int nz = 0;  // (the bands of the zeroed C tile, 0: none)
   for (int p = 0; p < npass; p++) {
     const int nbr = p < phi ? nlo : nhi;
+    const dims_3d_t &pa = p < phi ? palo : pahi;
 {% if win == "pass" %}
     event0();
 {% elif win == "pass0" %}
@@ -554,6 +678,7 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, int32_t *cb,
       {{ p }}_copy8(b, ws + {{ CMD_WORDS }}, {{ VEC_WORDS }});
       {{ p }}_give_b(s, b);
     }
+    if (norm && (p == 0 || p == phi)) {{ p }}_rstd(s, rec, nbr, inv_n);  // (a tile's first pass in the command)
     if (nz != nbr) {
       if (f32)
         {{ p }}_init<float>(cf, bias, nbr);
@@ -574,8 +699,16 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, int32_t *cb,
 {% if win == "epi" %}
     event0();
 {% endif %}
+    if (norm) {
+      if (f32)
+        {{ p }}_pro(cf, rec, vf, nbr);
+      else
+        {{ p }}_pro(cbf, rec, vf, 2 * nbr);
+    }
     if constexpr (E == 2) {
       {{ p }}_out_qkv(s, cbf, nbr, vec, ws[{{ C_NKR }}], kpo, akt, z);
+    } else if constexpr (E == 3) {
+      {{ p }}_out_situ(s, cbf, nbr, z);
     } else if (f32) {
       if (om == {{ O_BF16 }})
         {{ p }}_out_bf16n(s, cf, nbr, z);
@@ -596,11 +729,6 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, int32_t *cb,
 {% if win == "epi" %}
     event1();
 {% endif %}
-    if (stats) {  // (the sums so far, every pass: the passes give alike chunks, ``seq.Area``)
-      int32_t *o = {{ p }}_take_o(s);
-      {{ p }}_copy8((const int32_t *)rec, o, 16 * nbr);
-      {{ p }}_give_o(s, o);
-    }
 {% if win == "pass" %}
     event1();
 {% elif win == "pass0" %}
@@ -991,6 +1119,10 @@ __attribute__((noinline, minsize)) void {{ p }}_ext_gemmf({{ p }}_st &s, int32_t
 
 __attribute__((noinline, minsize)) void {{ p }}_ext_qkv({{ p }}_st &s, int32_t *cb, int32_t *ws, float *rec) {
   {{ p }}_gemm<2>(s, cb, ws, rec);
+}
+
+__attribute__((noinline, minsize)) void {{ p }}_ext_situ({{ p }}_st &s, int32_t *cb, int32_t *ws, float *rec) {
+  {{ p }}_gemm<3>(s, cb, ws, rec);
 }
 
 __attribute__((noinline, minsize)) void {{ p }}_ext_attn({{ p }}_st &s, int32_t *cb, int32_t *ws, float *) {

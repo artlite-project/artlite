@@ -8,17 +8,20 @@ bands (m 96; fp32 C: an even count); the M tokens' bands spread evenly over the 
 its own pass of a strip's command (``Gemm.phase``), so that the columns' A strips fill one after another.
 
 DDR layouts (``panels`` / ``xrows`` and their inverses: the tests', the host's boundaries):
-- panels (a GEMM's A, an ``O_BFP16`` output): bfp16 [band][k-step C / 8][half 2][8 tokens][9 B];
+- panels (a GEMM's A, an ``O_BFP16`` output): bfp16 [band][k-step C / 8][half 2][8 tokens][9 B], a band ``xpitch`` /
+  ``ypitch`` bytes apart where they are not C / 8 x 144 (one buffer of several GEMMs' operands: the down projection's
+  two K parts read one ``Out.SITU`` output, the qkv GEMM's rope k-tiles after each band of the residual's panels);
 - rows (bf16: the residual stream, an ``O_BF16`` output): [row block (8 tokens)][pass C / 128][``OCH``]: a chunk is
   two halves of 1152 B, each [block 4][cb 2][token 8][ch 8] (the pass's channel 64 half + 16 block + 8 cb + ch: 64
   channels' 1 KB in a row), then 128 B of padding; ``planes``: [row block][plane 2][pass][``OCH``], plane 1 a K
-  part's partial C (``part``);
-- statistics (``stats``): per tile (strip-major, column-minor) [core row 4][``OCH``]: the tile's tokens' fp32 sums of
-  x'^2 over the row's channels first (a chunk every pass, the sums so far, over the last one's).
+  part's partial C (``part``). An ``Out.RES`` stores in each half's padding of its rows (plane 0) the row block's fp32
+  sums of x'^2 over its core row's channels so far: the half (r + 1) C / 256 - 1 of row block q holds core row r's
+  sums of its tokens (``norm``: the next norm's statistics, token-addressed whatever the GEMMs' tiles);
 - weights of core row r (``weights``): [pass][hdr header slots | k-tile slots], a slot [16-channel block 8][k-step 8]
   [half 2][8 outputs][9 B] (fp32 C: two k-tiles of the pass's 64 channels, [half 2][block 4][k-step 8][half 2][8][9]:
-  per four k-tiles the slots (0, 2) and (1, 3), ``core``'s order); a header [bias | gate | factors] bf16 [3][128]
-  (``header``; 64-channel passes: the first 64 of each).
+  per four k-tiles the slots (0, 2) and (1, 3), ``core``'s order); a header bf16 [3][128] (bias or norm weights | gate
+  or Q / K's kind and scale | factors or K's mean key), then fp32 [128] (``norm``'s v) (``header``; 64-channel passes:
+  the first 64 of each).
 A 64-channel pass writes and reads 1152-byte pieces (a row block's channel half of rows, a band's of panels): its rows
 and panels chunks are two pieces (a band's two row blocks, two bands), the drain sends them a piece at a time
 (``seq.DitSeq.drain``) and its residual comes as pieces (six an A object).
@@ -27,6 +30,10 @@ A LoRA's extra rank columns are K columns like the others (x's panels and W's co
 Split K (a K too long for the memtile with fp32 C: down): the first part's bf16 C into the residual stream's partial
 plane (``Out.BF16`` at y = the rows + one plane), the second's epilogue adds it (``part``: its residual pieces come in
 pairs, x and the partial, one arithmetic run of pieces in the planes layout).
+
+A norm GEMM (``norm``: the RMS norm of its residual input, C := r C + v, ``core``'s C_NORM) gathers each tile's
+statistics from the residual's rows (the paddings above) into a memtile object past its A strip, which every core row
+takes at the passes its tiles start in a command (``issue``).
 """
 
 import functools
@@ -54,9 +61,10 @@ class Out(StrEnum):
     BFP16 = "bfp16"
     RES = "res"
     QKV = "qkv"
+    SITU = "situ"
 
 
-OUT_CODE = {Out.BF16: K.O_BF16, Out.BFP16: K.O_BFP16, Out.RES: K.O_RES, Out.QKV: K.O_QKV}
+OUT_CODE = {Out.BF16: K.O_BF16, Out.BFP16: K.O_BFP16, Out.RES: K.O_RES, Out.QKV: K.O_QKV, Out.SITU: K.O_SITU}
 RK = 4  # (Out.QKV: the A operand's rope k-tiles a band, after K's: ``rope_pieces``)
 
 
@@ -104,6 +112,27 @@ def from_xrows(b: np.ndarray, tokens: int, c: int) -> np.ndarray:
     return np.ascontiguousarray(v.transpose(0, 5, 1, 2, 3, 4, 6)).reshape(tokens, c)
 
 
+def _stat_view(b: np.ndarray, tokens: int, c: int) -> np.ndarray:
+    """The statistics' bytes in rows of c channels: (row block, core row 4, 32 B)."""
+    raw = np.asarray(b, np.uint8)[:tokens // 8 * c // 128 * D.OCH].reshape(tokens // 8, c // 64, 1152)
+    return raw[:, (np.arange(ROWS) + 1) * c // 256 - 1, 1024:1056]
+
+
+def row_stats(b: np.ndarray, tokens: int, c: int) -> np.ndarray:
+    """An Out.RES's statistics from its rows (c channels; plane 0 of planes: ``plane``) -> (tokens, 4): per core row
+    the token's sum of x'^2 over its c / 4 channels."""
+    v = np.ascontiguousarray(_stat_view(b, tokens, c)).view(np.float32)  # (row block, core row, token 8)
+    return v.transpose(0, 2, 1).reshape(tokens, ROWS)
+
+
+def set_row_stats(b: np.ndarray, sums: np.ndarray, c: int) -> None:
+    """Write statistics (tokens, 4: ``row_stats``) into rows b (c channels), in place."""
+    t = sums.shape[0]
+    v = np.ascontiguousarray(np.asarray(sums, np.float32).reshape(t // 8, 8, ROWS).transpose(0, 2, 1))
+    raw = np.asarray(b).reshape(-1)[:t // 8 * c // 128 * D.OCH].reshape(t // 8, c // 64, 1152)
+    raw[:, (np.arange(ROWS) + 1) * c // 256 - 1, 1024:1056] = v.view(np.uint8).reshape(t // 8, ROWS, 32)
+
+
 def rope_pieces(sc: np.ndarray) -> np.ndarray:
     """The tokens' RoPE rows (tokens, 128): [sin 64 | cos 64] (the official forward's bf16 rope, pair i turning
     channels i and i + 64; tokens a multiple of 16) -> per band its ``RK`` rope k-tiles (bytes [band][piece 4][1152]):
@@ -124,22 +153,31 @@ def rope_panels(x: np.ndarray, sc: np.ndarray) -> np.ndarray:
     return np.concatenate([panels(x).reshape(t // 16, -1), rope_pieces(sc).reshape(t // 16, -1)], 1).reshape(-1)
 
 
-def qkv_header(w: np.ndarray | None, kind: int, scale: float = 1.0) -> np.ndarray:
+HDR_BYTES = 1280  # (a header slot's bytes the cores read: ``header``)
+
+
+def qkv_header(w: np.ndarray | None, kind: int, scale: float = 1.0, *, c: np.ndarray | None = None,
+               v: np.ndarray | None = None) -> np.ndarray:
     """An Out.QKV pass's header slot (Q bytes): the head's norm weights (bf16 [128]; V: None), its kind
-    (``core.QKV_QK`` / ``QKV_V``) and scale (fp32: Q's log2(e) / sqrt(128))."""
-    out = header(w)
+    (``core.QKV_Q``, ``QKV_K``, ``QKV_V``) and scale (fp32: Q's log2(e) / sqrt(128)), K's mean key c (bf16 [128]: K
+    smoothing), the norm's v (fp32 [128])."""
+    out = header(w, fac=c, v=v)
     out[4 * K.H_KIND:4 * K.H_KIND + 8] = np.array([kind, np.float32(scale).view(np.int32)], np.int32).view(np.uint8)
     return out
 
 
-def header(bias: np.ndarray | None = None, gate: np.ndarray | None = None, fac: np.ndarray | None = None) -> np.ndarray:
-    """A pass's header slot (Q bytes): its 128 channels' bias, gate and next-norm factors, bf16 (zeros where None; a
-    64-channel pass: the first 64 of each)."""
+def header(bias: np.ndarray | None = None, gate: np.ndarray | None = None, fac: np.ndarray | None = None,
+           v: np.ndarray | None = None) -> np.ndarray:
+    """A pass's header slot (Q bytes): its 128 channels' bias, gate and next-norm factors, bf16, then the norm's v,
+    fp32 (zeros where None; a 64-channel pass: the first 64 of each)."""
     out = np.zeros(D.Q, np.uint8)
-    for i, v in enumerate((bias, gate, fac)):
-        if v is not None:
-            b = np.asarray(v, np.float32).astype(bfloat16).view(np.uint8)
+    for i, x in enumerate((bias, gate, fac)):
+        if x is not None:
+            b = np.asarray(x, np.float32).astype(bfloat16).view(np.uint8)
             out[256 * i:256 * i + len(b)] = b
+    if v is not None:
+        b = np.asarray(v, np.float32).view(np.uint8)
+        out[768:768 + len(b)] = b
     return out
 
 
@@ -211,10 +249,16 @@ def walks(f32: bool, nbr: int) -> np.ndarray:
 class Gemm:
     """y = x W^T over M tokens: K (a multiple of 64; a LoRA's rank columns included), N output channels (a multiple of
     4 x 128), ``out`` the epilogue (``core``), f32: an fp32 C tile (passes of 64 channels), hdr: a header slot per pass
-    (bias, gate, factors), bias: C starts from it, stats: the x'^2 records (``Out.RES``), planes: rows (y's, the
-    residual's) in planes, part: the residual's partial plane added to C (split K). DDR: x the panels of the A operand,
-    w per core row its weight image, y the output (rows, or panels: ``Out.BFP16``; ``Out.RES``: rows y and panels yp),
-    res the residual's rows, st the statistics.
+    (bias, gate, factors, v), bias: C starts from it, norm: C := r C + v, r the tokens' 1 / rms over the K channels of
+    the residual stream whose panels x is (the statistics: ``issue``'s st), planes: rows (y's, the residual's) in
+    planes, part: the residual's partial plane added to C (split K), xpitch / ypitch: the A operand's / the output
+    panels' band pitch in bytes (0: their k-steps' bytes). DDR: x the panels of the A operand, w per core row its weight
+    image, y the output (rows, or panels: ``Out.BFP16``, ``Out.SITU``; ``Out.RES``: rows y and panels yp), res the
+    residual's rows.
+
+    ``Out.SITU`` (the gate / up projection, ``core``'s O_SITU): W's rows N / 2 up projections, then N / 2 gates; core
+    row r's pass p the hidden channels 64 (r npass + p) .. (``weight_rows``), y the down projection's panels (N / 2
+    channels a band).
 
     ``Out.QKV`` (the attention's inputs, ``core``'s O_QKV): N = 3 H 128 (W's rows Q's H heads, K's, V's; H a multiple of
     4, ``heads``), core row r's pass p the head 4 (p % (H / 4)) + r of Q, K, V for p // (H / 4) = 0, 1, 2 (``pass_head``:
@@ -230,9 +274,11 @@ class Gemm:
     f32: bool = False
     hdr: bool = False
     bias: bool = False
-    stats: bool = False
+    norm: bool = False
     planes: bool = False
     part: bool = False
+    xpitch: int = 0
+    ypitch: int = 0
 
     def __post_init__(self) -> None:
         self.out = Out(self.out)
@@ -244,18 +290,23 @@ class Gemm:
             raise HardwareLimitError("a bias comes from a header")
         if self.part and not (self.out == Out.RES and self.f32 and self.planes):
             raise HardwareLimitError("a K part's partial C: the fp32 residual epilogue of rows in planes")
-        if self.stats and self.out != Out.RES:
-            raise HardwareLimitError("statistics come from the residual epilogue")
+        if self.norm and (not self.hdr or self.bias or self.out == Out.RES or self.K % (ROWS * D.PASS)
+                          or not (self.f32 or self.out in (Out.QKV, Out.SITU))):
+            raise HardwareLimitError(f"a norm prologue: a header (its v carries a bias), K a multiple of "
+                                     f"{ROWS * D.PASS} (a residual GEMM's N), fp32 C, Out.QKV or Out.SITU")
         self.heads = self.N // (3 * D.PASS) if self.out == Out.QKV else 0
         if self.out == Out.QKV and (self.f32 or not self.hdr or self.bias or self.N % (3 * ROWS * D.PASS)):
             raise HardwareLimitError("a Q / K / V epilogue: bf16 C, a header, no bias, N = 3 H 128 for H a multiple of 4")
+        if self.out == Out.SITU and (self.f32 or self.N % (2 * ROWS * D.PASS)):
+            raise HardwareLimitError("a situ epilogue: bf16 C")
+        self.halves = self.f32 or self.out == Out.SITU  # (outputs of 1152-byte pieces, tiles of band pairs)
         self.rbs = self.N // D.PASS * D.OCH * (2 if self.planes else 1)  # (a row block's rows' bytes)
         self.nkt = self.K // D.KT
         self.nka = self.nkt + (RK if self.out == Out.QKV else 0)  # (the A operand's k-tiles a band)
         self.pc = D.PASS // 2 if self.f32 else D.PASS  # (a pass's channels)
         self.npass = self.N // (ROWS * self.pc)
         self.nbr_max = D.M_BF16 // 16
-        self.strips = strips(self.M, self.nbr_max, pairs=self.f32)
+        self.strips = strips(self.M, self.nbr_max, pairs=self.halves)
         self.bands = sum(COLS * s.nbr for s in self.strips)
         # (B: per pass nbs slots of its k-tiles; fp32 C a half a k-tile, nkb halves: four at a time)
         self.nkb = -(-self.nkt // 4) * 4 if self.f32 else 0
@@ -275,6 +326,7 @@ class Gemm:
         # in one record)
         self.phase = [c * self.npass // COLS if self.out != Out.RES and len(self.strips) > 1 else 0
                       for c in range(COLS)]
+        self.st_addr = 4 * self.seg * self.seg_words  # (the statistics object in the memtile: ``norm``)
         if self.max_nr() < 2:
             raise HardwareLimitError(f"a DiT GEMM of K {self.K}: its A strips and rings past the memtile")
 
@@ -283,20 +335,30 @@ class Gemm:
         strip's residual objects or output chunks, so that its strips share them), else None (the rings)."""
         if self.out != Out.RES:
             return None
-        na = max(max(3 * self.nres(s.nbr), self.opp(s.nbr)) for s in self.strips)
-        return Area(D.GATE - ROWS * na * D.OCH, na, self.opp(nbr))
+        na = max(max(3 * self.nres(s.nbr), self.chunks(s.nbr)) for s in self.strips)
+        return Area(D.GATE - ROWS * na * D.OCH, na, self.chunks(nbr))
 
     def max_nr(self) -> int:
         """The deepest output rings (chunks a core row, at most ``design.NR_MAX``) the memtile leaves room for above
         the A strips (an Out.RES: any, if they fit below its areas)."""
         a = self.area(self.strips[0].nbr)
-        return max((nr for nr in range(1, D.NR_MAX + 1)
-                    if 4 * self.seg * self.seg_words <= (a.base if a else D.out_ring(nr))), default=0)
+        end = self.st_addr + (D.A_OBJ if self.norm else 0)
+        return max((nr for nr in range(1, D.NR_MAX + 1) if end <= (a.base if a else D.out_ring(nr))), default=0)
 
     @property
     def kind(self) -> int:
-        """The cores' command kind (fp32 C's and Out.QKV's their own pages: ``core.PAGES``)."""
-        return K.K_QKV if self.out == Out.QKV else K.K_GEMMF if self.f32 else K.K_GEMM
+        """The cores' command kind (fp32 C's, Out.QKV's and Out.SITU's their own pages: ``core.PAGES``)."""
+        return {Out.QKV: K.K_QKV, Out.SITU: K.K_SITU}.get(self.out, K.K_GEMMF if self.f32 else K.K_GEMM)
+
+    @property
+    def kb(self) -> int:
+        """The A operand's band pitch (bytes)."""
+        return self.xpitch or self.nka * D.KT // 8 * 144
+
+    @property
+    def pb(self) -> int:
+        """The output panels' band pitch (bytes; Out.SITU: the hidden channels', N / 2)."""
+        return self.ypitch or self.N // (16 if self.out == Out.SITU else 8) * 144
 
     @property
     def tokens(self) -> int:
@@ -311,19 +373,19 @@ class Gemm:
         return -(-2 * nbr * (1 + self.part) // 6) if self.f32 else -(-2 * nbr // 3)
 
     def chunks(self, nbr: int) -> int:
-        """Output chunks of a pass of a core (the statistics' not included)."""
+        """Output chunks of a pass of a core (Out.QKV's K sums not included: ``pass_chunks``)."""
         if self.f32:
             return {Out.BF16: nbr, Out.BFP16: nbr // 2, Out.RES: nbr + nbr // 2}[self.out]
-        return {Out.BF16: 2 * nbr, Out.BFP16: nbr, Out.RES: 3 * nbr, Out.QKV: nbr}[self.out]
+        return {Out.BF16: 2 * nbr, Out.BFP16: nbr, Out.RES: 3 * nbr, Out.QKV: nbr, Out.SITU: nbr // 2}[self.out]
 
-    def opp(self, nbr: int) -> int:
-        """Chunks a pass of a core gives (with the statistics')."""
-        return self.chunks(nbr) + int(self.stats)
+    def pass_chunks(self, nbr: int, p: int) -> int:
+        """Output chunks of pass p of a core (Out.QKV's K passes: the sums' chunk first)."""
+        return self.chunks(nbr) + int(self.out == Out.QKV and self.pass_head(0, p)[0] == 1)
 
     # -- the tensors' bytes
     def x_bytes(self) -> int:
         """The A operand's panels (and the k-tiles past K a last object's padding reads)."""
-        return self.tokens * self.nka * D.KT // 8 * 9 + D.BANDS * 1152
+        return self.bands * self.kb + D.BANDS * 1152
 
     def w_bytes(self) -> int:
         """A core row's weight image."""
@@ -331,17 +393,23 @@ class Gemm:
 
     def y_bytes(self) -> int:
         """The output's rows (or panels: Out.BFP16; Out.QKV: Q's and K's)."""
-        if self.out == Out.BFP16:
-            return self.tokens * self.N // 8 * 9
+        if self.out in (Out.BFP16, Out.SITU):
+            return self.bands * self.pb
         if self.out == Out.QKV:
             return self.tokens * 2 * self.heads * D.PASS // 8 * 9
         return (self.tokens // 8 + 2) * self.rbs
 
     def yp_bytes(self) -> int:
-        return self.tokens * self.N // 8 * 9
+        return self.bands * self.pb
 
-    def st_bytes(self) -> int:
-        return len(self.strips) * COLS * ROWS * D.OCH
+    def ks_bytes(self) -> int:
+        """Out.QKV's K sums: per command, column and K pass the core rows' chunks (``ksums``)."""
+        return len(self.strips) * COLS * self.heads // ROWS * ROWS * D.OCH
+
+    def ksums(self, b: np.ndarray) -> np.ndarray:
+        """The K sums' bytes -> per head the sums of its keys (fp32 (H, 128): every token's, the padding's included)."""
+        v = np.asarray(b, np.uint8)[:self.ks_bytes()].reshape(-1, self.heads // ROWS, ROWS, D.OCH)[..., :512]
+        return np.ascontiguousarray(v).view(np.float32).sum(0, dtype=np.float64).reshape(self.heads, D.PASS)
 
     def vt_keys(self, keys: int = 0) -> int:
         """Out.QKV: V^T's keys a d-band row (at least ``keys`` and the tokens, whole blocks of 64)."""
@@ -356,12 +424,14 @@ class Gemm:
         passes below a column's phase), the first pass's junk A objects."""
         nbr, nlo, junk0 = key
         w = np.zeros(D.Q // 4, np.int32)
-        w[[K.C_KIND, K.C_NBR, K.C_KPO, K.C_NPASS, K.C_NKT, K.C_OUT, K.C_F32, K.C_JUNK0, K.C_JUNK, K.C_HDR, K.C_STATS,
+        w[[K.C_KIND, K.C_NBR, K.C_KPO, K.C_NPASS, K.C_NKT, K.C_OUT, K.C_F32, K.C_JUNK0, K.C_JUNK, K.C_HDR, K.C_NORM,
            K.C_BIAS, K.C_NBW, K.C_NKB, K.C_PART, K.C_NBRLO]] = (
             self.kind, nbr, self.kpo, self.npass, self.nkt, OUT_CODE[self.out], self.f32, junk0, self.junk(nbr),
-            int(self.hdr), self.stats, self.bias, self.nbw, self.nkb, self.part, nlo)
+            int(self.hdr), self.norm, self.bias, self.nbw, self.nkb, self.part, nlo)
         w[K.C_NKR] = self.nro
+        w[K.C_INVN] = np.float32(1 / self.K).view(np.int32)
         w[K.C_WALKS:K.C_WALKS + 21] = walks(self.f32, nbr)
+        w[K.C_WALKLO:K.C_WALKLO + 7] = walks(self.f32, nlo)[:7]
         w[K.C_PHASE:K.C_PHASE + COLS] = self.phase
         return w.view(np.uint8)
 
@@ -391,6 +461,10 @@ class Gemm:
         if self.out == Out.QKV:
             return np.concatenate([(self.heads * kind + h) * D.PASS + np.arange(D.PASS)
                                    for kind, h in (self.pass_head(row, p) for p in range(self.npass))])
+        if self.out == Out.SITU:  # (C channel c: up (16-channel block parity 0) or gate of hidden 64 g + 16 (c // 32) ..)
+            c = np.arange(D.PASS)
+            j = 16 * (c // 32) + c % 16 + self.N // 2 * ((c // 16) % 2)
+            return (64 * (row * self.npass + np.arange(self.npass))[:, None] + j).reshape(-1)
         return np.arange(row * self.npass * self.pc, (row + 1) * self.npass * self.pc)
 
     def jobs(self, w: object, images: list[tuple[str, int]]) -> list[tuple]:
@@ -432,12 +506,20 @@ class Gemm:
 
     # -- the tasks
     def issue(self, s: DitSeq, *, x: int, w: list[int], y: int, cmd: dict, par: list[int], res: int = 0,
-              yp: int = 0, st: int = 0, vt: int = 0, vk: int = 0, fence: bool = False) -> list[tuple[int, int, int]]:
+              yp: int = 0, st: int = 0, st_rbs: int = 0, vt: int = 0, vk: int = 0, ks: int = 0, fence: bool = False,
+              fence_res: bool = False) -> list[tuple[int, int, int]]:
         """The GEMM's tasks into the dispatch s: device addresses of x, the core rows' weights w, the outputs y (yp: an
-        Out.RES's panels; st: its statistics; vt: an Out.QKV's V^T, vk keys a row: ``vt_keys``), the residual res; cmd:
-        a command key (``cmd_keys``) -> its slot's device address; par: [the cores' A objects - B slots, mod 2] (kept
-        across GEMMs); fence: the residual is the dispatch's earlier GEMMs' output (a K part's partials), so its fills
-        wait for their drains. Returns per strip its command's key.
+        Out.RES's panels; vt: an Out.QKV's V^T, vk keys a row: ``vt_keys``; ks: its K sums, ``ks_bytes``), the residual
+        res, a norm's statistics st (the residual stream's rows, st_rbs bytes a row block: the Out.RES GEMM's ``rbs``
+        that wrote them); cmd: a command key (``cmd_keys``) -> its slot's device address; par: [the cores' A objects -
+        B slots, mod 2] (kept across GEMMs); fence: the inputs are the dispatch's earlier GEMMs' outputs, so the first
+        fills wait for their drains; fence_res: only the residual (a K part's partials), so its fills wait. Returns per
+        strip its command's key.
+
+        A norm's statistics (``norm``): per tile a memtile object at ``st_addr`` (per band [row block 2][core row 4]
+        [token 8] fp32, gathered from the rows' paddings), filled before the tile's A strip (SE: the four rows' sends of
+        the previous one done; SF: the rows' sends), which each core row takes with a junk object where the tile starts
+        in a command (pass 0 and the column's phase).
 
         The A strip in the memtile: ``seg`` segments of its k-tiles, segment g [band][k-tile of g][k-step][half]
         (``seg_words`` each); per segment the gate turns the four rows' FREEs into the fill and the fill into their
@@ -451,8 +533,9 @@ class Gemm:
         if s.nr > self.max_nr():
             raise HardwareLimitError(f"output rings of {s.nr} chunks: this GEMM's strips leave room for "
                                      f"{self.max_nr()}")
-        kb = self.nka * D.KT // 8 * 144  # (a band's bytes of x)
+        kb = self.kb  # (a band's bytes of x)
         vk = vk or self.vt_keys()
+        nst = 2 * (1 + (np.array(self.phase) > 0)) * self.norm  # (per column the statistics and junk objects a strip)
         kpo, nbw, nkp, g, sw = self.kpo, self.nbw, self.nkp, self.seg, self.seg_words
         nks = nkp // g  # (k-tiles of a segment)
         ph = self.phase
@@ -469,13 +552,22 @@ class Gemm:
             for r in range(ROWS):  # (the B streams: the command, the passes' headers and k-tiles)
                 s.shim(D.B_SHIM[r], 1, 1, ShimTask([{"address": cmd[cmds[-1]], "nbytes": D.Q},
                                                      {"address": w[r], "nbytes": self.w_bytes()}]))
-            nch = [ph[c] * self.opp(lo.nbr) + (self.npass - ph[c]) * self.opp(nbr) for c in range(COLS)]
+            nch = [sum(self.pass_chunks(lo.nbr if p < ph[c] else nbr, p) for p in range(self.npass))
+                   for c in range(COLS)]
             for c in range(COLS):
                 for r in range(ROWS):  # (what the cores' commands take and give: ``seq.DitSeq.check``)
-                    s.core(c, r, a=j0 + (self.npass - 1) * jp + self.npass * (nkp // kpo + nres),
+                    s.core(c, r, a=j0 + (self.npass - 1) * jp + self.npass * (nkp // kpo + nres) + int(nst[c]),
                            b=1 + self.npass * (int(self.hdr) + self.nbs), o=nch[c])
+            if fence and si == 0:
+                s.fence()
             for c in range(COLS):  # (the fills of every column first: a drain may wait for the last GEMM's, ``seq``)
-                for t in ([self.strips[-1]] if si == 0 and ph[c] else []) + [sp]:  # (the tiles starting this strip)
+                if self.norm and ph[c]:
+                    self._stats(s, c, lo, st=st, st_rbs=st_rbs)
+                tiles = ([self.strips[-1]] if si == 0 and ph[c] else []) + [sp]  # (the tiles starting this strip)
+                for i, t in enumerate(tiles):
+                    if self.norm and i == len(tiles) - 1:  # (after the A fill of the passes below the phase: those
+                        # wait for nothing the sends of this strip give)
+                        self._stats(s, c, sp, st=st, st_rbs=st_rbs)
                     s.below(c, 4 * g * sw)
                     s.gate(c, g)
                     s.mem(c, 0, 4, Task([{"addr": 0, "nwords": t.nbr * nks * WALK, "iteration": (sw, g),
@@ -484,10 +576,10 @@ class Gemm:
                         {"dims": (WALK, t.nbr, kb // 4, kb // 4)} if t.nbr > 1 else {}
                     s.shim(c, 1, 0, ShimTask([{"address": x + t.tile(c) * kb, "nbytes": t.nbr * nks * 1152, **fill,
                                                "iteration": (nks * WALK, g)}], repeat=g))
-            if nres and fence and si == 0:
+            if nres and fence_res and si == 0:
                 s.fence()
             for c in range(COLS):
-                s.mode(c, halves=self.f32, area=area)
+                s.mode(c, halves=self.halves, area=area)
             for c in range(COLS if nres else 0):
                 # (the passes' residual objects, a row's pass its area: rbs 0 .. 3 nres - 1 of pass r npass + p (fp32
                 # C: the tile's 2 nbr pieces of 64 channels, with part each followed by its partial, the rest of the
@@ -512,16 +604,18 @@ class Gemm:
                 for r in range(ROWS):
                     s.receive(c, r, nch[c])
                 s.drain(c, nch[c])
+                ksc = ks + (si * COLS + c) * self.heads * D.OCH  # (the column's K sums of this command)
                 if ph[c]:
-                    self._drains(s, c, lo.tile(c), lo.nbr, passes=(0, ph[c]), y=y, yp=yp, st=0, vt=vt, vk=vk,
+                    self._drains(s, c, lo.tile(c), lo.nbr, passes=(0, ph[c]), y=y, yp=yp, vt=vt, vk=vk, ks=ksc,
                                  late=late)
-                self._drains(s, c, sp.tile(c), nbr, passes=(ph[c], self.npass), y=y, yp=yp,
-                             st=st + (si * COLS + c) * ROWS * D.OCH, vt=vt, vk=vk, late=late)
+                self._drains(s, c, sp.tile(c), nbr, passes=(ph[c], self.npass), y=y, yp=yp, vt=vt, vk=vk, ks=ksc,
+                             late=late)
             seg = {"addr": 0, "nwords": sw, "dims": mdims((WALK, 1), (nbw, nks * WALK), (nks, WALK)),
                    "iteration": (sw, g)}
             whole = {"addr": 0, "nwords": g * sw, "dims": mdims((WALK, 1), (nbw, nks * WALK), (nks, WALK), (g, sw))}
             seg, whole = ({k: v for k, v in bd.items() if v is not None} for bd in (seg, whole))
             junk = {"addr": 0, "nwords": D.A_OBJ // 4}
+            stat = {"addr": self.st_addr, "nwords": D.A_OBJ // 4, "acquire": (D.L_SF, 1), "release": (D.L_SE, 1)}
             # (per column its sends: a tile's first pass, its last, the middle ones of one tile and cycle in one task
             # (the cycle's first pass alone: its junk); pushed in rounds of the passes they start at, over the columns
             # and rows, so that a queue's wait waits for work every core can do)
@@ -541,14 +635,15 @@ class Gemm:
                 while late and late[0][0] <= p:
                     s.shim(late[0][1], 0, 0, late.pop(0)[2])
                 for c, q, nq, runs in rounds[p]:
+                    sts = [stat, junk] if self.norm and p in (0, ph[c]) else []  # (runs > 1: neither)
                     for r in range(ROWS):
                         rs = [{"addr": area.base + r * area.na * D.OCH, "nwords": nres * D.A_OBJ // 4,
                                "acquire": (D.L_RF + r, 1)}] if nres else []
                         if 0 < q < nq - 1:
-                            s.mem(c, 1, r, Task([junk] * (j0 if p == 0 else jp) + [whole] + rs, repeat=runs))
+                            s.mem(c, 1, r, Task([junk] * (j0 if p == 0 else jp) + sts + [whole] + rs, repeat=runs))
                             continue
-                        if j0 if p == 0 else jp:
-                            s.mem(c, 1, r, Task([junk]))
+                        if (j0 if p == 0 else jp) or sts:
+                            s.mem(c, 1, r, Task([junk] * (j0 if p == 0 else jp) + sts))
                         kt = dict(seg)  # (per segment: the row's FULL taken (first pass), its FREE given (last))
                         if q == 0:
                             kt["acquire"] = (D.L_FULL + r, 1)
@@ -561,37 +656,46 @@ class Gemm:
                 s.shim(c, 0, 0, task)
         return cmds
 
+    def _stats(self, s: DitSeq, c: int, t: Strip, *, st: int, st_rbs: int) -> None:
+        """Column c's fill of tile t's statistics (``issue``): row block q's records of core rows 0 .. 3, each in the
+        padding of the half (r + 1) K / 256 - 1 of the rows (the last pass of the residual GEMM's core row r)."""
+        s.below(c, self.st_addr + D.A_OBJ)
+        s.mem(c, 0, 4, Task([{"addr": self.st_addr, "nwords": 64 * t.nbr, "acquire": (D.L_SE, ROWS),
+                              "release": (D.L_SF, ROWS)}]))
+        nh = self.K // 256  # (a core row's halves of 1152 B)
+        s.shim(c, 1, 0, ShimTask([{"address": st + 2 * t.tile(c) * st_rbs + (nh - 1) * 1152 + 1024,
+                                   "nbytes": 256 * t.nbr, "dims": (8, ROWS, nh * 288, st_rbs // 4)}]))
+
     def _drains(self, s: DitSeq, c: int, b0: int, nbr: int, *, passes: tuple[int, int], y: int, yp: int,
-                st: int, vt: int, vk: int, late: list[tuple[int, int, ShimTask]]) -> None:
+                vt: int, vk: int, ks: int, late: list[tuple[int, int, ShimTask]]) -> None:
         """Column c's shim tasks of the drained chunks of passes [p0, p1) of its tile from band b0 (a round: core rows
         0 .. 3), per pass p: rows (row block q of row r -> rb 2 b0 + q, pass r npass + p) then panels (band q -> band
-        b0 + q) and the statistics (the tile's at st). fp32 C: of the drained pieces (a round: a piece of each row),
-        rows (row block q -> rb 2 b0 + q, 64-channel half r npass + p), then panels (band q -> band b0 + q, k-steps 8
-        (r npass + p) ..) and the statistics (a row's record in its chunk's first half). Out.QKV: ``_drains_qkv``."""
+        b0 + q). Of drained pieces (``halves``: a round a piece of each row): fp32 C's rows (row block q -> rb 2 b0 + q,
+        64-channel half r npass + p), then panels (band q -> band b0 + q, k-steps 8 (r npass + p) ..); Out.SITU's
+        panels the same. Out.QKV: ``_drains_qkv``."""
         if self.out == Out.QKV:
-            self._drains_qkv(s, c, b0, nbr, passes=passes, y=y, vt=vt, vk=vk, late=late)
+            self._drains_qkv(s, c, b0, nbr, passes=passes, y=y, vt=vt, vk=vk, ks=ks, late=late)
             return
         och = D.OCH // 4
-        u = och // 2 if self.f32 else och  # (a round's piece, its words)
+        u = och // 2 if self.halves else och  # (a round's piece, its words)
         p0, np_ = passes[0], passes[1] - passes[0]
         rows = {"address": y + 2 * b0 * self.rbs + 4 * u * p0, "nbytes": 2 * nbr * ROWS * 4 * u,
                 "dims": (u, ROWS, self.npass * u, self.rbs // 4), "iteration": (u, np_)}
-        pb = self.N // 8 * 144
+        pb = self.pb
         pan = {"address": (yp if self.out == Out.RES else y) + b0 * pb + 4 * u * p0, "nbytes": nbr * ROWS * 4 * u,
                "dims": (u, ROWS, self.npass * u, pb // 4), "iteration": (u, np_)}
-        stats = [{"address": st, "nbytes": ROWS * D.OCH, **({"dims": (u, ROWS, och, u)} if self.f32 else {})}] \
-            if self.stats else []
-        chain = {Out.BF16: [rows], Out.BFP16: [pan], Out.RES: [rows, pan, *stats]}[self.out]
+        chain = {Out.BF16: [rows], Out.BFP16: [pan], Out.SITU: [pan], Out.RES: [rows, pan]}[self.out]
         s.shim(c, 0, 0, ShimTask(chain, repeat=np_))
 
     def _drains_qkv(self, s: DitSeq, c: int, b0: int, nbr: int, *, passes: tuple[int, int], y: int, vt: int,
-                    vk: int, late: list[tuple[int, int, ShimTask]]) -> None:
+                    vk: int, ks: int, late: list[tuple[int, int, ShimTask]]) -> None:
         """``_drains`` of an Out.QKV into ``late`` as (start pass, column, task), which ``issue`` pushes before the
         first round of sends at or after the start pass, so that a push waiting for a queue entry or a BD waits only for
         passes whose sends are pushed: a task per run of Q's or K's passes (a round: four heads' chunks of band q ->
-        band b0 + q; a pass the next four heads), V^T's a task per run, or per pass where four heads' rows are past a
-        BD iteration's step (a round: four heads' chunks, a chunk's 8 d-bands -> those rows' key panels 2 (b0 + q) ..:
-        the heads' d-band rows one stride apart)."""
+        band b0 + q; a pass the next four heads; K's passes first their sums' round -> ks + its K pass's ROWS chunks),
+        V^T's a task per run, or per pass where four heads' rows are past a BD iteration's step (a round: four heads'
+        chunks, a chunk's 8 d-bands -> those rows' key panels 2 (b0 + q) ..: the heads' d-band rows one stride
+        apart)."""
         u, n, H = D.OCH // 4, self.heads // ROWS, self.heads
         pq = 2 * H * D.OCH  # (y's band)
         vd = vk // 8 * 144  # (a V^T d-band row)
@@ -600,9 +704,11 @@ class Gemm:
             kind, h0 = self.pass_head(0, p)
             e = min(passes[1], (kind + 1) * n)
             if kind < 2:
-                late.append((p, c, ShimTask([{"address": y + b0 * pq + (kind * H + h0) * D.OCH,
-                                              "nbytes": nbr * ROWS * D.OCH, "dims": (u, ROWS, u, pq // 4),
-                                              "iteration": (ROWS * u, e - p)}], repeat=e - p)))
+                sums = [{"address": ks + (p - n) * ROWS * D.OCH, "nbytes": ROWS * D.OCH,
+                         "iteration": (ROWS * u, e - p)}] if kind == 1 else []
+                late.append((p, c, ShimTask([*sums, {"address": y + b0 * pq + (kind * H + h0) * D.OCH,
+                                                     "nbytes": nbr * ROWS * D.OCH, "dims": (u, ROWS, u, pq // 4),
+                                                     "iteration": (ROWS * u, e - p)}], repeat=e - p)))
             else:
                 run = e - p if 2 * ROWS * vd <= 1 << 20 else 1
                 for q in range(p, e, run):
@@ -621,5 +727,5 @@ def nop(junk: int = 0) -> np.ndarray:
     return w.view(np.uint8)
 
 
-__all__ = ["Gemm", "Out", "Strip", "Wt", "from_panels", "from_xrows", "header", "nop", "panels", "plane", "strips",
-           "walks", "xplanes", "xrows"]
+__all__ = ["Gemm", "Out", "Strip", "Wt", "from_panels", "from_xrows", "header", "nop", "panels", "plane", "row_stats",
+           "set_row_stats", "strips", "walks", "xplanes", "xrows"]
