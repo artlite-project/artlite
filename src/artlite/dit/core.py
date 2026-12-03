@@ -39,10 +39,10 @@ A command is one B slot: the header words ``C_*`` (the core copies the first ``C
   row blocks, ``design.ATT_QP`` bytes apart) and a junk A object, the scratch (``design.ATT``: a pair's fp32 S, its P
   panels, l); O fp32 in the C tile, the rows' references -m bf16 in the workspace after the command words. Per block and
   pair: S = Q K^T (fp32), in the last block (A_MASKED) A_MASK's offsets (``attn.MASKED`` past the sequence) added, P =
-  kmath's chord2 of S - m as bfp16 blocks of 8 keys; where a vexp2(S - m) reaches 4 (and in each pass's first block)
-  the pair's references rise to the rows' maxima rounded to integers plus 1 (O and l times 2^(m - m'), exactly, on the
-  MMUL) and P is computed again; l += P's row sums, O += P V. Then per pair an output chunk: O / l as bfp16 panels
-  [d-block 16] [row block 2] (the o GEMM's A layout).
+  kmath's chord2 of S - m as bfp16 blocks of 8 keys; where a vexp2(S - m) reaches 2^ATT_T (and in each pass's first
+  block) the pair's references rise to the rows' maxima of bf16(S) rounded to integers plus 1 (O and l times 2^(m -
+  m'), exactly, on the MMUL) and P is computed again; l += P's row sums, O += P V. Then per pair an output chunk: O / l
+  as bfp16 panels [d-block 16] [row block 2] (the o GEMM's A layout).
 
 The C tile: bf16 [h 2][rb][block 4][cb 2][64] (h: the 16-channel block's parity, ``design.C_HALF`` bytes apart; a row
 block 1 KB), or fp32 of a 64-channel pass: [h 2][band][rb 2][block 4][cb 2][64] (h: the token half, its band pairs, a
@@ -76,6 +76,8 @@ A_MASK = ATTN.block("A_MASK", 32, at=32)
 NOP = CMD.kind("nop")
 N_JUNK = NOP.word("N_JUNK", at=1)
 PAGES = {K_GEMM: "gemm", K_ATTN: "attn"}  # (the page whose entry ``{P}_ext_<name>`` runs a command kind)
+ATT_T = 2  # (K_ATTN raises a pair's references where a vexp2(S - m) reaches 2^ATT_T: chord2's P is accurate to 1.2%
+# for |S - m| <= 2, ``kmath.exponent``)
 VEC_WORDS = 192  # (the pass's vectors in the workspace, after the command: bias, gate, factors, bf16 [3][128])
 WS_COL = CMD_WORDS + VEC_WORDS  # (the workspace word holding the core's column: the transaction writes it, ``seq``)
 
@@ -86,9 +88,11 @@ def consts() -> dict[str, int]:
 
 
 P = kernel_prefix("dit")  # (the kernels' names: ``kernel_source``)
-WINS = ("mac", "macl", "epi", "pass", "pass0", "passl", "gemm", "nomac", "attn", "ablk", "noatt")  # (pass0 / passl: a
-# tile's first / last pass, macl: the last pass's MAC calls; nomac: no MAC, an ablation; attn: an attention command,
-# ablk: its key blocks, noatt: the whole command without the blocks' arithmetic, an ablation)
+WINS = ("mac", "macl", "epi", "pass", "pass0", "passl", "gemm", "nomac", "attn", "ablk", "apair", "apre", "aout",
+        "noatt", "noraise")  # (pass0 / passl: a tile's first / last pass, macl: the last pass's MAC calls; nomac: no
+# MAC, an ablation; attn: an attention command, ablk: its key blocks, apair: a block's arithmetic (no lock waits), apre:
+# a pass's start to its first block's data, aout: its epilogue; noatt: the whole command without the blocks'
+# arithmetic, noraise: without raises after a pass's first block, ablations)
 
 _SRC = templating.load("artlite/dit/core.cc.jinja")
 
@@ -109,4 +113,4 @@ def source(*, win: str = "") -> str:
                        pager=paging.source(P, wake=d.L_WAKE, send=d.L_SEND, nslots=4), header=paging.header(),
                        lock_base=paging.LOCK_BASE, L_DONE=d.L_DONE, PAGES=PAGES,
                        OCH=d.OCH, M_BF16=d.M_BF16, C_HALF=d.C_HALF, AB=d.AB, R2=d.L1["r2"], WS_COL=WS_COL,
-                       ATT_P=d.ATT["p"], ATT_L=d.ATT["l"], ATT_QP=d.ATT_QP, ch2c=CHORD2_C, **consts())
+                       ATT_P=d.ATT["p"], ATT_L=d.ATT["l"], ATT_QP=d.ATT_QP, ATT_T=ATT_T, ch2c=CHORD2_C, **consts())

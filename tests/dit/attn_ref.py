@@ -1,14 +1,15 @@
 """CPU references of the DiT attention (``artlite.dit.attn``): ``exact`` (softmax in base 2 of the scores, float64) and
 ``emulate``, the cores' arithmetic (``core``'s K_ATTN) on the bfp16 operands: per key block of 64 the scores in fp32
 (the MMUL's exact 8-term dots added in d-step order on the accumulators' adder, ``kmath_sim.add``), the last block's
-masked keys, the rows' integer references m (raised per pair of row blocks when a vexp2(s - m) reaches 4, and in each
-pass's first block, to the rows' maxima rounded plus 1), P = kmath's chord2 of s - m as bfp16 blocks of 8 keys, l +=
-P's row sums, O += P V (fp32, O and l times 2^(m - m') at a raise), then O / l as bfp16 (1 / l from a correctly rounded
-inverse: the NPU's ``aie::inv`` is within an fp32 ULP of it)."""
+masked keys, the rows' integer references m (raised per pair of row blocks when a vexp2(s - m) reaches 2^``core.ATT_T``,
+and in each pass's first block, to the rows' maxima of bf16(s) rounded plus 1), P = kmath's chord2 of s - m as bfp16
+blocks of 8 keys, l += P's row sums, O += P V (fp32, O and l times 2^(m - m') at a raise), then O / l as bfp16 (1 / l
+from a correctly rounded inverse: the NPU's ``aie::inv`` is within an fp32 ULP of it)."""
 
 import numpy as np
 
 from artlite.dit import attn as A
+from artlite.dit import core
 from artlite.operators import bfp16
 from artlite.operators.kmath.exponent import CHORD2_C
 
@@ -68,10 +69,10 @@ def emulate(q: np.ndarray, k: np.ndarray, v: np.ndarray, S: int) -> np.ndarray:
         if b == nkb - 1 and S % A.KB:
             s = ks.mac(s, mask[None, :], 1.0)
         p, e1 = _p(s, bias)
-        raised = np.ones(len(pairs), bool) if b == 0 else (e1.reshape(len(pairs), -1) >= 4).any(1)
+        raised = np.ones(len(pairs), bool) if b == 0 else (e1.reshape(len(pairs), -1) >= 2 ** core.ATT_T).any(1)
         rows = pairs[raised].reshape(-1)
         if len(rows):
-            t = ks.add(s[rows].max(1), BIG)
+            t = ks.add(ks.bf16(s[rows]).max(1), BIG)
             cand = ks.bf16(ks.add(BIG - 1, -t))
             if b == 0:
                 bias[rows] = cand
