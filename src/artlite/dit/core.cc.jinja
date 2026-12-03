@@ -406,6 +406,32 @@ __attribute__((noinline)) void {{ p }}_rstd({{ p }}_st &s, float *__restrict rec
   {{ p }}_junk(s, 1);
 }
 
+namespace {
+// a row block of _pro: its two halves' sub-blocks j (8 each, in order: block j / 2, cb j % 2) in place (xi = xo: each
+// step reads its sub-blocks before it writes them; the parameters distinct, so that the stores and the next steps'
+// loads are independent), v of half 0 at w (channels 32 block + 8 cb ..; half 1's 16 further)
+[[clang::always_inline]] inline void {{ p }}_pro8(const bfloat16 *__restrict xi0, const bfloat16 *__restrict xi1,
+                                               bfloat16 *__restrict xo0, bfloat16 *__restrict xo1,
+                                               const float *__restrict w, aie::vector<bfloat16, 64> rh,
+                                               aie::vector<bfloat16, 64> rl) {
+  int cw = 0;
+  AIE_PREPARE_FOR_POSTPIPELINING
+  AIE_LOOP_MIN_ITERATION_COUNT(8)
+  for (int j = 0; j < 8; j++) {
+    const aie::vector<float, 64> v0 = aie::load_v<8>(w).template grow_replicate<64>();
+    const aie::vector<float, 64> v1 = aie::load_v<8>(w + 16).template grow_replicate<64>();
+    const aie::vector<bfloat16, 64> x0 = aie::load_v<64>(xi0), x1 = aie::load_v<64>(xi1);
+    aie::store_v(xo0, aie::add(aie::mac(aie::mul(x0, rh), x0, rl), v0).template to_vector<bfloat16>());
+    aie::store_v(xo1, aie::add(aie::mac(aie::mul(x1, rh), x1, rl), v1).template to_vector<bfloat16>());
+    xi0 += 64;
+    xi1 += 64;
+    xo0 += 64;
+    xo1 += 64;
+    w = add_2d_ptr(w, 24, 1, cw, 8);
+  }
+}
+}  // namespace
+
 // C_NORM's prologue of a bf16 C tile (nrb row blocks): C := bf16(r C + v), r the token's 1 / rms (rec), v the
 // channel's fp32 vector (the header's fourth): r C as al::mulff's products with r's bf16 parts, then v on the adder
 // (sub-block k: half k / 8, block (k / 2) % 4, cb k % 2: channels 32 block + 16 half + 8 cb ..)
@@ -416,16 +442,7 @@ __attribute__((noinline)) void {{ p }}_pro(bfloat16 *__restrict c, const float *
     aie::vector<bfloat16, 64> rh, rl;
     al::split2<64>(al::bcast8(aie::load_v<8>(rec + 8 * rb)), rh, rl);
     bfloat16 *q = c + 512 * rb;
-    const float *w = v;
-    dims_3d_t wq = dims_3d_from_steps(2, 64, 4, 128, {{ p }}_HB), wv = dims_3d_from_steps(2, 8, 4, 32, 16);
-    AIE_LOOP_MIN_ITERATION_COUNT(16)
-    for (int k = 0; k < 16; k++) {
-      const aie::vector<float, 64> vr = aie::load_v<8>(w).template grow_replicate<64>();
-      const aie::vector<bfloat16, 64> x = aie::load_v<64>(q);
-      aie::store_v(q, aie::add(aie::mac(aie::mul(x, rh), x, rl), vr).template to_vector<bfloat16>());
-      q = add_3d_ptr(q, wq);
-      w = add_3d_ptr(w, wv);
-    }
+    {{ p }}_pro8(q, q + {{ p }}_HB, q, q + {{ p }}_HB, v, rh, rl);
   }
 }
 

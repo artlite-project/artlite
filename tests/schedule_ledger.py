@@ -15,14 +15,14 @@ Rows, one JSON object per line, sorted; a function or core row lists the apps it
   its scalar constructor arguments (``kernel_source``'s section header; a single operator's translation unit: the
   operator's ``kernel_detail``), the id a digest of both;
 - a function, ``{"fn", "in", "apps", "cycles", "upper", "min", "bytes", "stack", "calls", "loops"}``: its name without
-  the content hash (demangled), the section that defines it (a helper several sections use: the first one),
-  measure_ii's cycles of a call (``Cycles``, callees included: the longest likely path; ``upper``: an upper bound, other
-  likely paths cost less or a loop may exit early; ``min``: the shortest path), code bytes, stack,
-  calls per call of the functions it calls (by key; null: a trip count unknown) and its loops in tree order (``at``: the
-  item its line is in and the line within it, "<name>+N", or a header's file:line (a helper added to ``kernel_lib.h``
-  goes at its end: lines inserted above others move every app's rows); ``parent``: the enclosing loop's
-  index, -1 at the top; sched, II, NS; ``bound``: a one-block loop's resource bound, its busiest issue slot or port;
-  ``iters``: iterations per entry; ``spills``: spill and reload instructions; ``bytes``: its body's);
+  the content hash (demangled; an overload's with its parameter list), the section that defines it (a helper several
+  sections use: the first one), measure_ii's cycles of a call (``Cycles``, callees included: the longest likely path;
+  ``upper``: an upper bound, other likely paths cost less or a loop may exit early; ``min``: the shortest path), code
+  bytes, stack, calls per call of the functions it calls (by key; null: a trip count unknown) and its loops in tree
+  order (``at``: the item its line is in and the line within it, "<name>+N", or a header's file:line (a helper added
+  to ``kernel_lib.h`` goes at its end: lines inserted above others move every app's rows); ``parent``: the enclosing
+  loop's index, -1 at the top; sched, II, NS; ``bound``: a one-block loop's resource bound, its busiest issue slot or
+  port; ``iters``: iterations per entry; ``spills``: spill and reload instructions; ``bytes``: its body's);
 - a core row, ``{"core", "design", "entry", "apps", "bytes"}``: the most program memory a core of that row takes in a
   design entry (a fused ELF's operator; ``design`` "": an operator's own design), a paged core's slot and largest page
   included.
@@ -69,7 +69,7 @@ import pytest
 from artlite import cache, parallel_compile
 from artlite.elf_parser import SHF_EXECINSTR, read_object
 from artlite.measure_ii import call_cycles, count_slots, measure
-from artlite.measure_ii.demangle import demangle_short
+from artlite.measure_ii.demangle import demangle, demangle_short
 from artlite.measure_ii.report import KernelReport, LoopReport, tree_order
 from artlite.operators import build, kernel_source, toolchain
 from artlite.operators.fused.elf import FusedElf
@@ -373,6 +373,13 @@ def _units(b: AppBuild) -> tuple[list[_Unit], list[tuple[str, str, str]], dict[K
     return units, secs, cores
 
 
+def _overload(sym: str, short: str) -> str:
+    """An overloaded function's name with its parameter list (``f(float*, int)``)."""
+    full = demangle(sym).replace("(anonymous namespace)::", "")
+    at = full.find(f"{short}(")
+    return short + full[at + len(short):] if at >= 0 else sym
+
+
 def _app_rows(units: list[_Unit], results: list[dict]) -> tuple[dict[str, tuple[str, str]], dict[Key, dict]]:
     """The function rows of an app's measured translation units, and their sections."""
     secs: dict[str, tuple[str, str]] = {}
@@ -388,9 +395,11 @@ def _app_rows(units: list[_Unit], results: list[dict]) -> tuple[dict[str, tuple[
             ids.append(sid)
         none_id = section_id("", "")
         sym = {}  # asm symbol -> (section id, name, hashed name)
+        clash = Counter(fn["short"] for fn in res["functions"])
         for fn in res["functions"]:
             sid = ids[fn["section"]] if fn["section"] is not None else none_id
-            sym[fn["sym"]] = (sid, _HASH.sub("", fn["short"]), fn["short"])
+            short = fn["short"] if clash[fn["short"]] == 1 else _overload(fn["sym"], fn["short"])
+            sym[fn["sym"]] = (sid, _HASH.sub("", short), short)
         for fn in res["functions"]:
             sid, name, hashed = sym[fn["sym"]]
             calls = sorted([[*sym[c][:2], n] if c in sym else ["", c, n] for c, n in fn["calls"].items()],
