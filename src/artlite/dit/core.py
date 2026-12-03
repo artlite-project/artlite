@@ -46,9 +46,9 @@ A command is one B slot: the header words ``C_*`` (the core copies the first ``C
     sub-blocks' transposes as bfp16 chunks, a band a chunk [d-band 8][key panel 2][half 2] (blocks of 8 tokens a
     channel: ``attn``'s V^T panels);
   - ``O_SITU`` (the gate / up projection): the pass's 128 channels 64 hidden channels' up (the C tile's even 16-channel
-    blocks) and gate (the odd ones), h = situ(gate, up) (``kmath.situ``'s bf16 form) as the down projection's bfp16
-    panels, two bands a chunk, each [k-step 8][half 2] (k-step 2 block + cb: hidden channel 64 g + 16 block + 8 cb, g
-    the pass's index over the core rows).
+    blocks) and gate (the odd ones), h = situ(gate, up) (``kmath.situ``'s two-pass bf16 form) as the down
+    projection's bfp16 panels, two bands a chunk, each [k-step 8][half 2] (k-step 2 block + cb: hidden channel 64 g +
+    16 block + 8 cb, g the pass's index over the core rows).
 
 - ``K_ATTN``: A_NPASS executions of an attention (``attn``: a pass of one head, the core's 48 queries) over A_NKB key
   blocks of 64. A_ROLE 0 (core rows 0, 2): the core's B slots hold the key blocks; 1 (rows 1, 3): the V^T blocks; each
@@ -75,6 +75,7 @@ import functools
 from ..gemm.mac import render_mac
 from ..operators import paging, templating
 from ..operators.kernel_source import kernel_prefix
+from ..operators.kmath import SITU_TABLE
 from ..operators.kmath.exponent import CHORD2_C
 from ..operators.words import WordMap
 
@@ -108,6 +109,7 @@ ATT_T = 8  # (K_ATTN raises a pair's references where a vexp2(S - m) reaches 2^A
 # accurate as with a threshold of 2 (1.2%); a raise (~1200 cycles, which the other cores of its key blocks wait for)
 # comes in 0.2% of a pair's blocks instead of 11% (random scores))
 VEC_WORDS = 320  # (the pass's vectors in the workspace, after the command: bf16 [3][128], fp32 [128])
+assert 2 * SITU_TABLE <= 4 * VEC_WORDS  # (O_SITU's table over the pass's vectors, read by then)
 WS_COL = CMD_WORDS + VEC_WORDS  # (the workspace word holding the core's column: the transaction writes it, ``seq``)
 
 

@@ -21,6 +21,11 @@ ATANH_C = tuple(np.float32(1) / np.float32(k) for k in (11, 9, 7, 5, 3, 1))  # a
 SITU_BF16 = 5.3e-2
 SITU_TANH = ((0.9999956894384776, 0.12302230986947059, 0.002277031900786566, 3.930214770282807e-06),
              (0.45634080054768666, 0.021072380027093683, 0.0001423555092368685), 7.0)
+# kmath.situ(64, prec="bf16")'s tanh: x P(x^2) / Q(x^2), P = p0 + p1 x^2, Q = 1 + q1 x^2 + q2 x^4, x clamped to 5 (tanh(5) =
+# 1 - 9e-5): a minimax fit within 2e-3 of tanh, under the bf16 chain's rounding (SITU_TANH's degrees in the same chain: as
+# accurate)
+SITU_TANH12 = ((0.9990767061630178, 0.07924755394769278), (0.40918811390551524, 0.005924604625144991), 5.0)
+SITU_TABLE = 13 * 32  # (kmath.situ(64, prec="bf16")'s constants: bf16 elements of the caller's table)
 
 
 def _local(fn: Fn) -> str:
@@ -188,6 +193,18 @@ def situ_coefficients(linear_beta: float) -> np.ndarray:
     return np.array(out, np.float32)
 
 
+def situ_table(linear_beta: float) -> np.ndarray:
+    """kmath.situ(64, prec="bf16")'s constants, each a bf16 value (as fp32): per term (tanh(g / 4), tanh(u / lb):
+    ``SITU_TANH12`` on the unscaled input, the second's P times 2 lb) [clamp, -clamp, p0, p1, q1, q2], the first's then 1
+    (13: the table's 32-lane vectors in order)."""
+    (p0, p1), (q1, q2), x = SITU_TANH12
+    out = []
+    for b, m in ((4.0, 1.0), (linear_beta, 2 * linear_beta)):
+        out += [x * b, -x * b, m * p0 / b, m * p1 / b ** 3, q1 / b ** 2, q2 / b ** 4] + ([1.0] if b == 4.0 else [])
+    v = np.array(out, np.float32).view(np.uint32).astype(np.uint64)
+    return (((v + 0x7FFF + ((v >> 16) & 1)) >> 16) << 16).astype(np.uint32).view(np.float32)
+
+
 def situ(lanes: int = 16, *, beta: float, linear_beta: float, unroll: bool = False, inline: bool = False,
          prec: str = "fp32") -> Fn:
     """situ(g, u) = b tanh(g / b) sigmoid(g) lb tanh(u / lb) (b = ``beta``, lb = ``linear_beta``: Inkling's experts'
@@ -199,11 +216,21 @@ def situ(lanes: int = 16, *, beta: float, linear_beta: float, unroll: bool = Fal
     chain: 15% more code and 2.2 KB of stack under a decode main core's collect.) ``prec`` "bf16": the same form in bf16
     arithmetic on two bf16 vectors of 32 (a vector function of g and u: ``arg`` "bfpair"; the prefill's gate / up
     epilogue, where fp32's ~33 cycles a value took 2/3 of a pass; not inlined there: the coefficients' broadcasts held
-    across the pass's loop spill), within SITU_BF16 of max(|situ|, 1)."""
+    across the pass's loop spill), within SITU_BF16 of max(|situ|, 1). ``lanes`` 64 with "bf16": as accurate in two
+    pipelined passes over arrays, 64 values a step (``composite.situ_nd.cc.jinja``: the parts ``_table``, ``_nd``,
+    ``_q``; ~1 cycle a value, the 32-lane vector function ~5)."""
     check("beta", beta, (4.0,))
     check("prec", prec, ("fp32", "bf16"))
     tag = f"{linear_beta:g}".replace(".", "p")
     c = situ_coefficients(linear_beta)
+    if prec == "bf16" and lanes == 64:
+        check("unroll", unroll, (False,))
+        check("inline", inline, (False,))
+        return make(f"situ64_{tag}", "composite.situ_nd.cc.jinja", inline=True, lanes=lanes, arg="bfpair",
+                    ret="accum", func="situ", params={"beta": beta, "linear_beta": linear_beta, "prec": prec},
+                    domain=(-1e4, 1e4), valid=(-3e38, 3e38), rel=SITU_BF16, floor=1.0,
+                    variables={"lb": f"{linear_beta:g}", "x": f"{SITU_TANH12[2]:g}", "table": SITU_TABLE,
+                               "c": [f"{v:.9e}f" for v in situ_table(linear_beta)], "bound": bound(None, SITU_BF16)})
     if prec == "bf16":
         check("lanes", lanes, (32,))
         check("unroll", unroll, (False,))

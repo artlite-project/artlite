@@ -1,6 +1,6 @@
 {{ macb }}
 {{ macf }}
-{% set situ_f = km.situ(32, beta=4.0, linear_beta=SITU_LB, prec="bf16") %}
+{% set situ_f = km.situ(64, beta=4.0, linear_beta=SITU_LB, prec="bf16") %}
 {{ situ_f.src }}
 
 struct {{ p }}_st {  // the static chains' positions (A, B slots, output slots)
@@ -451,10 +451,16 @@ __attribute__((noinline)) void {{ p }}_pro(float *__restrict c, const float *__r
   }
 }
 
-// O_SITU (``core``): per two bands an output chunk of the bfp16 panels of h = situ(gate, up), each band [k-step 8][half
-// 2] (k-step 2 block + cb: the sub-block pair (0, block, cb) up, (1, block, cb) gate of the half's row block)
-__attribute__((noinline)) void {{ p }}_out_situ({{ p }}_st &s, bfloat16 *__restrict c, int nbr, int z) {
+// O_SITU (``core``): h = situ(gate, up) (kmath.situ's two-pass bf16 form; its table in t, the pass's vectors, read by
+// then) as per two bands an output chunk of bfp16 panels, each band [k-step 8][half 2] (k-step 2 block + cb: the
+// sub-block pair (0, block, cb) up, (1, block, cb) gate of the half's row block): N over the gates and D over the ups of
+// all bands first (in place: each band's 1024 values in each half in order), then the chunks' N / D in panel order
+__attribute__((noinline)) void {{ p }}_out_situ({{ p }}_st &s, bfloat16 *__restrict c, int nbr, int z,
+                                            bfloat16 *__restrict t) {
   aie::set_rounding(aie::rounding_mode::conv_even);
+  {{ situ_f }}_table(t);
+  {{ situ_f }}_nd<64>(c + {{ p }}_HB, c, c + {{ p }}_HB, c, 16 * nbr, t);
+  const aie::accum<accfloat, 64> one(aie::broadcast<float, 64>(1.0f));
   for (int q = 0; q < nbr; q += 2) {
     int32_t *o = {{ p }}_take_o(s);
     aie::block_vector_output_buffer_stream<bfp16ebs8, 64> out((bfp16ebs8 *)o);
@@ -464,11 +470,8 @@ __attribute__((noinline)) void {{ p }}_out_situ({{ p }}_st &s, bfloat16 *__restr
       for (int k = 0; k < 8; k++) {
 #pragma unroll
         for (int hf = 0; hf < 2; hf++) {
-          const bfloat16 *u = pb + 512 * hf + 128 * (k >> 1) + 64 * (k & 1);
-          const aie::vector<bfloat16, 64> uu = aie::load_v<64>(u), gg = aie::load_v<64>(u + {{ p }}_HB);
-          const aie::vector<bfloat16, 64> h = aie::concat({{ situ_f }}(gg.template extract<32>(0), uu.template extract<32>(0)),
-                                                          {{ situ_f }}(gg.template extract<32>(1), uu.template extract<32>(1)));
-          out << aie::accum<accfloat, 64>(h).template to_vector<bfp16ebs8>();
+          const bfloat16 *d = pb + 512 * hf + 128 * (k >> 1) + 64 * (k & 1);
+          out << {{ situ_f }}_q(aie::load_v<64>(d + {{ p }}_HB), aie::load_v<64>(d), one).template to_vector<bfp16ebs8>();
         }
       }
     }
@@ -708,7 +711,7 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, int32_t *cb,
     if constexpr (E == 2) {
       {{ p }}_out_qkv(s, cbf, nbr, vec, ws[{{ C_NKR }}], kpo, akt, z);
     } else if constexpr (E == 3) {
-      {{ p }}_out_situ(s, cbf, nbr, z);
+      {{ p }}_out_situ(s, cbf, nbr, z, (bfloat16 *)vec);
     } else if (f32) {
       if (om == {{ O_BF16 }})
         {{ p }}_out_bf16n(s, cf, nbr, z);

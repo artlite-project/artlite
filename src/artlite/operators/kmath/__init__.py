@@ -30,7 +30,9 @@ from .acttable import GELU, GELU_ERF, SIGMOID, SILU, TABLES, ActTable, bf16_valu
 from .composite import (
     ATANH_C,
     EXPM1_C,
+    SITU_TABLE,
     SITU_TANH,
+    SITU_TANH12,
     exp,
     expm1,
     expneg,
@@ -38,6 +40,7 @@ from .composite import (
     silu,
     situ,
     situ_coefficients,
+    situ_table,
     softplus,
     tanh,
 )
@@ -51,7 +54,8 @@ from .softmax import p_pass1, p_pass2
 
 __all__ = [
     "ACC_C", "ACC_Q", "ATANH_C", "CHORD2_C", "CHORD2_SCALE", "CUBIC", "EXPM1_C", "GELU", "GELU_ERF", "KM", "LANES", "LN2",
-    "SIGMOID", "SILU", "SITU_TANH", "TABLES", "TAYLOR", "ActTable", "Fn", "act", "bf16_values", "exp", "exp2", "expm1",
-    "expneg", "p_pass1", "p_pass2", "recip", "rms_norm", "rope", "rotate", "sigmoid", "silu", "silu64", "silu_tanh",
-    "situ", "situ_coefficients", "softplus", "table_pass", "tanh",
+    "SIGMOID", "SILU", "SITU_TABLE", "SITU_TANH", "SITU_TANH12", "TABLES", "TAYLOR", "ActTable", "Fn", "act",
+    "bf16_values", "exp", "exp2", "expm1", "expneg", "p_pass1", "p_pass2", "recip", "rms_norm", "rope", "rotate",
+    "sigmoid", "silu", "silu64", "silu_tanh", "situ", "situ_coefficients", "situ_table", "softplus", "table_pass",
+    "tanh",
 ]

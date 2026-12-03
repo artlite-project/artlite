@@ -49,6 +49,7 @@ CASES = {  # id: the function and its arguments
     "situ": ("situ", {"lanes": 16, "beta": 4.0, "linear_beta": 25.0}),
     "situ-u": ("situ", {"lanes": 16, "beta": 4.0, "linear_beta": 25.0, "unroll": True}),
     "situ-bf16": ("situ", {"lanes": 32, "beta": 4.0, "linear_beta": 25.0, "prec": "bf16"}),
+    "situ-bf16-64": ("situ", {"lanes": 64, "beta": 4.0, "linear_beta": 25.0, "prec": "bf16"}),
 }
 
 EDGES = np.float32([-np.inf, -1e30, -4e6, -32000, -16384, -1000, -200, -127.5, -127.25, -127, -126.9, -126.5, -126.1, 0, 100,
@@ -100,6 +101,7 @@ def _contracts() -> list[kmath.Fn]:
         fns += [kmath.act(t, table_arg=True, walk=(2, 128))]
     fns += [kmath.situ(beta=4.0, linear_beta=25.0, unroll=u, inline=i) for u, i in itertools.product((False, True), (False, True))]
     fns += [kmath.situ(32, beta=4.0, linear_beta=25.0, prec="bf16", inline=i) for i in (False, True)]
+    fns += [kmath.situ(64, beta=4.0, linear_beta=25.0, prec="bf16")]
     return fns + [kmath.table_pass(kmath.SILU, table_arg=True, n=640), kmath.silu_tanh(walk=(2, 128)),
                   kmath.act(kmath.SILU, table_arg=True, n=640, scale=2, clamp=16.0, walk=(10, 640))]
 

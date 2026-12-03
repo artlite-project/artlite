@@ -423,8 +423,31 @@ def rope(fn: kmath.Fn, row: np.ndarray, cs: np.ndarray, rot: int | None = None, 
     return out
 
 
+def situ_nd(fn: kmath.Fn, g: np.ndarray, u: np.ndarray) -> np.ndarray:
+    """``kmath.situ(64, prec="bf16")``'s results (fp32) for bf16 g and u: its two passes."""
+    k = kmath.situ_table(fn.params["linear_beta"]).astype(np.float32)
+    terms = []
+    for v, (c, cn, p0, p1, q1, q2) in ((g, k[0:6]), (u, k[7:13])):
+        x = np.maximum(np.minimum(bf16(v), c), cn)
+        z = bf16(mul(x, x))
+        P, Q = bf16(mac(p0, p1, z)), bf16(mac(q1, q2, z))
+        terms.append((bf16(mul(x, P)), bf16(mac(np.float32(1), Q, z))))
+    (ng, dg), (nu, du) = terms
+    a = bf16(add(ng, dg))
+    q = bf16(mac(mul(ng, ng), dg, dg))
+    N = bf16(mul(bf16(mul(bf16(mul(a, a)), ng)), nu))
+    D = bf16(mul(bf16(mul(q, dg)), du))
+    bits = (0x7EF3 - D.astype(bfloat16).view(np.uint16).astype(np.int32)) & 0xFFFF
+    r = bits.astype(np.uint16).view(bfloat16).astype(np.float32)
+    e = bf16(mac(np.float32(1), -D, r))
+    h = bf16(mul(N, r))
+    return mac(h, h, bf16(mac(e, e, e)))
+
+
 def situ_bf16(fn: kmath.Fn, g: np.ndarray, u: np.ndarray) -> np.ndarray:
-    """``kmath.situ(prec="bf16")``'s results for bf16 g and u."""
+    """``kmath.situ(prec="bf16")``'s results for bf16 g and u (64 lanes: ``situ_nd``)."""
+    if fn.lanes == 64:
+        return situ_nd(fn, g, u)
     k = kmath.situ_coefficients(fn.params["linear_beta"])
     terms = []
     for j, v in enumerate((g, u)):

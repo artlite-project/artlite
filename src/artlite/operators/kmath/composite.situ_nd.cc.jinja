@@ -1,0 +1,102 @@
+// situ(g, u) = 4 tanh(g / 4) sigmoid(g) lb tanh(u / lb) (lb = {{ lb }}: kmath.situ) of bf16 g and u in bf16 arithmetic,
+// 64 lanes a step, in two passes: {{ name }}_nd (g, u) -> (N, D) in place, then {{ name }}_q(N, D) = N / D, an fp32
+// accumulator; {{ bound }} of max(|situ|, 1). With s = tanh(g / 4), t = tanh(u / lb): situ = 2 lb s (1 + s)^2 / (1 + s^2) t,
+// each tanh n / d = x P(x^2) / Q(x^2) of x clamped to {{ x }} times its scale (kmath.SITU_TANH12: P = p0 + p1 x^2,
+// Q = 1 + q1 x^2 + q2 x^4; the scale and t's 2 lb in the coefficients), so N = (ng + dg)^2 ng nu, D = (ng^2 + dg^2) dg du
+// (>= 1); N / D = h (1 + e + e^2), h = N r, e = 1 - D r, r from D's bf16 bits (within 5%: e^3 under 1.3e-4).
+// The constants are {{ name }}_table's 13 vectors of 32 lanes ({{ table }} bf16 of the caller's L1), loaded in each step
+// at an address the compiler cannot hoist (t + 32 (j >> 30) = t): held in x registers across the loop they leave the
+// chain too few (II 50 per 32 values). One pass of the whole chain does not pipeline: each 32- or 64-lane product takes a
+// 2048-bit accumulator, of which there are 5, and the post-pipeliner renames none (_nd: II ~52 per 64 values; _q: ~12
+// per 64 inside its caller's loop).
+
+// the constants: [clamp, -clamp, p0, p1, q1, q2] of g's term, 1, the same of u's term (kmath.situ_table)
+[[clang::always_inline]] inline void {{ name }}_table(bfloat16 *__restrict t)
+{
+{% for v in c %}
+    aie::store_v(t + {{ 32 * loop.index0 }}, aie::broadcast<bfloat16, 32>({{ v }}));
+{% endfor %}
+}
+
+// constant k of a term's constants at c, 64 lanes
+[[clang::always_inline]] inline aie::vector<bfloat16, 64> {{ name }}_c(const bfloat16 *c, int k)
+{
+    const aie::vector<bfloat16, 32> v = aie::load_v<32>(c + 32 * k);
+    return aie::concat(v, v);
+}
+
+[[clang::always_inline]] inline aie::vector<bfloat16, 64> {{ name }}_b(aie::accum<accfloat, 64> a)
+{
+    return a.template to_vector<bfloat16>();
+}
+
+// n, d of the term of v (its constants at c, 1 at one)
+[[clang::always_inline]] inline void {{ name }}_term(aie::vector<bfloat16, 64> v, const bfloat16 *c, const bfloat16 *one,
+                                                   aie::vector<bfloat16, 64> &n, aie::vector<bfloat16, 64> &d)
+{
+    using A = aie::accum<accfloat, 64>;
+    const aie::vector<bfloat16, 64> x = aie::max(aie::min(v, {{ name }}_c(c, 0)), {{ name }}_c(c, 1));
+    const aie::vector<bfloat16, 64> z = {{ name }}_b(aie::mul(x, x));
+    const aie::vector<bfloat16, 64> P = {{ name }}_b(aie::mac(A({{ name }}_c(c, 2)), {{ name }}_c(c, 3), z));
+    const aie::vector<bfloat16, 64> Q = {{ name }}_b(aie::mac(A({{ name }}_c(c, 4)), {{ name }}_c(c, 5), z));
+    d = {{ name }}_b(aie::mac(A({{ name }}_c(one, 0)), Q, z));
+    n = {{ name }}_b(aie::mul(x, P));
+}
+
+// N, D of 64 values of g and u
+[[clang::always_inline]] inline void {{ name }}_nd1(aie::vector<bfloat16, 64> g, aie::vector<bfloat16, 64> u,
+                                                  const bfloat16 *t, aie::vector<bfloat16, 64> &N,
+                                                  aie::vector<bfloat16, 64> &D)
+{
+    aie::vector<bfloat16, 64> ng, dg, nu, du;
+    {{ name }}_term(g, t, t + 192, ng, dg);
+    {{ name }}_term(u, t + 224, t + 192, nu, du);
+    const aie::vector<bfloat16, 64> a = {{ name }}_b(aie::add(aie::accum<accfloat, 64>(ng), dg));
+    const aie::vector<bfloat16, 64> q = {{ name }}_b(aie::mac(aie::mul(ng, ng), dg, dg));
+    const aie::vector<bfloat16, 64> a2 = {{ name }}_b(aie::mul(a, a));
+    N = {{ name }}_b(aie::mul({{ name }}_b(aie::mul(a2, ng)), nu));
+    D = {{ name }}_b(aie::mul({{ name }}_b(aie::mul(q, dg)), du));
+}
+
+// pass 1: n >= 8 steps of 64 values of g and u (S apart) into N over g, D over u (g_w = g, u_w = u: each step reads its
+// values before it writes them; the parameters distinct, so that the stores and the next steps' loads are independent;
+// n: at least the schedule's stages)
+template <int S>
+[[clang::always_inline]] inline void {{ name }}_nd(const bfloat16 *__restrict g, const bfloat16 *__restrict u,
+                                                 bfloat16 *__restrict g_w, bfloat16 *__restrict u_w, int n,
+                                                 const bfloat16 *__restrict t)
+{
+    AIE_PREPARE_FOR_POSTPIPELINING
+    AIE_LOOP_MIN_ITERATION_COUNT(8)
+    for (int j = 0; j < n; j++) {
+        aie::vector<bfloat16, 64> N, D;
+        {{ name }}_nd1(aie::load_v<64>(g), aie::load_v<64>(u), t + 32 * (j >> 30), N, D);
+        aie::store_v(g_w, N);
+        aie::store_v(u_w, D);
+        g += S;
+        u += S;
+        g_w += S;
+        u_w += S;
+    }
+}
+
+// pass 2: N / D of 64 values (one: the accumulator of 1s, the caller's loop's)
+[[clang::always_inline]] inline aie::accum<accfloat, 64> {{ name }}_q(aie::vector<bfloat16, 64> N, aie::vector<bfloat16, 64> D,
+                                                                  aie::accum<accfloat, 64> one)
+{
+    using A = aie::accum<accfloat, 64>;
+    const aie::vector<bfloat16, 64> r =
+        aie::sub(aie::broadcast<int16_t, 64>(0x7EF3), D.template cast_to<int16_t>()).template cast_to<bfloat16>();
+    const aie::vector<bfloat16, 64> e = {{ name }}_b(aie::msc(one, D, r));
+    const aie::vector<bfloat16, 64> h = {{ name }}_b(aie::mul(N, r));
+    const aie::vector<bfloat16, 64> s = {{ name }}_b(aie::mac(A(e), e, e));
+    return aie::mac(A(h), h, s);
+}
+
+// situ of 64 values (the two passes' steps, not pipelined; the table at t)
+{{ attr }} aie::accum<accfloat, 64> {{ name }}(aie::vector<bfloat16, 64> g, aie::vector<bfloat16, 64> u, const bfloat16 *t)
+{
+    aie::vector<bfloat16, 64> N, D;
+    {{ name }}_nd1(g, u, t, N, D);
+    return {{ name }}_q(N, D, aie::accum<accfloat, 64>({{ name }}_c(t + 192, 0)));
+}

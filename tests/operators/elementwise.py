@@ -362,6 +362,24 @@ void {{ name }}(float *__restrict input, float *__restrict output)
         aie::store_v(output + j, aie::load_v<{{ fn.lanes }}>(input + j));
     {{ fn }}(output, input + {{ ts // 2 }}, {{ ts // 2 }});
 }
+{% elif fn.arg == "bfpair" and fn.lanes == 64 %}
+extern "C"
+void {{ name }}(float *__restrict input, float *__restrict output)
+{  // (a tile as for the 32-lane form; its pairs 512 at a time: as bf16 into g, u, the two passes, the results as fp32)
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    alignas(64) bfloat16 g[512], u[512], t[{{ table }}];
+    {{ fn }}_table(t);
+    const aie::accum<accfloat, 64> one({{ fn }}_c(t + 192, 0));
+    for (int i = 0; i < {{ ts // 2 }}; i += 512) {
+        for (int j = 0; j < 512; j += 32) {
+            aie::store_v(g + j, aie::accum<accfloat, 32>(aie::load_v<32>(input + i + j)).template to_vector<bfloat16>());
+            aie::store_v(u + j, aie::accum<accfloat, 32>(aie::load_v<32>(input + {{ ts // 2 }} + i + j)).template to_vector<bfloat16>());
+        }
+        {{ fn }}_nd<64>(g, u, g, u, 8, t);
+        for (int j = 0; j < 512; j += 64)
+            aie::store_v(output + i + j, {{ fn }}_q(aie::load_v<64>(g + j), aie::load_v<64>(u + j), one).template to_vector<float>());
+    }
+}
 {% elif fn.arg == "bfpair" %}
 extern "C"
 void {{ name }}(float *__restrict input, float *__restrict output)
@@ -420,7 +438,7 @@ class KmOperator(StreamOperator):
         return 0x2000 if self.fn.params.get("f32") else 0x1000  # (softplus inlined: 3.4 KB; f32: x and t in the frame)
 
     def get_kernel_src(self) -> str:
-        return _KM.render(fn=self.fn, name=self.kernel_name, ts=self.tile)
+        return _KM.render(fn=self.fn, name=self.kernel_name, ts=self.tile, table=kmath.SITU_TABLE)
 
 
 _ROT = JINJA_ENV.from_string(r"""

@@ -31,7 +31,7 @@ SHAPES = {
     "lora": {"M": 8320, "K": 3200, "N": 9216, "out": "bfp16"},
     "one-band": {"M": 100, "K": 128, "N": 512, "f32": True}, "one-k-tile": {"M": 256, "K": 64, "N": 512},
 }
-SITU = kmath.situ(32, beta=4.0, linear_beta=K.SITU_LB, prec="bf16")
+SITU = kmath.situ(64, beta=4.0, linear_beta=K.SITU_LB, prec="bf16")
 
 
 def bf(x: np.ndarray) -> np.ndarray:

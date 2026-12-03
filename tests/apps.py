@@ -6,8 +6,8 @@ inputs, the 27B's also with its base model's DFlash2 drafter; Qwen3.6-35B-A3B (a
 MTP drafter file, the app's default: the design runs the drafter's formats too; Qwen3.8 27B on its design of 8 slots
 with its MTP block and with its DFlash2 drafter; the dense Qwen3.5 / 3.6 files' models of several sequences (-np8);
 LFM3's QAD-Q4_0 and Q4_K_M images; Spark-X2.6-4B with its DSpark drafter; Inkling 2's whole step: UD-Q4_K_XL,
-UD-Q4_K_M), the vision overlay (the Stable Diffusion UNet's and the media encoders' design). ``test_app_designs.py``
-builds them, ``schedule_ledger.py`` reads their builds."""
+UD-Q4_K_M), the vision overlay (the Stable Diffusion UNet's and the media encoders' design), the DiT overlay
+(MOSS-Image's). ``test_app_designs.py`` builds them, ``schedule_ledger.py`` reads their builds."""
 
 import os
 from collections.abc import Callable
@@ -27,6 +27,7 @@ from artlite.model_config import (
     inkling_gguf,
     lfm3_gguf,
     llama_gguf,
+    moss_image_dir,
     occamy_gguf,
     qwen3_gguf,
     qwen_dflash_of,
@@ -224,6 +225,15 @@ def _sd15(path: str) -> AppBuild:
     return AppBuild([design], None, None, [role_pages(os.path.dirname(design._program.insts_path))])
 
 
+def _moss_image(path: str) -> AppBuild:
+    from artlite.dit.design import DitDesign
+    from artlite.dit.device import pages
+
+    design = DitDesign()
+    parallel_compile.compile_all([design])
+    return AppBuild([design], None, None, [pages(os.path.dirname(design._program.insts_path))])
+
+
 APPS: dict[str, tuple[str, Callable[[str], AppBuild]]] = {
     "llama-1B-Q4_K_M": _llama(llama_gguf("Q4_K_M", "1B"), "single"),
     "llama-1B-Q4_K_M-hilo": _llama(llama_gguf("Q4_K_M", "1B"), "hilo"),
@@ -262,4 +272,5 @@ APPS: dict[str, tuple[str, Callable[[str], AppBuild]]] = {
     "inkling2-UD-Q4_K_XL": (inkling_gguf(), _inkling),
     "inkling2-UD-Q4_K_M": (inkling_gguf("UD-Q4_K_M"), _inkling),
     "sd15": (sd15_dir(), _sd15),
+    "moss-image": (moss_image_dir(), _moss_image),
 }
