@@ -53,9 +53,19 @@ def test_layouts() -> None:
     pl = G.xplanes(x).reshape(8, 2, 2, D.OCH)
     assert (pl[:, 0] == G.xrows(x).reshape(8, 2, D.OCH)).all() and not pl[:, 1].any()
     np.testing.assert_array_equal(G.from_xrows(G.plane(G.xplanes(x), 256, 0), 64, 256), bf(x))
-    h = G.header(gate=np.arange(128), fac=np.ones(128), v=np.arange(128) / 3)
-    assert h.size == D.Q and not h[:256].any() and h[256:512].view(bfloat16)[7] == 7
-    assert h[768:1280].view(np.float32)[5] == np.float32(5 / 3) and not h[G.HDR_BYTES:].any()
+    h = G.header_slots(G.Gemm(M=128, K=64, N=512, hdr=True), gate=np.arange(512) - 256, fac=np.ones(512),
+                       v=np.arange(512) / 3)[2, 0]  # (core row 2's pass: channels 256 ..)
+    assert h.size == G.HDR_BYTES and not h[:256].any() and h[256:512].view(bfloat16)[7] == 7
+    assert (h[512:768].view(bfloat16) == 1).all() and h[768:1280].view(np.float32)[5] == np.float32(261 / 3)
+    # (the C++ packer: panels bit for bit with a band pitch, hi + lo, channels first, bf16 rounding, a partial band)
+    xt = (rng.standard_normal((37, 64)) * 1000).astype(np.float32)
+    out = np.zeros(3 * 2400, np.uint8)
+    G.pack_panels(xt.T, out, pitch=2400, lo=True, channels_first=True, bf16=True)
+    xb = np.zeros((48, 128), np.float32)
+    xb[:37, :64] = bf(xt)
+    xb[:37, 64:] = xb[:37, :64] - bfp16.values(xb[:37, :64])
+    np.testing.assert_array_equal(out.reshape(3, 2400)[:, :2304].reshape(-1), G.panels(xb))
+    assert not out.reshape(3, 2400)[:, 2304:].any()
     # (statistics: row block 3's core row 2 in the padding of its half 3 C / 256 - 1)
     sums = rng.standard_normal((64, 4)).astype(np.float32)
     b = G.xrows(x)

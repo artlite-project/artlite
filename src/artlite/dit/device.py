@@ -73,28 +73,22 @@ class DitDevice(ImageStore):
                 fac: np.ndarray | None = None, v: np.ndarray | None = None) -> None:
         """The weight images' pass headers: per output channel (W's row) bias, gate, factors and the norm's v (N each,
         or None: zeros); the bytes the cores read (``gemm.HDR_BYTES``)."""
-        assert g.hdr
-        for r in range(ROWS):
-            rows = g.weight_rows(r).reshape(g.npass, -1)[:, :g.pc]
-            for p in range(g.npass):
-                vecs = (None if x is None else np.asarray(x)[rows[p]] for x in (bias, gate, fac, v))
-                self.write(f"{name}_{r}", G.header(*vecs)[:G.HDR_BYTES], p * (1 + g.nbs) * D.Q)
+        self.write_headers(name, g, G.header_slots(g, bias=bias, gate=gate, fac=fac, v=v))
 
     def qkv_headers(self, name: str, g: G.Gemm, *, q_norm: np.ndarray, k_norm: np.ndarray,
                     c: np.ndarray | None = None, v: np.ndarray | None = None) -> None:
-        """An Out.QKV GEMM's pass headers (``gemm.qkv_header``): Q's passes q_norm and the scores' scale, K's k_norm
-        and their head's mean key c (H, 128: K smoothing; None: zeros), V's none; each the norm's v of its rows (N; a
-        norm GEMM). q_norm, k_norm: a head's 128 weights."""
-        scale = np.log2(np.e) / np.sqrt(D.PASS)
+        """An Out.QKV GEMM's pass headers (``gemm.qkv_slots``)."""
+        self.write_headers(name, g, G.qkv_slots(g, q_norm=q_norm, k_norm=k_norm, c=c, v=v))
+
+    def write_headers(self, name: str, g: G.Gemm, block: np.ndarray) -> None:
+        """The header slots ``block`` (``gemm.header_slots``: (ROWS, passes, ``gemm.HDR_BYTES``)) into the weight images
+        ``name``_r, only their bytes flushed (a step rewrites the headers of weight images of megabytes)."""
+        assert g.hdr and block.shape == (ROWS, g.npass, G.HDR_BYTES), block.shape
+        stride = (1 + g.nbs) * D.Q
+        lines = (np.arange(g.npass, dtype=np.int64)[:, None] * stride + np.arange(0, G.HDR_BYTES, 64)).ravel()
         for r in range(ROWS):
-            rows = g.weight_rows(r).reshape(g.npass, D.PASS)
-            for p in range(g.npass):
-                kind, head = g.pass_head(r, p)
-                vp = None if v is None else np.asarray(v)[rows[p]]
-                h = (G.qkv_header(q_norm, K.QKV_Q, scale, v=vp),
-                     G.qkv_header(k_norm, K.QKV_K, c=None if c is None else c[head], v=vp),
-                     G.qkv_header(None, K.QKV_V, v=vp))[kind]
-                self.write(f"{name}_{r}", h[:G.HDR_BYTES], p * (1 + g.nbs) * D.Q)
+            self.view(f"{name}_{r}")[:g.npass * stride].reshape(g.npass, stride)[:, :G.HDR_BYTES] = block[r]
+            self.flush_lines(f"{name}_{r}", lines)
 
     def seq(self, *, nr: int = 2, tile_writes: tuple = ()) -> Dispatch:
         """A dispatch (nr: its output rings' chunks: ``gemm.Gemm.max_nr`` of its GEMMs)."""

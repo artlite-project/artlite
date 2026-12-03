@@ -43,6 +43,7 @@ from enum import StrEnum
 import numpy as np
 from ml_dtypes import bfloat16
 
+from .. import _native
 from ..operators import bfp16 as _bfp16
 from ..operators.design import COLS, ROWS
 from ..txn import HardwareLimitError
@@ -75,6 +76,14 @@ def panels(x: np.ndarray) -> np.ndarray:
     t, c = x.shape
     v = np.asarray(x, np.float32).reshape(t // 16, 2, 8, c // 8, 8).transpose(0, 3, 1, 2, 4)
     return _bfp16.block_bytes(v).reshape(-1)
+
+
+def pack_panels(x: np.ndarray, out: np.ndarray, *, pitch: int, lo: bool = False, channels_first: bool = False,
+                bf16: bool = False) -> None:
+    """``panels`` of x (tokens, C; C a multiple of 16) into out (bytes) in C++ (AVX-512, bit for bit), a band
+    ``pitch`` bytes apart, only x's tokens' blocks written: ``lo`` the panels of [x | x - bfp16(x)] (2 C channels: the
+    bfp16 values, then the rest), ``channels_first`` x as (C, tokens), ``bf16`` x's values rounded to bf16 first."""
+    _native.dit_panels(np.ascontiguousarray(x, np.float32), out, pitch, lo, channels_first, bf16)
 
 
 def from_panels(b: np.ndarray, tokens: int, c: int) -> np.ndarray:
@@ -153,32 +162,7 @@ def rope_panels(x: np.ndarray, sc: np.ndarray) -> np.ndarray:
     return np.concatenate([panels(x).reshape(t // 16, -1), rope_pieces(sc).reshape(t // 16, -1)], 1).reshape(-1)
 
 
-HDR_BYTES = 1280  # (a header slot's bytes the cores read: ``header``)
-
-
-def qkv_header(w: np.ndarray | None, kind: int, scale: float = 1.0, *, c: np.ndarray | None = None,
-               v: np.ndarray | None = None) -> np.ndarray:
-    """An Out.QKV pass's header slot (Q bytes): the head's norm weights (bf16 [128]; V: None), its kind
-    (``core.QKV_Q``, ``QKV_K``, ``QKV_V``) and scale (fp32: Q's log2(e) / sqrt(128)), K's mean key c (bf16 [128]: K
-    smoothing), the norm's v (fp32 [128])."""
-    out = header(w, fac=c, v=v)
-    out[4 * K.H_KIND:4 * K.H_KIND + 8] = np.array([kind, np.float32(scale).view(np.int32)], np.int32).view(np.uint8)
-    return out
-
-
-def header(bias: np.ndarray | None = None, gate: np.ndarray | None = None, fac: np.ndarray | None = None,
-           v: np.ndarray | None = None) -> np.ndarray:
-    """A pass's header slot (Q bytes): its 128 channels' bias, gate and next-norm factors, bf16, then the norm's v,
-    fp32 (zeros where None; a 64-channel pass: the first 64 of each)."""
-    out = np.zeros(D.Q, np.uint8)
-    for i, x in enumerate((bias, gate, fac)):
-        if x is not None:
-            b = np.asarray(x, np.float32).astype(bfloat16).view(np.uint8)
-            out[256 * i:256 * i + len(b)] = b
-    if v is not None:
-        b = np.asarray(v, np.float32).view(np.uint8)
-        out[768:768 + len(b)] = b
-    return out
+HDR_BYTES = 1280  # (a header slot's bytes the cores read: ``header_slots``)
 
 
 # -- the plan
@@ -719,6 +703,39 @@ class Gemm:
                                                 repeat=m)))
             p = e
 
+def header_slots(g: Gemm, *, bias: np.ndarray | None = None, gate: np.ndarray | None = None,
+                 fac: np.ndarray | None = None, v: np.ndarray | None = None) -> np.ndarray:
+    """A weight image's header slots, (ROWS, passes, ``HDR_BYTES``) bytes, of vectors over the output channels (N
+    each; None: zeros): per pass its channels' (W's rows') bias, gate and next-norm factors, bf16 at bytes 0, 256 and
+    512, then the norm's v, fp32 at 768 (a 64-channel pass: the first 64 of each)."""
+    rows = np.stack([g.weight_rows(r).reshape(g.npass, -1)[:, :g.pc] for r in range(ROWS)])
+    out = np.zeros((ROWS, g.npass, HDR_BYTES), np.uint8)
+    for i, x in enumerate((bias, gate, fac)):
+        if x is not None:
+            out[..., 256 * i:256 * i + 2 * g.pc] = np.asarray(x, np.float32)[rows].astype(bfloat16).view(np.uint8)
+    if v is not None:
+        out[..., 768:768 + 4 * g.pc] = np.ascontiguousarray(np.asarray(v, np.float32)[rows]).view(np.uint8)
+    return out
+
+
+def qkv_slots(g: Gemm, *, q_norm: np.ndarray, k_norm: np.ndarray, c: np.ndarray | None = None,
+              v: np.ndarray | None = None) -> np.ndarray:
+    """An Out.QKV GEMM's header slots (``header_slots``' layout): Q's passes q_norm in the bias field, their kind
+    (``core.QKV_Q``, ``QKV_K``, ``QKV_V``) and scale (fp32: Q's log2(e) / sqrt(128)) at words ``core.H_KIND`` /
+    ``H_SCALE``, K's k_norm and their head's mean key c (H, 128: K smoothing; None: zeros) in the factors' field, V's
+    none; each the norm's v of its rows (N; a norm GEMM). q_norm, k_norm: a head's 128 weights."""
+    kind, head = np.array([[g.pass_head(r, p) for p in range(g.npass)] for r in range(ROWS)]).transpose(2, 0, 1)
+    w = np.stack([np.asarray(q_norm, np.float32), np.asarray(k_norm, np.float32), np.zeros(D.PASS, np.float32)])
+    cm = np.zeros((g.heads, D.PASS), np.float32) if c is None else np.asarray(c, np.float32)
+    out = header_slots(g, v=v)
+    out[..., :256] = w[kind].astype(bfloat16).view(np.uint8)
+    out[..., 512:768] = np.where((kind == 1)[..., None], cm[head], 0).astype(bfloat16).view(np.uint8)
+    code = np.array([K.QKV_Q, K.QKV_K, K.QKV_V], np.int32)[kind]
+    scale = np.where(kind == 0, np.float32(np.log2(np.e) / np.sqrt(D.PASS)), np.float32(1)).astype(np.float32)
+    out[..., 4 * K.H_KIND:4 * K.H_KIND + 8] = np.stack([code, scale.view(np.int32)], -1).view(np.uint8)
+    return out
+
+
 @functools.cache
 def nop(junk: int = 0) -> np.ndarray:
     """A NOP command (junk: the A objects it takes and gives back)."""
@@ -727,5 +744,5 @@ def nop(junk: int = 0) -> np.ndarray:
     return w.view(np.uint8)
 
 
-__all__ = ["Gemm", "Out", "Strip", "Wt", "from_panels", "from_xrows", "header", "nop", "panels", "plane", "row_stats",
-           "set_row_stats", "strips", "walks", "xplanes", "xrows"]
+__all__ = ["Gemm", "Out", "Strip", "Wt", "from_panels", "from_xrows", "header_slots", "nop", "pack_panels", "panels",
+           "plane", "qkv_slots", "row_stats", "set_row_stats", "strips", "walks", "xplanes", "xrows"]

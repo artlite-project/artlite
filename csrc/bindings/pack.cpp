@@ -16,6 +16,7 @@
 #include "artlite/paro_rounds.h"
 #include "artlite/error.h"
 #include "artlite/memory.h"
+#include "artlite/panels.h"
 #include "artlite/slot_pack.h"
 #include "artlite/tile_pack.h"
 #include "bindings/bindings.h"
@@ -127,6 +128,22 @@ void bind_pack(nb::module_& m) {
       "out"_a.noconvert(), "pieces"_a.noconvert(),
       "Copy pieces (offset, bytes: uint8) into out at their offsets, straight into DRAM (artlite::memory::stream_copy), "
       "then an sfence: a device reads them with no flush.");
+
+  m.def(
+      "dit_panels",
+      [](Array<const float, 2> x, Array<uint8_t> out, size_t pitch, bool lo, bool channels_first, bool bf16) {
+        const size_t T = x.shape(channels_first ? 1 : 0), C = x.shape(channels_first ? 0 : 1);
+        const size_t kb = (lo ? 2 : 1) * C / 8 * 144;
+        if (C % 16 || pitch < kb || (T && (T - 1) / 16 * pitch + kb > out.shape(0)) || T >= (size_t(1) << 31) / 16)
+          throw artlite::Error(std::format("dit_panels: {} x {} rows{} at a band pitch of {} into {} bytes", T, C,
+                                           lo ? " (hi + lo)" : "", pitch, out.shape(0)));
+        nb::gil_scoped_release release_gil;
+        artlite::dit_panels({x.data(), int64_t(T), int64_t(C), channels_first, bf16}, out.data(), pitch, lo);
+      },
+      "x"_a, "out"_a.noconvert(), "pitch"_a, "lo"_a = false, "channels_first"_a = false, "bf16"_a = false,
+      "The DiT GEMM's A panels (artlite.dit.gemm.panels: bit for bit) of x (T, C) fp32 (channels_first: (C, T); C a "
+      "multiple of 16; bf16: its values rounded to bf16 first) into out (bytes), a band pitch bytes apart; lo: of "
+      "[x | x - bfp16(x)] (2 C channels); only the T tokens' blocks are written (artlite::dit_panels).");
 
   m.def(
       "awq_rows",

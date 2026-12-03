@@ -60,9 +60,15 @@ class ImageStore:
         """An image's host bytes (written there: then ``flush``)."""
         return self._view(name)
 
-    def flush(self, name: str) -> None:
+    def flush(self, name: str, offset: int = 0, nbytes: int | None = None) -> None:
+        """Host writes of an image (its bytes from offset on, nbytes of them: default all) -> DDR."""
         chunk, off, n = self._images[name]
-        self.dev.flush(chunk, off, n)
+        self.dev.flush(chunk, off + offset, n - offset if nbytes is None else nbytes)
+
+    def flush_lines(self, name: str, offsets: np.ndarray) -> None:
+        """Host writes of an image's cache lines (byte offsets of 64-byte lines, no repeats) -> DDR."""
+        chunk, off, _ = self._images[name]
+        self.dev.flush_at(chunk, off + np.asarray(offsets, np.int64))
 
     def write(self, name: str, data: np.ndarray, offset: int = 0) -> None:
         """Host bytes -> an image (flushed)."""

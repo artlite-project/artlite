@@ -51,10 +51,15 @@ def test_layouts() -> None:
     assert [g.pass_head(r, p) for r, p in ((0, 0), (3, 0), (1, 1), (2, 2))] == [(0, 0), (0, 3), (1, 1), (2, 2)]
     np.testing.assert_array_equal(g.weight_rows(2)[[0, 128, 256]], [256, 512 + 256, 1024 + 256])
     assert (gemm("three").kpo, gemm("three").nro, gemm("two").kpo, gemm("two").nro) == (2, 2, 3, 2)
-    h = G.qkv_header(np.arange(128), K.QKV_Q, SCALE).view(np.int32)
-    assert h[K.H_KIND] == K.QKV_Q and h[K.H_SCALE] == SCALE.view(np.int32)
-    h = G.qkv_header(np.arange(128), K.QKV_K, c=np.full(128, 0.5), v=np.ones(128))
-    assert (h[512:768].view(bfloat16) == 0.5).all() and (h[768:1280].view(np.float32) == 1).all()
+    hs = G.qkv_slots(g, q_norm=np.arange(128), k_norm=np.ones(128), c=np.arange(4)[:, None] + np.full((4, 128), 0.5),
+                     v=np.arange(3 * 4 * 128) / 4)
+    h = hs[3, 0]  # (core row 3's pass 0: head 3's Q)
+    assert h.view(np.int32)[K.H_KIND] == K.QKV_Q and h.view(np.int32)[K.H_SCALE] == SCALE.view(np.int32)
+    assert h[:256].view(bfloat16)[5] == 5 and not h[512:768].any()
+    h = hs[2, 1]  # (head 2's K: its norm, mean key and the norm's v of its rows (4 + 2) 128 ..)
+    assert h.view(np.int32)[K.H_KIND] == K.QKV_K and (h[:256].view(bfloat16) == 1).all()
+    assert (h[512:768].view(bfloat16) == 2.5).all() and h[768:1280].view(np.float32)[3] == np.float32(771 / 4)
+    assert hs[0, 2].view(np.int32)[K.H_KIND] == K.QKV_V and not hs[0, 2, :256].any()
 
 
 @pytest.mark.parametrize("norm", [False, True])
@@ -100,11 +105,11 @@ def qk_head(c: np.ndarray, w: np.ndarray, sc: np.ndarray, scale: np.float32,
 
 
 def reference(x: np.ndarray, w: np.ndarray, qn: np.ndarray, kn: np.ndarray, sc: np.ndarray, H: int, *,
-              r: np.ndarray | None = None, v: np.ndarray | None = None,
-              cm: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+              r: np.ndarray | None = None, v: np.ndarray | None = None, cm: np.ndarray | None = None,
+              xq: bool = True) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Q's and K's values (tokens, 2 H 128: y's panels), V's (tokens, H 128: V^T's blocks of 8 tokens), K's before
-    the panels (tokens, H, 128); r, v: the block's norm (``test_gemm.reference``), cm: K's mean keys (H, 128)."""
-    c = test_gemm.reference(x, w, False, r=r, v=v)
+    the panels (tokens, H, 128); r, v: the block's norm, xq (``test_gemm.reference``), cm: K's mean keys (H, 128)."""
+    c = test_gemm.reference(x, w, False, r=r, v=v, xq=xq)
     hd = D.PASS
     kv = np.stack([qk_head(c[:, hd * (H + h):hd * (H + h + 1)], kn, sc, np.float32(1), None if cm is None else cm[h])
                    for h in range(H)], 1)
