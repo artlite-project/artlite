@@ -53,8 +53,10 @@ A command is one B slot: the header words ``C_*`` (the core copies the first ``C
 - ``K_ATTN``: A_NPASS executions of an attention (``attn``: a pass of one head, the core's 48 queries) over A_NKB key
   blocks of 64. A_ROLE 0 (core rows 0, 2): the core's B slots hold the key blocks; 1 (rows 1, 3): the V^T blocks; each
   core reads the other operand in its partner's slot (rows 0 and 1, 2 and 3: the slot at the same address in the
-  neighbour's memory), handed over by core locks 6 (R: its block landed; the partner's taken before reading) and 7 (D:
-  the partner's given once read; its own taken before its slot is given back). Per execution Q (an A object: 3 pairs of
+  neighbour's memory), handed over by core locks 6 (R: its block landed; a K block once the core's own first Q K^T is
+  done, so that each core's Q K^T runs while its partner's P and P V do: two cores reading one block in the same cycles
+  stall on its region's banks; the partner's taken before reading) and 7 (D: the partner's given once read; its own
+  taken before its slot is given back). Per execution Q (an A object: 3 pairs of
   row blocks, ``design.ATT_QP`` bytes apart) and a junk A object, the scratch (``design.ATT``: a pair's fp32 S, its P
   panels, l); O fp32 in the C tile, the rows' references -m bf16 in the workspace after the command words. Per block and
   pair: S = Q K^T (fp32), in the last block (A_MASKED) A_MASK's offsets (``attn.MASKED`` past the sequence) added, P =

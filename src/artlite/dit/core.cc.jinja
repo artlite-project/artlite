@@ -1037,11 +1037,10 @@ __attribute__((noinline, minsize)) void {{ p }}_attn({{ p }}_st &s, int32_t *cb,
 {% if win == "ablk" %}
       event0();
 {% endif %}
-      release({{ p }}_L_R, 1);
-      if (role)  // (the partner's slot: ready, then (below) read)
+      if (role) {  // (V: ready for the partner; the partner's K ready and its first Q K^T done)
+        release({{ p }}_L_R, 1);
         acquire_greater_equal(6u, 1u);
-      else
-        acquire_greater_equal(38u, 1u);
+      }
       const bfp16ebs8 *mine = (const bfp16ebs8 *)own, *theirs = (const bfp16ebs8 *)((const int8_t *)own - dn);
       const bfp16ebs8 *kk = role ? theirs : mine, *vv = role ? mine : theirs;
       const int last = masked && b == nkb - 1;
@@ -1051,6 +1050,10 @@ __attribute__((noinline, minsize)) void {{ p }}_attn({{ p }}_st &s, int32_t *cb,
 {% if win != "noatt" %}
       for (int pr = 0; pr < 3; pr++) {
         {{ p }}_qk((const bfp16ebs8 *)((const int8_t *)q + {{ ATT_QP }} * pr), kk, sa);
+        if (!role && pr == 0)  // (K ready for the partner, whose Q K^T then reads it while this core's do not)
+          release({{ p }}_L_R, 1);
+        if (role && pr == 2)  // (done with the partner's K)
+          release(7u, 1);
         if (last) {{ p }}_amask(sa, mask);
         bfloat16 *bp = bias + 128 * pr;
 {% if win == "noraise" %}
@@ -1068,17 +1071,23 @@ __attribute__((noinline, minsize)) void {{ p }}_attn({{ p }}_st &s, int32_t *cb,
 {% endif %}
         }
         {{ p }}_lsum(pp, l + 128 * pr, l + 128 * pr);
+        if (!role && pr == 0)  // (the partner's V ready)
+          acquire_greater_equal(38u, 1u);
         {{ p }}_pv(pp, vv, (const float __aie_dm_resource_c *)(o + 2048 * pr), (float __aie_dm_resource_d *)(o + 2048 * pr));
       }
 {% else %}
       (void)kk, (void)vv, (void)last;
+      if (!role) {
+        release({{ p }}_L_R, 1);
+        acquire_greater_equal(38u, 1u);
+      } else {
+        release(7u, 1);
+      }
 {% endif %}
 {% if win == "apair" %}
       event1();
 {% endif %}
-      if (role)
-        release(7u, 1);
-      else
+      if (!role)  // (done with the partner's V)
         release(39u, 1);
       acquire_greater_equal({{ p }}_L_D, 1);
 {% if win == "ablk" %}
