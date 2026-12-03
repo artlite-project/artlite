@@ -2,9 +2,9 @@
 ``emulate``, the cores' arithmetic (``core``'s K_ATTN) on the bfp16 operands: per key block of 64 the scores in fp32
 (the MMUL's exact 8-term dots added in d-step order on the accumulators' adder, ``kmath_sim.add``), the last block's
 masked keys, the rows' integer references m (raised per pair of row blocks when a vexp2(s - m) reaches 4, and in each
-pass's first block), P = kmath's chord2 of s - m as bfp16 blocks of 8 keys, l += P's row sums, O += P V (fp32, O and l
-times 2^(m - m') at a raise), then O / l as bfp16 (1 / l from a correctly rounded inverse: the NPU's ``aie::inv`` is
-within an fp32 ULP of it)."""
+pass's first block, to the rows' maxima rounded plus 1), P = kmath's chord2 of s - m as bfp16 blocks of 8 keys, l +=
+P's row sums, O += P V (fp32, O and l times 2^(m - m') at a raise), then O / l as bfp16 (1 / l from a correctly rounded
+inverse: the NPU's ``aie::inv`` is within an fp32 ULP of it)."""
 
 import numpy as np
 
@@ -72,12 +72,12 @@ def emulate(q: np.ndarray, k: np.ndarray, v: np.ndarray, S: int) -> np.ndarray:
         rows = pairs[raised].reshape(-1)
         if len(rows):
             t = ks.add(s[rows].max(1), BIG)
-            cand = ks.bf16(ks.add(BIG, -t))
+            cand = ks.bf16(ks.add(BIG - 1, -t))
             if b == 0:
                 bias[rows] = cand
             else:
                 nb = np.minimum(bias[rows], cand)
-                kk = (nb - bias[rows]).astype(np.int64)
+                kk = np.maximum(nb - bias[rows], -64).astype(np.int64)  # (``core``: past 64 below fp32's resolution)
                 o[rows] = _ldexp(o[rows], kk[:, None])
                 lsum[rows] = _ldexp(lsum[rows], kk)
                 bias[rows] = nb

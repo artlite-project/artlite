@@ -40,9 +40,9 @@ A command is one B slot: the header words ``C_*`` (the core copies the first ``C
   panels, l); O fp32 in the C tile, the rows' references -m bf16 in the workspace after the command words. Per block and
   pair: S = Q K^T (fp32), in the last block (A_MASKED) A_MASK's offsets (``attn.MASKED`` past the sequence) added, P =
   kmath's chord2 of S - m as bfp16 blocks of 8 keys; where a vexp2(S - m) reaches 4 (and in each pass's first block)
-  the pair's references rise to the rows' maxima rounded to integers (O and l times 2^(m - m') by their exponents) and
-  P is computed again; l += P's row sums, O += P V. Then per pair an output chunk: O / l as bfp16 panels [d-block 16]
-  [row block 2] (the o GEMM's A layout).
+  the pair's references rise to the rows' maxima rounded to integers plus 1 (O and l times 2^(m - m'), exactly, on the
+  MMUL) and P is computed again; l += P's row sums, O += P V. Then per pair an output chunk: O / l as bfp16 panels
+  [d-block 16] [row block 2] (the o GEMM's A layout).
 
 The C tile: bf16 [h 2][rb][block 4][cb 2][64] (h: the 16-channel block's parity, ``design.C_HALF`` bytes apart; a row
 block 1 KB), or fp32 of a 64-channel pass: [h 2][band][rb 2][block 4][cb 2][64] (h: the token half, its band pairs, a
@@ -86,9 +86,9 @@ def consts() -> dict[str, int]:
 
 
 P = kernel_prefix("dit")  # (the kernels' names: ``kernel_source``)
-WINS = ("mac", "macl", "epi", "pass", "pass0", "passl", "gemm", "nomac", "attn", "ablk")  # (pass0 / passl: a tile's
-# first / last pass, macl: the last pass's MAC calls; nomac: no MAC, an ablation; attn: an attention command, ablk: its
-# key blocks)
+WINS = ("mac", "macl", "epi", "pass", "pass0", "passl", "gemm", "nomac", "attn", "ablk", "noatt")  # (pass0 / passl: a
+# tile's first / last pass, macl: the last pass's MAC calls; nomac: no MAC, an ablation; attn: an attention command,
+# ablk: its key blocks, noatt: the whole command without the blocks' arithmetic, an ablation)
 
 _SRC = templating.load("artlite/dit/core.cc.jinja")
 

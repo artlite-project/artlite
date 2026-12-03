@@ -563,40 +563,89 @@ __attribute__((noinline)) int {{ p }}_pp(const float *__restrict a, const bfloat
   return !aie::lt(vm, aie::broadcast<bfloat16, 64>(4.0f)).full();
 }
 
-// a pair's references raised (out of line: the first block of a pass, then rarely): per row block m' = the rows'
-// maximum of S rounded to an integer (fp32: through 1.5 2^23), the bias -max(m, m') (first: -m'; O and l are zero), O and
-// l times 2^(m - m') by their exponents (exact; values that would fall below the normals, zero among them, become 0)
-__attribute__((noinline, minsize)) void {{ p }}_raise(const float *__restrict a, bfloat16 *__restrict bias, float *__restrict o,
-                                                  float *__restrict l, int first) {
+// x (N tiles of 64 fp32, in place: xi and xo one buffer) times s (bf16 [64]: a power of two per lane) on the MMUL: x =
+// hi + mid + lo (bf16, exactly: each part truncated towards zero, so that no MAC cancels a larger accumulator, which the
+// adder does not round exactly), each part's product exact and the parts apart, so the sum is x s exactly (a result
+// below the normals: 0). Leaves the rounding mode at symmetric_floor.
+template <int N>
+__attribute__((noinline)) void {{ p }}_scale(const float *__restrict xi, float *__restrict xo,
+                                          const bfloat16 *__restrict sp) {
+  aie::set_rounding(aie::rounding_mode::symmetric_floor);
+  const aie::vector<bfloat16, 64> s = aie::load_v<64>(sp), m1 = aie::broadcast<bfloat16, 64>(-1.0f);
+  AIE_PREPARE_FOR_POSTPIPELINING
+  for (int j = 0; j < N; j++) {
+    const aie::accum<accfloat, 64> x(aie::load_v<64>(xi));
+    const aie::vector<bfloat16, 64> hi = x.template to_vector<bfloat16>();
+    const aie::accum<accfloat, 64> r = aie::mac(x, hi, m1);
+    const aie::vector<bfloat16, 64> mid = r.template to_vector<bfloat16>();
+    const aie::vector<bfloat16, 64> lo = aie::mac(r, mid, m1).template to_vector<bfloat16>();
+    aie::store_v(xo, aie::mac(aie::mac(aie::mul(hi, s), mid, s), lo, s).template to_vector<float>());
+    xi += 64;
+    xo += 64;
+  }
+}
+
+// a pair's row maxima over its 8 key panels of S (fp32 [key panel 8][row block 2][64]) into mx (fp32 [row block 2][64],
+// max8's lanes: a row's maximum in its 8 lanes)
+__attribute__((noinline)) void {{ p }}_rmax(const float *__restrict a, float *__restrict mx) {
+  AIE_LOOP_UNROLL_FULL
+  for (int rb = 0; rb < 2; rb++) {
+    aie::vector<float, 64> m = aie::load_v<64>(a + 64 * rb);
+    AIE_PREPARE_FOR_POSTPIPELINING
+    for (int kp = 1; kp < 8; kp++) m = al::fmax(m, aie::load_v<64>(a + 128 * kp + 64 * rb));
+    aie::store_v(mx + 64 * rb, al::max8<float, 64>(m));
+  }
+}
+
+// a pair's new references (``_raise``) from its row maxima mx (``_rmax``): per row block m' = the maximum rounded to an
+// integer (fp32: through 1.5 2^23) plus 1, the bias -max(m, m') (first: -m'), sc := 2^max(m - m', -64) where it
+// changed; returns the changed row blocks (bits)
+__attribute__((noinline)) int {{ p }}_ref(const float *__restrict mx, bfloat16 *__restrict bias, bfloat16 *__restrict sc,
+                                      int first) {
   aie::set_rounding(aie::rounding_mode::conv_even);
   const aie::vector<float, 64> big = aie::broadcast<float, 64>(12582912.0f);  // (1.5 2^23: an fp32 sum's integer grid)
+  int todo = 0;
   for (int rb = 0; rb < 2; rb++) {
-    aie::vector<float, 64> mx = aie::load_v<64>(a + 64 * rb);
-    for (int kp = 1; kp < 8; kp++) mx = al::fmax(mx, aie::load_v<64>(a + 128 * kp + 64 * rb));
-    const aie::vector<float, 64> t = aie::add(aie::accum<accfloat, 64>(al::max8<float, 64>(mx)), big).template to_vector<float>();
-    const aie::vector<bfloat16, 64> cand = aie::sub(aie::accum<accfloat, 64>(big), t).template to_vector<bfloat16>();
+    const aie::vector<float, 64> t =
+        aie::add(aie::accum<accfloat, 64>(aie::load_v<64>(mx + 64 * rb)), big).template to_vector<float>();
+    const aie::vector<bfloat16, 64> cand =
+        aie::sub(aie::accum<accfloat, 64>(aie::broadcast<float, 64>(12582911.0f)), t).template to_vector<bfloat16>();
     bfloat16 *bp = bias + 64 * rb;
     if (first) {
       aie::store_v(bp, cand);
       continue;
     }
     const aie::vector<bfloat16, 64> ob = aie::load_v<64>(bp), nb = aie::min(ob, cand);
-    aie::store_v(bp, nb);
-    // (k = nb - ob <= 0, an integer: the low bits of k + 1.5 2^23)
-    const aie::accum<accfloat, 64> dk = aie::sub(aie::accum<accfloat, 64>(nb), aie::accum<accfloat, 64>(ob).template to_vector<float>());
-    const aie::vector<int32, 64> k = aie::sub(aie::add(dk, big).template to_vector<float>().template cast_to<int32>(),
-                                              aie::broadcast<int32, 64>(0x4B400000));
-    if (aie::eq(k, aie::zeros<int32, 64>()).full())
+    if (aie::eq(nb, ob).full())
       continue;
-    const aie::vector<int32, 64> k23 = aie::upshift(k, 23), nk = aie::neg(k23);
-    float *__restrict ob_ = o + 1024 * rb;
-    for (int j = 0; j < 17; j++) {  // (the 16 d-blocks of O, then l)
-      float *__restrict x = j < 16 ? ob_ + 64 * j : l + 64 * rb;
-      const aie::vector<int32, 64> xb = aie::load_v<64>(x).template cast_to<int32>();
-      const aie::mask<64> keep = aie::lt(nk, aie::bit_and(xb, aie::broadcast<int32, 64>(0x7F800000)));
-      aie::store_v(x, aie::select(aie::zeros<int32, 64>(), aie::add(xb, k23), keep).template cast_to<float>());
-    }
+    aie::store_v(bp, nb);
+    // (2^k, k = max(nb - ob, -64): vexp2 is exact at integers >= 0, so 2^(k + 64) 2^-64; a drop past 64 leaves the old
+    // contributions below fp32's resolution of the new ones either way)
+    const aie::vector<bfloat16, 64> k = aie::max(aie::sub(aie::accum<accfloat, 64>(nb), aie::accum<accfloat, 64>(ob)
+                                                          .template to_vector<float>()).template to_vector<bfloat16>(),
+                                                 aie::broadcast<bfloat16, 64>(-64.0f));
+    const aie::vector<bfloat16, 64> e =
+        al::exp2_acc<64>(aie::add(aie::accum<accfloat, 64>(k), aie::broadcast<float, 64>(64.0f)));
+    aie::store_v(sc + 64 * rb, aie::mul(e, aie::broadcast<bfloat16, 64>(0x1p-64f)).template to_vector<bfloat16>());
+    todo |= 1 << rb;
   }
+  return todo;
+}
+
+// a pair's references raised (out of line: the first block of a pass, then rarely; ``_ref``), O and l times 2^(m - m')
+// (``_scale``; first: O and l are zero). sc: 768 B of scratch, the P panels' bytes that the next P pass rewrites (the
+// scales, then the maxima)
+__attribute__((noinline, minsize)) void {{ p }}_raise(const float *__restrict a, bfloat16 *__restrict bias,
+                                                  float *__restrict o, float *__restrict l, bfloat16 *__restrict sc,
+                                                  int first) {
+  float *mx = (float *)(sc + 128);
+  {{ p }}_rmax(a, mx);
+  const int todo = {{ p }}_ref(mx, bias, sc, first);
+  for (int rb = 0; rb < 2; rb++)
+    if (todo & (1 << rb)) {
+      {{ p }}_scale<16>(o + 1024 * rb, o + 1024 * rb, sc + 64 * rb);
+      {{ p }}_scale<1>(l + 64 * rb, l + 64 * rb, sc + 64 * rb);
+    }
 }
 
 // l += P J of a pair (J: a panel of ones; l [row block 2][64], a row's sum in its 8 lanes)
@@ -674,7 +723,7 @@ __attribute__((noinline, minsize)) void {{ p }}_aout({{ p }}_st &s, const float 
 
 // an attention command (``K_ATTN``: the module docstring)
 __attribute__((noinline, minsize)) void {{ p }}_attn({{ p }}_st &s, int32_t *cb, int32_t *ws) {
-{% if win == "attn" %}
+{% if win in ("attn", "noatt") %}
   event0();
 {% endif %}
   aie::set_rounding(aie::rounding_mode::conv_even);  // (P's bfp16 blocks)
@@ -702,17 +751,21 @@ __attribute__((noinline, minsize)) void {{ p }}_attn({{ p }}_st &s, int32_t *cb,
       const bfp16ebs8 *mine = (const bfp16ebs8 *)own, *theirs = (const bfp16ebs8 *)((const int8_t *)own - dn);
       const bfp16ebs8 *kk = role ? theirs : mine, *vv = role ? mine : theirs;
       const int last = masked && b == nkb - 1;
+{% if win != "noatt" %}
       for (int pr = 0; pr < 3; pr++) {
         {{ p }}_qk((const bfp16ebs8 *)((const int8_t *)q + {{ ATT_QP }} * pr), kk, sa);
         if (last) {{ p }}_amask(sa, mask);
         bfloat16 *bp = bias + 128 * pr;
         if (b == 0 || {{ p }}_pp(sa, bp, pp)) {
-          {{ p }}_raise(sa, bp, o + 2048 * pr, l + 128 * pr, b == 0);
+          {{ p }}_raise(sa, bp, o + 2048 * pr, l + 128 * pr, (bfloat16 *)pp, b == 0);
           {{ p }}_pp(sa, bp, pp);
         }
         {{ p }}_lsum(pp, l + 128 * pr, l + 128 * pr);
         {{ p }}_pv(pp, vv, (const float __aie_dm_resource_c *)(o + 2048 * pr), (float __aie_dm_resource_d *)(o + 2048 * pr));
       }
+{% else %}
+      (void)kk, (void)vv, (void)last;
+{% endif %}
       if (role)
         release(7u, 1);
       else
@@ -727,7 +780,7 @@ __attribute__((noinline, minsize)) void {{ p }}_attn({{ p }}_st &s, int32_t *cb,
     {{ p }}_aout(s, o, l);
     {{ p }}_give_a(s, x);
   }
-{% if win == "attn" %}
+{% if win in ("attn", "noatt") %}
   event1();
 {% endif %}
 }
