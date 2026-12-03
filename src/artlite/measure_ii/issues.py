@@ -1,6 +1,6 @@
 """What the report warns about: calls, spills, schedules, annotations."""
 
-from .costs import CostModel
+from .costs import CostModel, cycles_text
 from .demangle import demangle_short
 from .report import KernelReport, LoopReport
 
@@ -12,8 +12,8 @@ def calls_text(loop: LoopReport, costs: CostModel) -> str:
         counts[callee] = counts.get(callee, 0) + 1
     parts = []
     for callee, count in counts.items():
-        cycles = costs.function(callee)
-        cost = "cost unknown" if cycles is None else f"{'<= ' if cycles.bound else ''}{cycles.value} cy"
+        cycles = costs.call(callee)
+        cost = "cost unknown" if cycles is None else cycles_text(cycles)
         parts.append(f"{demangle_short(callee)}{f' x{count}' if count > 1 else ''} ({cost}{' each' * (count > 1)})")
     return ", ".join(parts)
 

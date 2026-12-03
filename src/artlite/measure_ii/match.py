@@ -5,10 +5,10 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from ..cxx_scan import Statement, loop_statements, tokenize
-from .asm import AsmFunction, AsmLoop, asm_loops, parse_assembly, zol_iterations
+from .asm import AsmFunction, AsmLoop, asm_loops, parse_assembly, successors, zol_iterations
 from .demangle import demangle_all, demangle_short
 from .remarks import GENERIC_REJECTS
-from .report import KernelReport, LoopReport, SourceLoop
+from .report import FlowBlock, KernelReport, LoopReport, SourceLoop
 from .statements import locate, read_statements
 from .trips import parse_source_trip
 
@@ -397,6 +397,12 @@ def enrich_from_assembly(report: KernelReport) -> None:
             out.append(loop)
         out.extend(_remark_only_loop(report, loop) for loop in leftover)
         if function.blocks:
+            succs = successors(function, loops)
+            report.flow[name] = [
+                FlowBlock(block.ref, layout[index].bundles if paired else len(block.bundles), list(block.calls),
+                          succs[index], function.blocks[loops[block.loop].index].ref if block.loop in loops else None)
+                for index, block in enumerate(function.blocks)
+            ]
             in_loops = {index for asm_loop in loops.values() for index in asm_loop.blocks}
             outside = [index for index in range(len(function.blocks)) if index not in in_loops]
             report.outside_loops[name] = (

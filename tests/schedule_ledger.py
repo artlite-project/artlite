@@ -14,9 +14,10 @@ Rows, one JSON object per line, sorted; a function or core row lists the apps it
 - a section, an operator's part of a translation unit: ``{"section": id, "label", "detail"}``, its class and module and
   its scalar constructor arguments (``kernel_source``'s section header; a single operator's translation unit: the
   operator's ``kernel_detail``), the id a digest of both;
-- a function, ``{"fn", "in", "apps", "cycles", "upper", "bytes", "stack", "calls", "loops"}``: its name without the
-  content hash (demangled), the section that defines it (a helper several sections use: the first one), measure_ii's
-  cycles of a call (callees included; ``upper``: branches counted on every path or an early exit), code bytes, stack,
+- a function, ``{"fn", "in", "apps", "cycles", "upper", "min", "bytes", "stack", "calls", "loops"}``: its name without
+  the content hash (demangled), the section that defines it (a helper several sections use: the first one),
+  measure_ii's cycles of a call (``Cycles``, callees included: the longest likely path; ``upper``: an upper bound, other
+  likely paths cost less or a loop may exit early; ``min``: the shortest path), code bytes, stack,
   calls per call of the functions it calls (by key; null: a trip count unknown) and its loops in tree order (``at``: the
   item its line is in and the line within it, "<name>+N", or a header's file:line (a helper added to ``kernel_lib.h``
   goes at its end: lines inserted above others move every app's rows); ``parent``: the enclosing loop's
@@ -39,13 +40,14 @@ one pass of its cores' main loops, whose bounds and branches are constants or ar
 parameters: ``core_calls`` evaluates them (the MLIR's scf / arith ops) to the kernel calls of each core, times
 measure_ii's call cycles. Against the NPU's busy cycles per core (ACTIVE - LOCK_STALL - STREAM_STALL, every item alone)
 on Qwen3.5 9B's 1024-token chunk the sum of the cells' errors was 11% of the busy cycles, mostly the memory stalls the
-static cycles leave out; a kernel whose branches measure_ii counts on both paths (the prefill attentions) is an upper
-bound (1.9x there), shown as each kind's ``upper`` share. A loop's slack, (II - resource bound) x its weight, is what a
-better schedule could save; a loop at its bound only gets faster with fewer operations. The decode overlays have no
-static weights (their cores run what the host's commands say: loop bounds from data); counted on the NPU (PC events at
-the functions' entries), their calls times the static cycles missed a Qwen3.5 9B step's busy cycles by 36% (their
-kernels' trip counts come from arguments, their dispatchers' branches are counted on every path): ``rank`` covers the
-prefill.
+static cycles leave out. A kernel with unmarked branches (the prefill attentions: masked and unmasked blocks) costs its
+longest path, an upper bound, shown as each kind's ``upper`` share beside the busiest cores' shortest paths (there:
+1.9x the busy cycles with every block counted, the longest path 1.4% below that, the shortest paths about half of it).
+A loop's slack, (II - resource bound) x its weight, is what a better schedule could save; a loop at its bound only gets
+faster with fewer operations. The decode overlays have no static weights (their cores run what the host's commands say:
+loop bounds from data); counted on the NPU (PC events at the functions' entries), their calls times the static cycles
+missed a Qwen3.5 9B step's busy cycles by 36% (every block of a branch counted; their kernels' trip counts come from
+arguments, their dispatchers' branches from data): ``rank`` covers the prefill.
 """
 
 import argparse
@@ -202,8 +204,9 @@ def extract(report: KernelReport, source: str) -> dict:
                          "iters": lp.effective_iters(), "spills": lp.loop_spills + lp.loop_reloads,
                          "bytes": lp.body_bytes})
         cycles = call_cycles(report, f)
-        fns.append({"sym": f, "short": short, "section": sec, "cycles": cycles[0] if cycles else None,
-                    "upper": cycles[1] if cycles else None, "bytes": sum(b.bytes for b in report.layout.get(f, [])),
+        fns.append({"sym": f, "short": short, "section": sec, "cycles": cycles.value if cycles else None,
+                    "upper": cycles.bound if cycles else None, "min": cycles.min if cycles else None,
+                    "bytes": sum(b.bytes for b in report.layout.get(f, [])),
                     "stack": report.stack_bytes.get(f), "calls": _calls(report, f, loops), "loops": rows})
     return {"sections": [[s.label, s.detail] for s in secs], "functions": fns}
 
@@ -392,8 +395,9 @@ def _app_rows(units: list[_Unit], results: list[dict]) -> tuple[dict[str, tuple[
             sid, name, hashed = sym[fn["sym"]]
             calls = sorted([[*sym[c][:2], n] if c in sym else ["", c, n] for c, n in fn["calls"].items()],
                            key=lambda x: (x[0], x[1]))
-            found[("fn", sid, name)][hashed] = {"cycles": fn["cycles"], "upper": fn["upper"], "bytes": fn["bytes"],
-                                                "stack": fn["stack"], "calls": calls, "loops": fn["loops"]}
+            found[("fn", sid, name)][hashed] = {"cycles": fn["cycles"], "upper": fn["upper"], "min": fn["min"],
+                                                "bytes": fn["bytes"], "stack": fn["stack"], "calls": calls,
+                                                "loops": fn["loops"]}
         if none_id in {s[0] for s in sym.values()}:
             secs[none_id] = ("", "")
     rows: dict[Key, dict] = {}
@@ -587,13 +591,15 @@ def _kind(op: Any) -> str:
 @dataclass
 class ChunkWeights:
     """A prefill chunk's static work (``chunk_weights``): per kind of item (items, cycles of the busiest core of each item
-    summed, all cores' cycles, the part of those from functions whose cycles are an upper bound: measure_ii counts both
-    paths of a branch, e.g. an attention's masked and unmasked blocks) and per loop of the library's kernels its weighted cycles (calls x executions x iterations
-    x II) and its slack (the same with II - its resource bound)."""
+    summed, all cores' cycles, the part of those from functions whose cycles are an upper bound: measure_ii's longest
+    path of a branch, e.g. an attention's masked and unmasked blocks; the busiest cores' cycles over their shortest
+    paths) and per loop of the library's kernels its weighted cycles (calls x executions x iterations x II) and its
+    slack (the same with II - its resource bound)."""
 
     T: int
     items: int
-    kinds: dict[str, list[int]]  # kind -> [items, busiest core's cycles, all cores' cycles, their upper bounds' part]
+    # kind -> [items, busiest core's cycles, all cores' cycles, their upper bounds' part, busiest core's shortest paths]
+    kinds: dict[str, list[int]]
     loops: dict[tuple[str, int], tuple[int, int]]  # (function, loop index) -> (weighted cycles, slack cycles)
     functions: dict[str, dict]  # the library's measured functions by symbol
     unknown: int  # calls of unknown cost and walks with control on unknown values
@@ -637,25 +643,26 @@ def chunk_weights(b: AppBuild, tokens: int) -> ChunkWeights:
             todo += [(g, n * k) for g, k in (fns.get(f, {}).get("calls") or {}).items() if k is not None and g in fns]
         return out
 
-    kinds: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0, 0])
+    kinds: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0, 0, 0])
     loops: Counter = Counter()
     slack: Counter = Counter()
     unknown = 0
-    per_device: dict[str, tuple[dict[tuple[int, int], int], int, Counter, Counter, int]] = {}
+    per_device: dict[str, tuple[dict[tuple[int, int], int], int, Counter, Counter, int, int]] = {}
     for op, *_ in pf.runlists[T]:
         name = device_of[entry[id(op)]]
         if name not in per_device:
-            cycles, upper, lw, ls, unk = {}, 0, Counter(), Counter(), 0
+            cycles, upper, lw, ls, unk, shortest = {}, 0, Counter(), Counter(), 0, {}
             for core, c in devices[name].items():
                 unk += c.unknown
-                cyc = 0
+                cyc = low = 0
                 for f, n in c.calls.items():
                     if (v := fns.get(f, {}).get("cycles")) is None:
                         unk += n
                     else:
                         cyc += n * v
+                        low += n * (fns[f]["min"] if fns[f]["min"] is not None else v)
                         upper += n * v if fns[f]["upper"] else 0
-                cycles[core] = cyc
+                cycles[core], shortest[core] = cyc, low
                 for f, n in closure(c.calls).items():
                     lps = fns[f]["loops"] if f in fns else []
                     for i, lp in enumerate(lps):
@@ -667,13 +674,14 @@ def chunk_weights(b: AppBuild, tokens: int) -> ChunkWeights:
                             lw[(f, i)] += times * lp["ii"]
                             if lp["bound"] is not None:
                                 ls[(f, i)] += times * max(0, lp["ii"] - lp["bound"])
-            per_device[name] = (cycles, upper, lw, ls, unk)
-        cycles, upper, lw, ls, unk = per_device[name]
+            per_device[name] = (cycles, upper, lw, ls, unk, max(shortest.values(), default=0))
+        cycles, upper, lw, ls, unk, low = per_device[name]
         k = kinds[_kind(op)]
         k[0] += 1
         k[1] += max(cycles.values(), default=0)
         k[2] += sum(cycles.values())
         k[3] += upper
+        k[4] += low
         loops.update(lw)
         slack.update(ls)
         unknown += unk
@@ -687,10 +695,11 @@ def rank_text(app: str, w: ChunkWeights, *, top: int = 15) -> str:
     total = sum(k[1] for k in w.kinds.values())
     out = [(f"{app}: a prefill chunk of {w.T} tokens, {w.items} items, unpaced; the busiest core of each item: "
             f"{total / mhz / 1e3:.1f} ms of compute ({w.unknown} calls or branches unknown)"),
-           f"{'kind':44s} {'items':>5s} {'busiest ms':>10s} {'share':>6s} {'all cores Mcy':>13s} {'upper':>6s}"]
-    for name, (n, busiest, cores, upper) in sorted(w.kinds.items(), key=lambda x: -x[1][1]):
+           (f"{'kind':44s} {'items':>5s} {'busiest ms':>10s} {'share':>6s} {'all cores Mcy':>13s} {'upper':>6s} "
+            f"{'shortest ms':>11s}")]
+    for name, (n, busiest, cores, upper, low) in sorted(w.kinds.items(), key=lambda x: -x[1][1]):
         out.append(f"{name:44s} {n:5d} {busiest / mhz / 1e3:10.2f} {busiest / max(total, 1):6.1%} {cores / 1e6:13.1f} "
-                   f"{upper / max(cores, 1):6.0%}")
+                   f"{upper / max(cores, 1):6.0%} {low / mhz / 1e3:11.2f}")
     all_cycles = sum(k[2] for k in w.kinds.values())
     for title, idx in (("loops by weighted cycles (calls x executions x iterations x II)", 0),
                        ("loops by slack ((II - resource bound) x the same)", 1)):
@@ -750,13 +759,15 @@ def _changes(key: Key, a: dict | None, b: dict | None) -> list[tuple[str, str]]:
             if x["spills"] != y["spills"]:
                 out.append(("spills up" if y["spills"] > x["spills"] else "spills down",
                             f"{where}: {x['spills']} -> {y['spills']} spill / reload instructions"))
-    for fld, word in (("cycles", "cycles"), ("stack", "stack"), ("bytes", "bytes")):
-        if a[fld] != b[fld]:
-            if a[fld] is None or b[fld] is None:
-                out.append(("cycles up" if fld == "cycles" else f"{word} up", f"{word} {a[fld]} -> {b[fld]}"))
+    for fld, word, cls in (("cycles", "cycles", "cycles"), ("min", "shortest path", "cycles"), ("stack", "stack", "stack"),
+                           ("bytes", "bytes", "bytes")):
+        x, y = a.get(fld), b.get(fld)
+        if x != y:
+            if x is None or y is None:
+                out.append((f"{cls} up", f"{word} {x} -> {y}"))
             else:
-                pct = f" ({100 * (b[fld] - a[fld]) / a[fld]:+.1f}%)" if a[fld] else ""
-                out.append((f"{word} up" if b[fld] > a[fld] else f"{word} down", f"{word} {a[fld]} -> {b[fld]}{pct}"))
+                pct = f" ({100 * (y - x) / x:+.1f}%)" if x else ""
+                out.append((f"{cls} up" if y > x else f"{cls} down", f"{word} {x} -> {y}{pct}"))
     if not out:  # (calls, loop positions, bounds or iterations)
         out.append(("loops changed", "calls, loop places, bounds or iterations"))
     return out

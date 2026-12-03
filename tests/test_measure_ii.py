@@ -9,8 +9,8 @@ import pytest
 import yaml
 
 from artlite.cxx_scan import loop_statements, tokenize
-from artlite.measure_ii import KernelReport, LoopReport, SourceLoop, loop_cycles, measure
-from artlite.measure_ii.asm import asm_loops, inlining_chain, parse_assembly, zol_iterations
+from artlite.measure_ii import Cycles, KernelReport, LoopReport, SourceLoop, call_cycles, loop_cycles, measure
+from artlite.measure_ii.asm import asm_loops, inlining_chain, parse_assembly, successors, zol_iterations
 from artlite.measure_ii.costs import CostModel
 from artlite.measure_ii.demangle import demangle_short, function_name
 from artlite.measure_ii.remarks import LLVMLoader, parse_yaml_remarks
@@ -145,6 +145,32 @@ __attribute__((noinline)) void two(const float *__restrict x, float *__restrict 
         aie::store_v(z + 16 * b, aie::sub(aie::load_v<16>(x + 16 * b), aie::load_v<16>(z + 16 * b)));
 }
 
+// a rare branch with a call on it: the likely path skips it; an unmarked if / else: the longest path takes one side
+__attribute__((noinline)) void rare(const int *__restrict m, const float *__restrict x, float *__restrict y)
+{
+    AIE_LOOP_NO_UNROLL
+    for (int i = 0; i < 8; i++) {  // loop rare
+        if (m[i]) [[unlikely]]
+            scale<8>(x, y);
+        sink(y + 16 * i);
+    }
+    AIE_LOOP_NO_UNROLL
+    for (int i = 0; i < 8; i++) {  // loop often
+        if (m[i])
+            scale<8>(x, y);
+        else
+            scale<4>(x, y);
+    }
+}
+
+// a call's paths: the likely one returns early
+__attribute__((noinline)) void pick(const float *__restrict x, float *__restrict y, int k)
+{
+    if (k > 3) [[unlikely]]
+        scale<8>(x, y);
+    sink(y);
+}
+
 }  // namespace
 
 extern "C" {
@@ -165,6 +191,8 @@ void entry(const float *__restrict x, float *__restrict y, const int *__restrict
     caller(x, y);
     init(y, x, n);
     two(x, y, y + 256);
+    rare(m, x, y);
+    pick(x, y, n);
     AIE_LOOP_NO_UNROLL
     for (int k = 0; k < 32; k += 2)  // loop k
         aie::store_v(y + 16 * k, aie::load_v<16>(x + 16 * k));
@@ -212,7 +240,7 @@ def test_function_names(measured: tuple[KernelReport, str]) -> None:
     lines = printed.splitlines()
     headers = {line.split(", stack")[0].strip(): index for index, line in enumerate(lines) if ", stack" in line}
     assert set(headers) == {"sink", "scale<4>", "scale<8>", "masked", "until", "inv", "tiles<6>", "caller", "init",
-                            "two", "entry", "straight"}, headers
+                            "two", "rare", "pick", "entry", "straight"}, headers
     for name in ("sink", "straight"):
         assert lines[headers[name] + 1] == "    (no loops; straight-line code)"
 
@@ -230,7 +258,7 @@ def test_nested_loops(measured: tuple[KernelReport, str]) -> None:
         assert inner.depth == 2 and inner.parent == outer.header and inner.header in outer.inner
         assert inner.trip_count == n and inner.ii is not None and inner.hw_iters is not None
         cycles = costs.steady(outer, calls=True)
-        assert cycles is not None and cycles.value == 2 * (outer.body_bundles + inner.hw_iters * inner.ii)
+        assert cycles.min == cycles.max == 2 * (outer.body_bundles + inner.hw_iters * inner.ii)
 
 
 def test_multi_block_loop(measured: tuple[KernelReport, str]) -> None:
@@ -304,9 +332,66 @@ def test_shared_block(measured: tuple[KernelReport, str]) -> None:
     assert second.prologue_cycles == 0 and first.prologue_cycles == first.prologue_bundles
     iters = second.effective_iters()
     assert iters is not None and second.ii is not None
-    assert loop_cycles(report, second) == (iters * second.ii + (second.epilogue_bundles or 0), False)
+    cycles = iters * second.ii + (second.epilogue_bundles or 0)
+    assert loop_cycles(report, second) == Cycles(cycles, False, cycles, cycles)
     lines = _printed_loop(printed, f"@kernel.cc:{_line('loop second')}: ")
     assert lines[1].startswith(f"cost ({second.prologue_bundles}) + ") and "prologue shared: counted in" in lines[1]
+
+
+def test_paths(measured: tuple[KernelReport, str]) -> None:
+    """A loop of several blocks costs its paths: a branch marked [[unlikely]] leaves the likely path (the headline,
+    exact) below the longest; an unmarked if / else costs its longest path (an upper bound, below every block counted)
+    with its shortest path beside it. A call costs its function's paths; call_cycles takes the printed name."""
+    report, printed = measured
+    loops = {loop.kernel_line: loop for loop in _loops(report, "rare")}
+    rare, often = loops[_line("loop rare")], loops[_line("loop often")]
+    costs = CostModel(report)
+    symbols = ("_ZN12_GLOBAL__N_15scaleILi4EEEvPKfPf", "_ZN12_GLOBAL__N_15scaleILi8EEEvPKfPf", "_ZN12_GLOBAL__N_14sinkEPf")
+    scale4, scale8, sink = (costs.call(symbol) for symbol in symbols)
+    assert scale4 and scale8 and sink and scale4.value < scale8.value
+
+    cycles = loop_cycles(report, rare)
+    assert cycles is not None and not cycles.bound and cycles.likely
+    assert cycles.value == cycles.min and cycles.max is not None
+    assert cycles.max - cycles.value >= 8 * scale8.value  # (the rare call, every iteration)
+    cost, paths, *_ = _printed_loop(printed, f"@kernel.cc:{_line('loop rare')}:")[1:]
+    assert cost.startswith("cost 8*(") and cost.endswith("cy [iters from src; with calls; likely path]"), cost
+    assert paths == (f"paths: shortest 8*{cycles.min // 8} = {cycles.min} cy, "
+                     f"longest 8*{cycles.max // 8} = {cycles.max} cy")
+
+    cycles = loop_cycles(report, often)
+    assert cycles is not None and cycles.bound and not cycles.likely and cycles.min is not None
+    assert abs(cycles.value - cycles.min - 8 * (scale8.value - scale4.value)) < 8 * 16  # (and the sides' bundles)
+    assert cycles.value < 8 * (often.body_bundles + scale4.value + scale8.value)  # (every block, both calls)
+    cost = _printed_loop(printed, f"@kernel.cc:{_line('loop often')}:")[1]
+    assert cost.startswith("cost <= 8*(") and cost.endswith("[iters from src; with calls; longest path]"), cost
+
+    pick = call_cycles(report, "pick")
+    assert pick == call_cycles(report, "_ZN12_GLOBAL__N_14pickEPKfPfi") and pick is not None
+    assert not pick.bound and pick.likely and pick.max is not None and pick.max - pick.value >= scale8.value
+    assert call_cycles(report, "scale<8>") == scale8 and call_cycles(report, "scale") is None
+    assert "pick, stack" in printed and f", call {pick.value} cy likely (paths {pick.min}..{pick.max})" in printed
+
+
+def _instructions(path: Path) -> list[str]:
+    """The instructions of an assembly file, local labels as L."""
+    out = []
+    for line in path.read_text().splitlines():
+        code = line.split("//")[0].strip()
+        while (label := re.match(r"^(?:\.L\w+|[\w.$]+):\s*(.*)$", code)) is not None:
+            code = label.group(1).strip()
+        if code and not code.startswith("."):
+            out.append(re.sub(r"\.L\w+", "L", code))
+    return out
+
+
+def test_address_map_same_code(measured: tuple[KernelReport, str]) -> None:
+    """The remarks compile's basic-block address map (the branch probabilities) is metadata: its instructions are the
+    clean compile's."""
+    report, _ = measured
+    assert report.clean_assembly is not None and report.annotated_assembly is not None
+    assert ".llvm_bb_addr_map" in report.annotated_assembly.read_text()
+    assert _instructions(report.clean_assembly) == _instructions(report.annotated_assembly)
 
 
 def test_schedules_on_headers(measured: tuple[KernelReport, str]) -> None:
@@ -466,6 +551,46 @@ def test_zol_count_dataflow_offline() -> None:
             ".Lfunc_end0:\n"
         )
         assert _zol_counts(asm) == {1: count}, register
+
+
+def test_address_map_offline() -> None:
+    """The address map after a function gives its blocks' successors and their probabilities (ULEB128 numbers as
+    .byte / .ascii, octal escapes included); without it the successors come from the jumps."""
+    asm = (
+        "\t.section\t.text.f,\"ax\",@progbits\n"
+        "f:                                      // @f\n"
+        ".Lfunc_begin0:\n"
+        "// %bb.0:                               // %entry\n"
+        "\tjnz\tr0, #.LBB0_2\n"
+        ".LBB0_1:                                // %if.then\n"
+        "\tnop\n"
+        ".LBB0_2:                                // %if.end\n"
+        "\tret\tlr\n"
+        ".Lfunc_end0:\n"
+        "\t.section\t.llvm_bb_addr_map,\"o\",@llvm_bb_addr_map,.text.f\n"
+        "\t.byte\t4                               // version\n"
+        "\t.byte\t3                               // number of basic blocks\n"
+        "\t.byte\t0                               // BB id\n"
+        "\t.uleb128 .Lfunc_begin0-.Lfunc_begin0\n"
+        "\t.byte\t2                               // BB id\n"
+        "\t.byte\t1                               // BB id\n"
+        "\t.byte\t2                               // basic block successor count\n"
+        "\t.byte\t1                               // successor BB ID\n"
+        '\t.ascii\t"\\377\\377\\377\\377\\007"          // successor branch probability\n'
+        "\t.byte\t2                               // successor BB ID\n"
+        "\t.byte\t1                               // successor branch probability\n"
+        "\t.byte\t1                               // basic block successor count\n"
+        "\t.byte\t1                               // successor BB ID\n"
+        '\t.ascii\t"\\200\\200\\200\\200\\b"          // successor branch probability\n'
+        "\t.byte\t0                               // basic block successor count\n"
+        "\t.section\t.text.f,\"ax\",@progbits\n"
+    )
+    (function,) = parse_assembly(asm).values()
+    assert function.map_ids == [0, 2, 1]
+    loops = asm_loops(function)
+    assert successors(function, loops) == [[(2, (2**31 - 1) / 2**31), (1, 2**-31)], [(2, 1.0)], []]
+    function.map_ids = []
+    assert successors(function, loops) == [[(1, None), (2, None)], [(2, None)], []]
 
 
 def test_tail_calls_offline() -> None:

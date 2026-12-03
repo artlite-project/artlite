@@ -8,7 +8,9 @@ Loop model (verified against llvm-aie sources and the emitted assembly):
   branch loops that no remark names by block. The assembly read is the one of
   the remarks compile: ``-fsave-optimization-record`` implies line tables, so
   its ``.loc`` directives give each bundle's source line (its code is the
-  clean compile's).
+  clean compile's). That compile also writes the basic-block address map
+  (``compilation.BRANCH_PROBABILITIES``, metadata only): after each function
+  its blocks' successors with the compiler's branch probabilities.
 - The per-loop *final* result is a single ``!Passed`` remark
   ``Pass: pipeliner, Name: schedule`` with a ``Pipeliner`` argument, emitted by
   ``AIEInterBlockScheduling::emitLoopRemarks`` after both pipeliners and
@@ -55,10 +57,11 @@ Loop model (verified against llvm-aie sources and the emitted assembly):
   classes. The assembly's ``N-byte [Folded] Spill/Reload`` comments count
   instructions: a register wider than 64 bytes moves in 64-byte parts (a
   2048-bit accumulator spill is 4 stores).
-- Costs count a bundle as a cycle. A loop's iteration adds its inner loops'
-  iterations (their prologue and epilogue blocks are the enclosing loop's own
-  blocks) and its calls, a call costing the callee's code outside loops, its
-  loops and its calls. Branches count every path (an upper bound). The
+- Costs count a bundle as a cycle, over paths: a loop's iteration and a call
+  go through their blocks, an inner loop (all its iterations) and a block's
+  calls counted where the path meets them; the headline is the longest path
+  that takes no edge marked unlikely ([[unlikely]], __builtin_expect, a cold
+  callee), shown with the shortest and the longest path (``costs``). The
   remark's prologue and epilogue are whole blocks (the preheader, the exit):
   between two consecutive loops one block is the first one's epilogue and the
   second one's prologue; it counts in the first loop's cost only.
@@ -76,7 +79,7 @@ statements and constant trip counts of the sources, on ``artlite.cxx_scan``), ``
 (``measure``); ``report`` holds the data classes and ``demangle`` the symbol names.
 """
 
-from .costs import call_cycles, loop_cycles
+from .costs import Cycles, call_cycles, loop_cycles
 from .driver import measure
 from .report import KernelReport, LoopReport, SourceLoop
 from .slots import PORTS, SLOTS, SlotCounts, count_slots, ports_of, slot_of
@@ -84,6 +87,7 @@ from .slots import PORTS, SLOTS, SlotCounts, count_slots, ports_of, slot_of
 __all__ = [
     "PORTS",
     "SLOTS",
+    "Cycles",
     "KernelReport",
     "LoopReport",
     "SlotCounts",

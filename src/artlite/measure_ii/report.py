@@ -123,6 +123,18 @@ class BlockInfo:
 
 
 @dataclass
+class FlowBlock:
+    """A block of a function's control flow in layout order: what the cost model's paths go through."""
+
+    ref: str  # asm label (".LBBf_n") or "%bb.N"
+    bundles: int
+    calls: list[str]  # callee symbols
+    # successors (layout indices) with the compiler's probability of each edge (None: unknown, no address map)
+    succs: list[tuple[int, float | None]]
+    loop: str | None  # header label of the innermost loop that holds the block; None outside loops
+
+
+@dataclass
 class HardwareLoop:
     function: str
     block: str
@@ -177,6 +189,7 @@ class KernelReport:
     unattributed_loops: list[LoopReport] = field(default_factory=list)  # source loops no final loop matched
     # per function, its blocks outside loops: (bundles, callee symbols, has conditional branches)
     outside_loops: dict[str, tuple[int, list[str], bool]] = field(default_factory=dict)
+    flow: dict[str, list[FlowBlock]] = field(default_factory=dict)  # per function, its blocks in layout order
     stack_bytes: dict[str, int] = field(default_factory=dict)
     regalloc_spill_notes: list[str] = field(default_factory=list)
     missing_bank_annotations: int = 0

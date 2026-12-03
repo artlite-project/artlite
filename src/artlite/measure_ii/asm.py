@@ -22,6 +22,11 @@ _ASM_BRANCH = re.compile(r"\bj(?:n?z|nzd)\s+[^;]*?#(\.L\w+)")  # conditional jum
 # The asm printer's comment on a spill/reload instruction; the comments of one
 # bundle's instructions run together ("64-byte Folded Reload64-byte Folded Spill").
 _SPILL_COMMENT = re.compile(r"(?:(\d+)-byte|Unknown-size) (?:Folded )?(Spill|Reload)")
+# a field of the basic-block address map (``compilation``'s flags): a ULEB128 number as .byte / .ascii, named by its
+# comment ("BB id", "successor BB ID", "successor branch probability", ...)
+_MAP_FIELD = re.compile(r'^\.(?:byte|ascii|uleb128)\s+("(?:[^"\\]|\\.)*"|\d+)\s*//\s*(.+?)\s*$')
+_ESCAPES = {"b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, '"': 34, "\\": 92}
+PROBABILITY_ONE = 1 << 31  # a branch probability's denominator (llvm::BranchProbability)
 
 
 @dataclass
@@ -55,6 +60,10 @@ class AsmFunction:
     name: str
     blocks: list[_AsmBlock] = field(default_factory=list)
     loop_starts: set[str] = field(default_factory=set)  # labels written to ls: the ZOL headers
+    # the basic-block address map: the blocks' ids in layout order and per block its successors (id, probability's
+    # numerator: PROBABILITY_ONE is 1), as the compiler's branch probabilities have them; empty without the map
+    map_ids: list[int] = field(default_factory=list)
+    map_succs: list[list[tuple[int, int]]] = field(default_factory=list)
 
 
 @dataclass
@@ -93,19 +102,65 @@ def inlining_chain(file: str, line: int, comment: str) -> tuple[tuple[str, int],
     return tuple(frame for frame in frames if frame[1])
 
 
+def _uleb128(value: str) -> int:
+    """A ULEB128 number of the address map: a decimal byte or an .ascii string's bytes (escapes as GNU as reads
+    them)."""
+    if not value.startswith('"'):
+        return int(value)
+    data: list[int] = []
+    text, index = value[1:-1], 0
+    while index < len(text):
+        if text[index] != "\\":
+            data.append(ord(text[index]))
+            index += 1
+            continue
+        octal = re.match(r"[0-7]{1,3}", text[index + 1 :])
+        if octal:
+            data.append(int(octal.group(0), 8) & 0xFF)
+            index += 1 + len(octal.group(0))
+        else:
+            data.append(_ESCAPES.get(text[index + 1], ord(text[index + 1])))
+            index += 2
+    return sum((byte & 0x7F) << (7 * shift) for shift, byte in enumerate(data))
+
+
+def _note_map_field(function: AsmFunction, name: str, value: int) -> None:
+    """A field of a function's basic-block address map (``.llvm_bb_addr_map``, after the function): the blocks' ids in
+    layout order, then per block in the same order its successors' ids and probabilities."""
+    if name == "BB id":
+        function.map_ids.append(value)
+    elif name == "basic block successor count":
+        function.map_succs.append([])
+    elif name == "successor BB ID" and function.map_succs:
+        function.map_succs[-1].append((value, 0))
+    elif name == "successor branch probability" and function.map_succs and function.map_succs[-1]:
+        function.map_succs[-1][-1] = (function.map_succs[-1][-1][0], value)
+
+
 def parse_assembly(text: str) -> dict[str, AsmFunction]:
-    """Blocks of each function: bundles, source lines, loop structure, spills and calls."""
+    """Blocks of each function: bundles, source lines, loop structure, spills and calls; the successors' probabilities
+    from the basic-block address map when the compile emitted it."""
     files: dict[str, str] = {}
     functions: dict[str, AsmFunction] = {}
     function: AsmFunction | None = None
+    last: AsmFunction | None = None  # (the function an address map that follows it describes)
+    mapped: AsmFunction | None = None  # the function of the address map being read
     block: _AsmBlock | None = None
     location: tuple[tuple[str, int], ...] | None = None
     labels: list[str] = []
     for raw in text.splitlines():
         start = _FUNCTION_START.match(raw)
         if start:
-            function = functions.setdefault(start.group(1), AsmFunction(start.group(1)))
-            block, location, labels = None, None, []
+            function = last = functions.setdefault(start.group(1), AsmFunction(start.group(1)))
+            block, location, labels, mapped = None, None, [], None
+            continue
+        directive = raw.strip()
+        if directive.startswith((".section", ".text")):
+            mapped = last if ".llvm_bb_addr_map" in directive else None
+            continue
+        field_match = _MAP_FIELD.match(directive) if mapped is not None else None
+        if mapped is not None and field_match:
+            _note_map_field(mapped, field_match.group(2), _uleb128(field_match.group(1)))
             continue
         file_directive = _ASM_FILE.match(raw)
         if file_directive:
@@ -260,23 +315,46 @@ def _meet(states: Sequence[Mapping[str, int | None]]) -> dict[str, int | None]:
     }
 
 
-def _block_entries(function: AsmFunction, loops: dict[int, AsmLoop]) -> list[dict[str, int | None]]:
-    """The register values at the start of each block: the meet over its predecessors (jumps, fall-through, a
-    ZOL's back edge from the block of its end label), to a fixed point."""
+def _jump_successors(function: AsmFunction, loops: dict[int, AsmLoop]) -> list[set[int]]:
+    """The successors of each block (layout indices) as the code reads: its jumps to local labels, its fall-through
+    (no unconditional jump or return), a ZOL's back edge from the block of its end label."""
     blocks = function.blocks
     index_of = {block.label: index for index, block in enumerate(blocks) if block.label}
-    preds: list[set[int]] = [set() for _ in blocks]
+    succs: list[set[int]] = [set() for _ in blocks]
     for index, block in enumerate(blocks):
-        for target in [*block.jumps, *block.gotos]:
-            if target in index_of:
-                preds[index_of[target]].add(index)
+        succs[index].update(index_of[target] for target in [*block.jumps, *block.gotos] if target in index_of)
         if not block.ends and index + 1 < len(blocks):
-            preds[index + 1].add(index)
+            succs[index].add(index + 1)
     for loop in loops.values():
         if blocks[loop.index].label in function.loop_starts:  # (a ZOL: no jump back)
             ends = [index for index in loop.blocks
                     if any(label.startswith(".L_LEnd") for labels, _ in blocks[index].bundles for label in labels)]
-            preds[loop.index].update(ends or loop.blocks)
+            for index in ends or loop.blocks:
+                succs[index].add(loop.index)
+    return succs
+
+
+def successors(function: AsmFunction, loops: dict[int, AsmLoop]) -> list[list[tuple[int, float | None]]]:
+    """The successors of each block (layout indices) with the compiler's branch probability of each edge: from the
+    basic-block address map (the compiler's CFG), else from the jumps (probabilities unknown, None)."""
+    count = len(function.blocks)
+    if len(function.map_ids) == count and len(function.map_succs) == count:
+        index_of = {block_id: index for index, block_id in enumerate(function.map_ids)}
+        known = all(block_id in index_of for succs in function.map_succs for block_id, _ in succs)
+        if len(index_of) == count and known:
+            return [[(index_of[block_id], numerator / PROBABILITY_ONE) for block_id, numerator in succs]
+                    for succs in function.map_succs]
+    return [[(index, None) for index in sorted(succs)] for succs in _jump_successors(function, loops)]
+
+
+def _block_entries(function: AsmFunction, loops: dict[int, AsmLoop]) -> list[dict[str, int | None]]:
+    """The register values at the start of each block: the meet over its predecessors (``_jump_successors``), to a
+    fixed point."""
+    blocks = function.blocks
+    preds: list[set[int]] = [set() for _ in blocks]
+    for index, succs in enumerate(_jump_successors(function, loops)):
+        for succ in succs:
+            preds[succ].add(index)
     exits: list[dict[str, int | None] | None] = [None] * len(blocks)  # None: not reached yet
     entries: list[dict[str, int | None]] = [{} for _ in blocks]
     for _ in range(4 * len(blocks) + 4):

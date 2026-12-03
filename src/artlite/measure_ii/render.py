@@ -1,6 +1,6 @@
 """The printed report."""
 
-from .costs import CostModel, exits_early
+from .costs import CostModel, cycles_text, exits_early
 from .demangle import block_label, demangle, demangle_short
 from .issues import calls_text, spill_text
 from .report import KernelReport, LoopReport, fmt_int, loop_where, prologue_text, tree_order
@@ -22,47 +22,60 @@ def _resources_text(loop: LoopReport) -> str:
     return f"res bound {slots.bound} ({binding}); slots {busy}{unknown}"
 
 
-def _cost_text(report: KernelReport, loop: LoopReport, costs: CostModel) -> str:
-    """Cycles per entry into the loop: P + iters*(iteration) + E; a branch loop: iters*(iteration).
-
-    An iteration: the II (for a branch loop, the bundles of all its paths), its inner
-    loops and its calls (excluded when a callee's cost is unknown)."""
+def _cost_text(report: KernelReport, loop: LoopReport, costs: CostModel) -> tuple[str, str]:
+    """Cycles per entry into the loop: P + iters*(iteration) + E (a loop of several blocks: iters*(iteration)), the
+    iteration along its headline path (``costs``): its own bundles, inner loops and calls (excluded when a callee's
+    cost is unknown); and when its paths differ, the shortest and the longest one ("" when they do not)."""
     tags = []
-    terms, iteration = costs.terms(loop, calls=True)
-    if costs.has_calls(loop):
-        bare_terms, bare = costs.terms(loop, calls=False)
-        if iteration is None and bare is not None:
-            terms, iteration = bare_terms, bare
-            tags.append("excluding calls")
-        elif iteration is not None:
-            tags.append("with calls")
-    if loop.branches and loop.num_blocks > 1:
-        tags.append("all paths")
+    found = costs.entry(loop)
+    iteration = found[0] if found is not None else costs.iteration(loop, calls=True)
+    if costs.has_calls(loop) and found is not None:
+        tags.append("with calls" if found[1] else "excluding calls")
+    span = iteration.span
+    branching = span.low != span.high
+    if not iteration.path and loop.branches:
+        tags.append("all paths")  # (every block counted)
+    elif span.min != span.max:
+        likely = span.max is None or (span.high is not None and span.high < span.max)
+        tags.append(("longest likely path" if branching else "likely path") if likely else "longest path")
     if exits_early(loop):
         tags.append("may exit early")
     if loop.prologue_of:
         tags.append(f"prologue shared: counted in {loop.prologue_of}")
     if loop.epilogue_of:
         tags.append(f"epilogue shared: the prologue of {loop.epilogue_of}")
+    terms = iteration.terms()
     per_iteration = terms[0] if len(terms) == 1 else f"({' + '.join(terms)})"
-    bound = "<= " if (iteration is not None and iteration.bound) or exits_early(loop) else ""
+    per = span.cycles()
+    bound = "<= " if (per is not None and per.bound) or exits_early(loop) else ""
 
-    def formula(count: str) -> str:
+    def formula(count: str, body: str) -> str:
         if loop.ii is None:
-            return f"{count}*{per_iteration}"
-        return f"{prologue_text(loop)} + {count}*{per_iteration} + {fmt_int(loop.epilogue_bundles)}"
+            return f"{count}*{body}"
+        return f"{prologue_text(loop)} + {count}*{body} + {fmt_int(loop.epilogue_bundles)}"
 
     def total(count: int, value: int) -> int:
         return loop.prologue_cycles + count * value + (loop.epilogue_bundles or 0)
 
+    def path(count: int | None, value: int | None) -> str:
+        if value is None:
+            return "unknown"
+        if count is None:
+            return f"{value} cy an iteration"
+        return f"{formula(str(count), str(value))} = {total(count, value)} cy"
+
     iters = loop.effective_iters()
-    if iters is not None and iteration is not None:
+    paths = ""
+    if span.min != span.max and span.high is not None:
+        paths = f"paths: shortest {path(iters, span.min)}, longest {path(iters, span.max)}"
+    if iters is not None and span.high is not None:
         tags.insert(0, f"iters from {'ZOL' if loop.hw_iters is not None else 'src'}")
-        return f"cost {bound}{formula(str(iters))} = {total(iters, iteration.value)} cy [{'; '.join(tags)}]"
-    text = f"cost(iters) {bound or '= '}{formula('iters')}"
-    if iters is None and iteration is not None and report.trip_count:
-        text += f"; @{report.trip_count} iters = {total(report.trip_count, iteration.value)} cy"
-    return text + (f" [{'; '.join(tags)}]" if tags else "")
+        cost = f"cost {bound}{formula(str(iters), per_iteration)} = {total(iters, span.high)} cy"
+        return f"{cost} [{'; '.join(tags)}]", paths
+    text = f"cost(iters) {bound or '= '}{formula('iters', per_iteration)}"
+    if iters is None and span.high is not None and report.trip_count:
+        text += f"; @{report.trip_count} iters = {total(report.trip_count, span.high)} cy"
+    return text + (f" [{'; '.join(tags)}]" if tags else ""), paths
 
 
 def _print_loop(report: KernelReport, loop: LoopReport, costs: CostModel) -> None:
@@ -90,7 +103,10 @@ def _print_loop(report: KernelReport, loop: LoopReport, costs: CostModel) -> Non
         if reasons:
             detail += f" ({reasons})"
         print(f"{pad}{label}{where}: {detail}")
-        print(f"{pad}  {_cost_text(report, loop, costs)}")
+        cost, paths = _cost_text(report, loop, costs)
+        print(f"{pad}  {cost}")
+        if paths:
+            print(f"{pad}  {paths}")
         _print_resources(loop, pad=pad)
         _print_loop_warnings(loop, costs, pad=pad)
         return
@@ -116,7 +132,10 @@ def _print_loop(report: KernelReport, loop: LoopReport, costs: CostModel) -> Non
         and loop.body_bundles != loop.ii
     ):
         body += f" != II={loop.ii}!"
-    print(f"{pad}  {_cost_text(report, loop, costs)}; {body}")
+    cost, paths = _cost_text(report, loop, costs)
+    print(f"{pad}  {cost}; {body}")
+    if paths:
+        print(f"{pad}  {paths}")
     _print_resources(loop, pad=pad)
     overhead = loop.prologue_cycles + (loop.epilogue_bundles or 0)
     iters = loop.effective_iters()
@@ -191,7 +210,9 @@ def print_report(report: KernelReport) -> None:
                 f", code {sum(b.bundles for b in totals)} bundles "
                 f"/ {sum(b.bytes for b in totals)} B"
             )
-        print(f"\n  {names[function]}{stack_text}{code_text}")
+        cycles = costs.call(function) if function in report.outside_loops else None
+        call_text = f", call {cycles_text(cycles)}" if cycles is not None else ""
+        print(f"\n  {names[function]}{stack_text}{code_text}{call_text}")
         loops = loops_by_function.get(function, [])
         lost = unattributed.get(function, [])
         if not loops and not lost:

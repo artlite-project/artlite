@@ -208,9 +208,9 @@ The memory module of a core tile has 2 counters: control `0x11000` (start / stop
   with start == stop counters. This gives calls per step for four functions per core per pass. Get the addresses with
   `llvm-nm` on the core's ELF; for a page's function, use its page's ELF, and only where no other function of the core
   starts at that address (every page's entry shares the slot). The counts follow the call structure (one call of each
-  of a tile's kernels per command). Multiplying call counts by measure_ii's cycle estimates did not match an overlay
-  core's busy time (36% off on a Qwen 9B decode step, because trip counts come from arguments and branches are counted
-  on every path).
+  of a tile's kernels per command). Multiplying call counts by measure_ii's cycle estimates does not match an overlay
+  core's busy time: its kernels' trip counts come from arguments and its dispatchers' branches from data, which no
+  static path knows (36% off on a Qwen 9B decode step, every block of a branch counted).
 - Example: `restructurings.md` R1 (570 -> 437 cycles per unit; memory stall 7.25 -> 0.24 ms per core and chunk).
 
 ## Reading core L1 from the host

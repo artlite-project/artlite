@@ -4,7 +4,7 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
-from ..measure_ii import SLOTS, KernelReport, LoopReport, SlotCounts, call_cycles, count_slots, loop_cycles
+from ..measure_ii import SLOTS, Cycles, KernelReport, LoopReport, SlotCounts, call_cycles, count_slots, loop_cycles
 from ..measure_ii.demangle import demangle_short
 from ..measure_ii.report import loop_where
 from .npu import COUNTERS
@@ -23,8 +23,14 @@ def _table(header: Sequence[str], rows: Sequence[Sequence[str]], *, indent: str 
     return out
 
 
-def _cycles_text(value: tuple[int, bool] | None) -> str:
-    return "-" if value is None else f"{'<=' if value[1] else ''}{value[0]}"
+def _cycles_text(value: Cycles | None) -> str:
+    """A cost as a table cell: the headline (measure_ii's ``Cycles``), as shortest..headline when it is the longest
+    of several paths ('<=' when the shortest is unknown)."""
+    if value is None:
+        return "-"
+    if not value.bound:
+        return str(value.value)
+    return f"{value.min}..{value.value}" if value.min is not None and value.min < value.value else f"<={value.value}"
 
 
 def _pragma_name(pragma: str | None) -> str:
@@ -78,8 +84,8 @@ def _port_text(slots: SlotCounts, binding: set[str]) -> str:
     return f"{port} {count}{'*' if port in binding else ''}"
 
 
-def _rank_key(result: VariantResult, value: tuple[int, bool] | None, ii_value: int | None) -> tuple[Any, ...]:
-    return (result.error is not None, value is None, value[0] if value else 0, ii_value or 1 << 30)
+def _rank_key(result: VariantResult, value: Cycles | None, ii_value: int | None) -> tuple[Any, ...]:
+    return (result.error is not None, value is None, value.value if value else 0, ii_value or 1 << 30)
 
 
 def _trace_for(result: VariantResult, loop: LoopReport) -> PipelinerTrace | None:
@@ -111,7 +117,8 @@ def print_report(result: SearchResult) -> None:
         stack = max((report.stack_bytes.get(symbol, 0) for symbol in report.functions), default=0)
         code = sum(block.bytes for blocks in report.layout.values() for block in blocks)
         rows.append([_row_name(item), *cells, str(stack), str(code)])
-    print("\ncycles per call (calls included; <=: every branch counted)")
+    print("\ncycles per call (calls included; the likely path where branches are marked [[unlikely]]; a..b: the "
+          "shortest .. the longest path)")
     for line in _table(["variant", *names, "max stack", "code B"], rows):
         print(line)
     for name in result.functions:

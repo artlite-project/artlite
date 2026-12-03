@@ -62,7 +62,7 @@ def _static(report: KernelReport, terms: Sequence[tuple[str, int]]) -> int | Non
         cycles = call_cycles(report, symbols[0]) if len(symbols) == 1 else None
         if cycles is None:
             return None
-        total += count * cycles[0]
+        total += count * cycles.value
     return total if terms else None
 
 

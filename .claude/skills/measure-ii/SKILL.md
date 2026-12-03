@@ -124,7 +124,7 @@ def measure(
     header; see `loop.source_ref` and `loop.call_site`); `loop.source_trip`: the trip count parsed from that statement;
     `loop.early_exit`: set when a `break` / `return` / `goto` makes the count a maximum.
   - `loop.estimated_cycles()` / `loop.cost_formula()`: `P + iters*II + E`, counting bundles only (no calls, no inner
-    loops).
+    loops). The printed cost with calls, inner loops and paths: `loop_cycles(report, loop)` (below).
   - `loop.body_bundles`: the ground truth from `aie-asm-printer`, counting the loop's own blocks (not those of its inner
     loops); for a pipelined loop it must equal `ii` (a mismatch is reported as an issue). `loop.branches`: conditional
     jumps other than the back edge.
@@ -139,7 +139,12 @@ def measure(
 - `report.blocks`: bundle / byte sizes per IR block name; `report.layout`: the same per function, per block in layout
   order (the printout folds the sizes into per-function `code N bundles / M B` totals). A scheduled loop's header block
   carries its `schedule` (II, NS), which attaches the final remark to it.
+- `report.flow`: per function its blocks in layout order (bundles, calls, successors with the compiler's branch
+  probabilities, innermost loop), the graph the costs walk.
 - `report.issues`: deduplicated, actionable warnings only.
+- `loop_cycles(report, loop)` (one entry into the loop) and `call_cycles(report, name)` (one call; `name` is the symbol
+  or the printed name, `scale<16>`, or the demangled signature) return `Cycles`: `value` (the headline, as printed),
+  `bound` (`<=`), `min` and `max` (the shortest and the longest path); None when a trip count or a callee is unknown.
 
 ## Interpreting the printed report
 
@@ -198,13 +203,42 @@ gmp0f3dcf07_srec<32, 4>, stack 0 B, code 117 bundles / 832 B
 
 - `N blocks + K inner loops, body B bundles`: a loop with several blocks (never pipelined); `B` counts the loop's own
   blocks, which hold its inner loops' prologues and epilogues.
-- Its cost is `iters*(B + inner loops' iterations + calls)`, here `2*(57 + 3*38)`. The inner loop's line shows the
-  cost of one entry into it (`40 + 3*38 + 17`).
-- `<=` with `[all paths]`: the loop has branches (an `if`), and every block is counted in every iteration, giving an
-  upper bound. `[may exit early]`: a `break` (or similar) makes the trip count a maximum.
+- Its cost is `iters*(bundles + inner loops' iterations + calls)` along one path through the iteration, here
+  `2*(57 + 3*38)` (no branch: every block). The inner loop's line shows the cost of one entry into it
+  (`40 + 3*38 + 17`).
+- `[may exit early]`: a `break` (or similar) makes the trip count a maximum (`<=`).
+
+### Paths: branches in a loop or a function
+
+One iteration of a loop of several blocks, and one call of a function, is a path through its blocks: from the loop's
+header to a back edge (or an exit), from the function's entry to a return. An inner loop is one node (all its
+iterations), and a block's calls count where the path meets them. The printed `cost` is the longest path that takes no
+*unlikely* edge, with the shortest and the longest path over every edge on a `paths:` line:
+
+```
+for.cond26 @core.cc:951: not pipelined, 7 blocks, body 95 bundles, no ZOL (Not a single basic block: 7)
+  cost <= 3*(95 + 2678) = 8319 cy [iters from src; with calls; longest path]
+  paths: shortest 3*952 = 2856 cy, longest 3*2773 = 8319 cy
+```
+
+- `[longest path]` with `<=`: no branch is marked, so the headline is the longest path, an upper bound. A rare branch
+  with a call on it (a rescale, a mask on the last block) dominates it; the hot path is usually the shortest.
+- `[likely path]` (no `<=`): the marked branches leave one path; `[longest likely path]` (`<=`): unmarked branches
+  remain among the likely ones. Mark a rare branch `if (c) [[unlikely]] { ... }` (or `__builtin_expect(c, 0)`; a call
+  of a `[[gnu::cold]]` function counts too) to take it out of the headline. The marking also moves the block out of
+  line, which changes the hot path's bundles a little either way: compare the likely path with the unmarked build's
+  shortest path.
+- Unlikely: an edge whose probability is below 1/10 of its block's likeliest edge (`costs.UNLIKELY`). The probabilities
+  come from the remarks compile's basic-block address map (`-Xclang -fbasic-block-address-map -mllvm
+  -pgo-analysis-map=br-prob`, metadata only: the code is the clean compile's): marked branches weigh 1:2000, a cold
+  callee 1:16, a loop's exit 1:31. The compiler's guesses for unmarked branches stay within 3:5 and are no signal (a
+  comparison with zero guesses `x != 0` true: `if (m[i]) call();` is "likely").
+- `[all paths]`: a path's cost is unknown (an inner loop's trip count), so every block is counted.
 
 Calls are not in the bundle count. Each loop that calls functions lists them with the callee's cycles per call (its
-code outside loops + its loops + its calls, `<=` when it branches), and the loop's cost adds them:
+code outside loops + its loops + its calls, over its paths: `<= N cy (shortest M)` when it branches, `N cy likely (paths
+a..b)` when marked branches leave a likely path), and the loop's cost adds them. A function's header line shows the
+same for one call (`, call 322 cy`):
 
 ```
 if.end28 @kernel.cc:776: not pipelined, body 18 bundles, no ZOL (The loop structure is not supported)
@@ -266,8 +300,9 @@ mmvh_q5k_mm loop 1/1: for.body @kernel.cc:261, depth 1 (in base); ranked by cycl
 - Program memory: the summary's `code B` covers the whole object. To get one core's bytes, walk the call graph (`jl`,
   tail `j`) from its entry kernels in each variant's `kernel.cc.s`, using the report's per-function block bytes
   (scriptable from `search()`; aie-kernel-perf-optimization section 7).
-- Columns: `iters` is the ZOL count plus peeled iterations; `cycles` is per entry, including prologue and epilogue;
-  then come the loop body's ops per slot (llvm-aie's slot for each mnemonic; a `lng` op occupies both alu and mv).
+- Columns: `iters` is the ZOL count plus peeled iterations; `cycles` is per entry, including prologue and epilogue
+  (the printed cost's headline; `a..b`: the shortest .. the longest of several paths, "Paths" above; the same in the
+  summary's cycles per call); then come the loop body's ops per slot (llvm-aie's slot for each mnemonic; a `lng` op occupies both alu and mv).
   `port` is the busiest register / memory port shared by ops from several slots (`rm` is L_RM_PORT: shuffles,
   selects, broadcasts and every bfp16 push / flush; for `wm`, `qwa`, `qwb`, `qrs`, `dwm`, `ada` and `lck`, see
   aie-kernel-perf-optimization `reference/machine-model.md`). `res bound` is the busiest slot or port; `*` marks the
@@ -304,5 +339,5 @@ mmvh_q5k_mm loop 1/1: for.body @kernel.cc:261, depth 1 (in base); ranked by cycl
 
 measure_ii is error-prone. When the assembly or the compiler's remarks disagree with its report, do not just note the
 discrepancy; fix `src/artlite/measure_ii/` so that the next report is correct. `remarks.py` parses the remarks,
-`asm.py` the assembly and its trip counts, `statements.py` and `match.py` the source loops; `costs.py`, `slots.py` and
-`render.py` produce the printed report; the tests are in `tests/test_measure_ii.py`.
+`asm.py` the assembly, its trip counts and its address map, `statements.py` and `match.py` the source loops; `costs.py`
+(the paths), `slots.py` and `render.py` produce the printed report; the tests are in `tests/test_measure_ii.py`.

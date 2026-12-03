@@ -32,6 +32,11 @@ class _Compilation:
         return self.clean_returncode or self.annotated_returncode
 
 
+# the compiler's branch probabilities, per edge of the CFG, in the assembly: the basic-block address map (its
+# .llvm_bb_addr_map section after each function; the driver refuses the flag for AIE, cc1 takes it) with its
+# probabilities. Metadata only: the code is the same.
+BRANCH_PROBABILITIES = ("-Xclang", "-fbasic-block-address-map", "-mllvm", "-pgo-analysis-map=br-prob")
+
 COMPILE_TIMEOUT = 120  # seconds (a fused library's translation unit takes ~30 s, ~45 s with 16 compiles at once)
 
 
@@ -86,6 +91,7 @@ def compile_kernel(
         "-fsave-optimization-record=yaml",
         f"-foptimization-record-file={yaml_path}",
         f"-foptimization-record-passes={_REMARK_PASSES}",
+        *BRANCH_PROBABILITIES,
         "-o",
         str(annotated_path),
     ]

@@ -45,9 +45,9 @@ operators), **aie2p-coding** (architecture facts and DMA limits; section 9 cover
      program) and per design switch (`data-movement.md` "Overlays, libraries and fused ELFs").
      `python -m tests.schedule_ledger rank APP` (no NPU) ranks a prefill chunk's kinds by the static cycles of their
      busiest cores, and its loops by weight and by slack (II above the resource bound). A loop already at its bound
-     only gets faster with fewer operations; a loop with no weight does not move the model. Attention cores show upper
-     bounds there (both paths of their branches are counted); the decode overlays have no static weights
-     (`measuring.md`, calls).
+     only gets faster with fewer operations; a loop with no weight does not move the model. A kernel with unmarked
+     branches (the attention cores) counts its longest path there, an upper bound, with the busiest cores' shortest
+     paths beside it (measure-ii skill, "Paths"); the decode overlays have no static weights (`measuring.md`, calls).
 2. **Bound the hot loop** (`machine-model.md`): per-slot and per-port op counts give ResMII, and dependence chains give
    RecMII. Count live values against the registers (5 `dm` accumulators, 12 `x` / `ex`, 8 `p`) and write the bound
    down. If the achieved II is already near it, change the algorithm (sections 3 and 4), not the syntax.
