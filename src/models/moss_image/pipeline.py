@@ -10,13 +10,15 @@ the VAE decoder, clamped to [-1, 1], as 8-bit pixels the way diffusers' ``VaeIma
 prompts and ``images`` images per prompt are one batch: sample k is prompt k // images, its initial noise the k-th of
 one draw of the whole batch's shape (the official's, with one CPU generator).
 
-A ``Backend`` runs the networks (``load_backend``: on the NPU, which does not run the DiT and the VAE yet; the tests
+A ``Backend`` runs the networks (``load_backend``: on the NPU, which does not run the VAE yet; the tests
 pass the official classes in torch, tests/moss_image/ref.py):
 - ``text_encoder(prompts, max_length)``: each prompt's rows (L, text_dim) fp32: Qwen3.5-9B's output-normed hidden
   states of the prompt alone in its chat template with thinking enabled, at most ``max_length`` tokens
   (``text_encoder.TextEncoder``: a run's prompts in one call, positive and negative ones together);
 - ``transformer(latents, timestep, branches)``: the DiT's velocity (B, 128, H / 16, W / 16) fp32 per ``Branch`` (its
-  samples' text rows and the blocks it skips), all from the same latents (B, 128, H / 16, W / 16) fp32;
+  samples' text rows and the blocks it skips), all from the same latents (B, 128, H / 16, W / 16) fp32; one with a
+  ``begin(timesteps)`` method gets each run's timesteps before its first step (the NPU's ``dit.NpuDit``: its state
+  across steps reset, the steps' modulation prepared);
 - ``decoder(latents)``: images (B, 3, H, W) fp32 in about [-1, 1] (the VAE's BatchNorm statistics undone, the 2 x 2
   patches unpacked, FLUX.2's decoder).
 """
@@ -86,8 +88,9 @@ class Txt2Img:
 
 
 def load_backend(path: str) -> Backend:
-    """The networks of a MOSS-Image directory on the NPU (the text encoder: ``text_encoder.TextEncoder``)."""
-    raise NotImplementedError(f"{path}: MOSS-Image's DiT and VAE do not run on the NPU yet")
+    """The networks of a MOSS-Image directory on the NPU (the text encoder: ``text_encoder.TextEncoder``, the DiT:
+    ``dit.NpuDit``)."""
+    raise NotImplementedError(f"{path}: MOSS-Image's VAE does not run on the NPU yet")
 
 
 def check_pipeline(path: str) -> None:
@@ -201,6 +204,8 @@ class MossImage:
         else:
             x = np.asarray(latents, np.float32)
         n = len(timesteps)
+        if (begin := getattr(b.transformer, "begin", None)) is not None:
+            begin(timesteps)
         for i, t in enumerate(timesteps):
             active = skip_active(i, n, slg_start, slg_stop)
             branches = [Branch(pos)]

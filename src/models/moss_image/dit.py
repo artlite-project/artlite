@@ -1,0 +1,655 @@
+"""MOSS-Image's DiT on the NPU (``NpuDit``: the backend's ``transformer``): the DiT overlay (``artlite.dit``) runs a
+step's whole forward, every branch's; the host lays out the tokens, writes the step's modulation into the weight
+images' headers and reads the velocities.
+
+Tokens (``Layout``): a sequence per branch and sample, [image h w | text L | padding to 64 tokens], the branches in the
+order [negative, positive, the rest] (the call's [positive, negative, ...]), so that a block the negative branch skips
+(its ``uncond_skip_layers``) runs on one range that ends at the layout's end. A GEMM writes whole strips (bands of 128
+or 256 tokens) past its range's end, so where a range ends before the layout does (skip-layer guidance's third branch,
+a qkv GEMM split for V^T's rows) every sequence takes a multiple of 256. The GEMMs run on all of a block's tokens at
+once (each weight streamed once a step: D5), the attention per sequence, the qkv GEMM per range of at most
+``VK_MAX`` tokens (the attention's B stream steps over V^T's heads by at most 2^20 words).
+
+A block (``_block_ops``, the epilogues: ``artlite.dit.core``): qkv (the norm as C := r C + v, v = shift W^T; the heads'
+norms, RoPE from the panels' rope k-tiles, K smoothing, Q / K panels, V^T, K's sums) -> the attention per sequence -> o
+(x' = x + gate C into the residual rows in place, the next norm's statistics and panels x' (w (1 + scale))) -> up / gate
+(the norm, SiTU into the down projection's panels) -> down in two K parts (fp32 C: the first into the residual's partial
+plane, the second's residual epilogue with the next block's panels). A branch that skips a block keeps its rows; before
+the next block it runs, a residual GEMM of zero weights and gate rewrites its panels with that block's factors
+(``repanel``). Its strips past the branch's end rewrite the next branch's rows and panels as they are (that branch ran
+the block before: the same factors).
+
+Before the blocks the patch embedding (an fp32 residual GEMM of the latents' bf16 values as hi + lo panels and a bias
+column, its residual the text refiner's rows: the joint sequences' start), after them the head (the final norm with the
+head's modulation through the last panels' factors and v, fp32 C). The text refiner (``_refine``) runs once per prompt,
+its rows kept by content: the projection (hi + lo panels of the text encoder's rows, K in two parts), two blocks with
+biases (the norms' v, the residual GEMMs' bias), the attention per prompt.
+
+A step's numbers (``_headers``): the timestep's modulation in every block's headers (v = shift W^T from an M =
+timesteps GEMM per block on the NPU, a run's timesteps at once: ``prepare``), the K smoothing's c per block and head
+(the previous forward's mean key from the qkv epilogue's sums: exact for any c; zero at a run's start: ``begin``).
+"""
+
+from __future__ import annotations
+
+import collections
+import hashlib
+import os
+from collections.abc import Sequence
+from dataclasses import dataclass, fields
+
+import numpy as np
+
+from artlite.dit import attn as A
+from artlite.dit import design as D
+from artlite.dit import gemm as G
+from artlite.dit.device import DitDevice
+from artlite.hf_model import HfModel
+from artlite.operators import bfp16
+from artlite.operators.design import ROWS
+from artlite.overlay import Transaction
+from artlite.vision.weights import Wt, cat, computed, gguf_matrix, memory, pad_index
+
+from .modulation import Modulation, bf16
+from .pipeline import Branch
+
+DIM, FFN, HEADS, LATENT, TEXT = 3072, 8192, 24, 128, 4096  # (MOSS-Image's: SFT and Base)
+HD = A.HD
+K1 = 4608  # (the down projection's and the text projection's first K part: 72 k-tiles)
+XP = (DIM // D.KT + G.RK) * 1152  # (a band of the block's panels: its k-tiles, then the qkv GEMM's rope k-tiles)
+OP = DIM // 8 * 144  # (a band of panels of DIM channels: O, the up / gate GEMM's A)
+HP = FFN // 8 * 144  # (a band of the down projection's A)
+PQ = 2 * HEADS * D.OCH  # (a band of the qkv GEMM's Q and K panels)
+KE = 2 * LATENT + D.KT  # (the patch embedding's K: hi, lo, the bias k-tile)
+NH = 4 * D.PASS  # (the head's N: its 128 channels padded to the core rows' passes)
+VK_MAX = ((1 << 20) * 32 // (HD * 9) - 128) // 256 * 256  # (a qkv GEMM's tokens at most: ``Layout``)
+BUDGET = 1.0  # (s: a dispatch's NPU work at most; the driver's hang detection takes 2 s)
+SEQ, ALIGN = 64, 256
+
+
+@dataclass(frozen=True)
+class Seq:
+    """A sequence: its first token in the layout, image and text tokens, its tokens with the padding, its branch (the
+    call's index; -1: a text refiner prompt) and sample."""
+
+    t0: int
+    hw: int
+    text: int
+    n: int
+    branch: int = -1
+    sample: int = 0
+
+    @property
+    def s(self) -> int:
+        return self.hw + self.text
+
+    @property
+    def t1(self) -> int:
+        return self.t0 + self.n
+
+
+@dataclass(frozen=True)
+class Layout:
+    """A forward's tokens (module docstring): its sequences in order, per branch (the call's index) its tokens [t0,
+    t1) and the blocks it skips; h x w image tokens a sequence (0: the text refiner's)."""
+
+    seqs: tuple[Seq, ...]
+    groups: tuple[tuple[int, int], ...]
+    skips: tuple[frozenset[int], ...]
+    h: int = 0
+    w: int = 0
+
+    @property
+    def M(self) -> int:
+        return self.seqs[-1].t1
+
+    @staticmethod
+    def make(h: int, w: int, lengths: Sequence[Sequence[int]], skips: Sequence[frozenset[int]], depth: int) -> Layout:
+        """The layout of branches with text lengths ``lengths`` (per branch, per sample) skipping ``skips``."""
+        nb = len(lengths)
+        order = [1, 0, *range(2, nb)] if nb > 1 else [0]
+
+        def build(align: int) -> Layout:
+            seqs, groups, t = [], [(0, 0)] * nb, 0
+            for b in order:
+                t0 = t
+                for k, L in enumerate(lengths[b]):
+                    n = -(-(h * w + L) // align) * align
+                    seqs.append(Seq(t, h * w, L, n, b, k))
+                    t += n
+                groups[b] = (t0, t)
+            return Layout(tuple(seqs), tuple(groups), tuple(skips), h, w)
+        lay = build(SEQ)
+        if any(t1 != lay.M or t1 - t0 > VK_MAX for i in range(depth) for t0, t1 in lay.runs(i)):
+            lay = build(ALIGN)
+        return lay
+
+    @staticmethod
+    def text_layout(lengths: Sequence[int]) -> Layout:
+        """The text refiner's: a sequence per prompt."""
+        align = ALIGN if sum(-(-L // SEQ) * SEQ for L in lengths) > VK_MAX else SEQ
+        seqs, t = [], 0
+        for i, L in enumerate(lengths):
+            seqs.append(Seq(t, 0, L, -(-L // align) * align, -1, i))
+            t += seqs[-1].n
+        return Layout(tuple(seqs), ((0, t),), (frozenset(),))
+
+    def runs(self, layer: int) -> list[tuple[int, int]]:
+        """The token ranges of the branches that run block ``layer`` (adjacent ones joined), in order."""
+        out: list[tuple[int, int]] = []
+        for b in sorted(range(len(self.groups)), key=lambda b: self.groups[b][0]):
+            if layer in self.skips[b]:
+                continue
+            t0, t1 = self.groups[b]
+            if out and out[-1][1] == t0:
+                out[-1] = (out[-1][0], t1)
+            else:
+                out.append((t0, t1))
+        return out
+
+    def segments(self, t0: int, t1: int) -> list[tuple[int, int]]:
+        """[t0, t1) in ranges of whole sequences of at most ``VK_MAX`` tokens (the qkv GEMMs')."""
+        out: list[tuple[int, int]] = []
+        for s in self.seqs:
+            if t0 <= s.t0 < t1:
+                if out and s.t1 - out[-1][0] <= VK_MAX:
+                    out[-1] = (out[-1][0], s.t1)
+                else:
+                    out.append((s.t0, s.t1))
+        return out
+
+    def tokens(self) -> int:
+        """The tokens the DDR images hold: the GEMMs' strips (at most 255 past a range) and the attention's queries
+        (whole passes) past the last sequence."""
+        return self.M + A.PASS_Q + ALIGN
+
+
+def rope_rows(h: int, w: int, text: int, base: float = 10000.0) -> np.ndarray:
+    """The official RoPE rows of a sequence (h w image tokens, then text): (h w + text, 128) [sin 64 | cos 64] as
+    bf16 values (fp32), the official's fp32 phases (axes: 0, the text index or the text length, h and w centred)."""
+    bands = np.float32(1) / np.power(np.float32(base), np.arange(HD // 8, dtype=np.float32) / np.float32(HD // 8))
+    hh, ww = np.meshgrid(np.arange(h, dtype=np.float32), np.arange(w, dtype=np.float32), indexing="ij")
+    image = np.stack([np.zeros_like(hh), np.full_like(hh, text), hh - np.float32((h - 1) / 2),
+                      ww - np.float32((w - 1) / 2)], -1).reshape(-1, 4)
+    words = np.zeros((text, 4), np.float32)
+    words[:, 1] = np.arange(text)
+    phase = (np.concatenate([image, words])[:, :, None] * bands).astype(np.float32).astype(np.float64)
+    out = np.concatenate([np.sin(phase), np.cos(phase)], 1).reshape(len(phase), -1).astype(np.float32)
+    return bf16(out)
+
+
+def _gemm_key(g: G.Gemm) -> str:
+    return "c" + "_".join(str(getattr(g, f.name)) for f in fields(g))
+
+
+class NpuDit:
+    """MOSS-Image's DiT (a ``transformer/`` directory, or the pipeline's directory) on the NPU's DiT overlay
+    (``npu``: a ``DitDevice``, default a new one): ``self(latents, timestep, branches)`` the velocities
+    (``pipeline.Transformer``); ``begin(timesteps)`` a run's start (K smoothing from zero, the steps' v tables at
+    once)."""
+
+    def __init__(self, path: str, *, npu: DitDevice | None = None, threads: int = 0, depth: int | None = None) -> None:
+        sub = os.path.join(path, "transformer")
+        self.hf = hf = HfModel(sub if os.path.isdir(sub) else path)
+        m, a = hf.meta, "moss_image."
+        dims = tuple(int(m[a + k]) for k in ("embedding_length", "feed_forward_length", "attention.head_count",
+                                            "latent_channels", "text_embedding_length"))
+        if dims != (DIM, FFN, HEADS, LATENT, TEXT):
+            raise NotImplementedError(f"{path}: a MOSS-Image DiT of (dim, ffn, heads, latent, text) {dims}: the NPU "
+                                      f"runs {(DIM, FFN, HEADS, LATENT, TEXT)}")
+        self.depth = min(int(m[a + "block_count"]), depth or 1 << 30)  # (depth: the first blocks only, for tests)
+        self.base = float(m[a + "rope.freq_base"])
+        self.mod = Modulation(hf)
+        self.npu = npu or DitDevice()
+        self._cmds: dict[str, dict] = {}
+        self._acmds: dict[int, dict] = {}
+        self._addr: dict[str, int] = {}
+        self._progs: dict = {}
+        self._vprogs: dict[int, list] = {}
+        self._v: dict[float, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+        self._texts: collections.OrderedDict[bytes, np.ndarray] = collections.OrderedDict()
+        self._inputs_key: tuple | None = None
+        self._rope_key: Layout | None = None
+        self._lat_key: Layout | None = None
+        self.c = np.zeros((self.depth, HEADS, HD), np.float32)  # (K smoothing: per block and head)
+        self._load(threads)
+
+    # -- weights
+    def vec(self, name: str) -> np.ndarray:
+        return self.hf.tensor(name).dequantize().reshape(-1).astype(np.float32)
+
+    def _mat(self, name: str) -> Wt:
+        return gguf_matrix(self.hf, name)
+
+    @staticmethod
+    def gemms(m: int, *, text: bool = False) -> dict[str, G.Gemm]:
+        """A block's GEMMs over m tokens (``text``: the refiner's, with biases)."""
+        return {"qkv": G.Gemm(M=m, K=DIM, N=3 * DIM, out="qkv", hdr=True, norm=True),
+                "o": G.Gemm(M=m, K=DIM, N=DIM, out="res", hdr=True, bias=text, planes=True),
+                "ug": G.Gemm(M=m, K=DIM, N=2 * FFN, out="situ", hdr=True, norm=True),
+                "d1": G.Gemm(M=m, K=K1, N=DIM, f32=True, planes=True, xpitch=HP),
+                "d2": G.Gemm(M=m, K=FFN - K1, N=DIM, out="res", f32=True, hdr=True, bias=text, planes=True,
+                             part=True, xpitch=HP, ypitch=XP)}
+
+    @staticmethod
+    def ends(m: int) -> dict[str, G.Gemm]:
+        """The GEMMs before and after the blocks over m tokens: the patch embedding, a repanel, the head, the text
+        projection's K parts."""
+        return {"emb": G.Gemm(M=m, K=KE, N=DIM, out="res", f32=True, hdr=True, planes=True, ypitch=XP),
+                "rp": G.Gemm(M=m, K=D.KT, N=DIM, out="res", hdr=True, planes=True, ypitch=XP),
+                "head": G.Gemm(M=m, K=DIM, N=NH, f32=True, hdr=True, norm=True, xpitch=XP),
+                "tp1": G.Gemm(M=m, K=K1, N=DIM, f32=True, planes=True, xpitch=HP),
+                "tp2": G.Gemm(M=m, K=2 * TEXT - K1, N=DIM, out="res", f32=True, hdr=True, bias=True, planes=True,
+                              part=True, xpitch=HP, ypitch=XP)}
+
+    def _load(self, threads: int) -> None:
+        npu, mat, vec = self.npu, self._mat, self.vec
+        sh, tsh, ends = self.gemms(128), self.gemms(128, text=True), self.ends(128)
+        self.w: list[dict[str, list[int]]] = []
+        self.norm1, self.norm2, self.qn, self.kn = [], [], [], []
+        for i in range(self.depth):
+            self.w.append({k: npu.weights(f"b{i}.{k}", sh[k], x, threads=threads)
+                           for k, x in self.block_mats(f"blk.{i}").items()})
+            for lst, n in ((self.norm1, "norm1"), (self.norm2, "norm2"), (self.qn, "q_norm"), (self.kn, "k_norm")):
+                lst.append(vec(f"blk.{i}.{n}.weight"))
+        em = self.end_mats()
+        self.we = npu.weights("emb", ends["emb"], em["emb"], threads=threads)
+        npu.headers("emb", ends["emb"], gate=np.ones(DIM, np.float32))
+        self.wh_host = mat("final_linear_video.weight").numpy()  # (LATENT, DIM: the head's v on the host)
+        self.wh = npu.weights("head", ends["head"], em["head"], threads=threads)
+        self.final = vec("final_norm_video.weight")
+        self.wrp: dict[int, list[int]] = {}
+        # (the text refiner: its headers are constants)
+        self.wt = {"tp1": npu.weights("tproj1", ends["tp1"], em["tp1"], threads=threads),
+                   "tp2": npu.weights("tproj2", ends["tp2"], em["tp2"], threads=threads)}
+        self.tblocks: list[dict[str, list[int]]] = []
+        nblk = sum(1 for n in self.hf.tensor_info if n.startswith("text_embedder.blocks.") and n.endswith("qkv.weight"))
+        for j in range(nblk):
+            self.tblocks.append({k: npu.weights(f"t{j}.{k}", tsh[k], x, threads=threads)
+                                 for k, x in self.block_mats(f"text_embedder.blocks.{j}").items()})
+        for j in range(nblk):
+            p = f"text_embedder.blocks.{j}"
+            npu.qkv_headers(f"t{j}.qkv", tsh["qkv"], q_norm=vec(f"{p}.q_norm.weight"), k_norm=vec(f"{p}.k_norm.weight"),
+                            v=vec(f"{p}.qkv.bias"))
+            ones = np.ones(DIM, np.float32)
+            npu.headers(f"t{j}.o", tsh["o"], bias=vec(f"{p}.proj.bias"), gate=ones, fac=vec(f"{p}.norm2.weight"))
+            npu.headers(f"t{j}.ug", tsh["ug"], v=np.concatenate([vec(f"{p}.ffn_up.bias"), vec(f"{p}.ffn_gate.bias")]))
+            nxt = vec(f"text_embedder.blocks.{j + 1}.norm1.weight") if j + 1 < nblk else ones
+            npu.headers(f"t{j}.d2", tsh["d2"], bias=vec(f"{p}.ffn_down.bias"), gate=ones, fac=nxt)
+        npu.headers("tproj2", ends["tp2"], bias=vec("text_embedder.proj.bias"), gate=np.ones(DIM, np.float32),
+                    fac=vec("text_embedder.blocks.0.norm1.weight"))
+
+    def block_mats(self, p: str) -> dict[str, Wt]:
+        """A block's GEMMs' weights (``gemms``: W's rows their output channels) of its tensors ``p``.* (``blk.<i>``,
+        or a refiner block's ``text_embedder.blocks.<j>``)."""
+        mat = self._mat
+        if p.startswith("blk."):
+            down = mat(f"{p}.proj.ffn_down.weight")
+            return {"qkv": cat([mat(f"{p}.proj.{x}.weight") for x in "qkv"]), "o": mat(f"{p}.proj.o.weight"),
+                    "ug": mat(f"{p}.proj.ffn_up_gate.weight"), "d1": down[:, :K1], "d2": down[:, K1:]}
+        down = mat(f"{p}.ffn_down.weight")
+        return {"qkv": mat(f"{p}.qkv.weight"), "o": mat(f"{p}.proj.weight"),
+                "ug": cat([mat(f"{p}.ffn_up.weight"), mat(f"{p}.ffn_gate.weight")]), "d1": down[:, :K1],
+                "d2": down[:, K1:]}
+
+    def end_mats(self) -> dict[str, Wt]:
+        """The weights of ``ends``' GEMMs: the patch embedding [W | W | the bias's hi and lo, each first in a block of
+        8], the head's rows padded, the text projection's [W | W] (hi + lo) in its K parts."""
+        mat = self._mat
+        b = self.vec("video_embedder.bias")
+        bc = np.zeros((DIM, D.KT), np.float32)
+        bc[:, 0] = b  # (packed as its bfp16 hi)
+        bc[:, 8] = b - bfp16.values(np.pad(b[:, None], ((0, 0), (0, 7))))[:, 0]
+        we, tp = mat("video_embedder.weight"), mat("text_embedder.proj.weight")
+        tpw = cat([tp, tp], 1)
+        return {"emb": cat([we, we, computed("moss_image.video_embedder.bias", bc)], 1),
+                "head": mat("final_linear_video.weight").take_rows(pad_index(NH, LATENT)),
+                "tp1": tpw[:, :K1], "tp2": tpw[:, K1:]}
+
+    def _repanel(self, target: int) -> list[int]:
+        """The weight image of a repanel before block ``target`` (``depth``: the head): zeros, its headers per step."""
+        if target not in self.wrp:
+            g = self.ends(128)["rp"]
+            self.wrp[target] = self.npu.weights(f"rp{target}", g, memory(np.zeros((DIM, D.KT), np.float32),
+                                                                         "moss_image.zeros"))
+        return self.wrp[target]
+
+    # -- DDR images
+    def _buf(self, name: str, nbytes: int) -> int:
+        """An image of at least nbytes; a moved image drops the transactions built on it."""
+        self.npu.alloc(name, nbytes)
+        a = self.npu.address(name)
+        if self._addr.get(name, a) != a:
+            self._progs.clear()
+            self._vprogs.clear()
+            self._inputs_key = self._rope_key = self._lat_key = None
+        self._addr[name] = a
+        return a
+
+    def _bufs(self, lay: Layout, p: str = "") -> dict[str, int]:
+        """A layout's activations (``p``: the text refiner's prefix)."""
+        T = lay.tokens()
+        rbs = DIM // D.PASS * D.OCH * 2
+        tail = D.BANDS * 1152
+        out = {"xr": self._buf(p + "xr", (T // 8 + 2) * rbs), "p1": self._buf(p + "p1", T // 16 * XP + tail),
+               "p2": self._buf(p + "p2", T // 16 * OP + tail), "h": self._buf(p + "h", T // 16 * HP + tail),
+               "qk": self._buf(p + "qk", T // 16 * PQ), "o": self._buf(p + "o", T // 16 * OP + tail)}
+        if p:
+            out["x"] = self._buf(p + "x", T // 16 * HP + tail)
+        else:
+            out.update(xr0=self._buf("xr0", (T // 8 + 2) * rbs), emb=self._buf("emb_x", T // 16 * KE * 18 + tail),
+                       zero=self._buf("zero", T // 16 * 1152 + tail),
+                       vel=self._buf("vel", (T // 8 + 2) * NH // D.PASS * D.OCH))
+        return out
+
+    def _cmd(self, g: G.Gemm) -> dict:
+        k = _gemm_key(g)
+        if k not in self._cmds:
+            self._cmds[k] = self.npu.commands(k, g)
+        return self._cmds[k]
+
+    def _acmd(self, a: A.Attn) -> dict:
+        if a.S not in self._acmds:
+            self._acmds[a.S] = self.npu.attn_commands(f"a{a.S}", a)
+        return self._acmds[a.S]
+
+    # -- programs
+    def _block_ops(self, lay: Layout, b: dict[str, int], w: dict[str, list[int]], *, layer: int = 0,
+                   text: bool = False) -> list[tuple]:
+        """Block ``layer``'s ops on the layout's runs (``text``: the refiner's, on all tokens): (kind, GEMM or
+        attention, addresses; the qkv GEMMs' K sums ``ks`` None: the program assigns them)."""
+        rbs = DIM // D.PASS * D.OCH * 2
+        ops = []
+        for t0, t1 in (lay.runs(layer) if not text else [(0, lay.M)]):
+            for s0, s1 in lay.segments(t0, t1):
+                g = self.gemms(s1 - s0, text=text)["qkv"]
+                vt = self._buf(("t" if text else "") + f"vt{s0}", g.vt_bytes(g.vt_keys()))
+                ops.append(self._op(g, x=b["p1"] + s0 // 16 * XP, w=w["qkv"], y=b["qk"] + s0 // 16 * PQ, vt=vt,
+                                    vk=g.vt_keys(), ks=None, st=b["xr"] + s0 // 8 * rbs, st_rbs=rbs, fence=True))
+                for s in lay.seqs:
+                    if s0 <= s.t0 < s1:
+                        a = A.Attn(S=s.s, H=HEADS, pitch=PQ, vk=g.vt_keys())
+                        q = b["qk"] + s.t0 // 16 * PQ
+                        ops.append(("attn", a, {"q": q, "k": q + HEADS * D.OCH, "vt": vt + (s.t0 - s0) // 8 * 144,
+                                                "o": b["o"] + s.t0 // 16 * OP, "cmd": self._acmd(a)}))
+            gs = self.gemms(t1 - t0, text=text)
+            xr, bd = b["xr"] + t0 // 8 * rbs, t0 // 16
+            ops += [self._op(gs["o"], x=b["o"] + bd * OP, w=w["o"], y=xr, res=xr, yp=b["p2"] + bd * OP, fence=True),
+                    self._op(gs["ug"], x=b["p2"] + bd * OP, w=w["ug"], y=b["h"] + bd * HP, st=xr, st_rbs=rbs,
+                             fence=True),
+                    self._op(gs["d1"], x=b["h"] + bd * HP, w=w["d1"], y=xr + DIM // D.PASS * D.OCH, fence=True),
+                    self._op(gs["d2"], x=b["h"] + bd * HP + K1 * 18, w=w["d2"], y=xr, res=xr, yp=b["p1"] + bd * XP,
+                             fence_res=True)]
+        return ops
+
+    def _op(self, g: G.Gemm, **kw: object) -> tuple:
+        """A GEMM's op: ("gemm", the GEMM, its ``issue`` addresses with its commands')."""
+        return "gemm", g, kw | {"cmd": self._cmd(g)}
+
+    @staticmethod
+    def estimate(op: tuple) -> float:
+        """An op's NPU seconds (S2's and S3's rates at the DiT's shapes, a GEMM's ramp)."""
+        kind, obj, _ = op
+        if kind == "attn":
+            return 6e-10 * obj.S * obj.S * obj.H / HEADS + 2e-4
+        per = {(DIM, 3 * DIM): 1.2e-6, (DIM, DIM): 0.6e-6, (DIM, 2 * FFN): 2.1e-6, (K1, DIM): 1.0e-6,
+               (FFN - K1, DIM): 0.7e-6}.get((obj.K, obj.N), 0.5e-6)
+        return per * obj.tokens + 5e-4
+
+    def _program(self, lay: Layout) -> list[tuple[Transaction, list[tuple[int, str, G.Gemm]]]]:
+        """The layout's dispatches: transactions, each with the K sums it writes (block, image, GEMM)."""
+        if lay in self._progs:
+            return self._progs[lay]
+        b = self._bufs(lay)
+        M, rbs = lay.M, DIM // D.PASS * D.OCH * 2
+        e = self.ends(M)
+        units: list[tuple[int | None, list[tuple]]] = [
+            (None, [self._op(e["emb"], x=b["emb"], w=self.we, y=b["xr"], res=b["xr0"], yp=b["p1"], fence=True)])]
+        state = [0] * len(lay.groups)  # (per branch: the block whose factors its panels hold)
+        for i in range(self.depth + 1):
+            run = [g for g in range(len(lay.groups)) if i == self.depth or i not in lay.skips[g]]
+            if not run:
+                continue
+            ops = []
+            for g in sorted(run, key=lambda g: -lay.groups[g][0]):  # (the later ranges first: ``repanel``)
+                if state[g] != i:
+                    t0, t1 = lay.groups[g]
+                    xr = b["xr"] + t0 // 8 * rbs
+                    ops.append(self._op(self.ends(t1 - t0)["rp"], x=b["zero"], w=self._repanel(i), y=xr, res=xr,
+                                        yp=b["p1"] + t0 // 16 * XP, fence=True))
+                state[g] = i + 1
+            if i < self.depth:
+                ops += self._block_ops(lay, b, self.w[i], layer=i)
+            else:
+                ops.append(self._op(e["head"], x=b["p1"], w=self.wh, y=b["vel"], st=b["xr"], st_rbs=rbs, fence=True))
+            units.append((i if i < self.depth else None, ops))
+        # (dispatches of whole units within the budget; the K sums of a dispatch's blocks in slots read after it)
+        out, cur, t = [], [], 0.0
+        for unit in units:
+            ut = sum(self.estimate(op) for op in unit[1])
+            if cur and t + ut > BUDGET:
+                out.append(cur)
+                cur, t = [], 0.0
+            cur.append(unit)
+            t += ut
+        out.append(cur)
+        ksb = max(op[1].ks_bytes() for _, ops in units for op in ops if op[0] == "gemm" and op[1].out == G.Out.QKV)
+        progs = []
+        for units_ in out:
+            gemms = [op[1] for _, ops in units_ for op in ops if op[0] == "gemm"]
+            d = self.npu.seq(nr=min(g.max_nr() for g in gemms))
+            reads, slot = [], 0
+            for layer, ops in units_:
+                for kind, obj, kw in ops:
+                    if kind == "gemm" and obj.out == G.Out.QKV:
+                        kw["ks"] = self._buf(f"ks{slot}", ksb)
+                        reads.append((layer, f"ks{slot}", obj))
+                        slot += 1
+                    if kind == "gemm":
+                        d.gemm(obj, **kw)
+                    else:
+                        d.attn(obj, **kw)
+            progs.append((d.transaction(), reads))
+        self._progs[lay] = progs
+        return progs
+
+    # -- inputs
+    def _write_inputs(self, lay: Layout, rows: list[list[np.ndarray]], key: tuple) -> None:
+        """The layout's residual start (zeros, each sequence's text rows) and its RoPE k-tiles in the block's panels."""
+        T = lay.tokens()
+        if self._rope_key != lay:
+            sc = np.zeros((T, HD), np.float32)
+            for s in lay.seqs:
+                sc[s.t0:s.t0 + s.s] = rope_rows(lay.h, lay.w, s.text, self.base)
+            self._write_rope("p1", sc)
+            self._rope_key = lay
+        if self._inputs_key != key:
+            x = np.zeros((T, DIM), np.float32)
+            for s in lay.seqs:
+                x[s.t0 + s.hw:s.t0 + s.s] = rows[s.branch][s.sample]
+            self.npu.write("xr0", G.xplanes(x))
+            self._inputs_key = key
+
+    def _write_rope(self, name: str, sc: np.ndarray) -> None:
+        """The rope k-tiles (``gemm.rope_pieces`` of the tokens' rows sc) after each band's K in ``name``'s panels."""
+        v = self.npu.view(name)
+        n = sc.shape[0] // 16
+        v[:n * XP].reshape(n, XP)[:, DIM // D.KT * 1152:] = G.rope_pieces(sc).reshape(n, -1)
+        self.npu.flush(name)
+
+    def _write_latents(self, lay: Layout, lat: np.ndarray) -> None:
+        """The patch embedding's A: each sequence's image tokens' latents (bf16) as [hi | lo] with 1 in the bias
+        columns (written once per layout with the zeros of the other tokens: text, padding)."""
+        v, band, hw = self.npu.view("emb_x"), KE * 18, lay.h * lay.w
+        if self._lat_key != lay:
+            v[:] = 0
+            one = np.zeros((hw, D.KT), np.float32)
+            one[:, [0, 8]] = 1
+            for s in lay.seqs:
+                G.pack_panels(one, v[s.t0 // 16 * band + 2 * LATENT // 8 * 144:], pitch=band)
+            self.npu.flush("emb_x")
+            self._lat_key = lay
+        for s in lay.seqs:
+            o = s.t0 // 16 * band
+            G.pack_panels(lat[s.sample].reshape(LATENT, hw), v[o:], pitch=band, lo=True, channels_first=True, bf16=True)
+            self.npu.flush("emb_x", o, -(-hw // 16) * band)
+
+    # -- the step's numbers
+    def begin(self, timesteps: Sequence[float]) -> None:
+        """A run's start: K smoothing from c = 0 (each forward then moves c to its keys' mean) and the timesteps'
+        numbers prepared."""
+        self.c[:] = 0
+        self.prepare(timesteps)
+
+    def prepare(self, timesteps: Sequence[float]) -> None:
+        """The modulation and the norms' v = shift W^T (per block: qkv's of shift_a, up / gate's of shift_f) of the
+        timesteps, for the steps' headers: an M = timesteps GEMM per block (bf16 C, the shifts as hi + lo rows)."""
+        ts = [np.float32(t) for t in dict.fromkeys(np.asarray(timesteps, np.float32).tolist())
+              if np.float32(t) not in self._v]
+        for i in range(0, len(ts), 64):
+            self._prepare(ts[i:i + 64])
+
+    def _prepare(self, ts: list[np.float32]) -> None:
+        n = len(ts)
+        blocks, head = self.mod(np.asarray(ts, np.float32))
+        gq = G.Gemm(M=2 * n, K=DIM, N=3 * DIM, hdr=True)
+        gu = G.Gemm(M=2 * n, K=DIM, N=2 * FFN, hdr=True)
+        for name, row in (("vx_a", 0), ("vx_f", 3)):
+            sh = blocks[:, row]
+            x = np.zeros((gq.tokens, DIM), np.float32)
+            x[:2 * n] = np.concatenate([sh, sh - bfp16.values(sh)])  # (the panels' values: hi, lo)
+            self._buf(name, gq.x_bytes())
+            self.npu.write(name, G.panels(x))
+        if n not in self._vprogs:
+            per = 8
+            progs = []
+            for l0 in range(0, self.depth, per):
+                d = self.npu.seq(nr=min(gq.max_nr(), gu.max_nr()))
+                outs = []
+                for j, layer in enumerate(range(l0, min(l0 + per, self.depth))):
+                    for kind, g, x in (("qkv", gq, "vx_a"), ("ug", gu, "vx_f")):
+                        y = self._buf(f"vy{j}{kind}", g.y_bytes())
+                        d.gemm(g, x=self.npu.address(x), w=self.w[layer][kind], y=y, cmd=self._cmd(g))
+                        outs.append((layer, kind, f"vy{j}{kind}", g))
+                progs.append((d.transaction(), outs))
+            self._vprogs[n] = progs
+        sq, su = self.gemms(128)["qkv"], self.gemms(128)["ug"]
+        perm = {"qkv": np.concatenate([sq.weight_rows(r) for r in range(ROWS)]),
+                "ug": np.concatenate([su.weight_rows(r) for r in range(ROWS)])}
+        vq = np.zeros((n, self.depth, 3 * DIM), np.float32)
+        vu = np.zeros((n, self.depth, 2 * FFN), np.float32)
+        for tr, outs in self._vprogs[n]:
+            self.npu.run(tr)
+            for layer, kind, name, g in outs:
+                y = G.from_xrows(self.npu.read(name, g.tokens // 8 * g.rbs), g.tokens, g.N)
+                v = y[:n] + y[n:2 * n]
+                (vq if kind == "qkv" else vu)[:, layer, perm[kind]] = v
+        for k, t in enumerate(ts):
+            self._v[float(t)] = (blocks[k], head[k], vq[k], vu[k])
+
+    def _headers(self, t: float) -> None:
+        """The step's headers: every block's modulation (v, gates, the next norms' factors), K smoothing's c, the
+        patch embedding's and the repanels' factors, the head's v."""
+        blk, head, vq, vu = self._v[t]
+        _, ca, ga, _, cf, gf = blk
+        npu, sh, ends = self.npu, self.gemms(128), self.ends(128)
+        fac = [self.norm1[i] * (1 + ca) for i in range(self.depth)] + [self.final * (1 + head[1])]
+        for i in range(self.depth):
+            npu.write_headers(f"b{i}.qkv", sh["qkv"], G.qkv_slots(sh["qkv"], q_norm=self.qn[i], k_norm=self.kn[i],
+                                                                c=self.c[i], v=vq[i]))
+            npu.write_headers(f"b{i}.o", sh["o"], G.header_slots(sh["o"], gate=ga, fac=self.norm2[i] * (1 + cf)))
+            npu.write_headers(f"b{i}.ug", sh["ug"], G.header_slots(sh["ug"], v=vu[i]))
+            npu.write_headers(f"b{i}.d2", sh["d2"], G.header_slots(sh["d2"], gate=gf, fac=fac[i + 1]))
+        npu.write_headers("emb", ends["emb"], G.header_slots(ends["emb"], gate=np.ones(DIM, np.float32), fac=fac[0]))
+        for j in self.wrp:
+            npu.write_headers(f"rp{j}", ends["rp"], G.header_slots(ends["rp"], fac=fac[j]))
+        vh = np.zeros(NH, np.float32)
+        vh[:LATENT] = self.wh_host @ head[0]
+        npu.write_headers("head", ends["head"], G.header_slots(ends["head"], v=vh))
+
+    # -- the text refiner
+    def _refine(self, contexts: list[np.ndarray]) -> list[np.ndarray]:
+        """The text refiner's rows (L, DIM) (bf16 values) of each prompt's text encoder rows (L, TEXT)."""
+        lay = Layout.text_layout([len(c) for c in contexts])
+        key = ("text", lay)
+        b = self._bufs(lay, "t")
+        if key not in self._progs:
+            e = self.ends(lay.M)
+            ops = [self._op(e["tp1"], x=b["x"], w=self.wt["tp1"], y=b["xr"] + DIM // D.PASS * D.OCH, fence=True),
+                   self._op(e["tp2"], x=b["x"] + K1 * 18, w=self.wt["tp2"], y=b["xr"], res=b["xr"], yp=b["p1"],
+                            fence_res=True)]
+            for w in self.tblocks:
+                ops += self._block_ops(lay, b, w, text=True)
+            gemms = [op[1] for op in ops if op[0] == "gemm"]
+            d = self.npu.seq(nr=min(g.max_nr() for g in gemms))
+            for kind, obj, kw in ops:
+                if kind == "gemm" and obj.out == G.Out.QKV:  # (K sums no one reads)
+                    kw["ks"] = self._buf("tks", max(o.ks_bytes() for o in gemms if o.out == G.Out.QKV))
+                (d.gemm if kind == "gemm" else d.attn)(obj, **kw)
+            self._progs[key] = d.transaction()
+        T = lay.tokens()
+        sc = np.zeros((T, HD), np.float32)
+        tx = self.npu.view("tx")
+        tx[:T // 16 * HP] = 0
+        for s, c in zip(lay.seqs, contexts, strict=True):
+            G.pack_panels(c, tx[s.t0 // 16 * HP:], pitch=HP, lo=True, bf16=True)
+            sc[s.t0:s.t0 + s.text] = rope_rows(0, 0, s.text, self.base)
+        self.npu.flush("tx", 0, T // 16 * HP)
+        self._write_rope("tp1", sc)
+        self.npu.view("txr")[:] = 0
+        self.npu.flush("txr")
+        self.npu.run(self._progs[key])
+        rows = G.from_xrows(G.plane(self.npu.read("txr", lay.M // 8 * DIM // D.PASS * D.OCH * 2), DIM, 0), lay.M,
+                            DIM)
+        return [rows[s.t0:s.t0 + s.text].copy() for s in lay.seqs]
+
+    def texts(self, branches: Sequence[Branch]) -> tuple[list[list[np.ndarray]], tuple]:
+        """Each branch's samples' refined text rows (cached by the text encoder rows' bytes), and their keys."""
+        keys = [[hashlib.blake2b(np.ascontiguousarray(c, np.float32).data, digest_size=16).digest()
+                 for c in br.contexts] for br in branches]
+        todo = {}
+        for br, ks in zip(branches, keys, strict=True):
+            for c, k in zip(br.contexts, ks, strict=True):
+                if k not in self._texts:
+                    todo[k] = np.asarray(c, np.float32)
+        if todo:
+            for k, r in zip(todo, self._refine(list(todo.values())), strict=True):
+                self._texts[k] = r
+        for ks in keys:
+            for k in ks:
+                self._texts.move_to_end(k)
+        while len(self._texts) > 32:
+            self._texts.popitem(last=False)
+        return [[self._texts[k] for k in ks] for ks in keys], tuple(tuple(ks) for ks in keys)
+
+    # -- the forward
+    def __call__(self, latents: np.ndarray, timestep: np.float32, branches: Sequence[Branch]) -> list[np.ndarray]:
+        lat = np.asarray(latents, np.float32)
+        nb, _, h, w = lat.shape
+        t = float(np.float32(timestep))
+        if t not in self._v:
+            self.prepare([t])
+        rows, keys = self.texts(branches)
+        lay = Layout.make(h, w, [[len(r) for r in rs] for rs in rows], [br.skip for br in branches], self.depth)
+        progs = self._program(lay)
+        self._write_inputs(lay, rows, (lay, keys))
+        self._write_latents(lay, lat)
+        self._headers(t)
+        sums: dict[int, list] = {}
+        for tr, reads in progs:
+            self.npu.run(tr)
+            for layer, name, g in reads:
+                s = g.ksums(self.npu.read(name, g.ks_bytes()))
+                acc = sums.setdefault(layer, [0.0, 0])
+                acc[0] = acc[0] + s
+                acc[1] += g.tokens
+        for layer, (s, n) in sums.items():
+            self.c[layer] = (s / n + self.c[layer]).astype(np.float32)
+        vel = G.from_xrows(self.npu.read("vel", lay.M // 8 * NH // D.PASS * D.OCH), lay.M, NH)[:, :LATENT]
+        out = [np.zeros((nb, LATENT, h, w), np.float32) for _ in branches]
+        for s in lay.seqs:
+            out[s.branch][s.sample] = vel[s.t0:s.t0 + s.hw].T.reshape(LATENT, h, w)
+        return out
+
+
+__all__ = ["Layout", "NpuDit", "Seq", "rope_rows"]

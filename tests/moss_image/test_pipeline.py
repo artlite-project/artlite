@@ -177,11 +177,11 @@ def test_refusals(tiny: tuple[MossImage, ref.Memo], options: dict, message: str)
 
 
 def test_open_pipeline(tmp_path: Path) -> None:
-    """The checkpoint's directory opens as ``MossImage`` by its model_index.json (its networks are not on the NPU:
+    """The checkpoint's directory opens as ``MossImage`` by its model_index.json (its VAE is not on the NPU:
     NotImplementedError), another pipeline's class is refused."""
     path = moss_image_dir()
     require(f"{path}/model_index.json")
-    with pytest.raises(NotImplementedError, match="do not run on the NPU"):
+    with pytest.raises(NotImplementedError, match="does not run on the NPU"):
         open_pipeline(path)
     pipe = MossImage(path, backend=ref.backend(torch.nn.Identity()))
     assert pipe.depth == 42 and pipe.scheduler.shift == 5.0
