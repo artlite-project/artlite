@@ -1,9 +1,12 @@
 """MOSS-Image's VAE decoder on the NPU (models.moss_image.vae.NpuVae) against the official fp32 decoder (ref.Vae:
 diffusers' computation in torch): the PSNR of the [-1, 1] images (peak to peak 2) at sizes whose levels fill their
 groups wholly and partly, a batch, sizes alternating (a larger size moves the role images: the smaller one's
-transactions are built again). Latents of a latent image's statistics: smooth fields plus noise, unit variance as the
-BatchNorm leaves them."""
+transactions are built again), and (slow) the presets of each pixel count at its tallest, square and widest ratio
+(the references cached: a 4M one takes minutes). Latents of a latent image's statistics: smooth fields plus noise, unit
+variance as the BatchNorm leaves them. Without the NPU: every preset's and edge shape's program builds and each of its
+dispatches balances (``seq.DitSeq.check``)."""
 
+import hashlib
 import os
 
 import numpy as np
@@ -11,7 +14,9 @@ import pytest
 import torch
 
 from artlite.model_config import moss_image_dir
+from models.moss_image import sizes
 
+from ..common import cached_ref
 from ..model_files import require
 from . import ref
 
@@ -26,14 +31,32 @@ def latents(seed: int, height: int, width: int, batch: int = 1) -> np.ndarray:
     return (0.8 * smooth + 0.6 * rng.standard_normal((batch, 128, h, w))).astype(np.float32)
 
 
+# (W, H: one group a row at every level, a single row of latents, odd multiples of 16, groups just past a multiple of
+# 16, the widest rows, a tall image's attention in parts)
+EDGES = [(16, 16), (16, 2048), (2048, 16), (16, 4096), (16, 8192), (4096, 16), (48, 48), (80, 1040), (1040, 80),
+         (208, 3344), (3344, 208), (1008, 1008), (1040, 1040), (2064, 2064), (2080, 1040), (5808, 720), (5776, 736)]
+PRESETS = [sizes.fit_size(p, r) for p in sizes.PIXELS for r in sizes.RATIOS]
+ALL = sorted(set(PRESETS + EDGES), key=lambda s: -s[0] * s[1])  # (largest first: the role images allocated once)
+SUBSET = [sizes.fit_size(p, r) for p in sizes.PIXELS for r in ("1:8", "1:1", "8:1")]
+
+
+def wxh(s: tuple[int, int]) -> str:
+    return f"{s[0]}x{s[1]}"
+
+
 @pytest.fixture(scope="module")
-def decoders() -> tuple:
-    """The NPU decoder and the official one."""
+def npu_vae() -> object:
     from models.moss_image.vae import NpuVae
 
     path = moss_image_dir()
     require(f"{path}/vae/diffusion_pytorch_model.safetensors")
-    return NpuVae(path), ref.Vae(os.path.join(path, "vae"))
+    return NpuVae(path)
+
+
+@pytest.fixture(scope="module")
+def decoders(npu_vae: object) -> tuple:
+    """The NPU decoder and the official one."""
+    return npu_vae, ref.Vae(os.path.join(moss_image_dir(), "vae"))
 
 
 def psnr(got: np.ndarray, want: np.ndarray) -> float:
@@ -73,3 +96,25 @@ def test_sizes_alternate(decoders: tuple) -> None:
 @pytest.mark.parametrize("size", [(1024, 1024), (832, 1248)], ids=lambda s: f"{s[0]}x{s[1]}")
 def test_decode_large(decoders: tuple, size: tuple[int, int]) -> None:
     check(decoders, latents(5, *size))
+
+
+@pytest.mark.parametrize("size", ALL, ids=wxh)
+def test_program(npu_vae: object, size: tuple[int, int]) -> None:
+    """The size's dispatches build, each balanced and its walks inside their memories (``DitSeq.finish``), no NPU run."""
+    w, h = size
+    prog = npu_vae.program(h, w)
+    assert len(prog.txns) == len(prog.dispatches) >= 5
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("size", SUBSET, ids=wxh)
+def test_preset(decoders: tuple, size: tuple[int, int]) -> None:
+    w, h = size
+    z = latents(6, h, w)
+    path = moss_image_dir()
+    key = (w, h, hashlib.sha256(z.tobytes()).hexdigest()[:16])
+    want = cached_ref(path, "vae_preset", key, lambda: decoders[1](torch.from_numpy(z)), sources=[ref.__file__])
+    got = decoders[0](z)
+    e = psnr(got[0], want[0].numpy())
+    print(f"{wxh(size)}: PSNR {e:.2f} dB")
+    assert e >= PSNR
