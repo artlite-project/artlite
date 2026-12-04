@@ -29,6 +29,7 @@ from typing import ClassVar
 
 import numpy as np
 
+from .. import _native
 from ..operators import bfp16 as _bfp16
 from ..operators.design import COLS, ROWS
 from ..operators.kmath import SILU
@@ -107,17 +108,25 @@ def order(c: int, s: int = 0) -> np.ndarray:
     return ((SLICE * sig + 8 * (4 * kk + u))[:, None] + np.arange(8)).reshape(-1)
 
 
-def pack(x: np.ndarray, lv: Level, s: int = 0) -> np.ndarray:
-    """An image (h, w, C) -> P bytes (``Level.nbytes``; storage order ``order(C, s)``)."""
+def pack(x: np.ndarray, lv: Level, s: int = 0, *, out: np.ndarray | None = None) -> np.ndarray:
+    """An image (h, w, C; C a multiple of 16) -> P bytes (``Level.nbytes``; storage order ``order(C, s)``), into out
+    (bytes: its first ``Level.nbytes``, the border rows zeroed) where given. A row's group is a band of the DiT GEMM's
+    A panels (``gemm.pack_panels``: C++) whose token l is the group's lane l."""
     h, w, c = x.shape
-    assert (h, w) == (lv.h, lv.w) and c % 8 == 0, (x.shape, lv)
-    v = np.zeros((lv.nrows, 16 * lv.lg, c), np.float32)
-    v[1:h + 1, :w] = np.asarray(x, np.float32)[..., order(c, s)]
-    v = v.reshape(lv.nrows, 16, lv.lg, c).transpose(0, 2, 1, 3)  # (row, g, lane, C)
-    full = np.zeros((lv.nrows, lv.ga, 16, c), np.float32)
-    full[:, :lv.lg] = v
-    t = full.reshape(lv.nrows, lv.ga, 2, 8, c // 8, 8).transpose(0, 1, 4, 2, 3, 5)  # (row, g, k-step, half, tok, ch)
-    return _bfp16.block_bytes(t).reshape(-1)
+    assert (h, w) == (lv.h, lv.w) and c % 16 == 0, (x.shape, lv)
+    x = x[..., order(c, s)] if s else x
+    t = np.zeros((h, lv.ga, 16, c), np.float32)  # (row, g, lane, C)
+    v = t[:, :lv.lg].transpose(0, 2, 1, 3)  # (row, lane, g, C): pixel g + lg lane
+    full, rest = divmod(w, lv.lg)
+    v[:, :full] = x[:, :full * lv.lg].reshape(h, full, lv.lg, c)
+    if rest:
+        v[:, full, :rest] = x[:, full * lv.lg:]
+    n, rp = lv.nbytes(c), lv.rowpitch(c)
+    out = np.empty(n, np.uint8) if out is None else out[:n]
+    out[:rp] = 0
+    out[(h + 1) * rp:] = 0
+    _native.dit_panels(t.reshape(-1, c), out[rp:], lv.gpitch(c))
+    return out
 
 
 def values(b: np.ndarray, lv: Level, c: int) -> np.ndarray:
@@ -337,9 +346,12 @@ class Conv:
         r0 = max(self.up, 0) if self.k == 3 else 1  # (the window's first row: P row y + r0)
         up = self.up >= 0
         no = 3 * self.npass  # (output chunks a strip)
-        for r in range(ROWS):  # (the B streams: command, header, the weights a strip)
+        s.fence()  # (the dispatch's earlier outputs in DDR: a window's rows and a group norm's statistics come from
+        # every column, and the first strips' fills run while the earlier command's last strips drain)
+        for r in range(ROWS):  # (the B streams: command, header (a group norm's statistics); each batch's weights with
+            # its fills: a weight task completes only once its strips' fills ran, so none waits on fills pushed later)
             s.shim(D.B_SHIM[r], 1, 1, ShimTask([{"address": cmd[r], "nbytes": D.Q}, {"address": hdr[r], "nbytes": D.Q}]))
-            self._b_tasks(s, r, w=w, st=st)
+            self._b_head(s, r, st=st)
         na, nbs = self.ab()
         for c in range(COLS):
             for r in range(ROWS):
@@ -362,6 +374,8 @@ class Conv:
             pieces = self._pieces(t0)
             for y0 in range(0, rows, 64):
                 n = min(64, rows - y0)
+                for r in range(ROWS):
+                    self._b_strips(s, r, w=w, n=n)
                 for c in range(COLS):
                     yc = c * rows + y0  # (the batch's first image row)
                     s.below(c, 8 * wg)
@@ -413,11 +427,12 @@ class Conv:
                 s.drain(c, 1)
                 s.shim(c, 0, 0, ShimTask([{"address": st + c * ROWS * D.OCH, "nbytes": ROWS * D.OCH}]))
 
-    def _b_tasks(self, s: DitSeq, r: int, *, w: list[int], st: int) -> None:
-        """Core row r's B stream after its command and header: the slice's weights, a strip at a time."""
-        for n in range(0, self.strips, 256):
-            s.shim(D.B_SHIM[r], 1, 1, ShimTask([{"address": w[self.sig_j(r)[0]], "nbytes": self.w_bytes()}],
-                                               repeat=min(256, self.strips - n)))
+    def _b_head(self, s: DitSeq, r: int, *, st: int) -> None:
+        """Core row r's B stream after its command and header, before the strips (a convolution's: nothing)."""
+
+    def _b_strips(self, s: DitSeq, r: int, *, w: list[int], n: int) -> None:
+        """Core row r's B stream of the next n strips: the slice's weights, a strip at a time."""
+        s.shim(D.B_SHIM[r], 1, 1, ShimTask([{"address": w[self.sig_j(r)[0]], "nbytes": self.w_bytes()}], repeat=n))
 
     def _sends(self, r: int) -> list[dict]:
         """Core row r's A objects of a strip: walks of the slot group (the window's, the shortcut's, the residual)."""
@@ -480,12 +495,15 @@ class GnApply(Conv):
         out[8 * SLICE:8 * SLICE + 4 * t.size] = t.view(np.uint8)
         return out
 
-    def _b_tasks(self, s: DitSeq, r: int, *, w: list[int], st: int) -> None:
+    def _b_head(self, s: DitSeq, r: int, *, st: int) -> None:
         """The statistics of the slice's core rows (4 / s chunks a column)."""
         sig, n = self.sig_j(r)[0], ROWS // self.s
         d = _run_dims(n * D.OCH // 4, COLS, ROWS * D.OCH // 4)
         s.shim(D.B_SHIM[r], 1, 1, ShimTask([{"address": st + n * sig * D.OCH, "nbytes": COLS * n * D.OCH,
                                              **({"dims": d} if self.s > 1 else {})}]))
+
+    def _b_strips(self, s: DitSeq, r: int, *, w: list[int], n: int) -> None:
+        """Nothing: a strip takes no B slot."""
 
     def _sends(self, r: int) -> list[dict]:
         """The slice's 12 k-steps of the core row's 4 groups."""
