@@ -4,21 +4,22 @@
 #include <windows.h>
 #else
 #include <sys/mman.h>
-
-#include <cerrno>
-#include <system_error>
 #endif
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <new>
 #include <span>
 #include <stdexcept>
+#include <system_error>
 #include <vector>
 
 #include "artlite/memory.h"
+#include "shim_xrt/abi.h"
 #include "shim_xrt/device.h"
 #include "shim_xrt/hwctx.h"
 #include "xrt/experimental/xrt_ext.h"
@@ -161,6 +162,10 @@ bo::bo(device& dev, size_t size, kind k) : m_device(dev), m_size(size), m_kind(k
     m_host = static_cast<char*>(m_region->host) + m_offset;
   } else {
     m_host = host_alloc(size);
+    if (const hw_ctx* ctx = device::newest_context(&dev)) {
+      std::lock_guard guard(m_lock);
+      place(*ctx, ctx->m_kernel->group_id(xrt_abi::kArgInstr), true);
+    }
   }
 }
 
@@ -247,16 +252,32 @@ xrt::bo& bo::xrt_for(const hw_ctx& ctx, unsigned arg) {
   }
   const uint32_t group = ctx.m_kernel->group_id(arg);
   std::lock_guard guard(m_lock);
-  if (!m_xrt || m_group != group) {
-    m_xrt.reset();
-    m_hold = std::make_unique<xrt::hw_context>(*ctx.m_ctx);
-    m_xrt = std::make_unique<xrt::bo>(ctx.m_device.xrt_device(), round_up(m_size), XCL_BO_FLAGS_CACHEABLE, group);
-    m_dirty_lo = 0;
-    m_dirty_hi = m_size;
-    m_group = group;
-  }
+  if (!m_xrt || m_group != group) place(ctx, group, false);
   flush();
   return *m_xrt;
+}
+
+void bo::place(const hw_ctx& ctx, uint32_t group, bool reclaim) {
+  m_xrt.reset();
+  m_hold.reset();
+  for (;;) {
+    try {
+      m_hold = std::make_unique<xrt::hw_context>(*ctx.m_ctx);
+      m_xrt = std::make_unique<xrt::bo>(ctx.m_device.xrt_device(), round_up(m_size), XCL_BO_FLAGS_CACHEABLE, group);
+      break;
+    } catch (const std::exception& e) {
+      // (any error: Linux's driver says ENOSPC, its xdna plugin EBUSY where it cannot grow the heap; Windows its own)
+      m_hold.reset();
+      if (reclaim && heap_reclaim && heap_reclaim()) continue;
+      throw std::system_error(ENOSPC, std::generic_category(),
+                              std::format("XRT has no room for an instruction buffer of {:.1f} MB{}: {}",
+                                          m_size / 1048576.0, reclaim ? " after freeing what the process spares" : "",
+                                          e.what()));
+    }
+  }
+  m_dirty_lo = 0;
+  m_dirty_hi = m_size;
+  m_group = group;
 }
 
 bool bo::ddr_patched() {

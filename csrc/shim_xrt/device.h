@@ -22,8 +22,11 @@ class device;
 
 namespace shim_xdna {
 
-// XRT places instruction buffers itself: no device heap to reclaim.
-inline void set_heap_reclaim(std::function<bool()>) {}
+// f() frees an instruction buffer the process can have again and returns whether it did, where XRT cannot make one
+// (bo.cpp: on Linux XRT places them in the driver's device heap, which a driver before 7.2 cannot grow past 64 MB).
+// One for the process, as the amdxdna shim's.
+inline std::function<bool()> heap_reclaim;
+inline void set_heap_reclaim(std::function<bool()> f) { heap_reclaim = std::move(f); }
 
 // NPU clocks in MHz (XRT does not report them: 0).
 struct clocks {
@@ -58,7 +61,7 @@ struct device {
     throw std::system_error(EOPNOTSUPP, std::generic_category(), "GET_INFO is not available through XRT");
   }
   uint64_t busy_ns() const;
-  // No device heap of the process's own: XRT places instruction buffers.
+  // No device heap of the process's own: XRT places instruction buffers (where it cannot: heap_reclaim, then ENOSPC).
   size_t heap_free() const { return SIZE_MAX; }
   bool heap_fixed() const { return false; }
   bool grow_heap() const { return true; }
@@ -71,6 +74,9 @@ struct device {
   static void add_context(const hw_ctx* ctx);
   static void remove_context(const hw_ctx* ctx);
   static const hw_ctx* any_context(const device* preferred = nullptr);
+  // The context made last, of `preferred` if it has one (an instruction buffer's at its allocation: the context of
+  // the owner building its programs, bo.cpp).
+  static const hw_ctx* newest_context(const device* preferred);
 
   // `bytes` (4 KB pages) for a data buffer allocated alone: in the process's current shared region (`offset`), a new
   // one when it is full, or a dedicated region from kSharedMax on. (A command lists at most xrt_abi::kMaxBuffers XRT

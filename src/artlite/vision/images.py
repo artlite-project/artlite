@@ -13,8 +13,9 @@ from ..overlay import OverlayDevice
 class ImageStore:
     """DDR images by name (``alloc`` / ``write`` / ``read`` / ``address``) in the host buffers of ``dev``, ``CHUNK``
     bytes each (a dispatch lists every buffer, and the driver's command holds some 500; an image larger than a chunk gets
-    a separate buffer, and so does an image allocated ``own``), or in a buffer that owners never running at once share
-    (``shared``: a model's activations and its decoder's tensors)."""
+    a separate buffer, and so does an image allocated ``own``), in one buffer with others allocated together
+    (``alloc_group``), or in a buffer that owners never running at once share (``shared``: a model's activations and its
+    decoder's tensors)."""
 
     CHUNK = 64 << 20
 
@@ -63,6 +64,19 @@ class ImageStore:
         self._images[name] = (self._chunk, self._top, nbytes)
         self._top += nbytes
         return self._view(name)
+
+    def alloc_group(self, sizes: Mapping[str, int]) -> None:
+        """Images (name -> bytes; those the store lacks) in one buffer of their sum, zeroed: a dispatch that reads many
+        of them lists one buffer (an XRT command lists at most 5 regions, ``artlite.backend``; a model's weights)."""
+        sizes = {name: -(-n // 4096) * 4096 for name, n in sizes.items() if name not in self._images}
+        if not sizes:
+            return
+        group = self._fresh("_group")
+        self.dev.alloc(group, sum(sizes.values()))
+        at = 0
+        for name, n in sizes.items():
+            self._images[name] = (group, at, n)
+            at += n
 
     def shared(self, owner: str, sizes: Mapping[str, int]) -> None:
         """Images (name -> bytes) of ``owner`` in the store's shared buffer, which owners that never run at once share:

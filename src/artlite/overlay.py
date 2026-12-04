@@ -7,7 +7,9 @@ issued (an output that the next phase reads back from DDR). ``OverlayDevice`` ow
 context and dispatches transactions on host buffers; ``Transaction`` keeps one in an instruction buffer of its
 own, to be patched (``txn.bd_words``) and dispatched again (its last durations time a spin on the CPU of the NPU's
 interrupts near its end: ``irq_cpu``); ``Transactions`` keeps those an owner runs again (a model's steps), the least
-recently used of them given up where the device heap is full and cannot grow (``heap_spare``). ``WeightBuffer`` packs
+recently used of them given up where an instruction buffer does not fit (``heap_spare``: a device heap that cannot
+grow, XRT's). Where even then a transaction finds no room, ``OverlayDevice.transaction`` keeps its words on the host
+(``Streamed``), copied into the device's stream buffer at each run. ``WeightBuffer`` packs
 a weight image in a thread. ``npu_turn`` holds the NPU's turn between processes (``csrc/artlite/turn.h``) across a
 check and the dispatches it decides.
 
@@ -33,7 +35,7 @@ from typing import Any, ClassVar, Protocol
 import numpy as np
 
 from . import _native, backend, parallel_compile, portable, txn
-from ._native import Buffer, Device, DispatchError
+from ._native import Buffer, Device, DispatchError, HeapFullError
 
 SPIN_MARGIN_US = 1000  # a transaction's spin starts this long before its shortest recent duration
 # A device's dispatches this far apart: the NPU may have been powered down in between (the driver suspends it 5 s after
@@ -289,8 +291,9 @@ class OverlayDevice:
         # (names that stand for other buffers: a model's selected sequence's, ``decode.model.ModelOverlay.select``)
         self.alias: dict[str, str] = {}
         # (``submit``: the running one, its start, whether the prologue was queued ahead of it)
-        self._submitted: tuple[Transaction, float, bool] | None = None
+        self._submitted: tuple[Transaction | Streamed, float, bool] | None = None
         self._prologue: Transaction | None = None
+        self._stream: Buffer | None = None  # (the instruction buffer ``Streamed`` transactions run from: ``_staged``)
         # (what the devices of one hardware context share: ``stale``)
         self._shared: dict[str, bool] = vars(prog).setdefault("_overlay_shared", {"stale": False})
         self._turns = -1  # (``turn_foreign`` at the last dispatch)
@@ -414,9 +417,11 @@ class OverlayDevice:
         with npu_turn():
             kernel, bufs = self._prog._kernel(), list(self.buffers.values())
             queued = self._fresh(kernel, bufs)
+            buffer, nbytes = self._staged(transaction)
             try:
                 t0 = time.perf_counter()
-                kernel.dispatch(transaction.buffer, bufs, spin_after_us=transaction.spin_after_us(), spin_cpu=irq_cpu())
+                kernel.dispatch(buffer, bufs, spin_after_us=transaction.spin_after_us(), spin_cpu=irq_cpu(),
+                                instr_bytes=nbytes)
             except DispatchError as e:
                 self._failed(e, transaction, queued)
                 raise
@@ -424,15 +429,46 @@ class OverlayDevice:
                 self._last = portable.uptime()
         transaction.durations.append(time.perf_counter() - t0)
 
-    def submit(self, transaction: Transaction) -> None:
+    def submit(self, transaction: Transaction | Streamed) -> None:
         """Start a transaction and return: ``wait`` waits for it (the host prepares the next one meanwhile)."""
         assert self._submitted is None, "a transaction is running"
         with npu_turn():
             kernel, bufs = self._prog._kernel(), list(self.buffers.values())
             queued = self._fresh(kernel, bufs)
+            buffer, nbytes = self._staged(transaction)
             t0 = time.perf_counter()
-            kernel.dispatch_async(transaction.buffer, bufs)
+            kernel.dispatch_async(buffer, bufs, instr_bytes=nbytes)
             self._submitted = (transaction, t0, queued)
+
+    def transaction(self, words: np.ndarray) -> Transaction | Streamed:
+        """A transaction of ``words`` in an instruction buffer of its own; where that buffer does not fit, even after
+        the process gave up what it can build again (``heap_spare``), its words on the host (``Streamed``). A DiT
+        program's dispatches take 45 MB at 1M pixels and 185 MB at 4M: Linux before 7.2 gives a process one device
+        heap of 64 MB, which XRT's buffers fill as well (it places them in the driver's heap), and a heap that grows
+        stops at 512 MB."""
+        try:
+            return Transaction(self, words)
+        except HeapFullError:
+            return Streamed(words)
+
+    def _staged(self, transaction: Transaction | Streamed) -> tuple[Buffer, int]:
+        """The instruction buffer a transaction runs from and its length (0: the whole buffer): its own, or a streamed
+        one's words copied into the stream buffer (as large as the largest streamed so far; one transaction runs at a
+        time: ``submit``)."""
+        if not isinstance(transaction, Streamed):
+            return transaction.buffer, 0
+        words = transaction.words
+        if self._stream is None or self._stream.size < words.nbytes:
+            self._stream = None  # (the smaller one given back first)
+            self._stream = self.device.alloc_insts_buffer(words.nbytes)
+        self._stream.map().view(np.uint32)[:words.size] = words
+        self._stream.sync_to_device(words.nbytes, 0)
+        return self._stream, words.nbytes
+
+    @property
+    def running(self) -> bool:
+        """A submitted transaction not waited for yet (``submit``)."""
+        return self._submitted is not None
 
     def wait(self) -> None:
         """Wait for the submitted transaction (``submit``), polling near its end as ``dispatch`` does."""
@@ -468,19 +504,20 @@ _SPARE: list[Callable[[], bool]] = []  # (``heap_spare``)
 
 
 def heap_spare(release: Callable[[], bool]) -> None:
-    """Name device-heap buffers the process gives up before any kept transaction where the heap is full and cannot grow
-    (Linux before 7.2: one heap of 64 MB per process): ``release()`` frees them and returns whether it freed anything
-    (buffers that cost little to have again: the Library programs' pieces)."""
+    """Name instruction buffers the process gives up before any kept transaction where one does not fit (a device heap
+    that cannot grow, Linux before 7.2: one heap of 64 MB per process; or is at its maximum; XRT's buffers in it):
+    ``release()`` frees them and returns whether it freed anything (buffers that cost little to have again: the
+    Library programs' pieces)."""
     _SPARE.append(release)
 
 
 def _reclaim() -> bool:
-    """(``_native.set_heap_reclaim``: a device-heap buffer does not fit a heap that cannot grow) Free one thing the
-    process can have again: what ``heap_spare`` named, else the least recently used of all kept transactions
-    (``Transactions``); whether it freed anything (called again while the buffer does not fit)."""
+    """(``_native.set_heap_reclaim``: an instruction buffer does not fit) Free one thing the process can have again:
+    what ``heap_spare`` named, else the least recently used of all kept transactions (``Transactions``); whether it
+    freed anything (called again while the buffer does not fit)."""
     if any(release() for release in _SPARE):
         return True
-    kept = [t for t in Transactions.all if len(t)]
+    kept = [t for t in Transactions.all if t.held()]
     if not kept:
         return False
     min(kept, key=Transactions.oldest).drop()
@@ -494,14 +531,19 @@ class Transactions:
     """What an owner keeps to run again, by key (a model's steps: per kind of step the object that holds its
     ``Transaction`` and what patches it): each transaction lies in a separate device-heap buffer, and a model's
     kinds of steps together take tens of MB (Qwen3.6 35B-A3B with its drafter: 52 of 0.9 MB). Where the device heap is
-    full and cannot grow, the process gives them up one by one, the least recently used of all owners' first
-    (``_reclaim``): a key that is no longer here is built again by its owner. Reading a key marks it used."""
+    full and cannot grow (or XRT has no room), the process gives them up one by one, the least recently used of all owners' first
+    (``_reclaim``): a key that is no longer here is built again by its owner. Reading a key marks it used. A key kept
+    with ``heap`` False (``keep``: its transactions ``Streamed``) holds no heap: a full heap never gives it up, and the
+    owner keeps at most ``HOST_KEYS`` of them, giving up the least recently used beyond (host memory: a DiT program's
+    words are tens of MB)."""
 
     all: ClassVar[weakref.WeakSet[Transactions]] = weakref.WeakSet()
     _uses: ClassVar[Iterator[int]] = itertools.count()
+    HOST_KEYS = 4
 
     def __init__(self) -> None:
-        self._kept: dict[Hashable, tuple[int, Any]] = {}  # (key -> its last use, the object; the least recent first)
+        # (key -> its last use, the object, whether it holds device heap; the least recent first)
+        self._kept: dict[Hashable, tuple[int, Any, bool]] = {}
         Transactions.all.add(self)
 
     def __contains__(self, key: Hashable) -> bool:
@@ -514,21 +556,32 @@ class Transactions:
         return iter(list(self._kept))
 
     def __getitem__(self, key: Hashable) -> Any:
-        value = self._kept.pop(key)[1]
-        self._kept[key] = (next(self._uses), value)
+        _, value, heap = self._kept.pop(key)
+        self._kept[key] = (next(self._uses), value, heap)
         return value
 
     def __setitem__(self, key: Hashable, value: Any) -> None:
+        self.keep(key, value)
+
+    def keep(self, key: Hashable, value: Any, *, heap: bool = True) -> None:
+        """``self[key] = value``; ``heap`` False: value's transactions are ``Streamed`` (class docstring)."""
         self._kept.pop(key, None)
-        self._kept[key] = (next(self._uses), value)
+        self._kept[key] = (next(self._uses), value, heap)
+        host = [k for k, (_, _, h) in self._kept.items() if not h]
+        for k in host[:max(0, len(host) - self.HOST_KEYS)]:
+            del self._kept[k]
+
+    def held(self) -> int:
+        """Its keys that hold device heap."""
+        return sum(heap for _, _, heap in self._kept.values())
 
     def oldest(self) -> int:
-        """The last use of its least recently used key (not empty)."""
-        return next(iter(self._kept.values()))[0]
+        """The last use of its least recently used key that holds device heap (``held``)."""
+        return next(use for use, _, heap in self._kept.values() if heap)
 
     def drop(self) -> None:
-        """Give up its least recently used key (not empty)."""
-        del self._kept[next(iter(self._kept))]
+        """Give up its least recently used key that holds device heap (``held``)."""
+        del self._kept[next(k for k, (_, _, heap) in self._kept.items() if heap)]
 
     def clear(self) -> None:
         """Give up every key (what they hold is stale: images it addresses moved)."""
@@ -560,6 +613,27 @@ class Transaction:
     def flush_lines(self, lines: np.ndarray) -> None:
         """Flush the lines (byte offsets, int64, no repeats) that a step patched: a step's control code is megabytes."""
         self.buffer.sync_lines(lines)
+
+
+class Streamed:
+    """A transaction's words on the host, where the device heap had no room for a buffer of its own
+    (``OverlayDevice.transaction``): each run copies them into the device's stream buffer (``_staged``: ~2 ms for a
+    DiT dispatch of 15 MB, the dispatch ~0.5 s). ``durations`` and ``spin_after_us`` as ``Transaction``'s."""
+
+    def __init__(self, words: np.ndarray):
+        txn.verify_if_enabled(words, queues=False)
+        self.words = np.array(words, np.uint32)  # (a copy: words may be a view of a buffer about to be freed)
+        self.durations: collections.deque[float] = collections.deque(maxlen=8)
+
+    spin_after_us = Transaction.spin_after_us
+
+
+def streamed(trs: list[Transaction | Streamed]) -> tuple[list[Transaction | Streamed], bool]:
+    """A program's transactions (dispatches run one after the other) all ``Streamed`` if any is (their buffers given
+    back: the heap's room for the stream buffer), and whether they hold device heap (``Transactions.keep``)."""
+    if not any(isinstance(t, Streamed) for t in trs):
+        return trs, True
+    return [t if isinstance(t, Streamed) else Streamed(t.words) for t in trs], False
 
 
 class WeightBuffer:

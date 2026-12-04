@@ -72,7 +72,10 @@ struct region {
 };
 
 // A buffer the NPU reads and writes. A data buffer is a range of a region (above); an instruction buffer is a
-// device-side XRT buffer that `sync` fills from its host copy, because XRT refuses to build one from user memory.
+// device-side XRT buffer that `sync` fills from its host copy, because XRT refuses to build one from user memory. It is
+// made at the allocation where the process has a context (else at its first use), so that a buffer XRT has no room
+// for fails there, after heap_reclaim freed what it could (device.h), with ENOSPC: Python's HeapFullError, which the
+// overlays answer as on the amdxdna shim (``overlay.OverlayDevice.transaction``).
 struct bo {
   enum class kind { data, instructions };
 
@@ -115,6 +118,10 @@ struct bo {
 
  private:
   void flush();  // (instruction buffers: the host copy's newer bytes to the XRT buffer)
+  // (instruction buffers, m_lock held) Its XRT buffer in memory group `group`, made in `ctx`; where XRT cannot make it,
+  // heap_reclaim while it frees something if `reclaim` (not inside a dispatch: what it frees may be in use there),
+  // then ENOSPC.
+  void place(const hw_ctx& ctx, uint32_t group, bool reclaim);
 
   device& m_device;
   void* m_host = nullptr;

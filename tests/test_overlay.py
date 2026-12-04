@@ -137,7 +137,7 @@ def test_overlay_idle_prologue(monkeypatch: pytest.MonkeyPatch) -> None:
             e.health = None  # (no firmware report)
             raise e
 
-    kernel = types.SimpleNamespace(dispatch=dispatch, dispatch_async=lambda buf, bufs: ran.append(("queue", buf)),
+    kernel = types.SimpleNamespace(dispatch=dispatch, dispatch_async=lambda buf, bufs, **n: ran.append(("queue", buf)),
                                    dispatch_wait=lambda **spin: ran.append(("wait", "")))
     dev = object.__new__(OverlayDevice)
     dev._shared = {"stale": False}  # (its hardware context's)
@@ -209,6 +209,36 @@ def test_kept_transactions_reclaim(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "s1" not in model and not len(model) and not overlay._reclaim()
     model["s1"] = "again"  # (its owner builds it again)
     assert model["s1"] == "again"
+
+
+def test_streamed_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keys kept with ``heap`` False (their transactions ``Streamed``) are never given up for the heap's room, and an
+    owner keeps at most ``HOST_KEYS`` of them, the least recently used going first; ``streamed`` makes a program's
+    transactions all streamed once one is (the others' words copied)."""
+    monkeypatch.setattr(Transactions, "all", set())
+    monkeypatch.setattr(overlay, "_SPARE", [])
+    monkeypatch.setattr(Transactions, "HOST_KEYS", 2)
+    dit = Transactions()
+    dit.keep("a", "A", heap=False)
+    dit["r"] = "R"
+    dit.keep("b", "B", heap=False)
+    assert dit["a"] == "A" and dit.held() == 1  # (a used: b the older host key)
+    dit.keep("c", "C", heap=False)
+    assert list(dit) == ["r", "a", "c"]  # (b gone: two host keys at most)
+    assert overlay._reclaim() and list(dit) == ["a", "c"] and not overlay._reclaim()
+
+    class Resident:
+        words = txn.Txn().words()
+
+    trs, heap = overlay.streamed([Resident(), Resident()])
+    assert heap and all(isinstance(t, Resident) for t in trs)
+    t = txn.Txn()
+    t.write32(txn.tile_address(0, 2, 0x1000), 7)
+    words = t.words()
+    trs, heap = overlay.streamed([Resident(), overlay.Streamed(words)])
+    assert not heap and all(isinstance(t, overlay.Streamed) for t in trs)
+    assert np.array_equal(trs[0].words, Resident.words) and trs[0].words is not Resident.words
+    assert np.array_equal(trs[1].words, words)
 
 
 def test_process_memory() -> None:

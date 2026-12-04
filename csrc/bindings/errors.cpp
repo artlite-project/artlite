@@ -50,9 +50,10 @@ void bind_errors(nb::module_& m) {
       exc_dispatch.ptr());
   // (nanobind's std::function takes the GIL for each call, and drops its reference unless the interpreter has ended)
   m.def("set_heap_reclaim", &shim_xdna::set_heap_reclaim, "f"_a,
-        "f() is called when a DEV BO does not fit a device heap that cannot grow (Linux before 7.2): it frees a DEV BO "
-        "the process can spare and returns True for the allocation to be tried again (f is called again while the BO "
-        "does not fit), False when nothing is left to free.");
+        "f() is called when an instruction buffer does not fit: a DEV BO in a device heap that cannot grow (Linux "
+        "before 7.2: one heap of 64 MB) or is at its maximum, or one XRT cannot make (it places them in the driver's "
+        "heap). f frees an instruction buffer the process can spare and returns True for the allocation to be tried "
+        "again (f is called again while it does not fit), False when nothing is left to free.");
   // A full device heap (ENOSPC: a DEV BO that does not fit): HeapFullError, an Error.
   static PyObject* heap_full = PyErr_NewException("artlite._native.HeapFullError", exc_error.ptr(), nullptr);
   m.attr("HeapFullError") = nb::handle(heap_full);

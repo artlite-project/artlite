@@ -14,7 +14,7 @@ from the file a window at a time, and the tools' load line ends with both figure
 
 | | |
 |---|---|
-| Linux with the `amdxdna` driver | AMD's [xdna-driver](https://github.com/amd/xdna-driver) builds the driver module and installs the NPU firmware; Artlite is developed with it. Linux has its own `amdxdna` since 6.14, with the same ioctls (tested with Linux 7.2, and with Linux 7.0's driver: before 7.2 it gives a process one 64 MB device heap, where Artlite runs a prompt's control code in smaller pieces) |
+| Linux with the `amdxdna` driver | AMD's [xdna-driver](https://github.com/amd/xdna-driver) builds the driver module and installs the NPU firmware; Artlite is developed with it. Linux has its own `amdxdna` since 6.14, with the same ioctls (tested with Linux 7.2, and with Linux 7.0's driver: before 7.2 it gives a process one 64 MB device heap, where Artlite runs a prompt's control code in smaller pieces and streams an image model's dispatches through one buffer) |
 | access to `/dev/accel/accel0` | the device node belongs to the `render` group: `sudo usermod -aG render $USER`, then log in again |
 | the locked-memory limit unlimited | the driver pins the NPU's buffers (a model's weights: GBs) within `ulimit -l`, which is 8 MB on many distributions: below |
 | libdrm | the runtime's build links it (`pkg-config libdrm`) |
@@ -128,8 +128,12 @@ Remove-Item Env:XILINX_XRT
   Qwen3.8 27B with DFlash2 and 131072 positions). Instruction buffers (control code, PDIs, the scratchpad) need not be
   listed.
 - A data buffer's region is one XRT buffer of the device, at one device address in every context, made once a
-  context exists in the process (XRT's rule): a program opens its context before it resolves addresses. Instruction
-  buffers are made in the memory group of the context that runs them (`Buffer.paddr_in`).
+  context exists in the process (XRT's rule): a program opens its context before it resolves addresses. An instruction
+  buffer is made at its allocation, in the newest context (every context has the same memory groups), or at its first
+  use where the process has no context yet. Where XRT has no room for one (on Linux XRT places them in the driver's
+  device heap: 64 MB before Linux 7.2), the process gives up the programs it kept to run again, the least recently
+  used first, and a program that still does not fit runs from one shared buffer, as on the default backend
+  ([MOSS-Image](models/moss-image.md)'s at 1M pixels and more).
 - Windows' own services hold hardware contexts on all of the NPU's columns (WorkloadsSessionHost.exe, in
   `xrt-smi examine -r aie-partitions`) and run between Artlite's dispatches, which loses the state an overlay keeps on
   the array (its code pages). Its prologue therefore reloads that state before each of its dispatches, queued right

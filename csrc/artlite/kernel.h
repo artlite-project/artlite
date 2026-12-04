@@ -46,9 +46,11 @@ class Kernel {
   // then polling the command's state on CPU spin_cpu (the one that takes the NPU's completion interrupts) until it
   // finishes (at most kMaxSpinMs, then the blocking wait): that CPU is awake when the interrupt comes (spin.h).
   // spin_after_us < 0, or spin_cpu outside the thread's affinity: a plain dispatch.
+  // instr_bytes: the transaction's length from the BO's start (0: the whole BO; a BO that holds transactions of
+  // several lengths in turn).
   void dispatch(shim_xdna::bo& ctrl_code,
                 std::span<const std::reference_wrapper<shim_xdna::bo>> data_bufs,
-                uint32_t timeout_ms, int64_t spin_after_us, int spin_cpu);
+                uint32_t timeout_ms, int64_t spin_after_us, int spin_cpu, size_t instr_bytes = 0);
 
   // Dispatch a full ELF's control program: one command with ERT_START_NPU_PREEMPT_ELF (on XRT: a transaction, its
   // DDR patches removed: txn.without_ddr_patches).
@@ -66,8 +68,9 @@ class Kernel {
                           size_t instr_bytes = 0);
 
   // Asynchronous dispatch of a transaction: submit the command and return immediately (its submit time is the one
-  // dispatch_wait's spin counts from).
-  void dispatch_async(shim_xdna::bo& ctrl_code, std::span<const std::reference_wrapper<shim_xdna::bo>> data_bufs);
+  // dispatch_wait's spin counts from); instr_bytes as dispatch's.
+  void dispatch_async(shim_xdna::bo& ctrl_code, std::span<const std::reference_wrapper<shim_xdna::bo>> data_bufs,
+                      size_t instr_bytes = 0);
 
   // Wait for every pending dispatch; throws DispatchError if one failed (the first failure) or
   // the timeout expired (timeout_ms 0: none; the commands then stay pending).

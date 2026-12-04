@@ -10,7 +10,7 @@ import numpy as np
 
 from ..operators import paging
 from ..operators.design import COLS, ROWS
-from ..overlay import OverlayDevice, Transaction
+from ..overlay import OverlayDevice, Streamed, Transaction
 from ..vision.images import ImageStore
 from ..vision.weights.jobs import job_arrays, pack_arrays
 from . import attn as A
@@ -121,15 +121,21 @@ class DitDevice(ImageStore):
         """A dispatch (nr: its output rings' chunks: ``gemm.Gemm.max_nr`` of its GEMMs)."""
         return Dispatch(self, nr=nr, tile_writes=tile_writes)
 
-    def run(self, tr: Transaction) -> None:
+    def run(self, tr: Transaction | Streamed) -> None:
         self.dev.dispatch(tr)
 
-    def submit(self, tr: Transaction) -> None:
+    def submit(self, tr: Transaction | Streamed) -> None:
         """Start a dispatch and return (``wait``: its end; the host prepares the next meanwhile)."""
         self.dev.submit(tr)
 
     def wait(self) -> None:
         self.dev.wait()
+
+    def settle(self) -> None:
+        """Wait for a submitted dispatch, if any: an exception (Ctrl-C between dispatches) never leaves one running
+        while the process unwinds."""
+        if self.dev.running:
+            self.dev.wait()
 
 
 class Dispatch:
@@ -204,8 +210,9 @@ class Dispatch:
             self._nop(junk)
         return self.s.finish()
 
-    def transaction(self) -> Transaction:
-        return Transaction(self.npu.dev, self.words())
+    def transaction(self) -> Transaction | Streamed:
+        """The transaction in a buffer of its own, or its words streamed (``OverlayDevice.transaction``)."""
+        return self.npu.dev.transaction(self.words())
 
 
 __all__ = ["Dispatch", "DitDevice"]

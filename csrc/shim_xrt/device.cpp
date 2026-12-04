@@ -44,6 +44,13 @@ void device::remove_context(const hw_ctx* ctx) {
   std::erase(g_contexts, ctx);
 }
 
+const hw_ctx* device::newest_context(const device* preferred) {
+  std::lock_guard lock(g_mutex);
+  for (auto it = g_contexts.rbegin(); it != g_contexts.rend(); ++it)
+    if (&(*it)->m_device == preferred) return *it;
+  return g_contexts.empty() ? nullptr : g_contexts.back();
+}
+
 const hw_ctx* device::any_context(const device* preferred) {
   std::lock_guard lock(g_mutex);
   for (const hw_ctx* c : g_contexts)

@@ -96,9 +96,10 @@ class Pieces:
     every Library (one runs at a time: ``lock``), allocated by a run. A piece takes PIECE_BYTES where the device heap
     holds both and RESERVE besides (allocations after them: a vision encoder's PDIs), the heap grown if it must; a heap
     that cannot grow (Linux before 7.2: one 64 MB heap per process) gets pieces of what it has left but RESERVE, in
-    whole MB, at least MIN_BYTES: a smaller piece only adds dispatches (a gap of tens of us each). An allocation that
-    does not fit such a heap frees the pair between runs (``release``: the first thing the process spares,
-    ``overlay.heap_spare``), and the next run takes what is left then (MIN_BYTES each from a heap that kept
+    whole MB, at least MIN_BYTES: a smaller piece only adds dispatches (a gap of tens of us each). A pair that does not
+    fit (a fragmented heap; XRT's, whose room the process cannot see) is tried 2 MB smaller, down to MIN_BYTES. An
+    allocation that does not fit such a heap frees the pair between runs (``release``: the first thing the process
+    spares, ``overlay.heap_spare``), and the next run takes what is left then (MIN_BYTES each from a heap that kept
     transactions fill: the least recently used of those go, ``overlay.Transactions``)."""
 
     RESERVE = 8 << 20
@@ -123,8 +124,8 @@ class Pieces:
             try:
                 self.bos = [device.alloc_insts_buffer(nbytes) for _ in range(2)]
                 break
-            except _native.HeapFullError:  # (a fragmented heap)
-                if not device.heap_fixed or nbytes <= self.MIN_BYTES:
+            except _native.HeapFullError:  # (a fragmented heap; or XRT's, which the process cannot see)
+                if nbytes <= self.MIN_BYTES:
                     raise
                 nbytes = max(self.MIN_BYTES, nbytes - (2 << 20))
         self.nbytes = nbytes

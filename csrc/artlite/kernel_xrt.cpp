@@ -225,8 +225,8 @@ void Kernel::dispatch(bo& ctrl_code, std::span<const std::reference_wrapper<bo>>
 }
 
 void Kernel::dispatch(bo& ctrl_code, std::span<const std::reference_wrapper<bo>> data_bufs, uint32_t timeout_ms,
-                      int64_t spin_after_us, int spin_cpu) {
-  impl_->submit_cu(ctrl_code, data_bufs);
+                      int64_t spin_after_us, int spin_cpu, size_t instr_bytes) {
+  impl_->submit_cu(ctrl_code, data_bufs, instr_bytes);
   if (spin_after_us >= 0) spin_on_cpu(impl_->t_submit, spin_after_us, spin_cpu, [this] { return impl_->done(); });
   impl_->wait_all(timeout_ms);
 }
@@ -242,8 +242,9 @@ void Kernel::dispatch_elf_async(bo& instr_bo, std::span<const std::reference_wra
   impl_->submit_elf(instr_bo, data_bufs, instr_bytes);
 }
 
-void Kernel::dispatch_async(bo& ctrl_code, std::span<const std::reference_wrapper<bo>> data_bufs) {
-  impl_->submit_cu(ctrl_code, data_bufs);
+void Kernel::dispatch_async(bo& ctrl_code, std::span<const std::reference_wrapper<bo>> data_bufs,
+                            size_t instr_bytes) {
+  impl_->submit_cu(ctrl_code, data_bufs, instr_bytes);
 }
 
 void Kernel::dispatch_wait(uint32_t timeout_ms) { impl_->wait_all(timeout_ms); }

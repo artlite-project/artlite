@@ -71,13 +71,15 @@ void bind_dispatch(nb::module_& m) {
       .def(
           "dispatch",
           [](PyKernel& self, shim_xdna::bo& ctrl_code, const Buffers& data_bufs, uint32_t timeout_ms,
-             int64_t spin_after_us, int spin_cpu) {
+             int64_t spin_after_us, int spin_cpu, size_t instr_bytes) {
             auto refs = buffer_refs(data_bufs);
-            retire(self, [&] { self.k.dispatch(ctrl_code, refs, timeout_ms, spin_after_us, spin_cpu); });
+            retire(self, [&] { self.k.dispatch(ctrl_code, refs, timeout_ms, spin_after_us, spin_cpu, instr_bytes); });
           },
           "ctrl_code"_a, "data_bufs"_a, "timeout_ms"_a = 0, "spin_after_us"_a = -1, "spin_cpu"_a = 0,
+          "instr_bytes"_a = 0,
           "Run a transaction and wait for it. spin_after_us >= 0: sleep that long after the submit, then poll for "
-          "the end on CPU spin_cpu (the one taking the NPU's interrupts: awake when the completion comes).")
+          "the end on CPU spin_cpu (the one taking the NPU's interrupts: awake when the completion comes); "
+          "instr_bytes: its length from the BO's start (0: the whole BO).")
       .def(
           "dispatch_elf",
           [](PyKernel& self, shim_xdna::bo& instr_bo, const Buffers& data_bufs, uint32_t timeout_ms,
@@ -100,15 +102,16 @@ void bind_dispatch(nb::module_& m) {
           "instr_bo"_a, "data_bufs"_a, "instr_bytes"_a = 0)
       .def(
           "dispatch_async",
-          [](PyKernel& self, BufferArg ctrl_code, Buffers data_bufs) {
+          [](PyKernel& self, BufferArg ctrl_code, Buffers data_bufs, size_t instr_bytes) {
             auto refs = buffer_refs(data_bufs);
             {
               nb::gil_scoped_release release;  // (the NPU's turn may be another process's)
-              self.k.dispatch_async(*ctrl_code.p, refs);
+              self.k.dispatch_async(*ctrl_code.p, refs, instr_bytes);
             }
             keep_inflight(self, ctrl_code, std::move(data_bufs));
           },
-          "ctrl_code"_a, "data_bufs"_a, "Submit a transaction and return (dispatch_wait waits for it).")
+          "ctrl_code"_a, "data_bufs"_a, "instr_bytes"_a = 0,
+          "Submit a transaction and return (dispatch_wait waits for it); instr_bytes as dispatch's.")
       .def(
           "dispatch_wait",
           [](PyKernel& self, uint32_t timeout_ms, int64_t spin_after_us, int spin_cpu, size_t keep) {
