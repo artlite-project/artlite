@@ -26,9 +26,10 @@ its 6912 B of Q, an A object) and every key: column c the tile of 4 groups (y, T
 row's tiles; past the last one: the last again). K and V^T come from 1 x 1 convolutions in their own orders
 (``conv.Conv.out``): per key block, a tile of every row y < h ((y, T) at y ntc + T), 3 B slots, d-chunk t's: K [band
 4][d-step 16][key panel 2] (each band a group's k-steps 16 t ..), V^T [d-band 8][key panel 8][half 2]; so their B
-streams read one run a pass. The keys past a row's pixels (groups >= lg, lanes past the group's) are masked by the tile
-column's mask (the header slot). Q holds the scores' scale log2(e) / sqrt(384); O is P of the queries' tiles (each a
-contiguous 4 groups), its junk tokens finite.
+streams read one run a pass. The keys past a row's pixels (groups >= lg, lanes past the group's) are masked by the
+cores, from the level's groups and lanes (the command's lg, q, rem: ``conv.Level``) and the block's tile column. Q holds
+the scores' scale log2(e) / sqrt(384); O is P of the queries' tiles (each a contiguous 4 groups), its junk tokens finite.
+A long attention runs as several commands of its passes, each in a dispatch (``VAttn.parts``: the 2 s limit).
 """
 
 from dataclasses import dataclass
@@ -37,7 +38,7 @@ import numpy as np
 from ml_dtypes import bfloat16
 
 from ..operators.design import COLS, ROWS
-from ..txn import HardwareLimitError
+from ..txn import QUEUE_DEPTH, HardwareLimitError
 from . import core as K
 from . import design as D
 from .conv import Level
@@ -49,7 +50,7 @@ QB = 3  # bands a core holds (48 queries)
 PASS_Q = COLS * ROWS * QB * 16  # 1536 queries a pass
 BAND = 16 * HD * 9 // 8  # 2304 B: a head's band of panels
 SEG = ROWS * QB * BAND  # a column's Q of one execution (the memtile segment)
-MASKED = -65536.0  # (the mask of a key past the sequence: its score's offset)
+MASKED = K.MASKED  # (a masked key's score offset)
 assert BAND == D.OCH and QB * BAND == D.A_OBJ and KB * HD * 9 // 8 == D.Q
 
 
@@ -164,57 +165,59 @@ class Attn:
 
 VD = 384  # (the VAE attention's channels)
 VBLK = 3 * D.Q  # (a key block of K or V^T: 64 keys x 384)
+VPASS_MAX = QUEUE_DEPTH * 256 // 3  # (a command's passes: its 3 output chunks a pass are received and drained by tasks
+# of 256 pushed ahead of the passes' Q fills; a fifth on a queue of 4 would wait for the first, whose outputs need fills
+# pushed later)
 
 
 @dataclass
 class VAttn:
-    """The VAE decoder's attention over the tokens of level ``lv`` (module docstring)."""
+    """The VAE decoder's attention over the tokens of level ``lv`` (module docstring): its passes p0 .. p1 - 1 (p1 0: to
+    the last; a dispatch's share of a long attention: ``parts``)."""
 
     lv: Level
+    p0: int = 0
+    p1: int = 0
 
     def __post_init__(self) -> None:
         lv = self.lv
         self.ntc = -(-lv.lg // 4)  # (key blocks, query tiles a row)
         self.nkb = lv.h * self.ntc
-        self.npass = -(-self.nkb // COLS)
-        if self.ntc > 4:
-            raise HardwareLimitError(f"a VAE attention of {lv.lg} groups a row: at most 16")
+        self.passes = -(-self.nkb // COLS)  # (the attention's)
+        self.p1 = self.p1 or self.passes
+        if not 0 <= self.p0 < self.p1 <= self.passes:
+            raise ValueError(f"passes {self.p0} .. {self.p1} of {self.passes}")
+        self.npass = self.p1 - self.p0
+        if self.npass > VPASS_MAX:
+            raise HardwareLimitError(f"a VAE attention command of {self.npass} passes: at most {VPASS_MAX}")
 
-    def masks(self) -> np.ndarray:
-        """Per tile column the keys' score offsets (bf16 (ntc, 64): 0, ``MASKED`` past the row's pixels)."""
-        lv = self.lv
-        q, rem = divmod(lv.w, lv.lg)
-        g = 4 * np.arange(self.ntc)[:, None] + np.arange(4)[None, :]
-        n = np.where(g < lv.lg, q + (g < rem), 0)  # (valid lanes a group)
-        ok = np.arange(16)[None, None, :] < n[..., None]
-        return np.where(ok, 0.0, MASKED).reshape(self.ntc, 64).astype(bfloat16)
+    @classmethod
+    def parts(cls, lv: Level, blocks: int) -> list["VAttn"]:
+        """The attention over level lv's tokens in commands of at most ``blocks`` key blocks a core (a pass reads every
+        block), each of at least one pass."""
+        a = cls(lv, 0, 1)
+        k = -(-a.passes // max(1, min(VPASS_MAX, blocks // a.nkb)))  # (commands, their passes balanced)
+        return [cls(lv, a.passes * i // k, a.passes * (i + 1) // k) for i in range(k)]
 
     def command(self, role: int) -> np.ndarray:
         """Core rows of ``role``'s command slot: role 0 (rows 0, 2) holds the K blocks, 1 the V^T blocks."""
+        lv = self.lv
         w = np.zeros(D.Q // 4, np.int32)
-        masked = sum(1 << t for t, m in enumerate(self.masks()) if (m != 0).any())
-        w[[K.C_KIND, K.A_ROLE, K.A_NPASS, K.A_NKB, K.A_MASKED, K.VA_NTC]] = (K.K_VATT, role, self.npass, self.nkb,
-                                                                             masked, self.ntc)
+        w[[K.C_KIND, K.A_ROLE, K.A_NPASS, K.A_NKB, K.VA_NTC, K.VA_LG, K.VA_Q, K.VA_REM]] = (
+            K.K_VATT, role, self.npass, self.nkb, self.ntc, lv.lg, *divmod(lv.w, lv.lg))
         return w.view(np.uint8)
-
-    def header(self) -> np.ndarray:
-        """The header slot: the masks (``masks``) from byte 0."""
-        out = np.zeros(D.Q, np.uint8)
-        m = self.masks().view(np.uint8).reshape(-1)
-        out[:m.size] = m
-        return out
 
     def kv_bytes(self) -> int:
         """K's or V^T's bytes: the key blocks of every row the convolutions compute."""
         return COLS * self.lv.rows * self.ntc * VBLK
 
     def ab(self) -> tuple[int, int]:
-        """The cores' A objects and B slots of the attention."""
-        return 2 * self.npass, 2 + 3 * self.npass * self.nkb
+        """The cores' A objects and B slots of the command."""
+        return 2 * self.npass, 1 + 3 * self.npass * self.nkb
 
-    def issue(self, s: DitSeq, *, q: int, k: int, vt: int, o: int, cmd: dict[int, int], hdr: int) -> None:
-        """The attention's tasks into the dispatch s: device addresses of Q, O (P tensors of the level), K and V^T (the
-        convolutions' orders), cmd: role -> its command's address, hdr: the header slot's."""
+    def issue(self, s: DitSeq, *, q: int, k: int, vt: int, o: int, cmd: dict[int, int]) -> None:
+        """The command's tasks into the dispatch s: device addresses of Q, O (P tensors of the level), K and V^T (the
+        convolutions' orders), cmd: role -> its command's address."""
         lv, P = self.lv, self.npass
         gp, rp = lv.gpitch(VD), lv.rowpitch(VD)
         s.fence()  # (Q, K and V^T are the dispatch's earlier convolutions' outputs, every token's read from the start)
@@ -223,7 +226,7 @@ class VAttn:
             s.mode(c)
         kv = {0: k, 1: vt}
         for r in range(ROWS):
-            s.shim(D.B_SHIM[r], 1, 1, ShimTask([{"address": cmd[r % 2], "nbytes": D.Q}, {"address": hdr, "nbytes": D.Q}]))
+            s.shim(D.B_SHIM[r], 1, 1, ShimTask([{"address": cmd[r % 2], "nbytes": D.Q}]))
             for p0 in range(0, P, 256):
                 s.shim(D.B_SHIM[r], 1, 1, ShimTask([{"address": kv[r % 2], "nbytes": self.nkb * VBLK}],
                                                    repeat=min(256, P - p0)))
@@ -248,7 +251,7 @@ class VAttn:
                 s.receive(c, r, 3 * P)
             s.drain(c, 3 * P)
         # (the shim: per pass the columns' Q tiles and their O drains: a round is chunk t of every row's group)
-        for p in range(P):
+        for p in range(self.p0, self.p1):
             for c in range(COLS):
                 y, t = divmod(min(COLS * p + c, self.nkb - 1), self.ntc)
                 at = (y + 1) * rp + 4 * t * gp
@@ -274,4 +277,5 @@ def from_vt_panels(b: np.ndarray, keys: int, c: int, nk: int) -> np.ndarray:
     return np.ascontiguousarray(from_panels(b, c, nk).T[:keys])
 
 
-__all__ = ["BAND", "HD", "KB", "MASKED", "PASS_Q", "VD", "Attn", "VAttn", "from_vt_panels", "vt_panels"]
+__all__ = ["BAND", "HD", "KB", "MASKED", "PASS_Q", "VD", "VPASS_MAX", "Attn", "VAttn", "from_vt_panels",
+           "vt_panels"]

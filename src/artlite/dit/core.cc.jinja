@@ -1143,21 +1143,29 @@ __attribute__((noinline, minsize)) void {{ p }}_vraise(const float *__restrict a
     }
 }
 
-// a VAE attention command: its header slot (the key masks of the tile columns), then per pass Q and the scratch object,
-// per key block 3 B slots of K (role 0) or V^T (role 1), the partner's read in its slot at the same ring position:
-// S = sum over d-chunks t of Q_t K_t^T (role 0 releases K_t after its own Q K^T, so that the partner's reads come
-// after), the tile column's mask, P, l, then O_t += P V_t (role 1 releases V_t after its own P V)
+// the keys of the tile of groups g0 .. g0 + 3 past the row's pixels (group g holds q + (g < rem) of its lanes, none
+// from lg on) as the scores' offsets (bf16 [key 64]: 0, ``attn.MASKED``) into mask; returns whether any key is masked
+// (the lanes a group holds fall with g: the tile's last group tells)
+inline __attribute__((always_inline)) int {{ p }}_vmask(bfloat16 *__restrict mask, int g0, int lg, int q, int rem) {
+  const auto n = [=](int g) { return g < lg ? q + (g < rem) : 0; };
+  const auto bits = [=](int g) { return n(g) >= 16 ? 0xFFFFu : (1u << n(g)) - 1; };
+  if (n(g0 + 3) >= 16) return 0;
+  aie::store_v(mask, aie::select(aie::broadcast<bfloat16, 64>({{ MASKED }}f), aie::zeros<bfloat16, 64>(),
+                                 aie::mask<64>::from_uint32(bits(g0) | bits(g0 + 1) << 16,
+                                                            bits(g0 + 2) | bits(g0 + 3) << 16)));
+  return 1;
+}
+
+// a VAE attention command: per pass Q and the scratch object, per key block 3 B slots of K (role 0) or V^T (role 1),
+// the partner's read in its slot at the same ring position: S = sum over d-chunks t of Q_t K_t^T (role 0 releases K_t
+// after its own Q K^T, so that the partner's reads come after), the keys past the row's pixels masked (the block's tile
+// column tc: its groups 4 tc ..), P, l, then O_t += P V_t (role 1 releases V_t after its own P V)
 __attribute__((noinline, minsize)) void {{ p }}_vatt({{ p }}_st &s, int32_t *cb, int32_t *ws) {
   aie::set_rounding(aie::rounding_mode::conv_even);  // (P's bfp16 blocks)
-  const int role = ws[{{ A_ROLE }}], npass = ws[{{ A_NPASS }}], nkb = ws[{{ A_NKB }}], mm = ws[{{ A_MASKED }}];
-  const int ntc = ws[{{ VA_NTC }}];
+  const int role = ws[{{ A_ROLE }}], npass = ws[{{ A_NPASS }}], nkb = ws[{{ A_NKB }}], ntc = ws[{{ VA_NTC }}];
+  const int lg = ws[{{ VA_LG }}], nq = ws[{{ VA_Q }}], rem = ws[{{ VA_REM }}];  // (``conv.Level``'s groups, lanes)
   bfloat16 *bias = (bfloat16 *)(ws + {{ CMD_WORDS }});  // (the rows' references: -m, bf16 [row block 2][64])
-  const bfloat16 *mask = (const bfloat16 *)(ws + {{ CMD_WORDS }} + 64);  // (bf16 [tile column 4][64])
-  {
-    int32_t *b = {{ p }}_take_b(s);
-    {{ p }}_copy8(b, ws + {{ CMD_WORDS }} + 64, 128);
-    {{ p }}_give_b(s, b);
-  }
+  bfloat16 *mask = (bfloat16 *)(ws + {{ CMD_WORDS }} + 64);  // (the block's key offsets: bf16 [64])
   float *o = (float *)cb;
   const int dn = role ? 0x30000 : 0x10000;  // (the partner's view of an address of ours: south of it, or north)
   for (int p = 0; p < npass; p++) {
@@ -1188,7 +1196,7 @@ __attribute__((noinline, minsize)) void {{ p }}_vatt({{ p }}_st &s, int32_t *cb,
           release(7u, 1);
         }
       }
-      if (mm >> tc & 1) {{ p }}_amask(sa, mask + 64 * tc);
+      if ({{ p }}_vmask(mask, 4 * tc, lg, nq, rem)) {{ p }}_amask(sa, mask);
       if (b == 0 || {{ p }}_pp(sa, bias, pp)) {
         {{ p }}_vraise(sa, bias, o, l, (bfloat16 *)pp, b == 0);
         {{ p }}_pp(sa, bias, pp);

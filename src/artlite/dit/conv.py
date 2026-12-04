@@ -24,6 +24,7 @@ window (its rows of taps, the strip's groups and their two neighbours, all chann
 the residual or shortcut input) in two slot groups, filled ahead (``issue``).
 """
 
+import functools
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -155,6 +156,7 @@ def _run_dims(words: int, rows: int, pitch: int) -> tuple[int, int, int, int] | 
     return (n0, n1, n0, pitch)
 
 
+@functools.cache
 def _split(words: int) -> tuple[int, int]:
     """A run of words as n0 x n1 (both below 1024)."""
     if words < 1024:

@@ -11,7 +11,9 @@ conv_out's output (a convolution of 96 output channels, rows 3 .. zero; the host
 
 Dispatches, one per level (the last level's in two): L0 conv_in, the mid block and up block 0's resnets; L1 up block 0's
 upsampler and up block 1's resnets; L2 the next upsampler and up block 2's resnets; L3 up block 2's upsampler and up
-block 3's first resnet, then its other resnets, norm_out and conv_out. A resnet without a shortcut and the attention's
+block 3's first resnet, then its other resnets, norm_out and conv_out. An attention too long for one dispatch (the 2 s
+limit: a tall image's many rows of keys) ends L0 after a share of its passes and continues in dispatches of its own
+(``VATT_BLOCKS``), the last one going on with the mid block. A resnet without a shortcut and the attention's
 o convolution write over their residual input in place (a strip reads its residual before its own output drains, and
 no other strip reads it). Six pool buffers (``POOL``) hold the tensors, each one geometry (level and channels) in a
 dispatch: an operation writes a tensor's rows 1 .. 8 R, and the host zeroes the border rows (0 and past 8 R, which the
@@ -44,6 +46,7 @@ SCALE_Q = math.log2(math.e) / math.sqrt(A.VD)  # (the attention's scores in log2
 # (the pool buffers by role, ``program``)
 POOL = ("x", "a", "b", "y", "c", "z")
 ROLES = ("in", *POOL, "k", "v")  # (every image a program addresses by role: its transactions hold their addresses)
+VATT_BLOCKS = 160_000  # (the attention's key blocks a core in one dispatch: 3.5 .. 3.9 us each, ``attn.VAttn.parts``)
 
 
 @dataclass
@@ -251,7 +254,7 @@ class NpuVae:
         buf(d, "x", lv, CH[0])
         s = conv(d, "conv_in", V.Conv(lv=lv, cin=CIN, cout=CH[0]), "in", "x", vec=self._vecs["conv_in"])
         s = resnet(d, "mid_block.resnets.0", lv, CH[0], CH[0], "x", s, t1="a", t2="b", t3="a", y="x")
-        s = self._attention(d, lv, s, gn, conv, buf, tag)
+        d, s = self._attention(d, out, lv, s, gn, conv, buf, tag)
         s = resnet(d, "mid_block.resnets.1", lv, CH[0], CH[0], "x", s, t1="a", t2="b", t3="a", y="x")
         s = blocks(d, 0, range(LAYERS), "x", s, t1="a", t2="b", t3="a")
         out.append(d)
@@ -282,27 +285,34 @@ class NpuVae:
             npu.alloc("vae." + role, n)
         return out
 
-    def _attention(self, d: _Dispatch, lv: V.Level, s: str, gn: Callable, conv: Callable, buf: Callable,
-                   tag: str) -> str:
-        """The mid block's attention over x (in place): GN -> a; q -> b, k, v; the attention -> a; o + x -> x."""
-        npu, va = self.npu, A.VAttn(lv)
+    def _attention(self, d: _Dispatch, out: list[_Dispatch], lv: V.Level, s: str, gn: Callable, conv: Callable,
+                   buf: Callable, tag: str) -> tuple[_Dispatch, str]:
+        """The mid block's attention over x (in place): GN -> a; q -> b, k, v; the attention -> a; o + x -> x. A long
+        attention's parts (``VATT_BLOCKS``) each end a dispatch: returns the dispatch the o convolution is in."""
+        npu, parts = self.npu, A.VAttn.parts(lv, VATT_BLOCKS)
         buf(d, "a", lv, A.VD)
         buf(d, "b", lv, A.VD)
         gn(d, "attn.norm", lv, A.VD, "x", "a", s, silu=False)
         for n in ("k", "v"):
-            npu.alloc(f"vae.{n}", va.kv_bytes())
+            npu.alloc(f"vae.{n}", parts[0].kv_bytes())
         conv(d, "attn.q", V.Conv(lv=lv, cin=A.VD, cout=A.VD, k=1, s_in=4, stats=0), "a", "b",
              vec=self._vecs["attn.q"])
         conv(d, "attn.k", V.Conv(lv=lv, cin=A.VD, cout=A.VD, k=1, s_in=4, stats=0, out=V.K.OUT_K), "a", "k",
              vec=self._vecs["attn.k"])
         conv(d, "attn.v", V.Conv(lv=lv, cin=A.VD, cout=A.VD, k=1, s_in=4, stats=0, out=V.K.OUT_VT), "a", "v",
              vec=self._vecs["attn.v"])
-        cmd, hdr = npu.vattn_commands(f"{tag}.vattn", va)
-        d.nr = min(d.nr, 2)
-        d.ops.append(lambda q: q.vattn(va, q=self._addr("b"), k=self._addr("k"), vt=self._addr("v"),
-                                       o=self._addr("a"), cmd=cmd, hdr=hdr))
-        return conv(d, "attn.o", V.Conv(lv=lv, cin=A.VD, cout=A.VD, k=1, s_in=4, res=True), "a", "x",
-                    vec=self._vecs["attn.o"], xs="x")
+        for i, va in enumerate(parts):
+            if i:
+                out.append(d)
+                d = _Dispatch()
+                for role in ("x", "a", "b"):
+                    buf(d, role, lv, A.VD)
+            cmd = npu.vattn_commands(f"{tag}.vattn{i}", va)
+            d.nr = min(d.nr, 2)
+            d.ops.append(lambda q, va=va, cmd=cmd: q.vattn(va, q=self._addr("b"), k=self._addr("k"),
+                                                           vt=self._addr("v"), o=self._addr("a"), cmd=cmd))
+        return d, conv(d, "attn.o", V.Conv(lv=lv, cin=A.VD, cout=A.VD, k=1, s_in=4, res=True), "a", "x",
+                       vec=self._vecs["attn.o"], xs="x")
 
     def _addr(self, role: str) -> int:
         return self.npu.address("vae." + role)

@@ -127,7 +127,8 @@ OUT_P, OUT_K, OUT_VT = CONV.values("OUT_P OUT_K OUT_VT", of="vout")
 GNA = CMD.kind("gna", extends=(CONV,))
 G_NST, G_GS, G_INVN, G_EPS, G_SILU = GNA.words("G_NST G_GS G_INVN G_EPS G_SILU")
 VATT = CMD.kind("vatt", extends=(ATTN,))
-VA_NTC = VATT.word("VA_NTC")
+VA_NTC, VA_LG, VA_Q, VA_REM = VATT.words("VA_NTC VA_LG VA_Q VA_REM")
+MASKED = -65536.0  # (a masked key's score offset: K_ATTN's past the sequence, K_VATT's past a row's pixels)
 # (the page whose entry ``{P}_ext_<name>`` runs a command kind)
 PAGES = {K_GEMM: "gemm", K_GEMMF: "gemmf", K_QKV: "qkv", K_SITU: "situ", K_ATTN: "attn", K_CONV: "conv",
          K_GNA: "gna", K_VATT: "vatt"}
@@ -174,5 +175,5 @@ def source(*, win: str = "") -> str:
                        pager=paging.source(P, wake=d.L_WAKE, send=d.L_SEND, nslots=4), header=paging.header(),
                        lock_base=paging.LOCK_BASE, L_DONE=d.L_DONE, PAGES=PAGES,
                        OCH=d.OCH, M_BF16=d.M_BF16, C_HALF=d.C_HALF, AB=d.AB, R2=d.L1["r2"], WS_COL=WS_COL,
-                       ATT_P=d.ATT["p"], ATT_L=d.ATT["l"], ATT_QP=d.ATT_QP, ATT_T=ATT_T, ch2c=CHORD2_C, H_KIND=H_KIND,
-                       H_SCALE=H_SCALE, QKV_V=QKV_V, QKV_K=QKV_K, EPS=EPS, SITU_LB=SITU_LB, **consts())
+                       ATT_P=d.ATT["p"], ATT_L=d.ATT["l"], ATT_QP=d.ATT_QP, ATT_T=ATT_T, MASKED=MASKED, ch2c=CHORD2_C,
+                       H_KIND=H_KIND, H_SCALE=H_SCALE, QKV_V=QKV_V, QKV_K=QKV_K, EPS=EPS, SITU_LB=SITU_LB, **consts())

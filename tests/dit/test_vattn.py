@@ -11,6 +11,7 @@ from artlite.dit import core as K
 from artlite.dit import design as D
 from artlite.dit.seq import DitSeq
 from artlite.operators import bfp16
+from artlite.txn import HardwareLimitError
 
 from . import attn_ref
 from .test_conv import reference
@@ -55,19 +56,31 @@ def test_orders() -> None:
     raw = vb.reshape(-1, 3, 8, 8, 2, 8, 9)[1]
     np.testing.assert_array_equal(bfp16.block_values(raw[2, 3, 4, 1]), bfp16.values(xs[1, 2 + 4 * np.arange(8),
                                                                                        312:320].T))
-    m = a.masks().astype(np.float32)
-    assert (m[0, :13] == 0).all() and (m[0, 13:16] != 0).all() and (m[0, 32:44] == 0).all() and (m[0, 44:48] != 0).all()
 
 
-SHAPES = {"1024": (1024, 1024), "832x1248": (832, 1248), "2048": (2048, 2048), "512": (512, 512)}
+SHAPES = {"1024": (1024, 1024), "832x1248": (832, 1248), "2048": (2048, 2048), "512": (512, 512),
+          "720x5792": (720, 5792), "5792x720": (5792, 720)}  # (height x width)
 
 
 @pytest.mark.parametrize("shape", SHAPES)
 def test_dispatch(shape: str) -> None:
-    a = A.VAttn(V.Level.of(*SHAPES[shape], 0))
+    for a in A.VAttn.parts(V.Level.of(*SHAPES[shape], 0), 160_000):
+        _dispatch(a)
+
+
+def test_parts() -> None:
+    lv = V.Level.of(720, 5792, 0)
+    parts = A.VAttn.parts(lv, 60_000)
+    assert [(a.p0, a.p1) for a in parts] == [(0, 45), (45, 90), (90, 135)]  # (1080 key blocks: 55 passes fit)
+    assert all(a.npass * a.nkb <= 60_000 for a in parts)
+    assert [(a.p0, a.p1) for a in A.VAttn.parts(lv, 1)] == [(p, p + 1) for p in range(135)]
+    with pytest.raises(HardwareLimitError):
+        A.VAttn(V.Level(4000, 64, 4))  # (500 passes in one command)
+
+
+def _dispatch(a: A.VAttn) -> None:
     s = DitSeq()
-    a.issue(s, q=0x1000_0000, k=0x2000_0000, vt=0x3000_0000, o=0x4000_0000, cmd={0: 0x5000_0000, 1: 0x5001_0000},
-            hdr=0x5002_0000)
+    a.issue(s, q=0x1000_0000, k=0x2000_0000, vt=0x3000_0000, o=0x4000_0000, cmd={0: 0x5000_0000, 1: 0x5001_0000})
     na, nb = a.ab()
     for col in range(8):
         for r in range(4):
@@ -84,35 +97,58 @@ def dit() -> object:
     return DitDevice()
 
 
-CASES = {  # (one tile column with masked lanes, three of them with junk groups, whole groups)
+CASES = {  # (one tile column with masked lanes, three of them with junk groups, whole groups; six tile columns: whole,
+    # some groups with a lane less, all of them, the last also with junk groups)
     "masked": V.Level(7, 50, 4), "groups": V.Level(9, 130, 9), "whole": V.Level(16, 64, 4),
+    "wide": V.Level(6, 360, 23),
 }
 
 
-@pytest.mark.parametrize("case", CASES)
-def test_vattn(dit: object, case: str) -> None:
-    a = A.VAttn(CASES[case])
-    lv = a.lv
+def _inputs(case: str) -> tuple[V.Level, np.ndarray, np.ndarray, np.ndarray]:
+    """The case's level and Q, K, V (h, w, 384)."""
+    lv = CASES[case]
     rng = np.random.default_rng(len(case))
     q = (0.3 / np.sqrt(3) * rng.standard_normal((lv.h, lv.w, A.VD))).astype(np.float32)
     k = rng.standard_normal((lv.h, lv.w, A.VD)).astype(np.float32)
     v = rng.standard_normal((lv.h, lv.w, A.VD)).astype(np.float32)
+    return lv, q, k, v
+
+
+def _run(dit: object, parts: list[A.VAttn], q: np.ndarray, k: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """O's bytes of the attention's commands ``parts``, a dispatch each."""
+    a = parts[0]
+    lv = a.lv
     for name, data in (("vq", V.pack(q, lv, 4)), ("vk", k_order(k, a)), ("vv", vt_order(v, a))):
         dit.alloc(name, data.size)
         dit.write(name, data)
     dit.alloc("vo", lv.nbytes(A.VD))
     dit.write("vo", np.zeros(lv.nbytes(A.VD), np.uint8))
-    cmd, hdr = dit.vattn_commands("vcmd", a)
-    d = dit.seq()
-    d.vattn(a, q=dit.address("vq"), k=dit.address("vk"), vt=dit.address("vv"), o=dit.address("vo"), cmd=cmd, hdr=hdr)
-    dit.run(d.transaction())
-    got = V.unpack(dit.read("vo"), lv, A.VD, 4).reshape(-1, A.VD)
+    for i, part in enumerate(parts):
+        cmd = dit.vattn_commands(f"vcmd{i}", part)
+        d = dit.seq()
+        d.vattn(part, q=dit.address("vq"), k=dit.address("vk"), vt=dit.address("vv"), o=dit.address("vo"), cmd=cmd)
+        dit.run(d.transaction())
+    return dit.read("vo")
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_vattn(dit: object, case: str) -> None:
+    lv, q, k, v = _inputs(case)
+    got = V.unpack(_run(dit, [A.VAttn(lv)], q, k, v), lv, A.VD, 4).reshape(-1, A.VD)
     qv, kv = (V.unpack(V.pack(t, lv, 4), lv, A.VD, 4).reshape(-1, A.VD) for t in (q, k))
     ex = attn_ref.exact(qv, kv, v.reshape(-1, A.VD))  # (V exact: V^T's blocks of 8 keys within the tolerance)
     scale = np.abs(ex).max(1, keepdims=True)
     err = np.abs(got - ex) / scale
     print(f"{case}: median {np.median(err):.3g}, max {err.max():.3g}")
     assert np.isfinite(got).all() and np.median(err) < 0.01 and err.max() < 0.08
+
+
+def test_vattn_parts(dit: object) -> None:
+    """The attention in commands of a few passes, a dispatch each, writes the bytes of one command."""
+    lv, q, k, v = _inputs("wide")
+    parts = A.VAttn.parts(lv, 2 * A.VAttn(lv).nkb)
+    assert len(parts) == 3
+    assert np.array_equal(_run(dit, parts, q, k, v), _run(dit, [A.VAttn(lv)], q, k, v))
 
 
 # -- the K and V^T convolutions

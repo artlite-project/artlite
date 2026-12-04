@@ -62,13 +62,12 @@ class DitDevice(ImageStore):
             self.write(name, a.command(role), role * D.Q)
         return {role: self.address(name, role * D.Q) for role in (0, 1)}
 
-    def vattn_commands(self, name: str, a: A.VAttn) -> tuple[dict[int, int], int]:
-        """The VAE attention's command slots (role 0, 1) and header slot in image ``name``: their device addresses."""
-        self.alloc(name, 3 * D.Q)
+    def vattn_commands(self, name: str, a: A.VAttn) -> dict[int, int]:
+        """The VAE attention's command slots (role 0, 1) in image ``name``: their device addresses."""
+        self.alloc(name, 2 * D.Q)
         for role in (0, 1):
             self.write(name, a.command(role), role * D.Q)
-        self.write(name, a.header(), 2 * D.Q)
-        return {role: self.address(name, role * D.Q) for role in (0, 1)}, self.address(name, 2 * D.Q)
+        return {role: self.address(name, role * D.Q) for role in (0, 1)}
 
     def conv_commands(self, name: str, c: C.Conv, vec: np.ndarray | None) -> tuple[list[int], list[int]]:
         """The convolution's command and header slots per core row (``conv.Conv.command`` / ``header``: vec the bias, a
