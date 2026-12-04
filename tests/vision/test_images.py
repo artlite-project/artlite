@@ -1,6 +1,6 @@
 """The vision overlay's DDR image store on the host (``images.ImageStore`` over a stand-in device): sub-allocation from
-chunks, a layout restored on another device, the shim addresses of a transaction found by image and rewritten for
-other images."""
+chunks, own buffers freed when they grow, the buffer that owners share, a layout restored on another device, the shim
+addresses of a transaction found by image and rewritten for other images."""
 
 import numpy as np
 
@@ -12,9 +12,16 @@ class FakeDevice:
 
     def __init__(self) -> None:
         self.buffers: dict[str, np.ndarray] = {}
+        self.ids: dict[str, int] = {}  # (a buffer's address: its allocation's number)
+        self.n = 0
 
     def alloc(self, name: str, nbytes: int) -> None:
+        assert name not in self.buffers, name
         self.buffers[name] = np.zeros(nbytes, np.uint8)
+        self.ids[name], self.n = self.n, self.n + 1
+
+    def free(self, name: str) -> None:
+        del self.buffers[name]
 
     def alloc_all(self, sizes: dict[str, int]) -> None:
         for name, nbytes in sizes.items():
@@ -25,7 +32,7 @@ class FakeDevice:
         return self.buffers[name]
 
     def address(self, name: str, offset: int = 0) -> int:
-        return (1 << 40) * (1 + list(self.buffers).index(name)) + offset
+        return (1 << 40) * (1 + self.ids[name]) + offset
 
     def flush(self, name: str, offset: int, nbytes: int) -> None:
         pass
@@ -69,3 +76,38 @@ def test_refs_resolve() -> None:
     s.resolve(words, refs, lambda n: "x.1" if n == "x.0" else n)
     got = [int(words[i]) | int(words[i + 1]) << 32 for i, _ in addrs]
     assert got == [s.address("x.1", 100), s.address("y", 4096), s.address("x.1", 8000)]
+
+
+def test_own() -> None:
+    """An own image has a buffer of its own, freed when a larger one replaces it; the buffers' names stay unique."""
+    s = Store(FakeDevice())
+    s.alloc("a", 5000, own=True)
+    s.alloc("b", 1000)
+    first = s.address("a")
+    s.alloc("a", 8192, own=True)  # (large enough: kept)
+    assert s.address("a") == first
+    s.alloc("a", 9000, own=True)
+    assert s.address("a") != first and len(s.dev.buffers) == 2 and s.span("a")[2] == 12288
+    s.alloc("c", 100, own=True)
+    assert len({s.span(n)[0] for n in "abc"}) == 3 and len(s.dev.buffers) == 3
+
+
+def test_shared() -> None:
+    """Owners lay their images out from the shared buffer's start, each image its largest size; the buffer as large as
+    the largest owner's layout, replaced (the old one freed) when it grows; claims tell an owner whether another one
+    ran since."""
+    s = Store(FakeDevice())
+    s.shared("dit", {"x": 5000, "y": 8192})
+    assert s.span("x")[1:] == (0, 8192) and s.span("y")[1:] == (8192, 8192)
+    s.shared("vae", {"a": 4096, "b": 20000})
+    base = s.address("x")
+    assert s.span("a")[1:] == (0, 4096) and s.span("b")[1:] == (4096, 20480) and s.address("a") == base
+    assert not s.claim("dit") and not s.claim("dit") and s.claim("vae") and s.claim("dit") and not s.claim("dit")
+    s.shared("dit", {"x": 100})  # (smaller: nothing moves)
+    assert s.span("y")[1] == 8192
+    s.shared("dit", {"x": 9000})  # (grows within the buffer: the images after it move)
+    assert s.address("y") == base + 12288 and s.dev.view(s.span("y")[0]).nbytes == 24576
+    s.shared("vae", {"c": 20000})  # (past the buffer: a new one, every owner's images in it)
+    assert len(s.dev.buffers) == 1 and s.dev.view(s.span("c")[0]).nbytes == 4096 + 20480 + 20480
+    assert s.address("x") not in (base, 0) and s.span("x")[1:] == (0, 12288) and s.span("c")[1] == 24576
+    assert not s.claim("vae")  # (a new buffer: zeros)

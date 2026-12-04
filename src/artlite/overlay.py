@@ -354,6 +354,12 @@ class OverlayDevice:
         self.buffers[name] = self.device.alloc_host_buffer(nbytes)
         return self.buffers[name].map()
 
+    def free(self, name: str) -> None:
+        """Drop a host buffer (``alloc``'s): its memory is freed once no view of it is left. No dispatch may be running,
+        and no transaction run later may address it."""
+        assert self._submitted is None, "a transaction is running"
+        del self.buffers[name]
+
     def alloc_all(self, sizes: Mapping[str, int]) -> None:
         """Zeroed host buffers by name (as ``alloc``), those of ``sizes`` the device lacks, allocated together. On the
         XRT backend buffers allocated together are one XRT buffer of exactly their size, and a command lists at most 5
@@ -523,6 +529,10 @@ class Transactions:
     def drop(self) -> None:
         """Give up its least recently used key (not empty)."""
         del self._kept[next(iter(self._kept))]
+
+    def clear(self) -> None:
+        """Give up every key (what they hold is stale: images it addresses moved)."""
+        self._kept.clear()
 
 
 class Transaction:

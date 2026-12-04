@@ -3,7 +3,7 @@ device, written and read by name, laid out the same on another device (``layout`
 a transaction's shim BDs found by image and rewritten for other images (``refs`` / ``resolve``: another layer's of the
 same layout)."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 import numpy as np
 
@@ -13,7 +13,8 @@ from ..overlay import OverlayDevice
 class ImageStore:
     """DDR images by name (``alloc`` / ``write`` / ``read`` / ``address``) in the host buffers of ``dev``, ``CHUNK``
     bytes each (a dispatch lists every buffer, and the driver's command holds some 500; an image larger than a chunk gets
-    a separate buffer)."""
+    a separate buffer, and so does an image allocated ``own``), or in a buffer that owners never running at once share
+    (``shared``: a model's activations and its decoder's tensors)."""
 
     CHUNK = 64 << 20
 
@@ -22,6 +23,10 @@ class ImageStore:
         self._images: dict[str, tuple[str, int, int]] = {}  # (name -> chunk, offset, bytes)
         self._chunk: str | None = None  # (the newest chunk's buffer)
         self._top = self.CHUNK  # (the bytes used of the newest chunk)
+        self._own: set[str] = set()  # (the images ``alloc``'d own: their buffers theirs alone)
+        self._shared: str | None = None  # (the shared buffer, ``shared``)
+        self._asked: dict[str, dict[str, int]] = {}  # (per owner its shared images' bytes, in the order first asked)
+        self._holder: str | None = None  # (the owner that last claimed the shared buffer)
 
     def names(self) -> list[str]:
         """The images' names in allocation order."""
@@ -34,23 +39,69 @@ class ImageStore:
     def has(self, name: str) -> bool:
         return name in self._images
 
-    def alloc(self, name: str, nbytes: int) -> np.ndarray:
+    def alloc(self, name: str, nbytes: int, *, own: bool = False) -> np.ndarray:
         """A DDR image of at least nbytes (an existing one of that name if it is large enough; else a new one), zeroed
-        when new; returns its host view."""
+        when new; returns its host view. ``own``: in a buffer of its own, freed when a larger image of the name replaces
+        it (whatever addresses it: the transactions built on it, any view of it, is stale then)."""
         nbytes = -(-nbytes // 4096) * 4096
         if name in self._images and self._images[name][2] >= nbytes:
             return self._view(name)
-        if nbytes > self.CHUNK:  # (a separate buffer)
-            chunk = f"_big{len(self.dev.buffers)}"
+        assert not any(name in a for a in self._asked.values()), f"{name}: a shared image"
+        if name in self._own:
+            self._own.discard(name)
+            self.dev.free(self._images.pop(name)[0])
+        if nbytes > self.CHUNK or own:  # (a separate buffer)
+            chunk = self._fresh("_big")
             self.dev.alloc(chunk, nbytes)
             self._images[name] = (chunk, 0, nbytes)
+            if own:
+                self._own.add(name)
             return self._view(name)
         if self._top + nbytes > self.CHUNK:
-            self._chunk, self._top = f"_chunk{len(self.dev.buffers)}", 0
+            self._chunk, self._top = self._fresh("_chunk"), 0
             self.dev.alloc(self._chunk, self.CHUNK)
         self._images[name] = (self._chunk, self._top, nbytes)
         self._top += nbytes
         return self._view(name)
+
+    def shared(self, owner: str, sizes: Mapping[str, int]) -> None:
+        """Images (name -> bytes) of ``owner`` in the store's shared buffer, which owners that never run at once share:
+        each owner lays out its images from the buffer's start (each as large as the largest asked of it so far, in
+        the order first asked), and the buffer is as large as the largest owner's layout (a larger one replaces it and
+        frees the old: every owner's images move then). An image that grows moves the owner's images after it. The
+        bytes are whichever owner's ran last: an owner ``claim``s the buffer before it uses them."""
+        asked = self._asked.setdefault(owner, {})
+        grown = {name: -(-n // 4096) * 4096 for name, n in sizes.items()}
+        grown = {name: n for name, n in grown.items() if n > asked.get(name, 0)}
+        if not grown:
+            return
+        asked.update(grown)
+        need = max(sum(a.values()) for a in self._asked.values())
+        owners = [asked]
+        if self._shared is None or self.dev.view(self._shared).nbytes < need:
+            if self._shared is not None:
+                self.dev.free(self._shared)
+            self._shared, self._holder = self._fresh("_shared"), None
+            self.dev.alloc(self._shared, need)
+            owners = list(self._asked.values())
+        for a in owners:
+            at = 0
+            for name, n in a.items():
+                self._images[name] = (self._shared, at, n)
+                at += n
+
+    def claim(self, owner: str) -> bool:
+        """``owner`` about to use its shared images (``shared``): whether another owner claimed the buffer since its
+        last claim (their bytes are the other's; a new buffer's are zeros)."""
+        lost, self._holder = self._holder not in (None, owner), owner
+        return lost
+
+    def _fresh(self, stem: str) -> str:
+        """A buffer name not in use (buffers are named by their count when made; a freed one leaves a gap)."""
+        n = len(self.dev.buffers)
+        while f"{stem}{n}" in self.dev.buffers:
+            n += 1
+        return f"{stem}{n}"
 
     def _view(self, name: str) -> np.ndarray:
         chunk, off, n = self._images[name]

@@ -188,6 +188,29 @@ def test_refiner(dit: NpuDit) -> None:
             assert rel(r, want) < 0.025 and cos.min() > 0.999, (rel(r, want), cos.min())
 
 
+def test_shared_buffer(dit: NpuDit) -> None:
+    """A forward after another owner of the device's shared buffer (the VAE decoder: ``ImageStore.shared``) wrote all
+    of it with random bytes: the same velocities and K sums (the next forward's c), bit for bit. The skipping branch's
+    block runs on a range whose strips read rows past every row the forward writes (its K sums count them)."""
+    rng = np.random.default_rng(3)
+    ctx = [(3 * rng.standard_normal((n, 4096))).astype(bfloat16).astype(np.float32) for n in (30, 10)]
+    lat = rng.standard_normal((1, 128, 16, 24)).astype(np.float32)
+    t = np.float32(700.0)
+    branches = [Branch((ctx[0],)), Branch((ctx[1],), frozenset({1}))]
+    dit.begin([t])
+    first = dit(lat, t, branches)
+    c = dit.c.copy()  # (the next forward's K smoothing: this one's K sums)
+    npu = dit.npu
+    buf = npu.span("xr")[0]
+    npu.claim("vae")
+    v = npu.dev.view(buf)
+    v[:] = np.random.default_rng(4).integers(0, 256, v.size, dtype=np.uint8)
+    npu.dev.flush(buf)
+    dit.begin([t])  # (K smoothing from c = 0 again)
+    again = dit(lat, t, branches)
+    assert all(np.array_equal(a, b) for a, b in zip(first, again, strict=True)) and np.array_equal(dit.c, c)
+
+
 VELOCITY = {  # (prompt, size, the run's steps, the gate step; bounds on pos / neg / guided)
     "fridge512": ("fridge", 512, 50, 25, (0.0292, 0.0305, 0.0849)),
     "poster1024": ("poster", 1024, 20, 10, (0.0225, 0.0226, 0.0666)),

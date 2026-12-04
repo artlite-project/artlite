@@ -92,6 +92,20 @@ def test_sizes_alternate(decoders: tuple) -> None:
     assert np.array_equal(npu(z), first)
 
 
+def test_shared_buffer(npu_vae: object) -> None:
+    """A decode after another owner of the device's shared buffer (the DiT's activations: ``ImageStore.shared``) wrote
+    all of it with random bytes: the same image, bit for bit."""
+    z = latents(8, 160, 224)
+    first = npu_vae(z)
+    npu = npu_vae.npu
+    buf = npu.span("vae.x")[0]
+    npu.claim("dit")
+    v = npu.dev.view(buf)
+    v[:] = np.random.default_rng(4).integers(0, 256, v.size, dtype=np.uint8)
+    npu.dev.flush(buf)
+    assert np.array_equal(npu_vae(z), first)
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("size", [(1024, 1024), (832, 1248)], ids=lambda s: f"{s[0]}x{s[1]}")
 def test_decode_large(decoders: tuple, size: tuple[int, int]) -> None:

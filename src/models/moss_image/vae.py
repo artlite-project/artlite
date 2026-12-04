@@ -18,8 +18,14 @@ o convolution write over their residual input in place (a strip reads its residu
 no other strip reads it). Six pool buffers (``POOL``) hold the tensors, each one geometry (level and channels) in a
 dispatch: an operation writes a tensor's rows 1 .. 8 R, and the host zeroes the border rows (0 and past 8 R, which the
 3 x 3 windows read) of every buffer for its geometry before each dispatch.
+
+Memory: the role images (the pools, conv_in's input, K and V^T) lie in the device's shared buffer, which the DiT's
+activations use during the steps (``ImageStore.shared``: the larger of the two, each image the largest size's so far);
+the commands and statistics of every size in the same per-operation images; the sizes' transactions kept until the
+device heap needs their room (``overlay.Transactions``).
 """
 
+import functools
 import json
 import math
 import os
@@ -32,7 +38,7 @@ from artlite.dit import attn as A
 from artlite.dit import conv as V
 from artlite.dit import design as D
 from artlite.dit.device import DitDevice
-from artlite.overlay import Transaction
+from artlite.overlay import Transaction, Transactions
 from artlite.vision.weights import safetensors, values
 
 FILE = "diffusion_pytorch_model.safetensors"
@@ -46,16 +52,19 @@ SCALE_Q = math.log2(math.e) / math.sqrt(A.VD)  # (the attention's scores in log2
 # (the pool buffers by role, ``program``)
 POOL = ("x", "a", "b", "y", "c", "z")
 ROLES = ("in", *POOL, "k", "v")  # (every image a program addresses by role: its transactions hold their addresses)
+STATS = 8 * 4 * D.OCH  # (a convolution's statistics: per column 4 chunks)
 VATT_BLOCKS = 160_000  # (the attention's key blocks a core in one dispatch: 3.5 .. 3.9 us each, ``attn.VAttn.parts``)
 
 
 @dataclass
 class _Dispatch:
-    """A dispatch under construction: its operations (closures over a ``device.Dispatch``) and its buffers' geometries."""
+    """A dispatch under construction: its operations (closures over a ``device.Dispatch``), its buffers' geometries, the
+    writes of its commands (closures: the command images are the same for every size, ``NpuVae.program``)."""
 
     ops: list[Callable] = field(default_factory=list)
     geo: dict[str, tuple[V.Level, int]] = field(default_factory=dict)
     nr: int = 4  # (the output rings' chunks: the least its convolutions leave room for)
+    loads: list[Callable] = field(default_factory=list)
 
 
 @dataclass
@@ -90,7 +99,8 @@ class NpuVae:
         self.bn_mean = self.w["bn.running_mean"].astype(np.float32)
         self._weights: dict[str, list[int]] = {}
         self._vecs: dict[str, np.ndarray] = {}
-        self._programs: dict[tuple[int, int], _Program] = {}
+        self._programs = Transactions()  # (sizes' programs: given up where the device heap is full)
+        self._loaded: tuple[int, int] | None = None  # (the size whose commands the command images hold)
         self._load(threads)
 
     # -- weights (size-free: packed once)
@@ -164,11 +174,20 @@ class NpuVae:
 
     # -- the program of an image size
     def program(self, height: int, width: int) -> _Program:
-        """The dispatches of an image of height x width (built once a size: its commands, statistics, buffers) and their
-        transactions for the role images' current addresses."""
+        """The dispatches of an image of height x width and their transactions for the role images' current addresses,
+        its commands in the command images. The programs stay built (``overlay.Transactions``); every size's commands
+        and statistics use the same images (``vae.cmd.<op>``, ``vae.st.<op>``), written again where another size's
+        commands are in them, and its tensors the role images (``vae.<role>``: each the largest size's so far)."""
         key = (height, width)
-        if key not in self._programs:
+        if key in self._programs:
+            if self._loaded != key:
+                for d in self._programs[key].dispatches:
+                    for load in d.loads:
+                        load()
+        else:
+            self._loaded = None  # (until the build has written every command)
             self._programs[key] = _Program(self._dispatches(height, width))
+        self._loaded = key
         prog, addrs = self._programs[key], tuple(self._addr(r) for r in ROLES)
         if prog.addrs != addrs:
             prog.txns = []
@@ -181,12 +200,11 @@ class NpuVae:
         return prog
 
     def _dispatches(self, height: int, width: int) -> list[_Dispatch]:
-        npu, tag = self.npu, f"vae{height}x{width}"
+        npu = self.npu
         lvs = [V.Level.of(height, width, k) for k in range(4)]
         out: list[_Dispatch] = []
         sizes: dict[str, int] = {}
-        nst = [0]
-        npu.alloc(f"{tag}.st0", 8 * 4 * D.OCH)  # (the statistics of the convolutions that write none)
+        npu.alloc("vae.st0", STATS)  # (the statistics of the convolutions that write none)
 
         def buf(d: _Dispatch, role: str, lv: V.Level, c: int) -> None:
             """Role's buffer holds (lv, c) tensors in d (one geometry a dispatch)."""
@@ -195,12 +213,13 @@ class NpuVae:
 
         def conv(d: _Dispatch, key: str, c: V.Conv, x: str, y: str, *, vec: np.ndarray, xs: str | None = None,
                  stats: str | None = None) -> str:
-            """A convolution's (or group norm's) command: its statistics' buffer (a new one where it writes them)."""
-            cmd, hdr = npu.conv_commands(f"{tag}.{key}.{len(out)}.{len(d.ops)}", c, vec)
+            """A convolution's (or group norm's) command: its statistics' image (its own where it writes them)."""
+            load = functools.partial(npu.conv_commands, f"vae.cmd.{key}", c, vec)
+            cmd, hdr = load()
+            d.loads.append(load)
             if stats is None:
-                nst[0] += 1
-                stats = f"{tag}.st{nst[0] if c.stats else 0}"
-                npu.alloc(stats, 8 * 4 * D.OCH)
+                stats = f"vae.st.{key}" if c.stats else "vae.st0"
+                npu.alloc(stats, STATS)
             ws, st = self._weights.get(key, []), npu.address(stats)
             d.nr = min(d.nr, c.max_nr())
             d.ops.append(lambda q: q.conv(c, x=self._addr(x), w=ws, y=self._addr(y), cmd=cmd, hdr=hdr, st=st,
@@ -235,9 +254,8 @@ class NpuVae:
             c = CH[k]
             buf(d, x, lvs[k], c)
             buf(d, y, lvs[k + 1], c)
-            nst[0] += 1
-            s = f"{tag}.st{nst[0]}"
-            npu.alloc(s, 8 * 4 * D.OCH)
+            s = f"vae.st.up{k}"
+            npu.alloc(s, STATS)
             for a in range(2):
                 u = V.Conv(lv=lvs[k], lvo=lvs[k + 1], cin=c, cout=c, s_in=c // V.SLICE, up=a, stats=1 + a)
                 conv(d, f"up{k}.{a}", u, x, y, vec=self._vecs[f"up{k}"], stats=s)
@@ -254,7 +272,7 @@ class NpuVae:
         buf(d, "x", lv, CH[0])
         s = conv(d, "conv_in", V.Conv(lv=lv, cin=CIN, cout=CH[0]), "in", "x", vec=self._vecs["conv_in"])
         s = resnet(d, "mid_block.resnets.0", lv, CH[0], CH[0], "x", s, t1="a", t2="b", t3="a", y="x")
-        d, s = self._attention(d, out, lv, s, gn, conv, buf, tag)
+        d, s = self._attention(d, out, lv, s, gn, conv, buf)
         s = resnet(d, "mid_block.resnets.1", lv, CH[0], CH[0], "x", s, t1="a", t2="b", t3="a", y="x")
         s = blocks(d, 0, range(LAYERS), "x", s, t1="a", t2="b", t3="a")
         out.append(d)
@@ -281,20 +299,18 @@ class NpuVae:
         conv(d, "conv_out", V.Conv(lv=lvs[3], cin=CH[3], cout=CH[3], s_in=1, stats=0), "c", "b",
              vec=self._vecs["conv_out"])
         out.append(d)
-        for role, n in sizes.items():
-            npu.alloc("vae." + role, n)
+        npu.shared("vae", {"vae." + role: n for role, n in sizes.items()})
         return out
 
     def _attention(self, d: _Dispatch, out: list[_Dispatch], lv: V.Level, s: str, gn: Callable, conv: Callable,
-                   buf: Callable, tag: str) -> tuple[_Dispatch, str]:
+                   buf: Callable) -> tuple[_Dispatch, str]:
         """The mid block's attention over x (in place): GN -> a; q -> b, k, v; the attention -> a; o + x -> x. A long
         attention's parts (``VATT_BLOCKS``) each end a dispatch: returns the dispatch the o convolution is in."""
         npu, parts = self.npu, A.VAttn.parts(lv, VATT_BLOCKS)
         buf(d, "a", lv, A.VD)
         buf(d, "b", lv, A.VD)
         gn(d, "attn.norm", lv, A.VD, "x", "a", s, silu=False)
-        for n in ("k", "v"):
-            npu.alloc(f"vae.{n}", parts[0].kv_bytes())
+        npu.shared("vae", {f"vae.{n}": parts[0].kv_bytes() for n in ("k", "v")})
         conv(d, "attn.q", V.Conv(lv=lv, cin=A.VD, cout=A.VD, k=1, s_in=4, stats=0), "a", "b",
              vec=self._vecs["attn.q"])
         conv(d, "attn.k", V.Conv(lv=lv, cin=A.VD, cout=A.VD, k=1, s_in=4, stats=0, out=V.K.OUT_K), "a", "k",
@@ -307,7 +323,9 @@ class NpuVae:
                 d = _Dispatch()
                 for role in ("x", "a", "b"):
                     buf(d, role, lv, A.VD)
-            cmd = npu.vattn_commands(f"{tag}.vattn{i}", va)
+            load = functools.partial(npu.vattn_commands, f"vae.cmd.vattn{i}", va)
+            cmd = load()
+            d.loads.append(load)
             d.nr = min(d.nr, 2)
             d.ops.append(lambda q, va=va, cmd=cmd: q.vattn(va, q=self._addr("b"), k=self._addr("k"),
                                                            vt=self._addr("v"), o=self._addr("a"), cmd=cmd))
@@ -357,6 +375,7 @@ class NpuVae:
         """One image's latents (128, H / 16, W / 16) -> its pixels (3, H, W) fp32 in [-1, 1]."""
         h, w = latents.shape[1:]
         prog = self.program(16 * h, 16 * w)
+        self.npu.claim("vae")
         self._input(latents, V.Level.of(16 * h, 16 * w, 0))
         for d, tr in zip(prog.dispatches, prog.txns, strict=True):
             self._borders(d)

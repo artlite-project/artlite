@@ -50,7 +50,7 @@ from artlite.dit.device import DitDevice
 from artlite.hf_model import HfModel
 from artlite.operators import bfp16
 from artlite.operators.design import ROWS
-from artlite.overlay import Transaction
+from artlite.overlay import Transaction, Transactions
 from artlite.vision.weights import Wt, cat, computed, gguf_matrix, memory, pad_index
 
 from .modulation import Modulation, bf16
@@ -217,7 +217,8 @@ class NpuDit:
         self._cmds: dict[str, dict] = {}
         self._acmds: dict[int, dict] = {}
         self._addr: dict[str, int] = {}
-        self._progs: dict = {}
+        self._shared: set[str] = set()  # (its images in the device's shared buffer, ``_bufs``)
+        self._progs = Transactions()  # (layouts' programs, the text refiner's: given up where the device heap is full)
         self._vprogs: dict[int, list] = {}
         self._v: dict[float, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
         self._texts: collections.OrderedDict[bytes, np.ndarray] = collections.OrderedDict()
@@ -334,9 +335,14 @@ class NpuDit:
         return self.wrp[target]
 
     # -- DDR images
-    def _buf(self, name: str, nbytes: int) -> int:
-        """An image of at least nbytes; a moved image drops the transactions built on it."""
-        self.npu.alloc(name, nbytes)
+    def _buf(self, name: str, nbytes: int, *, shared: bool = False) -> int:
+        """An image of at least nbytes, its own (a larger one frees the old) or (``shared``) in the device's shared
+        buffer (``_bufs``); a moved image drops the transactions built on it and the inputs written in the images."""
+        if shared:
+            self.npu.shared("dit", {name: nbytes})
+            self._shared.add(name)
+        else:
+            self.npu.alloc(name, nbytes, own=True)
         a = self.npu.address(name)
         if self._addr.get(name, a) != a:
             self._progs.clear()
@@ -346,19 +352,23 @@ class NpuDit:
         return a
 
     def _bufs(self, lay: Layout, p: str = "") -> dict[str, int]:
-        """A layout's activations (``p``: the text refiner's prefix)."""
+        """A layout's activations (``p``: the text refiner's prefix): in the device's shared buffer (the VAE decoder's
+        tensors use it between runs: ``ImageStore.shared``, ``__call__``'s claim), but for the zeros, asked for at once
+        (a buffer that grows moves them all)."""
         T = lay.tokens()
         rbs = DIM // D.PASS * D.OCH * 2
         tail = D.BANDS * 1152
-        out = {"xr": self._buf(p + "xr", (T // 8 + 2) * rbs), "p1": self._buf(p + "p1", T // 16 * XP + tail),
-               "p2": self._buf(p + "p2", T // 16 * OP + tail), "h": self._buf(p + "h", T // 16 * HP + tail),
-               "qk": self._buf(p + "qk", T // 16 * PQ), "o": self._buf(p + "o", T // 16 * OP + tail)}
+        sizes = {"xr": (T // 8 + 2) * rbs, "p1": T // 16 * XP + tail, "p2": T // 16 * OP + tail,
+                 "h": T // 16 * HP + tail, "qk": T // 16 * PQ, "o": T // 16 * OP + tail}
         if p:
-            out["x"] = self._buf(p + "x", T // 16 * HP + tail)
+            sizes["x"] = T // 16 * HP + tail
         else:
-            out.update(xr0=self._buf("xr0", (T // 8 + 2) * rbs), emb=self._buf("emb_x", T // 16 * KE * 18 + tail),
-                       zero=self._buf("zero", T // 16 * 1152 + tail),
-                       vel=self._buf("vel", (T // 8 + 2) * NH // D.PASS * D.OCH))
+            sizes.update(xr0=(T // 8 + 2) * rbs, emb=T // 16 * KE * 18 + tail, vel=(T // 8 + 2) * NH // D.PASS * D.OCH)
+        names = {k: "emb_x" if k == "emb" else p + k for k in sizes}
+        self.npu.shared("dit", {names[k]: n for k, n in sizes.items()})
+        out = {k: self._buf(names[k], n, shared=True) for k, n in sizes.items()}
+        if not p:
+            out["zero"] = self._buf("zero", T // 16 * 1152 + tail)
         return out
 
     def _cmd(self, g: G.Gemm) -> dict:
@@ -416,10 +426,10 @@ class NpuDit:
         return per * obj.tokens + 5e-4
 
     def _program(self, lay: Layout) -> list[Prog]:
-        """The layout's dispatches (``Prog``)."""
+        """The layout's dispatches (``Prog``), built at their first use and kept (``overlay.Transactions``)."""
+        b = self._bufs(lay)  # (the shared buffer may have moved since: then every program is built again)
         if lay in self._progs:
             return self._progs[lay]
-        b = self._bufs(lay)
         M, rbs = lay.M, DIM // D.PASS * D.OCH * 2
         e = self.ends(M)
         units: list[tuple[int | None, list[tuple], list[tuple]]] = [
@@ -720,6 +730,12 @@ class NpuDit:
 
     # -- the forward
     def __call__(self, latents: np.ndarray, timestep: np.float32, branches: Sequence[Branch]) -> list[np.ndarray]:
+        if self.npu.claim("dit"):  # (another owner's bytes in the shared buffer: its images zeros again, as allocated:
+            # a range's GEMM reads rows past every row the forward writes, its K sums count them; the inputs written)
+            for name in self._shared:
+                self.npu.view(name)[:] = 0
+                self.npu.flush(name)
+            self._inputs_key = self._rope_key = self._lat_key = None
         lat = np.asarray(latents, np.float32)
         nb, _, h, w = lat.shape
         t = float(np.float32(timestep))
