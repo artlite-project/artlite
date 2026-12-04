@@ -38,7 +38,7 @@ from artlite.dit import attn as A
 from artlite.dit import conv as V
 from artlite.dit import design as D
 from artlite.dit.device import DitDevice
-from artlite.overlay import Transaction, Transactions
+from artlite.overlay import Streamed, Transaction, Transactions, streamed
 from artlite.vision.weights import safetensors, values
 
 FILE = "diffusion_pytorch_model.safetensors"
@@ -73,7 +73,7 @@ class _Program:
     may move a role to a larger image: then they are built again)."""
 
     dispatches: list[_Dispatch]
-    txns: list[Transaction] = field(default_factory=list)
+    txns: list[Transaction | Streamed] = field(default_factory=list)
     addrs: tuple[int, ...] = ()
 
 
@@ -196,7 +196,9 @@ class NpuVae:
                 for op in d.ops:
                     op(q)
                 prog.txns.append(q.transaction())
+            prog.txns, heap = streamed(prog.txns)  # (a fixed heap without room for them: their words streamed)
             prog.addrs = addrs
+            self._programs.keep(key, prog, heap=heap)
         return prog
 
     def _dispatches(self, height: int, width: int) -> list[_Dispatch]:
@@ -381,6 +383,12 @@ class NpuVae:
             self._borders(d)
             self.npu.run(tr)
         return self._image(V.Level.of(16 * h, 16 * w, 3))
+
+    def prepare(self, height: int, width: int) -> None:
+        """Build the program of an image size before the steps (``pipeline.Decoder``): its tensors take their share of
+        the shared buffer before the DiT's activations of the size do, so the buffer grows at most once a size, before
+        the DiT builds its programs (which a move of the buffer would build again: the second image of a size)."""
+        self.program(height, width)
 
     def __call__(self, latents: np.ndarray) -> np.ndarray:
         return np.stack([self.decode(x) for x in np.asarray(latents, np.float32)])

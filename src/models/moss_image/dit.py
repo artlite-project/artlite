@@ -30,6 +30,10 @@ timesteps GEMM per block on the NPU, a run's timesteps at once: ``prepare``), th
 (the previous forward's mean key from the qkv epilogue's sums: exact for any c; zero at a run's start: ``begin``). A
 forward's dispatches run while the host writes the headers the next one reads, and (the run's next timestep known)
 the next step's headers of the dispatch before it, whose K sums it has read: only a single dispatch's headers wait.
+
+The limits (``check_layout``; ``check_forward`` before the load): images of at most the largest preset's pixels
+(``MAX_PIXELS``, 1680 x 2512: no larger image has run), forwards of at most ``T_MAX`` tokens (the largest that has run).
+The official pipeline has neither; a forward split into several would lift the second.
 """
 
 from __future__ import annotations
@@ -39,7 +43,7 @@ import hashlib
 import math
 import os
 from collections.abc import Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 
 import numpy as np
 
@@ -50,11 +54,13 @@ from artlite.dit.device import DitDevice
 from artlite.hf_model import HfModel
 from artlite.operators import bfp16
 from artlite.operators.design import ROWS
-from artlite.overlay import Transaction, Transactions
+from artlite.overlay import Streamed, Transaction, Transactions, streamed
 from artlite.vision.weights import Wt, cat, computed, gguf_matrix, memory, pad_index
 
 from .modulation import Modulation, bf16
 from .pipeline import Branch
+from .sizes import LATENT as LATENT_PX
+from .sizes import PIXELS, RATIOS, fit_size
 
 DIM, FFN, HEADS, LATENT, TEXT = 3072, 8192, 24, 128, 4096  # (MOSS-Image's: SFT and Base)
 HD = A.HD
@@ -68,6 +74,8 @@ NH = 4 * D.PASS  # (the head's N: its 128 channels padded to the core rows' pass
 VK_MAX = ((1 << 20) * 32 // (HD * 9) - 128) // 256 * 256  # (a qkv GEMM's tokens at most: ``Layout``)
 BUDGET = 1.0  # (s: a dispatch's NPU work at most; the driver's hang detection takes 2 s)
 SEQ, ALIGN = 64, 256
+MAX_PIXELS = max(w * h for p in PIXELS for r in RATIOS for w, h in [fit_size(p, r)])  # (an image's: 1680 x 2512)
+T_MAX = 49920  # (tokens of a forward: 2048² with skip-layer guidance's three branches; its longest dispatch 0.73 s)
 
 
 @dataclass(frozen=True)
@@ -181,12 +189,37 @@ def rope_rows(h: int, w: int, text: int, base: float = 10000.0) -> np.ndarray:
     return bf16(out)
 
 
+def check_layout(lay: Layout) -> None:
+    """ValueError for a forward the NPU does not run (module docstring): an image of more than ``MAX_PIXELS`` pixels,
+    a forward of more than ``T_MAX`` tokens (then: how many images per forward fit)."""
+    width, height = lay.w * LATENT_PX, lay.h * LATENT_PX
+    if width * height > MAX_PIXELS:
+        raise ValueError(f"{width}x{height}: at most {MAX_PIXELS} pixels (1680x2512, the largest preset) on the NPU")
+    if lay.M <= T_MAX:
+        return
+    samples = 1 + max(s.sample for s in lay.seqs)
+    per = max(sum(s.n for s in lay.seqs if s.sample == k) for k in range(samples))
+    branches = f"{len(lay.groups)} branch{'es' * (len(lay.groups) > 1)}"
+    fit = T_MAX // per
+    raise ValueError(f"{width}x{height}, {samples} image{'s' * (samples > 1)} x {branches}: {lay.M} tokens in a step's "
+                     f"forward, more than the {T_MAX} the NPU runs at once: " +
+                     (f"at most {fit} image{'s' * (fit > 1)} at a time" if fit else
+                      "too many even for one image (skip-layer guidance adds a third branch)"))
+
+
+def check_forward(width: int, height: int, lengths: Sequence[Sequence[int]], skips: Sequence[frozenset[int]],
+                  depth: int) -> None:
+    """``check_layout`` of a forward of branches with text lengths ``lengths`` (per branch, per sample) skipping
+    ``skips`` at ``width`` x ``height`` pixels."""
+    check_layout(Layout.make(height // LATENT_PX, width // LATENT_PX, lengths, skips, depth))
+
+
 @dataclass
 class Prog:
     """A dispatch of a layout's program: its transaction, the K sums it writes (block, image, GEMM), the header items it
     reads (``NpuDit._write_items``: ("emb",), ("blk", i), ("rp", target), ("head",))."""
 
-    tr: Transaction
+    tr: Transaction | Streamed
     reads: list[tuple[int, str, G.Gemm]]
     items: tuple[tuple, ...]
 
@@ -266,6 +299,10 @@ class NpuDit:
         sh, tsh, ends = self.gemms(128), self.gemms(128, text=True), self.ends(128)
         self.w: list[dict[str, list[int]]] = []
         self.norm1, self.norm2, self.qn, self.kn = [], [], [], []
+        # (the blocks' weight images in one buffer: a dispatch of several blocks reads one, where an XRT command lists
+        # at most 5 buffers, ``artlite.backend``)
+        npu.alloc_group({f"b{i}.{k}_{r}": g.w_bytes() for i in range(self.depth) for k, g in sh.items()
+                         for r in range(ROWS)})
         for i in range(self.depth):
             self.w.append({k: npu.weights(f"b{i}.{k}", sh[k], x, threads=threads)
                            for k, x in self.block_mats(f"blk.{i}").items()})
@@ -494,7 +531,9 @@ class NpuDit:
                     else:
                         d.attn(obj, **kw)
             progs.append(Prog(d.transaction(), reads, tuple(it for _, _, items in units_ for it in items)))
-        self._progs[lay] = progs
+        trs, heap = streamed([p.tr for p in progs])  # (a fixed heap without room for them: their words streamed)
+        progs = [replace(p, tr=tr) for p, tr in zip(progs, trs, strict=True)]
+        self._progs.keep(lay, progs, heap=heap)
         return progs
 
     # -- inputs
@@ -681,7 +720,8 @@ class NpuDit:
                 if kind == "gemm" and obj.out == G.Out.QKV:  # (K sums no one reads)
                     kw["ks"] = self._buf("tks", max(o.ks_bytes() for o in gemms if o.out == G.Out.QKV))
                 (d.gemm if kind == "gemm" else d.attn)(obj, **kw)
-            self._progs[key] = d.transaction()
+            tr = d.transaction()
+            self._progs.keep(key, tr, heap=isinstance(tr, Transaction))
         T = lay.tokens()
         sc = np.zeros((T, HD), np.float32)
         tx = self.npu.view("tx")
@@ -743,6 +783,7 @@ class NpuDit:
             self.prepare([t])
         rows, keys = self.texts(branches)
         lay = Layout.make(h, w, [[len(r) for r in rs] for rs in rows], [br.skip for br in branches], self.depth)
+        check_layout(lay)
         progs = self._program(lay)
         self._write_inputs(lay, rows, (lay, keys))
         self._write_latents(lay, lat)
@@ -751,15 +792,19 @@ class NpuDit:
         nxt = self._following(t)
         self._write_items(progs[0].items, t)
         self.npu.submit(progs[0].tr)
-        for d, pr in enumerate(progs):
-            if d + 1 < len(progs):
-                self._write_items(progs[d + 1].items, t)
-            if d and nxt is not None:
-                self._write_items(progs[d - 1].items, nxt)
-            self.npu.wait()
-            if d + 1 < len(progs):
-                self.npu.submit(progs[d + 1].tr)
-            self._sums(pr.reads)
+        try:
+            for d, pr in enumerate(progs):
+                if d + 1 < len(progs):
+                    self._write_items(progs[d + 1].items, t)
+                if d and nxt is not None:
+                    self._write_items(progs[d - 1].items, nxt)
+                self.npu.wait()
+                if d + 1 < len(progs):
+                    self.npu.submit(progs[d + 1].tr)
+                self._sums(pr.reads)
+        except BaseException:
+            self.npu.settle()
+            raise
         # (the head's 128 channels: the first of each row block's chunks)
         rb = lay.M // 8
         nc = NH // D.PASS
@@ -773,4 +818,4 @@ class NpuDit:
         return out
 
 
-__all__ = ["Layout", "NpuDit", "Prog", "Seq", "rope_rows"]
+__all__ = ["Layout", "NpuDit", "Prog", "Seq", "check_forward", "check_layout", "rope_rows"]

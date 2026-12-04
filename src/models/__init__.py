@@ -5,7 +5,10 @@ template, the inputs the host computes) or diffusers pipeline, what they share (
 
 ``open_model`` reads a GGUF file's architecture from its metadata (``general.architecture``; a Hugging Face checkpoint
 directory: the GGUF architecture it opens as, ``artlite.hf_model``) and opens it with the ``Model`` of its package;
-``open_pipeline`` opens a diffusers directory by the pipeline class of its ``model_index.json``:
+``open_pipeline`` opens a diffusers directory by the pipeline class of its ``model_index.json`` (``pipeline_class``).
+A pipeline reads its configurations when it opens and its networks at ``load()`` (or its first run); its
+``check_request(**options)`` refuses a request that ``txt2img(prompt, **options)`` would refuse before anything
+loads, and ``txt2img`` returns a ``Txt2Img``:
 
 | architecture / pipeline | package | models |
 |---|---|---|
@@ -20,7 +23,7 @@ directory: the GGUF architecture it opens as, ``artlite.hf_model``) and opens it
 | ``inkling2_loop``, ``inkling2`` | ``inkling2`` | Thinking Machines' Inkling 2 Mini (26B: 128 experts of which 8 per token, 12 of 24 layers looped 3 times; decode on the NPU, prompts in prefill chunks, its DSpark drafter) |
 | ``moss`` | ``moss`` | MOSS-Transcribe-Diarize 0.9B (a Qwen3-0.6B language model on Llama's path behind a Whisper encoder on the vision overlay: recordings in prompts, transcripts with times and speakers) |
 | ``StableDiffusionPipeline`` | ``sd15`` | Stable Diffusion 1.5, text to image (the UNet and the VAE decoder on the NPU) |
-| ``MOSSImagePipeline`` | ``moss_image`` | MOSS-Image SFT / Base, text to image (the host's pipeline, the text encoder on the NPU; the DiT and the VAE do not run on the NPU yet) |
+| ``MOSSImagePipeline`` | ``moss_image`` | MOSS-Image SFT / Base, text to image (the text encoder, the DiT and the VAE decoder on the NPU) |
 """
 
 from __future__ import annotations
@@ -29,7 +32,10 @@ import importlib
 import inspect
 import json
 import os
-from typing import TYPE_CHECKING
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
 
 from artlite.gguf_model import GGUFFile
 from artlite.hf_model import architecture as hf_architecture
@@ -112,11 +118,32 @@ def is_diffusers(path: str) -> bool:
     return os.path.isfile(os.path.join(path, "model_index.json"))
 
 
-def open_pipeline(path: str, **options: object) -> StableDiffusion | MossImage:
-    """Open a diffusers directory with the class of its pipeline; ``options``: that class's keyword arguments."""
+def pipeline_class(path: str) -> type[StableDiffusion | MossImage]:
+    """The class of a diffusers directory's pipeline (``_class_name`` of its model_index.json)."""
     with open(os.path.join(path, "model_index.json")) as f:
         name = json.load(f).get("_class_name")
     if name not in PIPELINES:
         raise NotImplementedError(f"{path}: pipeline {name!r} is not supported (supported: {', '.join(PIPELINES)})")
     module, cls = PIPELINES[name]
-    return getattr(importlib.import_module(module), cls)(path, **options)
+    return getattr(importlib.import_module(module), cls)
+
+
+def open_pipeline(path: str, **options: object) -> StableDiffusion | MossImage:
+    """Open a diffusers directory with the class of its pipeline; ``options``: that class's keyword arguments."""
+    return pipeline_class(path)(path, **options)
+
+
+@dataclass
+class Txt2Img:
+    """A text-to-image run's images, what it ran, and where the time went."""
+
+    images: list[np.ndarray]  # (H, W, 3) uint8 per image (none when the run's output is latents)
+    latents: np.ndarray  # (B, C, h, w) fp32: the sampler's result
+    seed: int  # (the noise's: a drawn one for seed -1)
+    steps: int  # (the steps run: MOSS-Image's snapped grid may run fewer than asked)
+    tokens: list[tuple[int, int]]  # (per prompt: its tokens the text encoder read, its tokens before the cut)
+    params: dict[str, Any]  # (the options the run took, defaults included: ``txt2img``'s names)
+    t_text: float  # seconds: text encoder
+    t_first: float  # the first step (its programs built where a size runs for the first time)
+    t_steps: float  # every step, the first's included
+    t_vae: float  # VAE decoder

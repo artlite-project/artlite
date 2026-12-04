@@ -1,27 +1,32 @@
 """artlite-cli: generate text from a prompt with a GGUF model on the NPU, its architecture read from the file
-(``models.open_model``), or an image with a diffusers pipeline (``models.open_pipeline``: Stable Diffusion 1.5). The
-options follow llama.cpp's ``llama-cli`` where it has an equivalent, the image options stable-diffusion.cpp's
-``sd-cli`` (but ``--sampler``).
+(``models.open_model``), or images with a diffusers pipeline (``models.open_pipeline``: MOSS-Image, Stable Diffusion
+1.5). The options follow llama.cpp's ``llama-cli`` where it has an equivalent, the image options stable-diffusion.cpp's
+``sd-cli`` where it has the same option, else the pipeline's own names (MOSS-Image's official ones).
 
     artlite-cli -m lmstudio-community/Llama-3.2-1B-Instruct-GGUF/Llama-3.2-1B-Instruct-Q4_0.gguf -p "..."
     artlite-cli -m openbmb/MiniCPM-V-4.7-1B-gguf/MiniCPM-V-4_7-1B-Q4_K_M.gguf \\
         --mmproj openbmb/MiniCPM-V-4.7-1B-gguf/mmproj-model-f16.gguf --image photo.jpg -p "Describe the image."
-    artlite-cli -m stable-diffusion-v1-5/stable-diffusion-v1-5 -p "..." -o image.png
+    artlite-cli -m OpenMOSS-Team/MOSS-Image-SFT -p "..." -o image.png
 
 Text: the prompt goes through the model's chat template (``--raw``: as it is), with ``--image``, ``--video`` and
 ``--audio`` files (a model with a vision or speech encoder: ``--mmproj``) as llama.cpp's ``llama-mtmd-cli`` places them
 (``--audio`` alone: a transcription with the model's own ASR prompt, ``Model.transcription``: LFM3-Audio's system
 message for ``--language``, MOSS-Transcribe-Diarize's instruction and a transcript per file); tokens are then sampled
 until an end-of-sequence token, ``-n`` tokens or a full KV cache. The text streams to stdout, the load and speed
-report to stderr. Images: the PNG goes to ``-o``, the load time and each phase's time to stderr. Speech (``--tts``:
+report to stderr. Images: the image options default to the pipeline's (``txt2img``'s), an option the pipeline lacks
+is an error, and a request it refuses fails before the load (``check_request``); the PNGs go to ``-o`` (several:
+``<stem>_1.png``, ``<stem>_2.png``, ... as sd-cli names them), the load times, the prompt's tokens, each phase's time
+and the seed to stderr. Speech (``--tts``:
 LFM3-Audio's or LFM3-Omni's model with its mmproj, as llama.cpp's ``llama-tts``): the WAV goes to ``-o`` (default
 output.wav), the frames, the speech's length and the times to stderr.
 """
 
 import argparse
 import dataclasses
+import inspect
 import json
 import os
+import re
 import sys
 import time
 from typing import NoReturn
@@ -29,26 +34,55 @@ from typing import NoReturn
 import jinja2
 import numpy as np
 
+from artlite import HeapFullError
 from artlite.model_config import MODELS_DIR, model_path
 
-from . import is_diffusers, open_model, open_pipeline, structured
+from . import is_diffusers, open_model, pipeline_class, structured
 from .audio import N_FFT, SR, load_audio
 from .detokenizer import StreamDecoder
 from .hostenv import memory_note, performance_mode, stale_install
 from .model import MEDIA_MARKER, Model, media_parts
+from .moss_image.sizes import fit_size
 from .npu_model import NpuModel, auto_capacity
 from .png import write_png
 from .sampling import seed
-from .sd15.pipeline import check_request
 from .sd15.sampling import SAMPLERS
 from .sequence import token_ids
 from .spec_options import add_spec_options, spec_options
 from .templating import TEMPLATE_RESERVED, template_option
 
+SEED = 1608560892  # (text's default seed)
+# (an image option's name in the pipelines' ``txt2img`` -> its option here)
+IMAGE_OPTIONS = {"negative_prompt": "--negative-prompt", "steps": "--steps", "cfg_scale": "--cfg-scale",
+                 "sampler": "--sampler", "shift": "--shift", "seed": "--seed", "width": "-W / --size",
+                 "height": "-H / --size", "images": "-b", "uncond_skip_layers": "--uncond-skip-layers",
+                 "slg_layers": "--slg-layers", "slg_scale": "--slg-scale", "slg_start": "--slg-start",
+                 "slg_stop": "--slg-stop"}
+
+
+def image_size(text: str) -> tuple[int, int]:
+    """``--size``: ``WxH``, or ``RATIO[@PIXELS]`` (``16:9@2M``; PIXELS in megapixels of 2^20, default 1M) as the
+    official app's presets compute it (``sizes.fit_size``)."""
+    if m := re.fullmatch(r"(\d+)x(\d+)", text):
+        return int(m[1]), int(m[2])
+    m = re.fullmatch(r"(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)(?:@(\d+(?:\.\d+)?)M?)?", text, re.IGNORECASE)
+    if not m or not float(m[1]) > 0 or not float(m[2]) > 0 or m[3] is not None and not float(m[3]) > 0:
+        raise argparse.ArgumentTypeError(f"{text!r}: WxH (1024x768), or RATIO[@PIXELS] (16:9, 16:9@2M, 1:1@0.25M)")
+    return fit_size(round(float(m[3] or 1) * 2**20), f"{m[1]}:{m[2]}")
+
+
+def layers(text: str) -> tuple[int, ...]:
+    """A comma-separated list of block indices ("" : none)."""
+    try:
+        return tuple(int(x) for x in text.split(",") if x.strip())
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r}: block indices separated by commas (22 or 7,8; '' for none)") \
+            from None
+
 
 def arg_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="artlite-cli", description="Generate text with a GGUF model on the NPU, or an "
-                                "image with a diffusers pipeline (Stable Diffusion 1.5)")
+    p = argparse.ArgumentParser(prog="artlite-cli", description="Generate text with a GGUF model on the NPU, or "
+                                "images with a diffusers pipeline (MOSS-Image, Stable Diffusion 1.5)")
     p.add_argument("-m", "--model", required=True, type=model_path,
                    help=f"GGUF file or diffusers directory; a relative path is also looked up in the models directory "
                         f"({MODELS_DIR}, ARTLITE_MODELS_DIR)")
@@ -85,7 +119,8 @@ def arg_parser() -> argparse.ArgumentParser:
                    "last --repeat-last-n tokens (default: the model's, 0)")
     p.add_argument("--greedy", action="store_true", help="always the most likely token")
     structured.add_arguments(p)
-    p.add_argument("-s", "--seed", type=int, default=1608560892, help="sampling seed")
+    p.add_argument("-s", "--seed", type=int, help=f"sampling seed (default {SEED}); images: the noise's (default: "
+                   f"the pipeline's, MOSS-Image 42, SD 1.5 {SEED}; -1: a random one, reported)")
     p.add_argument("--no-prefill", action="store_true", help="run the prompt as decode steps")
     p.add_argument("--no-lookup", action="store_true",
                    help="no draft tokens from the context (prompt lookup) in the multi-token steps")
@@ -122,15 +157,38 @@ def arg_parser() -> argparse.ArgumentParser:
     spk.add_argument("--voice", default="female", choices=("female", "male"), help="the voice (default: female)")
     spk.add_argument("--speak", metavar="WAV", help="answer -p / -f and the --image / --video / --audio files in "
                      "interleaved text and speech: the text to stdout as it comes, the speech into this WAV file")
-    img = p.add_argument_group("images (a diffusers directory)")
-    img.add_argument("--negative-prompt", default="", help="what the image should not show (default: none)")
-    img.add_argument("--steps", type=int, default=20, help="sampling steps (default: 20)")
-    img.add_argument("--cfg-scale", type=float, default=7.0, help="classifier-free guidance scale (default: 7.0)")
-    img.add_argument("--sampler", choices=SAMPLERS, default="euler_a", help="sampling method (default: euler_a)")
-    img.add_argument("-o", "--output", help="the PNG file to write (default: output.png); --tts: the WAV file (default: "
-                     "output.wav)")
-    img.add_argument("-W", "--width", type=int, default=512, help="image width (512 only for now)")
-    img.add_argument("-H", "--height", type=int, default=512, help="image height (512 only for now)")
+    img = p.add_argument_group("images (a diffusers directory: MOSS-Image, Stable Diffusion 1.5; defaults: the "
+                               "pipeline's)")
+    img.add_argument("-W", "--width", type=int, metavar="N",
+                     help="image width (MOSS-Image: a multiple of 16, default 1024; SD 1.5: 512 only)")
+    img.add_argument("-H", "--height", type=int, metavar="N", help="image height (as -W)")
+    img.add_argument("--size", type=image_size, metavar="WxH|RATIO[@PIXELS]",
+                     help="the image size instead of -W / -H: 1184x1776, or an aspect ratio and megapixels as the "
+                          "official app's presets (16:9@2M; 1:1@0.25M is 512x512; default 1M)")
+    img.add_argument("--negative-prompt", metavar="TEXT", help="what the image should not show (default: none)")
+    img.add_argument("--steps", type=int, metavar="N", help="sampling steps (default: MOSS-Image 50, SD 1.5 20)")
+    img.add_argument("--cfg-scale", type=float, metavar="X",
+                     help="classifier-free guidance scale (default: MOSS-Image 3, SD 1.5 7)")
+    img.add_argument("--sampler", metavar="NAME",
+                     help=f"sampling method (SD 1.5: {', '.join(SAMPLERS)}, default euler_a; MOSS-Image: euler only)")
+    img.add_argument("--shift", "--flow-shift", type=float, metavar="X",
+                     help="the flow-matching schedule's shift (MOSS-Image; default: its scheduler's, 5)")
+    img.add_argument("-b", "--batch-count", type=int, metavar="N", help="images per prompt from one noise draw, the "
+                     "official num_images_per_prompt (MOSS-Image; default 1)")
+    img.add_argument("--uncond-skip-layers", type=layers, metavar="LIST", help="the DiT blocks the negative branch "
+                     "skips inside the SLG window (MOSS-Image; default 22; '' for none)")
+    img.add_argument("--slg-layers", type=layers, metavar="LIST",
+                     help="skip-layer guidance: the blocks a third branch skips (MOSS-Image; default none)")
+    img.add_argument("--slg-scale", type=float, metavar="X",
+                     help="skip-layer guidance's scale (MOSS-Image; default 0: none)")
+    img.add_argument("--slg-start", type=float, metavar="X", help="the start of the window in which the branches skip "
+                     "their blocks, as a fraction of the steps (MOSS-Image; default 0)")
+    img.add_argument("--slg-stop", type=float, metavar="X",
+                     help="the end of that window (MOSS-Image; default 1)")
+    img.add_argument("--text-encoder", type=model_path, metavar="FILE",
+                     help="a Qwen3.5-9B GGUF file as the text encoder (MOSS-Image; default: text_encoder/)")
+    img.add_argument("-o", "--output", help="the PNG file to write (default: output.png; several images: "
+                     "<stem>_1.png, <stem>_2.png, ...); --tts: the WAV file (default: output.wav)")
     return p
 
 
@@ -157,17 +215,55 @@ def loaded(args: argparse.Namespace, model: Model, npu: NpuModel, t0: float, wha
                      f"{npu.describe()}{memory_note()}\n")
 
 
+def image_options(args: argparse.Namespace) -> dict[str, object]:
+    """The image options given on the command line, by the pipelines' ``txt2img`` names (``IMAGE_OPTIONS``)."""
+    width, height = args.width, args.height
+    if args.size is not None:
+        if width is not None or height is not None:
+            raise ValueError("--size or -W / -H, not both")
+        width, height = args.size
+    given = {"negative_prompt": args.negative_prompt, "steps": args.steps, "cfg_scale": args.cfg_scale,
+             "sampler": args.sampler, "shift": args.shift, "seed": args.seed, "width": width, "height": height,
+             "images": args.batch_count, "uncond_skip_layers": args.uncond_skip_layers, "slg_layers": args.slg_layers,
+             "slg_scale": args.slg_scale, "slg_start": args.slg_start, "slg_stop": args.slg_stop}
+    return {k: v for k, v in given.items() if v is not None}
+
+
+def output_paths(output: str, n: int) -> list[str]:
+    """The PNG files of n images: ``output``, or ``<stem>_1.png``, ``<stem>_2.png``, ... (sd-cli's names)."""
+    if n == 1:
+        return [output]
+    stem, ext = os.path.splitext(output)
+    return [f"{stem}_{k}{ext or '.png'}" for k in range(1, n + 1)]
+
+
 def generate_image(args: argparse.Namespace) -> None:
-    """Text to image with a diffusers pipeline: the PNG to ``-o``, the load time and each phase's time to stderr."""
+    """Text to images with a diffusers pipeline: the request checked before the load, the PNGs to ``-o``, the load
+    times, the prompt's tokens, each phase's time and the seed to stderr."""
     name = os.path.basename(os.path.normpath(args.model))
-    t0 = time.perf_counter()
     try:
-        check_request(width=args.width, height=args.height, steps=args.steps)
+        options = image_options(args)
         text = prompt_text(args)
-        sd = open_pipeline(args.model)
-    except (OSError, ValueError, NotImplementedError) as e:
+        cls = pipeline_class(args.model)
+        takes = inspect.signature(cls.txt2img).parameters
+        if unknown := [IMAGE_OPTIONS[k] for k in options if k not in takes]:
+            raise ValueError(f"{cls.name} has no option {', '.join(unknown)}")
+        load = {"text_encoder": args.text_encoder} if args.text_encoder else {}
+        if load and "text_encoder" not in inspect.signature(cls).parameters:
+            raise ValueError(f"{cls.name} has no option --text-encoder")
+        pipe = cls(args.model, **load)
+        checks = inspect.signature(pipe.check_request).parameters
+        pipe.check_request(**{k: v for k, v in options.items() if k in checks})
+        t0 = time.perf_counter()
+        backend = pipe.load()
+    except (OSError, ValueError, NotImplementedError, HeapFullError) as e:
         fail(e)
-    sys.stderr.write(f"{name} ({sd.name}): loaded in {time.perf_counter() - t0:.1f} s\n")
+    except KeyboardInterrupt:
+        fail("interrupted")
+    parts = getattr(backend, "load_times", {})
+    sys.stderr.write(f"{name} ({pipe.name}): loaded in {time.perf_counter() - t0:.1f} s"
+                     + (f" ({', '.join(f'{k} {v:.1f} s' for k, v in parts.items())})" if parts else "")
+                     + f"{memory_note()}\n")
     tty = sys.stderr.isatty()
 
     def progress(step: int, steps: int) -> None:
@@ -175,16 +271,34 @@ def generate_image(args: argparse.Namespace) -> None:
             sys.stderr.write(f"\rstep {step}/{steps}" + ("\n" if step == steps else ""))
             sys.stderr.flush()
 
-    out = sd.txt2img(text, negative_prompt=args.negative_prompt, steps=args.steps, cfg_scale=args.cfg_scale,
-                     sampler=args.sampler, seed=args.seed, width=args.width, height=args.height, progress=progress)
     try:
-        write_png(args.output or "output.png", out.pixels)
+        out = pipe.txt2img(text, progress=progress, **options)
+    except (ValueError, HeapFullError) as e:  # (HeapFullError: an NPU driver's device heap too small for a program)
+        fail(e)
+    except KeyboardInterrupt:  # (between dispatches: none left running, ``dit.NpuDit``)
+        fail("interrupted")
+    paths = output_paths(args.output or "output.png", len(out.images))
+    try:
+        for path, image in zip(paths, out.images, strict=True):
+            write_png(path, image)
     except OSError as e:
         fail(e)
-    steps = f"{args.steps} step{'s' * (args.steps > 1)}"
-    sys.stderr.write(f"text encoder: {out.t_text:.2f} s; {steps} ({args.sampler}, cfg scale {args.cfg_scale:g}): "
-                     f"{out.t_steps:.2f} s ({out.t_steps / args.steps:.2f} s per step); VAE decoder: {out.t_vae:.2f} s\n"
-                     f"{args.output or 'output.png'}: {args.width}x{args.height}, seed {args.seed}\n")
+    o = out.params
+    used, total = out.tokens[0]
+    if total > used:
+        sys.stderr.write(f"artlite-cli: warning: the prompt has {total} tokens: the text encoder reads its first {used}\n")
+    asked = f"; {o['steps']} asked, the snapped grid runs {out.steps}" if out.steps != o["steps"] else ""
+    guide = [o["sampler"], f"cfg scale {o['cfg_scale']:g}"]
+    if "shift" in o:
+        guide.append(f"shift {o['shift']:g}")
+    if o.get("slg_layers") and o.get("slg_scale"):
+        guide.append(f"skip-layer guidance {o['slg_scale']:g} on {','.join(map(str, o['slg_layers']))}")
+    per = (out.t_steps - out.t_first) / (out.steps - 1) if out.steps > 1 else out.t_steps
+    sys.stderr.write(f"prompt: {total} tokens\n"
+                     f"text encoder: {out.t_text:.2f} s; {out.steps} step{'s' * (out.steps > 1)} ({', '.join(guide)}{asked}): "
+                     f"{out.t_steps:.2f} s (the first {out.t_first:.2f} s, then {per:.2f} s per step); VAE decoder: "
+                     f"{out.t_vae:.2f} s\n"
+                     f"{', '.join(paths)}: {o['width']}x{o['height']}, seed {out.seed}\n")
 
 
 def speak(args: argparse.Namespace, options: dict[str, object]) -> None:
@@ -316,6 +430,7 @@ def main(argv: list[str] | None = None) -> None:
     if is_diffusers(args.model):
         generate_image(args)
         return
+    args.seed = SEED if args.seed is None else args.seed
     seed(args.seed)
     name = os.path.basename(args.model)
     t0 = time.perf_counter()

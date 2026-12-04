@@ -1,16 +1,16 @@
 # artlite-cli
 
-Generates text from a prompt with a GGUF model, or an image with a diffusers pipeline (Stable Diffusion 1.5). The
-options follow llama.cpp's `llama-cli` where it has an equivalent, the image options stable-diffusion.cpp's `sd-cli`
-(except `--sampler`).
+Generates text from a prompt with a GGUF model, or images with a diffusers pipeline (MOSS-Image, Stable Diffusion
+1.5). The options follow llama.cpp's `llama-cli` where it has an equivalent, the image options stable-diffusion.cpp's
+`sd-cli` where it has the same option.
 
 ```bash
 artlite-cli -m lmstudio-community/Llama-3.2-1B-Instruct-GGUF/Llama-3.2-1B-Instruct-Q4_K_M.gguf \
     -p "Factorize x^2 + x - 6 = 0"
 artlite-cli -m openbmb/MiniCPM-V-4.7-1B-gguf/MiniCPM-V-4_7-1B-Q4_K_M.gguf \
     --mmproj openbmb/MiniCPM-V-4.7-1B-gguf/mmproj-model-f16.gguf --image photo.jpg -p "Describe the image."
-artlite-cli -m stable-diffusion-v1-5/stable-diffusion-v1-5 -p "a photograph of an astronaut riding a horse" \
-    -o astronaut.png
+artlite-cli -m OpenMOSS-Team/MOSS-Image-SFT -p 'A vintage travel poster with the bold title "VISIT MARS"' \
+    --size 2:3 -o poster.png
 ```
 
 `-m` (required) is a GGUF file, a Hugging Face checkpoint directory or a diffusers directory, or a path relative to
@@ -47,7 +47,7 @@ generation speeds go to stderr.
 | `--greedy` | always the most likely token |
 | `--grammar GRAMMAR`, `--grammar-file FILE` | the answer follows a GBNF grammar (Lark after `%llguidance`; llama.cpp's `grammars/README.md`), after the model's thought |
 | `-j SCHEMA`, `--json-schema`; `-jf FILE`, `--json-schema-file` | the answer is JSON of the schema (`{}`: any JSON object), held as [artlite-server](server.md#structured-output) holds it |
-| `-s SEED`, `--seed` | sampling seed (default 1608560892) |
+| `-s SEED`, `--seed` | sampling seed (default 1608560892; images: [the pipeline's](#images)) |
 | `--no-prefill` | run the prompt as decode steps |
 | `--no-lookup` | no draft tokens from the prompt, below |
 | `--spec-type auto\|none\|draft-mtp\|draft-dflash\|draft-dspark` | the model's drafter, below (llama-server's names): `auto` (default) the one found by its file name, `none` no drafter (its file is not loaded, Qwen3.8 27B's MTP layer is left out of the weights), `draft-mtp` an MTP drafter, `draft-dflash` a DFlash2 or DSpine block drafter (Qwen3.8 27B: [qwen35](models/qwen35.md#multi-token-prediction-qwen38-27b-qwen36-27b-qwen35-9b-qwen36-35b-a3b-occamy-10); Flint: [flint](models/flint.md#drafting)), `draft-dspark` a DSpark block drafter (Spark-X2.6; Inkling 2: [inkling2](models/inkling2.md#model-files)); one asked for that the model does not have is an error |
@@ -91,16 +91,23 @@ stderr counts each kind's draft tokens and the accepted ones.
 
 ## Images
 
-A diffusers directory as `-m` generates a 512x512 PNG ([Stable Diffusion 1.5](models/sd15.md)). The PNG goes to
-`-o`; the load time and each phase's time go to stderr.
+A diffusers directory as `-m` generates images: [MOSS-Image](models/moss-image.md) (SFT, Base) or [Stable Diffusion
+1.5](models/sd15.md). The options default to the pipeline's own defaults, an option the pipeline does not have is an
+error, and a request the pipeline cannot run fails before the load. The PNGs go to `-o`; the load time of each part,
+the prompt's tokens, each phase's time and the seed go to stderr.
 
-| option | |
-|---|---|
-| `-p TEXT`, `-f FILE` | the image's description, or a file holding it |
-| `--negative-prompt TEXT` | what the image should not show (default: none) |
-| `--steps N` | sampling steps (default 20) |
-| `--cfg-scale X` | classifier-free guidance scale (default 7.0) |
-| `--sampler NAME` | `euler_a` (default), `euler`, `ddim` |
-| `-s SEED`, `--seed` | the noise's seed (default 1608560892) |
-| `-o FILE`, `--output` | the PNG file (default `output.png`) |
-| `-W N`, `--width`; `-H N`, `--height` | image size (512 only for now) |
+| option | MOSS-Image | Stable Diffusion 1.5 |
+|---|---|---|
+| `-p TEXT`, `-f FILE` | the prompt, or a file holding it | the same |
+| `--negative-prompt TEXT` | what the image should not show (default: none) | the same |
+| `-W N`, `--width`; `-H N`, `--height` | any multiples of 16 up to 4 220 160 pixels (default 1024 x 1024) | 512 x 512 only |
+| `--size WxH`, `--size RATIO[@PIXELS]` | instead of `-W` / `-H`: `1184x1776`, or an aspect ratio and megapixels as the official app's presets (`16:9@2M`; default 1M) | `512x512`, `1:1@0.25M` |
+| `--steps N` | sampling steps (default 50) | default 20 |
+| `--cfg-scale X` | classifier-free guidance scale (default 3) | default 7 |
+| `--sampler NAME` | `euler` only | `euler_a` (default), `euler`, `ddim` |
+| `-s N`, `--seed` | the noise's seed (default 42; -1: a random one, reported) | default 1608560892; -1 as for MOSS-Image |
+| `-b N`, `--batch-count` | images of the prompt from one noise draw (default 1) | |
+| `--shift X`, `--flow-shift X` | the schedule's shift (default 5) | |
+| `--uncond-skip-layers LIST`, `--slg-layers LIST`, `--slg-scale X`, `--slg-start X`, `--slg-stop X` | the official skip and skip-layer guidance options ([MOSS-Image](models/moss-image.md#options)) | |
+| `--text-encoder FILE` | a Qwen3.5-9B GGUF file as the text encoder | |
+| `-o FILE`, `--output` | the PNG file (default `output.png`; several: `<stem>_1.png`, `<stem>_2.png`, ...) | the same |

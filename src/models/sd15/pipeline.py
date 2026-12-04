@@ -11,12 +11,15 @@ replace the CPU's one at a time:
   what depends only on it (each cross-attention's K and V) can be computed once per image; one with a
   ``prepare(timesteps)`` gets the steps' timesteps before the text encoder runs (per-timestep work started early);
 - ``ImageDecoder``: the sampler's final latents (1, 4, 64, 64) -> the image (1, 3, 512, 512) in about [-1, 1].
-``load_backend``: the UNet and the VAE decoder on the NPU (``npu``), the text encoder on the host (``text``); tests run
-the pipeline on their fp32 references' backend. The noise of a seed: numpy's PCG64 (``np.random.default_rng``).
+``load_backend``: the UNet and the VAE decoder on the NPU (``npu``), the text encoder on the host (``text``), loaded by
+``StableDiffusion.load`` or the first ``txt2img``; tests run the pipeline on their fp32 references' backend. The noise
+of a seed: numpy's PCG64 (``np.random.default_rng``).
 """
 
 import json
+import math
 import os
+import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -24,11 +27,13 @@ from typing import Protocol
 
 import numpy as np
 
-from .sampling import Schedule, cfg_denoiser, sample
+from .. import Txt2Img
+from .sampling import SAMPLERS, Schedule, cfg_denoiser, sample
 from .text import ClipText
-from .tokenizer import ClipTokenizer
+from .tokenizer import LENGTH, ClipTokenizer
 
 SIZES = (512,)  # image widths and heights the pipeline runs (the NPU's designs are for 512 x 512)
+STEPS, GUIDANCE, SAMPLER, SEED = 20, 7.0, "euler_a", 1608560892  # (artlite-cli's defaults)
 LATENT_CHANNELS = 4
 LATENT_SCALE = 8  # image pixels per latent pixel
 
@@ -65,14 +70,6 @@ def load_backend(path: str, *, prompts: list[list[int]] = ()) -> Backend:
     return Backend(text_encoder=text, unet=unet, vae=vae)
 
 
-def check_request(*, width: int, height: int, steps: int) -> None:
-    """ValueError for a request the pipeline does not run."""
-    if width not in SIZES or height not in SIZES:
-        raise ValueError(f"{width}x{height}: only {' and '.join(f'{s}x{s}' for s in SIZES)} images for now")
-    if steps < 1:
-        raise ValueError(f"{steps} steps: at least one")
-
-
 def check_pipeline(path: str) -> None:
     """NotImplementedError unless ``path`` is a diffusers directory of a Stable Diffusion 1.x pipeline."""
     with open(os.path.join(path, "model_index.json")) as f:
@@ -89,35 +86,49 @@ def pixels(image: np.ndarray) -> np.ndarray:
     return np.round((np.clip(image, -1, 1) + 1) * 127.5).astype(np.uint8).transpose(1, 2, 0)
 
 
-@dataclass
-class Txt2Img:
-    """An image generated from a prompt, and where the time went."""
-
-    pixels: np.ndarray  # (H, W, 3) uint8
-    latents: np.ndarray  # (1, 4, H / 8, W / 8): the sampler's result
-    t_text: float  # seconds: text encoder
-    t_steps: float  # the sampler's steps
-    t_vae: float  # VAE decoder
-
-
 class StableDiffusion:
-    """A diffusers directory of Stable Diffusion 1.5 (``backend``: what runs the networks, default ``load_backend``'s)."""
+    """A diffusers directory of Stable Diffusion 1.5: its tokenizer and schedule read at once, its networks at
+    ``load`` (``backend``: what runs them, default ``load_backend``'s)."""
 
     name = "Stable Diffusion 1.5"
 
     def __init__(self, path: str, *, backend: Backend | None = None):
         check_pipeline(path)
+        self.path = path
         self.tokenizer = ClipTokenizer(os.path.join(path, "tokenizer"))
         self.schedule = Schedule.from_config(os.path.join(path, "scheduler", "scheduler_config.json"))
-        self.backend = backend or load_backend(path, prompts=[self.tokenizer.encode("")])  # (the usual negative prompt)
+        self.backend = backend
 
-    def txt2img(self, prompt: str, *, negative_prompt: str = "", steps: int = 20, cfg_scale: float = 7.0,
-                sampler: str = "euler_a", seed: int = 42, width: int = 512, height: int = 512,
+    def load(self) -> Backend:
+        """The backend, loaded at the first call (``load_backend``) unless one was given."""
+        if self.backend is None:
+            self.backend = load_backend(self.path, prompts=[self.tokenizer.encode("")])  # (the usual negative prompt)
+        return self.backend
+
+    def check_request(self, *, width: int = SIZES[0], height: int = SIZES[0], steps: int = STEPS,
+                      cfg_scale: float = GUIDANCE, sampler: str = SAMPLER, seed: int = SEED) -> None:
+        """ValueError for what ``txt2img`` refuses with these options, before anything runs."""
+        if width not in SIZES or height not in SIZES:
+            raise ValueError(f"{width}x{height}: only {' and '.join(f'{s}x{s}' for s in SIZES)} images for now")
+        if steps < 1:
+            raise ValueError(f"{steps} steps: at least one")
+        if not math.isfinite(cfg_scale):
+            raise ValueError(f"cfg_scale {cfg_scale}: a finite guidance scale")
+        if sampler not in SAMPLERS:
+            raise ValueError(f"unknown sampler {sampler!r} (samplers: {', '.join(SAMPLERS)})")
+        if not -1 <= seed < 2**64:
+            raise ValueError(f"seed {seed}: 0 .. 2^64 - 1, or -1 for a random one")
+
+    def txt2img(self, prompt: str, *, negative_prompt: str = "", steps: int = STEPS, cfg_scale: float = GUIDANCE,
+                sampler: str = SAMPLER, seed: int = SEED, width: int = SIZES[0], height: int = SIZES[0],
                 progress: Callable[[int, int], None] | None = None) -> Txt2Img:
         """An image of ``prompt``: ``steps`` steps of ``sampler`` (``SAMPLERS``) with guidance ``cfg_scale`` away from
-        ``negative_prompt``, from the noise of ``seed``; ``progress(step, steps)`` after each step."""
-        check_request(width=width, height=height, steps=steps)
-        b = self.backend
+        ``negative_prompt``, from the noise of ``seed`` (-1: a random one); ``progress(step, steps)`` after each
+        step."""
+        self.check_request(width=width, height=height, steps=steps, cfg_scale=cfg_scale, sampler=sampler, seed=seed)
+        if seed == -1:
+            seed = secrets.randbelow(2**32)
+        b = self.load()
         t0 = time.perf_counter()
         sigmas = self.schedule.sigmas(steps, sampler)
         if hasattr(b.unet, "prepare"):
@@ -125,12 +136,24 @@ class StableDiffusion:
         ids = np.array([self.tokenizer.encode(negative_prompt), self.tokenizer.encode(prompt)], np.int64)
         context = b.text_encoder(ids)
         t1 = time.perf_counter()
+        first = []
+
+        def step(i: int) -> None:
+            if not i:
+                first.append(time.perf_counter() - t1)
+            if progress is not None:
+                progress(i + 1, steps)
         rng = np.random.default_rng(seed)
         shape = (1, LATENT_CHANNELS, height // LATENT_SCALE, width // LATENT_SCALE)
         x = rng.standard_normal(shape, np.float32) * sigmas[0]
         x = sample(cfg_denoiser(b.unet, self.schedule, context, cfg_scale), x, sigmas, sampler=sampler, rng=rng,
-                   callback=None if progress is None else lambda i: progress(i + 1, steps))
+                   callback=step)
         t2 = time.perf_counter()
         image = b.vae(x)[0]
         t3 = time.perf_counter()
-        return Txt2Img(pixels=pixels(image), latents=x, t_text=t1 - t0, t_steps=t2 - t1, t_vae=t3 - t2)
+        n = len(self.tokenizer.tokenize(prompt)) + 2  # (with BOS and EOS)
+        params = {"width": width, "height": height, "steps": steps, "sampler": sampler, "cfg_scale": cfg_scale,
+                  "seed": seed, "negative_prompt": negative_prompt}
+        return Txt2Img(images=[pixels(image)], latents=x, seed=seed, steps=steps, tokens=[(min(n, LENGTH), n)],
+                       params=params, t_text=t1 - t0, t_first=first[0] if first else 0.0, t_steps=t2 - t1,
+                       t_vae=t3 - t2)

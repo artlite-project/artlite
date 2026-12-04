@@ -194,6 +194,24 @@ def test_catalog_own_tower(tmp_path: object) -> None:
     assert Router(cat, spare=False).listing()["data"][0]["architecture"]["input_modalities"] == ["text", "audio"]
 
 
+def test_catalog_diffusers(tmp_path: object, caplog: pytest.LogCaptureFixture) -> None:
+    """A diffusers directory (an image pipeline) is not served, nor any of its components (MOSS-Image's text encoder:
+    a checkpoint directory), and the log says so once."""
+    caplog.set_level("INFO")
+    d = tmp_path / "models"
+    img = d / "OpenMOSS-Team" / "MOSS-Image-SFT"
+    (img / "text_encoder").mkdir(parents=True)
+    (img / "model_index.json").write_text('{"_class_name": "MOSSImagePipeline"}')
+    (img / "text_encoder" / "config.json").write_text('{"architectures": ["Qwen3_5Model"]}')
+    (img / "text_encoder" / "model.safetensors").write_bytes(b"")
+    write_gguf(f"{img}/text_encoder/te-Q4_0.gguf")
+    write_gguf(f"{d}/org/a-GGUF/a-Q4_0.gguf")
+    cat = catalog_of(str(d), tmp_path)
+    assert list(cat.scan()) == list(cat.scan()) == ["org/a-GGUF:Q4_0"]
+    logged = [r.getMessage() for r in caplog.records if r.getMessage().startswith("not served")]
+    assert logged == ["not served: OpenMOSS-Team/MOSS-Image-SFT (an image pipeline: run it with artlite-cli)"]
+
+
 def test_catalog(models_dir: str, tmp_path: object, monkeypatch: pytest.MonkeyPatch,
                  caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level("INFO")

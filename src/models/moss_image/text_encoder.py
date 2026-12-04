@@ -39,6 +39,18 @@ def prompt_ids(tokenizer: BpeTokenizer, template: str, prompt: str, max_length: 
     return tokenizer.encode(text)[:max_length]
 
 
+def check_weights(path: str, weights: str, vocab: HfModel | None = None) -> None:
+    """ValueError unless ``weights`` (a GGUF file) holds the network of the MOSS-Image directory's text encoder,
+    Qwen3.5-9B (its architecture and shapes; ``vocab``: the directory's ``text_encoder/`` opened)."""
+    enc = os.path.join(path, "text_encoder")
+    if architecture(weights) != "qwen35":
+        raise ValueError(f"{weights}: not a Qwen3.5 model (MOSS-Image's text encoder is Qwen3.5-9B)")
+    want, got = QwenConfig.from_gguf(vocab or HfModel(enc)), QwenConfig.from_gguf(open_weights(weights))
+    shape = ("hidden_size", "num_hidden_layers", "intermediate_size", "attention", "vocab_size")
+    if differ := [k for k in shape if getattr(want, k) != getattr(got, k)]:
+        raise ValueError(f"{weights}: not the network of {enc}, Qwen3.5-9B (its {', '.join(differ)} differ)")
+
+
 class TextEncoder:
     """The text encoder of a MOSS-Image directory on the NPU (``weights``: a GGUF file of the same network in place
     of its ``text_encoder/``); ``prompt_dim``: the DiT's text width (its rows' width)."""
@@ -47,12 +59,7 @@ class TextEncoder:
         enc = os.path.join(path, "text_encoder")
         vocab = HfModel(enc)  # (the pipeline's tokenizer and template, whatever file holds the weights)
         if weights is not None:
-            if architecture(weights) != "qwen35":
-                raise ValueError(f"{weights}: not a Qwen3.5 model (MOSS-Image's text encoder is Qwen3.5-9B)")
-            want, got = QwenConfig.from_gguf(vocab), QwenConfig.from_gguf(open_weights(weights))
-            shape = ("hidden_size", "num_hidden_layers", "intermediate_size", "attention", "vocab_size")
-            if differ := [k for k in shape if getattr(want, k) != getattr(got, k)]:
-                raise ValueError(f"{weights}: not the network of {enc}, Qwen3.5-9B (its {', '.join(differ)} differ)")
+            check_weights(path, weights, vocab)
         self.model = open_model(weights or enc, readout=True)
         if self.model.cfg.hidden_size != prompt_dim:
             raise ValueError(f"{weights or enc}: rows of {self.model.cfg.hidden_size}, the DiT reads {prompt_dim}")
@@ -68,6 +75,10 @@ class TextEncoder:
     def ids(self, prompt: str, max_length: int = MAX_SEQUENCE_LENGTH) -> list[int]:
         """The prompt's token ids (``prompt_ids``)."""
         return prompt_ids(self.tokenizer, self.template, prompt, max_length)
+
+    def length(self, prompt: str) -> int:
+        """The prompt's tokens in its chat template before the cut at ``max_length``."""
+        return len(prompt_ids(self.tokenizer, self.template, prompt, 1 << 62))
 
     def __call__(self, prompts: Sequence[str], max_length: int = MAX_SEQUENCE_LENGTH) -> list[np.ndarray]:
         """Each prompt's rows (L, 4096) fp32 (the ones not kept from earlier calls encoded, each alone)."""

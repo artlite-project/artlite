@@ -9,7 +9,9 @@ has two of one quantization, the file name alone at the directory's top. Its pat
 and its file name (when no other file has it) resolve to it too.
 
 A file is served when Artlite has its architecture (``models.ARCHITECTURES``) and a tile format for the type of each
-of its matrices (``formats.has_tile_format``); a file Artlite cannot run is skipped with a log line that says why.
+of its matrices (``formats.has_tile_format``); a file Artlite cannot run is skipped with a log line that says why. A
+diffusers directory (``model_index.json``: an image pipeline, which artlite-cli runs) is skipped whole, its components
+(a checkpoint's ``text_encoder/`` among them) too.
 Drafters (``mtp-``, ``dspark-``, ``dflash-``, ``eagle3-``: their models find them themselves) and vision or speech
 encoders (architecture ``clip``) are not separate models; split files are not read. An encoder goes with a model of
 its directory whose class takes its projector type (``Model.projectors``) and its width; of several, the one of the
@@ -44,7 +46,7 @@ from artlite import settings
 from artlite.formats import has_tile_format
 from artlite.hf_model import has_vision_tower, is_checkpoint, open_weights
 
-from .. import ARCHITECTURES, model_class
+from .. import ARCHITECTURES, is_diffusers, model_class
 from .cli_options import FILES, MODEL, ROUTER, env_name
 
 log = logging.getLogger("artlite.server")
@@ -298,7 +300,7 @@ class Catalog:
 
     def files(self) -> list[str]:
         """The GGUF files and Hugging Face checkpoint directories (``artlite.hf_model``) under the models directory
-        (symbolic links followed, each directory once)."""
+        (symbolic links followed, each directory once; a diffusers directory skipped whole)."""
         out, seen = [], set()
         for root, dirs, names in os.walk(self.models_dir, followlinks=True):
             real = os.path.realpath(root)
@@ -306,6 +308,10 @@ class Catalog:
                 dirs[:] = []
                 continue
             seen.add(real)
+            if root != self.models_dir and is_diffusers(root):
+                self._skip(self.rel(root), "an image pipeline: run it with artlite-cli")
+                dirs[:] = []
+                continue
             dirs.sort()
             if root != self.models_dir and is_checkpoint(root):
                 out.append(root)

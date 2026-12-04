@@ -72,12 +72,13 @@ def test_txt2img(model_dir: str, npu_unet: NpuUNet, npu_vae: NpuVae) -> None:
     npu = StableDiffusion(model_dir, backend=Backend(cpu.backend.text_encoder, npu_unet, npu_vae)).txt2img(prompt, **kw)
     err = float(np.linalg.norm(npu.latents - want.latents) / np.linalg.norm(want.latents))
     cpu = want
-    diff = np.abs(npu.pixels.astype(int) - cpu.pixels.astype(int)).mean()
+    image = npu.images[0]
+    diff = np.abs(image.astype(int) - cpu.images[0].astype(int)).mean()
     print(f"\nlatents rel err {err:.3e}, pixels mean |diff| {diff:.2f}; npu steps {npu.t_steps:.2f} s")
     assert err < 0.8 and diff < 25
-    assert npu.pixels.shape == (512, 512, 3) and npu.pixels.dtype.name == "uint8"
+    assert len(npu.images) == 1 and image.shape == (512, 512, 3) and image.dtype.name == "uint8"
     assert npu.latents.shape == (1, 4, 64, 64) and np.isfinite(npu.latents).all()
-    assert npu.pixels.std() > 20, "a flat image"
+    assert image.std() > 20, "a flat image"
     assert min(npu.t_text, npu.t_steps, npu.t_vae) > 0
 
 
