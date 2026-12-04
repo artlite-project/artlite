@@ -10,8 +10,8 @@ the VAE decoder, clamped to [-1, 1], as 8-bit pixels the way diffusers' ``VaeIma
 prompts and ``images`` images per prompt are one batch: sample k is prompt k // images, its initial noise the k-th of
 one draw of the whole batch's shape (the official's, with one CPU generator).
 
-A ``Backend`` runs the networks (``load_backend``: the text encoder and the DiT on the NPU, the VAE's decoder given:
-the NPU does not run it yet; the tests' backends run the official classes in torch, tests/moss_image/ref.py):
+A ``Backend`` runs the networks (``load_backend``: the text encoder, the DiT and the VAE's decoder on the NPU; the tests'
+backends run the official classes in torch, tests/moss_image/ref.py):
 - ``text_encoder(prompts, max_length)``: each prompt's rows (L, text_dim) fp32: Qwen3.5-9B's output-normed hidden
   states of the prompt alone in its chat template with thinking enabled, at most ``max_length`` tokens
   (``text_encoder.TextEncoder``: a run's prompts in one call, positive and negative ones together);
@@ -20,7 +20,7 @@ the NPU does not run it yet; the tests' backends run the official classes in tor
   ``begin(timesteps)`` method gets each run's timesteps before its first step (the NPU's ``dit.NpuDit``: its state
   across steps reset, the steps' modulation prepared);
 - ``decoder(latents)``: images (B, 3, H, W) fp32 in about [-1, 1] (the VAE's BatchNorm statistics undone, the 2 x 2
-  patches unpacked, FLUX.2's decoder).
+  patches unpacked, FLUX.2's decoder: ``vae.NpuVae``).
 """
 
 import json
@@ -89,13 +89,16 @@ class Txt2Img:
 
 def load_backend(path: str, *, decoder: Decoder | None = None) -> Backend:
     """The networks of a MOSS-Image directory on the NPU (the text encoder: ``text_encoder.TextEncoder``, the DiT:
-    ``dit.NpuDit``); ``decoder``: the VAE's (the NPU does not run it yet: required)."""
-    if decoder is None:
-        raise NotImplementedError(f"{path}: MOSS-Image's VAE does not run on the NPU yet")
+    ``dit.NpuDit``, the VAE's decoder on the DiT's overlay: ``vae.NpuVae``; ``decoder``: another one instead)."""
     from .dit import NpuDit  # (dit imports this module)
     from .text_encoder import TextEncoder
 
-    return Backend(text_encoder=TextEncoder(path), transformer=NpuDit(path), decoder=decoder)
+    dit = NpuDit(path)
+    if decoder is None:
+        from .vae import NpuVae
+
+        decoder = NpuVae(path, npu=dit.npu)
+    return Backend(text_encoder=TextEncoder(path), transformer=dit, decoder=decoder)
 
 
 def check_pipeline(path: str) -> None:

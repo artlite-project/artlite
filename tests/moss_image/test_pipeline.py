@@ -179,14 +179,12 @@ def test_refusals(tiny: tuple[MossImage, ref.Memo], options: dict, message: str)
 
 
 def test_open_pipeline(tmp_path: Path) -> None:
-    """The checkpoint's directory opens as ``MossImage`` by its model_index.json (its VAE is not on the NPU:
-    NotImplementedError), another pipeline's class is refused."""
+    """The checkpoint's directory opens as ``MossImage`` by its model_index.json (a given backend: no NPU), another
+    pipeline's class is refused."""
     path = moss_image_dir()
     require(f"{path}/model_index.json")
-    with pytest.raises(NotImplementedError, match="does not run on the NPU"):
-        open_pipeline(path)
-    pipe = MossImage(path, backend=ref.backend(torch.nn.Identity()))
-    assert pipe.depth == 42 and pipe.scheduler.shift == 5.0
+    pipe = open_pipeline(path, backend=ref.backend(torch.nn.Identity()))
+    assert isinstance(pipe, MossImage) and pipe.depth == 42 and pipe.scheduler.shift == 5.0
     shutil.copy(f"{path}/model_index.json", tmp_path / "model_index.json")
     (tmp_path / "transformer").mkdir()
     (tmp_path / "transformer" / "config.json").write_text(json.dumps({"latent_channels": 64}))
@@ -261,19 +259,19 @@ IMAGE_BOUND = (2.5, 33.0)  # (mean |diff| at most, PSNR dB at least)
 
 @pytest.fixture(scope="module")
 def npu_pipe() -> MossImage:
-    """The pipeline on the NPU (the text encoder and the DiT; the official VAE on the CPU until the NPU runs it)."""
+    """The pipeline on the NPU (the text encoder, the DiT, the VAE's decoder)."""
     path = moss_image_dir()
     require(f"{path}/model_index.json", f"{path}/vae/diffusion_pytorch_model.safetensors")
-    vae = ref.Vae(os.path.join(path, "vae"))
-    return MossImage(path, backend=load_backend(path, decoder=lambda z: vae(torch.from_numpy(z)).numpy()))
+    return MossImage(path, backend=load_backend(path))
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("name", STABLE)
 def test_image(npu_pipe: MossImage, name: str) -> None:
     """The NPU's image of a committed official image's inputs (``make_goldens``: the prompt's text, 50 steps, CFG 3,
-    block 22 skipped, seed 42) against it in pixel space (measured: mean |diff| 1.93 / 1.87, PSNR 35.4 / 37.9 dB; LPIPS
-    0.0063 / 0.0065, latent cosine 0.9959 / 0.9953)."""
+    block 22 skipped, seed 42) against it in pixel space (measured: mean |diff| 1.95 / 1.79, PSNR 35.4 / 38.1 dB; with
+    the official decoder on the CPU 1.93 / 1.87, 35.4 / 37.9 dB, LPIPS 0.0063 / 0.0065, latent cosine 0.9959 /
+    0.9953)."""
     case = make_goldens.manifest()["images"][name]
     got = npu_pipe.txt2img(make_goldens.PROMPTS[case["prompt"]], negative_prompt=case["negative_prompt"],
                            width=case["width"], height=case["height"], steps=case["steps"], cfg_scale=case["cfg_scale"],
