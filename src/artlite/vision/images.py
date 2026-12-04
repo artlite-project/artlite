@@ -70,6 +70,12 @@ class ImageStore:
         chunk, off, _ = self._images[name]
         self.dev.flush_at(chunk, off + np.asarray(offsets, np.int64))
 
+    def fetch_lines(self, name: str, offsets: np.ndarray) -> None:
+        """Drop the CPU's cached copies of an image's lines that the NPU wrote (byte offsets of 64-byte lines, no
+        repeats), before the host reads a few bytes of each: cheaper than a read of the whole image. (A flush writes
+        back and invalidates; the CPU wrote none of these lines.)"""
+        self.flush_lines(name, offsets)
+
     def write(self, name: str, data: np.ndarray, offset: int = 0) -> None:
         """Host bytes -> an image (flushed)."""
         data = np.ascontiguousarray(data).view(np.uint8).reshape(-1)

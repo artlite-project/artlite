@@ -1,0 +1,70 @@
+{
+ "checkpoint": "OpenMOSS-Team/MOSS-Image-SFT",
+ "license": "Apache-2.0 (the checkpoint's)",
+ "files": {
+  "text_encoder/model-00001-of-00004.safetensors": "abfaa3d3a8612508c85ee8f6da9c734b862f10298b903765c4ad384177c32b0b",
+  "text_encoder/model-00002-of-00004.safetensors": "9112637fa6bf4d07bafd6ae268852b18d3d0c1242f4ee901c5579006e5bd4894",
+  "text_encoder/model-00003-of-00004.safetensors": "956f1ef51d0cfe610b0d22987c0b7821c36e3ce228abceccef523518bcf079dc",
+  "text_encoder/model-00004-of-00004.safetensors": "9e21d20e8adde88c3e0b65d4a0d251f143d98ee9d52db36b4348361091e4e208",
+  "transformer/diffusion_pytorch_model-00001-of-00003.safetensors": "e40d3444940a0b0fd7cd45ba7959a5bd3d5efd7ddf87aae5ce4d87ce8aa03d01",
+  "transformer/diffusion_pytorch_model-00002-of-00003.safetensors": "d106da790ec2924ffd8af04b4ffa8f8de281a974b58e55649c3ec596dc8ef033",
+  "transformer/diffusion_pytorch_model-00003-of-00003.safetensors": "11f637ab17c7093344a6110a1e87ffda8e56558dc55183d8e790222cfcdcf52d",
+  "vae/diffusion_pytorch_model.safetensors": "c3bdf94dc67ec69b30ea9fe1fa8340085679cae64d019f7c7e4a9921f1a7f17a"
+ },
+ "prompts": {
+  "fridge": "A wide view of a refrigerator beside a kitchen counter with a fruit bowl. A small sticky note on the refrigerator door is handwritten in Chinese:“\n记得买牛奶和鸡蛋！\n牛奶两盒，鸡蛋一打。\n顺便带一袋面包。”",
+  "poster": "A vintage travel poster with the bold title \"VISIT MARS\" at the top, a red desert landscape with two small moons in a dusty orange sky, a lone astronaut walking toward a domed colony, flat illustration style.",
+  "portrait": "best quality, highres, 1girl, silver hair, blue eyes, school uniform, cherry blossoms, wind, looking at viewer, soft lighting"
+ },
+ "text rows": "llama.cpp's result_norm of text_encoder/ as a BF16 GGUF, rounded to bf16",
+ "images": {
+  "fridge512": {
+   "prompt": "fridge",
+   "width": 512,
+   "height": 512,
+   "negative_prompt": "",
+   "steps": 50,
+   "cfg_scale": 3.0,
+   "seed": 42,
+   "uncond_skip_layers": [
+    22
+   ]
+  },
+  "poster512": {
+   "prompt": "poster",
+   "width": 512,
+   "height": 512,
+   "negative_prompt": "",
+   "steps": 50,
+   "cfg_scale": 3.0,
+   "seed": 42,
+   "uncond_skip_layers": [
+    22
+   ]
+  },
+  "fridge1024": {
+   "prompt": "fridge",
+   "width": 1024,
+   "height": 1024,
+   "negative_prompt": "",
+   "steps": 50,
+   "cfg_scale": 3.0,
+   "seed": 42,
+   "uncond_skip_layers": [
+    22
+   ]
+  },
+  "poster1024": {
+   "prompt": "poster",
+   "width": 1024,
+   "height": 1024,
+   "negative_prompt": "",
+   "steps": 50,
+   "cfg_scale": 3.0,
+   "seed": 42,
+   "uncond_skip_layers": [
+    22
+   ]
+  }
+ }
+}

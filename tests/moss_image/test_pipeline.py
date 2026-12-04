@@ -16,10 +16,12 @@ import torch
 
 from artlite.model_config import moss_image_dir
 from models import open_pipeline
-from models.moss_image.pipeline import MossImage, pixels
+from models.moss_image.pipeline import Branch, MossImage, load_backend, pixels
+from models.moss_image.sampling import Scheduler, euler, guided, noise, skip_active
 
 from ..model_files import require
-from . import ref
+from ..numerics import rel
+from . import make_goldens, ref
 
 TEXT_DIM = 16
 
@@ -214,3 +216,70 @@ def test_checkpoint_256() -> None:
                                                                    height=256, seed=7, **o)
     assert np.array_equal(got.latents.view(np.uint32), want.numpy().view(np.uint32)) and model.calls == calls == 10
     assert np.array_equal(got.images[0], ref.postprocess(vae(want))[0])
+
+
+@pytest.mark.slow
+def test_npu_run() -> None:
+    """The DiT on the NPU through a run whose branch sets change between steps (two prompts at 384 x 256, 6 steps, CFG
+    3 with block 22 skipped and SLG on blocks 7 and 8 in steps 2 and 3, the branches as the pipeline forms them), each
+    step on the official trajectory: every velocity within 0.1 of the official bf16 forward's, a step's median within
+    0.05 (measured 0.014 - 0.041, medians 0.017 - 0.040, and one 0.072: the fridge prompt's positive branch at step 1,
+    an input on which each rounding point alone moves the velocity 2-6% and exact arithmetic 2.2%, the precision
+    study's d8 3.4%; a 6-step run with CFG 3 takes that step to a final latents' cosine of 0.88)."""
+    from models.moss_image.dit import NpuDit
+
+    path = moss_image_dir()
+    require(os.path.join(path, "transformer"))
+    pos = tuple(make_goldens.text_rows(make_goldens.PROMPTS[p]) for p in ("fridge", "poster"))
+    neg = (make_goldens.text_rows(""),) * 2
+    official = ref.backend(ref.load_transformer(os.path.join(path, "transformer"))).transformer
+    sched = Scheduler.from_config(os.path.join(path, "scheduler", "scheduler_config.json"))
+    sigmas = sched.sigmas(6)
+    ts = sched.timesteps(sigmas)
+    dit = NpuDit(path)
+    dit.begin(ts)
+    x = noise(7, (2, 128, 16, 24))
+    for i, t in enumerate(ts):
+        active = skip_active(i, len(ts), 0.3, 0.6)
+        branches = [Branch(pos), Branch(neg, frozenset({22}) if active else frozenset())]
+        if active:
+            branches.append(Branch(pos, frozenset({7, 8})))
+        want, got = official(x, t, branches), dit(x, t, branches)
+        e = [rel(got[b][k], want[b][k]) for b in range(len(branches)) for k in range(2)]
+        print(f"step {i}: {' '.join(f'{v:.4f}' for v in e)}")
+        assert max(e) <= 0.1 and np.median(e) <= 0.05, (i, e)
+        v = guided(want[0], want[1], want[2] if active else None, cfg_scale=3.0, slg_scale=1.5 if active else 0.0)
+        x = euler(x, v, sigmas[i], sigmas[i + 1])
+
+
+# The committed images that the NPU must reproduce: those the official pipeline's own move of the noise by 1e-6 changes
+# by at most LPIPS 0.005 (fridge512 0.0014, poster512 0.0005). It changes the 1024² ones by 0.021 / 0.0085: forks that
+# no other arithmetic reproduces, whose NPU images are checked by eye instead (coherent, the prompt's text exact).
+STABLE = ("fridge512", "poster512")
+IMAGE_BOUND = (2.5, 33.0)  # (mean |diff| at most, PSNR dB at least)
+
+
+@pytest.fixture(scope="module")
+def npu_pipe() -> MossImage:
+    """The pipeline on the NPU (the text encoder and the DiT; the official VAE on the CPU until the NPU runs it)."""
+    path = moss_image_dir()
+    require(f"{path}/model_index.json", f"{path}/vae/diffusion_pytorch_model.safetensors")
+    vae = ref.Vae(os.path.join(path, "vae"))
+    return MossImage(path, backend=load_backend(path, decoder=lambda z: vae(torch.from_numpy(z)).numpy()))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", STABLE)
+def test_image(npu_pipe: MossImage, name: str) -> None:
+    """The NPU's image of a committed official image's inputs (``make_goldens``: the prompt's text, 50 steps, CFG 3,
+    block 22 skipped, seed 42) against it in pixel space (measured: mean |diff| 1.93 / 1.87, PSNR 35.4 / 37.9 dB; LPIPS
+    0.0063 / 0.0065, latent cosine 0.9959 / 0.9953)."""
+    case = make_goldens.manifest()["images"][name]
+    got = npu_pipe.txt2img(make_goldens.PROMPTS[case["prompt"]], negative_prompt=case["negative_prompt"],
+                           width=case["width"], height=case["height"], steps=case["steps"], cfg_scale=case["cfg_scale"],
+                           seed=case["seed"], uncond_skip_layers=case["uncond_skip_layers"]).images[0]
+    want = make_goldens.image(name)
+    d = got.astype(np.float64) - want
+    mean, psnr = np.abs(d).mean(), 10 * np.log10(255**2 / np.mean(d**2))
+    print(f"{name}: mean |diff| {mean:.2f}, PSNR {psnr:.2f} dB")
+    assert mean <= IMAGE_BOUND[0] and psnr >= IMAGE_BOUND[1], (mean, psnr)

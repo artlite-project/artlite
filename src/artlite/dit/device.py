@@ -97,6 +97,13 @@ class DitDevice(ImageStore):
     def run(self, tr: Transaction) -> None:
         self.dev.dispatch(tr)
 
+    def submit(self, tr: Transaction) -> None:
+        """Start a dispatch and return (``wait``: its end; the host prepares the next meanwhile)."""
+        self.dev.submit(tr)
+
+    def wait(self) -> None:
+        self.dev.wait()
+
 
 class Dispatch:
     """A dispatch under construction: GEMMs (``gemm``) and attentions (``attn``) into one transaction, each after its

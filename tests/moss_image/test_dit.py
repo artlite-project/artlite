@@ -19,11 +19,14 @@ from artlite.model_config import moss_image_dir
 from artlite.operators import bfp16
 from models.moss_image.dit import DIM, FFN, HEADS, K1, KE, OP, VK_MAX, XP, Layout, NpuDit, rope_rows
 from models.moss_image.pipeline import Branch
+from models.moss_image.sampling import Scheduler, euler, guided, noise
 
+from ..common import cached_ref
 from ..dit import attn_ref, test_gemm, test_qkv
 from ..model_files import require
 from ..numerics import rel
-from . import ref
+from . import make_goldens, ref
+from .make_goldens import PROMPTS, text_rows
 
 invsqrt = test_gemm.invsqrt
 bf = test_gemm.bf
@@ -183,6 +186,92 @@ def test_refiner(dit: NpuDit) -> None:
             want = official.text_embedder(torch.from_numpy(c)[None].to(torch.bfloat16), rope)[0].float().numpy()
             cos = (r * want).sum(1) / np.linalg.norm(r, axis=1) / np.linalg.norm(want, axis=1)
             assert rel(r, want) < 0.025 and cos.min() > 0.999, (rel(r, want), cos.min())
+
+
+VELOCITY = {  # (prompt, size, the run's steps, the gate step; bounds on pos / neg / guided)
+    "fridge512": ("fridge", 512, 50, 25, (0.0292, 0.0305, 0.0849)),
+    "poster1024": ("poster", 1024, 20, 10, (0.0225, 0.0226, 0.0666)),
+    "poster2048": ("poster", 2048, 50, 0, (0.02, 0.018, 0.045)),
+}
+
+
+def official_step(name: str) -> dict[str, torch.Tensor]:
+    """A case's official trajectory (CFG 3, the negative branch skipping block 22, seed 42) at its gate step k: the
+    latents of steps k - 1 and k, their timesteps, the official bf16 forward's velocities at k (cached in tests/refs:
+    ~5 min at 512², ~12 at 1024², ~6 at 2048²'s step 0)."""
+    prompt, size, steps, k, _ = VELOCITY[name]
+    path = moss_image_dir()
+
+    def compute() -> dict[str, torch.Tensor]:
+        sched = Scheduler.from_config(os.path.join(path, "scheduler", "scheduler_config.json"))
+        sigmas = sched.sigmas(steps)
+        ts = sched.timesteps(sigmas)
+        dit = ref.backend(ref.load_transformer(os.path.join(path, "transformer"))).transformer
+        branches = [Branch((text_rows(PROMPTS[prompt]),)), Branch((text_rows(""),), frozenset({22}))]
+        x = prev = noise(42, (1, 128, size // 16, size // 16))
+        for i in range(k + 1):
+            pos, neg = dit(x, ts[i], branches)
+            if i == k:
+                out = {"prev": prev, "x": x, "ts": ts[max(k - 1, 0):k + 1], "pos": pos, "neg": neg}
+                return {key: torch.from_numpy(np.asarray(v)) for key, v in out.items()}
+            prev = x
+            x = euler(x, guided(pos, neg, None, cfg_scale=3.0, slg_scale=0.0), sigmas[i], sigmas[i + 1])
+        raise AssertionError
+
+    return cached_ref(path, f"velocity_{name}", VELOCITY[name][:4], compute,
+                      sources=[ref.__file__, make_goldens.__file__])
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", VELOCITY)
+def test_velocity(name: str) -> None:
+    """One step's velocities (both CFG branches) against the official bf16 forward's on the official trajectory, K
+    smoothing from the NPU's forward at the step before: the relative L2 error of the positive, negative and guided
+    velocities within 1.05x the precision study's emulation of the adopted arithmetic (numerics.py's d8, measured on the
+    official encoder's rows: 0.0278 / 0.0290 / 0.0809 at 512², 0.0214 / 0.0215 / 0.0634 at 1024²; the NPU 0.0275 /
+    0.0265 / 0.0799 and 0.0220 / 0.0224 / 0.0618); 2048² at its first step (c = 0), a check of its token layout
+    (sequences of 256, the qkv GEMMs per segment; the NPU 0.0156 / 0.0132 / 0.0351)."""
+    path = moss_image_dir()
+    require(os.path.join(path, "transformer"))
+    want = official_step(name)
+    prompt, _, _, k, bounds = VELOCITY[name]
+    dit = NpuDit(path)
+    branches = [Branch((text_rows(PROMPTS[prompt]),)), Branch((text_rows(""),), frozenset({22}))]
+    ts = want["ts"].numpy()
+    dit.begin(ts)
+    if k:
+        dit(want["prev"].numpy(), ts[0], branches)  # (K smoothing's means)
+    pos, neg = dit(want["x"].numpy(), ts[-1], branches)
+    wp, wn = want["pos"].numpy(), want["neg"].numpy()
+    got = (rel(pos, wp), rel(neg, wn), rel(neg + 3 * (pos - neg), wn + 3 * (wp - wn)))
+    print(f"{name}: pos {got[0]:.4f} neg {got[1]:.4f} guided {got[2]:.4f}")
+    assert all(g <= b for g, b in zip(got, bounds, strict=True)), (got, bounds)
+
+
+@pytest.mark.slow
+def test_branches() -> None:
+    """The pipeline's branch sets on the NPU at a non-square size (384 x 256), each velocity against the official bf16
+    forward of its sample alone (the first step's noise and timestep, c = 0): CFG with skip-layer guidance (three
+    branches: the negative one skipping block 22, the SLG one blocks 7 and 8: sequences of 256) over a batch of two
+    prompts, then CFG 1 (the positive branch alone) on the same latents; within 0.04 (measured 0.014 - 0.026)."""
+    path = moss_image_dir()
+    require(os.path.join(path, "transformer"))
+    dit = NpuDit(path)
+    sched = Scheduler.from_config(os.path.join(path, "scheduler", "scheduler_config.json"))
+    t = sched.timesteps(sched.sigmas(50))[0]
+    pos = (text_rows(PROMPTS["fridge"]), text_rows(PROMPTS["poster"]))
+    neg = (text_rows(""), text_rows(""))
+    lat = noise(7, (2, 128, 16, 24))
+    official = ref.backend(ref.load_transformer(os.path.join(path, "transformer"))).transformer
+    dit.begin([t])
+    for branches in ([Branch(pos), Branch(neg, frozenset({22})), Branch(pos, frozenset({7, 8}))], [Branch(pos)]):
+        got = dit(lat, t, branches)
+        for b, br in enumerate(branches):
+            for k in range(2):
+                (want,) = official(lat[k:k + 1], t, [Branch((br.contexts[k],), br.skip)])
+                e = rel(got[b][k], want[0])
+                print(f"{len(branches)} branches: branch {b} sample {k}: {e:.4f}")
+                assert e < 0.04, (b, k, e)
 
 
 @pytest.mark.slow

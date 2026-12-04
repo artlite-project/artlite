@@ -390,6 +390,10 @@ class Gemm:
         """Out.QKV's K sums: per command, column and K pass the core rows' chunks (``ksums``)."""
         return len(self.strips) * COLS * self.heads // ROWS * ROWS * D.OCH
 
+    def ks_lines(self) -> np.ndarray:
+        """The byte offsets of the 64-byte lines that hold the K sums (each chunk's first 512 bytes: ``ksums``)."""
+        return (np.arange(self.ks_bytes() // D.OCH, dtype=np.int64)[:, None] * D.OCH + np.arange(0, 512, 64)).ravel()
+
     def ksums(self, b: np.ndarray) -> np.ndarray:
         """The K sums' bytes -> per head the sums of its keys (fp32 (H, 128): every token's, the padding's included)."""
         v = np.asarray(b, np.uint8)[:self.ks_bytes()].reshape(-1, self.heads // ROWS, ROWS, D.OCH)[..., :512]
@@ -703,18 +707,33 @@ class Gemm:
                                                 repeat=m)))
             p = e
 
+
+_SLOT_ROWS: dict[tuple, np.ndarray] = {}
+
+
+def _slot_rows(g: Gemm) -> np.ndarray:
+    """(ROWS, passes, channels) W's rows of each pass's header channels (kept per shape)."""
+    key = (g.out, g.N, g.npass, g.pc, g.heads)
+    if (rows := _SLOT_ROWS.get(key)) is None:
+        rows = _SLOT_ROWS[key] = np.stack([g.weight_rows(r).reshape(g.npass, -1)[:, :g.pc] for r in range(ROWS)])
+    return rows
+
+
 def header_slots(g: Gemm, *, bias: np.ndarray | None = None, gate: np.ndarray | None = None,
                  fac: np.ndarray | None = None, v: np.ndarray | None = None) -> np.ndarray:
     """A weight image's header slots, (ROWS, passes, ``HDR_BYTES``) bytes, of vectors over the output channels (N
     each; None: zeros): per pass its channels' (W's rows') bias, gate and next-norm factors, bf16 at bytes 0, 256 and
-    512, then the norm's v, fp32 at 768 (a 64-channel pass: the first 64 of each)."""
-    rows = np.stack([g.weight_rows(r).reshape(g.npass, -1)[:, :g.pc] for r in range(ROWS)])
-    out = np.zeros((ROWS, g.npass, HDR_BYTES), np.uint8)
+    512, then the norm's v, fp32 at 768 (a 64-channel pass: the first 64 of each). Vectors (n, N): n images' slots at
+    once (the vectors' leading dimensions broadcast), (n, ROWS, passes, ``HDR_BYTES``)."""
+    rows = _slot_rows(g)
+    lead = np.broadcast_shapes(*(np.shape(x)[:-1] for x in (bias, gate, fac, v) if x is not None))
+    out = np.zeros(lead + (ROWS, g.npass, HDR_BYTES), np.uint8)
     for i, x in enumerate((bias, gate, fac)):
         if x is not None:
-            out[..., 256 * i:256 * i + 2 * g.pc] = np.asarray(x, np.float32)[rows].astype(bfloat16).view(np.uint8)
+            out[..., 256 * i:256 * i + 2 * g.pc] = np.take(np.asarray(x, np.float32), rows, -1).astype(bfloat16).view(
+                np.uint8)
     if v is not None:
-        out[..., 768:768 + 4 * g.pc] = np.ascontiguousarray(np.asarray(v, np.float32)[rows]).view(np.uint8)
+        out[..., 768:768 + 4 * g.pc] = np.take(np.asarray(v, np.float32), rows, -1).view(np.uint8)
     return out
 
 
@@ -723,13 +742,16 @@ def qkv_slots(g: Gemm, *, q_norm: np.ndarray, k_norm: np.ndarray, c: np.ndarray 
     """An Out.QKV GEMM's header slots (``header_slots``' layout): Q's passes q_norm in the bias field, their kind
     (``core.QKV_Q``, ``QKV_K``, ``QKV_V``) and scale (fp32: Q's log2(e) / sqrt(128)) at words ``core.H_KIND`` /
     ``H_SCALE``, K's k_norm and their head's mean key c (H, 128: K smoothing; None: zeros) in the factors' field, V's
-    none; each the norm's v of its rows (N; a norm GEMM). q_norm, k_norm: a head's 128 weights."""
+    none; each the norm's v of its rows (N; a norm GEMM). q_norm, k_norm: a head's 128 weights. With a leading
+    dimension n on every argument (q_norm, k_norm (n, 128), c (n, H, 128), v (n, N)): n images' slots."""
     kind, head = np.array([[g.pass_head(r, p) for p in range(g.npass)] for r in range(ROWS)]).transpose(2, 0, 1)
-    w = np.stack([np.asarray(q_norm, np.float32), np.asarray(k_norm, np.float32), np.zeros(D.PASS, np.float32)])
-    cm = np.zeros((g.heads, D.PASS), np.float32) if c is None else np.asarray(c, np.float32)
-    out = header_slots(g, v=v)
-    out[..., :256] = w[kind].astype(bfloat16).view(np.uint8)
-    out[..., 512:768] = np.where((kind == 1)[..., None], cm[head], 0).astype(bfloat16).view(np.uint8)
+    q_norm, k_norm = np.asarray(q_norm, np.float32), np.asarray(k_norm, np.float32)
+    lead = q_norm.shape[:-1]
+    w = np.stack([q_norm, k_norm, np.zeros_like(q_norm)], -2)  # (..., 3, 128)
+    cm = np.zeros(lead + (g.heads, D.PASS), np.float32) if c is None else np.asarray(c, np.float32)
+    out = header_slots(g, v=v) if v is not None else np.zeros(lead + (ROWS, g.npass, HDR_BYTES), np.uint8)
+    out[..., :256] = np.take(w, kind, -2).astype(bfloat16).view(np.uint8)
+    out[..., 512:768] = np.where((kind == 1)[..., None], np.take(cm, head, -2), 0).astype(bfloat16).view(np.uint8)
     code = np.array([K.QKV_Q, K.QKV_K, K.QKV_V], np.int32)[kind]
     scale = np.where(kind == 0, np.float32(np.log2(np.e) / np.sqrt(D.PASS)), np.float32(1)).astype(np.float32)
     out[..., 4 * K.H_KIND:4 * K.H_KIND + 8] = np.stack([code, scale.view(np.int32)], -1).view(np.uint8)

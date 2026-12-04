@@ -25,15 +25,18 @@ head's modulation through the last panels' factors and v, fp32 C). The text refi
 its rows kept by content: the projection (hi + lo panels of the text encoder's rows, K in two parts), two blocks with
 biases (the norms' v, the residual GEMMs' bias), the attention per prompt.
 
-A step's numbers (``_headers``): the timestep's modulation in every block's headers (v = shift W^T from an M =
+A step's numbers (``_write_items``): the timestep's modulation in every block's headers (v = shift W^T from an M =
 timesteps GEMM per block on the NPU, a run's timesteps at once: ``prepare``), the K smoothing's c per block and head
-(the previous forward's mean key from the qkv epilogue's sums: exact for any c; zero at a run's start: ``begin``).
+(the previous forward's mean key from the qkv epilogue's sums: exact for any c; zero at a run's start: ``begin``). A
+forward's dispatches run while the host writes the headers the next one reads, and (the run's next timestep known)
+the next step's headers of the dispatch before it, whose K sums it has read: only a single dispatch's headers wait.
 """
 
 from __future__ import annotations
 
 import collections
 import hashlib
+import math
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass, fields
@@ -178,6 +181,16 @@ def rope_rows(h: int, w: int, text: int, base: float = 10000.0) -> np.ndarray:
     return bf16(out)
 
 
+@dataclass
+class Prog:
+    """A dispatch of a layout's program: its transaction, the K sums it writes (block, image, GEMM), the header items it
+    reads (``NpuDit._write_items``: ("emb",), ("blk", i), ("rp", target), ("head",))."""
+
+    tr: Transaction
+    reads: list[tuple[int, str, G.Gemm]]
+    items: tuple[tuple, ...]
+
+
 def _gemm_key(g: G.Gemm) -> str:
     return "c" + "_".join(str(getattr(g, f.name)) for f in fields(g))
 
@@ -212,6 +225,11 @@ class NpuDit:
         self._rope_key: Layout | None = None
         self._lat_key: Layout | None = None
         self.c = np.zeros((self.depth, HEADS, HD), np.float32)  # (K smoothing: per block and head)
+        self._cver = np.zeros(self.depth, np.int64)  # (c's version per block: its headers' freshness)
+        self._hdr: dict[tuple, tuple] = {}  # (header item -> the (timestep, c version) its images hold)
+        self._tsl: dict[float, dict] = {}  # (the header slots of the last timesteps that depend on them alone)
+        self._run: list[float] = []  # (the run's timesteps: ``begin``)
+        self._ctx: tuple[tuple, tuple] | None = None  # (the last call's text rows and their keys: ``texts``)
         self._load(threads)
 
     # -- weights
@@ -252,6 +270,7 @@ class NpuDit:
                            for k, x in self.block_mats(f"blk.{i}").items()})
             for lst, n in ((self.norm1, "norm1"), (self.norm2, "norm2"), (self.qn, "q_norm"), (self.kn, "k_norm")):
                 lst.append(vec(f"blk.{i}.{n}.weight"))
+        self.norm1, self.norm2, self.qn, self.kn = (np.stack(x) for x in (self.norm1, self.norm2, self.qn, self.kn))
         em = self.end_mats()
         self.we = npu.weights("emb", ends["emb"], em["emb"], threads=threads)
         npu.headers("emb", ends["emb"], gate=np.ones(DIM, np.float32))
@@ -396,60 +415,75 @@ class NpuDit:
                (FFN - K1, DIM): 0.7e-6}.get((obj.K, obj.N), 0.5e-6)
         return per * obj.tokens + 5e-4
 
-    def _program(self, lay: Layout) -> list[tuple[Transaction, list[tuple[int, str, G.Gemm]]]]:
-        """The layout's dispatches: transactions, each with the K sums it writes (block, image, GEMM)."""
+    def _program(self, lay: Layout) -> list[Prog]:
+        """The layout's dispatches (``Prog``)."""
         if lay in self._progs:
             return self._progs[lay]
         b = self._bufs(lay)
         M, rbs = lay.M, DIM // D.PASS * D.OCH * 2
         e = self.ends(M)
-        units: list[tuple[int | None, list[tuple]]] = [
-            (None, [self._op(e["emb"], x=b["emb"], w=self.we, y=b["xr"], res=b["xr0"], yp=b["p1"], fence=True)])]
+        units: list[tuple[int | None, list[tuple], list[tuple]]] = [
+            (None, [self._op(e["emb"], x=b["emb"], w=self.we, y=b["xr"], res=b["xr0"], yp=b["p1"], fence=True)],
+             [("emb",)])]
         state = [0] * len(lay.groups)  # (per branch: the block whose factors its panels hold)
         for i in range(self.depth + 1):
             run = [g for g in range(len(lay.groups)) if i == self.depth or i not in lay.skips[g]]
             if not run:
                 continue
-            ops = []
+            ops, items = [], []
             for g in sorted(run, key=lambda g: -lay.groups[g][0]):  # (the later ranges first: ``repanel``)
                 if state[g] != i:
                     t0, t1 = lay.groups[g]
                     xr = b["xr"] + t0 // 8 * rbs
                     ops.append(self._op(self.ends(t1 - t0)["rp"], x=b["zero"], w=self._repanel(i), y=xr, res=xr,
                                         yp=b["p1"] + t0 // 16 * XP, fence=True))
+                    if ("rp", i) not in items:
+                        items.append(("rp", i))
                 state[g] = i + 1
             if i < self.depth:
                 ops += self._block_ops(lay, b, self.w[i], layer=i)
+                items.append(("blk", i))
             else:
                 ops.append(self._op(e["head"], x=b["p1"], w=self.wh, y=b["vel"], st=b["xr"], st_rbs=rbs, fence=True))
-            units.append((i if i < self.depth else None, ops))
-        # (dispatches of whole units within the budget; the K sums of a dispatch's blocks in slots read after it)
-        out, cur, t = [], [], 0.0
-        for unit in units:
-            ut = sum(self.estimate(op) for op in unit[1])
-            if cur and t + ut > BUDGET:
-                out.append(cur)
-                cur, t = [], 0.0
-            cur.append(unit)
-            t += ut
-        out.append(cur)
-        ksb = max(op[1].ks_bytes() for _, ops in units for op in ops if op[0] == "gemm" and op[1].out == G.Out.QKV)
+                items.append(("head",))
+            units.append((i if i < self.depth else None, ops, items))
+        # (dispatches of whole units, as many as the budget needs and at least two (each one's headers written while
+        # the other runs: ``__call__``), of about equal time; the K sums of a dispatch's blocks in slots read after it,
+        # the dispatches' slots alternating between two banks: the next dispatch runs while the host reads them)
+        ut = [sum(self.estimate(op) for op in unit[1]) for unit in units]
+        n = max(2, math.ceil(sum(ut) / BUDGET))
+        while True:
+            out, cur, t, done = [], [], 0.0, 0.0
+            for unit, u in zip(units, ut, strict=True):
+                if cur and (t + u > BUDGET or done + t + u / 2 > sum(ut) * (len(out) + 1) / n):
+                    out.append(cur)
+                    done += t
+                    cur, t = [], 0.0
+                cur.append(unit)
+                t += u
+            out.append(cur)
+            if len(out) <= n:
+                break
+            n += 1
+        ksb = max((op[1].ks_bytes() for _, ops, _ in units for op in ops if op[0] == "gemm" and op[1].out == G.Out.QKV),
+                  default=0)
         progs = []
-        for units_ in out:
-            gemms = [op[1] for _, ops in units_ for op in ops if op[0] == "gemm"]
-            d = self.npu.seq(nr=min(g.max_nr() for g in gemms))
+        for n, units_ in enumerate(out):
+            gemms = [op[1] for _, ops, _ in units_ for op in ops if op[0] == "gemm"]
+            d = self.npu.seq(nr=min((g.max_nr() for g in gemms), default=2))
             reads, slot = [], 0
-            for layer, ops in units_:
+            for layer, ops, _ in units_:
                 for kind, obj, kw in ops:
                     if kind == "gemm" and obj.out == G.Out.QKV:
-                        kw["ks"] = self._buf(f"ks{slot}", ksb)
-                        reads.append((layer, f"ks{slot}", obj))
+                        name = f"ks{n % 2}_{slot}"
+                        kw["ks"] = self._buf(name, ksb)
+                        reads.append((layer, name, obj))
                         slot += 1
                     if kind == "gemm":
                         d.gemm(obj, **kw)
                     else:
                         d.attn(obj, **kw)
-            progs.append((d.transaction(), reads))
+            progs.append(Prog(d.transaction(), reads, tuple(it for _, _, items in units_ for it in items)))
         self._progs[lay] = progs
         return progs
 
@@ -499,6 +533,8 @@ class NpuDit:
         """A run's start: K smoothing from c = 0 (each forward then moves c to its keys' mean) and the timesteps'
         numbers prepared."""
         self.c[:] = 0
+        self._cver += 1
+        self._run = [float(np.float32(t)) for t in timesteps]
         self.prepare(timesteps)
 
     def prepare(self, timesteps: Sequence[float]) -> None:
@@ -547,25 +583,74 @@ class NpuDit:
         for k, t in enumerate(ts):
             self._v[float(t)] = (blocks[k], head[k], vq[k], vu[k])
 
+    def _tslots(self, t: float) -> dict:
+        """The header slots of timestep t that depend on it alone (every block's at once; the last two kept)."""
+        if t not in self._tsl:
+            blk, head, vq, vu = self._v[t]
+            _, ca, ga, _, cf, gf = blk
+            sh, ends = self.gemms(128), self.ends(128)
+            fac = np.concatenate([self.norm1 * (1 + ca), (self.final * (1 + head[1]))[None]])  # (the norms after each
+            vh = np.zeros(NH, np.float32)  # block, the head's last)
+            vh[:LATENT] = self.wh_host @ head[0]
+            while len(self._tsl) >= 2:
+                del self._tsl[next(iter(self._tsl))]
+            self._tsl[t] = {"o": G.header_slots(sh["o"], gate=ga, fac=self.norm2 * (1 + cf)),
+                            "ug": G.header_slots(sh["ug"], v=vu), "d2": G.header_slots(sh["d2"], gate=gf, fac=fac[1:]),
+                            "emb": G.header_slots(ends["emb"], gate=np.ones(DIM, np.float32), fac=fac[0]),
+                            "head": G.header_slots(ends["head"], v=vh), "fac": fac, "vq": vq}
+        return self._tsl[t]
+
+    def _version(self, item: tuple, t: float) -> tuple:
+        return (t, int(self._cver[item[1]])) if item[0] == "blk" else (t,)
+
+    def _write_items(self, items: Sequence[tuple], t: float) -> None:
+        """The headers of timestep t of the items whose images hold another's (``Prog.items``): a block's modulation
+        (v, gates, the next norms' factors) and K smoothing's c, the patch embedding's and a repanel's factors, the
+        head's v."""
+        items = [it for it in items if self._hdr.get(it) != self._version(it, t)]
+        if not items:
+            return
+        npu, sh, ends, sl = self.npu, self.gemms(128), self.ends(128), self._tslots(t)
+        blocks = [it[1] for it in items if it[0] == "blk"]
+        if blocks:
+            qkv = G.qkv_slots(sh["qkv"], q_norm=self.qn[blocks], k_norm=self.kn[blocks], c=self.c[blocks],
+                              v=sl["vq"][blocks])
+        for it in items:
+            if it[0] == "blk":
+                i = it[1]
+                npu.write_headers(f"b{i}.qkv", sh["qkv"], qkv[blocks.index(i)])
+                for k in ("o", "ug", "d2"):
+                    npu.write_headers(f"b{i}.{k}", sh[k], sl[k][i])
+            elif it[0] == "rp":
+                npu.write_headers(f"rp{it[1]}", ends["rp"], G.header_slots(ends["rp"], fac=sl["fac"][it[1]]))
+            else:
+                npu.write_headers(it[0], ends[it[0]], sl[it[0]])
+            self._hdr[it] = self._version(it, t)
+
     def _headers(self, t: float) -> None:
-        """The step's headers: every block's modulation (v, gates, the next norms' factors), K smoothing's c, the
-        patch embedding's and the repanels' factors, the head's v."""
-        blk, head, vq, vu = self._v[t]
-        _, ca, ga, _, cf, gf = blk
-        npu, sh, ends = self.npu, self.gemms(128), self.ends(128)
-        fac = [self.norm1[i] * (1 + ca) for i in range(self.depth)] + [self.final * (1 + head[1])]
-        for i in range(self.depth):
-            npu.write_headers(f"b{i}.qkv", sh["qkv"], G.qkv_slots(sh["qkv"], q_norm=self.qn[i], k_norm=self.kn[i],
-                                                                c=self.c[i], v=vq[i]))
-            npu.write_headers(f"b{i}.o", sh["o"], G.header_slots(sh["o"], gate=ga, fac=self.norm2[i] * (1 + cf)))
-            npu.write_headers(f"b{i}.ug", sh["ug"], G.header_slots(sh["ug"], v=vu[i]))
-            npu.write_headers(f"b{i}.d2", sh["d2"], G.header_slots(sh["d2"], gate=gf, fac=fac[i + 1]))
-        npu.write_headers("emb", ends["emb"], G.header_slots(ends["emb"], gate=np.ones(DIM, np.float32), fac=fac[0]))
-        for j in self.wrp:
-            npu.write_headers(f"rp{j}", ends["rp"], G.header_slots(ends["rp"], fac=fac[j]))
-        vh = np.zeros(NH, np.float32)
-        vh[:LATENT] = self.wh_host @ head[0]
-        npu.write_headers("head", ends["head"], G.header_slots(ends["head"], v=vh))
+        """Every header of timestep t (``_write_items``)."""
+        self._write_items([("emb",), *(("blk", i) for i in range(self.depth)), *(("rp", j) for j in self.wrp),
+                           ("head",)], t)
+
+    def _following(self, t: float) -> float | None:
+        """The run's timestep after t (``begin``), if its numbers are prepared."""
+        try:
+            nxt = self._run[self._run.index(t) + 1]
+        except (ValueError, IndexError):
+            return None
+        return nxt if nxt in self._v else None
+
+    def _sums(self, reads: list[tuple[int, str, G.Gemm]]) -> None:
+        """K smoothing's c of the blocks of a dispatch's K sums: c += their keys' mean (``begin``: 0)."""
+        sums: dict[int, list] = {}
+        for layer, name, g in reads:
+            self.npu.fetch_lines(name, g.ks_lines())
+            acc = sums.setdefault(layer, [0.0, 0])
+            acc[0] = acc[0] + g.ksums(self.npu.view(name))
+            acc[1] += g.tokens
+        for layer, (s, n) in sums.items():
+            self.c[layer] = (s / n + self.c[layer]).astype(np.float32)
+            self._cver[layer] += 1
 
     # -- the text refiner
     def _refine(self, contexts: list[np.ndarray]) -> list[np.ndarray]:
@@ -604,9 +689,20 @@ class NpuDit:
         return [rows[s.t0:s.t0 + s.text].copy() for s in lay.seqs]
 
     def texts(self, branches: Sequence[Branch]) -> tuple[list[list[np.ndarray]], tuple]:
-        """Each branch's samples' refined text rows (cached by the text encoder rows' bytes), and their keys."""
-        keys = [[hashlib.blake2b(np.ascontiguousarray(c, np.float32).data, digest_size=16).digest()
-                 for c in br.contexts] for br in branches]
+        """Each branch's samples' refined text rows (cached by the text encoder rows' bytes; the same arrays as the last
+        call's: by identity), and their keys."""
+        ctx = tuple(c for br in branches for c in br.contexts)
+        if self._ctx is not None and len(ctx) == len(self._ctx[0]) and all(
+                a is b for a, b in zip(ctx, self._ctx[0], strict=True)):
+            flat = self._ctx[1]
+        else:
+            flat = tuple(hashlib.blake2b(np.ascontiguousarray(c, np.float32).data, digest_size=16).digest()
+                         for c in ctx)
+            self._ctx = (ctx, flat)
+        keys, i = [], 0
+        for br in branches:
+            keys.append(list(flat[i:i + len(br.contexts)]))
+            i += len(br.contexts)
         todo = {}
         for br, ks in zip(branches, keys, strict=True):
             for c, k in zip(br.contexts, ks, strict=True):
@@ -634,22 +730,31 @@ class NpuDit:
         progs = self._program(lay)
         self._write_inputs(lay, rows, (lay, keys))
         self._write_latents(lay, lat)
-        self._headers(t)
-        sums: dict[int, list] = {}
-        for tr, reads in progs:
-            self.npu.run(tr)
-            for layer, name, g in reads:
-                s = g.ksums(self.npu.read(name, g.ks_bytes()))
-                acc = sums.setdefault(layer, [0.0, 0])
-                acc[0] = acc[0] + s
-                acc[1] += g.tokens
-        for layer, (s, n) in sums.items():
-            self.c[layer] = (s / n + self.c[layer]).astype(np.float32)
-        vel = G.from_xrows(self.npu.read("vel", lay.M // 8 * NH // D.PASS * D.OCH), lay.M, NH)[:, :LATENT]
+        # (each dispatch's headers written while the one before it runs, the next step's while the one after it runs:
+        # only the next step's headers of the last dispatch wait for the next forward)
+        nxt = self._following(t)
+        self._write_items(progs[0].items, t)
+        self.npu.submit(progs[0].tr)
+        for d, pr in enumerate(progs):
+            if d + 1 < len(progs):
+                self._write_items(progs[d + 1].items, t)
+            if d and nxt is not None:
+                self._write_items(progs[d - 1].items, nxt)
+            self.npu.wait()
+            if d + 1 < len(progs):
+                self.npu.submit(progs[d + 1].tr)
+            self._sums(pr.reads)
+        # (the head's 128 channels: the first of each row block's chunks)
+        rb = lay.M // 8
+        nc = NH // D.PASS
+        self.npu.fetch_lines("vel", (np.arange(rb, dtype=np.int64)[:, None] * nc * D.OCH
+                                     + np.arange(0, D.OCH, 64)).ravel())
+        raw = np.ascontiguousarray(self.npu.view("vel")[:rb * nc * D.OCH].reshape(rb, nc, D.OCH)[:, 0])
+        vel = G.from_xrows(raw, lay.M, LATENT)
         out = [np.zeros((nb, LATENT, h, w), np.float32) for _ in branches]
         for s in lay.seqs:
             out[s.branch][s.sample] = vel[s.t0:s.t0 + s.hw].T.reshape(LATENT, h, w)
         return out
 
 
-__all__ = ["Layout", "NpuDit", "Seq", "rope_rows"]
+__all__ = ["Layout", "NpuDit", "Prog", "Seq", "rope_rows"]

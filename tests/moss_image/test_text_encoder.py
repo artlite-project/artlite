@@ -19,16 +19,8 @@ from ..common import essays
 from ..goldens.paro import PseudoGguf
 from ..goldens.text import golden
 from ..model_files import require
+from .make_goldens import PROMPTS
 
-PROMPTS = {  # (the precision study's: Chinese handwriting, an English title, a tag list, the empty negative prompt)
-    "fridge": "A wide view of a refrigerator beside a kitchen counter with a fruit bowl. A small sticky note on the "
-              "refrigerator door is handwritten in Chinese:“\n记得买牛奶和鸡蛋！\n牛奶两盒，鸡蛋一打。\n顺便带一袋面包。”",
-    "poster": "A vintage travel poster with the bold title \"VISIT MARS\" at the top, a red desert landscape with two "
-              "small moons in a dusty orange sky, a lone astronaut walking toward a domed colony, flat illustration style.",
-    "portrait": "best quality, highres, 1girl, silver hair, blue eyes, school uniform, cherry blossoms, wind, looking at "
-                "viewer, soft lighting",
-    "neg": "",
-}
 OFFICIAL = {  # (the official pipeline's ids: encode_prompt's tokenizer, transformers 5.24)
     "neg": [248045, 846, 198, 248046, 198, 248045, 74455, 198, 248068, 198],
     "portrait": [248045, 846, 198, 15395, 4131, 11, 1496, 408, 11, 220, 16, 27620, 11, 14527, 6655, 11, 6105, 6213, 11,
