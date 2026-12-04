@@ -62,13 +62,13 @@ class DitDevice(ImageStore):
             self.write(name, a.command(role), role * D.Q)
         return {role: self.address(name, role * D.Q) for role in (0, 1)}
 
-    def conv_commands(self, name: str, c: C.Conv, bias: np.ndarray | None) -> tuple[list[int], list[int]]:
-        """The convolution's command and header slots per core row (``conv.Conv.command`` / ``header``) in image
-        ``name``: their device addresses."""
+    def conv_commands(self, name: str, c: C.Conv, vec: np.ndarray | None) -> tuple[list[int], list[int]]:
+        """The convolution's command and header slots per core row (``conv.Conv.command`` / ``header``: vec the bias, a
+        group norm's (gamma, beta)) in image ``name``: their device addresses."""
         self.alloc(name, 2 * ROWS * D.Q)
         for r in range(ROWS):
             self.write(name, c.command(r), 2 * r * D.Q)
-            self.write(name, c.header(r, bias), (2 * r + 1) * D.Q)
+            self.write(name, c.header(r, vec), (2 * r + 1) * D.Q)
         return ([self.address(name, 2 * r * D.Q) for r in range(ROWS)],
                 [self.address(name, (2 * r + 1) * D.Q) for r in range(ROWS)])
 
@@ -176,7 +176,8 @@ class Dispatch:
         a.issue(self.s, par=self.par, **addrs)
 
     def conv(self, c: C.Conv, **addrs: object) -> None:
-        self._page(K.K_CONV)
+        """A convolution or a group norm (``conv.Conv.issue``)."""
+        self._page(c.kind)
         c.issue(self.s, **addrs)
         na, nb = c.ab()
         self.par[0] = (self.par[0] + na - nb) % 2

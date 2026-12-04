@@ -24,13 +24,14 @@ window (its rows of taps, the strip's groups and their two neighbours, all chann
 the residual or shortcut input) in two slot groups, filled ahead (``issue``).
 """
 
-import math
 from dataclasses import dataclass
+from typing import ClassVar
 
 import numpy as np
 
 from ..operators import bfp16 as _bfp16
 from ..operators.design import COLS, ROWS
+from ..operators.kmath import SILU
 from ..txn import HardwareLimitError
 from ..vision.weights import as_wt
 from ..vision.weights.jobs import _runs
@@ -49,12 +50,13 @@ class Level:
     h: int
     w: int
     lg: int
+    room: int = 0  # (rows R its tensors leave room for: an upsampler from the previous level writes 2 R of that level)
 
     @classmethod
     def of(cls, height: int, width: int, k: int) -> "Level":
         """Level k (0: 1/8 of the image's height x width, each next one twice the previous)."""
         assert height % 16 == 0 and width % 16 == 0, (height, width)
-        return cls(height // 8 << k, width // 8 << k, -(-width // 128) << k)
+        return cls(height // 8 << k, width // 8 << k, -(-width // 128) << k, 2 * -(-height // 128) << k)
 
     def __post_init__(self) -> None:
         assert 0 < self.w <= 16 * self.lg and self.h > 0, self
@@ -71,8 +73,9 @@ class Level:
 
     @property
     def nrows(self) -> int:
-        """Rows a tensor stores: 8 R + 2 (rows 0 and past h zero), one more for walks past the end."""
-        return 8 * self.rows + 3
+        """Rows a tensor stores: 8 R + 2 (rows 0 and past h zero), one more for walks past the end (R at least
+        ``room``)."""
+        return 8 * max(self.rows, self.room) + 3
 
     def gpitch(self, c: int) -> int:
         return 18 * c
@@ -164,7 +167,10 @@ class Conv:
     ``k`` 3 (3 x 3, padding 1) or 1 (1 x 1); ``cx``: the channels of a shortcut input (a 1 x 1 convolution of it added: a
     resnet's ``conv_shortcut``), ``res``: an identity residual (cout channels) added; ``s_in`` / ``s_x``: the slices of
     the convolutions that wrote the input / the shortcut input (their channel order, ``order``); ``stats``: 1 the
-    statistics start (zeroed), 2 they are written (the command's end), 3 both."""
+    statistics start (zeroed), 2 they are written (the command's end), 3 both. ``up`` a: an upsampler's phase (the 3 x 3
+    convolution of the input upsampled 2x, nearest, at the output level ``lvo``: its rows 2 y + a as a 2 x 2
+    convolution of the input's rows y - 1 + a, y + a, two passes b for the columns 2 x + b, each with its combined
+    weights ``up_weights``)."""
 
     lv: Level
     cin: int
@@ -175,6 +181,9 @@ class Conv:
     s_in: int = 0
     s_x: int = 0
     stats: int = 3
+    up: int = -1
+    lvo: Level | None = None
+    kind: ClassVar[int] = K.K_CONV  # (the command's page)
 
     def __post_init__(self) -> None:
         if self.cout % SLICE or self.cout // SLICE not in (1, 2, 4):
@@ -182,17 +191,27 @@ class Conv:
         if self.cin % 8 or self.cx % 8 or (self.res and self.cx):
             raise HardwareLimitError("input channels a multiple of 8; a residual or a shortcut")
         lv = self.lv
+        self.lo = self.lvo or lv  # (the output's level)
         self.s = self.cout // SLICE
         self.g = 16 // self.s  # (groups a strip)
         self.halo = int(self.k == 3)
         self.nb = self.g + 2 * self.halo  # (the window's bands)
         self.nrt = self.nct = self.k  # (row taps, column taps)
         self.nrw = self.k  # (the window's rows)
-        self.bs0 = 0  # (the first column tap's band in an A object)
+        self.bs0 = 0  # (the first column tap's band in an A object; pass p's p further)
         self.npass = 1
+        if self.up >= 0:
+            lo = self.lo
+            if self.k != 3 or self.cx or self.res or self.up > 1 or (lo.h, lo.w, lo.lg) != (2 * lv.h, 2 * lv.w, 2 * lv.lg):
+                raise ValueError(f"an upsampler of phase {self.up}: 3 x 3, no residual, {lv} -> {lo}")
+            if max(lo.rows, lo.room) < 2 * lv.rows:
+                raise ValueError(f"an upsampler's output level {lo} without room for {2 * lv.rows} rows")
+            self.nrt = self.nct = self.nrw = self.npass = 2
         self.nkc = -(-self.cin // 64)
         self.nkx = -(-self.cx // 64)
         self.ntc = -(-lv.lg // self.g)
+        if self.up >= 0 and 2 * self.ntc * self.g > self.lo.ga:  # (the drains' groups 2 g + b of the tiles' groups g)
+            raise ValueError(f"an upsampler of {self.cout} channels: its strips' groups past the rows of {self.lo}")
         self.strips = self.ntc * lv.rows
         self.nkt = self.npass * self.nrt * self.nkc * self.nct + self.nkx  # (k-tiles a strip)
         self.nobj = self.npass * self.nrt * self.nkc + self.nkx + int(self.res)  # (A objects a strip)
@@ -241,17 +260,23 @@ class Conv:
         """The weight jobs of W (``Wt`` or array (cout, cin, k, k)) and the shortcut's Wx ((cout, cx, 1, 1)) into the
         slices' images (name, byte offset): a slot per k-tile, [pass][row tap][chunk][column tap], then the shortcut's
         chunks; 128 rows (the slice's 96 output channels, 32 zero)."""
+        if self.up >= 0:  # (the phase's combined taps [b][rt][ct] as columns c 8 + 4 b + 2 rt + ct)
+            w = up_weights(np.asarray(w, np.float32), self.up).reshape(self.cout, self.cin, 8, 1)
+            nt, tap = 8, lambda p, rt, ct: 4 * p + 2 * rt + ct
+        else:
+            nt, tap = self.k * self.k, lambda p, rt, ct: self.k * rt + ct
         w = as_wt(w)
-        assert w.shape == (self.cout, self.cin, self.k, self.k), w.shape
+        assert w.shape[:2] == (self.cout, self.cin) and w.shape[2] * w.shape[3] == nt, w.shape
         oi = order(self.cin, self.s_in)
         e = np.arange(64)
         cols = []
-        for rt in range(self.nrt):
-            for kc in range(self.nkc):
-                ch = 64 * kc + e
-                ok = ch < self.cin
-                for ct in range(self.nct):
-                    cols.append(np.where(ok, oi[np.minimum(ch, self.cin - 1)] * self.k * self.k + self.k * rt + ct, -1))
+        for p in range(self.npass):
+            for rt in range(self.nrt):
+                for kc in range(self.nkc):
+                    ch = 64 * kc + e
+                    ok = ch < self.cin
+                    for ct in range(self.nct):
+                        cols.append(np.where(ok, oi[np.minimum(ch, self.cin - 1)] * nt + tap(p, rt, ct), -1))
         mats = [(w, np.concatenate(cols))]
         if self.cx:
             wx = as_wt(wx)
@@ -299,36 +324,27 @@ class Conv:
         ``design.OCH`` bytes), the shortcut input or residual xs."""
         lv, nb, wg = self.lv, self.nb, self.wg
         gp, rp = lv.gpitch(self.cin), lv.rowpitch(self.cin)
-        gpo, rpo = lv.gpitch(self.cout), lv.rowpitch(self.cout)
+        gpo, rpo = self.lo.gpitch(self.cout), self.lo.rowpitch(self.cout)
         cx = self.cx or (self.cout if self.res else 0)
         gpx, rpx = lv.gpitch(cx), lv.rowpitch(cx)
         k8 = self.cin // 8
-        r0 = 0 if self.k == 3 else 1  # (the window's first row: P row y + r0)
+        r0 = max(self.up, 0) if self.k == 3 else 1  # (the window's first row: P row y + r0)
+        up = self.up >= 0
+        no = 3 * self.npass  # (output chunks a strip)
         for r in range(ROWS):  # (the B streams: command, header, the weights a strip)
-            b = D.B_SHIM[r]
-            s.shim(b, 1, 1, ShimTask([{"address": cmd[r], "nbytes": D.Q}, {"address": hdr[r], "nbytes": D.Q}]))
-            for n in range(0, self.strips, 256):
-                s.shim(b, 1, 1, ShimTask([{"address": w[self.sig_j(r)[0]], "nbytes": self.w_bytes()}],
-                                         repeat=min(256, self.strips - n)))
+            s.shim(D.B_SHIM[r], 1, 1, ShimTask([{"address": cmd[r], "nbytes": D.Q}, {"address": hdr[r], "nbytes": D.Q}]))
+            self._b_tasks(s, r, w=w, st=st)
+        na, nbs = self.ab()
         for c in range(COLS):
             for r in range(ROWS):
-                s.core(c, r, a=self.strips * self.nobj, b=2 + self.strips * self.nkt,
-                       o=3 * self.strips + (self.stats >> 1))
+                s.core(c, r, a=na, b=nbs, o=no * self.strips + (self.stats >> 1))
         s.segments(2, wg)
         for c in range(COLS):
             s.mode(c)
         # (per core row its sends: the window's objects, the shortcut's, the residual; each a walk of the slot group)
         sends = []
         for r in range(ROWS):
-            sig, j = self.sig_j(r)
-            chain = [{"addr": 4 * j * gp, "nwords": self.nrt * self.nkc * 6 * 288,
-                      **_mdims((288, 1), (6, k8 * 36), (self.nkc, 288), (self.nrt, nb * k8 * 36))}]
-            if self.cx:
-                chain.append({"addr": 4 * self.win + 4 * j * gpx, "nwords": self.nkx * 6 * 288,
-                              **_mdims((288, 1), (6, cx // 8 * 36), (self.nkx, 288))})
-            if self.res:
-                chain.append({"addr": 4 * self.win + 4 * j * gpx + 4 * 144 * sig, "nwords": D.A_OBJ // 4,
-                              **_mdims((144, 1), (3, self.s * 144), (4, cx // 8 * 36))})
+            chain = self._sends(r)
             for bd in chain:
                 bd["iteration"] = (wg, 2)
             chain[0]["acquire"] = (D.L_FULL + r, 1)
@@ -365,13 +381,19 @@ class Conv:
                     for r in range(ROWS):
                         s.mem(c, 1, r, Task([dict(bd) for bd in sends[r]], repeat=n))
                     for r in range(ROWS):
-                        s.receive(c, r, 3 * n)
-                    s.drain(c, 3 * n)
-                    # (a round: chunk k of every core row, its bands' k-steps 4 s k + 4 sigma ..)
-                    s.shim(c, 0, 0, ShimTask([{"address": y + (yc + 1) * rpo + t0 * gpo + k * self.s * 576,
-                                               "nbytes": ROWS * D.OCH, "iteration": (rpo // 4, n),
-                                               "dims": (144, 16 // self.s, gpo // 4, 144)} for k in range(3)],
-                                             repeat=n))
+                        s.receive(c, r, no * n)
+                    s.drain(c, no * n)
+                    # (a round: chunk k of every core row, its bands' k-steps 4 s k + 4 sigma ..; an upsampler's pass b
+                    # at the output's row 2 y + a, groups 2 (t0 + i) + b)
+                    if up:
+                        rounds = [{"address": y + (2 * yc + self.up + 1) * rpo + (2 * t0 + b) * gpo + k * self.s * 576,
+                                   "nbytes": ROWS * D.OCH, "iteration": (2 * rpo // 4, n),
+                                   "dims": (144, 16 // self.s, 2 * gpo // 4, 144)} for b in range(2) for k in range(3)]
+                    else:
+                        rounds = [{"address": y + (yc + 1) * rpo + t0 * gpo + k * self.s * 576,
+                                   "nbytes": ROWS * D.OCH, "iteration": (rpo // 4, n),
+                                   "dims": (144, 16 // self.s, gpo // 4, 144)} for k in range(3)]
+                    s.shim(c, 0, 0, ShimTask(rounds, repeat=n))
         if self.stats >> 1:
             for c in range(COLS):
                 for r in range(ROWS):
@@ -379,9 +401,100 @@ class Conv:
                 s.drain(c, 1)
                 s.shim(c, 0, 0, ShimTask([{"address": st + c * ROWS * D.OCH, "nbytes": ROWS * D.OCH}]))
 
+    def _b_tasks(self, s: DitSeq, r: int, *, w: list[int], st: int) -> None:
+        """Core row r's B stream after its command and header: the slice's weights, a strip at a time."""
+        for n in range(0, self.strips, 256):
+            s.shim(D.B_SHIM[r], 1, 1, ShimTask([{"address": w[self.sig_j(r)[0]], "nbytes": self.w_bytes()}],
+                                               repeat=min(256, self.strips - n)))
+
+    def _sends(self, r: int) -> list[dict]:
+        """Core row r's A objects of a strip: walks of the slot group (the window's, the shortcut's, the residual)."""
+        sig, j = self.sig_j(r)
+        gp, k8 = self.lv.gpitch(self.cin), self.cin // 8
+        cx = self.cx or (self.cout if self.res else 0)
+        gpx = self.lv.gpitch(cx)
+        chain = [{"addr": 4 * j * gp, "nwords": self.nrt * self.nkc * 6 * 288,  # (each pass's)
+                  **_mdims((288, 1), (6, k8 * 36), (self.nkc, 288), (self.nrt, self.nb * k8 * 36))}
+                 for _ in range(self.npass)]
+        if self.cx:
+            chain.append({"addr": 4 * self.win + 4 * j * gpx, "nwords": self.nkx * 6 * 288,
+                          **_mdims((288, 1), (6, cx // 8 * 36), (self.nkx, 288))})
+        if self.res:
+            chain.append({"addr": 4 * self.win + 4 * j * gpx + 4 * 144 * sig, "nwords": D.A_OBJ // 4,
+                          **_mdims((144, 1), (3, self.s * 144), (4, cx // 8 * 36))})
+        return chain
+
     def ab(self) -> tuple[int, int]:
         """The cores' A objects and B slots of the convolution."""
         return self.strips * self.nobj, 2 + self.strips * self.nkt
+
+
+@dataclass
+class GnApply(Conv):
+    """A group norm of a P tensor of ``cin`` = ``cout`` channels in ``groups`` groups whose statistics a convolution wrote
+    (``Conv.issue``'s st: per core row its slice's sums and sums of squares; the tensor in the order of a convolution of
+    cout channels, s_in = cout / 96), y = silu(x a + b) (``silu``; else x a + b) into a tensor in the same order: per
+    strip a core row's object is its slice's channels of its 4 groups (a 1 x 1 convolution's strips), its B stream the
+    statistics of its slice (``nst`` slots: 8 / s)."""
+
+    silu: bool = True
+    groups: int = 32
+    eps: float = 1e-6
+    kind: ClassVar[int] = K.K_GNA
+
+    def __post_init__(self) -> None:
+        if self.k != 1 or self.cin != self.cout or self.cx or self.res or self.s_in not in (0, self.cout // SLICE):
+            raise ValueError(f"a group norm of {self.cin} -> {self.cout} channels, k {self.k}, order {self.s_in}")
+        super().__post_init__()
+        self.stats = 0
+        self.nkt, self.nobj = 0, 1
+        self.nst = 8 // self.s
+        self.gs = self.cout // self.groups
+
+    def command(self, r: int) -> np.ndarray:
+        w = super().command(r).view(np.int32)
+        w[K.C_KIND] = K.K_GNA
+        w[[K.G_NST, K.G_GS, K.G_SILU]] = self.nst, self.gs, int(self.silu)
+        w[[K.G_INVN, K.G_EPS]] = np.array([1 / (self.gs * self.lv.h * self.lv.w), self.eps], np.float32).view(np.int32)
+        return w.view(np.uint8)
+
+    def header(self, r: int, gb: np.ndarray | None) -> np.ndarray:
+        """Core row r's header slot: its slice's gamma, beta (fp32 [96] each; gb (2, C)), the SiLU table."""
+        out = np.zeros(D.Q, np.uint8)
+        sig = self.sig_j(r)[0]
+        g = np.asarray(gb, np.float32)[:, SLICE * sig:SLICE * (sig + 1)]
+        out[:8 * SLICE] = np.ascontiguousarray(g).view(np.uint8).reshape(-1)
+        t = SILU.table_words()
+        out[8 * SLICE:8 * SLICE + 4 * t.size] = t.view(np.uint8)
+        return out
+
+    def _b_tasks(self, s: DitSeq, r: int, *, w: list[int], st: int) -> None:
+        """The statistics of the slice's core rows (4 / s chunks a column)."""
+        sig, n = self.sig_j(r)[0], ROWS // self.s
+        d = _run_dims(n * D.OCH // 4, COLS, ROWS * D.OCH // 4)
+        s.shim(D.B_SHIM[r], 1, 1, ShimTask([{"address": st + n * sig * D.OCH, "nbytes": COLS * n * D.OCH,
+                                             **({"dims": d} if self.s > 1 else {})}]))
+
+    def _sends(self, r: int) -> list[dict]:
+        """The slice's 12 k-steps of the core row's 4 groups."""
+        sig, j = self.sig_j(r)
+        return [{"addr": 4 * j * self.lv.gpitch(self.cin) + 576 * sig, "nwords": D.A_OBJ // 4,
+                 **_mdims((144, 1), (3, self.s * 144), (4, self.cin // 8 * 36))}]
+
+    def ab(self) -> tuple[int, int]:
+        return self.strips, 2 + self.nst
+
+
+def up_weights(w: np.ndarray, a: int) -> np.ndarray:
+    """A 3 x 3 convolution's W (cout, cin, 3, 3) after a nearest 2x upsampling -> phase a's combined 2 x 2 taps
+    (cout, cin, b 2, rt 2, ct 2): output row 2 y + a reads the input's rows y - 1 + a + rt, column 2 x + b its columns
+    x - 1 + b + ct; tap t of W lands in rt / ct = (a + t + 1) // 2 - a (row y - 1 + (a + t + 1) // 2 of the input)."""
+    out = np.zeros(w.shape[:2] + (2, 2, 2), np.float32)
+    for t in range(3):
+        for u in range(3):
+            for b in range(2):
+                out[:, :, b, (a + t + 1) // 2 - a, (b + u + 1) // 2 - b] += w[:, :, t, u]
+    return out
 
 
 def stats_values(b: np.ndarray, conv: Conv) -> np.ndarray:
@@ -396,4 +509,4 @@ def stats_values(b: np.ndarray, conv: Conv) -> np.ndarray:
     return out
 
 
-__all__ = ["Conv", "Level", "math", "order", "pack", "stats_values", "unpack", "values"]
+__all__ = ["Conv", "GnApply", "Level", "order", "pack", "stats_values", "unpack", "up_weights", "values"]

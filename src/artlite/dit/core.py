@@ -72,6 +72,13 @@ A command is one B slot: the header words ``C_*`` (the core copies the first ``C
   identity on the MMUL); the tokens past the row's pixels zeroed, the per-channel sums and sums of squares (the group
   norm's statistics, V_ST: zeroed at the start, an output chunk at the end) and three output chunks of P's layout.
 
+- ``K_GNA`` (``conv.GnApply``): a group norm over a convolution's statistics; the header slot (gamma, beta of the core
+  row's slice, the SiLU table of ``kmath.act``), G_NST statistics slots (the slice's columns' sums and sums of squares)
+  -> per channel a = gamma / sqrt(var + eps), b = beta - mean a (groups of G_GS channels, G_INVN = 1 / their count),
+  then per strip (a 1 x 1 convolution's) an A object of the slice's 12 k-steps of 4 groups -> z = x a + b on the MMUL
+  (x times a's diagonal as two bfp16 panels, hi and lo, b the accumulator's start), silu(z) (G_SILU), the tokens past
+  the row's pixels zeroed, three output chunks.
+
 The C tile: bf16 [h 2][rb][block 4][cb 2][64] (h: the 16-channel block's parity, ``design.C_HALF`` bytes apart; a row
 block 1 KB), or fp32 of a 64-channel pass: [h 2][band][rb 2][block 4][cb 2][64] (h: the token half, its band pairs, a
 row block 2 KB), as the MAC's 48 x 128 tile (a block of h 1 is the block of the band pair's second band). The MAC's
@@ -94,7 +101,7 @@ _H = CMD.common
 C_KIND = _H.word("C_KIND", at=0)
 K_NOP, K_GEMM, K_ATTN, K_QKV, K_GEMMF, K_SITU = _H.values("K_NOP K_GEMM K_ATTN K_QKV K_GEMMF K_SITU", of="kind",
                                                            start=1)
-(K_CONV,) = _H.values("K_CONV", of="kind", start=8)  # (7: a page's first word, ``paging.header``)
+K_CONV, K_GNA = _H.values("K_CONV K_GNA", of="kind", start=8)  # (7: a page's first word, ``paging.header``)
 GEMM = CMD.kind("gemm")
 (C_NBR, C_KPO, C_NPASS, C_NKT, C_OUT, C_F32, C_JUNK0, C_JUNK, C_HDR, C_NORM, C_BIAS, C_NBW, C_NKB, C_PART,
  C_NBRLO, C_NKR, C_INVN) = GEMM.words("C_NBR C_KPO C_NPASS C_NKT C_OUT C_F32 C_JUNK0 C_JUNK C_HDR C_NORM C_BIAS C_NBW "
@@ -115,8 +122,11 @@ N_JUNK = NOP.word("N_JUNK", at=1)
 CONV = CMD.kind("conv")
 (V_NKC, V_NRT, V_NCT, V_NPASS, V_BS0, V_NX, V_RES, V_NTC, V_R, V_G, V_J, V_LG, V_Q, V_REM, V_H, V_HALO,
  V_ST) = CONV.words("V_NKC V_NRT V_NCT V_NPASS V_BS0 V_NX V_RES V_NTC V_R V_G V_J V_LG V_Q V_REM V_H V_HALO V_ST", at=1)
+GNA = CMD.kind("gna", extends=(CONV,))
+G_NST, G_GS, G_INVN, G_EPS, G_SILU = GNA.words("G_NST G_GS G_INVN G_EPS G_SILU")
 # (the page whose entry ``{P}_ext_<name>`` runs a command kind)
-PAGES = {K_GEMM: "gemm", K_GEMMF: "gemmf", K_QKV: "qkv", K_SITU: "situ", K_ATTN: "attn", K_CONV: "conv"}
+PAGES = {K_GEMM: "gemm", K_GEMMF: "gemmf", K_QKV: "qkv", K_SITU: "situ", K_ATTN: "attn", K_CONV: "conv",
+         K_GNA: "gna"}
 ATT_T = 8  # (K_ATTN raises a pair's references where a vexp2(S - m) reaches 2^ATT_T: chord2's P is accurate to 3.6%
 # for |S - m| <= 8, ``kmath.exponent``, and few scores pass the references, so MOSS-Image's attention outputs are as
 # accurate as with a threshold of 2 (1.2%); a raise (~1200 cycles, which the other cores of its key blocks wait for)
@@ -128,7 +138,7 @@ WS_COL = CMD_WORDS + VEC_WORDS  # (the workspace word holding the core's column:
 
 def consts() -> dict[str, int]:
     """The command words and values the core's kernels take."""
-    return CMD.consts(GEMM, ATTN, NOP, CONV)
+    return CMD.consts(GEMM, ATTN, NOP, CONV, GNA)
 
 
 P = kernel_prefix("dit")  # (the kernels' names: ``kernel_source``)
@@ -154,7 +164,7 @@ def source(*, win: str = "") -> str:
     from . import design as d
     assert win in ("",) + WINS, win
     macb, macf, macc = _macs()
-    assert paging.header() not in (K_NOP, K_GEMM, K_ATTN, K_QKV, K_GEMMF, K_SITU, K_CONV), \
+    assert paging.header() not in (K_NOP, K_GEMM, K_ATTN, K_QKV, K_GEMMF, K_SITU, K_CONV, K_GNA), \
         "a command kind reads as a page"
     return _SRC.render(p=P, macb=macb, macf=macf, macc=macc, win=win, CMD_WORDS=CMD_WORDS, VEC_WORDS=VEC_WORDS, Q=d.Q,
                        pager=paging.source(P, wake=d.L_WAKE, send=d.L_SEND, nslots=4), header=paging.header(),

@@ -1316,6 +1316,146 @@ __attribute__((noinline, minsize)) void {{ p }}_conv({{ p }}_st &s, int32_t *cb,
   }
 }
 
+// -- group norms (``K_GNA``: the module docstring)
+{% set gsilu = km.act(km.SILU, table_arg=True) %}
+{{ gsilu.src }}
+
+// a GN apply's C regions (floats from cb; region 1 HF further): at 0 of each the SiLU table (``kmath.act``'s two
+// copies); at GZ z (region 0) and y (region 1), bf16 [band 4][k-step 4][half 2][64] of an output chunk; in region 1 at
+// GD the diagonal panels of a ([k-step 12] 192 B apart: hi = bfp16(a), lo = bfp16(a - hi)), at GS the statistics
+// ([96] sums, [96] sums of squares, then gn_ab's [96] means, [96] variances; 32 lanes read past each)
+constexpr int {{ p }}_GZ = 512, {{ p }}_GD = 1536, {{ p }}_GS = 2112;
+
+// per channel a = gamma / sqrt(var + eps), b = beta - mean a (in place of gamma, beta) from the statistics' sums st
+// ([96] sums, [96] sums of squares) over groups of gs channels (invn = 1 / (gs N)); the mean and variance per channel
+// at st + 192, st + 288. All in vector lanes (the scalar unit's floats are soft-float calls): a group's sums by a
+// masked reduce over the 32 lanes from its 16-aligned start
+__attribute__((noinline)) void {{ p }}_gn_ab(float *__restrict gam, float *__restrict bet, float *__restrict st, int gs,
+                                           float invn, float eps) {
+  float *m = st + 192, *v = st + 288;
+  const aie::vector<float, 16> vn = aie::broadcast<float, 16>(invn);
+  for (int c0 = 0; c0 < 96; c0 += gs) {
+    const int b = c0 & ~15;
+    const aie::mask<32> mk = aie::mask<32>::from_uint32(((1u << gs) - 1) << (c0 & 15));
+    const aie::vector<float, 32> z = aie::zeros<float, 32>();
+    const float s1 = aie::reduce_add(aie::select(z, aie::load_v<32>(st + b), mk));
+    const float s2 = aie::reduce_add(aie::select(z, aie::load_v<32>(st + 96 + b), mk));
+    const aie::vector<float, 16> mu = al::mulff<16>(aie::broadcast<float, 16>(s1), vn);
+    const aie::vector<float, 16> var = aie::max(aie::sub(al::mulff<16>(aie::broadcast<float, 16>(s2), vn), al::mulff<16>(mu, mu)), 0.0f);
+    aie::store_v(m + b, aie::select(aie::load_v<32>(m + b), aie::concat(mu, mu), mk));
+    aie::store_v(v + b, aie::select(aie::load_v<32>(v + b), aie::concat(var, var), mk));
+  }
+  for (int c = 0; c < 96; c += 16) {
+    const aie::vector<float, 16> a = al::mulff<16>(aie::load_v<16>(gam + c), al::inv_rms<16>(aie::load_v<16>(v + c), 1.0f, eps));
+    aie::store_v(gam + c, a);
+    aie::store_v(bet + c, aie::sub(aie::load_v<16>(bet + c), al::mulff<16>(aie::load_v<16>(m + c), a)));
+  }
+}
+
+// a's diagonal panels at dp: per k-step (192 B apart) hi = bfp16(diag a), lo = bfp16(diag a - hi)
+__attribute__((noinline)) void {{ p }}_gn_diag(const float *__restrict gam, int8_t *__restrict dp) {
+  aie::set_rounding(aie::rounding_mode::conv_even);
+  const aie::mask<64> d = aie::mask<64>::from_uint32(0x08040201u, 0x80402010u);  // (lanes 9 t: row t, column t)
+  const al::BV I = {{ p }}_eye();
+  for (int k = 0; k < 12; k++) {
+    const aie::vector<float, 64> av = aie::select(aie::zeros<float, 64>(), aie::load_v<8>(gam + 8 * k).template grow_replicate<64>(), d);
+    const al::BV hi = aie::accum<accfloat, 64>(av).template to_vector<bfp16ebs8>();
+    al::MM8 h;
+    h.mul(I, aie::op_transpose(hi));
+    const al::BV lo = aie::accum<accfloat, 64>(aie::sub(av, h.template to_vector<float>())).template to_vector<bfp16ebs8>();
+    aie::block_vector_output_buffer_stream<bfp16ebs8, 64> out((bfp16ebs8 *)(dp + 192 * k));
+    out << hi;
+    out << lo;
+  }
+}
+
+// an A object ([band 4][k-step 12][half 2]) -> z = x a + b (on the MMUL: x times a's two diagonal panels, b the
+// accumulator's start), silu(z) (``silu``), the tokens past band i's nl[i] valid lanes zeroed, as 3 output chunks
+// [band 4][k-step 4][half 2] (chunk k: k-steps 4 k ..)
+__attribute__((noinline)) void {{ p }}_gn_obj({{ p }}_st &s, const int32_t *__restrict a, const float *__restrict bet,
+                                            const int8_t *__restrict dp, bfloat16 *__restrict z,
+                                            bfloat16 *__restrict y, const uint32_t *__restrict tab_ab,
+                                            const uint32_t *__restrict tab_cd, const int *nl, int silu) {
+  aie::set_rounding(aie::rounding_mode::conv_even);
+  aie::mask<64> mk[8];
+  for (int i = 0; i < 4; i++) {
+    mk[2 * i] = {{ p }}_lanes8(nl[i]);
+    mk[2 * i + 1] = {{ p }}_lanes8(nl[i] - 8);
+  }
+  for (int k = 0; k < 3; k++) {
+    for (int i = 0; i < 4; i++) {
+      al::BInR<aie_dm_resource::a> in((const bfp16ebs8 *)((const int8_t *)a + 1728 * i + 576 * k));
+      for (int n = 0; n < 8; n++) {  // (block n: k-step 4 k + n / 2, half n % 2; one loop: a nest of u, hf miscompiles)
+        const int kap = 4 * k + (n >> 1);
+        al::BInR<aie_dm_resource::b> d((const bfp16ebs8 *)(dp + 192 * kap));
+        const al::BV dh = d.pop(), dl = d.pop();
+        al::MM8 m((aie::accum<accfloat, 64>(aie::load_v<8>(bet + 8 * kap).template grow_replicate<64>())));
+        const al::BV x = in.pop();
+        m.mac(x, aie::op_transpose(dh));
+        m.mac(x, aie::op_transpose(dl));
+        aie::store_v(z + 64 * (8 * i + n), m.template to_vector<bfloat16>());
+      }
+    }
+    if (silu) {{ gsilu }}<2048>(z, y, tab_ab, tab_cd);
+    const bfloat16 *src = silu ? y : z;
+    int32_t *o = {{ p }}_take_o(s);
+    aie::block_vector_output_buffer_stream<bfp16ebs8, 64> out((bfp16ebs8 *)o);
+    for (int i = 0; i < 4; i++)
+      for (int n = 0; n < 8; n++) {
+        const aie::vector<bfloat16, 64> v = aie::select(aie::zeros<bfloat16, 64>(), aie::load_v<64>(src + 64 * (8 * i + n)), mk[2 * i + (n & 1)]);
+        out << aie::accum<accfloat, 64>(v).template to_vector<bfp16ebs8>();
+      }
+    {{ p }}_give_o(s, o);
+  }
+}
+
+// a GN apply command (``gna``): its header slot (gamma, beta of the slice's channels, the SiLU table), G_NST slots of
+// the statistics (4 chunks each: a convolution's, ``conv.Conv.issue``), then per strip (as a 1 x 1 convolution's) an A
+// object of the slice's channels -> its 3 output chunks
+__attribute__((noinline, minsize)) void {{ p }}_gna({{ p }}_st &s, int32_t *cb, int32_t *ws) {
+  const int ntc = ws[{{ V_NTC }}], nr = ws[{{ V_R }}], g = ws[{{ V_G }}], j = ws[{{ V_J }}], lg = ws[{{ V_LG }}];
+  const int q = ws[{{ V_Q }}], rem = ws[{{ V_REM }}], h = ws[{{ V_H }}], nst = ws[{{ G_NST }}], gs = ws[{{ G_GS }}];
+  const int silu = ws[{{ G_SILU }}], col = ws[{{ WS_COL }}];
+  const float invn = ((const float *)ws)[{{ G_INVN }}], eps = ((const float *)ws)[{{ G_EPS }}];
+  float *c = (float *)cb;
+  float *gam = (float *)(ws + {{ CMD_WORDS }}), *bet = gam + 96, *st = c + {{ p }}_HF + {{ p }}_GS;
+  int8_t *dp = (int8_t *)(c + {{ p }}_HF + {{ p }}_GD);
+  bfloat16 *z = (bfloat16 *)(c + {{ p }}_GZ), *y = (bfloat16 *)(c + {{ p }}_HF + {{ p }}_GZ);
+  {
+    int32_t *b = {{ p }}_take_b(s);
+    {{ p }}_copy8(b, ws + {{ CMD_WORDS }}, 192);
+    {{ p }}_copy8(b + 192, (int32_t *)c, 400);
+    {{ p }}_copy8(b + 192, (int32_t *)(c + {{ p }}_HF), 400);
+    {{ p }}_give_b(s, b);
+  }
+  for (int i = 0; i < 192; i += 16) aie::store_v(st + i, aie::zeros<float, 16>());
+  for (int n = 0; n < nst; n++) {
+    const float *b = (const float *){{ p }}_take_b(s);
+    for (int r = 0; r < 4; r++)
+      for (int i = 0; i < 192; i += 16)
+        aie::store_v(st + i, aie::add(aie::load_v<16>(st + i), aie::load_v<16>(b + {{ OCH // 4 }} * r + i)));
+    {{ p }}_give_b(s, (int32_t *)b);
+  }
+  {{ p }}_gn_ab(gam, bet, st, gs, invn, eps);
+  {{ p }}_gn_diag(gam, dp);
+  for (int tc = 0; tc < ntc; tc++) {
+    const int t0 = tc * g + 4 * j;
+    int nlg[4];
+    for (int i = 0; i < 4; i++) {
+      const int gi = t0 + i;
+      nlg[i] = gi < lg ? (q + (gi < rem) > 16 ? 16 : q + (gi < rem)) : 0;
+    }
+    for (int yy = 0; yy < nr; yy++) {
+      const int yr = col * nr + yy;
+      int nl[4];
+      for (int i = 0; i < 4; i++) nl[i] = yr < h ? nlg[i] : 0;
+      int32_t *a = {{ p }}_take_a(s);
+      {{ p }}_gn_obj(s, a, bet, dp, z, y, (const uint32_t *)c, (const uint32_t *)(c + {{ p }}_HF), nl, silu);
+      {{ p }}_give_a(s, a);
+    }
+  }
+}
+
 // the cores' main loop (resident): commands from the B stream, a NOP's junk A objects here, the other kinds by their
 // page's entry (ext[1], ``core.PAGES``); a page (its first word the packets' header: ``paging``) into program memory
 __attribute__((noinline, minsize)) void {{ p }}_run(int32_t *ab, int32_t *o0, int32_t *o1, int32_t *cb, int32_t *ws,
@@ -1364,6 +1504,10 @@ __attribute__((noinline, minsize)) void {{ p }}_ext_attn({{ p }}_st &s, int32_t 
 
 __attribute__((noinline, minsize)) void {{ p }}_ext_conv({{ p }}_st &s, int32_t *cb, int32_t *ws, float *) {
   {{ p }}_conv(s, cb, ws);
+}
+
+__attribute__((noinline, minsize)) void {{ p }}_ext_gna({{ p }}_st &s, int32_t *cb, int32_t *ws, float *) {
+  {{ p }}_gna(s, cb, ws);
 }
 
 extern "C" {
