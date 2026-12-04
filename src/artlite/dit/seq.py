@@ -123,6 +123,12 @@ class DitSeq:
         self._mem_user: list[list[tuple | None]] = [[None] * txn.MEM_BDS for _ in range(COLS)]  # (queue key, push)
         self._lru = [[-1] * txn.MEM_BDS for _ in range(COLS)]
         self._tick = 0
+        # (memtile BDs' Iteration_Current: the DMA advances it at each load of the BD, a write sets it. Per BD its
+        # value; per channel and iteration (step, count) the loads since the segments last changed, where a task of
+        # that iteration starts: so a fill and the sends of its segments stay in step whether their BDs are reused
+        # or rewritten)
+        self._mem_phase = [[0] * txn.MEM_BDS for _ in range(COLS)]
+        self._iters: dict[tuple, int] = collections.Counter()
         self._shim_user: dict[tuple[int, int], tuple] = {}  # (col, shim BD) -> (queue key, push)
         self._shim_turn: dict[tuple, int] = collections.defaultdict(int)
         self.flows: dict[tuple, int] = collections.Counter()  # (side, col, dir, ch) -> bytes; core sides: ("core",
@@ -214,24 +220,25 @@ class DitSeq:
         return key, q.n - 1
 
     # -- memtile
-    def _mem_bds(self, col: int, ch: int, task: Task) -> list[int]:
+    def _mem_bds(self, col: int, ch: int, task: Task, phases: list[int]) -> list[int]:
         """The BD ids of a task's chain on memtile channel number ``ch``, from its tail: a pool BD that holds a BD's
-        words (its link included) is reused, else the least recently used one is rewritten (its last task complete)."""
-        held, users, lru = self._mem_held[col], self._mem_user[col], self._lru[col]
+        words (its link included) at the iteration step the BD starts at (``phases``) is reused, else the least recently
+        used one is rewritten (its last task complete) with that step."""
+        held, users, lru, phase = self._mem_held[col], self._mem_user[col], self._lru[col], self._mem_phase[col]
         pool = D.POOLS[ch]
         if len(task.chain) > len(pool):
             raise HardwareLimitError(f"memtile channel {ch}: a chain of {len(task.chain)} BDs, a pool of {len(pool)}")
         ids: list[int] = []
         nxt = None
-        for bd in reversed(task.chain):
+        for bd, ph in zip(reversed(task.chain), reversed(phases), strict=True):
             w = self._words(bd, nxt)
-            b = next((b for b in pool if held[b] == w and b not in ids), None)
+            b = next((b for b in pool if held[b] == w and phase[b] == ph and b not in ids), None)
             if b is None:
                 b = min((b for b in pool if b not in ids), key=lru.__getitem__)
                 if users[b] is not None:
                     self._wait(*users[b])
-                self.t.mem_bd(col, b, w)
-                held[b] = w
+                self.t.mem_bd(col, b, [*w[:6], w[6] | ph << txn.MEM_ITER_CURRENT, *w[7:]] if ph else w)
+                held[b], phase[b] = w, ph
             ids.insert(0, b)
             nxt = b
         for b in ids:
@@ -251,7 +258,8 @@ class DitSeq:
         return txn.mem_bd_words(**kw, next_bd=nxt)
 
     def mem(self, col: int, d: int, ch: int, task: Task) -> None:
-        """Push a memtile task."""
+        """Push a memtile task: its BDs with an iteration start where the channel's tasks of that iteration left it
+        since the segments last changed (step 0 after a change)."""
         if not 1 <= task.repeat <= 256:
             raise HardwareLimitError(f"memtile task repeat {task.repeat}: 1 .. 256")
         key = (1, col, d, ch)
@@ -263,11 +271,18 @@ class DitSeq:
             if bd.get("release") is not None:
                 self.locks[col, bd["release"][0]] += bd["release"][1] * task.repeat
         self._slot(key)
-        ids = self._mem_bds(col, ch, task)
+        its = [(key, *bd["iteration"]) if bd.get("iteration") and bd["iteration"][1] > 1 else None for bd in task.chain]
+        phases = [self._iters[it] % it[2] if it else 0 for it in its]
+        ids = self._mem_bds(col, ch, task, phases)
         self.t.mem_push(col, d, ch, ids[0], repeat=task.repeat)
         ref = self._pushed(key)
         for b in ids:
             self._mem_user[col][b] = ref
+        for b, it, ph in zip(ids, its, phases, strict=True):
+            if it:
+                self._mem_phase[col][b] = (ph + task.repeat) % it[2]
+        for it in set(its) - {None}:
+            self._iters[it] += task.repeat
 
     # -- shim
     def shim(self, col: int, d: int, ch: int, task: ShimTask) -> None:
@@ -341,6 +356,7 @@ class DitSeq:
                     self._poll(key, IDLE)
                 self.t.lock_set(c, 1, D.L_FREE + r, g)
         self.seg = (g, words)
+        self._iters.clear()  # (every send complete: the next tasks start their iterations at step 0)
 
     def gate(self, col: int, g: int) -> None:
         """The column's gate for a strip of g segments (MM2S 5, a word a BD, looped back): per segment the four rows'

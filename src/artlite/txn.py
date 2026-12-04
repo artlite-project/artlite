@@ -70,6 +70,8 @@ MEM_BD0, MEM_S2MM_CTRL, MEM_MM2S_CTRL, MEM_LOCK0 = (MEM_TILE.bds[0], MEM_TILE.dm
                                                     MEM_TILE.locks[0])
 MEM_WEST, MEM_OWN, MEM_EAST = 0, 0x20000, 0x40000  # word-address bases of the three memories a BD can reach
 MEM_BDS, MEM_CONTROLLER_ID = 48, 26
+MEM_ITER_CURRENT = 23  # a memory-tile BD's word 6: Iteration_Current's bits from here (28:23; the DMA advances it at
+# each load of the BD, a write sets it)
 CORE_LOCK0 = CORE_TILE.locks[0]  # a core tile's lock values (16 B apart)
 
 # shim BD words 3 .. 7 that no dimension, iteration or lock changes (words 0 .. 2: length, address, packet header)

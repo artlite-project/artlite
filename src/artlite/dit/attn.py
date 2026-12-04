@@ -132,7 +132,7 @@ class Attn:
             for r in range(ROWS):
                 s.core(c, r, a=2 * E, b=1 + E * self.nkb, o=QB * E)
         # (the memtile: per execution a fill of the segment (index mod 2), each row's Q from it and a junk object; in
-        # runs of at most 256, even but the last: a run's iteration index restarts at segment 0)
+        # runs of at most 256, each starting at the segment the last one left: ``seq.DitSeq.mem``)
         runs = [(e0, min(256, E - e0)) for e0 in range(0, E, 256)]
         seg = {"addr": 0, "nwords": SEG // 4, "iteration": (SEG // 4, 2)}
         for c in range(COLS):
