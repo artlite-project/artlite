@@ -14,6 +14,7 @@ from ..overlay import OverlayDevice, Transaction
 from ..vision.images import ImageStore
 from ..vision.weights.jobs import job_arrays, pack_arrays
 from . import attn as A
+from . import conv as C
 from . import core as K
 from . import design as D
 from . import gemm as G
@@ -60,6 +61,25 @@ class DitDevice(ImageStore):
         for role in (0, 1):
             self.write(name, a.command(role), role * D.Q)
         return {role: self.address(name, role * D.Q) for role in (0, 1)}
+
+    def conv_commands(self, name: str, c: C.Conv, bias: np.ndarray | None) -> tuple[list[int], list[int]]:
+        """The convolution's command and header slots per core row (``conv.Conv.command`` / ``header``) in image
+        ``name``: their device addresses."""
+        self.alloc(name, 2 * ROWS * D.Q)
+        for r in range(ROWS):
+            self.write(name, c.command(r), 2 * r * D.Q)
+            self.write(name, c.header(r, bias), (2 * r + 1) * D.Q)
+        return ([self.address(name, 2 * r * D.Q) for r in range(ROWS)],
+                [self.address(name, (2 * r + 1) * D.Q) for r in range(ROWS)])
+
+    def conv_weights(self, name: str, c: C.Conv, w: object, *, wx: object = None, threads: int = 0) -> list[int]:
+        """W (cout, cin, k, k) (and the shortcut's Wx) packed into the slices' weight images ``name``_i: their device
+        addresses."""
+        for i in range(c.s):
+            self.alloc(f"{name}_{i}", c.w_bytes())
+        jobs = c.jobs(w, [(f"{name}_{i}", 0) for i in range(c.s)], wx=wx)
+        pack_arrays(job_arrays(jobs, self.span), self.dev.view, threads=threads)
+        return [self.address(f"{name}_{i}") for i in range(c.s)]
 
     def weights(self, name: str, g: G.Gemm, w: object, *, threads: int = 0) -> list[int]:
         """W (N, K) packed into the core rows' weight images ``name``_r (headers zero): their device addresses."""
@@ -154,6 +174,12 @@ class Dispatch:
     def attn(self, a: A.Attn, **addrs: object) -> None:
         self._page(K.K_ATTN)
         a.issue(self.s, par=self.par, **addrs)
+
+    def conv(self, c: C.Conv, **addrs: object) -> None:
+        self._page(K.K_CONV)
+        c.issue(self.s, **addrs)
+        na, nb = c.ab()
+        self.par[0] = (self.par[0] + na - nb) % 2
 
     def words(self) -> np.ndarray:
         """The transaction's words (``seq.DitSeq.finish``), after the closing NOPs."""

@@ -1,5 +1,6 @@
 {{ macb }}
 {{ macf }}
+{{ macc }}
 {% set situ_f = km.situ(64, beta=4.0, linear_beta=SITU_LB, prec="bf16") %}
 {{ situ_f.src }}
 
@@ -1112,6 +1113,209 @@ __attribute__((noinline, minsize)) void {{ p }}_attn({{ p }}_st &s, int32_t *cb,
 
 {{ pager }}
 
+// -- convolutions (``K_CONV``: ``conv``). The C tile fp32 64 x 96: block (band i, 16-channel block jb) at (jb & 1) HF
+// + 768 i + 256 (jb >> 1) elements, its sub-blocks [token 8][channel 8] acc = 2 hf + cb at + 64 acc (tokens 8 hf ..,
+// channels 16 jb + 8 cb ..): the panel (band i, k-step kappa, half hf) of an object is the sub-block (i, kappa / 2, 2 hf +
+// kappa % 2)
+inline __attribute__((always_inline)) constexpr int {{ p }}_cvo(int i, int kap, int hf) {
+  return ((kap >> 1) & 1) * {{ p }}_HF + 768 * i + 256 * (kap >> 2) + 128 * hf + 64 * (kap & 1);
+}
+
+// C := the bias (fp32 [96]) of every token
+__attribute__((noinline)) void {{ p }}_cv_init(float *__restrict c, const float *__restrict bias) {
+  for (int k = 0; k < 12; k++) {  // (k = 2 jb + cb: channels 8 k ..)
+    const aie::vector<float, 64> v = aie::load_v<8>(bias + 8 * k).template grow_replicate<64>();
+    float *p = c + {{ p }}_cvo(0, k, 0);
+    AIE_LOOP_MIN_ITERATION_COUNT(4)
+    for (int i = 0; i < 4; i++) {
+      aie::store_v(p, v);
+      aie::store_v(p + 128, v);
+      p += 768;
+    }
+  }
+}
+
+// a k-tile of the 4 bands from a (an A object's band: [band][k-step 8][half 2]) and b (a B slot: [block 6][k-step 8]
+// [half 2]) into C (blocks band-major; A rewinds a band per block, B 6 blocks per band). Not inlined: in the
+// command's loop nest the MAC loop does not pipeline (II 67 instead of 40)
+__attribute__((noinline)) void {{ p }}_cv_kt(const int32_t *__restrict a, const int32_t *__restrict b,
+                                                    float *__restrict c) {
+  dims_3d_t patA(5, -1152, 3, 0, 0), patB(5, 0, 3, -6912, -6912);
+  dims_3d_t patL(1, {{ p }}_HF, 2, 256 - {{ p }}_HF, 256 - {{ p }}_HF), patS = patL;
+  {{ p }}_macc<64, 96>((const bfp16ebs8 *)a, b, (const float __aie_dm_resource_c *)c, (float __aie_dm_resource_c *)c,
+                     4, patA, patB, patL, patS);
+}
+
+// an A object's band (8 k-steps of 144 B: [half 2][token 8][9 B]) one token down (token t <- t - 1, token 0 zero: the
+// left edge, group lg - 1's lanes one lane down): its 1152 B 9 bytes up, then each k-step's first block zeroed
+__attribute__((noinline)) void {{ p }}_cv_down(int8_t *__restrict p) {
+  for (int v = 17; v >= 0; v--) {
+    const aie::vector<int8_t, 64> cur = aie::load_v<64>(p + 64 * v);
+    const aie::vector<int8_t, 64> prv = v ? aie::load_v<64>(p + 64 * (v - 1)) : aie::zeros<int8_t, 64>();
+    aie::store_v(p + 64 * v, aie::shuffle_up_fill(cur, prv, 9));
+  }
+  for (int m = 0; m < 8; m++) {
+    int32_t *w = (int32_t *)(p + 144 * m);
+    w[0] = 0;
+    w[1] = 0;
+    p[144 * m + 8] = 0;
+  }
+}
+
+// ... one token up (token t <- t + 1, token 15 zero: the right edge, group 0's lanes one lane up)
+__attribute__((noinline)) void {{ p }}_cv_up(int8_t *__restrict p) {
+  for (int v = 0; v < 18; v++) {
+    const aie::vector<int8_t, 64> cur = aie::load_v<64>(p + 64 * v);
+    const aie::vector<int8_t, 64> nxt = v < 17 ? aie::load_v<64>(p + 64 * (v + 1)) : aie::zeros<int8_t, 64>();
+    aie::store_v(p + 64 * v, aie::shuffle_down_fill(cur, nxt, 9));
+  }
+  for (int m = 0; m < 8; m++) {
+    int32_t *w = (int32_t *)(p + 144 * m);
+    w[34] = 0;
+    w[35] = 0;
+  }
+}
+
+// the identity as a bfp16 panel, from registers (a page holds no data: al::eye's table is the resident code's)
+inline __attribute__((always_inline)) al::BV {{ p }}_eye() {
+  const aie::mask<64> d = aie::mask<64>::from_uint32(0x08040201u, 0x80402010u);  // (lanes 9 i)
+  const aie::vector<float, 64> v = aie::select(aie::zeros<float, 64>(), aie::broadcast<float, 64>(1.0f), d);
+  return aie::accum<accfloat, 64>(v).template to_vector<bfp16ebs8>();
+}
+
+// C += a residual object ([band 4][k-step 12][half 2]) exactly (a panel times the identity on the MMUL)
+__attribute__((noinline)) void {{ p }}_cv_res(float *__restrict c, const int32_t *__restrict a) {
+  al::BIn<> in((const bfp16ebs8 *)a);
+  const al::BV I = {{ p }}_eye();
+  for (int i = 0; i < 4; i++)
+    for (int kap = 0; kap < 12; kap++)
+      for (int hf = 0; hf < 2; hf++) {
+        float *q = c + {{ p }}_cvo(i, kap, hf);
+        al::MM8 m((aie::accum<accfloat, 64>(aie::load_v<64>(q))));
+        m.mac(in.pop(), aie::op_transpose(I));
+        aie::store_v(q, m.template to_vector<float>());
+      }
+}
+
+// the first 8 n lanes of 64
+inline __attribute__((always_inline)) aie::mask<64> {{ p }}_lanes8(int n) {
+  const int b = 8 * (n < 0 ? 0 : n > 8 ? 8 : n);
+  const unsigned lo = b >= 32 ? ~0u : (1u << b) - 1, hi = b >= 64 ? ~0u : b > 32 ? (1u << (b - 32)) - 1 : 0u;
+  return aie::mask<64>::from_uint32(lo, hi);
+}
+
+// 64 lanes [8 tokens][8 ch] -> per channel the sum over the tokens
+inline __attribute__((always_inline)) aie::vector<float, 8> {{ p }}_cv_chsum(aie::vector<float, 64> v) {
+  const aie::vector<float, 32> h = aie::add(v.template extract<32>(0), v.template extract<32>(1));
+  const aie::vector<float, 16> q = aie::add(h.template extract<16>(0), h.template extract<16>(1));
+  return aie::add(q.template extract<8>(0), q.template extract<8>(1));
+}
+
+// the tokens past band i's nl[i] valid lanes zeroed; the statistics st (fp32 [96] sums, [96] sums of bf16 squares)
+// += C's; then 3 output chunks [band 4][k-step 4][half 2] (chunk k: k-steps 4 k ..)
+__attribute__((noinline)) void {{ p }}_cv_out({{ p }}_st &s, float *__restrict c, const int *nl, float *__restrict st) {
+  aie::set_rounding(aie::rounding_mode::conv_even);
+  aie::mask<64> mk[8];
+  for (int i = 0; i < 4; i++) {
+    mk[2 * i] = {{ p }}_lanes8(nl[i]);
+    mk[2 * i + 1] = {{ p }}_lanes8(nl[i] - 8);
+  }
+  const aie::vector<float, 64> z = aie::zeros<float, 64>();
+  for (int kap = 0; kap < 12; kap++) {
+    aie::accum<accfloat, 64> sa = aie::zeros<accfloat, 64>(), qa = aie::zeros<accfloat, 64>();
+    for (int i = 0; i < 4; i++)
+      for (int hf = 0; hf < 2; hf++) {
+        float *q = c + {{ p }}_cvo(i, kap, hf);
+        const aie::vector<float, 64> v = aie::select(z, aie::load_v<64>(q), mk[2 * i + hf]);
+        aie::store_v(q, v);
+        sa = aie::add(sa, v);
+        const aie::vector<bfloat16, 64> vb = aie::accum<accfloat, 64>(v).template to_vector<bfloat16>();
+        qa = aie::mac(qa, vb, vb);
+      }
+    aie::store_v(st + 8 * kap, aie::add(aie::load_v<8>(st + 8 * kap), {{ p }}_cv_chsum(sa.template to_vector<float>())));
+    aie::store_v(st + 96 + 8 * kap, aie::add(aie::load_v<8>(st + 96 + 8 * kap), {{ p }}_cv_chsum(qa.template to_vector<float>())));
+  }
+  for (int k = 0; k < 3; k++) {
+    int32_t *o = {{ p }}_take_o(s);
+    aie::block_vector_output_buffer_stream<bfp16ebs8, 64> out((bfp16ebs8 *)o);
+    for (int i = 0; i < 4; i++)
+      for (int u = 0; u < 4; u++) {
+        const float *q = c + {{ p }}_cvo(i, 4 * k + u, 0);
+        out << aie::accum<accfloat, 64>(aie::load_v<64>(q)).template to_vector<bfp16ebs8>();
+        out << aie::accum<accfloat, 64>(aie::load_v<64>(q + 128)).template to_vector<bfp16ebs8>();
+      }
+    {{ p }}_give_o(s, o);
+  }
+}
+
+// a convolution command (``conv``): its header slot (the bias), then per strip (strip columns, then the column's rows)
+// and pass: C := the bias; per row tap and 64-channel chunk an A object (its edge bands shifted), a k-tile per column
+// tap; the shortcut's objects (a k-tile each); the residual's; the epilogue. The statistics (after the bias in the
+// workspace) zeroed / written by the flags of V_ST
+__attribute__((noinline, minsize)) void {{ p }}_conv({{ p }}_st &s, int32_t *cb, int32_t *ws) {
+  const int nkc = ws[{{ V_NKC }}], nrt = ws[{{ V_NRT }}], nct = ws[{{ V_NCT }}], npass = ws[{{ V_NPASS }}];
+  const int bs0 = ws[{{ V_BS0 }}], nx = ws[{{ V_NX }}], res = ws[{{ V_RES }}], ntc = ws[{{ V_NTC }}];
+  const int nr = ws[{{ V_R }}], g = ws[{{ V_G }}], j = ws[{{ V_J }}], lg = ws[{{ V_LG }}], q = ws[{{ V_Q }}];
+  const int rem = ws[{{ V_REM }}], h = ws[{{ V_H }}], halo = ws[{{ V_HALO }}], stf = ws[{{ V_ST }}];
+  const int col = ws[{{ WS_COL }}];
+  float *c = (float *)cb;
+  float *bias = (float *)(ws + {{ CMD_WORDS }}), *st = bias + 96;
+  {
+    int32_t *b = {{ p }}_take_b(s);
+    {{ p }}_copy8(b, ws + {{ CMD_WORDS }}, 96);
+    {{ p }}_give_b(s, b);
+  }
+  if (stf & 1)
+    for (int i = 0; i < 192; i += 16) aie::store_v(st + i, aie::zeros<float, 16>());
+  for (int tc = 0; tc < ntc; tc++) {
+    const int t0 = tc * g + 4 * j;  // (the tile's first group)
+    const int lsh = halo && t0 == 0, rb = halo ? lg - t0 + 1 : -1;  // (the edge bands: left 0, right rb)
+    int nlg[4];
+    for (int i = 0; i < 4; i++) {
+      const int gi = t0 + i;
+      nlg[i] = gi < lg ? (q + (gi < rem) > 16 ? 16 : q + (gi < rem)) : 0;
+    }
+    for (int yy = 0; yy < nr; yy++) {
+      const int y = col * nr + yy;
+      int nl[4];
+      for (int i = 0; i < 4; i++) nl[i] = y < h ? nlg[i] : 0;
+      for (int p = 0; p < npass; p++) {
+        {{ p }}_cv_init(c, bias);
+        for (int rt = 0; rt < nrt; rt++)
+          for (int kc = 0; kc < nkc; kc++) {
+            int32_t *a = {{ p }}_take_a(s);
+            if (lsh) {{ p }}_cv_down((int8_t *)a);
+            if (rb > 0 && rb < 6) {{ p }}_cv_up((int8_t *)(a + 288 * rb));
+            for (int ct = 0; ct < nct; ct++) {
+              int32_t *b = {{ p }}_take_b(s);
+              {{ p }}_cv_kt(a + 288 * (bs0 + p + ct), b, c);
+              {{ p }}_give_b(s, b);
+            }
+            {{ p }}_give_a(s, a);
+          }
+        if (p == 0)
+          for (int x = 0; x < nx; x++) {
+            int32_t *a = {{ p }}_take_a(s), *b = {{ p }}_take_b(s);
+            {{ p }}_cv_kt(a, b, c);
+            {{ p }}_give_b(s, b);
+            {{ p }}_give_a(s, a);
+          }
+        if (res) {
+          int32_t *a = {{ p }}_take_a(s);
+          {{ p }}_cv_res(c, a);
+          {{ p }}_give_a(s, a);
+        }
+        {{ p }}_cv_out(s, c, nl, st);
+      }
+    }
+  }
+  if (stf & 2) {
+    int32_t *o = {{ p }}_take_o(s);
+    {{ p }}_copy8((const int32_t *)st, o, 192);
+    {{ p }}_give_o(s, o);
+  }
+}
+
 // the cores' main loop (resident): commands from the B stream, a NOP's junk A objects here, the other kinds by their
 // page's entry (ext[1], ``core.PAGES``); a page (its first word the packets' header: ``paging``) into program memory
 __attribute__((noinline, minsize)) void {{ p }}_run(int32_t *ab, int32_t *o0, int32_t *o1, int32_t *cb, int32_t *ws,
@@ -1156,6 +1360,10 @@ __attribute__((noinline, minsize)) void {{ p }}_ext_situ({{ p }}_st &s, int32_t 
 
 __attribute__((noinline, minsize)) void {{ p }}_ext_attn({{ p }}_st &s, int32_t *cb, int32_t *ws, float *) {
   {{ p }}_attn(s, cb, ws);
+}
+
+__attribute__((noinline, minsize)) void {{ p }}_ext_conv({{ p }}_st &s, int32_t *cb, int32_t *ws, float *) {
+  {{ p }}_conv(s, cb, ws);
 }
 
 extern "C" {

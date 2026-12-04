@@ -65,6 +65,13 @@ A command is one B slot: the header words ``C_*`` (the core copies the first ``C
   m'), exactly, on the MMUL) and P is computed again; l += P's row sums, O += P V. Then per pair an output chunk: O / l
   as bfp16 panels [d-block 16] [row block 2] (the o GEMM's A layout).
 
+- ``K_CONV`` (``conv.Conv``): a convolution's strips; per strip (V_NTC strip columns, the column's V_R rows) and pass
+  (V_NPASS): C (fp32 [band 4 tokens 16][96]) := the bias (the command's header slot), per row tap (V_NRT) and 64-channel
+  chunk (V_NKC) an A object of 6 bands (the edge bands shifted a lane: a row's ends, ``conv``'s levels) and a k-tile
+  (a B slot) per column tap (V_NCT), the shortcut's V_NX objects, the residual (V_RES: C += x exactly, x times the
+  identity on the MMUL); the tokens past the row's pixels zeroed, the per-channel sums and sums of squares (the group
+  norm's statistics, V_ST: zeroed at the start, an output chunk at the end) and three output chunks of P's layout.
+
 The C tile: bf16 [h 2][rb][block 4][cb 2][64] (h: the 16-channel block's parity, ``design.C_HALF`` bytes apart; a row
 block 1 KB), or fp32 of a 64-channel pass: [h 2][band][rb 2][block 4][cb 2][64] (h: the token half, its band pairs, a
 row block 2 KB), as the MAC's 48 x 128 tile (a block of h 1 is the block of the band pair's second band). The MAC's
@@ -87,6 +94,7 @@ _H = CMD.common
 C_KIND = _H.word("C_KIND", at=0)
 K_NOP, K_GEMM, K_ATTN, K_QKV, K_GEMMF, K_SITU = _H.values("K_NOP K_GEMM K_ATTN K_QKV K_GEMMF K_SITU", of="kind",
                                                            start=1)
+(K_CONV,) = _H.values("K_CONV", of="kind", start=8)  # (7: a page's first word, ``paging.header``)
 GEMM = CMD.kind("gemm")
 (C_NBR, C_KPO, C_NPASS, C_NKT, C_OUT, C_F32, C_JUNK0, C_JUNK, C_HDR, C_NORM, C_BIAS, C_NBW, C_NKB, C_PART,
  C_NBRLO, C_NKR, C_INVN) = GEMM.words("C_NBR C_KPO C_NPASS C_NKT C_OUT C_F32 C_JUNK0 C_JUNK C_HDR C_NORM C_BIAS C_NBW "
@@ -104,8 +112,11 @@ A_ROLE, A_NPASS, A_NKB, A_MASKED = ATTN.words("A_ROLE A_NPASS A_NKB A_MASKED", a
 A_MASK = ATTN.block("A_MASK", 32, at=32)
 NOP = CMD.kind("nop")
 N_JUNK = NOP.word("N_JUNK", at=1)
-PAGES = {K_GEMM: "gemm", K_GEMMF: "gemmf", K_QKV: "qkv", K_SITU: "situ", K_ATTN: "attn"}  # (the page whose entry
-# ``{P}_ext_<name>`` runs a command kind)
+CONV = CMD.kind("conv")
+(V_NKC, V_NRT, V_NCT, V_NPASS, V_BS0, V_NX, V_RES, V_NTC, V_R, V_G, V_J, V_LG, V_Q, V_REM, V_H, V_HALO,
+ V_ST) = CONV.words("V_NKC V_NRT V_NCT V_NPASS V_BS0 V_NX V_RES V_NTC V_R V_G V_J V_LG V_Q V_REM V_H V_HALO V_ST", at=1)
+# (the page whose entry ``{P}_ext_<name>`` runs a command kind)
+PAGES = {K_GEMM: "gemm", K_GEMMF: "gemmf", K_QKV: "qkv", K_SITU: "situ", K_ATTN: "attn", K_CONV: "conv"}
 ATT_T = 8  # (K_ATTN raises a pair's references where a vexp2(S - m) reaches 2^ATT_T: chord2's P is accurate to 3.6%
 # for |S - m| <= 8, ``kmath.exponent``, and few scores pass the references, so MOSS-Image's attention outputs are as
 # accurate as with a threshold of 2 (1.2%); a raise (~1200 cycles, which the other cores of its key blocks wait for)
@@ -117,7 +128,7 @@ WS_COL = CMD_WORDS + VEC_WORDS  # (the workspace word holding the core's column:
 
 def consts() -> dict[str, int]:
     """The command words and values the core's kernels take."""
-    return CMD.consts(GEMM, ATTN, NOP)
+    return CMD.consts(GEMM, ATTN, NOP, CONV)
 
 
 P = kernel_prefix("dit")  # (the kernels' names: ``kernel_source``)
@@ -132,18 +143,20 @@ _SRC = templating.load("artlite/dit/core.cc.jinja")
 
 
 @functools.cache
-def _macs() -> tuple[str, str]:
+def _macs() -> tuple[str, str, str]:
     from . import design as d
     return (render_mac(name=f"{P}_macb", k=d.KT, nbr_arg=True, pats=True, c_row=512),
-            render_mac(name=f"{P}_macf", k=d.KT, f32=True, nbr_arg=True, pats=True, c_row=512))
+            render_mac(name=f"{P}_macf", k=d.KT, f32=True, nbr_arg=True, pats=True, c_row=512),
+            render_mac(name=f"{P}_macc", k=d.KT, f32=True, nbr_arg=True, pats=True, c_row=128))
 
 
 def source(*, win: str = "") -> str:
     from . import design as d
     assert win in ("",) + WINS, win
-    macb, macf = _macs()
-    assert paging.header() not in (K_NOP, K_GEMM, K_ATTN, K_QKV, K_GEMMF, K_SITU), "a command kind reads as a page"
-    return _SRC.render(p=P, macb=macb, macf=macf, win=win, CMD_WORDS=CMD_WORDS, VEC_WORDS=VEC_WORDS, Q=d.Q,
+    macb, macf, macc = _macs()
+    assert paging.header() not in (K_NOP, K_GEMM, K_ATTN, K_QKV, K_GEMMF, K_SITU, K_CONV), \
+        "a command kind reads as a page"
+    return _SRC.render(p=P, macb=macb, macf=macf, macc=macc, win=win, CMD_WORDS=CMD_WORDS, VEC_WORDS=VEC_WORDS, Q=d.Q,
                        pager=paging.source(P, wake=d.L_WAKE, send=d.L_SEND, nslots=4), header=paging.header(),
                        lock_base=paging.LOCK_BASE, L_DONE=d.L_DONE, PAGES=PAGES,
                        OCH=d.OCH, M_BF16=d.M_BF16, C_HALF=d.C_HALF, AB=d.AB, R2=d.L1["r2"], WS_COL=WS_COL,
