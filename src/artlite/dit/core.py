@@ -101,7 +101,7 @@ _H = CMD.common
 C_KIND = _H.word("C_KIND", at=0)
 K_NOP, K_GEMM, K_ATTN, K_QKV, K_GEMMF, K_SITU = _H.values("K_NOP K_GEMM K_ATTN K_QKV K_GEMMF K_SITU", of="kind",
                                                            start=1)
-K_CONV, K_GNA = _H.values("K_CONV K_GNA", of="kind", start=8)  # (7: a page's first word, ``paging.header``)
+K_CONV, K_GNA, K_VATT = _H.values("K_CONV K_GNA K_VATT", of="kind", start=8)  # (7: a page's first word, ``paging.header``)
 GEMM = CMD.kind("gemm")
 (C_NBR, C_KPO, C_NPASS, C_NKT, C_OUT, C_F32, C_JUNK0, C_JUNK, C_HDR, C_NORM, C_BIAS, C_NBW, C_NKB, C_PART,
  C_NBRLO, C_NKR, C_INVN) = GEMM.words("C_NBR C_KPO C_NPASS C_NKT C_OUT C_F32 C_JUNK0 C_JUNK C_HDR C_NORM C_BIAS C_NBW "
@@ -120,13 +120,17 @@ A_MASK = ATTN.block("A_MASK", 32, at=32)
 NOP = CMD.kind("nop")
 N_JUNK = NOP.word("N_JUNK", at=1)
 CONV = CMD.kind("conv")
-(V_NKC, V_NRT, V_NCT, V_NPASS, V_BS0, V_NX, V_RES, V_NTC, V_R, V_G, V_J, V_LG, V_Q, V_REM, V_H, V_HALO,
- V_ST) = CONV.words("V_NKC V_NRT V_NCT V_NPASS V_BS0 V_NX V_RES V_NTC V_R V_G V_J V_LG V_Q V_REM V_H V_HALO V_ST", at=1)
+(V_NKC, V_NRT, V_NCT, V_NPASS, V_BS0, V_NX, V_RES, V_NTC, V_R, V_G, V_J, V_LG, V_Q, V_REM, V_H, V_HALO, V_ST,
+ V_OUT) = CONV.words("V_NKC V_NRT V_NCT V_NPASS V_BS0 V_NX V_RES V_NTC V_R V_G V_J V_LG V_Q V_REM V_H V_HALO V_ST V_OUT",
+                     at=1)
+OUT_P, OUT_K, OUT_VT = CONV.values("OUT_P OUT_K OUT_VT", of="vout")
 GNA = CMD.kind("gna", extends=(CONV,))
 G_NST, G_GS, G_INVN, G_EPS, G_SILU = GNA.words("G_NST G_GS G_INVN G_EPS G_SILU")
+VATT = CMD.kind("vatt", extends=(ATTN,))
+VA_NTC = VATT.word("VA_NTC")
 # (the page whose entry ``{P}_ext_<name>`` runs a command kind)
 PAGES = {K_GEMM: "gemm", K_GEMMF: "gemmf", K_QKV: "qkv", K_SITU: "situ", K_ATTN: "attn", K_CONV: "conv",
-         K_GNA: "gna"}
+         K_GNA: "gna", K_VATT: "vatt"}
 ATT_T = 8  # (K_ATTN raises a pair's references where a vexp2(S - m) reaches 2^ATT_T: chord2's P is accurate to 3.6%
 # for |S - m| <= 8, ``kmath.exponent``, and few scores pass the references, so MOSS-Image's attention outputs are as
 # accurate as with a threshold of 2 (1.2%); a raise (~1200 cycles, which the other cores of its key blocks wait for)
@@ -138,7 +142,7 @@ WS_COL = CMD_WORDS + VEC_WORDS  # (the workspace word holding the core's column:
 
 def consts() -> dict[str, int]:
     """The command words and values the core's kernels take."""
-    return CMD.consts(GEMM, ATTN, NOP, CONV, GNA)
+    return CMD.consts(GEMM, ATTN, NOP, CONV, GNA, VATT)
 
 
 P = kernel_prefix("dit")  # (the kernels' names: ``kernel_source``)
@@ -164,7 +168,7 @@ def source(*, win: str = "") -> str:
     from . import design as d
     assert win in ("",) + WINS, win
     macb, macf, macc = _macs()
-    assert paging.header() not in (K_NOP, K_GEMM, K_ATTN, K_QKV, K_GEMMF, K_SITU, K_CONV, K_GNA), \
+    assert paging.header() not in (K_NOP, K_GEMM, K_ATTN, K_QKV, K_GEMMF, K_SITU, K_CONV, K_GNA, K_VATT), \
         "a command kind reads as a page"
     return _SRC.render(p=P, macb=macb, macf=macf, macc=macc, win=win, CMD_WORDS=CMD_WORDS, VEC_WORDS=VEC_WORDS, Q=d.Q,
                        pager=paging.source(P, wake=d.L_WAKE, send=d.L_SEND, nslots=4), header=paging.header(),

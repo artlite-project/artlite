@@ -170,7 +170,9 @@ class Conv:
     statistics start (zeroed), 2 they are written (the command's end), 3 both. ``up`` a: an upsampler's phase (the 3 x 3
     convolution of the input upsampled 2x, nearest, at the output level ``lvo``: its rows 2 y + a as a 2 x 2
     convolution of the input's rows y - 1 + a, y + a, two passes b for the columns 2 x + b, each with its combined
-    weights ``up_weights``)."""
+    weights ``up_weights``). ``out``: the output's order (``core.OUT_*``): P, or (a 1 x 1 convolution of 384 channels)
+    the VAE attention's K or V^T (``attn.VAttn``: per strip a key block, the row's ``ntc`` blocks one after the
+    other)."""
 
     lv: Level
     cin: int
@@ -183,6 +185,7 @@ class Conv:
     stats: int = 3
     up: int = -1
     lvo: Level | None = None
+    out: int = K.OUT_P
     kind: ClassVar[int] = K.K_CONV  # (the command's page)
 
     def __post_init__(self) -> None:
@@ -207,6 +210,8 @@ class Conv:
             if max(lo.rows, lo.room) < 2 * lv.rows:
                 raise ValueError(f"an upsampler's output level {lo} without room for {2 * lv.rows} rows")
             self.nrt = self.nct = self.nrw = self.npass = 2
+        if self.out != K.OUT_P and (self.k != 1 or self.cout != 4 * SLICE or self.cx or self.res or self.up >= 0):
+            raise ValueError(f"the attention's K / V^T order out of a {self.k} x {self.k} convolution to {self.cout}")
         self.nkc = -(-self.cin // 64)
         self.nkx = -(-self.cx // 64)
         self.ntc = -(-lv.lg // self.g)
@@ -242,6 +247,7 @@ class Conv:
            K.V_LG, K.V_Q, K.V_REM, K.V_H, K.V_HALO, K.V_ST]] = (
             K.K_CONV, self.nkc, self.nrt, self.nct, self.npass, self.bs0, self.nkx, int(self.res), self.ntc, lv.rows,
             self.g, self.sig_j(r)[1], lv.lg, q, rem, lv.h, self.halo, self.stats)
+        w[K.V_OUT] = self.out
         return w.view(np.uint8)
 
     def header(self, r: int, bias: np.ndarray | None) -> np.ndarray:
@@ -389,6 +395,12 @@ class Conv:
                         rounds = [{"address": y + (2 * yc + self.up + 1) * rpo + (2 * t0 + b) * gpo + k * self.s * 576,
                                    "nbytes": ROWS * D.OCH, "iteration": (2 * rpo // 4, n),
                                    "dims": (144, 16 // self.s, 2 * gpo // 4, 144)} for b in range(2) for k in range(3)]
+                    elif self.out != K.OUT_P:  # (key block (row, tc): [chunk 3][band 4][sigma 4][576 B], or V^T's
+                        # [chunk 3][sigma 4][2304 B])
+                        blk = 3 * D.Q
+                        rounds = [{"address": y + (yc * self.ntc + tc) * blk + k * D.Q, "nbytes": ROWS * D.OCH,
+                                   "iteration": (self.ntc * blk // 4, n),
+                                   **({"dims": (144, 4, 576, 144)} if self.out == K.OUT_K else {})} for k in range(3)]
                     else:
                         rounds = [{"address": y + (yc + 1) * rpo + t0 * gpo + k * self.s * 576,
                                    "nbytes": ROWS * D.OCH, "iteration": (rpo // 4, n),

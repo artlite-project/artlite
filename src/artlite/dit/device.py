@@ -62,6 +62,14 @@ class DitDevice(ImageStore):
             self.write(name, a.command(role), role * D.Q)
         return {role: self.address(name, role * D.Q) for role in (0, 1)}
 
+    def vattn_commands(self, name: str, a: A.VAttn) -> tuple[dict[int, int], int]:
+        """The VAE attention's command slots (role 0, 1) and header slot in image ``name``: their device addresses."""
+        self.alloc(name, 3 * D.Q)
+        for role in (0, 1):
+            self.write(name, a.command(role), role * D.Q)
+        self.write(name, a.header(), 2 * D.Q)
+        return {role: self.address(name, role * D.Q) for role in (0, 1)}, self.address(name, 2 * D.Q)
+
     def conv_commands(self, name: str, c: C.Conv, vec: np.ndarray | None) -> tuple[list[int], list[int]]:
         """The convolution's command and header slots per core row (``conv.Conv.command`` / ``header``: vec the bias, a
         group norm's (gamma, beta)) in image ``name``: their device addresses."""
@@ -174,6 +182,13 @@ class Dispatch:
     def attn(self, a: A.Attn, **addrs: object) -> None:
         self._page(K.K_ATTN)
         a.issue(self.s, par=self.par, **addrs)
+
+    def vattn(self, a: A.VAttn, **addrs: object) -> None:
+        """The VAE decoder's attention (``attn.VAttn.issue``)."""
+        self._page(K.K_VATT)
+        a.issue(self.s, **addrs)
+        na, nb = a.ab()
+        self.par[0] = (self.par[0] + na - nb) % 2
 
     def conv(self, c: C.Conv, **addrs: object) -> None:
         """A convolution or a group norm (``conv.Conv.issue``)."""

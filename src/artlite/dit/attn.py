@@ -18,6 +18,17 @@ and 1, rows 2 and 3 pair up). The passes run head-minor: pass p of head h is exe
 column's memtile receives the 12 bands of Q (a segment of ``SEG`` bytes, two in turn: the A strip's FULL / FREE locks
 and the gate, ``seq``), sends core row r its 3 bands and a junk object (the core's scratch for the pass), and the cores'
 outputs (3 chunks each, a band of O's panels) drain to DDR through the rings, a round (a chunk of every row) at a time.
+
+The VAE decoder's attention (``VAttn``, ``core``'s K_VATT): one head of ``VD`` = 384 channels over the h x w tokens of
+a level (``conv.Level``) whose tensors are P (``conv``: 384 channels in the order of a convolution of 4 slices, the same
+for Q, K and V, so their dots and O's channels come out in it). A pass gives each core one group of a row (16 queries:
+its 6912 B of Q, an A object) and every key: column c the tile of 4 groups (y, T) = divmod(8 p + c, ntc) (``ntc`` = the
+row's tiles; past the last one: the last again). K and V^T come from 1 x 1 convolutions in their own orders
+(``conv.Conv.out``): per key block, a tile of every row y < h ((y, T) at y ntc + T), 3 B slots, d-chunk t's: K [band
+4][d-step 16][key panel 2] (each band a group's k-steps 16 t ..), V^T [d-band 8][key panel 8][half 2]; so their B
+streams read one run a pass. The keys past a row's pixels (groups >= lg, lanes past the group's) are masked by the tile
+column's mask (the header slot). Q holds the scores' scale log2(e) / sqrt(384); O is P of the queries' tiles (each a
+contiguous 4 groups), its junk tokens finite.
 """
 
 from dataclasses import dataclass
@@ -29,6 +40,7 @@ from ..operators.design import COLS, ROWS
 from ..txn import HardwareLimitError
 from . import core as K
 from . import design as D
+from .conv import Level
 from .seq import DitSeq, ShimTask, Task
 
 HD = 128  # head_dim
@@ -150,6 +162,100 @@ class Attn:
                                            "iteration": (BAND // 4, H)}], repeat=H))
 
 
+VD = 384  # (the VAE attention's channels)
+VBLK = 3 * D.Q  # (a key block of K or V^T: 64 keys x 384)
+
+
+@dataclass
+class VAttn:
+    """The VAE decoder's attention over the tokens of level ``lv`` (module docstring)."""
+
+    lv: Level
+
+    def __post_init__(self) -> None:
+        lv = self.lv
+        self.ntc = -(-lv.lg // 4)  # (key blocks, query tiles a row)
+        self.nkb = lv.h * self.ntc
+        self.npass = -(-self.nkb // COLS)
+        if self.ntc > 4:
+            raise HardwareLimitError(f"a VAE attention of {lv.lg} groups a row: at most 16")
+
+    def masks(self) -> np.ndarray:
+        """Per tile column the keys' score offsets (bf16 (ntc, 64): 0, ``MASKED`` past the row's pixels)."""
+        lv = self.lv
+        q, rem = divmod(lv.w, lv.lg)
+        g = 4 * np.arange(self.ntc)[:, None] + np.arange(4)[None, :]
+        n = np.where(g < lv.lg, q + (g < rem), 0)  # (valid lanes a group)
+        ok = np.arange(16)[None, None, :] < n[..., None]
+        return np.where(ok, 0.0, MASKED).reshape(self.ntc, 64).astype(bfloat16)
+
+    def command(self, role: int) -> np.ndarray:
+        """Core rows of ``role``'s command slot: role 0 (rows 0, 2) holds the K blocks, 1 the V^T blocks."""
+        w = np.zeros(D.Q // 4, np.int32)
+        masked = sum(1 << t for t, m in enumerate(self.masks()) if (m != 0).any())
+        w[[K.C_KIND, K.A_ROLE, K.A_NPASS, K.A_NKB, K.A_MASKED, K.VA_NTC]] = (K.K_VATT, role, self.npass, self.nkb,
+                                                                             masked, self.ntc)
+        return w.view(np.uint8)
+
+    def header(self) -> np.ndarray:
+        """The header slot: the masks (``masks``) from byte 0."""
+        out = np.zeros(D.Q, np.uint8)
+        m = self.masks().view(np.uint8).reshape(-1)
+        out[:m.size] = m
+        return out
+
+    def kv_bytes(self) -> int:
+        """K's or V^T's bytes: the key blocks of every row the convolutions compute."""
+        return COLS * self.lv.rows * self.ntc * VBLK
+
+    def ab(self) -> tuple[int, int]:
+        """The cores' A objects and B slots of the attention."""
+        return 2 * self.npass, 2 + 3 * self.npass * self.nkb
+
+    def issue(self, s: DitSeq, *, q: int, k: int, vt: int, o: int, cmd: dict[int, int], hdr: int) -> None:
+        """The attention's tasks into the dispatch s: device addresses of Q, O (P tensors of the level), K and V^T (the
+        convolutions' orders), cmd: role -> its command's address, hdr: the header slot's."""
+        lv, P = self.lv, self.npass
+        gp, rp = lv.gpitch(VD), lv.rowpitch(VD)
+        s.fence()  # (Q, K and V^T are the dispatch's earlier convolutions' outputs, every token's read from the start)
+        s.segments(2, SEG // 4)
+        for c in range(COLS):
+            s.mode(c)
+        kv = {0: k, 1: vt}
+        for r in range(ROWS):
+            s.shim(D.B_SHIM[r], 1, 1, ShimTask([{"address": cmd[r % 2], "nbytes": D.Q}, {"address": hdr, "nbytes": D.Q}]))
+            for p0 in range(0, P, 256):
+                s.shim(D.B_SHIM[r], 1, 1, ShimTask([{"address": kv[r % 2], "nbytes": self.nkb * VBLK}],
+                                                   repeat=min(256, P - p0)))
+        na, nb = self.ab()
+        for c in range(COLS):
+            for r in range(ROWS):
+                s.core(c, r, a=na, b=nb, o=3 * P)
+        runs = [min(256, P - p0) for p0 in range(0, P, 256)]
+        seg = {"addr": 0, "nwords": SEG // 4, "iteration": (SEG // 4, 2)}
+        for c in range(COLS):
+            s.below(c, 2 * SEG)
+            for n in runs:
+                s.gate(c, n)
+                s.mem(c, 0, 4, Task([seg | {"acquire": (D.L_FILL_OK, 1), "release": (D.L_FILL_DONE, 1)}], repeat=n))
+        for c in range(COLS):
+            for n in runs:
+                for r in range(ROWS):
+                    qb = {"addr": r * D.A_OBJ, "nwords": D.A_OBJ // 4, "iteration": (SEG // 4, 2),
+                          "acquire": (D.L_FULL + r, 1), "release": (D.L_FREE + r, 1)}
+                    s.mem(c, 1, r, Task([qb, {"addr": 0, "nwords": D.A_OBJ // 4}], repeat=n))
+            for r in range(ROWS):
+                s.receive(c, r, 3 * P)
+            s.drain(c, 3 * P)
+        # (the shim: per pass the columns' Q tiles and their O drains: a round is chunk t of every row's group)
+        for p in range(P):
+            for c in range(COLS):
+                y, t = divmod(min(COLS * p + c, self.nkb - 1), self.ntc)
+                at = (y + 1) * rp + 4 * t * gp
+                s.shim(c, 1, 0, ShimTask([{"address": q + at, "nbytes": SEG}]))
+                s.shim(c, 0, 0, ShimTask([{"address": o + at, "nbytes": SEG, "dims": (576, ROWS, gp // 4, 576)}]))
+
+
 # -- layouts (host: the tests', the qkv epilogue's reference)
 
 def vt_panels(v: np.ndarray, nk: int) -> np.ndarray:
@@ -168,4 +274,4 @@ def from_vt_panels(b: np.ndarray, keys: int, c: int, nk: int) -> np.ndarray:
     return np.ascontiguousarray(from_panels(b, c, nk).T[:keys])
 
 
-__all__ = ["BAND", "HD", "KB", "MASKED", "PASS_Q", "Attn", "from_vt_panels", "vt_panels"]
+__all__ = ["BAND", "HD", "KB", "MASKED", "PASS_Q", "VD", "Attn", "VAttn", "from_vt_panels", "vt_panels"]
