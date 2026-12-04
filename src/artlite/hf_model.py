@@ -124,6 +124,7 @@ class _Entry:
     groups_of: np.ndarray | None = None
     experts: int = 0  # (PARO experts stacked: ``paro`` a prefix with "{e}", ``rot`` their shared rotation's; ``ParoExperts``)
     rot: str = ""
+    source: "_Entry | None" = None  # (a computed tensor's checkpoint tensor: its pages, given back by ``release``)
 
 
 class HfModel(GGUFFile):
@@ -222,8 +223,17 @@ class HfModel(GGUFFile):
         e = self._entries[name]
         return None if e.compute is not None or e.paro else self._shards[e.shard]
 
+    def computed(self, name: str) -> bool:
+        return self._entries[name].compute is not None
+
+    def is_paro(self, name: str) -> bool:
+        return bool(self._entries[name].paro)
+
     def _sources(self, name: str) -> list[tuple[np.ndarray, int, int]]:
         e = self._entries[name]
+        if e.compute is not None:  # (the checkpoint tensor it is computed from)
+            s = e.source
+            return [] if s is None or s.shard < 0 else [(self._shards[s.shard][1], s.offset, s.nbytes)]
         if not e.paro:
             return super()._sources(name)
         hf = [f"{p}.{c}" for p in ([e.paro.format(e=i) for i in range(e.experts)] if e.experts else [e.paro])
@@ -538,7 +548,7 @@ class _Adapter:
         hf = self.hf
         shape = np.shape(fn(np.zeros(hf._hf[name].shape, np.float32)))
         return _Entry("F32", tuple(shape), nbytes=4 * math.prod(shape),
-                      compute=lambda: np.ascontiguousarray(fn(hf.hf_f32(name)), np.float32))
+                      compute=lambda: np.ascontiguousarray(fn(hf.hf_f32(name)), np.float32), source=hf._hf[name])
 
     def extra(self) -> list[tuple[str, _Entry]]:
         """generate_extra_tensors."""
@@ -851,7 +861,7 @@ class _Qwen35(_Adapter):
             assert np.array_equal(perm.reshape(-1, g), groups[:, None] * g + np.arange(g)), "columns not in whole groups"
             return dataclasses.replace(e, groups_of=groups)
         return _Entry(e.qtype, e.shape, nbytes=e.nbytes,
-                      compute=lambda: np.ascontiguousarray(np.take(hf._array(e), perm, axis=axis)))
+                      compute=lambda: np.ascontiguousarray(np.take(hf._array(e), perm, axis=axis)), source=e)
 
 
 class _Qwen35Moe(_Qwen35):

@@ -38,6 +38,7 @@ row to keep or to sum: the tail's ~0.7 costs a whole distribution ~0.004 nats of
 """
 
 from collections.abc import Callable
+from dataclasses import replace
 
 import numpy as np
 from ml_dtypes import bfloat16
@@ -116,8 +117,9 @@ class Screen:
         self.norm = np.ascontiguousarray(norm, np.float32)
         # (per row: 1 / (1 - rho_i), and Z sigma_i per unit of |g|)
         self.scale, self.bound = np.empty(n, np.float32), np.empty(n, np.float32)
-        if self.half:
-            _native.screen_stats_plane(self.raw, self.bf16, plane_rows(t)[:n], t.cols, self.scale, self.bound)
+        if self.half:  # (the plane of the vocabulary's rows alone: a readout model's few)
+            _native.screen_stats_plane(self.raw, self.bf16, plane_rows(replace(t, rows=n, raw=np.asarray(t.raw)[:n])),
+                                       t.cols, self.scale, self.bound)
         elif self.q8:
             _native.screen_stats_q8(t.raw, t.cols, self.scale, self.bound)
         else:

@@ -581,6 +581,16 @@ class GGUFFile:
         """The (path, whole mapping) of the file a tensor's bytes are in (None: a tensor of memory)."""
         return self.path, self.data
 
+    def computed(self, name: str) -> bool:
+        """Whether a tensor is computed on read (``hf_model``'s transformed tensors: each ``tensor`` computes it again,
+        ``release`` gives back the pages of the tensor it is computed from)."""
+        return False
+
+    def is_paro(self, name: str) -> bool:
+        """Whether a tensor is a PARO linear (``hf_model``'s: ``tensor`` gives a ``paro.ParoTensor``), known without
+        reading it."""
+        return False
+
     def _sources(self, name: str) -> list[tuple[np.ndarray, int, int]]:
         """The (file mapping, file offset, bytes) ranges a tensor is read from (``hf_model``'s PARO linears: their codes,
         every expert's)."""

@@ -50,6 +50,7 @@ from .screen import HALF, derived, plane_rows
 PAD = 64 * 1024
 BLOCK_BYTES = 3 << 30  # a column-major layout block at most (8 columns of its layers' regions)
 COL_SLOT = 256 * 1024  # a column-major stride is an odd multiple of it (_col_stride)
+COMPUTED_BYTES = 512 << 20  # the tensors computed on read that ``pack`` holds at once (the packer's read window)
 
 
 def _col_stride(nbytes: int) -> int:
@@ -312,6 +313,15 @@ class TileImage:
         self._chans: dict[str, np.ndarray] = {}  # (PARO linears: their K order, ``tensor``)
         self._paro_views: dict[str, int] = {}  # (PARO linears read as rows of a view: rows of the view per row)
 
+    def _paro(self, name: str) -> bool:
+        """Whether the blocks read tensor ``name`` as a PARO linear (``tensor``), known without computing it."""
+        t = self._own.get(name) or self._views.get(name)
+        return isinstance(t, ParoTensor) if t is not None else self.gguf.is_paro(name)
+
+    def _computed(self, name: str) -> bool:
+        """Whether ``tensor`` computes tensor ``name`` on each read (``GGUFFile.computed``)."""
+        return name not in self._own and name not in self._views and self.gguf.computed(name)
+
     def tensor(self, name: str) -> QTensor:
         """A tensor the blocks name (the file's, its ``view``, or the model's substitute: ``_own``; a PARO linear with
         its K in the image's order: ``paro_rows``)."""
@@ -543,18 +553,39 @@ class TileImage:
         (``_native.pack_tiles``: threads over items of 2048 rows; the file's tensors through dedicated views, read ahead
         and unmapped tensor by tensor: the process never holds more of the file than the packer's window), then the
         data regions (``_fill_data``). Every byte goes straight into DRAM (``memory::stream_copy``): a device buffer
-        packed so needs no flush."""
+        packed so needs no flush. Tensors computed on read (a checkpoint's re-ordered projections,
+        ``GGUFFile.computed``) are computed once each, ``COMPUTED_BYTES`` of them at a time, and the file's pages they
+        were computed from given back after each batch."""
         assert out.dtype == np.uint8 and out.size >= self.nbytes
         blocks = [(r, b) for r in self.regions + self.slabs for b in r.blocks]
-        paro = [x for x in blocks if any(isinstance(self.tensor(t), ParoTensor) for t in x[1].tensors)]
+        paro = [x for x in blocks if any(self._paro(t) for t in x[1].tensors)]
         # (a half-precision head's Q4_0 plane: rows quantized here, ``decode.screen``)
         paro += [x for x in blocks if any(derived(x[1].fmt, self.qtype(t)) for t in x[1].tensors)]
         own = [x for x in blocks if set(x[1].tensors) & set(self._own) and not _member(x, paro)]  # (tensors in memory)
-        mapped = [x for x in blocks if not _member(x, own) and not _member(x, paro)]
+        rest = [x for x in blocks if not _member(x, own) and not _member(x, paro)]
+        made = [x for x in rest if any(self._computed(t) for t in x[1].tensors)]
+        mapped = [x for x in rest if not _member(x, made)]
         _pack_tiles(out, [x for r, b in mapped for x in self._native_blocks(r, b)], threads=threads,
                     files=self.gguf.files)
         if own:
             _pack_tiles(out, [x for r, b in own for x in self._native_blocks(r, b)], threads=threads)
+        i = 0
+        while i < len(made):  # (a batch: blocks until their computed tensors reach COMPUTED_BYTES)
+            names: list[str] = []
+            j = i
+            while j < len(made) and (j == i or sum(self.gguf.tensor_info[t][3] for t in names) < COMPUTED_BYTES):
+                names += [t for t in made[j][1].tensors if self._computed(t) and t not in names]
+                j += 1
+            self._own.update({t: self.gguf.tensor(t) for t in names})
+            try:
+                _pack_tiles(out, [x for r, b in made[i:j] for x in self._native_blocks(r, b)], threads=threads,
+                            files=self.gguf.files)
+            finally:
+                for t in names:
+                    del self._own[t]
+            for t in names:
+                self.gguf.release(t)
+            i = j
         for r, b in paro:  # (a block of PARO linears: transcoded into rows of blocks, packed, freed, block by block; the
             # file's pages they were read from given back)
             names = [t for t in b.tensors if t not in self._own]
@@ -570,9 +601,11 @@ class TileImage:
         rotation's tan form within each group (``paro.TanForm.chan``: the decode and the prefill hand the GEMMs x' in
         that order); a half-precision head's Q4_0 plane (``decode.screen.plane_rows``)."""
         t = self.tensor(name)
-        if not isinstance(t, ParoTensor):
+        if not isinstance(t, ParoTensor):  # (the plane of the rows the blocks read: a readout image's few)
             assert t.qtype in HALF, (name, t.qtype)
-            return QTensor(name=name, qtype="Q4_0", rows=t.rows, cols=t.cols, raw=plane_rows(t))
+            n = 1 + max(int(b.rows.max()) for r in self.regions + self.slabs for b in r.blocks if name in b.tensors)
+            return QTensor(name=name, qtype="Q4_0", rows=n, cols=t.cols,
+                           raw=plane_rows(replace(t, rows=n, raw=np.asarray(t.raw)[:n])))
         b = t.blocks()
         if n := self._paro_views.get(name):
             return QTensor(name=name, qtype=b.qtype, rows=b.rows * n, cols=b.cols // n, raw=b.raw.reshape(b.rows * n, -1))
