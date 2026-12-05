@@ -852,7 +852,7 @@ def _other_change(a: dict, b: dict) -> tuple[str, str]:
         what += [f"loop {i} {k} {x.get(k)} -> {y.get(k)}" for k in ("at", "parent", "bound", "iters", "bytes")
                  if x.get(k) != y.get(k)]
     what += [f"{k} changed" for k in ("calls", "upper") if a.get(k) != b.get(k)]
-    moved = all(w.split()[2] == "at" for w in what)
+    moved = all(w.split()[2:3] == ["at"] for w in what)
     text = "; ".join(what[:3]) + (f"; {len(what) - 3} more" if len(what) > 3 else "")
     return ("loops moved" if moved and what else "loops changed"), text or "calls, loop places, bounds or iterations"
 
