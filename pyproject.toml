@@ -14,8 +14,8 @@ requires-python = ">=3.12,<3.15"  # the pinned mlir_aie's wheels: 3.12-3.14
 # Everything artlite-cli, artlite-server (its web chat included), artlite-bench and artlite-probe run on; tools for
 # working on Artlite are the dev group.
 dependencies = [
-    "mlir_aie==1.4.6.dev70+g90226ad",
-    "llvm_aie==22.0.0.2026113001+7edeb65b",
+    "mlir_aie==1.4.6.dev108+g538d580",
+    "llvm_aie==22.0.0.2026120501+1ebbbcbd",
     "numpy>=2",  # NEP 50 promotion: the host's float32 arithmetic stays float32
     "ml-dtypes>=0.4",  # (the first built for numpy 2)
     "pyyaml>=6.0.3",

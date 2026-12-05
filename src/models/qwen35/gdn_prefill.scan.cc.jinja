@@ -553,8 +553,6 @@ __attribute__((noinline)) void {{ p }}_update(const float *__restrict si, float 
     float __aie_dm_resource_d *__restrict po = al::bank<aie_dm_resource::d>(so);
     AIE_LOOP_NO_UNROLL
     for (int jb = 0; jb < 4; jb++, up += 4) {  // (up stepped: 772 cycles, al::step<4>(up, jb) 784)
-        // (the U' panels popped inside a loop: popped in the function's first block and held across the inner loop,
-        // block vectors exhaust llvm-aie's register allocator)
         al::BIn<> us(up);
         const al::BV u0h = us.pop(), u0l = us.pop(), u1h = us.pop(), u1l = us.pop();
         al::BIn<> ks(kt);

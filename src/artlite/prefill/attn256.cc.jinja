@@ -255,6 +255,7 @@ void {{ p }}_qk(const {{ p }}_slot *__restrict q, const al::panel *__restrict kr
     event0();
 {% endif %}
     const float *__restrict pb = ws->b;
+    AIE_LOOP_UNROLL_FULL  // (each panel's loop overlaps the next one's stream setup: R = 3 648 cycles, rolled 677)
     for (int h = 0; h < {{ R }}; h++) {
         const aie::accum<accfloat, 64> b(aie::load_v<64>(pb + 64 * h));
         al::MM8 a(b), c(b);

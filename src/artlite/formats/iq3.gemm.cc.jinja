@@ -13,11 +13,18 @@
 
 {# Compaction (MMUL row q: tile q / R's row q % R): tile t's rows of e bytes each from src + t UP; the window of rows
    from q0 = 64 c / e on is the window of rows from 0 on moved by 64 c bytes: per tile one aligned pointer a and one
-   shift s (``windows``), per 64 output bytes the tiles' windows selected (``rows``: the first tile's whole; zero: rows
-   past the tiles 0, else they hold junk) #}
-{% macro windows(src, e) -%}
+   shift s from its address o (``starts``, ``windows``), per 64 output bytes the tiles' windows selected (``rows``: the
+   first tile's whole; zero: rows past the tiles 0, else they hold junk). A loop advances the addresses as integers:
+   from pointers Peano folds each & ~63 into the loads, which costs a pointer copy and an offset register per tile on
+   the move slot (6 tiles: _sbw II 24-28 against 19, _prep 20 against 19) #}
+{% macro starts(src, e, ind="        ", decl="const uintptr_t") -%}
 {% for t in range(tiles) %}
-        const uintptr_t o{{ t }} = (uintptr_t)({{ src }} + {{ t * UP - e * R * t }});
+{{ ind }}{{ decl }} o{{ t }} = (uintptr_t)({{ src }} + {{ t * UP - e * R * t }});
+{% endfor %}
+{%- endmacro %}
+
+{% macro windows() -%}
+{% for t in range(tiles) %}
         const v16int32 *a{{ t }} = (const v16int32 *)(o{{ t }} & ~(uintptr_t)63);
         const unsigned s{{ t }} = (unsigned)(o{{ t }} & 63);
 {% endfor %}
@@ -45,13 +52,16 @@
 // A unit's sign / scale words of the compacted rows (from bs: [i 8][row {{ R }}] per tile) -> pw [i 8][{{ n // 16 }}][16 rows]
 __attribute__((noinline)) void {{ p }}_sbw(const uint8_t *__restrict bs, uint8_t *__restrict pw)
 {
+{{ starts("bs", 4, ind="    ", decl="uintptr_t") }}
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int i = 0; i < 8; i++) {
-{{ windows("bs", 4) }}
+{{ windows() }}
 {% for B in range(n // 16) %}
 {{ rows("pw + %d" % (64 * B), 4, 16 * B, 16) }}
 {% endfor %}
-        bs += {{ 4 * R }};
+{% for t in range(tiles) %}
+        o{{ t }} += {{ 4 * R }};
+{% endfor %}
         pw += {{ 4 * n }};
     }
 }
@@ -86,7 +96,8 @@ __attribute__((noinline)) void {{ p }}_sbp(const uint8_t *__restrict b, uint8_t 
 {
     {
         const uint8_t *bd = b + (par ? 0 : {{ I3 + S3 }});
-{{ windows("bd", 2) }}
+{{ starts("bd", 2) }}
+{{ windows() }}
 {% for c in range(0, n, 32) %}
 {{ rows("dc + %d" % c, 2, c, [32, n - c] | min, zero=True) }}
 {% endfor %}
@@ -109,13 +120,16 @@ __attribute__((noinline)) void {{ p }}_prep(const uint8_t *__restrict b, uint8_t
 {
     const uint8_t *bi = b + (par ? {{ U3 - I3 }} : 0) + 384 * kt;
     uint8_t *__restrict pl = ws + {{ WL }};
+{{ starts("bi", 2, ind="    ", decl="uintptr_t") }}
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int ks = 0; ks < 8; ks++) {
-{{ windows("bi", 2) }}
+{{ windows() }}
 {% for c in range(0, n, 32) %}
 {{ rows("pl + %d" % (2 * c), 2, c, [32, n - c] | min) }}
 {% endfor %}
-        bi += 48;
+{% for t in range(tiles) %}
+        o{{ t }} += 48;
+{% endfor %}
         pl += {{ LS }};
     }
 }

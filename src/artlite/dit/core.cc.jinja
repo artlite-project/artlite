@@ -130,6 +130,9 @@ __attribute__((noinline)) void {{ p }}_kts({{ p }}_aslot *__restrict a0, {{ p }}
   aie::set_rounding(aie::rounding_mode::conv_even);  // (the bf16 C after each k-tile)
   int apos = pos[0], bpos = pos[1], j = 0;
   {{ p }}_aslot *a = a0;
+  // (nkt >= 1: without the loop's zero-trip path the MAC loop keeps its streams' FIFO state in their registers, II 32;
+  // with it Peano spills that state every iteration, II 34)
+  AIE_LOOP_MIN_ITERATION_COUNT(1)
   for (int kt = 0; kt < nkt; kt++) {
     if (j == 0) {
       a = apos ? a1 : a0;

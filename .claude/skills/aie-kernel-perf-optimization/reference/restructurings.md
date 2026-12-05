@@ -233,11 +233,10 @@ C = 16 tokens per state read and write:
 - **The surrounding work**: the prep (q and k panels, the gates) runs on 4 cores per column, with a k core and a q core
   per k head (the memtile splits each input object between them, and their panels are joined into one record per
   chunk). The scan runs once per layer over the whole chunk.
-- **Compiler issues**: block vectors popped in a function's first block and held across a loop exhausted the registers
-  (the same pops inside an outer loop compile). `concat` of two half-width broadcasts was pushed lane by lane (32
+- **Compiler issues**: `concat` of two half-width broadcasts was pushed lane by lane (32
   `vpush` per step); two full broadcasts and a select replace it. Program memory forced rolled loops (T inverse 5.4 ->
   1.2 KB) and `minsize` on cold helpers.
-- Per 16-token chunk and core the scan takes 8.4K cycles (T inverse 719, X / Y 314 per j-block post-RA pipelined, the
+- Per 16-token chunk and core the scan takes 8.1K cycles (T inverse 719, X / Y 259 per j-block post-RA pipelined, the
   decay scan 444). On a 2048-token chunk of the 1B (MiniCPM-V's LM) the scan went from 70 to 24 ms and prefill got 18%
   faster; 9B / 27B gained 10%. With the chunk math compiled out the scan runs within ~10% of this time, so it is
   DMA-bound in the program.
