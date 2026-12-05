@@ -1,12 +1,17 @@
 {# Q5_K's GemmQd dequant (P5_128's too, ``formats.awq``): the k-tile's scales expanded per MAC lane, the panels #}
-// the k-tile's scales per MAC lane (groups 2 kt + ii of 16 rows, each row's scale repeated over its 8 k):
-// ex [16-row block][word ii][A0 | A1 bf16 x 64 | C0 | C1 fp32 x 64] with C = B - 128 A, exact in fp32
-// (ws: the super-block's scales from group 2 kt on)
-__attribute__((noinline)) void {{ p }}_expand(const bfloat16 *__restrict ws, bfloat16 *__restrict ex)
+// The k-tile's scales per MAC lane of a 16-row block's word ii (group 2 kt + ii, each row's scale repeated over its 8
+// k): A, and C = B - 128 A, exact in fp32 (ex [16-row block][word ii])
+struct {{ p }}_exs {
+    bfloat16 a[2][64];
+    float c[2][64];
+};
+
+// the k-tile's scales per MAC lane (ws: the super-block's scales from group 2 kt on)
+__attribute__((noinline)) void {{ p }}_expand(const bfloat16 *__restrict ws, {{ p }}_exs *__restrict ex)
 {
     const bfloat16 __aie_dm_resource_c *__restrict pa = al::bank<aie_dm_resource::c>(ws);
     const bfloat16 __aie_dm_resource_d *__restrict pb = al::bank<aie_dm_resource::d>(ws + 128);
-    bfloat16 *__restrict pe = ex;
+    {{ p }}_exs *__restrict pe = ex;
     const aie::vector<bfloat16, 64> k128 = aie::broadcast<bfloat16, 64>(-128.0f);
     const aie::vector<bfloat16, 64> one = aie::broadcast<bfloat16, 64>(1.0f);
     int ca = 0, cb = 0;
@@ -15,11 +20,11 @@ __attribute__((noinline)) void {{ p }}_expand(const bfloat16 *__restrict ws, bfl
         aie::vector<bfloat16, 64> A0, A1, B0, B1;
         al::expand16_bc(aie::load_v<16>(pa), A0, A1);
         al::expand16_bc(aie::load_v<16>(pb), B0, B1);
-        aie::store_v(pe, A0);
-        aie::store_v(pe + 64, A1);
-        aie::store_v((float *)(pe + 128), aie::mac(aie::mul(A0, k128), B0, one).template to_vector<float>());
-        aie::store_v((float *)(pe + 256), aie::mac(aie::mul(A1, k128), B1, one).template to_vector<float>());
-        pe += 384;
+        aie::store_v(pe->a[0], A0);
+        aie::store_v(pe->a[1], A1);
+        aie::store_v(pe->c[0], aie::mac(aie::mul(A0, k128), B0, one).template to_vector<float>());
+        aie::store_v(pe->c[1], aie::mac(aie::mul(A1, k128), B1, one).template to_vector<float>());
+        pe++;
         // next word ii (group), or the next 16-row block's
         pa = add_2d_ptr(pa, 240, 1, ca, 16);
         pb = add_2d_ptr(pb, 240, 1, cb, 16);
@@ -31,7 +36,7 @@ __attribute__((noinline)) void {{ p }}_expand(const bfloat16 *__restrict ws, bfl
 // rounded once. The scales come expanded (_expand: the loop has room for the 8 panels of a 16-row block, the
 // steps' shifts compile-time constants) and the pointers walk 2-d patterns: II 50 per 8 panels.
 void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::panel *__restrict stage,
-                int32_t sb, int32_t kt{{ half_arg }}, bfloat16 *__restrict ex)
+                int32_t sb, int32_t kt{{ half_arg }}, {{ p }}_exs *__restrict ex)
 {
 {% if "ev_dq" in ablate or "ev_kt" in ablate %}
     event0();
@@ -44,10 +49,10 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::
     if (half == 0)  // (the k-tile's scales of both halves)
         {{ p }}_expand(ws + 32 * kt, ex);
     b += half * {{ 4 * n_mac }};  // (the half's 16-row blocks)
-    const bfloat16 __aie_dm_resource_c *__restrict pe = (const bfloat16 __aie_dm_resource_c *)(ex + half * {{ n_mac // 8 * 384 }});
+    const {{ p }}_exs __aie_dm_resource_c *__restrict pe = al::bank<aie_dm_resource::c>(ex + half * {{ n_mac // 8 }});
 {% else %}
     {{ p }}_expand(ws + 32 * kt, ex);
-    const bfloat16 __aie_dm_resource_c *__restrict pe = al::bank<aie_dm_resource::c>(ex);
+    const {{ p }}_exs __aie_dm_resource_c *__restrict pe = al::bank<aie_dm_resource::c>(ex);
 {% endif %}
     const uint8_t *__restrict ph = b + {{ 4 * 2 * 4 * n }};  // the qh plane
     const uint8_t *__restrict pl = b;  // the nibbles of step s at + {{ 4 * 2 * n }} s
@@ -57,9 +62,9 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::
     int ch = 0, cl = 0;
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int it = 0; it < {{ n_mac // 8 }}; it++) {  // (16-row block, word ii) = (it / 2, it % 2)
-        const aie::vector<bfloat16, 64> A0 = aie::load_v<64>(pe), A1 = aie::load_v<64>(pe + 64);
-        const aie::accum<accfloat, 64> C0(aie::load_v<64>((const float __aie_dm_resource_d *)(pe + 128)));
-        const aie::accum<accfloat, 64> C1(aie::load_v<64>((const float __aie_dm_resource_d *)(pe + 256)));
+        const aie::vector<bfloat16, 64> A0 = aie::load_v<64>(pe->a[0]), A1 = aie::load_v<64>(pe->a[1]);
+        const aie::accum<accfloat, 64> C0(aie::load_v<64>(al::bank<aie_dm_resource::d>(pe->c[0])));
+        const aie::accum<accfloat, 64> C1(aie::load_v<64>(al::bank<aie_dm_resource::d>(pe->c[1])));
         // 16 qh: read back shifted down by the step (a multiply, not an upshift: the shifts 0 .. 3 then fit the 4
         // shift registers, II 52 -> 50)
         const aie::accum<acc32, 64> u0 = aie::mul(aie::unpack(aie::load_v<64>((const uint4 __aie_dm_resource_a *)ph)), c16);
@@ -76,7 +81,7 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::
             out.push(aie::mac(C0, al::zipw(q0, c43), A0).template to_vector<bfp16ebs8>());
             out.push(aie::mac(C1, al::zipw(q1, c43), A1).template to_vector<bfp16ebs8>());
         }
-        pe += 384;
+        pe++;
         // next word ii, or the next 16-row block's word 0
         ph = add_2d_byte(ph, {{ 64 - 4 * n }}, 1, ch, {{ 4 * n }});
         pl = add_2d_byte(pl, {{ 64 - 4 * n }}, 1, cl, {{ 4 * n }});

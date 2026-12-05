@@ -33,7 +33,7 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::
 {% endif %}
     aie::set_rounding(aie::rounding_mode::conv_even);
     const int8_t __aie_dm_resource_a *__restrict pq = (const int8_t __aie_dm_resource_a *)(b + 512 * kt);
-    const bfloat16 __aie_dm_resource_c *__restrict pd = (const bfloat16 __aie_dm_resource_c *)(ws + 128 * kt);
+    const bfloat16 __aie_dm_resource_c *__restrict pd = al::bank<aie_dm_resource::c>(ws + 128 * kt);
     al::BOut<aie_dm_resource::b> out(stage);
     // (codes: k-steps 64 B apart, then the next block 2 row groups on; scales: 4 k-steps per group, the second group, then
     // the next block)

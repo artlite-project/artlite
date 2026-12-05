@@ -14,11 +14,11 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::
     // scales of groups 2 kt, 2 kt + 1 of super-block sb: header slot
     // (kt'' = 2 (sb % 2) + kt / 2, il'' = kt % 2, s'' = sb / 2), h = group % 2
 {% if nsb == 8 %}
-    const bfloat16 __aie_dm_resource_c *__restrict hd = (const bfloat16 __aie_dm_resource_c *)
-        (ws + ((2 * (sb & 1) + (kt >> 1)) * 2 + (kt & 1)) * {{ 128 * tq }} + (sb >> 1) * {{ 32 * tq }});
+    const bfloat16 __aie_dm_resource_c *__restrict hd =
+        al::bank<aie_dm_resource::c>(ws + ((2 * (sb & 1) + (kt >> 1)) * 2 + (kt & 1)) * {{ 128 * tq }} + (sb >> 1) * {{ 32 * tq }});
 {% else %}
     // ([group / 2][tile][group % 2][row 16]: _hdr_q4k of 1024-column tiles)
-    const bfloat16 __aie_dm_resource_c *__restrict hd = (const bfloat16 __aie_dm_resource_c *)(ws + (sb * 4 + kt) * {{ 32 * tq }});
+    const bfloat16 __aie_dm_resource_c *__restrict hd = al::bank<aie_dm_resource::c>(ws + (sb * 4 + kt) * {{ 32 * tq }});
 {% endif %}
     const uint4 __aie_dm_resource_a *__restrict pb = (const uint4 __aie_dm_resource_a *)b;
     al::BOut<aie_dm_resource::b> out(stage);
