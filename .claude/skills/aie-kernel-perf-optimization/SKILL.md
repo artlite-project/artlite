@@ -111,6 +111,10 @@ Violating any of these usually costs more than any micro-tuning gains.
   slots, and decoding a flat index costs `alu` slots (`restructurings.md` R8). Use separate load and store pointers,
   since a pointer used at both ends of an iteration stays live for the whole iteration. Keep at most ~6 live pointers
   (there are 8 `p` registers, including `sp`).
+- **Flat indices into typed buffers**: Peano scales an array index once per access, so an index that several accesses
+  share costs registers and cycles when each scales it into a multidimensional or struct-typed member (`q[h]`,
+  `tile[i].x`). Index a flat member with an element offset (`x->iq.q + 128 * h`): Inkling's aq kept its 11 spills that
+  way instead of 15, and the GEMV weight tiles stay byte offsets (typed: +4..16 cycles in Q4_K's tables kernel).
 - **Register budget**: keep at most 4 accumulators live across a loop; the fifth `dm` holds transients for conversions
   and MMUL results. An `aie::accum` constant (e.g. a MAC's init value) also takes a `dm`, so prefer a `vector`
   constant with `aie::mac(acc, v, c)` where you can. A 64-lane bf16 vector takes two of the 12 `x` registers: an

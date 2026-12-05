@@ -358,6 +358,19 @@ PG_PAGE_ID, PG_REQ_ID = (1, 2), (3, 4)
 WINS = {"tile": 1, "htile": 2, "collect": 3, "hstrip": 4, "pre": 5, "prehdr": 6, "preplain": 7, "gap": 8, "gapm": 9}
 
 
+def x_object(name: str, extra: tuple[str, ...] = ()) -> str:
+    """The C++ type ``name`` of an X object, which every core of a decode design reads (``DecodeOverlayOperator``
+    defines it first): ``META`` metadata words m, then its payload as bf16 values h, fp32 values f or words w, or as
+    the ``extra`` members (payloads of a layout of their own: ``DecodeOverlayOperator._x_payloads``)."""
+    members = [f"bfloat16 h[{XPAY // 2}];", f"float f[{XPAY // 4}];", f"int32_t w[{XPAY // 4}];",
+               *(f"{e};" for e in extra)]
+    return "\n".join([
+        "// An X object: META metadata words (a phase's, a slot's residual slice's, another core's object's), then its",
+        "// payload: bf16 values, fp32 ones or words" + (", or one of a layout of its own" if extra else ""),
+        f"struct {name} {{", f"    int32_t m[{META}];", "    union {", *(f"        {m}" for m in members), "    };", "};",
+        f"static_assert(sizeof({name}) == {XB});", ""])
+
+
 def consts(rpost: bool = False, states: bool = False) -> dict[str, int]:
     """The words, flags and values the decode design's kernels take (``DecodeOverlayOperator.get_kernel_src``; ``rpost``:
     a rotated post design's, RPOST's flags too; ``states``: INK's)."""

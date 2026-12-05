@@ -69,21 +69,21 @@ __attribute__((noinline, minsize)) void {{ p }}_cstep({{ p }}_ws *__restrict ws,
 extern "C" {
 
 // A conv region's first object (F_CONV): taps 0 .. 3; the rest of the pass's objects follow
-__attribute__((minsize)) void {{ p }}_cbegin(const bfloat16 *__restrict x, {{ p }}_ws *__restrict ws)
+__attribute__((minsize)) void {{ p }}_cbegin(const {{ p }}_xo *__restrict x, {{ p }}_ws *__restrict ws)
 {
     {{ p }}_CST({{ C_NCV }}) = 1;
     {{ p }}_CST({{ C_CX }}) = {{ OBJS - 1 }};
     {{ p }}_CST({{ C_CJ }}) = 0;
-    {{ p }}_ccopy({{ p }}_cw(ws)->taps, x + {{ 2 * META }}, {{ XPAY // 2 }});
+    {{ p }}_ccopy({{ p }}_cw(ws)->taps, x->h, {{ XPAY // 2 }});
 }
 
 // The pass's next object: taps 4 .. 6 and history rows 8, 9; history rows 0 .. 7; rows j 0 .. 7 (B, C); rows j
 // 8 .. 11 (x): the pass
-__attribute__((minsize)) void {{ p }}_cobj{{ X }}(const bfloat16 *__restrict x, {{ p }}_ws *__restrict ws)
+__attribute__((minsize)) void {{ p }}_cobj{{ X }}(const {{ p }}_xo *__restrict x, {{ p }}_ws *__restrict ws)
 {
     const int j = {{ p }}_CST({{ C_CJ }});
     {{ p }}_CST({{ C_CJ }}) = j + 1;
-    const bfloat16 *__restrict px = x + {{ 2 * META }};
+    const bfloat16 *__restrict px = x->h;
     {{ p }}_cws *__restrict cw = {{ p }}_cw(ws);
     if (j == 0) {
         {{ p }}_ccopy(cw->taps + {{ XPAY // 2 }}, px, {{ 3 * TAP // 2 }});

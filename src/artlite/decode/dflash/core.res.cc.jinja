@@ -41,9 +41,9 @@ extern "C" {
 
 // A new X object: the core's (RS_MSG: its payload's constants [b | sp | vp] fp32, ``M_SKIP`` objects after it), an F_SQ
 // phase's (RS_SQ: its input objects; the sums zeroed at its first K group), or another's to skip
-__attribute__((minsize)) void {{ p }}_vbegin(const bfloat16 *__restrict x, int32_t *__restrict ws)
+__attribute__((minsize)) void {{ p }}_vbegin(const {{ p }}_xo *__restrict x, int32_t *__restrict ws)
 {
-    const int32_t *__restrict m = (const int32_t *)x;
+    const int32_t *__restrict m = x->m;
     int32_t *__restrict st = VW(int32_t, {{ v.st }});
     const int flags = m[{{ M_FLAGS }}];
     st[{{ V_NSKIP }}] = 0;
@@ -55,7 +55,7 @@ __attribute__((minsize)) void {{ p }}_vbegin(const bfloat16 *__restrict x, int32
         st[{{ V_OP }}] = m[{{ M_CVOP }}];
         st[{{ V_I }}] = 0;
         st[{{ V_IE }}] = 0;
-        al::copy<{{ 3 * RQ }}, 16>(VW(float, {{ v.cs }}), (const float *)(x + {{ 2 * META }}));
+        al::copy<{{ 3 * RQ }}, 16>(VW(float, {{ v.cs }}), x->f);
     } else if (!(flags & {{ F_MAIN }})) {
         st[{{ V_NSKIP }}] = m[{{ M_SKIP }}];
     } else if (!(flags & {{ F_LOADR }})) {  // (its input objects: of 16 / M_SP strips)
@@ -74,13 +74,13 @@ __attribute__((minsize)) void {{ p }}_vbegin(const bfloat16 *__restrict x, int32
 
 // The next object after an ``RS_*`` object: an input object's [k block][slot 16][8] bf16 squared into sq by lane (RS_SQ), or
 // the gate rows [slot 16][q RQ | s RQ | v RQ] bf16 in two objects (RS_MSG)
-__attribute__((minsize)) void {{ p }}_vobj(const bfloat16 *__restrict x, int32_t *__restrict ws)
+__attribute__((minsize)) void {{ p }}_vobj(const {{ p }}_xo *__restrict x, int32_t *__restrict ws)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     int32_t *__restrict st = VW(int32_t, {{ v.st }});
     const int i = st[{{ V_I }}];
     st[{{ V_I }}] = i + 1;
-    const bfloat16 *__restrict pay = x + {{ 2 * META }};
+    const bfloat16 *__restrict pay = x->h;
     if (st[{{ V_OP }}] == {{ RS_SQ }}) {
         float *__restrict sq = VW(float, {{ v.sq }});
         aie::accum<accfloat, 64> a0(aie::load_v<64>(sq)), a1(aie::load_v<64>(sq + 64));

@@ -25,7 +25,7 @@ extern "C" {
 
 // A skipped X object: a q object of the column's o (aq's order): its heads' sigmoid(gate) into the gate table gt
 // ([row][256] bf16 in the helper's x panels, idle in the attention)
-__attribute__((minsize)) void {{ p }}_mgate(const bfloat16 *__restrict x, int32_t *__restrict ws, bfloat16 *__restrict gt)
+__attribute__((minsize)) void {{ p }}_mgate(const {{ p }}_xo *__restrict x, int32_t *__restrict ws, bfloat16 *__restrict gt)
 {
     int32_t *__restrict st = ws;
     const int i = st[{{ MG_I }}];
@@ -35,7 +35,7 @@ __attribute__((minsize)) void {{ p }}_mgate(const bfloat16 *__restrict x, int32_
     st[{{ MG_I }}] = i + 1;
     const int S = st[{{ MG_S }}], QR = st[{{ MG_QR }}];
     const int kc = QR == {{ QC }} ? 0 : {{ p }}_divs(i, S), s = i - S * kc, h0 = {{ QC }} * kc;
-    const bfloat16 *__restrict pay = x + {{ 2 * META }};
+    const bfloat16 *__restrict pay = x->h;
     AIE_LOOP_NO_UNROLL
     for (int h = 0; h < {{ QC }}; h++) {
         bfloat16 *__restrict g = gt + {{ HD }} * (QR * s + h0 + h);

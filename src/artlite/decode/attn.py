@@ -143,6 +143,28 @@ INK_Q, INK_G, INK_R, INK_SK, INK_QC, INK_RC = 0, 384, 768, 816, 832, 1216
 # deltas. These are the k and v phases' outputs, one drain each; the layer's static taps after them (bf16 [tap 4][128]
 # of K, then of V, at byte INK_TAPS)
 INK_K, INK_KD, INK_V, INK_VD, INK_TAPS = 0, 128, 160, 288, 1280
+
+
+def ink_payloads(p: str) -> str:
+    """(ink) The C++ types of the q object's payload ``{p}_iq`` and the raw K / V object's ``{p}_ikv`` (the X object's
+    members ``iq`` and ``ikv``), laid out by INK_*."""
+    # (flat arrays of the heads' 128 q, g, qc and 16 r, rc: Peano scales an index into [3][128] once per access,
+    # which costs aq 4 more spills)
+    iq = [("bfloat16", "q", f"[{INK_G - INK_Q}]", INK_Q), ("bfloat16", "g", f"[{INK_R - INK_G}]", INK_G),
+          ("bfloat16", "r", f"[{INK_SK - INK_R}]", INK_R), ("float", "sk", f"[{(INK_QC - INK_SK) // 2}]", INK_SK),
+          ("bfloat16", "qc", f"[{INK_RC - INK_QC}]", INK_QC), ("bfloat16", "rc", "[64]", INK_RC)]
+    ikv = [("float", "k", f"[{INK_KD - INK_K}]", INK_K), ("float", "kd", f"[{INK_V - INK_KD}]", INK_KD),
+           ("float", "v", f"[{INK_VD - INK_V}]", INK_V), ("float", "vd", f"[{INK_TAPS // 4 - INK_VD}]", INK_VD),
+           ("bfloat16", "taps", "[2][4][128]", INK_TAPS // 4)]
+    out = []
+    for name, unit, members, doc in (
+            (f"{p}_iq", 2, iq, ["(ink) A q object's payload: q of the 3 heads, their gates, r, the sinks (3 fp32); an",
+                                "F_ATT object's static constants after them: the q, r clip scales"]),
+            (f"{p}_ikv", 4, ikv, ["(ink) A raw K / V object's payload: K, its taps' deltas, V, its deltas; the layer's",
+                                  "static taps after them (K's, V's)"])):
+        out += [*(f"// {d}" for d in doc), f"struct {name} {{", *(f"    {t} {n}{dims};" for t, n, dims, _ in members), "};"]
+        out += [f"static_assert(offsetof({name}, {n}) == {unit * at});" for _, n, _, at in members]
+    return "\n".join(out) + "\n"
 INK_EW = 128  # (ink) an E object's window: [rel 16][128] bf16 of E's reversed rows (``ink_rel``)
 INK_ED0 = 1151  # (ink) E_rev[r][j] = E[r][INK_ED0 - j] (zero past E's distances: ``ink_rel``)
 INK_EL = 1280  # (ink) E_rev's row length
@@ -271,6 +293,11 @@ class Attn:
         assert y >= max(self.rows(hd) * hd for hd in self.hds)
         return y
 
+    def x_payloads(self, p: str) -> tuple[str, tuple[str, ...]]:
+        """The X object's payloads of this attention's own layout: their types' source and the members
+        (``DecodeOverlayOperator._x_payloads``)."""
+        return (ink_payloads(p), (f"{p}_iq iq", f"{p}_ikv ikv")) if self.ink else ("", ())
+
     def workspace(self) -> dict[str, int]:
         """Byte offsets of an attention core's workspace regions (and "size"). y: per set of 4 rows its blocks [d-block]
         [32] fp32, then l [32] (merged and rescaled together; before the panels the q rows); qa: the Q panels; m: per set
@@ -350,8 +377,7 @@ class Attn:
                            lnh=lambda nh: f"{nh} == 8 ? 3 : ({nh} == 4 ? 2 : 1)" if self.heads == 8 else f"{nh} == 4 ? 2 : 1",
                            SINKS=self.sinks, MOE=self.moe, HEADS=self.heads, ROWS=max(self.rows(hd) for hd in hds),
                            by_hd=lambda vals: by("hd", vals), by_nd=lambda vals: by("nd", vals, lambda hd: hd // 8),
-                           INK=self.ink, INK_Q=INK_Q, INK_G=INK_G, INK_R=INK_R, INK_SK=INK_SK, INK_QC=INK_QC, INK_RC=INK_RC,
-                           INK_K=INK_K, INK_V=INK_V, INK_KD=INK_KD, INK_VD=INK_VD, INK_TAPS=INK_TAPS, INK_EW=INK_EW,
+                           INK=self.ink, INK_QC=INK_QC, INK_EW=INK_EW,
                            INK_ED0=INK_ED0, INK_EG=INK_EG, STATES=self.states, BLOCK=self.block,
                            META=META, NX_PER_NORM=NX_PER_NORM, COLS=COLS, **consts(self.ink, self.states))
 

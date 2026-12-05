@@ -47,7 +47,7 @@ extern "C" {
 
 // A skipped X object: a q object: its heads' sigmoid(gate) into the gate table gt ([row 8 h + s][256] bf16 in the helper's x
 // panels, idle in the attention)
-__attribute__((minsize)) void {{ p }}_mgate(const bfloat16 *__restrict x, int32_t *__restrict ws, bfloat16 *__restrict gt)
+__attribute__((minsize)) void {{ p }}_mgate(const {{ p }}_xo *__restrict x, int32_t *__restrict ws, bfloat16 *__restrict gt)
 {
     int32_t *__restrict st = ws;
     const int i = st[{{ MG_I }}];
@@ -55,7 +55,7 @@ __attribute__((minsize)) void {{ p }}_mgate(const bfloat16 *__restrict x, int32_
         return;
     aie::set_rounding(aie::rounding_mode::conv_even);
     st[{{ MG_I }}] = i + 1;
-    const bfloat16 *__restrict pay = x + {{ 2 * META }};
+    const bfloat16 *__restrict pay = x->h;
     AIE_LOOP_NO_UNROLL
     for (int h = 0; h < {{ QC }}; h++)
 {% if GATE_HEAD %}

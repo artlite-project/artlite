@@ -666,6 +666,8 @@ class DecodeOverlayOperator(ArtcOperator):
                           pg=self._page_spec() if self.paged else None, rg=self.rg, yb=self.yb, slots=self.ls,
                           tab=self.tab, rg_all=self.qtails, compact=self.COMPACT, pages=self.pages,
                           lanes=(L, ch.xp // 2 if self.xh else ch.xp, ch.xs, self.yn // L) if L > 1 else None)
+        types, members = self._x_payloads(p)
+        src += types + protocol.x_object(f"{p}_xo", members) + "\n"
         src += self._extra_src(p)
         # (the x panels' places in panels, the sum panels' in their slots)
         xp, xs = ch.xp // gemv.PANEL, ch.xs // gemv.xs_slot(self.ls)
@@ -702,19 +704,25 @@ class DecodeOverlayOperator(ArtcOperator):
                                  ink_plain=self.INK_PLAIN,
                                  **self._moe_vars(p, consts), **consts)
 
+    def _x_payloads(self, p: str) -> tuple[str, tuple[str, ...]]:
+        """The X object's payloads of a layout of their own: their types' source, then the X object's members (moe: a
+        route object's, ``moe.route``)."""
+        if not self.moe:
+            return "", ()
+        types = moe_k.types(p, experts=self.experts, top=self.top, slots=self.slots, units=self.units, xpay=XPAY)
+        return types + "\n", (f"{p}_rp route",)
+
     def _moe_vars(self, p: str, consts: dict[str, int]) -> dict[str, object]:
-        """(moe) The template variables of the MoE paths: the routing's source and its types (``moe.route``), the side
-        chunk, the plan's layout."""
+        """(moe) The template variables of the MoE paths: the routing's source (``moe.route``; its types:
+        ``_x_payloads``), the side chunk, the plan's layout."""
         if not self.moe:
             return {}
         route = moe_k.render(p, consts | {"META": META, "SLOTS": self.slots, "ITEM_WORDS": ITEM_WORDS},
                              experts=self.experts, top=self.top, cols=COLS,
                              a_packet=AID if self.a_bcast else None, gating=self.gating, shared_gate=self.shared_gate,
                              units=self.units)
-        route_types = moe_k.types(p, experts=self.experts, top=self.top, slots=self.slots, units=self.units,
-                                  xpay=XPAY)
         subs, meta, _ = moe_k.plan_layout(self.units)
-        return {"route": route, "route_types": route_types, "SIDE": self.max_g - 1, "PLAN_SUBS": subs,
+        return {"route": route, "SIDE": self.max_g - 1, "PLAN_SUBS": subs,
                 "PLAN_META": meta, "ITEM_WORDS": ITEM_WORDS, "route_page": len(self.pages) + 1 if self.route_page else 0}
 
     @property

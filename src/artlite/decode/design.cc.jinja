@@ -11,24 +11,6 @@ panels, ``hinput``). The GEMV kernels themselves: ``gemv.render``. #}
 {{ " | (st[%d] > 8 ? %d : 0)" % (S_NS, B_TWO) if LANES > 1 else "" }}
 {%- endmacro %}
 
-{% if moe %}
-{{ route_types }}
-
-{% endif %}
-// An X object: META metadata words (a phase's, a slot's residual slice's, another core's object's), then its payload:
-// bf16 values, or fp32 ones{{ ", or a route object's (``route``)" if moe else "" }}
-struct {{ p }}_xo {
-    int32_t m[{{ META }}];
-    union {
-        bfloat16 h[{{ XPAY // 2 }}];
-        float f[{{ XPAY // 4 }}];
-        int32_t w[{{ XPAY // 4 }}];
-{% if moe %}
-        {{ p }}_rp route;
-{% endif %}
-    };
-};
-
 // A C object: C_LEN bf16 values, or fp32 ones
 union {{ p }}_co {
     bfloat16 h[{{ C_LEN }}];

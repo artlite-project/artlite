@@ -239,10 +239,10 @@ extern "C" {
 // phase (its input objects and A objects: skipped in the main core's order, the norm-weight objects around their
 // inputs: X and A are broadcast to both cores), or another core's first object (M_SKIP more follow). mw, mx: the main
 // core's workspace and sum panels (its idle regions: AttnShape.ext)
-__attribute__((minsize)) void {{ p }}_abegin(const bfloat16 *__restrict x, {{ p }}_ws *__restrict ws, int32_t col,
+__attribute__((minsize)) void {{ p }}_abegin(const {{ p }}_xo *__restrict x, {{ p }}_ws *__restrict ws, int32_t col,
                                             int32_t *__restrict mw, uint8_t *__restrict mx)
 {
-    const int32_t *__restrict m = (const int32_t *)x;
+    const int32_t *__restrict m = x->m;
     int32_t *__restrict st = ws->st;
     const int flags = m[{{ M_FLAGS }}];
     for (int i = 0; i < {{ A_S }}; i++)
@@ -307,7 +307,7 @@ __attribute__((minsize)) void {{ p }}_abegin(const bfloat16 *__restrict x, {{ p 
 {% for w, (r, off) in at %}
     st[{{ w }}] = al::word({{ r }}) + {{ off }};
 {% endfor %}
-    al::copy<{{ 2 * HD + 64 * SMAX }}, 16>(al::addr<float>(ws->st[{{ A_NRM }}]), (const float *)(x + {{ 2 * META }}));
+    al::copy<{{ 2 * HD + 64 * SMAX }}, 16>(al::addr<float>(ws->st[{{ A_NRM }}]), x->f);
 }
 
 // A main core's norm-weight object: the input objects under it
@@ -326,7 +326,7 @@ __attribute__((minsize)) void {{ p }}_anb({{ p }}_ws *__restrict ws)
 // The next q object (a slot's heads, the step's slot A_SA + s; split: the slots of the chain's columns in order): its
 // heads' q (normed, rotated, x log2(e) / 16: the scale in q_norm) into the staging rows (row s QR + its heads' index in the chain),
 // sigmoid(gate) (ta, tb: its table)
-__attribute__((minsize)) void {{ p }}_aq(const bfloat16 *__restrict x, {{ p }}_ws *__restrict ws{% if not GATE_MAIN %},
+__attribute__((minsize)) void {{ p }}_aq(const {{ p }}_xo *__restrict x, {{ p }}_ws *__restrict ws{% if not GATE_MAIN %},
                                          const uint32_t *__restrict ta, const uint32_t *__restrict tb{% endif %})
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
@@ -337,7 +337,7 @@ __attribute__((minsize)) void {{ p }}_aq(const bfloat16 *__restrict x, {{ p }}_w
         // neighbour has merged it, as the step's token says; abegin comes before the token)
         al::zero<{{ 32 * (ND + 1) * SETS }}, 32>(ws->y);
     const int kc = QR == {{ QC }} ? 0 : {{ p }}_divs(i, S), s = i - S * kc, h0 = {{ QC }} * kc;
-    const bfloat16 *__restrict pay = x + {{ 2 * META }};
+    const bfloat16 *__restrict pay = x->h;
     const float *__restrict nrm = al::addr<float>(ws->st[{{ A_NRM }}]);
     const float *__restrict cs = nrm + {{ 2 * HD }} + 64 * (st[{{ A_SA }}] + s);
     AIE_LOOP_NO_UNROLL
@@ -366,13 +366,13 @@ __attribute__((minsize)) void {{ p }}_aqpan({{ p }}_ws *__restrict ws)
 }
 
 // The raw K, V object of the next slot (the step's A_SA + s): its K (normed, rotated) as blocks of 8 dims, its V (bf16)
-__attribute__((minsize)) void {{ p }}_akv(const bfloat16 *__restrict x, {{ p }}_ws *__restrict ws, int32_t col)
+__attribute__((minsize)) void {{ p }}_akv(const {{ p }}_xo *__restrict x, {{ p }}_ws *__restrict ws, int32_t col)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     int32_t *__restrict st = ws->st;
     const int s = st[{{ A_KS }}];
     st[{{ A_KS }}] = s + 1;
-    const bfloat16 *__restrict kv = x + {{ 2 * META }} + {{ 2 * HD }} * st[{{ A_KH }}];
+    const bfloat16 *__restrict kv = x->h + {{ 2 * HD }} * st[{{ A_KH }}];
     const float *__restrict nrm = al::addr<float>(ws->st[{{ A_NRM }}]);
     const float *__restrict cs = nrm + {{ 2 * HD }} + 64 * (st[{{ A_SA }}] + s);
     float *__restrict kf = ws->sc;  // (the scores' region, before the cache)

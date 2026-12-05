@@ -200,9 +200,9 @@ extern "C" {
 // A new X object: F_ATT (a step: its rope and norm objects, q objects and the open object follow), a main core's phase (its input
 // objects and A objects skipped in the main core's order, the norm-weight objects around their inputs), another core's. mw: the
 // main core's workspace (its idle regions: DFlashShape.ext)
-__attribute__((minsize)) void {{ p }}_abegin(const bfloat16 *__restrict x, {{ p }}_ws *__restrict ws, int32_t *__restrict mw)
+__attribute__((minsize)) void {{ p }}_abegin(const {{ p }}_xo *__restrict x, {{ p }}_ws *__restrict ws, int32_t *__restrict mw)
 {
-    const int32_t *__restrict m = (const int32_t *)x;
+    const int32_t *__restrict m = x->m;
     int32_t *__restrict st = ws->st;
     const int flags = m[{{ M_FLAGS }}];
     for (int i = 0; i < {{ A_LPER }}; i++)
@@ -254,25 +254,25 @@ __attribute__((minsize)) void {{ p }}_anb({{ p }}_ws *__restrict ws)
 }
 
 // The rope object: the rows' cos, sin ([slot 8][cos 64 | sin 64] fp32); the norms: q_norm x log2(e) / sqrt(HD), k_norm
-__attribute__((minsize)) void {{ p }}_arope(const bfloat16 *__restrict x, {{ p }}_ws *__restrict ws)
+__attribute__((minsize)) void {{ p }}_arope(const {{ p }}_xo *__restrict x, {{ p }}_ws *__restrict ws)
 {
-    al::copy<{{ 128 * 8 }}, 16>(al::addr<float>(ws->st[{{ A_ROPE }}]), (const float *)(x + {{ 2 * META }}));
+    al::copy<{{ 128 * 8 }}, 16>(al::addr<float>(ws->st[{{ A_ROPE }}]), x->f);
 }
 
-__attribute__((minsize)) void {{ p }}_anorm(const bfloat16 *__restrict x, {{ p }}_ws *__restrict ws)
+__attribute__((minsize)) void {{ p }}_anorm(const {{ p }}_xo *__restrict x, {{ p }}_ws *__restrict ws)
 {
-    al::copy<{{ 2 * HD }}, 16>(al::addr<float>(ws->st[{{ A_NRM }}]), (const float *)(x + {{ 2 * META }}));
+    al::copy<{{ 2 * HD }}, 16>(al::addr<float>(ws->st[{{ A_NRM }}]), x->f);
 }
 
 // The next row's object ([q 4 heads | K | V], an injection's [K | V]): q (head h's octet h, row s) normed, rotated; K (normed, rotated)
 // and V into the open rows a (rows an injection does not keep: none)
-__attribute__((minsize)) void {{ p }}_aq(const bfloat16 *__restrict x, {{ p }}_ws *__restrict ws, {{ p }}_obj *__restrict a)
+__attribute__((minsize)) void {{ p }}_aq(const {{ p }}_xo *__restrict x, {{ p }}_ws *__restrict ws, {{ p }}_obj *__restrict a)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     int32_t *__restrict st = ws->st;
     const int s = st[{{ A_QS }}], inj = st[{{ A_INJ }}];
     st[{{ A_QS }}] = s + 1;
-    const bfloat16 *__restrict pay = x + {{ 2 * META }};
+    const bfloat16 *__restrict pay = x->h;
     const float *__restrict nrm = al::addr<float>(ws->st[{{ A_NRM }}]);
     const float *__restrict cs = al::addr<float>(ws->st[{{ A_ROPE }}]) + {{ HD }} * s;
     if (!inj) {

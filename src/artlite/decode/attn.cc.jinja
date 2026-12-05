@@ -837,10 +837,10 @@ extern "C" {
 // A new X object: a token object (a sub-step's positions, the column's ranges, cos / sin), a sub-step's first q object
 // (F_ATT: the layer's attention (sub-)step), a main core's phase (its input and A objects, skipped in the main core's order:
 // X and A are broadcast to both cores), or another core's object
-__attribute__((minsize)) void {{ p }}_abegin(const bfloat16 *__restrict x, {{ p }}_ws *__restrict ws, int32_t col)
+__attribute__((minsize)) void {{ p }}_abegin(const {{ p }}_xo *__restrict x, {{ p }}_ws *__restrict ws, int32_t col)
 {
     {{ p }}_AWin<{{ WINS['abegin'] }}> win_;
-    const int32_t *__restrict m = (const int32_t *)x;
+    const int32_t *__restrict m = x->m;
     int32_t *__restrict st = ws->st;
     const int flags = m[{{ M_FLAGS }}];
     for (int i = 0; i < {{ A_P }}; i++)
@@ -905,7 +905,7 @@ __attribute__((minsize)) void {{ p }}_abegin(const bfloat16 *__restrict x, {{ p 
 {% endif %}
 {% if INK %}
         if ((t & {{ SMAX - 1 }}) == 0)  // (a kind's first token object: tau of the step's slots, fp32, its payload's first)
-            aie::store_v(ws->itau + {{ SMAX }} * (t >= {{ SMAX }}), aie::load_v<{{ SMAX }}>((const float *)(x + {{ 2 * META }})));
+            aie::store_v(ws->itau + {{ SMAX }} * (t >= {{ SMAX }}), aie::load_v<{{ SMAX }}>(x->f));
 {% endif %}
         tk[0] = m[{{ M_TOK_G0 }} + col];
         tk[1] = m[{{ M_TOK_NA }} + col] >> 16;
@@ -916,7 +916,7 @@ __attribute__((minsize)) void {{ p }}_abegin(const bfloat16 *__restrict x, {{ p 
             {{ CONV_TOK }}
         }
 {% endif %}
-        const float *__restrict src = (const float *)(x + {{ 2 * META }});
+        const float *__restrict src = x->f;
 {% if ROT|length == 2 %}
         float *__restrict cs = ws->cs + (kind ? {{ 2 * SMAX * ROT[0] }} : 0);
         AIE_LOOP_NO_UNROLL
@@ -971,18 +971,18 @@ __attribute__((minsize)) void {{ p }}_abegin(const bfloat16 *__restrict x, {{ p 
     // the F_ATT object is the sub-step's first q object: its heads into qa (free by now), ``aq0`` once the chain lets
     // the column's q rows overwrite its last partial (the east neighbour merged it)
 {% if GATE %}
-    al::copy<{{ GOFF + 64 * CHAIN }}, 64>(ws->qa.rows, x + {{ 2 * META }});  // ([head nh][hd] | q_norm hd fp32 | gates)
+    al::copy<{{ GOFF + 64 * CHAIN }}, 64>(ws->qa.rows, x->h);  // ([head nh][hd] | q_norm hd fp32 | gates)
 {% elif QK_W %}
-    al::copy<{{ QCOPY + 2 * HDS[0] }}, 64>(ws->qa.rows, x + {{ 2 * META }});  // ([head nh][hd] | q_norm hd fp32)
+    al::copy<{{ QCOPY + 2 * HDS[0] }}, 64>(ws->qa.rows, x->h);  // ([head nh][hd] | q_norm hd fp32)
 {% if SINKS %}
-    aie::store_v(ws->sk, aie::load_v<{{ HEADS }}>((const float *)(x + {{ 2 * META + QCOPY + 2 * HDS[0] }})));  // (| the heads' sinks log2 e)
+    aie::store_v(ws->sk, aie::load_v<{{ HEADS }}>(x->f + {{ (QCOPY + 2 * HDS[0]) // 2 }}));  // (| the heads' sinks log2 e)
 {% endif %}
 {% elif INK %}
-    al::copy<{{ INK_QC }}, 64>(ws->qa.rows, x + {{ 2 * META }});  // ([q | gates | r | sinks]: ``aq``'s)
+    al::copy<{{ INK_QC }}, 64>(ws->qa.rows, x->h);  // ([q | gates | r | sinks]: ``aq``'s)
 {% else %}
-    al::copy<{{ QCOPY }}, 64>(ws->qa.rows, x + {{ 2 * META }});  // ([head nh][hd])
+    al::copy<{{ QCOPY }}, 64>(ws->qa.rows, x->h);  // ([head nh][hd])
 {% if SINKS %}
-    aie::store_v(ws->sk, aie::load_v<{{ HEADS }}>((const float *)(x + {{ 2 * META + QCOPY }})));  // (| the heads' sinks log2 e)
+    aie::store_v(ws->sk, aie::load_v<{{ HEADS }}>(x->f + {{ QCOPY // 2 }}));  // (| the heads' sinks log2 e)
 {% endif %}
 {% endif %}
     st[{{ A_I }}] = 0;
@@ -990,8 +990,8 @@ __attribute__((minsize)) void {{ p }}_abegin(const bfloat16 *__restrict x, {{ p 
 {% if INK %}
     // (ink: the layer's q / r clip scales into ic; the raw ring and its raw K / V objects instead of akv's; the groups
     // from A_EP0 on have E objects, the first one's before the range's first object)
-    al::copy<{{ 3 * 128 }}, 64>(ws->ic, x + {{ 2 * META + INK_QC }});
-    al::copy<64, 64>(ws->ic + {{ 3 * 128 }}, x + {{ 2 * META + INK_RC }});
+    al::copy<{{ 3 * 128 }}, 64>(ws->ic, x->iq.qc);
+    al::copy<64, 64>(ws->ic + {{ 3 * 128 }}, x->iq.rc);
     st[{{ A_FULL }}] = m[{{ M_AFULL }}];
     st[{{ A_NRING }}] = st[{{ A_OWN }}];
     st[{{ A_NKVR }}] = st[{{ A_NKV }}];
@@ -1042,7 +1042,7 @@ __attribute__((noinline, minsize)) void {{ p }}_gates(const bfloat16 *__restrict
 // (ink) The next q object (slot s of the sub-step, the step's a + s): per head h (row 3 s + h) q times its clip scales,
 // L2-clipped to sqrt(512), times tau on a full layer -> the query row; r likewise (clip 8, and log2 e) -> ir; its sink
 // (log2 units) -> isk; its gates -> ig
-__attribute__((minsize)) void {{ p }}_aq{{ X }}(const bfloat16 *__restrict x, {{ p }}_ws *__restrict ws)
+__attribute__((minsize)) void {{ p }}_aq{{ X }}(const {{ p }}_xo *__restrict x, {{ p }}_ws *__restrict ws)
 {
     {{ p }}_AWin<{{ WINS['aq'] }}> win_;
     aie::set_rounding(aie::rounding_mode::conv_even);
@@ -1051,24 +1051,23 @@ __attribute__((minsize)) void {{ p }}_aq{{ X }}(const bfloat16 *__restrict x, {{
     st[{{ A_QS }}] = s + 1;
     const float tau = st[{{ A_FULL }}] ? ws->itau[{{ SMAX }} + st[{{ A_SA }}] + s] : 1.0f;
     const bfloat16 *__restrict qc = ws->ic, *__restrict rc = qc + {{ 3 * 128 }};
-    const bfloat16 *__restrict src = x + {{ 2 * META }};
     AIE_LOOP_NO_UNROLL
     for (int h = 0; h < 3; h++) {
         const int row = 3 * s + h;
         float *__restrict q = ws->y + 128 * row;
         AIE_LOOP_NO_UNROLL
         for (int i = 0; i < 128; i += 32)
-            aie::store_v(q + i, aie::mul(aie::load_v<32>(src + {{ INK_Q }} + 128 * h + i), aie::load_v<32>(qc + 128 * h + i))
+            aie::store_v(q + i, aie::mul(aie::load_v<32>(x->iq.q + 128 * h + i), aie::load_v<32>(qc + 128 * h + i))
                                     .template to_vector<float>());
         {{ p }}_iclip(q, 128, {{ 512 ** 0.5 }}f, tau);
         float *__restrict r = ws->ir + 16 * row;
-        aie::store_v(r, aie::mul(aie::load_v<16>(src + {{ INK_R }} + 16 * h), aie::load_v<16>(rc + 16 * h)).template to_vector<float>());
+        aie::store_v(r, aie::mul(aie::load_v<16>(x->iq.r + 16 * h), aie::load_v<16>(rc + 16 * h)).template to_vector<float>());
         {{ p }}_iclip(r, 16, 8.0f, tau);
         aie::store_v(r, al::log2e<16>(aie::load_v<16>(r)));
-        al::copy<128, 64>(ws->ig + 128 * row, src + {{ INK_G }} + 128 * h);
+        al::copy<128, 64>(ws->ig + 128 * row, x->iq.g + 128 * h);
     }
     aie::vector<float, 16> sk = aie::zeros<float, 16>();  // (the 3 sinks: fp32 as bf16 pairs)
-    sk.insert(0, aie::load_v<4>((const float *)(src + {{ INK_SK }})));
+    sk.insert(0, aie::load_v<4>(x->iq.sk));
     float *__restrict isk = ws->isk;
     const aie::vector<float, 16> sl = al::log2e<16>(sk);
     for (int h = 0; h < 3; h++)
@@ -1077,7 +1076,7 @@ __attribute__((minsize)) void {{ p }}_aq{{ X }}(const bfloat16 *__restrict x, {{
 {% else %}
 // The next q object (slot s of the sub-step, the step's a + s: [head nh][hd]): its heads {{ "normed and " if QK_NORM else "" }}rotated into the
 // query rows (row s nh + h)
-__attribute__((minsize)) void {{ p }}_aq{{ X }}(const bfloat16 *__restrict x, {{ p }}_ws *__restrict ws)
+__attribute__((minsize)) void {{ p }}_aq{{ X }}(const {{ p }}_xo *__restrict x, {{ p }}_ws *__restrict ws)
 {
     {{ p }}_AWin<{{ WINS['aq'] }}> win_;
     int32_t *__restrict st = ws->st;
@@ -1092,17 +1091,17 @@ __attribute__((minsize)) void {{ p }}_aq{{ X }}(const bfloat16 *__restrict x, {{
 {% endif %}
     AIE_LOOP_NO_UNROLL
     for (int h = 0; h < nh; h++)
-        {{ p }}_nrope(x + {{ 2 * META }} + hd * h, cs, ws->y + hd * (nh * s + h), hd, rot{{ ", (const float *)(x + %d)" % (2 * META + QCOPY) if QK_W else "" }});
+        {{ p }}_nrope(x->h + hd * h, cs, ws->y + hd * (nh * s + h), hd, rot{{ ", x->f + %d" % (QCOPY // 2) if QK_W else "" }});
 {% if GATE %}
-    {{ p }}_gates(x + {{ 2 * META + GOFF }}, ws->gt + nh * s);
+    {{ p }}_gates(x->h + {{ GOFF }}, ws->gt + nh * s);
 {% endif %}
 }
 {% endif %}
 
-// The sub-step's first q object, as abegin left it in qa
+// The sub-step's first q object, as abegin left it in qa: an X object whose payload is qa's rows (aq reads no metadata)
 __attribute__((minsize)) void {{ p }}_aq0{{ X }}({{ p }}_ws *__restrict ws)
 {
-    {{ p }}_aq{{ X }}(ws->qa.rows - {{ 2 * META }}, ws);
+    {{ p }}_aq{{ X }}(reinterpret_cast<const {{ p }}_xo *>(ws->qa.rows - {{ 2 * META }}), ws);
 }
 
 // {{ DB }} d-blocks of a set's 4 q rows (fp32, rows rs apart from q; rows past nv zero) times the score constant qc (bf16 hi |
@@ -1157,7 +1156,7 @@ __attribute__((minsize)) void {{ p }}_aqpan{{ X }}({{ p }}_ws *__restrict ws)
 
 // The raw K, V object of the next slot ([K hd | V hd]): its K ({{ "normed, " if QK_NORM else "" }}rotated) as {{ "hi + lo blocks" if KP == 2 else "bfp16 blocks" }} (mantissas: 64 B per 8
 // blocks, then the exponents), its V ({{ "normed" if V_NORM else "as it is" }}) bf16
-__attribute__((minsize)) void {{ p }}_akv{{ X }}(const bfloat16 *__restrict x, {{ p }}_ws *__restrict ws, int32_t kvh)
+__attribute__((minsize)) void {{ p }}_akv{{ X }}(const {{ p }}_xo *__restrict x, {{ p }}_ws *__restrict ws, int32_t kvh)
 {
     {{ p }}_AWin<{{ WINS['akv'] }}> win_;
     aie::set_rounding(aie::rounding_mode::conv_even);
@@ -1172,8 +1171,8 @@ __attribute__((minsize)) void {{ p }}_akv{{ X }}(const bfloat16 *__restrict x, {
     const float *__restrict cs = ws->cs + 2 * rot * (st[{{ A_SA }}] + s);
 {% endif %}
     float *__restrict kf = ws->kf.f;
-    const bfloat16 *__restrict kv = x + {{ 2 * META }};
-    {{ p }}_nrope(kv, cs, kf, hd, rot{{ ", (const float *)(kv + 2 * hd)" if QK_W else "" }});
+    const bfloat16 *__restrict kv = x->h;
+    {{ p }}_nrope(kv, cs, kf, hd, rot{{ ", x->f + hd" if QK_W else "" }});
     {{ p }}_kslot *__restrict k = ws->kb.k + s;
     // (running pointers to block i's mantissas and exponents{{ ", the lo blocks nd / 8 after the hi" if KP == 2 else "" }}: indexing k's fields by
     // i costs the loop 2 cycles)
@@ -1212,26 +1211,25 @@ __attribute__((minsize)) void {{ p }}_akv{{ X }}(const bfloat16 *__restrict x, {
 }
 
 {% if INK %}
-// (ink) The raw K, V object of the next slot (position P = p + s; [K 128 | V 128 | K deltas 4 | V deltas 4] fp32, the
-// layer's taps after them; rr: the raw ring object, [position 8][K | V] fp32, the slot's row written into it): K and V
+// (ink) The raw K, V object of the next slot (position P = p + s; its payload: ``ikv``; ring: the raw ring object,
+// [position 8][K | V] fp32, the slot's row written into it): K and V
 // conv'd over the ring (full layers: with the deltas; sc 1 / sqrt(5), full 1 / 3), K L2-clipped to sqrt(512) -> its
 // {{ "hi + lo blocks" if KP == 2 else "bfp16 blocks" }} (as akv's), V / rms(V) -> bf16 (vn)
-__attribute__((minsize)) void {{ p }}_akvr{{ X }}(const bfloat16 *__restrict x, {{ p }}_ws *__restrict ws, float *__restrict ring)
+__attribute__((minsize)) void {{ p }}_akvr{{ X }}(const {{ p }}_xo *__restrict x, {{ p }}_ws *__restrict ws, float *__restrict ring)
 {
     {{ p }}_AWin<{{ WINS['akv'] }}> win_;
     aie::set_rounding(aie::rounding_mode::conv_even);
     int32_t *__restrict st = ws->st;
     const int s = st[{{ A_KS }}], P = st[{{ A_P }}] + s, full = st[{{ A_FULL }}];
     st[{{ A_KS }}] = s + 1;
-    const float *__restrict kv = (const float *)(x + {{ 2 * META }});
     bfloat16 *__restrict taps = ws->ic + {{ 3 * 128 + 64 }};
     if (s == 0)  // (the layer's taps: K's, then V's)
-        al::copy<1024, 64>(taps, x + {{ 2 * META + INK_TAPS // 2 }});
-    al::copy<128, 32>(ring + 256 * (P & 7), kv + {{ INK_K }});  // (the slot's K | V)
-    al::copy<128, 32>(ring + 256 * (P & 7) + 128, kv + {{ INK_V }});
+        al::copy<1024, 64>(taps, x->ikv.taps[0][0]);
+    al::copy<128, 32>(ring + 256 * (P & 7), x->ikv.k);  // (the slot's K | V)
+    al::copy<128, 32>(ring + 256 * (P & 7) + 128, x->ikv.v);
     float *__restrict kf = ws->kf.f;
     const float sc = full ? {{ 1.0 / 3.0 }}f : {{ 1.0 / 5 ** 0.5 }}f;
-    {{ p }}_iconv(ring, P, 0, taps, full ? kv + {{ INK_KD }} : nullptr, sc, kf);
+    {{ p }}_iconv(ring, P, 0, taps, full ? x->ikv.kd : nullptr, sc, kf);
     {{ p }}_iclip(kf, 128, {{ 512 ** 0.5 }}f, 1.0f);
     {{ p }}_kslot *__restrict k = ws->kb.k + s;
     AIE_LOOP_NO_UNROLL
@@ -1250,7 +1248,7 @@ __attribute__((minsize)) void {{ p }}_akvr{{ X }}(const bfloat16 *__restrict x, 
         k->e.v[i] = h.exponent;
 {% endif %}
     }
-    {{ p }}_iconv(ring, P, 1, taps + 512, full ? kv + {{ INK_VD }} : nullptr, sc, kf);
+    {{ p }}_iconv(ring, P, 1, taps + 512, full ? x->ikv.vd : nullptr, sc, kf);
     aie::accum<accfloat, 16> ss = aie::zeros<accfloat, 16>();
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < 128; i += 16) {
@@ -1277,12 +1275,12 @@ __attribute__((minsize)) void {{ p }}_aring{{ X }}(const bfloat16 *__restrict ri
 }
 
 // (ink) The E object of the next cache object's group (positions A_GP0 ..): its bias table (``ibias``)
-__attribute__((minsize)) void {{ p }}_aebias{{ X }}(const bfloat16 *__restrict x, {{ p }}_ws *__restrict ws)
+__attribute__((minsize)) void {{ p }}_aebias{{ X }}(const {{ p }}_xo *__restrict x, {{ p }}_ws *__restrict ws)
 {
     {{ p }}_AWin<{{ WINS['aebias'] }}> win_;
     int32_t *__restrict st = ws->st;
     const int S = st[{{ A_S }}], e0 = ({{ INK_ED0 }} - (st[{{ A_P }}] + S - 1 - st[{{ A_GP0 }}])) & 1;
-    {{ p }}_ibias(x + {{ 2 * META }}, ws->ir, ws->ib, 3 * S, S, e0);
+    {{ p }}_ibias(x->h, ws->ir, ws->ib, 3 * S, S, e0);
 }
 
 {% endif %}
@@ -1487,10 +1485,21 @@ __attribute__((noinline)) void {{ p }}_need(int page, {{ p }}_ws *__restrict ws)
     }
 }
 
+// (a page entry's object and its second object or argument, whichever the op takes)
+union {{ p }}_arg {
+    const {{ p }}_xo *x;  // (an X object)
+    al::panel *obj;  // (an attention object)
+    const al::panel *rec;  // (a record's panels)
+    const bfloat16 *in;  // (ink: the ring's rows)
+    bfloat16 *out;  // (the rows out)
+    float *ring;  // (ink: the raw ring object)
+    const {{ p }}_ws *pw;  // (the previous layer's workspace)
+    int32_t kvh;  // (the K / V head)
+};
 // (a page's entry: the op, its object or none, the workspace, its second object or argument)
-using {{ p }}_entry = void(int, void *, {{ p }}_ws *, void *);
+using {{ p }}_entry = void(int, {{ p }}_arg, {{ p }}_ws *, {{ p }}_arg);
 
-[[clang::always_inline]] inline void {{ p }}_enter(int page, int op, void *a, {{ p }}_ws *ws, void *d)
+[[clang::always_inline]] inline void {{ p }}_enter(int page, int op, {{ p }}_arg a, {{ p }}_ws *ws, {{ p }}_arg d = {})
 {
     {{ p }}_need(page, ws);
     al::addr<{{ p }}_entry>(al::addr<const volatile int32_t>({{ PG.state }})[1])(op, a, ws, d);
@@ -1501,97 +1510,97 @@ using {{ p }}_entry = void(int, void *, {{ p }}_ws *, void *);
 extern "C" {
 
 // (the pages' entries: external, so that they stay in the object for ``paging.link``)
-void {{ p }}_pgprep(int op, void *a, {{ p }}_ws *ws, void *d)
+void {{ p }}_pgprep(int op, {{ p }}_arg a, {{ p }}_ws *ws, {{ p }}_arg d)
 {
 {% if not CONV %}
     if (op >= 4) {  // (the chain's end. Two chains of compares: one of six would be a jump table, data a page may not read)
         if (op == 4)
-            {{ p }}_aend_x(ws, (const {{ p }}_ws *)d);
+            {{ p }}_aend_x(ws, d.pw);
 {% if INK %}
         else if (op == 6)  // (ink: a raw K / V object into the ring object d, the ring's rows out)
-            {{ p }}_akvr_x((const bfloat16 *)a, ws, (float *)d);
+            {{ p }}_akvr_x(a.x, ws, d.ring);
         else if (op == 7)
-            {{ p }}_aring_x((const bfloat16 *)a, ws, (bfloat16 *)d);
+            {{ p }}_aring_x(a.in, ws, d.out);
 {% endif %}
         else
-            {{ p }}_aemit_x(ws, (bfloat16 *)d);
+            {{ p }}_aemit_x(ws, d.out);
         return;
     }
 {% endif %}
     if (op == 0)
         {{ p }}_aq0_x(ws);
     else if (op == 1)
-        {{ p }}_aq_x((const bfloat16 *)a, ws);
+        {{ p }}_aq_x(a.x, ws);
     else if (op == 2)
         {{ p }}_aqpan_x(ws);
     else
-        {{ p }}_akv_x((const bfloat16 *)a, ws, (int32_t)(intptr_t)d);
+        {{ p }}_akv_x(a.x, ws, d.kvh);
 }
 
-void {{ p }}_pgmain(int op, void *a, {{ p }}_ws *ws, void *d)
+void {{ p }}_pgmain(int op, {{ p }}_arg a, {{ p }}_ws *ws, {{ p }}_arg d)
 {
     if (op == 0)
-        {{ p }}_aobj_x((al::panel *)a, ws);
+        {{ p }}_aobj_x(a.obj, ws);
 {% if CONV %}
     else if (op == 1)
-        {{ p }}_arec_x((const al::panel *)a, ws, (bfloat16 *)d);
+        {{ p }}_arec_x(a.rec, ws, d.out);
     else if (op == 2)
-        {{ p }}_aend_x(ws, (const {{ p }}_ws *)d);
+        {{ p }}_aend_x(ws, d.pw);
     else
-        {{ p }}_aemit_x(ws, (bfloat16 *)d);
+        {{ p }}_aemit_x(ws, d.out);
 {% else %}
 {% if INK %}
     else if (op == 2)  // (ink: a group's E object)
-        {{ p }}_aebias_x((const bfloat16 *)a, ws);
+        {{ p }}_aebias_x(a.x, ws);
 {% endif %}
     else
-        {{ p }}_arec_x((const al::panel *)a, ws, (bfloat16 *)d);
+        {{ p }}_arec_x(a.rec, ws, d.out);
 {% endif %}
 }
 {% if CONV %}
 
-void {{ p }}_pgconv(int op, void *a, {{ p }}_ws *ws, void *d)
+void {{ p }}_pgconv(int op, {{ p }}_arg a, {{ p }}_ws *ws, {{ p }}_arg d)
 {
     if (op == 0)
-        {{ p }}_cobj_x((const bfloat16 *)a, ws);
+        {{ p }}_cobj_x(a.x, ws);
     else
-        {{ p }}_cemit_x(ws, (bfloat16 *)d);
+        {{ p }}_cemit_x(ws, d.out);
 }
 {% endif %}
 
-__attribute__((minsize)) void {{ p }}_aq0({{ p }}_ws *__restrict ws) { {{ p }}_enter(1, 0, nullptr, ws, nullptr); }
-__attribute__((minsize)) void {{ p }}_aq(const bfloat16 *__restrict x, {{ p }}_ws *__restrict ws) { {{ p }}_enter(1, 1, (void *)x, ws, nullptr); }
-__attribute__((minsize)) void {{ p }}_aqpan({{ p }}_ws *__restrict ws) { {{ p }}_enter(1, 2, nullptr, ws, nullptr); }
-__attribute__((minsize)) void {{ p }}_akv(const bfloat16 *__restrict x, {{ p }}_ws *__restrict ws, int32_t kvh)
+__attribute__((minsize)) void {{ p }}_aq0({{ p }}_ws *__restrict ws) { {{ p }}_enter(1, 0, {}, ws); }
+__attribute__((minsize)) void {{ p }}_aq(const {{ p }}_xo *__restrict x, {{ p }}_ws *__restrict ws) { {{ p }}_enter(1, 1, {.x = x}, ws); }
+__attribute__((minsize)) void {{ p }}_aqpan({{ p }}_ws *__restrict ws) { {{ p }}_enter(1, 2, {}, ws); }
+__attribute__((minsize)) void {{ p }}_akv(const {{ p }}_xo *__restrict x, {{ p }}_ws *__restrict ws, int32_t kvh)
 {
-    {{ p }}_enter(1, 3, (void *)x, ws, (void *)(intptr_t)kvh);
+    {{ p }}_enter(1, 3, {.x = x}, ws, {.kvh = kvh});
 }
-__attribute__((minsize)) void {{ p }}_aobj(al::panel *__restrict a, {{ p }}_ws *__restrict ws) { {{ p }}_enter(2, 0, a, ws, nullptr); }
+__attribute__((minsize)) void {{ p }}_aobj(al::panel *__restrict a, {{ p }}_ws *__restrict ws) { {{ p }}_enter(2, 0, {.obj = a}, ws); }
 __attribute__((minsize)) void {{ p }}_arec(const al::panel *__restrict a, {{ p }}_ws *__restrict ws, bfloat16 *__restrict d)
 {
-    {{ p }}_enter(2, 1, (void *)a, ws, d);
+    {{ p }}_enter(2, 1, {.rec = a}, ws, {.out = d});
 }
 {% if CONV %}
-__attribute__((minsize)) void {{ p }}_aend({{ p }}_ws *__restrict ws, const {{ p }}_ws *__restrict pw) { {{ p }}_enter(2, 2, nullptr, ws, (void *)pw); }
-__attribute__((minsize)) void {{ p }}_aemit({{ p }}_ws *__restrict ws, bfloat16 *__restrict d) { {{ p }}_enter(2, 3, nullptr, ws, d); }
+__attribute__((minsize)) void {{ p }}_aend({{ p }}_ws *__restrict ws, const {{ p }}_ws *__restrict pw) { {{ p }}_enter(2, 2, {}, ws, {.pw = pw}); }
+__attribute__((minsize)) void {{ p }}_aemit({{ p }}_ws *__restrict ws, bfloat16 *__restrict d) { {{ p }}_enter(2, 3, {}, ws, {.out = d}); }
 {% else %}
-__attribute__((minsize)) void {{ p }}_aend({{ p }}_ws *__restrict ws, const {{ p }}_ws *__restrict pw) { {{ p }}_enter(1, 4, nullptr, ws, (void *)pw); }
-__attribute__((minsize)) void {{ p }}_aemit({{ p }}_ws *__restrict ws, bfloat16 *__restrict d) { {{ p }}_enter(1, 5, nullptr, ws, d); }
+__attribute__((minsize)) void {{ p }}_aend({{ p }}_ws *__restrict ws, const {{ p }}_ws *__restrict pw) { {{ p }}_enter(1, 4, {}, ws, {.pw = pw}); }
+__attribute__((minsize)) void {{ p }}_aemit({{ p }}_ws *__restrict ws, bfloat16 *__restrict d) { {{ p }}_enter(1, 5, {}, ws, {.out = d}); }
 {% endif %}
 {% if INK %}
-__attribute__((minsize)) void {{ p }}_akvr(const bfloat16 *__restrict x, {{ p }}_ws *__restrict ws, float *__restrict ring)
+__attribute__((minsize)) void {{ p }}_akvr(const {{ p }}_xo *__restrict x, {{ p }}_ws *__restrict ws, float *__restrict ring)
 {
-    {{ p }}_enter(1, 6, (void *)x, ws, ring);
+    {{ p }}_enter(1, 6, {.x = x}, ws, {.ring = ring});
 }
 __attribute__((minsize)) void {{ p }}_aring(const bfloat16 *__restrict ring, {{ p }}_ws *__restrict ws, bfloat16 *__restrict d)
 {
-    {{ p }}_enter(1, 7, (void *)ring, ws, d);
+    {{ p }}_enter(1, 7, {.in = ring}, ws, {.out = d});
 }
-__attribute__((minsize)) void {{ p }}_aebias(const bfloat16 *__restrict x, {{ p }}_ws *__restrict ws) { {{ p }}_enter(2, 2, (void *)x, ws, nullptr); }
+__attribute__((minsize)) void {{ p }}_aebias(const {{ p }}_xo *__restrict x, {{ p }}_ws *__restrict ws) { {{ p }}_enter(2, 2, {.x = x}, ws); }
 {% endif %}
 {% if CONV %}
-__attribute__((minsize)) void {{ p }}_cobj(const bfloat16 *__restrict x, {{ p }}_ws *__restrict ws) { {{ p }}_enter(3, 0, (void *)x, ws, nullptr); }
-__attribute__((minsize)) void {{ p }}_cemit({{ p }}_ws *__restrict ws, bfloat16 *__restrict d) { {{ p }}_enter(3, 1, nullptr, ws, d); }
+__attribute__((minsize)) void {{ p }}_cobj(const {{ p }}_xo *__restrict x, {{ p }}_ws *__restrict ws) { {{ p }}_enter(3, 0, {.x = x}, ws); }
+__attribute__((minsize)) void {{ p }}_cemit({{ p }}_ws *__restrict ws, bfloat16 *__restrict d) { {{ p }}_enter(3, 1, {}, ws, {.out = d}); }
 {% endif %}
 
 }  // extern "C"

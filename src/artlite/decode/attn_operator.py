@@ -152,6 +152,13 @@ class AttentionDecodeOperator(DecodeOverlayOperator):
             return ""
         return self.attn.render(p, self.win)
 
+    def _x_payloads(self, p: str) -> tuple[str, tuple[str, ...]]:
+        types, members = super()._x_payloads(p)
+        if self.attn is None:
+            return types, members
+        at, am = self.attn.x_payloads(p)
+        return types + at, members + am
+
     @property
     def d_cols(self) -> list[int]:
         return list(range(COLS)) if self.attn is not None else []
