@@ -216,5 +216,5 @@ def source(*, win: str = "") -> str:
         p=P, pager=paging.source(P, wake=d.L_WAKE, send=d.L_SEND), header=paging.header(), lock_base=paging.LOCK_BASE,
         L_DONE=d.L_DONE, macf=render_mac(name=f"{P}_macf", k=d.KT, f32=True, nbr_arg=True, pats=True, c2_bank="b"),
         pvm=render_mac(name=f"{P}_pvm", k=32, f32=True, nbr_arg=True), Q=d.Q,
-        gelu_tmax=kmath.GELU.t_max, win=win, CALL=CALL, CROSS=CROSS, A_OBJ=d.A_OBJ, WinGate=WIN_GATE, R23=d.R23, R23W=d.R23 | {"ah": 0x4000, "size": 0x8000}, A_HI=d.A_HI, C_BYTES=d.C_BYTES, SCR=d.SCR, QS=(d.A_OBJ // 2 + d.A_HI) // 4, OCH=d.OCH, OSL=d.OSL, NO=d.NO, WS=d.WS, TAB=d.TAB,
+        gelu_tmax=kmath.GELU.t_max, win=win, CALL=CALL, CROSS=CROSS, A_OBJ=d.A_OBJ, WinGate=WIN_GATE, R23=d.R23, R23W=d.R23 | {"ah": 0x4000, "size": 0x8000}, A_HI=d.A_HI, C_BYTES=d.C_BYTES, TABB=d.TABB, NCALL=NCALL, CMD_WORDS=CMD_WORDS, SCR=d.SCR, QS=(d.A_OBJ // 2 + d.A_HI) // 4, OCH=d.OCH, OSL=d.OSL, NO=d.NO, WS=d.WS, TAB=d.TAB,
         **consts())

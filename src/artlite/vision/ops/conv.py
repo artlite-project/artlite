@@ -48,7 +48,7 @@ TPAR_ODD = 0xAAAAAAAA  # (tpar: the odd tiles' tap words)
 
 def tap_word(first: int, ncalls: int, phase: int = 0, cross: bool = False) -> int:
     """A tap's word: its first MAC call, the number of calls, the shift phase before it, whether its A object is a new one."""
-    return first * K.CALL | ncalls << 10 | phase << 12 | int(cross) << 15
+    return first | ncalls << 10 | phase << 12 | int(cross) << 15
 
 
 class ConvTable:

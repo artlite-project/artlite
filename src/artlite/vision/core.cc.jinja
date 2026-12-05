@@ -39,6 +39,41 @@ union {{ p }}_cbuf {
   {{ p }}_wa wattn;
   {{ p }}_rope2 rope2;
 };
+// a conv's MAC call (``core.CALL`` words: ``ops.conv.ConvTable``): its first band's source and bands (``{{ p }}_conv``),
+// the A walk, the walk's last step per A slot
+struct {{ p }}_call {
+  uint32_t w;
+  dims_3d_t pa;
+  int32_t last[2];
+};
+// the workspace: the command's words (``core.CMD``: each kind's regions at their words), the MAC's walks and a conv's
+// calls in them
+union {{ p }}_ws {
+  int32_t w[{{ CMD_WORDS }}];
+  uint32_t u[{{ CMD_WORDS }}];
+  float f[{{ CMD_WORDS }}];
+  bfloat16 h[{{ 2 * CMD_WORDS }}];
+  uint8_t b[{{ 4 * CMD_WORDS }}];
+  struct {
+    int32_t h_[{{ C_WALKS }}];
+    dims_3d_t a, b, l;  // (A's: a GEMM's and attention's; B's and C's: C_PATS, also a conv's)
+  } walk;
+  struct {
+    int32_t h_[{{ C_CALLS }}];
+    {{ p }}_call calls[{{ NCALL }}];
+  } conv;
+};
+static_assert(sizeof(dims_3d_t) == 28 && sizeof({{ p }}_call) == {{ 4 * CALL }} && sizeof({{ p }}_ws) == {{ WS }});
+static_assert(offsetof({{ p }}_ws, walk.a) == {{ 4 * C_WALKS }} && offsetof({{ p }}_ws, walk.b) == {{ 4 * C_PATS }} &&
+              offsetof({{ p }}_ws, conv.calls) == {{ 4 * C_CALLS }} && {{ C_CALLS + CALL * NCALL }} <= {{ C_PATS }});
+// the table buffer: the SiLU and GELU tables (``K_TABLE``), a conv's shifted groups (``{{ p }}_conv``'s cbuf), attention's
+// scratch
+union {{ p }}_tab {
+  int32_t w[{{ TABB // 4 }}];
+  uint32_t u[{{ TABB // 4 }}];
+  float f[{{ TABB // 4 }}];
+  uint8_t b[{{ TABB }}];
+};
 
 struct {{ p }}_st {  // the static chains' positions (A ping-pong, B slots, output ring), the scratch buffers, the pager's
   // state words (the loaded page's entries)
@@ -94,7 +129,9 @@ inline __attribute__((always_inline)) const al::panel *{{ p }}_ap(int32_t *a, in
 }
 
 // The C tile's helpers that a page's entry calls (ext[2], ext[3]: ``{{ p }}_geglu``'s form)
-using {{ p }}_tile_fn = void (*)(const {{ p }}_cbuf *, {{ p }}_cbuf *, bfloat16 *, const uint32_t *, int);
+using {{ p }}_tile_fn = void(const {{ p }}_cbuf *, {{ p }}_cbuf *, bfloat16 *, const uint32_t *, int);
+// a role's entry (ext[1])
+using {{ p }}_entry = void({{ p }}_st &, {{ p }}_cbuf *, {{ p }}_ws *, {{ p }}_tab *);
 
 // 64 lanes [8 tokens][8 ch] (fp32) -> per channel the sum over the tokens
 inline __attribute__((always_inline)) aie::vector<float, 8> {{ p }}_chsum(aie::accum<accfloat, 64> a) {
@@ -355,36 +392,35 @@ __attribute__((noinline, minsize)) void {{ p }}_out({{ p }}_st &s, const void *b
 // may cross between cbuf and the object: set per chunk); the B and C walks: C_PATS); the row tiles (``ops.Gemm`` rc): an
 // A object per dy (bit 15 of its first tap: the next object), its shift phase's destinations in the object (SH_OBJ)
 // (per tile its half of the tap words: C_TPAR bit t, the high one where set)
-__attribute__((noinline, minsize)) void {{ p }}_conv({{ p }}_st &s, int32_t *ws, float *cf, uint8_t *cbuf, int par) {
-  static_assert(sizeof(dims_3d_t) == 28);
-  const int nch = ws[{{ C_NCH }}], R = ws[{{ C_R }}], rot = ws[{{ C_ROT }}];
-  const dims_3d_t &pb = *(const dims_3d_t *)(ws + {{ C_PATS }}), &pl = *(const dims_3d_t *)(ws + {{ C_PATS + 7 }});
-  const uint8_t *mk = (const uint8_t *)(ws + {{ C_MASKS }});
-  int32_t *const e0 = ws + {{ C_CALLS }};
+__attribute__((noinline, minsize)) void {{ p }}_conv({{ p }}_st &s, {{ p }}_ws *ws, float *cf, uint8_t *cbuf, int par) {
+  const int nch = ws->w[{{ C_NCH }}], R = ws->w[{{ C_R }}], rot = ws->w[{{ C_ROT }}];
+  const dims_3d_t &pb = ws->walk.b, &pl = ws->walk.l;
+  const uint8_t *mk = ws->b + {{ 4 * C_MASKS }};
+  {{ p }}_call *const calls = ws->conv.calls;
   for (int ch = 0; ch < nch; ch++) {
+    const int slot = s.apar;  // (the object's A slot: the calls whose walk crosses between cbuf and it take its last step)
     const uint8_t *a = (const uint8_t *){{ p }}_take_a(s);
-    const int k = {{ CALL - 1 }} - s.apar;  // (the calls whose walk crosses between cbuf and the object: their last step)
 {% for i in CROSS %}
-    e0[{{ CALL * i + 5 }}] = e0[{{ CALL * i }} + k];
+    calls[{{ i }}].pa.inc3 = calls[{{ i }}].last[slot];
 {% endfor %}
     for (int t = 0, i = rot & ch; t < 9; t++, i = i == 8 ? 0 : i + 1) {
-      const unsigned tw = (par ? (unsigned)ws[{{ C_TAPW }} + i] >> 16 : ws[{{ C_TAPW }} + i]) & 0xFFFF;
+      const unsigned tw = (par ? ws->u[{{ C_TAPW }} + i] >> 16 : ws->u[{{ C_TAPW }} + i]) & 0xFFFF;
       if (tw >> 15) {  // (the row tiles: the next dy's object)
         {{ p }}_give_a(s, (int32_t *)a);
         a = (const uint8_t *){{ p }}_take_a(s);
       }
       if ((tw >> 12) & 7) {
-        const int32_t *pw = ws + {{ C_PHASE }} + 8 * (((tw >> 12) & 7) - 1);
+        const int32_t *pw = ws->w + {{ C_PHASE }} + 8 * (((tw >> 12) & 7) - 1);
         for (int r = 0; r < R; r++, pw += 4)
           {{ p }}_shift(a + pw[0], (pw[1] < 0 ? (uint8_t *)a : cbuf) + (pw[1] & 0xFFFF), a + pw[2],
                    (pw[3] < 0 ? (uint8_t *)a : cbuf) + (pw[3] & 0xFFFF), mk);
       }
       {{ p }}_bslot *b = {{ p }}_take_b(s);
-      const int32_t *e = e0 + (tw & 0x3FF);
-      for (int n = (tw >> 10) & 3; n > 0; n--, e += {{ CALL }}) {
-        const unsigned w = e[0];
+      const {{ p }}_call *e = calls + (tw & 0x3FF);
+      for (int n = (tw >> 10) & 3; n > 0; n--, e++) {
+        const unsigned w = e->w;
         {{ p }}_ktf((const al::panel *)((w >> 31 ? cbuf : a) + (w & 0xFFFF)), b->pan, cf + (w & 0x40000000 ? 1280 : 0), (w >> 16) & 0xFF,
-               *(const dims_3d_t *)(e + 1), pb, pl);
+               e->pa, pb, pl);
       }
       {{ p }}_give_b(s, b);
     }
@@ -392,13 +428,12 @@ __attribute__((noinline, minsize)) void {{ p }}_conv({{ p }}_st &s, int32_t *ws,
   }
 }
 
-__attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, {{ p }}_cbuf *cb, int32_t *ws, int32_t *tab) {
-  const int m = ws[{{ C_M }}], ntile = ws[{{ C_NTILE }}], npass = ws[{{ C_NPASS }}], nkt = ws[{{ C_NKT }}];
-  const int nres = ws[{{ C_NRES }}], om = ws[{{ C_OUT }}], stats = ws[{{ C_STATS }}], stf = ws[{{ C_STF }}];
+__attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, {{ p }}_cbuf *cb, {{ p }}_ws *ws, {{ p }}_tab *tab) {
+  const int m = ws->w[{{ C_M }}], ntile = ws->w[{{ C_NTILE }}], npass = ws->w[{{ C_NPASS }}], nkt = ws->w[{{ C_NKT }}];
+  const int nres = ws->w[{{ C_NRES }}], om = ws->w[{{ C_OUT }}], stats = ws->w[{{ C_STATS }}], stf = ws->w[{{ C_STF }}];
   const int kpo = m == 64 ? 2 : 8, nrb = m / 8;  // (k-tiles per A object, row blocks)
   // (the MAC's walks; m 64: the band pairs (0, 2), (1, 3) alternate per block, C's halves in two L1 regions)
-  const dims_3d_t &pa = *(const dims_3d_t *)(ws + {{ C_WALKS }}), &pb = *(const dims_3d_t *)(ws + {{ C_PATS }});
-  const dims_3d_t &pl = *(const dims_3d_t *)(ws + {{ C_PATS + 7 }});  // (the MAC's walks: the command's, ``ops.mac_walks``)
+  const dims_3d_t &pa = ws->walk.a, &pb = ws->walk.b, &pl = ws->walk.l;  // (the command's: ``ops.mac_walks``)
   bfloat16 *c = cb->h;
   float *cf = cb->f;  // (the C tile in fp32, rounded to bf16 in place before the epilogue)
   float *rec = s.s1->f;
@@ -406,9 +441,9 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, {{ p }}_cbuf
   for (int t = 0; t < ntile; t++) {
     if (stats == {{ S_LN }} && !(stf & {{ ST_KEEP }})) {{ p }}_zero(s.s1->w, 2 * m);
     for (int p = 0; p < npass; p++) {
-      {{ p }}_bias_f((const bfloat16 *)(ws + {{ C_BIAS }}) + 80 * p, cf, nrb);
-      if (ws[{{ C_CONV }}])
-        {{ p }}_conv(s, ws, cf, (uint8_t *)tab, (unsigned)ws[{{ C_TPAR }}] >> t & 1);
+      {{ p }}_bias_f(ws->h + {{ 2 * C_BIAS }} + 80 * p, cf, nrb);
+      if (ws->w[{{ C_CONV }}])
+        {{ p }}_conv(s, ws, cf, tab->b, ws->u[{{ C_TPAR }}] >> t & 1);
       else
       for (int kt = 0; kt < nkt; kt += kpo) {
         int32_t *a = {{ p }}_take_a(s);
@@ -428,7 +463,7 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, {{ p }}_cbuf
       }
       int left = m * 80;  // (the residual tile's bf16 values, with the conversion to bf16)
       if (om == {{ O_ROPE }}) {  // (page r's entry: the residual objects are the tokens' cos | sin; panels out)
-        ((void (*)({{ p }}_st &, {{ p }}_cbuf *, int32_t *, int32_t *))(intptr_t)s.ext[1])(s, cb, ws, tab);
+        al::addr<{{ p }}_entry>(s.ext[1])(s, cb, ws, tab);
         continue;
       }
       for (int i = 0; i < nres; i++) {
@@ -438,9 +473,9 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, {{ p }}_cbuf
         left -= n;
         {{ p }}_give_a(s, a);
       }
-      if (!nres) {{ p }}_res_f2b((const bfloat16 *)(ws + {{ C_ZERO }}), cf, c, m * 80, 0, 0);  // (zeros: the command's)
+      if (!nres) {{ p }}_res_f2b(ws->h + {{ 2 * C_ZERO }}, cf, c, m * 80, 0, 0);  // (zeros: the command's)
       if (stats == {{ S_GN }})
-        {{ p }}_gnst(c, rec, nrb, ws[{{ C_CH0 }}] + 80 * p, ws[{{ C_GSIZE }}], ws[{{ C_GINV }}], ws[{{ C_G0 }}]);
+        {{ p }}_gnst(c, rec, nrb, ws->w[{{ C_CH0 }}] + 80 * p, ws->w[{{ C_GSIZE }}], ws->w[{{ C_GINV }}], ws->w[{{ C_G0 }}]);
       else if (stats == {{ S_LN }})
         {{ p }}_lnst(c, rec, nrb);
       int nbytes = m * 160;
@@ -452,11 +487,11 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, {{ p }}_cbuf
         nbytes = m * 90;
       } else if (om == {{ O_GEGLU }}) {
         // (page ln's second entry: ``seq``; scratch: no statistics in a GEGLU op)
-        (({{ p }}_tile_fn)(intptr_t)s.ext[2])(cb, cb, s.s1->h, (const uint32_t *)tab, nrb);
+        al::addr<{{ p }}_tile_fn>(s.ext[2])(cb, cb, s.s1->h, tab->u, nrb);
         nbytes = m * 45;
       } else if (om == {{ O_GELU }}) {
         // (page ln's third entry: ``seq``; scratch: no statistics in a GELU op)
-        (({{ p }}_tile_fn)(intptr_t)s.ext[3])(cb, cb, s.s1->h, (const uint32_t *)tab, nrb);
+        al::addr<{{ p }}_tile_fn>(s.ext[3])(cb, cb, s.s1->h, tab->u, nrb);
         nbytes = m * 90;
       }
       if (om == {{ O_DS }}) {  // (a stride-2 conv's tile: groups 0 and 2, row blocks 0, 1 and 4, 5)
@@ -471,13 +506,13 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, {{ p }}_cbuf
 }
 
 // rstd = 1 / sqrt(max(s2 inv_n - mean^2, 0) + eps), mean = s1 inv_n (16 lanes; the lanes' invsqrt unrolled)
-static __attribute__((noinline, minsize)) void {{ p }}_mrstd(const float *__restrict s1, const float *__restrict s2, const int32_t *ws,
+static __attribute__((noinline, minsize)) void {{ p }}_mrstd(const float *__restrict s1, const float *__restrict s2, const {{ p }}_ws *ws,
                                                float *__restrict mean, float *__restrict rstd) {
-  const aie::vector<float, 16> inv_n = aie::broadcast<int32, 16>(ws[{{ C_INVN }}]).template cast_to<float>();
+  const aie::vector<float, 16> inv_n = aie::broadcast<int32, 16>(ws->w[{{ C_INVN }}]).template cast_to<float>();
   const aie::vector<float, 16> m1 = al::mulff<16>(aie::load_v<16>(s1), inv_n);
   const aie::vector<float, 16> r = al::inv_sqrt_eps<16>(
       aie::accum<accfloat, 16>(al::fmax(aie::sub(al::mulff<16>(aie::load_v<16>(s2), inv_n), al::mulff<16>(m1, m1)), 0.0f)),
-      __builtin_bit_cast(float, ws[{{ C_EPS }}]));
+      __builtin_bit_cast(float, ws->w[{{ C_EPS }}]));
   aie::store_v(mean, m1);
   aie::store_v(rstd, r);
 }
@@ -552,9 +587,9 @@ static __attribute__((noinline, minsize)) void {{ p }}_ch_coef(const float *__re
 
 // LayerNorm per token: a tile's records of the column's 4 cores ([core][S1 m | S2 m], 144 floats apart) -> tokc [rb][a_hi 8 |
 // a_lo 8 | b_hi 8 | b_lo 8] (a = rstd, b = -mean rstd; RMSNorm: the mean 0); st: scratch (mean 16 | rstd 16)
-static __attribute__((noinline, minsize)) void {{ p }}_ln_tok(const float *__restrict ra, const int32_t *ws, float *__restrict st,
+static __attribute__((noinline, minsize)) void {{ p }}_ln_tok(const float *__restrict ra, const {{ p }}_ws *ws, float *__restrict st,
                                                 bfloat16 *__restrict tokc, int m) {
-  const bool rms = ws[{{ C_MODE }}] == {{ A_RMS }};
+  const bool rms = ws->w[{{ C_MODE }}] == {{ A_RMS }};
   for (int k = 0; k < m; k += 16) {
     aie::vector<float, 16> s1 = aie::zeros<float, 16>(), s2 = aie::zeros<float, 16>();
     for (int q = 0; q < 4; q++) {
@@ -629,9 +664,9 @@ static __attribute__((noinline)) void {{ p }}_apply_rb(const bfloat16 *__restric
 // row block as it is (bf16; its chunk's last 160 B what follows it in the object). C holds:
 // the coefficients (GN: [img][ch / 8][s_hi s_lo t_hi t_lo] from 0; LN: [ch / 8][..] from 0), LN's token coefficients
 // [tile][rb][a_hi a_lo b_hi b_lo] (from 8192 B), t (640 at 16640 B), the output chunk's panels (at 17920 B)
-static __attribute__((noinline, minsize)) void {{ p }}_apply_run({{ p }}_st &s, {{ p }}_cbuf *cb, const int32_t *ws, const uint32_t *tab) {
-  const int m = ws[{{ C_M }}], ntile = ws[{{ C_NTILE }}], nblk = ws[{{ C_NBLK }}], mode = ws[{{ C_MODE }}];
-  const int nrb = m / 8, nch = 80 * nblk, ln = mode >= {{ A_LN }}, cto = ws[{{ C_APC }}];
+static __attribute__((noinline, minsize)) void {{ p }}_apply_run({{ p }}_st &s, {{ p }}_cbuf *cb, const {{ p }}_ws *ws, const uint32_t *tab) {
+  const int m = ws->w[{{ C_M }}], ntile = ws->w[{{ C_NTILE }}], nblk = ws->w[{{ C_NBLK }}], mode = ws->w[{{ C_MODE }}];
+  const int nrb = m / 8, nch = 80 * nblk, ln = mode >= {{ A_LN }}, cto = ws->w[{{ C_APC }}];
   bfloat16 *coef = cb->apply.coef, *tokc = cb->apply.tokc, *tt = cb->apply.tt;
   al::panel *pan = cb->apply.pan;
   int32_t *a = nullptr;
@@ -665,13 +700,13 @@ static __attribute__((noinline, minsize)) void {{ p }}_apply_run({{ p }}_st &s, 
 
 // LayerNorm apply: the coefficients (gamma, beta per channel, the tiles' per-token ones: their records in one A object,
 // 2304 B per tile), then the row blocks (``{{ p }}_apply_run``)
-static __attribute__((noinline, minsize)) void {{ p }}_apply_ln({{ p }}_st &s, {{ p }}_cbuf *cb, const int32_t *ws, const uint32_t *tab) {
-  const int nch = 80 * ws[{{ C_NBLK }}], m = ws[{{ C_M }}];
+static __attribute__((noinline, minsize)) void {{ p }}_apply_ln({{ p }}_st &s, {{ p }}_cbuf *cb, const {{ p }}_ws *ws, const uint32_t *tab) {
+  const int nch = 80 * ws->w[{{ C_NBLK }}], m = ws->w[{{ C_M }}];
   {{ p }}_bslot *gb = {{ p }}_take_b(s);
   {{ p }}_ch_coef(gb->f, gb->f + nch, cb->apply.coef, nch);
   {{ p }}_give_b(s, gb);
   int32_t *ra = {{ p }}_take_a(s);
-  for (int t = 0; t < ws[{{ C_NTILE }}]; t++)
+  for (int t = 0; t < ws->w[{{ C_NTILE }}]; t++)
     {{ p }}_ln_tok((const float *){{ p }}_aw(ra, 576 * t), ws, s.s1->f, cb->apply.tokc + 4 * m * t, m);
   {{ p }}_give_a(s, ra);
   {{ p }}_apply_run(s, cb, ws, tab);
@@ -681,8 +716,8 @@ static __attribute__((noinline, minsize)) void {{ p }}_apply_ln({{ p }}_st &s, {
 // second image), then the records (C_NREC in B slots of REC_SLOT, taken one at a time: two B slots, none may be held
 // while another cycles) summed into the scratch -> mean / rstd per image (st + 64) -> the coefficients (the second
 // image's in place of what it parks), the row blocks
-static __attribute__((noinline, minsize)) void {{ p }}_apply_gn({{ p }}_st &s, {{ p }}_cbuf *cb, const int32_t *ws, const uint32_t *tab) {
-  const int nch = 80 * ws[{{ C_NBLK }}];
+static __attribute__((noinline, minsize)) void {{ p }}_apply_gn({{ p }}_st &s, {{ p }}_cbuf *cb, const {{ p }}_ws *ws, const uint32_t *tab) {
+  const int nch = 80 * ws->w[{{ C_NBLK }}];
   float *st = s.s1->f, *gp = cb->f + 2 * nch;  // (gp: the second image's coefficients)
 {% if win == "gnc" %}
   event0();
@@ -691,17 +726,17 @@ static __attribute__((noinline, minsize)) void {{ p }}_apply_gn({{ p }}_st &s, {
   {{ p }}_copy8(gb->w, cb->w + 2 * nch, 2 * nch);
   {{ p }}_give_b(s, gb);
   {{ p }}_zero(s.s1->w, 64);
-  for (int left = ws[{{ C_NREC }}]; left > 0; left -= {{ REC_SLOT }}) {
+  for (int left = ws->w[{{ C_NREC }}]; left > 0; left -= {{ REC_SLOT }}) {
     {{ p }}_bslot *rb_ = {{ p }}_take_b(s);
     {{ p }}_recsum(rb_->f, st, left < {{ REC_SLOT }} ? left : {{ REC_SLOT }});
     {{ p }}_give_b(s, rb_);
   }
-  const int join = ws[{{ C_JOIN }}];
+  const int join = ws->w[{{ C_JOIN }}];
   if (join) {{ p }}_recsum(st + 32, st, 1);  // (the images are one image's halves: image 0's sums += image 1's)
   for (int img = 0; img < 2; img++) {
     const float *si = st + (join ? 0 : 32 * img);
     {{ p }}_mrstd(si, si + 16, ws, st + 64 + 32 * img, st + 80 + 32 * img);
-    {{ p }}_gnc16(gp, st + 64 + 32 * img, cb->apply.coef + 4 * nch * img, ws + {{ C_GTAB }}, nch / 16);
+    {{ p }}_gnc16(gp, st + 64 + 32 * img, cb->apply.coef + 4 * nch * img, ws->w + {{ C_GTAB }}, nch / 16);
   }
 {% if win == "gnc" %}
   event1();
@@ -975,17 +1010,16 @@ static __attribute__((noinline)) void {{ p }}_attn_fin_g(const float *__restrict
 // pairs' P (d 160: in s1, 576 B each; d 80: pair 0's in s0, pair 1's in s1), 192 - m and l ([qp][8 q][8] each) in the
 // workspace after the header
 template <bool d160, bool gated = false>
-static __attribute__((noinline, minsize)) void {{ p }}_attn({{ p }}_st &s, {{ p }}_cbuf *cb, int32_t *ws) {
-  const int nunit = ws[{{ C_NUNIT }}], nqp = ws[{{ C_NQP }}], ng = ws[{{ C_NG }}];
-  const int nd = ws[{{ C_ND }}], nkp = ws[{{ C_NKP }}];
-  const int npair = (nqp + 1) / 2, dense = !gated && ws[{{ C_DENSE }}], nlive = ws[{{ C_NLIVE }}];
-  const int qm = gated || (d160 && ws[{{ C_QMASK }}]);  // (gated: role g, C_QMASK and C_GATE)
-  float *o = cb->f, *mb = (float *)(ws + 64), *l = mb + 256;
+static __attribute__((noinline, minsize)) void {{ p }}_attn({{ p }}_st &s, {{ p }}_cbuf *cb, {{ p }}_ws *ws) {
+  const int nunit = ws->w[{{ C_NUNIT }}], nqp = ws->w[{{ C_NQP }}], ng = ws->w[{{ C_NG }}];
+  const int nd = ws->w[{{ C_ND }}], nkp = ws->w[{{ C_NKP }}];
+  const int npair = (nqp + 1) / 2, dense = !gated && ws->w[{{ C_DENSE }}], nlive = ws->w[{{ C_NLIVE }}];
+  const int qm = gated || (d160 && ws->w[{{ C_QMASK }}]);  // (gated: role g, C_QMASK and C_GATE)
+  float *o = cb->f, *mb = ws->f + 64, *l = mb + 256;
   // (P V^T at d 80: the GEMM MAC of a band per query pair, its walks the command's)
-  const dims_3d_t &pa = *(const dims_3d_t *)(ws + {{ C_WALKS }}), &pb = *(const dims_3d_t *)(ws + {{ C_PATS }});
-  const dims_3d_t &pl = *(const dims_3d_t *)(ws + {{ C_PATS + 7 }});
+  const dims_3d_t &pa = ws->walk.a, &pb = ws->walk.b, &pl = ws->walk.l;
   for (int u = 0; u < nunit; u++) {
-    const int32_t *km = ws + (u >= nunit / 2 ? {{ C_KMASK[1] }} : {{ C_KMASK[0] }});  // (the unit's image's key masks)
+    const int32_t *km = ws->w + (u >= nunit / 2 ? {{ C_KMASK[1] }} : {{ C_KMASK[0] }});  // (the unit's image's key masks)
     int32_t *q = {{ p }}_take_a(s);
     if (qm) km = {{ p }}_aw(q, {{ A_OBJ // 8 }});  // (C_QMASK: the object's second half, 8 words a group)
     for (int pr = 0; pr < npair; pr++) {{ p }}_zero(cb->w + 2560 * pr, 128 * nd);
@@ -1003,7 +1037,7 @@ static __attribute__((noinline, minsize)) void {{ p }}_attn({{ p }}_st &s, {{ p 
         const al::panel *qa = {{ p }}_ap(q, 64 * pr);
         float *sm = (float *)(q + (36 * nd + 15) / 16 * 16);  // (64-B aligned: the 2048-bit stores' unit)
         al::panel *pp = d160 ? al::step<8>(s.s1->pan, pr) : (pr ? s.s1 : s.s0)->pan;
-        for (int ra = ws[{{ C_RAISE }}];; ra = 2) {  // (a sink: S again, the reference raised)
+        for (int ra = ws->w[{{ C_RAISE }}];; ra = 2) {  // (a sink: S again, the reference raised)
           if constexpr (d160)
             {{ p }}_attn_qk<{{ QS }}>(qa, k->pan, sm, nkp / 2, nd);
           else
@@ -1192,12 +1226,12 @@ static __attribute__((noinline)) void {{ p }}_pv40(const al::panel *__restrict p
 // table; ``{{ p }}_qk40``), P = 2^(S - m) (``{{ p }}_exp40``) in the scratch buffer of the other region than the B slot's,
 // O [qp 16][d-block 5][64] += P V^T and l += P J (``{{ p }}_pv40``; l compact in the workspace); then O / l -> bfp16
 // panels [qp][d-block 5]
-static __attribute__((noinline, minsize)) void {{ p }}_attn40({{ p }}_st &s, {{ p }}_cbuf *cb, int32_t *ws, int32_t *tab) {
-  const int nunit = ws[{{ C_NUNIT }}], ng = ws[{{ C_NG }}], nkl = ws[{{ C_NK }}];
-  const int npair = ws[{{ C_NPAIR }}] ? ws[{{ C_NPAIR }}] : 8;  // (query pairs a unit: the rest of its object unused)
-  float *o = cb->f, *lc = (float *)(ws + 64), *sm = (float *)tab;
+static __attribute__((noinline, minsize)) void {{ p }}_attn40({{ p }}_st &s, {{ p }}_cbuf *cb, {{ p }}_ws *ws, {{ p }}_tab *tab) {
+  const int nunit = ws->w[{{ C_NUNIT }}], ng = ws->w[{{ C_NG }}], nkl = ws->w[{{ C_NK }}];
+  const int npair = ws->w[{{ C_NPAIR }}] ? ws->w[{{ C_NPAIR }}] : 8;  // (query pairs a unit: the rest of its object unused)
+  float *o = cb->f, *lc = ws->f + 64, *sm = tab->f;
   for (int u = 0; u < nunit; u++) {
-    const int32_t *km = ws + (u >= nunit / 2 ? {{ C_KMASK[1] }} : {{ C_KMASK[0] }});  // (the unit's image's key masks)
+    const int32_t *km = ws->w + (u >= nunit / 2 ? {{ C_KMASK[1] }} : {{ C_KMASK[0] }});  // (the unit's image's key masks)
     int32_t *q = {{ p }}_take_a(s);
     {{ p }}_zero(cb->w, 640 * npair);
     {{ p }}_zero((int32_t *)lc, 16 * npair);
@@ -1232,9 +1266,9 @@ static __attribute__((noinline, minsize)) void {{ p }}_attn40({{ p }}_st &s, {{ 
       }
       {{ p }}_give_b(s, kv);
     }
-    if (ws[{{ C_GATE }}]) {  // (the output gate, one query pair: its l times its 16 queries' 1 / sigmoid(g), bf16 [query
+    if (ws->w[{{ C_GATE }}]) {  // (the output gate, one query pair: its l times its 16 queries' 1 / sigmoid(g), bf16 [query
       // 16][head 8] in the object (the unit's channel u), before it goes: O / l is O g / l)
-      const bfloat16 *gw = (const bfloat16 *){{ p }}_ab((const uint8_t *)q, ws[{{ C_GATE }}]);
+      const bfloat16 *gw = (const bfloat16 *){{ p }}_ab((const uint8_t *)q, ws->w[{{ C_GATE }}]);
       aie::vector<bfloat16, 16> gv;
       for (int t = 0; t < 16; t++) gv.set(gw[8 * t + u], t);
       aie::store_v(lc, al::mulc<16>(aie::load_v<16>(lc), gv).template to_vector<float>());
@@ -1324,9 +1358,9 @@ static __attribute__((noinline, minsize)) void {{ p }}_sm512(float *__restrict s
 // four B slots: K of d-blocks 0..31 [d-block 32][key panel 2], of 32..63, then V^T likewise; O [d-block 64][64] (the C
 // buffer) += P V^T, l += P J; then O / l -> bfp16 panels [d-block 64]. S, 192 - m, l and P in the workspace after the
 // header.
-static __attribute__((noinline, minsize)) void {{ p }}_attn512({{ p }}_st &s, {{ p }}_cbuf *cb, int32_t *ws) {
-  const int nunit = ws[{{ C_NUNIT }}], ng = ws[{{ C_NG }}];
-  float *o = cb->f, *sm = (float *)(ws + 64), *mb = sm + 128, *l = mb + 64;
+static __attribute__((noinline, minsize)) void {{ p }}_attn512({{ p }}_st &s, {{ p }}_cbuf *cb, {{ p }}_ws *ws) {
+  const int nunit = ws->w[{{ C_NUNIT }}], ng = ws->w[{{ C_NG }}];
+  float *o = cb->f, *sm = ws->f + 64, *mb = sm + 128, *l = mb + 64;
   al::panel *pp = (al::panel *)(l + 64);
   int32_t *q = nullptr;
   for (int u = 0; u < nunit; u++) {
@@ -1458,8 +1492,8 @@ static __attribute__((noinline)) void {{ p }}_wpv(const al::panel *__restrict pd
 // K_WATTN: per unit (C_NUNIT: a head of the op's two token panels) the A objects Q, K, V^T, each a row (token panel) per
 // half [d-block 10][source 4] (the half's rest junk): per row the scores (sc: 16 C tiles in cb, dd their diagonals),
 // the softmax (pd: per row 16 diagonal panels), then o (ob: [row][d-block][source]) out
-static __attribute__((noinline, minsize)) void {{ p }}_wattn({{ p }}_st &s, {{ p }}_cbuf *cb, int32_t *ws) {
-  const int nunit = ws[{{ C_NUNIT }}];
+static __attribute__((noinline, minsize)) void {{ p }}_wattn({{ p }}_st &s, {{ p }}_cbuf *cb, {{ p }}_ws *ws) {
+  const int nunit = ws->w[{{ C_NUNIT }}];
   {{ p }}_wa *w = &cb->wattn;  // (pd: 2 rows of 16 panels; ob: 2 rows of 40 panels; dd: a row's 16 diagonals of 8)
   for (int u = 0; u < nunit; u++) {
     int32_t *q = {{ p }}_take_a(s);
@@ -1501,7 +1535,7 @@ static __attribute__((noinline)) void {{ p }}_rope(bfloat16 *__restrict c, const
 
 // the cores' main loop (resident): commands from the B stream; GEMMs / convs and tables here, the other kinds by the
 // role's page through its entry (ext[1]); a page (its first word the packets' header: ``paging``) into program memory
-__attribute__((noinline, minsize)) void {{ p }}_run({{ p }}_r23 *r23, int32_t *outr, {{ p }}_cbuf *cb, int32_t *ws, int32_t *tab,
+__attribute__((noinline, minsize)) void {{ p }}_run({{ p }}_r23 *r23, int32_t *outr, {{ p }}_cbuf *cb, {{ p }}_ws *ws, {{ p }}_tab *tab,
                                                 const volatile int32_t *ext) {
   {{ p }}_st s{r23->a0, r23->a1, r23->b0, r23->b1, outr, r23->s0, r23->s1, 0, 0, 0, ext};
   for (;;) {
@@ -1514,61 +1548,61 @@ __attribute__((noinline, minsize)) void {{ p }}_run({{ p }}_r23 *r23, int32_t *o
       release({{ p }}_L_BF, 2);
       continue;
     }
-    {{ p }}_copy8(b->w, ws, {{ WS // 4 }});
+    {{ p }}_copy8(b->w, ws->w, {{ WS // 4 }});
     {{ p }}_give_b(s, b);
-    const int kind = ws[{{ C_KIND }}];
+    const int kind = ws->w[{{ C_KIND }}];
     if (kind == {{ K_GEMM }}) {
       {{ p }}_gemm(s, cb, ws, tab);
     } else if (kind == {{ K_TABLE }}) {
       {{ p }}_bslot *t = {{ p }}_take_b(s);
-      {{ p }}_copy8(t->w, tab, {{ TAB // 4 }});
+      {{ p }}_copy8(t->w, tab->w, {{ TAB // 4 }});
       {{ p }}_give_b(s, t);
     } else if (kind != {{ K_NOP }}) {
-      ((void (*)({{ p }}_st &, {{ p }}_cbuf *, int32_t *, int32_t *))(intptr_t)ext[1])(s, cb, ws, tab);
+      al::addr<{{ p }}_entry>(ext[1])(s, cb, ws, tab);
     }
   }
 }
 
 // the roles' entries (pages: only the pager's state words reach them)
-__attribute__((noinline, minsize)) void {{ p }}_ext_a({{ p }}_st &s, {{ p }}_cbuf *cb, int32_t *ws, int32_t *) {
+__attribute__((noinline, minsize)) void {{ p }}_ext_a({{ p }}_st &s, {{ p }}_cbuf *cb, {{ p }}_ws *ws, {{ p }}_tab *) {
   {{ p }}_attn<false>(s, cb, ws);
 }
 
-__attribute__((noinline, minsize)) void {{ p }}_ext_s({{ p }}_st &s, {{ p }}_cbuf *cb, int32_t *ws, int32_t *) {
+__attribute__((noinline, minsize)) void {{ p }}_ext_s({{ p }}_st &s, {{ p }}_cbuf *cb, {{ p }}_ws *ws, {{ p }}_tab *) {
   {{ p }}_attn<true>(s, cb, ws);
 }
 
-__attribute__((noinline, minsize)) void {{ p }}_ext_g({{ p }}_st &s, {{ p }}_cbuf *cb, int32_t *ws, int32_t *) {
+__attribute__((noinline, minsize)) void {{ p }}_ext_g({{ p }}_st &s, {{ p }}_cbuf *cb, {{ p }}_ws *ws, {{ p }}_tab *) {
   {{ p }}_attn<true, true>(s, cb, ws);
 }
 
-__attribute__((noinline, minsize)) void {{ p }}_ext_c({{ p }}_st &s, {{ p }}_cbuf *cb, int32_t *ws, int32_t *tab) {
+__attribute__((noinline, minsize)) void {{ p }}_ext_c({{ p }}_st &s, {{ p }}_cbuf *cb, {{ p }}_ws *ws, {{ p }}_tab *tab) {
   {{ p }}_attn40(s, cb, ws, tab);
 }
 
-__attribute__((noinline, minsize)) void {{ p }}_ext_v({{ p }}_st &s, {{ p }}_cbuf *cb, int32_t *ws, int32_t *) {
+__attribute__((noinline, minsize)) void {{ p }}_ext_v({{ p }}_st &s, {{ p }}_cbuf *cb, {{ p }}_ws *ws, {{ p }}_tab *) {
   {{ p }}_attn512(s, cb, ws);
 }
 
-__attribute__((noinline, minsize)) void {{ p }}_ext_gn({{ p }}_st &s, {{ p }}_cbuf *cb, int32_t *ws, int32_t *tab) {
-  {{ p }}_apply_gn(s, cb, ws, (const uint32_t *)tab);
+__attribute__((noinline, minsize)) void {{ p }}_ext_gn({{ p }}_st &s, {{ p }}_cbuf *cb, {{ p }}_ws *ws, {{ p }}_tab *tab) {
+  {{ p }}_apply_gn(s, cb, ws, tab->u);
 }
 
-__attribute__((noinline, minsize)) void {{ p }}_ext_ln({{ p }}_st &s, {{ p }}_cbuf *cb, int32_t *ws, int32_t *tab) {
-  {{ p }}_apply_ln(s, cb, ws, (const uint32_t *)tab);
+__attribute__((noinline, minsize)) void {{ p }}_ext_ln({{ p }}_st &s, {{ p }}_cbuf *cb, {{ p }}_ws *ws, {{ p }}_tab *tab) {
+  {{ p }}_apply_ln(s, cb, ws, tab->u);
 }
 
-__attribute__((noinline, minsize)) void {{ p }}_ext_w({{ p }}_st &s, {{ p }}_cbuf *cb, int32_t *ws, int32_t *) {
+__attribute__((noinline, minsize)) void {{ p }}_ext_w({{ p }}_st &s, {{ p }}_cbuf *cb, {{ p }}_ws *ws, {{ p }}_tab *) {
   {{ p }}_wattn(s, cb, ws);
 }
 
 // a head's bf16 C tile [rb][cb][64] RMS-normed per token in place (C_QKN: LFM3-VL's q / k norm): the sum of squares
 // of its 80 channels (pads zero) times C_INVN plus C_EPS, c := bf16(c w) rsqrt(..) (the inverse as hi + lo bf16), w the
 // command's 80 bf16 at C_QKW
-static __attribute__((noinline)) void {{ p }}_qkn(bfloat16 *__restrict c, const int32_t *ws, int nrb) {
+static __attribute__((noinline)) void {{ p }}_qkn(bfloat16 *__restrict c, const {{ p }}_ws *ws, int nrb) {
   aie::set_rounding(aie::rounding_mode::conv_even);
-  const bfloat16 *w = (const bfloat16 *)(ws + {{ C_QKW }});
-  const float inv_n = __builtin_bit_cast(float, ws[{{ C_INVN }}]), eps = __builtin_bit_cast(float, ws[{{ C_EPS }}]);
+  const bfloat16 *w = ws->h + {{ 2 * C_QKW }};
+  const float inv_n = __builtin_bit_cast(float, ws->w[{{ C_INVN }}]), eps = __builtin_bit_cast(float, ws->w[{{ C_EPS }}]);
   for (int rb = 0; rb < nrb; rb++) {
     bfloat16 *x = c + 640 * rb;
     aie::accum<accfloat, 64> a2 = aie::zeros<accfloat, 64>();
@@ -1590,10 +1624,10 @@ static __attribute__((noinline)) void {{ p }}_qkn(bfloat16 *__restrict c, const 
 // the heads of two passes (C_ROPE2, m 16) RMS-normed per token in place: a (pass A) and b (pass B), bf16 [rb][cb][64];
 // the sum of squares of both (pads zero) times C_INVN plus C_EPS; a := bf16(a w) rsqrt(..), b := bf16(b w') rsqrt(..)
 // (``{{ p }}_qkn``'s steps), w, w' the command's 160 bf16 at C_QKW
-static __attribute__((noinline)) void {{ p }}_qkn2(bfloat16 *__restrict a, bfloat16 *__restrict b, const int32_t *ws, int nrb) {
+static __attribute__((noinline)) void {{ p }}_qkn2(bfloat16 *__restrict a, bfloat16 *__restrict b, const {{ p }}_ws *ws, int nrb) {
   aie::set_rounding(aie::rounding_mode::conv_even);
-  const bfloat16 *w = (const bfloat16 *)(ws + {{ C_QKW }});
-  const float inv_n = __builtin_bit_cast(float, ws[{{ C_INVN }}]), eps = __builtin_bit_cast(float, ws[{{ C_EPS }}]);
+  const bfloat16 *w = ws->h + {{ 2 * C_QKW }};
+  const float inv_n = __builtin_bit_cast(float, ws->w[{{ C_INVN }}]), eps = __builtin_bit_cast(float, ws->w[{{ C_EPS }}]);
   for (int rb = 0; rb < nrb; rb++) {
     aie::accum<accfloat, 64> a2 = aie::zeros<accfloat, 64>();
     for (int cb = 0; cb < 20; cb++) {
@@ -1626,11 +1660,11 @@ static __attribute__((noinline)) void {{ p }}_isig(const float *y, bfloat16 *out
 // token over each head's channel blocks 0 .. 3 (C_INVN, C_EPS, w the command's 80 bf16 at C_QKW: ``{{ p }}_qkn``'s
 // steps; blocks 4, 9 the pads) and turned in place: per head the pairs (cb, cb + 2) of cb 0, 1 by the table t ([rb][cb]
 // [64] bf16: cos in cb 0, 1, sin in cb 2, 3, both heads')
-static __attribute__((noinline)) void {{ p }}_rope40(bfloat16 *__restrict c, const bfloat16 *__restrict t, const int32_t *ws,
+static __attribute__((noinline)) void {{ p }}_rope40(bfloat16 *__restrict c, const bfloat16 *__restrict t, const {{ p }}_ws *ws,
                                                 int nrb) {
   aie::set_rounding(aie::rounding_mode::conv_even);
-  const bfloat16 *w = (const bfloat16 *)(ws + {{ C_QKW }});
-  const float inv_n = __builtin_bit_cast(float, ws[{{ C_INVN }}]), eps = __builtin_bit_cast(float, ws[{{ C_EPS }}]);
+  const bfloat16 *w = ws->h + {{ 2 * C_QKW }};
+  const float inv_n = __builtin_bit_cast(float, ws->w[{{ C_INVN }}]), eps = __builtin_bit_cast(float, ws->w[{{ C_EPS }}]);
   for (int rb = 0; rb < nrb; rb++) {
     for (int hd = 0; hd < 2; hd++) {
       bfloat16 *x = c + 640 * rb + 320 * hd;
@@ -1662,20 +1696,20 @@ static __attribute__((noinline)) void {{ p }}_rope40(bfloat16 *__restrict c, con
 // after it, the pairs turned, the tile -> bfp16 panels out. C_ROPE2 (m 16, a head in two passes, A then B: the
 // residual object its tables [A | B]): pass A's bf16 tile kept (words 1280 ..), nothing out; at pass B both normed
 // (``{{ p }}_qkn2``), turned by their tables (words 1920 ..), A's panels then B's out
-__attribute__((noinline, minsize)) void {{ p }}_ext_r({{ p }}_st &s, {{ p }}_cbuf *cb, int32_t *ws, int32_t *) {
-  const int m = ws[{{ C_M }}], nres = ws[{{ C_NRES }}];
-  {{ p }}_res_f2b((const bfloat16 *)(ws + {{ C_ZERO }}), cb->f, cb->h, m * 80, 0, 0);
-  if (ws[{{ C_ROPE2 }}]) {
+__attribute__((noinline, minsize)) void {{ p }}_ext_r({{ p }}_st &s, {{ p }}_cbuf *cb, {{ p }}_ws *ws, {{ p }}_tab *) {
+  const int m = ws->w[{{ C_M }}], nres = ws->w[{{ C_NRES }}];
+  {{ p }}_res_f2b(ws->h + {{ 2 * C_ZERO }}, cb->f, cb->h, m * 80, 0, 0);
+  if (ws->w[{{ C_ROPE2 }}]) {
     {{ p }}_rope2 *r = &cb->rope2;
     int32_t *a = {{ p }}_take_a(s);
-    if (ws[{{ C_ROPE2 }}] == 1)
+    if (ws->w[{{ C_ROPE2 }}] == 1)
       {{ p }}_copy8(cb->w, r->ka.w, 640);
     else {  // (the tables: 1280 words, over the object's halves)
       {{ p }}_copy8(a, r->t.w, {{ A_OBJ // 8 }});
       {{ p }}_copy8({{ p }}_aw(a, {{ A_OBJ // 8 }}), r->t.w + {{ A_OBJ // 8 }}, {{ 1280 - A_OBJ // 8 }});
     }
     {{ p }}_give_a(s, a);
-    if ((ws[{{ C_ROPE2 }}] ^= 3) == 2)
+    if ((ws->w[{{ C_ROPE2 }}] ^= 3) == 2)
       return;
     {{ p }}_qkn2(r->ka.h, cb->h, ws, 2);
     {{ p }}_rope(r->ka.h, r->t.h, 2);
@@ -1686,7 +1720,7 @@ __attribute__((noinline, minsize)) void {{ p }}_ext_r({{ p }}_st &s, {{ p }}_cbu
     {{ p }}_out(s, cb, 1440);
     return;
   }
-  if (ws[{{ C_QKN }}]) {{ p }}_qkn(cb->h, ws, m / 8);
+  if (ws->w[{{ C_QKN }}]) {{ p }}_qkn(cb->h, ws, m / 8);
   int32_t *t = cb->w + m * 40;  // (words: the table after the bf16 tile, in the C buffer's other region)
   for (int i = 0, left = m * 40; i < nres; i++) {
     int32_t *a = {{ p }}_take_a(s);
@@ -1706,15 +1740,15 @@ __attribute__((noinline, minsize)) void {{ p }}_ext_r({{ p }}_st &s, {{ p }}_cbu
 // K_GEMM's epilogues of LFM3-Audio's generator (role e, at O_ROPE: the pass's fp32 C tile in cb): C_EPI E_F32 the fp32
 // tile out as it is; E_GATE 1 + 2^y (``{{ p }}_isig``) as bf16 out; E_ROPE40 (m 16) to bf16, the residual object the
 // tile's table, two heads of 40 normed and turned (``{{ p }}_rope40``), bfp16 panels out
-__attribute__((noinline, minsize)) void {{ p }}_ext_e({{ p }}_st &s, {{ p }}_cbuf *cb, int32_t *ws, int32_t *) {
-  const int m = ws[{{ C_M }}], epi = ws[{{ C_EPI }}];
+__attribute__((noinline, minsize)) void {{ p }}_ext_e({{ p }}_st &s, {{ p }}_cbuf *cb, {{ p }}_ws *ws, {{ p }}_tab *) {
+  const int m = ws->w[{{ C_M }}], epi = ws->w[{{ C_EPI }}];
   if (epi == {{ E_F32 }}) {
     {{ p }}_out(s, cb, m * 320);
   } else if (epi == {{ E_GATE }}) {
     {{ p }}_isig(cb->f, cb->h, m * 80);
     {{ p }}_out(s, cb, m * 160);
   } else {
-    {{ p }}_res_f2b((const bfloat16 *)(ws + {{ C_ZERO }}), cb->f, cb->h, m * 80, 0, 0);
+    {{ p }}_res_f2b(ws->h + {{ 2 * C_ZERO }}, cb->f, cb->h, m * 80, 0, 0);
     int32_t *a = {{ p }}_take_a(s);  // (the table: 1280 words, after the bf16 tile)
     {{ p }}_copy8(a, cb->w + 640, 640);
     {{ p }}_give_a(s, a);
@@ -1825,8 +1859,8 @@ static __attribute__((noinline)) void {{ p }}_dw1rb(const bfloat16 *__restrict s
 // row block [cb 10][64] at C_DWC: y = C conv), mode 2 row block o, half h its channels 40 h .. ([strip][40] bf16 of
 // DW1_STRIP values, SiLU'd first where C_DWS (into the C buffer's second half): y = conv + b); the taps (C_NTAP, B slot
 // [tap][80] bf16 then the bias [80]; their offsets C_TOFF) -> the C tile [rb][cb][64], then bfp16 panels out
-static __attribute__((noinline, minsize)) void {{ p }}_dw1({{ p }}_st &s, {{ p }}_cbuf *cb, const int32_t *ws, const uint32_t *tab) {
-  const int nobj = ws[{{ C_NOBJ }}], m1 = ws[{{ C_DWM }}] == 1, ntap = ws[{{ C_NTAP }}], silu = ws[{{ C_DWS }}];
+static __attribute__((noinline, minsize)) void {{ p }}_dw1({{ p }}_st &s, {{ p }}_cbuf *cb, const {{ p }}_ws *ws, const uint32_t *tab) {
+  const int nobj = ws->w[{{ C_NOBJ }}], m1 = ws->w[{{ C_DWM }}] == 1, ntap = ws->w[{{ C_NTAP }}], silu = ws->w[{{ C_DWS }}];
   {{ p }}_bslot *tb = {{ p }}_take_b(s);
   const bfloat16 *taps = tb->h;
   bfloat16 *y = cb->h, *scr = cb->h + 5120;
@@ -1838,8 +1872,8 @@ static __attribute__((noinline, minsize)) void {{ p }}_dw1({{ p }}_st &s, {{ p }
         {{ strip_act }}(st, scr, tab, tab + {{ tw }});
         st = scr;
       }
-      {{ p }}_dw1rb(st, taps, m1 ? nullptr : taps + 80 * ntap, m1 ? st + ws[{{ C_DWC }}] : nullptr,
-                    y + 640 * (m1 ? 2 * o + h : o), ws + {{ C_TOFF }}, ntap, m1 ? 0 : 5 * h, m1 ? 10 : 5);
+      {{ p }}_dw1rb(st, taps, m1 ? nullptr : taps + 80 * ntap, m1 ? st + ws->w[{{ C_DWC }}] : nullptr,
+                    y + 640 * (m1 ? 2 * o + h : o), ws->w + {{ C_TOFF }}, ntap, m1 ? 0 : 5 * h, m1 ? 10 : 5);
     }
     {{ p }}_give_a(s, (int32_t *)a);
   }
@@ -1852,9 +1886,9 @@ static __attribute__((noinline, minsize)) void {{ p }}_dw1({{ p }}_st &s, {{ p }
 // objects of its classes' slots (q' 0, 1 | 2, 3 in the halves: [strip cy 0 | strip cy != 0: cb 10 x window 10 x 8 bf16]
 // [C: cb 10 x 8 x 8][mask words]), the taps (B slot [tap 9][80] bf16); y = C conv(g) into the C tile (row block
 // 2 q + p), then bfp16 panels [rb][cb] out; K_DW1: ``{{ p }}_dw1``
-__attribute__((noinline, minsize)) void {{ p }}_ext_d({{ p }}_st &s, {{ p }}_cbuf *cb, int32_t *ws, int32_t *tab) {
-  if (ws[{{ C_KIND }}] == {{ K_DW1 }}) {
-    {{ p }}_dw1(s, cb, ws, (const uint32_t *)tab);
+__attribute__((noinline, minsize)) void {{ p }}_ext_d({{ p }}_st &s, {{ p }}_cbuf *cb, {{ p }}_ws *ws, {{ p }}_tab *tab) {
+  if (ws->w[{{ C_KIND }}] == {{ K_DW1 }}) {
+    {{ p }}_dw1(s, cb, ws, tab->u);
     return;
   }
   {{ p }}_bslot *tw = {{ p }}_take_b(s);
@@ -1874,7 +1908,7 @@ __attribute__((noinline, minsize)) void {{ p }}_ext_d({{ p }}_st &s, {{ p }}_cbu
 extern "C" {
 
 // the start of every core (its first command's role arrives as a page before it)
-__attribute__((noinline, minsize)) void {{ p }}_main({{ p }}_r23 *r23, int32_t *outr, {{ p }}_cbuf *cb, int32_t *ws, int32_t *tab,
+__attribute__((noinline, minsize)) void {{ p }}_main({{ p }}_r23 *r23, int32_t *outr, {{ p }}_cbuf *cb, {{ p }}_ws *ws, {{ p }}_tab *tab,
                                                  int32_t *ext) {
   {{ p }}_run(r23, outr, cb, ws, tab, ext);
 }
