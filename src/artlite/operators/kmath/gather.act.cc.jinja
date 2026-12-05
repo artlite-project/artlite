@@ -10,7 +10,7 @@
         const aie::vector<bfloat16, 32> lo = aie::broadcast<bfloat16, 32>(-{{ clamp }}f);
 {% endif %}
         const bfloat16 __aie_dm_resource_a *__restrict px = al::bank<aie_dm_resource::a>(x);
-        bfloat16 __aie_dm_resource_b *__restrict pw = (bfloat16 __aie_dm_resource_b *)({{ "t" if f32 else "y" }});
+        bfloat16 __aie_dm_resource_b *__restrict pw = al::bank<aie_dm_resource::b>({{ "t" if f32 else "y" }});
 {{ wx.decl }}
         AIE_PREPARE_FOR_POSTPIPELINING
         for (int j = 0; j < {{ n or "N" }} / 32; j++) {

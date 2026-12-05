@@ -358,7 +358,7 @@ class CombineOperator(_Gathered):
         if self.y2 is None:
             return src
         p2, v2, t2, r2, _ = self.y2
-        return src + "\n" + _Y2.render(p=self.p, P=p2, V=v2, TL=t2, RUN=r2, COLS=COLS, DP=self.ds_pitch)
+        return src + "\n" + _Y2.render(p=self.p, P=p2, V=v2, TL=t2, RUN=r2)
 
     @property
     def row_n(self) -> int:

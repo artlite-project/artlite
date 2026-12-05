@@ -2,10 +2,10 @@ extern "C" {
 
 // the combine's second Y (CombineOperator's y2): acc[o] += w_i y[r] for its row in (pass {{ P }}, C object {{ V }}, tile
 // {{ TL }}) runs of {{ RUN }}: run (p, v, t) at output p {{ TL * V * RUN }} + t {{ V * RUN }} + v {{ RUN }}
-void {{ p }}_cy2(const bfloat16 *__restrict y, const bfloat16 *__restrict obj, float *__restrict acc, int32_t i)
+void {{ p }}_cy2(const bfloat16 *__restrict y, const {{ p }}_cobj *__restrict obj, float *__restrict acc, int32_t i)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const float w = ((const float *)(obj + {{ COLS * DP }}))[i];
+    const float w = obj->w[i];
     const bfloat16 wh = (bfloat16)w;
     const bfloat16 wl = (bfloat16)(w - (float)wh);
     const aie::vector<bfloat16, {{ RUN }}> h = aie::broadcast<bfloat16, {{ RUN }}>(wh), l = aie::broadcast<bfloat16, {{ RUN }}>(wl);

@@ -239,7 +239,7 @@ void {{ p }}_situ(const bfloat16 *__restrict cacc_, {{ p }}_h *__restrict hout_,
 {% endif %}
     AIE_LOOP_NO_UNROLL
     for (int part = 0; part < {{ parts }}; part++) {
-        const bfloat16 __aie_dm_resource_a *__restrict pc = (const bfloat16 __aie_dm_resource_a *)(cacc_ + part * {{ csplit // 2 if csplit else mp * n }});
+        const bfloat16 __aie_dm_resource_a *__restrict pc = al::bank<aie_dm_resource::a>(cacc_ + part * {{ csplit // 2 if csplit else mp * n }});
         al::BOut<aie_dm_resource::b> o((*hout_)[part]);
         AIE_PREPARE_FOR_POSTPIPELINING
         for (int i = 0; i < {{ mp * n // 128 }}; i++) {

@@ -90,10 +90,17 @@ void {{ p }}_gmsg(const bfloat16 *__restrict m, {{ p }}_gdw *__restrict ws)
     aie::store_v(ws->msg.h + {{ MSGP }} * s + {{ C_LEN }} * j, aie::load_v<{{ C_LEN }}>(m));
 }
 
+// A block's half of a D object: its history rows, then the pad
+struct {{ p }}_dhalf {
+    bfloat16 hist[{{ HIST }}][{{ D }}];
+    float pad[64];
+};
+static_assert(sizeof({{ p }}_dhalf) == {{ D_BYTES // 2 }});
+
 // Conv object x of the next block: the conv of the S slots (silu; q, k l2-normed as bf16 hi + lo, v fp32), the block's
 // new history and pad into its half of the D object d (block 0: the previous step's d, dt, A from its pad -> the gates;
 // the step's d into it; blocks 1, 2: ssm_norm)
-void {{ p }}_gconv(const {{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
+void {{ p }}_gconv(const {{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws, {{ p }}_dhalf *__restrict d)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     int32_t *__restrict st = ws->st;
@@ -105,9 +112,9 @@ void {{ p }}_gconv(const {{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws, b
     const bfloat16 *__restrict w = x->h;  // [tap 4][hi 128 | lo 128]
     const bfloat16 *__restrict base = w + {{ 8 * D }} + {{ D }} * st[{{ G_CSHIFT }}];  // the step's 3 base rows
     const bfloat16 *__restrict msg = ws->msg.h + {{ D }} * b;
-    bfloat16 *__restrict h = d + {{ D_BYTES // 4 }} * (b & 1);  // [7][128] (+ the pad: 128 bf16)
+    {{ p }}_dhalf *__restrict h = d + (b & 1);
     const float *__restrict pad = x->f + {{ (8 * D + HIST * D) // 2 }};  // (64 fp32)
-    float *__restrict pad_out = (float *)(h + {{ HIST * D }});
+    float *__restrict pad_out = h->pad;
     al::copy<64, 16>(pad_out, pad);
     if (b == 0) {  // d of the previous step's tokens (the replay); dt, A -> the gates; the step's d
         float *__restrict prm = ws->prm;
@@ -121,11 +128,11 @@ void {{ p }}_gconv(const {{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws, b
     } else if (b < 3) {
         al::copy<64, 16>(ws->prm + 32 + 64 * (b - 1), pad);
     }
-    al::copy<{{ 3 * D }}, 64>(h, base);
+    al::copy<{{ 3 * D }}, 64>(h->hist[0], base);
     float *__restrict y = ws->y.f;
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < S; s++) {
-        al::copy<{{ D }}, 64>(h + {{ D }} * (3 + s), msg + {{ MSGP }} * s);
+        al::copy<{{ D }}, 64>(h->hist[3 + s], msg + {{ MSGP }} * s);
         AIE_LOOP_NO_UNROLL
         for (int v = 0; v < {{ D }}; v += 64) {
             aie::accum<accfloat, 64> acc = aie::zeros<accfloat, 64>();

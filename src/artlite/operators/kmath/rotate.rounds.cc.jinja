@@ -40,9 +40,9 @@ __attribute__((noinline)) void {{ name }}_round({{ "float" if f32 else "bfloat16
     const aie::vector<int32, 16> b0 = aie::vector<int32, 16>(::sel(broadcast_s32((int32)(intptr_t)ga),
                                                                     broadcast_s32((int32)(intptr_t)gb), 0xCCCC));
 {% if f32 %}
-    float __aie_dm_resource_c *__restrict pu = (float __aie_dm_resource_c *)u;
+    float __aie_dm_resource_c *__restrict pu = al::bank<aie_dm_resource::c>(u);
 {% else %}
-    const bfloat16 __aie_dm_resource_c *__restrict pu = (const bfloat16 __aie_dm_resource_c *)u;
+    const bfloat16 __aie_dm_resource_c *__restrict pu = al::bank<aie_dm_resource::c>(u);
 {% endif %}
     bfloat16 __aie_dm_resource_d *__restrict pd = al::bank<aie_dm_resource::d>(dst);
     AIE_PREPARE_FOR_POSTPIPELINING

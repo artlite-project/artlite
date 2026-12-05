@@ -1194,7 +1194,7 @@ __attribute__((noinline, minsize)) void {{ p }}_attn({{ p }}_st &s, {{ p }}_cbuf
         {{ p }}_lsum(pp, l + 128 * pr, l + 128 * pr);
         if (!role && pr == 0)  // (the partner's V ready)
           acquire_greater_equal(38u, 1u);
-        {{ p }}_pv(pp, vv, (const float __aie_dm_resource_c *)(o + 2048 * pr), (float __aie_dm_resource_d *)(o + 2048 * pr));
+        {{ p }}_pv(pp, vv, al::bank<aie_dm_resource::c>(o + 2048 * pr), al::bank<aie_dm_resource::d>(o + 2048 * pr));
       }
 {% else %}
       (void)kk, (void)vv, (void)last;
