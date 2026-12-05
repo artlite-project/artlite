@@ -47,8 +47,9 @@ def region_struct(name: str, offsets: Mapping[str, int], align: int = 64, **type
     in ``types`` (uint8_t if not named there), or for a region that holds different data in turn a union of such
     arrays, {member: type} (``ws->qa.rows``); regions at the same offset share their bytes as an anonymous union
     (``ws->stage``, ``ws->vn``). ``types`` may name regions that a configuration leaves out; a type other than the
-    scalars and ``al::panel`` must divide its region. Padding fills a region its arrays leave short (panels). The
-    struct's static_asserts check every offset and its size against the offsets."""
+    scalars and ``al::panel`` (a struct: ``ws->scr.rot->u``) must divide its region, or share it with a view that
+    fills it, and fit in it. Padding fills a region its arrays leave short (panels). The struct's static_asserts check
+    every offset, its size against the offsets, and that each struct fits its region."""
     regs = sorted((off, n) for n, off in offsets.items() if n != "size")
     starts = sorted({off for off, _ in regs})
     ends = dict(zip(starts, starts[1:] + [offsets["size"]]))
@@ -90,6 +91,11 @@ def region_struct(name: str, offsets: Mapping[str, int], align: int = 64, **type
             lines.append(f"    alignas({align}) union {{ {members}{pad} }};")
     lines.append("};")
     lines += [f"static_assert(offsetof({name}, {n}) == {off});" for off, n in regs]
+    fits: dict[str, int] = {}  # (each struct's smallest region)
+    for off, n in regs:
+        for t in set(views(n).values()) - _SIZES.keys():
+            fits[t] = min(fits.get(t, ends[off] - off), ends[off] - off)
+    lines += [f"static_assert(sizeof({t}) <= {nbytes});" for t, nbytes in sorted(fits.items())]
     lines.append(f"static_assert(sizeof({name}) == {offsets['size']});")
     return "\n".join(lines)
 

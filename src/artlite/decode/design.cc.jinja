@@ -11,14 +11,21 @@ panels, ``hinput``). The GEMV kernels themselves: ``gemv.render``. #}
 {{ " | (st[%d] > 8 ? %d : 0)" % (S_NS, B_TWO) if LANES > 1 else "" }}
 {%- endmacro %}
 
+{% if moe %}
+{{ route_types }}
+
+{% endif %}
 // An X object: META metadata words (a phase's, a slot's residual slice's, another core's object's), then its payload:
-// bf16 values, or fp32 ones
+// bf16 values, or fp32 ones{{ ", or a route object's (``route``)" if moe else "" }}
 struct {{ p }}_xo {
     int32_t m[{{ META }}];
     union {
         bfloat16 h[{{ XPAY // 2 }}];
         float f[{{ XPAY // 4 }}];
         int32_t w[{{ XPAY // 4 }}];
+{% if moe %}
+        {{ p }}_rp route;
+{% endif %}
     };
 };
 
@@ -66,8 +73,9 @@ struct {{ p }}_pli {
 
 // The main core's workspace (DecodeOverlayOperator.workspace(); the helper reaches it as its south neighbour's memory)
 {{ region_struct(p ~ "_mw", w_, st="int32_t", res="float", inv="float", yt="float", stg={"h": "bfloat16", "f": "float"},
-                 gs={"h": "bfloat16", "f": "float"}, scr={"b": "uint8_t", "rot": p ~ "_rsc", "kt": "uintptr_t"}, pend="float",
-                 ivv="float", pli=p ~ "_pli", gw="float", wsc="float", hold={"h": "bfloat16", "w": "int32_t", "f": "float"},
+                 gs={"h": "bfloat16", "f": "float"}, scr={"b": "uint8_t", "rot": p ~ "_rsc", "kt": "uintptr_t"},
+                 pend="float", ivv="float", pli=p ~ "_pli", gw="float", wsc="float",
+                 hold={"h": "bfloat16", "w": "int32_t", "f": "float", "route": p ~ "_rs"},
                  rbuf={"h": "bfloat16", "w": "int32_t", "u": "uint32_t"}, plan="int32_t") }}
 
 // The helper's scratch: its GEMV's; the 16-k sums t of a K group's strips (fp32); (hdr) a header strip's nb after them;

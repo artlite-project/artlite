@@ -1,0 +1,23 @@
+// A route object's payload (``route``)
+struct {{ p }}_rp {
+    float lg[4][{{ E }}];  // the slots' router logits
+{% if units %}
+    float bias[{{ E }}], dsc[{{ E }}], gsc[{{ E }}];  // per expert: its key's bias, the scales of its weight, its gate / up
+    struct {
+        int32_t off, work, objs, kind;  // its bytes' offset in the expert's run, its work, its A objects, its templates
+    } unit[{{ units }}];  // the units' table
+{% endif %}
+};
+static_assert(sizeof({{ p }}_rp) <= {{ XPAY }} && {{ SLOTS }} <= 4);
+
+// The routing's scratch (``route``): the main core's hold buffer, idle until the expert's first gate / up
+struct {{ p }}_rs {
+    int32_t ids[{{ SLOTS }}][{{ K }}];  // the slots' top K experts, by decreasing key
+    alignas(64) float wt[{{ SLOTS }}][16];  // their weights (lanes past K: 0, or -1e30 into the softmax)
+    alignas(64) float v[16], t[16], r[16];  // a vector of 16 lanes in the making; scratch of rsig / rsoft
+    int32_t un[{{ [E, SLOTS * K] | min }}];  // the union of the slots' experts, by id
+    int32_t it[{{ MAX_ITEMS }}];  // column col's items
+{% if units %}
+    alignas(64) float sg[{{ E }}];  // a slot's sigmoids of its E logits
+{% endif %}
+};

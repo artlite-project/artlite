@@ -703,17 +703,19 @@ class DecodeOverlayOperator(ArtcOperator):
                                  **self._moe_vars(p, consts), **consts)
 
     def _moe_vars(self, p: str, consts: dict[str, int]) -> dict[str, object]:
-        """(moe) The template variables of the MoE paths: the routing's source (``moe.route``), the side chunk, the
-        plan's layout."""
+        """(moe) The template variables of the MoE paths: the routing's source and its types (``moe.route``), the side
+        chunk, the plan's layout."""
         if not self.moe:
             return {}
         route = moe_k.render(p, consts | {"META": META, "SLOTS": self.slots, "ITEM_WORDS": ITEM_WORDS},
                              experts=self.experts, top=self.top, cols=COLS,
                              a_packet=AID if self.a_bcast else None, gating=self.gating, shared_gate=self.shared_gate,
                              units=self.units)
+        route_types = moe_k.types(p, experts=self.experts, top=self.top, slots=self.slots, units=self.units,
+                                  xpay=XPAY)
         subs, meta, _ = moe_k.plan_layout(self.units)
-        return {"route": route, "SIDE": self.max_g - 1, "PLAN_SUBS": subs, "PLAN_META": meta,
-                "ITEM_WORDS": ITEM_WORDS, "route_page": len(self.pages) + 1 if self.route_page else 0}
+        return {"route": route, "route_types": route_types, "SIDE": self.max_g - 1, "PLAN_SUBS": subs,
+                "PLAN_META": meta, "ITEM_WORDS": ITEM_WORDS, "route_page": len(self.pages) + 1 if self.route_page else 0}
 
     @property
     def route_page(self) -> bool:

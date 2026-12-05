@@ -182,19 +182,26 @@ def packet_words(items: list[tuple[int, int, int]], *, base: int, stride: int, a
 
 
 _SRC = templating.load("artlite/moe/route.cc.jinja")
+_TYPES = templating.load("artlite/moe/route.types.cc.jinja")
+
+
+def types(p: str, *, experts: int, top: int, slots: int, units: int = 0, xpay: int) -> str:
+    """The types ``render``'s kernel works on: a route object's payload ``{p}_rp`` and the routing's scratch ``{p}_rs``.
+    The overlay's kernel source declares them before its X object (whose payload holds a ``{p}_rp``: ``x->route``)
+    and the main core's workspace (whose hold region holds a ``{p}_rs``: ``ws->hold.route``)."""
+    return _TYPES.render(p=p, E=experts, K=top, SLOTS=slots, MAX_ITEMS=MAX_ITEMS, units=units, XPAY=xpay)
 
 
 def render(p: str, consts: dict[str, object], *, experts: int, top: int, cols: int, a_packet: int | None = None,
            gating: str = "softmax", shared_gate: bool = True, units: int = 0) -> str:
     """The routing kernel ``{p}_route`` (in the helper's anonymous namespace; the X object ``{p}_xo``, the main core's
-    workspace ``{p}_mw`` and ``{p}_zv`` from the overlay's kernel source; ``consts``: its M_ / F_ / S_ words, META,
-    SLOTS; a_packet: the A stream's packet id where it is packet-switched: the items' BDs carry its header; gating: the
-    K's weights, "softmax" or "sigmoid" (``top_k``); shared_gate: the shared expert's sigmoid gate of S_SG into wsc;
-    units: an expert's units (Inkling's: its h in parts of unequal sizes, ``route_units``) instead of halves: the route
-    object's payload after the logits [slot 4][E] holds bias, dscale, gscale [E] fp32 and the units' table [unit][4]
-    int32 (offset of its bytes in the expert's run, its work, its A objects, its templates' kind), the K chosen by
-    sigmoid(l) + bias, weighted sigmoid(l) / (sum + 1e-20) times dscale; the items units u0 .. u1 of an expert, the
-    expert object's M_IGS the items' gscale)."""
+    workspace ``{p}_mw``, the routing's types (``types``) and ``{p}_zv`` from the overlay's kernel source; ``consts``:
+    its M_ / F_ / S_ words, META, SLOTS; a_packet: the A stream's packet id where it is packet-switched: the items' BDs
+    carry its header; gating: the K's weights, "softmax" or "sigmoid" (``top_k``); shared_gate: the shared expert's
+    sigmoid gate of S_SG into wsc; units: an expert's units (Inkling's: its h in parts of unequal sizes,
+    ``route_units``) instead of halves: the route object's payload adds per expert its key's bias and its scales, and
+    the units' table (``{p}_rp``), the K chosen by sigmoid(l) + bias, weighted sigmoid(l) / (sum + 1e-20) times
+    dscale; the items units u0 .. u1 of an expert, the expert object's M_IGS the items' gscale)."""
     assert gating in ("softmax", "sigmoid"), gating
     assert not units or (gating == "sigmoid" and 4 * (7 * experts + 4 * units) <= 4096), (units, gating)
     assert experts % 32 == 0 and experts <= 256 and top <= 8 and cols == 8

@@ -1,8 +1,10 @@
 
-// ---- MoE routing (moe/route.py): the helper, on the route object m (its META words, then the slots'
-// logits [slot][E] fp32{{ "; then bias, dscale, gscale [E] fp32 and the units' table [unit][4] int32" if units else "" }}) for column col -> the control packets and the expert object's metadata in rbuf (the main core
-// emits them next){{ ", the shared expert's gate per slot (sigmoid of S_SG) in wsc" if shared_gate else "" }}; the K's
-// weights: {{ "sigmoid(l) / (sum + 1e-20) over the K times the expert's dscale, the K chosen by sigmoid(l) + bias" if units else ("sigmoid(l) / max(sum, 2^-14) over the K" if sigmoid else "the softmax over the K") }}
+// ---- MoE routing (moe/route.py): the helper, on the route object x (its META words, then its payload ``{{ p }}_rp``)
+// for column col -> the control packets and the expert object's metadata in rbuf (the main core emits them next){{ "," if shared_gate else ";" }}
+{% if shared_gate %}
+// the shared expert's gate per slot (sigmoid of S_SG) in wsc;
+{% endif %}
+// the K's weights: {{ "sigmoid(l) / (sum + 1e-20) over the K times the expert's dscale, the K chosen by sigmoid(l) + bias" if units else ("sigmoid(l) / max(sum, 2^-14) over the K" if sigmoid else "the softmax over the K") }}
 alignas(64) static const uint32_t {{ p }}_ech[{{ 2 * MAX_ITEMS }}] = { {% for h in ch %}{{ h }}u, {% endfor %}};  // (the BDs' control headers)
 alignas(64) static const int32_t {{ p }}_ebd[{{ MAX_ITEMS + 1 }}] = { {% for b in bds %}{{ b }}, {% endfor %}0 };
 
@@ -63,49 +65,36 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
 {
     const int32_t *__restrict m = x->m;
     int32_t *__restrict st = ws->st;
-    // (scratch: the hold buffer, idle until the expert's first gate / up: the slots' top K ids and weights [slot][16],
-    // the union, a vector's lanes, the items)
-    int32_t *__restrict ids = ws->hold.w;
-    float *__restrict wt = ws->hold.f + 64;
-    int32_t *__restrict U = ws->hold.w + 128;
-    float *__restrict lv = ws->hold.f + 192;  // (and 32 floats of scratch)
-    int32_t *__restrict it = ws->hold.w + 240;
-{% if units %}
-    float *__restrict sg = ws->hold.f + 256;  // (a slot's sigmoids of its E logits)
-    const float *__restrict bias = x->f + {{ 4 * E }}, *__restrict dsc = bias + {{ E }};
-    const int32_t *__restrict ut = x->w + {{ 7 * E }};  // (per unit: its bytes' offset in the expert's run, work, A
-    // objects, template)
-{% endif %}
+    const {{ p }}_rp &ro = x->route;
+    {{ p }}_rs *__restrict rs = ws->hold.route;
     uint32_t used[{{ E // 32 }}];
     const int S = m[{{ M_NS }}];
-    const int32_t *__restrict lg = x->w;  // (the logits' bits)
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < {{ E // 32 }}; i++)
         used[i] = 0;
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < S; s++) {  // the slot's top K: insertion into a sorted list
         int32_t tk[{{ K }}];
-        int32_t *__restrict ti = ids + {{ K }} * s;
+        int32_t *__restrict ti = rs->ids[s];
         AIE_LOOP_NO_UNROLL
         for (int j = 0; j < {{ K }}; j++) {
             tk[j] = (int32_t)0x80000000;
             ti[j] = 0;
         }
-        const int32_t *__restrict kl = lg + {{ E }} * s;
-        const float *__restrict kf = x->f + {{ E }} * s;
+        const float *__restrict kf = ro.lg[s];
 {% if units %}
         AIE_LOOP_NO_UNROLL
         for (int e = 0; e < {{ E }}; e += 16) {  // (the keys: sigmoid(l) + bias)
-            aie::store_v(sg + e, aie::load_v<16>(kf + e));
-            {{ p }}_rsig(sg + e, lv, lv + 16);
+            aie::store_v(rs->sg + e, aie::load_v<16>(kf + e));
+            {{ p }}_rsig(rs->sg + e, rs->t, rs->r);
         }
 {% endif %}
         AIE_LOOP_NO_UNROLL
-        for (int e = 0; e < {{ E }}; e++) {
+        for (int e = 0; e < {{ E }}; e++) {  // (k: the key, its fp32 order as int32 order)
 {% if units %}
-            const int32_t b = __builtin_bit_cast(int32_t, sg[e] + bias[e]), k = b ^ ((b >> 31) & 0x7FFFFFFF);
+            const int32_t b = __builtin_bit_cast(int32_t, rs->sg[e] + ro.bias[e]), k = b ^ ((b >> 31) & 0x7FFFFFFF);
 {% else %}
-            const int32_t b = kl[e], k = b ^ ((b >> 31) & 0x7FFFFFFF);  // (fp32 order as int32 order)
+            const int32_t b = __builtin_bit_cast(int32_t, kf[e]), k = b ^ ((b >> 31) & 0x7FFFFFFF);
 {% endif %}
             if (k > tk[{{ K - 1 }}]) {
                 int j = {{ K - 1 }};
@@ -119,28 +108,28 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
             }
         }
 {% if units %}
-        float *__restrict w = wt + 16 * s;  // (the K sigmoids / (their sum + 1e-20), times the experts' dscale)
+        float *__restrict w = rs->wt[s];  // (the K sigmoids / (their sum + 1e-20), times the experts' dscale)
         AIE_LOOP_NO_UNROLL
         for (int j = 0; j < 16; j++)
-            w[j] = j < {{ K }} ? sg[ti[j]] : 0.0f;
-        aie::store_v(lv, aie::broadcast<float, 16>(aie::reduce_add(aie::load_v<16>(w)) + 1e-20f));
-        {{ p }}_rrcp(lv);
+            w[j] = j < {{ K }} ? rs->sg[ti[j]] : 0.0f;
+        aie::store_v(rs->v, aie::broadcast<float, 16>(aie::reduce_add(aie::load_v<16>(w)) + 1e-20f));
+        {{ p }}_rrcp(rs->v);
         AIE_LOOP_NO_UNROLL
-        for (int j = 0; j < 16; j++)
-            lv[16 + j] = j < {{ K }} ? dsc[ti[j]] : 0.0f;
-        aie::store_v(w, al::mulff<16>(al::mulff<16>(aie::load_v<16>(w), aie::load_v<16>(lv)),
-                                      aie::load_v<16>(lv + 16)));
+        for (int j = 0; j < 16; j++)  // (t: the K's dscale)
+            rs->t[j] = j < {{ K }} ? ro.dsc[ti[j]] : 0.0f;
+        aie::store_v(w, al::mulff<16>(al::mulff<16>(aie::load_v<16>(w), aie::load_v<16>(rs->v)),
+                                      aie::load_v<16>(rs->t)));
 {% else %}
-        float *__restrict w = wt + 16 * s;  // (the K logits, then -1e30: weights below 2^-126 of the sum)
+        float *__restrict w = rs->wt[s];  // (the K logits, then -1e30: weights below 2^-126 of the sum)
         AIE_LOOP_NO_UNROLL
         for (int j = 0; j < 16; j++)
             w[j] = j < {{ K }} ? kf[ti[j]] : -1e30f;
 {% endif %}
 {% if units %}
 {% elif sigmoid %}
-        {{ p }}_rsigw(wt + 16 * s, lv, lv + 16);
+        {{ p }}_rsigw(rs->wt[s], rs->t, rs->r);
 {% else %}
-        {{ p }}_rsoft(wt + 16 * s, lv);
+        {{ p }}_rsoft(rs->wt[s], rs->t);
 {% endif %}
         AIE_LOOP_NO_UNROLL
         for (int j = 0; j < {{ K }}; j++)
@@ -149,19 +138,19 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
 {% if shared_gate %}
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < 16; s++)  // the shared expert's gate per slot -> wsc [slot][8]
-        lv[s] = s < {{ SLOTS }} ? __builtin_bit_cast(float, st[{{ S_SG }} + s]) : 0.0f;
-    {{ p }}_rsig(lv, lv + 16, lv + 32);
+        rs->v[s] = s < {{ SLOTS }} ? __builtin_bit_cast(float, st[{{ S_SG }} + s]) : 0.0f;
+    {{ p }}_rsig(rs->v, rs->t, rs->r);
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < {{ SLOTS }}; s++)
-        aie::store_v(ws->wsc + 8 * s, aie::broadcast<float, 8>(lv[s]));
+        aie::store_v(ws->wsc + 8 * s, aie::broadcast<float, 8>(rs->v[s]));
 {% endif %}
     int u = 0;  // the union, by id
     AIE_LOOP_NO_UNROLL
     for (int e = 0; e < {{ E }}; e++)
         if ((used[e >> 5] >> (e & 31)) & 1)
-            U[u++] = e;
+            rs->un[u++] = e;
 {% if units %}
-    // column col's items (e | u0 << 8 | u1 << 12): whole experts U[col + COLS q], then the rest's units by decreasing
+    // column col's items (e | u0 << 8 | u1 << 12): whole experts un[col + COLS q], then the rest's units by decreasing
     // work (each unit, in a stable order of the units' table, over the rest's experts in order) to the least loaded
     // column (ties: the lower one) with an item left (a unit after the last unit of that column's last item, of its
     // expert, extends the item): every core deals the same, each keeps its column's items (``route.deal_units``)
@@ -169,10 +158,10 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
     int n = 0, we = 0;
     AIE_LOOP_NO_UNROLL
     for (int q = 0; q < nw; q++)
-        it[n++] = U[col + {{ COLS }} * q] | {{ units - 1 }} << 12;
+        rs->it[n++] = rs->un[col + {{ COLS }} * q] | {{ units - 1 }} << 12;
     AIE_LOOP_NO_UNROLL
     for (int v = 0; v < {{ units }}; v++)
-        we += ut[4 * v + 1];
+        we += ro.unit[v].work;
     int32_t ld[{{ COLS }}], ni[{{ COLS }}], lt[{{ COLS }}];  // (per column its work, items, last item's t | u1 << 8)
     AIE_LOOP_NO_UNROLL
     for (int c = 0; c < {{ COLS }}; c++) {
@@ -186,10 +175,10 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
         int v = -1;  // (the next unit: the largest work not dealt, the first of equal ones)
         AIE_LOOP_NO_UNROLL
         for (int x = 0; x < {{ units }}; x++)
-            if (!((done >> x) & 1) && (v < 0 || ut[4 * x + 1] > ut[4 * v + 1]))
+            if (!((done >> x) & 1) && (v < 0 || ro.unit[x].work > ro.unit[v].work))
                 v = x;
         done |= 1 << v;
-        const int wv = ut[4 * v + 1];
+        const int wv = ro.unit[v].work;
         AIE_LOOP_NO_UNROLL
         for (int t = 0; t < rest; t++) {
             const int key = t | (v - 1) << 8;  // (the last item a unit v of expert t extends)
@@ -201,9 +190,9 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
             const int ext = lt[b] == key;
             if (b == col) {
                 if (ext)
-                    it[n - 1] = (it[n - 1] & ~(15 << 12)) | v << 12;
+                    rs->it[n - 1] = (rs->it[n - 1] & ~(15 << 12)) | v << 12;
                 else
-                    it[n++] = U[{{ COLS }} * nw + t] | v << 8 | v << 12;
+                    rs->it[n++] = rs->un[{{ COLS }} * nw + t] | v << 8 | v << 12;
             }
             ni[b] += !ext;
             lt[b] = t | v << 8;
@@ -211,16 +200,16 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
         }
     }
 {% else %}
-    // column col's items (e | h0 << 8 | h1 << 9): whole experts U[col + COLS q], then the halves j = col, col + COLS
+    // column col's items (e | h0 << 8 | h1 << 9): whole experts un[col + COLS q], then the halves j = col, col + COLS
     // of the rest
     const int nw = u >> {{ (COLS - 1).bit_length() }}, rest = u - {{ COLS }} * nw;
     int n = 0;
     AIE_LOOP_NO_UNROLL
     for (int q = 0; q < nw; q++)
-        it[n++] = U[col + {{ COLS }} * q] | 1 << 9;
+        rs->it[n++] = rs->un[col + {{ COLS }} * q] | 1 << 9;
     AIE_LOOP_NO_UNROLL
     for (int j = col; j < 2 * rest; j += {{ COLS }})
-        it[n++] = U[{{ COLS }} * nw + (j >> 1)] | (j & 1) << 8 | (j & 1) << 9;
+        rs->it[n++] = rs->un[{{ COLS }} * nw + (j >> 1)] | (j & 1) << 8 | (j & 1) << 9;
 {% endif %}
     // the expert object's metadata: its items with their weights per slot, its A objects
     int32_t *__restrict em = ws->rbuf.w + {{ RBUF_META }};
@@ -234,23 +223,23 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
     int nt = 0;
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < n; i++) {
-        const int e = it[i] & 255;
+        const int e = rs->it[i] & 255;
 {% if units %}
         AIE_LOOP_NO_UNROLL
-        for (int v = (it[i] >> 8) & 15; v <= ((it[i] >> 12) & 15); v++)
-            nt += ut[4 * v + 2];
-        em[{{ M_IGS }} + i] = x->w[{{ 6 * E }} + e];  // (its gate / up scale)
+        for (int v = (rs->it[i] >> 8) & 15; v <= ((rs->it[i] >> 12) & 15); v++)
+            nt += ro.unit[v].objs;
+        em[{{ M_IGS }} + i] = __builtin_bit_cast(int32_t, ro.gsc[e]);  // (its gate / up scale)
 {% else %}
-        nt += (((it[i] >> 9) & 1) - ((it[i] >> 8) & 1) + 1) * per;
+        nt += (((rs->it[i] >> 9) & 1) - ((rs->it[i] >> 8) & 1) + 1) * per;
 {% endif %}
         int32_t *__restrict ei = em + {{ M_ITEM }} + {{ ITEM_WORDS }} * i;
-        ei[0] = it[i];
+        ei[0] = rs->it[i];
         AIE_LOOP_NO_UNROLL
         for (int s = 0; s < S; s++)
             AIE_LOOP_NO_UNROLL
             for (int j = 0; j < {{ K }}; j++)
-                if (ids[{{ K }} * s + j] == e)
-                    ei[1 + s] = __builtin_bit_cast(int32_t, wt[16 * s + j]);
+                if (rs->ids[s][j] == e)
+                    ei[1 + s] = __builtin_bit_cast(int32_t, rs->wt[s][j]);
     }
     em[{{ M_NT }}] = nt;
     // the control packets: per item a whole BD (its halves' run, chained to the next item's), the push, the lock
@@ -261,15 +250,15 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
         uint32_t w0 = 0, w1 = 0, w2 = 0, w4 = 0, w5 = 0, w7 = 0;
         if (i < n) {
 {% if units %}
-            // (units u0 .. u1 of expert e: the run's bytes ut[4 u0] .. ut[4 (u1 + 1)] of the expert's, str apart; the
-            // table's offset past the last unit: str)
-            const int u0 = (it[i] >> 8) & 15, u1 = (it[i] >> 12) & 15;
-            const uint32_t off = (uint32_t)(it[i] & 255) * str + (uint32_t)ut[4 * u0];
-            const uint32_t end = u1 + 1 < {{ units }} ? (uint32_t)ut[4 * (u1 + 1)] : str;
-            w0 = (end - (uint32_t)ut[4 * u0]) >> 2;
+            // (units u0 .. u1 of expert e: the run's bytes from unit u0's offset to unit u1 + 1's of the expert's, str
+            // apart; the offset past the last unit: str)
+            const int u0 = (rs->it[i] >> 8) & 15, u1 = (rs->it[i] >> 12) & 15;
+            const uint32_t off = (uint32_t)(rs->it[i] & 255) * str + (uint32_t)ro.unit[u0].off;
+            const uint32_t end = u1 + 1 < {{ units }} ? (uint32_t)ro.unit[u1 + 1].off : str;
+            w0 = (end - (uint32_t)ro.unit[u0].off) >> 2;
 {% else %}
-            const int h0 = (it[i] >> 8) & 1, h1 = (it[i] >> 9) & 1;
-            const uint32_t off = (uint32_t)(2 * (it[i] & 255) + h0) * str;
+            const int h0 = (rs->it[i] >> 8) & 1, h1 = (rs->it[i] >> 9) & 1;
+            const uint32_t off = (uint32_t)(2 * (rs->it[i] & 255) + h0) * str;
             w0 = (uint32_t)(h1 - h0 + 1) * (str >> 2);
 {% endif %}
             w1 = blo + off;
