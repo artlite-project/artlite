@@ -672,7 +672,7 @@ class DecodeOverlayOperator(ArtcOperator):
         assert xp % 2 == 0 and ch.xs % gemv.xs_slot(self.ls) == 0
         gv = {"NSB": ch.nsb, "XP_CHUNK": L * xp, "XS_CHUNK": L * xs, "XP_LANE": xp // 2 if self.xh else xp, "XS_LANE": xs,
               "XPH": L * self.max_g * xp // 2, "XPHC": L * xp // 2, "Y_FLOATS": gemv.Y_FLOATS}
-        return src + _SRC.render(p=p, mp=f"{p}m", w_=Attr(self.workspace()), H=self.hidden, H8=self.h8, SHM=self.SHM,
+        return src + _SRC.render(p=p, mp=f"{p}m", w_=Attr(self.workspace()), HS=self.hs_bytes, H=self.hidden, H8=self.h8, SHM=self.SHM,
                                  ACC_AT=self.ACC_AT,
                                  WIN=WINS.get(self.win, 0),
                                  RES_PITCH=self.res_pitch, eps=repr(self.eps), ple_eps=repr(self.eps * self.hidden),
@@ -707,8 +707,8 @@ class DecodeOverlayOperator(ArtcOperator):
         plan's layout."""
         if not self.moe:
             return {}
-        route = moe_k.render(p, consts | {"META": META, "SLOTS": self.slots, "ITEM_WORDS": ITEM_WORDS,
-                                          "w_": Attr(self.workspace())}, experts=self.experts, top=self.top, cols=COLS,
+        route = moe_k.render(p, consts | {"META": META, "SLOTS": self.slots, "ITEM_WORDS": ITEM_WORDS},
+                             experts=self.experts, top=self.top, cols=COLS,
                              a_packet=AID if self.a_bcast else None, gating=self.gating, shared_gate=self.shared_gate,
                              units=self.units)
         subs, meta, _ = moe_k.plan_layout(self.units)

@@ -68,6 +68,9 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
   of a type whose size is not a power of 2 (a panel) is `al::step<C>(p, n)`, not `p + C * n`, which Peano compiles
   to two multiplications. In a loop over n, Peano strength-reduces the forms differently: `p + C * n`, `al::step` or a
   pointer stepped by C each iteration can be the faster one, so compare them (the schedule ledger, `measure_ii`).
+  One of two structs picked by a bit is a select (`(g & 1) ? a->g + 1 : a->g`), because `a->g + (g & 1)` multiplies
+  by the struct's size. The aligned block that holds an address, and the address's lane in it, are
+  `al::down<A>(p)` and `al::lane<A>(p)`.
   Words a kernel and the host share (metadata, state, command words, flags) are declared in `words.py` layouts and
   reach a template as that layout's `consts()`, never by a name prefix of a module's globals.
 - A new operator lives with what it serves (an `artlite` subsystem, or its model's package: AGENTS.md's Layers) and is

@@ -103,6 +103,22 @@ template <typename T>
     return static_cast<int32_t>(reinterpret_cast<intptr_t>(p));
 }
 
+// The A-byte-aligned block that holds p (A a power of 2), and p's lane in it (in elements of T): an aligned vector load
+// or store at down(p) covers p at lane(p). (Peano folds the & -A into such loads, which ignore an address's low bits.
+// Take the lane from lane(p), not as p - down(p): Peano does not fold that difference back to p's low bits)
+template <int A, typename T>
+[[clang::always_inline]] inline T *down(T *p)
+{
+    static_assert(A > 0 && (A & (A - 1)) == 0);
+    return addr<T>(word(p) & -A);
+}
+template <int A, typename T>
+[[clang::always_inline]] inline int lane(T *p)
+{
+    static_assert(A > 0 && (A & (A - 1)) == 0);
+    return (word(p) & (A - 1)) / static_cast<int>(sizeof(T));
+}
+
 // p + C n: group n of the groups of C elements from p on, the offset in one multiplication by C sizeof(T). (Peano
 // scales an index by sizeof(T) after computing it, and does not fold the two constants of p + C n: a multiplication or
 // shift by C, then one by sizeof(T). Use step where C or sizeof(T) is not a power of 2, e.g. panels.)

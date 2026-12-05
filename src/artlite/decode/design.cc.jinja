@@ -11,8 +11,82 @@ panels, ``hinput``). The GEMV kernels themselves: ``gemv.render``. #}
 {{ " | (st[%d] > 8 ? %d : 0)" % (S_NS, B_TWO) if LANES > 1 else "" }}
 {%- endmacro %}
 
-// The main core's workspace (offsets in bytes: DecodeOverlayOperator.workspace())
-#define WS(T, off) ((T *)((uint8_t *)ws + (off)))
+// An X object: META metadata words (a phase's, a slot's residual slice's, another core's object's), then its payload:
+// bf16 values, or fp32 ones
+struct {{ p }}_xo {
+    int32_t m[{{ META }}];
+    union {
+        bfloat16 h[{{ XPAY // 2 }}];
+        float f[{{ XPAY // 4 }}];
+        int32_t w[{{ XPAY // 4 }}];
+    };
+};
+
+// A C object: C_LEN bf16 values, or fp32 ones
+union {{ p }}_co {
+    bfloat16 h[{{ C_LEN }}];
+    float f[{{ C_LEN // 2 }}];
+};
+
+// (rot) A rotation group's rotation object (``paro.TanForm.objects``): kmath.rotate's coefficients, then the group's
+// weights w' (bf16 per channel); an A object of rotations: two groups' rotation objects, then (an R phase's, ``gemma4.image``)
+// w_post of the two groups, of the column's residual slice, and the column's per-layer projection norm weights (128 B)
+struct {{ p }}_rot {
+    uint8_t coef[{{ ROT_W }}];
+    bfloat16 w[{{ ROT_OBJ - ROT_W }} / 2];
+};
+struct {{ p }}_ra {
+    {{ p }}_rot g[2];
+    bfloat16 wpg[2][128];
+    bfloat16 wps[896];
+    bfloat16 pl[64];
+};
+static_assert(offsetof({{ p }}_ra, wpg) == {{ RWP_AT }} && offsetof({{ p }}_ra, wps) == {{ RWS_AT }} && offsetof({{ p }}_ra, pl) == {{ RPL_AT }});
+
+// (rot) A group's rotation in the main core's GEMV scratch (idle between tiles): u (fp32 [128][4]), its bf16 copies b0,
+// b1 (the gathers' layout, kmath.rotate)
+struct {{ p }}_rsc {
+    float u[512];
+    bfloat16 b0[1024], b1[1024];
+};
+
+// (pli) The per-layer inputs: p, then e ([g 4][slot][r 8] bf16 each), the slots' partial sums of squares of p ([slot][8]
+// fp32), then their 1 / rms(p) as bf16 hi | lo ([slot][r 8] each); (rot) the column's per-layer projection norm weights
+// (bf16 hi [32] | lo [32], ``wpupd``)
+struct {{ p }}_pli {
+    bfloat16 p[{{ 4 * SLOTS * 8 }}], e[{{ 4 * SLOTS * 8 }}];
+    union {
+        float ss[{{ 8 * SLOTS }}];
+        bfloat16 iv[{{ 16 * SLOTS }}];
+    };
+{% if rot %}
+    bfloat16 w[64];
+{% endif %}
+};
+
+// The main core's workspace (DecodeOverlayOperator.workspace(); the helper reaches it as its south neighbour's memory)
+{{ region_struct(p ~ "_mw", w_, st="int32_t", res="float", inv="float", yt="float", stg={"h": "bfloat16", "f": "float"},
+                 gs={"h": "bfloat16", "f": "float"}, scr={"b": "uint8_t", "rot": p ~ "_rsc", "kt": "uintptr_t"}, pend="float",
+                 ivv="float", pli=p ~ "_pli", gw="float", wsc="float", hold={"h": "bfloat16", "w": "int32_t", "f": "float"},
+                 rbuf={"h": "bfloat16", "w": "int32_t", "u": "uint32_t"}, plan="int32_t") }}
+
+// The helper's scratch: its GEMV's; the 16-k sums t of a K group's strips (fp32); (hdr) a header strip's nb after them;
+// (moe) a gate / up group's windows g, u and their outputs o (``hqgu``)
+union {{ p }}_hs {
+    uint8_t b[{{ HS }}];
+    float t[{{ HS // 4 }}];
+{% if hdr %}
+    struct {
+        float t[{{ MAX_K // 4 }}];
+        bfloat16 nb[1024];
+    } hdr;
+{% endif %}
+    struct {
+        float g[128], u[128];
+        bfloat16 o[128];
+    } qgu;
+};
+static_assert(sizeof({{ p }}_hs) == {{ HS }});
 
 namespace {
 
@@ -54,8 +128,8 @@ __attribute__((noinline, minsize)) void {{ p }}_cv(void *__restrict dst_, const 
 template <unsigned N>
 __attribute__((noinline)) void {{ p }}_put_bf16(bfloat16 *__restrict dst, aie::vector<bfloat16, N> o, int R)
 {
-    bfloat16 *__restrict pw = (bfloat16 *)((uintptr_t)dst & ~(uintptr_t)63);
-    const int sh = (int)(dst - pw);
+    bfloat16 *__restrict pw = al::down<64>(dst);
+    const int sh = al::lane<64>(dst);
     aie::vector<bfloat16, 64> v = aie::zeros<bfloat16, 64>();
     v.insert(0, o);
     v = aie::shuffle_up_fill(v, aie::zeros<bfloat16, 64>(), sh);
@@ -147,7 +221,7 @@ template <typename T>
 
 {% if LS == 8 %}
 // x times no weights at SP 8 (``_hstrip``: x times 1 is x exactly, and that loop's II is 8 against 12 without the MACs)
-alignas(32) static const uint16_t {{ p }}_w1[16] = { {% for i in range(16) %}0x3F80, {% endfor %}};
+alignas(32) static const bfloat16 {{ p }}_w1[16] = { {% for i in range(16) %}1.0f, {% endfor %}};
 
 // The helper: a strip of {{ OBJ_K // 8 }} k blocks of x ([k block][slot SP][8] bf16, times the norm weights w (bf16 per
 // k, ws elements per step) when NORM) -> their x panels at xp (per k block the slots' x as single bfp16, ``gemv``) and
@@ -195,7 +269,7 @@ __attribute__((noinline)) void {{ p }}_hstrip(const bfloat16 *__restrict x, cons
             o.push(p0);
             o.push(p1);
             v64bfp16ebs8 b;
-            b.mantissa = *(const v64int8 __aie_dm_resource_d *)pb;
+            b.mantissa = aie::load_v<64>(pb);
             b.exponent = al::e8(0x85);
             pb += 64;
             T = mac_8x8_8x8T((v64bfp16ebs8)p0, 1, b, 0, T);
@@ -255,7 +329,7 @@ __attribute__((noinline)) void {{ p }}_hstrip(const bfloat16 *__restrict x, cons
     AIE_LOOP_NO_UNROLL
     for (int g = 0; g < {{ OBJ_K // 128 }}; g++) {
         v64accfloat T = (v64accfloat)aie::zeros<accfloat, 64>();
-        const int8_t __aie_dm_resource_d *__restrict pb = (const int8_t __aie_dm_resource_d *)({{ p }}_onehot[0]);
+        const int8_t __aie_dm_resource_d *__restrict pb = al::bank<aie_dm_resource::d>({{ p }}_onehot[0]);
         AIE_PREPARE_FOR_POSTPIPELINING
         for (int j = 0; j < 8; j++) {  // 16-k block j: k blocks 2 j, 2 j + 1
             const aie::vector<bfloat16, 32> v0 = {{ p }}_kbr(px), v1 = {{ p }}_kbr(px + 8 * sp);
@@ -280,7 +354,7 @@ __attribute__((noinline)) void {{ p }}_hstrip(const bfloat16 *__restrict x, cons
             o.push(p0);
             o.push(p1);
             v64bfp16ebs8 b;
-            b.mantissa = *(const v64int8 __aie_dm_resource_d *)pb;
+            b.mantissa = aie::load_v<64>(pb);
             b.exponent = al::e8(0x85);
             pb += 64;
             T = mac_8x8_8x8T((v64bfp16ebs8)p0, 1, b, 0, T);
@@ -433,7 +507,7 @@ __attribute__((noinline)) void {{ p }}_hsacc(const float *__restrict x, const fl
     return aie::concat(aie::load_v<8>(v), aie::load_v<8>(v + 8), aie::load_v<8>(v + 16), aie::load_v<8>(v + 24));
 }
 
-alignas(32) static const uint16_t {{ p }}_ones[16] = { {% for i in range(16) %}0x3F80, {% endfor %}};  // (bf16 1.0)
+alignas(32) static const bfloat16 {{ p }}_ones[16] = { {% for i in range(16) %}1.0f, {% endfor %}};
 
 // The helper: acc's k range (n 128-k groups of [k block][slot sp][8] fp32; the phase's groups g0 ..) times the norm
 // weights w (bf16 per k of the range, 16 apart per 16 k: ws 16; none: ``ones``, ws 0) -> their x panels ([hi of the
@@ -451,7 +525,7 @@ __attribute__((noinline)) void {{ p }}_hspan(const float *__restrict acc, const 
         const int g = g0 + i, k = 128 * g, sb = (k >> 8) & {{ gv.NSB - 1 }};  // (its super-block of its chunk)
         al::BOut<> o(al::step<32>({{ p }}_xhc(xp, sb >> 1, (k >> 10) + xc0), sb & 1) + ((k & 255) >> 3));
         v64accfloat T = (v64accfloat)aie::zeros<accfloat, 64>();
-        const int8_t __aie_dm_resource_d *__restrict pb = (const int8_t __aie_dm_resource_d *)({{ p }}_onehot[0]);
+        const int8_t __aie_dm_resource_d *__restrict pb = al::bank<aie_dm_resource::d>({{ p }}_onehot[0]);
         AIE_PREPARE_FOR_POSTPIPELINING
         for (int j = 0; j < 8; j++) {  // 16-k block j: k blocks 2 j, 2 j + 1 of the group
             aie::vector<bfloat16, 32> h0, l0, h1, l1;
@@ -472,7 +546,7 @@ __attribute__((noinline)) void {{ p }}_hspan(const float *__restrict acc, const 
             o.push(p0);
             o.push(p1);
             v64bfp16ebs8 b;
-            b.mantissa = *(const v64int8 __aie_dm_resource_d *)pb;
+            b.mantissa = aie::load_v<64>(pb);
             b.exponent = al::e8(0x85);
             pb += 64;
             T = mac_8x8_8x8T((v64bfp16ebs8)p0, 1, b, 0, T);
@@ -726,9 +800,9 @@ __attribute__((noinline)) void {{ p }}_hink_all(const int32_t *__restrict cmd, f
             const float (*__restrict bk)[4][{{ H8 }}] = ist->s + {{ INK_STATES }} + 2 * ((inkn >> 24) & 1);
             {{ p }}_hips(q, bk, scr, 1, 3, sp);
             {{ p }}_hips(q + {{ 3 * H8 }}, bk, scr + 128, 1, 1, sp);
-            int32_t *__restrict mst = al::addr<int32_t>(cmd[2] - {{ w_.res - w_.st }});  // (the main core's state words: cmd[2] its res)
-            mst[{{ S_IX }}] = al::word(scr) - 0x30000;  // (as the main core sees its south neighbour's memory)
-            mst[{{ S_NE }}] += 8;
+            {{ p }}_mw *__restrict mw = al::addr<{{ p }}_mw>(cmd[2] - offsetof({{ p }}_mw, res));  // (the main core's workspace: cmd[2] its res)
+            mw->st[{{ S_IX }}] = al::word(scr) - 0x30000;  // (as the main core sees its south neighbour's memory)
+            mw->st[{{ S_NE }}] += 8;
         }
     }
 }
@@ -789,15 +863,15 @@ __attribute__((noinline)) void {{ p }}_hinput({{ mp }}_xs *__restrict xs, const 
 {% if post %}
 // res[s][j0 .. j0 + n) = (res + pend ivv wp) scale for every slot (the exact residual update of a header phase; n a
 // multiple of 8, wp: n bf16 of w_post)
-__attribute__((noinline)) void {{ p }}_pupd(const bfloat16 *__restrict wp, int32_t *__restrict ws, int j0, int n)
+__attribute__((noinline)) void {{ p }}_pupd(const bfloat16 *__restrict wp, {{ p }}_mw *__restrict ws, int j0, int n)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    float *__restrict r = WS(float, {{ w_.res }}) + j0;
-    const float *__restrict v = WS(float, {{ w_.pend }}) + j0;
+    float *__restrict r = ws->res + j0;
+    const float *__restrict v = ws->pend + j0;
     aie::vector<bfloat16, 32> ivh, ivl;
-    al::split2<32>(aie::load_v<32>(WS(float, {{ w_.ivv }})), ivh, ivl);
+    al::split2<32>(aie::load_v<32>(ws->ivv), ivh, ivl);
     const aie::vector<bfloat16, 32> sc = aie::broadcast<bfloat16, 32>(
-        __builtin_bit_cast(bfloat16, (uint16_t)WS(int32_t, {{ w_.st }})[{{ S_SCALE }}]));
+        __builtin_bit_cast(bfloat16, (uint16_t)ws->st[{{ S_SCALE }}]));
     AIE_LOOP_NO_UNROLL
     for (int j = 0; j < n; j += 8) {
         const aie::vector<float, 32> rv = aie::concat(aie::load_v<8>(r + j), aie::load_v<8>(r + {{ RES_PITCH }} + j),
@@ -948,25 +1022,25 @@ __attribute__((noinline)) void {{ p }}_hpstrip(const bfloat16 *__restrict x, con
 
 // A complete row tile of every slot (yt [g {{ YT // 32 }}][slot 4][r 8], rows 8 g + r): F_NORM{{ ", F_PSQ" if rot else "" }}: times the slots' 1 / rms{{ " (moe: the nf floats of the tile's row blocks)" if moe else "" }}; F_GU
 // ({{ "per 16 rows: " if rowsplit else "" }}g 0 gate, g 1 up): {{ act }}(bf16(gate)) up into g 0 (kmath.act: the gather LUT, through gs){{ "; F_PLI: gelu(bf16(y)) pli" if pli else "" }}
-__attribute__((noinline)) void {{ p }}_rows(int32_t *__restrict ws, int flags{{ ", int ng" if gwin else "" }}{{ ", int nf" if rg else "" }}{{ ", int q" if pli and rot else "" }})
+__attribute__((noinline)) void {{ p }}_rows({{ p }}_mw *__restrict ws, int flags{{ ", int ng" if gwin else "" }}{{ ", int nf" if rg else "" }}{{ ", int q" if pli and rot else "" }})
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    float *__restrict yt = WS(float, {{ w_.yt }});
+    float *__restrict yt = ws->yt;
 {% if LANES > 1 %}
-    const int nl = WS(int32_t, {{ w_.st }})[{{ S_NS }}] > 8 ? 2 : 1;  // (the step's lanes: lane 1 in a step of more than 8 slots)
+    const int nl = ws->st[{{ S_NS }}] > 8 ? 2 : 1;  // (the step's lanes: lane 1 in a step of more than 8 slots)
 {% endif %}
 {% if moe and rot %}
     if (flags & {{ F_NORM + F_PSQ + F_WS }}) {  // (F_WS: the slots' scales; F_PSQ: a rotated copy's 1 / rms)
-        const aie::vector<float, 32> iv = aie::load_v<32>(WS(float, (flags & {{ F_NORM + F_PSQ }}) ? {{ w_.inv }} : {{ w_.wsc }}));
+        const aie::vector<float, 32> iv = aie::load_v<32>((flags & {{ F_NORM + F_PSQ }}) ? ws->inv : ws->wsc);
 {% elif moe %}
     if (flags & {{ F_NORM + F_WS }}) {  // (F_WS: the slots' scales)
-        const aie::vector<float, 32> iv = aie::load_v<32>(WS(float, (flags & {{ F_NORM }}) ? {{ w_.inv }} : {{ w_.wsc }}));
+        const aie::vector<float, 32> iv = aie::load_v<32>((flags & {{ F_NORM }}) ? ws->inv : ws->wsc);
 {% else %}
     if (flags & {{ F_NORM + F_PSQ if rot else F_NORM }}) {
 {% if LS == 8 %}
         AIE_LOOP_NO_UNROLL
         for (int l = 0; l < {{ "nl" if LANES > 1 else LANES }}; l++) {  // ([g][slot 8][r 8]: slots 0 .. 3, then 4 .. 7{{ "; per lane" if LANES > 1 else "" }})
-            const aie::vector<float, 32> iv0 = aie::load_v<32>(WS(float, {{ w_.inv }}) + 64 * l), iv1 = aie::load_v<32>(WS(float, {{ w_.inv }}) + 64 * l + 32);
+            const aie::vector<float, 32> iv0 = aie::load_v<32>(ws->inv + 64 * l), iv1 = aie::load_v<32>(ws->inv + 64 * l + 32);
             float *__restrict yl = yt + {{ YT // LANES }} * l;
             AIE_LOOP_NO_UNROLL AIE_LOOP_NO_PRESCHEDULER  // (II 32 against 37, 256 B less stack)
             for (int g = 0; g < {{ YT // LANES }}; g += 64) {
@@ -976,7 +1050,7 @@ __attribute__((noinline)) void {{ p }}_rows(int32_t *__restrict ws, int flags{{ 
         }
     }
 {% else %}
-        const aie::vector<float, 32> iv = aie::load_v<32>(WS(float, {{ w_.inv }}));
+        const aie::vector<float, 32> iv = aie::load_v<32>(ws->inv);
 {% endif %}
 {% endif %}
 {% if SLOTS == 4 %}
@@ -987,7 +1061,7 @@ __attribute__((noinline)) void {{ p }}_rows(int32_t *__restrict ws, int flags{{ 
 {% endif %}
 {% if wide and LS == 8 %}
     if (flags & {{ F_GU }}) {  // (the ng windows of [8 gate | 8 up] rows completed: window h's gate yt's g 2 h, up g 2 h + 1)
-        bfloat16 *__restrict gs = WS(bfloat16, {{ w_.gs }});
+        bfloat16 *__restrict gs = ws->gs.h;
         volatile int32_t ta[2] = {{ "{%d, %d}" % (ACT8[0], ACT8[1]) }};  // (the helper's copies: the gathers' operands need pointers)
         AIE_LOOP_NO_UNROLL
 {% if LANES > 1 %}
@@ -998,14 +1072,14 @@ __attribute__((noinline)) void {{ p }}_rows(int32_t *__restrict ws, int flags{{ 
 {% endif %}
             aie::store_v(gs, aie::accum<accfloat, 32>(aie::load_v<32>(yt + h)).template to_vector<bfloat16>());
             aie::store_v(gs + 32, aie::accum<accfloat, 32>(aie::load_v<32>(yt + h + 32)).template to_vector<bfloat16>());
-            {{ lut }}<64>(gs, gs + 64, (const uint32_t *)(intptr_t)ta[0], (const uint32_t *)(intptr_t)ta[1]);
+            {{ lut }}<64>(gs, gs + 64, al::addr<const uint32_t>(ta[0]), al::addr<const uint32_t>(ta[1]));
             aie::store_v(yt + h, al::mulc<32>(aie::load_v<32>(yt + h + 64), aie::load_v<32>(gs + 64)).template to_vector<float>());
             aie::store_v(yt + h + 32, al::mulc<32>(aie::load_v<32>(yt + h + 96), aie::load_v<32>(gs + 96)).template to_vector<float>());
         }
     }
 {% elif act == "silu" and wide %}
     if (flags & {{ F_GU }}) {
-        bfloat16 *__restrict gs = WS(bfloat16, {{ w_.gs }});
+        bfloat16 *__restrict gs = ws->gs.h;
         AIE_LOOP_NO_UNROLL
         for (int h = 0; h < 64 * ng; h += 64) {  // (the ng windows of [8 gate | 8 up] rows completed)
             aie::store_v(gs, aie::accum<accfloat, 32>(aie::load_v<32>(yt + h)).template to_vector<bfloat16>());
@@ -1020,20 +1094,20 @@ __attribute__((noinline)) void {{ p }}_rows(int32_t *__restrict ws, int flags{{ 
         AIE_LOOP_NO_UNROLL
         for (int h = 0; h < {{ "64 * ng" if gwin else (("nf" if qtails else "(nf ? nf : 64)") if rg else YT) }}; h += 64) {
 {% if "situ" not in ablate %}
-            {{ ksitu }}(yt + h, yt + h + 32, WS(int32_t, {{ w_.st }})[{{ S_NS }}] > 2 ? 32 : 16);  // (slots 0, 1; 2, 3 where the step has them)
+            {{ ksitu }}(yt + h, yt + h + 32, ws->st[{{ S_NS }}] > 2 ? 32 : 16);  // (slots 0, 1; 2, 3 where the step has them)
 {% endif %}
         }
     }
 {% elif LS == 8 %}
     if (flags & {{ F_GU }}) {  // (gate: yt's g 0 [slot 8][r 8], up: g 1{{ "; per lane" if LANES > 1 else "" }})
-        bfloat16 *__restrict gs = WS(bfloat16, {{ w_.gs }});
+        bfloat16 *__restrict gs = ws->gs.h;
         volatile int32_t ta[2] = {{ "{%d, %d}" % (ACT8[0], ACT8[1]) }};  // (the helper's copies: the gathers' operands need pointers)
 {% for l in range(LANES) %}
         {
             float *__restrict yl = yt + {{ (YT // LANES) * l }};
             aie::store_v(gs, aie::accum<accfloat, 32>(aie::load_v<32>(yl)).template to_vector<bfloat16>());
             aie::store_v(gs + 32, aie::accum<accfloat, 32>(aie::load_v<32>(yl + 32)).template to_vector<bfloat16>());
-            {{ lut }}<64>(gs, gs + 64, (const uint32_t *)(intptr_t)ta[0], (const uint32_t *)(intptr_t)ta[1]);
+            {{ lut }}<64>(gs, gs + 64, al::addr<const uint32_t>(ta[0]), al::addr<const uint32_t>(ta[1]));
             aie::store_v(yl, al::mulc<32>(aie::load_v<32>(yl + 64), aie::load_v<32>(gs + 64)).template to_vector<float>());
             aie::store_v(yl + 32, al::mulc<32>(aie::load_v<32>(yl + 96), aie::load_v<32>(gs + 96)).template to_vector<float>());
         }
@@ -1041,13 +1115,13 @@ __attribute__((noinline)) void {{ p }}_rows(int32_t *__restrict ws, int flags{{ 
     }
 {% elif act == "silu" %}
     if (flags & {{ F_GU }}) {
-        bfloat16 *__restrict gs = WS(bfloat16, {{ w_.gs }});
+        bfloat16 *__restrict gs = ws->gs.h;
         aie::store_v(gs, aie::accum<accfloat, 32>(aie::load_v<32>(yt)).template to_vector<bfloat16>());
         {{ lut }}<32>(gs, gs + 32);
         aie::store_v(yt, al::mulc<32>(aie::load_v<32>(yt + 32), aie::load_v<32>(gs + 32)).template to_vector<float>());
     }
 {% else %}
-    bfloat16 *__restrict gs = WS(bfloat16, {{ w_.gs }});
+    bfloat16 *__restrict gs = ws->gs.h;
     if (flags & {{ F_GU }}) {
         AIE_LOOP_NO_UNROLL
         for (int h = 0; h < {{ "nf" if rg else YT }}; h += 64) {
@@ -1059,7 +1133,7 @@ __attribute__((noinline)) void {{ p }}_rows(int32_t *__restrict ws, int flags{{ 
 {% endif %}
 {% if pli %}
     if (flags & {{ F_PLI }}) {  // (pli [g][slot][r] bf16{{ "; the tile's from its first row q on" if rot else "" }})
-        const bfloat16 *__restrict pl = WS(bfloat16, {{ w_.pli }}){{ " + 4 * q" if rot else "" }};
+        const bfloat16 *__restrict pl = ws->pli->p{{ " + 4 * q" if rot else "" }};
         AIE_LOOP_NO_UNROLL
         for (int g = 0; g < {{ "nf" if rg else YT }}; g += 32) {
             aie::store_v(gs, aie::accum<accfloat, 32>(aie::load_v<32>(yt + g)).template to_vector<bfloat16>());
@@ -1078,9 +1152,9 @@ __attribute__((noinline)) void {{ p }}_rows(int32_t *__restrict ws, int flags{{ 
 }
 
 // Slot s's residual slice (fp32): slots 0 .. 3 in the workspace, 4 .. 7 in hres (the helper's memory)
-[[clang::always_inline]] inline float *{{ p }}_res(int32_t *ws, float *hres, int s)
+[[clang::always_inline]] inline float *{{ p }}_res({{ p }}_mw *ws, float *hres, int s)
 {
-    return s < {{ RES_SLOTS }} ? WS(float, {{ w_.res }}) + {{ RES_PITCH }} * s : hres + {{ RES_PITCH }} * (s - {{ RES_SLOTS }});
+    return s < {{ RES_SLOTS }} ? ws->res + {{ RES_PITCH }} * s : hres + {{ RES_PITCH }} * (s - {{ RES_SLOTS }});
 }
 
 // 8 lanes of 4 consecutive slots' residual slices -> bf16
@@ -1098,11 +1172,11 @@ __attribute__((noinline)) void {{ p }}_rows(int32_t *__restrict ws, int flags{{ 
 // else added; the other lanes written back as they were). Sums of the grid's values are exact below 2^24 g (~2^10 of the
 // rms): a slot's partials of its experts' rows and the combine's sum of the columns' do not depend on how a step's experts
 // are dealt to the columns (``moe.route``)
-{{ "__attribute__((noinline))" if wide else "[[clang::always_inline]] inline" }} void {{ p }}_gacc(int32_t *__restrict ws, int s, float *__restrict pa, aie::vector<float, 32> v,
+{{ "__attribute__((noinline))" if wide else "[[clang::always_inline]] inline" }} void {{ p }}_gacc({{ p }}_mw *__restrict ws, int s, float *__restrict pa, aie::vector<float, 32> v,
                                           bool st0, int lo, int hi)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const uint32_t eb = (__builtin_bit_cast(uint32_t, WS(float, {{ w_.inv }})[8 * s]) >> 23) & 0xFFu;
+    const uint32_t eb = (__builtin_bit_cast(uint32_t, ws->inv[8 * s]) >> 23) & 0xFFu;
     const aie::vector<float, 32> m = aie::broadcast<float, 32>(__builtin_bit_cast(float, ((263u - eb) << 23) | 0x400000u));
     const aie::vector<float, 32> vg = aie::sub(aie::add(v, m), m);
     const aie::vector<float, 32> old = aie::concat(aie::load_v<16>(pa), aie::load_v<16>(pa + 16));
@@ -1118,11 +1192,11 @@ __attribute__((noinline)) void {{ p }}_rows(int32_t *__restrict ws, int flags{{ 
 // up] windows (a 16-row tile's block, or a pair of 8-row tiles' blocks: the second's rows the up rows) ->
 // {{ act }}(bf16(gate)) up into the first 32 floats of blocks 0 .. nw - 1 (in order: a window's blocks are at or past
 // the window's own block); returns nw
-__attribute__((noinline)) int {{ p }}_qguw(int32_t *__restrict ws, int G, int R)
+__attribute__((noinline)) int {{ p }}_qguw({{ p }}_mw *__restrict ws, int G, int R)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    float *__restrict yt = WS(float, {{ w_.yt }});
-    bfloat16 *__restrict gs = WS(bfloat16, {{ w_.gs }});
+    float *__restrict yt = ws->yt;
+    bfloat16 *__restrict gs = ws->gs.h;
     const int nw = R < 16 ? G >> 1 : G, bs = R < 16 ? {{ 2 * YB }} : {{ YB }}, uo = R < 16 ? {{ YB }} : 32;
     AIE_LOOP_NO_UNROLL
     for (int w = 0; w < nw; w++) {
@@ -1137,26 +1211,26 @@ __attribute__((noinline)) int {{ p }}_qguw(int32_t *__restrict ws, int G, int R)
 {% endif %}
 // Slot s's rows 0 .. nv - 1 of a complete row tile (after _rows): into the residual at row q, or the staging buffer at
 // n; returns the values staged{{ " (h: the tile's rows 16 h ..)" if wide and not moe else "" }}{{ " (h: the tile's block of 16 rows h; moe: a B_PAIR block's pairs' sums, B_KEEP its first one kept; F_HOUT into the hold buffer, F_ACCUM into acc)" if moe else "" }}
-__attribute__((noinline)) int {{ p }}_slot(int32_t *__restrict ws, int s, int flags, int fw, int nv, int q, int n{{ ", int h" if wide or rg else "" }}{{ ", float *__restrict acc" if moe else "" }})
+__attribute__((noinline)) int {{ p }}_slot({{ p }}_mw *__restrict ws, int s, int flags, int fw, int nv, int q, int n{{ ", int h" if wide or rg else "" }}{{ ", float *__restrict acc" if moe else "" }})
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const float *__restrict yt = WS(float, {{ w_.yt }}){{ " + 64 * h" if wide or rg else "" }};
+    const float *__restrict yt = ws->yt{{ " + 64 * h" if wide or rg else "" }};
     aie::vector<float, 16> y = aie::concat(aie::load_v<8>(yt + 8 * s), aie::load_v<8>(yt + {{ 8 * SLOTS }} + 8 * s));  // rows 0 .. 15
 {% if moe %}
     if (fw & {{ B_PAIR }}) {  // (rows [hi, lo] of nv / 2 values: their sums, fp32 as two bf16 slots each)
         const aie::vector<float, 8> pv = aie::add(aie::filter_even(y, 1), aie::filter_odd(y, 1));
 {% if keep_sg %}
         if (fw & {{ B_KEEP }}) {
-            WS(float, {{ w_.st }})[{{ S_SG }} + s] = pv[0];
+            ws->st[{{ S_SG }} + s] = __builtin_bit_cast(int32_t, pv.get(0));
             return 0;
         }
 {% endif %}
-        {{ p }}_put_bf16(WS(bfloat16, {{ w_.stg }}) + {{ 2 * C_LEN }} * s + n, pv.template cast_to<bfloat16>(), nv);
+        {{ p }}_put_bf16(ws->stg.h + {{ 2 * C_LEN }} * s + n, pv.template cast_to<bfloat16>(), nv);
         return nv;
     }
 {% if not qtails %}
     if (flags & {{ F_HOUT }}) {  // (a gate / up tile's 8 outputs: k block n / 8 of the hold buffer's [h | h])
-        bfloat16 *__restrict ph = WS(bfloat16, {{ w_.hold }}) + 32 * (n >> 3) + 8 * s;
+        bfloat16 *__restrict ph = ws->hold.h + 32 * (n >> 3) + 8 * s;
         const aie::vector<bfloat16, 8> o = aie::accum<accfloat, 16>(y).template to_vector<bfloat16>().template extract<8>(0);
         aie::store_v(ph, o);
 {% if units %}
@@ -1180,16 +1254,16 @@ __attribute__((noinline)) int {{ p }}_slot(int32_t *__restrict ws, int s, int fl
 {% if pairs and not moe %}
     if (fw & {{ B_PAIR }}) {  // (rows [hi, lo] of nv / 2 values, an F32 matrix's planes: their sums, fp32 as two bf16 slots each)
         const aie::vector<float, 8> pv = aie::add(aie::filter_even(y, 1), aie::filter_odd(y, 1));
-        {{ p }}_put_bf16(WS(bfloat16, {{ w_.stg }}) + {{ 2 * C_LEN }} * s + n, pv.template cast_to<bfloat16>(), nv);
+        {{ p }}_put_bf16(ws->stg.h + {{ 2 * C_LEN }} * s + n, pv.template cast_to<bfloat16>(), nv);
         return nv;
     }
 {% endif %}
 {% if post %}
     if (flags & {{ F_RESID + F_VOUT }}) {  // (a window of 32 floats at the 16-aligned base; F_VOUT: into pend)
-        float *__restrict pr = WS(float, {{ w_.res }}) + ((flags & {{ F_VOUT }}) ? {{ w_.pend - w_.res }} / 4 : 0) + {{ RES_PITCH }} * s + (q & ~15);
+        float *__restrict pr = ws->res + ((flags & {{ F_VOUT }}) ? {{ w_.pend - w_.res }} / 4 : 0) + {{ RES_PITCH }} * s + (q & ~15);
 {% else %}
     if (flags & {{ F_RESID }}) {  // (a window of 32 floats at the 16-aligned base)
-        float *__restrict pr = WS(float, {{ w_.res }}) + {{ RES_PITCH }} * s + (q & ~15);
+        float *__restrict pr = ws->res + {{ RES_PITCH }} * s + (q & ~15);
 {% endif %}
         y = aie::select(y, aie::zeros<float, 16>(), aie::mask<16>::from_uint32(0xFFFFu << nv));
         aie::vector<float, 32> v = aie::zeros<float, 32>();
@@ -1198,7 +1272,7 @@ __attribute__((noinline)) int {{ p }}_slot(int32_t *__restrict ws, int s, int fl
         aie::store_v(pr, aie::add(aie::load_v<32>(pr), v));
         return 0;
     }
-    bfloat16 *__restrict ps = WS(bfloat16, {{ w_.stg }}) + {{ 2 * C_LEN }} * s + n;
+    bfloat16 *__restrict ps = ws->stg.h + {{ 2 * C_LEN }} * s + n;
     if (fw & {{ B_F32 }}) {  // fp32 rows: two bf16 slots each
         {{ p }}_put_bf16(ps, y.template extract<8>(0).template cast_to<bfloat16>(), nv >= 8 ? 16 : 2 * nv);
         if (nv > 8)
@@ -1225,11 +1299,11 @@ template <unsigned N>
 slots: [lane][g][slot 8][r 8], ``gemv.render(lanes=)``) #}
 // The rows 0 .. nv - 1 of a complete row tile (after _rows) of the slots s < S{{ " (h: the tile's rows 16 h ..)" if wide else "" }}: into the residual at
 // row q (their windows at the same row: one shift and mask for all), or the staging at n (their rows 2 C_LEN apart){{ "; a\n// B_PAIR block's rows [hi, lo] of nv / 2 values: their sums, fp32 as two bf16 slots each" if pairs else "" }}; returns the values staged
-__attribute__((noinline)) int {{ p }}_slots(int32_t *__restrict ws, int S, int flags, int fw, int nv, int q, int n,
+__attribute__((noinline)) int {{ p }}_slots({{ p }}_mw *__restrict ws, int S, int flags, int fw, int nv, int q, int n,
                                             float *__restrict hres{{ ", int h" if wide else "" }})
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const float *__restrict yt = WS(float, {{ w_.yt }}){{ " + 128 * h" if wide else "" }};
+    const float *__restrict yt = ws->yt{{ " + 128 * h" if wide else "" }};
 {% if SLOTS != 16 %}{# (16 slots: the residual is the memtile's, ``collect``) #}
     if (flags & {{ F_RESID }}) {  // (a window of 32 floats at the 16-aligned base)
         const int b = q & ~15, sh = q & 15;
@@ -1247,7 +1321,7 @@ __attribute__((noinline)) int {{ p }}_slots(int32_t *__restrict ws, int S, int f
         return 0;
     }
 {% endif %}
-    bfloat16 *__restrict stg = WS(bfloat16, {{ w_.stg }});
+    bfloat16 *__restrict stg = ws->stg.h;
 {% if pairs %}
     const bool pr = fw & {{ B_PAIR }};
     const bool f32 = !pr && (fw & {{ B_F32 }});  // (fp32 rows: two bf16 slots each)
@@ -1255,8 +1329,8 @@ __attribute__((noinline)) int {{ p }}_slots(int32_t *__restrict ws, int S, int f
     const bool f32 = fw & {{ B_F32 }};  // (fp32 rows: two bf16 slots each)
 {% endif %}
     const int nb = f32 ? 2 * nv : nv;
-    bfloat16 *__restrict pw = (bfloat16 *)((uintptr_t)(stg + n) & ~(uintptr_t)63);  // (an aligned 64-element window: sh < 32)
-    const int sh = (int)((stg + n) - pw);
+    bfloat16 *__restrict pw = al::down<64>(stg + n);  // (an aligned 64-element window: sh < 32)
+    const int sh = al::lane<64>(stg + n);
     const aie::vector<int16, 64> li = aie::load_v<64>({{ p }}_iota);
     const aie::mask<64> m = aie::ge(li, (int16)sh) & aie::lt(li, (int16)(sh + nb));
 {% if pairs %}
@@ -1291,11 +1365,11 @@ __attribute__((noinline)) int {{ p }}_slots(int32_t *__restrict ws, int S, int f
 // every slot into acc at row q (fp32 [slot][H], on the slot's grid: _gacc; F_ACC0 stores):
 // _slot's sums, a group at a time (its 32 rows shifted onto a window of 48 at its 16-aligned base: lanes 0 .. 31, then
 // 32 .. 47 where its rows reach them)
-__attribute__((noinline)) void {{ p }}_accum(int32_t *__restrict ws, int S, int flags, int nv, int q, int R, int G,
+__attribute__((noinline)) void {{ p }}_accum({{ p }}_mw *__restrict ws, int S, int flags, int nv, int q, int R, int G,
                                             float *__restrict acc)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const float *__restrict yt = WS(float, {{ w_.yt }});
+    const float *__restrict yt = ws->yt;
     const bool st0 = flags & {{ F_ACC0 }};
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < S; s++) {
@@ -1323,11 +1397,11 @@ __attribute__((noinline)) void {{ p }}_accum(int32_t *__restrict ws, int S, int 
 // as [8 gate | 8 up] into yt's rows 16 w .. (then act(gate) up: ``rows``), and the window moves down by 16 per window.
 // A SiLU group's 8th window (its 128 rows: the rest of its last tile is padding, ``decode.image.gate_up_rows``) empties
 // it. Returns the windows completed: 0, 1 or 2 (8 outputs each).
-__attribute__((noinline)) int {{ p }}_guwin(int32_t *__restrict ws, int S, int R)
+__attribute__((noinline)) int {{ p }}_guwin({{ p }}_mw *__restrict ws, int S, int R)
 {
-    int32_t *__restrict st = WS(int32_t, {{ w_.st }});
-    float *__restrict yt = WS(float, {{ w_.yt }});
-    float *__restrict gw = WS(float, {{ w_.gw }});
+    int32_t *__restrict st = ws->st;
+    float *__restrict yt = ws->yt;
+    float *__restrict gw = ws->gw;
     const int gn = st[{{ S_GN }}];
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < S; s++) {  // (the window's halves: 32 rows each; shifts of 1024-bit vectors)
@@ -1368,11 +1442,11 @@ __attribute__((noinline)) int {{ p }}_guwin(int32_t *__restrict ws, int S, int R
 // the slot's window (gw [slot][32] fp32, st[S_GN] rows); once it holds 16, [8 gate | 8 up] into yt as a 16-row tile's
 // (then act(gate) up: ``rows``) and the window moves down by 16. A SiLU group's 8th (its 128 rows: the rest of its last
 // tile is padding, ``decode.image.gate_up_rows``) empties it. Returns the rows to stage: 8, or 0.
-__attribute__((noinline)) int {{ p }}_guwin(int32_t *__restrict ws, int S, int R)
+__attribute__((noinline)) int {{ p }}_guwin({{ p }}_mw *__restrict ws, int S, int R)
 {
-    int32_t *__restrict st = WS(int32_t, {{ w_.st }});
-    float *__restrict yt = WS(float, {{ w_.yt }});
-    float *__restrict gw = WS(float, {{ w_.gw }});
+    int32_t *__restrict st = ws->st;
+    float *__restrict yt = ws->yt;
+    float *__restrict gw = ws->gw;
     const int gn = st[{{ S_GN }}];
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < S; s++) {
@@ -1416,20 +1490,20 @@ __attribute__((noinline)) int {{ p }}_guwin(int32_t *__restrict ws, int S, int R
 // the lanes of [0 x 16 | y | 0 x 16] in gs that fall on them); an up tile's rows times act(bf16(gate)) of the window's
 // rows o .. into the tile's rows 0 .. k - 1 (the group's outputs o ..), the window cleared after the group's last.
 // Sets the next tile's place and, in this block, its format. Returns the outputs to stage: k, or 0.
-__attribute__((noinline)) int {{ p }}_gusplit(int32_t *__restrict ws, int S, int R, int fw)
+__attribute__((noinline)) int {{ p }}_gusplit({{ p }}_mw *__restrict ws, int S, int R, int fw)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = WS(int32_t, {{ w_.st }});
+    int32_t *__restrict st = ws->st;
     const int na = (fw >> {{ B_NA }}) & 15, f2 = (fw >> {{ B_FMT2 }}) & 255, j = st[{{ S_GN }}];
     const int jn = j + 1 == na + ((fw >> {{ B_NB }}) & 15) ? 0 : j + 1;
     st[{{ S_GN }}] = jn;
     if (jn)  // (else the next block's first tile, or this one's next group's: the gate rows' format, ``collect``'s)
         st[{{ S_FMT }}] = jn < na ? fw & 255 : f2;
     const int part = j >= na, o = (part ? j - na : j) * R;
-    float *__restrict yt = WS(float, {{ w_.yt }});
-    float *__restrict gw = WS(float, {{ w_.gw }});
-    bfloat16 *__restrict gs = WS(bfloat16, {{ w_.gs }});
-    float *tb = (float *)gs;  // (gate tiles: [0 x 16 | y | 0 x 16])
+    float *__restrict yt = ws->yt;
+    float *__restrict gw = ws->gw;
+    bfloat16 *__restrict gs = ws->gs.h;
+    float *__restrict tb = ws->gs.f;  // (gate tiles: [0 x 16 | y | 0 x 16])
     const int k = {{ split_rows }} - o < R ? {{ split_rows }} - o : R;
     const aie::mask<32> mk = aie::mask<32>::from_uint32(k >= 32 ? ~0u : (1u << k) - 1u);
 {% if LS == 8 %}
@@ -1460,7 +1534,7 @@ __attribute__((noinline)) int {{ p }}_gusplit(int32_t *__restrict ws, int S, int
         const aie::vector<float, 32> g = aie::select(aie::zeros<float, 32>(), aie::concat({{ p }}_l16(w, o), {{ p }}_l16(w, o + 16)), mk);
 {% if LS == 8 %}
         aie::store_v(gs, aie::concat(aie::accum<accfloat, 32>(g).template to_vector<bfloat16>(), aie::zeros<bfloat16, 32>()));
-        {{ lut }}<64>(gs, gs + 64, (const uint32_t *)(intptr_t)ta[0], (const uint32_t *)(intptr_t)ta[1]);  // (``rows``' one)
+        {{ lut }}<64>(gs, gs + 64, al::addr<const uint32_t>(ta[0]), al::addr<const uint32_t>(ta[1]));  // (``rows``' one)
         const aie::vector<float, 32> v = al::mulc<32>(y, aie::load_v<32>(gs + 64)).template to_vector<float>();
 {% else %}
         aie::store_v(gs, aie::accum<accfloat, 32>(g).template to_vector<bfloat16>());
@@ -1527,12 +1601,12 @@ __attribute__((noinline)) int {{ p }}_gusplit(int32_t *__restrict ws, int S, int
 // holds channels 64 j .. 64 j + 63 of slot s in bf16 (each 8 channels' 4 slots stored: the stores past S land where a
 // later j's go, or past the objects{{ "; 8 slots: u holds half h's slots 4 h .. 4 h + 3, half 1 first: half 0's stores
 // overwrite the ones half 1's past S left" if LS == 8 else "" }})
-__attribute__((noinline{{ ", minsize" if LS == 8 else "" }})) void {{ p }}_rrun(const uint8_t *__restrict ro, uint8_t *__restrict scr, bfloat16 *__restrict o, int S{{ ", int h" if LS == 8 else "" }})
+__attribute__((noinline{{ ", minsize" if LS == 8 else "" }})) void {{ p }}_rrun(const {{ p }}_rot *__restrict ro, {{ p }}_rsc *__restrict sc, bfloat16 *__restrict o, int S{{ ", int h" if LS == 8 else "" }})
 {
-    float *u = (float *)scr;
-    bfloat16 *b0 = (bfloat16 *)(scr + 2048), *b1 = (bfloat16 *)(scr + 4096);
+    float *u = sc->u;
+    bfloat16 *b0 = sc->b0, *b1 = sc->b1;
 {% if "rot" not in ablate %}
-    {{ rotf }}(u, b0, b0, b1, b1, b0, b1, ro);
+    {{ rotf }}(u, b0, b0, b1, b1, b0, b1, ro->coef);
 {% endif %}
     aie::set_rounding(aie::rounding_mode::conv_even);
     bfloat16 *d = o{{ " + %d * h" % (4 * C_LEN) if LS == 8 else "" }};
@@ -1555,7 +1629,7 @@ extern "C" {
 // A new X object: a slot's residual slice, another core's object, or the phase's metadata; the helper's command cmd
 // (K_BEGIN: its ``hbegin`` copies the residual slice, or takes a phase's metadata: the trip counts and the phase's
 // state; else K_NOP)
-__attribute__((minsize)) void {{ p }}_begin(const bfloat16 *__restrict x, int32_t *__restrict ws, int32_t *__restrict cmd,
+__attribute__((minsize)) void {{ p }}_begin(const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws, int32_t *__restrict cmd,
                                            int32_t col{{ ", float *__restrict wo" if SLOTS == 16 else "" }})
 {
 {% if paged %}
@@ -1564,8 +1638,8 @@ __attribute__((minsize)) void {{ p }}_begin(const bfloat16 *__restrict x, int32_
 {% if WIN == 8 %}
     event1();
 {% endif %}
-    const int32_t *__restrict m = (const int32_t *)x;
-    int32_t *__restrict st = WS(int32_t, {{ w_.st }});
+    const int32_t *__restrict m = x->m;
+    int32_t *__restrict st = ws->st;
     const int flags = m[{{ M_FLAGS }}];
 {% if WIN == 9 %}
     if ((flags & {{ F_MAIN }}) && !(flags & {{ F_LOADR }}))
@@ -1657,24 +1731,24 @@ __attribute__((minsize)) void {{ p }}_begin(const bfloat16 *__restrict x, int32_
 
 // A header phase's partial sums object (the 8 columns' C objects of v's sums of squares: [column][slot 4][8 lanes]
 // fp32): ivv = the slots' 1 / rms(v) (8 lanes per slot)
-__attribute__((minsize)) void {{ p }}_psums(const bfloat16 *__restrict x, int32_t *__restrict ws)
+__attribute__((minsize)) void {{ p }}_psums(const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const float ih = __builtin_bit_cast(float, WS(int32_t, {{ w_.st }})[{{ S_IH }}]);
-    const float *__restrict ps = (const float *)(x + {{ 2 * META }});
+    const float ih = __builtin_bit_cast(float, ws->st[{{ S_IH }}]);
+    const float *__restrict ps = x->f;
     aie::vector<float, 32> t = aie::load_v<32>(ps);
     AIE_LOOP_NO_UNROLL
     for (int c = 1; c < {{ COLS }}; c++)
         t = aie::add(t, aie::load_v<32>(ps + 32 * c));
     const aie::vector<float, 8> ss = al::group8<false>(aie::concat(t, aie::zeros<float, 32>()));
-    aie::store_v(WS(float, {{ w_.ivv }}), al::rows4(al::inv_rms<{{ SLOTS }}>(ss.template grow<16>(), ih, {{ eps }}f)));
+    aie::store_v(ws->ivv, al::rows4(al::inv_rms<{{ SLOTS }}>(ss.template grow<16>(), ih, {{ eps }}f)));
 }
 {% endif %}
 
 // A norm-weight object: the input objects that use its weights
-__attribute__((minsize)) void {{ p }}_nbegin(const uint8_t *__restrict a, int32_t *__restrict ws)
+__attribute__((minsize)) void {{ p }}_nbegin(const bfloat16 *__restrict a, {{ p }}_mw *__restrict ws)
 {
-    int32_t *__restrict st = WS(int32_t, {{ w_.st }});
+    int32_t *__restrict st = ws->st;
     const int left = st[{{ S_NX }}] - st[{{ S_XD }}], n = left > {{ NX_PER_NORM }} ? {{ NX_PER_NORM }} : left;
 {% if packed %}
     const int per = st[{{ S_NXS }}];
@@ -1697,17 +1771,17 @@ __attribute__((minsize)) void {{ p }}_nbegin(const uint8_t *__restrict a, int32_
         const int h8 = st[{{ S_H8 }}], k0 = st[{{ S_XD }}] * {{ POST_K }}, c0 = h8 * st[{{ S_COL }}];
         const int lo = c0 > k0 ? c0 : k0, hi = c0 + h8 < k0 + {{ NX_PER_NORM * POST_K }} ? c0 + h8 : k0 + {{ NX_PER_NORM * POST_K }};
         if (lo < hi)
-            {{ p }}_pupd((const bfloat16 *)a + {{ NX_PER_NORM * POST_K }} + (lo - k0), ws, lo - c0, hi - lo);
+            {{ p }}_pupd(a + {{ NX_PER_NORM * POST_K }} + (lo - k0), ws, lo - c0, hi - lo);
     }
 {% endif %}
 {% if pli %}
     if ((st[{{ S_FLAGS }}] & {{ F_PLI }}) && st[{{ S_XD }}] == 0) {  // (the phase's first) the column's per-layer
         // inputs pl = bf16(p / rms(p) w + e), w its weights / sqrt 2 after [w1 | w_post] (bf16 hi [32] | lo [32])
         aie::set_rounding(aie::rounding_mode::conv_even);
-        bfloat16 *__restrict pl = WS(bfloat16, {{ w_.pli }});
-        const bfloat16 *__restrict ivb = WS(bfloat16, {{ w_.pli + 4 * 4 * SLOTS * 8 }});
+        bfloat16 *__restrict pl = ws->pli->p;
+        const bfloat16 *__restrict ivb = ws->pli->iv;
         const aie::vector<bfloat16, 32> ih = aie::load_v<32>(ivb), il = aie::load_v<32>(ivb + 32);
-        const bfloat16 *__restrict w = (const bfloat16 *)(a + {{ 4 * NX_PER_NORM * POST_K }});
+        const bfloat16 *__restrict w = a + {{ 2 * NX_PER_NORM * POST_K }};
         const aie::vector<bfloat16, 32> one = aie::broadcast<bfloat16, 32>(1.0f);
         AIE_LOOP_NO_UNROLL
         for (int g = 0; g < 4; g++) {
@@ -1728,22 +1802,22 @@ __attribute__((minsize)) void {{ p }}_nbegin(const uint8_t *__restrict a, int32_
 {% if packed %}
 // Strip d's k blocks in its input object x: 2 OBJ_K SP bytes (plain: [k block][SP][8]; a header's: [k block][v | r][SP][8]
 // of POST_K k) at (d mod strips per object) of them
-[[clang::always_inline]] inline const bfloat16 *{{ p }}_strip_x(const bfloat16 *x, const int32_t *__restrict st, int d)
+[[clang::always_inline]] inline const bfloat16 *{{ p }}_strip_x(const {{ p }}_xo *x, const int32_t *__restrict st, int d)
 {
-    return x + {{ 2 * META }} + {{ OBJ_K }} * st[{{ S_SP }}] * (d & (st[{{ S_NXS }}] - 1));
+    return x->h + {{ OBJ_K }} * st[{{ S_SP }}] * (d & (st[{{ S_NXS }}] - 1));
 }
 
 {% endif %}
 // A strip d of the input object x under the norm-weight object w / without one (w = 0): the helper's command (x and w as
 // the helper sees them: the main core's memory is its south neighbour's). (One copy for strip_n and strip)
-__attribute__((noinline, minsize)) void {{ p }}_post(const bfloat16 *x, const uint8_t *w, int32_t *__restrict ws,
+__attribute__((noinline, minsize)) void {{ p }}_post(const {{ p }}_xo *x, const bfloat16 *w, {{ p }}_mw *__restrict ws,
                                                   int32_t *__restrict cmd)
 {
-    int32_t *__restrict st = WS(int32_t, {{ w_.st }});
+    int32_t *__restrict st = ws->st;
 {% if states %}
     if (st[{{ S_FLAGS }}] & {{ F_BLEND }}) {  // (a blend's input object: g, ``hblend``)
-        cmd[0] = al::word(x + {{ 2 * META }}) + ({{ SHM }});
-        cmd[2] = al::word(WS(float, {{ w_.res }})) + ({{ SHM }});
+        cmd[0] = al::word(x->h) + ({{ SHM }});
+        cmd[2] = al::word(ws->res) + ({{ SHM }});
         cmd[3] = -1;
         cmd[{{ C_SP }}] = st[{{ S_SP }}];
         cmd[{{ C_BLEND }}] = st[{{ S_BLEND }}];
@@ -1753,14 +1827,14 @@ __attribute__((noinline, minsize)) void {{ p }}_post(const bfloat16 *x, const ui
     if (st[{{ S_FLAGS }}] & {{ F_STATES }}) {  // (an fp32 state object: state d % nr of k range d / nr, ``hsacc``)
         const int d = st[{{ S_XD }}], lnr = st[{{ S_NST }}], sp = st[{{ S_SP }}], lsp = (sp > 1) + (sp > 2);
         st[{{ S_XD }}] = d + 1;
-        cmd[0] = al::word(x + {{ 2 * META }}) + ({{ SHM }});
-        cmd[1] = w ? al::word(w + (2048 >> lsp) * (d >> lnr)) + ({{ SHM }}) : 0;  // (the range's weights)
+        cmd[0] = al::word(x->h) + ({{ SHM }});
+        cmd[1] = w ? al::word(w) + (2048 >> lsp) * (d >> lnr) + ({{ SHM }}) : 0;  // (the range's weights: 2048 >> lsp bytes)
         cmd[2] = d;
         cmd[{{ C_SP }}] = sp;
         cmd[{{ C_NST }}] = lnr;
         cmd[{{ C_CSET }}] = st[{{ S_CSET }}];
         cmd[{{ C_XC0 }}] = {{ "st[%d]" % S_XC0 if moe else "0" }};
-        cmd[{{ C_ACC }}] = al::word(WS(float, {{ w_.res }})) + ({{ SHM }});
+        cmd[{{ C_ACC }}] = al::word(ws->res) + ({{ SHM }});
 {% if qtails %}
         cmd[{{ C_NG }}] = st[{{ S_K8 }}] >> 4;  // (its 128-k groups)
 {% endif %}
@@ -1778,9 +1852,9 @@ __attribute__((noinline, minsize)) void {{ p }}_post(const bfloat16 *x, const ui
     cmd[0] = al::word({{ p }}_strip_x(x, st, d)) + ({{ SHM }});
     cmd[{{ C_SP }}] = st[{{ S_SP }}];
 {% else %}
-    cmd[0] = al::word(x + {{ 2 * META }}) + ({{ SHM }});
+    cmd[0] = al::word(x->h) + ({{ SHM }});
 {% endif %}
-    cmd[1] = w ? al::word(w + {{ 2 * OBJ_K }} * (d & {{ NX_PER_NORM - 1 }})) + ({{ SHM }}) : 0;
+    cmd[1] = w ? al::word(al::step<{{ OBJ_K }}>(w, d & {{ NX_PER_NORM - 1 }})) + ({{ SHM }}) : 0;
     cmd[2] = d;
 {% if SLOTS == 16 %}
     cmd[3] = st[{{ S_WIN }}] & {{ W_IN }};  // (a later K group: the squares of the earlier ones kept)
@@ -1797,10 +1871,10 @@ __attribute__((noinline, minsize)) void {{ p }}_post(const bfloat16 *x, const ui
 
 {% if states %}
 // A phase's partial sums object (F_COEF): the helper's command for its coefficient sets (``hcoef``)
-__attribute__((minsize)) void {{ p }}_ccoef(const bfloat16 *__restrict x, int32_t *__restrict ws, int32_t *__restrict cmd)
+__attribute__((minsize)) void {{ p }}_ccoef(const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws, int32_t *__restrict cmd)
 {
-    const int32_t *__restrict st = WS(int32_t, {{ w_.st }});
-    cmd[0] = al::word(x + {{ 2 * META }}) + ({{ SHM }});
+    const int32_t *__restrict st = ws->st;
+    cmd[0] = al::word(x->h) + ({{ SHM }});
     cmd[1] = st[{{ S_CSET }}];
     cmd[2] = st[{{ S_CQN }}];
     cmd[{{ C_KIND }}] = {{ K_COEF }};
@@ -1810,23 +1884,23 @@ __attribute__((minsize)) void {{ p }}_ccoef(const bfloat16 *__restrict x, int32_
 // history window goes out first (``emit``'s source 8: x's 3 rows, then res's S rows, the step's v); cink, the helper's
 // command (``hink``: the conv, cur, cur's slice into res); cips, the partial sums of the queries object a after cur's
 // slice (``hips``), then the staging goes out (source 9)
-__attribute__((minsize)) void {{ p }}_cinkh(const bfloat16 *__restrict x, int32_t *__restrict ws)
+__attribute__((minsize)) void {{ p }}_cinkh(const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws)
 {
-    int32_t *__restrict st = WS(int32_t, {{ w_.st }});
+    int32_t *__restrict st = ws->st;
     st[{{ S_ESRC }}] = 8;
     st[{{ S_ESLOT }}] = 0;
     st[{{ S_EJ }}] = 0;
     st[{{ S_NE }}] = {{ H8 // 32 }} * (3 + ((st[{{ S_PQ }}] >> 8) & 15));  // (the pass's part's window: 3 rows and its slots')
-    st[{{ S_IX }}] = al::word(x + {{ 2 * META }});
+    st[{{ S_IX }}] = al::word(x->h);
 }
 
-__attribute__((minsize)) void {{ p }}_cink(const uint8_t *__restrict a, const bfloat16 *__restrict x, int32_t *__restrict ws,
+__attribute__((minsize)) void {{ p }}_cink(const uint8_t *__restrict a, const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws,
                                           int32_t *__restrict cmd)
 {
-    int32_t *__restrict st = WS(int32_t, {{ w_.st }});
-    cmd[0] = al::word(x + {{ 2 * META }}) + ({{ SHM }});
+    int32_t *__restrict st = ws->st;
+    cmd[0] = al::word(x->h) + ({{ SHM }});
     cmd[1] = al::word(a) + ({{ SHM }});
-    cmd[2] = al::word(WS(float, {{ w_.res }})) + ({{ SHM }});
+    cmd[2] = al::word(ws->res) + ({{ SHM }});
     cmd[{{ C_SP }}] = st[{{ S_SP }}];
     cmd[{{ C_INKN }}] = st[{{ S_INKN }}];
     const int pq = st[{{ S_PQ }}], a0 = pq & 255, n = (pq >> 8) & 15;
@@ -1835,12 +1909,12 @@ __attribute__((minsize)) void {{ p }}_cink(const uint8_t *__restrict a, const bf
     cmd[{{ C_KIND }}] = {{ K_INK }};
 }
 
-__attribute__((minsize)) void {{ p }}_cips(const uint8_t *__restrict a, int32_t *__restrict ws, int32_t *__restrict cmd)
+__attribute__((minsize)) void {{ p }}_cips(const uint8_t *__restrict a, {{ p }}_mw *__restrict ws, int32_t *__restrict cmd)
 {
-    int32_t *__restrict st = WS(int32_t, {{ w_.st }});
+    int32_t *__restrict st = ws->st;
     const int inkn = st[{{ S_INKN }}];
     cmd[1] = al::word(a) + ({{ SHM }});
-    cmd[2] = al::word(WS(float, {{ w_.res }})) + ({{ SHM }});
+    cmd[2] = al::word(ws->res) + ({{ SHM }});
     cmd[3] = (inkn >> 12) & 15;  // (the queries)
     cmd[{{ C_SP }}] = st[{{ S_SP }}];
     cmd[{{ C_INKN }}] = inkn;
@@ -1852,11 +1926,11 @@ __attribute__((minsize)) void {{ p }}_cips(const uint8_t *__restrict a, int32_t 
 
 
 {% endif %}
-__attribute__((minsize)) void {{ p }}_strip_n(const bfloat16 *__restrict x, const uint8_t *__restrict a, int32_t *__restrict ws,
+__attribute__((minsize)) void {{ p }}_strip_n(const {{ p }}_xo *__restrict x, const bfloat16 *__restrict a, {{ p }}_mw *__restrict ws,
                      int32_t *__restrict cmd)
 {
 {% if post %}
-    int32_t *__restrict st = WS(int32_t, {{ w_.st }});
+    int32_t *__restrict st = ws->st;
     if (st[{{ S_FLAGS }}] & {{ F_POST }}) {  // a header's input strip: [v | r] under [w1 | w_post]
         const int d = st[{{ S_XD }}];
         st[{{ S_XD }}] = d + 1;
@@ -1869,11 +1943,11 @@ __attribute__((minsize)) void {{ p }}_strip_n(const bfloat16 *__restrict x, cons
         cmd[0] = al::word({{ p }}_strip_x(x, st, d - mir)) + ({{ SHM }});
         cmd[{{ C_SP }}] = st[{{ S_SP }}] + (mir ? {{ C_MIRROR }} : 0);
 {% else %}
-        cmd[0] = al::word(x + {{ 2 * META }}) + ({{ SHM }});
+        cmd[0] = al::word(x->h) + ({{ SHM }});
 {% endif %}
-        cmd[1] = al::word(a + {{ 2 * POST_K }} * (d & {{ NX_PER_NORM - 1 }})) + ({{ SHM }});
+        cmd[1] = al::word(al::step<{{ POST_K }}>(a, d & {{ NX_PER_NORM - 1 }})) + ({{ SHM }});
         cmd[2] = d;
-        cmd[3] = al::word(WS(float, {{ w_.ivv }})) + ({{ SHM }});
+        cmd[3] = al::word(ws->ivv) + ({{ SHM }});
         cmd[{{ C_KIND }}] = {{ K_PSTRIP }};
         return;
     }
@@ -1881,15 +1955,15 @@ __attribute__((minsize)) void {{ p }}_strip_n(const bfloat16 *__restrict x, cons
     {{ p }}_post(x, a, ws, cmd);
 }
 
-__attribute__((minsize)) void {{ p }}_strip(const bfloat16 *__restrict x, int32_t *__restrict ws, int32_t *__restrict cmd)
+__attribute__((minsize)) void {{ p }}_strip(const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws, int32_t *__restrict cmd)
 {
     {{ p }}_post(x, nullptr, ws, cmd);
 }
 
 // The input is complete: the helper's command for the sum panels (into xs) and the 1 / rms
-__attribute__((minsize)) void {{ p }}_input(int32_t *__restrict ws, int32_t *__restrict cmd, {{ mp }}_xs *__restrict xs)
+__attribute__((minsize)) void {{ p }}_input({{ p }}_mw *__restrict ws, int32_t *__restrict cmd, {{ mp }}_xs *__restrict xs)
 {
-    const int32_t *__restrict st = WS(int32_t, {{ w_.st }});
+    const int32_t *__restrict st = ws->st;
     cmd[0] = al::word({{ "al::step<%d>(xs, st[%d])" % (gv.XS_CHUNK, S_XC0) if moe else "xs" }}) + ({{ SHM }});
 {% if SLOTS == 16 %}
     cmd[1] = (st[{{ S_FLAGS }}] & {{ F_NORM }}) && !(st[{{ S_WIN }}] & {{ W_OUT }});  // (1 / rms: the last K group's)
@@ -1904,22 +1978,22 @@ __attribute__((minsize)) void {{ p }}_input(int32_t *__restrict ws, int32_t *__r
 }
 
 // The helper's answer to the input command: the slots' 1 / rms{{ "; a header: the updated res slice goes out next" if post else "" }}
-__attribute__((minsize)) void {{ p }}_inv(const float *__restrict r, int32_t *__restrict ws)
+__attribute__((minsize)) void {{ p }}_inv(const float *__restrict r, {{ p }}_mw *__restrict ws)
 {
 {% if moe %}
-    if (WS(int32_t, {{ w_.st }})[{{ S_FLAGS }}] & {{ F_NORM }})  // (moe: the expert's gate / up reuses a phase's 1 / rms)
+    if (ws->st[{{ S_FLAGS }}] & {{ F_NORM }})  // (moe: the expert's gate / up reuses a phase's 1 / rms)
 {% endif %}
 {% if rot %}
-    if (!(WS(int32_t, {{ w_.st }})[{{ S_FLAGS }}] & {{ F_PSQ }})) {  // (F_PSQ: the partial sums object's, ``psq``)
+    if (!(ws->st[{{ S_FLAGS }}] & {{ F_PSQ }})) {  // (F_PSQ: the partial sums object's, ``psq``)
 {% endif %}
 {% for i in range(0, 8 * SLOTS, 32) %}
-    aie::store_v(WS(float, {{ w_.inv }}) + {{ i }}, aie::load_v<32>(r + {{ i }}));
+    aie::store_v(ws->inv + {{ i }}, aie::load_v<32>(r + {{ i }}));
 {% endfor %}
 {% if rot %}
     }
 {% endif %}
 {% if post %}
-    int32_t *__restrict st = WS(int32_t, {{ w_.st }});
+    int32_t *__restrict st = ws->st;
     if (st[{{ S_FLAGS }}] & {{ F_POST }}) {
         st[{{ S_ESRC }}] = 3;
         st[{{ S_EJ }}] = 0;
@@ -1931,9 +2005,9 @@ __attribute__((minsize)) void {{ p }}_inv(const float *__restrict r, int32_t *__
 
 // A weight tile: the helper's command (its super-blocks: the tile and the sum panels as it sees them; released before
 // our half: the halves run at once)
-__attribute__((minsize)) void {{ p }}_cmd(uint8_t *__restrict a, int32_t *__restrict ws, int32_t *__restrict cmd, {{ mp }}_xs *__restrict xs)
+__attribute__((minsize)) void {{ p }}_cmd(uint8_t *__restrict a, {{ p }}_mw *__restrict ws, int32_t *__restrict cmd, {{ mp }}_xs *__restrict xs)
 {
-    int32_t *__restrict st = WS(int32_t, {{ w_.st }});
+    int32_t *__restrict st = ws->st;
     const int kc = st[{{ S_KC }}];
     cmd[0] = al::word(a) + ({{ SHM }});
 {% if states %}
@@ -1941,7 +2015,7 @@ __attribute__((minsize)) void {{ p }}_cmd(uint8_t *__restrict a, int32_t *__rest
         const int i = st[{{ S_RT }}];
         st[{{ S_RT }}] = i + 1;
         cmd[1] = cmd[0];
-        cmd[2] = al::word(WS(float, {{ w_.res }})) + ({{ SHM }});
+        cmd[2] = al::word(ws->res) + ({{ SHM }});
         cmd[3] = i;
         cmd[{{ C_SP }}] = st[{{ S_SP }}];
         cmd[{{ C_BLEND }}] = st[{{ S_BLEND }}];
@@ -1971,9 +2045,9 @@ __attribute__((minsize)) void {{ p }}_cmd(uint8_t *__restrict a, int32_t *__rest
 {% if SLOTS == 16 %}
 // (16 slots) A tile's command: the phase's first (S_NC 0), else the next one's, before this one's collect (``tiles16``):
 // its chunk, past the row tile's last the next row tile's first (its block's format), as collect then leaves the state
-__attribute__((minsize)) void {{ p }}_cmdn(uint8_t *__restrict a, int32_t *__restrict ws, int32_t *__restrict cmd, {{ mp }}_xs *__restrict xs)
+__attribute__((minsize)) void {{ p }}_cmdn(uint8_t *__restrict a, {{ p }}_mw *__restrict ws, int32_t *__restrict cmd, {{ mp }}_xs *__restrict xs)
 {
-    int32_t *__restrict st = WS(int32_t, {{ w_.st }});
+    int32_t *__restrict st = ws->st;
     int kc = st[{{ S_KC }}] + st[{{ S_NC }}], rt = st[{{ S_RT }}], fmt = st[{{ S_FMT }}];
     st[{{ S_NC }}] = 1;
     st[{{ S_AP }}] = al::word(a);  // (our half of the tile: ``tile``)
@@ -1993,9 +2067,9 @@ __attribute__((minsize)) void {{ p }}_cmdn(uint8_t *__restrict a, int32_t *__res
 
 {% endif %}
 // Our half of the tile{{ " (16 slots: of the A object of the helper's last command, ``cmdn``)" if SLOTS == 16 else "" }}
-void {{ p }}_tile({{ "" if SLOTS == 16 else "uint8_t *__restrict a, " }}int32_t *__restrict ws, al::panel *__restrict xp, {{ mp }}_xs *__restrict xs)
+void {{ p }}_tile({{ "" if SLOTS == 16 else "uint8_t *__restrict a, " }}{{ p }}_mw *__restrict ws, al::panel *__restrict xp, {{ mp }}_xs *__restrict xs)
 {
-    const int32_t *__restrict st = WS(int32_t, {{ w_.st }});
+    int32_t *__restrict st = ws->st;
 {% if SLOTS == 16 %}
     uint8_t *__restrict a = al::addr<uint8_t>(st[{{ S_AP }}]);
 {% endif %}
@@ -2011,12 +2085,12 @@ void {{ p }}_tile({{ "" if SLOTS == 16 else "uint8_t *__restrict a, " }}int32_t 
 {% if WIN in (5, 6, 7) %}
     if (st[{{ S_TEND }}]) {
         event1();
-        ((int32_t *)st)[{{ S_TEND }}] = 0;
+        st[{{ S_TEND }}] = 0;
     }
 {% endif %}
     {{ p }}_Win<1> w_;
-    {{ mp }}_mmv<0>(a, al::step<{{ gv.XPHC if xh else gv.XP_CHUNK }}>(xp, kc), al::step<{{ gv.XS_CHUNK }}>(xs, kc), WS(float, {{ w_.yt }}){{ " + st[%d]" % S_QY if qtails else "" }},
-                    WS(uint8_t, {{ w_.scr }}), st[{{ S_FMT }}]{{ two() }});
+    {{ mp }}_mmv<0>(a, al::step<{{ gv.XPHC if xh else gv.XP_CHUNK }}>(xp, kc), al::step<{{ gv.XS_CHUNK }}>(xs, kc), ws->yt{{ " + st[%d]" % S_QY if qtails else "" }},
+                    ws->scr.b, st[{{ S_FMT }}]{{ two() }});
 }
 
 // The phase's tiles are through: its last outputs, the residual (F_EMITR) or the staged values' last objects (the
@@ -2069,18 +2143,18 @@ __attribute__((noinline, minsize)) void {{ p }}_fin(int32_t *__restrict st)
 // An expert's down tile of G row groups (F_ACCUM; R <= 16 rows each, group j's in yt's block j): per slot with a weight
 // (the item's, wsc; every slot with F_ACC0, which stores) its rows times the weight onto the slot's grid (as ``gacc``)
 // into acc at row q
-__attribute__((noinline)) void {{ p }}_qacc(int32_t *__restrict ws, int G, int R, int q, int flags, float *__restrict acc)
+__attribute__((noinline)) void {{ p }}_qacc({{ p }}_mw *__restrict ws, int G, int R, int q, int flags, float *__restrict acc)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const float *__restrict yt = WS(float, {{ w_.yt }});
-    const int S = WS(int32_t, {{ w_.st }})[{{ S_NS }}], st0 = flags & {{ F_ACC0 }};
+    const float *__restrict yt = ws->yt;
+    const int S = ws->st[{{ S_NS }}], st0 = flags & {{ F_ACC0 }};
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < S; s++) {
-        const int32_t wb = WS(int32_t, {{ w_.wsc }})[8 * s];  // (as integer bits: a float test is a soft-float call)
+        const int32_t wb = __builtin_bit_cast(int32_t, ws->wsc[8 * s]);  // (as integer bits: a float test is a soft-float call)
         if (!(wb & 0x7FFFFFFF) && !st0)  // (an expert the slot does not route to: its rows add zeros)
             continue;
         const float w = __builtin_bit_cast(float, wb);
-        const uint32_t eb = (__builtin_bit_cast(uint32_t, WS(float, {{ w_.inv }})[8 * s]) >> 23) & 0xFFu;
+        const uint32_t eb = (__builtin_bit_cast(uint32_t, ws->inv[8 * s]) >> 23) & 0xFFu;
         const aie::vector<float, 16> m = aie::broadcast<float, 16>(__builtin_bit_cast(float, ((263u - eb) << 23) | 0x400000u));
         const aie::vector<float, 16> wv = aie::broadcast<float, 16>(w);
         float *__restrict pa = acc + {{ H }} * s + q;
@@ -2099,7 +2173,7 @@ __attribute__((noinline)) void {{ p }}_qacc(int32_t *__restrict ws, int G, int R
 
 {% endif %}
 {% if qtails %}
-__attribute__((noinline)) void {{ p }}_cend(int32_t *__restrict ws{{ ", int32_t *__restrict aw" if moe else "" }}, int tl);
+__attribute__((noinline)) void {{ p }}_cend({{ p }}_mw *__restrict ws{{ ", float *__restrict aw" if moe else "" }}, int tl);
 
 {% endif %}
 {% if SLOTS == 16 %}
@@ -2186,12 +2260,12 @@ __attribute__((noinline)) bool {{ p }}_wins(int32_t *__restrict st, float *__res
 {% endif %}
 // The helper's partial rows: a complete row tile's rows per slot -> the residual or the staging buffers (st[S_NE]
 // C objects / st[S_NM] M objects to emit); after the phase's last tile its last outputs (fin)
-void {{ p }}_collect(const float *__restrict r, int32_t *__restrict ws{{ ", int32_t *__restrict aw" if moe else "" }}{{ ", float *__restrict hres" if LS == 8 else "" }}{{ ", float *__restrict wo, const float *__restrict wi, const float *__restrict hacc" if SLOTS == 16 else "" }})
+void {{ p }}_collect(const float *__restrict r, {{ p }}_mw *__restrict ws{{ ", float *__restrict aw" if moe else "" }}{{ ", float *__restrict hres" if LS == 8 else "" }}{{ ", float *__restrict wo, const float *__restrict wi, const float *__restrict hacc" if SLOTS == 16 else "" }})
 {
     {{ p }}_Win<3> w_;
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = WS(int32_t, {{ w_.st }});
-    float *__restrict yt = WS(float, {{ w_.yt }});
+    int32_t *__restrict st = ws->st;
+    float *__restrict yt = ws->yt;
 {% if moe and rot %}
     if (!st[{{ S_TL }}]) {  // (the helper's ``hrot``: no rows, no outputs)
         st[{{ S_NE }}] = 0;
@@ -2310,12 +2384,12 @@ void {{ p }}_collect(const float *__restrict r, int32_t *__restrict ws{{ ", int3
 }
 
 // A row tile (a group, a down tile) is through: ``collect``'s epilogue; tl the phase's tiles left
-__attribute__((noinline)) void {{ p }}_cend(int32_t *__restrict ws{{ ", int32_t *__restrict aw" if moe else "" }}, int tl)
+__attribute__((noinline)) void {{ p }}_cend({{ p }}_mw *__restrict ws{{ ", float *__restrict aw" if moe else "" }}, int tl)
 {
     {{ p }}_Win<3> w_;
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = WS(int32_t, {{ w_.st }});
-    float *__restrict yt = WS(float, {{ w_.yt }});
+    int32_t *__restrict st = ws->st;
+    float *__restrict yt = ws->yt;
     const int qm = st[{{ S_QM }}];
 {% endif %}
     st[{{ S_KC }}] = {{ "st[%d]" % S_XC0 if moe else "0" }};
@@ -2376,7 +2450,7 @@ __attribute__((noinline)) void {{ p }}_cend(int32_t *__restrict ws{{ ", int32_t 
     const int nw = gu ? {{ p }}_guwin(ws, S, R) : 0;  // (gate / up: the windows completed, [8 gate | 8 up] each)
     int add = 0;
     if (flags & {{ F_ACCUM }})  // (an expert's down: its rows into acc)
-        {{ p }}_accum(ws, S, flags, nv, row0 + r0, R, G, (float *)((uint8_t *)aw + {{ ACC_AT }}));
+        {{ p }}_accum(ws, S, flags, nv, row0 + r0, R, G, aw + {{ ACC_AT // 4 }});
     else {
         AIE_LOOP_NO_UNROLL
         for (int s = 0; s < S; s++) {  // (per 16 rows: a row group's rows 0 .. 15, 16 .. (block j: halves 2 j, 2 j + 1),
@@ -2418,7 +2492,7 @@ __attribute__((noinline)) void {{ p }}_cend(int32_t *__restrict ws{{ ", int32_t 
         return;
     }
     if (flags & {{ F_ACCUM }})
-        {{ p }}_qacc(ws, G, R, row0 + r0, flags, (float *)((uint8_t *)aw + {{ ACC_AT }}));
+        {{ p }}_qacc(ws, G, R, row0 + r0, flags, aw + {{ ACC_AT // 4 }});
     else
         {{ p }}_rows(ws, flags, {{ YB }} * G);
     AIE_LOOP_NO_UNROLL
@@ -2443,7 +2517,7 @@ __attribute__((noinline)) void {{ p }}_cend(int32_t *__restrict ws{{ ", int32_t 
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < S; s++) {  // (per block of 16 rows: R rows of a row group, or a tile's rows; F_GU: 8 outputs)
         int a = 0;
-        float *__restrict as = (float *)((uint8_t *)aw + {{ ACC_AT }}) + {{ H }} * s;
+        float *__restrict as = aw + {{ ACC_AT // 4 }} + {{ H }} * s;
         AIE_LOOP_NO_UNROLL
         for (int j = 0; j < G; j++) {  // (a gate / up tile: one row group)
             const int k = gu ? {{ "nw" if gu_win else 8 }} : (nv - R * j > R ? R : nv - R * j);
@@ -2573,10 +2647,10 @@ __attribute__((noinline)) void {{ p }}_cend(int32_t *__restrict ws{{ ", int32_t 
 
 // The next C (or M) object: slot e's first C_LEN staged values (after the last slot: the staging moves down), or
 // the residual's next object of a slot
-__attribute__((minsize)) void {{ p }}_emit(int32_t *__restrict ws, bfloat16 *__restrict c{{ ", const int32_t *__restrict aw" if moe else "" }}{{ ", float *__restrict hres" if LS == 8 else "" }})
+__attribute__((minsize)) void {{ p }}_emit({{ p }}_mw *__restrict ws, {{ p }}_co *__restrict c{{ ", const float *__restrict aw" if moe else "" }}{{ ", float *__restrict hres" if LS == 8 else "" }})
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = WS(int32_t, {{ w_.st }});
+    int32_t *__restrict st = ws->st;
 {% if states %}
     if (st[{{ S_ESRC }}] >= 8) {  // (F_INK) 8: the history window (row r < 3: the X object's, then res's), 9: the staging
         const int r = st[{{ S_ESLOT }}], j = st[{{ S_EJ }}];
@@ -2584,15 +2658,15 @@ __attribute__((minsize)) void {{ p }}_emit(int32_t *__restrict ws, bfloat16 *__r
         if (st[{{ S_ESRC }}] == 9) {  // (past cur's slice and the partial sums: the slice again, the bank's copy; then the
             // message mixes' sums in the helper's scratch, S_IX)
             const int n0 = {{ H8 // 32 }} * st[{{ S_SP }}] + 4, nb = (st[{{ S_INKN }}] >> 16) & 1 ? n0 - 4 : 0;
-            src = j < n0 + nb ? WS(float, {{ w_.res }}) + 32 * (j < n0 ? j : j - n0) : al::addr<const float>(st[{{ S_IX }}]) + 32 * (j - n0 - nb);
+            src = j < n0 + nb ? ws->res + 32 * (j < n0 ? j : j - n0) : al::addr<const float>(st[{{ S_IX }}]) + 32 * (j - n0 - nb);
             st[{{ S_EJ }}] = j + 1;
         } else {
-            src = r < 3 ? al::addr<const float>(st[{{ S_IX }}]) + {{ H8 }} * r + 32 * j : WS(float, {{ w_.res }}) + {{ RES_PITCH }} * (r - 3 + (st[{{ S_PQ }}] & 255)) + 32 * j;
+            src = r < 3 ? al::addr<const float>(st[{{ S_IX }}]) + {{ H8 }} * r + 32 * j : ws->res + {{ RES_PITCH }} * (r - 3 + (st[{{ S_PQ }}] & 255)) + 32 * j;
             const int last = j + 1 == {{ H8 // 32 }};
             st[{{ S_EJ }}] = last ? 0 : j + 1;
             st[{{ S_ESLOT }}] = last ? r + 1 : r;
         }
-        aie::store_v((float *)c, aie::load_v<32>(src));
+        aie::store_v(c->f, aie::load_v<32>(src));
         return;
     }
 {% endif %}
@@ -2613,7 +2687,7 @@ __attribute__((minsize)) void {{ p }}_emit(int32_t *__restrict ws, bfloat16 *__r
     if (st[{{ S_ESRC }}] == 6) {  // (a rotation's staged objects, in a row)
         const int j = st[{{ S_EJ }}];
         st[{{ S_EJ }}] = j + 1;
-        aie::store_v(c, aie::load_v<64>(WS(bfloat16, {{ w_.stg }}) + {{ C_LEN }} * j));
+        aie::store_v(c->h, aie::load_v<64>(ws->stg.h + {{ C_LEN }} * j));
         return;
     }
 {% endif %}
@@ -2630,9 +2704,9 @@ __attribute__((minsize)) void {{ p }}_emit(int32_t *__restrict ws, bfloat16 *__r
         const int j = st[{{ S_EJ }}], h8 = st[{{ S_H8 }}], nobj = (h8 + {{ C_LEN - 1 }}) >> {{ C_LEN.bit_length() - 1 }};
         if (j == nobj) {  // (src 2) the column's sums of squares of v: [slot 4][8 lanes] fp32{{ " (src 7: of res)" if rot else "" }}
 {% if rot %}
-            const float *__restrict pv = WS(float, {{ w_.pend }}) - (src == 7 ? {{ (w_.pend - w_.res) // 4 }} : 0);
+            const float *__restrict pv = ws->pend - (src == 7 ? {{ (w_.pend - w_.res) // 4 }} : 0);
 {% else %}
-            const float *__restrict pv = WS(float, {{ w_.pend }});
+            const float *__restrict pv = ws->pend;
 {% endif %}
             aie::accum<accfloat, 32> sq = aie::zeros<accfloat, 32>();  // (v^2: al::mulff's three products of v, v)
             AIE_LOOP_NO_UNROLL
@@ -2643,12 +2717,12 @@ __attribute__((minsize)) void {{ p }}_emit(int32_t *__restrict ws, bfloat16 *__r
                 al::split2<32>(v, vh, vl);
                 sq = aie::mac(aie::mac(aie::mac_square(sq, vh), vh, vl), vl, vh);
             }
-            aie::store_v((float *)c, sq.template to_vector<float>());
+            aie::store_v(c->f, sq.template to_vector<float>());
             return;
         }
         st[{{ S_EJ }}] = last ? j + 1 : j;
-        const float *__restrict pr = WS(float, {{ w_.res }}) + (src == 2 ? {{ w_.pend - w_.res }} / 4 : 0) + {{ RES_PITCH }} * s + {{ C_LEN }} * j;
-        aie::store_v(c, aie::accum<accfloat, 64>(aie::load_v<64>(pr)).template to_vector<bfloat16>());
+        const float *__restrict pr = ws->res + (src == 2 ? {{ w_.pend - w_.res }} / 4 : 0) + {{ RES_PITCH }} * s + {{ C_LEN }} * j;
+        aie::store_v(c->h, aie::accum<accfloat, 64>(aie::load_v<64>(pr)).template to_vector<bfloat16>());
         if (src == 3 && last && j + 1 == nobj)
             st[{{ S_ESRC }}] = 0;
         return;
@@ -2660,15 +2734,15 @@ __attribute__((minsize)) void {{ p }}_emit(int32_t *__restrict ws, bfloat16 *__r
 {% if moe %}
         if (st[{{ S_ESRC }}] == 4) {  // 4: acc (fp32 [slot][H])
 {% if CPARTS == 2 %}
-            aie::store_v((float *)c, aie::load_v<32>((const float *)((const uint8_t *)aw + {{ ACC_AT }}) + {{ H }} * (s >> 2) + 128 * j + 32 * (s & 3)));
+            aie::store_v(c->f, aie::load_v<32>(aw + {{ ACC_AT // 4 }} + {{ H }} * (s >> 2) + 128 * j + 32 * (s & 3)));
 {% else %}
             const int sl = (s * 57) >> 9;  // (s / 9, s < 36)
-            aie::store_v((float *)c, aie::load_v<32>((const float *)((const uint8_t *)aw + {{ ACC_AT }}) + {{ H }} * sl + {{ H8 }} * j + 32 * (s - 9 * sl)));
+            aie::store_v(c->f, aie::load_v<32>(aw + {{ ACC_AT // 4 }} + {{ H }} * sl + {{ H8 }} * j + 32 * (s - 9 * sl)));
 {% endif %}
             return;
         }
         if (st[{{ S_ESRC }}] == 5) {  // 5: the routing's objects (S_NS 1)
-            aie::store_v(c, aie::load_v<64>(WS(bfloat16, {{ w_.rbuf }}) + {{ C_LEN }} * j));
+            aie::store_v(c->h, aie::load_v<64>(ws->rbuf.h + {{ C_LEN }} * j));
             return;
         }
 {% endif %}
@@ -2676,30 +2750,30 @@ __attribute__((minsize)) void {{ p }}_emit(int32_t *__restrict ws, bfloat16 *__r
         // (the next input's x, [k block][slot SP][8]: a column's whole rows in DDR, not 16 bytes of a slot at a time)
         const int ls = {{ p }}_lsp(S), q = (64 >> ls) * j;
         st[{{ S_EJ }}] = j + 1;
-        const float *__restrict pa = WS(float, {{ w_.res }}) + q;
+        const float *__restrict pa = ws->res + q;
         if (ls == 0) {
-            aie::store_v(c, aie::accum<accfloat, 64>(aie::load_v<64>(pa)).template to_vector<bfloat16>());
+            aie::store_v(c->h, aie::accum<accfloat, 64>(aie::load_v<64>(pa)).template to_vector<bfloat16>());
         } else if (ls == 1) {
             AIE_LOOP_NO_UNROLL
             for (int b = 0; b < 32; b += 8) {
                 const aie::vector<float, 32> v = aie::concat(aie::load_v<8>(pa + b), aie::load_v<8>(pa + {{ RES_PITCH }} + b),
                                                              aie::load_v<8>(pa + b + 8), aie::load_v<8>(pa + {{ RES_PITCH }} + b + 8));
-                aie::store_v(c + 2 * b, aie::accum<accfloat, 32>(v).template to_vector<bfloat16>());
+                aie::store_v(c->h + 2 * b, aie::accum<accfloat, 32>(v).template to_vector<bfloat16>());
                 b += 8;
             }
         } else {
-            {{ p }}_rows4(pa, c);
-            {{ p }}_rows4(ls == 2 ? pa + 8 : hres + q, c + 32);
+            {{ p }}_rows4(pa, c->h);
+            {{ p }}_rows4(ls == 2 ? pa + 8 : hres + q, c->h + 32);
         }
 {% else %}
-        const float *__restrict pr = WS(float, {{ w_.res }}) + {{ RES_PITCH }} * s + {{ C_LEN }} * j;
-        aie::store_v(c, aie::accum<accfloat, 64>(aie::load_v<64>(pr)).template to_vector<bfloat16>());
+        const float *__restrict pr = ws->res + {{ RES_PITCH }} * s + {{ C_LEN }} * j;
+        aie::store_v(c->h, aie::accum<accfloat, 64>(aie::load_v<64>(pr)).template to_vector<bfloat16>());
 {% endif %}
         return;
     }
 {% endif %}
-    bfloat16 *__restrict stg = WS(bfloat16, {{ w_.stg }});
-    aie::store_v(c, aie::load_v<64>(stg + {{ 2 * C_LEN }} * s));
+    bfloat16 *__restrict stg = ws->stg.h;
+    aie::store_v(c->h, aie::load_v<64>(stg + {{ 2 * C_LEN }} * s));
     if (!last)
         return;
     for (int i = 0; i < {{ SLOTS }}; i++) {  // (the staging moves down, zero behind)
@@ -2713,10 +2787,10 @@ __attribute__((minsize)) void {{ p }}_emit(int32_t *__restrict ws, bfloat16 *__r
 // (rot) F_PSQ: the partial sums object (the 8 columns' C objects at 128 c: [slot 4][8 lanes] fp32 squares of their
 // residual slices{{ "; 8 slots: two a column, of slots 0 .. 3 and 4 .. 7, at 256 c" if LS == 8 else "" }}) -> the slots' 1 / rms
 // (8 lanes per slot)
-__attribute__((minsize)) void {{ p }}_psq(const bfloat16 *__restrict x, int32_t *__restrict ws)
+__attribute__((minsize)) void {{ p }}_psq(const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const float *__restrict q = (const float *)(x + {{ 2 * META }});
+    const float *__restrict q = x->f;
 {% if LS == 8 %}
     aie::vector<float, 32> sq = aie::load_v<32>(q), sq1 = aie::load_v<32>(q + 32);
     AIE_LOOP_NO_UNROLL
@@ -2725,8 +2799,8 @@ __attribute__((minsize)) void {{ p }}_psq(const bfloat16 *__restrict x, int32_t 
         sq1 = aie::add(sq1, aie::load_v<32>(q + 64 * c + 32));
     }
     const aie::vector<float, 16> iv = al::inv_rms<{{ H }}, 8>(al::group8<false>(aie::concat(sq, sq1)).template grow<16>(), {{ eps }}f);
-    aie::store_v(WS(float, {{ w_.inv }}), al::rows4(iv));
-    aie::store_v(WS(float, {{ w_.inv }}) + 32, al::rows4<1>(iv));
+    aie::store_v(ws->inv, al::rows4(iv));
+    aie::store_v(ws->inv + 32, al::rows4<1>(iv));
 }
 {% else %}
     aie::vector<float, 32> sq = aie::load_v<32>(q);
@@ -2734,28 +2808,28 @@ __attribute__((minsize)) void {{ p }}_psq(const bfloat16 *__restrict x, int32_t 
     for (int c = 1; c < {{ COLS }}; c++)
         sq = aie::add(sq, aie::load_v<32>(q + 32 * c));
     const aie::vector<float, 8> ss = al::group8<false>(aie::concat(sq, aie::zeros<float, 32>()));
-    aie::store_v(WS(float, {{ w_.inv }}), al::rows4(al::inv_rms<{{ H }}, {{ SLOTS }}>(ss.template grow<16>(), {{ eps }}f)));
+    aie::store_v(ws->inv, al::rows4(al::inv_rms<{{ H }}, {{ SLOTS }}>(ss.template grow<16>(), {{ eps }}f)));
 }
 {% endif %}
 
 // (rot) The rotations run on the helper (the main core's commands: their objects and its workspace as the helper sees
 // them; the helper's ``htask`` runs psq, rote, rotx{{ "; hrot: a gate / up's last tile, ``cmd``" if moe else "" }}): the main
 // core's program memory
-__attribute__((minsize)) void {{ p }}_cpsq(const bfloat16 *__restrict x, int32_t *__restrict ws, int32_t *__restrict cmd)
+__attribute__((minsize)) void {{ p }}_cpsq(const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws, int32_t *__restrict cmd)
 {
     cmd[1] = al::word(x) + ({{ SHM }});
     cmd[2] = al::word(ws) + ({{ SHM }});
     cmd[{{ C_KIND }}] = {{ K_PSQ }};
 }
 
-__attribute__((minsize)) void {{ p }}_crote(const uint8_t *__restrict a, int32_t *__restrict ws, int32_t *__restrict cmd)
+__attribute__((minsize)) void {{ p }}_crote(const {{ p }}_ra *__restrict a, {{ p }}_mw *__restrict ws, int32_t *__restrict cmd)
 {
     cmd[0] = al::word(a) + ({{ SHM }});
     cmd[2] = al::word(ws) + ({{ SHM }});
     cmd[{{ C_KIND }}] = {{ K_ROTE }};
 }
 
-__attribute__((minsize)) void {{ p }}_crotx(const bfloat16 *__restrict x, const uint8_t *__restrict a, int32_t *__restrict ws,
+__attribute__((minsize)) void {{ p }}_crotx(const {{ p }}_xo *__restrict x, const {{ p }}_ra *__restrict a, {{ p }}_mw *__restrict ws,
                                            int32_t *__restrict cmd)
 {
     cmd[0] = al::word(a) + ({{ SHM }});
@@ -2769,16 +2843,16 @@ __attribute__((minsize)) void {{ p }}_crotx(const bfloat16 *__restrict x, const 
 // (rot and post) An R phase's first rotation object a (``gemma4.image``): with F_RUPD res = (res + pend ivv w_post) scale
 // (w_post of the column's residual slice at RWS_AT), res goes out (bf16, the next R region's r); then the column's partial
 // sums of res^2 (emit's src 7: the copy's 1 / rms, F_PSQ)
-__attribute__((minsize)) void {{ p }}_wpupd(const uint8_t *__restrict a, int32_t *__restrict ws)
+__attribute__((minsize)) void {{ p }}_wpupd(const {{ p }}_ra *__restrict a, {{ p }}_mw *__restrict ws)
 {
-    int32_t *__restrict st = WS(int32_t, {{ w_.st }});
+    int32_t *__restrict st = ws->st;
     const int upd = st[{{ S_FLAGS }}] & {{ F_RUPD }}, h8 = st[{{ S_H8 }}], nobj = (h8 + {{ C_LEN - 1 }}) >> {{ C_LEN.bit_length() - 1 }};
     st[{{ S_NWP }}] = 0;
     if (upd)
-        {{ p }}_pupd((const bfloat16 *)(a + {{ RWS_AT }}), ws, 0, h8);
+        {{ p }}_pupd(a->wps, ws, 0, h8);
 {% if pli %}
     // (the column's per-layer projection norm weights: the pgate phase's after it, an rpgate's objects' bytes)
-    {{ p }}_cv(WS(int32_t, {{ w_.pli + 2 * 2 * 4 * SLOTS * 8 + 4 * 32 }}), a + {{ RPL_AT }}, 2);
+    {{ p }}_cv(ws->pli->w, a->pl, 2);
 {% endif %}
     st[{{ S_ESRC }}] = 7;
     st[{{ S_ESLOT }}] = 0;
@@ -2813,25 +2887,25 @@ __attribute__((noinline, minsize)) aie::vector<float, 32> {{ p }}_rsq(const floa
     return sq.template to_vector<float>();
 }
 
-__attribute__((noinline, minsize)) void {{ p }}_rote(const uint8_t *__restrict a, int32_t *__restrict ws, const float *__restrict hres)
+__attribute__((noinline, minsize)) void {{ p }}_rote(const {{ p }}_ra *__restrict a, {{ p }}_mw *__restrict ws, const float *__restrict hres)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = WS(int32_t, {{ w_.st }});
+    int32_t *__restrict st = ws->st;
     const int S = st[{{ S_NS }}], g = st[{{ S_RG }}], c = st[{{ S_RC }}], q = g - c * {{ H8 // 128 }};
-    const uint8_t *__restrict ro = a + {{ ROT_OBJ }} * (g & 1);
-    bfloat16 *__restrict stg = WS(bfloat16, {{ w_.stg }});
+    const {{ p }}_rot *__restrict ro = (g & 1) ? a->g + 1 : a->g;  // (a select: a->g + (g & 1) multiplies by its size)
+    bfloat16 *__restrict stg = ws->stg.h;
     int n = 0;
     if (q == 0) {
-        aie::store_v((float *)stg, {{ p }}_rsq(WS(float, {{ w_.res }})));
-        aie::store_v((float *)stg + 32, {{ p }}_rsq(hres));
+        aie::store_v(ws->stg.f, {{ p }}_rsq(ws->res));
+        aie::store_v(ws->stg.f + 32, {{ p }}_rsq(hres));
         n = 2;
     }
-    float *__restrict u = WS(float, {{ w_.scr }});
-    bfloat16 *__restrict b0 = WS(bfloat16, {{ w_.scr + 2048 }});
-    const bfloat16 *__restrict w = (const bfloat16 *)(ro + {{ ROT_W }});
+    float *__restrict u = ws->scr.rot->u;
+    bfloat16 *__restrict b0 = ws->scr.rot->b0;
+    const bfloat16 *__restrict w = ro->w;
     AIE_LOOP_NO_UNROLL
     for (int h = S > 4 ? 1 : 0; h >= 0; h--) {  // (half 1 first: ``rrun``)
-        const float *__restrict r = (h ? hres : WS(float, {{ w_.res }})) + 128 * q;
+        const float *__restrict r = (h ? hres : ws->res) + 128 * q;
         AIE_LOOP_NO_UNROLL
         for (int k = 0; k < 128; k += 8) {
             const aie::vector<float, 32> v = aie::concat(aie::load_v<8>(r + k), aie::load_v<8>(r + {{ RES_PITCH }} + k),
@@ -2840,7 +2914,7 @@ __attribute__((noinline, minsize)) void {{ p }}_rote(const uint8_t *__restrict a
             al::split2<32>(v, vh, vl);
             {{ p }}_ru0(vh, vl, w + k, u + 4 * k, b0 + 8 * k);
         }
-        {{ p }}_rrun(ro, WS(uint8_t, {{ w_.scr }}), stg + {{ C_LEN }} * n, S, h);
+        {{ p }}_rrun(ro, ws->scr.rot, stg + {{ C_LEN }} * n, S, h);
     }
     st[{{ S_NE }}] = n + 2 * S;
     st[{{ S_EJ }}] = 0;
@@ -2851,14 +2925,14 @@ __attribute__((noinline, minsize)) void {{ p }}_rote(const uint8_t *__restrict a
     st[{{ S_NGA }}] = {{ p }}_nga(st[{{ S_RN }}] - g - 1);
 }
 {% else %}
-__attribute__((noinline)) void {{ p }}_rote(const uint8_t *__restrict a, int32_t *__restrict ws)
+__attribute__((noinline)) void {{ p }}_rote(const {{ p }}_ra *__restrict a, {{ p }}_mw *__restrict ws)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = WS(int32_t, {{ w_.st }});
+    int32_t *__restrict st = ws->st;
     const int S = st[{{ S_NS }}], g = st[{{ S_RG }}], c = st[{{ S_RC }}], q = g - c * {{ H8 // 128 }};
-    const uint8_t *__restrict ro = a + {{ ROT_OBJ }} * (g & 1);
-    bfloat16 *__restrict stg = WS(bfloat16, {{ w_.stg }});
-    const float *__restrict r = WS(float, {{ w_.res }});
+    const {{ p }}_rot *__restrict ro = (g & 1) ? a->g + 1 : a->g;
+    bfloat16 *__restrict stg = ws->stg.h;
+    const float *__restrict r = ws->res;
     int n = 0;
     if (q == 0) {
         aie::accum<accfloat, 32> sq = aie::zeros<accfloat, 32>();
@@ -2870,12 +2944,12 @@ __attribute__((noinline)) void {{ p }}_rote(const uint8_t *__restrict a, int32_t
             al::split2<32>(v, vh, vl);
             sq = aie::mac(aie::mac(aie::mac_square(sq, vh), vh, vl), vl, vh);
         }
-        aie::store_v((float *)stg, sq.template to_vector<float>());
+        aie::store_v(ws->stg.f, sq.template to_vector<float>());
         n = 1;
     }
-    float *__restrict u = WS(float, {{ w_.scr }});
-    bfloat16 *__restrict b0 = WS(bfloat16, {{ w_.scr + 2048 }});
-    const bfloat16 *__restrict w = (const bfloat16 *)(ro + {{ ROT_W }});
+    float *__restrict u = ws->scr.rot->u;
+    bfloat16 *__restrict b0 = ws->scr.rot->b0;
+    const bfloat16 *__restrict w = ro->w;
     r += 128 * q;
     AIE_LOOP_NO_UNROLL
     for (int k = 0; k < 128; k += 8) {
@@ -2885,7 +2959,7 @@ __attribute__((noinline)) void {{ p }}_rote(const uint8_t *__restrict a, int32_t
         al::split2<32>(v, vh, vl);
         {{ p }}_ru0(vh, vl, w + k, u + 4 * k, b0 + 8 * k);
     }
-    {{ p }}_rrun(ro, WS(uint8_t, {{ w_.scr }}), stg + {{ C_LEN }} * n, S);
+    {{ p }}_rrun(ro, ws->scr.rot, stg + {{ C_LEN }} * n, S);
     st[{{ S_NE }}] = n + 2 * S;
     st[{{ S_EJ }}] = 0;
     st[{{ S_ESRC }}] = 6;
@@ -2899,10 +2973,10 @@ __attribute__((noinline)) void {{ p }}_rote(const uint8_t *__restrict a, int32_t
 // (rot) F_ROTX: the next group (S_RC of the X object x, S_RG of the column's slice) of the slice ([k block][slot SP][8]
 // bf16 payload; F_RACT: [gate SP | up SP] per k block, rotated: act(bf16(gate)) up), its rotation object group S_RG & 1 of
 // the A object a -> its C objects (staged: S_ESRC 6)
-__attribute__((noinline{{ ", minsize" if LS == 8 else "" }})) void {{ p }}_rotx(const bfloat16 *__restrict x, const uint8_t *__restrict a, int32_t *__restrict ws)
+__attribute__((noinline{{ ", minsize" if LS == 8 else "" }})) void {{ p }}_rotx(const {{ p }}_xo *__restrict x, const {{ p }}_ra *__restrict a, {{ p }}_mw *__restrict ws)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = WS(int32_t, {{ w_.st }});
+    int32_t *__restrict st = ws->st;
     const int S = st[{{ S_NS }}], g = st[{{ S_RG }}], i = st[{{ S_RC }}], sp = st[{{ S_SP }}];
 {% if moe %}
     const int act = 0, ls = sp == 1 ? 0 : (sp == 2 ? 1 : 2);  // (no F_RACT: an MoE design's experts rotate in ``hrot``)
@@ -2912,19 +2986,19 @@ __attribute__((noinline{{ ", minsize" if LS == 8 else "" }})) void {{ p }}_rotx(
     const int ls = (sp == 1 ? 0 : (sp == 2 ? 1 : 2)) + ((fl & {{ F_RACT + F_RPOST + F_RSLOT }}) ? 1 : 0);
     // (F_RPOST: the slots' 1 / rms(v) as bf16 hi + lo, the scale, w_post of the object's two groups)
     aie::vector<bfloat16, 32> ivh, ivl;
-    al::split2<32>(aie::load_v<32>(WS(float, {{ w_.ivv }})), ivh, ivl);
+    al::split2<32>(aie::load_v<32>(ws->ivv), ivh, ivl);
     const aie::vector<bfloat16, 32> sc = aie::broadcast<bfloat16, 32>(__builtin_bit_cast(bfloat16, (uint16_t)st[{{ S_SCALE }}]));
-    const bfloat16 *__restrict wpg = (const bfloat16 *)(a + {{ RWP_AT }}) + 128 * (g & 1);
+    const bfloat16 *__restrict wpg = (g & 1) ? a->wpg[1] : a->wpg[0];  // (selects, as ro below)
 {% else %}
     const int act = (st[{{ S_FLAGS }}] & {{ F_RACT }}) ? 1 : 0, ls = (sp == 1 ? 0 : (sp == 2 ? 1 : {{ "(sp == 4 ? 2 : 3)" if LS == 8 else "2" }})) + act;
 {% endif %}
     const int per = 16 >> ls;  // (groups of an X object: XPAY / (2 128 SP'))
-    const uint8_t *__restrict ro = a + {{ ROT_OBJ }} * (g & 1);
-    const bfloat16 *__restrict src = x + {{ 2 * META }} + (128 * i << ls);
-    float *__restrict u = WS(float, {{ w_.scr }});
-    bfloat16 *__restrict b0 = WS(bfloat16, {{ w_.scr + 2048 }});
-    const bfloat16 *__restrict w = (const bfloat16 *)(ro + {{ ROT_W }});
-    bfloat16 *__restrict gs = WS(bfloat16, {{ w_.gs }});
+    const {{ p }}_rot *__restrict ro = (g & 1) ? a->g + 1 : a->g;
+    const bfloat16 *__restrict src = al::step<128>(x->h, i << ls);
+    float *__restrict u = ws->scr.rot->u;
+    bfloat16 *__restrict b0 = ws->scr.rot->b0;
+    const bfloat16 *__restrict w = ro->w;
+    bfloat16 *__restrict gs = ws->gs.h;
 {% if LS == 8 %}
     // (8 slots: per half h of the slots, half 1 first (``rrun``), its 4 slots of each k block's [slot SP][8]; the
     // activation table's copies in the helper's own memory: the gathers' operands need pointers)
@@ -2937,7 +3011,7 @@ __attribute__((noinline{{ ", minsize" if LS == 8 else "" }})) void {{ p }}_rotx(
         aie::vector<bfloat16, 32> vh, vl;
         if (act) {  // h = act(bf16(gate)) up: exact in fp32 (a product of two bf16)
             aie::store_v(gs, {{ p }}_kbr(pk));
-            {{ lut }}<32>(gs, gs + 32, (const uint32_t *)(intptr_t)ta[0], (const uint32_t *)(intptr_t)ta[1]);
+            {{ lut }}<32>(gs, gs + 32, al::addr<const uint32_t>(ta[0]), al::addr<const uint32_t>(ta[1]));
             al::split2<32>(aie::mul({{ p }}_kbr(pk + 8 * sp), aie::load_v<32>(gs + 32)), vh, vl);
         } else {
             vh = {{ p }}_kbr(pk);
@@ -2945,7 +3019,7 @@ __attribute__((noinline{{ ", minsize" if LS == 8 else "" }})) void {{ p }}_rotx(
         }
         {{ p }}_ru0(vh, vl, w + 8 * k, u + 32 * k, b0 + 64 * k);
     }
-    {{ p }}_rrun(ro, WS(uint8_t, {{ w_.scr }}), WS(bfloat16, {{ w_.stg }}), S, h);
+    {{ p }}_rrun(ro, ws->scr.rot, ws->stg.h, S, h);
     }
 {% else %}
     AIE_LOOP_NO_UNROLL
@@ -2973,7 +3047,7 @@ __attribute__((noinline{{ ", minsize" if LS == 8 else "" }})) void {{ p }}_rotx(
         }
         {{ p }}_ru0(vh, vl, w + 8 * k, u + 32 * k, b0 + 64 * k);
     }
-    {{ p }}_rrun(ro, WS(uint8_t, {{ w_.scr }}), WS(bfloat16, {{ w_.stg }}), S);
+    {{ p }}_rrun(ro, ws->scr.rot, ws->stg.h, S);
 {% endif %}
     st[{{ S_NE }}] = 2 * S;
     st[{{ S_EJ }}] = 0;
@@ -2994,21 +3068,21 @@ __attribute__((noinline{{ ", minsize" if LS == 8 else "" }})) void {{ p }}_rotx(
 {% if rot %}
 // (rot) An expert half's h (the hold buffer's [h | h]: [k block][slot 4][8] bf16, 256 channels) rotated in place by its
 // rotation object a (groups 0, 1: the half's groups of the downs' rotation), in the GEMV scratch (idle: before the down)
-__attribute__((noinline)) void {{ p }}_hrot(const uint8_t *__restrict a, int32_t *__restrict ws)
+__attribute__((noinline)) void {{ p }}_hrot(const {{ p }}_ra *__restrict a, {{ p }}_mw *__restrict ws)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    float *__restrict u = WS(float, {{ w_.scr }});
-    bfloat16 *__restrict b0 = WS(bfloat16, {{ w_.scr + 2048 }}), *__restrict b1 = WS(bfloat16, {{ w_.scr + 4096 }});
+    float *__restrict u = ws->scr.rot->u;
+    bfloat16 *__restrict b0 = ws->scr.rot->b0, *__restrict b1 = ws->scr.rot->b1;
     AIE_LOOP_NO_UNROLL
     for (int j = 0; j < 2; j++) {
-        const uint8_t *__restrict ro = a + {{ ROT_OBJ }} * j;
-        const bfloat16 *__restrict w = (const bfloat16 *)(ro + {{ ROT_W }});
-        bfloat16 *__restrict h = WS(bfloat16, {{ w_.hold }}) + 512 * j;  // (channels 128 j ..: k blocks 16 j ..)
+        const {{ p }}_rot *__restrict ro = a->g + j;
+        const bfloat16 *__restrict w = ro->w;
+        bfloat16 *__restrict h = ws->hold.h + 512 * j;  // (channels 128 j ..: k blocks 16 j ..)
         AIE_LOOP_NO_UNROLL
         for (int k = 0; k < 16; k++)
             {{ p }}_ru0(aie::load_v<32>(h + 32 * k), aie::zeros<bfloat16, 32>(), w + 8 * k, u + 32 * k, b0 + 64 * k);
 {% if "rot" not in ablate %}
-        {{ rotf }}(u, b0, b0, b1, b1, b0, b1, ro);
+        {{ rotf }}(u, b0, b0, b1, b1, b0, b1, ro->coef);
 {% endif %}
         AIE_LOOP_NO_UNROLL
         for (int q = 0; q < 16; q++) {
@@ -3022,19 +3096,19 @@ __attribute__((noinline)) void {{ p }}_hrot(const uint8_t *__restrict a, int32_t
 
 {% endif %}
 // The helper's command for the next sub-phase of an expert object (its state: ``hsub``)
-__attribute__((minsize)) void {{ p }}_sub(int32_t *__restrict ws, int32_t *__restrict cmd)
+__attribute__((minsize)) void {{ p }}_sub({{ p }}_mw *__restrict ws, int32_t *__restrict cmd)
 {
     cmd[1] = al::word(ws) + ({{ SHM }});
     cmd[{{ C_KIND }}] = {{ K_SUB }};
 }
 
 // The next strip of a down's input: the hold buffer's [h | h] (the helper's command)
-__attribute__((minsize)) void {{ p }}_lstrip(int32_t *__restrict ws, int32_t *__restrict cmd)
+__attribute__((minsize)) void {{ p }}_lstrip({{ p }}_mw *__restrict ws, int32_t *__restrict cmd)
 {
-    int32_t *__restrict st = WS(int32_t, {{ w_.st }});
+    int32_t *__restrict st = ws->st;
     const int d = st[{{ S_XD }}];
     st[{{ S_XD }}] = d + 1;
-    cmd[0] = al::word(WS(bfloat16, {{ w_.hold }})) + ({{ SHM }});
+    cmd[0] = al::word(ws->hold.h) + ({{ SHM }});
     cmd[1] = 0;
     cmd[2] = d;
     cmd[3] = st[{{ S_XC0 }}];
@@ -3048,9 +3122,9 @@ __attribute__((minsize)) void {{ p }}_lstrip(int32_t *__restrict ws, int32_t *__
 {% if qtails and moe %}
 // A group of gate / up row tiles is through: the helper's command for its epilogue (``hqgu``: its row tiles G, their
 // rows R, the outputs n staged before it, which ``collect`` left in S_QY)
-__attribute__((minsize)) void {{ p }}_qgu(int32_t *__restrict ws, int32_t *__restrict cmd)
+__attribute__((minsize)) void {{ p }}_qgu({{ p }}_mw *__restrict ws, int32_t *__restrict cmd)
 {
-    int32_t *__restrict st = WS(int32_t, {{ w_.st }});
+    int32_t *__restrict st = ws->st;
     st[{{ S_NQGU }}] = 0;
     cmd[0] = al::word(ws) + ({{ SHM }});
     cmd[1] = st[{{ S_QY }}];  // (G | R << 8 | n << 16: ``collect``'s)
@@ -3070,10 +3144,10 @@ __attribute__((minsize)) void {{ p }}_relay(const bfloat16 *__restrict r, bfloat
 
 // The helper, an expert object m: its metadata and the gate / up, down templates (its payload) into the plan, its
 // sub-phases (per item and half: gate / up, down; the first down stores acc, the last emits it)
-__attribute__((noinline, minsize)) void {{ p }}_hexpert(const int32_t *__restrict m, int32_t *__restrict ws)
+__attribute__((noinline, minsize)) void {{ p }}_hexpert(const int32_t *__restrict m, {{ p }}_mw *__restrict ws)
 {
-    int32_t *__restrict st = WS(int32_t, {{ w_.st }});
-    int32_t *__restrict pl = WS(int32_t, {{ w_.plan }});
+    int32_t *__restrict st = ws->st;
+    int32_t *__restrict pl = ws->plan;
 {% if units %}
     {{ p }}_cv(pl, m, {{ PLAN_SUBS // 16 }});  // (its metadata, the templates per kind, the units' kinds)
     int ns = 0, first = 2;
@@ -3103,7 +3177,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hexpert(const int32_t *__restric
 {% endif %}
     pl[{{ PLAN_SUBS }} + ns - 1] |= 4;
 {% if qtails %}
-    {{ p }}_zv(WS(int32_t, {{ w_.hold }}), {{ 2 * SLOTS * OBJ_K // 64 }});  // (the slots an expert's item skips: zeros, ``hqgu``)
+    {{ p }}_zv(ws->hold.h, {{ 2 * SLOTS * OBJ_K // 64 }});  // (the slots an expert's item skips: zeros, ``hqgu``)
 {% endif %}
     st[{{ S_NSUB }}] = ns;  // (its passes: each sets up its sub-phase first)
     st[{{ S_NSUBC }}] = 1;
@@ -3143,16 +3217,16 @@ template <int R, int W>
 // down, which a 512-unit's later outputs overwrite); the blocks zeroed. In the helper's format pages (their second
 // entry: ``pgq``), situ with it
 template <int R>
-__attribute__((noinline)) void {{ p }}_hqgu(const int32_t *__restrict cmd, uint8_t *__restrict scr)
+__attribute__((noinline)) void {{ p }}_hqgu(const int32_t *__restrict cmd, {{ p }}_hs *__restrict scr)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict ws = al::addr<int32_t>(cmd[0]);
-    const int32_t *__restrict st = WS(int32_t, {{ w_.st }}), *__restrict pl = WS(int32_t, {{ w_.plan }});
-    float *__restrict yt = WS(float, {{ w_.yt }});
-    bfloat16 *__restrict hold = WS(bfloat16, {{ w_.hold }});
+    {{ p }}_mw *__restrict ws = al::addr<{{ p }}_mw>(cmd[0]);
+    const int32_t *__restrict st = ws->st, *__restrict pl = ws->plan;
+    float *__restrict yt = ws->yt;
+    bfloat16 *__restrict hold = ws->hold.h;
     const int G = cmd[1] & 15, nw = (cmd[1] >> 4) & 15, n = cmd[1] >> 16, S = st[{{ S_NS }}];
     const int32_t *__restrict wt = pl + {{ M_ITEM }} + {{ ITEM_WORDS }} * (pl[{{ PLAN_SUBS }} + st[{{ S_SUB }}] - 1] >> 5) + 1;
-    float *__restrict g = (float *)scr, *__restrict u = g + 128;
+    float *__restrict g = scr->qgu.g, *__restrict u = scr->qgu.u;
     int k = 0;
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < S; s++) {
@@ -3173,7 +3247,7 @@ __attribute__((noinline)) void {{ p }}_hqgu(const int32_t *__restrict cmd, uint8
         k += 8 * nw;
     }
     // (situ in bf16 arithmetic, 32 values a round: the prefill's, kmath.situ(prec="bf16"); its outputs after u)
-    bfloat16 *__restrict ob = (bfloat16 *)(u + 128);
+    bfloat16 *__restrict ob = scr->qgu.o;
     AIE_LOOP_NO_UNROLL
     for (int e = k; e & 31; e += 8) {
         aie::store_v(g + e, aie::zeros<float, 8>());
@@ -3208,15 +3282,15 @@ __attribute__((noinline)) void {{ p }}_hqgu(const int32_t *__restrict cmd, uint8
 
 extern "C" {
 {% endif %}
-__attribute__((noinline, minsize)) void {{ p }}_hbegin(const bfloat16 *__restrict x, int32_t *__restrict ws, int32_t col{{ ", %s_ist *__restrict ist" % p if states else "" }});
+__attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict m, const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws, int32_t col{{ ", %s_ist *__restrict ist" % p if states else "" }});
 
 // The helper, the next sub-phase of an expert object (``hexpert``): its metadata from its template (gate / up: on the
 // normed phase's x panels and 1 / rms, its outputs into the hold buffer; down: on two strips of the hold buffer in the
 // side chunk, its rows times the item's weights into acc)
-__attribute__((noinline, minsize)) void {{ p }}_hsub(int32_t *__restrict ws{{ ", %s_ist *__restrict ist" % p if states else "" }})
+__attribute__((noinline, minsize)) void {{ p }}_hsub({{ p }}_mw *__restrict ws{{ ", %s_ist *__restrict ist" % p if states else "" }})
 {
-    int32_t *__restrict st = WS(int32_t, {{ w_.st }});
-    int32_t *__restrict pl = WS(int32_t, {{ w_.plan }});
+    int32_t *__restrict st = ws->st;
+    int32_t *__restrict pl = ws->plan;
     const int j = st[{{ S_SUB }}];
     st[{{ S_SUB }}] = j + 1;
     const int w = pl[{{ PLAN_SUBS }} + j], down = w & 1;
@@ -3235,7 +3309,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hsub(int32_t *__restrict ws{{ ",
     sm[{{ M_NS }}] = pl[{{ M_NS }}];
     sm[{{ M_NX }}] = 0;
     sm[{{ M_XC0 }}] = down ? {{ SIDE }} : 0;
-    {{ p }}_hbegin((const bfloat16 *)sm, ws, 0{{ ", ist" if states else "" }});
+    {{ p }}_hbegin(sm, nullptr, ws, 0{{ ", ist" if states else "" }});
 {% if rot %}
     st[{{ S_NT }}] += down ? 0 : sm[{{ M_NRA }}];  // (a PARO gate / up: its half's rotation object after its tiles: ``hrot``)
 {% endif %}
@@ -3246,7 +3320,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hsub(int32_t *__restrict ws{{ ",
     st[{{ S_NM }}] = 0;
     if (down) {  // (the item's weights per slot)
         const int32_t *__restrict ei = pl + {{ M_ITEM }} + {{ ITEM_WORDS }} * {{ "item" if units else "(w >> 4)" }};
-        float *__restrict wsc = WS(float, {{ w_.wsc }});
+        float *__restrict wsc = ws->wsc;
         AIE_LOOP_NO_UNROLL
         for (int s = 0; s < {{ SLOTS }}; s++)
             aie::store_v(wsc + 8 * s, aie::broadcast<float, 8>(__builtin_bit_cast(float, ei[1 + s])));
@@ -3254,7 +3328,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hsub(int32_t *__restrict ws{{ ",
 {% if units %}
     else {  // (gate / up: the slots' 1 / rms times the expert's gate / up scale)
         aie::set_rounding(aie::rounding_mode::conv_even);
-        aie::store_v(WS(float, {{ w_.wsc }}), al::mulff<32>(aie::load_v<32>(WS(float, {{ w_.inv }})),
+        aie::store_v(ws->wsc, al::mulff<32>(aie::load_v<32>(ws->inv),
                                                           aie::broadcast<float, 32>(__builtin_bit_cast(float, pl[{{ M_IGS }} + item]))));
     }
 {% endif %}
@@ -3262,14 +3336,14 @@ __attribute__((noinline, minsize)) void {{ p }}_hsub(int32_t *__restrict ws{{ ",
 
 // The helper, a combine's object d: part d % {{ CPARTS }} of slot d / {{ CPARTS }}'s partials of the columns ([column][H8 / {{ CPARTS }}] fp32 at x, on
 // the slot's grid: ``_gacc``) summed (exact), then into the main core's residual slice of the slot (fp32)
-__attribute__((noinline)) void {{ p }}_hacc(const float *__restrict x, int32_t *__restrict ws, int d)
+__attribute__((noinline)) void {{ p }}_hacc(const float *__restrict x, {{ p }}_mw *__restrict ws, int d)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
 {% if CPARTS == 2 %}
-    float *__restrict r = WS(float, {{ w_.res }}) + {{ RES_PITCH }} * (d >> 1) + {{ H8 // 2 }} * (d & 1);
+    float *__restrict r = ws->res + {{ RES_PITCH }} * (d >> 1) + {{ H8 // 2 }} * (d & 1);
 {% else %}
     const int sl = (d * 11) >> 5;  // (d / 3, d < 12)
-    float *__restrict r = WS(float, {{ w_.res }}) + {{ RES_PITCH }} * sl + {{ H8 // 3 }} * (d - 3 * sl);
+    float *__restrict r = ws->res + {{ RES_PITCH }} * sl + {{ H8 // 3 }} * (d - 3 * sl);
 {% endif %}
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < {{ H8 // CPARTS }}; i += 32) {
@@ -3284,21 +3358,20 @@ __attribute__((noinline)) void {{ p }}_hacc(const float *__restrict x, int32_t *
 
 // The helper: a phase's metadata object x (in the main core's memory, as its workspace ws) -> the main core's trip
 // counts and the phase's state, or a slot's residual slice -> its residual (``begin``'s F_MAIN objects){{ "; the route object (``route``), an expert object (``hexpert``); a combine" if moe else "" }}
-__attribute__((noinline, minsize)) void {{ p }}_hbegin(const bfloat16 *__restrict x, int32_t *__restrict ws, int32_t col{{ ", float *__restrict hres" if LS == 8 else "" }}{{ ", %s_ist *__restrict ist" % p if states else "" }}{{ ", float *__restrict wo" if SLOTS == 16 else "" }})
+__attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict m, const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws, int32_t col{{ ", float *__restrict hres" if LS == 8 else "" }}{{ ", %s_ist *__restrict ist" % p if states else "" }}{{ ", float *__restrict wo" if SLOTS == 16 else "" }})
 {
-    const int32_t *__restrict m = (const int32_t *)x;
-    int32_t *__restrict st = WS(int32_t, {{ w_.st }});
+    int32_t *__restrict st = ws->st;
     const int flags = m[{{ M_FLAGS }}];
     if (flags & {{ F_LOADR }}) {
 {% if states %}
         // (slot M_SLOT's slice of state M_INKN & 15: into the column's states, ``hink``)
-        {{ p }}_cv(ist->s[m[{{ M_INKN }}] & 15][m[{{ M_SLOT }}]], x + {{ 2 * META }}, {{ H8 // 16 }});
+        {{ p }}_cv(ist->s[m[{{ M_INKN }}] & 15][m[{{ M_SLOT }}]], x->h, {{ H8 // 16 }});
         return;
 {% endif %}
 {% if SLOTS == 16 %}
         // (4 windows of the residual [slot][H / 8]: out through the main core's window-out buffers wo (its locks as our
         // north neighbour's) into the memtile, ``loadr_task``)
-        const float *__restrict pv = (const float *)(x + {{ 2 * META }});
+        const float *__restrict pv = x->f;
         int wp = st[{{ S_WP }}];
         for (int j = 0; j < 4; j++) {
             acquire_greater_equal({{ 32 + L_WE }}, 1);
@@ -3308,9 +3381,9 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const bfloat16 *__restric
         }
         st[{{ S_WP }}] = wp;
 {% elif LS == 8 %}
-        {{ p }}_cv({{ p }}_res(ws, hres, m[{{ M_SLOT }}]), x + {{ 2 * META }}, {{ H8 // 16 }});
+        {{ p }}_cv({{ p }}_res(ws, hres, m[{{ M_SLOT }}]), x->h, {{ H8 // 16 }});
 {% else %}
-        {{ p }}_cv(WS(int32_t, {{ w_.res }}) + {{ RES_PITCH }} * m[{{ M_SLOT }}], x + {{ 2 * META }}, {{ H8 // 16 }});
+        {{ p }}_cv(ws->res + {{ RES_PITCH }} * m[{{ M_SLOT }}], x->h, {{ H8 // 16 }});
 {% endif %}
         return;
     }
@@ -3319,14 +3392,14 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const bfloat16 *__restric
 {% if route_page %}
         // (the routing: a page of the helper, ``route_page``; the GEMV scratch of the main core, idle, takes the pager's
         // data reads)
-        {{ mp }}_pg_need<1>({{ route_page }}, WS(uint8_t, {{ w_.scr }}));
+        {{ mp }}_pg_need<1>({{ route_page }}, ws->scr.b);
         // (the routing's tables' addresses taken here: their data stays resident, a page writes no data)
-        volatile uintptr_t *__restrict kt = (volatile uintptr_t *)WS(uint8_t, {{ w_.scr }});
+        volatile uintptr_t *__restrict kt = ws->scr.kt;
         kt[0] = (uintptr_t){{ p }}_ech;
         kt[1] = (uintptr_t){{ p }}_ebd;
-        ((void (*)(const int32_t *, int32_t *, int))(intptr_t)((const volatile int32_t *){{ pg_state }})[1])(m, ws, col);
+        al::addr<void(const {{ p }}_xo *, {{ p }}_mw *, int)>(al::addr<const volatile int32_t>({{ pg_state }})[1])(x, ws, col);
 {% else %}
-        {{ p }}_route(m, ws, col);
+        {{ p }}_route(x, ws, col);
 {% endif %}
         return;
     }
@@ -3374,7 +3447,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const bfloat16 *__restric
         st[{{ S_PQ }}] = (pr ? pr >> 4 : m[{{ M_NS }}]) << 8;
         st[{{ S_NIQB }}] = (inkn >> 12) & 15 ? 1 : 0;
         st[{{ S_INKN }}] = inkn;
-        {{ p }}_zv(WS(int32_t, {{ w_.res }}), {{ SLOTS * RES_PITCH * 4 // 64 }});
+        {{ p }}_zv(ws->res, {{ SLOTS * RES_PITCH * 4 // 64 }});
     }
 {% endif %}
     st[{{ S_NX }}] = nx;
@@ -3403,7 +3476,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const bfloat16 *__restric
     st[{{ S_PT }}] = (m[{{ M_B + 1 }}] & {{ B_PT }}) && m[{{ M_B }}] > 1;  // (the first row tile: a pair's first)
 {% endif %}
     st[{{ S_TL }}] = m[{{ M_NT }}];
-    {{ p }}_zv(WS(int32_t, {{ w_.stg }}), {{ 2 * SLOTS * C_LEN * 2 // 64 }});
+    {{ p }}_zv(ws->stg.h, {{ 2 * SLOTS * C_LEN * 2 // 64 }});
     st[{{ S_KC }}] = 0;
     st[{{ S_RT }}] = 0;
     st[{{ S_XD }}] = 0;
@@ -3445,7 +3518,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const bfloat16 *__restric
     st[{{ S_H8 }}] = m[{{ M_H8 }}];
     st[{{ S_IH }}] = m[{{ M_IH }}];
     if (flags & {{ F_PZERO }})
-        {{ p }}_zv(WS(int32_t, {{ w_.pend }}), {{ SLOTS * RES_PITCH * 4 // 64 }});
+        {{ p }}_zv(ws->pend, {{ SLOTS * RES_PITCH * 4 // 64 }});
     if (flags & {{ F_NORM + F_POST }})
 {% else %}
     if (flags & {{ F_NORM }})
@@ -3478,9 +3551,9 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const bfloat16 *__restric
 {% if pli %}
     if (flags & {{ F_PLI }}) {  // the per-layer inputs ([p: slot][{{ 32 * COLS }}] | [e: slot][{{ 32 * COLS }}] bf16): the
         // column's p and e -> [g][slot][r], the slots' 1 / rms(p) -> [slot][r] as bf16 hi | lo (``nbegin`` completes them)
-        const bfloat16 *__restrict src = x + {{ 2 * META }};
-        bfloat16 *__restrict pl = WS(bfloat16, {{ w_.pli }});
-        float *__restrict ss = WS(float, {{ w_.pli + 4 * 4 * SLOTS * 8 }});  // ([slot][8] partial sums of squares)
+        const bfloat16 *__restrict src = x->h;
+        bfloat16 *__restrict pl = ws->pli->p;
+        float *__restrict ss = ws->pli->ss;  // ([slot][8] partial sums of squares)
         AIE_LOOP_NO_UNROLL
         for (int s = 0; s < {{ SLOTS }}; s++) {
             const bfloat16 *__restrict ps = src + {{ 32 * COLS }} * s;
@@ -3504,7 +3577,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const bfloat16 *__restric
 {% if rot %}
         // (a rotated design: no norm-weight objects; the weights as the last R phase left them, ``wpupd``) pl = bf16(p /
         // rms(p) w + e)
-        const bfloat16 *__restrict w = (const bfloat16 *)(ss + 32);
+        const bfloat16 *__restrict w = ws->pli->w;
         const aie::vector<bfloat16, 32> one = aie::broadcast<bfloat16, 32>(1.0f);
         AIE_LOOP_NO_UNROLL
         for (int g = 0; g < 4; g++) {
@@ -3519,8 +3592,8 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const bfloat16 *__restric
             aie::store_v(pl + 32 * g, y.template to_vector<bfloat16>());
         }
 {% else %}
-        aie::store_v((bfloat16 *)ss, ih);
-        aie::store_v((bfloat16 *)ss + 32, il);
+        aie::store_v(ws->pli->iv, ih);
+        aie::store_v(ws->pli->iv + 32, il);
 {% endif %}
     }
 {% endif %}
@@ -3568,22 +3641,22 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const bfloat16 *__restric
     if (gub) {  // (the slots' gate / up windows: ``guwin``; F_GU or a B_GU block)
         st[{{ S_GN }}] = 0;
         st[{{ S_GK }}] = 0;
-        {{ p }}_zv(WS(int32_t, {{ w_.gw }}), {{ (64 if wide else 32) * SLOTS * 4 // 64 }});
+        {{ p }}_zv(ws->gw, {{ (64 if wide else 32) * SLOTS * 4 // 64 }});
     }
 {% elif gu_win %}
     if (flags & {{ F_GU }}) {  // (the slots' gate / up windows: ``guwin``)
         st[{{ S_GN }}] = 0;
         st[{{ S_GK }}] = 0;
-        {{ p }}_zv(WS(int32_t, {{ w_.gw }}), {{ (64 if wide else 32) * SLOTS * 4 // 64 }});
+        {{ p }}_zv(ws->gw, {{ (64 if wide else 32) * SLOTS * 4 // 64 }});
     }
 {% endif %}
-    {{ p }}_zv(WS(int32_t, {{ w_.yt }}), {{ YT * 4 // 64 }});
+    {{ p }}_zv(ws->yt, {{ YT * 4 // 64 }});
 }
 
 // The helper: one command of the main core. K_TILE: the partial rows of its super-blocks -> r; K_STRIP: an input
 // object (its x panels into xp, its 16-k sums into the scratch); K_INPUT: the sum panels of every chunk (into the main
 // core's xs), the slots' 1 / rms -> r (8 lanes per slot); K_BEGIN: a phase's metadata (hbegin)
-void {{ p }}_htask(const int32_t *__restrict cmd, float *__restrict r, uint8_t *__restrict scr, float *__restrict sq,
+void {{ p }}_htask(const int32_t *__restrict cmd, float *__restrict r, {{ p }}_hs *__restrict scr, float *__restrict sq,
                    al::panel *__restrict xp{{ ", float *__restrict hacc" if SLOTS == 16 else "" }}{{ ", float *__restrict hres, const int8_t *__restrict oh" if LS == 8 else "" }}{{ ", %s_ist *__restrict ist" % p if states else "" }}{{ ", int32_t *__restrict hst" if help_flag else "" }})
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
@@ -3596,14 +3669,15 @@ void {{ p }}_htask(const int32_t *__restrict cmd, float *__restrict r, uint8_t *
     if (kind == {{ K_NOP }})
         return;
     if (kind == {{ K_BEGIN }}) {
-        {{ p }}_hbegin(al::addr<const bfloat16>(cmd[0]), al::addr<int32_t>(cmd[1]), cmd[2]{{ ", hres" if LS == 8 else "" }}{{ ", ist" if states else "" }}{{ ", al::addr<float>(cmd[3])" if SLOTS == 16 else "" }});
+        const {{ p }}_xo *__restrict x = al::addr<const {{ p }}_xo>(cmd[0]);
+        {{ p }}_hbegin(x->m, x, al::addr<{{ p }}_mw>(cmd[1]), cmd[2]{{ ", hres" if LS == 8 else "" }}{{ ", ist" if states else "" }}{{ ", al::addr<float>(cmd[3])" if SLOTS == 16 else "" }});
         return;
     }
 {% if rot %}
     if (kind >= {{ K_PSQ }}) {  // (the main core's rotations: ``cpsq`` ..)
-        const uint8_t *a = al::addr<const uint8_t>(cmd[0]);
-        const bfloat16 *x = al::addr<const bfloat16>(cmd[1]);
-        int32_t *ws = al::addr<int32_t>(cmd[2]);
+        const {{ p }}_ra *a = al::addr<const {{ p }}_ra>(cmd[0]);
+        const {{ p }}_xo *x = al::addr<const {{ p }}_xo>(cmd[1]);
+        {{ p }}_mw *ws = al::addr<{{ p }}_mw>(cmd[2]);
         if (kind == {{ K_PSQ }})
             {{ p }}_psq(x, ws);
         else if (kind == {{ K_ROTE }})
@@ -3619,19 +3693,19 @@ void {{ p }}_htask(const int32_t *__restrict cmd, float *__restrict r, uint8_t *
 {% endif %}
 {% if moe %}
     if (kind == {{ K_SUB }}) {
-        {{ p }}_hsub(al::addr<int32_t>(cmd[1]){{ ", ist" if states else "" }});
+        {{ p }}_hsub(al::addr<{{ p }}_mw>(cmd[1]){{ ", ist" if states else "" }});
         return;
     }
 {% if qtails %}
     if (kind == {{ K_QGU }}) {  // (a gate / up group's epilogue: ``hqgu``, the second entry of the page in: the group's
         // tiles' format's, the last tile's; situ's constants resident, a page writes no data: their address passed)
-        ((void (*)(const int32_t *, uint8_t *, const float *))(intptr_t)((const volatile int32_t *){{ pg_state }})[2])(
+        al::addr<void(const int32_t *, {{ p }}_hs *, const float *)>(al::addr<const volatile int32_t>({{ pg_state }})[2])(
             cmd, scr, {{ ksitu }}_c);
         return;
     }
 {% endif %}
     if (kind == {{ K_ACC }}) {
-        {{ p }}_hacc(al::addr<const float>(cmd[0]), al::addr<int32_t>(cmd[1]), cmd[2]);
+        {{ p }}_hacc(al::addr<const float>(cmd[0]), al::addr<{{ p }}_mw>(cmd[1]), cmd[2]);
         return;
     }
 {% endif %}
@@ -3642,18 +3716,18 @@ void {{ p }}_htask(const int32_t *__restrict cmd, float *__restrict r, uint8_t *
         // (pages of the helper, ``ink_page``: the step's and the mixes' coefficient sets, the blends'; its scratch, idle
         // between the strips' 16-k sums, takes the pager's data reads)
         if (kind == {{ K_BLEND }}) {
-            {{ mp }}_pg_need<1>({{ ink_page + 1 }}, scr);
+            {{ mp }}_pg_need<1>({{ ink_page + 1 }}, scr->b);
             al::addr<void(const int32_t *, float *, {{ p }}_ist *)>(al::addr<const volatile int32_t>({{ pg_state }})[1])(cmd, sq, ist);
             return;
         }
-        {{ mp }}_pg_need<1>({{ ink_page }}, scr);
+        {{ mp }}_pg_need<1>({{ ink_page }}, scr->b);
         al::addr<void(const int32_t *, float *, {{ p }}_ist *, float *)>(al::addr<const volatile int32_t>({{ pg_state }})[1])(
-            cmd, sq, ist, (float *)scr);
+            cmd, sq, ist, scr->t);
 {% else %}
         if (kind == {{ K_BLEND }})
             {{ p }}_hmix(cmd, sq, ist);
         else
-            {{ p }}_hink_all(cmd, sq, ist, (float *)scr);
+            {{ p }}_hink_all(cmd, sq, ist, scr->t);
 {% endif %}
         return;
     }
@@ -3673,7 +3747,7 @@ void {{ p }}_htask(const int32_t *__restrict cmd, float *__restrict r, uint8_t *
         {{ p }}_hsacc(al::addr<const float>(cmd[0]), cs < 0 ? nullptr : sq + 32 + 32 * cs + 4 * b, acc, b == 0, sp);
 {% endif %}
         if (b == nr - 1) {  // (the range's sum: its panels, nn 128-k groups)
-            {{ p }}_hspan(acc, cmd[1] ? al::addr<const bfloat16>(cmd[1]) : (const bfloat16 *){{ p }}_ones, cmd[1] ? 16 : 0, sq, xp, (float *)scr,
+            {{ p }}_hspan(acc, cmd[1] ? al::addr<const bfloat16>(cmd[1]) : {{ p }}_ones, cmd[1] ? 16 : 0, sq, xp, scr->t,
                           n * rg, nn, sp, cmd[{{ C_XC0 }}]);
         }
         return;
@@ -3690,10 +3764,10 @@ void {{ p }}_htask(const int32_t *__restrict cmd, float *__restrict r, uint8_t *
         al::zero<{{ YN }}, 32>(r);
 {% if rowsplit %}
         {{ mp }}_mmv<1>(al::addr<uint8_t>(cmd[0]), al::step<{{ gv.XP_CHUNK }}>(xp, cmd[1]) + ({{ p }}_rs(cmd[3]) ? 0 : {{ gv.XP_CHUNK // 2 }}),
-                        al::addr<const {{ mp }}_xs>(cmd[2]), r, scr, cmd[3]);
+                        al::addr<const {{ mp }}_xs>(cmd[2]), r, scr->b, cmd[3]);
 {% else %}
         {{ mp }}_mmv<1>(al::addr<uint8_t>(cmd[0]), {{ "al::step<%d>(xp + %d, cmd[1])" % (gv.XPHC, gv.XPH) if xh else "al::step<%d>(xp + %d, cmd[1])" % (gv.XP_CHUNK, gv.XP_CHUNK // 2) }},
-                        al::addr<const {{ mp }}_xs>(cmd[2]), r, scr, cmd[3]);
+                        al::addr<const {{ mp }}_xs>(cmd[2]), r, scr->b, cmd[3]);
 {% endif %}
         return;
     }
@@ -3720,19 +3794,19 @@ void {{ p }}_htask(const int32_t *__restrict cmd, float *__restrict r, uint8_t *
 {% else %}
         al::panel *xpk = al::step<{{ OBJ_K // 8 }}>(xp, d);
 {% endif %}
-        float *t = (float *)scr + {{ OBJ_K * LS // 16 }} * d;
+        float *t = scr->t + {{ OBJ_K * LS // 16 }} * d;
 {% if LS == 8 %}
         const bfloat16 *w = al::addr<const bfloat16>(cmd[1]);
         const int sp = cmd[{{ C_SP }}];
 {% if LANES > 1 %}
         if (sp == 16)  // (each lane's 8 slots of the k blocks)
             for (int l = 0; l < {{ LANES }}; l++)
-                {{ p }}_hstrip<true, 16>(x + 64 * l, w ? w : (const bfloat16 *){{ p }}_w1, sq + 64 * l, al::step<{{ gv.XP_LANE }}>(xpk, l),
+                {{ p }}_hstrip<true, 16>(x + 64 * l, w ? w : {{ p }}_w1, sq + 64 * l, al::step<{{ gv.XP_LANE }}>(xpk, l),
                                          t + {{ T_LANE }} * l, sp, w ? 16 : 0, oh);
         else
 {% endif %}
         if (sp == 8)
-            {{ p }}_hstrip<true, 8>(x, w ? w : (const bfloat16 *){{ p }}_w1, sq, xpk, t, sp, w ? 16 : 0, oh);
+            {{ p }}_hstrip<true, 8>(x, w ? w : {{ p }}_w1, sq, xpk, t, sp, w ? 16 : 0, oh);
         else if (w)
             {{ p }}_hstrip<true, 0>(x, w, sq, xpk, t, sp, 16, oh);
         else
@@ -3760,8 +3834,8 @@ void {{ p }}_htask(const int32_t *__restrict cmd, float *__restrict r, uint8_t *
         const bfloat16 *x = al::addr<const bfloat16>(cmd[0]), *w = al::addr<const bfloat16>(cmd[1]);
         const float *ivv = al::addr<const float>(cmd[3]);
         al::panel *xpk = al::step<{{ POST_K // 8 }}>(xp, d);
-        float *t = (float *)scr + {{ POST_K // 4 }} * d;
-        bfloat16 *nb = (bfloat16 *)(scr + {{ MAX_K }});  // (past the K group's t)
+        float *t = scr->hdr.t + {{ POST_K // 4 }} * d;
+        bfloat16 *nb = scr->hdr.nb;
 {% if packed %}
         const int sp = cmd[{{ C_SP }}];
         if (sp == 1)
@@ -3793,15 +3867,15 @@ void {{ p }}_htask(const int32_t *__restrict cmd, float *__restrict r, uint8_t *
         }
     }
 {% endif %}
-    {{ p }}_hinput(al::addr<{{ mp }}_xs>(cmd[0]), (const float *)scr, sq, r, cmd[2] >> 5, cmd[1]{{ ", __builtin_bit_cast(float, cmd[3])" if post else "" }});
+    {{ p }}_hinput(al::addr<{{ mp }}_xs>(cmd[0]), scr->t, sq, r, cmd[2] >> 5, cmd[1]{{ ", __builtin_bit_cast(float, cmd[3])" if post else "" }});
 }
 {% if moe and route_page %}
 
 // (a page of the helper: the routing, entered through the pager's state words only; external, so that it stays in the
 // object for ``paging.link``)
-void {{ p }}_pgr_route(const int32_t *__restrict m, int32_t *__restrict ws, int col)
+void {{ p }}_pgr_route(const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws, int col)
 {
-    {{ p }}_route(m, ws, col);
+    {{ p }}_route(x, ws, col);
 }
 {% endif %}
 {% if qtails and moe %}
@@ -3809,7 +3883,7 @@ void {{ p }}_pgr_route(const int32_t *__restrict m, int32_t *__restrict ws, int 
 
 // (the helper's page of {{ g | join(", ") }}: its second entry, a gate / up group's epilogue, ``hqgu`` (of its formats' rows,
 // cmd's R); external, as ``pgr_route``; c: situ's constants, which the resident caller names so that they stay in its data)
-void {{ p }}_pgq_{{ g | join("_") | lower }}(const int32_t *__restrict cmd, uint8_t *__restrict scr, const float *__restrict c)
+void {{ p }}_pgq_{{ g | join("_") | lower }}(const int32_t *__restrict cmd, {{ p }}_hs *__restrict scr, const float *__restrict c)
 {
 {% for r in rs[:-1] %}
     if (((cmd[1] >> 8) & 255) == {{ r }}) {
