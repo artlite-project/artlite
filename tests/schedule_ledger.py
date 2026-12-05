@@ -8,6 +8,10 @@ is ``record`` against the baseline; ``rank`` weights an app's loops by their exe
     python -m tests.schedule_ledger record [APP ...] --out FILE
     python -m tests.schedule_ledger diff BASE NEW               # two ledgers
     python -m tests.schedule_ledger rank APP [-p TOKENS]        # a prefill chunk's kinds of items and loops by weight
+    python -m tests.schedule_ledger measure FILE.cc [FILE2.cc ...] [--fn RE] [--variant 'OLD=>NEW' ...] [--include DIR]
+                                            [--first-include DIR]
+                                                                # rendered kernel sources' functions side by side,
+                                                                # with variants of the first or other headers
 
 Rows, one JSON object per line, sorted; a function or core row lists the apps it holds for:
 
@@ -59,6 +63,8 @@ import os
 import re
 import shutil
 import sys
+import tempfile
+import threading
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -215,7 +221,8 @@ _EXTRACTION = (Section, sections, _place, _calls, extract)
 
 
 def measured(source: str, clang_cmd: list[str]) -> dict:
-    """``extract`` of a translation unit compiled with ``clang_cmd`` (cached)."""
+    """``extract`` of a translation unit compiled with ``clang_cmd`` (cached; a failure is not, so that a retry measures
+    again)."""
     key = toolchain.cache_key(source, build.compile_key(clang_cmd), _tool_hash())
     path = _cache(f"tu_{key}.json")
     if os.path.exists(path):
@@ -223,17 +230,20 @@ def measured(source: str, clang_cmd: list[str]) -> dict:
         with open(path) as f:
             return json.load(f)
     build.compile_pch(clang_cmd=clang_cmd)
-    work = _cache("work", key)
-    os.makedirs(work, exist_ok=True)
+    # (a work directory per call: processes measuring the same source at once must not remove each other's files)
+    work = tempfile.mkdtemp(prefix=f"{key}.", dir=os.path.dirname(_cache("work", "x")))
     src = os.path.join(work, "kernel.cc")
     with open(src, "w") as f:
         f.write(source)
-    out = extract(measure(src, clang_cmd=clang_cmd, verbose=False, cache=False), source)
-    tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w") as f:
-        json.dump(out, f)
-    os.replace(tmp, path)
-    shutil.rmtree(work, ignore_errors=True)
+    try:
+        out = extract(measure(src, clang_cmd=clang_cmd, verbose=False, cache=False), source)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if "error" not in out:
+        tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        with open(tmp, "w") as f:
+            json.dump(out, f)
+        os.replace(tmp, path)
     return out
 
 
@@ -722,12 +732,64 @@ def rank_text(app: str, w: ChunkWeights, *, top: int = 15) -> str:
     return "\n".join(out)
 
 
+# Measuring one source ---------------------------------------------------------------------------------------------
+
+
+def _with_includes(source: str, clang_cmd: list[str], include: str) -> tuple[str, list[str]]:
+    """``source`` and ``clang_cmd`` with Artlite's kernel headers (``src/artlite/include``) taken from ``include``
+    instead (another tree's, or a copy with a change to try). The cache keys another include directory by its path
+    (``build.compile_key``), so the source gets a comment with its headers' digest: an edited copy measures again."""
+    digest = hashlib.sha256()
+    for name in sorted(os.listdir(include)):
+        if name.endswith(".h"):
+            with open(os.path.join(include, name), "rb") as f:
+                digest.update(name.encode() + b"\0" + f.read())
+    cmd = [f"-I{include}" if c.startswith("-I") and c.rstrip("/").endswith("artlite/include") else c for c in clang_cmd]
+    return f"{source}\n// headers {digest.hexdigest()[:16]}\n", cmd
+
+
+def variant(source: str, spec: str) -> str:
+    """``source`` with the replacements of ``spec``: "OLD=>NEW", several separated by "|||" (each OLD must occur;
+    every occurrence is replaced; "\\n" in either is a newline)."""
+    for rep in spec.split("|||"):
+        old, sep, new = rep.partition("=>")
+        old, new = old.replace("\\n", "\n"), new.replace("\\n", "\n")
+        if not sep or old not in source:
+            raise ValueError(f"not in the source: {old!r}")
+        source = source.replace(old, new)
+    return source
+
+
+def measure_rows(results: list[tuple[str, dict]], pattern: str = "") -> str:
+    """The functions matching ``pattern`` (a regex on the short name, hashes dropped) of each measured source, grouped by
+    function: a line per source with cycles, shortest path, bytes, stack and per loop "II/spills xIterations" (a
+    pipelined loop's II followed by its scheduler's initial, p: post-RA, r: pre-RA; a loop not pipelined: its body's
+    cycles, "-" when unknown)."""
+    rows: dict[str, list[str]] = defaultdict(list)
+    out = []
+    for label, r in results:
+        if "error" in r:
+            out.append(f"{label}: {r['error']}")
+            continue
+        for fn in r["functions"]:
+            name = _HASH.sub("", fn["short"])
+            if pattern and not re.search(pattern, name):
+                continue
+            loops = " | ".join(f"{'-' if lp['ii'] is None else lp['ii']}{lp['sched'][:1] if lp['sched'] != 'none' else ''}"
+                               f"/{lp['spills']} x{lp['iters']}" for lp in fn["loops"])
+            rows[name].append(f"  {label:8s} cycles {fn['cycles']} min {fn['min']} bytes {fn['bytes']} "
+                              f"stack {fn['stack']}  [{loops}]")
+    for name, lines in rows.items():
+        out += [name, *lines]
+    return "\n".join(out)
+
+
 # The diff -----------------------------------------------------------------------------------------------------------
 
 # change classes, worst first (the improvements after the regressions)
 CLASSES = ("failed", "pipelining lost", "spills up", "II up", "NS up", "loops changed", "cycles up", "stack up",
            "bytes up", f"cores below {LOW} B free", "core bytes up", "removed", "added", "pipelining gained",
-           "spills down", "II down", "NS down", "cycles down", "stack down", "bytes down", "core bytes down")
+           "spills down", "II down", "NS down", "cycles down", "stack down", "bytes down", "core bytes down", "loops moved")
 
 
 def _name(led: Ledger, key: Key) -> str:
@@ -777,9 +839,22 @@ def _changes(key: Key, a: dict | None, b: dict | None) -> list[tuple[str, str]]:
             else:
                 pct = f" ({100 * (y - x) / x:+.1f}%)" if x else ""
                 out.append((f"{cls} up" if y > x else f"{cls} down", f"{word} {x} -> {y}{pct}"))
-    if not out:  # (calls, loop positions, bounds or iterations)
-        out.append(("loops changed", "calls, loop places, bounds or iterations"))
+    if not out:  # (calls, loop places, bounds or iterations)
+        out.append(_other_change(a, b))
     return out
+
+
+def _other_change(a: dict, b: dict) -> tuple[str, str]:
+    """(class, text) of a function whose schedule numbers are the same: "loops moved" when only its loops' places
+    changed (lines of a header that changed above them), else "loops changed" with what differs."""
+    what = []
+    for i, (x, y) in enumerate(zip(a["loops"], b["loops"])):
+        what += [f"loop {i} {k} {x.get(k)} -> {y.get(k)}" for k in ("at", "parent", "bound", "iters", "bytes")
+                 if x.get(k) != y.get(k)]
+    what += [f"{k} changed" for k in ("calls", "upper") if a.get(k) != b.get(k)]
+    moved = all(w.split()[2] == "at" for w in what)
+    text = "; ".join(what[:3]) + (f"; {len(what) - 3} more" if len(what) > 3 else "")
+    return ("loops moved" if moved and what else "loops changed"), text or "calls, loop places, bounds or iterations"
 
 
 def diff(base: Ledger, new: Ledger, apps: Iterable[str] | None = None) -> list[tuple[str, str, str, list[str]]]:
@@ -834,6 +909,16 @@ def main(argv: list[str] | None = None) -> None:
     k.add_argument("app")
     k.add_argument("-p", "--tokens", type=int, default=1024, help="the chunk's tokens (its largest size up to it)")
     k.add_argument("--top", type=int, default=15, help="loops listed")
+    ms = sub.add_parser("measure", help="a rendered kernel source's functions (a design's kernel.cc, a --dump-designs "
+                        "file), with source variants or other headers")
+    ms.add_argument("sources", nargs="+", help="rendered sources (several: e.g. a design before and after a change)")
+    ms.add_argument("--fn", default="", help="functions whose short name matches this regex")
+    ms.add_argument("--variant", action="append", default=[],
+                    help="'OLD=>NEW' replacements ('|||' between several), a row per variant beside the source's")
+    ms.add_argument("--first-include", metavar="DIR",
+                    help="the first source's src/artlite/include (the tree it was rendered in: a baseline's worktree)")
+    ms.add_argument("--include", action="append", default=[],
+                    help="another src/artlite/include (another tree's, or a copy with a change): a row per directory")
     d = sub.add_parser("diff", help="compare two ledger files")
     d.add_argument("base")
     d.add_argument("new")
@@ -844,6 +929,24 @@ def main(argv: list[str] | None = None) -> None:
             ap.error(f"unknown app {args.app}; known: {', '.join(APPS)}")
         path, builder = APPS[args.app]
         print(rank_text(args.app, chunk_weights(builder(path), args.tokens), top=args.top))
+        return
+    if args.cmd == "measure":
+        texts = []
+        for path in args.sources:
+            with open(path) as f:
+                texts.append(f.read())
+        cmd = [*toolchain.clang_cmd_common(), f"--target={toolchain.AIE_TARGET}"]
+        text = texts[0]  # (the variants and the other headers apply to the first source)
+        try:
+            jobs = [*((f"src{i}" if len(texts) > 1 else "source", t, cmd) for i, t in enumerate(texts)),
+                    *((f"v{i}", variant(text, v), cmd) for i, v in enumerate(args.variant)),
+                    *((f"inc{i}", *_with_includes(text, cmd, d)) for i, d in enumerate(args.include))]
+        except ValueError as e:
+            ap.error(str(e))
+        if args.first_include:
+            jobs[0] = (jobs[0][0], *_with_includes(texts[0], cmd, args.first_include))
+        results = parallel_compile.parallel_map(lambda j: (j[0], measured(j[1], j[2])), jobs)
+        print(measure_rows(results, args.fn))
         return
     if args.cmd == "diff":
         print(report(diff(Ledger.load(args.base), Ledger.load(args.new)), limit=args.limit))

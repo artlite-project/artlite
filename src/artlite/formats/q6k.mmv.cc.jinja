@@ -215,8 +215,9 @@ __attribute__((noinline)) void {{ p }}_q6k(uint8_t *__restrict a, const al::pane
 {
 {% if slots == 8 %}
     bfloat16 *__restrict tab = (bfloat16 *)(scr + 4096);  // [g][t][r], d [g][r]
+    // (several lanes: xp stepped, as al::step<32>(xp, u) spills; one lane: al::step, whose loop the compiler dissolves)
     AIE_LOOP_NO_UNROLL
-    for (int u = 0; u < 2; u++, xp += 32) {  // (xp stepped: al::step<32>(xp, u) spills 2 more registers)
+    for (int u = 0; u < 2; u++{{ ", xp += 32" if lanes > 1 else "" }}) {
         const int sb = 2 * HI + u;
 {% if rg %}
         float *__restrict yu = y + u * ys;  // (row groups: each super-block's rows are separate output rows)
@@ -227,7 +228,7 @@ __attribute__((noinline)) void {{ p }}_q6k(uint8_t *__restrict a, const al::pane
 {% if l %}
         if (nl > {{ l }})
 {% endif %}
-        {{ p }}_q6k_mm(xp{{ " + %d" % (XPL // PANEL * l) if l else "" }}, scr, tab, {{ "yu" if rg else "y" }}{{ " + %d" % (YL * l) if l else "" }});
+        {{ p }}_q6k_mm({{ "xp" if lanes > 1 else "al::step<32>(xp, u)" }}{{ " + %d" % (XPL // PANEL * l) if l else "" }}, scr, tab, {{ "yu" if rg else "y" }}{{ " + %d" % (YL * l) if l else "" }});
 {% endfor %}
     }
 {% else %}

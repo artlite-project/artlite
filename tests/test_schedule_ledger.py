@@ -60,8 +60,8 @@ def test_core_calls_unknown() -> None:
     assert core.unknown == 2 and not core.calls  # (the loop's bound, the branch)
 
 
-def _ledger(sched: str, ii: int, core_bytes: int) -> sl.Ledger:
-    loop = {"at": "f+3", "parent": -1, "sched": sched, "ii": ii, "ns": 2, "bound": 8, "iters": 16, "spills": 0,
+def _ledger(sched: str, ii: int, core_bytes: int, at: str = "f+3", bound: int = 8) -> sl.Ledger:
+    loop = {"at": at, "parent": -1, "sched": sched, "ii": ii, "ns": 2, "bound": bound, "iters": 16, "spills": 0,
             "bytes": 96}
     fn = {"cycles": 100 + 16 * ii, "upper": False, "bytes": 400, "stack": 32, "calls": [], "loops": [loop]}
     return sl.Ledger({"s": ("Op (m.py)", "a=1")},
@@ -75,6 +75,19 @@ def test_diff() -> None:
     classes = [c for c, *_ in sl.diff(base, _ledger("none", 12, 16200))]
     assert classes == ["pipelining lost", "cycles up", f"cores below {sl.LOW} B free", "core bytes up"]
     assert [c for c, *_ in sl.diff(base, _ledger("post-RA", 9, 16000))] == ["II up", "cycles up"]
+    # (a loop at another place, a header's lines moved: last; anything else that changed named)
+    assert [(c, t) for c, _, t, _ in sl.diff(base, _ledger("post-RA", 8, 16000, at="f+4"))] == [
+        ("loops moved", "loop 0 at f+3 -> f+4")]
+    assert [(c, t) for c, _, t, _ in sl.diff(base, _ledger("post-RA", 8, 16000, bound=7))] == [
+        ("loops changed", "loop 0 bound 8 -> 7")]
+
+
+def test_measure_variant() -> None:
+    """``measure``'s variants: every occurrence replaced, several replacements, a missing one refused."""
+    assert sl.variant("a + 4 * jb; a + 4 * jb", "a + 4 * jb=>up") == "up; up"
+    assert sl.variant("x(1)\ny(2)", "x(1)\\ny=>z|||2=>3") == "z(3)"
+    with pytest.raises(ValueError):
+        sl.variant("x", "y=>z")
 
 
 def test_ledger_rows(tmp_path: object) -> None:

@@ -18,6 +18,11 @@ assembly, so you can quickly answer:
 Every shipped kernel's measurements are kept per app in `tests/schedule_ledger.jsonl`. In `tests/schedule_ledger.py`,
 `record` compares the tree against it and `rank APP` weights a prefill chunk's loops; `test_app_designs.py` checks it.
 A change to a kernel shows up there as the loops and functions whose schedule moved.
+`python -m tests.schedule_ledger measure FILE.cc --fn RE` prints a rendered source's functions in the ledger's terms (a
+row each: cycles, shortest path, bytes, stack, per loop II / spills / iterations), with a row per `--variant
+'OLD=>NEW'` (a source rewrite) or `--include DIR` (other kernel headers): the quick A/B of a site in a whole design.
+Several files compare renderings (a design before and after a change; `--first-include` gives the first one its tree's
+headers).
 
 ## What the numbers mean (important!)
 

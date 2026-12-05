@@ -432,6 +432,9 @@ def test_names_and_trips_offline(tmp_path: Path) -> None:
     source.write_text("for (unsigned j = 0; j < 8; j += 2) {}\nfor (int i = s + 1; i < 32; i++) {}\n")
     assert parse_source_trip(source, 1) == 4
     assert parse_source_trip(source, 2) is None
+    source.write_text("for (int jb = 0; jb < 4; jb++, up += 4) {}\nfor (int o = 0; o < 6; o += 2, pp += 4, y += 64 * (8 + 1)) {}\n")
+    assert parse_source_trip(source, 1) == 4  # (running pointers stepped beside the counter)
+    assert parse_source_trip(source, 2) == 3
     source.write_text("template <int N, typename T, unsigned M = 2>\nvoid f(T *p) {\n"
                       "    for (int c = 0; c < N; c += M) {}\n}\n")
     args = template_arguments(source, 3, "_Z1fILi8EfLj4EEvPT0_")  # (f<8, float, 4u>)

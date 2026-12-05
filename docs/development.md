@@ -153,6 +153,8 @@ python -m artlite.variant_search --help
 python -m tests.schedule_ledger record [APP ...]            # the differences, worst first
 python -m tests.schedule_ledger record [APP ...] --update   # refresh tests/schedule_ledger.jsonl (commit it)
 python -m tests.schedule_ledger rank APP                    # a prefill chunk's loops by weight and slack
+python -m tests.schedule_ledger measure FILE.cc --fn RE     # one rendered source's functions (a --dump-designs file)
+                                                            # beside --variant 'OLD=>NEW' rewrites or --include DIR
 
 # build everything a script compiles, ARTLITE_COMPILE_JOBS at a time, then run it
 python -m artlite.parallel_compile python script.py
@@ -162,7 +164,8 @@ python -m artlite.parallel_compile python script.py
 baseline in the same commit, whose diff of `tests/schedule_ledger.jsonl` shows what it did to the kernels' loops
 (pipelined or not, II, spills), cycles, code bytes, stack and the cores' program memory.
 `record` alone prints the differences worst first (lost pipelining, II / spills up, cores below 256 B free): a
-toolchain bump's survey. `rank APP` (`-p 1024`: the chunk's length): a prefill chunk's kinds of items by their busiest
+toolchain bump's survey; loops that only moved (a header's lines above them changed) come last, as "loops moved".
+`rank APP` (`-p 1024`: the chunk's length): a prefill chunk's kinds of items by their busiest
 cores' static cycles and its loops by weight and by slack (II above the resource bound): which kernel work a
 session can win back.
 
