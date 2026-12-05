@@ -94,8 +94,8 @@ _H = CMD.common
     "C_GINV "  # (GroupNorm: ``group_inv(C_GSIZE)``, the group of channel c being c C_GINV >> 20)
     "C_NOBJ C_DWM C_NTAP C_DWS "  # (K_DW1: A objects, mode, taps, SiLU of the strips: ``ops.StripConv``)
     "C_NPAIR "  # (attention of d 40: query pairs a unit, 0: 8)
-    # (attention of d 40: the byte of the output gate's factors 1 / sigmoid(g) (bf16) in a unit's query object (0: none);
-    # role g's at WIN_GATE)
+    # (attention of d 40: the bf16 element of the output gate's factors 1 / sigmoid(g) in a unit's query object (0: none);
+    # role g's at byte WIN_GATE)
     "C_GATE "
     "C_DWC "  # (K_DW1 mode 1: a half's C row block, in elements after its strip)
     "C_APC",  # (K_APPLY: the output as bf16 C tiles, a row block an output chunk, instead of bfp16 panels)

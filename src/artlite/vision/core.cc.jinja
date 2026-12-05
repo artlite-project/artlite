@@ -16,9 +16,26 @@ union {{ p }}_scr {
   bfloat16 h[{{ SCR // 2 }}];
   al::panel pan[{{ SCR // 72 }}];
 };
+// a depthwise conv's class slot (``ops.DwConv``: an A object's half): its strips cy 0 and cy != 0 ([cb 10][window 10][8]
+// each), C [cb 10][8][8], per tap two words of the lanes of its valid windows
+struct {{ p }}_dws {
+  bfloat16 st[{{ DW_C // 2 }}];
+  bfloat16 c[{{ (DW_MASK - DW_C) // 2 }}];
+  uint32_t mask[18];
+};
+static_assert(offsetof({{ p }}_dws, c) == {{ DW_C }} && offsetof({{ p }}_dws, mask) == {{ DW_MASK }} &&
+              sizeof({{ p }}_dws) <= {{ A_OBJ // 2 }});
+// an A object in its slot: its first half (``design.R23``: the second A_HI bytes after it, in ah; ``{{ p }}_aw``)
+union {{ p }}_aobj {
+  int32_t w[{{ A_OBJ // 8 }}];
+  float f[{{ A_OBJ // 8 }}];
+  bfloat16 h[{{ A_OBJ // 4 }}];
+  uint8_t b[{{ A_OBJ // 2 }}];
+  {{ p }}_dws dw;
+};
 // Regions 2 and 3: the A objects' slots (an object's second half 0x4000 bytes after its first, in ah: ``{{ p }}_aw``),
 // the B slots, the scratch buffers
-{{ region_struct(p ~ "_r23", R23W, a0="int32_t", a1="int32_t", ah="int32_t", b0=p ~ "_bslot", b1=p ~ "_bslot", s0=p ~ "_scr",
+{{ region_struct(p ~ "_r23", R23W, a0=p ~ "_aobj", a1=p ~ "_aobj", ah="int32_t", b0=p ~ "_bslot", b1=p ~ "_bslot", s0=p ~ "_scr",
                  s1=p ~ "_scr") }}
 // The C buffer's layouts: K_APPLY's (the coefficients, LN's token coefficients, t, the output chunk's panels: two row
 // blocks', 10 each), K_WATTN's (``{{ p }}_wattn``: the scores, the softmax's diagonal panels, the output panels, the
@@ -62,6 +79,11 @@ union {{ p }}_ws {
     int32_t h_[{{ C_CALLS }}];
     {{ p }}_call calls[{{ NCALL }}];
   } conv;
+  struct {  // (K_ATTN of d 512: S, 192 - m, l, P after the header)
+    int32_t h_[64];
+    float sm[128], mb[64], l[64];
+    al::panel pp[{{ (WS - 1280) // 72 }}];
+  } a512;
 };
 static_assert(sizeof(dims_3d_t) == 28 && sizeof({{ p }}_call) == {{ 4 * CALL }} && sizeof({{ p }}_ws) == {{ WS }});
 static_assert(offsetof({{ p }}_ws, walk.a) == {{ 4 * C_WALKS }} && offsetof({{ p }}_ws, walk.b) == {{ 4 * C_PATS }} &&
@@ -77,7 +99,7 @@ union {{ p }}_tab {
 
 struct {{ p }}_st {  // the static chains' positions (A ping-pong, B slots, output ring), the scratch buffers, the pager's
   // state words (the loaded page's entries)
-  int32_t *a0, *a1;
+  {{ p }}_aobj *a0, *a1;
   {{ p }}_bslot *b0, *b1;
   int32_t *outr;
   {{ p }}_scr *s0, *s1;
@@ -89,8 +111,8 @@ namespace {
 constexpr unsigned {{ p }}_L_AF = 48, {{ p }}_L_AA = 49, {{ p }}_L_BF = 50, {{ p }}_L_BB = 51, {{ p }}_L_OF = 52, {{ p }}_L_OO = 53;  // (the core's locks 0..5)
 
 // (take: the next slot, its position advanced; give: release it: two slots may be held at once)
-inline __attribute__((always_inline)) int32_t *{{ p }}_take_a({{ p }}_st &s) {
-  int32_t *p = s.apar ? s.a1 : s.a0;
+inline __attribute__((always_inline)) {{ p }}_aobj *{{ p }}_take_a({{ p }}_st &s) {
+  {{ p }}_aobj *p = s.apar ? s.a1 : s.a0;
   s.apar ^= 1;
 {% if win == "acqa" %}
   event0();
@@ -101,7 +123,7 @@ inline __attribute__((always_inline)) int32_t *{{ p }}_take_a({{ p }}_st &s) {
 {% endif %}
   return p;
 }
-inline __attribute__((always_inline)) void {{ p }}_give_a({{ p }}_st &, int32_t *p) { release(p, {{ p }}_L_AF, 1); }
+inline __attribute__((always_inline)) void {{ p }}_give_a({{ p }}_st &, {{ p }}_aobj *p) { release(p, {{ p }}_L_AF, 1); }
 inline __attribute__((always_inline)) {{ p }}_bslot *{{ p }}_take_b({{ p }}_st &s) {
   {{ p }}_bslot *p = s.bpos ? s.b1 : s.b0;
   s.bpos ^= 1;
@@ -116,16 +138,22 @@ inline __attribute__((always_inline)) {{ p }}_bslot *{{ p }}_take_b({{ p }}_st &
 }
 inline __attribute__((always_inline)) void {{ p }}_give_b({{ p }}_st &, {{ p }}_bslot *p) { release(p, {{ p }}_L_BF, 1); }
 
-// word w / byte o of the A object at a (its halves in two regions, ``design.R23``)
-inline __attribute__((always_inline)) int32_t *{{ p }}_aw(int32_t *a, int w) {
-  return a + w + (w >= {{ A_OBJ // 8 }} ? {{ A_HI // 4 }} : 0);
+// word w (int32 or fp32), bf16 element e of the A object at a (its halves in two regions, ``design.R23``)
+inline __attribute__((always_inline)) int32_t *{{ p }}_aw({{ p }}_aobj *a, int w) {
+  return a->w + w + (w >= {{ A_OBJ // 8 }} ? {{ A_HI // 4 }} : 0);
 }
-inline __attribute__((always_inline)) const uint8_t *{{ p }}_ab(const uint8_t *a, int o) {
-  return a + o + (o >= {{ A_OBJ // 2 }} ? {{ A_HI }} : 0);
+inline __attribute__((always_inline)) float *{{ p }}_af({{ p }}_aobj *a, int w) {
+  return a->f + w + (w >= {{ A_OBJ // 8 }} ? {{ A_HI // 4 }} : 0);
 }
-// panel n of the A object at a (64 a half)
-inline __attribute__((always_inline)) const al::panel *{{ p }}_ap(int32_t *a, int n) {
+inline __attribute__((always_inline)) bfloat16 *{{ p }}_ah({{ p }}_aobj *a, int e) {
+  return a->h + e + (e >= {{ A_OBJ // 4 }} ? {{ A_HI // 2 }} : 0);
+}
+// panel n of the A object at a (64 a half), and its second half (the halves' distance is not a multiple of a panel)
+inline __attribute__((always_inline)) const al::panel *{{ p }}_ap({{ p }}_aobj *a, int n) {
   return reinterpret_cast<const al::panel *>({{ p }}_aw(a, 18 * n));
+}
+inline __attribute__((always_inline)) {{ p }}_aobj *{{ p }}_ahi({{ p }}_aobj *a) {
+  return reinterpret_cast<{{ p }}_aobj *>(a->b + {{ A_OBJ // 2 + A_HI }});
 }
 
 // The C tile's helpers that a page's entry calls (ext[2], ext[3]: ``{{ p }}_geglu``'s form)
@@ -277,7 +305,8 @@ __attribute__((noinline)) void {{ p }}_copy8(const int32_t *__restrict s, int32_
   }
 }
 
-__attribute__((noinline, minsize)) void {{ p }}_zero(int32_t *__restrict d, int n) {
+__attribute__((noinline, minsize)) void {{ p }}_zero(void *__restrict p, int n) {
+  int32_t *d = static_cast<int32_t *>(p);
   for (int i = 0; i < n; i += 16) aie::store_v(d + i, aie::zeros<int32, 16>());
 }
 
@@ -399,32 +428,32 @@ __attribute__((noinline, minsize)) void {{ p }}_conv({{ p }}_st &s, {{ p }}_ws *
   {{ p }}_call *const calls = ws->conv.calls;
   for (int ch = 0; ch < nch; ch++) {
     const int slot = s.apar;  // (the object's A slot: the calls whose walk crosses between cbuf and it take its last step)
-    const uint8_t *a = (const uint8_t *){{ p }}_take_a(s);
+    {{ p }}_aobj *a = {{ p }}_take_a(s);
 {% for i in CROSS %}
     calls[{{ i }}].pa.inc3 = calls[{{ i }}].last[slot];
 {% endfor %}
     for (int t = 0, i = rot & ch; t < 9; t++, i = i == 8 ? 0 : i + 1) {
       const unsigned tw = (par ? ws->u[{{ C_TAPW }} + i] >> 16 : ws->u[{{ C_TAPW }} + i]) & 0xFFFF;
       if (tw >> 15) {  // (the row tiles: the next dy's object)
-        {{ p }}_give_a(s, (int32_t *)a);
-        a = (const uint8_t *){{ p }}_take_a(s);
+        {{ p }}_give_a(s, a);
+        a = {{ p }}_take_a(s);
       }
       if ((tw >> 12) & 7) {
         const int32_t *pw = ws->w + {{ C_PHASE }} + 8 * (((tw >> 12) & 7) - 1);
         for (int r = 0; r < R; r++, pw += 4)
-          {{ p }}_shift(a + pw[0], (pw[1] < 0 ? (uint8_t *)a : cbuf) + (pw[1] & 0xFFFF), a + pw[2],
-                   (pw[3] < 0 ? (uint8_t *)a : cbuf) + (pw[3] & 0xFFFF), mk);
+          {{ p }}_shift(a->b + pw[0], (pw[1] < 0 ? a->b : cbuf) + (pw[1] & 0xFFFF), a->b + pw[2],
+                   (pw[3] < 0 ? a->b : cbuf) + (pw[3] & 0xFFFF), mk);
       }
       {{ p }}_bslot *b = {{ p }}_take_b(s);
       const {{ p }}_call *e = calls + (tw & 0x3FF);
       for (int n = (tw >> 10) & 3; n > 0; n--, e++) {
         const unsigned w = e->w;
-        {{ p }}_ktf((const al::panel *)((w >> 31 ? cbuf : a) + (w & 0xFFFF)), b->pan, cf + (w & 0x40000000 ? 1280 : 0), (w >> 16) & 0xFF,
+        {{ p }}_ktf((const al::panel *)((w >> 31 ? cbuf : a->b) + (w & 0xFFFF)), b->pan, cf + (w & 0x40000000 ? 1280 : 0), (w >> 16) & 0xFF,
                e->pa, pb, pl);
       }
       {{ p }}_give_b(s, b);
     }
-    {{ p }}_give_a(s, (int32_t *)a);
+    {{ p }}_give_a(s, a);
   }
 }
 
@@ -446,7 +475,7 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, {{ p }}_cbuf
         {{ p }}_conv(s, ws, cf, tab->b, ws->u[{{ C_TPAR }}] >> t & 1);
       else
       for (int kt = 0; kt < nkt; kt += kpo) {
-        int32_t *a = {{ p }}_take_a(s);
+        {{ p }}_aobj *a = {{ p }}_take_a(s);
         const int n = nkt - kt < kpo ? nkt - kt : kpo;
         for (int j = 0; j < n; j++) {
           {{ p }}_bslot *b = {{ p }}_take_b(s);
@@ -467,9 +496,9 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, {{ p }}_cbuf
         continue;
       }
       for (int i = 0; i < nres; i++) {
-        int32_t *a = {{ p }}_take_a(s);
+        {{ p }}_aobj *a = {{ p }}_take_a(s);
         const int n = left < {{ A_OBJ // 2 }} ? left : {{ A_OBJ // 2 }};
-        {{ p }}_res_f2b((const bfloat16 *)a, cf + i * {{ A_OBJ // 2 }}, c + i * {{ A_OBJ // 2 }}, n, 32, {{ A_HI // 2 }});
+        {{ p }}_res_f2b(a->h, cf + i * {{ A_OBJ // 2 }}, c + i * {{ A_OBJ // 2 }}, n, 32, {{ A_HI // 2 }});
         left -= n;
         {{ p }}_give_a(s, a);
       }
@@ -669,7 +698,7 @@ static __attribute__((noinline, minsize)) void {{ p }}_apply_run({{ p }}_st &s, 
   const int nrb = m / 8, nch = 80 * nblk, ln = mode >= {{ A_LN }}, cto = ws->w[{{ C_APC }}];
   bfloat16 *coef = cb->apply.coef, *tokc = cb->apply.tokc, *tt = cb->apply.tt;
   al::panel *pan = cb->apply.pan;
-  int32_t *a = nullptr;
+  {{ p }}_aobj *a = nullptr;
   int h = 0;  // (the slot's place in its A object: half h / 3, row block h % 3)
   for (int blk = 0; blk < nblk; blk++)
     for (int t = 0; t < ntile; t++) {
@@ -681,7 +710,7 @@ static __attribute__((noinline, minsize)) void {{ p }}_apply_run({{ p }}_st &s, 
           if (a) {{ p }}_give_a(s, a);
           a = {{ p }}_take_a(s);
         }
-        bfloat16 *x = (bfloat16 *)(a + (h < 3 ? 320 * h : {{ (A_OBJ // 2 + A_HI) // 4 }} + 320 * (h - 3)));
+        bfloat16 *x = a->h + (h < 3 ? 640 * h : {{ (A_OBJ // 2 + A_HI) // 2 }} + 640 * (h - 3));
         const bfloat16 *cf = coef + 32 * ((ln ? 0 : nch / 8 * (rb & 1)) + 10 * blk);
         {{ p }}_apply_rb(x, x, tt, cf, tokc + 32 * (nrb * t + rb), tab, al::step<10>(pan, rb & 1), mode);
 {% if win == "apply" %}
@@ -705,9 +734,9 @@ static __attribute__((noinline, minsize)) void {{ p }}_apply_ln({{ p }}_st &s, {
   {{ p }}_bslot *gb = {{ p }}_take_b(s);
   {{ p }}_ch_coef(gb->f, gb->f + nch, cb->apply.coef, nch);
   {{ p }}_give_b(s, gb);
-  int32_t *ra = {{ p }}_take_a(s);
+  {{ p }}_aobj *ra = {{ p }}_take_a(s);
   for (int t = 0; t < ws->w[{{ C_NTILE }}]; t++)
-    {{ p }}_ln_tok((const float *){{ p }}_aw(ra, 576 * t), ws, s.s1->f, cb->apply.tokc + 4 * m * t, m);
+    {{ p }}_ln_tok({{ p }}_af(ra, 576 * t), ws, s.s1->f, cb->apply.tokc + 4 * m * t, m);
   {{ p }}_give_a(s, ra);
   {{ p }}_apply_run(s, cb, ws, tab);
 }
@@ -1020,10 +1049,10 @@ static __attribute__((noinline, minsize)) void {{ p }}_attn({{ p }}_st &s, {{ p 
   const dims_3d_t &pa = ws->walk.a, &pb = ws->walk.b, &pl = ws->walk.l;
   for (int u = 0; u < nunit; u++) {
     const int32_t *km = ws->w + (u >= nunit / 2 ? {{ C_KMASK[1] }} : {{ C_KMASK[0] }});  // (the unit's image's key masks)
-    int32_t *q = {{ p }}_take_a(s);
+    {{ p }}_aobj *q = {{ p }}_take_a(s);
     if (qm) km = {{ p }}_aw(q, {{ A_OBJ // 8 }});  // (C_QMASK: the object's second half, 8 words a group)
     for (int pr = 0; pr < npair; pr++) {{ p }}_zero(cb->w + 2560 * pr, 128 * nd);
-    {{ p }}_zero((int32_t *)l, 128 * npair);
+    {{ p }}_zero(l, 128 * npair);
     int first = 1;  // (no group computed yet: the next one sets the reference max)
     for (int g = 0; g < ng; g++) {  // (K given back before V is taken: the next K arrives during the PVs)
       {{ p }}_bslot *k = {{ p }}_take_b(s);
@@ -1035,7 +1064,7 @@ static __attribute__((noinline, minsize)) void {{ p }}_attn({{ p }}_st &s, {{ p 
 {% endif %}
       for (int pr = 0; live && pr < npair; pr++) {
         const al::panel *qa = {{ p }}_ap(q, 64 * pr);
-        float *sm = (float *)(q + (36 * nd + 15) / 16 * 16);  // (64-B aligned: the 2048-bit stores' unit)
+        float *sm = q->f + (36 * nd + 15) / 16 * 16;  // (64-B aligned: the 2048-bit stores' unit)
         al::panel *pp = d160 ? al::step<8>(s.s1->pan, pr) : (pr ? s.s1 : s.s0)->pan;
         for (int ra = ws->w[{{ C_RAISE }}];; ra = 2) {  // (a sink: S again, the reference raised)
           if constexpr (d160)
@@ -1067,7 +1096,7 @@ static __attribute__((noinline, minsize)) void {{ p }}_attn({{ p }}_st &s, {{ p 
       first &= !live;
     }
     if constexpr (gated) {  // (the output gate's factors in the object: given back after)
-      {{ p }}_attn_fin_g(o, l, cb->pan, nd, (const bfloat16 *){{ p }}_ab((const uint8_t *)q, {{ WinGate }}));
+      {{ p }}_attn_fin_g(o, l, cb->pan, nd, {{ p }}_ah(q, {{ WinGate // 2 }}));
       {{ p }}_give_a(s, q);
     } else {
       {{ p }}_give_a(s, q);
@@ -1232,9 +1261,9 @@ static __attribute__((noinline, minsize)) void {{ p }}_attn40({{ p }}_st &s, {{ 
   float *o = cb->f, *lc = ws->f + 64, *sm = tab->f;
   for (int u = 0; u < nunit; u++) {
     const int32_t *km = ws->w + (u >= nunit / 2 ? {{ C_KMASK[1] }} : {{ C_KMASK[0] }});  // (the unit's image's key masks)
-    int32_t *q = {{ p }}_take_a(s);
+    {{ p }}_aobj *q = {{ p }}_take_a(s);
     {{ p }}_zero(cb->w, 640 * npair);
-    {{ p }}_zero((int32_t *)lc, 16 * npair);
+    {{ p }}_zero(lc, 16 * npair);
     for (int g = 0; g < ng; g++) {
       {{ p }}_bslot *kv = {{ p }}_take_b(s);
       al::panel *pp = (kv == s.b0 ? s.s1 : s.s0)->pan;
@@ -1268,7 +1297,7 @@ static __attribute__((noinline, minsize)) void {{ p }}_attn40({{ p }}_st &s, {{ 
     }
     if (ws->w[{{ C_GATE }}]) {  // (the output gate, one query pair: its l times its 16 queries' 1 / sigmoid(g), bf16 [query
       // 16][head 8] in the object (the unit's channel u), before it goes: O / l is O g / l)
-      const bfloat16 *gw = (const bfloat16 *){{ p }}_ab((const uint8_t *)q, ws->w[{{ C_GATE }}]);
+      const bfloat16 *gw = {{ p }}_ah(q, ws->w[{{ C_GATE }}]);
       aie::vector<bfloat16, 16> gv;
       for (int t = 0; t < 16; t++) gv.set(gw[8 * t + u], t);
       aie::store_v(lc, al::mulc<16>(aie::load_v<16>(lc), gv).template to_vector<float>());
@@ -1360,14 +1389,14 @@ static __attribute__((noinline, minsize)) void {{ p }}_sm512(float *__restrict s
 // header.
 static __attribute__((noinline, minsize)) void {{ p }}_attn512({{ p }}_st &s, {{ p }}_cbuf *cb, {{ p }}_ws *ws) {
   const int nunit = ws->w[{{ C_NUNIT }}], ng = ws->w[{{ C_NG }}];
-  float *o = cb->f, *sm = ws->f + 64, *mb = sm + 128, *l = mb + 64;
-  al::panel *pp = (al::panel *)(l + 64);
-  int32_t *q = nullptr;
+  float *o = cb->f, *sm = ws->a512.sm, *mb = ws->a512.mb, *l = ws->a512.l;
+  al::panel *pp = ws->a512.pp;
+  {{ p }}_aobj *q = nullptr;
   for (int u = 0; u < nunit; u++) {
     if (!(u & 1)) q = {{ p }}_take_a(s);
     const al::panel *qu = {{ p }}_ap(q, 64 * (u & 1));
     {{ p }}_zero(cb->w, 4096);
-    {{ p }}_zero((int32_t *)l, 64);
+    {{ p }}_zero(l, 64);
     for (int g = 0; g < ng; g++) {
       {{ p }}_bslot *k0 = {{ p }}_take_b(s), *k1 = {{ p }}_take_b(s);
       {{ p }}_qk512(qu, k0->pan, sm, 0);
@@ -1496,8 +1525,8 @@ static __attribute__((noinline, minsize)) void {{ p }}_wattn({{ p }}_st &s, {{ p
   const int nunit = ws->w[{{ C_NUNIT }}];
   {{ p }}_wa *w = &cb->wattn;  // (pd: 2 rows of 16 panels; ob: 2 rows of 40 panels; dd: a row's 16 diagonals of 8)
   for (int u = 0; u < nunit; u++) {
-    int32_t *q = {{ p }}_take_a(s);
-    int32_t *k = {{ p }}_take_a(s);
+    {{ p }}_aobj *q = {{ p }}_take_a(s);
+    {{ p }}_aobj *k = {{ p }}_take_a(s);
     for (int row = 0; row < 2; row++) {
       {{ p }}_wsc({{ p }}_ap(q, 64 * row), {{ p }}_ap(k, 64 * row), w->sc);
       {{ p }}_wdg(w->sc, w->dd);
@@ -1505,7 +1534,7 @@ static __attribute__((noinline, minsize)) void {{ p }}_wattn({{ p }}_st &s, {{ p
     }
     {{ p }}_give_a(s, q);
     {{ p }}_give_a(s, k);
-    int32_t *v = {{ p }}_take_a(s);
+    {{ p }}_aobj *v = {{ p }}_take_a(s);
     for (int row = 0; row < 2; row++)
       {{ p }}_wpv(al::step<16>(w->pd, row), {{ p }}_ap(v, 64 * row), al::step<40>(w->ob, row));
     {{ p }}_give_a(s, v);
@@ -1701,11 +1730,11 @@ __attribute__((noinline, minsize)) void {{ p }}_ext_r({{ p }}_st &s, {{ p }}_cbu
   {{ p }}_res_f2b(ws->h + {{ 2 * C_ZERO }}, cb->f, cb->h, m * 80, 0, 0);
   if (ws->w[{{ C_ROPE2 }}]) {
     {{ p }}_rope2 *r = &cb->rope2;
-    int32_t *a = {{ p }}_take_a(s);
+    {{ p }}_aobj *a = {{ p }}_take_a(s);
     if (ws->w[{{ C_ROPE2 }}] == 1)
       {{ p }}_copy8(cb->w, r->ka.w, 640);
     else {  // (the tables: 1280 words, over the object's halves)
-      {{ p }}_copy8(a, r->t.w, {{ A_OBJ // 8 }});
+      {{ p }}_copy8(a->w, r->t.w, {{ A_OBJ // 8 }});
       {{ p }}_copy8({{ p }}_aw(a, {{ A_OBJ // 8 }}), r->t.w + {{ A_OBJ // 8 }}, {{ 1280 - A_OBJ // 8 }});
     }
     {{ p }}_give_a(s, a);
@@ -1723,9 +1752,9 @@ __attribute__((noinline, minsize)) void {{ p }}_ext_r({{ p }}_st &s, {{ p }}_cbu
   if (ws->w[{{ C_QKN }}]) {{ p }}_qkn(cb->h, ws, m / 8);
   int32_t *t = cb->w + m * 40;  // (words: the table after the bf16 tile, in the C buffer's other region)
   for (int i = 0, left = m * 40; i < nres; i++) {
-    int32_t *a = {{ p }}_take_a(s);
+    {{ p }}_aobj *a = {{ p }}_take_a(s);
     const int n = left < {{ A_OBJ // 4 }} ? left : {{ A_OBJ // 4 }}, n0 = n < {{ A_OBJ // 8 }} ? n : {{ A_OBJ // 8 }};
-    {{ p }}_copy8(a, t, n0);
+    {{ p }}_copy8(a->w, t, n0);
     if (n > n0)
       {{ p }}_copy8({{ p }}_aw(a, {{ A_OBJ // 8 }}), t + n0, n - n0);
     t += n;
@@ -1749,8 +1778,8 @@ __attribute__((noinline, minsize)) void {{ p }}_ext_e({{ p }}_st &s, {{ p }}_cbu
     {{ p }}_out(s, cb, m * 160);
   } else {
     {{ p }}_res_f2b(ws->h + {{ 2 * C_ZERO }}, cb->f, cb->h, m * 80, 0, 0);
-    int32_t *a = {{ p }}_take_a(s);  // (the table: 1280 words, after the bf16 tile)
-    {{ p }}_copy8(a, cb->w + 640, 640);
+    {{ p }}_aobj *a = {{ p }}_take_a(s);  // (the table: 1280 words, after the bf16 tile)
+    {{ p }}_copy8(a->w, cb->w + 640, 640);
     {{ p }}_give_a(s, a);
     {{ p }}_rope40(cb->h, cb->h + 1280, ws, 2);
     {{ p }}_bfp(cb->h, cb->pan, 20);
@@ -1813,17 +1842,17 @@ __attribute__((noinline)) void {{ p }}_prod(const {{ p }}_cbuf *__restrict in, {
 // strip cy != 0 where cy = (py + dy) >> 1, windows from 1 + cx, cx = (px + dx) >> 1) and the class's mask words (the
 // slot's 18 at DW_MASK: per tap the lanes of its valid windows); fp32 sums of 9 taps per channel, rounded to bf16, times
 // C, rounded
-static __attribute__((noinline)) void {{ p }}_dwq(const uint8_t *const *hb, const bfloat16 *__restrict taps, bfloat16 *__restrict y,
+static __attribute__((noinline)) void {{ p }}_dwq(const {{ p }}_dws *const *hb, const bfloat16 *__restrict taps, bfloat16 *__restrict y,
                                              int q) {
   aie::set_rounding(aie::rounding_mode::conv_even);
   const int py = q >> 1, px = q & 1;
   const bfloat16 *src[9];
-  const uint32_t *mw = (const uint32_t *)(hb[q] + {{ DW_MASK }});
+  const uint32_t *mw = hb[q]->mask;
   for (int t = 0; t < 9; t++) {
     const int dy = t / 3 - 1, dx = t % 3 - 1, sy = py + dy, sx = px + dx;
-    src[t] = (const bfloat16 *)(hb[(sy & 1) * 2 + (sx & 1)] + ((sy >> 1) ? {{ DW_STRIP }} : 0) + ((sx >> 1) + 1) * 16);
+    src[t] = hb[(sy & 1) * 2 + (sx & 1)]->st + ((sy >> 1) ? {{ DW_STRIP // 2 }} : 0) + ((sx >> 1) + 1) * 8;
   }
-  const bfloat16 *c = (const bfloat16 *)(hb[q] + {{ DW_C }});
+  const bfloat16 *c = hb[q]->c;
   for (int cb = 0; cb < 10; cb++) {
     aie::accum<accfloat, 64> acc = aie::zeros<accfloat, 64>();
     for (int t = 0; t < 9; t++) {
@@ -1865,9 +1894,9 @@ static __attribute__((noinline, minsize)) void {{ p }}_dw1({{ p }}_st &s, {{ p }
   const bfloat16 *taps = tb->h;
   bfloat16 *y = cb->h, *scr = cb->h + 5120;
   for (int o = 0; o < nobj; o++) {
-    const uint8_t *a = (const uint8_t *){{ p }}_take_a(s);
+    {{ p }}_aobj *a = {{ p }}_take_a(s);
     for (int h = 0; h < 2; h++) {
-      const bfloat16 *st = (const bfloat16 *){{ p }}_ab(a, h * {{ A_OBJ // 2 }});
+      const bfloat16 *st = al::step<{{ (A_OBJ // 2 + A_HI) // 2 }}>(a->h, h);  // (half h: 16 KB apart)
       if (silu) {
         {{ strip_act }}(st, scr, tab, tab + {{ tw }});
         st = scr;
@@ -1875,7 +1904,7 @@ static __attribute__((noinline, minsize)) void {{ p }}_dw1({{ p }}_st &s, {{ p }
       {{ p }}_dw1rb(st, taps, m1 ? nullptr : taps + 80 * ntap, m1 ? st + ws->w[{{ C_DWC }}] : nullptr,
                     y + 640 * (m1 ? 2 * o + h : o), ws->w + {{ C_TOFF }}, ntap, m1 ? 0 : 5 * h, m1 ? 10 : 5);
     }
-    {{ p }}_give_a(s, (int32_t *)a);
+    {{ p }}_give_a(s, a);
   }
   {{ p }}_give_b(s, tb);
   {{ p }}_bfp(cb->h, cb->pan, m1 ? 20 * nobj : 10 * nobj);  // (the objects' row blocks)
@@ -1893,12 +1922,12 @@ __attribute__((noinline, minsize)) void {{ p }}_ext_d({{ p }}_st &s, {{ p }}_cbu
   }
   {{ p }}_bslot *tw = {{ p }}_take_b(s);
   for (int h = 0; h < 2; h++) {
-    const uint8_t *a0 = (const uint8_t *){{ p }}_take_a(s), *a1 = (const uint8_t *){{ p }}_take_a(s);
-    const uint8_t *hb[4] = {a0, {{ p }}_ab(a0, {{ A_OBJ // 2 }}), a1, {{ p }}_ab(a1, {{ A_OBJ // 2 }})};
+    {{ p }}_aobj *a0 = {{ p }}_take_a(s), *a1 = {{ p }}_take_a(s);
+    const {{ p }}_dws *hb[4] = {&a0->dw, &{{ p }}_ahi(a0)->dw, &a1->dw, &{{ p }}_ahi(a1)->dw};
     for (int q = 0; q < 4; q++)
       {{ p }}_dwq(hb, tw->h, cb->h + 640 * (2 * q + h), q);
-    {{ p }}_give_a(s, (int32_t *)a0);
-    {{ p }}_give_a(s, (int32_t *)a1);
+    {{ p }}_give_a(s, a0);
+    {{ p }}_give_a(s, a1);
   }
   {{ p }}_give_b(s, tw);
   {{ p }}_bfp(cb->h, cb->pan, 80);

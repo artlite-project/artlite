@@ -362,7 +362,7 @@ class DepthAttention:
     nk: int = 12
 
     HEADS, KVH, ND = 32, 8, 5
-    GATE = 1152  # (the gate words' byte in a query object: query pair 1's place)
+    GATE = 576  # (the gate words' bf16 element in a query object: query pair 1's place)
 
     @staticmethod
     def order() -> np.ndarray:
