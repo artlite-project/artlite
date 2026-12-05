@@ -646,9 +646,9 @@ def test_record_edges(app: tuple[NpuQwen, BpeTokenizer], n: int) -> None:
     d.step(0, 0, n, emb, n)
     logits, gates = d.logits().astype(np.float32), d.gates()
     out = rf.block(emb, n)
-    # (gates, max-based: the block at 256 is 7.7% off the oracle through decode steps, 8.3% through the prefill (its bfp16
-    # activations' taps), at 264, 320, 325 3-5%: a gate of that position's block is sensitive)
-    assert rel_max(logits, out["logits"]) < 0.06 and rel_max(gates, out["gate"]) < 0.09
+    # (max-based, against the oracle on llama.cpp's taps: this text's blocks are 4-7% off in logits and gates, other
+    # texts' 3-11%; a change in the rounding of the main model's taps moves a block's error by up to a third)
+    assert rel_max(logits, out["logits"]) < 0.09 and rel_max(gates, out["gate"]) < 0.09
     top = [len(set(np.argsort(-logits[s])[:16].tolist()) & set(np.argsort(-out["logits"][s])[:16].tolist())) for s in range(1, 8)]
     assert min(top) >= 12, top
 
