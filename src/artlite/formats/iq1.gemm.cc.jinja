@@ -5,8 +5,10 @@
 // (IQ1_M: 16 bits, twice) and their deltas' signs (u32 each), the scales S = bf16(d (2 s + 1)) / 8 [i'' 2][h 2][{{ NS }}]; per
 // call the panels' codes 64 + 8 g + delta (IQ1_S: from MK, _iq1m; IQ1_M: _iq1g, per two panels the decode's gathers and
 // pick, ``mmv/iq1``'s _iq1_g), then the panels (_iqs: w = S (8 g + delta), exact in fp32, rounded once into bfp16).
-// Scratch (ws, bytes): {{ "lists at %d | " % WL if F else "" }}words at {{ WM }} [{{ n // 16 }} blocks][ks 8][2] | S at {{ WS }} | codes at {{ WU }}
-// [{{ n_mac // 16 }} blocks][ks 8][rh 2][64]
+// The scratch (ws): {{ "the lists l, " if F else "" }}the words m [{{ n // 16 }} blocks][ks 8][2], the scales S s, a call's codes u [{{ n_mac // 16 }} blocks][ks
+// 8][rh 2][64]
+{% set gw = {"l": WL, "m": WM, "s": WS, "u": WU, "size": size} if F else {"m": WM, "s": WS, "u": WU, "size": size} %}
+{{ region_struct(p ~ "_gw", gw, l="uint16_t", m="uint32_t", s="bfloat16") }}
 
 // the scales of a group's or half's 32 rows: S = bf16((2 s + 1) d / 8) (s: 3-bit scales; D8: the rows' d / 8) at o, o2
 [[clang::always_inline]] inline void {{ p }}_iq1sc(aie::vector<uint8, 32> s, aie::vector<bfloat16, 32> D8,
@@ -22,7 +24,7 @@
 
 // A tile's part of k-tile kt's prep (u: its unit; pl, pw, ps: its rows' lists (IQ1_M), words, scales; D0, D1: the
 // table slots' offsets from the lower copy)
-__attribute__((noinline)) void {{ p }}_prep1(const uint8_t *__restrict u, uint16_t *__restrict pl, uint32_t *__restrict pw,
+__attribute__((noinline)) void {{ p }}_prep1(const uint8_t *__restrict u, {{ "uint16_t *__restrict pl, " if F else "" }}uint32_t *__restrict pw,
                                              bfloat16 *__restrict ps, int kt{{ ", uint16_t D0, uint16_t D1" if F else "" }})
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
@@ -88,7 +90,7 @@ __attribute__((noinline)) void {{ p }}_prep1(const uint8_t *__restrict u, uint16
 {% endif %}
 
 // The prep of k-tile kt (groups 2 kt, 2 kt + 1): the index lists (IQ1_M), the words, the scales (module comment), per tile
-__attribute__((noinline)) void {{ p }}_prep(const uint8_t *__restrict b, uint8_t *__restrict ws, int kt{{ ",\n                                            const uint32_t *__restrict tab_ab, const uint32_t *__restrict tab_cd" if F else "" }})
+__attribute__((noinline)) void {{ p }}_prep(const uint8_t *__restrict b, {{ p }}_gw *__restrict ws, int kt{{ ",\n                                            const uint32_t *__restrict tab_ab, const uint32_t *__restrict tab_cd" if F else "" }})
 {
 {% if F %}
     // (the table's copies: the slots of index bit 10; the offsets from the lower one)
@@ -96,8 +98,7 @@ __attribute__((noinline)) void {{ p }}_prep(const uint8_t *__restrict b, uint8_t
     const uint16_t D0 = (uint16_t)(ta - base), D1 = (uint16_t)(tb - base);
 {% endif %}
 {% for t in range(tiles) %}
-    {{ p }}_prep1(b + {{ t * UP }}, (uint16_t *)(ws + {{ WL }}) + {{ 64 * t }}, (uint32_t *)(ws + {{ WM }}) + {{ 32 * t }},
-                  (bfloat16 *)(ws + {{ WS }}) + {{ 32 * t }}, kt{{ ", D0, D1" if F else "" }});
+    {{ p }}_prep1(b + {{ t * UP }}, {{ "ws->l + %d, " % (64 * t) if F else "" }}ws->m + {{ 32 * t }}, ws->s + {{ 32 * t }}, kt{{ ", D0, D1" if F else "" }});
 {% endfor %}
 }
 {% if F == 0 %}
@@ -172,13 +173,13 @@ __attribute__((noinline)) void {{ p }}_iq1g(const uint16_t *__restrict li, const
 
 {% include "artlite/formats/iq2.panels.cc.jinja" %}
 
-void {{ p }}_sb(const uint8_t *__restrict b, bfloat16 *__restrict ws, bfloat16 *__restrict hb, int32_t sb)
+void {{ p }}_sb(const uint8_t *__restrict b, {{ p }}_gw *__restrict ws, bfloat16 *__restrict hb, int32_t sb)
 {
 }
 
 // k-tile kt -> {{ n_mac }} x 64 bfp16 panels (rows {{ n_mac }} half ..) in the MAC pop order [16-row block][k-step ks][8-row
 // half]: on its first call the k-tile's prep, the codes (_iq1g), then the panels (_iqs)
-void {{ p }}_dq(const uint8_t *__restrict b, bfloat16 *__restrict ws, al::panel *__restrict stage,
+void {{ p }}_dq(const uint8_t *__restrict b, {{ p }}_gw *__restrict ws, al::panel *__restrict stage,
                 int32_t sb, int32_t kt{{ half_arg }}{{ ", const uint32_t *__restrict tab_ab, const uint32_t *__restrict tab_cd" if F else "" }})
 {
 {% if "ev_dq" in ablate or "ev_kt" in ablate %}
@@ -189,20 +190,19 @@ void {{ p }}_dq(const uint8_t *__restrict b, bfloat16 *__restrict ws, al::panel 
 {% endif %}
 {% if halves > 1 %}
     if (half == 0)
-        {{ p }}_prep(b, (uint8_t *)ws, kt{{ ", tab_ab, tab_cd" if F else "" }});
+        {{ p }}_prep(b, ws, kt{{ ", tab_ab, tab_cd" if F else "" }});
     const int r0 = {{ n_mac }} * half;  // (the half's first row)
 {% else %}
-    {{ p }}_prep(b, (uint8_t *)ws, kt{{ ", tab_ab, tab_cd" if F else "" }});
+    {{ p }}_prep(b, ws, kt{{ ", tab_ab, tab_cd" if F else "" }});
     const int r0 = 0;
 {% endif %}
-    uint8_t *wsb = (uint8_t *)ws;
 {% if F %}
     const uint32_t *base = (uintptr_t)tab_ab < (uintptr_t)tab_cd ? tab_ab : tab_cd;  // (every lane at the lower copy)
-    {{ p }}_iq1g((const uint16_t *)(wsb + {{ WL }}) + 2 * r0, (const uint32_t *)(wsb + {{ WM }}) + r0, base, base, wsb + {{ WU }});
+    {{ p }}_iq1g(ws->l + 2 * r0, ws->m + r0, base, base, ws->u);
 {% else %}
-    {{ p }}_iq1m(b + {{ UP }} * (r0 >> 5), kt, (const uint32_t *)(wsb + {{ WM }}) + r0, wsb + {{ WU }});
+    {{ p }}_iq1m(b + {{ UP }} * (r0 >> 5), kt, ws->m + r0, ws->u);
 {% endif %}
-    {{ p }}_iqs(wsb + {{ WU }}, (const bfloat16 *)(wsb + {{ WS }}) + r0, stage);
+    {{ p }}_iqs(ws->u, ws->s + r0, stage);
 {% if "ev_dq" in ablate %}
     event1();
 {% endif %}

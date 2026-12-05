@@ -7,9 +7,11 @@
 // panels' codes (_iq3sg: per 4 panels the gather offsets on the MMUL, 4 gathers per panel of the nibble grid, unpacked, the
 // signs as 64 +- g by vaddsub), then the panels (_iq3s). The compactions' windows have constant blocks and shifts: the
 // weight object and the scratch are 64-byte aligned (pinned).
-// Scratch (ws, bytes): S [i 8][{{ n }}] bf16 | the k-tile's signs [ks 8][{{ SP }}] | at {{ WL }} the index lists' low bytes [ks
-// 8][{{ LS }} B], then their 9th bits [ks 8][{{ LS }} B] (_sb's, before a unit's k-tiles: the scale words [{{ n }}]); hb: d [{{ n }}]
-// bf16; wc: a dq call's codes [{{ n_mac // 16 }} blocks][ks 8][rh 2][64]
+// The scratch (ws): S s [i 8][{{ n }}], the k-tile's signs m [ks 8][{{ SP }}], the index lists' low bytes l [ks 8][{{ LS }} B], then
+// their 9th bits h [ks 8][{{ LS }} B] (_sb's, before a unit's k-tiles: the scale words w [{{ n }}]); hb: d [{{ n }}] bf16; wc: a dq
+// call's codes [{{ n_mac // 16 }} blocks][ks 8][rh 2][64]
+{{ region_struct(p ~ "_gw", {"s": 0, "m": 16 * n, "l": WL, "w": WU, "h": WL + 8 * LS, "size": size}, s="bfloat16",
+                 w={"i": "int32_t", "b": "uint8_t"}) }}
 
 {% include "mmv/g16" %}
 // S [i][q] = bf16((1 + 2 sc) d) of the compacted rows from their scale words (scw [q]: nibble i = sc of group i) and d (dc
@@ -69,9 +71,9 @@ __attribute__((noinline)) void {{ p }}_sbg(const uint8_t *__restrict b, uint8_t 
 
 // One unit's C slots (B + 24 k + 20 of tile t: slot k < R row k's scale bytes, slot R + s rows 2 s, 2 s + 1's d) straight
 // to the compacted rows' scale words (scw [q], q = R t + k) and d (dc [q] bf16), rows past the tiles d = 0; then S
-__attribute__((noinline)) void {{ p }}_sbp(const uint8_t *__restrict b, uint8_t *__restrict ws, bfloat16 *__restrict dc)
+__attribute__((noinline)) void {{ p }}_sbp(const uint8_t *__restrict b, {{ p }}_gw *__restrict ws, bfloat16 *__restrict dc)
 {
-    int32_t *__restrict scw = (int32_t *)(ws + {{ WU }});
+    int32_t *__restrict scw = ws->w.i;
     int32_t *__restrict dw = (int32_t *)dc;
 {% if R * tiles < n %}
     for (int c = {{ (R * tiles) // 32 * 32 }}; c < {{ n }}; c += 32)
@@ -88,15 +90,15 @@ __attribute__((noinline)) void {{ p }}_sbp(const uint8_t *__restrict b, uint8_t 
 {% endif %}
 {% endfor %}
 {% endfor %}
-    {{ p }}_sbs((const uint8_t *)scw, dc, (bfloat16 *)ws);
+    {{ p }}_sbs(ws->w.b, dc, ws->s);
 }
 
-void {{ p }}_sb(const uint8_t *__restrict b, bfloat16 *__restrict ws, bfloat16 *__restrict hb, int32_t sb)
+void {{ p }}_sb(const uint8_t *__restrict b, {{ p }}_gw *__restrict ws, bfloat16 *__restrict hb, int32_t sb)
 {
 {% if "hdr" in ablate %}
     return;
 {% endif %}
-    {{ p }}_sbp(b, (uint8_t *)ws, hb);
+    {{ p }}_sbp(b, ws, hb);
 }
 
 // k-tile kt's 8 index lists (ks = 4 i' + 2 h + l': record 8 kt + ks, tile t's 40 bytes [r][2] at its start) of the compacted
@@ -159,10 +161,10 @@ __attribute__((noinline)) void {{ p }}_preph(const uint8_t *__restrict b, uint8_
     }
 }
 
-__attribute__((noinline)) void {{ p }}_prep(const uint8_t *__restrict b, uint8_t *__restrict ws, int kt)
+__attribute__((noinline)) void {{ p }}_prep(const uint8_t *__restrict b, {{ p }}_gw *__restrict ws, int kt)
 {
-    {{ p }}_prepl(b + 384 * kt, ws + {{ WL }});
-    {{ p }}_preph(b + 384 * kt, ws + {{ WL + 8 * LS }});
+    {{ p }}_prepl(b + 384 * kt, ws->l);
+    {{ p }}_preph(b + 384 * kt, ws->h);
 }
 
 // a panel's codes 64 +- g (a: its 16 entries' addresses, m: its signs): 4 gathers of the nibble grid, unpacked, 64 - g
@@ -213,7 +215,7 @@ __attribute__((noinline)) void {{ p }}_iq3s(const uint8_t *__restrict u, const b
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const uint8_t __aie_dm_resource_a *__restrict pu = al::bank<aie_dm_resource::a>(u);
-    const bfloat16 __aie_dm_resource_b *__restrict ps = (const bfloat16 __aie_dm_resource_b *)S;
+    const bfloat16 __aie_dm_resource_b *__restrict ps = al::bank<aie_dm_resource::b>(S);
     al::BOut<aie_dm_resource::c> out(stage);
     const aie::vector<uint16, 32> k43 = aie::broadcast<uint16, 32>(0x4300);
     const aie::vector<bfloat16, 64> k192 = aie::broadcast<bfloat16, 64>(-192.0f);
@@ -235,7 +237,7 @@ __attribute__((noinline)) void {{ p }}_iq3s(const uint8_t *__restrict u, const b
 
 // k-tile kt -> {{ n_mac }} x 64 bfp16 panels (rows {{ n_mac }} half ..) in the MAC pop order [16-row block][k-step ks][8-row
 // half]: on its first call the k-tile's lists (_prep), the codes (_iq3sg), then the panels (_iq3s)
-void {{ p }}_dq(const uint8_t *__restrict b, bfloat16 *__restrict ws, al::panel *__restrict stage,
+void {{ p }}_dq(const uint8_t *__restrict b, {{ p }}_gw *__restrict ws, al::panel *__restrict stage,
                 int32_t sb, int32_t kt{{ half_arg }}, uint8_t *__restrict wc, const uint32_t *__restrict tab_ab,
                 const uint32_t *__restrict tab_cd)
 {
@@ -247,18 +249,17 @@ void {{ p }}_dq(const uint8_t *__restrict b, bfloat16 *__restrict ws, al::panel 
 {% endif %}
 {% if halves > 1 %}
     if (half == 0) {
-        {{ p }}_prep(b, (uint8_t *)ws, kt);
-        {{ p }}_sbg(b, (uint8_t *)ws + {{ 16 * n }}, kt);
+        {{ p }}_prep(b, ws, kt);
+        {{ p }}_sbg(b, ws->m, kt);
     }
     const int r0 = {{ n_mac }} * half;  // (the half's first row)
 {% else %}
-    {{ p }}_prep(b, (uint8_t *)ws, kt);
-    {{ p }}_sbg(b, (uint8_t *)ws + {{ 16 * n }}, kt);
+    {{ p }}_prep(b, ws, kt);
+    {{ p }}_sbg(b, ws->m, kt);
     const int r0 = 0;
 {% endif %}
-    uint8_t *wsb = (uint8_t *)ws;
-    {{ p }}_iq3sg(wsb + {{ WL }} + 2 * r0, wsb + {{ WL + 8 * LS }} + 2 * r0, wsb + {{ 16 * n }} + r0, tab_ab, tab_cd, wc);
-    {{ p }}_iq3s(wc, ws + {{ 2 * n }} * kt + r0, stage);
+    {{ p }}_iq3sg(ws->l + 2 * r0, ws->h + 2 * r0, ws->m + r0, tab_ab, tab_cd, wc);
+    {{ p }}_iq3s(wc, ws->s + {{ 2 * n }} * kt + r0, stage);
 {% if "ev_dq" in ablate %}
     event1();
 {% endif %}

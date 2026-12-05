@@ -141,8 +141,8 @@ class Iq3Slot(Slot):
     def qd_template_vars(self, op: object) -> dict[str, object]:
         U, I, S, _ = self.unit(op.R)
         ws = self._ws(op)
-        return {"UP": op.unit_pitch, "U3": U, "I3": I, "S3": S, "LS": self.list_bytes(op.n), "WU": ws["WU"],
-                "WL": ws["WL"], **unit_windows(op.R, op.tiles)}
+        return {"UP": op.unit_pitch, "U3": U, "I3": I, "S3": S, "LS": self.list_bytes(op.n), **ws,
+                **unit_windows(op.R, op.tiles)}
 
     def mmv_slots(self, fmt: str) -> tuple[int, ...]:
         return (4, 8)

@@ -6,9 +6,10 @@
 // k-tile: _prep, the k-tile's 8 index lists compacted) the panels' codes (_iq3g: per panel the 4 gathers of the grid,
 // the signs as 64 +- g by vaddsub), then the panels (_iq3s: w = S (192 +- g) - 192 S exact in fp32, rounded once
 // into bfp16).
-// Scratch (ws, bytes): S [i 8][{{ n }}] bf16 | signs [i 8][{{ n // 16 }}][64] | at {{ WU }} codes [{{ n_mac // 16 }} blocks][ks
-// 8][rh 2][64] (_sb: the sign / scale words) | at {{ WL }} lists [ks 8][{{ LS }} B: {{ n }} x 2, whole 64-byte lines (aligned
-// stores)]; hb: d [{{ n }}] bf16
+// The scratch (ws): S s [i 8][{{ n }}], the signs m [i 8][{{ n // 16 }}][64], the codes u [{{ n_mac // 16 }} blocks][ks 8][rh 2][64]
+// (_sb: the sign / scale words), the lists l [ks 8][{{ LS }} B: {{ n }} x 2, whole 64-byte lines (aligned stores)]; hb: d
+// [{{ n }}] bf16
+{{ region_struct(p ~ "_gw", {"s": 0, "m": 16 * n, "u": WU, "l": WL, "size": size}, s="bfloat16") }}
 {% include "artlite/formats/iq3.signs.cc.jinja" %}
 
 {# Compaction (MMUL row q: tile q / R's row q % R): tile t's rows of e bytes each from src + t UP; the window of rows
@@ -91,7 +92,7 @@ __attribute__((noinline)) void {{ p }}_sbs(const uint8_t *__restrict pw, uint8_t
 }
 
 // One unit's d, signs and scales of the compacted rows (par: the unit's parity: its parts' offsets)
-__attribute__((noinline)) void {{ p }}_sbp(const uint8_t *__restrict b, uint8_t *__restrict ws, bfloat16 *__restrict dc,
+__attribute__((noinline)) void {{ p }}_sbp(const uint8_t *__restrict b, {{ p }}_gw *__restrict ws, bfloat16 *__restrict dc,
                                            int par)
 {
     {
@@ -102,24 +103,24 @@ __attribute__((noinline)) void {{ p }}_sbp(const uint8_t *__restrict b, uint8_t 
 {{ rows("dc + %d" % c, 2, c, [32, n - c] | min, zero=True) }}
 {% endfor %}
     }
-    {{ p }}_sbw(b + (par ? {{ U3 - I3 - S3 }} : {{ I3 }}), ws + {{ WU }});  // (the words in the codes' place)
-    {{ p }}_sbs(ws + {{ WU }}, ws + {{ 16 * n }}, (bfloat16 *)ws, dc);
+    {{ p }}_sbw(b + (par ? {{ U3 - I3 - S3 }} : {{ I3 }}), ws->u);  // (the words in the codes' place)
+    {{ p }}_sbs(ws->u, ws->m, ws->s, dc);
 }
 
-void {{ p }}_sb(const uint8_t *__restrict b, bfloat16 *__restrict ws, bfloat16 *__restrict hb, int32_t sb)
+void {{ p }}_sb(const uint8_t *__restrict b, {{ p }}_gw *__restrict ws, bfloat16 *__restrict hb, int32_t sb)
 {
 {% if "hdr" in ablate %}
     return;
 {% endif %}
-    {{ p }}_sbp(b, (uint8_t *)ws, hb, sb & 1);
+    {{ p }}_sbp(b, ws, hb, sb & 1);
 }
 
 // k-tile kt's 8 index lists (ks = 4 i' + 2 h + l': tile t's 48 bytes [r 24][2] at 384 kt + 48 ks of its indices) of
 // the compacted rows
-__attribute__((noinline)) void {{ p }}_prep(const uint8_t *__restrict b, uint8_t *__restrict ws, int kt, int par)
+__attribute__((noinline)) void {{ p }}_prep(const uint8_t *__restrict b, {{ p }}_gw *__restrict ws, int kt, int par)
 {
     const uint8_t *bi = b + (par ? {{ U3 - I3 }} : 0) + 384 * kt;
-    uint8_t *__restrict pl = ws + {{ WL }};
+    uint8_t *__restrict pl = ws->l;
 {{ starts("bi", 2, ind="    ", decl="uintptr_t") }}
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int ks = 0; ks < 8; ks++) {
@@ -181,7 +182,7 @@ __attribute__((noinline)) void {{ p }}_iq3s(const uint8_t *__restrict u, const b
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const uint8_t __aie_dm_resource_a *__restrict pu = al::bank<aie_dm_resource::a>(u);
-    const bfloat16 __aie_dm_resource_b *__restrict ps = (const bfloat16 __aie_dm_resource_b *)S;
+    const bfloat16 __aie_dm_resource_b *__restrict ps = al::bank<aie_dm_resource::b>(S);
     al::BOut<aie_dm_resource::c> out(stage);
     const aie::vector<uint16, 32> k43 = aie::broadcast<uint16, 32>(0x4300);
     const aie::vector<bfloat16, 64> k192 = aie::broadcast<bfloat16, 64>(-192.0f);
@@ -203,7 +204,7 @@ __attribute__((noinline)) void {{ p }}_iq3s(const uint8_t *__restrict u, const b
 
 // k-tile kt -> {{ n_mac }} x 64 bfp16 panels (rows {{ n_mac }} half ..) in the MAC pop order [16-row block][k-step ks][8-row
 // half]: on its first call the k-tile's index lists (_prep), the codes (_iq3g), then the panels (_iq3s)
-void {{ p }}_dq(const uint8_t *__restrict b, bfloat16 *__restrict ws, al::panel *__restrict stage,
+void {{ p }}_dq(const uint8_t *__restrict b, {{ p }}_gw *__restrict ws, al::panel *__restrict stage,
                 int32_t sb, int32_t kt{{ half_arg }}, const uint32_t *__restrict tab_ab, const uint32_t *__restrict tab_cd)
 {
 {% if "ev_dq" in ablate or "ev_kt" in ablate %}
@@ -214,15 +215,14 @@ void {{ p }}_dq(const uint8_t *__restrict b, bfloat16 *__restrict ws, al::panel 
 {% endif %}
 {% if halves > 1 %}
     if (half == 0)
-        {{ p }}_prep(b, (uint8_t *)ws, kt, sb & 1);
+        {{ p }}_prep(b, ws, kt, sb & 1);
     const int r0 = {{ n_mac }} * half;  // (the half's first row)
 {% else %}
-    {{ p }}_prep(b, (uint8_t *)ws, kt, sb & 1);
+    {{ p }}_prep(b, ws, kt, sb & 1);
     const int r0 = 0;
 {% endif %}
-    uint8_t *wsb = (uint8_t *)ws;
-    {{ p }}_iq3g(wsb + {{ WL }} + 2 * r0, wsb + {{ 16 * n }} + {{ 8 * n }} * kt + 4 * r0, tab_ab, tab_cd, wsb + {{ WU }});
-    {{ p }}_iq3s(wsb + {{ WU }}, ws + {{ 2 * n }} * kt + r0, stage);
+    {{ p }}_iq3g(ws->l + 2 * r0, ws->m + {{ 8 * n }} * kt + 4 * r0, tab_ab, tab_cd, ws->u);
+    {{ p }}_iq3s(ws->u, ws->s + {{ 2 * n }} * kt + r0, stage);
 {% if "ev_dq" in ablate %}
     event1();
 {% endif %}

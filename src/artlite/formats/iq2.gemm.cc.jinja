@@ -7,17 +7,17 @@
 // [{{ NS }}] (s = (2 ls + 1) / 4 or 2 sc + 1); per call the panels' codes 64 +- g (_iq2g: per panel two 4x16 gathers of
 // [A | B] entries, the masks by a byte transpose, g = sel(sel(8, 25, A), 43, B), 64 - g where a sign is set), then the
 // panels (_iqs: w = S (128 + u) - 192 S = S (+- g), exact in fp32, rounded once into bfp16).
-// Scratch (ws, bytes): lists at {{ WL }} | masks at {{ WM }} | S at {{ WS }} | codes at {{ WU }} [{{ n_mac // 16 }} blocks][i'' 2]
-// [l 4][rh 2][64]
+// The scratch (ws): the lists l, the masks m, the scales S s, a call's codes u [{{ n_mac // 16 }} blocks][i'' 2][l 4][rh 2][64]
+{{ region_struct(p ~ "_gw", {"l": WL, "m": WM, "s": WS, "u": WU, "size": size}, l="uint16_t", s="bfloat16") }}
 {% include "artlite/formats/iq3.signs.cc.jinja" %}
 
 
 // The prep of k-tile kt: the index lists, the masks and the scales (module comment)
-__attribute__((noinline)) void {{ p }}_prep(const uint8_t *__restrict b, uint8_t *__restrict ws, int kt,
+__attribute__((noinline)) void {{ p }}_prep(const uint8_t *__restrict b, {{ p }}_gw *__restrict ws, int kt,
                                             const uint32_t *__restrict tab_ab, const uint32_t *__restrict tab_cd)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    uint16_t *__restrict pl = (uint16_t *)(ws + {{ WL }});
+    uint16_t *__restrict pl = ws->l;
 {% if F2 == 2 %}
     // (the table's halves in the two copies: the offsets from the lower one)
     const uintptr_t ta = (uintptr_t)tab_ab, tb = (uintptr_t)tab_cd, base = ta < tb ? ta : tb;
@@ -55,8 +55,8 @@ __attribute__((noinline)) void {{ p }}_prep(const uint8_t *__restrict b, uint8_t
         aie::store_v(pl + {{ LP }} * ks + {{ 24 * tiles }}, aie::zeros<uint16, 8>());
 {% endif %}
     // masks and scales per 16-row block
-    bfloat16 *__restrict ps = (bfloat16 *)(ws + {{ WS }});
-    uint8_t *__restrict pm = ws + {{ WM }};
+    bfloat16 *__restrict ps = ws->s;
+    uint8_t *__restrict pm = ws->m;
 {% if F2 < 2 %}
     v64bfp16ebs8 LW, LX;
     {{ p }}_iq3_panels(LW, LX);
@@ -148,13 +148,13 @@ __attribute__((noinline)) void {{ p }}_iq2g(const uint16_t *__restrict li, const
 
 {% include "artlite/formats/iq2.panels.cc.jinja" %}
 
-void {{ p }}_sb(const uint8_t *__restrict b, bfloat16 *__restrict ws, bfloat16 *__restrict hb, int32_t sb)
+void {{ p }}_sb(const uint8_t *__restrict b, {{ p }}_gw *__restrict ws, bfloat16 *__restrict hb, int32_t sb)
 {
 }
 
 // k-tile kt -> {{ n_mac }} x 64 bfp16 panels (rows {{ n_mac }} half ..) in the MAC pop order [16-row block][k-step ks][8-row
 // half]: on its first call the k-tile's prep, the codes (_iq2g), then the panels (_iqs)
-void {{ p }}_dq(const uint8_t *__restrict b, bfloat16 *__restrict ws, al::panel *__restrict stage,
+void {{ p }}_dq(const uint8_t *__restrict b, {{ p }}_gw *__restrict ws, al::panel *__restrict stage,
                 int32_t sb, int32_t kt{{ half_arg }}, const uint32_t *__restrict tab_ab, const uint32_t *__restrict tab_cd)
 {
 {% if "ev_dq" in ablate or "ev_kt" in ablate %}
@@ -165,20 +165,19 @@ void {{ p }}_dq(const uint8_t *__restrict b, bfloat16 *__restrict ws, al::panel 
 {% endif %}
 {% if halves > 1 %}
     if (half == 0)
-        {{ p }}_prep(b, (uint8_t *)ws, kt, tab_ab, tab_cd);
+        {{ p }}_prep(b, ws, kt, tab_ab, tab_cd);
     const int r0 = {{ n_mac }} * half;  // (the half's first row)
 {% else %}
-    {{ p }}_prep(b, (uint8_t *)ws, kt, tab_ab, tab_cd);
+    {{ p }}_prep(b, ws, kt, tab_ab, tab_cd);
     const int r0 = 0;
 {% endif %}
-    uint8_t *wsb = (uint8_t *)ws;
 {% if F2 == 2 %}
     const uint32_t *base = (uintptr_t)tab_ab < (uintptr_t)tab_cd ? tab_ab : tab_cd;  // (every lane at the lower copy)
-    {{ p }}_iq2g((const uint16_t *)(wsb + {{ WL }}) + r0, wsb + {{ WM }} + 8 * r0, base, base, wsb + {{ WU }});
+    {{ p }}_iq2g(ws->l + r0, ws->m + 8 * r0, base, base, ws->u);
 {% else %}
-    {{ p }}_iq2g((const uint16_t *)(wsb + {{ WL }}) + r0, wsb + {{ WM }} + 8 * r0, tab_ab, tab_cd, wsb + {{ WU }});
+    {{ p }}_iq2g(ws->l + r0, ws->m + 8 * r0, tab_ab, tab_cd, ws->u);
 {% endif %}
-    {{ p }}_iqs(wsb + {{ WU }}, (const bfloat16 *)(wsb + {{ WS }}) + r0, stage);
+    {{ p }}_iqs(ws->u, ws->s + r0, stage);
 {% if "ev_dq" in ablate %}
     event1();
 {% endif %}
