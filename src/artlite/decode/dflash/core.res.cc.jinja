@@ -1,7 +1,7 @@
 {% from "artlite/decode/protocol.macros.cc.jinja" import lper %}
 // The residual core of a DSpine drafter (``decode.dflash.core``'s docstring): RS_SQ and RS_MSG of a block of 16 rows, its
-// inputs of 16 slots a k block. Offsets in bytes: DFlashShape.conv_workspace()
-#define VW(T, off) ((T *)((uint8_t *)ws + (off)))
+// inputs of 16 slots a k block; its workspace: DFlashShape.conv_workspace()
+{{ region_struct(p ~ "_vw", v, st="int32_t", cs="float", rows="bfloat16", sq="float", m="float") }}
 
 namespace {
 
@@ -41,10 +41,10 @@ extern "C" {
 
 // A new X object: the core's (RS_MSG: its payload's constants [b | sp | vp] fp32, ``M_SKIP`` objects after it), an F_SQ
 // phase's (RS_SQ: its input objects; the sums zeroed at its first K group), or another's to skip
-__attribute__((minsize)) void {{ p }}_vbegin(const {{ p }}_xo *__restrict x, int32_t *__restrict ws)
+__attribute__((minsize)) void {{ p }}_vbegin(const {{ p }}_xo *__restrict x, {{ p }}_vw *__restrict ws)
 {
     const int32_t *__restrict m = x->m;
-    int32_t *__restrict st = VW(int32_t, {{ v.st }});
+    int32_t *__restrict st = ws->st;
     const int flags = m[{{ M_FLAGS }}];
     st[{{ V_NSKIP }}] = 0;
     st[{{ V_NOBJ }}] = 0;
@@ -55,7 +55,7 @@ __attribute__((minsize)) void {{ p }}_vbegin(const {{ p }}_xo *__restrict x, int
         st[{{ V_OP }}] = m[{{ M_CVOP }}];
         st[{{ V_I }}] = 0;
         st[{{ V_IE }}] = 0;
-        al::copy<{{ 3 * RQ }}, 16>(VW(float, {{ v.cs }}), x->f);
+        al::copy<{{ 3 * RQ }}, 16>(ws->cs, x->f);
     } else if (!(flags & {{ F_MAIN }})) {
         st[{{ V_NSKIP }}] = m[{{ M_SKIP }}];
     } else if (!(flags & {{ F_LOADR }})) {  // (its input objects: of 16 / M_SP strips)
@@ -63,7 +63,7 @@ __attribute__((minsize)) void {{ p }}_vbegin(const {{ p }}_xo *__restrict x, int
         const int n = (m[{{ M_NX }}] + (1 << lper) - 1) >> lper;
         if (flags & {{ F_SQ }}) {
             if (!(m[{{ M_WIN }}] & {{ W_IN }}))
-                al::zero<128, 16>(VW(float, {{ v.sq }}));
+                al::zero<128, 16>(ws->sq);
             st[{{ V_NOBJ }}] = n;
             st[{{ V_OP }}] = {{ RS_SQ }};
         } else {
@@ -74,15 +74,15 @@ __attribute__((minsize)) void {{ p }}_vbegin(const {{ p }}_xo *__restrict x, int
 
 // The next object after an ``RS_*`` object: an input object's [k block][slot 16][8] bf16 squared into sq by lane (RS_SQ), or
 // the gate rows [slot 16][q RQ | s RQ | v RQ] bf16 in two objects (RS_MSG)
-__attribute__((minsize)) void {{ p }}_vobj(const {{ p }}_xo *__restrict x, int32_t *__restrict ws)
+__attribute__((minsize)) void {{ p }}_vobj(const {{ p }}_xo *__restrict x, {{ p }}_vw *__restrict ws)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = VW(int32_t, {{ v.st }});
+    int32_t *__restrict st = ws->st;
     const int i = st[{{ V_I }}];
     st[{{ V_I }}] = i + 1;
     const bfloat16 *__restrict pay = x->h;
     if (st[{{ V_OP }}] == {{ RS_SQ }}) {
-        float *__restrict sq = VW(float, {{ v.sq }});
+        float *__restrict sq = ws->sq;
         aie::accum<accfloat, 64> a0(aie::load_v<64>(sq)), a1(aie::load_v<64>(sq + 64));
         AIE_LOOP_NO_UNROLL
         for (int k = 0; k < {{ XPAY // 256 }}; k++) {
@@ -94,7 +94,7 @@ __attribute__((minsize)) void {{ p }}_vobj(const {{ p }}_xo *__restrict x, int32
         aie::store_v(sq + 64, a1.template to_vector<float>());
         return;
     }
-    bfloat16 *__restrict rows = VW(bfloat16, {{ v.rows }});
+    bfloat16 *__restrict rows = ws->rows;
     if (i == 0)
         al::copy<{{ XPAY // 2 }}, 32>(rows, pay);
     else
@@ -103,15 +103,15 @@ __attribute__((minsize)) void {{ p }}_vobj(const {{ p }}_xo *__restrict x, int32
 
 // The next D object (RS_MSG): D object e of the messages, write's x [k block {{ RQ // 8 }}][slot 16][8] bf16 of the column's
 // rank dims ({{ DB // 256 }} k blocks; m computed before the first)
-void {{ p }}_vout(int32_t *__restrict ws, bfloat16 *__restrict d)
+void {{ p }}_vout({{ p }}_vw *__restrict ws, bfloat16 *__restrict d)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = VW(int32_t, {{ v.st }});
+    int32_t *__restrict st = ws->st;
     const int e = st[{{ V_IE }}];
     st[{{ V_IE }}] = e + 1;
-    float *__restrict mm = VW(float, {{ v.m }});
+    float *__restrict mm = ws->m;
     if (e == 0)
-        {{ p }}_msg(VW(const float, {{ v.cs }}), VW(const bfloat16, {{ v.rows }}), VW(const float, {{ v.sq }}), mm);
+        {{ p }}_msg(ws->cs, ws->rows, ws->sq, mm);
     AIE_LOOP_NO_UNROLL
     for (int k = 0; k < {{ DB // 256 }}; k++)
         AIE_LOOP_NO_UNROLL

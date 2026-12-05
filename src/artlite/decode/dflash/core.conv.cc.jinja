@@ -1,7 +1,7 @@
 {% from "artlite/decode/protocol.macros.cc.jinja" import lper %}
 
-// The conv core (``decode.dflash.core``'s docstring). Offsets in bytes: DFlashShape.conv_workspace()
-#define VW(T, off) ((T *)((uint8_t *)ws + (off)))
+// The conv core (``decode.dflash.core``'s docstring); its workspace: DFlashShape.conv_workspace()
+{{ region_struct(p ~ "_vw", v, st="int32_t", res="float", cs="bfloat16", dyn="bfloat16", ir="float") }}
 
 namespace {
 
@@ -28,10 +28,10 @@ namespace {
 extern "C" {
 
 // A new X object: the core's (``CV_*``: its payload's constants, ``M_SKIP`` objects after it), or another's to skip
-__attribute__((minsize)) void {{ p }}_vbegin(const {{ p }}_xo *__restrict x, int32_t *__restrict ws)
+__attribute__((minsize)) void {{ p }}_vbegin(const {{ p }}_xo *__restrict x, {{ p }}_vw *__restrict ws)
 {
     const int32_t *__restrict m = x->m;
-    int32_t *__restrict st = VW(int32_t, {{ v.st }});
+    int32_t *__restrict st = ws->st;
     const int flags = m[{{ M_FLAGS }}];
     st[{{ V_NSKIP }}] = 0;
     st[{{ V_NOBJ }}] = 0;
@@ -42,7 +42,7 @@ __attribute__((minsize)) void {{ p }}_vbegin(const {{ p }}_xo *__restrict x, int
         st[{{ V_OP }}] = m[{{ M_CVOP }}];
         st[{{ V_I }}] = 0;
         st[{{ V_IE }}] = 0;
-        al::copy<{{ 3 * H8 }}, 32>(VW(bfloat16, {{ v.cs }}), x->h);
+        al::copy<{{ 3 * H8 }}, 32>(ws->cs, x->h);
     } else if (!(flags & {{ F_MAIN }})) {
         st[{{ V_NSKIP }}] = m[{{ M_SKIP }}];
     } else if (!(flags & {{ F_LOADR }})) {  // (its input objects: of 8 / M_SP strips)
@@ -52,26 +52,26 @@ __attribute__((minsize)) void {{ p }}_vbegin(const {{ p }}_xo *__restrict x, int
 }
 
 // The next object after a ``CV_*`` object
-__attribute__((minsize)) void {{ p }}_vobj(const {{ p }}_xo *__restrict x, int32_t *__restrict ws)
+__attribute__((minsize)) void {{ p }}_vobj(const {{ p }}_xo *__restrict x, {{ p }}_vw *__restrict ws)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = VW(int32_t, {{ v.st }});
+    int32_t *__restrict st = ws->st;
     const int op = st[{{ V_OP }}], i = st[{{ V_I }}];
     st[{{ V_I }}] = i + 1;
     const bfloat16 *__restrict pay = x->h;
     if (op == {{ CV_IN }}) {
-        al::copy<{{ 8 * DYN_ROWS }}, 32>(VW(bfloat16, {{ v.dyn }}), pay);
+        al::copy<{{ 8 * DYN_ROWS }}, 32>(ws->dyn, pay);
         return;
     }
-    float *__restrict r = VW(float, {{ v.res }});
+    float *__restrict r = ws->res;
     if (op == {{ CV_LOAD }}) {
         al::copy<{{ XPAY // 4 }}, 16>(r + 1024 * i, x->f);
         return;
     }
     r += 2048 * i;
     // (y's next 32 k blocks, 16 in the last object: conv-out into res)
-    const bfloat16 *__restrict b = VW(bfloat16, {{ v.cs }}) + 32 * 8 * i;
-    const bfloat16 *__restrict dyn = VW(bfloat16, {{ v.dyn }});
+    const bfloat16 *__restrict b = ws->cs + 32 * 8 * i;
+    const bfloat16 *__restrict dyn = ws->dyn;
     const int k0 = 32 * i, n = i == {{ XK // 32 }} ? {{ XK % 32 }} : 32;
     AIE_LOOP_NO_UNROLL
     for (int k = 0; k < n; k++) {
@@ -86,22 +86,22 @@ __attribute__((minsize)) void {{ p }}_vobj(const {{ p }}_xo *__restrict x, int32
 }
 
 // The next D object (16 k blocks of x): conv-in of the phase, or res
-void {{ p }}_vout(int32_t *__restrict ws, bfloat16 *__restrict d, const float *__restrict sq)
+void {{ p }}_vout({{ p }}_vw *__restrict ws, bfloat16 *__restrict d, const float *__restrict sq)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = VW(int32_t, {{ v.st }});
+    int32_t *__restrict st = ws->st;
     const int e = st[{{ V_IE }}];
     st[{{ V_IE }}] = e + 1;
-    const float *__restrict r = VW(float, {{ v.res }}) + 64 * 16 * e;
+    const float *__restrict r = ws->res + 64 * 16 * e;
     if (st[{{ V_OP }}] != {{ CV_IN }}) {
         AIE_LOOP_NO_UNROLL
         for (int k = 0; k < 16; k++)
             aie::store_v(d + 64 * k, aie::accum<accfloat, 64>(aie::load_v<64>(r + 64 * k)).template to_vector<bfloat16>());
         return;
     }
-    const bfloat16 *__restrict cs = VW(bfloat16, {{ v.cs }}) + 8 * 16 * e;
-    const bfloat16 *__restrict dyn = VW(bfloat16, {{ v.dyn }});
-    float *__restrict ir = VW(float, {{ v.ir }});
+    const bfloat16 *__restrict cs = ws->cs + 8 * 16 * e;
+    const bfloat16 *__restrict dyn = ws->dyn;
+    float *__restrict ir = ws->ir;
     if (!e) {  // (the slots' 1 / rms, from the helper's sums of squares, as bf16 hi | lo per lane)
         const aie::vector<float, 8> ss = al::group8<false>(aie::load_v<64>(sq));
         aie::store_v(ir, al::bcast8(al::inv_rms<{{ H }}, 8>(ss.template grow<16>(), {{ eps }}f).template extract<8>(0)));
