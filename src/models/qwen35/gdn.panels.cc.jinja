@@ -59,9 +59,9 @@ __attribute__((noinline)) void {{ p }}_p2(const float *__restrict sp, float *__r
 }
 
 // 4 KB
-__attribute__((noinline)) void {{ p }}_cp4k(int32_t *__restrict dst, const int32_t *__restrict src)
+__attribute__((noinline)) void {{ p }}_cp4k(void *__restrict dst, const void *__restrict src)
 {
-    al::copy<1024, 16>(dst, src);
+    al::copy<1024, 16>(static_cast<int32_t *>(dst), static_cast<const int32_t *>(src));
 }
 
 // k . q of a token's k head (k, q: [hi | lo] x 128)

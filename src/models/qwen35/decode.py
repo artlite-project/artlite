@@ -253,7 +253,7 @@ class QwenDecodeOperator(Attn256DecodeOperator):
         kit = self._chunkwise_kit(s)
         x_ty, i_g, kx, kd, gws_ty = s.x_ty, kit.i_g, kit.kx, kit.kd, kit.gws_ty
         assert self.GWS8_AT + kit.gw["size"] <= GD.HS8_AT and GD.HS8_AT + self.hs_bytes <= GD.SILU_TAB[1] - 0x70000, kit.gw
-        assert GD.HB_R + 5 * 2 * GD.D <= self.hs_bytes
+        assert GD.HB["size"] <= self.hs_bytes
         ks = [kx("gbegin"), kx("gw"), kx("gconv"), kx("gk"), kx("gvr"), Kernel(f"{p}_gwait", "kernel.o", [gws_ty]),
               Kernel(f"{p}_gpanel", "kernel.o", [x_ty, gws_ty, kit.d_ty]), kx("gpanel0"), kd("ghq"), kd("ghv"), kd("ghv2"),
               kd("gout")]

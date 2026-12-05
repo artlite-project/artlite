@@ -145,6 +145,7 @@ GWS_AT = REGION  # (chunkwise) the GDN workspace's local address (pinned: region
 # and a SiLU table copy)
 HS8_AT = 0xD1C0
 HB_V, HB_K, HB_Q, HB_R = 0, 4096, 4096 + 16 * 2 * PANEL_BYTES, 4096 + 32 * 2 * PANEL_BYTES
+HB = {"v": HB_V, "k": HB_K, "q": HB_Q, "r": HB_R, "size": HB_R + 5 * 2 * D}  # (``{p}_gbr``)
 # (8 slots) a column's objects of a GDN layer: payload slots of XPAY bytes (each object's metadata the 256 bytes before
 # its payload): the header (H_SLOT), per k head kh its group [q A, q B, k A, k B, K] (from KH_SLOT + KH_SPAN kh), per v
 # head h its group [A, B, R] (from V_SLOT + V_SPAN h); the header's payload: the slots' ab at H_AB (a gdn_in object
@@ -160,6 +161,10 @@ KH_SPAN4, V_SLOT4, V_SPAN4, P_D, P_PRM = 3, 6, 2, 1792, 2560
 
 
 _SRC = templating.load("models/qwen35/gdn.cc.jinja")
+# (the workspace views of the core of 4 slots (``region_struct``): ``Gdn4.workspace``'s regions)
+GDN4_TYPES = {"st": "int32_t", "prm": "float", "msg": {"h": "bfloat16", "f": "float"}, "kq": {"h": "bfloat16", "w": "int32_t"},
+              "gt": "float", "v": "float", "o": "float", "dl": {"w": "int32_t", "f": "float"},
+              "kold": {"w": "int32_t", "h": "bfloat16"}, "dold": "float", "y": {"f": "float", "h": "bfloat16"}, "uw": "float"}
 
 
 # The chunkwise cores (module docstring "Chunkwise"): their pieces in order, one template (the first one's {% set %} names
@@ -171,6 +176,13 @@ def _chunkwise(entry: str, out: str) -> Template:
 
 _SRC8 = _chunkwise("entry8", "out8")
 _SRC4 = _chunkwise("entry4", "out4")
+# (the chunkwise cores' workspace views (``region_struct``): ``Gdn4Chunk.workspace``'s regions and ``Gdn8``'s; er:
+# ``{p}_ger``)
+CHUNK_TYPES = {"st": "int32_t", "prm": "float", "msg": {"h": "bfloat16", "f": "float"}, "dn": "float", "kq": "al::panel",
+               "qp": "al::panel", "k2": "al::panel", "kt": "al::panel", "gg": "float", "vt": "float", "o": "float",
+               "u": "float", "cc": {"f": "float", "h": "bfloat16"}, "uf": "float", "dc": "bfloat16",
+               "xy": {"f": "float", "pan": "al::panel"}, "cw": "bfloat16", "zb": "bfloat16", "kh": "bfloat16",
+               "hb": "bfloat16", "vh": "bfloat16", "zr": "bfloat16"}
 
 
 class GdnShape(GdnDims):
@@ -222,7 +234,7 @@ class Gdn4(GdnShape):
 
     def render(self, p: str) -> str:
         return _SRC.render(p=p, g=Attr(self.workspace()), gm=MATH, sigmoid=False, CH=self.ch, HC=self.hc, D=D, n_msg=self.n_msg,
-                           MSGP=self.msgp, C_LEN=self.c_len, META=self.meta, XPAY=self.xpay, D_BYTES=D_BYTES,
+                           gtypes=GDN4_TYPES, MSGP=self.msgp, C_LEN=self.c_len, META=self.meta, XPAY=self.xpay, D_BYTES=D_BYTES,
                            PANEL=PANEL, SMAX=SLOTS, HIST=HIST, eps=repr(self.eps), parts=self.parts,
                            rs=bf16_hilo(1 / math.sqrt(D)), **consts())
 
@@ -282,6 +294,7 @@ class Gdn4Chunk(GdnShape):
     def render(self, p: str) -> str:
         strict, lower = mask64(lambda t, j: j < t), mask64(lambda t, j: j <= t)
         return _SRC4.render(p=p, g=Attr(self.workspace()), gm=MATH, HC=self.hc, CH=self.ch, D=D, C_LEN=self.c_len, META=self.meta,
+                            gtypes=CHUNK_TYPES,
                             MSGP=self.msgp, n_msg=self.n_msg, SMAX=self.slots, eps=repr(self.eps), rs=bf16_hilo(1 / math.sqrt(D)),
                             PAN=PANEL_BYTES, P_D=P_D, P_PRM=P_PRM, strict=f"{strict:016X}", lower=f"{lower:016X}", TAB=SILU_TAB,
                             parts=self.parts, **consts())
@@ -347,9 +360,10 @@ class Gdn8(GdnShape):
     def render(self, p: str, xslots: int = 8) -> str:
         """xslots: the main cores' slots (a design of 16 runs this core per part of 8: the input objects it skips)."""
         strict, lower = mask64(lambda t, j: j < t), mask64(lambda t, j: j <= t)
-        return _SRC8.render(p=p, g=Attr(self.workspace()), gm=MATH, HC=self.hc, D=D, C_LEN=self.c_len, META=self.meta,
+        return _SRC8.render(p=p, g=Attr(self.workspace()), gtypes=CHUNK_TYPES, gm=MATH, HC=self.hc, D=D, C_LEN=self.c_len,
+                            META=self.meta,
                             SMAX=self.slots, XS=xslots, eps=repr(self.eps), rs=bf16_hilo(1 / math.sqrt(D)),
-                            H_AB=H_AB, H_PRM=H_PRM, H_DN=H_DN, HS_OFF=HS8_AT - GWS_AT, HB_V=HB_V, HB_K=HB_K, HB_Q=HB_Q, HB_R=HB_R,
+                            H_AB=H_AB, H_PRM=H_PRM, H_DN=H_DN, HS_OFF=HS8_AT - GWS_AT, HB=HB,
                             PAN=PANEL_BYTES, strict=f"{strict:016X}", lower=f"{lower:016X}", L_HRDY=L_HRDY, L_HDONE=L_HDONE,
                             TAB=SILU_TAB, **consts())
 
