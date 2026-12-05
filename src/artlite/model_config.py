@@ -258,7 +258,7 @@ def qwen_mtp_of(model: str, quant: str = "") -> str | None:
 def _drafter_of(model: str, kind: str) -> str | None:
     """The Q4_K_M file of a repository ``<model's repository>-<kind>-GGUF`` (``kind`` a regular expression) of any
     organization, or None; a checkpoint directory's (a PARO one, ``<base>-PARO[-<variant>]``): its base model's."""
-    d = os.path.abspath(model) if os.path.isdir(model) else os.path.dirname(os.path.abspath(model))
+    d = os.path.dirname(os.path.abspath(model)) if model.endswith(".gguf") else os.path.abspath(model)
     root, repo = os.path.dirname(os.path.dirname(d)), os.path.basename(d).removesuffix("-GGUF")
     repo = re.sub(r"-PARO(-[\w.]+)?$", "", repo)
     for org in sorted(os.listdir(root)):
