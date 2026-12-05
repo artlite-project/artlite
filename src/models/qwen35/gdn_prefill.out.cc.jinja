@@ -1,4 +1,12 @@
 
+// A core's workspace: ssm_norm (fp32), y ([8][256] fp32), silu(z) ([8][256] bf16), the rows' 1 / rms ([16][hi 32 | lo
+// 32] bf16), ssm_norm as bf16 ([{{ D // 32 }}][hi 32 | lo 32])
+struct {{ p }}_ws {
+    float nw[{{ D }}], y[{{ 8 * 256 }}];
+    bfloat16 zs[{{ 8 * 256 }}], ivt[1024], nwt[{{ 2 * D }}];
+};
+static_assert(sizeof({{ p }}_ws) == {{ 4 * (2 * D + 3584) }});
+
 namespace {
 {% set silu = km.act(km.SILU) %}
 {{ silu.src }}
@@ -7,9 +15,9 @@ namespace {
 extern "C" {
 
 // The first object: ssm_norm (128 fp32)
-void {{ p }}_norm(const bfloat16 *__restrict a, float *__restrict ws)
+void {{ p }}_norm(const float *__restrict a, {{ p }}_ws *__restrict ws)
 {
-    al::copy<{{ D }}, 32>(ws, (const float *)a);
+    al::copy<{{ D }}, 32>(ws->nw, a);
 }
 
 // 1 / rms of the 16 (token, head) rows of o -> ivt [16][hi 32 | lo 32] (bf16)
@@ -39,10 +47,10 @@ void {{ p }}_norm(const bfloat16 *__restrict a, float *__restrict ws)
                                                   const bfloat16 *__restrict ivt_, const bfloat16 *__restrict nwt_,
                                                   float *__restrict y)
 {
-    const bfloat16 __aie_dm_resource_a *__restrict po = (const bfloat16 __aie_dm_resource_a *)o_;
-    const bfloat16 __aie_dm_resource_b *__restrict ps = (const bfloat16 __aie_dm_resource_b *)zs_;
-    const bfloat16 __aie_dm_resource_c *__restrict piv = (const bfloat16 __aie_dm_resource_c *)ivt_;
-    const bfloat16 __aie_dm_resource_d *__restrict pn = (const bfloat16 __aie_dm_resource_d *)nwt_;
+    const bfloat16 __aie_dm_resource_a *__restrict po = al::bank<aie_dm_resource::a>(o_);
+    const bfloat16 __aie_dm_resource_b *__restrict ps = al::bank<aie_dm_resource::b>(zs_);
+    const bfloat16 __aie_dm_resource_c *__restrict piv = al::bank<aie_dm_resource::c>(ivt_);
+    const bfloat16 __aie_dm_resource_d *__restrict pn = al::bank<aie_dm_resource::d>(nwt_);
     float *__restrict py = y;
     dims_2d_t div = dims_2d_from_steps({{ D // 32 }}, 0, 64);  // (a row's 1 / rms for its blocks)
     dims_2d_t dnw = dims_2d_from_steps({{ D // 32 }}, 64, 0);  // (the weight's blocks, again per row)
@@ -69,16 +77,16 @@ void {{ p }}_norm(const bfloat16 *__restrict a, float *__restrict ws)
 // 8 tokens of a pair of v heads: u = [o | z] ([8][2 x 128] each) -> rms(o) ssm_norm silu(z) as 32 bfp16 panels (8
 // tokens x 8 dims) (4565 cycles: the rows' 1 / rms first, then one pipelined loop, II 14 per 32; per-row loops,
 // unpipelined: 7713)
-void {{ p }}_pair(const bfloat16 *__restrict u, float *__restrict ws, bfloat16 *__restrict out)
+void {{ p }}_pair(const bfloat16 *__restrict u, {{ p }}_ws *__restrict ws, al::panel *__restrict out)
 {
     const bfloat16 *__restrict o = u;
     const bfloat16 *__restrict z = u + {{ OBJ }};
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const float *__restrict nw = ws;
-    float *__restrict y = ws + {{ D }};  // [8][256]
-    bfloat16 *__restrict zs = (bfloat16 *)(ws + {{ D + 8 * 256 }});  // silu(z) [8][256]
-    bfloat16 *__restrict ivt = (bfloat16 *)(ws + {{ D + 8 * 256 + 4 * 256 }});  // [16][hi 32 | lo 32]
-    bfloat16 *__restrict nwt = ivt + 1024;  // [{{ D // 32 }}][hi 32 | lo 32]
+    const float *__restrict nw = ws->nw;
+    float *__restrict y = ws->y;
+    bfloat16 *__restrict zs = ws->zs;
+    bfloat16 *__restrict ivt = ws->ivt;
+    bfloat16 *__restrict nwt = ws->nwt;
     {{ silu }}<{{ OBJ }}>(z, zs);
     for (int i = 0; i < {{ D // 32 }}; i++) {
         const aie::vector<float, 32> w = aie::load_v<32>(nw + 32 * i);
@@ -89,7 +97,7 @@ void {{ p }}_pair(const bfloat16 *__restrict u, float *__restrict ws, bfloat16 *
     }
     {{ p }}_rms16(o, ivt);
     {{ p }}_rmsw(o, zs, ivt, nwt, y);
-    al::BOut<> pb((bfp16ebs8 *)out);
+    al::BOut<> pb(out);
     AIE_LOOP_NO_UNROLL
     for (int kb = 0; kb < 32; kb++) {
         const float *__restrict py = y + 8 * kb;

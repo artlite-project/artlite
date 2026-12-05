@@ -222,7 +222,8 @@ cycles per element.
 ## Block float (bfp16ebs8)
 
 - **Layout**: 8 values share one 8-bit exponent (9 bytes per block). `sizeof(bfp16ebs8)` is 9; `sizeof(uint4)` is 1.
-  Never do pointer arithmetic on `bfp16ebs8 *` or `uint4 *`; offset a `uint8_t *` and cast when constructing the stream.
+  Never do pointer arithmetic on `bfp16ebs8 *` or `uint4 *`. A buffer of panels is an `al::panel` array (72 bytes
+  each: `p + n` is panel n after p), and the panel streams (`al::BIn`, `al::BInR`, `al::BOut`) take panel pointers.
 - **Loads**: 576-bit blocks load only via FIFO pops (`vlda / vldb.pop.576`). Each input stream occupies one of the 2
   `lf` registers, so at most two input streams can be live at once.
 - **Fills and seeks**: `aie_api`'s stream refills once every 8 pops, anchored at pop 0. Calling `seek(p)` with

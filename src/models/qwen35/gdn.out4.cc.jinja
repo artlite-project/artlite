@@ -7,7 +7,7 @@ void {{ p }}_ghq(int32_t *__restrict ws, bfloat16 *__restrict d)
 // The k head's K object: its k block's history (the base rows, then the block's lanes')
 void {{ p }}_ghk(int32_t *__restrict ws, bfloat16 *__restrict d)
 {
-    {{ p }}_cp4k(d, GW(uint8_t, {{ g.kh }}));
+    {{ p }}_cp4k(d, GW(bfloat16, {{ g.kh }}));
 }
 
 // The v head's gated outputs rms(o) ssm_norm silu(z) of the step's lanes (t0 + r) & 7, r < 4 -> d ([k block 16][slot 4][8]

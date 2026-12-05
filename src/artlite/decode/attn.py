@@ -196,7 +196,7 @@ class AttnJob(Protocol):
     @property
     def need(self) -> int: ...
 
-    def render(self, p: str, *, base: int, st: int, X: str, consts: dict[str, int]) -> str: ...
+    def render(self, p: str, *, X: str, consts: dict[str, int]) -> str: ...
 
     def begin_src(self, p: str) -> str: ...
 
@@ -325,14 +325,14 @@ class Attn:
         conv = self.conv
         pg = self.pages
         X = "_x" if pg is not None else ""
-        src = "" if conv is None else conv.render(p, base=ws["y"], st=ws["st"], X=X, consts=STATE.consts() | {"A_WORDS": A_WORDS})
+        conv_src = "" if conv is None else conv.render(p, X=X, consts=STATE.consts() | {"A_WORDS": A_WORDS})
 
         def by(var: str, vals: dict[int, object], key: object = lambda hd: hd) -> str:  # (a value per head dim)
             if len(hds) == 1:
                 return str(vals[hds[0]])
             return f"{var} == {key(hds[0])} ? {vals[hds[0]]} : {vals[hds[1]]}"
 
-        return src + _SRC.render(p=p, a=Attr(ws), eps=repr(self.eps), SMAX=SLOTS, ROT=self.rot, HDS=hds,
+        return _SRC.render(p=p, a=Attr(ws), eps=repr(self.eps), SMAX=SLOTS, ROT=self.rot, HDS=hds,
                            WINS=WINS, KPER=self.kper, RG=self.rg, RG_MAX=max(self.rg.values()), D_LEN=self.d_len,
                            D_SHIFT=int(math.log2(2 * self.d_len)), WIN=WINS.get(win, 0), Y_FLOATS=self.y_floats(),
                            KB_SLOT=self.kb_slot, KP=self.kp, DB=nd_min, ND_MIN=nd_min, ONE_HD=len(hds) == 1,
@@ -343,7 +343,7 @@ class Attn:
                            QCOPY=self.heads * max(hds), GATE=self.gate, GOFF=self.goff if self.gate else 0,
                            GPER=self.heads // self.chain,
                            K0=f"hd == {hds[0]}" if len(hds) == 2 else f"st[{A_KIND}] == 0",
-                           CONV=conv is not None, CONV_FLAG=conv.flag if conv else 0, X=X, PAGED=pg is not None, PG=pg,
+                           CONV=conv is not None, CONV_SRC=conv_src, CONV_FLAG=conv.flag if conv else 0, X=X, PAGED=pg is not None, PG=pg,
                            PAGER=paging.source(p, wake=pg.wake, request=True) if pg is not None else "",
                            CONV_BEGIN=conv.begin_src(p) if conv else "", CONV_TOK=conv.token_src(A_WORDS) if conv else "",
                            NH_POW2=self.heads in (1, 2, 4, 8),

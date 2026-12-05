@@ -1,6 +1,6 @@
 
 // The prep cores' workspace (bytes): k_norm fp32, row (HD fp32), stage [db][row 8][8] fp32, kf: the first record's panels
-#define PW(T, off) ((T *)((uint8_t *)ws + (off)))
+{{ region_struct(p ~ "_ws", w, nrm="float", row="float", stage="float", kf="al::panel") }}
 
 namespace {
 
@@ -20,50 +20,49 @@ __attribute__((noinline)) void {{ p }}_nr(const bfloat16 *__restrict x, const fl
 extern "C" {
 
 // The first object: k_norm
-void {{ p }}_prm(const bfloat16 *__restrict n, float *__restrict ws)
+void {{ p }}_prm(const float *__restrict n, {{ p }}_ws *__restrict ws)
 {
-    al::copy<{{ HD }}, 16>(PW(float, {{ w.nrm }}), (const float *)n);
+    al::copy<{{ HD }}, 16>(ws->nrm, n);
 }
 
 // 8 tokens of a KV head's K (bf16), cs -> record ``half`` of a pair of records ([d-block][record 2], out): the first's panels into the
 // workspace, then per d-block the first's and the second's
-void {{ p }}_k(const bfloat16 *__restrict k, const bfloat16 *__restrict cs_, float *__restrict ws, bfloat16 *__restrict out, int32_t half)
+void {{ p }}_k(const bfloat16 *__restrict k, const float *__restrict cs, {{ p }}_ws *__restrict ws, al::panel *__restrict out, int32_t half)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const float *__restrict cs = (const float *)cs_;
-    float *__restrict row = PW(float, {{ w.row }});
-    float *__restrict st = PW(float, {{ w.stage }});
+    float *__restrict row = ws->row;
+    float *__restrict st = ws->stage;
     for (int r = 0; r < 8; r++) {
-        {{ p }}_nr(k + {{ HD }} * r, PW(float, {{ w.nrm }}), cs + {{ HD }} * r, row);
+        {{ p }}_nr(k + {{ HD }} * r, ws->nrm, cs + {{ HD }} * r, row);
         for (int db = 0; db < {{ ND }}; db++)
             aie::store_v(st + 64 * db + 8 * r, aie::load_v<8>(row + 8 * db));
     }
     if (!half) {
-        al::BOut<> o((bfp16ebs8 *)PW(uint8_t, {{ w.kf }}));
+        al::BOut<> o(ws->kf);
         for (int db = 0; db < {{ ND }}; db++)
             o.push(aie::accum<accfloat, 64>(aie::load_v<64>(st + 64 * db)).template to_vector<bfp16ebs8>());
         return;
     }
-    al::BIn<> a((const bfp16ebs8 *)PW(uint8_t, {{ w.kf }}));
-    al::BOut<> o((bfp16ebs8 *)out);
+    al::BIn<> a(ws->kf);
+    al::BOut<> o(out);
     for (int db = 0; db < {{ ND }}; db++) {
         o.push(a.pop());
         o.push(aie::accum<accfloat, 64>(aie::load_v<64>(st + 64 * db)).template to_vector<bfp16ebs8>());
     }
 }
 
-// 8 tokens of a KV head's V -> record ``half`` of a pair of records
-void {{ p }}_v(const bfloat16 *__restrict v, float *__restrict ws, bfloat16 *__restrict out, int32_t half)
+// 8 tokens of a KV head's V -> record ``half`` of a pair of records (the first's panels in the V core's workspace vf)
+void {{ p }}_v(const bfloat16 *__restrict v, al::panel *__restrict vf, al::panel *__restrict out, int32_t half)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     if (!half) {
-        al::BOut<> o((bfp16ebs8 *)ws);
+        al::BOut<> o(vf);
         for (int db = 0; db < {{ ND }}; db++)
             o.push(al::vpan<{{ HD }}>(v, db));
         return;
     }
-    al::BIn<> a((const bfp16ebs8 *)ws);
-    al::BOut<> o((bfp16ebs8 *)out);
+    al::BIn<> a(vf);
+    al::BOut<> o(out);
     for (int db = 0; db < {{ ND }}; db++) {
         o.push(a.pop());
         o.push(al::vpan<{{ HD }}>(v, db));

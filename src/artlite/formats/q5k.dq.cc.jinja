@@ -4,8 +4,8 @@
 // (ws: the super-block's scales from group 2 kt on)
 __attribute__((noinline)) void {{ p }}_expand(const bfloat16 *__restrict ws, bfloat16 *__restrict ex)
 {
-    const bfloat16 __aie_dm_resource_c *__restrict pa = (const bfloat16 __aie_dm_resource_c *)ws;
-    const bfloat16 __aie_dm_resource_d *__restrict pb = (const bfloat16 __aie_dm_resource_d *)(ws + 128);
+    const bfloat16 __aie_dm_resource_c *__restrict pa = al::bank<aie_dm_resource::c>(ws);
+    const bfloat16 __aie_dm_resource_d *__restrict pb = al::bank<aie_dm_resource::d>(ws + 128);
     bfloat16 *__restrict pe = ex;
     const aie::vector<bfloat16, 64> k128 = aie::broadcast<bfloat16, 64>(-128.0f);
     const aie::vector<bfloat16, 64> one = aie::broadcast<bfloat16, 64>(1.0f);
@@ -30,7 +30,7 @@ __attribute__((noinline)) void {{ p }}_expand(const bfloat16 *__restrict ws, bfl
 // [8-row half]: w = A q + B = (128 + q) A + C with q = lo + 16 hb (hb: bit s of the qh nibble), exact in fp32,
 // rounded once. The scales come expanded (_expand: the loop has room for the 8 panels of a 16-row block, the
 // steps' shifts compile-time constants) and the pointers walk 2-d patterns: II 50 per 8 panels.
-void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, uint8_t *__restrict stage,
+void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::panel *__restrict stage,
                 int32_t sb, int32_t kt{{ half_arg }}, bfloat16 *__restrict ex)
 {
 {% if "ev_dq" in ablate or "ev_kt" in ablate %}
@@ -47,11 +47,11 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, uint
     const bfloat16 __aie_dm_resource_c *__restrict pe = (const bfloat16 __aie_dm_resource_c *)(ex + half * {{ n_mac // 8 * 384 }});
 {% else %}
     {{ p }}_expand(ws + 32 * kt, ex);
-    const bfloat16 __aie_dm_resource_c *__restrict pe = (const bfloat16 __aie_dm_resource_c *)ex;
+    const bfloat16 __aie_dm_resource_c *__restrict pe = al::bank<aie_dm_resource::c>(ex);
 {% endif %}
     const uint8_t *__restrict ph = b + {{ 4 * 2 * 4 * n }};  // the qh plane
     const uint8_t *__restrict pl = b;  // the nibbles of step s at + {{ 4 * 2 * n }} s
-    aie::block_vector_output_buffer_stream<bfp16ebs8, 64, aie_dm_resource::b> out((bfp16ebs8 *)stage);
+    al::BOut<aie_dm_resource::b> out(stage);
     const aie::vector<uint8, 64> c43 = aie::broadcast<uint8, 64>(0x43);
     const aie::vector<uint8, 64> c16 = aie::broadcast<uint8, 64>(16);
     int ch = 0, cl = 0;

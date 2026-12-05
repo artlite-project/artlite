@@ -154,7 +154,7 @@ void {{ p }}_sb(const uint8_t *__restrict b, bfloat16 *__restrict ws, bfloat16 *
 
 // k-tile kt -> {{ n_mac }} x 64 bfp16 panels (rows {{ n_mac }} half ..) in the MAC pop order [16-row block][k-step ks][8-row
 // half]: on its first call the k-tile's prep, the codes (_iq2g), then the panels (_iqs)
-void {{ p }}_dq(const uint8_t *__restrict b, bfloat16 *__restrict ws, uint8_t *__restrict stage,
+void {{ p }}_dq(const uint8_t *__restrict b, bfloat16 *__restrict ws, al::panel *__restrict stage,
                 int32_t sb, int32_t kt{{ half_arg }}, const uint32_t *__restrict tab_ab, const uint32_t *__restrict tab_cd)
 {
 {% if "ev_dq" in ablate or "ev_kt" in ablate %}

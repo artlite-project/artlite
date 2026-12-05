@@ -12,7 +12,8 @@ in Python and in ``{% include %}`` alike:
 
 ``JINJA_ENV``: trim_blocks removes the newline after a block tag, lstrip_blocks the whitespace before one that starts a
 line (both keep the generated C++ clean); StrictUndefined: a variable the render does not pass is an error, not an empty
-string; ``km``: the math functions generated per contract (``kmath``), in every template.
+string; ``km``: the math functions generated per contract (``kmath``), and ``region_struct``: a buffer's regions
+as a C++ struct (``util.region_struct``), in every template.
 """
 
 import functools
@@ -22,6 +23,7 @@ from collections.abc import Callable
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, Template
 
 from . import kmath
+from .util import region_struct
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # (the artlite and models packages')
 
@@ -36,6 +38,7 @@ class _Loader(FileSystemLoader):
 
 JINJA_ENV = Environment(loader=_Loader(ROOT), trim_blocks=True, lstrip_blocks=True, undefined=StrictUndefined)
 JINJA_ENV.globals["km"] = kmath
+JINJA_ENV.globals["region_struct"] = region_struct
 
 
 @functools.cache

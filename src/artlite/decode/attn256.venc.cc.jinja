@@ -1,8 +1,8 @@
 // rows, those from position n on as zeros -> the record's V panels (al::v_enc; dup: each panel twice, a pair of records
 // [d-block][record 2] of it for ``pv`` of a lone record)
-__attribute__(({{ VENC_ATTRS }})) void {{ p }}_venc(const bfloat16 *__restrict rows, uint8_t *__restrict rec, int n, int dup)
+__attribute__(({{ VENC_ATTRS }})) void {{ p }}_venc(const bfloat16 *__restrict rows, al::panel *__restrict rec, int n, int dup)
 {
-    al::BOut<> o((bfp16ebs8 *)rec);
+    al::BOut<> o(rec);
     const aie::mask<64> keep = aie::mask<64>::from_uint64(n < 8 ? (1ull << (8 * n)) - 1 : ~0ull);
     AIE_PREPARE_FOR_POSTPIPELINING
     AIE_LOOP_MIN_ITERATION_COUNT({{ ND }})

@@ -1,29 +1,34 @@
-// LFM3's conv step on the operator core (models.lfm.conv): workspace regions from {{ base }} on
-#define {{ p }}_CW(T, off) ((T *)((uint8_t *)ws + {{ base }} + (off)))
-#define {{ p }}_CSW ((int32_t *)((uint8_t *)ws + {{ st }}))
-#define {{ p }}_CST(i) {{ p }}_CSW[{{ A_WORDS }} + (i)]
+// LFM3's conv step on the operator core (models.lfm.conv): its regions (``ConvJob.layout``) over the attention core's
+// workspace from y on, its state words after the attention's
+{{ region_struct(p ~ "_cws", c, taps="bfloat16", y="bfloat16", hist="bfloat16", bc="bfloat16") }}
+#define {{ p }}_CST(i) ws->st[{{ A_WORDS }} + (i)]
 
 namespace {
 
-__attribute__((noinline, minsize)) void {{ p }}_ccopy(uint8_t *__restrict dst, const uint8_t *__restrict src, int n)
+// The conv's regions (the attention's from y on: free while the conv runs)
+[[clang::always_inline]] inline {{ p }}_cws *{{ p }}_cw({{ p }}_ws *ws) { return reinterpret_cast<{{ p }}_cws *>(ws->y); }
+
+// n values (a multiple of 32) from src to dst
+__attribute__((noinline, minsize)) void {{ p }}_ccopy(bfloat16 *__restrict dst, const bfloat16 *__restrict src, int n)
 {
     AIE_LOOP_NO_UNROLL
-    for (int i = 0; i < n; i += 64)
-        aie::store_v((bfloat16 *)(dst + i), aie::load_v<32>((const bfloat16 *)(src + i)));
+    for (int i = 0; i < n; i += 32)
+        aie::store_v(dst + i, aie::load_v<32>(src + i));
 }
 
 // A pass (its sequence's slots a .. a + n - 1): the window [base 6 | bx of its n rows] in place of the history, y into
 // its rows
-__attribute__((noinline, minsize)) void {{ p }}_cstep(int32_t *__restrict ws, const bfloat16 *__restrict xr)
+__attribute__((noinline, minsize)) void {{ p }}_cstep({{ p }}_ws *__restrict ws, const bfloat16 *__restrict xr)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const int a = {{ p }}_CST({{ C_A }}), w = {{ p }}_CST({{ C_PASS }} + a), n = w & 15, sh = w >> 8, na = a + n;
     {{ p }}_CST({{ C_A }}) = na < {{ SLOTS }} && {{ p }}_CST({{ C_PASS }} + na) ? na : 0;  // (the next pass's: 0 after the step's last)
-    bfloat16 *__restrict h = {{ p }}_CW(bfloat16, {{ c.hist }});
-    const bfloat16 *__restrict bc = {{ p }}_CW(bfloat16, {{ c.bc }}) + 64 * a;
+    {{ p }}_cws *__restrict cw = {{ p }}_cw(ws);
+    bfloat16 *__restrict h = cw->hist;
+    const bfloat16 *__restrict bc = cw->bc + 64 * a;
     const bfloat16 *__restrict xa = xr + 64 * a;
     if (sh)
-        {{ p }}_ccopy((uint8_t *)h, (const uint8_t *)(h + {{ CH }} * sh), {{ (WIDTH - 1) * ROW }});
+        {{ p }}_ccopy(h, h + {{ CH }} * sh, {{ (WIDTH - 1) * ROW // 2 }});
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < n; s++) {
         AIE_LOOP_NO_UNROLL
@@ -33,8 +38,8 @@ __attribute__((noinline, minsize)) void {{ p }}_cstep(int32_t *__restrict ws, co
             aie::store_v(h + {{ CH }} * ({{ WIDTH - 1 }} + s) + 64 * v, aie::mul(b, x).template to_vector<bfloat16>());
         }
     }
-    const bfloat16 *__restrict wt = {{ p }}_CW(bfloat16, {{ c.taps }});
-    bfloat16 *__restrict y = {{ p }}_CW(bfloat16, {{ c.y }});
+    const bfloat16 *__restrict wt = cw->taps;
+    bfloat16 *__restrict y = cw->y;
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < n; s++) {
         AIE_LOOP_NO_UNROLL
@@ -55,8 +60,8 @@ __attribute__((noinline, minsize)) void {{ p }}_cstep(int32_t *__restrict ws, co
                 aie::store_v(y + 8 * (n * (8 * v + i) + s), o.template extract<8>(i));
         }
     }
-    {{ p }}_CSW[{{ A_NE }}] = {{ YO + HO }} * n + {{ (WIDTH - 1) * HO }};
-    {{ p }}_CSW[{{ A_EIDX }}] = 0;
+    ws->st[{{ A_NE }}] = {{ YO + HO }} * n + {{ (WIDTH - 1) * HO }};
+    ws->st[{{ A_EIDX }}] = 0;
 }
 
 }  // namespace
@@ -64,41 +69,42 @@ __attribute__((noinline, minsize)) void {{ p }}_cstep(int32_t *__restrict ws, co
 extern "C" {
 
 // A conv region's first object (F_CONV): taps 0 .. 3; the rest of the pass's objects follow
-__attribute__((minsize)) void {{ p }}_cbegin(const bfloat16 *__restrict x, int32_t *__restrict ws)
+__attribute__((minsize)) void {{ p }}_cbegin(const bfloat16 *__restrict x, {{ p }}_ws *__restrict ws)
 {
     {{ p }}_CST({{ C_NCV }}) = 1;
     {{ p }}_CST({{ C_CX }}) = {{ OBJS - 1 }};
     {{ p }}_CST({{ C_CJ }}) = 0;
-    {{ p }}_ccopy({{ p }}_CW(uint8_t, {{ c.taps }}), (const uint8_t *)(x + {{ 2 * META }}), {{ XPAY }});
+    {{ p }}_ccopy({{ p }}_cw(ws)->taps, x + {{ 2 * META }}, {{ XPAY // 2 }});
 }
 
 // The pass's next object: taps 4 .. 6 and history rows 8, 9; history rows 0 .. 7; rows j 0 .. 7 (B, C); rows j
 // 8 .. 11 (x): the pass
-__attribute__((minsize)) void {{ p }}_cobj{{ X }}(const bfloat16 *__restrict x, int32_t *__restrict ws)
+__attribute__((minsize)) void {{ p }}_cobj{{ X }}(const bfloat16 *__restrict x, {{ p }}_ws *__restrict ws)
 {
     const int j = {{ p }}_CST({{ C_CJ }});
     {{ p }}_CST({{ C_CJ }}) = j + 1;
-    const uint8_t *__restrict px = (const uint8_t *)(x + {{ 2 * META }});
+    const bfloat16 *__restrict px = x + {{ 2 * META }};
+    {{ p }}_cws *__restrict cw = {{ p }}_cw(ws);
     if (j == 0) {
-        {{ p }}_ccopy({{ p }}_CW(uint8_t, {{ c.taps + XPAY }}), px, {{ 3 * TAP }});
-        {{ p }}_ccopy({{ p }}_CW(uint8_t, {{ c.hist + 8 * ROW }}), px + {{ 3 * TAP }}, {{ 2 * ROW }});
+        {{ p }}_ccopy(cw->taps + {{ XPAY // 2 }}, px, {{ 3 * TAP // 2 }});
+        {{ p }}_ccopy(cw->hist + {{ 8 * ROW // 2 }}, px + {{ 3 * TAP // 2 }}, {{ 2 * ROW // 2 }});
     } else if (j == 1) {
-        {{ p }}_ccopy({{ p }}_CW(uint8_t, {{ c.hist }}), px, {{ 8 * ROW }});
+        {{ p }}_ccopy(cw->hist, px, {{ 8 * ROW // 2 }});
     } else if (j == 2) {
-        {{ p }}_ccopy({{ p }}_CW(uint8_t, {{ c.bc }}), px, {{ XPAY }});
+        {{ p }}_ccopy(cw->bc, px, {{ XPAY // 2 }});
     } else {
-        {{ p }}_cstep(ws, (const bfloat16 *)px);
+        {{ p }}_cstep(ws, px);
     }
 }
 
 // The next D object: y ([k block 32][slot n][8]), then the new history's rows
-__attribute__((minsize)) void {{ p }}_cemit{{ X }}(int32_t *__restrict ws, bfloat16 *__restrict d)
+__attribute__((minsize)) void {{ p }}_cemit{{ X }}({{ p }}_ws *__restrict ws, bfloat16 *__restrict d)
 {
     // (y's objects: YO n of the pass's YO n + HO (6 + n), YO = HO)
-    const int e = {{ p }}_CSW[{{ A_EIDX }}], ny = ({{ p }}_CSW[{{ A_NE }}] - {{ (WIDTH - 1) * HO }}) >> 1;
-    {{ p }}_CSW[{{ A_EIDX }}] = e + 1;
-    const bfloat16 *__restrict src = e < ny ? {{ p }}_CW(bfloat16, {{ c.y }}) + {{ D_BYTES // 2 }} * e
-                                            : {{ p }}_CW(bfloat16, {{ c.hist }}) + {{ D_BYTES // 2 }} * (e - ny);
+    const int e = ws->st[{{ A_EIDX }}], ny = (ws->st[{{ A_NE }}] - {{ (WIDTH - 1) * HO }}) >> 1;
+    ws->st[{{ A_EIDX }}] = e + 1;
+    const {{ p }}_cws *__restrict cw = {{ p }}_cw(ws);
+    const bfloat16 *__restrict src = e < ny ? cw->y + {{ D_BYTES // 2 }} * e : cw->hist + {{ D_BYTES // 2 }} * (e - ny);
     aie::store_v(d, aie::load_v<{{ D_BYTES // 2 }}>(src));
 }
 

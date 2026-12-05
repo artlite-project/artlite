@@ -667,11 +667,11 @@ class DecodeOverlayOperator(ArtcOperator):
                           tab=self.tab, rg_all=self.qtails, compact=self.COMPACT, pages=self.pages,
                           lanes=(L, ch.xp // 2 if self.xh else ch.xp, ch.xs, self.yn // L) if L > 1 else None)
         src += self._extra_src(p)
-        gv = {"NSB": ch.nsb, "XP_CHUNK": L * ch.xp, "XS_CHUNK": L * ch.xs, "XP_LANE": ch.xp // 2 if self.xh else ch.xp,
-              "XS_LANE": ch.xs, "XS_SLOT": gemv.xs_slot(self.ls),
-              "XPH": L * self.max_g * ch.xp // 2, "XPHC": L * ch.xp // 2,
-              "PANEL": gemv.PANEL,
-              "Y_FLOATS": gemv.Y_FLOATS}
+        # (the x panels' places in panels, the sum panels' in their slots)
+        xp, xs = ch.xp // gemv.PANEL, ch.xs // gemv.xs_slot(self.ls)
+        assert xp % 2 == 0 and ch.xs % gemv.xs_slot(self.ls) == 0
+        gv = {"NSB": ch.nsb, "XP_CHUNK": L * xp, "XS_CHUNK": L * xs, "XP_LANE": xp // 2 if self.xh else xp, "XS_LANE": xs,
+              "XPH": L * self.max_g * xp // 2, "XPHC": L * xp // 2, "Y_FLOATS": gemv.Y_FLOATS}
         return src + _SRC.render(p=p, mp=f"{p}m", w_=Attr(self.workspace()), H=self.hidden, H8=self.h8, SHM=self.SHM,
                                  ACC_AT=self.ACC_AT,
                                  WIN=WINS.get(self.win, 0),

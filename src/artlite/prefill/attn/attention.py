@@ -208,7 +208,7 @@ class AttnOperator(ArtcOperator):
         # a window of whole records, i < q for one more position)
         tri, tril = mask64(lambda q, j: j > q), mask64(lambda q, j: j <= q - self.swa % 8)
         w = self.workspace()
-        cur = f" + {OS} * AW(int32_t, {w['st']})[15]" if self.oc == 2 else ""
+        cur = f" + {OS} * ws->st[15]" if self.oc == 2 else ""
         return _ATTN.render(p=p, w=Attr(w), ND=s.nd, QB=self.qb, QH=s.qh, RB=self.qb * s.qh, CR=self.cr,
                             OC=self.oc, OS=OS, CUR=cur, c=ACC_C,
                             KP=s.kp, QP=s.qp, PP=s.pp, M=self.m, QUNIT=s.qunit, tri=f"{tri:016X}", ablate=self.ablate,

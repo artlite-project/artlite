@@ -1,7 +1,24 @@
-// Inkling's attention prep (``prefill.attn.ink``). Workspaces (bytes): the Q core's row ({{ HD }} fp32) | stage [d-block
+// Inkling's attention prep (``prefill.attn.ink``). Workspaces: the Q core's row ({{ HD }} fp32) | stage [d-block
 // {{ ND }}][row 8][8] fp32 | rst [d-block 2][row 8][8] fp32; the K / V cores' row | stage (K) or vb [row 8][{{ HD }}] bf16 (V) | taps [4][{{ HD }}] bf16 | hist [slot 8][{{ HD }}] fp32 (the raw rows
 // of the last 8 valid positions, slot = position % 8: the ring) | st [16] int32 (the token count)
-#define PW(T, off) ((T *)((uint8_t *)ws + (off)))
+{{ region_struct(p ~ "_wq", wq, row="float", stage="float", rst="float") }}
+{{ region_struct(p ~ "_wk", wk, row="float", stage="float", taps="bfloat16", hist="float", st="int32_t") }}
+{{ region_struct(p ~ "_wv", wv, row="float", vb="bfloat16", taps="bfloat16", hist="float", st="int32_t") }}
+
+// The Q core's object: per head its Q unit (hi then lo panels), then per head its R panels (hi d-blocks 0, 1, then the
+// lo ones), then the sinks [head 3][token 8] fp32
+struct {{ p }}_qobj {
+    al::panel q[3][{{ 2 * ND }}];
+    al::panel r[3][4];
+    float sk[3][8];
+};
+static_assert(sizeof(al::panel[{{ 2 * ND }}]) == {{ QUNIT }});
+
+// A K / V core's part of the PRM object: the old ring's rows, then its taps
+struct {{ p }}_prm {
+    float hist[{{ 8 * HD }}];
+    bfloat16 taps[{{ 4 * HD }}];
+};
 
 namespace {
 
@@ -67,15 +84,14 @@ extern "C" {
 // padding), the tokens' tau 8 fp32) -> per head its Q unit (hi then lo panels of q
 // times its clip scales, L2-clipped to sqrt(512), times {{ "tau and " if FULL else "" }}the score constant), then per head [R hi | R lo] panels (r
 // times its clip scales, clipped to 8, times {{ "tau and " if FULL else "" }}log2 e) and the sinks [head 3][token 8] fp32 (log2 units)
-void {{ p }}_q(const bfloat16 *__restrict x, float *__restrict ws, bfloat16 *__restrict uo)
+void {{ p }}_q(const bfloat16 *__restrict x, {{ p }}_wq *__restrict ws, {{ p }}_qobj *__restrict uo)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    float *__restrict row = PW(float, {{ wq.row }});
-    float *__restrict st = PW(float, {{ wq.stage }});
-    float *__restrict rs = PW(float, {{ wq.rst }});
+    float *__restrict row = ws->row;
+    float *__restrict st = ws->stage;
+    float *__restrict rs = ws->rst;
     const bfloat16 *__restrict qc = x + {{ 8 * NQ }}, *__restrict rc = qc + {{ 3 * HD }};
-    uint8_t *__restrict io = (uint8_t *)uo + {{ 3 * QUNIT }};
-    float *__restrict sk = (float *)(io + {{ 6 * 144 }});
+    float *__restrict sk = uo->sk[0];
 {% if FULL %}
     const float *__restrict tau = (const float *)(x + {{ 8 * NQ + 448 }});
 {% endif %}
@@ -98,8 +114,8 @@ void {{ p }}_q(const bfloat16 *__restrict x, float *__restrict ws, bfloat16 *__r
             aie::store_v(row, al::log2e<16>(aie::load_v<16>(row)));
             al::stage_row<2>(row, rs, r);
         }
-        al::encode_hilo<{{ ND }}, false>(st, (uint8_t *)uo + {{ QUNIT }} * h);
-        al::encode_hilo<2, false>(rs, io + 288 * h);
+        al::encode_hilo<{{ ND }}, false>(st, uo->q[h]);
+        al::encode_hilo<2, false>(rs, uo->r[h]);
     }
     for (int r = 0; r < 8; r++) {  // (the sinks: fp32 as bf16 pairs)
         aie::vector<float, 16> s = aie::zeros<float, 16>();
@@ -113,35 +129,35 @@ void {{ p }}_q(const bfloat16 *__restrict x, float *__restrict ws, bfloat16 *__r
 {% for role, w in (("k", wk), ("v", wv)) %}
 // The {{ role | upper }} core's constants (its part of the PRM object: the old ring's {{ role | upper }} rows [slot 8][{{ HD }}] fp32, the raw rows of
 // positions p0 - 8 .. p0 - 1, then its taps [4][{{ HD }}] bf16); its token count from the part's first token
-void {{ p }}_{{ role }}prm(const bfloat16 *__restrict prm, float *__restrict ws)
+void {{ p }}_{{ role }}prm(const {{ p }}_prm *__restrict prm, {{ p }}_w{{ role }} *__restrict ws)
 {
-    al::copy<{{ 8 * HD }}, 16>(PW(float, {{ w.hist }}), (const float *)prm);
-    al::copy<{{ 4 * HD }}, 16>(PW(bfloat16, {{ w.taps }}), prm + {{ 16 * HD }});
-    PW(int32_t, {{ w.st }})[0] = {{ T0 }};  // (the part's first token in the chunk: n counts the chunk's)
+    al::copy<{{ 8 * HD }}, 16>(ws->hist, prm->hist);
+    al::copy<{{ 4 * HD }}, 16>(ws->taps, prm->taps);
+    ws->st[0] = {{ T0 }};  // (the part's first token in the chunk: n counts the chunk's)
 }
 
 // The ring after the chunk's last valid token ([slot 8][{{ HD }}] fp32, slot = position % 8) into out
-void {{ p }}_{{ role }}ring(float *__restrict ws, bfloat16 *__restrict out)
+void {{ p }}_{{ role }}ring({{ p }}_w{{ role }} *__restrict ws, float *__restrict out)
 {
-    al::copy<{{ 8 * HD }}, 16>((float *)out, PW(float, {{ w.hist }}));
+    al::copy<{{ 8 * HD }}, 16>(out, ws->hist);
 }
 
 {% endfor %}
 // 8 tokens of the KV head's raw K (x: rows of {{ PK }} bf16: K{{ " | its taps' deltas 4 fp32" if FULL else "" }}) -> record r of the group's K objects
 // in out: K conv'd over the raw history (/ {{ "3" if FULL else "sqrt(5)" }}), L2-clipped to sqrt(512), as {{ "hi + lo panels" if KP == 2 else "single panels" }}; n: the chunk's valid tokens
-void {{ p }}_k(const bfloat16 *__restrict x, float *__restrict ws, bfloat16 *__restrict out, int32_t r, int32_t n)
+void {{ p }}_k(const bfloat16 *__restrict x, {{ p }}_wk *__restrict ws, al::panel *__restrict out, int32_t r, int32_t n)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = PW(int32_t, {{ wk.st }});
-    float *__restrict row = PW(float, {{ wk.row }});
-    float *__restrict stg = PW(float, {{ wk.stage }});
+    int32_t *__restrict st = ws->st;
+    float *__restrict row = ws->row;
+    float *__restrict stg = ws->stage;
     for (int i = 0; i < 8; i++) {
-        {{ p }}_conv(x + {{ PK }} * i, PW(float, {{ wk.hist }}), PW(const bfloat16, {{ wk.taps }}), row, st[0] + i, n, {{ CSC }}f);
+        {{ p }}_conv(x + {{ PK }} * i, ws->hist, ws->taps, row, st[0] + i, n, {{ CSC }}f);
         {{ p }}_clip<{{ HD }}>(row, {{ 512 ** 0.5 }}f, 1.0f);
         al::stage_row<{{ ND }}>(row, stg, i);
     }
     st[0] += 8;
-    uint8_t *__restrict rec = (uint8_t *)out + {{ KREC }} * r;
+    al::panel *__restrict rec = al::step<{{ KP * ND }}>(out, r);
 {% if KP == 2 %}
     al::encode_hilo<{{ ND }}, false>(stg, rec);
 {% else %}
@@ -151,14 +167,14 @@ void {{ p }}_k(const bfloat16 *__restrict x, float *__restrict ws, bfloat16 *__r
 
 // 8 tokens of the KV head's raw V -> record r of the group's V object: V conv'd, RMS-normed (eps {{ eps }}), bf16, per 8 dims a
 // panel of blocks over the positions
-void {{ p }}_v(const bfloat16 *__restrict x, float *__restrict ws, bfloat16 *__restrict out, int32_t r, int32_t n)
+void {{ p }}_v(const bfloat16 *__restrict x, {{ p }}_wv *__restrict ws, al::panel *__restrict out, int32_t r, int32_t n)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = PW(int32_t, {{ wv.st }});
-    float *__restrict row = PW(float, {{ wv.row }});
-    bfloat16 *__restrict vb = PW(bfloat16, {{ wv.vb }});
+    int32_t *__restrict st = ws->st;
+    float *__restrict row = ws->row;
+    bfloat16 *__restrict vb = ws->vb;
     for (int i = 0; i < 8; i++) {
-        {{ p }}_conv(x + {{ PK }} * i, PW(float, {{ wv.hist }}), PW(const bfloat16, {{ wv.taps }}), row, st[0] + i, n, {{ CSC }}f);
+        {{ p }}_conv(x + {{ PK }} * i, ws->hist, ws->taps, row, st[0] + i, n, {{ CSC }}f);
         aie::accum<accfloat, 16> ss = aie::zeros<accfloat, 16>();
         for (int j = 0; j < {{ HD }}; j += 16) {
             aie::vector<bfloat16, 16> h, l;
@@ -172,7 +188,7 @@ void {{ p }}_v(const bfloat16 *__restrict x, float *__restrict ws, bfloat16 *__r
             aie::store_v(vb + {{ HD }} * i + j, aie::accum<accfloat, 16>(al::mulff<16>(aie::load_v<16>(row + j), iv)).template to_vector<bfloat16>());
     }
     st[0] += 8;
-    al::BOut<> o((bfp16ebs8 *)((uint8_t *)out + {{ 72 * ND }} * r));
+    al::BOut<> o(al::step<{{ ND }}>(out, r));
     for (int db = 0; db < {{ ND }}; db++)
         o.push(al::vpan<{{ HD }}>(vb, db));
 }

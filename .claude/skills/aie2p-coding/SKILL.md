@@ -353,8 +353,9 @@ Silent wrong results:
   3 x 288 B), and so does a `seek` to such a position (a rewind by a panel count that is not a multiple of 8, e.g. 5
   panels = 360 B). Open one stream at the array's start and pop in order, or pad each array of panels to 64 B.
 - **Sub-byte and block-float pointer arithmetic**: loop-carried or large-offset `uint4*` advancement can return zeros
-  or garbage, and `sizeof(bfp16ebs8)` is 9 while `sizeof(uint4)` is 1. Offset a `uint8_t *` and cast at the load or in
-  the stream constructor (`uint8_t[N*9]` for blocks). `aie::load_v<N>(uint4*)` + `.unpack()` yields linear nibble
+  or garbage, and `sizeof(bfp16ebs8)` is 9 while `sizeof(uint4)` is 1. Address panels as `al::panel` (72 bytes,
+  `p + n`; the panel streams take them) and nibbles as the bytes of a `uint8_t` array, converted to `uint4 *` only at
+  the load. `aie::load_v<N>(uint4*)` + `.unpack()` yields linear nibble
   order (lane `2i` = low nibble of byte `i`); a 1024-bit `load_v<256>(uint4*)` + unpack + `to_float<bfloat16>` is
   bit-exact.
 - `alignas()` does not work for `bfloat16` on AIE: use `__attribute__((aligned(64)))` (see NPU pitfalls in

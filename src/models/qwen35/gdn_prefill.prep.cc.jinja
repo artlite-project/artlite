@@ -1,6 +1,31 @@
 
-// The prep core's workspace (offsets in bytes: GdnPrepOperator.workspace())
-#define SW(T, off) ((T *)((uint8_t *)ws + (off)))
+// The prep core's workspace (GdnPrepOperator.workspace(); the mask's fp32 values also read as their bits)
+{{ region_struct(p ~ "_ws", w, wc="bfloat16", rows="bfloat16", yc="bfloat16", ys="bfloat16", xf="float", gp="float",
+                 mask={"f": "float", "bits": "int32_t"}, cv0="bfloat16") }}
+// A core's first objects (``qinit``, ``kinit``): k = 0 the conv weights (the q core's then the gate parameters),
+// k = 1 the conv state rows, k = 2 the token mask
+union {{ p }}_init {
+    struct {
+        bfloat16 wc[{{ 8 * 128 }}];
+        float gp[32];
+    } w;
+    bfloat16 rows[{{ 3 * 128 }}];
+    float mask[{{ T + 16 }}];
+};
+// A q core's block object: the ab slot ([token 8][alpha | beta]: fp32 words or bf16 halves), the q rows [8][128]
+struct {{ p }}_qin {
+    union {
+        int32_t f32[8][32];
+        uint16_t b16[8][64];
+    } ab;
+    bfloat16 q[{{ 8 * 128 }}];
+};
+// A q core's part of a chunk's record: the Q panels ([ib 16][tb 2][hi, lo]), the gates ([v head pair][d 16 | beta 16]
+// fp32){% if TREE %}, the mask slot{% endif +%}
+struct {{ p }}_qrec {
+    al::panel q[{{ KP_BYTES // PAN }}];
+    float g[{{ 32 * (VH + TREE) }}];
+};
 
 namespace {
 
@@ -86,17 +111,17 @@ __attribute__((noinline)) void {{ p }}_l2rows(const bfloat16 *__restrict ys, flo
     }
 }
 
-// The token block's panels of xf ([ib][t 8][i 8] fp32): per i-block bfp16 hi, lo at out + 288 ib (the block's slot)
-__attribute__((noinline)) void {{ p }}_panels(const float *__restrict xf, uint8_t *__restrict out)
+// The token block's panels of xf ([ib][t 8][i 8] fp32): per i-block bfp16 hi, lo at out + 4 ib (the block's slot)
+__attribute__((noinline)) void {{ p }}_panels(const float *__restrict xf, al::panel *__restrict out)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const al::BV nI = al::neg_eye();
     const float *__restrict px = xf;
-    uint8_t *__restrict po = out;
+    al::panel *__restrict po = out;
     for (int ib = 0; ib < 16; ib++) {
         al::push2(aie::accum<accfloat, 64>(aie::load_v<64>(px)), nI, po);
         px += 64;
-        po += {{ 4 * PAN }};
+        po += 4;
     }
 }
 
@@ -104,30 +129,30 @@ __attribute__((noinline)) void {{ p }}_panels(const float *__restrict xf, uint8_
 // m: their mask values, a segment's first three tokens' convs again from its first token on{% elif TREE %};
 // m: their mask values, the window the prefix's rows where a segment starts with the block{% endif %})
 template <bool Q>
-[[clang::always_inline]] inline void {{ p }}_block(const bfloat16 *__restrict b, int32_t *__restrict ws,
-                                                   uint8_t *__restrict out{% if SEG %}, const float *__restrict m{% endif %})
+[[clang::always_inline]] inline void {{ p }}_block(const bfloat16 *__restrict b, {{ p }}_ws *__restrict ws,
+                                                   al::panel *__restrict out{% if SEG %}, const int32_t *__restrict m{% endif %})
 {
-    bfloat16 *__restrict r = SW(bfloat16, {{ w.rows }});
+    bfloat16 *__restrict r = ws->rows;
     al::copy<{{ 8 * 128 }}, 64>(r + {{ 3 * 128 }}, b);
 {% if TREE %}
-    if (((const int32_t *)m)[0] == 0x3F800000)  // (1.0: a segment's first token)
-        al::copy<{{ 3 * 128 }}, 64>(r, SW(bfloat16, {{ w.cv0 }}));
+    if (m[0] == 0x3F800000)  // (1.0: a segment's first token)
+        al::copy<{{ 3 * 128 }}, 64>(r, ws->cv0);
 {% endif %}
-    bfloat16 *__restrict yc = SW(bfloat16, {{ w.yc }});
-    bfloat16 *__restrict ys = SW(bfloat16, {{ w.ys }});
-    {{ p }}_conv8(r, SW(bfloat16, {{ w.wc }}), yc);
+    bfloat16 *__restrict yc = ws->yc;
+    bfloat16 *__restrict ys = ws->ys;
+    {{ p }}_conv8(r, ws->wc, yc);
 {% if PACK %}
     for (int t = 0; t < 8; t++) {  // (m: 1 + the token's distance from its segment's first token, 4 from 3 on; 0 padding)
-        const int32_t v = ((const int32_t *)m)[t];  // (its fp32 bits: 1, 2, 3 -> the taps from 3, 2, 1)
+        const int32_t v = m[t];  // (its fp32 bits: 1, 2, 3 -> the taps from 3, 2, 1)
         const int k0 = v == 0x3F800000 ? 3 : v == 0x40000000 ? 2 : v == 0x40400000 ? 1 : 0;
         if (k0)
-            {{ p }}_conv1(r, SW(bfloat16, {{ w.wc }}), yc, t, k0);
+            {{ p }}_conv1(r, ws->wc, yc, t, k0);
     }
 {% endif %}
     {{ silu }}<{{ 8 * 128 }}>(yc, ys);
     al::copy<{{ 3 * 128 }}, 32>(r, r + {{ 8 * 128 }});  // (the last 3 tokens: the next block's window)
-    {{ p }}_l2rows<Q>(ys, SW(float, {{ w.xf }}));
-    {{ p }}_panels(SW(float, {{ w.xf }}), out);
+    {{ p }}_l2rows<Q>(ys, ws->xf);
+    {{ p }}_panels(ws->xf, out);
 }
 
 }  // namespace
@@ -139,49 +164,49 @@ extern "C" {
 // padding, else 1 + the token's distance from its segment's first token, 4 from 3 on{% else %}1
 // a valid token, 0 padding{% endif %}{% if TREE %}; then 1 in a layer's first call: the conv state rows are the prefix's,
 // which a segment's first block takes as its window{% endif %}))
-void {{ p }}_qinit(const bfloat16 *__restrict b, int32_t *__restrict ws, int32_t k)
+void {{ p }}_qinit(const {{ p }}_init *__restrict b, {{ p }}_ws *__restrict ws, int32_t k)
 {
     if (k == 0) {
-        al::copy<{{ 8 * 128 }}, 64>(SW(bfloat16, {{ w.wc }}), b);
-        al::copy<32, 16>(SW(float, {{ w.gp }}), (const float *)(b + {{ 8 * 128 }}));
+        al::copy<{{ 8 * 128 }}, 64>(ws->wc, b->w.wc);
+        al::copy<32, 16>(ws->gp, b->w.gp);
     } else if (k == 1) {
-        al::copy<{{ 3 * 128 }}, 64>(SW(bfloat16, {{ w.rows }}), b);
+        al::copy<{{ 3 * 128 }}, 64>(ws->rows, b->rows);
     } else {
 {% if TREE %}
-        al::copy<{{ T + 16 }}, 16>(SW(float, {{ w.mask }}), (const float *)b);
-        if (SW(int32_t, {{ w.mask }})[{{ T }}])
-            al::copy<{{ 3 * 128 }}, 64>(SW(bfloat16, {{ w.cv0 }}), SW(bfloat16, {{ w.rows }}));
+        al::copy<{{ T + 16 }}, 16>(ws->mask.f, b->mask);
+        if (ws->mask.bits[{{ T }}])
+            al::copy<{{ 3 * 128 }}, 64>(ws->cv0, ws->rows);
 {% else %}
-        al::copy<{{ T }}, 16>(SW(float, {{ w.mask }}), (const float *)b);
+        al::copy<{{ T }}, 16>(ws->mask.f, b->mask);
 {% endif %}
     }
 }
 
 // (k core: the k conv weights, the conv state rows{% if SEG %}, the token mask{% else %}; the mask object is not its{% endif %})
-void {{ p }}_kinit(const bfloat16 *__restrict b, int32_t *__restrict ws, int32_t k)
+void {{ p }}_kinit(const {{ p }}_init *__restrict b, {{ p }}_ws *__restrict ws, int32_t k)
 {
     if (k == 0)
-        al::copy<{{ 8 * 128 }}, 64>(SW(bfloat16, {{ w.wc }}), b);
+        al::copy<{{ 8 * 128 }}, 64>(ws->wc, b->w.wc);
     else if (k == 1)
-        al::copy<{{ 3 * 128 }}, 64>(SW(bfloat16, {{ w.rows }}), b);
+        al::copy<{{ 3 * 128 }}, 64>(ws->rows, b->rows);
 {% if TREE %}
     else {
-        al::copy<{{ T + 16 }}, 16>(SW(float, {{ w.mask }}), (const float *)b);
-        if (SW(int32_t, {{ w.mask }})[{{ T }}])
-            al::copy<{{ 3 * 128 }}, 64>(SW(bfloat16, {{ w.cv0 }}), SW(bfloat16, {{ w.rows }}));
+        al::copy<{{ T + 16 }}, 16>(ws->mask.f, b->mask);
+        if (ws->mask.bits[{{ T }}])
+            al::copy<{{ 3 * 128 }}, 64>(ws->cv0, ws->rows);
     }
 {% elif PACK %}
     else
-        al::copy<{{ T }}, 16>(SW(float, {{ w.mask }}), (const float *)b);
+        al::copy<{{ T }}, 16>(ws->mask.f, b->mask);
 {% endif %}
 }
 
 // Token block tb of chunk i (k core): b = its k rows [8][128] -> the K panels of the record (out: [ib][tb][hi, lo])
-void {{ p }}_kblock(const bfloat16 *__restrict b, int32_t *__restrict ws, bfloat16 *__restrict out, int32_t i,
+void {{ p }}_kblock(const bfloat16 *__restrict b, {{ p }}_ws *__restrict ws, al::panel *__restrict out, int32_t i,
                     int32_t tb)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    {{ p }}_block<false>(b, ws, (uint8_t *)out + {{ 2 * PAN }} * tb{% if SEG %}, SW(float, {{ w.mask }}) + 16 * i + 8 * tb{% endif %});
+    {{ p }}_block<false>(b, ws, al::step<2>(out, tb){% if SEG %}, ws->mask.bits + 16 * i + 8 * tb{% endif %});
 }
 
 // Token block tb of chunk i (q core): b = [ab slot 8 x 64 ({{ "alpha HC fp32 | beta HC " + ("fp32" if F32B else "bf16") if F32A else "alpha HC | beta HC bf16" }}) | q rows 8 x 128] -> the Q panels
@@ -190,14 +215,14 @@ void {{ p }}_kblock(const bfloat16 *__restrict b, int32_t *__restrict ws, bfloat
 // (lanes [head 2][the 8 tokens]){% if PACK %}; packed: the mask's token valid, d = -2 at a segment's first token (the scan's
 // reset there){% elif TREE %}; tree: the mask's token valid, the mask values at the record's slot VH (the scan's reload at a
 // segment's first token){% endif +%}
-void {{ p }}_qblock(const bfloat16 *__restrict b, int32_t *__restrict ws, bfloat16 *__restrict out, int32_t kh,
+void {{ p }}_qblock(const {{ p }}_qin *__restrict b, {{ p }}_ws *__restrict ws, {{ p }}_qrec *__restrict out, int32_t kh,
                     int32_t i, int32_t tb)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    {{ p }}_block<true>(b + 512, ws, (uint8_t *)out + {{ 2 * PAN }} * tb{% if SEG %}, SW(float, {{ w.mask }}) + 16 * i + 8 * tb{% endif %});
-    const float *__restrict gp = SW(float, {{ w.gp }});
+    {{ p }}_block<true>(b->q, ws, al::step<2>(out->q, tb){% if SEG %}, ws->mask.bits + 16 * i + 8 * tb{% endif %});
+    const float *__restrict gp = ws->gp;
     // (8 lanes, 32 B: a 64-B load at an odd block's 32-B offset would round the address down)
-    const aie::vector<float, 8> m8 = aie::load_v<8>(SW(float, {{ w.mask }}) + 16 * i + 8 * tb);
+    const aie::vector<float, 8> m8 = aie::load_v<8>(ws->mask.f + 16 * i + 8 * tb);
 {% if SEG %}
     const aie::vector<float, 16> mv = aie::concat(m8, m8);
     const aie::vector<float, 16> m = al::fmin(mv, 1.0f);
@@ -207,11 +232,10 @@ void {{ p }}_qblock(const bfloat16 *__restrict b, int32_t *__restrict ws, bfloat
 {% if PACK %}
     const aie::mask<16> first = aie::eq(mv, aie::broadcast<float, 16>(1.0f));
 {% endif %}
-    float *__restrict gt = (float *)((uint8_t *)out + {{ KP_BYTES }}) + 8 * tb;
+    float *__restrict gt = out->g + 8 * tb;
 {% if TREE %}
     aie::store_v(gt + {{ 32 * VH }}, m8);
 {% endif %}
-    const uint16_t *__restrict ab = (const uint16_t *)b;
 {% for hp in range((VH + 1) // 2) %}
 {% set h1 = 2 * hp + 1 if 2 * hp + 1 < VH else 2 * hp %}
     {
@@ -220,20 +244,20 @@ void {{ p }}_qblock(const bfloat16 *__restrict b, int32_t *__restrict ws, bfloat
         AIE_LOOP_UNROLL_FULL
         for (int t = 0; t < 8; t++) {
 {% if F32A and F32B %}
-            ai[t] = ((const int32_t *)ab)[32 * t + h0];
-            ai[8 + t] = ((const int32_t *)ab)[32 * t + h1];
-            bi[t] = ((const int32_t *)ab)[32 * t + {{ HC }} + h0];
-            bi[8 + t] = ((const int32_t *)ab)[32 * t + {{ HC }} + h1];
+            ai[t] = b->ab.f32[t][h0];
+            ai[8 + t] = b->ab.f32[t][h1];
+            bi[t] = b->ab.f32[t][{{ HC }} + h0];
+            bi[8 + t] = b->ab.f32[t][{{ HC }} + h1];
 {% elif F32A %}
-            ai[t] = ((const int32_t *)ab)[32 * t + h0];
-            ai[8 + t] = ((const int32_t *)ab)[32 * t + h1];
-            bi[t] = (int32_t)ab[64 * t + {{ 2 * HC }} + h0] << 16;
-            bi[8 + t] = (int32_t)ab[64 * t + {{ 2 * HC }} + h1] << 16;
+            ai[t] = b->ab.f32[t][h0];
+            ai[8 + t] = b->ab.f32[t][h1];
+            bi[t] = (int32_t)b->ab.b16[t][{{ 2 * HC }} + h0] << 16;
+            bi[8 + t] = (int32_t)b->ab.b16[t][{{ 2 * HC }} + h1] << 16;
 {% else %}
-            ai[t] = (int32_t)ab[64 * t + h0] << 16;
-            ai[8 + t] = (int32_t)ab[64 * t + h1] << 16;
-            bi[t] = (int32_t)ab[64 * t + {{ HC }} + h0] << 16;
-            bi[8 + t] = (int32_t)ab[64 * t + {{ HC }} + h1] << 16;
+            ai[t] = (int32_t)b->ab.b16[t][h0] << 16;
+            ai[8 + t] = (int32_t)b->ab.b16[t][h1] << 16;
+            bi[t] = (int32_t)b->ab.b16[t][{{ HC }} + h0] << 16;
+            bi[8 + t] = (int32_t)b->ab.b16[t][{{ HC }} + h1] << 16;
 {% endif %}
         }
         const aie::vector<float, 16> sp = {{ gm.softplus }}(

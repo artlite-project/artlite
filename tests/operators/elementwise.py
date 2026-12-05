@@ -247,26 +247,34 @@ _SOFTMAX = JINJA_ENV.from_string(r"""
 {{ p1.src }}
 {{ p2.src }}
 
+// the output (SoftmaxOperator's offsets): the P panels{{ ", the lo panels" if lo }}, l, pass 1's track result
+struct {{ name }}_out {
+    al::panels<{{ n // 64 }}> hi;
+{% if lo %}
+    al::panels<{{ n // 64 }}> lo;
+{% endif %}
+    alignas(64) float l[64];
+    int32_t track;
+};
+
 extern "C"
-void {{ name }}(float *__restrict input, float *__restrict output)
+void {{ name }}(float *__restrict input, {{ name }}_out *__restrict out)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    uint8_t *__restrict pp = (uint8_t *)output;
 {% if lsum %}
-    float *__restrict l = (float *)(pp + {{ l_off }});
-    aie::store_v(l, aie::zeros<float, 32>());
-    aie::store_v(l + {{ lsum }}, aie::zeros<float, 32>());
+    aie::store_v(out->l, aie::zeros<float, 32>());
+    aie::store_v(out->l + {{ lsum }}, aie::zeros<float, 32>());
 {% endif %}
 {% if split %}
     alignas(64) bfloat16 pP[{{ n }}], pF[{{ n }}];
-    {{ "((int32_t *)(pp + %d))[0] = " % flag_off if track }}{{ p1 }}<{{ n // 32 }}>(input, pP, pF);
-    {{ p2 }}<{{ n // 64 }}>(pP, pF, {{ "l, " if lsum }}pp);
+    {{ "out->track = " if track }}{{ p1 }}<{{ n // 32 }}>(input, pP, pF);
+    {{ p2 }}<{{ n // 64 }}>(pP, pF, {{ "out->l, " if lsum }}out->hi.p{{ ", out->lo.p" if lo }});
 {% else %}
-    alignas(64) float s[{{ n }}];
-    for (int i = 0; i < {{ n }}; i += 32)
-        aie::store_v(s + i, aie::load_v<32>(input + i));
+    alignas(64) al::pstep s[{{ n // 32 }}];
+    for (int i = 0; i < {{ n // 32 }}; i++)
+        aie::store_v(s[i].a, aie::load_v<32>(input + 32 * i));
     {{ p1 }}<{{ n // 32 }}>(s);
-    {{ p2 }}<{{ n // 64 }}>((const bfloat16 *)s, (const bfloat16 *)(s + {{ n // 2 }}), {{ "l, " if lsum }}pp);
+    {{ p2 }}<{{ n // 64 }}>(s, s + {{ n // 64 }}, {{ "out->l, " if lsum }}out->hi.p);
 {% endif %}
 }
 """)
@@ -288,8 +296,7 @@ class SoftmaxOperator(StreamOperator):
         self.flag_off = self.l_off + 256
         assert self.flag_off + 4 <= 4 * size, (size, self.flag_off)  # (the output's bytes: size fp32)
         self.p1 = kmath.p_pass1(e192, layout=layout, track=track)
-        self.p2 = kmath.p_pass2(e192, layout=layout, lsum=32 if lsum else None, lo=self.lo_off if lo else None,
-                                rounding=rounding)
+        self.p2 = kmath.p_pass2(e192, layout=layout, lsum=32 if lsum else None, lo=lo, rounding=rounding)
         super().__init__(size=size, num_columns=1, tile_size=None, dtypes_in=(np.float32,), dtypes_out=(np.float32,))
 
     @property
@@ -302,8 +309,7 @@ class SoftmaxOperator(StreamOperator):
 
     def get_kernel_src(self) -> str:
         return _SOFTMAX.render(p1=self.p1, p2=self.p2, name=self.kernel_name, n=self.size, split=self.layout == "split",
-                               track=self.track, lsum=32 if self.lsum else None, l_off=self.l_off,
-                               flag_off=self.flag_off)
+                               track=self.track, lsum=32 if self.lsum else None, lo=self.lo)
 
 
 class InvOperator(StreamOperator):

@@ -5,9 +5,9 @@ __attribute__((noinline)) void {{ p }}_p1(const float *__restrict sp, const bflo
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     aie::accum<accfloat, 64> au = aie::zeros<accfloat, 64>(), aw = aie::zeros<accfloat, 64>();
-    const float __aie_dm_resource_a *__restrict ps = (const float __aie_dm_resource_a *)sp;
-    const bfloat16 __aie_dm_resource_b *__restrict pk = (const bfloat16 __aie_dm_resource_b *)k;
-    const bfloat16 __aie_dm_resource_b *__restrict pq = (const bfloat16 __aie_dm_resource_b *)q;
+    const float __aie_dm_resource_a *__restrict ps = al::bank<aie_dm_resource::a>(sp);
+    const bfloat16 __aie_dm_resource_b *__restrict pk = al::bank<aie_dm_resource::b>(k);
+    const bfloat16 __aie_dm_resource_b *__restrict pq = al::bank<aie_dm_resource::b>(q);
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int b = 0; b < 16; b++) {
         aie::vector<bfloat16, 64> sh, sl;
@@ -40,8 +40,8 @@ __attribute__((noinline)) void {{ p }}_p2(const float *__restrict sp, float *__r
     }
     aie::vector<bfloat16, 64> gh, gl;  // d as bf16 hi + lo
     al::split2<64>(aie::broadcast<float, 64>(d), gh, gl);
-    const float __aie_dm_resource_a *__restrict ps = (const float __aie_dm_resource_a *)sp;
-    const bfloat16 __aie_dm_resource_b *__restrict pk = (const bfloat16 __aie_dm_resource_b *)k;
+    const float __aie_dm_resource_a *__restrict ps = al::bank<aie_dm_resource::a>(sp);
+    const bfloat16 __aie_dm_resource_b *__restrict pk = al::bank<aie_dm_resource::b>(k);
     float *__restrict po = out;
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int b = 0; b < 16; b++) {

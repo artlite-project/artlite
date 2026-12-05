@@ -1,6 +1,44 @@
 
-// The scan core's workspace (offsets in bytes: GdnScanOperator.workspace())
-#define SW(T, off) ((T *)((uint8_t *)ws + (off)))
+// A chunk's record (GdnPrep): its K and Q panels ([ib 16][tb 2][hi, lo]), per pair of v heads the gates (d [16], beta
+// [16] fp32){% if TREE %}, then the mask slot (its first word 1.0f, 0x3F800000: a segment starts with the chunk){% endif +%}
+struct {{ p }}_rec {
+    al::panel k[{{ KP_BYTES // PAN }}], q[{{ KP_BYTES // PAN }}];
+    float g[{{ VH }}][32];
+{% if TREE %}
+    int32_t mask[32];
+{% endif %}
+};
+static_assert(sizeof({{ p }}_rec) == {{ 2 * KP_BYTES + 128 * (VH + TREE) }});
+// The decays' rows (``decays``: [row k][32] fp32), then d as bf16 hi [16], lo [16]
+struct {{ p }}_er {
+    float e[256];
+    bfloat16 dh[16], dl[16];
+};
+// A j-block's scratch (``solve``): R^T(1), U^T(0) then U^T(1) fp32, the panels of R^T, of U^T(0) then U^T(1)
+struct {{ p }}_sw {
+    float r1[64], uf[128];
+    al::panel rp[2], u[4];
+};
+// The scan core's workspace (GdnScanOperator.workspace_parts()): the common regions, then the groups that take the
+// same bytes in turn
+{{ region_struct(p ~ "_gates", wg.gates, g="float", er=p ~ "_er", ed="float", lt="bfloat16", tr="float", rb="bfloat16") }}
+{{ region_struct(p ~ "_jblock", wg.jblock, xy="float", sw=p ~ "_sw") }}
+{% if TREE %}
+{{ region_struct(p ~ "_vconv", wg.vconv, yc="bfloat16", ys="bfloat16") }}
+{% endif %}
+{{ region_struct(p ~ "_common", wcom, wc="bfloat16", rows="bfloat16", yc="bfloat16", ys="bfloat16", vt="bfloat16", kt="al::panel",
+                 fv="float", pn="al::panel", dc="bfloat16", up="al::panel", pk="int32_t", cv0="bfloat16", tf="int32_t") }}
+struct {{ p }}_ws : {{ p }}_common {
+    union {
+        {{ p }}_gates gates;
+        {{ p }}_jblock jblock;
+{% if TREE %}
+        {{ p }}_vconv vconv;
+{% endif %}
+    };
+};
+static_assert(sizeof({{ p }}_ws) == {{ w.size }});
+{% set VC = "vconv." if TREE else "" %}
 #define TR(x) aie::op_transpose(x)
 
 namespace {
@@ -132,13 +170,13 @@ template <int N>
 // The chunk's Gram blocks of its K / Q panels (kp, qp: [ib 16][tb 2][hi, lo]) on the MMUL (three products each):
 // g = K K^T 00, 10, 11, Q K^T 00, 10, 11 ([t][s] fp32), and the K^T panels kt ([ib][tb][hi, lo] of the [i 8][t 8]
 // blocks: I (K hi + K lo)^T exactly, then split)
-__attribute__((noinline)) void {{ p }}_gram(const uint8_t *__restrict kp, const uint8_t *__restrict qp,
-                                          float *__restrict g, uint8_t *__restrict kt)
+__attribute__((noinline)) void {{ p }}_gram(const al::panel *__restrict kp, const al::panel *__restrict qp,
+                                          float *__restrict g, al::panel *__restrict kt)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     {
         al::MM8 a(aie::zeros<accfloat, 64>()), b(aie::zeros<accfloat, 64>()), c(aie::zeros<accfloat, 64>());
-        al::BIn<> ks((const bfp16ebs8 *)kp);
+        al::BIn<> ks(kp);
         for (int ib = 0; ib < 16; ib++) {
             const al::BV h0 = ks.pop(), l0 = ks.pop(), h1 = ks.pop(), l1 = ks.pop();
             a.mac(h0, TR(h0));
@@ -157,8 +195,8 @@ __attribute__((noinline)) void {{ p }}_gram(const uint8_t *__restrict kp, const 
     }
     {
         al::MM8 a(aie::zeros<accfloat, 64>()), b(aie::zeros<accfloat, 64>()), c(aie::zeros<accfloat, 64>());
-        al::BIn<> ks((const bfp16ebs8 *)kp);
-        al::BIn<> qs((const bfp16ebs8 *)qp);
+        al::BIn<> ks(kp);
+        al::BIn<> qs(qp);
         for (int ib = 0; ib < 16; ib++) {
             const al::BV h0 = ks.pop(), l0 = ks.pop(), h1 = ks.pop(), l1 = ks.pop();
             const al::BV q0 = qs.pop(), m0 = qs.pop(), q1 = qs.pop(), m1 = qs.pop();
@@ -177,8 +215,8 @@ __attribute__((noinline)) void {{ p }}_gram(const uint8_t *__restrict kp, const 
         aie::store_v(g + 320, c.to_accum().template to_vector<float>());
     }
     const al::BV I = al::eye(), nI = al::neg_eye();
-    al::BIn<> ks((const bfp16ebs8 *)kp);
-    uint8_t *__restrict po = kt;
+    al::BIn<> ks(kp);
+    al::panel *__restrict po = kt;
     for (int ib = 0; ib < 16; ib++) {
         AIE_LOOP_UNROLL_FULL
         for (int tb = 0; tb < 2; tb++) {
@@ -187,7 +225,7 @@ __attribute__((noinline)) void {{ p }}_gram(const uint8_t *__restrict kp, const 
             t.mac(I, TR(h));
             t.mac(I, TR(l));
             al::push2(t.to_accum(), nI, po);
-            po += {{ 2 * PAN }};
+            po += 2;
         }
     }
 }
@@ -199,12 +237,13 @@ __attribute__((noinline)) void {{ p }}_gram(const uint8_t *__restrict kp, const 
 // (64 lanes: the 8 tokens' values over the j rows); dc = Gamma_C - 1 as bf16 hi [64], lo [64]{% if PACK %}. Packed: d = -2 a
 // segment's first token u: E[t][s] of every s < u <= t is cut (its decay 0); a lane depends on its own decays only, so
 // every other one comes out as unpacked, and the cut ones' products are zeroed where they are used (``cuts``){% endif +%}
-__attribute__((noinline)) void {{ p }}_decays(const float *__restrict gt, float *__restrict er, float *__restrict ed,
+__attribute__((noinline)) void {{ p }}_decays(const float *__restrict gt, {{ p }}_er *__restrict rs, float *__restrict ed,
                                             float *__restrict fv, bfloat16 *__restrict dc)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
+    float *__restrict er = rs->e;
     // (d as bf16 hi, lo per token: en = e + d + d e as three products into e's accumulator)
-    bfloat16 *__restrict dh = (bfloat16 *)(er + 256), *__restrict dl = dh + 16;
+    bfloat16 *__restrict dh = rs->dh, *__restrict dl = rs->dl;
     {
         aie::vector<bfloat16, 16> h, l;
         al::split2<16>(aie::load_v<16>(gt), h, l);
@@ -268,7 +307,7 @@ __attribute__((noinline)) void {{ p }}_decays(const float *__restrict gt, float 
 // and ed ([E00 | E10 | E11]): L00, L11 as bf16 hi, lo (lb: [hi | lo][block 2][t][s]) and the panels (hi, lo) of -L10,
 // M00, M10, M11 at pn + 2, 6, 8, 10 panels (rolled over the blocks: program memory)
 __attribute__((noinline)) void {{ p }}_lm(const float *__restrict gt, const float *__restrict g,
-                                        const float *__restrict ed, bfloat16 *__restrict lb, uint8_t *__restrict pn{% if PACK %},
+                                        const float *__restrict ed, bfloat16 *__restrict lb, al::panel *__restrict pn{% if PACK %},
                                         const int32_t *__restrict st{% endif %})
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
@@ -294,13 +333,13 @@ __attribute__((noinline)) void {{ p }}_lm(const float *__restrict gt, const floa
             aie::store_v(lb + 32 * b, h);
             aie::store_v(lb + 128 + 32 * b, lo);
         } else
-            al::push2(aie::accum<accfloat, 64>(aie::sub(aie::zeros<float, 64>(), l)), nI, pn + {{ 2 * PAN }});
+            al::push2(aie::accum<accfloat, 64>(aie::sub(aie::zeros<float, 64>(), l)), nI, pn + 2);
 {% if PACK %}
         al::push2(aie::accum<accfloat, 64>(aie::select(aie::zeros<float, 64>(), aie::add(q, al::mulff<64>(e, q)), lower & ~cut)), nI,
-                    pn + {{ 6 * PAN }} + {{ 2 * PAN }} * b);
+                    al::step<2>(pn + 6, b));
 {% else %}
         al::push2(aie::accum<accfloat, 64>(aie::select(aie::zeros<float, 64>(), aie::add(q, al::mulff<64>(e, q)), lower)), nI,
-                    pn + {{ 6 * PAN }} + {{ 2 * PAN }} * b);
+                    al::step<2>(pn + 6, b));
 {% endif %}
     }
 }
@@ -310,7 +349,7 @@ __attribute__((noinline)) void {{ p }}_lm(const float *__restrict gt, const floa
 // [hi | lo][t][16]; first the unit rows: the rolled loop over every s multiplies the rows s >= t, finite, by L[t][s] =
 // 0); tr: the rows (fp32); as panels at pn, pn + 4 panels
 __attribute__((noinline)) void {{ p }}_tinv(const bfloat16 *__restrict lb, float *__restrict tr, bfloat16 *__restrict rb,
-                                          uint8_t *__restrict pn)
+                                          al::panel *__restrict pn)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     AIE_LOOP_UNROLL_FULL
@@ -351,21 +390,21 @@ __attribute__((noinline)) void {{ p }}_tinv(const bfloat16 *__restrict lb, float
     for (int b = 0; b < 2; b++) {
         const float *__restrict pr = tr + 8 * b;
         aie::vector<float, 64> v = {{ p }}_blk<16>(pr);
-        al::push2(aie::accum<accfloat, 64>(v), nI, pn + {{ 4 * PAN }} * b);
+        al::push2(aie::accum<accfloat, 64>(v), nI, al::step<4>(pn, b));
     }
 }
 
 // X^T, Y^T of the chunk on a j-block: S0's 16 [j 8][i 8] blocks (fp32, split hi + lo on the MMUL) against the K / Q
 // panels: xy = [X^T tb 0 | X^T tb 1 | Y^T 0 | Y^T 1] ([j][t] fp32)
-__attribute__((noinline)) void {{ p }}_xy(const float *__restrict s, const uint8_t *__restrict kp,
-                                        const uint8_t *__restrict qp, float *__restrict xy)
+__attribute__((noinline)) void {{ p }}_xy(const float *__restrict s, const al::panel *__restrict kp,
+                                        const al::panel *__restrict qp, float *__restrict xy)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const al::BV nI = al::neg_eye();
     al::MM8 x0(aie::zeros<accfloat, 64>()), x1(aie::zeros<accfloat, 64>()), y0(aie::zeros<accfloat, 64>()),
         y1(aie::zeros<accfloat, 64>());
-    al::BIn<> ks((const bfp16ebs8 *)kp);
-    al::BIn<> qs((const bfp16ebs8 *)qp);
+    al::BIn<> ks(kp);
+    al::BIn<> qs(qp);
     const float *__restrict ps = s;
     AIE_PREPARE_FOR_POSTPIPELINING  // (II 17 with 4 spills; the pre-RA schedule: II 27)
     for (int ib = 0; ib < 16; ib++) {
@@ -400,8 +439,8 @@ __attribute__((noinline)) void {{ p }}_decay(const float *__restrict si, float *
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const aie::vector<bfloat16, 64> ch = aie::load_v<64>(dc), cl = aie::load_v<64>(dc + 64);
-    const float __aie_dm_resource_c *__restrict pi = (const float __aie_dm_resource_c *)si;
-    float __aie_dm_resource_d *__restrict po = (float __aie_dm_resource_d *)so;
+    const float __aie_dm_resource_c *__restrict pi = al::bank<aie_dm_resource::c>(si);
+    float __aie_dm_resource_d *__restrict po = al::bank<aie_dm_resource::d>(so);
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int i = 0; i < 64; i++) {
         const aie::vector<float, 64> v = aie::load_v<64>(pi);
@@ -419,14 +458,14 @@ __attribute__((noinline)) void {{ p }}_decay(const float *__restrict si, float *
 // M00 | M10 | M11] (hi, lo each); sw: scratch (R^T(1), U^T(0), U^T(1) fp32, their panels: each value's live range
 // through memory, a frame of 64-lane vectors would not fit the stack)
 __attribute__((noinline)) void {{ p }}_solve(const float *__restrict xy, const bfloat16 *__restrict vt,
-                                           const float *__restrict fv, const uint8_t *__restrict pn,
-                                           bfloat16 *__restrict o, uint8_t *__restrict up, float *__restrict sw{% if PACK %},
+                                           const float *__restrict fv, const al::panel *__restrict pn,
+                                           bfloat16 *__restrict o, al::panel *__restrict up, {{ p }}_sw *__restrict sw{% if PACK %},
                                            const int32_t *__restrict st{% endif %})
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const al::BV nI = al::neg_eye();
-    float *__restrict r1 = sw, *__restrict uf0 = sw + 64, *__restrict uf1 = sw + 128;
-    uint8_t *__restrict rp = (uint8_t *)(sw + 192), *__restrict u0p = rp + {{ 2 * PAN }}, *__restrict u1p = rp + {{ 4 * PAN }};
+    float *__restrict r1 = sw->r1, *__restrict uf0 = sw->uf, *__restrict uf1 = sw->uf + 64;
+    al::panel *__restrict rp = sw->rp, *__restrict u0p = sw->u, *__restrict u1p = sw->u + 2;
     {
         {
             const aie::vector<float, 64> x = aie::load_v<64>(xy);
@@ -439,8 +478,8 @@ __attribute__((noinline)) void {{ p }}_solve(const float *__restrict xy, const b
             aie::store_v(r1, al::mulff<64>(aie::load_v<64>(fv + 192), aie::sub(aie::sub(v, x), al::mulff<64>(aie::load_v<64>(fv + 256), x))));
         }
         {
-            al::BIn<> ps((const bfp16ebs8 *)pn);
-            al::BIn<> rs((const bfp16ebs8 *)rp);
+            al::BIn<> ps(pn);
+            al::BIn<> rs(rp);
             const al::BV rh = rs.pop(), rl = rs.pop(), th = ps.pop(), tl = ps.pop();
             al::MM8 u(aie::zeros<accfloat, 64>());
             al::mm3(u, rh, rl, th, tl);
@@ -448,16 +487,16 @@ __attribute__((noinline)) void {{ p }}_solve(const float *__restrict xy, const b
             al::push2(u.to_accum(), nI, u0p);
         }
         {
-            al::BIn<> ps((const bfp16ebs8 *)(pn + {{ 2 * PAN }}));
-            al::BIn<> us((const bfp16ebs8 *)u0p);
+            al::BIn<> ps(pn + 2);
+            al::BIn<> us(u0p);
             const al::BV uh = us.pop(), ul = us.pop(), lh = ps.pop(), ll = ps.pop();
             al::MM8 c(aie::accum<accfloat, 64>(aie::load_v<64>(r1)));
             al::mm3(c, uh, ul, lh, ll);
             al::push2(c.to_accum(), nI, rp);
         }
         {
-            al::BIn<> ps((const bfp16ebs8 *)(pn + {{ 4 * PAN }}));
-            al::BIn<> rs((const bfp16ebs8 *)rp);
+            al::BIn<> ps(pn + 4);
+            al::BIn<> rs(rp);
             const al::BV rh = rs.pop(), rl = rs.pop(), th = ps.pop(), tl = ps.pop();
             al::MM8 u(aie::zeros<accfloat, 64>());
             al::mm3(u, rh, rl, th, tl);
@@ -467,8 +506,8 @@ __attribute__((noinline)) void {{ p }}_solve(const float *__restrict xy, const b
         {
             const aie::vector<float, 64> y = aie::load_v<64>(xy + 128);
             al::MM8 c(aie::accum<accfloat, 64>(aie::add(y, al::mulff<64>(aie::load_v<64>(fv + 64), y))));
-            al::BIn<> ps((const bfp16ebs8 *)(pn + {{ 6 * PAN }}));
-            al::BIn<> us((const bfp16ebs8 *)u0p);
+            al::BIn<> ps(pn + 6);
+            al::BIn<> us(u0p);
             const al::BV uh = us.pop(), ul = us.pop(), mh = ps.pop(), ml = ps.pop();
             al::mm3(c, uh, ul, mh, ml);
             const aie::vector<bfloat16, 64> a = aie::transpose(c.to_accum().template to_vector<bfloat16>(), 8, 8);
@@ -479,8 +518,8 @@ __attribute__((noinline)) void {{ p }}_solve(const float *__restrict xy, const b
         {
             const aie::vector<float, 64> y = aie::load_v<64>(xy + 192);
             al::MM8 c(aie::accum<accfloat, 64>(aie::add(y, al::mulff<64>(aie::load_v<64>(fv + 256), y))));
-            al::BIn<> ps((const bfp16ebs8 *)(pn + {{ 8 * PAN }}));
-            al::BIn<> us((const bfp16ebs8 *)u0p);  // (U^T(0) then U^T(1): u0p, u1p adjacent)
+            al::BIn<> ps(pn + 8);
+            al::BIn<> us(u0p);  // (U^T(0) then U^T(1))
             const al::BV ah = us.pop(), al_ = us.pop(), mh = ps.pop(), ml = ps.pop();
             al::mm3(c, ah, al_, mh, ml);
             const al::BV bh = us.pop(), bl = us.pop(), nh = ps.pop(), nl = ps.pop();
@@ -491,7 +530,7 @@ __attribute__((noinline)) void {{ p }}_solve(const float *__restrict xy, const b
                 aie::store_v(o + 256 + 32 * t, a.template extract<8>(t));
         }
 {% if PACK %}
-        {{ p }}_uz(uf0, st);  // (uf0, uf1 adjacent)
+        {{ p }}_uz(sw->uf, st);
 {% endif %}
         {
             const aie::vector<float, 64> u = aie::load_v<64>(uf0);
@@ -499,7 +538,7 @@ __attribute__((noinline)) void {{ p }}_solve(const float *__restrict xy, const b
         }
         {
             const aie::vector<float, 64> u = aie::load_v<64>(uf1);
-            al::push2(aie::accum<accfloat, 64>(aie::add(u, al::mulff<64>(aie::load_v<64>(fv + 320), u))), nI, up + {{ 2 * PAN }});
+            al::push2(aie::accum<accfloat, 64>(aie::add(u, al::mulff<64>(aie::load_v<64>(fv + 320), u))), nI, up + 2);
         }
     }
 }
@@ -507,18 +546,18 @@ __attribute__((noinline)) void {{ p }}_solve(const float *__restrict xy, const b
 // S += U'^T K^T (the chunk's two token blocks), in place (si / so: the same blocks as distinct parameters, each read
 // before it is written); per j-block jb its 16 blocks against the K^T panels kt ([ib][tb][hi, lo]), up: [jb][tb][hi, lo]
 __attribute__((noinline)) void {{ p }}_update(const float *__restrict si, float *__restrict so,
-                                            const uint8_t *__restrict kt, const uint8_t *__restrict up)
+                                            const al::panel *__restrict kt, const al::panel *__restrict up)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const float __aie_dm_resource_c *__restrict pi = (const float __aie_dm_resource_c *)si;
-    float __aie_dm_resource_d *__restrict po = (float __aie_dm_resource_d *)so;
+    const float __aie_dm_resource_c *__restrict pi = al::bank<aie_dm_resource::c>(si);
+    float __aie_dm_resource_d *__restrict po = al::bank<aie_dm_resource::d>(so);
     AIE_LOOP_NO_UNROLL
-    for (int jb = 0; jb < 4; jb++) {
+    for (int jb = 0; jb < 4; jb++, up += 4) {  // (up stepped: 772 cycles, al::step<4>(up, jb) 784)
         // (the U' panels popped inside a loop: popped in the function's first block and held across the inner loop,
         // block vectors exhaust llvm-aie's register allocator)
-        al::BIn<> us((const bfp16ebs8 *)(up + {{ 4 * PAN }} * jb));
+        al::BIn<> us(up);
         const al::BV u0h = us.pop(), u0l = us.pop(), u1h = us.pop(), u1l = us.pop();
-        al::BIn<> ks((const bfp16ebs8 *)kt);
+        al::BIn<> ks(kt);
         AIE_PREPARE_FOR_POSTPIPELINING
         for (int ib = 0; ib < 16; ib++) {
             al::MM8 c(aie::accum<accfloat, 64>(aie::load_v<64>(pi)));
@@ -535,13 +574,13 @@ __attribute__((noinline)) void {{ p }}_update(const float *__restrict si, float 
 // a token block's v quarter: the window rows (3 before, then the block's raw rows, pitch 32), conv, SiLU -> ys
 // [8][32]; the window shifted{% if PACK %} (dist: the tokens' distances from their segments' first tokens, a segment's first three
 // tokens' convs again from its first token on){% endif +%}
-__attribute__((noinline)) void {{ p }}_vblock(const bfloat16 *__restrict v, int32_t *__restrict ws,
+__attribute__((noinline)) void {{ p }}_vblock(const bfloat16 *__restrict v, {{ p }}_ws *__restrict ws,
                                             bfloat16 *__restrict ys{% if PACK %}, const int32_t *__restrict dist{% endif %})
 {
-    bfloat16 *__restrict r = SW(bfloat16, {{ w.rows }});
+    bfloat16 *__restrict r = ws->rows;
     al::copy<256, 32>(r + 96, v);
-    bfloat16 *__restrict yc = SW(bfloat16, {{ w.yc }});
-    {{ p }}_conv8(r, SW(bfloat16, {{ w.wc }}), yc{% if PACK %}, dist{% endif %});
+    bfloat16 *__restrict yc = ws->{{ VC }}yc;
+    {{ p }}_conv8(r, ws->wc, yc{% if PACK %}, dist{% endif %});
     {{ silu }}<256>(yc, ys);
     al::copy<96, 32>(r, r + 256);
 }
@@ -553,64 +592,63 @@ extern "C" {
 // A round's first split parts: k = 0: the v quarter's conv weights; k = 1: its conv state rows ([16][32]: 3 used)
 // (minsize: the round's entries are cold{% if TREE %}; the conv state the prefix's, also kept for the segments' first
 // blocks{% endif %})
-__attribute__((minsize)) void {{ p }}_vinit(const bfloat16 *__restrict s, int32_t *__restrict ws, int32_t k)
+__attribute__((minsize)) void {{ p }}_vinit(const bfloat16 *__restrict s, {{ p }}_ws *__restrict ws, int32_t k)
 {
     if (k == 0)
-        al::copy<256, 32>(SW(bfloat16, {{ w.wc }}), s);
+        al::copy<256, 32>(ws->wc, s);
     else
-        al::copy<96, 32>(SW(bfloat16, {{ w.rows }}), s);
+        al::copy<96, 32>(ws->rows, s);
 {% if TREE %}
     if (k == 1)
-        al::copy<96, 32>(SW(bfloat16, {{ w.cv0 }}), s);
+        al::copy<96, 32>(ws->cv0, s);
 {% endif %}
 {% if PACK %}
     if (k == 0)
-        SW(int32_t, {{ w.pk }})[16] = 3;  // (no segment start in the window)
+        ws->pk[16] = 3;  // (no segment start in the window)
 {% endif %}
 }
 
 // Part k of the state quarter in or out
-__attribute__((minsize)) void {{ p }}_sin(const bfloat16 *__restrict s, float *__restrict S, int32_t k)
+__attribute__((minsize)) void {{ p }}_sin(const float *__restrict s, float *__restrict S, int32_t k)
 {
-    al::copy<{{ PART // 2 }}, 32>(S + {{ PART // 2 }} * k, (const float *)s);
+    al::copy<{{ PART // 2 }}, 32>(S + {{ PART // 2 }} * k, s);
 }
 
-__attribute__((minsize)) void {{ p }}_sout(const float *__restrict S, bfloat16 *__restrict o, int32_t k)
+__attribute__((minsize)) void {{ p }}_sout(const float *__restrict S, float *__restrict o, int32_t k)
 {
-    al::copy<{{ PART // 2 }}, 32>((float *)o, S + {{ PART // 2 }} * k);
+    al::copy<{{ PART // 2 }}, 32>(o, S + {{ PART // 2 }} * k);
 }
 
 // A chunk of 16 tokens of the round's v head h (index h / 2 among its k head's): b = the chunk's record (GdnPrep), v = the v quarter's
 // raw rows [16][32], S = the state quarter ([jb 4][ib 16][j 8][i 8] fp32, in place), o = the chunk's outputs [16][32]{% if TREE %};
 // Sp the prefix's state quarter: S0 where a segment starts with the chunk (the record's mask slot: 1.0), its v window the
 // prefix's rows; the state's decay and update after the objects' release (``post``){% endif +%}
-void {{ p }}_chunk(const bfloat16 *__restrict b, const bfloat16 *__restrict v, float *__restrict S,
-                   int32_t *__restrict ws, bfloat16 *__restrict o, int32_t h{% if TREE %}, const float *__restrict Sp{% endif %})
+void {{ p }}_chunk(const {{ p }}_rec *__restrict b, const bfloat16 *__restrict v, float *__restrict S,
+                   {{ p }}_ws *__restrict ws, bfloat16 *__restrict o, int32_t h{% if TREE %}, const float *__restrict Sp{% endif %})
 {
 {% if "ev_chunk" in ablate %}
     event0();
 {% endif %}
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const uint8_t *__restrict rec = (const uint8_t *)b;
-    bfloat16 *__restrict ys = SW(bfloat16, {{ w.ys }});
+    bfloat16 *__restrict ys = ws->{{ VC }}ys;
 {% if PACK %}
-    int32_t *__restrict pk = SW(int32_t, {{ w.pk }});  // (``cuts``: d = -2 the segments' first tokens)
-    {{ p }}_cuts(al::flt(aie::load_v<16>((const float *)(rec + {{ 2 * KP_BYTES }}) + 32 * (h >> 1)), -1.5f).to_uint32(), pk);
+    int32_t *__restrict pk = ws->pk;  // (``cuts``: d = -2 the segments' first tokens)
+    {{ p }}_cuts(al::flt(aie::load_v<16>(b->g[h >> 1]), -1.5f).to_uint32(), pk);
     {{ p }}_vblock(v, ws, ys, pk);
     {{ p }}_vblock(v + 256, ws, ys + 256, pk + 8);
 {% else %}
 {% if TREE %}
-    const int32_t first = ((const int32_t *)(rec + {{ 2 * KP_BYTES }}))[{{ 32 * VH }}] == 0x3F800000;
-    SW(int32_t, {{ w.tf }})[0] = first;
+    const int32_t first = b->mask[0] == 0x3F800000;
+    ws->tf[0] = first;
     if (first)
-        al::copy<96, 32>(SW(bfloat16, {{ w.rows }}), SW(bfloat16, {{ w.cv0 }}));
+        al::copy<96, 32>(ws->rows, ws->cv0);
     const float *__restrict S0 = first ? Sp : S;
 {% endif %}
     {{ p }}_vblock(v, ws, ys);
     {{ p }}_vblock(v + 256, ws, ys + 256);
 {% endif %}
     // V^T blocks [jb][tb][j 8][t 8]
-    bfloat16 *__restrict vt = SW(bfloat16, {{ w.vt }});
+    bfloat16 *__restrict vt = ws->vt;
     AIE_LOOP_NO_UNROLL
     for (int b = 0; b < 8; b++) {
         const bfloat16 *__restrict py = ys + 256 * (b & 1) + 8 * (b >> 1);
@@ -618,30 +656,30 @@ void {{ p }}_chunk(const bfloat16 *__restrict b, const bfloat16 *__restrict v, f
         aie::store_v(vt + 64 * b, aie::transpose(x, 8, 8));
     }
 {% if "chunk" not in ablate %}
-    {{ p }}_gram(rec, rec + {{ KP_BYTES }}, SW(float, {{ w.g }}), SW(uint8_t, {{ w.kt }}));
-    const float *__restrict gt = (const float *)(rec + {{ 2 * KP_BYTES }}) + 32 * (h >> 1);
-    {{ p }}_decays(gt, SW(float, {{ w.er }}), SW(float, {{ w.ed }}), SW(float, {{ w.fv }}), SW(bfloat16, {{ w.dc }}));
-    {{ p }}_lm(gt, SW(float, {{ w.g }}), SW(float, {{ w.ed }}), SW(bfloat16, {{ w.lt }}), SW(uint8_t, {{ w.pn }}){% if PACK %}, pk{% endif %});
-    {{ p }}_tinv(SW(bfloat16, {{ w.lt }}), SW(float, {{ w.tr }}), SW(bfloat16, {{ w.rb }}), SW(uint8_t, {{ w.pn }}));
+    {{ p }}_gram(b->k, b->q, ws->gates.g, ws->kt);
+    const float *__restrict gt = b->g[h >> 1];
+    {{ p }}_decays(gt, ws->gates.er, ws->gates.ed, ws->fv, ws->dc);
+    {{ p }}_lm(gt, ws->gates.g, ws->gates.ed, ws->gates.lt, ws->pn{% if PACK %}, pk{% endif %});
+    {{ p }}_tinv(ws->gates.lt, ws->gates.tr, ws->gates.rb, ws->pn);
     AIE_LOOP_NO_UNROLL
     for (int jb = 0; jb < 4; jb++) {  // (S0 read by every j-block before the decay changes it)
-        {{ p }}_xy({{ "S0" if TREE else "S" }} + 1024 * jb, rec, rec + {{ KP_BYTES }}, SW(float, {{ w.xy }}));
+        {{ p }}_xy({{ "S0" if TREE else "S" }} + 1024 * jb, b->k, b->q, ws->jblock.xy);
 {% if PACK %}
-        {{ p }}_xyz(SW(float, {{ w.xy }}), pk);
+        {{ p }}_xyz(ws->jblock.xy, pk);
 {% endif %}
-        {{ p }}_solve(SW(float, {{ w.xy }}), vt + 128 * jb, SW(float, {{ w.fv }}), SW(uint8_t, {{ w.pn }}), o + 8 * jb,
-                      SW(uint8_t, {{ w.up }}) + {{ 4 * PAN }} * jb, SW(float, {{ w.sw }}){% if PACK %}, pk{% endif %});
+        {{ p }}_solve(ws->jblock.xy, vt + 128 * jb, ws->fv, ws->pn, o + 8 * jb, al::step<4>(ws->up, jb), ws->jblock.sw{% if PACK %},
+                      pk{% endif %});
     }
 {% if PACK %}
     if (pk[17])  // (a segment's first token in the chunk: Gamma_C = 0, S0 gone exactly)
         {{ p }}_szero(S);
     else
-        {{ p }}_decay(S, S, SW(bfloat16, {{ w.dc }}));
+        {{ p }}_decay(S, S, ws->dc);
 {% elif not TREE %}
-    {{ p }}_decay(S, S, SW(bfloat16, {{ w.dc }}));
+    {{ p }}_decay(S, S, ws->dc);
 {% endif %}
 {% if not TREE %}
-    {{ p }}_update(S, S, SW(uint8_t, {{ w.kt }}), SW(uint8_t, {{ w.up }}));
+    {{ p }}_update(S, S, ws->kt, ws->up);
 {% endif %}
 {% endif %}
 {% if "ev_chunk" in ablate %}
@@ -652,11 +690,11 @@ void {{ p }}_chunk(const bfloat16 *__restrict b, const bfloat16 *__restrict v, f
 
 // The chunk's state (after ``chunk``, its objects released): S = S0 + dC S0 (S0 = Sp where a segment started with the
 // chunk), then S += U'^T K^T
-void {{ p }}_post(float *__restrict S, const float *__restrict Sp, int32_t *__restrict ws)
+void {{ p }}_post(float *__restrict S, const float *__restrict Sp, {{ p }}_ws *__restrict ws)
 {
 {% if "chunk" not in ablate %}
-    {{ p }}_decay(SW(int32_t, {{ w.tf }})[0] ? Sp : S, S, SW(bfloat16, {{ w.dc }}));
-    {{ p }}_update(S, S, SW(uint8_t, {{ w.kt }}), SW(uint8_t, {{ w.up }}));
+    {{ p }}_decay(ws->tf[0] ? Sp : S, S, ws->dc);
+    {{ p }}_update(S, S, ws->kt, ws->up);
 {% endif %}
 }
 {% endif %}

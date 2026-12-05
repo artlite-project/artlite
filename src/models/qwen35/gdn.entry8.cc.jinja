@@ -52,7 +52,7 @@ __attribute__((noinline, minsize)) void {{ p }}_bconv(int32_t *__restrict ws, co
 {
     const int32_t *__restrict st = GW(int32_t, {{ g.st }});
     const int L = st[{{ G_BR }}] >> 8;
-    bfloat16 *__restrict r = (bfloat16 *)GW(uint8_t, {{ HS_OFF + HB_R }});
+    bfloat16 *__restrict r = GW(bfloat16, {{ HS_OFF + HB_R }});
     {{ p }}_cp4k(r, r3, {{ 3 * 2 * D // 64 }});
     {{ p }}_cp4k(r + {{ 3 * D }}, rb, L * {{ 2 * D // 64 }});
     {{ p }}_cblock(ws, r, w, L, st[{{ G_BN }}] - L, y);
@@ -153,11 +153,11 @@ void {{ p }}_gconv(const bfloat16 *__restrict x, int32_t *__restrict ws)
     {{ p }}_rows(ws, h + {{ 3 * D }}, r8 + {{ 3 * D }});
     float *__restrict y = GW(float, {{ g.vt }});
     {{ p }}_cblock(ws, h, GW(bfloat16, {{ g.cw }}), S, t0, y);
-    {{ p }}_l2panels(y, GW(float, {{ g.xy }}), (m | m >> 8) & 0xFFu, 1, GW(uint8_t, {{ g.qp }}));
+    {{ p }}_l2panels(y, GW(float, {{ g.xy }}), (m | m >> 8) & 0xFFu, 1, GW(al::panel, {{ g.qp }}));
     if (const int nb = st[{{ G_BN }}]) {  // (the branch's Q at its lanes: its parent's rows before it, slots c - 2 .. c)
         const int br = st[{{ G_BR }}], L = br >> 8;
         {{ p }}_bconv(ws, h + {{ D }} * (br & 255), h + {{ D }} * (3 + S), GW(bfloat16, {{ g.cw }}), y);
-        {{ p }}_l2panels(y, GW(float, {{ g.xy }}), (1u << nb) - (1u << (nb - L)), 1, (uint8_t *)GW(uint8_t, {{ HS_OFF + HB_Q }}));
+        {{ p }}_l2panels(y, GW(float, {{ g.xy }}), (1u << nb) - (1u << (nb - L)), 1, GW(al::panel, {{ HS_OFF + HB_Q }}));
     }
 }
 
@@ -173,14 +173,14 @@ void {{ p }}_gk(const bfloat16 *__restrict x, int32_t *__restrict ws)
     float *__restrict y = GW(float, {{ g.vt }}), *__restrict sq = GW(float, {{ g.xy }});
     {{ p }}_rows(ws, h + {{ D }} * (3 + t0), x + {{ 2 * META }});
     {{ p }}_cblock(ws, h, GW(bfloat16, {{ g.cw }}), n, 0, y);
-    {{ p }}_l2panels(y, sq, (1u << n) - 1u, 0, GW(uint8_t, {{ g.kq }}));
+    {{ p }}_l2panels(y, sq, (1u << n) - 1u, 0, GW(al::panel, {{ g.kq }}));
     if (nb) {
         {{ p }}_bconv(ws, h + {{ D }} * (nb - (st[{{ G_BR }}] >> 8)), h + {{ D }} * (3 + e), GW(bfloat16, {{ g.cw }}), y);
-        {{ p }}_l2panels(y, sq, (1u << nb) - 1u, 0, (uint8_t *)GW(uint8_t, {{ HS_OFF + HB_K }}));
+        {{ p }}_l2panels(y, sq, (1u << nb) - 1u, 0, GW(al::panel, {{ HS_OFF + HB_K }}));
     }
     if (e > 8) {  // (the next block's lanes)
         {{ p }}_cblock(ws, h + {{ 8 * D }}, GW(bfloat16, {{ g.cw }}), e - 8, 0, y);
-        {{ p }}_l2panels(y, sq, (1u << (e - 8)) - 1u, 0, GW(uint8_t, {{ g.k2 }}));
+        {{ p }}_l2panels(y, sq, (1u << (e - 8)) - 1u, 0, GW(al::panel, {{ g.k2 }}));
     }
     st[{{ G_HK }}] = 1;
     release(ws, {{ 48 + L_HRDY }}, 1);
@@ -201,7 +201,7 @@ void {{ p }}_gvr(const bfloat16 *__restrict x, int32_t *__restrict ws)
     // (the branch's V: the chain lanes from zb, then the branch's rows at its lanes, SiLU into vb)
     if (const int nb = st[{{ G_BN }}])
         {{ p }}_bconv(ws, h + {{ D }} * (nb - (st[{{ G_BR }}] >> 8)), h + {{ D }} * (3 + e), GW(bfloat16, {{ g.cw }}),
-                      (float *)GW(uint8_t, {{ HS_OFF + HB_V }}));
+                      GW(float, {{ HS_OFF + HB_V }}));
     if (e > 8)  // (the next block's lanes)
         {{ p }}_cblock(ws, h + {{ 8 * D }}, GW(bfloat16, {{ g.cw }}), e - 8, 0, GW(float, {{ g.o }}));
     if (st[{{ G_HK }}]) {  // (the k head's first v head: its Gram blocks first)
@@ -229,11 +229,11 @@ void {{ p }}_hgdn(int32_t *__restrict gws, uint8_t *__restrict hs)
     if (st[{{ G_HK }}] == 2)  // (the step's end: its scratch, which held a branch, is the helper's again)
         return;
     if (st[{{ G_HK }}]) {
-        {{ p }}_gram(GW(uint8_t, {{ g.kq }}), GW(uint8_t, {{ g.qp }}), GW(float, {{ g.gg }}), GW(uint8_t, {{ g.kt }}));
+        {{ p }}_gram(GW(al::panel, {{ g.kq }}), GW(al::panel, {{ g.qp }}), GW(float, {{ g.gg }}), GW(al::panel, {{ g.kt }}));
         if (nc > 1)
-            {{ p }}_gram(GW(uint8_t, {{ g.k2 }}), GW(uint8_t, {{ g.qp }}), GW(float, {{ g.gg }}) + 128, nullptr);
+            {{ p }}_gram(GW(al::panel, {{ g.k2 }}), GW(al::panel, {{ g.qp }}), GW(float, {{ g.gg }}) + 128, nullptr);
         if (st[{{ G_BN }}])  // (the branch chunk's)
-            {{ p }}_gram((const uint8_t *)GW(uint8_t, {{ HS_OFF + HB_K }}), (const uint8_t *)GW(uint8_t, {{ HS_OFF + HB_Q }}),
+            {{ p }}_gram(GW(al::panel, {{ HS_OFF + HB_K }}), GW(al::panel, {{ HS_OFF + HB_Q }}),
                          GW(float, {{ g.gg }}) + 256, nullptr);
     } else {
         AIE_LOOP_NO_UNROLL

@@ -370,9 +370,10 @@ class GdnScanOperator(ArtcOperator):
         assert {"qkv", "z"} <= set(layout.off) and self.hc % 2 == 0 and self.hc <= 6
         super().__init__()
 
-    def workspace(self) -> dict[str, int]:
-        """(the gates' scratch g .. tr is dead once the T panels are written: xy and sw share its bytes; tree: the v
-        conv's yc, ys too, dead once V^T is built)"""
+    def workspace_parts(self) -> tuple[dict[str, int], dict[str, dict[str, int]]]:
+        """The workspace's common regions and the groups that take the bytes after them in turn ({group: regions}):
+        the gates' scratch g .. rb is dead once the T panels are written, the j-blocks' xy and sw take its bytes; tree:
+        the v conv's yc, ys too, dead once V^T is built."""
         vconv = [("yc", 2 * 8 * 32), ("ys", 2 * 16 * 32)]
         common = [("wc", 2 * 4 * 2 * 32), ("rows", 2 * 11 * 32), *([] if self.tree else vconv),
                   ("vt", 2 * 4 * 2 * 64), ("kt", KP_BYTES), ("fv", 4 * 2 * 3 * 64), ("pn", 12 * PANEL_BYTES), ("dc", 2 * 2 * 64),
@@ -381,17 +382,22 @@ class GdnScanOperator(ArtcOperator):
         gates = [("g", 4 * 6 * 64), ("er", 4 * 8 * 32 + 64), ("ed", 4 * 3 * 64), ("lt", 2 * 4 * 64), ("tr", 4 * 8 * 16),
                  ("rb", 2 * 2 * 8 * 16)]
         jblock = [("xy", 4 * 4 * 64), ("sw", 4 * 192 + 6 * PANEL_BYTES)]
-        w = regions(common)
-        shared = [regions(gates), regions(jblock), *([regions(vconv)] if self.tree else [])]
-        out = {k: v for k, v in w.items() if k != "size"}
-        for r in shared:
-            out |= {k: w["size"] + v for k, v in r.items() if k != "size"}
-        out["size"] = w["size"] + max(r["size"] for r in shared)
+        return regions(common), {"gates": regions(gates), "jblock": regions(jblock),
+                                 **({"vconv": regions(vconv)} if self.tree else {})}
+
+    def workspace(self) -> dict[str, int]:
+        """The regions' offsets (``workspace_parts``: a group's after the common ones)."""
+        common, shared = self.workspace_parts()
+        out = {k: v for k, v in common.items() if k != "size"}
+        for r in shared.values():
+            out |= {k: common["size"] + v for k, v in r.items() if k != "size"}
+        out["size"] = common["size"] + max(r["size"] for r in shared.values())
         return out
 
     def get_kernel_src(self) -> str:
         strict, lower = mask64(lambda t, s: s < t), mask64(lambda t, s: s <= t)
-        return _SCAN.render(p=self.pfx, w=Attr(self.workspace()),
+        common, shared = self.workspace_parts()
+        return _SCAN.render(p=self.pfx, w=Attr(self.workspace()), wcom=common, wg=shared,
                             PART=PART, PAN=PANEL_BYTES, KP_BYTES=KP_BYTES, strict=f"{strict:016X}", lower=f"{lower:016X}",
                             ablate=self.ablate, PACK=self.pack, TREE=self.tree, VH=self.vh)
 

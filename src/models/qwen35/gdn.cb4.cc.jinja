@@ -87,13 +87,13 @@ __attribute__(({{ cold }})) void {{ p }}_vhead(int32_t *__restrict ws, int c)
 
 // X, Y of a chunk's lanes on a panel: its 16 [j 8][i 8] blocks (fp32, split hi + lo on the MMUL) against the lanes' K, Q
 // panels k, q ([ib][hi, lo] of [t 8][i 8] blocks: a lane's own blocks): xy = [X | Y] ([t][j] fp32)
-__attribute__((noinline)) void {{ p }}_xy(const float *__restrict s, const uint8_t *__restrict k, const uint8_t *__restrict q,
+__attribute__((noinline)) void {{ p }}_xy(const float *__restrict s, const al::panel *__restrict k, const al::panel *__restrict q,
                                         float *__restrict xy)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const al::BV nI = al::neg_eye();
     al::MM8 x(aie::zeros<accfloat, 64>()), y(aie::zeros<accfloat, 64>());
-    al::BIn<> ks((const bfp16ebs8 *)k), qs((const bfp16ebs8 *)q);
+    al::BIn<> ks(k), qs(q);
     const float *__restrict ps = s;
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int ib = 0; ib < 16; ib++) {
@@ -140,17 +140,17 @@ __attribute__((noinline)) void {{ p }}_solve(const float *__restrict xy, const f
 // so = si + dc si + U'^T K^T in one pass (kt: the K^T panels, up: U'; n: 1, unknown at compile time: the block vectors
 // popped ahead of the inner loop, which the register allocation needs)
 __attribute__((noinline)) void {{ p }}_dupdate(const float *__restrict si, float *__restrict so, const bfloat16 *__restrict dc,
-                                             const uint8_t *__restrict kt, const uint8_t *__restrict up, int n)
+                                             const al::panel *__restrict kt, const al::panel *__restrict up, int n)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const aie::vector<bfloat16, 64> ch = aie::load_v<16>(dc).template grow_replicate<64>(), cl = aie::load_v<16>(dc + 16).template grow_replicate<64>();
-    const float __aie_dm_resource_c *__restrict pi = (const float __aie_dm_resource_c *)si;
-    float __aie_dm_resource_d *__restrict po = (float __aie_dm_resource_d *)so;
+    const float __aie_dm_resource_c *__restrict pi = al::bank<aie_dm_resource::c>(si);
+    float __aie_dm_resource_d *__restrict po = al::bank<aie_dm_resource::d>(so);
     AIE_LOOP_NO_UNROLL
     for (int j = 0; j < n; j++) {
-        al::BIn<> us((const bfp16ebs8 *)up);
+        al::BIn<> us(up);
         const al::BV uh = us.pop(), ul = us.pop();
-        al::BIn<> ks((const bfp16ebs8 *)kt);
+        al::BIn<> ks(kt);
         AIE_PREPARE_FOR_POSTPIPELINING
         for (int ib = 0; ib < 16; ib++) {
             const aie::vector<float, 64> v = aie::load_v<64>(pi);
@@ -168,7 +168,7 @@ __attribute__((noinline)) void {{ p }}_dupdate(const float *__restrict si, float
 
 // The panels (hi, lo) of U'^T, U' = U ([t][j]) times uf per lane: [j 8][t 8], blocks along the lanes (the update's sums over
 // them): a lane's hi, lo, transposed on the MMUL exactly, then split again
-__attribute__((noinline)) void {{ p }}_uprep(const float *__restrict u, const float *__restrict uf, uint8_t *__restrict up)
+__attribute__((noinline)) void {{ p }}_uprep(const float *__restrict u, const float *__restrict uf, al::panel *__restrict up)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const al::BV I = al::eye(), nI = al::neg_eye();

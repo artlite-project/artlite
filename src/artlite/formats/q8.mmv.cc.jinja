@@ -15,10 +15,10 @@ template <typename T>
 // c_sb,i = bf16(C[hi rows] + C[lo rows]) (8 slots: bf16(C)) -> c [sb][i][{{ L }}] for NS super-blocks (their slices of the row group SK bytes
 // apart); C = sum_s X(sb, i, s) W(sb, i, s); groups i, i + 1 in two chains
 template <int NS, int SK>
-__attribute__((noinline)) void {{ p }}_q80_mm(const uint8_t *__restrict xp, const uint8_t *__restrict w, bfloat16 *__restrict c)
+__attribute__((noinline)) void {{ p }}_q80_mm(const al::panel *__restrict xp, const uint8_t *__restrict w, bfloat16 *__restrict c)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    al::BInR<aie_dm_resource::a> xs((const bfp16ebs8 *)xp);
+    al::BInR<aie_dm_resource::a> xs(xp);
     const int8_t __aie_dm_resource_b *__restrict pw = (const int8_t __aie_dm_resource_b *)w;
     bfloat16 *__restrict pc = c;
     AIE_LOOP_NO_UNROLL
@@ -66,8 +66,8 @@ __attribute__((noinline)) void {{ p }}_q80_sc4(const bfloat16 *__restrict c, con
 {% set unit = 272 * R80 %}
 {% set yo = (" + sb * ys" if rg else "") if R80 == 8 else " + %d * H" % L %}
 template <int H>
-__attribute__((noinline)) void {{ p }}_q80(uint8_t *__restrict a, const uint8_t *__restrict xp,
-                                           const uint8_t *__restrict xs, float *__restrict y, uint8_t *__restrict scr{{ ", int ys" if rg and R80 == 8 else "" }})
+__attribute__((noinline)) void {{ p }}_q80(uint8_t *__restrict a, const al::panel *__restrict xp,
+                                           const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr{{ ", int ys" if rg and R80 == 8 else "" }})
 {
     bfloat16 *tab = (bfloat16 *)scr;
     bfloat16 *c = (bfloat16 *)(scr + 1024);

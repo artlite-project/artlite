@@ -1,7 +1,7 @@
 
-// The prep cores' workspace (bytes): c [64] fp32 (the score constant), row (HD fp32), stage [db ND][row 8][8] fp32,
-// vn [8][HD] bf16
-#define PW(T, off) ((T *)((uint8_t *)ws + (off)))
+// The prep cores' workspace: c [64] fp32 (the score constant), row (HD fp32), stage [db ND][row 8][8] fp32 (Q / K
+// cores) or vn [8][HD] bf16 (V cores)
+{{ region_struct(p ~ "_ws", w, c="float", row="float", stage="float", vn="bfloat16") }}
 
 {# a head's row x / rms(x): one copy (the K / Q rows' and the V rows'); their rotation inlined #}
 {% set nrm = km.rms_norm(HD, eps=eps | float, inline=False) %}
@@ -33,20 +33,19 @@ __attribute__((noinline)) void {{ p }}_scatter(const float *__restrict row, floa
 extern "C" {
 
 // The first object of the cos / sin stream: the score constant (Q cores)
-void {{ p }}_prm(const bfloat16 *__restrict n, float *__restrict ws)
+void {{ p }}_prm(const float *__restrict n, {{ p }}_ws *__restrict ws)
 {
-    aie::store_v(PW(float, {{ w.c }}), aie::broadcast<float, 64>(((const float *)n)[0]));
+    aie::store_v(ws->c, aie::broadcast<float, 64>(n[0]));
 }
 
 // 8 tokens of the q head (rows of HD bf16), cs (8 x [cos | sin] fp32) -> out: the Q panels of q / rms(q), rotated,
 // times the score constant: {{ "per half of the d-blocks its hi panels, then its lo (the attention's memtile interleaves them)" if HALVES else "per d-block hi, lo" }}
-void {{ p }}_q(const bfloat16 *__restrict q, const bfloat16 *__restrict cs_, float *__restrict ws, bfloat16 *__restrict out)
+void {{ p }}_q(const bfloat16 *__restrict q, const float *__restrict cs, {{ p }}_ws *__restrict ws, al::panel *__restrict out)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const float *__restrict cs = (const float *)cs_;
-    float *__restrict row = PW(float, {{ w.row }});
-    float *__restrict st = PW(float, {{ w.stage }});
-    const aie::vector<float, 64> cv = aie::load_v<64>(PW(float, {{ w.c }}));
+    float *__restrict row = ws->row;
+    float *__restrict st = ws->stage;
+    const aie::vector<float, 64> cv = aie::load_v<64>(ws->c);
     for (int r = 0; r < 8; r++) {
         {{ p }}_nr(q + {{ HD }} * r, cs + {{ 2 * ROT }} * r, row);
         for (int i = 0; i < {{ HD }}; i += 64)
@@ -56,8 +55,8 @@ void {{ p }}_q(const bfloat16 *__restrict q, const bfloat16 *__restrict cs_, flo
 {% if HALVES %}
     const al::BV nI = al::neg_eye();
     for (int s = 0; s < 2; s++) {
-        al::BOut<> ho((bfp16ebs8 *)((uint8_t *)out + {{ 72 * ND }} * s));
-        al::BOut<> lo((bfp16ebs8 *)((uint8_t *)out + {{ 72 * ND }} * s + {{ 36 * ND }}));
+        al::BOut<> ho(al::step<{{ ND }}>(out, s));
+        al::BOut<> lo(al::step<{{ ND }}>(out, s) + {{ ND // 2 }});
         for (int db = 0; db < {{ ND // 2 }}; db++) {
             al::BV h, l;
             al::split_hilo(aie::accum<accfloat, 64>(aie::load_v<64>(st)), nI, h, l);
@@ -67,41 +66,40 @@ void {{ p }}_q(const bfloat16 *__restrict q, const bfloat16 *__restrict cs_, flo
         }
     }
 {% else %}
-    al::encode_hilo<{{ ND }}, true>(st, (uint8_t *)out);
+    al::encode_hilo<{{ ND }}, true>(st, out);
 {% endif %}
 }
 
 // 8 tokens of a KV head's K (rows of HD bf16), cs -> its cache record {{ "[hi panels | lo panels]" if KP == 2 else "(single panels)" }}
-void {{ p }}_k(const bfloat16 *__restrict k, const bfloat16 *__restrict cs_, float *__restrict ws, bfloat16 *__restrict out)
+void {{ p }}_k(const bfloat16 *__restrict k, const float *__restrict cs, {{ p }}_ws *__restrict ws, al::panel *__restrict out)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const float *__restrict cs = (const float *)cs_;
-    float *__restrict row = PW(float, {{ w.row }});
-    float *__restrict st = PW(float, {{ w.stage }});
+    float *__restrict row = ws->row;
+    float *__restrict st = ws->stage;
     for (int r = 0; r < 8; r++) {
         {{ p }}_nr(k + {{ HD }} * r, cs + {{ 2 * ROT }} * r, row);
         {{ p }}_scatter(row, st, r);
     }
 {% if KP == 2 %}
-    al::encode_hilo<{{ ND }}, false>(st, (uint8_t *)out);
+    al::encode_hilo<{{ ND }}, false>(st, out);
 {% else %}
-    al::encode_panel<{{ ND }}>(st, (uint8_t *)out);
+    al::encode_panel<{{ ND }}>(st, out);
 {% endif %}
 }
 
 // 8 tokens of a KV head's V (rows of HD bf16) -> its cache record: bf16(v / rms(v)), per 8 dims a panel of blocks
 // over the positions
-void {{ p }}_v(const bfloat16 *__restrict v, const bfloat16 *__restrict cs_, float *__restrict ws, bfloat16 *__restrict out)
+void {{ p }}_v(const bfloat16 *__restrict v, const float *__restrict cs, {{ p }}_ws *__restrict ws, al::panel *__restrict out)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    float *__restrict row = PW(float, {{ w.row }});
-    bfloat16 *__restrict vn = PW(bfloat16, {{ w.vn }});
+    float *__restrict row = ws->row;
+    bfloat16 *__restrict vn = ws->vn;
     for (int r = 0; r < 8; r++) {
         {{ nrm }}(v + {{ HD }} * r, row);
         for (int i = 0; i < {{ HD }}; i += 32)
             aie::store_v(vn + {{ HD }} * r + i, aie::accum<accfloat, 32>(aie::load_v<32>(row + i)).template to_vector<bfloat16>());
     }
-    al::BOut<> o((bfp16ebs8 *)out);
+    al::BOut<> o(out);
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int db = 0; db < {{ ND }}; db++)
         o.push(al::vpan<{{ HD }}>(vn, db));

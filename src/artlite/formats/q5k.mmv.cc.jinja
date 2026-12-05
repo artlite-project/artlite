@@ -44,14 +44,14 @@ __attribute__((noinline)) void {{ p }}_q5k_tr(const uint8_t *__restrict src, uin
 }
 
 // Pass 2: the table TD = d sc of super-block sb -> tab [g][hl][i][r]; y[g] += hilo(XS sc) 16 d + hilo(XS mn) (-dmin)
-__attribute__((noinline)) void {{ p }}_q5k_tab(const uint8_t *__restrict a, const uint8_t *__restrict xs,
+__attribute__((noinline)) void {{ p }}_q5k_tab(const uint8_t *__restrict a, const {{ p }}_xs *__restrict xs,
                                                bfloat16 *__restrict tab, float *__restrict y, int sb)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const int sbl = sb & 1;
     const v64bfp16ebs8 I = al::eye();
     const v64uint8 m3 = broadcast_to_v64uint8((unsigned char)3), m12 = broadcast_to_v64uint8((unsigned char)12);
-    al::BIn<> xsp((const bfp16ebs8 *)xs);  // (the pair's slot: the panel of sb is the (sbl + 1)-th; 8 slots: its hi, lo)
+    al::BIn<> xsp(xs->p);  // (the pair's slot: the panel of sb is the (sbl + 1)-th; 8 slots: its hi, lo)
 {% if slots == 8 %}
     v64bfp16ebs8 X = xsp.pop(), XL = xsp.pop();
     if (sbl) {
@@ -102,12 +102,12 @@ __attribute__((noinline)) void {{ p }}_q5k_tab(const uint8_t *__restrict a, cons
 
 // Pass 3: c_g,i = bf16(C[hi rows] + C[lo rows]) (8 slots: bf16(C)) -> c [i][g][{{ L }}]; C = -16 XS_i + sum_s X_s (ql_s +
 // 16 h_s) (xsum: the pair's slot, the panel of the super-block the (sbl + 1)-th; 8 slots: its hi and lo panels)
-__attribute__((noinline)) void {{ p }}_q5k_mm(const uint8_t *__restrict xp, const uint8_t *__restrict xsum,
+__attribute__((noinline)) void {{ p }}_q5k_mm(const al::panel *__restrict xp, const {{ p }}_xs *__restrict xsum,
                                               const uint8_t *__restrict w, bfloat16 *__restrict c, int sbl)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    al::BInR<aie_dm_resource::a> xs((const bfp16ebs8 *)xp);
-    al::BIn<aie_dm_resource::d> xz((const bfp16ebs8 *)xsum);
+    al::BInR<aie_dm_resource::a> xs(xp);
+    al::BIn<aie_dm_resource::d> xz(xsum->p);
 {% if slots == 8 %}
     v64bfp16ebs8 Z = xz.pop(), ZL = xz.pop();
     if (sbl) {
@@ -119,8 +119,8 @@ __attribute__((noinline)) void {{ p }}_q5k_mm(const uint8_t *__restrict xp, cons
     if (sbl)
         Z = xz.pop();
 {% endif %}
-    const uint8_t __aie_dm_resource_b *__restrict pw = (const uint8_t __aie_dm_resource_b *)w;
-    const int8_t __aie_dm_resource_d *__restrict pn = (const int8_t __aie_dm_resource_d *){{ p }}_nz[0];
+    const uint8_t __aie_dm_resource_b *__restrict pw = al::bank<aie_dm_resource::b>(w);
+    const int8_t __aie_dm_resource_d *__restrict pn = (const int8_t __aie_dm_resource_d *)({{ p }}_nz[0]);
     bfloat16 *__restrict pc = c;
     AIE_PREPARE_FOR_POSTPIPELINING
 {% if "Q5_K" in compact %}
@@ -153,8 +153,8 @@ __attribute__((noinline)) void {{ p }}_q5k_mm(const uint8_t *__restrict xp, cons
 }
 
 template <int HI>
-__attribute__((noinline)) void {{ p }}_q5k(uint8_t *__restrict a, const uint8_t *__restrict xp,
-                                           const uint8_t *__restrict xs, float *__restrict y, uint8_t *__restrict scr{{ ", int ys" if rg else "" }})
+__attribute__((noinline)) void {{ p }}_q5k(uint8_t *__restrict a, const al::panel *__restrict xp,
+                                           const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr{{ ", int ys" if rg else "" }})
 {
     bfloat16 *__restrict tab = (bfloat16 *)(scr + 4096);  // [g][hl][i][r]
     bfloat16 *__restrict c = (bfloat16 *)(scr + 4608);  // [i][g][32]
@@ -165,8 +165,8 @@ __attribute__((noinline)) void {{ p }}_q5k(uint8_t *__restrict a, const uint8_t 
         float *__restrict yu = y + u * ys;  // (row groups: each super-block's rows are separate output rows)
 {% endif %}
         {{ p }}_q5k_tr(a + {{ q5_codes }} + {{ 5 * 32 * R5 }} * sb, scr);
-        {{ p }}_q5k_tab(a, xs + {{ XS_SLOT }} * HI, tab, {{ "yu" if rg else "y" }}, sb);
-        {{ p }}_q5k_mm(xp + {{ 32 * PANEL }} * u, xs + {{ XS_SLOT }} * HI, scr, c, u);
+        {{ p }}_q5k_tab(a, xs + HI, tab, {{ "yu" if rg else "y" }}, sb);
+        {{ p }}_q5k_mm(al::step<32>(xp, u), xs + HI, scr, c, u);
         {{ p }}_sc(c, tab, {{ "yu" if rg else "y" }}, 128, 8, {{ 2 * L }});
     }
 }

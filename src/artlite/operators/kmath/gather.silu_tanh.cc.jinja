@@ -8,8 +8,8 @@ template <int N>
 {{ attr }} void {{ name }}(const bfloat16 *__restrict x, bfloat16 *__restrict y, int32_t zero)
 {
     {  // A
-        const bfloat16 __aie_dm_resource_a *__restrict pg = (const bfloat16 __aie_dm_resource_a *)x;
-        bfloat16 __aie_dm_resource_b *__restrict py = (bfloat16 __aie_dm_resource_b *)y;
+        const bfloat16 __aie_dm_resource_a *__restrict pg = al::bank<aie_dm_resource::a>(x);
+        bfloat16 __aie_dm_resource_b *__restrict py = al::bank<aie_dm_resource::b>(y);
         const aie::vector<bfloat16, 32> kh = aie::broadcast<bfloat16, 32>(0.5f);
         const aie::vector<bfloat16, 32> kl = aie::broadcast<bfloat16, 32>(1.44269504f);
         const aie::vector<bfloat16, 32> kt = aie::broadcast<bfloat16, 32>(-3.0f);
@@ -28,9 +28,9 @@ template <int N>
         }
     }
     {  // B
-        const bfloat16 __aie_dm_resource_a *__restrict pg = (const bfloat16 __aie_dm_resource_a *)x;
-        const bfloat16 __aie_dm_resource_d *__restrict py = (const bfloat16 __aie_dm_resource_d *)y;
-        bfloat16 __aie_dm_resource_b *__restrict pw = (bfloat16 __aie_dm_resource_b *)y;
+        const bfloat16 __aie_dm_resource_a *__restrict pg = al::bank<aie_dm_resource::a>(x);
+        const bfloat16 __aie_dm_resource_d *__restrict py = al::bank<aie_dm_resource::d>(y);
+        bfloat16 __aie_dm_resource_b *__restrict pw = al::bank<aie_dm_resource::b>(y);
 {{ wg.decl }}
         AIE_PREPARE_FOR_POSTPIPELINING
         for (int j = 0; j < N / 32; j++) {

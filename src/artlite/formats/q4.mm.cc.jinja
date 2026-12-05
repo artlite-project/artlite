@@ -4,16 +4,16 @@
 // last). ZM, ZE: the centering panels' mantissa and exponent (-8: the -8 e_i panels of _nz; Q8_0H's -7.5 = -15 2^(0x84 -
 // 133): built in registers, no table a page would need resident, formats/q8h.py)
 template <int NS, int ADV, int ZM = -8, int ZE = 0x85>
-__attribute__((noinline)) void {{ p }}_q40_mm(const uint8_t *__restrict xp, const uint8_t *__restrict xsum,
+__attribute__((noinline)) void {{ p }}_q40_mm(const al::panel *__restrict xp, const {{ p }}_xs *__restrict xsum,
                                               const uint8_t *__restrict w, bfloat16 *__restrict c)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    al::BInR<aie_dm_resource::a> xs((const bfp16ebs8 *)xp);
-    const uint8_t __aie_dm_resource_b *__restrict pw = (const uint8_t __aie_dm_resource_b *)w;
+    al::BInR<aie_dm_resource::a> xs(xp);
+    const uint8_t __aie_dm_resource_b *__restrict pw = al::bank<aie_dm_resource::b>(w);
     bfloat16 *__restrict pc = c;
     AIE_LOOP_NO_UNROLL
     for (int sb = 0; sb < NS; sb++) {
-        al::BIn<aie_dm_resource::d> xz((const bfp16ebs8 *)(xsum + {{ XS_SLOT }} * (sb >> 1)));  // (the pair's slot)
+        al::BIn<aie_dm_resource::d> xz(xsum[sb >> 1].p);  // (the pair's slot)
 {% if slots == 8 %}
         v64bfp16ebs8 Z = xz.pop(), ZL = xz.pop();  // (the sums' hi and lo panels)
         if (sb & 1) {
@@ -25,7 +25,7 @@ __attribute__((noinline)) void {{ p }}_q40_mm(const uint8_t *__restrict xp, cons
         if (sb & 1)
             Z = xz.pop();
 {% endif %}
-        [[maybe_unused]] const int8_t __aie_dm_resource_d *__restrict pn = (const int8_t __aie_dm_resource_d *){{ p }}_nz[0];
+        [[maybe_unused]] const int8_t __aie_dm_resource_d *__restrict pn = (const int8_t __aie_dm_resource_d *)({{ p }}_nz[0]);
         // (else: ZM at column 0 of every row, moved a column on per group)
         [[maybe_unused]] aie::vector<int8, 64> nm = aie::select(aie::zeros<int8, 64>(), aie::broadcast<int8, 64>(ZM),
                                                                 aie::mask<64>::from_uint64(0x0101010101010101ull));

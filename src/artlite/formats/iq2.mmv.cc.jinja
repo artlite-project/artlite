@@ -184,11 +184,11 @@ __attribute__((noinline)) void {{ p }}_iq2_w(const uint16_t *__restrict off, con
 
 // Half q's 4 groups against their 16 x panels (each popped once): per 16-k half h and row group g, c = bf16(C[hi rows] +
 // C[lo rows]) of its two panels (8 slots: bf16(C)), in place of the group's panels: c (i', h, g) at 384 i' + {{ L }} (3 h + g)
-__attribute__((noinline)) void {{ p }}_iq2_x(const uint8_t *__restrict xp, const uint8_t *__restrict w,
+__attribute__((noinline)) void {{ p }}_iq2_x(const al::panel *__restrict xp, const uint8_t *__restrict w,
                                              bfloat16 *__restrict c)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    al::BInR<aie_dm_resource::a> xs((const bfp16ebs8 *)xp);
+    al::BInR<aie_dm_resource::a> xs(xp);
     const int8_t __aie_dm_resource_b *__restrict pw = (const int8_t __aie_dm_resource_b *)w;
     bfloat16 *__restrict pc = c;
     v64bfp16ebs8 W;
@@ -224,8 +224,8 @@ __attribute__((noinline)) void {{ p }}_iq2_sc(const bfloat16 *__restrict c, cons
     aie::set_rounding(aie::rounding_mode::conv_even);
     aie::accum<accfloat, {{ L }}> Y0 = aie::zeros<accfloat, {{ L }}>(), Y1 = aie::zeros<accfloat, {{ L }}>(),
         Y2 = aie::zeros<accfloat, {{ L }}>();
-    const bfloat16 __aie_dm_resource_a *__restrict pc = (const bfloat16 __aie_dm_resource_a *)c;
-    const bfloat16 __aie_dm_resource_b *__restrict ps = (const bfloat16 __aie_dm_resource_b *)sct;
+    const bfloat16 __aie_dm_resource_a *__restrict pc = al::bank<aie_dm_resource::a>(c);
+    const bfloat16 __aie_dm_resource_b *__restrict ps = al::bank<aie_dm_resource::b>(sct);
     AIE_LOOP_UNROLL_FULL
     for (int n = 0; n < 8; n++) {  // (n = 2 i' + h)
         const bfloat16 __aie_dm_resource_a *cc = pc + 384 * (n / 2) + {{ 3 * L }} * (n % 2);
@@ -242,7 +242,7 @@ __attribute__((noinline)) void {{ p }}_iq2_sc(const bfloat16 *__restrict c, cons
 
 // super-blocks 2 H, 2 H + 1 of an IQ2 tile of format F: y[g][32] (rows 8 g ..) += their rows against xp (their 64 panels)
 template <int F, int H>
-__attribute__((noinline)) void {{ p }}_iq2(uint8_t *__restrict a, const uint8_t *__restrict xp, float *__restrict y,
+__attribute__((noinline)) void {{ p }}_iq2(uint8_t *__restrict a, const al::panel *__restrict xp, float *__restrict y,
                                            uint8_t *__restrict scr)
 {
     v16int32 *mk = (v16int32 *)(scr + 3072);
@@ -267,7 +267,7 @@ __attribute__((noinline)) void {{ p }}_iq2(uint8_t *__restrict a, const uint8_t 
                 {{ p }}_iq2_wv(off, (const uint8_t *)mk + 512 * q, tab_ab, tab_cd, scr);
             else
                 {{ p }}_iq2_w(off, (const uint8_t *)mk + 512 * q, tab_ab, tab_cd, scr);
-            {{ p }}_iq2_x(xp + {{ 32 * PANEL }} * u + {{ 16 * PANEL }} * q, scr, (bfloat16 *)scr);
+            {{ p }}_iq2_x(al::step<16>(al::step<32>(xp, u), q), scr, (bfloat16 *)scr);
 {% if slots == 8 %}
             // (c (n = 2 i' + h, g) at 192 n + 64 g, its scales at 32 n + 8 g)
             {{ p }}_k23scg<3, 8, 192, 64, 32, 8>((const bfloat16 *)scr, sct + 256 * q, zy, 0, dg, y);
@@ -281,8 +281,8 @@ __attribute__((noinline)) void {{ p }}_iq2(uint8_t *__restrict a, const uint8_t 
 
 // ({{ f }}) the dispatcher's entry
 template <int H>
-__attribute__((noinline)) void {{ p }}_{{ f | lower | replace("_", "") }}(uint8_t *__restrict a, const uint8_t *__restrict xp,
-                                           const uint8_t *__restrict xs, float *__restrict y, uint8_t *__restrict scr)
+__attribute__((noinline)) void {{ p }}_{{ f | lower | replace("_", "") }}(uint8_t *__restrict a, const al::panel *__restrict xp,
+                                           const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr)
 {
     {{ p }}_iq2<{{ loop.index0 }}, H>(a, xp, y, scr);
 }

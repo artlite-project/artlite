@@ -12,7 +12,7 @@ extern "C" {
 // group's outputs) -> {{ 8 * G }} panels (8 tokens x 8 outputs) of h = bf16({{ act }}(gate) up) as bfp16ebs8 (the gate / up
 // epilogue's of the GEMMs: ``gemm_q.epilogue``'s times_up): the panels' [gate 64 | up 64] gathered into s, the act of the gates
 // into y (SiLU: silu_tanh; a GELU form: kmath.act through the table's two copies), then times up
-void {{ p }}_act(const bfloat16 *__restrict x, bfloat16 *__restrict s, bfloat16 *__restrict y, bfloat16 *__restrict out,
+void {{ p }}_act(const bfloat16 *__restrict x, bfloat16 *__restrict s, bfloat16 *__restrict y, al::panel *__restrict out,
                  {{ "int32_t zero" if act == "silu" else "const uint32_t *__restrict tab_ab, const uint32_t *__restrict tab_cd" }})
 {
     aie::set_rounding(aie::rounding_mode::conv_even);

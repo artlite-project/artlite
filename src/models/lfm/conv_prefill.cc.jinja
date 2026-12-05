@@ -19,7 +19,7 @@ void {{ p }}_cinit(const bfloat16 *__restrict r, bfloat16 *__restrict win, int32
 // 8 tokens t0 .. t0 + 7 of G (rows [B | C | x]) -> 32 panels of y (8 tokens x 8 channels); the token n - 1 among them:
 // the 6 rows of bx up to it into hk (the history's output object, held for the chunk)
 void {{ p }}_cgrp(const bfloat16 *__restrict g, const bfloat16 *__restrict taps, bfloat16 *__restrict win,
-                  float *__restrict yt, bfloat16 *__restrict hk, bfloat16 *__restrict out, int32_t *__restrict st)
+                  float *__restrict yt, bfloat16 *__restrict hk, al::panel *__restrict out, int32_t *__restrict st)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const int t0 = st[0], n = st[1];
@@ -61,7 +61,7 @@ void {{ p }}_cgrp(const bfloat16 *__restrict g, const bfloat16 *__restrict taps,
         }
     }
     {
-        al::BOut<> o((bfp16ebs8 *)out);
+        al::BOut<> o(out);
         AIE_LOOP_NO_UNROLL
         for (int j = 0; j < {{ CH // 8 }}; j++)
             o.push(aie::accum<accfloat, 64>(al::gather<8, 8>(yt + 8 * j, {{ CH }})).template to_vector<bfp16ebs8>());

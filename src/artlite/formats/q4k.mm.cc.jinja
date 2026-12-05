@@ -8,13 +8,13 @@
 // Pass 2: c_g,sb,i = bf16(C[hi rows] + C[lo rows]) -> c [sb][i][g][32]; C = -8 XS_i + sum_s X(sb, i, s) W_g(sb, s, i)
 // (the unsigned codes, centered)
 {% endif %}
-__attribute__((noinline)) void {{ p }}_q4k_mm(const uint8_t *__restrict xp, const uint8_t *__restrict xsum,
+__attribute__((noinline)) void {{ p }}_q4k_mm(const al::panel *__restrict xp, const {{ p }}_xs *__restrict xsum,
                                               const uint8_t *__restrict w, bfloat16 *__restrict c)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    al::BInR<aie_dm_resource::a> xs((const bfp16ebs8 *)xp);
-    al::BIn<aie_dm_resource::d> xz((const bfp16ebs8 *)xsum);
-    const uint8_t __aie_dm_resource_b *__restrict pw = (const uint8_t __aie_dm_resource_b *)w;
+    al::BInR<aie_dm_resource::a> xs(xp);
+    al::BIn<aie_dm_resource::d> xz(xsum->p);
+    const uint8_t __aie_dm_resource_b *__restrict pw = al::bank<aie_dm_resource::b>(w);
     bfloat16 *__restrict pc = c;
     AIE_LOOP_NO_UNROLL
     for (int sb = 0; sb < 2; sb++) {
@@ -22,7 +22,7 @@ __attribute__((noinline)) void {{ p }}_q4k_mm(const uint8_t *__restrict xp, cons
 {% if slots == 8 %}
         const v64bfp16ebs8 ZL = xz.pop();
 {% endif %}
-        const int8_t __aie_dm_resource_d *__restrict pn = (const int8_t __aie_dm_resource_d *){{ p }}_nz[0];
+        const int8_t __aie_dm_resource_d *__restrict pn = (const int8_t __aie_dm_resource_d *)({{ p }}_nz[0]);
         AIE_PREPARE_FOR_POSTPIPELINING
         for (int i = 0; i < 8; i++) {
             const v64bfp16ebs8 N = {{ p }}_np(pn);

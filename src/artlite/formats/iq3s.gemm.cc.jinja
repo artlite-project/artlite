@@ -209,12 +209,12 @@ __attribute__((noinline)) void {{ p }}_iq3sg(const uint8_t *__restrict lo, const
 // (16-row block, group i') the two row groups' scales over their rows' lanes; per panel the codes as bf16 128 + u (zero-
 // extended on the load, + 0x4300), w = S (128 + u) - 192 S = S (+- g), exact in fp32, rounded once
 __attribute__((noinline)) void {{ p }}_iq3s(const uint8_t *__restrict u, const bfloat16 *__restrict S,
-                                            uint8_t *__restrict stage)
+                                            al::panel *__restrict stage)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const uint8_t __aie_dm_resource_a *__restrict pu = (const uint8_t __aie_dm_resource_a *)u;
+    const uint8_t __aie_dm_resource_a *__restrict pu = al::bank<aie_dm_resource::a>(u);
     const bfloat16 __aie_dm_resource_b *__restrict ps = (const bfloat16 __aie_dm_resource_b *)S;
-    aie::block_vector_output_buffer_stream<bfp16ebs8, 64, aie_dm_resource::c> out((bfp16ebs8 *)stage);
+    al::BOut<aie_dm_resource::c> out(stage);
     const aie::vector<uint16, 32> k43 = aie::broadcast<uint16, 32>(0x4300);
     const aie::vector<bfloat16, 64> k192 = aie::broadcast<bfloat16, 64>(-192.0f);
     dims_2d_t wsc = dims_2d_from_steps(2, {{ n }}, 16);  // (i' by a group's rows, then the next block)
@@ -235,7 +235,7 @@ __attribute__((noinline)) void {{ p }}_iq3s(const uint8_t *__restrict u, const b
 
 // k-tile kt -> {{ n_mac }} x 64 bfp16 panels (rows {{ n_mac }} half ..) in the MAC pop order [16-row block][k-step ks][8-row
 // half]: on its first call the k-tile's lists (_prep), the codes (_iq3sg), then the panels (_iq3s)
-void {{ p }}_dq(const uint8_t *__restrict b, bfloat16 *__restrict ws, uint8_t *__restrict stage,
+void {{ p }}_dq(const uint8_t *__restrict b, bfloat16 *__restrict ws, al::panel *__restrict stage,
                 int32_t sb, int32_t kt{{ half_arg }}, uint8_t *__restrict wc, const uint32_t *__restrict tab_ab,
                 const uint32_t *__restrict tab_cd)
 {

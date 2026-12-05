@@ -1,6 +1,8 @@
 
 // workspace (bytes): wp [E] bf16 | w1 [E] bf16 | ss [64] fp32 | a hi, lo [64] bf16 | iv hi, lo [64] bf16 | s hi, lo [64] bf16
-#define NW(T, off) ((T *)((uint8_t *)ws + (off)))
+{{ region_struct(p ~ "_ws", w, wp="bfloat16", w1="bfloat16", ss="float", ah="bfloat16", al="bfloat16", ih="bfloat16", il="bfloat16",
+                 sh="bfloat16", sl="bfloat16") }}
+{% set PT = "bfloat16" if bf16 else "al::panel" %}
 
 namespace {
 
@@ -76,26 +78,26 @@ template <int P>
 extern "C" {
 
 // the parameters' chunk kc ([8 rows][CH] bf16 of [w_post | w1 | s hi, lo])
-void {{ p }}_prm(const bfloat16 *__restrict pr, bfloat16 *__restrict ws, int32_t kc)
+void {{ p }}_prm(const bfloat16 *__restrict pr, {{ p }}_ws *__restrict ws, int32_t kc)
 {
-    al::copy<{{ CH }}, 32>(NW(bfloat16, {{ w.wp }}) + {{ CH }} * kc, pr);
-    al::copy<{{ CH }}, 32>(NW(bfloat16, {{ w.w1 }}) + {{ CH }} * kc, pr + {{ CH }});
+    al::copy<{{ CH }}, 32>(ws->wp + {{ CH }} * kc, pr);
+    al::copy<{{ CH }}, 32>(ws->w1 + {{ CH }} * kc, pr + {{ CH }});
     if (kc == 0) {
-        aie::store_v(NW(bfloat16, {{ w.sh }}), aie::broadcast<bfloat16, 64>(pr[2 * {{ CH }}]));
-        aie::store_v(NW(bfloat16, {{ w.sl }}), aie::broadcast<bfloat16, 64>(pr[2 * {{ CH }} + 1]));
+        aie::store_v(ws->sh, aie::broadcast<bfloat16, 64>(pr[2 * {{ CH }}]));
+        aie::store_v(ws->sl, aie::broadcast<bfloat16, 64>(pr[2 * {{ CH }} + 1]));
     }
 }
 
 // pass A, chunk kc: the lanes' sums of squares of {{ "x" if mode == "in" else "d" }} (8 tokens x CH)
-void {{ p }}_ss(const bfloat16 *__restrict v, bfloat16 *__restrict ws, int32_t kc)
+void {{ p }}_ss(const {{ "float" if mode == "in" else "bfloat16" }} *__restrict v, {{ p }}_ws *__restrict ws, int32_t kc)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    float *__restrict ss = NW(float, {{ w.ss }});
+    float *__restrict ss = ws->ss;
     aie::accum<accfloat, 64> acc(aie::load_v<64>(ss));
     if (kc == 0)
         acc = aie::zeros<accfloat, 64>();
 {% if mode == "in" %}
-    const float *__restrict px = (const float *)v;
+    const float *__restrict px = v;
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int kb = 0; kb < {{ CH // 8 }}; kb++) {
         acc = aie::mac_square(acc, aie::accum<accfloat, 64>(al::gather<8, 8>(px, {{ CH }})).template to_vector<bfloat16>());
@@ -122,16 +124,16 @@ void {{ p }}_ss(const bfloat16 *__restrict v, bfloat16 *__restrict ws, int32_t k
 
 {% if mode != "in" %}
 // pass B, chunk kc: x' -> xo (8 tokens x CH fp32){{ ", its panels -> pan" if mode == "plain" else ", the lanes' sums of squares of bf16(x')" }}
-void {{ p }}_upd(const bfloat16 *__restrict x_, const bfloat16 *__restrict d, bfloat16 *__restrict ws,
-                 bfloat16 *__restrict xo_{{ ", bfloat16 *__restrict pan" if mode == "plain" }}, int32_t kc)
+void {{ p }}_upd(const float *__restrict x, const bfloat16 *__restrict d, {{ p }}_ws *__restrict ws,
+                 float *__restrict xo{{ (", " ~ PT ~ " *__restrict pan") if mode == "plain" }}, int32_t kc)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    float *__restrict ss = NW(float, {{ w.ss }});
+    float *__restrict ss = ws->ss;
 {% if mode != "add" %}
-    const aie::vector<bfloat16, 64> sh = aie::load_v<64>(NW(bfloat16, {{ w.sh }})), sl = aie::load_v<64>(NW(bfloat16, {{ w.sl }}));
+    const aie::vector<bfloat16, 64> sh = aie::load_v<64>(ws->sh), sl = aie::load_v<64>(ws->sl);
     if (kc == 0)  // (a = s / rms(d) from pass A's sums)
-        {{ p }}_inv(ss, sh, sl, NW(bfloat16, {{ w.ah }}), NW(bfloat16, {{ w.al }}));
-    const aie::vector<bfloat16, 64> ah = aie::load_v<64>(NW(bfloat16, {{ w.ah }})), al_ = aie::load_v<64>(NW(bfloat16, {{ w.al }}));
+        {{ p }}_inv(ss, sh, sl, ws->ah, ws->al);
+    const aie::vector<bfloat16, 64> ah = aie::load_v<64>(ws->ah), al_ = aie::load_v<64>(ws->al);
 {% endif %}
 {% if mode != "plain" %}
     aie::accum<accfloat, 64> acc(aie::load_v<64>(ss));
@@ -140,12 +142,11 @@ void {{ p }}_upd(const bfloat16 *__restrict x_, const bfloat16 *__restrict d, bf
 {% elif bf16 %}
     bfloat16 *__restrict o = pan;
 {% else %}
-    al::BOut<> o((bfp16ebs8 *)pan);
+    al::BOut<> o(pan);
 {% endif %}
-    const float *__restrict px = (const float *)x_;
-    float *__restrict xo = (float *)xo_;
+    const float *__restrict px = x;
 {% if mode != "add" %}
-    const bfloat16 *__restrict pw = NW(bfloat16, {{ w.wp }}) + {{ CH }} * kc;
+    const bfloat16 *__restrict pw = ws->wp + {{ CH }} * kc;
 {% endif %}
     AIE_LOOP_NO_UNROLL
 {% if mode in ("plain", "add") and deltas == 1 %}
@@ -185,26 +186,26 @@ void {{ p }}_upd(const bfloat16 *__restrict x_, const bfloat16 *__restrict d, bf
 
 {% if mode != "plain" %}
 // pass C, chunk kc: the panels of bf16(x') w1 / rms(x'){{ " (x' recomputed: pass B's arithmetic)" if mode in ("post", "add") }}
-void {{ p }}_pan(const bfloat16 *__restrict x_, {{ "const bfloat16 *__restrict d, " if mode in ("post", "add") }}bfloat16 *__restrict ws,
-                 bfloat16 *__restrict pan, int32_t kc)
+void {{ p }}_pan(const float *__restrict x, {{ "const bfloat16 *__restrict d, " if mode in ("post", "add") }}{{ p }}_ws *__restrict ws,
+                 {{ PT }} *__restrict pan, int32_t kc)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     if (kc == 0) {  // (1 / rms(x') from the sums of squares)
         const aie::vector<bfloat16, 64> one = aie::broadcast<bfloat16, 64>(1.0f);
-        {{ p }}_inv(NW(float, {{ w.ss }}), one, aie::zeros<bfloat16, 64>(), NW(bfloat16, {{ w.ih }}), NW(bfloat16, {{ w.il }}));
+        {{ p }}_inv(ws->ss, one, aie::zeros<bfloat16, 64>(), ws->ih, ws->il);
     }
-    const aie::vector<bfloat16, 64> ih = aie::load_v<64>(NW(bfloat16, {{ w.ih }})), il = aie::load_v<64>(NW(bfloat16, {{ w.il }}));
+    const aie::vector<bfloat16, 64> ih = aie::load_v<64>(ws->ih), il = aie::load_v<64>(ws->il);
 {% if mode == "post" %}
-    const aie::vector<bfloat16, 64> sh = aie::load_v<64>(NW(bfloat16, {{ w.sh }})), sl = aie::load_v<64>(NW(bfloat16, {{ w.sl }}));
-    const aie::vector<bfloat16, 64> ah = aie::load_v<64>(NW(bfloat16, {{ w.ah }})), al_ = aie::load_v<64>(NW(bfloat16, {{ w.al }}));
-    const bfloat16 *__restrict pw = NW(bfloat16, {{ w.wp }}) + {{ CH }} * kc;
+    const aie::vector<bfloat16, 64> sh = aie::load_v<64>(ws->sh), sl = aie::load_v<64>(ws->sl);
+    const aie::vector<bfloat16, 64> ah = aie::load_v<64>(ws->ah), al_ = aie::load_v<64>(ws->al);
+    const bfloat16 *__restrict pw = ws->wp + {{ CH }} * kc;
 {% endif %}
-    const bfloat16 *__restrict p1 = NW(bfloat16, {{ w.w1 }}) + {{ CH }} * kc;
-    const float *__restrict px = (const float *)x_;
+    const bfloat16 *__restrict p1 = ws->w1 + {{ CH }} * kc;
+    const float *__restrict px = x;
 {% if bf16 %}
     bfloat16 *__restrict o = pan;
 {% else %}
-    al::BOut<> o((bfp16ebs8 *)pan);
+    al::BOut<> o(pan);
 {% endif %}
     AIE_LOOP_NO_UNROLL
     for (int kb = 0; kb < {{ CH // 8 }}; kb++) {

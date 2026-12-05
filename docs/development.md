@@ -53,13 +53,21 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
 - Reuse the shared pieces instead of copying (`artlite/operators/`, the headers in `artlite/include/`): `kmath/`
   (exp2, recip, sigmoid, SiLU, GELU, ...: `km.exp2(...)` in a template; arrays through the gather LUT:
   `km.act(km.SILU)`, `km.table_pass`; a head's norm and rope: `km.rms_norm`, `km.rope`; a softmax's P:
-  `km.p_pass1`, `km.p_pass2`), `kernel_lib.h` (`inv_rms`, bfp16 panels, lane shuffles, vectors from 128-bit
+  `km.p_pass1`, `km.p_pass2`), `kernel_lib.h` (`inv_rms`; bfp16 panels: `al::panel` arrays, the panel streams
+  `al::BIn` / `al::BInR` / `al::BOut`, `al::copy_panels`; lane shuffles, vectors from 128-bit
   pieces: `al::concat`, `al::gather`; an fp32 value's bf16 hi / lo parts: `al::split2`; fp32 compares, max / min,
   -|x| and powers of two from the bits, which aie_api emulates: `al::fmax`, `al::flt`, `al::fnabs`, `al::ldexp`; the
   attention preps' stage rows and panels: `al::stage_row`, `al::encode_hilo`, `al::vpan`), `design.py` (`COLS`,
   `ROWS`, `range32`: Worker loops with an i32 induction variable, `linear_tap`), `bfp16.py` (host bfp16ebs8
-  conversions and panels), `l1_layout.py` (`pin_l1_buffers`), `util.py` (template `Attr`, workspace `regions`, bf16
-  constants, `arg_bytes`).
+  conversions and panels), `l1_layout.py` (`pin_l1_buffers`), `util.py` (template `Attr`, workspace `regions` and
+  their C++ structs `region_struct`, bf16 constants, `arg_bytes`).
+  A kernel reads its buffers through types, never through byte offsets cast to pointers. A workspace is a
+  `region_struct` (`ws->sc`), an object of mixed contents is a small struct or union (a record that holds its panels
+  and then its gates), and a buffer of panels is an `al::panel` array. A parameter takes the type its buffer holds;
+  kernel arguments are plain pointers, so the element type the design declares need not match. A step of C elements
+  of a type whose size is not a power of 2 (a panel) is `al::step<C>(p, n)`, not `p + C * n`, which Peano compiles
+  to two multiplications. In a loop over n, Peano strength-reduces the forms differently: `p + C * n`, `al::step` or a
+  pointer stepped by C each iteration can be the faster one, so compare them (the schedule ledger, `measure_ii`).
   Words a kernel and the host share (metadata, state, command words, flags) are declared in `words.py` layouts and
   reach a template as that layout's `consts()`, never by a name prefix of a module's globals.
 - A new operator lives with what it serves (an `artlite` subsystem, or its model's package: AGENTS.md's Layers) and is

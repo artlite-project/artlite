@@ -1,8 +1,8 @@
 // The rows q (fp32, [row][256]) of NO octets -> their Q panels at out ([d-block][octet NO])
 template <int NO>
-__attribute__((noinline, minsize)) void {{ p }}_qpan(const float *__restrict q, uint8_t *__restrict out)
+__attribute__((noinline, minsize)) void {{ p }}_qpan(const float *__restrict q, al::panel *__restrict out)
 {
-    al::BOut<> po((bfp16ebs8 *)out);
+    al::BOut<> po(out);
     for (int db = 0; db < {{ ND }}; db++) {
         AIE_LOOP_UNROLL_FULL
         for (int o = 0; o < NO; o++) {

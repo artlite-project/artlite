@@ -1,13 +1,13 @@
-// Pass 2 of a softmax's P (kmath.p_pass2): N steps of two 32-lane records' P, f -> {{ poly }} -> their P panel{{ " as hi, lo panels (the lo ones from pp + %d)" % lo if lo is not none else "" }}{{ ", l += P (l0 at l, l1 at l + %d)" % lsum if lsum is not none else "" }}
+// Pass 2 of a softmax's P (kmath.p_pass2): N steps of two 32-lane records' P, f -> {{ poly }} -> their P panel{{ " as hi, lo panels (the lo ones at pl)" if lo }}{{ "; p0, p1: the records' steps (al::pstep)" if not split }}{{ ", l += P (l0 at l, l1 at l + %d)" % lsum if lsum is not none else "" }}
 template <int N>
-{{ attr }} void {{ name }}({% if split %}const bfloat16 *__restrict pP, const bfloat16 *__restrict pF{% else %}const bfloat16 *__restrict p0, const bfloat16 *__restrict p1{% endif %}, {{ "float *__restrict l, " if lsum is not none }}uint8_t *__restrict pp)
+{{ attr }} void {{ name }}({% if split %}const bfloat16 *__restrict pP, const bfloat16 *__restrict pF{% else %}const al::pstep *__restrict p0, const al::pstep *__restrict p1{% endif %}, {{ "float *__restrict l, " if lsum is not none }}al::panel *__restrict pp{{ ", al::panel *__restrict pl" if lo }})
 {
 {% if rounding %}
     aie::set_rounding(aie::rounding_mode::conv_even);
 {% endif %}
-    al::BOut<> po((bfp16ebs8 *)pp);
-{% if lo is not none %}
-    al::BOut<> pol((bfp16ebs8 *)(pp + {{ lo }}));
+    al::BOut<> po(pp);
+{% if lo %}
+    al::BOut<> pol(pl);
     const al::BV nI = al::neg_eye();
 {% endif %}
 {% if lsum is not none %}
@@ -23,14 +23,14 @@ template <int N>
         }
         const aie::accum<accfloat, 32> r0 = r[0], r1 = r[1];
 {% else %}
-        const aie::accum<accfloat, 32> r0 = {{ poly }}(aie::load_v<32>(p0), aie::load_v<32>(p0 + 32));
-        const aie::accum<accfloat, 32> r1 = {{ poly }}(aie::load_v<32>(p1), aie::load_v<32>(p1 + 32));
+        const aie::accum<accfloat, 32> r0 = {{ poly }}(aie::load_v<32>(p0->pf.P), aie::load_v<32>(p0->pf.f));
+        const aie::accum<accfloat, 32> r1 = {{ poly }}(aie::load_v<32>(p1->pf.P), aie::load_v<32>(p1->pf.f));
 {% endif %}
 {% if lsum is not none %}
         l0 = aie::add(l0, r0);
         l1 = aie::add(l1, r1);
 {% endif %}
-{% if lo is not none %}
+{% if lo %}
         al::BV h, lo;
         al::split_hilo(aie::concat(r0, r1), nI, h, lo);
         po.push(h);
@@ -42,8 +42,8 @@ template <int N>
         pP += 64;
         pF += 64;
 {% else %}
-        p0 += 64;
-        p1 += 64;
+        p0++;
+        p1++;
 {% endif %}
     }
 {% if lsum is not none %}

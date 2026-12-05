@@ -3,7 +3,7 @@
 // The offsets: y[g] += sum_i XS_i (m_i + 8 d_i) of super-blocks 2 H, 2 H + 1: the core's 32-k sum panels against M =
 // m + 8 d [r][i] (fp32, exact) as bfp16 hi + lo B panels (~14 bits); y += their hi and lo rows' sums
 {% if slots == 8 %}
-__attribute__((noinline)) void {{ p }}_q41_off(const uint8_t *__restrict a, const uint8_t *__restrict xsum,
+__attribute__((noinline)) void {{ p }}_q41_off(const uint8_t *__restrict a, const {{ p }}_xs *__restrict xsum,
                                                float *__restrict y, int H)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
@@ -12,7 +12,7 @@ __attribute__((noinline)) void {{ p }}_q41_off(const uint8_t *__restrict a, cons
     for (int t = 0; t < 4; t++) {  // (g, u) = (t / 2, t % 2): super-block 2 H + u's sums, hi and lo panels (no 64-lane
         // values across iterations)
         const int g = t >> 1, u = t & 1;
-        al::BIn<> xz((const bfp16ebs8 *)xsum);
+        al::BIn<> xz(xsum->p);
         if (u) {
             xz.pop();
             xz.pop();
@@ -28,12 +28,12 @@ __attribute__((noinline)) void {{ p }}_q41_off(const uint8_t *__restrict a, cons
 }
 
 {% else %}
-__attribute__((noinline)) void {{ p }}_q41_off(const uint8_t *__restrict a, const uint8_t *__restrict xsum,
+__attribute__((noinline)) void {{ p }}_q41_off(const uint8_t *__restrict a, const {{ p }}_xs *__restrict xsum,
                                                float *__restrict y, int H)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const al::BV nI = al::neg_eye();
-    al::BIn<> xz((const bfp16ebs8 *)xsum);
+    al::BIn<> xz(xsum->p);
     const v64bfp16ebs8 X0 = xz.pop(), X1 = xz.pop();
     AIE_LOOP_NO_UNROLL
     for (int g = 0; g < 2; g++) {
@@ -54,16 +54,16 @@ __attribute__((noinline)) void {{ p }}_q41_off(const uint8_t *__restrict a, cons
 {% endif %}
 // super-blocks 2 H, 2 H + 1 of a Q4_1 tile (d (q - 8) as Q4_0's, then the offsets)
 template <int H>
-__attribute__((noinline)) void {{ p }}_q41(uint8_t *__restrict a, const uint8_t *__restrict xp,
-                                           const uint8_t *__restrict xs, float *__restrict y, uint8_t *__restrict scr)
+__attribute__((noinline)) void {{ p }}_q41(uint8_t *__restrict a, const al::panel *__restrict xp,
+                                           const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr)
 {
     bfloat16 *tab = (bfloat16 *)(scr + 4096);
     bfloat16 *c = (bfloat16 *)(scr + 4608);
     {{ p }}_q4s_tr(a + {{ 128 * R41 }} + {{ 256 * R41 }} * H, scr, {{ 128 * R41 }});
     {{ p }}_dtab<2, 2>((const bfloat16 *)a + 16 * H, tab);
-    {{ p }}_q40_mm<2, 1024>(xp, xs + {{ XS_SLOT }} * H, scr, c);
+    {{ p }}_q40_mm<2, 1024>(xp, xs + H, scr, c);
     AIE_LOOP_NO_UNROLL
     for (int u = 0; u < 2; u++)
         {{ p }}_sc1<2>(c + {{ 16 * L }} * u, tab + 128 * u, y);
-    {{ p }}_q41_off(a, xs + {{ XS_SLOT }} * H, y, H);
+    {{ p }}_q41_off(a, xs + H, y, H);
 }

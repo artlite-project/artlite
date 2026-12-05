@@ -3,7 +3,7 @@
 {% macro call(f, h) -%}
 {% if lanes > 1 and f not in lane_fmts %}
 for (int l = 0; l < nl; l++)
-    {{ p }}_{{ fn[f] }}<{{ h }}>(a, xp + {{ XPL }} * l, xs + {{ XSL }} * l, y + {{ YL }} * l, scr{{ ", ys" if f in rg_fmts else "" }});
+    {{ p }}_{{ fn[f] }}<{{ h }}>(a, xp + {{ XPL // PANEL }} * l, xs + {{ XSL // XS_SLOT }} * l, y + {{ YL }} * l, scr{{ ", ys" if f in rg_fmts else "" }});
 {%- elif lanes > 1 %}
 {{ p }}_{{ fn[f] }}<{{ h }}>(a, xp, xs, y, scr, nl);
 {%- else %}
@@ -12,6 +12,9 @@ for (int l = 0; l < nl; l++)
 {%- endmacro %}
 
 namespace {
+
+// A slot of sum panels (``XS_SLOT``): xs[j] is slot j
+using {{ p }}_xs = al::panels<{{ XS_SLOT // PANEL }}>;
 
 // 8 rows' 32-byte chunks (row r at p + r ST) -> o0 .. o3 = [panel 2 k | panel 2 k + 1], panel c = word c of the 8 rows
 template <int ST, typename T>
@@ -133,8 +136,8 @@ __attribute__((noinline)) void {{ p }}_sc(const bfloat16 *__restrict c, const bf
     constexpr int N = 8;
     aie::set_rounding(aie::rounding_mode::conv_even);
     aie::accum<accfloat, {{ L }}> Y0(aie::load_v<{{ L }}>(y)), Y1(aie::load_v<{{ L }}>(y + {{ L }}));
-    const bfloat16 __aie_dm_resource_a *__restrict pc = (const bfloat16 __aie_dm_resource_a *)c;
-    const bfloat16 __aie_dm_resource_b *__restrict ph = (const bfloat16 __aie_dm_resource_b *)tab;
+    const bfloat16 __aie_dm_resource_a *__restrict pc = al::bank<aie_dm_resource::a>(c);
+    const bfloat16 __aie_dm_resource_b *__restrict ph = al::bank<aie_dm_resource::b>(tab);
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int i = 0; i < N; i++) {
         const aie::vector<bfloat16, {{ L }}> c0 = aie::load_v<{{ L }}>(pc), c1 = aie::load_v<{{ L }}>(pc + {{ L }});
@@ -176,7 +179,7 @@ __attribute__((noinline)) void {{ p }}_keep(v64int8 *o)
 template <int H>
 __attribute__((noinline)) void {{ p }}_pg_need(int page, uint8_t *__restrict scr)
 {
-    if (((const volatile int32_t *){{ pg.state }})[0] != page) {
+    if (al::addr<const volatile int32_t>({{ pg.state }})[0] != page) {
 {% if keep or keep_nz %}
         {{ p }}_keep((v64int8 *)scr);
 {% endif %}
@@ -194,8 +197,8 @@ __attribute__((noinline)) void {{ p }}_pg_need(int page, uint8_t *__restrict scr
 // group H into y[32 H ..])
 {% endif %}
 template <int H>
-__attribute__((noinline)) void {{ p }}_mmv(uint8_t *__restrict a, const uint8_t *__restrict xp,
-                                           const uint8_t *__restrict xs, float *__restrict y, uint8_t *__restrict scr,
+__attribute__((noinline)) void {{ p }}_mmv(uint8_t *__restrict a, const al::panel *__restrict xp,
+                                           const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr,
                                            int32_t fmt)
 {
 {% if lanes > 1 %}
@@ -232,9 +235,9 @@ __attribute__((noinline)) void {{ p }}_mmv(uint8_t *__restrict a, const uint8_t 
 {% endfor %}
 {% endfor %}
     {{ p }}_pg_need<H>(page, scr);
-    using entry = void (*)(uint8_t *, const uint8_t *, const uint8_t *, float *, uint8_t *{{ ", int" if rg else "" }}
-                           {{- ", int32_t" if shared or lanes > 1 else "" }});
-    ((entry)(intptr_t)((const volatile int32_t *){{ pg.state }})[1])(a, xp, xs, y, scr{{ ", ys" if rg else "" }}
+    using entry = void(uint8_t *, const al::panel *, const {{ p }}_xs *, float *, uint8_t *{{ ", int" if rg else "" }}
+                       {{- ", int32_t" if shared or lanes > 1 else "" }});
+    al::addr<entry>(al::addr<const volatile int32_t>({{ pg.state }})[1])(a, xp, xs, y, scr{{ ", ys" if rg else "" }}
                                                                      {{- ", fw" if lanes > 1 else (", fmt" if shared else "") }});
 {% endif %}
 }
@@ -245,8 +248,8 @@ __attribute__((noinline)) void {{ p }}_mmv(uint8_t *__restrict a, const uint8_t 
 
 // (a page: format{{ "s " ~ g | join(", ") if g | length > 1 else " " ~ g[0] }}, half {{ h }}, entered through the
 // pager's state words only; external, so that it stays in the object for ``paging.link``)
-void {{ p }}_pgf{{ h }}_{{ g | join("_") | lower }}(uint8_t *__restrict a, const uint8_t *__restrict xp,
-                                                 const uint8_t *__restrict xs, float *__restrict y,
+void {{ p }}_pgf{{ h }}_{{ g | join("_") | lower }}(uint8_t *__restrict a, const al::panel *__restrict xp,
+                                                 const {{ p }}_xs *__restrict xs, float *__restrict y,
                                                  uint8_t *__restrict scr{{ ", int ys" if rg else "" }}
                                                  {{- ", int32_t fmt" if shared or lanes > 1 else "" }})
 {

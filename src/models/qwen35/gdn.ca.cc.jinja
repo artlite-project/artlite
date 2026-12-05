@@ -15,7 +15,7 @@ namespace {
 [[clang::always_inline]] inline void {{ p }}_silu(const bfloat16 *__restrict x, bfloat16 *__restrict t, float *__restrict y,
                                                  const int32_t *__restrict st)
 {
-    {{ silu }}<{{ 4 * D }}>(x, t, y, (const uint32_t *)(uintptr_t)st[{{ G_TA }}], (const uint32_t *)(uintptr_t)st[{{ G_TA + 1 }}]);
+    {{ silu }}<{{ 4 * D }}>(x, t, y, al::addr<const uint32_t>(st[{{ G_TA }}]), al::addr<const uint32_t>(st[{{ G_TA + 1 }}]));
 }
 
 // 1 / rms of 8 rows' squares summed (16 lanes: the rows', 0) over n = 1 or D values (as al::inv_rms<n, 8>)

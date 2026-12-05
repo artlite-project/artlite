@@ -68,8 +68,8 @@ __attribute__((noinline)) void {{ p }}_iq3_w(const uint8_t *__restrict ix, const
 // super-blocks 2 H, 2 H + 1 of an IQ3_XXS tile: y[g][32] (rows 8 g ..) += their rows against xp (their 64 panels){{ "; ys:
 // the second super-block's rows at y + ys (row groups)" if rg else "" }}
 template <int H>
-__attribute__((noinline)) void {{ p }}_iq3(uint8_t *__restrict a, const uint8_t *__restrict xp,
-                                           const uint8_t *__restrict xs, float *__restrict y, uint8_t *__restrict scr{{ ", int ys" if rg else "" }})
+__attribute__((noinline)) void {{ p }}_iq3(uint8_t *__restrict a, const al::panel *__restrict xp,
+                                           const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr{{ ", int ys" if rg else "" }})
 {
     uint8_t *mk = scr + 6144;
     bfloat16 *sct = (bfloat16 *)(scr + 7168), *dg = (bfloat16 *)(scr + 7936);
@@ -85,7 +85,7 @@ __attribute__((noinline)) void {{ p }}_iq3(uint8_t *__restrict a, const uint8_t 
         for (int g = 0; g < 3; g++)
             aie::store_v(dg + 8 * g, dv.template extract<8>(g));
         {{ p }}_iq3_w(un + (u ? {{ U3 - I3 }} : 0), mk, tab_ab, tab_cd, scr);
-        {{ p }}_iq3_x(xp + {{ 32 * PANEL }} * u, scr, (bfloat16 *)scr);
+        {{ p }}_iq3_x(al::step<32>(xp, u), scr, (bfloat16 *)scr);
         {{ p }}_iq3_sc((const bfloat16 *)scr, sct, dg, y{{ " + u * ys" if rg else "" }});
     }
 }

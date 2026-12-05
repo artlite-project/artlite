@@ -8,11 +8,11 @@
 // The 2 row groups' 32-k groups of a super-block against xp (its 32 x panels, each popped once): c (i, g) = bf16(C[hi
 // rows] + C[lo rows]) of the group's 4 panels, in place of its panel (i, 0, g) (w: [i][s][g][64 B], c: 64 B per (i, g)
 // at 512 i + 64 g; 8 slots: c = bf16(C), 128 B at 512 i + 128 g)
-__attribute__((noinline)) void {{ p }}_iq4_x(const uint8_t *__restrict xp, const uint8_t *__restrict w,
+__attribute__((noinline)) void {{ p }}_iq4_x(const al::panel *__restrict xp, const uint8_t *__restrict w,
                                              bfloat16 *__restrict c)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    al::BInR<aie_dm_resource::a> xs((const bfp16ebs8 *)xp);
+    al::BInR<aie_dm_resource::a> xs(xp);
     const int8_t __aie_dm_resource_b *__restrict pw = (const int8_t __aie_dm_resource_b *)w;
     bfloat16 *__restrict pc = c;
     v64bfp16ebs8 W;
@@ -49,8 +49,8 @@ __attribute__((noinline)) void {{ p }}_iq4_sc(const bfloat16 *__restrict c, cons
         Y0 = aie::accum<accfloat, {{ L }}>(aie::load_v<{{ L }}>(y));
         Y1 = aie::accum<accfloat, {{ L }}>(aie::load_v<{{ L }}>(y + {{ L }}));
     }
-    const bfloat16 __aie_dm_resource_a *__restrict pc = (const bfloat16 __aie_dm_resource_a *)c;
-    const bfloat16 __aie_dm_resource_b *__restrict ps = (const bfloat16 __aie_dm_resource_b *)sct;
+    const bfloat16 __aie_dm_resource_a *__restrict pc = al::bank<aie_dm_resource::a>(c);
+    const bfloat16 __aie_dm_resource_b *__restrict ps = al::bank<aie_dm_resource::b>(sct);
     AIE_LOOP_UNROLL_FULL
     for (int i = 0; i < 8; i++) {
         Y0 = aie::mac(Y0, aie::load_v<{{ L }}>(pc + 256 * i), aie::load_v<8>(ps + 16 * i).template grow_replicate<{{ L }}>());
@@ -91,7 +91,7 @@ __attribute__((noinline)) void {{ p }}_iq4xs_ss(const uint8_t *__restrict lo, co
 
 // super-blocks 2 H, 2 H + 1 of an IQ4 tile (X: IQ4_XS): y[g][32] (rows 8 g ..) += their rows against xp (their 64 panels)
 template <int H, bool X>
-[[clang::always_inline]] inline void {{ p }}_iq4(uint8_t *__restrict a, const uint8_t *__restrict xp, float *__restrict y,
+[[clang::always_inline]] inline void {{ p }}_iq4(uint8_t *__restrict a, const al::panel *__restrict xp, float *__restrict y,
                                                  uint8_t *__restrict scr)
 {
     constexpr int U = X ? {{ 136 * R4 }} : {{ 144 * R4 }};
@@ -105,7 +105,7 @@ template <int H, bool X>
         if constexpr (X)
             {{ p }}_iq4xs_ss(hd, hd + {{ 4 * R4 }}, sct);
         {{ p }}_iq4_w(un, tab_ab, tab_cd, scr);
-        {{ p }}_iq4_x(xp + {{ 32 * PANEL }} * u, scr, (bfloat16 *)scr);
+        {{ p }}_iq4_x(al::step<32>(xp, u), scr, (bfloat16 *)scr);
         {{ p }}_iq4_sc<X>((const bfloat16 *)scr, X ? sct : (const bfloat16 *)hd, (const bfloat16 *)(hd + {{ 6 * R4 }}), y);
     }
 }

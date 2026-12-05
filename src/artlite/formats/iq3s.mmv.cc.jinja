@@ -83,8 +83,8 @@ __attribute__((noinline)) void {{ p }}_iq3s_ss(const uint8_t *__restrict b, int3
 
 // super-blocks 2 H, 2 H + 1 of an IQ3_S tile: y[g][32] (rows 8 g ..) += their rows against xp (their 64 panels)
 template <int H>
-__attribute__((noinline)) void {{ p }}_iq3s(uint8_t *__restrict a, const uint8_t *__restrict xp,
-                                            const uint8_t *__restrict xs, float *__restrict y, uint8_t *__restrict scr)
+__attribute__((noinline)) void {{ p }}_iq3s(uint8_t *__restrict a, const al::panel *__restrict xp,
+                                            const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr)
 {
     uint8_t *hb = scr + 6144;
     int32_t *st = (int32_t *)(scr + 6144);
@@ -98,7 +98,7 @@ __attribute__((noinline)) void {{ p }}_iq3s(uint8_t *__restrict a, const uint8_t
         {{ p }}_iq3s_hb(un, hb);
         {{ p }}_iq3s_w(un, hb, un + 1536, tab_ab, tab_cd, scr);
         {{ p }}_iq3s_ss(un + 1536, st, sct);
-        {{ p }}_iq3_x(xp + {{ 32 * PANEL }} * u, scr, (bfloat16 *)scr);
+        {{ p }}_iq3_x(al::step<32>(xp, u), scr, (bfloat16 *)scr);
         {{ p }}_iq3_sc((const bfloat16 *)scr, sct, (const bfloat16 *)(st + {{ R3S }}), y);
     }
 }

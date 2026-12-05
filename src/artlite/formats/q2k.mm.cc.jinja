@@ -1,9 +1,9 @@
 {# one body: NS sub-block pairs, the rows at pitch (a row of 32: sum2; 8 slots: 64: c8) #}
 {% macro q2k_mm(name, ns, pitch, fin) -%}
-__attribute__((noinline)) void {{ p }}_{{ name }}(const uint8_t *__restrict xp, const uint8_t *w, bfloat16 *__restrict c)
+__attribute__((noinline)) void {{ p }}_{{ name }}(const al::panel *__restrict xp, const uint8_t *w, bfloat16 *__restrict c)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    al::BInR<aie_dm_resource::a> xs((const bfp16ebs8 *)xp);
+    al::BInR<aie_dm_resource::a> xs(xp);
     const v64uint8 m3 = broadcast_to_v64uint8((unsigned char)3), m12 = broadcast_to_v64uint8((unsigned char)12);
     v64bfp16ebs8 N2, A0, A1, A2, A3, B0, B1, B2, B3;  // (the zero point, the codes & 3, the codes & 12 per row group)
     N2.mantissa = broadcast_to_v64int8(-2);

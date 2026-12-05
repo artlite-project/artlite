@@ -1,19 +1,18 @@
 // Inkling's residual stream in the prefill (``prefill.ink_stream``).
-#define SW(T, off) ((T *)((uint8_t *)ws + (off)))
 {% if op == "mix" %}
 // The mix core's workspace (bytes): qh, ql [{{ H }}] bf16 (the query's hi and lo parts) | acc [state {{ N }}][ss, dot][16] fp32 |
 // cf [16] fp32 (per state its coefficient: lanes 0 .. {{ N - 1 }})
+{{ region_struct(p ~ "_ws", w, qh="bfloat16", ql="bfloat16", acc="float", cf="float") }}
 {% set exps = km.exp2(16, prec="fp32") %}
 {{ exps.src }}
 
 extern "C" {
 
 // The mix's query (q: [{{ H }}] fp32 as bf16 pairs) -> its hi and lo parts
-void {{ p }}_q(const bfloat16 *__restrict q, float *__restrict ws)
+void {{ p }}_q(const float *__restrict qf, {{ p }}_ws *__restrict ws)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const float *__restrict qf = (const float *)q;
-    bfloat16 *__restrict qh = SW(bfloat16, {{ w.qh }}), *__restrict ql = SW(bfloat16, {{ w.ql }});
+    bfloat16 *__restrict qh = ws->qh, *__restrict ql = ws->ql;
     AIE_LOOP_NO_PRESCHEDULER  // (II 7 against 8)
     for (int i = 0; i < {{ H }}; i += 16) {
         aie::vector<bfloat16, 16> h, l;
@@ -25,14 +24,13 @@ void {{ p }}_q(const bfloat16 *__restrict q, float *__restrict ws)
 
 // Pass A, chunk k of a token's states (x: [state {{ N }}][{{ CH }}] fp32): per state its sum of squares and its dot with the
 // query (hi + lo products, three)
-void {{ p }}_a(const bfloat16 *__restrict x, float *__restrict ws, int32_t k)
+void {{ p }}_a(const float *__restrict xf, {{ p }}_ws *__restrict ws, int32_t k)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    float *__restrict acc = SW(float, {{ w.acc }});
+    float *__restrict acc = ws->acc;
     if (k == 0)
         al::zero<{{ 32 * N }}, 16>(acc);
-    const bfloat16 *__restrict qh = SW(const bfloat16, {{ w.qh }}) + {{ CH }} * k, *__restrict ql = SW(const bfloat16, {{ w.ql }}) + {{ CH }} * k;
-    const float *__restrict xf = (const float *)x;
+    const bfloat16 *__restrict qh = ws->qh + {{ CH }} * k, *__restrict ql = ws->ql + {{ CH }} * k;
     for (int b = 0; b < {{ N }}; b++) {
         aie::accum<accfloat, 16> ss(aie::load_v<16>(acc + 32 * b)), dt(aie::load_v<16>(acc + 32 * b + 16));
         AIE_LOOP_NO_UNROLL
@@ -50,10 +48,10 @@ void {{ p }}_a(const bfloat16 *__restrict x, float *__restrict ws, int32_t k)
 
 // The coefficients: per state b r_b = sqrt(ss_b / {{ H }} + eps), score_b = dot_b / r_b / sqrt({{ H }}) (log2 units), w = softmax(score),
 // c_b = w_b / r_b (lane b; the scalar unit has no floating point: every value through vector lanes)
-void {{ p }}_c(float *__restrict ws)
+void {{ p }}_c({{ p }}_ws *__restrict ws)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const float *__restrict acc = SW(const float, {{ w.acc }});
+    const float *__restrict acc = ws->acc;
     aie::vector<float, 16> ss = aie::zeros<float, 16>(), dt = aie::zeros<float, 16>();
     for (int b = 0; b < {{ N }}; b++) {
         ss[b] = aie::reduce_add(aie::load_v<16>(acc + 32 * b));
@@ -70,15 +68,14 @@ void {{ p }}_c(float *__restrict ws)
     for (int b = 0; b < {{ N }}; b++)
         m[b] = e[b];
     const aie::vector<float, 16> inv = aie::broadcast<float, 16>(aie::inv(aie::reduce_add(m)));
-    aie::store_v(SW(float, {{ w.cf }}), al::mulff<16>(al::mulff<16>(m, inv), ir));
+    aie::store_v(ws->cf, al::mulff<16>(al::mulff<16>(m, inv), ir));
 }
 
 // Pass B, chunk k: x = sum_b c_b s_b (fp32 products, hi + lo) -> bf16 into the token's row out at {{ CH }} k
-void {{ p }}_b(const bfloat16 *__restrict x, float *__restrict ws, bfloat16 *__restrict out, int32_t k)
+void {{ p }}_b(const float *__restrict xf, const {{ p }}_ws *__restrict ws, bfloat16 *__restrict out, int32_t k)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const float *__restrict xf = (const float *)x;
-    const float *__restrict cf = SW(const float, {{ w.cf }});
+    const float *__restrict cf = ws->cf;
     AIE_LOOP_NO_UNROLL AIE_LOOP_OUTER_PIPELINING AIE_LOOP_OUTER_LEAN_STAGE0  // (inner II 19 against 25: -8 to -13%)
     for (int i = 0; i < {{ CH }}; i += 16) {
         aie::vector<float, 16> y = al::mulff<16>(aie::load_v<16>(xf + i), aie::broadcast<float, 16>(cf[0]));
@@ -94,6 +91,19 @@ void {{ p }}_b(const bfloat16 *__restrict x, float *__restrict ws, bfloat16 *__r
 // The resid core's workspace (bytes): taps [4][{{ C }}] bf16 | win [row 4][{{ C }}] fp32 (the conv's last 3 inputs and the
 // current, row = token % 4) | hl [row 4][hi, lo][{{ C }}] bf16 (the rows as bf16 hi + lo) | snap [3][{{ C }}] fp32 (the inputs of
 // the chunk's last 3 valid tokens) | st [16] int32 (token)
+{{ region_struct(p ~ "_ws", w, taps="bfloat16", win="float", hl="bfloat16", snap="float", st="int32_t") }}
+// The chunk's constants: the column's taps, the conv's inputs of the 3 positions before the chunk
+struct {{ p }}_cst {
+    bfloat16 taps[{{ 4 * C }}];
+    float h[{{ 3 * C }}];
+};
+// {{ TB }} tokens: their conv inputs{{ ", then cur" if not BLOCK }}
+struct {{ p }}_in {
+    bfloat16 x[{{ TB * C }}];
+{% if not BLOCK %}
+    float cur[{{ TB * C }}];
+{% endif %}
+};
 
 namespace {
 // A token's conv over 32 channels a step: the current input (wt, fp32) plus the taps' products with the rows of tokens
@@ -124,14 +134,14 @@ extern "C" {
 
 // The chunk's constants (b: the column's taps [4][{{ C }}] bf16, then the conv's inputs of the 3 positions before the chunk
 // [3][{{ C }}] fp32 as bf16 pairs: rows 1 .. 3, also as bf16 hi + lo)
-void {{ p }}_prm(const bfloat16 *__restrict b, float *__restrict ws)
+void {{ p }}_prm(const {{ p }}_cst *__restrict b, {{ p }}_ws *__restrict ws)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    al::copy<{{ 4 * C }}, 16>(SW(bfloat16, {{ w.taps }}), b);
-    float *__restrict win = SW(float, {{ w.win }});
-    bfloat16 *__restrict hl = SW(bfloat16, {{ w.hl }});
+    al::copy<{{ 4 * C }}, 16>(ws->taps, b->taps);
+    float *__restrict win = ws->win;
+    bfloat16 *__restrict hl = ws->hl;
     for (int r = 0; r < 3; r++) {  // (positions p0 - 3 .. p0 - 1: rows 1 .. 3 of token -4 .. -1's ring)
-        const float *__restrict h = (const float *)(b + {{ 4 * C }}) + {{ C }} * r;
+        const float *__restrict h = b->h + {{ C }} * r;
         al::copy<{{ C }}, 16>(win + {{ C }} * (r + 1), h);
         for (int j = 0; j < {{ C }}; j += 32) {
             aie::vector<bfloat16, 32> hi, lo;
@@ -140,21 +150,22 @@ void {{ p }}_prm(const bfloat16 *__restrict b, float *__restrict ws)
             aie::store_v(hl + {{ 2 * C }} * (r + 1) + {{ C }} + j, lo);
         }
     }
-    SW(int32_t, {{ w.st }})[0] = 0;
+    ws->st[0] = 0;
 }
 
 // {{ TB }} tokens (x: their conv inputs [{{ TB }}][{{ C }}] bf16{{ ", then cur [" ~ TB ~ "][" ~ C ~ "] fp32" if not BLOCK else "" }}) -> cur' (out: [{{ TB }}][{{ C }}] fp32):
 // conv = (y_t + sum_k taps_k y_(t - 3 + k)) / sqrt(5), cur' = {{ "conv (a block's restart)" if BLOCK else "cur + conv" }}; the inputs of the last 3 valid tokens
 // (n) kept
-void {{ p }}_run(const bfloat16 *__restrict x, float *__restrict ws, float *__restrict out, int32_t n)
+void {{ p }}_run(const {{ p }}_in *__restrict in, {{ p }}_ws *__restrict ws, float *__restrict out, int32_t n)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = SW(int32_t, {{ w.st }});
-    const bfloat16 *__restrict taps = SW(const bfloat16, {{ w.taps }});
-    float *__restrict win = SW(float, {{ w.win }});
-    bfloat16 *__restrict hl = SW(bfloat16, {{ w.hl }});
+    int32_t *__restrict st = ws->st;
+    const bfloat16 *__restrict x = in->x;
+    const bfloat16 *__restrict taps = ws->taps;
+    float *__restrict win = ws->win;
+    bfloat16 *__restrict hl = ws->hl;
 {% if not BLOCK %}
-    const float *__restrict cur = (const float *)(x + {{ TB * C }});
+    const float *__restrict cur = in->cur;
 {% endif %}
     for (int i = 0; i < {{ TB }}; i++) {
         const int t = st[0] + i;
@@ -169,15 +180,15 @@ void {{ p }}_run(const bfloat16 *__restrict x, float *__restrict ws, float *__re
         {{ p }}_conv(wt, hl + {{ 2 * C }} * ((t + 1) & 3), hl + {{ 2 * C }} * ((t + 2) & 3), hl + {{ 2 * C }} * ((t + 3) & 3), ht, taps,
                      {{ "nullptr" if BLOCK else "cur + " ~ C ~ " * i" }}, out + {{ C }} * i);
         if (t >= n - 3 && t < n)  // (the window's rows of the last 3 valid tokens)
-            al::copy<{{ C }}, 16>(SW(float, {{ w.snap }}) + {{ C }} * (t - n + 3), wt);
+            al::copy<{{ C }}, 16>(ws->snap + {{ C }} * (t - n + 3), wt);
     }
     st[0] += {{ TB }};
 }
 
 // The conv's inputs of the chunk's last 3 valid tokens (n >= 3) -> out [3][{{ C }}] fp32
-void {{ p }}_snap(float *__restrict ws, float *__restrict out)
+void {{ p }}_snap(const {{ p }}_ws *__restrict ws, float *__restrict out)
 {
-    al::copy<{{ 3 * C }}, 16>(out, SW(float, {{ w.snap }}));
+    al::copy<{{ 3 * C }}, 16>(out, ws->snap);
 }
 
 }  // extern "C"
@@ -185,18 +196,23 @@ void {{ p }}_snap(float *__restrict ws, float *__restrict out)
 {% if op == "gate" %}
 {% set sig = km.sigmoid(64, prec="bf16") %}
 {{ sig.src }}
+// A token group's panels of the column's heads, then their gates
+struct {{ p }}_in {
+    al::panel p[{{ NP }}];
+    bfloat16 g[{{ 64 * NP }}];
+};
 
 extern "C" {
 
 // A token group's panels of the column's heads (x: {{ NP }} bfp16 panels of 8 tokens x 8 channels, then their gates [token 8]
 // [{{ 8 * NP }}] bf16) times sigmoid of the gates -> out (the panels again). The panels' values are bf16-exact and so is the
 // sigmoid: their bf16 product is exact before the bfp16 rounding.
-void {{ p }}_run(const uint8_t *__restrict x, uint8_t *__restrict out)
+void {{ p }}_run(const {{ p }}_in *__restrict x, al::panel *__restrict out)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    al::BIn<> ai((const bfp16ebs8 *)x);
-    const bfloat16 *__restrict g = (const bfloat16 *)(x + {{ 72 * NP }});
-    al::BOut<> po((bfp16ebs8 *)out);
+    al::BIn<> ai(x->p);
+    const bfloat16 *__restrict g = x->g;
+    al::BOut<> po(out);
     const al::BV I = al::eye();
     AIE_LOOP_NO_UNROLL
     for (int db = 0; db < {{ NP }}; db++) {
@@ -212,6 +228,12 @@ void {{ p }}_run(const uint8_t *__restrict x, uint8_t *__restrict out)
 {% if op == "blend" %}
 // The blend core's workspace (bytes): wp [matrix 2 (-2 F, 2 G)][output tile 9][k block 8][hi, lo] bfp16 panels | gp [k block 8]
 // [hi, lo] (a block's g) | c [matrix 2][output tile 9][64] fp32
+{{ region_struct(p ~ "_ws", wb, wp="al::panel", gp="al::panel", c="float") }}
+// A block of 8 tokens: g's halves, the column's slices of cur_s, msg_s
+struct {{ p }}_in {
+    float ga[512], gb[512];
+    bfloat16 cs[{{ 8 * C }}], ms[{{ 8 * C }}];
+};
 {% set sig = km.sigmoid(64, prec="fp32") %}
 {{ sig.src }}
 
@@ -219,12 +241,12 @@ extern "C" {
 
 // Output tile t (matrix t / 9: F, G) of the core's rows of the forget and gain matrices (w: [output 8][64] bf16) -> its hi + lo
 // panels per k block (rows: outputs, columns: k) of -2 F, 2 G (exact): the epilogue's sigmoid arguments
-void {{ p }}_prm(const bfloat16 *__restrict w, float *__restrict ws, int32_t t)
+void {{ p }}_prm(const bfloat16 *__restrict w, {{ p }}_ws *__restrict ws, int32_t t)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const al::BV nI = al::neg_eye();
     const aie::vector<bfloat16, 64> sc = aie::broadcast<bfloat16, 64>(t < 9 ? -2.0f : 2.0f);
-    al::BOut<> po((bfp16ebs8 *)(SW(uint8_t, {{ wb.wp }}) + {{ 16 * 72 }} * t));
+    al::BOut<> po(al::step<16>(ws->wp, t));
     AIE_LOOP_NO_UNROLL
     for (int kb = 0; kb < 8; kb++) {
         al::BV h, l;
@@ -238,12 +260,12 @@ void {{ p }}_prm(const bfloat16 *__restrict w, float *__restrict ws, int32_t t)
 // out [token 8][72] bf16 of the core's channels 72 r ..: g = g_a + g_b, a = -2 F g and b = 2 G g on the MMUL (g and the rows
 // hi + lo: three products), (1 - tanh(F g)) cur + tanh(G g) msg = 2 sigmoid(a) cur + (2 sigmoid(b) - 1) msg (the sigmoids
 // fp32, as bf16 hi + lo against the exact 2 cur, 2 msg: one rounding)
-void {{ p }}_run(const bfloat16 *__restrict x, float *__restrict ws, bfloat16 *__restrict out, int32_t r)
+void {{ p }}_run(const {{ p }}_in *__restrict x, {{ p }}_ws *__restrict ws, bfloat16 *__restrict out, int32_t r)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const al::BV nI = al::neg_eye();
-    const float *__restrict ga = (const float *)x, *__restrict gb = ga + 512;
-    al::BOut<> go((bfp16ebs8 *)SW(uint8_t, {{ wb.gp }}));
+    const float *__restrict ga = x->ga, *__restrict gb = x->gb;
+    al::BOut<> go(ws->gp);
     AIE_LOOP_NO_UNROLL
     for (int kb = 0; kb < 8; kb++) {  // (g's panel kb: [token 8][k 8])
         const aie::vector<float, 64> g = aie::add(al::gather<8, 8>(ga + 8 * kb, 64), al::gather<8, 8>(gb + 8 * kb, 64));
@@ -252,11 +274,11 @@ void {{ p }}_run(const bfloat16 *__restrict x, float *__restrict ws, bfloat16 *_
         go.push(h);
         go.push(l);
     }
-    float *__restrict cc = SW(float, {{ wb.c }});
+    float *__restrict cc = ws->c;
     AIE_LOOP_NO_UNROLL
     for (int t = 0; t < 18; t++) {  // (matrix t / 9, output tile t % 9)
-        al::BInR<aie_dm_resource::a> gs((const bfp16ebs8 *)SW(const uint8_t, {{ wb.gp }}));
-        al::BInR<aie_dm_resource::b> ws_((const bfp16ebs8 *)(SW(const uint8_t, {{ wb.wp }}) + {{ 16 * 72 }} * t));
+        al::BInR<aie_dm_resource::a> gs(ws->gp);
+        al::BInR<aie_dm_resource::b> ws_(al::step<16>(ws->wp, t));
         al::MM8 c(aie::zeros<accfloat, 64>());
         for (int kb = 0; kb < 8; kb++) {
             const al::BV gh = gs.pop(), gl = gs.pop(), wh = ws_.pop(), wl = ws_.pop();
@@ -264,7 +286,7 @@ void {{ p }}_run(const bfloat16 *__restrict x, float *__restrict ws, bfloat16 *_
         }
         aie::store_v(cc + 64 * t, c.template to_vector<float>());
     }
-    const bfloat16 *__restrict cs = x + 2048 + 72 * r, *__restrict ms = x + 2048 + {{ 8 * C }} + 72 * r;
+    const bfloat16 *__restrict cs = x->cs + 72 * r, *__restrict ms = x->ms + 72 * r;
     const aie::vector<bfloat16, 64> two = aie::broadcast<bfloat16, 64>(2.0f), one = aie::broadcast<bfloat16, 64>(1.0f);
     AIE_LOOP_NO_UNROLL
     for (int j = 0; j < 9; j++) {  // (lane 8 token + o of output tile j)

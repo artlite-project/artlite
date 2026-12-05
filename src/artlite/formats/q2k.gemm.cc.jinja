@@ -33,7 +33,7 @@ void {{ p }}_hdr_sb(const uint32_t *__restrict hb, bfloat16 *__restrict ws, int3
 // half]: word jj = sub-block j = 4 kt + jj, nibble b = c(16 j + b) + 4 c(16 j + 8 + b) (a = 0: n & 3, a = 1: n & 12).
 // w = A c + B = A (128 + c) + (B - 128 A) (a = 1: the byte 4 c zipped with 0x42 is 32 + c, + (B - 32 A)), exact in fp32,
 // rounded once; A, B per lane (al::expand8)
-void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, uint8_t *__restrict stage,
+void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::panel *__restrict stage,
                 int32_t sb, int32_t kt{{ half_arg }})
 {
 {% if "ev_dq" in ablate or "ev_kt" in ablate %}
@@ -49,8 +49,8 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, uint
 {% endif %}
     const uint8_t *__restrict pw = b;
     const bfloat16 __aie_dm_resource_c *__restrict ps =  // (sub-block j = 4 kt + jj: h = kt / 2, s = 4 (kt % 2) + jj)
-        (const bfloat16 __aie_dm_resource_c *)(ws + 256 * (kt >> 1) + 32 * (kt & 1));
-    aie::block_vector_output_buffer_stream<bfp16ebs8, 64, aie_dm_resource::b> out((bfp16ebs8 *)stage);
+        al::bank<aie_dm_resource::c>(ws + 256 * (kt >> 1) + 32 * (kt & 1));
+    al::BOut<aie_dm_resource::b> out(stage);
     const aie::vector<uint8, 128> m3 = aie::broadcast<uint8, 128>(3), m12 = aie::broadcast<uint8, 128>(12);
     const aie::vector<uint8, 64> c43 = aie::broadcast<uint8, 64>(0x43), c42 = aie::broadcast<uint8, 64>(0x42);
     const aie::vector<bfloat16, 64> k128 = aie::broadcast<bfloat16, 64>(-128.0f);

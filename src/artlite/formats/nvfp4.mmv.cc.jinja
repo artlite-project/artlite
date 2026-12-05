@@ -27,11 +27,11 @@ __attribute__((noinline)) void {{ p }}_nv_ss(const uint8_t *__restrict sc, bfloa
 // chains (h, g) of k-steps 2 h, 2 h + 1 (16-k group j = 2 i + h) and row group g, c (j, g) in place of the chain's
 // panels: bf16(C[hi rows] + C[lo rows]) at panel (i, 2 h, g) (64 B at 512 i + 256 h + 64 g); 8 slots: c = bf16(C), its
 // two halves at panels (i, 2 h, g) and (i, 2 h + 1, g) (a chain's c overwrites only its own panels)
-__attribute__((noinline)) void {{ p }}_nv_x(const uint8_t *__restrict xp, const uint8_t *__restrict w,
+__attribute__((noinline)) void {{ p }}_nv_x(const al::panel *__restrict xp, const uint8_t *__restrict w,
                                             bfloat16 *__restrict c)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    al::BInR<aie_dm_resource::a> xs((const bfp16ebs8 *)xp);
+    al::BInR<aie_dm_resource::a> xs(xp);
     const int8_t __aie_dm_resource_b *__restrict pw = (const int8_t __aie_dm_resource_b *)w;
     bfloat16 *__restrict pc = c;
     v64bfp16ebs8 W;
@@ -91,8 +91,8 @@ __attribute__((noinline)) void {{ p }}_nv_sc(const bfloat16 *__restrict c, const
         constexpr int n = 16;
 {% endif %}
     aie::accum<accfloat, {{ L }}> Y0(aie::load_v<{{ L }}>(y)), Y1(aie::load_v<{{ L }}>(y + {{ L }}));
-    const bfloat16 __aie_dm_resource_a *__restrict pc = (const bfloat16 __aie_dm_resource_a *)c;
-    const bfloat16 __aie_dm_resource_b *__restrict ps = (const bfloat16 __aie_dm_resource_b *)sct;
+    const bfloat16 __aie_dm_resource_a *__restrict pc = al::bank<aie_dm_resource::a>(c);
+    const bfloat16 __aie_dm_resource_b *__restrict ps = al::bank<aie_dm_resource::b>(sct);
     AIE_PREPARE_FOR_POSTPIPELINING AIE_LOOP_MIN_ITERATION_COUNT(8)
     for (int j = 0; j < n; j++) {
 {% if slots == 8 %}
@@ -115,7 +115,7 @@ __attribute__((noinline)) void {{ p }}_nv_sc(const bfloat16 *__restrict c, const
 // super-block 2 H + 1's rows into y + ys (row groups of 4: separate output rows)" if rg else "" }}{{ "; ys < 0 (B_G8): each
 // super-block's halves are separate output rows, -ys apart" if rg and rg_all else "" }}
 template <int H>
-__attribute__((noinline)) void {{ p }}_nvfp4(uint8_t *__restrict a, const uint8_t *__restrict xp, const uint8_t *__restrict xs,
+__attribute__((noinline)) void {{ p }}_nvfp4(uint8_t *__restrict a, const al::panel *__restrict xp, const {{ p }}_xs *__restrict xs,
                                              float *__restrict y, uint8_t *__restrict scr{{ ", int ys" if rg else "" }})
 {
     bfloat16 *sct = (bfloat16 *)(scr + 4096);
@@ -127,7 +127,7 @@ __attribute__((noinline)) void {{ p }}_nvfp4(uint8_t *__restrict a, const uint8_
         uint8_t *un = a + {{ 144 * R4 }} * (2 * H + u);
         {{ p }}_nv_ss(un + {{ 128 * R4 }}, sct);
         {{ p }}_iq4_w(un, tab_ab, tab_cd, scr);
-        {{ p }}_nv_x(xp + {{ 32 * PANEL }} * u, scr, (bfloat16 *)scr);
+        {{ p }}_nv_x(al::step<32>(xp, u), scr, (bfloat16 *)scr);
 {% if rg and rg_all %}
         {{ p }}_nv_sc((const bfloat16 *)scr, sct, y + u * (ys < 0 ? -2 * ys : ys), ys < 0 ? -ys : 0);  // (B_G8: 2 halves)
 {% else %}

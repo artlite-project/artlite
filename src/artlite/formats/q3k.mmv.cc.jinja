@@ -22,9 +22,9 @@ __attribute__((noinline)) void {{ p }}_q3k_tab(const uint8_t *__restrict hw, bfl
     N.mantissa = broadcast_to_v64int8(-1);  // (-32)
     N.exponent = al::e8(0x8A);
     const v64int8 m3 = broadcast_to_v64int8(3), m12 = broadcast_to_v64int8(12);
-    const uint8_t __aie_dm_resource_a *pl = (const uint8_t __aie_dm_resource_a *)(hw + 256 * u);
+    const uint8_t __aie_dm_resource_a *pl = al::bank<aie_dm_resource::a>(hw + 256 * u);
     const uint8_t __aie_dm_resource_b *pc = (const uint8_t __aie_dm_resource_b *)(hw + 512 + 128 * u);
-    const uint8_t __aie_dm_resource_b *pd = (const uint8_t __aie_dm_resource_b *)(hw + 512 + 128 * (4 - H));
+    const uint8_t __aie_dm_resource_b *pd = al::bank<aie_dm_resource::b>(hw + 512 + 128 * (4 - H));
     bfloat16 *__restrict pt = sct, *__restrict pg = dg;
     float *__restrict pu = yu;
     AIE_LOOP_UNROLL_FULL
@@ -56,7 +56,7 @@ __attribute__((noinline)) void {{ p }}_q3k_tab(const uint8_t *__restrict hw, bfl
 // outside the loops; the masks loaded from mt (two copies of 7, 8, 16, 32, walked: in registers they left the loop 3
 // spills and II 20, loaded II 13). (Row group 2's pops read up to 104 B past the tile: the A objects lie between other
 // buffers)
-__attribute__((noinline)) void {{ p }}_q3k_mm(const uint8_t *__restrict xp, const uint8_t *w, bfloat16 *__restrict c,
+__attribute__((noinline)) void {{ p }}_q3k_mm(const al::panel *__restrict xp, const uint8_t *w, bfloat16 *__restrict c,
                                               int8_t *__restrict mt)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
@@ -72,12 +72,12 @@ __attribute__((noinline)) void {{ p }}_q3k_mm(const uint8_t *__restrict xp, cons
     W3.exponent = al::e8(0x82);
     AIE_LOOP_NO_UNROLL
     for (int g = 0; g < 3; g++) {
-        al::BInR<aie_dm_resource::a> xs((const bfp16ebs8 *)xp);
+        al::BInR<aie_dm_resource::a> xs(xp);
         v128int4 __aie_dm_resource_b *pw = (v128int4 __aie_dm_resource_b *)(w + 32 * g);
         fifo_state_t fs;
         fifo_ld_reset(pw, fs);
         bfloat16 *__restrict pc = c + 32 * g;
-        const int8_t __aie_dm_resource_c *pm = (const int8_t __aie_dm_resource_c *)mt;
+        const int8_t __aie_dm_resource_c *pm = al::bank<aie_dm_resource::c>(mt);
         int cm = 0;
         AIE_PREPARE_FOR_POSTPIPELINING
         for (int q = 0; q < 8; q++) {
@@ -111,7 +111,7 @@ __attribute__((noinline)) void {{ p }}_q3k_mm(const uint8_t *__restrict xp, cons
 {% if slots == 8 %}
 // (8 slots) c_j = bf16(C) -> c [j 16][64] for the 16 sub-blocks j of row group g (_q3k_mm's arithmetic, one row group per
 // call: its c [j][64] and the scaling, ``_k23sc8``, between the calls)
-__attribute__((noinline)) void {{ p }}_q3k_mm8(const uint8_t *__restrict xp, const uint8_t *w, bfloat16 *__restrict c,
+__attribute__((noinline)) void {{ p }}_q3k_mm8(const al::panel *__restrict xp, const uint8_t *w, bfloat16 *__restrict c,
                                                int8_t *__restrict mt, int g)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
@@ -125,12 +125,12 @@ __attribute__((noinline)) void {{ p }}_q3k_mm8(const uint8_t *__restrict xp, con
     N4.exponent = al::e8(0x85);
     W0.exponent = W1.exponent = W2.exponent = al::e8(0x85);
     W3.exponent = al::e8(0x82);
-    al::BInR<aie_dm_resource::a> xs((const bfp16ebs8 *)xp);
+    al::BInR<aie_dm_resource::a> xs(xp);
     v128int4 __aie_dm_resource_b *pw = (v128int4 __aie_dm_resource_b *)(w + 32 * g);
     fifo_state_t fs;
     fifo_ld_reset(pw, fs);
     bfloat16 *__restrict pc = c;
-    const int8_t __aie_dm_resource_c *pm = (const int8_t __aie_dm_resource_c *)mt;
+    const int8_t __aie_dm_resource_c *pm = al::bank<aie_dm_resource::c>(mt);
     int cm = 0;
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int q = 0; q < 8; q++) {
@@ -164,8 +164,8 @@ __attribute__((noinline)) void {{ p }}_q3k_mm8(const uint8_t *__restrict xp, con
 // super-blocks 2 H, 2 H + 1 of a Q3_K tile: y[g][32] (rows 8 g ..) += their rows against xp (their 64 panels){{ "; ys:
 // the second super-block's rows at y + ys (row groups)" if rg else "" }}
 template <int H>
-__attribute__((noinline)) void {{ p }}_q3k(uint8_t *__restrict a, const uint8_t *__restrict xp,
-                                           const uint8_t *__restrict xs, float *__restrict y, uint8_t *__restrict scr{{ ", int ys" if rg else "" }})
+__attribute__((noinline)) void {{ p }}_q3k(uint8_t *__restrict a, const al::panel *__restrict xp,
+                                           const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr{{ ", int ys" if rg else "" }})
 {
     uint8_t *hw = scr;
     bfloat16 *sct = (bfloat16 *)(scr + 1152), *dg = (bfloat16 *)(scr + 2688), *c = (bfloat16 *)(scr + 2752);
@@ -179,11 +179,11 @@ __attribute__((noinline)) void {{ p }}_q3k(uint8_t *__restrict a, const uint8_t 
 {% if slots == 8 %}
         AIE_LOOP_NO_UNROLL
         for (int g = 0; g < 3; g++) {  // (8 slots: a row group's c at a time; yu: zeros)
-            {{ p }}_q3k_mm8(xp + {{ 32 * PANEL }} * u, a + {{ 4 * R3 * NW3 }} + {{ 4 * R3 * 24 }} * (2 * H + u), c, mt, g);
+            {{ p }}_q3k_mm8(al::step<32>(xp, u), a + {{ 4 * R3 * NW3 }} + {{ 4 * R3 * 24 }} * (2 * H + u), c, mt, g);
             {{ p }}_k23sc8<16, 64, 8>(c, sct + 128 * g, yu, dg + 8 * g, y + 64 * g);
         }
 {% else %}
-        {{ p }}_q3k_mm(xp + {{ 32 * PANEL }} * u, a + {{ 4 * R3 * NW3 }} + {{ 4 * R3 * 24 }} * (2 * H + u), c, mt);
+        {{ p }}_q3k_mm(al::step<32>(xp, u), a + {{ 4 * R3 * NW3 }} + {{ 4 * R3 * 24 }} * (2 * H + u), c, mt);
         {{ p }}_k23sc(c, sct, yu, dg, y{{ " + u * ys" if rg else "" }});
 {% endif %}
     }

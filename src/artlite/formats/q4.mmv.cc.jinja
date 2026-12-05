@@ -22,8 +22,8 @@ __attribute__((noinline)) void {{ p }}_q40_tr(const uint8_t *__restrict src, uin
 
 // rows 16 H .. 16 H + 15 of a Q4_0 tile: y[g][32] (rows 8 g ..) += their sums against xp (the chunk's panels)
 template <int H>
-__attribute__((noinline)) void {{ p }}_q40(uint8_t *__restrict a, const uint8_t *__restrict xp,
-                                           const uint8_t *__restrict xs, float *__restrict y, uint8_t *__restrict scr)
+__attribute__((noinline)) void {{ p }}_q40(uint8_t *__restrict a, const al::panel *__restrict xp,
+                                           const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr)
 {
     uint8_t *codes = a + {{ 16 * NSB * R40 }} + 2048 * H;
     bfloat16 *tab = (bfloat16 *)scr;
@@ -39,14 +39,14 @@ __attribute__((noinline)) void {{ p }}_q40(uint8_t *__restrict a, const uint8_t 
 // ---- Q4_0 ({{ R40 }} rows): d [row][sb][i] bf16 | codes (mmv/q4s). y[g][32] (rows 8 g ..) += the rows of super-blocks 2 H,
 // 2 H + 1 against xp (their 64 panels)
 template <int H>
-__attribute__((noinline)) void {{ p }}_q40(uint8_t *__restrict a, const uint8_t *__restrict xp,
-                                           const uint8_t *__restrict xs, float *__restrict y, uint8_t *__restrict scr{{ ", int ys" if rg else "" }})
+__attribute__((noinline)) void {{ p }}_q40(uint8_t *__restrict a, const al::panel *__restrict xp,
+                                           const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr{{ ", int ys" if rg else "" }})
 {
     bfloat16 *tab = (bfloat16 *)(scr + 4096);
     bfloat16 *c = (bfloat16 *)(scr + 4608);
     {{ p }}_q4s_tr(a + {{ 64 * R40 }} + {{ 256 * R40 }} * H, scr, {{ 128 * R40 }});
     {{ p }}_dtab<2, 2>((const bfloat16 *)a + 16 * H, tab);
-    {{ p }}_q40_mm<2, 1024>(xp, xs + {{ XS_SLOT }} * H, scr, c);
+    {{ p }}_q40_mm<2, 1024>(xp, xs + H, scr, c);
     AIE_LOOP_NO_UNROLL
     for (int u = 0; u < 2; u++)  // (rg: super-block 2 H + 1's rows are separate output rows at y + ys)
         {{ p }}_sc1<2>(c + {{ 16 * L }} * u, tab + 128 * u, y{{ " + u * ys" if rg else "" }});

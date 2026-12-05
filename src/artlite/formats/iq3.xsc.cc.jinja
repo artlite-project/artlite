@@ -2,11 +2,11 @@
 // The 3 row groups' 32-k groups of a super-block against xp (its 32 x panels, each popped once): c (i, g) = bf16(C[hi
 // rows] + C[lo rows]) of the group's 4 panels, in place of its panel (l 0, g) (w: [i][l][g][64 B], c: 64 B per (i, g)
 // at 64 (12 i + g); 8 slots: c = bf16(C), 128 B per (i, g) at 768 i + 128 g, in place of the group's panels l 0, 1)
-__attribute__((noinline)) void {{ p }}_iq3_x(const uint8_t *__restrict xp, const uint8_t *__restrict w,
+__attribute__((noinline)) void {{ p }}_iq3_x(const al::panel *__restrict xp, const uint8_t *__restrict w,
                                              bfloat16 *__restrict c)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    al::BInR<aie_dm_resource::a> xs((const bfp16ebs8 *)xp);
+    al::BInR<aie_dm_resource::a> xs(xp);
     const int8_t __aie_dm_resource_b *__restrict pw = (const int8_t __aie_dm_resource_b *)w;
     bfloat16 *__restrict pc = c;
     v64bfp16ebs8 W;
@@ -38,8 +38,8 @@ __attribute__((noinline)) void {{ p }}_iq3_sc(const bfloat16 *__restrict c, cons
     aie::set_rounding(aie::rounding_mode::conv_even);
     aie::accum<accfloat, {{ L }}> Y0 = aie::zeros<accfloat, {{ L }}>(), Y1 = aie::zeros<accfloat, {{ L }}>(),
         Y2 = aie::zeros<accfloat, {{ L }}>();
-    const bfloat16 __aie_dm_resource_a *__restrict pc = (const bfloat16 __aie_dm_resource_a *)c;
-    const bfloat16 __aie_dm_resource_b *__restrict ps = (const bfloat16 __aie_dm_resource_b *)sct;
+    const bfloat16 __aie_dm_resource_a *__restrict pc = al::bank<aie_dm_resource::a>(c);
+    const bfloat16 __aie_dm_resource_b *__restrict ps = al::bank<aie_dm_resource::b>(sct);
     AIE_LOOP_UNROLL_FULL  // (pipelined: a ramp longer than the 8 iterations)
     for (int i = 0; i < 8; i++) {
         Y0 = aie::mac(Y0, aie::load_v<{{ L }}>(pc + 384 * i), aie::load_v<8>(ps + 32 * i).template grow_replicate<{{ L }}>());

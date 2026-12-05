@@ -124,7 +124,6 @@ class SplitAttnOperator(ArtcOperator):
 
     def get_kernel_src(self) -> str:
         return _SRC.render(p=self.pfx, wa=Attr(WA), wb=Attr(WB), R=R, PA=PA, AB_PP=AB_PP, ND=ND, HD=HD,
-                           OB=[WB[f"o{h}"] for h in range(4)],
                            O5=A_NORTH + A_L1["o5"], tri=f"{mask64(lambda q, k: k > q):016X}", ablate=self.ablate)
 
     def get_arg_spec(self) -> list[ArgSpec]:
@@ -314,7 +313,7 @@ A_NORTH = 0x60000  # (a core's view of its north neighbour's memory)
 LP_BYTES = R * 256 + R * 4 * 72
 B_L1 = {"v0": STACK, "v1": STACK + SLOT, "out": STACK + 2 * SLOT, "o4": REGION, "lp": REGION + O_BYTES,
         "wb": 2 * REGION}
-WB = {"o0": 0, "o2": O_BYTES, "o1": REGION, "o3": REGION + O_BYTES, "size": 2 * REGION, "l": 0, "pw": R * 256}
+WB = {"o0": 0, "o2": O_BYTES, "o1": REGION, "o3": REGION + O_BYTES, "size": 2 * REGION}
 FIFO_L1 = {"qs_ka": [A_L1["k0"]], "qs_kb": [A_L1["k1"]], "qs_ab": [A_L1["ab0"], A_L1["ab1"]], "qs_va": [B_L1["v0"]],
            "qs_vb": [B_L1["v1"]], "qs_ob": [B_L1["out"]]}
 BUF_L1 = {"qs_wa": A_L1["wa"], "qs_mb": A_L1["mb"], "qs_o5": A_L1["o5"], "qs_pf": A_L1["pf"], "qs_wb": B_L1["wb"], "qs_lp": B_L1["lp"],

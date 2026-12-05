@@ -1,13 +1,33 @@
 
+// The group's norm state{{ ", then the counter of the column's groups" if scales }}
+struct {{ p }}_st {
+    al::norm_state<8> n;
+{% if scales %}
+    int32_t group;
+{% endif %}
+};
+{% if scales %}
+// The weight object, held: w, then the column's group scales
+struct {{ p }}_wt {
+    bfloat16 w[{{ E }}];
+    float s[{{ NG }}];
+};
+{% endif %}
+// A token's combine object: ds as {{ COLS }} blocks of {{ E // COLS }}, {{ DP }} apart, then the weights
+struct {{ p }}_cobj {
+    bfloat16 ds[{{ COLS * DP }}];
+    float w[{{ WT }}];
+};
+
 namespace {
-// st: ss[8][32] -> inv_hi[64] | inv_lo[64] at st + 256 (bf16, lane 8 t + e = token t's 1 / rms{{ " times the group's scale" if scales else "" }})
-__attribute__((noinline)) void {{ p }}_inv(float *__restrict st{{ ", float s" if scales else "" }})
+// st's sums -> its inv (lane 8 t + e: token t's 1 / rms{{ " times the group's scale" if scales else "" }})
+__attribute__((noinline)) void {{ p }}_inv(al::norm_state<8> *__restrict st{{ ", float s" if scales else "" }})
 {
-    float *__restrict q = st + 256;  // (fp32 scratch under the output: the tokens' sums folded to 8 lanes, 8 t + e)
+    float *__restrict q = st->fold;  // (the tokens' sums folded to 8 lanes, 8 t + e)
     AIE_LOOP_NO_UNROLL
     for (int t = 0; t < 4; t++) {  // (two tokens: their chunks of 8 summed by two unzips; a 64-lane fp32 vector built
                                    // in registers spills whole accumulators)
-        const aie::vector<float, 64> v = aie::load_v<64>(st + 64 * t);
+        const aie::vector<float, 64> v = aie::load_v<64>(st->ss + 64 * t);
         const auto [a, b] = aie::interleave_unzip(v.template extract<32>(0), v.template extract<32>(1), 8);
         const aie::vector<float, 32> h = aie::add(a, b);
         const auto [c, d] = aie::interleave_unzip(h.template extract<16>(0), h.template extract<16>(1), 8);
@@ -20,8 +40,8 @@ __attribute__((noinline)) void {{ p }}_inv(float *__restrict st{{ ", float s" if
 {% else %}
     al::split2<16>(al::inv_rms<{{ E }}, 8>(al::group8<false>(aie::load_v<64>(q)).template grow<16>(), {{ eps }}f), hi, lo);
 {% endif %}
-    aie::store_v((bfloat16 *)(st + 256), al::expand8(hi.template extract<8>(0)));
-    aie::store_v((bfloat16 *)(st + 256) + 64, al::expand8(lo.template extract<8>(0)));
+    aie::store_v(st->inv.hi, al::expand8(hi.template extract<8>(0)));
+    aie::store_v(st->inv.lo, al::expand8(lo.template extract<8>(0)));
 }
 
 // ao[j] = ai[j] + y[j] (h + l) in fp32 ({{ E }} values; ai, ao one buffer: each value read before it is written,
@@ -45,10 +65,10 @@ __attribute__((noinline)) void {{ p }}_inv(float *__restrict st{{ ", float s" if
 extern "C" {
 
 {% if scales %}
-// (the weight object, held: w, then the column's {{ NG }} group scales, fp32) the group counter (st + 320) zero
-void {{ p }}_w(float *__restrict st)
+// (the weight object, held) the group counter zero
+void {{ p }}_w({{ p }}_st *__restrict st)
 {
-    *(int *)(st + 320) = 0;
+    st->group = 0;
 }
 {% else %}
 void {{ p }}_w(const bfloat16 *__restrict in, bfloat16 *__restrict w)
@@ -58,10 +78,10 @@ void {{ p }}_w(const bfloat16 *__restrict in, bfloat16 *__restrict w)
 {% endif %}
 
 // a gathered row (token t of the group) -> g[t], ss[t][32 lanes] = its squares
-void {{ p }}_row(const bfloat16 *__restrict x, bfloat16 *__restrict g, float *__restrict ss, int32_t t)
+void {{ p }}_row(const bfloat16 *__restrict x, bfloat16 *__restrict g, {{ p }}_st *__restrict st, int32_t t)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const bfloat16 __aie_dm_resource_a *__restrict px = (const bfloat16 __aie_dm_resource_a *)x;
+    const bfloat16 __aie_dm_resource_a *__restrict px = al::bank<aie_dm_resource::a>(x);
     bfloat16 *__restrict pg = g + {{ E }} * t;
     aie::accum<accfloat, 32> acc = aie::zeros<accfloat, 32>();
     AIE_PREPARE_FOR_POSTPIPELINING
@@ -74,34 +94,33 @@ void {{ p }}_row(const bfloat16 *__restrict x, bfloat16 *__restrict g, float *__
         acc = aie::mac_square(acc, v);
 {% endif %}
     }
-    aie::store_v(ss + 32 * t, acc.template to_vector<float>());
+    aie::store_v(st->n.ss + 32 * t, acc.template to_vector<float>());
 }
 
 // pass B, chunk kc: 32 panels (8 tokens x 8 columns) of g * w * (1 / rms) as bfp16ebs8 -> out (``prefill.norm``'s;
 // plain: of g)
-void {{ p }}_b(const bfloat16 *__restrict g, const bfloat16 *__restrict w, float *__restrict st,
-                 bfloat16 *__restrict out, int32_t kc)
+void {{ p }}_b(const bfloat16 *__restrict g, {{ ("const " ~ p ~ "_wt *__restrict wt") if scales else "const bfloat16 *__restrict w" }}, {{ p }}_st *__restrict st,
+                 al::panel *__restrict out, int32_t kc)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
 {% if plain %}
     const aie::vector<bfloat16, 64> one = aie::broadcast<bfloat16, 64>(1.0f);  // (plain: the rows as they are)
 {% else %}
-    bfloat16 *__restrict ih = (bfloat16 *)(st + 256);
-    bfloat16 *__restrict il = ih + 64;
+    const bfloat16 *__restrict ih = st->n.inv.hi, *__restrict il = st->n.inv.lo;
 {% if scales %}
-    if (kc == 0) {  // (the group's scale: the counter at st + 320 advanced)
-        int *__restrict k = (int *)(st + 320);
-        {{ p }}_inv(st, ((const float *)(w + {{ E }}))[*k]);
-        *k += 1;
+    const bfloat16 *__restrict w = wt->w;
+    if (kc == 0) {  // (the group's scale: the counter advanced)
+        {{ p }}_inv(&st->n, wt->s[st->group]);
+        st->group += 1;
     }
 {% else %}
     if (kc == 0)
-        {{ p }}_inv(st);
+        {{ p }}_inv(&st->n);
 {% endif %}
     const aie::vector<bfloat16, 64> vh = aie::load_v<64>(ih);
     const aie::vector<bfloat16, 64> vl = aie::load_v<64>(il);
 {% endif %}
-    aie::block_vector_output_buffer_stream<bfp16ebs8, 64, aie_dm_resource::c> o((bfp16ebs8 *)out);
+    al::BOut<aie_dm_resource::c> o(out);
     const bfloat16 *__restrict pg = g + {{ C }} * kc;
     const bfloat16 *__restrict pw = w + {{ C }} * kc;
     AIE_LOOP_NO_UNROLL
@@ -121,15 +140,15 @@ void {{ p }}_b(const bfloat16 *__restrict g, const bfloat16 *__restrict w, float
 
 // the combine: acc (fp32 [E]) = w_s ds (the object: ds as {{ COLS }} blocks of {{ E // COLS }}, {{ DP }} apart, then
 // the {{ WT }} fp32 weights); then acc += w_i y (slot i)
-void {{ p }}_cs(const bfloat16 *__restrict obj, float *__restrict acc)
+void {{ p }}_cs(const {{ p }}_cobj *__restrict obj, float *__restrict acc)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const float w = ((const float *)(obj + {{ COLS * DP }}))[8];
+    const float w = obj->w[8];
     const bfloat16 wh = (bfloat16)w;
     const bfloat16 wl = (bfloat16)(w - (float)wh);
     const aie::vector<bfloat16, 32> h = aie::broadcast<bfloat16, 32>(wh), l = aie::broadcast<bfloat16, 32>(wl);
     float *__restrict pa = acc;
-    const bfloat16 *__restrict pd = obj;
+    const bfloat16 *__restrict pd = obj->ds;
     dims_2d_t wd = dims_2d_from_steps({{ E // COLS // 32 }}, 32, {{ DP }});  // (one loop: 288 cycles at E 2048; the block nest 424)
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int j = 0; j < {{ E // 32 }}; j++) {
@@ -140,10 +159,10 @@ void {{ p }}_cs(const bfloat16 *__restrict obj, float *__restrict acc)
     }
 }
 
-void {{ p }}_cy(const bfloat16 *__restrict y, const bfloat16 *__restrict obj, float *__restrict acc, int32_t i)
+void {{ p }}_cy(const bfloat16 *__restrict y, const {{ p }}_cobj *__restrict obj, float *__restrict acc, int32_t i)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const float w = ((const float *)(obj + {{ COLS * DP }}))[i];
+    const float w = obj->w[i];
     const bfloat16 wh = (bfloat16)w;
     const bfloat16 wl = (bfloat16)(w - (float)wh);
     {{ p }}_acc(y, acc, acc, aie::broadcast<bfloat16, 32>(wh), aie::broadcast<bfloat16, 32>(wl));

@@ -17,7 +17,7 @@ def _e192(e192: Fn) -> None:
 def p_pass1(e192: Fn, *, layout: str = "split", track: bool = False, inline: bool = False) -> Fn:
     """Pass 1 of N steps of 32 scores A = s - m + 192 (fp32): ``e192``'s reduce, its P and f stored as bf16. A
     template ``<N>``: ``layout`` "split" ``(sl, pP, pF)``, P and f to two arrays of 32 N; "inplace" ``(s)``, a step's
-    [P 32 | f 32] written over the step's 32 fp32 scores (P stored first). ``track``: returns whether every bf16(A) < 209 (s < m + 16:
+    P and f written over its 32 fp32 scores (``al::pstep``; P stored first). ``track``: returns whether every bf16(A) < 209 (s < m + 16:
     the row maxima need no raise)."""
     _e192(e192)
     check("layout", layout, ("split", "inplace"))
@@ -30,19 +30,19 @@ def p_pass1(e192: Fn, *, layout: str = "split", track: bool = False, inline: boo
                 variables={"reduce": e192.parts["reduce"].name, "split": layout == "split", "track": track})
 
 
-def p_pass2(e192: Fn, *, layout: str = "split", lsum: int | None = None, lo: int | None = None,
-            rounding: bool = False, inline: bool = False) -> Fn:
+def p_pass2(e192: Fn, *, layout: str = "split", lsum: int | None = None, lo: bool = False, rounding: bool = False,
+            inline: bool = False) -> Fn:
     """Pass 2 of N steps, each two 32-lane records (P, f of ``p_pass1``) -> ``e192``'s poly -> one bfp16 P panel pushed
-    at pp (``lo``: hi and lo panels, the lo ones from pp + ``lo`` bytes: the exact split on the MMUL). A template
-    ``<N>``: ``layout`` "split" ``(pP, pF, [l,] pp)``, the records at pP / pF + 32 u; "inplace" ``(p0, p1, [l,] pp)``,
-    the two records' [P 32 | f 32] steps of two streams (with ``lsum``, without ``lo``: the decode cores' form; without
-    lsum its panels came out wrong on the NPU). ``lsum``: l += P per record, l0 at l and l1 at l + ``lsum`` (fp32, kept
+    at pp (``lo``: hi and lo panels, the lo ones at pl: the exact split on the MMUL). A template ``<N>``: ``layout``
+    "split" ``(pP, pF, [l,] pp[, pl])``, the records at pP / pF + 32 u; "inplace" ``(p0, p1, [l,] pp)``, the two
+    records' steps (``al::pstep``: P, f in the scores' place) of two streams (with ``lsum``, without ``lo``: the decode
+    cores' form; without lsum its panels came out wrong on the NPU). ``lsum``: l += P per record, l0 at l and l1 at l + ``lsum`` (fp32, kept
     in registers over the pass). ``rounding``: sets conv_even (else the caller has)."""
     _e192(e192)
     check("layout", layout, ("split", "inplace"))
-    if layout == "inplace" and (lsum is None or lo is not None):
+    if layout == "inplace" and (lsum is None or lo):
         raise ValueError("kmath: p_pass2 inplace takes lsum and no lo (the decode cores' form)")
-    local = (f"pp2_{layout}" + (f"_l{lsum}" if lsum is not None else "") + (f"_h{lo}" if lo is not None else "")
+    local = (f"pp2_{layout}" + (f"_l{lsum}" if lsum is not None else "") + ("_h" if lo else "")
              + ("_r" if rounding else "") + "__" + e192.name.removeprefix(KM + "_"))
     return make(local + ("_i" if inline else ""), "softmax.pass2.cc.jinja", inline=inline, deps=(e192.parts["poly"],),
                 lanes=32, arg="ptr", ret="void", func="p_pass2",

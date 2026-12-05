@@ -565,39 +565,50 @@ class MmvOperator(ArtcOperator):
             fid |= B_TWO
         L = self.lanes
         n = L * (ch.xp + ch.xs)
-        x1 = 0 if row_split(self.fmt, ch.nsb) else ch.xp // 2  # (the second core's panels)
+        x1 = 0 if row_split(self.fmt, ch.nsb) else ch.xp // 2 // PANEL  # (the second core's panels)
+        npan, nxs = L * ch.xp // PANEL, L * ch.xs // xs_slot(self.slots)
         rg = self.G > 1
         yn = self.yn * L
         return render("mmvh", [self.fmt], tile_bytes=self.tile_bytes, nsb=ch.nsb, slots=self.slots, rg=rg, rg_all=rg,
                       yb=y_floats(self.slots), compact=(self.fmt,) if self.compact else (),
                       lanes=(L, ch.xp, ch.xs, self.yn) if L > 1 else None) + f"""
+// x: the x panels, then the sum panels
+union mmvh_x {{
+    struct {{
+        al::panel xp[{npan}];
+        mmvh_xs xs[{nxs}];
+    }} p;
+    int32_t w[{n // 4}];
+}};
+static_assert(offsetof(mmvh_x, p.xs) == {L * ch.xp} && sizeof(mmvh_x) == {n});
+
 extern "C" {{
-void mmvh_copy(const uint8_t *__restrict x, uint8_t *__restrict xb)
+void mmvh_copy(const mmvh_x *__restrict x, mmvh_x *__restrict xb)
 {{
-    al::copy<{n // 4}, 8>((int32_t *)xb, (const int32_t *)x);
+    al::copy<{n // 4}, 8>(xb->w, x->w);
 }}
 
 // the first core: the command for the second (a as the second core sees it: the first core's memory is its south
 // neighbour's), released before its part of the tile a runs (both parts at once)
 void mmvh_cmd(uint8_t *__restrict a, int32_t *__restrict cmd)
 {{
-    cmd[0] = (int32_t)(uintptr_t)a - 0x30000;
+    cmd[0] = al::word(a) - 0x30000;
 }}
 
-void mmvh_tile0(uint8_t *__restrict a, const uint8_t *__restrict x, uint8_t *__restrict scr, float *__restrict y)
+void mmvh_tile0(uint8_t *__restrict a, const mmvh_x *__restrict x, uint8_t *__restrict scr, float *__restrict y)
 {{
     al::zero<{yn}, 32>(y);
     {"event0();" if self.win else ""}
-    mmvh_mmv<0>(a, x, x + {L * ch.xp}, y, scr, {fid});
+    mmvh_mmv<0>(a, x->p.xp, x->p.xs, y, scr, {fid});
     {"event1();" if self.win else ""}
 }}
 
-void mmvh_tile1(const int32_t *__restrict cmd, const uint8_t *__restrict x, uint8_t *__restrict scr,
+void mmvh_tile1(const int32_t *__restrict cmd, const mmvh_x *__restrict x, uint8_t *__restrict scr,
                 float *__restrict y)
 {{
     al::zero<{yn}, 32>(y);
     {"event0();" if self.win else ""}
-    mmvh_mmv<1>((uint8_t *)(uintptr_t)cmd[0], x + {x1}, x + {L * ch.xp}, y, scr, {fid});
+    mmvh_mmv<1>(al::addr<uint8_t>(cmd[0]), x->p.xp + {x1}, x->p.xs, y, scr, {fid});
     {"event1();" if self.win else ""}
 }}
 

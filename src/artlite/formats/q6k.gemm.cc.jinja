@@ -78,7 +78,7 @@ void {{ p }}_hdr_sb(const uint32_t *__restrict hb, bfloat16 *__restrict ws, int3
 // k-tile kt of super-block sb -> {{ n }} x 64 bfp16 panels in the MAC pop order [16-row block][k-step
 // 4 ii + 2 h + s'][8-row half]: w = d sc (q - 32) = (128 + q) a - 160 a with q = ql + 16 c (c of step
 // 2 h + s' in qh bits 2 s', 2 s' + 1), exact in fp32, rounded once.
-void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, uint8_t *__restrict stage,
+void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::panel *__restrict stage,
                 int32_t sb, int32_t kt{{ half_arg }})
 {
 {% if "ev_dq" in ablate or "ev_kt" in ablate %}
@@ -92,8 +92,8 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, uint
     b += half * {{ 4 * n_mac }};  // (the half's 16-row blocks)
     ws += half * {{ n_mac }};
 {% endif %}
-    const bfloat16 __aie_dm_resource_c *__restrict ps = (const bfloat16 __aie_dm_resource_c *)(ws + kt * {{ 4 * n }});
-    aie::block_vector_output_buffer_stream<bfp16ebs8, 64, aie_dm_resource::b> out((bfp16ebs8 *)stage);
+    const bfloat16 __aie_dm_resource_c *__restrict ps = al::bank<aie_dm_resource::c>(ws + kt * {{ 4 * n }});
+    al::BOut<aie_dm_resource::b> out(stage);
     const aie::vector<uint8, 64> c43 = aie::broadcast<uint8, 64>(0x43);
     const aie::vector<bfloat16, 64> k160 = aie::broadcast<bfloat16, 64>(-160.0f);
     const aie::vector<uint8, 128> m3 = aie::broadcast<uint8, 128>(3);

@@ -18,7 +18,7 @@ OS = REGION // 4  # (floats from o's first copy to its second: a region apart)
 def workspace_regions(rows: int, cr: int, qb: int = 0, nc: int = 0) -> list[tuple[str, int]]:
     """The workspace's regions at ``rows`` row blocks and chunks of ``cr`` records (the kernels' comment); ``qb``: the
     packed variant's query blocks (their rows' segment starts); ``nc``: the non-causal variant's (their rows' keys)."""
-    return [("sc", 256 * rows * cr), ("bias", 256 * rows), ("l", 256 * rows), ("vm", 192), ("st", 64)] + (
+    return [("sc", 256 * rows * cr), ("bias", 256 * rows), ("l", 256 * rows), ("vm", 128), ("up", 64), ("st", 64)] + (
         [("lo", 128 * qb + 128)] if qb else []) + ([("lh", 32 * nc)] if nc else [])
 
 

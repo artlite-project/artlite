@@ -127,7 +127,7 @@ void {{ p }}_gqw(const bfloat16 *__restrict x, int32_t *__restrict ws)
     float *__restrict y = GW(float, {{ g.vt }});
     {{ p }}_rows(ws, h + {{ 3 * D }}, st[{{ G_KH }}]);
     {{ p }}_cblock(ws, h, w, S, t0, y);
-    {{ p }}_l2panels(y, GW(float, {{ g.xy }}), (m | m >> 8) & 0xFFu, 1, GW(uint8_t, {{ g.qp }}));
+    {{ p }}_l2panels(y, GW(float, {{ g.xy }}), (m | m >> 8) & 0xFFu, 1, GW(al::panel, {{ g.qp }}));
     {{ p }}_cp4k(GW(bfloat16, {{ g.cw }}), w + {{ 8 * D }}, {{ 16 * D // 64 }});
 }
 
@@ -141,16 +141,16 @@ void {{ p }}_gk(const bfloat16 *__restrict x, int32_t *__restrict ws)
     const int t0 = st[{{ G_NREP }}], e = t0 + st[{{ G_NS }}], n = e < 8 ? e : 8;
     bfloat16 *__restrict h = GW(bfloat16, {{ g.kh }});
     float *__restrict y = GW(float, {{ g.vt }}), *__restrict sq = GW(float, {{ g.xy }});
-    const uint8_t *__restrict qp = GW(uint8_t, {{ g.qp }});
+    const al::panel *__restrict qp = GW(al::panel, {{ g.qp }});
     {{ p }}_cp4k(h, p + {{ D }} * st[{{ G_KSHIFT }}], (3 + t0) * {{ 2 * D // 64 }});
     {{ p }}_rows(ws, h + {{ D }} * (3 + t0), 2 + st[{{ G_KH }}]);
     AIE_LOOP_NO_UNROLL
     for (int c = 0; c < 1 + (e > 8); c++) {  // (the block's lanes, then the next block's)
         const int nc = c ? e - 8 : n;
-        uint8_t *__restrict k = c ? GW(uint8_t, {{ g.k2 }}) : GW(uint8_t, {{ g.kq }});
+        al::panel *__restrict k = c ? GW(al::panel, {{ g.k2 }}) : GW(al::panel, {{ g.kq }});
         {{ p }}_cblock(ws, h + {{ 8 * D }} * c, GW(bfloat16, {{ g.cw }}), nc, 0, y);
         {{ p }}_l2panels(y, sq, (1u << nc) - 1u, 0, k);
-        {{ p }}_gram(k, qp, GW(float, {{ g.gg }}) + 128 * c, c ? nullptr : GW(uint8_t, {{ g.kt }}));
+        {{ p }}_gram(k, qp, GW(float, {{ g.gg }}) + 128 * c, c ? nullptr : GW(al::panel, {{ g.kt }}));
     }
 }
 

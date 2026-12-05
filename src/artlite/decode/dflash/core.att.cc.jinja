@@ -1,8 +1,19 @@
 {% from "artlite/decode/protocol.macros.cc.jinja" import lper %}
 
-// The attention core (``decode.dflash.core``'s docstring). Offsets in bytes: DFlashShape.workspace(); AP: a region whose address is in
-// state word w (DFlashShape.ext: in the main core's memory)
-{% include "artlite/decode/dflash/core.common.cc.jinja" %}
+// The attention core (``decode.dflash.core``'s docstring). Its workspace: DFlashShape.workspace(); a region whose address a
+// state word holds (DFlashShape.ext: in the main core's memory): al::addr<T>(ws->st[w])
+{{ region_struct(p ~ "_ws", a, st="int32_t", y="float", ml="float", sc={"f": "float", "p": "al::pstep"}, pp="al::panel",
+                 qa0="al::panel", qa1="al::panel") }}
+
+// An A object: a ring object (its two pairs of K records, then its two of V records: [d-block][record 2] panels), or the
+// open object (the open records' K rows, then their V rows: [d-block][position 8][8] bf16; raw: its bytes, which an
+// injection sends in chunks)
+union {{ p }}_obj {
+    al::panel pair[4][{{ 2 * ND }}];
+    bfloat16 rows[4][{{ ROWS_B // 2 }}];
+    bfloat16 raw[{{ OPEN_BYTES // 2 }}];
+};
+static_assert(sizeof(al::panel[{{ 2 * ND }}]) == {{ PAIR }});
 
 namespace {
 
@@ -21,7 +32,7 @@ __attribute__((noinline)) void {{ p }}_norm_rope(const bfloat16 *__restrict x, c
 // Scores of a pair of K records ([d-block][record 2]) against two octets (their rows' Q panels, [d-block][octet 2]), from the rows'
 // baselines mb ([octet][set 2][b 32 | 1 / l 32]): so[256 o + 128 h + 32 r + j] = s + b (log2 units; set h, record r of the pair
 // at ``at``), every K panel popped once for the octets
-__attribute__((noinline)) void {{ p }}_qk1(const uint8_t *__restrict k, const uint8_t *__restrict qa, const float *__restrict mb,
+__attribute__((noinline)) void {{ p }}_qk1(const al::panel *__restrict k, const al::panel *__restrict qa, const float *__restrict mb,
                                            float *__restrict so, int at)
 {
     al::MM8 a[2], b[2];
@@ -31,8 +42,8 @@ __attribute__((noinline)) void {{ p }}_qk1(const uint8_t *__restrict k, const ui
         a[o] = al::MM8(c);
         b[o] = al::MM8(c);
     }
-    al::BInR<aie_dm_resource::b> ks((const bfp16ebs8 *)k);
-    al::BInR<aie_dm_resource::a> qs((const bfp16ebs8 *)qa);
+    al::BInR<aie_dm_resource::b> ks(k);
+    al::BInR<aie_dm_resource::a> qs(qa);
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int d = 0; d < {{ ND }}; d++) {
         const al::BV K0 = ks.pop(), K1 = ks.pop();
@@ -61,25 +72,25 @@ __attribute__((noinline)) void {{ p }}_qk1(const uint8_t *__restrict k, const ui
 
 {% include "artlite/decode/attn256.pv4.cc.jinja" %}
 // y += P V of the 4 octets (two calls) of pairs v, vb and their P panels (pp: [octet 4][P 4])
-__attribute__((noinline)) void {{ p }}_pvs(const uint8_t *v, const uint8_t *vb, const uint8_t *__restrict pp, float *__restrict y)
+__attribute__((noinline)) void {{ p }}_pvs(const al::panel *v, const al::panel *vb, const al::panel *__restrict pp, float *__restrict y)
 {
-    {{ p }}_pv4<2>(v, vb, pp, (const float __aie_dm_resource_c *)y, (float __aie_dm_resource_d *)y);
-    {{ p }}_pv4<2>(v, vb, pp + {{ 2 * PO }}, (const float __aie_dm_resource_c *)(y + {{ 128 * (ND + 1) }}),
-                   (float __aie_dm_resource_d *)(y + {{ 128 * (ND + 1) }}));
+    {{ p }}_pv4<2>(v, vb, pp, al::bank<aie_dm_resource::c>(y), al::bank<aie_dm_resource::d>(y));
+    {{ p }}_pv4<2>(v, vb, pp + 8, al::bank<aie_dm_resource::c>(y + {{ 128 * (ND + 1) }}),
+                   al::bank<aie_dm_resource::d>(y + {{ 128 * (ND + 1) }}));
 }
 
-__attribute__((noinline, minsize)) void {{ p }}_soft4(int32_t *__restrict ws, uint8_t *__restrict pp)
+__attribute__((noinline, minsize)) void {{ p }}_soft4({{ p }}_ws *__restrict ws, al::panel *__restrict pp)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    float *__restrict sc = AW(float, {{ a.sc }});
-    float *__restrict y = AW(float, {{ a.y }}) + {{ 32 * ND }};
+    al::pstep *__restrict sc = ws->sc.p;
+    float *__restrict y = ws->y + {{ 32 * ND }};
     AIE_LOOP_NO_UNROLL
     for (int o = 0; o < {{ QC }}; o++) {
         {{ p1 }}<8>(sc);
-        {{ p2 }}<4>((const bfloat16 *)sc, (const bfloat16 *)(sc + 128), y, pp);
-        sc += 256;
+        {{ p2 }}<4>(sc, sc + 4, y, pp);
+        sc += 8;
         y += {{ 64 * (ND + 1) }};
-        pp += {{ PO }};
+        pp += 4;
     }
 }
 
@@ -97,18 +108,18 @@ __attribute__((noinline)) void {{ p }}_krow(const float *__restrict k, bfloat16 
 }
 
 // A record's rows -> its K, V panels ([d-block], as ``kpair`` and ``vpair`` hold them)
-__attribute__((noinline, minsize)) void {{ p }}_krec(const bfloat16 *__restrict r, uint8_t *__restrict out)
+__attribute__((noinline, minsize)) void {{ p }}_krec(const bfloat16 *__restrict r, al::panel *__restrict out)
 {
-    al::BOut<> po((bfp16ebs8 *)out);
+    al::BOut<> po(out);
     AIE_LOOP_NO_UNROLL
     for (int db = 0; db < {{ ND }}; db++)
         po.push(aie::accum<accfloat, 64>(aie::load_v<64>(r + 64 * db)).template to_vector<bfp16ebs8>());
 }
 
 // Records' rows ([d-block][position 8][8] bf16) -> K panels [d-block][record 2] (a block per position's 8 dims)
-__attribute__((noinline)) void {{ p }}_kpair(const bfloat16 *__restrict r0, const bfloat16 *__restrict r1, uint8_t *__restrict out)
+__attribute__((noinline)) void {{ p }}_kpair(const bfloat16 *__restrict r0, const bfloat16 *__restrict r1, al::panel *__restrict out)
 {
-    al::BOut<> po((bfp16ebs8 *)out);
+    al::BOut<> po(out);
     for (int db = 0; db < {{ ND }}; db++) {
         po.push(aie::accum<accfloat, 64>(aie::load_v<64>(r0 + 64 * db)).template to_vector<bfp16ebs8>());
         po.push(aie::accum<accfloat, 64>(aie::load_v<64>(r1 + 64 * db)).template to_vector<bfp16ebs8>());
@@ -116,9 +127,10 @@ __attribute__((noinline)) void {{ p }}_kpair(const bfloat16 *__restrict r0, cons
 }
 
 // Records' rows, those from position n0 / n1 on as zeros -> V panels [d-block][record 2] (a block per dim over the positions)
-__attribute__((noinline)) void {{ p }}_vpair(const bfloat16 *__restrict r0, const bfloat16 *__restrict r1, uint8_t *__restrict out, int n0, int n1)
+__attribute__((noinline)) void {{ p }}_vpair(const bfloat16 *__restrict r0, const bfloat16 *__restrict r1, al::panel *__restrict out, int n0,
+                                             int n1)
 {
-    al::BOut<> po((bfp16ebs8 *)out);
+    al::BOut<> po(out);
     const aie::mask<64> k0 = aie::mask<64>::from_uint64(n0 < 8 ? (1ull << (8 * n0)) - 1 : ~0ull);
     const aie::mask<64> k1 = aie::mask<64>::from_uint64(n1 < 8 ? (1ull << (8 * n1)) - 1 : ~0ull);
     for (int db = 0; db < {{ ND }}; db++) {
@@ -146,7 +158,7 @@ __attribute__((noinline, minsize)) uint32_t {{ p }}_masked(int s0, int r, int lo
 }
 
 // Scores of 4 records from r on that the rows do not attend: -16384 (P exactly 0); cz: ``masked``'s
-__attribute__((noinline, minsize)) void {{ p }}_kmask(int32_t *__restrict ws, int r, int lo, int end, int cz)
+__attribute__((noinline, minsize)) void {{ p }}_kmask({{ p }}_ws *__restrict ws, int r, int lo, int end, int cz)
 {
     const aie::vector<float, 32> neg = aie::broadcast<float, 32>(-16384.0f);
     AIE_LOOP_NO_UNROLL
@@ -156,7 +168,7 @@ __attribute__((noinline, minsize)) void {{ p }}_kmask(int32_t *__restrict ws, in
             continue;
         const aie::mask<32> m0 = aie::mask<32>::from_uint32({{ p }}_masked(0, a, lo, end, cz));
         const aie::mask<32> m1 = aie::mask<32>::from_uint32({{ p }}_masked(4, a, lo, end, cz));
-        float *__restrict so = AW(float, {{ a.sc }}) + 32 * q;
+        float *__restrict so = ws->sc.f + 32 * q;
         AIE_LOOP_NO_UNROLL
         for (int set = 0; set < {{ SETS }}; set += 2) {
             aie::store_v(so + 128 * set, aie::select(aie::load_v<32>(so + 128 * set), neg, m0));
@@ -167,14 +179,14 @@ __attribute__((noinline, minsize)) void {{ p }}_kmask(int32_t *__restrict ws, in
 
 // The open pair's scores in (from baselines 0, the 4 records' last two all masked): each row's reference m its maximum there, baselines
 // b = 192 - m, scores as A = s + b from here on
-__attribute__((noinline, minsize)) void {{ p }}_m0(int32_t *__restrict ws)
+__attribute__((noinline, minsize)) void {{ p }}_m0({{ p }}_ws *__restrict ws)
 {
     AIE_LOOP_NO_UNROLL
     for (int set = 0; set < {{ SETS }}; set++) {
-        float *__restrict ss = AW(float, {{ a.sc }}) + 128 * set;
+        float *__restrict ss = ws->sc.f + 128 * set;
         const aie::vector<float, 32> m = al::max8(al::fmax(aie::load_v<32>(ss), aie::load_v<32>(ss + 32)));
         const aie::vector<float, 32> b = aie::sub(aie::broadcast<float, 32>(192.0f), m);
-        aie::store_v(AW(float, {{ a.ml }}) + 64 * set, b);
+        aie::store_v(ws->ml + 64 * set, b);
         AIE_LOOP_NO_UNROLL
         for (int k = 0; k < 128; k += 32)
             aie::store_v(ss + k, aie::add(aie::load_v<32>(ss + k), b));
@@ -188,10 +200,10 @@ extern "C" {
 // A new X object: F_ATT (a step: its rope and norm objects, q objects and the open object follow), a main core's phase (its input
 // objects and A objects skipped in the main core's order, the norm-weight objects around their inputs), another core's. mw: the
 // main core's workspace (its idle regions: DFlashShape.ext)
-__attribute__((minsize)) void {{ p }}_abegin(const bfloat16 *__restrict x, int32_t *__restrict ws, int32_t *__restrict mw)
+__attribute__((minsize)) void {{ p }}_abegin(const bfloat16 *__restrict x, {{ p }}_ws *__restrict ws, int32_t *__restrict mw)
 {
     const int32_t *__restrict m = (const int32_t *)x;
-    int32_t *__restrict st = AW(int32_t, {{ a.st }});
+    int32_t *__restrict st = ws->st;
     const int flags = m[{{ M_FLAGS }}];
     for (int i = 0; i < {{ A_LPER }}; i++)
         st[i] = 0;
@@ -228,137 +240,135 @@ __attribute__((minsize)) void {{ p }}_abegin(const bfloat16 *__restrict x, int32
     st[{{ A_QS }}] = 0;
     st[{{ A_EIDX }}] = 0;
 {% for w, off in at %}
-    st[{{ w }}] = (int32_t)((uintptr_t)mw + {{ off }});
+    st[{{ w }}] = al::word(mw) + {{ off }};
 {% endfor %}
 }
 
 // A main core's norm-weight object: the input objects under it
-__attribute__((minsize)) void {{ p }}_anb(int32_t *__restrict ws)
+__attribute__((minsize)) void {{ p }}_anb({{ p }}_ws *__restrict ws)
 {
-    int32_t *__restrict st = AW(int32_t, {{ a.st }});
+    int32_t *__restrict st = ws->st;
     const int left = st[{{ A_XL }}], n = left > {{ NX_PER_NORM }} ? {{ NX_PER_NORM }} : left;
     st[{{ A_NXN }}] = (n + (1 << st[{{ A_LPER }}]) - 1) >> st[{{ A_LPER }}];
     st[{{ A_XL }}] = left - n;
 }
 
 // The rope object: the rows' cos, sin ([slot 8][cos 64 | sin 64] fp32); the norms: q_norm x log2(e) / sqrt(HD), k_norm
-__attribute__((minsize)) void {{ p }}_arope(const bfloat16 *__restrict x, int32_t *__restrict ws)
+__attribute__((minsize)) void {{ p }}_arope(const bfloat16 *__restrict x, {{ p }}_ws *__restrict ws)
 {
-    al::copy<{{ 128 * 8 }}, 16>(AP(float, {{ A_ROPE }}), (const float *)(x + {{ 2 * META }}));
+    al::copy<{{ 128 * 8 }}, 16>(al::addr<float>(ws->st[{{ A_ROPE }}]), (const float *)(x + {{ 2 * META }}));
 }
 
-__attribute__((minsize)) void {{ p }}_anorm(const bfloat16 *__restrict x, int32_t *__restrict ws)
+__attribute__((minsize)) void {{ p }}_anorm(const bfloat16 *__restrict x, {{ p }}_ws *__restrict ws)
 {
-    al::copy<{{ 2 * HD }}, 16>(AP(float, {{ A_NRM }}), (const float *)(x + {{ 2 * META }}));
+    al::copy<{{ 2 * HD }}, 16>(al::addr<float>(ws->st[{{ A_NRM }}]), (const float *)(x + {{ 2 * META }}));
 }
 
 // The next row's object ([q 4 heads | K | V], an injection's [K | V]): q (head h's octet h, row s) normed, rotated; K (normed, rotated)
 // and V into the open rows a (rows an injection does not keep: none)
-__attribute__((minsize)) void {{ p }}_aq(const bfloat16 *__restrict x, int32_t *__restrict ws, uint8_t *__restrict a)
+__attribute__((minsize)) void {{ p }}_aq(const bfloat16 *__restrict x, {{ p }}_ws *__restrict ws, {{ p }}_obj *__restrict a)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = AW(int32_t, {{ a.st }});
+    int32_t *__restrict st = ws->st;
     const int s = st[{{ A_QS }}], inj = st[{{ A_INJ }}];
     st[{{ A_QS }}] = s + 1;
     const bfloat16 *__restrict pay = x + {{ 2 * META }};
-    const float *__restrict nrm = AP(float, {{ A_NRM }});
-    const float *__restrict cs = AP(float, {{ A_ROPE }}) + {{ HD }} * s;
+    const float *__restrict nrm = al::addr<float>(ws->st[{{ A_NRM }}]);
+    const float *__restrict cs = al::addr<float>(ws->st[{{ A_ROPE }}]) + {{ HD }} * s;
     if (!inj) {
         AIE_LOOP_NO_UNROLL
         for (int h = 0; h < {{ QC }}; h++)
-            {{ p }}_norm_rope(pay + {{ HD }} * h, nrm, cs, AW(float, {{ a.y }}) + {{ HD }} * (8 * h + s));
+            {{ p }}_norm_rope(pay + {{ HD }} * h, nrm, cs, ws->y + {{ HD }} * (8 * h + s));
     } else if (s >= st[{{ A_KEEP }}]) {
         return;
     }
     const bfloat16 *__restrict kv = pay + (inj == 1 ? 0 : {{ QC * HD }});  // (inj 2: a block's own q objects, its write-back)
     const int q = st[{{ A_P }}] + s, slot = (q >> 3) & 1, j = q & 7;
-    float *__restrict kf = AW(float, {{ a.sc }});  // (the scores' region, before the cache)
+    float *__restrict kf = ws->sc.f;  // (the scores' region, before the cache)
     {{ p }}_norm_rope(kv, nrm + {{ HD }}, cs, kf);
-    bfloat16 *__restrict rows = (bfloat16 *)a;
-    {{ p }}_krow(kf, rows + {{ ROWS_B // 2 }} * slot + 8 * j);
-    al::v_put<{{ ND }}>(rows + {{ ROWS_B // 2 }} * (2 + slot) + 8 * j, kv + {{ HD }}, {{ ND }});
+    {{ p }}_krow(kf, a->rows[slot] + 8 * j);
+    al::v_put<{{ ND }}>(a->rows[2 + slot] + 8 * j, kv + {{ HD }}, {{ ND }});
 }
 
 // The rows are in. A block: the Q panels, y, l and the baselines zero, the open records' K and V panels, their scores (the references
 // m), P, y += P V. An injection: the record it closes as K and V panels.
-__attribute__((minsize)) void {{ p }}_aopen(int32_t *__restrict ws, uint8_t *__restrict a)
+__attribute__((minsize)) void {{ p }}_aopen({{ p }}_ws *__restrict ws, {{ p }}_obj *__restrict a)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = AW(int32_t, {{ a.st }});
-    const bfloat16 *__restrict rows = (const bfloat16 *)a;
+    int32_t *__restrict st = ws->st;
     const int p = st[{{ A_P }}], r = p >> 3, odd = r & 1;
-    uint8_t *__restrict ko = AP(uint8_t, {{ A_KO }}), *__restrict vo = AP(uint8_t, {{ A_VO }});
+    al::panel *__restrict ko = al::addr<al::panel>(ws->st[{{ A_KO }}]), *__restrict vo = al::addr<al::panel>(ws->st[{{ A_VO }}]);
     if (st[{{ A_INJ }}]) {
         const int end = p + st[{{ A_KEEP }}], rc = (end >> 3) - 1;  // (the record it closes, when it reaches its end)
         if (rc >= r) {
             const int sl = rc & 1;
-            {{ p }}_krec(rows + {{ ROWS_B // 2 }} * sl, ko);
-            al::v_enc<{{ ND }}>(rows + {{ ROWS_B // 2 }} * (2 + sl), vo, {{ ND }}, 8);
+            {{ p }}_krec(a->rows[sl], ko);
+            al::v_enc<{{ ND }}>(a->rows[2 + sl], vo, {{ ND }}, 8);
         }
         return;
     }
     const int S = st[{{ A_S }}], last = p + S;  // (the rows see the whole block{{ ", a causal one up to their own" if CAUSAL }})
-    float *__restrict q = AW(float, {{ a.y }});
-    {{ p }}_qpan<2>(q, AW(uint8_t, {{ a.qa0 }}));
-    {{ p }}_qpan<2>(q + {{ 16 * HD }}, AW(uint8_t, {{ a.qa1 }}));
+    float *__restrict q = ws->y;
+    {{ p }}_qpan<2>(q, ws->qa0);
+    {{ p }}_qpan<2>(q + {{ 16 * HD }}, ws->qa1);
     al::zero<{{ 32 * (ND + 1) * SETS }}, 32>(q);
-    al::zero<{{ 64 * SETS }}, 32>(AW(float, {{ a.ml }}));
+    al::zero<{{ 64 * SETS }}, 32>(ws->ml);
     const int n0 = last - 8 * r, n1 = last - 8 * (r + 1);
-    {{ p }}_kpair(rows + {{ ROWS_B // 2 }} * odd, rows + {{ ROWS_B // 2 }} * (1 - odd), ko);
-    {{ p }}_vpair(rows + {{ ROWS_B // 2 }} * (2 + odd), rows + {{ ROWS_B // 2 }} * (3 - odd), vo, n0 > 8 ? 8 : n0, n1 < 0 ? 0 : n1);
-    float *__restrict sc = AW(float, {{ a.sc }});
-    {{ p }}_qk1(ko, AW(const uint8_t, {{ a.qa0 }}), AW(const float, {{ a.ml }}), sc, 0);
-    {{ p }}_qk1(ko, AW(const uint8_t, {{ a.qa1 }}), AW(const float, {{ a.ml }}) + 256, sc + 512, 0);
+    {{ p }}_kpair(a->rows[odd], a->rows[1 - odd], ko);
+    {{ p }}_vpair(a->rows[2 + odd], a->rows[3 - odd], vo, n0 > 8 ? 8 : n0, n1 < 0 ? 0 : n1);
+    float *__restrict sc = ws->sc.f;
+    {{ p }}_qk1(ko, ws->qa0, ws->ml, sc, 0);
+    {{ p }}_qk1(ko, ws->qa1, ws->ml + 256, sc + 512, 0);
     {{ p }}_kmask(ws, r, -(1 << 30), {{ "p + 1, 1" if CAUSAL else "last, 0" }});
     {{ p }}_m0(ws);
-    uint8_t *__restrict pp = AW(uint8_t, {{ a.pp }});
+    al::panel *__restrict pp = ws->pp;
     {{ p }}_soft4(ws, pp);
-    {{ p }}_pvs(vo, vo, pp, AW(float, {{ a.y }}));
+    {{ p }}_pvs(vo, vo, pp, ws->y);
 }
 
 // The ring's next object: scores of its 4 records, P, y += P V (none of them attended: nothing)
-void {{ p }}_aobj(uint8_t *__restrict a, int32_t *__restrict ws)
+void {{ p }}_aobj({{ p }}_obj *__restrict a, {{ p }}_ws *__restrict ws)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = AW(int32_t, {{ a.st }});
+    int32_t *__restrict st = ws->st;
     const int i = st[{{ A_I }}];
     st[{{ A_I }}] = i + 1;
     const int p = st[{{ A_P }}], lo = p - {{ WINDOW }} + 1, end = 8 * (p >> 3), r = 4 * (st[{{ A_G0 }}] + i);
     if (8 * (r + 4) <= lo || 8 * r >= end)
         return;
-    float *__restrict sc = AW(float, {{ a.sc }});
+    float *__restrict sc = ws->sc.f;
     AIE_LOOP_NO_UNROLL
     for (int k = 0; k < 2; k++) {
-        {{ p }}_qk1(a + {{ PAIR }} * k, AW(const uint8_t, {{ a.qa0 }}), AW(const float, {{ a.ml }}), sc, 64 * k);
-        {{ p }}_qk1(a + {{ PAIR }} * k, AW(const uint8_t, {{ a.qa1 }}), AW(const float, {{ a.ml }}) + 256, sc + 512, 64 * k);
+        {{ p }}_qk1(a->pair[k], ws->qa0, ws->ml, sc, 64 * k);
+        {{ p }}_qk1(a->pair[k], ws->qa1, ws->ml + 256, sc + 512, 64 * k);
     }
     {{ p }}_kmask(ws, r, lo, end, 0);
-    uint8_t *__restrict pp = AW(uint8_t, {{ a.pp }});
+    al::panel *__restrict pp = ws->pp;
     {{ p }}_soft4(ws, pp);
-    {{ p }}_pvs(a + {{ 2 * PAIR }}, a + {{ 3 * PAIR }}, pp, AW(float, {{ a.y }}));
+    {{ p }}_pvs(a->pair[2], a->pair[3], pp, ws->y);
 }
 
 // The attention is through: 1 / l per row
-__attribute__((minsize)) void {{ p }}_aend(int32_t *__restrict ws)
+__attribute__((minsize)) void {{ p }}_aend({{ p }}_ws *__restrict ws)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     AIE_LOOP_NO_UNROLL
     for (int set = 0; set < {{ SETS }}; set++) {
-        const float *__restrict l = AW(float, {{ a.y }}) + {{ 32 * (ND + 1) }} * set + {{ 32 * ND }};
-        aie::store_v(AW(float, {{ a.ml }}) + 64 * set + 32, al::rows4_inv(al::sum8(aie::load_v<32>(l))));
+        const float *__restrict l = ws->y + {{ 32 * (ND + 1) }} * set + {{ 32 * ND }};
+        aie::store_v(ws->ml + 64 * set + 32, al::rows4_inv(al::sum8(aie::load_v<32>(l))));
     }
 }
 
 // The next R object of o ([head 4][k block 16][slot 8][8] bf16 y / l)
-void {{ p }}_aemit(int32_t *__restrict ws, bfloat16 *__restrict r)
+void {{ p }}_aemit({{ p }}_ws *__restrict ws, bfloat16 *__restrict r)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = AW(int32_t, {{ a.st }});
+    int32_t *__restrict st = ws->st;
     const int e = st[{{ A_EIDX }}];
     st[{{ A_EIDX }}] = e + 1;
     const int o = e >> 4, db = e & 15;
-    const float *__restrict y = AW(float, {{ a.y }}) + {{ 64 * (ND + 1) }} * o + 32 * db;
-    const float *__restrict il = AW(float, {{ a.ml }}) + 128 * o + 32;
+    const float *__restrict y = ws->y + {{ 64 * (ND + 1) }} * o + 32 * db;
+    const float *__restrict il = ws->ml + 128 * o + 32;
     const aie::vector<float, 32> a = al::mulff<32>(aie::load_v<32>(y), aie::load_v<32>(il));
     const aie::vector<float, 32> b = al::mulff<32>(aie::load_v<32>(y + {{ 32 * (ND + 1) }}), aie::load_v<32>(il + 64));
     aie::store_v(r, aie::accum<accfloat, 64>(aie::concat(a, b)).template to_vector<bfloat16>());
@@ -366,15 +376,16 @@ void {{ p }}_aemit(int32_t *__restrict ws, bfloat16 *__restrict r)
 
 // An injection's next R object: the open object, then the record it closes (K, V panels: the host drains them into the ring, or past
 // it when none closes)
-__attribute__((minsize)) void {{ p }}_aemit1(int32_t *__restrict ws, bfloat16 *__restrict r, const uint8_t *__restrict a)
+__attribute__((minsize)) void {{ p }}_aemit1({{ p }}_ws *__restrict ws, bfloat16 *__restrict r, const {{ p }}_obj *__restrict a)
 {
-    int32_t *__restrict st = AW(int32_t, {{ a.st }});
+    int32_t *__restrict st = ws->st;
     const int e = st[{{ A_EIDX }}];
     st[{{ A_EIDX }}] = e + 1;
     const int n = {{ OPEN_BYTES // (2 * C_LEN) }}, nr = {{ REC_K // (2 * C_LEN) }};
-    const uint8_t *__restrict src = e < n ? a + {{ 2 * C_LEN }} * e : e < n + nr ? AP(const uint8_t, {{ A_KO }}) + {{ 2 * C_LEN }} * (e - n)
-                                                                                  : AP(const uint8_t, {{ A_VO }}) + {{ 2 * C_LEN }} * (e - n - nr);
-    aie::store_v(r, aie::load_v<{{ C_LEN }}>((const bfloat16 *)src));
+    const bfloat16 *__restrict src = e < n ? a->raw + {{ C_LEN }} * e
+                                   : e < n + nr ? al::addr<const bfloat16>(ws->st[{{ A_KO }}]) + {{ C_LEN }} * (e - n)
+                                                : al::addr<const bfloat16>(ws->st[{{ A_VO }}]) + {{ C_LEN }} * (e - n - nr);
+    aie::store_v(r, aie::load_v<{{ C_LEN }}>(src));
 }
 
 }  // extern "C"

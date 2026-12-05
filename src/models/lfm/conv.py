@@ -149,9 +149,10 @@ class ConvJob:
     def need(self) -> int:
         return self.layout()["size"]
 
-    def render(self, p: str, *, base: int, st: int, X: str, consts: dict[str, int]) -> str:
-        """(X: the suffix of the worker's kernels when they are page code: ``decode.attn.Attn(pages=)``)"""
-        return _SRC.render(p=p, base=base, st=st, X=X, c=self.layout(), CH=CH, WIDTH=WIDTH, ROW=ROW, TAP=TAP, XPAY=XPAY,
+    def render(self, p: str, *, X: str, consts: dict[str, int]) -> str:
+        """(X: the suffix of the worker's kernels when they are page code: ``decode.attn.Attn(pages=)``; after the
+        attention's workspace struct)"""
+        return _SRC.render(p=p, X=X, c=self.layout(), CH=CH, WIDTH=WIDTH, ROW=ROW, TAP=TAP, XPAY=XPAY,
                            META=META, OBJS=OBJS, D_BYTES=D_BYTES, YO=YO, HO=HO, SLOTS=SLOTS, **STATE.consts(), **consts)
 
     def begin_src(self, p: str) -> str:

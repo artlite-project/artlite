@@ -44,7 +44,7 @@ void {{ p }}_hdr_sb(const uint32_t *__restrict hb, bfloat16 *__restrict ws, int3
 // 8 q(3) = (A & 8) | (B & 16) | (C & 32) and the scales S per lane; then w = S (q - 4) = S (128 + q) - 132 S for t < 3,
 // (S / 8) (128 + 8 q(3)) - 20 S for t = 3, exact in fp32, rounded once (one loop does not pipeline, its live registers
 // exceed the file: 590 instead of ~750 cycles per 64 rows)
-void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, uint8_t *__restrict stage,
+void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::panel *__restrict stage,
                 int32_t sb, int32_t kt{{ half_arg }}, uint8_t *__restrict cb)
 {
 {% if "ev_dq" in ablate or "ev_kt" in ablate %}
@@ -61,7 +61,7 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, uint
     {  // cb [16-row block, quad qq]: the code bytes [t 4][8-row half 2][64 B], the scales per lane [A0, A1, E0, E1][64 bf16]
         const uint8_t *__restrict pw = b;
         const bfloat16 __aie_dm_resource_c *__restrict ps =  // (sub-blocks j = 4 kt + 2 qq, + 1: h = kt / 2, s = 4 (kt % 2) + 2 qq)
-            (const bfloat16 __aie_dm_resource_c *)(ws + 128 * (kt >> 1) + 32 * (kt & 1));
+            al::bank<aie_dm_resource::c>(ws + 128 * (kt >> 1) + 32 * (kt & 1));
         uint8_t *__restrict pc = cb;
         const aie::vector<int8, 64> m7 = aie::broadcast<int8, 64>(7), m8 = aie::broadcast<int8, 64>(8);
         const aie::vector<int8, 64> m16 = aie::broadcast<int8, 64>(16), m32 = aie::broadcast<int8, 64>(32);
@@ -89,9 +89,9 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, uint
             pc += 1024;
         }
     }
-    const uint8_t __aie_dm_resource_a *__restrict pc = (const uint8_t __aie_dm_resource_a *)cb;
+    const uint8_t __aie_dm_resource_a *__restrict pc = al::bank<aie_dm_resource::a>(cb);
     const bfloat16 __aie_dm_resource_b *__restrict pv = (const bfloat16 __aie_dm_resource_b *)(cb + 512);  // (the scales)
-    aie::block_vector_output_buffer_stream<bfp16ebs8, 64, aie_dm_resource::c> out((bfp16ebs8 *)stage);
+    al::BOut<aie_dm_resource::c> out(stage);
     const aie::vector<uint8, 64> c43 = aie::broadcast<uint8, 64>(0x43);
     const aie::vector<bfloat16, 64> k132 = aie::broadcast<bfloat16, 64>(-132.0f);
     const aie::vector<bfloat16, 64> k20 = aie::broadcast<bfloat16, 64>(-20.0f);

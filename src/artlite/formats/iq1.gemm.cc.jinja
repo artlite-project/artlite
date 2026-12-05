@@ -113,7 +113,7 @@ __attribute__((noinline)) void {{ p }}_iq1m(const uint8_t *__restrict b, int kt,
     AIE_LOOP_NO_UNROLL
     for (int t = 0; t < {{ n_mac // 32 }}; t++) {
         const v16int32 __aie_dm_resource_a *__restrict pk = (const v16int32 __aie_dm_resource_a *)(b + {{ UP }} * t + {{ MKO }} + 512 * kt);
-        const uint32_t __aie_dm_resource_d *__restrict pw = (const uint32_t __aie_dm_resource_d *)(wd + 32 * t);
+        const uint32_t __aie_dm_resource_d *__restrict pw = al::bank<aie_dm_resource::d>(wd + 32 * t);
         v64int8 __aie_dm_resource_c *__restrict pu = (v64int8 __aie_dm_resource_c *)(u + 2048 * t);
         AIE_PREPARE_FOR_POSTPIPELINING
         for (int ks = 0; ks < 8; ks++) {
@@ -145,7 +145,7 @@ __attribute__((noinline)) void {{ p }}_iq1g(const uint16_t *__restrict li, const
     const v64int8 z = broadcast_zero_to_v64int8(), km1 = broadcast_to_v64int8(-1), k8 = broadcast_to_v64int8(8);
     const v64int8 k63 = broadcast_to_v64int8(63), k65 = broadcast_to_v64int8(65);
     const v16uint16 __aie_dm_resource_a *__restrict pi = (const v16uint16 __aie_dm_resource_a *)li;
-    const uint32_t __aie_dm_resource_d *__restrict pw = (const uint32_t __aie_dm_resource_d *)wd;
+    const uint32_t __aie_dm_resource_d *__restrict pw = al::bank<aie_dm_resource::d>(wd);
     v64int8 __aie_dm_resource_c *__restrict pu = (v64int8 __aie_dm_resource_c *)u;
     dims_2d_t wi = dims_2d_from_steps(8, {{ 2 * LP // 16 }}, 2);  // (lists: ks, then the next block's 16 rows)
     for (int it = 0; it < {{ n_mac // 2 }}; it++) {  // (block, ks) = (it / 8, it % 8)
@@ -178,7 +178,7 @@ void {{ p }}_sb(const uint8_t *__restrict b, bfloat16 *__restrict ws, bfloat16 *
 
 // k-tile kt -> {{ n_mac }} x 64 bfp16 panels (rows {{ n_mac }} half ..) in the MAC pop order [16-row block][k-step ks][8-row
 // half]: on its first call the k-tile's prep, the codes (_iq1g), then the panels (_iqs)
-void {{ p }}_dq(const uint8_t *__restrict b, bfloat16 *__restrict ws, uint8_t *__restrict stage,
+void {{ p }}_dq(const uint8_t *__restrict b, bfloat16 *__restrict ws, al::panel *__restrict stage,
                 int32_t sb, int32_t kt{{ half_arg }}{{ ", const uint32_t *__restrict tab_ab, const uint32_t *__restrict tab_cd" if F else "" }})
 {
 {% if "ev_dq" in ablate or "ev_kt" in ablate %}

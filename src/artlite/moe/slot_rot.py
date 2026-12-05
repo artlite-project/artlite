@@ -73,13 +73,6 @@ class SlotRotOperator(ArtcOperator):
         p = self.p
         return _SRC.render(p=p, R=self.rounds, TOK=TOK, gu=False, xb=False, gurows=False, rows_out=False, hilo=False) + f"""
 extern "C" {{
-// a core's group of an item (its words: the design's FIFOs are int32)
-void {p}_rotw(const int32_t *__restrict x, const int32_t *__restrict ro, int32_t *__restrict o, float *__restrict ua,
-              float *__restrict ub)
-{{
-    {p}_rot((const uint8_t *)x, (const uint8_t *)ro, (uint8_t *)o, ua, ub);
-}}
-
 // the core's rotation object (the first object's part) kept
 void {p}_ro(const int32_t *__restrict x, int32_t *__restrict ro)
 {{
@@ -170,7 +163,7 @@ void {p}_ro(const int32_t *__restrict x, int32_t *__restrict ro)
         pw = iw // GROUPS  # (a core's: its group's 16 panels of the item's token groups)
         it_ty, part_ty = np.ndarray[(iw,), i32], np.ndarray[(pw,), i32]
         u_ty = np.ndarray[(GROUP * TOK,), f32]
-        k_rot = Kernel(f"{p}_rotw", "kernel.o", [part_ty, part_ty, part_ty, u_ty, u_ty])
+        k_rot = Kernel(f"{p}_rot", "kernel.o", [part_ty, part_ty, part_ty, u_ty, u_ty])  # (a core's group of an item)
         k_ro = Kernel(f"{p}_ro", "kernel.o", [part_ty, part_ty])
         pg = [ScratchpadParameter(f"{N_PARAM}{c}", np.int32) for c in range(COLS)]
         xf = [ObjectFifo(it_ty, name=f"msx{c}", depth=2, transport=Transport.dma(Packet(ctl.XID))) for c in range(COLS)]

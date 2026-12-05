@@ -17,7 +17,7 @@
 // fp32, as bfp16 hi + lo panels against the 32-k sum panels). HI: the second core's super-blocks 2, 3
 {% if slots == 8 %}
 template <int HI>
-__attribute__((noinline)) void {{ p }}_p4_tab(const uint8_t *__restrict a, const uint8_t *__restrict xs,
+__attribute__((noinline)) void {{ p }}_p4_tab(const uint8_t *__restrict a, const {{ p }}_xs *__restrict xs,
                                               bfloat16 *__restrict tab, float *__restrict y)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
@@ -27,7 +27,7 @@ __attribute__((noinline)) void {{ p }}_p4_tab(const uint8_t *__restrict a, const
     for (int t = 0; t < 4; t++) {  // (g, u) = (t / 2, t % 2), sb = 2 HI + u: its sums' hi and lo panels
         const int g = t >> 1, u = t & 1;
         const uint8_t *hw = a + 32 * g + 64 * (2 * HI + u);  // (word w's panel of the rows 8 g ..: at 64 w)
-        al::BIn<> xsp((const bfp16ebs8 *)(xs + {{ XS_SLOT }} * HI));
+        al::BIn<> xsp(xs[HI].p);
         if (u) {
             xsp.pop();
             xsp.pop();
@@ -45,13 +45,13 @@ __attribute__((noinline)) void {{ p }}_p4_tab(const uint8_t *__restrict a, const
 
 {% else %}
 template <int HI>
-__attribute__((noinline)) void {{ p }}_p4_tab(const uint8_t *__restrict a, const uint8_t *__restrict xs,
+__attribute__((noinline)) void {{ p }}_p4_tab(const uint8_t *__restrict a, const {{ p }}_xs *__restrict xs,
                                               bfloat16 *__restrict tab, float *__restrict y{{ ", int ys" if rg else "" }})
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const al::BV nI = al::neg_eye();
     const aie::vector<bfloat16, 64> one = aie::broadcast<bfloat16, 64>(1.0f);
-    al::BIn<> xsp((const bfp16ebs8 *)(xs + {{ XS_SLOT }} * HI));
+    al::BIn<> xsp(xs[HI].p);
     const v64bfp16ebs8 X0 = xsp.pop(), X1 = xsp.pop();
     AIE_LOOP_NO_UNROLL
     for (int g = 0; g < 2; g++) {
@@ -80,13 +80,13 @@ __attribute__((noinline)) void {{ p }}_p4_tab(const uint8_t *__restrict a, const
 {% endif %}
 // super-blocks 2 HI, 2 HI + 1 of a P4_128 tile
 template <int HI>
-__attribute__((noinline)) void {{ p }}_p4(uint8_t *__restrict a, const uint8_t *__restrict xp,
-                                          const uint8_t *__restrict xs, float *__restrict y, uint8_t *__restrict scr{{ ", int ys" if rg else "" }})
+__attribute__((noinline)) void {{ p }}_p4(uint8_t *__restrict a, const al::panel *__restrict xp,
+                                          const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr{{ ", int ys" if rg else "" }})
 {
     bfloat16 *tab = (bfloat16 *)(scr + 1024);
     bfloat16 *c = (bfloat16 *)(scr + 2048);
     {{ p }}_p4_tab<HI>(a, xs, tab, y{{ ", ys" if rg else "" }});
-    {{ p }}_q4k_mm(xp, xs + {{ XS_SLOT }} * HI, a + 1024 + 4096 * HI, c);
+    {{ p }}_q4k_mm(xp, xs + HI, a + 1024 + 4096 * HI, c);
     {{ p }}_sc(c, tab, y, 128, 8, {{ 2 * L }});
     {{ p }}_sc(c + {{ 16 * L }}, tab + 256, y{{ " + ys" if rg else "" }}, 128, 8, {{ 2 * L }});
 }

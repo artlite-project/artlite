@@ -46,14 +46,14 @@ __attribute__((minsize)) void {{ p }}_mgate(const bfloat16 *__restrict x, int32_
 }
 
 // An R object -> a C object: of o (fp32 y / l: the gates' products, bf16; aemit's chunks), or a record's (bf16)
-__attribute__((minsize)) void {{ p }}_mrelay(const bfloat16 *__restrict r, bfloat16 *__restrict o, int32_t *__restrict ws,
+__attribute__((minsize)) void {{ p }}_mrelay(const {{ p }}_r *__restrict r, bfloat16 *__restrict o, int32_t *__restrict ws,
                                             const bfloat16 *__restrict gt)
 {
     int32_t *__restrict st = ws;
     const int e = st[{{ MG_E }}];
     st[{{ MG_E }}] = e + 1;
     if (e >= st[{{ MG_NO }}]) {
-        aie::store_v(o, aie::load_v<{{ C_LEN }}>(r));
+        aie::store_v(o, aie::load_v<{{ C_LEN }}>(r->raw));
         return;
     }
     aie::set_rounding(aie::rounding_mode::conv_even);
@@ -68,7 +68,7 @@ __attribute__((minsize)) void {{ p }}_mrelay(const bfloat16 *__restrict r, bfloa
         }
         const aie::vector<bfloat16, 16> g = al::concat(gk[0], gk[1]);
         // (g bf16: mulff's products less g's lo part, 0)
-        aie::store_v(o + 8 * i, al::mulc<16>(aie::load_v<16>((const float *)r + 8 * i), g).template to_vector<bfloat16>());
+        aie::store_v(o + 8 * i, al::mulc<16>(aie::load_v<16>(r->o + 8 * i), g).template to_vector<bfloat16>());
     }
 }
 

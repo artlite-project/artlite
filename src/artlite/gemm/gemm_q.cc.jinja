@@ -56,7 +56,7 @@ void {{ p }}_pack(const bfloat16 *__restrict acc, bfloat16 *c, int32_t pass)
     const int cr = {{ p }}_cr[pass];
     const int sh = {{ p }}_sh[pass];
     if (cr == 0) {  // (the pass's columns from column 0: 16-byte items, the source walking [band][row][block])
-        const bfloat16 __aie_dm_resource_a *__restrict src = (const bfloat16 __aie_dm_resource_a *)acc;
+        const bfloat16 __aie_dm_resource_a *__restrict src = al::bank<aie_dm_resource::a>(acc);
         bfloat16 *__restrict dst = c;
         dims_3d_t d = dims_3d_from_steps({{ n_c // 8 }}, 64, 8, 8, {{ 8 * n }});
         AIE_PREPARE_FOR_POSTPIPELINING
@@ -73,7 +73,7 @@ void {{ p }}_pack(const bfloat16 *__restrict acc, bfloat16 *c, int32_t pass)
     const unsigned up = 2 * (32 - cr);  // (bytes: the own columns move cr lanes up)
     const int ks = std::min(sh, {{ n_c - 32 }});  // (the carry's 4 items within the row: its columns are)
     const unsigned kb = 2 * (sh - ks);
-    const bfloat16 __aie_dm_resource_a *__restrict sw = (const bfloat16 __aie_dm_resource_a *)acc;
+    const bfloat16 __aie_dm_resource_a *__restrict sw = al::bank<aie_dm_resource::a>(acc);
     dims_2d_t ds = dims_2d_from_steps(8, 8, {{ 8 * n }});  // (the token's sub-block row: [band][row])
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int t = 0; t < {{ m }}; t++) {
@@ -106,7 +106,7 @@ void {{ p }}_pack(const bfloat16 *__restrict acc, bfloat16 *c, int32_t pass)
 // walking [band][row][block]
 void {{ p }}_pack(const bfloat16 *__restrict acc, bfloat16 *__restrict c)
 {
-    const bfloat16 __aie_dm_resource_a *__restrict src = (const bfloat16 __aie_dm_resource_a *)acc;
+    const bfloat16 __aie_dm_resource_a *__restrict src = al::bank<aie_dm_resource::a>(acc);
     bfloat16 *__restrict dst = c;
     dims_3d_t d = dims_3d_from_steps({{ n_c // 8 }}, 64, 8, 8, {{ 8 * n }});
     AIE_PREPARE_FOR_POSTPIPELINING
@@ -170,7 +170,10 @@ void {{ p }}_pack2(const bfloat16 *__restrict a0, const bfloat16 *__restrict a1,
 {% macro gate_up(name, params, act, args) %}
 {% set parts = 2 if csplit else sxp %}
 {% set mp = m // parts %}
-void {{ p }}_{{ name }}(const bfloat16 *__restrict cacc_, bfloat16 *__restrict hout_, bfloat16 *__restrict scratch,
+// (the h panels of a C {{ "part" if c_parts == 2 else "tile" }}: {{ parts }} part{{ "s" if parts > 1 }} of {{ mp }} rows, {{ mp * n // 128 }} panels each)
+using {{ p }}_h = al::panel[{{ parts }}][{{ mp * n // 128 }}];
+
+void {{ p }}_{{ name }}(const bfloat16 *__restrict cacc_, {{ p }}_h *__restrict hout_, bfloat16 *__restrict scratch,
                   {{ params }}{{ ", int32_t c_part" if c_parts == 2 else "" }})
 {
 {% if "act" in ablate %}
@@ -181,17 +184,17 @@ void {{ p }}_{{ name }}(const bfloat16 *__restrict cacc_, bfloat16 *__restrict h
 {% endif %}
     aie::set_rounding(aie::rounding_mode::conv_even);
 {% if c_parts == 2 %}
-    hout_ += c_part * {{ m * n // 2 * 9 // 16 }};  // (the C object's part: a pass of two, or a pass's half)
+    hout_ += c_part;  // (the C object's part: a pass of two, or a pass's half)
 {% endif %}
 {% if parts > 1 %}
     // ({{ parts }} parts of {{ mp }} rows: the scratch holds one part's{{ "; the C tile's halves" if csplit else "" }})
     AIE_LOOP_NO_UNROLL
     for (int part = 0; part < {{ parts }}; part++) {
     const bfloat16 *__restrict cacc = cacc_ + part * {{ csplit // 2 if csplit else mp * n }};
-    bfloat16 *__restrict hout = hout_ + part * {{ mp * n // 2 * 9 // 16 }};
+    al::panel *__restrict hout = (*hout_)[part];
 {% else %}
     const bfloat16 *__restrict cacc = cacc_;
-    bfloat16 *__restrict hout = hout_;
+    al::panel *__restrict hout = (*hout_)[0];
 {% endif %}
     {{ act }}<{{ mp * n // 2 }}>(cacc, scratch, {{ args }});
 {{ times_up("cacc", "scratch", "hout", mp * n // 128) }}
@@ -219,9 +222,12 @@ void {{ p }}_{{ name }}(const bfloat16 *__restrict cacc_, bfloat16 *__restrict h
 {% if silu and act == "situ" %}
 {% set parts = 2 if csplit else sxp %}
 {% set mp = m // parts %}
+// (the h panels of a C {{ "part" if c_parts == 2 else "tile" }}: {{ parts }} part{{ "s" if parts > 1 }} of {{ mp }} rows, {{ mp * n // 128 }} panels each)
+using {{ p }}_h = al::panel[{{ parts }}][{{ mp * n // 128 }}];
+
 // gate/up epilogue (Inkling's experts): the C sub-block pairs as for SiLU ([gate 64 | up 64] per 128 values); h =
 // situ(gate, up) (kmath.situ's bf16 form, 32 values a call) -> hout (bfp16ebs8 panels)
-void {{ p }}_situ(const bfloat16 *__restrict cacc_, bfloat16 *__restrict hout_, bfloat16 *__restrict scratch,
+void {{ p }}_situ(const bfloat16 *__restrict cacc_, {{ p }}_h *__restrict hout_, bfloat16 *__restrict scratch,
                   int32_t zero{{ ", int32_t c_part" if c_parts == 2 else "" }})
 {
 {% if "act" in ablate %}
@@ -229,12 +235,12 @@ void {{ p }}_situ(const bfloat16 *__restrict cacc_, bfloat16 *__restrict hout_, 
 {% endif %}
     aie::set_rounding(aie::rounding_mode::conv_even);
 {% if c_parts == 2 %}
-    hout_ += c_part * {{ m * n // 2 * 9 // 16 }};
+    hout_ += c_part;
 {% endif %}
     AIE_LOOP_NO_UNROLL
     for (int part = 0; part < {{ parts }}; part++) {
         const bfloat16 __aie_dm_resource_a *__restrict pc = (const bfloat16 __aie_dm_resource_a *)(cacc_ + part * {{ csplit // 2 if csplit else mp * n }});
-        aie::block_vector_output_buffer_stream<bfp16ebs8, 64, aie_dm_resource::b> o((bfp16ebs8 *)(hout_ + part * {{ mp * n // 2 * 9 // 16 }}));
+        al::BOut<aie_dm_resource::b> o((*hout_)[part]);
         AIE_PREPARE_FOR_POSTPIPELINING
         for (int i = 0; i < {{ mp * n // 128 }}; i++) {
             const aie::vector<bfloat16, 32> h0 = {{ situ_f }}(aie::load_v<32>(pc), aie::load_v<32>(pc + 64));
@@ -267,8 +273,8 @@ void {{ p }}_dual(const bfloat16 *__restrict acc, bfloat16 *__restrict c, const 
         {{ dact }}<{{ m * n }}>(acc, c, tab_ab, tab_cd);
         return;
     }
-    const bfloat16 __aie_dm_resource_a *__restrict pa = (const bfloat16 __aie_dm_resource_a *)acc;
-    bfloat16 __aie_dm_resource_b *__restrict pc = (bfloat16 __aie_dm_resource_b *)c;
+    const bfloat16 __aie_dm_resource_a *__restrict pa = al::bank<aie_dm_resource::a>(acc);
+    bfloat16 __aie_dm_resource_b *__restrict pc = al::bank<aie_dm_resource::b>(c);
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int i = 0; i < {{ m * n // 64 }}; i++) {
         aie::store_v(pc, aie::mul(aie::load_v<64>(pc), aie::load_v<64>(pa)).template to_vector<bfloat16>());
@@ -283,7 +289,7 @@ void {{ p }}_dual(const bfloat16 *__restrict acc, bfloat16 *__restrict c, const 
 // halves of {{ n // 2 }} columns (GemmQ pair): the core's own (columns {{ n // 2 }} h .., in its memory), then its partner's (in the
 // partner's memory): the pair never streams B from one memory at the same time (one loop, gemm/mac.py split)
 // (k-tile kt: C in pC, out pCb when kt is even, else from pCb into pC: two C tiles in different 16 KB regions)
-void {{ p }}_mm(const bfloat16 *__restrict pA_in, const void *__restrict own, const void *__restrict other,
+void {{ p }}_mm(const al::panel *__restrict pA_in, const al::panel *__restrict own, const al::panel *__restrict other,
                 bfloat16 *__restrict pC, bfloat16 *__restrict pCb, int32_t h, int32_t kt)
 {
 {% if "ev_mm" in ablate %}
@@ -294,15 +300,15 @@ void {{ p }}_mm(const bfloat16 *__restrict pA_in, const void *__restrict own, co
 {% endif %}
     aie::set_rounding(aie::rounding_mode::conv_even);
     const bool odd = kt & 1;
-    {{ mac }}((const bfp16ebs8 *)pA_in, own, other, (const bfloat16 __aie_dm_resource_c *)(odd ? pCb : pC),
-                (bfloat16 __aie_dm_resource_c *)(odd ? pC : pCb), h);
+    {{ mac }}(pA_in, own, other, al::bank<aie_dm_resource::c>(odd ? pCb : pC),
+                al::bank<aie_dm_resource::c>(odd ? pC : pCb), h);
 {% if "ev_mm" in ablate or "ev_kt" in ablate %}
     event1();
 {% endif %}
 }
 {% else %}
 // C (m x n, 8x8 row-major sub-blocks) += A (m x 64 bfp16ebs8 panels in MAC pop order) @ stage
-void {{ p }}_mm(const bfloat16 *__restrict pA_in, const void *__restrict stage, bfloat16 *__restrict pC)
+void {{ p }}_mm(const al::panel *__restrict pA_in, const al::panel *__restrict stage, bfloat16 *__restrict pC)
 {
 {% if "ev_mm" in ablate %}
     event0();
@@ -321,11 +327,11 @@ void {{ p }}_mm(const bfloat16 *__restrict pA_in, const void *__restrict stage, 
     dims_3d_t patB(1, {{ -band }}, {{ nb - 1 }}, 0, {{ -nb * band }});
     dims_3d_t patL(1, {{ csplit // 2 }}, {{ nb - 1 }}, {{ 128 - csplit // 2 }}, {{ 16 * n - (nb - 1) * 128 - csplit // 2 }});
     dims_3d_t patS = patL;
-    {{ macs }}((const bfp16ebs8 *)pA_in, stage, (const bfloat16 __aie_dm_resource_c *)pC,
-                (bfloat16 __aie_dm_resource_c *)pC, patA, patB, patL, patS);
+    {{ macs }}(pA_in, stage, al::bank<aie_dm_resource::c>(pC),
+                al::bank<aie_dm_resource::c>(pC), patA, patB, patL, patS);
 {% else %}
-    {{ mac }}((const bfp16ebs8 *)pA_in, stage, (const bfloat16 __aie_dm_resource_c *)pC,
-                (bfloat16 __aie_dm_resource_c *)pC);
+    {{ mac }}(pA_in, stage, al::bank<aie_dm_resource::c>(pC),
+                al::bank<aie_dm_resource::c>(pC));
 {% endif %}
 {% if "ev_mm" in ablate or "ev_kt" in ablate %}
     event1();
@@ -340,11 +346,11 @@ void {{ p }}_zerof(float *__restrict acc)
 }
 
 // acc (m x n fp32, 8x8 row-major sub-blocks) += A @ stage
-void {{ p }}_mmf(const bfloat16 *__restrict pA_in, const void *__restrict stage, float *__restrict acc)
+void {{ p }}_mmf(const al::panel *__restrict pA_in, const al::panel *__restrict stage, float *__restrict acc)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    {{ macf }}((const bfp16ebs8 *)pA_in, stage, (const float __aie_dm_resource_c *)acc,
-                 (float __aie_dm_resource_c *)acc);
+    {{ macf }}(pA_in, stage, al::bank<aie_dm_resource::c>(acc),
+                 al::bank<aie_dm_resource::c>(acc));
 }
 
 // c (m x {{ n // 2 }} fp32, row-major) = acc's columns 2 i + 2 i + 1 (an MoE router's [hi, lo] rows of an expert)
@@ -364,7 +370,7 @@ void {{ p }}_pairs(const float *__restrict acc, float *__restrict c)
 {% if pingpong %}
 // C out (m x n) = C in + A @ stage: the k-tiles alternate between two C tiles in different 16 KB regions,
 // so the MAC loop's C loads and stores never meet in one region's banks
-void {{ p }}_mm2(const bfloat16 *__restrict pA_in, const void *__restrict stage, const bfloat16 *__restrict pCin,
+void {{ p }}_mm2(const al::panel *__restrict pA_in, const al::panel *__restrict stage, const bfloat16 *__restrict pCin,
                  bfloat16 *__restrict pCout)
 {
 {% if "ev_mm" in ablate %}
@@ -374,8 +380,8 @@ void {{ p }}_mm2(const bfloat16 *__restrict pA_in, const void *__restrict stage,
     return;
 {% endif %}
     aie::set_rounding(aie::rounding_mode::conv_even);
-    {{ mac }}((const bfp16ebs8 *)pA_in, stage, (const bfloat16 __aie_dm_resource_c *)pCin,
-                (bfloat16 __aie_dm_resource_c *)pCout);
+    {{ mac }}(pA_in, stage, al::bank<aie_dm_resource::c>(pCin),
+                al::bank<aie_dm_resource::c>(pCout));
 {% if "ev_mm" in ablate or "ev_kt" in ablate %}
     event1();
 {% endif %}

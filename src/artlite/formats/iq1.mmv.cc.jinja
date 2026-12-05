@@ -26,13 +26,13 @@
 // IQ1_S: the deltas' term yu [g][{{ L }}] = XS (delta (2 s + 1) / 8) (u's 32-k sum panel{{ "s, hi and lo" if slots == 8 else ", [hi | lo] rows" }}, in xs's
 // slot of the core's super-blocks; per row group a panel [r][i] of delta (2 s + 1) at exponent 130)
 template <int F>
-__attribute__((noinline)) void {{ p }}_iq1_ss(const uint8_t *__restrict un, const uint8_t *__restrict xs, int u,
+__attribute__((noinline)) void {{ p }}_iq1_ss(const uint8_t *__restrict un, const {{ p }}_xs *__restrict xs, int u,
                                               bfloat16 *__restrict sct, bfloat16 *__restrict dg, float *__restrict yu)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const aie::vector<uint8, 64> k7 = aie::broadcast<uint8, 64>(7);
     if constexpr (F == 0) {
-        al::BIn<> xsp((const bfp16ebs8 *)xs);
+        al::BIn<> xsp(xs->p);
 {% if slots == 8 %}
         if (u) {
             xsp.pop();
@@ -198,11 +198,11 @@ __attribute__((noinline)) void {{ p }}_iq1_p(const uint8_t *__restrict mk, uint8
 // C[lo rows]) of its two panels (8 slots: bf16(C)), in place of the group's panels: c (n = 2 i' + h, g) at {{ L }} (4 n + g)
 // (weights at exponent F ? 130 : 133: IQ1_M's (8 g + delta) / 8)
 template <int F>
-__attribute__((noinline)) void {{ p }}_iq1_x(const uint8_t *__restrict xp, const uint8_t *__restrict w,
+__attribute__((noinline)) void {{ p }}_iq1_x(const al::panel *__restrict xp, const uint8_t *__restrict w,
                                              bfloat16 *__restrict c)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    al::BInR<aie_dm_resource::a> xs((const bfp16ebs8 *)xp);
+    al::BInR<aie_dm_resource::a> xs(xp);
     const int8_t __aie_dm_resource_b *__restrict pw = (const int8_t __aie_dm_resource_b *)w;
     bfloat16 *__restrict pc = c;
     v64bfp16ebs8 W;
@@ -232,11 +232,11 @@ __attribute__((noinline)) void {{ p }}_iq1_x(const uint8_t *__restrict xp, const
 {% if slots == 8 %}
 // (IQ1_S, 8 slots) _iq1_pm's panels straight into _iq1_x's MMULs: per n = 2 i' + h the masks of panels l = 2 h, 2 h + 1
 // (one 64-byte load each: its 4 row groups' panels, in pop order), c = bf16(C) of the two (no panels in L1)
-__attribute__((noinline)) void {{ p }}_iq1_pmx(const uint8_t *__restrict mk, const uint8_t *__restrict xp,
+__attribute__((noinline)) void {{ p }}_iq1_pmx(const uint8_t *__restrict mk, const al::panel *__restrict xp,
                                                bfloat16 *__restrict c)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    al::BInR<aie_dm_resource::a> xs((const bfp16ebs8 *)xp);
+    al::BInR<aie_dm_resource::a> xs(xp);
     const v16int32 __aie_dm_resource_b *__restrict pk = (const v16int32 __aie_dm_resource_b *)mk;
     bfloat16 *__restrict pc = c;
     const v64int8 z = broadcast_zero_to_v64int8(), k1 = broadcast_to_v64int8(1);
@@ -266,11 +266,11 @@ __attribute__((noinline)) void {{ p }}_iq1_pmx(const uint8_t *__restrict mk, con
 // (IQ1_M, 8 slots) _iq1_p's panels straight into _iq1_x's MMULs: per n = 2 i' + h the masks of panels l = 2 h, 2 h + 1
 // (two pairs each, ``_iq1_g``'s [A | B | delta] of 16 rows), w = sel(0, 8, A) signed by B plus the deltas +-1 at exponent
 // 130, c = bf16(C) of the two (no panels in L1)
-__attribute__((noinline)) void {{ p }}_iq1_px(const uint8_t *__restrict mk, const uint8_t *__restrict xp,
+__attribute__((noinline)) void {{ p }}_iq1_px(const uint8_t *__restrict mk, const al::panel *__restrict xp,
                                               bfloat16 *__restrict c)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    al::BInR<aie_dm_resource::a> xs((const bfp16ebs8 *)xp);
+    al::BInR<aie_dm_resource::a> xs(xp);
     const v16int32 __aie_dm_resource_b *__restrict pk = (const v16int32 __aie_dm_resource_b *)mk;
     bfloat16 *__restrict pc = c;
     const v64int8 z = broadcast_zero_to_v64int8(), k8 = broadcast_to_v64int8(8);
@@ -314,8 +314,8 @@ __attribute__((noinline)) void {{ p }}_iq1_sc(const bfloat16 *__restrict c, cons
     aie::set_rounding(aie::rounding_mode::conv_even);
     aie::accum<accfloat, 32> Y0(aie::load_v<32>(yu)), Y1(aie::load_v<32>(yu + ys)), Y2(aie::load_v<32>(yu + 2 * ys)),
         Y3(aie::load_v<32>(yu + 3 * ys));
-    const bfloat16 __aie_dm_resource_a *__restrict pc = (const bfloat16 __aie_dm_resource_a *)c;
-    const bfloat16 __aie_dm_resource_b *__restrict ps = (const bfloat16 __aie_dm_resource_b *)sct;
+    const bfloat16 __aie_dm_resource_a *__restrict pc = al::bank<aie_dm_resource::a>(c);
+    const bfloat16 __aie_dm_resource_b *__restrict ps = al::bank<aie_dm_resource::b>(sct);
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int n = 0; n < 8; n++) {
         Y0 = aie::mac(Y0, aie::load_v<32>(pc), aie::load_v<8>(ps).template grow_replicate<32>());
@@ -335,8 +335,8 @@ __attribute__((noinline)) void {{ p }}_iq1_sc(const bfloat16 *__restrict c, cons
 // super-blocks 2 H, 2 H + 1 of an IQ1 tile of format F: y[g][{{ L }}] (rows 8 g ..) += their rows against xp (their 64
 // panels) and xs (the chunk's sum panels: IQ1_S's deltas)
 template <int F, int H>
-__attribute__((noinline)) void {{ p }}_iq1(uint8_t *__restrict a, const uint8_t *__restrict xp,
-                                           const uint8_t *__restrict xs, float *__restrict y, uint8_t *__restrict scr)
+__attribute__((noinline)) void {{ p }}_iq1(uint8_t *__restrict a, const al::panel *__restrict xp,
+                                           const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr)
 {
     bfloat16 *sct = (bfloat16 *)(scr + 4096), *dg = (bfloat16 *)(scr + 6400);
     float *yu = (float *)(scr + 5120), *zy = (float *)(scr + 6144);
@@ -351,12 +351,12 @@ __attribute__((noinline)) void {{ p }}_iq1(uint8_t *__restrict a, const uint8_t 
     AIE_LOOP_NO_UNROLL
     for (int u = 0; u < 2; u++) {
         uint8_t *un = a + (F ? {{ UNIT1["IQ1_M"] }} : {{ UNIT1["IQ1_S"] }}) * (2 * H + u);
-        {{ p }}_iq1_ss<F>(un, xs + {{ XS_SLOT }} * H, u, sct, dg, yu);
+        {{ p }}_iq1_ss<F>(un, xs + H, u, sct, dg, yu);
         AIE_LOOP_NO_UNROLL
         for (int q = 0; q < 2; q++) {
             if constexpr (F == 0) {
 {% if slots == 8 %}
-                {{ p }}_iq1_pmx(un + {{ MK1 }} + 1024 * q, xp + {{ 32 * PANEL }} * u + {{ 16 * PANEL }} * q, (bfloat16 *)scr);
+                {{ p }}_iq1_pmx(un + {{ MK1 }} + 1024 * q, al::step<16>(al::step<32>(xp, u), q), (bfloat16 *)scr);
 {% else %}
                 {{ p }}_iq1_pm(un + {{ MK1 }} + 1024 * q, scr);
 {% endif %}
@@ -365,13 +365,13 @@ __attribute__((noinline)) void {{ p }}_iq1(uint8_t *__restrict a, const uint8_t 
                 {{ p }}_iq1_off<H>(un + 512 * q, pm, off);
                 {{ p }}_iq1_g<F>(off, pm + 16, tab_ab, tab_cd, (uint8_t *)off);
 {% if slots == 8 %}
-                {{ p }}_iq1_px((const uint8_t *)off, xp + {{ 32 * PANEL }} * u + {{ 16 * PANEL }} * q, (bfloat16 *)scr);
+                {{ p }}_iq1_px((const uint8_t *)off, al::step<16>(al::step<32>(xp, u), q), (bfloat16 *)scr);
 {% else %}
                 {{ p }}_iq1_p<F>((const uint8_t *)off, scr);
 {% endif %}
             }
 {% if slots != 8 %}
-            {{ p }}_iq1_x<F>(xp + {{ 32 * PANEL }} * u + {{ 16 * PANEL }} * q, scr, (bfloat16 *)scr);
+            {{ p }}_iq1_x<F>(al::step<16>(al::step<32>(xp, u), q), scr, (bfloat16 *)scr);
 {% endif %}
             const float *yq = F == 0 && q == 0 ? yu : zy;  // (IQ1_S: the deltas' term with the first half)
 {% if slots == 8 %}
@@ -387,8 +387,8 @@ __attribute__((noinline)) void {{ p }}_iq1(uint8_t *__restrict a, const uint8_t 
 
 // ({{ f }}) the dispatcher's entry
 template <int H>
-__attribute__((noinline)) void {{ p }}_{{ f | lower | replace("_", "") }}(uint8_t *__restrict a, const uint8_t *__restrict xp,
-                                           const uint8_t *__restrict xs, float *__restrict y, uint8_t *__restrict scr)
+__attribute__((noinline)) void {{ p }}_{{ f | lower | replace("_", "") }}(uint8_t *__restrict a, const al::panel *__restrict xp,
+                                           const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr)
 {
     {{ p }}_iq1<{{ loop.index0 }}, H>(a, xp, xs, y, scr);
 }

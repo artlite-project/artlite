@@ -22,9 +22,9 @@ alignas(64) static const uint32_t {{ name }}_cd[{{ words | length }}] __attribut
     const v16int32 base = broadcast_s32((long){{ name }}_ab - {{ bias }});
 {% endif %}
 {{ wx.decl }}
-    const bfloat16 __aie_dm_resource_d *__restrict px = (const bfloat16 __aie_dm_resource_d *)x;
-    const bfloat16 __aie_dm_resource_a *__restrict pt = (const bfloat16 __aie_dm_resource_a *)t_;
-    const bfloat16 __aie_dm_resource_c *__restrict pt2 = (const bfloat16 __aie_dm_resource_c *)t2_;
+    const bfloat16 __aie_dm_resource_d *__restrict px = al::bank<aie_dm_resource::d>(x);
+    const bfloat16 __aie_dm_resource_a *__restrict pt = al::bank<aie_dm_resource::a>(t_);
+    const bfloat16 __aie_dm_resource_c *__restrict pt2 = al::bank<aie_dm_resource::c>(t2_);
     {{ T }} __aie_dm_resource_b *__restrict py = ({{ T }} __aie_dm_resource_b *)y;
     // (a full table's pass post-RA only: II 12, pipelined first 27; the others' II 14, post-RA only 21)
     {{ "AIE_PREPARE_FOR_POSTPIPELINING " if post }}AIE_LOOP_REG_REWRITE_SWPAWARE

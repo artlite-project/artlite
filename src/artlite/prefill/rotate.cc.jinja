@@ -13,6 +13,12 @@
 // writes each output where round r + 1 reads it (the last round: the position's own row): u ping-pongs between two
 // buffers. The object (paro.TanForm.pair_objects): per round 64 x [the two rows' destinations (offsets in floats) as
 // u16 | u16], then 64 x [T_s | T_p] bf16; the first round's row of each channel (u16), w' (bf16).
+struct {{ p }}_ro {
+    int32_t round[{{ R }}][128];  // (the pairs' destinations, then their coefficients)
+    uint16_t d[128];
+    bfloat16 w[128];
+};
+static_assert(sizeof({{ p }}_ro) == {{ 512 * (R + 1) }});
 {% if gu %}
 {% set gwalk = (4, 256) if gurows else ((32, 2048) if gusplit else (2, 128)) %}
 {% if act == "silu" %}
@@ -118,7 +124,7 @@ __attribute__((noinline)) void {{ p }}_u0(const bfloat16 *__restrict x, const ui
 
 // the item's panels x [token group {{ TOK // 8 }}][channel block 16] (bfp16, values exact in bf16) times w (bf16 per
 // channel) -> u: channel c's tokens at row d[c] (offsets in floats)
-__attribute__((noinline)) void {{ p }}_u0(const uint8_t *__restrict x, const uint16_t *__restrict d, const bfloat16 *__restrict w,
+__attribute__((noinline)) void {{ p }}_u0(const al::panel *__restrict x, const uint16_t *__restrict d, const bfloat16 *__restrict w,
                                           float *__restrict u)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
@@ -133,7 +139,7 @@ __attribute__((noinline)) void {{ p }}_u0(const uint8_t *__restrict x, const uin
             dd[c] = dk[c];
         AIE_LOOP_UNROLL_FULL
         for (int tg = 0; tg < {{ TOK // 8 }}; tg++) {  // (panel [tg][kb]: tokens 8 tg .., channels 8 kb ..)
-            al::BIn<> xi((const bfp16ebs8 *)(x + 72 * (16 * tg + kb)));
+            al::BIn<> xi(al::step<16>(x, tg) + kb);
             al::MM8 m;
             m.mul(xi.pop(), aie::op_transpose(I));
             const aie::vector<float, 64> a = aie::mul(aie::transpose(m.to_accum().template to_vector<bfloat16>(), 8, 8), wt)
@@ -150,8 +156,8 @@ __attribute__((noinline)) void {{ p }}_u0(const uint8_t *__restrict x, const uin
 // T_p as one word); a pair's two rows through the two load units (their banks' qualifiers)
 __attribute__((noinline)) void {{ p }}_round(const float *__restrict ui, float *__restrict uo, const int32_t *__restrict dt)
 {
-    const float __aie_dm_resource_a *__restrict pa = (const float __aie_dm_resource_a *)ui;
-    const float __aie_dm_resource_b *__restrict pb = (const float __aie_dm_resource_b *)(ui + {{ TOK }});
+    const float __aie_dm_resource_a *__restrict pa = al::bank<aie_dm_resource::a>(ui);
+    const float __aie_dm_resource_b *__restrict pb = al::bank<aie_dm_resource::b>(ui + {{ TOK }});
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int i = 0; i < 64; i++) {
         const aie::vector<float, {{ TOK }}> a = aie::load_v<{{ TOK }}>(pa), b = aie::load_v<{{ TOK }}>(pb);
@@ -173,10 +179,10 @@ __attribute__((noinline)) void {{ p }}_round(const float *__restrict ui, float *
 
 {% if rows_out %}
 // u's rows in position order -> the item's bf16 rows at o ([token {{ TOK }}][128]: x' rounded once)
-__attribute__((noinline)) void {{ p }}_out(const float *__restrict u, uint8_t *__restrict o)
+__attribute__((noinline)) void {{ p }}_out(const float *__restrict u, bfloat16 *__restrict o)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    bfloat16 *__restrict ob = (bfloat16 *)o;
+    bfloat16 *__restrict ob = o;
     const float *__restrict q = u;
     dims_2d_t wq = dims_2d_from_steps(16, {{ 8 * TOK }}, 8), wb = dims_2d_from_steps(16, 8, 1024);
     AIE_PREPARE_FOR_POSTPIPELINING
@@ -198,13 +204,13 @@ __attribute__((noinline)) void {{ p }}_out(const float *__restrict u, uint8_t *_
 {% elif hilo %}
 // u's rows in position order -> the item's panels at o, [token group {{ TOK // 8 }}][hi | lo][channel block 16]: x' as
 // bfp16(x') and bfp16(x' - bfp16(x')) (an MoE router's input: its logits as exact as the decode's)
-__attribute__((noinline)) void {{ p }}_out(const float *__restrict u, uint8_t *__restrict o)
+__attribute__((noinline)) void {{ p }}_out(const float *__restrict u, al::panel *__restrict o)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const al::BV nI = al::neg_eye();
     AIE_LOOP_NO_UNROLL
     for (int tg = 0; tg < {{ TOK // 8 }}; tg++) {
-        al::BOut<> oh((bfp16ebs8 *)(o + {{ 2 * 16 * 72 }} * tg)), ol((bfp16ebs8 *)(o + {{ 2 * 16 * 72 }} * tg + {{ 16 * 72 }}));
+        al::BOut<> oh(al::step<32>(o, tg)), ol(al::step<32>(o, tg) + 16);
         for (int kb = 0; kb < 16; kb++) {  // rows 8 kb .. (tokens 8 tg ..) -> [token][channel], exact in fp32 (hi + lo)
             const float *__restrict q = u + {{ 8 * TOK }} * kb + 8 * tg;
             const aie::vector<float, 64> v = aie::concat(
@@ -225,10 +231,10 @@ __attribute__((noinline)) void {{ p }}_out(const float *__restrict u, uint8_t *_
 {% else %}
 // u's rows in position order -> the item's panels at o ([token group {{ TOK // 8 }}][channel block 16]: x' as hi + lo,
 // rounded once into bfp16)
-__attribute__((noinline)) void {{ p }}_out(const float *__restrict u, uint8_t *__restrict o)
+__attribute__((noinline)) void {{ p }}_out(const float *__restrict u, al::panel *__restrict o)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    al::BOut<> oo((bfp16ebs8 *)o);
+    al::BOut<> oo(o);
     const float *__restrict q = u;
     dims_2d_t wq = dims_2d_from_steps(16, {{ 8 * TOK }}, 8);  // (one loop, walked in 2-D: 740 cycles at 32 tokens; the nest 879)
     AIE_PREPARE_FOR_POSTPIPELINING
@@ -252,16 +258,16 @@ __attribute__((noinline)) void {{ p }}_out(const float *__restrict u, uint8_t *_
 extern "C" {
 
 // One item: the input x ({{ "gate / up rows" if gurows else "gate / up panels" if gu else "bf16 blocks" if xb else "panels" }}), the group's rotation object ro -> {{ "the bf16 rows" if rows_out else "the hi and lo panels" if hilo else "the panels" }} of x' at o
-void {{ p }}_rot(const uint8_t *__restrict x, const uint8_t *__restrict ro, uint8_t *__restrict o, float *__restrict ua,
+void {{ p }}_rot(const {{ "bfloat16" if gu or xb else "al::panel" }} *__restrict x, const {{ p }}_ro *__restrict ro,
+                 {{ "bfloat16" if rows_out else "al::panel" }} *__restrict o, float *__restrict ua,
                  float *__restrict ub{{ (", bfloat16 *__restrict y, " + act_p) if gu else "" }})
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    {{ p }}_u0({{ "(const bfloat16 *)x" if gu or xb else "x" }}, (const uint16_t *)(ro + {{ 512 * R }}), (const bfloat16 *)(ro + {{ 512 * R + 256 }}),
-               ua{{ (", y, " + act_a) if gu else "" }});
+    {{ p }}_u0(x, ro->d, ro->w, ua{{ (", y, " + act_a) if gu else "" }});
     AIE_LOOP_NO_UNROLL
     for (int r = 0; r < {{ R }}; r += 2) {
-        {{ p }}_round(ua, ub, (const int32_t *)(ro + 512 * r));
-        {{ p }}_round(ub, ua, (const int32_t *)(ro + 512 * (r + 1)));
+        {{ p }}_round(ua, ub, ro->round[r]);
+        {{ p }}_round(ub, ua, ro->round[r + 1]);
     }
     {{ p }}_out(ua, o);
 }

@@ -8,7 +8,7 @@ extern "C" {
 // panels (8 tokens x 8 columns) of h {{ "contiguous" if dense else "in the slots" }}
 void {{ p }}_ple(const bfloat16 *__restrict y, const bfloat16 *__restrict pew, bfloat16 *__restrict t,
                  bfloat16 *__restrict pl, float *__restrict ss, const uint32_t *__restrict tab_ab,
-                 const uint32_t *__restrict tab_cd, bfloat16 *__restrict out)
+                 const uint32_t *__restrict tab_cd, al::panel *__restrict out)
 {
     const bfloat16 *__restrict p = pew, *__restrict e = pew + {{ 8 * D }}, *__restrict w = pew + {{ 16 * D }};
     aie::set_rounding(aie::rounding_mode::conv_even);
@@ -48,7 +48,7 @@ void {{ p }}_ple(const bfloat16 *__restrict y, const bfloat16 *__restrict pew, b
     }
     {  // h = bf16(gelu) pli -> panels: per slot 4 panels of values{{ "" if dense else ", 4 of zeros" }}
         const bfloat16 *__restrict pg = t;
-        al::BOut<> o((bfp16ebs8 *)out);
+        al::BOut<> o(out);
         for (int s = 0; s < 8; s++) {
             for (int q = 0; q < 4; q++) {
                 const aie::vector<bfloat16, 64> g = al::gather<8, 8>(pg + {{ PER }} * s + 8 * q, {{ D }});

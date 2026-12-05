@@ -2,13 +2,13 @@
 // d-block for the four records' MMULs: pp [octet][P0 | P1 | P2 | P3]; y in place (yl, ys the same buffer as distinct
 // restrict parameters, each block read before it is written)
 template <int NO>
-__attribute__((noinline)) void {{ p }}_pv4(const uint8_t *v, const uint8_t *vb, const uint8_t *__restrict pp,
+__attribute__((noinline)) void {{ p }}_pv4(const al::panel *v, const al::panel *vb, const al::panel *__restrict pp,
                                            const float __aie_dm_resource_c *__restrict yl,
                                            float __aie_dm_resource_d *__restrict ys)
 {
     al::BV P0[NO], P1[NO], P2[NO], P3[NO];
     {
-        al::BIn<> pa((const bfp16ebs8 *)pp);
+        al::BIn<> pa(pp);
         AIE_LOOP_UNROLL_FULL
         for (int o = 0; o < NO; o++) {
             P0[o] = pa.pop();
@@ -17,8 +17,8 @@ __attribute__((noinline)) void {{ p }}_pv4(const uint8_t *v, const uint8_t *vb, 
             P3[o] = pa.pop();
         }
     }
-    al::BInR<aie_dm_resource::b> v0((const bfp16ebs8 *)v);
-    al::BIn<> v1((const bfp16ebs8 *)vb);
+    al::BInR<aie_dm_resource::b> v0(v);
+    al::BIn<> v1(vb);
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int d = 0; d < {{ ND }}; d++) {
         const al::BV A = v0.pop(), B = v0.pop(), C = v1.pop(), D = v1.pop();

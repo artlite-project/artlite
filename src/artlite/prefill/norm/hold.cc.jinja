@@ -1,16 +1,17 @@
 {# (bf16: xn as bf16 blocks of 64 [8 tokens][8 columns], else bfp16 panels) #}
-{% macro out_decl() %}{% if bf16 %}bfloat16 *__restrict o = out;{% else %}aie::block_vector_output_buffer_stream<bfp16ebs8, 64, aie_dm_resource::c> o((bfp16ebs8 *)out);{% endif %}{% endmacro %}
+{% macro out_decl() %}{% if bf16 %}bfloat16 *__restrict o = out;{% else %}al::BOut<aie_dm_resource::c> o(out);{% endif %}{% endmacro %}
+{% set OT = "bfloat16" if bf16 else "al::panel" %}
 {% macro push(acc) %}{% if bf16 %}aie::store_v(o, {{ acc }}.template to_vector<bfloat16>());
         o += 64;{% else %}o.push({{ acc }}.template to_vector<bfp16ebs8>());{% endif %}{% endmacro %}
 
 namespace {
-// st: ss[4][32] -> inv_hi[64] | inv_lo[64] at st + 128 (bf16, lane 32 h + 8 t + e = token t's 1 / rms)
-__attribute__((noinline)) void {{ p }}_inv(float *__restrict st)
+// st's sums -> its inv (lane 32 h + 8 t + e: token t's 1 / rms)
+__attribute__((noinline)) void {{ p }}_inv(al::norm_state<{{ G }}> *__restrict st)
 {
     aie::vector<float, 64> p = aie::zeros<float, 64>();  // lane 8 t + e: token t's 32 sums folded to 8
     AIE_LOOP_UNROLL_FULL
     for (int t = 0; t < {{ G }}; t++) {
-        const aie::vector<float, 32> v = aie::load_v<32>(st + 32 * t);
+        const aie::vector<float, 32> v = aie::load_v<32>(st->ss + 32 * t);
         const aie::vector<float, 16> h = aie::add(v.template extract<16>(0), v.template extract<16>(1));
         p.insert(t, aie::add(h.template extract<8>(0), h.template extract<8>(1)));
     }
@@ -18,8 +19,8 @@ __attribute__((noinline)) void {{ p }}_inv(float *__restrict st)
     const aie::vector<float, 32> v = al::rows4(al::inv_rms<{{ E }}, {{ G }}>(s, {{ eps }}f));
     aie::vector<bfloat16, 64> hi, lo;
     al::split2<64>(aie::concat(v, v), hi, lo);
-    aie::store_v((bfloat16 *)(st + 128), hi);
-    aie::store_v((bfloat16 *)(st + 128) + 64, lo);
+    aie::store_v(st->inv.hi, hi);
+    aie::store_v(st->inv.lo, lo);
 }
 }  // namespace
 
@@ -34,16 +35,16 @@ void {{ p }}_w(const bfloat16 *__restrict in, bfloat16 *__restrict w, int32_t j)
 // pass A, chunk kc of a group: v = x + d1 + .. + d{{ nd }} (summed in fp32, rounded once) -> the group's v[t][C kc ..]
 // and xo (x_out); ss[t][32 lanes] += squares
 void {{ p }}_a(const bfloat16 *__restrict x, const bfloat16 *__restrict d, bfloat16 *__restrict v,
-               bfloat16 *__restrict xo, float *__restrict ss, int32_t kc)
+               bfloat16 *__restrict xo, al::norm_state<{{ G }}> *__restrict st, int32_t kc)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const aie::vector<bfloat16, 32> one = aie::broadcast<bfloat16, 32>(1.0f);
     for (int t = 0; t < {{ G }}; t++) {
-        const bfloat16 __aie_dm_resource_a *__restrict px = (const bfloat16 __aie_dm_resource_a *)(x + {{ C }} * t);
-        const bfloat16 __aie_dm_resource_b *__restrict pd = (const bfloat16 __aie_dm_resource_b *)(d + {{ C }} * t);
+        const bfloat16 __aie_dm_resource_a *__restrict px = al::bank<aie_dm_resource::a>(x + {{ C }} * t);
+        const bfloat16 __aie_dm_resource_b *__restrict pd = al::bank<aie_dm_resource::b>(d + {{ C }} * t);
         bfloat16 *__restrict pv = v + {{ E }} * t + {{ C }} * kc;
         bfloat16 *__restrict po = xo + {{ C }} * t;
-        aie::accum<accfloat, 32> acc(aie::load_v<32>(ss + 32 * t));
+        aie::accum<accfloat, 32> acc(aie::load_v<32>(st->ss + 32 * t));
         if (kc == 0)
             acc = aie::zeros<accfloat, 32>();
         for (int j = 0; j < {{ C // 32 }}; j++) {
@@ -60,18 +61,17 @@ void {{ p }}_a(const bfloat16 *__restrict x, const bfloat16 *__restrict d, bfloa
             pv += 32;
             po += 32;
         }
-        aie::store_v(ss + 32 * t, acc.template to_vector<float>());
+        aie::store_v(st->ss + 32 * t, acc.template to_vector<float>());
     }
 }
 
 // pass B, chunk kc: the group's half panels (4 tokens x 8 columns, 36 B) of v w (1 / rms) as bfp16ebs8, two per
 // 64-lane vector (lanes 32 h + 8 t + e: column block 2 kb + h)
-void {{ p }}_b(const bfloat16 *__restrict v, const bfloat16 *__restrict w, float *__restrict st,
-               bfloat16 *__restrict out, int32_t kc)
+void {{ p }}_b(const bfloat16 *__restrict v, const bfloat16 *__restrict w, al::norm_state<{{ G }}> *__restrict st,
+               {{ OT }} *__restrict out, int32_t kc)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    bfloat16 *__restrict ih = (bfloat16 *)(st + 128);
-    bfloat16 *__restrict il = ih + 64;
+    const bfloat16 *__restrict ih = st->inv.hi, *__restrict il = st->inv.lo;
     if (kc == 0)
         {{ p }}_inv(st);
     const aie::vector<bfloat16, 64> vh = aie::load_v<64>(ih);
