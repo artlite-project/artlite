@@ -2,6 +2,7 @@
 // ---- Q4_0 ({{ R40 }} rows, 512 columns): d [row][sb][i] bf16 | codes [sb][row][128 B] = words (s 4, i 8) of 8 consecutive k
 // (as Q4_K's). Core H: rows 16 H .. 16 H + 15 of every super-block (the row split). Scratch: tab [sb][g][i][r] (256 B
 // per sb) | c [sb][i][g][32] (1 KB per sb)
+{{ region_struct(p ~ "_q40_s", {"tab": 0, "c": 1024, "size": 1024 + 1024 * NSB}, tab="bfloat16", c="bfloat16") }}
 
 // Pass 1: the core's codes in place, per (sb, g, s) -> panel (s, i) at row 8 g + i's chunk s ([sb][g][i][s][32 B])
 __attribute__((noinline)) void {{ p }}_q40_tr(const uint8_t *__restrict src, uint8_t *__restrict dst)
@@ -23,11 +24,11 @@ __attribute__((noinline)) void {{ p }}_q40_tr(const uint8_t *__restrict src, uin
 // rows 16 H .. 16 H + 15 of a Q4_0 tile: y[g][32] (rows 8 g ..) += their sums against xp (the chunk's panels)
 template <int H>
 __attribute__((noinline)) void {{ p }}_q40(uint8_t *__restrict a, const al::panel *__restrict xp,
-                                           const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr)
+                                           const {{ p }}_xs *__restrict xs, float *__restrict y, {{ p }}_q40_s *__restrict scr)
 {
     uint8_t *codes = a + {{ 16 * NSB * R40 }} + 2048 * H;
-    bfloat16 *tab = (bfloat16 *)scr;
-    bfloat16 *c = (bfloat16 *)(scr + 1024);
+    bfloat16 *tab = scr->tab;
+    bfloat16 *c = scr->c;
     {{ p }}_q40_tr(codes, codes);
     {{ p }}_dtab<2>((const bfloat16 *)a + {{ 128 * NSB }} * H, tab);
     {{ p }}_q40_mm<{{ NSB }}, {{ 128 * R40 - 1024 }}>(xp, xs, codes, c);
@@ -38,15 +39,17 @@ __attribute__((noinline)) void {{ p }}_q40(uint8_t *__restrict a, const al::pane
 {% else %}
 // ---- Q4_0 ({{ R40 }} rows): d [row][sb][i] bf16 | codes (mmv/q4s). y[g][32] (rows 8 g ..) += the rows of super-blocks 2 H,
 // 2 H + 1 against xp (their 64 panels)
+using {{ p }}_q40_s = {{ p }}_q4s_s;
+
 template <int H>
 __attribute__((noinline)) void {{ p }}_q40(uint8_t *__restrict a, const al::panel *__restrict xp,
-                                           const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr{{ ", int ys" if rg else "" }})
+                                           const {{ p }}_xs *__restrict xs, float *__restrict y, {{ p }}_q40_s *__restrict scr{{ ", int ys" if rg else "" }})
 {
-    bfloat16 *tab = (bfloat16 *)(scr + 4096);
-    bfloat16 *c = (bfloat16 *)(scr + 4608);
-    {{ p }}_q4s_tr(a + {{ 64 * R40 }} + {{ 256 * R40 }} * H, scr, {{ 128 * R40 }});
+    bfloat16 *tab = scr->tab;
+    bfloat16 *c = scr->c;
+    {{ p }}_q4s_tr(a + {{ 64 * R40 }} + {{ 256 * R40 }} * H, scr->w, {{ 128 * R40 }});
     {{ p }}_dtab<2, 2>((const bfloat16 *)a + 16 * H, tab);
-    {{ p }}_q40_mm<2, 1024>(xp, xs + H, scr, c);
+    {{ p }}_q40_mm<2, 1024>(xp, xs + H, scr->w, c);
     AIE_LOOP_NO_UNROLL
     for (int u = 0; u < 2; u++)  // (rg: super-block 2 H + 1's rows are separate output rows at y + ys)
         {{ p }}_sc1<2>(c + {{ 16 * L }} * u, tab + 128 * u, y{{ " + u * ys" if rg else "" }});

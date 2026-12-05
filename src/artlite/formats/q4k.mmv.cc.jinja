@@ -1,8 +1,8 @@
 // ---- Q4_K (16 rows), word-major: header [word 16][row 16][4 B], a row's words 0 .. 3 sc lo nibbles, 4 .. 7 mn lo, 8 .. 9
 // sc crumbs, 10 .. 11 mn crumbs, 12 .. 13 d 4 x bf16, 14 .. 15 -dmin 4 x bf16 (groups 8 sb + i; crumb nibble n =
 // c(group n) + 4 c(group n + 16)); codes [sb][i 8][s 4][row 16][4 B], a row's word (s, i) its 8 consecutive k (k = 256
-// sb + 32 i + 8 s + j). A word's 32 B of rows 8 g .. are row group g's panel (8 rows x 8 k): no transposes. Scratch
-// (from 1 KB on): tab [sb'][g][hl][i][r] (1 KB) | c [sb'][i][g][{{ L }}] ({{ L // 16 }} KB)
+// sb + 32 i + 8 s + j). A word's 32 B of rows 8 g .. are row group g's panel (8 rows x 8 k): no transposes. Scratch:
+// ``{{ p }}_q4k_s`` (mmv/q4kmm)
 
 // Pass 1: per (g, sb) the table TD = d sc ([i][r], sc = lo + 16 crumb through I) -> tab; y[g] += the offsets
 // hilo(XS sc) 8 d + hilo(XS mn) (-dmin) (w = d sc (q - 8) + 8 d sc - dmin mn). HI: the second core's super-blocks 2, 3
@@ -153,10 +153,10 @@ __attribute__((noinline)) void {{ p }}_q4k_tab(const uint8_t *__restrict a, cons
 // super-blocks 2 HI, 2 HI + 1 of a Q4_K tile{{ " (lanes: of the nl lanes the step has)" if lanes > 1 else "" }}
 template <int HI>
 __attribute__((noinline)) void {{ p }}_q4k(uint8_t *__restrict a, const al::panel *__restrict xp,
-                                           const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr{{ ", int ys" if rg else "" }}{{ ", int nl" if lanes > 1 else "" }})
+                                           const {{ p }}_xs *__restrict xs, float *__restrict y, {{ p }}_q4k_s *__restrict scr{{ ", int ys" if rg else "" }}{{ ", int nl" if lanes > 1 else "" }})
 {
-    bfloat16 *tab = (bfloat16 *)(scr + 1024);
-    bfloat16 *c = (bfloat16 *)(scr + 2048);
+    bfloat16 *tab = scr->tab;
+    bfloat16 *c = scr->c;
 {% if lanes > 1 %}
     if (nl > 1)  // (a step of one lane: its own instance, no lane 1 work)
         {{ p }}_q4k_tab<HI, 2>(a, xs, tab, y);

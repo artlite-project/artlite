@@ -3,7 +3,7 @@
 // IQ4_NL: d [i][row] bf16 | IQ4_XS: ls low nibbles [i][row], high crumbs [i' 4][row], d [row] bf16]. Core H: super-blocks
 // 2 H, 2 H + 1; per super-block u: the weight panels (_iq4_w: mmv/iq4w), each x panel against them (_iq4_x: the groups'
 // sums c in place of panels (i, 0, g)), y += sum_i c_i S_i (IQ4_XS: S = ls - 32 then hilo times d, _iq4xs_ss / _iq4_sc).
-// Scratch: w / c [i 8][s 4][g 2][64 B] (0 .. 4096) | sct [i][row 16] bf16 (4096) | the table's addresses (8000 .. 8008)
+// Scratch (``{{ p }}_iq4_s``: mmv/iq4w): w / c [i 8][s 4][g 2][64 B] | sct [i][row 16] bf16 | the table's addresses
 
 // The 2 row groups' 32-k groups of a super-block against xp (its 32 x panels, each popped once): c (i, g) = bf16(C[hi
 // rows] + C[lo rows]) of the group's 4 panels, in place of its panel (i, 0, g) (w: [i][s][g][64 B], c: 64 B per (i, g)
@@ -92,10 +92,10 @@ __attribute__((noinline)) void {{ p }}_iq4xs_ss(const uint8_t *__restrict lo, co
 // super-blocks 2 H, 2 H + 1 of an IQ4 tile (X: IQ4_XS): y[g][32] (rows 8 g ..) += their rows against xp (their 64 panels)
 template <int H, bool X>
 [[clang::always_inline]] inline void {{ p }}_iq4(uint8_t *__restrict a, const al::panel *__restrict xp, float *__restrict y,
-                                                 uint8_t *__restrict scr)
+                                                 {{ p }}_iq4_s *__restrict scr)
 {
     constexpr int U = X ? {{ 136 * R4 }} : {{ 144 * R4 }};
-    bfloat16 *sct = (bfloat16 *)(scr + 4096);
+    bfloat16 *sct = scr->sct;
     // (the table copies' addresses through a volatile word: constants at the call would specialize _iq4_w, and the
     // gathers' memory operands need pointers)
     {{ table_bases() | indent(4) }}
@@ -104,8 +104,8 @@ template <int H, bool X>
         uint8_t *un = a + U * (2 * H + u), *hd = un + {{ 128 * R4 }};
         if constexpr (X)
             {{ p }}_iq4xs_ss(hd, hd + {{ 4 * R4 }}, sct);
-        {{ p }}_iq4_w(un, tab_ab, tab_cd, scr);
-        {{ p }}_iq4_x(al::step<32>(xp, u), scr, (bfloat16 *)scr);
-        {{ p }}_iq4_sc<X>((const bfloat16 *)scr, X ? sct : (const bfloat16 *)hd, (const bfloat16 *)(hd + {{ 6 * R4 }}), y);
+        {{ p }}_iq4_w(un, tab_ab, tab_cd, scr->w);
+        {{ p }}_iq4_x(al::step<32>(xp, u), scr->w, scr->c);
+        {{ p }}_iq4_sc<X>(scr->c, X ? sct : (const bfloat16 *)hd, (const bfloat16 *)(hd + {{ 6 * R4 }}), y);
     }
 }

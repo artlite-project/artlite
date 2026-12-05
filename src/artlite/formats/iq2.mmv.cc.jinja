@@ -4,9 +4,12 @@
 // [q][bit][word 12] the indices' bits 8, 9 | D [row] bf16]. Core H: super-blocks 2 H, 2 H + 1; per super-block u the signs
 // as masks and the scales (_iq2_ss), then per half q (groups 4 q .. 4 q + 3, k blocks 16 q ..): the gather offsets
 // (_iq2_off), the weight panels (_iq2_w; IQ2_XXS _iq2_wv), the MMUL (_iq2_x: per 16-k half h of a group c), y += hilo(sum c
-// S) D (_iq2_sc; 8 slots: _k23scg). Scratch: w / c [i' 4][l 4][g 3][64 B] (0 .. 3072; c (i', h, g): {{ L }} bf16 at 384 i' +
-// {{ L }} (3 h + g)) | mk [i][l 4][g 4][r 8] (3072) | sct [i][h 2][g 4][r 8] bf16 (4096) | off [i' 4][h 2][64] u16 (5120 ..
-// 7168) | dg [g 4][r 8] bf16 (7168) | (8 slots) 64 fp32 zeros (7424) | the tables' addresses (8000 .. 8008)
+// S) D (_iq2_sc; 8 slots: _k23scg). Scratch: w / c [i' 4][l 4][g 3][64 B] (c (i', h, g): {{ L }} bf16 at 384 i' + {{ L }}
+// (3 h + g)) | mk [i][l 4][g 4][r 8] (vectors v, bytes b) | sct [i][h 2][g 4][r 8] bf16 | off [i' 4][h 2][64] u16 | dg [g
+// 4][r 8] bf16 | (8 slots) 64 fp32 zeros zy | the tables' addresses ta
+{{ region_struct(p ~ "_iq2_s", {"w": 0, "c": 0, "mk": 3072, "sct": 4096, "off": 5120, "dg": 7168, "zy": 7424, "ta": 8000,
+                                "size": 8064}, c="bfloat16", mk={"v": "v16int32", "b": "uint8_t"}, sct="bfloat16",
+                 off="uint16_t", dg="bfloat16", zy="float", ta="int32_t") }}
 
 // A super-block's signs as masks mk [i][l][g 4][r 8] (IQ2_XXS, IQ2_XS: c ^ (c << 1) of the sign words' prefix XORs:
 // _iq3_signs; IQ2_S: the bytes) and scales sct [i][h][g 4][r 8] (IQ2_XXS: (2 ls + 1) / 4 of the group, from the words'
@@ -243,16 +246,16 @@ __attribute__((noinline)) void {{ p }}_iq2_sc(const bfloat16 *__restrict c, cons
 // super-blocks 2 H, 2 H + 1 of an IQ2 tile of format F: y[g][32] (rows 8 g ..) += their rows against xp (their 64 panels)
 template <int F, int H>
 __attribute__((noinline)) void {{ p }}_iq2(uint8_t *__restrict a, const al::panel *__restrict xp, float *__restrict y,
-                                           uint8_t *__restrict scr)
+                                           {{ p }}_iq2_s *__restrict scr)
 {
-    v16int32 *mk = (v16int32 *)(scr + 3072);
-    bfloat16 *sct = (bfloat16 *)(scr + 4096), *dg = (bfloat16 *)(scr + 7168);
-    uint16_t *off = (uint16_t *)(scr + 5120);
+    v16int32 *mk = scr->mk.v;  // (first: declared after sct, the q loop allocates a bundle more)
+    bfloat16 *sct = scr->sct, *dg = scr->dg;
+    uint16_t *off = scr->off;
     // (the table copies' addresses through a volatile word: constants at the call would specialize _iq2_w, and the
     // gathers' memory operands need pointers; IQ2_XXS, IQ2_S: every lane at the first copy)
     {{ table_bases(0, 1) | indent(4) }}
 {% if slots == 8 %}
-    float *zy = (float *)(scr + 7424);
+    float *zy = scr->zy;
     aie::store_v(zy, aie::zeros<float, 32>());
     aie::store_v(zy + 32, aie::zeros<float, 32>());
 {% endif %}
@@ -264,15 +267,15 @@ __attribute__((noinline)) void {{ p }}_iq2(uint8_t *__restrict a, const al::pane
         for (int q = 0; q < 2; q++) {
             {{ p }}_iq2_off<F, H>(un, q, off);
             if constexpr (F == 0)
-                {{ p }}_iq2_wv(off, (const uint8_t *)mk + 512 * q, tab_ab, tab_cd, scr);
+                {{ p }}_iq2_wv(off, scr->mk.b + 512 * q, tab_ab, tab_cd, scr->w);
             else
-                {{ p }}_iq2_w(off, (const uint8_t *)mk + 512 * q, tab_ab, tab_cd, scr);
-            {{ p }}_iq2_x(al::step<16>(al::step<32>(xp, u), q), scr, (bfloat16 *)scr);
+                {{ p }}_iq2_w(off, scr->mk.b + 512 * q, tab_ab, tab_cd, scr->w);
+            {{ p }}_iq2_x(al::step<16>(al::step<32>(xp, u), q), scr->w, scr->c);
 {% if slots == 8 %}
             // (c (n = 2 i' + h, g) at 192 n + 64 g, its scales at 32 n + 8 g)
-            {{ p }}_k23scg<3, 8, 192, 64, 32, 8>((const bfloat16 *)scr, sct + 256 * q, zy, 0, dg, y);
+            {{ p }}_k23scg<3, 8, 192, 64, 32, 8>(scr->c, sct + 256 * q, zy, 0, dg, y);
 {% else %}
-            {{ p }}_iq2_sc((const bfloat16 *)scr, sct + 256 * q, dg, y);
+            {{ p }}_iq2_sc(scr->c, sct + 256 * q, dg, y);
 {% endif %}
         }
     }
@@ -280,9 +283,10 @@ __attribute__((noinline)) void {{ p }}_iq2(uint8_t *__restrict a, const al::pane
 {% for f in ("IQ2_XXS", "IQ2_XS", "IQ2_S") %}
 
 // ({{ f }}) the dispatcher's entry
+using {{ p }}_{{ f | lower | replace("_", "") }}_s = {{ p }}_iq2_s;
 template <int H>
 __attribute__((noinline)) void {{ p }}_{{ f | lower | replace("_", "") }}(uint8_t *__restrict a, const al::panel *__restrict xp,
-                                           const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr)
+                                           const {{ p }}_xs *__restrict xs, float *__restrict y, {{ p }}_iq2_s *__restrict scr)
 {
     {{ p }}_iq2<{{ loop.index0 }}, H>(a, xp, y, scr);
 }

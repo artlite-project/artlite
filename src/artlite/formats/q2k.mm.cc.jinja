@@ -45,3 +45,13 @@ __attribute__((noinline)) void {{ p }}_{{ name }}(const al::panel *__restrict xp
 // bf16(C)
 {{ q2k_mm("q2k_mm8", 8, 64, "c8") }}
 {% endif %}
+
+// The scratch of Q2_K's and Q6_KH's dispatchers: the header's words realigned hw (``_k23al``), the tables sct, the
+// offsets' sums yu, d dg, (8 slots) 64 fp32 zeros zy, the sums c (8 slots: [s 8][g 4][64])
+{% if slots == 8 %}
+{{ region_struct(p ~ "_q2k_s", {"hw": 0, "sct": 1280, "yu": 2304, "dg": 3328, "zy": 3392, "c": 3648, "size": 7744}, sct="bfloat16",
+                 yu="float", dg="bfloat16", zy="float", c="bfloat16") }}
+{% else %}
+{{ region_struct(p ~ "_q2k_s", {"hw": 0, "sct": 1280, "yu": 2304, "dg": 2816, "c": 2880, "size": SCR}, sct="bfloat16", yu="float",
+                 dg="bfloat16", c="bfloat16") }}
+{% endif %}

@@ -1,6 +1,8 @@
+using {{ p }}_iq4nl_s = {{ p }}_iq4_s;
+
 template <int H>
 __attribute__((noinline)) void {{ p }}_iq4nl(uint8_t *__restrict a, const al::panel *__restrict xp, const {{ p }}_xs *__restrict xs,
-                                             float *__restrict y, uint8_t *__restrict scr)
+                                             float *__restrict y, {{ p }}_iq4nl_s *__restrict scr)
 {
     {{ p }}_iq4<H, false>(a, xp, y, scr);
 }

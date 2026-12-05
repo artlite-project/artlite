@@ -65,12 +65,15 @@ __attribute__((noinline)) void {{ p }}_q80_sc4(const bfloat16 *__restrict c, con
 {% endif %}
 {% set unit = 272 * R80 %}
 {% set yo = (" + sb * ys" if rg else "") if R80 == 8 else " + %d * H" % L %}
+// Q8_0's scratch: tab [sb][g][i][r] | c [sb][i][g][{{ L }}]
+{{ region_struct(p ~ "_q80_s", {"tab": 0, "c": 1024, "size": 1024 + 32 * L}, tab="bfloat16", c="bfloat16") }}
+
 template <int H>
 __attribute__((noinline)) void {{ p }}_q80(uint8_t *__restrict a, const al::panel *__restrict xp,
-                                           const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr{{ ", int ys" if rg and R80 == 8 else "" }})
+                                           const {{ p }}_xs *__restrict xs, float *__restrict y, {{ p }}_q80_s *__restrict scr{{ ", int ys" if rg and R80 == 8 else "" }})
 {
-    bfloat16 *tab = (bfloat16 *)scr;
-    bfloat16 *c = (bfloat16 *)(scr + 1024);
+    bfloat16 *tab = scr->tab;
+    bfloat16 *c = scr->c;
     uint8_t *u = a + {{ 2 * unit if R80 == 8 else 2176 }} * H;  // (the core's first sub-unit; the next super-block's {{ unit }} B on)
     {{ p }}_q80_d<{{ unit }}>(u, tab);
     {{ p }}_q80_mm<2, {{ unit - 2048 }}>(xp, u, c);

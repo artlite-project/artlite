@@ -209,12 +209,20 @@ __attribute__((noinline)) void {{ p }}_q6k_mm(const al::panel *__restrict xp, co
 }
 {% endif %}
 
+// The dispatcher's scratch: the codes w (``_q6k_tr``), the tables tab (8 slots: [g][t][r], d [g][r]; 4 slots:
+// [g][h][hl][i][r]), (4 slots) the sums c [i][h][g][{{ L }}]
+{% if slots == 8 %}
+{{ region_struct(p ~ "_q6k_s", {"w": 0, "tab": 4096, "size": SCR}, tab="bfloat16") }}
+{% else %}
+{{ region_struct(p ~ "_q6k_s", {"w": 0, "tab": 4096, "c": 5120, "size": SCR}, tab="bfloat16", c="bfloat16") }}
+{% endif %}
+
 template <int HI>
 __attribute__((noinline)) void {{ p }}_q6k(uint8_t *__restrict a, const al::panel *__restrict xp,
-                                           const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr{{ ", int ys" if rg else "" }}{{ ", int nl" if lanes > 1 else "" }})
+                                           const {{ p }}_xs *__restrict xs, float *__restrict y, {{ p }}_q6k_s *__restrict scr{{ ", int ys" if rg else "" }}{{ ", int nl" if lanes > 1 else "" }})
 {
 {% if slots == 8 %}
-    bfloat16 *__restrict tab = (bfloat16 *)(scr + 4096);  // [g][t][r], d [g][r]
+    bfloat16 *__restrict tab = scr->tab;
     // (several lanes: xp stepped, as al::step<32>(xp, u) spills; one lane: al::step, whose loop the compiler dissolves)
     AIE_LOOP_NO_UNROLL
     for (int u = 0; u < 2; u++{{ ", xp += 32" if lanes > 1 else "" }}) {
@@ -222,27 +230,26 @@ __attribute__((noinline)) void {{ p }}_q6k(uint8_t *__restrict a, const al::pane
 {% if rg %}
         float *__restrict yu = y + u * ys;  // (row groups: each super-block's rows are separate output rows)
 {% endif %}
-        {{ p }}_q6k_tr(a + {{ q6_codes }} + {{ 2 * 3 * 32 * R6 }} * sb, scr);
+        {{ p }}_q6k_tr(a + {{ q6_codes }} + {{ 2 * 3 * 32 * R6 }} * sb, scr->w);
         {{ p }}_q6k_tab(a, tab, sb);
 {% for l in range(lanes) %}
 {% if l %}
         if (nl > {{ l }})
 {% endif %}
-        {{ p }}_q6k_mm({{ "xp" if lanes > 1 else "al::step<32>(xp, u)" }}{{ " + %d" % (XPL // PANEL * l) if l else "" }}, scr, tab, {{ "yu" if rg else "y" }}{{ " + %d" % (YL * l) if l else "" }});
+        {{ p }}_q6k_mm({{ "xp" if lanes > 1 else "al::step<32>(xp, u)" }}{{ " + %d" % (XPL // PANEL * l) if l else "" }}, scr->w, tab, {{ "yu" if rg else "y" }}{{ " + %d" % (YL * l) if l else "" }});
 {% endfor %}
     }
 {% else %}
-    bfloat16 *__restrict tab = (bfloat16 *)(scr + 4096);  // [g][h][hl][i][r]
-    bfloat16 *__restrict c = (bfloat16 *)(scr + 5120);  // [i][h][g][{{ L }}]
+    bfloat16 *__restrict tab = scr->tab, *__restrict c = scr->c;
     AIE_LOOP_NO_UNROLL
     for (int u = 0; u < 2; u++) {
         const int sb = 2 * HI + u;
 {% if rg %}
         float *__restrict yu = y + u * ys;  // (row groups: each super-block's rows are separate output rows)
 {% endif %}
-        {{ p }}_q6k_tr(a + {{ q6_codes }} + {{ 2 * 3 * 32 * R6 }} * sb, scr);
+        {{ p }}_q6k_tr(a + {{ q6_codes }} + {{ 2 * 3 * 32 * R6 }} * sb, scr->w);
         {{ p }}_q6k_tab(a, tab, sb);
-        {{ p }}_q6k_mm(al::step<32>(xp, u), scr, c);
+        {{ p }}_q6k_mm(al::step<32>(xp, u), scr->w, c);
         // (sub-blocks n = 2 i + h in c's order; their tables at 128 h + 8 i: the h = 0 ones, then the h = 1 ones)
         {{ p }}_sc(c, tab, {{ "yu" if rg else "y" }}, 256, 8, {{ 4 * L }});
         {{ p }}_sc(c + {{ 2 * L }}, tab + 128, {{ "yu" if rg else "y" }}, 256, 8, {{ 4 * L }});

@@ -3,11 +3,11 @@
 {% macro call(f, h) -%}
 {% if lanes > 1 and f not in lane_fmts %}
 for (int l = 0; l < nl; l++)
-    {{ p }}_{{ fn[f] }}<{{ h }}>(a, xp + {{ XPL // PANEL }} * l, xs + {{ XSL // XS_SLOT }} * l, y + {{ YL }} * l, scr{{ ", ys" if f in rg_fmts else "" }});
+    {{ p }}_{{ fn[f] }}<{{ h }}>(a, xp + {{ XPL // PANEL }} * l, xs + {{ XSL // XS_SLOT }} * l, y + {{ YL }} * l, scr->{{ fn[f] }}{{ ", ys" if f in rg_fmts else "" }});
 {%- elif lanes > 1 %}
-{{ p }}_{{ fn[f] }}<{{ h }}>(a, xp, xs, y, scr, nl);
+{{ p }}_{{ fn[f] }}<{{ h }}>(a, xp, xs, y, scr->{{ fn[f] }}, nl);
 {%- else %}
-{{ p }}_{{ fn[f] }}<{{ h }}>(a, xp, xs, y, scr{{ ", ys" if f in rg_fmts else "" }});
+{{ p }}_{{ fn[f] }}<{{ h }}>(a, xp, xs, y, scr->{{ fn[f] }}{{ ", ys" if f in rg_fmts else "" }});
 {%- endif %}
 {%- endmacro %}
 
@@ -155,6 +155,22 @@ __attribute__((noinline)) void {{ p }}_sc(const bfloat16 *__restrict c, const bf
 {% include part %}
 {% endfor %}
 
+}  // namespace
+
+// The GEMV's scratch: per format its kernels' scratch type, named as the kernels{{ "; the paging's keep" if paged and (keep or keep_nz) else "" }}
+// (outside the anonymous namespace: the pages' entries take it and stay external)
+union {{ p }}_gs {
+{% if paged and (keep or keep_nz) %}
+    v64int8 keep[3];
+{% endif %}
+{% for f in fmts %}
+    {{ p }}_{{ fn[f] }}_s {{ fn[f] }}[1];
+{% endfor %}
+};
+static_assert(sizeof({{ p }}_gs) <= {{ SCR }});
+
+namespace {
+
 {% if paged %}
 {{ pager }}
 
@@ -177,11 +193,11 @@ __attribute__((noinline)) void {{ p }}_keep(v64int8 *o)
 
 // (resident) page ``page`` of core half H into program memory unless its state words name it (``render(paged=)``)
 template <int H>
-__attribute__((noinline)) void {{ p }}_pg_need(int page, uint8_t *__restrict scr)
+__attribute__((noinline)) void {{ p }}_pg_need(int page, {{ p }}_gs *__restrict scr)
 {
     if (al::addr<const volatile int32_t>({{ pg.state }})[0] != page) {
 {% if keep or keep_nz %}
-        {{ p }}_keep((v64int8 *)scr);
+        {{ p }}_keep(scr->keep);
 {% endif %}
         {{ p }}_pg_request(H ? (int32_t){{ pg.hdr[1] }}u : (int32_t){{ pg.hdr[0] }}u,
                            H ? (int32_t){{ pg.ctl[1] }}u : (int32_t){{ pg.ctl[0] }}u,
@@ -198,7 +214,7 @@ __attribute__((noinline)) void {{ p }}_pg_need(int page, uint8_t *__restrict scr
 {% endif %}
 template <int H>
 __attribute__((noinline)) void {{ p }}_mmv(uint8_t *__restrict a, const al::panel *__restrict xp,
-                                           const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr,
+                                           const {{ p }}_xs *__restrict xs, float *__restrict y, {{ p }}_gs *__restrict scr,
                                            int32_t fmt)
 {
 {% if lanes > 1 %}
@@ -221,7 +237,7 @@ __attribute__((noinline)) void {{ p }}_mmv(uint8_t *__restrict a, const al::pane
     }
 {% else %}
     if (fmt == {{ fid[f] }})
-        {{ p }}_{{ fn[f] }}<H>(a, xp, xs, y, scr{{ ", ys" if f in rg_fmts else "" }});
+        {{ p }}_{{ fn[f] }}<H>(a, xp, xs, y, scr->{{ fn[f] }}{{ ", ys" if f in rg_fmts else "" }});
 {% endif %}
 {% endfor %}
 {% if paged %}
@@ -235,7 +251,7 @@ __attribute__((noinline)) void {{ p }}_mmv(uint8_t *__restrict a, const al::pane
 {% endfor %}
 {% endfor %}
     {{ p }}_pg_need<H>(page, scr);
-    using entry = void(uint8_t *, const al::panel *, const {{ p }}_xs *, float *, uint8_t *{{ ", int" if rg else "" }}
+    using entry = void(uint8_t *, const al::panel *, const {{ p }}_xs *, float *, {{ p }}_gs *{{ ", int" if rg else "" }}
                        {{- ", int32_t" if shared or lanes > 1 else "" }});
     al::addr<entry>(al::addr<const volatile int32_t>({{ pg.state }})[1])(a, xp, xs, y, scr{{ ", ys" if rg else "" }}
                                                                      {{- ", fw" if lanes > 1 else (", fmt" if shared else "") }});
@@ -250,7 +266,7 @@ __attribute__((noinline)) void {{ p }}_mmv(uint8_t *__restrict a, const al::pane
 // pager's state words only; external, so that it stays in the object for ``paging.link``)
 void {{ p }}_pgf{{ h }}_{{ g | join("_") | lower }}(uint8_t *__restrict a, const al::panel *__restrict xp,
                                                  const {{ p }}_xs *__restrict xs, float *__restrict y,
-                                                 uint8_t *__restrict scr{{ ", int ys" if rg else "" }}
+                                                 {{ p }}_gs *__restrict scr{{ ", int ys" if rg else "" }}
                                                  {{- ", int32_t fmt" if shared or lanes > 1 else "" }})
 {
 {% if lanes > 1 %}

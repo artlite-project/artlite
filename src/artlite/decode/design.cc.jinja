@@ -73,7 +73,7 @@ struct {{ p }}_pli {
 
 // The main core's workspace (DecodeOverlayOperator.workspace(); the helper reaches it as its south neighbour's memory)
 {{ region_struct(p ~ "_mw", w_, st="int32_t", res="float", inv="float", yt="float", stg={"h": "bfloat16", "f": "float"},
-                 gs={"h": "bfloat16", "f": "float"}, scr={"b": "uint8_t", "rot": p ~ "_rsc", "kt": "uintptr_t"},
+                 gs={"h": "bfloat16", "f": "float"}, scr={"g": mp ~ "_gs", "rot": p ~ "_rsc", "kt": "uintptr_t"},
                  pend="float", ivv="float", pli=p ~ "_pli", gw="float", wsc="float",
                  hold={"h": "bfloat16", "w": "int32_t", "f": "float", "route": p ~ "_rs"},
                  rbuf={"h": "bfloat16", "w": "int32_t", "u": "uint32_t"}, plan="int32_t") }}
@@ -82,6 +82,7 @@ struct {{ p }}_pli {
 // (moe) a gate / up group's windows g, u and their outputs o (``hqgu``)
 union {{ p }}_hs {
     uint8_t b[{{ HS }}];
+    {{ mp }}_gs g[1];
     float t[{{ HS // 4 }}];
 {% if hdr %}
     struct {
@@ -2098,7 +2099,7 @@ void {{ p }}_tile({{ "" if SLOTS == 16 else "uint8_t *__restrict a, " }}{{ p }}_
 {% endif %}
     {{ p }}_Win<1> w_;
     {{ mp }}_mmv<0>(a, al::step<{{ gv.XPHC if xh else gv.XP_CHUNK }}>(xp, kc), al::step<{{ gv.XS_CHUNK }}>(xs, kc), ws->yt{{ " + st[%d]" % S_QY if qtails else "" }},
-                    ws->scr.b, st[{{ S_FMT }}]{{ two() }});
+                    ws->scr.g, st[{{ S_FMT }}]{{ two() }});
 }
 
 // The phase's tiles are through: its last outputs, the residual (F_EMITR) or the staged values' last objects (the
@@ -3400,7 +3401,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
 {% if route_page %}
         // (the routing: a page of the helper, ``route_page``; the GEMV scratch of the main core, idle, takes the pager's
         // data reads)
-        {{ mp }}_pg_need<1>({{ route_page }}, ws->scr.b);
+        {{ mp }}_pg_need<1>({{ route_page }}, ws->scr.g);
         // (the routing's tables' addresses taken here: their data stays resident, a page writes no data)
         volatile uintptr_t *__restrict kt = ws->scr.kt;
         kt[0] = (uintptr_t){{ p }}_ech;
@@ -3724,11 +3725,11 @@ void {{ p }}_htask(const int32_t *__restrict cmd, float *__restrict r, {{ p }}_h
         // (pages of the helper, ``ink_page``: the step's and the mixes' coefficient sets, the blends'; its scratch, idle
         // between the strips' 16-k sums, takes the pager's data reads)
         if (kind == {{ K_BLEND }}) {
-            {{ mp }}_pg_need<1>({{ ink_page + 1 }}, scr->b);
+            {{ mp }}_pg_need<1>({{ ink_page + 1 }}, scr->g);
             al::addr<void(const int32_t *, float *, {{ p }}_ist *)>(al::addr<const volatile int32_t>({{ pg_state }})[1])(cmd, sq, ist);
             return;
         }
-        {{ mp }}_pg_need<1>({{ ink_page }}, scr->b);
+        {{ mp }}_pg_need<1>({{ ink_page }}, scr->g);
         al::addr<void(const int32_t *, float *, {{ p }}_ist *, float *)>(al::addr<const volatile int32_t>({{ pg_state }})[1])(
             cmd, sq, ist, scr->t);
 {% else %}
@@ -3772,10 +3773,10 @@ void {{ p }}_htask(const int32_t *__restrict cmd, float *__restrict r, {{ p }}_h
         al::zero<{{ YN }}, 32>(r);
 {% if rowsplit %}
         {{ mp }}_mmv<1>(al::addr<uint8_t>(cmd[0]), al::step<{{ gv.XP_CHUNK }}>(xp, cmd[1]) + ({{ p }}_rs(cmd[3]) ? 0 : {{ gv.XP_CHUNK // 2 }}),
-                        al::addr<const {{ mp }}_xs>(cmd[2]), r, scr->b, cmd[3]);
+                        al::addr<const {{ mp }}_xs>(cmd[2]), r, scr->g, cmd[3]);
 {% else %}
         {{ mp }}_mmv<1>(al::addr<uint8_t>(cmd[0]), {{ "al::step<%d>(xp + %d, cmd[1])" % (gv.XPHC, gv.XPH) if xh else "al::step<%d>(xp + %d, cmd[1])" % (gv.XP_CHUNK, gv.XP_CHUNK // 2) }},
-                        al::addr<const {{ mp }}_xs>(cmd[2]), r, scr->b, cmd[3]);
+                        al::addr<const {{ mp }}_xs>(cmd[2]), r, scr->g, cmd[3]);
 {% endif %}
         return;
     }

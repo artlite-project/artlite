@@ -1,7 +1,8 @@
 // ---- P4_128 (16 rows{{ "; rg: ys, the second super-block's rows at y + ys (row groups)" if rg else "" }}): Q4_K's tile with the AWQ header (formats.awq): [word 16][row 16][4 B], a row's words 0 .. 3 s,
 // 4 .. 7 B (the prefill's), 8 .. 11 V hi, 12 .. 15 V lo (V = s (8 - z)), each word the bf16 pair of groups 2 w', 2 w' +
-// 1 (128 k each); codes as Q4_K's (mmv/q4kmm). w = s (q - 8) + V. Scratch (from 1 KB on): tab [sb'][g][hl][i][r] (1 KB:
-// hi = s, lo = 0) | c [sb'][i][g][{{ L }}] ({{ L // 16 }} KB)
+// 1 (128 k each); codes as Q4_K's (mmv/q4kmm). w = s (q - 8) + V. Scratch: Q4_K's (``{{ p }}_q4k_s``: tab's hi = s,
+// lo = 0)
+using {{ p }}_p4_s = {{ p }}_q4k_s;
 
 // the 8 rows' bf16 pairs of a header word at p ([r 8][j 2]) -> [r][i 8]: group j's value in its sub-blocks 4 j .. 4 j + 3
 [[clang::always_inline]] inline aie::vector<bfloat16, 64> {{ p }}_p4x(const uint8_t *__restrict p)
@@ -81,10 +82,10 @@ __attribute__((noinline)) void {{ p }}_p4_tab(const uint8_t *__restrict a, const
 // super-blocks 2 HI, 2 HI + 1 of a P4_128 tile
 template <int HI>
 __attribute__((noinline)) void {{ p }}_p4(uint8_t *__restrict a, const al::panel *__restrict xp,
-                                          const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr{{ ", int ys" if rg else "" }})
+                                          const {{ p }}_xs *__restrict xs, float *__restrict y, {{ p }}_q4k_s *__restrict scr{{ ", int ys" if rg else "" }})
 {
-    bfloat16 *tab = (bfloat16 *)(scr + 1024);
-    bfloat16 *c = (bfloat16 *)(scr + 2048);
+    bfloat16 *tab = scr->tab;
+    bfloat16 *c = scr->c;
     {{ p }}_p4_tab<HI>(a, xs, tab, y{{ ", ys" if rg else "" }});
     {{ p }}_q4k_mm(xp, xs + HI, a + 1024 + 4096 * HI, c);
     {{ p }}_sc(c, tab, y, 128, 8, {{ 2 * L }});

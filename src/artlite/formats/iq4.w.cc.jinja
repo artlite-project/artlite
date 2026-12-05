@@ -1,6 +1,11 @@
 // ---- A super-block's weight panels of the 4-bit table formats (IQ4_NL, IQ4_XS, NVFP4: formats/iq4.py, nvfp4.py), the
 // codes [i][s][g][r][4 B] by the gather unit through the format's table of the byte values' value pairs
 
+// Their dispatchers' scratch: the weight panels w, in place of them the sums c, the scales sct, the table copies'
+// addresses ta (``table_bases``)
+{{ region_struct(p ~ "_iq4_s", {"w": 0, "c": 0, "sct": 4096, "ta": 8000, "size": 8064}, c="bfloat16", sct="bfloat16",
+                 ta="int32_t") }}
+
 // The 64 weight panels of a super-block (codes [i][s][g][32 B], two panels per 64-byte load) -> wp [i][s][g][64 B]: per
 // panel its 32 bytes' entries (4 b + the copies' bases), 8 gathers
 __attribute__((noinline)) void {{ p }}_iq4_w(const uint8_t *__restrict codes, const uint32_t *__restrict tab_ab,

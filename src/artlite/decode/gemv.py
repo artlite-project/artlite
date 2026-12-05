@@ -192,4 +192,5 @@ def render(p: str, fmts: list[str], *, tile_bytes: int = 9280, nsb: int = 4, pag
                             fid={f: FORMATS[f].fid for f in FORMATS}, fn={f: FORMATS[f].mmv for f in FORMATS}, NSB=nsb,
                             PANEL=PANEL, XS_SLOT=xs_slot(slots), slots=slots, L=8 * slots,
                             lanes=lanes[0] if lanes else 1, XPL=lanes[1] if lanes else 0, XSL=lanes[2] if lanes else 0,
-                            YL=lanes[3] if lanes else 0, lane_fmts=LANE_FORMATS, B_TWO=B_TWO, **var)
+                            YL=lanes[3] if lanes else 0, lane_fmts=LANE_FORMATS, B_TWO=B_TWO,
+                            SCR=scr_bytes(slots), **var)

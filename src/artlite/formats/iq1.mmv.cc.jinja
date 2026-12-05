@@ -5,10 +5,14 @@
 // deltas' signs | SC the scales | D]. Core H: super-blocks 2 H, 2 H + 1; per super-block u the scales and d (_iq1_ss; IQ1_S:
 // the deltas' term yu), then per half q (groups 4 q .. 4 q + 3, k blocks 16 q ..) the weight panels (IQ1_S: _iq1_pm from
 // MK; IQ1_M: the gather offsets _iq1_off, the entries _iq1_g, the panels _iq1_p), the MMUL (_iq1_x: per 16-k half h of a
-// group c), y += hilo(yu + sum c S) d (_iq1_sc; 8 slots: _k23scg). Scratch: w / c [i' 4][l
-// 4][g 4][64 B] (0 .. 4096; c (n = 2 i' + h, g): {{ L }} bf16 at {{ L }} (4 n + g); IQ1_M: the offsets [panel][16] u16, then the
-// entries' masks [pair][64 B] at 2048 .. 4096 until the panels overwrite them) | sct [g 4][n 16][r 8] bf16 (4096) | yu [g
-// 4][{{ L }}] fp32 (5120) | {{ L }} fp32 zeros (6144) | dg [g 4][r 8] bf16 (6400) | the tables' addresses (8000 .. 8008)
+// group c), y += hilo(yu + sum c S) d (_iq1_sc; 8 slots: _k23scg). Scratch: w / c [i' 4][l 4][g 4][64 B] (c (n = 2 i' +
+// h, g): {{ L }} bf16 at {{ L }} (4 n + g); IQ1_M: ge, in the panels' second half until the panels overwrite it: the offsets
+// off [panel][16] u16, then the entries' masks e [pair][64 B]) | sct [g 4][n 16][r 8] bf16 | yu [g 4][{{ L }}] fp32 | {{ L }}
+// fp32 zeros zy | dg [g 4][r 8] bf16 | the tables' addresses ta
+{{ region_struct(p ~ "_iq1_ge", {"w": 0, "off": 2048, "e": 2048, "size": 4096}, off="uint16_t") }}
+{{ region_struct(p ~ "_iq1_s", {"w": 0, "c": 0, "ge": 0, "sct": 4096, "yu": 5120, "zy": 6144, "dg": 6400, "ta": 8000,
+                                "size": 8064}, c="bfloat16", ge=p ~ "_iq1_ge", sct="bfloat16", yu="float", zy="float",
+                 dg="bfloat16", ta="int32_t") }}
 
 // (2 s + 1 of 64 3-bit scales s as bf16, exact: bf16 128 + 2 s + 1 by its bits 0x4301 + 2 s, minus 128) -> 2 x 32 lanes
 [[clang::always_inline]] inline void {{ p }}_iq1_s21(aie::vector<uint8, 64> s, aie::vector<bfloat16, 32> &o0,
@@ -336,11 +340,11 @@ __attribute__((noinline)) void {{ p }}_iq1_sc(const bfloat16 *__restrict c, cons
 // panels) and xs (the chunk's sum panels: IQ1_S's deltas)
 template <int F, int H>
 __attribute__((noinline)) void {{ p }}_iq1(uint8_t *__restrict a, const al::panel *__restrict xp,
-                                           const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr)
+                                           const {{ p }}_xs *__restrict xs, float *__restrict y, {{ p }}_iq1_s *__restrict scr)
 {
-    bfloat16 *sct = (bfloat16 *)(scr + 4096), *dg = (bfloat16 *)(scr + 6400);
-    float *yu = (float *)(scr + 5120), *zy = (float *)(scr + 6144);
-    uint16_t *off = (uint16_t *)(scr + 2048);
+    bfloat16 *sct = scr->sct, *dg = scr->dg;
+    float *yu = scr->yu, *zy = scr->zy;
+    uint16_t *off = scr->ge->off;
     // (the table's addresses through a volatile word: constants at the call would specialize _iq1_w, and the gathers'
     // memory operands need pointers; every lane at the first copy, the second D further: _iq1_off)
     {{ table_bases(0) | indent(4) }}
@@ -356,29 +360,29 @@ __attribute__((noinline)) void {{ p }}_iq1(uint8_t *__restrict a, const al::pane
         for (int q = 0; q < 2; q++) {
             if constexpr (F == 0) {
 {% if slots == 8 %}
-                {{ p }}_iq1_pmx(un + {{ MK1 }} + 1024 * q, al::step<16>(al::step<32>(xp, u), q), (bfloat16 *)scr);
+                {{ p }}_iq1_pmx(un + {{ MK1 }} + 1024 * q, al::step<16>(al::step<32>(xp, u), q), scr->c);
 {% else %}
-                {{ p }}_iq1_pm(un + {{ MK1 }} + 1024 * q, scr);
+                {{ p }}_iq1_pm(un + {{ MK1 }} + 1024 * q, scr->w);
 {% endif %}
             } else {
                 const uint32_t *pm = (const uint32_t *)(un + 1024) + 64 * q;  // (the half's planes: [bit 4][m 16])
                 {{ p }}_iq1_off<H>(un + 512 * q, pm, off);
-                {{ p }}_iq1_g<F>(off, pm + 16, tab_ab, tab_cd, (uint8_t *)off);
+                {{ p }}_iq1_g<F>(off, pm + 16, tab_ab, tab_cd, scr->ge->e);
 {% if slots == 8 %}
-                {{ p }}_iq1_px((const uint8_t *)off, al::step<16>(al::step<32>(xp, u), q), (bfloat16 *)scr);
+                {{ p }}_iq1_px(scr->ge->e, al::step<16>(al::step<32>(xp, u), q), scr->c);
 {% else %}
-                {{ p }}_iq1_p<F>((const uint8_t *)off, scr);
+                {{ p }}_iq1_p<F>(scr->ge->e, scr->w);
 {% endif %}
             }
 {% if slots != 8 %}
-            {{ p }}_iq1_x<F>(al::step<16>(al::step<32>(xp, u), q), scr, (bfloat16 *)scr);
+            {{ p }}_iq1_x<F>(al::step<16>(al::step<32>(xp, u), q), scr->w, scr->c);
 {% endif %}
             const float *yq = F == 0 && q == 0 ? yu : zy;  // (IQ1_S: the deltas' term with the first half)
 {% if slots == 8 %}
             // (c (n, g) at 256 n + 64 g, its scales at 128 g + 64 q + 8 n)
-            {{ p }}_k23scg<4, 8, 256, 64, 8, 128>((const bfloat16 *)scr, sct + 64 * q, yq, F == 0 && q == 0 ? 64 : 0, dg, y);
+            {{ p }}_k23scg<4, 8, 256, 64, 8, 128>(scr->c, sct + 64 * q, yq, F == 0 && q == 0 ? 64 : 0, dg, y);
 {% else %}
-            {{ p }}_iq1_sc((const bfloat16 *)scr, sct + 64 * q, yq, F == 0 && q == 0 ? 32 : 0, dg, y);
+            {{ p }}_iq1_sc(scr->c, sct + 64 * q, yq, F == 0 && q == 0 ? 32 : 0, dg, y);
 {% endif %}
         }
     }
@@ -386,9 +390,10 @@ __attribute__((noinline)) void {{ p }}_iq1(uint8_t *__restrict a, const al::pane
 {% for f in ("IQ1_S", "IQ1_M") %}
 
 // ({{ f }}) the dispatcher's entry
+using {{ p }}_{{ f | lower | replace("_", "") }}_s = {{ p }}_iq1_s;
 template <int H>
 __attribute__((noinline)) void {{ p }}_{{ f | lower | replace("_", "") }}(uint8_t *__restrict a, const al::panel *__restrict xp,
-                                           const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr)
+                                           const {{ p }}_xs *__restrict xs, float *__restrict y, {{ p }}_iq1_s *__restrict scr)
 {
     {{ p }}_iq1<{{ loop.index0 }}, H>(a, xp, xs, y, scr);
 }

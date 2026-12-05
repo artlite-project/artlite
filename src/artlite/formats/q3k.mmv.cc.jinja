@@ -161,16 +161,21 @@ __attribute__((noinline)) void {{ p }}_q3k_mm8(const al::panel *__restrict xp, c
 }
 
 {% endif %}
+// The dispatcher's scratch: the header's words realigned hw (``_k23al``), the tables sct, the offsets' sums yu, d dg,
+// the sums c, the masks mt (``_q3k_mm``)
+{{ region_struct(p ~ "_q3k_s", {"hw": 0, "sct": 1152, "yu": 2176, "dg": 2688, "c": 2752, "mt": 6912, "size": 7424},
+                 sct="bfloat16", yu="float", dg="bfloat16", c="bfloat16", mt="int8_t") }}
+
 // super-blocks 2 H, 2 H + 1 of a Q3_K tile: y[g][32] (rows 8 g ..) += their rows against xp (their 64 panels){{ "; ys:
 // the second super-block's rows at y + ys (row groups)" if rg else "" }}
 template <int H>
 __attribute__((noinline)) void {{ p }}_q3k(uint8_t *__restrict a, const al::panel *__restrict xp,
-                                           const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr{{ ", int ys" if rg else "" }})
+                                           const {{ p }}_xs *__restrict xs, float *__restrict y, {{ p }}_q3k_s *__restrict scr{{ ", int ys" if rg else "" }})
 {
-    uint8_t *hw = scr;
-    bfloat16 *sct = (bfloat16 *)(scr + 1152), *dg = (bfloat16 *)(scr + 2688), *c = (bfloat16 *)(scr + 2752);
-    float *yu = (float *)(scr + 2176);
-    int8_t *mt = (int8_t *)(scr + 6912);  // (the masks)
+    uint8_t *hw = scr->hw;
+    bfloat16 *sct = scr->sct, *dg = scr->dg, *c = scr->c;
+    float *yu = scr->yu;
+    int8_t *mt = scr->mt;
     {{ p }}_k23al(a + {{ 4 * R3 * 4 }} * H, hw, 4, {{ 4 * R3 }});  // (the low nibbles of the two)
     {{ p }}_k23al(a + {{ 4 * R3 * 8 }} + {{ 4 * R3 * 2 }} * H, hw + 512, 5, {{ 4 * R3 }});  // (their crumbs, .., their d)
     AIE_LOOP_NO_UNROLL

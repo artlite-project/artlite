@@ -152,21 +152,24 @@ __attribute__((noinline)) void {{ p }}_q5k_mm(const al::panel *__restrict xp, co
     }
 }
 
+// Q5_K's scratch: the codes of a super-block w (4 KB, ``_q5k_tr``) | tab [g][hl][i][r] | c [i][g][{{ L }}]
+{{ region_struct(p ~ "_q5k_s", {"w": 0, "tab": 4096, "c": 4608, "size": 4608 + 32 * L}, tab="bfloat16", c="bfloat16") }}
+
 template <int HI>
 __attribute__((noinline)) void {{ p }}_q5k(uint8_t *__restrict a, const al::panel *__restrict xp,
-                                           const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr{{ ", int ys" if rg else "" }})
+                                           const {{ p }}_xs *__restrict xs, float *__restrict y, {{ p }}_q5k_s *__restrict scr{{ ", int ys" if rg else "" }})
 {
-    bfloat16 *__restrict tab = (bfloat16 *)(scr + 4096);  // [g][hl][i][r]
-    bfloat16 *__restrict c = (bfloat16 *)(scr + 4608);  // [i][g][32]
+    bfloat16 *__restrict tab = scr->tab;
+    bfloat16 *__restrict c = scr->c;
     AIE_LOOP_NO_UNROLL
     for (int u = 0; u < 2; u++) {
         const int sb = 2 * HI + u;
 {% if rg %}
         float *__restrict yu = y + u * ys;  // (row groups: each super-block's rows are separate output rows)
 {% endif %}
-        {{ p }}_q5k_tr(a + {{ q5_codes }} + {{ 5 * 32 * R5 }} * sb, scr);
+        {{ p }}_q5k_tr(a + {{ q5_codes }} + {{ 5 * 32 * R5 }} * sb, scr->w);
         {{ p }}_q5k_tab(a, xs + HI, tab, {{ "yu" if rg else "y" }}, sb);
-        {{ p }}_q5k_mm(al::step<32>(xp, u), xs + HI, scr, c, u);
+        {{ p }}_q5k_mm(al::step<32>(xp, u), xs + HI, scr->w, c, u);
         {{ p }}_sc(c, tab, {{ "yu" if rg else "y" }}, 128, 8, {{ 2 * L }});
     }
 }

@@ -1,6 +1,10 @@
 {% from "artlite/formats/common.macros.cc.jinja" import store_chain with context %}
 // ---- The codes of a word-major Q4_K-shaped tile (Q4_K, P4_128: mmv/Q4_K, mmv/P4_128): [sb][i 8][s 4][row 16][4 B], a row's
 // word (s, i) its 8 consecutive k; per sub-block their sums against the x panels, centered at 8
+
+// The scratch of a Q4_K-shaped tile's kernels (from 1 KB on): the tables tab [sb'][g][hl][i][r] (bf16 hi, lo of the
+// sub-blocks' scales) and the sums c [sb'][i][g][{{ L }}]
+{{ region_struct(p ~ "_q4k_s", {"free": 0, "tab": 1024, "c": 2048, "size": 2048 + 64 * L}, tab="bfloat16", c="bfloat16") }}
 {% if slots == 8 %}
 // Pass 2: c_g,sb,i = bf16(C) -> c [sb][i][g][64]; C = -8 XS_i + sum_s X(sb, i, s) W_g(sb, s, i) (the unsigned codes,
 // centered; XS: the sums' hi and lo panels)

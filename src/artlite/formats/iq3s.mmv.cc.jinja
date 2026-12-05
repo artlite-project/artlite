@@ -4,8 +4,11 @@
 // sign records [i][l 4] of 24 B (8 B per row group's panel; at 20 a slot of C: the rows' scale bytes, then d)]. Core H:
 // super-blocks 2 H, 2 H + 1; per super-block u: the 9th bits as bytes (_iq3s_hb), the weight panels (_iq3s_w), the
 // scales (_iq3s_ss), the MMUL and y += hilo(sum_i c_i (1 + 2 sc_i)) d (mmv/iq3c).
-// Scratch: w / c [i 8][l 4][g 3][64 B] (0 .. 6144) | hb [panel 96][16] (6144; then C's slots st (6144 .. 6272) and sct
-// [i][g 4][r 8] bf16 (6272)) | the table's addresses (8000 .. 8008)
+// Scratch: w / c [i 8][l 4][g 3][64 B] | hb [panel 96][16], then in its place cs: C's slots st [32] (as bf16: d, the
+// rows' d past the R scale slots) and sct [i][g 4][r 8] bf16 | the table's addresses ta
+{{ region_struct(p ~ "_iq3s_cs", {"st": 0, "d": 0, "sct": 128, "size": 1856}, st="int32_t", d="bfloat16", sct="bfloat16") }}
+{{ region_struct(p ~ "_iq3s_s", {"w": 0, "c": 0, "hb": 6144, "cs": 6144, "ta": 8000, "size": 8064}, c="bfloat16",
+                 cs=p ~ "_iq3s_cs", ta="int32_t") }}
 
 // The panels' 9th index bits (A's masks at 48 n + 40: [g0 | g1 | g2 | 0] 16 bits each) -> hb [panel][16]: 0 or 128 per
 // index, panels in A's order (per 4 records 12 panels, their masks as 3 x 64 bits)
@@ -84,11 +87,11 @@ __attribute__((noinline)) void {{ p }}_iq3s_ss(const uint8_t *__restrict b, int3
 // super-blocks 2 H, 2 H + 1 of an IQ3_S tile: y[g][32] (rows 8 g ..) += their rows against xp (their 64 panels)
 template <int H>
 __attribute__((noinline)) void {{ p }}_iq3s(uint8_t *__restrict a, const al::panel *__restrict xp,
-                                            const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr)
+                                            const {{ p }}_xs *__restrict xs, float *__restrict y, {{ p }}_iq3s_s *__restrict scr)
 {
-    uint8_t *hb = scr + 6144;
-    int32_t *st = (int32_t *)(scr + 6144);
-    bfloat16 *sct = (bfloat16 *)(scr + 6272);
+    uint8_t *hb = scr->hb;
+    int32_t *st = scr->cs->st;
+    bfloat16 *sct = scr->cs->sct;
     // (the table copies' addresses through a volatile word: constants at the call would specialize _iq3s_w, and the
     // gathers' memory operands need pointers)
     {{ table_bases() | indent(4) }}
@@ -96,9 +99,9 @@ __attribute__((noinline)) void {{ p }}_iq3s(uint8_t *__restrict a, const al::pan
     for (int u = 0; u < 2; u++) {
         uint8_t *un = a + {{ UNIT }} * (2 * H + u);
         {{ p }}_iq3s_hb(un, hb);
-        {{ p }}_iq3s_w(un, hb, un + 1536, tab_ab, tab_cd, scr);
+        {{ p }}_iq3s_w(un, hb, un + 1536, tab_ab, tab_cd, scr->w);
         {{ p }}_iq3s_ss(un + 1536, st, sct);
-        {{ p }}_iq3_x(al::step<32>(xp, u), scr, (bfloat16 *)scr);
-        {{ p }}_iq3_sc((const bfloat16 *)scr, sct, (const bfloat16 *)(st + {{ R3S }}), y);
+        {{ p }}_iq3_x(al::step<32>(xp, u), scr->w, scr->c);
+        {{ p }}_iq3_sc(scr->c, sct, scr->cs->d + {{ 2 * R3S }}, y);
     }
 }

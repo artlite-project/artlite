@@ -53,15 +53,17 @@ __attribute__((noinline)) void {{ p }}_q41_off(const uint8_t *__restrict a, cons
 
 {% endif %}
 // super-blocks 2 H, 2 H + 1 of a Q4_1 tile (d (q - 8) as Q4_0's, then the offsets)
+using {{ p }}_q41_s = {{ p }}_q4s_s;
+
 template <int H>
 __attribute__((noinline)) void {{ p }}_q41(uint8_t *__restrict a, const al::panel *__restrict xp,
-                                           const {{ p }}_xs *__restrict xs, float *__restrict y, uint8_t *__restrict scr)
+                                           const {{ p }}_xs *__restrict xs, float *__restrict y, {{ p }}_q41_s *__restrict scr)
 {
-    bfloat16 *tab = (bfloat16 *)(scr + 4096);
-    bfloat16 *c = (bfloat16 *)(scr + 4608);
-    {{ p }}_q4s_tr(a + {{ 128 * R41 }} + {{ 256 * R41 }} * H, scr, {{ 128 * R41 }});
+    bfloat16 *tab = scr->tab;
+    bfloat16 *c = scr->c;
+    {{ p }}_q4s_tr(a + {{ 128 * R41 }} + {{ 256 * R41 }} * H, scr->w, {{ 128 * R41 }});
     {{ p }}_dtab<2, 2>((const bfloat16 *)a + 16 * H, tab);
-    {{ p }}_q40_mm<2, 1024>(xp, xs + H, scr, c);
+    {{ p }}_q40_mm<2, 1024>(xp, xs + H, scr->w, c);
     AIE_LOOP_NO_UNROLL
     for (int u = 0; u < 2; u++)
         {{ p }}_sc1<2>(c + {{ 16 * L }} * u, tab + 128 * u, y);

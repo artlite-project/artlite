@@ -595,7 +595,7 @@ void mmvh_cmd(uint8_t *__restrict a, int32_t *__restrict cmd)
     cmd[0] = al::word(a) - 0x30000;
 }}
 
-void mmvh_tile0(uint8_t *__restrict a, const mmvh_x *__restrict x, uint8_t *__restrict scr, float *__restrict y)
+void mmvh_tile0(uint8_t *__restrict a, const mmvh_x *__restrict x, mmvh_gs *__restrict scr, float *__restrict y)
 {{
     al::zero<{yn}, 32>(y);
     {"event0();" if self.win else ""}
@@ -603,7 +603,7 @@ void mmvh_tile0(uint8_t *__restrict a, const mmvh_x *__restrict x, uint8_t *__re
     {"event1();" if self.win else ""}
 }}
 
-void mmvh_tile1(const int32_t *__restrict cmd, const mmvh_x *__restrict x, uint8_t *__restrict scr,
+void mmvh_tile1(const int32_t *__restrict cmd, const mmvh_x *__restrict x, mmvh_gs *__restrict scr,
                 float *__restrict y)
 {{
     al::zero<{yn}, 32>(y);
