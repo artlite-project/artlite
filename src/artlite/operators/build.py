@@ -14,7 +14,10 @@ An artifact a later build takes for cached is never a partial one:
   name and renamed whole once the tool succeeded;
 - aiecc writes its outputs and its project directory in place: ``IN_PROGRESS`` exists in the directory from before it
   runs until it and its checks succeeded, and a directory that has it is built again (a build that failed, or one
-  killed, leaves it).
+  killed, leaves it);
+- a crash or a power loss can leave a file that was not synced empty under its final name: a renamed file reaches the
+  disk before its rename, the build directory's own files (not the project directory's) before the marker's removal
+  (``portable.flush_files``).
 """
 
 import contextlib
@@ -26,7 +29,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
-from .. import cache, profiling, settings
+from .. import cache, portable, profiling, settings
 from . import checks, toolchain
 from .toolchain import AIE_TARGET, CORE_LLC_FLAGS, INCLUDE_DIR, OPERATORS_H
 
@@ -148,6 +151,7 @@ def compile_pch(*, clang_cmd: list[str]) -> str:
             tmp = os.path.join(pch_dir, f"{pch_hash}.tmp.pch")
             try:
                 toolchain.run([*pch_cmd, *PCH_FLAGS, "-x", "c++-header", OPERATORS_H, "-o", tmp])
+                portable.flush_files(tmp)
                 os.replace(tmp, pch_path)
             finally:
                 if os.path.exists(tmp):
@@ -189,7 +193,9 @@ def compile_kernel(
         toolchain.run([*clang_cmd, "-fstack-usage", *PCH_FLAGS, "-include-pch", operators_pch_path, "-c", src_path,
                        "-o", stem + ".o"])
         if os.path.exists(stem + ".su"):
+            portable.flush_files(stem + ".su")
             os.replace(stem + ".su", os.path.join(work_dir, "kernel.su"))
+        portable.flush_files(stem + ".o")
         os.replace(stem + ".o", obj_path)
     finally:
         for ext in (".o", ".su"):
@@ -212,11 +218,13 @@ def _kernel_and_checks(spec: BuildSpec, *, work_dir: str, pch_path: str, ignore_
 
 @contextlib.contextmanager
 def _in_progress(work_dir: str) -> Iterator[None]:
-    """``IN_PROGRESS`` in ``work_dir`` while the body runs; removed only when it succeeds."""
-    with open(os.path.join(work_dir, IN_PROGRESS), "w"):
+    """``IN_PROGRESS`` in ``work_dir`` while the body runs; removed only when it succeeds, its files on the disk."""
+    marker = os.path.join(work_dir, IN_PROGRESS)
+    with open(marker, "w"):
         pass
     yield
-    os.remove(os.path.join(work_dir, IN_PROGRESS))
+    portable.flush_files(*(e.path for e in os.scandir(work_dir) if e.is_file(follow_symlinks=False) and e.path != marker))
+    os.remove(marker)
 
 
 def _drop_copies(spec: BuildSpec, work_dir: str) -> None:

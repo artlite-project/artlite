@@ -72,7 +72,7 @@ from typing import Any
 
 import pytest
 
-from artlite import cache, parallel_compile
+from artlite import cache, parallel_compile, portable
 from artlite.elf_parser import SHF_EXECINSTR, read_object
 from artlite.measure_ii import call_cycles, count_slots, measure
 from artlite.measure_ii.demangle import demangle, demangle_short
@@ -243,6 +243,7 @@ def measured(source: str, clang_cmd: list[str]) -> dict:
         tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
         with open(tmp, "w") as f:
             json.dump(out, f)
+        portable.flush_files(tmp)
         os.replace(tmp, path)
     return out
 
@@ -268,6 +269,7 @@ def core_bytes(work_dir: str) -> dict[tuple[int, int, int], int]:
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w") as f:
         json.dump([[list(k), v] for k, v in out.items()], f)
+    portable.flush_files(tmp)
     os.replace(tmp, path)
     return out
 

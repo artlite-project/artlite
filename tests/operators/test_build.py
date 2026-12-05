@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from artlite import cache
+from artlite import cache, portable
 from artlite.operators import build, toolchain
 from artlite.operators.build import IN_PROGRESS, BuildKind, BuildSpec
 
@@ -219,6 +219,26 @@ def test_killed_aiecc_is_built_again(tools: FakeTools) -> None:
     assert not os.path.exists(os.path.join(work, IN_PROGRESS))
     build.build(RTC)
     assert tools.aiecc_runs == 2
+
+
+def test_published_files_reach_the_disk_first(tools: FakeTools, tmp_path: object,
+                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    """What a rename or the in-progress mark's removal publishes is flushed before (a crash can leave an unsynced file
+    empty under its name): the precompiled header and the object under their temporary names, the build directory's
+    files while the mark is there."""
+    probe = tmp_path / "probe"
+    probe.write_text("x")
+    portable.flush_files(str(probe))
+    flushed: list[tuple[str, bool]] = []
+
+    def flush(*paths: str) -> None:
+        flushed.extend((os.path.basename(p), os.path.exists(os.path.join(os.path.dirname(p), IN_PROGRESS))) for p in paths)
+
+    monkeypatch.setattr(portable, "flush_files", flush)
+    build.build(RTC)
+    names = [n for n, _ in flushed]
+    assert names[0].endswith(".tmp.pch") and names.index("kernel.tmp.o") < names.index("kernel.o"), names
+    assert {"main.pdi", "insts.bin", "kernel.o", "design.mlir"} <= {n for n, mark in flushed if mark}, flushed
 
 
 def test_killed_pch_is_built_again(tools: FakeTools, tmp_path: object) -> None:

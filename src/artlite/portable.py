@@ -1,6 +1,6 @@
-"""The operating system's part of the Python side (Linux, Windows): executable names, file locks, process groups, a
-thread's CPU, the memory the process holds and the system has left, a pipe's buffer, the time since the system
-started, how the NPU wakes.
+"""The operating system's part of the Python side (Linux, Windows): executable names, file locks, files' data on the
+disk, process groups, a thread's CPU, the memory the process holds and the system has left, a pipe's buffer, the time
+since the system started, how the NPU wakes.
 (A file mapping's page hints are the native module's: ``_native.page_hint``.)"""
 
 import contextlib
@@ -80,6 +80,18 @@ def file_lock(path: str, *, wait: bool = True) -> Iterator[bool]:
                     return
             finally:
                 _unlock(fd)
+        finally:
+            os.close(fd)
+
+
+def flush_files(*paths: str) -> None:
+    """The data of the files ``paths`` on the disk (fsync), before a rename or a marker publishes them: after a crash or
+    a power loss an unsynced file can be empty under its final name (XFS; ext4 unless it replaced a file). (Opened
+    for writing: Windows flushes only a writable handle.)"""
+    for path in paths:
+        fd = os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0))
+        try:
+            os.fsync(fd)
         finally:
             os.close(fd)
 
