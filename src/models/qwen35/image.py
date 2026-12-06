@@ -420,6 +420,8 @@ class QwenImage(HcImage, RotatedImage, MoeImage, TileImage):
         if hc:
             if layer == self.layers[0]:  # (the step's first combine: its gamma)
                 self.hc_combine(layer, "i")
+            if cfg.engram is not None and cfg.engram.layer == layer:  # (the Engram before the layer's mixer)
+                self.hc_engram(layer)
             self.hc_mixer(layer, "a")
         if cfg.attention[layer] if attention is None else attention:
             hd = cfg.head_dim

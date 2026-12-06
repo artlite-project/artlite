@@ -66,3 +66,4 @@ class Step(AttnStep):
     chains: list[ChainBD] = dataclasses.field(default_factory=list)
     chain_table: tuple[np.ndarray, np.ndarray] | None = None  # (``chains`` as an array, the transaction's lines they patch)
     chained: tuple | None = None  # (per chain the sequence, slots and half ``chains`` are patched for: ``patch_chains``)
+    ring: np.ndarray | None = None  # (the Engram's history transfers: ``decode.hc.HcTransfers.engram``)

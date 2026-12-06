@@ -51,6 +51,11 @@ from .protocol import (
     M_CSET,
     M_FLAGS,
     M_HCOMB,
+    M_HE,
+    M_HNA,
+    M_HNC,
+    M_HNI,
+    M_HS,
     M_NMIX,
     M_NQ,
     M_NR,
@@ -63,6 +68,8 @@ from .protocol import (
 )
 
 MIXERS = {"a": "attn", "f": "ffn"}  # (a layer's mixers: before its attention / GDN block, before its FFN)
+EKV_COL = 8192  # (EKV's bytes per column: the keys, the value, room for the value object's payload)
+RING_ROWS = 6  # (the Engram's history rows per stream and position class: 3 and their mirrors, ``HcTransfers``)
 DIMS_STREAMS = (XB // 8, 2, XB // 8, 2 * XPAY // 4)  # (shim BD dims of a column's hc state objects in HCX: 2 XPAY apart)
 
 
@@ -123,6 +130,30 @@ class HcImage:
         self._add(layer, f"hcu_{m}", [(f"s{s}", (up,), group_rows(up_rows(hc, H, s), R, Gu)) for s in range(hc)],
                   cfg.hc_rank, G=Gu)
 
+    def hc_engram(self, layer: int) -> None:
+        """The Engram's regions at its layer, before its attention mixer's: "ekv" (the key and value projections of the
+        gathered rows, ``engram_rows``) and the data region "hce" (its A objects, ``engram_objects``)."""
+        p, H, hc = f"blk.{layer}.ple_", self.cfg.hidden_size, self.cfg.hc
+        K = self.gguf.tensor_info[p + "key.weight"][0][0]
+        key = np.concatenate([up_rows(hc, H, s) for s in range(hc)], 1)
+        self._add(layer, "ekv", [("key", (p + "key.weight",), key), ("value", (p + "value.weight",), column_rows(H))], K)
+        self._add_data(layer, "hce", hc * self.tile_bytes)
+
+    def engram_objects(self, layer: int) -> np.ndarray:
+        """(COLS, hc, tile_bytes) uint8: the Engram's A object per column and stream t, fp32 [tap][H / 8] (the conv's
+        taps of the column's channels of stream t), then the conv norm's gamma of them and the attention mixer's (the
+        combine's: ``gamma_objects``)."""
+        p, H, hc = f"blk.{layer}.ple_", self.cfg.hidden_size, self.cfg.hc
+        h8 = H // COLS
+        w = lambda name: np.asarray(self.gguf.tensor(name).dequantize(), np.float32)
+        taps = w(p + "conv1d.weight").reshape(hc, COLS, h8, -1).transpose(1, 0, 3, 2)  # (COLS, hc, tap, h8)
+        gc = w(p + "norm_conv.weight").reshape(hc, COLS, 1, h8).transpose(1, 0, 2, 3)
+        ga = w(hc_name(layer, "a") + "_norm.weight").reshape(hc, COLS, 1, h8).transpose(1, 0, 2, 3)
+        v = np.concatenate([taps, gc, ga], 2).reshape(COLS, hc, -1)
+        out = np.zeros((COLS, hc, self.tile_bytes), np.uint8)
+        out[..., :v.shape[2] * 4] = np.ascontiguousarray(v).view(np.uint8)
+        return out
+
     def hc_combine(self, layer: int, m: str) -> None:
         """The data region "hcc_<m>" of the combine after mixer m's block (``gamma_objects``: the next mixer's gamma,
         ``hc_next``)."""
@@ -140,11 +171,21 @@ class HcImage:
         return hc_name(self.layers[i + 1], "a") if i + 1 < len(self.layers) else hc_name(-1, "h")
 
     def hc_objects(self, layer: int, name: str) -> np.ndarray | None:
-        """A data region's objects (COLS, n, tile_bytes) if it is an HC one ("hcc_<m>"), else None."""
+        """A data region's objects (COLS, n, tile_bytes) if it is an HC one ("hcc_<m>", "hce"), else None. The combine
+        before the Engram's (its attention mixer next) multiplies x by the Engram's query and key norm weights instead
+        (``heps``' dots)."""
+        if name == "hce":
+            return self.engram_objects(layer)
         if not name.startswith("hcc_"):
             return None
-        g = np.asarray(self.gguf.tensor(self.hc_next(layer, name[4:]) + "_norm.weight").dequantize(), np.float32)
-        return gamma_objects(g.reshape(-1), self.cfg.hc, self.tile_bytes)[:, None]
+        nxt = self.hc_next(layer, name[4:])
+        e = self.cfg.engram
+        w = lambda n: np.asarray(self.gguf.tensor(n).dequantize(), np.float32).reshape(-1)
+        if e is not None and e.layer in self.layers and nxt == hc_name(e.layer, "a"):
+            g = w(f"blk.{e.layer}.ple_norm_query.weight") * w(f"blk.{e.layer}.ple_norm_key.weight")
+        else:
+            g = w(nxt + "_norm.weight")
+        return gamma_objects(g, self.cfg.hc, self.tile_bytes)[:, None]
 
 
 class HcTransfers:
@@ -175,7 +216,9 @@ class HcTransfers:
         """The buffers' and metadata objects' offsets in ACT (the overlay's ``_take``)."""
         ov = self.ov
         take = ov._take
-        nc, nm = (1 + 2 * len(ov.layers), 1 + 2 * len(ov.layers)) if self.KEEP else (1, 1)
+        e = ov.cfg.engram
+        self.eng = e.layer if e is not None and e.layer in ov.layers else None  # (the Engram's layer in the slice)
+        nc, nm = (1 + 2 * len(ov.layers) + (self.eng is not None), 1 + 2 * len(ov.layers)) if self.KEEP else (1, 1)
         self.hcx = [take("ACT", 256 + COLS * self.col) + 256 for _ in range(nc + 1 if self.KEEP else 1)]
         self.ps = [take("ACT", 256 + XPAY) + 256 for _ in range(nc)]
         self.inj = [take("ACT", 256 + XPAY) + 256 for _ in range(nm)]
@@ -185,13 +228,29 @@ class HcTransfers:
         self.comb = take("ACT", XB)
         self.comb0 = take("ACT", XB)
         self.nc = self.nm = 0  # (a build's combines and mixers so far: ``begin``)
+        if self.eng is not None:
+            self.row = 4 * self.H // COLS  # (a history row: a column's channels of a stream, fp32)
+            self.rcol = self.hc * 3 * RING_ROWS * self.row  # (RING's bytes per column)
+            self.ekv = take("ACT", 256 + COLS * EKV_COL) + 256
+            self.pse = take("ACT", 256 + XPAY) + 256
+            self.eng_s, self.eng_c, self.eng_c2 = take("ACT", XB), take("ACT", XB), take("ACT", XB)
+            self.ring = take("GOBJ", 256 + COLS * self.rcol) + 256
 
     def load(self) -> None:
         """The buffers zero (ACT is flushed after: the overlay's ``load``)."""
         act = self.ov.dev.view("ACT")
         bufs = [(o, COLS * self.col) for o in self.hcx] + [(o, XPAY) for o in self.ps + self.inj]
+        if self.eng is not None:
+            bufs += [(self.ekv, COLS * EKV_COL), (self.pse, XPAY)]
         for off, n in bufs + [(o, COLS * XPAY) for o in self.lo]:
             act[off - 256:off + n] = 0
+
+    def reset(self) -> None:
+        """A new sequence: the Engram's history zero (flushed)."""
+        if self.eng is not None:
+            dev = self.ov.dev
+            dev.view("GOBJ")[self.ring - 256:self.ring + COLS * self.rcol] = 0
+            dev.flush("GOBJ", self.ring - 256, 256 + COLS * self.rcol)
 
     def begin(self) -> None:
         """A step's build starts (its combines and mixers counted from 0)."""
@@ -200,9 +259,16 @@ class HcTransfers:
     def meta_writes(self, S: int) -> list[tuple[int, np.ndarray]]:
         """The HC phases' metadata objects for S slots: (ACT offset, bytes) each."""
         out = [(off, self.mixer_meta(L, name, S).view(np.uint8)) for (L, name), off in self.meta.items()]
-        for off, k in ((self.comb, 1), (self.comb0, 2)):
+        # (M_HCOMB; X objects through ``hinjc`` from command e (-1: the inject object's), then A objects of X objects
+        # each through ``hcombc`` from stream t: ``protocol``'s M_HNI ..)
+        heads = [(self.comb, 1, 1, -1, 1, self.hc, 0), (self.comb0, 2, 1, -1, 1, self.hc, 0)]
+        if self.eng is not None:  # (the Engram's sums; its combine's halves: per stream its history and its states)
+            h = self.hc // 2
+            heads += [(self.eng_s, 4, 7, 8, 0, 0, 0), (self.eng_c, 3, 2, 0, h, 2, 0), (self.eng_c2, 5, 0, 2, h, 2, h)]
+        for off, k, ni, e, na, nc, t in heads:
             m = np.zeros(META, np.int32)
-            m[M_FLAGS], m[M_NS], m[M_NX], m[M_NT], m[M_HCOMB] = F_MAIN, S, 1 + self.hc, 1, k
+            m[M_FLAGS], m[M_NS], m[M_NX], m[M_NT], m[M_HCOMB] = F_MAIN, S, ni + na * nc, na, k
+            m[M_HNI], m[M_HE], m[M_HNA], m[M_HNC], m[M_HS] = ni, e, na, nc, t
             out.append((off, m.view(np.uint8)))
         return out
 
@@ -305,3 +371,63 @@ class HcTransfers:
             self._x(seq, c, hcx + c * self.col + XPAY - 256, self.hc * XB, DIMS_STREAMS)
         for c in range(COLS):
             ov._values_to(seq, c, to, e0=h8 * c, n=h8, S=S)
+
+    def engram(self, seq: Sequence, S: int) -> np.ndarray:
+        """The Engram after the combine before its layer's attention mixer (one slot): "ekv" (the step's gathered rows
+        by the key and value projections, fp32 into EKV: [column][key 0 .. hc - 1 | value] x H / 8), its sums (the
+        combine's partial sums of x^2, the keys, the value, x gamma (the query's and the key's norm weights folded) ->
+        PSE: per column lanes b the dot of key b with x_b gamma, 4 + b the keys' sums of squares, 8 the value's, 9 + b
+        the streams' totals) and its combine (the gates from PSE, the value; per stream its history (``patch``) and
+        x_t under its A object: the normed row out twice into the history, x' and x' gamma' out; the partial sums last).
+        The combine is two phases of half the streams each: the other cores skip a phase's X objects before its A
+        objects, so the main core, which takes an A object per stream between them, gets at most two (``protocol``'s
+        M_HCOMB). Returns the history transfers' (BD word index, column, stream, kind: 0 the fill, 1 and 2 the row and its
+        mirror) for ``patch``."""
+        assert S == 1, "the Engram: steps of one slot"
+        ov = self.ov
+        dev, L, n = ov.dev, self.eng, len(self.hcx)
+        ov._phase(seq, (L, "ekv"), S, None)
+        for c in range(COLS):
+            seq.drain("C", c, dev.address("ACT", self.ekv + EKV_COL * c), S * 4 * (self.hc + 1) * self.H // COLS)
+        seq.sync()
+        hcx, ps = self.hcx[self.nc % n], self.ps[(self.nc - 1) % len(self.ps)]
+        for c in range(COLS):
+            e = self.ekv + EKV_COL * c
+            for off in (self.eng_s, ps - 256, e - 256, e + self.hc * self.row - 256):
+                self._x(seq, c, off, XB)
+        for c in range(COLS):
+            self._x(seq, c, hcx + c * self.col + XPAY - 256, self.hc * XB, DIMS_STREAMS)
+        for c in range(COLS):
+            seq.drain("C", c, dev.address("ACT", self.pse + 512 * c), 512)
+        seq.sync()
+        src, dst, psn = hcx, self.hcx[(self.nc + 1) % n], self.ps[self.nc % len(self.ps)]
+        self.nc += 1
+        for c in range(COLS):
+            for off in (self.eng_c, self.pse - 256, self.ekv + EKV_COL * c + self.hc * self.row - 256):
+                self._x(seq, c, off, XB)
+        ring = dev.address("GOBJ", self.ring)
+        out = []
+        for t in range(self.hc):  # (in rounds: a stream's drains before the next one's fills; the second half's phase)
+            for c in range(COLS):
+                if t == self.hc // 2:
+                    self._x(seq, c, self.eng_c2, XB)
+                out.append((seq.fill("X", c, ring, XB), c, t, 0))
+                self._x(seq, c, src + c * self.col + 2 * XPAY * t - 256, XB)
+            for c in range(COLS):
+                out += [(seq.drain("C", c, ring, self.row)[0], c, t, k) for k in (1, 2)]
+                seq.drain("C", c, dev.address("ACT", dst + c * self.col + 2 * XPAY * t), 2 * XPAY)
+        for c in range(COLS):
+            seq.drain("C", c, dev.address("ACT", psn + 512 * c), 512)
+        return np.array(out, np.int64)
+
+    def patch(self, words: np.ndarray, bds: np.ndarray, p: int) -> np.ndarray:
+        """The history transfers ``bds`` (``engram``) of a step at position p in its transaction's words: per stream
+        and column the class p mod 3's rows of positions p - 9, p - 6, p - 3 (rows q, q + 1, q + 2 of its 6, q = p / 3
+        mod 3, a row the mirror of the one 3 before it) in, the position's normed row out into rows q and q + 3.
+        Returns the words' byte offsets (to flush)."""
+        at, c, t, kind = bds.T
+        q = p // 3 % 3
+        base = self.ov.dev.address("GOBJ", self.ring) + c * self.rcol + (t * 3 + p % 3) * RING_ROWS * self.row
+        addr = base + np.select([kind == 0, kind == 1], [q * self.row - 256, q * self.row], (q + 3) * self.row)
+        self.ov._bd_words(words, at, addr, np.where(kind == 0, XB, self.row))
+        return np.concatenate([4 * at, 4 * at + 8])

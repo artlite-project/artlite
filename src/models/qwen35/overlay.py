@@ -68,6 +68,7 @@ from artlite.decode.design import PG_ONE_CHANNEL, rows_bytes
 from artlite.decode.hc import HcTransfers
 from artlite.decode.model import CacheRows, ModelOverlay, Snapshot, StepKey, host_bytes, paged_formats
 from artlite.decode.protocol import (
+    B_F32,
     F_EMITR,
     F_GU,
     F_MSG,
@@ -112,7 +113,7 @@ FLAGS = {"eh": F_RESID | F_EMITR,  # (a drafter's first phase: ``draft``)
 # (hyper-connections, ``decode.hc``: the blocks' inputs are their mixers' outputs, their outputs stay in res for the
 # combine)
 FLAGS_HC = {"gdn_in": F_MSG, "attn_in": 0, "gdn_out": F_RESID, "attn_out": F_RESID, "lm": 0, "moe_in": 0,
-            "sdown": F_RESID | F_WS}
+            "sdown": F_RESID | F_WS, "ekv": 0}
 MOE_MAX_K = 2048  # (an MoE model's K groups at most: ``image.payload``)
 KV_PAD = 4096 - 256  # positions past the caches (the last layer's): the prefill's sub-chunk slices
 
@@ -285,7 +286,8 @@ class QwenOverlay(ParoSteps, ModelOverlay):
     def _groups(self, L: int, name: str, S: int) -> list[mp.Group]:
         if self.paro:
             return self.paro_groups(L, name, S)
-        out = mp.groups(self.image.region(L, name), self.flags[name], S, block_flags=MOE_BLOCKS if name == "moe_in" else None,
+        bf = MOE_BLOCKS if name == "moe_in" else {"key": B_F32, "value": B_F32} if name == "ekv" else None
+        out = mp.groups(self.image.region(L, name), self.flags[name], S, block_flags=bf,
                         f32_ab=name == "gdn_in" and self.g8, slots=self.SLOTS)
         if self.op.packed and self.SLOTS >= 8:  # (the input's slots per k block, the host's per phase)
             for g in out:
@@ -320,7 +322,8 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             out = [(self.layers[0], "hcc_i")]
             for L in self.layers:
                 blk = ("attn_in", "attn_out") if cfg.attention[L] else ("gdn_in", "gdn_out")
-                out += [(L, n) for n in ("hcd_a", "hcu_a", *blk, "hcc_a", "hcd_f", "hcu_f", "moe_in", "sdown", "hcc_f")]
+                eng = ("ekv", "hce") if cfg.engram is not None and cfg.engram.layer == L else ()  # (the Engram's)
+                out += [(L, n) for n in (*eng, "hcd_a", "hcu_a", *blk, "hcc_a", "hcd_f", "hcu_f", "moe_in", "sdown", "hcc_f")]
             return [*out, (-1, "hcd_h"), (-1, "hcu_h"), (-1, "lm")]
         ffn = ("moe_in", "sdown") if self.moe else ("gate_up", "down")
         out = [(L, name) for L in self.layers for name in
@@ -341,7 +344,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             self.rot_sink = take("ACT", 2 * self.SLOTS * QwenImage.down_slice(self.cfg))
         for L, name in self._phases():  # (the GDN step's outputs' x (gdn_out's, PARO's rot_g): the GDN pads' sink past
             # it; several sequences: the x that the attention's passes and the GDN chains write staged)
-            if name[:4] in ("hcd_", "hcu_", "hcc_"):  # (HC: ``HcTransfers``' objects)
+            if name[:4] in ("hcd_", "hcu_", "hcc_") or name == "hce":  # (HC: ``HcTransfers``' objects)
                 continue
             sink = 2 * self.SLOTS if name == ("rot_g" if self.paro else "gdn_out") else 0
             staged = (self.sequences > 1 or self.SLOTS == 16) and name in (("rot_o", "rot_g") if self.paro else
@@ -543,6 +546,8 @@ class QwenOverlay(ParoSteps, ModelOverlay):
                     self._load_gdn(L)
                     self._gobj0[L] = gobj[o:o + n].copy()
             dev.flush("GOBJ")
+            if self.hc:
+                self.hc.reset()
             if self.SLOTS == 16 and self.gobj:  # (the other conv objects: the same, ``cursor``)
                 dev.view("GOBJ2")[:] = gobj
                 dev.flush("GOBJ2")
@@ -685,6 +690,8 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         hc.begin()
         hc.combine(seq, S, first=True)
         for L in self.layers:
+            if L == hc.eng:  # (the history transfers, patched per position: ``_set_position``)
+                st.ring = hc.engram(seq, S)
             hc.mixer(seq, L, "a", S, self._input(L))
             if cfg.attention[L]:
                 self.attn_steps.build(seq, st, L, S, next((r for r in runs if r[0] == (L, "attn_out")), None))
@@ -810,6 +817,8 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             return self._set_parts(st, (Part(self.seq, p, st.S),))
         if self.blocks:
             self.gdn_steps.patch_panels(st, p)
+        if st.ring is not None:  # (the Engram's history rows of p, ``HcTransfers.patch``)
+            st.tr.flush_lines(np.unique(self.hc.patch(st.tr.words, st.ring, p) & ~63))
         if self.ash is not None:
             self.attn_steps.set_position(st, p, np.concatenate(attn.rope_cs(self.cfg, rope), 1))
         self._rope_used = (p, p + st.S, rope.tobytes())
@@ -875,7 +884,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
     # ------------------------------------------------------------------
 
     def step(self, x: np.ndarray, position: int | tuple[Part, ...], *, logits: bool = True, commit: bool = True,
-             branch: tuple[int, int] | None = None) -> np.ndarray | None:
+             branch: tuple[int, int] | None = None, engram: np.ndarray | None = None) -> np.ndarray | None:
         """One step of S = len(x) <= SLOTS (4; 8 where ``slots_of``) token slots: x (S, hidden) the first layer's inputs (embeddings) at positions
         position .. position + S - 1 (the positions before are in the caches, the GDN states hold the committed ones and
         the previous step's accepted tokens: ``accept``). ``commit``: the GDN states after the step's tokens are written
@@ -885,9 +894,10 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         at position + parent + 1 .. inside the 8 positions of slot parent's (position % 8 + parent + L <= 7: its attention
         records and GDN block; a tree of two branches: ``_set_branch``); None: a chain. Several sequences' slots:
         ``position`` their parts (``decode.step.Part``: x's rows in the parts' order, each sequence's rows at that
-        sequence's next positions; no state is committed: each sequence's accepted tokens through ``accept(n, seq)``). Returns the
-        slots' logits (S, vocab) bf16 (a view of the NPU's buffer, valid until the next step), or without ``logits``
-        None."""
+        sequence's next positions; no state is committed: each sequence's accepted tokens through ``accept(n, seq)``).
+        ``engram``: (S, heads x dim) the slots' gathered n-gram rows (``artlite.engram.Engram.embed``) of a model with
+        the Engram in the overlay's layers. Returns the slots' logits (S, vocab) bf16 (a view of the NPU's buffer, valid
+        until the next step), or without ``logits`` None."""
         x = np.asarray(x, np.float32)
         x = x.reshape(len(x), -1, self.H) if self.hc else x.reshape(-1, self.H)  # (HC: (S, hc, hidden) streams too)
         S = x.shape[0]
@@ -930,8 +940,11 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             self.gdn_steps.set_words(nrep=cur.nrep, cshift=cur.cshift, commit=commit)
         cur.committed = commit
         self._kept_rows = None
-        if self.hc:  # (the step's input streams: its first combine's, ``decode.hc``)
+        if self.hc:  # (the step's input streams: its first combine's, ``decode.hc``; the Engram's gathered rows)
             self.hc.write_input(x)
+            if self.hc.eng is not None:
+                assert engram is not None and len(engram) == S, "the Engram's rows of the step's tokens"
+                self._write_phase_input((self.hc.eng, "ekv"), np.asarray(engram, np.float32), S)
         else:
             self._write_loadr(x)
         if not self.paro and not self.hc:  # (PARO: rot_in's copies of the residual)

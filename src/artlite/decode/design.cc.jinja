@@ -947,6 +947,154 @@ __attribute__((noinline, minsize)) void {{ p }}_hcomb(float *__restrict xf, cons
     for (int s = 0; s < 4; s++)
         ws->stg.f[32 * s + t] = ss.get(s);
 }
+
+// The Engram (``decode.hc``'s "Engram"; one slot: slot 0's rows) -------------------------------------------------------
+
+// a + x y for 32 fp32 at x and y: hi + lo products (~2^-16)
+[[clang::always_inline]] inline aie::accum<accfloat, 32> {{ p }}_fma32(aie::accum<accfloat, 32> a, aie::vector<float, 32> x,
+                                                                      aie::vector<float, 32> y)
+{
+    aie::vector<bfloat16, 32> xh, xl, yh, yl;
+    al::split2<32>(x, xh, xl);
+    al::split2<32>(y, yh, yl);
+    return aie::mac(aie::mac(aie::mac(a, xh, yh), xh, yl), xl, yh);
+}
+
+// The helper, object i of an Engram sums phase (``hinjc``; x its payload, fp32) -> the staging's slot 0 ([32] fp32, the
+// object ``emit`` sends): 0 the combine before's partial sums ([column][slot 4][32], lanes b < hc the column's sums of
+// x_b^2) -> lanes 9 + b their totals, the rest zero; 1 the keys ([stream][H8]) -> the hold buffer, lanes 4 + b their sums
+// of squares; 2 the value (H8) -> lane 8 its sum of squares; 3 + b stream b's x gamma (states [k block][slot 4][8]: x_b
+// times the query's and the key's norm weights) -> lane b its dot with key b
+__attribute__((noinline, minsize)) void {{ p }}_heps(const float *__restrict x, {{ p }}_mw *__restrict ws, int i)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    float *__restrict o = ws->stg.f;
+    if (i == 0) {
+        aie::vector<float, 16> t = aie::load_v<16>(x);
+        AIE_LOOP_NO_UNROLL
+        for (int c = 1; c < {{ COLS }}; c++)
+            t = aie::add(t, aie::load_v<16>(x + 128 * c));
+        const aie::vector<float, 16> z0 = aie::zeros<float, 16>();
+        aie::store_v(o, aie::shuffle_up_fill(aie::select(z0, t, aie::mask<16>::from_uint32({{ 2 ** hc - 1 }}u)), z0, 9));
+        aie::store_v(o + 16, z0);
+        return;
+    }
+    if (i == 1)
+        {{ p }}_cv(ws->hold.f, x, {{ hc * H8 * 4 // 64 }});
+    AIE_LOOP_NO_UNROLL
+    for (int b = 0; b < (i == 1 ? {{ hc }} : 1); b++) {
+        const float *__restrict u = i == 1 ? x + {{ H8 }} * b : i == 2 ? x : ws->hold.f + {{ H8 }} * (i - 3);
+        aie::accum<accfloat, 32> a = aie::zeros<accfloat, 32>();
+        AIE_LOOP_NO_UNROLL
+        for (int kb = 0; kb < {{ H8 // 8 }}; kb += 4) {
+            const aie::vector<float, 32> k = aie::load_v<32>(u + 8 * kb);
+            a = {{ p }}_fma32(a, k, i < 3 ? k : aie::concat(aie::load_v<8>(x + 32 * kb), aie::load_v<8>(x + 32 * kb + 32),
+                                                             aie::load_v<8>(x + 32 * kb + 64), aie::load_v<8>(x + 32 * kb + 96)));
+        }
+        o[i == 1 ? 4 + b : i == 2 ? 8 : i - 3] = aie::reduce_add(a.template to_vector<float>());
+    }
+}
+
+// (``hengw``) the sigmoid's argument per stream b of slot 0 (ps: the 8 columns' partial sums of ``heps``): sign(s)
+// sqrt(max(|s|, 1e-6)), s = dot_b / (rms(key_b) rms(x_b) sqrt(H)), into w's lanes 16 .. ; the value's sum of squares
+// into w's lane 8
+__attribute__((noinline, minsize)) void {{ p }}_hengs(const float *__restrict ps, float *__restrict w)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    aie::vector<float, 16> t = aie::load_v<16>(ps);
+    AIE_LOOP_NO_UNROLL
+    for (int c = 1; c < {{ COLS }}; c++)
+        t = aie::add(t, aie::load_v<16>(ps + 128 * c));
+    const aie::vector<float, 16> z0 = aie::zeros<float, 16>();
+    const aie::vector<float, 16> kk = aie::shuffle_down_fill(t, z0, 4), xx = aie::shuffle_down_fill(aie::load_v<16>(ps), z0, 9);
+    const aie::vector<float, 16> s = al::mulff<16>(al::mulff<16>(al::mulff<16>(t, al::inv_rms<{{ H }}, {{ hc }}>(kk, {{ eps }}f)),
+                                                                 al::inv_rms<{{ H }}, {{ hc }}>(xx, {{ eps }}f)),
+                                                   aie::broadcast<float, 16>({{ H ** -0.5 }}f));
+    const aie::vector<float, 16> m = aie::sub(z0, al::fmin<16>(al::fnabs<16>(s), al::fconst(-1e-6f)));  // (max(|s|, 1e-6))
+    const aie::vector<float, 16> q = al::mulff<16>(m, al::inv_sqrt_eps<{{ hc }}>(aie::accum<accfloat, 16>(m), 0.0f));
+    aie::store_v(w + 16, aie::select(aie::select(q, aie::sub(z0, q), aie::lt(s, z0)), z0, aie::eq(s, z0)));
+    w[8] = t.get(8);
+}
+
+// (``hengw``) the gates g (w's lanes 16 ..) -> g_b, b_b = g_b / sqrt(g_b^2 mean(value^2) + eps) into w's lanes b, 4 + b
+__attribute__((noinline, minsize)) void {{ p }}_hengb(float *__restrict w)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    const aie::vector<float, 16> g = aie::load_v<16>(w + 16);
+    const aie::vector<float, 16> mv = al::mulff<16>(aie::broadcast<float, 16>(w[8]), aie::broadcast<float, 16>({{ 1.0 / H }}f));
+    const aie::vector<float, 16> b = al::mulff<16>(g, al::inv_sqrt_eps<{{ hc }}>(aie::accum<accfloat, 16>(al::mulff<16>(al::mulff<16>(g, g), mv)),
+                                                                              {{ eps }}f));
+    AIE_LOOP_NO_UNROLL
+    for (int i = 0; i < {{ hc }}; i++) {
+        w[i] = g.get(i);
+        w[4 + i] = b.get(i);
+    }
+}
+
+// The helper, the Engram's partial sums window (``hinjc``; ps: the 8 columns' [slot 4][32] of ``heps``, 128 floats
+// apart) -> per stream b of slot 0 the gate g_b = sigmoid(sign(s) sqrt(max(|s|, 1e-6))) and b_b, the conv norm's 1 / rms
+// of g_b value, into wsc's lanes b, 4 + b (``hengs``, ``hengb``); the streams' weights 1 into inv's lanes 4 + b (the
+// combine's x += res). In three calls: the sigmoid's frame is the helper's deepest, under no other
+__attribute__((noinline, minsize)) void {{ p }}_hengw(const float *__restrict ps, {{ p }}_mw *__restrict ws)
+{
+    float *__restrict w = ws->wsc;
+    {{ p }}_hengs(ps, w);
+    aie::store_v(w + 16, {{ ksig }}(aie::load_v<16>(w + 16)));
+    {{ p }}_hengb(w);
+    AIE_LOOP_NO_UNROLL
+    for (int i = 0; i < {{ 8 * hc }}; i++)
+        if ((i & 7) >= 4)
+            ws->inv[i] = 1.0f;
+}
+
+// The helper, the Engram's value (``hinjc``; v: [H8] fp32 of slot 0) -> res's slot 2
+__attribute__((noinline, minsize)) void {{ p }}_hengv(const float *__restrict v, {{ p }}_mw *__restrict ws)
+{
+    {{ p }}_cv(ws->res + {{ 2 * RES_PITCH }}, v, {{ H8 * 4 // 64 }});
+}
+
+// The helper, the Engram's stream t (``hcombc``; h: its conv history, the stream's rows of positions p - 9, p - 6, p - 3
+// ([3][H8] fp32); a: its A object, the conv's taps ([4][H8] fp32, tap 3 the position's own), the conv norm's gamma and the
+// next mixer's gamma; the value in res's slot 2, g_t and b_t in wsc, ``hengw``) -> the normed row value b_t gamma_c into
+// res's slot 1 (the history's next row, ``emit``), the stream's update value g_t + silu(conv) into res's slot 0: the
+// conv first (into slot 0), then silu, whose sigmoid call no vector lives across (``hengw``)
+__attribute__((noinline, minsize)) void {{ p }}_hengh(const float *__restrict h, const float *__restrict a, {{ p }}_mw *__restrict ws, int t)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    float *__restrict r = ws->res;
+    {
+        const aie::vector<float, 32> b = aie::broadcast<float, 32>(ws->wsc[4 + t]);
+        AIE_LOOP_NO_UNROLL
+        for (int j = 0; j < {{ H8 }}; j += 32) {
+            const aie::vector<float, 32> nv = al::mulff<32>(al::mulff<32>(aie::load_v<32>(r + {{ 2 * RES_PITCH }} + j), b),
+                                                            aie::load_v<32>(a + {{ 4 * H8 }} + j));
+            aie::store_v(r + {{ RES_PITCH }} + j, nv);
+            aie::accum<accfloat, 32> c = aie::zeros<accfloat, 32>();
+            AIE_LOOP_NO_UNROLL
+            for (int k = 0; k < 4; k++)
+                c = {{ p }}_fma32(c, k < 3 ? aie::load_v<32>(h + {{ H8 }} * k + j) : nv, aie::load_v<32>(a + {{ H8 }} * k + j));
+            aie::store_v(r + j, c.template to_vector<float>());
+        }
+    }
+    AIE_LOOP_NO_UNROLL
+    for (int j = 0; j < {{ H8 }}; j += 16) {
+        const aie::vector<float, 16> sg = {{ ksig }}(aie::load_v<16>(r + j));
+        const aie::vector<float, 16> cv = aie::load_v<16>(r + j), v = aie::load_v<16>(r + {{ 2 * RES_PITCH }} + j);
+        aie::store_v(r + j, aie::add(al::mulff<16>(v, aie::broadcast<float, 16>(ws->wsc[t])), al::mulff<16>(cv, sg)));
+    }
+}
+
+// The helper, a command of the Engram's sums or gates (K_HENGW, K_HENGV, K_HEPS: the Engram's page, ``hc_page`` + 1)
+__attribute__((noinline, minsize)) void {{ p }}_heng(const int32_t *__restrict cmd)
+{
+    const int kind = cmd[{{ C_KIND }}];
+    if (kind == {{ K_HENGW }})
+        {{ p }}_hengw(al::addr<const float>(cmd[0]), al::addr<{{ p }}_mw>(cmd[1]));
+    else if (kind == {{ K_HENGV }})
+        {{ p }}_hengv(al::addr<const float>(cmd[0]), al::addr<{{ p }}_mw>(cmd[1]));
+    else
+        {{ p }}_heps(al::addr<const float>(cmd[0]), al::addr<{{ p }}_mw>(cmd[1]), cmd[2]);
+}
 {% endif %}
 
 {% endif %}
@@ -1828,6 +1976,7 @@ __attribute__((minsize)) void {{ p }}_begin(const {{ p }}_xo *__restrict x, {{ p
     st[{{ S_NHG }}] = 0;
     st[{{ S_NHI }}] = 0;
     st[{{ S_NHM }}] = 0;
+    st[{{ S_NHA }}] = 0;
 {% endif %}
     cmd[{{ C_KIND }}] = {{ K_NOP }};
     if (!(flags & {{ F_MAIN }})) {  // another core's: skip it, the X and A objects that follow it; relay its outputs
@@ -2092,12 +2241,21 @@ __attribute__((minsize)) void {{ p }}_cips(const uint8_t *__restrict a, {{ p }}_
 {% if hc %}
 
 // (hc) A combine's inject object (the 8 columns' partials of the down's inject rows: [column][slot 4][32] fp32, lanes b <
-// hc): the helper's command for the streams' weights (``hinj``: into inv's lanes 4 + b)
+// hc): the helper's command for the streams' weights (``hinj``: into inv's lanes 4 + b); an Engram combine's first
+// objects (S_HE 0, 1): its partial sums window (``hengw``), its value (``hengv``); an Engram sums phase's objects (S_HE 8
+// ..: ``heps``), its sums out after the last (``emit``'s source 10 from the staging)
 __attribute__((minsize)) void {{ p }}_hinjc(const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws, int32_t *__restrict cmd)
 {
+    int32_t *__restrict st = ws->st;
+    const int e = st[{{ S_HE }}];
+    st[{{ S_HE }}] = e < 0 ? e : e + 1;
+    st[{{ S_ESRC }}] = 10;
+    st[{{ S_EJ }}] = 64;
+    st[{{ S_NE }}] = e == 14 ? 4 : 0;
     cmd[0] = al::word(x->f) + ({{ SHM }});
-    cmd[1] = al::word(ws->inv) + ({{ SHM }});
-    cmd[{{ C_KIND }}] = {{ K_HINJ }};
+    cmd[1] = (e < 0 ? al::word(ws->inv) : al::word(ws)) + ({{ SHM }});
+    cmd[2] = e - 8;
+    cmd[{{ C_KIND }}] = e < 0 ? {{ K_HINJ }} : e == 0 ? {{ K_HENGW }} : e == 1 ? {{ K_HENGV }} : {{ K_HEPS }};
 }
 
 // (hc) An hcu phase's x gamma object of stream t = S_HS: the helper's command to stage it for the mix (``hxg``)
@@ -2112,22 +2270,25 @@ __attribute__((minsize)) void {{ p }}_hxgc(const {{ p }}_xo *__restrict x, {{ p 
 }
 
 // (hc) A combine's object of stream t = S_HS (x: the stream's states; a: the next mixer's gamma): the helper's command
-// (``hcomb``). Out (``emit``'s source 10): x's 32 C objects, x gamma's 32; after the last stream the sums' 4
+// (``hcomb``). Out (``emit``'s source 10): x's 32 C objects, x gamma's 32; after the last stream the sums' 4. An Engram
+// combine's (S_HE 2 ..): per stream its history object (``hengh``; a: the stream's A object, its taps, its conv gamma and
+// its next gamma), then its states (as a combine's, after the history's next row twice: res's slot 1)
 __attribute__((minsize)) void {{ p }}_hcombc(const {{ p }}_xo *__restrict x, const uint8_t *__restrict a, {{ p }}_mw *__restrict ws,
                                             int32_t *__restrict cmd)
 {
     int32_t *__restrict st = ws->st;
-    const int t = st[{{ S_HS }}];
-    st[{{ S_HS }}] = t + 1;
+    const int t = st[{{ S_HS }}], e = st[{{ S_HE }}], eng = e >= 0, hist = eng && !(e & 1);
+    st[{{ S_HE }}] = eng ? e + 1 : e;
+    st[{{ S_HS }}] = hist ? t : t + 1;
     st[{{ S_HX }}] = al::word(x->f);
     st[{{ S_ESRC }}] = 10;
-    st[{{ S_EJ }}] = 0;
-    st[{{ S_NE }}] = t + 1 == {{ hc }} ? 68 : 64;
+    st[{{ S_EJ }}] = eng ? {{ -2 * H8 // 32 }} : 0;
+    st[{{ S_NE }}] = hist ? 0 : (t + 1 == {{ hc }} ? 68 : 64) + (eng ? {{ 2 * H8 // 32 }} : 0);
     cmd[0] = al::word(x->f) + ({{ SHM }});
-    cmd[1] = al::word(a) + ({{ SHM }});
+    cmd[1] = al::word(a + (eng && !hist ? {{ 4 * H8 }} * (5 - t) : 0)) + ({{ SHM }});
     cmd[2] = al::word(ws) + ({{ SHM }});
     cmd[3] = t;
-    cmd[{{ C_KIND }}] = {{ K_HCOMB }};
+    cmd[{{ C_KIND }}] = hist ? {{ K_HENGH }} : {{ K_HCOMB }};
 }
 
 // (hc) An hcu tile's rows are staged (``slot``'s F_HMIX, S_HQ, S_HN): the helper's command for their mix (``htmix``)
@@ -2877,7 +3038,8 @@ __attribute__((minsize)) void {{ p }}_emit({{ p }}_mw *__restrict ws, {{ p }}_co
     if (st[{{ S_ESRC }}] == 10) {  // (hc: a combine's stream, ``hcombc``) its x's objects, its x gamma's; after the last the sums
         const int j = st[{{ S_EJ }}];
         st[{{ S_EJ }}] = j + 1;
-        const float *__restrict src = j < 32 ? al::addr<const float>(st[{{ S_HX }}]) + 32 * j
+        const float *__restrict src = j < 0 ? ws->res + {{ RES_PITCH }} + 32 * (j & {{ H8 // 32 - 1 }})  // (the Engram's row)
+                                    : j < 32 ? al::addr<const float>(st[{{ S_HX }}]) + 32 * j
                                              : (j < 64 ? reinterpret_cast<const float *>(ws->hold.h) + 32 * (j - 32)
                                                        : reinterpret_cast<const float *>(ws->stg.h) + 32 * (j - 64));
         aie::store_v(c->f, aie::load_v<32>(src));
@@ -3726,6 +3888,9 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
     st[{{ S_PT }}] = (m[{{ M_B + 1 }}] & {{ B_PT }}) && m[{{ M_B }}] > 1;  // (the first row tile: a pair's first)
 {% endif %}
     st[{{ S_TL }}] = m[{{ M_NT }}];
+{% if hc %}
+    if (m[{{ M_HCOMB }}] != 5)  // (the Engram combine's second half: the first half's sums of squares kept, ``hcomb``)
+{% endif %}
     {{ p }}_zv(ws->stg.h, {{ 2 * SLOTS * C_LEN * 2 // 64 }});
     st[{{ S_KC }}] = 0;
     st[{{ S_RT }}] = 0;
@@ -3798,15 +3963,20 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
     }
 {% endif %}
 {% if hc %}
-    if (m[{{ M_HCOMB }}]) {  // (a combine: its inject object, then its streams' objects under the gamma object, which
-        // M_NT counts for the other cores; M_HCOMB 2, the step's first: the residual's streams as they are, res zeroed)
-        st[{{ S_NHI }}] = 1;
-        st[{{ S_NHC }}] = {{ hc }};
+    if (m[{{ M_HCOMB }}]) {  // (a combine: its X and A objects through ``hinjc`` and ``hcombc`` as the meta counts them,
+        // ``protocol``'s M_HNI ..; M_HCOMB 2, the step's first: the residual's streams as they are, res zeroed; 3, the
+        // Engram's first half of the streams, res zeroed; 5, its second half, res kept (the value); 4, the Engram's sums)
+        const int k = m[{{ M_HCOMB }}];
+        st[{{ S_NHI }}] = m[{{ M_HNI }}];
+        st[{{ S_NHA }}] = m[{{ M_HNA }}];
+        st[{{ S_NHC }}] = m[{{ M_HNC }}];
+        st[{{ S_HE }}] = m[{{ M_HE }}];
+        st[{{ S_HS }}] = m[{{ M_HS }}];
         st[{{ S_NXP }}] = 0;
         st[{{ S_NIN }}] = 0;
         st[{{ S_NT }}] = 0;
         st[{{ S_TL }}] = 0;
-        if (m[{{ M_HCOMB }}] == 2)
+        if (k == 2 || k == 3)  // (the Engram's: slots 1, 2 its staging, past the slot's x: zero for its slot 0)
             {{ p }}_zv(ws->res, {{ SLOTS * RES_PITCH * 4 // 64 }});
     }
 {% endif %}
@@ -3987,9 +4157,10 @@ void {{ p }}_htask(const int32_t *__restrict cmd, float *__restrict r, {{ p }}_h
         return;
     }
 {% if hc_page %}
-    if (kind == {{ K_HINJ }} || kind == {{ K_HCOMB }}) {  // (a combine's work: a page of the helper, ``hc_page``; its
-        // scratch, idle in a phase without tiles, takes the pager's data reads)
-        {{ mp }}_pg_need<1>({{ hc_page }}, scr->g);
+    if (kind == {{ K_HINJ }} || kind == {{ K_HCOMB }} || kind >= {{ K_HENGH }}) {  // (a combine's work and the
+        // Engram's: pages of the helper, ``hc_page`` and the next; its scratch, idle in a phase without tiles, takes the
+        // pager's data reads)
+        {{ mp }}_pg_need<1>(kind > {{ K_HENGH }} ? {{ hc_page + 1 }} : {{ hc_page }}, scr->g);
         al::addr<void(const int32_t *)>(al::addr<const volatile int32_t>({{ pg_state }})[1])(cmd);
         return;
     }
@@ -4000,6 +4171,14 @@ void {{ p }}_htask(const int32_t *__restrict cmd, float *__restrict r, {{ p }}_h
     }
     if (kind == {{ K_HCOMB }}) {  // (``hcombc``: a combine's stream)
         {{ p }}_hcomb(al::addr<float>(cmd[0]), al::addr<const float>(cmd[1]), al::addr<{{ p }}_mw>(cmd[2]), cmd[3]);
+        return;
+    }
+    if (kind == {{ K_HENGH }}) {  // (``hcombc``: an Engram stream's history)
+        {{ p }}_hengh(al::addr<const float>(cmd[0]), al::addr<const float>(cmd[1]), al::addr<{{ p }}_mw>(cmd[2]), cmd[3]);
+        return;
+    }
+    if (kind > {{ K_HENGH }}) {  // (the Engram's sums and gates)
+        {{ p }}_heng(cmd);
         return;
     }
 {% endif %}
@@ -4212,13 +4391,22 @@ void {{ p }}_pgq_{{ g | join("_") | lower }}(const int32_t *__restrict cmd, {{ p
 {% endif %}
 {% if hc_page %}
 
-// (a page of the helper: a combine's work, K_HINJ and K_HCOMB, ``hc_page``; external, as ``pgr_route``)
+// (pages of the helper: a combine's work, K_HINJ, K_HCOMB, K_HENGH, ``hc_page``; the Engram's sums and gates, the next;
+// external, as ``pgr_route``)
 void {{ p }}_pgr_hcc(const int32_t *__restrict cmd)
 {
-    if (cmd[{{ C_KIND }}] == {{ K_HINJ }})
+    const int kind = cmd[{{ C_KIND }}];
+    if (kind == {{ K_HINJ }})
         {{ p }}_hinj(al::addr<const float>(cmd[0]), al::addr<float>(cmd[1]));
-    else
+    else if (kind == {{ K_HCOMB }})
         {{ p }}_hcomb(al::addr<float>(cmd[0]), al::addr<const float>(cmd[1]), al::addr<{{ p }}_mw>(cmd[2]), cmd[3]);
+    else
+        {{ p }}_hengh(al::addr<const float>(cmd[0]), al::addr<const float>(cmd[1]), al::addr<{{ p }}_mw>(cmd[2]), cmd[3]);
+}
+
+void {{ p }}_pgr_eng(const int32_t *__restrict cmd)
+{
+    {{ p }}_heng(cmd);
 }
 {% endif %}
 {% if ink_page %}

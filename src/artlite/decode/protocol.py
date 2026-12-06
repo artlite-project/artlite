@@ -70,6 +70,7 @@ MAX_K = 5120  # k of a phase's K group: its x panels (46 KB) in the helper's mem
 CMD_WORDS = 16  # words of the helper's command
 S_WORDS = 64  # state words of the main core's workspace (a ``rot``, ``moe`` or ``states`` design's: ``S_WORDS_ROT``, words past them)
 S_WORDS_ROT = 80
+S_WORDS_HC = 82  # (an ``hc`` design's longer state: the Engram's words past S_WORDS_ROT)
 N_TOK = 8  # token objects (``tok`` designs: the cache objects per token object, TOK_STATE's S_NAS)
 POST_K = 256  # (post designs) k of a header phase's input object: [k block 32][v | r][slot 4][8] bf16
 ITEM_WORDS = 1 + SLOTS  # (MoE designs, of 4 slots) the expert object's item: e | h0 << 8 | h1 << 9, its weight in each slot
@@ -209,13 +210,21 @@ INK_BANKS = 2  # the banks of 2 states each after them (the loop's passes: ``M_I
 # sum through silu as the x panels of every super-block of its chunk, ``hcu``; then hc X objects of the streams' x gamma,
 # staged; its rows' outputs mixed into res, ``slot``; then res out and zeroed); M_HCOMB 1: a combine phase (its X objects:
 # the inject partials, then the streams' states; its A object the next mixer's gamma, ``hcomb``), 2: the step's first (res
-# zeroed: the streams as they are). M_NX counts all of a phase's X objects, M_NT its A objects (the other cores skip them)
+# zeroed: the streams as they are), 3: the Engram's combine, its first half of the streams (its X objects: the Engram's
+# partial sums, the value, then per stream its conv history and its states; per stream an A object of its taps, conv
+# norm and next gamma), 5: its second half (per stream the history and the states, res kept: the value), 4: the
+# Engram's partial sums (X objects: the combine before's sums of squares, the keys, the value, the streams' x gamma).
+# A combine's objects in the main core's order: M_HNI X objects through ``hinjc`` (from command M_HE, -1: the inject
+# object's), then M_HNA times an A object and M_HNC X objects through ``hcombc`` (from stream M_HS). M_NX counts all of
+# a phase's X objects, M_NT its A objects (the other cores skip them: all its X objects, then its A objects; so a phase
+# whose main core takes A objects between X objects has at most A_L1 of them, which the cores' FIFOs hold at once)
 HC = XMETA.kind("hc", extends=(PHASE,))
 F_HSTATES = HC.flag("F_STATES", 30)
 F_HCOEF = HC.flag("F_COEF", 17)
 F_HMIX = HC.flag("F_HMIX", 11)
 HC.words("M_NR M_CSET M_NQ M_NMIX", at=44)
 M_HCOMB = HC.word("M_HCOMB", at=48)
+M_HNI, M_HNA, M_HNC, M_HE, M_HS = HC.words("M_HNI M_HNA M_HNC M_HE M_HS", at=49)
 
 # (``states`` designs) another core's object whose X and A objects interleave after it (Inkling's attention: per cache group
 # with a bias, its E object, then its A objects): the main core skips M_EGRP times one X object and M_EGA A objects, then
@@ -249,7 +258,7 @@ F_EXPERT = MOE.flag("F_EXPERT", 21)  # the expert object: the column's items, M_
 # State words of the main core
 # ----------------------------------------------------------------------
 
-STATE = WordMap("main core state", S_WORDS_ROT)
+STATE = WordMap("main core state", S_WORDS_HC)
 _S = STATE.common
 (S_NNO, S_NXN, S_NXP, S_NIN, S_NT, S_NE, S_NSKIP, S_NASKIP, S_NM, S_NR, S_FLAGS, S_NS, S_K8, S_G, S_NRT, S_NB, S_KC,
  S_RT, S_XD, S_NX, S_STG, S_ESLOT, S_EJ, S_ESRC, S_FMT, S_TL) = _S.words(
@@ -312,6 +321,9 @@ HC_STATE = STATE.kind("hc", exclusive_with=(ROT_STATE, INK_STATE))
 S_NHG, S_NHI, S_NHC, S_HX = HC_STATE.words("S_NHG S_NHI S_NHC S_HX", at=S_WORDS)
 S_HS, S_NHM, S_HQ = HC_STATE.words("S_HS S_NHM S_HQ", at=S_WORDS + 5)
 S_HN = HC_STATE.word("S_HN", at=S_WORDS + 14)
+# (hc, past S_WORDS_ROT) a combine's A objects (a trip count: 1; the Engram's: one per stream); the Engram's object counter
+# (``hinjc``, ``hcombc``: which of its objects it builds a command for; -1: a combine's)
+S_NHA, S_HE = HC_STATE.words("S_NHA S_HE", at=S_WORDS_ROT)
 # (``qtails`` designs, of the longer state: B_QT blocks) the row tile of its group (its rows at yt + S_QY: block S_QS of
 # the group's), the group's row tiles (0: a block of plain row tiles)
 QT_STATE = STATE.kind("qt", exclusive_with=(ROT_STATE, PT_STATE))
@@ -368,6 +380,11 @@ C_NG = CMD.common.word("C_NG")  # (``qtails``, K_SSTRIP) the phase's 128-k group
 # stream (words 0 .. 3 its payload, the A object, the workspace, the stream: ``hcomb``)
 C_HC = CMD.common.word("C_HC")
 K_HINJ, K_HXG, K_HTMIX, K_HCOMB = CMD.common.values("K_HINJ K_HXG K_HTMIX K_HCOMB", of="kind", start=20)
+# (``hc``, the Engram) K_HENGH, a stream's history (words 0 .. 3 the payload, the A object, the workspace, the stream:
+# ``hengh``; on the combine's page); K_HENGW, its partial sums (word 0 the payload, 1 the workspace: the gates,
+# ``hengw``); K_HENGV, its value (``hengv``); K_HEPS, an object of the sums phase (word 0 its payload, 1 the workspace, 2
+# which: ``heps``; these three on the Engram's page)
+K_HENGH, K_HENGW, K_HENGV, K_HEPS = CMD.common.values("K_HENGH K_HENGW K_HENGV K_HEPS", of="kind", start=24)
 
 # ----------------------------------------------------------------------
 # Streams, packets and pages

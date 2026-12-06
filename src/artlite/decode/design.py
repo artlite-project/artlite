@@ -242,6 +242,7 @@ from .protocol import (
     S_NEGRP,
     S_NETL,
     S_NGA,
+    S_NHA,
     S_NHC,
     S_NHG,
     S_NHI,
@@ -271,6 +272,7 @@ from .protocol import (
     S_NXP,
     S_NXS1,
     S_WORDS,
+    S_WORDS_HC,
     S_WORDS_ROT,
     SLOTS,
     STATE,
@@ -633,7 +635,7 @@ class DecodeOverlayOperator(ArtcOperator):
     def workspace(self) -> dict[str, int]:
         """Byte offsets of the main core's workspace regions (and "size")."""
         S = self.slots
-        sizes = [("st", 4 * (S_WORDS_ROT if self.rot or self.moe or self.states or S == 16 else S_WORDS)), ("res", 4 * self.res_slots * self.res_pitch), ("inv", 4 * 8 * S),
+        sizes = [("st", 4 * (S_WORDS_HC if self.hc else S_WORDS_ROT if self.rot or self.moe or self.states or S == 16 else S_WORDS)), ("res", 4 * self.res_slots * self.res_pitch), ("inv", 4 * 8 * S),
                  ("yt", 4 * self.yt), ("stg", 2 * (2 * S + (2 if self.rot and S == 8 else 0)) * C_LEN),  # (rot, 8 slots:
                  # a rotated copy's group after its two partial sums objects, ``rote``)
                  ("gs", 2 * 16 * (max(S, 8) if self.split else S)),
@@ -754,15 +756,15 @@ class DecodeOverlayOperator(ArtcOperator):
 
     @property
     def hc_page(self) -> int:
-        """(hc) The helper's page of a combine's work (``hcomb``, ``hinj``: phases without tiles; its id after the formats'
-        and the routing's pages), 0: resident (no paged formats)."""
+        """(hc) The helper's page of a combine's work (``hcomb``, ``hinj``, ``hengh``: phases without tiles; its id after
+        the formats' and the routing's pages; the Engram's sums and gates the next), 0: resident (no paged formats)."""
         return len(self.pages) + 1 + int(self.route_page) if self.hc and self.paged else 0
 
     @property
     def helper_pages(self) -> int:
         """(paged formats) The helper's pages past the formats': the routing's (``route_page``), the residual stream's two
-        (``ink_page``), a combine's (``hc_page``)."""
-        return int(self.route_page) + 2 * int(self.ink_page > 0) + int(self.hc_page > 0)
+        (``ink_page``), a combine's and the Engram's (``hc_page``)."""
+        return int(self.route_page) + 2 * int(self.ink_page > 0) + 2 * int(self.hc_page > 0)
 
     @property
     def a_out_channel(self) -> int | None:
@@ -834,9 +836,10 @@ class DecodeOverlayOperator(ArtcOperator):
             calls = {f"{fp}_mmv": tuple(e for es in pages.values() for e in es)}
             if h == 1 and self.route_page:  # (the routing: the helper's page after the formats', ``route_page``)
                 pages["ROUTE"] = calls[f"{self.pfx}_hbegin"] = (f"{self.pfx}_pgr_route",)
-            if h == 1 and self.hc_page:  # (a combine's work: the helper's page after those, ``hc_page``)
+            if h == 1 and self.hc_page:  # (a combine's work and the Engram's: the helper's pages after those, ``hc_page``)
                 pages["HCC"] = (f"{self.pfx}_pgr_hcc",)
-                calls[f"{self.pfx}_htask"] = (f"{self.pfx}_pgr_hcc",)
+                pages["ENG"] = (f"{self.pfx}_pgr_eng",)
+                calls[f"{self.pfx}_htask"] = (f"{self.pfx}_pgr_hcc", f"{self.pfx}_pgr_eng")
             if h == 1 and self.ink_page:  # (the residual stream's work: the helper's page after those, ``ink_page``)
                 pages["INK"] = (f"{self.pfx}_pgr_ink",)
                 pages["MIX"] = (f"{self.pfx}_pgr_mix",)
@@ -1169,14 +1172,17 @@ class DecodeOverlayOperator(ArtcOperator):
                     if psums:
                         emits()  # (a header: the updated residual slice)
                     tiles()
-                if hcombc is not None:  # (hc: a combine) its inject object (the helper's streams' weights), then per
-                    # stream its object under the next mixer's gamma (A): updated by the helper, out with its x gamma; the
-                    # sums last
+                if hcombc is not None:  # (hc: a combine) its inject object (the helper's streams' weights; the Engram's:
+                    # its partial sums, then its value; an Engram sums phase's objects, its sums out after its last), then
+                    # per stream its object under the next mixer's gamma (A; the Engram's: per stream an A object, the
+                    # stream's history object before its own): updated by the helper, out with its x gamma; the sums last
                     for _ in range_(ws[i_st + S_NHI]):
                         x = x_f.acquire(1)
                         command(lambda c, x=x: hinjc(x, ws, c))
                         answer()
+                        emits()
                         x_f.release(1)
+                    for _ in range_(ws[i_st + S_NHA]):
                         a = a_f.acquire(1)
                         for _ in range_(ws[i_st + S_NHC]):
                             x = x_f.acquire(1)
