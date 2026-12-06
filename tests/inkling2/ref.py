@@ -26,26 +26,9 @@ import torch
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import InklingConfig, Visit
 
+from ..numerics import ggml_act
+
 Tensor = torch.Tensor
-
-
-def q8_0(x: Tensor) -> Tensor:
-    """llama.cpp's Q8_0 rounding of x (..., K) on the CPU (quantize_row_q8_0): per block of 32 d = max|x| / 127 (fp16),
-    codes rint(x 127 / max|x|); returns d q."""
-    xb = x.reshape(*x.shape[:-1], -1, 32)
-    amax = xb.abs().amax(-1, keepdim=True)
-    q = torch.round(xb * torch.where(amax != 0, 127.0 / amax, torch.zeros_like(amax)))
-    return (q * (amax / 127.0).half().float()).reshape(x.shape)
-
-
-def q8_k(x: Tensor) -> Tensor:
-    """llama.cpp's Q8_K rounding of x (..., K) on the CPU (quantize_row_q8_K, the activations of K-quant weights): per
-    block of 256 m = the value of the largest |x|, codes min(127, rint(-127 x / m)), d = -m / 127 (fp32); returns d q."""
-    xb = x.reshape(*x.shape[:-1], -1, 256)
-    m = torch.gather(xb, -1, xb.abs().argmax(-1, keepdim=True))
-    iscale = torch.where(m != 0, -127.0 / m, torch.zeros_like(m))
-    q = torch.round(xb * iscale).clamp(max=127)
-    return (q * torch.where(m != 0, 1.0 / iscale, torch.zeros_like(m))).reshape(x.shape)
 
 
 def rms(x: Tensor, eps: float) -> Tensor:
@@ -104,15 +87,7 @@ class Model:
 
     def act(self, x: Tensor, qtype: str) -> Tensor:
         """x as llama.cpp's CPU matmul of a ``qtype`` weight reads it (``q8``; module docstring)."""
-        if not self.q8 or qtype == "F32":
-            return x
-        if qtype in ("Q8_0", "NVFP4", "Q4_0", "IQ4_NL"):
-            return q8_0(x)
-        if qtype in ("Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K"):
-            return q8_k(x)
-        if qtype == "BF16":
-            return x.bfloat16().float()
-        raise NotImplementedError(f"llama.cpp's activations of a {qtype} weight")
+        return ggml_act(x, qtype) if self.q8 else x
 
     def mm(self, x: Tensor, name: str) -> Tensor:
         """x (..., K) @ W.T of a 2-D weight."""

@@ -1,10 +1,12 @@
 """The comparators and roundings the tests share: relative errors (each tolerance is calibrated against one of
-them, so each is a separate function), KL divergences of logits, bf16 rounding and bf16 bits, the GELUs of the
-CPU references, and the elementwise tolerance check of the stream operators.
+them, so each is a separate function), KL divergences of logits, bf16 rounding and bf16 bits, llama.cpp's CPU
+roundings of a matmul's activations (``ggml_act``), the GELUs of the CPU references, and the elementwise tolerance
+check of the stream operators.
 
 Arguments are numpy arrays (``ml_dtypes.bfloat16`` too) or torch tensors, in any mix."""
 
 import math
+from collections.abc import Callable
 
 import numpy as np
 import pytest
@@ -93,6 +95,62 @@ def bf16_like(x: torch.Tensor) -> torch.Tensor:
 def from_bf16_bits(u: np.ndarray) -> np.ndarray:
     """Raw bf16 bits (uint16) -> float32 values."""
     return (np.asarray(u, np.uint16).astype(np.uint32) << 16).view(np.float32)
+
+
+def _as_input(x: object, f: Callable[[torch.Tensor], torch.Tensor]) -> np.ndarray | torch.Tensor:
+    """f of x's values as fp32: a tensor for a tensor, else a numpy array."""
+    if isinstance(x, torch.Tensor):
+        return f(x.float())
+    return f(torch.from_numpy(np.ascontiguousarray(x, np.float32))).numpy()
+
+
+def _div(a: float, x: torch.Tensor) -> torch.Tensor:
+    """a / x rounded once, 0 where x is 0 (torch's ``a / x`` multiplies by x's reciprocal: an ulp off now and then)."""
+    return torch.where(x != 0, torch.full_like(x, a) / x, torch.zeros_like(x))
+
+
+def _q8_0(x: torch.Tensor) -> torch.Tensor:
+    xb = x.reshape(*x.shape[:-1], -1, 32)
+    amax = xb.abs().amax(-1, keepdim=True)
+    q = torch.round(xb * _div(127.0, amax))
+    return (q * (amax / 127.0).half().float()).reshape(x.shape)
+
+
+def q8_0(x: object) -> np.ndarray | torch.Tensor:
+    """llama.cpp's Q8_0 rounding of x (..., K) on the CPU (quantize_row_q8_0): per block of 32 d = max|x| / 127 (fp16),
+    codes rint(x 127 / max|x|); returns d q (a tensor for a tensor, else a numpy array)."""
+    return _as_input(x, _q8_0)
+
+
+def _q8_k(x: torch.Tensor) -> torch.Tensor:
+    xb = x.reshape(*x.shape[:-1], -1, 256)
+    m = torch.gather(xb, -1, xb.abs().argmax(-1, keepdim=True))
+    iscale = _div(-127.0, m)
+    q = torch.round(xb * iscale).clamp(max=127)
+    return (q * _div(1.0, iscale)).reshape(x.shape)
+
+
+def q8_k(x: object) -> np.ndarray | torch.Tensor:
+    """llama.cpp's Q8_K rounding of x (..., K) on the CPU (quantize_row_q8_K, the activations of K-quant weights): per
+    block of 256 m = the value of the largest |x|, codes min(127, rint(-127 x / m)), d = -m / 127 (fp32); returns d q
+    (a tensor for a tensor, else a numpy array)."""
+    return _as_input(x, _q8_k)
+
+
+def ggml_act(x: object, qtype: str) -> np.ndarray | torch.Tensor:
+    """x as llama.cpp's CPU matmul of a ``qtype`` weight reads it (the weight type's ``vec_dot_type``): Q8_0 blocks for
+    Q8_0, the 4-bit block types and NVFP4, Q8_K for the K-quants and IQ4_XS, bf16 for BF16, fp16 for F16, x for F32."""
+    if qtype == "F32":
+        return x
+    if qtype in ("Q8_0", "NVFP4", "Q4_0", "IQ4_NL"):
+        return q8_0(x)
+    if qtype in ("Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "IQ4_XS"):
+        return q8_k(x)
+    if qtype == "BF16":
+        return bf16_round(x)
+    if qtype == "F16":
+        return _as_input(x, lambda t: t.half().float())
+    raise NotImplementedError(f"llama.cpp's activations of a {qtype} weight")
 
 
 def gelu_tanh(x: torch.Tensor) -> torch.Tensor:
