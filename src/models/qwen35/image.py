@@ -11,7 +11,9 @@ Per-column rows (the columns' work is independent up to each output projection):
   of a v head stay in its column; the column's GDN output (its v heads, 128 each) lands at the heads' places
   of the ``ssm_out`` input (pairs of consecutive heads: whole Q4_K super-blocks).
 - attention layers ("attn_in"): column c holds q heads 3c .. (27B; 9B: 2 per column) with their gate rows
-  (``attn_q``: per head [q 256 | gate 256]), and rows 128 c .. of ``attn_k`` and of ``attn_v`` (half a KV head).
+  (``attn_q``: per head [q 256 | gate 256]), and rows 128 c .. of ``attn_k`` and of ``attn_v`` (half a KV head); with
+  QSA (Qwen4) rows 16 c .. of ``indexer.k_proj`` (block "ik", ``decode.qsa``) and the region "attn_iq" of
+  ``indexer.q_proj``'s rows 64 c .., which the decode does not stream (every key attended).
 - "gate_up": ``decode.image.gate_up_rows``; "down", "gdn_out" (``ssm_out``), "attn_out" (``attn_output``): rows
   hidden / 8 c ..; "lm": rows vocab / 8 c .. of ``output``, the vocabulary padded to whole C objects per column
   (MiniCPM-V's 248094 -> 248320; padding rows -1: zero tiles).
@@ -416,7 +418,7 @@ class QwenImage(HcImage, RotatedImage, MoeImage, TileImage):
         """(``attention``: whether it is a full-attention layer, default ``cfg.attention``'s: an MTP block's is)"""
         cfg, b = self.cfg, f"blk.{layer}."
         H, I = cfg.hidden_size, cfg.intermediate_size
-        hc = cfg.hc and attention is None  # (the HC mixers; an MTP block's: S5)
+        hc = cfg.hc and attention is None  # (the HC mixers; not built for an MTP block: Qwen4 runs without a drafter)
         if hc:
             if layer == self.layers[0]:  # (the step's first combine: its gamma)
                 self.hc_combine(layer, "i")
@@ -426,8 +428,13 @@ class QwenImage(HcImage, RotatedImage, MoeImage, TileImage):
         if cfg.attention[layer] if attention is None else attention:
             hd = cfg.head_dim
             q, kv = self._attn_rows(cfg)  # (per head [q | gate])
+            # (QSA: the indexer's key rows, ``decode.qsa``; not built for an MTP block either)
+            ik = [("ik", (b + "indexer.k_proj.weight",), column_rows(cfg.indexer_dim))] if cfg.indexer_heads and hc else []
             self._add(layer, "attn_in", [("q", (b + "attn_q.weight",), q), ("k", (b + "attn_k.weight",), kv),
-                                         ("v", (b + "attn_v.weight",), kv)], H)
+                                         ("v", (b + "attn_v.weight",), kv), *ik], H)
+            if ik:  # (its query rows: between two runs of a column-major step, which no step streams)
+                self._add(layer, "attn_iq", [("iq", (b + "indexer.q_proj.weight",),
+                                              column_rows(cfg.indexer_heads * cfg.indexer_dim))], H)
             self._add(layer, "attn_out", [("out", (b + "attn_output.weight",), column_rows(H))],
                       cfg.num_attention_heads * hd)
         else:

@@ -28,7 +28,7 @@ _EXPLICIT = {"C_LEN", "C_BYTES", "B_G4", "B_G8", "B_TWO", "V_NORM", "REC_K", "RE
 def _templates() -> dict[str, dict[str, int]]:
     """Template file -> the constants its renderers pass from the layouts."""
     out = {
-        "artlite/decode/design.cc.jinja": protocol.consts(rpost=True) | protocol.consts(states=True),
+        "artlite/decode/design.cc.jinja": protocol.consts(rpost=True) | protocol.consts(ink=True) | protocol.consts(hc=True),
         "artlite/decode/attn.cc.jinja": decode_attn.consts(ink=True),
         "artlite/decode/gemv.cc.jinja": {},
         "models/lfm/conv.cc.jinja": lfm_conv.STATE.consts() | decode_attn.consts(),

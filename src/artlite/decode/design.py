@@ -401,7 +401,7 @@ class DecodeOverlayOperator(ArtcOperator):
                  a_bcast: tuple[tuple[int, int], ...] = (), pairs: bool = False, split: bool = False,
                  tails: bool = False, tail_pairs: bool = False, gating: str = "softmax", shared_gate: bool = True,
                  rot: bool = False, norm_objs: bool = True, rg: bool = False, states: bool = False, units: int = 0,
-                 situ: tuple[float, float] = (4.0, 25.0), qtails: bool = False, hc: int = 0):
+                 situ: tuple[float, float] = (4.0, 25.0), qtails: bool = False, hc: int = 0, qsa: int = 0):
         """act: the gate/up activation ("silu", "gelu": its tanh form, "gelu_erf"; "situ": Inkling's experts' b tanh(g / b)
         sigmoid(g) lb tanh(u / lb), (b, lb) = ``situ``: ``kmath.situ``); post: post-norm residual updates (F_POST, F_VOUT); pli: the
         F_PLI epilogue (gelu(y) times per-layer inputs); packed: the phases' inputs hold the step's slots only
@@ -433,7 +433,8 @@ class DecodeOverlayOperator(ArtcOperator):
         phases of ``decode.image.Region.qt`` regions (B_QT blocks: row tiles in tail-last groups sharing a tail tile, run
         as row groups; their input's last chunk the tail's super-blocks repeated, ``hinput``; a states design's, row-group
         tiles of every format); hc: the streams of a hyper-connections residual (``decode.hc``: its phases on fp32 states, a
-        states design without Inkling's residual stream step, ``protocol.HC``)."""
+        states design without Inkling's residual stream step, ``protocol.HC``); qsa: (hc) the dims of QSA's pooled index
+        keys (``decode.qsa``: the helper's ``hidx``, on a page of its own after the Engram's)."""
         assert slots in (4, 8, 16) and (slots == 4 or not (post or pli or tok or moe)), slots
         assert slots != 16 or not (rot or states or split or pairs or tails or qtails or rg or units), \
             "designs of 16 slots: dense, plain features (``decode.design``'s \"Designs of 16 slots\")"
@@ -442,6 +443,8 @@ class DecodeOverlayOperator(ArtcOperator):
         # (a ``post`` design has TOK_STATE's words too: S_NAS is always declared)
         states = states or bool(hc)
         self.hc, self.ink = hc, states and not hc  # (ink: Inkling's residual stream, F_INK / F_BLEND, the helper's ist)
+        assert not qsa or (hc and qsa % 64 == 0), qsa
+        self.qsa = qsa
         STATE.together(*([POST_STATE] if post else []), *([TOK_STATE] if tok or post else []),
                        *([MOE_STATE] if moe else []), *(self.GATE_STATE if self.gate else ()), *([ROT_STATE] if rot else []),
                        *([PT_STATE] if tails else []), *([QT_STATE] if qtails else []),
@@ -712,7 +715,8 @@ class DecodeOverlayOperator(ArtcOperator):
                                  moe=self.moe, pairs=self.pairs, gate=self.gate, help_flag=self.help_flag, help_word=self.help_word,
                                  rot=self.rot, norm_objs=self.norm_objs, ROT_OBJ=ROT_OBJ, ROT_W=ROT_OBJ - 2 * ROT_GROUP,
                                  rg=self.rg, hdr=self.post and not self.rot, RWP_AT=RWP_AT, RWS_AT=RWS_AT, RPL_AT=RPL_AT,
-                                 states=self.states, ink=self.ink, hc=self.hc, units=self.units, CPARTS=self.cparts,
+                                 states=self.states, ink=self.ink, hc=self.hc, qsa=self.qsa, units=self.units,
+                                 CPARTS=self.cparts,
                                  situ=self.situ,
                                  ink_page=self.ink_page, hc_page=self.hc_page, pg_state=0x70000 + PG_STATE, INK_STATES=INK_STATES,
                                  INK_BANKS=INK_BANKS, BLEND_OBJECTS=BLEND_OBJECTS,
@@ -757,19 +761,23 @@ class DecodeOverlayOperator(ArtcOperator):
     @property
     def hc_page(self) -> int:
         """(hc) The helper's page of a combine's work (``hcomb``, ``hinj``, ``hengh``: phases without tiles; its id after
-        the formats' and the routing's pages; the Engram's sums and gates the next), 0: resident (no paged formats)."""
+        the formats' and the routing's pages; the Engram's sums and gates the next; QSA's pooled keys the one after,
+        ``pgr_idx``), 0: resident (no paged formats)."""
         return len(self.pages) + 1 + int(self.route_page) if self.hc and self.paged else 0
 
     @property
     def helper_pages(self) -> int:
         """(paged formats) The helper's pages past the formats': the routing's (``route_page``), the residual stream's two
-        (``ink_page``), a combine's and the Engram's (``hc_page``)."""
-        return int(self.route_page) + 2 * int(self.ink_page > 0) + 2 * int(self.hc_page > 0)
+        (``ink_page``), a combine's, the Engram's and QSA's (``hc_page``)."""
+        return int(self.route_page) + 2 * int(self.ink_page > 0) + (2 + int(self.qsa > 0)) * int(self.hc_page > 0)
 
     @property
     def a_out_channel(self) -> int | None:
-        """The memtile MM2S channel of the A stream's forward to the cores (None: the compiler's choice)."""
-        return None
+        """The memtile MM2S channel of the A stream's forward to the cores (None: the compiler's choice). An MoE design
+        with ``pg_split`` whose FIFO holds 12 objects or fewer (``moe_a_depth``: Qwen4's four helper pages): channel 1,
+        its BDs the odd half's as ``moe_a_depth`` counts them; the compiler would put both of A's channels in the even
+        half, onto the formats' page BDs."""
+        return 1 if self.moe and self.paged and self.pg_split and self.moe_a_depth() <= 12 else None
 
     @property
     def pg_split(self) -> bool:
@@ -840,6 +848,9 @@ class DecodeOverlayOperator(ArtcOperator):
                 pages["HCC"] = (f"{self.pfx}_pgr_hcc",)
                 pages["ENG"] = (f"{self.pfx}_pgr_eng",)
                 calls[f"{self.pfx}_htask"] = (f"{self.pfx}_pgr_hcc", f"{self.pfx}_pgr_eng")
+                if self.qsa:  # (QSA's pooled keys: the one after them)
+                    pages["IDX"] = (f"{self.pfx}_pgr_idx",)
+                    calls[f"{self.pfx}_htask"] += (f"{self.pfx}_pgr_idx",)
             if h == 1 and self.ink_page:  # (the residual stream's work: the helper's page after those, ``ink_page``)
                 pages["INK"] = (f"{self.pfx}_pgr_ink",)
                 pages["MIX"] = (f"{self.pfx}_pgr_mix",)

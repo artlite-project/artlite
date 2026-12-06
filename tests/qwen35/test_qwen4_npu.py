@@ -13,7 +13,7 @@ prompts as decode steps, up to 2051 positions) against llama.cpp (``qwen4_golden
   free-running texts then differ (printed: where the NPU's greedy reply leaves llama.cpp's);
 - teacher-forced after 1024 tokens of the essays, the next-token distributions of 33 steps within a mean KL of 0.043 of
   llama.cpp's serial run (a token a graph, what a decode does): 1.3 x the KL of its batched run (the prompt in one
-  graph) against it, 0.0328; the step's time (the median of those steps) within 65 ms."""
+  graph) against it, 0.0328; the step's time (the median of those steps) within 60 ms."""
 
 import time
 
@@ -28,7 +28,7 @@ from . import qwen4_goldens as goldens
 
 pytestmark = pytest.mark.slow  # the whole model: run with --run-slow
 
-KL_GATE, STEP_MS, TIE = 0.043, 65.0, 0.5
+KL_GATE, STEP_MS, TIE = 0.043, 60.0, 0.5
 
 
 @pytest.fixture(scope="module")

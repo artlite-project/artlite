@@ -67,3 +67,4 @@ class Step(AttnStep):
     chain_table: tuple[np.ndarray, np.ndarray] | None = None  # (``chains`` as an array, the transaction's lines they patch)
     chained: tuple | None = None  # (per chain the sequence, slots and half ``chains`` are patched for: ``patch_chains``)
     ring: np.ndarray | None = None  # (the Engram's history transfers: ``decode.hc.HcTransfers.engram``)
+    qsa: np.ndarray | None = None  # (QSA's transfers that a position patches: ``decode.qsa.QsaTransfers.bds``)

@@ -10,9 +10,14 @@ sums rounded to bf16; fp32 outputs; the rest fp32):
   tokens of the token-relative error, the rounding's own taken out);
 - a combine's residual within 1e-5 of x + w o (w = 2 sigmoid(inject) of the NPU's inject rows, o the block's output on
   the NPU, from the streams' updates);
-- the Engram's residual (layer 1, over 12 positions: its history wraps) within ``ENG_TOL`` of the emulation's (its key
-  and value as the BFP16 GEMV computes them, the rest fp32) and within 1e-3 of fp32 (``Qwen4Ref.engram``), both on the
-  NPU's streams before it; the combine before it multiplies x by the Engram's query and key norm weights.
+- the Engram's residual (layer 1, over 36 positions: its history wraps) within ``ENG_TOL`` of the emulation's (its key
+  and value as the BFP16 GEMV computes them, the rest fp32) and within ``ENG_F32`` of fp32 (``Qwen4Ref.engram``), both
+  on the NPU's streams before it (the emulation's own distance: the BF16 projections' BFP16 tiles, 1.0e-3 over these
+  positions, 0.4-2.5e-3 a token); the combine before it multiplies x by the Engram's query and key norm weights;
+- QSA's pooled index keys (layer 3, ``decode.qsa``: 9 blocks, two records) within ``QSA_TOL`` of the emulation's (its raw
+  keys as the BFP16 GEMV computes them on the NPU's block input, pooled in fp32) rounded to bfp16 (bit-identical on
+  these tokens), and within ``QSA_F32`` of fp32's (``Qwen4Ref.qsa_pool`` of fp32 raw keys of the same input: the BFP16
+  tiles' 5e-3, the keys' own bfp16 rounding 6e-3).
 
 The emulation's own distance from fp32 (``qwen4_ref.Qwen4Ref(llama=False)``) is the design's (lo 0.7-1.5e-3, the block
 input 0.3-1.7e-3 on these tokens); over a whole model it meets the budgets of a block's residual and input, which the
@@ -30,6 +35,7 @@ from artlite.engram import Engram
 from artlite.formats import tile_format
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import qwen4_gguf
+from artlite.operators.bfp16 import values
 from models.qwen35.overlay import QwenOverlay
 
 from ..decode.mmv import ref_tile
@@ -41,8 +47,9 @@ from .test_qwen4_ref import chat
 
 MODEL = qwen4_gguf()
 LAYERS = [0, 1, 3]  # (a GDN layer, the Engram's (a GDN layer), an attention layer)
-T = 12  # (tokens of the chat prompt, a step each: the Engram's history of 9 positions wraps)
-XG_TOL, LO_TOL, INJ_TOL, IN_TOL, RES_TOL, ENG_TOL, ENG_F32 = 1e-5, 3e-4, 1e-4, 3e-4, 1e-5, 3e-5, 1e-3
+T = 36  # (tokens of the chat prompt, a step each: the Engram's history of 9 positions wraps; QSA's 9 blocks of 4)
+XG_TOL, LO_TOL, INJ_TOL, IN_TOL, RES_TOL, ENG_TOL, ENG_F32 = 1e-5, 3e-4, 1e-4, 3e-4, 1e-5, 3e-5, 1.2e-3
+QSA, QSA_TOL, QSA_F32 = 3, 1e-3, 1.2e-2  # (the slice's attention layer: QSA's pooled index keys)
 
 
 def token_rel(got: np.ndarray, want: np.ndarray) -> float:
@@ -140,6 +147,7 @@ def run() -> dict:
         rows = [ov.phase_rows(p, ov._sp(1, p), [0])[0, :ov.H] for p in inputs]
         out["blk"].append([np.ascontiguousarray(r).view(bfloat16).astype(np.float32) for r in rows])
     out = {k: [np.stack(v) for v in zip(*rows, strict=True)] for k, rows in out.items()}
+    out["qsa"] = ov.qsa.keys(QSA, T // 4)
     out["x0"] = np.asarray(G["hc_init"][:T], np.float32).reshape(T, ov.cfg.hc, -1)
     out["emb"] = emb.astype(np.float32)
     return out
@@ -203,3 +211,16 @@ def test_engram(emu: Emulation) -> None:
     e = token_rel(r["x"][i], ref.engram(r["emb"], x)["out"])
     print(f"residual vs fp32 {e:.2e}")
     assert e <= ENG_F32, f"residual vs fp32 {e:.2e}"
+
+
+def test_qsa_keys(emu: Emulation) -> None:
+    """QSA's pooled index keys of the attention layer's blocks (module docstring)."""
+    r, ref = run(), emu.ref
+    x = r["blk"][next(m for m, _, p in MIXERS if p == f"blk.{QSA}.hc_attn")]
+    want = ref.qsa_pool(QSA, emu.gemv(x, f"blk.{QSA}.indexer.k_proj.weight"))
+    e, q = token_rel(r["qsa"], values(want)), token_rel(values(want), want)
+    print(f"keys vs the emulation's in bfp16 {e:.2e} (bfp16's own {q:.2e})")
+    assert e <= QSA_TOL, f"keys vs the emulation {e:.2e}"
+    e = token_rel(r["qsa"], ref.qsa_pool(QSA, ref.qsa_keys(QSA, x)))
+    print(f"keys vs fp32 {e:.2e}")
+    assert e <= QSA_F32, f"keys vs fp32 {e:.2e}"

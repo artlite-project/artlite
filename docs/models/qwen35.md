@@ -230,23 +230,24 @@ On the NPU the residual's streams live in DDR as fp32 state. Each mixer runs thr
 the 8 columns, an up projection with the mix into the block's input, and after the block the combine that writes its
 output back into the streams (`decode/hc.py`). The n-gram table is never loaded: each token's 16 rows are read from
 the mapped file and decoded on the host (`artlite/engram.py`). The projections and the convolution run in the decode
-step.
+step. So does QSA's indexer key: each attention layer pools its blocks' keys into records in DDR (`decode/qsa.py`),
+the input of the selection past 2051 positions (not built yet: the limits below).
 
 What runs now, and its limits:
 
 - one sequence, without a drafter;
-- prompts as decode steps of one token each, about 16 tokens/s (no prefill yet);
+- prompts as decode steps of one token each, about 17 tokens/s (no prefill yet);
 - at most 2051 positions, the range where QSA attends to every position;
 - no images.
 
-A token takes 62.6 ms (16 tokens/s at 1K). RAM: 21.1 GB, 22.2 GB at most.
+A token takes 58 ms (17 tokens/s at 1K). RAM: 21.1 GB, 22.2 GB at most.
 
 Accuracy is measured against llama.cpp's serial run (CPU, one token per graph), on the same text:
 
-- after 1024 tokens of the essays, the decode's KL is 0.0405, where llama.cpp's own batched run differs from the
+- after 1024 tokens of the essays, the decode's KL is 0.0361, where llama.cpp's own batched run differs from the
   serial one by 0.0328;
-- teacher-forced through llama.cpp's replies to 5 chat prompts, the KL is 0.029 (llama.cpp's batched-prompt path:
-  0.022), and the NPU's next token is llama.cpp's at 97.9% of the positions whose two best candidates are not a near tie
+- teacher-forced through llama.cpp's replies to 5 chat prompts, the KL is 0.030 (llama.cpp's batched-prompt path:
+  0.022), and the NPU's next token is llama.cpp's at 98.3% of the positions whose two best candidates are not a near tie
   (that path: 98.3%).
 
 The model is chaotic: llama.cpp's own two paths give different greedy texts within the first 11 tokens of every reply,

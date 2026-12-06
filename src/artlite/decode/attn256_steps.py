@@ -221,10 +221,12 @@ def att_words(ash: attn.AttnShape, subs: tuple[tuple[int, int, int], ...], p: in
 
 
 class AttentionSteps:
-    """The attention layers' transfers and patches of the decode overlay ``ov``."""
+    """The attention layers' transfers and patches of the decode overlay ``ov``. ``raw_out`` (seq, L, S, column): the
+    drain of attn_in's rows after K and V (QSA's raw index keys: ``decode.qsa.QsaTransfers.raw_drain``)."""
 
     def __init__(self, ov: AttnOverlay):
         self.ov = ov
+        self.raw_out: Callable[[Sequence, int, int, int], None] | None = None
         # (a windowed spec: ``WindowOverlay``'s kinds and rings; an overlay without attention layers has no shape)
         self.window = ov.ash.spec.window if ov.ash is not None else 0
 
@@ -277,6 +279,8 @@ class AttentionSteps:
             if gh:  # (the q object's QC gates after its heads' q)
                 seq.drain("C", c, dev.address("ACT", q0 + 2 * ash.qc * attn.HD), S * 2 * C_LEN,
                           (C_LEN // 2, S, XB // 4, C_LEN // 2))
+            if qkv and self.raw_out is not None:
+                self.raw_out(seq, L, S, c)
 
     def q_drain(self, seq: Sequence, L: int, S: int, c: int) -> None:
         """Column c's q rows (with their gates) of S slots -> its q objects."""

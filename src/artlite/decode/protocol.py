@@ -213,7 +213,8 @@ INK_BANKS = 2  # the banks of 2 states each after them (the loop's passes: ``M_I
 # zeroed: the streams as they are), 3: the Engram's combine, its first half of the streams (its X objects: the Engram's
 # partial sums, the value, then per stream its conv history and its states; per stream an A object of its taps, conv
 # norm and next gamma), 5: its second half (per stream the history and the states, res kept: the value), 4: the
-# Engram's partial sums (X objects: the combine before's sums of squares, the keys, the value, the streams' x gamma).
+# Engram's partial sums (X objects: the combine before's sums of squares, the keys, the value, the streams' x gamma) or,
+# from command 16 on, QSA's pooled index key (``decode.qsa``: its ring, its record).
 # A combine's objects in the main core's order: M_HNI X objects through ``hinjc`` (from command M_HE, -1: the inject
 # object's), then M_HNA times an A object and M_HNC X objects through ``hcombc`` (from stream M_HS). M_NX counts all of
 # a phase's X objects, M_NT its A objects (the other cores skip them: all its X objects, then its A objects; so a phase
@@ -389,7 +390,7 @@ K_HINJ, K_HXG, K_HTMIX, K_HCOMB = CMD.common.values("K_HINJ K_HXG K_HTMIX K_HCOM
 # (``hc``, the Engram) K_HENGH, a stream's history (words 0 .. 3 the payload, the A object, the workspace, the stream:
 # ``hengh``; on the combine's page); K_HENGW, its partial sums (word 0 the payload, 1 the workspace: the gates,
 # ``hengw``); K_HENGV, its value (``hengv``); K_HEPS, an object of the sums phase (word 0 its payload, 1 the workspace, 2
-# which: ``heps``; these three on the Engram's page)
+# which: ``heps``; these three on the Engram's page) or, which 16 on, of QSA's pooled key (``hidx``, a page of its own)
 K_HENGH, K_HENGW, K_HENGV, K_HEPS = CMD.common.values("K_HENGH K_HENGW K_HENGV K_HEPS", of="kind", start=24)
 
 # ----------------------------------------------------------------------
