@@ -2,12 +2,14 @@
 against the oracle, the plan's chunks, a control stream followed block by block as the shim runs it."""
 
 import itertools
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from artlite import txn
 from artlite.moe import ctl
+from artlite.moe import gemm as MG
 from artlite.moe import plan as MP
 from artlite.moe.expert_gemm import CHUNK
 from artlite.operators.design import COLS
@@ -55,6 +57,19 @@ def test_plan(T: int) -> None:
             r = plan.rows[col][kk]
             n = int(((c == col) & (k == kk)).sum())
             assert (r[n:] == r[0]).all() and (np.diff(r[:n]) > 0).all()
+
+
+@pytest.mark.parametrize("whole", [False, True])
+def test_shared_gate_up_q8_pass_tiles(whole: bool) -> None:
+    """``shared_gate_up`` respects a format's ``pass_tiles`` (Q8_0: 8 tiles of 8 rows, one 32-output half per pass)."""
+    b = SimpleNamespace(fmt="Q8_0", R=8, tiles=16)
+    region = SimpleNamespace(
+        half=False, kc=2048, K=2048, tile_bytes=272 * 8 * 8, col_stride=272 * 8 * 8 * 16,
+        kc_group=1, rt0={"sgu": 0}, n_rt=16, offset=64, block=lambda name: b,
+    )
+    g = MG.shared_gate_up(None, region, T=256, width=512, whole=whole)
+    assert g.op.tiles == 8 and g.op.passes == 2 and g.op.halves == 1
+    assert g.op.get_kernel_src()
 
 
 def _walk(words: np.ndarray, base: int, bds: tuple[int, int]) -> list[tuple[int, int, dict]]:

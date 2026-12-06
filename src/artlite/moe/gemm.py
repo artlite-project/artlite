@@ -16,7 +16,7 @@ GemmQd, ``prefill.gemm``), model-independent.
   tile, the column's last tile padded: a pitch of whole passes).
 """
 
-from ..formats import gu_tiles
+from ..formats import gu_tiles, slot
 from ..gemm.geometry import planar
 from ..operators.design import COLS
 from ..prefill import gemm as PG
@@ -72,8 +72,10 @@ def shared_gate_up(image: object, region: object, T: int, *, width: int, ops: di
     assert not region.half, "an MoE layer's input of whole K chunks"
     per = width // COLS  # (outputs per column)
     pl = planar(b.fmt, b.R, region.kc)
-    # (tiles and outputs per pass: 4 x [8 gate | 8 up] rows, 32 outputs; planar: a SiLU group, 64)
-    tp, w = (gu_tiles(b.R), PASS) if pl else (PASS // b.R, PASS // 2)
+    # (tiles and outputs per pass: 4 x [8 gate | 8 up] rows, 32 outputs; planar: a SiLU group, 64, or half a group
+    # where the format's pass_tiles limits it, as Q8_0's 8 tiles)
+    tp, w = (gu_tiles(b.R), PASS) if pl and slot(b.fmt).pass_tiles(b.fmt, b.R, gu_tiles(b.R)) else (
+        PASS // b.R, PASS // 2)
     passes = b.tiles // tp
     assert passes * w == per, (passes, per)
     kw = {"fmt": b.fmt, "rows": b.R, "M": T, "K": region.K, "N": width, "tile_bytes": region.tile_bytes,
