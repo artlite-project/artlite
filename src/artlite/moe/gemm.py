@@ -17,8 +17,8 @@ GemmQd, ``prefill.gemm``), model-independent.
   tile, the column's last tile padded: a pitch of whole passes).
 """
 
-from ..formats import gu_tiles
-from ..gemm.geometry import gu_groups, planar
+from ..formats import gu_tiles, slot
+from ..gemm.geometry import L1Error, gu_groups, planar
 from ..operators.design import COLS
 from ..prefill import gemm as PG
 
@@ -99,19 +99,35 @@ def shared_pitch(image: object, layers: list[int]) -> int:
     (``row_group_gemm``), in whole 32 values (the combine's 64-byte loads of a column's block)."""
     out = 0
     for L in layers:
-        b = image.region(L, "sdown").blocks[0]
-        out = max(out, -(-b.tiles // ROW_GROUP_TILES) * ROW_GROUP_TILES * b.G * b.R)
+        r = image.region(L, "sdown")
+        b, t = r.blocks[0], row_group_tiles(r)
+        out = max(out, -(-b.tiles // t) * t * b.G * b.R)
     return -(-out // 32) * 32
 
 
+def row_group_tiles(region: object) -> int:
+    """Tiles per pass of a row-group GEMM on the region's block: ``ROW_GROUP_TILES``, or for planar tiles of fewer rows
+    the fewest passes of at most 64 rows that the format's passes may hold, in the fewest tiles (Q8_0's 16 tiles of 8
+    rows: 2 passes of 64 MAC columns instead of 4 of 32, the A strip streamed half as often)."""
+    (b,) = region.blocks
+    best = ROW_GROUP_TILES
+    if planar(b.fmt, b.R, region.kc):
+        for t in range(ROW_GROUP_TILES + 1, 64 // b.R + 1):
+            if -(-b.tiles // t) < -(-b.tiles // best) and slot(b.fmt).pass_tiles(b.fmt, b.R, t):
+                best = t
+    return best
+
+
 def row_group_gemm(region: object, T: int, *, pitch: int, row: int = 0, ops: dict | None = None, mac_rows: int = 0,
-                   m: int = 0, whole: bool = False, tiles: int = ROW_GROUP_TILES) -> PG.Gemm:
+                   m: int = 0, whole: bool = False, tiles: int = 0) -> PG.Gemm:
     """A dense GEMM of T tokens on a region of row-group tiles (one block: the shared down; a PARO Gemma's proj): GemmQd,
-    ``groups`` G, passes of ``tiles`` tiles, column c's outputs from c pitch on, in rows of ``row`` bf16 (default COLS
-    pitch: the columns past them left alone); mac_rows / m: the MAC rows and tokens per MAC row (default: 2 x 64 from T
-    128 on, else 1 x T); ``whole``: as ``router``'s."""
+    ``groups`` G, passes of ``tiles`` tiles (default ``row_group_tiles``), column c's outputs from c pitch on, in rows of
+    ``row`` bf16 (default COLS pitch: the columns past them left alone), from packed C objects of two slots where they
+    fit; mac_rows / m: the MAC rows and tokens per MAC row (default: 2 x 64 from T 128 on, else 1 x T); ``whole``: as
+    ``router``'s."""
     (b,) = region.blocks
     G, R = b.G, b.R
+    tiles = tiles or row_group_tiles(region)
     passes = -(-b.tiles // tiles)
     assert tiles * passes * G * R <= pitch, (pitch, b.tiles)
     if not mac_rows:
@@ -125,7 +141,7 @@ def row_group_gemm(region: object, T: int, *, pitch: int, row: int = 0, ops: dic
     if whole:
         kw.update(mc_param=CHUNK_PARAM, mc_unit=CHUNK_UNIT)
     if planar(b.fmt, R, region.kc):
-        kw.update(tiles=tiles, c_pack=True)
+        kw["tiles"] = tiles
     elif tiles != ROW_GROUP_TILES:  # (tile-major passes of other than 64 rows: a column's tiles in one pass)
         assert b.fmt != "BFP16" and 64 // R == ROW_GROUP_TILES, (b.fmt, R)
         kw["tiles"] = tiles
@@ -137,6 +153,11 @@ def row_group_gemm(region: object, T: int, *, pitch: int, row: int = 0, ops: dic
         kw["blocks"] = ((0, kw["passes"]),)
         assert G * b.tiles % n == 0 and 64 * kw["passes"] <= pitch, (b.tiles, pitch)
         op = PG.gemm_op(kw, T, "down", ops)
-    else:
-        op = PG.gemm_qd_op(kw, mac_rows=mac_rows, m=m, ops=ops)
+    else:  # (packed C objects of two slots, ``geometry``'s slots; one slot where they do not fit L1: PARO Gemma's proj,
+        # 2 x 80 columns)
+        try:
+            op = PG.gemm_qd_op({**kw, "c_pack": True}, mac_rows=mac_rows, m=m, ops=ops)
+        except L1Error:
+            one = {"c_pack": True, "slots": 1} if planar(b.fmt, R, region.kc) else {}
+            op = PG.gemm_qd_op({**kw, **one}, mac_rows=mac_rows, m=m, ops=ops)
     return PG.Gemm(op, region.offset - op.hdr_skip)

@@ -176,7 +176,7 @@ class GemmQOperator(ArtcOperator):
         (``decode.image.Block.G``: a tile row holds G rows of kc / G columns, tile i's row r slot j = output row
         G R i + R j + r; A has K / G columns, the K chunks' parts of a slot one after the other): per pass G slots, each a
         GEMM of the A strip with its super-blocks (the strip resent per slot), C objects of ``slots`` slots
-        (default: one, two for tiles of an odd row count; GemmQd only). ``mc_param``: the cores run as many token
+        (default: two when ``c_pack`` and G is even, else one; GemmQd only). ``mc_param``: the cores run as many token
         chunks as this scratchpad parameter says, in units of ``mc_unit`` tokens (a multiple of nrows m; default
         nrows m): the designs of any M are one (the runtime sequence: M / (nrows m) chunks). ``pace``: the design's pace
         class (``pacing.PACE_CLASSES``; None: unpaced), its level from the ``PACE`` parameter (``pacing``).

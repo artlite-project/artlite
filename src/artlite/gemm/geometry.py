@@ -469,14 +469,16 @@ class Geometry:
                                                                        or is_planar or dq_core)), "bf16 C panels"
         assert not (c_pairs or k_rep > 1) or (fmt == "BFP16" and not silu and not spec.c_pack), \
             "router pairs: BFP16 tiles"
+        # row groups: a C object holds ``slots`` slots of the pass's rows, as [tile][slot][row] (c_pack) or the MMUL tile
+        # (one slot of 16-row tiles). Packed, it holds two: a tile's two slots are 2 R consecutive outputs (G 2: the
+        # pass's outputs in one run), where single slots drain in runs of R outputs (Q8_0's 8 rows: 16-byte DDR writes,
+        # the shared down 6x slower); an odd R needs them (Q6_K's 11 rows: whole 32-bit words)
+        slots = spec.slots or (2 if groups % 2 == 0 and spec.c_pack else 1)
+        vp = groups // slots  # (C objects per pass)
         # (whole 16-row blocks: the memtile un-panelizes the MAC tile; two slots per C object: packed)
-        c_pack = spec.c_pack and (TR != n or spec.slots == 2)
+        c_pack = spec.c_pack and (TR != n or slots == 2)
         assert not (spec.c_pack and silu), "packed C: not with the gate/up epilogue"
         # C object columns (whole 32-bit words: an odd row count packs one zero column more)
-        # row groups: a C object holds ``slots`` slots of the pass's rows (an even count of outputs per tile: Q6_K's 11
-        # rows in pairs), as [tile][slot][row] (c_pack) or the MMUL tile (one slot of 16-row tiles)
-        slots = spec.slots or (1 if groups == 1 or rows % 2 == 0 else 2)
-        vp = groups // slots  # (C objects per pass)
         assert groups % slots == 0 and (groups == 1 or slots == 1 or c_pack), (groups, rows)
         n_out = slots * TR if c_pack and groups > 1 else TR + TR % 2 if c_pack else nm // 2 if silu else n
         assert n_out % 2 == 0, "C rows of whole 32-bit words"
