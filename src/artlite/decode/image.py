@@ -99,6 +99,8 @@ class Block:
     pt: bool = False  # (a ``Region.half`` region's) its row tiles in pairs that share their last chunk's tile (``Region``)
     kslice: tuple[int, int] = (0, 0)  # (k0, k > 0) its tensors' columns k0 .. k0 + k only (whole GGUF blocks; an MoE
     # down's part of its K: ``models.inkling2.image``), zeros past them
+    cat: bool = False  # (G > 1) a tile row's G rows are one row of its whole K (a column's slice of a K permuted at load:
+    # the rows of a ``TileImage.view``, ``decode.hc``), no row groups
 
     @property
     def formats(self) -> tuple[str, ...]:
@@ -376,11 +378,11 @@ class TileImage:
                     rows[f] = rows.get(f, 0) + dims[1] * n_kc
         return choose_tile_bytes(rows, self.nsb, gu)
 
-    def _add(self, layer: int, name: str, parts: list[tuple], K: int, *, G: int = 1) -> None:
+    def _add(self, layer: int, name: str, parts: list[tuple], K: int, *, G: int = 1, cat: bool = False) -> None:
         """A region of the blocks ``parts`` = (name, tensors, rows (COLS, n)[, tile format]) over an input of K elements
         (the format: a plane of the tensors' own, ``formats.packs_from``; default: theirs); G > 1: K = kc / G, the blocks'
-        rows given as row groups (``group_rows``)."""
-        self.regions.append(self._region(layer, name, parts, K, G))
+        rows given as row groups (``group_rows``), or with ``cat`` K = kc, a tile row's G rows one row (``Block.cat``)."""
+        self.regions.append(self._region(layer, name, parts, K, G, cat))
 
     def _add_slab(self, layer: int, name: str, parts: list[tuple[str, tuple[str, ...], np.ndarray]], K: int, *,
                   G: int = 1) -> None:
@@ -388,8 +390,8 @@ class TileImage:
         half."""
         self.slabs.append(self._region(layer, name, parts, K, G))
 
-    def _region(self, layer: int, name: str, parts: list[tuple], K: int, G: int) -> Region:
-        assert G == 1 or G * K == self.kc, (name, K, G)
+    def _region(self, layer: int, name: str, parts: list[tuple], K: int, G: int, cat: bool = False) -> Region:
+        assert G == 1 or G * K == self.kc or (cat and K == self.kc), (name, K, G)
         n_kc = -(-K // self.kc)
         g = kc_group(n_kc, self.payload, self.kc)
         half = name in self.tails and K % self.kc == self.kc // 2 and n_kc >= 2 and g == n_kc and G == 1
@@ -416,7 +418,7 @@ class TileImage:
             pairs = all(self.qtype(t) == "F32" for t in tensors) and bool((rows[rows >= 0] % 2).any())
             # (a tail tile's halves: the super-block split's)
             pt = half and not pairs and not slot(fmt).mmv_split(fmt, self.nsb) and self.pairs(name, bname, fmt, R)
-            blocks.append(Block(bname, tensors, rows if G > 1 else _pad_rows(rows, R), fmt, R, G, pairs, pt=pt))
+            blocks.append(Block(bname, tensors, rows if G > 1 else _pad_rows(rows, R), fmt, R, G, pairs, pt=pt, cat=cat))
         return Region(layer, name, blocks, n_kc, g, self.tile_bytes, self.kc, cols=parts[0][2].shape[0], half=half, qt=qt)
 
     def pairs(self, region: str, block: str, fmt: str, R: int) -> bool:

@@ -75,8 +75,9 @@ class Group:
 
 
 def valid_rows(region: Region) -> list[int]:
-    """Valid rows per column of each block (the same in every column; a split gate / up block's: its outputs)."""
-    return [int((b.rows[0] >= 0).sum()) // (2 if b.fmt2 else 1) for b in region.blocks]
+    """Valid rows per column of each block (the same in every column; a split gate / up block's: its outputs; a ``cat``
+    block's: its tile rows)."""
+    return [int((b.rows[0] >= 0).sum()) // (2 if b.fmt2 else b.G if b.cat else 1) for b in region.blocks]
 
 
 def format_word(b: Block) -> int:
@@ -133,7 +134,7 @@ def groups(region: Region, flags: int, S: int, *, f32_ab: bool = False,
     """The K groups of a phase on ``region``: F_NORM, F_POST, F_PZERO on the first, F_EMITR on the last (an F_POST
     header: input objects of POST_K). The "ab" block (alpha, beta, of BFP16 planes in a PARO checkpoint's: B_PAIR; or
     "alpha" of planes and "beta") goes out as fp32 with F_MSG (the GDN core's) or ``f32_ab``; ``block_flags``: a block's B_* bits by its name; a block
-    of row groups (``Block.G``) gets B_G2 / B_G4 / B_G8; ``slots``: the design's (its input objects of ``protocol.n_inputs``). A
+    of row groups (``Block.G``, not ``cat``) gets B_G2 / B_G4 / B_G8; ``slots``: the design's (its input objects of ``protocol.n_inputs``). A
     ``Region.qt`` region's row tiles are its groups (B_QT: the block's last group's row tiles at B_QM)."""
     assert len(region.blocks) <= NBLK and 1 <= S <= slots
     if slots == 16 and (region.half or region.qt):
@@ -146,7 +147,7 @@ def groups(region: Region, flags: int, S: int, *, f32_ab: bool = False,
         f32 = B_F32 if (flags & F_MSG or f32_ab) and b.name in ("ab", "beta") else 0
         f32 |= B_PAIR if b.name == "alpha" or (b.name == "ab" and b.pairs) else 0  # (planes of F32 rows: their sums)
         assert b.G in (1, 2, 4, 8), b.G
-        g = {1: 0, 2: B_G2, 4: B_G4, 8: B_G8}[b.G] | (B_PT if b.pt else 0)
+        g = (0 if b.cat else {1: 0, 2: B_G2, 4: B_G4, 8: B_G8}[b.G]) | (B_PT if b.pt else 0)
         blk += [rt, format_word(b) | f32 | g | qt | (block_flags or {}).get(b.name, 0), nv]
     parts = group_chunks(region, slots)
     out = []

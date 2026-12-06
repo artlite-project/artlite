@@ -26,7 +26,7 @@ tokens on it in place (their updates are not written: the next step replays the 
 writes the state after the step's tokens instead (S = 1 decoding, before a prefill). Outputs on D (objects of
 ``D_BYTES``): the q / k blocks' histories (2 blocks per object), the step's K object, and per pair: its v blocks'
 histories, the 32 state panels, the delta object of the step's tokens and the gated outputs rms(o) ssm_norm silu(z)
-of the pair's heads, slot-interleaved as the gdn_out phase reads them ([head 2][k block 16][slot 4][8] bf16, then
+(Qwen4's sigmoid(z): the chunkwise core of 4 slots) of the pair's heads, slot-interleaved as the gdn_out phase reads them ([head 2][k block 16][slot 4][8] bf16, then
 2 KB of padding).
 
 Chunkwise (``GdnShape(chunk=True)``: an MoE model with its drafter, ``overlay.chunk_of``, 4 slots; every design of 8 slots):
@@ -233,6 +233,7 @@ class Gdn4(GdnShape):
         return regions(sizes)
 
     def render(self, p: str) -> str:
+        assert not self.gsig, "a sigmoid output gate: the chunkwise core of 4 slots"
         return _SRC.render(p=p, g=Attr(self.workspace()), gm=MATH, sigmoid=False, CH=self.ch, HC=self.hc, D=D, n_msg=self.n_msg,
                            gtypes=GDN4_TYPES, MSGP=self.msgp, C_LEN=self.c_len, META=self.meta, XPAY=self.xpay, D_BYTES=D_BYTES,
                            PANEL=PANEL, SMAX=SLOTS, HIST=HIST, eps=repr(self.eps), parts=self.parts,
@@ -297,7 +298,7 @@ class Gdn4Chunk(GdnShape):
                             gtypes=CHUNK_TYPES,
                             MSGP=self.msgp, n_msg=self.n_msg, SMAX=self.slots, eps=repr(self.eps), rs=bf16_hilo(1 / math.sqrt(D)),
                             PAN=PANEL_BYTES, P_D=P_D, P_PRM=P_PRM, strict=f"{strict:016X}", lower=f"{lower:016X}", TAB=SILU_TAB,
-                            parts=self.parts, **consts())
+                            parts=self.parts, gsig=self.gsig, **consts())
 
 
 class Gdn8(GdnShape):
@@ -359,6 +360,7 @@ class Gdn8(GdnShape):
 
     def render(self, p: str, xslots: int = 8) -> str:
         """xslots: the main cores' slots (a design of 16 runs this core per part of 8: the input objects it skips)."""
+        assert not self.gsig, "a sigmoid output gate: the chunkwise core of 4 slots"
         strict, lower = mask64(lambda t, j: j < t), mask64(lambda t, j: j <= t)
         return _SRC8.render(p=p, g=Attr(self.workspace()), gtypes=CHUNK_TYPES, gm=MATH, HC=self.hc, D=D, C_LEN=self.c_len,
                             META=self.meta,

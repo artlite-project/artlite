@@ -205,8 +205,11 @@ from .protocol import (
     CMD_WORDS,
     EGRP,
     F_RESID,
+    HC,
+    HC_STATE,
     INK,
     INK_BANKS,
+    INK_STATE,
     INK_STATES,
     ITEM_WORDS,
     M_FLAGS,
@@ -239,6 +242,10 @@ from .protocol import (
     S_NEGRP,
     S_NETL,
     S_NGA,
+    S_NHC,
+    S_NHG,
+    S_NHI,
+    S_NHM,
     S_NIN,
     S_NINK,
     S_NIQB,
@@ -392,7 +399,7 @@ class DecodeOverlayOperator(ArtcOperator):
                  a_bcast: tuple[tuple[int, int], ...] = (), pairs: bool = False, split: bool = False,
                  tails: bool = False, tail_pairs: bool = False, gating: str = "softmax", shared_gate: bool = True,
                  rot: bool = False, norm_objs: bool = True, rg: bool = False, states: bool = False, units: int = 0,
-                 situ: tuple[float, float] = (4.0, 25.0), qtails: bool = False):
+                 situ: tuple[float, float] = (4.0, 25.0), qtails: bool = False, hc: int = 0):
         """act: the gate/up activation ("silu", "gelu": its tanh form, "gelu_erf"; "situ": Inkling's experts' b tanh(g / b)
         sigmoid(g) lb tanh(u / lb), (b, lb) = ``situ``: ``kmath.situ``); post: post-norm residual updates (F_POST, F_VOUT); pli: the
         F_PLI epilogue (gelu(y) times per-layer inputs); packed: the phases' inputs hold the step's slots only
@@ -415,32 +422,38 @@ class DecodeOverlayOperator(ArtcOperator):
         their B_PT blocks (row tiles in pairs sharing their tail tile: one chunk less for a pair's second, whose sums
         start from the helper's half of the tail tile, ``collect``); rot: rotated inputs (module docstring "Rotated
         inputs": PARO linears; with ``post``: R phases, a PARO Gemma's), norm_objs: phases normed by norm-weight objects (F_NORM
-        inputs; a rotated design whose normed inputs are all rotated copies, the LM head's too, has none: its program
-        memory); rg: a dense design's row-group tiles (``decode.image.Block.G``: a PARO Gemma's proj of K 256; an MoE design
+        inputs; a rotated design whose normed inputs are all rotated copies, the LM head's too, has none, an hc one neither:
+        its program memory); rg: a dense design's row-group tiles (``decode.image.Block.G``: a PARO Gemma's proj of K 256; an MoE design
         has them); states: phases whose input is fp32 states (``protocol.F_STATES``: Inkling's; the helper mixes a k
         range's states into the main core's res, ``hsacc``, then builds its panels, ``hspan``; packed designs of 4 slots,
         inputs of at most one norm-weight object); units: (moe) an expert's units of the routing instead of halves
         (``moe.route.render(units=)``: Inkling's; the gate / up sub-phases scaled by the item's gscale, F_WS); qtails:
         phases of ``decode.image.Region.qt`` regions (B_QT blocks: row tiles in tail-last groups sharing a tail tile, run
         as row groups; their input's last chunk the tail's super-blocks repeated, ``hinput``; a states design's, row-group
-        tiles of every format)."""
+        tiles of every format); hc: the streams of a hyper-connections residual (``decode.hc``: its phases on fp32 states, a
+        states design without Inkling's residual stream step, ``protocol.HC``)."""
         assert slots in (4, 8, 16) and (slots == 4 or not (post or pli or tok or moe)), slots
         assert slots != 16 or not (rot or states or split or pairs or tails or qtails or rg or units), \
             "designs of 16 slots: dense, plain features (``decode.design``'s \"Designs of 16 slots\")"
         assert not rot or (post or hidden // COLS % ROT_GROUP == 0), \
             "rotated inputs: residual slices of whole rotation groups (a post design's: R phases)"
         # (a ``post`` design has TOK_STATE's words too: S_NAS is always declared)
+        states = states or bool(hc)
+        self.hc, self.ink = hc, states and not hc  # (ink: Inkling's residual stream, F_INK / F_BLEND, the helper's ist)
         STATE.together(*([POST_STATE] if post else []), *([TOK_STATE] if tok or post else []),
                        *([MOE_STATE] if moe else []), *(self.GATE_STATE if self.gate else ()), *([ROT_STATE] if rot else []),
                        *([PT_STATE] if tails else []), *([QT_STATE] if qtails else []),
-                       *([STATES_STATE] if states else []), *([WIN_STATE] if slots == 16 else []))
+                       *([STATES_STATE] if states else []), *([INK_STATE] if self.ink else []),
+                       *([HC_STATE] if hc else []), *([WIN_STATE] if slots == 16 else []))
         self.rot = rot
-        assert not states or (packed and slots == 4 and not (post or rot or tails)), "states: packed designs of 4 slots"
+        assert not states or ((packed or hc) and slots == 4 and not (post or rot or tails)), \
+            "states: packed designs of 4 slots (hc: any of 4 slots, its state objects always of 4)"
         self.states = states
-        assert norm_objs or rot, "norm_objs: rotated designs only"
+        assert norm_objs or rot or hc, "norm_objs: rotated and hc designs only"
         self.norm_objs = norm_objs
         # (the design's words and flags: each name and bit once; a rotated post design's R phases: RPOST)
-        XMETA.consts(PHASE, TOKEN, MOE, *self.META_KINDS, *([RPOST] if rot and post else []), *([INK, EGRP] if states else []))
+        XMETA.consts(PHASE, TOKEN, MOE, *self.META_KINDS, *([RPOST] if rot and post else []),
+                     *([INK, EGRP] if self.ink else []), *([HC] if hc else []))
         self.slots, self.bcast = slots, bcast
         assert not (bcast and moe) and (slots >= 8 or not bcast), "bcast: designs of 8 slots (placed: ``pin_l1_buffers``)"
         self.lanes, self.ls = (2, 8) if slots == 16 else (1, slots)  # (16 slots: two lanes of 8, ``gemv.render(lanes=)``)
@@ -545,8 +558,8 @@ class DecodeOverlayOperator(ArtcOperator):
         this FIFO meanwhile: 14 objects instead of 8 make the 35B-A3B's step 0.6 ms shorter (12: 0.5 ms). Its BDs into
         the memtile share the even half of the memtile's BDs (0 .. 23), those out of it the odd half (24 .. 47), each
         with the X stream's and the paged formats' from the half's top (``pg_store``: two per format in the odd half, or
-        with ``pg_split`` one in each)."""
-        pages = (len(self.pages) if self.pg_split else 48 - self.pg_store[0]) if self.paged else 0
+        with ``pg_split`` one in each, the helper's other pages in the odd half too)."""
+        pages = (len(self.pages) + self.helper_pages if self.pg_split else 48 - self.pg_store[0]) if self.paged else 0
         return max(type(self).A_DEPTH, min(A_DEPTH_MOE, 24 - self.X_DEPTH - pages))
 
     @property
@@ -657,7 +670,7 @@ class DecodeOverlayOperator(ArtcOperator):
 
     def get_kernel_src(self) -> str:
         p = self.pfx
-        consts = protocol.consts(rpost=self.rot and self.post, states=self.states)
+        consts = protocol.consts(rpost=self.rot and self.post, ink=self.ink, hc=bool(self.hc))
         fmts = list(self.rows)
         assert not self.xh or self.obj_k * 2 * self.slots // 4 == self.chunk.k
         L, ch = self.lanes, self.chunk
@@ -697,8 +710,9 @@ class DecodeOverlayOperator(ArtcOperator):
                                  moe=self.moe, pairs=self.pairs, gate=self.gate, help_flag=self.help_flag, help_word=self.help_word,
                                  rot=self.rot, norm_objs=self.norm_objs, ROT_OBJ=ROT_OBJ, ROT_W=ROT_OBJ - 2 * ROT_GROUP,
                                  rg=self.rg, hdr=self.post and not self.rot, RWP_AT=RWP_AT, RWS_AT=RWS_AT, RPL_AT=RPL_AT,
-                                 states=self.states, units=self.units, CPARTS=self.cparts, situ=self.situ,
-                                 ink_page=self.ink_page, pg_state=0x70000 + PG_STATE, INK_STATES=INK_STATES,
+                                 states=self.states, ink=self.ink, hc=self.hc, units=self.units, CPARTS=self.cparts,
+                                 situ=self.situ,
+                                 ink_page=self.ink_page, hc_page=self.hc_page, pg_state=0x70000 + PG_STATE, INK_STATES=INK_STATES,
                                  INK_BANKS=INK_BANKS, BLEND_OBJECTS=BLEND_OBJECTS,
                                  paged_pages=[(g, sorted({self.rows[f] for f in g})) for g in self.pages],
                                  ink_plain=self.INK_PLAIN,
@@ -720,7 +734,7 @@ class DecodeOverlayOperator(ArtcOperator):
         route = moe_k.render(p, consts | {"META": META, "SLOTS": self.slots, "ITEM_WORDS": ITEM_WORDS},
                              experts=self.experts, top=self.top, cols=COLS,
                              a_packet=AID if self.a_bcast else None, gating=self.gating, shared_gate=self.shared_gate,
-                             units=self.units)
+                             units=self.units, shared_exp=bool(self.hc))
         subs, meta, _ = moe_k.plan_layout(self.units)
         return {"route": route, "SIDE": self.max_g - 1, "PLAN_SUBS": subs,
                 "PLAN_META": meta, "ITEM_WORDS": ITEM_WORDS, "route_page": len(self.pages) + 1 if self.route_page else 0}
@@ -736,7 +750,19 @@ class DecodeOverlayOperator(ArtcOperator):
         """(states) The first of the helper's two pages of the residual stream's work (``hink_all``: the step, the partial
         sums, the coefficient sets; then ``hmix``: the blends; their ids after the formats' and the routing's pages), 0:
         resident (no paged formats)."""
-        return len(self.pages) + 1 + int(self.route_page) if self.states and self.paged else 0
+        return len(self.pages) + 1 + int(self.route_page) if self.ink and self.paged else 0
+
+    @property
+    def hc_page(self) -> int:
+        """(hc) The helper's page of a combine's work (``hcomb``, ``hinj``: phases without tiles; its id after the formats'
+        and the routing's pages), 0: resident (no paged formats)."""
+        return len(self.pages) + 1 + int(self.route_page) if self.hc and self.paged else 0
+
+    @property
+    def helper_pages(self) -> int:
+        """(paged formats) The helper's pages past the formats': the routing's (``route_page``), the residual stream's two
+        (``ink_page``), a combine's (``hc_page``)."""
+        return int(self.route_page) + 2 * int(self.ink_page > 0) + int(self.hc_page > 0)
 
     @property
     def a_out_channel(self) -> int | None:
@@ -786,7 +812,7 @@ class DecodeOverlayOperator(ArtcOperator):
         if not self.pg_split:
             return ((self.pg_channels[0], bd0, base, size),)
         n = len(self.pages)
-        return ((4, bd0, base, size // 2), (5, 48 - n, base + size // 2, size - size // 2))
+        return ((4, bd0, base, size // 2), (5, 48 - n - self.helper_pages, base + size // 2, size - size // 2))
 
     def _page_spec(self) -> paging.PageSpec:
         """The pager of the paged formats (main core: half 0, helper: half 1)."""
@@ -808,6 +834,9 @@ class DecodeOverlayOperator(ArtcOperator):
             calls = {f"{fp}_mmv": tuple(e for es in pages.values() for e in es)}
             if h == 1 and self.route_page:  # (the routing: the helper's page after the formats', ``route_page``)
                 pages["ROUTE"] = calls[f"{self.pfx}_hbegin"] = (f"{self.pfx}_pgr_route",)
+            if h == 1 and self.hc_page:  # (a combine's work: the helper's page after those, ``hc_page``)
+                pages["HCC"] = (f"{self.pfx}_pgr_hcc",)
+                calls[f"{self.pfx}_htask"] = (f"{self.pfx}_pgr_hcc",)
             if h == 1 and self.ink_page:  # (the residual stream's work: the helper's page after those, ``ink_page``)
                 pages["INK"] = (f"{self.pfx}_pgr_ink",)
                 pages["MIX"] = (f"{self.pfx}_pgr_mix",)
@@ -921,11 +950,15 @@ class DecodeOverlayOperator(ArtcOperator):
         # (states: the column's states, the banks, a blend's f / gn and its g (then its output), ``hink``, ``hblend``)
         ist_ty = np.ndarray[((INK_STATES + 2 * INK_BANKS + 3) * SLOTS * self.h8,), f32]
         k_htask = Kernel(f"{p}_htask", "kernel.o", [cmd_ty, r_ty, hs_ty, sq_ty, xp_ty, *[hacc_ty] * s16, *[hres_ty, oh_ty] * s8,
-                                                    *[ist_ty] * self.states, *[hst_ty] * bool(self.help_flag)])
+                                                    *[ist_ty] * self.ink, *[hst_ty] * bool(self.help_flag)])
         k_psums = Kernel(f"{p}_psums", "kernel.o", [x_ty, ws_ty]) if self.post else None
         k_ccoef = [Kernel(f"{p}_ccoef", "kernel.o", [x_ty, ws_ty, cmd_ty])] if self.states else []
         k_ink = [Kernel(f"{p}_cinkh", "kernel.o", [x_ty, ws_ty]), Kernel(f"{p}_cink", "kernel.o", [a_ty, x_ty, ws_ty, cmd_ty]),
-                 Kernel(f"{p}_cips", "kernel.o", [a_ty, ws_ty, cmd_ty])] if self.states else []
+                 Kernel(f"{p}_cips", "kernel.o", [a_ty, ws_ty, cmd_ty])] if self.ink else []
+        # (hc: an hcu's x gamma objects, a combine's inject object and stream objects)
+        k_hc = [Kernel(f"{p}_hxgc", "kernel.o", [x_ty, ws_ty, cmd_ty]), Kernel(f"{p}_hinjc", "kernel.o", [x_ty, ws_ty, cmd_ty]),
+                Kernel(f"{p}_hcombc", "kernel.o", [x_ty, a_ty, ws_ty, cmd_ty]),
+                Kernel(f"{p}_htmixc", "kernel.o", [ws_ty, cmd_ty])] if self.hc else []
         # (the rotations: the helper's, these the main core's commands)
         k_rot = [Kernel(f"{p}_cpsq", "kernel.o", [x_ty, ws_ty, cmd_ty]), Kernel(f"{p}_crote", "kernel.o", [a_ty, ws_ty, cmd_ty]),
                  Kernel(f"{p}_crotx", "kernel.o", [x_ty, a_ty, ws_ty, cmd_ty])] if self.rot else []
@@ -985,7 +1018,8 @@ class DecodeOverlayOperator(ArtcOperator):
             psq, rote, rotx = (rest.pop(0), rest.pop(0), rest.pop(0)) if self.rot else (None, None, None)
             wpupd = rest.pop(0) if self.rot and self.post else None
             ccoef = rest.pop(0) if self.states else None
-            cinkh, cink, cips = [rest.pop(0) for _ in range(3)] if self.states else [None] * 3
+            cinkh, cink, cips = [rest.pop(0) for _ in range(3)] if self.ink else [None] * 3
+            hxgc, hinjc, hcombc, htmixc = [rest.pop(0) for _ in range(4)] if self.hc else [None] * 4
             begin, *rest = rest
             nbegin, strip_n = (rest.pop(0), rest.pop(0)) if self.norm_objs else (None, None)
             strip, inp, inv, tcmd, tile, collect, emit, relay, *psums, ws, xp, xs, col = rest  # (16 slots: tcmd is
@@ -1057,6 +1091,12 @@ class DecodeOverlayOperator(ArtcOperator):
                     x = x_f.acquire(1)
                     strips(lambda c, x=x: strip(x, ws, c))
                     x_f.release(1)
+                if hxgc is not None:
+                    for _ in range_(ws[i_st + S_NHG]):  # (hc: an hcu's x gamma objects, staged on the helper for its mix)
+                        x = x_f.acquire(1)
+                        command(lambda c, x=x: hxgc(x, ws, c))
+                        answer()
+                        x_f.release(1)
                 def inputs() -> None:  # the sum panels, the 1 / rms
                     for _ in range_(ws[i_st + S_NIN]):
                         c = cmd_f.acquire(1)
@@ -1103,6 +1143,10 @@ class DecodeOverlayOperator(ArtcOperator):
                         collect(r, ws, *ea, *wins)
                         res_f.release(1)
                         a_f.release(1)
+                        if htmixc is not None:  # (hc: an hcu tile's rows staged: the helper's mix)
+                            for _ in range_(ws[i_st + S_NHM]):
+                                command(lambda c: htmixc(ws, c))
+                                answer()
                         if qgu is not None:  # (a group of gate / up row tiles through: its epilogue on the helper)
                             for _ in range_(ws[i_st + S_NQGU]):
                                 command(lambda c: qgu(ws, c))
@@ -1125,7 +1169,23 @@ class DecodeOverlayOperator(ArtcOperator):
                     if psums:
                         emits()  # (a header: the updated residual slice)
                     tiles()
-                if self.states:  # (F_INK) the residual stream's step on the phase's rows, per part of the step (several
+                if hcombc is not None:  # (hc: a combine) its inject object (the helper's streams' weights), then per
+                    # stream its object under the next mixer's gamma (A): updated by the helper, out with its x gamma; the
+                    # sums last
+                    for _ in range_(ws[i_st + S_NHI]):
+                        x = x_f.acquire(1)
+                        command(lambda c, x=x: hinjc(x, ws, c))
+                        answer()
+                        x_f.release(1)
+                        a = a_f.acquire(1)
+                        for _ in range_(ws[i_st + S_NHC]):
+                            x = x_f.acquire(1)
+                            command(lambda c, x=x, a=a: hcombc(x, a, ws, c))
+                            answer()
+                            emits()
+                            x_f.release(1)
+                        a_f.release(1)
+                if self.ink:  # (F_INK) the residual stream's step on the phase's rows, per part of the step (several
                     # sequences' slots): its history window out, the helper's step (its history: X, the taps: A); then the
                     # next mix's partial sums (the queries: the next A object), cur's slice and the partial sums out
                     for _ in range_(ws[i_st + S_NINK]):
@@ -1174,7 +1234,7 @@ class DecodeOverlayOperator(ArtcOperator):
                 for _ in range_(ws[i_st + S_NASKIP]):  # and A objects
                     a_f.acquire(1)
                     a_f.release(1)
-                if self.states:  # (interleaved: per group an X object and its A objects, then the tail's A objects: EGRP)
+                if self.ink:  # (interleaved: per group an X object and its A objects, then the tail's A objects: EGRP)
                     for _ in range_(ws[i_st + S_NEGRP]):
                         x_f.acquire(1)
                         x_f.release(1)
@@ -1200,7 +1260,7 @@ class DecodeOverlayOperator(ArtcOperator):
             rest = rest[len(ha):]
             eh = rest[:2] if s8 else ()  # (8 slots: hres, the one-hot panels; else the pager's state words, the grid
             # tables: placed)
-            ih = rest[len(eh):len(eh) + 1] if self.states else ()  # (states: the column's states)
+            ih = rest[len(eh):len(eh) + 1] if self.ink else ()  # (ink: the column's states)
             hp = rest[len(eh) + len(ih):len(eh) + len(ih) + 3] if self.help_flag else ()  # (hst, the model's kernel, its buffer)
             for _ in forever_():
                 c = cmd_f.acquire(1)
@@ -1275,7 +1335,7 @@ class DecodeOverlayOperator(ArtcOperator):
             workers.append(Worker(main_fn, [a_l1[c].cons(depth=3 if s16 else self.A_L1), x_l1[c].cons(depth=self.x_l1_depth, **x_kw), c_fifos[c].prod(), cmds[c].prod(),
                                             ress[c].cons(), *([m_fifos[c].prod()] if self.msg else []),
                                             *([r_fifos[c].cons()] if self.relay else []), *moe_args, *hres, *wins,
-                                            *([k_xgate] if self.gate else []), *k_rot, *k_ccoef, *k_ink, k_begin, *k_norm,
+                                            *([k_xgate] if self.gate else []), *k_rot, *k_ccoef, *k_ink, *k_hc, k_begin, *k_norm,
                                             k_strip, k_input, k_inv, *([k_cmdn] if s16 else [k_cmd]), k_tile, k_collect,
                                             k_emit, k_relay,
                                             *([k_psums] if self.post else []), ws, xp, xs,
@@ -1288,8 +1348,8 @@ class DecodeOverlayOperator(ArtcOperator):
                 hk, hb = self._help(c)
                 help_args = [Buffer(hst_ty, name=f"{P}_hst{c}", tile=Tile(c, hr), initial_value=np.zeros(4, np.int32)),
                              hk, hb]
-            # (states: the column's states in the helper's south neighbour, idle in these designs)
-            ist = [Buffer(ist_ty, name=f"{P}_ist{c}", tile=Tile(c, self.HS8_ROW))] if self.states else []
+            # (ink: the column's states in the helper's south neighbour, idle in these designs)
+            ist = [Buffer(ist_ty, name=f"{P}_ist{c}", tile=Tile(c, self.HS8_ROW))] if self.ink else []
             workers.append(Worker(helper_fn, [cmds[c].cons(), ress[c].prod(), k_htask, hs, sq, xp, *wins[2:], *hres, *oh, *ist,
                                               *help_args,
                                               *pg_help.get(c, []), *grids.get((c, 1), [])],

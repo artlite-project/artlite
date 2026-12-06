@@ -10,10 +10,10 @@ void {{ p }}_ghk({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
     {{ p }}_cp4k(d, ws->kh);
 }
 
-// The v head's gated outputs rms(o) ssm_norm silu(z) of the step's lanes (t0 + r) & 7, r < 4 -> d ([k block 16][slot 4][8]
-// bf16; 1 KB of padding), its history's rows 0 .. 7 2 KB on; the next v head (of the next k head after the last of this one's).
-// (o: [panel 16][lane 8][8]; z from the message, its SiLU's rows in vt, the panels being through; the slots past the step's go
-// nowhere; its kb loop no hardware loop)
+// The v head's gated outputs rms(o) ssm_norm silu(z) (``gsig``: sigmoid(z)) of the step's lanes (t0 + r) & 7, r < 4 -> d ([k
+// block 16][slot 4][8] bf16; 1 KB of padding), its history's rows 0 .. 7 2 KB on; the next v head (of the next k head after
+// the last of this one's). (o: [panel 16][lane 8][8]; z from the message, its gate's rows in vt, the panels being through;
+// the slots past the step's go nowhere; its kb loop no hardware loop)
 void {{ p }}_gout({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
@@ -26,7 +26,15 @@ void {{ p }}_gout({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
     AIE_LOOP_NO_UNROLL
     for (int t = 0; t < {{ SMAX }}; t++)
         {{ p }}_cp4k(zb + {{ D }} * t, z + {{ MSGP }} * t, {{ 2 * D // 64 }});
+{% if gsig %}
+    AIE_LOOP_NO_UNROLL
+    for (int i = 0; i < {{ 4 * D }}; i += 16) {  // (sigmoid(z) = e^-softplus(-z): the core's math)
+        const aie::vector<float, 16> z = aie::accum<accfloat, 16>(aie::load_v<16>(zb + i)).template to_vector<float>();
+        aie::store_v(sz + i, {{ gm.exp }}(al::fnabs({{ gm.softplus }}(aie::sub(aie::zeros<float, 16>(), z)))));
+    }
+{% else %}
     {{ p }}_silu(zb, ws->cc.h, sz, st);
+{% endif %}
     const float *__restrict o = ws->o;
     {{ p }}_gnorm(o, ws->xy.f);
     const aie::vector<float, 32> iv = al::bcast8(aie::shuffle_down_rotate(aie::load_v<8>(ws->xy.f + 64), t0)).template extract<32>(0);

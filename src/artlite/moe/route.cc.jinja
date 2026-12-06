@@ -8,7 +8,8 @@
 alignas(64) static const uint32_t {{ p }}_ech[{{ 2 * MAX_ITEMS }}] = { {% for h in ch %}{{ h }}u, {% endfor %}};  // (the BDs' control headers)
 alignas(64) static const int32_t {{ p }}_ebd[{{ MAX_ITEMS + 1 }}] = { {% for b in bds %}{{ b }}, {% endfor %}0 };
 
-{% set exp, recip = km.exp(16, exp_fn=km.exp2(16, prec="fp32", inline=True)), km.recip(16, domain="normal", steps=3) %}
+{% set exp = km.exp(16) if shared_exp else km.exp(16, exp_fn=km.exp2(16, prec="fp32", inline=True)) %}
+{% set recip = km.recip(16, domain="normal", steps=3) %}
 {{ exp.src }}
 {{ recip.src }}
 

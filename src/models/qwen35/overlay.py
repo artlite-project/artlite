@@ -65,6 +65,7 @@ from artlite.decode import phases as mp
 from artlite.decode.attn256 import F_ATT, M_ALANE, M_AMASK, M_BRANCH
 from artlite.decode.attn256_steps import AttentionSteps, pass_subs
 from artlite.decode.design import PG_ONE_CHANNEL, rows_bytes
+from artlite.decode.hc import HcTransfers
 from artlite.decode.model import CacheRows, ModelOverlay, Snapshot, StepKey, host_bytes, paged_formats
 from artlite.decode.protocol import (
     F_EMITR,
@@ -108,6 +109,10 @@ from .words import F_GDN, F_GIN, M_HPAN
 FLAGS = {"eh": F_RESID | F_EMITR,  # (a drafter's first phase: ``draft``)
          "gdn_in": F_NORM | F_MSG, "attn_in": F_NORM, "gdn_out": F_RESID | F_EMITR, "attn_out": F_RESID | F_EMITR,
          "gate_up": F_NORM | F_GU, "down": F_RESID | F_EMITR, "lm": F_NORM, "moe_in": F_NORM, "sdown": F_RESID | F_WS}
+# (hyper-connections, ``decode.hc``: the blocks' inputs are their mixers' outputs, their outputs stay in res for the
+# combine)
+FLAGS_HC = {"gdn_in": F_MSG, "attn_in": 0, "gdn_out": F_RESID, "attn_out": F_RESID, "lm": 0, "moe_in": 0,
+            "sdown": F_RESID | F_WS}
 MOE_MAX_K = 2048  # (an MoE model's K groups at most: ``image.payload``)
 KV_PAD = 4096 - 256  # positions past the caches (the last layer's): the prefill's sub-chunk slices
 
@@ -241,11 +246,14 @@ class QwenOverlay(ParoSteps, ModelOverlay):
                                       **({"rows_bytes": rows_bytes(img)} if slots == 16 else {}),
                                       pairs=not cfg.moe and any(b.pairs for r in img.regions for b in r.blocks),
                                       tails=any(r.half for r in img.regions),
-                                      tail_pairs=any(b.pt for r in img.regions for b in r.blocks))
+                                      tail_pairs=any(b.pt for r in img.regions for b in r.blocks),
+                                      hc=cfg.hc)
         self.g8 = self.gsh is not None and self.gsh.slots == 8  # (the GDN core of 8 slots: ``gdn``'s "8 slots")
         self.g4 = self.gsh is not None and slots == 4 and self.gsh.chunk  # (chunkwise of 4: ``gdn``'s "Chunkwise", "4 slots")
         self.blocks = self.g4 or self.g8  # (a chunkwise core: the states at the ends of blocks of 8 positions, ``GdnCursor.half``)
-        self.flags = FLAGS | ({"gdn_in": F_NORM | F_GIN} if self.g8 else {})
+        self.flags = FLAGS_HC if cfg.hc else FLAGS | ({"gdn_in": F_NORM | F_GIN} if self.g8 else {})
+        assert not cfg.hc or (cfg.moe and slots == 4 and not self.paro), "hyper-connections: an MoE design of 4 slots"
+        self.hc = HcTransfers(self) if cfg.hc else None  # (``decode.hc``)
         self._curs = [GdnCursor() for _ in range(sequences)]  # (the GDN layers' lazy commit and blocks, per sequence: ``cur``)
         # (chunkwise) whether the step's chain ends its block: its state panels drain (``_variant``); a step of several
         # sequences: every chain does (``_step_parts``)
@@ -301,13 +309,19 @@ class QwenOverlay(ParoSteps, ModelOverlay):
     def _meta_writes(self, S: int) -> list[tuple[int, np.ndarray]]:
         """(and an MoE model's: per layer its route object's and expert objects' templates, the combine's; 16 slots: the LM
         head's ranges', ``_lm_ranges``)"""
-        out = super()._meta_writes(S) + self._lm_meta_writes(S)
+        out = super()._meta_writes(S) + self._lm_meta_writes(S) + (self.hc.meta_writes(S) if self.hc else [])
         return out + self.moe_steps.meta_writes(S) if self.moe else out
 
     def _phases(self) -> list[tuple[int, str]]:
         if self.paro:
             return self.paro_phases()
         cfg = self.cfg
+        if cfg.hc:  # (the mixers' phases and the combines' data regions as the image lays them out: the weight runs)
+            out = [(self.layers[0], "hcc_i")]
+            for L in self.layers:
+                blk = ("attn_in", "attn_out") if cfg.attention[L] else ("gdn_in", "gdn_out")
+                out += [(L, n) for n in ("hcd_a", "hcu_a", *blk, "hcc_a", "hcd_f", "hcu_f", "moe_in", "sdown", "hcc_f")]
+            return [*out, (-1, "hcd_h"), (-1, "hcu_h"), (-1, "lm")]
         ffn = ("moe_in", "sdown") if self.moe else ("gate_up", "down")
         out = [(L, name) for L in self.layers for name in
                (("attn_in", "attn_out") if cfg.attention[L] else ("gdn_in", "gdn_out")) + ffn]
@@ -327,6 +341,8 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             self.rot_sink = take("ACT", 2 * self.SLOTS * QwenImage.down_slice(self.cfg))
         for L, name in self._phases():  # (the GDN step's outputs' x (gdn_out's, PARO's rot_g): the GDN pads' sink past
             # it; several sequences: the x that the attention's passes and the GDN chains write staged)
+            if name[:4] in ("hcd_", "hcu_", "hcc_"):  # (HC: ``HcTransfers``' objects)
+                continue
             sink = 2 * self.SLOTS if name == ("rot_g" if self.paro else "gdn_out") else 0
             staged = (self.sequences > 1 or self.SLOTS == 16) and name in (("rot_o", "rot_g") if self.paro else
                                                                            ("attn_out", "gdn_out"))
@@ -339,10 +355,13 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         self.norm_off: dict[tuple[int, str], int] = {}
         self.n_norm = -(-self.H // (NX_PER_NORM * OBJ_K))  # norm-weight A objects of a phase
         nw = 2 * NX_PER_NORM * OBJ_K * (self.n_norm - 1) + self.T  # (the last object's extent)
-        for L in self.layers:
+        for L in self.layers if not cfg.hc else ():  # (HC: no norms of the residual, ``decode.hc``)
             for name in ("attn_norm", "post_attention_norm"):
                 self.norm_off[(L, name)] = take("NORM", nw)
-        self.norm_off[(-1, "output_norm")] = take("NORM", nw)
+        if not cfg.hc:
+            self.norm_off[(-1, "output_norm")] = take("NORM", nw)
+        if self.hc:
+            self.hc.plan()
         self.gobj, self.gstate, self.fatt, self.rawkv, self.kv_off, self.ghdr, self.ring_off = {}, {}, {}, {}, {}, {}, {}
         self.fatt2: dict[int, int] = {}  # (``AHEAD``: per attention layer the second transaction buffer's F_ATT objects)
         self._gobj0: dict[int, np.ndarray] = {}  # (``reset``: a GDN layer's objects as loaded)
@@ -450,6 +469,8 @@ class QwenOverlay(ParoSteps, ModelOverlay):
                 w = self._f32("output_norm.weight" if L < 0 else f"blk.{L}.{name}.weight").astype(bfloat16)
             norm[off:off + 2 * self.H] = w.view(np.uint8)
         self.dev.flush("NORM")
+        if self.hc:
+            self.hc.load()
         for L in self.fatt:
             self._load_attention(L)
 
@@ -555,7 +576,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         dev, (L, name) = self.dev, phase
         region = self.image.region(L, name)
         gr = mp.groups(region, self.flags[name], 1, slots=self.SLOTS)[gi]
-        norm = self.norm_off[(-1, "output_norm") if L < 0 else (L, NORMS[name])] if FLAGS[name] & F_NORM else None
+        norm = self.norm_off[(-1, "output_norm") if L < 0 else (L, NORMS[name])] if self.flags[name] & F_NORM else None
         for c in range(COLS):
             if self.SLOTS == 16:  # (every K group normed, its row windows' tasks: ``ModelOverlay._group_fills``)
                 self._group_fills(seq, c, region, gr, norm=norm)
@@ -592,7 +613,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         array pushes its experts' slabs next)."""
         out: list[list[tuple[int, str]]] = [[]]
         for phase in self._phases():
-            if phase[1] == "lm" and not lm:
+            if phase[0] < 0 and not lm:  # (the LM head's phases: an HC head's mixer too)
                 break
             if phase[1] == "attn_out":
                 out.append([])
@@ -606,6 +627,8 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         buffer, one: no ``AHEAD``)."""
         if self.paro:
             return self.paro_build(S, lm, subs, b)
+        if self.hc:
+            return self._build_hc(S, lm, subs, b)
         dev, cfg = self.dev, self.cfg
         seq = Sequence(self.op, inputs=("X",))
         st = Step(S, subs, b=b)
@@ -643,6 +666,41 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         st.tr = Transaction(dev, seq.words())
         # (the patch tables with the build, not at the step's first run: a round's first step of a kind would take ~10 ms
         # longer, and a drafter's planner counts a round's time)
+        if self.ash is not None:
+            st.patch = self.attn_steps.patch_tables(st)
+        if st.panels:
+            st.table = PanelTable.of(st.panels)
+        return st
+
+    def _build_hc(self, S: int, lm: bool, subs: tuple[tuple[int, int, int], ...], b: int) -> Step:
+        """``_build`` with hyper-connections (``decode.hc``): the step's first combine (of the input streams), per layer
+        its attention mixer, block and combine, its FFN mixer, MoE and combine; with ``lm`` the head's mixer and the LM
+        head. The weights stream in the column-major image's runs."""
+        dev, cfg, hc = self.dev, self.cfg, self.hc
+        seq = Sequence(self.op, inputs=("X",))
+        st = Step(S, subs, b=b)
+        self.moe_steps.route(seq)
+        runs = self._runs(lm)
+        self._weight_run(seq, runs[0])
+        hc.begin()
+        hc.combine(seq, S, first=True)
+        for L in self.layers:
+            hc.mixer(seq, L, "a", S, self._input(L))
+            if cfg.attention[L]:
+                self.attn_steps.build(seq, st, L, S, next((r for r in runs if r[0] == (L, "attn_out")), None))
+                self._phase(seq, (L, "attn_out"), S, None)
+            else:
+                self.gdn_steps.build(seq, st, L, S)
+                self._phase(seq, (L, "gdn_out"), S, None)
+            hc.combine(seq, S)
+            hc.mixer(seq, L, "f", S, (L, "moe_in"))
+            self.moe_steps.build(seq, L, S, None, next((r for r in runs if r[0] == (L, "hcc_f")), None))
+            hc.combine(seq, S)
+        if lm:
+            hc.mixer(seq, -1, "h", S, (-1, "lm"))
+            self._phase(seq, (-1, "lm"), S, "LOGITS")
+        seq.sync(fills=True)
+        st.tr = Transaction(dev, seq.words())
         if self.ash is not None:
             st.patch = self.attn_steps.patch_tables(st)
         if st.panels:
@@ -830,7 +888,8 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         sequence's next positions; no state is committed: each sequence's accepted tokens through ``accept(n, seq)``). Returns the
         slots' logits (S, vocab) bf16 (a view of the NPU's buffer, valid until the next step), or without ``logits``
         None."""
-        x = np.asarray(x, np.float32).reshape(-1, self.H)
+        x = np.asarray(x, np.float32)
+        x = x.reshape(len(x), -1, self.H) if self.hc else x.reshape(-1, self.H)  # (HC: (S, hc, hidden) streams too)
         S = x.shape[0]
         assert 1 <= S <= self.SLOTS
         if isinstance(position, tuple):
@@ -871,8 +930,11 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             self.gdn_steps.set_words(nrep=cur.nrep, cshift=cur.cshift, commit=commit)
         cur.committed = commit
         self._kept_rows = None
-        self._write_loadr(x)
-        if not self.paro:  # (PARO: rot_in's copies of the residual)
+        if self.hc:  # (the step's input streams: its first combine's, ``decode.hc``)
+            self.hc.write_input(x)
+        else:
+            self._write_loadr(x)
+        if not self.paro and not self.hc:  # (PARO: rot_in's copies of the residual)
             first = self._input(self.layers[0])
             self._write_phase_input(first, x, S)
         out = self._run(S, position, logits)

@@ -203,6 +203,20 @@ M_BLEND = INK.word("M_BLEND", at=49)
 INK_STATES = 5  # the column's states the helper keeps (fp32 [state][slot 4][hidden / 8]; F_LOADR: slot M_SLOT of state M_INKN)
 INK_BANKS = 2  # the banks of 2 states each after them (the loop's passes: ``M_INKN``'s bank, ``M_BLEND``'s w)
 
+# (``hc`` designs: hyper-connections, ``decode.hc``) a phase on fp32 states as INK's (F_STATES, F_COEF and the words M_NR ..
+# M_NMIX: its bits differ, the Qwen cores' kinds take INK's; F_COEF with M_NQ 0 makes coefficient set M_CSET + b the slots'
+# 1 / (hc rms) of state b, and each k range d of an F_STATES phase takes set M_CSET + d); F_HMIX: an hcu phase (its states'
+# sum through silu as the x panels of every super-block of its chunk, ``hcu``; then hc X objects of the streams' x gamma,
+# staged; its rows' outputs mixed into res, ``slot``; then res out and zeroed); M_HCOMB 1: a combine phase (its X objects:
+# the inject partials, then the streams' states; its A object the next mixer's gamma, ``hcomb``), 2: the step's first (res
+# zeroed: the streams as they are). M_NX counts all of a phase's X objects, M_NT its A objects (the other cores skip them)
+HC = XMETA.kind("hc", extends=(PHASE,))
+F_HSTATES = HC.flag("F_STATES", 30)
+F_HCOEF = HC.flag("F_COEF", 17)
+F_HMIX = HC.flag("F_HMIX", 11)
+HC.words("M_NR M_CSET M_NQ M_NMIX", at=44)
+M_HCOMB = HC.word("M_HCOMB", at=48)
+
 # (``states`` designs) another core's object whose X and A objects interleave after it (Inkling's attention: per cache group
 # with a bias, its E object, then its A objects): the main core skips M_EGRP times one X object and M_EGA A objects, then
 # M_ETAIL A objects (after M_SKIP / M_NASKIP's): both cores take the broadcast streams' objects in one order
@@ -279,15 +293,25 @@ S_NWP = ROT_STATE.word("S_NWP", at=S_WORDS + 9)
 STATES_STATE = STATE.kind("states", exclusive_with=(ROT_STATE,))
 # (S_NCF: a trip count, F_COEF; S_CQN: M_NQ | M_NMIX << 8)
 S_NST, S_CSET, S_NCF, S_CQN = STATES_STATE.words("S_NST S_CSET S_NCF S_CQN", at=S_WORDS + 10)
-S_NEGRP, S_NEGA, S_NETL = STATES_STATE.words("S_NEGRP S_NEGA S_NETL", at=S_WORDS)  # (trip counts: ``EGRP``)
+# (Inkling's: the residual stream's step, ``INK``)
+INK_STATE = STATE.kind("ink", exclusive_with=(ROT_STATE,))
+S_NEGRP, S_NEGA, S_NETL = INK_STATE.words("S_NEGRP S_NEGA S_NETL", at=S_WORDS)  # (trip counts: ``EGRP``)
 # (F_INK) the residual stream's step, its queries object (trip counts), M_INKN, the history's X object (its address; then
 # the message mixes' partial sums in the helper's scratch, ``emit``)
-S_NINK = STATES_STATE.word("S_NINK", at=S_WORDS + 3)
-S_NIQB, S_INKN, S_IX = STATES_STATE.words("S_NIQB S_INKN S_IX", at=S_WORDS + 5)
-S_BLEND = STATES_STATE.word("S_BLEND", at=S_WORDS + 14)  # (F_BLEND) M_BLEND
+S_NINK = INK_STATE.word("S_NINK", at=S_WORDS + 3)
+S_NIQB, S_INKN, S_IX = INK_STATE.words("S_NIQB S_INKN S_IX", at=S_WORDS + 5)
+S_BLEND = INK_STATE.word("S_BLEND", at=S_WORDS + 14)  # (F_BLEND) M_BLEND
 # (F_INK) the step's parts (M_TOK_PARTS), the residual stream's step's passes (a trip count: one per part) and the pass's
 # part: its first slot | the slots of it and the parts after it, 4 bits each, from bit 8
-S_PARTS, S_NPART, S_PQ = STATES_STATE.words("S_PARTS S_NPART S_PQ", at=60)
+S_PARTS, S_NPART, S_PQ = INK_STATE.words("S_PARTS S_NPART S_PQ", at=60)
+# (``hc`` designs) trip counts: an hcu phase's x gamma objects to stage (hc), a combine's inject object (1) and its
+# streams' objects (hc); the X object whose payload goes out (its address: ``emit``'s source 10), the stream of the next
+# x gamma or combine object; an hcu tile's staged rows (a trip count: the helper's mix, ``htmixc``), its first row and
+# its rows | R << 8
+HC_STATE = STATE.kind("hc", exclusive_with=(ROT_STATE, INK_STATE))
+S_NHG, S_NHI, S_NHC, S_HX = HC_STATE.words("S_NHG S_NHI S_NHC S_HX", at=S_WORDS)
+S_HS, S_NHM, S_HQ = HC_STATE.words("S_HS S_NHM S_HQ", at=S_WORDS + 5)
+S_HN = HC_STATE.word("S_HN", at=S_WORDS + 14)
 # (``qtails`` designs, of the longer state: B_QT blocks) the row tile of its group (its rows at yt + S_QY: block S_QS of
 # the group's), the group's row tiles (0: a block of plain row tiles)
 QT_STATE = STATE.kind("qt", exclusive_with=(ROT_STATE, PT_STATE))
@@ -299,7 +323,7 @@ S_NQGU = QT_STATE.word("S_NQGU", at=31)
 
 # (designs of 16 slots: the longer state; no rot, states, qt or moe kinds) the group's M_WIN, the next window in / out
 # (bit 0 / 1: which of the two buffers)
-WIN_STATE = STATE.kind("win", exclusive_with=(ROT_STATE, STATES_STATE, QT_STATE, MOE_STATE))
+WIN_STATE = STATE.kind("win", exclusive_with=(ROT_STATE, STATES_STATE, INK_STATE, HC_STATE, QT_STATE, MOE_STATE))
 S_WIN, S_WP = WIN_STATE.words("S_WIN S_WP", at=S_WORDS)
 # (designs of 16 slots: the tiles' loop software-pipelined, ``decode.design``'s "Designs of 16 slots") the phase's first
 # tile (1: it has tiles), its tiles past it, 1 once the helper has the first one's command, and the A object of the
@@ -338,6 +362,12 @@ K_BLEND = CMD.common.values("K_BLEND", of="kind", start=18)[0]
 K_QGU = CMD.common.values("K_QGU", of="kind", start=19)[0]
 C_BLEND = CMD.common.word("C_BLEND")
 C_NG = CMD.common.word("C_NG")  # (``qtails``, K_SSTRIP) the phase's 128-k groups (its last range: what is left of them)
+# (``hc``) K_SSTRIP: C_HC 1, an hcu phase's states (their sum through silu, ``hcu``); K_HINJ, a combine's inject object
+# (word 0 its payload, 1 the main core's inv: ``hinj``); K_HXG, an hcu's x gamma object (word 0 its payload, 1 its
+# stream: ``hxg``); K_HTMIX, an hcu tile's staged rows (word 0 the main core's workspace: ``htmix``); K_HCOMB, a combine's
+# stream (words 0 .. 3 its payload, the A object, the workspace, the stream: ``hcomb``)
+C_HC = CMD.common.word("C_HC")
+K_HINJ, K_HXG, K_HTMIX, K_HCOMB = CMD.common.values("K_HINJ K_HXG K_HTMIX K_HCOMB", of="kind", start=20)
 
 # ----------------------------------------------------------------------
 # Streams, packets and pages
@@ -371,11 +401,12 @@ def x_object(name: str, extra: tuple[str, ...] = ()) -> str:
         f"static_assert(sizeof({name}) == {XB});", ""])
 
 
-def consts(rpost: bool = False, states: bool = False) -> dict[str, int]:
+def consts(rpost: bool = False, ink: bool = False, hc: bool = False) -> dict[str, int]:
     """The words, flags and values the decode design's kernels take (``DecodeOverlayOperator.get_kernel_src``; ``rpost``:
-    a rotated post design's, RPOST's flags too; ``states``: INK's)."""
-    return XMETA.consts(PHASE, TOKEN, MOE, *([RPOST] if rpost else []), *([INK, EGRP] if states else [])) | \
-        STATE.consts(POST_STATE, TOK_STATE, MOE_STATE, ROT_STATE, STATES_STATE, QT_STATE, PT_STATE, WIN_STATE) | CMD.consts() | \
+    a rotated post design's, RPOST's flags too; ``ink``: INK's, ``hc``: HC's)."""
+    return XMETA.consts(PHASE, TOKEN, MOE, *([RPOST] if rpost else []), *([INK, EGRP] if ink else []), *([HC] if hc else [])) | \
+        STATE.consts(POST_STATE, TOK_STATE, MOE_STATE, ROT_STATE, STATES_STATE, INK_STATE, HC_STATE, QT_STATE, PT_STATE,
+                     WIN_STATE) | CMD.consts() | \
         {"B_FMT2": B_FMT2, "B_NA": B_NA, "B_NB": B_NB, "B_QM": B_QM}
 
 

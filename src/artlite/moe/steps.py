@@ -138,12 +138,12 @@ class MoeTransfers:
             for lk in (MR.LOCK_CP, MR.LOCK_DONE):
                 seq.txn.write32(txn.tile_address(c, 0, txn.SHIM_LOCK0 + 16 * lk), 0)
 
-    def build(self, seq: Sequence, L: int, S: int, to: tuple[int, str], run: list[tuple[int, str]] | None, *,
+    def build(self, seq: Sequence, L: int, S: int, to: tuple[int, str] | None, run: list[tuple[int, str]] | None, *,
               rot: "MoeRot | None" = None, st: Any = None) -> None:
         """An MoE layer after its residual's drains into moe_in's x: moe_in, the route object (the control packets' round
         trip: the drain releases LOCK_CP, the control task acquires it; the array's A task), sdown, the expert object (after
         the routing's drain), then ``run``'s weights (after the array's last packet: LOCK_DONE), the partials into PART, the
-        combine; its residual -> ``to``. ``rot``: rotated inputs (``MoeRot``; st the step's plan): moe_in's input its
+        combine; its residual -> ``to`` (None: it stays in res, a hyper-connections combine's, ``decode.hc``). ``rot``: rotated inputs (``MoeRot``; st the step's plan): moe_in's input its
         copy, the combine's rotation objects after the experts' A objects, its metadata the layer's, its outputs the next
         layer's copies."""
         ov = self.ov
@@ -199,5 +199,5 @@ class MoeTransfers:
         for c in range(COLS):
             if rot is not None:
                 rot.comb_out(seq, c, L, S)
-            else:
+            elif to is not None:
                 ov._values_to(seq, c, to, e0=h8 * c, n=h8, S=S)

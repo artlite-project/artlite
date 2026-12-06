@@ -193,7 +193,7 @@ def types(p: str, *, experts: int, top: int, slots: int, units: int = 0, xpay: i
 
 
 def render(p: str, consts: dict[str, object], *, experts: int, top: int, cols: int, a_packet: int | None = None,
-           gating: str = "softmax", shared_gate: bool = True, units: int = 0) -> str:
+           gating: str = "softmax", shared_gate: bool = True, units: int = 0, shared_exp: bool = False) -> str:
     """The routing kernel ``{p}_route`` (in the helper's anonymous namespace; the X object ``{p}_xo``, the main core's
     workspace ``{p}_mw``, the routing's types (``types``) and ``{p}_zv`` from the overlay's kernel source; ``consts``:
     its M_ / F_ / S_ words, META, SLOTS; a_packet: the A stream's packet id where it is packet-switched: the items' BDs
@@ -201,7 +201,9 @@ def render(p: str, consts: dict[str, object], *, experts: int, top: int, cols: i
     sigmoid gate of S_SG into wsc; units: an expert's units (Inkling's: its h in parts of unequal sizes,
     ``route_units``) instead of halves: the route object's payload adds per expert its key's bias and its scales, and
     the units' table (``{p}_rp``), the K chosen by sigmoid(l) + bias, weighted sigmoid(l) / (sum + 1e-20) times
-    dscale; the items units u0 .. u1 of an expert, the expert object's M_IGS the items' gscale)."""
+    dscale; the items units u0 .. u1 of an expert, the expert object's M_IGS the items' gscale); shared_exp: e^x through
+    kmath's out-of-line fp32 exp2, which the core holds resident for its sigmoid (``kmath.sigmoid``: an hc design's
+    helper), instead of a copy inlined into the routing's page."""
     assert gating in ("softmax", "sigmoid"), gating
     assert not units or (gating == "sigmoid" and 4 * (7 * experts + 4 * units) <= 4096), (units, gating)
     assert experts % 32 == 0 and experts <= 256 and top <= 8 and cols == 8
@@ -213,4 +215,4 @@ def render(p: str, consts: dict[str, object], *, experts: int, top: int, cols: i
                        ch_lock=_ctl(txn.SHIM_LOCK0 + 16 * LOCK_DONE, 1), RBUF_OBJECTS=RBUF_OBJECTS,
                        RBUF_META=RBUF_META, BD_W4=txn.BD_BURST_512B, BD_W5=txn.BD_AXCACHE, BD_VALID=txn.BD_VALID,
                        BD_USE_NEXT=txn.BD_USE_NEXT, bd_w2=0 if a_packet is None else txn.bd_packet_bits(a_packet),
-                       sigmoid=gating == "sigmoid", shared_gate=shared_gate, units=units, **consts)
+                       sigmoid=gating == "sigmoid", shared_gate=shared_gate, units=units, shared_exp=shared_exp, **consts)

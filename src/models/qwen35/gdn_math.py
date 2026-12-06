@@ -34,6 +34,7 @@ class GdnDims:
         self.ch = (4 + self.hc) * D
         self.nb = self.ch // D
         self.eps = cfg.rms_norm_eps
+        self.gsig = cfg.gdn_sigmoid  # (the output gate sigmoid(z), Qwen4's; else silu(z))
 
     @property
     def n_panels(self) -> int:

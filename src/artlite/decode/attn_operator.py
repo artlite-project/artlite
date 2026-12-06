@@ -95,9 +95,8 @@ class AttentionDecodeOperator(DecodeOverlayOperator):
 
     @property
     def pg_bds(self) -> int:
-        """(paged formats) Their pages' BDs: a page's per core half, the routing's and the residual stream's pages of
-        the helper (``route_page``, ``ink_page``)."""
-        return 2 * len(self.pages) + int(self.route_page) + 2 * int(self.ink_page > 0)
+        """(paged formats) Their pages' BDs: a page's per core half, the helper's other pages (``helper_pages``)."""
+        return 2 * len(self.pages) + self.helper_pages
 
     def moe_a_depth(self) -> int:
         """(beside the attention cores' pages: their BDs in the odd half, the formats' in the even half; as many objects

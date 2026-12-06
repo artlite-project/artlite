@@ -69,6 +69,7 @@ import numpy as np
 
 from artlite.decode.attn256 import OBJ_BYTES
 from artlite.decode.design import ROT_GROUP as ROT
+from artlite.decode.hc import HcImage
 from artlite.decode.head import (
     DFLASH_HEAD_ROWS,
     HEAD_ROWS,
@@ -116,7 +117,7 @@ def contiguous(region: Region, slots: int = SLOTS) -> bool:
     return all(g == region.kc_group for _, g in group_chunks(region, slots))
 
 
-class QwenImage(RotatedImage, MoeImage, TileImage):
+class QwenImage(HcImage, RotatedImage, MoeImage, TileImage):
     """The weight image of a qwen35 GGUF file. ``draft_cols``: its MTP block's drafter's head rows per column (0: no
     block laid out; module docstring)."""
 
@@ -193,6 +194,8 @@ class QwenImage(RotatedImage, MoeImage, TileImage):
         self.lm = lm
         self.screen = screens
         assert not (self.paro and self.draft_cols) or self.screen, "a PARO checkpoint's drafter head: the screened plane"
+        if cfg.hc:  # (the head's mixer: the LM head's input, no output norm)
+            self.hc_mixer(-1, "h")
         self._add(-1, "lm", [("lm", (lm,), self.head_rows(),
                               *((plane(self.qtype(lm)),) if self.screen or self.head_plane else ()))], H)
         if self.draft_cols:
@@ -206,7 +209,7 @@ class QwenImage(RotatedImage, MoeImage, TileImage):
         if self.column_major:  # (each normed phase's norm-weight objects before its tiles)
             regions, self.regions = self.regions, []
             for r in regions:
-                if r.name in NORMS:
+                if r.name in NORMS and not cfg.hc:
                     self._add_data(r.layer, r.name + "_norm", self.n_norm * self.tile_bytes)
                 self.regions.append(r)
         self._place()
@@ -246,7 +249,7 @@ class QwenImage(RotatedImage, MoeImage, TileImage):
             b = f"blk.{L}."
             if self.cfg.moe and self.paro:
                 names += self.moe_folded(L)
-            elif self.cfg.moe:
+            elif self.cfg.moe and not self.cfg.hc:  # (HC: no FFN norm, the router's planes as the file's)
                 names += self.scaled_planes(b + "post_attention_norm.weight", self.router_planes(L))
             if not self.cfg.attention[L] and not self.paro and any(blk.name == "alpha" for blk in self.region(L, "gdn_in").blocks):
                 names += self.scaled_planes(b + "attn_norm.weight", (b + "ssm_alpha.weight",))
@@ -264,7 +267,8 @@ class QwenImage(RotatedImage, MoeImage, TileImage):
     def data_objects(self, layer: int, name: str) -> np.ndarray:
         if self.rot_region(layer, name):
             return self._rot_objs[(layer, name)]
-        return super().data_objects(layer, name)
+        hc = self.hc_objects(layer, name)
+        return super().data_objects(layer, name) if hc is None else hc
 
     def _paro_layer(self, layer: int) -> None:
         """A PARO checkpoint's layer (module docstring's "PARO")."""
@@ -412,6 +416,11 @@ class QwenImage(RotatedImage, MoeImage, TileImage):
         """(``attention``: whether it is a full-attention layer, default ``cfg.attention``'s: an MTP block's is)"""
         cfg, b = self.cfg, f"blk.{layer}."
         H, I = cfg.hidden_size, cfg.intermediate_size
+        hc = cfg.hc and attention is None  # (the HC mixers; an MTP block's: S5)
+        if hc:
+            if layer == self.layers[0]:  # (the step's first combine: its gamma)
+                self.hc_combine(layer, "i")
+            self.hc_mixer(layer, "a")
         if cfg.attention[layer] if attention is None else attention:
             hd = cfg.head_dim
             q, kv = self._attn_rows(cfg)  # (per head [q | gate])
@@ -432,8 +441,13 @@ class QwenImage(RotatedImage, MoeImage, TileImage):
                        ("beta", (beta,), ab[:, ab.shape[1] // 2:] - cfg.ssm_v_heads)]
             self._add(layer, "gdn_in", [("qkv", (b + "attn_qkv.weight",), qkv), ("z", (b + "attn_gate.weight",), z), *abp], H)
             self._add(layer, "gdn_out", [("out", (b + "ssm_out.weight",), column_rows(H))], cfg.ssm_v_heads * d)
+        if hc:
+            self.hc_combine(layer, "a")
+            self.hc_mixer(layer, "f")
         if cfg.moe:
             self._moe(layer, gated=True)
+            if hc:
+                self.hc_combine(layer, "f")
             return
         R = self.R[self.fmt(b + "ffn_gate.weight")]
         self._add(layer, "gate_up", [("gu", (b + "ffn_gate.weight", b + "ffn_up.weight"), gate_up_rows(I, R))], H)
