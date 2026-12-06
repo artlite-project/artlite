@@ -6,6 +6,10 @@
 #include <mutex>
 
 #include "xrt/xrt_device.h"
+#ifdef _WIN32
+#undef NOMINMAX  // xrt/deprecated/xrt.h defines NOMINMAX unconditionally
+#include "xrt/experimental/xrt_ini.h"
+#endif
 
 namespace shim_xdna {
 
@@ -64,6 +68,12 @@ device::device(uint32_t device_index) {
   static std::mutex lock;
   static std::map<uint32_t, std::weak_ptr<xrt::device>> devices;
   std::lock_guard guard(lock);
+#ifdef _WIN32
+  // Keep the model's buffers resident across Windows memory-pressure trim notifications: XRT's Windows residency
+  // controller otherwise evicts idle buffers and re-locks their pages at the next dispatch.
+  static const int residency = xrtIniStringSet("Runtime.disable_residency_controller", "true");
+  (void)residency;
+#endif
   std::weak_ptr<xrt::device>& w = devices[device_index];
   m_dev = w.lock();
   if (!m_dev) w = m_dev = std::make_shared<xrt::device>(device_index);
