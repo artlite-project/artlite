@@ -1,11 +1,13 @@
-# Qwen3.5 / 3.6 / 3.8 and MiniCPM-V 4.7 on the NPU
+# Qwen3.5 / 3.6 / 3.8, Qwen4 and MiniCPM-V 4.7 on the NPU
 
 Qwen3.6-27B, Qwen3.8-27B (with its MTP layer as the drafter), Qwen3.5-9B and MiniCPM-V 4.7 1B (its language model, and images
 through its vision encoder: [below](#images-minicpm-v-47)) from a GGUF file (llama.cpp architecture `qwen35`: Gated
 DeltaNet layers with a full-attention layer every fourth), and Qwen3.6-35B-A3B (`qwen35moe`: the same layers with a
 mixture of experts as the FFN: [below](#mixture-of-experts-qwen36-35b-a3b)), also as Occamy 1.0 (Accio-Lab's fine-tune
 of it for agentic tool use, abliterated by IsValorum, in a 3-bit quantization: 15.8 GB instead of 21 GB), and the
-decision models vllm-sr d3-lite, d3-nano and Kev-4B ([below](#decision-models-vllm-d3-kev)); the Qwen models take images
+decision models vllm-sr d3-lite, d3-nano and Kev-4B ([below](#decision-models-vllm-d3-kev)), and Qwen4-35B-A3B
+(`qwen4exp`: hyper-connections, n-gram embeddings: [below](#qwen4-35b-a3b-hyper-connections-n-gram-embeddings));
+the Qwen3.5 / 3.6 / 3.8 models take images
 through their Qwen3-VL vision encoder ([below](#images-qwen35--36--38)). The architecture, tokenizer and chat template
 are read from the file's metadata.
 Running them: [artlite-cli](../cli.md); `--think` lets the model think (default: an empty thought); default sampling:
@@ -204,6 +206,51 @@ stored once and read by two lanes. More formats than a design of 4 slots pages: 
 dispatch. Their IQ tiles keep the cores busier than their bytes keep the DMA, so the smaller files are not
 proportionally faster: without a drafter a step of UD-IQ4_XS (14.4 GB of weights on the NPU) takes 308 ms, of UD-IQ3_XXS
 (11.5 GB) 296 ms, of UD-IQ1_M (8.7 GB) 253 ms.
+
+## Qwen4-35B-A3B (hyper-connections, n-gram embeddings)
+
+Qwen4-35B-A3B (llama.cpp architecture `qwen4exp`) keeps Qwen3.6-35B-A3B's layers and experts and adds three things:
+
+- hyper-connections: the residual is 4 streams of 2048 channels, and a mixer before each block (attention, GDN or
+  FFN) and before the LM head computes the block's input from the streams and how strongly the block's output is
+  written back into each;
+- n-gram embeddings (Engram) at layer 1: the 2- and 3-grams ending at each token hash to 16 rows of a 160-million-row
+  table, which a key and a value projection and a short causal convolution add to that layer's streams;
+- sparse attention (QSA): past 2051 positions each query attends to the 512 blocks of 4 positions that an indexer
+  selects, and to its own latest block.
+
+Files (unsloth's UD-IQ4_XS, split in two; `model_config.qwen4_gguf(quant)`):
+
+```
+$ARTLITE_MODELS_DIR/unsloth/Qwen4-35B-A3B-GGUF/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf  (-m names this one)
+$ARTLITE_MODELS_DIR/unsloth/Qwen4-35B-A3B-GGUF/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf  (the n-gram table, 11.5 GB)
+```
+
+On the NPU the residual's streams live in DDR as fp32 state. Each mixer runs three phases: a down projection over
+the 8 columns, an up projection with the mix into the block's input, and after the block the combine that writes its
+output back into the streams (`decode/hc.py`). The n-gram table is never loaded: each token's 16 rows are read from
+the mapped file and decoded on the host (`artlite/engram.py`). The projections and the convolution run in the decode
+step.
+
+What runs now, and its limits:
+
+- one sequence, without a drafter;
+- prompts as decode steps of one token each, about 16 tokens/s (no prefill yet);
+- at most 2051 positions, the range where QSA attends to every position;
+- no images.
+
+A token takes 62.6 ms (16 tokens/s at 1K). RAM: 21.1 GB, 22.2 GB at most.
+
+Accuracy is measured against llama.cpp's serial run (CPU, one token per graph), on the same text:
+
+- after 1024 tokens of the essays, the decode's KL is 0.0405, where llama.cpp's own batched run differs from the
+  serial one by 0.0328;
+- teacher-forced through llama.cpp's replies to 5 chat prompts, the KL is 0.029 (llama.cpp's batched-prompt path:
+  0.022), and the NPU's next token is llama.cpp's at 97.9% of the positions whose two best candidates are not a near tie
+  (that path: 98.3%).
+
+The model is chaotic: llama.cpp's own two paths give different greedy texts within the first 11 tokens of every reply,
+so the NPU's greedy text matches llama.cpp's only up to the first near tie.
 
 ## Multi-token prediction (Qwen3.8-27B, Qwen3.6-27B, Qwen3.5-9B, Qwen3.6-35B-A3B, Occamy 1.0)
 

@@ -55,6 +55,7 @@ ARCHITECTURES = {
     "gemma4": ("models.gemma4.gemma", "Gemma"),
     "qwen35": ("models.qwen35.qwen", "Qwen"),
     "qwen35moe": ("models.qwen35.qwen", "Qwen"),
+    "qwen4exp": ("models.qwen35.qwen", "Qwen"),
     "lfm3": ("models.lfm.lfm", "Lfm"),
     "spark2_5": ("models.spark.spark", "Spark"),
     "flint": ("models.flint.flint", "Flint"),

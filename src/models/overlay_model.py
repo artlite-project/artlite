@@ -46,7 +46,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
     """A model on its decode overlay (``overlay``: an ``artlite.decode.model.ModelOverlay``) with a chunk
     prefill (``prefill``: an ``artlite.prefill.chunks.ChunkPrefill``, or None: prompts as decode steps).
 
-    ``steps`` runs up to ``overlay.SLOTS`` tokens per dispatch; ``prompt`` runs a prompt's tokens in prefill chunks
+    ``steps`` runs up to ``step_slots`` tokens per dispatch; ``prompt`` runs a prompt's tokens in prefill chunks
     where one can start (a whole cache group: the prefill's ``plan``), as decode steps before them and after, each
     chunk's inputs prepared on a worker thread while the previous chunk runs; ``forward`` is a prompt with its last
     token's logits (a decode step's, or of a chunk's last token: ``_chunk_logits``). A model supplies a step's inputs
@@ -67,7 +67,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
     lane's calls raise ``lanes.DeviceFailed`` until its ``recover``."""
 
     overlay: Any
-    _w_out: np.ndarray  # the output norm's weights (hidden,) fp32 (a readout's norm: ``outputs``)
+    _w_out: np.ndarray | None  # the output norm's weights (hidden,) fp32 (a readout's norm: ``outputs``; None: no norm)
     slot = 0  # the slot of the last token whose logits a dispatch returned (a step's last; 0 after a chunk's)
     softcap = 0.0  # the model's logits of the overlay's l: softcap tanh(l / softcap) (0: l)
     seq = 0  # the lane's sequence on the overlay's device
@@ -238,9 +238,9 @@ class OverlayModel(SpeculativeMixin, NpuModel):
         """The drafters' weights and static objects on the loaded overlay's device."""
 
     def _prepare_steps(self) -> None:
-        """The steps' transactions before the first prompt: of S = 1 .. SLOTS tokens (a prompt's, its last token's and a
-        generated one's), without and with logits."""
-        for S in range(1, self.overlay.SLOTS + 1) if self.causal else ():
+        """The steps' transactions before the first prompt: of S = 1 .. ``step_slots`` tokens (a prompt's, its last
+        token's and a generated one's), without and with logits."""
+        for S in range(1, self.step_slots + 1) if self.causal else ():
             self.overlay.prepare(S, logits=False)
             self.overlay.prepare(S, logits=True)
 
@@ -251,6 +251,11 @@ class OverlayModel(SpeculativeMixin, NpuModel):
         self.overlay.dev.open()
         if self.prefill is not None:
             self.prefill.prepare(self.position, prompt_len)
+
+    @property
+    def step_slots(self) -> int:
+        """The most tokens a step takes: the overlay's slots (fewer where the model's steps are narrower)."""
+        return self.overlay.SLOTS
 
     def _step_inputs(self, tokens: list[int]) -> tuple:
         """The overlay step's arguments before the position for the tokens (their embeddings, ...)."""
@@ -280,8 +285,8 @@ class OverlayModel(SpeculativeMixin, NpuModel):
             raise ValueError(f"the KV cache holds {self.capacity} positions")
         if not self.causal:
             raise ValueError("a non-causal model reads whole prompts (readouts), it runs no decode steps")
-        if len(tokens) > self.overlay.SLOTS:
-            raise ValueError(f"a step of {len(tokens)} tokens: the overlay runs {self.overlay.SLOTS} at most")
+        if len(tokens) > self.step_slots:
+            raise ValueError(f"a step of {len(tokens)} tokens: the model's steps take {self.step_slots} at most")
         t0 = time.perf_counter()
         args = self._step_inputs(tokens)
         self.t_host += time.perf_counter() - t0
@@ -289,7 +294,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
 
     @alone
     def steps(self, tokens: list[int], *, logits: bool = True, **step: Any) -> np.ndarray | None:
-        """Run up to ``overlay.SLOTS`` tokens at the next positions in one dispatch: the overlay's logits (n, vocab)
+        """Run up to ``step_slots`` tokens at the next positions in one dispatch: the overlay's logits (n, vocab)
         bf16 after each of them (a view of the NPU's buffer, valid until the next dispatch; a model of several lanes:
         copies), or None (``logits=False``: prompt tokens); ``step``: the overlay step's other keywords."""
         args = self._step_inputs_of(tokens)
@@ -479,7 +484,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
             T = self._chunk(end - i, steps=steps) if end > i else 0
             if not T:  # (decode steps up to the next position where a chunk can start)
                 n = 1
-                while n < min(self.overlay.SLOTS, len(tokens) - i) and \
+                while n < min(self.step_slots, len(tokens) - i) and \
                         not (end > i + n and self._chunk(end - i - n, self.position + n, steps=steps)):
                     n += 1
                 last = logits and i + n == len(tokens)

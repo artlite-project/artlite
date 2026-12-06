@@ -131,9 +131,10 @@ def slots_of(cfg: QwenConfig, fmts: set[str], drafts: bool) -> int:
 
 
 def runs_eight(cfg: QwenConfig, fmts: set[str]) -> bool:
-    """Whether a model's formats run on the design of 8 slots: a dense model whose formats' GEMV does (what a model of
-    several sequences takes, whatever ``slots_of`` prefers for one: a GDN chain per sequence is that design's)."""
-    return not cfg.moe and all(gemv.supported(f, 4, 8) for f in fmts)
+    """Whether a model's formats run on the design of 8 slots: a dense model without hyper-connections whose formats'
+    GEMV does (what a model of several sequences takes, whatever ``slots_of`` prefers for one: a GDN chain per sequence
+    is that design's)."""
+    return not cfg.moe and not cfg.hc and all(gemv.supported(f, 4, 8) for f in fmts)
 
 
 # (a design of 16 slots: the attention core's regions in the main core's memory, its workspace past the residual's place

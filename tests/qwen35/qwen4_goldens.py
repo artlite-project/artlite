@@ -3,7 +3,8 @@
 
 - ``CHATS``: 5 chat prompts of at most 2K tokens, and ``LONG``, one past QSA's 2051 dense positions (a summary of an
   essay), thinking off; ``greedy``: llama.cpp's greedy tokens after one (llama-server: the prompt in one graph, then a
-  token a graph);
+  token a graph); ``greedy_forced``: its serial run teacher-forced through a chat and that reply (the logits that chose
+  each token), ``greedy_split``: the same through llama-server's path (the floor);
 - ``decode_1k``: 1024 tokens of the essays and 32 more, teacher-forced: llama.cpp's serial run (a token a graph: what
   a decode does) and its batched one (the prompt in one graph), whose KL is the floor of a decode's KL gate;
 - ``essay_8k``: 8192 tokens of the essays and 32 more: the prompt in ubatches of 512 then a token a graph, and the
@@ -81,6 +82,20 @@ def greedy(i: int | str) -> tuple[int, ...]:
     return tuple(int(t) for t in out["tokens"])
 
 
+def greedy_forced(i: int | str) -> Golden:
+    """llama.cpp's serial run (a token a graph: what a decode does) teacher-forced through chat prompt i and its greedy
+    reply (``greedy``): the logits before each of the reply's tokens (row j: the one that chose token j)."""
+    prompt, reply = list(chat_tokens(i)), list(greedy(i))
+    return golden(MODEL, prompt + reply[:-1], ubatch=1, logits="f16", logits_from=len(prompt) - 1)
+
+
+def greedy_split(i: int | str) -> Golden:
+    """``greedy_forced``'s logits from llama-server's path: the prompt in one graph, then a token a graph (its argmax
+    is the reply; against the serial run, the floor of a decode's KL)."""
+    prompt, reply = list(chat_tokens(i)), list(greedy(i))
+    return golden(MODEL, prompt + reply[:-1], split=len(prompt), logits="f16", logits_from=len(prompt) - 1)
+
+
 @functools.cache
 def essay_tokens(n: int, start: int = 0) -> tuple[int, ...]:
     """n tokens of the essays from character ``start``."""
@@ -154,6 +169,10 @@ def main() -> None:
     require_qwen4()
     for i in [*range(len(CHATS)), "long"]:
         print(f"chat {i}: {len(chat_tokens(i))} tokens, greedy {len(greedy(i))}", flush=True)
+    for i in range(len(CHATS)):
+        greedy_forced(i)
+        greedy_split(i)
+    print("greedy_forced, greedy_split", flush=True)
     _, ans, _ = image()
     print(f"image: answer of {len(ans)} tokens", flush=True)
     decode_1k()

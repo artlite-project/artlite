@@ -1,7 +1,7 @@
 # Models
 
 How each model runs on the NPU, its files and its measurements: [Llama 3](llama3.md), [Qwen3](qwen3.md),
-[Gemma 4](gemma4.md), [Qwen3.5 / 3.6 / 3.8 (and Qwen3.6 35B-A3B), MiniCPM-V 4.7](qwen35.md), [LFM3 (and LFM3-VL-2B, LFM3-Audio-2B, LFM3-Omni-2B, d1-2B, d1-Omni-2B)](lfm3.md),
+[Gemma 4](gemma4.md), [Qwen3.5 / 3.6 / 3.8 (and Qwen3.6 35B-A3B), Qwen4 35B-A3B, MiniCPM-V 4.7](qwen35.md), [LFM3 (and LFM3-VL-2B, LFM3-Audio-2B, LFM3-Omni-2B, d1-2B, d1-Omni-2B)](lfm3.md),
 [Spark-X2.6 4B, 1.7B](spark.md), [Flint](flint.md), [Inkling 2 Mini](inkling2.md),
 [MOSS-Transcribe-Diarize](moss.md), [MOSS-Image](moss-image.md), [Stable Diffusion 1.5](sd15.md).
 
@@ -75,6 +75,7 @@ chunk is compute bound.
 | | ✅ Occamy 1.0 (Qwen3.6 35B-A3B fine-tune, abliterated) | IsValorum APEX-I-MiniPlus V2.1 (IQ3_XXS / Q3_K experts), with its MTP drafter (Q4_K_M); its mmproj Q8_0 (images) | |
 | | 🤔 Bonsai 27B (1-bit) | | lmstudio-community Q1_0; vision |
 | | 🤔 Ternary Bonsai 2 27B | | prism-ml PTQ1_0, PQ2_0; vision |
+| qwen4exp | ✅ Qwen4 35B-A3B (one sequence, up to 2051 positions, prompts as decode steps: [qwen35](qwen35.md#qwen4-35b-a3b-hyper-connections-n-gram-embeddings)) | unsloth UD-IQ4_XS (two files: the second the n-gram table) | a prefill, longer contexts (QSA), steps of up to 4 tokens, its MTP drafter, images |
 | dspark | 🤔 Ternary Bonsai 27B's drafter | | prism-ml Q4_1; vision |
 | dflash | ✅ Qwen3.8 27B's DFlash2 drafter | z-lab Q4_K_M | |
 | | ✅ Flint's DFlash2 drafter | incoai Q4_K_M | |

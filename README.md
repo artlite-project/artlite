@@ -79,7 +79,7 @@ All pages: [docs/](docs/README.md).
 | [Llama 3.2 1B, 3B, Llama 3.1 8B](docs/models/llama3.md) | text |
 | [Qwen3 0.6B, Qwen3-Embedding, Qwen3-Reranker](docs/models/qwen3.md) | text, embeddings, rerank, decisions |
 | [Gemma 4 E4B](docs/models/gemma4.md) | text |
-| [Qwen3.5 9B, Qwen3.6 27B, Qwen3.8 27B, Qwen3.6 35B-A3B, MiniCPM-V 4.7](docs/models/qwen35.md) | text, images, decisions |
+| [Qwen3.5 9B, Qwen3.6 27B, Qwen3.8 27B, Qwen3.6 35B-A3B, Qwen4 35B-A3B, MiniCPM-V 4.7](docs/models/qwen35.md) | text, images, decisions |
 | [LFM3 1.7B, LFM3-VL, LFM3-Audio, LFM3-Omni](docs/models/lfm3.md) | text, images, video, speech in and out, decisions |
 | [Spark-X2.6 4B, 1.7B](docs/models/spark.md) | text |
 | [Flint](docs/models/flint.md) | text |

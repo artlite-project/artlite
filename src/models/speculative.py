@@ -26,7 +26,7 @@ class SpeculativeMixin:
     draft's logits are valid too. A model with a drafter or lazy states supplies the round's step (``_verify``) and
     what follows its kept tokens (``_kept``).
 
-    The host class supplies ``steps`` (a dispatch of up to ``overlay.SLOTS`` tokens: their bf16 logits), ``_joined`` (a
+    The host class supplies ``steps`` (a dispatch of up to ``step_slots`` tokens: their bf16 logits), ``_joined`` (a
     round's step: ``steps``, or one that shares its dispatch with other sequences' rounds), ``cap``, ``position``,
     ``capacity``, ``softcap``, ``eos_token_ids``, and for ``forced_drafts`` ``prompt``, ``reset`` and ``prefill``."""
 

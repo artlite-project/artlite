@@ -5,9 +5,10 @@ Qwen3.8-27B-PARO's (int4: gate and up as two GEMMs; int5) and Gemma 4 E4B PARO's
 inputs, the 27B's also with its base model's DFlash2 drafter; Qwen3.6-35B-A3B (and its PARO checkpoint) also with its
 MTP drafter file, the app's default: the design runs the drafter's formats too; Qwen3.8 27B on its design of 8 slots
 with its MTP block and with its DFlash2 drafter; the dense Qwen3.5 / 3.6 files' models of several sequences (-np8);
-LFM3's QAD-Q4_0 and Q4_K_M images; Spark-X2.6-4B with its DSpark drafter; Inkling 2's whole step: UD-Q4_K_XL,
-UD-Q4_K_M), the vision overlay (the Stable Diffusion UNet's and the media encoders' design), the DiT overlay
-(MOSS-Image's). ``test_app_designs.py`` builds them, ``schedule_ledger.py`` reads their builds."""
+Qwen4's decode overlay (hyper-connections, the Engram); LFM3's QAD-Q4_0 and Q4_K_M images; Spark-X2.6-4B with its
+DSpark drafter; Inkling 2's whole step: UD-Q4_K_XL, UD-Q4_K_M), the vision overlay (the Stable Diffusion UNet's and the
+media encoders' design), the DiT overlay (MOSS-Image's). ``test_app_designs.py`` builds them, ``schedule_ledger.py``
+reads their builds."""
 
 import os
 from collections.abc import Callable
@@ -30,6 +31,7 @@ from artlite.model_config import (
     moss_image_dir,
     occamy_gguf,
     qwen3_gguf,
+    qwen4_gguf,
     qwen_dflash_of,
     qwen_dspine_of,
     qwen_gguf,
@@ -98,6 +100,15 @@ def _qwen(path: str, mtp: bool = False) -> AppBuild:
                      gu=draft_gate_up(drafter) if drafter else frozenset())
     pf = QwenPrefill(ov, draft=QwenDraft(ov, drafter) if drafter else None)
     return _built([ov.op, pf.lib], pf, ov)
+
+
+def _qwen4(path: str) -> AppBuild:
+    """Qwen4 (hyper-connections, the Engram) as ``NpuQwen`` builds it: its decode overlay alone (prompts as decode
+    steps)."""
+    from models.qwen35.overlay import QwenOverlay
+
+    ov = QwenOverlay(open_weights(path), max_positions=2051)
+    return _built([ov.op], None, ov)
 
 
 def _qwen_drafts(path: str, dflash: bool, spine: bool = False) -> AppBuild:
@@ -263,6 +274,7 @@ APPS: dict[str, tuple[str, Callable[[str], AppBuild]]] = {
     "qwen-1B-Q4_K_M-np8": (qwen_gguf("Q4_K_M", "1B"), _qwen_lanes),
     "qwen-35B-A3B-Q4_K_M": (qwen_gguf("Q4_K_M", "35B-A3B"), _qwen),
     "qwen-35B-A3B-Q4_K_M-mtp": (qwen_gguf("Q4_K_M", "35B-A3B"), lambda path: _qwen(path, mtp=True)),
+    "qwen4-35B-A3B-UD-IQ4_XS": (qwen4_gguf(), _qwen4),
     "occamy-1.0-APEX": (occamy_gguf(), _qwen),
     "swift-1.5-APEX": (swift_gguf(), _qwen),
     "lfm3-QAD-Q4_0": (lfm3_gguf("QAD-Q4_0"), _lfm),

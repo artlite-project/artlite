@@ -88,7 +88,11 @@ Related: aie2p-coding section 8 (BD fields, walks and limits), aie-kernel-perf-o
   tested alone never shows it, and behind its producer it reads part old, part new data.
 - **Broadcast consumers**: every consumer of a broadcast object must take it, in an order compatible with the other
   consumers. A core that skips a phase's objects skips them in the order in which that phase's core consumes them;
-  otherwise each waits for an object the other holds back.
+  otherwise each waits for an object the other holds back. Where a skipping core takes two streams in a fixed order
+  (the decode overlay's attention cores: all of a phase's X objects, then its A objects), a phase whose main core
+  interleaves them holds at most as many objects of the second stream as the skipping core's L1 FIFO has buffers
+  (`A_L1`, 2): a third A object ahead of a pending X object fills that FIFO and stalls the broadcast (a TDR; the fix
+  is two phases, `decode.hc`'s Engram combine).
 - **A dispatch ends with every task it queued complete**: the next one rewrites the BDs from its start, and a task
   still queued would run with its words.
 - **Tokens versus polls**: a memtile channel's task-complete tokens reach the firmware only if the design's (never

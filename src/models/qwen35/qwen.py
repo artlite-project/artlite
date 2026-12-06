@@ -49,12 +49,14 @@ the designs (found through the render manifest) and the overlay's other buffers 
 
 import logging
 import os
+import time
 from collections import abc
 from collections.abc import Callable, Iterator
 
 import numpy as np
 
 from artlite.decode.dflash.overlay import DFlashOverlay, DSpineOverlay
+from artlite.engram import Engram
 from artlite.gguf_model import GGUFFile
 from artlite.hf_model import open_mmproj, open_weights
 from artlite.model_config import ClipConfig, DFlashConfig, DSpineConfig, QwenConfig, qwen_dflash_of, qwen_mtp_of
@@ -71,7 +73,7 @@ from ..qwen3vl import host as qwen3vl_host
 from ..qwen3vl import npu as qwen3vl_npu
 from ..readouts import READOUT_VOCAB, readout_model
 from ..sampling import Mask, Penalties, Probs, Sampling
-from ..sequence import Sequence, embedding_rows, token_ids
+from ..sequence import MEDIA, Sequence, embedding_rows, token_ids
 from ..spec_options import drafter_type
 from ..tokenizer import BpeTokenizer, chat_prompt
 from .draft import HeadTable, QwenDraft, draft_formats, draft_gate_up
@@ -138,8 +140,11 @@ class NpuQwen(OverlayModel):
 
     recurrent = True  # (the GDN layers' states hold the whole sequence)
     LANE_SHARED = (*OverlayModel.LANE_SHARED, "gguf", "causal", "STEP_COST", "dflash", "flash")
-    LANE_OWN = (*OverlayModel.LANE_OWN, "rope_next", "_prompting", "_x", "mtp", "_hid")
+    LANE_OWN = (*OverlayModel.LANE_OWN, "rope_next", "_prompting", "_x", "mtp", "_hid", "_etail")
     rope_next = 0  # (the M-RoPE position of the next text token)
+    engram: Engram | None = None  # (a model's n-gram embeddings, ``artlite.engram``)
+    _etail: tuple[int, ...] = ()  # (the Engram's window: the sequence's last ngram - 1 tokens)
+    _dense = 0  # (QSA without its block selection: the positions where every query attends every key; 0: no limit)
     _prompting = False
     _x: np.ndarray | None = None  # (the last step's rows)
     mtp: MtpDrafting | None = None  # (the MTP drafter's bookkeeping of the lane's sequence: ``drafting``)
@@ -156,6 +161,13 @@ class NpuQwen(OverlayModel):
             raise ValueError("several sequences: without a DFlash2 drafter (its records follow one sequence)")
         self.gguf = gguf
         cfg = QwenConfig.from_gguf(gguf)
+        if cfg.hc:  # (hyper-connections: no drafter, prompts as decode steps; QSA's attention without its block
+            # selection: the positions where every query attends every key)
+            if drafter or dflash or sequences > 1:
+                raise ValueError(f"{gguf.path}: a model of hyper-connections runs one sequence without a drafter")
+            drafter, prefill = None, False
+            self._dense = cfg.indexer_top + cfg.qsa_block - 1
+            capacity = min(capacity, self._dense)
         own = drafter == "" and not dflash  # (the file's own MTP block may draft: the image lays it out)
         taps = dflash_taps(dflash)
         image = QwenImage(gguf, cfg, mtp=own, dflash=taps) if weights is None else None
@@ -175,12 +187,13 @@ class NpuQwen(OverlayModel):
                                    drafts=mtp is not None or bool(dflash) or (own and bool(cfg.nextn_layers)),
                                    sequences=sequences, taps=taps or (), slots=16 if sixteen else None)
         self.cfg = self.overlay.cfg
+        self.engram = Engram(gguf, cfg.engram) if cfg.engram is not None else None
         self.causal = self.cfg.causal
         self.generates = not readout
         self.eos_token_ids = self.cfg.eos_token_ids
         own = own and self.overlay.image.mtp_layer >= 0
         self.drafter = QwenDraft(self.overlay, mtp) if mtp is not None else QwenDraft(self.overlay) if own else None
-        self.DRAFTS = self.overlay.SLOTS - 1
+        self.DRAFTS = self.step_slots - 1
         if cfg.moe:
             self.STEP_COST = (1.0, 1.33, 1.60, 1.86)  # (35B-A3B at 1K: the slots route to different experts)
         elif self.overlay.SLOTS == 16:  # (27B's design of 16 slots: past 8 its GEMVs run both lanes, its GDN and attention
@@ -195,7 +208,7 @@ class NpuQwen(OverlayModel):
                                    dflash=self.dflash, precise=readout, pack=readout) if prefill else None
         self._open(threads=threads)
         gguf.release()
-        self._w_out = self.overlay._f32("output_norm.weight")
+        self._w_out = None if cfg.hc else self.overlay._f32("output_norm.weight")  # (hyper-connections: the head's mixer)
         self.position = 0
         self._open_lanes()
 
@@ -221,7 +234,7 @@ class NpuQwen(OverlayModel):
 
     @property
     def capacity(self) -> int:
-        return self.overlay.max_positions
+        return min(self.overlay.max_positions, self._dense) if self._dense else self.overlay.max_positions
 
     @property
     def _follows(self) -> bool:
@@ -284,6 +297,7 @@ class NpuQwen(OverlayModel):
             self.dflash.reset()
             self.flash.reset()
         self.position = self.rope_next = 0
+        self._etail = ()
         if self.mtp is not None:
             self.mtp.reset()
 
@@ -299,14 +313,14 @@ class NpuQwen(OverlayModel):
         return super().checkpoint()
 
     def _state(self) -> dict[str, object]:
-        """(the text's next M-RoPE position; with the drafter its rows and the prefill's carry)"""
-        out: dict[str, object] = {"rope_next": self.rope_next}
+        """(the text's next M-RoPE position, the Engram's window; with the drafter its rows and the prefill's carry)"""
+        out: dict[str, object] = {"rope_next": self.rope_next, "etail": self._etail}
         if self.mtp is not None:
             out |= self.mtp.state()
         return out
 
     def _set_state(self, state: dict[str, object]) -> None:
-        self.rope_next = state["rope_next"]
+        self.rope_next, self._etail = state["rope_next"], state["etail"]
         if self.flash is not None:
             self.flash.reset()
         if self.mtp is not None:
@@ -345,13 +359,17 @@ class NpuQwen(OverlayModel):
         ``accept``s)"""
         p, n = self.position, len(tokens)
         self._inject()
+        ids, eng = self._engram(tokens)
         if self._prompting:
-            out = super().steps(tokens, logits=logits)
+            out = super().steps(tokens, logits=logits, **eng)
         else:
             if p + n <= self.capacity:
                 self.overlay.rope[p:p + n] = self.rope_next + np.arange(n)[:, None]
-            out = super().steps(tokens, logits=logits, commit=commit, branch=branch)
+            out = super().steps(tokens, logits=logits, commit=commit, branch=branch, **eng)
             self.rope_next += n
+        if eng:  # (its steps: one slot, committed)
+            k = self.engram.cfg.ngram - 1
+            self._etail = (*self._etail, *map(int, ids))[-k:] if k else ()
         if self._rounds is not None and self.mtp is not None:  # (while the device is the lane's)
             self._hid = self.overlay.hiddens(n)
         if commit and self._follows:
@@ -360,6 +378,23 @@ class NpuQwen(OverlayModel):
             else:
                 self.mtp.follow(n, self._x)
         return out
+
+    @property
+    def step_slots(self) -> int:
+        """(the Engram's: steps of one slot, ``decode.hc``)"""
+        return 1 if self.engram is not None else self.overlay.SLOTS
+
+    def _engram(self, tokens: list[int] | Sequence) -> tuple[np.ndarray | None, dict[str, np.ndarray]]:
+        """The tokens' ids for the Engram's window (an image position: its image token) and the step's keyword of the
+        Engram (its gathered n-gram rows after the sequence's last tokens, ``_etail``), or (None, {}) without it."""
+        if self.engram is None:
+            return None, {}
+        t0 = time.perf_counter()
+        ids = np.asarray(token_ids(tokens), np.int64)
+        ids = np.where(ids == MEDIA, self.engram.cfg.image, ids)
+        rows = self.engram.embed(ids, self._etail)
+        self.t_host += time.perf_counter() - t0
+        return ids, {"engram": rows}
 
     def _inject(self) -> None:
         """The drafter's rows of the model's last step, while its taps are in place."""
@@ -501,7 +536,8 @@ class NpuQwen(OverlayModel):
 
 
 class Qwen(Model):
-    """A qwen35 model from a GGUF file (Qwen3.5 / 3.6 / 3.8, MiniCPM-V 4.7's language model): the architecture,
+    """A qwen35 model from a GGUF file (Qwen3.5 / 3.6 / 3.8, MiniCPM-V 4.7's language model; Qwen4, ``qwen4exp``: one
+    sequence without a drafter, prompts as decode steps, up to 2051 positions, ``NpuQwen``): the architecture,
     tokenizer and chat template from its metadata. Opening the file allocates the weight image's buffer and packs it in
     a thread (``WeightBuffer``) while the tokenizer and the designs load. ``mmproj``: the vision encoder's file (images
     in prompts), by its projector: Qwen3-VL's for Qwen3.5 / 3.6 / 3.8 (``models.qwen3vl.npu.NpuVision``;
@@ -538,8 +574,14 @@ class Qwen(Model):
         self.cfg = QwenConfig.from_gguf(self.gguf)
         self.generates = not (readout or readout_model(self.gguf.meta, self.gguf.arch))
         # (a readout model drafts nothing: its prompts only)
+        if self.cfg.hc:
+            self.name = "Qwen4"
         kind = (drafter_type(spec_type, draft_model, ("draft-mtp", "draft-dflash"), self.name) if self.generates
                 else "none")
+        if self.cfg.hc:  # (hyper-connections: no drafter, ``NpuQwen``)
+            if kind not in ("auto", "none"):
+                raise ValueError(f"{path}: {self.name} runs without a drafter")
+            kind = "none"
         if kind == "draft-dflash" and mmproj is not None:
             raise ValueError(f"{mmproj}: images in prompts go without a DFlash2 drafter (its taps have no M-RoPE positions)")
         self.paro = bool(getattr(self.gguf, "paro_bits", 0))  # (a PARO checkpoint, no MTP tensors: a DFlash2 drafter)
