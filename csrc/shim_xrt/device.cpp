@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <map>
 #include <mutex>
 
+#include "xrt/experimental/xrt_ini.h"
 #include "xrt/xrt_device.h"
 
 namespace shim_xdna {
@@ -31,6 +33,18 @@ std::shared_ptr<region> make_region(size_t bytes) {
   std::lock_guard lock(g_mutex);
   note_region(r);
   return r;
+}
+
+// Keeps every buffer resident for its whole life, as amdxdna's on Linux. XRT's Windows driver library makes a buffer
+// resident at its allocation; its residency controller then evicts the buffers of the commands not run since Windows'
+// last trim notification (periodic, or under memory pressure) and makes them resident again at the next command that
+// lists them, so an idle model's next dispatch pages its weights back in. FastFlowLM and ryzenai-corelib turn it off
+// too. XRT reads the key once, at the process's first buffer allocation, so it is set before the first device opens;
+// the environment's Runtime.disable_residency_controller still wins. On Linux no XRT library reads the key.
+void keep_buffers_resident() {
+  if (xrtIniStringSet("Runtime.disable_residency_controller", "true") != 0)
+    std::fprintf(stderr, "shim_xrt: XRT's residency controller stays on (XRT read its setting before Artlite opened "
+                         "the device): Windows may evict idle buffers\n");
 }
 }  // namespace
 
@@ -64,6 +78,7 @@ device::device(uint32_t device_index) {
   static std::mutex lock;
   static std::map<uint32_t, std::weak_ptr<xrt::device>> devices;
   std::lock_guard guard(lock);
+  [[maybe_unused]] static const bool resident = (keep_buffers_resident(), true);
   std::weak_ptr<xrt::device>& w = devices[device_index];
   m_dev = w.lock();
   if (!m_dev) w = m_dev = std::make_shared<xrt::device>(device_index);
