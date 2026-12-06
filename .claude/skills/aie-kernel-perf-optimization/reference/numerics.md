@@ -317,6 +317,11 @@ panels, bf16 outputs, the C tile per k-tile, K parts, and P/V blocks in attentio
 - llama.cpp's CPU path quantizes Q4_K weights' activations to Q8, so any change to the input re-rolls that rounding,
   creating a KL floor (~0.005 on MiniCPM-V 1B over 96 tokens). Its F32 requant
   (`llama-quantize --allow-requantize IN OUT F32`) avoids this floor.
+- A CPU reference that rounds a matmul's activations as llama.cpp's CPU does (`tests/numerics.ggml_act`: Q8_0 blocks,
+  Q8_K, bf16 by the weight's type) and is fed llama.cpp's own input matches its output to ~1e-7, provided it divides
+  as llama.cpp does: torch's `a / x` multiplies by x's reciprocal, an ulp off, which flips a code that sits at an exact
+  half (76.5 in a Q8_0 block). Check which ops round at all: llama.cpp's F16 conv taps (Qwen4's Engram conv) read
+  fp32 inputs.
 - Average KL over multiple noise realizations: adding a tiny dither (`1e-6` relative, or single bf16 ULPs on 0.1% of an
   input) re-rolls all downstream rounding; 10-20 runs per config resolve ~5% differences. Report prompts separately when
   their KL hinges on a single near-tie token (e.g., reading a month from small print in MiniCPM-V): minor numerical

@@ -66,7 +66,8 @@ def check(got: np.ndarray, want: np.ndarray, what: str) -> None:
     g, w = got.reshape(len(got), -1), np.asarray(want, np.float32).reshape(len(got), -1)
     r = np.linalg.norm(g - w, axis=1) / np.sqrt((w.astype(np.float64) ** 2).sum(1).mean())  # (a token's error, rms)
     flips = r > TOL
-    assert flips.sum() <= max(1, len(r) // 50) and r.max() <= 1e-2, f"{what}: tokens {np.flatnonzero(flips)} at {r.max():.2e}"
+    assert flips.sum() <= max(1, len(r) // 50) and r.max() <= 1e-2, \
+        f"{what}: tokens {np.flatnonzero(flips)} at {r.max():.2e}"
     e = rel(g[~flips], w[~flips])
     assert e <= TOL, f"{what}: rel {e:.2e}"
 

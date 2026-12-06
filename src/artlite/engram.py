@@ -1,7 +1,7 @@
 """Qwen4's n-gram embeddings (Engram; llama.cpp's PLE, ``model_config.EngramConfig``) on the host: a position's rows of
 its n-gram heads' hashes (``Engram.rows``: the native hash of a window of tokens), gathered from the table
-``per_layer_token_embd`` in the model's mapped file and decoded to bf16 (``Engram.embed``: what the layer's key and value
-projections read, the activations llama.cpp's CPU rounds to bf16 for their BF16 weights too).
+``per_layer_token_embd`` in the model's mapped file and decoded to bf16 (``Engram.embed``: what the layer's key and
+value projections read, the activations llama.cpp's CPU rounds to bf16 for their BF16 weights too).
 
 The table (unsloth's: 160M rows of 128 IQ4_NL values, 11.5 GB, the second of the model's files) is never copied: the
 rows are read from the mapping, their pages asked for at once first (``prefetch``: the reads issued together; a decode
@@ -32,7 +32,8 @@ class Engram:
             raise NotImplementedError(f"{gguf.path}: an n-gram table with a scale (FP8 rows)")
         t = gguf.tensor(TABLE)
         if t.cols != cfg.dim or t.rows < max(o + n for o, n in zip(cfg.offsets, cfg.sizes, strict=True)):
-            raise ValueError(f"{gguf.path}: {TABLE} ({t.rows}, {t.cols}) holds no rows of {cfg.dim} for the hash's heads")
+            raise ValueError(f"{gguf.path}: {TABLE} ({t.rows}, {t.cols}) holds no rows of {cfg.dim} for the hash's "
+                             "heads")
         self.gguf, self.cfg, self.qtype = gguf, cfg, t.qtype
         self.table = t.raw if t.raw.dtype == np.uint8 else t.raw.view(np.uint8)
         self._hash = (np.asarray(cfg.multipliers, np.uint64), np.asarray(cfg.offsets, np.uint32),
