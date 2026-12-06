@@ -10,7 +10,16 @@ import os
 import pytest
 
 from artlite.gguf_model import GGUFFile
-from artlite.model_config import gemma_gguf, inkling_gguf, lfm3_gguf, llama_gguf, minicpmv_gguf, qwen_gguf, spark_gguf
+from artlite.model_config import (
+    gemma_gguf,
+    inkling_gguf,
+    lfm3_gguf,
+    llama_gguf,
+    minicpmv_gguf,
+    qwen4_gguf,
+    qwen_gguf,
+    spark_gguf,
+)
 from models.server.textflow import BlockSplitter
 from models.server.tools import (
     GEMMA4,
@@ -31,6 +40,7 @@ from models.server.tools import (
     tool_name,
     typed,
 )
+from models.templating import thought_end
 
 
 def tool(name: str, props: dict[str, object] | None = None) -> dict[str, object]:
@@ -381,14 +391,14 @@ def test_functions_and_arguments() -> None:
 FILES = {"qwen": (lambda: qwen_gguf("Q4_K_M", "35B-A3B"), QWEN_XML), "minicpmv": (minicpmv_gguf, QWEN_XML),
          "gemma": (gemma_gguf, GEMMA4), "llama": (lambda: llama_gguf("Q4_K_M", "8B"), LLAMA3),
          "lfm3": (lambda: lfm3_gguf("QAD-Q4_0"), QWEN_XML), "spark": (lambda: spark_gguf("1.7B"), GLM45),
-         "inkling": (inkling_gguf, INKLING)}
+         "inkling": (inkling_gguf, INKLING), "qwen4": (qwen4_gguf, QWEN_XML)}
 
 
 @pytest.mark.parametrize("family", FILES)
 def test_model_templates(family: str) -> None:
     """The model files' templates: their syntax, a call with its result rendered as the model writes it, and the
     call's thought before a later user message kept with preserve_thinking (Qwen3.6's, Gemma's and LFM3's templates;
-    MiniCPM-V's drops it)."""
+    MiniCPM-V's drops it); Qwen4's thought ends at "</think>" alone."""
     path, syntax = FILES[family][0](), FILES[family][1]
     if not os.path.exists(path):
         pytest.skip(f"{path}: not here")
@@ -437,6 +447,9 @@ def test_model_templates(family: str) -> None:
         text = chat_prompt(g, msgs, tools=fns)
         assert "<tool_call>\n<function=get_time>\n<parameter=city>\nOslo\n</parameter>\n</function>\n</tool_call>" in text
         assert '"name": "get_time"' in text
+        if family == "qwen4":
+            assert thought_end(str(g.meta["tokenizer.chat_template"]), "</think>") == "</think>"
+            assert text.endswith("<|im_start|>tool\n09:30\n<|im_end|>\n<|im_start|>assistant\n<think></think>")
     assert "09:30" in text
     if family != "llama":
         later = [msgs[0], {**msgs[1], "reasoning_content": "Oslo's clock."}, msgs[2], {"role": "assistant",
