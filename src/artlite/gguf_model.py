@@ -15,10 +15,15 @@ IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS, NVFP4 (their tables: gguf-py's, ``iq1_grid``, ``
 
 llama.cpp's converter permutes the rows of a Llama's attn_q / attn_k per head (interleaved rotary pairs):
 :func:`unpermute_rows` gives the rotate-half order (the weight images take the rows in that order).
+
+A model split by llama.cpp's gguf-split (``<prefix>-00001-of-0000N.gguf``, the metadata's ``split.count``) opens from
+its first file: the metadata is the first file's, the tensors are every file's (``split_paths``).
 """
 
 import json
 import math
+import os
+import re
 import struct
 from dataclasses import dataclass
 
@@ -421,70 +426,120 @@ _GGML_NAMES = {6: "Q5_0", 7: "Q5_1", 9: "Q8_1", 15: "Q8_K", 24: "I8", 25: "I16",
 _FUSED = {"attn_qkv_gate": ("attn_qkv", "attn_gate"), "ssm_beta_alpha": ("ssm_beta", "ssm_alpha")}
 
 
+_SPLIT_NAME = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$")  # (gguf-split's file names: llama_split_path)
+
+
+def split_paths(path: str, count: int) -> list[str]:
+    """The files of a model of ``count`` files (``split.count``) from its first one's path, in order (gguf-split's
+    ``<prefix>-%05d-of-%05d.gguf``)."""
+    if count <= 1:
+        return [path]
+    m = _SPLIT_NAME.match(os.path.basename(path))
+    if m is None or int(m.group(2)) != 1 or int(m.group(3)) != count:
+        raise ValueError(f"{path}: the first of {count} files is named <prefix>-00001-of-{count:05d}.gguf")
+    folder = os.path.dirname(path)
+    return [os.path.join(folder, f"{m.group(1)}-{i:05d}-of-{count:05d}.gguf") for i in range(1, count + 1)]
+
+
+@dataclass
+class _Header:
+    """A GGUF file's header as read from its mapping: the metadata, the string arrays (key -> offset of the first
+    string, count) and the tensors (name, dims, ggml type, offset from the file's start)."""
+
+    data: np.ndarray
+    meta: dict[str, object]
+    string_arrays: dict[str, tuple[int, int]]
+    tensors: list[tuple[str, tuple[int, ...], int, int]]
+
+
+def _read_header(path: str) -> _Header:
+    data = np.memmap(path, dtype=np.uint8, mode="r")
+    buf = memoryview(data)
+    assert bytes(buf[:4]) == b"GGUF", f"{path}: not a GGUF file"
+    version, n_tensors, n_kv = struct.unpack_from("<IQQ", buf, 4)
+    assert version in (2, 3), f"{path}: GGUF version {version}"
+    pos = 24
+    meta: dict[str, object] = {}
+    arrays: dict[str, tuple[int, int]] = {}
+
+    def string(pos: int) -> tuple[str, int]:
+        n = int.from_bytes(buf[pos:pos + 8], "little")
+        return bytes(buf[pos + 8:pos + 8 + n]).decode("utf-8", errors="replace"), pos + 8 + n
+
+    for _ in range(n_kv):
+        key, pos = string(pos)
+        (vt,) = struct.unpack_from("<I", buf, pos)
+        pos += 4
+        if vt == _KV_STRING:
+            meta[key], pos = string(pos)
+        elif vt == _KV_ARRAY:
+            et, count = struct.unpack_from("<IQ", buf, pos)
+            pos += 12
+            if et == _KV_STRING:
+                arrays[key] = (pos, count)
+                for _ in range(count):
+                    pos += 8 + int.from_bytes(buf[pos:pos + 8], "little")
+            else:
+                dt = np.dtype(_KV_SCALAR[et])
+                meta[key] = np.frombuffer(buf, dt, count, pos)
+                pos += count * dt.itemsize
+        else:
+            fmt = _KV_SCALAR[vt]
+            (meta[key],) = struct.unpack_from(fmt, buf, pos)
+            pos += struct.calcsize(fmt)
+    infos = []
+    for _ in range(n_tensors):
+        name, pos = string(pos)
+        (nd,) = struct.unpack_from("<I", buf, pos)
+        dims = struct.unpack_from(f"<{nd}Q", buf, pos + 4)
+        ttype, off = struct.unpack_from("<IQ", buf, pos + 4 + 8 * nd)
+        pos += 16 + 8 * nd
+        infos.append((name, dims, ttype, off))
+    align = int(meta.get("general.alignment", 32))
+    base = -(-pos // align) * align
+    return _Header(data, meta, arrays, [(name, dims, ttype, base + off) for name, dims, ttype, off in infos])
+
+
 class GGUFFile:
     """A GGUF file parsed directly from its memory map (``gguf.GGUFReader`` builds a numpy
     array per metadata part: 11 s for a 262K-token vocabulary with 515K merges; this takes 0.3 s).
 
     ``meta``: the scalar and string values, numeric arrays as numpy arrays; string arrays
     (vocabulary, merges) are decoded on demand (``strings``). ``tensor(name)``: a QTensor over
-    the mapped data (nothing is read until it is used), in GGUF naming."""
+    the mapped data (nothing is read until it is used), in GGUF naming. A split model (module docstring) opens from its
+    first file: ``shards`` its files and their mappings, ``tensor_info``'s offsets in the file of each tensor."""
 
     def __init__(self, path: str):
         self.path = path
-        self.data = np.memmap(path, dtype=np.uint8, mode="r")
-        buf = memoryview(self.data)
-        assert bytes(buf[:4]) == b"GGUF", f"{path}: not a GGUF file"
-        version, n_tensors, n_kv = struct.unpack_from("<IQQ", buf, 4)
-        assert version in (2, 3), f"{path}: GGUF version {version}"
-        pos = 24
-        self.meta: dict[str, object] = {}
-        self._string_arrays: dict[str, tuple[int, int]] = {}  # key -> (offset of the first string, count)
-
-        def string(pos: int) -> tuple[str, int]:
-            n = int.from_bytes(buf[pos:pos + 8], "little")
-            return bytes(buf[pos + 8:pos + 8 + n]).decode("utf-8", errors="replace"), pos + 8 + n
-
-        for _ in range(n_kv):
-            key, pos = string(pos)
-            (vt,) = struct.unpack_from("<I", buf, pos)
-            pos += 4
-            if vt == _KV_STRING:
-                self.meta[key], pos = string(pos)
-            elif vt == _KV_ARRAY:
-                et, count = struct.unpack_from("<IQ", buf, pos)
-                pos += 12
-                if et == _KV_STRING:
-                    self._string_arrays[key] = (pos, count)
-                    for _ in range(count):
-                        pos += 8 + int.from_bytes(buf[pos:pos + 8], "little")
-                else:
-                    dt = np.dtype(_KV_SCALAR[et])
-                    self.meta[key] = np.frombuffer(buf, dt, count, pos)
-                    pos += count * dt.itemsize
-            else:
-                fmt = _KV_SCALAR[vt]
-                (self.meta[key],) = struct.unpack_from(fmt, buf, pos)
-                pos += struct.calcsize(fmt)
+        h = _read_header(path)
+        self.data = h.data
+        self.meta = h.meta
+        self._string_arrays = h.string_arrays  # key -> (offset of the first string, count)
         self.arch = str(self.meta.get("general.architecture", ""))
-        infos = []
-        for _ in range(n_tensors):
-            name, pos = string(pos)
-            (nd,) = struct.unpack_from("<I", buf, pos)
-            dims = struct.unpack_from(f"<{nd}Q", buf, pos + 4)
-            ttype, off = struct.unpack_from("<IQ", buf, pos + 4 + 8 * nd)
-            pos += 16 + 8 * nd
-            infos.append((name, dims, ttype, off))
-        align = int(self.meta.get("general.alignment", 32))
-        base = -(-pos // align) * align
+        count = int(self.meta.get("split.count", 1))
+        if count > 1 and int(self.meta.get("split.no", 0)) != 0:
+            raise ValueError(f"{path}: file {int(self.meta['split.no']) + 1} of a split model (open its first file)")
+        self.shards: list[tuple[str, np.ndarray]] = [(path, self.data)]
+        self._shard: dict[str, int] = {}  # (a tensor of another file than the first: that file's index in ``shards``)
+        tensors = [(t, 0) for t in h.tensors]
+        for i, p in enumerate(split_paths(path, count)[1:], 1):
+            s = _read_header(p)
+            if int(s.meta.get("split.no", -1)) != i or int(s.meta.get("split.count", 0)) != count:
+                raise ValueError(f"{p}: not file {i + 1} of {count} of {path}'s model")
+            self.shards.append((p, s.data))
+            tensors += [(t, i) for t in s.tensors]
+        if count > 1 and len(tensors) != int(self.meta.get("split.tensors.count", len(tensors))):
+            raise ValueError(f"{path}: {len(tensors)} tensors in its {count} files, split.tensors.count says "
+                             f"{int(self.meta['split.tensors.count'])}")
         # name -> (dims, type, offset, bytes; None: a type gguf_model does not read, "type<N>")
         self.tensor_info: dict[str, tuple[tuple[int, ...], str, int, int | None]] = {}
-        for name, dims, ttype, off in infos:
+        for (name, dims, ttype, off), shard in tensors:
             tname, per, nb = _GGML_TYPES.get(ttype, (_GGML_NAMES.get(ttype, f"type{ttype}"), 1, None))
             n = math.prod(dims)
             nbytes = None if nb is None else n // per * nb
             fused = next((f for f in _FUSED if name.endswith(f".{f}.weight")), None)
             if fused is None or nbytes is None:
-                self.tensor_info[name] = (dims, tname, base + off, nbytes)
+                self._place(name, (dims, tname, off, nbytes), shard)
                 continue
             # (a qwen35 GDN layer's projections as llama.cpp's converter writes them: [attn_qkv | attn_gate] and
             # [ssm_beta | ssm_alpha], their rows concatenated; here the separate tensors of other files, views of
@@ -493,8 +548,16 @@ class GGUFFile:
             first = rows - int(self.arch_meta("ssm.inner_size")) if fused == "attn_qkv_gate" else rows // 2
             blk = name[:-len(f".{fused}.weight")]
             for part, r0, r1 in zip(_FUSED[fused], (0, first), (first, rows), strict=True):
-                self.tensor_info[f"{blk}.{part}.weight"] = ((dims[0], r1 - r0), tname, base + off + r0 * row,
-                                                            (r1 - r0) * row)
+                self._place(f"{blk}.{part}.weight", ((dims[0], r1 - r0), tname, off + r0 * row, (r1 - r0) * row), shard)
+
+    def _place(self, name: str, info: tuple[tuple[int, ...], str, int, int | None], shard: int) -> None:
+        self.tensor_info[name] = info
+        if shard:
+            self._shard[name] = shard
+
+    def _data(self, name: str) -> np.ndarray:
+        """The mapping of the file a tensor is in."""
+        return self.shards[self._shard.get(name, 0)][1]
 
     def strings(self, key: str, first: int = 0) -> list[str]:
         """A string array of the metadata (e.g. ``tokenizer.ggml.tokens``), from index ``first`` on (the ones before
@@ -539,7 +602,7 @@ class GGUFFile:
             raise NotImplementedError(f"{name}: GGUF tensor type {qtype} is not supported")
         cols = dims[0]
         rows = math.prod(dims[1:]) if len(dims) > 1 else 1
-        raw = self.data[off:off + nbytes]
+        raw = self._data(name)[off:off + nbytes]
         if qtype in ("F32", "F16", "BF16"):
             raw = raw.view({"F32": np.float32, "F16": np.float16, "BF16": np.uint16}[qtype]).reshape(rows, cols)
         else:
@@ -570,16 +633,16 @@ class GGUFFile:
     def files(self) -> list[tuple[str, np.ndarray]]:
         """The model's files and their mappings (``_native.pack_tiles``: the packer reads the tensors of these mappings
         through separate views)."""
-        return [(self.path, self.data)]
+        return list(self.shards)
 
     def _mapped(self, name: str) -> tuple[np.ndarray, int, int] | None:
         """A tensor's (file mapping, file offset, bytes); None: a tensor of memory (``hf_model``'s computed ones)."""
         _, _, off, nbytes = self.tensor_info[name]
-        return self.data, off, nbytes
+        return self._data(name), off, nbytes
 
     def tensor_file(self, name: str) -> tuple[str, np.ndarray] | None:
         """The (path, whole mapping) of the file a tensor's bytes are in (None: a tensor of memory)."""
-        return self.path, self.data
+        return self.shards[self._shard.get(name, 0)]
 
     def computed(self, name: str) -> bool:
         """Whether a tensor is computed on read (``hf_model``'s transformed tensors: each ``tensor`` computes it again,

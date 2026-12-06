@@ -3,6 +3,7 @@
 tokenizer (``llama-tokenize``), its embeddings (``llama-embedding``) and a decision model's answers (``llama-server``'s
 ``/v1/systemone``)."""
 
+import functools
 import json
 import os
 import socket
@@ -22,6 +23,22 @@ def llama_cpp_bin(name: str) -> str:
     if not os.path.exists(path):
         pytest.skip(f"{path} missing: no llama.cpp CPU build (ARTLITE_LLAMA_CPP_DIR)")
     return path
+
+
+QWEN4 = ("qwen4", "Qwen4-35B-A3B (PR #33626)")  # (``require_name``: its pre-tokenizer, which came with the model)
+
+
+def require_name(name: tuple[str, str]) -> None:
+    """Skip the test unless the llama.cpp build knows a name (a string of libllama: ``(text, what it came with)``, e.g.
+    ``QWEN4``)."""
+    if b"\0" + name[0].encode() + b"\0" not in _lib_bytes(os.path.realpath(llama_cpp_bin("libllama.so"))):
+        pytest.skip(f"the llama.cpp build of {LLAMA_CPP_DIR} predates {name[1]} (ARTLITE_LLAMA_CPP_DIR: a newer one)")
+
+
+@functools.cache
+def _lib_bytes(path: str) -> bytes:
+    with open(path, "rb") as f:
+        return f.read()
 
 
 def lib_identity(name: str = "libllama.so") -> str:

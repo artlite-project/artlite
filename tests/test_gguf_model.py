@@ -194,6 +194,36 @@ def _write_gguf(path: Path, rows: int, cols: int) -> np.ndarray:
     return raw
 
 
+def test_split_model(tmp_path: Path) -> None:
+    """A model split by gguf-py's writer (gguf-split's names and ``split.*`` keys: three files, the first holding the
+    metadata and one tensor) opens from its first file: every tensor read from its own file, rows and page hints
+    included; any other file of it, or a file missing, refuses."""
+    raws = [random_tensor("Q4_0", 64, 256, s).raw for s in (1, 2, 3)]
+    w = gguf.GGUFWriter(str(tmp_path / "m.gguf"), "test", split_max_tensors=1)
+    w.add_array("tokenizer.ggml.tokens", ["<a>", "<b>"])
+    for i, raw in enumerate(raws):
+        w.add_tensor(f"t{i}.weight", raw, raw_dtype=gguf.GGMLQuantizationType.Q4_0)
+    w.write_header_to_file()
+    w.write_kv_data_to_file()
+    w.write_tensors_to_file()
+    w.close()
+    paths = [str(tmp_path / f"m-{i:05d}-of-00003.gguf") for i in (1, 2, 3)]
+    g = GGUFFile(paths[0])
+    assert [p for p, _ in g.files] == paths and g.strings("tokenizer.ggml.tokens") == ["<a>", "<b>"]
+    for i, raw in enumerate(raws):
+        name = f"t{i}.weight"
+        assert np.array_equal(g.tensor(name).raw, raw) and g.tensor_file(name)[0] == paths[i]
+        assert np.array_equal(g.rows(name, [7, 2]), random_tensor("Q4_0", 64, 256, i + 1).dequantize()[[7, 2]])
+    g.release()
+    g.willneed("t2.weight")
+    assert np.array_equal(g.tensor("t2.weight").raw, raws[2])
+    with pytest.raises(ValueError, match="file 2 of a split model"):
+        GGUFFile(paths[1])
+    Path(paths[2]).unlink()
+    with pytest.raises(FileNotFoundError):
+        GGUFFile(paths[0])
+
+
 def _file_pages() -> int | None:
     """Bytes of file mappings resident in this process (Linux: RssFile), else None."""
     try:

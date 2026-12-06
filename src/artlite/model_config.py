@@ -73,6 +73,26 @@ def qwen_gguf(quant: str = "Q4_K_M", size: str = "27B") -> str:
     return os.path.join(MODELS_DIR, org, f"{name}-GGUF", f"{name}-{quant}.gguf")
 
 
+QWEN4_REPO = "unsloth/Qwen4-35B-A3B-GGUF"
+
+
+def qwen4_gguf(quant: str = "UD-IQ4_XS") -> str:
+    """unsloth's Qwen4-35B-A3B (GGUF architecture ``qwen4exp``) in a quantization: the first file of a split one (a
+    folder of the quantization's name: UD-IQ4_XS's 2 files, the second the n-gram table ``per_layer_token_embd``),
+    else the file of that name."""
+    folder = os.path.join(MODELS_DIR, QWEN4_REPO, quant)
+    if os.path.isdir(folder):
+        first = sorted(n for n in os.listdir(folder) if re.search(r"-00001-of-\d{5}\.gguf$", n))
+        if first:
+            return os.path.join(folder, first[0])
+    return os.path.join(MODELS_DIR, QWEN4_REPO, f"Qwen4-35B-A3B-{quant}.gguf")
+
+
+def qwen4_mmproj(quant: str = "BF16") -> str:
+    """Qwen4-35B-A3B's vision encoder (Qwen3-VL's: ``mmproj-<quant>.gguf``)."""
+    return os.path.join(MODELS_DIR, QWEN4_REPO, f"mmproj-{quant}.gguf")
+
+
 def occamy_gguf() -> str:
     """IsValorum's Occamy 1.0 (Accio-Lab's fine-tune of Qwen3.6-35B-A3B, abliterated) in its APEX-I-MiniPlus V2.1
     quantization (GGUF architecture ``qwen35moe``: IQ3_XXS and Q3_K experts, Q3_K, Q4_K, Q5_K, Q6_K, Q8_0 and F32
@@ -1124,6 +1144,52 @@ class InklingConfig:
 
 
 @dataclass(frozen=True)
+class EngramConfig:
+    """A ``qwen4exp`` model's n-gram embeddings (Engram; llama.cpp's PLE, ``ple.*`` keys) at one layer's input: per token
+    ``heads`` rows of ``dim`` from the table ``per_layer_token_embd``, head h of n-gram n (n = 2 .. ``ngram``,
+    ``heads_per_ngram`` heads each) at row (t[p] m[0] ^ t[p - 1] m[1] ^ .. ^ t[p - n + 1] m[n - 1]) mod sizes[h] +
+    offsets[h] (64-bit wrapping products, ``multipliers`` m), the window cut at ``eos`` (it and the tokens before it, and
+    positions before the sequence, read as ``eos``; a token's own ``eos`` cuts nothing), an image position hashing as
+    ``image``. Their causal conv: ``conv`` taps dilated by ``ngram`` (a history of ``history`` positions)."""
+
+    layer: int
+    ngram: int
+    heads_per_ngram: int
+    dim: int
+    conv: int
+    eos: int
+    image: int
+    multipliers: tuple[int, ...]
+    offsets: tuple[int, ...]
+    sizes: tuple[int, ...]
+
+    @property
+    def heads(self) -> int:
+        return (self.ngram - 1) * self.heads_per_ngram
+
+    @property
+    def history(self) -> int:
+        return (self.conv - 1) * self.ngram
+
+    @classmethod
+    def of(cls, m: Any) -> EngramConfig | None:
+        """From a file's ``arch_meta`` (None: no ``ple.layers``)."""
+        layers = m("ple.layers")
+        if layers is None or not len(layers):
+            return None
+        if len(layers) != 1:
+            raise NotImplementedError(f"n-gram embeddings at {len(layers)} layers (one is supported)")
+        n, per = int(m("ple.ngram_size")), int(m("ple.heads_per_ngram"))
+        heads = (n - 1) * per
+        eos = int(m("ple.eos_token_id"))
+        return cls(layer=int(layers[0]), ngram=n, heads_per_ngram=per, dim=int(m("embedding_length_per_layer_input")),
+                   conv=int(m("ple.conv_kernel")), eos=eos, image=int(m("ple.image_token_id", 0)) or eos,
+                   multipliers=tuple(int(x) for x in m("ple.layer_multipliers")[:n]),
+                   offsets=tuple(int(x) for x in m("ple.head_offsets")[:heads]),
+                   sizes=tuple(int(x) for x in m("ple.head_vocab_sizes")[:heads]))
+
+
+@dataclass(frozen=True)
 class QwenConfig:
     """Architecture of a qwen35 model (Qwen3.5 / 3.6 / 3.8), from the metadata of its GGUF file (llama.cpp's
     ``src/models/qwen35.cpp``).
@@ -1142,7 +1208,14 @@ class QwenConfig:
     A ``qwen35moe`` file (Qwen3.6-35B-A3B; ``src/models/qwen35moe.cpp``) has the same layers with an MoE FFN instead of
     the dense one (``intermediate_size`` 0): ``n_experts`` experts of width ``expert_ffn``, the ``n_experts_used``
     largest of a softmax over the router's logits per token (their weights renormalized), plus a shared expert of width
-    ``shared_ffn`` times a sigmoid gate (``moe``)."""
+    ``shared_ffn`` times a sigmoid gate (``moe``).
+
+    A ``qwen4exp`` file (Qwen4-35B-A3B; ``src/models/qwen4exp.cpp``) has those layers with: a residual of ``hc`` streams
+    (hyper-connections of rank ``hc_rank``: a mixer before each block and a head mixer in place of the output norm, no
+    other norms of the residual); in the full-attention layers (and the MTP block) QSA: an indexer of ``indexer_heads``
+    heads of ``indexer_dim`` scores blocks of ``qsa_block`` positions by pooled keys, a query attending its top
+    ``indexer_top`` / ``qsa_block`` blocks and the open block; n-gram embeddings at one layer (``engram``); the GDN
+    output gated by sigmoid(z) instead of silu(z) (``gdn_sigmoid``)."""
 
     vocab_size: int
     hidden_size: int
@@ -1170,13 +1243,24 @@ class QwenConfig:
     expert_ffn: int = 0
     shared_ffn: int = 0
     causal: bool = True
+    hc: int = 0
+    hc_rank: int = 0
+    indexer_heads: int = 0
+    indexer_dim: int = 0
+    indexer_top: int = 0
+    qsa_block: int = 0
+    engram: EngramConfig | None = None
+    gdn_sigmoid: bool = False
+
+    ARCHS: ClassVar[tuple[str, ...]] = ("qwen35", "qwen35moe", "qwen4exp")
 
     @classmethod
     def from_gguf(cls, gguf: Any) -> QwenConfig:
         """From an ``artlite.gguf_model.GGUFFile``."""
-        assert gguf.arch in ("qwen35", "qwen35moe"), f"{gguf.path}: architecture {gguf.arch!r}, expected qwen35(moe)"
+        assert gguf.arch in cls.ARCHS, f"{gguf.path}: architecture {gguf.arch!r}, expected one of {cls.ARCHS}"
         m = gguf.arch_meta
-        moe = gguf.arch == "qwen35moe"
+        q4 = gguf.arch == "qwen4exp"
+        moe = gguf.arch == "qwen35moe" or q4 and int(m("expert_count", 0)) > 0
         nextn = int(m("nextn_predict_layers", 0))
         n = int(m("block_count")) - nextn
         rec = m("attention.recurrent_layers")
@@ -1221,7 +1305,20 @@ class QwenConfig:
             expert_ffn=int(m("expert_feed_forward_length")) if moe else 0,
             shared_ffn=int(m("expert_shared_feed_forward_length")) if moe else 0,
             causal=bool(m("attention.causal", True)),
+            **(cls._qwen4(m) if q4 else {}),
         )
+
+    @staticmethod
+    def _qwen4(m: Any) -> dict[str, object]:
+        """A ``qwen4exp`` file's fields (the class docstring)."""
+        ratios = {int(r) for r in m("attention.compress_ratios")} - {0}
+        if len(ratios) != 1:
+            raise NotImplementedError(f"QSA blocks of sizes {sorted(ratios)} (one size is supported)")
+        return {"hc": int(m("hyper_connection.count")), "hc_rank": int(m("hyper_connection.low_rank")),
+                "indexer_heads": int(m("attention.indexer.head_count")),
+                "indexer_dim": int(m("attention.indexer.key_length")),
+                "indexer_top": int(m("attention.indexer.top_k")), "qsa_block": ratios.pop(),
+                "engram": EngramConfig.of(m), "gdn_sigmoid": True}
 
     @property
     def moe(self) -> bool:

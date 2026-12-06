@@ -5,8 +5,8 @@ Spark-X's, Flint's and Inkling 2's.
 ``tokenizer.ggml.model == "gpt2"``: GPT-2 byte-level BPE, run by gigatoken (its native API) from a tokenizer.json built
 from the file's vocabulary and merges (``gguf_model.bpe_tokenizer_json``). The split regex is the tokenizer.json form of
 llama.cpp's for the file's pre-tokenizer (``src/llama-vocab.cpp``, ``LLAMA_VOCAB_PRE_TYPE_QWEN2`` / ``_QWEN35``: Qwen3.5
-also keeps marks with the letters; ``lfm2``: Llama 3's split, a word in the vocabulary one token whatever the merges
-say); control and user-defined tokens (``<|im_start|>``, ``<think>``, ...) written in a text become their ids, as
+also keeps marks with the letters; ``qwen4``: Qwen3.5's split, a word in the vocabulary one token whatever the merges
+say; ``lfm2``: Llama 3's split, ``ignore_merges`` too); control and user-defined tokens (``<|im_start|>``, ``<think>``, ...) written in a text become their ids, as
 llama.cpp's ``parse_special``. A pre-tokenizer gigatoken has no scanner for (``SPLITS``: ``spark2_5``, four regexes
 in sequence, a CJK run split before the main one; ``flint``: three, the last o200k's as llama.cpp runs it, the letter
 cases one class; ``inkling2``: GPT-4o's one regex as llama.cpp runs it, only the ASCII letters with a case, and
@@ -53,7 +53,8 @@ PATTERNS = {"qwen35": (r"(?i:'s|'t|'re|'ve|'m|'ll|'d)"
                      r"|\s*[\r\n]+"
                      r"|\s+(?!\S)"
                      r"|\s+")}
-IGNORE_MERGES = {"lfm2", "inkling2"}  # (llama.cpp's ``ignore_merges``: a word in the vocabulary is one token)
+PATTERNS["qwen4"] = PATTERNS["qwen35"]
+IGNORE_MERGES = {"lfm2", "inkling2", "qwen4"}  # (llama.cpp's ``ignore_merges``: a word in the vocabulary is one token)
 SPLITS = {"spark2_5": _native.pretokenize_spark2_5,  # (the pre-tokenizers split natively: module docstring)
           "flint": _native.pretokenize_flint, "inkling2": _native.pretokenize_gpt4o}
 T_NORMAL, T_CONTROL, T_USER = 1, 3, 4  # tokenizer.ggml.token_type (5: unused, [PAD...]: not in the tokenizer)
