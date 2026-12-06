@@ -278,6 +278,15 @@ cycles per element.
   separate accumulator chain for the lo products when sharing one would serialize (`QB = 1`). Using single 8-row panels
   for Q and P during decode works without accuracy loss when hi + lo won't fit (e.g., qwen35's 8-slot designs:
   Qwen3.8-27B teacher-forced KL is 0.0022-0.0023, matching llama.cpp's 0.0022 prompt-vs-decode baseline).
+- **A GEMV output that feeds a gate or scales the residual stays fp32.** Qwen4's hyper-connection mixers (the inject
+  weights `2 sigmoid(.)` of the residual's streams, the mix gates): with the outputs rounded to bf16, the residual
+  drifts per block 2x Qwen3.6's bf16-output path (5.4-7.4e-4 against 2.8-3.3e-4) whichever x panels the GEMV reads; with
+  fp32 outputs, hi + lo panels of the 8192-wide input hold it at 1.07-1.18x and single panels at 1.43-1.78x
+  (llama.cpp's own Q8 path: 0.84-1.04x).
+- **A top-k over many near-continuous scores never equals a reference's.** Qwen4's QSA (the top 512 of 2K-8K blocks)
+  has its 512th and 513th scores within 1e-3 of each other in 74-97% of queries, with 4-10 blocks inside that band
+  (31-95 inside 1e-2): bf16 / bfp16 scores swap boundary entries on nearly every query. Check a selection by the
+  entries it swaps lying inside the scores' error band around the k-th, not by equality.
 - **hi + lo weights** where a GEMM is sensitive and cheap: `artlite.vision.ops.Gemm(hilo=)` doubles K (running the hi
   k-tiles, then the lo ones while re-walking the A panels). MiniCPM-V's encoder uses hi + lo weights only at the patch
   embedding and final merger (which together account for a quarter of the total weight error); other layers contributed
