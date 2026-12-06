@@ -9,12 +9,14 @@ def f32(x: object) -> np.ndarray:
 
 def silu(x: np.ndarray) -> np.ndarray:
     x = f32(x)
-    return x / (np.float32(1) + np.exp(-x))
+    with np.errstate(over="ignore"):  # (e^-x overflows to inf below -88: x / inf = -0, as llama.cpp's)
+        return x / (np.float32(1) + np.exp(-x))
 
 
 def sigmoid(x: np.ndarray) -> np.ndarray:
     x = f32(x)
-    return np.float32(1) / (np.float32(1) + np.exp(-x))
+    with np.errstate(over="ignore"):
+        return np.float32(1) / (np.float32(1) + np.exp(-x))
 
 
 def softplus(x: np.ndarray) -> np.ndarray:
