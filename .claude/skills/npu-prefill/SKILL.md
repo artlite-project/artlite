@@ -11,8 +11,8 @@ the decode's KV record format in `prefill/attn/`); their module docstrings descr
 one closest to the new model first, then `prefill/gemm.py` (the GEMM planner they use), `prefill/norm/` (the residual
 norms: bf16 `PrefillNormOperator`, fp32 `ResidualNormOperator`) and `prefill/chunks.py` (`ChunkPrefill`, their base
 class, which handles the chunk plan, pieces, buffer slices and library program; a model supplies its runlist, static
-buffers and time model). For kernel and data-movement work inside a prefill, use the **aie-kernel-perf-optimization**
-skill.
+buffers and time model). For kernel loops inside a prefill, use the **aie-kernel-loops** skill; for its speed and data
+movement, **aie-kernel-perf-optimization**.
 
 ## The shape of a prefill
 

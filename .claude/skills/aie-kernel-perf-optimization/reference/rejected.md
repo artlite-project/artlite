@@ -20,7 +20,7 @@ tool.
 | `AIE_TRY_INITIATION_INTERVAL` below the register bound; `-aie-postpipeliner-maxii` on register-bound loops | no effect |
 | WAW-rewrite / GPR-realloc hints; ignore-mem-deps alone on the MAC loop | ±0-3 cycles |
 | Pre-RA pipeliner with a forced small II (`AIE_TRY_INITIATION_INTERVAL(4)`) | reports a small II, then produces 10+ spills (NS 10, a 20-bundle body) |
-| `AIE_TRY_INITIATION_INTERVAL(12)` on `al::scale` (its 64-lane loop at II 22 after a shorter exp2 before it) | that caller -2%, but the plain caller (II 8) spills at II 12; the cause was a value held across the loop (SKILL.md section 4) |
+| `AIE_TRY_INITIATION_INTERVAL(12)` on `al::scale` (its 64-lane loop at II 22 after a shorter exp2 before it) | that caller -2%, but the plain caller (II 8) spills at II 12; the cause was a value held across the loop (aie-kernel-loops section 3) |
 | Raising `-aie-postpipeliner-maxii` / `-maxtry-ii` for one operator in a fused ELF | flags apply to the whole ELF, not one operator; maxii 140 / maxtry 80 **miscompiled** a spilling loop (it was pipelined with stack accesses in its body and gave wrong results) |
 
 ## Shared helpers (`kernel_lib.h`)
@@ -183,7 +183,7 @@ The loop orders of a GEMM unit (y in L1, other nests, an L1 dequant staging) are
 
 | idea | result |
 |---|---|
-| Q4_K dequant on the MMUL: diag(a) Q^T - diag(\|b\|) 1^T with unsigned-mantissa diagonal panels built in registers | a bfp16 operand assembled in registers moves its 64-bit exponent into `el` / `eh` (2 `mov`s on mv) per panel, and so do the codes (SKILL.md section 4): mv ~40 per 8 panels vs. 28 for the vector form; pre-RA II 53 with spills |
+| Q4_K dequant on the MMUL: diag(a) Q^T - diag(\|b\|) 1^T with unsigned-mantissa diagonal panels built in registers | a bfp16 operand assembled in registers moves its 64-bit exponent into `el` / `eh` (2 `mov`s on mv) per panel, and so do the codes (aie-kernel-loops section 3): mv ~40 per 8 panels vs. 28 for the vector form; pre-RA II 53 with spills |
 | Convert codes to bf16 with `vunpack` u8 -> u16 + `vbor 0x4300` (avoiding the shuffle port) | `crunpacksize` switches between the 4 -> 8 bit loads and the 8 -> 16 bit `vunpack`: mv 37-58, II 40-59 vs. 40 for the zips |
 | Convert codes to bf16 on the integer MAC (acc32 = 0x4300 + q, SRS to int16) | 2 `vsrs` per panel alongside the panel pushes: store slot 32-40, not pipelined (RecMII 58-96) |
 | Loop pragmas on the GemmQ MAC loop (post, ii32, rewrite / realloc hints) | 555-573 cycles per k-tile; none gets below the baseline's II 33 |

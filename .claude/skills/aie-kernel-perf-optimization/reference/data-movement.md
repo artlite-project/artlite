@@ -143,7 +143,7 @@ The NPU path has no system cache: reuse distance is irrelevant, and every re-rea
   - Split the objects so that each kernel loop still reads two block-vector streams. Split by d-block halves: d-blocks
     0-31 of a K record's hi and lo panels go on one stream and 32-63 on the other, the memtile interleaves them per
     d-block, and there is one loop per stream object, with the accumulation order unchanged. Splitting by part instead
-    (K hi on one stream, K lo on the other) makes the score loop read three streams (SKILL.md section 4): II 12 instead
+    (K hi on one stream, K lo on the other) makes the score loop read three streams (aie-kernel-loops section 3): II 12 instead
     of 6, 249 ms.
   - A core's per-pass input rides ahead on the same streams: the pass's 16 Q objects arrive in a row, and each core
     copies out its own Q object (the paper's duplicated Q broadcast); the producer writes them so that the memtile's
@@ -216,7 +216,9 @@ For what builds and what hangs (walks, links, pool sizes, BD counts and fields, 
 offsets), see aie2p-coding section 8. For speed:
 
 - **Broadcast consumers run in lockstep**: an object is released only when all consumers have released it. The slowest
-  core paces the row, so balance the work per core.
+  core paces the row, so balance the work per core. A path that one core takes rarely still stalls the cores that share
+  its objects each time (a row maximum's re-reference in the DiT attention: ~1100-1240 cycles that its partners wait
+  for), which a prototype on one core does not show.
 - **Release early**: split work across kernel calls so that an input object can be released as soon as its stage is
   done (a separate kernel call per k-tile stage). A core that gathers what it needs from a shared stream copies it out
   and releases the object.
@@ -259,33 +261,14 @@ offsets), see aie2p-coding section 8. For speed:
 
 ## Task queues and transactions (host-built sequences)
 
-`artlite.txn` and `overlay.Sequence`:
-- **Addresses**: shim BDs carry final addresses (paddr + 0x80000000).
-- **Queue limit**: at most 4 queued tasks per shim channel between syncs. A BD can be reused once its task has
-  completed.
-- **Rolling retirement** (`Sequence`):
-  - before a 5th task on a channel, the transaction waits for that channel's oldest task;
-  - 192 fills per column then cost the same as 3;
-  - `sync()` waits for the drains, `sync(fills=True)` for everything;
-  - a task carries a completion token only where a wait uses it (a channel completes its tasks in order, so one wait on
-    its last task covers the others); the push is patched when the wait is issued (`Txn.set_token`).
-- **Issue order decides deadlock.** A wait for the oldest weight fill needs the cores to consume it, and the cores need
-  their X inputs first. Issue a phase's X fills and C drains before the bulk of its weight fills; prefetch the next
-  command and the first fills before a sync.
-  - A round over the columns holds at most 4 tasks of a channel per column: a fifth task waits for the first task of
-    the same round, column after column, so the columns run one at a time (a GDN layer's last v head: 59 -> 142 us per
-    layer).
-  - With many tasks per column, issue them in rounds over the columns, with each round's drains before the next round's
-    fills, so that the oldest task a fifth one waits for never depends on a later round (issuing all fills first hung:
-    a fill waited for objects that the core could take only after its drains).
-  - A phase that reads what an earlier phase drained must wait for those drains (`seq.sync()` before its input fills;
-    issue its weight fills before the sync so they keep streaming): the channels' queues run independently, and a fill
-    issued after a drain can read DDR before the drain has written it.
-- **Broadcast streams and several consumers**: every consumer of a broadcast object must take it, in an order
-  compatible with the other consumers. A core that skips a phase's objects must skip them in the order in which that
-  phase's core consumes them; otherwise each waits for an object the other holds back (deadlock).
-- **Coherence**: host writes must be clflushed before a dispatch (`OverlayDevice.flush`); NPU writes must be fetched
-  before the host reads them.
+What a host-built transaction must do to be correct (queue depth, push order, fences, broadcast consumers, BD reuse,
+tokens, coherence) is in the **npu-overlay** skill. What it costs:
+- **Rolling retirement** (`overlay.Sequence`): before a 5th task on a channel, the transaction waits for that
+  channel's oldest task, so 192 fills per column cost the same as 3. `sync()` waits for the drains, `sync(fills=True)`
+  for everything.
+- **Queue rounds**: a round over the columns holds at most 4 tasks of a channel per column; a fifth task waits for the
+  first task of the same round, column after column, so the columns run one at a time (a GDN layer's last v head: 59
+  -> 142 us per layer).
 - **Task cost**: a BD write takes ~0.08 µs, a queue push ~0.15 µs, and a token wait ~0.3 µs per column (timed in a
   host-built transaction); one column's round trip (fill -> the cores take it -> token -> the firmware's wait) takes
   2.3 µs. On the Gemma decode step, most waits were not the limit (a token and a wait per task vs. per channel and sync
@@ -312,9 +295,6 @@ offsets), see aie2p-coding section 8. For speed:
   µs, a fill-only op of 16 KB per column 7.9 µs, and a band's conv ~13 µs above its B-stream time. For many small ops,
   merge the next op's input fills (and its output's allocation) into the current op where the memtile holds both,
   double-buffering across ops (sd15 `vae.prefetch`: the VAE decoder's convs and norms 282 -> 258 ms).
-- **Watchdog**: a dispatch must finish within the driver's TDR (2 s), so size chunks for < 1 s. A killed job fails with
-  `DispatchError ... TIMEOUT (state 8)`; a note names the operations (a library's item) at the firmware's `txn_op_idx`
-  (where it stopped; 0xFFFFFFFF means the firmware reported none).
 
 ## Overlays, libraries and fused ELFs
 
@@ -348,7 +328,7 @@ offsets), see aie2p-coding section 8. For speed:
   blockwrites (~1.5 µs per KB; an overlay, a `FusedOperator`), 8 KB x 8 cores adds 80 µs; a library sends them in its
   control packets (`fused.ctrlpkt`: a GDN operator's SiLU table copies, 100 KB on 32 cores, ~150 -> ~5 µs). Use worker
   `Buffer`s without `initial_value` (it travels too: a zeroed 760 KB workspace was most of a 1.29 MB PDI).
-- **Program memory is the tight resource** in overlays (16 KB for all phases): see SKILL.md section 7.
+- **Program memory is the tight resource** in overlays (16 KB for all phases): see SKILL.md section 5.
 - **Library entries of one array design share one compiled device** (`fused.Library`: an overlay's operators differ
   only in their runtime sequences), so one design is compiled, not one per entry. Runtime-task BD ids are numbered per
   device, so pin the static design's memtile BD ids (`Bd(bd_id=)`): variants of a design must configure identically.

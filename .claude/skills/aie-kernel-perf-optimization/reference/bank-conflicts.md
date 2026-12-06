@@ -1,7 +1,7 @@
 # DM banks and bank conflicts
 
 How accesses to a core's data memory collide, how to find the collisions on the NPU, and how buffer placement removes
-them. `SKILL.md` section 5 has the workflow; `machine-model.md` describes the load-slot binding that the bank
+them. `SKILL.md` section 3 has the workflow; aie-kernel-loops `machine-model.md` describes the load-slot binding that the bank
 annotations drive.
 
 ## Contents
@@ -18,7 +18,7 @@ annotations drive.
   banks interleaved at 32 B (AM027), so every 64-byte access uses both banks of its region. Two accesses to the same
   region in the same cycle conflict, and one of them waits (`MEMORY_STALL`). Place buffers at 16 KB granularity.
 - The `__aie_dm_resource_a/b/c/d` qualifiers do not move anything. They tell the scheduler which accesses may share a
-  cycle and bind loads to slots (`machine-model.md` "Load-slot binding"). A wrong qualifier costs schedule quality, not
+  cycle and bind loads to slots (aie-kernel-loops `machine-model.md` "Load-slot binding"). A wrong qualifier costs schedule quality, not
   correctness; the buffers' actual addresses decide the conflicts.
 - Causes, most expensive first: two streamed loads from the same region in one bundle; read-modify-write of an L1
   accumulator buffer, or spills / reloads (in the stack's region), next to streamed loads; gathers whose table copies
@@ -132,7 +132,7 @@ Tools:
   calls so that their regions alternate with the B slots (the vision overlay's `ops.conv.ORDER2`, rotated by one in odd
   chunks of 9 taps: 37% fewer memory stalls).
 - **A bank annotation is also a scheduling hint**: annotating the C loads of the fp32-C MAC's second 8-row panel as
-  bank b (same addresses, still on slot A: `machine-model.md`) makes it pipeline at II 41 instead of 43
+  bank b (same addresses, still on slot A: aie-kernel-loops `machine-model.md`) makes it pipeline at II 41 instead of 43
   (`render_mac(c2_bank=)`; annotating the stores too, or every load, gives no pipelining or II 43-44). Sweep annotations
   like pragmas.
 - **When the streams outnumber the regions** (double-buffered A and D, a C tile, DMA writes of the next objects), list

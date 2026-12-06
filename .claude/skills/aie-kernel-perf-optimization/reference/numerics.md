@@ -19,7 +19,7 @@ which also models the fp32 adder, bf16 rounding, and hi/lo products for precisio
 ## What is native
 
 - **bf16 x bf16 -> fp32 multiply / MAC** (`vmul.f`, `vmac.f`): 6-cycle latency.
-  Dependent MACs on the same accumulator can issue every 3 cycles (`machine-model.md`).
+  Dependent MACs on the same accumulator can issue every 3 cycles (aie-kernel-loops `machine-model.md`).
 - **fp32 add / sub**, on the 2048-bit accumulators: 64 lanes per op. Not IEEE-compliant: before adding, the smaller
   operand is rounded (nearest-even) onto the larger operand's 23-bit mantissa grid (AM027). During cancellation,
   precision is limited to that grid—for example, `x - round(x)` drops the LSB of `x` whenever `round(x)` steps up to
@@ -90,7 +90,7 @@ which also models the fp32 adder, bf16 rounding, and hi/lo products for precisio
   offset bits `5:4` select the entry in a 64-byte group and bits `3:0` are ignored. Each table is therefore stored in
   4 copies: groups of 4 entries duplicated in `ab` and `cd`, placed in two 16 KB regions (`bank-conflicts.md`). Each
   base in the address vector must be a separate global or pointer parameter; otherwise the reads lose their memory
-  operands (`compiler-feedback.md`).
+  operands (aie-kernel-loops `compiler-feedback.md`).
 - Both take the argument truncated to bf16 and share the `mv` slot with compares, selects, and min / max.
 - A 32-lane activation with 2 LUT calls, a compare, and a select already needs 5+ `mv` ops per 32 lanes.
 
@@ -211,7 +211,7 @@ Uses the SiLU table scheme (`kmath.ActTable`: `f(x) = relu(x) + g(min(|x|, t_max
 `f(x) - f(-x) = x`) with 65 segments of width `1/8` over `[0, 8]`. Error is within 0.59 bf16 ULP for `x >= -4` and
 1.42 ULP in `[-6, -4)` (1.4e-7 absolute; because the tail decays faster than a per-segment quadratic can track, `floor`
 sets an absolute error target there). The table takes ~2.2 KB and is passed as a worker `Buffer` argument
-(`km.act(table_arg=True)`: SKILL.md section 2). `walk=(2, 128)` reads the gate halves of a GEMM epilogue's gate/up C
+(`km.act(table_arg=True)`: aie-kernel-loops section 2). `walk=(2, 128)` reads the gate halves of a GEMM epilogue's gate/up C
 tile in place; `walk=(1, 64)` processes the PLE slots; the vision overlay runs a GELU table on SiLU's grid using
 `2|x|` (`scale=2`, `clamp`). The clamp pass defaults to a separate noinline function. Setting `inline=True` avoids the
 7-cycle call overhead—which helps the PLE—but increases register spills in the GEMM epilogue and vision overlay row

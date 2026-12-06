@@ -1,6 +1,6 @@
 # Restructurings that worked
 
-The case studies behind SKILL.md section 3, each with its measured effect. The pattern transfers to other kernels; the
+The case studies behind SKILL.md section 2, each with its measured effect. The pattern transfers to other kernels; the
 numbers show what to expect.
 
 ## Contents
@@ -46,7 +46,7 @@ Example: a Q4_0 GEMM unit (8 weight rows x 256 k against 4 groups of 8 tokens).
 - A P·V kernel (each row set keeps its 2-4 P panels in registers, the V object streams once, and two chains run over
   alternating dim blocks) reaches II 19 per 2 dim blocks: 1344 instead of 2155 cycles per object.
 - The gemm MAC loop (`gemm/mac.py`) runs 4 staggered accumulator chains in k-step order at II 32 = ResMII
-  (`machine-model.md` "Worked example").
+  (aie-kernel-loops `machine-model.md` "Worked example").
 
 ## R3 Long elementwise chains
 
@@ -87,7 +87,7 @@ fix took 48-59 cycles per 32 lanes as one unpipelined loop, and 10 + 10 as two l
   `x - hi` exactly. With both halves converted, this keeps about 14 bits per block (`al::split_hilo`, `al::hilo4`).
 - **Affine dequant `w = a q + b`**: compute `diag(a) Q^T - diag(|b|) 1^T` with unsigned mantissas, which is exact when
   the products are. This took a dequant stage from II 34 per 4 panels to II 21 per 8. Diagonal panels assembled in
-  registers cost 2 `mov` per panel on the mv slot (SKILL.md section 4; `rejected.md` "Prefill GEMM dequant").
+  registers cost 2 `mov` per panel on the mv slot (aie-kernel-loops section 3; `rejected.md` "Prefill GEMM dequant").
 
 ## R5 Dequantizing on the vector unit
 
@@ -135,7 +135,7 @@ These lessons come from a quantized GEMV on bf16 MACs; the zips, shifts and slot
 
 `vshuffle` (as well as `vsel`, `vbcst`, `vinsert` and `vshift`) shares `L_RM_PORT` with a bfp16 stream's pushes and
 flushes (2 per panel). A dequant writing 8 panels per iteration with 30 shuffles ran at II 46 while its mv slot count
-was only 30 (variant_search's `port` column, `machine-model.md` "Shared ports"). The pushes are fixed, so cut shuffles:
+was only 30 (variant_search's `port` column, aie-kernel-loops `machine-model.md` "Shared ports"). The pushes are fixed, so cut shuffles:
 - **Expand with a broadcast and two 8x8 transposes** (`al::expand8_of`, `al::expand16_bc`): `vextbcst.128` is not on
   the port, so this costs 2 shuffles per 64 lanes instead of 3-4 for the zips. GemmQ's tile-major dequant went from II
   46 to 40, bit-exact, and the GemmQd dequants gained 5-20% per call (Q4_0 / Q4_1, Q5_K, Q6_K). In Q4_K's header pass
@@ -341,7 +341,7 @@ was backed by a measured ablation (qk / soft / pv compiled out) and a variant_se
     (`v = max(bf16(A), 129)` and `f = bf16(A - v)`, stored as bf16 in place of the fp32 scores): the exp loop's vec
     count drops from 21 to 15 and its II from 26 to 22, and the softmax's raise test becomes a flag set by that epilogue
     (569 -> 440 cycles per chunk together with the rest).
-  - **Process both K units of a chunk in one call**, with the (pair, unit) loop outer-loop-pipelined (`loop-hints.md`):
+  - **Process both K units of a chunk in one call**, with the (pair, unit) loop outer-loop-pipelined (aie-kernel-loops `loop-hints.md`):
     532 -> 494 cycles.
 - **The vision overlay's encoder attention** (role a: 16 heads of d 80, dense joint keys; Qwen3-VL, LFM3-VL, d3,
   MiniCPM-V), bit-identical: per core, unit (image, head) and 64-key group 4123 -> 3436 cycles; an op of 4096 keys
@@ -476,7 +476,7 @@ Per core's half tile (two super-blocks of 23 rows) this went from 4596 to ~2300 
   to 3411 cycles and the UD-IQ1_M step got 20% faster. Check a format's tile bytes against its unit before building a
   lookup.
 - **Signs after an unpack** (IQ3_S): with `AIE_TRY_INITIATION_INTERVAL(24)` the loop reaches II 29 per 4 panels (the
-  heuristic search stopped at 40), against its QEY_RS bound of 24 (`machine-model.md` "Shared ports"). Per super-block
+  heuristic search stopped at 40), against its QEY_RS bound of 24 (aie-kernel-loops `machine-model.md` "Shared ports"). Per super-block
   it went from 976 to 736 cycles, and the decode step got 3% faster.
 - **Compacted rows from constant windows** (the prefill's IQ3_S passes: tiles of 20 rows packed into MMUL rows): with
   the weight object, its records and the units 64-byte aligned, a window's block and shift depend only on the record's

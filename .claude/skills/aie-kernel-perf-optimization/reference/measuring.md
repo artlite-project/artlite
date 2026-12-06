@@ -179,7 +179,7 @@ The memory module of a core tile has 2 counters: control `0x11000` (start / stop
 
 - **Cycles per call** = counter 0 / counter 3. Compare this with the region's static cost (measure_ii's cycles
   including calls).
-  - 20-30% above the static cost with memory stalls inside the window: bank conflicts or spills (SKILL.md section 5).
+  - 20-30% above the static cost with memory stalls inside the window: bank conflicts or spills (SKILL.md section 3).
   - Equal: the schedule is accurate, and further gains must come from the schedule.
 - **Lock stall** over the whole dispatch means waiting for data or for output space. When it dominates the GEMM cores,
   the stream (or the producer core) is pacing them.
@@ -196,7 +196,7 @@ The memory module of a core tile has 2 counters: control `0x11000` (start / stop
   step, ablate its compute while keeping its page loads. Window a paged format inside its page entries, not in the
   resident dispatcher: an event in one of the dispatcher's cases breaks its switch table and grows the resident code
   past the room left by the pages. Compare its cycles with the GEMV harness's: if they exceed the harness's without
-  any stalls to explain it, the shared code is picking up other formats' calls (SKILL.md section 2, compile-time
+  any stalls to explain it, the shared code is picking up other formats' calls (aie-kernel-loops section 2, compile-time
   shapes).
 - **Inside page code**: PC_RANGE_0_1 (event 20; set PC_Event0 / 1 at 0x32020 / 0x32024 with bit 31 set) over the page
   slot, combined through COMBO_EVENT_0 (event 9: Combo_event_inputs 0x34400, control 0x34404, 0 = A and B) with

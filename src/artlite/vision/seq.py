@@ -19,6 +19,9 @@ Per column an op is a set of memtile tasks: receives (S2MM r <- core r's outputs
 - core roles (``roles.Role``): an op whose commands on a row run a role's code (``RowOps.role``) gets that role's
   page into the row's B stream before its own B runs where the row's cores hold another one (two B slots from slot 0,
   a NOP first on odd parity: ``device.VisionDevice.pages``); a dispatch starts knowing none (the cores keep theirs).
+
+The rules every host-built transaction keeps (push order, BD reuse, the checks before a new op): the ``npu-overlay``
+skill.
 """
 
 import collections

@@ -120,17 +120,17 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
   the XRT backend does at the buffer's first dispatch, after the host's writes.
 - No kernel statics in fused or overlay designs (rewritten on every reconfiguration; they also collide with pinned
   L1 buffers): scratch and tables are worker `Buffer`s. Every kernel entry that rounds sets
-  `aie::set_rounding(conv_even)` (the default is floor).
+  `aie::set_rounding(conv_even)` before it rounds (the default is floor, and the mode is per-core state).
 - 128-byte vector loads need 64-byte alignment: an unaligned `load_v<64>` of bf16 silently rounds the address down.
 - Shim BDs: innermost dimension <= 1023 words (a longer one can make aiecc run for very long instead of failing);
   at most 4 queued tasks per shim channel.
-- Host-built transactions (overlays): issue a phase's input fills and drains before the bulk of its weight fills, or
-  the queues deadlock; clflush host writes before a dispatch and fetch NPU writes before reading them. A dispatch ends
-  with every task it queued complete: the next one rewrites the BDs from its start, and a task still queued runs with
-  its words. A memtile channel's task-complete tokens reach the firmware only if the design's (never run) runtime
-  sequence awaits a task on that channel (`wait=True`): aiecc routes them for those alone, and a sync on another
-  channel's token waits forever (`vision.design`, `decode.design`'s window probe). Push a task that a core needs
-  before the fills that the core consumes only after it: a full queue holds the transaction on those fills.
+- Host-built transactions (overlays): read the npu-overlay skill before writing or changing one, or adding an op to an
+  overlay. Its rules (push order or the queues deadlock, a fence between an op and the drains it reads, BD reuse at a
+  stale iteration step, no size-1 memtile walks, polls rather than tokens) each broke a new op, mostly at sizes or in
+  orders that its first tests did not run.
+- On XRT (Windows' only backend) a command reaches at most 5 buffers: buffers allocated one by one can exceed it where
+  the xdna backend runs (`docs/design.md` "Backends"; allocate together with `Device.alloc_host_buffers`). Run
+  `ARTLITE_BACKEND=xrt pytest tests -m smoke` after a change that allocates buffers.
 - A core's `acquire(n)` of an ObjectFifo where it already holds n objects lowers (dynamic lowering) to a lock acquire
   of 0, which AIE2P reads as "equal to 0": the core waits until no further object is in L1, and hangs once the next
   one has come in. Read a held object through a pointer kept in state instead (`decode.design`'s `tiles16`). A pool
@@ -246,7 +246,9 @@ Markdown that people can read too:
 | skill | |
 |---|---|
 | [aie2p-coding](../.claude/skills/aie2p-coding/SKILL.md) | AIE2P facts and limits for writing kernels and designs: tiles, memory, vector and MMUL shapes, DMA, toolchain traps |
-| [aie-kernel-perf-optimization](../.claude/skills/aie-kernel-perf-optimization/SKILL.md) | making kernels and designs fast: where the time goes, loop schedules, proven restructurings, rejected ideas |
+| [aie-kernel-loops](../.claude/skills/aie-kernel-loops/SKILL.md) | writing kernel loops that pipeline: the source rules, a loop's bound, the pipeliners, loop hints, compiler feedback |
+| [npu-overlay](../.claude/skills/npu-overlay/SKILL.md) | host-built transactions and new overlay ops: checks before the first run, push order, fences, BD reuse, debugging a hang |
+| [aie-kernel-perf-optimization](../.claude/skills/aie-kernel-perf-optimization/SKILL.md) | making operators and designs fast: where the time goes, proven restructurings, bank conflicts, data movement, program memory, numerics, rejected ideas |
 | [measure-ii](../.claude/skills/measure-ii/SKILL.md) | `artlite.measure_ii` and `artlite.variant_search` |
 | [profiling](../.claude/skills/profiling/SKILL.md) | hardware counters and event traces on the NPU |
 | [npu-prefill](../.claude/skills/npu-prefill/SKILL.md) | a model's prefill on top of its decode overlay |

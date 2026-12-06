@@ -55,12 +55,12 @@ report (`res bound` line) count port uses per loop body (tables: `artlite/aie2p_
 
 Example: GemmQ's dequant, pushing 8 panels per iteration (16 `rm`) with 30 shuffles, runs at II 46 = 30 + 16 while
 the mv slot counts only 30. With broadcast + transpose expansions instead (`vextbcst.128` does not use the port), it
-runs at II 40 (`restructurings.md` R7).
+runs at II 40 (aie-kernel-perf-optimization `restructurings.md` R7).
 
 The cycle at which an op uses a port is fixed: a gather takes `QEY_RS` at issue and `QEY_WB` six cycles later,
 `vunpack` takes both in the same cycle, and a `vst` takes `QEY_RS`. A gather loop of 4x16 entries (per 4 panels: 16
 gathers, 4 unpacks, 4 stores, giving `QEY_RS` 24 and `QEY_WB` 21) settles at II 29-31; when two or three ports are near
-saturation, no target II below that will schedule (R14). Ports that depend on the first operand's register (a `vst` or
+saturation, no target II below that will schedule (`restructurings.md` R14). Ports that depend on the first operand's register (a `vst` or
 `vlda` of a vector register vs. an accumulator) are listed in `aie2p_isa.PORT_KINDS`.
 
 ## Register budget (compiler view, `AIE2PRegisterInfo.td`)
@@ -83,7 +83,7 @@ a fifth live accumulator spills. What counts against the 5 `dm`:
 - an MMUL result on its way to a conversion (the transient);
 - `aie::accum` constants, such as a polynomial coefficient used as a MAC's initial value.
 Pass constants as `vector` operands where the formula allows. 2 outputs (y0, y1) plus 2 MMUL chains (c0, c1) fit; 4
-outputs plus the transient spill (`restructurings.md` R1).
+outputs plus the transient spill (aie-kernel-perf-optimization `restructurings.md` R1).
 
 ## Looking up latencies
 

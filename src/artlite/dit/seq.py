@@ -4,7 +4,8 @@ Unlike the vision overlay's ops (``vision.seq``: a gate per op, tensors resident
 live in DDR and stream through the memtiles: every handover is a lock the tasks' BDs take and give
 (``design.MEM_LOCKS``; the GEMM's protocol: ``gemm.Gemm.issue``). So the command processor waits only for queue depth
 (4 tasks a channel: the oldest task's token) and BD reuse (a BD is rewritten once its last task is complete), never for
-an op.
+an op: an op that reads what an earlier op of the dispatch drained waits for those drains (``fence``). A new op keeps
+the rules of the ``npu-overlay`` skill (push order, fences, BD reuse) at every size the model takes.
 
 ``finish`` checks the dispatch before it can reach the NPU (a hung DMA can leave the NPU dead until a reboot): every
 flow's bytes in equal its bytes out (the cores' side from ``core``: the A objects, B slots and output chunks their

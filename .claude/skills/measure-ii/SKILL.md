@@ -304,13 +304,13 @@ mmvh_q5k_mm loop 1/1: for.body @kernel.cc:261, depth 1 (in base); ranked by cycl
   - `--variants FILE.py` reads `VARIANTS = [Variant(...)]`.
 - Program memory: the summary's `code B` covers the whole object. To get one core's bytes, walk the call graph (`jl`,
   tail `j`) from its entry kernels in each variant's `kernel.cc.s`, using the report's per-function block bytes
-  (scriptable from `search()`; aie-kernel-perf-optimization section 7).
+  (scriptable from `search()`; aie-kernel-perf-optimization section 5).
 - Columns: `iters` is the ZOL count plus peeled iterations; `cycles` is per entry, including prologue and epilogue
   (the printed cost's headline; `a..b`: the shortest .. the longest of several paths, "Paths" above; the same in the
   summary's cycles per call); then come the loop body's ops per slot (llvm-aie's slot for each mnemonic; a `lng` op occupies both alu and mv).
   `port` is the busiest register / memory port shared by ops from several slots (`rm` is L_RM_PORT: shuffles,
   selects, broadcasts and every bfp16 push / flush; for `wm`, `qwa`, `qwb`, `qrs`, `dwm`, `ada` and `lck`, see
-  aie-kernel-perf-optimization `reference/machine-model.md`). `res bound` is the busiest slot or port; `*` marks the
+  aie-kernel-loops `reference/machine-model.md`). `res bound` is the busiest slot or port; `*` marks the
   binding ones, whose ops are listed below the table. A loop whose II is far above its slot counts and that fails with
   "out of resources" at every II is often port-bound.
 - A one-block loop left unpipelined (or every loop, with `--why`) is compiled again by the debug build of llvm-aie

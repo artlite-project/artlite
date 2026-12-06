@@ -1,6 +1,6 @@
 ---
 name: aie2p-coding
-description: AIE2P (NPU2 / XDNA2) facts and constraints for writing Artlite kernels and array designs - tile, memtile and register-file architecture, clocks and bandwidth, vector widths and MMUL shapes, L1 budget and GEMM tiling, DMA / BD / ObjectFifo limits (what builds, what hangs), Peano and aie_api traps (crashes, miscompiles, silent garbage), stack sizing, numerical verification, the build and debugging checklist and performance reference points. Use when writing or debugging a new kernel or design, choosing tile sizes or data layouts, checking a hardware limit, or when a compile crashes or a kernel returns wrong values; use aie-kernel-perf-optimization to make one fast.
+description: AIE2P (NPU2 / XDNA2) facts and constraints for writing Artlite kernels and array designs - tile, memtile and register-file architecture, clocks and bandwidth, vector widths and MMUL shapes, L1 budget and GEMM tiling, DMA / BD / ObjectFifo limits (what builds, what hangs), Peano and aie_api traps (crashes, miscompiles, silent garbage), stack sizing, numerical verification, the build and debugging checklist and performance reference points. Use when writing or debugging a new kernel or design, choosing tile sizes or data layouts, checking a hardware limit, or when a compile crashes or a kernel returns wrong values. Use aie-kernel-loops to write a kernel's loops, npu-overlay for host-built transactions, and aie-kernel-perf-optimization to make an operator fast.
 ---
 
 # AIE2P coding reference
@@ -9,10 +9,11 @@ What the AIE2P array is and what breaks on it. Each point names its source: AMD 
 architecture, AM029: its register reference), mlir-aie / llvm-aie paths relative to their checkouts
 (`docs/development.md` "References"), papers by title, or "measured" (on this machine).
 
-Related skills: **aie-kernel-perf-optimization** (speed; its section 2 holds the source rules every kernel follows:
-widths, compile-time shapes and lanes, `__restrict` parameters, bank qualifiers, and no division, branches or calls in
-loop bodies; its `reference/compiler-feedback.md` covers reading schedules, spills and assembly), **measure-ii** (loop
-schedules), **profiling** (counters).
+Related skills: **aie-kernel-loops** (the source rules every kernel loop follows: widths, compile-time shapes and
+lanes, `__restrict` parameters, bank qualifiers, and no division, branches or calls in loop bodies; its
+`reference/compiler-feedback.md` covers reading schedules, spills and assembly), **npu-overlay** (host-built
+transactions: push order, fences, BD reuse, the checks before a new op), **aie-kernel-perf-optimization** (speed),
+**measure-ii** (loop schedules), **profiling** (counters).
 
 The two GEMM papers cited: [ATB] "Can Asymmetric Tile Buffering Be Beneficial?" (BFP16 GEMM on XDNA2: microkernel and
 tiling model) and [GEMM-gen] "Striking the Balance: GEMM Performance Optimization Across Generations of Ryzen AI
@@ -183,13 +184,8 @@ Walks:
 - A small-shape bring-up (`K == mtk`, one strip per fill) can be correct while the multi-window path (`K > mtk`)
   misdelivers. Verify layout changes at a shape with window refills, on the host first (`tests/dma_model.py`,
   `tests/gemm/test_dma.py`).
-- Host-built memtile BDs: give a contiguous walk as a linear BD and drop 1-dims (`vision.ops.common.dims`,
-  `dit.gemm.mdims`). The same contiguous transfers as dims (`[(288, 1), (6, 288)]` with an iteration,
-  `[(288, 1), (6, 288), (4, 1728)]`) hung the DMA and left the NPU's firmware dead (`smu cmd 4 failed`, `Access power
-  failed`: a reboot; a PCI remove and rescan of the device may recover it); as linear BDs they run. A push onto a full
-  task queue is dropped (aiecc polls `Task_Queue_Size` bit 22 before each shim push); wait for a channel by polling
-  its status register (memtile `0xA0660` / `0xA0680` + 4 ch, shim `txn.QUEUE_STATUS`) rather than by a task-complete
-  token: the hangs that killed the firmware waited on tokens, while TDRs inside polls have recovered.
+- Host-built BDs and task queues (overlays): memtile walks that hang the DMA and kill the firmware, pushes onto a full
+  queue, tokens versus status polls, BD reuse: the **npu-overlay** skill.
 
 Links and FIFOs:
 - `cons().split` and `prod().join` offsets are in **elements**, not bytes.
@@ -259,7 +255,7 @@ BDs:
   `Iteration_Stepsize` bits 19:0 (= words - 1). A repeated task advances its base address on each execution, so one BD
   writes nh x nph consecutive objects (`txn.shim_bd(..., iteration=(step_words, count))`).
 - A memtile BD's word 6 changes under the DMA: `Iteration_Current` (bits 28:23) advances each time the BD loads
-  (AM029 DMA_BD0_6); writing the BD resets it.
+  (AM029 DMA_BD0_6); writing the BD resets it, so a BD reused unwritten starts where it stopped (npu-overlay).
 - A memory tile's DMA can be driven from the runtime sequence (`prefill.attn.ring.ring_memtiles`: in the split module,
   a forward's memtile pool and endpoints are replaced by the `aie.route_endpoint`s that the routes name, plus buffers,
   locks and `dma_configure_task_for` tasks that start once per dispatch and are freed after the drains). A runtime BD
@@ -443,7 +439,7 @@ Address spaces and layout:
 - Before blaming the compiler, rule out the stack (section 10), the layout (`tests/dma_model.py`) and the DMA
   patterns. When a stored value reads back as the buffer's initial value, check the store's address in the `.s` file.
 - Program memory overflow (`_XAie_LoadProgMemSection: Overflow of program memory`, or "section '.text' will not fit
-  in region 'program'"): see aie-kernel-perf-optimization section 7.
+  in region 'program'"): see aie-kernel-perf-optimization section 5.
 
 ## 15. Performance reference points
 

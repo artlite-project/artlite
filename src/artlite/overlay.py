@@ -3,7 +3,8 @@ overlay (``decode.design`` and its models'), the vision overlay (``vision.design
 
 ``Sequence`` turns a list of DMA transfers (fills of a column's input streams, drains of its output streams) into
 the transaction of a dispatch; ``sync`` closes a group of transfers that must complete before the next group is
-issued (an output that the next phase reads back from DDR). ``OverlayDevice`` owns the compiled design's hardware
+issued (an output that the next phase reads back from DDR); the rules a transaction keeps are in the ``npu-overlay``
+skill. ``OverlayDevice`` owns the compiled design's hardware
 context and dispatches transactions on host buffers; ``Transaction`` keeps one in an instruction buffer of its
 own, to be patched (``txn.bd_words``) and dispatched again (its last durations time a spin on the CPU of the NPU's
 interrupts near its end: ``irq_cpu``); ``Transactions`` keeps those an owner runs again (a model's steps), the least

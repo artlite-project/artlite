@@ -132,8 +132,10 @@ or moved module updates its row).
 - The other NPU pitfalls (the device heap, `FusedOperator`'s buffers, kernel statics, rounding, alignment, shim BD
   limits, host-built transactions): `docs/development.md` "NPU pitfalls"; read them before writing a kernel, a
   design, a dispatch or a transaction.
-- Performance or accuracy work: load the matching skill first (`aie-kernel-perf-optimization`, `measure-ii`,
-  `profiling`, `npu-prefill`, `iron-porting`, `aie2p-coding`, `artlite-bench`).
+- Load the skill of a task before starting it, not after its first failure: any kernel loop, `aie-kernel-loops`;
+  a host-built transaction or an op on an overlay, `npu-overlay`; speed or numerics, `aie-kernel-perf-optimization`,
+  `measure-ii`, `profiling`; hardware facts and toolchain traps, `aie2p-coding`; a prefill, `npu-prefill`; an IRON
+  port, `iron-porting`; a model's charts, `artlite-bench`.
 - Measure one NPU job at a time: each variant in its own process, processes alternated, median and p10 over several
   reps, an idle CPU (a memory-heavy CPU job slows DMA-bound NPU work a lot).
 - A change that keeps the per-element arithmetic order must produce bit-identical output, not just pass the
