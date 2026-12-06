@@ -14,7 +14,7 @@ from artlite.decode.image import BLOCK_BYTES, pack_rows
 from artlite.decode.protocol import norm_objects
 from artlite.formats import pack_tile, slice_fields
 from artlite.gguf_model import GGUFFile, QTensor
-from artlite.model_config import MODELS_DIR, QwenConfig, decision_gguf, qwen_gguf
+from artlite.model_config import QwenConfig, decision_gguf, qwen_gguf, qwen_mtp_gguf
 from artlite.operators import bfp16
 from artlite.operators.design import COLS
 from models.qwen35.image import KC, NORMS, QwenImage, gdn_v_heads
@@ -259,7 +259,7 @@ def test_gate_up_windows() -> None:
     from models.qwen35.draft import draft_formats, draft_gate_up
     from models.qwen35.overlay import QwenOverlay
 
-    mtp8 = os.path.join(MODELS_DIR, "ggml-org", "Qwen3.6-35B-A3B-GGUF", "mtp-Qwen3.6-35B-A3B-Q8_0.gguf")
+    mtp8 = qwen_mtp_gguf("Q8_0")
     ran = 0
     cases = ((decision_gguf("d3-lite"), None, {8}, True), (qwen_gguf("Q4_K_M", "1B"), None, {16}, False),
              (MOE, mtp8, {16}, True))

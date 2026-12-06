@@ -24,7 +24,10 @@ def size_gguf(size: str) -> str:
     shapes in IQ4_XS, IQ3_S, IQ3_XXS, Q4_K, Q5_K, Q6_K, Q8_0, Q4_0 and F32 tensors), "ud-iq4xs" / "ud-iq3xxs" / "ud-iq1m":
     unsloth's Qwen3.8-27B UD-IQ4_XS (``unsloth_qwen_gguf``: IQ2_XS and IQ2_S tensors, gate and up of two formats in 24 layers)
     / UD-IQ3_XXS (14 tile formats, IQ1_S and IQ1_M FFN tensors in layers 0, 12 .. 15, 17) / UD-IQ1_M (no MTP block),
-    "9B-mtp": unsloth's Qwen3.5-9B with its MTP block (``unsloth_mtp_gguf``: a column-major image, F32 alpha and beta)."""
+    "9B-mtp": unsloth's Qwen3.5-9B with its MTP block (``unsloth_mtp_gguf``: a column-major image, F32 alpha and beta),
+    "35B-A3B-ggml": ggml-org's Qwen3.6-35B-A3B Q4_K_M (its shared experts in Q8_0: gate / up passes of half a SiLU group)."""
+    if size == "35B-A3B-ggml":
+        return qwen_gguf("Q4_K_M", "35B-A3B", org="ggml-org")
     if size == "9B-mtp":
         return unsloth_mtp_gguf("9B")
     if size in ("kev", "d3-lite"):

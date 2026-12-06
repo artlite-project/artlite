@@ -41,7 +41,7 @@ from ..decode.image import Block, Region, TileImage
 from ..formats import gu_tiles, slot
 from ..gemm.gemm_q import GemmQOperator
 from ..gemm.gemm_qd import GemmQdOperator
-from ..gemm.geometry import GemmSpec, planar
+from ..gemm.geometry import GemmSpec, gu_groups, planar
 from ..gemm.pacing import PACE_ROLES, pace_class
 from ..operators.design import COLS, MAX_BD_ITER, MAX_CHAIN_BDS
 from ..operators.util import arg_bytes
@@ -503,10 +503,8 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
     if name == "gate_up":
         (b,) = region.blocks
         pl = planar(b.fmt, b.R, KC)
-        if pl and slot(b.fmt).pass_tiles(b.fmt, b.R, gu_tiles(b.R)):  # (a pass: one group of 8 x [8 gate | 8 up]
-            tp, width = gu_tiles(b.R), 64  # rows, 64 outputs, in two halves)
-        else:  # (a pass: 64 rows, 4 x [8 gate | 8 up]: 4 Q4_K tiles, 8 BFP16 tiles; planar, half a group: 8 Q8_0 tiles)
-            tp, width = _tp(b), 32
+        # (a pass: a whole SiLU group, or 64 rows: 4 Q4_K tiles, 8 BFP16 tiles, half a group of 8 Q8_0 tiles)
+        tp, width = (gu_tiles(b.R), 64) if gu_groups(b.fmt, b.R, KC) else (_tp(b), 32)
         passes = b.tiles // tp
         ffn = image.cfg.intermediate_size // COLS
         assert passes * width == ffn

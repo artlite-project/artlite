@@ -1,8 +1,10 @@
 """An MoE layer's prefill operators (artlite/moe: the router, the shared expert, the experts' work lists, the
 combine) on the decode images (``qwen35.image.QwenImage``, ``flint.image.FlintImage``: layers packed in host memory, each
 GEMM's W argument copied to the device) of Qwen3.6-35B-A3B Q4_K_M (layers 3, 5: Q6_K / Q4_K downs), Occamy 1.0 APEX
-(layers 3, 13: Q3_K / IQ3_XXS experts, a Q5_K shared expert) and Flint's official file (layer 2: Q4_1_64 tiles, the
-top 6 by sigmoid, an ungated shared expert of 1024), against fp64 models on the operators' own inputs."""
+(layers 3, 13: Q3_K / IQ3_XXS experts, a Q5_K shared expert), Flint's official file (layer 2: Q4_1_64 tiles, the
+top 6 by sigmoid, an ungated shared expert of 1024) and ggml-org's Q8_0 MTP file of Qwen3.6-35B-A3B (its block, layer 40:
+Q8_0 experts and shared expert, gate / up passes of half a SiLU group), against fp64 models on the operators' own
+inputs."""
 
 
 import numpy as np
@@ -12,7 +14,7 @@ from ml_dtypes import bfloat16
 
 import artlite
 from artlite.gguf_model import GGUFFile
-from artlite.model_config import flint_gguf, occamy_gguf, qwen_gguf
+from artlite.model_config import flint_gguf, occamy_gguf, qwen_gguf, qwen_mtp_gguf
 from artlite.moe import gemm as MG
 from artlite.moe.gather import SHARED_W
 from artlite.operators import bfp16
@@ -26,11 +28,13 @@ from . import ref
 
 # (model, layer): the layers each image holds
 MODELS = {"35B-A3B": (lambda: qwen_gguf("Q4_K_M", "35B-A3B"), (3, 5)), "occamy": (occamy_gguf, (3, 13)),
-          "flint": (flint_gguf, (2,))}
+          "flint": (flint_gguf, (2,)), "mtp8": (lambda: qwen_mtp_gguf("Q8_0"), (40,))}
 FLINT = "flint"  # (its block's norm: ffn_norm; sigmoid gating; no shared gate)
+MTP = "mtp8"  # (an MTP file: its block's image, ``qwen35.draft.DraftImage``)
 ROUTER = [("35B-A3B", 3), ("occamy", 3), ("flint", 2)]  # (the router's design is a model's; a layer changes data)
-EXPERTS = [("35B-A3B", 3), ("35B-A3B", 5), ("occamy", 3), ("occamy", 13), ("flint", 2)]  # (every expert format once)
-BLOCK = [("35B-A3B", 5), ("occamy", 13), ("flint", 2)]
+EXPERTS = [("35B-A3B", 3), ("35B-A3B", 5), ("occamy", 3), ("occamy", 13), ("flint", 2),
+           ("mtp8", 40)]  # (every expert format once)
+BLOCK = [("35B-A3B", 5), ("occamy", 13), ("flint", 2), ("mtp8", 40)]
 _state: dict[str, object] = {}
 
 
@@ -41,10 +45,14 @@ def _image(model: str = "35B-A3B") -> tuple[GGUFFile, object, np.ndarray]:
     if _state.get("model") != model:
         g = GGUFFile(path)
         if model == FLINT:
-            from models.flint.image import FlintImage as Image
+            from models.flint.image import FlintImage
+            img = FlintImage(g, layers=list(layers), vocab=COLS * 64)
+        elif model == MTP:
+            from models.qwen35.draft import DraftImage, mtp_config
+            img = DraftImage(g, mtp_config(g), layers=list(layers))
         else:
-            from models.qwen35.image import QwenImage as Image
-        img = Image(g, layers=list(layers), vocab=COLS * 64)
+            from models.qwen35.image import QwenImage
+            img = QwenImage(g, layers=list(layers), vocab=COLS * 64)
         W = np.zeros(img.nbytes, np.uint8)
         img.pack(W)
         _state.update(model=model, g=g, img=img, W=W)
@@ -150,15 +158,16 @@ def _normed(model: str, L: int, T: int) -> tuple[object, object, np.ndarray, np.
     return dev, xn, xd, xd / np.sqrt((xd ** 2).mean(-1, keepdims=True) + cfg.rms_norm_eps) * wn
 
 
-SHARED = [("35B-A3B", 3, 256), ("35B-A3B", 5, 64), ("occamy", 3, 128), ("occamy", 13, 64), ("flint", 2, 256)]
+SHARED = [("35B-A3B", 3, 256), ("35B-A3B", 5, 64), ("occamy", 3, 128), ("occamy", 13, 64), ("flint", 2, 256),
+          ("mtp8", 40, 128), ("mtp8", 40, 64)]
 
 
 @pytest.mark.parametrize(("model", "L", "T"), SHARED)
 def test_shared_gate_up(model: str, L: int, T: int) -> None:
-    """The shared expert's gate / up (``moe.gemm.shared_gate_up``: Q4_K, Occamy's Q5_K planar SiLU groups) on the
-    norm's hi panels: silu(gate) up within 2.5e-2 rms of fp64 on those panels' values (the bfp16 weights, the bf16 C tile
-    over 32 k-tiles, the bfp16 output panels: ~2.0e-2 in both formats), its largest error within 4.5e-2 of the largest
-    value (Occamy's layer 3: 4.1e-2 at that value itself)."""
+    """The shared expert's gate / up (``moe.gemm.shared_gate_up``: Q4_K, Occamy's Q5_K planar SiLU groups, the MTP
+    block's Q8_0 half groups) on the norm's hi panels: silu(gate) up within 2.5e-2 rms of fp64 on those panels' values
+    (the bfp16 weights, the bf16 C tile over 32 k-tiles, the bfp16 output panels: ~2.0e-2 in Q4_K and Q5_K, 1.5e-2 in
+    Q8_0), its largest error within 4.5e-2 of the largest value (Occamy's layer 3: 4.1e-2 at that value itself)."""
     g, img, W = _image(model)
     cfg = img.cfg
     H, F = cfg.hidden_size, cfg.shared_ffn
@@ -182,9 +191,9 @@ def test_shared_gate_up(model: str, L: int, T: int) -> None:
 @pytest.mark.parametrize(("model", "L", "T"), SHARED)
 def test_shared_down(model: str, L: int, T: int) -> None:
     """The shared expert's down (``moe.gemm.row_group_gemm``: row groups of 2, GemmQd; Q6_K / Q4_K in the 35B's layers
-    3 / 5, Occamy's Q5_K of 13 rows) on random bfp16 panels of the shared width: every column's outputs at its pitch
-    within 1.7e-2 of the exact product on the panels' values (the largest error over the largest value: ~0.9e-2 for
-    Q6_K, 1.4-1.5e-2 for Q4_K)."""
+    3 / 5, Occamy's Q5_K of 13 rows, the MTP block's Q8_0) on random bfp16 panels of the shared width: every column's
+    outputs at its pitch within 1.7e-2 of the exact product on the panels' values (the largest error over the largest
+    value: ~0.9e-2 for Q6_K, 1.0e-2 for Q8_0, 1.4-1.5e-2 for Q4_K)."""
     g, img, W = _image(model)
     cfg = img.cfg
     H, F = cfg.hidden_size, cfg.shared_ffn
@@ -213,8 +222,8 @@ def test_expert_gemms(model: str, L: int) -> None:
     random expert, rows 64 .. 191 active or not; the weights, A strips and drains pushed by the column's control stream)
     in one program: per chunk H = silu(gate) up within 3.5e-2 of fp64 on the chunk's A panels, the down within 3.4e-2
     of the exact product of the NPU's H (both halves; the 35B's Q4_K gate / up, Q6_K / Q4_K downs; Occamy's Q3_K and
-    IQ3_XXS), on the rows that move; an inactive chunk's rows 64 .. (but the column's last chunk's) untouched; columns of
-    1 .. cap chunks."""
+    IQ3_XXS; the MTP block's Q8_0, gate / up in half SiLU groups: H 3.3e-2, the largest), on the rows that move; an
+    inactive chunk's rows 64 .. (but the column's last chunk's) untouched; columns of 1 .. cap chunks."""
     from artlite.moe.expert_gemm import CHUNK, N_PARAM, ExpertGemmOperator, M
     from artlite.operators.fused import Library
     from artlite.txn import device_address

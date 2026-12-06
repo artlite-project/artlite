@@ -60,17 +60,25 @@ def gemma_gguf(quant: str = "Q4_0", size: str = "E4B") -> str:
     return os.path.join(MODELS_DIR, org, f"{name}-GGUF", f"{name}-{quant}.gguf")
 
 
-def qwen_gguf(quant: str = "Q4_K_M", size: str = "27B") -> str:
+def qwen_gguf(quant: str = "Q4_K_M", size: str = "27B", org: str = "") -> str:
     """The GGUF file of a qwen35-architecture model: Qwen3.6-27B (``size="27B"``), its MTP variant
     Qwen3.8-27B (``"3.8-27B"``), Qwen3.5-9B (``"9B"``), Qwen3.5-0.8B (``"0.8B"``: ggml-org's BF16), the language model
     of MiniCPM-V 4.7 1B (``"1B"``, openbmb's: ``minicpmv_gguf``); the MoE Qwen3.6-35B-A3B (``"35B-A3B"``, GGUF
-    architecture ``qwen35moe``)."""
+    architecture ``qwen35moe``). Default lmstudio-community's; ``org``: another organization's file of the same name
+    (ggml-org's Qwen3.6-35B-A3B Q4_K_M: its shared experts in Q8_0)."""
     if size == "1B":
         return minicpmv_gguf(quant)
     name = {"27B": "Qwen3.6-27B", "3.8-27B": "Qwen3.8-27B", "9B": "Qwen3.5-9B", "0.8B": "Qwen3.5-0.8B",
             "35B-A3B": "Qwen3.6-35B-A3B"}[size]
-    org = "ggml-org" if size == "0.8B" else "lmstudio-community"
+    org = org or ("ggml-org" if size == "0.8B" else "lmstudio-community")
     return os.path.join(MODELS_DIR, org, f"{name}-GGUF", f"{name}-{quant}.gguf")
+
+
+def qwen_mtp_gguf(quant: str = "Q8_0", size: str = "35B-A3B") -> str:
+    """ggml-org's MTP drafter file of a qwen35-architecture model (its MTP block alone, next to the model's files):
+    Qwen3.6-35B-A3B's Q8_0 (every tensor of the block's MoE in Q8_0) and Q4_0, Qwen3.6-27B's Q4_0 (``size="27B"``)."""
+    name = {"27B": "Qwen3.6-27B", "35B-A3B": "Qwen3.6-35B-A3B"}[size]
+    return os.path.join(MODELS_DIR, "ggml-org", f"{name}-GGUF", f"mtp-{name}-{quant}.gguf")
 
 
 QWEN4_REPO = "unsloth/Qwen4-35B-A3B-GGUF"

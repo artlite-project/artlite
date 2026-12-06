@@ -25,7 +25,8 @@ always: its drains carry the tokens the sequence waits for). The control stream'
 
 "gu": the halves' gate / up rows of the slab ("exp_gu": per half its SiLU groups of 8 x [8 gate | 8 up] rows in
 ``formats.gu_tiles`` tiles x 2 K chunks, ``decode.image.gate_up_rows``), passes of ``GU_ROWS`` rows (64 outputs; a
-planar format's: one SiLU group, in two halves) in the halves' order: H = silu(gate) up as bfp16 panels of the expert's
+planar format's: one SiLU group, in two halves; half a group, 64 rows, where its passes cannot hold one:
+``gemm.geometry.gu_groups``) in the halves' order: H = silu(gate) up as bfp16 panels of the expert's
 width. "down": the slab's "exp_down" (all hidden rows over a half's columns, row groups of 4), the halves as two K
 chunks one slab stride apart (A: the expert's H, 512 columns), two slots per C object (``GemmQOperator.slots``), passes
 of up to 4 tiles of at most 64 rows (21-row tiles 3: 9 passes instead of 13 of 2, 195 -> 168 us per chunk). Tile
@@ -74,7 +75,7 @@ from ml_dtypes import bfloat16
 from .. import txn
 from ..formats import KT, gu_tiles, slot
 from ..gemm.gemm_qd import D_DEPTH, DQ_ONLY, GemmQdOperator
-from ..gemm.geometry import Geometry, planar
+from ..gemm.geometry import Geometry, gu_groups, planar
 from ..npu_regs import EVENT_LOCK_STALL, EVENT_MEMORY_STALL, window_counter_writes
 from ..operators import templating
 from ..operators.base import ArgSpec
@@ -133,9 +134,12 @@ class ExpertGemmOperator(GemmQdOperator):
                 tp = kc // 256 // qt
                 rows = tp * R // 16 * 16
                 assert planar(fmt, R, kc) and rows in (32, 48, 64), (fmt, R)
+            elif gu_groups(fmt, R, kc):  # (a whole SiLU group)
+                tp, rows = gu_tiles(R), self.GU_ROWS
+            elif planar(fmt, R, kc):  # (half a group: Q8_0's 8 tiles of 8 rows)
+                tp, rows = 64 // R, 64
             else:
-                tp = gu_tiles(R) if planar(fmt, R, kc) else self.GU_ROWS // R  # (tiles per pass)
-                rows = self.GU_ROWS
+                tp, rows = self.GU_ROWS // R, self.GU_ROWS
             assert row_tiles % tp == 0, (fmt, R, row_tiles)
             ph = row_tiles // tp  # passes per half
             kw = {"fmt": fmt, "rows": R, "K": K, "N": out, "passes": eh * ph,

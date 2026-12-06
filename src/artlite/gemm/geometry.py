@@ -12,7 +12,7 @@ import dataclasses
 import operator
 from dataclasses import dataclass, replace
 
-from ..formats import FORMATS, KC, KT, slot
+from ..formats import FORMATS, KC, KT, gu_tiles, slot
 from ..operators.design import COLS, MAX_INNER_WORDS
 from .pacing import PACE_CLASSES
 
@@ -99,6 +99,14 @@ def planar(fmt: str, rows: int, kc: int) -> bool:
     k-tile's 32-byte planes, or words of word-major tiles, of the pass's rows, ``TileFormat.planes``): Q5_K, Q6_K,
     Q2_K, Q3_K, and Q4_0 / Q4_1 tiles of other than 16 rows or of 512 columns."""
     return slot(fmt).planar(fmt, rows, kc)
+
+
+def gu_groups(fmt: str, rows: int, kc: int) -> bool:
+    """A gate / up GEMM's passes hold whole SiLU groups (``formats.gu_tiles`` tiles, 64 outputs in two halves): planar
+    tiles whose format's passes may hold that many (``Slot.pass_tiles``). Else a planar pass holds half a group: 64
+    rows, 4 x [8 gate | 8 up], 32 outputs (Q8_0's 8 tiles of 8 rows), as a tile-major pass of a dense or shared gate /
+    up does (the routed experts': 128 rows, ``moe.expert_gemm``)."""
+    return planar(fmt, rows, kc) and slot(fmt).pass_tiles(fmt, rows, gu_tiles(rows))
 
 
 def tile_major(fmt: str, rows: int, kc: int) -> bool:

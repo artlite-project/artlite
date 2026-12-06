@@ -8,7 +8,8 @@ GemmQd, ``prefill.gemm``), model-independent.
   column's E / 8 logits from c ``router_pitch`` on, then the shared gate's logit (the second pass's first pair; the
   rest of that pass: the zero rows of the gate's tile and the next region's tiles, never read).
 - ``shared_gate_up``: the shared expert's gate / up rows ("sgu", ``decode.image.gate_up_rows``) on the hi panels, its
-  silu(gate) up as bfp16 panels of the shared width (tile-major passes of 64 rows, or a planar format's SiLU groups).
+  silu(gate) up as bfp16 panels of the shared width (passes of 64 rows, or a planar format's SiLU groups:
+  ``gemm.geometry.gu_groups``).
 - ``shared_down``: the shared expert's down ("sdown": row groups of G = kc / width rows per tile row,
   ``decode.image.group_rows``) on those panels: GemmQd with ``groups`` (per pass G slots over the whole A strip; BFP16
   tiles: GemmQ on the slots as tiles of kc / G, ``GemmQOperator``'s ``run``),
@@ -17,7 +18,7 @@ GemmQd, ``prefill.gemm``), model-independent.
 """
 
 from ..formats import gu_tiles
-from ..gemm.geometry import planar
+from ..gemm.geometry import gu_groups, planar
 from ..operators.design import COLS
 from ..prefill import gemm as PG
 
@@ -72,8 +73,8 @@ def shared_gate_up(image: object, region: object, T: int, *, width: int, ops: di
     assert not region.half, "an MoE layer's input of whole K chunks"
     per = width // COLS  # (outputs per column)
     pl = planar(b.fmt, b.R, region.kc)
-    # (tiles and outputs per pass: 4 x [8 gate | 8 up] rows, 32 outputs; planar: a SiLU group, 64)
-    tp, w = (gu_tiles(b.R), PASS) if pl else (PASS // b.R, PASS // 2)
+    # (tiles and outputs per pass: a whole SiLU group, 64; else 4 x [8 gate | 8 up] rows, 32: half a group of Q8_0's)
+    tp, w = (gu_tiles(b.R), PASS) if gu_groups(b.fmt, b.R, region.kc) else (PASS // b.R, PASS // 2)
     passes = b.tiles // tp
     assert passes * w == per, (passes, per)
     kw = {"fmt": b.fmt, "rows": b.R, "M": T, "K": region.K, "N": width, "tile_bytes": region.tile_bytes,
