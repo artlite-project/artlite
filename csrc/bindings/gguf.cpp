@@ -7,8 +7,10 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <vector>
 
 #include "artlite/dequant.h"
+#include "artlite/engram.h"
 #include "artlite/error.h"
 #include "artlite/file_io.h"
 #include "artlite/gguf_json.h"
@@ -76,6 +78,34 @@ void bind_gguf(nb::module_& m) {
       "bf16"_a.noconvert(), "out"_a.noconvert(),
       "bf16 rows (their bits, (rows, cols)) as Q8_0 blocks into out (rows, cols / 32 x 34): ggml's "
       "quantize_row_q8_0_ref.");
+
+  m.def(
+      "engram_rows",
+      [](Array<const int32_t> window, int ngram, int per, int32_t eos, Array<const uint64_t> mult,
+         Array<const uint32_t> offset, Array<const uint32_t> size, Array<int32_t, 2> rows) {
+        artlite::EngramHash h{ngram, per, eos, {mult.data(), mult.data() + mult.shape(0)},
+                              {offset.data(), offset.data() + offset.shape(0)}, {size.data(), size.data() + size.shape(0)}};
+        if (rows.shape(1) != size_t(h.heads()) || window.shape(0) != rows.shape(0) + size_t(ngram - 1))
+          throw artlite::Error("engram_rows: rows (n, heads) of a window of ngram - 1 + n tokens");
+        artlite::engram_rows(h, window.data(), rows.shape(0), rows.data());
+      },
+      "window"_a, "ngram"_a, "per"_a, "eos"_a, "mult"_a, "offset"_a, "size"_a, "rows"_a.noconvert(),
+      "The n-gram table rows (n, heads) of the n positions at the end of window (the ngram - 1 tokens before them first, "
+      "a negative id where the sequence has none): artlite::engram_rows (model_config.EngramConfig's hash).");
+  m.def(
+      "engram_gather",
+      [](std::string qtype, Array<const uint8_t, 2> table, Array<const int32_t> rows, nb::ndarray<nb::ndim<2>,
+         nb::c_contig, nb::device::cpu> out, unsigned threads) {
+        const bool bf16 = out.dtype() == nb::dtype<uint16_t>();
+        if (!bf16 && out.dtype() != nb::dtype<float>()) throw artlite::Error("engram_gather: out is uint16 or float32");
+        if (out.shape(0) != rows.shape(0)) throw artlite::Error("engram_gather: out's rows are not rows'");
+        nb::gil_scoped_release release;  // (a prompt's rows: the thread that gathers a chunk ahead)
+        artlite::engram_gather(qtype, table.data(), table.shape(0), table.shape(1), out.shape(1), rows.data(),
+                               rows.shape(0), out.data(), bf16, threads);
+      },
+      "qtype"_a, "table"_a.noconvert(), "rows"_a, "out"_a.noconvert(), "threads"_a = 0,
+      "Rows of a table (table: (rows, row bytes) of a GGUF type, a type of dequant_supported) decoded into out (n, cols): "
+      "uint16 out as bf16 bits rounded to nearest even, float32 out as fp32: artlite::engram_gather.");
 }
 
 }  // namespace artlite::bindings

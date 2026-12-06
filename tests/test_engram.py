@@ -1,0 +1,99 @@
+"""Qwen4's n-gram embeddings on the host (``artlite.engram``): the native hash against a transcription of llama.cpp's
+(``llm_graph_input_qwen4exp_ple::set_input``), the gather against gguf-py's and the file's row dequantization."""
+
+from pathlib import Path
+
+import gguf
+import numpy as np
+import pytest
+from gguf.quants import IQ4_NL
+
+from artlite import Error, _native
+from artlite.engram import TABLE, Engram
+from artlite.gguf_model import GGUFFile
+from artlite.model_config import EngramConfig, QwenConfig, qwen4_gguf
+
+from .model_files import require
+from .numerics import bf16_round
+from .tensors import random_tensor
+
+EOS = 7
+CFG = EngramConfig(layer=1, ngram=3, heads_per_ngram=2, dim=64, conv=4, eos=EOS, image=9,
+                   multipliers=(23703573157769, 20109073645365, 8052911324071), offsets=(0, 101, 204, 307),
+                   sizes=(101, 103, 103, 107))
+
+
+def _rows_ref(cfg: EngramConfig, window: list[int]) -> np.ndarray:
+    """llama.cpp's hash of the positions after the window's first ngram - 1 tokens, in Python's integers."""
+    k, out = cfg.ngram - 1, []
+    for p in range(k, len(window)):
+        ctx, cut = [window[p]], False
+        for s in range(1, cfg.ngram):
+            cut = cut or window[p - s] < 0 or window[p - s] == cfg.eos
+            ctx.append(cfg.eos if cut else window[p - s])
+        mixed, row = (ctx[0] * cfg.multipliers[0]) % 2**64, []
+        for g in range(2, cfg.ngram + 1):
+            mixed ^= (ctx[g - 1] * cfg.multipliers[g - 1]) % 2**64
+            row += [mixed % cfg.sizes[h] + cfg.offsets[h] for h in range((g - 2) * cfg.heads_per_ngram,
+                                                                           (g - 1) * cfg.heads_per_ngram)]
+        out.append(row)
+    return np.array(out, np.int32)
+
+
+def _engram(path: Path, qtype: str = "IQ4_NL") -> tuple[Engram, np.ndarray]:
+    """An Engram over a file holding a random table of ``qtype`` rows, and the table's values (gguf-py's)."""
+    t = random_tensor(qtype, CFG.offsets[-1] + CFG.sizes[-1], CFG.dim, 0)
+    w = gguf.GGUFWriter(str(path), "test")
+    w.add_tensor(TABLE, t.raw, raw_dtype=gguf.GGMLQuantizationType[qtype])
+    w.write_header_to_file()
+    w.write_kv_data_to_file()
+    w.write_tensors_to_file()
+    w.close()
+    return Engram(GGUFFile(str(path)), CFG), t.dequantize()
+
+
+def test_hash(tmp_path: Path) -> None:
+    """The rows of random token runs (the eos among them, image tokens) equal llama.cpp's hash; a run split anywhere
+    (``before``: the tokens ahead of it) gives the same rows as the whole, the sequence's start as eos."""
+    e, _ = _engram(tmp_path / "t.gguf")
+    rng = np.random.default_rng(0)
+    for seed in range(20):
+        tokens = rng.choice([EOS, 9, *rng.integers(0, 2**31 - 1, 8)], 40).tolist()
+        want = _rows_ref(CFG, [-1, -1, *tokens])
+        assert np.array_equal(e.rows(tokens), want), seed
+        for cut in (1, 2, 17):
+            assert np.array_equal(e.rows(tokens[cut:], before=tokens[:cut]), want[cut:]), (seed, cut)
+        assert np.array_equal(_rows_ref(CFG, [-1, -1, *tokens]), _rows_ref(CFG, [EOS, EOS, *tokens]))
+
+
+@pytest.mark.parametrize("qtype", ["IQ4_NL", "Q8_0"])
+def test_gather(tmp_path: Path, qtype: str) -> None:
+    """Gathered rows (IQ4_NL: the AVX-512 decode; Q8_0: the row dequantization) are the table's values bit for bit in
+    fp32 and those rounded to nearest even in bf16, on one thread and on several; a row outside the table refuses."""
+    e, w = _engram(tmp_path / "t.gguf", qtype)
+    if qtype == "IQ4_NL":
+        assert np.array_equal(w, IQ4_NL.dequantize_rows(np.ascontiguousarray(e.table)).reshape(w.shape))
+    rows = np.random.default_rng(1).integers(0, len(w), 3000).astype(np.int32)
+    for threads in (1, 0, 5):
+        got = e.gather(rows, f32=True, threads=threads)
+        assert np.array_equal(got.view(np.uint32), w[rows].view(np.uint32))
+        assert np.array_equal(e.gather(rows, threads=threads).astype(np.float32), bf16_round(w[rows]))
+    tokens = [3, 4, EOS, 5, 6]
+    assert np.array_equal(e.embed(tokens, f32=True), w[e.rows(tokens).reshape(-1)].reshape(len(tokens), -1))
+    bad = np.array([0, len(w)], np.int32)
+    with pytest.raises(Error):  # (the prefetch's range check, then the gather's)
+        e.gather(bad)
+    with pytest.raises(Error, match="row 414 of a table of 414"):
+        _native.engram_gather(e.qtype, e.table, bad, np.empty((2, CFG.dim), np.float32), 1)
+
+
+def test_model_table() -> None:
+    """Qwen4's table (the second of its files): its configuration's rows within it, a prompt's rows decoded as the
+    file's row dequantization."""
+    path = qwen4_gguf()
+    require(path)
+    g = GGUFFile(path)
+    e = Engram(g, QwenConfig.from_gguf(g).engram)
+    tokens = np.random.default_rng(2).integers(0, 248000, 300)
+    rows = e.rows(tokens).reshape(-1)
+    assert np.array_equal(e.embed(tokens, f32=True).reshape(-1, e.cfg.dim), g.rows(TABLE, rows))
