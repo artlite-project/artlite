@@ -315,12 +315,15 @@ S_BLEND = INK_STATE.word("S_BLEND", at=S_WORDS + 14)  # (F_BLEND) M_BLEND
 S_PARTS, S_NPART, S_PQ = INK_STATE.words("S_PARTS S_NPART S_PQ", at=60)
 # (``hc`` designs) trip counts: an hcu phase's x gamma objects to stage (hc), a combine's inject object (1) and its
 # streams' objects (hc); the X object whose payload goes out (its address: ``emit``'s source 10), the stream of the next
-# x gamma or combine object; an hcu tile's staged rows (a trip count: the helper's mix, ``htmixc``), its first row and
-# its rows | R << 8
+# x gamma or combine object; an hcu's rows complete (a trip count: the helper's mix of the last, ``htmixc``), the rows
+# collected (an hcu tile's end), the rows the helper has mixed (``htmix``)
 HC_STATE = STATE.kind("hc", exclusive_with=(ROT_STATE, INK_STATE))
 S_NHG, S_NHI, S_NHC, S_HX = HC_STATE.words("S_NHG S_NHI S_NHC S_HX", at=S_WORDS)
 S_HS, S_NHM, S_HQ = HC_STATE.words("S_HS S_NHM S_HQ", at=S_WORDS + 5)
-S_HN = HC_STATE.word("S_HN", at=S_WORDS + 14)
+S_HMD = HC_STATE.word("S_HMD", at=S_WORDS + 14)
+# (hc, a combine's: S_HQ's word) its x's and x gamma's C objects each (8 S rounded up to 8, 16, 32: the helper's, ``hcomb``;
+# ``emit``'s source 10)
+S_HN = HC_STATE.alias("S_HN", S_HQ)
 # (hc, past S_WORDS_ROT) a combine's A objects (a trip count: 1; the Engram's: one per stream); the Engram's object counter
 # (``hinjc``, ``hcombc``: which of its objects it builds a command for; -1: a combine's)
 S_NHA, S_HE = HC_STATE.words("S_NHA S_HE", at=S_WORDS_ROT)
@@ -374,11 +377,14 @@ K_BLEND = CMD.common.values("K_BLEND", of="kind", start=18)[0]
 K_QGU = CMD.common.values("K_QGU", of="kind", start=19)[0]
 C_BLEND = CMD.common.word("C_BLEND")
 C_NG = CMD.common.word("C_NG")  # (``qtails``, K_SSTRIP) the phase's 128-k groups (its last range: what is left of them)
-# (``hc``) K_SSTRIP: C_HC 1, an hcu phase's states (their sum through silu, ``hcu``); K_HINJ, a combine's inject object
-# (word 0 its payload, 1 the main core's inv: ``hinj``); K_HXG, an hcu's x gamma object (word 0 its payload, 1 its
-# stream: ``hxg``); K_HTMIX, an hcu tile's staged rows (word 0 the main core's workspace: ``htmix``); K_HCOMB, a combine's
-# stream (words 0 .. 3 its payload, the A object, the workspace, the stream: ``hcomb``)
+# (``hc``) K_SSTRIP: C_HC an hcu phase's states (their sum through silu, ``hcu``): the step's slots (0: another phase's);
+# K_HINJ, a combine's inject object (word 0 its payload, 1 the main core's inv: ``hinj``); K_HXG, an hcu's x gamma object
+# (word 0 its payload, 1 its stream: copied for ``htmix``); K_HTMIX, an hcu's last rows (word 0 the main
+# core's workspace: ``htmix``); K_HCOMB, a combine's stream (words 0 .. 3 its payload, the A object, the workspace, the
+# stream: ``hcomb``); K_TILE: C_HM the main core's workspace (an hcu's: the rows collected before it, which the helper
+# keeps in C_HC and mixes after its answer, ``hpost``; C_PA's word: hc and ink designs exclude each other)
 C_HC = CMD.common.word("C_HC")
+C_HM = CMD.common.alias("C_HM", C_PA)
 K_HINJ, K_HXG, K_HTMIX, K_HCOMB = CMD.common.values("K_HINJ K_HXG K_HTMIX K_HCOMB", of="kind", start=20)
 # (``hc``, the Engram) K_HENGH, a stream's history (words 0 .. 3 the payload, the A object, the workspace, the stream:
 # ``hengh``; on the combine's page); K_HENGW, its partial sums (word 0 the payload, 1 the workspace: the gates,

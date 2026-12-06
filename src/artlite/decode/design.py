@@ -954,6 +954,7 @@ class DecodeOverlayOperator(ArtcOperator):
         ist_ty = np.ndarray[((INK_STATES + 2 * INK_BANKS + 3) * SLOTS * self.h8,), f32]
         k_htask = Kernel(f"{p}_htask", "kernel.o", [cmd_ty, r_ty, hs_ty, sq_ty, xp_ty, *[hacc_ty] * s16, *[hres_ty, oh_ty] * s8,
                                                     *[ist_ty] * self.ink, *[hst_ty] * bool(self.help_flag)])
+        k_hpost = [Kernel(f"{p}_hpost", "kernel.o", [cmd_ty, xp_ty])] if self.hc else []
         k_psums = Kernel(f"{p}_psums", "kernel.o", [x_ty, ws_ty]) if self.post else None
         k_ccoef = [Kernel(f"{p}_ccoef", "kernel.o", [x_ty, ws_ty, cmd_ty])] if self.states else []
         k_ink = [Kernel(f"{p}_cinkh", "kernel.o", [x_ty, ws_ty]), Kernel(f"{p}_cink", "kernel.o", [a_ty, x_ty, ws_ty, cmd_ty]),
@@ -1081,6 +1082,13 @@ class DecodeOverlayOperator(ArtcOperator):
                         command(lambda c, x=x: psq(x, ws, c))
                         answer()
                         x_f.release(1)
+                if hxgc is not None:  # (hc: an hcu's x gamma objects, staged on the helper for its mix, before its states:
+                    # the host fills them before the down's sync)
+                    for _ in range_(ws[i_st + S_NHG]):
+                        x = x_f.acquire(1)
+                        command(lambda c, x=x: hxgc(x, ws, c))
+                        answer()
+                        x_f.release(1)
                 if nbegin is not None:
                     for _ in range_(ws[i_st + S_NNO]):  # the input under its norm-weight objects (the helper's work)
                         a = a_f.acquire(1)
@@ -1094,12 +1102,6 @@ class DecodeOverlayOperator(ArtcOperator):
                     x = x_f.acquire(1)
                     strips(lambda c, x=x: strip(x, ws, c))
                     x_f.release(1)
-                if hxgc is not None:
-                    for _ in range_(ws[i_st + S_NHG]):  # (hc: an hcu's x gamma objects, staged on the helper for its mix)
-                        x = x_f.acquire(1)
-                        command(lambda c, x=x: hxgc(x, ws, c))
-                        answer()
-                        x_f.release(1)
                 def inputs() -> None:  # the sum panels, the 1 / rms
                     for _ in range_(ws[i_st + S_NIN]):
                         c = cmd_f.acquire(1)
@@ -1146,7 +1148,7 @@ class DecodeOverlayOperator(ArtcOperator):
                         collect(r, ws, *ea, *wins)
                         res_f.release(1)
                         a_f.release(1)
-                        if htmixc is not None:  # (hc: an hcu tile's rows staged: the helper's mix)
+                        if htmixc is not None:  # (hc: an hcu stream's rows complete: the helper's mix)
                             for _ in range_(ws[i_st + S_NHM]):
                                 command(lambda c: htmixc(ws, c))
                                 answer()
@@ -1262,6 +1264,7 @@ class DecodeOverlayOperator(ArtcOperator):
                         r_f.release(1)
 
         def helper_fn(cmd_f, res_f, htask, hs, sq, xp, *rest):
+            hpost, rest = (rest[0], rest[1:]) if self.hc else (None, rest)  # (hc: an hcu tile's mix after its answer)
             ha = rest[:1] if s16 else ()  # (16 slots: the accumulators of its partial rows)
             rest = rest[len(ha):]
             eh = rest[:2] if s8 else ()  # (8 slots: hres, the one-hot panels; else the pager's state words, the grid
@@ -1273,6 +1276,8 @@ class DecodeOverlayOperator(ArtcOperator):
                 r = res_f.acquire(1)
                 htask(c, r, hs, sq, xp, *ha, *eh, *ih, *hp[:1])
                 res_f.release(1)
+                if hpost is not None:
+                    hpost(c, xp)
                 cmd_f.release(1)
                 if hp:
                     hst, hk, hb = hp
@@ -1356,7 +1361,8 @@ class DecodeOverlayOperator(ArtcOperator):
                              hk, hb]
             # (ink: the column's states in the helper's south neighbour, idle in these designs)
             ist = [Buffer(ist_ty, name=f"{P}_ist{c}", tile=Tile(c, self.HS8_ROW))] if self.ink else []
-            workers.append(Worker(helper_fn, [cmds[c].cons(), ress[c].prod(), k_htask, hs, sq, xp, *wins[2:], *hres, *oh, *ist,
+            workers.append(Worker(helper_fn, [cmds[c].cons(), ress[c].prod(), k_htask, hs, sq, xp, *k_hpost, *wins[2:], *hres,
+                                              *oh, *ist,
                                               *help_args,
                                               *pg_help.get(c, []), *grids.get((c, 1), [])],
                                   tile=Tile(c, hr),

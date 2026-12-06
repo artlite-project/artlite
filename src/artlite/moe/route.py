@@ -201,9 +201,9 @@ def render(p: str, consts: dict[str, object], *, experts: int, top: int, cols: i
     sigmoid gate of S_SG into wsc; units: an expert's units (Inkling's: its h in parts of unequal sizes,
     ``route_units``) instead of halves: the route object's payload adds per expert its key's bias and its scales, and
     the units' table (``{p}_rp``), the K chosen by sigmoid(l) + bias, weighted sigmoid(l) / (sum + 1e-20) times
-    dscale; the items units u0 .. u1 of an expert, the expert object's M_IGS the items' gscale); shared_exp: e^x through
-    kmath's out-of-line fp32 exp2, which the core holds resident for its sigmoid (``kmath.sigmoid``: an hc design's
-    helper), instead of a copy inlined into the routing's page."""
+    dscale; the items units u0 .. u1 of an expert, the expert object's M_IGS the items' gscale); shared_exp: e^x and
+    sigmoid(x) through kmath's out-of-line fp32 functions of 32 lanes, which the core holds resident
+    (``kmath.sigmoid(32)`` and its exp2: an hc design's helper), instead of the routing page's own."""
     assert gating in ("softmax", "sigmoid"), gating
     assert not units or (gating == "sigmoid" and 4 * (7 * experts + 4 * units) <= 4096), (units, gating)
     assert experts % 32 == 0 and experts <= 256 and top <= 8 and cols == 8
