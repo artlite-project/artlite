@@ -54,7 +54,7 @@ void iq4_nl_row(const uint8_t* row, size_t cols, void* out) {
     const uint8_t* p = row + b * IQ4_NL_BYTES;
     uint16_t dh;
     std::memcpy(&dh, p, 2);
-    const __m512 d = _mm512_set1_ps(_cvtsh_ss(dh));
+    const __m512 d = _mm512_set1_ps(_mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128(dh))));  // (_cvtsh_ss: not in MSVC)
     const __m128i q = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + 2));
     const __m128i v0 = _mm_shuffle_epi8(table, _mm_and_si128(q, low));
     const __m128i v1 = _mm_shuffle_epi8(table, _mm_and_si128(_mm_srli_epi16(q, 4), low));
