@@ -135,14 +135,14 @@ def gemm_op(kw: dict[str, object], T: int, which: str, ops: dict[tuple, GemmQOpe
     return op
 
 
-def gemm_qd_op(kw: dict[str, object], *, mac_rows: int, m: int, ops: dict[tuple, GemmQOperator] | None = None
-               ) -> GemmQdOperator:
+def gemm_qd_op(kw: dict[str, object], *, mac_rows: int, m: int, ops: dict[tuple, GemmQOperator] | None = None,
+               pingpong: bool | None = None) -> GemmQdOperator:
     """The GemmQd of the operator keywords ``kw`` on ``mac_rows`` MAC rows of ``m`` tokens (one object per distinct GEMM,
-    as ``gemm_op``)."""
-    key = (GemmSpec(**kw), mac_rows, m)
+    as ``gemm_op``); ``pingpong``: GemmQdOperator's."""
+    key = (GemmSpec(**kw), mac_rows, m, pingpong)
     if ops is not None and key in ops:
         return ops[key]
-    op = GemmQdOperator(mac_rows=mac_rows, m=m, **kw)
+    op = GemmQdOperator(mac_rows=mac_rows, m=m, **kw, **({} if pingpong is None else {"pingpong": pingpong}))
     if ops is not None:
         ops[key] = op
     return op

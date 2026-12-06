@@ -87,8 +87,12 @@ def shared_gate_up(image: object, region: object, T: int, *, width: int, ops: di
         kw["tiles"] = tp
     if whole:
         kw.update(mc_param=CHUNK_PARAM, mc_unit=CHUNK_UNIT)
-    if pl and whole:  # (token chunks of CHUNK_UNIT: 2 MAC rows of 64, as ``row_group_gemm``)
-        op = PG.gemm_qd_op(kw, mac_rows=2, m=64, ops=ops)
+    if pl and whole:  # token chunks of CHUNK_UNIT: 2 MAC rows of 128 (one C tile, no pingpong) where they fit L1, the
+        # weights streamed once per chunk (Q8_0's half groups: 0.36 instead of 0.48 ms at T 1024), else of 64
+        try:
+            op = PG.gemm_qd_op(kw, mac_rows=2, m=CHUNK_UNIT // 2, ops=ops, pingpong=False)
+        except L1Error:
+            op = PG.gemm_qd_op(kw, mac_rows=2, m=64, ops=ops)
     else:
         op = PG.gemm_op(kw, T, "gu", ops)
     return PG.Gemm(op, region.offset - op.hdr_skip)
