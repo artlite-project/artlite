@@ -80,7 +80,10 @@ Related: aie2p-coding section 8 (BD fields, walks and limits), aie-kernel-perf-o
     size with three weight tasks);
   - with many tasks per column, issue them in rounds over the columns, with each round's drains before the next
     round's fills (issuing all fills first hung: a fill waited for objects that the core could take only after its
-    drains).
+    drains). Where nothing deadlocks, the order still sets the speed: a column's fifth drain waits for room in its
+    queue while the columns after it have nothing queued yet, and their cores stall on full output FIFOs, so the
+    columns run one after another (a decode attention's projection with a key drain per slot after its four others:
+    378 -> 1149 us a layer at 2 slots, back to 378 with the extra drains in a round of their own).
 - **Fences**: the channels' queues run independently, so a fill issued after a drain can read DDR before the drain has
   written it. An op that reads what an earlier op of the same dispatch wrote waits for those drains (`Sequence.sync()`,
   `DitSeq.fence`, `vision.seq`'s `barrier` for data from other columns or DDR); queue its weight fills before the wait
