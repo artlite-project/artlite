@@ -1659,6 +1659,7 @@ static __attribute__((noinline)) void {{ p }}_qkn2(bfloat16 *__restrict a, bfloa
   const float inv_n = __builtin_bit_cast(float, ws->w[{{ C_INVN }}]), eps = __builtin_bit_cast(float, ws->w[{{ C_EPS }}]);
   for (int rb = 0; rb < nrb; rb++) {
     aie::accum<accfloat, 64> a2 = aie::zeros<accfloat, 64>();
+    AIE_PREPARE_FOR_POSTPIPELINING  // (II 7, its alu bound; pre-RA: 8-9)
     for (int cb = 0; cb < 20; cb++) {
       const aie::vector<bfloat16, 64> v = aie::load_v<64>((cb < 10 ? a : b) + 640 * rb + 64 * (cb % 10));
       a2 = aie::mac(a2, v, v);

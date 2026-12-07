@@ -1,8 +1,8 @@
 """kernel_lib.h's lane helpers on the NPU: vectors from 128-bit pieces (``al::gather`` / ``al::concat``: vshuffles) and
 from 256-bit ones (aie::concat), bit for bit against numpy (data movement only); the row helpers (``al::max8``,
-``al::sum8``, ``al::rows4``, ``al::rows4_inv``, ``al::bcast8``, ``al::group8``, ``al::max16``) and ``al::fmax``: maxima and
-broadcasts bit for bit, sums as ``kmath_sim``'s adder along the helper's additions, inverses within the scalar inv's
-ULP."""
+``al::sum8``, ``al::rows4``, ``al::rows4_inv``, ``al::bcast8``, ``al::expand8``, ``al::expand16_bc``, ``al::expand16_t8``,
+``al::group8``, ``al::max16``) and ``al::fmax``: maxima and broadcasts bit for bit, sums as ``kmath_sim``'s adder along
+the helper's additions, inverses within the scalar inv's ULP."""
 
 from collections.abc import Callable
 
@@ -87,6 +87,12 @@ def _sum8(x: np.ndarray) -> np.ndarray:
     return kmath_sim.add(kmath_sim.add(p[0], p[1]), kmath_sim.add(p[2], p[3]))
 
 
+def _pair(helper: str) -> str:
+    """The expression of a helper's two 64-lane outputs of 16 values at x, concatenated."""
+    return (f"[&] {{ aie::vector<bfloat16, 64> a, b; al::{helper}(aie::load_v<16>(x), a, b); "
+            "return aie::concat(a, b); }()")
+
+
 ROW_CASES: dict[str, tuple[str, str, int, int, Callable[[np.ndarray], np.ndarray]]] = {
     # id: element type, expression of x, lanes in, lanes out, numpy result per block (blocks, lanes in) -> (blocks, out)
     "max8-bf16": ("bfloat16", "al::max8(aie::load_v<32>(x))", 32, 32, lambda x: np.repeat(_rows(x, 8).max(2), 8, 1)),
@@ -101,6 +107,10 @@ ROW_CASES: dict[str, tuple[str, str, int, int, Callable[[np.ndarray], np.ndarray
     "rows4": ("float", "al::rows4(aie::load_v<16>(x))", 16, 32, lambda x: np.repeat(x[:, :4], 8, 1)),
     "rows4-1": ("float", "al::rows4<1>(aie::load_v<16>(x))", 16, 32, lambda x: np.repeat(x[:, 4:8], 8, 1)),
     "bcast8": ("float", "al::bcast8(aie::load_v<8>(x))", 8, 64, lambda x: np.repeat(x, 8, 1)),
+    "expand8": ("bfloat16", "al::expand8(aie::load_v<8>(x))", 8, 64, lambda x: np.repeat(x, 8, 1)),
+    "expand8_of-3": ("bfloat16", "al::expand8_of(aie::load_v<32>(x), 3)", 32, 64, lambda x: np.repeat(x[:, 24:], 8, 1)),
+    "expand16_bc": ("bfloat16", _pair("expand16_bc"), 16, 128, lambda x: np.repeat(x, 8, 1)),
+    "expand16_t8": ("bfloat16", _pair("expand16_t8"), 16, 128, lambda x: np.repeat(x, 8, 1)),
     "sum8": ("float", "al::sum8(aie::load_v<32>(x))", 32, 16, _sum8),
     "group8-sum": ("float", "al::group8<false>(aie::load_v<64>(x))", 64, 8, _sum8),
     "rows4_inv": ("float", "al::rows4_inv(al::sum8(aie::load_v<32>(x)))", 32, 32, lambda x: np.repeat(1 / _sum8(x), 8, 1)),

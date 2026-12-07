@@ -19,7 +19,7 @@ truth is the compiler's model in `llvm/lib/Target/AIE/aie2p/` of the llvm-aie (P
 | load B (`vldb`) | vector loads, `vldb.pop/fill`, `vldb.*.unpack`, and register `vunpack` | `vunpack` (int4 -> int8 in registers) competes with slot-B loads |
 | store (`vst`, `st`) | `vst`, `vst.conv` (SRS store), `vst.push/flush` (output FIFO), SRS into a register (`vconv.bf16.fp32`, `vconv.bfp16ebs8.fp32`) | ONE store per cycle: a 1024-bit accumulator needs 2 stores (cml/cmh); a bfp16 block push is a `vst.push.576.conv` plus a `vst.flush.512.conv`, and consecutive pushes chain (RecMII ~3 per panel) |
 | vector (`vmac`, `vmul`, `vadd`, ...) | MAC/MUL/elementwise, accumulator add/sub (`vadd.f`, `vsub.f`) | one MMUL-class op per cycle |
-| mv (move) | `vconv.fp32.bf16` (x -> cm), `vextract`, `vextbcst`, `vband`/`vbor`, `vsel`, compares and min/max (`vlt`, `vmax_lt`, `vmin_ge`, `vabs_gtz`), the LUTs `vtanh`/`vexp2` (16 lanes each), `mov eh/el`, register copies | a single slot; often the hidden bottleneck of shuffle/dequant loops and of LUT activations (a 32-lane SiLU needs 2 `vtanh` + 2 `vexp2` + compare + select + UPS) |
+| mv (move) | `vconv.fp32.bf16` (x -> cm), `vextract`, `vextbcst`, `vextbcstshfl`, `vband`/`vbor`, `vsel`, compares and min/max (`vlt`, `vmax_lt`, `vmin_ge`, `vabs_gtz`), the LUTs `vtanh`/`vexp2` (16 lanes each), `mov eh/el`, register copies | a single slot; often the hidden bottleneck of shuffle/dequant loops and of LUT activations (a 32-lane SiLU needs 2 `vtanh` + 2 `vexp2` + compare + select + UPS) |
 | scalar ALU (`add`, `lshl`, `mul`) | pointer and counter math | scalar `mov` and `vups` are mv-slot ops, `movs` (pointer copies) is a store-slot op, and `padda` / `paddb` / `padds` go on the load A / load B / store slots (per llvm-aie's TableGen, which `artlite.variant_search` counts by) |
 
 Count ops per iteration per slot from the loop body in the `.s` file (everything between the loop label and
@@ -44,7 +44,7 @@ report (`res bound` line) count port uses per loop body (tables: `artlite/aie2p_
 
 | port | ops (per instruction: 1) |
 |---|---|
-| `rm` L_RM_PORT | `vshuffle`, `vsel`, `vbcst`, `vinsert`, `vshift`, `vpush.*`, `vaddsub`, `add.nc`, `mov.d*`, and every `vst.push.*` / `vst.flush.*` (a bfp16 panel push counts 2) |
+| `rm` L_RM_PORT | `vshuffle`, `vextbcstshfl`, `vsel`, `vbcst`, `vinsert`, `vshift`, `vpush.*`, `vaddsub`, `add.nc`, `mov.d*`, and every `vst.push.*` / `vst.flush.*` (a bfp16 panel push counts 2) |
 | `wm` L_WM_PORT | `vextract`, compares (`vlt`, `vge`, `veqz`), `vmax_lt` / `vmin_ge`, `vabs_gtz`, `movxm`, the pushes / flushes |
 | `qwa` QEY_WA_L0_PORT | SRS (`vconv.bf16.fp32`, `vsrs`, `vconv.bfp16ebs8.fp32`), `vfloor`, `vpack`, and slot A's `vlda.pop.*`, `vlda.128`, `lda` |
 | `qwb` QEY_WB_L0_PORT | slot B's loads and pops, `vunpack`, the gathers `vldb.4x*` |

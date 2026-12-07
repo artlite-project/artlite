@@ -31,7 +31,11 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::
     // w = d (q - 8) = (128 + q) d - 136 d, exact in fp32
     const aie::vector<bfloat16, 64> k136 = aie::broadcast<bfloat16, 64>(-136.0f);
 {% endif %}
-    // (L_RM_PORT-bound: shuffles + the stream's pushes / flushes, II 40 per 8 panels; post-RA only: 41)
+{% if fmt in ("Q4_1", "Q4_1_64", "Q4_K", "P4_128") %}
+    // (L_RM_PORT-bound: shuffles + the stream's pushes / flushes, II 40 per 8 panels post-RA; pre-RA: 42 and spills;
+    // Q4_0's loop is shorter pre-RA)
+    AIE_PREPARE_FOR_POSTPIPELINING
+{% endif %}
     for (int it = 0; it < {{ 2 * tq }}; it++) {  // (tile, group) = (it / 2, 2 kt + it % 2)
         aie::vector<bfloat16, 64> D0, D1;
         al::expand16_bc(aie::load_v<16>(hd), D0, D1);

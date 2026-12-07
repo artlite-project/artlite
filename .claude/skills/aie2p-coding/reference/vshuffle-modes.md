@@ -67,6 +67,13 @@ few of them (`T32_1x16_flip`, `T16_1x2_flip`, `T8_1x4_flip` in `reverse.hpp`).
 
 - Rows of 8 (`kernel_lib.h` `max8`, `sum8`, `rows4`, `bcast8`): 29 / 32-33 put row r, column c in lane 4 c + r; 28 /
   30-31 are their inverses, and with 4 values repeated (`broadcast_elem_128`) they broadcast each to 8 lanes; 52-53
-  (`T16_8x8`) do the same for 16-bit rows of 8 (`al::expand8_of`).
+  (`T16_8x8`) do the same for 16-bit rows of 8 (`al::expand8_t8_of`).
+- `vextbcstshfl.N dst, x, rIdx, r29` repeats element `rIdx` of `N` bits and shuffles it in one mv op (one `L_RM_PORT`
+  use): llvm-aie selects it for `shuffle(broadcast_elem_128(x, i), mode)` and, for 64 bits, only for
+  `shuffle((v16int32)broadcast_to_v32bfloat16(extract_v4bfloat16(x, i)), mode)` (`al::bcst64_shfl`). Its second
+  shuffle input is zeros (measured: `T16_8x8_lo` of a repeated 128-bit element returns 4 of the 8 copies, the rest 0),
+  so only one-input modes are useful: a 64-bit piece (4 bf16) through 28 gives each value in 8 lanes (`al::expand8_of`:
+  2 ops per 64 lanes). Its destination is an x register: a result wanted in an accumulator compiles to `vextract` +
+  `vbcst` + `vshuffle` instead.
 - Only 38 (a pair swap) and 40 / 41 (lane 0 fixed) keep every 16-bit lane in its 8-lane group, and every
   `shift_bytes` rotation crosses groups: no single op moves each lane of a row of 8 to another pair.

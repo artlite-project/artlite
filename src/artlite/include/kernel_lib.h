@@ -561,45 +561,61 @@ template <int K, int E, typename T>
 // Lane shuffles
 // ---------------------------------------------------------------------------------------------
 
-// 16 bf16 (rows 0..15 of one group) -> the two 64-lane scale vectors of rows 0..7 and 8..15, lane
-// 8 i + j = s_i (7 shuffles; upper input lanes unused). expand16_bc schedules better in the dequant loops (Q4_0 / Q4_1 /
-// Q5_K: 5-13% per call); in Q4_K's header pass the two are mixed (+7% / -2%).
-[[clang::always_inline]] inline void expand16(aie::vector<bfloat16, 16> s16, aie::vector<bfloat16, 64> &D0,
-                                              aie::vector<bfloat16, 64> &D1)
+// the 64-bit piece i of x (i < 8) repeated 8 times, permuted by the one-input shuffle mode: one vextbcstshfl.64 (mv
+// slot, one L_RM_PORT use, the mode in r29), which llvm-aie selects only for a bf16 64-bit broadcast shuffled with an
+// undefined second input. The instruction's second shuffle input is zeros: a two-input mode (T16_8x8_lo / hi) loses
+// the lanes it takes from there. Its destination is an x register: a result wanted in an accumulator becomes vextract +
+// vbcst + vshuffle (the fp32 row helpers' shuffles write bm registers: spread4 stays).
+[[clang::always_inline]] inline v16int32 bcst64_shfl(v16int32 x, int i, unsigned mode)
 {
-    aie::vector<bfloat16, 32> v = s16.template grow<32>();
-    auto [a, a1] = aie::interleave_zip(v, v, 1);  // a: s0 s0 s1 s1 .. s15 s15
-    auto [b0, b1] = aie::interleave_zip(a, a, 1);  // b0: rows 0..7 x4, b1: rows 8..15 x4
-    auto [c0, c1] = aie::interleave_zip(b0, b0, 1);
-    auto [d0, d1] = aie::interleave_zip(b1, b1, 1);
-    D0 = aie::concat(c0, c1);
-    D1 = aie::concat(d0, d1);
+    return shuffle((v16int32)broadcast_to_v32bfloat16(extract_v4bfloat16((v32bfloat16)x, i)), mode);
 }
 
-// lanes 8 e .. 8 e + 7 of v (e < 4) -> 64 lanes, each repeated 8 times (lane 8 i + j = v[8 e + i]): the 128-bit
-// element broadcast 4 times (vextbcst: no L_RM_PORT) and two 8x8 transposes, 2 shuffles instead of the zips' 3 - 4
-// (loops bound by L_RM_PORT, shuffles and a bfp16 stream's pushes / flushes: GemmQ's dequant II 46 -> 40 per 8 panels).
+// lanes 8 e .. 8 e + 7 of v (e < 4) -> 64 lanes, each repeated 8 times (lane 8 i + j = v[8 e + i]): per 4 lanes their
+// 64-bit piece repeated and T16_8x4 (lane 8 k + i = lane 4 i + k), 2 mv ops (expand8_t8_of: 3; zips: 3 - 4 shuffles,
+// which cost loops bound by L_RM_PORT, shuffles and a bfp16 stream's pushes / flushes: GemmQ's dequant II 46 -> 40 per
+// 8 panels without them). Every op reads v: where v is loaded each iteration of a loop bound by its registers' reuse
+// (the Q6_K and IQ4_NL / NVFP4 GemmQd dequants: II 30 -> 36, 21 -> 23), expand8_t8_of.
 [[clang::always_inline]] inline aie::vector<bfloat16, 64> expand8_of(aie::vector<bfloat16, 32> v, int e)
+{
+    using V = aie::vector<bfloat16, 32>;
+    const v16int32 x = (v16int32)(v32bfloat16)v;
+    return aie::concat(V((v32bfloat16)bcst64_shfl(x, 2 * e, T16_8x4)), V((v32bfloat16)bcst64_shfl(x, 2 * e + 1, T16_8x4)));
+}
+
+// expand8_of by the 128-bit element repeated 4 times (vextbcst.128: no L_RM_PORT) and two 8x8 transposes: 3 mv ops, v
+// read once
+[[clang::always_inline]] inline aie::vector<bfloat16, 64> expand8_t8_of(aie::vector<bfloat16, 32> v, int e)
 {
     const v32bfloat16 b = (v32bfloat16)broadcast_elem_128((v16int32)(v32bfloat16)v, e);
     return aie::concat(aie::vector<bfloat16, 32>(shuffle(b, b, T16_8x8_lo)),
                        aie::vector<bfloat16, 32>(shuffle(b, b, T16_8x8_hi)));
 }
 
-// 8 bf16 -> 64 lanes, each repeated 8 times (lane 8 i + j = s_i): expand8_of's 2 shuffles (three zips cost 20-60 more
-// cycles per call in gdn's and Q2_K's loops)
+// 8 bf16 -> 64 lanes, each repeated 8 times (lane 8 i + j = s_i): expand8_of (three zips cost 20-60 more cycles per
+// call in gdn's and Q2_K's loops)
 [[clang::always_inline]] inline aie::vector<bfloat16, 64> expand8(aie::vector<bfloat16, 8> s8)
 {
     return expand8_of(s8.template grow<32>(), 0);
 }
 
-// expand16 by expand8_of (4 shuffles)
+// 16 bf16 (rows 0..15 of one group) -> the two 64-lane scale vectors of rows 0..7 and 8..15, lane 8 i + j = s_i, by
+// expand8_of: 4 mv ops (zips: 7 shuffles, Q4_K's header expansion 2.5% slower)
 [[clang::always_inline]] inline void expand16_bc(aie::vector<bfloat16, 16> s16, aie::vector<bfloat16, 64> &D0,
                                                  aie::vector<bfloat16, 64> &D1)
 {
     const aie::vector<bfloat16, 32> v = s16.template grow<32>();
     D0 = expand8_of(v, 0);
     D1 = expand8_of(v, 1);
+}
+
+// expand16_bc by expand8_t8_of (6 mv ops, s16 read twice)
+[[clang::always_inline]] inline void expand16_t8(aie::vector<bfloat16, 16> s16, aie::vector<bfloat16, 64> &D0,
+                                                 aie::vector<bfloat16, 64> &D1)
+{
+    const aie::vector<bfloat16, 32> v = s16.template grow<32>();
+    D0 = expand8_t8_of(v, 0);
+    D1 = expand8_t8_of(v, 1);
 }
 
 // integer codes zipped with exponent bytes c -> bf16 (0x43: 128 + q, exact)

@@ -118,7 +118,8 @@ These lessons come from a quantized GEMV on bf16 MACs; the zips, shifts and slot
 
 - A scale per row and 16-k sub-block repeats over that row's 8 lanes of a panel. Three zips cost ~5 mv ops per 64
   lanes; one `broadcast_elem_128` (`vextbcst`: the 8 values repeated 4 times) plus two `shuffle(b, b, T16_8x8_lo / hi)`
-  (`al::expand8`) cost 3. This took Q2_K's dequant from II 44 to 29 per 4 panels.
+  (`al::expand8_t8_of`) cost 3, which took Q2_K's dequant from II 44 to 29 per 4 panels; two `vextbcstshfl.64`
+  (`al::expand8`, R7) cost 2.
 - Keep the scales in the order the MMUL produced them (lanes `[s][r]`) and load each 8-value chunk where it is needed
   (the load slots are idle). Interleaving them into `[sub-block][rows]` raised the header pass from 448 to 841 cycles
   per super-block.
@@ -136,10 +137,15 @@ These lessons come from a quantized GEMV on bf16 MACs; the zips, shifts and slot
 `vshuffle` (as well as `vsel`, `vbcst`, `vinsert` and `vshift`) shares `L_RM_PORT` with a bfp16 stream's pushes and
 flushes (2 per panel). A dequant writing 8 panels per iteration with 30 shuffles ran at II 46 while its mv slot count
 was only 30 (variant_search's `port` column, aie-kernel-loops `machine-model.md` "Shared ports"). The pushes are fixed, so cut shuffles:
-- **Expand with a broadcast and two 8x8 transposes** (`al::expand8_of`, `al::expand16_bc`): `vextbcst.128` is not on
-  the port, so this costs 2 shuffles per 64 lanes instead of 3-4 for the zips. GemmQ's tile-major dequant went from II
-  46 to 40, bit-exact, and the GemmQd dequants gained 5-20% per call (Q4_0 / Q4_1, Q5_K, Q6_K). In Q4_K's header pass
-  the two approaches give mixed results, so measure.
+- **Expand with broadcasts** rather than zips (3-4 shuffles per 64 lanes): `al::expand8_of` / `al::expand16_bc` (a
+  64-bit piece repeated and `T16_8x4` in one `vextbcstshfl.64`: 2 mv ops, 2 port uses per 64 lanes) or
+  `al::expand8_t8_of` / `al::expand16_t8` (`vextbcst.128`, off the port, and two 8x8 transposes: 3 mv ops, 2 port
+  uses). The transposes took GemmQ's tile-major dequant from II 46 to 40, bit-exact, and the GemmQd dequants 5-20% per
+  call (Q4_0 / Q4_1, Q5_K, Q6_K); the fused form then took GemmQd's Q8_0 scale pass 27-29%, Q5_K's scale expansion
+  11-13% and IQ3_S's 12% further. Every fused op reads the source register: where the source is reloaded each
+  iteration of a loop bound by register reuse, the t8 form keeps the shorter II (GemmQd's Q6_K and IQ4_NL / NVFP4
+  dequants: 30 and 21 against 36 and 23; Q4_0's of 4 iterations: 36 against 38). The fused op writes x registers
+  only, so the fp32 row helpers, whose shuffles write accumulators (`spread4`), keep the transposes.
 - **Repeat a 128-bit vector with `grow_replicate<N>()`** (one `vextbcst.128`) rather than `aie::concat(v, v, ...)`,
   which concatenates 128-bit pieces with one `vshift` each, in sequence. Repeating the K2 / K3 scales to 64 lanes this
   way (`formats/k23.py` `_d64`) took the GemmQd super-block header loop from II 22 to 18 (at the prefill level this

@@ -261,7 +261,8 @@ void {{ p }}_dq(const uint8_t *__restrict b, const {{ p }}_gw *__restrict ws, al
     for (int it = 0; it < {{ n_mac // 8 }}; it++) {  // (16-row block, word ii) = (it / 2, it % 2)
         const int nb = it >> 1, ii = it & 1;
         aie::vector<bfloat16, 64> D0, D1;
-        al::expand16_bc(aie::load_v<16>(pa + 2 * ii * {{ n }} + 16 * nb), D0, D1);
+        // (4 iterations of Q4_0: expand16_t8, II 36; expand16_bc's loop: 38, full unrolling 3 cycles less but +336 B)
+        al::{{ "expand16_t8" if n_mac == 32 and parts == 1 else "expand16_bc" }}(aie::load_v<16>(pa + 2 * ii * {{ n }} + 16 * nb), D0, D1);
 {% if parts == 2 %}
         aie::vector<bfloat16, 64> M0, M1;
         al::expand16_bc(aie::load_v<16>(pa + (2 * ii + 1) * {{ n }} + 16 * nb), M0, M1);
