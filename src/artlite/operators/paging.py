@@ -77,6 +77,10 @@ class PagingError(RuntimeError):
     pass
 
 
+class _Overflow(PagingError):
+    """A page's code past program memory."""
+
+
 def symbols(names: list[str], name: str) -> list[str]:
     """The linked names of kernel name ``name`` (a placeholder name, ``{p}_<local>``: ``kernel_source`` links it as
     ``<p without the mark>_<local>_<hash>``, in a mangled name or alone; a template's instances: several)."""
@@ -372,16 +376,18 @@ def _same_kernels(ref: ObjectFile, other: ObjectFile, end: int, where: str) -> N
 
 def link(work_dir: str, *, pages: dict[str, tuple[str, ...]], pager: str, calls: dict[str, tuple[str, ...]],
          roots: tuple[str, ...], stack: int, cores: list[tuple[int, int]], state: int, wake: int,
-         stream_id: int = LOOP_ID) -> Pager:
+         stream_id: int = LOOP_ID, optional: tuple[str, ...] = ()) -> Pager:
     """The pages of the cores ``cores`` (their resident code alike: checked) of a compiled design in ``work_dir``:
     ``pages`` maps a page's name to its entries (the state's entry words in order); ``pager``: the pager function
     (``pg_self`` / ``pg_request``), ``calls``: per resident function the entries it calls (through the state words),
-    ``roots``: the core's kernels (their stack, ``stack`` bytes). Names are kernel names (``{p}_<local>``: ``symbols``; a
-    caller or root may be a template). Each page's ELF is kept in the project directory (``page_<col>_<row>_<name>.elf``,
-    named by the first core: two kinds of cores may have pages of one name), the result too (``pages_<key>.npz``: a
-    design's directory is named by its content, the key is the arguments and this module's source)."""
+    ``roots``: the core's kernels (their stack, ``stack`` bytes); ``optional``: entries a page drops where it would not
+    fit in program memory with them (its state word 0: the caller's own code instead). Names are kernel names
+    (``{p}_<local>``: ``symbols``; a caller or root may be a template). Each page's ELF is kept in the project directory
+    (``page_<col>_<row>_<name>.elf``, named by the first core: two kinds of cores may have pages of one name), the result
+    too (``pages_<key>.npz``: a design's directory is named by its content, the key is the arguments and this module's
+    source)."""
     prj = os.path.join(work_dir, "design.mlir.prj")
-    key = _key(pages, pager, calls, roots, stack, cores, state, wake, stream_id)
+    key = _key(pages, pager, calls, roots, stack, cores, state, wake, stream_id, optional)
     cached = os.path.join(prj, f"pages_{key}.npz")
     if os.path.exists(cached):
         with np.load(cached) as z:
@@ -424,8 +430,8 @@ def link(work_dir: str, *, pages: dict[str, tuple[str, ...]], pager: str, calls:
     with open(os.path.join(prj, f"ldScripts_main_core_{c0}_{r0}.ld.script")) as f:
         script = f.read()
     pager_sec = entry_of[lname[pager]]
-    out: dict[str, Page] = {}
-    for name, entries in pages.items():
+
+    def page(name: str, entries: tuple[str, ...]) -> Page:
         esec = {entry_of[lname[e]] for e in entries}
         if esec & sec_resident:
             raise PagingError(f"page {name}: an entry is resident (the resident code reaches it)")
@@ -447,7 +453,17 @@ def link(work_dir: str, *, pages: dict[str, tuple[str, ...]], pager: str, calls:
             raise PagingError(f"page {name}: its code at {pt and hex(pt.addr)} ({pt and len(pt.data)} B) is not within "
                               f"[{slot:#x}, {PM_BYTES:#x})")
         code = pt.data + bytes(-len(pt.data) % 4)
-        out[name] = Page(np.frombuffer(code, np.uint32).copy(), tuple(e.address(lname[x]) for x in entries))
+        return Page(np.frombuffer(code, np.uint32).copy(), tuple(e.address(lname[x]) for x in entries))
+
+    out: dict[str, Page] = {}
+    for name, entries in pages.items():
+        short = tuple(e for e in entries if e not in optional)
+        try:
+            out[name] = page(name, entries)
+        except _Overflow:
+            if short == entries:
+                raise
+            out[name] = page(name, short)
     tmp = f"{cached}.{os.getpid()}.npz"
     np.savez(tmp, slot=slot, **{f"code_{i}": p.code for i, p in enumerate(out.values())},
              **{f"entries_{i}": np.array(p.entries, np.int64) for i, p in enumerate(out.values())})
@@ -517,7 +533,8 @@ def _link_page(prj: str, obj: ObjectFile, own: set[int], script: str, slot: int,
                         "-Wl,--gc-sections", "-Wl,--orphan-handling=error", f"-Wl,-T,{tmp}.ld", "-o", tmp],
                        check=True, capture_output=True, text=True)
     except subprocess.CalledProcessError as e:
-        raise PagingError(f"page {name} of core {core}: link failed: {e.stderr.strip()}") from None
+        err = _Overflow if "will not fit in region 'program'" in e.stderr else PagingError
+        raise err(f"page {name} of core {core}: link failed: {e.stderr.strip()}") from None
     finally:
         for x in (tmp + ".o", tmp + ".ld"):
             if os.path.exists(x):

@@ -38,6 +38,8 @@ stop at ``max_k`` (2048), and the x / sum panels have one chunk more, the side c
   last "tile", on which the helper rotates h in place, ``hrot``), down on two strips of the hold buffer in the side
   chunk (G 4 row groups: a tile's 4 blocks of R rows are separate rows; F_WS: the item's weights; F_ACCUM: into acc,
   fp32 [slot][hidden] in a model core's scratch, ``_acc``; F_ACC0 stores; F_EMITA: acc out, per 128 rows and slot);
+  the page of an expert format of 16-row tiles collects their tiles where it has room (its second entry, ``pgx``:
+  ``experts``);
 - the combine (F_COMB): its input objects are, per slot and half of the column's residual slice, the 8 columns'
   partials of it, which the helper sums and adds into the residual (K_ACC); the residual then goes out (rotated
   inputs: as the next layer's copies, F_ROTE). A rotated design's routing is a page of the helper (``route_page``).
@@ -402,7 +404,7 @@ class DecodeOverlayOperator(ArtcOperator):
                  tails: bool = False, tail_pairs: bool = False, gating: str = "softmax", shared_gate: bool = True,
                  rot: bool = False, norm_objs: bool = True, rg: bool = False, states: bool = False, units: int = 0,
                  situ: tuple[float, float] = (4.0, 25.0), qtails: bool = False, hc: int = 0, qsa: int = 0,
-                 tall: tuple[str, ...] = ()):
+                 tall: tuple[str, ...] = (), experts: tuple[tuple[str, int], ...] = ()):
         """act: the gate/up activation ("silu", "gelu": its tanh form, "gelu_erf"; "situ": Inkling's experts' b tanh(g / b)
         sigmoid(g) lb tanh(u / lb), (b, lb) = ``situ``: ``kmath.situ``); post: post-norm residual updates (F_POST, F_VOUT); pli: the
         F_PLI epilogue (gelu(y) times per-layer inputs); packed: the phases' inputs hold the step's slots only
@@ -438,7 +440,11 @@ class DecodeOverlayOperator(ArtcOperator):
         keys (``decode.qsa``: the helper's ``hidx``, on a page of its own after the Engram's); tall: (moe) formats of tiles of
         more than 16 rows that only plain row tiles take (a screened head's plane: no gate / up, no expert down, no row
         groups): the narrow frame reads such a tile's rows as two blocks of 16, where any other format of more than 16
-        rows makes the design wide (its gate / up windows of 32 rows and the downs' ``accum``: 1.6 KB of the main core)."""
+        rows makes the design wide (its gate / up windows of 32 rows and the downs' ``accum``: 1.6 KB of the main core);
+        experts: (moe) the formats of the experts whose sub-phases' templates hold one block (a down's of 16 k rows) and
+        their roles (1: gate / up, 2: down, 3: both): the pages of those of 16-row tiles collect their tiles (the main core's
+        second entry, ``pgx``: code that the resident core has no room for), where the page has room for it
+        (``paging.link``'s ``optional``)."""
         assert slots in (4, 8, 16) and (slots == 4 or not (post or pli or tok or moe)), slots
         assert slots != 16 or not (rot or states or split or pairs or tails or qtails or rg or units), \
             "designs of 16 slots: dense, plain features (``decode.design``'s \"Designs of 16 slots\")"
@@ -526,6 +532,9 @@ class DecodeOverlayOperator(ArtcOperator):
         assert not tall or (moe and slots == 4 and not qtails and all(16 < rows[f] <= 32 for f in tall)), tall
         self.wide = any(r > 16 for f, r in rows.items() if f not in tall)  # (tiles of more than 16 rows: not tall ones)
         self.tall = () if self.wide else tuple(sorted(tall))  # (a wide frame reads them anyway)
+        # (the expert formats whose pages collect their tiles: narrow designs' paged formats of 16-row tiles, a page each)
+        self.xpages = tuple(sorted((f, role) for f, role in experts if moe and not (self.wide or qtails or rot)
+                                   and rows[f] == 16 and (f,) in self.pages))
         self.yt = (128 if self.wide else 64) * slots // 4  # (floats of a row tile's outputs)
         # (floats of the helper's partial rows: its row groups of a tile in the super-block split, or half a row-split's)
         # (floats of the helper's partial rows: [g][slot][r] of its row groups of a tile: 4 at 4 slots, the formats' at 8)
@@ -708,7 +717,9 @@ class DecodeOverlayOperator(ArtcOperator):
                                  B_TWO=gemv.B_TWO,
                                  XPAY=XPAY, OBJ_K=self.obj_k, NX_PER_NORM=self.nx_per_norm,
                                  RES_SLOTS=self.res_slots, wide=self.wide, tall=self.tall, gv=Attr(gv),
-                                 rows=list(self.rows.items()), fid={n: f.fid for n, f in FORMATS.items()},
+                                 rows=list(self.rows.items()), fid={n: f.fid for n, f in FORMATS.items()}, xpages=self.xpages,
+                                 rtab=[{FORMATS[f].fid: r for f, r in self.rows.items()}.get(i, 0)
+                                       for i in range(max(FORMATS[f].fid for f in self.rows) + 1)],
                                  rowsplit=bool(self.rowsplit), rows_split=self.rowsplit,
                                  helper_y=[(f, gemv.helper_y(f, self.chunk.nsb)) for f in self.rowsplit
                                            if gemv.helper_y(f, self.chunk.nsb)],
@@ -867,10 +878,16 @@ class DecodeOverlayOperator(ArtcOperator):
                 for name, entry in pgq.items():
                     pages[name] = (*pages[name], entry)
                 calls[f"{self.pfx}_htask"] = (*calls.get(f"{self.pfx}_htask", ()), *pgq.values())
+            pgx = {gemv.page_name((f,)): f"{self.pfx}_pgx_{f.lower()}" for f, _ in self.xpages} if h == 0 else {}
+            for name, entry in pgx.items():  # (an expert format's page: its tiles' collect, where it has room)
+                pages[name] = (*pages[name], entry)
+            if pgx:
+                calls[f"{self.pfx}_collect"] = tuple(pgx.values())
             return paging.link(wd, pages=pages, pager=f"{fp}_pg_request", calls=calls,
-                               roots=(f"{self.pfx}_tile",) if h == 0 else (f"{self.pfx}_htask",), stack=stack,
+                               roots=(f"{self.pfx}_tile", *[f"{self.pfx}_collect"] * bool(pgx)) if h == 0 else
+                               (f"{self.pfx}_htask",), stack=stack,
                                cores=[(c, row) for c in range(COLS)], state=PG_STATE, wake=PG_WAKE,
-                               stream_id=PG_PAGE_ID[h])
+                               stream_id=PG_PAGE_ID[h], optional=tuple(pgx.values()))
         pagers = []
         for h, (row, stack) in enumerate(zip((self.MAIN_ROW, self.HELPER_ROW), self.stacks)):
             pg = pager(h, row, stack)

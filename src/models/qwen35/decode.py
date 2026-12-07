@@ -74,7 +74,7 @@ class QwenDecodeOperator(Attn256DecodeOperator):
                  max_k: int = MAX_K, paged: tuple[str, ...] = (), win: str = "", slots: int = SLOTS,
                  bcast: bool = False, gu_win: bool = False, pairs: bool = False, split: bool = False,
                  tails: bool = False, tail_pairs: bool = False, rot: bool = False, rows_bytes: int = 0, hc: int = 0,
-                 qsa: int = 0, tall: tuple[str, ...] = ()):
+                 qsa: int = 0, tall: tuple[str, ...] = (), experts: tuple[tuple[str, int], ...] = ()):
         """moe: (experts, experts per token) of an MoE model (``decode.design``'s "MoE"; its router's BFP16 tiles),
         max_k: the K of a phase's group at most; paged: formats whose kernels are code pages (``decode.model.paged_formats``:
         a drafter's Q4_0 beside the model's three); slots: a step's token slots at most (4, 8); bcast: phase inputs on
@@ -83,7 +83,8 @@ class QwenDecodeOperator(Attn256DecodeOperator):
         regions' inputs and their pairs of row tiles (``decode.design``); rot: rotated inputs (a PARO checkpoint's:
         ``paro_steps``); rows_bytes: (16 slots) the memtile's rows buffer (``decode.design``); hc: the streams of a
         hyper-connections residual (Qwen4's, ``decode.hc``); qsa: the dims of QSA's pooled index keys (``decode.qsa``);
-        tall: (moe) the screened head plane's format of more than 16 rows (``decode.design``)."""
+        tall: (moe) the screened head plane's format of more than 16 rows; experts: (moe) the experts' formats and roles
+        (``decode.design``)."""
         assert all(gemv.supported(f, 4, min(slots, 8)) for f in rows) and tile_bytes == AT.OBJ_BYTES, rows
         # (a design of 16 slots: the GDN core of 8, a chain per part of a step: ``overlay``)
         assert gdn is None or (gdn.c_len == C_LEN and gdn.xpay == XPAY and gdn.meta == META and gdn.slots == min(slots, 8))
@@ -96,7 +97,7 @@ class QwenDecodeOperator(Attn256DecodeOperator):
         super().__init__(attn=attn, hidden=hidden, rows=rows, tile_bytes=tile_bytes, eps=eps, nsb=4, moe=moe, max_k=max_k,
                          paged=paged, win=win, slots=slots, packed=slots >= 8, bcast=bcast, gu_win=gu_win, pairs=pairs,
                          split=split, tails=tails, tail_pairs=tail_pairs, rows_bytes=rows_bytes, hc=hc, qsa=qsa, tall=tall,
-                         norm_objs=not (rot or hc), **({"rot": True} if rot else {}))  # (rot: ``paro_steps``, the LM
+                         experts=experts, norm_objs=not (rot or hc), **({"rot": True} if rot else {}))  # (rot: ``paro_steps``, the LM
         # head's copy too; hc: no norms)
 
     def _extra_src(self, p: str) -> str:

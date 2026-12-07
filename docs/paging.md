@@ -137,6 +137,10 @@ Pages come from the same C++ source and object file as the rest of the core's pr
    - no page reaches the pager;
    - the deepest call, through the page entries, fits the stack.
 
+An entry can be optional: where a page would not fit with it, the link leaves it out (its state word 0) and the caller
+runs its own code instead. The decode overlay's expert formats collect their tiles this way, on their pages where
+there is room.
+
 The link runs once per design and is cached next to it.
 
 ## Hazards and their guards

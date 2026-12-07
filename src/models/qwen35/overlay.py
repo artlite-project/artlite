@@ -242,6 +242,16 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         big = {f for f in fmts if img.R[f] > 16}
         tall = tuple(sorted(big)) if cfg.moe and big and not big & set(formats) and not any(
             b.fmt in big or b.fmt2 in big for r in img.regions + img.slabs if r.name != "lm" for b in r.blocks) else ()
+        experts: dict[str, int] = {}  # (the experts' formats: 1 gate / up, 2 down; ``decode.design``'s ``experts``:
+        # those whose sub-phases' templates hold one block: a gate / up's of one row group, a down's of rows in multiples of 16)
+        xr = [r for r in img.regions + img.slabs if r.name in ("exp_gu", "exp_down")]
+        odd = {b.fmt for r in xr for b, nv in zip(r.blocks, mp.valid_rows(r))
+               if len(r.blocks) > 1 or b.fmt2 or b.pairs or (b.G > 1 if r.name == "exp_gu" else nv % 16)}
+        for r in xr:
+            for b in r.blocks:
+                if b.fmt not in odd:
+                    experts[b.fmt] = experts.get(b.fmt, 0) | (1 if r.name == "exp_gu" else 2)
+        experts = tuple(sorted(experts.items()))
         paged = paged_formats(gguf, fmts, wide=cfg.moe and max(img.R[f] for f in fmts) > 16, rot=self.paro,
                               nbytes=tiles if self.paro else None, slots=slots)  # (PARO: its image's rows, not the
         # file's F16 tensors)
@@ -258,7 +268,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
                                       tail_pairs=any(b.pt for r in img.regions for b in r.blocks),
                                       **({"hc": cfg.hc} if cfg.hc else {}),
                                       **({"qsa": cfg.indexer_dim} if cfg.hc and cfg.indexer_heads else {}),
-                                      tall=tall)
+                                      tall=tall, experts=experts)
         self.g8 = self.gsh is not None and self.gsh.slots == 8  # (the GDN core of 8 slots: ``gdn``'s "8 slots")
         self.g4 = self.gsh is not None and slots == 4 and self.gsh.chunk  # (chunkwise of 4: ``gdn``'s "Chunkwise", "4 slots")
         self.blocks = self.g4 or self.g8  # (a chunkwise core: the states at the ends of blocks of 8 positions, ``GdnCursor.half``)
