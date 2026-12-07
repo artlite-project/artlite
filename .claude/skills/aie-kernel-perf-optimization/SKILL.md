@@ -204,7 +204,9 @@ Levers that worked (1.1 KB saved on the decode overlay's main core):
   arithmetic. Use runtime parameters instead of template instances, since each instance is a copy: one dequantization
   routine with a runtime sub-block shift (`shuffle_down` of a short vector by a runtime amount, then `filter_even`)
   replaces one instance per sub-block. A table activation (`km.act`) is both smaller and faster than a polynomial
-  chain.
+  chain. A function whose constants outlive a call spills them (aie2p-coding section 9, "Constants live from a
+  function's entry"): build them late, or share the callees out of line (the GDN core's softplus and sigmoid call one
+  e^(-|x|) and one reciprocal, `gdn_math`'s `softplus_s`).
 - Avoid runtime-library arithmetic (`checks.py` warns when a kernel calls it).
 - **Pages: code the cores load themselves** (`operators/paging.py`, whose docstring lists the hazards and their guards;
   used by the vision overlay). A core keeps resident code (aiecc's link of the core) plus pages holding what only a

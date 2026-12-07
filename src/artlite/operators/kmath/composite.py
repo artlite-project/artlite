@@ -99,24 +99,31 @@ def expm1(lanes: int, *, exp_fn: Fn | None = None, inline: bool = False) -> Fn:
                 variables={"N": lanes, "exp": x.name, "c": [str(k) for k in EXPM1_C], "bound": bound(None, rel)})
 
 
-def _logistic(func: str, lanes: int, exp_fn: Fn | None, recip_fn: Fn | None, inline: bool, rel: float) -> Fn:
+def _logistic(func: str, lanes: int, exp_fn: Fn | None, recip_fn: Fn | None, inline: bool, rel: float,
+              expneg_fn: Fn | None = None) -> Fn:
     check("lanes", lanes, LANES)
-    t = expneg(lanes, exp_fn=exp_fn)
-    r, rtag = _take("recip_fn", recip_fn, recip(lanes, steps=3), func="recip", lanes=lanes, domain="unit")
+    t0 = expneg(lanes, exp_fn=exp_fn)
+    t, ttag = _take("expneg_fn", expneg_fn, t0, func="expneg", lanes=lanes)
+    if t.params["exp_fn"].name != t0.params["exp_fn"].name:
+        raise ValueError(f"kmath: {func} expneg_fn = {t.name}: not of exp_fn {t0.params['exp_fn'].name}")
+    # (out of line: the constants after expneg's call built where used, the recip's too)
+    r, rtag = _take("recip_fn", recip_fn, recip(lanes, steps=3, late=not inline), func="recip", lanes=lanes, domain="unit")
     etag = "" if exp_fn is None else _take("exp_fn", exp_fn, exp2(lanes, prec="fp32"))[1]
-    rel = None if etag or rtag else rel
-    return make(f"{func}_{lanes}{etag}{rtag}" + ("_i" if inline else ""), f"composite.{func}.cc.jinja", inline=inline,
+    rel = None if etag or rtag or ttag else rel
+    return make(f"{func}_{lanes}{etag}{rtag}{ttag}" + ("_i" if inline else ""), f"composite.{func}.cc.jinja", inline=inline,
                 deps=(t, r), lanes=lanes, arg="float", ret="float", func=func, params={"expneg": t, "recip_fn": r},
                 domain=(-80.0, 80.0), valid=(-1e38, 1e38), rel=rel,
                 variables={"N": lanes, "expneg": t.name, "recip": r.name, "c": [str(k) for k in ATANH_C],
-                           "bound": bound(None, rel)})
+                           "bound": bound(None, rel), "late": not inline})
 
 
-def softplus(lanes: int, *, exp_fn: Fn | None = None, recip_fn: Fn | None = None, inline: bool = False) -> Fn:
+def softplus(lanes: int, *, exp_fn: Fn | None = None, recip_fn: Fn | None = None, expneg_fn: Fn | None = None,
+             inline: bool = False) -> Fn:
     """softplus(x) = log(1 + e^x) of ``lanes`` fp32 lanes: 2^-14.6 for |x| <= 1, 2^-8.8 at |x| = 80 (the error of x
     log2 e grows with |x|; ``exp_fn``: an exp2 of fp32 arguments, default the fp32 one; ``recip_fn``: a recip on [1, 2],
-    default 3 steps)."""
-    return _logistic("softplus", lanes, exp_fn, recip_fn, inline, 2.3e-3)
+    default 3 steps, inlined; ``expneg_fn``: ``expneg`` of that exp_fn, default inlined: out-of-line ones of both, which
+    a core's sigmoid can call too, hold their code once)."""
+    return _logistic("softplus", lanes, exp_fn, recip_fn, inline, 2.3e-3, expneg_fn)
 
 
 def _sigmoid_bf16(lanes: int, exp_fn: Fn | None, inline: bool) -> Fn:
@@ -132,20 +139,20 @@ def _sigmoid_bf16(lanes: int, exp_fn: Fn | None, inline: bool) -> Fn:
 
 
 def sigmoid(lanes: int, *, prec: str = "fp32", exp_fn: Fn | None = None, recip_fn: Fn | None = None,
-            inline: bool = False) -> Fn:
+            expneg_fn: Fn | None = None, inline: bool = False) -> Fn:
     """sigmoid(x) = 1 / (1 + e^-x) of ``lanes`` lanes.
 
-    ``prec`` "fp32": of fp32 x, as accurate as softplus (``exp_fn``, ``recip_fn``: as softplus').
+    ``prec`` "fp32": of fp32 x, as accurate as softplus (``exp_fn``, ``recip_fn``, ``expneg_fn``: as softplus').
 
     ``prec`` "bf16": of bf16 x, rounded to bf16 (a gate): 0.74 bf16 ULP for x in [-87, 100) (0.64 for |x| <= 20); e^-x
     through ``exp``'s bf16 form (``exp_fn``: an exp2 of fp32 arguments with below "zero"; default the bf16-level one,
     inlined), the reciprocal aie::inv."""
     check("prec", prec, ("fp32", "bf16"))
     if prec == "bf16":
-        if recip_fn is not None:
-            raise ValueError("kmath: sigmoid prec bf16 takes aie::inv, no recip_fn")
+        if recip_fn is not None or expneg_fn is not None:
+            raise ValueError("kmath: sigmoid prec bf16 takes aie::inv and its exp, no recip_fn or expneg_fn")
         return _sigmoid_bf16(lanes, exp_fn, inline)
-    return _logistic("sigmoid", lanes, exp_fn, recip_fn, inline, 1.8e-3)
+    return _logistic("sigmoid", lanes, exp_fn, recip_fn, inline, 1.8e-3, expneg_fn)
 
 
 def tanh(lanes: int, *, inline: bool = False) -> Fn:

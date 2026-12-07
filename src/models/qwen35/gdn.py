@@ -54,9 +54,10 @@ at P_D ([lane 12][d 8 | beta 8] fp32) | dt, A, ssm_norm at P_PRM (the first k he
 k block's history (16 rows), A = [the v block's weights | its history's rows 0 .. 7], H = [rows 8 .. 15 | 2 KB]. Per step,
 after the message: per k head P (the gates), W (its q block at the step's lanes, Q's panels), the P object out, K (its k
 block over the block's lanes: K's panels, the Gram blocks, K^T's panels), the K object out, then per v head A, H (its V, the
-lanes' constants: decays, L and M's columns, ``vhead``), 16 state panels (``gpanel``; a step that ends its block: each
-panel's update out, ``gupd``, a D object per panel; else none: 63 MB of drains and 960 tasks a step of the 35B-A3B less,
-0.6 ms) and out: [its gated outputs (1 KB) | 1 KB | its history's rows 0 .. 7], [rows 8 .. 15 | 2 KB]. Conv outputs come
+lanes' constants: decays, L and M's columns, ``vhead``), 16 state panels (``gxy``, then ``gsolve`` after the panel's
+release, the next panel's transfer under it: the X FIFO has one buffer; a step that ends its block: the solve and each
+panel's update out before the release, ``gupd``, a D object per panel; else none: 63 MB of drains and 960 tasks a step of
+the 35B-A3B less, 0.6 ms) and out: [its gated outputs (1 KB) | 1 KB | its history's rows 0 .. 7], [rows 8 .. 15 | 2 KB]. Conv outputs come
 out in panel layout ([panel 16][lane 8][8]: ``pconv``). Program memory is what bounds this core: cold functions are
 ``minsize`` where that measured smaller, its line copies a branch loop (``cp4k``: a hardware loop's set-up distance cost
 144 B), vectors go by
@@ -120,7 +121,7 @@ G_HK = _G.alias("G_HK", G_KO)  # (8 slots) the helper's next work: a k head's Gr
 G_KSHIFT = _G.alias("G_KSHIFT", G_PO)  # (chunkwise) the k / v histories' base row (M_KSHIFT)
 G_NPD, G_NPX = _G.alias("G_NPD", G_NCP), _G.alias("G_NPX", G_COMMIT)  # (8 slots) a v head's state panels with a D object (a step
 # that ends its block: its update out), without one (else: nothing of them is read); 4 slots, chunkwise: G_NPD 1 or 0, whether
-# a state panel has a D object
+# a state panel has a D object, G_NPX the other (whether its solve follows the X object's release)
 G_BR = _G.word("G_BR")  # (8 slots) a branching step's word (``M_BRANCH``: its parent slot + 1 | its slots << 8, or 0)
 G_WORDS = G_BR + 1
 G_TA = _G.block("G_TA", 2)  # (chunkwise) the SiLU table's addresses
@@ -294,7 +295,9 @@ class Gdn4Chunk(GdnShape):
 
     def render(self, p: str) -> str:
         strict, lower = mask64(lambda t, j: j < t), mask64(lambda t, j: j <= t)
-        return _SRC4.render(p=p, g=Attr(self.workspace()), gm=MATH, HC=self.hc, CH=self.ch, D=D, C_LEN=self.c_len, META=self.meta,
+        # (a sigmoid gate: the core's softplus and sigmoid share their e^(-|x|) and reciprocal, out of line)
+        gm = MATH | {"softplus": MATH["softplus_s"], "sigmoid": MATH["sigmoid_s"]} if self.gsig else MATH
+        return _SRC4.render(p=p, g=Attr(self.workspace()), gm=gm, HC=self.hc, CH=self.ch, D=D, C_LEN=self.c_len, META=self.meta,
                             gtypes=CHUNK_TYPES,
                             MSGP=self.msgp, n_msg=self.n_msg, SMAX=self.slots, eps=repr(self.eps), rs=bf16_hilo(1 / math.sqrt(D)),
                             PAN=PANEL_BYTES, P_D=P_D, P_PRM=P_PRM, strict=f"{strict:016X}", lower=f"{lower:016X}", TAB=SILU_TAB,
@@ -367,7 +370,7 @@ class Gdn8(GdnShape):
                             SMAX=self.slots, XS=xslots, eps=repr(self.eps), rs=bf16_hilo(1 / math.sqrt(D)),
                             H_AB=H_AB, H_PRM=H_PRM, H_DN=H_DN, HS_OFF=HS8_AT - GWS_AT, HB=HB,
                             PAN=PANEL_BYTES, strict=f"{strict:016X}", lower=f"{lower:016X}", L_HRDY=L_HRDY, L_HDONE=L_HDONE,
-                            TAB=SILU_TAB, **consts())
+                            TAB=SILU_TAB, gsig=False, **consts())
 
 
 # ----------------------------------------------------------------------

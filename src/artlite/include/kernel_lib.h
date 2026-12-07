@@ -1084,4 +1084,16 @@ template <int R, int A, typename T>
         return aie::shuffle_down_fill(aie::shuffle_up(x, 16 - R), y, A + 16 - R);
 }
 
+// fp32 c broadcast where it is used: its bits pass through a volatile scalar, so the compiler sees no constant. Peano's
+// GlobalISel materializes every constant at a function's entry (it runs no Localizer pass), so a constant used after a
+// call stays live across the call and is spilled: 4 stores and 4 loads per call for a 16-lane fp32 constant in
+// accumulator form. This costs one scalar store and load instead. For out-of-line functions only: in a loop it is
+// rebuilt every iteration.
+template <unsigned N>
+[[clang::always_inline]] inline aie::vector<float, N> late(float c)
+{
+    volatile int k = __builtin_bit_cast(int, c);
+    return aie::broadcast<float, N>(__builtin_bit_cast(float, int(k)));
+}
+
 }  // namespace al

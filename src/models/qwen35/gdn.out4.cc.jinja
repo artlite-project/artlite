@@ -27,10 +27,9 @@ void {{ p }}_gout({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
     int k = 0;
     AIE_LOOP_NO_UNROLL
     AIE_LOOP_MIN_ITERATION_COUNT({{ D // 16 }})
-    for (int i = 0; i < {{ D // 16 }} * st[{{ G_NS }}]; i++) {  // (the step's slots' rows: sigmoid(z) = e^-softplus(-z),
-        // the core's math)
+    for (int i = 0; i < {{ D // 16 }} * st[{{ G_NS }}]; i++) {  // (the step's slots' rows)
         const aie::vector<float, 16> v = aie::accum<accfloat, 16>(aie::load_v<16>(pz)).template to_vector<float>();
-        aie::store_v(sz + 16 * i, {{ gm.exp }}(al::fnabs({{ gm.softplus }}(aie::sub(aie::zeros<float, 16>(), v)))));
+        aie::store_v(sz + 16 * i, {{ gm.sigmoid }}(v));
         pz = add_2d_ptr(pz, {{ MSGP - D + 16 }}, {{ D // 16 - 1 }}, k, 16);
     }
 {% else %}

@@ -317,11 +317,11 @@ class QwenDecodeOperator(Attn256DecodeOperator):
         x_ty, i_g, kx, kd, gws_ty = s.x_ty, kit.i_g, kit.kx, kit.kd, kit.gws_ty
         assert self.GWS8_AT + kit.gw["size"] <= GD.SILU_TAB[1] - 0x70000, kit.gw
         ks = [kx("gbegin"), Kernel(f"{p}_gmsg", "kernel.o", [s.c_ty, gws_ty]), kx("gq"), kx("gqw"), kx("gk"), kx("gv"), kx("gvh"),
-              kx("gpanel"), Kernel(f"{p}_gupd", "kernel.o", [x_ty, gws_ty, kit.d_ty]), kd("ghq"), kd("ghk"), kd("gvhout"),
-              kd("gout")]
+              kx("gxy"), Kernel(f"{p}_gsolve", "kernel.o", [gws_ty]), Kernel(f"{p}_gupd", "kernel.o", [x_ty, gws_ty, kit.d_ty]),
+              kd("ghq"), kd("ghk"), kd("gvhout"), kd("gout")]
         nv = gdn.hc // 2
 
-        def gdn_fn(x_f, m_f, d_f, gbegin, gmsg, gq, gqw, gk, gv, gvh, gpanel, gupd, ghq, ghk, gvhout, gout, ws, *_tabs):
+        def gdn_fn(x_f, m_f, d_f, gbegin, gmsg, gq, gqw, gk, gv, gvh, gxy, gsolve, gupd, ghq, ghk, gvhout, gout, ws, *_tabs):
             take, emit = functools.partial(_take, x_f, ws), functools.partial(_emit, d_f, ws)  # (a D object from the workspace)
 
             for _ in forever_():
@@ -345,12 +345,14 @@ class QwenDecodeOperator(Attn256DecodeOperator):
                             take(gvh)
                             for _ in range32(16, unroll=False):
                                 x = x_f.acquire(1)
-                                gpanel(x, ws)
+                                gxy(x, ws)
                                 for _ in range_(ws[i_g + GD.G_NPD]):  # (1: the step ends its block, the panel's update out)
                                     d = d_f.acquire(1)
                                     gupd(x, ws, d)
                                     d_f.release(1)
                                 x_f.release(1)
+                                for _ in range_(ws[i_g + GD.G_NPX]):  # (else: the solve under the next panel's transfer)
+                                    gsolve(ws)
                             emit(gout)  # (its outputs and its history's first rows, then the rest: one drain for the two)
                             emit(gvhout)
 

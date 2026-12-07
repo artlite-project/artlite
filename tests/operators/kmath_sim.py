@@ -301,8 +301,8 @@ def _logistic(fn: kmath.Fn, x: np.ndarray) -> np.ndarray:
     if fn.func == "sigmoid":
         r = emulate(rf, add(1.0, t))
         return np.where(x < 0, mulff(t, r), r)
-    r = mulff(emulate(rf, add(1.0, mulff(t, np.float32(0.5)))), np.float32(0.5))
-    s = mulff(t, r)
+    h = mulc(t, np.float32(0.5))
+    s = mulff(h, emulate(rf, add(1.0, h)))
     s2 = mulff(s, s)
     p = np.full_like(x, kmath.ATANH_C[0])
     for c in kmath.ATANH_C[1:]:

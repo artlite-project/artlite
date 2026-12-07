@@ -1,23 +1,28 @@
 {% if SMAX == 4 %}
-// State panel x of the v head (its next one, in place): the block's lanes' X, Y (``xy``), U, O (``solve``; the step's lanes'
-// O kept)
-__attribute__((minsize)) void {{ p }}_gpanel({{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws)
+// State panel x of the v head (its next one, in place): the block's lanes' X, Y (``xy``), which ``gsolve`` takes: after
+// x's release (the next panel's transfer under the solve), or in ``gupd`` (a step that ends its block reads x there)
+void {{ p }}_gxy({{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws)
+{
+    {{ p }}_xy(x->f, ws->kq, ws->qp, ws->xy.f);
+}
+
+// The panel's U, O from ``gxy``'s X, Y (the step's lanes' O kept)
+__attribute__((noinline, minsize)) void {{ p }}_gsolve({{ p }}_gdw *__restrict ws)
 {
     int32_t *__restrict st = ws->st;
     const int pj = st[{{ G_PANEL }}];
     st[{{ G_PANEL }}] = pj + 1;
     const int t0 = st[{{ G_NREP }}], e = t0 + st[{{ G_NS }}];
-    float *__restrict xy = ws->xy.f;
-    {{ p }}_xy(x->f, ws->kq, ws->qp, xy);
-    {{ p }}_solve(xy, ws->vt + 64 * pj, ws->cc.f, ws->u, ws->o + 64 * pj,
+    {{ p }}_solve(ws->xy.f, ws->vt + 64 * pj, ws->cc.f, ws->u, ws->o + 64 * pj,
                   ~0ull << (8 * t0), e < 8 ? e : 8);  // (lanes past the step's go nowhere)
 }
 
-// The panel ``gpanel`` just took, of a step that ends its block (G_NPD) -> out (the other half's panel, which only a block's
-// end writes before it is read): its update over the block's 8 lanes (S + dc S + U'^T K^T), then past the block's end the next
-// block's lanes from it
+// The panel ``gxy`` just took, of a step that ends its block (G_NPD) -> out (the other half's panel, which only a block's
+// end writes before it is read): its solve, its update over the block's 8 lanes (S + dc S + U'^T K^T), then past the block's
+// end the next block's lanes from it
 __attribute__((minsize)) void {{ p }}_gupd({{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws, float *__restrict out)
 {
+    {{ p }}_gsolve(ws);
     int32_t *__restrict st = ws->st;
     const int e = st[{{ G_NREP }}] + st[{{ G_NS }}];
     float *__restrict u = ws->u, *__restrict xy = ws->xy.f;

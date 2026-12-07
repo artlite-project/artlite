@@ -25,6 +25,9 @@ namespace {
 
 {{ gm.expm1.src }}
 {{ gm.softplus.src }}
+{% if gsig %}
+{{ gm.sigmoid.src }}
+{% endif %}
 {% set silu = km.act(km.SILU, f32=True, table_arg=True, small=True) %}
 {{ silu.src }}
 

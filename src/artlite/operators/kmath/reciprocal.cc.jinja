@@ -1,3 +1,4 @@
+{% macro bc(v) %}{% if late %}al::late<{{ N }}>({{ v }}){% else %}aie::broadcast<float, {{ N }}>({{ v }}){% endif %}{% endmacro %}
 // 1 / x of {{ N }} fp32 lanes (kmath.recip: {{ bound }} for x in {{ dom }}): {{ "the mantissa's reciprocal: " if normal else "" }}a linear guess on [1, 2] (6%,
 // its slope a bf16 product), {{ steps }} Newton steps in fp32 products (al::mulff){{ ", the exponent negated in the bits (no scalar division: a\n// soft-float call)" if normal else "" }}
 {{ attr }} aie::vector<float, {{ N }}> {{ name }}(aie::vector<float, {{ N }}> x)
@@ -11,8 +12,8 @@
 {% else %}
 {% set m = "x" %}
 {% endif %}
-    const aie::vector<float, {{ N }}> two = aie::broadcast<float, {{ N }}>(2.0f);
-    aie::vector<float, {{ N }}> r = aie::sub(aie::broadcast<float, {{ N }}>(1.4117647f),
+    const aie::vector<float, {{ N }}> two = {{ bc("2.0f") }};
+    aie::vector<float, {{ N }}> r = aie::sub({{ bc("1.4117647f") }},
                                      al::mulc<{{ N }}>({{ m }}, aie::broadcast<bfloat16, {{ N }}>(0.47058824f)).template to_vector<float>());
 {% if unroll %}
 {% for i in range(steps) %}
