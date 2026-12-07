@@ -378,7 +378,7 @@ K_BLEND = CMD.common.values("K_BLEND", of="kind", start=18)[0]
 K_QGU = CMD.common.values("K_QGU", of="kind", start=19)[0]
 C_BLEND = CMD.common.word("C_BLEND")
 C_NG = CMD.common.word("C_NG")  # (``qtails``, K_SSTRIP) the phase's 128-k groups (its last range: what is left of them)
-# (``hc``) K_SSTRIP: C_HC an hcu phase's states (their sum through silu, ``hcu``): the step's slots (0: another phase's);
+# (``hc``) K_SSTRIP: C_HC an hcu phase's states (their sum through silu, ``hcu``): the step's slots (an hcd's: minus them);
 # K_HINJ, a combine's inject object (word 0 its payload, 1 the main core's inv: ``hinj``); K_HXG, an hcu's x gamma object
 # (word 0 its payload, 1 its stream: copied for ``htmix``); K_HTMIX, an hcu's last rows (word 0 the main
 # core's workspace: ``htmix``); K_HCOMB, a combine's stream (words 0 .. 3 its payload, the A object, the workspace, the

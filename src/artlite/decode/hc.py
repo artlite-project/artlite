@@ -11,8 +11,11 @@ and after its block's output o: x_s += 2 sigmoid(inject_s) o. The head mixer (``
 its mixed input is the LM head's (no output norm).
 
 The residual lives in DDR as fp32 state objects (``decode.protocol.F_STATES``, [k block][slot 4][8], a column's
-H / 8 channels of one stream each): the main cores' L1 has no room for 4 streams. Column c owns channels H / 8 c ..
-of every stream (the output projections' rows of the column, ``image.column_rows``). Per mixer:
+H / 8 channels of one stream each): the main cores' L1 has no room for 4 streams. A step of one slot puts a column's
+streams in one object instead, [k block][stream 4][8]: stream t is a 4 slots' object's slot 0 8 t floats on (the hcu's,
+the Engram's objects), its combine and its hcd take one object a column, and the combine's x and x gamma go out as they
+lie (an object of 4 slots a stream and 32-byte pieces 128 apart out cost 1.0 ms a step). Column c owns channels
+H / 8 c .. of every stream (the output projections' rows of the column, ``image.column_rows``). Per mixer:
 
 - "hcd" (the down, split K): column c reads its own channels of each stream, times gamma (the states the combine before
   wrote, fp32), mixed by the slots' 1 / rms_s (``hcoef``'s sets from the streams' partial sums), as hi + lo panels; its
@@ -71,6 +74,7 @@ from .protocol import (
 MIXERS = {"a": "attn", "f": "ffn"}  # (a layer's mixers: before its attention / GDN block, before its FFN)
 RING_ROWS = 6  # (the Engram's history rows per stream and position class: 3 and their mirrors, ``HcTransfers``)
 DIMS_STREAMS = (XB // 8, 2, XB // 8, 2 * XPAY // 4)  # (shim BD dims of a column's hc state objects in HCX: 2 XPAY apart)
+DIMS_ONE = (XB // 8, 2, XB // 8, 8)  # (of a step of one slot: the streams' objects, 32 bytes apart)
 
 
 def lo_objects(S: int) -> int:
@@ -199,7 +203,8 @@ class HcTransfers:
     ``ov``: the overlay (a ``decode.model.ModelOverlay`` of an ``HcImage`` and a design of 4 slots).
 
     ACT holds HCX ([column][stream][x | x gamma], fp32 state objects [k block 32][slot 4][8]: x the residual's streams,
-    x gamma the next mixer's input, both of the combine before), PS (the combine's partial sums: [column][slot 4][32]
+    x gamma the next mixer's input, both of the combine before; of a step of one slot [column][x | x gamma][k block 32]
+    [stream 4][8], the rest of a column's bytes idle), PS (the combine's partial sums: [column][slot 4][32]
     fp32, lane b the column's sum of stream b's squares; one X object's payload), INJ (the down's inject rows: [column]
     [slot 4][32], lanes b < hc), LO (the down's rank rows: [column] state objects); each with 256 bytes before it (an X
     object reads its payload's 256 bytes before). The step's first combine (``first``, M_HCOMB 2) takes the step's
@@ -215,6 +220,7 @@ class HcTransfers:
         self.ov = ov
         self.hc, self.H = ov.cfg.hc, ov.cfg.hidden_size
         assert self.H // COLS * 4 * 4 == XPAY, "a column's slice of a stream for 4 slots: an X object's payload"
+        assert self.hc == 4, "a step of one slot: a column's streams in the 4 slots' lanes"
         self.col = 2 * self.hc * XPAY  # (HCX's bytes per column)
         self.meta: dict[tuple[int, str], int] = {}
 
@@ -271,7 +277,8 @@ class HcTransfers:
         out = [(off, self.mixer_meta(L, name, S).view(np.uint8)) for (L, name), off in self.meta.items()]
         # (M_HCOMB; X objects through ``hinjc`` from command e (-1: the inject object's), then A objects of X objects
         # each through ``hcombc`` from stream t: ``protocol``'s M_HNI ..)
-        heads = [(self.comb, 1, 1, -1, 1, self.hc, 0), (self.comb0, 2, 1, -1, 1, self.hc, 0)]
+        nc = 1 if S == 1 else self.hc  # (one slot: the column's streams in one object)
+        heads = [(self.comb, 1, 1, -1, 1, nc, 0), (self.comb0, 2, 1, -1, 1, nc, 0)]
         if self.eng is not None:  # (the Engram's sums; its combine's halves: per stream its history and its states)
             h = self.hc // 2
             heads += [(self.eng_s, 4, 7, 8, 0, 0, 0), (self.eng_c, 3, 2, 0, h, 2, 0), (self.eng_c2, 5, 0, 2, h, 2, h)]
@@ -284,14 +291,15 @@ class HcTransfers:
 
     def mixer_meta(self, L: int, name: str, S: int) -> np.ndarray:
         """The metadata object of a mixer's phase ``name`` (hcd_<m>: its streams' x gamma as 4 k ranges, each of
-        coefficient set b = 1 / (hc rms_b) from the partial sums object, its rows fp32; hcu_<m>: the 8 columns' partials
+        coefficient set b = 1 / (hc rms_b) from the partial sums object (of one slot one object), its rows fp32; hcu_<m>: the 8 columns' partials
         of the down's rank rows summed, then the hc x gamma objects of the mix)."""
         down = name.startswith("hcd")
         flags = F_HSTATES | (F_HCOEF if down else F_HMIX | F_EMITR)
         gr, = mp.groups(self.ov.image.region(L, name), flags, S, block_flags={"down": B_F32} if down else None)
         m = gr.meta.copy()
         m[M_NR], m[M_CSET] = (1, 0) if down else (lo_objects(S), -1)
-        m[M_NX] = 1 + self.hc if down else lo_objects(S) + self.hc  # (all its X objects: the other cores skip them)
+        # (all its X objects, the other cores skip them; an hcd of one slot: the column's streams in one object)
+        m[M_NX] = 1 + (1 if S == 1 else self.hc) if down else lo_objects(S) + self.hc
         m[M_NQ] = m[M_NMIX] = 0
         return m
 
@@ -300,12 +308,16 @@ class HcTransfers:
         x = np.asarray(x, np.float32)
         S, hc, H = x.shape[0], self.hc, self.H
         x = np.broadcast_to(x.reshape(S, -1, H), (S, hc, H))
-        v = np.zeros((COLS, hc, H // COLS // 8, 4, 8), np.float32)
-        v[:, :, :, :S] = x.reshape(S, hc, COLS, -1, 8).transpose(2, 1, 3, 0, 4)
         act = self.ov.dev.view("ACT")
         hcx = act[self.hcx[0]:self.hcx[0] + COLS * self.col].view(np.float32).reshape(COLS, hc, 2, -1)
-        hcx[:, :, 0] = v.reshape(COLS, hc, -1)
-        starts = self.hcx[0] + self.col * np.arange(COLS)[:, None] + 2 * XPAY * np.arange(hc)[None, :]
+        if S == 1:  # (a column's streams in stream 0's place, [k block][stream 4][8])
+            hcx[:, 0, 0] = x[0].reshape(hc, COLS, -1, 8).transpose(1, 2, 0, 3).reshape(COLS, -1)
+            starts = self.hcx[0] + self.col * np.arange(COLS)[:, None]
+        else:
+            v = np.zeros((COLS, hc, H // COLS // 8, 4, 8), np.float32)
+            v[:, :, :, :S] = x.reshape(S, hc, COLS, -1, 8).transpose(2, 1, 3, 0, 4)
+            hcx[:, :, 0] = v.reshape(COLS, hc, -1)
+            starts = self.hcx[0] + self.col * np.arange(COLS)[:, None] + 2 * XPAY * np.arange(hc)[None, :]
         self.ov.dev.flush_at("ACT", (starts[..., None] + 64 * np.arange(XPAY // 64)).astype(np.int64))
 
     def _read(self, off: int, n: int) -> np.ndarray:
@@ -318,6 +330,8 @@ class HcTransfers:
         x gamma (``gamma``: the next mixer's input) (copies)."""
         off = self.hcx[(i % self.nc + 1) % len(self.hcx)]
         v = self._read(off, COLS * self.col).reshape(COLS, self.hc, 2, -1, 4, 8)
+        if S == 1:  # (stream 0's place: [k block][stream 4][8])
+            return np.ascontiguousarray(v[:, 0, int(gamma)].transpose(2, 0, 1, 3)).reshape(1, self.hc, self.H)
         return np.ascontiguousarray(v[:, :, int(gamma), :, :S].transpose(3, 1, 0, 2, 4)).reshape(S, self.hc, self.H)
 
     def rank(self, S: int, m: int) -> np.ndarray:
@@ -362,9 +376,15 @@ class HcTransfers:
         for c in range(COLS):
             self._x(seq, c, self.comb0 if first else self.comb, XB)
             self._x(seq, c, inj - 256, XB)
-            self._x(seq, c, src + c * self.col - 256, self.hc * XB, DIMS_STREAMS)
+            if S == 1:  # (one object, out as it lies)
+                self._x(seq, c, src + c * self.col - 256, XB)
+            else:
+                self._x(seq, c, src + c * self.col - 256, self.hc * XB, DIMS_STREAMS)
         for c in range(COLS):
-            self._streams_out(seq, c, dst + c * self.col, 2 * self.hc, S)
+            if S == 1:
+                seq.drain("C", c, dev.address("ACT", dst + c * self.col), 2 * XPAY)
+            else:
+                self._streams_out(seq, c, dst + c * self.col, 2 * self.hc, S)
             seq.drain("C", c, dev.address("ACT", ps + 512 * c), 512)
 
     def mixer(self, seq: Sequence, L: int, m: str, S: int, to: tuple[int, str]) -> None:
@@ -382,7 +402,10 @@ class HcTransfers:
         for c in range(COLS):
             self._x(seq, c, self.meta[(L, f"hcd_{m}")], XB)
             self._x(seq, c, ps - 256, XB)
-            self._x(seq, c, hcx + c * self.col + XPAY - 256, self.hc * XB, DIMS_STREAMS)
+            if S == 1:
+                self._x(seq, c, hcx + c * self.col + XPAY - 256, XB)
+            else:
+                self._x(seq, c, hcx + c * self.col + XPAY - 256, self.hc * XB, DIMS_STREAMS)
         n = lo_objects(S)
         g, sp = COLS // n, 4 * n // COLS
         for c in range(COLS):  # (C objects of 32 rows, slot-minor: rows 32 j .. of slot s at k blocks 4 j .. of column c's
@@ -393,7 +416,7 @@ class HcTransfers:
                 seq.drain("C", c, dev.address("ACT", inj + 512 * c), S * 128)
         for c in range(COLS):  # (the hcu's first X objects need no drain of the hcd: in before its sync)
             self._x(seq, c, self.meta[(L, f"hcu_{m}")], XB)
-            self._x(seq, c, hcx + c * self.col + XPAY - 256, self.hc * XB, DIMS_STREAMS)
+            self._x(seq, c, hcx + c * self.col + XPAY - 256, self.hc * XB, DIMS_ONE if S == 1 else DIMS_STREAMS)
         seq.sync()
         for c in range(COLS):
             self._x(seq, c, lo - 256, n * XB, DIMS_OBJ)
@@ -439,7 +462,7 @@ class HcTransfers:
                 for off in (self.eng_s, ps - 256 + 128 * s, e - 256, e + self.hc * self.row - 256):
                     self._x(seq, c, off, XB)
             for c in range(COLS):
-                self._x(seq, c, hcx + c * self.col + XPAY - 256 + 32 * s, self.hc * XB, DIMS_STREAMS)
+                self._x(seq, c, hcx + c * self.col + XPAY - 256 + 32 * s, self.hc * XB, DIMS_ONE if S == 1 else DIMS_STREAMS)
             for c in range(COLS):
                 seq.drain("C", c, dev.address("ACT", self.pse + 512 * c), 512)
             seq.sync()
@@ -449,14 +472,15 @@ class HcTransfers:
                 for off in (self.eng_c, self.pse - 256, self.ekv + self.ecol * c + self.eslot * s + self.hc * self.row - 256):
                     self._x(seq, c, off, XB)
             for t in range(self.hc):  # (in rounds: a stream's drains before the next one's fills; the second half's phase)
+                at = 32 * t if S == 1 else 2 * XPAY * t + 32 * s  # (stream t's slot s, of one slot its place in stream 0's)
                 for c in range(COLS):
                     if t == self.hc // 2:
                         self._x(seq, c, self.eng_c2, XB)
                     out.append((seq.fill("X", c, ring, XB), c, t, 0, s))
-                    self._x(seq, c, src + c * self.col + 2 * XPAY * t - 256 + 32 * s, XB)
+                    self._x(seq, c, src + c * self.col + at - 256, XB)
                 for c in range(COLS):
                     out += [(seq.drain("C", c, ring, self.row)[0], c, t, k, s) for k in (1, 2)]
-                    self._streams_out(seq, c, dst + c * self.col + 2 * XPAY * t + 32 * s, 2, 1)
+                    self._streams_out(seq, c, dst + c * self.col + at, 2, 1)
             for c in range(COLS):
                 seq.drain("C", c, dev.address("ACT", psn + 512 * c + 128 * s), 128)
                 seq.drain("C", c, dev.address("ACT", self.ejunk), 384)
