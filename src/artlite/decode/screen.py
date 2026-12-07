@@ -103,9 +103,10 @@ def plane_rows(t: object, threads: int = 0) -> np.ndarray:
 
 class Screen:
     """The host side of a screened LM head: tensor ``name`` of the file (its rows the token ids'), normed by ``norm``
-    (hidden,) fp32 with ``eps``; ``n``: the vocabulary's rows."""
+    (hidden,) fp32 with ``eps`` (None: the head's input as it is, a hyper-connection model's head mixer's output);
+    ``n``: the vocabulary's rows."""
 
-    def __init__(self, gguf: GGUFFile, name: str, norm: np.ndarray, eps: float, n: int):
+    def __init__(self, gguf: GGUFFile, name: str, norm: np.ndarray | None, eps: float, n: int):
         t = gguf.tensor(name)
         assert screens(t.qtype) and n <= t.rows, (name, t.qtype, n)
         self.half = t.qtype in HALF  # (a half-precision head: rows of words, bf16 or fp16)
@@ -114,7 +115,7 @@ class Screen:
         self.raw = half_rows(t) if self.half else t.raw  # (the file's rows: its mapping)
         self.eps, self.n = eps, n
         self._populate: Callable[[], None] | None = lambda: gguf.populate(name)  # (before the first rows: ``exact``)
-        self.norm = np.ascontiguousarray(norm, np.float32)
+        self.norm = None if norm is None else np.ascontiguousarray(norm, np.float32)
         # (per row: 1 / (1 - rho_i), and Z sigma_i per unit of |g|)
         self.scale, self.bound = np.empty(n, np.float32), np.empty(n, np.float32)
         if self.half:  # (the plane of the vocabulary's rows alone: a readout model's few)
@@ -129,7 +130,10 @@ class Screen:
         self.taken = 0  # (choices so far: ``candidates``)
 
     def input(self, x: np.ndarray) -> np.ndarray:
-        """The head's input g (hidden,) fp32 of a slot's residual x (the bf16 values the head's phase read): x w / rms(x)."""
+        """The head's input g (hidden,) fp32 of a slot's residual x (the bf16 values the head's phase read): x w / rms(x)
+        (no ``norm``: x)."""
+        if self.norm is None:
+            return np.asarray(x, np.float32)
         x = np.asarray(x, np.float64)
         return (x * (1.0 / np.sqrt(np.dot(x, x) / x.size + self.eps)) * self.norm).astype(np.float32)
 

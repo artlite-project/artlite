@@ -2803,11 +2803,18 @@ void {{ p }}_collect(const float *__restrict r, {{ p }}_mw *__restrict ws{{ ", f
 {% else %}
         al::copy<{{ YB }}, 32>(yt + {{ YB }}, r);
 {% endif %}
-    else  // (its partial sums of our block, on every tile: unrolled, 19 cycles at YB 64; Peano's rolled loop, a
+    else {  // (its partial sums of our block, on every tile: unrolled, 19 cycles at YB 64; Peano's rolled loop, a
         // pipelined ZOL, takes 40 and 160 B more of the main core, where the 35B-A3B drafter design's pages need room)
         AIE_LOOP_UNROLL_FULL
         for (int i = 0; i < {{ YB }}; i += 32)
             aie::store_v(yt + i, aie::add(aie::load_v<32>(yt + i), aie::load_v<32>(r + i)));
+{% if tall %}
+        if ({% for f in tall %}{{ " || " if not loop.first else "" }}(fm & 255) == {{ fid[f] }}{% endfor %})  // (a tall tile: block 1's too)
+            AIE_LOOP_UNROLL_FULL
+            for (int i = {{ YB }}; i < {{ 2 * YB }}; i += 32)
+                aie::store_v(yt + i, aie::add(aie::load_v<32>(yt + i), aie::load_v<32>(r + i)));
+{% endif %}
+    }
 {% elif rowsplit %}
     float *__restrict yh = yt + {{ p }}_hy(st[{{ S_FMT }}]);  // (a row-split tile: the helper's rows)
     for (int i = 0; i < 64; i += 32)
@@ -2951,6 +2958,7 @@ __attribute__((noinline)) void {{ p }}_cend({{ p }}_mw *__restrict ws{{ ", float
 {% endif %}
 {% if moe %}
     const int gu = (flags & {{ F_GU }}) | ((fw & {{ B_GU }}) ? {{ F_GU }} : 0);  // (F_GU, or this block's B_GU)
+    const int nb = G{{ " + (R > 16)" if tall else "" }};  // (the tile's row blocks{{ ": a tall tile's (G 1) two, its rows 16 .. in block 1" if tall else "" }})
 {% if wide %}
     {{ p }}_rows(ws, flags & ~{{ F_GU }}, 0, {{ YB }} * G);
     const int nw = gu ? {{ p }}_guwin(ws, S, R) : 0;  // (gate / up: the windows completed, [8 gate | 8 up] each)
@@ -3012,29 +3020,32 @@ __attribute__((noinline)) void {{ p }}_cend({{ p }}_mw *__restrict ws{{ ", float
         }
         add = a;
     }
-{% elif gu_win %}
-    {{ p }}_rows(ws, flags & ~{{ F_GU }}, {{ YB }} * G);
+{% else %}
+{% if gu_win %}
+    {{ p }}_rows(ws, flags & ~{{ F_GU }}, {{ YB }} * nb);
     const int nw = gu ? {{ p }}_guwin(ws, S, R) : 0;  // (gate / up: 8 outputs once the window completes, else none)
 {% else %}
-    {{ p }}_rows(ws, flags | gu, {{ YB }} * G);
+    {{ p }}_rows(ws, flags | gu, {{ YB }} * nb);
+{% endif %}
 {% endif %}
 {% if not wide and not qtails %}
+    const int RB = {{ "R > 16 ? 16 : R" if tall else "R" }};  // (the rows of a block)
     int add = 0;
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < S; s++) {  // (per block of 16 rows: R rows of a row group, or a tile's rows; F_GU: 8 outputs)
         int a = 0;
         float *__restrict as = aw + {{ ACC_AT // 4 }} + {{ H }} * s;
         AIE_LOOP_NO_UNROLL
-        for (int j = 0; j < G; j++) {  // (a gate / up tile: one row group)
-            const int k = gu ? {{ "nw" if gu_win else 8 }} : (nv - R * j > R ? R : nv - R * j);
+        for (int j = 0; j < nb; j++) {  // (a gate / up tile: one row group)
+            const int k = gu ? {{ "nw" if gu_win else 8 }} : (nv - RB * j > RB ? RB : nv - RB * j);
             if (k > 0)
-                a += {{ p }}_slot(ws, s, flags, fw, k, row0 + r0 + R * j, n + a, j, as);
+                a += {{ p }}_slot(ws, s, flags, fw, k, row0 + r0 + RB * j, n + a, j, as);
         }
         add = a;
     }
 {% endif %}
     AIE_LOOP_NO_UNROLL
-    for (int b = 0; b < G; b++)  // (the tile's row blocks; the others are zero)
+    for (int b = 0; b < nb; b++)  // (the tile's row blocks; the others are zero)
         AIE_LOOP_UNROLL_FULL
         for (int i = 0; i < {{ YB }}; i += 16)
             aie::store_v(yt + {{ YB }} * b + i, aie::zeros<float, 16>());

@@ -401,7 +401,8 @@ class DecodeOverlayOperator(ArtcOperator):
                  a_bcast: tuple[tuple[int, int], ...] = (), pairs: bool = False, split: bool = False,
                  tails: bool = False, tail_pairs: bool = False, gating: str = "softmax", shared_gate: bool = True,
                  rot: bool = False, norm_objs: bool = True, rg: bool = False, states: bool = False, units: int = 0,
-                 situ: tuple[float, float] = (4.0, 25.0), qtails: bool = False, hc: int = 0, qsa: int = 0):
+                 situ: tuple[float, float] = (4.0, 25.0), qtails: bool = False, hc: int = 0, qsa: int = 0,
+                 tall: tuple[str, ...] = ()):
         """act: the gate/up activation ("silu", "gelu": its tanh form, "gelu_erf"; "situ": Inkling's experts' b tanh(g / b)
         sigmoid(g) lb tanh(u / lb), (b, lb) = ``situ``: ``kmath.situ``); post: post-norm residual updates (F_POST, F_VOUT); pli: the
         F_PLI epilogue (gelu(y) times per-layer inputs); packed: the phases' inputs hold the step's slots only
@@ -434,7 +435,10 @@ class DecodeOverlayOperator(ArtcOperator):
         as row groups; their input's last chunk the tail's super-blocks repeated, ``hinput``; a states design's, row-group
         tiles of every format); hc: the streams of a hyper-connections residual (``decode.hc``: its phases on fp32 states, a
         states design without Inkling's residual stream step, ``protocol.HC``); qsa: (hc) the dims of QSA's pooled index
-        keys (``decode.qsa``: the helper's ``hidx``, on a page of its own after the Engram's)."""
+        keys (``decode.qsa``: the helper's ``hidx``, on a page of its own after the Engram's); tall: (moe) formats of tiles of
+        more than 16 rows that only plain row tiles take (a screened head's plane: no gate / up, no expert down, no row
+        groups): the narrow frame reads such a tile's rows as two blocks of 16, where any other format of more than 16
+        rows makes the design wide (its gate / up windows of 32 rows and the downs' ``accum``: 1.6 KB of the main core)."""
         assert slots in (4, 8, 16) and (slots == 4 or not (post or pli or tok or moe)), slots
         assert slots != 16 or not (rot or states or split or pairs or tails or qtails or rg or units), \
             "designs of 16 slots: dense, plain features (``decode.design``'s \"Designs of 16 slots\")"
@@ -519,7 +523,9 @@ class DecodeOverlayOperator(ArtcOperator):
         self.tails, self.tail_pairs = tails, tail_pairs
         assert not tails or (self.xh and moe is None), "tails: dense designs of the super-block split"
         assert not tail_pairs or tails, "tail_pairs: designs with tails"
-        self.wide = any(r > 16 for r in rows.values())  # (tiles of more than 16 rows)
+        assert not tall or (moe and slots == 4 and not qtails and all(16 < rows[f] <= 32 for f in tall)), tall
+        self.wide = any(r > 16 for f, r in rows.items() if f not in tall)  # (tiles of more than 16 rows: not tall ones)
+        self.tall = () if self.wide else tuple(sorted(tall))  # (a wide frame reads them anyway)
         self.yt = (128 if self.wide else 64) * slots // 4  # (floats of a row tile's outputs)
         # (floats of the helper's partial rows: its row groups of a tile in the super-block split, or half a row-split's)
         # (floats of the helper's partial rows: [g][slot][r] of its row groups of a tile: 4 at 4 slots, the formats' at 8)
@@ -701,7 +707,7 @@ class DecodeOverlayOperator(ArtcOperator):
                                  W_IN=W_IN, W_OUT=W_OUT, W_RES=W_RES, L_WE=L_WE, L_WF=L_WF, WIN_FLOATS=WIN_FLOATS,
                                  B_TWO=gemv.B_TWO,
                                  XPAY=XPAY, OBJ_K=self.obj_k, NX_PER_NORM=self.nx_per_norm,
-                                 RES_SLOTS=self.res_slots, wide=self.wide, gv=Attr(gv),
+                                 RES_SLOTS=self.res_slots, wide=self.wide, tall=self.tall, gv=Attr(gv),
                                  rows=list(self.rows.items()), fid={n: f.fid for n, f in FORMATS.items()},
                                  rowsplit=bool(self.rowsplit), rows_split=self.rowsplit,
                                  helper_y=[(f, gemv.helper_y(f, self.chunk.nsb)) for f in self.rowsplit
@@ -1058,12 +1064,13 @@ class DecodeOverlayOperator(ArtcOperator):
                         answer()
                 answer()
 
-            def emits() -> None:
+            def emits(msg: bool = True) -> None:  # (msg False: C objects alone, where no M object can be pending:
+                # 304 B less of control code for a combine's two loops)
                 for _ in range_(ws[i_st + S_NE]):
                     o = c_f.acquire(1)
                     emit(ws, o, *ea)
                     c_f.release(1)
-                if m_f is not None:
+                if m_f is not None and msg:
                     for _ in range_(ws[i_st + S_NM]):
                         o = m_f.acquire(1)
                         emit(ws, o, *ea)
@@ -1193,7 +1200,7 @@ class DecodeOverlayOperator(ArtcOperator):
                         x = x_f.acquire(1)
                         command(lambda c, x=x: hinjc(x, ws, c))
                         answer()
-                        emits()
+                        emits(msg=False)
                         x_f.release(1)
                     for _ in range_(ws[i_st + S_NHA]):
                         a = a_f.acquire(1)
@@ -1201,7 +1208,7 @@ class DecodeOverlayOperator(ArtcOperator):
                             x = x_f.acquire(1)
                             command(lambda c, x=x, a=a: hcombc(x, a, ws, c))
                             answer()
-                            emits()
+                            emits(msg=False)
                             x_f.release(1)
                         a_f.release(1)
                 if self.ink:  # (F_INK) the residual stream's step on the phase's rows, per part of the step (several

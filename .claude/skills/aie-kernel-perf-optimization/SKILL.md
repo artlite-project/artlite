@@ -183,7 +183,9 @@ Levers that worked (1.1 KB saved on the decode overlay's main core):
   find which pass grows a core.
 - **Code per core**: render a shared function per core with only that core's cases; use one kernel entry per operation
   and fold small end-of-phase work into the last call of an existing kernel (every kernel call also adds Worker
-  control code). A Python helper called twice in the IRON program inlines its loops twice. Split the work between
+  control code). A Python helper called twice in the IRON program inlines its loops twice, each call all of them: pass
+  a call site's case as a Python flag so that it emits only the loops it runs (`decode.design`'s `emits(msg=False)`
+  where no M object can be pending: 304 B). Split the work between
   neighbour cores by kind (one core builds the input panels, the other computes and keeps the outputs).
 - **Smaller functions**: move shared helpers out of line (`noinline`). Apply `minsize` to cold dispatchers, rolled
   (`AIE_LOOP_NO_UNROLL`) call loops and copies, deciding per function by compiling the kernels alone without linking.

@@ -85,8 +85,11 @@ def test_decode_kl(model: NpuQwen) -> None:
     rows, ms = [], []
     for t in tokens[p - 1:]:
         t0 = time.perf_counter()
-        rows.append(np.asarray(model.steps([t])[0], np.float32))
+        row = model.steps([t])[0]
+        if hasattr(row, "top"):  # (a greedy choice: a screened head's exact top, ``decode.screen``)
+            row.top(1)
         ms.append(1e3 * (time.perf_counter() - t0))
+        rows.append(np.asarray(row, np.float32))  # (every logit exact: the test's alone, untimed)
     want = np.asarray(serial.logits, np.float32)
     kl = kl_rows(want, np.stack(rows))
     floor = kl_rows(want, np.asarray(batched.logits, np.float32))

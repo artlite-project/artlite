@@ -237,6 +237,11 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         self.period = 4 * attn.POS_PER_GROUP  # (the steps' sub-steps repeat from group 3 on: ``subs``)
         self.moe = cfg.moe
         tiles = {f: sum(len(b.rows[0]) for r in img.regions for b in r.blocks if b.fmt == f) for f in fmts}
+        # (an MoE design's formats of more than 16 rows that only the LM head's plain row tiles take: read as two blocks in
+        # the narrow frame, ``decode.design``'s ``tall``; any other makes the design wide)
+        big = {f for f in fmts if img.R[f] > 16}
+        tall = tuple(sorted(big)) if cfg.moe and big and not big & set(formats) and not any(
+            b.fmt in big or b.fmt2 in big for r in img.regions + img.slabs if r.name != "lm" for b in r.blocks) else ()
         paged = paged_formats(gguf, fmts, wide=cfg.moe and max(img.R[f] for f in fmts) > 16, rot=self.paro,
                               nbytes=tiles if self.paro else None, slots=slots)  # (PARO: its image's rows, not the
         # file's F16 tensors)
@@ -252,7 +257,8 @@ class QwenOverlay(ParoSteps, ModelOverlay):
                                       tails=any(r.half for r in img.regions),
                                       tail_pairs=any(b.pt for r in img.regions for b in r.blocks),
                                       **({"hc": cfg.hc} if cfg.hc else {}),
-                                      **({"qsa": cfg.indexer_dim} if cfg.hc and cfg.indexer_heads else {}))
+                                      **({"qsa": cfg.indexer_dim} if cfg.hc and cfg.indexer_heads else {}),
+                                      tall=tall)
         self.g8 = self.gsh is not None and self.gsh.slots == 8  # (the GDN core of 8 slots: ``gdn``'s "8 slots")
         self.g4 = self.gsh is not None and slots == 4 and self.gsh.chunk  # (chunkwise of 4: ``gdn``'s "Chunkwise", "4 slots")
         self.blocks = self.g4 or self.g8  # (a chunkwise core: the states at the ends of blocks of 8 positions, ``GdnCursor.half``)
@@ -269,7 +275,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             self.attn_steps.raw_out = self.qsa.raw_drain
         self.conv = ConvHandoff(self)  # (the conv states between the decode and the prefill)
         if img.screen:
-            self.screen = Screen(gguf, img.lm, self._f32("output_norm.weight"), cfg.rms_norm_eps,
+            self.screen = Screen(gguf, img.lm, None if cfg.hc else self._f32("output_norm.weight"), cfg.rms_norm_eps,
                                  min(self.vocab, cfg.vocab_size))
         self._plan()
 

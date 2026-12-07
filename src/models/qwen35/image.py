@@ -179,7 +179,9 @@ class QwenImage(HcImage, RotatedImage, MoeImage, TileImage):
         trunk = all(contiguous(r, self.slots_k) for r in self.regions)
         lm = "output.weight" if "output.weight" in gguf else "token_embd.weight"
         # (the LM head as its high plane, the logits that matter exactly on the host: ``decode.screen``)
-        screens = self.SCREEN and screened(self.qtype(lm), self.formats(), max_formats=None if eight else FILE_FORMATS)
+        # (a design of 8 slots or of hyper-connections pages every format: its link checks the plane's page)
+        screens = self.SCREEN and screened(self.qtype(lm), self.formats(),
+                                           max_formats=None if eight or cfg.hc else FILE_FORMATS)
         if dflash is not None and not cfg.moe and (self.paro or screens and not trunk):  # (a DFlash2 drafter's head: the
             # first rows of each column of the screened head's plane, the logits of its drafts only; in a region-major
             # image, which a PARO image always is)
