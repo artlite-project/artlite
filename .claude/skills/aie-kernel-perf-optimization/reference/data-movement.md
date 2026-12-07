@@ -16,7 +16,8 @@ II.
 | path | rate |
 |---|---|
 | a DMA channel, a stream-switch port | 64 bit per cycle = 8 B at 1.8 GHz = 14.4 GB/s (AM027) |
-| the core's direct stream port | 4 B per cycle (7.2 GB/s) each way; ObjectFifos do not use it, and the core spends an issue slot per 32-bit word (aie2p-coding section 2). A broadcast that includes a core port runs at that port's rate (a DMA consumer on it gets 7.0 instead of 13.2 GB/s) |
+| a cascade (into the south or east neighbour core) | 64 B per cycle (115 GB/s), on the load A and store slots of L1 accesses (aie2p-coding section 2) |
+| the core's direct stream port | 4 B per cycle (7.2 GB/s) each way, from a DMA or another core's port; ObjectFifos do not use it, and the core spends an issue slot per 32-bit word (aie2p-coding section 2). A broadcast that includes a core port runs at that port's rate (a DMA consumer on it gets 7.0 instead of 13.2 GB/s) |
 | a core's input DMA channel (S2MM) | 8 B per cycle: every consumer of a broadcast receives the whole stream at this rate |
 | one shim MM2S channel reading DDR alone | ~13.8 GB/s, i.e. 7.7 B per array cycle of its 8 B/cycle stream; Krackan: 14.2 GB/s |
 | one shim tile, both MM2S channels | ~27 GB/s, i.e. 15.5 B per cycle (the shim DMA's 128-bit AXI master, AM020); Krackan: 28.1 GB/s |

@@ -48,7 +48,6 @@ annotations drive.
    `ARTLITE_PROFILE_COUNTERS=33:34,33:33,23:23` (window cycles, window count, memory stall: see the profiling skill).
    Compare cycles per window with the region's static cycles (`measure_ii.call_cycles` on the same kernel). If they are
    equal, there are no conflicts. If the window takes longer and shows memory stalls, there are conflicts or spills.
-   Count in turbo mode (`measuring.md` "Which counters").
 2. **Which region**: the memory module's counters `m:77:77` .. `m:84:84` (`CONFLICT_DM_BANK_0` .. `7`, two per run).
    They come in near-equal pairs (the two banks of a region) and count the whole dispatch, not the window, so compare
    builds that differ only in the region of interest.

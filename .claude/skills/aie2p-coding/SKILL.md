@@ -56,16 +56,22 @@ NPUs" (GEMM design and evaluation on XDNA / XDNA2).
   SLVERR [AM027]. Measured: control packets into a core that is running a loop never complete (the row's broadcast
   stalls).
 - Core load / store: two 512-bit load units and one 512-bit store unit, each with an AGU (2D / 3D addressing). [AM027]
-- Streams: one 32-bit input and one 32-bit output AXI4-Stream, plus 512-bit cascade streams (accumulator forwarding)
-  with a two-deep 512-bit FIFO on each side. [AM027] Measured: a core port carries 4 B/cycle. `get_ss()` compiles to
-  `mov rX, ss` on the load A slot and `put_ms` to a store-slot `mov ms`, one word per instruction (there is no vector
-  stream access). A cascade read is `vmov.k dm, scd` on load A (4 per 2048-bit accumulator) and a write is
-  `vmov mcd, bm` on the store slot, so it uses the same slots as an L1 C round trip (the ISA's
-  `vaddmac.f dst, acc, scd, ...`, which adds the cascade inside the MAC, has no Peano intrinsic). Both cascade
-  directions carry >= 12 B/cycle. **In the driver's default power mode, core-to-core streams (one core's output port
-  into another core's input port) and the west-to-east cascade lost or duplicated words under flow control**; in turbo
-  mode, 640 K stream words and 64 K cascade words arrived exactly. DMA -> core port and core port -> DMA are exact in
-  both modes.
+- Streams: one 32-bit input and one 32-bit output AXI4-Stream, plus 512-bit cascade streams (accumulator forwarding
+  into the south or east neighbour) with a two-deep 512-bit FIFO on each side. [AM027] Measured: a core port carries a
+  32-bit word per cycle, from a DMA or from another core's port (in one column, across columns, 6 columns away, in a
+  3-way broadcast), and a cascade a 512-bit word per cycle in both directions (64-word loops ran at their bound: 3.5
+  and 56 B/cycle). `get_ss()` compiles to `mov rX, ss` on the load A slot and `put_ms` to a store-slot `mov ms`, one
+  word per instruction (there is no vector stream access). The stream switch moves 64-bit words, so an output port
+  sends its words in pairs: a lone word waits in the port for the next one, or goes alone with TLAST (`put_ms(v, 1)`).
+  A cascade read is `vmov.k dm, scd` on load A (4 per 2048-bit accumulator) and a write is `vmov mcd, bm` on the
+  store slot, so it uses the same slots as an L1 C round trip (the ISA's `vaddmac.f dst, acc, scd, ...`, which adds
+  the cascade inside the MAC, has no Peano intrinsic). Streams (core ports and DMA channels) and cascades are
+  flow-controlled and exact during a dispatch, under any pacing, in `default`, `performance` and `turbo` alike. **A
+  transfer between two columns that is still in flight between dispatches loses or duplicates data when clock gating
+  is on** (section 4; measured in `default` and `performance`, exact in `turbo`): core-port and DMA streams repeat or
+  drop 64-bit pairs (a DMA link also lost whole 1 KB BDs), a W -> E cascade whole 512-bit words. Transfers within one
+  column, N -> S cascades included, arrive exactly. End a dispatch only after its transfers between columns have
+  arrived.
 - DMA channels per tile: compute and shim tiles have 2 S2MM + 2 MM2S; memory tiles have 6 S2MM + 6 MM2S. [AM027,
   GEMM-gen]
 - A core reads and writes its own data memory and the data memories of its north, south and west neighbours (shared
@@ -99,7 +105,10 @@ NPUs" (GEMM design and evaluation on XDNA / XDNA2).
 - Power modes for `xrt-smi configure --pmode <mode>`: `default` = dynamic DPM; `powersaver` = 792 MHz; `balanced` =
   medium DPM (1267 MHz); `performance` = 1800 MHz with clock gating on; `turbo` = 1800 MHz with clock gating off
   (cannot be set while an NPU context is active). `sudo xrt-smi configure --pmode performance --device
-  0000:c5:00.1` is safe at any time.
+  0000:c5:00.1` is safe at any time. With clock gating on, the array's clock nearly stops between dispatches (the
+  cores' timers advance ~1-2 M cycles per second; 1.8 G in turbo). During a dispatch the cores count every cycle,
+  stalls included, in `default`, `performance` and `turbo` alike (a 1 M-cycle stall on a stream, a cascade or a lock
+  counted 1.000-1.005 M). What gating does to transfers still in flight: section 2.
 - The cores' counters measure 1.81 GHz in turbo under any load; the reported `h_clock` is a lagging average.
 - Off-chip bandwidth is set by the chip, not by the array. Measured with `artlite-probe` in power mode `default`, all at
   1.81 GHz, and also with all 32 cores running MMULs:

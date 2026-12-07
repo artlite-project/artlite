@@ -61,8 +61,8 @@ traps).
 **Clock: 1.81 GHz** in turbo, under any load: seconds = cycles / 1.81e9. A window's counted cycles are its schedule
 plus stall cycles (memory, lock, stream), and the stall counters account for the difference exactly. When end-to-end
 time exceeds busy cycles / 1.81 GHz, look for the stalls, the waits outside the windows or the DMA floor; never fit a
-multiplier. In the driver's default power mode a stalled core's counters stop, so count in turbo (`measuring.md`
-"Which counters").
+multiplier. During a dispatch the counters count every cycle in any power mode; only a window that spans dispatches
+needs turbo (`measuring.md` "Which counters").
 
 ## 2. Restructurings that worked
 
