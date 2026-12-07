@@ -87,7 +87,7 @@ from artlite.decode.protocol import (
     XPAY,
     max_k_of,
 )
-from artlite.decode.qsa import QsaTransfers
+from artlite.decode.qsa import RING, QsaTransfers
 from artlite.decode.screen import Screen, Screened
 from artlite.decode.step import Part
 from artlite.decode.vring import substeps
@@ -705,6 +705,13 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         st = Step(S, subs, b=b)
         self.moe_steps.route(seq)
         runs = self._runs(lm)
+        rest: list[tuple[int, str]] = []
+        if hc.eng is not None and S > 1:  # (the Engram's passes take its A objects once each: the run that holds them
+            # ends after them, its rest follows the passes' copies, ``HcTransfers.engram``)
+            r = next(r for r in runs if (hc.eng, "hce") in r)
+            k = r.index((hc.eng, "hce")) + 1
+            rest = r[k:]
+            del r[k:]
         self._weight_run(seq, runs[0])
         hc.begin()
         if self.qsa:
@@ -712,7 +719,8 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         hc.combine(seq, S, first=True)
         for L in self.layers:
             if L == hc.eng:  # (the history transfers, patched per position: ``_set_position``)
-                st.ring = hc.engram(seq, S)
+                st.ring = hc.engram(seq, S, again=lambda L=L: self._weight_run(seq, [(L, "hce")]),
+                                    rest=(lambda: self._weight_run(seq, rest)) if rest else None)
             hc.mixer(seq, L, "a", S, self._input(L))
             if cfg.attention[L]:
                 self.attn_steps.build(seq, st, L, S, next((r for r in runs if r[0] == (L, "attn_out")), None))
@@ -844,11 +852,13 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             self.gdn_steps.patch_panels(st, p)
         if st.ring is not None:  # (the Engram's history rows of p, ``HcTransfers.patch``)
             st.tr.flush_lines(np.unique(self.hc.patch(st.tr.words, st.ring, p) & ~63))
-        if st.qsa is not None:  # (QSA's ring slot, record and lane of p; its block's rotation, ``QsaTransfers``)
-            st.tr.flush_lines(np.unique(self.qsa.patch(st.tr.words, st.qsa, p) & ~63))
-            b4 = p // 4 * 4
-            self.qsa.rotation(p, np.concatenate(attn.rope_cs(self.cfg, rope[:1] if b4 == p else self.rope[b4:b4 + 1]),
-                                                1)[0])
+        if st.qsa is not None:  # (QSA's ring slots of the positions, the pooled block's record, lane and rotation: its
+            # first position's, ``QsaTransfers``)
+            st.tr.flush_lines(np.unique(self.qsa.patch(st.tr.words, st.qsa, p, st.S) & ~63))
+            b = self.qsa.pooled(p, st.S)
+            q = RING * b
+            self.qsa.rotation(b, np.concatenate(attn.rope_cs(self.cfg, rope[q - p:q - p + 1] if q >= p else
+                                                              self.rope[q:q + 1]), 1)[0])
         if self.ash is not None:
             self.attn_steps.set_position(st, p, np.concatenate(attn.rope_cs(self.cfg, rope), 1))
         self._rope_used = (p, p + st.S, rope.tobytes())

@@ -32,6 +32,7 @@ the column's channels, each padded to whole tiles), and after its block the data
 object: per column the next mixer's gamma of its channels, fp32 [stream][H / 8]); the head's ("h") before the LM head.
 """
 
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -68,7 +69,6 @@ from .protocol import (
 )
 
 MIXERS = {"a": "attn", "f": "ffn"}  # (a layer's mixers: before its attention / GDN block, before its FFN)
-EKV_COL = 8192  # (EKV's bytes per column: the keys, the value, room for the value object's payload)
 RING_ROWS = 6  # (the Engram's history rows per stream and position class: 3 and their mirrors, ``HcTransfers``)
 DIMS_STREAMS = (XB // 8, 2, XB // 8, 2 * XPAY // 4)  # (shim BD dims of a column's hc state objects in HCX: 2 XPAY apart)
 
@@ -237,7 +237,11 @@ class HcTransfers:
         if self.eng is not None:
             self.row = 4 * self.H // COLS  # (a history row: a column's channels of a stream, fp32)
             self.rcol = self.hc * 3 * RING_ROWS * self.row  # (RING's bytes per column)
-            self.ekv = take("ACT", 256 + COLS * EKV_COL) + 256
+            self.eslot = 4 * (self.hc + 1) * self.H // COLS  # (EKV's bytes per column and slot: the keys, the value)
+            # (EKV's bytes per column: the slots' keys and values, room for the last slot's value object's payload)
+            self.ecol = (ov.SLOTS - 1) * self.eslot + self.hc * self.row + XPAY
+            self.ekv = take("ACT", 256 + COLS * self.ecol) + 256
+            self.ejunk = take("ACT", 512)  # (a pass's partial sums of the slots past its one, ``engram``)
             self.pse = take("ACT", 256 + XPAY) + 256
             self.eng_s, self.eng_c, self.eng_c2 = take("ACT", XB), take("ACT", XB), take("ACT", XB)
             self.ring = take("GOBJ", 256 + COLS * self.rcol) + 256
@@ -247,7 +251,7 @@ class HcTransfers:
         act = self.ov.dev.view("ACT")
         bufs = [(o, COLS * self.col) for o in self.hcx] + [(o, XPAY) for o in self.ps + self.inj]
         if self.eng is not None:
-            bufs += [(self.ekv, COLS * EKV_COL), (self.pse, XPAY)]
+            bufs += [(self.ekv, COLS * self.ecol), (self.pse, XPAY)]
         for off, n in bufs + [(o, COLS * XPAY) for o in self.lo]:
             act[off - 256:off + n] = 0
 
@@ -272,8 +276,8 @@ class HcTransfers:
             h = self.hc // 2
             heads += [(self.eng_s, 4, 7, 8, 0, 0, 0), (self.eng_c, 3, 2, 0, h, 2, 0), (self.eng_c2, 5, 0, 2, h, 2, h)]
         for off, k, ni, e, na, nc, t in heads:
-            m = np.zeros(META, np.int32)
-            m[M_FLAGS], m[M_NS], m[M_NX], m[M_NT], m[M_HCOMB] = F_MAIN, S, ni + na * nc, na, k
+            m = np.zeros(META, np.int32)  # (the Engram's phases: one slot's, a pass per slot, ``engram``)
+            m[M_FLAGS], m[M_NS], m[M_NX], m[M_NT], m[M_HCOMB] = F_MAIN, S if k < 3 else 1, ni + na * nc, na, k
             m[M_HNI], m[M_HE], m[M_HNA], m[M_HNC], m[M_HS] = ni, e, na, nc, t
             out.append((off, m.view(np.uint8)))
         return out
@@ -396,62 +400,79 @@ class HcTransfers:
         for c in range(COLS):
             ov._values_to(seq, c, to, e0=h8 * c, n=h8, S=S)
 
-    def engram(self, seq: Sequence, S: int) -> np.ndarray:
-        """The Engram after the combine before its layer's attention mixer (one slot): "ekv" (the step's gathered rows
-        by the key and value projections, fp32 into EKV: [column][key 0 .. hc - 1 | value] x H / 8), its sums (the
-        combine's partial sums of x^2, the keys, the value, x gamma (the query's and the key's norm weights folded) ->
-        PSE: per column lanes b the dot of key b with x_b gamma, 4 + b the keys' sums of squares, 8 the value's, 9 + b
-        the streams' totals) and its combine (the gates from PSE, the value; per stream its history (``patch``) and
-        x_t under its A object: the normed row out twice into the history, x' and x' gamma' out; the partial sums last).
-        The combine is two phases of half the streams each: the other cores skip a phase's X objects before its A
-        objects, so the main core, which takes an A object per stream between them, gets at most two (``protocol``'s
-        M_HCOMB). Returns the history transfers' (BD word index, column, stream, kind: 0 the fill, 1 and 2 the row and its
-        mirror) for ``patch``."""
-        assert S == 1, "the Engram: steps of one slot"
+    def engram(self, seq: Sequence, S: int, *, again: Callable[[], None] | None = None,
+               rest: Callable[[], None] | None = None) -> np.ndarray:
+        """The Engram after the combine before its layer's attention mixer: "ekv" (the step's gathered rows by the key and
+        value projections, fp32 into EKV: [column][slot][key 0 .. hc - 1 | value] x H / 8), then per slot s a pass of its
+        sums (the combine's partial sums of x^2, the keys, the value, x gamma (the query's and the key's norm weights
+        folded) -> PSE: per column lanes b the dot of key b with x_b gamma, 4 + b the keys' sums of squares, 8 the
+        value's, 9 + b the streams' totals) and its combine (the gates from PSE, the value; per stream its history
+        (``patch``) and x_t under its A object: the normed row out twice into the history, x' and x' gamma' out; the
+        partial sums last). The combine is two phases of half the streams each: the other cores skip a phase's X objects
+        before its A objects, so the main core, which takes an A object per stream between them, gets at most two
+        (``protocol``'s M_HCOMB).
+
+        A pass is one slot's work (its metadata's M_NS 1): its fills of the states and of the partial sums start 32 s
+        and 128 s bytes on (slot s's lanes at slot 0's, all that a combine of one slot reads), its drains go into slot
+        s's lanes (the other slots' zero partial sums into a junk buffer), and its history is position p + s's. Each
+        pass syncs before its combine, so the last pass of a step of 4 reads the row its first pass wrote (position
+        p + 3's tap at p). Each combine takes the hce region's A objects: the step's weight run holds them once, so
+        ``again`` pushes them for each pass after the first (after its sums' sync: the oldest A task, the pass before's,
+        can complete by then) and ``rest`` the run's weights after them, after the last pass. Returns the history
+        transfers' (BD word index, column, stream, kind: 0 the fill, 1 and 2 the
+        row and its mirror, slot) for ``patch``."""
         ov = self.ov
         dev, L, n = ov.dev, self.eng, len(self.hcx)
         ov._phase(seq, (L, "ekv"), S, None)
-        for c in range(COLS):
-            seq.drain("C", c, dev.address("ACT", self.ekv + EKV_COL * c), S * 4 * (self.hc + 1) * self.H // COLS)
-        seq.sync()
+        for c in range(COLS):  # (its C objects (j, slot) of 32 fp32 -> the slots' areas)
+            seq.drain("C", c, dev.address("ACT", self.ekv + self.ecol * c), S * self.eslot,
+                      None if S == 1 else (32, S, self.eslot // 4, 32))
         hcx, ps = self.hcx[self.nc % n], self.ps[(self.nc - 1) % len(self.ps)]
-        for c in range(COLS):
-            e = self.ekv + EKV_COL * c
-            for off in (self.eng_s, ps - 256, e - 256, e + self.hc * self.row - 256):
-                self._x(seq, c, off, XB)
-        for c in range(COLS):
-            self._x(seq, c, hcx + c * self.col + XPAY - 256, self.hc * XB, DIMS_STREAMS)
-        for c in range(COLS):
-            seq.drain("C", c, dev.address("ACT", self.pse + 512 * c), 512)
-        seq.sync()
         src, dst, psn = hcx, self.hcx[(self.nc + 1) % n], self.ps[self.nc % len(self.ps)]
         self.nc += 1
-        for c in range(COLS):
-            for off in (self.eng_c, self.pse - 256, self.ekv + EKV_COL * c + self.hc * self.row - 256):
-                self._x(seq, c, off, XB)
         ring = dev.address("GOBJ", self.ring)
         out = []
-        for t in range(self.hc):  # (in rounds: a stream's drains before the next one's fills; the second half's phase)
+        for s in range(S):
+            seq.sync()
             for c in range(COLS):
-                if t == self.hc // 2:
-                    self._x(seq, c, self.eng_c2, XB)
-                out.append((seq.fill("X", c, ring, XB), c, t, 0))
-                self._x(seq, c, src + c * self.col + 2 * XPAY * t - 256, XB)
+                e = self.ekv + self.ecol * c + self.eslot * s
+                for off in (self.eng_s, ps - 256 + 128 * s, e - 256, e + self.hc * self.row - 256):
+                    self._x(seq, c, off, XB)
             for c in range(COLS):
-                out += [(seq.drain("C", c, ring, self.row)[0], c, t, k) for k in (1, 2)]
-                self._streams_out(seq, c, dst + c * self.col + 2 * XPAY * t, 2, S)
-        for c in range(COLS):
-            seq.drain("C", c, dev.address("ACT", psn + 512 * c), 512)
+                self._x(seq, c, hcx + c * self.col + XPAY - 256 + 32 * s, self.hc * XB, DIMS_STREAMS)
+            for c in range(COLS):
+                seq.drain("C", c, dev.address("ACT", self.pse + 512 * c), 512)
+            seq.sync()
+            if s and again is not None:
+                again()
+            for c in range(COLS):
+                for off in (self.eng_c, self.pse - 256, self.ekv + self.ecol * c + self.eslot * s + self.hc * self.row - 256):
+                    self._x(seq, c, off, XB)
+            for t in range(self.hc):  # (in rounds: a stream's drains before the next one's fills; the second half's phase)
+                for c in range(COLS):
+                    if t == self.hc // 2:
+                        self._x(seq, c, self.eng_c2, XB)
+                    out.append((seq.fill("X", c, ring, XB), c, t, 0, s))
+                    self._x(seq, c, src + c * self.col + 2 * XPAY * t - 256 + 32 * s, XB)
+                for c in range(COLS):
+                    out += [(seq.drain("C", c, ring, self.row)[0], c, t, k, s) for k in (1, 2)]
+                    self._streams_out(seq, c, dst + c * self.col + 2 * XPAY * t + 32 * s, 2, 1)
+            for c in range(COLS):
+                seq.drain("C", c, dev.address("ACT", psn + 512 * c + 128 * s), 128)
+                seq.drain("C", c, dev.address("ACT", self.ejunk), 384)
+        if rest is not None:
+            rest()
         return np.array(out, np.int64)
 
     def patch(self, words: np.ndarray, bds: np.ndarray, p: int) -> np.ndarray:
-        """The history transfers ``bds`` (``engram``) of a step at position p in its transaction's words: per stream
-        and column the class p mod 3's rows of positions p - 9, p - 6, p - 3 (rows q, q + 1, q + 2 of its 6, q = p / 3
-        mod 3, a row the mirror of the one 3 before it) in, the position's normed row out into rows q and q + 3.
-        Returns the words' byte offsets (to flush)."""
-        at, c, t, kind = bds.T
-        q = p // 3 % 3
-        base = self.ov.dev.address("GOBJ", self.ring) + c * self.rcol + (t * 3 + p % 3) * RING_ROWS * self.row
+        """The history transfers ``bds`` (``engram``) of a step at position p in its transaction's words: per slot s
+        (its position u = p + s), stream and column the class u mod 3's rows of positions u - 9, u - 6, u - 3 (rows q,
+        q + 1, q + 2 of its 6, q = u / 3 mod 3, a row the mirror of the one 3 before it) in, the position's normed row
+        out into rows q and q + 3. Returns the words' byte offsets (to flush)."""
+        at, c, t, kind, s = bds.T
+        u = p + s
+        q = u // 3 % 3
+        base = self.ov.dev.address("GOBJ", self.ring) + c * self.rcol + (t * 3 + u % 3) * RING_ROWS * self.row
         addr = base + np.select([kind == 0, kind == 1], [q * self.row - 256, q * self.row], (q + 3) * self.row)
         self.ov._bd_words(words, at, addr, np.where(kind == 0, XB, self.row))
         return np.concatenate([4 * at, 4 * at + 8])

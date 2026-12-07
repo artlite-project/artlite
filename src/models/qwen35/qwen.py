@@ -367,7 +367,7 @@ class NpuQwen(OverlayModel):
                 self.overlay.rope[p:p + n] = self.rope_next + np.arange(n)[:, None]
             out = super().steps(tokens, logits=logits, commit=commit, branch=branch, **eng)
             self.rope_next += n
-        if eng:  # (its steps: one slot, committed)
+        if eng:  # (the window after the step's tokens)
             k = self.engram.cfg.ngram - 1
             self._etail = (*self._etail, *map(int, ids))[-k:] if k else ()
         if self._rounds is not None and self.mtp is not None:  # (while the device is the lane's)
@@ -378,11 +378,6 @@ class NpuQwen(OverlayModel):
             else:
                 self.mtp.follow(n, self._x)
         return out
-
-    @property
-    def step_slots(self) -> int:
-        """(the Engram's: steps of one slot, ``decode.hc``)"""
-        return 1 if self.engram is not None else self.overlay.SLOTS
 
     def _engram(self, tokens: list[int] | Sequence) -> tuple[np.ndarray | None, dict[str, np.ndarray]]:
         """The tokens' ids for the Engram's window (an image position: its image token) and the step's keyword of the

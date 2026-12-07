@@ -19,6 +19,9 @@ sums rounded to bf16; fp32 outputs; the rest fp32):
   these tokens), and within ``QSA_F32`` of fp32's (``Qwen4Ref.qsa_pool`` of fp32 raw keys of the same input: the BFP16
   tiles' 5e-3, the keys' own bfp16 rounding 6e-3).
 
+Each in steps of one slot, of 3 and of 4 (after one of 2: ``SIZES``): the Engram a pass per slot (the last slot of a step
+of 4 reads its first's history row), QSA's steps across two blocks.
+
 The emulation's own distance from fp32 (``qwen4_ref.Qwen4Ref(llama=False)``) is the design's (lo 0.7-1.5e-3, the block
 input 0.3-1.7e-3 on these tokens); over a whole model it meets the budgets of a block's residual and input, which the
 whole-model test checks. llama.cpp's tensors are no reference for single ops: its CPU quantizes the activations
@@ -50,6 +53,9 @@ LAYERS = [0, 1, 3]  # (a GDN layer, the Engram's (a GDN layer), an attention lay
 T = 36  # (tokens of the chat prompt, a step each: the Engram's history of 9 positions wraps; QSA's 9 blocks of 4)
 XG_TOL, LO_TOL, INJ_TOL, IN_TOL, RES_TOL, ENG_TOL, ENG_F32 = 1e-5, 3e-4, 1e-4, 3e-4, 1e-5, 3e-5, 1.2e-3
 QSA, QSA_TOL, QSA_F32 = 3, 1e-3, 1.2e-2  # (the slice's attention layer: QSA's pooled index keys)
+# (the steps' slots over the T tokens: one each; 3 each, a block's last position in a step's first slot; 4 each after
+# one of 2, steps across two blocks and the Engram's tap of its first slot in its last)
+SIZES = {"s1": (1,) * T, "s3": (3,) * (T // 3), "s4": (2,) + (4,) * (T // 4 - 1) + (2,)}
 
 
 def token_rel(got: np.ndarray, want: np.ndarray) -> float:
@@ -119,10 +125,26 @@ def order() -> tuple[list[tuple[int, int, str]], int]:
 ENGRAM = 1  # (the Engram's layer: ``QwenConfig.engram``)
 
 
+def run(sizes: str = "s1") -> dict:
+    """``slice_run``'s, its failure raised again (a hang dispatches once, not once a test)."""
+    r = slice_run(sizes)
+    if isinstance(r, Exception):
+        raise r
+    return r
+
+
 @functools.cache
-def run() -> dict:
-    """The slice's ops over T steps (layer 0 reads llama.cpp's input streams; the Engram the chat's rows): per combine i
-    its streams and their x gamma, per mixer m its rank rows, inject rows and block input (``HcTransfers.KEEP``)."""
+def slice_run(sizes: str) -> dict | Exception:
+    try:
+        return _slice_run(sizes)
+    except Exception as e:  # noqa: BLE001
+        return e
+
+
+def _slice_run(sizes: str) -> dict:
+    """The slice's ops over T tokens in steps of ``SIZES[sizes]`` slots (layer 0 reads llama.cpp's input streams; the
+    Engram the chat's rows): per combine i its streams and their x gamma, per mixer m its rank rows, inject rows and
+    block input (``HcTransfers.KEEP``)."""
     require(MODEL)
     require_name(QWEN4)
     tokens, G = chat()
@@ -133,20 +155,22 @@ def run() -> dict:
     assert ov.cfg.engram.layer == ENGRAM
     emb = Engram(g, ov.cfg.engram).embed(tokens[:T])
     ov.load()
-    ov.prepare(1, logits=True)
     hc, (mixers, _) = ov.hc, order()
     nc = max(c for _, c, _ in mixers) + 1
     inputs = [p for L in LAYERS for p in (ov._input(L), (L, "moe_in"))] + [(-1, "lm")]  # (the mixers' outputs)
     out: dict = {"x": [], "xg": [], "inj": [], "lo": [], "blk": []}
-    for t in range(T):
-        ov.step(np.asarray(G["hc_init"][t], np.float32).reshape(1, ov.cfg.hc, -1), t, logits=True, engram=emb[t:t + 1])
-        out["x"].append([hc.streams(1, i)[0] for i in range(nc)])
-        out["xg"].append([hc.streams(1, i, gamma=True)[0] for i in range(nc)])
-        out["inj"].append([hc.inject(1, m)[0] for m in range(len(mixers) - 1)])
-        out["lo"].append([hc.rank(1, m)[0] for m in range(len(mixers))])
-        rows = [ov.phase_rows(p, ov._sp(1, p), [0])[0, :ov.H] for p in inputs]
+    t = 0
+    for S in SIZES[sizes]:
+        x0 = np.asarray(G["hc_init"][t:t + S], np.float32).reshape(S, ov.cfg.hc, -1)
+        ov.step(x0, t, logits=True, engram=emb[t:t + S])
+        out["x"].append([hc.streams(S, i) for i in range(nc)])
+        out["xg"].append([hc.streams(S, i, gamma=True) for i in range(nc)])
+        out["inj"].append([hc.inject(S, m) for m in range(len(mixers) - 1)])
+        out["lo"].append([hc.rank(S, m) for m in range(len(mixers))])
+        rows = [ov.phase_rows(p, ov._sp(S, p), slice(0, S))[:, :ov.H] for p in inputs]
         out["blk"].append([np.ascontiguousarray(r).view(bfloat16).astype(np.float32) for r in rows])
-    out = {k: [np.stack(v) for v in zip(*rows, strict=True)] for k, rows in out.items()}
+        t += S
+    out = {k: [np.concatenate(v) for v in zip(*rows, strict=True)] for k, rows in out.items()}
     out["qsa"] = ov.qsa.keys(QSA, T // 4)
     out["x0"] = np.asarray(G["hc_init"][:T], np.float32).reshape(T, ov.cfg.hc, -1)
     out["emb"] = emb.astype(np.float32)
@@ -159,9 +183,15 @@ def emu() -> Emulation:
     return Emulation(Qwen4Ref(GGUFFile(MODEL), llama=False))
 
 
-def test_first_combine() -> None:
+@pytest.fixture(scope="module", params=list(SIZES))
+def sizes(request: pytest.FixtureRequest) -> str:
+    """The steps' slots (``SIZES``)."""
+    return request.param
+
+
+def test_first_combine(sizes: str) -> None:
     """The step's first combine takes the input streams as they are."""
-    r = run()
+    r = run(sizes)
     np.testing.assert_array_equal(r["x"][0], r["x0"])
 
 
@@ -169,9 +199,9 @@ MIXERS = order()[0]
 
 
 @pytest.mark.parametrize("m, i, prefix", MIXERS, ids=[p for _, _, p in MIXERS])
-def test_mixer(emu: Emulation, m: int, i: int, prefix: str) -> None:
+def test_mixer(emu: Emulation, sizes: str, m: int, i: int, prefix: str) -> None:
     """A mixer's x gamma (the combine before's), rank and inject rows and block input from the NPU's inputs."""
-    r, ref = run(), emu.ref
+    r, ref = run(sizes), emu.ref
     x = r["x"][i]
     e = token_rel(r["xg"][i], x * ref.w(f"{prefix}_norm.weight").reshape(ref.hc, ref.n))
     assert e <= XG_TOL, f"x gamma {e:.2e}"
@@ -186,10 +216,10 @@ def test_mixer(emu: Emulation, m: int, i: int, prefix: str) -> None:
 
 
 @pytest.mark.parametrize("m, i, prefix", MIXERS[:-1], ids=[p for _, _, p in MIXERS[:-1]])
-def test_combine(m: int, i: int, prefix: str) -> None:
+def test_combine(sizes: str, m: int, i: int, prefix: str) -> None:
     """The residual after a mixer's block: x + w o with the NPU's scatter weights and block output (o from the stream
     of the largest weight)."""
-    r = run()
+    r = run(sizes)
     x, after = r["x"][i], r["x"][i + 1]
     w = 2 * sigmoid(r["inj"][m])  # (T, hc)
     s = w.argmax(1)
@@ -198,9 +228,9 @@ def test_combine(m: int, i: int, prefix: str) -> None:
     assert e <= RES_TOL, f"residual {e:.2e}"
 
 
-def test_engram(emu: Emulation) -> None:
+def test_engram(emu: Emulation, sizes: str) -> None:
     """The Engram's x gamma in (x times its query's and key's norm weights) and its residual out (module docstring)."""
-    r, ref = run(), emu.ref
+    r, ref = run(sizes), emu.ref
     i = order()[1]  # (the Engram's combine: the one before it gives its input)
     x, p = r["x"][i - 1], f"blk.{ENGRAM}.ple_"
     e = token_rel(r["xg"][i - 1], x * (ref.w(p + "norm_query.weight") * ref.w(p + "norm_key.weight")).reshape(ref.hc, ref.n))
@@ -213,9 +243,9 @@ def test_engram(emu: Emulation) -> None:
     assert e <= ENG_F32, f"residual vs fp32 {e:.2e}"
 
 
-def test_qsa_keys(emu: Emulation) -> None:
+def test_qsa_keys(emu: Emulation, sizes: str) -> None:
     """QSA's pooled index keys of the attention layer's blocks (module docstring)."""
-    r, ref = run(), emu.ref
+    r, ref = run(sizes), emu.ref
     x = r["blk"][next(m for m, _, p in MIXERS if p == f"blk.{QSA}.hc_attn")]
     want = ref.qsa_pool(QSA, emu.gemv(x, f"blk.{QSA}.indexer.k_proj.weight"))
     e, q = token_rel(r["qsa"], values(want)), token_rel(values(want), want)
