@@ -160,10 +160,10 @@ Core module (AM029 `Performance_Control0/1`):
   read one at a time, so over a single dispatch their difference drifts by tens of us (a 12 us GEMM item read as
   12-37 us). Sample every 10 or more dispatches (`ARTLITE_PROFILE_SAMPLE_EVERY`); the result then repeats within ~1%.
   Measure in turbo.
-- **Power mode**: during a dispatch, the counters count every cycle in `default`, `performance` and turbo alike: a core
-  stalled 1 M cycles on a stream, a cascade or a lock counted 1.000-1.005 M. Between dispatches, clock gating (every
-  mode but turbo) nearly stops the array's clock (~1-2 M cycles per second), so a window or a stall that spans
-  dispatch ends (a core waiting for the next dispatch) counts only a fraction of its time: a 10 ms lock wait across
+- **Power mode**: during a dispatch, the counters count every cycle in every power mode: a core stalled 1 M cycles on
+  a stream, a cascade or a lock counted 1.000-1.005 M. Between dispatches, clock gating (every mode but turbo) stops
+  the array's clock (host register reads run it briefly), so a window or a stall that spans dispatch ends (a core
+  waiting for the next dispatch) counts little more than its cycles inside dispatches: a 10 ms lock wait across
   dispatches counted a 0.02 M-cycle window in `default` and 18.5 M in turbo. Count such windows in turbo (`xrt-smi
   configure --pmode turbo` with no context open, `default` afterwards).
 - A start == stop pair counts occurrences for pulse events and cycles for level events (stalls).

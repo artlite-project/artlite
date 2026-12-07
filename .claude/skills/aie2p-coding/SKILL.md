@@ -66,12 +66,14 @@ NPUs" (GEMM design and evaluation on XDNA / XDNA2).
   A cascade read is `vmov.k dm, scd` on load A (4 per 2048-bit accumulator) and a write is `vmov mcd, bm` on the
   store slot, so it uses the same slots as an L1 C round trip (the ISA's `vaddmac.f dst, acc, scd, ...`, which adds
   the cascade inside the MAC, has no Peano intrinsic). Streams (core ports and DMA channels) and cascades are
-  flow-controlled and exact during a dispatch, under any pacing, in `default`, `performance` and `turbo` alike. **A
-  transfer between two columns that is still in flight between dispatches loses or duplicates data when clock gating
-  is on** (section 4; measured in `default` and `performance`, exact in `turbo`): core-port and DMA streams repeat or
-  drop 64-bit pairs (a DMA link also lost whole 1 KB BDs), a W -> E cascade whole 512-bit words. Transfers within one
-  column, N -> S cascades included, arrive exactly. End a dispatch only after its transfers between columns have
-  arrived.
+  flow-controlled and exact during a dispatch, under any pacing, in every power mode. **A transfer between two columns
+  that is still in flight between dispatches loses or duplicates data in every mode but `turbo`** (all five
+  measured): clock gating stops the array's clock between dispatches (section 4), each column has its own clock gate
+  [AM027 "Clocking Structure"], and a link whose ends sit in two columns repeats or drops 64-bit pairs (core-port and
+  DMA streams; a DMA link also lost whole 1 KB BDs) or 512-bit cascade words. A transfer within one column (N -> S
+  cascades included) pauses and resumes exactly. The same binaries fail in `performance` and are exact in `turbo`, at
+  the same clock: the firmware's gating causes it, not the compilers. End a dispatch only after its transfers between
+  columns have arrived.
 - DMA channels per tile: compute and shim tiles have 2 S2MM + 2 MM2S; memory tiles have 6 S2MM + 6 MM2S. [AM027,
   GEMM-gen]
 - A core reads and writes its own data memory and the data memories of its north, south and west neighbours (shared
@@ -105,10 +107,11 @@ NPUs" (GEMM design and evaluation on XDNA / XDNA2).
 - Power modes for `xrt-smi configure --pmode <mode>`: `default` = dynamic DPM; `powersaver` = 792 MHz; `balanced` =
   medium DPM (1267 MHz); `performance` = 1800 MHz with clock gating on; `turbo` = 1800 MHz with clock gating off
   (cannot be set while an NPU context is active). `sudo xrt-smi configure --pmode performance --device
-  0000:c5:00.1` is safe at any time. With clock gating on, the array's clock nearly stops between dispatches (the
-  cores' timers advance ~1-2 M cycles per second; 1.8 G in turbo). During a dispatch the cores count every cycle,
-  stalls included, in `default`, `performance` and `turbo` alike (a 1 M-cycle stall on a stream, a cascade or a lock
-  counted 1.000-1.005 M). What gating does to transfers still in flight: section 2.
+  0000:c5:00.1` is safe at any time. With clock gating on (every mode but `turbo`), the array's clock stops between
+  dispatches: a core's timer advances the same ~0.1 M cycles per short dispatch whether the host waits 0 or 100 ms in
+  between (182 M at 100 ms in `turbo`), every column by the same count; host register reads run it briefly. During a
+  dispatch the cores count every cycle, stalls included, in every mode (a 1 M-cycle stall on a stream, a cascade or a
+  lock counted 1.000-1.005 M in all five). What gating does to transfers still in flight: section 2.
 - The cores' counters measure 1.81 GHz in turbo under any load; the reported `h_clock` is a lagging average.
 - Off-chip bandwidth is set by the chip, not by the array. Measured with `artlite-probe` in power mode `default`, all at
   1.81 GHz, and also with all 32 cores running MMULs:

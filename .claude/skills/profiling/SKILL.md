@@ -110,8 +110,8 @@ Measured on a 32-core bf16 x bfp16 GEMM (2048x512x1024), per-dispatch median:
   dispatch and to a 22 TFLOPS mean with 4 pairs at SAMPLE_EVERY=5; **2 pairs at SAMPLE_EVERY=10 reach 23.1 TFLOPS
   (within 6%)**.
 - For small, µs-scale operators, always set `ARTLITE_PROFILE_SAMPLE_EVERY` ≥ the op count, or the readback dominates.
-- **Observer effect**: the readback (~20 us x tiles x pairs) happens between dispatches, so it shows up in the
-  inter-window (34:33) counter and in LOCK_STALL totals. For idle / stall attribution, aggregate over the whole loop
+- **Observer effect**: the readback (~20 us x tiles x pairs) happens between dispatches, so in turbo it shows up in
+  the inter-window (34:33) counter and in LOCK_STALL totals. For idle / stall attribution, aggregate over the whole loop
   (`SAMPLE_EVERY = loop length`) or subtract the readback before calling the remainder "overhead" or "waiting for
   data". Window-internal metrics (busy cycles, counts, vector instructions) are unaffected.
 
@@ -156,7 +156,8 @@ Counter labels in the JSON come from `aie.utils.trace.events.CoreEvent` names fo
   time, and STREAM_STALL = 0).
 - The readout is a 32-bit modulo delta vs. the previous sample. Each JSON row is one dispatch window with args =
   `{"value": <delta>}` (a single key, so that Perfetto renders exactly one track per counter label per tile).
-  Counters keep counting between dispatches, so the idle counter captures host gaps.
+  In turbo the counters keep counting between dispatches, so the idle counter captures host gaps; with clock gating
+  on (every other power mode) the array's clock stops between dispatches and they barely count there.
 - In Perfetto, each tile shows as a process (`tile(c,r)`) and each counter as a track (e.g.
   `INSTR_EVENT_0->INSTR_EVENT_1 cycles`); trace mode adds "X" kernel-window slices named after the kernel function.
 - Column indices in the counter output are design-absolute; the runtime translates them through the context's
