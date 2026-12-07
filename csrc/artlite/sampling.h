@@ -61,6 +61,28 @@ float screen_lower(const uint16_t* x, const float* scale, const float* bound, fl
 size_t screen_above(const uint16_t* x, const float* scale, const float* bound, float gnorm, size_t n, float thr,
                     int32_t* ids, size_t max, const uint32_t* mask = nullptr);
 
+/// Rows per block of ``screen_blocks``, ``screen_seeds`` and ``screen_reach``.
+constexpr size_t SCREEN_BLOCK = 64;
+
+/// The extremes of a screened head's numbers per block of SCREEN_BLOCK rows (the last one shorter): out[4 b ..] = the
+/// largest and the smallest scale, the largest and the smallest bound of block b (a block with a scale <= 0 or a
+/// negative bound: infinite scales, every pass visits it).
+void screen_blocks(const float* scale, const float* bound, size_t n, float* out);
+
+/// The k largest of the screened logits x (n bf16; equal ones: the lower index first) into ids, best first (``best``'s
+/// candidates, as ``top_logits`` ranks them), and the largest logit of each block of SCREEN_BLOCK into xmax (fp32).
+/// Returns how many (min(k, n)).
+size_t screen_seeds(const uint16_t* x, size_t n, size_t k, int32_t* ids, float* xmax);
+
+/// The rows i, ascending, with upper bound scale[i] x[i] + gnorm bound[i] >= lo (``screen_above``'s numbers) that are
+/// not in skip (m ascending indices) into ids and their upper bounds into up (the first max), visiting only the blocks
+/// whose extremes (``screen_blocks``, ``screen_seeds``' xmax) let a row reach lo; *lower: the largest lower bound scale
+/// x - gnorm bound of the rows visited (-inf: none), which is the largest of all rows' wherever that is >= lo. Returns
+/// how many rows there are.
+size_t screen_reach(const uint16_t* x, const float* scale, const float* bound, const float* blocks, const float* xmax,
+                    size_t n, float gnorm, float lo, const int32_t* skip, size_t m, int32_t* ids, float* up,
+                    size_t max, float* lower);
+
 /// The allowed indices of a mask of n logits, ascending, into ids (the first ``max`` of them). Returns how many there
 /// are.
 size_t mask_ids(const uint32_t* mask, size_t n, int32_t* ids, size_t max);

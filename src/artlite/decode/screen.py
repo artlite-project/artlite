@@ -126,6 +126,10 @@ class Screen:
         else:
             _native.screen_stats(t.raw, t.cols, self.scale, self.bound)
         self.bound *= np.float32(Z)
+        # (per block of rows: the extremes of their scales and bounds, which let a pass skip the blocks no row of which
+        # reaches a threshold: ``_native.screen_reach``)
+        self.blocks = np.empty(4 * -(-n // _native.SCREEN_BLOCK), np.float32)
+        _native.screen_blocks(self.scale, self.bound, self.blocks)
         self.rows = 0  # (rows computed exactly so far)
         self.taken = 0  # (choices so far: ``candidates``)
 
@@ -172,19 +176,54 @@ class Screen:
         ``mask``: of the tokens a vocabulary bitmask allows (``models.sampling.Mask.bits``): every step among them, the
         k largest of those as exact as an unmasked choice's."""
         bits, gnorm = screened.view(np.uint16), float(np.linalg.norm(g))
-        ids = _native.top_logits(bits, min(max(SEEDS, 2 * k), SEED_MAX, self.n), mask=mask)[1]
+        seeds = min(max(SEEDS, 2 * k), SEED_MAX, self.n)
+        if mask is None:  # (the seeds' pass also takes each block's largest logit, which the other passes skip by)
+            ids, xmax = np.empty(seeds, np.int32), np.empty(len(self.blocks) // 4, np.float32)
+            _native.screen_seeds(bits, ids, xmax)
+        else:
+            ids, xmax = _native.top_logits(bits, seeds, mask=mask)[1], None
         e = self.exact(ids, g)
         if not len(e):
             return ids, e
-        thr = max(float(e.max()), _native.screen_lower(bits, self.scale, self.bound, gnorm, mask))
-        ids, e = self._more(bits, gnorm, thr, ids, e, g, mask)
+        lo = float(e.max())
+        if xmax is None:
+            thr = max(lo, _native.screen_lower(bits, self.scale, self.bound, gnorm, mask))
+            ids, e = self._more(bits, gnorm, thr, ids, e, g, mask)
+        else:  # (screen_reach's lower bound is the largest one wherever that is above lo)
+            more, up, lower = self._reach(bits, gnorm, lo, ids, xmax)
+            thr = max(lo, lower)
+            ids, e = self._more(bits, gnorm, thr, ids, e, g) if more is None else self._add(
+                bits, gnorm, ids, e, g, more[up >= thr])
         if k > 1:
             thr = float(e.max()) - WINDOW
             if len(e) >= k:
                 thr = max(thr, float(np.partition(e, -k)[-k]))
-            ids, e = self._more(bits, gnorm, thr, ids, e, g, mask)
+            if xmax is None or (r := self._reach(bits, gnorm, thr, ids, xmax))[0] is None:
+                ids, e = self._more(bits, gnorm, thr, ids, e, g, mask)
+            else:
+                ids, e = self._add(bits, gnorm, ids, e, g, r[0])
         self.taken += 1
         return ids, e
+
+    def _reach(self, bits: np.ndarray, gnorm: float, thr: float, ids: np.ndarray, xmax: np.ndarray
+               ) -> tuple[np.ndarray | None, np.ndarray, float]:
+        """The rows not in ids whose upper bound reaches thr, ascending, their upper bounds, and the largest lower bound
+        of the blocks visited (``_native.screen_reach``; past ``IDS`` rows: None, the upper bounds empty)."""
+        more, up = np.empty(IDS, np.int32), np.empty(IDS, np.float32)  # (the call's own buffers: as ``_above``'s)
+        n, lower = _native.screen_reach(bits, self.scale, self.bound, self.blocks, xmax, gnorm, thr, np.sort(ids),
+                                        more, up)
+        if n > IDS:
+            return None, up[:0], lower
+        return more[:n], up[:n], lower
+
+    def _add(self, bits: np.ndarray, gnorm: float, ids: np.ndarray, e: np.ndarray, g: np.ndarray, more: np.ndarray
+             ) -> tuple[np.ndarray, np.ndarray]:
+        """(ids, e) and the rows ``more`` (ascending), exact (``ROWS`` at most: the highest upper bounds)."""
+        if len(more) > ROWS:  # (``_upper``'s bounds, which rank ties as ``_more`` does)
+            more = np.sort(more[np.argpartition(self._upper(bits, gnorm, more), -ROWS)[-ROWS:]])
+        if not len(more):
+            return ids, e
+        return np.concatenate([ids, more]), np.concatenate([e, self.exact(more, g)])
 
     def _more(self, bits: np.ndarray, gnorm: float, thr: float, ids: np.ndarray, e: np.ndarray, g: np.ndarray,
               mask: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
@@ -192,11 +231,7 @@ class Screen:
         the allowed ones), exact."""
         more = self._above(bits, gnorm, thr, mask)
         more = more[~np.isin(more, ids)]
-        if len(more) > ROWS:
-            more = np.sort(more[np.argpartition(self._upper(bits, gnorm, more), -ROWS)[-ROWS:]])
-        if not len(more):
-            return ids, e
-        return np.concatenate([ids, more]), np.concatenate([e, self.exact(more, g)])
+        return self._add(bits, gnorm, ids, e, g, more)
 
     def top(self, screened: np.ndarray, g: np.ndarray, k: int, mask: np.ndarray | None = None
             ) -> tuple[np.ndarray, np.ndarray]:

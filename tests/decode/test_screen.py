@@ -119,6 +119,10 @@ def test_top(head: tuple) -> None:
             # (past the window: screened values, below)
             assert (np.diff(v) <= 0).all() and len(set(i.tolist())) == k, k
             assert argmax(row) == order[0], k
+            # (the passes that skip blocks by their extremes take the rows that the vocabulary's passes take)
+            ids, e = sc.candidates(row.screened, g, k)
+            ids2, e2 = sc.candidates(row.screened, g, k, pack_mask(np.ones(V, bool), V // 32))
+            assert np.array_equal(ids, ids2) and np.array_equal(e, e2), k
 
 
 def test_arrays(head: tuple) -> None:
@@ -226,6 +230,44 @@ def test_native_passes() -> None:
         ids = np.empty(n, np.int32)
         got = _native.screen_above(x.view(np.uint16), sc, b, gn, -np.inf, ids, mask)
         assert np.array_equal(ids[:got], np.flatnonzero(allowed))
+
+
+def test_native_reach() -> None:
+    """``_native.screen_seeds`` / ``screen_reach`` against ``top_logits``, ``screen_above`` and ``screen_lower`` at
+    lengths off a block's rows: the same seeds and rows, each block's largest logit, the largest lower bound wherever it
+    reaches the threshold, the count past a full buffer."""
+    rng = np.random.default_rng(6)
+    B = _native.SCREEN_BLOCK
+    for n in (1, 17, 64, 65, 1000, 4099, 20000):
+        x = (10 * rng.standard_normal(n) - 5 * (rng.random(n) < 0.5)).astype(np.float32).astype(bfloat16)
+        b, sc = rng.uniform(0.1, 2.0, n).astype(np.float32), rng.uniform(1.0, 1.2, n).astype(np.float32)
+        bits, gn = x.view(np.uint16), 1.7
+        blocks, xmax = np.empty(4 * -(-n // B), np.float32), np.empty(-(-n // B), np.float32)
+        _native.screen_blocks(sc, b, blocks)
+        seeds = np.empty(min(16, n), np.int32)
+        assert _native.screen_seeds(bits, seeds, xmax) == len(seeds)
+        assert np.array_equal(seeds, _native.top_logits(bits, len(seeds))[1])
+        pad = np.full(len(xmax) * B, -np.inf, np.float32)
+        pad[:n] = x.astype(np.float32)
+        assert np.array_equal(xmax, pad.reshape(-1, B).max(1))
+        skip = np.sort(seeds)
+        lower_all = _native.screen_lower(bits, sc, b, gn)
+        a = x.astype(np.float32) * sc
+        for q in (0.5, 0.99, 1.0):
+            thr = float(np.quantile(a, q))
+            ids, up = np.empty(n, np.int32), np.empty(n, np.float32)
+            c, lower = _native.screen_reach(bits, sc, b, blocks, xmax, gn, thr, skip, ids, up)
+            want = np.empty(n, np.int32)
+            want = want[:_native.screen_above(bits, sc, b, gn, thr, want)]
+            want = want[~np.isin(want, skip)]
+            assert np.array_equal(ids[:c], want), (n, q)
+            ref = a[want].astype(np.float64) + b[want].astype(np.float64) * np.float32(gn)
+            assert np.allclose(up[:c], ref, rtol=1e-6, atol=1e-6), (n, q)
+            assert lower <= lower_all and (lower_all < thr or lower == lower_all), (n, q)
+            if c > 2:  # (a buffer of fewer rows: the count, the first ones)
+                few, fu = np.empty(2, np.int32), np.empty(2, np.float32)
+                c2 = _native.screen_reach(bits, sc, b, blocks, xmax, gn, thr, skip, few, fu)[0]
+                assert c2 == c and np.array_equal(few, ids[:2]), (n, q)
 
 
 def test_stats(head: tuple) -> None:

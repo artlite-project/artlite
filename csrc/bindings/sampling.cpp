@@ -173,6 +173,52 @@ void bind_sampling(nb::module_& m) {
       },
       "logits"_a, "scale"_a, "floor"_a, "a"_a.noconvert(),
       "a = min(scale logits, floor) (bf16 logits as fp32): artlite::screen_dense.");
+  m.attr("SCREEN_BLOCK") = artlite::SCREEN_BLOCK;
+  m.def(
+      "screen_blocks",
+      [](Floats scale, Floats bound, FloatsOut out) {
+        const size_t n = scale.shape(0);
+        if (bound.shape(0) != n || out.shape(0) != 4 * ((n + artlite::SCREEN_BLOCK - 1) / artlite::SCREEN_BLOCK))
+          throw artlite::Error("screen_blocks: a bound per scale, 4 numbers per block of SCREEN_BLOCK rows");
+        artlite::screen_blocks(scale.data(), bound.data(), n, out.data());
+      },
+      "scale"_a, "bound"_a, "out"_a.noconvert(),
+      "A screened head's extremes per block of SCREEN_BLOCK rows into out: artlite::screen_blocks.");
+  m.def(
+      "screen_seeds",
+      [](Vector logits, IntsOut ids, FloatsOut xmax) {
+        const artlite::Logits x = logits_arg(logits);
+        if (!x.bf16 || xmax.shape(0) != (x.n + artlite::SCREEN_BLOCK - 1) / artlite::SCREEN_BLOCK)
+          throw artlite::Error("screen_seeds: bf16 logits, a maximum per block of SCREEN_BLOCK");
+        nb::gil_scoped_release release;
+        return artlite::screen_seeds(static_cast<const uint16_t*>(x.data), x.n, ids.shape(0), ids.data(), xmax.data());
+      },
+      "logits"_a, "ids"_a.noconvert(), "xmax"_a.noconvert(),
+      "The len(ids) largest screened logits (bf16) into ids, best first, and each block's largest into xmax; how many: "
+      "artlite::screen_seeds.");
+  m.def(
+      "screen_reach",
+      [](Vector logits, Floats scale, Floats bound, Floats blocks, Floats xmax, float gnorm, float lo, Ints skip,
+         IntsOut ids, FloatsOut up) {
+        const artlite::Logits x = logits_arg(logits);
+        const size_t nblk = (x.n + artlite::SCREEN_BLOCK - 1) / artlite::SCREEN_BLOCK;
+        if (!x.bf16 || bound.shape(0) != x.n || scale.shape(0) != x.n || blocks.shape(0) != 4 * nblk ||
+            xmax.shape(0) != nblk || up.shape(0) != ids.shape(0))
+          throw artlite::Error("screen_reach: bf16 logits, a scale and a bound per logit, a block's numbers");
+        float lower = 0.0f;
+        size_t c;
+        {
+          nb::gil_scoped_release release;
+          c = artlite::screen_reach(static_cast<const uint16_t*>(x.data), scale.data(), bound.data(), blocks.data(),
+                                    xmax.data(), x.n, gnorm, lo, skip.data(), skip.shape(0), ids.data(), up.data(),
+                                    ids.shape(0), &lower);
+        }
+        return nb::make_tuple(c, lower);
+      },
+      "logits"_a, "scale"_a, "bound"_a, "blocks"_a, "xmax"_a, "gnorm"_a, "lo"_a, "skip"_a, "ids"_a.noconvert(),
+      "up"_a.noconvert(),
+      "The rows of a screened head's logits (bf16) with upper bound >= lo, not in skip (ascending), into ids and up, and "
+      "the largest lower bound of the rows visited: (how many, that bound): artlite::screen_reach.");
   m.def(
       "screen_exact",
       [](Array<const uint8_t, 2> raw, Ints ids, Floats g) {

@@ -365,6 +365,115 @@ size_t screen_above(const uint16_t* x, const float* scale, const float* bound, f
   return c;
 }
 
+void screen_blocks(const float* scale, const float* bound, size_t n, float* out) {
+  for (size_t b = 0; b * SCREEN_BLOCK < n; b++) {
+    const size_t i0 = b * SCREEN_BLOCK, i1 = std::min(n, i0 + SCREEN_BLOCK);
+    float smax = -INFINITY, smin = INFINITY, bmax = -INFINITY, bmin = INFINITY;
+    for (size_t i = i0; i < i1; i++) {
+      smax = std::max(smax, scale[i]);
+      smin = std::min(smin, scale[i]);
+      bmax = std::max(bmax, bound[i]);
+      bmin = std::min(bmin, bound[i]);
+    }
+    const bool valid = smin > 0.0f && bmin >= 0.0f;  // (the bounds of screen_reach need positive scales)
+    out[4 * b] = valid ? smax : INFINITY;
+    out[4 * b + 1] = valid ? smin : -INFINITY;
+    out[4 * b + 2] = bmax;
+    out[4 * b + 3] = bmin;
+  }
+}
+
+size_t screen_seeds(const uint16_t* x, size_t n, size_t k, int32_t* ids, float* xmax) {
+  k = std::min(k, n);
+  if (k) {
+    const std::vector<uint64_t>& c = best(Logits{x, n, true}, k);
+    for (size_t j = 0; j < k; j++) ids[j] = int32_t(index_of(c[j]));
+  }
+  // (a block's largest key: the bf16 logits as ordered int16 keys, ``key``; back to the value's bits after)
+  auto keys = [](__m512i v) {
+    const __m512i s = _mm512_srai_epi16(v, 15);
+    return _mm512_sub_epi16(_mm512_xor_si512(v, _mm512_and_si512(s, _mm512_set1_epi16(0x7FFF))), s);
+  };
+  auto value = [](int32_t kv) {
+    const uint16_t bits = kv >= 0 ? uint16_t(kv) : uint16_t((kv - 1) ^ 0x7FFF);
+    return std::bit_cast<float>(uint32_t(bits) << 16);
+  };
+  size_t b = 0;
+  for (; (b + 1) * SCREEN_BLOCK <= n; b++) {
+    const uint16_t* p = x + b * SCREEN_BLOCK;
+    const __m512i m = _mm512_max_epi16(keys(_mm512_loadu_si512(p)), keys(_mm512_loadu_si512(p + 32)));
+    const __m512i w = _mm512_max_epi32(_mm512_cvtepi16_epi32(_mm512_castsi512_si256(m)),
+                                       _mm512_cvtepi16_epi32(_mm512_extracti64x4_epi64(m, 1)));
+    xmax[b] = value(_mm512_reduce_max_epi32(w));
+  }
+  if (b * SCREEN_BLOCK < n) {
+    int32_t best_key = INT32_MIN;
+    for (size_t i = b * SCREEN_BLOCK; i < n; i++) best_key = std::max(best_key, key(x[i]));
+    xmax[b] = value(best_key);
+  }
+  return k;
+}
+
+size_t screen_reach(const uint16_t* x, const float* scale, const float* bound, const float* blocks, const float* xmax,
+                    size_t n, float gnorm, float lo, const int32_t* skip, size_t m, int32_t* ids, float* up,
+                    size_t max, float* lower) {
+  const __m512 g = _mm512_set1_ps(gnorm), t = _mm512_set1_ps(lo);
+  const __m512i iota = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+  __m512 lmax = _mm512_set1_ps(-INFINITY);
+  float ltail = -INFINITY;
+  size_t c = 0, s = 0;
+  auto kept = [&](size_t i, uint32_t k, size_t lanes) {  // (k's rows from i less those of skip: both ascending)
+    while (s < m && size_t(skip[s]) < i) s++;
+    for (size_t t = s; t < m && size_t(skip[t]) < i + lanes; t++) k &= ~(1u << (size_t(skip[t]) - i));
+    return k;
+  };
+  for (size_t b = 0; b * SCREEN_BLOCK < n; b++) {
+    // (every upper bound of the block is at most xm sc + gnorm bmax, but for the rows' roundings: sc xm >= scale[i] x[i]
+    // with positive scales, sc the largest scale where xm >= 0, else the smallest)
+    const float xm = xmax[b], sc = xm >= 0.0f ? blocks[4 * b] : blocks[4 * b + 1];
+    const double bg = double(blocks[4 * b + 2]) * gnorm, ub = double(xm) * sc + bg;
+    if (ub < double(lo) - 1e-5 * (std::fabs(double(lo)) + bg + 1.0)) continue;  // (a margin over the rows' roundings)
+    const size_t i0 = b * SCREEN_BLOCK, i1 = std::min(n, i0 + SCREEN_BLOCK);
+    size_t i = i0;
+    for (; i + 16 <= i1; i += 16) {
+      const __m512 v = _mm512_mul_ps(bf16_ps(x + i), _mm512_loadu_ps(scale + i)), bd = _mm512_loadu_ps(bound + i);
+      const __m512 u = _mm512_fmadd_ps(bd, g, v);
+      lmax = _mm512_max_ps(lmax, _mm512_fnmadd_ps(bd, g, v));
+      __mmask16 k = _mm512_cmp_ps_mask(u, t, _CMP_GE_OQ);
+      if (!k || !(k = __mmask16(kept(i, k, 16)))) continue;
+      if (c + 16 <= max) {
+        _mm512_mask_compressstoreu_epi32(ids + c, k, _mm512_add_epi32(iota, _mm512_set1_epi32(int32_t(i))));
+        _mm512_mask_compressstoreu_ps(up + c, k, u);
+        c += size_t(std::popcount(uint32_t(k)));
+      } else {
+        alignas(64) float uv[16];
+        _mm512_store_ps(uv, u);
+        for (uint32_t r = k; r; r &= r - 1) {
+          const size_t j = std::countr_zero(r);
+          if (c < max) {
+            ids[c] = int32_t(i + j);
+            up[c] = uv[j];
+          }
+          c++;
+        }
+      }
+    }
+    for (; i < i1; i++) {  // (as screen_lower's and screen_above's last rows)
+      ltail = std::max(ltail, std::bit_cast<float>(uint32_t(x[i]) << 16) * scale[i] - bound[i] * gnorm);
+      const float u = std::bit_cast<float>(uint32_t(x[i]) << 16) * scale[i] + bound[i] * gnorm;
+      if (u >= lo && kept(i, 1, 1)) {
+        if (c < max) {
+          ids[c] = int32_t(i);
+          up[c] = u;
+        }
+        c++;
+      }
+    }
+  }
+  *lower = std::max(_mm512_reduce_max_ps(lmax), ltail);
+  return c;
+}
+
 size_t mask_ids(const uint32_t* mask, size_t n, int32_t* ids, size_t max) {
   size_t c = 0, i = 0;
   for (; i + 16 <= n; i += 16)
