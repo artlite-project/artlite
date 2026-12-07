@@ -19,7 +19,7 @@ def debug_compiler() -> str | None:
     """An assertions build of llvm-aie's clang++ (-debug-only works): $ARTLITE_DEBUG_CLANG, else the build
     directory of the llvm-aie checkout next to Artlite's."""
     path = settings.DEBUG_CLANG.get() or str(
-        Path(__file__).resolve().parents[3] / "llvm-aie" / "build" / "bin" / "clang++"
+        Path(__file__).resolve().parents[4] / "llvm-aie" / "build" / "bin" / "clang++"
     )
     return path if os.path.isfile(path) and os.access(path, os.X_OK) else None
 
