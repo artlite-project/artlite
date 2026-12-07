@@ -12,9 +12,9 @@ its mixed input is the LM head's (no output norm).
 
 The residual lives in DDR as fp32 state objects (``decode.protocol.F_STATES``, [k block][slot 4][8], a column's
 H / 8 channels of one stream each): the main cores' L1 has no room for 4 streams. A step of one slot puts a column's
-streams in one object instead, [k block][stream 4][8]: stream t is a 4 slots' object's slot 0 8 t floats on (the hcu's,
-the Engram's objects), its combine and its hcd take one object a column, and the combine's x and x gamma go out as they
-lie (an object of 4 slots a stream and 32-byte pieces 128 apart out cost 1.0 ms a step). Column c owns channels
+streams in one object instead, [k block][stream 4][8]: its combine, hcd and hcu take one object a column, the combine's
+x and x gamma go out as they lie (an object of 4 slots a stream and 32-byte pieces 128 apart out cost 1.0 ms a step),
+and the Engram reads stream t as a 4 slots' object's slot 0, 32 t bytes on. Column c owns channels
 H / 8 c .. of every stream (the output projections' rows of the column, ``image.column_rows``). Per mixer:
 
 - "hcd" (the down, split K): column c reads its own channels of each stream, times gamma (the states the combine before
@@ -298,8 +298,8 @@ class HcTransfers:
         gr, = mp.groups(self.ov.image.region(L, name), flags, S, block_flags={"down": B_F32} if down else None)
         m = gr.meta.copy()
         m[M_NR], m[M_CSET] = (1, 0) if down else (lo_objects(S), -1)
-        # (all its X objects, the other cores skip them; an hcd of one slot: the column's streams in one object)
-        m[M_NX] = 1 + (1 if S == 1 else self.hc) if down else lo_objects(S) + self.hc
+        # (all its X objects, the other cores skip them; of one slot the column's streams' x gamma in one object)
+        m[M_NX] = (1 if down else lo_objects(S)) + (1 if S == 1 else self.hc)
         m[M_NQ] = m[M_NMIX] = 0
         return m
 
@@ -416,7 +416,10 @@ class HcTransfers:
                 seq.drain("C", c, dev.address("ACT", inj + 512 * c), S * 128)
         for c in range(COLS):  # (the hcu's first X objects need no drain of the hcd: in before its sync)
             self._x(seq, c, self.meta[(L, f"hcu_{m}")], XB)
-            self._x(seq, c, hcx + c * self.col + XPAY - 256, self.hc * XB, DIMS_ONE if S == 1 else DIMS_STREAMS)
+            if S == 1:
+                self._x(seq, c, hcx + c * self.col + XPAY - 256, XB)
+            else:
+                self._x(seq, c, hcx + c * self.col + XPAY - 256, self.hc * XB, DIMS_STREAMS)
         seq.sync()
         for c in range(COLS):
             self._x(seq, c, lo - 256, n * XB, DIMS_OBJ)

@@ -907,7 +907,8 @@ __attribute__((noinline)) void {{ p }}_hcu(float *__restrict acc, float *__restr
 // stream's at most, or the phase's last: ``hpost``, K_HTMIX), S_HMD then e. Row d of stream t = d / H8 at
 // channel j = d % H8: y, the main core's hold buffer [slot 4][H8] fp32 (``slot``'s F_HMIX), res[s][j] (+)= c_t sigmoid(y)
 // xg_t[s][j] (c_t: inv's lane 4 + t, ``hcoef``; xg_t: stream t's x gamma object as K_HXG copied it into our x panels'
-// idle chunk, half t / 2, chunk 1 + t % 2, [k block][slot 4][8]; stream 0 stores), y zeroed for the next stream
+// idle chunk, half t / 2, chunk 1 + t % 2, [k block][slot 4][8]; of a step of one slot the streams' one object in stream
+// 0's place, [k block][stream 4][8]; stream 0 stores), y zeroed for the next stream
 __attribute__((noinline)) void {{ p }}_htmix({{ p }}_mw *__restrict ws, al::panel *__restrict xp, int e)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
@@ -916,7 +917,8 @@ __attribute__((noinline)) void {{ p }}_htmix({{ p }}_mw *__restrict ws, al::pane
     AIE_LOOP_NO_UNROLL
     for (int d = st[{{ S_HMD }}]; d < e; d += 32) {
         const int t = d >> {{ H8.bit_length() - 1 }}, j = d & {{ H8 - 1 }};
-        const float *__restrict xg = reinterpret_cast<const float *>({{ p }}_xhc(xp, t >> 1, 1 + (t & 1))) + 4 * j;
+        const int u = S == 1 ? 0 : t;  // (the object's stream: of one slot stream t in slot t's lanes)
+        const float *__restrict xg = reinterpret_cast<const float *>({{ p }}_xhc(xp, u >> 1, 1 + (u & 1))) + 4 * j + 8 * (t - u);
         const aie::mask<32> add = aie::mask<32>::from_uint32(t ? 0xFFFFFFFFu : 0u);
         AIE_LOOP_NO_UNROLL
         for (int s = 0; s < S; s++) {
@@ -4122,8 +4124,8 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
 {% endif %}
     }
 {% if hc %}
-    if (flags & {{ F_HMIX }})  // (an hcu: the streams' x gamma objects before its states)
-        st[{{ S_NHG }}] = {{ hc }};
+    if (flags & {{ F_HMIX }})  // (an hcu: the streams' x gamma objects before its states; of one slot their one object)
+        st[{{ S_NHG }}] = m[{{ M_NS }}] == 1 ? 1 : {{ hc }};
     st[{{ S_HS }}] = 0;
 {% endif %}
 {% endif %}
