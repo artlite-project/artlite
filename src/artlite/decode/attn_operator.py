@@ -26,7 +26,7 @@ from .. import txn
 from ..operators import paging
 from ..operators.design import COLS
 from .attn import ATT, TOKEN_ATT, Attn, page_calls, page_entries
-from .design import A_DEPTH_MOE, PG_ROOM, DecodeOverlayOperator, _Streams
+from .design import PG_ROOM, DecodeOverlayOperator, _Streams
 from .protocol import C_LEN, PG_BD, PG_CH, PG_STATE, PG_STORE, PG_STORE_BYTES, PG_WAKE, SLOTS
 
 OP_PAGE_ID, OP_REQ_ID = 5, 6  # the attention cores' pages' and requests' stream ids (``PAGES``)
@@ -40,8 +40,6 @@ class AttentionDecodeOperator(DecodeOverlayOperator):
     CHAIN: ClassVar[int]
     ATTN_STACK = 3072
     ATTN_ROW = 5
-    A_DEPTH = 12  # (at least; ``attn_a_depth``)
-    A_DEPTH_MAX = 16  # (the A objects of a dense attention design's memtile FIFO at most: ``attn_a_depth``)
     ATTN_A_DEPTH = 1  # (the attention cores' cache objects in L1: 2: one arrives while the core works on the other)
     PAGES: ClassVar[bool] = False  # (the attention cores' program as code pages: module docstring)
 
@@ -54,8 +52,6 @@ class AttentionDecodeOperator(DecodeOverlayOperator):
         super().__init__(tile_bytes=tile_bytes, **design)
         assert not self.moe or (attn is not None and attn.moe), "an MoE design: its attention cores pass the MoE layers"
         assert not (self.paged and self.attn_pages) or not self.pg_split, "paged formats beside the attention's: one channel"
-        if not self.moe:  # (an MoE design's: ``moe_a_depth``)
-            self.A_DEPTH = self.attn_a_depth()
 
     @property
     def attn_pages(self) -> bool:
@@ -87,37 +83,14 @@ class AttentionDecodeOperator(DecodeOverlayOperator):
         return 24 - n, PG_STORE - size, size
 
     @property
-    def a_out_channel(self) -> int | None:
-        """(an MoE design beside the attention cores' pages: an odd channel, its BDs the odd half's, as ``moe_a_depth``
-        counts them; the compiler puts both of A's channels in the even half when they fit there, A_DEPTH 12 or fewer,
-        onto the formats' page BDs)"""
-        return 1 if self.moe and self.attn_pages and self.paged else None
+    def mt_top(self) -> int:
+        """(the attention cores' pages: their store at PG_STORE, the formats' below it, ``pg_store``)"""
+        return min(super().mt_top, PG_STORE) if self.attn_pages else super().mt_top
 
     @property
     def pg_bds(self) -> int:
         """(paged formats) Their pages' BDs: a page's per core half, the helper's other pages (``helper_pages``)."""
         return 2 * len(self.pages) + self.helper_pages
-
-    def moe_a_depth(self) -> int:
-        """(beside the attention cores' pages: their BDs in the odd half, the formats' in the even half; as many objects
-        as the halves leave, which Inkling's eleven page BDs (UD-Q4_K_M's thirteen: 9 objects) make fewer than
-        ``A_DEPTH``)"""
-        if not (self.attn_pages and self.paged):
-            return super().moe_a_depth()
-        d = min(A_DEPTH_MOE, 24 - self.X_DEPTH - max(self.pg_bds, 48 - PG_BD))
-        assert d >= DecodeOverlayOperator.A_DEPTH, (self.paged, self.pg_bds, d)
-        return d
-
-    def attn_a_depth(self) -> int:
-        """The objects of the A stream's memtile FIFO of a dense design: as many as the memtile's BDs leave it,
-        ``A_DEPTH_MAX`` at most (``moe_a_depth``'s BD halves; the paged formats' or the attention cores' pages take the
-        odd half's top). Between two GEMV phases (an attention, a PARO checkpoint's rotation phases) the main cores take
-        no weights while the shim streams the next phase's tiles into this FIFO: Gemma 4 E4B's 24 cache layers 24.13 ->
-        23.78 ms with 20 objects, a PARO checkpoint's 28.65 -> 27.73 (16 as 20)."""
-        pages = max(self.pg_bds, 48 - PG_BD) if self.paged and self.attn_pages else \
-            (len(self.pages) if self.pg_split else 48 - self.pg_store[0]) if self.paged else \
-            (48 - PG_BD if self.attn_pages else 0)
-        return max(type(self).A_DEPTH, min(self.A_DEPTH_MAX, 24 - self.X_DEPTH - pages))
 
     def get_mlir_artifact(self) -> Module:
         self._aws = {}  # (made per program: ``_aws_of``)

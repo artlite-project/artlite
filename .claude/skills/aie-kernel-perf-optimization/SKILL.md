@@ -153,8 +153,9 @@ Pick one based on the symptom; `restructurings.md` has each case study with its 
 - **Queue depth, not BD count, limits a shim channel**: at most 4 tasks can be queued, and rolling retirement
   (`Sequence`) keeps the queue full. The order of the pushes decides whether a transaction deadlocks (the
   **npu-overlay** skill).
-- **Deep memtile FIFOs run out of BD ids** (24 per channel parity). Deeper FIFOs do not help a DMA-bound operator; they
-  help only a weight stream whose consumer pauses (an MoE step: `data-movement.md`).
+- **Deep memtile FIFOs**: a BD per object runs out of BD ids (24 per channel parity); a contiguous pool walked by one
+  BD a side (`l1_layout.walk_pools`) takes any depth the memtile's bytes allow. Deeper FIFOs do not help a DMA-bound
+  operator; they help a weight stream whose consumer pauses (a decode step: `data-movement.md`).
 - **Design switches**: every change of design in a library program costs a reset and a reconfiguration (~80-90 µs).
   Count them per layer, and where it fits, prefer one design whose workers run every phase.
 

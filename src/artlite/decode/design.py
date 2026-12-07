@@ -192,7 +192,7 @@ from ..operators import kmath, paging, templating
 from ..operators.base import ArgSpec, ArtcOperator
 from ..operators.design import COLS, linear_tap, packet_flow
 from ..operators.kernel_source import kernel_prefix
-from ..operators.l1_layout import pin_l1_buffers
+from ..operators.l1_layout import pin_l1_buffers, walk_pools
 from ..operators.util import Attr, regions
 from ..operators.words import Kind
 from . import gemv, protocol
@@ -334,7 +334,8 @@ STACK8 = (1536, 1024)  # (8 slots with gather tables) the main and helper cores'
 # paged formats whose pages a memtile channel's free BDs hold: one channel for both core halves next to a dense design of 4
 # slots (BDs 4 .. 23, two per format), a channel per core half in a design of 8 (BDs 10 .. 23, 34 .. 47)
 PG_ONE_CHANNEL, PG_SPLIT = 10, 14
-A_DEPTH_MOE = 14  # an MoE design's A objects in its memtile at most (``moe_a_depth``)
+MT_BYTES = 0x80000  # a memtile's bytes
+A_WALK = 63  # (``a_walk``) the A FIFO's objects at most: its locks' largest value
 PG_ROOM = 3968  # (bytes) a page's code at most: a design of 8 slots leaves its main core ~3920 B past the resident code
 # (8 slots) the helper's B operands of its 16-k sums ([j][64]: row j ones, ``_hstrip``), in the core south of it
 # (``HS8_ROW``): its own memory has no room left for them as static data
@@ -554,8 +555,8 @@ class DecodeOverlayOperator(ArtcOperator):
         self.a_bcast = a_bcast
         if a_bcast:
             self.PACKET, self.AIECC_FLAGS = getattr(self, "PACKET", {}) | {"A": AID}, ("--allow-deadlock-prone-routing",)
-        if self.moe:
-            self.A_DEPTH = self.moe_a_depth()
+        if self.a_walk:
+            self.A_DEPTH = self.a_depth()
         self.win = win  # (a stats build: the event window of a region, WINS)
         self.ablate: tuple[str, ...] = ()  # (a timing build: work compiled out, results wrong; "strip": the input strips,
         # "rot": the rotations' rounds, "situ": the experts' activation)
@@ -571,16 +572,24 @@ class DecodeOverlayOperator(ArtcOperator):
         # the others' in hres; 16 slots: in the memtile)
         super().__init__()
 
-    def moe_a_depth(self) -> int:
-        """(moe) The objects of the A stream's memtile FIFO: as many as the memtile's BDs leave it, ``A_DEPTH_MOE`` at most.
-        An MoE step has long windows in which the main cores take no weights (a GDN core's step, the round trips at a
-        layer's end: the partials, the combine, the next layer's input), and the shim streams the next phase's tiles into
-        this FIFO meanwhile: 14 objects instead of 8 make the 35B-A3B's step 0.6 ms shorter (12: 0.5 ms). Its BDs into
-        the memtile share the even half of the memtile's BDs (0 .. 23), those out of it the odd half (24 .. 47), each
-        with the X stream's and the paged formats' from the half's top (``pg_store``: two per format in the odd half, or
-        with ``pg_split`` one in each, the helper's other pages in the odd half too)."""
-        pages = (len(self.pages) + self.helper_pages if self.pg_split else 48 - self.pg_store[0]) if self.paged else 0
-        return max(type(self).A_DEPTH, min(A_DEPTH_MOE, 24 - self.X_DEPTH - pages))
+    @property
+    def a_walk(self) -> bool:
+        """Whether the A stream's memtile FIFO is one buffer that a BD a side walks (``a_depth``): every design but one of
+        16 slots, whose memtile holds its rows buffer and residual (a FIFO of ``A_DEPTH`` objects, a BD each)."""
+        return self.slots != 16
+
+    @property
+    def mt_top(self) -> int:
+        """The memtile's first byte past the room of its FIFOs: its page stores' start (without: the memtile's end)."""
+        return self.pg_store[1] if self.paged else MT_BYTES
+
+    def a_depth(self) -> int:
+        """(``a_walk``) The objects of the A stream's memtile FIFO: as many tiles as the memtile holds below ``mt_top``
+        beside the X FIFO, ``A_WALK`` at most. Between phases the main cores take no weights for a while (a GDN or an
+        attention core's step, a mixer's or a layer's round trips through DDR), and the shim streams the next phases'
+        tiles into this FIFO meanwhile: Qwen4-35B-A3B's step at 1K 51.19 -> 49.60 ms with 44 objects instead of the 11
+        that a BD per object left it (32 objects: 49.56)."""
+        return min(A_WALK, (self.mt_top - self.X_DEPTH * XB - 1024) // self.tile_bytes)
 
     @property
     def x_l1_depth(self) -> int:
@@ -789,19 +798,9 @@ class DecodeOverlayOperator(ArtcOperator):
         return int(self.route_page) + 2 * int(self.ink_page > 0) + (2 + int(self.qsa > 0)) * int(self.hc_page > 0)
 
     @property
-    def a_out_channel(self) -> int | None:
-        """The memtile MM2S channel of the A stream's forward to the cores (None: the compiler's choice). An MoE design
-        with ``pg_split`` whose FIFO holds 12 objects or fewer (``moe_a_depth``: Qwen4's four helper pages): channel 1,
-        its BDs the odd half's as ``moe_a_depth`` counts them; the compiler would put both of A's channels in the even
-        half, onto the formats' page BDs."""
-        return 1 if self.moe and self.paged and self.pg_split and self.moe_a_depth() <= 12 else None
-
-    @property
     def pg_split(self) -> bool:
-        """Whether each core half's pages have a dedicated memtile channel (``pg_channels``): a design of 8 slots, whose
-        memtile channels take BDs 0-9 and 24-33, leaves no side room for the BDs of both halves; an MoE design of more
-        than 4 paged formats, whose page BDs then take both halves of the memtile's BDs alike and leave the A stream's
-        FIFO the more (``moe_a_depth``)."""
+        """Whether each core half's pages have a dedicated memtile channel (``pg_channels``), their BDs in both halves of
+        the memtile's BDs alike: a design of 8 slots, an MoE design of more than 4 paged formats."""
         return self.slots >= 8 or (self.moe and len(self.pages) > 4)
 
     @property
@@ -1012,9 +1011,8 @@ class DecodeOverlayOperator(ArtcOperator):
         mr, hr = self.MAIN_ROW, self.HELPER_ROW
         akw, amt = ({"transport": Transport.dma(Packet(AID))}, {"port": Port.dma(A_MT)}) if self.a_bcast else ({}, {})
         a_l3 = [ObjectFifo(a_ty, name=f"{P}_A{c}", depth=self.A_DEPTH, **akw) for c in range(COLS)]
-        fwd = {} if self.a_out_channel is None else {"port": Port.dma(self.a_out_channel)}
-        a_l1 = [a_l3[c].cons(depth=self.A_DEPTH, **amt).forward(tile=Tile(c, 1), depth=self.A_FWD, name=f"{P}_a{c}",
-                                                                **fwd) for c in range(COLS)]
+        a_l1 = [a_l3[c].cons(depth=self.A_DEPTH, **amt).forward(tile=Tile(c, 1), depth=self.A_FWD, name=f"{P}_a{c}")
+                for c in range(COLS)]
         # (moe: the X stream packet-switched, its channel also carries the control packets into the shim's TileControl)
         x_l3 = [ObjectFifo(x_ty, name=f"{P}_X{c}", depth=self.X_DEPTH,
                            **({"transport": Transport.dma(Packet(XID))} if self.moe or self.bcast else {})) for c in range(COLS)]
@@ -1440,6 +1438,8 @@ class DecodeOverlayOperator(ArtcOperator):
         for d in self._dmas:
             rt.add_tile_dma(d)
         module = Program(NPU2(), rt, workers=workers).resolve_program()
+        if self.a_walk:  # (the A FIFOs' memtile pools: one buffer a BD a side walks, ``a_depth``)
+            walk_pools(module, {f"{P}_A{c}" for c in range(COLS)})
         at = self._pins()
         pools: dict[str, list[int]] = {}
         if s8 and self.tables:  # (``l1_8``)

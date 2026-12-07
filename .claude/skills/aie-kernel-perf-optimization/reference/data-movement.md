@@ -238,13 +238,15 @@ offsets), see aie2p-coding section 8. For speed:
 - **A stream is one shim channel**: a chain of cores on one stream reads at ~13.8 GB/s, whatever bandwidth the port has
   left. N columns sharing a KV head trade rows per core against groups per core against streams: N streams with all the
   rows (limited by L1), one stream with 1/N of the rows (half the port at 2 heads), or a combination in between.
-- **Deeper L1 / memtile FIFOs do not help a DMA-bound operator**, and they cost BD ids (24 per memtile channel parity):
-  the Gemma decode overlay at A depth 20-22 instead of 12 was unchanged (rejected.md). They do help a weight stream
-  whose consumer pauses: in an MoE step, the main cores take no tiles during a GDN core's step (~80 us) or during a
-  layer's last round trips (partials, combine, next input), and the shim fills the FIFO in the meantime. 14 objects
-  instead of 8 took 0.6 ms off the 35B-A3B's 36 ms (12 objects: 0.5 ms). The BDs bound the depth: each FIFO object
-  takes one BD from each half of the memtile's BDs, alongside the BDs of the X stream and the page stores
-  (`DecodeOverlayOperator.moe_a_depth`, `pg_split`).
+- **Deeper L1 / memtile FIFOs do not help a DMA-bound operator** (the Gemma decode overlay at A depth 20-22 instead of
+  12 was unchanged: rejected.md). They do help a weight stream whose consumer pauses: in a decode step the main cores
+  take no tiles during a GDN or attention core's step (50-90 us) or a mixer's or a layer's round trips through DDR,
+  and the shim fills the FIFO in the meantime. A FIFO of a BD per object and end holds what the memtile's BDs leave it
+  (24 per channel parity, beside the X stream's and the page stores': 11-14 objects); a contiguous pool, one buffer
+  that one iterating BD a side walks (`l1_layout.walk_pools`), holds as many as the memtile's bytes allow, 63 at most
+  (the locks' largest value). The decode overlays' A FIFO fills the memtile below its page stores
+  (`DecodeOverlayOperator.a_depth`): Qwen4-35B-A3B's step at 1K 51.19 -> 49.60 ms with 45 objects instead of 11 (32
+  objects: the same), 14 instead of 8 took 0.6 ms off the 35B-A3B's 36 ms.
 - **Strided fills**: a pass that needs rows [r0, r0 + n) of every super-block of a tile reads them with one 4-D pattern
   (`(a // 8, 2 n, a // 8, n_sb * a // 4)`-style dims) instead of n_sb tasks.
 - **Runtime-variable lengths cost nothing**: the firmware applies a scratchpad `length_parameter` at dispatch (256 fills

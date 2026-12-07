@@ -83,6 +83,22 @@ def pin_l1_buffers(
     return pinned
 
 
+def walk_pools(module: ir.Module, fifos: set[str]) -> int:
+    """Make the memtile pools of the FIFOs ``fifos`` (their names) of ``module`` contiguous: one buffer of their objects
+    side by side, which one iterating BD a side walks (MLIR-AIE's ``contiguous`` pool), so that a pool of any depth (at
+    most the locks' largest value, 63) takes two of the memtile's BDs instead of one per object and end. Returns the
+    number of pools made contiguous."""
+    walked = 0
+    with module.context, ir.Location.unknown():
+        PassManager.parse("builtin.module(aie-place-tiles,aie.device(aie-objectfifo-split))").run(module.operation)
+        for op in device_op(module).regions[0].blocks[0].operations:
+            if (isinstance(op, aie.ObjectFifoPoolOp) and "fifoName" in op.attributes and op.tile.owner.opview.is_mem_tile()
+                    and ir.StringAttr(op.attributes["fifoName"]).value in fifos):
+                op.attributes["contiguous"] = ir.UnitAttr.get()
+                walked += 1
+    return walked
+
+
 def _tile(op: ir.Operation) -> tuple[int, int]:
     tile = op.tile.owner.opview
     return tile.col.value, tile.row.value

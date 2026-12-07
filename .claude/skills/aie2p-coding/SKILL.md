@@ -239,10 +239,13 @@ BDs:
   442 KB A strip resent per pass), shim 32 bits; wrap counts are 8 bits (core) and 10 bits (memory tile / shim). A C
   FIFO of `memref<64128xf32>` fails with `Size may not exceed 1023`: tile or stream large outputs. A BD chain cannot
   carry a repeat count. [`AIETargetModel.h`]
-- Memtile BD ids run out with deep FIFOs: an A FIFO of depth 8-12 next to an X FIFO of depth 8 failed (6 and 4 work),
-  and depth 16 failed elsewhere. A link's two directions on the same channel number draw from the same parity (the
-  decode overlay's A FIFO tops out at depth 12); pinning the channels (`cons(port=Port.dma(n))` for the memtile S2MM,
-  `forward(port=)` for its MM2S) puts the directions on different parities (depth 20-22 then compiles).
+- Memtile BD ids run out with deep FIFOs of a BD per object: an A FIFO of depth 8-12 next to an X FIFO of depth 8
+  failed (6 and 4 work), and depth 16 failed elsewhere. A link's two directions on the same channel number draw from
+  the same parity; pinning the channels (`cons(port=Port.dma(n))` for the memtile S2MM, `forward(port=)` for its MM2S)
+  puts them on different parities (depth 20-22 then compiles). A contiguous memtile pool (`aie.objectfifo.pool`'s
+  `contiguous`, set on the resolved module by `l1_layout.walk_pools`) is one buffer that one iterating BD per end walks:
+  any depth up to the locks' largest value (63) in two BDs. The pinned MLIR-AIE makes a pool contiguous by itself only
+  where the tile's BDs fall short, without counting BDs the host writes (page stores): set it.
 - Shim BDs have 3 dims plus the outer repeat, and the innermost dimension holds at most 1023 words
   (`docs/development.md`, NPU pitfalls), so write long rows as `[n][512 words]`. An inner run of 1280 words fails
   lowering ("Do not include the highest dimension size in transfer length"); a longer one can instead make aiecc run
