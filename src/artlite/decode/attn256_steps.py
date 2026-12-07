@@ -279,7 +279,9 @@ class AttentionSteps:
             if gh:  # (the q object's QC gates after its heads' q)
                 seq.drain("C", c, dev.address("ACT", q0 + 2 * ash.qc * attn.HD), S * 2 * C_LEN,
                           (C_LEN // 2, S, XB // 4, C_LEN // 2))
-            if qkv and self.raw_out is not None:
+        if qkv and self.raw_out is not None:  # (a round of their own: a column's drains past the queue's 4 wait for its
+            # first ones, and the other columns' cores stall on C until theirs are pushed)
+            for c in range(COLS):
                 self.raw_out(seq, L, S, c)
 
     def q_drain(self, seq: Sequence, L: int, S: int, c: int) -> None:

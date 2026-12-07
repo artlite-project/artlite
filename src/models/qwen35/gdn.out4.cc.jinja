@@ -21,18 +21,23 @@ void {{ p }}_gout({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
     const int t0 = st[{{ G_NREP }}];
     const float *__restrict nw = ws->prm + 32;
     float *__restrict sz = ws->vt;
-    bfloat16 *__restrict zb = ws->zb;
     const bfloat16 *__restrict z = ws->msg.h + {{ CH }} + {{ D }} * st[{{ G_VH }}];
+{% if gsig %}
+    const bfloat16 *__restrict pz = z;
+    int k = 0;
+    AIE_LOOP_NO_UNROLL
+    AIE_LOOP_MIN_ITERATION_COUNT({{ D // 16 }})
+    for (int i = 0; i < {{ D // 16 }} * st[{{ G_NS }}]; i++) {  // (the step's slots' rows: sigmoid(z) = e^-softplus(-z),
+        // the core's math)
+        const aie::vector<float, 16> v = aie::accum<accfloat, 16>(aie::load_v<16>(pz)).template to_vector<float>();
+        aie::store_v(sz + 16 * i, {{ gm.exp }}(al::fnabs({{ gm.softplus }}(aie::sub(aie::zeros<float, 16>(), v)))));
+        pz = add_2d_ptr(pz, {{ MSGP - D + 16 }}, {{ D // 16 - 1 }}, k, 16);
+    }
+{% else %}
+    bfloat16 *__restrict zb = ws->zb;
     AIE_LOOP_NO_UNROLL
     for (int t = 0; t < {{ SMAX }}; t++)
         {{ p }}_cp4k(zb + {{ D }} * t, z + {{ MSGP }} * t, {{ 2 * D // 64 }});
-{% if gsig %}
-    AIE_LOOP_NO_UNROLL
-    for (int i = 0; i < {{ 4 * D }}; i += 16) {  // (sigmoid(z) = e^-softplus(-z): the core's math)
-        const aie::vector<float, 16> z = aie::accum<accfloat, 16>(aie::load_v<16>(zb + i)).template to_vector<float>();
-        aie::store_v(sz + i, {{ gm.exp }}(al::fnabs({{ gm.softplus }}(aie::sub(aie::zeros<float, 16>(), z)))));
-    }
-{% else %}
     {{ p }}_silu(zb, ws->cc.h, sz, st);
 {% endif %}
     const float *__restrict o = ws->o;
