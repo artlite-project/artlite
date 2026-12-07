@@ -14,7 +14,7 @@ PANEL = 4096  # bytes of a state panel (128 i x 8 j fp32)
 
 GDN = kernel_prefix("gdn")
 EXP2 = kmath.exp2(16, prec="fp32")
-_SHARED = {"exp_fn": EXP2, "recip_fn": kmath.recip(16, steps=3, inline=False),
+_SHARED = {"exp_fn": EXP2, "recip_fn": kmath.recip(16, steps=0, inline=False),
            "expneg_fn": kmath.expneg(16, exp_fn=EXP2, inline=False)}  # (``softplus_s``, ``sigmoid_s``)
 MATH = {"exp2": EXP2, "exp": kmath.exp(16, exp_fn=EXP2), "expm1": kmath.expm1(16, exp_fn=EXP2), "softplus": kmath.softplus(16, exp_fn=EXP2),
         "sigmoid": kmath.sigmoid(16, exp_fn=EXP2), "silu": kmath.silu(32),

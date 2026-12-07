@@ -397,7 +397,7 @@ struct {{ p }}_ist {
 {% endif %}
 
 {% set cexp = km.exp(16) if hc else km.exp(16, exp_fn=km.exp2(16, prec="fp32", inline=True)) %}
-{% set crcp = km.recip(16, domain="normal", steps=3) %}
+{% set crcp = km.recip(16, steps=0) %}
 {{ cexp.src }}
 {{ crcp.src }}
 
@@ -713,9 +713,10 @@ __attribute__((noinline)) void {{ p }}_hrows(const bfloat16 *__restrict ab, cons
 {% set ktanh = km.tanh(64) %}
 {{ ktanh.src }}
 
-// (hblend) tanh of H8 fp32 at x in place, 64 lanes a kmath.tanh call (one fp32 chain out of line: 2498 cycles for
-// Inkling's 288 values; one pass over the array per step of the chain, an L1 round trip each, took 4287). H8 = 64 k + 32:
-// the last 64 values overlap the block before; both are computed from x before either is stored (no 32-lane copy)
+// (hblend) tanh of H8 fp32 at x in place, 64 lanes a kmath.tanh call (one fp32 chain out of line: 1788 cycles for
+// Inkling's 288 values; one pass over the array per step of the chain, an L1 round trip each, took 4287 against 2498 for
+// the chain with a Taylor exp2 and Newton steps). H8 = 64 k + 32: the last 64 values overlap the block before; both are
+// computed from x before either is stored (no 32-lane copy)
 __attribute__((noinline)) void {{ p }}_htanh(float *__restrict x)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);

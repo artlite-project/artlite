@@ -106,8 +106,8 @@ def _logistic(func: str, lanes: int, exp_fn: Fn | None, recip_fn: Fn | None, inl
     t, ttag = _take("expneg_fn", expneg_fn, t0, func="expneg", lanes=lanes)
     if t.params["exp_fn"].name != t0.params["exp_fn"].name:
         raise ValueError(f"kmath: {func} expneg_fn = {t.name}: not of exp_fn {t0.params['exp_fn'].name}")
-    # (out of line: the constants after expneg's call built where used, the recip's too)
-    r, rtag = _take("recip_fn", recip_fn, recip(lanes, steps=3, late=not inline), func="recip", lanes=lanes, domain="unit")
+    # (out of line: the constants after expneg's call built where used)
+    r, rtag = _take("recip_fn", recip_fn, recip(lanes, steps=0), func="recip", lanes=lanes, domain={"unit", "normal"})
     etag = "" if exp_fn is None else _take("exp_fn", exp_fn, exp2(lanes, prec="fp32"))[1]
     rel = None if etag or rtag or ttag else rel
     return make(f"{func}_{lanes}{etag}{rtag}{ttag}" + ("_i" if inline else ""), f"composite.{func}.cc.jinja", inline=inline,
@@ -121,8 +121,8 @@ def softplus(lanes: int, *, exp_fn: Fn | None = None, recip_fn: Fn | None = None
              inline: bool = False) -> Fn:
     """softplus(x) = log(1 + e^x) of ``lanes`` fp32 lanes: 2^-14.6 for |x| <= 1, 2^-8.8 at |x| = 80 (the error of x
     log2 e grows with |x|; ``exp_fn``: an exp2 of fp32 arguments, default the fp32 one; ``recip_fn``: a recip on [1, 2],
-    default 3 steps, inlined; ``expneg_fn``: ``expneg`` of that exp_fn, default inlined: out-of-line ones of both, which
-    a core's sigmoid can call too, hold their code once)."""
+    default the scalar unit's inv, inlined; ``expneg_fn``: ``expneg`` of that exp_fn, default inlined: out-of-line ones
+    of both, which a core's sigmoid can call too, hold their code once)."""
     return _logistic("softplus", lanes, exp_fn, recip_fn, inline, 2.3e-3, expneg_fn)
 
 
@@ -157,12 +157,12 @@ def sigmoid(lanes: int, *, prec: str = "fp32", exp_fn: Fn | None = None, recip_f
 
 def tanh(lanes: int, *, inline: bool = False) -> Fn:
     """tanh(x) of ``lanes`` fp32 lanes for |x| < 2^127: (1 - e) / (1 + e) with x's sign, e = e^-2|x| (``exp`` of the fp32
-    exp2), 1 / (1 + e) by ``recip`` (the normal domain, 3 steps); 2^-14.1 of max(|tanh x|, 2^-8), 2^-15.6 absolute. One
-    fp32 chain a call: an array runs it out of line in a loop (Inkling's decode blend: 288 values in 64-lane calls take
-    2498 cycles, 8.7 a value; 32-lane calls 12.8, 16-lane ones 26; inlined into the loop the chain's frame spills ~6 KB)."""
+    exp2), 1 / (1 + e) by ``recip``'s aie::inv; 2^-14.1 of max(|tanh x|, 2^-8), 2^-15.6 absolute. One fp32 chain a
+    call: an array runs it out of line in a loop (Inkling's decode blend: 288 values in 64-lane calls take 1788 cycles,
+    6.2 a value; a 32-lane call 7.3 a value, a 16-lane one 11.7; inlined into the loop the chain's frame spills ~6 KB)."""
     check("lanes", lanes, LANES)
     x = exp(lanes, exp_fn=exp2(lanes, prec="fp32", inline=True))
-    r = recip(lanes, domain="normal", steps=3)
+    r = recip(lanes, steps=0)
     big = float(np.float32(2.0 ** 127) * np.float32(0.99999994))
     return make(f"tanh_{lanes}" + ("_i" if inline else ""), "composite.tanh.cc.jinja", inline=inline, deps=(x, r),
                 lanes=lanes, arg="float", ret="float", func="tanh", params={"exp": x, "recip_fn": r},

@@ -31,6 +31,7 @@ CASES = {  # id: the function and its arguments
     "recip-n2": ("recip", {"lanes": 32, "unroll": True}),
     "recip-n3": ("recip", {"lanes": 16, "steps": 3, "inline": False}),
     "recip-normal": ("recip", {"lanes": 16, "domain": "normal", "steps": 3, "inline": False}),
+    "recip-inv": ("recip", {"lanes": 16, "steps": 0, "inline": False}),
     "expneg": ("expneg", {"lanes": 16}),
     "expm1": ("expm1", {"lanes": 16}),
     "softplus": ("softplus", {"lanes": 16}),
@@ -85,6 +86,7 @@ def _contracts() -> list[kmath.Fn]:
         fns += [kmath.exp2(lanes, bias=0, prec=p, inline=inline) for p in ("chord", "chord2")]
         fns += [kmath.recip(lanes, domain=d, steps=n, unroll=u, inline=inline)
                 for d, n, u in itertools.product(("unit", "normal"), (2, 3), (False, True))]
+        fns += [kmath.recip(lanes, steps=0, inline=inline)]
         fns += [f(lanes, inline=inline) for f in (kmath.expneg, kmath.expm1, kmath.softplus, kmath.sigmoid, kmath.exp,
                                                   kmath.tanh)]
         fns += [kmath.exp(lanes, exp_fn=kmath.exp2(lanes, below="zero", inline=True), inline=inline)]
@@ -122,7 +124,7 @@ def test_kmath_sources() -> None:
             kmath.exp2(**bad)
     for bad in (lambda: kmath.silu(32, exp_fn=kmath.exp2(32, below="int")),  # (silu's argument reaches -3e38)
                 lambda: kmath.silu(32, exp_fn=kmath.exp2(16)), lambda: kmath.sigmoid(16, recip_fn=kmath.exp2(16)),
-                lambda: kmath.softplus(16, recip_fn=kmath.recip(16, domain="normal")), lambda: kmath.recip(16, steps=1),
+                lambda: kmath.softplus(16, recip_fn=kmath.recip(32)), lambda: kmath.recip(16, steps=1),
                 lambda: kmath.table_pass(kmath.GELU, walk=(2, 48)), lambda: kmath.table_pass(kmath.SILU, n=48),
                 lambda: kmath.silu_tanh(walk=(0, 32)), lambda: kmath.act(kmath.SILU, scale=3),
                 lambda: kmath.act(kmath.SIGMOID, scale=2)):

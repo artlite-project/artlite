@@ -51,7 +51,11 @@ which also models the fp32 adder, bf16 rounding, and hi/lo products for precisio
   memory per lane; only invert the lanes that matter (4 rows of a set, not 16 lanes: `al::rows4_inv`; lanes whose
   results are never read cost nothing, the compiler drops them). Both are within 1 fp32 ULP of the correctly rounded
   result (~88% exact), depending deterministically on the mantissa (and exponent parity for `invsqrt`). `kmath_sim`
-  models this using measured NPU outputs over `[1, 4)` (`load_inv`, read by `test_kmath`'s fixture). **Scalar float
+  models this using measured NPU outputs over `[1, 4)` (`load_inv`, read by `test_kmath`'s fixture). As a reciprocal
+  outside a pipelined loop it beats Newton's vector steps, whose fp32 products form one latency chain: 16 lanes out of
+  line take 27 cycles and 144 B against 159 cycles and 288 B for `km.recip`'s 3 steps (64 lanes in `km.tanh`: 474 ->
+  332 cycles, +64 B), so `km.recip(steps=0)` is the sigmoid's, softplus's and tanh's reciprocal; a pipelined loop
+  (`km.silu`'s) still runs Newton's steps at fewer cycles a lane. **Scalar float
   math** falls back to soft-float (`__mulsf3`, `__gtsf2`: function calls, 0.9 KB of program memory). `checks.py` warns
   about both.
 - **The bfp16 8x8x8 MMUL** (`mac_8x8_8x8T`) is the only hardware matrix path; bf16 `aie::mmul` is emulated.
@@ -108,6 +112,16 @@ which also models the fp32 adder, bf16 rounding, and hi/lo products for precisio
 
 No branches, no `-inf` handling. Processes 64 lanes per step at ~55 cycles per 64 lanes; does not software-pipeline,
 so batch the work.
+
+### exp2 of fp32 x at fp32 precision (`km.exp2(N, prec="fp32")`)
+
+The same range reduction, then `2^f` by the degree-5 relative minimax polynomial on `[-1/2, 1/2]` whose constant term
+is fixed at 1 (2^-21.1; `2^n` stays exact, and a free constant 1 + 2^-23 made `sigmoid(-0)` 0.50000006), in Horner
+steps `c + f p`, each one MAC chain: the constant in the accumulator plus three bf16 products of `f`'s and `p`'s parts
+(`fh ph`, `fh pl`, `fl ph`; `f` split once). 2^-17.2 relative, 112 cycles and 464 B at 16 lanes out of line, against
+191 cycles and 704 B (2^-16.5) for `e^(f ln 2)`'s degree-6 Taylor polynomial through `al::mulff` and an fp32 add per
+step: the minimax fit needs one degree less, and the constant rides in the accumulator. With it and `aie::inv`,
+`km.sigmoid(16)` takes 203 cycles instead of 407, `km.softplus(16)` 377 instead of 580.
 
 ### exp2 without a table or fp32 vectors
 
@@ -187,7 +201,7 @@ within 0.54 bf16 ULP with 99.9% correctly rounded (`test_sigmoid_lut`); runs in 
 ### e^x of fp32 x in a pipelined loop
 
 The fp32 version of `km.exp` (which applies `km.exp2` to `al::log2e<32>(x)`, or uses two products for bf16 inputs via
-`km.exp(arg="bfloat16")`) does not pipeline (86 bundles per 32 lanes due to fp32 vector ops). Because `al::log2e` has
+`km.exp(arg="bfloat16")`) does not pipeline (fp32 vector ops: a call of 32 lanes takes 141 cycles). Because `al::log2e` has
 ~2^-16 relative error, `e^x` drifts by `~1.6e-5 * |x|` (reaching `2^-9.5` at `|x| = 87` in `km.expneg`). Instead, compute
 `x log2 e` as two bf16 products (`log2 e` hi + lo) into an accumulator, apply the `1.5 * 2^23` split, evaluate `2^f`
 with a quadratic in bf16 MACs (minimax on `[-0.5, 0.5]`: 0.27% error, ~0.7 bf16 ULP; cubic gets 0.014%), and add the
@@ -197,10 +211,10 @@ cubic). On the GDN state, the quadratic's error is negligible (3.14e-3 vs 3.08e-
 ### tanh of fp32 x at fp32 precision (`km.tanh`: Inkling's decode blend)
 
 `sign(x) (1 - e) / (1 + e)` with `e = e^-2|x|` from `km.exp`'s fp32 form (`-2|x|` exact from the bits) and `1 / (1 + e)`
-by `km.recip`'s normal domain with 3 Newton steps: 2^-14.1 of `max(|tanh x|, 2^-8)` (`1 - e` cancels near 0: 2^-15.6
-absolute). An array runs the chain out of line, 64 lanes a call, in a loop: Inkling's 288 values take 2498 cycles (8.7 a
-value; 32-lane calls 12.8, 16-lane ones 26). Measured against it: one L1 pass over the array per step of the chain (the
-range reduction, each Taylor step, the guess, each Newton step, the quotient) 4287 cycles in 2.8 KB of code; the chain
+by `aie::inv`: 2^-14.1 of `max(|tanh x|, 2^-8)` (`1 - e` cancels near 0: 2^-15.6 absolute). An array runs the chain
+out of line, 64 lanes a call, in a loop: Inkling's 288 values take 1788 cycles (6.2 a value; a 32-lane call 7.3 a value,
+a 16-lane one 11.7). Measured against the chain of a Taylor exp2 and Newton steps (2498 cycles): one L1 pass over the array per step of the chain (the
+range reduction, each polynomial step, the guess, each Newton step, the quotient) 4287 cycles in 2.8 KB of code; the chain
 inlined into the loop spills (2.4 KB of stack at 32 lanes, ~6 KB at 64), and with exp and recip out of line it takes 1.9
 KB. A length of 64 k + 32 runs its last 64 values overlapping the block before (both computed before either is stored)
 rather than a 32-lane copy of the chain (+1.1 KB).

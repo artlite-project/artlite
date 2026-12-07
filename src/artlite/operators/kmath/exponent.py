@@ -8,8 +8,10 @@ import numpy as np
 from .fn import LANES, Fn, bound, check, make
 
 # (the coefficients: also kmath_sim's)
-LN2 = (0.69140625, 0.001739501953125)  # ln 2 as bf16 hi + lo
-TAYLOR = tuple(np.float32(1) / np.float32(k) for k in (720, 120, 24, 6, 2, 1, 1))  # e^t to t^6, highest first
+# 2^f on [-1/2, 1/2]: the relative minimax polynomial of degree 5 whose constant term is 1 (2^-21.1; 2^n exact), fp32
+# coefficients, highest first
+EXP2_P5 = tuple(np.float32(c) for c in (0.0011125507298856974, 0.009666282683610916, 0.05557400360703468,
+                                        0.24022351205348969, 0.693142831325531, 1.0))
 CUBIC = (0.24022650695910071, 0.0555041086648216, 0.69314718055994531)  # 2^f ~ 1 + f (c1 + f (c2 + c3 f)): c2, c3, c1
 ACC_C = (0.69140625, 0.2412109375, 0.0625)  # 2^f ~ 1 + c1 f + f^2 (c2 + c3 f), bf16 (fitted in this order)
 ACC_Q = (0.703125, 0.240234375)  # ("quad") 2^f ~ 1 + c1 f + c2 f^2, bf16: 0.53 bf16 ULP (relative minimax, then rounded)
@@ -63,15 +65,14 @@ def exp2_f32(lanes: int, *, prec: str, below: str, above: str, shift: int, inlin
     check("above", above, ("none",))
     check("shift", shift, (0,))
     fp32 = prec == "fp32"
-    ulp, rel = (None, 1.1e-5) if fp32 else (0.4, None)
+    ulp, rel = (None, 6.6e-6) if fp32 else (0.4, None)
     local = f"exp2_v{lanes}" + ("_fp32" if fp32 else "") + ("" if below == "clamp" else f"_{below}")
     local += "_i" if inline else ""
     return make(local, "exponent.f32.cc.jinja", inline=inline, lanes=lanes, arg="float", ret="float", func="exp2",
                 params={"bias": None, "prec": prec, "below": below, "above": above, "shift": shift},
                 domain=(-126.0, 127.5), valid=(-2.0 ** 22 if below == "int" else -np.inf, 127.5), ulp=ulp, rel=rel,
                 variables={"N": lanes, "fp32": fp32, "below": below, "below_doc": _BELOW_F32[below],
-                           "bound": bound(ulp, rel), "ln2": LN2, "taylor": [str(c) for c in TAYLOR],
-                           "cubic": CUBIC})
+                           "bound": bound(ulp, rel), "poly": [repr(float(c)) for c in EXP2_P5], "cubic": CUBIC})
 
 
 def exp2_acc(lanes: int, *, prec: str, below: str, above: str, shift: int, inline: bool) -> Fn:
@@ -112,7 +113,7 @@ def exp2(lanes: int, *, bias: int | None = None, prec: str = "bf16", below: str 
     2.068 2^x to 1.2% for |x| <= 2: a softmax's P, whose scale cancels).
 
     ``bias=None``: x an fp32 vector -> an fp32 vector, x in [-126, 127.5); ``prec`` "bf16" (a cubic: 0.4 bf16 ULP) or
-    "fp32" (degree 6 in fp32 products: 2^-16.5); ``below``: "clamp" (2^-126 below -126, masked lanes too), "zero"
+    "fp32" (degree 5 in fp32 products: 2^-17.2); ``below``: "clamp" (2^-126 below -126, masked lanes too), "zero"
     (exactly 0 from x <= -127), "int" (the exponent clamped as an integer: no fp32 max; arguments above -2^22).
 
     ``bias=192``: A = x + 192 an fp32 accumulator -> an fp32 accumulator, bf16-level, x in [-63.5, 63.5) (vexp2 builds

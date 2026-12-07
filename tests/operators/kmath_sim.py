@@ -109,10 +109,11 @@ def _exp2_f32(x: np.ndarray, prec: str, below: str) -> np.ndarray:
     if below == "int":
         n = np.maximum(n, -126)
     if prec == "fp32":
-        t = mul_hilo(f, *kmath.LN2)
-        p = np.full_like(f, kmath.TAYLOR[0])
-        for c in kmath.TAYLOR[1:]:
-            p = add(c, mulff(t, p))
+        fh, fl = split(f)
+        p = np.full_like(f, kmath.EXP2_P5[0])
+        for c in kmath.EXP2_P5[1:]:
+            ph, pl = split(p)
+            p = mac(mac(mac(c, fh, ph), fh, pl), fl, ph)
     else:
         fb = bf16(f)
         q2 = bf16(mac(np.float32(kmath.CUBIC[0]), fb, bf16(np.float32(kmath.CUBIC[1]))))
@@ -249,6 +250,8 @@ def log2e(x: np.ndarray) -> np.ndarray:
 
 def _recip(x: np.ndarray, domain: str, steps: int) -> np.ndarray:
     x = _f32(x)
+    if steps == 0:
+        return inv(x)
     if domain == "normal":
         b = x.view(np.int32).astype(np.int64)
         e = (b & 0x7F800000) - 0x3F800000
