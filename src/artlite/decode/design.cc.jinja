@@ -899,9 +899,15 @@ __attribute__((noinline)) void {{ p }}_hcu(float *__restrict acc, float *__restr
         aie::store_v(pa + o2, u.template extract<8>(2));
         aie::store_v(pa + o3, u.template extract<8>(3));
     }
+    // (super-block 0's panels and 16-k sums, as hspan places them; every other super-block's hold the same values:
+    // copies; sq: unread, an hcu's x takes no norm)
+    {{ p }}_hspan(acc, {{ p }}_ones, 0, sq, xp, t, 0, 2, 4, xc0);
+    const al::panel *__restrict x0 = {{ p }}_xhc(xp, 0, xc0);
     AIE_LOOP_NO_UNROLL
-    for (int b = 0; b < {{ gv.NSB }}; b++)
-        {{ p }}_hspan(acc, {{ p }}_ones, 0, sq, xp, t, 2 * b, 2, 4, xc0);
+    for (int b = 1; b < {{ gv.NSB }}; b++) {
+        al::copy_panels<32>(al::step<32>({{ p }}_xhc(xp, b >> 1, (b >> 2) + xc0), b & 1), x0);
+        al::copy<64, 32>(t + 64 * b, t);
+    }
 }
 
 // The helper, an hcu's mix of its rows [S_HMD, e) (e: the rows the main core has collected down to a 32-row block, a
