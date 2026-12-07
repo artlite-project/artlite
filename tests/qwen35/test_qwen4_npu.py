@@ -28,7 +28,7 @@ from . import qwen4_goldens as goldens
 
 pytestmark = pytest.mark.slow  # the whole model: run with --run-slow
 
-KL_GATE, STEP_MS, TIE = 0.043, 60.0, 0.5
+KL_GATE, STEP_MS, TIE = 0.043, 48.5, 0.5
 
 
 @pytest.fixture(scope="module")
