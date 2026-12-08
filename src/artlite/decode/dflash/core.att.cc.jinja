@@ -184,7 +184,7 @@ __attribute__((noinline, minsize)) void {{ p }}_m0({{ p }}_ws *__restrict ws)
     AIE_LOOP_NO_UNROLL
     for (int set = 0; set < {{ SETS }}; set++) {
         float *__restrict ss = ws->sc.f + 128 * set;
-        const aie::vector<float, 32> m = al::max8(al::fmax(aie::load_v<32>(ss), aie::load_v<32>(ss + 32)));
+        const aie::vector<float, 32> m = al::row8_max(al::fmax(aie::load_v<32>(ss), aie::load_v<32>(ss + 32)));
         const aie::vector<float, 32> b = aie::sub(aie::broadcast<float, 32>(192.0f), m);
         aie::store_v(ws->ml + 64 * set, b);
         AIE_LOOP_NO_UNROLL
@@ -355,7 +355,7 @@ __attribute__((minsize)) void {{ p }}_aend({{ p }}_ws *__restrict ws)
     AIE_LOOP_NO_UNROLL
     for (int set = 0; set < {{ SETS }}; set++) {
         const float *__restrict l = ws->y + {{ 32 * (ND + 1) }} * set + {{ 32 * ND }};
-        aie::store_v(ws->ml + 64 * set + 32, al::rows4_inv(al::sum8(aie::load_v<32>(l))));
+        aie::store_v(ws->ml + 64 * set + 32, al::row8_inv(al::row8_sum(aie::load_v<32>(l))));
     }
 }
 

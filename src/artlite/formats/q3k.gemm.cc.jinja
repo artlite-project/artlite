@@ -88,7 +88,7 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::
             }
 {% endfor %}
 {% for u, o in ((0, 0), (1, 64), (2, 8), (3, 72)) %}
-            aie::store_v(pc->s[{{ u }}], al::expand8(aie::load_v<8>(ps + {{ o }})));
+            aie::store_v(pc->s[{{ u }}], al::rep8(aie::load_v<8>(ps + {{ o }})));
 {% endfor %}
             pw = add_2d_byte(pw, {{ 64 - 12 * n }}, 1, cw, {{ 12 * n }});  // (the next quad's words, or the next block's)
             ps = add_2d_ptr(ps, 240, 1, cs, 16);
@@ -109,9 +109,9 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::
         {
             const aie::vector<bfloat16, 64> S = aie::load_v<64>(pv->s[{{ 2 * (t // 2) + h }}]);
 {% if t < 3 %}
-            out.push(aie::mac(aie::mul(S, k132), al::zipw(aie::load_v<64>(pc->q[{{ t }}][{{ h }}]), c43), S).template to_vector<bfp16ebs8>());
+            out.push(aie::mac(aie::mul(S, k132), al::zip_b16(aie::load_v<64>(pc->q[{{ t }}][{{ h }}]), c43), S).template to_vector<bfp16ebs8>());
 {% else %}
-            out.push(aie::mac(aie::mul(S, k20), al::zipw(aie::load_v<64>(pc->q[3][{{ h }}]), c43),
+            out.push(aie::mac(aie::mul(S, k20), al::zip_b16(aie::load_v<64>(pc->q[3][{{ h }}]), c43),
                               aie::mul(S, k8).template to_vector<bfloat16>()).template to_vector<bfp16ebs8>());
 {% endif %}
         }

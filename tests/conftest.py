@@ -88,7 +88,7 @@ SMOKE = (
     "operators/test_kmath.py::test_kmath[act-silu]", "operators/test_kmath.py::test_kmath[silu_tanh]",
     "operators/test_kmath.py::test_kmath_rows[rms-256-w]", "operators/test_kmath.py::test_kmath_rows[rope-64]",
     "operators/test_kmath.py::test_kmath_softmax[inplace-decode]",
-    "operators/test_kernel_lib.py",
+    "operators/test_shuffles.py",
     "operators/test_fused.py::test_library_program", "operators/test_fused.py::test_library_without_reset",
     "operators/test_fused.py::TestFusedOperator::test_silu_add",
     "operators/test_fused.py::TestFusedLifecycle::test_sync_lines",

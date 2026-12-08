@@ -10,12 +10,12 @@
     aie::vector<uint8, 128> v = aie::bit_or(lo, aie::upshift(c, 4));  // 6-bit values [row 16][group 8]
     aie::vector<bfloat16, 16> s16 = aie::filter_even(aie::downshift(sw, ssh).template cast_to<bfloat16>(), 1);  // row scales
     aie::vector<bfloat16, 64> S0, S1;
-    al::expand16_bc(s16, S0, S1);
+    al::rep8x2(s16, S0, S1);
     // (128 + v) s - 128 s = v s exact in fp32, one rounding
     aie::vector<bfloat16, 64> r0 =
-        aie::mac(aie::mul(S0, k128), al::zipw(v.template extract<64>(0), c43), S0).template to_vector<bfloat16>();
+        aie::mac(aie::mul(S0, k128), al::zip_b16(v.template extract<64>(0), c43), S0).template to_vector<bfloat16>();
     aie::vector<bfloat16, 64> r1 =
-        aie::mac(aie::mul(S1, k128), al::zipw(v.template extract<64>(1), c43), S1).template to_vector<bfloat16>();
+        aie::mac(aie::mul(S1, k128), al::zip_b16(v.template extract<64>(1), c43), S1).template to_vector<bfloat16>();
     auto [e1, o1] = aie::interleave_unzip(r0, r1, 1);
     auto [e2, o2] = aie::interleave_unzip(e1, o1, 1);
     auto [e3, o3] = aie::interleave_unzip(e2, o2, 1);

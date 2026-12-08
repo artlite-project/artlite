@@ -103,8 +103,8 @@ void {{ p }}_vout({{ p }}_vw *__restrict ws, bfloat16 *__restrict d, const float
     const bfloat16 *__restrict dyn = ws->dyn;
     float *__restrict ir = ws->ir;
     if (!e) {  // (the slots' 1 / rms, from the helper's sums of squares, as bf16 hi | lo per lane)
-        const aie::vector<float, 8> ss = al::group8<false>(aie::load_v<64>(sq));
-        aie::store_v(ir, al::bcast8(al::inv_rms<{{ H }}, 8>(ss.template grow<16>(), {{ eps }}f).template extract<8>(0)));
+        const aie::vector<float, 8> ss = al::row8_reduce<false>(aie::load_v<64>(sq));
+        aie::store_v(ir, al::rep8_t(al::inv_rms<{{ H }}, 8>(ss.template grow<16>(), {{ eps }}f).template extract<8>(0)));
     }
     aie::vector<bfloat16, 64> ih, il;
     al::split2<64>(aie::load_v<64>(ir), ih, il);

@@ -79,7 +79,7 @@ def test_dispatch(shape: str, norm: bool) -> None:
 
 def _sumsq(c: np.ndarray) -> np.ndarray:
     """A head's tokens' sums of squares (c: bf16 values (tokens, 128)) as ``core``'s qkn: per lane (channel % 8) over
-    the 16 sub-blocks in order (channels 8 (4 block + 2 half + cb) ..), then the lanes' sum tree (al::group8)."""
+    the 16 sub-blocks in order (channels 8 (4 block + 2 half + cb) ..), then the lanes' sum tree (al::row8_reduce)."""
     acc = np.zeros((c.shape[0], 8), np.float32)
     for k in range(16):
         g = 4 * ((k >> 1) & 3) + 2 * (k >> 3) + (k & 1)

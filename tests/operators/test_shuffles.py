@@ -1,7 +1,8 @@
-"""kernel_lib.h's lane helpers on the NPU: vectors from 128-bit pieces (``al::gather`` / ``al::concat``: vshuffles) and
-from 256-bit ones (aie::concat), bit for bit against numpy (data movement only); the row helpers (``al::max8``,
-``al::sum8``, ``al::rows4``, ``al::rows4_inv``, ``al::bcast8``, ``al::expand8``, ``al::expand16_bc``, ``al::expand16_t8``,
-``al::group8``, ``al::max16``) and ``al::fmax``: maxima and broadcasts bit for bit, sums as ``kmath_sim``'s adder along
+"""shuffles.h's lane helpers on the NPU: vectors from 128-bit pieces (``al::load_rows`` / ``al::concat``: vshuffles)
+and from 256-bit ones (aie::concat), bit for bit against numpy (data movement only); the repeats (``al::rep8``,
+``al::rep8_t``, ``al::rep8x2``, ``al::rep8x2_t``, ``al::rep4``, ``al::bcst128``), zips (``al::zip8_halves``), the
+row helpers (``al::row8_max``, ``al::row8_sum``, ``al::row8_inv``, ``al::row8_reduce``, ``al::row8_first``,
+``al::lanes_max``) and kernel_lib.h's ``al::fmax``: maxima and moves bit for bit, sums as ``kmath_sim``'s adder along
 the helper's additions, inverses within the scalar inv's ULP."""
 
 from collections.abc import Callable
@@ -27,7 +28,7 @@ void {{ name }}(const int32 *__restrict in_, int32 *__restrict out_)
     {{ T }} *__restrict out = ({{ T }} *)out_;
     for (int i = 0; i < {{ blocks }}; i++)
         for (int q = 0; q < {{ P // E }}; q++)
-            aie::store_v(out + {{ K * P }} * i + {{ K * E }} * q, al::gather<{{ K }}, {{ E }}>(in + {{ K * P }} * i + {{ E }} * q, {{ P }}));
+            aie::store_v(out + {{ K * P }} * i + {{ K * E }} * q, al::load_rows<{{ K }}, {{ E }}>(in + {{ K * P }} * i + {{ E }} * q, {{ P }}));
 }
 """)
 
@@ -38,8 +39,8 @@ CASES = {  # id: element type, its numpy view, rows K, piece E, pitch P
 }
 
 
-class GatherOperator(StreamOperator):
-    """al::gather of the rows of ``CASES[case]``."""
+class LoadRowsOperator(StreamOperator):
+    """al::load_rows of the rows of ``CASES[case]``."""
 
     def __init__(self, case: str):
         self.case = case
@@ -47,7 +48,7 @@ class GatherOperator(StreamOperator):
 
     @property
     def kernel_name(self) -> str:
-        return f"kl_gather_{self.case.replace('-', '_')}"
+        return f"sh_rows_{self.case.replace('-', '_')}"
 
     def get_kernel_src(self) -> str:
         t, view, k, e, p = CASES[self.case]
@@ -55,10 +56,10 @@ class GatherOperator(StreamOperator):
 
 
 @pytest.mark.parametrize("case", CASES)
-def test_gather(case: str):
+def test_load_rows(case: str):
     _, view, k, e, p = CASES[case]
     x = np.random.default_rng(1).integers(-2**31, 2**31, N, dtype=np.int64).astype(np.int32)
-    got = GatherOperator(case).run(x).view(view)
+    got = LoadRowsOperator(case).run(x).view(view)
     np.testing.assert_array_equal(got, x.view(view).reshape(-1, k, p // e, e).transpose(0, 2, 1, 3).reshape(-1))
 
 
@@ -87,6 +88,13 @@ def _sum8(x: np.ndarray) -> np.ndarray:
     return kmath_sim.add(kmath_sim.add(p[0], p[1]), kmath_sim.add(p[2], p[3]))
 
 
+def _zip8_halves(x: np.ndarray) -> np.ndarray:
+    """Words a = lanes 0 .. 15, b = 16 .. 31 (bf16 pairs): the low halves interleaved (a0 b0 a1 b1 ..), then the high."""
+    lo = np.stack([x[:, 0:16:2], x[:, 16:32:2]], 2).reshape(len(x), 16)
+    hi = np.stack([x[:, 1:16:2], x[:, 17:32:2]], 2).reshape(len(x), 16)
+    return np.concatenate([lo, hi], 1)
+
+
 def _pair(helper: str) -> str:
     """The expression of a helper's two 64-lane outputs of 16 values at x, concatenated."""
     return (f"[&] {{ aie::vector<bfloat16, 64> a, b; al::{helper}(aie::load_v<16>(x), a, b); "
@@ -95,25 +103,41 @@ def _pair(helper: str) -> str:
 
 ROW_CASES: dict[str, tuple[str, str, int, int, Callable[[np.ndarray], np.ndarray]]] = {
     # id: element type, expression of x, lanes in, lanes out, numpy result per block (blocks, lanes in) -> (blocks, out)
-    "max8-bf16": ("bfloat16", "al::max8(aie::load_v<32>(x))", 32, 32, lambda x: np.repeat(_rows(x, 8).max(2), 8, 1)),
-    "max8-bf16-16": ("bfloat16", "al::max8(aie::load_v<16>(x))", 16, 16, lambda x: np.repeat(_rows(x, 8).max(2), 8, 1)),
-    "max8-fp32": ("float", "al::max8(aie::load_v<32>(x))", 32, 32, lambda x: np.repeat(_rows(x, 8).max(2), 8, 1)),
-    "max8-fp32-64": ("float", "al::max8(aie::load_v<64>(x))", 64, 64, lambda x: np.repeat(_rows(x, 8).max(2), 8, 1)),
-    "max16": ("float", "al::max16(aie::load_v<16>(x))", 16, 16, lambda x: np.repeat(x.max(1, keepdims=True), 16, 1)),
-    "max16-4": ("float", "al::max16<4>(aie::load_v<16>(x))", 16, 16, lambda x: np.repeat(x[:, :4].max(1, keepdims=True), 16, 1)),
+    "row8_max-bf16": ("bfloat16", "al::row8_max(aie::load_v<32>(x))", 32, 32, lambda x: np.repeat(_rows(x, 8).max(2), 8, 1)),
+    "row8_max-bf16-16": ("bfloat16", "al::row8_max(aie::load_v<16>(x))", 16, 16,
+                         lambda x: np.repeat(_rows(x, 8).max(2), 8, 1)),
+    "row8_max-fp32": ("float", "al::row8_max(aie::load_v<32>(x))", 32, 32, lambda x: np.repeat(_rows(x, 8).max(2), 8, 1)),
+    "row8_max-fp32-64": ("float", "al::row8_max(aie::load_v<64>(x))", 64, 64,
+                         lambda x: np.repeat(_rows(x, 8).max(2), 8, 1)),
+    "lanes_max": ("float", "al::lanes_max(aie::load_v<16>(x))", 16, 16, lambda x: np.repeat(x.max(1, keepdims=True), 16, 1)),
+    "lanes_max-4": ("float", "al::lanes_max<4>(aie::load_v<16>(x))", 16, 16,
+                    lambda x: np.repeat(x[:, :4].max(1, keepdims=True), 16, 1)),
     "fmax": ("float", "al::fmax(aie::load_v<64>(x), aie::load_v<64>(x + 64))", 128, 64,
              lambda x: np.maximum(x[:, :64], x[:, 64:])),
-    "group8-max": ("float", "al::group8<true>(aie::load_v<64>(x))", 64, 8, lambda x: _rows(x, 8).max(2)),
-    "rows4": ("float", "al::rows4(aie::load_v<16>(x))", 16, 32, lambda x: np.repeat(x[:, :4], 8, 1)),
-    "rows4-1": ("float", "al::rows4<1>(aie::load_v<16>(x))", 16, 32, lambda x: np.repeat(x[:, 4:8], 8, 1)),
-    "bcast8": ("float", "al::bcast8(aie::load_v<8>(x))", 8, 64, lambda x: np.repeat(x, 8, 1)),
-    "expand8": ("bfloat16", "al::expand8(aie::load_v<8>(x))", 8, 64, lambda x: np.repeat(x, 8, 1)),
-    "expand8_of-3": ("bfloat16", "al::expand8_of(aie::load_v<32>(x), 3)", 32, 64, lambda x: np.repeat(x[:, 24:], 8, 1)),
-    "expand16_bc": ("bfloat16", _pair("expand16_bc"), 16, 128, lambda x: np.repeat(x, 8, 1)),
-    "expand16_t8": ("bfloat16", _pair("expand16_t8"), 16, 128, lambda x: np.repeat(x, 8, 1)),
-    "sum8": ("float", "al::sum8(aie::load_v<32>(x))", 32, 16, _sum8),
-    "group8-sum": ("float", "al::group8<false>(aie::load_v<64>(x))", 64, 8, _sum8),
-    "rows4_inv": ("float", "al::rows4_inv(al::sum8(aie::load_v<32>(x)))", 32, 32, lambda x: np.repeat(1 / _sum8(x), 8, 1)),
+    "row8_reduce-max": ("float", "al::row8_reduce<true>(aie::load_v<64>(x))", 64, 8, lambda x: _rows(x, 8).max(2)),
+    "row8_reduce-max-bf16": ("bfloat16", "al::row8_reduce<true>(aie::load_v<64>(x))", 64, 8, lambda x: _rows(x, 8).max(2)),
+    "row8_first": ("float", "al::row8_first(aie::load_v<64>(x))", 64, 8, lambda x: x[:, ::8]),
+    "rep8_t-fp32-16": ("float", "al::rep8_t(aie::load_v<16>(x), 0)", 16, 32, lambda x: np.repeat(x[:, :4], 8, 1)),
+    "rep8_t-fp32-16-1": ("float", "al::rep8_t(aie::load_v<16>(x), 1)", 16, 32, lambda x: np.repeat(x[:, 4:8], 8, 1)),
+    "rep8_t-fp32": ("float", "al::rep8_t(aie::load_v<8>(x))", 8, 64, lambda x: np.repeat(x, 8, 1)),
+    "rep8-fp32": ("float", "al::rep8(aie::load_v<8>(x))", 8, 64, lambda x: np.repeat(x, 8, 1)),
+    "rep8-fp32-16-3": ("float", "al::rep8(aie::load_v<16>(x), 3)", 16, 32, lambda x: np.repeat(x[:, 12:], 8, 1)),
+    "rep8": ("bfloat16", "al::rep8(aie::load_v<8>(x))", 8, 64, lambda x: np.repeat(x, 8, 1)),
+    "rep8-3": ("bfloat16", "al::rep8(aie::load_v<32>(x), 3)", 32, 64, lambda x: np.repeat(x[:, 24:], 8, 1)),
+    "rep8_t-2": ("bfloat16", "al::rep8_t(aie::load_v<32>(x), 2)", 32, 64, lambda x: np.repeat(x[:, 16:24], 8, 1)),
+    "rep8x2": ("bfloat16", _pair("rep8x2"), 16, 128, lambda x: np.repeat(x, 8, 1)),
+    "rep8x2_t": ("bfloat16", _pair("rep8x2_t"), 16, 128, lambda x: np.repeat(x, 8, 1)),
+    "rep4-8": ("bfloat16", "al::rep4(aie::load_v<8>(x))", 8, 32, lambda x: np.repeat(x, 4, 1)),
+    "rep4-16": ("bfloat16", "al::rep4(aie::load_v<16>(x))", 16, 64, lambda x: np.repeat(x, 4, 1)),
+    "zip8_halves": ("bfloat16", "al::zip8_halves(aie::load_v<8>((const uint32 *)x), aie::load_v<8>((const uint32 *)x + 8))",
+                    32, 32, _zip8_halves),
+    "bcst128-16": ("bfloat16", "al::bcst128<16>(aie::load_v<32>(x), 3)", 32, 16, lambda x: np.tile(x[:, 24:], 2)),
+    "bcst128-64": ("bfloat16", "al::bcst128<64>(aie::load_v<32>(x), 2)", 32, 64, lambda x: np.tile(x[:, 16:24], 8)),
+    "bcst128-64-16": ("bfloat16", "al::bcst128<64>(aie::load_v<16>(x), 1)", 16, 64, lambda x: np.tile(x[:, 8:], 8)),
+    "bcst128-fp32": ("float", "al::bcst128<32>(aie::load_v<64>(x), 13)", 64, 32, lambda x: np.tile(x[:, 52:56], 8)),
+    "row8_sum": ("float", "al::row8_sum(aie::load_v<32>(x))", 32, 16, _sum8),
+    "row8_reduce-sum": ("float", "al::row8_reduce<false>(aie::load_v<64>(x))", 64, 8, _sum8),
+    "row8_inv": ("float", "al::row8_inv(al::row8_sum(aie::load_v<32>(x)))", 32, 32, lambda x: np.repeat(1 / _sum8(x), 8, 1)),
 }
 
 
@@ -126,7 +150,7 @@ class RowsOperator(StreamOperator):
 
     @property
     def kernel_name(self) -> str:
-        return f"kl_rows_{self.case.replace('-', '_')}"
+        return f"sh_lanes_{self.case.replace('-', '_')}"
 
     def get_kernel_src(self) -> str:
         t, expr, ni, no, _ = ROW_CASES[self.case]
@@ -165,11 +189,11 @@ def test_rows(case: str):
     xs = x[:blocks * ni].astype(np.float32).reshape(blocks, ni)
     out = got.view(bfloat16 if t == "bfloat16" else np.float32)[:blocks * no].astype(np.float32).reshape(blocks, no)
     want = ref(xs)
-    if case == "sum8":  # (row r's sum in lane 4 r)
+    if case == "row8_sum":  # (row r's sum in lane 4 r)
         np.testing.assert_array_equal(out[:, ::4].view(np.int32), want.view(np.int32))
-    elif case == "group8-sum":
+    elif case == "row8_reduce-sum":
         np.testing.assert_array_equal(out.view(np.int32), want.view(np.int32))
-    elif case == "rows4_inv":
+    elif case == "row8_inv":
         np.testing.assert_allclose(out, want, rtol=2.0**-22)
     else:  # (maxima: by value, so that +0 and -0 compare equal)
         np.testing.assert_array_equal(out, want)

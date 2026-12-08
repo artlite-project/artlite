@@ -48,7 +48,7 @@ which also models the fp32 adder, bf16 rounding, and hi/lo products for precisio
   `al::mulff`'s 3 products give ~2^-15 at II 13 (next section). A one-chain triangle does not pipeline. To multiply by a
   power of two, add to the exponent bits as integers (`al::ldexp`, exact while normal). `aie::inv` / `aie::invsqrt` on
   an fp32 vector emit one scalar `inv` per lane (`aie_api`'s elementary fallback), costing ~3 instructions of program
-  memory per lane; only invert the lanes that matter (4 rows of a set, not 16 lanes: `al::rows4_inv`; lanes whose
+  memory per lane; only invert the lanes that matter (4 rows of a set, not 16 lanes: `al::row8_inv`; lanes whose
   results are never read cost nothing, the compiler drops them). Both are within 1 fp32 ULP of the correctly rounded
   result (~88% exact), depending deterministically on the mantissa (and exponent parity for `invsqrt`). `kmath_sim`
   models this using measured NPU outputs over `[1, 4)` (`load_inv`, read by `test_kmath`'s fixture). As a reciprocal

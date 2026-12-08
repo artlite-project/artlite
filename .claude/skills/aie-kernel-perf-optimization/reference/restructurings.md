@@ -118,8 +118,8 @@ These lessons come from a quantized GEMV on bf16 MACs; the zips, shifts and slot
 
 - A scale per row and 16-k sub-block repeats over that row's 8 lanes of a panel. Three zips cost ~5 mv ops per 64
   lanes; one `broadcast_elem_128` (`vextbcst`: the 8 values repeated 4 times) plus two `shuffle(b, b, T16_8x8_lo / hi)`
-  (`al::expand8_t8_of`) cost 3, which took Q2_K's dequant from II 44 to 29 per 4 panels; two `vextbcstshfl.64`
-  (`al::expand8`, R7) cost 2.
+  (`al::rep8_t`) cost 3, which took Q2_K's dequant from II 44 to 29 per 4 panels; two `vextbcstshfl.64`
+  (`al::rep8`, R7) cost 2.
 - Keep the scales in the order the MMUL produced them (lanes `[s][r]`) and load each 8-value chunk where it is needed
   (the load slots are idle). Interleaving them into `[sub-block][rows]` raised the header pass from 448 to 841 cycles
   per super-block.
@@ -137,33 +137,33 @@ These lessons come from a quantized GEMV on bf16 MACs; the zips, shifts and slot
 `vshuffle` (as well as `vsel`, `vbcst`, `vinsert` and `vshift`) shares `L_RM_PORT` with a bfp16 stream's pushes and
 flushes (2 per panel). A dequant writing 8 panels per iteration with 30 shuffles ran at II 46 while its mv slot count
 was only 30 (variant_search's `port` column, aie-kernel-loops `machine-model.md` "Shared ports"). The pushes are fixed, so cut shuffles:
-- **Expand with broadcasts** rather than zips (3-4 shuffles per 64 lanes): `al::expand8_of` / `al::expand16_bc` (a
+- **Expand with broadcasts** rather than zips (3-4 shuffles per 64 lanes): `al::rep8` / `al::rep8x2` (a
   64-bit piece repeated and `T16_8x4` in one `vextbcstshfl.64`: 2 mv ops, 2 port uses per 64 lanes) or
-  `al::expand8_t8_of` / `al::expand16_t8` (`vextbcst.128`, off the port, and two 8x8 transposes: 3 mv ops, 2 port
+  `al::rep8_t` / `al::rep8x2_t` (`vextbcst.128`, off the port, and two 8x8 transposes: 3 mv ops, 2 port
   uses). The transposes took GemmQ's tile-major dequant from II 46 to 40, bit-exact, and the GemmQd dequants 5-20% per
   call (Q4_0 / Q4_1, Q5_K, Q6_K); the fused form then took GemmQd's Q8_0 scale pass 27-29%, Q5_K's scale expansion
   11-13% and IQ3_S's 12% further. Every fused op reads the source register: where the source is reloaded each
-  iteration of a loop bound by register reuse, the t8 form keeps the shorter II (GemmQd's Q6_K and IQ4_NL / NVFP4
+  iteration of a loop bound by register reuse, the `_t` form keeps the shorter II (GemmQd's Q6_K and IQ4_NL / NVFP4
   dequants: 30 and 21 against 36 and 23; Q4_0's of 4 iterations: 36 against 38). The fused op writes x registers
   only, so the fp32 row helpers, whose shuffles write accumulators (`spread4`), keep the transposes.
 - **Repeat a 128-bit vector with `grow_replicate<N>()`** (one `vextbcst.128`) rather than `aie::concat(v, v, ...)`,
   which concatenates 128-bit pieces with one `vshift` each, in sequence. Repeating the K2 / K3 scales to 64 lanes this
   way (`formats/k23.py` `_d64`) took the GemmQd super-block header loop from II 22 to 18 (at the prefill level this
-  loop is not the bound).
-- **Build a vector from distinct 128-bit pieces with `al::concat` / `al::gather`** (8 bf16 rows of a panel: 6
+  loop is not the bound). A 128-bit piece of a register: `al::bcst128` (shuffles.h).
+- **Build a vector from distinct 128-bit pieces with `al::concat` / `al::load_rows`** (8 bf16 rows of a panel: 6
   `vshuffle`s) rather than `aie::concat` (a `vshift` per piece, plus `vmov`s joining 256-bit halves) or `insert` (a
   `vshift` + `vsel` per piece). Per call, this took the residual norm's sums pass from 1114 to 851 cycles, the prefill
   norm's pass B from 1031 to 848, the prefill attention's V panels from 1109 to 821, and the decode helper's x strip
   from 1490 to 974. Avoid it on a memory recurrence: GemmQd's pack loads its carry from the C row that the previous
   iteration stored (which may alias), and the shuffle tree lengthened that circuit (RecMII 30 -> 34, II 35 -> 39).
   Keeping aie_api's shift chain there and using `al::concat` for the other rows gave II 32.
-- **Reduce rows of 8 in the transposed layout** (`al::max8`, `al::sum8`, `al::rows4`, `al::rows4_inv`, `al::bcast8`):
-  rotating a whole register crosses rows, and the maximum or sum then has to be extracted and broadcast row by row
-  (a `vextbcst` + `vsel` each). After `T16_4x8` / `T32_4x8` a row lies on the lanes of one residue mod 4, where
-  rotations reduce it, and `T16_8x4` / `T32_8x4` broadcast back (modes: aie2p-coding `reference/vshuffle-modes.md`).
-  bf16 max8 took 14 -> 8 mv ops (II 22 -> 10, the minimum: 5 permutes + 3 maxima); fp32 max8 68 -> 29 bundles
-  with `fmax`; rows4 23 -> 13; the decode attentions' sum8 -> 1 / sum -> rows (4 scalar inverses broadcast from their
-  registers) 74 -> 44.
+- **Reduce rows of 8 in the transposed layout** (`al::row8_max`, `al::row8_sum`, `al::row8_inv`, `al::row8_reduce`,
+  `al::rep8_t`): rotating a whole register crosses rows, and the maximum or sum then has to be extracted and broadcast
+  row by row (a `vextbcst` + `vsel` each). After `T16_4x8` / `T32_4x8` a row lies on the lanes of one residue mod 4,
+  where rotations reduce it, and `T16_8x4` / `T32_8x4` broadcast back (modes: aie2p-coding
+  `reference/vshuffle-modes.md`). bf16 `row8_max` took 14 -> 8 mv ops (II 22 -> 10, the minimum: 5 permutes + 3
+  maxima); fp32 `row8_max` 68 -> 29 bundles with `fmax`; fp32 `rep8_t` 23 -> 13; the decode attentions' `row8_sum` ->
+  1 / sum -> rows (4 scalar inverses broadcast from their registers) 74 -> 44.
 - **Transpose bytes before the arithmetic rather than bf16 results after it**: Q4_K's scale header (`formats/q4k.py`
   `_hdr_q4k`), computed as `[row][group]` nibbles -> bf16 products -> transposes, took 12 shuffles per 128 values.
   Doing one `T8_8x8` shuffle per 8x8 bytes and an even / odd row zip before the math, sharing the crumb words between
@@ -204,7 +204,7 @@ was only 30 (variant_search's `port` column, aie-kernel-loops `machine-model.md`
   424 vs. 4 x 150 cycles; 4 dot products take 136 vs. 4 x 76. Computing several tokens' `1 / rms` in one
   `al::inv_rms<N, K>` (the mean and eps once on 16 lanes, then K scalar invsqrt) saves 282 cycles per call for the
   prefill norm's 8 tokens. Their 32-lane sums go through L1 (a rolled loop folds two tokens to 8 lanes with two unzips,
-  then `group8`: 706 -> 191 cycles). A 64-lane fp32 vector assembled in registers from eight folds lives in the
+  then `al::row8_reduce`: 706 -> 191 cycles). A 64-lane fp32 vector assembled in registers from eight folds lives in the
   accumulators and spilled all of them (1.3-2.1 KB of stack, more than a core's 1 KB).
 - **Pack lanes**: compute the GDN gates (softplus and expm1 in fp32, because they feed the fp32 state) for two heads
   per call (`GdnPrepOperator`).

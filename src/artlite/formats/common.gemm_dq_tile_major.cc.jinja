@@ -38,11 +38,11 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::
 {% endif %}
     for (int it = 0; it < {{ 2 * tq }}; it++) {  // (tile, group) = (it / 2, 2 kt + it % 2)
         aie::vector<bfloat16, 64> D0, D1;
-        al::expand16_bc(aie::load_v<16>(hd), D0, D1);
+        al::rep8x2(aie::load_v<16>(hd), D0, D1);
         hd += 16;
 {% if fmt in ("Q4_1", "Q4_1_64", "Q4_K", "P4_128") %}
         aie::vector<bfloat16, 64> M0, M1;
-        al::expand16_bc(aie::load_v<16>(hm), M0, M1);
+        al::rep8x2(aie::load_v<16>(hm), M0, M1);
         hm += 16;
         aie::accum<accfloat, 64> C0 = aie::mac(aie::accum<accfloat, 64>(M0), D0, k128);  // (no ones vector: one spill less)
         aie::accum<accfloat, 64> C1 = aie::mac(aie::accum<accfloat, 64>(M1), D1, k128);
@@ -55,8 +55,8 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::
             aie::vector<uint8, 64> q0 = aie::unpack(aie::load_v<64>(pb));
             aie::vector<uint8, 64> q1 = aie::unpack(aie::load_v<64>(pb + 32));
             pb += 64;
-            out.push(aie::mac(C0, al::zipw(q0, c43), D0).template to_vector<bfp16ebs8>());
-            out.push(aie::mac(C1, al::zipw(q1, c43), D1).template to_vector<bfp16ebs8>());
+            out.push(aie::mac(C0, al::zip_b16(q0, c43), D0).template to_vector<bfp16ebs8>());
+            out.push(aie::mac(C1, al::zip_b16(q1, c43), D1).template to_vector<bfp16ebs8>());
         }
     }
 {% if "ev_dq" in ablate %}

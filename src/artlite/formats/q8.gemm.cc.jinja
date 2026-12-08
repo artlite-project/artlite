@@ -13,7 +13,7 @@ void {{ p }}_sb(const uint8_t *__restrict b, bfloat16 *__restrict ws, bfloat16 *
     for (int t = 0; t < {{ T8 }}; t++) {
         const aie::vector<bfloat16, 64> dd = aie::transpose(aie::load_v<64>((const bfloat16 *)pb), 8, 8);  // [i][r]
 {% for i in range(8) %}
-        aie::store_v(pw + {{ 64 * i }}, al::expand8_of(dd.template extract<32>({{ i // 4 }}), {{ i % 4 }}));
+        aie::store_v(pw + {{ 64 * i }}, al::rep8(dd.template extract<32>({{ i // 4 }}), {{ i % 4 }}));
 {% endfor %}
         pb += {{ UP }};
         pw += 512;

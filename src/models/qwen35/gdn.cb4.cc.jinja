@@ -44,7 +44,7 @@ __attribute__((noinline)) void {{ p }}_lm(const float *__restrict be, const floa
     aie::set_rounding(aie::rounding_mode::conv_even);
     const aie::vector<float, 64> e = {{ p }}_blk<16>(er);
     const aie::vector<float, 64> kk = aie::load_v<64>(g), q = aie::load_v<64>(g + 64);
-    const aie::vector<float, 64> l = aie::select(aie::zeros<float, 64>(), al::mulff<64>(al::bcast8(aie::load_v<8>(be)), aie::add(kk, al::mulff<64>(e, kk))),
+    const aie::vector<float, 64> l = aie::select(aie::zeros<float, 64>(), al::mulff<64>(al::rep8_t(aie::load_v<8>(be)), aie::add(kk, al::mulff<64>(e, kk))),
                                                  aie::mask<64>::from_uint64(0x{{ strict }}ull));
     const aie::vector<float, 64> m = aie::select(aie::zeros<float, 64>(), aie::add(q, al::mulff<64>(e, q)), aie::mask<64>::from_uint64(0x{{ lower }}ull));
 {% for c in range(8) %}
@@ -120,7 +120,7 @@ __attribute__((noinline)) void {{ p }}_solve(const float *__restrict xy, const f
                                            float *__restrict u, float *o, uint64_t omask, int n)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const aie::vector<float, 64> g = al::bcast8(aie::load_v<8>(cc + 136)), be = al::bcast8(aie::load_v<8>(cc + 128));
+    const aie::vector<float, 64> g = al::rep8_t(aie::load_v<8>(cc + 136)), be = al::rep8_t(aie::load_v<8>(cc + 128));
     const aie::vector<float, 64> x = aie::load_v<64>(xy), y = aie::load_v<64>(xy + 64);
     aie::vector<float, 64> a = al::mulff<64>(be, aie::sub(aie::sub(aie::load_v<64>(v), x), al::mulff<64>(g, x)));
     aie::accum<accfloat, 64> c(aie::add(y, al::mulff<64>(g, y)));
@@ -128,8 +128,8 @@ __attribute__((noinline)) void {{ p }}_solve(const float *__restrict xy, const f
     for (int s = 0; s < n; s++) {
         aie::vector<bfloat16, 64> uh, ul, lh, ll, mh, ml;
         al::split2<64>(a.template extract<8>(s).template grow_replicate<64>(), uh, ul);  // (U_s over j, every row)
-        al::split2<64>(al::bcast8(aie::load_v<8>(cc + 8 * s)), lh, ll);
-        al::split2<64>(al::bcast8(aie::load_v<8>(cc + 64 + 8 * s)), mh, ml);
+        al::split2<64>(al::rep8_t(aie::load_v<8>(cc + 8 * s)), lh, ll);
+        al::split2<64>(al::rep8_t(aie::load_v<8>(cc + 64 + 8 * s)), mh, ml);
         a = aie::msc(aie::msc(aie::msc(aie::accum<accfloat, 64>(a), lh, uh), lh, ul), ll, uh).template to_vector<float>();
         c = aie::mac(aie::mac(aie::mac(c, mh, uh), mh, ul), ml, uh);
     }
@@ -173,7 +173,7 @@ __attribute__((noinline)) void {{ p }}_uprep(const float *__restrict u, const fl
     aie::set_rounding(aie::rounding_mode::conv_even);
     const al::BV I = al::eye(), nI = al::neg_eye();
     al::BV h, l;
-    al::split_hilo(aie::accum<accfloat, 64>(al::mulff<64>(al::bcast8(aie::load_v<8>(uf)), aie::load_v<64>(u))), nI, h, l);
+    al::split_hilo(aie::accum<accfloat, 64>(al::mulff<64>(al::rep8_t(aie::load_v<8>(uf)), aie::load_v<64>(u))), nI, h, l);
     al::MM8 t(aie::zeros<accfloat, 64>());
     t.mac(I, TR(h));
     t.mac(I, TR(l));

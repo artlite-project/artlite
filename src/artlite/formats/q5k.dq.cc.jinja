@@ -18,8 +18,8 @@ __attribute__((noinline)) void {{ p }}_expand(const bfloat16 *__restrict ws, {{ 
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int it = 0; it < {{ n // 8 }}; it++) {  // (16-row block, word ii) = (it / 2, it % 2)
         aie::vector<bfloat16, 64> A0, A1, B0, B1;
-        al::expand16_bc(aie::load_v<16>(pa), A0, A1);
-        al::expand16_bc(aie::load_v<16>(pb), B0, B1);
+        al::rep8x2(aie::load_v<16>(pa), A0, A1);
+        al::rep8x2(aie::load_v<16>(pb), B0, B1);
         aie::store_v(pe->a[0], A0);
         aie::store_v(pe->a[1], A1);
         aie::store_v(pe->c[0], aie::mac(aie::mul(A0, k128), B0, one).template to_vector<float>());
@@ -78,8 +78,8 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::
             const aie::vector<uint8, 64> q1 = aie::bit_or(
                 aie::unpack(aie::load_v<64>((const uint4 __aie_dm_resource_a *)(pl + {{ 4 * 2 * n }} * s + 32))),
                 aie::bit_and(u1.template to_vector<uint8>(s), c16));
-            out.push(aie::mac(C0, al::zipw(q0, c43), A0).template to_vector<bfp16ebs8>());
-            out.push(aie::mac(C1, al::zipw(q1, c43), A1).template to_vector<bfp16ebs8>());
+            out.push(aie::mac(C0, al::zip_b16(q0, c43), A0).template to_vector<bfp16ebs8>());
+            out.push(aie::mac(C1, al::zip_b16(q1, c43), A1).template to_vector<bfp16ebs8>());
         }
         pe++;
         // next word ii, or the next 16-row block's word 0

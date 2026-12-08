@@ -183,7 +183,7 @@ __attribute__((noinline, minsize)) void {{ p }}_raise({{ p }}_ws *__restrict ws,
                 v = aie::max(v, aie::load_v<32>(t[2 * k].v + 32 * hf));
             if (aie::lt(v, aie::broadcast<bfloat16, 32>(208.0f)).full())
                 continue;
-            const aie::vector<float, 32> am = aie::accum<accfloat, 32>(al::max8(v)).template to_vector<float>();
+            const aie::vector<float, 32> am = aie::accum<accfloat, 32>(al::row8_max(v)).template to_vector<float>();
             const aie::vector<float, 32> d = al::fmax(aie::sub(am, aie::broadcast<float, 32>(192.0f)), 0.0f);
             const aie::vector<bfloat16, 32> a = aie::mul(al::exp2_acc<32>(aie::accum<accfloat, 32>(
                 aie::sub(aie::broadcast<float, 32>(64.0f), d))), aie::broadcast<bfloat16, 32>(0x1p-64f)).template to_vector<bfloat16>();
@@ -596,7 +596,7 @@ __attribute__((minsize)) void {{ p }}_qink(const al::panel *__restrict u, al::pa
 // (ink) An E panel pair: 8 dims x 8 entries of a window (src: row-major, rows 72 apart) -> its hi and lo panels [entry][dim]
 __attribute__((noinline, minsize)) void {{ p }}_epan(const bfloat16 *__restrict src, al::panel *__restrict out)
 {
-    const aie::vector<bfloat16, 64> pd = al::gather<8, 8>(src, 72);  // ([dim][entry])
+    const aie::vector<bfloat16, 64> pd = al::load_rows<8, 8>(src, 72);  // ([dim][entry])
     al::BV h, l;
     al::split_hilo(aie::accum<accfloat, 64>(aie::transpose(pd, 8, 8)), al::neg_eye(), h, l);
     al::BOut<> po(out);
@@ -939,25 +939,25 @@ __attribute__((minsize)) void {{ p }}_fin({{ p }}_ws *__restrict ws, float *__re
         // (8 l, each l in every lane of its row: 8 times it; the {{ "rows' sinks" if INK else "head's sink" }} 2^(sink + bias - 128) in the same units,
         // the bias in every lane of its row; 124: 8 times it within fp32's range)
 {% if INK %}
-        const aie::vector<float, 8> sb = aie::add(al::group8<true>(aie::load_v<64>(ws->bias + 64 * b)),
+        const aie::vector<float, 8> sb = aie::add(al::row8_reduce<true>(aie::load_v<64>(ws->bias + 64 * b)),
                                                   aie::sub(aie::load_v<8>(ws->isk + 8 * b), aie::broadcast<float, 8>(128.0f)));
 {% else %}
-        const aie::vector<float, 8> sb = aie::add(al::group8<true>(aie::load_v<64>(ws->bias + 64 * b)),
+        const aie::vector<float, 8> sb = aie::add(al::row8_reduce<true>(aie::load_v<64>(ws->bias + 64 * b)),
                                                   aie::broadcast<float, 8>(ws->sk[h] - 128.0f));
 {% endif %}
         const aie::vector<float, 16> st = {{ exp2s }}(aie::concat(al::fmin(sb, 124.0f),
                                                                   aie::broadcast<float, 8>(-126.0f)));
-        const aie::vector<float, 8> ls = aie::add(al::group8<false>(aie::load_v<64>(ws->l + 64 * b)),
+        const aie::vector<float, 8> ls = aie::add(al::row8_reduce<false>(aie::load_v<64>(ws->l + 64 * b)),
                                                   al::ldexp<3>(st.template extract<8>(0)));
 {% else %}
-        const aie::vector<float, 8> ls = al::group8<false>(aie::load_v<64>(ws->l + 64 * b));  // (8 l)
+        const aie::vector<float, 8> ls = al::row8_reduce<false>(aie::load_v<64>(ws->l + 64 * b));  // (8 l)
 {% endif %}
         const aie::vector<float, 16> inv = aie::inv(aie::concat(ls, aie::broadcast<float, 8>(1.0f)));
 {% if GATE %}
         const aie::vector<float, 8> gs = aie::load_v<8>(ws->gt + {{ 8 * QB }} * h + 8 * j);  // (the rows' gates)
-        const aie::vector<float, 64> iv = al::bcast8(al::mulff<8>(al::ldexp<3>(inv.template extract<8>(0)), gs));
+        const aie::vector<float, 64> iv = al::rep8_t(al::mulff<8>(al::ldexp<3>(inv.template extract<8>(0)), gs));
 {% else %}
-        const aie::vector<float, 64> iv = al::bcast8(al::ldexp<3>(inv.template extract<8>(0)));
+        const aie::vector<float, 64> iv = al::rep8_t(al::ldexp<3>(inv.template extract<8>(0)));
 {% endif %}
         const float *__restrict o = wo{{ CUR }} + {{ 64 * ND }} * b;
         for (int db = 0; db < {{ ND }}; db++) {

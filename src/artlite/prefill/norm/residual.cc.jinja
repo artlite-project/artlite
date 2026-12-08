@@ -61,11 +61,11 @@ template <int P>
                                                  aie::vector<bfloat16, 64> sl, bfloat16 *__restrict hi,
                                                  bfloat16 *__restrict lo)
 {
-    const aie::vector<float, 8> s8 = al::group8<false>(aie::load_v<64>(ss));
+    const aie::vector<float, 8> s8 = al::row8_reduce<false>(aie::load_v<64>(ss));
     aie::vector<bfloat16, 16> ih, il;
     al::split2<16>(al::inv_rms<{{ E }}, 8>(s8.template grow<16>(), {{ eps }}f), ih, il);
     // (v sh + v sl, v = vh + vl: the four products in one accumulator)
-    const aie::vector<bfloat16, 64> vh = al::expand8(ih.template extract<8>(0)), vl = al::expand8(il.template extract<8>(0));
+    const aie::vector<bfloat16, 64> vh = al::rep8(ih.template extract<8>(0)), vl = al::rep8(il.template extract<8>(0));
     const aie::vector<float, 64> b = aie::mac(aie::mac(aie::mac(aie::mul(vh, sh), vl, sh), vh, sl), vl, sl).template to_vector<float>();
     aie::vector<bfloat16, 64> h, l;
     al::split2<64>(b, h, l);
@@ -100,7 +100,7 @@ void {{ p }}_ss(const {{ "float" if mode == "in" else "bfloat16" }} *__restrict 
     const float *__restrict px = v;
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int kb = 0; kb < {{ CH // 8 }}; kb++) {
-        acc = aie::mac_square(acc, aie::accum<accfloat, 64>(al::gather<8, 8>(px, {{ CH }})).template to_vector<bfloat16>());
+        acc = aie::mac_square(acc, aie::accum<accfloat, 64>(al::load_rows<8, 8>(px, {{ CH }})).template to_vector<bfloat16>());
         px += 8;
     }
 {% else %}
@@ -108,13 +108,13 @@ void {{ p }}_ss(const {{ "float" if mode == "in" else "bfloat16" }} *__restrict 
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int kb = 0; kb < {{ CH // 8 }}; kb++) {
 {% if deltas > 1 %}
-        aie::accum<accfloat, 64> s(al::gather<8, 8>(pd, {{ CH }}));
+        aie::accum<accfloat, 64> s(al::load_rows<8, 8>(pd, {{ CH }}));
 {% for i in range(1, deltas) %}
-        s = aie::add(s, al::gather<8, 8>(pd + {{ 8 * CH * i }}, {{ CH }}));
+        s = aie::add(s, al::load_rows<8, 8>(pd + {{ 8 * CH * i }}, {{ CH }}));
 {% endfor %}
         acc = aie::mac_square(acc, s.template to_vector<bfloat16>());
 {% else %}
-        acc = aie::mac_square(acc, al::gather<8, 8>(pd, {{ CH }}));
+        acc = aie::mac_square(acc, al::load_rows<8, 8>(pd, {{ CH }}));
 {% endif %}
         pd += 8;
     }
@@ -154,12 +154,12 @@ void {{ p }}_upd(const float *__restrict x, const bfloat16 *__restrict d, {{ p }
 {% endif %}
     for (int kb = 0; kb < {{ CH // 8 }}; kb++) {
 {% if mode == "add" %}
-        const aie::vector<float, 64> xp = {{ p }}_xa(al::gather<8, 8>(px, {{ CH }}), al::gather<8, 8>(d + 8 * kb, {{ CH }})
-{%- for i in range(1, deltas) %}, al::gather<8, 8>(d + {{ 8 * CH * i }} + 8 * kb, {{ CH }}){% endfor %});
+        const aie::vector<float, 64> xp = {{ p }}_xa(al::load_rows<8, 8>(px, {{ CH }}), al::load_rows<8, 8>(d + 8 * kb, {{ CH }})
+{%- for i in range(1, deltas) %}, al::load_rows<8, 8>(d + {{ 8 * CH * i }} + 8 * kb, {{ CH }}){% endfor %});
 {% else %}
-        const aie::vector<float, 64> xp = {{ p }}_xp(al::gather<8, 8>(px, {{ CH }}), al::gather<8, 8>(d + 8 * kb, {{ CH }}),
+        const aie::vector<float, 64> xp = {{ p }}_xp(al::load_rows<8, 8>(px, {{ CH }}), al::load_rows<8, 8>(d + 8 * kb, {{ CH }}),
 {% for i in range(1, deltas) %}
-                                                    al::gather<8, 8>(d + {{ 8 * CH * i }} + 8 * kb, {{ CH }}),
+                                                    al::load_rows<8, 8>(d + {{ 8 * CH * i }} + 8 * kb, {{ CH }}),
 {% endfor %}
                                                     aie::load_v<8>(pw).template grow_replicate<64>(), ah, al_, sh, sl);
 {% endif %}
@@ -210,17 +210,17 @@ void {{ p }}_pan(const float *__restrict x, {{ "const bfloat16 *__restrict d, " 
     AIE_LOOP_NO_UNROLL
     for (int kb = 0; kb < {{ CH // 8 }}; kb++) {
 {% if mode == "add" %}
-        const aie::vector<float, 64> xp = {{ p }}_xa(al::gather<8, 8>(px, {{ CH }}), al::gather<8, 8>(d + 8 * kb, {{ CH }})
-{%- for i in range(1, deltas) %}, al::gather<8, 8>(d + {{ 8 * CH * i }} + 8 * kb, {{ CH }}){% endfor %});
+        const aie::vector<float, 64> xp = {{ p }}_xa(al::load_rows<8, 8>(px, {{ CH }}), al::load_rows<8, 8>(d + 8 * kb, {{ CH }})
+{%- for i in range(1, deltas) %}, al::load_rows<8, 8>(d + {{ 8 * CH * i }} + 8 * kb, {{ CH }}){% endfor %});
 {% elif mode == "post" %}
-        const aie::vector<float, 64> xp = {{ p }}_xp(al::gather<8, 8>(px, {{ CH }}), al::gather<8, 8>(d + 8 * kb, {{ CH }}),
+        const aie::vector<float, 64> xp = {{ p }}_xp(al::load_rows<8, 8>(px, {{ CH }}), al::load_rows<8, 8>(d + 8 * kb, {{ CH }}),
 {% for i in range(1, deltas) %}
-                                                    al::gather<8, 8>(d + {{ 8 * CH * i }} + 8 * kb, {{ CH }}),
+                                                    al::load_rows<8, 8>(d + {{ 8 * CH * i }} + 8 * kb, {{ CH }}),
 {% endfor %}
                                                     aie::load_v<8>(pw).template grow_replicate<64>(), ah, al_, sh, sl);
         pw += 8;
 {% else %}
-        const aie::vector<float, 64> xp = al::gather<8, 8>(px, {{ CH }});
+        const aie::vector<float, 64> xp = al::load_rows<8, 8>(px, {{ CH }});
 {% endif %}
         const aie::vector<bfloat16, 64> xw = aie::mul(aie::accum<accfloat, 64>(xp).template to_vector<bfloat16>(),
                                                       aie::load_v<8>(p1).template grow_replicate<64>()).template to_vector<bfloat16>();

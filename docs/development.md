@@ -55,10 +55,12 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
   (exp2, recip, sigmoid, SiLU, GELU, ...: `km.exp2(...)` in a template; arrays through the gather LUT:
   `km.act(km.SILU)`, `km.table_pass`; a head's norm and rope: `km.rms_norm`, `km.rope`; a softmax's P:
   `km.p_pass1`, `km.p_pass2`), `kernel_lib.h` (`inv_rms`; bfp16 panels: `al::panel` arrays, the panel streams
-  `al::BIn` / `al::BInR` / `al::BOut`, `al::copy_panels`; lane shuffles, vectors from 128-bit
-  pieces: `al::concat`, `al::gather`; an fp32 value's bf16 hi / lo parts: `al::split2`; fp32 compares, max / min,
-  -|x| and powers of two from the bits, which aie_api emulates: `al::fmax`, `al::flt`, `al::fnabs`, `al::ldexp`; the
-  attention preps' stage rows and panels: `al::stage_row`, `al::encode_hilo`, `al::vpan`), `design.py` (`COLS`,
+  `al::BIn` / `al::BInR` / `al::BOut`, `al::copy_panels`; an fp32 value's bf16 hi / lo parts: `al::split2`; fp32
+  compares, max / min, -|x| and powers of two from the bits, which aie_api emulates: `al::fmax`, `al::flt`,
+  `al::fnabs`, `al::ldexp`; the attention preps' stage rows and panels: `al::stage_row`, `al::encode_hilo`,
+  `al::vpan`), `shuffles.h` (lane permutations, named by what the lanes become: vectors from 128-bit pieces
+  `al::concat`, `al::load_rows`; lanes repeated `al::rep8`, `al::rep4`; rows of 8 lanes `al::row8_max`,
+  `al::row8_reduce`; the naming scheme in its header comment), `design.py` (`COLS`,
   `ROWS`, `range32`: Worker loops with an i32 induction variable, `linear_tap`), `bfp16.py` (host bfp16ebs8
   conversions and panels), `l1_layout.py` (`pin_l1_buffers`), `util.py` (template `Attr`, workspace `regions` and
   their C++ structs `region_struct`, bf16 constants, `arg_bytes`).

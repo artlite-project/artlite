@@ -19,7 +19,7 @@ __attribute__((noinline)) void {{ p }}_q41h_tab(const bfloat16 *__restrict d, bf
     for (int t = 0; t < 4; t++) {  // (row group t % 2, super-block t / 2)
         const bfloat16 *q = d + {{ 64 * NSB }} * (t & 1) + 8 * (t >> 1);
         aie::vector<bfloat16, 64> D, M;
-        {{ p }}_q41h_dm(al::gather<8, 8>(q, {{ 8 * NSB }}), D, M);
+        {{ p }}_q41h_dm(al::load_rows<8, 8>(q, {{ 8 * NSB }}), D, M);
         aie::store_v(pt, aie::transpose(D, 8, 8));  // [r][i] -> [i][r]
         pt += 64;
     }
@@ -42,7 +42,7 @@ __attribute__((noinline)) void {{ p }}_q41h_off(const uint8_t *__restrict a, con
         }
         const v64bfp16ebs8 X = xz.pop(), XL = xz.pop();
         aie::vector<bfloat16, 64> D, M;
-        {{ p }}_q41h_dm(al::gather<8, 8>((const bfloat16 *)a + 256 * g + 16 * H + 8 * u, 32), D, M);
+        {{ p }}_q41h_dm(al::load_rows<8, 8>((const bfloat16 *)a + 256 * g + 16 * H + 8 * u, 32), D, M);
         al::BV hi, lo;
         al::split_hilo(aie::mac(aie::accum<accfloat, 64>(M), D, aie::broadcast<bfloat16, 64>(8.0f)), nI, hi, lo);
         const aie::accum<accfloat, 64> Y(mac_8x8_8x8T(XL, 1, lo, 1, mac_8x8_8x8T(XL, 1, hi, 1, mac_8x8_8x8T(X, 1, lo, 1, mul_8x8_8x8T(X, 1, hi, 1)))));
@@ -64,7 +64,7 @@ __attribute__((noinline)) void {{ p }}_q41h_off(const uint8_t *__restrict a, con
         AIE_LOOP_UNROLL_FULL
         for (int u = 0; u < 2; u++) {  // (super-block 2 H + u writes its rows at y + u ys)
             aie::vector<bfloat16, 64> D, M;
-            {{ p }}_q41h_dm(al::gather<8, 8>((const bfloat16 *)a + 256 * g + 16 * H + 8 * u, 32), D, M);
+            {{ p }}_q41h_dm(al::load_rows<8, 8>((const bfloat16 *)a + 256 * g + 16 * H + 8 * u, 32), D, M);
             al::BV hi, lo;
             al::split_hilo(aie::mac(aie::accum<accfloat, 64>(M), D, aie::broadcast<bfloat16, 64>(8.0f)), nI, hi, lo);
             const v64bfp16ebs8 X = u ? X1 : X0;
@@ -75,7 +75,7 @@ __attribute__((noinline)) void {{ p }}_q41h_off(const uint8_t *__restrict a, con
         AIE_LOOP_UNROLL_FULL
         for (int u = 0; u < 2; u++) {  // (super-block 2 H + u: [row 8 g ..][i 8])
             aie::vector<bfloat16, 64> D, M;
-            {{ p }}_q41h_dm(al::gather<8, 8>((const bfloat16 *)a + 256 * g + 16 * H + 8 * u, 32), D, M);
+            {{ p }}_q41h_dm(al::load_rows<8, 8>((const bfloat16 *)a + 256 * g + 16 * H + 8 * u, 32), D, M);
             al::BV hi, lo;
             al::split_hilo(aie::mac(aie::accum<accfloat, 64>(M), D, aie::broadcast<bfloat16, 64>(8.0f)), nI, hi, lo);
             const v64bfp16ebs8 X = u ? X1 : X0;

@@ -7,7 +7,7 @@ b (a: its two blocks of 8, b = 0 .. 7).
 Prefill (GemmQd's planar gather, ``gemm/k23``): k-tile objects [word][row] (a k-tile is 4 Q2_K / 6 Q3_K words), the
 header word-major too (row-direct, ``hdr_direct``) in slice-sized units from before the tile: ``_hcp`` collects them,
 ``_hdr_sb`` turns a super-block's scales into bf16 per row and sub-block (an MMUL against I), ``_dq`` expands them per
-lane (``al::expand8``) and computes
+lane (``al::rep8``) and computes
 w = S (128 + q) + C, rounded once to bfp16 (Q2_K 9, Q3_K 10 cycles per row and k-tile)."""
 
 from typing import ClassVar

@@ -64,7 +64,7 @@ void {{ p }}_cgrp(const bfloat16 *__restrict g, const bfloat16 *__restrict taps,
         al::BOut<> o(out);
         AIE_LOOP_NO_UNROLL
         for (int j = 0; j < {{ CH // 8 }}; j++)
-            o.push(aie::accum<accfloat, 64>(al::gather<8, 8>(yt + 8 * j, {{ CH }})).template to_vector<bfp16ebs8>());
+            o.push(aie::accum<accfloat, 64>(al::load_rows<8, 8>(yt + 8 * j, {{ CH }})).template to_vector<bfp16ebs8>());
     }
     if (n - 1 >= t0 && n - 1 < t0 + 8) {  // (window rows n - 6 - t0 + 6 .. : the 6 tokens up to n - 1)
         const bfloat16 *__restrict src = win + {{ CH }} * (n - t0);

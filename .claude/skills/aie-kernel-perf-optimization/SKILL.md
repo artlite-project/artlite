@@ -88,10 +88,10 @@ Pick one based on the symptom; `restructurings.md` has each case study with its 
   (II 44 -> 29), keep scales in the MMUL's lane order, and split a spilling dequantization by fission (750 -> 590
   cycles per 64 rows).
 - **R7 Port-bound loops** (shuffles and panel pushes share `L_RM_PORT`): reduce rows of 8 in the transposed layout
-  (`al::max8` / `sum8`: 14 -> 8 mv ops), use broadcast + transpose expansions, build
-  128-bit repeats with `grow_replicate` (not `concat` chains, which cost a `vshift` each), assemble vectors from
-  128-bit pieces with `al::concat` / `al::gather` (not `aie::concat` / `insert`), and transpose bytes before the
-  arithmetic (II 46 -> 40; a Q4_K header 2246 -> 920 cycles).
+  (`al::row8_max` / `row8_sum`: 14 -> 8 mv ops), use broadcast + transpose expansions, build 128-bit repeats with
+  `grow_replicate` of a load or `al::bcst128` of a register's piece (not `concat` chains, which cost a `vshift` each),
+  assemble vectors from 128-bit pieces with `al::concat` / `al::load_rows` (not `aie::concat` / `insert`), and
+  transpose bytes before the arithmetic (II 46 -> 40; a Q4_K header 2246 -> 920 cycles).
 - **R8 Pointer walks instead of index math** (`add_3d_ptr` walks: II 46 -> 30 with no `alu` ops), nests flattened into
   one walked loop (1227 -> 810 cycles), one walked pointer per stream of a 1-D loop (II 10 -> 2), and small scalar
   gathers unrolled to constant offsets (4660 -> 281 cycles).

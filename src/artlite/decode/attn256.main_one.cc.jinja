@@ -78,7 +78,7 @@ void {{ p }}_mrelay(const {{ p }}_r *__restrict r, bfloat16 *__restrict o, int32
     }
     aie::set_rounding(aie::rounding_mode::conv_even);
     const bfloat16 *__restrict g = gt + {{ 8 * HD }} * (e >> 5) + 8 * (e & 31);
-    const aie::vector<bfloat16, 64> gv = al::gather<8, 8>(g, {{ HD }});
+    const aie::vector<bfloat16, 64> gv = al::load_rows<8, 8>(g, {{ HD }});
     // (g bf16: mulff's products less g's lo part, 0)
     aie::store_v(o, al::mulc<64>(aie::load_v<64>(r->o), gv).template to_vector<bfloat16>());
 }

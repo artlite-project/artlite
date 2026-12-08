@@ -23,9 +23,9 @@ __attribute__((noinline)) void {{ p }}_inv(al::norm_state<8> *__restrict st)
     aie::store_v(st->inv.lo, aie::zeros<bfloat16, 64>());
 {% else %}
     aie::vector<bfloat16, 16> hi, lo;
-    al::split2<16>(al::inv_rms<{{ E }}, 8>(al::group8<false>(aie::load_v<64>(q)).template grow<16>(), {{ eps }}f), hi, lo);
-    aie::store_v(st->inv.hi, al::expand8(hi.template extract<8>(0)));
-    aie::store_v(st->inv.lo, al::expand8(lo.template extract<8>(0)));
+    al::split2<16>(al::inv_rms<{{ E }}, 8>(al::row8_reduce<false>(aie::load_v<64>(q)).template grow<16>(), {{ eps }}f), hi, lo);
+    aie::store_v(st->inv.hi, al::rep8(hi.template extract<8>(0)));
+    aie::store_v(st->inv.lo, al::rep8(lo.template extract<8>(0)));
 {% endif %}
 }
 }  // namespace
@@ -205,9 +205,9 @@ void {{ p }}_rb{{ sfx }}(const bfloat16 *__restrict x, {{ "const bfloat16 *__res
     const bfloat16 *__restrict pw = w + {{ C }} * kc;
     AIE_LOOP_NO_UNROLL
     for (int kb = 0; kb < {{ C // 8 }}; kb++) {
-        aie::vector<bfloat16, 64> xp = al::gather<8, 8>(px, {{ C }});
+        aie::vector<bfloat16, 64> xp = al::load_rows<8, 8>(px, {{ C }});
 {% if nd == 1 %}
-        xp = aie::add(xp, al::gather<8, 8>(pd, {{ C }}));
+        xp = aie::add(xp, al::load_rows<8, 8>(pd, {{ C }}));
         pd += 8;
 {% endif %}
         aie::vector<bfloat16, 64> xw = aie::mul(xp, aie::load_v<8>(pw).template grow_replicate<64>())
@@ -251,7 +251,7 @@ void {{ p }}_rb0l(const bfloat16 *__restrict x, const bfloat16 *__restrict w, al
     const bfloat16 *__restrict pw = w + {{ C }} * kc;
     AIE_LOOP_NO_UNROLL
     for (int kb = 0; kb < {{ C // 8 }}; kb++) {
-        const aie::accum<accfloat, 64> xw = aie::mul(al::gather<8, 8>(px, {{ C }}),
+        const aie::accum<accfloat, 64> xw = aie::mul(al::load_rows<8, 8>(px, {{ C }}),
                                                      aie::load_v<8>(pw).template grow_replicate<64>());
         aie::vector<bfloat16, 64> wh, wl;
         al::split2<64>(xw, wh, wl);
@@ -303,7 +303,7 @@ void {{ p }}_rb0p(const bfloat16 *__restrict x, const bfloat16 *__restrict w1, c
     const bfloat16 *__restrict pw = w + {{ C }} * kc;
     AIE_LOOP_NO_UNROLL
     for (int kb = 0; kb < {{ C // 8 }}; kb++) {
-        const aie::vector<bfloat16, 64> xp = al::gather<8, 8>(px, {{ C }});
+        const aie::vector<bfloat16, 64> xp = al::load_rows<8, 8>(px, {{ C }});
         const aie::vector<bfloat16, 64> g = aie::mul(xp, aie::load_v<8>(pw1).template grow_replicate<64>())
                                                 .template to_vector<bfloat16>();
         const aie::vector<bfloat16, 64> xw = aie::mul(g, aie::load_v<8>(pw).template grow_replicate<64>())
@@ -332,7 +332,7 @@ void {{ p }}_b(const bfloat16 *__restrict g, const bfloat16 *__restrict w, al::n
     const bfloat16 *__restrict pw = w + {{ C }} * kc;
     AIE_LOOP_NO_UNROLL
     for (int kb = 0; kb < {{ C // 8 }}; kb++) {
-        aie::vector<bfloat16, 64> xp = al::gather<8, 8>(pg, {{ E }});
+        aie::vector<bfloat16, 64> xp = al::load_rows<8, 8>(pg, {{ E }});
         aie::vector<bfloat16, 64> xw = aie::mul(xp, aie::load_v<8>(pw).template grow_replicate<64>())
                                            .template to_vector<bfloat16>();
         {{ push("aie::mac(aie::mul(xw, vh), xw, vl)") }}
@@ -361,7 +361,7 @@ void {{ p }}_bl(const bfloat16 *__restrict g, const bfloat16 *__restrict w, al::
     const bfloat16 *__restrict pw = w + {{ C }} * kc;
     AIE_LOOP_NO_UNROLL
     for (int kb = 0; kb < {{ C // 8 }}; kb++) {
-        aie::vector<bfloat16, 64> xp = al::gather<8, 8>(pg, {{ E }});
+        aie::vector<bfloat16, 64> xp = al::load_rows<8, 8>(pg, {{ E }});
         const aie::accum<accfloat, 64> xw = aie::mul(xp, aie::load_v<8>(pw).template grow_replicate<64>());
         aie::vector<bfloat16, 64> wh, wl;
         al::split2<64>(xw, wh, wl);

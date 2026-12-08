@@ -32,7 +32,7 @@ void {{ p }}_gout({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
     {{ p }}_silu(ws->zr + {{ 4 * D }}, ws->cc.h, sz + {{ 4 * D }}, st);
     const float *__restrict o = ws->o;
     {{ p }}_gnorm(o, ws->xy.f);
-    const aie::vector<float, 64> iv = al::bcast8(aie::shuffle_down_rotate(aie::load_v<8>(ws->xy.f + 64), t0));
+    const aie::vector<float, 64> iv = al::rep8_t(aie::shuffle_down_rotate(aie::load_v<8>(ws->xy.f + 64), t0));
     AIE_LOOP_NO_UNROLL
     AIE_LOOP_HINT(enable-aie-hardware-loops, 0)
     for (int kb = 0; kb < 16; kb++) {
@@ -42,7 +42,7 @@ void {{ p }}_gout({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
         for (int r = 0; r < 8; r++)
             ov.insert(r, aie::load_v<8>(ok + 8 * ((t0 + r) & 7)));
         const aie::vector<float, 64> w = aie::load_v<8>(nw + 8 * kb).template grow_replicate<64>();
-        const aie::vector<float, 64> zk = al::gather<8, 8>(sz + {{ 4 * D }} * (kb >> 3) + 8 * (kb & 7), 64);
+        const aie::vector<float, 64> zk = al::load_rows<8, 8>(sz + {{ 4 * D }} * (kb >> 3) + 8 * (kb & 7), 64);
         const aie::vector<float, 64> t = al::mulff<64>(al::mulff<64>(al::mulff<64>(ov, iv), w), zk);
         aie::store_v(d + 64 * kb, aie::accum<accfloat, 64>(t).template to_vector<bfloat16>());
     }

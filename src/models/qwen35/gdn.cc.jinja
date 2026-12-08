@@ -263,7 +263,7 @@ void {{ p }}_gout({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
         bfloat16 *__restrict dh = d + {{ 16 * 32 }} * hl;
         AIE_LOOP_NO_UNROLL
         for (int kb = 0; kb < 16; kb++)
-            aie::store_v(dh + 32 * kb, al::gather<4, 8>(g + 8 * kb, {{ D }}));
+            aie::store_v(dh + 32 * kb, al::load_rows<4, 8>(g + 8 * kb, {{ D }}));
     }
 }
 

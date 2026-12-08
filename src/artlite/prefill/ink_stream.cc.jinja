@@ -61,7 +61,7 @@ void {{ p }}_c({{ p }}_ws *__restrict ws)
     aie::vector<float, 16> sc = al::mulff<16>(al::mulff<16>(dt, ir), aie::broadcast<float, 16>({{ SC }}f));
     // (the maximum over b < N in every lane: the lanes past N below any score)
     const aie::mask<16> past = aie::mask<16>::from_uint32({{ 65536 - 2 ** N }}u);
-    const aie::vector<float, 16> mx = al::max16<{{ 2 if N <= 2 else 4 if N <= 4 else 8 if N <= 8 else 16 }}>(
+    const aie::vector<float, 16> mx = al::lanes_max<{{ 2 if N <= 2 else 4 if N <= 4 else 8 if N <= 8 else 16 }}>(
         aie::select(sc, aie::broadcast<float, 16>(-3.0e38f), past));
     aie::vector<float, 16> e = {{ exps }}(aie::sub(sc, mx));
     aie::vector<float, 16> m = aie::zeros<float, 16>();
@@ -218,7 +218,7 @@ void {{ p }}_run(const {{ p }}_in *__restrict x, al::panel *__restrict out)
     for (int db = 0; db < {{ NP }}; db++) {
         al::MM8 t(aie::zeros<accfloat, 64>());
         t.mac(ai.pop(), aie::op_transpose(I));  // ([token][channel])
-        const aie::vector<bfloat16, 64> s = {{ sig }}(al::gather<8, 8>(g + 8 * db, {{ 8 * NP }}));
+        const aie::vector<bfloat16, 64> s = {{ sig }}(al::load_rows<8, 8>(g + 8 * db, {{ 8 * NP }}));
         po.push(aie::mul(t.to_accum().template to_vector<bfloat16>(), s).template to_vector<bfp16ebs8>());
     }
 }
@@ -250,7 +250,7 @@ void {{ p }}_prm(const bfloat16 *__restrict w, {{ p }}_ws *__restrict ws, int32_
     AIE_LOOP_NO_UNROLL
     for (int kb = 0; kb < 8; kb++) {
         al::BV h, l;
-        al::split_hilo(aie::mul(al::gather<8, 8>(w + 8 * kb, 64), sc), nI, h, l);
+        al::split_hilo(aie::mul(al::load_rows<8, 8>(w + 8 * kb, 64), sc), nI, h, l);
         po.push(h);
         po.push(l);
     }
@@ -268,7 +268,7 @@ void {{ p }}_run(const {{ p }}_in *__restrict x, {{ p }}_ws *__restrict ws, bflo
     al::BOut<> go(ws->gp);
     AIE_LOOP_NO_UNROLL
     for (int kb = 0; kb < 8; kb++) {  // (g's panel kb: [token 8][k 8])
-        const aie::vector<float, 64> g = aie::add(al::gather<8, 8>(ga + 8 * kb, 64), al::gather<8, 8>(gb + 8 * kb, 64));
+        const aie::vector<float, 64> g = aie::add(al::load_rows<8, 8>(ga + 8 * kb, 64), al::load_rows<8, 8>(gb + 8 * kb, 64));
         al::BV h, l;
         al::split_hilo(aie::accum<accfloat, 64>(g), nI, h, l);
         go.push(h);
@@ -293,8 +293,8 @@ void {{ p }}_run(const {{ p }}_in *__restrict x, {{ p }}_ws *__restrict ws, bflo
         aie::vector<bfloat16, 64> fh, fl, gh, gl;
         al::split2<64>({{ sig }}(aie::load_v<64>(cc + 64 * j)), fh, fl);
         al::split2<64>({{ sig }}(aie::load_v<64>(cc + 576 + 64 * j)), gh, gl);
-        const aie::vector<bfloat16, 64> m = al::gather<8, 8>(ms + 8 * j, {{ C }});
-        const aie::vector<bfloat16, 64> c2 = aie::mul(al::gather<8, 8>(cs + 8 * j, {{ C }}), two).template to_vector<bfloat16>();
+        const aie::vector<bfloat16, 64> m = al::load_rows<8, 8>(ms + 8 * j, {{ C }});
+        const aie::vector<bfloat16, 64> c2 = aie::mul(al::load_rows<8, 8>(cs + 8 * j, {{ C }}), two).template to_vector<bfloat16>();
         const aie::vector<bfloat16, 64> m2 = aie::mul(m, two).template to_vector<bfloat16>();
         const aie::accum<accfloat, 64> y = aie::mac(aie::mac(aie::mac(aie::mul(fh, c2), fl, c2), gh, m2), gl, m2);
         const aie::vector<bfloat16, 64> yb = aie::msc(y, m, one).template to_vector<bfloat16>();

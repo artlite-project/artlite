@@ -1,5 +1,6 @@
-// Kernel helpers shared by the operators' templates (namespace al); math functions with variants (exp2,
-// reciprocal, expm1, softplus, sigmoid, SiLU, GELU) are generated per contract in operators/kmath/.
+// Kernel helpers shared by the operators' templates (namespace al); the lane permutations are in shuffles.h (included
+// here), math functions with variants (exp2, reciprocal, expm1, softplus, sigmoid, SiLU, GELU) are generated per
+// contract in operators/kmath/.
 //
 // Included by operators.h, so every kernel gets them through the precompiled header, and a fused
 // ELF (one translation unit for all its operators) has one copy. Everything is inline: a helper
@@ -14,7 +15,7 @@ namespace al {
 // Scalar integer helpers
 // ---------------------------------------------------------------------------------------------
 
-// An int known at compile time: the consteval constructor makes a run-time value a compile error (al::gather's pitch,
+// An int known at compile time: the consteval constructor makes a run-time value a compile error (al::load_rows' pitch,
 // which would cost address arithmetic before every load)
 struct iconst {
     int v;
@@ -485,71 +486,6 @@ template <unsigned N>
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Vectors from 128-bit pieces
-// ---------------------------------------------------------------------------------------------
-
-// aie::concat with 128-bit pieces (8 bf16 / int16, 16 int8, 4 fp32 / int32) built by vshuffles: T128_2x4_lo of two
-// pieces (padded to 512 bits) holds [a b] in its low 256 bits and T256_2x2_lo of two such pairs [a b c d], so 2 pieces
-// take 1 vshuffle, 4 take 3 and 8 take 6. aie::concat takes a vshift per piece (aie_api's shift_bytes chain), a
-// vector's inserts of 128-bit pieces vshifts and vsels (Peano's insert), and joining 256-bit results adds moves: 8 rows
-// into 64 lanes cost 8 vshifts + 2 vmovs or 4 vshifts + 4 vsels + 2 vmovs, all move-slot ops (shifts, selects and
-// shuffles also take the rm port). Other pieces go to aie::concat (256-bit pieces are register halves).
-namespace detail {
-template <typename T, unsigned N>
-[[clang::always_inline]] inline v16int32 pad128(aie::vector<T, N> v)
-{
-    return set_v16int32(0, (v4int32)v.to_native());
-}
-
-template <typename T, unsigned N>
-[[clang::always_inline]] inline v16int32 cat2(aie::vector<T, N> a, aie::vector<T, N> b)
-{
-    return ::shuffle(pad128(a), pad128(b), T128_2x4_lo);
-}
-
-template <typename T, unsigned N>
-[[clang::always_inline]] inline aie::vector<T, 4 * N> cat4(aie::vector<T, N> a, aie::vector<T, N> b,
-                                                           aie::vector<T, N> c, aie::vector<T, N> d)
-{
-    return aie::vector<int32, 16>(::shuffle(cat2(a, b), cat2(c, d), T256_2x2_lo)).template cast_to<T>();
-}
-}  // namespace detail
-
-template <typename T, unsigned N, typename... V>
-[[clang::always_inline]] inline auto concat(aie::vector<T, N> a, V... v)
-{
-    constexpr unsigned K = 1 + sizeof...(V);
-    if constexpr (sizeof(T) * N != 16) {
-        return aie::concat(a, v...);
-    } else {
-        static_assert(K == 2 || K == 4 || K == 8, "2, 4 or 8 pieces");
-        const aie::vector<T, N> p[K] = {a, v...};
-        if constexpr (K == 2)
-            return aie::vector<int32, 16>(detail::cat2(p[0], p[1])).template cast_to<T>().template extract<2 * N>(0);
-        else if constexpr (K == 4)
-            return detail::cat4(p[0], p[1], p[2], p[3]);
-        else
-            return aie::concat(detail::cat4(p[0], p[1], p[2], p[3]), detail::cat4(p[4], p[5], p[6], p[7]));
-    }
-}
-
-namespace detail {
-template <int E, typename T, int... I>
-[[clang::always_inline]] inline auto gather(const T *p, int pitch, std::integer_sequence<int, I...>)
-{
-    return al::concat(aie::load_v<E>(p + I * pitch)...);
-}
-}  // namespace detail
-
-// K pieces of E elements at p, p + pitch, ..., p + (K - 1) pitch (pitch in elements, a constant: the loads' offsets;
-// K rows of a panel) -> lanes [piece K][E]: al::concat of the loads
-template <int K, int E, typename T>
-[[clang::always_inline]] inline auto gather(const T *p, iconst pitch)
-{
-    return detail::gather<E>(p, pitch.v, std::make_integer_sequence<int, K>());
-}
-
 // The gather bases of a table's two copies: lanes 4 n, 4 n + 1 hold tab_ab, lanes 4 n + 2, 4 n + 3 tab_cd (the
 // pointers stay the callers' values: a gather's memory operand needs a base that traces to a pointer)
 [[clang::always_inline]] inline v16int32 table_b16(const uint32_t *tab_ab, const uint32_t *tab_cd)
@@ -557,119 +493,11 @@ template <int K, int E, typename T>
     return ::sel(broadcast_s32((long)tab_ab), broadcast_s32((long)tab_cd), 0xCCCC);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Lane shuffles
-// ---------------------------------------------------------------------------------------------
+}  // namespace al
 
-// the 64-bit piece i of x (i < 8) repeated 8 times, permuted by the one-input shuffle mode: one vextbcstshfl.64 (mv
-// slot, one L_RM_PORT use, the mode in r29), which llvm-aie selects only for a bf16 64-bit broadcast shuffled with an
-// undefined second input. The instruction's second shuffle input is zeros: a two-input mode (T16_8x8_lo / hi) loses
-// the lanes it takes from there. Its destination is an x register: a result wanted in an accumulator becomes vextract +
-// vbcst + vshuffle (the fp32 row helpers' shuffles write bm registers: spread4 stays).
-[[clang::always_inline]] inline v16int32 bcst64_shfl(v16int32 x, int i, unsigned mode)
-{
-    return shuffle((v16int32)broadcast_to_v32bfloat16(extract_v4bfloat16((v32bfloat16)x, i)), mode);
-}
+#include "shuffles.h"  // lane permutations (after the helpers above, which they use)
 
-// lanes 8 e .. 8 e + 7 of v (e < 4) -> 64 lanes, each repeated 8 times (lane 8 i + j = v[8 e + i]): per 4 lanes their
-// 64-bit piece repeated and T16_8x4 (lane 8 k + i = lane 4 i + k), 2 mv ops (expand8_t8_of: 3; zips: 3 - 4 shuffles,
-// which cost loops bound by L_RM_PORT, shuffles and a bfp16 stream's pushes / flushes: GemmQ's dequant II 46 -> 40 per
-// 8 panels without them). Every op reads v: where v is loaded each iteration of a loop bound by its registers' reuse
-// (the Q6_K and IQ4_NL / NVFP4 GemmQd dequants: II 30 -> 36, 21 -> 23), expand8_t8_of.
-[[clang::always_inline]] inline aie::vector<bfloat16, 64> expand8_of(aie::vector<bfloat16, 32> v, int e)
-{
-    using V = aie::vector<bfloat16, 32>;
-    const v16int32 x = (v16int32)(v32bfloat16)v;
-    return aie::concat(V((v32bfloat16)bcst64_shfl(x, 2 * e, T16_8x4)), V((v32bfloat16)bcst64_shfl(x, 2 * e + 1, T16_8x4)));
-}
-
-// expand8_of by the 128-bit element repeated 4 times (vextbcst.128: no L_RM_PORT) and two 8x8 transposes: 3 mv ops, v
-// read once
-[[clang::always_inline]] inline aie::vector<bfloat16, 64> expand8_t8_of(aie::vector<bfloat16, 32> v, int e)
-{
-    const v32bfloat16 b = (v32bfloat16)broadcast_elem_128((v16int32)(v32bfloat16)v, e);
-    return aie::concat(aie::vector<bfloat16, 32>(shuffle(b, b, T16_8x8_lo)),
-                       aie::vector<bfloat16, 32>(shuffle(b, b, T16_8x8_hi)));
-}
-
-// 8 bf16 -> 64 lanes, each repeated 8 times (lane 8 i + j = s_i): expand8_of (three zips cost 20-60 more cycles per
-// call in gdn's and Q2_K's loops)
-[[clang::always_inline]] inline aie::vector<bfloat16, 64> expand8(aie::vector<bfloat16, 8> s8)
-{
-    return expand8_of(s8.template grow<32>(), 0);
-}
-
-// 16 bf16 (rows 0..15 of one group) -> the two 64-lane scale vectors of rows 0..7 and 8..15, lane 8 i + j = s_i, by
-// expand8_of: 4 mv ops (zips: 7 shuffles, Q4_K's header expansion 2.5% slower)
-[[clang::always_inline]] inline void expand16_bc(aie::vector<bfloat16, 16> s16, aie::vector<bfloat16, 64> &D0,
-                                                 aie::vector<bfloat16, 64> &D1)
-{
-    const aie::vector<bfloat16, 32> v = s16.template grow<32>();
-    D0 = expand8_of(v, 0);
-    D1 = expand8_of(v, 1);
-}
-
-// expand16_bc by expand8_t8_of (6 mv ops, s16 read twice)
-[[clang::always_inline]] inline void expand16_t8(aie::vector<bfloat16, 16> s16, aie::vector<bfloat16, 64> &D0,
-                                                 aie::vector<bfloat16, 64> &D1)
-{
-    const aie::vector<bfloat16, 32> v = s16.template grow<32>();
-    D0 = expand8_t8_of(v, 0);
-    D1 = expand8_t8_of(v, 1);
-}
-
-// integer codes zipped with exponent bytes c -> bf16 (0x43: 128 + q, exact)
-template <typename V>
-[[clang::always_inline]] inline aie::vector<bfloat16, 64> zipw(V q, aie::vector<uint8, 64> c)
-{
-    auto [u, v] = aie::interleave_zip(q, c, 1);
-    return aie::concat(u, v).template cast_to<bfloat16>();
-}
-
-// a reduction step of group8: the maximum (fmax16_chain per 16 lanes) or the sum
-template <bool Max, unsigned N>
-[[clang::always_inline]] inline aie::vector<float, N> max_or_add(aie::vector<float, N> a, aie::vector<float, N> b)
-{
-    if constexpr (!Max) {
-        return aie::add(a, b);
-    } else if constexpr (N <= 16) {
-        const v16int32 x = (v16int32)a.template grow<16>().template cast_to<int32>(),
-                       y = (v16int32)b.template grow<16>().template cast_to<int32>();
-        return aie::vector<int32, 16>(fmax16_chain(x, y)).template cast_to<float>().template extract<N>(0);
-    } else {
-        return aie::concat(max_or_add<Max, N / 2>(a.template extract<N / 2>(0), b.template extract<N / 2>(0)),
-                           max_or_add<Max, N / 2>(a.template extract<N / 2>(1), b.template extract<N / 2>(1)));
-    }
-}
-
-// 64 lanes (q, k) = 8 groups of 8: reduce each group (max or sum) -> 8 lanes (q). Each group's maximum in its 8 lanes:
-// max8 (one transposed chain, not group8 then bcast8)
-template <bool Max>
-[[clang::always_inline]] inline aie::vector<float, 8> group8(aie::vector<float, 64> v)
-{
-    auto [e1, o1] = aie::interleave_unzip(v.template extract<32>(0), v.template extract<32>(1), 1);
-    aie::vector<float, 32> r1 = max_or_add<Max>(e1, o1);
-    auto [e2, o2] = aie::interleave_unzip(r1.template extract<16>(0), r1.template extract<16>(1), 1);
-    aie::vector<float, 16> r2 = max_or_add<Max>(e2, o2);
-    auto [e3, o3] = aie::interleave_unzip(r2.template extract<8>(0), r2.template extract<8>(1), 1);
-    return max_or_add<Max>(e3, o3);
-}
-
-// 4 values repeated (lane 4 i + k = value k, as broadcast_elem_128 leaves them) -> rows of 8 (lanes 8 k .. 8 k + 7 =
-// value k): T32_8x4_lo / hi, lane 8 k + i = lane 4 i + k
-[[clang::always_inline]] inline aie::vector<float, 32> spread4(v16int32 x)
-{
-    using V = aie::vector<int32, 16>;
-    return aie::concat(V(shuffle(x, x, T32_8x4_lo)), V(shuffle(x, x, T32_8x4_hi))).template cast_to<float>();
-}
-
-// 8 lanes -> 64 lanes, lane 8 q + k = v[q]: v[0 .. 3] and v[4 .. 7] each as a 128-bit element 4 times (vextbcst),
-// spread (6 ops; three zips took 7 shuffles and more cycles)
-[[clang::always_inline]] inline aie::vector<float, 64> bcast8(aie::vector<float, 8> v)
-{
-    const v16int32 g = (v16int32)(v16float)v.template grow<16>();
-    return aie::concat(spread4(broadcast_elem_128(g, 0)), spread4(broadcast_elem_128(g, 1)));
-}
+namespace al {
 
 // ---------------------------------------------------------------------------------------------
 // bfp16ebs8 MMUL operands
@@ -796,110 +624,6 @@ struct BOut : aie::block_vector_output_buffer_stream<bfp16ebs8, 64, R> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Rows of 8 lanes (4 rows in 32 lanes: attention rows, token slots)
-// ---------------------------------------------------------------------------------------------
-
-// Rotations of a whole register cross rows, and extracting a lane per row costs a vextbcst and a select each. The
-// transposes do not: T16_4x8 (one register) and T32_4x8_lo / hi (a pair) put row r, column c in lane 4 c + r, so a row
-// lies on the lanes = r mod 4 and rotations by multiples of 4 lanes reduce rows without mixing them; T16_8x4 / T32_8x4
-// (lane 8 k + i = lane 4 i + k) bring 4 values, each in the lanes of its residue, back to rows of 8. No vshuffle mode
-// keeps a 16-bit lane in its row of 8 and moves every lane to another pair, so bf16 needs at least 5 permutes and 3
-// maxima (max8 takes 8 mv-slot ops; the extraction form took 14).
-
-// lanes 8 r .. 8 r + 7 = v[4 E + r] (r < 4): those 4 values as a 128-bit element 4 times (vextbcst), spread
-template <int E = 0>
-[[clang::always_inline]] inline aie::vector<float, 32> rows4(aie::vector<float, 16> v)
-{
-    return spread4(broadcast_elem_128((v16int32)(v16float)v, E));
-}
-
-// per row r (lanes 8 r .. 8 r + 7): the maximum of its 8 lanes, in all 8. bf16, N = 16 or 32 (one register):
-// rotations by 16, 8, 4 lanes of the transpose. fp32, N = 32: the maximum of a pair's two transposes (columns 0 .. 3,
-// 4 .. 7), then rotations by 8 and 4. N = 64: two such pairs' maxima, columns c and c + 2 of both by T256_2x2_lo / hi
-// (lanes 0 .. 7 / 8 .. 15 of each), c and c + 1 by a rotation of 4 lanes (rows 0 .. 3 in lanes 0 .. 3, rows 4 .. 7 in
-// lanes 8 .. 11)
-template <typename T, unsigned N>
-[[clang::always_inline]] inline aie::vector<T, N> max8(aie::vector<T, N> v)
-{
-    if constexpr (std::is_same_v<T, bfloat16>) {
-        static_assert(N == 16 || N == 32);
-        v32bfloat16 x = shuffle((v32bfloat16)v.template grow<32>(), T16_4x8);
-        x = ::max(x, shift_bytes(x, x, 32));
-        x = ::max(x, shift_bytes(x, x, 16));
-        x = ::max(x, shift_bytes(x, x, 8));
-        return aie::vector<bfloat16, 32>(shuffle(x, T16_8x4)).template extract<N>(0);
-    } else if constexpr (N == 32) {
-        const aie::vector<int32, 32> i = v.template cast_to<int32>();
-        const v16int32 a = i.template extract<16>(0), b = i.template extract<16>(1);
-        v16int32 x = fmax16_chain(shuffle(a, b, T32_4x8_lo), shuffle(a, b, T32_4x8_hi));
-        x = fmax16_chain(x, shift_bytes(x, x, 32));
-        return spread4(fmax16_chain(x, shift_bytes(x, x, 16)));
-    } else {
-        static_assert(N == 64);
-        const aie::vector<int32, 64> i = v.template cast_to<int32>();
-        const v16int32 r0 = i.template extract<16>(0), r1 = i.template extract<16>(1), r2 = i.template extract<16>(2),
-                       r3 = i.template extract<16>(3);
-        const v16int32 s01 = fmax16_chain(shuffle(r0, r1, T32_4x8_lo), shuffle(r0, r1, T32_4x8_hi));
-        const v16int32 s23 = fmax16_chain(shuffle(r2, r3, T32_4x8_lo), shuffle(r2, r3, T32_4x8_hi));
-        const v16int32 t = fmax16_chain(shuffle(s01, s23, T256_2x2_lo), shuffle(s01, s23, T256_2x2_hi));
-        const v16int32 m = fmax16_chain(t, shift_bytes(t, t, 16));
-        return aie::concat(spread4(broadcast_elem_128(m, 0)), spread4(broadcast_elem_128(m, 2)));
-    }
-}
-
-// per row r < 4 (lanes 8 r ..): the sum of its 8 lanes in lane 4 r (rows4_inv's layout; the other lanes partial sums),
-// added as ((0 + 1) + (2 + 3)) + ((4 + 5) + (6 + 7)): the even and odd lanes of the pair (T32_16x2: lane 4 r + m holds
-// row r's pair m), then rotations by 1 and 2 lanes within each row's 4
-[[clang::always_inline]] inline aie::vector<float, 16> sum8(aie::vector<float, 32> v)
-{
-    using V = aie::vector<float, 16>;
-    const v16float a = v.template extract<16>(0), b = v.template extract<16>(1);
-    V s = aie::add(V(shuffle(a, b, T32_16x2_lo)), V(shuffle(a, b, T32_16x2_hi)));
-    s = aie::add(s, V(shift_bytes((v16float)s, (v16float)s, 4)));
-    return aie::add(s, V(shift_bytes((v16float)s, (v16float)s, 8)));
-}
-
-// lanes 8 r .. 8 r + 7 = 1 / v[4 r] (r < 4, sum8's layout): 4 scalar inverses (aie::inv of a vector takes one per lane),
-// each broadcast from its register, two rows a register by a select
-[[clang::always_inline]] inline aie::vector<float, 32> rows4_inv(aie::vector<float, 16> v)
-{
-    const auto pair = [&](int r) __attribute__((always_inline)) {
-        const aie::vector<float, 16> lo = aie::broadcast<float, 16>(aie::inv(v[4 * r])),
-                                     hi = aie::broadcast<float, 16>(aie::inv(v[4 * r + 4]));
-        return aie::select(lo, hi, aie::mask<16>::from_uint32(0xFF00u));
-    };
-    return aie::concat(pair(0), pair(2));
-}
-
-// the lanes of rows lo .. hi - 1 among the 4 rows s0 .. s0 + 3 in 32 lanes (row s0 + r: lanes 8 r .. 8 r + 7), a mask
-[[clang::always_inline]] inline uint32_t rows_mask(int s0, int lo, int hi)
-{
-    const int a = lo - s0 < 0 ? 0 : lo - s0, b = hi - s0 > 4 ? 4 : hi - s0;
-    return a >= b ? 0u : (b == 4 ? ~0u : (1u << (8 * b)) - 1u) & ~((1u << (8 * a)) - 1u);
-}
-
-// the maximum of lanes 0 .. K - 1 of 16 fp32 lanes (K a power of 2), in all 16: rotations by K / 2 .. 1 leave it in
-// lane 0 (in every lane for K = 16), then a broadcast
-template <unsigned K = 16>
-[[clang::always_inline]] inline aie::vector<float, 16> max16(aie::vector<float, 16> v)
-{
-    static_assert(K >= 2 && K <= 16 && (K & (K - 1)) == 0);
-    v16int32 x = (v16int32)v.template cast_to<int32>();
-    if constexpr (K == 16)
-        x = fmax16_chain(x, shift_bytes(x, x, 32));
-    if constexpr (K >= 8)
-        x = fmax16_chain(x, shift_bytes(x, x, 16));
-    if constexpr (K >= 4)
-        x = fmax16_chain(x, shift_bytes(x, x, 8));
-    const aie::vector<float, 16> m = aie::vector<int32, 16>(fmax16_chain(x, shift_bytes(x, x, 4))).template cast_to<float>();
-    if constexpr (K == 16)
-        return m;
-    else
-        return aie::broadcast<float, 16>(m[0]);
-}
-
-
-// ---------------------------------------------------------------------------------------------
 // Attention: V records from exact values, partial softmax sums
 // ---------------------------------------------------------------------------------------------
 
@@ -1016,7 +740,7 @@ template <int ND>
 template <int HD>
 [[clang::always_inline]] inline BV vpan(const bfloat16 *__restrict v, int db)
 {
-    const aie::vector<bfloat16, 64> pd = gather<8, 8>(v + 8 * db, HD);  // [position][dim]
+    const aie::vector<bfloat16, 64> pd = load_rows<8, 8>(v + 8 * db, HD);  // [position][dim]
     return aie::accum<accfloat, 64>(aie::transpose(pd, 8, 8)).template to_vector<bfp16ebs8>();
 }
 
@@ -1084,20 +808,6 @@ template <int ND, typename E>
     const aie::vector<float, 64> a = exp2(aie::sub(m, mn));
     aie::store_v(pl, mulff<64>(aie::load_v<64>(pl), a));
     scale<ND>(o, o, a);
-}
-
-// 16 consecutive rows of a run of tiles of R rows (8 <= R <= 16), each tile's rows in lanes 0 .. R - 1 of a vector:
-// rows A .. R - 1 of x's tile (A < R), then the first rows of y's (the next tile's); constant lane shifts
-template <int R, int A, typename T>
-[[clang::always_inline]] inline aie::vector<T, 16> join_rows(aie::vector<T, 16> x, aie::vector<T, 16> y)
-{
-    static_assert(8 <= R && R <= 16 && 0 <= A && A < R && 16 - (R - A) <= R);
-    if constexpr (R == 16 && A == 0)
-        return x;
-    else if constexpr (R == 16)
-        return aie::shuffle_down_fill(x, y, A);
-    else
-        return aie::shuffle_down_fill(aie::shuffle_up(x, 16 - R), y, A + 16 - R);
 }
 
 // fp32 c broadcast where it is used: its bits pass through a volatile scalar, so the compiler sees no constant. Peano's

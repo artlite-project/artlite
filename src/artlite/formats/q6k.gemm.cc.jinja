@@ -110,22 +110,22 @@ void {{ p }}_dq(const uint8_t *__restrict b, const {{ p }}_gw *__restrict ws, al
     const aie::vector<uint8, 128> m12 = aie::broadcast<uint8, 128>(12);
     // (h in the loop index: half the body per iteration pipelines post-RA, 1109 cycles per k-tile at n = 80 with
     // both halves unrolled. The scale and code pointers walk the (h, ii, block) order in 3-D steps: II 30, mv-bound
-    // (expand16_t8: 6 mv ops instead of zips' 7; expand16_bc's 4, 36: its scales' register reuse); index math from
+    // (rep8x2_t: 6 mv ops instead of zips' 7; rep8x2's 4, 36: its scales' register reuse); index math from
     // it: 37 alu ops, II 46)
     dims_3d_t ds = dims_3d_from_steps(2, {{ 2 * n }}, 2, {{ n }}, 16);
     dims_3d_t dc = dims_3d_from_steps(2, {{ 4 * 3 * 2 * n }}, 2, {{ 4 * n }}, 64);
     const uint8_t *__restrict row = b;
     for (int it = 0; it < {{ n_mac // 4 }}; it++) {  // (16-row block, word ii, half h) = (it / 4, it / 2 % 2, it % 2)
         aie::vector<bfloat16, 64> S0, S1;
-        al::expand16_t8(aie::load_v<16>(ps), S0, S1);
+        al::rep8x2_t(aie::load_v<16>(ps), S0, S1);
         const aie::vector<uint8, 128> qh = aie::unpack(aie::load_v<128>((const uint4 __aie_dm_resource_a *)(row + {{ 4 * 2 * 2 * n }})));
         const aie::accum<accfloat, 64> C0 = aie::mul(S0, k160), C1 = aie::mul(S1, k160);
 {% for sp in range(2) %}
         {
             const aie::vector<uint8, 128> ql = aie::unpack(aie::load_v<128>((const uint4 __aie_dm_resource_a *)(row + {{ 4 * sp * 2 * n }})));
             const aie::vector<uint8, 128> q = aie::bit_or(ql, {{ "aie::upshift(aie::bit_and(qh, m3), 4)" if sp == 0 else "aie::upshift(aie::bit_and(qh, m12), 2)" }});
-            out.push(aie::mac(C0, al::zipw(q.template extract<64>(0), c43), S0).template to_vector<bfp16ebs8>());
-            out.push(aie::mac(C1, al::zipw(q.template extract<64>(1), c43), S1).template to_vector<bfp16ebs8>());
+            out.push(aie::mac(C0, al::zip_b16(q.template extract<64>(0), c43), S0).template to_vector<bfp16ebs8>());
+            out.push(aie::mac(C1, al::zip_b16(q.template extract<64>(1), c43), S1).template to_vector<bfp16ebs8>());
         }
 {% endfor %}
         ps = add_3d_ptr(ps, ds);

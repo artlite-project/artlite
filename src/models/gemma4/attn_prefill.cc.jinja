@@ -274,7 +274,7 @@ void {{ p }}_soft({{ p }}_ws *__restrict ws, float *__restrict wo)
         // (each lane against its row's maximum: the rows' group maxima only when one is raised, rarely)
         if (!al::flt(aie::sub(v, aie::load_v<64>(pm)), 16.0f).full()) {
             float *__restrict prm = ws->rm;
-            aie::store_v(prm, al::max8(v));
+            aie::store_v(prm, al::row8_max(v));
             {{ p }}_rescale(wo + {{ 64 * ND }} * bq, pl, pm, prm);
         }
         {{ p }}_pexp(s, s, pm, pl);
@@ -315,9 +315,9 @@ void {{ p }}_fin({{ p }}_ws *__restrict ws, float *__restrict wo, al::panel *__r
     aie::set_rounding(aie::rounding_mode::conv_even);
     al::BOut<> po(out);
     for (int bq = 0; bq < {{ QB }}; bq++) {
-        const aie::vector<float, 8> ls = al::group8<false>(aie::load_v<64>(ws->l + 64 * bq));
+        const aie::vector<float, 8> ls = al::row8_reduce<false>(aie::load_v<64>(ws->l + 64 * bq));
         const aie::vector<float, 16> inv = aie::inv(aie::concat(ls, aie::broadcast<float, 8>(1.0f)));
-        const aie::vector<float, 64> iv = al::bcast8(inv.template extract<8>(0));
+        const aie::vector<float, 64> iv = al::rep8_t(inv.template extract<8>(0));
         const float *__restrict o = wo + {{ 64 * ND }} * bq;
         for (int db = 0; db < {{ ND }}; db++) {
             po.push(aie::accum<accfloat, 64>(al::mulff<64>(aie::load_v<64>(o), iv)).template to_vector<bfp16ebs8>());

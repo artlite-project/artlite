@@ -93,7 +93,7 @@ __attribute__((noinline)) void {{ p }}_l2rows(const bfloat16 *__restrict ys, flo
         const aie::vector<float, 16> g = aie::add(h.template extract<16>(0), h.template extract<16>(1));
         p.insert(t, aie::add(g.template extract<8>(0), g.template extract<8>(1)));
     }
-    aie::vector<float, 16> iv = al::inv_rms<1, 8>(al::group8<false>(p).template grow<16>(), {{ eps }}f);
+    aie::vector<float, 16> iv = al::inv_rms<1, 8>(al::row8_reduce<false>(p).template grow<16>(), {{ eps }}f);
     if constexpr (Q)
         iv = al::mul_hilo<16, {{ rs[0] }}f, {{ rs[1] }}f>(iv);
     AIE_LOOP_UNROLL_FULL

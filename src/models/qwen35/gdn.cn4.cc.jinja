@@ -10,6 +10,6 @@ __attribute__(({{ cold }})) void {{ p }}_gnorm(const float *__restrict o, float 
         po += 64;
         ss = aie::mac(aie::mac(aie::mac(ss, a, a), a, b), a, b);
     }
-    aie::store_v(sq + 64, {{ p }}_irms(al::group8<false>(ss.template to_vector<float>()).template grow<16>(), {{ D }}).template extract<8>(0));
+    aie::store_v(sq + 64, {{ p }}_irms(al::row8_reduce<false>(ss.template to_vector<float>()).template grow<16>(), {{ D }}).template extract<8>(0));
 }
 

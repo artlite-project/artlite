@@ -37,9 +37,8 @@ void {{ p }}_hdr(const bfloat16 *__restrict b, bfloat16 *__restrict ws, int32_t 
 {% for j in range(2) %}
         {
             const uint32_t *__restrict w = src + {{ 64 * j + 16 * hw + 8 }};
-            auto [r0, r1] = aie::interleave_zip(aie::load_v<8>(w), aie::load_v<8>(w + 32), 1);
-            const aie::vector<bfloat16, 32> v = aie::concat(r0, r1).template cast_to<bfloat16>();  // [row 16][pair 2]
-            const aie::vector<bfloat16, 16> e = aie::filter_even(v, 1), o = aie::filter_odd(v, 1);
+            const aie::vector<bfloat16, 32> v = al::zip8_halves(aie::load_v<8>(w), aie::load_v<8>(w + 32));  // [h 2][row 16]
+            const aie::vector<bfloat16, 16> e = v.template extract<16>(0), o = v.template extract<16>(1);
             aie::store_v(dst + {{ (8 * hw + 2 * j) * 32 * tq }}, e);
             aie::store_v(dst + {{ (8 * hw + 2 * j) * 32 * tq + 16 }}, e);
             aie::store_v(dst + {{ (8 * hw + 2 * j + 1) * 32 * tq }}, o);
@@ -71,10 +70,9 @@ void {{ p }}_hdr(const bfloat16 *__restrict b, bfloat16 *__restrict ws, int32_t 
 {% for j in range(2) %}
         {
             const uint32_t *__restrict w = src + {{ 64 * j + 16 * hw + (8 * part if parts == 2 else 8) }};
-            auto [r0, r1] = aie::interleave_zip(aie::load_v<8>(w), aie::load_v<8>(w + 32), 1);
-            const aie::vector<bfloat16, 32> d = aie::concat(r0, r1).template cast_to<bfloat16>();  // [row 16][h 2]
-            aie::store_v(dst + {{ 512 * tq * part + (8 * hw + j) * 32 * tq }}, aie::filter_even(d, 1));
-            aie::store_v(dst + {{ 512 * tq * part + (8 * hw + j) * 32 * tq + 16 }}, aie::filter_odd(d, 1));
+            const aie::vector<bfloat16, 32> d = al::zip8_halves(aie::load_v<8>(w), aie::load_v<8>(w + 32));  // [h 2][row 16]
+            aie::store_v(dst + {{ 512 * tq * part + (8 * hw + j) * 32 * tq }}, d.template extract<16>(0));
+            aie::store_v(dst + {{ 512 * tq * part + (8 * hw + j) * 32 * tq + 16 }}, d.template extract<16>(1));
         }
 {% endfor %}
 {% endfor %}
@@ -183,10 +181,9 @@ void {{ p }}_hdr_sb(const uint32_t *__restrict hb, {{ p }}_gw *__restrict ws, in
 {% for j in range(4) %}
         {
             const uint32_t *__restrict w = src + {{ (j // 2) * 8 * n + (j % 2) * n + u0 }};
-            auto [z0, z1] = aie::interleave_zip(aie::load_v<8>(w), aie::load_v<8>(w + {{ 4 * n }}), 1);
-            const aie::vector<bfloat16, 32> v = aie::concat(z0, z1).template cast_to<bfloat16>();  // rows 0 .. 15
-            aie::store_v(dst + {{ 2 * j * 2 * n + part * n }}, aie::filter_even(v, 1));
-            aie::store_v(dst + {{ (2 * j + 1) * 2 * n + part * n }}, aie::filter_odd(v, 1));
+            const aie::vector<bfloat16, 32> v = al::zip8_halves(aie::load_v<8>(w), aie::load_v<8>(w + {{ 4 * n }}));  // [h 2][row 16]
+            aie::store_v(dst + {{ 2 * j * 2 * n + part * n }}, v.template extract<16>(0));
+            aie::store_v(dst + {{ (2 * j + 1) * 2 * n + part * n }}, v.template extract<16>(1));
         }
 {% endfor %}
 {% endfor %}
@@ -261,11 +258,11 @@ void {{ p }}_dq(const uint8_t *__restrict b, const {{ p }}_gw *__restrict ws, al
     for (int it = 0; it < {{ n_mac // 8 }}; it++) {  // (16-row block, word ii) = (it / 2, it % 2)
         const int nb = it >> 1, ii = it & 1;
         aie::vector<bfloat16, 64> D0, D1;
-        // (4 iterations of Q4_0: expand16_t8, II 36; expand16_bc's loop: 38, full unrolling 3 cycles less but +336 B)
-        al::{{ "expand16_t8" if n_mac == 32 and parts == 1 else "expand16_bc" }}(aie::load_v<16>(pa + 2 * ii * {{ n }} + 16 * nb), D0, D1);
+        // (4 iterations of Q4_0: rep8x2_t, II 36; rep8x2's loop: 38, full unrolling 3 cycles less but +336 B)
+        al::{{ "rep8x2_t" if n_mac == 32 and parts == 1 else "rep8x2" }}(aie::load_v<16>(pa + 2 * ii * {{ n }} + 16 * nb), D0, D1);
 {% if parts == 2 %}
         aie::vector<bfloat16, 64> M0, M1;
-        al::expand16_bc(aie::load_v<16>(pa + (2 * ii + 1) * {{ n }} + 16 * nb), M0, M1);
+        al::rep8x2(aie::load_v<16>(pa + (2 * ii + 1) * {{ n }} + 16 * nb), M0, M1);
         const aie::accum<accfloat, 64> C0 = aie::mac(aie::accum<accfloat, 64>(M0), D0, k128);  // (no ones vector: one spill less)
         const aie::accum<accfloat, 64> C1 = aie::mac(aie::accum<accfloat, 64>(M1), D1, k128);
 {% else %}
@@ -283,8 +280,8 @@ void {{ p }}_dq(const uint8_t *__restrict b, const {{ p }}_gw *__restrict ws, al
         AIE_LOOP_UNROLL_FULL
         for (int s = 0; s < 4; s++) {
             const aie::vector<uint8, 128> q = aie::unpack(aie::load_v<128>((const uint4 __aie_dm_resource_a *)(row + {{ 4 * 2 * n }} * s)));
-            out.push(aie::mac(C0, al::zipw(q.template extract<64>(0), c43), D0).template to_vector<bfp16ebs8>());
-            out.push(aie::mac(C1, al::zipw(q.template extract<64>(1), c43), D1).template to_vector<bfp16ebs8>());
+            out.push(aie::mac(C0, al::zip_b16(q.template extract<64>(0), c43), D0).template to_vector<bfp16ebs8>());
+            out.push(aie::mac(C1, al::zip_b16(q.template extract<64>(1), c43), D1).template to_vector<bfp16ebs8>());
         }
     }
 {% if "ev_dq" in ablate %}

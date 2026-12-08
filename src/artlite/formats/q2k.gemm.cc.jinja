@@ -32,7 +32,7 @@ void {{ p }}_hdr_sb(const uint32_t *__restrict hb, bfloat16 *__restrict ws, int3
 // k-tile kt of super-block sb -> {{ n_mac }} x 64 bfp16 panels in the MAC pop order [16-row block][k-step 2 jj + a][8-row
 // half]: word jj = sub-block j = 4 kt + jj, nibble b = c(16 j + b) + 4 c(16 j + 8 + b) (a = 0: n & 3, a = 1: n & 12).
 // w = A c + B = A (128 + c) + (B - 128 A) (a = 1: the byte 4 c zipped with 0x42 is 32 + c, + (B - 32 A)), exact in fp32,
-// rounded once; A, B per lane (al::expand8)
+// rounded once; A, B per lane (al::rep8)
 void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::panel *__restrict stage,
                 int32_t sb, int32_t kt{{ half_arg }})
 {
@@ -65,17 +65,17 @@ void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, al::
         // per 8-row half: A, C = B - 128 A per lane; the panels in pop order (a = 1 of the first half waits in w10)
         {{ p }}_BV w10;
         {
-            const aie::vector<bfloat16, 64> A = al::expand8(aie::load_v<8>(ps));
-            const aie::accum<accfloat, 64> C = aie::mac(aie::mul(A, k128), al::expand8(aie::load_v<8>(ps + 128)), one);
-            out.push(aie::mac(C, al::zipw(q0.template extract<64>(0), c43), A).template to_vector<bfp16ebs8>());
-            w10 = aie::mac(aie::mac(C, A, k96), al::zipw(q1.template extract<64>(0), c42), A).template to_vector<bfp16ebs8>();
+            const aie::vector<bfloat16, 64> A = al::rep8(aie::load_v<8>(ps));
+            const aie::accum<accfloat, 64> C = aie::mac(aie::mul(A, k128), al::rep8(aie::load_v<8>(ps + 128)), one);
+            out.push(aie::mac(C, al::zip_b16(q0.template extract<64>(0), c43), A).template to_vector<bfp16ebs8>());
+            w10 = aie::mac(aie::mac(C, A, k96), al::zip_b16(q1.template extract<64>(0), c42), A).template to_vector<bfp16ebs8>();
         }
         {
-            const aie::vector<bfloat16, 64> A = al::expand8(aie::load_v<8>(ps + 64));
-            const aie::accum<accfloat, 64> C = aie::mac(aie::mul(A, k128), al::expand8(aie::load_v<8>(ps + 192)), one);
-            out.push(aie::mac(C, al::zipw(q0.template extract<64>(1), c43), A).template to_vector<bfp16ebs8>());
+            const aie::vector<bfloat16, 64> A = al::rep8(aie::load_v<8>(ps + 64));
+            const aie::accum<accfloat, 64> C = aie::mac(aie::mul(A, k128), al::rep8(aie::load_v<8>(ps + 192)), one);
+            out.push(aie::mac(C, al::zip_b16(q0.template extract<64>(1), c43), A).template to_vector<bfp16ebs8>());
             out.push(w10);
-            out.push(aie::mac(aie::mac(C, A, k96), al::zipw(q1.template extract<64>(1), c42), A).template to_vector<bfp16ebs8>());
+            out.push(aie::mac(aie::mac(C, A, k96), al::zip_b16(q1.template extract<64>(1), c42), A).template to_vector<bfp16ebs8>());
         }
         // next sub-block's word, or the next 16-row block's first
         pw = add_2d_byte(pw, {{ 64 - 12 * n }}, 3, cw, {{ 4 * n }});

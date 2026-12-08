@@ -13,7 +13,7 @@ namespace {
 __attribute__((noinline)) void {{ p }}_msg(const float *__restrict cs, const bfloat16 *__restrict rows, const float *__restrict sq,
                                            float *__restrict mm)
 {
-    const aie::vector<float, 16> ss = aie::concat(al::group8<false>(aie::load_v<64>(sq)), al::group8<false>(aie::load_v<64>(sq + 64)));
+    const aie::vector<float, 16> ss = aie::concat(al::row8_reduce<false>(aie::load_v<64>(sq)), al::row8_reduce<false>(aie::load_v<64>(sq + 64)));
     const aie::vector<float, 16> rv = al::mulff<16>(al::mulff<16>(ss, aie::broadcast<float, 16>({{ 1.0 / H }}f)),
                                                     al::inv_rms<{{ H }}, 16>(ss, 1e-30f));  // (rms of each slot)
     al::zero<{{ 16 * RQ }}, 16>(mm);

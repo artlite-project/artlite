@@ -25,7 +25,7 @@ __attribute__((noinline)) void {{ p }}_sbs(const uint8_t *__restrict scw, const 
     AIE_LOOP_NO_UNROLL
     for (int B = 0; B < {{ n // 16 }}; B++) {
         aie::vector<bfloat16, 64> D0, D1;
-        al::expand16_bc(aie::load_v<16>(dc + 16 * B), D0, D1);
+        al::rep8x2(aie::load_v<16>(dc + 16 * B), D0, D1);
         AIE_LOOP_UNROLL_FULL
         for (int h = 0; h < 2; h++) {  // (rows 16 B + 8 h ..: nibbles [r 8][i 8])
             const aie::vector<uint8, 64> v = aie::unpack(aie::load_v<64>((const uint4 *)(scw + 64 * B + 32 * h)));
@@ -223,7 +223,7 @@ __attribute__((noinline)) void {{ p }}_iq3s(const uint8_t *__restrict u, const b
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int it = 0; it < {{ n_mac // 8 }}; it++) {  // (16-row block, i') = (it / 2, it % 2)
         aie::vector<bfloat16, 64> S0, S1;
-        al::expand16_bc(aie::load_v<16>(ps), S0, S1);
+        al::rep8x2(aie::load_v<16>(ps), S0, S1);
         const aie::accum<accfloat, 64> C0 = aie::mul(S0, k192), C1 = aie::mul(S1, k192);
 {% for j in range(8) %}
         out.push(aie::mac(C{{ j % 2 }}, aie::concat(aie::add(aie::unpack(aie::load_v<32>(pu + {{ 64 * j }})), k43).template cast_to<bfloat16>(),

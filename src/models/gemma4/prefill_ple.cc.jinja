@@ -28,7 +28,7 @@ void {{ p }}_ple(const bfloat16 *__restrict y, const bfloat16 *__restrict pew, b
         aie::store_v(ss + 8 * k, aie::add(h.template extract<8>(0), h.template extract<8>(1)).template to_vector<float>());
     }
     aie::vector<bfloat16, 16> ih, il;
-    al::split2<16>(al::inv_rms<{{ D }}, 8>(al::group8<false>(aie::load_v<64>(ss)).template grow<16>(), {{ eps }}f), ih, il);
+    al::split2<16>(al::inv_rms<{{ D }}, 8>(al::row8_reduce<false>(aie::load_v<64>(ss)).template grow<16>(), {{ eps }}f), ih, il);
     // pl = bf16(p (1 / rms w) + e), 1 / rms w as bf16 hi | lo (the decode's F_PLI)
     const aie::vector<bfloat16, 32> one = aie::broadcast<bfloat16, 32>(1.0f);
     AIE_LOOP_NO_UNROLL
@@ -51,8 +51,8 @@ void {{ p }}_ple(const bfloat16 *__restrict y, const bfloat16 *__restrict pew, b
         al::BOut<> o(out);
         for (int s = 0; s < 8; s++) {
             for (int q = 0; q < 4; q++) {
-                const aie::vector<bfloat16, 64> g = al::gather<8, 8>(pg + {{ PER }} * s + 8 * q, {{ D }});
-                const aie::vector<bfloat16, 64> l = al::gather<8, 8>(pl + {{ PER }} * s + 8 * q, {{ D }});
+                const aie::vector<bfloat16, 64> g = al::load_rows<8, 8>(pg + {{ PER }} * s + 8 * q, {{ D }});
+                const aie::vector<bfloat16, 64> l = al::load_rows<8, 8>(pl + {{ PER }} * s + 8 * q, {{ D }});
                 o.push(aie::mul(g, l).template to_vector<bfp16ebs8>());
             }
 {% if not dense %}

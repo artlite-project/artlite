@@ -603,7 +603,7 @@ __attribute__((noinline, minsize)) void {{ p }}_vobj(al::panel *__restrict a, {{
         // (in bf16, native: the maxima only bound the exponents, y / l is the same with any; m0 is bf16-exact)
         const aie::vector<float, 32> m0 = aie::load_v<32>(ml);
         const aie::vector<bfloat16, 32> m0b = aie::accum<accfloat, 32>(m0).template to_vector<bfloat16>();
-        const aie::vector<bfloat16, 32> mnb = al::max8({{ p }}_gmax(al::bank<aie_dm_resource::a>(sc + {{ 32 * RG_MAX }} * set), m0b, nv));
+        const aie::vector<bfloat16, 32> mnb = al::row8_max({{ p }}_gmax(al::bank<aie_dm_resource::a>(sc + {{ 32 * RG_MAX }} * set), m0b, nv));
         const aie::vector<float, 32> mn = aie::accum<accfloat, 32>(mnb).template to_vector<float>();
         aie::store_v(ml, mn);
         // (else alpha = 1; y and l zero before the first P V terms. A set's rows rescaled together: the rows whose
@@ -621,7 +621,7 @@ __attribute__((noinline, minsize)) void {{ p }}_vobj(al::panel *__restrict a, {{
     AIE_LOOP_NO_UNROLL
     for (int o = 0; o < nob; o++)  // the records' P panels per octet
         {{ p }}_psoft(sc + {{ 64 * RG_MAX }} * o, ws->m + 64 * o, y + {{ 64 * (ND + 1) }} * o + {{ 32 * ND }},
-                      pp + {{ PPO // 72 }} * o, al::rows_mask(8 * o, 0, nq), al::rows_mask(8 * o + 4, 0, nq), nc);
+                      pp + {{ PPO // 72 }} * o, al::row8_mask(8 * o, 0, nq), al::row8_mask(8 * o + 4, 0, nq), nc);
     AIE_LOOP_NO_UNROLL
     for (int r = 0; r < nc; r += 2) {  // y += P V, two records at a time (an odd count's partner: the next record, P 0)
         {{ p }}_pvo<{{ NO }}>(al::step<{{ ND }}>(a, r), al::step<{{ ND }}>(a, r + 1), al::step<2>(pp, r), al::bank<aie_dm_resource::c>(y),
@@ -654,7 +654,7 @@ __attribute__((noinline, minsize)) void {{ p }}_vobj(al::panel *__restrict a, {{
         AIE_LOOP_NO_UNROLL
         for (int r = 0; r < nv; r++)
             mg = aie::max(mg, aie::accum<accfloat, 32>(aie::load_v<32>(ss + 32 * r)).template to_vector<bfloat16>());
-        const aie::vector<bfloat16, 32> m0b = aie::accum<accfloat, 32>(m0).template to_vector<bfloat16>(), mnb = al::max8(mg);
+        const aie::vector<bfloat16, 32> m0b = aie::accum<accfloat, 32>(m0).template to_vector<bfloat16>(), mnb = al::row8_max(mg);
         const aie::vector<float, 32> mn = aie::accum<accfloat, 32>(mnb).template to_vector<float>();
         aie::store_v(ml, mn);
         // (else alpha = 1; y and l zero before the first P V terms. A set's rows rescaled together: the rows whose
@@ -752,7 +752,7 @@ __attribute__((noinline, minsize)) void {{ p }}_tobj(al::panel *__restrict a, {{
             for (int o = 0; o < no; o++)
                 {{ p }}_psoft(ws->sc + {{ 64 * RG_MAX }} * o + 32 * ri, ws->m + 64 * o,
                               y + {{ 64 * (ND + 1) }} * o + {{ 32 * ND }}, pp + {{ PPO // 72 }} * o,
-                              al::rows_mask(8 * o, q0, q1), al::rows_mask(8 * o + 4, q0, q1), 1);
+                              al::row8_mask(8 * o, q0, q1), al::row8_mask(8 * o + 4, q0, q1), 1);
             {{ p }}_pvo<{{ NO }}>(v, v, pp, al::bank<aie_dm_resource::c>(y), al::bank<aie_dm_resource::d>(y));
 {% elif NH_POW2 %}
             const int j = p + s - P0, set = (s << lnh) >> 2;  // (the slot's row of the record, its set)
@@ -1409,16 +1409,16 @@ __attribute__((minsize)) void {{ p }}_aend{{ X }}({{ p }}_ws *__restrict ws, con
     for (int set = 0; set < (st[{{ A_CEND }}] ? nsets : 0); set++) {
         const float *__restrict l = ws->y + 32 * (nd + 1) * set + 32 * nd;
 {% if INK or GATE or SINKS %}
-        // (rows 4 set ..: their sink terms, or 1 + e^-g; in lanes 4 q as sum8's sums: a 4x4 transpose)
+        // (rows 4 set ..: their sink terms, or 1 + e^-g; in lanes 4 q as row8_sum's sums: a 4x4 transpose)
         const v16float t4 = (v16float)aie::load_v<4>({% if INK %}isk{% elif GATE %}ws->gt{% else %}tz{% endif %} + 4 * set).template grow<16>();
         const aie::vector<float, 16> e4 = ::shuffle(t4, t4, T32_4x4);
 {% endif %}
 {% if INK or (SINKS and not GATE) %}
-        const aie::vector<float, 32> il = al::rows4_inv(aie::add(al::sum8(aie::load_v<32>(l)), e4));
+        const aie::vector<float, 32> il = al::row8_inv(aie::add(al::row8_sum(aie::load_v<32>(l)), e4));
 {% elif GATE %}
-        const aie::vector<float, 32> il = al::rows4_inv(al::mulff<16>(al::sum8(aie::load_v<32>(l)), e4));
+        const aie::vector<float, 32> il = al::row8_inv(al::mulff<16>(al::row8_sum(aie::load_v<32>(l)), e4));
 {% else %}
-        const aie::vector<float, 32> il = al::rows4_inv(al::sum8(aie::load_v<32>(l)));
+        const aie::vector<float, 32> il = al::row8_inv(al::row8_sum(aie::load_v<32>(l)));
 {% endif %}
         bfloat16 *po[4];
         for (int q = 0; q < 4; q++) {  // row 4 set + q: slot r / nh, head r % nh (a row past the slots: kf, scratch)

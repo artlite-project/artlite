@@ -132,7 +132,7 @@ __attribute__((noinline, minsize)) void {{ p }}_psoft({{ p }}_ws *__restrict ws,
 __attribute__((noinline, minsize)) void {{ p }}_kmerge(al::panel *a, const al::panel *__restrict kn, al::panel *__restrict ks, int odd, int j0,
                                                    int j1)
 {
-    const uint64_t mask = (uint64_t)al::rows_mask(4, j0, j1) << 32 | al::rows_mask(0, j0, j1), em = (1u << j1) - (1u << j0);
+    const uint64_t mask = (uint64_t)al::row8_mask(4, j0, j1) << 32 | al::row8_mask(0, j0, j1), em = (1u << j1) - (1u << j0);
     const aie::mask<64> m0 = aie::mask<64>::from_uint64(odd ? 0 : mask), m1 = aie::mask<64>::from_uint64(odd ? mask : 0);
     const aie::mask<64> e0 = aie::mask<64>::from_uint64(odd ? 0 : em), e1 = aie::mask<64>::from_uint64(odd ? em : 0);
     {
@@ -354,7 +354,7 @@ __attribute__((noinline, minsize)) void {{ p }}_m0({{ p }}_ws *__restrict ws{% i
     AIE_LOOP_NO_UNROLL
     for (int set = 0; set < {{ SETS }}; set++) {
         float *__restrict ss = ws->sc.f + 128 * set;
-        const aie::vector<float, 32> m = al::max8(al::fmax(al::fmax(aie::load_v<32>(ss), aie::load_v<32>(ss + 32)),
+        const aie::vector<float, 32> m = al::row8_max(al::fmax(al::fmax(aie::load_v<32>(ss), aie::load_v<32>(ss + 32)),
                                                            al::fmax(aie::load_v<32>(ss + 64), aie::load_v<32>(ss + 96))));
 {% if WINDOW %}
         const uint32_t lw = {{ p }}_late(st, set & 1);
@@ -625,7 +625,7 @@ __attribute__((minsize)) void {{ p }}_aend({{ p }}_ws *__restrict ws, const {{ p
     AIE_LOOP_NO_UNROLL
     for (int set = 0; set < {{ SETS }}; set++) {
         const float *__restrict l = ws->y + {{ 32 * (ND + 1) }} * set + {{ 32 * ND }};
-        aie::store_v(ws->ml + 64 * set + 32, al::rows4_inv(al::sum8(aie::load_v<32>(l))));
+        aie::store_v(ws->ml + 64 * set + 32, al::row8_inv(al::row8_sum(aie::load_v<32>(l))));
     }
 }
 

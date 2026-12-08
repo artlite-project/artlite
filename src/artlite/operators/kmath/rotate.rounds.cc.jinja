@@ -53,7 +53,7 @@ __attribute__((noinline)) void {{ name }}_round({{ "float" if f32 else "bfloat16
         const aie::vector<bfloat16, 32> gl = {{ name }}_g8(extract_v8int32((v16int32)a, 0));
         const aie::vector<bfloat16, 32> gh = {{ name }}_g8(extract_v8int32((v16int32)a, 1));
         // T of the 16 channels, each over its 4 lanes: [4][16] -> [16][4]
-        const aie::vector<bfloat16, 64> t = aie::transpose(aie::load_v<16>((const bfloat16 *)pc + 16 * j).template grow_replicate<64>(), 4, 16);
+        const aie::vector<bfloat16, 64> t = al::rep4(aie::load_v<16>((const bfloat16 *)pc + 16 * j));
 {% if f32 %}
         aie::accum<accfloat, 32> c0(aie::load_v<32>(pu)), c1(aie::load_v<32>(pu + 32));
         c0 = aie::mac(c0, t.template extract<32>(0), gl);

@@ -283,7 +283,7 @@ __attribute__((noinline)) void {{ p }}_decays(const float *__restrict gt, {{ p }
     // E10[t][s] = E00[7][s] (+) F[t]; E15[s] = E[15][s]: row 7 of E10 (s < 8), row 7 of block 1 (s >= 8)
     {
         const aie::vector<float, 64> ra = aie::load_v<8>(er + 224).template grow_replicate<64>();
-        const aie::vector<float, 64> rb = al::bcast8(f8);
+        const aie::vector<float, 64> rb = al::rep8_t(f8);
         const aie::vector<float, 64> e10 = aie::add(aie::add(ra, rb), al::mulff<64>(ra, rb));
         aie::store_v(ed + 64, e10);
         aie::store_v(fv + 128, e10.template extract<8>(7).template grow_replicate<64>());
@@ -319,10 +319,10 @@ __attribute__((noinline)) void {{ p }}_lm(const float *__restrict gt, const floa
 {% if PACK %}
         // (the pairs across a segment's first token: ``cuts``)
         const aie::mask<64> cut = {{ p }}_lanes(st + 26 + 2 * b);
-        const aie::vector<float, 64> l = aie::select(al::mulff<64>(al::bcast8(aie::load_v<8>(gt + 16 + 8 * (b > 0))),
+        const aie::vector<float, 64> l = aie::select(al::mulff<64>(al::rep8_t(aie::load_v<8>(gt + 16 + 8 * (b > 0))),
                                                                    aie::add(kk, al::mulff<64>(e, kk))), aie::zeros<float, 64>(), cut);
 {% else %}
-        const aie::vector<float, 64> l = al::mulff<64>(al::bcast8(aie::load_v<8>(gt + 16 + 8 * (b > 0))), aie::add(kk, al::mulff<64>(e, kk)));
+        const aie::vector<float, 64> l = al::mulff<64>(al::rep8_t(aie::load_v<8>(gt + 16 + 8 * (b > 0))), aie::add(kk, al::mulff<64>(e, kk)));
 {% endif %}
         const bool diag = b != 1;
         const aie::mask<64> strict = aie::mask<64>::from_uint64(diag ? 0x{{ strict }}ull : ~0ull);
@@ -650,7 +650,7 @@ void {{ p }}_chunk(const {{ p }}_rec *__restrict b, const bfloat16 *__restrict v
     AIE_LOOP_NO_UNROLL
     for (int b = 0; b < 8; b++) {
         const bfloat16 *__restrict py = ys + 256 * (b & 1) + 8 * (b >> 1);
-        const aie::vector<bfloat16, 64> x = al::gather<8, 8>(py, 32);
+        const aie::vector<bfloat16, 64> x = al::load_rows<8, 8>(py, 32);
         aie::store_v(vt + 64 * b, aie::transpose(x, 8, 8));
     }
 {% if "chunk" not in ablate %}

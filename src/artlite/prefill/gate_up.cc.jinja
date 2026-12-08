@@ -22,8 +22,8 @@ void {{ p }}_act(const bfloat16 *__restrict x, bfloat16 *__restrict s, bfloat16 
         AIE_LOOP_UNROLL_FULL
         for (int b = 0; b < 8; b++) {  // (panel 8 j + b: outputs 8 b .. of group j)
             const bfloat16 *__restrict pg = x + {{ 2 * W }} * j + 8 * b;
-            aie::store_v(ps, al::gather<8, 8>(pg, {{ 2 * G * W }}));
-            aie::store_v(ps + 64, al::gather<8, 8>(pg + {{ W }}, {{ 2 * G * W }}));
+            aie::store_v(ps, al::load_rows<8, 8>(pg, {{ 2 * G * W }}));
+            aie::store_v(ps + 64, al::load_rows<8, 8>(pg + {{ W }}, {{ 2 * G * W }}));
             ps += 128;
         }
     }

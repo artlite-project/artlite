@@ -206,7 +206,7 @@ template <int SP, typename T>
 template <typename T>
 [[clang::always_inline]] inline aie::vector<bfloat16, 32> {{ p }}_kbr(const T *x)
 {
-    return al::gather<4, 8>(x, 8);
+    return al::load_rows<4, 8>(x, 8);
 }
 
 {% if LS == 8 %}
@@ -249,8 +249,8 @@ __attribute__((noinline)) void {{ p }}_hstrip(const bfloat16 *__restrict x, cons
             if constexpr (NORM) {  // (the 8 weights of a k block for every slot)
                 const aie::vector<bfloat16, 16> w2 = aie::load_v<16>(pw);
                 pw += ws;
-                x0 = aie::mul(v0, w2.template extract<8>(0).template grow_replicate<64>());
-                x1 = aie::mul(v1, w2.template extract<8>(1).template grow_replicate<64>());
+                x0 = aie::mul(v0, al::bcst128<64>(w2, 0));
+                x1 = aie::mul(v1, al::bcst128<64>(w2, 1));
             } else {
                 x0 = aie::accum<accfloat, 64>(v0);
                 x1 = aie::accum<accfloat, 64>(v1);
@@ -460,7 +460,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hcoef(const float *__restrict ps
             const aie::vector<float, 16> d = t.template extract<8>(j + 1).template grow<16>();
             aie::vector<float, 16> sc = al::mulff<16>(al::mulff<16>(d, ir), aie::broadcast<float, 16>({{ 1.0 / H ** 0.5 }}f));
             sc = aie::select(aie::broadcast<float, 16>(-1e30f), sc, valid);
-            aie::store_v(e, aie::sub(sc, al::max16<8>(sc)));  // (n <= 8 states)
+            aie::store_v(e, aie::sub(sc, al::lanes_max<8>(sc)));  // (n <= 8 states)
             {{ p }}_sexp(e);
             const aie::vector<float, 16> ev = aie::select(aie::zeros<float, 16>(), aie::load_v<16>(e), valid);
             aie::store_v(r, aie::broadcast<float, 16>(aie::reduce_add(ev)));
@@ -691,10 +691,10 @@ __attribute__((noinline)) void {{ p }}_hrows(const bfloat16 *__restrict ab, cons
         for (int kb = 0; kb < 8; kb++) {
             al::BV wh, wl, vh, vl;
             const al::BV a = gs.pop();
-            al::split_hilo(aie::accum<accfloat, 64>(al::gather<8, 8>(w + 8 * kb, 64)), nI, wh, wl);
+            al::split_hilo(aie::accum<accfloat, 64>(al::load_rows<8, 8>(w + 8 * kb, 64)), nI, wh, wl);
             c0.mac(a, aie::op_transpose(wh));
             c0.mac(a, aie::op_transpose(wl));
-            al::split_hilo(aie::accum<accfloat, 64>(al::gather<8, 8>(w + 512 + 8 * kb, 64)), nI, vh, vl);
+            al::split_hilo(aie::accum<accfloat, 64>(al::load_rows<8, 8>(w + 512 + 8 * kb, 64)), nI, vh, vl);
             c1.mac(a, aie::op_transpose(vh));
             c1.mac(a, aie::op_transpose(vl));
         }
@@ -1003,7 +1003,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hcomb(float *__restrict xf, cons
     }
     // (the slots' sums: lane group m's of slot m, of S <= 2 slot m % S's; of ``one`` stream m's, slot 0's lane m: the
     // other slots' lanes stay as ``begin`` zeroed them)
-    const aie::vector<float, 8> ss = al::group8<false>(aie::concat(sq.template to_vector<float>(), aie::zeros<float, 32>()));
+    const aie::vector<float, 8> ss = al::row8_reduce<false>(aie::concat(sq.template to_vector<float>(), aie::zeros<float, 32>()));
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < 4; s++)
         ws->stg.f[(one ? 1 : 32) * s + t] = n == 8 ? (s ? 0.0f : ss.get(0) + ss.get(1) + ss.get(2) + ss.get(3))
@@ -1275,15 +1275,15 @@ __attribute__((noinline)) void {{ p }}_hinput({{ mp }}_xs *__restrict xs, const 
 {% if LS == 8 %}
 {% for l in range(LANES) %}
 {% set o = " + %d" % (64 * l) if l else "" %}
-    const aie::vector<float, 8> ss{{ l or "" }} = al::group8<false>(aie::load_v<64>(sq{{ o }}));
-    aie::store_v(r{{ o }}, al::bcast8(al::inv_rms<{{ H }}, 8>(ss{{ l or "" }}.template grow<16>(), {{ eps }}f).template extract<8>(0)));
+    const aie::vector<float, 8> ss{{ l or "" }} = al::row8_reduce<false>(aie::load_v<64>(sq{{ o }}));
+    aie::store_v(r{{ o }}, al::rep8_t(al::inv_rms<{{ H }}, 8>(ss{{ l or "" }}.template grow<16>(), {{ eps }}f).template extract<8>(0)));
 {% endfor %}
 {% else %}
-    const aie::vector<float, 8> ss = al::group8<false>(aie::concat(aie::load_v<32>(sq), aie::zeros<float, 32>()));
+    const aie::vector<float, 8> ss = al::row8_reduce<false>(aie::concat(aie::load_v<32>(sq), aie::zeros<float, 32>()));
 {% if post %}
-    aie::store_v(r, al::rows4(al::inv_rms<{{ SLOTS }}>(ss.template grow<16>(), ih, {{ eps }}f)));
+    aie::store_v(r, al::rep8_t(al::inv_rms<{{ SLOTS }}>(ss.template grow<16>(), ih, {{ eps }}f), 0));
 {% else %}
-    aie::store_v(r, al::rows4(al::inv_rms<{{ H }}, {{ SLOTS }}>(ss.template grow<16>(), {{ eps }}f)));
+    aie::store_v(r, al::rep8_t(al::inv_rms<{{ H }}, {{ SLOTS }}>(ss.template grow<16>(), {{ eps }}f), 0));
 {% endif %}
 {% endif %}
 }
@@ -2024,7 +2024,7 @@ __attribute__((noinline)) int {{ p }}_gusplit({{ p }}_mw *__restrict ws, int S, 
 {% if LS == 8 %}__attribute__((noinline, minsize)) void{% else %}[[clang::always_inline]] inline void{% endif %} {{ p }}_ru0(aie::vector<bfloat16, 32> vh, aie::vector<bfloat16, 32> vl,
                                                  const bfloat16 *__restrict w, float *__restrict u, bfloat16 *__restrict b)
 {
-    const aie::vector<bfloat16, 32> wt = aie::transpose(aie::load_v<8>(w).template grow_replicate<32>(), 4, 8);
+    const aie::vector<bfloat16, 32> wt = al::rep4(aie::load_v<8>(w));
     const aie::accum<accfloat, 32> a = aie::mac(aie::mul(aie::transpose(vh, 4, 8), wt), aie::transpose(vl, 4, 8), wt);
     aie::store_v(u, a.template to_vector<float>());
     {{ rotf }}_put(b, a.template to_vector<bfloat16>());
@@ -2181,8 +2181,8 @@ __attribute__((minsize)) void {{ p }}_psums(const {{ p }}_xo *__restrict x, {{ p
     AIE_LOOP_NO_UNROLL
     for (int c = 1; c < {{ COLS }}; c++)
         t = aie::add(t, aie::load_v<32>(ps + 32 * c));
-    const aie::vector<float, 8> ss = al::group8<false>(aie::concat(t, aie::zeros<float, 32>()));
-    aie::store_v(ws->ivv, al::rows4(al::inv_rms<{{ SLOTS }}>(ss.template grow<16>(), ih, {{ eps }}f)));
+    const aie::vector<float, 8> ss = al::row8_reduce<false>(aie::concat(t, aie::zeros<float, 32>()));
+    aie::store_v(ws->ivv, al::rep8(al::inv_rms<{{ SLOTS }}>(ss.template grow<16>(), ih, {{ eps }}f), 0));
 }
 {% endif %}
 
@@ -3479,17 +3479,17 @@ __attribute__((minsize)) void {{ p }}_psq(const {{ p }}_xo *__restrict x, {{ p }
         sq = aie::add(sq, aie::load_v<32>(q + 64 * c));
         sq1 = aie::add(sq1, aie::load_v<32>(q + 64 * c + 32));
     }
-    const aie::vector<float, 16> iv = al::inv_rms<{{ H }}, 8>(al::group8<false>(aie::concat(sq, sq1)).template grow<16>(), {{ eps }}f);
-    aie::store_v(ws->inv, al::rows4(iv));
-    aie::store_v(ws->inv + 32, al::rows4<1>(iv));
+    const aie::vector<float, 16> iv = al::inv_rms<{{ H }}, 8>(al::row8_reduce<false>(aie::concat(sq, sq1)).template grow<16>(), {{ eps }}f);
+    aie::store_v(ws->inv, al::rep8(iv, 0));
+    aie::store_v(ws->inv + 32, al::rep8(iv, 1));
 }
 {% else %}
     aie::vector<float, 32> sq = aie::load_v<32>(q);
     AIE_LOOP_NO_UNROLL
     for (int c = 1; c < {{ COLS }}; c++)
         sq = aie::add(sq, aie::load_v<32>(q + 32 * c));
-    const aie::vector<float, 8> ss = al::group8<false>(aie::concat(sq, aie::zeros<float, 32>()));
-    aie::store_v(ws->inv, al::rows4(al::inv_rms<{{ H }}, {{ SLOTS }}>(ss.template grow<16>(), {{ eps }}f)));
+    const aie::vector<float, 8> ss = al::row8_reduce<false>(aie::concat(sq, aie::zeros<float, 32>()));
+    aie::store_v(ws->inv, al::rep8(al::inv_rms<{{ H }}, {{ SLOTS }}>(ss.template grow<16>(), {{ eps }}f), 0));
 }
 {% endif %}
 
@@ -4299,9 +4299,9 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
                              aie::load_v<8>(ps + {{ 32 * COLS * SLOTS }} + 32 * col + 8 * g));
             }
         }
-        const aie::vector<float, 8> t = al::group8<false>(aie::concat(aie::load_v<32>(ss), aie::zeros<float, 32>()));
+        const aie::vector<float, 8> t = al::row8_reduce<false>(aie::concat(aie::load_v<32>(ss), aie::zeros<float, 32>()));
         aie::vector<bfloat16, 32> ih, il;
-        al::split2<32>(al::rows4(al::inv_rms<{{ 32 * COLS }}, {{ SLOTS }}>(t.template grow<16>(), {{ ple_eps }}f)), ih, il);
+        al::split2<32>(al::rep8_t(al::inv_rms<{{ 32 * COLS }}, {{ SLOTS }}>(t.template grow<16>(), {{ ple_eps }}f), 0), ih, il);
 {% if rot %}
         // (a rotated design: no norm-weight objects; the weights as the last R phase left them, ``wpupd``) pl = bf16(p /
         // rms(p) w + e)

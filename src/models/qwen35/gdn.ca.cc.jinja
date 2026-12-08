@@ -77,7 +77,7 @@ __attribute__((noinline)) void {{ p }}_cp4k(void *__restrict dst, const void *__
 template <int N, typename T>
 [[clang::always_inline]] inline aie::vector<T, 64> {{ p }}_blk(const T *__restrict p)
 {
-    return al::gather<8, 8>(p, N);
+    return al::load_rows<8, 8>(p, N);
 }
 
 // The outputs t < n of the conv, bf16(sum over the taps of w (hi + lo) x) of x rows t .. t + 3 of r (pitch D: the 3 base

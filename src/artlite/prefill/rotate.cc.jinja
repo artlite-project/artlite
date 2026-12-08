@@ -40,7 +40,7 @@ __attribute__((noinline)) void {{ p }}_u0(const bfloat16 *__restrict x, const ui
     {{ act_t }}<{{ TOK * 128 }}>(x, y, {{ act_a }});
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int kb = 0; kb < 16; kb++) {
-        const aie::vector<bfloat16, 64> wt = aie::transpose(aie::load_v<8>(w + 8 * kb).template grow_replicate<64>(), 8, 8);
+        const aie::vector<bfloat16, 64> wt = al::rep8(aie::load_v<8>(w + 8 * kb));
         const uint16_t *__restrict dk = d + 8 * kb;
         int dd[8];
         AIE_LOOP_UNROLL_FULL
@@ -48,8 +48,8 @@ __attribute__((noinline)) void {{ p }}_u0(const bfloat16 *__restrict x, const ui
             dd[c] = dk[c];
         AIE_LOOP_UNROLL_FULL
         for (int tg = 0; tg < {{ TOK // 8 }}; tg++) {  // (tokens 8 tg .., channels 8 kb ..: [token][channel])
-            const aie::vector<bfloat16, 64> h = aie::mul(al::gather<8, 8>(y + {{ 8 * 128 }} * tg + 8 * kb, 128),
-                                                         al::gather<8, 8>(x + {{ 8 * 256 }} * tg + 128 + 8 * kb, 256))
+            const aie::vector<bfloat16, 64> h = aie::mul(al::load_rows<8, 8>(y + {{ 8 * 128 }} * tg + 8 * kb, 128),
+                                                         al::load_rows<8, 8>(x + {{ 8 * 256 }} * tg + 128 + 8 * kb, 256))
                                                     .template to_vector<bfloat16>();
             const aie::vector<float, 64> a = aie::mul(aie::transpose(h, 8, 8), wt).template to_vector<float>();  // ([channel][token])
             AIE_LOOP_UNROLL_FULL
@@ -70,7 +70,7 @@ __attribute__((noinline)) void {{ p }}_u0(const bfloat16 *__restrict x, const ui
     {{ act_t }}<{{ TOK // 8 * 1024 }}>(x, y, {{ act_a }});
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int kb = 0; kb < 16; kb++) {
-        const aie::vector<bfloat16, 64> wt = aie::transpose(aie::load_v<8>(w + 8 * kb).template grow_replicate<64>(), 8, 8);
+        const aie::vector<bfloat16, 64> wt = al::rep8(aie::load_v<8>(w + 8 * kb));
         const uint16_t *__restrict dk = d + 8 * kb;
         int dd[8];
         AIE_LOOP_UNROLL_FULL
@@ -104,7 +104,7 @@ __attribute__((noinline)) void {{ p }}_u0(const bfloat16 *__restrict x, const ui
     aie::set_rounding(aie::rounding_mode::conv_even);
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int kb = 0; kb < 16; kb++) {
-        const aie::vector<bfloat16, 64> wt = aie::transpose(aie::load_v<8>(w + 8 * kb).template grow_replicate<64>(), 8, 8);
+        const aie::vector<bfloat16, 64> wt = al::rep8(aie::load_v<8>(w + 8 * kb));
         const uint16_t *__restrict dk = d + 8 * kb;
         int dd[8];
         AIE_LOOP_UNROLL_FULL
@@ -131,7 +131,11 @@ __attribute__((noinline)) void {{ p }}_u0(const al::panel *__restrict x, const u
     const al::BV I = al::eye();
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int kb = 0; kb < 16; kb++) {
-        const aie::vector<bfloat16, 64> wt = aie::transpose(aie::load_v<8>(w + 8 * kb).template grow_replicate<64>(), 8, 8);
+{% if TOK == 16 %}
+        const aie::vector<bfloat16, 64> wt = al::rep8_t(aie::load_v<8>(w + 8 * kb).template grow<32>(), 0);  // (II 33, rep8: 35)
+{% else %}
+        const aie::vector<bfloat16, 64> wt = al::rep8(aie::load_v<8>(w + 8 * kb));
+{% endif %}
         const uint16_t *__restrict dk = d + 8 * kb;
         int dd[8];
         AIE_LOOP_UNROLL_FULL
