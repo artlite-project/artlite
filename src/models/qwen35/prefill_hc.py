@@ -7,7 +7,7 @@ before its MoE block; the head's "h" after the last layer) is five operators (``
 
 - ``HcNormOperator``: the combine of the block before (x_s += w_s o: its output o, Y's or DL's rows, the scatter
   weights w of that block's mixer, HW) and the norms of x by the mixer's gamma, as the down's A panels (XN); the first
-  mixer's from the embeddings (PX: x_s = e); the Engram's layer's from x alone (``prefill.hc.engram``);
+  mixer's from the embeddings (PX: x_s = e); the Engram's layer's from x alone, after the Engram;
 - the down (``prefill.hc.gemm.down``: split K, the columns' partial sums into CD), ``HcLoOperator`` (the partials
   summed: silu(lo) as the up's A panels HL, the scatter weights 2 sigmoid(inject) into HW), the up (the gates into HG),
   ``HcMixOperator`` (the block's input: PXN panels for the GDN or attention block's input projections; PXM [hi | lo]
@@ -16,6 +16,12 @@ before its MoE block; the head's "h" after the last layer) is five operators (``
 
 The gammas of the mixers are static (HGAM, ``_bind``). The decode's state after a chunk is the caches' and GDN states'
 (``QwenPrefill``'s): the residual is a step's own, from its tokens' embeddings.
+
+The Engram (``prefill.hc.engram``) before its layer's attention mixer: the "ekv" GEMM of the chunk's gathered n-gram
+rows (EA panels, ``run``'s ``engram``) into EKV; per sub-chunk and stream pair its sums (into ES), then its combines in
+token order (x in HX in place; the conv's ring from call to call through EWH's slots: the decode's ring before the chunk
+in slot 0, the one after its last valid token back into the decode's, ``_engram_ring``). GQ (gamma_q gamma_k) and the
+slots' W parts are static (``_bind``); the slots' valid tokens per chunk.
 
 QSA (``decode.qsa``): after an attention layer's input projections, ``prefill.qsa.QsaPoolOperator`` over the whole
 chunk puts its blocks' pooled keys into the layer's KEYS (the decode's records, from the chunk's first position's on)
@@ -28,9 +34,11 @@ import numpy as np
 from ml_dtypes import bfloat16
 
 from artlite.decode.hc import hc_name
+from artlite.operators import bfp16
 from artlite.operators.design import COLS
 from artlite.operators.util import arg_bytes
 from artlite.prefill import gemm as PG
+from artlite.prefill.hc import engram as EG
 from artlite.prefill.hc import gemm as HG
 from artlite.prefill.hc.lo import HcLoOperator
 from artlite.prefill.hc.mix import HcMixOperator
@@ -51,8 +59,9 @@ class HcPrefill(QwenPrefill):
     def __init__(self, overlay: QwenOverlay, *, sizes: tuple[int, ...] | None = None):
         cfg, img = overlay.cfg, overlay.image
         assert cfg.hc and cfg.moe, "a Qwen4 overlay"
-        if cfg.engram is not None and cfg.engram.layer in overlay.layers:
-            raise NotImplementedError("the Engram's layer in a prefill")
+        e = cfg.engram
+        self.eng = e.layer if e is not None and e.layer in overlay.layers else None  # (the Engram's layer in the slice)
+        self._en: dict[int, int] = {}  # (the slots' valid tokens as written: ``_engram_in``)
         self.hc, self.rank = cfg.hc, cfg.hc_rank
         self.mixers = [(L, m) for L in overlay.layers for m in ("a", "f")] + [(-1, "h")]
         down = [img.region(L, f"hcd_{m}") for L, m in self.mixers]
@@ -93,6 +102,15 @@ class HcPrefill(QwenPrefill):
             up={(L, m): HG.up(img, img.region(L, f"hcu_{m}"), t, pitch=self.pu, ops=self._gemms)
                 for L, m in self.mixers})
         assert len({self.g_blk[k] for k in self.mixers if k[1] == "a"}) == 1 and cfg.hc_rank == 256
+        if self.eng is not None:  # (the Engram: its GEMM, sums, combine, the attention mixer's norm after it)
+            ekv = PG.plan_phase(img, img.region(self.eng, "ekv"), t, ops=self._gemms)
+            lay = ekv.layout
+            o.hc.ekv = ekv
+            o.hc.es = EG.EngramSumsOperator(T=t, e_pitch=lay.pitch, key_off=lay.off["key"], val_off=lay.off["value"],
+                                            H=H, hc=self.hc)
+            o.hc.ec = EG.EngramCombineOperator(T=t, e_pitch=lay.pitch, val_off=lay.off["value"], H=H, hc=self.hc,
+                                               eps=eps)
+            o.hc.norm = HcNormOperator(T=t, H=H, hc=self.hc, eps=eps, mode="norm")
         return o
 
     def _rows(self) -> None:
@@ -101,6 +119,12 @@ class HcPrefill(QwenPrefill):
         H, hc = self.H, self.hc
         self.rb |= {"HX": 2 * hc * H, "XN": hc * H * 9 // 8, "CD": 2 * COLS * self.pd, "HL": self.rank * 9 // 8,
                     "HW": 2 * 2 * hc, "HG": 2 * COLS * self.pu, "MX": 2 * H, "DL": 2 * H}
+        if self.eng is not None:  # (the Engram's rows' panels, its GEMM's output, its sums: 2 COLS hc fp32 a token)
+            self.ek = self.img.region(self.eng, "ekv").K_in
+            pitch = {o.hc.ekv.layout.pitch for o in self.sz.values()}
+            assert len(pitch) == 1, pitch
+            self.rb |= {"EA": 9 * self.ek // 8, "EKV": 2 * COLS * pitch.pop(), "ES": 2 * 2 * COLS * hc * 4}
+            self.eslots = COLS * hc * EG.SLOT  # (EWH's bytes per call: its slots)
 
     # ------------------------------------------------------------------
     # The runlist
@@ -151,6 +175,8 @@ class HcPrefill(QwenPrefill):
         starts, marks = [], []
         for L in self.layers:
             starts.append(len(rl))
+            if L == self.eng:
+                rl += self._engram_items(T)
             rl += mixer(L, "a")
             kind = self._phases(L)[0]
             p_in = o.plans[(L, kind)]
@@ -178,6 +204,31 @@ class HcPrefill(QwenPrefill):
         self._moe_marks[T] = marks
         return rl
 
+    def _engram_items(self, T: int) -> list[tuple]:
+        """The Engram of a chunk of T (module docstring): its GEMM, per stream pair i its sums and combines (the pair's
+        slices shifted: ``engram.pair_shift``), the attention mixer's norm."""
+        sl, t = self._sl, self._t(T)
+        S, h = T // t, self.sz[t].hc
+        es, ec, nm = h.es, h.ec, h.norm
+        ps = lambda b: EG.pair_shift(b, t, self.H, self.hc)
+
+        def tok(buf: str, j: int, op: object, *, i: int, extra: int = 0) -> str:
+            return sl(buf, j * t * self.rb[buf] + extra, op, i=i)
+
+        def slot(j: int, op: object, i: int, k: int) -> str:
+            return sl("EWH", j * self.eslots + k * ps("EWH"), op, i=i)
+
+        rl = [(g.op, tok("EA", j, g.op, i=0), self._w(g), tok("EKV", j, g.op, i=2)) for g in h.ekv.gemms
+              for j in range(S)]
+        rl += [(es, tok("HX", j, es, i=0, extra=k * ps("HX")), tok("EKV", j, es, i=1, extra=k * ps("EK")),
+                tok("EKV", j, es, i=2), sl("GQ", k * ps("GQ"), es, i=3), tok("ES", j, es, i=4, extra=k * ps("ES")))
+               for j in range(S) for k in range(2)]
+        rl += [(ec, tok("HX", j, ec, i=0, extra=k * ps("HX")), tok("EKV", j, ec, i=1),
+                tok("ES", j, ec, i=2, extra=k * ps("ES")), slot(j, ec, 3, k), tok("HX", j, ec, i=4, extra=k * ps("HX")),
+                slot(j + 1, ec, 5, k)) for j in range(S) for k in range(2)]
+        return rl + [(nm, tok("HX", j, nm, i=0), self._gam((self.eng, "a"), nm, 1), tok("XN", j, nm, i=2))
+                     for j in range(S)]
+
     def _qsa_op(self, T: int) -> QsaPoolOperator:
         """(a chunk of T's: its layers share it)"""
         return next(op for (t, _), op in self._qp.items() if t == T)
@@ -201,7 +252,8 @@ class HcPrefill(QwenPrefill):
     # ------------------------------------------------------------------
 
     def _bind(self) -> None:
-        """(and the mixers' gammas: HGAM, bf16 [stream][H] each, ``G_PAD`` zeros after)"""
+        """(and the mixers' gammas: HGAM, bf16 [stream][H] each, ``G_PAD`` zeros after; the Engram's GQ and slots; QSA's key
+        norms)"""
         super()._bind()
         dev, ov = self.ov.dev, self.ov
         v = dev.view("HGAM")
@@ -210,6 +262,17 @@ class HcPrefill(QwenPrefill):
             w[:self.hc * self.H] = ov._f32(f"{hc_name(L, m)}_norm.weight")
             v[a:a + self.gam_bytes] = w.view(np.uint8)
         dev.flush("HGAM")
+        if self.eng is not None:  # (the Engram's gamma_q gamma_k objects; its slots' W parts: the conv's taps, gamma_c)
+            p = f"blk.{self.eng}.ple_"
+            gq = EG.gq_objects(ov._f32(p + "norm_query.weight") * ov._f32(p + "norm_key.weight"))
+            dev.view("GQ")[:gq.size] = gq
+            dev.flush("GQ")
+            w = EG.slot_weights(ov._f32(p + "conv1d.weight"), ov._f32(p + "norm_conv.weight")).reshape(-1, EG.W_BYTES)
+            v = dev.view("EWH")
+            for j in range(self.own["EWH"] // self.eslots):
+                v[j * self.eslots:(j + 1) * self.eslots].reshape(-1, EG.SLOT)[:, :EG.W_BYTES] = w
+            dev.flush("EWH")
+            self._en.clear()
         if "QKN" in self.own:  # (the indexer's key norms, fp32 [layer][dim])
             v = dev.view("QKN")
             for a, L in enumerate(self.att):
@@ -222,12 +285,54 @@ class HcPrefill(QwenPrefill):
         out = super().params(T, p0, n, cs_row, tree)
         return out | (self._qsa_op(T).params(p0, cs_row) if self.ov.qsa is not None and self.att else {})
 
-    def run(self, x: np.ndarray, p0: int, T: int = 0) -> None:
-        """(and QSA's rings after it: ``_qsa_rings``)"""
-        T = self._size(x.shape[0], p0, T)
+    def run(self, x: np.ndarray, p0: int, T: int = 0, *, engram: np.ndarray | None = None) -> None:
+        """(``engram``: the Engram's gathered rows of the chunk's positions (n, heads x dim), ``artlite.engram.Engram.
+        embed``; QSA's rings after it: ``_qsa_rings``)"""
+        T, n = self._size(x.shape[0], p0, T), x.shape[0]
+        if self.eng is not None:
+            assert engram is not None and len(engram) == n, "the Engram's rows of the chunk's tokens"
+            self._engram_in(np.asarray(engram, np.float32), p0, T)
         super().run(x, p0, T)
+        if self.eng is not None:
+            self._engram_ring(p0, n, T)
         if self.ov.qsa is not None and self.att:
-            self._qsa_rings(p0, x.shape[0], T)
+            self._qsa_rings(p0, n, T)
+
+    def _engram_in(self, rows: np.ndarray, p0: int, T: int) -> None:
+        """A chunk's Engram inputs: the rows as EA's panels (the padding's keep the last chunk's), the valid tokens of
+        each call (sub-chunk; those it wrote before kept), the decode's ring of the positions before p0 in slot 0's H."""
+        dev, t, n, hc = self.ov.dev, self._t(T), len(rows), self.hc
+        bfp16.pack_panels(rows, dev.view("EA"))
+        dev.flush("EA", 0, -(-n // 8) * 8 * self.rb["EA"])
+        v = dev.view("EWH")
+        for j in range(T // t):
+            en = max(0, min(t, n - j * t))
+            if self._en.get(j) != en:
+                self._en[j] = en
+                for k in range(COLS * hc):
+                    o = j * self.eslots + k * EG.SLOT + 4 * EG.EN_AT
+                    v[o:o + 4] = np.array([en], np.int32).view(np.uint8)
+                    dev.flush("EWH", o, 4)
+        h0 = v[:self.eslots].reshape(COLS * hc, EG.SLOT)[:, EG.OBJ:EG.OBJ + 4 * EG.HIST * EG.CH]
+        if p0:
+            q = self.ov.hc
+            dev.fetch("GOBJ", q.ring, COLS * q.rcol)
+            rows0 = EG.ring_rows(dev.view("GOBJ")[q.ring:q.ring + COLS * q.rcol], p0)
+            h0[:] = np.ascontiguousarray(rows0).view(np.uint8).reshape(COLS * hc, -1)
+        else:
+            h0[:] = 0
+        dev.flush("EWH", 0, self.eslots)
+
+    def _engram_ring(self, p0: int, n: int, T: int) -> None:
+        """The conv's ring after a chunk at p0 with n valid tokens (its slot after the last valid token's call) into the
+        decode's (``engram.to_ring``)."""
+        dev, q, hc = self.ov.dev, self.ov.hc, self.hc
+        j = (n - 1) // self._t(T) + 1
+        dev.fetch("EWH", j * self.eslots, self.eslots)
+        h = dev.view("EWH")[j * self.eslots:(j + 1) * self.eslots].reshape(COLS, hc, EG.SLOT)
+        rows = np.ascontiguousarray(h[..., EG.OBJ:EG.OBJ + 4 * EG.HIST * EG.CH]).view(np.float32)
+        EG.to_ring(dev.view("GOBJ")[q.ring:q.ring + COLS * q.rcol], rows.reshape(COLS, hc, EG.HIST, EG.CH), p0 + n)
+        dev.flush("GOBJ", q.ring, COLS * q.rcol)
 
     def _qsa_rings(self, p0: int, n: int, T: int) -> None:
         """The raw keys (QR) of a chunk of T at p0 with n valid tokens, from the last complete block's first position

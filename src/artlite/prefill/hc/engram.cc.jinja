@@ -1,0 +1,140 @@
+// EngramCombineOperator: a column's channels of a stream through the Engram, its tokens in order (module docstring of
+// prefill/hc/engram.py)
+{% set sig = km.sigmoid(16) %}
+{{ sig.src }}
+{% set silu = km.act(km.SILU, table_arg=True, f32=True) %}
+{{ silu.src }}
+
+namespace {
+// 8 tokens' gates from the 8 columns' sums (es: [column][dot 8 | kk 8 | xx 8 | vv 8] fp32): sc[32 + u] = g,
+// sc[48 + u] = g / rms(g value) (sc[0 .. 31]: the sums)
+[[gnu::noinline]] void {{ p }}_gate(const float *__restrict es, float *__restrict sc)
+{
+    aie::accum<accfloat, 32> acc(aie::load_v<32>(es));
+{% for c in range(1, 8) %}
+    acc = aie::add(acc, aie::load_v<32>(es + {{ 32 * c }}));
+{% endfor %}
+    aie::store_v(sc, acc.template to_vector<float>());
+    const aie::vector<float, 16> dot = aie::load_v<16>(sc), kk = aie::load_unaligned_v<16>(sc + 8, 8);
+    const aie::vector<float, 16> xx = aie::load_v<16>(sc + 16), vv = aie::load_unaligned_v<16>(sc + 24, 8);
+    const aie::vector<float, 16> rk = al::inv_rms<{{ H }}, 8>(kk, {{ eps }}f), rx = al::inv_rms<{{ H }}, 8>(xx, {{ eps }}f);
+    const aie::vector<float, 16> s = al::mulff<16>(al::mulff<16>(al::mulff<16>(dot, rk), rx),
+                                                   aie::broadcast<float, 16>({{ (1.0 / H) ** 0.5 }}f));
+    const aie::vector<float, 16> a = aie::max(aie::abs(s), aie::broadcast<float, 16>(1e-6f));
+    const aie::vector<float, 16> sq = al::mulff<16>(a, al::inv_rms<1, 8>(a, 0.0f));  // (sqrt |s|)
+    const aie::vector<float, 16> g = {{ sig }}(aie::select(sq, aie::neg(sq), aie::lt(s, aie::zeros<float, 16>())));
+    const aie::vector<float, 16> ng = al::mulff<16>(g, al::inv_rms<{{ H }}, 8>(al::mulff<16>(al::mulff<16>(g, g), vv),
+                                                                              {{ eps }}f));
+    aie::store_v(sc + 32, g);
+    aie::store_v(sc + 48, ng);
+}
+
+// a token's row: gated = v g, normed = v ng gamma_c (-> nrm), conv = w0 r9 + w1 r6 + w2 r3 + w3 normed (-> y), x + gated
+// (-> z); fp32 (mulff); w: [tap {{ TAPS }}][{{ C }}] then gamma_c [{{ C }}]
+[[gnu::noinline]] void {{ p }}_row(const bfloat16 *__restrict x, const bfloat16 *__restrict v,
+                                   const float *__restrict r9, const float *__restrict r6, const float *__restrict r3,
+                                   const float *__restrict w, float g, float ng, float *__restrict y,
+                                   float *__restrict z, float *__restrict nrm)
+{
+    const aie::vector<float, 32> gv = aie::broadcast<float, 32>(g), ngv = aie::broadcast<float, 32>(ng);
+    AIE_LOOP_MIN_ITERATION_COUNT({{ C // 32 }})
+    for (int d = 0; d < {{ C }}; d += 32) {
+        const aie::vector<float, 32> vf = aie::accum<accfloat, 32>(aie::load_v<32>(v + d)).template to_vector<float>();
+        const aie::vector<float, 32> nm = al::mulff<32>(al::mulff<32>(vf, ngv), aie::load_v<32>(w + {{ TAPS * C }} + d));
+        aie::accum<accfloat, 32> cv(al::mulff<32>(aie::load_v<32>(w + d), aie::load_v<32>(r9 + d)));
+        cv = aie::add(cv, al::mulff<32>(aie::load_v<32>(w + {{ C }} + d), aie::load_v<32>(r6 + d)));
+        cv = aie::add(cv, al::mulff<32>(aie::load_v<32>(w + {{ 2 * C }} + d), aie::load_v<32>(r3 + d)));
+        cv = aie::add(cv, al::mulff<32>(aie::load_v<32>(w + {{ 3 * C }} + d), nm));
+        aie::store_v(y + d, cv.template to_vector<float>());
+        aie::store_v(nrm + d, nm);
+        aie::store_v(z + d, aie::add(aie::accum<accfloat, 32>(aie::load_v<32>(x + d)), al::mulff<32>(vf, gv))
+                                .template to_vector<float>());
+    }
+}
+
+// x' = bf16(z + silu(bf16(y))) -> o (tb, ts: bf16 scratch; ta, tc: the SiLU table's copies)
+[[gnu::noinline]] void {{ p }}_out(float *__restrict y, const float *__restrict z, bfloat16 *__restrict tb,
+                                   bfloat16 *__restrict ts, const uint32_t *__restrict ta,
+                                   const uint32_t *__restrict tc, bfloat16 *__restrict o)
+{
+    for (int d = 0; d < {{ C }}; d += 32)
+        aie::store_v(tb + d, aie::accum<accfloat, 32>(aie::load_v<32>(y + d)).template to_vector<bfloat16>());
+    {{ silu }}<{{ C }}>(tb, ts, y, ta, tc);
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    for (int d = 0; d < {{ C }}; d += 32)
+        aie::store_v(o + d, aie::add(aie::accum<accfloat, 32>(aie::load_v<32>(z + d)), aie::load_v<32>(y + d))
+                                .template to_vector<bfloat16>());
+}
+
+// (a ring row)
+[[gnu::noinline]] void {{ p }}_copy(const float *__restrict s, float *__restrict d)
+{
+    for (int i = 0; i < {{ C }}; i += 32)
+        aie::store_v(d + i, aie::load_v<32>(s + i));
+}
+}  // namespace
+
+extern "C" {
+
+// the slot's first object: W ([tap][{{ C }}], gamma_c: fp32) -> w; its valid tokens (int32 {{ EN_AT }}) -> st: [0] the
+// call's next token, [1] its last valid one (< 0: none), [2] the ring's slot of the next token, [3] the newest row's
+// slot
+void {{ p }}_w(const bfloat16 *__restrict in, float *__restrict w, int32_t *__restrict st)
+{
+    const float *__restrict s = reinterpret_cast<const float *>(in);
+    for (int i = 0; i < {{ (TAPS + 1) * C }}; i += 32)
+        aie::store_v(w + i, aie::load_v<32>(s + i));
+    const int32_t n = reinterpret_cast<const int32_t *>(in)[{{ EN_AT }}];
+    st[0] = 0;
+    st[1] = (n < {{ T }} ? n : {{ T }}) - 1;
+    st[2] = 0;
+    st[3] = {{ HIST - 1 }};
+}
+
+// the slot's second object: the ring (rows [{{ HIST }}][{{ C }}] fp32, the positions before the call's, oldest first:
+// row i at slot i)
+void {{ p }}_h(const bfloat16 *__restrict in, float *__restrict ring)
+{
+    const float *__restrict s = reinterpret_cast<const float *>(in);
+    for (int i = 0; i < {{ HIST * C }}; i += 32)
+        aie::store_v(ring + i, aie::load_v<32>(s + i));
+}
+
+// 8 tokens: a [x [8][{{ C }}] | value [8][{{ C }}] bf16 | sums [column 8][32] fp32] -> o (x' [8][{{ C }}] bf16); the
+// ring of each valid token's normed row (slot i % 9 of call token i: its rows 9, 6, 3 positions back at slots i, i + 3,
+// i + 6 mod 9)
+void {{ p }}_grp(const bfloat16 *__restrict a, bfloat16 *__restrict o, const float *__restrict w, float *__restrict ring,
+                 float *__restrict nrm, float *__restrict sc, int32_t *__restrict st, float *__restrict y,
+                 float *__restrict z, bfloat16 *__restrict tb, bfloat16 *__restrict ts, const uint32_t *__restrict ta,
+                 const uint32_t *__restrict tc)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    {{ p }}_gate(reinterpret_cast<const float *>(a + {{ 16 * C }}), sc);
+    AIE_LOOP_NO_UNROLL
+    for (int u = 0; u < 8; u++) {
+        const int i = st[0], slot = st[2];
+        const int s3 = slot >= 6 ? slot - 6 : slot + 3, s6 = slot >= 3 ? slot - 3 : slot + 6;
+        {{ p }}_row(a + {{ C }} * u, a + {{ 8 * C }} + {{ C }} * u, ring + {{ C }} * slot, ring + {{ C }} * s3,
+                    ring + {{ C }} * s6, w, sc[32 + u], sc[48 + u], y, z, nrm);
+        {{ p }}_out(y, z, tb, ts, ta, tc, o + {{ C }} * u);
+        if (i <= st[1]) {
+            {{ p }}_copy(nrm, ring + {{ C }} * slot);
+            st[3] = slot;
+        }
+        st[0] = i + 1;
+        st[2] = slot == {{ HIST - 1 }} ? 0 : slot + 1;
+    }
+}
+
+// the ring after the call's last valid token, positions oldest first: rows 4 k .. 4 k + 3 -> o (fp32)
+void {{ p }}_end(const float *__restrict ring, const int32_t *__restrict st, bfloat16 *__restrict o, int32_t k)
+{
+    float *__restrict d = reinterpret_cast<float *>(o);
+    for (int r = 4 * k; r < 4 * k + 4 && r < {{ HIST }}; r++) {
+        const int s = st[3] + 1 + r;
+        {{ p }}_copy(ring + {{ C }} * (s >= {{ 2 * HIST }} ? s - {{ 2 * HIST }} : s >= {{ HIST }} ? s - {{ HIST }} : s),
+                     d + {{ C }} * (r - 4 * k));
+    }
+}
+
+}  // extern "C"

@@ -1,0 +1,48 @@
+// EngramSumsOperator: a column's partial sums of a stream's Engram gate (module docstring of prefill/hc/engram.py)
+
+namespace {
+// a token's {{ C }} channels: dot (x gamma . key, x gamma as fp32 hi + lo), |key|^2, |x|^2, |value|^2 -> o[0], o[8],
+// o[16], o[24]
+[[gnu::noinline]] void {{ p }}_tok(const bfloat16 *__restrict x, const bfloat16 *__restrict k,
+                                   const bfloat16 *__restrict v, const float *__restrict g, float *__restrict o)
+{
+    aie::accum<accfloat, 32> dot = aie::zeros<accfloat, 32>(), kk = dot, xx = dot, vv = dot;
+    AIE_LOOP_MIN_ITERATION_COUNT({{ C // 32 }})
+    for (int d = 0; d < {{ C }}; d += 32) {
+        const aie::vector<bfloat16, 32> xb = aie::load_v<32>(x + d), kb = aie::load_v<32>(k + d);
+        const aie::vector<bfloat16, 32> vb = aie::load_v<32>(v + d);
+        aie::vector<bfloat16, 32> hi, lo;
+        al::split2<32>(al::mulff<32>(aie::accum<accfloat, 32>(xb).template to_vector<float>(), aie::load_v<32>(g + d)),
+                       hi, lo);
+        dot = aie::mac(aie::mac(dot, hi, kb), lo, kb);
+        kk = aie::mac(kk, kb, kb);
+        xx = aie::mac(xx, xb, xb);
+        vv = aie::mac(vv, vb, vb);
+    }
+    o[0] = aie::reduce_add(dot.template to_vector<float>());
+    o[8] = aie::reduce_add(kk.template to_vector<float>());
+    o[16] = aie::reduce_add(xx.template to_vector<float>());
+    o[24] = aie::reduce_add(vv.template to_vector<float>());
+}
+}  // namespace
+
+extern "C" {
+
+// the core's gamma object: gamma_q gamma_k of its {{ C }} channels (fp32, then padding) -> g
+void {{ p }}_gam(const bfloat16 *__restrict in, float *__restrict g)
+{
+    const float *__restrict s = reinterpret_cast<const float *>(in);
+    for (int d = 0; d < {{ C }}; d += 32)
+        aie::store_v(g + d, aie::load_v<32>(s + d));
+}
+
+// a: [x | key | value] of 8 tokens ([token][{{ C }}] bf16 each) -> out [dot 8 | kk 8 | xx 8 | vv 8] fp32
+void {{ p }}_sums(const bfloat16 *__restrict a, const float *__restrict g, float *__restrict out)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    AIE_LOOP_NO_UNROLL
+    for (int t = 0; t < 8; t++)
+        {{ p }}_tok(a + {{ C }} * t, a + {{ 8 * C }} + {{ C }} * t, a + {{ 16 * C }} + {{ C }} * t, g, out + t);
+}
+
+}  // extern "C"
