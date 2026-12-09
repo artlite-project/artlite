@@ -42,6 +42,11 @@ def sigmoid64(x: np.ndarray) -> np.ndarray:
     return 1.0 / (1.0 + np.exp(np.minimum(-np.asarray(x, np.float64), 700.0)))
 
 
+def sigmoid255_64(x: np.ndarray) -> np.ndarray:
+    """255 sigmoid(x): bytes of a sigmoid rounded once (its bf16 is the integer from 128 on)."""
+    return 255.0 * sigmoid64(x)
+
+
 def gelu64(x: np.ndarray) -> np.ndarray:
     """gelu in its tanh form (gelu_pytorch_tanh, ggml_gelu) as x sigmoid(z), z = 2 sqrt(2 / pi) (x + 0.044715 x^3)."""
     x = np.asarray(x, np.float64)
@@ -185,4 +190,5 @@ SILU = ActTable("silu", silu64, 0.25, 32.0, 24.0)
 GELU = ActTable("gelu", gelu64, 0.125, 16.0, 8.0)
 GELU_ERF = ActTable("gelu_erf", gelu_erf64, 0.125, 16.0, 8.0)
 SIGMOID = ActTable("sigmoid", sigmoid64, 0.25, 48.0, 16.0, full=True)
-TABLES = {t.name: t for t in (SILU, GELU, GELU_ERF, SIGMOID)}
+SIGMOID255 = ActTable("sigmoid255", sigmoid255_64, 0.25, 48.0, 16.0, full=True)
+TABLES = {t.name: t for t in (SILU, GELU, GELU_ERF, SIGMOID, SIGMOID255)}

@@ -119,7 +119,9 @@ class GemmQdOperator(GemmQOperator):
                         else 0, m * nm * 2),
                 "sx": (1 if g.silu else 0, m * nm // lp.sxp),
                 **{k: (1, kmath.TABLES[g.act].table_words().nbytes) if g.silu and g.act not in ("silu", "situ")
-                   else (0, kmath.TABLES["silu"].table_words().nbytes) for k in ("lut", "lutb")}}  # (a GELU form's table)
+                   else (1, kmath.SIGMOID255.table_words().nbytes) if g.c_u8
+                   else (0, kmath.TABLES["silu"].table_words().nbytes) for k in ("lut", "lutb")}}  # (a GELU form's
+        # table; ``c_u8``: the sigmoid's)
 
     def _plan_l1(self, g: Geometry) -> L1Plan:
         """The L1 choices of the geometry (g.m chosen): the dequantizing core's weight objects (``_dq_pick``), the C
@@ -337,7 +339,7 @@ class GemmQdOperator(GemmQOperator):
                                   n_out=self.n_out, n_c=self.n_c, R=self.R, tiles=self.tiles,
                                   TR=self.TR, pingpong=self.pingpong, planar=self.planar, hu=self.hdr_units,
                                   hp0=self.hdr_plane0, hs=self.hdr_slot_words, sxp=self.sxp, tq=self.tq, pair=False,
-                                  us=self.us, c_pairs=False, macf="", slots=self.slots, dual=False,
+                                  us=self.us, c_pairs=False, macf="", slots=self.slots, dual=False, c_u8=self.c_u8,
                                   pack_plan=pack_plan(self.nm, self.n_out, self.n_c, self.tiles, self.R, self.slots)
                                   if self.c_pack and self.slots > 1 else None,
                                   **self._pace_vars(), **slot(self.fmt).qd_template_vars(self))
@@ -379,6 +381,8 @@ class GemmQdOperator(GemmQOperator):
         k_pack = (Kernel(f"{p}_pack{self.slots}", "kernel.o", [acc_ty] * self.slots + [C_l1_ty]) if self.slots > 1 else
                   Kernel(f"{p}_pack", "kernel.o", [acc_ty, C_l1_ty, *([np.int32] if self.carry else [])])) \
             if self.c_pack else None
+        sig_ty = np.ndarray[(kmath.SIGMOID255.table_words().size,), np.dtype[np.uint32]]
+        k_sig8 = Kernel(f"{p}_sig8", "kernel.o", [C_l1_ty, sig_ty, sig_ty]) if self.c_u8 else None
 
         # B: shim -> memtile -> the column's dequantizing core (k-tile objects in dequant order)
         b_l3, b_l1 = DP.b_chain(df, B_l2_ty, B_l1_ty, self.b_depth)
@@ -490,6 +494,8 @@ class GemmQdOperator(GemmQOperator):
                                 dfi.release(1)
                         if c_pack:
                             extra[0](*extra[1:1 + self.slots], c)
+                        if self.c_u8:
+                            extra[-3](c, extra[-2], extra[-1])
                         cf.release(1)
                 return
             if halves > 1:  # one A k-tile for both halves' D objects, a C tile each; their outputs as two C objects
@@ -589,6 +595,9 @@ class GemmQdOperator(GemmQOperator):
                 if gelu:
                     extra += [Buffer(lut_ty, name=f"gq_{key}_{c}_{row}", initial_value=kmath.TABLES[self.act].table_words())
                               for key in ("lut", "lutb")]
+                if self.c_u8:  # (the sigmoid's table copies)
+                    extra += [k_sig8, *(Buffer(sig_ty, name=f"gq_{key}_{c}_{row}", initial_value=kmath.SIGMOID255.table_words())
+                                        for key in ("lut", "lutb"))]
                 workers.append(Worker(mac_fn, [pcs.get((c, 3 + row)), prm, d_f[c].cons(), a_l1[row][c].cons(),
                                                c_l1[row][c].prod(), k_zero,
                                                k_mm, *extra],

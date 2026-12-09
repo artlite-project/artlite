@@ -7,7 +7,8 @@
   consumer sums the 8 columns' parts.
 - ``up``: the gates of the streams: GemmQd on the row-group tiles (K = the rank, a block per stream of the column's
   channels, ``moe.gemm.row_group_gemm``), column c's at c ``pitch``: [stream][the block's rows] (each block's valid
-  rows first, then its tile padding).
+  rows first, then its tile padding), as their sigmoids' bytes round(255 sigmoid(g)) (``GemmQOperator``'s ``c_u8``:
+  half the gates' bf16 bytes through DDR, written and read by ``HcMixOperator``, which then computes no sigmoid).
 """
 
 from ...decode.image import Region, TileImage
@@ -44,8 +45,8 @@ def up_pitch(region: Region) -> int:
 
 
 def up(image: TileImage, region: Region, T: int, *, pitch: int, ops: dict | None = None) -> PG.Gemm:
-    """The up GEMM of T tokens (module docstring), C rows of COLS ``pitch`` (>= ``up_pitch``): a pass's G slots in one
-    C object (``slots``: a token's pass outputs drain as one run), ``UP_M`` tokens per MAC row."""
+    """The up GEMM of T tokens (module docstring), C rows of COLS ``pitch`` bytes (>= ``up_pitch``): a pass's G slots in
+    one C object (``slots``: a token's pass outputs drain as one run), ``UP_M`` tokens per MAC row."""
     rows = min(3, -(-T // UP_M))
     return row_group_gemm(region, T, pitch=pitch, ops=ops, mac_rows=rows, m=UP_M, tiles=UP_TILES,
-                          slots=row_group_block(region)[0].G)
+                          slots=row_group_block(region)[0].G, c_u8=True)

@@ -154,6 +154,7 @@ class GemmQOperator(ArtcOperator):
         qt: tuple[tuple[int, int, int], ...] = (),
         situ_lb: float = 25.0,
         a_split: int = 0,
+        c_u8: bool = False,
     ):
         """``tiles``: decode tiles per pass (default 64 rows' worth; planar tiles: any count, MMUL-padded
         to a multiple of 16 rows; with ``silu`` whole SiLU groups, ``formats.gu_tiles``, or half groups of
@@ -198,6 +199,9 @@ class GemmQOperator(ArtcOperator):
         = situ(gate, up), ``kmath.situ``): its linear beta ``situ_lb``. ``a_split`` (GemmQd): column c's A is the K
         columns from ``a_cols``' k0 + c a_split (a projection split over K per column: each column's tiles hold its own
         K slice of every row, Qwen4's HC down; C: the columns' partial sums), its strips in the column's memtile.
+        ``c_u8`` (GemmQd, packed row groups): C = round(255 sigmoid(c)) as bytes (Qwen4's HC gates), a token's row N
+        bytes (``out_cols`` count them; the C argument in bf16 units: two per pair of values): the MAC cores turn a
+        packed C object into its sigmoids' bytes in place, in its first half, which the memtile drains.
 
         Experiment switches (timing only, wrong results): ``ablate`` "dq" / "mm" compile the
         kernel bodies out ("hdr": GemmQd's Q4_K header expansion; "act": the gate/up epilogue), "ev_dq" / "ev_mm" /
@@ -209,7 +213,7 @@ class GemmQOperator(ArtcOperator):
             kc_group=kc_group, rt_stride=rt_stride, tiles=tiles, c_pack=c_pack, region_rt=region_rt, m=m,
             blocks=blocks, a_cols=a_cols, k_rep=k_rep, c_pairs=c_pairs, groups=groups, slots=slots,
             mc_param=mc_param, mc_unit=mc_unit, lines=lines, pace=pace, pass_step=pass_step, ptail=ptail, ptail_part=ptail_part,
-            c_panels=c_panels, run=run, dual=dual, qt=qt, a_split=a_split)
+            c_panels=c_panels, run=run, dual=dual, qt=qt, a_split=a_split, c_u8=c_u8)
         self.situ_lb = situ_lb
         self.geo, self.plan = self._size(*Geometry.variants(spec, dq_core=self.DQ_CORE), m=m)
         self.flow = Dataflow.make(self.geo)
@@ -412,7 +416,7 @@ class GemmQOperator(ArtcOperator):
                                   c_pack=False, carry=None, win=0, c_parts=self.c_parts, pingpong=False, planar=False,
                                   sxp=1, csplit=0, tq=self.tq, pair=self.pair,
                                   c_pairs=self.c_pairs, macf=f"{MACF}<{self.m}, {self.n}>", slots=1, dual=bool(self.dual),
-                                  **self._pace_vars())
+                                  c_u8=False, **self._pace_vars())
 
     def _sequence(self, a_prods: list, b_prods: list, c_conses: list, ROWS: int) -> object:
         """The runtime sequence (A, W, C): weight fills (``b_taps``), A strips (``a_tap``) of the

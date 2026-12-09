@@ -132,13 +132,14 @@ def row_group_tiles(region: object) -> int:
 
 
 def row_group_gemm(region: object, T: int, *, pitch: int, row: int = 0, ops: dict | None = None, mac_rows: int = 0,
-                   m: int = 0, whole: bool = False, tiles: int = 0, slots: int = 0) -> PG.Gemm:
+                   m: int = 0, whole: bool = False, tiles: int = 0, slots: int = 0, c_u8: bool = False) -> PG.Gemm:
     """A dense GEMM of T tokens on a region of row-group tiles (the shared down; a PARO Gemma's proj; Qwen4's HC up:
     consecutive blocks, ``row_group_block``): GemmQd, ``groups`` G, passes of ``tiles`` tiles (default
     ``row_group_tiles``), column c's outputs from c pitch on (its tiles' rows in order), in rows of ``row`` bf16
     (default COLS pitch: the columns past them left alone), from packed C objects of two slots where they fit; mac_rows
     / m: the MAC rows and tokens per MAC row (default: 2 x 64 from T 128 on, else 1 x T); ``whole``: as ``router``'s;
-    ``slots``: a C object's (``GemmQOperator``'s ``groups``; default 2)."""
+    ``slots``: a C object's (``GemmQOperator``'s ``groups``; default 2); ``c_u8``: C as sigmoid bytes (``GemmQOperator``'s,
+    packed C objects only)."""
     b, nt = row_group_block(region)
     G, R = b.G, b.R
     tiles = tiles or row_group_tiles(region)
@@ -156,6 +157,8 @@ def row_group_gemm(region: object, T: int, *, pitch: int, row: int = 0, ops: dic
         kw.update(mc_param=CHUNK_PARAM, mc_unit=CHUNK_UNIT)
     if slots:
         kw["slots"] = slots
+    if c_u8:
+        kw["c_u8"] = True
     if planar(b.fmt, R, region.kc):
         kw["tiles"] = tiles
     elif tiles != ROW_GROUP_TILES:  # (tile-major passes of other than 64 rows: a column's tiles in one pass)
@@ -174,6 +177,7 @@ def row_group_gemm(region: object, T: int, *, pitch: int, row: int = 0, ops: dic
         try:
             op = PG.gemm_qd_op({**kw, "c_pack": True}, mac_rows=mac_rows, m=m, ops=ops)
         except L1Error:
+            assert not c_u8, "c_u8: packed C objects"
             one = {"c_pack": True, "slots": 1} if planar(b.fmt, R, region.kc) else {}
             op = PG.gemm_qd_op({**kw, **one}, mac_rows=mac_rows, m=m, ops=ops)
     return PG.Gemm(op, region.offset - op.hdr_skip)

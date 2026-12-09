@@ -183,6 +183,13 @@ range reduction as SiLU with `x + 48` in a binade of ULP 1/4 (129 segments) and 
 within 0.54 bf16 ULP with 99.9% correctly rounded (`test_sigmoid_lut`); runs in 1718 cycles instead of 10273 cycles per
 8 tokens of 256 gates (fp32 `exp2` + reciprocal).
 
+Sigmoids as bytes `round(255 s)` (Qwen4's HC gates, GemmQd `c_u8`): `km.SIGMOID255`, a table fitted to `255 sigmoid`,
+whose bf16 is the byte itself from 128 on (one rounding; below, a grid of 1/2 or finer rounded half to even). Bytes of
+the bf16 sigmoid round twice (its grid on [0.5, 1) is 1/256, the bytes' 1/255): -0.08 byte of bias, every mismatch
+low. Convert with `bfloat16_to_int(v, 8)` (256 y, exact) and an acc32 SRS by 8 to `uint8`, saturating: II 5 per 64;
+`aie::to_fixed<int16>` of bf16 is aie_api's magic-number emulation, II 23. The table pass stays the cost (~0.4 cycles
+a value); `vtanh` (`(1 + tanh(x / 2)) / 2`) runs at II 10 per 32 but is 1.7 bf16 ULP of tanh, up to 0.85 byte.
+
 ### SiLU (GemmQ's gate/up epilogue: `vtanh` + small-|x| fit, `km.silu_tanh`)
 
 - `vtanh` form (`al::tanh_acc` / `al::exp2_acc`): `u (1 + tanh(u))`, where `u = x / 2`. Below `x = -3`, switch to

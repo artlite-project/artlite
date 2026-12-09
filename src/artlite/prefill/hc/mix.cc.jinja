@@ -1,29 +1,30 @@
 // HcMixOperator: a mixer's block input from the normed streams and the gates (module docstring of prefill/hc/mix.py)
-{% set sig = km.act(km.SIGMOID, table_arg=True) %}
-{{ sig.src }}
-
 namespace {
-// stream s's term of a group's mix: acc[64 kb + 8 t + e] (+)= xn_s sg / {{ hc }} (xn: xn_s's {{ R // 8 }} panels; sg:
-// sigmoid(g_s), [token 8][{{ GB }}] bf16, its first {{ R }} valid; acc: per 8-channel block kb a panel's 64 values,
+// stream s's term of a group's mix: acc[64 kb + 8 t + e] (+)= xn_s b / (255 {{ hc }}) (xn: xn_s's {{ R // 8 }} panels; sg:
+// the bytes b = round(255 sigmoid(g_s)) [8-channel block][token 8][8], of {{ GB // 8 }} blocks, the first {{ R // 8 }}
+// valid; b / (255 {{ hc }}) as b times its bf16 hi and lo, rounded once; acc: per 8-channel block kb a panel's 64 values,
 // [token][channel])
 template <bool FIRST>
-[[clang::always_inline]] inline void {{ p }}_term(const al::panel *__restrict xn, const bfloat16 *__restrict sg,
+[[clang::always_inline]] inline void {{ p }}_term(const al::panel *__restrict xn, const uint8 *__restrict sg,
                                                  float *__restrict acc)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const al::BV I = al::eye();
     al::BIn<aie_dm_resource::a> xi(xn);
-    const bfloat16 __aie_dm_resource_b *__restrict pg = al::bank<aie_dm_resource::b>(sg);
+    const uint8 __aie_dm_resource_b *__restrict pg = al::bank<aie_dm_resource::b>(sg);
     float *__restrict pa = acc;
-    const aie::vector<bfloat16, 64> q = aie::broadcast<bfloat16, 64>({{ 1.0 / hc }}f);
+    const aie::vector<bfloat16, 64> qh = aie::broadcast<bfloat16, 64>({{ qh }}f);
+    const aie::vector<bfloat16, 64> ql = aie::broadcast<bfloat16, 64>({{ ql }}f);
     AIE_LOOP_NO_UNROLL
     for (int kb = 0; kb < {{ R // 8 }}; kb++) {
         al::MM8 t;
         t.mul(xi.pop(), aie::op_transpose(I));  // (the panel's values, exact in bf16)
         const aie::vector<bfloat16, 64> x = t.to_accum().template to_vector<bfloat16>();
-        const aie::vector<bfloat16, 64> g = al::load_rows<8, 8>(pg, {{ GB }});
-        pg += 8;
-        const aie::vector<bfloat16, 64> s = aie::mul(g, q).template to_vector<bfloat16>();
+        const aie::vector<uint16, 64> b = aie::unpack(aie::load_v<64>(pg));
+        pg += 64;
+        const aie::vector<bfloat16, 64> g = aie::concat(aie::to_float<bfloat16>(b.template extract<32>(0)),
+                                                        aie::to_float<bfloat16>(b.template extract<32>(1)));
+        const aie::vector<bfloat16, 64> s = aie::mac(aie::mul(g, qh), g, ql).template to_vector<bfloat16>();
         if constexpr (FIRST)
             aie::store_v(pa, aie::mul(x, s).template to_vector<float>());
         else
@@ -35,20 +36,16 @@ template <bool FIRST>
 
 extern "C" {
 
-// stream 0's term (acc =) of the gates g (sg: their sigmoids, scratch; ta, tb: the sigmoid table's copies)
-void {{ p }}_s0(const al::panel *__restrict xn, const bfloat16 *__restrict g, float *__restrict acc,
-                bfloat16 *__restrict sg, const uint32_t *__restrict ta, const uint32_t *__restrict tb)
+// stream 0's term (acc =) of the gates' bytes g
+void {{ p }}_s0(const al::panel *__restrict xn, const uint8 *__restrict g, float *__restrict acc)
 {
-    {{ sig }}<{{ 8 * GB }}>(g, sg, ta, tb);
-    {{ p }}_term<true>(xn, sg, acc);
+    {{ p }}_term<true>(xn, g, acc);
 }
 
 // a later stream's (acc +=)
-void {{ p }}_s(const al::panel *__restrict xn, const bfloat16 *__restrict g, float *__restrict acc,
-               bfloat16 *__restrict sg, const uint32_t *__restrict ta, const uint32_t *__restrict tb)
+void {{ p }}_s(const al::panel *__restrict xn, const uint8 *__restrict g, float *__restrict acc)
 {
-    {{ sig }}<{{ 8 * GB }}>(g, sg, ta, tb);
-    {{ p }}_term<false>(xn, sg, acc);
+    {{ p }}_term<false>(xn, g, acc);
 }
 
 // the group's block input from acc -> out: {{ "[hi panels | lo panels]" if panels == 2 else "panels" if panels else "" }}{{ " | " if panels and rows }}{{ "rows [token 8][" ~ R ~ "] bf16" if rows }}

@@ -12,13 +12,13 @@ positions (``test_prefill_qsa``: window 0's selection, a chunk up to its end, wi
 - the attention layer's QSA keys of every block after the decode steps (the prefill's records, the blocks the steps
   pooled from the rings the prefill left) within ``KEY_TOL`` of the decode path's (QSA's: ``QSA_KEY_TOL``).
 
-The bounds sit above the measured errors (head rms 4.0-4.2%, max 19%; a chunk's last logits 2.2-7.7%, as its token's
-head input; decode after 1.0-2.1%; keys max 3.5%, the rings' blocks 1.4-1.7%; QSA's 4296 tokens: head rms 4.0%, its
-chunks' means 3.2-3.5% as the first's 3.6%, last logits 2.6-5.0%, decode after 1.4%, keys mean 2.0% and max 6.0%, at
-the tail of the head inputs' tokens), which move with the slice's routing: the prefill's GEMMs read bfp16 panels (~1.4%
-rms a projection: a block input 1.2% after layer 0, the MoE input 2.1%) and the decode's hi + lo inputs, and the MoE
-layers flip near-tied experts (the largest token errors, as ``test_prefill``'s 35B-A3B: up to 14% at such tokens); the
-model's KL decides."""
+The bounds sit above the measured errors (head rms 4.0-4.5%, max 29%; a chunk's last logits 2.2-7.7%, as its token's
+head input; decode after 1.0-2.1%; keys max 4.6%, the rings' blocks 1.3-1.7%; QSA's 4296 tokens: head rms 4.0%, its
+chunks' means 3.2-3.6% as the first's 3.6%, last logits 2.2-5.0%, decode after 1.4%, keys mean 2.0% and max 7.3%, at the
+tail of the head inputs' tokens), which move with the slice's routing: the prefill's GEMMs read bfp16 panels (~1.4% rms
+a projection: a block input 1.2% after layer 0, the MoE input 2.1%) and the decode's hi + lo inputs, the HC gates are
+bytes (rms 0.0013 of a sigmoid, below their GEMM's ~0.003), and the MoE layers flip near-tied experts (the largest token
+errors, as ``test_prefill``'s 35B-A3B: up to 14% at such tokens); the model's KL decides."""
 
 import itertools
 
@@ -38,7 +38,7 @@ MODEL = qwen4_gguf()
 LAYERS = [0, 1, 2, 3]  # (GDN layers, the Engram's (1) among them, an attention layer)
 N2, K = 45, 8  # (a chunk of N2 in 64 after the first chunk, then K decode steps)
 N3 = 200  # (QSA: the tokens of window 1's chunk)
-HEAD_TOL, LOGIT_TOL, CONT_TOL, KEY_TOL = 0.075, 0.09, 0.025, 0.042
+HEAD_TOL, LOGIT_TOL, CONT_TOL, KEY_TOL = 0.075, 0.09, 0.025, 0.05
 QSA_KEY_TOL = 0.025, 0.075  # (QSA's: the keys' mean and max over its 1074 blocks)
 
 

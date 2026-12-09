@@ -2,7 +2,8 @@
 (hyper-connections, ``artlite.decode.hc``) around the same GDN, attention and MoE blocks.
 
 The residual lives in HX (bf16, [token group of 8][stream][token][H], ``prefill.hc.norm``). Per sub-chunk, layer-major
-as ``QwenPrefill``'s (the row operators and the up in items of ``HC_ROWS`` tokens where a chunk holds them), a mixer m
+as ``QwenPrefill``'s (the row operators in items of ``HC_ROWS`` tokens where a chunk holds them, the up once over the
+chunk: its weights stream once per token chunk of its MAC rows, whatever the item), a mixer m
 of a layer (its attention mixer "a" before its GDN or attention block, its FFN mixer "f" before its MoE block; the
 head's "h" after the last layer) is five operators (``prefill.hc``):
 
@@ -61,10 +62,10 @@ from .prefill import SMALL_S, SUB, QwenPrefill
 # a mixer's five operators per sub-chunk of 256 tokens (measured, Strix Halo: HcNorm 189, down 139, HcLo 42, up 156,
 # HcMix 145 us), and its ConfigureOps
 HC_MIXER_S, HC_CONFIGS = 0.671e-3, 5
-HC_ROWS = 512  # tokens of a mixer's row operators' and up's items in chunks from that size on (alone, per 256 tokens:
+HC_ROWS = 512  # tokens of a mixer's row operators' items in chunks from that size on (alone, per 256 tokens:
 # HcNorm 192 -> 168 us, HcLo 43 -> 31, HcMix 144 -> 130 against items of 256; the down's A stays resident: 256)
-HC_ROWS_S = 0.589e-3  # a mixer per sub-chunk with items of HC_ROWS (a 4096 chunk's kinds alone: HcNorm 163, down 129,
-# HcLo 27, up 143, HcMix 128 us)
+HC_ROWS_S = 0.536e-3  # a mixer per sub-chunk with items of HC_ROWS (a 4096 chunk's kinds alone: HcNorm 163, down 129,
+# HcLo 27, up 129, HcMix 89 us)
 QSA_POS = 32 * WINDOW  # positions of a window of QSA's masks (a QSA chunk's valid tokens in one)
 QSA_MIN = 128  # the smallest QSA chunk (the score's: a column's 128 queries)
 QSA_KEYS = {1: "qsa", 2: "qsa2"}  # QSA chunks' runlists (``PrefillAttnOperator``'s qsa: in window 0, later)
@@ -107,7 +108,7 @@ class HcPrefill(QwenPrefill):
         o = super()._size_ops(t)
         cfg, img, H, eps = self.cfg, self.img, self.H, self.cfg.rms_norm_eps
 
-        def rows(n: int) -> SimpleNamespace:  # (the row operators and the up of n tokens)
+        def rows(n: int) -> SimpleNamespace:  # (the row operators of n tokens)
             def mix(m: str, **kw: object) -> HcMixOperator:
                 return HcMixOperator(T=n, g_pitch=self.pu, H=H, hc=self.hc,
                                      g_blk=self.g_blk[(self.layers[0], m) if m != "h" else (-1, m)], **kw)
@@ -119,15 +120,15 @@ class HcPrefill(QwenPrefill):
                 norm=HcNormOperator(T=n, H=H, hc=self.hc, eps=eps, mode="norm"),
                 lo=HcLoOperator(T=n, pitch=self.pd, rank=self.rank, hc=self.hc),
                 lo_h=HcLoOperator(T=n, pitch=self.pd, rank=self.rank, hc=self.hc, inject=False),
-                mix={"a": mix("a"), "f": mix("f", panels=2, rows=True), "h": mix("h", panels=0, rows=True)},
-                up={(L, m): HG.up(img, img.region(L, f"hcu_{m}"), n, pitch=self.pu, ops=self._gemms)
-                    for L, m in self.mixers})
+                mix={"a": mix("a"), "f": mix("f", panels=2, rows=True), "h": mix("h", panels=0, rows=True)})
 
         big = t == SUB and any(T >= HC_ROWS for T in self.sizes)
         o.hc = SimpleNamespace(
             rows={n: rows(n) for n in ((t, HC_ROWS) if big else (t,))},
             down={(L, m): HG.down(img, img.region(L, f"hcd_{m}"), t, pitch=self.pd, ops=self._gemms)
-                  for L, m in self.mixers})
+                  for L, m in self.mixers},
+            up={T: {(L, m): HG.up(img, img.region(L, f"hcu_{m}"), T, pitch=self.pu, ops=self._gemms)
+                    for L, m in self.mixers} for T in self.sizes if self._t(T) == t})
         if self.ov.qsa is not None:  # (QSA chunks: the index queries' GEMM after each attention layer's attn_in)
             o.hc.iq = {L: PG.plan_phase(img, img.region(L, "attn_iq"), t, ops=self._gemms) for L in self.att}
         assert len({self.g_blk[k] for k in self.mixers if k[1] == "a"}) == 1 and cfg.hc_rank == 256
@@ -146,7 +147,7 @@ class HcPrefill(QwenPrefill):
         super()._rows()
         H, hc = self.H, self.hc
         self.rb |= {"HX": 2 * hc * H, "XN": hc * H * 9 // 8, "CD": 2 * COLS * self.pd, "HL": self.rank * 9 // 8,
-                    "HW": 2 * 2 * hc, "HG": 2 * COLS * self.pu, "MX": 2 * H, "DL": 2 * H}
+                    "HW": 2 * 2 * hc, "HG": COLS * self.pu, "MX": 2 * H, "DL": 2 * H}
         if self.ov.qsa is not None and self.att:  # (QSA's index queries: the iq GEMM's C, one layout)
             pitch = {p.layout.pitch for o in self.sz.values() for p in o.hc.iq.values()}
             assert len(pitch) == 1, pitch
@@ -188,7 +189,7 @@ class HcPrefill(QwenPrefill):
         def ta(buf: str, a: int, op: object, *, i: int, row: int = 0) -> str:  # (from the chunk's token a)
             return sl(buf, a * (row or self.rb[buf]), op, i=i)
 
-        pieces = [(a, n, h.rows[n]) for a, n in self._row_items(T)]  # (the row operators' and the up's items)
+        pieces = [(a, n, h.rows[n]) for a, n in self._row_items(T)]  # (the row operators' items)
 
         def mixer(L: int, m: str) -> list[tuple]:  # (down, lo, up, mix: from XN to the block's input)
             gd = h.down[(L, m)]
@@ -197,8 +198,8 @@ class HcPrefill(QwenPrefill):
             for a, _, r in pieces:
                 lo = r.lo_h if m == "h" else r.lo
                 rl.append((lo, ta("CD", a, lo, i=0), ta("HL", a, lo, i=1), *([ta("HW", a, lo, i=2)] if m != "h" else [])))
-            rl += [(r.up[(L, m)].op, ta("HL", a, r.up[(L, m)].op, i=0), self._w(r.up[(L, m)]),
-                    ta("HG", a, r.up[(L, m)].op, i=2)) for a, _, r in pieces]
+            gu = h.up[T][(L, m)]
+            rl.append((gu.op, ta("HL", 0, gu.op, i=0), self._w(gu), ta("HG", 0, gu.op, i=2)))
             rl += [(r.mix[m], ta("XN", a, r.mix[m], i=0), ta("HG", a, r.mix[m], i=1),
                     *(ta(b, a, r.mix[m], i=i) for b, i in out)) for a, _, r in pieces]
             return rl
@@ -278,7 +279,7 @@ class HcPrefill(QwenPrefill):
                       sl("XN", a * self.rb["XN"], op, i=2)) for a, op in nm]
 
     def _row_items(self, T: int) -> list[tuple[int, int]]:
-        """A chunk's items of the mixers' row operators and up: (first token, tokens), of ``HC_ROWS`` where the sub-chunk
+        """A chunk's items of the mixers' row operators: (first token, tokens), of ``HC_ROWS`` where the sub-chunk
         operators are SUB's, then of the sub-chunk."""
         t = self._t(T)
         n = HC_ROWS if HC_ROWS in self.sz[t].hc.rows else t

@@ -828,8 +828,8 @@
 {"section": "d38b3e60e51f", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=2, m=128, fmt='P4_128', rows=16, M=256, K=1024, N=2560, tile_bytes=9216, col_bytes=341049344, passes=1, kc=1024, kc_group=1, region_rt=5, groups=4, tiles=5"}
 {"section": "ec5cccb99a0a", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=2, m=128, fmt='Q8_0', rows=8, M=256, K=2048, N=512, tile_bytes=9280, col_bytes=235667456, passes=2, kc=1024, kc_group=2, silu=True, act='silu', c_bfp16=True, region_rt=16, tiles=8, mc_param='moe_t', mc_unit=256, pingpong=False"}
 {"section": "72ed3da974c4", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=2, m=128, fmt='Q8_0', rows=8, M=4096, K=2048, N=512, tile_bytes=9280, col_bytes=235667456, passes=2, kc=1024, kc_group=2, silu=True, act='silu', c_bfp16=True, region_rt=16, tiles=8, mc_param='moe_t', mc_unit=256, pingpong=False"}
-{"section": "9c855ab99369", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=2, m=48, fmt='Q6_K', rows=11, M=64, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=6, kc=1024, kc_group=1, region_rt=24, groups=4, slots=4, tiles=4, c_pack=True"}
-{"section": "7088ea422258", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=2, m=48, fmt='Q8_0', rows=8, M=64, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=8, kc=1024, kc_group=1, region_rt=32, groups=4, slots=4, tiles=4, c_pack=True"}
+{"section": "578d6c2f84d5", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=2, m=48, fmt='Q6_K', rows=11, M=64, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=6, kc=1024, kc_group=1, region_rt=24, groups=4, slots=4, c_u8=True, tiles=4, c_pack=True"}
+{"section": "78ff9f7f5196", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=2, m=48, fmt='Q8_0', rows=8, M=64, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=8, kc=1024, kc_group=1, region_rt=32, groups=4, slots=4, c_u8=True, tiles=4, c_pack=True"}
 {"section": "0f974317f014", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=2, m=64, fmt='Q4_1_64', rows=16, M=128, K=1024, N=2080, tile_bytes=9216, col_bytes=120848384, passes=4, kc=1024, kc_group=1, region_rt=16, groups=1"}
 {"section": "24d2fa5fc716", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=2, m=64, fmt='Q4_1_64', rows=16, M=256, K=1024, N=2080, tile_bytes=9216, col_bytes=120848384, passes=4, kc=1024, kc_group=1, region_rt=16, groups=1, mc_param='moe_t', mc_unit=256"}
 {"section": "9bf7f9c9f985", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=2, m=64, fmt='Q4_1_64', rows=16, M=8192, K=1024, N=2080, tile_bytes=9216, col_bytes=120848384, passes=4, kc=1024, kc_group=1, region_rt=16, groups=1, mc_param='moe_t', mc_unit=256"}
@@ -846,12 +846,26 @@
 {"section": "1e415fcc7fb4", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=2, m=64, fmt='Q8_0', rows=8, M=128, K=1024, N=2080, tile_bytes=9280, col_bytes=235667456, passes=2, kc=1024, kc_group=1, region_rt=16, groups=2, tiles=8, c_pack=True"}
 {"section": "05241a0459e3", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=2, m=64, fmt='Q8_0', rows=8, M=256, K=1024, N=2080, tile_bytes=9280, col_bytes=235667456, passes=2, kc=1024, kc_group=1, region_rt=16, groups=2, mc_param='moe_t', mc_unit=256, tiles=8, c_pack=True"}
 {"section": "530a7ca3e9b3", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=2, m=64, fmt='Q8_0', rows=8, M=4096, K=1024, N=2080, tile_bytes=9280, col_bytes=235667456, passes=2, kc=1024, kc_group=1, region_rt=16, groups=2, mc_param='moe_t', mc_unit=256, tiles=8, c_pack=True"}
-{"section": "61e8111db62a", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=48, fmt='Q6_K', rows=11, M=128, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=6, kc=1024, kc_group=1, region_rt=24, groups=4, slots=4, tiles=4, c_pack=True"}
-{"section": "0e92ed475896", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=48, fmt='Q6_K', rows=11, M=256, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=6, kc=1024, kc_group=1, region_rt=24, groups=4, slots=4, tiles=4, c_pack=True"}
-{"section": "36f4399ca9cc", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=48, fmt='Q6_K', rows=11, M=512, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=6, kc=1024, kc_group=1, region_rt=24, groups=4, slots=4, tiles=4, c_pack=True"}
-{"section": "25d6541a9f68", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=48, fmt='Q8_0', rows=8, M=128, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=8, kc=1024, kc_group=1, region_rt=32, groups=4, slots=4, tiles=4, c_pack=True"}
-{"section": "1b7413b55bef", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=48, fmt='Q8_0', rows=8, M=256, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=8, kc=1024, kc_group=1, region_rt=32, groups=4, slots=4, tiles=4, c_pack=True"}
-{"section": "cc2021c57eb4", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=48, fmt='Q8_0', rows=8, M=512, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=8, kc=1024, kc_group=1, region_rt=32, groups=4, slots=4, tiles=4, c_pack=True"}
+{"section": "33360133c806", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=48, fmt='Q6_K', rows=11, M=1024, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=6, kc=1024, kc_group=1, region_rt=24, groups=4, slots=4, c_u8=True, tiles=4, c_pack=True"}
+{"section": "1a0460ab4271", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=48, fmt='Q6_K', rows=11, M=128, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=6, kc=1024, kc_group=1, region_rt=24, groups=4, slots=4, c_u8=True, tiles=4, c_pack=True"}
+{"section": "a06ba37fb94d", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=48, fmt='Q6_K', rows=11, M=1280, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=6, kc=1024, kc_group=1, region_rt=24, groups=4, slots=4, c_u8=True, tiles=4, c_pack=True"}
+{"section": "f1f83050ce6f", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=48, fmt='Q6_K', rows=11, M=1536, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=6, kc=1024, kc_group=1, region_rt=24, groups=4, slots=4, c_u8=True, tiles=4, c_pack=True"}
+{"section": "3e9926aeccb6", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=48, fmt='Q6_K', rows=11, M=1792, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=6, kc=1024, kc_group=1, region_rt=24, groups=4, slots=4, c_u8=True, tiles=4, c_pack=True"}
+{"section": "206cbf1884ad", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=48, fmt='Q6_K', rows=11, M=2048, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=6, kc=1024, kc_group=1, region_rt=24, groups=4, slots=4, c_u8=True, tiles=4, c_pack=True"}
+{"section": "30a56d4cd32c", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=48, fmt='Q6_K', rows=11, M=256, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=6, kc=1024, kc_group=1, region_rt=24, groups=4, slots=4, c_u8=True, tiles=4, c_pack=True"}
+{"section": "67b1d3f92e6a", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=48, fmt='Q6_K', rows=11, M=4096, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=6, kc=1024, kc_group=1, region_rt=24, groups=4, slots=4, c_u8=True, tiles=4, c_pack=True"}
+{"section": "6c6048199656", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=48, fmt='Q6_K', rows=11, M=512, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=6, kc=1024, kc_group=1, region_rt=24, groups=4, slots=4, c_u8=True, tiles=4, c_pack=True"}
+{"section": "b1a9cadeac52", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=48, fmt='Q6_K', rows=11, M=768, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=6, kc=1024, kc_group=1, region_rt=24, groups=4, slots=4, c_u8=True, tiles=4, c_pack=True"}
+{"section": "054d97018679", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=48, fmt='Q8_0', rows=8, M=1024, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=8, kc=1024, kc_group=1, region_rt=32, groups=4, slots=4, c_u8=True, tiles=4, c_pack=True"}
+{"section": "d1bca2bc2a3b", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=48, fmt='Q8_0', rows=8, M=128, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=8, kc=1024, kc_group=1, region_rt=32, groups=4, slots=4, c_u8=True, tiles=4, c_pack=True"}
+{"section": "f5a938b410db", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=48, fmt='Q8_0', rows=8, M=1280, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=8, kc=1024, kc_group=1, region_rt=32, groups=4, slots=4, c_u8=True, tiles=4, c_pack=True"}
+{"section": "27b3bfa2b24c", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=48, fmt='Q8_0', rows=8, M=1536, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=8, kc=1024, kc_group=1, region_rt=32, groups=4, slots=4, c_u8=True, tiles=4, c_pack=True"}
+{"section": "20fc3a9cbe8f", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=48, fmt='Q8_0', rows=8, M=1792, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=8, kc=1024, kc_group=1, region_rt=32, groups=4, slots=4, c_u8=True, tiles=4, c_pack=True"}
+{"section": "e5d861c16b9d", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=48, fmt='Q8_0', rows=8, M=2048, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=8, kc=1024, kc_group=1, region_rt=32, groups=4, slots=4, c_u8=True, tiles=4, c_pack=True"}
+{"section": "09b34cc7d35c", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=48, fmt='Q8_0', rows=8, M=256, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=8, kc=1024, kc_group=1, region_rt=32, groups=4, slots=4, c_u8=True, tiles=4, c_pack=True"}
+{"section": "a303567574fc", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=48, fmt='Q8_0', rows=8, M=4096, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=8, kc=1024, kc_group=1, region_rt=32, groups=4, slots=4, c_u8=True, tiles=4, c_pack=True"}
+{"section": "d026a1b1743e", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=48, fmt='Q8_0', rows=8, M=512, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=8, kc=1024, kc_group=1, region_rt=32, groups=4, slots=4, c_u8=True, tiles=4, c_pack=True"}
+{"section": "9cae279d62db", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=48, fmt='Q8_0', rows=8, M=768, K=1024, N=8448, tile_bytes=9280, col_bytes=235667456, passes=8, kc=1024, kc_group=1, region_rt=32, groups=4, slots=4, c_u8=True, tiles=4, c_pack=True"}
 {"section": "d8ce28b0ade0", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=96, fmt='IQ3_S', rows=20, M=256, K=5120, N=17408, tile_bytes=9280, col_bytes=11043200, passes=34, kc=1024, kc_group=5, silu=True, act='silu', c_bfp16=True, lines=True, tiles=7, pace=5"}
 {"section": "bc90cab3372d", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=96, fmt='IQ3_XXS', rows=23, M=256, K=5120, N=17408, tile_bytes=9280, col_bytes=9465600, passes=34, kc=1024, kc_group=5, silu=True, act='silu', c_bfp16=True, lines=True, tiles=6, pace=5"}
 {"section": "584fe00b18f8", "label": "GemmQdOperator (artlite/gemm/gemm_qd.py)", "detail": "mac_rows=3, m=96, fmt='IQ4_XS', rows=16, M=256, K=8192, N=5888, tile_bytes=9280, col_bytes=6310400, passes=5, kc=1024, kc_group=1, tiles=8, c_pack=True, lines=True, region_rt=40, pace=7"}
@@ -3404,20 +3418,26 @@
 {"fn": "gqd_zero", "in": "c79c3c27a26c", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "cycles": 111, "upper": false, "min": 111, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:76", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 96, "spills": 0, "bytes": 16}]}
 {"fn": "gqd_pack", "in": "530a7ca3e9b3", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 1037, "upper": false, "min": 1037, "bytes": 208, "stack": 0, "calls": [], "loops": [{"at": "gqd_pack+10", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 1017, "spills": 0, "bytes": 16}]}
 {"fn": "gqd_pack2", "in": "530a7ca3e9b3", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 1042, "upper": false, "min": 1042, "bytes": 480, "stack": 128, "calls": [], "loops": [{"at": "gqd_pack2+14", "parent": -1, "sched": "pre-RA", "ii": 16, "ns": 3, "bound": 16, "iters": 62, "spills": 0, "bytes": 160}]}
-{"fn": "gqd_dq", "in": "36f4399ca9cc", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 399, "upper": false, "min": 399, "bytes": 688, "stack": 128, "calls": [], "loops": [{"at": "gqd_dq+22", "parent": -1, "sched": "post-RA", "ii": 30, "ns": 2, "bound": 30, "iters": 11, "spills": 2, "bytes": 240}]}
-{"fn": "gqd_hcp", "in": "36f4399ca9cc", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 31, "upper": false, "min": 31, "bytes": 208, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:57", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 11, "spills": 0, "bytes": 16}]}
-{"fn": "gqd_hdr_d", "in": "36f4399ca9cc", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 193, "upper": false, "min": 193, "bytes": 832, "stack": 0, "calls": [], "loops": [{"at": "gqd_hdr_d+16", "parent": -1, "sched": "post-RA", "ii": 44, "ns": 2, "bound": 44, "iters": 3, "spills": 0, "bytes": 368}]}
-{"fn": "gqd_hdr_sb", "in": "36f4399ca9cc", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 360, "upper": false, "min": 360, "bytes": 528, "stack": 0, "calls": [], "loops": [{"at": "gqd_hdr_sb+18", "parent": -1, "sched": "post-RA", "ii": 28, "ns": 2, "bound": 12, "iters": 11, "spills": 0, "bytes": 160}]}
-{"fn": "gqd_mm", "in": "36f4399ca9cc", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 316, "upper": false, "min": 316, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 8, "spills": 0, "bytes": 320}]}
-{"fn": "gqd_pack", "in": "36f4399ca9cc", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 1069, "upper": false, "min": 1069, "bytes": 208, "stack": 0, "calls": [], "loops": [{"at": "gqd_pack+10", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 1049, "spills": 0, "bytes": 16}]}
-{"fn": "gqd_pack4", "in": "36f4399ca9cc", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 4451, "upper": false, "min": 4451, "bytes": 880, "stack": 576, "calls": [], "loops": [{"at": "gqd_pack4+20", "parent": -1, "sched": "none", "ii": 92, "ns": 1, "bound": 79, "iters": 48, "spills": 18, "bytes": 576}]}
-{"fn": "gqd_zero", "in": "36f4399ca9cc", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 87, "upper": false, "min": 87, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:76", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 72, "spills": 0, "bytes": 16}]}
-{"fn": "gqd_dq", "in": "cc2021c57eb4", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 178, "upper": false, "min": 178, "bytes": 528, "stack": 0, "calls": [], "loops": [{"at": "gqd_dq+15", "parent": -1, "sched": "post-RA", "ii": 9, "ns": 4, "bound": 9, "iters": 13, "spills": 0, "bytes": 112}]}
-{"fn": "gqd_mm", "in": "cc2021c57eb4", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 220, "upper": false, "min": 220, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 5, "spills": 0, "bytes": 320}]}
-{"fn": "gqd_pack", "in": "cc2021c57eb4", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 781, "upper": false, "min": 781, "bytes": 208, "stack": 0, "calls": [], "loops": [{"at": "gqd_pack+10", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 761, "spills": 0, "bytes": 16}]}
-{"fn": "gqd_pack4", "in": "cc2021c57eb4", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 786, "upper": false, "min": 786, "bytes": 576, "stack": 128, "calls": [], "loops": [{"at": "gqd_pack4+18", "parent": -1, "sched": "pre-RA", "ii": 16, "ns": 3, "bound": 16, "iters": 46, "spills": 0, "bytes": 176}]}
-{"fn": "gqd_sb", "in": "cc2021c57eb4", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 85, "upper": false, "min": 85, "bytes": 512, "stack": 0, "calls": [], "loops": [{"at": "gqd_sb+10", "parent": -1, "sched": "pre-RA", "ii": 18, "ns": 3, "bound": 18, "iters": 2, "spills": 0, "bytes": 160}]}
-{"fn": "gqd_zero", "in": "cc2021c57eb4", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 63, "upper": false, "min": 63, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:76", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 48, "spills": 0, "bytes": 16}]}
+{"fn": "gqd_dq", "in": "67b1d3f92e6a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 399, "upper": false, "min": 399, "bytes": 688, "stack": 128, "calls": [], "loops": [{"at": "gqd_dq+22", "parent": -1, "sched": "post-RA", "ii": 30, "ns": 2, "bound": 30, "iters": 11, "spills": 2, "bytes": 240}]}
+{"fn": "gqd_hcp", "in": "67b1d3f92e6a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 31, "upper": false, "min": 31, "bytes": 208, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:57", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 11, "spills": 0, "bytes": 16}]}
+{"fn": "gqd_hdr_d", "in": "67b1d3f92e6a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 193, "upper": false, "min": 193, "bytes": 832, "stack": 0, "calls": [], "loops": [{"at": "gqd_hdr_d+16", "parent": -1, "sched": "post-RA", "ii": 44, "ns": 2, "bound": 44, "iters": 3, "spills": 0, "bytes": 368}]}
+{"fn": "gqd_hdr_sb", "in": "67b1d3f92e6a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 360, "upper": false, "min": 360, "bytes": 528, "stack": 0, "calls": [], "loops": [{"at": "gqd_hdr_sb+18", "parent": -1, "sched": "post-RA", "ii": 28, "ns": 2, "bound": 12, "iters": 11, "spills": 0, "bytes": 160}]}
+{"fn": "gqd_mm", "in": "67b1d3f92e6a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 316, "upper": false, "min": 316, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 8, "spills": 0, "bytes": 320}]}
+{"fn": "gqd_pack", "in": "67b1d3f92e6a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 1069, "upper": false, "min": 1069, "bytes": 208, "stack": 0, "calls": [], "loops": [{"at": "gqd_pack+10", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 1049, "spills": 0, "bytes": 16}]}
+{"fn": "gqd_pack4", "in": "67b1d3f92e6a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 4451, "upper": false, "min": 4451, "bytes": 880, "stack": 576, "calls": [], "loops": [{"at": "gqd_pack4+20", "parent": -1, "sched": "none", "ii": 92, "ns": 1, "bound": 79, "iters": 48, "spills": 18, "bytes": 576}]}
+{"fn": "gqd_sig8", "in": "67b1d3f92e6a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 5759, "upper": false, "min": 5759, "bytes": 304, "stack": 64, "calls": [["67b1d3f92e6a", "km_sigmoid255_lut_t<8448>", 1]], "loops": [{"at": "gqd_sig8+15", "parent": -1, "sched": "post-RA", "ii": 15, "ns": 2, "bound": 5, "iters": 131, "spills": 0, "bytes": 80}]}
+{"fn": "gqd_zero", "in": "67b1d3f92e6a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 87, "upper": false, "min": 87, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:76", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 72, "spills": 0, "bytes": 16}]}
+{"fn": "km_sigmoid255_lut_t<6144>", "in": "67b1d3f92e6a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 2751, "upper": false, "min": 2751, "bytes": 256, "stack": 0, "calls": [["67b1d3f92e6a", "km_sigmoid255_tab_t<6144>", 1]], "loops": [{"at": "km_sigmoid255_lut_t+14", "parent": -1, "sched": "post-RA", "ii": 2, "ns": 6, "bound": 2, "iters": 187, "spills": 0, "bytes": 32}]}
+{"fn": "km_sigmoid255_lut_t<8448>", "in": "67b1d3f92e6a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 3759, "upper": false, "min": 3759, "bytes": 256, "stack": 0, "calls": [["67b1d3f92e6a", "km_sigmoid255_tab_t<8448>", 1]], "loops": [{"at": "km_sigmoid255_lut_t+14", "parent": -1, "sched": "post-RA", "ii": 2, "ns": 6, "bound": 2, "iters": 259, "spills": 0, "bytes": 32}]}
+{"fn": "km_sigmoid255_tab_t<6144>", "in": "67b1d3f92e6a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 2352, "upper": false, "min": 2352, "bytes": 688, "stack": 0, "calls": [], "loops": [{"at": "km_sigmoid255_tab_t+17", "parent": -1, "sched": "post-RA", "ii": 12, "ns": 5, "bound": 10, "iters": 188, "spills": 0, "bytes": 112}]}
+{"fn": "km_sigmoid255_tab_t<8448>", "in": "67b1d3f92e6a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 3216, "upper": false, "min": 3216, "bytes": 688, "stack": 0, "calls": [], "loops": [{"at": "km_sigmoid255_tab_t+17", "parent": -1, "sched": "post-RA", "ii": 12, "ns": 5, "bound": 10, "iters": 260, "spills": 0, "bytes": 112}]}
+{"fn": "gqd_dq", "in": "a303567574fc", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 178, "upper": false, "min": 178, "bytes": 528, "stack": 0, "calls": [], "loops": [{"at": "gqd_dq+15", "parent": -1, "sched": "post-RA", "ii": 9, "ns": 4, "bound": 9, "iters": 13, "spills": 0, "bytes": 112}]}
+{"fn": "gqd_mm", "in": "a303567574fc", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 220, "upper": false, "min": 220, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 5, "spills": 0, "bytes": 320}]}
+{"fn": "gqd_pack", "in": "a303567574fc", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 781, "upper": false, "min": 781, "bytes": 208, "stack": 0, "calls": [], "loops": [{"at": "gqd_pack+10", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 8, "bound": 1, "iters": 761, "spills": 0, "bytes": 16}]}
+{"fn": "gqd_pack4", "in": "a303567574fc", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 786, "upper": false, "min": 786, "bytes": 576, "stack": 128, "calls": [], "loops": [{"at": "gqd_pack4+18", "parent": -1, "sched": "pre-RA", "ii": 16, "ns": 3, "bound": 16, "iters": 46, "spills": 0, "bytes": 176}]}
+{"fn": "gqd_sb", "in": "a303567574fc", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 85, "upper": false, "min": 85, "bytes": 512, "stack": 0, "calls": [], "loops": [{"at": "gqd_sb+10", "parent": -1, "sched": "pre-RA", "ii": 18, "ns": 3, "bound": 18, "iters": 2, "spills": 0, "bytes": 160}]}
+{"fn": "gqd_sig8", "in": "a303567574fc", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 4211, "upper": false, "min": 4211, "bytes": 304, "stack": 64, "calls": [["67b1d3f92e6a", "km_sigmoid255_lut_t<6144>", 1]], "loops": [{"at": "gqd_sig8+15", "parent": -1, "sched": "post-RA", "ii": 15, "ns": 2, "bound": 5, "iters": 95, "spills": 0, "bytes": 80}]}
+{"fn": "gqd_zero", "in": "a303567574fc", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 63, "upper": false, "min": 63, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:76", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 48, "spills": 0, "bytes": 16}]}
 {"fn": "gqd_mm", "in": "d8ce28b0ade0", "apps": ["swift-1.5-APEX"], "cycles": 798, "upper": false, "bytes": 816, "stack": 0, "calls": [], "loops": [{"at": "macs+14", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 23, "spills": 0, "bytes": 320}]}
 {"fn": "gqd_silu", "in": "d8ce28b0ade0", "apps": ["swift-1.5-APEX"], "cycles": 2515, "upper": false, "bytes": 1488, "stack": 192, "calls": [], "loops": [{"at": "gqd_silu+8", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 2, "bytes": 1046}, {"at": "km_silu_tanh_w2x128_i+17", "parent": 0, "sched": "post-RA", "ii": 10, "ns": 4, "bound": 7, "iters": 45, "spills": 0, "bytes": 96}, {"at": "km_silu_tanh_w2x128_i+36", "parent": 0, "sched": "post-RA", "ii": 12, "ns": 5, "bound": 8, "iters": 44, "spills": 0, "bytes": 96}, {"at": "gqd_silu+17", "parent": 0, "sched": "post-RA", "ii": 4, "ns": 6, "bound": 4, "iters": 19, "spills": 0, "bytes": 48}]}
 {"fn": "gqd_zero", "in": "d8ce28b0ade0", "apps": ["swift-1.5-APEX"], "cycles": 216, "upper": false, "bytes": 304, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 96, "spills": 0, "bytes": 16}, {"at": "kernel_lib.h:61", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 96, "spills": 0, "bytes": 16}]}
@@ -3782,15 +3802,11 @@
 {"fn": "hl_f", "in": "75ae385a1696", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 1267, "upper": false, "min": 1267, "bytes": 304, "stack": 64, "calls": [["f7a43d0800b7", "km_silu_lut_t_f<2048>", 1]], "loops": [{"at": "hl_f+11", "parent": -1, "sched": "pre-RA", "ii": 5, "ns": 3, "bound": 4, "iters": 30, "spills": 0, "bytes": 80}]}
 {"fn": "hl_t", "in": "75ae385a1696", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 341, "upper": false, "min": 341, "bytes": 240, "stack": 0, "calls": [], "loops": [{"at": "hl_t+10", "parent": -1, "sched": "none", "ii": 41, "ns": 1, "bound": 8, "iters": 8, "spills": 0, "bytes": 160}]}
 {"fn": "hm_o", "in": "30dda7f679ca", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 393, "upper": false, "min": 393, "bytes": 240, "stack": 0, "calls": [], "loops": [{"at": "hm_o+8", "parent": -1, "sched": "pre-RA", "ii": 12, "ns": 2, "bound": 10, "iters": 31, "spills": 0, "bytes": 96}]}
-{"fn": "hm_s", "in": "30dda7f679ca", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 1542, "upper": false, "min": 1542, "bytes": 624, "stack": 320, "calls": [["5d84b5448cb7", "km_sigmoid_lut_t<2048>", 1]], "loops": [{"at": "hm_term+15", "parent": -1, "sched": "post-RA", "ii": 17, "ns": 3, "bound": 8, "iters": 30, "spills": 2, "bytes": 128}]}
-{"fn": "hm_s0", "in": "30dda7f679ca", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 1510, "upper": false, "min": 1510, "bytes": 672, "stack": 320, "calls": [["5d84b5448cb7", "km_sigmoid_lut_t<2048>", 1]], "loops": [{"at": "hm_term+15", "parent": -1, "sched": "post-RA", "ii": 16, "ns": 4, "bound": 8, "iters": 29, "spills": 2, "bytes": 112}]}
+{"fn": "hm_s", "in": "30dda7f679ca", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 640, "upper": false, "min": 640, "bytes": 496, "stack": 0, "calls": [], "loops": [{"at": "hm_term+17", "parent": -1, "sched": "post-RA", "ii": 19, "ns": 3, "bound": 11, "iters": 30, "spills": 0, "bytes": 128}]}
+{"fn": "hm_s0", "in": "30dda7f679ca", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 546, "upper": false, "min": 546, "bytes": 464, "stack": 0, "calls": [], "loops": [{"at": "hm_term+17", "parent": -1, "sched": "post-RA", "ii": 16, "ns": 3, "bound": 10, "iters": 30, "spills": 0, "bytes": 112}]}
 {"fn": "hm_o", "in": "5d84b5448cb7", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 170, "upper": false, "min": 170, "bytes": 208, "stack": 0, "calls": [], "loops": [{"at": "hm_o+8", "parent": -1, "sched": "pre-RA", "ii": 5, "ns": 3, "bound": 4, "iters": 30, "spills": 0, "bytes": 80}]}
-{"fn": "hm_s", "in": "5d84b5448cb7", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 1570, "upper": false, "min": 1570, "bytes": 624, "stack": 320, "calls": [["5d84b5448cb7", "km_sigmoid_lut_t<2112>", 1]], "loops": [{"at": "hm_term+15", "parent": -1, "sched": "post-RA", "ii": 17, "ns": 3, "bound": 8, "iters": 30, "spills": 2, "bytes": 128}]}
-{"fn": "hm_s0", "in": "5d84b5448cb7", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 1538, "upper": false, "min": 1538, "bytes": 672, "stack": 320, "calls": [["5d84b5448cb7", "km_sigmoid_lut_t<2112>", 1]], "loops": [{"at": "hm_term+15", "parent": -1, "sched": "post-RA", "ii": 16, "ns": 4, "bound": 8, "iters": 29, "spills": 2, "bytes": 112}]}
-{"fn": "km_sigmoid_lut_t<2048>", "in": "5d84b5448cb7", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 959, "upper": false, "min": 959, "bytes": 256, "stack": 0, "calls": [["5d84b5448cb7", "km_sigmoid_tab_t<2048>", 1]], "loops": [{"at": "km_sigmoid_lut_t+14", "parent": -1, "sched": "post-RA", "ii": 2, "ns": 6, "bound": 2, "iters": 59, "spills": 0, "bytes": 32}]}
-{"fn": "km_sigmoid_lut_t<2112>", "in": "5d84b5448cb7", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 987, "upper": false, "min": 987, "bytes": 256, "stack": 0, "calls": [["5d84b5448cb7", "km_sigmoid_tab_t<2112>", 1]], "loops": [{"at": "km_sigmoid_lut_t+14", "parent": -1, "sched": "post-RA", "ii": 2, "ns": 6, "bound": 2, "iters": 61, "spills": 0, "bytes": 32}]}
-{"fn": "km_sigmoid_tab_t<2048>", "in": "5d84b5448cb7", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 816, "upper": false, "min": 816, "bytes": 688, "stack": 0, "calls": [], "loops": [{"at": "km_sigmoid_tab_t+17", "parent": -1, "sched": "post-RA", "ii": 12, "ns": 5, "bound": 10, "iters": 60, "spills": 0, "bytes": 112}]}
-{"fn": "km_sigmoid_tab_t<2112>", "in": "5d84b5448cb7", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 840, "upper": false, "min": 840, "bytes": 688, "stack": 0, "calls": [], "loops": [{"at": "km_sigmoid_tab_t+17", "parent": -1, "sched": "post-RA", "ii": 12, "ns": 5, "bound": 10, "iters": 62, "spills": 0, "bytes": 112}]}
+{"fn": "hm_s", "in": "5d84b5448cb7", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 640, "upper": false, "min": 640, "bytes": 496, "stack": 0, "calls": [], "loops": [{"at": "hm_term+17", "parent": -1, "sched": "post-RA", "ii": 19, "ns": 3, "bound": 11, "iters": 30, "spills": 0, "bytes": 128}]}
+{"fn": "hm_s0", "in": "5d84b5448cb7", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 546, "upper": false, "min": 546, "bytes": 464, "stack": 0, "calls": [], "loops": [{"at": "hm_term+17", "parent": -1, "sched": "post-RA", "ii": 16, "ns": 3, "bound": 10, "iters": 30, "spills": 0, "bytes": 112}]}
 {"fn": "hm_o", "in": "9fed5b7c02fe", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 756, "upper": false, "min": 756, "bytes": 464, "stack": 256, "calls": [], "loops": [{"at": "hm_o+11", "parent": -1, "sched": "post-RA", "ii": 23, "ns": 2, "bound": 19, "iters": 31, "spills": 8, "bytes": 176}]}
 {"fn": "hn_a", "in": "443a8ea0d4f3", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 511, "upper": false, "min": 511, "bytes": 496, "stack": 64, "calls": [], "loops": [{"at": "hn_a+7", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 342}, {"at": "hn_a+17", "parent": 0, "sched": "post-RA", "ii": 4, "ns": 6, "bound": 3, "iters": 3, "spills": 0, "bytes": 48}]}
 {"fn": "hn_a0", "in": "443a8ea0d4f3", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "cycles": 363, "upper": false, "min": 363, "bytes": 336, "stack": 0, "calls": [], "loops": [{"at": "hn_a0+5", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 210}, {"at": "hn_a0+12", "parent": 0, "sched": "post-RA", "ii": 3, "ns": 3, "bound": 1, "iters": 6, "spills": 0, "bytes": 48}]}
@@ -11352,12 +11368,12 @@
 {"core": 2, "design": "qwen_prefill", "entry": "ec5cccb99a0a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2432}
 {"core": 3, "design": "qwen_prefill", "entry": "ec5cccb99a0a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4880}
 {"core": 4, "design": "qwen_prefill", "entry": "ec5cccb99a0a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4880}
-{"core": 2, "design": "qwen_prefill", "entry": "9c855ab99369", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3808}
-{"core": 3, "design": "qwen_prefill", "entry": "9c855ab99369", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3152}
-{"core": 4, "design": "qwen_prefill", "entry": "9c855ab99369", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3152}
-{"core": 2, "design": "qwen_prefill", "entry": "7088ea422258", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2256}
-{"core": 3, "design": "qwen_prefill", "entry": "7088ea422258", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2864}
-{"core": 4, "design": "qwen_prefill", "entry": "7088ea422258", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2864}
+{"core": 2, "design": "qwen_prefill", "entry": "578d6c2f84d5", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3808}
+{"core": 3, "design": "qwen_prefill", "entry": "578d6c2f84d5", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 4, "design": "qwen_prefill", "entry": "578d6c2f84d5", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 2, "design": "qwen_prefill", "entry": "78ff9f7f5196", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2256}
+{"core": 3, "design": "qwen_prefill", "entry": "78ff9f7f5196", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 4, "design": "qwen_prefill", "entry": "78ff9f7f5196", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
 {"core": 2, "design": "qwen_prefill", "entry": "6227247e8c73", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 3408}
 {"core": 3, "design": "qwen_prefill", "entry": "6227247e8c73", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 2704}
 {"core": 4, "design": "qwen_prefill", "entry": "6227247e8c73", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 2704}
@@ -11385,30 +11401,86 @@
 {"core": 2, "design": "qwen_prefill", "entry": "05241a0459e3", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2384}
 {"core": 3, "design": "qwen_prefill", "entry": "05241a0459e3", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3904}
 {"core": 4, "design": "qwen_prefill", "entry": "05241a0459e3", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3904}
-{"core": 2, "design": "qwen_prefill", "entry": "61e8111db62a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3808}
-{"core": 3, "design": "qwen_prefill", "entry": "61e8111db62a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3152}
-{"core": 4, "design": "qwen_prefill", "entry": "61e8111db62a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3152}
-{"core": 5, "design": "qwen_prefill", "entry": "61e8111db62a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3152}
-{"core": 2, "design": "qwen_prefill", "entry": "0e92ed475896", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3808}
-{"core": 3, "design": "qwen_prefill", "entry": "0e92ed475896", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3152}
-{"core": 4, "design": "qwen_prefill", "entry": "0e92ed475896", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3152}
-{"core": 5, "design": "qwen_prefill", "entry": "0e92ed475896", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3152}
-{"core": 2, "design": "qwen_prefill", "entry": "36f4399ca9cc", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3808}
-{"core": 3, "design": "qwen_prefill", "entry": "36f4399ca9cc", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3152}
-{"core": 4, "design": "qwen_prefill", "entry": "36f4399ca9cc", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3152}
-{"core": 5, "design": "qwen_prefill", "entry": "36f4399ca9cc", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3152}
-{"core": 2, "design": "qwen_prefill", "entry": "25d6541a9f68", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2256}
-{"core": 3, "design": "qwen_prefill", "entry": "25d6541a9f68", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2864}
-{"core": 4, "design": "qwen_prefill", "entry": "25d6541a9f68", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2864}
-{"core": 5, "design": "qwen_prefill", "entry": "25d6541a9f68", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2864}
-{"core": 2, "design": "qwen_prefill", "entry": "1b7413b55bef", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2256}
-{"core": 3, "design": "qwen_prefill", "entry": "1b7413b55bef", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2864}
-{"core": 4, "design": "qwen_prefill", "entry": "1b7413b55bef", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2864}
-{"core": 5, "design": "qwen_prefill", "entry": "1b7413b55bef", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2864}
-{"core": 2, "design": "qwen_prefill", "entry": "cc2021c57eb4", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2256}
-{"core": 3, "design": "qwen_prefill", "entry": "cc2021c57eb4", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2864}
-{"core": 4, "design": "qwen_prefill", "entry": "cc2021c57eb4", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2864}
-{"core": 5, "design": "qwen_prefill", "entry": "cc2021c57eb4", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2864}
+{"core": 2, "design": "qwen_prefill", "entry": "33360133c806", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3808}
+{"core": 3, "design": "qwen_prefill", "entry": "33360133c806", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 4, "design": "qwen_prefill", "entry": "33360133c806", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 5, "design": "qwen_prefill", "entry": "33360133c806", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 2, "design": "qwen_prefill", "entry": "1a0460ab4271", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3808}
+{"core": 3, "design": "qwen_prefill", "entry": "1a0460ab4271", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 4, "design": "qwen_prefill", "entry": "1a0460ab4271", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 5, "design": "qwen_prefill", "entry": "1a0460ab4271", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 2, "design": "qwen_prefill", "entry": "a06ba37fb94d", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3808}
+{"core": 3, "design": "qwen_prefill", "entry": "a06ba37fb94d", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 4, "design": "qwen_prefill", "entry": "a06ba37fb94d", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 5, "design": "qwen_prefill", "entry": "a06ba37fb94d", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 2, "design": "qwen_prefill", "entry": "f1f83050ce6f", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3808}
+{"core": 3, "design": "qwen_prefill", "entry": "f1f83050ce6f", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 4, "design": "qwen_prefill", "entry": "f1f83050ce6f", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 5, "design": "qwen_prefill", "entry": "f1f83050ce6f", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 2, "design": "qwen_prefill", "entry": "3e9926aeccb6", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3808}
+{"core": 3, "design": "qwen_prefill", "entry": "3e9926aeccb6", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 4, "design": "qwen_prefill", "entry": "3e9926aeccb6", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 5, "design": "qwen_prefill", "entry": "3e9926aeccb6", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 2, "design": "qwen_prefill", "entry": "206cbf1884ad", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3808}
+{"core": 3, "design": "qwen_prefill", "entry": "206cbf1884ad", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 4, "design": "qwen_prefill", "entry": "206cbf1884ad", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 5, "design": "qwen_prefill", "entry": "206cbf1884ad", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 2, "design": "qwen_prefill", "entry": "30a56d4cd32c", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3808}
+{"core": 3, "design": "qwen_prefill", "entry": "30a56d4cd32c", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 4, "design": "qwen_prefill", "entry": "30a56d4cd32c", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 5, "design": "qwen_prefill", "entry": "30a56d4cd32c", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 2, "design": "qwen_prefill", "entry": "67b1d3f92e6a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3808}
+{"core": 3, "design": "qwen_prefill", "entry": "67b1d3f92e6a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 4, "design": "qwen_prefill", "entry": "67b1d3f92e6a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 5, "design": "qwen_prefill", "entry": "67b1d3f92e6a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 2, "design": "qwen_prefill", "entry": "6c6048199656", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3808}
+{"core": 3, "design": "qwen_prefill", "entry": "6c6048199656", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 4, "design": "qwen_prefill", "entry": "6c6048199656", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 5, "design": "qwen_prefill", "entry": "6c6048199656", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 2, "design": "qwen_prefill", "entry": "b1a9cadeac52", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3808}
+{"core": 3, "design": "qwen_prefill", "entry": "b1a9cadeac52", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 4, "design": "qwen_prefill", "entry": "b1a9cadeac52", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 5, "design": "qwen_prefill", "entry": "b1a9cadeac52", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4432}
+{"core": 2, "design": "qwen_prefill", "entry": "054d97018679", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2256}
+{"core": 3, "design": "qwen_prefill", "entry": "054d97018679", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 4, "design": "qwen_prefill", "entry": "054d97018679", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 5, "design": "qwen_prefill", "entry": "054d97018679", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 2, "design": "qwen_prefill", "entry": "d1bca2bc2a3b", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2256}
+{"core": 3, "design": "qwen_prefill", "entry": "d1bca2bc2a3b", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 4, "design": "qwen_prefill", "entry": "d1bca2bc2a3b", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 5, "design": "qwen_prefill", "entry": "d1bca2bc2a3b", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 2, "design": "qwen_prefill", "entry": "f5a938b410db", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2256}
+{"core": 3, "design": "qwen_prefill", "entry": "f5a938b410db", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 4, "design": "qwen_prefill", "entry": "f5a938b410db", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 5, "design": "qwen_prefill", "entry": "f5a938b410db", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 2, "design": "qwen_prefill", "entry": "27b3bfa2b24c", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2256}
+{"core": 3, "design": "qwen_prefill", "entry": "27b3bfa2b24c", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 4, "design": "qwen_prefill", "entry": "27b3bfa2b24c", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 5, "design": "qwen_prefill", "entry": "27b3bfa2b24c", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 2, "design": "qwen_prefill", "entry": "20fc3a9cbe8f", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2256}
+{"core": 3, "design": "qwen_prefill", "entry": "20fc3a9cbe8f", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 4, "design": "qwen_prefill", "entry": "20fc3a9cbe8f", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 5, "design": "qwen_prefill", "entry": "20fc3a9cbe8f", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 2, "design": "qwen_prefill", "entry": "e5d861c16b9d", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2256}
+{"core": 3, "design": "qwen_prefill", "entry": "e5d861c16b9d", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 4, "design": "qwen_prefill", "entry": "e5d861c16b9d", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 5, "design": "qwen_prefill", "entry": "e5d861c16b9d", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 2, "design": "qwen_prefill", "entry": "09b34cc7d35c", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2256}
+{"core": 3, "design": "qwen_prefill", "entry": "09b34cc7d35c", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 4, "design": "qwen_prefill", "entry": "09b34cc7d35c", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 5, "design": "qwen_prefill", "entry": "09b34cc7d35c", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 2, "design": "qwen_prefill", "entry": "a303567574fc", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2256}
+{"core": 3, "design": "qwen_prefill", "entry": "a303567574fc", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 4, "design": "qwen_prefill", "entry": "a303567574fc", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 5, "design": "qwen_prefill", "entry": "a303567574fc", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 2, "design": "qwen_prefill", "entry": "d026a1b1743e", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2256}
+{"core": 3, "design": "qwen_prefill", "entry": "d026a1b1743e", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 4, "design": "qwen_prefill", "entry": "d026a1b1743e", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 5, "design": "qwen_prefill", "entry": "d026a1b1743e", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 2, "design": "qwen_prefill", "entry": "9cae279d62db", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2256}
+{"core": 3, "design": "qwen_prefill", "entry": "9cae279d62db", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 4, "design": "qwen_prefill", "entry": "9cae279d62db", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
+{"core": 5, "design": "qwen_prefill", "entry": "9cae279d62db", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 4144}
 {"core": 2, "design": "qwen_prefill", "entry": "d8ce28b0ade0", "apps": ["swift-1.5-APEX"], "bytes": 8000}
 {"core": 3, "design": "qwen_prefill", "entry": "d8ce28b0ade0", "apps": ["swift-1.5-APEX"], "bytes": 4768}
 {"core": 4, "design": "qwen_prefill", "entry": "d8ce28b0ade0", "apps": ["swift-1.5-APEX"], "bytes": 3424}
@@ -11591,30 +11663,30 @@
 {"core": 3, "design": "qwen_prefill", "entry": "75ae385a1696", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2176}
 {"core": 2, "design": "qwen_prefill", "entry": "3acad04e7668", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3600}
 {"core": 2, "design": "qwen_prefill", "entry": "8fd41b03caf3", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 2160}
-{"core": 2, "design": "qwen_prefill", "entry": "efad4b02fabf", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3056}
-{"core": 3, "design": "qwen_prefill", "entry": "efad4b02fabf", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3056}
-{"core": 2, "design": "qwen_prefill", "entry": "974513f279f3", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3024}
-{"core": 3, "design": "qwen_prefill", "entry": "974513f279f3", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3024}
-{"core": 2, "design": "qwen_prefill", "entry": "937a3a27886a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3280}
-{"core": 3, "design": "qwen_prefill", "entry": "937a3a27886a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3280}
-{"core": 2, "design": "qwen_prefill", "entry": "5ae46e69a51c", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3056}
-{"core": 3, "design": "qwen_prefill", "entry": "5ae46e69a51c", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3056}
-{"core": 2, "design": "qwen_prefill", "entry": "eb2eb482b5a3", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3024}
-{"core": 3, "design": "qwen_prefill", "entry": "eb2eb482b5a3", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3024}
-{"core": 2, "design": "qwen_prefill", "entry": "41bffad5bcde", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3280}
-{"core": 3, "design": "qwen_prefill", "entry": "41bffad5bcde", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3280}
-{"core": 2, "design": "qwen_prefill", "entry": "30dda7f679ca", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3056}
-{"core": 3, "design": "qwen_prefill", "entry": "30dda7f679ca", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3056}
-{"core": 2, "design": "qwen_prefill", "entry": "5d84b5448cb7", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3024}
-{"core": 3, "design": "qwen_prefill", "entry": "5d84b5448cb7", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3024}
-{"core": 2, "design": "qwen_prefill", "entry": "9fed5b7c02fe", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3280}
-{"core": 3, "design": "qwen_prefill", "entry": "9fed5b7c02fe", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3280}
-{"core": 2, "design": "qwen_prefill", "entry": "204c8d0fb062", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3056}
-{"core": 3, "design": "qwen_prefill", "entry": "204c8d0fb062", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3056}
-{"core": 2, "design": "qwen_prefill", "entry": "893e717c8d2c", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3024}
-{"core": 3, "design": "qwen_prefill", "entry": "893e717c8d2c", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3024}
-{"core": 2, "design": "qwen_prefill", "entry": "6f7e280c67a6", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3280}
-{"core": 3, "design": "qwen_prefill", "entry": "6f7e280c67a6", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3280}
+{"core": 2, "design": "qwen_prefill", "entry": "efad4b02fabf", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 1712}
+{"core": 3, "design": "qwen_prefill", "entry": "efad4b02fabf", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 1712}
+{"core": 2, "design": "qwen_prefill", "entry": "974513f279f3", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 1680}
+{"core": 3, "design": "qwen_prefill", "entry": "974513f279f3", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 1680}
+{"core": 2, "design": "qwen_prefill", "entry": "937a3a27886a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 1936}
+{"core": 3, "design": "qwen_prefill", "entry": "937a3a27886a", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 1936}
+{"core": 2, "design": "qwen_prefill", "entry": "5ae46e69a51c", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 1712}
+{"core": 3, "design": "qwen_prefill", "entry": "5ae46e69a51c", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 1712}
+{"core": 2, "design": "qwen_prefill", "entry": "eb2eb482b5a3", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 1680}
+{"core": 3, "design": "qwen_prefill", "entry": "eb2eb482b5a3", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 1680}
+{"core": 2, "design": "qwen_prefill", "entry": "41bffad5bcde", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 1936}
+{"core": 3, "design": "qwen_prefill", "entry": "41bffad5bcde", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 1936}
+{"core": 2, "design": "qwen_prefill", "entry": "30dda7f679ca", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 1712}
+{"core": 3, "design": "qwen_prefill", "entry": "30dda7f679ca", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 1712}
+{"core": 2, "design": "qwen_prefill", "entry": "5d84b5448cb7", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 1680}
+{"core": 3, "design": "qwen_prefill", "entry": "5d84b5448cb7", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 1680}
+{"core": 2, "design": "qwen_prefill", "entry": "9fed5b7c02fe", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 1936}
+{"core": 3, "design": "qwen_prefill", "entry": "9fed5b7c02fe", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 1936}
+{"core": 2, "design": "qwen_prefill", "entry": "204c8d0fb062", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 1712}
+{"core": 3, "design": "qwen_prefill", "entry": "204c8d0fb062", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 1712}
+{"core": 2, "design": "qwen_prefill", "entry": "893e717c8d2c", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 1680}
+{"core": 3, "design": "qwen_prefill", "entry": "893e717c8d2c", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 1680}
+{"core": 2, "design": "qwen_prefill", "entry": "6f7e280c67a6", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 1936}
+{"core": 3, "design": "qwen_prefill", "entry": "6f7e280c67a6", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 1936}
 {"core": 2, "design": "qwen_prefill", "entry": "3c6eefea90f9", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 5088}
 {"core": 3, "design": "qwen_prefill", "entry": "3c6eefea90f9", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 5072}
 {"core": 2, "design": "qwen_prefill", "entry": "7126b4dbdffe", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 3872}

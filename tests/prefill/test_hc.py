@@ -9,6 +9,7 @@ from ml_dtypes import bfloat16
 
 import artlite
 from artlite.decode.hc import MIXERS
+from artlite.moe.gemm import row_group_block, row_group_gemm
 from artlite.operators import bfp16
 from artlite.operators.design import COLS
 from artlite.operators.fused import Library
@@ -51,24 +52,46 @@ def test_down(T: int, m: str) -> None:
         assert rel_native(got, want) < _tol(region.K), (c, rel_native(got, want))
 
 
+def _run_u8(lib: Library, op: object, A: torch.Tensor, W: np.ndarray, w_off: int) -> np.ndarray:
+    """``_run`` of a GEMM with byte C (``c_u8``): C (op.M, op.N) uint8."""
+    dev = artlite.Device()
+    w = np.zeros(op.w_bytes, np.uint8)
+    a, b = max(w_off, 0), min(w_off + op.w_bytes, W.size)
+    w[a - w_off:b - w_off] = W[a:b]
+    out = artlite.from_numpy(np.zeros(op.c_elems, bfloat16), dev)
+    bufs = [artlite.from_numpy(bfp16.to_panels(to_numpy(A)), dev), artlite.from_numpy(w.view(bfloat16), dev), out]
+    lib.run(lib.items([(op, "A", "W", "C")], dict(zip("AWC", (x._raw for x in bufs)))), bufs=[x._raw for x in bufs])
+    out.sync_from_device()
+    return out.numpy().view(np.uint8).reshape(op.M, op.N).copy()
+
+
 @pytest.mark.parametrize("T", [256, 64])
 def test_up(T: int) -> None:
+    """The gates in bf16 against the GGUF rows, and as sigmoid bytes against the bf16 gates' (``c_u8``)."""
     g, img, W = _image("qwen4", "", "", LAYERS)
     H, hc, rank = img.cfg.hidden_size, img.cfg.hc, img.cfg.hc_rank
     region = img.region(0, "hcu_a")
     pitch = HG.up_pitch(region)
-    gm = HG.up(img, region, T, pitch=pitch)
-    lib = Library("t_hc_up", [gm.op, _twin(gm.op)]).compile().load()
+    g8 = HG.up(img, region, T, pitch=pitch)
+    gm = row_group_gemm(region, T, pitch=pitch, mac_rows=min(3, -(-T // HG.UP_M)), m=HG.UP_M, tiles=HG.UP_TILES,
+                        slots=row_group_block(region)[0].G)  # (``up`` in bf16: the bytes' reference)
+    lib = Library("t_hc_up", [gm.op, _twin(gm.op), g8.op, _twin(g8.op)]).compile().load()
     A = (torch.randn(gm.op.M, rank, generator=torch.Generator().manual_seed(T)) * 0.5).bfloat16()
     Aq = to_torch(bfp16.from_panels(bfp16.to_panels(to_numpy(A)), gm.op.M, rank))
     C = _run(lib, gm.op, A, W, gm.w_off)[:T].float()
+    C8 = torch.from_numpy(_run_u8(lib, g8.op, A, W, g8.w_off)[:T].astype(np.float32))
     U = _f32(g, "blk.0.hc_attn_up.weight")
     h8, blk = H // COLS, region.blocks[0].tiles * region.blocks[0].G * region.blocks[0].R
     for c in range(COLS):
         for s in range(hc):
+            cols = slice(pitch * c + blk * s, pitch * c + blk * s + h8)
             want = Aq[:T] @ U[s * H + h8 * c + np.arange(h8)].T
-            got = C[:, pitch * c + blk * s:pitch * c + blk * s + h8]
-            assert rel_native(got, want) < _tol(rank), (c, s, rel_native(got, want))
+            assert rel_native(C[:, cols], want) < _tol(rank), (c, s, rel_native(C[:, cols], want))
+            # (the bytes of the bf16 gates' exact sigmoids: within one, at ~13% of them, where the table's error or its
+            # bf16 grid of 1/2 below 128 meets a byte's rounding; unbiased)
+            d = C8[:, cols].double() - torch.round(255 * torch.sigmoid(C[:, cols].double()))
+            assert d.abs().max() <= 1 and d.abs().mean() < 0.15 and d.mean().abs() < 0.01, (c, s, d.abs().max(),
+                                                                                            d.abs().mean(), d.mean())
 
 
 def _blocks(x: torch.Tensor) -> torch.Tensor:
@@ -173,16 +196,20 @@ def test_mix(T: int, out: str) -> None:
     xk = xs.view(T, hc, COLS, h8).transpose(1, 2).reshape(T, hc * H)  # (the down's K order)
     xnb = bfp16.to_panels(to_numpy(xk))
     xq = to_torch(bfp16.from_panels(xnb, T, hc * H)).view(T, COLS, hc, h8).transpose(1, 2).reshape(T, hc, H)
-    gates = torch.full((T, COLS, hc, gb), float("nan")).bfloat16()
-    gs = (torch.randn(T, hc, H, generator=g) * 3).bfloat16()
-    gates[..., :h8] = gs.view(T, hc, COLS, h8).transpose(1, 2)
-    gates = torch.cat([gates.view(T, COLS, hc * gb), torch.zeros(T, COLS, gp - hc * gb).bfloat16()], -1)
+    # (the sigmoids' bytes, [token][column][stream][block]: its padding anything)
+    sb = torch.randint(0, 256, (T, hc, H), generator=g)
+    gates = torch.randint(0, 256, (T, COLS, hc, gb), generator=g)
+    gates[..., :h8] = sb.view(T, hc, COLS, h8).transpose(1, 2)
+    gates = torch.cat([gates.view(T, COLS, hc * gb), torch.zeros(T, COLS, gp - hc * gb, dtype=torch.int64)], -1)
+    g_in = gates.flatten().numpy().astype(np.uint8).view(bfloat16)
+    sig = sb.double() / 255
+    sig_b = (sig / hc).float().bfloat16().double() * hc  # (each b / (255 hc) rounded to bf16)
     bufs = [artlite.empty((op.px_elems,), dtype=bfloat16, device=dev)] if panels else []
     bufs += [artlite.empty((T * H,), dtype=bfloat16, device=dev)] if rows else []
-    op.dispatch(artlite.from_numpy(xnb, dev), artlite.from_numpy(to_numpy(gates.flatten()), dev), *bufs)
-    exact = (xq.double() * torch.sigmoid(gs.double())).sum(1) / hc
-    # (the floor: each sigmoid rounded to bf16, the sum exact)
-    floor = rel((xq.double() * torch.sigmoid(gs.double()).bfloat16().double()).sum(1) / hc, exact)
+    op.dispatch(artlite.from_numpy(xnb, dev), artlite.from_numpy(g_in, dev), *bufs)
+    exact = (xq.double() * sig).sum(1) / hc
+    # (the floor: each gate rounded as the kernel's, the sum exact)
+    floor = rel((xq.double() * sig_b).sum(1) / hc, exact)
     got = []
     for b in bufs:
         b.sync_from_device()

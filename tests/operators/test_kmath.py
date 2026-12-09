@@ -44,6 +44,7 @@ CASES = {  # id: the function and its arguments
     "act-silu": ("act", {"table": "silu"}),
     "act-silu-f32": ("act", {"table": "silu", "f32": True}),
     "act-sigmoid": ("act", {"table": "sigmoid"}),
+    "act-sigmoid255": ("act", {"table": "sigmoid255"}),
     "act-gelu": ("act", {"table": "gelu"}),
     "act-gelu_erf": ("act", {"table": "gelu_erf"}),
     "silu_tanh": ("silu_tanh", {}),

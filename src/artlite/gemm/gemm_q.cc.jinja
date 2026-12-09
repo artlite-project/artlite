@@ -15,6 +15,10 @@ namespace {
 {% set dact = km.act(km.TABLES[act], table_arg=True) %}
 {{ dact.src }}
 {% endif %}
+{% if c_u8 %}
+{% set sact = km.act(km.SIGMOID255, table_arg=True) %}
+{{ sact.src }}
+{% endif %}
 {% from "artlite/gemm/gemm_q.epilogue.cc.jinja" import times_up %}
 
 }  // namespace
@@ -165,6 +169,41 @@ void {{ p }}_pack{{ slots }}({% for sl in range(slots) %}const bfloat16 *__restr
 {% endfor %}
         dst += {{ n_c }};
     }
+}
+
+{% endif %}
+{% if c_u8 %}
+// the packed C object (m x {{ n_c }} bf16) -> its values' sigmoids as bytes round(255 s), in place (row r at byte {{ n_c }} r:
+// the object's first half, which the memtile drains); 255 s through kmath.act's table of it (the core's two copies), whose
+// bf16 is the byte itself from 128 on (one rounding; below, a grid of 1/2 or finer rounded half to even: unbiased)
+void {{ p }}_sig8(bfloat16 *__restrict c, const uint32_t *__restrict tab_ab, const uint32_t *__restrict tab_cd)
+{
+{% if "act" in ablate %}
+    return;
+{% endif %}
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    {{ sact }}<{{ m * n_c }}>(c, c, tab_ab, tab_cd);
+    const aie::saturation_mode sat = aie::tile::current().get_saturation();
+    aie::set_saturation(aie::saturation_mode::saturate);  // (a table value rounded up to 256: 255)
+    const bfloat16 __aie_dm_resource_a *__restrict src = (const bfloat16 __aie_dm_resource_a *)c;
+    uint8 *__restrict dst = reinterpret_cast<uint8 *>(c);
+    // (each 64 values' bytes below their bf16: no store reaches a value not yet loaded; 256 y exact as int32, at most
+    // 8 fraction bits, then shifted back rounding half to even: II 5 a 64, aie::to_fixed's emulation 23)
+    AIE_PREPARE_FOR_POSTPIPELINING
+    for (int i = 0; i < {{ m * n_c // 64 }}; i++) {
+        const aie::vector<bfloat16, 64> v = aie::load_v<64>(src);
+        src += 64;
+        aie::vector<int32, 64> w;
+        w.insert(0, aie::vector<int32, 16>(bfloat16_to_int(v.extract<16>(0), 8)));
+        w.insert(1, aie::vector<int32, 16>(bfloat16_to_int(v.extract<16>(1), 8)));
+        w.insert(2, aie::vector<int32, 16>(bfloat16_to_int(v.extract<16>(2), 8)));
+        w.insert(3, aie::vector<int32, 16>(bfloat16_to_int(v.extract<16>(3), 8)));
+        aie::accum<acc32, 64> a;
+        a.from_vector(w);
+        aie::store_v(dst, a.template to_vector<uint8>(8));
+        dst += 64;
+    }
+    aie::set_saturation(sat);
 }
 
 {% endif %}

@@ -127,7 +127,10 @@ class Dataflow:
             # (whole-line windows: win columns of each row, the rest from the next row's or the object's tail, ``lines``)
             # (two bfp16 parts: [part][group][panels] to the groups' rows of both parts' panels)
             # (``ptail``: the parts are a pass pair's even and odd row tiles, their panels in turn)
-            c_dims=(stream_walk(c_l1, [(m // 8, no // 8 * 36), (no // 8, 36), (2, m // 8 * no // 8 * 36), (36, 1)])
+            # (``c_u8``: each core's object's bytes, in its first half: rows of n_c bytes)
+            c_dims=(stream_walk(c_l1, [(m, geo.n_c // 2), (geo.n_c // 2, 1)], [(0, 0)] * 2)
+                    if geo.c_u8 else
+                    stream_walk(c_l1, [(m // 8, no // 8 * 36), (no // 8, 36), (2, m // 8 * no // 8 * 36), (36, 1)])
                     if geo.c_parts == 2 and geo.ptail else
                     stream_walk(c_l1, [(m // 8, no // 8 * 36), (2, m // 8 * no // 8 * 36), (no // 8 * 36, 1)])
                     if geo.c_parts == 2 else
@@ -336,7 +339,7 @@ class Dataflow:
         geo = self.geo
         if geo.c_panels:
             return geo.M * geo.N // 64 * geo.c_panels - (geo.c_panels - 64)
-        return geo.M * geo.N * 9 // 16 if geo.c_bfp16 else geo.M * geo.N
+        return geo.M * geo.N * 9 // 16 if geo.c_bfp16 else geo.M * geo.N // 2 if geo.c_u8 else geo.M * geo.N
 
     def c_chain(self, ch: int, c: int) -> list[TensorAccessPattern]:
         """Row groups: the C drain of column c for token chunk ``ch`` as one chained task, a BD per C object of a pass
@@ -348,6 +351,12 @@ class Dataflow:
         step = cols[1] - cols[0] if len(cols) > 1 else G * geo.TR
         assert all(b - a == step for a, b in itertools.pairwise(cols)) and geo.passes <= MAX_BD_ITER, cols
         assert (geo.slots * R) % 2 == 0 and (G * R) % 2 == 0, "C runs of whole 32-bit words"
+        if geo.c_u8:  # (bytes: the same walk in bf16 units, two values a unit)
+            assert (geo.slots * R) % 4 == 0 and (G * R) % 4 == 0 and step % 4 == 0 and cols[0] % 2 == 0, (cols, step)
+            N = geo.N // 2
+            return [TensorAccessPattern((geo.M, N), ch * rows * m * N + (cols[0] + geo.slots * R * v) // 2,
+                                        [geo.passes, rows * m, geo.tiles, geo.slots * R // 2],
+                                        [step // 2, N, G * R // 2, 1]) for v in range(geo.vp)]
         return [TensorAccessPattern((geo.M, geo.N), ch * rows * m * geo.N + cols[0] + geo.slots * R * v,
                                     [geo.passes, rows * m, geo.tiles, geo.slots * R], [step, geo.N, G * R, 1])
                 for v in range(geo.vp)]

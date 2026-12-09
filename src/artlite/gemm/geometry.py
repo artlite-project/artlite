@@ -159,6 +159,7 @@ class GemmSpec:
     dual: int = 0
     qt: tuple[tuple[int, int, int], ...] = ()
     a_split: int = 0
+    c_u8: bool = False
 
     def __post_init__(self) -> None:
         for name in ("out_cols", "blocks", "a_cols", "ablate", "qt"):
@@ -255,6 +256,7 @@ class Geometry:
     c_panels: int = 0  # (C as bf16 MMUL panels [M / 8][N / 8][c_panels]: the GEMM's 64 values first in each slot)
     a_split: int = 0  # (> 0: column c's A from column a_k0 + c a_split: a split-K projection, ``GemmSpec.a_split``)
     m: int = 0
+    c_u8: bool = False  # (C rows of bytes, round(255 sigmoid): ``GemmSpec.c_u8``)
 
     @property
     def mc(self) -> int:
@@ -489,6 +491,9 @@ class Geometry:
         assert n_out % 2 == 0, "C rows of whole 32-bit words"
         # packed C object rows: whole 16-byte items, the memtile drops the columns past n_out
         n_c = -(-n_out // 8) * 8 if c_pack else n_out
+        # (bytes: rows of whole 32-bit words, a C row's values one run of a pass)
+        assert not spec.c_u8 or (c_pack and groups > 1 and n_c == n_out and n_out % 4 == 0 and spec.N % 2 == 0
+                                 and not c_bfp16 and dq_core), "c_u8: packed row groups of GemmQd"
         # whole-line drains (where they fit): C object rows of a pass's carry and its own columns, drained in windows
         # of ``win`` columns
         N = spec.N
@@ -576,7 +581,7 @@ class Geometry:
             tail=tail, ptail=spec.ptail, pt_part=spec.ptail_part, dual=dual, run=spec.run, qt=spec.qt,
             KA=KA, a_k0=a_k0, a_K=a_K, overrun=overrun, w_bytes=w_bytes, halves=halves, n_read=n_read, n=n, nm=nm,
             c_pack=c_pack, slots=slots, vp=vp, n_out=n_out, n_c=n_c, carry=None, win=n_out, c_parts=1,
-            c_panels=spec.c_panels, a_split=spec.a_split)
+            c_panels=spec.c_panels, a_split=spec.a_split, c_u8=spec.c_u8)
         if spec.ptail:  # (a pass pair's even and odd row tiles: the two parts of one C object, their panels in turn)
             assert silu and c_parts == 2 and halves == 1, "ptail: gate / up passes in pairs (lines)"
             return replace(plain, c_parts=2), None
