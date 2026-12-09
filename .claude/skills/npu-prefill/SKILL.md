@@ -61,9 +61,12 @@ movement, **aie-kernel-perf-optimization**.
   They exist only for operators in the library (an unknown name raises) and are range-checked against the arguments'
   declared sizes (declare the cache argument with padding past its end). One parameter name has one value per program,
   so two variants of an operator that need different values cannot share a program. A parameter's range is the
-  tightest among all operators in the library that read it, in any program, so one name for every size needs the
-  arguments padded by the largest size less the smallest (`ChunkPrefill.SHARED_KV_RANGE`, the overlay's `KV_PAD`); a
-  variant with a smaller argument otherwise gets a separate name or, where its value is fixed, no parameter at all.
+  tightest among all operators in the library that read it, in any program, so one name for every size needs every
+  reader's argument padded by the largest size less the smallest (the attentions', the preps' and QSA's pooled keys':
+  `kv_pad`, `ChunkPrefill.SHARED_KV_RANGE`, the overlay's `KV_PAD`); a variant with a smaller argument otherwise gets
+  a separate name or, where its value is fixed, no parameter at all. A missed reader fails only where the plan puts a
+  small chunk near the caches' end: the slice tests call `tests.common.check_param_ranges` (every size's values at
+  every start the planner allows, against the library's `params.txt`).
   A library's runtime sequence reads at most 32 parameters (aiecc refuses more), so names per size run out fast
   (Qwen4's 11 sizes reached 80): pad instead, and give per-size data a pitch that does not depend on the size (QSA's
   masks at 4096 tokens a window, so a window's offset is one parameter).
