@@ -1,0 +1,91 @@
+// HcMixOperator: a mixer's block input from the normed streams and the gates (module docstring of prefill/hc/mix.py)
+{% set sig = km.act(km.SIGMOID, table_arg=True) %}
+{{ sig.src }}
+
+namespace {
+// stream s's term of a group's mix: acc[64 kb + 8 t + e] (+)= xn_s sg / {{ hc }} (xn: xn_s's {{ R // 8 }} panels; sg:
+// sigmoid(g_s), [token 8][{{ GB }}] bf16, its first {{ R }} valid; acc: per 8-channel block kb a panel's 64 values,
+// [token][channel])
+template <bool FIRST>
+[[clang::always_inline]] inline void {{ p }}_term(const al::panel *__restrict xn, const bfloat16 *__restrict sg,
+                                                 float *__restrict acc)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    const al::BV I = al::eye();
+    al::BIn<aie_dm_resource::a> xi(xn);
+    const bfloat16 __aie_dm_resource_b *__restrict pg = al::bank<aie_dm_resource::b>(sg);
+    float *__restrict pa = acc;
+    const aie::vector<bfloat16, 64> q = aie::broadcast<bfloat16, 64>({{ 1.0 / hc }}f);
+    AIE_LOOP_NO_UNROLL
+    for (int kb = 0; kb < {{ R // 8 }}; kb++) {
+        al::MM8 t;
+        t.mul(xi.pop(), aie::op_transpose(I));  // (the panel's values, exact in bf16)
+        const aie::vector<bfloat16, 64> x = t.to_accum().template to_vector<bfloat16>();
+        const aie::vector<bfloat16, 64> g = al::load_rows<8, 8>(pg, {{ GB }});
+        pg += 8;
+        const aie::vector<bfloat16, 64> s = aie::mul(g, q).template to_vector<bfloat16>();
+        if constexpr (FIRST)
+            aie::store_v(pa, aie::mul(x, s).template to_vector<float>());
+        else
+            aie::store_v(pa, aie::mac(aie::accum<accfloat, 64>(aie::load_v<64>(pa)), x, s).template to_vector<float>());
+        pa += 64;
+    }
+}
+}  // namespace
+
+extern "C" {
+
+// stream 0's term (acc =) of the gates g (sg: their sigmoids, scratch; ta, tb: the sigmoid table's copies)
+void {{ p }}_s0(const al::panel *__restrict xn, const bfloat16 *__restrict g, float *__restrict acc,
+                bfloat16 *__restrict sg, const uint32_t *__restrict ta, const uint32_t *__restrict tb)
+{
+    {{ sig }}<{{ 8 * GB }}>(g, sg, ta, tb);
+    {{ p }}_term<true>(xn, sg, acc);
+}
+
+// a later stream's (acc +=)
+void {{ p }}_s(const al::panel *__restrict xn, const bfloat16 *__restrict g, float *__restrict acc,
+               bfloat16 *__restrict sg, const uint32_t *__restrict ta, const uint32_t *__restrict tb)
+{
+    {{ sig }}<{{ 8 * GB }}>(g, sg, ta, tb);
+    {{ p }}_term<false>(xn, sg, acc);
+}
+
+// the group's block input from acc -> out: {{ "[hi panels | lo panels]" if panels == 2 else "panels" if panels else "" }}{{ " | " if panels and rows }}{{ "rows [token 8][" ~ R ~ "] bf16" if rows }}
+void {{ p }}_o(const float *__restrict acc, al::panel *__restrict out)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    const float __aie_dm_resource_a *__restrict pa = al::bank<aie_dm_resource::a>(acc);
+{% if panels %}
+    al::BOut<aie_dm_resource::c> oh(out);
+{% endif %}
+{% if panels == 2 %}
+    al::BOut<aie_dm_resource::d> ol(out + {{ R // 8 }});
+    const al::BV nI = al::neg_eye();
+{% endif %}
+{% if rows %}
+    bfloat16 *__restrict pr = reinterpret_cast<bfloat16 *>(out + {{ panels * R // 8 }});
+{% endif %}
+    AIE_LOOP_NO_UNROLL
+    for (int kb = 0; kb < {{ R // 8 }}; kb++) {
+        const aie::accum<accfloat, 64> v(aie::load_v<64>(pa));
+        pa += 64;
+{% if panels == 2 %}
+        al::BV hi, lo;
+        al::split_hilo(v, nI, hi, lo);
+        oh.push(hi);
+        ol.push(lo);
+{% elif panels %}
+        oh.push(v.template to_vector<bfp16ebs8>());
+{% endif %}
+{% if rows %}
+        const aie::vector<bfloat16, 64> b = v.template to_vector<bfloat16>();
+{% for t in range(8) %}
+        aie::store_v(pr + {{ R * t }}, b.template extract<8>({{ t }}));
+{% endfor %}
+        pr += 8;
+{% endif %}
+    }
+}
+
+}  // extern "C"

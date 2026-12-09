@@ -13,10 +13,12 @@ from artlite.operators import bfp16
 from artlite.operators.design import COLS
 from artlite.operators.fused import Library
 from artlite.prefill.hc import gemm as HG
+from artlite.prefill.hc.lo import HcLoOperator
+from artlite.prefill.hc.mix import HcMixOperator
 from artlite.prefill.hc.norm import G_PAD, W_PAD, HcNormOperator
 
 from ..common import to_numpy, to_torch
-from ..numerics import rel_native
+from ..numerics import rel, rel_native
 from .test_gemm import _image, _run, _tol, _twin
 
 LAYERS = (0,)
@@ -120,3 +122,74 @@ def test_norm(T: int, init: bool) -> None:
     xn = to_torch(bfp16.from_panels(xnb.numpy(), T, hc * H))
     ref = _xn_ref(want.float(), gamma, eps)
     assert rel_native(xn, ref) < 1e-2, rel_native(xn, ref)
+
+
+def _silu(x: torch.Tensor) -> torch.Tensor:
+    return x * torch.sigmoid(x)
+
+
+@pytest.mark.parametrize("inject", [True, False], ids=["inject", "head"])
+@pytest.mark.parametrize("T", [64, 256])
+def test_lo(T: int, inject: bool) -> None:
+    pitch, rank, hc = 320, 256, 4
+    n = rank + (hc if inject else 0)
+    op = HcLoOperator(T=T, pitch=pitch, rank=rank, hc=hc, inject=inject).compile()
+    dev = op.device
+    g = torch.Generator().manual_seed(T + inject)
+    C = torch.full((T, COLS, pitch), float("nan")).bfloat16()  # (the rows past n: garbage)
+    C[:, :, :n] = (torch.randn(T, COLS, n, generator=g) * 2).bfloat16()
+    lb = artlite.empty((op.l_elems,), dtype=bfloat16, device=dev)
+    wb = artlite.empty((T * hc * 2,), dtype=bfloat16, device=dev) if inject else None
+    op.dispatch(artlite.from_numpy(to_numpy(C.flatten()), dev), lb, *([wb] if inject else []))
+    s = torch.zeros(T, n)
+    for c in range(COLS):  # (fp32 sums in column order of the exact quarters)
+        s = s + C[:, c, :n].float() * 0.25
+    lb.sync_from_device()
+    L = to_torch(bfp16.from_panels(lb.numpy(), T, rank))
+    exact = _silu(s[:, :rank].double())
+    floor = rel(to_torch(bfp16.from_panels(bfp16.to_panels(exact.float().numpy()), T, rank)), exact)
+    assert rel(L, exact) < 1.1 * floor, (rel(L, exact), floor)
+    if inject:
+        wb.sync_from_device()
+        w = to_torch(wb.numpy()).float().view(T, hc, 2).sum(-1)
+        want = 2 * torch.sigmoid(s[:, rank:].double())
+        assert ((w.double() - want).abs() / want).max() < 1e-4, ((w.double() - want).abs() / want).max()
+
+
+@pytest.mark.parametrize("out", ["px", "moe"])
+@pytest.mark.parametrize("T", [64, 256])
+def test_mix(T: int, out: str) -> None:
+    H, hc, gp, gb = 2048, 4, 1056, 264
+    h8 = H // COLS
+    panels, rows = (1, False) if out == "px" else (2, True)
+    op = HcMixOperator(T=T, g_pitch=gp, g_blk=gb, panels=panels, rows=rows).compile()
+    dev = op.device
+    g = torch.Generator().manual_seed(T + panels)
+    xs = torch.randn(T, hc, H, generator=g) * (torch.rand(T, hc, 1, generator=g) + 0.5)
+    xk = xs.view(T, hc, COLS, h8).transpose(1, 2).reshape(T, hc * H)  # (the down's K order)
+    xnb = bfp16.to_panels(to_numpy(xk))
+    xq = to_torch(bfp16.from_panels(xnb, T, hc * H)).view(T, COLS, hc, h8).transpose(1, 2).reshape(T, hc, H)
+    gates = torch.full((T, COLS, hc, gb), float("nan")).bfloat16()
+    gs = (torch.randn(T, hc, H, generator=g) * 3).bfloat16()
+    gates[..., :h8] = gs.view(T, hc, COLS, h8).transpose(1, 2)
+    gates = torch.cat([gates.view(T, COLS, hc * gb), torch.zeros(T, COLS, gp - hc * gb).bfloat16()], -1)
+    bufs = [artlite.empty((op.px_elems,), dtype=bfloat16, device=dev)] if panels else []
+    bufs += [artlite.empty((T * H,), dtype=bfloat16, device=dev)] if rows else []
+    op.dispatch(artlite.from_numpy(xnb, dev), artlite.from_numpy(to_numpy(gates.flatten()), dev), *bufs)
+    exact = (xq.double() * torch.sigmoid(gs.double())).sum(1) / hc
+    # (the floor: each sigmoid rounded to bf16, the sum exact)
+    floor = rel((xq.double() * torch.sigmoid(gs.double()).bfloat16().double()).sum(1) / hc, exact)
+    got = []
+    for b in bufs:
+        b.sync_from_device()
+    if panels == 1:
+        px = to_torch(bfp16.from_panels(bufs[0].numpy(), T, H))
+        pfloor = rel(to_torch(bfp16.from_panels(bfp16.to_panels(exact.float().numpy()), T, H)), exact)
+        got.append(("px", rel(px, exact), 1.1 * (pfloor + floor)))
+    else:
+        p2 = to_torch(bfp16.from_panels(bufs[0].numpy(), T, 2 * H))
+        got.append(("hilo", rel(p2[:, :H] + p2[:, H:], exact), 1.5 * floor))
+        bfloor = rel(exact.float().bfloat16(), exact)
+        got.append(("rows", rel(to_torch(bufs[1].numpy()).view(T, H), exact), 1.1 * (bfloor + floor)))
+    for name, e, tol in got:
+        assert e < tol, (name, e, tol, floor)

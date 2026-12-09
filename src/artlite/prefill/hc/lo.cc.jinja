@@ -1,0 +1,69 @@
+// HcLoOperator: a mixer's down partials summed, silu(lo) as the up's A panels{{ ", 2 sigmoid(inject) as W" if inject }}
+// (module docstring of prefill/hc/lo.py)
+{% set silu = km.act(km.SILU, table_arg=True, f32=True) %}
+{{ silu.src }}
+{% if inject %}
+{% set sig = km.sigmoid(32) %}
+{{ sig.src }}
+{% endif %}
+
+extern "C" {
+
+// token t of a group: in [column {{ COLS }}][{{ P }}] (each column's partial sums of the down's rows) -> lo / {{ hc }} as bf16
+// at its panel slots of lb (lb[64 kb + 8 t + e]: channel 8 kb + e){{ ", inject / " ~ hc ~ " at st[" ~ hc ~ " t ..]" if inject }}
+void {{ p }}_t(const bfloat16 *__restrict in, bfloat16 *__restrict lb, float *__restrict st, int32_t t)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    const aie::vector<bfloat16, 32> q = aie::broadcast<bfloat16, 32>({{ 1.0 / hc }}f);
+    const bfloat16 __aie_dm_resource_a *__restrict px = al::bank<aie_dm_resource::a>(in);
+    bfloat16 *__restrict po = lb + 8 * t;
+    AIE_LOOP_NO_UNROLL
+    for (int j = 0; j < {{ R // 32 }}; j++) {
+        aie::accum<accfloat, 32> acc = aie::mul(aie::load_v<32>(px), q);
+{% for c in range(1, COLS) %}
+        acc = aie::mac(acc, aie::load_v<32>(px + {{ P * c }}), q);
+{% endfor %}
+        px += 32;
+        const aie::vector<bfloat16, 32> v = acc.template to_vector<bfloat16>();
+        aie::store_v(po, v.template extract<8>(0));
+        aie::store_v(po + 64, v.template extract<8>(1));
+        aie::store_v(po + 128, v.template extract<8>(2));
+        aie::store_v(po + 192, v.template extract<8>(3));
+        po += 256;
+    }
+{% if inject %}
+    const bfloat16 __aie_dm_resource_b *__restrict pi = al::bank<aie_dm_resource::b>(in + {{ R }});
+    aie::accum<accfloat, 16> ai = aie::mul(aie::load_v<16>(pi), q.template extract<16>(0));
+{% for c in range(1, COLS) %}
+    ai = aie::mac(ai, aie::load_v<16>(pi + {{ P * c }}), q.template extract<16>(0));
+{% endfor %}
+    aie::store_v(st + {{ hc }} * t, ai.template to_vector<float>().template extract<4>(0));
+{% endif %}
+}
+
+// the group's L panels (bfp16 of silu(lo): {{ R // 8 }} of 8 tokens x 8 channels) at out{{ ", then W: [token 8][stream " ~ hc ~ "][hi, lo] bf16 of 2 sigmoid(inject)" if inject }}
+// (ts: bf16 scratch; y: silu(lo) fp32; ta, tb: the SiLU table's copies)
+void {{ p }}_f(const bfloat16 *__restrict lb, const float *__restrict st, al::panel *__restrict out,
+               bfloat16 *__restrict ts, float *__restrict y, const uint32_t *__restrict ta, const uint32_t *__restrict tb)
+{
+    {{ silu }}<{{ 8 * R }}>(lb, ts, y, ta, tb);
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    al::BOut<aie_dm_resource::c> o(out);
+    const float __aie_dm_resource_a *__restrict q = al::bank<aie_dm_resource::a>(y);
+    AIE_LOOP_NO_UNROLL
+    for (int kb = 0; kb < {{ R // 8 }}; kb++) {
+        o.push(aie::accum<accfloat, 64>(aie::load_v<64>(q)).template to_vector<bfp16ebs8>());
+        q += 64;
+    }
+{% if inject %}
+    const aie::vector<float, 32> s = {{ sig }}(aie::load_v<32>(st));
+    aie::vector<bfloat16, 32> hi, lo;
+    al::split2<32>(aie::add(s, s), hi, lo);
+    const auto [w0, w1] = aie::interleave_zip(hi, lo, 1);
+    bfloat16 *__restrict pw = reinterpret_cast<bfloat16 *>(out) + {{ R // 8 * 36 }};
+    aie::store_v(pw, w0);
+    aie::store_v(pw + 32, w1);
+{% endif %}
+}
+
+}  // extern "C"
