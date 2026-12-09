@@ -1,0 +1,51 @@
+"""The HC mixers' GEMMs of a prefill on the decode image's regions (``decode.hc``: "hcd_<m>", "hcu_<m>").
+
+- ``down``: [lo | inject] partial sums: column c's tiles hold every row of the down matrix over its own K slice (the
+  streams' channels H / 8 c .. of each, ``Block.cat``), so the GEMM runs split over K (``GemmQdOperator``'s
+  ``a_split``): column c's A is the normed streams' panels from K column c ``K`` on (the panels' K permuted as the
+  image's: [column][stream][its channels]), its rows' partial sums (bf16) at c ``pitch`` of each token's C row; the
+  consumer sums the 8 columns' parts.
+- ``up``: the gates of the streams: GemmQd on the row-group tiles (K = the rank, a block per stream of the column's
+  channels, ``moe.gemm.row_group_gemm``), column c's at c ``pitch``: [stream][the block's rows] (each block's valid
+  rows first, then its tile padding).
+"""
+
+from ...decode.image import Region, TileImage
+from ...moe.gemm import row_group_block, row_group_gemm
+from ...operators.design import COLS
+from .. import gemm as PG
+
+
+def down_pitch(region: Region, T: int) -> int:
+    """C columns per column of ``down`` (its passes' whole-line windows, in whole 64-byte lines)."""
+    plan = PG._plan(region, [0], T, region.K_in, False)
+    return -(-plan.line_pitches[0] // 32) * 32
+
+
+def down(image: TileImage, region: Region, T: int, *, pitch: int, ops: dict | None = None) -> PG.Gemm:
+    """The down GEMM of T tokens (module docstring), C rows of COLS ``pitch`` (>= ``down_pitch``)."""
+    (b,) = region.blocks
+    assert b.cat and region.n_kc == 1 and pitch >= down_pitch(region, T), (region.name, pitch)
+    plan = PG._plan(region, [0], T, region.K_in, False)
+    kw = PG._kw(region, [0], T, region.K_in, COLS * pitch, plan.out_cols([0], [pitch]), few=False)
+    kw.update(a_cols=(0, COLS * region.K), a_split=region.K)
+    op = PG.gemm_op(kw, T, "qkv", ops)
+    return PG.Gemm(op, region.offset - op.hdr_skip)
+
+
+UP_TILES = 4  # tiles per pass of ``up`` (Q6_K: 44 rows a slot, 176 outputs a pass)
+UP_M = 48  # tokens per MAC row (four slots' C tiles and a pass's C object fit L1)
+
+
+def up_pitch(region: Region) -> int:
+    """C columns per column of ``up`` (its passes', in whole 64-byte lines)."""
+    b, nt = row_group_block(region)
+    return -(-(-(-nt // UP_TILES) * UP_TILES * b.G * b.R) // 32) * 32
+
+
+def up(image: TileImage, region: Region, T: int, *, pitch: int, ops: dict | None = None) -> PG.Gemm:
+    """The up GEMM of T tokens (module docstring), C rows of COLS ``pitch`` (>= ``up_pitch``): a pass's G slots in one
+    C object (``slots``: a token's pass outputs drain as one run), ``UP_M`` tokens per MAC row."""
+    rows = min(3, -(-T // UP_M))
+    return row_group_gemm(region, T, pitch=pitch, ops=ops, mac_rows=rows, m=UP_M, tiles=UP_TILES,
+                          slots=row_group_block(region)[0].G)

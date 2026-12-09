@@ -167,7 +167,9 @@ def _runs(region: Region) -> list[list[int]]:
 
 
 def _valid(region: Region, i: int) -> int:
-    return int((region.blocks[i].rows[0] >= 0).sum())
+    """Valid rows of block i in a column (a ``Block.cat`` block: G of its rows one row of the whole K)."""
+    b = region.blocks[i]
+    return int((b.rows[0] >= 0).sum()) // (b.G if b.cat else 1)
 
 
 def _plan(region: Region, run: list[int], T: int, K: int, few: bool) -> object:

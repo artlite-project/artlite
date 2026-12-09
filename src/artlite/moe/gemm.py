@@ -109,31 +109,41 @@ def shared_pitch(image: object, layers: list[int]) -> int:
     return -(-out // 32) * 32
 
 
+def row_group_block(region: object) -> tuple[object, int]:
+    """A row-group region's first block and its row tiles in a column: one block, or consecutive blocks of one format
+    (Qwen4's HC up: a block per stream, ``decode.hc``), each of whole tiles."""
+    b = region.blocks[0]
+    assert all((x.fmt, x.R, x.G) == (b.fmt, b.R, b.G) and region.rt0[x.name] == sum(y.tiles for y in region.blocks[:i])
+               for i, x in enumerate(region.blocks)), [x.name for x in region.blocks]
+    return b, sum(x.tiles for x in region.blocks)
+
+
 def row_group_tiles(region: object) -> int:
-    """Tiles per pass of a row-group GEMM on the region's block: ``ROW_GROUP_TILES``, or for planar tiles of fewer rows
+    """Tiles per pass of a row-group GEMM on the region's blocks: ``ROW_GROUP_TILES``, or for planar tiles of fewer rows
     the fewest passes of at most 64 rows that the format's passes may hold, in the fewest tiles (Q8_0's 16 tiles of 8
     rows: 2 passes of 64 MAC columns instead of 4 of 32, the A strip streamed half as often)."""
-    (b,) = region.blocks
+    b, nt = row_group_block(region)
     best = ROW_GROUP_TILES
     if planar(b.fmt, b.R, region.kc):
         for t in range(ROW_GROUP_TILES + 1, 64 // b.R + 1):
-            if -(-b.tiles // t) < -(-b.tiles // best) and slot(b.fmt).pass_tiles(b.fmt, b.R, t):
+            if -(-nt // t) < -(-nt // best) and slot(b.fmt).pass_tiles(b.fmt, b.R, t):
                 best = t
     return best
 
 
 def row_group_gemm(region: object, T: int, *, pitch: int, row: int = 0, ops: dict | None = None, mac_rows: int = 0,
-                   m: int = 0, whole: bool = False, tiles: int = 0) -> PG.Gemm:
-    """A dense GEMM of T tokens on a region of row-group tiles (one block: the shared down; a PARO Gemma's proj): GemmQd,
-    ``groups`` G, passes of ``tiles`` tiles (default ``row_group_tiles``), column c's outputs from c pitch on, in rows of
-    ``row`` bf16 (default COLS pitch: the columns past them left alone), from packed C objects of two slots where they
-    fit; mac_rows / m: the MAC rows and tokens per MAC row (default: 2 x 64 from T 128 on, else 1 x T); ``whole``: as
-    ``router``'s."""
-    (b,) = region.blocks
+                   m: int = 0, whole: bool = False, tiles: int = 0, slots: int = 0) -> PG.Gemm:
+    """A dense GEMM of T tokens on a region of row-group tiles (the shared down; a PARO Gemma's proj; Qwen4's HC up:
+    consecutive blocks, ``row_group_block``): GemmQd, ``groups`` G, passes of ``tiles`` tiles (default
+    ``row_group_tiles``), column c's outputs from c pitch on (its tiles' rows in order), in rows of ``row`` bf16
+    (default COLS pitch: the columns past them left alone), from packed C objects of two slots where they fit; mac_rows
+    / m: the MAC rows and tokens per MAC row (default: 2 x 64 from T 128 on, else 1 x T); ``whole``: as ``router``'s;
+    ``slots``: a C object's (``GemmQOperator``'s ``groups``; default 2)."""
+    b, nt = row_group_block(region)
     G, R = b.G, b.R
     tiles = tiles or row_group_tiles(region)
-    passes = -(-b.tiles // tiles)
-    assert tiles * passes * G * R <= pitch, (pitch, b.tiles)
+    passes = -(-nt // tiles)
+    assert tiles * passes * G * R <= pitch, (pitch, nt)
     if not mac_rows:
         mac_rows, m = (2, 64) if T >= 128 else (1, max(16, T))
     assert not row or row >= COLS * pitch
@@ -144,6 +154,8 @@ def row_group_gemm(region: object, T: int, *, pitch: int, row: int = 0, ops: dic
           "groups": G}
     if whole:
         kw.update(mc_param=CHUNK_PARAM, mc_unit=CHUNK_UNIT)
+    if slots:
+        kw["slots"] = slots
     if planar(b.fmt, R, region.kc):
         kw["tiles"] = tiles
     elif tiles != ROW_GROUP_TILES:  # (tile-major passes of other than 64 rows: a column's tiles in one pass)
@@ -152,10 +164,10 @@ def row_group_gemm(region: object, T: int, *, pitch: int, row: int = 0, ops: dic
     if b.fmt == "BFP16":  # (a PARO checkpoint's F16 shared down: GemmQ on its slots as tiles of kc / G, ``run``)
         n = 64 // R  # (row tiles of a pass)
         kw.update(K=region.kc // G, kc=region.kc // G, kc_group=1, groups=1, run=G, region_rt=G * kw["region_rt"],
-                  passes=-(-b.tiles * G // n),
-                  out_cols=[[pitch * c + 64 * p for p in range(-(-b.tiles * G // n))] for c in range(COLS)])
+                  passes=-(-nt * G // n),
+                  out_cols=[[pitch * c + 64 * p for p in range(-(-nt * G // n))] for c in range(COLS)])
         kw["blocks"] = ((0, kw["passes"]),)
-        assert G * b.tiles % n == 0 and 64 * kw["passes"] <= pitch, (b.tiles, pitch)
+        assert G * nt % n == 0 and 64 * kw["passes"] <= pitch, (nt, pitch)
         op = PG.gemm_op(kw, T, "down", ops)
     else:  # (packed C objects of two slots, ``geometry``'s slots; one slot where they do not fit L1: PARO Gemma's proj,
         # 2 x 80 columns)

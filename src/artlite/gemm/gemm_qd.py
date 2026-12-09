@@ -115,7 +115,7 @@ class GemmQdOperator(GemmQOperator):
         return {"A": (2, m * 72), "D": (D_DEPTH, nm * KT * 9 // 8),
                 "C": (lp.c_depth, m * g.n_out * 9 // 8 * g.c_parts if g.c_bfp16 else
                       (m * g.n_c + g.c_tail) * 2),
-                "acc": ((2 if lp.pingpong or g.halves == 2 or g.slots == 2 else 1) if g.silu or g.c_pack
+                "acc": (max(2 if lp.pingpong or g.halves == 2 else 1, g.slots) if g.silu or g.c_pack
                         else 0, m * nm * 2),
                 "sx": (1 if g.silu else 0, m * nm // lp.sxp),
                 **{k: (1, kmath.TABLES[g.act].table_words().nbytes) if g.silu and g.act not in ("silu", "situ")
@@ -200,6 +200,8 @@ class GemmQdOperator(GemmQOperator):
         against aiecc's placement (alternating runs): 3B Q2_K down (Q3_K, m 64, n 128, crossed) 5.74 -> 5.15 ms (aiecc
         put A and D of one k-tile in one region: the MAC cores' memory stall 1.58 -> 0.62 ms), gate/up (g4) 7.41 -> 7.13,
         3B Q3_K_M gate/up 7.32 -> 6.99, 1B Q3_K_L 4.99 -> 4.78; 3B Q5_K (crossed) unchanged."""
+        if g.slots > 2:  # (more C tiles than the plans place: aiecc's placement)
+            return None
         two = g.halves == 2 or lp.pingpong or g.slots == 2
         if lp.csplit:
             return self._place_plan(g, lp, "g1s", two)
@@ -336,8 +338,8 @@ class GemmQdOperator(GemmQOperator):
                                   TR=self.TR, pingpong=self.pingpong, planar=self.planar, hu=self.hdr_units,
                                   hp0=self.hdr_plane0, hs=self.hdr_slot_words, sxp=self.sxp, tq=self.tq, pair=False,
                                   us=self.us, c_pairs=False, macf="", slots=self.slots, dual=False,
-                                  pack_plan=pack_plan(self.nm, self.n_out, self.n_c, self.tiles, self.R)
-                                  if self.c_pack and self.slots == 2 else None,
+                                  pack_plan=pack_plan(self.nm, self.n_out, self.n_c, self.tiles, self.R, self.slots)
+                                  if self.c_pack and self.slots > 1 else None,
                                   **self._pace_vars(), **slot(self.fmt).qd_template_vars(self))
 
     def get_mlir_artifact(self) -> Module:
@@ -374,7 +376,7 @@ class GemmQdOperator(GemmQOperator):
                                        B_l1_ty=B_l1_ty, ws_ty=ws_ty, hb_ty=hb_ty, D_ty=D_ty)
         k_mm = (Kernel(f"{p}_mm2", "kernel.o", [A_l1_ty, D_ty, acc_ty, acc_ty]) if self.pingpong else
                 Kernel(f"{p}_mm", "kernel.o", [A_l1_ty, D_ty, acc_ty]))
-        k_pack = (Kernel(f"{p}_pack2", "kernel.o", [acc_ty, acc_ty, C_l1_ty]) if self.slots == 2 else
+        k_pack = (Kernel(f"{p}_pack{self.slots}", "kernel.o", [acc_ty] * self.slots + [C_l1_ty]) if self.slots > 1 else
                   Kernel(f"{p}_pack", "kernel.o", [acc_ty, C_l1_ty, *([np.int32] if self.carry else [])])) \
             if self.c_pack else None
 
@@ -382,7 +384,12 @@ class GemmQdOperator(GemmQOperator):
         b_l3, b_l1 = DP.b_chain(df, B_l2_ty, B_l1_ty, self.b_depth)
         # D: the dequantizing core -> the column's MAC cores (broadcast)
         d_f = [ObjectFifo(D_ty, name=f"gqD_{c}", depth=D_DEPTH) for c in range(COLS)]
-        a_l3, a_l1 = DP.a_chain(df, A_l2_ty, A_l1_ty, MR)
+        if self.a_split:  # (A per column: its rows' strips of its K slice)
+            a_l3, a_split = DP.a_split_chain(df, np.ndarray[(MR * df.a_obj,), np.dtype[bfloat16]], A_l1_ty, MR)
+            a_l1 = [[a_split[c][row] for c in range(COLS)] for row in range(MR)]
+        else:
+            a_l3, a_rows = DP.a_chain(df, A_l2_ty, A_l1_ty, MR)
+            a_l1 = [[a_rows[row]] * COLS for row in range(MR)]
         # C: the column's MAC cores join in its memtile
         c_l3, c_l1 = DP.c_join(df, C_l2_ty, C_l1_ty, MR, self.c_depth)
 
@@ -575,12 +582,14 @@ class GemmQdOperator(GemmQOperator):
                          if silu else [k_pack, Buffer(acc_ty, name=f"gq_acc_{c}_{row}")] if c_pack else [])
                 if pingpong or halves > 1 or self.slots == 2:
                     extra.append(Buffer(acc_ty, name=f"gq_accb_{c}_{row}"))
+                if self.slots == 4:
+                    extra += [Buffer(acc_ty, name=f"gq_acc{s_}_{c}_{row}") for s_ in "bcd"]
                 if self.csplit:  # (the tiles' second halves: the kernels reach them 16 KB on)
                     extra += [Buffer(acc_ty, name=f"gq_{h}_{c}_{row}") for h in ("acch", "accbh")]
                 if gelu:
                     extra += [Buffer(lut_ty, name=f"gq_{key}_{c}_{row}", initial_value=kmath.TABLES[self.act].table_words())
                               for key in ("lut", "lutb")]
-                workers.append(Worker(mac_fn, [pcs.get((c, 3 + row)), prm, d_f[c].cons(), a_l1[row].cons(),
+                workers.append(Worker(mac_fn, [pcs.get((c, 3 + row)), prm, d_f[c].cons(), a_l1[row][c].cons(),
                                                c_l1[row][c].prod(), k_zero,
                                                k_mm, *extra],
                                       tile=Tile(c, 3 + row), stack_size=self.mac_stack, dynamic_objfifo_lowering=True))

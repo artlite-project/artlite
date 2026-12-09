@@ -117,16 +117,16 @@ void {{ p }}_pack(const bfloat16 *__restrict acc, bfloat16 *__restrict c)
     }
 }
 
-{% if slots == 2 %}
+{% if slots > 1 %}
 {% macro window(s, w) -%}
 {%- if w == 0 %}h{{ s }}0{% elif w == 32 %}h{{ s }}1{% elif w < 0 %}aie::shuffle_up_fill(h{{ s }}0, z, {{ -w }})
 {%- elif w < 32 %}aie::shuffle_down_fill(h{{ s }}0, h{{ s }}1, {{ w }}){% else %}aie::shuffle_down_fill(h{{ s }}1, z, {{ w - 32 }}){% endif %}
 {%- endmacro %}
-// row groups, two slots per C object: C (m x {{ n_c }} row-major) = per tile t of the pass [slot 0's {{ R }} rows |
-// slot 1's], from the slots' MAC tiles a0, a1 (m x {{ n }}, 8x8 row-major sub-blocks): per token row its 8-value
-// items (``pack_plan``), each a sub-block row of one slot or lanes of two slots' rows shifted into place (a row's
-// values as two 32-lane halves h<slot>0, h<slot>1)
-void {{ p }}_pack2(const bfloat16 *__restrict a0, const bfloat16 *__restrict a1, bfloat16 *__restrict c)
+// row groups, {{ slots }} slots per C object: C (m x {{ n_c }} row-major) = per tile t of the pass [slot 0's {{ R }} rows |
+// slot 1's{{ " | .." if slots > 2 }}], from the slots' MAC tiles a0 .. (m x {{ n }}, 8x8 row-major sub-blocks): per token row its
+// 8-value items (``pack_plan``), each a sub-block row of one slot or lanes of several slots' rows shifted into place (a
+// row's values as two 32-lane halves h<slot>0, h<slot>1)
+void {{ p }}_pack{{ slots }}({% for sl in range(slots) %}const bfloat16 *__restrict a{{ sl }}, {% endfor %}bfloat16 *__restrict c)
 {
 {% if pack_plan.halves %}
     const aie::vector<bfloat16, 8> z8 = aie::zeros<bfloat16, 8>();
@@ -135,15 +135,17 @@ void {{ p }}_pack2(const bfloat16 *__restrict a0, const bfloat16 *__restrict a1,
     bfloat16 *__restrict dst = c;
     // (one loop over the rows, the MAC tiles walked [band][row] in 2-D: 1040 cycles a call at m = 64, n = 64; the
     // (band, row) nest: 1195)
-    const bfloat16 *__restrict w0 = a0, *__restrict w1 = a1;
-    dims_2d_t d0 = dims_2d_from_steps(8, 8, {{ 8 * n }}), d1 = d0;
+{% for sl in range(slots) %}
+    const bfloat16 *__restrict w{{ sl }} = a{{ sl }};
+    dims_2d_t d{{ sl }} = dims_2d_from_steps(8, 8, {{ 8 * n }});
+{% endfor %}
     for (int r = 0; r < {{ m }}; r++) {
-        const bfloat16 *__restrict s0 = w0;
-        const bfloat16 *__restrict s1 = w1;
-        w0 = add_2d_ptr(w0, d0);
-        w1 = add_2d_ptr(w1, d1);
+{% for sl in range(slots) %}
+        const bfloat16 *__restrict s{{ sl }} = w{{ sl }};
+        w{{ sl }} = add_2d_ptr(w{{ sl }}, d{{ sl }});
+{% endfor %}
 {% if pack_plan.halves %}
-{% for sl in (0, 1) %}
+{% for sl in range(slots) %}
         const aie::vector<bfloat16, 32> h{{ sl }}0 = al::concat({% for j in range(4) %}{{ "aie::load_v<8>(s%d + %d)" % (sl, 64 * j) if j < n // 8 else "z8" }}{{ ", " if not loop.last }}{% endfor %});
         const aie::vector<bfloat16, 32> h{{ sl }}1 = al::concat({% for j in range(4, 8) %}{{ "aie::load_v<8>(s%d + %d)" % (sl, 64 * j) if j < n // 8 else "z8" }}{{ ", " if not loop.last }}{% endfor %});
 {% endfor %}

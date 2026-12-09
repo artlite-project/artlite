@@ -103,7 +103,9 @@ class Dataflow:
         # column's B and C FIFOs, else refetched per pass in K chunks
         c_obj = m * no * 9 // 8 * geo.c_parts if cb else (m * geo.n_c + geo.c_tail) * 2
         others = 2 * obj_w * 4 + 2 * geo.nrows * c_obj  # (B, C: depth 2)
-        a_res = m * K * 9 // 8 <= min(A_RESIDENT_MAX, MEMTILE_BYTES - others - 4096)
+        # (``a_split``: the column's core rows' strips in one memtile object)
+        a_res = (geo.nrows if geo.a_split else 1) * m * K * 9 // 8 <= min(A_RESIDENT_MAX, MEMTILE_BYTES - others - 4096)
+        assert a_res or not geo.a_split, "a_split: the column's strips resident in its memtile"
         ak = K if a_res else geo.kc
         # bfp16 panels (36 bf16 units) arrive [kt][token group g = 2 band + half][k-step][panel] (shim
         # pattern); the memtile stores them [kt][band][k-step][half][panel] = the MAC pop order
@@ -318,6 +320,15 @@ class Dataflow:
         return TensorAccessPattern((geo.M * aK * 9 // 16,),
                                    (ch * geo.nrows + row) * (m // 8) * (aK // 8) * 36 + geo.a_k0 // 8 * 36,
                                    [n, K // KT, m // 8, 8 * 36], [0, 8 * 36, aK // 8 * 36, 1])
+
+    def a_split_tap(self, ch: int, c: int) -> TensorAccessPattern:
+        """``a_split``: column c's strips of token chunk ``ch`` (bf16 units), its core rows' in turn, each of the
+        column's K slice (resident: once)."""
+        geo = self.geo
+        m, K, aK = geo.m, geo.KA, geo.a_K
+        g = (m // 8) * (aK // 8) * 36  # (a strip's panels of the whole A row)
+        return TensorAccessPattern((geo.M * aK * 9 // 16,), ch * geo.nrows * g + (geo.a_k0 + c * geo.a_split) // 8 * 36,
+                                   [geo.nrows, K // KT, m // 8, 8 * 36], [g, 8 * 36, aK // 8 * 36, 1])
 
     @property
     def c_elems(self) -> int:

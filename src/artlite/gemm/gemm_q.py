@@ -153,6 +153,7 @@ class GemmQOperator(ArtcOperator):
         dual: int = 0,
         qt: tuple[tuple[int, int, int], ...] = (),
         situ_lb: float = 25.0,
+        a_split: int = 0,
     ):
         """``tiles``: decode tiles per pass (default 64 rows' worth; planar tiles: any count, MMUL-padded
         to a multiple of 16 rows; with ``silu`` whole SiLU groups, ``formats.gu_tiles``, or half groups of
@@ -194,7 +195,9 @@ class GemmQOperator(ArtcOperator):
         act(first part's C tile) times the second's (``act``: the gate / up activation), one C object per pair. ``qt``: a
         ``decode.image.Region.qt`` region's blocks (``geometry.Geometry.qt``: row tiles in groups sharing their last
         chunk's tile, a pass a group's; ``region_rt``: a column's tiles). ``act`` "situ" (Inkling's experts, GemmQd: C
-        = situ(gate, up), ``kmath.situ``): its linear beta ``situ_lb``.
+        = situ(gate, up), ``kmath.situ``): its linear beta ``situ_lb``. ``a_split`` (GemmQd): column c's A is the K
+        columns from ``a_cols``' k0 + c a_split (a projection split over K per column: each column's tiles hold its own
+        K slice of every row, Qwen4's HC down; C: the columns' partial sums), its strips in the column's memtile.
 
         Experiment switches (timing only, wrong results): ``ablate`` "dq" / "mm" compile the
         kernel bodies out ("hdr": GemmQd's Q4_K header expansion; "act": the gate/up epilogue), "ev_dq" / "ev_mm" /
@@ -206,7 +209,7 @@ class GemmQOperator(ArtcOperator):
             kc_group=kc_group, rt_stride=rt_stride, tiles=tiles, c_pack=c_pack, region_rt=region_rt, m=m,
             blocks=blocks, a_cols=a_cols, k_rep=k_rep, c_pairs=c_pairs, groups=groups, slots=slots,
             mc_param=mc_param, mc_unit=mc_unit, lines=lines, pace=pace, pass_step=pass_step, ptail=ptail, ptail_part=ptail_part,
-            c_panels=c_panels, run=run, dual=dual, qt=qt)
+            c_panels=c_panels, run=run, dual=dual, qt=qt, a_split=a_split)
         self.situ_lb = situ_lb
         self.geo, self.plan = self._size(*Geometry.variants(spec, dq_core=self.DQ_CORE), m=m)
         self.flow = Dataflow.make(self.geo)
@@ -438,8 +441,12 @@ class GemmQOperator(ArtcOperator):
                         continue
                     for _, tap in taps[c]:
                         b_prods[c].fill(W, tap, group=tg, wait=False)
-                for row in range(ROWS):
-                    a_prods[row].fill(A, flow.a_tap(ch, row), group=tg, wait=False)
+                if self.a_split:  # (a strip of each core row per column: its K slice)
+                    for c in range(COLS):
+                        a_prods[c].fill(A, flow.a_split_tap(ch, c), group=tg, wait=False)
+                else:
+                    for row in range(ROWS):
+                        a_prods[row].fill(A, flow.a_tap(ch, row), group=tg, wait=False)
                 for c in range(COLS):
                     if self.G > 1:
                         chained_fill(c_conses[c], C, flow.c_chain(ch, c), tg, wait=True)

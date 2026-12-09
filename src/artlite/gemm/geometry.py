@@ -29,24 +29,24 @@ class L1Error(ValueError):
 
 @dataclass(frozen=True)
 class PackPlan:
-    """A C row's 8-value items (``pack2``) from two slots' MAC rows: per item its segments (slot, window, lanes: a bit
-    mask): lane l of the segment's lanes is the slot row's value window + l; ``halves``: some item needs the rows as
-    32-lane halves (a window not a whole sub-block row)."""
+    """A C row's 8-value items (``pack2``, ``pack4``) from the slots' MAC rows: per item its segments (slot, window,
+    lanes: a bit mask): lane l of the segment's lanes is the slot row's value window + l; ``halves``: some item needs the
+    rows as 32-lane halves (a window not a whole sub-block row)."""
 
     items: tuple[tuple[tuple[int, int, int], ...], ...]
     halves: bool
 
 
-def pack_plan(n: int, n_out: int, n_c: int, tiles: int, R: int) -> PackPlan:
-    """The items of a C row of ``n_c`` columns: per tile t [slot 0's R rows | slot 1's], value t R + r of a slot's
+def pack_plan(n: int, n_out: int, n_c: int, tiles: int, R: int, slots: int = 2) -> PackPlan:
+    """The items of a C row of ``n_c`` columns: per tile t [slot 0's R rows | slot 1's | ..], value t R + r of a slot's
     MAC row (n columns); the columns past n_out repeat the last item's segment."""
-    assert n_out == 2 * tiles * R and n_c % 8 == 0 and n <= 64
+    assert n_out == slots * tiles * R and n_c % 8 == 0 and n <= 64
     items = []
     for k in range(n_c // 8):
         segs: list[list[int]] = []
         for lane in range(8):
             o = min(8 * k + lane, n_out - 1)
-            t, q = divmod(o, 2 * R)
+            t, q = divmod(o, slots * R)
             s_, r = divmod(q, R)
             w = t * R + r - lane
             if segs and segs[-1][0] == s_ and segs[-1][1] == w:
@@ -158,6 +158,7 @@ class GemmSpec:
     ptail_part: int = -1
     dual: int = 0
     qt: tuple[tuple[int, int, int], ...] = ()
+    a_split: int = 0
 
     def __post_init__(self) -> None:
         for name in ("out_cols", "blocks", "a_cols", "ablate", "qt"):
@@ -252,6 +253,7 @@ class Geometry:
     win: int
     c_parts: int
     c_panels: int = 0  # (C as bf16 MMUL panels [M / 8][N / 8][c_panels]: the GEMM's 64 values first in each slot)
+    a_split: int = 0  # (> 0: column c's A from column a_k0 + c a_split: a split-K projection, ``GemmSpec.a_split``)
     m: int = 0
 
     @property
@@ -393,7 +395,8 @@ class Geometry:
                                (kc // 256 % groups == 0 or groups == 2 * (kc // 256))), groups
         KA = k_rep * K // groups * (2 if dual else 1)
         a_k0, a_K = spec.a_cols[0], spec.a_cols[1] or KA
-        assert a_k0 % kc == 0 and a_k0 + KA <= a_K
+        assert a_k0 % kc == 0 and a_k0 + KA + (COLS - 1) * spec.a_split <= a_K
+        assert not spec.a_split or (dq_core and spec.a_split % KT == 0 and k_rep == 1 and groups == 1), "a_split: GemmQd"
         tiles = spec.tiles or 64 // rows
         TR = tiles * rows
         act = spec.act
@@ -472,11 +475,13 @@ class Geometry:
         # row groups: a C object holds ``slots`` slots of the pass's rows, as [tile][slot][row] (c_pack) or the MMUL tile
         # (one slot of 16-row tiles). Packed, it holds two: a tile's two slots are 2 R consecutive outputs (G 2: the
         # pass's outputs in one run), where single slots drain in runs of R outputs (Q8_0's 8 rows: 16-byte DDR writes,
-        # the shared down 6x slower); an odd R needs them (Q6_K's 11 rows: whole 32-bit words)
+        # the shared down 6x slower); an odd R needs them (Q6_K's 11 rows: whole 32-bit words). ``slots`` = G = 4: a
+        # pass's outputs in one run (Qwen4's HC up: 2 slots drained in runs of 22 outputs, 4x slower)
         slots = spec.slots or (2 if groups % 2 == 0 and spec.c_pack else 1)
+        assert slots in (1, 2, 4), slots
         vp = groups // slots  # (C objects per pass)
-        # (whole 16-row blocks: the memtile un-panelizes the MAC tile; two slots per C object: packed)
-        c_pack = spec.c_pack and (TR != n or slots == 2)
+        # (whole 16-row blocks: the memtile un-panelizes the MAC tile; several slots per C object: packed)
+        c_pack = spec.c_pack and (TR != n or slots > 1)
         assert not (spec.c_pack and silu), "packed C: not with the gate/up epilogue"
         # C object columns (whole 32-bit words: an odd row count packs one zero column more)
         assert groups % slots == 0 and (groups == 1 or slots == 1 or c_pack), (groups, rows)
@@ -571,7 +576,7 @@ class Geometry:
             tail=tail, ptail=spec.ptail, pt_part=spec.ptail_part, dual=dual, run=spec.run, qt=spec.qt,
             KA=KA, a_k0=a_k0, a_K=a_K, overrun=overrun, w_bytes=w_bytes, halves=halves, n_read=n_read, n=n, nm=nm,
             c_pack=c_pack, slots=slots, vp=vp, n_out=n_out, n_c=n_c, carry=None, win=n_out, c_parts=1,
-            c_panels=spec.c_panels)
+            c_panels=spec.c_panels, a_split=spec.a_split)
         if spec.ptail:  # (a pass pair's even and odd row tiles: the two parts of one C object, their panels in turn)
             assert silu and c_parts == 2 and halves == 1, "ptail: gate / up passes in pairs (lines)"
             return replace(plain, c_parts=2), None

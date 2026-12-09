@@ -42,6 +42,18 @@ def a_chain(df: Dataflow, l2_ty: Any, l1_ty: Any, rows: int) -> tuple[list[Objec
     return l3, l1
 
 
+def a_split_chain(df: Dataflow, l2_ty: Any, l1_ty: Any, rows: int) -> tuple[list[ObjectFifo], list[list[Any]]]:
+    """A per column (``a_split``): the column's core rows' strips as one object in its memtile (each strip's panels
+    re-laid as ``a_chain``'s: a split writes its input per part), split to its core rows, each part resent per pass;
+    the second list is indexed by column, then row."""
+    strip = df.a_obj  # (bf16 units)
+    l3 = [ObjectFifo(l2_ty, name=f"gqA_{c}", depth=1, from_stream_per_cons=df.a_wdims) for c in range(COLS)]
+    l1 = [l3[c].cons().split([strip * r for r in range(rows)], tile=Tile(c, 1), depths=[2] * rows,
+                             obj_types=[l1_ty] * rows, names=[f"gqA1_{c}_{r}" for r in range(rows)],
+                             repeat_counts=[df.a_repeat] * rows if df.a_repeat > 1 else None) for c in range(COLS)]
+    return l3, l1
+
+
 def c_join(df: Dataflow, l2_ty: Any, l1_ty: Any, rows: int, depth: int) -> tuple[list[ObjectFifo], list[list[Any]]]:
     """C per column: the column's cores' objects (``gqC1_<c>_<row>``, ``l1_ty``) join in its memtile (``gqC_<c>``);
     the second list is indexed by row, then column."""
@@ -59,12 +71,14 @@ def c_join(df: Dataflow, l2_ty: Any, l1_ty: Any, rows: int, depth: int) -> tuple
 
 def resolve(op: Any, workers: list[Any], streams: tuple[list, list, list], rows: int) -> Module:
     """The design's module: the runtime sequence (``op._sequence``) over the shim's side of the A, B and C streams
-    (A_l3, B_l3, C_l3) with the operator's A panels, weights and C as arguments."""
+    (A_l3, B_l3, C_l3) with the operator's A panels, weights and C as arguments (A per core row, or per column:
+    ``a_split``)."""
     a_l3, b_l3, c_l3 = streams
     A_ty = np.ndarray[(op.M * op.a_K * 9 // 16,), np.dtype[bfloat16]]
     W_ty = np.ndarray[(op.w_bytes // 2,), np.dtype[bfloat16]]  # bf16: fused ELFs pass bf16 buffers
     C_ty = np.ndarray[(op.c_elems,), np.dtype[bfloat16]]
-    a_prods = [a_l3[row].prod(tile=Tile(2 * row, 0)) for row in range(rows)]
+    a_prods = [a_l3[c].prod(tile=Tile(c, 0)) for c in range(COLS)] if op.a_split else \
+        [a_l3[row].prod(tile=Tile(2 * row, 0)) for row in range(rows)]
     b_prods = [b_l3[c].prod(tile=Tile(c, 0)) for c in range(COLS)]
     c_conses = [c_l3[c].cons(tile=Tile(c, 0)) for c in range(COLS)]
     sequence = op._sequence(a_prods, b_prods, c_conses, rows)

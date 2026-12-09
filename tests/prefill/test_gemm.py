@@ -33,6 +33,7 @@ from artlite.model_config import (
     llama_gguf,
     occamy_gguf,
     qwen3_gguf,
+    qwen4_gguf,
     qwen_gguf,
     spark_gguf,
     swift_gguf,
@@ -133,7 +134,7 @@ def _image(model: str, quant: str, size: str, layers: tuple[int, ...]) -> tuple[
             "kev": lambda: decision_gguf("kev"), "qwen3": lambda: qwen3_gguf(size), "lfm": lambda: lfm3_gguf(quant),
             "spark": lambda: spark_gguf(size, quant), "spark-bartowski": lambda: spark_gguf(size, quant, "bartowski"),
             "flint": lambda: flint_gguf(quant), "qwen3-paro": lambda: checkpoint("qwen3-0.6B-paro"),
-            "inkling": lambda: inkling_gguf(quant),
+            "inkling": lambda: inkling_gguf(quant), "qwen4": qwen4_gguf,
             "qwen35-paro5": lambda: checkpoint("qwen3.8-27B-paro-int5")}[base]()
     require(path)
     key = (path, layers, model)
@@ -143,7 +144,7 @@ def _image(model: str, quant: str, size: str, layers: tuple[int, ...]) -> tuple[
         layout = {"tails": model != base}
         if base in ("llama", "qwen3", "qwen3-paro"):
             from models.llama.image import LlamaImage as Image
-        elif base in ("qwen35", "occamy", "d3-lite", "swift", "kev", "qwen35-paro5"):
+        elif base in ("qwen35", "qwen4", "occamy", "d3-lite", "swift", "kev", "qwen35-paro5"):
             from models.qwen35.image import QwenImage as Image
         elif base == "lfm":
             from models.lfm.image import LfmImage as Image
@@ -159,7 +160,7 @@ def _image(model: str, quant: str, size: str, layers: tuple[int, ...]) -> tuple[
                 return InklingImage(g, InklingConfig.from_gguf(g), layers=layers, vocab=vocab)
         else:
             from models.gemma4.image import GemmaImage as Image
-        if base in ("llama", "qwen3", "qwen3-paro", "qwen35", "occamy", "d3-lite", "swift", "kev"):
+        if base in ("llama", "qwen3", "qwen3-paro", "qwen35", "qwen4", "occamy", "d3-lite", "swift", "kev"):
             layout["pairs"] = model.endswith("-tails")
         elif not base.startswith("spark"):
             layout = {}
