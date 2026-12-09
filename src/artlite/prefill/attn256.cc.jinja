@@ -255,11 +255,13 @@ void {{ p }}_qk(const al::panel *__restrict kr, {{ p }}_ws *__restrict ws)
     return;
 {% endif %}
 {% if QSA %}
-    {  // (the group's selection: its kind, and the records' keep masks when some keys are attended)
-        const int16_t *__restrict m = ws->bm + 8 * ws->st[0];
+    {  // (the group's selection: its kind, and the records' keep masks when some keys are attended; a group past the
+        // window, a chunk's padding's: all)
+        const int32_t g = ws->st[0];
+        const int16_t *__restrict m = ws->bm + 8 * (g < {{ QW }} ? g : 0);
         const uint32_t *__restrict w = reinterpret_cast<const uint32_t *>(m);
         const uint32_t any = w[0] | w[1] | w[2] | w[3], all = w[0] & w[1] & w[2] & w[3];
-        const int32_t kind = any == 0 ? 0 : all == 0x00FF00FFu ? 2 : 1;
+        const int32_t kind = g >= {{ QW }} || all == 0x00FF00FFu ? 2 : any == 0 ? 0 : 1;
         ws->st[1] = kind;
         if (kind == 0)
             return;

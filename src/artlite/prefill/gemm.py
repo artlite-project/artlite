@@ -54,7 +54,7 @@ OUT = {"gdn_out", "attn_out", "down", "o", "proj", "eh", "fc", "out"}  # project
 # drafter's, fc: a DFlash2 drafter's, out: LFM3's conv layers')
 WHICH = {"gdn_in": "qkv", "attn_in": "qkv", "gdn_out": "o", "attn_out": "o", "gate_up": "gu", "down": "down",
          "qkv": "qkv", "o": "o", "gate": "qkv", "proj": "o", "eh": "o", "fc": "o", "ikv": "qkv", "in": "qkv", "out": "o",
-         "ple": "qkv", "ekv": "qkv", "q": "qkv", "k": "qkv", "v": "qkv", "gin_q": "qkv", "gin_z": "qkv", "attn_q": "qkv", "attn_k": "qkv",
+         "ple": "qkv", "ekv": "qkv", "attn_iq": "qkv", "q": "qkv", "k": "qkv", "v": "qkv", "gin_q": "qkv", "gin_z": "qkv", "attn_q": "qkv", "attn_k": "qkv",
          "attn_v": "qkv", "up": "qkv", "pgate": "qkv", "router": "qkv",
          **{f"d{s}{h}": "qkv" for s in ("q", "k", "v", "ffn") for h in "ab"}}  # (Inkling's router, controllers' downs)
 assert set(WHICH.values()) == set(PACE_ROLES), "a GEMM's role is a pace class's (gemm.pacing)"

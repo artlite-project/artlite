@@ -7,7 +7,7 @@
 - ``QsaPrepOperator`` (the index queries as Q panels) within 1.1 x the bfp16 rounding of the exact normed and rotated
   queries;
 - ``QsaScoreOperator`` (the blocks' 16-bit keys): against the keys of the fp64 scores of the same bfp16 queries and
-  records (the cores accumulate in fp32), the keys past the chunk's blocks untouched;
+  records (the cores accumulate in fp32), the keys past the last object of 4 records untouched;
 - ``QsaSelectOperator`` (the blocks each query attends) exact: the top of its complete blocks by key (ties: the first
   ones) and every block from them on."""
 
@@ -135,7 +135,7 @@ def _key16(score: np.ndarray) -> np.ndarray:
     return np.round(y / 4096).astype(np.int16)
 
 
-@pytest.mark.parametrize("T, p0", [(256, 0), (1024, 2048)])
+@pytest.mark.parametrize("T, p0", [(256, 0), (1024, 2048), (1280, 2208)])
 def test_score(T: int, p0: int) -> None:
     nb, records, unset = 4096, 256, 12345
     op = QsaScoreOperator(T=T, nb=nb, records=records)
@@ -154,7 +154,7 @@ def test_score(T: int, p0: int) -> None:
     fused.sync_outputs()
     got = fused.get_buffer("K16").view(np.int16).reshape(T, nb)
     n = (p0 + T) // 4
-    assert (got[:, n:] == unset).all()
+    assert (got[:, -(-n // 32) * 32:] == unset).all()  # (the records' objects up to the chunk's end, the last one's all)
     qv = _panel_rows(qp, T).astype(np.float64)
     kv = bfp16.values(keys[:n]).astype(np.float64)
     h = np.maximum(np.einsum("thd,bd->thb", qv, kv), 0)

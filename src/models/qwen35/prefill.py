@@ -173,7 +173,7 @@ class QwenPrefill(ChunkPrefill):
         # expert's, the gathered norm's, the expert GEMMs'))
         self.moe = MoEPrefill(img, layers=self.layers, sizes=self.sizes, sub=SUB, eps=cfg.rms_norm_eps,
                               paro=9 * self.kh // 4 if self.paro else 0, plain=bool(cfg.hc)) if cfg.moe else None
-        self._moe_marks: dict[int, list[tuple[int, tuple[int, int, int]]]] = {}
+        self._moe_marks: dict[int | tuple[str, int], list[tuple[int, tuple[int, int, int]]]] = {}
         self._gemms: dict[str, object] = {}  # (one object per distinct GEMM)
         self._k_parts: dict[tuple, int] = {}  # (per region shape and size: output projections in resident K parts)
         self.sz = {t: self._size_ops(t) for t in sorted({self._t(T) for T in self.sizes})}
@@ -203,7 +203,7 @@ class QwenPrefill(ChunkPrefill):
         # (a non-causal model's chunks of up to SUB tokens: the packed GDN operators, one segment from the first token, so
         # that no reset zeroes its states: ``run``)
         self.fresh_sizes = tuple(T for T in self.pack_sizes if T <= SUB) if not cfg.causal and self.gdn else ()
-        self._starts: dict[int, list[int]] = {}
+        self._starts: dict[int | tuple[str, int], list[int]] = {}
         self._rows()
         self._library()
         self.runlists |= {("fresh", T): self._runlist_of(T, fresh=True) for T in self.fresh_sizes}
@@ -429,7 +429,7 @@ class QwenPrefill(ChunkPrefill):
     def _runlist(self, S: int) -> list[tuple]:
         return self._runlist_of(S * SUB)
 
-    def _layer_starts(self, T: int) -> list[int]:
+    def _layer_starts(self, T: int | tuple[str, int]) -> list[int]:
         return self._starts[T]
 
     def _runlist_of(self, T: int, *, packed: bool = False, tree: bool = False, fresh: bool = False) -> list[tuple]:
@@ -560,9 +560,10 @@ class QwenPrefill(ChunkPrefill):
     # ------------------------------------------------------------------
 
     def _block_items(self, L: int, T: int, p_in: PG.PhasePlan, *, packed: bool = False, tree: bool = False,
-                     fresh: bool = False) -> list[tuple]:
+                     fresh: bool = False, attn: AP.PrefillAttnOperator | None = None) -> list[tuple]:
         """Layer L's attention or GDN block of a chunk of size T after its input projections (``p_in``'s GEMMs into G):
-        its ops over the sub-chunks, the output in A (``_runlist_of``'s ``packed``, ``tree``, ``fresh``)."""
+        its ops over the sub-chunks, the output in A (``_runlist_of``'s ``packed``, ``tree``, ``fresh``; ``attn``: a
+        QSA attention, its masks from BM: ``prefill_hc``)."""
         ov, cfg, sl, t = self.ov, self.cfg, self._sl, self._t(T)
         S = T // t
         g_rb, a_rb = self.rb_g[self._phases(L)[0]], self.rb_a[self._phases(L)[0]]
@@ -572,7 +573,8 @@ class QwenPrefill(ChunkPrefill):
 
         rl: list[tuple] = []
         if cfg.attention[L]:
-            prep, attn = self._prep(p_in.layout, T), (self.pattn if packed or tree else self.attn)[T]
+            prep, qsa = self._prep(p_in.layout, T), attn is not None
+            attn = attn or (self.pattn if packed or tree else self.attn)[T]
             kv0, hb = ov.kv_off[L], ov.ash.kvh * ov.ash.head_bytes
             qn = f"PQN[{self.qn_off[L]}:{self.qn_off[L] + 4 * 2 * AP.HD}]"
             qs_g = COLS * 2 * prep.qc * AP.SLOT  # (bytes of a token group's Q slots: QS pass-major)
@@ -582,7 +584,7 @@ class QwenPrefill(ChunkPrefill):
                     sl("QS", j * u // 8 * qs_g, prep, i=3), f"KV[{kv0 + j * grp}:{kv0 + j * grp + hb}]")
                    for j in range(T // u if T >= SUB else 1)]
             rl.append((attn, sl("QS", 0, attn, i=0), f"KV[{kv0}:{kv0 + hb}]", sl("A", 0, attn, i=2),
-                       *([sl("SEG", 0, attn, i=3)] if packed or tree else [])))
+                       *([sl("SEG", 0, attn, i=3)] if packed or tree else [sl("BM", 0, attn, i=3)] if qsa else [])))
         else:
             gprep, scan, gout = self._gdn_ops(p_in.layout, T, packed or fresh, tree)
             i = self.gdn.index(L)
@@ -759,12 +761,12 @@ class QwenPrefill(ChunkPrefill):
                 self._conv_states()
         for d in self.drafters:
             d.before(dev, p0, T)
+        key = ("fresh", T) if fresh else self._chunk_key(T, p0)
         hooks = {}
-        for L, (_, i_e, i_g) in self._moe_marks.get(T, ()):
+        for L, (_, i_e, i_g) in self._moe_marks.get(self._split_key(T, key), ()):
             hooks[i_e] = functools.partial(self.moe.host_route, L, n=n, T=T, dev=dev, lib=self.lib)
             hooks[i_g] = functools.partial(self.moe.host_streams, L, n=n, T=T, dev=dev, lib=self.lib)
-        self._launch(T, p0, self.params(T, p0, n, self._cs_row(p0, n) if self.att else None), hooks or None,
-                     key=("fresh", T) if fresh else None)
+        self._launch(T, p0, self.params(T, p0, n, self._cs_row(p0, n) if self.att else None), hooks or None, key=key)
         for d in self.drafters:
             d.after(dev, p0, n, T)
 
@@ -828,7 +830,7 @@ class QwenPrefill(ChunkPrefill):
         """(a chunk's: its attention streams every pass's groups as an unpacked one's)"""
         return self.chunk_seconds(T, p0)
 
-    def _splits(self, T: int, p0: int, budget: float = PIECE_BUDGET_S) -> list[int]:
+    def _splits(self, T: int | tuple[str, int], p0: int, budget: float = PIECE_BUDGET_S) -> list[int]:
         """(an MoE layer: pieces from its shared expert and from its experts on: ``moe``)"""
         out = super()._splits(T, p0, budget)
         return sorted({*out, *(i for _, at in self._moe_marks.get(T, ()) for i in at)})

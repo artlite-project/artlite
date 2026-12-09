@@ -233,7 +233,7 @@ class QsaPrepOperator(ArtcOperator):
 class QsaScoreOperator(ArtcOperator):
     """Every query of a chunk of T tokens against every block of the layer's KEYS records up to the chunk's end: the
     blocks' 16-bit keys (K16: [token][``nb``] int16; the decode's ``qrec``: relu per head, the heads summed, the fp32
-    score's top bits). Passes of 1024 tokens (T below: one); core (c, r) takes 32 consecutive tokens of a pass (their
+    score's top bits). Passes of 1024 tokens (the last one's columns up to T); core (c, r) takes 32 consecutive tokens of a pass (their
     Q panels, QP, from the column's memtile object) and the records, ``R`` an object broadcast to the column's cores, from
     record 0 on, QS_N objects (``params``); its keys of 4 records [32 tokens][32] joined into the column's [128][32],
     drained into K16's rows. ``records``: KEYS' records (the layer's)."""
@@ -244,8 +244,8 @@ class QsaScoreOperator(ArtcOperator):
 
     def __init__(self, *, T: int, nb: int, records: int, dim: int = 128):
         self.cols = min(COLS, T // 128)
-        self.tp = min(T, 1024)  # (a pass's tokens)
-        assert T % 128 == 0 and T % self.tp == 0 and dim == 128 and nb % 256 == 0, (T, nb)
+        self.tp = COLS * 128  # (a pass's tokens; the last pass's columns up to T)
+        assert T % 128 == 0 and dim == 128 and nb % 256 == 0, (T, nb)
         self.T, self.nb, self.records, self.dim = T, nb, records, dim
         super().__init__()
 
@@ -260,10 +260,11 @@ class QsaScoreOperator(ArtcOperator):
                 ArgSpec("out", (T * self.nb,), bfloat16)]
 
     def params(self, p0: int) -> dict[str, int]:
-        """The parameters of a chunk at position p0 (a multiple of 32 R): its records' objects."""
-        n = (p0 + self.T) // 32
-        assert n % self.R == 0 and 8 * n <= self.nb and n <= self.records, (p0, n)
-        return {QS_N: n // self.R}
+        """The parameters of a chunk at position p0: its records' objects (the last one's records past the chunk too:
+        their blocks' keys past every query's complete ones, which the selection drops)."""
+        n = -(-(p0 + self.T) // (32 * self.R))
+        assert 8 * self.R * n <= self.nb and self.R * n <= self.records, (p0, n)
+        return {QS_N: n}
 
     def get_kernel_src(self) -> str:
         from ..decode.qsa import KEY_BASE, KEY_CLAMP
@@ -279,7 +280,7 @@ class QsaScoreOperator(ArtcOperator):
         o_ty = np.ndarray[(32 * 8 * R,), i16]
         o4_ty = np.ndarray[(4 * 32 * 8 * R,), i16]
         k_score = Kernel(f"{p}_score", "kernel.o", [k_ty, q_ty, o_ty])
-        cols, n_pass = self.cols, T // self.tp
+        cols, n_pass = self.cols, -(-T // self.tp)
         q3 = [ObjectFifo(q4_ty, name=f"qs_q{c}", depth=1) for c in range(cols)]
         q1 = [q3[c].cons().split([8 * QP_BYTES // 2 * r for r in range(4)], tile=Tile(c, 1), depths=[1] * 4,
                                  obj_types=[q_ty] * 4, names=[f"qs_qr{c}_{r}" for r in range(4)]) for c in range(cols)]
@@ -289,8 +290,8 @@ class QsaScoreOperator(ArtcOperator):
                                 obj_types=[o_ty] * 4, names=[f"qs_or{c}_{r}" for r in range(4)]) for c in range(cols)]
         p_n = ScratchpadParameter(QS_N, np.int32)
 
-        def core(f_q, f_k, f_o, ks, n_p):
-            for _ in range_(n_pass):
+        def core(f_q, f_k, f_o, ks, n_p, passes):
+            for _ in range_(passes):
                 q = f_q.acquire(1)
                 for _ in range32(n_p.read()):
                     k, o = f_k.acquire(1), f_o.acquire(1)
@@ -299,8 +300,9 @@ class QsaScoreOperator(ArtcOperator):
                     f_k.release(1)
                 f_q.release(1)
 
-        workers = [Worker(core, [q1[c][r].cons(), fk[c].cons(), o1[c][r].prod(), k_score, p_n], tile=Tile(c, 2 + r),
-                          stack_size=self.STACK) for c in range(cols) for r in range(4)]
+        workers = [Worker(core, [q1[c][r].cons(), fk[c].cons(), o1[c][r].prod(), k_score, p_n,
+                                 -(-(T - 128 * c) // self.tp)], tile=Tile(c, 2 + r), stack_size=self.STACK)
+                   for c in range(cols) for r in range(4)]
         n_qp, n_k, n_o, nb = T // 4 * QP_BYTES // 2, self.records * self.rec_bytes // 2, T * self.nb, self.nb
         ko = R * self.rec_bytes // 2  # (bf16 of an object of records)
 
@@ -310,6 +312,8 @@ class QsaScoreOperator(ArtcOperator):
             for b in range(n_pass):
                 for c in range(cols):  # (the column's 128 tokens of the pass: 1024 b + 128 c ..)
                     t0 = self.tp * b + 128 * c
+                    if t0 >= T:
+                        continue
                     qh[c].fill(QP, TensorAccessPattern((n_qp,), t0 // 4 * QP_BYTES // 2, [1, 1, 1, 32 * QP_BYTES // 2],
                                                        [0, 0, 0, 1]), group=tg)
                     chained_fill(kh[c], KEYS, [ChainPart(KEYS, TensorAccessPattern((n_k,), 0, [1, 2, 1, ko], [0, ko, 0, 1]),

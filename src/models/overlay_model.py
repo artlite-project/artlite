@@ -376,7 +376,8 @@ class OverlayModel(SpeculativeMixin, NpuModel):
         p, out = position, 0.0
         for T in self.prefill.plan(position, n, steps=False):
             out += self.prefill.chunk_seconds(T, p)
-            p += T
+            m = self.prefill.take(T, p, n)
+            p, n = p + m, n - m
         return out
 
     def _chunk(self, left: int, position: int | None = None, *, steps: bool = True) -> int:
@@ -496,7 +497,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
                 if progress is not None:
                     progress(i)
                 continue
-            n = min(T, end - i)
+            n = self.prefill.take(T, self.position, end - i)
             t0 = time.perf_counter()
             args = nxt.result() if nxt is not None else self._chunk_inputs(tokens[i:i + n], first=True)
             t1 = time.perf_counter()

@@ -184,6 +184,16 @@ class ChunkPrefill:
         """A GEMM's weights: its tiles in the overlay's image."""
         return f"W[{g.w_off}:{g.w_off + g.op.w_bytes}]"
 
+    def _chunk_key(self, T: int, p0: int) -> int | tuple[str, int]:
+        """The runlist of a chunk of size T at p0 (``_program``'s key): its size's, or a model's variant for the
+        position."""
+        return T
+
+    def _split_key(self, T: int, key: int | tuple[str, int] | None) -> int | tuple[str, int]:
+        """The runlist whose layers cut a chunk's program (``key``: its variant's, ``_program``) into pieces: its
+        size's (a packed or tree chunk's: the same items per layer)."""
+        return T
+
     def _layer_starts(self, T: int) -> list[int]:
         """The program item where each layer of a chunk of size T starts, and the program's end (``layer_entries``,
         after the first norm's sub-chunks)."""
@@ -193,11 +203,12 @@ class ChunkPrefill:
             starts.append(starts[-1] + self.layer_entries(L, n))
         return starts
 
-    def _splits(self, T: int, p0: int, budget: float = PIECE_BUDGET_S) -> list[int]:
+    def _splits(self, T: int | tuple[str, int], p0: int, budget: float = PIECE_BUDGET_S) -> list[int]:
         """The program items (``_runlist``) that start a piece: whole layers, each piece under ``budget`` seconds at p0,
         the pace's slowdown included (``pace_factor``; ``Library.run`` also cuts where a piece's control code would
-        exceed its BOs)."""
-        S, starts, f = self.subs(T), self._layer_starts(T), self.pace_factor()
+        exceed its BOs). T: the size, or a variant's runlist key (``_split_key``)."""
+        size = T if isinstance(T, int) else T[1]
+        S, starts, f = self.subs(size), self._layer_starts(T), self.pace_factor()
         splits, t = [], 0.0
         for k, L in enumerate(self.layers):
             s = self.layer_seconds(L, p0, S) * f
@@ -299,8 +310,11 @@ class ChunkPrefill:
         """Before a prompt of n tokens at p0 is timed: the library's hardware context and piece BOs, the items of the
         plan's chunks (else the first chunk's)."""
         self.lib.prepare()
-        for T in set(self.plan(p0, n)):
-            self._program(T)
+        p, left = p0, n
+        for T in self.plan(p0, n):
+            self._program(self._chunk_key(T, p))
+            m = self.take(T, p, left)
+            p, left = p + m, left - m
         self.pace_ready()
 
     def pace_factor(self) -> float:
@@ -329,11 +343,11 @@ class ChunkPrefill:
         return max(self.layer_seconds(L, p0, self.subs(T)) for L in self.layers) * self.pace_factor() <= PIECE_BUDGET_S
 
     def plan(self, p0: int, n: int, *, steps: bool = True) -> list[int]:
-        """The chunk sizes (in order) that run the first tokens of n from position p0: full chunks of the largest size
-        that fits, then the tail as the sizes of the least estimated time; tokens left (the overlay's SLOTS at most:
-        one decode step, which streams the weights once as a chunk does, without its ConfigureOps and the LM head's
-        dispatch, unless ``steps`` is False: a readout, which needs no LM head; fewer than ``MIN_TOKENS``; or no size
-        fits) are for decode steps."""
+        """The chunk sizes (in order) that run the first tokens of n from position p0 (each its ``take``): full chunks
+        of the largest size that fits, then the tail as the sizes of the least estimated time; tokens left (the
+        overlay's SLOTS at most: one decode step, which streams the weights once as a chunk does, without its
+        ConfigureOps and the LM head's dispatch, unless ``steps`` is False: a readout, which needs no LM head; fewer
+        than ``MIN_TOKENS``; or no size fits) are for decode steps."""
         out: list[int] = []
         while n >= (max(self.MIN_TOKENS, self.ov.SLOTS + 1) if steps else self.MIN_TOKENS):
             first = next((T for T in self.sizes if self.fits(T, p0)), 0)
@@ -350,19 +364,24 @@ class ChunkPrefill:
                 for k in range(1, u + 1):
                     best[k] = min((cost[T] + best[max(0, k - T // unit)][0], T) for T in ok)
                 T = best[u][1]
-            m = min(T, n)
+            m = self.take(T, p0, n)
             out.append(T)
             p0, n = p0 + m, n - m
         return out
+
+    def take(self, T: int, p0: int, n: int) -> int:
+        """The tokens of n that a chunk of size T at p0 takes (the rest: the next chunks')."""
+        return min(T, n)
 
     def alone_seconds(self, n: int, p0: int) -> float:
         """Estimated time of an input of n tokens at p0 alone: its chunks (``plan`` of a readout)."""
         key = ("alone", n, p0)
         if key not in self._est:
-            out, p = 0.0, p0
+            out, p, left = 0.0, p0, n
             for T in self.plan(p0, n, steps=False):
                 out += self.chunk_seconds(T, p)
-                p += T
+                m = self.take(T, p, left)
+                p, left = p + m, left - m
             self._est[key] = out
         return self._est[key]
 
@@ -449,9 +468,10 @@ class ChunkPrefill:
         # (another process's requests wait less, and so do the model's other sequences' steps: ``guest``)
         peers = _native.turn_peers() or (self.guest is not None and self.guest.waiting())
         budget = PEER_PIECE_S if peers else PIECE_BUDGET_S
-        cut = ("splits", T, p0, self.pace, budget)  # (a packed or tree chunk's: its size's, the same items per layer)
+        sk = self._split_key(T, key)
+        cut = ("splits", sk, p0, self.pace, budget)
         if cut not in self._est:
-            self._est[cut] = self._splits(T, p0, budget)
+            self._est[cut] = self._splits(sk, p0, budget)
         self.dispatches = self.lib.run(self._program(T if key is None else key),
                                        splits=[*self._est[cut], *(hooks or {})],
                                        bufs=list({id(b): b for b in self._buffers().values()}.values()), hooks=hooks,

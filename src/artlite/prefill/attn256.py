@@ -461,7 +461,8 @@ class PrefillAttnOperator(ArtcOperator):
     QSA (``qsa``, Qwen4: two streams, one token group per core): each query attends the keys of its selected blocks (BM,
     ``prefill.qsa.QsaSelectOperator``'s: a byte per query and cache group, bit 2 k + h for keys 4 h .. 4 h + 3 of
     record k). Per pass the streams carry windows of ``QSA_WINDOW`` groups, each after an object pair of its masks (the
-    core's token group's 8 queries' bytes, [group][query] in L1, ``mcopy``); a chunk lies in one window. In a group
+    core's token group's 8 queries' bytes, [group][query] in L1, ``mcopy``); a chunk's valid tokens lie in one window
+    (its padding's groups past it: all keys attended). In a group
     the core's queries do not attend the core skips its K and V objects; where some keys are attended, the others' scores
     are -16384 (as the causal mask's). ``qsa`` 1: a chunk in window 0; 2: in a later one, the full windows before it a
     task repeated at run time (``QA_KW``) and the rest as the window-0 design's (``_qsa_pass``)."""
@@ -506,7 +507,7 @@ class PrefillAttnOperator(ArtcOperator):
         assert not ring or self.nw <= ring
         self.qsa, self.windows = qsa, windows
         assert not qsa or (self.two and self.qg == 1 and causal and not pack and not window and pp == 1
-                           and qsa in (1, 2) and windows >= qsa and 32 * QSA_WINDOW % T == 0), (qsa, windows, T)
+                           and qsa in (1, 2) and windows >= qsa), (qsa, windows, T)
         super().__init__()
 
     def workspace(self) -> dict[str, int]:
@@ -593,10 +594,11 @@ class PrefillAttnOperator(ArtcOperator):
             return {QA_N: p0 // 32 + 1, QA_HA: GROUP // 2 * h[0], QA_HAN: h[1], QA_HB: GROUP // 2 * h[2], QA_HBN: h[3],
                     QA_CA: GROUP // 2 * c[0], QA_CAN: c[1], QA_CB: GROUP // 2 * c[2], QA_CBN: c[3]}
         out = {f"{QA_OFF}{self.T}": GROUP // 2 * (p0 // 32 + 1)}
-        if self.qsa:  # (the chunk's window: its full windows before it, its groups before the chunk's second)
+        if self.qsa:  # (the chunk's window: its full windows before it, its groups before the chunk's second; its
+            # valid tokens in it, the padding's past it attend all of their groups past it)
             T, W, h = self.T, QSA_WINDOW, p0 // 32 + 1
             kw = p0 // (32 * W)
-            assert (p0 + T - 1) // (32 * W) == kw and kw < self.windows, "a QSA chunk in one window of BM's"
+            assert (p0 + max(n, 1) - 1) // (32 * W) == kw and kw < self.windows, "a QSA chunk's tokens in one window"
             assert (kw == 0) == (self.qsa == 1), (p0, self.qsa)
             if kw:
                 return out | {f"{QA_KN}{T}": kw, f"{QA_KW}{T}": kw - 1, f"{QA_MW}{T}": kw * T * W // 2,

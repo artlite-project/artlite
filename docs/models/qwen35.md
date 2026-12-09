@@ -237,13 +237,16 @@ the whole cache and masks the blocks a query did not select (`decode/qsa.py`).
 A prompt's chunks run the same layers on 256 tokens at a time (`models/qwen35/prefill_hc.py`, `artlite/prefill/hc/`):
 the streams in bf16, each mixer as a down GEMM summed over the columns, an up GEMM and the mix, the Engram's
 projections and convolution, and QSA's pooled keys, so that the decode steps after the prompt continue from the
-caches, states and records the chunks leave.
+caches, states and records the chunks leave. Past 2051 positions a chunk also selects: per attention layer it scores
+every query against every block before the chunk's end, keeps each query's top 512 as bits, and the flash attention
+skips the cache groups that none of a core's queries selected and masks the rest (`artlite/prefill/qsa.py`). A chunk's
+tokens stay within one window of 4096 positions (its masks' unit), so a prompt after a cached prefix may take a short
+chunk up to the next window.
 
 What runs now, and its limits:
 
 - one sequence, without a drafter;
-- prompts in prefill chunks up to position 2051 (about 1.0 s for 1024 tokens), and past it as decode steps of four tokens
-  each (about 49 tokens/s at 32K: the prefill does not select QSA's blocks yet);
+- prompts in prefill chunks (about 1.0 s for 1024 tokens);
 - at most 65536 positions (the blocks' keys QSA's selection holds);
 - no images.
 
