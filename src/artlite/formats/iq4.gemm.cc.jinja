@@ -16,7 +16,9 @@
 
 {% if fmt == "IQ4_XS" %}
 // A unit's scales of the pass's rows: per tile S [i][16 t + r] = bf16(d (ls - 32)) (ls from the low plane, nibbles [i][row
-// 16], and the high one, nibbles [i' 4][row 16] = crumb i' | crumb i' + 4 << 2; bf16(128 + ls) by its bits, minus 160)
+// 16], and the high one, nibbles [i' 4][row 16] = crumb i' | crumb i' + 4 << 2; bf16(128 + ls) by its bits: d (128 + ls)
+// - 160 d, exact in fp32, rounded once). (post-RA II 30 a tile; with the groups' stores at offsets of a per-tile pointer
+// and the subtraction as its own rounding: unpipelined, RecMII the whole body, 81 a tile)
 void {{ p }}_sb(const uint8_t *__restrict b, bfloat16 *__restrict ws, bfloat16 *__restrict hb, int32_t sb)
 {
 {% if "hdr" in ablate %}
@@ -25,27 +27,27 @@ void {{ p }}_sb(const uint8_t *__restrict b, bfloat16 *__restrict ws, bfloat16 *
     aie::set_rounding(aie::rounding_mode::conv_even);
     const aie::vector<uint8, 64> m3 = aie::broadcast<uint8, 64>(3);
     const aie::vector<uint16, 32> k43 = aie::broadcast<uint16, 32>(0x4300);
-    const aie::vector<bfloat16, 32> one = aie::broadcast<bfloat16, 32>(1.0f);
-    const aie::accum<accfloat, 32> k160(aie::broadcast<float, 32>(-160.0f));
-    AIE_LOOP_NO_UNROLL
+    const aie::vector<bfloat16, 32> m160 = aie::broadcast<bfloat16, 32>(-160.0f);
+    const uint8_t __aie_dm_resource_a *__restrict u = (const uint8_t __aie_dm_resource_a *)(b + 2048);
+    bfloat16 *__restrict w = ws;
     for (int t = 0; t < {{ tiles }}; t++) {
-        const uint8_t *u = b + {{ UP }} * t + 2048;
-        const aie::vector<uint8, 64> h = aie::unpack(aie::load_v<64>((const uint4 *)(u + 64)));  // ([i' 4][row 16])
-        const aie::vector<bfloat16, 32> d = aie::concat(aie::load_v<16>((const bfloat16 *)(u + 96)), aie::load_v<16>((const bfloat16 *)(u + 96)));
+        using U4 = const uint4 __aie_dm_resource_a;
+        const aie::vector<uint8, 64> h = aie::unpack(aie::load_v<64>((U4 *)(u + 64)));  // ([i' 4][row 16])
+        const aie::vector<bfloat16, 16> d16 = aie::load_v<16>((const bfloat16 __aie_dm_resource_a *)(u + 96));
+        const aie::vector<bfloat16, 32> d = aie::concat(d16, d16);
+        const aie::accum<accfloat, 32> a0 = aie::mul(d, m160);
+        const aie::vector<uint8, 64> ls[2] = {
+            aie::bit_or(aie::unpack(aie::load_v<64>((U4 *)u)), aie::upshift(aie::bit_and(h, m3), 4)),
+            aie::bit_or(aie::unpack(aie::load_v<64>((U4 *)(u + 32))), aie::upshift(aie::bit_and(aie::downshift(h, 2), m3), 4))};
         AIE_LOOP_UNROLL_FULL
-        for (int g = 0; g < 2; g++) {  // (groups 4 g ..)
-            const aie::vector<uint8, 64> l = aie::unpack(aie::load_v<64>((const uint4 *)(u + 32 * g)));
-            const aie::vector<uint8, 64> c = g ? aie::downshift(h, 2) : aie::bit_and(h, m3);
-            const aie::vector<uint8, 64> ls = aie::bit_or(l, aie::upshift(aie::bit_and(c, m3), 4));
-            AIE_LOOP_UNROLL_FULL
-            for (int j = 0; j < 2; j++) {  // (groups 4 g + 2 j, + 1)
-                const aie::vector<bfloat16, 32> v = aie::add(aie::unpack(ls.template extract<32>(j)), k43).template cast_to<bfloat16>();
-                const aie::vector<bfloat16, 32> sv = aie::mac(k160, v, one).template to_vector<bfloat16>();
-                const aie::vector<bfloat16, 32> S = aie::mul(sv, d).template to_vector<bfloat16>();
-                aie::store_v(ws + {{ n }} * (4 * g + 2 * j) + 16 * t, S.template extract<16>(0));
-                aie::store_v(ws + {{ n }} * (4 * g + 2 * j + 1) + 16 * t, S.template extract<16>(1));
-            }
+        for (int q = 0; q < 4; q++) {  // (groups 2 q, 2 q + 1)
+            const aie::vector<bfloat16, 32> v = aie::add(aie::unpack(ls[q / 2].template extract<32>(q % 2)), k43).template cast_to<bfloat16>();
+            const aie::vector<bfloat16, 32> S = aie::mac(a0, v, d).template to_vector<bfloat16>();
+            aie::store_v(w + {{ n }} * 2 * q, S.template extract<16>(0));
+            aie::store_v(w + {{ n }} * (2 * q + 1), S.template extract<16>(1));
         }
+        u += {{ UP }};
+        w += 16;
     }
 }
 {% elif fmt == "NVFP4" %}
