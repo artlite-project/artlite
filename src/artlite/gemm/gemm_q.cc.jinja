@@ -143,6 +143,11 @@ void {{ p }}_pack{{ slots }}({% for sl in range(slots) %}const bfloat16 *__restr
     const bfloat16 *__restrict w{{ sl }} = a{{ sl }};
     dims_2d_t d{{ sl }} = dims_2d_from_steps(8, 8, {{ 8 * n }});
 {% endfor %}
+{% if pack_plan.halves %}
+    // (shifted windows: a body past the post-pipeliner's II 60 (Q6_K's 11-row tiles in 4 slots: mv 70), unpipelined
+    // either way; without the pre-RA pipeliner's attempt, 2 spills instead of 9: 3875 instead of 4451 cycles a call)
+    AIE_PREPARE_FOR_POSTPIPELINING
+{% endif %}
     for (int r = 0; r < {{ m }}; r++) {
 {% for sl in range(slots) %}
         const bfloat16 *__restrict s{{ sl }} = w{{ sl }};
@@ -173,22 +178,13 @@ void {{ p }}_pack{{ slots }}({% for sl in range(slots) %}const bfloat16 *__restr
 
 {% endif %}
 {% if c_u8 %}
-// the packed C object (m x {{ n_c }} bf16) -> its values' sigmoids as bytes round(255 s), in place (row r at byte {{ n_c }} r:
-// the object's first half, which the memtile drains); 255 s through kmath.act's table of it (the core's two copies), whose
-// bf16 is the byte itself from 128 on (one rounding; below, a grid of 1/2 or finer rounded half to even: unbiased)
-void {{ p }}_sig8(bfloat16 *__restrict c, const uint32_t *__restrict tab_ab, const uint32_t *__restrict tab_cd)
+// bf16 values y -> bytes round(y) (saturating), in place: the same buffer as distinct parameters (each 64 values' bytes
+// below their bf16, so no store reaches a value not yet loaded; derived from one pointer, the store -> load order was a
+// recurrence: II 15 instead of 5). 256 y exact as int32, at most 8 fraction bits, then shifted back rounding half to
+// even (aie::to_fixed's emulation: II 23 a 64).
+[[gnu::always_inline]] inline void {{ p }}_b8(const bfloat16 *__restrict c, uint8 *__restrict dst)
 {
-{% if "act" in ablate %}
-    return;
-{% endif %}
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    {{ sact }}<{{ m * n_c }}>(c, c, tab_ab, tab_cd);
-    const aie::saturation_mode sat = aie::tile::current().get_saturation();
-    aie::set_saturation(aie::saturation_mode::saturate);  // (a table value rounded up to 256: 255)
     const bfloat16 __aie_dm_resource_a *__restrict src = (const bfloat16 __aie_dm_resource_a *)c;
-    uint8 *__restrict dst = reinterpret_cast<uint8 *>(c);
-    // (each 64 values' bytes below their bf16: no store reaches a value not yet loaded; 256 y exact as int32, at most
-    // 8 fraction bits, then shifted back rounding half to even: II 5 a 64, aie::to_fixed's emulation 23)
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int i = 0; i < {{ m * n_c // 64 }}; i++) {
         const aie::vector<bfloat16, 64> v = aie::load_v<64>(src);
@@ -203,6 +199,21 @@ void {{ p }}_sig8(bfloat16 *__restrict c, const uint32_t *__restrict tab_ab, con
         aie::store_v(dst, a.template to_vector<uint8>(8));
         dst += 64;
     }
+}
+
+// the packed C object (m x {{ n_c }} bf16) -> its values' sigmoids as bytes round(255 s), in place (row r at byte {{ n_c }} r:
+// the object's first half, which the memtile drains); 255 s through kmath.act's table of it (the core's two copies), whose
+// bf16 is the byte itself from 128 on (one rounding; below, a grid of 1/2 or finer rounded half to even: unbiased)
+void {{ p }}_sig8(bfloat16 *__restrict c, const uint32_t *__restrict tab_ab, const uint32_t *__restrict tab_cd)
+{
+{% if "act" in ablate %}
+    return;
+{% endif %}
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    {{ sact }}<{{ m * n_c }}>(c, c, tab_ab, tab_cd);
+    const aie::saturation_mode sat = aie::tile::current().get_saturation();
+    aie::set_saturation(aie::saturation_mode::saturate);  // (a table value rounded up to 256: 255)
+    {{ p }}_b8(c, reinterpret_cast<uint8 *>(c));
     aie::set_saturation(sat);
 }
 

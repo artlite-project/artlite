@@ -120,7 +120,9 @@ operator's time goes, restructurings for a loop at its bound, bank conflicts, pr
 - **The post-pipeliner searches II only up to 60** (`-aie-postpipeliner-maxii`, a flag for the whole file that has
   miscompiled spilling loops). No pragma or loop hint widens the window: a body whose II would be above 60 stays
   unpipelined (`AIE_TRY_INITIATION_INTERVAL(75)` on a loop with ResMII ~72 left it so). Split such a body (fission)
-  or give it fewer operations per iteration; the pre-RA pipeliner skips every loop whose MII exceeds 27.
+  or give it fewer operations per iteration; the pre-RA pipeliner skips every loop whose MII exceeds 27. Where
+  neither is possible, `AIE_PREPARE_FOR_POSTPIPELINING` still pays: `gemm_q`'s pack of 11-row tiles in 4 slots (mv
+  bound 70) kept 2 spills instead of 9 and took 13% fewer cycles a call.
 - **Post-RA register rules.** Every value must be consumed within II cycles of its definition; the pipeliner never
   rotates a value through two registers and re-allocates only iteration-local values (it renames no `dm`). Therefore:
   - carry nothing in vector registers across iterations (no software prefetch into `x`), and hold nothing across the
