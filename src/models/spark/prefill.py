@@ -79,6 +79,7 @@ class SparkPrefill(ChunkPrefill):
 
     SUB, SMALL, MAX_T, NAME = SUB, SMALL, MAX_T, "spark_prefill"
     KV_PAD = CHUNK  # (the overlay's padding past its last cache: a full layer's prep slices a sub-chunk's groups on)
+    SHARED_KV_RANGE = True  # (the attention's QA_KV, QA_OFF: one range for every size)
     CFG_S, WEIGHT_S = CFG_S, WEIGHT_S
 
     def __init__(self, overlay: SparkOverlay, *, sizes: tuple[int, ...] = SIZES, dspark: object = None):

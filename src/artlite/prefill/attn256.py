@@ -96,8 +96,9 @@ A_SET = ND * PANEL_ELEMS  # bf16 of a set of 32 A panels (ND panels of 72 B)
 PREP_ROW = 576  # bf16 of a row of the prep's QS and KV taps (a BD's inner dimension: at most ``MAX_INNER_WORDS`` words)
 PASSES_IN_FLIGHT = 2  # a pass queues one task per shim channel: its fills wait for the pass before the last
 assert PREP_ROW // 2 <= MAX_INNER_WORDS and PASSES_IN_FLIGHT <= SHIM_QUEUE
-# Scratchpad parameters. QA_KV and QA_OFF are one per operator size ("qa_kv<T>"): a parameter's range is the tightest
-# of the operators that read it, and a smaller chunk may start where a larger one would overrun the cache.
+# Scratchpad parameters, one name for every operator size (a library's runtime sequence reads at most 32): a parameter's
+# range is the tightest of the operators that read it, so the KV arguments extend past the caches by the largest chunk
+# less the smallest (``ChunkPrefill.SHARED_KV_RANGE``).
 QA_CS = "qa_cs"  # bf16 offset of the chunk's rows in the cos / sin table (128 p0)
 QA_KV = "qa_kv"  # bf16 offset of the chunk's first cache group (GROUP / 2 * p0 / 32)
 QA_N = "qa_n"  # p0 / 32 + 1 (cache groups every attention pass streams first; the cores' count); non-causal: the
@@ -110,12 +111,13 @@ QA_CS_SWA = "qa_cs_swa"  # (a sliding-window layer's prep) bf16 offset of the ch
 # for every size (only the ring's transfers read them, of one shape; a library reads at most 32 parameters)
 QA_HA, QA_HAN, QA_HB, QA_HBN = "qa_ha", "qa_han", "qa_hb", "qa_hbn"
 QA_CA, QA_CAN, QA_CB, QA_CBN = "qa_ca", "qa_can", "qa_cb", "qa_cbn"
-# (QSA, a chunk in window 1 or later: ``PrefillAttnOperator(qsa=2)``; one per operator size, as QA_OFF) the full windows
-# before the chunk's (the cores' count) and less 1 (their task's repeats: a repeat parameter has no other use), the bf16
-# offsets of its window's masks in BM and of its window's first cache group, the groups of its window before the chunk's
-# second
+# (QSA, a chunk in window 1 or later: ``PrefillAttnOperator(qsa=2)``) the full windows before the chunk's (the cores'
+# count) and less 1 (their task's repeats: a repeat parameter has no other use), the bf16 offsets of its window's masks
+# in BM and of its window's first cache group, the groups of its window before the chunk's second
 QA_KN, QA_KW, QA_MW, QA_KO, QA_NL = "qa_kn", "qa_kw", "qa_mw", "qa_ko", "qa_nl"
 QSA_WINDOW = 128  # (QSA) cache groups of a window: a query's bytes of BM per window (a byte a group: its 8 blocks' bits)
+QSA_PITCH = 32 * QSA_WINDOW  # (QSA) BM's tokens per window (a window's positions, every QSA chunk's at most: one QA_MW
+# for every size)
 PW = 2 * 512  # bytes of the attention softmax's scratch (P and f)
 PW_TWO = 4 * 320  # (two streams) the scratch's bytes: the row panels' P panels, hi + lo P's lo from 640
 PF_TWO = 2 * 2 * 512 * 2  # (two streams) the softmax's pass 1 output: P, f of both row panels' 512 scores, bf16
@@ -182,7 +184,7 @@ class AttnPrepOperator(ArtcOperator):
     column, token group and head a ``SLOT``, pass-major: [32 QG-token pass][column][token group 4 QG][Q | gate][head],
     ``pass_groups``; a sub-chunk's part of a chunk's QS contiguous),
     KV (one layer's cache: the KV heads' of ``attn.AttnShape.head_bytes``). Parameters: ``QA_CS`` = 128 x the table row
-    of the first token (default p0), ``QA_KV`` (T's) = GROUP / 2 * p0 / 32 (``params``).
+    of the first token (default p0), ``QA_KV`` = GROUP / 2 * p0 / 32 (``params``).
 
     ``qg``: QS's passes of 32 qg queries (default ``pass_groups``; the split attention's ``attn256_split.QG``).
     ``spec`` (``decode.attn256.AttnSpec``) and ``kind``: Spark-X's attention: no norms (q times log2(e) / 16 by hi / lo
@@ -272,7 +274,7 @@ class AttnPrepOperator(ArtcOperator):
         assert p0 % 32 == 0 and 0 <= r and r + self.T <= self.cs_positions
         if self.staged:  # (the staging's static offsets; the kind's own CS parameter)
             return {QA_CS_SWA: self.cs_row * r}
-        return {QA_CS: 128 * r, f"{QA_KV}{self.T}": GROUP // 2 * (p0 // 32)}
+        return {QA_CS: 128 * r, QA_KV: GROUP // 2 * (p0 // 32)}
 
     def get_mlir_artifact(self) -> Module:
         p, T, qc, lay, gh, norms, GW = self.pfx, self.T, self.qc, self.layout, self.gh, self.norms, self.GW
@@ -296,7 +298,7 @@ class AttnPrepOperator(ArtcOperator):
         k_k = Kernel(f"{p}_k", "kernel.o", [kv_ty, cs_ty, ws_ty, vr_ty, np.int32])
         k_v = Kernel(f"{p}_v", "kernel.o", [kv_ty, cs_ty, ws_ty, vr_ty, np.int32])
         p_cs = ScratchpadParameter(QA_CS_SWA if self.kind == "swa" else QA_CS, np.int32)
-        p_kv = None if self.staged else ScratchpadParameter(f"{QA_KV}{T}", np.int32)
+        p_kv = None if self.staged else ScratchpadParameter(QA_KV, np.int32)
         n_tg = T // 8
         q, cols = self.q, list(range(COLS)) if self.q else sorted(jobs)  # (K and V alone: the KV jobs' columns)
         nq = qc if q else 0  # (Q cores of a column)
@@ -436,7 +438,7 @@ class PrefillAttnOperator(ArtcOperator):
     streams the cache groups 0 .. p0 / 32 + QG (b + 1) - 1 (the KV head's stream broadcast to the 4 NPH cores of its
     columns) and writes their outputs as the attn_out GEMM's A panels. Runtime sequence: QS (the prep's), KV (one layer's cache), A (T x heads x 256 as bfp16
     panels [T / 8][heads x 32]). Parameters ``QA_N`` = p0 / 32 + 1 (the history groups every pass streams first, and the
-    cores' trip count), ``QA_OFF`` (T's): the bf16 offset of the chunk's second group (``params``).
+    cores' trip count), ``QA_OFF``: the bf16 offset of the chunk's second group (``params``).
 
     Non-causal (``causal`` False: a non-causal model's, vllm-d3's decision models): a prompt of n tokens in one chunk
     at position 0, every pass streams the prompt's groups (``QA_N`` of them) and each query sees all of its keys, those
@@ -560,9 +562,10 @@ class PrefillAttnOperator(ArtcOperator):
 
     @property
     def bm_elems(self) -> int:
-        """(QSA) bf16 of the BM argument: [window][token T][``QSA_WINDOW`` bytes] (``prefill.qsa.QsaSelectOperator``'s),
-        then the bytes past the last token group's that its part's transfer reads (a part: SLOT / 2 bytes)."""
-        return self.windows * self.T * QSA_WINDOW // 2 + SLOT // 4
+        """(QSA) bf16 of the BM argument: [window][token ``QSA_PITCH``][``QSA_WINDOW`` bytes], a window's first T
+        tokens the chunk's (``prefill.qsa.QsaSelectOperator``'s), then the bytes past the last token group's that its
+        part's transfer reads (a part: SLOT / 2 bytes)."""
+        return self.windows * QSA_PITCH * QSA_WINDOW // 2 + SLOT // 4
 
     def seg(self, lo: np.ndarray, hi: np.ndarray, p0: int = 0) -> np.ndarray:
         """The SEG argument's bytes (uint8) of a packed chunk at p0: per token (T,) its segment's first and last key
@@ -593,16 +596,16 @@ class PrefillAttnOperator(ArtcOperator):
             h, c = ring_pieces(p0 // 32 - wg, wg, self.ring), ring_pieces(p0 // 32, self.T // 32, self.ring)
             return {QA_N: p0 // 32 + 1, QA_HA: GROUP // 2 * h[0], QA_HAN: h[1], QA_HB: GROUP // 2 * h[2], QA_HBN: h[3],
                     QA_CA: GROUP // 2 * c[0], QA_CAN: c[1], QA_CB: GROUP // 2 * c[2], QA_CBN: c[3]}
-        out = {f"{QA_OFF}{self.T}": GROUP // 2 * (p0 // 32 + 1)}
+        out = {QA_OFF: GROUP // 2 * (p0 // 32 + 1)}
         if self.qsa:  # (the chunk's window: its full windows before it, its groups before the chunk's second; its
             # valid tokens in it, the padding's past it attend all of their groups past it)
-            T, W, h = self.T, QSA_WINDOW, p0 // 32 + 1
+            W, h = QSA_WINDOW, p0 // 32 + 1
             kw = p0 // (32 * W)
             assert (p0 + max(n, 1) - 1) // (32 * W) == kw and kw < self.windows, "a QSA chunk's tokens in one window"
             assert (kw == 0) == (self.qsa == 1), (p0, self.qsa)
             if kw:
-                return out | {f"{QA_KN}{T}": kw, f"{QA_KW}{T}": kw - 1, f"{QA_MW}{T}": kw * T * W // 2,
-                              f"{QA_KO}{T}": kw * W * GROUP // 2, f"{QA_NL}{T}": h - kw * W}
+                return out | {QA_KN: kw, QA_KW: kw - 1, QA_MW: kw * QSA_PITCH * W // 2, QA_KO: kw * W * GROUP // 2,
+                              QA_NL: h - kw * W}
         return out | {QA_N: p0 // 32 + 1}
 
     def _copy_fifos(self) -> tuple[list[ObjectFifo], list[ObjectFifo]]:
@@ -662,7 +665,7 @@ class PrefillAttnOperator(ArtcOperator):
         k_pv = Kernel(f"{p}_pv", "kernel.o", [kv_ty, ws_ty, np.int32])
         k_fin = Kernel(f"{p}_fin", "kernel.o", [ws_ty, q_ty, np.int32, o_ty])
         k_seg = Kernel(f"{p}_seg", "kernel.o", [kv_ty, ws_ty, np.int32]) if self.pack else None
-        p_n, p_off = ScratchpadParameter(QA_N, np.int32), ScratchpadParameter(f"{QA_OFF}{T}", np.int32)
+        p_n, p_off = ScratchpadParameter(QA_N, np.int32), ScratchpadParameter(QA_OFF, np.int32)
         causal, pack = self.causal, self.pack
         p_nk = None if causal or pack else ScratchpadParameter(QA_NK, np.int32)
         n_pass, nph, n_kvh = T // (32 * qg), self.nph, self.kvh
@@ -831,11 +834,11 @@ class PrefillAttnOperator(ArtcOperator):
         k_fin = Kernel(f"{p}_fin", "kernel.o", [ws_ty, np.int32, o_ty])
         k_seg = Kernel(f"{p}_seg", "kernel.o", [h_ty, h_ty, ws_ty, np.int32]) if self.pack else None
         k_mcopy = Kernel(f"{p}_mcopy", "kernel.o", [h_ty, ws_ty, np.int32]) if self.qsa else None
-        p_n, p_off = ScratchpadParameter(QA_N, np.int32), ScratchpadParameter(f"{QA_OFF}{T}", np.int32)
+        p_n, p_off = ScratchpadParameter(QA_N, np.int32), ScratchpadParameter(QA_OFF, np.int32)
         causal, pack, far = self.causal, self.pack, self.qsa == 2
         p_nk = None if causal or pack else ScratchpadParameter(QA_NK, np.int32)
         if far:  # (QSA, a chunk in window 1 or later: the full windows' count, the chunk's window's masks and groups)
-            p_kn, p_kw, p_mw, p_ko, p_nl = (ScratchpadParameter(f"{n}{T}", np.int32)
+            p_kn, p_kw, p_mw, p_ko, p_nl = (ScratchpadParameter(n, np.int32)
                                             for n in (QA_KN, QA_KW, QA_MW, QA_KO, QA_NL))
         n_pass, nph, n_kvh = T // (32 * qg), self.nph, self.kvh
         n_q = nph * 4 * qg * qc  # (a pass's slots of a KV head's cores)
@@ -1031,7 +1034,7 @@ class PrefillAttnOperator(ArtcOperator):
         128 groups] repeated QA_KW + 1 times, then the chunk's window's [masks, its groups | gates | the next pass's Q];
         pass 0's Q slots a task of their own before them (awaited at once: the BDs of two passes in flight, 7 a part,
         and the output's fill the shim tile's 16)."""
-        T, qg, qc, nph, W, n_pass = self.T, self.qg, self.qc, self.nph, QSA_WINDOW, self.T // (32 * self.qg)
+        qg, qc, nph, W, n_pass = self.qg, self.qc, self.nph, QSA_WINDOW, self.T // (32 * self.qg)
         n_qs, n_kv, n_bm = (arg_elems(self, j) for j in (0, 1, 3))
         hb, sl, run, more = self.head_bytes // 2, SLOT // 2, SLOT // 8, qg * b + qg - 1
         p_kw, p_mw, p_ko, p_nl = far or (None,) * 4
@@ -1045,7 +1048,7 @@ class PrefillAttnOperator(ArtcOperator):
         def masks(j: int, reps: int, prm: object = None) -> ChainPart:
             """Part j's masks: token group j of the pass in window 0 (or QA_MW's window), then the next windows'."""
             return ChainPart(BM, TensorAccessPattern((n_bm,), (32 * b + 8 * j) * W // 2, [reps, 2, ND // 4, 72],
-                                                     [T * W // 2, 72, 144, 1]), offset_parameter=prm)
+                                                     [QSA_PITCH * W // 2, 72, 144, 1]), offset_parameter=prm)
 
         for ((h, s), i), f in zip(((hs, i) for hs in streams for i in range(2)), kvh, strict=True):
             j = 2 * s + i

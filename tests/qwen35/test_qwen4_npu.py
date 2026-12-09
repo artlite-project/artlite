@@ -25,6 +25,10 @@ prompts through the prefill, ``prefill_hc``, where its chunks reach, else as dec
   NPU's two paths, 0.0285, within that of llama.cpp's batched and serial runs) and within the chats' rule of the
   serial run (1.5 x its batched run's + 2e-3: one prompt path's KL is one sample of the model's chaos, 0.034 - 0.049
   over ten cuts of the prompt, mean 0.042); the step's time (the median of those steps) within ``STEP_MS``;
+- teacher-forced after 8192 tokens of the essays through the prefill (QSA's chunks past 2051 positions: the selection
+  and the masked attention), the next-token distributions of 33 steps within a mean KL of 1.3 x llama.cpp's own
+  distance between its batched run (the prompt in ubatches of 512) and its serial run, against the serial run (0.0376
+  -> 0.049; measured 0.0355, median 0.0139, argmax agreement 0.970);
 - a prompt through the prefill after another sequence as alone, bit for bit."""
 
 import time
@@ -46,7 +50,7 @@ KL_GATE, STEP_MS, TIE = 0.043, 48.5, 0.5
 @pytest.fixture(scope="module")
 def model() -> NpuQwen:
     goldens.require_qwen4()
-    return NpuQwen(GGUFFile(goldens.MODEL))
+    return NpuQwen(GGUFFile(goldens.MODEL), capacity=16384)  # (the 8K essay's prompt and steps)
 
 
 def _forced(model: NpuQwen, i: int | str) -> tuple[np.ndarray, np.ndarray, int, int, int, np.ndarray]:
@@ -151,6 +155,32 @@ def test_decode_kl(model: NpuQwen) -> None:
     assert apart <= floor, f"KL between the paths {apart:.4f}"
     assert kl_p < 1.5 * floor + 2e-3, f"KL after the prefill {kl_p:.4f}"
     assert step <= STEP_MS, f"step {step:.1f} ms"
+
+
+def test_essay_8k(model: NpuQwen) -> None:
+    """Teacher-forced decode steps after 8192 tokens of the essays through the prefill: their KL against llama.cpp's
+    serial run (module docstring), the median and the paired next-token NLL printed."""
+    tokens, batched, serial = goldens.essay_8k()
+    p = 8192
+    want = np.asarray(serial.logits, np.float32)
+    floor = kl_rows(want, np.asarray(batched.logits, np.float32))
+    model.reset()
+    model.prompt(list(tokens[:p - 1]))
+    got = np.stack([np.asarray(model.steps([t])[0], np.float32) for t in tokens[p - 1:]])
+    kl = kl_rows(want, got)
+
+    def nll(lg: np.ndarray) -> float:  # (of the essay's next tokens)
+        lg = lg[:-1].astype(np.float64)
+        m = lg.max(-1, keepdims=True)
+        lse = (m[:, 0] + np.log(np.exp(lg - m).sum(-1)))
+        return float((lse - lg[np.arange(len(lg)), list(tokens[p:])]).mean())
+
+    print(f"after the 8K essay through the prefill: KL vs llama.cpp's serial run over {len(kl)} steps: mean "
+          f"{kl.mean():.4f} median {np.median(kl):.4f} max {kl.max():.4f} (its batched run {floor.mean():.4f}, median "
+          f"{np.median(floor):.4f}); NLL {nll(got):.4f} (serial {nll(want):.4f}, batched "
+          f"{nll(np.asarray(batched.logits, np.float32)):.4f}); argmax agreement "
+          f"{float((want.argmax(-1) == got.argmax(-1)).mean()):.3f}")
+    assert kl.mean() <= 1.3 * floor.mean(), f"KL {kl.mean():.4f}"
 
 
 def test_prefill_alone(model: NpuQwen) -> None:

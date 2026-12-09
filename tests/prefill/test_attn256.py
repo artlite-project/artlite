@@ -649,7 +649,8 @@ def test_attn_qsa(T: int, p0: int) -> None:
     sel[np.arange(T), pos // 32] |= (1 << (pos // 4 % 8)).astype(np.uint8)
     bm = fused.get_buffer("BM").view(np.uint8)
     bm[:] = 0
-    bm[:windows * T * W] = sel.reshape(T, windows, W).transpose(1, 0, 2).reshape(-1)
+    bm[:windows * AP.QSA_PITCH * W].reshape(windows, AP.QSA_PITCH, W)[:, :T] = \
+        sel.reshape(T, windows, W).transpose(1, 0, 2)
     _run(fused, prep.params(p0) | attn.params(p0), rng.standard_normal((T, lay.N)))
     A = bfp16.from_panels(fused.get_buffer("A"), T, H * hd).reshape(T, H, hd)
     slots = _qs_slots(fused, T, qc, prep.qg)

@@ -117,7 +117,8 @@ FLAGS = {"eh": F_RESID | F_EMITR,  # (a drafter's first phase: ``draft``)
 FLAGS_HC = {"gdn_in": F_MSG, "attn_in": 0, "gdn_out": F_RESID, "attn_out": F_RESID, "lm": 0, "moe_in": 0,
             "sdown": F_RESID | F_WS, "ekv": 0, "attn_iq": 0}
 MOE_MAX_K = 2048  # (an MoE model's K groups at most: ``image.payload``)
-KV_PAD = 4096 - 256  # positions past the caches (the last layer's): the prefill's sub-chunk slices
+KV_PAD = 4096  # positions past the caches (the last layer's): the prefill's slices (its largest chunk less its
+# smallest: the attention's offsets share one range)
 
 
 def slots_of(cfg: QwenConfig, fmts: set[str], drafts: bool) -> int:

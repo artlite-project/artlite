@@ -44,7 +44,7 @@ from ..operators.base import ArgSpec, ArtcOperator
 from ..operators.chain import ChainPart, chained_fill
 from ..operators.design import COLS, MAX_BD_ITER, plus_i32, range32, times_i32
 from ..operators.kernel_source import kernel_prefix
-from .attn256 import QA_CS, QSA_WINDOW
+from .attn256 import QA_CS, QSA_PITCH, QSA_WINDOW
 
 QA_REC = "qa_rec"  # bf16 offset of the chunk's first record in a layer's KEYS (the record's bf16 values x p0 / 32)
 _SRC = templating.load("artlite/prefill/qsa.cc.jinja")
@@ -332,8 +332,9 @@ class QsaScoreOperator(ArtcOperator):
 class QsaSelectOperator(ArtcOperator):
     """Per query of a chunk of T tokens at p0 (QL_P0) the blocks it attends (``decode.qsa``'s ``hsel``): the ``top`` of
     its complete blocks ((p0 + t + 1) / 4) by their keys (K16's row of ``nb``; ties: the first ones; all of them when
-    there are at most ``top``) and every block from them on, a bit each: BM, [window ``windows``][token T][``WINDOW``
-    bytes] (a byte a cache group, its window's part of the query's row: the masked attention's objects). Core (c, r)
+    there are at most ``top``) and every block from them on, a bit each: BM, [window ``windows``][token ``QSA_PITCH``]
+    [``WINDOW`` bytes] (a byte a cache group, its window's part of the query's row: the masked attention's objects; a
+    window's first T tokens the chunk's). Core (c, r)
     takes token 4 s + r of the column's T / 8 at step s (the column's 4 rows a memtile object, split)."""
 
     STACK = 1024
@@ -341,13 +342,13 @@ class QsaSelectOperator(ArtcOperator):
 
     def __init__(self, *, T: int, windows: int, top: int):
         self.nb = 8 * WINDOW * windows
-        assert T % 32 == 0, T
+        assert T % 32 == 0 and T <= QSA_PITCH, T
         self.T, self.windows, self.top = T, windows, top
         super().__init__()
 
     def get_arg_spec(self) -> list[ArgSpec]:
         return [ArgSpec("in", (self.T * self.nb,), bfloat16),
-                ArgSpec("out", (self.windows * self.T * WINDOW // 2,), bfloat16)]
+                ArgSpec("out", (self.windows * QSA_PITCH * WINDOW // 2,), bfloat16)]
 
     def params(self, p0: int) -> dict[str, int]:
         assert p0 + self.T <= 4 * self.nb, (p0, self.T)
@@ -383,7 +384,7 @@ class QsaSelectOperator(ArtcOperator):
 
         workers = [Worker(core, [r1[c][r].cons(), o1[c][r].prod(), k_sel, p_p0, tc * c + r], tile=Tile(c, 2 + r),
                           stack_size=self.STACK) for c in range(COLS) for r in range(4)]
-        n_k, n_o, wb = T * nb, k * T * WINDOW // 2, WINDOW // 2  # (bf16 of a window's row)
+        n_k, n_o, wb = T * nb, k * QSA_PITCH * WINDOW // 2, WINDOW // 2  # (bf16 of a window's row)
 
         def seq(K16, BM, kh, oh):
             sync_parameters()
@@ -393,7 +394,8 @@ class QsaSelectOperator(ArtcOperator):
                     S, t0 = min(MAX_BD_ITER, n - s0), tc * c + 4 * s0
                     kh[c].fill(K16, TensorAccessPattern((n_k,), t0 * nb, [1, 1, S, 4 * nb], [0, 0, 4 * nb, 1]), group=tg)
                     # (a step's 4 tokens' rows [token][window][WINDOW] into BM's [window][token][WINDOW])
-                    oh[c].drain(BM, TensorAccessPattern((n_o,), t0 * wb, [S, 4, k, wb], [4 * wb, wb, T * wb, 1]),
+                    oh[c].drain(BM, TensorAccessPattern((n_o,), t0 * wb, [S, 4, k, wb],
+                                                        [4 * wb, wb, QSA_PITCH * wb, 1]),
                                 group=tg, wait=True)
             tg.finish()
 

@@ -111,7 +111,7 @@ class ChunkPrefill:
         # (a chunk at the caches' end slices a cache up to its size - SUB positions past them: the NPU writes outside the
         # KV buffer without the overlay's padding. Where the sizes share one offset parameter (the attention's P_FO:
         # one range, the largest chunk's) a smaller chunk's offsets take that range: the bound is the largest size less
-        # the smallest; qwen35's attention names its offset parameter per size)
+        # the smallest)
         low = self.sizes[0] if self.SHARED_KV_RANGE else self.SUB
         assert self.sizes[-1] - low <= self.KV_PAD, (self.sizes[-1], low, self.KV_PAD)
         self.cfg, self.img = overlay.cfg, overlay.image

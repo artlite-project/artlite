@@ -136,6 +136,7 @@ class QwenPrefill(ChunkPrefill):
     design); ``run`` runs one."""
 
     SUB, SMALL, MAX_T, MIN_TOKENS, NAME, KV_PAD = SUB, SMALL, MAX_T, 3, "qwen_prefill", KV_PAD
+    SHARED_KV_RANGE = True  # (the attention's QA_KV, QA_OFF: one range for every size)
 
     def __init__(self, overlay: QwenOverlay, *, sizes: tuple[int, ...] | None = None, draft: object = None,
                  dflash: object = None, precise: bool = False, pack: bool = False):

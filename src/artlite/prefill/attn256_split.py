@@ -104,7 +104,7 @@ _SRC = templating.load("artlite/prefill/attn256_split.cc.jinja")
 class SplitAttnOperator(ArtcOperator):
     """Causal attention of a T-token chunk at p0 (module docstring) on the cache that already holds the chunk's K and V
     (``AttnPrepOperator(qg=QG)``). Runtime sequence: QS (the prep's, passes of 96), KV (one layer's cache), A (T x heads
-    x 256 as bfp16 panels [T / 8][heads x 32]). Parameters ``QA_N`` = p0 / 32 + 1, ``QA_OFF`` (T's): the bf16 offset
+    x 256 as bfp16 panels [T / 8][heads x 32]). Parameters ``QA_N`` = p0 / 32 + 1, ``QA_OFF``: the bf16 offset
     of the chunk's second group (``params``, as ``PrefillAttnOperator``'s)."""
 
     pfx = kernel_prefix("qas")
@@ -135,7 +135,7 @@ class SplitAttnOperator(ArtcOperator):
     def params(self, p0: int, n: int = 0) -> dict[str, int]:
         """(n: the chunk's valid tokens, as ``PrefillAttnOperator.params``'s: unused)"""
         assert p0 % 32 == 0
-        return {QA_N: p0 // 32 + 1, f"{QA_OFF}{self.T}": GROUP // 2 * (p0 // 32 + 1)}
+        return {QA_N: p0 // 32 + 1, QA_OFF: GROUP // 2 * (p0 // 32 + 1)}
 
     def get_mlir_artifact(self) -> Module:
         p, T, H, nph, kvh = self.pfx, self.T, self.H, self.nph, self.kvh
@@ -159,7 +159,7 @@ class SplitAttnOperator(ArtcOperator):
         k_bpv = Kernel(f"{p}_bpv", "kernel.o", [h_ty, wb_ty, lp_ty, o5_ty, np.int32])
         k_bfin = Kernel(f"{p}_bfin", "kernel.o", [h_ty, h_ty, wb_ty, lp_ty, o5_ty, np.int32, np.int32])
         k_bout = Kernel(f"{p}_bout", "kernel.o", [wb_ty, o5_ty, np.int32, o_ty])
-        p_n, p_off = ScratchpadParameter(QA_N, np.int32), ScratchpadParameter(f"{QA_OFF}{T}", np.int32)
+        p_n, p_off = ScratchpadParameter(QA_N, np.int32), ScratchpadParameter(QA_OFF, np.int32)
         n_pass = T // PASS
         n_q = 2 * nph * R // 2  # (a pass's Q objects per K stream, and gate objects per V stream: 8 cores x 3)
 

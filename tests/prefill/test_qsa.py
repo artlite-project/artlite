@@ -175,7 +175,8 @@ def test_select(T: int, p0: int, windows: int) -> None:
     fused.set_params(op.params(p0))
     fused()
     fused.sync_outputs()
-    bm = fused.get_buffer("BM").view(np.uint8).reshape(windows, T, WINDOW).transpose(1, 0, 2).reshape(T, -1)
+    bm = fused.get_buffer("BM").view(np.uint8).reshape(windows, AP.QSA_PITCH, WINDOW)[:, :T].transpose(1, 0, 2)
+    bm = bm.reshape(T, -1)
     got = np.unpackbits(bm, axis=-1, bitorder="little").astype(bool)
     for t in range(T):
         nv = (p0 + t + 1) // 4
