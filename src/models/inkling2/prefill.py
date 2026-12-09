@@ -667,6 +667,11 @@ class InklingPrefill(ChunkPrefill):
         out |= self.resid[(T, False)].params(n, a)
         return out
 
+    def hook_points(self, T: int, p0: int, *, first: bool) -> tuple[int, ...]:
+        """(the routes; the drafter's taps and mixes)"""
+        taps = (*(self._starts[T][v] for v in self.taps), self._dmarks[T]) if self.ds is not None else ()
+        return (*(i for _, i, _ in self._marks.get(T, ())), *taps)
+
     def run(self, e: np.ndarray, p0: int, T: int = 0) -> None:
         """A chunk of size T (default: the smallest that holds e) at p0: e (n, hidden) the tokens' normed embeddings
         (the first visit's input state). Leaves the visits' K / V of the positions in the caches, the raw rings and the

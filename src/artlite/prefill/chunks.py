@@ -308,14 +308,31 @@ class ChunkPrefill:
 
     def prepare(self, p0: int, n: int) -> None:
         """Before a prompt of n tokens at p0 is timed: the library's hardware context and piece BOs, the items of the
-        plan's chunks (else the first chunk's)."""
+        plan's chunks and their pieces from either PDI parity (``Library.assemble``: else the first two runs of a
+        program pay for them, Qwen4's 1024-token chunk 0.08 - 0.14 s each)."""
         self.lib.prepare()
+        self.pace_ready()
         p, left = p0, n
-        for T in self.plan(p0, n):
-            self._program(self._chunk_key(T, p))
+        for k, T in enumerate(self.plan(p0, n)):
+            key = self._chunk_key(T, p)
+            self.lib.assemble(self._program(key), splits=[*self._cuts(T, p, key, PIECE_BUDGET_S),
+                                                          *self.hook_points(T, p, first=k == 0)])
             m = self.take(T, p, left)
             p, left = p + m, left - m
-        self.pace_ready()
+
+    def hook_points(self, T: int, p0: int, *, first: bool) -> tuple[int, ...]:
+        """The program items where a chunk's host functions start pieces (``run``'s hooks, those not in ``_splits``):
+        ``prepare`` assembles its pieces with them. ``first``: a prompt's first chunk (inputs that nothing prepared
+        ahead of it, as a Future)."""
+        return ()
+
+    def _cuts(self, T: int, p0: int, key: int | tuple[str, int] | None, budget: float) -> list[int]:
+        """The program items that start a chunk's pieces (``_splits``, kept per position and budget)."""
+        sk = self._split_key(T, key)
+        cut = ("splits", sk, p0, self.pace, budget)
+        if cut not in self._est:
+            self._est[cut] = self._splits(sk, p0, budget)
+        return self._est[cut]
 
     def pace_factor(self) -> float:
         """At most how much slower than its estimate a layer runs at the resolved pace (1 / its deepest level's duty: a
@@ -468,12 +485,8 @@ class ChunkPrefill:
         # (another process's requests wait less, and so do the model's other sequences' steps: ``guest``)
         peers = _native.turn_peers() or (self.guest is not None and self.guest.waiting())
         budget = PEER_PIECE_S if peers else PIECE_BUDGET_S
-        sk = self._split_key(T, key)
-        cut = ("splits", sk, p0, self.pace, budget)
-        if cut not in self._est:
-            self._est[cut] = self._splits(sk, p0, budget)
         self.dispatches = self.lib.run(self._program(T if key is None else key),
-                                       splits=[*self._est[cut], *(hooks or {})],
+                                       splits=[*self._cuts(T, p0, key, budget), *(hooks or {})],
                                        bufs=list({id(b): b for b in self._buffers().values()}.values()), hooks=hooks,
                                        synced=synced, guest=self.guest)
         self.ov.dev.stale = True  # (another hardware context ran: the overlay's code pages again before its next dispatch)

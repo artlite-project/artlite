@@ -52,8 +52,11 @@ movement, **aie-kernel-perf-optimization**.
   constants to all its sizes (for Qwen: weight bytes, GEMM items, hidden size, v heads and q heads, plus the flash
   attention per cached position as the larger of its cache bytes and its cores' cycles; this fits the 1B, 9B and 27B
   within ~2%); constants fitted to the largest model alone were 2-3.7x too high for the 1B. A program's ConfigureOps
-  alternate between two PDI-load slots: `run` assembles the next run's pieces (the other parity) while one runs;
-  otherwise a size's second run pays for it (1B +6 ms, 8B +105 ms).
+  alternate between two PDI-load slots, so each program has pieces of two parities, assembled on the host (~1 ms a
+  piece). `run` assembles the next piece behind the one running and, as a run ends, what it can of the next run's (the
+  other parity); the rest waits for the first runs (Qwen4's 1024-token chunk: +0.14 s, then +0.10 s), so
+  `ChunkPrefill.prepare` assembles a prompt's chunks from both parities before it is timed (`Library.assemble`, with
+  the hooks' items as cuts: a model whose hooks start pieces lists them in `hook_points`).
 - **Runtime values** (position, cache offsets, window starts) are scratchpad parameters set per chunk (`params()`).
   They exist only for operators in the library (an unknown name raises) and are range-checked against the arguments'
   declared sizes (declare the cache argument with padding past its end). One parameter name has one value per program,

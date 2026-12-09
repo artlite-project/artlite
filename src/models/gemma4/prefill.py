@@ -567,11 +567,18 @@ class GemmaPrefill(ChunkPrefill):
         self._stage_px(x, T, np.float32)
         hooks = None
         if isinstance(e, Future):  # (a piece from the first PLE item on)
-            i = next(i for i, (op, *_) in enumerate(self.runlists[T]) if isinstance(op, PleOperator))
-            hooks = {i: lambda: self._write_e(e.result(), n, T)}
+            hooks = {self._ple_at(T): lambda: self._write_e(e.result(), n, T)}
         else:
             self._write_e(e, n, T)
         self._launch(T, p0, self.params(T, p0), hooks)
+
+    def hook_points(self, T: int, p0: int, *, first: bool) -> tuple[int, ...]:
+        """(a prompt's first chunk: its per-layer rows' hook)"""
+        return (self._ple_at(T),) if first else ()
+
+    def _ple_at(self, T: int) -> int:
+        """The program item of a chunk's first PLE operator, where its per-layer rows are needed."""
+        return next(i for i, (op, *_) in enumerate(self.runlists[T]) if isinstance(op, PleOperator))
 
     # ------------------------------------------------------------------
     # Time estimates

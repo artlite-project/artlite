@@ -426,8 +426,7 @@ class HcPrefill(QwenPrefill):
             assert engram is not None, "the Engram's rows of the chunk's tokens"
             self._engram_slots(p0, n, T)
             if isinstance(engram, Future):
-                at = self._starts[self._chunk_key(T, p0)][self.layers.index(self.eng)]  # (its first item: the GEMM)
-                hooks = {at: lambda: self._engram_rows(engram.result(), n, T)}
+                hooks = {self._engram_at(T, p0): lambda: self._engram_rows(engram.result(), n, T)}
             else:
                 self._engram_rows(engram, n, T)
         super().run(x, p0, T, hooks=hooks)
@@ -435,6 +434,15 @@ class HcPrefill(QwenPrefill):
             self._engram_ring(p0, n, T)
         if self.ov.qsa is not None and self.att:
             self._qsa_rings(p0, n, T)
+
+    def hook_points(self, T: int, p0: int, *, first: bool) -> tuple[int, ...]:
+        """(a prompt's first chunk: its Engram rows' hook)"""
+        eng = (self._engram_at(T, p0),) if first and self.eng is not None else ()
+        return (*super().hook_points(T, p0, first=first), *eng)
+
+    def _engram_at(self, T: int, p0: int) -> int:
+        """The program item of a chunk's Engram block (its first: the GEMM), where its rows are needed."""
+        return self._starts[self._chunk_key(T, p0)][self.layers.index(self.eng)]
 
     def _engram_rows(self, rows: np.ndarray, n: int, T: int) -> None:
         """A chunk's Engram rows as EA's panels, the padding's zero (as PX's: the padding tokens' rows reach the valid

@@ -249,6 +249,17 @@ class Library(FusedElf):
         with _PIECES.lock:
             _PIECES.ensure(self._device)
 
+    def assemble(self, items: Sequence[Item], *, splits: Iterable[int] = ()) -> None:
+        """The pieces of the program of ``items`` (``run``'s: cut at ``splits`` and at its hooks) from either PDI
+        parity, kept for its runs: before a timed run (a program's first run at each parity assembles its pieces as it
+        runs, ~1 ms each, and the NPU waits for most of them)."""
+        with _PIECES.lock:
+            asm = self.load()._asm
+            bounds = asm.bounds(items, set(splits), _PIECES.ensure(self._device))
+            for parity in (0, 1):
+                for a, b in itertools.pairwise(bounds):
+                    parity = self._piece(items, a, b, parity).parity
+
     def run(self, items: Sequence[Item], *, splits: Iterable[int] = (), bufs: Sequence[Any],
             hooks: Mapping[int, Callable[[], None]] | None = None, synced: Collection[int] = (),
             guest: Guest | None = None) -> int:
@@ -259,13 +270,15 @@ class Library(FusedElf):
         one before it ended: e.g. inputs that only later items read, outputs of two pieces back; an index of
         ``synced``: after the previous piece ended, its outputs read). Returns the dispatches.
 
-        Each piece is dispatched as soon as it is assembled and its hook ran, then the previous one is waited for: the
-        firmware starts it at the previous one's end (a boundary waited for first: ~35 us more of idle NPU, the wait's
-        wake-up and the submit), unless another process uses the NPU (``_native.turn_peers``): then the previous one
-        ends first, and if that process waits for the NPU's turn (``overlay.npu_turn``) its dispatches run before this
-        one (each piece configures the array again), so that it waits for one piece at most, not also for one queued
-        behind it. ``guest``: other work of this process that waits for the NPU (several sequences' decode steps beside a
-        prompt's chunk): where it waits at a piece's start, the previous piece ends first as well, and it runs
+        Each piece is dispatched as soon as it is assembled and its hook ran, then the next one is assembled (a piece
+        not assembled before, ~1 ms of host time, hides behind two pieces; behind a short one alone, such as an MoE
+        layer's router before its host step, the NPU would wait for it), then the previous one is waited for: the
+        firmware starts the piece at the previous one's end (a boundary waited for first: ~35 us more of idle NPU, the
+        wait's wake-up and the submit), unless another process uses the NPU (``_native.turn_peers``): then the previous
+        one ends first, and if that process waits for the NPU's turn (``overlay.npu_turn``) its dispatches run before
+        this one (each piece configures the array again), so that it waits for one piece at most, not also for one
+        queued behind it. ``guest``: other work of this process that waits for the NPU (several sequences' decode steps
+        beside a prompt's chunk): where it waits at a piece's start, the previous piece ends first as well, and it runs
         (``Guest.lend``) before the piece. The calling thread runs on the CPU that takes the NPU's interrupts meanwhile
         (``irq_cpu``): it waits there (napping, then polling from shortly before the piece's shortest seen end), and the
         host work between pieces runs on that warm core (a thread let go after each wait ran it ~2.5x slower, on a CPU
@@ -345,6 +358,8 @@ class Library(FusedElf):
             with npu_turn():  # (the piece's submit time: once the turn is this process's)
                 submit = time.perf_counter()
                 kern.dispatch_elf_async(bo, refs, piece.nbytes)
+            if k + 2 < len(bounds):  # (piece k + 1 assembled behind piece k, while piece k - 1 still runs)
+                self._piece(items, b, bounds[k + 2], asm.parity)
             if last is not None:
                 end = wait(last, 1)  # (piece k - 1; piece k runs on from its end)
             last = _Flight(max(submit, end), items, a, b, item_ops)

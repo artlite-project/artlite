@@ -246,8 +246,9 @@ class OverlayModel(SpeculativeMixin, NpuModel):
 
     @alone
     def prepare(self, prompt_len: int) -> None:
-        """(the overlay's and the prefill's hardware contexts, the prefill's piece BOs and its chunks' items: else the
-        first prompt of a process pays them, ~50 ms, most of it the first context waking the NPU)"""
+        """(the overlay's and the prefill's hardware contexts, the prefill's piece BOs, its chunks' items and their
+        pieces: else the first prompt of a process pays them, ~50 ms, most of it the first context waking the NPU, and
+        the first two runs of each chunk program up to ~0.15 s, assembling their pieces)"""
         self.overlay.dev.open()
         if self.prefill is not None:
             self.prefill.prepare(self.position, prompt_len)
