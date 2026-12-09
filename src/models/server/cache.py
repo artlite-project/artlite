@@ -30,10 +30,11 @@ s on the 35B-A3B, at the group ~0.2-0.3 s). At most ``checkpoints`` per sequence
 stays). A model that rewinds takes one at a saved sequence's end only (exact there, inside a cache group).
 
 Memory: the saved records and every checkpoint (Qwen3.6-35B-A3B: 17.6 KB of records per position, 80 MB per
-checkpoint) within ``ram`` bytes (< 0: no limit; 0: nothing saved, the device's checkpoints only): the least recently
-used entry is cut back to its first checkpoint (the prefix later sessions share), then dropped; the device's own
-checkpoints go last. A sequence that this would drop at once, or cut back to what RAM holds already, is not saved
-(Inkling 2 Mini at 35K positions with 512 MB: ~1 GB of records copied for nothing, 0.4 s, at every switch).
+checkpoint) within ``ram`` bytes (< 0: no limit; 0: nothing saved, the device's checkpoints only): middle checkpoints of
+saved entries are dropped first (oldest first, keeping the lowest and highest), then the least recently used entry is
+cut back to its first checkpoint (the prefix later sessions share) and dropped; the device's own checkpoints go last.
+A sequence that this would drop at once, or cut back to what RAM holds already, is not saved (Inkling 2 Mini at 35K
+positions with 512 MB: ~1 GB of records copied for nothing, 0.4 s, at every switch).
 """
 
 import logging
@@ -101,6 +102,8 @@ class Entry:
         self.checkpoints = {p: c for p, c in self.checkpoints.items() if p <= n}
         self.logits = {p: x for p, x in self.logits.items() if p <= n}
         self.valid = min(self.valid, n)
+        if not self.valid:
+            self.segments = []
 
     def branch(self, n: int) -> "Entry":
         """Another entry of positions 0 .. n - 1 (sharing the checkpoints and records)."""
@@ -216,19 +219,24 @@ class PromptCache:
 
     def _kept(self, n: int) -> int:
         """The positions of the device's sequence that RAM would keep if it were saved now, before the device keeps
-        its first n alone: all of them within ``ram``, else those of its first checkpoint (``_fit``: a recurrent
-        model's, when the device does not keep that one and it fits), else none. Estimated: the records of the
-        positions RAM lacks (``NpuModel.record_bytes``), a checkpoint at the end as large as the last one."""
+        its first n alone: all of them when the records plus the end and lowest checkpoints fit within ``ram`` (middle
+        checkpoints may be thinned by ``_fit``), else those of its first checkpoint (``_fit``: a recurrent model's,
+        when the device does not keep that one and it fits), else none. Estimated: the records of all positions
+        (``NpuModel.record_bytes``), a checkpoint at the end as large as the last one."""
         act, end = self.active, len(self.active.tokens)
         if self.ram <= 0:
             return end if self.ram < 0 else 0
         bpp = self.npu.record_bytes
-        if _held(act) + (end - act.valid) * bpp + (0 if end in act.checkpoints else self._checkpoint_bytes) <= self.ram:
-            return end
         low = min(act.checkpoints, default=end)
+        end_cp = (act.checkpoints[end].nbytes + nbytes_of(act.logits.get(end))
+                  if end in act.checkpoints else self._checkpoint_bytes)
+        low_cp = (act.checkpoints[low].nbytes + nbytes_of(act.logits.get(low))
+                  if self.npu.recurrent and low < end else 0)
+        if end * bpp + end_cp + low_cp <= self.ram:
+            return end
         if not self.npu.recurrent or not n < low < end:
             return 0
-        return low if low * bpp + act.checkpoints[low].nbytes + nbytes_of(act.logits.get(low)) <= self.ram else 0
+        return low if low * bpp + low_cp <= self.ram else 0
 
     def _save(self) -> None:
         """The device's sequence into RAM: the records RAM lacks and a checkpoint at its end."""
@@ -336,11 +344,18 @@ class PromptCache:
             e.logits.pop(old, None)
 
     def _fit(self) -> None:
-        """Within ``ram`` bytes: the least recently used entries cut back to their first checkpoint, then dropped; then
-        the device's records past what they hold, its own checkpoints, oldest first (its lowest last). (``ram`` 0:
-        nothing saved, the device's checkpoints by their count alone.)"""
+        """Within ``ram`` bytes: middle checkpoints of saved entries (keeping lowest and highest, least recently used
+        first), then the least recently used entries cut back to their first checkpoint, then dropped; then the device's
+        records past what they hold, its own checkpoints, oldest first (its lowest last). (``ram`` 0: nothing saved,
+        the device's checkpoints by their count alone.)"""
         if self.ram <= 0:
             return
+        for e in self.entries:
+            while self.nbytes() > self.ram and len(e.checkpoints) > 2:
+                low, high = min(e.checkpoints), max(e.checkpoints)
+                old = next(p for p in e.checkpoints if p not in (low, high))
+                del e.checkpoints[old]
+                e.logits.pop(old, None)
         while self.nbytes() > self.ram and self.entries:
             e = self.entries.pop(0)
             low = min(e.checkpoints, default=0)

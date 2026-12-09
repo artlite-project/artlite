@@ -474,16 +474,17 @@ Qwen models' Gated DeltaNet states, LFM3's conv histories, Inkling 2's conv stat
 Flint's (a context past 16384 positions) cannot go back, so for them the server saves the states (checkpoints,
 `--ctx-checkpoints`;
 Qwen3.6-35B-A3B: 80 MB, a few milliseconds each; LFM3: 2.8 MB; Flint: ~35 MB; Inkling 2: 10.6 MB, with its rings' windows
-past 2048 positions of `-c` ~160 MB) at the end of each
-prompt and where its first
-user message begins: a prompt continues from the latest one it shares (the client's own rendering of the last answer,
-another answer to the same prompt), and a new conversation with the same system prompt and tools from the second. The
-earlier answers keep their thoughts in the prompt, as llama-server does (`--reasoning-preserve`, on by default, where
-the template can: Qwen3.6 / 3.8, Occamy, Gemma 4, LFM3), so a turn extends the last one when the client sends the thoughts
-back (`reasoning_content`, as the web UI does). Where they are dropped (Qwen3.5's and MiniCPM-V's templates,
-`--no-reasoning-preserve`), the next user message renders the last answer from its start otherwise: the server also
-saves the state where each prompt's last message begins, and a turn continues from there. A request's
-`cache_prompt: false` starts from an empty cache.
+past 2048 positions of `-c` ~160 MB) where the first user message begins, periodically along long prompts, before an
+open thought or an unpreserved answer, and at each prompt's end: a prompt continues from the latest one it shares (the
+client's own rendering of the last answer, another answer to the same prompt), and a new conversation with the same
+system prompt and tools from the first. Under RAM pressure, middle checkpoints of saved conversations are dropped before
+a conversation is cut back to its first checkpoint or dropped. The earlier answers keep their thoughts in the prompt,
+as llama-server does (`--reasoning-preserve`, on by default, where the template can: Qwen3.6 / 3.8, Occamy, Gemma 4,
+LFM3), so a turn extends the last one when the client sends the thoughts back (`reasoning_content`, as the web UI does).
+Where they are dropped (Qwen3.5's and MiniCPM-V's templates, `--no-reasoning-preserve`), or when a prompt opens a
+thought, the next turn may render the last answer's opener otherwise: the server also saves the state where each
+prompt's last message begins, and a turn continues from there. A request's `cache_prompt: false` starts from an empty
+cache.
 
 ### Several requests at a time
 

@@ -189,7 +189,7 @@ def test_periodic_checkpoints_budget(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_ram_limit() -> None:
     """Within the RAM limit: the least recently used conversations cut back to their first checkpoint (held once:
     by the device's conversation when it shares it), then dropped."""
-    ram = 10096  # (bytes: the fake's 8 per position of records and of each checkpoint, 8 KB of a prompt end's logits)
+    ram = 9600  # (bytes: the fake's 8 per position of records and of each checkpoint, 8 KB of a prompt end's logits)
     with served(exact=True, turns=TURNS, cache={"cache_ram": ram}) as (model, npu, engine, client):
         system = {"role": "system", "content": words(20, "s")}
         at = model.chat([system, {"role": "user", "content": "q"}]).index(model.tokenizer.id("<|user|>"))
@@ -203,6 +203,32 @@ def test_ram_limit() -> None:
         assert engine.cache.nbytes() <= ram and [len(e.tokens) for e in engine.cache.entries] == [at]
         r = chat(client, [system, {"role": "user", "content": "new"}]).json()
         assert r["timings"]["cache_n"] == at and ("write", 2, at) in npu.calls
+
+
+def test_thin_middle_checkpoints(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Accumulated middle checkpoints on the active sequence do not make ``_kept`` skip saving it, and ``_fit``
+    drops middle checkpoints of saved entries before cutting them back to their first checkpoint."""
+    monkeypatch.setattr(cache, "CHECKPOINT_STRIDE", 16)
+    # (in fake: 8 B/pos records + 8*pos B checkpoint + 8192 B logits at prompt end; 2 checkpoints {at, end} + records
+    # fit in 10500 B, while all accumulated middle checkpoints + logits exceed it)
+    ram = 10500
+    with served(exact=True, turns=TURNS, cache={"cache_ram": ram}) as (model, npu, engine, client):
+        system = {"role": "system", "content": words(20, "s")}
+        at = model.chat([system, {"role": "user", "content": "q"}]).index(model.tokenizer.id("<|user|>"))
+        at -= at % GROUP
+        long_prompt = [system, {"role": "user", "content": words(40, "u")}]
+        npu.replies = [["r0"], ["x"], ["r1"]]
+        chat(client, long_prompt)
+        n_end = len(engine.cached)
+        assert len(engine.cache.active.checkpoints) >= 3
+        chat(client, [{"role": "system", "content": words(10, "t")}, {"role": "user", "content": "other"}])
+        assert engine.cache.nbytes() <= ram
+        assert len(engine.cache.entries) == 1
+        saved = engine.cache.entries[0]
+        assert len(saved.tokens) == n_end and sorted(saved.checkpoints) == [at, n_end]
+        r = chat(client, [*long_prompt, {"role": "assistant", "content": "r0"}, {"role": "user", "content": "next"}]
+                 ).json()
+        assert r["timings"]["cache_n"] == n_end and engine.cached == npu.seq[:npu.position]
 
 
 @pytest.mark.parametrize("exact", [True, False], ids=["recurrent", "rewinds"])
