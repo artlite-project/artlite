@@ -234,19 +234,20 @@ step. So does QSA: each attention layer pools its blocks' keys into records in D
 helper cores score every block against the step's index queries and keep each query's top 512; the attention reads
 the whole cache and masks the blocks a query did not select (`decode/qsa.py`).
 
-A prompt's chunks run the same layers on 256 tokens at a time (`models/qwen35/prefill_hc.py`, `artlite/prefill/hc/`):
-the streams in bf16, each mixer as a down GEMM summed over the columns, an up GEMM and the mix, the Engram's
-projections and convolution, and QSA's pooled keys, so that the decode steps after the prompt continue from the
-caches, states and records the chunks leave. Past 2051 positions a chunk also selects: per attention layer it scores
-every query against every block before the chunk's end, keeps each query's top 512 as bits, and the flash attention
-skips the cache groups that none of a core's queries selected and masks the rest (`artlite/prefill/qsa.py`). A chunk's
-tokens stay within one window of 4096 positions (its masks' unit), so a prompt after a cached prefix may take a short
-chunk up to the next window.
+A prompt's chunks (up to 4096 tokens) run the same layers, layer by layer over sub-chunks of 256 tokens
+(`models/qwen35/prefill_hc.py`, `artlite/prefill/hc/`): the streams in bf16, each mixer as a down GEMM summed over the
+columns, an up GEMM over the whole chunk and the mix, the Engram's projections and convolution, and QSA's pooled keys,
+so that the decode steps after the prompt continue from the caches, states and records the chunks leave. Past 2051
+positions a chunk also selects: per attention layer it scores every query against every block before the chunk's end,
+keeps each query's top 512 as bits, and the flash attention skips the cache groups that none of a core's queries
+selected and masks the rest (`artlite/prefill/qsa.py`). A chunk's tokens stay within one window of 4096 positions (its
+masks' unit), so a prompt after a cached prefix may take a short chunk up to the next window.
 
 What runs now, and its limits:
 
 - one sequence, without a drafter;
-- prompts in prefill chunks (about 1.0 s for 1024 tokens);
+- prompts in prefill chunks (`artlite-bench`: 0.88 s for 1024 tokens, 1600 tokens/s at 4096, 5.4 s at 8K, 24.7 s at
+  32K, 57.6 s at 64K);
 - at most 65536 positions (the blocks' keys QSA's selection holds);
 - no images.
 
