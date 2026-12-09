@@ -603,3 +603,70 @@ def test_spark_attention(size: str, kind: str, T: int, p0: int) -> None:
     eq = rel_max(bfp16.values(want.reshape(T, -1).astype(np.float32)).reshape(want.shape), want)
     print(f"{size} {kind} T {T} p0 {p0}: {rel_max(A, want):.2e} (the exact output rounded to bfp16 {eq:.2e})")
     assert rel_max(A, want) < 1.5e-2 and np.linalg.norm(A - want) / np.linalg.norm(want) < 1.2e-2
+
+
+@pytest.mark.parametrize(("T", "p0"), [(256, 512), (256, 4352), (128, 8448)])
+def test_attn_qsa(T: int, p0: int) -> None:
+    """QSA's masked attention (``PrefillAttnOperator(qsa=)``; two streams: the 35B-A3B's shape) after AttnPrep, a chunk
+    at p0 after a random history: random selections (BM, a byte per query and cache group: per token group and group
+    none attended, all, or random bytes; each query's own block attended; a token group's first groups none) against
+    the exact masked attention of the cores' own operands; in window 0 (``qsa`` 1) and later (2: the full windows' task
+    repeated). Single P on random keys: rows of a few hundred keys peak as the 1B's (its 1.5e-2); with every block
+    selected (the unmasked path) the same data's error is the same (norm 1.06e-2 vs. 1.03e-2 masked, p0 512)."""
+    path = qwen_gguf("Q4_K_M", "35B-A3B")
+    require(path)
+    g = GGUFFile(path)
+    cfg = QwenConfig.from_gguf(g)
+    L = next(i for i, a in enumerate(cfg.attention) if a)
+    img = QwenImage(g, cfg, layers=[L], vocab=COLS * 64)
+    lay = PG.plan_phase(img, img.region(L, "attn_in"), T, pitch=PG.phase_pitch(img, "attn_in", T)).layout
+    P, W = p0 + T, AP.QSA_WINDOW
+    windows, kw = -(-P // (32 * W)), p0 // (32 * W)
+    ash = AT.AttnShape(cfg, P, a_bytes=img.tile_bytes)
+    prep = AP.AttnPrepOperator(T=T, cfg=cfg, layout=lay, head_bytes=ash.head_bytes, cs_positions=P)
+    attn = AP.PrefillAttnOperator(T=T, cfg=cfg, head_bytes=ash.head_bytes, qsa=2 if kw else 1, windows=windows)
+    fused = FusedOperator(name=f"attn_qsa{attn.qsa}", runlist=[(prep, "G", "CS", "NRM", "QS", "KV"),
+                                                               (attn, "QS", "KV", "A", "BM")],
+                          input_args=["G", "CS", "NRM", "BM"], output_args=["A"]).compile()
+    fused.get_buffer("CS").view(np.uint8)[:] = AP.cs_table(cfg, P).view(np.uint8).reshape(-1)
+    qn = np.asarray(g.tensor(f"blk.{L}.attn_q_norm.weight").raw, np.float32).reshape(-1)
+    kn = np.asarray(g.tensor(f"blk.{L}.attn_k_norm.weight").raw, np.float32).reshape(-1)
+    fused.get_buffer("NRM").view(np.uint8)[:] = np.concatenate([qn, kn]).astype(np.float32).view(np.uint8)
+    rng = np.random.default_rng(p0 + T)
+    kvh, H, qc, hd = cfg.num_key_value_heads, cfg.num_attention_heads, cfg.num_attention_heads // COLS, AT.HD
+    kv = fused.get_buffer("KV").view(np.uint8).reshape(kvh, -1, AT.OBJS, AT.OBJ_BYTES)
+    kv[:] = 0
+    for h in range(kvh):  # (the history: random K, V in the decode's layout)
+        k = rng.standard_normal((p0, hd)) * kn[None]
+        kv[h, :p0 // 32] = KV.kv_groups(k, rng.standard_normal((p0, hd)), AT.OBJ_BYTES, 1, dmajor=True)
+    # (the selection: per token group and cache group none, all or random bytes; each query's own block; token group 0's
+    # first 10 groups none)
+    kind = rng.choice(3, size=(windows * W, T // 8), p=[0.3, 0.2, 0.5])
+    sel = np.where(kind[:, :, None] == 0, 0, np.where(kind[:, :, None] == 1, 255, rng.integers(0, 256, (windows * W, T // 8, 8))))
+    sel = sel.transpose(1, 2, 0).reshape(T, windows * W).astype(np.uint8)  # ([token][group])
+    sel[:8, :10] = 0
+    pos = p0 + np.arange(T)
+    sel[np.arange(T), pos // 32] |= (1 << (pos // 4 % 8)).astype(np.uint8)
+    bm = fused.get_buffer("BM").view(np.uint8)
+    bm[:] = 0
+    bm[:windows * T * W] = sel.reshape(T, windows, W).transpose(1, 0, 2).reshape(-1)
+    _run(fused, prep.params(p0) | attn.params(p0), rng.standard_normal((T, lay.N)))
+    A = bfp16.from_panels(fused.get_buffer("A"), T, H * hd).reshape(T, H, hd)
+    slots = _qs_slots(fused, T, qc, prep.qg)
+    q = _q_panels(slots[:, :, 0]).transpose(0, 2, 1, 3, 4).reshape(H, T, hd) * (16 / np.log2(np.e))
+    sg = _gate_sigmoid(slots[:, :, 1]).transpose(0, 2, 1, 3, 4).reshape(H, T, hd)
+    keys = np.arange(P)
+    seen = (keys[None] <= pos[:, None]) & ((sel[:, keys // 32] >> (keys // 4 % 8)[None]) & 1).astype(bool)
+    want = np.zeros((T, H, hd))
+    for h in range(kvh):
+        K, V = (np.asarray(x, np.float64)[:P] for x in KV.kv_from_groups(kv[h, :P // 32], hd, dmajor=True))
+        for j in range(H // kvh * h, H // kvh * (h + 1)):
+            sc = q[j].astype(np.float64) @ K.T / 16
+            sc[~seen] = -np.inf
+            pr = np.exp(sc - sc.max(-1, keepdims=True))
+            want[:, j] = (pr @ V) / pr.sum(-1, keepdims=True) * sg[j]
+    eq = rel_max(bfp16.values(want.reshape(T, -1).astype(np.float32)).reshape(want.shape), want)
+    print(f"QSA T {T} p0 {p0}: {rel_max(A, want):.2e} (the exact output rounded to bfp16 {eq:.2e}); keys attended "
+          f"{seen.mean():.3f}")
+    assert rel_max(A, want) < 1.5e-2
+    assert np.linalg.norm(A - want) / np.linalg.norm(want) < 1.2e-2

@@ -1,7 +1,15 @@
-"""``prefill.qsa.QsaPoolOperator`` (Qwen4's pooled index keys in a prefill) on random raw keys in G's "ik" rows, from a
-chunk at p0 (its rotations: the prep's table rows, QA_CS): the raw rows exact, the records' keys within 1.1 x the
-bfp16 rounding of the exact pooled keys (fp64 of the same bf16 keys, the same table); with ``records``, the records
-in a layer's KEYS from p0's on (QA_REC), the others untouched."""
+"""``prefill.qsa``'s operators (Qwen4's QSA in a prefill) on random inputs:
+
+- ``QsaPoolOperator`` (the pooled index keys) on random raw keys in G's "ik" rows, from a chunk at p0 (its rotations:
+  the prep's table rows, QA_CS): the raw rows exact, the records' keys within 1.1 x the bfp16 rounding of the exact
+  pooled keys (fp64 of the same bf16 keys, the same table); with ``records``, the records in a layer's KEYS from p0's
+  on (QA_REC), the others untouched;
+- ``QsaPrepOperator`` (the index queries as Q panels) within 1.1 x the bfp16 rounding of the exact normed and rotated
+  queries;
+- ``QsaScoreOperator`` (the blocks' 16-bit keys): against the keys of the fp64 scores of the same bfp16 queries and
+  records (the cores accumulate in fp32), the keys past the chunk's blocks untouched;
+- ``QsaSelectOperator`` (the blocks each query attends) exact: the top of its complete blocks by key (ties: the first
+  ones) and every block from them on."""
 
 import numpy as np
 import pytest
@@ -12,7 +20,13 @@ from artlite.model_config import QwenConfig, qwen4_gguf
 from artlite.operators import FusedOperator, bfp16
 from artlite.operators.design import COLS
 from artlite.prefill import attn256 as AP
-from artlite.prefill.qsa import QsaPoolOperator
+from artlite.prefill.qsa import (
+    WINDOW,
+    QsaPoolOperator,
+    QsaPrepOperator,
+    QsaScoreOperator,
+    QsaSelectOperator,
+)
 
 from ..model_files import require
 from ..numerics import rel
@@ -62,3 +76,112 @@ def test_pool(T: int, records: int) -> None:
     y[:, :32], y[:, 32:64] = a * c_ - b * s_, a * s_ + b * c_
     floor = rel(bfp16.values(y.astype(np.float32)), y)
     assert rel(got, y) < 1.1 * floor, (rel(got, y), floor)
+
+
+def _cfg() -> QwenConfig:
+    path = qwen4_gguf()
+    require(path)
+    return QwenConfig.from_gguf(GGUFFile(path))
+
+
+def _rope(y: np.ndarray, rows: np.ndarray) -> np.ndarray:
+    """y (..., 128) with dims 0 .. 63 rotated by rows (..., [cos 32 | sin 32]) (NeoX's halves)."""
+    c, s = rows[..., :32], rows[..., 32:64]
+    a, b = y[..., :32].copy(), y[..., 32:64].copy()
+    y = y.copy()
+    y[..., :32], y[..., 32:64] = a * c - b * s, a * s + b * c
+    return y
+
+
+def _panel_rows(qp: np.ndarray, n: int) -> np.ndarray:
+    """QP's panels (bytes) of n tokens -> their rows (n, 4 heads, 128) of values."""
+    v = bfp16.block_values(qp.view(np.uint8).reshape(n // 4, 16, 2, 8, 9))  # ([group][d-block][octet][row][8])
+    return v.transpose(0, 2, 3, 1, 4).reshape(n, 4, 128)
+
+
+@pytest.mark.parametrize("T, p0", [(256, 0), (1024, 1536)])
+def test_prep(T: int, p0: int) -> None:
+    cfg = _cfg()
+    pitch, iq_off, n_pos = 80, 8, 4096
+    op = QsaPrepOperator(T=T, pitch=pitch, iq_off=iq_off, cs_positions=n_pos, eps=cfg.rms_norm_eps)
+    fused = FusedOperator(name="qsa_prep", runlist=[(op, "IQ", "CS", "W", "QP")], input_args=["IQ", "CS", "W"],
+                          output_args=["QP"]).compile()
+    cs = AP.cs_table(cfg, n_pos)
+    fused.get_buffer("CS").view(np.uint8)[:] = cs.view(np.uint8).reshape(-1)
+    rng = np.random.default_rng(T)
+    w = (rng.random(128) + 0.5).astype(np.float32)
+    fused.get_buffer("W").view(np.uint8)[:] = w.view(np.uint8)
+    q = (rng.standard_normal((T, 4, 128)) * np.exp2(rng.integers(-3, 4, (T, 4, 1)))).astype(bfloat16)
+    IQ = np.full((T, COLS * pitch), np.nan, bfloat16)
+    for c in range(COLS):
+        IQ[:, c * pitch + iq_off + np.arange(64)] = q.reshape(T, 512)[:, 64 * c:64 * (c + 1)]
+    fused.get_buffer("IQ")[:] = IQ.reshape(-1)
+    fused.sync_inputs()
+    fused.set_params(op.params(p0))
+    fused()
+    fused.sync_outputs()
+    got = _panel_rows(fused.get_buffer("QP"), T)
+    x = q.astype(np.float64)
+    y = _rope(x / np.sqrt((x ** 2).mean(-1, keepdims=True) + cfg.rms_norm_eps) * w,
+              cs[p0:p0 + T, None].astype(np.float64))
+    floor = rel(bfp16.values(y.astype(np.float32)), y)
+    assert rel(got, y) < 1.1 * floor, (rel(got, y), floor)
+
+
+def _key16(score: np.ndarray) -> np.ndarray:
+    """``decode.qsa``'s 16-bit keys of fp32 scores (the bits' top 20 less those of 2^-12, - 32767, within +-32767)."""
+    from artlite.decode import qsa as dq
+    y = np.clip(score.astype(np.float32).view(np.int32).astype(np.int64) - dq.KEY_BASE, -dq.KEY_CLAMP, dq.KEY_CLAMP)
+    return np.round(y / 4096).astype(np.int16)
+
+
+@pytest.mark.parametrize("T, p0", [(256, 0), (1024, 2048)])
+def test_score(T: int, p0: int) -> None:
+    nb, records, unset = 4096, 256, 12345
+    op = QsaScoreOperator(T=T, nb=nb, records=records)
+    fused = FusedOperator(name="qsa_score", runlist=[(op, "QP", "KEYS", "K16")], input_args=["QP", "KEYS"],
+                          output_args=["K16"]).compile()
+    rng = np.random.default_rng(T + p0)
+    keys = (rng.standard_normal((8 * records, 128)) * np.exp2(rng.integers(-2, 3, (8 * records, 1)))).astype(np.float32)
+    fused.get_buffer("KEYS").view(np.uint8)[:] = bfp16.to_panels(keys).view(np.uint8)  # ([record][d-block][key 8])
+    rows = rng.standard_normal((T // 4, 16, 128)).astype(np.float32)
+    qp = np.stack([bfp16.to_panels(r).view(np.uint8).reshape(2, 16, 72).transpose(1, 0, 2) for r in rows])
+    fused.get_buffer("QP").view(np.uint8)[:] = qp.reshape(-1)
+    fused.get_buffer("K16").view(np.int16)[:] = unset
+    fused.sync_inputs()
+    fused.set_params(op.params(p0))
+    fused()
+    fused.sync_outputs()
+    got = fused.get_buffer("K16").view(np.int16).reshape(T, nb)
+    n = (p0 + T) // 4
+    assert (got[:, n:] == unset).all()
+    qv = _panel_rows(qp, T).astype(np.float64)
+    kv = bfp16.values(keys[:n]).astype(np.float64)
+    h = np.maximum(np.einsum("thd,bd->thb", qv, kv), 0)
+    sc = (h[:, 0] + h[:, 2]) + (h[:, 1] + h[:, 3])
+    d = got[:, :n].astype(np.int32) - _key16(sc)  # (fp32 sums of exact products: a key 1 off where one rounds over)
+    assert np.mean(d == 0) >= 0.999 and abs(d).max() <= 1, (np.mean(d == 0), abs(d).max())
+
+
+@pytest.mark.parametrize("T, p0, windows", [(256, 1024, 1), (1024, 15360, 4), (256, 16384, 5)])
+def test_select(T: int, p0: int, windows: int) -> None:
+    top = 64
+    op = QsaSelectOperator(T=T, windows=windows, top=top)
+    fused = FusedOperator(name="qsa_select", runlist=[(op, "K16", "BM")], input_args=["K16"], output_args=["BM"]).compile()
+    rng = np.random.default_rng(T + p0)
+    k16 = rng.integers(-300, 300, (T, op.nb)).astype(np.int16)  # (ties)
+    fused.get_buffer("K16").view(np.int16)[:] = k16.reshape(-1)
+    fused.sync_inputs()
+    fused.set_params(op.params(p0))
+    fused()
+    fused.sync_outputs()
+    bm = fused.get_buffer("BM").view(np.uint8).reshape(windows, T, WINDOW).transpose(1, 0, 2).reshape(T, -1)
+    got = np.unpackbits(bm, axis=-1, bitorder="little").astype(bool)
+    for t in range(T):
+        nv = (p0 + t + 1) // 4
+        want = np.ones(op.nb, bool)
+        if nv > top:
+            order = np.argsort(-k16[t, :nv].astype(np.int32), kind="stable")
+            want[:nv] = False
+            want[order[:top]] = True
+        np.testing.assert_array_equal(got[t], want, err_msg=f"token {t}")

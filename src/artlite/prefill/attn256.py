@@ -110,6 +110,12 @@ QA_CS_SWA = "qa_cs_swa"  # (a sliding-window layer's prep) bf16 offset of the ch
 # for every size (only the ring's transfers read them, of one shape; a library reads at most 32 parameters)
 QA_HA, QA_HAN, QA_HB, QA_HBN = "qa_ha", "qa_han", "qa_hb", "qa_hbn"
 QA_CA, QA_CAN, QA_CB, QA_CBN = "qa_ca", "qa_can", "qa_cb", "qa_cbn"
+# (QSA, a chunk in window 1 or later: ``PrefillAttnOperator(qsa=2)``; one per operator size, as QA_OFF) the full windows
+# before the chunk's (the cores' count) and less 1 (their task's repeats: a repeat parameter has no other use), the bf16
+# offsets of its window's masks in BM and of its window's first cache group, the groups of its window before the chunk's
+# second
+QA_KN, QA_KW, QA_MW, QA_KO, QA_NL = "qa_kn", "qa_kw", "qa_mw", "qa_ko", "qa_nl"
+QSA_WINDOW = 128  # (QSA) cache groups of a window: a query's bytes of BM per window (a byte a group: its 8 blocks' bits)
 PW = 2 * 512  # bytes of the attention softmax's scratch (P and f)
 PW_TWO = 4 * 320  # (two streams) the scratch's bytes: the row panels' P panels, hi + lo P's lo from 640
 PF_TWO = 2 * 2 * 512 * 2  # (two streams) the softmax's pass 1 output: P, f of both row panels' 512 scores, bf16
@@ -450,19 +456,28 @@ class PrefillAttnOperator(ArtcOperator):
     prefix every segment continues; causal only) and its segment's keys from its first up to itself (causal) or to its
     last (non-causal, at position 0), the others masked (-16384 gives P 0 vs. any of the row's own scores; a row's groups before
     its segment are fully masked and rescaled to 0 by the segment's first group); the SEG argument (``seg``) per pass, an object after the Q
-    slots (two streams: a pair), holds the rows' first and last keys and the history's groups."""
+    slots (two streams: a pair), holds the rows' first and last keys and the history's groups.
+
+    QSA (``qsa``, Qwen4: two streams, one token group per core): each query attends the keys of its selected blocks (BM,
+    ``prefill.qsa.QsaSelectOperator``'s: a byte per query and cache group, bit 2 k + h for keys 4 h .. 4 h + 3 of
+    record k). Per pass the streams carry windows of ``QSA_WINDOW`` groups, each after an object pair of its masks (the
+    core's token group's 8 queries' bytes, [group][query] in L1, ``mcopy``); a chunk lies in one window. In a group
+    the core's queries do not attend the core skips its K and V objects; where some keys are attended, the others' scores
+    are -16384 (as the causal mask's). ``qsa`` 1: a chunk in window 0; 2: in a later one, the full windows before it a
+    task repeated at run time (``QA_KW``) and the rest as the window-0 design's (``_qsa_pass``)."""
 
     STACK = 3072
     pfx = kernel_prefix("qaa")
 
     def __init__(self, *, T: int, cfg: AttnConfig, head_bytes: int, ablate: tuple[str, ...] = (), causal: bool = True,
                  pp: int = 1, pack: bool = False, window: int = 0, ring: int = 0, spec: AT.AttnSpec = AT.QWEN,
-                 stage: int = 0):
+                 stage: int = 0, qsa: int = 0, windows: int = 0):
         """``ablate`` (timing experiments): kernel bodies compiled out ("qk", "soft", "pv", packed: "mask": wrong
         results); "ev_qk", "ev_soft", "ev_pv": an event window around each call of the kernel, the cores' counters
         programmed (``npu_regs.window_counter_writes``; two streams only). ``pp``: P as single bfp16 panels (1) or
         hi + lo (2: P V's error gone; one stream: the lo pair in the same loop, two streams: P V once per part); a
-        non-causal prompt's (a readout model's, ``QwenPrefill``'s precise one) 2."""
+        non-causal prompt's (a readout model's, ``QwenPrefill``'s precise one) 2. ``qsa`` (QSA's selection, two streams):
+        1 a chunk in window 0, 2 one in window 1 or later; ``windows``: BM's windows."""
         self.kvh = cfg.num_key_value_heads
         assert cfg.head_dim == HD and COLS % self.kvh == 0
         assert T % 32 == 0
@@ -489,6 +504,9 @@ class PrefillAttnOperator(ArtcOperator):
         self.ob = self.R <= 2 and not self.two  # (o's second copy fits: regions 2 and 3)
         self.nw = window // 32 + self.qg  # (a sliding-window layer: groups every pass streams)
         assert not ring or self.nw <= ring
+        self.qsa, self.windows = qsa, windows
+        assert not qsa or (self.two and self.qg == 1 and causal and not pack and not window and pp == 1
+                           and qsa in (1, 2) and windows >= qsa and 32 * QSA_WINDOW % T == 0), (qsa, windows, T)
         super().__init__()
 
     def workspace(self) -> dict[str, int]:
@@ -496,8 +514,9 @@ class PrefillAttnOperator(ArtcOperator):
         pk = [("lh", 96 * self.qg), ("lv", 256 * self.qg), ("jl", 128)] if self.pack else []
         if self.two:  # (regions 2 and 3, ``l1_layout``: o of row panel 0, the Q slots, the scores ..., o of row panel 1
             # in the last 8 KB: PV loads and stores each panel's o in a separate region)
+            qs = [("bm", 16 * QSA_WINDOW), ("st", 64), ("mc", 128), ("mk", 32)] if self.qsa else []
             w = regions([("o", 8192), ("q", R * SLOT), ("sc", R * 1024), ("m", R * 256), ("b", R * 256),
-                         ("l", R * 256), *pk])
+                         ("l", R * 256), *pk, *qs])
             assert R == 2 and w["size"] <= 3 * REGION // 2, w
             return {**w, "o1": 3 * REGION // 2, "size": 2 * REGION}
         sizes = [("sc", R * 1024), ("m", R * 256), ("b", R * 256), ("l", R * 256)] + pk + [("o", R * 8192)]
@@ -516,7 +535,7 @@ class PrefillAttnOperator(ArtcOperator):
         return _ATTN.render(p=p, w=Attr(self.workspace()), R=self.R, QG=self.qg, HD=HD, ND=ND, SLOT=SLOT, OPS=self.o_stride,
                             tri=f"{tri:016X}", keys=keys, ablate=self.ablate, TWO=self.two, OB=self.ob,
                             CAUSAL=self.causal, PP=self.pp, PACK=self.pack, WG=self.window // 32, GH=self.gh,
-                            GATE_AT=GATE_AT)
+                            GATE_AT=GATE_AT, QSA=self.qsa, QW=QSA_WINDOW)
 
     @property
     def n_seg(self) -> int:
@@ -533,9 +552,16 @@ class PrefillAttnOperator(ArtcOperator):
         T = self.T
         seg = [ArgSpec("in", (self.n_seg,), bfloat16)] if self.pack else []
         stage = [ArgSpec("in", (self.kvh * self.stage_groups * GROUP // 2,), bfloat16)] if self.window else []
+        bm = [ArgSpec("in", (self.bm_elems,), bfloat16)] if self.qsa else []
         return [ArgSpec("in", (COLS * T // 8 * (1 if self.gh else 2) * self.qc * SLOT // 2,), bfloat16),
                 ArgSpec("in", (self.kvh * self.head_bytes // 2,), bfloat16),
-                ArgSpec("out", (panel_elems(T * self.H * HD),), bfloat16), *seg, *stage]
+                ArgSpec("out", (panel_elems(T * self.H * HD),), bfloat16), *seg, *stage, *bm]
+
+    @property
+    def bm_elems(self) -> int:
+        """(QSA) bf16 of the BM argument: [window][token T][``QSA_WINDOW`` bytes] (``prefill.qsa.QsaSelectOperator``'s),
+        then the bytes past the last token group's that its part's transfer reads (a part: SLOT / 2 bytes)."""
+        return self.windows * self.T * QSA_WINDOW // 2 + SLOT // 4
 
     def seg(self, lo: np.ndarray, hi: np.ndarray, p0: int = 0) -> np.ndarray:
         """The SEG argument's bytes (uint8) of a packed chunk at p0: per token (T,) its segment's first and last key
@@ -566,7 +592,16 @@ class PrefillAttnOperator(ArtcOperator):
             h, c = ring_pieces(p0 // 32 - wg, wg, self.ring), ring_pieces(p0 // 32, self.T // 32, self.ring)
             return {QA_N: p0 // 32 + 1, QA_HA: GROUP // 2 * h[0], QA_HAN: h[1], QA_HB: GROUP // 2 * h[2], QA_HBN: h[3],
                     QA_CA: GROUP // 2 * c[0], QA_CAN: c[1], QA_CB: GROUP // 2 * c[2], QA_CBN: c[3]}
-        return {QA_N: p0 // 32 + 1, f"{QA_OFF}{self.T}": GROUP // 2 * (p0 // 32 + 1)}
+        out = {f"{QA_OFF}{self.T}": GROUP // 2 * (p0 // 32 + 1)}
+        if self.qsa:  # (the chunk's window: its full windows before it, its groups before the chunk's second)
+            T, W, h = self.T, QSA_WINDOW, p0 // 32 + 1
+            kw = p0 // (32 * W)
+            assert (p0 + T - 1) // (32 * W) == kw and kw < self.windows, "a QSA chunk in one window of BM's"
+            assert (kw == 0) == (self.qsa == 1), (p0, self.qsa)
+            if kw:
+                return out | {f"{QA_KN}{T}": kw, f"{QA_KW}{T}": kw - 1, f"{QA_MW}{T}": kw * T * W // 2,
+                              f"{QA_KO}{T}": kw * W * GROUP // 2, f"{QA_NL}{T}": h - kw * W}
+        return out | {QA_N: p0 // 32 + 1}
 
     def _copy_fifos(self) -> tuple[list[ObjectFifo], list[ObjectFifo]]:
         """(a sliding-window layer) Per KV head the copy path between the ring and the staging at column NPH h + 1 (its
@@ -793,9 +828,13 @@ class PrefillAttnOperator(ArtcOperator):
         k_pv = Kernel(f"{p}_pv", "kernel.o", [h_ty, ws_ty, pw_ty])  # (P: in the softmax's scratch)
         k_fin = Kernel(f"{p}_fin", "kernel.o", [ws_ty, np.int32, o_ty])
         k_seg = Kernel(f"{p}_seg", "kernel.o", [h_ty, h_ty, ws_ty, np.int32]) if self.pack else None
+        k_mcopy = Kernel(f"{p}_mcopy", "kernel.o", [h_ty, ws_ty, np.int32]) if self.qsa else None
         p_n, p_off = ScratchpadParameter(QA_N, np.int32), ScratchpadParameter(f"{QA_OFF}{T}", np.int32)
-        causal, pack = self.causal, self.pack
+        causal, pack, far = self.causal, self.pack, self.qsa == 2
         p_nk = None if causal or pack else ScratchpadParameter(QA_NK, np.int32)
+        if far:  # (QSA, a chunk in window 1 or later: the full windows' count, the chunk's window's masks and groups)
+            p_kn, p_kw, p_mw, p_ko, p_nl = (ScratchpadParameter(f"{n}{T}", np.int32)
+                                            for n in (QA_KN, QA_KW, QA_MW, QA_KO, QA_NL))
         n_pass, nph, n_kvh = T // (32 * qg), self.nph, self.kvh
         n_q = nph * 4 * qg * qc  # (a pass's slots of a KV head's cores)
 
@@ -812,7 +851,30 @@ class PrefillAttnOperator(ArtcOperator):
                                 obj_types=[o_ty] * 4, names=[f"pa_or{c}_{r}" for r in range(4)]) for c in range(COLS)]
         cp, co = self._copy_fifos() if self.window else ([], [])
 
-        def core(a_h, b_h, o_h, init, qsel, qk, soft, pv, fin, ws, pw, pf, n_p, row, me, *seg):
+        def group(a_h, b_h, qk, soft, pv, ws, pw, pf, diag, last, g, *ghi):
+            """One cache group: its K object's scores, the softmax, its V object's P V."""
+            ka = a_h.acquire(1)
+            b_h.acquire(1)
+            qk(ka, ws)
+            a_h.release(1)
+            b_h.release(1)
+            soft(ws, pw, pf, diag, last, g, *ghi)
+            va = a_h.acquire(1)
+            b_h.acquire(1)
+            pv(va, ws, pw)
+            a_h.release(1)
+            b_h.release(1)
+
+        def masks(a_h, b_h, mcopy, ws, row):
+            """(QSA) A window's masks: the core's token group's from its object of the pair."""
+            a = a_h.acquire(1)
+            b_h.acquire(1)
+            mcopy(a, ws, row)
+            a_h.release(1)
+            b_h.release(1)
+
+        def core(a_h, b_h, o_h, init, qsel, qk, soft, pv, fin, ws, pw, pf, n_p, row, me, *ext):
+            seg = ext if pack else ()
             for _ in forever_():
                 for b in range_(n_pass):
                     for i in range_(n_q // 2):
@@ -833,18 +895,15 @@ class PrefillAttnOperator(ArtcOperator):
                     n = (self.nw if self.window else n_p.read() + b * qg + (qg - 1)) if causal else n_p.read()
                     last = row if causal or seg else row.read()
                     ghi = (n_p.read() + b * qg + (qg - 2),) if self.window else ()  # (the pass's last group)
+                    if self.qsa:  # (each window: its masks object pair, then its groups; the chunk's window last)
+                        if far:  # (the full windows: no diagonal group)
+                            for _ in range32(ext[1].read()):
+                                masks(a_h, b_h, ext[0], ws, row)
+                                for g in range32(QSA_WINDOW, unroll=False):
+                                    group(a_h, b_h, qk, soft, pv, ws, pw, pf, 1 << 20, last, g)
+                        masks(a_h, b_h, ext[0], ws, row)
                     for g in range32(n):
-                        ka = a_h.acquire(1)
-                        b_h.acquire(1)
-                        qk(ka, ws)
-                        a_h.release(1)
-                        b_h.release(1)
-                        soft(ws, pw, pf, n - 1 - g, last, g, *ghi)
-                        va = a_h.acquire(1)
-                        b_h.acquire(1)
-                        pv(va, ws, pw)
-                        a_h.release(1)
-                        b_h.release(1)
+                        group(a_h, b_h, qk, soft, pv, ws, pw, pf, n - 1 - g, last, g, *ghi)
                     for i in range_(0 if self.gh else n_q // 2):  # (the gates into the Q slots' buffer; GH: in them)
                         a = a_h.acquire(1)
                         b_h.acquire(1)
@@ -863,8 +922,9 @@ class PrefillAttnOperator(ArtcOperator):
                 workers.append(Worker(core, [kv[h, 0].cons(), kv[h, 1].cons(), o1[c][r].prod(), k_init, k_qsel, k_qk,
                                              k_soft, k_pv, k_fin, Buffer(ws_ty, name=f"pa_ws{c}_{r}"),
                                              Buffer(pw_ty, name=f"pa_pw{c}_{r}"), Buffer(pf_ty, name=f"pa_pf{c}_{r}"),
-                                             p_n, r if causal or pack else p_nk,
-                                             (c % nph) * 4 + r, *([k_seg] if pack else [])],
+                                             p_nl if far else p_n, r if causal or pack else p_nk,
+                                             (c % nph) * 4 + r, *([k_seg] if pack else []),
+                                             *([k_mcopy] if self.qsa else []), *([p_kn] if far else [])],
                                       tile=Tile(c, 2 + r), stack_size=self.STACK, dynamic_objfifo_lowering=True,
                                       while_true=False))
         n_qs, n_kv, n_a = (arg_elems(self, i) for i in range(3))
@@ -876,6 +936,9 @@ class PrefillAttnOperator(ArtcOperator):
         def seq(QS, KV, A, *rest):
             if self.window:  # (the staging S, the copy paths' handles)
                 S, kvh, oh, cph, coh = rest
+                seg = []
+            elif self.qsa:  # (the selection's masks BM)
+                BM, kvh, oh = rest
                 seg = []
             else:
                 *seg, kvh, oh = rest  # (packed: SEG)
@@ -898,6 +961,13 @@ class PrefillAttnOperator(ArtcOperator):
             inflight = []  # (a pass: one task of up to four BDs per stream, ``PASSES_IN_FLIGHT`` passes in flight)
             for b in range(n_pass):
                 tp = TaskGroup()
+                if self.qsa:
+                    self._qsa_pass(b, QS, KV, BM, kvh, tp, streams=streams, blk=blk, ts=ts, p_n=p_n, p_off=p_off,
+                                   far=(p_kw, p_mw, p_ko, p_nl) if far else None)
+                    inflight.append(tp)
+                    if len(inflight) >= PASSES_IN_FLIGHT:
+                        inflight.pop(0).finish()
+                    continue
                 more = qg * b + qg - 1 if causal else 0  # (the chunk's groups after its first through the pass's)
                 for ((h, s), i), f in zip(((hs, i) for hs in streams for i in range(2)), kvh, strict=True):
                     # (part i: d-blocks 16 s + 8 i .. of every piece (a cache object's two); QS pass-major: the pass's
@@ -938,6 +1008,7 @@ class PrefillAttnOperator(ArtcOperator):
         rt = Runtime(seq, [np.ndarray[(n_qs,), bf], np.ndarray[(n_kv,), bf], np.ndarray[(n_a,), bf],
                            *([np.ndarray[(n_seg,), bf]] if pack else []),
                            *([np.ndarray[(arg_elems(self, 3),), bf]] if self.window else []),
+                           *([np.ndarray[(self.bm_elems,), bf]] if self.qsa else []),
                            [kv3[hs][i].prod(tile=Tile(c + i, 0)) for hs, c in streams.items() for i in range(2)],
                            [f.cons(tile=Tile(c, 0)) for c, f in enumerate(o3)],
                            *([[f.prod(tile=Tile(self.copy_column(h), 0)) for h, f in enumerate(cp)],
@@ -947,6 +1018,56 @@ class PrefillAttnOperator(ArtcOperator):
         pin_l1_buffers(module, fifo=lambda name, depth: next((v for k, v in lay.items() if name.startswith(k)), None),
                        buffer=lambda name: next((v[0] for k, v in lay.items() if name.startswith(k)), None))
         return module
+
+    def _qsa_pass(self, b: int, QS: object, KV: object, BM: object, kvh: list, tp: TaskGroup, *, streams: dict,
+                  blk: int, ts: int, p_n: object, p_off: object, far: tuple | None) -> None:
+        """(QSA, in the two-stream runtime sequence) Pass b's fills of each stream part: its Q slots, per window its
+        masks and its groups, the gate slots. A window's masks: an object of each stream, part i of stream s the
+        [query 8][``QSA_WINDOW``] bytes of the pass's token group 2 s + i in BM, then junk (the shim reads each part in
+        the order that ``part_walk`` undoes: the core sees BM's bytes). In window 0 (``qsa`` 1) one task: [Q | masks,
+        the history (QA_N groups), the chunk's groups up to the pass's | gates]. Later (2) two: the full windows' [masks,
+        128 groups] repeated QA_KW + 1 times, then the chunk's window's [masks, its groups | gates | the next pass's Q];
+        pass 0's Q slots a task of their own before them (awaited at once: the BDs of two passes in flight, 7 a part,
+        and the output's fill the shim tile's 16)."""
+        T, qg, qc, nph, W, n_pass = self.T, self.qg, self.qc, self.nph, QSA_WINDOW, self.T // (32 * self.qg)
+        n_qs, n_kv, n_bm = (arg_elems(self, j) for j in (0, 1, 3))
+        hb, sl, run, more = self.head_bytes // 2, SLOT // 2, SLOT // 8, qg * b + qg - 1
+        p_kw, p_mw, p_ko, p_nl = far or (None,) * 4
+        pre = TaskGroup() if far and b == 0 else None
+        def q_part(h: int, j: int, bb: int, gates: bool) -> ChainPart:
+            """Part j = 2 s + i's quarter of pass bb's Q (or gate) slots of KV head h's cores (as ``_two_artifact``)."""
+            q0 = (bb * COLS + nph * h) * blk + j * SLOT // 8 + (qc * sl if gates else 0)
+            return ChainPart(QS, TensorAccessPattern((n_qs,), q0, [1, nph * 4 * qg, qc, SLOT // 8],
+                                                     [0, qc * SLOT // 2 * ts, SLOT // 2, 1]))
+
+        def masks(j: int, reps: int, prm: object = None) -> ChainPart:
+            """Part j's masks: token group j of the pass in window 0 (or QA_MW's window), then the next windows'."""
+            return ChainPart(BM, TensorAccessPattern((n_bm,), (32 * b + 8 * j) * W // 2, [reps, 2, ND // 4, 72],
+                                                     [T * W // 2, 72, 144, 1]), offset_parameter=prm)
+
+        for ((h, s), i), f in zip(((hs, i) for hs in streams for i in range(2)), kvh, strict=True):
+            j = 2 * s + i
+            k0 = h * hb + s * SLOT // 4 + i * SLOT // 8
+            hist = ChainPart(KV, TensorAccessPattern((n_kv,), k0, [1, AT.OBJS, 2, run], [0, OBJ_ELEMS, SLOT // 2, 1]),
+                             offset_parameter=p_ko, length_parameter=p_nl if far else p_n)
+            chunk = [ChainPart(KV, TensorAccessPattern((n_kv,), k0, [1, AT.OBJS * more, 2, run],
+                                                       [0, OBJ_ELEMS, SLOT // 2, 1]), offset_parameter=p_off)] if more else []
+            if not far:
+                chained_fill(f, QS, [q_part(h, j, b, False), masks(j, 1), hist, *chunk, q_part(h, j, b, True)], tp,
+                             wait=True)
+                continue
+            if pre is not None:
+                chained_fill(f, QS, [q_part(h, j, 0, False)], pre, wait=True)
+            reps = min(MAX_BD_ITER, self.windows - 1)
+            chained_fill(f, BM, [masks(j, reps), ChainPart(KV, TensorAccessPattern((n_kv,), k0,
+                                                                                   [reps, AT.OBJS * W, 2, run],
+                                                                                   [W * GROUP // 2, OBJ_ELEMS, SLOT // 2,
+                                                                                    1]))],
+                         tp, repeat_parameter=p_kw)
+            nxt = [q_part(h, j, b + 1, False)] if b + 1 < n_pass else []
+            chained_fill(f, QS, [masks(j, 1, p_mw), hist, *chunk, q_part(h, j, b, True), *nxt], tp, wait=True)
+        if pre is not None:
+            pre.finish()
 
     def l1_layout(self) -> dict[str, list[int]]:
         """Core byte addresses by 16 KB region (aiecc puts the stack at 0): 0 the K / V records, an output buffer and the

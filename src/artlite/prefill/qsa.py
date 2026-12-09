@@ -10,9 +10,18 @@ record its 32 tokens' keys from G (8 runs of dim / 8 values a token), the key no
 blocks' rotations (CS: rows [cos 32 | sin 32] fp32 of the prep's table, 4 rows apart, from the chunk's first token's
 row: ``attn256``'s QA_CS parameter), and puts out the record and the 32 tokens' raw rows. The records go into the
 decode's KEYS of the layer (``records``: from record QA_REC on, the chunk's first position / 32) or, without
-``records``, into an argument of the call's records."""
+``records``, into an argument of the call's records.
+
+Past 2051 positions each query attends the top 512 of its complete blocks by their scores, and every key from its open
+block on (``decode.qsa``). Three operators per attention layer (templates ``qsa_score.cc.jinja``) select them:
+``QsaPrepOperator`` turns the chunk's index queries (the attn_iq GEMM's rows) into the decode's Q panels (normed,
+rotated, 4 heads of 4 tokens a set), ``QsaScoreOperator`` scores every query against every block of the layer's KEYS
+up to the chunk's end as the decode's 16-bit keys (K16, [token][block]), ``QsaSelectOperator`` turns each query's row
+into its blocks' bits (BM: [window][token][a byte a cache group]), which the head_dim-256 attention reads as masks
+(``attn256.PrefillAttnOperator(qsa=)``: per pass and window of ``WINDOW`` cache groups its token groups' bytes)."""
 
 import numpy as np
+from aie.dialects import arith
 from aie.helpers.taplib import TensorAccessPattern
 from aie.ir import Module
 from aie.iron import (
@@ -33,9 +42,9 @@ from ml_dtypes import bfloat16
 from ..operators import templating
 from ..operators.base import ArgSpec, ArtcOperator
 from ..operators.chain import ChainPart, chained_fill
-from ..operators.design import COLS, MAX_BD_ITER
+from ..operators.design import COLS, MAX_BD_ITER, plus_i32, range32, times_i32
 from ..operators.kernel_source import kernel_prefix
-from .attn256 import QA_CS
+from .attn256 import QA_CS, QSA_WINDOW
 
 QA_REC = "qa_rec"  # bf16 offset of the chunk's first record in a layer's KEYS (the record's bf16 values x p0 / 32)
 _SRC = templating.load("artlite/prefill/qsa.cc.jinja")
@@ -138,3 +147,252 @@ class QsaPoolOperator(ArtcOperator):
         types = [np.ndarray[(s.shape[0],), bf] for s in self.get_arg_spec()]
         rt = Runtime(seq, [*types, *hs])
         return Program(NPU2(), rt, workers=workers).resolve_program()
+
+
+QS_N = "qs_n"  # the KEYS records a score pass streams, in objects of ``QsaScoreOperator.R`` ((p0 + T) / 32 / R)
+QL_P0 = "ql_p0"  # the chunk's first position (the select's queries' positions from it)
+WINDOW = QSA_WINDOW  # cache groups (32 positions) of a window of the masked attention: BM's bytes a query and window
+QP_BYTES = 2304  # bytes of 4 queries' Q panels ([d-block 16][octet 2] of 72 B)
+_SEL = templating.load("artlite/prefill/qsa_score.cc.jinja")
+
+
+class QsaPrepOperator(ArtcOperator):
+    """The index queries of a chunk of T tokens as the score's Q panels (QP: per 4 tokens [d-block dim / 8][octet 2],
+    the rows 4 s + h of token s's head h): q / rms(q) w, its first 64 dims rotated by the token's position (the decode's
+    ``qprep``). From IQ ([T][N] bf16: the attn_iq GEMM's rows, ``iq_off`` the column's first in its ``pitch``: heads x
+    dim / 8 values a column), the prep's cos / sin table (CS: QA_CS the chunk's first token's row) and the q norm's
+    weights (W: dim fp32). Core (c, 2) takes tokens c T / 8 .. in objects of 4 [IQ | W | CS rows]."""
+
+    STACK = 1024
+    p = kernel_prefix("qq")
+
+    def __init__(self, *, T: int, pitch: int, iq_off: int, cs_positions: int, heads: int = 4, dim: int = 128,
+                 eps: float = 1e-6):
+        assert T % 32 == 0 and heads == 4 and dim == 128 and heads * dim % COLS == 0, (T, heads, dim)
+        self.T, self.pitch, self.iq_off, self.cs_positions, self.heads, self.dim = T, pitch, iq_off, cs_positions, heads, dim
+        self.eps = eps
+        super().__init__()
+
+    def get_arg_spec(self) -> list[ArgSpec]:
+        T, d = self.T, self.dim
+        return [ArgSpec("in", (T * COLS * self.pitch,), bfloat16), ArgSpec("in", (self.cs_positions * 128,), bfloat16),
+                ArgSpec("in", (2 * d,), bfloat16), ArgSpec("out", (T // 4 * QP_BYTES // 2,), bfloat16)]
+
+    def params(self, p0: int, cs_row: int | None = None) -> dict[str, int]:
+        """The parameters of a chunk at position p0 whose first token's rotation is table row ``cs_row`` (default
+        p0)."""
+        return {QA_CS: 128 * (p0 if cs_row is None else cs_row)}
+
+    def get_kernel_src(self) -> str:
+        return _SEL.render(p=self.p, kind="prep", D=self.dim, eps=repr(float(np.float32(self.eps))))
+
+    def get_mlir_artifact(self) -> Module:
+        T, d, p, N, hd = self.T, self.dim, self.p, COLS * self.pitch, self.heads * self.dim
+        bf = np.dtype[bfloat16]
+        in_ty = np.ndarray[(4 * hd + 2 * d + 4 * 128,), bf]  # (4 tokens' queries, W, their rotations)
+        qp_ty = np.ndarray[(QP_BYTES // 2,), bf]
+        rows_ty = np.ndarray[(16 * d,), np.dtype[np.float32]]
+        k_prep = Kernel(f"{p}_prep", "kernel.o", [in_ty, rows_ty, qp_ty])
+        n = T // COLS // 4  # (a core's objects)
+        fi = [ObjectFifo(in_ty, name=f"qq_i{c}", depth=2) for c in range(COLS)]
+        fo = [ObjectFifo(qp_ty, name=f"qq_o{c}", depth=2) for c in range(COLS)]
+
+        def core(f_i, f_o, kp, rows):
+            for _ in range_(n):
+                x, o = f_i.acquire(1), f_o.acquire(1)
+                kp(x, rows, o)
+                f_o.release(1)
+                f_i.release(1)
+
+        workers = [Worker(core, [fi[c].cons(), fo[c].prod(), k_prep, Buffer(rows_ty, name=f"qq_r{c}")],
+                          tile=Tile(c, 2), stack_size=self.STACK) for c in range(COLS)]
+        p_cs = ScratchpadParameter(QA_CS, np.int32)
+        n_cs, n_qp, cv = self.cs_positions * 128, T // 4 * QP_BYTES // 2, hd // COLS
+
+        def seq(IQ, CS, W, QP, ih, oh):
+            sync_parameters()
+            tg = TaskGroup()
+            for c in range(COLS):
+                for r0 in range(0, n, MAX_BD_ITER):  # (tasks of at most MAX_BD_ITER objects)
+                    R, t0 = min(MAX_BD_ITER, n - r0), T // COLS * c + 4 * r0
+                    chained_fill(ih[c], IQ, [TensorAccessPattern((T * N,), t0 * N + self.iq_off, [R, 4, COLS, cv],
+                                                                 [4 * N, N, self.pitch, 1]),
+                                             ChainPart(W, TensorAccessPattern((2 * d,), 0, [R, 1, 1, 2 * d], [0, 0, 0, 1])),
+                                             ChainPart(CS, TensorAccessPattern((n_cs,), t0 * 128, [R, 1, 4, 128],
+                                                                               [4 * 128, 0, 128, 1]),
+                                                       offset_parameter=p_cs)], tg)
+                    oh[c].drain(QP, TensorAccessPattern((n_qp,), t0 // 4 * QP_BYTES // 2, [1, 1, R, QP_BYTES // 2],
+                                                        [0, 0, QP_BYTES // 2, 1]), group=tg, wait=True)
+            tg.finish()
+
+        hs = [[f.prod(tile=Tile(c, 0)) for c, f in enumerate(fi)], [f.cons(tile=Tile(c, 0)) for c, f in enumerate(fo)]]
+        types = [np.ndarray[(s.shape[0],), bf] for s in self.get_arg_spec()]
+        return Program(NPU2(), Runtime(seq, [*types, *hs]), workers=workers).resolve_program()
+
+
+class QsaScoreOperator(ArtcOperator):
+    """Every query of a chunk of T tokens against every block of the layer's KEYS records up to the chunk's end: the
+    blocks' 16-bit keys (K16: [token][``nb``] int16; the decode's ``qrec``: relu per head, the heads summed, the fp32
+    score's top bits). Passes of 1024 tokens (T below: one); core (c, r) takes 32 consecutive tokens of a pass (their
+    Q panels, QP, from the column's memtile object) and the records, ``R`` an object broadcast to the column's cores, from
+    record 0 on, QS_N objects (``params``); its keys of 4 records [32 tokens][32] joined into the column's [128][32],
+    drained into K16's rows. ``records``: KEYS' records (the layer's)."""
+
+    STACK = 1024
+    R = 4  # records an object
+    p = kernel_prefix("qs")
+
+    def __init__(self, *, T: int, nb: int, records: int, dim: int = 128):
+        self.cols = min(COLS, T // 128)
+        self.tp = min(T, 1024)  # (a pass's tokens)
+        assert T % 128 == 0 and T % self.tp == 0 and dim == 128 and nb % 256 == 0, (T, nb)
+        self.T, self.nb, self.records, self.dim = T, nb, records, dim
+        super().__init__()
+
+    @property
+    def rec_bytes(self) -> int:
+        return 9 * self.dim
+
+    def get_arg_spec(self) -> list[ArgSpec]:
+        T = self.T
+        return [ArgSpec("in", (T // 4 * QP_BYTES // 2,), bfloat16), ArgSpec("in", (self.records * self.rec_bytes // 2,),
+                                                                          bfloat16),
+                ArgSpec("out", (T * self.nb,), bfloat16)]
+
+    def params(self, p0: int) -> dict[str, int]:
+        """The parameters of a chunk at position p0 (a multiple of 32 R): its records' objects."""
+        n = (p0 + self.T) // 32
+        assert n % self.R == 0 and 8 * n <= self.nb and n <= self.records, (p0, n)
+        return {QS_N: n // self.R}
+
+    def get_kernel_src(self) -> str:
+        from ..decode.qsa import KEY_BASE, KEY_CLAMP
+        return _SEL.render(p=self.p, kind="score", D=self.dim, R=self.R, Q=32, N=8 * self.R, KEY_BASE=KEY_BASE,
+                           KEY_CLAMP=KEY_CLAMP)
+
+    def get_mlir_artifact(self) -> Module:
+        T, p, R = self.T, self.p, self.R
+        bf, i16 = np.dtype[bfloat16], np.dtype[np.int16]
+        q_ty = np.ndarray[(8 * QP_BYTES // 2,), bf]  # (a core's 32 tokens' panels)
+        q4_ty = np.ndarray[(32 * QP_BYTES // 2,), bf]  # (the column's 128)
+        k_ty = np.ndarray[(R * self.rec_bytes // 2,), bf]
+        o_ty = np.ndarray[(32 * 8 * R,), i16]
+        o4_ty = np.ndarray[(4 * 32 * 8 * R,), i16]
+        k_score = Kernel(f"{p}_score", "kernel.o", [k_ty, q_ty, o_ty])
+        cols, n_pass = self.cols, T // self.tp
+        q3 = [ObjectFifo(q4_ty, name=f"qs_q{c}", depth=1) for c in range(cols)]
+        q1 = [q3[c].cons().split([8 * QP_BYTES // 2 * r for r in range(4)], tile=Tile(c, 1), depths=[1] * 4,
+                                 obj_types=[q_ty] * 4, names=[f"qs_qr{c}_{r}" for r in range(4)]) for c in range(cols)]
+        fk = [ObjectFifo(k_ty, name=f"qs_k{c}", depth=2) for c in range(cols)]
+        o3 = [ObjectFifo(o4_ty, name=f"qs_o{c}", depth=2) for c in range(cols)]
+        o1 = [o3[c].prod().join([32 * 8 * R * r for r in range(4)], tile=Tile(c, 1), depths=[2] * 4,
+                                obj_types=[o_ty] * 4, names=[f"qs_or{c}_{r}" for r in range(4)]) for c in range(cols)]
+        p_n = ScratchpadParameter(QS_N, np.int32)
+
+        def core(f_q, f_k, f_o, ks, n_p):
+            for _ in range_(n_pass):
+                q = f_q.acquire(1)
+                for _ in range32(n_p.read()):
+                    k, o = f_k.acquire(1), f_o.acquire(1)
+                    ks(k, q, o)
+                    f_o.release(1)
+                    f_k.release(1)
+                f_q.release(1)
+
+        workers = [Worker(core, [q1[c][r].cons(), fk[c].cons(), o1[c][r].prod(), k_score, p_n], tile=Tile(c, 2 + r),
+                          stack_size=self.STACK) for c in range(cols) for r in range(4)]
+        n_qp, n_k, n_o, nb = T // 4 * QP_BYTES // 2, self.records * self.rec_bytes // 2, T * self.nb, self.nb
+        ko = R * self.rec_bytes // 2  # (bf16 of an object of records)
+
+        def seq(QP, KEYS, K16, qh, kh, oh):
+            sync_parameters()
+            tg = TaskGroup()
+            for b in range(n_pass):
+                for c in range(cols):  # (the column's 128 tokens of the pass: 1024 b + 128 c ..)
+                    t0 = self.tp * b + 128 * c
+                    qh[c].fill(QP, TensorAccessPattern((n_qp,), t0 // 4 * QP_BYTES // 2, [1, 1, 1, 32 * QP_BYTES // 2],
+                                                       [0, 0, 0, 1]), group=tg)
+                    chained_fill(kh[c], KEYS, [ChainPart(KEYS, TensorAccessPattern((n_k,), 0, [1, 2, 1, ko], [0, ko, 0, 1]),
+                                                         length_parameter=p_n, length_unit=ko)], tg)
+                    chained_fill(oh[c], K16, [ChainPart(K16, TensorAccessPattern((n_o,), t0 * nb, [1, 2, 128, 8 * R],
+                                                                                 [0, 8 * R, nb, 1]),
+                                                        length_parameter=p_n, length_unit=128 * 8 * R)], tg, wait=True)
+            tg.finish()
+
+        hs = [[f.prod(tile=Tile(c, 0)) for c, f in enumerate(q3)], [f.prod(tile=Tile(c, 0)) for c, f in enumerate(fk)],
+              [f.cons(tile=Tile(c, 0)) for c, f in enumerate(o3)]]
+        types = [np.ndarray[(s.shape[0],), np.dtype[s.dtype]] for s in self.get_arg_spec()]
+        return Program(NPU2(), Runtime(seq, [*types, *hs]), workers=workers).resolve_program()
+
+
+class QsaSelectOperator(ArtcOperator):
+    """Per query of a chunk of T tokens at p0 (QL_P0) the blocks it attends (``decode.qsa``'s ``hsel``): the ``top`` of
+    its complete blocks ((p0 + t + 1) / 4) by their keys (K16's row of ``nb``; ties: the first ones; all of them when
+    there are at most ``top``) and every block from them on, a bit each: BM, [window ``windows``][token T][``WINDOW``
+    bytes] (a byte a cache group, its window's part of the query's row: the masked attention's objects). Core (c, r)
+    takes token 4 s + r of the column's T / 8 at step s (the column's 4 rows a memtile object, split)."""
+
+    STACK = 1024
+    p = kernel_prefix("ql")
+
+    def __init__(self, *, T: int, windows: int, top: int):
+        self.nb = 8 * WINDOW * windows
+        assert T % 32 == 0, T
+        self.T, self.windows, self.top = T, windows, top
+        super().__init__()
+
+    def get_arg_spec(self) -> list[ArgSpec]:
+        return [ArgSpec("in", (self.T * self.nb,), bfloat16),
+                ArgSpec("out", (self.windows * self.T * WINDOW // 2,), bfloat16)]
+
+    def params(self, p0: int) -> dict[str, int]:
+        assert p0 + self.T <= 4 * self.nb, (p0, self.T)
+        return {QL_P0: p0}
+
+    def get_kernel_src(self) -> str:
+        return _SEL.render(p=self.p, kind="select", NB=self.nb, TOP=self.top)
+
+    def get_mlir_artifact(self) -> Module:
+        T, p, nb, k = self.T, self.p, self.nb, self.windows
+        i16 = np.dtype[np.int16]
+        r_ty, r4_ty = np.ndarray[(nb,), i16], np.ndarray[(4 * nb,), i16]
+        o_ty, o4_ty = np.ndarray[(k * WINDOW // 4,), np.dtype[np.uint32]], np.ndarray[(4 * k * WINDOW // 4,),
+                                                                                       np.dtype[np.uint32]]
+        k_sel = Kernel(f"{p}_select", "kernel.o", [r_ty, o_ty, np.int32])
+        tc = T // COLS  # (a column's tokens)
+        n = tc // 4  # (its steps)
+        r3 = [ObjectFifo(r4_ty, name=f"ql_k{c}", depth=2) for c in range(COLS)]
+        r1 = [r3[c].cons().split([nb * r for r in range(4)], tile=Tile(c, 1), depths=[1] * 4, obj_types=[r_ty] * 4,
+                                 names=[f"ql_kr{c}_{r}" for r in range(4)]) for c in range(COLS)]
+        o3 = [ObjectFifo(o4_ty, name=f"ql_o{c}", depth=2) for c in range(COLS)]
+        o1 = [o3[c].prod().join([k * WINDOW // 4 * r for r in range(4)], tile=Tile(c, 1), depths=[2] * 4,
+                                obj_types=[o_ty] * 4, names=[f"ql_or{c}_{r}" for r in range(4)]) for c in range(COLS)]
+        p_p0 = ScratchpadParameter(QL_P0, np.int32)
+
+        def core(f_k, f_o, ks, p0, t0):
+            base = plus_i32(p0.read(), t0)
+            for s in range32(n):
+                x, o = f_k.acquire(1), f_o.acquire(1)
+                ks(x, o, arith.addi(base, times_i32(s, 4)))
+                f_o.release(1)
+                f_k.release(1)
+
+        workers = [Worker(core, [r1[c][r].cons(), o1[c][r].prod(), k_sel, p_p0, tc * c + r], tile=Tile(c, 2 + r),
+                          stack_size=self.STACK) for c in range(COLS) for r in range(4)]
+        n_k, n_o, wb = T * nb, k * T * WINDOW // 2, WINDOW // 2  # (bf16 of a window's row)
+
+        def seq(K16, BM, kh, oh):
+            sync_parameters()
+            tg = TaskGroup()
+            for c in range(COLS):
+                for s0 in range(0, n, MAX_BD_ITER):  # (tasks of at most MAX_BD_ITER steps)
+                    S, t0 = min(MAX_BD_ITER, n - s0), tc * c + 4 * s0
+                    kh[c].fill(K16, TensorAccessPattern((n_k,), t0 * nb, [1, 1, S, 4 * nb], [0, 0, 4 * nb, 1]), group=tg)
+                    # (a step's 4 tokens' rows [token][window][WINDOW] into BM's [window][token][WINDOW])
+                    oh[c].drain(BM, TensorAccessPattern((n_o,), t0 * wb, [S, 4, k, wb], [4 * wb, wb, T * wb, 1]),
+                                group=tg, wait=True)
+            tg.finish()
+
+        hs = [[f.prod(tile=Tile(c, 0)) for c, f in enumerate(r3)], [f.cons(tile=Tile(c, 0)) for c, f in enumerate(o3)]]
+        types = [np.ndarray[(s.shape[0],), np.dtype[s.dtype]] for s in self.get_arg_spec()]
+        return Program(NPU2(), Runtime(seq, [*types, *hs]), workers=workers).resolve_program()
