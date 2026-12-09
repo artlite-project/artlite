@@ -100,9 +100,13 @@ class SparkPrefill(ChunkPrefill):
         ts = sorted({self._t(T) for T in self.sizes})
         self.d_pitch = {t: PG.d_pitch(self.img, t) for t in ts}  # (every output projection's pitch: once per size)
         self.plans = {t: {(L, n): self._plan(L, n, t) for L in self.layers for n in self._phases(L)} for t in ts}
+        # (a full layer's KV arguments past its caches, the attention's and the preps': SHARED_KV_RANGE; a prep's slice
+        # starts at its sub-chunk's groups)
+        self.kv_pad, self.prep_pad = self.KV_PAD // 32 * AP.GROUP, SUB // 32 * AP.GROUP
         self.attn = {(k, T): AP.PrefillAttnOperator(
             T=T, cfg=cfg, spec=ov.ash.spec, window=self.window if k == "swa" else 0, ring=ov.nr if k == "swa" else 0,
-            head_bytes=ov.nr * AP.GROUP if k == "swa" else ov.ash.head_bytes, stage=self.stage if k == "swa" else 0)
+            head_bytes=ov.nr * AP.GROUP if k == "swa" else ov.ash.head_bytes, stage=self.stage if k == "swa" else 0,
+            kv_pad=0 if k == "swa" else self.kv_pad)
             for k in ("full", "swa") for T in self.sizes}
         self.cs_rows = ov.max_positions + MAX_T
         self._starts: dict[int, list[int]] = {}  # (per chunk size: its layers' first items)
@@ -141,7 +145,8 @@ class SparkPrefill(ChunkPrefill):
             swa = kind == "swa"
             self._preps[key] = AP.AttnPrepOperator(
                 T=t, cfg=self.cfg, layout=lay, cs_positions=self.cs_rows, spec=ov.ash.spec, kind=kind,
-                head_bytes=self.stage * AP.GROUP if swa else ov.ash.head_bytes, hist=self.wg if swa else 0)
+                head_bytes=self.stage * AP.GROUP if swa else ov.ash.head_bytes, hist=self.wg if swa else 0,
+                kv_pad=0 if swa else self.prep_pad)
         return self._preps[key]
 
     def _norm(self, t: int, mode: str, deltas: int, stride: int = 0) -> ResidualNormOperator:

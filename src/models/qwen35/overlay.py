@@ -119,6 +119,8 @@ FLAGS_HC = {"gdn_in": F_MSG, "attn_in": 0, "gdn_out": F_RESID, "attn_out": F_RES
 MOE_MAX_K = 2048  # (an MoE model's K groups at most: ``image.payload``)
 KV_PAD = 4096  # positions past the caches (the last layer's): the prefill's slices (its largest chunk less its
 # smallest: the attention's offsets share one range)
+PREP_PAD = 384  # (and past those) positions an attention prep's KV argument extends past the caches (its largest less
+# the smallest chunk: the preps' offsets share one range; a prep's slice starts at its sub-chunk's groups)
 
 
 def slots_of(cfg: QwenConfig, fmts: set[str], drafts: bool) -> int:
@@ -449,7 +451,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             self.ring_off[L] = take("KV", self.ash.kvh * nring * self.T)
         self.rings = (r0, self._layout["KV"] - r0)
         if self.ash is not None:  # (the prefill's slices past the end; a step's second record; a tail fill's T bytes)
-            take("KV", (KV_PAD // attn.POS_PER_GROUP + 1) * attn.OBJS * self.T)
+            take("KV", ((KV_PAD + PREP_PAD) // attn.POS_PER_GROUP + 1) * attn.OBJS * self.T)
         if self.SLOTS == 16:  # (the other conv objects, ``cursor``; the sink of a first chain's history drains' tails)
             self._layout["GOBJ2"] = self._layout["GOBJ"]
             self.gsink = take("ACT", 2048)

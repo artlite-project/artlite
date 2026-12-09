@@ -54,7 +54,15 @@ from artlite.prefill.hc import gemm as HG
 from artlite.prefill.hc.lo import HcLoOperator
 from artlite.prefill.hc.mix import HcMixOperator
 from artlite.prefill.hc.norm import G_PAD, HcNormOperator
-from artlite.prefill.qsa import RING, WINDOW, QsaPoolOperator, QsaPrepOperator, QsaScoreOperator, QsaSelectOperator
+from artlite.prefill.qsa import (
+    KEYS,
+    RING,
+    WINDOW,
+    QsaPoolOperator,
+    QsaPrepOperator,
+    QsaScoreOperator,
+    QsaSelectOperator,
+)
 
 from .overlay import QwenOverlay
 from .prefill import SMALL_S, SUB, QwenPrefill
@@ -302,7 +310,7 @@ class HcPrefill(QwenPrefill):
         if key not in self._qp:
             self._qp[key] = QsaPoolOperator(T=T, pitch=lay.pitch, ik_off=lay.off["ik"],
                                             cs_positions=self.ov.max_positions + T, records=q.nrec, dim=q.dim,
-                                            eps=self.cfg.rms_norm_eps)
+                                            eps=self.cfg.rms_norm_eps, pad=self.KV_PAD // (RING * KEYS))
         op, a, sl = self._qp[key], self.att.index(L), self._sl
         return [(op, sl("G", 0, op, i=0), sl("PCS", 0, op, i=1), sl("QKN", 8 * q.dim * a, op, i=2),
                  sl("GOBJ", q.recs[L], op, i=3), sl("QR", a * T * 2 * q.dim, op, i=4))]
@@ -330,7 +338,7 @@ class HcPrefill(QwenPrefill):
                     score=QsaScoreOperator(T=T, nb=8 * WINDOW * self.windows, records=q.nrec, dim=q.dim),
                     select=QsaSelectOperator(T=T, windows=self.windows, top=q.top))
             self._qs[(T, k)] = SimpleNamespace(**vars(self._qs[T]), attn=AP.PrefillAttnOperator(
-                T=T, cfg=self.cfg, head_bytes=ov.ash.head_bytes, qsa=k, windows=self.windows))
+                T=T, cfg=self.cfg, head_bytes=ov.ash.head_bytes, qsa=k, windows=self.windows, kv_pad=self.kv_pad))
         return self._qs[(T, k)]
 
     def _select_items(self, L: int, T: int) -> list[tuple]:

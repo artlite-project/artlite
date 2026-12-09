@@ -30,7 +30,7 @@ from artlite.engram import Engram
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import qwen4_gguf
 
-from ..common import essay, essays
+from ..common import check_param_ranges, essay, essays
 from ..llama_cpp import QWEN4, llama_tokenize, require_name
 from ..model_files import require
 
@@ -68,6 +68,7 @@ def _paths(tokens: np.ndarray, chunks: list[tuple[int, int, int]], *, sizes: tup
     ov = QwenOverlay(g, layers=LAYERS, vocab=512, max_positions=max_positions)
     emb = Engram(g, ov.cfg.engram).embed(tokens)
     pf = HcPrefill(ov, sizes=sizes).compile()
+    assert check_param_ranges(pf)
     ov.load()
     pf.bind()
 

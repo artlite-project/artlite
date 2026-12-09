@@ -103,7 +103,7 @@ from . import gdn as GD
 from . import gdn_prefill as GP
 from .conv_state import CS_OFF
 from .draft_prefill import DraftPrefill
-from .overlay import KV_PAD, QwenOverlay
+from .overlay import KV_PAD, PREP_PAD, QwenOverlay
 from .paro_steps import gdn_in_rows
 
 SUB = 256  # tokens per sub-chunk (the operators' T)
@@ -181,6 +181,9 @@ class QwenPrefill(ChunkPrefill):
         self.sz = {t: self._size_ops(t) for t in sorted({self._t(T) for T in self.sizes})}
         self.plans = self.sz[SUB].plans if SUB in self.sz else self.sz[max(self.sz)].plans
         self._ops: dict[tuple, object] = {}
+        # (the attention's and the preps' KV arguments past a layer's caches: SHARED_KV_RANGE)
+        self.kv_pad, self.prep_pad = KV_PAD // 32 * AP.GROUP, PREP_PAD // 32 * AP.GROUP
+        assert max(SUB, SPLIT_PREP) - self.sizes[0] <= PREP_PAD
         # (the prefill's own static buffers: per GDN layer its scan parameters, per attention layer its q / k norms)
         self.n_p = GP.params_bytes(overlay.gsh.hc) if self.gdn else 0
         self.pp_off = {L: i * self.n_p for i, L in enumerate(self.gdn)}
@@ -190,15 +193,16 @@ class QwenPrefill(ChunkPrefill):
         # (a DFlash2 drafter's rows of the prompt: ``prefill.dflash``)
         self.fp = DFlashPrefill(dflash, self) if dflash is not None else None
         self.drafters: list[DrafterPrefill] = [d for d in (self.dp, self.fp) if d is not None]
-        self.attn = {T: SPA.SplitAttnOperator(T=T, cfg=cfg, head_bytes=overlay.ash.head_bytes) if self._split(T) else
-                     AP.PrefillAttnOperator(T=T, cfg=cfg, head_bytes=overlay.ash.head_bytes, causal=cfg.causal,
-                                            pp=2 if precise else 1)
+        hb, pad = overlay.ash.head_bytes, self.kv_pad
+        self.attn = {T: SPA.SplitAttnOperator(T=T, cfg=cfg, head_bytes=hb, kv_pad=pad) if self._split(T) else
+                     AP.PrefillAttnOperator(T=T, cfg=cfg, head_bytes=hb, causal=cfg.causal, pp=2 if precise else 1,
+                                            kv_pad=pad)
                      for T in self.sizes} if self.att else {}
         pack = pack and not cfg.moe and draft is None and dflash is None  # (a dense model's prefill alone)
         self.pack_sizes = self.sizes if pack else ()
         self.span = self.sizes[-1] if pack else 0  # (the attention streams a packed chunk whole: any input that fits)
-        self.pattn = {T: AP.PrefillAttnOperator(T=T, cfg=cfg, head_bytes=overlay.ash.head_bytes, causal=cfg.causal,
-                                                pp=2 if precise else 1, pack=True)
+        self.pattn = {T: AP.PrefillAttnOperator(T=T, cfg=cfg, head_bytes=hb, causal=cfg.causal,
+                                                pp=2 if precise else 1, pack=True, kv_pad=pad)
                       for T in self.pack_sizes} if self.att else {}
         # (tree chunks: a causal model's segments after a prefix; GdnOut's conv state the prefix's, from CVL)
         self.tree_sizes = self.pack_sizes if cfg.causal and self.gdn else ()
@@ -396,9 +400,9 @@ class QwenPrefill(ChunkPrefill):
         whose parameter is every prep's; a split chunk's: per ``SPLIT_PREP`` tokens, the split attention's passes)"""
         if self._split(T):
             return self._op(AP.AttnPrepOperator, lay, T=SPLIT_PREP, head_bytes=self.ov.ash.head_bytes,
-                            cs_positions=self.ov.max_positions + SPLIT_PREP, qg=SPA.QG)
+                            cs_positions=self.ov.max_positions + SPLIT_PREP, qg=SPA.QG, kv_pad=self.prep_pad)
         return self._op(AP.AttnPrepOperator, lay, T=self._t(T), head_bytes=self.ov.ash.head_bytes,
-                        cs_positions=self.ov.max_positions + SUB)
+                        cs_positions=self.ov.max_positions + SUB, kv_pad=self.prep_pad)
 
     def _rows(self) -> None:
         """Bytes per token of the chunk's buffers (G and A: per phase kind)."""
@@ -621,9 +625,9 @@ class QwenPrefill(ChunkPrefill):
             u = prep.T  # (tokens per prep: a sub-chunk, or ``SPLIT_PREP``)
             grp = u // 32 * AP.GROUP  # (its cache groups)
             rl += [(prep, sl("G", j * u * g_rb, prep, i=0), sl("PCS", j * u * 256, prep, i=1), qn,
-                    sl("QS", j * u // 8 * qs_g, prep, i=3), f"KV[{kv0 + j * grp}:{kv0 + j * grp + hb}]")
+                    sl("QS", j * u // 8 * qs_g, prep, i=3), f"KV[{kv0 + j * grp}:{kv0 + j * grp + hb + self.prep_pad}]")
                    for j in range(T // u if T >= SUB else 1)]
-            rl.append((attn, sl("QS", 0, attn, i=0), f"KV[{kv0}:{kv0 + hb}]", sl("A", 0, attn, i=2),
+            rl.append((attn, sl("QS", 0, attn, i=0), f"KV[{kv0}:{kv0 + hb + self.kv_pad}]", sl("A", 0, attn, i=2),
                        *([sl("SEG", 0, attn, i=3)] if packed or tree else [sl("BM", 0, attn, i=3)] if qsa else [])))
         else:
             gprep, scan, gout = self._gdn_ops(p_in.layout, T, packed or fresh, tree)

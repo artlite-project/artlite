@@ -1,4 +1,5 @@
 import hashlib
+import inspect
 import os
 import shutil
 from collections.abc import Callable, Iterable
@@ -106,6 +107,29 @@ def video_file(name: str) -> str:
         if f.startswith(name + "-") and len(f) == len(os.path.basename(path)) and f != os.path.basename(path):
             os.remove(os.path.join(VIDEOS_DIR, f))
     return path
+
+
+def check_param_ranges(pf: Any) -> int:
+    """Every chunk size of a compiled prefill (``artlite.prefill.chunks.ChunkPrefill``) at every position the planner
+    may start it (``fits``), with the tokens it takes there and with its fewest: its scratchpad parameters within the
+    ranges its library's arguments allow (``ParameterScratchpad``'s check, which ``Library.set_params`` makes before a
+    dispatch). A parameter's range is the tightest among the operators that read it, so a size whose operators' offsets
+    fit its own arguments can still overrun another size's. Returns the chunks checked."""
+    from artlite._native import ParameterScratchpad
+
+    pad = ParameterScratchpad(np.zeros(256, np.uint32), os.path.join(os.path.dirname(pf.lib.elf_path), "params.txt"))
+    takes_n = "n" in inspect.signature(pf.params).parameters  # (the valid tokens: a prefill whose parameters use them)
+    checked = 0
+    for T in pf.sizes:
+        for p0 in range(0, pf.ov.max_positions - T + 1, pf.group):
+            if not pf.fits(T, p0):
+                continue
+            m = pf.take(T, p0, T)
+            for args in [(T, p0, n) for n in {m, min(m, 3)}] if takes_n else [(T, p0)]:  # (3: the GDN layers' fewest)
+                for name, value in pf.params(*args).items():
+                    pad.write(name, value)
+            checked += 1
+    return checked
 
 
 def draft_prompts(host: Any) -> dict[str, tuple[list[int], tuple[int, ...]]]:

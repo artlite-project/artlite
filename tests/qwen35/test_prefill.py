@@ -15,7 +15,7 @@ import pytest
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import QwenConfig
 
-from ..common import essay
+from ..common import check_param_ranges, essay
 from ..goldens.text import golden
 from ..llama_cpp import llama_tokenize
 from ..model_files import require, size_gguf
@@ -45,8 +45,11 @@ def test_prefill_slice(size: str, La: int) -> None:
                    names="l_out|ffn_moe_logits" if moe else "l_out", logits="none")
     x_in = np.asarray(G["l_out", layers[0] - 1], np.float32)
     want = np.asarray(G["l_out", La], np.float32)
-    ov = QwenOverlay(g, layers=layers, vocab=512, max_positions=1024)
+    # (the caches end one 64-token chunk past the 512 one: the later chunks start where a 512 chunk would overrun them,
+    # the attentions' and preps' shared offsets within their arguments' padding, ``kv_pad``)
+    ov = QwenOverlay(g, layers=layers, vocab=512, max_positions=576)
     pf = QwenPrefill(ov, sizes=(64, 128, 512)).compile()
+    assert check_param_ranges(pf)
     ov.load()
     pf.bind()
 

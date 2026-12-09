@@ -98,7 +98,8 @@ PASSES_IN_FLIGHT = 2  # a pass queues one task per shim channel: its fills wait 
 assert PREP_ROW // 2 <= MAX_INNER_WORDS and PASSES_IN_FLIGHT <= SHIM_QUEUE
 # Scratchpad parameters, one name for every operator size (a library's runtime sequence reads at most 32): a parameter's
 # range is the tightest of the operators that read it, so the KV arguments extend past the caches by the largest chunk
-# less the smallest (``ChunkPrefill.SHARED_KV_RANGE``).
+# less the smallest (the operators' ``kv_pad``; ``ChunkPrefill.SHARED_KV_RANGE``): without it a smaller chunk could not
+# start where a larger one would overrun the caches.
 QA_CS = "qa_cs"  # bf16 offset of the chunk's rows in the cos / sin table (128 p0)
 QA_KV = "qa_kv"  # bf16 offset of the chunk's first cache group (GROUP / 2 * p0 / 32)
 QA_N = "qa_n"  # p0 / 32 + 1 (cache groups every attention pass streams first; the cores' count); non-causal: the
@@ -183,8 +184,8 @@ class AttnPrepOperator(ArtcOperator):
     cos / sin table of ``cs_positions`` rows, as bf16 pairs), NRM (q_norm | k_norm fp32; none without norms), QS (per
     column, token group and head a ``SLOT``, pass-major: [32 QG-token pass][column][token group 4 QG][Q | gate][head],
     ``pass_groups``; a sub-chunk's part of a chunk's QS contiguous),
-    KV (one layer's cache: the KV heads' of ``attn.AttnShape.head_bytes``). Parameters: ``QA_CS`` = 128 x the table row
-    of the first token (default p0), ``QA_KV`` = GROUP / 2 * p0 / 32 (``params``).
+    KV (one layer's cache: the KV heads' of ``attn.AttnShape.head_bytes``, ``kv_pad`` bytes past them). Parameters:
+    ``QA_CS`` = 128 x the table row of the first token (default p0), ``QA_KV`` = GROUP / 2 * p0 / 32 (``params``).
 
     ``qg``: QS's passes of 32 qg queries (default ``pass_groups``; the split attention's ``attn256_split.QG``).
     ``spec`` (``decode.attn256.AttnSpec``) and ``kind``: Spark-X's attention: no norms (q times log2(e) / 16 by hi / lo
@@ -209,7 +210,7 @@ class AttnPrepOperator(ArtcOperator):
 
     def __init__(self, *, T: int, cfg: AttnConfig, layout: Layout, head_bytes: int, cs_positions: int,
                  spec: AT.AttnSpec = AT.QWEN, kind: str = "full", hist: int = 0, q: bool = True, staged: bool = False,
-                 qg: int = 0):
+                 qg: int = 0, kv_pad: int = 0):
         self.kvh = cfg.num_key_value_heads
         assert cfg.head_dim == HD and cfg.rope_dims == 2 * AT.ROT and COLS % (2 * self.kvh) == 0
         assert T % 32 == 0, "whole cache groups"
@@ -226,7 +227,7 @@ class AttnPrepOperator(ArtcOperator):
         self.nph, self.per = COLS // self.kvh, self.kvh * HD // COLS  # (a KV head's columns, its dims in one)
         self.qc = cfg.num_attention_heads // COLS
         assert 1 <= self.qc <= 3, "a core per q head and the KV core in a column"
-        self.head_bytes, self.cs_positions = head_bytes, cs_positions
+        self.head_bytes, self.cs_positions, self.kv_pad = head_bytes, cs_positions, kv_pad
         self.qg = qg or pass_groups(cfg, T)  # (QS's passes: ``qg`` the attention's, e.g. ``attn256_split.QG``)
         assert T % (32 * self.qg) == 0
         super().__init__()
@@ -260,7 +261,7 @@ class AttnPrepOperator(ArtcOperator):
                 ArgSpec("in", (self.cs_positions * self.cs_row,), bfloat16),
                 *([ArgSpec("in", (2 * HD * 2,), bfloat16)] if self.norms else []),
                 *([ArgSpec("out", (self.n_qs,), bfloat16)] if self.q else []),
-                ArgSpec("out", (self.kvh * self.head_bytes // 2,), bfloat16)]
+                ArgSpec("out", ((self.kvh * self.head_bytes + self.kv_pad) // 2,), bfloat16)]
 
     @property
     def n_qs(self) -> int:
@@ -436,9 +437,10 @@ class PrefillAttnOperator(ArtcOperator):
     (``AttnPrepOperator``). Column c (q heads QC c .., KV head c // NPH), core row r; passes of 32 QG queries (``qg``):
     in pass b the core takes the QG token groups 4 QG b + QG r .. of each of the column's heads (QC QG row panels),
     streams the cache groups 0 .. p0 / 32 + QG (b + 1) - 1 (the KV head's stream broadcast to the 4 NPH cores of its
-    columns) and writes their outputs as the attn_out GEMM's A panels. Runtime sequence: QS (the prep's), KV (one layer's cache), A (T x heads x 256 as bfp16
-    panels [T / 8][heads x 32]). Parameters ``QA_N`` = p0 / 32 + 1 (the history groups every pass streams first, and the
-    cores' trip count), ``QA_OFF``: the bf16 offset of the chunk's second group (``params``).
+    columns) and writes their outputs as the attn_out GEMM's A panels. Runtime sequence: QS (the prep's), KV (one layer's
+    cache, ``kv_pad`` bytes past it), A (T x heads x 256 as bfp16 panels [T / 8][heads x 32]). Parameters ``QA_N`` =
+    p0 / 32 + 1 (the history groups every pass streams first, and the cores' trip count), ``QA_OFF``: the bf16 offset of
+    the chunk's second group (``params``).
 
     Non-causal (``causal`` False: a non-causal model's, vllm-d3's decision models): a prompt of n tokens in one chunk
     at position 0, every pass streams the prompt's groups (``QA_N`` of them) and each query sees all of its keys, those
@@ -474,7 +476,7 @@ class PrefillAttnOperator(ArtcOperator):
 
     def __init__(self, *, T: int, cfg: AttnConfig, head_bytes: int, ablate: tuple[str, ...] = (), causal: bool = True,
                  pp: int = 1, pack: bool = False, window: int = 0, ring: int = 0, spec: AT.AttnSpec = AT.QWEN,
-                 stage: int = 0, qsa: int = 0, windows: int = 0):
+                 stage: int = 0, qsa: int = 0, windows: int = 0, kv_pad: int = 0):
         """``ablate`` (timing experiments): kernel bodies compiled out ("qk", "soft", "pv", packed: "mask": wrong
         results); "ev_qk", "ev_soft", "ev_pv": an event window around each call of the kernel, the cores' counters
         programmed (``npu_regs.window_counter_writes``; two streams only). ``pp``: P as single bfp16 panels (1) or
@@ -485,6 +487,7 @@ class PrefillAttnOperator(ArtcOperator):
         assert cfg.head_dim == HD and COLS % self.kvh == 0
         assert T % 32 == 0
         self.T, self.cfg, self.head_bytes, self.causal, self.pp, self.pack = T, cfg, head_bytes, causal, pp, pack
+        self.kv_pad = kv_pad
         assert (window == 0) == (ring == 0) and window % 32 == 0 and (not window or (causal and not pack)), (window, ring)
         assert causal or pp == 2, "a non-causal prompt's P is hi + lo"
         self.window, self.ring = window, ring
@@ -557,7 +560,7 @@ class PrefillAttnOperator(ArtcOperator):
         stage = [ArgSpec("in", (self.kvh * self.stage_groups * GROUP // 2,), bfloat16)] if self.window else []
         bm = [ArgSpec("in", (self.bm_elems,), bfloat16)] if self.qsa else []
         return [ArgSpec("in", (COLS * T // 8 * (1 if self.gh else 2) * self.qc * SLOT // 2,), bfloat16),
-                ArgSpec("in", (self.kvh * self.head_bytes // 2,), bfloat16),
+                ArgSpec("in", ((self.kvh * self.head_bytes + self.kv_pad) // 2,), bfloat16),
                 ArgSpec("out", (panel_elems(T * self.H * HD),), bfloat16), *seg, *stage, *bm]
 
     @property

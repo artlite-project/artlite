@@ -55,20 +55,22 @@ KEYS = 8  # blocks a record
 class QsaPoolOperator(ArtcOperator):
     """The pooled keys and raw keys of a chunk of T tokens (module docstring) from G ([T][N] bf16: ``ik_off`` the
     column's first raw-key row in its ``pitch``), the table of ``cs_positions`` rows (``AttnPrepOperator``'s CS: QA_CS);
-    ``records``: the REC argument a layer's KEYS of that many records (QA_REC), else the call's records."""
+    ``records``: the REC argument a layer's KEYS of that many records (QA_REC), else the call's records; ``pad``: the
+    records the REC argument extends past them (QA_REC's range: the tightest of the chunk sizes', so their largest
+    less their smallest, as ``attn256``'s ``kv_pad``)."""
 
     STACK = 1024
     p = kernel_prefix("qp")
 
     def __init__(self, *, T: int, pitch: int, ik_off: int, cs_positions: int, records: int = 0, dim: int = 128,
-                 eps: float = 1e-6):
+                 eps: float = 1e-6, pad: int = 0):
         n = T // (RING * KEYS)  # (the chunk's records)
         self.cols = min(COLS, n)
         self.R = n // self.cols  # (records a column)
         assert n * RING * KEYS == T and self.R * self.cols == n and self.R <= MAX_BD_ITER and dim == 128, (T, dim)
         assert not records or records >= n, (records, n)
         self.T, self.pitch, self.ik_off, self.cs_positions, self.dim, self.eps = T, pitch, ik_off, cs_positions, dim, eps
-        self.records = records
+        self.records, self.pad = records, pad if records else 0
         super().__init__()
 
     @property
@@ -80,7 +82,7 @@ class QsaPoolOperator(ArtcOperator):
         T, d = self.T, self.dim
         return [ArgSpec("in", (T * COLS * self.pitch,), bfloat16), ArgSpec("in", (self.cs_positions * 128,), bfloat16),
                 ArgSpec("in", (2 * d,), bfloat16),
-                ArgSpec("out", ((self.records or self.cols * self.R) * self.rec_bytes // 2,), bfloat16),
+                ArgSpec("out", ((self.records + self.pad or self.cols * self.R) * self.rec_bytes // 2,), bfloat16),
                 ArgSpec("out", (T * d,), bfloat16)]
 
     def params(self, p0: int, cs_row: int | None = None) -> dict[str, int]:
@@ -123,7 +125,7 @@ class QsaPoolOperator(ArtcOperator):
         p_cs = ScratchpadParameter(QA_CS, np.int32)
         p_rec = ScratchpadParameter(QA_REC, np.int32) if self.records else None
         n_cs, rb = self.cs_positions * 128, self.rec_bytes // 2
-        n_rec = (self.records or self.cols * R) * rb
+        n_rec = (self.records + self.pad or self.cols * R) * rb
 
         def seq(G, CS, W, REC, RAW, ih, wh, oh, rh):
             sync_parameters()

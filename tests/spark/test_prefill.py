@@ -19,7 +19,7 @@ from artlite.gguf_model import GGUFFile
 from models.spark.overlay import SparkOverlay
 from models.spark.prefill import SparkPrefill
 
-from ..common import to_torch
+from ..common import check_param_ranges, to_torch
 from ..numerics import kl_rows, rel_finite
 from . import cpu, ref
 
@@ -94,6 +94,7 @@ def test_spark_prefill_layers(first: int, steps: tuple[int, ...], n: int, sizes:
     want = {L: _records(ov, L, len(ids)) for L in SLICE}
     ov.reset()
     pf = SparkPrefill(ov, sizes=sizes).compile().bind()
+    assert check_param_ranges(pf)
     if first:
         _prompt(ov, pf, x[:first], 0)
     got_l = _prompt(ov, pf, x, _steps(ov, x, first, steps))

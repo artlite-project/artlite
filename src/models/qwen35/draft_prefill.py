@@ -119,7 +119,7 @@ class DraftPrefill(DrafterPrefill):
                for g in o.attn.gemms for j in range(S)]
         prep = self.pf._prep(o.attn.layout, T)
         d, L = self.d, self.L
-        kv0, hb = d.kv_off[L], d.ash.kvh * d.ash.head_bytes
+        kv0, hb = d.kv_off[L], d.ash.kvh * d.ash.head_bytes + self.pf.prep_pad  # (the prep's argument: ``kv_pad``)
         qn = f"PQN[{self.pf.qn_off[L]}:{self.pf.qn_off[L] + 4 * 2 * AP.HD}]"
         qs_g = COLS * 2 * prep.qc * AP.SLOT  # (bytes of a token group's Q slots)
         grp = t // 32 * AP.GROUP  # (a sub-chunk's cache groups)

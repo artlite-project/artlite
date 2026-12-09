@@ -103,20 +103,21 @@ _SRC = templating.load("artlite/prefill/attn256_split.cc.jinja")
 
 class SplitAttnOperator(ArtcOperator):
     """Causal attention of a T-token chunk at p0 (module docstring) on the cache that already holds the chunk's K and V
-    (``AttnPrepOperator(qg=QG)``). Runtime sequence: QS (the prep's, passes of 96), KV (one layer's cache), A (T x heads
-    x 256 as bfp16 panels [T / 8][heads x 32]). Parameters ``QA_N`` = p0 / 32 + 1, ``QA_OFF``: the bf16 offset
-    of the chunk's second group (``params``, as ``PrefillAttnOperator``'s)."""
+    (``AttnPrepOperator(qg=QG)``). Runtime sequence: QS (the prep's, passes of 96), KV (one layer's cache, ``kv_pad``
+    bytes past it), A (T x heads x 256 as bfp16 panels [T / 8][heads x 32]). Parameters ``QA_N`` = p0 / 32 + 1,
+    ``QA_OFF``: the bf16 offset of the chunk's second group (``params``, as ``PrefillAttnOperator``'s)."""
 
     pfx = kernel_prefix("qas")
 
     def __init__(self, *, T: int, cfg: AttnConfig, head_bytes: int, ablate: tuple[str, ...] = (), stall: int = 26,
-                 mem_events: tuple[int, ...] = ()):
+                 mem_events: tuple[int, ...] = (), kv_pad: int = 0):
         """``ablate`` (timing experiments): kernel bodies compiled out ("qk", "soft", "pv": wrong results); "ev_aqk",
         "ev_asoft", "ev_bsoft", "ev_bpv": an event window around the kernel, every core's counters programmed
         (``npu_regs.window_counter_writes``; counter 1 the event ``stall``, default the lock stall)."""
         assert applies(cfg)
         assert T % PASS == 0, T
         self.T, self.cfg, self.head_bytes, self.ablate, self.stall = T, cfg, head_bytes, tuple(ablate), stall
+        self.kv_pad = kv_pad
         self.mem_events = tuple(mem_events)  # (with "ev_": the memory module's counters, e.g. bank conflicts 77 .. 84)
         self.kvh, self.nph, self.H = 2, COLS // 2, COLS
         self.causal, self.qg = True, QG  # (as ``PrefillAttnOperator``'s, for the time model)
@@ -129,7 +130,7 @@ class SplitAttnOperator(ArtcOperator):
     def get_arg_spec(self) -> list[ArgSpec]:
         T = self.T
         return [ArgSpec("in", (COLS * T // 8 * 2 * SL,), bfloat16),
-                ArgSpec("in", (self.kvh * self.head_bytes // 2,), bfloat16),
+                ArgSpec("in", ((self.kvh * self.head_bytes + self.kv_pad) // 2,), bfloat16),
                 ArgSpec("out", (panel_elems(T * self.H * HD),), bfloat16)]
 
     def params(self, p0: int, n: int = 0) -> dict[str, int]:

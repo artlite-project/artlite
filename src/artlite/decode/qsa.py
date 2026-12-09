@@ -197,6 +197,8 @@ class QsaTransfers:
         self.nrec = BLOCKS_J * self.jmax // KEYS
         self.idx = {(L, h): take("GOBJ", 256 + self.junk + self.ring) + 256 for L in self.layers for h in (0, 1)}
         self.recs = {L: take("GOBJ", 256 + self.nrec * self.rec + XB) + 256 for L in self.layers}  # (KEYS[L])
+        # (past the last KEYS: the prefill's pooled-key slices, ``prefill.qsa.QsaPoolOperator``'s ``pad``)
+        take("GOBJ", self.ov.KV_PAD // (RING * KEYS) * self.rec)
         self.csw = {(L, b): take("ACT", XB) + 256 for L in self.layers for b in (0, 1)}  # (payloads; per step buffer)
         self.qi = take("ACT", XB) + 256  # (the slots' queries: [slot][heads dim] bf16)
         self.krow = rup(max(2 * BLOCKS_J * self.jmax, 2 * SEL_KEYS * self.mmax), 64)
