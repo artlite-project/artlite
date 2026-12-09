@@ -82,6 +82,7 @@ from .drafting import MtpDrafting
 from .image import QwenImage
 from .overlay import QwenOverlay, runs_eight, slots_of
 from .prefill import QwenPrefill
+from .prefill_hc import HcPrefill
 
 # the model card's sampling (thinking / instruct) when the file names none (general.sampling.*); MiniCPM-V 4.7's (one
 # set): the language model of openbmb's files, marked by the M-RoPE order of its vision
@@ -133,7 +134,8 @@ def block_drafter(target: QwenOverlay, path: str) -> DFlashOverlay:
 
 class NpuQwen(OverlayModel):
     """The model on the NPU. ``capacity``: the positions the full-attention layers' caches hold; ``prefill``: prompts
-    in chunks through the prefill ELFs (else as decode steps), of the sizes ``sizes`` (default ``QwenPrefill``'s);
+    in chunks through the prefill ELFs (else as decode steps), of the sizes ``sizes`` (default ``QwenPrefill``'s; Qwen4:
+    ``prefill_hc.HcPrefill``);
     ``drafter``: the multi-token-prediction drafter's file ("": the model file's own MTP block, else its ``drafter_file``,
     when there is one; None: none, and an image without the block); ``dflash``: a
     DFlash2 drafter's file, in the place of any of those (``dflash.DFlashOverlay``); ``sequences``: the sequences the
@@ -141,10 +143,11 @@ class NpuQwen(OverlayModel):
 
     recurrent = True  # (the GDN layers' states hold the whole sequence)
     LANE_SHARED = (*OverlayModel.LANE_SHARED, "gguf", "causal", "STEP_COST", "dflash", "flash")
-    LANE_OWN = (*OverlayModel.LANE_OWN, "rope_next", "_prompting", "_x", "mtp", "_hid", "_etail")
+    LANE_OWN = (*OverlayModel.LANE_OWN, "rope_next", "_prompting", "_x", "mtp", "_hid", "_etail", "_etail_ahead")
     rope_next = 0  # (the M-RoPE position of the next text token)
     engram: Engram | None = None  # (a model's n-gram embeddings, ``artlite.engram``)
     _etail: tuple[int, ...] = ()  # (the Engram's window: the sequence's last ngram - 1 tokens)
+    _etail_ahead: tuple[int, ...] = ()  # (its window after the last chunk whose inputs were prepared: ``_chunk_inputs``)
     _prompting = False
     _x: np.ndarray | None = None  # (the last step's rows)
     mtp: MtpDrafting | None = None  # (the MTP drafter's bookkeeping of the lane's sequence: ``drafting``)
@@ -161,10 +164,10 @@ class NpuQwen(OverlayModel):
             raise ValueError("several sequences: without a DFlash2 drafter (its records follow one sequence)")
         self.gguf = gguf
         cfg = QwenConfig.from_gguf(gguf)
-        if cfg.hc:  # (hyper-connections: no drafter, prompts as decode steps)
+        if cfg.hc:  # (hyper-connections: no drafter)
             if drafter or dflash or sequences > 1:
                 raise ValueError(f"{gguf.path}: a model of hyper-connections runs one sequence without a drafter")
-            drafter, prefill = None, False
+            drafter = None
             if cfg.indexer_heads:  # (QSA: its selection among the blocks' keys it holds)
                 capacity = min(capacity, qsa.RING * qsa.max_blocks())
         own = drafter == "" and not dflash  # (the file's own MTP block may draft: the image lays it out)
@@ -203,8 +206,9 @@ class NpuQwen(OverlayModel):
         self.dflash = block_drafter(self.overlay, dflash) if dflash else None
         self.mtp = MtpDrafting(self) if self.drafter is not None else None  # (the drafters' bookkeeping: ``drafting``)
         self.flash = DFlashDrafting(self) if self.dflash is not None else None
-        self.prefill = QwenPrefill(self.overlay, sizes=sizes, draft=None if self.dflash is not None else self.drafter,
-                                   dflash=self.dflash, precise=readout, pack=readout) if prefill else None
+        self.prefill = (None if not prefill else HcPrefill(self.overlay, sizes=sizes) if cfg.hc else
+                        QwenPrefill(self.overlay, sizes=sizes, draft=None if self.dflash is not None else self.drafter,
+                                    dflash=self.dflash, precise=readout, pack=readout))
         self._open(threads=threads)
         gguf.release()
         self._w_out = None if cfg.hc else self.overlay._f32("output_norm.weight")  # (hyper-connections: the head's mixer)
@@ -331,7 +335,14 @@ class NpuQwen(OverlayModel):
         return embedding_rows(self.gguf, tokens, self.cfg.hidden_size)
 
     def _chunk_inputs(self, tokens: list[int] | Sequence, *, first: bool) -> tuple:
-        return (self._rows(tokens),)
+        """(and the Engram's: the chunk's rows and ids (``_engram``), after the sequence's window or, ``first`` False,
+        the one after the chunk prepared before it)"""
+        if self.engram is None:
+            return (self._rows(tokens),)
+        ids, eng = self._engram(tokens, self._etail if first else self._etail_ahead)
+        k = self.engram.cfg.ngram - 1
+        self._etail_ahead = (*(self._etail if first else self._etail_ahead), *map(int, ids))[-k:] if k else ()
+        return self._rows(tokens), eng["engram"], ids
 
     @alone
     def prompt(self, tokens: list[int] | Sequence, *, logits: bool = False,
@@ -379,15 +390,17 @@ class NpuQwen(OverlayModel):
                 self.mtp.follow(n, self._x)
         return out
 
-    def _engram(self, tokens: list[int] | Sequence) -> tuple[np.ndarray | None, dict[str, np.ndarray]]:
+    def _engram(self, tokens: list[int] | Sequence, before: tuple[int, ...] | None = None
+                ) -> tuple[np.ndarray | None, dict[str, np.ndarray]]:
         """The tokens' ids for the Engram's window (an image position: its image token) and the step's keyword of the
-        Engram (its gathered n-gram rows after the sequence's last tokens, ``_etail``), or (None, {}) without it."""
+        Engram (its gathered n-gram rows after the window ``before``, default the sequence's last tokens, ``_etail``),
+        or (None, {}) without it."""
         if self.engram is None:
             return None, {}
         t0 = time.perf_counter()
         ids = np.asarray(token_ids(tokens), np.int64)
         ids = np.where(ids == MEDIA, self.engram.cfg.image, ids)
-        rows = self.engram.embed(ids, self._etail)
+        rows = self.engram.embed(ids, self._etail if before is None else before)
         self.t_host += time.perf_counter() - t0
         return ids, {"engram": rows}
 
@@ -426,8 +439,16 @@ class NpuQwen(OverlayModel):
         return (self._x,)
 
     def _prefill_run(self, args: tuple, T: int, n: int, sets: abc.Sequence[int] | None = None) -> None:
-        """(the drafter's records of the rows before the chunk first; the chunk's carry after decode steps)"""
+        """(the drafter's records of the rows before the chunk first; the chunk's carry after decode steps; the Engram's
+        rows a keyword of the run, its window after the chunk)"""
         self._inject()
+        if self.engram is not None:
+            x, rows, ids = args
+            self.prefill.run(x, self.position, T, engram=rows)
+            self.stale()
+            k = self.engram.cfg.ngram - 1
+            self._etail = (*self._etail, *map(int, ids))[-k:] if k else ()
+            return
         mtp = self.mtp if self._follows else None
         if mtp is not None:
             mtp.before_prefill()
@@ -532,7 +553,7 @@ class NpuQwen(OverlayModel):
 
 class Qwen(Model):
     """A qwen35 model from a GGUF file (Qwen3.5 / 3.6 / 3.8, MiniCPM-V 4.7's language model; Qwen4, ``qwen4exp``: one
-    sequence without a drafter, prompts as decode steps, up to 2051 positions, ``NpuQwen``): the architecture,
+    sequence without a drafter, ``NpuQwen``): the architecture,
     tokenizer and chat template from its metadata. Opening the file allocates the weight image's buffer and packs it in
     a thread (``WeightBuffer``) while the tokenizer and the designs load. ``mmproj``: the vision encoder's file (images
     in prompts), by its projector: Qwen3-VL's for Qwen3.5 / 3.6 / 3.8 (``models.qwen3vl.npu.NpuVision``;

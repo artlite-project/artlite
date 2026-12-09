@@ -103,12 +103,14 @@ def _qwen(path: str, mtp: bool = False) -> AppBuild:
 
 
 def _qwen4(path: str) -> AppBuild:
-    """Qwen4 (hyper-connections, the Engram, QSA) as ``NpuQwen`` builds it: its decode overlay alone (prompts as decode
-    steps) at its default capacity."""
+    """Qwen4 (hyper-connections, the Engram, QSA) as ``NpuQwen`` builds it: its decode overlay and its prefill
+    (``prefill_hc``)."""
     from models.qwen35.overlay import QwenOverlay
+    from models.qwen35.prefill_hc import HcPrefill
 
     ov = QwenOverlay(open_weights(path), max_positions=4096)
-    return _built([ov.op], None, ov)
+    pf = HcPrefill(ov)
+    return _built([ov.op, pf.lib], pf, ov)
 
 
 def _qwen_drafts(path: str, dflash: bool, spine: bool = False) -> AppBuild:

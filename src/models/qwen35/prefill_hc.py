@@ -280,6 +280,11 @@ class HcPrefill(QwenPrefill):
                 v[a * w.size:(a + 1) * w.size] = w
             dev.flush("QKN")
 
+    def _fits_budget(self, T: int, p0: int) -> bool:
+        """(and with QSA, a chunk's queries up to the positions where each attends every key: ``QsaTransfers.dense``)"""
+        q = self.ov.qsa
+        return (q is None or not self.att or p0 + T <= q.dense) and super()._fits_budget(T, p0)
+
     def params(self, T: int, p0: int, n: int, cs_row: int | None = None, tree: bool = False) -> dict[str, int]:
         """(and QSA's: its records from p0's)"""
         out = super().params(T, p0, n, cs_row, tree)
@@ -299,11 +304,14 @@ class HcPrefill(QwenPrefill):
             self._qsa_rings(p0, n, T)
 
     def _engram_in(self, rows: np.ndarray, p0: int, T: int) -> None:
-        """A chunk's Engram inputs: the rows as EA's panels (the padding's keep the last chunk's), the valid tokens of
-        each call (sub-chunk; those it wrote before kept), the decode's ring of the positions before p0 in slot 0's H."""
-        dev, t, n, hc = self.ov.dev, self._t(T), len(rows), self.hc
-        bfp16.pack_panels(rows, dev.view("EA"))
-        dev.flush("EA", 0, -(-n // 8) * 8 * self.rb["EA"])
+        """A chunk's Engram inputs: the rows as EA's panels, the padding's zero (as PX's: the padding tokens' rows reach
+        the valid ones' through blocks that span positions, V's), the valid tokens of each call (sub-chunk; those it
+        wrote before kept), the decode's ring of the positions before p0 in slot 0's H."""
+        dev, t, n, hc, rb = self.ov.dev, self._t(T), len(rows), self.hc, self.rb["EA"]
+        ea = dev.view("EA")
+        ea[n // 8 * 8 * rb:T * rb] = 0
+        bfp16.pack_panels(rows, ea)
+        dev.flush("EA", 0, T * rb)
         v = dev.view("EWH")
         for j in range(T // t):
             en = max(0, min(t, n - j * t))

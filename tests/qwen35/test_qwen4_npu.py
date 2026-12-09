@@ -1,5 +1,6 @@
 """Qwen4 on the NPU (``models.qwen35.qwen.NpuQwen`` with hyper-connections and the Engram: decode steps of one slot,
-prompts as decode steps) against llama.cpp (``qwen4_goldens``):
+prompts through the prefill, ``prefill_hc``, where its chunks reach, else as decode steps) against llama.cpp
+(``qwen4_goldens``):
 
 - llama.cpp's greedy replies to the 5 chat prompts (up to 128 tokens) teacher-forced, against llama.cpp's serial run
   through them (a token a graph, what the NPU's steps do: ``greedy_forced``) within llama.cpp's own noise: its
@@ -17,9 +18,14 @@ prompts as decode steps) against llama.cpp (``qwen4_goldens``):
   without that rounding, is 0.0733 from it), and the same serial run on the Vulkan build. The NPU's KL from the
   Vulkan run within 1.5 x the CPU paths' 0.0410 + 2e-3 (0.0383: the two implementations' distance), its KL from the CPU
   run within the Vulkan run's (0.0685), its argmax agreement with the CPU run within 0.05 of the greedy path's;
-- teacher-forced after 1024 tokens of the essays, the next-token distributions of 33 steps within a mean KL of 0.043 of
-  llama.cpp's serial run (a token a graph, what a decode does): 1.3 x the KL of its batched run (the prompt in one
-  graph) against it, 0.0328; the step's time (the median of those steps) within ``STEP_MS``."""
+- teacher-forced after 1024 tokens of the essays, the next-token distributions of 33 steps: after the prompt as decode
+  steps within a mean KL of 0.043 of llama.cpp's serial run (a token a graph, what a decode does), 1.3 x the KL of its
+  batched run (the prompt in one graph) against it, 0.0328; after the prompt through the prefill, within llama.cpp's
+  own distance from the first path (the decode after a prefill as the decode after decode steps: the KL between the
+  NPU's two paths, 0.0285, within that of llama.cpp's batched and serial runs) and within the chats' rule of the
+  serial run (1.5 x its batched run's + 2e-3: one prompt path's KL is one sample of the model's chaos, 0.034 - 0.049
+  over ten cuts of the prompt, mean 0.042); the step's time (the median of those steps) within ``STEP_MS``;
+- a prompt through the prefill after another sequence as alone, bit for bit."""
 
 import time
 
@@ -108,26 +114,53 @@ def test_greedy_long(model: NpuQwen) -> None:
 
 
 def test_decode_kl(model: NpuQwen) -> None:
-    """Teacher-forced decode steps after 1024 tokens of the essays: their KL and the step's time (module docstring)."""
+    """Teacher-forced decode steps after 1024 tokens of the essays, the prompt as decode steps and through the prefill:
+    their KL and the step's time (module docstring)."""
     tokens, serial, batched = goldens.decode_1k()
     p = 1024
-    model.reset()
-    model.prompt(list(tokens[:p - 1]))
-    rows, ms = [], []
-    for t in tokens[p - 1:]:
-        t0 = time.perf_counter()
-        row = model.steps([t])[0]
-        if hasattr(row, "top"):  # (a greedy choice: a screened head's exact top, ``decode.screen``)
-            row.top(1)
-        ms.append(1e3 * (time.perf_counter() - t0))
-        rows.append(np.asarray(row, np.float32))  # (every logit exact: the test's alone, untimed)
     want = np.asarray(serial.logits, np.float32)
-    kl = kl_rows(want, np.stack(rows))
-    floor = kl_rows(want, np.asarray(batched.logits, np.float32))
-    agree = float((want.argmax(-1) == np.stack(rows).argmax(-1)).mean())
+    floor = kl_rows(want, np.asarray(batched.logits, np.float32)).mean()
+    runs, ms = {}, []
+    prefill = model.prefill
+    for path in ("decode steps", "the prefill"):
+        model.prefill = None if path == "decode steps" else prefill
+        try:
+            model.reset()
+            model.prompt(list(tokens[:p - 1]))
+        finally:
+            model.prefill = prefill
+        rows = []
+        for t in tokens[p - 1:]:
+            t0 = time.perf_counter()
+            row = model.steps([t])[0]
+            if hasattr(row, "top"):  # (a greedy choice: a screened head's exact top, ``decode.screen``)
+                row.top(1)
+            ms.append(1e3 * (time.perf_counter() - t0))
+            rows.append(np.asarray(row, np.float32))  # (every logit exact: the test's alone, untimed)
+        runs[path] = np.stack(rows)
+        kl = kl_rows(want, runs[path])
+        agree = float((want.argmax(-1) == runs[path].argmax(-1)).mean())
+        print(f"after the prompt as {path}: KL vs llama.cpp's serial run over {len(kl)} steps: mean {kl.mean():.4f} "
+              f"(its batched run {floor:.4f}), max {kl.max():.4f}; argmax agreement {agree:.3f}")
+    kl_d, kl_p = (kl_rows(want, runs[k]).mean() for k in ("decode steps", "the prefill"))
+    apart = kl_rows(runs["decode steps"], runs["the prefill"]).mean()
     step = float(np.median(ms))
-    print(f"KL vs llama.cpp's serial run over {len(kl)} steps: mean {kl.mean():.4f} (its batched run "
-          f"{floor.mean():.4f}), max {kl.max():.4f}; argmax agreement {agree:.3f}; step {step:.1f} ms (median), p10 "
+    print(f"the two paths apart: KL {apart:.4f} (llama.cpp's {floor:.4f}); step {step:.1f} ms (median), p10 "
           f"{np.percentile(ms, 10):.1f} ms")
-    assert kl.mean() <= KL_GATE, f"KL {kl.mean():.4f}"
+    assert kl_d <= KL_GATE, f"KL after decode steps {kl_d:.4f}"
+    assert apart <= floor, f"KL between the paths {apart:.4f}"
+    assert kl_p < 1.5 * floor + 2e-3, f"KL after the prefill {kl_p:.4f}"
     assert step <= STEP_MS, f"step {step:.1f} ms"
+
+
+def test_prefill_alone(model: NpuQwen) -> None:
+    """A prompt's logits through the prefill are those of the same prompt after another sequence, bit for bit: a chunk
+    reads nothing of the sequence before (its padding rows' inputs are zero, not the last chunk's)."""
+    tokens = list(goldens.decode_1k()[0][:1023])  # (a 1024 chunk's padding row)
+    model.reset()
+    first = np.asarray(model.forward(tokens), np.float32)
+    model.reset()
+    model.forward(list(goldens.chat_tokens(4)))  # (1469 tokens: the padding row's position a valid one)
+    model.reset()
+    again = np.asarray(model.forward(tokens), np.float32)
+    assert np.array_equal(first, again), f"logits {np.abs(first - again).max():.4f} apart"

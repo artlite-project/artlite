@@ -1,8 +1,7 @@
 """Qwen4's prefill on the NPU (``models.qwen35.prefill_hc.HcPrefill``) on a slice of layers (``LAYERS``: GDN layers, the
 Engram's among them, and an attention layer; the head mixer after them), from the embeddings and n-gram rows of an
-essay's tokens: a chunk of 256 (its last
-sub-chunk part padding), then a chunk of 64 (its last tokens padding), then decode steps continuing from the state
-the prefill left, against the same overlay running every position as a decode step (fp32 residual, hi + lo GEMV
+essay's tokens: a chunk of 256 or of 512 (two sub-chunks; its last part padding), then a chunk of 64 (its last tokens
+padding), then decode steps continuing from the state the prefill left, against the same overlay running every position as a decode step (fp32 residual, hi + lo GEMV
 inputs: ``test_qwen4_decode``'s design):
 
 - the head mixer's output (the LM head's input) of every prompt token within ``HEAD_TOL`` (token-relative RMS over the
@@ -12,8 +11,8 @@ inputs: ``test_qwen4_decode``'s design):
 - the attention layer's QSA keys of every block after the decode steps (the prefill's records, the blocks the steps
   pooled from the rings the prefill left) within ``KEY_TOL`` of the decode path's.
 
-The bounds sit above the measured errors (head mean 3.6%, max 19%; logits 3.9 and 2.2%; decode after 2.1%; keys max
-3.5%, the rings' blocks 1.5 and 1.7%), which move with the slice's routing: the prefill's GEMMs read bfp16 panels (~1.4% rms a projection: a block
+The bounds sit above the measured errors (head rms 4.0-4.2%, max 19%; a chunk's last logits 2.2-7.7%, as its token's
+head input; decode after 1.0-2.1%; keys max 3.5%, the rings' blocks 1.4-1.7%), which move with the slice's routing: the prefill's GEMMs read bfp16 panels (~1.4% rms a projection: a block
 input 1.2% after layer 0, the MoE input 2.1%) and the decode's hi + lo inputs, and the MoE layers flip near-tied
 experts (the largest token errors, as ``test_prefill``'s 35B-A3B: up to 14% at such tokens); the model's KL decides."""
 
@@ -31,8 +30,8 @@ from ..model_files import require
 
 MODEL = qwen4_gguf()
 LAYERS = [0, 1, 2, 3]  # (GDN layers, the Engram's (1) among them, an attention layer)
-N1, N2, K = 192, 45, 8  # (a chunk of 256 at 0, of 64 at N1, then K decode steps)
-HEAD_TOL, LOGIT_TOL, CONT_TOL, KEY_TOL = 0.075, 0.045, 0.025, 0.042
+N2, K = 45, 8  # (a chunk of N2 in 64 after the first chunk, then K decode steps)
+HEAD_TOL, LOGIT_TOL, CONT_TOL, KEY_TOL = 0.075, 0.09, 0.025, 0.042
 
 
 def token_rel(got: np.ndarray, want: np.ndarray) -> np.ndarray:
@@ -47,7 +46,9 @@ def _head_rows(ov: object, S: int) -> np.ndarray:
     return np.ascontiguousarray(rows).view(bfloat16).astype(np.float32)
 
 
-def test_prefill_slice() -> None:
+@pytest.mark.parametrize("N1, T1", [(192, 256), (288, 512)], ids=["sub", "two-subs"])
+def test_prefill_slice(N1: int, T1: int) -> None:
+    """(module docstring; the first chunk N1 tokens in T1: one sub-chunk, or two, the second partly padding)"""
     from models.qwen35.overlay import QwenOverlay
     from models.qwen35.prefill_hc import HcPrefill
 
@@ -59,7 +60,7 @@ def test_prefill_slice() -> None:
     x = g.rows("token_embd.weight", tokens)
     ov = QwenOverlay(g, layers=LAYERS, vocab=512, max_positions=1024)
     emb = Engram(g, ov.cfg.engram).embed(tokens)
-    pf = HcPrefill(ov, sizes=(64, 128, 256)).compile()
+    pf = HcPrefill(ov, sizes=(64, 128, 256, 512)).compile()
     ov.load()
     pf.bind()
 
@@ -79,7 +80,7 @@ def test_prefill_slice() -> None:
     want_k = {L: ov.qsa.keys(L, nb) for L in att}
     ov.reset()
     got_h, got_lg = [], []
-    for t0, n, T in [(0, N1, 256), (N1, N2, 64)]:
+    for t0, n, T in [(0, N1, T1), (N1, N2, 64)]:
         pf.run(x[t0:t0 + n], t0, T, engram=emb[t0:t0 + n])
         got_h.append(pf.hidden(0, n))
         got_lg.append(np.asarray(ov.logits_of(pf.hidden(n - 1)[0]), np.float32))

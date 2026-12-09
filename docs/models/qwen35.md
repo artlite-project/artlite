@@ -234,10 +234,16 @@ step. So does QSA: each attention layer pools its blocks' keys into records in D
 helper cores score every block against the step's index queries and keep each query's top 512; the attention reads
 the whole cache and masks the blocks a query did not select (`decode/qsa.py`).
 
+A prompt's chunks run the same layers on 256 tokens at a time (`models/qwen35/prefill_hc.py`, `artlite/prefill/hc/`):
+the streams in bf16, each mixer as a down GEMM summed over the columns, an up GEMM and the mix, the Engram's
+projections and convolution, and QSA's pooled keys, so that the decode steps after the prompt continue from the
+caches, states and records the chunks leave.
+
 What runs now, and its limits:
 
 - one sequence, without a drafter;
-- prompts as decode steps of four tokens each, about 56 tokens/s at 1K, 49 at 32K (no prefill yet);
+- prompts in prefill chunks up to position 2051 (about 1.0 s for 1024 tokens), and past it as decode steps of four tokens
+  each (about 49 tokens/s at 32K: the prefill does not select QSA's blocks yet);
 - at most 65536 positions (the blocks' keys QSA's selection holds);
 - no images.
 
