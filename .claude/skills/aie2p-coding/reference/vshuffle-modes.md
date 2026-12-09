@@ -158,3 +158,4 @@ repeated 4 times, then its odd ones) takes 3 ops: `T16_2x32_lo` of `(x, x)`, the
 | `row8_reduce<true>` (64 bf16 lanes) | an `interleave_unzip` tree | 4 vs 39 |
 | `row8_first(v64)` | `filter_even` three times | 3 vs 4 |
 | `row8_max`, `row8_sum` | rotations of a whole register + per-row `vextbcst` / `vsel` | bf16: 8 vs 14 |
+| `pair_sums(a, b)` (fp32 lane pairs summed) | a scalar loop over the pairs (soft-float, 71 spills); `::shuffle` with T32_16x2_lo / hi | 2 + an add; GemmQ's pairs epilogue 17087 -> 681 cycles a call (705 with `::shuffle`: more mode moves) |

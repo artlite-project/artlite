@@ -54,7 +54,7 @@ movement, **aie-kernel-perf-optimization**.
   within ~2%); constants fitted to the largest model alone were 2-3.7x too high for the 1B. A program's ConfigureOps
   alternate between two PDI-load slots, so each program has pieces of two parities, assembled on the host (~1 ms a
   piece). `run` assembles the next piece behind the one running and, as a run ends, what it can of the next run's (the
-  other parity); the rest waits for the first runs (Qwen4's 1024-token chunk: +0.14 s, then +0.10 s), so
+  other parity); the rest waits for the first runs (Qwen4's 1024-token chunk: +0.14 s, then +0.08 s), so
   `ChunkPrefill.prepare` assembles a prompt's chunks from both parities before it is timed (`Library.assemble`, with
   the hooks' items as cuts: a model whose hooks start pieces lists them in `hook_points`).
 - **Runtime values** (position, cache offsets, window starts) are scratchpad parameters set per chunk (`params()`).
@@ -248,6 +248,12 @@ movement, **aie-kernel-perf-optimization**.
   K chunk (Q4_0 / Q4_1 tiles of 1024 columns, with the header expanded per k-tile slot; their planar GemmQd padded 1024
   tokens to 1152 on 3 rows, and switching took a 4096-token chunk from 507 to 465 ms). Levers that did not work: a C
   ping-pong with one C object, and deeper FIFOs on DMA-bound operators.
+- GEMMs as one item over the chunk (qwen35's `_whole_plans`; M = the chunk's tokens rounded to 3m) instead of an item
+  per sub-chunk: no per-item startup, and with few passes their weights stream once a chunk (`w_res`: passes outer,
+  each pass's weights one memtile object that the token chunks repeat, A in K chunks beside it). Qwen's output
+  projections at 4096 tokens: 4.74 ms per layer as sub-chunk items, 4.11 as one chunk-major item, 2.45 with `w_res`;
+  Qwen4's 4096-token chunk 2.78 -> 2.66 s. A small-N GEMM (a router, a shared expert) per sub-chunk re-streams all its
+  weights each time and runs far below its port (the router: 75 MB a layer at 4096 tokens).
 - An MoE layer's limits (Qwen3.6-35B-A3B, `moe.prefill`; a 4096-token chunk takes ~2.1 s, with the expert GEMMs at ~31%
   and ~48 GB/s), for a design built from scratch:
   - A work item of a fixed 192 pairs streams its expert's weights once, so hot experts stream their weights again:
@@ -256,10 +262,12 @@ movement, **aie-kernel-perf-optimization**.
     tokens per MAC row) cannot hold them.
   - The down projection's outputs (bf16, 4 KB per pair) are ~40% of its bytes and ~80% of the combine's. Rows of bfp16
     blocks would halve them, if each C object's per-token run is made of whole blocks that the DMA can move (multiples
-    of 32 values; Q6_K's 11-row tiles in pairs give runs of 88).
-  - The router's rows per column (32 experts x [hi, lo] plus the shared gate's pair: 66) need a second 64-row pass for
-    one pair (0.8 of its 2.0 ms per layer at 4096). Fix: a router that fits in one pass, with the shared gate placed
-    elsewhere.
+    of 32 values; Q6_K's 11-row tiles in pairs give runs of 88). The combine itself is not bound by them: reading each
+    token's 8 rows as one run (token-major) left Qwen4's combine at the same 119-123 ms per 4096-token chunk.
+  - The router (32 experts x [hi, lo] plus the shared gate's pair: 66 rows a column) runs in one pass of 10 tiles
+    (`moe.gemm.router_tiles`: fp32 C at m 64 fits L1 one deep, drained while the next token chunk's MACs run), each
+    weight k-tile against both planes of x in turn (`k_rep`), its row pairs summed by a vectorized epilogue
+    (`c_pairs`): 1.04 ms per layer at 4096 tokens, against 2.28 ms in two passes that streamed every k-tile twice.
 
 ## Pitfalls
 
