@@ -49,7 +49,17 @@ def test_attention_later_keys(size: str, p: int, S: int, split: int) -> None:
     _attention(size, p, S, split, False, far=30.0, tol=0.1)
 
 
-def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.0, tol: float = 3e-2) -> None:
+@pytest.mark.parametrize(("size", "p", "S", "split"), [
+    ("35B-A3B", 38, 2, False), ("35B-A3B", 36, 4, False), ("35B-A3B", 150, 2, True), ("35B-A3B", 1001, 3, 2),
+    ("35B-A3B", 2210, 2, True)])
+def test_attention_qsa(size: str, p: int, S: int, split: int) -> None:
+    """QSA's selection (``SPLIT_QSA``: a QSA object after F_ATT, Qwen4's attention shape): each slot attends the blocks of
+    4 positions of random bits only (its own position's block among them)."""
+    _attention(size, p, S, split, False, qsa=True)
+
+
+def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.0, tol: float = 3e-2,
+               qsa: bool = False) -> None:
     """A sub-step of S slots at positions p .. p + S - 1 over a cache of p positions on random inputs: per column and
     slot o within bfp16 / bf16 rounding of ref.core_attention over what the slot sees (closed records as the cache
     holds them, the open ones encoded from their exact rows up to the slot's position: the ring slot's rows before p,
@@ -61,7 +71,8 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
     of 3 or 4 in two rounds, one per KV head, both chains on its cache, each with half its heads, on the first chain's
     streams shared with the columns 4 away, while each chain keeps its heads' records). On the 3.8-27B with a design of
     8 slots (one pass), each core covers the whole cache for its heads, reading its chain's first column's stream, a
-    step across a cache group too; o an octet's 8 rows."""
+    step across a cache group too; o an octet's 8 rows. qsa: the slots' selections of random block bits (``SPLIT_QSA``:
+    per column a QSA object of 4 rows of ``QSA_ROW`` bytes from its core's first group, ``decode.qsa.attn_object``)."""
     path = size_gguf(size)
     require(path)
     cfg = QwenConfig.from_gguf(GGUFFile(path))
@@ -71,7 +82,7 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
     rounds = split == A1.SPLIT_ROUND
     P = 32 * ((p + S - 1) // 32 + 1)  # (cache positions: whole groups)
     slots = 8 if one else PR.SLOTS
-    ash = A1.AttnShape(cfg, P, slots=slots)
+    ash = A1.AttnShape(cfg, P, slots=slots, qsa=qsa)
     op = MD.QwenDecodeOperator(hidden=cfg.hidden_size, rows={"Q4_K": 16}, eps=cfg.rms_norm_eps, attn=ash, slots=slots)
     dev = OverlayDevice(op)
     rng = np.random.default_rng(3)
@@ -110,7 +121,11 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
     rnds = (A1.SPLIT_ROUND, A1.SPLIT_ROUND | A1.SPLIT_KV) if rounds else (int(split),)  # (the sub-step's rounds)
     # X: per column [F_ATT | q objects SLOTS], then the raw K, V objects (shared), then per column a second round's F_ATT
     per = (1 + slots) * PR.XB
-    act = dev.alloc("ACT", COLS * per + S * PR.XB + COLS * PR.XB)
+    act = dev.alloc("ACT", COLS * per + S * PR.XB + 2 * COLS * PR.XB)
+    qsa_at = COLS * per + S * PR.XB + COLS * PR.XB  # (QSA: per column its object)
+    bits = rng.random((S, P // 4)) < 0.5  # (QSA: per slot a bit a block of 4 positions)
+    sel = np.zeros((4, P // 32 + A1.QSA_ROW), np.uint8)
+    sel[:S, :P // 32] = np.packbits(bits, axis=1, bitorder="little")
 
     def fatt(c: int, u: int) -> int:
         return c * per if u == 0 else COLS * per + S * PR.XB + c * PR.XB
@@ -121,8 +136,8 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
         for u, sp in enumerate(rnds):
             m = np.zeros(PR.META, np.int32)
             sw = ash.round_word(sp, c)
-            m[PR.M_FLAGS], m[PR.M_NS], m[PR.M_SKIP] = A1.F_ATT, S, (3 if rounds else nph + 1 if split else 2) * S
-            m[PR.M_NREL], m[A1.M_POS], m[A1.M_SPLIT] = ash.n_rel(c, sw, S), p, sw
+            m[PR.M_FLAGS], m[PR.M_NS], m[PR.M_SKIP] = A1.F_ATT, S, (3 if rounds else nph + 1 if split else 2) * S + qsa
+            m[PR.M_NREL], m[A1.M_POS], m[A1.M_SPLIT] = ash.n_rel(c, sw, S), p, sw | A1.SPLIT_QSA * qsa
             m[A1.M_NTAIL] = tl
             if not split:  # (a chain's first column: then group g's K and V objects, for its K records; one pass: none)
                 m[PR.M_NASKIP], m[A1.M_G0], m[A1.M_GATT] = o_k * G + tl + (2 if k == 0 and not one else 0), 0, 1 << 20
@@ -136,6 +151,8 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
                 m[A1.M_AMASK:A1.M_AMASK + 4] = w.view(np.int32)
             o = fatt(c, u)
             act[o:o + 4 * PR.META] = m.view(np.uint8)
+            g0 = m[A1.M_G0] & ~3  # (QSA: the rows from the core's first group on)
+            act[qsa_at + c * PR.XB:qsa_at + (c + 1) * PR.XB] = sel[:, g0:g0 + A1.QSA_ROW].reshape(-1)
             nrm = np.zeros(2 * HD + 64 * ash.smax, np.float32)
             nrm[:HD], nrm[HD:2 * HD] = qn * np.float32(np.log2(np.e) / 16), kn
             for s in range(S):
@@ -178,6 +195,8 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
         kh = (rnds[u] & A1.SPLIT_KV) >> 2
         for c in range(COLS):
             seq.fill("X", c, dev.address("ACT", fatt(c, u)), PR.XB)
+            if qsa:
+                seq.fill("X", c, dev.address("ACT", qsa_at + c * PR.XB), PR.XB)
             if split:  # (the q objects of the chain's columns in order; a round: its half of the KV head's)
                 q0, nc = (kh * nph + 2 * (c // nph), 2) if rounds else (c - c % nph, nph)
                 for c1 in range(q0, q0 + nc):
@@ -230,8 +249,10 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
                 if 8 * r <= q:
                     v_seen = np.concatenate([v_seen[:8 * r], _enc(rows[r], min(q + 1 - 8 * r, 8))])[:q + 1]
             k_prev = np.concatenate([kc_s[h][:p], *[x[None] for x in kn_all]]) if kn_all else kc_s[h][:p]
+            keep = bits[s][np.arange(q + 1) // 4] if qsa else None
+            assert keep is None or keep.any()
             want, knew = ref.core_attention(qg[c, s], kv[s, h, :HD], v_seen[q], k_prev, v_seen[:q], q_norm=qn,
-                                            k_norm=kn, cs=cs[s], eps=cfg.rms_norm_eps)
+                                            k_norm=kn, cs=cs[s], eps=cfg.rms_norm_eps, keep=keep)
             kn_all.append(knew)
             got = from_bf16_bits(o_c[:, :, s].reshape(qc, HD))
             assert rel_max(got, want) < tol, (c, s, rel_max(got, want))

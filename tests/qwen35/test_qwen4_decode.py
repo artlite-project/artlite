@@ -17,10 +17,19 @@ sums rounded to bf16; fp32 outputs; the rest fp32):
 - QSA's pooled index keys (layer 3, ``decode.qsa``: 9 blocks, two records) within ``QSA_TOL`` of the emulation's (its raw
   keys as the BFP16 GEMV computes them on the NPU's block input, pooled in fp32) rounded to bfp16 (bit-identical on
   these tokens), and within ``QSA_F32`` of fp32's (``Qwen4Ref.qsa_pool`` of fp32 raw keys of the same input: the BFP16
-  tiles' 5e-3, the keys' own bfp16 rounding 6e-3).
+  tiles' 5e-3, the keys' own bfp16 rounding 6e-3);
+- QSA's selection with a top of ``QSA_TOP`` blocks (the steps from position 19 on select): each selecting step's index
+  queries within ``IQ_TOL`` of the emulation's GEMV on the NPU's block input (bf16, the rounding's own error taken out);
+  its blocks' keys against those of its scores emulated in fp32 on the NPU's queries (normed and rotated, as bfp16) and
+  keys (``key16``: at most ``KEY_OFF`` apart, the bfp16 queries' roundings, most equal); its selection exactly the top
+  keys (ties: the first blocks) and the blocks past the slot's complete ones;
+- the same scores (of the blocks within half the threshold's score) and selections past position 49152 (``LONG``: the
+  cursor jumped there, the attention layer's block keys drawn from ``POOL`` random ones) with the model's top of 512
+  blocks: the select's keys past its x panels' in the helper's scratch, the threshold's ties across both.
 
 Each in steps of one slot, of 3 and of 4 (after one of 2: ``SIZES``): the Engram a pass per slot (the last slot of a step
-of 4 reads its first's history row), QSA's steps across two blocks.
+of 4 reads its first's history row), QSA's steps across two blocks. The attention's masks of a selection:
+``tests/decode/test_attn256.py``'s ``test_attention_qsa``.
 
 The emulation's own distance from fp32 (``qwen4_ref.Qwen4Ref(llama=False)``) is the design's (lo 0.7-1.5e-3, the block
 input 0.3-1.7e-3 on these tokens); over a whole model it meets the budgets of a block's residual and input, which the
@@ -33,19 +42,21 @@ import numpy as np
 import pytest
 from ml_dtypes import bfloat16
 
+from artlite.decode import qsa as qsa_module
 from artlite.decode.hc import HcTransfers
 from artlite.engram import Engram
 from artlite.formats import tile_format
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import qwen4_gguf
-from artlite.operators.bfp16 import values
+from artlite.operators.bfp16 import block_bytes, values
 from models.qwen35.overlay import QwenOverlay
 
 from ..decode.mmv import ref_tile
 from ..llama_cpp import QWEN4, require_name
 from ..model_files import require
-from ..np_ops import f32, sigmoid, silu
+from ..np_ops import f32, rms_norm, sigmoid, silu
 from .qwen4_ref import Qwen4Ref
+from .ref import rope_partial
 from .test_qwen4_ref import chat
 
 MODEL = qwen4_gguf()
@@ -53,6 +64,7 @@ LAYERS = [0, 1, 3]  # (a GDN layer, the Engram's (a GDN layer), an attention lay
 T = 36  # (tokens of the chat prompt, a step each: the Engram's history of 9 positions wraps; QSA's 9 blocks of 4)
 XG_TOL, LO_TOL, INJ_TOL, IN_TOL, RES_TOL, ENG_TOL, ENG_F32 = 1e-5, 3e-4, 1e-4, 3e-4, 1e-5, 3e-5, 1.2e-3
 QSA, QSA_TOL, QSA_F32 = 3, 1e-3, 1.2e-2  # (the slice's attention layer: QSA's pooled index keys)
+QSA_TOP, IQ_TOL, KEY_OFF = 4, 3e-4, 8  # (QSA's selection: the top blocks, the index queries, keys apart at most)
 # (the steps' slots over the T tokens: one each; 3 each, a block's last position in a step's first slot; 4 each after
 # one of 2, steps across two blocks and the Engram's tap of its first slot in its last)
 SIZES = {"s1": (1,) * T, "s3": (3,) * (T // 3), "s4": (2,) + (4,) * (T // 4 - 1) + (2,)}
@@ -151,6 +163,7 @@ def _slice_run(sizes: str) -> dict:
     g = GGUFFile(MODEL)
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(HcTransfers, "KEEP", True)
+        mp.setattr(qsa_module, "TOP", QSA_TOP)
         ov = QwenOverlay(g, layers=LAYERS, vocab=4096, max_positions=2304)
     assert ov.cfg.engram.layer == ENGRAM
     emb = Engram(g, ov.cfg.engram).embed(tokens[:T])
@@ -159,10 +172,14 @@ def _slice_run(sizes: str) -> dict:
     nc = max(c for _, c, _ in mixers) + 1
     inputs = [p for L in LAYERS for p in (ov._input(L), (L, "moe_in"))] + [(-1, "lm")]  # (the mixers' outputs)
     out: dict = {"x": [], "xg": [], "inj": [], "lo": [], "blk": []}
+    sel = []  # (QSA's selecting steps: position, slots, queries, keys, bits)
     t = 0
     for S in SIZES[sizes]:
         x0 = np.asarray(G["hc_init"][t:t + S], np.float32).reshape(S, ov.cfg.hc, -1)
         ov.step(x0, t, logits=True, engram=emb[t:t + S])
+        if ov.qsa.selects(t, S):
+            n = (t + S) // 4
+            sel.append((t, S, ov.qsa.queries(S), ov.qsa.block_keys(S, n), ov.qsa.selection(S, n + 8)))
         out["x"].append([hc.streams(S, i) for i in range(nc)])
         out["xg"].append([hc.streams(S, i, gamma=True) for i in range(nc)])
         out["inj"].append([hc.inject(S, m) for m in range(len(mixers) - 1)])
@@ -172,6 +189,7 @@ def _slice_run(sizes: str) -> dict:
         t += S
     out = {k: [np.concatenate(v) for v in zip(*rows, strict=True)] for k, rows in out.items()}
     out["qsa"] = ov.qsa.keys(QSA, T // 4)
+    out["sel"] = sel
     out["x0"] = np.asarray(G["hc_init"][:T], np.float32).reshape(T, ov.cfg.hc, -1)
     out["emb"] = emb.astype(np.float32)
     return out
@@ -254,3 +272,138 @@ def test_qsa_keys(emu: Emulation, sizes: str) -> None:
     e = token_rel(r["qsa"], ref.qsa_pool(QSA, ref.qsa_keys(QSA, x)))
     print(f"keys vs fp32 {e:.2e}")
     assert e <= QSA_F32, f"keys vs fp32 {e:.2e}"
+
+
+def key16(score: np.ndarray) -> np.ndarray:
+    """A block's 16-bit key of its fp32 score (``decode.qsa``: the bits' top 20 less those of 2^-12, - 32767, within
+    +-32767; the last 12 bits rounded to nearest even)."""
+    y = np.clip(f32(score).view(np.int32).astype(np.int64) - qsa_module.KEY_BASE, -qsa_module.KEY_CLAMP,
+                qsa_module.KEY_CLAMP)
+    return np.round(y / 4096).astype(np.int16)  # (numpy's round: to even)
+
+
+def test_qsa_queries(emu: Emulation, sizes: str) -> None:
+    """The selecting steps' index queries (QI) against the emulation's GEMV on the NPU's block input."""
+    r = run(sizes)
+    x = r["blk"][next(m for m, _, p in MIXERS if p == f"blk.{QSA}.hc_attn")]
+    assert r["sel"], "no step selects"
+    got, want = [], []
+    for t, S, qi, _, _ in r["sel"]:
+        got.append(qi.reshape(S, -1))
+        want.append(emu.gemv(x[t:t + S], f"blk.{QSA}.indexer.q_proj.weight"))
+    e = rounded_rel(np.concatenate(got), np.concatenate(want))
+    print(f"index queries vs the emulation {e:.2e}")
+    assert e <= IQ_TOL, f"index queries {e:.2e}"
+
+
+def check_scores(ref: Qwen4Ref, keys: np.ndarray, sel: list, top: int = 0) -> None:
+    """The selecting steps' block keys (K16) against those of the scores emulated in fp32 on the NPU's queries (normed
+    and rotated, as bfp16) and the blocks' keys (``keys``: (blocks, dim)); with ``top``, of the blocks whose score is at
+    least half a slot's top-th (a score near 0, where a head's products cancel, keeps few exact bits: its key may lie far
+    from the emulation's, never near a selection)."""
+    cfg = ref.cfg
+    d, n = [], 0
+    for t, S, qi, k16, _ in sel:
+        pos = np.arange(t, t + S)
+        q = rms_norm(qi, ref.w(f"blk.{QSA}.indexer.q_norm.weight"), cfg.rms_norm_eps)
+        q = values(rope_partial(q, cfg.rope_theta(pos)))  # (the Q panels' bfp16)
+        qk = np.einsum("shd,bd->shb", q, keys[:k16.shape[1]], dtype=np.float32)
+        h = np.maximum(qk, 0)
+        sc = (h[:, 0] + h[:, 2]) + (h[:, 1] + h[:, 3])
+        want = key16(sc)
+        for s in range(S):
+            nv = (t + s + 1) // 4
+            on = sc[s, :nv] >= np.sort(sc[s, :nv])[-top] / 2 if top else slice(None)
+            d.append((k16[s, :nv].astype(np.int32) - want[s, :nv])[on])
+            n += len(d[-1])
+    d = np.concatenate(d)
+    print(f"keys: {n}, equal {np.mean(d == 0):.3f}, within 1 {np.mean(abs(d) <= 1):.3f}, max {abs(d).max()}")
+    assert abs(d).max() <= KEY_OFF and np.mean(abs(d) <= 1) >= 0.9
+
+
+def check_selection(sel: list, top: int) -> None:
+    """The selecting steps' bits: the top ``top`` of each slot's complete blocks by the NPU's keys (ties: the first
+    blocks), every block from its complete ones on."""
+    for t, S, _, k16, bits in sel:
+        for s in range(S):
+            nv = (t + s + 1) // 4
+            want = np.ones(bits.shape[1], bool)
+            if nv > top:
+                order = np.argsort(-k16[s, :nv].astype(np.int32), kind="stable")
+                want[:nv] = False
+                want[order[:top]] = True
+            np.testing.assert_array_equal(bits[s], want, err_msg=f"position {t + s}")
+
+
+def test_qsa_scores(emu: Emulation, sizes: str) -> None:
+    """The selecting steps' block keys against those of the scores emulated on the NPU's queries and keys."""
+    r = run(sizes)
+    check_scores(emu.ref, r["qsa"], r["sel"])
+
+
+def test_qsa_selection(sizes: str) -> None:
+    """The selecting steps' bits (``check_selection``) with a top of ``QSA_TOP`` blocks."""
+    r = run(sizes)
+    check_selection(r["sel"], QSA_TOP)
+
+
+LONG = 53248  # (the long run's first position: past 4 x 12288, where the select's keys spill into the helper's scratch)
+POOL = 97  # (the long run's distinct block keys: the threshold's ties spread over both of the select's key buffers)
+
+
+@functools.cache
+def long_run() -> dict | Exception:
+    try:
+        return _long_run()
+    except Exception as e:  # noqa: BLE001
+        return e
+
+
+def _long_run() -> dict:
+    """The slice's steps of 1, 1, 1, 1, 4 and 4 slots from position ``LONG`` on (the cursor jumped there; the attention
+    layer's block keys drawn from ``POOL`` random ones, the model's top): per step its queries, block keys and bits."""
+    require(MODEL)
+    require_name(QWEN4)
+    tokens, G = chat()
+    g = GGUFFile(MODEL)
+    ov = QwenOverlay(g, layers=LAYERS, vocab=4096, max_positions=LONG + 64)
+    emb = Engram(g, ov.cfg.engram).embed(tokens[:T])
+    ov.load()
+    qsa = ov.qsa
+    rng = np.random.default_rng(0)
+    nr = -(-ov.max_positions // (qsa_module.RING * qsa_module.KEYS))  # (records of KEYS blocks: [d-block][key][9 B])
+    keys = rng.standard_normal((POOL, qsa.dim)).astype(np.float32)[rng.integers(POOL, size=qsa_module.KEYS * nr)]
+    recs = block_bytes(keys.reshape(nr, qsa_module.KEYS, -1, 8)).transpose(0, 2, 1, 3).reshape(-1)
+    ov.dev.view("GOBJ")[qsa.recs[QSA]:qsa.recs[QSA] + recs.size] = recs
+    ov.dev.flush("GOBJ", qsa.recs[QSA], recs.size)
+    cur = ov.cur  # (the GDN cursor: the same place in a block of 8)
+    cur.gpos, cur.gnext = cur.gpos + LONG, cur.gnext + LONG
+    sel, t = [], 0
+    for S in (1, 1, 1, 1, 4, 4):
+        p = LONG + t
+        ov.step(np.asarray(G["hc_init"][t:t + S], np.float32).reshape(S, ov.cfg.hc, -1), p, engram=emb[t:t + S])
+        n = (p + S) // 4
+        sel.append((p, S, qsa.queries(S), qsa.block_keys(S, n), qsa.selection(S, n + 8)))
+        t += S
+    return {"sel": sel, "keys": qsa.keys(QSA, (LONG + t) // 4), "top": qsa.top}
+
+
+def long() -> dict:
+    """``long_run``'s, its failure raised again."""
+    r = long_run()
+    if isinstance(r, Exception):
+        raise r
+    return r
+
+
+def test_qsa_scores_long(emu: Emulation) -> None:
+    """The long run's block keys against those of the scores emulated on the NPU's queries and keys, where they reach
+    half the selection's threshold (random keys: many scores near 0)."""
+    r = long()
+    check_scores(emu.ref, r["keys"], r["sel"], r["top"])
+
+
+def test_qsa_selection_long() -> None:
+    """The long run's bits (``check_selection``) with the model's top."""
+    r = long()
+    check_selection(r["sel"], r["top"])

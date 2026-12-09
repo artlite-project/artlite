@@ -1161,64 +1161,284 @@ __attribute__((noinline, minsize)) void {{ p }}_hengh(const float *__restrict h,
 
 {% if qsa %}
 
-// QSA's pooled index keys (``decode.qsa``; one slot) ---------------------------------------------------------------------
+// QSA (``decode.qsa``): the pooled index keys, the blocks' scores and their selection -----------------------------------
 
 {% set krope = km.rope(32) %}
 {{ krope.src }}
-// The helper, object i of a pooled key's phase (``hinjc``'s K_HEPS from 16 on: i = 2 j + h, j the key's lane in its
-// record): h 0, x the ring of the open block's raw keys [position 4][{{ qsa }}] fp32, then the key norm's weights ->
-// the key: their sum s, normed (s / rms(s) w: the mean's norm, 16 eps for its eps) into the staging; h 1, x the key's
-// record ([d-block {{ qsa // 8 }}][key 8] bfp16 panels), then per key the rotation of its block's first position [cos 32 |
-// sin 32] -> the key rotated (dims 0 .. 63), as bfp16 blocks into the record's lane j in place, out (``emit``'s source
-// 10: the record's C objects)
-__attribute__((noinline, minsize)) void {{ p }}_hidx(float *__restrict x, {{ p }}_mw *__restrict ws, int i)
+// v ({{ qsa }} fp32) in place: v / rms(v) w (eps e), its dims 0 .. 63 rotated by cs [cos 32 | sin 32]
+__attribute__((noinline, minsize)) void {{ p }}_qnr(float *__restrict v, const float *__restrict w, const float *__restrict cs, float e)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = ws->st;
-    float *__restrict k = ws->stg.f;
-    if (!(i & 1)) {
-        st[{{ S_NE }}] = 0;
-        aie::accum<accfloat, 32> ss = aie::zeros<accfloat, 32>();
-        AIE_LOOP_NO_UNROLL
-        for (int d = 0; d < {{ qsa }}; d += 32) {
-            aie::accum<accfloat, 32> a = aie::add(aie::accum<accfloat, 32>(aie::load_v<32>(x + d)),
-                                                  aie::load_v<32>(x + {{ qsa }} + d));
-            a = aie::add(aie::add(a, aie::load_v<32>(x + {{ 2 * qsa }} + d)), aie::load_v<32>(x + {{ 3 * qsa }} + d));
-            const aie::vector<float, 32> v = a.template to_vector<float>();
-            aie::store_v(k + d, v);
-            ss = {{ p }}_fma32(ss, v, v);
-        }
-        const float r = al::inv_rms<{{ qsa }}, 1>(aie::broadcast<float, 16>(aie::reduce_add(ss.template to_vector<float>())),
-                                                {{ 16 * (eps | float) }}f).get(0);
-        AIE_LOOP_NO_UNROLL
-        for (int d = 0; d < {{ qsa }}; d += 32)
-            aie::store_v(k + d, al::mulff<32>(al::mulff<32>(aie::load_v<32>(k + d), aie::broadcast<float, 32>(r)),
-                                              aie::load_v<32>(x + {{ 4 * qsa }} + d)));
-        return;
+    aie::accum<accfloat, 32> ss = aie::zeros<accfloat, 32>();
+    AIE_LOOP_NO_UNROLL
+    for (int d = 0; d < {{ qsa }}; d += 32) {
+        const aie::vector<float, 32> x = aie::load_v<32>(v + d);
+        ss = {{ p }}_fma32(ss, x, x);
     }
-    const int j = i >> 1;
-    {{ krope }}(k, x + {{ 9 * qsa // 4 }} + 64 * j);
-    al::BOut<> ko(reinterpret_cast<al::panel *>(k + {{ qsa }}));  // (its blocks [d-block], past it)
+    const float r = al::inv_rms<{{ qsa }}, 1>(aie::broadcast<float, 16>(aie::reduce_add(ss.template to_vector<float>())), e).get(0);
+    AIE_LOOP_NO_UNROLL
+    for (int d = 0; d < {{ qsa }}; d += 32)
+        aie::store_v(v + d, al::mulff<32>(al::mulff<32>(aie::load_v<32>(v + d), aie::broadcast<float, 32>(r)),
+                                          aie::load_v<32>(w + d)));
+    {{ krope }}(v, cs);
+}
+
+// A block's key (x: an IDX object, ``decode.qsa``: the ring of its raw keys [position 4][{{ qsa }}] fp32, the key norm's
+// weights, the rotation of its first position): their sum s, s / rms(s) w (16 eps: the mean's norm), rotated -> bfp16 blocks
+// [d-block {{ qsa // 8 }}] of 9 bytes at kb (k: {{ qsa }} fp32 of scratch)
+__attribute__((noinline, minsize)) void {{ p }}_qkey(const float *__restrict x, float *__restrict k, al::panel *__restrict kb)
+{
+    AIE_LOOP_NO_UNROLL
+    for (int d = 0; d < {{ qsa }}; d += 32) {
+        aie::accum<accfloat, 32> a = aie::add(aie::accum<accfloat, 32>(aie::load_v<32>(x + d)),
+                                              aie::load_v<32>(x + {{ qsa }} + d));
+        a = aie::add(aie::add(a, aie::load_v<32>(x + {{ 2 * qsa }} + d)), aie::load_v<32>(x + {{ 3 * qsa }} + d));
+        aie::store_v(k + d, a.template to_vector<float>());
+    }
+    {{ p }}_qnr(k, x + {{ QSA.IDX_W // 4 }}, x + {{ QSA.IDX_ROT // 4 }}, {{ 16 * (eps | float) }}f);
+    al::BOut<> ko(kb);
     AIE_LOOP_NO_UNROLL
     for (int d = 0; d < {{ qsa }}; d += 64)
         ko.push(aie::accum<accfloat, 64>(aie::load_v<64>(k + d)).template to_vector<bfp16ebs8>());
-    const uint8_t *__restrict src = reinterpret_cast<const uint8_t *>(k + {{ qsa }});
-    uint8_t *__restrict dst = reinterpret_cast<uint8_t *>(x) + 9 * j;
+}
+
+// A key's blocks (src: [d-block {{ qsa // 8 }}] x 9 bytes) into lane j of a record's panels (dst: the record + 9 j)
+__attribute__((noinline, minsize)) void {{ p }}_lane(uint8_t *__restrict dst, const uint8_t *__restrict src)
+{
     dims_2d_t w = dims_2d_from_steps(9, 1, 72);  // (lane j's blocks of the panels, 72 bytes apart)
     AIE_LOOP_NO_UNROLL
     for (int b = 0; b < {{ 9 * qsa // 8 }}; b++) {
         *dst = *src++;
         dst = add_2d_byte(dst, w);
     }
+}
+
+// The scores of a record (k: [d-block {{ qsa // 8 }}][key 8] bfp16 panels) against the Q panels (q: [d-block][octet 2],
+// row 4 s + h: slot s, head h): per slot the keys of its 8 blocks -> out + n s (int16). A block's score: relu(q k) of
+// each head (fp32 accumulation over the d-blocks), summed over the heads as (h0 + h2) + (h1 + h3); its key: the fp32
+// bits' top 20 (sign, exponent, 11 mantissa bits) less those of 2^-12, - 32767, within +-32767 (monotone; -32768: none)
+__attribute__((noinline)) void {{ p }}_qrec(const al::panel *__restrict k, const al::panel *__restrict q,
+                                           int16_t *__restrict out, int n)
+{
+    al::MM8 a(aie::zeros<accfloat, 64>()), b(aie::zeros<accfloat, 64>());
+    al::BInR<> ks(k), qs(q);
+    AIE_PREPARE_FOR_POSTPIPELINING
+    for (int d = 0; d < {{ qsa // 8 }}; d++) {
+        const al::BV K = ks.pop();
+        a.mac(qs.pop(), aie::op_transpose(K));
+        b.mac(qs.pop(), aie::op_transpose(K));
+    }
+    AIE_LOOP_UNROLL_FULL
+    for (int o = 0; o < 2; o++) {
+        const aie::vector<float, 64> v = al::fmax<64>((o ? b : a).to_accum().template to_vector<float>(), al::fconst(0.0f));
+        const aie::vector<float, 16> t0 = aie::add(aie::accum<accfloat, 16>(v.template extract<16>(0)),
+                                                   v.template extract<16>(1)).template to_vector<float>();
+        const aie::vector<float, 16> t1 = aie::add(aie::accum<accfloat, 16>(v.template extract<16>(2)),
+                                                   v.template extract<16>(3)).template to_vector<float>();
+        const aie::vector<float, 16> u = aie::add(aie::accum<accfloat, 16>(aie::concat(t0.template extract<8>(0), t1.template extract<8>(0))),
+                                                  aie::concat(t0.template extract<8>(1), t1.template extract<8>(1))).template to_vector<float>();
+        aie::vector<int32, 16> y = aie::sub(u.template cast_to<int32>(), aie::broadcast<int32, 16>({{ QSA.KEY_BASE }}));
+        y = aie::min(aie::max(y, aie::broadcast<int32, 16>({{ -QSA.KEY_CLAMP }})), aie::broadcast<int32, 16>({{ QSA.KEY_CLAMP }}));
+        const aie::vector<int16, 16> key = aie::accum<acc64, 16>(y).template to_vector<int16>(12);
+        aie::store_v(out + 2 * o * n, key.template extract<8>(0));
+        aie::store_v(out + (2 * o + 1) * n, key.template extract<8>(1));
+    }
+}
+
+// The q rows of S slots (qi: QI's [slot 4][head 4][{{ qsa }}] bf16; w: the q norm's weights, cs: the slots' [slot 4][64]
+// rotations) -> rows [4 s + h][{{ qsa }}] fp32 -> Q panels [d-block][octet 2] at qp (the rows past 4 S: what rows held,
+// scores of no slot)
+__attribute__((noinline, minsize)) void {{ p }}_qprep(const bfloat16 *__restrict qi, const float *__restrict w, const float *__restrict cs,
+                                                     int S, float *__restrict rows, al::panel *__restrict qp)
+{
+    AIE_LOOP_NO_UNROLL
+    for (int r = 0; r < 4 * S; r++) {
+        float *__restrict v = rows + {{ qsa }} * r;
+        AIE_LOOP_NO_UNROLL
+        for (int d = 0; d < {{ qsa }}; d += 32)
+            aie::store_v(v + d, aie::accum<accfloat, 32>(aie::load_v<32>(qi + {{ qsa }} * r + d)).template to_vector<float>());
+        {{ p }}_qnr(v, w, cs + 64 * (r >> 2), {{ eps | float }}f);
+    }
+    al::BOut<> po(qp);
+    AIE_LOOP_NO_UNROLL
+    for (int db = 0; db < {{ qsa // 8 }}; db++) {
+        AIE_LOOP_UNROLL_FULL
+        for (int o = 0; o < 2; o++) {
+            aie::vector<float, 64> v;
+{% for r in range(8) %}
+            v.insert({{ r }}, aie::load_v<8>(rows + {{ qsa }} * (8 * o + {{ r }}) + 8 * db));
+{% endfor %}
+            po.push(aie::accum<accfloat, 64>(v).template to_vector<bfp16ebs8>());
+        }
+    }
+}
+
+// The keys >= t of n (a multiple of 256) at k (counted on the MAC: the compare and the select fill the move slot)
+__attribute__((noinline)) int {{ p }}_qcnt(const int16_t *__restrict k, int n, int t)
+{
+    aie::accum<acc32, 32> c = aie::zeros<acc32, 32>();
+    const aie::vector<int16, 32> tv = aie::broadcast<int16, 32>(t), one = aie::broadcast<int16, 32>(1);
+    AIE_LOOP_MIN_ITERATION_COUNT(8)
+    for (int i = 0; i < n; i += 32, k += 32)
+        c = aie::mac(c, aie::select(aie::zeros<int16, 32>(), one, aie::ge(aie::load_v<32>(k), tv)), one);
+    return aie::reduce_add(c.template to_vector<int32>());
+}
+
+// The first block past the first *need keys == t of n at k (*need counted down; n where fewer)
+__attribute__((noinline, minsize)) int {{ p }}_qties(const int16_t *__restrict k, int n, int t, int *__restrict need)
+{
+    int r = *need;
+    AIE_LOOP_NO_UNROLL
+    for (int c = 0; c < n; c += 32) {
+        uint32_t e = aie::eq(aie::load_v<32>(k + c), aie::broadcast<int16, 32>(t)).to_uint32();
+        AIE_LOOP_NO_UNROLL
+        for (int b = 0; e; b++, e >>= 1)
+            if ((e & 1) && --r == 0)
+                return c + b + 1;
+    }
+    *need = r;
+    return n;
+}
+
+// The selection's words (a bit a block, 32 a word) of n keys (a multiple of 256) at k, blocks b0 .. at k: key > t, key
+// == t at blocks before bt, every block from nv on (the blocks' indices against bt and nv on the vector unit)
+__attribute__((noinline)) void {{ p }}_qbits(const int16_t *__restrict k, uint32_t *__restrict out, int n, int t, int b0,
+                                            int bt, int nv)
+{
+    const aie::vector<int16, 32> tv = aie::broadcast<int16, 32>(t), btv = aie::broadcast<int16, 32>(bt);
+    const aie::vector<int16, 32> nvv = aie::broadcast<int16, 32>(nv), step = aie::broadcast<int16, 32>(32);
+    aie::vector<int16, 32> b = aie::iota<int16, 32>(b0);
+    AIE_LOOP_MIN_ITERATION_COUNT(8)
+    for (int i = 0; i < n; i += 32, k += 32) {
+        const aie::vector<int16, 32> v = aie::load_v<32>(k);
+        *out++ = aie::gt(v, tv).to_uint32() | (aie::eq(v, tv).to_uint32() & aie::lt(b, btv).to_uint32()) |
+                 aie::ge(b, nvv).to_uint32();
+        b = aie::add(b, step);
+    }
+}
+
+// The helper, object i of a pooled key's phase (``hinjc``'s K_HEPS from 16 on: i = 2 j + h, j the key's lane in its
+// record): h 0, x the block's IDX object -> its key's bfp16 blocks into the staging; h 1, x the key's record (KEYS'
+// window: [d-block {{ qsa // 8 }}][key 8] bfp16 panels) -> the blocks into lane j in place, out (``emit``'s source 10: the
+// record's C objects)
+__attribute__((noinline, minsize)) void {{ p }}_hidx(float *__restrict x, {{ p }}_mw *__restrict ws, int i)
+{
+    int32_t *__restrict st = ws->st;
+    al::panel *__restrict kb = reinterpret_cast<al::panel *>(ws->stg.f + {{ qsa }});  // (past the key's fp32 values)
+    if (!(i & 1)) {
+        st[{{ S_NE }}] = 0;
+        {{ p }}_qkey(x, ws->stg.f, kb);
+        return;
+    }
+    {{ p }}_lane(reinterpret_cast<uint8_t *>(x) + 9 * (i >> 1), kb->bytes);
     st[{{ S_HX }}] = al::word(x) - ({{ SHM }});  // (the main core's address of the record)
     st[{{ S_HN }}] = {{ 9 * qsa // (2 * C_LEN) }};
     st[{{ S_EJ }}] = 0;
     st[{{ S_NE }}] = {{ 9 * qsa // (2 * C_LEN) }};
 }
+
+// The helper's out: n C objects from its own memory at a (``emit``'s source 10, as the main core sees it)
+[[clang::always_inline]] inline void {{ p }}_qout(int32_t *__restrict st, const void *a, int n)
+{
+    st[{{ S_HX }}] = al::word(a) + ({{ HSHM }});
+    st[{{ S_HN }}] = n;
+    st[{{ S_EJ }}] = 0;
+    st[{{ S_NE }}] = n;
+}
+
+// The helper, object i of a score phase (``hinjc``'s K_HEPS from {{ QSA.E_SCORE - 8 }} on; the column's records; xp,
+// scr: its x panels and scratch): i 0 the step's CSW object (copied: the q norm's weights, the slots' rotations, the
+// step's words), i 1 the slots' q rows (QI) -> the Q panels; then per object 3 records -> their keys ([slot][192 j] in
+// xp); after the last the keys out
+__attribute__((noinline, minsize)) void {{ p }}_hscore(const float *__restrict x, {{ p }}_mw *__restrict ws, int i,
+                                                      uint8_t *__restrict xp, uint8_t *__restrict scr)
+{
+    int32_t *__restrict st = ws->st;
+    st[{{ S_NE }}] = 0;
+    float *__restrict c = reinterpret_cast<float *>(scr);
+    const int32_t *__restrict wd = reinterpret_cast<const int32_t *>(scr + {{ QSA.CSW_W }});
+    al::panel *__restrict qp = reinterpret_cast<al::panel *>(scr + {{ QSA.SCR_Q }});
+    if (i == 0) {
+        {{ p }}_cv(c, x, {{ QSA.CSW_BYTES // 64 }});
+        return;
+    }
+    const int S = wd[{{ QSA.W_S }}];
+    if (i == 1) {
+        {{ p }}_qprep(reinterpret_cast<const bfloat16 *>(x), c, c + {{ QSA.CSW_CS // 4 }}, S,
+                      reinterpret_cast<float *>(xp + {{ QSA.XP_ROWS }}), qp);
+        return;
+    }
+    const int j = wd[{{ QSA.W_J }}];  // (a slot's keys: 192 j)
+    int16_t *__restrict out = reinterpret_cast<int16_t *>(xp) + 24 * (i - 2);
+    const al::panel *__restrict k = reinterpret_cast<const al::panel *>(x);
+    AIE_LOOP_NO_UNROLL
+    for (int r = 0; r < 3; r++)
+        {{ p }}_qrec(k + {{ qsa // 8 }} * r, qp, out + 8 * r, 192 * j);
+    if (i == 1 + 8 * j)  // (the last)
+        {{ p }}_qout(st, xp, 3 * S * j);
+}
+
+// The helper, object i of slot s's select phase (``hinjc``'s K_HEPS from {{ QSA.E_SEL - 8 }} on: 16 s + i; k1, k2: its x
+// panels and scratch): i 0 the step's CSW object (its words), then the slot's keys (K16's row, 2048 an object: k1,
+// then k2); after the last: the blocks a query at p + s attends, the top of its complete ones nv = (p + s + 1) / 4 by
+// key (ties: the first ones) and every block from nv on, a bit each, out
+__attribute__((noinline, minsize)) void {{ p }}_hsel(const int32_t *__restrict x, {{ p }}_mw *__restrict ws, int i,
+                                                    int16_t *__restrict k1, int16_t *__restrict k2)
+{
+    int32_t *__restrict st = ws->st;
+    st[{{ S_NE }}] = 0;
+    const int s = i >> 4;
+    i &= 15;
+    int32_t *__restrict xw = reinterpret_cast<int32_t *>(k1) + {{ QSA.XP_W // 4 }};  // (the step's words)
+    if (i == 0) {
+        {{ p }}_cv(xw, x + {{ QSA.CSW_W // 4 }}, 1);
+        return;
+    }
+    const int o = i - 1, m = xw[{{ QSA.W_M }}];
+    {{ p }}_cv(o < {{ QSA.XP_OBJS }} ? k1 + 2048 * o : k2 + 2048 * (o - {{ QSA.XP_OBJS }}), x, 64);
+    if (o + 1 < m)
+        return;
+    const int p = xw[{{ QSA.W_P }}], top = xw[{{ QSA.W_TOP }}], nv = (p + s + 1) >> 2;
+    const int na = (nv + 255) & ~255, n1 = na < {{ 2048 * QSA.XP_OBJS }} ? na : {{ 2048 * QSA.XP_OBJS }}, n2 = na - n1;
+    {  // (the keys past nv up to na: none; k1's end a multiple of 256, so that they lie in one of k1, k2)
+        const int g = nv & ~31;
+        int16_t *__restrict kt = g < {{ 2048 * QSA.XP_OBJS }} ? k1 + g : k2 + (g - {{ 2048 * QSA.XP_OBJS }});
+        AIE_LOOP_NO_UNROLL
+        for (int c = g; c < na; c += 32, kt += 32)
+            aie::store_v(kt, aie::select(aie::load_v<32>(kt), aie::broadcast<int16, 32>(-32768),
+                                         aie::mask<32>::from_uint32(c >= nv ? ~0u : ~((1u << (nv & 31)) - 1))));
+    }
+    int t = -32768, bt = 0;
+    if (nv > top) {  // (t: the largest key that top keys reach)
+        int u = 0, cu = 0;
+        AIE_LOOP_NO_UNROLL
+        for (int bit = 15; bit >= 0; bit--) {
+            const int cand = u | (1 << bit);
+            const int nc = {{ p }}_qcnt(k1, n1, cand - 32768) + (n2 ? {{ p }}_qcnt(k2, n2, cand - 32768) : 0);
+            if (nc >= top) {
+                u = cand;
+                cu = nc;
+            }
+        }
+        t = u - 32768;
+        bt = na;
+        if (cu > top) {  // (more keys == t than the selection takes: the first ones)
+            int need = t == 32767 ? top : top - {{ p }}_qcnt(k1, n1, t + 1) - (n2 ? {{ p }}_qcnt(k2, n2, t + 1) : 0);
+            bt = {{ p }}_qties(k1, n1, t, &need);
+            if (bt == n1 && n2)
+                bt = n1 + {{ p }}_qties(k2, n2, t, &need);
+        }
+    }
+    const int nb = 2048 * m, m1 = nb < {{ 2048 * QSA.XP_OBJS }} ? nb : {{ 2048 * QSA.XP_OBJS }};
+    uint32_t *__restrict bits = reinterpret_cast<uint32_t *>(k1 + {{ 2048 * QSA.XP_OBJS }});  // (past k1's keys)
+    {{ p }}_qbits(k1, bits, m1, t, 0, bt, nv);
+    if (nb > m1)
+        {{ p }}_qbits(k2, bits + m1 / 32, nb - m1, t, m1, bt, nv);
+    {{ p }}_qout(st, bits, 2 * m);
+}
 {% endif %}
 
 // The helper, a command of the Engram's sums or gates (K_HENGW, K_HENGV, K_HEPS: the Engram's page, ``hc_page`` + 1;
-// with resident code also QSA's pooled keys, K_HEPS from object 16 on: ``hidx``, else their own page, ``pgr_idx``)
+// QSA's, K_HEPS from object 16 on: pages of their own, ``pgr_idx``)
 __attribute__((noinline, minsize)) void {{ p }}_heng(const int32_t *__restrict cmd)
 {
     const int kind = cmd[{{ C_KIND }}];
@@ -1226,10 +1446,6 @@ __attribute__((noinline, minsize)) void {{ p }}_heng(const int32_t *__restrict c
         {{ p }}_hengw(al::addr<const float>(cmd[0]), al::addr<{{ p }}_mw>(cmd[1]));
     else if (kind == {{ K_HENGV }})
         {{ p }}_hengv(al::addr<const float>(cmd[0]), al::addr<{{ p }}_mw>(cmd[1]));
-{% if qsa and not hc_page %}
-    else if (cmd[2] >= 16)
-        {{ p }}_hidx(al::addr<float>(cmd[0]), al::addr<{{ p }}_mw>(cmd[1]), cmd[2] - 16);
-{% endif %}
     else
         {{ p }}_heps(al::addr<const float>(cmd[0]), al::addr<{{ p }}_mw>(cmd[1]), cmd[2]);
 }
@@ -4491,11 +4707,13 @@ void {{ p }}_htask(int32_t *__restrict cmd, float *__restrict r, {{ p }}_hs *__r
     }
 {% if hc_page %}
     if (kind == {{ K_HINJ }} || kind == {{ K_HCOMB }} || kind >= {{ K_HENGH }}) {  // (a combine's work and the
-        // Engram's: pages of the helper, ``hc_page`` and the next; QSA's pooled keys the one after, ``pgr_idx``; its
-        // scratch, idle in a phase without tiles, takes the pager's data reads)
+        // Engram's: pages of the helper, ``hc_page`` and the next; QSA's the three after, ``pgr_idx``; its scratch,
+        // idle in a phase without tiles, takes the pager's data reads)
 {% if qsa %}
-        {{ mp }}_pg_need<1>(kind > {{ K_HENGH }} ? {{ hc_page + 1 }} + (kind == {{ K_HEPS }} && cmd[2] >= 16) : {{ hc_page }},
-                            scr->g);
+        cmd[{{ C_HXP }}] = al::word(xp);  // (QSA's pages: its x panels and scratch, idle in a phase without tiles)
+        cmd[{{ C_HSCR }}] = al::word(scr);
+        {{ mp }}_pg_need<1>(kind > {{ K_HENGH }} ? {{ hc_page + 1 }} + (kind == {{ K_HEPS }} ? (cmd[2] + {{ QSA.E_RANGE - 16 }}) >> {{ QSA.E_SHIFT }} : 0)
+                            : {{ hc_page }}, scr->g);
 {% else %}
         {{ mp }}_pg_need<1>(kind > {{ K_HENGH }} ? {{ hc_page + 1 }} : {{ hc_page }}, scr->g);
 {% endif %}
@@ -4726,9 +4944,25 @@ void {{ p }}_pgr_eng(const int32_t *__restrict cmd)
 }
 {% if qsa %}
 
-void {{ p }}_pgr_idx(const int32_t *__restrict cmd)  // (QSA's pooled keys, K_HEPS from object 16 on)
+// (QSA's: K_HEPS from object 16 on, by its ranges of {{ QSA.E_RANGE }}: the pooled key, the scores, the selection; the
+// helper's x panels and scratch in the command, ``htask``)
+void {{ p }}_pgr_idx(const int32_t *__restrict cmd)
 {
+    aie::set_rounding(aie::rounding_mode::conv_even);
     {{ p }}_hidx(al::addr<float>(cmd[0]), al::addr<{{ p }}_mw>(cmd[1]), cmd[2] - 16);
+}
+
+void {{ p }}_pgr_score(const int32_t *__restrict cmd)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    {{ p }}_hscore(al::addr<const float>(cmd[0]), al::addr<{{ p }}_mw>(cmd[1]), cmd[2] - {{ QSA.E_SCORE - 8 }},
+                   al::addr<uint8_t>(cmd[{{ C_HXP }}]), al::addr<uint8_t>(cmd[{{ C_HSCR }}]));
+}
+
+void {{ p }}_pgr_sel(const int32_t *__restrict cmd)
+{
+    {{ p }}_hsel(al::addr<const int32_t>(cmd[0]), al::addr<{{ p }}_mw>(cmd[1]), cmd[2] - {{ QSA.E_SEL - 8 }},
+                 al::addr<int16_t>(cmd[{{ C_HXP }}]), al::addr<int16_t>(cmd[{{ C_HSCR }}]));
 }
 {% endif %}
 {% endif %}

@@ -390,8 +390,10 @@ K_HINJ, K_HXG, K_HTMIX, K_HCOMB = CMD.common.values("K_HINJ K_HXG K_HTMIX K_HCOM
 # (``hc``, the Engram) K_HENGH, a stream's history (words 0 .. 3 the payload, the A object, the workspace, the stream:
 # ``hengh``; on the combine's page); K_HENGW, its partial sums (word 0 the payload, 1 the workspace: the gates,
 # ``hengw``); K_HENGV, its value (``hengv``); K_HEPS, an object of the sums phase (word 0 its payload, 1 the workspace, 2
-# which: ``heps``; these three on the Engram's page) or, which 16 on, of QSA's pooled key (``hidx``, a page of its own)
+# which: ``heps``; these three on the Engram's page) or, which 16 on, of QSA's phases (``decode.qsa``: the pooled key,
+# the scores, the selection, a page each; C_HXP, C_HSCR the helper's x panels and scratch, which ``htask`` writes)
 K_HENGH, K_HENGW, K_HENGV, K_HEPS = CMD.common.values("K_HENGH K_HENGW K_HENGV K_HEPS", of="kind", start=24)
+C_HXP, C_HSCR = CMD.common.alias("C_HXP", C_SP), CMD.common.alias("C_HSCR", C_NST)
 
 # ----------------------------------------------------------------------
 # Streams, packets and pages

@@ -75,7 +75,7 @@ chunk is compute bound.
 | | ✅ Occamy 1.0 (Qwen3.6 35B-A3B fine-tune, abliterated) | IsValorum APEX-I-MiniPlus V2.1 (IQ3_XXS / Q3_K experts), with its MTP drafter (Q4_K_M); its mmproj Q8_0 (images) | |
 | | 🤔 Bonsai 27B (1-bit) | | lmstudio-community Q1_0; vision |
 | | 🤔 Ternary Bonsai 2 27B | | prism-ml PTQ1_0, PQ2_0; vision |
-| qwen4exp | ✅ Qwen4 35B-A3B (one sequence, up to 2051 positions, prompts as decode steps: [qwen35](qwen35.md#qwen4-35b-a3b-hyper-connections-n-gram-embeddings)) | unsloth UD-IQ4_XS (two files: the second the n-gram table) | a prefill, longer contexts (QSA), steps of up to 4 tokens, its MTP drafter, images |
+| qwen4exp | ✅ Qwen4 35B-A3B (one sequence, up to 65536 positions, prompts as decode steps: [qwen35](qwen35.md#qwen4-35b-a3b-hyper-connections-n-gram-embeddings)) | unsloth UD-IQ4_XS (two files: the second the n-gram table) | a prefill, steps of up to 4 tokens, its MTP drafter, images |
 | dspark | 🤔 Ternary Bonsai 27B's drafter | | prism-ml Q4_1; vision |
 | dflash | ✅ Qwen3.8 27B's DFlash2 drafter | z-lab Q4_K_M | |
 | | ✅ Flint's DFlash2 drafter | incoai Q4_K_M | |

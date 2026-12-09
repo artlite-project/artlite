@@ -55,6 +55,7 @@ from collections.abc import Callable, Iterator
 
 import numpy as np
 
+from artlite.decode import qsa
 from artlite.decode.dflash.overlay import DFlashOverlay, DSpineOverlay
 from artlite.engram import Engram
 from artlite.gguf_model import GGUFFile
@@ -144,7 +145,6 @@ class NpuQwen(OverlayModel):
     rope_next = 0  # (the M-RoPE position of the next text token)
     engram: Engram | None = None  # (a model's n-gram embeddings, ``artlite.engram``)
     _etail: tuple[int, ...] = ()  # (the Engram's window: the sequence's last ngram - 1 tokens)
-    _dense = 0  # (QSA without its block selection: the positions where every query attends every key; 0: no limit)
     _prompting = False
     _x: np.ndarray | None = None  # (the last step's rows)
     mtp: MtpDrafting | None = None  # (the MTP drafter's bookkeeping of the lane's sequence: ``drafting``)
@@ -161,13 +161,12 @@ class NpuQwen(OverlayModel):
             raise ValueError("several sequences: without a DFlash2 drafter (its records follow one sequence)")
         self.gguf = gguf
         cfg = QwenConfig.from_gguf(gguf)
-        if cfg.hc:  # (hyper-connections: no drafter, prompts as decode steps; QSA's attention without its block
-            # selection: the positions where every query attends every key)
+        if cfg.hc:  # (hyper-connections: no drafter, prompts as decode steps)
             if drafter or dflash or sequences > 1:
                 raise ValueError(f"{gguf.path}: a model of hyper-connections runs one sequence without a drafter")
             drafter, prefill = None, False
-            self._dense = cfg.indexer_top + cfg.qsa_block - 1
-            capacity = min(capacity, self._dense)
+            if cfg.indexer_heads:  # (QSA: its selection among the blocks' keys it holds)
+                capacity = min(capacity, qsa.RING * qsa.max_blocks())
         own = drafter == "" and not dflash  # (the file's own MTP block may draft: the image lays it out)
         taps = dflash_taps(dflash)
         image = QwenImage(gguf, cfg, mtp=own, dflash=taps) if weights is None else None
@@ -234,7 +233,7 @@ class NpuQwen(OverlayModel):
 
     @property
     def capacity(self) -> int:
-        return min(self.overlay.max_positions, self._dense) if self._dense else self.overlay.max_positions
+        return self.overlay.max_positions
 
     @property
     def _follows(self) -> bool:

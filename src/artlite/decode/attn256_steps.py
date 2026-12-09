@@ -194,6 +194,7 @@ def att_words(ash: attn.AttnShape, subs: tuple[tuple[int, int, int], ...], p: in
     gr = np.zeros((U, len(FILLS), nph, 2), np.int64)  # (a fill's groups, per place in a chain)
     su = np.zeros((U, 2), np.int64)  # (a sub-step's first position, slots)
     for u, (a, n, split) in enumerate(subs):
+        qsa, split = split & attn.SPLIT_QSA, split & ~attn.SPLIT_QSA  # (QSA: the selection's object after F_ATT)
         q, g = p + a, (p + a) // attn.POS_PER_GROUP
         # (groups through the last slot's; split: chain core k's attention groups b[k] .. b[k + 1] - 1)
         G = (q + n - 1) // attn.POS_PER_GROUP + 1
@@ -212,7 +213,8 @@ def att_words(ash: attn.AttnShape, subs: tuple[tuple[int, int, int], ...], p: in
             ana, na = na, 0 if ash.one and k else na  # (one pass: the chain's cores on the first column's stream)
             nq = 3 if split & 3 == attn.SPLIT_ROUND else nph + 1 if split else 2  # (per slot the X objects after F_ATT)
             sw = ash.round_word(split, c)
-            v = {"pos": q, "ns": n, "sa": 0, "skip": nq * n, "split": sw, "nrel": ash.n_rel(c, sw, n), "ntail": nt,
+            v = {"pos": q, "ns": n, "sa": 0, "skip": nq * n + (qsa > 0), "split": sw | qsa, "nrel": ash.n_rel(c, sw, n),
+                 "ntail": nt,
                  "naskip": na, "g0": g0, "gatt": ga, "gj": gj, "ana": ana}
             w[u, c] = [v[k] for k in F_WORDS]  # (by name: a word of F_WORDS without a value is a KeyError)
         for k in range(nph):
@@ -221,12 +223,14 @@ def att_words(ash: attn.AttnShape, subs: tuple[tuple[int, int, int], ...], p: in
 
 
 class AttentionSteps:
-    """The attention layers' transfers and patches of the decode overlay ``ov``. ``raw_out`` (seq, L, S, column): the
-    drain of attn_in's rows after K and V (QSA's raw index keys: ``decode.qsa.QsaTransfers.raw_drain``)."""
+    """The attention layers' transfers and patches of the decode overlay ``ov``. ``qsa``: QSA's transfers
+    (``decode.qsa.QsaTransfers``): the drains of attn_in's rows after K and V (its raw index keys), and in a step whose
+    sub-steps select (``attn256.SPLIT_QSA``) the index queries after attn_in, the scores and the selection before the
+    first sub-step's inputs, a QSA object after each F_ATT object."""
 
     def __init__(self, ov: AttnOverlay):
         self.ov = ov
-        self.raw_out: Callable[[Sequence, int, int, int], None] | None = None
+        self.qsa: Any = None
         # (a windowed spec: ``WindowOverlay``'s kinds and rings; an overlay without attention layers has no shape)
         self.window = ov.ash.spec.window if ov.ash is not None else 0
 
@@ -256,7 +260,10 @@ class AttentionSteps:
         attn_q, attn_k, attn_v), ``out``: the phase whose x takes o (``x_slot``)."""
         if phase is not None:
             self._input_phase(seq, L, S, phase)
-        self._sub_steps(seq, st, L, S, run, out)
+        sel = self.qsa is not None and any(split & attn.SPLIT_QSA for _, _, split in st.subs)
+        if sel:  # (QSA's index queries: their tiles after attn_in's)
+            self.qsa.iq_phase(seq, L, S)
+        self._sub_steps(seq, st, L, S, run, out, sel)
 
     def _input_phase(self, seq: Sequence, L: int, S: int, phase: str) -> None:
         """The attention's input phase: its weights and input, its outputs into the q objects and the raw K / V
@@ -279,10 +286,10 @@ class AttentionSteps:
             if gh:  # (the q object's QC gates after its heads' q)
                 seq.drain("C", c, dev.address("ACT", q0 + 2 * ash.qc * attn.HD), S * 2 * C_LEN,
                           (C_LEN // 2, S, XB // 4, C_LEN // 2))
-        if qkv and self.raw_out is not None:  # (a round of their own: a column's drains past the queue's 4 wait for its
-            # first ones, and the other columns' cores stall on C until theirs are pushed)
+        if qkv and self.qsa is not None:  # (QSA's raw keys, a round of their own: a column's drains past the queue's 4
+            # wait for its first ones, and the other columns' cores stall on C until theirs are pushed)
             for c in range(COLS):
-                self.raw_out(seq, L, S, c)
+                self.qsa.raw_drain(seq, L, S, c)
 
     def q_drain(self, seq: Sequence, L: int, S: int, c: int) -> None:
         """Column c's q rows (with their gates) of S slots -> its q objects."""
@@ -300,8 +307,8 @@ class AttentionSteps:
                   (C_LEN // 2, S, XB // 4, C_LEN // 2))
 
     def _sub_steps(self, seq: Sequence, st: AttnStep, L: int, S: int, run: list[tuple[int, str]] | None,
-                   out: str) -> None:
-        """The attention's sub-steps (``build``)."""
+                   out: str, sel: bool = False) -> None:
+        """The attention's sub-steps (``build``; ``sel``: QSA's scores and selection before the first one's inputs)."""
         ov = self.ov
         ash, nph = ov.ash, ov.ash.nph
         nf = 2 if self.ring_groups(L) else 1  # (the cache's fills of a one-pass column: ``_cache``)
@@ -318,6 +325,8 @@ class AttentionSteps:
                     ov._weight_run(seq, run, blocks=slice(1))
                 if u == 0 and not rnd:
                     seq.sync()  # (attn_in's q, K, V in DDR)
+                if u == 0 and sel:  # (the cache's fills queued: they stream while the helpers score and select)
+                    self.qsa.select_phases(seq, L, S)
                 self._inputs(seq, st, L, u)
                 if rnd:  # (the second round, on the same streams after the first's objects: its inputs, then the tasks
                     # that wait for the first round's to finish (a channel queues 4): the second's tails, the drains)
@@ -340,6 +349,7 @@ class AttentionSteps:
         ov = self.ov
         dev, ash, T, nph = ov.dev, ov.ash, ov.T, ov.ash.nph
         _, n, split = st.subs[u]
+        split &= ~attn.SPLIT_QSA
         rnd, kh = split & 3 == attn.SPLIT_ROUND, (split & attn.SPLIT_KV) >> 2
         for c in range(0, COLS, nph if ash.one else 1):
             if rnd and c >= nph:  # (its objects: the column 4 away's)
@@ -358,13 +368,16 @@ class AttentionSteps:
                 st.fills.append(Fill(seq.fill("A", c, head, attn.OBJS * T), L, c, u, "new"))
 
     def _inputs(self, seq: Sequence, st: AttnStep, L: int, u: int) -> None:
-        """The F_ATT object, the q objects, the slots' raw K, V objects."""
+        """The F_ATT object (QSA: then the QSA object), the q objects, the slots' raw K, V objects."""
         ov = self.ov
         dev, nph = ov.dev, ov.ash.nph
         a, n, split = st.subs[u]
+        qsa, split = split & attn.SPLIT_QSA, split & ~attn.SPLIT_QSA
         rnd, kh = split & 3 == attn.SPLIT_ROUND, (split & attn.SPLIT_KV) >> 2
         for c in range(COLS):
             st.fatt.append((seq.fill("X", c, dev.address("ACT", ov.fatt_object(L, c, u, st.b)), XB), L, c, u))
+            if qsa:
+                self.qsa.attn_object(seq, L, c, a)
             if split:  # (the q objects of the chain's columns in order; a round: of its half of the KV head's)
                 q0, nc = (kh * nph + 2 * (c // nph), 2) if rnd else (c - c % nph, nph)
                 seq.fill("X", c, dev.address("ACT", ov.q_object(L, q0, a)), nc * n * XB,
@@ -386,6 +399,7 @@ class AttentionSteps:
         ov = self.ov
         dev, ash, nph, qc = ov.dev, ov.ash, ov.ash.nph, ov.ash.qc
         a, n, split = st.subs[u]
+        split &= ~attn.SPLIT_QSA
         rnd, kh = split & 3 == attn.SPLIT_ROUND, (split & attn.SPLIT_KV) >> 2
         for c in range(COLS):
             role = attn.ROLE_O if ash.round_word(split, c) & attn.SPLIT_NOREC else ash.role(c)

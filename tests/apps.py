@@ -103,11 +103,11 @@ def _qwen(path: str, mtp: bool = False) -> AppBuild:
 
 
 def _qwen4(path: str) -> AppBuild:
-    """Qwen4 (hyper-connections, the Engram) as ``NpuQwen`` builds it: its decode overlay alone (prompts as decode
-    steps)."""
+    """Qwen4 (hyper-connections, the Engram, QSA) as ``NpuQwen`` builds it: its decode overlay alone (prompts as decode
+    steps) at its default capacity."""
     from models.qwen35.overlay import QwenOverlay
 
-    ov = QwenOverlay(open_weights(path), max_positions=2051)
+    ov = QwenOverlay(open_weights(path), max_positions=4096)
     return _built([ov.op], None, ov)
 
 

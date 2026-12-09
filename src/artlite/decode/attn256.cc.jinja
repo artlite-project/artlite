@@ -3,7 +3,8 @@
 // The attention core's workspace (AttnShape.workspace(), the state words first). A region whose address a state word
 // holds (AttnShape.ext: in the workspace or in the main core's memory): al::addr<T>(ws->st[w])
 {{ region_struct(p ~ "_ws", a, st="int32_t", y="float", ml="float", sc="float", pp={"p": "al::panel", "bytes": "uint8_t"},
-                 kb={"p": "al::panel", "raw": "bfloat16"}, nrm="float", qa0="al::panel", qa1="al::panel", qa2="al::panel") }}
+                 kb={"p": "al::panel", "raw": "bfloat16"}, nrm="float", qa0="al::panel", qa1="al::panel", qa2="al::panel",
+                 qsa="uint8_t") }}
 
 // An A object: a cache object (a K object's two pairs of K records, or a V object's of V records: [pair][d-block][record
 // 2] panels), or a tail object (``tobj``: a record's rows, [d-block 32][position 8][8] bf16); raw: a pair's bytes, which
@@ -286,7 +287,12 @@ __attribute__((minsize)) void {{ p }}_abegin(const {{ p }}_xo *__restrict x, {{ 
 {% endif %}
     st[{{ A_S }}] = S;
     st[{{ A_QR }}] = split ? qn * {{ QC }} : {{ QC }};  // (query rows per slot: the column's heads, or the cores')
+{% if QSA %}
+    st[{{ A_QSA }}] = (sw >> 4) & 1;  // (SPLIT_QSA: its QSA object first)
+    st[{{ A_NQ }}] = (split ? qn * S : S) + st[{{ A_QSA }}];
+{% else %}
     st[{{ A_NQ }}] = split ? qn * S : S;
+{% endif %}
     st[{{ A_NQP }}] = 1;
     st[{{ A_NKV }}] = S;
     st[{{ A_NOBJ }}] = m[{{ M_NASKIP }}] - {{ HOLD }};
@@ -331,11 +337,23 @@ __attribute__((minsize)) void {{ p }}_aq(const {{ p }}_xo *__restrict x, {{ p }}
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     int32_t *__restrict st = ws->st;
-    const int i = st[{{ A_QS }}], S = st[{{ A_S }}], QR = st[{{ A_QR }}];
-    st[{{ A_QS }}] = i + 1;
-    if (!i)  // (the q rows' staging, rows past the sub-step's 0: in y, which holds the core's last partial until its east
+    const int i0 = st[{{ A_QS }}], S = st[{{ A_S }}], QR = st[{{ A_QR }}];
+    st[{{ A_QS }}] = i0 + 1;
+    if (!i0)  // (the q rows' staging, rows past the sub-step's 0: in y, which holds the core's last partial until its east
         // neighbour has merged it, as the step's token says; abegin comes before the token)
         al::zero<{{ 32 * (ND + 1) * SETS }}, 32>(ws->y);
+{% if QSA %}
+    if (st[{{ A_QSA }}] && !i0) {  // (QSA's object: per slot its selection's bytes from the core's first group on)
+        const uint8_t *__restrict src = reinterpret_cast<const uint8_t *>(x);
+        AIE_LOOP_NO_UNROLL
+        for (int s = 0; s < 4; s++)
+            al::copy<{{ QRUN }}, 32>(ws->qsa + {{ QRUN }} * s, src + {{ QSA_ROW }} * s);
+        return;
+    }
+    const int i = i0 - st[{{ A_QSA }}];
+{% else %}
+    const int i = i0;
+{% endif %}
     const int kc = QR == {{ QC }} ? 0 : {{ p }}_divs(i, S), s = i - S * kc, h0 = {{ QC }} * kc;
     const bfloat16 *__restrict pay = x->h;
     const float *__restrict nrm = al::addr<float>(ws->st[{{ A_NRM }}]);
@@ -415,6 +433,13 @@ __attribute__((minsize)) void {{ p }}_aobj({{ p }}_obj *__restrict a, {{ p }}_ws
     const int na = st[{{ A_GATT }}] - st[{{ A_G0 }}];
     const int att = k2 < na, g = att ? st[{{ A_G0 }}] + k2 : st[{{ A_GJ }}] + k2 - na;
     float *__restrict sc = ws->sc;  // [set][record 4][8 q + j]
+{% if QSA %}
+    // (QSA: the group's byte of each slot's selection, a block a bit: block 2 r of a record r its lanes 0 .. 3, 2 r + 1
+    // its lanes 4 .. 7; a set's rows 0, 1 those of slot 4 set >> lg, rows 2, 3 of slot (4 set + 2) >> lg: QR = 2^lg rows a
+    // slot)
+    const int qsa = st[{{ A_QSA }}], lg = QR == {{ QC }} ? {{ QLG[0] }} : QR == {{ 2 * QC }} ? {{ QLG[1] }} : {{ QLG[2] }};
+    const uint8_t *__restrict qb = ws->qsa + g - (st[{{ A_G0 }}] & ~3);
+{% endif %}
     if (!ph) {
         if (4 * g + 3 >= rp && 4 * g <= rl && (att || st[{{ A_ROLE }}] == {{ ROLE_K }}))
             {{ p }}_put_ks(a, ws, 4 * g);
@@ -436,11 +461,29 @@ __attribute__((minsize)) void {{ p }}_aobj({{ p }}_obj *__restrict a, {{ p }}_ws
             AIE_LOOP_NO_UNROLL
             for (int j = 0; j < 2; j++) {
                 float *__restrict so = sc + 32 * (2 * k + j);
+{% if QSA %}
+                const int late = r + j >= rp;
+                AIE_LOOP_NO_UNROLL
+                for (int set = 0; set < (late || qsa ? 2 * no : 0); set++) {  // (masked: -16384, P 0)
+                    uint32_t mk = late ? {{ p }}_mask(set, r + j, p, S, QR) : 0u;
+                    if (qsa) {  // (the blocks the rows' slots did not select)
+                        const int sh = 4 * k + 2 * j;
+                        const uint32_t s0 = ~((uint32_t)qb[{{ QRUN }} * ((4 * set) >> lg)] >> sh);
+                        const uint32_t s1 = ~((uint32_t)qb[{{ QRUN }} * ((4 * set + 2) >> lg)] >> sh);
+                        mk |= (s0 & 1 ? 0x0F0Fu : 0u) | (s0 & 2 ? 0xF0F0u : 0u) | (s1 & 1 ? 0x0F0F0000u : 0u) |
+                              (s1 & 2 ? 0xF0F00000u : 0u);
+                    }
+                    aie::store_v(so + 128 * set, r + j > rl ? aie::broadcast<float, 32>(-16384.0f) :
+                                 aie::select(aie::load_v<32>(so + 128 * set), aie::broadcast<float, 32>(-16384.0f),
+                                             aie::mask<32>::from_uint32(mk)));
+                }
+{% else %}
                 AIE_LOOP_NO_UNROLL
                 for (int set = 0; set < (r + j >= rp ? 2 * no : 0); set++)  // (masked: -16384, P 0)
                     aie::store_v(so + 128 * set, r + j > rl ? aie::broadcast<float, 32>(-16384.0f) :
                                  aie::select(aie::load_v<32>(so + 128 * set), aie::broadcast<float, 32>(-16384.0f),
                                              aie::mask<32>::from_uint32({{ p }}_mask(set, r + j, p, S, QR))));
+{% endif %}
             }
         }
         st[{{ A_SOFT }}] = g + 1;

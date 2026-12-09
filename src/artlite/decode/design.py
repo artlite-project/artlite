@@ -295,6 +295,7 @@ from .protocol import (
     XPAY,
     max_k_of,
 )
+from .qsa import kernel_consts as qsa_kernel_consts
 
 _SRC = templating.load("artlite/decode/design.cc.jinja")  # (the main and helper cores' kernels)
 
@@ -376,6 +377,7 @@ class DecodeOverlayOperator(ArtcOperator):
     HS8_ROW = 2  # (8 slots: the core whose memory holds the helper's scratch, its south neighbour: a model core there
     # leaves it room)
     SHM = {1: -0x10000, -1: -0x30000}[MAIN_ROW - HELPER_ROW]  # the main core's memory as the helper sees it
+    HSHM = {1: -0x30000, -1: -0x10000}[MAIN_ROW - HELPER_ROW]  # the helper's memory as the main core sees it
     ENDPOINTS: ClassVar[dict[str, tuple[int, int]]] = {"A": (txn.MM2S, 0), "X": (txn.MM2S, 1), "C": (txn.S2MM, 0),
                                                        "D": (txn.S2MM, 1)}
     BD_BASE: ClassVar[dict[str, int]] = {"A": 0, "X": 4, "C": 8, "D": 12}
@@ -742,6 +744,7 @@ class DecodeOverlayOperator(ArtcOperator):
                                  rot=self.rot, norm_objs=self.norm_objs, ROT_OBJ=ROT_OBJ, ROT_W=ROT_OBJ - 2 * ROT_GROUP,
                                  rg=self.rg, hdr=self.post and not self.rot, RWP_AT=RWP_AT, RWS_AT=RWS_AT, RPL_AT=RPL_AT,
                                  states=self.states, ink=self.ink, hc=self.hc, qsa=self.qsa, units=self.units,
+                                 QSA=Attr(qsa_kernel_consts(self.qsa) if self.qsa else {}), HSHM=self.HSHM,
                                  CPARTS=self.cparts,
                                  situ=self.situ,
                                  ink_page=self.ink_page, hc_page=self.hc_page, pg_state=0x70000 + PG_STATE, INK_STATES=INK_STATES,
@@ -787,15 +790,15 @@ class DecodeOverlayOperator(ArtcOperator):
     @property
     def hc_page(self) -> int:
         """(hc) The helper's page of a combine's work (``hcomb``, ``hinj``, ``hengh``: phases without tiles; its id after
-        the formats' and the routing's pages; the Engram's sums and gates the next; QSA's pooled keys the one after,
-        ``pgr_idx``), 0: resident (no paged formats)."""
+        the formats' and the routing's pages; the Engram's sums and gates the next; QSA's pooled keys, scores and
+        selection the three after, ``pgr_idx``, ``pgr_score``, ``pgr_sel``), 0: resident (no paged formats)."""
         return len(self.pages) + 1 + int(self.route_page) if self.hc and self.paged else 0
 
     @property
     def helper_pages(self) -> int:
         """(paged formats) The helper's pages past the formats': the routing's (``route_page``), the residual stream's two
-        (``ink_page``), a combine's, the Engram's and QSA's (``hc_page``)."""
-        return int(self.route_page) + 2 * int(self.ink_page > 0) + (2 + int(self.qsa > 0)) * int(self.hc_page > 0)
+        (``ink_page``), a combine's, the Engram's and QSA's three (``hc_page``)."""
+        return int(self.route_page) + 2 * int(self.ink_page > 0) + (2 + 3 * int(self.qsa > 0)) * int(self.hc_page > 0)
 
     @property
     def pg_split(self) -> bool:
@@ -818,27 +821,33 @@ class DecodeOverlayOperator(ArtcOperator):
         """(first BD, store address, bytes) of the page store: PG_BD, PG_STORE, PG_STORE_BYTES for up to 4 paged
         formats; of more, a BD per format and core half up to the channel's last (``pg_channels``' parity: 47 or 23), and
         per format and core half its page's stream (control packets: 1.5 B per byte of code and data, the code at most
-        ``PG_ROOM``) plus 6 KB per paged format with a gather table (its two 2 KB copies), the store ending at the
-        memtile's end (``pg_split``: the first BD of the main cores' pages; the helpers' end at BD 47, their bytes the
-        second half)."""
+        ``PG_ROOM``) plus 6 KB per paged format with a gather table (its two 2 KB copies), and a page more for QSA's
+        three pages of the helpers (``pg_halves``), the store ending at the memtile's end (``pg_split``: the first BD of
+        the main cores' pages; the helpers' end at BD 47, their bytes the second half)."""
         n = len(self.pages)
         if n <= 4 and not self.tables and not self.pg_split:
             return PG_BD, PG_STORE, PG_STORE_BYTES
         if not self.pg_split and n > PG_ONE_CHANNEL:
             raise ValueError(f"{n} paged formats: a design of 4 slots holds the pages of {PG_ONE_CHANNEL} (its memtile "
                              f"channel's BDs; a design of 8 slots, a channel per core half: {PG_SPLIT})")
-        page = -(-(3 * PG_ROOM // 2 + 64) // 64) * 64  # (a page's stream, its state and wake words included)
+        page = self.pg_store_page
         size = max(0xC000, 2 * page * len(self.paged)) + 0x3000 * len([f for f in self.tables if f in self.paged])
+        size += page * int(self.qsa > 0)
         ch = self.pg_channels[0]
         return 24 * (ch % 2) + 24 - (1 if self.pg_split else 2) * n, 0x80000 - size, size
+
+    @property
+    def pg_store_page(self) -> int:
+        """Bytes of a page's stream at most (``pg_store``), its state and wake words included."""
+        return -(-(3 * PG_ROOM // 2 + 64) // 64) * 64
 
     def pg_halves(self) -> tuple[tuple[int, int, int, int], ...]:
         """Per page store (``pg_split``: per core half) (channel, first BD, store address, bytes)."""
         bd0, base, size = self.pg_store
         if not self.pg_split:
             return ((self.pg_channels[0], bd0, base, size),)
-        n = len(self.pages)
-        return ((4, bd0, base, size // 2), (5, 48 - n - self.helper_pages, base + size // 2, size - size // 2))
+        n, main = len(self.pages), (size - self.pg_store_page * int(self.qsa > 0)) // 2  # (QSA's page: the helpers')
+        return ((4, bd0, base, main), (5, 48 - n - self.helper_pages, base + main, size - main))
 
     def _page_spec(self) -> paging.PageSpec:
         """The pager of the paged formats (main core: half 0, helper: half 1)."""
@@ -864,9 +873,10 @@ class DecodeOverlayOperator(ArtcOperator):
                 pages["HCC"] = (f"{self.pfx}_pgr_hcc",)
                 pages["ENG"] = (f"{self.pfx}_pgr_eng",)
                 calls[f"{self.pfx}_htask"] = (f"{self.pfx}_pgr_hcc", f"{self.pfx}_pgr_eng")
-                if self.qsa:  # (QSA's pooled keys: the one after them)
-                    pages["IDX"] = (f"{self.pfx}_pgr_idx",)
-                    calls[f"{self.pfx}_htask"] += (f"{self.pfx}_pgr_idx",)
+                if self.qsa:  # (QSA's pooled keys, scores and selection: the ones after them)
+                    for name in ("IDX", "SCORE", "SEL"):
+                        pages[name] = (f"{self.pfx}_pgr_{name.lower()}",)
+                        calls[f"{self.pfx}_htask"] += pages[name]
             if h == 1 and self.ink_page:  # (the residual stream's work: the helper's page after those, ``ink_page``)
                 pages["INK"] = (f"{self.pfx}_pgr_ink",)
                 pages["MIX"] = (f"{self.pfx}_pgr_mix",)

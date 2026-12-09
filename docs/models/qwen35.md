@@ -230,25 +230,31 @@ On the NPU the residual's streams live in DDR as fp32 state. Each mixer runs thr
 the 8 columns, an up projection with the mix into the block's input, and after the block the combine that writes its
 output back into the streams (`decode/hc.py`). The n-gram table is never loaded: each token's 16 rows are read from
 the mapped file and decoded on the host (`artlite/engram.py`). The projections and the convolution run in the decode
-step. So does QSA's indexer key: each attention layer pools its blocks' keys into records in DDR (`decode/qsa.py`),
-the input of the selection past 2051 positions (not built yet: the limits below).
+step. So does QSA: each attention layer pools its blocks' keys into records in DDR, and past 2051 positions the
+helper cores score every block against the step's index queries and keep each query's top 512; the attention reads
+the whole cache and masks the blocks a query did not select (`decode/qsa.py`).
 
 What runs now, and its limits:
 
 - one sequence, without a drafter;
-- prompts as decode steps of four tokens each, about 41 tokens/s (no prefill yet);
-- at most 2051 positions, the range where QSA attends to every position;
+- prompts as decode steps of four tokens each, about 56 tokens/s at 1K, 49 at 32K (no prefill yet);
+- at most 65536 positions (the blocks' keys QSA's selection holds);
 - no images.
 
-A token takes 54 ms (18.5 tokens/s at 1K). RAM: 21.1 GB, 22.2 GB at most.
+A token takes 47 ms at 1K (21.2 tokens/s) and 54.6 ms at 32K (18.3 tokens/s: the attention reads the whole
+cache). RAM: 21.1 GB, 22.2 GB at most.
 
-Accuracy is measured against llama.cpp's serial run (CPU, one token per graph), on the same text:
+Accuracy is measured against llama.cpp's serial run (one token per graph), on the same text:
 
 - after 1024 tokens of the essays, the decode's KL is 0.041, where llama.cpp's own batched run differs from the
   serial one by 0.033 (and the NPU's prompt in steps of one token from its prompt in steps of four by 0.022);
 - teacher-forced through llama.cpp's replies to 5 chat prompts, the KL is 0.031 (llama.cpp's batched-prompt path:
   0.022), and the NPU's next token is llama.cpp's at 97.5% of the positions whose two best candidates are not a near tie
-  (that path: 98.3%).
+  (that path: 98.3%);
+- teacher-forced through llama.cpp's reply to a 2597-token prompt (QSA selects from position 2051 on), the KL from
+  llama.cpp's serial run on its Vulkan backend (the iGPU) is 0.038, where llama.cpp's two CPU paths differ by 0.041;
+  from its CPU serial run it is 0.069, where the Vulkan run is 0.073 from it (the CPU rounds the activations to 8
+  bits, the Vulkan backend and the NPU do not).
 
 The model is chaotic: llama.cpp's own two paths give different greedy texts within the first 11 tokens of every reply,
 so the NPU's greedy text matches llama.cpp's only up to the first near tie.

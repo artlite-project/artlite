@@ -115,7 +115,7 @@ FLAGS = {"eh": F_RESID | F_EMITR,  # (a drafter's first phase: ``draft``)
 # (hyper-connections, ``decode.hc``: the blocks' inputs are their mixers' outputs, their outputs stay in res for the
 # combine)
 FLAGS_HC = {"gdn_in": F_MSG, "attn_in": 0, "gdn_out": F_RESID, "attn_out": F_RESID, "lm": 0, "moe_in": 0,
-            "sdown": F_RESID | F_WS, "ekv": 0}
+            "sdown": F_RESID | F_WS, "ekv": 0, "attn_iq": 0}
 MOE_MAX_K = 2048  # (an MoE model's K groups at most: ``image.payload``)
 KV_PAD = 4096 - 256  # positions past the caches (the last layer's): the prefill's sub-chunk slices
 
@@ -226,6 +226,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         self.ash = attn.AttnShape(cfg, max_positions, a_bytes=img.tile_bytes, slots=min(slots, 8),
                                   passes=max(sequences, 2 if slots == 16 else 1),
                                   **({"ext": EXT16} if slots == 16 else {}),
+                                  **({"qsa": True} if cfg.hc and cfg.indexer_heads else {}),  # (``decode.qsa``)
                                   core_gates=self.paro) if any(att) else None
         self.max_positions = self.ash.max_positions if self.ash else max_positions
         self.AHEAD = self.STEPS_AHEAD and slots == 4 and self.ash is not None
@@ -280,9 +281,8 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         # sequences: every chain does (``_step_parts``)
         self.ends = True
         self.gdn_steps, self.attn_steps, self.moe_steps = GdnTransfers(self), AttentionSteps(self), MoeTransfers(self)
-        self.qsa = QsaTransfers(self) if cfg.hc and cfg.indexer_heads else None  # (QSA's pooled index keys, ``decode.qsa``)
-        if self.qsa:
-            self.attn_steps.raw_out = self.qsa.raw_drain
+        self.qsa = QsaTransfers(self) if cfg.hc and cfg.indexer_heads else None  # (QSA, ``decode.qsa``)
+        self.attn_steps.qsa = self.qsa
         self.conv = ConvHandoff(self)  # (the conv states between the decode and the prefill)
         if img.screen:
             self.screen = Screen(gguf, img.lm, None if cfg.hc else self._f32("output_norm.weight"), cfg.rms_norm_eps,
@@ -380,6 +380,8 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             self._add_inputs((L, name), extra=sink, staged=staged)
         for L in self.taps:  # (a DFlash2 drafter's taps: plain copies, no phase reads them)
             self._add_rot_inputs((L, "tap"))
+        for L in self.qsa.layers if self.qsa else ():  # (QSA's index queries: their metadata objects, attn_in's x)
+            self._add_inputs((L, "attn_iq"))
         self.norm_off: dict[tuple[int, str], int] = {}
         self.n_norm = -(-self.H // (NX_PER_NORM * OBJ_K))  # norm-weight A objects of a phase
         nw = 2 * NX_PER_NORM * OBJ_K * (self.n_norm - 1) + self.T  # (the last object's extent)
@@ -641,10 +643,10 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             else:  # the residual
                 self._values_to(seq, c, to, e0=h8 * c, n=h8, S=S, whole=self.SLOTS == 8)
 
-    def _runs(self, lm: bool) -> list[list[tuple[int, str]]]:
+    def _runs(self, lm: bool, iq: bool = False) -> list[list[tuple[int, str]]]:
         """A column-major step's weight runs: its phases up to the first attention's attn_in, then from each
         attention's attn_out up to the next one's attn_in (or the end); an MoE layer's run ends with its sdown (the
-        array pushes its experts' slabs next)."""
+        array pushes its experts' slabs next). ``iq``: QSA's attn_iq after each attn_in (a step that selects)."""
         out: list[list[tuple[int, str]]] = [[]]
         for phase in self._phases():
             if phase[0] < 0 and not lm:  # (the LM head's phases: an HC head's mixer too)
@@ -652,6 +654,8 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             if phase[1] == "attn_out":
                 out.append([])
             out[-1].append(phase)
+            if phase[1] == "attn_in" and iq:
+                out[-1].append((phase[0], "attn_iq"))
             if phase[1] == "sdown":
                 out.append([])
         return [r for r in out if r]
@@ -714,7 +718,8 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         seq = Sequence(self.op, inputs=("X",))
         st = Step(S, subs, b=b)
         self.moe_steps.route(seq)
-        runs = self._runs(lm)
+        sel = any(split & attn.SPLIT_QSA for *_, split in subs)  # (QSA's selection, ``decode.qsa``)
+        runs = self._runs(lm, iq=sel)
         rest: list[tuple[int, str]] = []
         if hc.eng is not None and S > 1:  # (the Engram's passes take its A objects once each: the run that holds them
             # ends after them, its rest follows the passes' copies, ``HcTransfers.engram``)
@@ -734,7 +739,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             hc.mixer(seq, L, "a", S, self._input(L))
             if cfg.attention[L]:
                 self.attn_steps.build(seq, st, L, S, next((r for r in runs if r[0] == (L, "attn_out")), None))
-                if self.qsa:  # (the layer's pooled index key, ``decode.qsa``)
+                if self.qsa and not sel:  # (the layer's pooled index key; a step that selects: before its scores)
                     self.qsa.pool(seq, L, S)
                 self._phase(seq, (L, "attn_out"), S, None)
             else:
@@ -787,6 +792,12 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         finally:
             self.ends = ends
 
+    def periods(self) -> tuple[int, ...]:
+        """(and one past QSA's dense positions, where every step selects, ``decode.qsa``: its sub-steps' flag)"""
+        if self.qsa is None or not self.qsa.selects(self.max_positions - 1, 1):
+            return (0,)
+        return 0, (self.qsa.dense // self.period + 1) * self.period
+
     def prepare(self, S: int, logits: bool = True, start: int | None = None) -> None:
         """(chunkwise: the steps that end their block and those that do not; a design of 16 slots: a step of more than
         8 its two parts', all 16 slots, ``_step_parts``)"""
@@ -832,7 +843,8 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             return ()
         if self.ash.one:
             return ((0, S, False),)
-        return tuple((a, n, split) for a, n in substeps(p, S, attn.POS_PER_GROUP, self.ash.sub)
+        q = attn.SPLIT_QSA if self.qsa and self.qsa.selects(p, S) else 0  # (QSA's selection, ``decode.qsa``)
+        return tuple((a, n, split | q) for a, n in substeps(p, S, attn.POS_PER_GROUP, self.ash.sub)
                      for split in self.ash.split_of((p + a) // attn.POS_PER_GROUP, n))
 
     def _join(self, parts: tuple[Part, ...]) -> tuple[tuple[int, int, int], ...]:
@@ -863,8 +875,10 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         if st.ring is not None:  # (the Engram's history rows of p, ``HcTransfers.patch``)
             st.tr.flush_lines(np.unique(self.hc.patch(st.tr.words, st.ring, p) & ~63))
         if st.qsa is not None:  # (QSA's ring slots of the positions, the pooled block's record, lane and rotation: its
-            # first position's, ``QsaTransfers``)
-            st.tr.flush_lines(np.unique(self.qsa.patch(st.tr.words, st.qsa, p, st.S) & ~63))
+            # first position's; a step that selects: its sizes, its CSW objects, ``QsaTransfers``)
+            st.tr.flush_lines(np.unique(self.qsa.patch(st.tr.words, st.qsa, p, st.S, st.b) & ~63))
+            if self.qsa.selects(p, st.S):
+                self.qsa.write_csw(st.b, p, st.S, np.concatenate(attn.rope_cs(self.cfg, rope), 1))
             b = self.qsa.pooled(p, st.S)
             q = RING * b
             self.qsa.rotation(b, np.concatenate(attn.rope_cs(self.cfg, rope[q - p:q - p + 1] if q >= p else

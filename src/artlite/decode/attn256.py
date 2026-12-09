@@ -191,8 +191,11 @@ PO = 288  # bytes of an octet's P panels of a group (4 panels)
 GATES = MAIN_STATE.kind("attn256 gates", exclusive_with=(TOK_STATE, STATES_STATE, INK_STATE))  # (Gemma's designs: no Inkling states)
 MG_Q, MG_I, MG_S, MG_QR, MG_NO, MG_E, MG_SI = GATES.words("MG_Q MG_I MG_S MG_QR MG_NO MG_E MG_SI", at=56)
 # M_SPLIT, bits 1:0: the chain divides the cache (0: each column over all of it), a round's chains do; bit 2 (a round):
-# its KV head; bit 3: no records (a round's other chain)
-SPLIT_CHAIN, SPLIT_ROUND, SPLIT_KV, SPLIT_NOREC = 1, 2, 4, 8
+# its KV head; bit 3: no records (a round's other chain); bit 4: QSA's selection (``AttnShape.qsa``: a QSA object before
+# the q objects, the selected blocks of the sub-step's slots, ``decode.qsa``)
+SPLIT_CHAIN, SPLIT_ROUND, SPLIT_KV, SPLIT_NOREC, SPLIT_QSA = 1, 2, 4, 8, 16
+QRUN = 544  # (QSA) bytes of a slot's selection a core keeps: a byte a group of its run, from a 4-byte boundary
+QSA_ROW = 2 * QRUN  # (QSA) a slot's bytes in the QSA object (4 slots: the object's XB)
 
 
 # state words of the attention core (the first ones are trip counts of its program). A_NOBJ: the A objects before the
@@ -209,6 +212,7 @@ A_KH = _A.word("A_KH")  # the KV head of the slots' K, V
 A_QA = _A.block("A_QA", 4)  # up to 4 octets
 A_HP = _A.block("A_HP", HOLD)
 A_RW = _A.block("A_RW", TAILS)
+A_QSA = _A.word("A_QSA")  # (QSA) the sub-step selects blocks (M_SPLIT's SPLIT_QSA): its QSA object, the masks
 A_LPER = _A.alias("A_LPER", A_TP)  # (a main core's phase of a packed design of 8 slots) log2 of its input objects' strips
 A_WORDS = _A.next_free()
 # (one pass) the new K's rows, panels; the merged records; a branch's K panels (its rows at their positions' lanes); a
@@ -284,14 +288,17 @@ class AttnShape:
 
     def __init__(self, cfg: AttnConfig, max_positions: int, *, c_len: int = 64, a_bytes: int = OBJ_BYTES, xpay: int = 4096,
                  slots: int = SLOTS, spec: AttnSpec = QWEN, passes: int = 1, core_gates: bool = False,
-                 ext: tuple[int, int] | None = None):
+                 ext: tuple[int, int] | None = None, qsa: bool = False):
         """slots: a step's slots at most (a design of 8: ``one``); spec: the model's attention (``AttnSpec``); passes:
         (one pass) a step's passes at most (the sequences whose slots a step may hold: module docstring); core_gates: a
         dense model's gates in the attention core all the same (its sub-steps of fewer slots: the main core's program
         memory for other code, a PARO checkpoint's rotations); ext: (one pass) the bytes of the main core's workspace
         past its residual and of its sum panels that the core may use (default: a design of 8 slots', ``EXT_W8``,
-        ``EXT_X8``; a design of 16 slots runs this core per part of 8)."""
+        ``EXT_X8``; a design of 16 slots runs this core per part of 8); qsa: QSA's selected blocks (``SPLIT_QSA``: the
+        sub-steps' QSA objects, ``qsa`` of the workspace: [slot 4][QRUN] bytes of the core's groups)."""
         self._ext_sizes = ext
+        assert not qsa or (slots == SLOTS and spec == QWEN), "QSA: sub-steps of 4 slots"
+        self.qsa = qsa
         assert cfg.head_dim == HD and cfg.rope_dims == 2 * ROT and cfg.num_attention_heads % COLS == 0
         self.one = slots == 8  # (module docstring "One pass")
         self.spec = spec
@@ -303,6 +310,7 @@ class AttnShape:
         self.nph = COLS // self.kvh
         self.qc = cfg.num_attention_heads // COLS
         assert 1 <= self.qc <= 4 and 2 * 2 * self.qc * HD <= xpay and 4 * (2 * HD + 64 * self.smax) <= xpay
+        assert not qsa or (self.qc in (2, 4) and self.nph in (2, 4)), "QSA: 2^lg query rows a slot, 2 or more"
         assert REC.pg(a_bytes) == POS_PER_GROUP
         # (a sub-step's slots: as many as the core holds the chain's query rows for; then a step takes up to u
         # sub-steps, one more where its slots cross a group. A dense model's main core has the program memory to apply
@@ -342,7 +350,7 @@ class AttnShape:
         y = ("y", 4 * 32 * (ND + 1) * self.sets)
         st = (STATE.size if self.spec.window else ONE_WORDS) if self.one else A_WORDS
         own = [("st", 4 * st), y, ("ml", 4 * 64 * self.sets), ("sc", 4 * 128 * self.sets),
-               ("pp", self.ps)]
+               ("pp", self.ps)] + [("qsa", SLOTS * QRUN)] * self.qsa
         self.gate_tab = not self.one and not self.main_gates  # (the sigmoid's table in the core's L1)
         fixed = 2 * self.a_bytes + XB + 2 * self.r_bytes + 64 + STACK + (SIGMOID.table_words().nbytes if self.gate_tab else 0)
         self.ext_w, self.ext_x = (self._ext_sizes or (EXT_W8, EXT_X8)) if self.one else (EXT_W, EXT_X)
@@ -463,7 +471,8 @@ class AttnShape:
                  GATE_MAIN=self.main_gates, PACKED8=packed8, XS=xslots, ROUNDS=self.rounds, NORMS=self.spec.norms,
                  GATE_HEAD=self.spec.gate == "head", WINDOW=self.spec.window, BRANCH=self.spec.branch,
                  KIND_SWA=KIND_SWA, LOG2E16=repr(float(np.float32(math.log2(math.e) / 16))),
-                 SPLIT_ROUND=SPLIT_ROUND, SPLIT_NOREC=SPLIT_NOREC,
+                 SPLIT_ROUND=SPLIT_ROUND, SPLIT_NOREC=SPLIT_NOREC, QSA=self.qsa, QRUN=QRUN, QSA_ROW=QSA_ROW,
+                 QLG=[(x).bit_length() - 1 for x in (self.qc, 2 * self.qc, self.nph * self.qc)],
                  **consts())
         if self.one:
             return _ONE.render(**v) + _MAIN_ONE.render(**v)

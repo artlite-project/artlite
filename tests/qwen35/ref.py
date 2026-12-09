@@ -291,10 +291,11 @@ def core_gdn_scan(*, qkv: np.ndarray, ab: np.ndarray, conv_state: np.ndarray, co
 
 def core_attention(q_gate: np.ndarray, k_new: np.ndarray, v_new: np.ndarray, k_cache: np.ndarray,
                    v_cache: np.ndarray, *, q_norm: np.ndarray, k_norm: np.ndarray, cs: tuple[np.ndarray, np.ndarray],
-                   eps: float) -> tuple[np.ndarray, np.ndarray]:
+                   eps: float, keep: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
     """One column's decode attention (``decode.attn256``) in fp64: q_gate (QC, 512) [q | gate] raw, k_new / v_new (256)
     raw of its KV head, the cache before the position (P, 256) (K normed and rotated), cs: the position's cos, sin
-    (``attn.rope_cs``). Returns (o * sigmoid(gate) (QC, 256), K of the position (normed, rotated))."""
+    (``attn.rope_cs``); keep: (P + 1) bool, the positions attended (default: all). Returns (o * sigmoid(gate) (QC, 256), K
+    of the position (normed, rotated))."""
     c, s = (np.asarray(x, np.float64) for x in cs)
 
     def nr(x: np.ndarray, w: np.ndarray) -> np.ndarray:
@@ -309,6 +310,8 @@ def core_attention(q_gate: np.ndarray, k_new: np.ndarray, v_new: np.ndarray, k_c
     K = np.concatenate([np.asarray(k_cache, np.float64), kn[None]])
     V = np.concatenate([np.asarray(v_cache, np.float64), np.asarray(v_new, np.float64)[None]])
     sc = q @ K.T / 16
+    if keep is not None:
+        sc = np.where(keep, sc, -np.inf)
     pr = np.exp(sc - sc.max(-1, keepdims=True))
     o = (pr @ V) / pr.sum(-1, keepdims=True)
     return o / (1 + np.exp(-np.asarray(q_gate[:, HD:], np.float64))), kn

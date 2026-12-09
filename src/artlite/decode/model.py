@@ -731,14 +731,18 @@ class ModelOverlay:
 
     def prepare(self, S: int, logits: bool = True, start: int | None = None) -> None:
         """Build the transactions of a step of S slots (from layer ``start`` on: one per pattern of sub-steps over the
-        positions, ``period``; an overlay of several sequences: those of their joint steps too, which run with logits)
-        and its metadata ahead (a step builds them at its first use)."""
+        positions, ``period``, from each of ``periods``; an overlay of several sequences: those of their joint steps too,
+        which run with logits) and its metadata ahead (a step builds them at its first use)."""
         start = self._mode(start)
         self._meta_of(S)
         joint = self._joint_subs(S) if self.sequences > 1 and logits else set()
-        for subs in {self.subs(p, S) for p in range(self.period)} | joint:
+        for subs in {self.subs(a + p, S) for a in self.periods() for p in range(self.period)} | joint:
             for b in range(2 if self.AHEAD and self.AHEAD_PREPARED else 1):
                 self._transaction(self._key(S, logits, subs, b))
+
+    def periods(self) -> tuple[int, ...]:
+        """The first positions of the periods whose steps' sub-steps (``subs``) are every step's."""
+        return (0,)
 
     def patch_ahead(self, S: int, p: int) -> None:
         """Patch the step of S slots at p (with logits) and write its phases' metadata objects (``_metas``) while another
