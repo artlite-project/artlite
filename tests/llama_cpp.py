@@ -17,11 +17,12 @@ import pytest
 from artlite.model_config import LLAMA_CPP_DIR
 
 
-def llama_cpp_bin(name: str) -> str:
-    """A file of the llama.cpp CPU build (``build/bin/<name>``), or skip the test without one."""
-    path = os.path.join(LLAMA_CPP_DIR, "build", "bin", name)
+def llama_cpp_bin(name: str, build: str = "build") -> str:
+    """A file of the llama.cpp CPU build (``build/bin/<name>``; ``build``: another build of the tree, such as its Vulkan
+    one, ``build-vulkan``), or skip the test without one."""
+    path = os.path.join(LLAMA_CPP_DIR, build, "bin", name)
     if not os.path.exists(path):
-        pytest.skip(f"{path} missing: no llama.cpp CPU build (ARTLITE_LLAMA_CPP_DIR)")
+        pytest.skip(f"{path} missing: no llama.cpp {build} build (ARTLITE_LLAMA_CPP_DIR)")
     return path
 
 
@@ -41,10 +42,10 @@ def _lib_bytes(path: str) -> bytes:
         return f.read()
 
 
-def lib_identity(name: str = "libllama.so") -> str:
-    """The identity of one of the llama.cpp build's libraries (``libmtmd.so``: its media library): what the goldens come
-    from (a rebuild invalidates them)."""
-    lib = os.path.realpath(llama_cpp_bin(name))
+def lib_identity(name: str = "libllama.so", build: str = "build") -> str:
+    """The identity of one of the llama.cpp build's libraries (``libmtmd.so``: its media library; ``build``:
+    ``llama_cpp_bin``'s): what the goldens come from (a rebuild invalidates them)."""
+    lib = os.path.realpath(llama_cpp_bin(name, build))
     return f"{lib}:{os.path.getsize(lib)}:{int(os.path.getmtime(lib))}"
 
 

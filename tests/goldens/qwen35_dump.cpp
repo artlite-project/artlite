@@ -4,7 +4,7 @@
 // Built against a prebuilt llama.cpp tree (include/, ggml/include/, build/bin/libllama.so) by ref.py.
 //
 //   qwen35_dump -m MODEL -t TOKENS -o OUTDIR [-u UBATCH] [--split P] [-l LAYERS] [-n REGEX]
-//               [--logits f32|f16|none] [--logits-from F] [--states last|all] [--threads N] [--mtp MTP_MODEL]
+//               [--logits f32|f16|none] [--logits-from F] [--states last|all] [--threads N] [--gpu] [--mtp MTP_MODEL]
 //               [--dflash DFLASH_MODEL --dflash-at P [--dflash-names REGEX] [--dflash-random]]
 //
 // TOKENS: raw little-endian int32 token ids. The tokens run in ubatches of UBATCH (default: all of them in
@@ -19,6 +19,9 @@
 // ...)). A name computed twice in a ubatch (Kcur before and after RoPE) gets ".1", ".2", ... from the second on.
 // OUTDIR/logits.npy: (tokens - F, vocab) of positions F .. tokens - 1 (--logits-from F, default 0: every position).
 // OUTDIR/meta.json: what ran.
+//
+// --gpu: every layer on the build's GPU backend (a Vulkan build: another implementation's numerics, for the logits;
+// default: the CPU backend alone).
 //
 // --mtp: then the model's multi-token-prediction block (an MTP file, or MODEL again when it embeds the block:
 // Qwen3.8; llama.cpp's LLAMA_CONTEXT_TYPE_MTP context) over the same tokens, positions and ubatches, as llama.cpp's draft-mtp keeps its cache: the row at position
@@ -248,7 +251,7 @@ static bool eval_cb(ggml_tensor * t, bool ask, void * user) {
 static void usage() {
     fprintf(stderr,
             "usage: qwen35_dump -m MODEL -t TOKENS.i32 -o OUTDIR [-u UBATCH] [--split P] [-l LAYERS] [-n REGEX]\n"
-            "                   [--logits f32|f16|none] [--logits-from F] [--states last|all] [--threads N]\n"
+            "                   [--logits f32|f16|none] [--logits-from F] [--states last|all] [--threads N] [--gpu]\n"
             "                   [--mtp MTP_MODEL]\n"
             "                   [--dflash DFLASH_MODEL --dflash-at P [--dflash-names REGEX] [--dflash-random]]\n");
     exit(1);
@@ -258,7 +261,7 @@ int main(int argc, char ** argv) {
     std::string model_path, tokens_path, layers_arg, regex_arg = "", logits_mode = "f32", mtp_path, dflash_path, dflash_names;
     State st;
     int ubatch = 0, split = -1, threads = 16, dflash_at = -1, logits_from = 0;
-    bool dflash_random = false;
+    bool dflash_random = false, gpu = false;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&]() -> std::string {
@@ -299,6 +302,8 @@ int main(int argc, char ** argv) {
             dflash_names = next();
         } else if (a == "--dflash-random") {
             dflash_random = true;
+        } else if (a == "--gpu") {
+            gpu = true;
         } else {
             usage();
         }
@@ -355,8 +360,12 @@ int main(int argc, char ** argv) {
     llama_backend_init();
     llama_model_params mp = llama_model_default_params();
     ggml_backend_dev_t no_devices[] = {nullptr};
-    mp.devices = no_devices;
-    mp.n_gpu_layers = 0;
+    if (gpu) {
+        mp.n_gpu_layers = 999;
+    } else {
+        mp.devices = no_devices;
+        mp.n_gpu_layers = 0;
+    }
     llama_model * model = llama_model_load_from_file(model_path.c_str(), mp);
     if (!model) {
         fprintf(stderr, "cannot load %s\n", model_path.c_str());

@@ -84,7 +84,7 @@ def golden(model: str | PseudoGguf, tokens: np.ndarray | list[int], *, ubatch: i
            layers: tuple[int | str, ...] = (), names: str = "", logits: str = "f16", logits_from: int = 0,
            states: str = "last",
            threads: int = 16, mtp: str = "", dflash: str = "", dflash_at: int = -1, dflash_names: str = "",
-           dflash_random: bool = False) -> Golden:
+           dflash_random: bool = False, build: str = "build") -> Golden:
     """llama.cpp's tensors for the token sequence (teacher forcing) on ``model``, a GGUF file or a PARO checkpoint's
     pseudo-quantized one (keyed by its name, written only when the golden is missing). ``ubatch``: tokens per graph
     (0: all in one; 1: decode graphs); ``split`` = P: the first P tokens in ubatches of ``ubatch``, then one per graph.
@@ -95,7 +95,9 @@ def golden(model: str | PseudoGguf, tokens: np.ndarray | list[int], *, ubatch: i
     ``mtp``: an MTP file whose block then runs over the same rows (its ``layers`` / ``names`` tensors, its logits).
     ``dflash``: a DFlash2 file, llama.cpp's draft-dflash after the run: rows 0 .. ``dflash_at`` - 1 injected, the block
     at ``dflash_at`` (``qwen35_dump.cpp``: ``g.dflash(name, layer)``, ``g["dflash.taps"]``, ``g["dflash.lattice"]``;
-    ``dflash_names``: a regex over its tensors' names; ``dflash_random``: random taps, the model does not run)."""
+    ``dflash_names``: a regex over its tensors' names; ``dflash_random``: random taps, the model does not run).
+    ``build``: the llama.cpp build that runs (``llama_cpp_bin``; another than the CPU build, such as ``build-vulkan``:
+    every layer on its GPU backend, the tool's ``--gpu``)."""
     tokens = np.ascontiguousarray(tokens, np.int32)
     pseudo = isinstance(model, PseudoGguf)
     key = ((model.name,) if pseudo else common.model_key(model), hashlib.sha256(tokens.tobytes()).hexdigest(), ubatch,
@@ -104,10 +106,12 @@ def golden(model: str | PseudoGguf, tokens: np.ndarray | list[int], *, ubatch: i
         key += (common.model_key(mtp),)
     if dflash:
         key += (common.model_key(dflash), dflash_at, dflash_names, dflash_random)
+    if build != "build":
+        key += (build,)
 
     def run(tmp: str) -> None:
         tokens.tofile(os.path.join(tmp, "tokens.i32"))
-        cmd = [build_tool("qwen35_dump", DUMP_SRC), "-m", model.file() if pseudo else model,
+        cmd = [build_tool("qwen35_dump", DUMP_SRC, build=build), "-m", model.file() if pseudo else model,
                "-t", os.path.join(tmp, "tokens.i32"), "-o", tmp,
                "-u", str(ubatch), "--split", str(split), "--logits", logits, "--logits-from", str(logits_from), "--states",
                states, "--threads", str(threads)]
@@ -115,9 +119,12 @@ def golden(model: str | PseudoGguf, tokens: np.ndarray | list[int], *, ubatch: i
             cmd += ["-l", ",".join(str(x) for x in layers), "-n", names or ".*"]
         if mtp:
             cmd += ["--mtp", mtp]
+        if build != "build":
+            cmd += ["--gpu"]
         if dflash:
             cmd += ["--dflash", dflash, "--dflash-at", str(dflash_at), "--dflash-names", dflash_names or "$^"]
             cmd += ["--dflash-random"] if dflash_random else []
         run_tool(cmd)
 
-    return Golden(cached_golden(model.name if pseudo else model, "golden", key, DUMP_SRC, run, version=lib_identity()))
+    return Golden(cached_golden(model.name if pseudo else model, "golden", key, DUMP_SRC, run,
+                                version=lib_identity(build=build)))

@@ -4,7 +4,8 @@
 - ``CHATS``: 5 chat prompts of at most 2K tokens, and ``LONG``, one past QSA's 2051 dense positions (a summary of an
   essay), thinking off; ``greedy``: llama.cpp's greedy tokens after one (llama-server: the prompt in one graph, then a
   token a graph); ``greedy_forced``: its serial run teacher-forced through a chat and that reply (the logits that chose
-  each token), ``greedy_split``: the same through llama-server's path (the floor);
+  each token), ``greedy_split``: the same through llama-server's path (the floor), ``greedy_vulkan``: the serial run on
+  llama.cpp's Vulkan build (another implementation);
 - ``decode_1k``: 1024 tokens of the essays and 32 more, teacher-forced: llama.cpp's serial run (a token a graph: what
   a decode does) and its batched one (the prompt in one graph), whose KL is the floor of a decode's KL gate;
 - ``essay_8k``: 8192 tokens of the essays and 32 more: the prompt in ubatches of 512 then a token a graph, and the
@@ -89,6 +90,14 @@ def greedy_forced(i: int | str) -> Golden:
     return golden(MODEL, prompt + reply[:-1], ubatch=1, logits="f16", logits_from=len(prompt) - 1)
 
 
+def greedy_vulkan(i: int | str) -> Golden:
+    """``greedy_forced``'s run on llama.cpp's Vulkan build (``build-vulkan`` of ``ARTLITE_LLAMA_CPP_DIR``, every layer on
+    the iGPU: fp16 / fp32 activations, none rounded to Q8_K as the CPU's are): another implementation's logits."""
+    prompt, reply = list(chat_tokens(i)), list(greedy(i))
+    return golden(MODEL, prompt + reply[:-1], ubatch=1, logits="f16", logits_from=len(prompt) - 1,
+                  build="build-vulkan")
+
+
 def greedy_split(i: int | str) -> Golden:
     """``greedy_forced``'s logits from llama-server's path: the prompt in one graph, then a token a graph (its argmax
     is the reply; against the serial run, the floor of a decode's KL)."""
@@ -169,10 +178,12 @@ def main() -> None:
     require_qwen4()
     for i in [*range(len(CHATS)), "long"]:
         print(f"chat {i}: {len(chat_tokens(i))} tokens, greedy {len(greedy(i))}", flush=True)
-    for i in range(len(CHATS)):
+    for i in [*range(len(CHATS)), "long"]:
         greedy_forced(i)
         greedy_split(i)
     print("greedy_forced, greedy_split", flush=True)
+    greedy_vulkan("long")
+    print("greedy_vulkan", flush=True)
     _, ans, _ = image()
     print(f"image: answer of {len(ans)} tokens", flush=True)
     decode_1k()

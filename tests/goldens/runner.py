@@ -18,10 +18,10 @@ from .. import common
 from ..llama_cpp import lib_identity, llama_cpp_bin
 
 
-def build_tool(name: str, src: str, *, mtmd: bool = False) -> str:
+def build_tool(name: str, src: str, *, mtmd: bool = False, build: str = "build") -> str:
     """The path of the dump tool ``name`` (``src``: its C++ file), compiled on first use; ``mtmd``: it links libmtmd
-    (llama.cpp's media library) and includes its headers."""
-    ident = lib_identity() + (lib_identity("libmtmd.so") if mtmd else "")
+    (llama.cpp's media library) and includes its headers; ``build``: the llama.cpp build it links (``llama_cpp_bin``)."""
+    ident = lib_identity(build=build) + (lib_identity("libmtmd.so", build) if mtmd else "")
     with open(src, "rb") as f:
         key = hashlib.sha256(f.read() + ident.encode()).hexdigest()[:16]
     path = cache.common("goldens", f"{name}_{key}")
@@ -29,7 +29,7 @@ def build_tool(name: str, src: str, *, mtmd: bool = False) -> str:
         cache.touch(path)
     else:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        bindir = os.path.dirname(llama_cpp_bin("libllama.so"))
+        bindir = os.path.dirname(llama_cpp_bin("libllama.so", build))
         tmp = f"{path}.{os.getpid()}.tmp"
         cmd = ["g++", "-O2", "-std=c++17", "-Wno-deprecated-declarations"]
         if mtmd:
