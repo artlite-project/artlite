@@ -79,6 +79,7 @@ p0 are the next prompt's to overwrite).
 import dataclasses
 import functools
 import math
+from collections.abc import Callable
 from types import SimpleNamespace
 
 import numpy as np
@@ -739,10 +740,10 @@ class QwenPrefill(ChunkPrefill):
         """(an attention layer's flash attention within the budget)"""
         return not self.att or self.attention_seconds(p0, self.subs(T)) <= PIECE_BUDGET_S
 
-    def run(self, x: np.ndarray, p0: int, T: int = 0) -> None:
+    def run(self, x: np.ndarray, p0: int, T: int = 0, *, hooks: dict[int, Callable[[], None]] | None = None) -> None:
         """A chunk of size T (default: the smallest that holds x): x (n, hidden) the first layer's input rows of
         positions p0 .. p0 + n - 1 (the embeddings; the caches and states hold the positions before). Leaves the last
-        layer's output in PX (``hidden``)."""
+        layer's output in PX (``hidden``). ``hooks``: a model's host functions by item index (``Library.run``'s)."""
         n, dev = x.shape[0], self.ov.dev
         T = self._size(n, p0, T)
         assert 3 <= n or not self.gdn, n
@@ -763,7 +764,7 @@ class QwenPrefill(ChunkPrefill):
         for d in self.drafters:
             d.before(dev, p0, T)
         key = ("fresh", T) if fresh else self._chunk_key(T, p0)
-        hooks = {}
+        hooks = dict(hooks or {})
         for L, (_, i_e, i_g) in self._moe_marks.get(self._split_key(T, key), ()):
             hooks[i_e] = functools.partial(self.moe.host_route, L, n=n, T=T, dev=dev, lib=self.lib)
             hooks[i_g] = functools.partial(self.moe.host_streams, L, n=n, T=T, dev=dev, lib=self.lib)

@@ -2,8 +2,9 @@
 (hyper-connections, ``artlite.decode.hc``) around the same GDN, attention and MoE blocks.
 
 The residual lives in HX (bf16, [token group of 8][stream][token][H], ``prefill.hc.norm``). Per sub-chunk, layer-major
-as ``QwenPrefill``'s, a mixer m of a layer (its attention mixer "a" before its GDN or attention block, its FFN mixer "f"
-before its MoE block; the head's "h" after the last layer) is five operators (``prefill.hc``):
+as ``QwenPrefill``'s (the row operators and the up in items of ``HC_ROWS`` tokens where a chunk holds them), a mixer m
+of a layer (its attention mixer "a" before its GDN or attention block, its FFN mixer "f" before its MoE block; the
+head's "h" after the last layer) is five operators (``prefill.hc``):
 
 - ``HcNormOperator``: the combine of the block before (x_s += w_s o: its output o, Y's or DL's rows, the scatter
   weights w of that block's mixer, HW) and the norms of x by the mixer's gamma, as the down's A panels (XN); the first
@@ -35,6 +36,7 @@ end), ``QsaSelectOperator`` (BM) and the masked attention (``PrefillAttnOperator
 window (``take``: a chunk that would cross a window's end takes the tokens up to it; its padding may cross); the planner
 gives such a chunk only sizes up to the window's end or the smallest past it (``_fits_budget``)."""
 
+from concurrent.futures import Future
 from types import SimpleNamespace
 
 import numpy as np
@@ -59,6 +61,10 @@ from .prefill import SMALL_S, SUB, QwenPrefill
 # a mixer's five operators per sub-chunk of 256 tokens (measured, Strix Halo: HcNorm 189, down 139, HcLo 42, up 156,
 # HcMix 145 us), and its ConfigureOps
 HC_MIXER_S, HC_CONFIGS = 0.671e-3, 5
+HC_ROWS = 512  # tokens of a mixer's row operators' and up's items in chunks from that size on (alone, per 256 tokens:
+# HcNorm 192 -> 168 us, HcLo 43 -> 31, HcMix 144 -> 130 against items of 256; the down's A stays resident: 256)
+HC_ROWS_S = 0.589e-3  # a mixer per sub-chunk with items of HC_ROWS (a 4096 chunk's kinds alone: HcNorm 163, down 129,
+# HcLo 27, up 143, HcMix 128 us)
 QSA_POS = 32 * WINDOW  # positions of a window of QSA's masks (a QSA chunk's valid tokens in one)
 QSA_MIN = 128  # the smallest QSA chunk (the score's: a column's 128 queries)
 QSA_KEYS = {1: "qsa", 2: "qsa2"}  # QSA chunks' runlists (``PrefillAttnOperator``'s qsa: in window 0, later)
@@ -73,7 +79,7 @@ class HcPrefill(QwenPrefill):
         assert cfg.hc and cfg.moe, "a Qwen4 overlay"
         e = cfg.engram
         self.eng = e.layer if e is not None and e.layer in overlay.layers else None  # (the Engram's layer in the slice)
-        self._en: dict[int, int] = {}  # (the slots' valid tokens as written: ``_engram_in``)
+        self._en: dict[int, int] = {}  # (the slots' valid tokens as written: ``_engram_slots``)
         self.hc, self.rank = cfg.hc, cfg.hc_rank
         self.mixers = [(L, m) for L in overlay.layers for m in ("a", "f")] + [(-1, "h")]
         down = [img.region(L, f"hcd_{m}") for L, m in self.mixers]
@@ -101,21 +107,27 @@ class HcPrefill(QwenPrefill):
         o = super()._size_ops(t)
         cfg, img, H, eps = self.cfg, self.img, self.H, self.cfg.rms_norm_eps
 
-        def mix(m: str, **kw: object) -> HcMixOperator:
-            return HcMixOperator(T=t, g_pitch=self.pu, g_blk=self.g_blk[(self.layers[0], m) if m != "h" else (-1, m)],
-                                 H=H, hc=self.hc, **kw)
+        def rows(n: int) -> SimpleNamespace:  # (the row operators and the up of n tokens)
+            def mix(m: str, **kw: object) -> HcMixOperator:
+                return HcMixOperator(T=n, g_pitch=self.pu, H=H, hc=self.hc,
+                                     g_blk=self.g_blk[(self.layers[0], m) if m != "h" else (-1, m)], **kw)
 
+            return SimpleNamespace(
+                init=HcNormOperator(T=n, H=H, hc=self.hc, eps=eps, mode="init"),
+                add_y=HcNormOperator(T=n, H=H, hc=self.hc, eps=eps, d_pitch=o.d_pitch if o.d_pitch != H // COLS else 0),
+                add_dl=HcNormOperator(T=n, H=H, hc=self.hc, eps=eps),
+                norm=HcNormOperator(T=n, H=H, hc=self.hc, eps=eps, mode="norm"),
+                lo=HcLoOperator(T=n, pitch=self.pd, rank=self.rank, hc=self.hc),
+                lo_h=HcLoOperator(T=n, pitch=self.pd, rank=self.rank, hc=self.hc, inject=False),
+                mix={"a": mix("a"), "f": mix("f", panels=2, rows=True), "h": mix("h", panels=0, rows=True)},
+                up={(L, m): HG.up(img, img.region(L, f"hcu_{m}"), n, pitch=self.pu, ops=self._gemms)
+                    for L, m in self.mixers})
+
+        big = t == SUB and any(T >= HC_ROWS for T in self.sizes)
         o.hc = SimpleNamespace(
-            init=HcNormOperator(T=t, H=H, hc=self.hc, eps=eps, mode="init"),
-            add_y=HcNormOperator(T=t, H=H, hc=self.hc, eps=eps, d_pitch=o.d_pitch if o.d_pitch != H // COLS else 0),
-            add_dl=HcNormOperator(T=t, H=H, hc=self.hc, eps=eps),
-            lo=HcLoOperator(T=t, pitch=self.pd, rank=self.rank, hc=self.hc),
-            lo_h=HcLoOperator(T=t, pitch=self.pd, rank=self.rank, hc=self.hc, inject=False),
-            mix={"a": mix("a"), "f": mix("f", panels=2, rows=True), "h": mix("h", panels=0, rows=True)},
+            rows={n: rows(n) for n in ((t, HC_ROWS) if big else (t,))},
             down={(L, m): HG.down(img, img.region(L, f"hcd_{m}"), t, pitch=self.pd, ops=self._gemms)
-                  for L, m in self.mixers},
-            up={(L, m): HG.up(img, img.region(L, f"hcu_{m}"), t, pitch=self.pu, ops=self._gemms)
-                for L, m in self.mixers})
+                  for L, m in self.mixers})
         if self.ov.qsa is not None:  # (QSA chunks: the index queries' GEMM after each attention layer's attn_in)
             o.hc.iq = {L: PG.plan_phase(img, img.region(L, "attn_iq"), t, ops=self._gemms) for L in self.att}
         assert len({self.g_blk[k] for k in self.mixers if k[1] == "a"}) == 1 and cfg.hc_rank == 256
@@ -127,7 +139,6 @@ class HcPrefill(QwenPrefill):
                                             H=H, hc=self.hc)
             o.hc.ec = EG.EngramCombineOperator(T=t, e_pitch=lay.pitch, val_off=lay.off["value"], H=H, hc=self.hc,
                                                eps=eps)
-            o.hc.norm = HcNormOperator(T=t, H=H, hc=self.hc, eps=eps, mode="norm")
         return o
 
     def _rows(self) -> None:
@@ -174,26 +185,33 @@ class HcPrefill(QwenPrefill):
         def tok(buf: str, j: int, op: object, *, i: int, row: int = 0) -> str:
             return sl(buf, j * t * (row or self.rb[buf]), op, i=i)
 
+        def ta(buf: str, a: int, op: object, *, i: int, row: int = 0) -> str:  # (from the chunk's token a)
+            return sl(buf, a * (row or self.rb[buf]), op, i=i)
+
+        pieces = [(a, n, h.rows[n]) for a, n in self._row_items(T)]  # (the row operators' and the up's items)
+
         def mixer(L: int, m: str) -> list[tuple]:  # (down, lo, up, mix: from XN to the block's input)
-            gd, gu, lo, mx = h.down[(L, m)], h.up[(L, m)], h.lo_h if m == "h" else h.lo, h.mix[m]
+            gd = h.down[(L, m)]
             out = {"a": [("PXN", 2)], "f": [("PXM", 2), ("PXR", 3)], "h": [("MX", 2)]}[m]
             rl = [(gd.op, tok("XN", j, gd.op, i=0), self._w(gd), tok("CD", j, gd.op, i=2)) for j in range(S)]
-            rl += [(lo, tok("CD", j, lo, i=0), tok("HL", j, lo, i=1), *([tok("HW", j, lo, i=2)] if m != "h" else []))
-                   for j in range(S)]
-            rl += [(gu.op, tok("HL", j, gu.op, i=0), self._w(gu), tok("HG", j, gu.op, i=2)) for j in range(S)]
-            rl += [(mx, tok("XN", j, mx, i=0), tok("HG", j, mx, i=1), *(tok(b, j, mx, i=i) for b, i in out))
-                   for j in range(S)]
+            for a, _, r in pieces:
+                lo = r.lo_h if m == "h" else r.lo
+                rl.append((lo, ta("CD", a, lo, i=0), ta("HL", a, lo, i=1), *([ta("HW", a, lo, i=2)] if m != "h" else [])))
+            rl += [(r.up[(L, m)].op, ta("HL", a, r.up[(L, m)].op, i=0), self._w(r.up[(L, m)]),
+                    ta("HG", a, r.up[(L, m)].op, i=2)) for a, _, r in pieces]
+            rl += [(r.mix[m], ta("XN", a, r.mix[m], i=0), ta("HG", a, r.mix[m], i=1),
+                    *(ta(b, a, r.mix[m], i=i) for b, i in out)) for a, _, r in pieces]
             return rl
 
         def combine(L: int, m: str, ob: str, row: int) -> list[tuple]:  # (the block's output into x; the next norms)
-            op = h.add_y if ob == "Y" else h.add_dl
             nxt = self._next(L, m)
-            return [(op, tok("HX", j, op, i=0), tok(ob, j, op, i=1, row=row), tok("HW", j, op, i=2),
-                     self._gam(nxt, op, 3), tok("HX", j, op, i=4), tok("XN", j, op, i=5)) for j in range(S)]
+            return [(op, ta("HX", a, op, i=0), ta(ob, a, op, i=1, row=row), ta("HW", a, op, i=2), self._gam(nxt, op, 3),
+                     ta("HX", a, op, i=4), ta("XN", a, op, i=5))
+                    for a, _, r in pieces for op in [r.add_y if ob == "Y" else r.add_dl]]
 
         L0 = self.layers[0]
-        rl: list[tuple] = [(h.init, tok("PX", j, h.init, i=0), self._gam((L0, "a"), h.init, 1),
-                            tok("HX", j, h.init, i=2), tok("XN", j, h.init, i=3)) for j in range(S)]
+        rl: list[tuple] = [(r.init, ta("PX", a, r.init, i=0), self._gam((L0, "a"), r.init, 1),
+                            ta("HX", a, r.init, i=2), ta("XN", a, r.init, i=3)) for a, _, r in pieces]
         starts, marks = [], []
         for L in self.layers:
             starts.append(len(rl))
@@ -238,7 +256,7 @@ class HcPrefill(QwenPrefill):
         slices shifted: ``engram.pair_shift``), the attention mixer's norm."""
         sl, t = self._sl, self._t(T)
         S, h = T // t, self.sz[t].hc
-        es, ec, nm = h.es, h.ec, h.norm
+        es, ec = h.es, h.ec
         ps = lambda b: EG.pair_shift(b, t, self.H, self.hc)
 
         def tok(buf: str, j: int, op: object, *, i: int, extra: int = 0) -> str:
@@ -255,8 +273,16 @@ class HcPrefill(QwenPrefill):
         rl += [(ec, tok("HX", j, ec, i=0, extra=k * ps("HX")), tok("EKV", j, ec, i=1),
                 tok("ES", j, ec, i=2, extra=k * ps("ES")), slot(j, ec, 3, k), tok("HX", j, ec, i=4, extra=k * ps("HX")),
                 slot(j + 1, ec, 5, k)) for j in range(S) for k in range(2)]
-        return rl + [(nm, tok("HX", j, nm, i=0), self._gam((self.eng, "a"), nm, 1), tok("XN", j, nm, i=2))
-                     for j in range(S)]
+        nm = [(a, h.rows[n].norm) for a, n in self._row_items(T)]
+        return rl + [(op, sl("HX", a * self.rb["HX"], op, i=0), self._gam((self.eng, "a"), op, 1),
+                      sl("XN", a * self.rb["XN"], op, i=2)) for a, op in nm]
+
+    def _row_items(self, T: int) -> list[tuple[int, int]]:
+        """A chunk's items of the mixers' row operators and up: (first token, tokens), of ``HC_ROWS`` where the sub-chunk
+        operators are SUB's, then of the sub-chunk."""
+        t = self._t(T)
+        n = HC_ROWS if HC_ROWS in self.sz[t].hc.rows else t
+        return [(a, n) for a in range(0, T - T % n, n)] + [(a, t) for a in range(T - T % n, T, t)]
 
     def _qsa_op(self, T: int) -> QsaPoolOperator:
         """(a chunk of T's: its layers share it)"""
@@ -385,28 +411,40 @@ class HcPrefill(QwenPrefill):
             out |= o.prep.params(p0, cs_row) | o.score.params(p0) | o.select.params(p0) | o.attn.params(p0, n)
         return out
 
-    def run(self, x: np.ndarray, p0: int, T: int = 0, *, engram: np.ndarray | None = None) -> None:
+    def run(self, x: np.ndarray, p0: int, T: int = 0, *, engram: np.ndarray | Future | None = None) -> None:
         """(``engram``: the Engram's gathered rows of the chunk's positions (n, heads x dim), ``artlite.engram.Engram.
-        embed``; QSA's rings after it: ``_qsa_rings``)"""
+        embed``, or their Future: the chunk starts without them, its first Engram item waits for them; QSA's rings after
+        it: ``_qsa_rings``)"""
         T, n = self._size(x.shape[0], p0, T), x.shape[0]
+        hooks = None
         if self.eng is not None:
-            assert engram is not None and len(engram) == n, "the Engram's rows of the chunk's tokens"
-            self._engram_in(np.asarray(engram, np.float32), p0, T)
-        super().run(x, p0, T)
+            assert engram is not None, "the Engram's rows of the chunk's tokens"
+            self._engram_slots(p0, n, T)
+            if isinstance(engram, Future):
+                at = self._starts[self._chunk_key(T, p0)][self.layers.index(self.eng)]  # (its first item: the GEMM)
+                hooks = {at: lambda: self._engram_rows(engram.result(), n, T)}
+            else:
+                self._engram_rows(engram, n, T)
+        super().run(x, p0, T, hooks=hooks)
         if self.eng is not None:
             self._engram_ring(p0, n, T)
         if self.ov.qsa is not None and self.att:
             self._qsa_rings(p0, n, T)
 
-    def _engram_in(self, rows: np.ndarray, p0: int, T: int) -> None:
-        """A chunk's Engram inputs: the rows as EA's panels, the padding's zero (as PX's: the padding tokens' rows reach
-        the valid ones' through blocks that span positions, V's), the valid tokens of each call (sub-chunk; those it
-        wrote before kept), the decode's ring of the positions before p0 in slot 0's H."""
-        dev, t, n, hc, rb = self.ov.dev, self._t(T), len(rows), self.hc, self.rb["EA"]
+    def _engram_rows(self, rows: np.ndarray, n: int, T: int) -> None:
+        """A chunk's Engram rows as EA's panels, the padding's zero (as PX's: the padding tokens' rows reach the valid
+        ones' through blocks that span positions, V's)."""
+        assert len(rows) == n, "the Engram's rows of the chunk's tokens"
+        dev, rb = self.ov.dev, self.rb["EA"]
         ea = dev.view("EA")
         ea[n // 8 * 8 * rb:T * rb] = 0
-        bfp16.pack_panels(rows, ea)
+        bfp16.pack_panels(np.asarray(rows, np.float32), ea)
         dev.flush("EA", 0, T * rb)
+
+    def _engram_slots(self, p0: int, n: int, T: int) -> None:
+        """A chunk's Engram slots: the valid tokens of each call (sub-chunk; those it wrote before kept), the decode's
+        ring of the positions before p0 in slot 0's H."""
+        dev, t, hc = self.ov.dev, self._t(T), self.hc
         v = dev.view("EWH")
         for j in range(T // t):
             en = max(0, min(t, n - j * t))
@@ -477,10 +515,12 @@ class HcPrefill(QwenPrefill):
     # ------------------------------------------------------------------
 
     def layer_seconds(self, L: int, p0: int, S: float = 1) -> float:
-        """(and its two mixers, the head's after the last layer: ``HC_MIXER_S`` a sub-chunk; their ConfigureOps in
-        ``layer_configs``; a QSA chunk's selection: ``QSA_PAIR_S`` per query and block)"""
+        """(and its two mixers, the head's after the last layer: ``HC_MIXER_S`` a sub-chunk, ``HC_ROWS_S`` in items of
+        ``HC_ROWS``; their ConfigureOps in ``layer_configs``; a QSA chunk's selection: ``QSA_PAIR_S`` per query and
+        block)"""
         Ss, T = S if S >= 1 else S + SMALL_S * (1 - S), round(S * SUB)
-        s = super().layer_seconds(L, p0, S) + (2 + (L == self.layers[-1])) * Ss * HC_MIXER_S
+        mix = HC_ROWS_S if T >= HC_ROWS and HC_ROWS in self.sz[self._t(T)].hc.rows else HC_MIXER_S
+        s = super().layer_seconds(L, p0, S) + (2 + (L == self.layers[-1])) * Ss * mix
         if self.cfg.attention[L] and self._qsa_kind(T, p0):
             s += QSA_PAIR_S * T * (p0 + T) / RING
         return s

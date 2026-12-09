@@ -336,13 +336,16 @@ class NpuQwen(OverlayModel):
 
     def _chunk_inputs(self, tokens: list[int] | Sequence, *, first: bool) -> tuple:
         """(and the Engram's: the chunk's rows and ids (``_engram``), after the sequence's window or, ``first`` False,
-        the one after the chunk prepared before it)"""
+        the one after the chunk prepared before it; a first chunk's rows a Future: gathered while its first layer
+        runs, ``HcPrefill.run``)"""
         if self.engram is None:
             return (self._rows(tokens),)
-        ids, eng = self._engram(tokens, self._etail if first else self._etail_ahead)
+        before = self._etail if first else self._etail_ahead
+        ids = self._engram_ids(tokens)
         k = self.engram.cfg.ngram - 1
-        self._etail_ahead = (*(self._etail if first else self._etail_ahead), *map(int, ids))[-k:] if k else ()
-        return self._rows(tokens), eng["engram"], ids
+        self._etail_ahead = (*before, *map(int, ids))[-k:] if k else ()
+        rows = self._pool.submit(self.engram.embed, ids, before) if first else self.engram.embed(ids, before)
+        return self._rows(tokens), rows, ids
 
     @alone
     def prompt(self, tokens: list[int] | Sequence, *, logits: bool = False,
@@ -398,11 +401,15 @@ class NpuQwen(OverlayModel):
         if self.engram is None:
             return None, {}
         t0 = time.perf_counter()
-        ids = np.asarray(token_ids(tokens), np.int64)
-        ids = np.where(ids == MEDIA, self.engram.cfg.image, ids)
+        ids = self._engram_ids(tokens)
         rows = self.engram.embed(ids, self._etail if before is None else before)
         self.t_host += time.perf_counter() - t0
         return ids, {"engram": rows}
+
+    def _engram_ids(self, tokens: list[int] | Sequence) -> np.ndarray:
+        """The tokens' ids for the Engram's window (an image position: its image token)."""
+        ids = np.asarray(token_ids(tokens), np.int64)
+        return np.where(ids == MEDIA, self.engram.cfg.image, ids)
 
     def _inject(self) -> None:
         """The drafter's rows of the model's last step, while its taps are in place."""
