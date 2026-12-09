@@ -5,12 +5,15 @@ sums of every row over its K slice), the up GEMM on the row-group tiles (a block
 import numpy as np
 import pytest
 import torch
+from ml_dtypes import bfloat16
 
+import artlite
 from artlite.decode.hc import MIXERS
 from artlite.operators import bfp16
 from artlite.operators.design import COLS
 from artlite.operators.fused import Library
 from artlite.prefill.hc import gemm as HG
+from artlite.prefill.hc.norm import G_PAD, W_PAD, HcNormOperator
 
 from ..common import to_numpy, to_torch
 from ..numerics import rel_native
@@ -64,3 +67,56 @@ def test_up(T: int) -> None:
             want = Aq[:T] @ U[s * H + h8 * c + np.arange(h8)].T
             got = C[:, pitch * c + blk * s:pitch * c + blk * s + h8]
             assert rel_native(got, want) < _tol(rank), (c, s, rel_native(got, want))
+
+
+def _blocks(x: torch.Tensor) -> torch.Tensor:
+    """The residual x (T, hc, H) in HcNorm's layout: [token group of 8][stream][token][H]."""
+    T, hc, H = x.shape
+    return x.view(T // 8, 8, hc, H).transpose(1, 2).contiguous()
+
+
+def _xn_ref(xs: torch.Tensor, gamma: torch.Tensor, eps: float) -> torch.Tensor:
+    """(T, 8 H) the normed streams xs (T, hc, H) in the down's K order: [column][stream][the column's channels]."""
+    T, hc, H = xs.shape
+    ref = xs * torch.rsqrt((xs ** 2).mean(-1, keepdim=True) + eps) * gamma.float()
+    return ref.view(T, hc, COLS, H // COLS).transpose(1, 2).reshape(T, hc * H)
+
+
+@pytest.mark.parametrize("init", [False, True], ids=["add", "init"])
+@pytest.mark.parametrize("T", [64, 256])
+def test_norm(T: int, init: bool) -> None:
+    H, hc, eps, dp = 2048, 4, 1e-6, 264
+    g = torch.Generator().manual_seed(T + init)
+    gamma = (torch.rand(hc, H, generator=g) + 0.5).bfloat16()
+    op = HcNormOperator(T=T, eps=eps, init=init, **({} if init else {"d_pitch": dp})).compile()
+    dev = op.device
+    xo = artlite.empty((T * hc * H,), dtype=bfloat16, device=dev)
+    xnb = artlite.empty((op.xn_elems,), dtype=bfloat16, device=dev)
+    gb = artlite.from_numpy(to_numpy(torch.cat([gamma.flatten(), torch.zeros(G_PAD).bfloat16()])), dev)
+    if init:
+        e = (torch.randn(T, H, generator=g) * 2).bfloat16()
+        op.dispatch(artlite.from_numpy(to_numpy(e.flatten()), dev), gb, xo, xnb)
+        want = e.float()[:, None, :].expand(T, hc, H).bfloat16()
+    else:
+        x = (torch.randn(T, hc, H, generator=g) * 2).bfloat16()
+        o = torch.randn(T, H, generator=g).bfloat16()
+        opad = torch.full((T, COLS, dp), 1e30).bfloat16()  # (padding: garbage)
+        opad[:, :, :H // COLS] = o.view(T, COLS, H // COLS)
+        w = 2 * torch.sigmoid(torch.randn(T, hc, generator=g))
+        wh = w.bfloat16()
+        wl = (w - wh.float()).bfloat16()
+        wb = torch.zeros(T * hc * 2 + W_PAD).bfloat16()
+        wb[:T * hc * 2] = torch.stack([wh, wl], -1).flatten()
+        xo = artlite.from_numpy(to_numpy(_blocks(x).flatten()), dev)
+        op.dispatch(xo, artlite.from_numpy(to_numpy(opad.flatten()), dev), artlite.from_numpy(to_numpy(wb), dev), gb,
+                    xo, xnb)
+        # (x + o w_hi + o w_lo, each sum rounded to fp32, then to bf16)
+        acc = (x.float() + o.float()[:, None] * wh.float()[..., None]).float()
+        want = (acc + o.float()[:, None] * wl.float()[..., None]).bfloat16()
+    xo.sync_from_device()
+    got = to_torch(xo.numpy()).view(T // 8, hc, 8, H).transpose(1, 2).reshape(T, hc, H)
+    assert torch.equal(got, want), (got.float() - want.float()).abs().max()
+    xnb.sync_from_device()
+    xn = to_torch(bfp16.from_panels(xnb.numpy(), T, hc * H))
+    ref = _xn_ref(want.float(), gamma, eps)
+    assert rel_native(xn, ref) < 1e-2, rel_native(xn, ref)

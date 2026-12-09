@@ -1,0 +1,114 @@
+// HcNormOperator: a stream's combine and norm of a group of 8 tokens (module docstring of prefill/hc/norm.py)
+namespace {
+// st's sums -> its inv (1 / rms per token as bf16 hi / lo, lane 8 t + e)
+__attribute__((noinline)) void {{ p }}_inv(al::norm_state<8> *__restrict st)
+{
+    float *__restrict q = st->fold;
+    AIE_LOOP_NO_UNROLL
+    for (int t = 0; t < 4; t++) {
+        const aie::vector<float, 64> v = aie::load_v<64>(st->ss + 64 * t);
+        const auto [a, b] = aie::interleave_unzip(v.template extract<32>(0), v.template extract<32>(1), 8);
+        const aie::vector<float, 32> h = aie::add(a, b);
+        const auto [c, d] = aie::interleave_unzip(h.template extract<16>(0), h.template extract<16>(1), 8);
+        aie::store_v(q + 16 * t, aie::add(c, d));
+    }
+    aie::vector<bfloat16, 16> hi, lo;
+    al::split2<16>(al::inv_rms<{{ H }}, 8>(al::row8_reduce<false>(aie::load_v<64>(q)).template grow<16>(), {{ eps }}f), hi, lo);
+    aie::store_v(st->inv.hi, al::rep8(hi.template extract<8>(0)));
+    aie::store_v(st->inv.lo, al::rep8(lo.template extract<8>(0)));
+}
+}  // namespace
+
+extern "C" {
+
+// the stream's gamma (the call's first X object: H values)
+void {{ p }}_gam(const bfloat16 *__restrict in, bfloat16 *__restrict gam)
+{
+    al::copy<{{ H }}, 32>(gam, in);
+}
+
+// the group's scatter weights of stream s (a W object: [token 8][stream {{ hc }}][hi, lo]) -> ws [token][hi, lo]
+void {{ p }}_w(const bfloat16 *__restrict in, bfloat16 *__restrict ws, int32_t s)
+{
+    for (int t = 0; t < 8; t++) {
+        ws[2 * t] = in[{{ 2 * hc }} * t + 2 * s];
+        ws[2 * t + 1] = in[{{ 2 * hc }} * t + 2 * s + 1];
+    }
+}
+
+// pass A, chunk kc (8 tokens x {{ C }} channels) of a group: g[t][{{ C }} kc + j] = bf16(x + w_t o) (x + o w_hi + o w_lo in
+// fp32), ss[t][32 lanes] += its squares
+void {{ p }}_a(const bfloat16 *__restrict x, const bfloat16 *__restrict o, bfloat16 *__restrict g,
+               al::norm_state<8> *__restrict st, const bfloat16 *__restrict ws, int32_t kc)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    for (int t = 0; t < 8; t++) {
+        const bfloat16 __aie_dm_resource_a *__restrict px = al::bank<aie_dm_resource::a>(x + {{ C }} * t);
+        const bfloat16 __aie_dm_resource_b *__restrict po = al::bank<aie_dm_resource::b>(o + {{ C }} * t);
+        bfloat16 *__restrict pg = g + {{ H }} * t + {{ C }} * kc;
+        const aie::vector<bfloat16, 32> wh = aie::broadcast<bfloat16, 32>(ws[2 * t]);
+        const aie::vector<bfloat16, 32> wl = aie::broadcast<bfloat16, 32>(ws[2 * t + 1]);
+        aie::accum<accfloat, 32> acc(aie::load_v<32>(st->ss + 32 * t));
+        if (kc == 0)
+            acc = aie::zeros<accfloat, 32>();
+        AIE_PREPARE_FOR_POSTPIPELINING
+        for (int j = 0; j < {{ C // 32 }}; j++) {
+            const aie::vector<bfloat16, 32> vo = aie::load_v<32>(po);
+            const aie::vector<bfloat16, 32> v =
+                aie::mac(aie::mac(aie::accum<accfloat, 32>(aie::load_v<32>(px)), vo, wh), vo, wl).template to_vector<bfloat16>();
+            px += 32;
+            po += 32;
+            aie::store_v(pg, v);
+            pg += 32;
+            acc = aie::mac_square(acc, v);
+        }
+        aie::store_v(st->ss + 32 * t, acc.template to_vector<float>());
+    }
+}
+
+// pass A without a combine (the first mixer: x the embeddings): g[t][{{ C }} kc + j] = x, ss[t][32 lanes] += its squares
+void {{ p }}_a0(const bfloat16 *__restrict x, bfloat16 *__restrict g, al::norm_state<8> *__restrict st, int32_t kc)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    for (int t = 0; t < 8; t++) {
+        const bfloat16 __aie_dm_resource_a *__restrict px = al::bank<aie_dm_resource::a>(x + {{ C }} * t);
+        bfloat16 *__restrict pg = g + {{ H }} * t + {{ C }} * kc;
+        aie::accum<accfloat, 32> acc(aie::load_v<32>(st->ss + 32 * t));
+        if (kc == 0)
+            acc = aie::zeros<accfloat, 32>();
+        AIE_PREPARE_FOR_POSTPIPELINING
+        for (int j = 0; j < {{ C // 32 }}; j++) {
+            const aie::vector<bfloat16, 32> v = aie::load_v<32>(px);
+            px += 32;
+            aie::store_v(pg, v);
+            pg += 32;
+            acc = aie::mac_square(acc, v);
+        }
+        aie::store_v(st->ss + 32 * t, acc.template to_vector<float>());
+    }
+}
+
+// pass B, chunk kc: its {{ C // 8 }} panels (8 tokens x 8 channels) of bf16(g gamma) (1 / rms) as bfp16ebs8 -> out
+void {{ p }}_b(const bfloat16 *__restrict g, const bfloat16 *__restrict gam, al::norm_state<8> *__restrict st,
+               al::panel *__restrict out, int32_t kc)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    if (kc == 0)
+        {{ p }}_inv(st);
+    const aie::vector<bfloat16, 64> vh = aie::load_v<64>(st->inv.hi);
+    const aie::vector<bfloat16, 64> vl = aie::load_v<64>(st->inv.lo);
+    al::BOut<aie_dm_resource::c> o(out);
+    const bfloat16 *__restrict pg = g + {{ C }} * kc;
+    const bfloat16 *__restrict pw = gam + {{ C }} * kc;
+    AIE_LOOP_NO_UNROLL
+    for (int kb = 0; kb < {{ C // 8 }}; kb++) {
+        const aie::vector<bfloat16, 64> xp = al::load_rows<8, 8>(pg, {{ H }});
+        const aie::vector<bfloat16, 64> xw = aie::mul(xp, aie::load_v<8>(pw).template grow_replicate<64>())
+                                                 .template to_vector<bfloat16>();
+        o.push(aie::mac(aie::mul(xw, vh), xw, vl).template to_vector<bfp16ebs8>());
+        pg += 8;
+        pw += 8;
+    }
+}
+
+}  // extern "C"
