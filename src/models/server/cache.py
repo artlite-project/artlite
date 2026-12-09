@@ -19,8 +19,9 @@ state was saved): at each prompt's end, after it ran (the next request re-render
 a client's own echo of a tool call, a newline before the end token -; a regenerated answer starts from its logits),
 where the conversation's first user message begins (``Model.user_turn``: the system prompt and tools, which the
 client's next sessions share) and at a saved sequence's end; with a template that drops the earlier answers'
-thoughts (Qwen3.5's, MiniCPM-V's, ``preserve_thinking`` off: the next user message re-renders this answer's opener,
-before the prompt's end) also where the last message begins (``Model.turn``). The marks inside a prompt (``marks``)
+thoughts (Qwen3.5's, MiniCPM-V's, ``preserve_thinking`` off) or when a prompt ends inside an open thought (clients
+that drop ``reasoning_content`` or an empty thought: the next turn re-renders this answer's opener before the prompt's
+end) also where the last message begins (``Model.turn``). The marks inside a prompt (``marks``)
 run it in parts: the first user message's at the cache group below (the long part after it starts where a prefill
 chunk can), the last message's at its token (the part after it is the opener's few tokens: a split there costs ~0.14
 s on the 35B-A3B, at the group ~0.2-0.3 s). At most ``checkpoints`` per sequence (the oldest go first, the lowest

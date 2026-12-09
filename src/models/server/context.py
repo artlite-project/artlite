@@ -326,9 +326,12 @@ class ApiContext:
         # the content is that answer alone, the thought split off where reasoning_format none leaves it in the content
         whole = got is not None and got[0].kind != "structural_tag" and (calls is None or calls.choice == "auto")
         reasoning = whole or (req.reasoning_format or options.reasoning_format) != "none"
-        # (a template that drops the earlier answers' thoughts renders this answer's opener otherwise next time)
-        keeps = prompts.template_options(req.chat_template_kwargs)[1] and "preserve_thinking" in self.info.chat_template
+        # (a template that drops the earlier answers' thoughts, or a prompt ending inside an open thought when the
+        # client does not echo reasoning_content or the thought is empty, renders this answer's opener otherwise next time)
+        keeps = prompts.template_options(req.chat_template_kwargs, req.reasoning_effort)[1] and \
+            "preserve_thinking" in self.info.chat_template
+        answer_mark = not keeps or (cont is None and prompts.inside(ids))
         return self.job(req, ids, think=think, reasoning=reasoning, max_tokens=req.max_completion_tokens,
-                        conv_id=conv_id, tools=calls, answer_mark=not keeps, grammar=grammar, ban=ban,
+                        conv_id=conv_id, tools=calls, answer_mark=answer_mark, grammar=grammar, ban=ban,
                         opened=True if cont == "reasoning_content" else None, budget=budget, cid=cid,
                         continued=cont is not None, chat=True)

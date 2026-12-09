@@ -86,6 +86,23 @@ def test_answer_mark() -> None:
         assert engine.cached == npu.seq[:npu.position]
 
 
+def test_answer_mark_open_thought() -> None:
+    """A prompt ending inside an open thought on a preserving template also checkpoints where the last message begins
+    when the client does not echo reasoning_content."""
+    with served(exact=True, turns=TURNS, reasoning=QWEN, template=KEEPS) as (model, npu, engine, client):
+        think = {"chat_template_kwargs": {"enable_thinking": True}}
+        turn = [{"role": "system", "content": words(20, "s")}, {"role": "user", "content": words(20, "u")}]
+        ids = model.chat(turn, think=True)
+        at = len(ids) - 1 - ids[::-1].index(model.tokenizer.id("<|assistant|>"))
+        npu.replies = [["Hmm", "</think>", "x"], ["z"]]
+        chat(client, turn, **think)
+        assert ("checkpoint", at) in npu.calls and ("checkpoint", len(ids)) in npu.calls
+        r = chat(client, turn + [{"role": "assistant", "content": "x"}, {"role": "user", "content": "more"}],
+                 **think).json()
+        assert r["timings"]["cache_n"] == at and ("restore", at, True) in npu.calls
+        assert engine.cached == npu.seq[:npu.position]
+
+
 @pytest.mark.parametrize("exact", [True, False], ids=["recurrent", "rewinds"])
 def test_conversations(exact: bool) -> None:
     """Two conversations in turns: each one's next turn continues it from RAM (its records from where the device holds
