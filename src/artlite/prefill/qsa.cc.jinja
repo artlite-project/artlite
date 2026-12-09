@@ -1,0 +1,58 @@
+// QsaPoolOperator: a record's pooled keys and its tokens' raw keys (module docstring of prefill/qsa.py)
+{% set krope = km.rope(32) %}
+{{ krope.src }}
+
+namespace {
+// x (32 fp32) . y summed into a (fp32 products of bf16 parts, as the decode's)
+[[clang::always_inline]] inline aie::accum<accfloat, 32> {{ p }}_fma32(aie::accum<accfloat, 32> a, aie::vector<float, 32> x,
+                                                                      aie::vector<float, 32> y)
+{
+    aie::vector<bfloat16, 32> xh, xl, yh, yl;
+    al::split2<32>(x, xh, xl);
+    al::split2<32>(y, yh, yl);
+    return aie::mac(aie::mac(aie::mac(a, xh, yh), xh, yl), xl, yh);
+}
+}  // namespace
+
+extern "C" {
+
+// in: the record's 32 tokens' raw keys [token][{{ D }}] bf16 -> raw (as they are); wc: the key norm's weights
+// ({{ D }} fp32), then the 8 blocks' rotations [cos 32 | sin 32] fp32; per block b its 4 keys summed (fp32), / rms (eps
+// {{ eps16 }}: the mean's norm) w, dims 0 .. 63 rotated -> k[b]; the record: per d-block the panel of the 8 keys' 8 dims
+// (bfp16) -> rec
+void {{ p }}_pool(const bfloat16 *__restrict in, const bfloat16 *__restrict wc, al::panel *__restrict rec,
+                  bfloat16 *__restrict raw, float *__restrict k)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    al::copy<{{ 32 * D }}, 32>(raw, in);
+    const float *__restrict w = reinterpret_cast<const float *>(wc);
+    const float *__restrict cs = w + {{ D }};
+    AIE_LOOP_NO_UNROLL
+    for (int b = 0; b < 8; b++) {
+        const bfloat16 *__restrict x = in + {{ 4 * D }} * b;
+        float *__restrict kb = k + {{ D }} * b;
+        aie::accum<accfloat, 32> ss = aie::zeros<accfloat, 32>();
+        AIE_LOOP_NO_UNROLL
+        for (int d = 0; d < {{ D }}; d += 32) {
+            aie::accum<accfloat, 32> a(aie::load_v<32>(x + d));
+            a = aie::add(aie::add(aie::add(a, aie::load_v<32>(x + {{ D }} + d)), aie::load_v<32>(x + {{ 2 * D }} + d)),
+                         aie::load_v<32>(x + {{ 3 * D }} + d));
+            const aie::vector<float, 32> v = a.template to_vector<float>();
+            aie::store_v(kb + d, v);
+            ss = {{ p }}_fma32(ss, v, v);
+        }
+        const float r = al::inv_rms<{{ D }}, 1>(
+            aie::broadcast<float, 16>(aie::reduce_add(ss.template to_vector<float>())), {{ eps16 }}f).get(0);
+        AIE_LOOP_NO_UNROLL
+        for (int d = 0; d < {{ D }}; d += 32)
+            aie::store_v(kb + d, al::mulff<32>(al::mulff<32>(aie::load_v<32>(kb + d), aie::broadcast<float, 32>(r)),
+                                               aie::load_v<32>(w + d)));
+        {{ krope }}(kb, cs + 64 * b);
+    }
+    al::BOut<> o(rec);
+    AIE_LOOP_NO_UNROLL
+    for (int d = 0; d < {{ D // 8 }}; d++)
+        o.push(aie::accum<accfloat, 64>(al::load_rows<8, 8>(k + 8 * d, {{ D }})).template to_vector<bfp16ebs8>());
+}
+
+}  // extern "C"

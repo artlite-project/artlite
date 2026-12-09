@@ -1,6 +1,6 @@
 
-// A core's workspace: ssm_norm (fp32), y ([8][256] fp32), silu(z) ([8][256] bf16), the rows' 1 / rms ([16][hi 32 | lo
-// 32] bf16), ssm_norm as bf16 ([{{ D // 32 }}][hi 32 | lo 32])
+// A core's workspace: ssm_norm (fp32), y ([8][256] fp32), silu(z) ([8][256] bf16; Qwen4's sigmoid(z)), the rows'
+// 1 / rms ([16][hi 32 | lo 32] bf16), ssm_norm as bf16 ([{{ D // 32 }}][hi 32 | lo 32])
 struct {{ p }}_ws {
     float nw[{{ D }}], y[{{ 8 * 256 }}];
     bfloat16 zs[{{ 8 * 256 }}], ivt[1024], nwt[{{ 2 * D }}];
@@ -8,7 +8,7 @@ struct {{ p }}_ws {
 static_assert(sizeof({{ p }}_ws) == {{ 4 * (2 * D + 3584) }});
 
 namespace {
-{% set silu = km.act(km.SILU) %}
+{% set silu = km.act(km.SIGMOID if sigmoid else km.SILU) %}
 {{ silu.src }}
 }  // namespace
 

@@ -30,9 +30,9 @@ or a layer's own rows). Streams per column:
 - O (joined, 1 KB parts): per chunk o (the head's 128 values, bf16, into the O buffer at the head's place of the
   ssm_out input), then the state quarters back (GSTATE).
 
-``GdnOutOperator``: one core per column: per 8 tokens and pair of the column's v heads rms(o) ssm_norm silu(z) as the
-ssm_out GEMM's bfp16 A panels; first the new conv state: the qkv rows of the last three valid tokens (GC: G's rows of
-the whole prompt chunk, a runtime offset: ``conv_offset``) into GHDR.
+``GdnOutOperator``: one core per column: per 8 tokens and pair of the column's v heads rms(o) ssm_norm silu(z) (Qwen4's
+sigmoid(z): ``QwenConfig.gdn_sigmoid``) as the ssm_out GEMM's bfp16 A panels; first the new conv state: the qkv rows of
+the last three valid tokens (GC: G's rows of the whole prompt chunk, a runtime offset: ``conv_offset``) into GHDR.
 """
 
 import math
@@ -568,7 +568,7 @@ class GdnOutOperator(ArtcOperator):
 
     def get_kernel_src(self) -> str:
         p = self.pfx
-        return _OUT.render(p=p, D=D, OBJ=self.OBJ, eps=repr(self.cfg.rms_norm_eps))
+        return _OUT.render(p=p, D=D, OBJ=self.OBJ, eps=repr(self.cfg.rms_norm_eps), sigmoid=self.cfg.gdn_sigmoid)
 
     def conv_offset(self, n: int) -> int:
         """The ``gdn_conv`` parameter of a chunk of n valid tokens: GC's first element of row n - 3."""

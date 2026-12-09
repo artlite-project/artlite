@@ -11,11 +11,12 @@ layer, after the post-attention norm with lo panels (PXM: per token [x hi | x lo
    experts' gate / up (H) and down (Y, ``expert_gemm``), the combine (DL: the delta per token,
    ``gather.CombineOperator``);
 
-then the model's residual norm adds DL. PARO (``paro``: rotated inputs, ``decode.rotated``): the norm's x / rms as bf16
-blocks, its rotated copy (the experts' gate / up rotation) as [hi | lo] panels (XR: the router's and the shared expert's
-A, their rows folded into it; ``prefill.rotate``'s hilo: one panel of x' flips the top 8 of 2-3% of the tokens a layer)
-and as bf16 rows (PXR: its rows_out), which the gather takes plain; the experts' h rotated in place before their downs
-(``slot_rot``). The router and the shared expert's GEMMs run one item each over the chunk
+then the model's residual norm adds DL. ``plain``: the block's input comes as [hi | lo] panels (PXM) and as bf16 rows
+(PXR), which the gather takes plain (Qwen4's hyper-connections: the mixer's output, ``prefill.hc.mix``). PARO
+(``paro``: rotated inputs, ``decode.rotated``): the norm's x / rms as bf16 blocks, its rotated copy (the experts' gate /
+up rotation) as [hi | lo] panels (XR: the router's and the shared expert's A, their rows folded into it;
+``prefill.rotate``'s hilo: one panel of x' flips the top 8 of 2-3% of the tokens a layer) and as bf16 rows (PXR: its
+rows_out), which the gather takes plain; the experts' h rotated in place before their downs (``slot_rot``). The router and the shared expert's GEMMs run one item each over the chunk
 (from ``sub`` tokens on: their token chunks a scratchpad parameter, ``params``; an item per sub-chunk would pay each
 item's pipeline fill and drain). The buffers are the chunk's, shared by the layers (one layer's block in flight). ``cap``: chunks per column at most (the worst case of a chunk of ``max_t`` tokens: ceil((256 + max_t k /
 CHUNK) / COLS))."""
@@ -41,11 +42,12 @@ class MoEPrefill:
     a shared expert without a gate row (``gemm.gated``) weighs 1."""
 
     def __init__(self, image: object, *, layers: list[int], sizes: tuple[int, ...], sub: int, eps: float,
-                 gating: str = "softmax", paro: int = 0):
+                 gating: str = "softmax", paro: int = 0, plain: bool = False):
         """paro: a PARO checkpoint's (rotated inputs: module docstring's "PARO"), the bytes of a token's row of the
-        rotated copy's hi and lo panels (XR)."""
+        rotated copy's hi and lo panels (XR); plain: the gather's rows plain from PXR (module docstring)."""
         cfg = image.cfg
         self.img, self.layers, self.sub, self.eps, self.gating, self.paro = image, layers, sub, eps, gating, paro
+        self.plain = plain or bool(paro)  # (the gather's rows from PXR, as they are)
         self.H, self.E, self.K = cfg.hidden_size, cfg.n_experts, cfg.n_experts_used
         self.F, self.Fs = cfg.expert_ffn, cfg.shared_ffn
         self.gated = MG.gated(image.region(layers[0], "moe_in"))
@@ -54,7 +56,7 @@ class MoEPrefill:
         self.pitch = MG.shared_pitch(image, layers)
         self._gemms: dict = {}
         self._ops: dict = {}
-        self.gnorm = GatherNormOperator(E=self.H, eps=eps, cap=self.cap, plain=bool(paro))
+        self.gnorm = GatherNormOperator(E=self.H, eps=eps, cap=self.cap, plain=self.plain)
         self.srot = SlotRotOperator(K=self.F, cap=self.cap) if paro else None
         self.gu = {L: self._op(ExpertGemmOperator.of("gu", image.region(L, "exp_gu"), cap=self.cap, out=self.F))
                    for L in layers}
@@ -95,7 +97,9 @@ class MoEPrefill:
     def rows(self) -> dict[str, int]:
         """Bytes per token of the per-token buffers."""
         g = self.gemms(self.layers[0], self.sub)
-        x = {"XR": self.paro, "PXR": 2 * self.H} if self.paro else {"PXM": 2 * self.H * 9 // 8}  # (the A, the rows)
+        x = {"XR": self.paro} if self.paro else {"PXM": 2 * self.H * 9 // 8}  # (the A, the rows)
+        if self.plain:
+            x["PXR"] = 2 * self.H
         return x | {"LG": 2 * g.router.op.N, "HS": self.Fs * 9 // 8, "DS": 2 * ds_row(self.H, self.pitch),
                     "DL": 2 * self.H}
 
@@ -157,7 +161,7 @@ class MoEPrefill:
         ids, wts = MP.route(lg[:n], self.K, E=self.E, per_col=self.E // COLS, pitch=pitch, gating=self.gating)
         sg = lg[:n, MG.PASS // 2].astype(np.float64) if self.gated else None
         plan = MP.Plan.of(ids, cap=self.cap, E=self.E)
-        px = self._addr(dev, lib, "PXR" if self.paro else "PX") + 2 * self.H * np.arange(T, dtype=np.int64)
+        px = self._addr(dev, lib, "PXR" if self.plain else "PX") + 2 * self.H * np.arange(T, dtype=np.int64)
         w = self.gnorm.cb_words
         v = dev.view("CBG").view(np.uint32)
         self.gnorm.streams([px[r] for r in plan.rows], plan.sizes,

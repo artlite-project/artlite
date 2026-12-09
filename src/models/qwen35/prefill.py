@@ -172,7 +172,7 @@ class QwenPrefill(ChunkPrefill):
         # (an MoE model's FFN: ``moe.prefill``; its marks per size: (layer, the items that start its pieces: the shared
         # expert's, the gathered norm's, the expert GEMMs'))
         self.moe = MoEPrefill(img, layers=self.layers, sizes=self.sizes, sub=SUB, eps=cfg.rms_norm_eps,
-                              paro=9 * self.kh // 4 if self.paro else 0) if cfg.moe else None
+                              paro=9 * self.kh // 4 if self.paro else 0, plain=bool(cfg.hc)) if cfg.moe else None
         self._moe_marks: dict[int, list[tuple[int, tuple[int, int, int]]]] = {}
         self._gemms: dict[str, object] = {}  # (one object per distinct GEMM)
         self._k_parts: dict[tuple, int] = {}  # (per region shape and size: output projections in resident K parts)
@@ -436,7 +436,7 @@ class QwenPrefill(ChunkPrefill):
         """(sub-chunks of ``_t`` tokens, a single one on dedicated operators for a ``SMALL`` size; the layers' first
         items in ``_starts``; ``packed``, ``tree``: the packed or tree GDN operators and the packed attention, the segments in
         SEG; ``fresh``: the packed GDN operators and the unpacked attention)"""
-        ov, cfg, sl = self.ov, self.cfg, self._sl
+        cfg, sl = self.cfg, self._sl
         t = self._t(T)
         S, o = T // t, self.sz[t]
 
@@ -477,35 +477,7 @@ class QwenPrefill(ChunkPrefill):
             g_rb, a_rb = self.rb_g[kind], self.rb_a[kind]
             rl += [(g.op, a_in(g, j * t), self._w(g), tok("G", j, g.op, i=2, row=g_rb))
                    for g in p_in.gemms for j in range(S)]
-            if cfg.attention[L]:
-                prep, attn = self._prep(p_in.layout, T), (self.pattn if packed or tree else self.attn)[T]
-                kv0, hb = ov.kv_off[L], ov.ash.kvh * ov.ash.head_bytes
-                qn = f"PQN[{self.qn_off[L]}:{self.qn_off[L] + 4 * 2 * AP.HD}]"
-                qs_g = COLS * 2 * prep.qc * AP.SLOT  # (bytes of a token group's Q slots: QS pass-major)
-                u = prep.T  # (tokens per prep: a sub-chunk, or ``SPLIT_PREP``)
-                grp = u // 32 * AP.GROUP  # (its cache groups)
-                rl += [(prep, sl("G", j * u * g_rb, prep, i=0), sl("PCS", j * u * 256, prep, i=1), qn,
-                        sl("QS", j * u // 8 * qs_g, prep, i=3), f"KV[{kv0 + j * grp}:{kv0 + j * grp + hb}]")
-                       for j in range(T // u if T >= SUB else 1)]
-                rl.append((attn, sl("QS", 0, attn, i=0), f"KV[{kv0}:{kv0 + hb}]", sl("A", 0, attn, i=2),
-                           *([sl("SEG", 0, attn, i=3)] if packed or tree else [])))
-            else:
-                gprep, scan, gout = self._gdn_ops(p_in.layout, T, packed or fresh, tree)
-                i = self.gdn.index(L)
-                pp = f"PP[{self.pp_off[L]}:{self.pp_off[L] + self.n_p}]"
-                gh = f"GHDR[{ov.ghdr[L]}:{ov.ghdr[L] + gout.ghdr_bytes}]"
-                gs = f"GSTATE[{ov.gstate[L]}:{ov.gstate[L] + COLS * ov.gsh.n_panels * GD.PANEL}]"
-                cv = [sl("CVL", 3 * i * g_rb, gprep, i=1)] + [sl("G", (j * t - 3) * g_rb, gprep, i=1)
-                                                              for j in range(1, S)]
-                pr = arg_bytes(gprep, 4)  # (a sub-chunk's records)
-                pm = arg_bytes(gprep, 3) if packed or tree or fresh else 4 * t  # (an object per sub-chunk, GdnPrep.mask)
-                rl += [(gprep, tok("G", j, gprep, i=0, row=g_rb), cv[j], pp, sl("PM", j * pm, gprep, i=3),
-                        sl("PR", j * pr, gprep, i=4)) for j in range(S)]
-                rl.append((scan, sl("PR", 0, scan, i=0), tok("G", 0, scan, i=1, row=g_rb),
-                           sl("CVL", 3 * i * g_rb, scan, i=2), pp, gs, tok("O", 0, scan, i=5, row=self.rb_o)))
-                gc = sl("CVL", 3 * i * g_rb, gout, i=2) if tree else sl("G", 0, gout, i=2)
-                rl += [(gout, tok("O", j, gout, i=0, row=self.rb_o), tok("G", j, gout, i=1, row=g_rb), gc, pp, gh,
-                        tok("A", j, gout, i=5, row=a_rb)) for j in range(S)]
+            rl += self._block_items(L, T, p_in, packed=packed, tree=tree, fresh=fresh)
             out, fp = o.plans[(L, self._phases(L)[1])], o.f_part
             pan = self._norm(L, "post_attention_norm")
             ain = "A"
@@ -586,6 +558,49 @@ class QwenPrefill(ChunkPrefill):
     # ------------------------------------------------------------------
     # Buffers
     # ------------------------------------------------------------------
+
+    def _block_items(self, L: int, T: int, p_in: PG.PhasePlan, *, packed: bool = False, tree: bool = False,
+                     fresh: bool = False) -> list[tuple]:
+        """Layer L's attention or GDN block of a chunk of size T after its input projections (``p_in``'s GEMMs into G):
+        its ops over the sub-chunks, the output in A (``_runlist_of``'s ``packed``, ``tree``, ``fresh``)."""
+        ov, cfg, sl, t = self.ov, self.cfg, self._sl, self._t(T)
+        S = T // t
+        g_rb, a_rb = self.rb_g[self._phases(L)[0]], self.rb_a[self._phases(L)[0]]
+
+        def tok(buf: str, j: int, op: object, *, i: int, row: int = 0) -> str:
+            return sl(buf, j * t * (row or self.rb[buf]), op, i=i)
+
+        rl: list[tuple] = []
+        if cfg.attention[L]:
+            prep, attn = self._prep(p_in.layout, T), (self.pattn if packed or tree else self.attn)[T]
+            kv0, hb = ov.kv_off[L], ov.ash.kvh * ov.ash.head_bytes
+            qn = f"PQN[{self.qn_off[L]}:{self.qn_off[L] + 4 * 2 * AP.HD}]"
+            qs_g = COLS * 2 * prep.qc * AP.SLOT  # (bytes of a token group's Q slots: QS pass-major)
+            u = prep.T  # (tokens per prep: a sub-chunk, or ``SPLIT_PREP``)
+            grp = u // 32 * AP.GROUP  # (its cache groups)
+            rl += [(prep, sl("G", j * u * g_rb, prep, i=0), sl("PCS", j * u * 256, prep, i=1), qn,
+                    sl("QS", j * u // 8 * qs_g, prep, i=3), f"KV[{kv0 + j * grp}:{kv0 + j * grp + hb}]")
+                   for j in range(T // u if T >= SUB else 1)]
+            rl.append((attn, sl("QS", 0, attn, i=0), f"KV[{kv0}:{kv0 + hb}]", sl("A", 0, attn, i=2),
+                       *([sl("SEG", 0, attn, i=3)] if packed or tree else [])))
+        else:
+            gprep, scan, gout = self._gdn_ops(p_in.layout, T, packed or fresh, tree)
+            i = self.gdn.index(L)
+            pp = f"PP[{self.pp_off[L]}:{self.pp_off[L] + self.n_p}]"
+            gh = f"GHDR[{ov.ghdr[L]}:{ov.ghdr[L] + gout.ghdr_bytes}]"
+            gs = f"GSTATE[{ov.gstate[L]}:{ov.gstate[L] + COLS * ov.gsh.n_panels * GD.PANEL}]"
+            cv = [sl("CVL", 3 * i * g_rb, gprep, i=1)] + [sl("G", (j * t - 3) * g_rb, gprep, i=1)
+                                                          for j in range(1, S)]
+            pr = arg_bytes(gprep, 4)  # (a sub-chunk's records)
+            pm = arg_bytes(gprep, 3) if packed or tree or fresh else 4 * t  # (an object per sub-chunk, GdnPrep.mask)
+            rl += [(gprep, tok("G", j, gprep, i=0, row=g_rb), cv[j], pp, sl("PM", j * pm, gprep, i=3),
+                    sl("PR", j * pr, gprep, i=4)) for j in range(S)]
+            rl.append((scan, sl("PR", 0, scan, i=0), tok("G", 0, scan, i=1, row=g_rb),
+                       sl("CVL", 3 * i * g_rb, scan, i=2), pp, gs, tok("O", 0, scan, i=5, row=self.rb_o)))
+            gc = sl("CVL", 3 * i * g_rb, gout, i=2) if tree else sl("G", 0, gout, i=2)
+            rl += [(gout, tok("O", j, gout, i=0, row=self.rb_o), tok("G", j, gout, i=1, row=g_rb), gc, pp, gh,
+                    tok("A", j, gout, i=5, row=a_rb)) for j in range(S)]
+        return rl
 
     def _own_sizes(self, own: dict[str, int]) -> None:
         self.cs_rows = own.get("PCS", 0) // 256  # (the cos / sin table: every position the sub-chunks' slices reach)

@@ -281,7 +281,9 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         # sequences: every chain does (``_step_parts``)
         self.ends = True
         self.gdn_steps, self.attn_steps, self.moe_steps = GdnTransfers(self), AttentionSteps(self), MoeTransfers(self)
-        self.qsa = QsaTransfers(self) if cfg.hc and cfg.indexer_heads else None  # (QSA, ``decode.qsa``)
+        # (QSA, ``decode.qsa``: of the attention layers in the overlay's)
+        self.qsa = QsaTransfers(self) if cfg.hc and cfg.indexer_heads and any(cfg.attention[L] for L in self.layers) \
+            else None
         self.attn_steps.qsa = self.qsa
         self.conv = ConvHandoff(self)  # (the conv states between the decode and the prefill)
         if img.screen:
