@@ -14,6 +14,8 @@ each panel = 8 rows x 8 columns, one block per row.
 import numpy as np
 from ml_dtypes import bfloat16
 
+from .. import _native
+
 PANEL_BYTES = 72  # an activation panel: 8 blocks of 9 B
 PANEL_ELEMS = PANEL_BYTES // 2  # (bf16 elements, as the designs' types count them)
 
@@ -64,6 +66,12 @@ def to_panels(x: np.ndarray) -> np.ndarray:
     r, c = x.shape
     b = block_bytes(np.asarray(x, np.float32).reshape(r // 8, 8, c // 8, 8).transpose(0, 2, 1, 3))
     return np.ascontiguousarray(b).reshape(-1).view(bfloat16)
+
+
+def pack_panels(x: np.ndarray, out: np.ndarray, *, bf16: bool = False) -> None:
+    """``to_panels`` of x (rows, cols; cols a multiple of 16) into out (bytes) in C++ (AVX-512, bit for bit), only x's
+    rows' blocks written (a last group's other rows keep theirs); ``bf16``: x's values rounded to bf16 first."""
+    _native.row_panels(np.ascontiguousarray(x, np.float32), out, bf16)
 
 
 def from_panels(b: np.ndarray, rows: int, cols: int) -> np.ndarray:

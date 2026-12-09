@@ -36,4 +36,18 @@ void dit_panels(const PanelRows& rows, uint8_t* out, size_t pitch, bool lo) {
   }
 }
 
+void row_panels(const PanelRows& rows, uint8_t* out) {
+  const int64_t T = rows.T, C = rows.C;
+  const size_t group = size_t(C) / 8 * 72;  // (a token group's row of panels)
+  for (int64_t t = 0; t < T; t++) {
+    uint8_t* row = out + size_t(t / 8) * group + size_t(t % 8) * 9;
+    for (int64_t c = 0; c < C; c += 16) {
+      __m512 v = _mm512_loadu_ps(rows.x + t * C + c);
+      if (rows.bf16) v = round_bf16(v);
+      uint8_t* b0 = row + size_t(c / 8) * 72;
+      pack::bfp16_blocks(v, b0, b0 + 72);
+    }
+  }
+}
+
 }  // namespace artlite

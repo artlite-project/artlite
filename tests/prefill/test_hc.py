@@ -84,21 +84,25 @@ def _xn_ref(xs: torch.Tensor, gamma: torch.Tensor, eps: float) -> torch.Tensor:
     return ref.view(T, hc, COLS, H // COLS).transpose(1, 2).reshape(T, hc * H)
 
 
-@pytest.mark.parametrize("init", [False, True], ids=["add", "init"])
+@pytest.mark.parametrize("mode", ["add", "init", "norm"])
 @pytest.mark.parametrize("T", [64, 256])
-def test_norm(T: int, init: bool) -> None:
+def test_norm(T: int, mode: str) -> None:
     H, hc, eps, dp = 2048, 4, 1e-6, 264
-    g = torch.Generator().manual_seed(T + init)
+    g = torch.Generator().manual_seed(T + len(mode))
     gamma = (torch.rand(hc, H, generator=g) + 0.5).bfloat16()
-    op = HcNormOperator(T=T, eps=eps, init=init, **({} if init else {"d_pitch": dp})).compile()
+    op = HcNormOperator(T=T, eps=eps, mode=mode, **({"d_pitch": dp} if mode == "add" else {})).compile()
     dev = op.device
     xo = artlite.empty((T * hc * H,), dtype=bfloat16, device=dev)
     xnb = artlite.empty((op.xn_elems,), dtype=bfloat16, device=dev)
     gb = artlite.from_numpy(to_numpy(torch.cat([gamma.flatten(), torch.zeros(G_PAD).bfloat16()])), dev)
-    if init:
+    if mode == "init":
         e = (torch.randn(T, H, generator=g) * 2).bfloat16()
         op.dispatch(artlite.from_numpy(to_numpy(e.flatten()), dev), gb, xo, xnb)
         want = e.float()[:, None, :].expand(T, hc, H).bfloat16()
+    elif mode == "norm":
+        want = (torch.randn(T, hc, H, generator=g) * 2).bfloat16()
+        xo = artlite.from_numpy(to_numpy(_blocks(want).flatten()), dev)
+        op.dispatch(xo, gb, xnb)
     else:
         x = (torch.randn(T, hc, H, generator=g) * 2).bfloat16()
         o = torch.randn(T, H, generator=g).bfloat16()

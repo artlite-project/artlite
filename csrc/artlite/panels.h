@@ -20,4 +20,8 @@ struct PanelRows {
 /// keep theirs).
 void dit_panels(const PanelRows& rows, uint8_t* out, size_t pitch, bool lo);
 
+/// The prefill GEMMs' A panels (``artlite.operators.bfp16.to_panels``: bit for bit) of rows (not channels_first) into
+/// out: token t's blocks of 8 channels at [t / 8][C / 8][t % 8][9 B] (only the T tokens' blocks are written).
+void row_panels(const PanelRows& rows, uint8_t* out);
+
 }  // namespace artlite

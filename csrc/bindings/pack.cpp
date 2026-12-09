@@ -146,6 +146,20 @@ void bind_pack(nb::module_& m) {
       "[x | x - bfp16(x)] (2 C channels); only the T tokens' blocks are written (artlite::dit_panels).");
 
   m.def(
+      "row_panels",
+      [](Array<const float, 2> x, Array<uint8_t> out, bool bf16) {
+        const size_t T = x.shape(0), C = x.shape(1);
+        if (C % 16 || (T + 7) / 8 * (C / 8 * 72) > out.shape(0) || T >= (size_t(1) << 31) / 16)
+          throw artlite::Error(std::format("row_panels: {} x {} rows into {} bytes", T, C, out.shape(0)));
+        nb::gil_scoped_release release_gil;
+        artlite::row_panels({x.data(), int64_t(T), int64_t(C), false, bf16}, out.data());
+      },
+      "x"_a, "out"_a.noconvert(), "bf16"_a = false,
+      "The prefill GEMMs' A panels (artlite.operators.bfp16.to_panels: bit for bit) of x (T, C) fp32 (C a multiple of "
+      "16; bf16: its values rounded to bf16 first) into out (bytes: [T / 8][C / 8][8][9 B]); only the T tokens' blocks "
+      "are written (artlite::row_panels).");
+
+  m.def(
       "awq_rows",
       [](Array<uint8_t, 2> out, Array<const int32_t, 2> qweight, Array<const int32_t, 2> qzeros,
          Array<const uint16_t, 2> scales, int group, std::optional<Array<const int32_t>> chan,
