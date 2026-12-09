@@ -2,11 +2,11 @@
 GemmQd, ``prefill.gemm``), model-independent.
 
 - ``router``: the router's rows (BFP16 hi / lo planes per expert, a gated shared expert's gate planes after them)
-  against x as [hi | lo] panels (``PrefillNormOperator(lo=True)``, a PARO layer's ``PrefillRotOperator(hilo=True)``: the
-  weights' K chunks stream twice, ``k_rep``), fp32
-  C, each expert's [hi, lo] row pair summed (``c_pairs``): per token and column c, row width ``router_pitch`` fp32, the
-  column's E / 8 logits from c ``router_pitch`` on, then the shared gate's logit (the second pass's first pair; the
-  rest of that pass: the zero rows of the gate's tile and the next region's tiles, never read).
+  against x as [hi | lo] panels (``PrefillNormOperator(lo=True)``, a PARO layer's ``PrefillRotOperator(hilo=True)``:
+  each weight k-tile against both planes', ``k_rep``), fp32 C, each expert's [hi, lo] row pair summed (``c_pairs``): per
+  token and column c, row width ``router_pitch`` fp32, the column's E / 8 logits from c ``router_pitch`` on, then the
+  shared gate's logit (the second pass's first pair; the rest of that pass: the zero rows of the gate's tile and the
+  next region's tiles, never read).
 - ``shared_gate_up``: the shared expert's gate / up rows ("sgu", ``decode.image.gate_up_rows``) on the hi panels, its
   silu(gate) up as bfp16 panels of the shared width (passes of 64 rows, or a planar format's SiLU groups:
   ``gemm.geometry.gu_groups``).

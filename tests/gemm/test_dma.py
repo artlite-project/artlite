@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 from artlite.decode.image import Block, Region
-from artlite.formats import FORMATS
+from artlite.formats import FORMATS, KT
 from artlite.gemm.gemm_q import GemmQOperator
 from artlite.gemm.gemm_qd import GemmQdOperator
 from artlite.gemm.geometry import LINE, line_window
@@ -33,9 +33,9 @@ TILES_1K = {"Q4_K": (16, 9280), "Q4_0": (16, 9280), "Q4_1": (16, 10240), "BFP16"
 
 
 def _op3b(*, M: int, K: int, passes: int, kc_group: int = 0, silu: bool = False, fmt: str = "Q4_K",
-          nrows: int = 4, c_panels: int = 0) -> GemmQOperator:
+          nrows: int = 4, c_panels: int = 0, k_rep: int = 1) -> GemmQOperator:
     """Tiles of 1024 columns (Q4_K and Q4_0: Llama's 9280-B objects, the header half a slice), a row tile's chunks
-    consecutive (or in groups of kc_group)."""
+    consecutive (or in groups of kc_group); ``k_rep`` 2: an MoE router's (A of two planes, fp32 C of row pairs)."""
     R, S = TILES_1K[fmt]
     n_kc = K // 1024
     col_bytes = n_kc * passes * (64 // R) * S
@@ -44,7 +44,7 @@ def _op3b(*, M: int, K: int, passes: int, kc_group: int = 0, silu: bool = False,
     out_cols = [[c * passes * step + step * p for p in range(passes)] for c in range(COLS)]
     return GemmQOperator(fmt=fmt, rows=R, M=M, K=K, N=N, tile_bytes=S, col_bytes=col_bytes, passes=passes,
                          out_cols=out_cols, silu=silu, c_bfp16=silu, kc=1024, kc_group=kc_group, nrows=nrows,
-                         c_panels=c_panels)
+                         c_panels=c_panels, k_rep=k_rep, c_pairs=k_rep > 1)
 
 
 def _op_planar(fmt: str, *, R: int, S: int, kc: int, M: int, K: int, tiles: int, blocks: tuple[tuple[int, int], ...],
@@ -185,10 +185,11 @@ def _expected_b(op: GemmQOperator, c: int, half: int = 0) -> list[np.ndarray]:
 
 def _expected_a(op: GemmQOperator, ch: int, row: int) -> list[np.ndarray]:
     """Element indices (bf16 units into A) of one pass's L1 A objects: MAC pop order
-    [band][k-step][half][8 x 8 panel]."""
-    m, K = op.m, op.K
+    [band][k-step][half][8 x 8 panel] (``k_rep``: per weight k-tile, each plane's)."""
+    m, K, kr = op.m, op.KA, op.k_tiles // op.k_rep
     out = []
-    for kt in range(op.k_tiles):  # panels [token group][k8][36 units]
+    for i in range(op.k_tiles):  # panels [token group][k8][36 units]
+        kt = i % op.k_rep * kr + i // op.k_rep
         g0 = (ch * op.nrows + row) * (m // 8)
         out.append(np.array([((g0 + 2 * band + h) * (K // 8) + 8 * kt + q) * 36 + u
                              for band in range(m // 16) for q in range(8) for h in range(2) for u in range(36)]))
@@ -242,6 +243,18 @@ def test_gemm_q_dataflow(tag: str, fmt: str, kw: dict) -> None:
     _check_l1_q(op)
 
 
+def test_gemm_q_router() -> None:
+    """An MoE router (``moe.gemm.router``): BFP16 tiles against A of two planes (``k_rep``), each weight k-tile
+    streamed once and multiplied by both planes' k-tiles."""
+    op = _op3b(fmt="BFP16", M=256, K=2048, passes=2, k_rep=2)
+    df = op.flow
+    assert df.a_res and op.k_tiles == 2 * 2048 // KT
+    dm.check_memtile_object(df.b_obj * 4, df.b_wdims)
+    dm.check_memtile_object(df.a_obj * 2, df.a_wdims, repeated=df.a_repeat > 1)
+    _check_weights(op, df)
+    _check_activations(op, df)
+
+
 def test_gemm_q_runs() -> None:
     """BFP16 row-group tiles (a PARO checkpoint's F16 shared down: 2 slots of 512 columns in a 9280-byte object) as
     GemmQ tiles of 512 columns, two to an object (``run``)."""
@@ -287,7 +300,7 @@ def _check_weights(op: GemmQOperator, df: object) -> None:
 
 def _check_activations(op: GemmQOperator, df: object) -> None:
     """Every core row of every token chunk, all passes."""
-    a_units = np.arange(op.M * op.K * 9 // 16, dtype=np.int64)
+    a_units = np.arange(op.M * op.a_K * 9 // 16, dtype=np.int64)
     for ch in range(op.mc):
         for row in range(op.nrows):
             tap = op.flow.a_tap(ch, row)

@@ -171,8 +171,8 @@ class GemmQOperator(ArtcOperator):
         32-output parts, drained as 576-byte rows;
         ``a_cols`` = (k0, width): A is the columns k0 .. k0 + K of panels ``width`` columns wide (a projection split
         over K: each part a GEMM of its chunks; default (0, K)). ``nrows``: even for dequantized tiles (pairs).
-        ``k_rep``: A has k_rep K columns, the weights' K chunks stream k_rep times (BFP16 tiles: an MoE router's rows
-        against x as [hi | lo] panels: K' = 2 K). ``c_pairs``: C in fp32, the sums of each pair of adjacent output
+        ``k_rep``: A has k_rep K columns (planes), each weight k-tile multiplies each plane's in turn (BFP16 tiles: an
+        MoE router's rows against x as [hi | lo] panels: K' = 2 K, the weights streamed once). ``c_pairs``: C in fp32, the sums of each pair of adjacent output
         columns (an MoE router's [hi, lo] rows of an expert: its logit), as row-major fp32 objects of n / 2 values (the
         C argument in bf16 units: two per value; ``out_cols`` count them). ``groups``: row-group tiles
         (``decode.image.Block.G``: a tile row holds G rows of kc / G columns, tile i's row r slot j = output row
@@ -545,11 +545,12 @@ class GemmQOperator(ArtcOperator):
                 for h in range(parts):
                     acc = extra[1] if silu or c_pairs else c
                     zero(acc)
-                    for _ in range_(self.k_tiles):
+                    for _ in range_(self.k_tiles // self.k_rep):
                         b = bf.acquire(1)
-                        a = af.acquire(1)
-                        mm(a, b, acc)
-                        af.release(1)
+                        for _r in range(self.k_rep):  # (k_rep: the weight k-tile against each plane's)
+                            a = af.acquire(1)
+                            mm(a, b, acc)
+                            af.release(1)
                         bf.release(1)
                     if silu:  # (gelu: the table copies; silu: the kernel's opaque runtime zero)
                         extra[0](acc, c, st, *(extra[2:4] if gelu else (0,)), *([h] if parts == 2 else []))

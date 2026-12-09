@@ -300,7 +300,7 @@ class Dataflow:
             assert sum(map(len, chains)) <= MAX_CHAIN_BDS, "chained weight fills of more than MAX_CHAIN_BDS shim BDs"
             return chains
         taps = self.b_taps(c)
-        if (len(taps) == len(geo.blocks) and geo.k_rep == 1) or max(n for _, n in geo.blocks) > MAX_BD_ITER:
+        if len(taps) == len(geo.blocks) or max(n for _, n in geo.blocks) > MAX_BD_ITER:
             return None  # (one fill per block already; a BD iterates at most MAX_BD_ITER times)
         if geo.run > 1:  # (objects of run tiles: a BD per unit, [pass][object][its tile][words])
             n = geo.run
@@ -309,7 +309,7 @@ class Dataflow:
                     for rt0, np_ in geo.blocks]
         # chunk k: tile (j, k) at (k // g) n_rt rs + j rs + k % g; pass p's tiles j = rt0 + nt p ..
         return [[TensorAccessPattern(w_dims, base + ((k // g) * n_rt * rs + rt0 * rs + k % g) * tw, [np_, nsl, nt, sw],
-                                     [ps * rs * tw, sw, rs * tw, 1]) for k in list(range(nk)) * geo.k_rep]
+                                     [ps * rs * tw, sw, rs * tw, 1]) for k in range(nk)]
                 for rt0, np_ in geo.blocks]
 
     def a_tap(self, ch: int, row: int) -> TensorAccessPattern:
@@ -320,9 +320,14 @@ class Dataflow:
         assert df.a_res or not geo.dual, "dual: A resident"
         n = 1 if df.a_res else geo.passes
         # panels [group][k8][36]: read [kt][group][8 k-steps x panel]
+        sizes, strides = [n, K // KT, m // 8, 8 * 36], [0, 8 * 36, aK // 8 * 36, 1]
+        if geo.k_rep > 1:  # (the planes' k-tiles in turn per weight k-tile: [kt][plane][group][...], resident)
+            kr = K // geo.k_rep // KT
+            assert df.a_res and kr <= MAX_BD_ITER, "k_rep: A resident, its k-tiles a BD's iterations"
+            sizes, strides = [kr, geo.k_rep, m // 8, 8 * 36], [8 * 36, kr * 8 * 36, aK // 8 * 36, 1]
         return TensorAccessPattern((geo.M * aK * 9 // 16,),
                                    (ch * geo.nrows + row) * (m // 8) * (aK // 8) * 36 + geo.a_k0 // 8 * 36,
-                                   [n, K // KT, m // 8, 8 * 36], [0, 8 * 36, aK // 8 * 36, 1])
+                                   sizes, strides)
 
     def a_split_tap(self, ch: int, c: int) -> TensorAccessPattern:
         """``a_split``: column c's strips of token chunk ``ch`` (bf16 units), its core rows' in turn, each of the

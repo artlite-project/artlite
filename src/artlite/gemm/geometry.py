@@ -307,7 +307,8 @@ class Geometry:
 
     @property
     def k_tiles(self) -> int:
-        """k-tiles of a pass (each of its row tiles over K): ``KT`` columns each."""
+        """A's k-tiles of a pass (each of its row tiles over K): ``KT`` columns each (``k_rep``: each weight k-tile's
+        MMULs on the k_rep planes' k-tiles in turn)."""
         return self.k_rep * (self.n_full * self.nsb + self.tail) * 4 if self.tail else \
             self.k_rep * self.n_kc * (self.kc // KT)
 
@@ -345,7 +346,7 @@ class Geometry:
         nsl, sw = self.fill_units
         hdr = len(self.hdr_groups) * self.slice // 2 if self.hg > 1 else 0
         tail = (self.hdr_units + self.tail) * self.us if self.tail else 0
-        return self.k_rep * self.tiles * ((self.n_full * nsl + tail) * sw + hdr)
+        return self.tiles * ((self.n_full * nsl + tail) * sw + hdr)
 
     @property
     def hdr_plane0(self) -> int:
