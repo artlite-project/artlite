@@ -18,12 +18,14 @@ Checkpoints of a recurrent model (Qwen's Gated DeltaNet states cannot go back: a
 state was saved): at each prompt's end, after it ran (the next request re-renders the answer, often in other tokens -
 a client's own echo of a tool call, a newline before the end token -; a regenerated answer starts from its logits),
 where the conversation's first user message begins (``Model.user_turn``: the system prompt and tools, which the
-client's next sessions share) and at a saved sequence's end; with a template that drops the earlier answers'
-thoughts (Qwen3.5's, MiniCPM-V's, ``preserve_thinking`` off) or when a prompt ends inside an open thought (clients
-that drop ``reasoning_content`` or an empty thought: the next turn re-renders this answer's opener before the prompt's
-end) also where the last message begins (``Model.turn``). The marks inside a prompt (``marks``)
-run it in parts: the first user message's at the cache group below (the long part after it starts where a prefill
-chunk can), the last message's at its token (the part after it is the opener's few tokens: a split there costs ~0.14
+client's next sessions share), periodically along long prompts (every ``CHECKPOINT_STRIDE`` positions on a cache group
+boundary, so diverging near a prompt's tail bounds how much re-prefills) and at a saved sequence's end; with a
+template that drops the earlier answers' thoughts (Qwen3.5's, MiniCPM-V's, ``preserve_thinking`` off) or when a
+prompt ends inside an open thought (clients that drop ``reasoning_content`` or an empty thought: the next turn
+re-renders this answer's opener before the prompt's end) also where the last message begins (``Model.turn``). The marks
+inside a prompt (``marks``) run it in parts: the first user message's at the cache group below (the long part after it
+starts where a prefill chunk can), the periodic ones at cache group multiples past it within the checkpoint and RAM
+budgets, and the last message's at its token (the part after it is the opener's few tokens: a split there costs ~0.14
 s on the 35B-A3B, at the group ~0.2-0.3 s). At most ``checkpoints`` per sequence (the oldest go first, the lowest
 stays). A model that rewinds takes one at a saved sequence's end only (exact there, inside a cache group).
 
@@ -48,6 +50,7 @@ from ..sequence import Sequence
 log = logging.getLogger("artlite.server")
 
 MIN_SAVE = 512  # positions of the device's sequence a prompt may drop without saving them
+CHECKPOINT_STRIDE = 4096  # positions between periodic checkpoints in a recurrent model's long prompt
 
 
 def common_prefix(a: list[int] | Sequence, b: list[int] | Sequence) -> int:
@@ -152,12 +155,13 @@ class PromptCache:
         """Put the device where ``ids`` continue from: the positions kept (the device holds ``ids[:kept]``), the logits
         of the last one when all of them are (the checkpoint of a prompt that ended there), and how (for the log)."""
         npu, act = self.npu, self.active
-        best, kept = act, 0
+        best, kept, matched = act, 0, 0
         if enabled:
             for e in (act, *reversed(self.entries)):
-                k = self._keeps(e, common_prefix(e.tokens, ids), len(ids))
+                c = common_prefix(e.tokens, ids)
+                k = self._keeps(e, c, len(ids))
                 if k > kept:
-                    best, kept = e, k
+                    best, kept, matched = e, k, c
         how = ""
         if best is act:
             if kept < len(act.tokens):  # (in place: a checkpoint or a rewind)
@@ -168,7 +172,7 @@ class PromptCache:
                 cp = self.active.checkpoints.get(kept)
                 if cp is not None and (npu.recurrent or kept % npu.group):
                     npu.restore(kept, cp)
-                    how = f"checkpoint at {kept}"
+                    how = f"checkpoint at {kept}" + (f" ({matched} matched)" if matched > kept else "")
                 elif kept:
                     kept = npu.rewind(kept)
                 else:
@@ -190,7 +194,7 @@ class PromptCache:
                 best.cut(kept)
                 self.active = best
             how = (f"a {len(best.tokens)}-token sequence from RAM ({kept - d} positions' records in "
-                   f"{time.perf_counter() - t0:.2f} s)")
+                   f"{time.perf_counter() - t0:.2f} s" + (f"; {matched} matched" if matched > kept else "") + ")")
         self._fit()
         return kept, self.active.logits.get(kept) if kept == len(ids) else None, how
 
@@ -247,7 +251,8 @@ class PromptCache:
         """The positions inside a prompt (after ``kept``, before its end) where it stops for a checkpoint, a recurrent
         model's: where the first user message begins, at the cache group below (none in the group a prompt from a group
         starts in; in the group of a prompt from inside one, at its token: those run as decode steps anyway);
-        ``answer``: also where the last message begins."""
+        periodic marks every ``CHECKPOINT_STRIDE`` tokens (rounded up to ``group``) past ``kept`` and the first user
+        message, capped by ``checkpoints`` and ``ram``; ``answer``: also where the last message begins."""
         if not self.npu.recurrent or self.max_checkpoints <= 0:
             return []
         t = np.asarray(ids.ids if isinstance(ids, Sequence) else ids, np.int64)
@@ -258,13 +263,31 @@ class PromptCache:
             hits = np.flatnonzero((np.lib.stride_tricks.sliding_window_view(t, len(pattern)) == pattern).all(1))
             return int(hits[-1 if last else 0]) if len(hits) else None
 
-        out = set()
+        out: set[int] = set()
+        user: int | None = None
         if (m := find(self.user_turn, False)) is not None:
             g = m - m % self.npu.group
             if g > kept or kept % self.npu.group:
-                out.add(g if g > kept else m)
-        if answer and (m := find(self.turn, True)) is not None:
-            out.add(m)
+                user = g if g > kept else m
+                out.add(user)
+        ans = find(self.turn, True) if answer else None
+        if ans is not None:
+            out.add(ans)
+        if CHECKPOINT_STRIDE > 0 and self.max_checkpoints > 1:
+            g = self.npu.group
+            step = -(-CHECKPOINT_STRIDE // g) * g
+            base = max(kept, user if user is not None else 0)
+            start = base + (-base % g)
+            stop = (ans if ans is not None and kept < ans < len(ids) else len(ids)) - g
+            periodic = list(range(start + step, stop + 1, step))
+            if periodic:
+                has_low = bool(self.active.checkpoints) or (user is not None and kept < user < len(ids))
+                reserve = 1 + int(has_low) + int(ans is not None and kept < ans < len(ids))
+                limit = max(self.max_checkpoints - reserve, 0)
+                if self.ram > 0 and self._checkpoint_bytes > 0:
+                    limit = min(limit, max(self.ram // self._checkpoint_bytes - reserve, 0))
+                if limit > 0:
+                    out.update(periodic[-limit:])
         return sorted(m for m in out if kept < m < len(ids))
 
     def checkpoint(self, tokens: list[int] | Sequence, logits: np.ndarray | None = None) -> None:

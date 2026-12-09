@@ -137,6 +137,55 @@ def test_first_user_message() -> None:
         assert r["timings"]["cache_n"] == at and ("restore", at, True) in npu.calls
 
 
+def test_periodic_checkpoints(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Periodic chunk-aligned checkpoints after the first user message bound how much a divergence before the prompt
+    end re-prefills, without splitting before the first user message."""
+    monkeypatch.setattr(cache, "CHECKPOINT_STRIDE", 16)
+    with served(exact=True, turns=TURNS) as (model, npu, engine, client):
+        system = {"role": "system", "content": words(30, "s")}
+        at = model.chat([system, {"role": "user", "content": "q"}]).index(model.tokenizer.id("<|user|>"))
+        at -= at % GROUP
+        assert at > 16
+        head = words(50, "u")
+        prompt = [system, {"role": "user", "content": f"{head} {words(10, 't1')}"}]
+        n_prompt = len(model.chat(prompt))
+        npu.replies = [["ok"], ["fine"]]
+        chat(client, prompt)
+        cps = [c[1] for c in npu.calls if c[0] == "checkpoint"]
+        assert all(p >= at for p in cps)
+        periodic = [p for p in cps if at < p < n_prompt]
+        assert periodic and all((p - at) % 16 == 0 for p in periodic)
+        r = chat(client, [system, {"role": "user", "content": f"{head} {words(10, 't2')}"}]).json()
+        assert r["timings"]["cache_n"] == periodic[-1] and r["timings"]["cache_n"] > at
+        assert engine.cached == npu.seq[:npu.position]
+
+
+def test_periodic_checkpoints_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Periodic checkpoints keep the latest marks within ``checkpoints`` and skip marks that exceed ``ram``."""
+    monkeypatch.setattr(cache, "CHECKPOINT_STRIDE", 16)
+    with served(exact=True, turns=TURNS, cache={"checkpoints": 4}) as (model, _npu, engine, _client):
+        ids = model.chat([{"role": "system", "content": words(10, "s")},
+                          {"role": "user", "content": words(80, "u")}])
+        at = ids.index(model.tokenizer.id("<|user|>")) // GROUP * GROUP
+        marks = engine.cache.marks(ids, 0)
+        assert marks[0] == at and len(marks) == 3  # (user mark + 2 periodic; end takes the 4th slot)
+        assert marks[1:] == [p for p in range(at + 16, len(ids) - GROUP + 1, 16)][-2:]
+        engine.cache.npu.prompt(ids)
+        engine.cache.active.checkpoints[at] = engine.cache.npu.checkpoint()
+        assert len(engine.cache.marks(ids, 0)) <= 3
+
+    with served(exact=True, turns=TURNS, cache={"cache_ram": 2500}) as (model, npu, engine, client):
+        system = {"role": "system", "content": words(10, "s")}
+        npu.replies = [["r1"], ["r2"]]
+        chat(client, [system, {"role": "user", "content": "q0"}])
+        assert engine.cache._checkpoint_bytes > 0
+        long_ids = model.chat([system, {"role": "user", "content": words(80, "u")}])
+        at = long_ids.index(model.tokenizer.id("<|user|>")) // GROUP * GROUP
+        engine.cache.ram = engine.cache._checkpoint_bytes * 2
+        assert engine.cache.marks(long_ids, 0) == [at]
+        assert len(engine.cache.active.checkpoints) <= 4
+
+
 def test_ram_limit() -> None:
     """Within the RAM limit: the least recently used conversations cut back to their first checkpoint (held once:
     by the device's conversation when it shares it), then dropped."""
