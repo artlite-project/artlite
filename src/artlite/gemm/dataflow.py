@@ -22,7 +22,7 @@ from aie.helpers.taplib import TensorAccessPattern
 
 from ..formats import FORMATS, KT, slot
 from ..operators.design import MAX_BD_ITER, MAX_CHAIN_BDS, stream_walk
-from .geometry import Geometry
+from .geometry import Geometry, MemtileError
 
 A_RESIDENT_MAX = 448 * 1024  # bytes of a core row's A strip kept in its memtile (one buffer: the
 # memtile resends it per pass with a BD repeat; depth x repeat BDs must stay within 24 per channel; one
@@ -48,6 +48,7 @@ class Dataflow:
     a_repeat: int
     c_l1: int
     c_dims: TensorAccessPattern | None
+    b_repeat: int = 1  # (``w_res``: the pass's weight object sent once per token chunk)
 
     @classmethod
     def make(cls, geo: Geometry) -> "Dataflow":
@@ -103,24 +104,39 @@ class Dataflow:
         # column's B and C FIFOs, else refetched per pass in K chunks. One pass per token chunk: K chunks (two deep,
         # the next chunk's fetch overlaps this one's MACs; a resident strip, one deep, waits for their end)
         c_obj = m * no * 9 // 8 * geo.c_parts if cb else (m * geo.n_c + geo.c_tail) * 2
-        others = 2 * obj_w * 4 + 2 * geo.nrows * c_obj  # (B, C: depth 2)
+        # (``w_res``: the memtile object holds the pass's slices, one deep, each read as a slice object is)
+        n_obj = geo.pass_fill_words // 2 // obj_w if geo.w_res else 1
+        others = (n_obj if geo.w_res else 2) * obj_w * 4 + 2 * geo.nrows * c_obj  # (B, C: depth 2)
         room = min(A_RESIDENT_MAX, MEMTILE_BYTES - others - 4096)
         one = (geo.passes * geo.G == 1 and not (geo.a_split or geo.dual) and K % geo.kc == 0
                and 2 * m * geo.kc * 9 // 8 <= room)
         # (``a_split``: the column's core rows' strips in one memtile object)
-        a_res = not one and (geo.nrows if geo.a_split else 1) * m * K * 9 // 8 <= room
+        a_res = not (one or geo.w_res) and (geo.nrows if geo.a_split else 1) * m * K * 9 // 8 <= room
         assert a_res or not geo.a_split, "a_split: the column's strips resident in its memtile"
         ak = K if a_res else geo.kc
+        if geo.w_res:  # (A's K chunks two deep beside the pass's weights: the largest that fit)
+            ak = next((a for a in (geo.kc, geo.kc // 2, geo.kc // 4) if K % a == 0 and a % KT == 0
+                       and 2 * m * a * 9 // 8 <= MEMTILE_BYTES - others - 4096), 0)
+            if not ak:
+                raise MemtileError(f"w_res: no K chunks of A fit beside the pass's {n_obj * obj_w * 4} weight bytes")
         # bfp16 panels (36 bf16 units) arrive [kt][token group g = 2 band + half][k-step][panel] (shim
         # pattern); the memtile stores them [kt][band][k-step][half][panel] = the MAC pop order
         a_wdims = [(ak // KT * (m // 16), 8 * 72), (2, 36), (8, 72), (36, 1)]
         a_obj = m * ak * 9 // 16
         c_l1 = m * no * 9 // 16 * geo.c_parts if cb else m * geo.n_c + geo.c_tail
         parts = 2 if geo.pair else 1
+        if geo.w_res:  # (the slices of the pass in one object: each walk per slice)
+            assert parts == 1
+            wdims = None if wdims is None else [(n_obj, obj_w), *wdims]
+            # (a contiguous read: none, a BD dimension holds at most 1023 elements)
+            rdims, rpad = (None, None) if rpad is None and _contiguous(rdims, obj_w) else \
+                ([(n_obj, obj_w), *rdims], None if rpad is None else [(0, 0), *rpad])
+            if len(rdims or ()) > 4 or len(wdims or ()) > 4:
+                raise MemtileError("w_res: a pass's walks of more than 4 dimensions")
         return cls(
-            geo=geo, b_obj=obj_w, b_l1=geo.b_l1_words,
-            b_wdims=None if noperm or wdims is None else stream_walk(obj_w // parts, wdims),
-            b_rdims=None if noperm else stream_walk(obj_w // parts, rdims, rpad), b_parts=parts,
+            geo=geo, b_obj=obj_w * n_obj, b_l1=geo.b_l1_words,
+            b_wdims=None if noperm or wdims is None else stream_walk(obj_w * n_obj // parts, wdims),
+            b_rdims=None if noperm or rdims is None else stream_walk(obj_w * n_obj // parts, rdims, rpad), b_parts=parts,
             a_res=a_res, a_obj=a_obj, a_l1=m * 36, a_wdims=stream_walk(a_obj, a_wdims),
             # (``dual``: a pass pair takes the strip once, a part its half)
             a_repeat=geo.passes * geo.G // (2 if geo.dual else 1) if a_res and geo.passes * geo.G > 1 else 1,
@@ -141,7 +157,8 @@ class Dataflow:
                     stream_walk(c_l1, [(m, geo.n_c), (geo.win, 1)], [(0, 0), (0, 0)])
                     if geo.n_c != geo.win else
                     None if cb or geo.c_pack or geo.c_pairs or geo.c_panels else
-                    stream_walk(c_l1, [(m // r, r * no), (r, t), (no // t, r * t), (t, 1)])))
+                    stream_walk(c_l1, [(m // r, r * no), (r, t), (no // t, r * t), (t, 1)])),
+            b_repeat=geo.mc if geo.w_res else 1)
 
     def _hg_bds(self, c: int, j0: int, np_: int) -> list[TensorAccessPattern]:
         """``hg`` > 1: the weight fill of passes j0 .. (row tiles j0 + tiles p) as BDs [np_ (passes), 3 dims]: per
@@ -316,13 +333,29 @@ class Dataflow:
                                      [ps * rs * tw, sw, rs * tw, 1]) for k in range(nk)]
                 for rt0, np_ in geo.blocks]
 
+    def w_fills(self, c: int) -> list[list[TensorAccessPattern]]:
+        """``w_res``: the weight fill of each pass of column c as a chained task, a BD per K chunk: its tiles' units
+        [1, unit, tile, words] (bf16 units), into the pass's memtile object."""
+        geo = self.geo
+        assert geo.w_res and not geo.tail and geo.hg == 1
+        tw, (nsl, sw) = geo.tile_bytes // 2, geo.fill_units
+        base = c * geo.col_bytes // 2
+        w_dims = (1, geo.w_bytes // 2)
+        out = []
+        for p in range(geo.passes):
+            ts = (geo.tile(p, 1, 0) - geo.tile(p, 0, 0)) * tw if geo.tiles > 1 else tw
+            out.append([TensorAccessPattern(w_dims, base + geo.tile(p, 0, k) * tw, [1, nsl, geo.tiles, sw], [0, sw, ts, 1])
+                        for k in range(geo.n_kc)])
+        assert max(map(len, out)) <= MAX_CHAIN_BDS, "w_res: a pass's chained fill of more than MAX_CHAIN_BDS shim BDs"
+        return out
+
     def a_tap(self, ch: int, row: int) -> TensorAccessPattern:
         """Core row ``row``'s A strip of token chunk ``ch`` (bf16 units): once (resident, resent by
         the memtile) or once per pass."""
         geo = self.geo
         m, K, aK, df = geo.m, geo.KA, geo.a_K, self
         assert df.a_res or not geo.dual, "dual: A resident"
-        n = 1 if df.a_res else geo.passes
+        n = 1 if df.a_res or geo.w_res else geo.passes  # (``w_res``: a fill per pass)
         # panels [group][k8][36]: read [kt][group][8 k-steps x panel]
         sizes, strides = [n, K // KT, m // 8, 8 * 36], [0, 8 * 36, aK // 8 * 36, 1]
         if geo.k_rep > 1:  # (the planes' k-tiles in turn per weight k-tile: [kt][plane][group][...], resident)
@@ -380,12 +413,16 @@ class Dataflow:
             return list(geo.out_cols[c]) if geo.halves == 2 else list(geo.out_cols[c][0::2])
         return [o + geo.n_out * h for o in geo.out_cols[c] for h in range(geo.halves)]
 
-    def c_taps(self, ch: int, c: int) -> list[TensorAccessPattern]:
+    def c_taps(self, ch: int, c: int, p: int | None = None) -> list[TensorAccessPattern]:
         """The C drains of column c for token chunk ``ch`` (bf16 units): one per run of evenly
-        spaced C objects' outputs."""
+        spaced C objects' outputs (``p``: of pass p's objects alone, ``w_res``)."""
         geo = self.geo
         m, no, rows = geo.m, geo.n_out * geo.c_parts, geo.nrows
         cols = self.c_out_cols(c)
+        if p is not None:
+            k = len(cols) // geo.passes
+            assert geo.carry is None and k * geo.passes == len(cols), "per-pass drains: a pass's own C objects"
+            cols = cols[p * k:(p + 1) * k]
         if geo.carry is not None:  # (whole-line windows from each pass's line boundary)
             cols, no = [o - cr for o, (cr, _) in zip(cols, geo.carry, strict=True)], geo.win
         taps = []
@@ -410,6 +447,16 @@ class Dataflow:
                 taps.append(TensorAccessPattern((geo.M, geo.N), ch * rows * m * geo.N + cols[p0],
                                                 [1, cnt, rows * m, no], [0, step, geo.N, 1]))
         return taps
+
+
+def _contiguous(dims: list[tuple[int, int]], n: int) -> bool:
+    """Whether the walk ``dims`` ((size, stride), outermost first) reads n elements in order."""
+    step = 1
+    for size, stride in reversed(dims):
+        if size > 1 and stride != step:
+            return False
+        step *= size
+    return step == n
 
 
 def drain_runs(cols: list[int]) -> list[tuple[int, int, int]]:

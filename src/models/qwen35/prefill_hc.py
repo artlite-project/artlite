@@ -127,6 +127,11 @@ class HcPrefill(QwenPrefill):
             rows={n: rows(n) for n in ((t, HC_ROWS) if big else (t,))},
             down={(L, m): HG.down(img, img.region(L, f"hcd_{m}"), t, pitch=self.pd, ops=self._gemms)
                   for L, m in self.mixers},
+            # (the downs of a chunk of several sub-chunks as one item over it where its plan at T keeps the columns)
+            down_T={T: {(L, m): d for L, m in self.mixers
+                        if (d := HG.down(img, img.region(L, f"hcd_{m}"), T, pitch=self.pd, ops=self._gemms)).op.out_cols
+                        == HG.down(img, img.region(L, f"hcd_{m}"), t, pitch=self.pd, ops=self._gemms).op.out_cols}
+                    for T in self.sizes if self._t(T) == t and T > t},
             up={T: {(L, m): HG.up(img, img.region(L, f"hcu_{m}"), T, pitch=self.pu, ops=self._gemms)
                     for L, m in self.mixers} for T in self.sizes if self._t(T) == t})
         if self.ov.qsa is not None:  # (QSA chunks: the index queries' GEMM after each attention layer's attn_in)
@@ -192,9 +197,10 @@ class HcPrefill(QwenPrefill):
         pieces = [(a, n, h.rows[n]) for a, n in self._row_items(T)]  # (the row operators' items)
 
         def mixer(L: int, m: str) -> list[tuple]:  # (down, lo, up, mix: from XN to the block's input)
-            gd = h.down[(L, m)]
+            gd, gw = h.down[(L, m)], h.down_T.get(T, {}).get((L, m))
             out = {"a": [("PXN", 2)], "f": [("PXM", 2), ("PXR", 3)], "h": [("MX", 2)]}[m]
-            rl = [(gd.op, tok("XN", j, gd.op, i=0), self._w(gd), tok("CD", j, gd.op, i=2)) for j in range(S)]
+            rl = [(gw.op, ta("XN", 0, gw.op, i=0), self._w(gw), ta("CD", 0, gw.op, i=2))] if gw is not None else \
+                [(gd.op, tok("XN", j, gd.op, i=0), self._w(gd), tok("CD", j, gd.op, i=2)) for j in range(S)]
             for a, _, r in pieces:
                 lo = r.lo_h if m == "h" else r.lo
                 rl.append((lo, ta("CD", a, lo, i=0), ta("HL", a, lo, i=1), *([ta("HW", a, lo, i=2)] if m != "h" else [])))
@@ -222,8 +228,8 @@ class HcPrefill(QwenPrefill):
             kind = self._phases(L)[0]
             p_in = o.plans[(L, kind)]
             g_rb, a_rb = self.rb_g[kind], self.rb_a[kind]
-            rl += [(g.op, tok("PXN", j, g.op, i=0), self._w(g), tok("G", j, g.op, i=2, row=g_rb))
-                   for g in p_in.gemms for j in range(S)]
+            rl += self._gemm_items(T, L, kind, lambda g, tk: ta("PXN", tk, g.op, i=0),
+                                   lambda g, tk, r=g_rb: ta("G", tk, g.op, i=2, row=r))
             sel = qsa and self.cfg.attention[L]
             if sel:  # (the index queries)
                 rl += [(g.op, tok("PXN", j, g.op, i=0), self._w(g), tok("IQ", j, g.op, i=2))
@@ -232,11 +238,9 @@ class HcPrefill(QwenPrefill):
             if sel:
                 rl += self._select_items(L, T)
             rl += self._block_items(L, T, p_in, attn=self._qsa_ops(T, qsa).attn if sel else None)
-            out = o.plans[(L, self._phases(L)[1])]
-            assert out.parts == 1, "a mixer's out projection in one part"
-            (g,) = out.gemms
-            rl += [(g.op, tok("A", j, g.op, i=0, row=a_rb), self._w(g), tok("Y", j, g.op, i=2, row=o.rb_y))
-                   for j in range(S)]
+            assert o.plans[(L, self._phases(L)[1])].parts == 1, "a mixer's out projection in one part"
+            rl += self._gemm_items(T, L, self._phases(L)[1], lambda g, tk, r=a_rb: ta("A", tk, g.op, i=0, row=r),
+                                   lambda g, tk: ta("Y", tk, g.op, i=2, row=o.rb_y))
             rl += combine(L, "a", "Y", o.rb_y)
             rl += mixer(L, "f")
             gm = self.moe.gnorm

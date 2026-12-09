@@ -155,6 +155,7 @@ class GemmQOperator(ArtcOperator):
         situ_lb: float = 25.0,
         a_split: int = 0,
         c_u8: bool = False,
+        w_res: bool = False,
     ):
         """``tiles``: decode tiles per pass (default 64 rows' worth; planar tiles: any count, MMUL-padded
         to a multiple of 16 rows; with ``silu`` whole SiLU groups, ``formats.gu_tiles``, or half groups of
@@ -201,7 +202,10 @@ class GemmQOperator(ArtcOperator):
         K slice of every row, Qwen4's HC down; C: the columns' partial sums), its strips in the column's memtile.
         ``c_u8`` (GemmQd, packed row groups): C = round(255 sigmoid(c)) as bytes (Qwen4's HC gates), a token's row N
         bytes (``out_cols`` count them; the C argument in bf16 units: two per pair of values): the MAC cores turn a
-        packed C object into its sigmoids' bytes in place, in its first half, which the memtile drains.
+        packed C object into its sigmoids' bytes in place, in its first half, which the memtile drains. ``w_res``
+        (GemmQd): passes outer, token chunks inner: each column's memtile holds a pass's weights and sends them once
+        per chunk, A comes per pass and chunk in K chunks (the weights once per GEMM where the token chunks would
+        stream them each: an output projection whose A strip is not resident over a whole prompt chunk).
 
         Experiment switches (timing only, wrong results): ``ablate`` "dq" / "mm" compile the
         kernel bodies out ("hdr": GemmQd's Q4_K header expansion; "act": the gate/up epilogue), "ev_dq" / "ev_mm" /
@@ -213,7 +217,7 @@ class GemmQOperator(ArtcOperator):
             kc_group=kc_group, rt_stride=rt_stride, tiles=tiles, c_pack=c_pack, region_rt=region_rt, m=m,
             blocks=blocks, a_cols=a_cols, k_rep=k_rep, c_pairs=c_pairs, groups=groups, slots=slots,
             mc_param=mc_param, mc_unit=mc_unit, lines=lines, pace=pace, pass_step=pass_step, ptail=ptail, ptail_part=ptail_part,
-            c_panels=c_panels, run=run, dual=dual, qt=qt, a_split=a_split, c_u8=c_u8)
+            c_panels=c_panels, run=run, dual=dual, qt=qt, a_split=a_split, c_u8=c_u8, w_res=w_res)
         self.situ_lb = situ_lb
         self.geo, self.plan = self._size(*Geometry.variants(spec, dq_core=self.DQ_CORE), m=m)
         self.flow = Dataflow.make(self.geo)
@@ -445,6 +449,26 @@ class GemmQOperator(ArtcOperator):
             # a chained weight fill holds one BD per K chunk until its chunk's drains complete
             depth = 1 if any(ch_ is not None and sum(map(len, ch_)) > SHIM_QUEUE for ch_ in chains) else 2
             inflight: list[TaskGroup] = []
+            if self.w_res:  # passes outer: a pass's weights once (a chained fill per column, in its first chunk's
+                # group), then per token chunk its A strips and the pass's C drains
+                fills = [flow.w_fills(c) for c in range(COLS)]
+                for p in range(self.passes):
+                    for ch in range(self.mc):
+                        tg = TaskGroup()
+                        if ch == 0:
+                            for c in range(COLS):
+                                chained_fill(b_prods[c], W, fills[c][p], tg)
+                        for row in range(ROWS):
+                            a_prods[row].fill(A, flow.a_tap(ch, row), group=tg, wait=False)
+                        for c in range(COLS):
+                            for tap in flow.c_taps(ch, c, p):
+                                c_conses[c].drain(C, tap, group=tg, wait=True)
+                        inflight.append(tg)
+                        if len(inflight) >= 2:
+                            inflight.pop(0).finish()
+                for tg in inflight:
+                    tg.finish()
+                return
             for ch in range(self.mc):
                 tg = TaskGroup()
                 for c in range(COLS):

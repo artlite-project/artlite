@@ -125,6 +125,8 @@ def gemm_op(kw: dict[str, object], T: int, which: str, ops: dict[tuple, GemmQOpe
     kw = {**kw, "pace": pace_class(which, is_planar)}
     assert kw["passes"] // (2 if kw.get("dual") else 1) <= MAX_BD_ITER, kw["passes"]  # (dual: per pass pair)
     mac_rows = gemm_mac_rows(T, which, kw["fmt"], is_planar)
+    if kw.get("w_res") and not (is_planar and mac_rows == 3 and T >= 256):  # (``planar_gemm``'s option only)
+        kw = {**kw, "w_res": False}
     if is_planar and mac_rows == 3 and T >= 256:
         op = planar_gemm(kw, T)
     else:
@@ -488,14 +490,15 @@ def plan_gate_up_rows(image: TileImage, gate: Region, up: Region, T: int, ops: d
 
 def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops: dict[tuple, GemmQOperator] | None = None,
                act: str = "silu", k_part: int = 0, layout_T: int = 0, layout: Layout | None = None,
-               a_width: int = 0) -> PhasePlan:
+               a_width: int = 0, w_res: bool = False) -> PhasePlan:
     """The GEMMs of a region for T tokens (``pitch``: the output column pitch, ``phase_pitch``; required for the output
     projections; for an input projection, at least its own output width). ``ops``: the GEMM objects of earlier plans,
     reused for identical GEMMs (and extended). ``act``: gate_up's activation (silu, gelu, gelu_erf). ``k_part``: an output
     projection in K parts of that many chunks (dividing a chunk group: each part's A strip may stay in the memtile, and
-    each accumulates fewer k-tiles in its bf16 C tile; the parts' sum in the residual add). ``layout_T``: an input
-    projection's layout (its planar passes) as planned for that many tokens (the layout of buffers that outlive a chunk,
-    e.g. qwen35's conv states in G's rows; default T); ``layout``: an input projection's (``joined_layout``);
+    each accumulates fewer k-tiles in its bf16 C tile; the parts' sum in the residual add). ``layout_T``: a projection's
+    layout (its planar passes) as planned for that many tokens (the layout of buffers that outlive a chunk, e.g.
+    qwen35's conv states in G's rows, or one item over a chunk of several sub-chunks in theirs; default T);
+    ``layout``: an input projection's (``joined_layout``);
     ``a_width``: an input projection's A as K columns of panels that wide (a PARO checkpoint's rotated copies side by
     side: the caller's slice starts at its copy)."""
     name, K, S, KC = region.name, region.K_in, region.tile_bytes, region.kc
@@ -533,11 +536,12 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
         return PhasePlan(gemms, None)
     if name in OUT:
         assert len(region.blocks) == 1 and pitch
-        ext = _extents(region, [0], T, K, name == "down")[0]
+        TL = layout_T or T  # (the passes' plan)
+        ext = _extents(region, [0], TL, K, name == "down")[0]
         assert ext <= pitch
         b = region.blocks[0]
         if planar(b.fmt, b.R, KC):
-            oc = _plan(region, [0], T, K, name == "down").out_cols([0], [pitch])
+            oc = _plan(region, [0], TL, K, name == "down").out_cols([0], [pitch])
         else:
             oc = [[pitch * c + 64 * p for p in range(ext // 64)] for c in range(COLS)]
         nk, g = region.n_kc, region.kc_group
@@ -547,14 +551,16 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
             gemms = []
             for i in range(parts):
                 k0 = i * k_part
-                kw = _kw(region, [0], T, k_part * KC, COLS * pitch, oc, few=name == "down", k_part=(0, k_part))
+                kw = _kw(region, [0], T, k_part * KC, COLS * pitch, oc, few=name == "down", k_part=(0, k_part),
+                         plan_T=TL)
                 kw.update(kc_group=k_part, rt_stride=g)
                 op = gemm_op(kw, T, which, ops)
                 gemms.append(Gemm(op, region.offset + ((k0 // g) * region.n_rt * g + k0 % g) * S - op.hdr_skip,
                                   part=i, a_off=k0 * KC // 8 * 36))
             return PhasePlan(gemms, None, parts)
         if nk <= (k_part or MAX_CHAIN_BDS):
-            op = gemm_op(_kw(region, [0], T, K, COLS * pitch, oc, few=name == "down"), T, which, ops)
+            kw = _kw(region, [0], T, K, COLS * pitch, oc, few=name == "down", plan_T=TL)
+            op = gemm_op({**kw, "w_res": True} if w_res else kw, T, which, ops)
             return PhasePlan([Gemm(op, region.offset - op.hdr_skip)], None)
         # K parts of whole chunk groups (chunks outer: any split), at most k_part chunks each (else what a chained fill
         # holds); parts of one width are one design, their A arguments shifted by the part's columns (one ConfigureOp
@@ -567,7 +573,8 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
         gemms = []
         for i in range(parts):
             k0, k1 = bounds[i], bounds[i + 1]
-            kw = _kw(region, [0], T, (k1 - k0) * KC, COLS * pitch, oc, few=name == "down", k_part=(0, k1 - k0))
+            kw = _kw(region, [0], T, (k1 - k0) * KC, COLS * pitch, oc, few=name == "down", k_part=(0, k1 - k0),
+                     plan_T=TL)
             op = gemm_op(kw, T, which, ops)
             gemms.append(Gemm(op, region.offset + k0 * region.n_rt * S - op.hdr_skip, part=i, a_off=k0 * KC // 8 * 36))
         return PhasePlan(gemms, None, parts)
@@ -586,6 +593,8 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
         kw = _kw(region, run, T, K, lay.N, oc, few=False, plan_T=TL)
         if a_width:
             kw["a_cols"] = (0, a_width)
+        if w_res and planar(b0.fmt, b0.R, KC) and not b0.pairs:  # (GemmQd's)
+            kw["w_res"] = True
         if b0.pairs:
             assert len(run) == 1 and b0.fmt == "BFP16", "plane pairs: one BFP16 block"
             kw["c_pairs"] = True

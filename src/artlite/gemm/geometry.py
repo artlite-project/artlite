@@ -27,6 +27,11 @@ class L1Error(ValueError):
     """The design's buffers do not fit a core's data memory (e.g. a GemmQd ``m`` too large for the pass)."""
 
 
+class MemtileError(ValueError):
+    """The design's memtile objects do not fit (``w_res``: a pass's weights beside A's K chunks, walks of more than a
+    memtile BD's 4 dimensions, or a GEMM that is not plain GemmQd passes of whole K chunks)."""
+
+
 @dataclass(frozen=True)
 class PackPlan:
     """A C row's 8-value items (``pack2``, ``pack4``) from the slots' MAC rows: per item its segments (slot, window,
@@ -160,6 +165,7 @@ class GemmSpec:
     qt: tuple[tuple[int, int, int], ...] = ()
     a_split: int = 0
     c_u8: bool = False
+    w_res: bool = False
 
     def __post_init__(self) -> None:
         for name in ("out_cols", "blocks", "a_cols", "ablate", "qt"):
@@ -257,6 +263,7 @@ class Geometry:
     a_split: int = 0  # (> 0: column c's A from column a_k0 + c a_split: a split-K projection, ``GemmSpec.a_split``)
     m: int = 0
     c_u8: bool = False  # (C rows of bytes, round(255 sigmoid): ``GemmSpec.c_u8``)
+    w_res: bool = False  # (passes outer, each pass's weights resident in the memtile: ``GemmSpec.w_res``)
 
     @property
     def mc(self) -> int:
@@ -400,6 +407,10 @@ class Geometry:
         a_k0, a_K = spec.a_cols[0], spec.a_cols[1] or KA
         assert a_k0 % kc == 0 and a_k0 + KA + (COLS - 1) * spec.a_split <= a_K
         assert not spec.a_split or (dq_core and spec.a_split % KT == 0 and k_rep == 1 and groups == 1), "a_split: GemmQd"
+        if spec.w_res and not (dq_core and k_rep == 1 and groups == 1 and not (silu or spec.a_split or spec.mc_param
+                               or spec.ptail or spec.qt or spec.dual) and spec.ptail_part < 0 and spec.run == 1
+                               and K % kc == 0):
+            raise MemtileError("w_res: plain GemmQd passes of whole K chunks")
         tiles = spec.tiles or 64 // rows
         TR = tiles * rows
         act = spec.act
@@ -498,8 +509,9 @@ class Geometry:
         # whole-line drains (where they fit): C object rows of a pass's carry and its own columns, drained in windows
         # of ``win`` columns
         N = spec.N
+        # (``w_res``: a core's C objects pass by pass of every chunk, none carries the previous pass's columns)
         carry = line_carry(out_cols, n_out) \
-            if spec.lines and c_pack and groups == 1 and slots == 1 and N % LINE == 0 else None
+            if spec.lines and c_pack and groups == 1 and slots == 1 and N % LINE == 0 and not spec.w_res else None
         n_c_lines, win = n_c, n_out
         if carry is not None:
             n_c_lines = -(-(max(cr for cr, _ in carry) + n_out) // 8) * 8
@@ -524,6 +536,8 @@ class Geometry:
         if hg > 1:
             assert hb * hg == slice_bytes and hdr_units == 1
             hdr_skip = 0
+        if spec.w_res and hg > 1:
+            raise MemtileError("w_res: a header unit per K chunk")
         # a unit longer than a shim BD's inner dimension (1023 words: Gemma's 32-row Q4_0 slices, 1024) is read as
         # ``us`` sub-units of 16 rows (their rows contiguous): the memtile gathers a pass's unit as [sub-unit][tile]
         # [row 16], the dequant reads its rows in that order and writes the MMUL columns in the tiles' order. A
@@ -582,7 +596,7 @@ class Geometry:
             tail=tail, ptail=spec.ptail, pt_part=spec.ptail_part, dual=dual, run=spec.run, qt=spec.qt,
             KA=KA, a_k0=a_k0, a_K=a_K, overrun=overrun, w_bytes=w_bytes, halves=halves, n_read=n_read, n=n, nm=nm,
             c_pack=c_pack, slots=slots, vp=vp, n_out=n_out, n_c=n_c, carry=None, win=n_out, c_parts=1,
-            c_panels=spec.c_panels, a_split=spec.a_split, c_u8=spec.c_u8)
+            c_panels=spec.c_panels, a_split=spec.a_split, c_u8=spec.c_u8, w_res=spec.w_res)
         if spec.ptail:  # (a pass pair's even and odd row tiles: the two parts of one C object, their panels in turn)
             assert silu and c_parts == 2 and halves == 1, "ptail: gate / up passes in pairs (lines)"
             return replace(plain, c_parts=2), None

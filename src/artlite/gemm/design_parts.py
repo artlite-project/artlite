@@ -25,9 +25,11 @@ def nbytes(ty: Any) -> int:
 
 def b_chain(df: Dataflow, l2_ty: Any, l1_ty: Any, depth: int) -> tuple[list[ObjectFifo], list[Any]]:
     """B per column: the shim's fill into the memtile (``gqB_<c>``), forwarded to the column's core (``gqB1_<c>``) in
-    the k-tile objects' order."""
-    l3 = [ObjectFifo(l2_ty, name=f"gqB_{c}", depth=2, from_stream_per_cons=df.b_wdims) for c in range(COLS)]
-    l1 = [l3[c].cons().forward(obj_type=l1_ty, name=f"gqB1_{c}", depth=depth, tile=Tile(c, 1), to_stream=df.b_rdims)
+    the k-tile objects' order (``w_res``: a pass's weights, one deep, sent once per token chunk)."""
+    res = df.geo.w_res
+    l3 = [ObjectFifo(l2_ty, name=f"gqB_{c}", depth=1 if res else 2, from_stream_per_cons=df.b_wdims) for c in range(COLS)]
+    l1 = [l3[c].cons().forward(obj_type=l1_ty, name=f"gqB1_{c}", depth=depth, tile=Tile(c, 1), to_stream=df.b_rdims,
+                               repeat_count=df.b_repeat if df.b_repeat > 1 else None)
           for c in range(COLS)]
     return l3, l1
 

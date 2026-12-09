@@ -258,6 +258,7 @@ class QwenPrefill(ChunkPrefill):
             return plan
 
         plans = {(L, name): plan(L, name) for L in self.layers for name in self._phases(L)}
+        whole = self._whole_plans(t, plans, dpt)
         eps, out = cfg.rms_norm_eps, self._out_pitch
         dp = dpt if dpt != H // COLS else 0
         cols = 4 if t < SUB else COLS  # (a SMALL size's norms on half the columns: d3-lite T 64 / 128 -0.7 / -0.3 ms in
@@ -293,7 +294,7 @@ class QwenPrefill(ChunkPrefill):
                 rots["in_attn"] = rot(K=self.kh, copies=3, bf16=True)
                 rots["o_attn"] = rot(K=cfg.num_attention_heads * AP.HD)
         return SimpleNamespace(
-            plans=plans, d_pitch=dpt, f_part=f_part, rb_y=2 * COLS * dpt, rots=rots,
+            plans=plans, whole=whole, d_pitch=dpt, f_part=f_part, rb_y=2 * COLS * dpt, rots=rots,
             pn0=PrefillNormOperator(T=t, add=False, E=H, eps=eps, out_pitch=out, cols=cols, bf16=self.paro),
             pn=PrefillNormOperator(T=t, E=H, eps=eps, d_pitch=dp, out_pitch=out, cols=cols, bf16=self.paro),
             # (an MoE layer's delta: rows of H)
@@ -301,6 +302,45 @@ class QwenPrefill(ChunkPrefill):
             pnd={P: PrefillNormOperator(T=t, E=H, eps=eps, d_pitch=dp, deltas=P, d_stride=f_part // 2, out_pitch=out,
                                         cols=cols, bf16=self.paro)
                  for P in sorted({p.parts for p in plans.values() if p.parts > 1})})
+
+    def _whole_plans(self, t: int, plans: dict[tuple[int, str], PG.PhasePlan], dpt: int
+                     ) -> dict[tuple[int, int, str], PG.PhasePlan]:
+        """The mixers' projections of each chunk size T of several sub-chunks of t, planned at T: one item over the
+        chunk each (``_gemm_items``), their weights resident where that is faster (``planar.planar_gemm``; Qwen4 at
+        T = 4096 per layer, against 16 sub-chunk items: o 4.74 -> 2.47 ms, GDN in 8.57 -> 7.71 and its one-pass block
+        0.76 -> 0.44, attention in 6.73 -> 5.98; at 1024: o 1.29 -> 0.88). Keyed (T, L, phase); each at its
+        sub-chunks' layout (passes and output columns as planned for t: Occamy's Q3_K GDN out plans 352 columns from
+        T = 1024 on, against its pitch of 320); none for a PARO checkpoint's or an output projection in K parts."""
+        out: dict[tuple[int, int, str], PG.PhasePlan] = {}
+        if self.paro or t != SUB:
+            return out
+        img = self.img
+        for T in (T for T in self.sizes if self._t(T) == t and T > t):
+            for (L, name), p in plans.items():
+                if name not in ("gdn_in", "attn_in", "gdn_out", "attn_out") or p.parts > 1:
+                    continue
+                region = img.region(L, name)
+                if p.layout is not None:
+                    wp = PG.plan_phase(img, region, T, ops=self._gemms, layout=p.layout, layout_T=t, w_res=True)
+                else:
+                    key = (name, region.K_in, region.kc_group, tuple(b.formats for b in region.blocks), t)
+                    wp = PG.plan_phase(img, region, T, pitch=dpt, ops=self._gemms, k_part=self._k_parts[key],
+                                       layout_T=t, w_res=True)
+                if [(g.w_off, g.op.out_cols, g.op.N) for g in wp.gemms] == [(g.w_off, g.op.out_cols, g.op.N)
+                                                                              for g in p.gemms]:
+                    out[(T, L, name)] = wp
+        return out
+
+    def _gemm_items(self, T: int, L: int, name: str, a: Callable[[PG.Gemm, int], str],
+                    c: Callable[[PG.Gemm, int], str]) -> list[tuple]:
+        """Layer L's GEMMs of phase ``name`` over a chunk of T: one item each over the chunk where it has a plan at T
+        (``_whole_plans``), else one per sub-chunk; ``a`` / ``c``: a GEMM's A and C slices from token tk on."""
+        t = self._t(T)
+        o = self.sz[t]
+        wp = o.whole.get((T, L, name))
+        if wp is not None:
+            return [(g.op, a(g, 0), self._w(g), c(g, 0)) for g in wp.gemms]
+        return [(g.op, a(g, j * t), self._w(g), c(g, j * t)) for g in o.plans[(L, name)].gemms for j in range(T // t)]
 
     def _regions(self, L: int) -> tuple[str, ...]:
         """The image regions of layer L's GEMMs (a PARO checkpoint's: a region per projection)."""
@@ -477,8 +517,7 @@ class QwenPrefill(ChunkPrefill):
             kind = self._phases(L)[0]
             p_in = o.plans[(L, kind)]
             g_rb, a_rb = self.rb_g[kind], self.rb_a[kind]
-            rl += [(g.op, a_in(g, j * t), self._w(g), tok("G", j, g.op, i=2, row=g_rb))
-                   for g in p_in.gemms for j in range(S)]
+            rl += self._gemm_items(T, L, kind, a_in, lambda g, tk, r=g_rb: sl("G", tk * r, g.op, i=2))
             rl += self._block_items(L, T, p_in, packed=packed, tree=tree, fresh=fresh)
             out, fp = o.plans[(L, self._phases(L)[1])], o.f_part
             pan = self._norm(L, "post_attention_norm")
@@ -486,11 +525,12 @@ class QwenPrefill(ChunkPrefill):
             if paro:  # (the mixer's output rotated for its projection)
                 rl += rot(L, "o", "A", "AR", row=a_rb)
                 ain = "AR"
+            o_items = self._gemm_items(T, L, self._phases(L)[1],
+                                       lambda g, tk, b=ain, r=a_rb: sl(b, tk * r, g.op, i=0),
+                                       lambda g, tk: sl("Y", tk * ry, g.op, i=2))
             if self.moe:  # (the out projection, the norm with lo panels, the MoE block, the residual norm)
                 assert out.parts == 1, "an MoE layer's out projection in one part"
-                (g,) = out.gemms
-                rl += [(g.op, tok(ain, j, g.op, i=0, row=a_rb), self._w(g), tok("Y", j, g.op, i=2, row=ry))
-                       for j in range(S)]
+                rl += o_items
                 ro = ""
                 if paro:  # (the norm's bf16 blocks, its rotated copy as panels and as rows; the downs' objects)
                     rl += [(o.pn, tok("PX", j, o.pn, i=0), tok("Y", j, o.pn, i=1, row=ry), pan, tok("PX", j, o.pn, i=3),
@@ -514,9 +554,7 @@ class QwenPrefill(ChunkPrefill):
                     rl += rot(self.layers[self.layers.index(L) + 1], "in", "PXN", "XR")
                 continue
             if out.parts == 1:
-                (g,) = out.gemms
-                rl += [(g.op, tok(ain, j, g.op, i=0, row=a_rb), self._w(g), tok("Y", j, g.op, i=2, row=ry))
-                       for j in range(S)]
+                rl += o_items
                 rl += [(o.pn, tok("PX", j, o.pn, i=0), tok("Y", j, o.pn, i=1, row=ry), pan, tok("PX", j, o.pn, i=3),
                         tok("PXN", j, o.pn, i=4)) for j in range(S)]
             else:  # (sub-chunk j's part k at (P j + k) f_part)

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 from ..formats import FORMATS, slot
 from ..gemm.gemm_qd import GemmQdOperator, k_tile_cycles
-from ..gemm.geometry import LINE, GemmSpec, L1Error, line_window
+from ..gemm.geometry import LINE, GemmSpec, L1Error, MemtileError, line_window
 from ..operators.design import COLS
 
 
@@ -112,17 +112,22 @@ def choose_planar_plan(block_rows: list[int], R: int, *, few_passes: bool, T: in
 def planar_gemm(kw: dict[str, object], T: int) -> GemmQdOperator:
     """A planar GemmQd of T >= 256 tokens on 3 MAC rows with the tokens per MAC row that fit L1 and need the least
     time: a weight sweep per 3 m tokens, per k-tile the slower of the dequant and the MAC cores (3B Q6_K down T = 2048
-    at 96 instead of 64: 7.39 instead of 9.24 ms, V 1.07 instead of 1.26)."""
+    at 96 instead of 64: 7.39 instead of 9.24 ms, V 1.07 instead of 1.26). ``w_res`` in kw: the passes outer with
+    their weights resident where that fits and ``planar_seconds`` finds it faster (Qwen4's output projections at
+    T = 4096: 2.45 ms against 4.11 with the weights streamed per chunk), else the chunks outer."""
     best = None
     for m in (96, 80, 64):
         try:
             cand = GemmQdOperator(mac_rows=3, m=m, **kw)
-        except L1Error:
+        except (L1Error, MemtileError):
             continue
         sweeps = -(-T // (3 * m))
         cost = (sweeps * k_tile_cycles(cand), sweeps * m)  # (ties: fewer padded tokens)
         if best is None or cost < best[0]:
             best = (cost, cand)
+    if kw.get("w_res"):
+        plain = planar_gemm({**kw, "w_res": False}, T)
+        return best[1] if best is not None and planar_seconds(best[1]) < planar_seconds(plain) else plain
     assert best is not None, "no tokens per MAC row fit L1"
     return best[1]
 
@@ -130,11 +135,14 @@ def planar_gemm(kw: dict[str, object], T: int) -> GemmQdOperator:
 def planar_seconds(op: GemmQdOperator) -> float:
     """Estimated time of a planar GemmQd on 3 MAC rows: the slower of its compute (``k_tile_cycles`` per pass and
     k-tile of each weight sweep) and its DDR reads at 56 GB/s (the weights once per sweep, the A strip once or, when
-    it does not stay in the memtile, once per pass). It ranks O and down plans as measured (it underestimates both by
+    it does not stay in the memtile, once per pass; ``w_res``: the weights once, A once per pass, and each pass's
+    weight fill after the previous pass, unhidden). It ranks O and down plans as measured (it underestimates both by
     ~1.3x)."""
     sweeps = op.M // (op.nrows * op.m)
     compute = sweeps * op.passes * op.k_tiles * k_tile_cycles(op) / 1.81e9
     weights = COLS * op.passes * op.pass_fill_words * 2  # (bytes of a sweep)
+    if op.w_res:
+        return max(compute, (weights + op.M * op.K * 9 / 8 * op.passes) / 56e9) + weights / 56e9
     a = op.M * op.K * 9 / 8 * (1 if op.flow.a_res else op.passes)
     return max(compute, (sweeps * weights + a) / 56e9)
 

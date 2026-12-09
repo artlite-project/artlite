@@ -49,10 +49,11 @@ def _op3b(*, M: int, K: int, passes: int, kc_group: int = 0, silu: bool = False,
 
 def _op_planar(fmt: str, *, R: int, S: int, kc: int, M: int, K: int, tiles: int, blocks: tuple[tuple[int, int], ...],
                region_rt: int, kc_group: int = 0, silu: bool = False, mac_rows: int = 3, m: int = 64,
-               lines: bool = False) -> GemmQdOperator:
+               lines: bool = False, w_res: bool = False) -> GemmQdOperator:
     """GemmQd on planar tiles (``geometry.planar``): ``blocks`` of passes of ``tiles`` row tiles each, packed C (or the
     SiLU groups' outputs), a column's region of ``region_rt`` row tiles (a row tile's K chunks consecutive, or in
-    groups of ``kc_group``); ``lines``: whole-line drains, a column's passes from a line boundary."""
+    groups of ``kc_group``); ``lines``: whole-line drains, a column's passes from a line boundary; ``w_res``: passes
+    outer, their weights resident."""
     n_kc = K // kc
     g = kc_group or n_kc
     col_bytes = region_rt * n_kc * S
@@ -66,7 +67,7 @@ def _op_planar(fmt: str, *, R: int, S: int, kc: int, M: int, K: int, tiles: int,
     return GemmQdOperator(fmt=fmt, rows=R, M=M, K=K, N=COLS * pitch, tile_bytes=S, col_bytes=col_bytes, passes=passes,
                           out_cols=out_cols, silu=silu, c_bfp16=silu, kc=kc, kc_group=g,
                           tiles=tiles, c_pack=not silu, region_rt=region_rt, blocks=blocks, mac_rows=mac_rows, m=m,
-                          lines=lines)
+                          lines=lines, w_res=w_res)
 
 
 def _tile(op: GemmQOperator, c: int, p: int, kc: int, t: int) -> int:
@@ -320,18 +321,22 @@ def _check_activations(op: GemmQOperator, df: object) -> None:
 
 
 def _check_outputs(op: GemmQOperator, df: object) -> None:
-    """Outputs: numbered per (chunk, pass, core row, element) in the kernel's C layout."""
+    """Outputs: numbered per (chunk, pass, core row, element) in the kernel's C layout (``w_res``: per pass, then
+    chunk)."""
     m, no, N = op.m, op.n_out, op.N
     c_len = op.c_elems
+    order = [(ch, p) for p in range(op.passes) for ch in range(op.mc)] if op.w_res else [(ch, None) for ch in range(op.mc)]
     for c in (0, COLS - 1):
         C = np.full(c_len, -1, np.int64)
         expect = np.full(c_len, -1, np.int64)
         uid = 0
-        for ch in range(op.mc):
+        for ch, only in order:
             objs = []  # per core row, per C object (halves: two per pass)
             for row in range(op.nrows):
                 objs.append([])
                 for p, col0 in enumerate(op.flow.c_out_cols(c)):
+                    if only is not None and p != only:
+                        continue
                     ids = uid + np.arange(df.c_l1)
                     uid += df.c_l1
                     objs[row].append(ids)
@@ -369,7 +374,7 @@ def _check_outputs(op: GemmQOperator, df: object) -> None:
             # (the memtile walks each core's segment of the join)
             stream = dm.send([seg for obj in dm.join(objs) for seg in np.split(obj, op.nrows)], df.c_dims)
             pos = 0
-            for tap in op.flow.c_taps(ch, c):
+            for tap in op.flow.c_taps(ch, c, only):
                 dm.check_shim_tap(tap, 2)
                 n = int(np.prod(tap.sizes))
                 dm.write(C, tap, stream[pos:pos + n])
@@ -458,6 +463,54 @@ def test_gemm_qd_planar_dataflow(fmt: str, R: int, S: int, kc: int, kw: dict) ->
     dm.check_memtile_object(df.a_obj * 2, df.a_wdims, repeated=df.a_repeat > 1)
     _check_weights(op, df)
     _check_activations(op, df)
+    _check_outputs(op, df)
+    _check_l1_qd(op)
+
+
+# (format, rows, tile bytes, kc, kwargs): weight-resident passes (``w_res``)
+CASES_W_RES = [
+    # Qwen4's output projections (Q8_0 tiles of 8 rows, chunk groups of 2: a chained fill of 4 BDs per pass)
+    ("Q8_0", 8, 9280, 1024, {"M": 864, "K": 4096, "tiles": 8, "blocks": ((0, 4),), "region_rt": 32, "kc_group": 2,
+                             "m": 96}),
+    ("Q8_0", 8, 9280, 1024, {"M": 576, "K": 2048, "tiles": 2, "blocks": ((0, 1),), "region_rt": 2, "m": 96}),
+    ("Q3_K", 22, 9856, 1024, {"M": 288, "K": 2048, "tiles": 6, "blocks": ((0, 2),), "region_rt": 12, "m": 48}),  # (walks)
+]
+
+
+@pytest.mark.parametrize("fmt,R,S,kc,kw", CASES_W_RES,
+                         ids=[f"{f}-r{r}-" + "-".join(f"{a}{v}" for a, v in kw.items() if a != "blocks")
+                              for f, r, _, _, kw in CASES_W_RES])
+def test_gemm_qd_w_res(fmt: str, R: int, S: int, kc: int, kw: dict) -> None:
+    """Weight-resident passes (``w_res``): each pass's weights in one memtile object, filled once and sent once per
+    token chunk; A per pass and chunk in K chunks; C drained per pass and chunk."""
+    op = _op_planar(fmt, R=R, S=S, kc=kc, w_res=True, **kw)
+    df = op.flow
+    assert not df.a_res and df.a_repeat == 1 and df.b_repeat == op.mc > 1
+    dm.check_memtile_object(df.b_obj * 4, df.b_wdims)
+    dm.check_memtile_object(df.a_obj * 2, df.a_wdims)
+    w_units = np.arange(op.w_bytes // 2, dtype=np.int64)
+    for c in (0, COLS - 1):
+        want = _expected_b(op, c)
+        per = len(want) // op.passes
+        for p, chain in enumerate(df.w_fills(c)):
+            for tap in chain:
+                dm.check_shim_tap(tap, 2)
+            pairs = np.concatenate([dm.read(w_units, tap) for tap in chain]).reshape(-1, 2)
+            assert (pairs[:, 1] == pairs[:, 0] + 1).all() and (pairs[:, 0] % 2 == 0).all(), "weights move in words"
+            (obj,) = dm.receive(pairs[:, 0] // 2, df.b_obj, df.b_wdims)
+            l1 = dm.receive(dm.send([obj], df.b_rdims, repeat=df.b_repeat), df.b_l1)
+            exp = want[p * per:(p + 1) * per] * op.mc
+            assert len(l1) == len(exp), (len(l1), len(exp))
+            for i, (got, e) in enumerate(zip(l1, exp)):
+                assert (got == e).all(), f"column {c}, pass {p}: weight object {i} differs"
+    a_units = np.arange(op.M * op.a_K * 9 // 16, dtype=np.int64)
+    for ch in range(op.mc):
+        for row in range(op.nrows):
+            tap = df.a_tap(ch, row)
+            dm.check_shim_tap(tap, 2)
+            l1 = dm.receive(dm.send(dm.receive(dm.read(a_units, tap), df.a_obj, df.a_wdims)), df.a_l1)
+            want = _expected_a(op, ch, row)
+            assert len(l1) == len(want) and all((g == e).all() for g, e in zip(l1, want)), f"chunk {ch} row {row}"
     _check_outputs(op, df)
     _check_l1_qd(op)
 
