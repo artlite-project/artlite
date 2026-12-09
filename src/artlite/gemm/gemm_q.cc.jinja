@@ -394,17 +394,42 @@ void {{ p }}_mmf(const al::panel *__restrict pA_in, const al::panel *__restrict 
                  al::bank<aie_dm_resource::c>(acc));
 }
 
-// c (m x {{ n // 2 }} fp32, row-major) = acc's columns 2 i + 2 i + 1 (an MoE router's [hi, lo] rows of an expert)
+// c (m x {{ n // 2 }} fp32, row-major) = acc's columns 2 i + 2 i + 1 (an MoE router's [hi, lo] rows of an expert): per
+// 8-row block, its sub-blocks' 4-row halves' pair sums (al::pair_sums: 4 a row), two sub-blocks' sums zipped by their
+// 128-bit pieces into each row's 8 (256-bit stores; an odd count's last sub-block: 4, 128-bit)
+{% set nb = n // 8 %}
 void {{ p }}_pairs(const float *__restrict acc, float *__restrict c)
 {
-    for (int rb = 0; rb < {{ m // 8 }}; rb++)
-        for (int cb = 0; cb < {{ n // 8 }}; cb++) {
-            const float *__restrict s = acc + rb * {{ 8 * n }} + cb * 64;
-            float *__restrict d = c + rb * {{ 4 * n }} + cb * 4;
-            for (int r = 0; r < 8; r++)
-                for (int j = 0; j < 4; j++)
-                    d[{{ n // 2 }} * r + j] = s[8 * r + 2 * j] + s[8 * r + 2 * j + 1];
+    const float __aie_dm_resource_c *__restrict a = (const float __aie_dm_resource_c *)acc;
+    AIE_PREPARE_FOR_POSTPIPELINING
+    for (int rb = 0; rb < {{ m // 8 }}; rb++) {
+        float *__restrict d = c + rb * {{ 4 * n }};
+        AIE_LOOP_UNROLL_FULL
+        for (int q = 0; q < {{ nb // 2 }}; q++) {
+            AIE_LOOP_UNROLL_FULL
+            for (int h = 0; h < 2; h++) {  // (rows 4 h .. 4 h + 3)
+                const auto [z0, z1] = aie::interleave_zip(al::pair_sums(aie::load_v<16>(a + 32 * h),
+                                                                        aie::load_v<16>(a + 16 + 32 * h)),
+                                                          al::pair_sums(aie::load_v<16>(a + 64 + 32 * h),
+                                                                        aie::load_v<16>(a + 80 + 32 * h)), 4);
+                aie::store_v(d + {{ n // 2 }} * (4 * h) + 8 * q, z0.extract<8>(0));
+                aie::store_v(d + {{ n // 2 }} * (4 * h + 1) + 8 * q, z0.extract<8>(1));
+                aie::store_v(d + {{ n // 2 }} * (4 * h + 2) + 8 * q, z1.extract<8>(0));
+                aie::store_v(d + {{ n // 2 }} * (4 * h + 3) + 8 * q, z1.extract<8>(1));
+            }
+            a += 128;
         }
+{% if nb % 2 %}
+        AIE_LOOP_UNROLL_FULL
+        for (int h = 0; h < 2; h++) {
+            const aie::vector<float, 16> s = al::pair_sums(aie::load_v<16>(a + 32 * h), aie::load_v<16>(a + 16 + 32 * h));
+            AIE_LOOP_UNROLL_FULL
+            for (int r = 0; r < 4; r++)
+                aie::store_v(d + {{ n // 2 }} * (4 * h + r) + {{ 4 * (nb - 1) }}, s.extract<4>(r));
+        }
+        a += 64;
+{% endif %}
+    }
 }
 
 {% endif %}

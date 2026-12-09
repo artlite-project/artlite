@@ -240,8 +240,9 @@ class GemmQOperator(ArtcOperator):
         return geo, self._plan_l1(geo)
 
     def _plan_l1(self, g: Geometry) -> L1Plan:
-        """The L1 choices of the geometry (m chosen): GemmQ has none."""
-        return L1Plan()
+        """The L1 choices of the geometry (m chosen): ``c_pairs``' C objects one deep (the epilogue writes its object
+        after the MAC loop: the previous one drains meanwhile), else none."""
+        return L1Plan(c_depth=1) if g.c_pairs else L1Plan()
 
     def _lines_ok(self, plain: Geometry, lines: Geometry) -> bool:
         """Whether the whole-line variant keeps what the plain one has: the drains' queue (``_drains_fit``), a pinned L1
@@ -335,7 +336,7 @@ class GemmQOperator(ArtcOperator):
                     "st": (1, max(m * g.n * 2, 16 * g.b_l1_words if slot(g.fmt).gemm_q_collects else 0)),
                     "X": (2, g.n // 2 * KT * 9 // 8), "lut": lut, "lutb": lut}
         return {"A": (2, m * 72), "B": (B_DEPTH, 4 * g.b_l1_words),
-                "C": (2, m * g.n_out * 9 // 8 * g.c_parts if g.c_bfp16 else m * g.n_c * 2),
+                "C": (plan.c_depth, m * g.n_out * 9 // 8 * g.c_parts if g.c_bfp16 else m * g.n_c * 2),
                 "acc": (1 if g.silu or g.c_pairs else 0, m * g.n * (4 if g.c_pairs else 2)),
                 "st": (1, max(64, m * g.n if g.silu else 0)), "lut": lut, "lutb": lut}
 
@@ -352,7 +353,9 @@ class GemmQOperator(ArtcOperator):
 
         Core data memory behaves like four 16 KB regions of two interleaved banks. The MAC
         loop streams A (the A objects), its B operands (the dequantized halves ``X``, or the B objects of BFP16
-        tiles) and the C tile(s) every cycle: each gets its own region. The stack is at 0.
+        tiles) and the C tile(s) every cycle: each gets its own region. The stack is at 0. A BFP16 C tile larger than a
+        region (``c_pairs``' fp32 tile of 80 outputs) runs from region 2 into 3, B after it (its last rows' blocks
+        share B's region).
         """
         sizes = self._buffers(g, plan)
         target = "acc" if g.silu or g.c_pairs or g.dual else "C"  # the MAC's C tile
@@ -373,6 +376,12 @@ class GemmQOperator(ArtcOperator):
         for name, regions in order:
             n, sz = sizes[name]
             need = n * align64(sz)
+            if name == target and not g.pair and n == 1 and REGION < need <= 2 * REGION:
+                layout[name] = [nxt[2]]
+                free[2], nxt[2] = 0, 3 * REGION
+                free[3] -= need - REGION
+                nxt[3] += need - REGION
+                continue
             r = next((r for r in regions if free[r] >= need and not (name == "lutb" and nxt[r] // REGION
                                                                       == layout["lut"][0] // REGION)), None)
             if r is None and name == "C" and g.dual:  # (the epilogue's C objects, cold: one where each fits)
@@ -525,7 +534,7 @@ class GemmQOperator(ArtcOperator):
                } if pair else {}
         a_l3, a_l1 = DP.a_chain(df, A_l2_ty, A_l1_ty, ROWS)
         # C: the column's cores join in its memtile
-        c_l3, c_l1 = DP.c_join(df, C_l2_ty, C_l1_ty, ROWS, 2)
+        c_l3, c_l1 = DP.c_join(df, C_l2_ty, C_l1_ty, ROWS, self.plan.c_depth)
 
         planes = self.hdr_units
         q4k = k_hdr2 is not None  # (Q4_K: the header slots collected in st, expanded per K chunk)
@@ -535,13 +544,14 @@ class GemmQOperator(ArtcOperator):
         c_pairs = self.c_pairs
 
         parts = 2 if dual else self.c_parts  # (C objects of two passes: their outputs in turn; dual: a pass pair's one)
+        assert not c_pairs or parts == 1, "c_pairs: a C object per pass"
 
         def core_fn(pc, prm, bf, af, cf, zero, mm, st, *extra):  # BFP16: the k-tile objects are MMUL panels already
             run_paced(pc, self.pace, lambda b: core_item(prm, b, af, cf, zero, mm, st, *extra), bf)
 
         def core_item(prm, bf, af, cf, zero, mm, st, *extra):
             for _ in self._chunk_passes(prm, step=parts):  # token chunks x passes
-                c = cf.acquire(1)
+                c = None if c_pairs else cf.acquire(1)
                 for h in range(parts):
                     acc = extra[1] if silu or c_pairs else c
                     zero(acc)
@@ -554,7 +564,8 @@ class GemmQOperator(ArtcOperator):
                         bf.release(1)
                     if silu:  # (gelu: the table copies; silu: the kernel's opaque runtime zero)
                         extra[0](acc, c, st, *(extra[2:4] if gelu else (0,)), *([h] if parts == 2 else []))
-                    elif c_pairs:
+                    elif c_pairs:  # (its C object now: ``_plan_l1``)
+                        c = cf.acquire(1)
                         extra[0](acc, c)
                 cf.release(1)
 

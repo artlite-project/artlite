@@ -5,8 +5,8 @@ GemmQd, ``prefill.gemm``), model-independent.
   against x as [hi | lo] panels (``PrefillNormOperator(lo=True)``, a PARO layer's ``PrefillRotOperator(hilo=True)``:
   each weight k-tile against both planes', ``k_rep``), fp32 C, each expert's [hi, lo] row pair summed (``c_pairs``): per
   token and column c, row width ``router_pitch`` fp32, the column's E / 8 logits from c ``router_pitch`` on, then the
-  shared gate's logit (the second pass's first pair; the rest of that pass: the zero rows of the gate's tile and the
-  next region's tiles, never read).
+  shared gate's logit (``router_gate``; the rest: the zero rows of the gate's tile and the next region's tiles, never
+  read), in as few passes as fit L1 (``router_tiles``: Qwen's 32 experts and gate a column in one pass of 10 tiles).
 - ``shared_gate_up``: the shared expert's gate / up rows ("sgu", ``decode.image.gate_up_rows``) on the hi panels, its
   silu(gate) up as bfp16 panels of the shared width (passes of 64 rows, or a planar format's SiLU groups:
   ``gemm.geometry.gu_groups``).
@@ -32,15 +32,30 @@ def gated(region: object) -> bool:
     return any(b.name == "sgate" for b in region.blocks)
 
 
-def router_passes(region: object) -> int:
-    """Passes over a column's router and shared-gate tiles."""
+ROUTER_TILES = 10  # most tiles of a router pass (fp32 C of 80 outputs: 64 tokens per core row fit L1)
+
+
+def router_tiles(region: object) -> tuple[int, int]:
+    """(tiles, passes) of the router over a column's router and shared-gate tiles: as few passes as ROUTER_TILES
+    allows, of an even tile count each (the MAC's 16-row blocks; the tiles past the column's: never read)."""
     b = region.block("router")
-    return -(-(b.tiles + (region.block("sgate").tiles if gated(region) else 0)) * b.R // PASS)
+    nt = b.tiles + (region.block("sgate").tiles if gated(region) else 0)
+    passes = -(-nt // ROUTER_TILES)
+    tiles = -(-nt // passes)
+    return tiles + tiles % 2, passes
 
 
 def router_pitch(region: object) -> int:
-    """fp32 values per token and column of the router's output (a pass: PASS / 2 pairs)."""
-    return router_passes(region) * PASS // 2
+    """fp32 values per token and column of the router's output (a pass: a pair per two rows)."""
+    tiles, passes = router_tiles(region)
+    return passes * tiles * region.block("router").R // 2
+
+
+def router_gate(region: object) -> int:
+    """The shared gate's logit in a column's router output (the pair after the column's experts)."""
+    b = region.block("router")
+    assert region.rt0["sgate"] == region.rt0["router"] + b.tiles, "the shared gate's tiles after the router's"
+    return b.tiles * b.R // 2
 
 
 CHUNK_PARAM, CHUNK_UNIT = "moe_t", 256  # a whole-chunk GEMM's token chunks (``GemmQOperator.mc_param``): a chunk's
@@ -52,12 +67,12 @@ def router(image: object, region: object, T: int, *, ops: dict | None = None, wh
     ``whole``: the token chunks' count a scratchpad parameter (``chunk_param``: one design for any T)."""
     b = region.block("router")
     assert not region.half and b.fmt == "BFP16" and (not gated(region) or region.block("sgate").fmt == "BFP16")
-    passes, pitch = router_passes(region), 2 * router_pitch(region)  # (pitch: bf16 units)
+    (tiles, passes), pitch = router_tiles(region), 2 * router_pitch(region)  # (pitch: bf16 units)
     kw = {"fmt": "BFP16", "rows": b.R, "M": T, "K": region.K, "N": COLS * pitch, "tile_bytes": region.tile_bytes,
-          "col_bytes": region.col_stride, "passes": passes,
-          "out_cols": [[pitch * c + PASS * p for p in range(passes)] for c in range(COLS)], "kc": region.kc,
+          "col_bytes": region.col_stride, "passes": passes, "tiles": tiles,
+          "out_cols": [[pitch * c + tiles * b.R * p for p in range(passes)] for c in range(COLS)], "kc": region.kc,
           "kc_group": region.kc_group, "blocks": ((region.rt0["router"], passes),),
-          "region_rt": min(region.n_rt, region.rt0["router"] + passes * PASS // b.R), "k_rep": 2, "c_pairs": True}
+          "region_rt": min(region.n_rt, region.rt0["router"] + passes * tiles), "k_rep": 2, "c_pairs": True}
     if whole:
         kw.update(mc_param=CHUNK_PARAM, mc_unit=CHUNK_UNIT)
     op = PG.gemm_op(kw, T, "qkv", ops)

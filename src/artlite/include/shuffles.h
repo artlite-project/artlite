@@ -260,6 +260,16 @@ template <typename T>
     return aie::vector<bfloat16, 32>(::shuffle((v32bfloat16)::shuffle(x, y, T32_2x16_lo), T16_16x2));
 }
 
+// fp32 lane pairs (2 i, 2 i + 1) of a then b, summed -> lane i of 16: their even and odd lanes (T32_16x2_lo / hi, as
+// row8_sum's first step) added. aie::interleave_unzip of 512-bit vectors selects the two modes with fewer mode moves
+// than ::shuffle (GemmQ's pairs epilogue: 681 vs 705 cycles); the zip of two such sums' 128-bit pieces likewise
+// (interleave_zip by 4: T128_2x4_lo / hi)
+[[clang::always_inline]] inline aie::vector<float, 16> pair_sums(aie::vector<float, 16> a, aie::vector<float, 16> b)
+{
+    const auto [e, o] = aie::interleave_unzip(a, b, 1);
+    return aie::add(e, o);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Rows of 8 lanes (4 rows in 32 lanes: attention rows, token slots)
 // ---------------------------------------------------------------------------------------------

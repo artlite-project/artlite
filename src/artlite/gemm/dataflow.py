@@ -100,11 +100,15 @@ class Dataflow:
             wdims = [(geo.tq, 512), (16, 1), (4, 16), (8, 64)]
             rdims = [(4, 128), (geo.tq, 512), (2, 64), (64, 1)]
         # A strip of a core row: resident in the memtile and resent per pass when it fits next to the
-        # column's B and C FIFOs, else refetched per pass in K chunks
+        # column's B and C FIFOs, else refetched per pass in K chunks. One pass per token chunk: K chunks (two deep,
+        # the next chunk's fetch overlaps this one's MACs; a resident strip, one deep, waits for their end)
         c_obj = m * no * 9 // 8 * geo.c_parts if cb else (m * geo.n_c + geo.c_tail) * 2
         others = 2 * obj_w * 4 + 2 * geo.nrows * c_obj  # (B, C: depth 2)
+        room = min(A_RESIDENT_MAX, MEMTILE_BYTES - others - 4096)
+        one = (geo.passes * geo.G == 1 and not (geo.a_split or geo.dual) and K % geo.kc == 0
+               and 2 * m * geo.kc * 9 // 8 <= room)
         # (``a_split``: the column's core rows' strips in one memtile object)
-        a_res = (geo.nrows if geo.a_split else 1) * m * K * 9 // 8 <= min(A_RESIDENT_MAX, MEMTILE_BYTES - others - 4096)
+        a_res = not one and (geo.nrows if geo.a_split else 1) * m * K * 9 // 8 <= room
         assert a_res or not geo.a_split, "a_split: the column's strips resident in its memtile"
         ak = K if a_res else geo.kc
         # bfp16 panels (36 bf16 units) arrive [kt][token group g = 2 band + half][k-step][panel] (shim
@@ -323,7 +327,7 @@ class Dataflow:
         sizes, strides = [n, K // KT, m // 8, 8 * 36], [0, 8 * 36, aK // 8 * 36, 1]
         if geo.k_rep > 1:  # (the planes' k-tiles in turn per weight k-tile: [kt][plane][group][...], resident)
             kr = K // geo.k_rep // KT
-            assert df.a_res and kr <= MAX_BD_ITER, "k_rep: A resident, its k-tiles a BD's iterations"
+            assert (df.a_res or geo.passes == 1) and kr <= MAX_BD_ITER, "k_rep: A once per chunk, its k-tiles a BD's"
             sizes, strides = [kr, geo.k_rep, m // 8, 8 * 36], [8 * 36, kr * 8 * 36, aK // 8 * 36, 1]
         return TensorAccessPattern((geo.M * aK * 9 // 16,),
                                    (ch * geo.nrows + row) * (m // 8) * (aK // 8) * 36 + geo.a_k0 // 8 * 36,

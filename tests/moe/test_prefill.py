@@ -124,7 +124,7 @@ def test_router(model: str, L: int) -> None:
     err, err_sg = rel_max(got, want), 0.0
     if MG.gated(region):
         want_sg = xr @ _f32(g, f"blk.{L}.ffn_gate_inp_shexp.weight")[0]
-        err_sg = rel_max(c[:, :, router_gate(region)], np.repeat(want_sg[:, None], COLS, 1))
+        err_sg = rel_max(c[:, :, MG.router_gate(region)], np.repeat(want_sg[:, None], COLS, 1))
     print(f"layer {L}: logits rel-rms {err:.2e}, shared gate {err_sg:.2e}")
     assert err < 5e-5 and err_sg < 8e-5
     ids, _ = ref.moe_route(got.astype(np.float32), cfg.n_experts_used, _gating(model))
@@ -132,11 +132,6 @@ def test_router(model: str, L: int) -> None:
     srt = np.sort(want, 1)[:, ::-1]
     clear = srt[:, cfg.n_experts_used - 1] - srt[:, cfg.n_experts_used] > 1e-3
     assert (np.sort(ids, 1) == np.sort(rids, 1)).all(1)[clear].all()
-
-
-def router_gate(region: object) -> int:
-    """The shared gate's logit in a column's router output (the second pass's first pair)."""
-    return MG.PASS // 2
 
 
 def _normed(model: str, L: int, T: int) -> tuple[object, object, np.ndarray, np.ndarray]:
@@ -359,7 +354,7 @@ def test_moe_block(model: str, L: int) -> None:
     for k in ("LG", "PX"):
         bufs[k].sync_from_device()
     lg = bufs["LG"].numpy().view(np.float32).reshape(T, COLS, MG.router_pitch(mi))
-    logits, sg = lg[:, :, :E // COLS].reshape(T, E), lg[:, 0, MG.PASS // 2] if MG.gated(mi) else None
+    logits, sg = lg[:, :, :E // COLS].reshape(T, E), lg[:, 0, MG.router_gate(mi)] if MG.gated(mi) else None
     ids, w = MP.route(logits, K, gating=_gating(model))
     plan = MP.Plan.of(ids, cap=cap, E=E)
     counts = plan.counts

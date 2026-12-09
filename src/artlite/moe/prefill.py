@@ -51,6 +51,7 @@ class MoEPrefill:
         self.H, self.E, self.K = cfg.hidden_size, cfg.n_experts, cfg.n_experts_used
         self.F, self.Fs = cfg.expert_ffn, cfg.shared_ffn
         self.gated = MG.gated(image.region(layers[0], "moe_in"))
+        self.gate = MG.router_gate(image.region(layers[0], "moe_in")) if self.gated else 0  # (LG's shared gate logit)
         max_t = max(sizes)
         self.cap = -(-(self.E + -(-max_t * self.K // CHUNK)) // COLS)
         self.pitch = MG.shared_pitch(image, layers)
@@ -159,7 +160,7 @@ class MoEPrefill:
         lg = dev.view("LG")[:T * rb["LG"]].view(np.float32).reshape(T, -1)
         pitch = lg.shape[1] // COLS
         ids, wts = MP.route(lg[:n], self.K, E=self.E, per_col=self.E // COLS, pitch=pitch, gating=self.gating)
-        sg = lg[:n, MG.PASS // 2].astype(np.float64) if self.gated else None
+        sg = lg[:n, self.gate].astype(np.float64) if self.gated else None
         plan = MP.Plan.of(ids, cap=self.cap, E=self.E)
         px = self._addr(dev, lib, "PXR" if self.plain else "PX") + 2 * self.H * np.arange(T, dtype=np.int64)
         w = self.gnorm.cb_words

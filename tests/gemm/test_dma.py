@@ -173,7 +173,7 @@ def _expected_b(op: GemmQOperator, c: int, half: int = 0) -> list[np.ndarray]:
                          for pl in range(P) for ii in range(2) for t, r in rows]
                 elif fmt == "BFP16":  # [16-row block][k8][8-row half][panel of 18 words]
                     w = [base[2 * b + h] + (8 * kt + q) * 18 + e
-                         for b in range(4) for q in range(8) for h in range(2) for e in range(18)]
+                         for b in range(op.tiles // 2) for q in range(8) for h in range(2) for e in range(18)]
                 else:  # [tile][i % 2][s][row 16]: word (s, i = 2 kt + i % 2) of each row (a word-major slice: [i][s][row])
                     wm = FORMATS[fmt].word_major
                     w = [base[t] + (((2 * kt + il) * 4 + s) * 16 + r if wm else r * 32 + s * 8 + 2 * kt + il)
@@ -243,12 +243,18 @@ def test_gemm_q_dataflow(tag: str, fmt: str, kw: dict) -> None:
     _check_l1_q(op)
 
 
-def test_gemm_q_router() -> None:
+@pytest.mark.parametrize("tiles, passes", [(8, 2), (10, 1)])
+def test_gemm_q_router(tiles: int, passes: int) -> None:
     """An MoE router (``moe.gemm.router``): BFP16 tiles against A of two planes (``k_rep``), each weight k-tile
-    streamed once and multiplied by both planes' k-tiles."""
-    op = _op3b(fmt="BFP16", M=256, K=2048, passes=2, k_rep=2)
+    streamed once and multiplied by both planes' k-tiles; fp32 C of row pairs (``c_pairs``). Two passes: A resident;
+    one (Qwen's 10 tiles): A in K chunks."""
+    R, S, pitch = 8, 9280, passes * tiles * 8
+    op = GemmQOperator(fmt="BFP16", rows=R, M=256, K=2048, N=COLS * pitch, tile_bytes=S, col_bytes=2 * 17 * S,
+                       passes=passes, out_cols=[[pitch * c + tiles * R * p for p in range(passes)] for c in range(COLS)],
+                       kc=1024, kc_group=2, blocks=((1, passes),), region_rt=1 + passes * tiles, k_rep=2, c_pairs=True,
+                       tiles=tiles)
     df = op.flow
-    assert df.a_res and op.k_tiles == 2 * 2048 // KT
+    assert df.a_res == (passes > 1) and op.k_tiles == 2 * 2048 // KT and op.m == 64
     dm.check_memtile_object(df.b_obj * 4, df.b_wdims)
     dm.check_memtile_object(df.a_obj * 2, df.a_wdims, repeated=df.a_repeat > 1)
     _check_weights(op, df)
