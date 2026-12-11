@@ -34,8 +34,9 @@ TileControl (``control_route``: the MoE route's arbiter and msel, ``moe.route``)
 A round's entries: its runs (head + 2 T x0, 2 T n bytes: a group's K and V objects), then (k = 0) group g's objects,
 then (the chain's last core) its tails (the ring's records of the sub-step's first and last positions); one chain over
 both rounds of a sub-step (column c < 4 reads for c + 4 too). F_ATT's payload words from ``GW`` (bytes) hold what the
-builder needs beyond the step's words: the layer's KV heads' and rings' addresses, the sub-step's CTL address, the
-A packet words of a chain and of a round."""
+builder needs beyond the step's words (the host's, written at load): the layer's KV heads' and rings' addresses, the
+sub-step's CTL address, the A packet words of a chain and of a round, the stream's constant words (``const_words``:
+copied, smaller code than the builder's own immediates on the helper's page)."""
 
 from .. import txn
 from ..moe import route as MR
@@ -54,8 +55,12 @@ STREAM_BYTES = 4 * BLOCK_WORDS * BLOCKS  # (the builder's: whole C objects)
 CTL_BYTES = 4 * BLOCK0_WORDS + STREAM_BYTES  # (a stream with its block 0)
 HDR_WORDS = 32
 GW = 3072  # (bytes of F_ATT's payload: the gather's words, past the norms' weights and the slots' rotations)
-GW_HEAD, GW_RING, GW_CTL, GW_PKT, GW_KH = 0, 4, 8, 10, 12  # (int32 words: 2 per address; packets: chain, round)
-GW_WORDS = 13
+# the gather's words (int32: 2 per address; packets: of a chain, of a round), then the stream's constant words
+# (``const_words``: a control packet's stream header, the data BDs' first and last 4 words' control headers, a block's
+# end: not the last (its next block on B0, on B1), the last)
+GW_HEAD, GW_RING, GW_CTL, GW_PKT, GW_KH = 0, 4, 8, 10, 12
+GW_SH, GW_CD, GW_CDHI, GW_NEXT, GW_LAST = 13, 14, 17, 20, 44
+GW_WORDS = 56
 assert STREAM_BYTES % 128 == 0
 
 
@@ -84,15 +89,23 @@ def bd_reg(bd: int, word: int = 0) -> int:
     return txn.SHIM_BD0 + txn.BD_BYTES * bd + 4 * word
 
 
+def const_words() -> list[int]:
+    """The stream's constant words the builder copies (``GW_SH`` ..: the module docstring's blocks; a block's end: its
+    next block's address, the last's BD control header zero)."""
+    sh, push = parity(CID), _ctl(txn.QUEUE[txn.MM2S][0], 1)
+    nxt = [[sh, push, D_BDS[0], sh, _ctl(bd_reg(b), 4), BLOCK_WORDS, 0, 0, 0, sh, push, b] for b in B_BDS]
+    last = [sh, 0, txn.BD_BURST_512B, txn.BD_AXCACHE, 0, txn.BD_VALID | txn.shim_lock_bits(release=(LOCK_DONE, 1)),
+            sh, _ctl(txn.SHIM_LOCK0 + 16 * LOCK_DONE, 1), 0, sh, push, D_BDS[0]]
+    out = [sh, *(_ctl(bd_reg(b), 4) for b in D_BDS), *(_ctl(bd_reg(b, 4), 4) for b in D_BDS), *nxt[0], *nxt[1], *last]
+    assert len(out) == GW_WORDS - GW_SH and len(nxt[0]) == BLOCK_WORDS - 18
+    return out
+
+
 def kernel_consts() -> dict[str, object]:
-    """The builder's constants (``design.cc.jinja``'s ``hgth``): its packets' headers, the BD words that never change."""
-    return {"SH": parity(CID), "D0": D_BDS[0], "B": B_BDS,
-            "CD": [_ctl(bd_reg(b), 4) for b in D_BDS], "CDHI": [_ctl(bd_reg(b, 4), 4) for b in D_BDS],
-            "CB": [_ctl(bd_reg(b), 4) for b in B_BDS], "PUSH": _ctl(txn.QUEUE[txn.MM2S][0], 1),
-            "LOCK": _ctl(txn.SHIM_LOCK0 + 16 * LOCK_DONE, 1), "W4": txn.BD_BURST_512B, "W5": txn.BD_AXCACHE,
-            "LAST": txn.BD_VALID | txn.shim_lock_bits(release=(LOCK_DONE, 1)),
-            "BLOCK0": BLOCK0_WORDS, "BLOCK": BLOCK_WORDS, "BLOCKS": BLOCKS, "ENTRIES": ENTRIES, "HDR": HDR_WORDS,
-            "GW": GW // 4, "HEAD": GW_HEAD, "RING": GW_RING, "CTL": GW_CTL, "PKT": GW_PKT, "KH": GW_KH}
+    """The builder's constants (``design.cc.jinja``'s ``hgth``): the stream's sizes, the gather's words' places."""
+    return {"BLOCK0": BLOCK0_WORDS, "BLOCK": BLOCK_WORDS, "BLOCKS": BLOCKS, "ENTRIES": ENTRIES, "HDR": HDR_WORDS,
+            "GW": GW // 4, "GW_UNITS": -(-GW_WORDS // 16), "HEAD": GW_HEAD, "RING": GW_RING, "CTL": GW_CTL,
+            "PKT": GW_PKT, "KH": GW_KH, "SH": GW_SH, "CD": GW_CD, "CDHI": GW_CDHI, "NEXT": GW_NEXT, "LAST": GW_LAST}
 
 
 def block0(base: int) -> list[int]:

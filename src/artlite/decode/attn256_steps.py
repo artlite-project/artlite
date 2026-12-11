@@ -105,8 +105,9 @@ MODES = ("step", "block", "insert")
 class AttnStep:
     """The transaction of a step of S slots (its attentions' sub-steps ``subs``: first slot, slots, how the chains divide
     their caches' groups; ``b``: which of its two buffers; ``fatt``: its F_ATT objects' fills as (BD word index, layer,
-    column, sub-step): the second buffer's step is a copy that reads that buffer's objects; ``mode``: ``MODES``) with the
-    records of the BDs that its position patches: ``fills``, ``tails``, ``drains`` and their arrays (``patch``)."""
+    column, sub-step), ``fatt_hdr`` the drains of their first words (QSA's gather): the second buffer's step is a copy
+    that reads and writes that buffer's objects; ``mode``: ``MODES``) with the records of the BDs that its position
+    patches: ``fills``, ``tails``, ``drains`` and their arrays (``patch``)."""
 
     S: int
     subs: tuple[tuple[int, int, int], ...]
@@ -114,6 +115,7 @@ class AttnStep:
     b: int = 0
     mode: str = "step"  # (a windowed spec's sliding-window layers: ``MODES``)
     fatt: list[tuple[int, int, int, int]] = dataclasses.field(default_factory=list)
+    fatt_hdr: list[tuple[int, int, int, int]] = dataclasses.field(default_factory=list)
     fills: list[Fill] = dataclasses.field(default_factory=list)
     tails: list[Tail] = dataclasses.field(default_factory=list)
     drains: list[Drain] = dataclasses.field(default_factory=list)
@@ -312,9 +314,28 @@ class AttentionSteps:
         ov = self.ov
         ash, nph = ov.ash, ov.ash.nph
         nf = 2 if self.ring_groups(L) else 1  # (the cache's fills of a one-pass column: ``_cache``)
+        gather = sel and self.qsa.gathers(st.subs)
         for u, (a, n, split) in enumerate(st.subs):
             rnd = split & 3 == attn.SPLIT_ROUND  # (a round: both chains on its KV head, the cache shared 4 columns apart)
             last = u == len(st.subs) - 1 and run
+            if gather and not split & attn.SPLIT_KV:  # (QSA's gather, ``decode.qsa_gather``: the cache's reads from
+                # the gather phase's control streams, after its sync; the host's next A pushes after their last read)
+                seq.sync()
+                if u == 0:
+                    self.qsa.select_phases(seq, L, S, st)
+                self._inputs(seq, st, L, u)
+                if rnd:
+                    self._inputs(seq, st, L, u + 1)
+                self.qsa.chain(seq, st, u)
+                self._outputs(seq, st, L, S, u, out)
+                if rnd:
+                    self._outputs(seq, st, L, S, u + 1, out)
+                self.qsa.chain_done(seq, st, u)
+                if u + rnd == len(st.subs) - 1 and run:
+                    ov._weight_run(seq, run)
+                continue
+            if gather:
+                continue
             if not split & attn.SPLIT_KV:  # (a sub-step's second round: issued with its first)
                 # (one pass: sub-step u is another sequence's pass, which reads none of them; but of an overlay of one
                 # sequence, 16 slots: its next 8 positions, which read them)
@@ -326,7 +347,7 @@ class AttentionSteps:
                 if u == 0 and not rnd:
                     seq.sync()  # (attn_in's q, K, V in DDR)
                 if u == 0 and sel:  # (the cache's fills queued: they stream while the helpers score and select)
-                    self.qsa.select_phases(seq, L, S)
+                    self.qsa.select_phases(seq, L, S, st)
                 self._inputs(seq, st, L, u)
                 if rnd:  # (the second round, on the same streams after the first's objects: its inputs, then the tasks
                     # that wait for the first round's to finish (a channel queues 4): the second's tails, the drains)
@@ -376,7 +397,9 @@ class AttentionSteps:
         rnd, kh = split & 3 == attn.SPLIT_ROUND, (split & attn.SPLIT_KV) >> 2
         for c in range(COLS):
             st.fatt.append((seq.fill("X", c, dev.address("ACT", ov.fatt_object(L, c, u, st.b)), XB), L, c, u))
-            if qsa:
+            if qsa and self.qsa.gathers(st.subs):  # (the gather's compacted rows: of the sub-step's first entry)
+                self.qsa.cm_object(seq, c, u - 1 if split & attn.SPLIT_KV else u)
+            elif qsa:
                 self.qsa.attn_object(seq, L, c, a)
             if split:  # (the q objects of the chain's columns in order; a round: of its half of the KV head's)
                 q0, nc = (kh * nph + 2 * (c // nph), 2) if rnd else (c - c % nph, nph)

@@ -42,15 +42,21 @@ import numpy as np
 import pytest
 from ml_dtypes import bfloat16
 
+from artlite.decode import attn256 as A1
 from artlite.decode import qsa as qsa_module
+from artlite.decode import qsa_gather as QG
+from artlite.decode.attn256_steps import F_ATT_AT, att_words
 from artlite.decode.hc import HcTransfers
+from artlite.decode.kv import kv_groups
 from artlite.engram import Engram
 from artlite.formats import tile_format
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import qwen4_gguf
 from artlite.operators.bfp16 import block_bytes, values
+from artlite.operators.design import COLS
 from models.qwen35.overlay import QwenOverlay
 
+from ..decode import qsa_gather_ref as QR
 from ..decode.mmv import ref_tile
 from ..llama_cpp import QWEN4, require_name
 from ..model_files import require
@@ -352,45 +358,107 @@ POOL = 97  # (the long run's distinct block keys: the threshold's ties spread ov
 
 
 @functools.cache
-def long_run() -> dict | Exception:
+def long_run(gather: bool = True) -> dict | Exception:
     try:
-        return _long_run()
+        return _long_run(gather)
     except Exception as e:  # noqa: BLE001
         return e
 
 
-def _long_run() -> dict:
+def _long_run(gather: bool) -> dict:
     """The slice's steps of 1, 1, 1, 1, 4 and 4 slots from position ``LONG`` on (the cursor jumped there; the attention
-    layer's block keys drawn from ``POOL`` random ones, the model's top): per step its queries, block keys and bits."""
+    layer's block keys drawn from ``POOL`` random ones, the model's top; its caches' history random), QSA's gather on or
+    off (``qsa.GATHER``): per step its queries, block keys and bits, its logits and streams (out), the gather's words
+    against the host's model (``gather_check``)."""
     require(MODEL)
     require_name(QWEN4)
     tokens, G = chat()
     g = GGUFFile(MODEL)
-    ov = QwenOverlay(g, layers=LAYERS, vocab=4096, max_positions=LONG + 64)
-    emb = Engram(g, ov.cfg.engram).embed(tokens[:T])
-    ov.load()
-    qsa = ov.qsa
-    rng = np.random.default_rng(0)
-    nr = -(-ov.max_positions // (qsa_module.RING * qsa_module.KEYS))  # (records of KEYS blocks: [d-block][key][9 B])
-    keys = rng.standard_normal((POOL, qsa.dim)).astype(np.float32)[rng.integers(POOL, size=qsa_module.KEYS * nr)]
-    recs = block_bytes(keys.reshape(nr, qsa_module.KEYS, -1, 8)).transpose(0, 2, 1, 3).reshape(-1)
-    ov.dev.view("GOBJ")[qsa.recs[QSA]:qsa.recs[QSA] + recs.size] = recs
-    ov.dev.flush("GOBJ", qsa.recs[QSA], recs.size)
-    cur = ov.cur  # (the GDN cursor: the same place in a block of 8)
-    cur.gpos, cur.gnext = cur.gpos + LONG, cur.gnext + LONG
-    sel, t = [], 0
-    for S in (1, 1, 1, 1, 4, 4):
-        p = LONG + t
-        ov.step(np.asarray(G["hc_init"][t:t + S], np.float32).reshape(S, ov.cfg.hc, -1), p, engram=emb[t:t + S])
-        n = (p + S) // 4
-        sel.append((p, S, qsa.queries(S), qsa.block_keys(S, n), qsa.selection(S, n + 8)))
-        t += S
-    return {"sel": sel, "keys": qsa.keys(QSA, (LONG + t) // 4), "top": qsa.top}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(HcTransfers, "KEEP", True)
+        mp.setattr(qsa_module, "GATHER", gather)
+        ov = QwenOverlay(g, layers=LAYERS, vocab=4096, max_positions=LONG + 64)
+        emb = Engram(g, ov.cfg.engram).embed(tokens[:T])
+        ov.load()
+        qsa, hc, nc = ov.qsa, ov.hc, order()[0][-1][1] + 1
+        rng = np.random.default_rng(0)
+        nr = -(-ov.max_positions // (qsa_module.RING * qsa_module.KEYS))  # (records of KEYS blocks: [d-block][key][9 B])
+        keys = rng.standard_normal((POOL, qsa.dim)).astype(np.float32)[rng.integers(POOL, size=qsa_module.KEYS * nr)]
+        recs = block_bytes(keys.reshape(nr, qsa_module.KEYS, -1, 8)).transpose(0, 2, 1, 3).reshape(-1)
+        ov.dev.view("GOBJ")[qsa.recs[QSA]:qsa.recs[QSA] + recs.size] = recs
+        ov.dev.flush("GOBJ", qsa.recs[QSA], recs.size)
+        kv = ov.dev.view("KV")  # (the attention layer's history: random K and V, as stored)
+        for h in range(ov.ash.kvh):
+            gr = kv_groups(*rng.standard_normal((2, LONG, A1.HD)).astype(np.float32), ov.T, 1, dmajor=True)
+            o = ov.kv_off[QSA] + h * ov.ash.head_bytes
+            kv[o:o + gr.nbytes] = gr.reshape(-1)
+        ov.dev.flush("KV")
+        cur = ov.cur  # (the GDN cursor: the same place in a block of 8)
+        cur.gpos, cur.gnext = cur.gpos + LONG, cur.gnext + LONG
+        sel, out, t = [], [], 0
+        for S in (1, 1, 1, 1, 4, 4):
+            p = LONG + t
+            lg = ov.step(np.asarray(G["hc_init"][t:t + S], np.float32).reshape(S, ov.cfg.hc, -1), p,
+                         engram=emb[t:t + S])
+            n = (p + S) // 4
+            sel.append((p, S, qsa.queries(S), qsa.block_keys(S, n), qsa.selection(S, n + 8)))
+            out.append((np.array(lg), [np.array(hc.streams(S, i)) for i in range(nc)]))
+            if gather:
+                gather_check(ov, p, S)
+            t += S
+    return {"sel": sel, "out": out, "keys": qsa.keys(QSA, (LONG + t) // 4), "top": qsa.top}
 
 
-def long() -> dict:
+def gather_check(ov: QwenOverlay, p: int, S: int) -> None:
+    """A gathered step's words of the attention layer (``decode.qsa_gather``) against the host's model
+    (``tests.decode.qsa_gather_ref`` of BM's bits): per sub-step and column its F_ATT objects' words, its compacted
+    rows (CM), its control stream (CTL), which the replay reads as the model's entries."""
+    qsa, ash, dev = ov.qsa, ov.ash, ov.dev
+    dev.fetch("ACT")
+    act = dev.view("ACT")
+    subs = ov.subs(p, S)
+    assert qsa.gathers(subs), subs
+    row = qsa.k["ROW_BYTES"]
+    hdr = F_ATT_AT < QG.HDR_WORDS  # (the words the gather drains over an F_ATT object's)
+    at = F_ATT_AT[hdr]
+    for u, e, a, n in qsa.sub_steps(subs):
+        g = (p + a) // A1.POS_PER_GROUP
+        bm = np.stack([act[qsa.bm + s * qsa.bmrow:qsa.bm + (s + 1) * qsa.bmrow] for s in range(a, a + n)])
+        w = att_words(ash, subs, p)[0]
+        for c in range(COLS):
+            k = c % ash.nph
+            lo, hi = ash.bounds(g)[k:k + 2]
+            units = QR.units(bm, lo, hi, g, QG.runs_cap(e))
+            ents, gw = [], qsa.gather_words(QSA, c, u).view(np.uint32).astype(np.int64)
+            for r in range(e):
+                want = np.zeros(QG.HDR_WORDS, np.int32)
+                want[at] = w[u + r, c, hdr]
+                fo = [ov.fatt_object(QSA, c, u + r, b) for b in range(len(ov.fobj))]
+                got = [act[o:o + 4 * QG.HDR_WORDS].view(np.int32) for o in fo]
+                got = [x for x in got if x[A1.M_POS] == p + a]
+                assert len(got) == 1, (u, r, c)
+                np.testing.assert_array_equal(got[0][at], QR.header(want, units, lo, hi, k)[at],
+                                              err_msg=f"F_ATT words: p {p} sub-step {u} round {r} column {c}")
+                split = subs[u + r][2]
+                h = (split & A1.SPLIT_KV) >> 2 if e == 2 else int(gw[QG.GW_KH])
+                head = int(gw[QG.GW_HEAD + 2 * h] | gw[QG.GW_HEAD + 2 * h + 1] << 32)
+                ring = int(gw[QG.GW_RING + 2 * h] | gw[QG.GW_RING + 2 * h + 1] << 32)
+                ents += QR.entries(units, head=head, ring=ring, T=ov.T, k=k, nph=ash.nph, g=g, p=p + a, S=n,
+                                   pkt=int(gw[QG.GW_PKT + (e == 2)]))
+            cm = act[qsa.cm[c, u]:qsa.cm[c, u] + n * A1.QSA_ROW].reshape(n, A1.QSA_ROW)[:, :row]
+            np.testing.assert_array_equal(cm, QR.compact(bm, units, row), err_msg=f"CM: p {p} sub-step {u} column {c}")
+            base = dev.address("ACT", qsa.ctl[c, u])
+            words = act[qsa.ctl[c, u]:qsa.ctl[c, u] + QG.CTL_BYTES].view(np.uint32)
+            end = QG.block_at(-(-len(ents) // 3)) // 4 + QG.BLOCK_WORDS
+            np.testing.assert_array_equal(words[:end], QR.stream(ents, base)[:end],
+                                          err_msg=f"CTL: p {p} sub-step {u} column {c}")
+            data, lock, most = QR.replay(words, base)
+            assert data == ents and lock == 1 and most <= 3, (p, u, c, lock, most)
+
+
+def long(gather: bool = True) -> dict:
     """``long_run``'s, its failure raised again."""
-    r = long_run()
+    r = long_run(gather)
     if isinstance(r, Exception):
         raise r
     return r
@@ -407,3 +475,14 @@ def test_qsa_selection_long() -> None:
     """The long run's bits (``check_selection``) with the model's top."""
     r = long()
     check_selection(r["sel"], r["top"])
+
+
+def test_qsa_gather_long() -> None:
+    """QSA's gather over the long run (its words checked in each step, ``gather_check``): every step's logits and streams
+    bit-identical to the masked form's (every group of a core's range streamed, its unselected blocks masked: a masked
+    group adds exactly nothing)."""
+    got, want = long(True), long(False)
+    for t, ((lg, xs), (lw, xw)) in enumerate(zip(got["out"], want["out"], strict=True)):
+        np.testing.assert_array_equal(lg, lw, err_msg=f"step {t}: logits")
+        for i, (x, y) in enumerate(zip(xs, xw, strict=True)):
+            np.testing.assert_array_equal(x, y, err_msg=f"step {t}: combine {i}'s streams")

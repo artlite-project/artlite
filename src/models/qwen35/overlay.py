@@ -61,7 +61,7 @@ import numpy as np
 from ml_dtypes import bfloat16
 
 from artlite.decode import attn256 as attn
-from artlite.decode import gemv
+from artlite.decode import gemv, qsa_gather
 from artlite.decode import phases as mp
 from artlite.decode.attn256 import F_ATT, M_ALANE, M_AMASK, M_BRANCH
 from artlite.decode.attn256_steps import AttentionSteps, pass_subs
@@ -495,8 +495,12 @@ class QwenOverlay(ParoSteps, ModelOverlay):
 
     def _load(self) -> None:
         """The norm weights (NORM), the attention layers' F_ATT objects; (MoE) the control route's registers free."""
-        if self.moe:
-            MR.check_route(cdo.values(os.path.dirname(self.op._program.insts_path)), range(COLS))
+        if self.moe or self.qsa:
+            values = cdo.values(os.path.dirname(self.op._program.insts_path))
+            if self.moe:
+                MR.check_route(values, range(COLS))
+            if self.qsa:
+                qsa_gather.check_route(values, range(COLS))
         norm = self.dev.view("NORM")
         for (L, name), off in self.norm_off.items():
             if self.paro and L >= 0:  # (the layers' norm weights are in their consumers' rotations: the prefill's norms
@@ -780,15 +784,16 @@ class QwenOverlay(ParoSteps, ModelOverlay):
 
     def _transaction(self, key: StepKey) -> Step:
         """(built as the key's variant: ``_build`` reads ``ends``, which is the running step's when the next one's is
-        made ahead; the second buffer's: a copy of the first's whose F_ATT fills read that buffer's objects, 1 ms instead
-        of a build's ~100)"""
+        made ahead; the second buffer's: a copy of the first's whose F_ATT fills read that buffer's objects and whose
+        drains of their first words (QSA's gather) write them, 1 ms instead of a build's ~100)"""
         if key.b and key not in self._steps:
             st = self._transaction(key._replace(b=0))
             words = np.array(st.tr.words)
-            if st.fatt:
-                at = np.array([f[0] for f in st.fatt])
-                objs = np.array([self.fatt_object(L, c, u, 1) for _, L, c, u in st.fatt])
-                self._bd_words(words, at, self.dev.address("ACT") + objs, np.full(len(at), XB, np.int64))
+            for bds, n in ((st.fatt, XB), (st.fatt_hdr, 4 * qsa_gather.HDR_WORDS)):
+                if bds:
+                    at = np.array([f[0] for f in bds])
+                    objs = np.array([self.fatt_object(L, c, u, 1) for _, L, c, u in bds])
+                    self._bd_words(words, at, self.dev.address("ACT") + objs, np.full(len(at), n, np.int64))
             self._steps[key] = dataclasses.replace(st, tr=Transaction(self.dev, words), b=1)
             return self._steps[key]
         ends, self.ends = self.ends, key.variant[1]
