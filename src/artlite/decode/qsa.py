@@ -15,13 +15,12 @@ tiles. Per attention layer L, in GOBJ (a snapshot keeps them):
   a key's d-block 9 bytes, ``operators.bfp16``) one after another.
 
 A step of S <= 4 slots at positions p .. p + S - 1 drains each slot's raw keys into the ring of its block's parity (the
-positions take distinct ring slots) and runs after its attention (a step that selects: before its scores) one phase
-of one slot on column ``COL`` (``pool``) for
-block b = max(0, (p + S - 4) // 4) (``pooled``): the block that completes in the step (4 b + 3 among its positions)
-where one does, else the last complete block again (its ring is untouched since: the same bytes into its lane) or block
-0 before it completes, so that every position patches the same phase. The phase takes its metadata object (``META``'s
-b % 8: ``hinjc``'s K_HEPS commands from M_HE ``E0`` + 2 (b % 8) on), IDX[L][b % 2], then KEYS' window from record b // 8
-on. The helper (``hidx``, on QSA's first page) sums the ring's keys, norms and rotates the sum and puts it as bfp16 blocks
+positions take distinct ring slots) and, where a block completes in it (4 b + 3 among its positions: the overlay's
+transaction variant ``pools``), runs after its attention (a step that selects: before its scores) one phase of one slot
+on column ``COL`` (``pool``) for block b = max(0, (p + S - 4) // 4) (``pooled``; at another step that block would be
+the last complete one, whose ring is untouched since: the same bytes into its lane again). The phase takes its
+metadata object (``META``'s b % 8: ``hinjc``'s K_HEPS commands from M_HE ``E0`` + 2 (b % 8) on), IDX[L][b % 2], then
+KEYS' window from record b // 8 on. The helper (``hidx``, on QSA's first page) sums the ring's keys, norms and rotates the sum and puts it as bfp16 blocks
 into lane b % 8 of the record, which goes out into its place.
 
 A step that selects (``selects``: a slot past 2051 positions; ``attn256.SPLIT_QSA`` in its sub-steps) runs before each
@@ -361,25 +360,37 @@ class QsaTransfers:
             seq.drain("C", c, dev.address("ACT", self.qi + 2 * n * c), S * 2 * n,
                       (n // 2, S, self.heads * self.dim // 2, n // 2))
 
-    def score(self, seq: Sequence, L: int, S: int) -> None:
-        """Layer L's score phase (module docstring; j: ``patch``): per column its objects, then its keys out."""
+    def score_in(self, seq: Sequence, L: int) -> None:
+        """Layer L's score phase's first objects (module docstring; j: ``patch``), which no earlier phase of the layer
+        writes: issued before the pool's sync, so that the helpers prepare the queries meanwhile."""
         dev = self.ov.dev
         for c in range(COLS):
             self._bds.append((seq.fill("X", c, dev.address("ACT", self.meta_s[1]), XB), L, c, SC_META, 0))
             self._bds.append((seq.fill("X", c, dev.address("ACT", self.csw[L, 0] - 256), XB), L, c, CSW_K, 0))
             seq.fill("X", c, dev.address("ACT", self.qi - 256), XB)
+
+    def score(self, seq: Sequence, L: int, S: int) -> None:
+        """Layer L's score phase after ``score_in``: per column its keys' objects, then its keys out."""
+        dev = self.ov.dev
+        for c in range(COLS):
             self._bds.append((seq.fill("X", c, dev.address("GOBJ", self.recs[L] - 256), CHUNK * XB,
                                        (XB // 8, 2, XB // 8, OBJ_RECS * self.rec // 4)), L, c, SC_KEYS, 0))
         for c in range(COLS):
             self._bds.append((seq.drain("C", c, dev.address("ACT", self.k16), S * 384,
                                         (96, 1, 96, self.krow // 4))[0], L, c, SC_OUT, 0))
 
-    def select(self, seq: Sequence, L: int, S: int) -> None:
-        """Layer L's selection (module docstring; m, b: ``patch``): slot s on column s, its objects, then its bits out."""
+    def select_in(self, seq: Sequence, L: int, S: int) -> None:
+        """Layer L's selection's first objects (module docstring; m, b: ``patch``), slot s's on column s: issued
+        before the score's sync."""
         dev = self.ov.dev
         for s in range(S):
             self._bds.append((seq.fill("X", s, dev.address("ACT", self.meta_sel[s, 1]), XB), L, s, SEL_META, s))
             self._bds.append((seq.fill("X", s, dev.address("ACT", self.csw[L, 0] - 256), XB), L, s, CSW_K, s))
+
+    def select(self, seq: Sequence, L: int, S: int) -> None:
+        """Layer L's selection after ``select_in``: slot s on column s, its keys' objects, then its bits out."""
+        dev = self.ov.dev
+        for s in range(S):
             self._bds.append((seq.fill("X", s, dev.address("ACT", self.k16 + s * self.krow - 256), XB,
                                        (XB // 8, 2, XB // 8, SEL_KEYS // 2)), L, s, SEL_K16, s))
         for s in range(S):
@@ -387,16 +398,26 @@ class QsaTransfers:
                               L, s, SEL_OUT, s))
 
     def select_phases(self, seq: Sequence, L: int, S: int, st: Any) -> None:
-        """Layer L's pooled key (after attn_in's raw keys and QI's rows are in DDR), its scores, its selection, each
-        after a sync, then a sync (BM's bits); with ``GATHER`` the gather phase (``gather``) of the step's sub-steps
-        (st: ``models.qwen35.steps.Step``), then a sync."""
-        self.pool(seq, L, S)
-        seq.sync()
+        """Layer L's pooled key (after attn_in's raw keys and QI's rows are in DDR; a step that completes no block:
+        none, ``pools``), its scores, its selection, each after a sync, then a sync (BM's bits); with ``GATHER`` the
+        gather phase (``gather``) of the step's sub-steps (st: ``models.qwen35.steps.Step``), then a sync. Each phase's
+        first objects, which the phase before does not write, are issued before that phase's sync (``score_in``,
+        ``select_in``, ``gather_in``)."""
+        gather = self.gathers(st.subs)
+        if self.ov.pools:
+            self.pool(seq, L, S)
+            self.score_in(seq, L)
+            seq.sync()
+        else:
+            self.score_in(seq, L)
         self.score(seq, L, S)
+        self.select_in(seq, L, S)
         seq.sync()
         self.select(seq, L, S)
+        if gather:
+            self.gather_in(seq, L, st)
         seq.sync()
-        if self.gathers(st.subs):
+        if gather:
             self.gather(seq, L, st)
             seq.sync()
 
@@ -417,6 +438,23 @@ class QsaTransfers:
                 out.append((u, 2 if split & 3 == attn.SPLIT_ROUND else 1, a, n))
         return out
 
+    def _gather_meta(self, subs: list[tuple[int, int, int, int]]) -> int:
+        """The gather phase's metadata object (address) of sub-steps ``subs``."""
+        return self.ov.dev.address("ACT", self.meta_gth[sum(e + (n + 1) // 2 + 1 for _, e, _, n in subs)])
+
+    def gather_in(self, seq: Sequence, L: int, st: Any) -> None:
+        """Layer L's gather phase's first objects (``gather``), which the selection does not write: per column its
+        metadata object and its first sub-step's F_ATT objects, issued before the selection's sync."""
+        ov = self.ov
+        subs = self.sub_steps(st.subs)
+        meta = self._gather_meta(subs)
+        u, e = subs[0][:2]
+        for c in range(COLS):
+            seq.fill("X", c, meta, XB)
+            for r in range(e):
+                at = seq.fill("X", c, ov.dev.address("ACT", ov.fatt_object(L, c, u + r, st.b)), XB)
+                st.fatt.append((at, L, c, u + r))
+
     def gather(self, seq: Sequence, L: int, st: Any) -> None:
         """Layer L's gather phase (``decode.qsa_gather``) on every column, per sub-step its F_ATT objects, its QSA
         objects (BM's rows of 2 slots from group 0 each) and a last object in, then its F_ATT objects' words,
@@ -426,18 +464,16 @@ class QsaTransfers:
         ov = self.ov
         dev = ov.dev
         subs = self.sub_steps(st.subs)
-        nobj = sum(e + (n + 1) // 2 + 1 for _, e, _, n in subs)
-        meta = dev.address("ACT", self.meta_gth[nobj])
+        meta = self._gather_meta(subs)
         row = self.k["ROW_BYTES"]
         for c in range(COLS):
             QG.control_route(seq.txn, c)
         for i, (u, e, a, n) in enumerate(subs):
             for c in range(COLS):
-                if i == 0:
-                    seq.fill("X", c, meta, XB)
-                for r in range(e):
-                    at = seq.fill("X", c, dev.address("ACT", ov.fatt_object(L, c, u + r, st.b)), XB)
-                    st.fatt.append((at, L, c, u + r))
+                if i:
+                    for r in range(e):
+                        at = seq.fill("X", c, dev.address("ACT", ov.fatt_object(L, c, u + r, st.b)), XB)
+                        st.fatt.append((at, L, c, u + r))
                 for s in range(a, a + n, 2):  # (2 slots' selections an object, from group 0)
                     seq.fill("X", c, dev.address("ACT", self.bm + s * self.bmrow), XB,
                              (STASH_ROW // 4, 2, self.bmrow // 4, STASH_ROW // 4))

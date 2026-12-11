@@ -130,6 +130,7 @@ class QwenDraft(QwenOverlay):
 
     CONFIG, IMAGE = _DraftConfig, DraftImage
     STEPS_AHEAD = False  # (its steps follow the model's rounds, not each other)
+    POOL_SKIP = False  # (its steps pool at every position: ``step`` keeps ``pools``)
     ROT_IN = False  # (a PARO checkpoint's drafter: its layer's copies from its eh phase, ``paro_steps``)
 
     def __init__(self, target: QwenOverlay, gguf: GGUFFile | None = None):
