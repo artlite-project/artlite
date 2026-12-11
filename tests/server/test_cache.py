@@ -2,7 +2,8 @@
 model's checkpoints (where the last message and the first user message begin; the fake's turns: its role tags),
 conversations saved to RAM and restored, the RAM limit and the checkpoints per sequence, a failure, image prompts. The
 fake's restores check that the device holds the tokens of the checkpoint they restore; saving copies a sequence past 8
-positions here (``MIN_SAVE``). The recurrent models' files: their mark of the first user message."""
+positions here (``MIN_SAVE``). The recurrent models' files: their mark of the first user message, and the next turn
+after a prompt that opens a thought."""
 
 import base64
 import contextlib
@@ -16,6 +17,7 @@ from artlite.model_config import flint_gguf, inkling_gguf, lfm3_gguf, qwen_gguf,
 from models import model_class
 from models.server import cache
 from models.server.engine import Engine
+from models.structured import ends_inside
 from models.templating import render_chat
 from models.tokenizer import BpeTokenizer
 
@@ -75,6 +77,27 @@ def test_answer_mark() -> None:
     with served(exact=True, turns=TURNS, reasoning=QWEN, template=TEMPLATE) as (model, npu, engine, client):
         think = {"chat_template_kwargs": {"enable_thinking": True}}
         turn = [{"role": "user", "content": words(40)}]
+        ids = model.chat(turn, think=True)
+        at = len(ids) - 1 - ids[::-1].index(model.tokenizer.id("<|assistant|>"))
+        npu.replies = [["Hmm", "</think>", "x"], ["z"]]
+        chat(client, turn, **think)
+        assert ("checkpoint", at) in npu.calls and ("checkpoint", len(ids)) in npu.calls
+        r = chat(client, turn + [{"role": "assistant", "content": "x"}, {"role": "user", "content": "more"}],
+                 **think).json()
+        assert r["timings"]["cache_n"] == at and ("restore", at, True) in npu.calls
+        assert engine.cached == npu.seq[:npu.position]
+
+
+def test_answer_mark_open_thought() -> None:
+    """A prompt that opens a thought, with a template that keeps the earlier answers' thoughts: the next prompt renders
+    the answer's opener differently when the client sends the answer back without its thought (``test_open_thought``),
+    so a checkpoint is also taken where the last message began. A prompt that opens no thought runs in one part."""
+    with served(exact=True, turns=TURNS, reasoning=QWEN, template=KEEPS) as (model, npu, engine, client):
+        turn = [{"role": "user", "content": words(40)}]
+        npu.replies = [["x"]]
+        chat(client, turn, chat_template_kwargs={"enable_thinking": False})
+        assert not [c for c in npu.calls if c[0] == "prompt"]
+        think = {"chat_template_kwargs": {"enable_thinking": True}}
         ids = model.chat(turn, think=True)
         at = len(ids) - 1 - ids[::-1].index(model.tokenizer.id("<|assistant|>"))
         npu.replies = [["Hmm", "</think>", "x"], ["z"]]
@@ -221,7 +244,9 @@ def test_images() -> None:
         assert r["timings"]["cache_n"] == n and ("restore", n, True) in npu.calls
 
 
-RECURRENT = {"qwen-9B": lambda: qwen_gguf("Q4_K_M", "9B"), "lfm3": lambda: lfm3_gguf("QAD-Q4_0"),
+RECURRENT = {"qwen-9B": lambda: qwen_gguf("Q4_K_M", "9B"),
+             "qwen-35B-A3B": lambda: qwen_gguf("Q4_K_M", "35B-A3B", "ggml-org"),  # (a template that keeps thoughts)
+             "lfm3": lambda: lfm3_gguf("QAD-Q4_0"),
              "spark": lambda: spark_gguf("1.7B"), "flint": flint_gguf, "inkling": inkling_gguf}
 
 
@@ -242,3 +267,26 @@ def test_model_turns(family: str) -> None:
     prompt = ids(text)
     hits = [i for i in range(len(prompt)) if prompt[i:i + len(pattern)] == pattern]
     assert len(hits) == 1 and text.index("SYS") < text.index(turn) < text.index("Q"), (family, text)
+
+
+@pytest.mark.parametrize("family", RECURRENT)
+def test_open_thought(family: str) -> None:
+    """The next turn after a prompt that opens a thought, its answer sent back without the thought or with an empty
+    one, keeps the prompt from where the prompt's last message begins (``Model.turn``: the answer mark), but not
+    always to the prompt's end (Qwen's "<think>\\n" becomes "<think>\\n\\n</think>", which changes the last token)."""
+    path = RECURRENT[family]()
+    require(path)
+    g = GGUFFile(path)
+    cls = model_class(g.arch)
+    tokenizer = BpeTokenizer(g)
+    kw = {"enable_thinking": True, "preserve_thinking": True}
+    first = [{"role": "system", "content": "SYS"}, {"role": "user", "content": "Q"}]
+    prompt = tokenizer.encode(render_chat(g, first, **kw))
+    if cls.reasoning is None or not ends_inside(tokenizer, prompt, cls.reasoning[0]):
+        pytest.skip(f"{family}: its prompt opens no thought")
+    turn = tokenizer.encode(cls.turn)
+    mark = max(i for i in range(len(prompt)) if prompt[i:i + len(turn)] == turn)
+    for thought in ({}, {"reasoning_content": ""}):
+        answer = {"role": "assistant", "content": "A", **thought}
+        shared = cache.common_prefix(prompt, tokenizer.encode(render_chat(g, [*first, answer, first[1]], **kw)))
+        assert mark <= shared, (family, thought, mark, shared, len(prompt))

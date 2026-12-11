@@ -481,8 +481,10 @@ another answer to the same prompt), and a new conversation with the same system 
 earlier answers keep their thoughts in the prompt, as llama-server does (`--reasoning-preserve`, on by default, where
 the template can: Qwen3.6 / 3.8, Occamy, Gemma 4, LFM3), so a turn extends the last one when the client sends the thoughts
 back (`reasoning_content`, as the web UI does). Where they are dropped (Qwen3.5's and MiniCPM-V's templates,
-`--no-reasoning-preserve`), the next user message renders the last answer from its start otherwise: the server also
-saves the state where each prompt's last message begins, and a turn continues from there. A request's
+`--no-reasoning-preserve`), and where a prompt opens a thought that the client does not send back (Roo Code, Cline) or
+that was empty (the next prompt then renders Qwen's `<think>` closed at once, in other tokens), the next prompt renders
+the last answer differently from its start: the server also saves the state where each prompt's last message begins
+(the prompt then runs in two parts: ~0.15 s more on the 35B-A3B), and a turn continues from there. A request's
 `cache_prompt: false` starts from an empty cache.
 
 ### Several requests at a time

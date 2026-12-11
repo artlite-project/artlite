@@ -18,13 +18,17 @@ Checkpoints of a recurrent model (Qwen's Gated DeltaNet states cannot go back: a
 state was saved): at each prompt's end, after it ran (the next request re-renders the answer, often in other tokens -
 a client's own echo of a tool call, a newline before the end token -; a regenerated answer starts from its logits),
 where the conversation's first user message begins (``Model.user_turn``: the system prompt and tools, which the
-client's next sessions share) and at a saved sequence's end; with a template that drops the earlier answers'
-thoughts (Qwen3.5's, MiniCPM-V's, ``preserve_thinking`` off: the next user message re-renders this answer's opener,
-before the prompt's end) also where the last message begins (``Model.turn``). The marks inside a prompt (``marks``)
-run it in parts: the first user message's at the cache group below (the long part after it starts where a prefill
-chunk can), the last message's at its token (the part after it is the opener's few tokens: a split there costs ~0.14
-s on the 35B-A3B, at the group ~0.2-0.3 s). At most ``checkpoints`` per sequence (the oldest go first, the lowest
-stays). A model that rewinds takes one at a saved sequence's end only (exact there, inside a cache group).
+client's next sessions share) and at a saved sequence's end. One is also taken where the last message begins
+(``Model.turn``) when the next prompt may render this answer's opener differently, before the prompt's end: with a
+template that drops the earlier answers' thoughts (Qwen3.5's, MiniCPM-V's, ``preserve_thinking`` off), and with a
+prompt that opens a thought when the client sends the answer back without it (Roo Code, Cline) or the thought was
+empty. Qwen's ``"<think>\\n"`` then becomes ``"<think>\\n\\n</think>"``, which changes the prompt's last token. The
+marks inside a prompt (``marks``) run it in parts: the first user message's at the cache group below (the long part
+after it starts where a prefill chunk can; a prompt that starts 11 positions before a group's end runs them as decode
+steps first, ~0.2 s on the 35B-A3B), the last message's at its token (the part after it is the opener's few tokens: a
+split there costs ~0.15 s on the 35B-A3B, at the group ~0.2-0.3 s). At most ``checkpoints`` per sequence (the oldest go
+first, the lowest stays). A model that rewinds takes one at a saved sequence's end only (exact there, inside a cache
+group).
 
 Memory: the saved records and every checkpoint (Qwen3.6-35B-A3B: 17.6 KB of records per position, 80 MB per
 checkpoint) within ``ram`` bytes (< 0: no limit; 0: nothing saved, the device's checkpoints only): the least recently
@@ -149,14 +153,17 @@ class PromptCache:
 
     def prepare(self, ids: list[int] | Sequence, *, enabled: bool = True) -> tuple[int, np.ndarray | None, str]:
         """Put the device where ``ids`` continue from: the positions kept (the device holds ``ids[:kept]``), the logits
-        of the last one when all of them are (the checkpoint of a prompt that ended there), and how (for the log)."""
+        of the last one when all of them are (the checkpoint of a prompt that ended there), and how, for the log (with
+        the number of tokens the prompt shares with that sequence when the positions kept are fewer)."""
         npu, act = self.npu, self.active
-        best, kept = act, 0
+        best, kept, shared = act, 0, 0
         if enabled:
             for e in (act, *reversed(self.entries)):
-                k = self._keeps(e, common_prefix(e.tokens, ids), len(ids))
+                c = common_prefix(e.tokens, ids)
+                k = self._keeps(e, c, len(ids))
                 if k > kept:
-                    best, kept = e, k
+                    best, kept, shared = e, k, c
+        more = f"; {shared} tokens shared" if shared > kept else ""
         how = ""
         if best is act:
             if kept < len(act.tokens):  # (in place: a checkpoint or a rewind)
@@ -167,7 +174,7 @@ class PromptCache:
                 cp = self.active.checkpoints.get(kept)
                 if cp is not None and (npu.recurrent or kept % npu.group):
                     npu.restore(kept, cp)
-                    how = f"checkpoint at {kept}"
+                    how = f"checkpoint at {kept}{more}"
                 elif kept:
                     kept = npu.rewind(kept)
                 else:
@@ -189,7 +196,7 @@ class PromptCache:
                 best.cut(kept)
                 self.active = best
             how = (f"a {len(best.tokens)}-token sequence from RAM ({kept - d} positions' records in "
-                   f"{time.perf_counter() - t0:.2f} s)")
+                   f"{time.perf_counter() - t0:.2f} s){more}")
         self._fit()
         return kept, self.active.logits.get(kept) if kept == len(ids) else None, how
 
