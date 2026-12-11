@@ -152,6 +152,7 @@ The link runs once per design and is cached next to it.
 | Code overwritten while it runs | A page replaces a function still on the stack | Pages lie above the resident code, and no page reaches the pager (`link`'s call graph) |
 | Writes past 16 KB | They land in the tile's other registers and break the core | `link` refuses a page that does not fit |
 | Page data | Data memory holds only the resident ELF's data | `link` refuses a page that needs separate data; a page's own words go into a buffer the design placed (`Pager.data`) |
+| The decode pager's scratch | Before a page request, the decode GEMV's pager copies the tables its pages read into the first 192 B of the scratch it is given (`keep`); state kept there across a page switch is lost | Code whose state outlives a page switch keeps it past those bytes (`decode.qsa.GS_KEEP`) |
 | A stale page after a configuration | A PDI load rewrites the slot's start but keeps the state words | The state words are cleared after one (memory tile transport), or a dispatch always sends its first page (self-DMA) |
 | A packet across slots | A slot's BD ends with TLAST and cuts the packet | `Pager.slots` packs whole packets per slot |
 | A dispatch ending with tasks queued | The next dispatch rewrites the BDs, and the queued task streams its data: a page twice or out of place | the vision overlay waits for the last push of every B stream at the end |

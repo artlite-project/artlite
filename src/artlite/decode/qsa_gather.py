@@ -2,17 +2,23 @@
 its range that hold a block one of the sub-step's slots selected, instead of the whole range with the other blocks
 masked. The attention core and the main core do not change: the selection's units become consecutive virtual groups.
 
-A chain core k's range is groups lo .. hi - 1 (``attn256.AttnShape.bounds``). Its units: the groups of the range with a
-selected block in a slot of the sub-step, the sub-step's group g where the range holds it (its causal masks, its new
-records), at least one (a range without any: its first group, fully masked); runs of consecutive units past ``R`` runs
-a round merge their smallest gaps (all gaps of the smallest size at once, until at most R runs remain: the merged
-groups' masks are zero). Unit i is virtual group G0 + i, G0 = the last unit's - (n - 1): the last unit sits at its own
-group (the causal masks), the others below it (never "late"); a fully masked group adds exactly nothing to the softmax
-(its scores -16384 against maxima from -8192 on), so the outputs are bit-identical to the masked form's.
+The sub-step's units: the groups 0 .. g with a selected block in a slot of the sub-step, and its group g (its causal
+masks, its new records). Chain core k takes a quarter of them, from unit n k / 4 on (n units): its range lo .. hi - 1
+holds them. Where a quarter would have more than ``R`` runs of consecutive units a round (``runs_cap``: what a stream
+holds), or n < 4, each core takes its range of the masked form instead (``attn256.AttnShape.bounds``): the groups of it
+with a selected block, g where it holds it, at least one (a range without any: its first group, fully masked); past R
+runs the smallest gaps merge (all gaps of the smallest size at once, until at most R runs remain: the merged groups'
+masks are zero; a range of the masked form bounds what they add). The quarters' time is the cores' longest stream: on
+llama.cpp's selections at 32K the largest core's units are 64 against 89 in the masked form's ranges (the early
+groups' many selected blocks fall to core 0). Unit i is virtual group G0 + i, G0 = the last unit's - (n - 1): the last
+unit sits at its own group (the causal masks), the others below it (never "late"); a fully masked group adds exactly
+nothing to the softmax (its scores -16384 against maxima from -8192 on), so the outputs are bit-identical to the masked
+form's over the same ranges (balanced ranges merge the cores' partials at other groups: within rounding of it).
 
-A gather phase after the select (``hgth`` on the helper of every column, the select's page) takes per sub-step its F_ATT
-objects (a chain: one; rounds: both) and its QSA object (``attn_object``'s BM rows from lo & ~3), and puts out per
-sub-step, in this order:
+A gather phase after the select, on the helper of every column, takes per sub-step its F_ATT objects (a chain: one;
+rounds: both) and its QSA objects (BM's rows of 2 slots from group 0 each), whose bits ``hgun`` (on the pooled key's
+page) turns into the core's range of units, then a last object (``hgth``, the gather's page: its command moved there by
+``hgun``, and back for the next sub-step), and puts out per sub-step, in this order:
 
 - the F_ATT objects' first 32 words (``HDR_WORDS``) with M_NASKIP += 2 (n - (hi - lo)), M_G0 = G0, and (k = 0) M_GATT =
   G0 + n, drained over them in place (the host rewrites the words that change at every step);
@@ -54,13 +60,14 @@ ENTRIES = 3 * BLOCKS  # data entries of a stream at most
 STREAM_BYTES = 4 * BLOCK_WORDS * BLOCKS  # (the builder's: whole C objects)
 CTL_BYTES = 4 * BLOCK0_WORDS + STREAM_BYTES  # (a stream with its block 0)
 HDR_WORDS = 32
+BALANCE = True  # (tests, False: each chain core its range of the masked form, the gather bit-identical to that form)
 GW = 3072  # (bytes of F_ATT's payload: the gather's words, past the norms' weights and the slots' rotations)
 # the gather's words (int32: 2 per address; packets: of a chain, of a round), then the stream's constant words
 # (``const_words``: a control packet's stream header, the data BDs' first and last 4 words' control headers, a block's
 # end: not the last (its next block on B0, on B1), the last)
-GW_HEAD, GW_RING, GW_CTL, GW_PKT, GW_KH = 0, 4, 8, 10, 12
-GW_SH, GW_CD, GW_CDHI, GW_NEXT, GW_LAST = 13, 14, 17, 20, 44
-GW_WORDS = 56
+GW_HEAD, GW_RING, GW_CTL, GW_PKT, GW_KH, GW_K = 0, 4, 8, 10, 12, 13
+GW_SH, GW_CD, GW_CDHI, GW_NEXT, GW_LAST = 14, 15, 18, 21, 45
+GW_WORDS = 57
 assert STREAM_BYTES % 128 == 0
 
 
@@ -105,7 +112,7 @@ def kernel_consts() -> dict[str, object]:
     """The builder's constants (``design.cc.jinja``'s ``hgth``): the stream's sizes, the gather's words' places."""
     return {"BLOCK0": BLOCK0_WORDS, "BLOCK": BLOCK_WORDS, "BLOCKS": BLOCKS, "ENTRIES": ENTRIES, "HDR": HDR_WORDS,
             "GW": GW // 4, "GW_UNITS": -(-GW_WORDS // 16), "HEAD": GW_HEAD, "RING": GW_RING, "CTL": GW_CTL,
-            "PKT": GW_PKT, "KH": GW_KH, "SH": GW_SH, "CD": GW_CD, "CDHI": GW_CDHI, "NEXT": GW_NEXT, "LAST": GW_LAST}
+            "PKT": GW_PKT, "KH": GW_KH, "K": GW_K, "SH": GW_SH, "CD": GW_CD, "CDHI": GW_CDHI, "NEXT": GW_NEXT, "LAST": GW_LAST}
 
 
 def block0(base: int) -> list[int]:

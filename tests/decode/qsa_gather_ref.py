@@ -25,9 +25,26 @@ def runs(units: list[int]) -> list[tuple[int, int]]:
     return out
 
 
+def split(sel: np.ndarray, g: int, cap: int = 1 << 20) -> list[int] | None:
+    """The chain's ranges of a sub-step in group g (``hgun``): core k the groups b[k] .. b[k + 1] - 1, a quarter of the
+    units each (core k's from unit n k / 4 on, n the groups 0 .. g with a selected block, and g); None (each core its
+    range of the masked form, ``attn256.AttnShape.bounds``) where a quarter has more than ``cap`` runs or n < 4. sel:
+    as ``units``."""
+    grp = sel[:, :g + 1].any(0)
+    grp[g] = True
+    idx = np.flatnonzero(grp)
+    n = len(idx)
+    if n < 4:
+        return None
+    s = [n * j // 4 for j in range(4)] + [n]
+    if max(len(runs(list(idx[s[k]:s[k + 1]]))) for k in range(4)) > cap:
+        return None
+    return [0, *(int(idx[s[j]]) for j in (1, 2, 3)), g + 1]
+
+
 def units(sel: np.ndarray, lo: int, hi: int, g: int, cap: int = 1 << 20) -> list[int]:
-    """A chain core's units (module docstring of ``qsa_gather``): sel (S, groups) uint8, per slot a byte a group (its
-    blocks' bits); at most ``cap`` runs (the smallest gaps merged)."""
+    """A chain core's units in its range lo .. hi - 1 (module docstring of ``qsa_gather``): sel (S, groups) uint8, per
+    slot a byte a group (its blocks' bits); at most ``cap`` runs (the smallest gaps merged)."""
     u = [x for x in range(lo, hi) if sel[:, x].any()]
     if lo <= g < hi and (not u or u[-1] != g):
         u.append(g)

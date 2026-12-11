@@ -1436,17 +1436,27 @@ __attribute__((noinline, minsize)) void {{ p }}_hsel(const int32_t *__restrict x
     {{ p }}_qout(st, bits, 2 * m);
 }
 
-// The helper, object i of a gather phase (``decode.qsa_gather``; ``hinjc``'s K_HEPS from {{ QSA.E_GTH - 8 }} on: the
-// gather's page, ``pgr_gth``; xp, scr: its x panels and scratch): per sub-step its F_ATT objects (their first words and
-// the gather's words kept), then its QSA object (BM's rows of its slots from its chain core's first group's 4-aligned
-// one) -> the core's units, out: the F_ATT objects' words, the slots' compacted rows, the control stream's blocks
-__attribute__((noinline, minsize)) void {{ p }}_hgth(const int32_t *__restrict x, {{ p }}_mw *__restrict ws, int i,
+// The bits set in b
+__attribute__((noinline, minsize)) int {{ p }}_pc(uint32_t b)
+{
+    b -= (b >> 1) & 0x55555555u;
+    b = (b & 0x33333333u) + ((b >> 2) & 0x33333333u);
+    return (((b + (b >> 4)) & 0x0F0F0F0Fu) * 0x01010101u) >> 24;
+}
+
+// The helper, object i of a gather phase's sub-step (``decode.qsa_gather``; ``hinjc``'s K_HEPS from {{ QSA.E_GUN - 8 }}
+// on: QSA's first page, ``pgr_idx``; xp, scr: its x panels and scratch): its F_ATT objects (their first words and the
+// gather's words kept), then its QSA objects (BM's rows of 2 slots from group 0 each, into the stash) -> the bits of
+// the groups with a selected block, the range of the chain core's units; then the sub-step's next object runs ``hgth``
+// (its command moved to the gather's page)
+__attribute__((noinline, minsize)) void {{ p }}_hgun(const int32_t *__restrict x, {{ p }}_mw *__restrict ws, int i,
                                                     uint8_t *__restrict xp, uint8_t *__restrict scr)
 {
     int32_t *__restrict st = ws->st;
     st[{{ S_NE }}] = 0;
+    scr += {{ QSA.GS_KEEP }};  // (past the bytes a page load writes: the gather's two pages in a sub-step)
     int32_t *__restrict gs = reinterpret_cast<int32_t *>(scr);  // [0] the sub-step, [1] its F_ATT objects so far, [2]
-    // their tails (M_NTAIL: past the first words)
+    // their tails (M_NTAIL: past the first words), [3] its QSA objects so far, [4], [5] the core's units' groups
     uint32_t *__restrict gw = reinterpret_cast<uint32_t *>(gs + {{ QSA.GS_GW }});  // (the gather's words)
     int32_t *__restrict hd = gs + {{ QSA.GS_HD }};  // (the F_ATT objects' first words)
     const int32_t *__restrict m = x - {{ META }};  // (the object from its first word)
@@ -1458,43 +1468,106 @@ __attribute__((noinline, minsize)) void {{ p }}_hgth(const int32_t *__restrict x
         if (nf == 0) {
             {{ p }}_cv(gw, x + {{ QSA.G.GW }}, {{ QSA.G.GW_UNITS }});
             gs[2] = m[{{ QSA.M_NTAIL }}];
+            gs[3] = 0;
         }
         gs[1] = nf + 1;
         return;
     }
-    const uint8_t *__restrict q = reinterpret_cast<const uint8_t *>(m);
-    const int S = hd[{{ QSA.M_NS }}], pos = hd[{{ QSA.M_POS }}], g = pos >> 5, lo = hd[{{ QSA.M_G0 }}];
-    const int nt = gs[2], k0 = hd[{{ QSA.M_GATT }}] != {{ QSA.NO_END }};
-    const int hi = k0 ? hd[{{ QSA.M_GATT }}] : lo + ((hd[{{ QSA.M_NASKIP }}] - nt) >> 1), a = lo & ~3;
-    // the groups lo .. hi - 1 with a block a slot selected (a bit each from a: 32 a word), g, at least lo
+    // a QSA object: its 2 slots' rows into the stash (row s at STASH_ROW s: a slot's selection from group 0 on)
+    uint8_t *__restrict q = xp + {{ QSA.GS_STASH }};
+    const int S = hd[{{ QSA.M_NS }}], qi = gs[3]++;
+    {{ p }}_cv(q + {{ 2 * QSA.STASH_ROW }} * qi, m, {{ 2 * QSA.STASH_ROW // 64 }});
+    if (2 * qi + 2 < S)
+        return;
+    const int g = hd[{{ QSA.M_POS }}] >> 5, G = g + 1;
+    // the groups 0 .. g with a block a slot selected, and g: their bits (32 a word); the units and runs before each word
     uint32_t *__restrict sel = reinterpret_cast<uint32_t *>(scr + {{ QSA.GS_SEL }});
-    const int nc = (hi - a + 31) >> 5;
-    uint32_t any = 0;
+    int16_t *__restrict cu = reinterpret_cast<int16_t *>(scr + {{ QSA.GS_CUM }}), *__restrict cr = cu + {{ QSA.CUM }};
+    const int nc = (G + 31) >> 5;
     AIE_LOOP_NO_UNROLL
     for (int c = 0; c < nc; c++) {
         aie::vector<uint8, 32> v = aie::load_v<32>(q + 32 * c);
         AIE_LOOP_NO_UNROLL
         for (int s = 1; s < S; s++)
-            v = aie::bit_or(v, aie::load_v<32>(q + {{ QSA.QSA_ROW }} * s + 32 * c));
-        uint32_t b = aie::neq(v, aie::zeros<uint8, 32>()).to_uint32();
-        const int x0 = a + 32 * c, e = hi - x0;
-        if (x0 < lo)
-            b &= ~0u << (lo - x0);
-        if (e < 32)
-            b &= (1u << e) - 1;
-        sel[c] = b;
-        any |= b;
+            v = aie::bit_or(v, aie::load_v<32>(q + {{ QSA.STASH_ROW }} * s + 32 * c));
+        sel[c] = aie::neq(v, aie::zeros<uint8, 32>()).to_uint32();
     }
-    if (lo <= g && g < hi)
-        sel[(g - a) >> 5] |= 1u << ((g - a) & 31);
-    else if (!any)
-        sel[(lo - a) >> 5] |= 1u << ((lo - a) & 31);
-    // their runs (first, count), at most cap a round (the smallest gaps merged)
+    sel[nc - 1] = (sel[nc - 1] & ((2u << (g & 31)) - 1)) | 1u << (g & 31);
+    int nu = 0, nrs = 0;
+    uint32_t carry = 0;
+    AIE_LOOP_NO_UNROLL
+    for (int c = 0; c < nc; c++) {
+        const uint32_t b = sel[c];
+        cu[c] = nu;
+        cr[c] = nrs;
+        nu += {{ p }}_pc(b);
+        nrs += {{ p }}_pc(b & ~(b << 1 | carry));
+        carry = b >> 31;
+    }
+    // the chain's cores' quarters of the units: core j's from unit nu j / 4 on, at group x; its runs: the run starts in
+    // its units, one more where its first unit continues a run; any core's more than cap (or fewer than 4 units, or the
+    // gather's words say so: ``qsa_gather.BALANCE``): each core its range of the masked form (gs[4] -1)
+    const int kc = gw[{{ QSA.G.K }}];
+    const int cap = nf == 2 ? {{ QSA.G.ENTRIES // 2 - 2 }} : {{ QSA.G.ENTRIES - 2 }};
+    int ra = 0, most = 0;
+    gs[5] = G;
+    AIE_LOOP_NO_UNROLL
+    for (int j = 1; j <= 4; j++) {
+        int x = G, r0 = nrs, r1 = nrs;
+        if (j < 4) {
+            const int u = (nu * j) >> 2;
+            int c = 0;
+            AIE_LOOP_NO_UNROLL
+            while (c + 1 < nc && cu[c + 1] <= u)
+                c++;
+            uint32_t b = sel[c];
+            AIE_LOOP_NO_UNROLL
+            for (int t = u - cu[c]; t > 0; t--)
+                b &= b - 1;
+            const uint32_t lb = b & -b, sb = sel[c] & ~(sel[c] << 1 | (c ? sel[c - 1] >> 31 : 0));
+            x = 32 * c + {{ p }}_pc(lb - 1);
+            r1 = cr[c] + {{ p }}_pc(sb & (lb - 1));
+            r0 = r1 - !(sb & lb);
+        }
+        most = r1 - ra > most ? r1 - ra : most;
+        ra = r0;
+        if (j == kc)
+            gs[4] = x;
+        if (j == kc + 1)
+            gs[5] = x;
+    }
+    if (kc == 0)
+        gs[4] = 0;
+    if (nu < 4 || most > cap || kc > 3)
+        gs[4] = -1;
+    st[{{ S_HE }}] += {{ QSA.E_GTH - QSA.E_GUN }};
+}
+
+// The helper, a gather phase's sub-step's last object (``hgun``'s then on the gather's page, ``pgr_gth``): the chain
+// core's units (the groups gs[4] .. gs[5] - 1 that ``hgun`` found; gs[4] -1: its range of the masked form's, at least
+// its first group, the runs past cap merged), out: the F_ATT objects' words, the slots' compacted rows, the control
+// stream's blocks; the next sub-step's objects on QSA's first page again
+__attribute__((noinline, minsize)) void {{ p }}_hgth({{ p }}_mw *__restrict ws, uint8_t *__restrict xp,
+                                                    uint8_t *__restrict scr)
+{
+    int32_t *__restrict st = ws->st;
+    scr += {{ QSA.GS_KEEP }};
+    int32_t *__restrict gs = reinterpret_cast<int32_t *>(scr);
+    uint32_t *__restrict gw = reinterpret_cast<uint32_t *>(gs + {{ QSA.GS_GW }});
+    int32_t *__restrict hd = gs + {{ QSA.GS_HD }};
+    const uint32_t *__restrict sel = reinterpret_cast<const uint32_t *>(scr + {{ QSA.GS_SEL }});
+    const uint8_t *__restrict q = xp + {{ QSA.GS_STASH }};
+    const int nf = gs[1], S = hd[{{ QSA.M_NS }}], pos = hd[{{ QSA.M_POS }}], g = pos >> 5, lo = hd[{{ QSA.M_G0 }}];
+    const int nt = gs[2], k0 = hd[{{ QSA.M_GATT }}] != {{ QSA.NO_END }};
+    const int hi = k0 ? hd[{{ QSA.M_GATT }}] : lo + ((hd[{{ QSA.M_NASKIP }}] - nt) >> 1);
+    const int cap = nf == 2 ? {{ QSA.G.ENTRIES // 2 - 2 }} : {{ QSA.G.ENTRIES - 2 }};
+    const int bal = gs[4] >= 0, lo2 = bal ? gs[4] : lo, hi2 = bal ? gs[5] : hi;
+    // its units' runs (first, count), at most cap a round (the smallest gaps merged)
     int16_t *__restrict rs = reinterpret_cast<int16_t *>(scr + {{ QSA.GS_RUNS }});
     int nr = 0, last = -2;
     AIE_LOOP_NO_UNROLL
-    for (int xg = a; xg < hi; xg++) {
-        if (!((sel[(xg - a) >> 5] >> ((xg - a) & 31)) & 1))
+    for (int xg = lo2; xg < hi2; xg++) {
+        if (!((sel[xg >> 5] >> (xg & 31)) & 1))
             continue;
         if (xg == last + 1) {
             rs[2 * nr - 1]++;
@@ -1505,7 +1578,11 @@ __attribute__((noinline, minsize)) void {{ p }}_hgth(const int32_t *__restrict x
         }
         last = xg;
     }
-    const int cap = nf == 2 ? {{ QSA.G.ENTRIES // 2 - 2 }} : {{ QSA.G.ENTRIES - 2 }};
+    if (!nr) {
+        rs[0] = lo;
+        rs[1] = 1;
+        nr = 1;
+    }
     AIE_LOOP_NO_UNROLL
     while (nr > cap) {
         int t = 1 << 20;
@@ -1551,7 +1628,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hgth(const int32_t *__restrict x
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < S; s++) {
         uint8_t *__restrict d = rows + {{ QSA.ROW_BYTES }} * s + (g0 & 3);
-        const uint8_t *__restrict src = q + {{ QSA.QSA_ROW }} * s - a;
+        const uint8_t *__restrict src = q + {{ QSA.STASH_ROW }} * s;
         AIE_LOOP_NO_UNROLL
         for (int j = 0; j < nr; j++) {
             AIE_LOOP_NO_UNROLL
@@ -1627,6 +1704,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hgth(const int32_t *__restrict x
     }
     gs[0]++;
     gs[1] = 0;
+    st[{{ S_HE }}] -= {{ QSA.E_GTH - QSA.E_GUN }};
     {{ p }}_qout(st, o, nf + S * {{ QSA.ROW_BYTES // 128 }} + {{ QSA.G.STREAM // 128 }});
 }
 {% endif %}
@@ -5143,7 +5221,11 @@ void {{ p }}_pgr_eng(const int32_t *__restrict cmd)
 void {{ p }}_pgr_idx(const int32_t *__restrict cmd)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    {{ p }}_hidx(al::addr<float>(cmd[0]), al::addr<{{ p }}_mw>(cmd[1]), cmd[2] - 16);
+    if (cmd[2] < {{ QSA.E_GUN - 8 }})
+        {{ p }}_hidx(al::addr<float>(cmd[0]), al::addr<{{ p }}_mw>(cmd[1]), cmd[2] - 16);
+    else
+        {{ p }}_hgun(al::addr<const int32_t>(cmd[0]), al::addr<{{ p }}_mw>(cmd[1]), cmd[2] - {{ QSA.E_GUN - 8 }},
+                     al::addr<uint8_t>(cmd[{{ C_HXP }}]), al::addr<uint8_t>(cmd[{{ C_HSCR }}]));
 }
 
 void {{ p }}_pgr_score(const int32_t *__restrict cmd)
@@ -5161,8 +5243,7 @@ void {{ p }}_pgr_sel(const int32_t *__restrict cmd)
 
 void {{ p }}_pgr_gth(const int32_t *__restrict cmd)
 {
-    {{ p }}_hgth(al::addr<const int32_t>(cmd[0]), al::addr<{{ p }}_mw>(cmd[1]), cmd[2] - {{ QSA.E_GTH - 8 }},
-                 al::addr<uint8_t>(cmd[{{ C_HXP }}]), al::addr<uint8_t>(cmd[{{ C_HSCR }}]));
+    {{ p }}_hgth(al::addr<{{ p }}_mw>(cmd[1]), al::addr<uint8_t>(cmd[{{ C_HXP }}]), al::addr<uint8_t>(cmd[{{ C_HSCR }}]));
 }
 {% endif %}
 {% endif %}

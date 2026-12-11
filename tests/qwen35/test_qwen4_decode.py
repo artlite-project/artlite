@@ -358,18 +358,19 @@ POOL = 97  # (the long run's distinct block keys: the threshold's ties spread ov
 
 
 @functools.cache
-def long_run(gather: bool = True) -> dict | Exception:
+def long_run(gather: bool = True, balance: bool = True) -> dict | Exception:
     try:
-        return _long_run(gather)
+        return _long_run(gather, balance)
     except Exception as e:  # noqa: BLE001
         return e
 
 
-def _long_run(gather: bool) -> dict:
+def _long_run(gather: bool, balance: bool) -> dict:
     """The slice's steps of 1, 1, 1, 1, 4 and 4 slots from position ``LONG`` on (the cursor jumped there; the attention
     layer's block keys drawn from ``POOL`` random ones, the model's top; its caches' history random), QSA's gather on or
-    off (``qsa.GATHER``): per step its queries, block keys and bits, its logits and streams (out), the gather's words
-    against the host's model (``gather_check``)."""
+    off (``qsa.GATHER``), its chain's ranges balanced or the masked form's (``qsa_gather.BALANCE``): per step its
+    queries, block keys and bits, its logits and streams (out), the gather's words against the host's model
+    (``gather_check``)."""
     require(MODEL)
     require_name(QWEN4)
     tokens, G = chat()
@@ -377,6 +378,7 @@ def _long_run(gather: bool) -> dict:
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(HcTransfers, "KEEP", True)
         mp.setattr(qsa_module, "GATHER", gather)
+        mp.setattr(QG, "BALANCE", balance)
         ov = QwenOverlay(g, layers=LAYERS, vocab=4096, max_positions=LONG + 64)
         emb = Engram(g, ov.cfg.engram).embed(tokens[:T])
         ov.load()
@@ -395,7 +397,7 @@ def _long_run(gather: bool) -> dict:
         ov.dev.flush("KV")
         cur = ov.cur  # (the GDN cursor: the same place in a block of 8)
         cur.gpos, cur.gnext = cur.gpos + LONG, cur.gnext + LONG
-        sel, out, t = [], [], 0
+        sel, out, t, bal = [], [], 0, []
         for S in (1, 1, 1, 1, 4, 4):
             p = LONG + t
             lg = ov.step(np.asarray(G["hc_init"][t:t + S], np.float32).reshape(S, ov.cfg.hc, -1), p,
@@ -404,15 +406,16 @@ def _long_run(gather: bool) -> dict:
             sel.append((p, S, qsa.queries(S), qsa.block_keys(S, n), qsa.selection(S, n + 8)))
             out.append((np.array(lg), [np.array(hc.streams(S, i)) for i in range(nc)]))
             if gather:
-                gather_check(ov, p, S)
+                bal += gather_check(ov, p, S)
             t += S
-    return {"sel": sel, "out": out, "keys": qsa.keys(QSA, (LONG + t) // 4), "top": qsa.top}
+    return {"sel": sel, "out": out, "keys": qsa.keys(QSA, (LONG + t) // 4), "top": qsa.top, "balanced": bal}
 
 
-def gather_check(ov: QwenOverlay, p: int, S: int) -> None:
+def gather_check(ov: QwenOverlay, p: int, S: int) -> list[bool]:
     """A gathered step's words of the attention layer (``decode.qsa_gather``) against the host's model
     (``tests.decode.qsa_gather_ref`` of BM's bits): per sub-step and column its F_ATT objects' words, its compacted
-    rows (CM), its control stream (CTL), which the replay reads as the model's entries."""
+    rows (CM), its control stream (CTL), which the replay reads as the model's entries. Returns per sub-step whether
+    its chain's ranges were balanced (``qsa_gather_ref.split``)."""
     qsa, ash, dev = ov.qsa, ov.ash, ov.dev
     dev.fetch("ACT")
     act = dev.view("ACT")
@@ -421,14 +424,18 @@ def gather_check(ov: QwenOverlay, p: int, S: int) -> None:
     row = qsa.k["ROW_BYTES"]
     hdr = F_ATT_AT < QG.HDR_WORDS  # (the words the gather drains over an F_ATT object's)
     at = F_ATT_AT[hdr]
+    out = []
     for u, e, a, n in qsa.sub_steps(subs):
         g = (p + a) // A1.POS_PER_GROUP
         bm = np.stack([act[qsa.bm + s * qsa.bmrow:qsa.bm + (s + 1) * qsa.bmrow] for s in range(a, a + n)])
         w = att_words(ash, subs, p)[0]
+        b = QR.split(bm, g, QG.runs_cap(e)) if QG.BALANCE else None
+        out.append(b is not None)
+        b = b or ash.bounds(g)
         for c in range(COLS):
             k = c % ash.nph
             lo, hi = ash.bounds(g)[k:k + 2]
-            units = QR.units(bm, lo, hi, g, QG.runs_cap(e))
+            units = QR.units(bm, b[k], b[k + 1], g, QG.runs_cap(e))
             ents, gw = [], qsa.gather_words(QSA, c, u).view(np.uint32).astype(np.int64)
             for r in range(e):
                 want = np.zeros(QG.HDR_WORDS, np.int32)
@@ -454,11 +461,12 @@ def gather_check(ov: QwenOverlay, p: int, S: int) -> None:
                                           err_msg=f"CTL: p {p} sub-step {u} column {c}")
             data, lock, most = QR.replay(words, base)
             assert data == ents and lock == 1 and most <= 3, (p, u, c, lock, most)
+    return out
 
 
-def long(gather: bool = True) -> dict:
+def long(gather: bool = True, balance: bool = True) -> dict:
     """``long_run``'s, its failure raised again."""
-    r = long_run(gather)
+    r = long_run(gather, balance)
     if isinstance(r, Exception):
         raise r
     return r
@@ -478,11 +486,17 @@ def test_qsa_selection_long() -> None:
 
 
 def test_qsa_gather_long() -> None:
-    """QSA's gather over the long run (its words checked in each step, ``gather_check``): every step's logits and streams
-    bit-identical to the masked form's (every group of a core's range streamed, its unselected blocks masked: a masked
-    group adds exactly nothing)."""
-    got, want = long(True), long(False)
-    for t, ((lg, xs), (lw, xw)) in enumerate(zip(got["out"], want["out"], strict=True)):
+    """QSA's gather over the long run (its words checked in each step, ``gather_check``): on the masked form's ranges,
+    every step's logits and streams bit-identical to that form's (every group of a core's range streamed, its unselected
+    blocks masked: a masked group adds exactly nothing); on balanced ranges (and where a quarter's runs exceed the
+    stream's, the masked form's: both occur), the partials merged at other groups: within rounding of it."""
+    want, got, bal = long(False), long(True, False), long(True, True)
+    assert any(bal["balanced"]) and not all(bal["balanced"]), bal["balanced"]
+    for t, ((lg, xs), (lw, xw), (lb, xb)) in enumerate(zip(got["out"], want["out"], bal["out"], strict=True)):
         np.testing.assert_array_equal(lg, lw, err_msg=f"step {t}: logits")
         for i, (x, y) in enumerate(zip(xs, xw, strict=True)):
             np.testing.assert_array_equal(x, y, err_msg=f"step {t}: combine {i}'s streams")
+        # (balanced, measured: the attention layer's streams within 4.1e-4 of their largest, the logits 0.27 %)
+        assert np.abs(lb - lw).max() <= 1e-2 * np.abs(lw).max(), f"step {t}: logits"
+        for i, (x, y) in enumerate(zip(xb, xw, strict=True)):
+            assert np.abs(x - y).max() <= 2e-3 * np.abs(y).max(), f"step {t}: combine {i}'s streams (balanced)"

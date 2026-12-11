@@ -67,13 +67,17 @@ def test_attention_qsa(size: str, p: int, S: int, split: int) -> None:
 @pytest.mark.parametrize(("size", "p", "S", "split"), [
     ("35B-A3B", 38, 2, False), ("35B-A3B", 2210, 2, True), ("35B-A3B", 4000, 1, True), ("35B-A3B", 3001, 3, 2),
     ("35B-A3B", 3996, 4, 2)])
-def test_attention_qsa_gather(size: str, p: int, S: int, split: int) -> None:
+@pytest.mark.parametrize("balanced", [False, True])
+def test_attention_qsa_gather(size: str, p: int, S: int, split: int, balanced: bool) -> None:
     """QSA's gather: each chain core streams only its range's groups with a block that a slot of the sub-step selected
     (and the sub-step's group), as consecutive groups from G0 = the last one's - (n - 1), its QSA object their bytes
-    compacted: bit-identical to the masked form over the whole range (a masked group adds exactly nothing), on few
-    selected groups (one chain core's range without any: a fully masked group of its range)."""
-    masked = _attention(size, p, S, split, False, qsa=True, sparse=True)
-    gathered = _attention(size, p, S, split, False, qsa=True, sparse=True, gather=True)
+    compacted: bit-identical to the masked form over the same ranges (a masked group adds exactly nothing), on few
+    selected groups (the masked form's ranges: one chain core's range without any, a fully masked group of its range;
+    balanced: ranges of a quarter of the units each, ``qsa_gather_ref.split``)."""
+    if balanced and not split:
+        pytest.skip("a chain's ranges only")
+    masked = _attention(size, p, S, split, False, qsa=True, sparse=True, balanced=balanced)
+    gathered = _attention(size, p, S, split, False, qsa=True, sparse=True, gather=True, balanced=balanced)
     for a, b in zip(masked, gathered, strict=True):
         assert np.array_equal(a, b)
 
@@ -83,15 +87,15 @@ def test_attention_qsa_gather(size: str, p: int, S: int, split: int) -> None:
 def test_attention_qsa_control(size: str, p: int, S: int, split: int) -> None:
     """QSA's gather from control streams (``decode.qsa_gather``, the host's model of them, ``qsa_gather_ref``): the
     host pushes block 0 of each reading column's stream on A, the array the rest (its BDs and pushes through the shim's
-    TileControl, its last read releasing LOCK_DONE): bit-identical to the masked form."""
-    masked = _attention(size, p, S, split, False, qsa=True, sparse=True)
-    ctl = _attention(size, p, S, split, False, qsa=True, sparse=True, gather=True, ctl=True)
+    TileControl, its last read releasing LOCK_DONE): bit-identical to the masked form over the same (balanced) ranges."""
+    masked = _attention(size, p, S, split, False, qsa=True, sparse=True, balanced=True)
+    ctl = _attention(size, p, S, split, False, qsa=True, sparse=True, gather=True, ctl=True, balanced=True)
     for a, b in zip(masked, ctl, strict=True):
         assert np.array_equal(a, b)
 
 
 def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.0, tol: float = 3e-2,
-               qsa: bool = False, sparse: bool = False, gather: bool = False, ctl: bool = False
+               qsa: bool = False, sparse: bool = False, gather: bool = False, ctl: bool = False, balanced: bool = False
                ) -> tuple[np.ndarray, np.ndarray]:
     """A sub-step of S slots at positions p .. p + S - 1 over a cache of p positions on random inputs: per column and
     slot o within bfp16 / bf16 rounding of ref.core_attention over what the slot sees (closed records as the cache
@@ -108,7 +112,8 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
     per column a QSA object of 4 rows of ``QSA_ROW`` bytes from its core's first group, ``decode.qsa.attn_object``);
     sparse: the bits of about a third of the groups, none in chain core 1's range; gather: each chain core reads only its
     units (``qsa_gather_ref.units``), its F_ATT words and QSA object those of the gathered groups; ctl: its reads from a
-    control stream (``qsa_gather_ref.stream``). Returns the outputs and the relayed records."""
+    control stream (``qsa_gather_ref.stream``); balanced: the chain's ranges a quarter of the selected groups each
+    (``qsa_gather_ref.split``, the gather's), for the masked form too. Returns the outputs and the relayed records."""
     path = size_gguf(size)
     require(path)
     cfg = QwenConfig.from_gguf(GGUFFile(path))
@@ -165,9 +170,12 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
         if split:
             bits[:, 8 * b[1]:8 * b[2]] = False
         bits[np.arange(S), (p + np.arange(S)) // 4] = True
-    sel = np.zeros((4, P // 32 + A1.QSA_ROW), np.uint8)
+    sel = np.zeros((max(S, 4), P // 32 + A1.QSA_ROW), np.uint8)  # (a QSA object: its first 4 rows)
     sel[:S, :P // 32] = np.packbits(bits, axis=1, bitorder="little")
     cap = QG.runs_cap(2 if rounds else 1) if ctl else 1 << 20
+    if balanced:
+        assert split
+        b = QR.split(sel[:S], g, QG.runs_cap(2 if rounds else 1)) or b
     units = [QR.units(sel[:S], *((b[k], b[k + 1]) if split else (0, G)), g, cap) if gather else None
              for k in range(nph)]
 
@@ -204,10 +212,10 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
             g0 = m[A1.M_G0] & ~3  # (QSA: the rows from the core's first group on)
             if gather:  # (unit i's bytes at G0 + i)
                 cs_ = np.zeros((4, A1.QSA_ROW), np.uint8)
-                cs_[:, (m[A1.M_G0] & 3) + np.arange(len(units[k]))] = sel[:, units[k]]
+                cs_[:, (m[A1.M_G0] & 3) + np.arange(len(units[k]))] = sel[:4, units[k]]
                 act[qsa_at + c * PR.XB:qsa_at + (c + 1) * PR.XB] = cs_.reshape(-1)
             else:
-                act[qsa_at + c * PR.XB:qsa_at + (c + 1) * PR.XB] = sel[:, g0:g0 + A1.QSA_ROW].reshape(-1)
+                act[qsa_at + c * PR.XB:qsa_at + (c + 1) * PR.XB] = sel[:4, g0:g0 + A1.QSA_ROW].reshape(-1)
             nrm = np.zeros(2 * HD + 64 * ash.smax, np.float32)
             nrm[:HD], nrm[HD:2 * HD] = qn * np.float32(np.log2(np.e) / 16), kn
             for s in range(S):

@@ -791,8 +791,8 @@ class DecodeOverlayOperator(ArtcOperator):
     def hc_page(self) -> int:
         """(hc) The helper's page of a combine's work (``hcomb``, ``hinj``, ``hengh``: phases without tiles; its id after
         the formats' and the routing's pages; the Engram's sums and gates the next; QSA's pooled keys, scores, selection
-        and gather the four after, ``pgr_idx``, ``pgr_score``, ``pgr_sel``, ``pgr_gth``), 0: resident (no paged
-        formats)."""
+        and gather the four after, ``pgr_idx``, ``pgr_score``, ``pgr_sel``, ``pgr_gth``: the gather's units on the
+        first), 0: resident (no paged formats)."""
         return len(self.pages) + 1 + int(self.route_page) if self.hc and self.paged else 0
 
     @property
