@@ -58,8 +58,22 @@ def test_attention_qsa(size: str, p: int, S: int, split: int) -> None:
     _attention(size, p, S, split, False, qsa=True)
 
 
+@pytest.mark.parametrize(("size", "p", "S", "split"), [
+    ("35B-A3B", 38, 2, False), ("35B-A3B", 2210, 2, True), ("35B-A3B", 4000, 1, True), ("35B-A3B", 3001, 3, 2),
+    ("35B-A3B", 3996, 4, 2)])
+def test_attention_qsa_gather(size: str, p: int, S: int, split: int) -> None:
+    """QSA's gather: each chain core streams only its range's groups with a block that a slot of the sub-step selected
+    (and the sub-step's group), as consecutive groups from G0 = the last one's - (n - 1), its QSA object their bytes
+    compacted: bit-identical to the masked form over the whole range (a masked group adds exactly nothing), on few
+    selected groups (one chain core's range without any: a fully masked group of its range)."""
+    masked = _attention(size, p, S, split, False, qsa=True, sparse=True)
+    gathered = _attention(size, p, S, split, False, qsa=True, sparse=True, gather=True)
+    for a, b in zip(masked, gathered, strict=True):
+        assert np.array_equal(a, b)
+
+
 def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.0, tol: float = 3e-2,
-               qsa: bool = False) -> None:
+               qsa: bool = False, sparse: bool = False, gather: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """A sub-step of S slots at positions p .. p + S - 1 over a cache of p positions on random inputs: per column and
     slot o within bfp16 / bf16 rounding of ref.core_attention over what the slot sees (closed records as the cache
     holds them, the open ones encoded from their exact rows up to the slot's position: the ring slot's rows before p,
@@ -72,7 +86,10 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
     streams shared with the columns 4 away, while each chain keeps its heads' records). On the 3.8-27B with a design of
     8 slots (one pass), each core covers the whole cache for its heads, reading its chain's first column's stream, a
     step across a cache group too; o an octet's 8 rows. qsa: the slots' selections of random block bits (``SPLIT_QSA``:
-    per column a QSA object of 4 rows of ``QSA_ROW`` bytes from its core's first group, ``decode.qsa.attn_object``)."""
+    per column a QSA object of 4 rows of ``QSA_ROW`` bytes from its core's first group, ``decode.qsa.attn_object``);
+    sparse: the bits of about a third of the groups, none in chain core 1's range; gather: each chain core reads only its
+    units (``gather_units``), its F_ATT words and QSA object those of the gathered groups. Returns the outputs and the
+    relayed records."""
     path = size_gguf(size)
     require(path)
     cfg = QwenConfig.from_gguf(GGUFFile(path))
@@ -114,8 +131,6 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
     qn = (1 + 0.1 * rng.standard_normal(HD)).astype(np.float32)
     kn = (1 + 0.1 * rng.standard_normal(HD)).astype(np.float32)
     cs = [tuple(v[0] for v in A1.rope_cs(cfg, [p + s])) for s in range(S)]
-    G = (p + S - 1) // 32 + 1
-    b = ash.bounds(g) if split else None  # (split: chain core k's attention groups b[k] .. b[k + 1] - 1)
     o_k = A1.OBJS  # (a group's cache objects)
     nt = ash.records(S)
     rnds = (A1.SPLIT_ROUND, A1.SPLIT_ROUND | A1.SPLIT_KV) if rounds else (int(split),)  # (the sub-step's rounds)
@@ -124,8 +139,16 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
     act = dev.alloc("ACT", COLS * per + S * PR.XB + 2 * COLS * PR.XB)
     qsa_at = COLS * per + S * PR.XB + COLS * PR.XB  # (QSA: per column its object)
     bits = rng.random((S, P // 4)) < 0.5  # (QSA: per slot a bit a block of 4 positions)
+    G = (p + S - 1) // 32 + 1
+    b = ash.bounds(g) if split else None  # (split: chain core k's attention groups b[k] .. b[k + 1] - 1)
+    if sparse:
+        bits &= (rng.random(G) < 0.3).repeat(8)[None]
+        if split:
+            bits[:, 8 * b[1]:8 * b[2]] = False
+        bits[np.arange(S), (p + np.arange(S)) // 4] = True
     sel = np.zeros((4, P // 32 + A1.QSA_ROW), np.uint8)
     sel[:S, :P // 32] = np.packbits(bits, axis=1, bitorder="little")
+    units = [gather_units(sel[:S], *((b[k], b[k + 1]) if split else (0, G)), g) if gather else None for k in range(nph)]
 
     def fatt(c: int, u: int) -> int:
         return c * per if u == 0 else COLS * per + S * PR.XB + c * PR.XB
@@ -145,6 +168,12 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
                 m[PR.M_NASKIP], m[A1.M_G0], m[A1.M_GATT], m[A1.M_GJ] = o_k * b[1] + 2, 0, b[1], g
             else:
                 m[PR.M_NASKIP], m[A1.M_G0], m[A1.M_GATT] = o_k * (b[k + 1] - b[k]) + tl, b[k], 1 << 20
+            if gather:  # (its units as groups G0 .. G0 + n - 1, the last at its own)
+                n = len(units[k])
+                m[A1.M_G0] = units[k][-1] - (n - 1)
+                m[PR.M_NASKIP] += o_k * (n - (G if not split else b[k + 1] - b[k]))
+                if split and k == 0:
+                    m[A1.M_GATT] = m[A1.M_G0] + n
             if one:  # (on the first column's stream; the rows' masks and K lanes)
                 m[A1.M_ANA], m[PR.M_NASKIP] = m[PR.M_NASKIP], 0 if k else m[PR.M_NASKIP]
                 m[A1.M_BRANCH], w, m[A1.M_ALANE] = A1.step_words(p, S)
@@ -152,7 +181,12 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
             o = fatt(c, u)
             act[o:o + 4 * PR.META] = m.view(np.uint8)
             g0 = m[A1.M_G0] & ~3  # (QSA: the rows from the core's first group on)
-            act[qsa_at + c * PR.XB:qsa_at + (c + 1) * PR.XB] = sel[:, g0:g0 + A1.QSA_ROW].reshape(-1)
+            if gather:  # (unit i's bytes at G0 + i)
+                cs_ = np.zeros((4, A1.QSA_ROW), np.uint8)
+                cs_[:, (m[A1.M_G0] & 3) + np.arange(len(units[k]))] = sel[:, units[k]]
+                act[qsa_at + c * PR.XB:qsa_at + (c + 1) * PR.XB] = cs_.reshape(-1)
+            else:
+                act[qsa_at + c * PR.XB:qsa_at + (c + 1) * PR.XB] = sel[:, g0:g0 + A1.QSA_ROW].reshape(-1)
             nrm = np.zeros(2 * HD + 64 * ash.smax, np.float32)
             nrm[:HD], nrm[HD:2 * HD] = qn * np.float32(np.log2(np.e) / 16), kn
             for s in range(S):
@@ -179,7 +213,12 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
             pk = {"packet": PR.AB_ID + ash.a_bcast.index((c, c + nph))} if rounds else {}
             h = kh if rounds else c // nph
             base, ring = dev.address("KV", h * hb), dev.address("KV", kvh * hb + h * rb)
-            if not split:
+            if gather:  # (its units' runs of consecutive groups)
+                for g1, n1 in runs(units[k]):
+                    seq.fill("A", c, base + o_k * g1 * T, o_k * n1 * T, **pk)
+                if split and k == 0:
+                    seq.fill("A", c, base + o_k * g * T, 2 * T, **pk)
+            elif not split:
                 seq.fill("A", c, base, o_k * G * T)
             else:
                 seq.fill("A", c, base + o_k * b[k] * T, o_k * (b[k + 1] - b[k]) * T, **pk)
@@ -216,12 +255,18 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
                 seq.drain("C", c, dev.address("REC", c * nr), rb_c)
 
     # (as the overlay: a second round on the same streams, its inputs and cache objects after the first's, then the
-    # outputs)
-    cache(0)
-    inputs(0)
-    if rounds:
-        inputs(1)
-        cache(1)
+    # outputs; gather: more than 4 cache fills a column, each waited for in turn: the X objects that the cores take
+    # before them queued first)
+    if gather:
+        for u in range(len(rnds)):
+            inputs(u)
+            cache(u)
+    else:
+        cache(0)
+        inputs(0)
+        if rounds:
+            inputs(1)
+            cache(1)
     for u in range(len(rnds)):
         outputs(u)
     seq.sync(fills=True)
@@ -277,6 +322,27 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
                 assert np.array_equal(KV.kv_from_groups(vg, HD)[1][8 * r:8 * r + 8], _enc(rows[r], n)), (c, r)
                 got_rows = ring_rows(b_[A1.REC_V:], HD)
                 assert np.array_equal(got_rows[:n], rows[r][:n]), (c, r)
+    return outs.copy(), recs.copy()
+
+
+def gather_units(sel: np.ndarray, lo: int, hi: int, g: int) -> list[int]:
+    """A chain core's units of a QSA gather: the groups lo .. hi - 1 with a block that a slot selected (sel: per slot a
+    byte a group), the sub-step's group g where the range holds it (its causal masks, its new records), at least one."""
+    units = [x for x in range(lo, hi) if sel[:, x].any()]
+    if lo <= g < hi and (not units or units[-1] != g):
+        units.append(g)
+    return units or [lo]
+
+
+def runs(units: list[int]) -> list[tuple[int, int]]:
+    """Sorted groups -> their runs (first, count) of consecutive groups."""
+    out: list[tuple[int, int]] = []
+    for x in units:
+        if out and out[-1][0] + out[-1][1] == x:
+            out[-1] = (out[-1][0], out[-1][1] + 1)
+        else:
+            out.append((x, 1))
+    return out
 
 
 def interleave_bits(v: np.ndarray) -> np.ndarray:
