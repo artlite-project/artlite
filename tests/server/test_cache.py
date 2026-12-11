@@ -145,8 +145,9 @@ def test_first_user_message() -> None:
 
 def test_ram_limit() -> None:
     """Within the RAM limit: the least recently used conversations cut back to their first checkpoint (held once:
-    by the device's conversation when it shares it), then dropped."""
-    ram = 10096  # (bytes: the fake's 8 per position of records and of each checkpoint, 8 KB of a prompt end's logits)
+    by the device's conversation when it shares it), then dropped, when dropping their checkpoints between the first
+    and last does not free enough (``test_ram_thins_checkpoints``)."""
+    ram = 9600  # (bytes: the fake's 8 per position of records and of each checkpoint, 8 KB of a prompt end's logits)
     with served(exact=True, turns=TURNS, cache={"cache_ram": ram}) as (model, npu, engine, client):
         system = {"role": "system", "content": words(20, "s")}
         at = model.chat([system, {"role": "user", "content": "q"}]).index(model.tokenizer.id("<|user|>"))
@@ -160,6 +161,35 @@ def test_ram_limit() -> None:
         assert engine.cache.nbytes() <= ram and [len(e.tokens) for e in engine.cache.entries] == [at]
         r = chat(client, [system, {"role": "user", "content": "new"}]).json()
         assert r["timings"]["cache_n"] == at and ("write", 2, at) in npu.calls
+
+
+def test_ram_thins_checkpoints() -> None:
+    """Within the RAM limit, a saved conversation's checkpoints between its first and last go first (the oldest first),
+    before it is cut back. An agent's conversation, with a checkpoint where each answer began
+    (``test_answer_mark_open_thought``), goes on from its last answer's checkpoint after another conversation ran."""
+    ram = 20000  # (bytes: the fake's 8 per position of records and of each checkpoint, 8 KB of a prompt end's logits:
+    # the two conversations fit once the first one's two oldest checkpoints between go)
+    think = {"chat_template_kwargs": {"enable_thinking": True}}
+    with served(exact=True, turns=TURNS, reasoning=QWEN, template=KEEPS, cache={"cache_ram": ram}) as \
+            (model, npu, engine, client):
+        messages = [{"role": "system", "content": words(20, "s")}, {"role": "user", "content": words(20, "u")}]
+        at = 0
+        for i in range(5):
+            npu.replies = [["Hmm", "</think>", f"r{i}"]]
+            r = chat(client, messages, **think).json()
+            assert i == 0 or r["timings"]["cache_n"] == at
+            ids = model.chat(messages, think=True)
+            at = len(ids) - 1 - ids[::-1].index(model.tokenizer.id("<|assistant|>"))
+            messages += [{"role": "assistant", "content": f"r{i}"}, {"role": "user", "content": f"q{i}"}]
+        before = sorted(engine.cache.active.checkpoints)
+        npu.replies = [["x"]]
+        chat(client, [{"role": "system", "content": words(30, "t")}, {"role": "user", "content": "other"}])
+        assert engine.cache.nbytes() <= ram
+        saved = next(e for e in engine.cache.entries if len(e.tokens) > len(ids))
+        assert min(saved.checkpoints) == before[0] and before[1] not in saved.checkpoints and at in saved.checkpoints
+        r = chat(client, messages, **think).json()
+        assert r["timings"]["cache_n"] == at and [c for c in npu.calls if c[0] == "write" and c[2] == at]
+        assert engine.cached == npu.seq[:npu.position]
 
 
 @pytest.mark.parametrize("exact", [True, False], ids=["recurrent", "rewinds"])

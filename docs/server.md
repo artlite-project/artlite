@@ -484,8 +484,10 @@ back (`reasoning_content`, as the web UI does). Where they are dropped (Qwen3.5'
 `--no-reasoning-preserve`), and where a prompt opens a thought that the client does not send back (Roo Code, Cline) or
 that was empty (the next prompt then renders Qwen's `<think>` closed at once, in other tokens), the next prompt renders
 the last answer differently from its start: the server also saves the state where each prompt's last message begins
-(the prompt then runs in two parts: ~0.15 s more on the 35B-A3B), and a turn continues from there. A request's
-`cache_prompt: false` starts from an empty cache.
+(the prompt then runs in two parts: ~0.15 s more on the 35B-A3B), and a turn continues from there. When `--cache-ram`
+runs short, a saved conversation first loses the checkpoints between its first and last ones, the oldest first, then is
+cut back to where its first user message begins, then dropped. A request's `cache_prompt: false` starts from an empty
+cache.
 
 ### Several requests at a time
 
