@@ -358,19 +358,19 @@ POOL = 97  # (the long run's distinct block keys: the threshold's ties spread ov
 
 
 @functools.cache
-def long_run(gather: bool = True, balance: bool = True) -> dict | Exception:
+def long_run(gather: bool = True, balance: bool = True, pairs: bool = True) -> dict | Exception:
     try:
-        return _long_run(gather, balance)
+        return _long_run(gather, balance, pairs)
     except Exception as e:  # noqa: BLE001
         return e
 
 
-def _long_run(gather: bool, balance: bool) -> dict:
+def _long_run(gather: bool, balance: bool, pairs: bool) -> dict:
     """The slice's steps of 1, 1, 1, 1, 4 and 4 slots from position ``LONG`` on (the cursor jumped there; the attention
     layer's block keys drawn from ``POOL`` random ones, the model's top; its caches' history random), QSA's gather on or
-    off (``qsa.GATHER``), its chain's ranges balanced or the masked form's (``qsa_gather.BALANCE``): per step its
-    queries, block keys and bits, its logits and streams (out), the gather's words against the host's model
-    (``gather_check``)."""
+    off (``qsa.GATHER``), its chain's ranges balanced or the masked form's (``qsa_gather.BALANCE``), its units by pairs
+    or whole groups (``qsa_gather.PAIRS``): per step its queries, block keys and bits, its logits and streams (out), the
+    gather's words against the host's model (``gather_check``)."""
     require(MODEL)
     require_name(QWEN4)
     tokens, G = chat()
@@ -379,6 +379,7 @@ def _long_run(gather: bool, balance: bool) -> dict:
         mp.setattr(HcTransfers, "KEEP", True)
         mp.setattr(qsa_module, "GATHER", gather)
         mp.setattr(QG, "BALANCE", balance)
+        mp.setattr(QG, "PAIRS", pairs)
         ov = QwenOverlay(g, layers=LAYERS, vocab=4096, max_positions=LONG + 64)
         emb = Engram(g, ov.cfg.engram).embed(tokens[:T])
         ov.load()
@@ -411,11 +412,11 @@ def _long_run(gather: bool, balance: bool) -> dict:
     return {"sel": sel, "out": out, "keys": qsa.keys(QSA, (LONG + t) // 4), "top": qsa.top, "balanced": bal}
 
 
-def gather_check(ov: QwenOverlay, p: int, S: int) -> list[bool]:
+def gather_check(ov: QwenOverlay, p: int, S: int) -> list[tuple[bool, bool]]:
     """A gathered step's words of the attention layer (``decode.qsa_gather``) against the host's model
     (``tests.decode.qsa_gather_ref`` of BM's bits): per sub-step and column its F_ATT objects' words, its compacted
     rows (CM), its control stream (CTL), which the replay reads as the model's entries. Returns per sub-step whether
-    its chain's ranges were balanced (``qsa_gather_ref.split``)."""
+    its chain's ranges were balanced (``qsa_gather_ref.split``) and whether a core read a unit of two pairs."""
     qsa, ash, dev = ov.qsa, ov.ash, ov.dev
     dev.fetch("ACT")
     act = dev.view("ACT")
@@ -430,12 +431,13 @@ def gather_check(ov: QwenOverlay, p: int, S: int) -> list[bool]:
         bm = np.stack([act[qsa.bm + s * qsa.bmrow:qsa.bm + (s + 1) * qsa.bmrow] for s in range(a, a + n)])
         w = att_words(ash, subs, p)[0]
         b = QR.split(bm, g, QG.runs_cap(e)) if QG.BALANCE else None
-        out.append(b is not None)
+        bal, paired = b is not None, False
         b = b or ash.bounds(g)
         for c in range(COLS):
             k = c % ash.nph
             lo, hi = ash.bounds(g)[k:k + 2]
-            units = QR.units(bm, b[k], b[k + 1], g, QG.runs_cap(e))
+            units = QR.core_entries(bm, b[k], b[k + 1], g, QG.runs_cap(e))
+            paired |= any(x < 0 for _, x in units)
             ents, gw = [], qsa.gather_words(QSA, c, u).view(np.uint32).astype(np.int64)
             for r in range(e):
                 want = np.zeros(QG.HDR_WORDS, np.int32)
@@ -456,17 +458,18 @@ def gather_check(ov: QwenOverlay, p: int, S: int) -> list[bool]:
             np.testing.assert_array_equal(cm, QR.compact(bm, units, row), err_msg=f"CM: p {p} sub-step {u} column {c}")
             base = dev.address("ACT", qsa.ctl[c, u])
             words = act[qsa.ctl[c, u]:qsa.ctl[c, u] + QG.CTL_BYTES].view(np.uint32)
-            end = QG.block_at(-(-len(ents) // 3)) // 4 + QG.BLOCK_WORDS
-            np.testing.assert_array_equal(words[:end], QR.stream(ents, base)[:end],
+            end = QG.block_at(-(-len(ents) // QG.PER_BLOCK)) // 4 + QG.BLOCK_WORDS
+            np.testing.assert_array_equal(words[:end], QR.stream(ents, base, ov.T)[:end],
                                           err_msg=f"CTL: p {p} sub-step {u} column {c}")
-            data, lock, most = QR.replay(words, base)
-            assert data == ents and lock == 1 and most <= 3, (p, u, c, lock, most)
+            data, rd, lock, most = QR.replay(words, base, ov.T)
+            assert data == ents and rd == QR.reads(ents, ov.T) and lock == QG.DONE and most <= 3, (p, u, c, lock, most)
+        out.append((bal, paired))
     return out
 
 
-def long(gather: bool = True, balance: bool = True) -> dict:
+def long(gather: bool = True, balance: bool = True, pairs: bool = True) -> dict:
     """``long_run``'s, its failure raised again."""
-    r = long_run(gather, balance)
+    r = long_run(gather, balance, pairs)
     if isinstance(r, Exception):
         raise r
     return r
@@ -486,12 +489,14 @@ def test_qsa_selection_long() -> None:
 
 
 def test_qsa_gather_long() -> None:
-    """QSA's gather over the long run (its words checked in each step, ``gather_check``): on the masked form's ranges,
-    every step's logits and streams bit-identical to that form's (every group of a core's range streamed, its unselected
-    blocks masked: a masked group adds exactly nothing); on balanced ranges (and where a quarter's runs exceed the
-    stream's, the masked form's: both occur), the partials merged at other groups: within rounding of it."""
-    want, got, bal = long(False), long(True, False), long(True, True)
-    assert any(bal["balanced"]) and not all(bal["balanced"]), bal["balanced"]
+    """QSA's gather over the long run (its words checked in each step, ``gather_check``): on the masked form's ranges
+    and whole groups, every step's logits and streams bit-identical to that form's (every group of a core's range
+    streamed, its unselected blocks masked: a masked group adds exactly nothing); on balanced ranges by pairs (and
+    where a quarter's runs exceed the stream's, the masked form's: both occur), the partials merged at other groups,
+    the positions regrouped: within rounding of it."""
+    want, got, bal = long(False), long(True, False, False), long(True, True, True)
+    assert any(b for b, _ in bal["balanced"]) and not all(b for b, _ in bal["balanced"]), bal["balanced"]
+    assert any(x for _, x in bal["balanced"]), bal["balanced"]
     for t, ((lg, xs), (lw, xw), (lb, xb)) in enumerate(zip(got["out"], want["out"], bal["out"], strict=True)):
         np.testing.assert_array_equal(lg, lw, err_msg=f"step {t}: logits")
         for i, (x, y) in enumerate(zip(xs, xw, strict=True)):

@@ -45,9 +45,9 @@ The attention's sub-steps then take after their F_ATT object a QSA object of BM'
 first group on (``attn_object``), whose unselected blocks' scores the cores mask. In a step whose sub-steps all split
 along the chains (``gathers``), a gather phase after the selection (``gather``, ``decode.qsa_gather``) has each core read
 only the groups with a selected block (a quarter of them each): its F_ATT words, its QSA object's compacted rows (CM)
-and its cache reads' control stream (CTL) come from the helpers. The pooled key, the scores, the selection and the
-gather are four pages of the helper (``design``'s ``pgr_idx``, ``pgr_score``, ``pgr_sel``, ``pgr_gth``: their K_HEPS
-commands in ranges of ``E_RANGE``; the gather's units on the pooled key's page, from ``E_GUN`` on).
+and its cache reads' control stream (CTL) come from the helpers. The pooled key, the scores, the selection, the
+gather's outputs and its units are five pages of the helper (``design``'s ``pgr_idx``, ``pgr_score``, ``pgr_sel``,
+``pgr_gth``, ``pgr_gun``: their K_HEPS commands in ranges of ``E_RANGE``).
 
 Numerics (the other engines': bf16 queries and keys, fp32 scores, the query's own complete block among the others,
 ties in any order): bfp16 queries and keys, fp32 accumulation, 1 / sqrt(dim) left out (the order of the scores is
@@ -91,12 +91,12 @@ from .protocol import (
 
 COL = 1  # (the pooled key's column: a chain's second, which emits no records, ``decode.attn256``)
 # (the K_HEPS commands of a phase's object i, ``hinjc``'s M_HE + i - 8: the pool's 16 + 2 j + h, ``hidx``; the score's
-# from 16 + E_RANGE on; the select's of slot s from 16 + 2 E_RANGE + 16 s on: a page's range each)
+# from 16 + E_RANGE on; the select's of slot s from 16 + 2 E_RANGE + 16 s on; the gather's: a page's range each)
 E_SHIFT = 7
 E_RANGE = 1 << E_SHIFT
 E0, E_SCORE, E_SEL = 24, 24 + E_RANGE, 24 + 2 * E_RANGE
 E_GTH = E_SEL + E_RANGE  # (the gather's outputs, ``decode.qsa_gather``: a page of its own, ``pgr_gth``)
-E_GUN = 64  # (the gather's units: on the pool's page, ``pgr_idx``, past the pool's commands)
+E_GUN = E_GTH + E_RANGE  # (the gather's units: a page of its own, ``pgr_gun``)
 GTH_OBJS = 8  # (a gather phase's objects at most: per sub-step 1 - 2 F_ATT objects, 1 - 2 QSA objects, the last one)
 STASH_ROW = XB // 2  # (the gather's QSA objects: 2 slots' selections each, from group 0)
 RING, KEYS = 4, 8  # (the ring's positions: a block's; the keys of a record)
@@ -150,15 +150,17 @@ def gather_consts() -> dict[str, object]:
     # (the F_ATT words hgth reads from an object's first words, ``qsa_gather.HDR_WORDS``; M_NTAIL past them)
     assert max(M_NS, M_NASKIP, attn.M_POS, attn.M_SPLIT, attn.M_G0, attn.M_GATT) < QG.HDR_WORDS <= attn.M_NTAIL
     assert 16 + 16 * -(-QG.GW_WORDS // 16) <= 96 and 4 * (96 + 2 * QG.HDR_WORDS) <= 640  # (hgth's scratch: GS_*)
-    cum = groups // 32  # (the selection's words)
-    assert 640 + 4 * cum <= 896 and 896 + 2 * 2 * cum <= 1152 and GS_KEEP + 1152 + 4 * groups // 2 <= HS_BYTES
+    cum = groups // 32  # (the selection's words; then their whole groups', past the runs)
+    whole = 1152 + 4 * groups // 2
+    assert 640 + 4 * cum <= 896 and 896 + 2 * 2 * cum <= 1152 and GS_KEEP + whole + 4 * cum <= HS_BYTES
     assert 2 * STASH_ROW == XB and STASH_ROW >= groups and 2 * out_b + 4 * STASH_ROW <= XP_BYTES
-    assert GTH_OBJS <= E_RANGE and 16 + 2 * 8 <= E_GUN - 8 and E_GUN + GTH_OBJS <= 16 + E_RANGE
+    assert GTH_OBJS <= E_RANGE and (E_GUN - 8 - 16) % E_RANGE == 0 and E_GUN - 8 + GTH_OBJS <= E_GUN - 8 + E_RANGE
     return {"E_GTH": E_GTH, "E_GUN": E_GUN, "M_NS": M_NS, "M_NASKIP": M_NASKIP, "M_POS": attn.M_POS, "M_SPLIT": attn.M_SPLIT,
             "M_G0": attn.M_G0, "M_GATT": attn.M_GATT, "M_NTAIL": attn.M_NTAIL, "NO_END": NO_END,
             "SPLIT_ROUND": attn.SPLIT_ROUND, "QSA_ROW": attn.QSA_ROW, "ROW_BYTES": row, "T": attn.OBJ_BYTES,
-            "GS_KEEP": GS_KEEP, "GS_GW": 16, "GS_HD": 96, "GS_SEL": 640, "GS_CUM": 896, "CUM": cum, "GS_RUNS": 1152, "GS_OUT": out_b,
-            "GS_STASH": 2 * out_b, "STASH_ROW": STASH_ROW, "G": QG.kernel_consts() | {"STREAM": QG.STREAM_BYTES}}
+            "GS_KEEP": GS_KEEP, "GS_GW": 16, "GS_HD": 96, "GS_SEL": 640, "GS_CUM": 896, "CUM": cum, "GS_RUNS": 1152,
+            "GS_WHOLE": whole, "GS_OUT": out_b, "GS_STASH": 2 * out_b, "STASH_ROW": STASH_ROW,
+            "G": QG.kernel_consts() | {"STREAM": QG.STREAM_BYTES}}
 
 
 def max_chunks() -> int:
@@ -210,6 +212,8 @@ class QsaTransfers:
         self.rec = 9 * self.dim  # (a record's bytes: 8 keys of dim / 8 blocks of 9 bytes)
         self.ring = RING * 4 * self.dim  # (IDX's ring bytes)
         self.k = kernel_consts(self.dim)
+        # (a balanced quarter's groups: a quarter of the pairs of a sub-step's selected blocks, + 2; its row from byte 3)
+        assert SLOTS * (self.top + 2) // 4 + 2 + 3 <= self.k["ROW_BYTES"]
         self.junk = self.k["IDX_ROT"] + 256  # (the raw drains' rest: past the object's rotation)
         assert self.rec + 256 <= XPAY and self.junk <= XPAY
         self._bds: list[tuple[int, int, int, int, int]] = []
@@ -269,8 +273,8 @@ class QsaTransfers:
             a[o:o + 4 * self.dim] = ov._f32(f"blk.{L}.indexer.q_norm.weight").view(np.uint8)
             dev.flush("ACT", o, XPAY)
         for o in self.ctl.values():  # (the streams' block 0, ``qsa_gather.block0``)
-            a[o:o + 4 * QG.BLOCK0_WORDS - 4] = np.array(QG.block0(dev.address("ACT", o)), np.uint32).view(np.uint8)
-            dev.flush("ACT", o, 4 * QG.BLOCK0_WORDS)
+            a[o:o + 4 * QG.BLOCK0_LEN] = np.array(QG.block0(dev.address("ACT", o)), np.uint32).view(np.uint8)
+            dev.flush("ACT", o, 4 * QG.BLOCK0_LEN)
         for L in self.layers:  # (the gather's words in each F_ATT object)
             for b in range(len(ov.fobj)):
                 for c in range(COLS):
@@ -296,7 +300,8 @@ class QsaTransfers:
         w[QG.GW_PKT] = 0 if pid is None else txn.bd_packet_bits(pid)
         w[QG.GW_PKT + 1] = txn.bd_packet_bits(AB_ID + ash.a_bcast.index((k, k + ash.nph)))
         w[QG.GW_KH], w[QG.GW_K] = c // ash.nph, k if QG.BALANCE else ash.nph  # (a chain core past the chain: its range)
-        w[QG.GW_SH:] = QG.const_words()
+        w[QG.GW_PAIRS] = int(QG.PAIRS)
+        w[QG.GW_ENTRY:] = QG.const_words()
         return w.astype(np.uint32).view(np.int32)
 
     def meta_writes(self, S: int) -> list[tuple[int, np.ndarray]]:
@@ -446,10 +451,11 @@ class QsaTransfers:
 
     def chain(self, seq: Sequence, st: Any, u: int) -> None:
         """Sub-step u's control streams (its first entry's): each reading column's block 0 on A (a round's: the first
-        chain's columns, for the columns 4 away too), the array's tasks after it (2 queued at most)."""
+        chain's columns, for the columns 4 away too), the array's tasks after it (3 queued at most, once block 0 is
+        done: the queue keeps 2 slots past it, and the host pushes nothing on A before ``chain_done``)."""
         rnd = st.subs[u][2] & 3 == attn.SPLIT_ROUND
         for c in range(self.ov.ash.nph if rnd else COLS):
-            seq.fill("A", c, self.ov.dev.address("ACT", self.ctl[c, u]), 4 * (QG.BLOCK0_WORDS - 1), packet=False)
+            seq.fill("A", c, self.ov.dev.address("ACT", self.ctl[c, u]), 4 * QG.BLOCK0_LEN, packet=False)
             seq.device_task("A", c)
             seq.device_task("A", c)
 
@@ -459,7 +465,7 @@ class QsaTransfers:
         rnd = st.subs[u][2] & 3 == attn.SPLIT_ROUND
         for c in range(self.ov.ash.nph if rnd else COLS):
             lock = txn.tile_address(c, 0, txn.SHIM_LOCK0 + 16 * QG.LOCK_DONE)
-            seq.txn.maskpoll32(lock, 1, 0x3F)
+            seq.txn.maskpoll32(lock, QG.DONE, 0x3F)
             seq.txn.write32(lock, 0)
             seq.device_done("A", c)
 

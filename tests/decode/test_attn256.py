@@ -94,9 +94,20 @@ def test_attention_qsa_control(size: str, p: int, S: int, split: int) -> None:
         assert np.array_equal(a, b)
 
 
+@pytest.mark.parametrize(("size", "p", "S", "split"), [
+    ("35B-A3B", 2210, 2, True), ("35B-A3B", 4000, 1, True), ("35B-A3B", 3001, 3, 2), ("35B-A3B", 3996, 4, 2)])
+@pytest.mark.parametrize("far", [QG.PAIR_GROUPS, 3])
+def test_attention_qsa_pairs(size: str, p: int, S: int, split: int, far: int) -> None:
+    """QSA's gather by pairs from control streams (``decode.qsa_gather``'s ``PAIRS``): most selected groups' blocks in
+    one pair, two such pairs at most far groups apart a virtual group (a 3-D walk, K and V its repeats; a pair left over
+    its group's both), the chain's quarters by pairs: within rounding of the reference (the pairs regroup the softmax's
+    positions)."""
+    _attention(size, p, S, split, False, qsa=True, sparse=True, gather=True, ctl=True, balanced=True, pairs=far)
+
+
 def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.0, tol: float = 3e-2,
-               qsa: bool = False, sparse: bool = False, gather: bool = False, ctl: bool = False, balanced: bool = False
-               ) -> tuple[np.ndarray, np.ndarray]:
+               qsa: bool = False, sparse: bool = False, gather: bool = False, ctl: bool = False, balanced: bool = False,
+               pairs: int = 0) -> tuple[np.ndarray, np.ndarray]:
     """A sub-step of S slots at positions p .. p + S - 1 over a cache of p positions on random inputs: per column and
     slot o within bfp16 / bf16 rounding of ref.core_attention over what the slot sees (closed records as the cache
     holds them, the open ones encoded from their exact rows up to the slot's position: the ring slot's rows before p,
@@ -113,7 +124,9 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
     sparse: the bits of about a third of the groups, none in chain core 1's range; gather: each chain core reads only its
     units (``qsa_gather_ref.units``), its F_ATT words and QSA object those of the gathered groups; ctl: its reads from a
     control stream (``qsa_gather_ref.stream``); balanced: the chain's ranges a quarter of the selected groups each
-    (``qsa_gather_ref.split``, the gather's), for the masked form too. Returns the outputs and the relayed records."""
+    (``qsa_gather_ref.split``, the gather's), for the masked form too; pairs (ctl): most groups' bits in one of their
+    pairs, the units by pairs at most that many groups apart (``qsa_gather_ref.core_entries``), the quarters of the
+    pairs. Returns the outputs and the relayed records."""
     path = size_gguf(size)
     require(path)
     cfg = QwenConfig.from_gguf(GGUFFile(path))
@@ -167,6 +180,10 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
     b = ash.bounds(g) if split else None  # (split: chain core k's attention groups b[k] .. b[k + 1] - 1)
     if sparse:
         bits &= (rng.random(G) < 0.3).repeat(8)[None]
+        if pairs:  # (half groups: a pair's blocks cleared)
+            for x in np.flatnonzero(rng.random(G) < 0.6):
+                q = int(rng.integers(2))
+                bits[:, 8 * x + 4 * q:8 * x + 4 * q + 4] = False
         if split:
             bits[:, 8 * b[1]:8 * b[2]] = False
         bits[np.arange(S), (p + np.arange(S)) // 4] = True
@@ -175,9 +192,10 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
     cap = QG.runs_cap(2 if rounds else 1) if ctl else 1 << 20
     if balanced:
         assert split
-        b = QR.split(sel[:S], g, QG.runs_cap(2 if rounds else 1)) or b
-    units = [QR.units(sel[:S], *((b[k], b[k + 1]) if split else (0, G)), g, cap) if gather else None
-             for k in range(nph)]
+        b = QR.split(sel[:S], g, QG.runs_cap(2 if rounds else 1), pairs=bool(pairs)) or b
+    ents_k = [QR.core_entries(sel[:S], *((b[k], b[k + 1]) if split else (0, G)), g, cap, pairs=bool(pairs),
+                              far=pairs) if gather else None for k in range(nph)]
+    assert not pairs or ctl and any(e < 0 for k in range(nph) for _, e in ents_k[k])
 
     def fatt(c: int, u: int) -> int:
         return c * per if u == 0 else COLS * per + S * PR.XB + c * PR.XB
@@ -198,8 +216,7 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
             else:
                 m[PR.M_NASKIP], m[A1.M_G0], m[A1.M_GATT] = o_k * (b[k + 1] - b[k]) + tl, b[k], 1 << 20
             if gather:  # (its units as groups G0 .. G0 + n - 1, the last at its own)
-                n = len(units[k])
-                m[A1.M_G0] = units[k][-1] - (n - 1)
+                n, m[A1.M_G0] = QR.vgroups(ents_k[k])
                 m[PR.M_NASKIP] += o_k * (n - (G if not split else b[k + 1] - b[k]))
                 if split and k == 0:
                     m[A1.M_GATT] = m[A1.M_G0] + n
@@ -212,7 +229,7 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
             g0 = m[A1.M_G0] & ~3  # (QSA: the rows from the core's first group on)
             if gather:  # (unit i's bytes at G0 + i)
                 cs_ = np.zeros((4, A1.QSA_ROW), np.uint8)
-                cs_[:, (m[A1.M_G0] & 3) + np.arange(len(units[k]))] = sel[:4, units[k]]
+                cs_[:, (m[A1.M_G0] & 3) + np.arange(n)] = QR.unit_bytes(sel[:4], ents_k[k])
                 act[qsa_at + c * PR.XB:qsa_at + (c + 1) * PR.XB] = cs_.reshape(-1)
             else:
                 act[qsa_at + c * PR.XB:qsa_at + (c + 1) * PR.XB] = sel[:4, g0:g0 + A1.QSA_ROW].reshape(-1)
@@ -242,12 +259,13 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
             for sp in rnds:
                 h = (sp & A1.SPLIT_KV) >> 2 if rounds else c // nph
                 pid = PR.AB_ID + ash.a_bcast.index((c, c + nph)) if rounds else op.PACKET.get("A")
-                ents += QR.entries(units[k], head=dev.address("KV", h * hb), ring=dev.address("KV", kvh * hb + h * rb),
-                                   T=T, k=k, nph=nph, g=g, p=p, S=S, pkt=0 if pid is None else txn.bd_packet_bits(pid))
+                ents += QR.entries(ents_k[k], head=dev.address("KV", h * hb),
+                                   ring=dev.address("KV", kvh * hb + h * rb), T=T, k=k, nph=nph, g=g, p=p, S=S,
+                                   pkt=0 if pid is None else txn.bd_packet_bits(pid))
             at = dev.address("CTL", c * QG.CTL_BYTES)
-            cv[c * QG.CTL_BYTES // 4:(c + 1) * QG.CTL_BYTES // 4] = words = QR.stream(ents, at)
-            data, lock, most = QR.replay(words, at)  # (as the shim runs it)
-            assert data == ents and lock == 1 and most <= 3, c
+            cv[c * QG.CTL_BYTES // 4:(c + 1) * QG.CTL_BYTES // 4] = words = QR.stream(ents, at, T)
+            data, rd, lock, most = QR.replay(words, at, T)  # (as the shim runs it)
+            assert data == ents and rd == QR.reads(ents, T) and lock == QG.DONE and most <= 3, c
         dev.flush("CTL")
     seq = Sequence(op)
     lock = [txn.tile_address(c, 0, txn.SHIM_LOCK0 + 16 * QG.LOCK_DONE) for c in range(COLS)]
@@ -266,7 +284,8 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
             h = kh if rounds else c // nph
             base, ring = dev.address("KV", h * hb), dev.address("KV", kvh * hb + h * rb)
             if gather:  # (its units' runs of consecutive groups)
-                for g1, n1 in QR.runs(units[k]):
+                for g1, n1 in ents_k[k]:
+                    assert n1 > 0
                     seq.fill("A", c, base + o_k * g1 * T, o_k * n1 * T, **pk)
                 if split and k == 0:
                     seq.fill("A", c, base + o_k * g * T, 2 * T, **pk)
@@ -313,7 +332,7 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
         for u in range(len(rnds)):
             inputs(u)
         for c in range(nph if rounds else COLS):
-            seq.fill("A", c, dev.address("CTL", c * QG.CTL_BYTES), 4 * (QG.BLOCK0_WORDS - 1), packet=False)
+            seq.fill("A", c, dev.address("CTL", c * QG.CTL_BYTES), 4 * QG.BLOCK0_LEN, packet=False)
             seq.device_task("A", c)
             seq.device_task("A", c)
     elif gather:
@@ -331,7 +350,7 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
     if ctl:  # (the streams' last reads are done)
         seq.sync()
         for c in range(nph if rounds else COLS):
-            seq.txn.maskpoll32(lock[c], 1, 0x3F)
+            seq.txn.maskpoll32(lock[c], QG.DONE, 0x3F)
             seq.txn.write32(lock[c], 0)
             seq.device_done("A", c)
     seq.sync(fills=True)
