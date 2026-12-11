@@ -319,14 +319,15 @@ class AttentionSteps:
             rnd = split & 3 == attn.SPLIT_ROUND  # (a round: both chains on its KV head, the cache shared 4 columns apart)
             last = u == len(st.subs) - 1 and run
             if gather and not split & attn.SPLIT_KV:  # (QSA's gather, ``decode.qsa_gather``: the cache's reads from
-                # the gather phase's control streams, after its sync; the host's next A pushes after their last read)
+                # the gather phase's control streams, after its sync, started before the X objects (the cache's first
+                # objects wait in the memtile meanwhile); the host's next A pushes after their last read)
                 seq.sync()
                 if u == 0:
                     self.qsa.select_phases(seq, L, S, st)
+                self.qsa.chain(seq, st, u)
                 self._inputs(seq, st, L, u)
                 if rnd:
                     self._inputs(seq, st, L, u + 1)
-                self.qsa.chain(seq, st, u)
                 self._outputs(seq, st, L, S, u, out)
                 if rnd:
                     self._outputs(seq, st, L, S, u + 1, out)
