@@ -102,7 +102,7 @@ class QwenDecodeOperator(Attn256DecodeOperator):
 
     def _extra_src(self, p: str) -> str:
         gdn = (self.gdn.render(p, xslots=self.slots) if self.slots == 16 else self.gdn.render(p)) if self.gdn is not None else ""
-        return gdn + super()._extra_src(p)
+        return gdn + "\n" + super()._extra_src(p)  # (a render ends without its last newline)
 
     @property
     def d_cols(self) -> list[int]:

@@ -76,10 +76,8 @@ __attribute__((noinline, minsize)) void {{ p }}_nrope(const bfloat16 *__restrict
 {{ exp2s.src }}
 {% endif %}
 {% if INK %}
-{% if not SINKS %}
 {% set exp2s = km.exp2(16, prec="fp32") %}
 {{ exp2s.src }}
-{% endif %}
 {% set isig = km.sigmoid(32, prec="bf16") %}
 {{ isig.src }}
 
@@ -715,10 +713,11 @@ __attribute__((noinline, minsize)) void {{ p }}_tobj(al::panel *__restrict a, {{
     aie::set_rounding(aie::rounding_mode::conv_even);
     int32_t *__restrict st = ws->st;
     const int p = st[{{ A_P }}], S = st[{{ A_S }}], hd = st[{{ A_HD }}], nd = hd >> 3, r0 = p >> 3, r1 = (p + S - 1) >> 3;
-{% if NH_POW2 %}
-    const int lnh = {{ lnh("st[%d]" % A_NH) }}, rec = st[{{ A_TREC }}] && (t == 0 || r1 == r0);
+{% if ONE_HD %}
+    const int rec = st[{{ A_TREC }}] && (t == 0 || r1 == r0);
 {% else %}
-    const int nh = st[{{ A_NH }}], rec = st[{{ A_TREC }}] && (t == 0 || r1 == r0);
+    // (several head dims: a power of 2 of query heads per KV head)
+    const int lnh = {{ lnh("st[%d]" % A_NH) }}, rec = st[{{ A_TREC }}] && (t == 0 || r1 == r0);
 {% endif %}
     bfloat16 *__restrict rows = rec ? ws->qa.rows : (bfloat16 *)a;
     const int P0 = 8 * (t ? r1 : r0), last = p + S - 1 - P0 < 7 ? p + S - 1 - P0 : 7;  // (the step's last row of the record)
@@ -754,25 +753,13 @@ __attribute__((noinline, minsize)) void {{ p }}_tobj(al::panel *__restrict a, {{
                               y + {{ 64 * (ND + 1) }} * o + {{ 32 * ND }}, pp + {{ PPO // 72 }} * o,
                               al::row8_mask(8 * o, q0, q1), al::row8_mask(8 * o + 4, q0, q1), 1);
             {{ p }}_pvo<{{ NO }}>(v, v, pp, al::bank<aie_dm_resource::c>(y), al::bank<aie_dm_resource::d>(y));
-{% elif NH_POW2 %}
+{% else %}
             const int j = p + s - P0, set = (s << lnh) >> 2;  // (the slot's row of the record, its set)
             {{ p }}_venc(rows, v, nd, j < 7 ? j + 1 : 8);
             float *__restrict y = ws->y + 32 * (nd + 1) * set;
             {{ p }}_pslot(ws->sc + 32 * ({{ RG_MAX }} * set + ri), ws->m + 32 * set, y + 32 * nd,
                           pp, lnh == 2 ? ~0u : 0xFFFFu << (16 * (s & 1)));  // (the slot's rows of the set)
             {{ p }}_pv(v, v, pp, y, y, nd);
-{% else %}
-            const int j = p + s - P0, q0 = nh * s, q1 = q0 + nh;  // (the slot's row of the record, its query rows)
-            {{ p }}_venc(rows, v, nd, j < 7 ? j + 1 : 8);
-            AIE_LOOP_NO_UNROLL
-            for (int set = q0 >> 2; set <= (q1 - 1) >> 2; set++) {  // (the sets of its rows: their lanes there)
-                const int lo = q0 - 4 * set, hi = q1 - 4 * set;
-                const uint32_t lanes = (hi >= 4 ? ~0u : (1u << (8 * hi)) - 1u) & (lo <= 0 ? ~0u : ~((1u << (8 * lo)) - 1u));
-                float *__restrict y = ws->y + 32 * (nd + 1) * set;
-                {{ p }}_pslot(ws->sc + 32 * ({{ RG_MAX }} * set + ri), ws->m + 32 * set,
-                              y + 32 * nd, pp, lanes);
-                {{ p }}_pv(v, v, pp, y, y, nd);
-            }
 {% endif %}
         }
         st[{{ A_YNZ }}] = 1;
@@ -981,9 +968,6 @@ __attribute__((minsize)) void {{ p }}_abegin(const {{ p }}_xo *__restrict x, {{ 
     al::copy<{{ INK_QC }}, 64>(ws->qa.rows, x->h);  // ([q | gates | r | sinks]: ``aq``'s)
 {% else %}
     al::copy<{{ QCOPY }}, 64>(ws->qa.rows, x->h);  // ([head nh][hd])
-{% if SINKS %}
-    aie::store_v(ws->sk, aie::load_v<{{ HEADS }}>(x->f + {{ QCOPY // 2 }}));  // (| the heads' sinks log2 e)
-{% endif %}
 {% endif %}
     st[{{ A_I }}] = 0;
     st[{{ A_KS }}] = 0;

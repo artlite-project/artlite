@@ -461,13 +461,13 @@ class AttnShape:
         (qa1: octets 1, 2 of three; done with in the tails: qa1 a tail's V pair)."""
         return dict(self._ws)
 
-    def render(self, p: str, *, tail: int, nx_per_norm: int, packed8: bool = False, xslots: int = 8) -> str:
-        """nx_per_norm: the design's input objects per norm-weight object; packed8: the main core's inputs packed in a design of
-        8 (xslots: or 16) slots (``decode.protocol.M_SP``)."""
+    def render(self, p: str, *, tail: int, nx_per_norm: int, xslots: int = 8) -> str:
+        """nx_per_norm: the design's input objects per norm-weight object; xslots: (one pass) the slots of the design, 8
+        or 16, whose main core's inputs are packed (``decode.protocol.M_SP``)."""
         v = dict(p=p, a=Attr(self.workspace()), at=self.at(tail), QC=self.qc, NPH=self.nph, SETS=self.sets, NO=self.octets, SMAX=self.smax,
                  HD=HD, ND=ND, HOLD=HOLD, PS=self.ps, PO=self.po, REC_K=REC_K, REC_V=REC_V, ROWS_B=ROWS_B, eps=repr(self.eps),
                  C_LEN=self.c_len, META=META, NX_PER_NORM=nx_per_norm, OBJ=self.a_bytes, PAIR_K=2 * REC_K, NO_OBJ=32 * self.qc,
-                 GATE_MAIN=self.main_gates, PACKED8=packed8, XS=xslots, ROUNDS=self.rounds, NORMS=self.spec.norms,
+                 GATE_MAIN=self.main_gates, XS=xslots, ROUNDS=self.rounds, NORMS=self.spec.norms,
                  GATE_HEAD=self.spec.gate == "head", WINDOW=self.spec.window, BRANCH=self.spec.branch,
                  KIND_SWA=KIND_SWA, LOG2E16=repr(float(np.float32(math.log2(math.e) / 16))),
                  SPLIT_ROUND=SPLIT_ROUND, SPLIT_NOREC=SPLIT_NOREC, QSA=self.qsa, QRUN=QRUN, QSA_ROW=QSA_ROW,

@@ -552,8 +552,8 @@ class DecodeOverlayOperator(ArtcOperator):
         self.xpages = tuple(sorted((f, role) for f, role in experts if moe and not (self.wide or qtails or rot)
                                    and rows[f] == 16 and (f,) in self.pages))
         self.yt = (128 if self.wide else 64) * slots // 4  # (floats of a row tile's outputs)
-        # (floats of the helper's partial rows: its row groups of a tile in the super-block split, or half a row-split's)
-        # (floats of the helper's partial rows: [g][slot][r] of its row groups of a tile: 4 at 4 slots, the formats' at 8)
+        # (floats of the helper's partial rows: [g][slot][r] of its row groups of a tile in the super-block split, 4 at 4
+        # slots, the formats' at 8, or half a row-split's)
         wide_r = max([r for f, r in rows.items() if r > 16 and f not in self.rowsplit], default=0)
         self.yn = self.lanes * ((8 * self.ls * (4 if slots == 4 else -(-wide_r // 8))) if wide_r else gemv.y_floats(self.ls))
         self.yb = self.yt  # (floats of a tile's row block: 16 rows [g 2][slot][r], 32 rows [g 4][slot][r])

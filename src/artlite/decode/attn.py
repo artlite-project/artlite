@@ -255,7 +255,8 @@ class Attn:
         assert chain in (1, 2, 4) and (1 <= heads <= 4 or (heads == 8 and max(hds) <= 128)), (chain, heads, hds)
         assert not qk_weights or (qk_norm and not v_norm and len(hds) == 1), "per-dim weights: q / k norms, one head dim"
         assert not gate or (len(hds) == 1 and heads % chain == 0), "gates: one head dim, a chain column's heads alike"
-        assert not sinks or (len(hds) == 1 and not gate), "sinks: one head dim, no gate"
+        assert not sinks or (len(hds) == 1 and qk_weights and not gate), "sinks: one head dim, per-dim weights, no gate"
+        assert len(hds) == 1 or heads != 3, "several head dims: a power of 2 of query heads per KV head"
         assert not ink or (hds == (128,) and rot == (0,) and chain == 1 and heads == 3 and v_norm and not
                            (qk_norm or gate or sinks or conv)), "ink: Inkling's attention (module docstring)"
         assert not block or (len(hds) == 1 and not ink), "block: one head dim, not Inkling's"

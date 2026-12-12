@@ -391,20 +391,14 @@ __attribute__((minsize)) void {{ p }}_abegin(const {{ p }}_xo *__restrict x, {{ 
     if (flags & {{ F_MAIN }}) {
         if (!(flags & {{ F_LOADR }})) {  // its input objects (under its norm-weight objects), its tiles
             const int nx = m[{{ M_NX }}];
-{% if PACKED8 %}
             // (a packed design of XS slots: input objects of XS / M_SP strips each)
             const int sp = m[{{ M_SP }}], lper = {{ lper("sp", XS) }};
             st[{{ A_LPER }}] = lper;
-{% endif %}
             if (flags & {{ F_NORM }}) {
                 st[{{ A_NNO }}] = (nx + {{ NX_PER_NORM - 1 }}) / {{ NX_PER_NORM }};
                 st[{{ A_XL }}] = nx;
             } else {
-{% if PACKED8 %}
                 st[{{ A_NXSKIP }}] = (nx + (1 << lper) - 1) >> lper;
-{% else %}
-                st[{{ A_NXSKIP }}] = nx;
-{% endif %}
             }
             st[{{ A_NASKIP }}] = m[{{ M_NT }}];
         }
@@ -447,11 +441,7 @@ __attribute__((minsize)) void {{ p }}_anb({{ p }}_ws *__restrict ws)
 {
     int32_t *__restrict st = ws->st;
     const int left = st[{{ A_XL }}], n = left > {{ NX_PER_NORM }} ? {{ NX_PER_NORM }} : left;
-{% if PACKED8 %}
     st[{{ A_NXN }}] = (n + (1 << st[{{ A_LPER }}]) - 1) >> st[{{ A_LPER }}];
-{% else %}
-    st[{{ A_NXN }}] = n;
-{% endif %}
     st[{{ A_XL }}] = left - n;
 }
 
