@@ -315,12 +315,14 @@ a clean failure, never while a job may be hung (a mailbox timeout destroys the c
   each (only more dispatches), and a DEV BO that does not fit makes the process give up what it
   can build again (`overlay.heap_spare`): the pieces between two programs, then the models' step
   transactions, the least recently used first (`overlay.Transactions`: a model's kinds of steps
-  take up to ~50 MB, each built again at its next use). A transaction that still finds no room
-  keeps its words on the host and is copied into one stream buffer before each run
-  (`overlay.Streamed`: MOSS-Image's DiT and VAE programs, 45 MB at 1M pixels, 185 MB at 4M);
-  `HeapFullError` once not even that buffer fits. On XRT (whose plugin places instruction buffers
-  in the same heap, out of the process's sight) an instruction buffer is made at its allocation,
-  so that one without room fails there and the same steps follow (`shim_xrt/bo.h`).
+  take up to ~250 MB; a decode step's buffer is released, its words kept on the host and copied
+  into the stream buffer at each run, ~0.1 ms; another owner's is built again at its next use).
+  A transaction that still finds no room keeps its words on the host and is copied into one
+  stream buffer before each run (`overlay.Streamed`: MOSS-Image's DiT and VAE programs, 45 MB at
+  1M pixels, 185 MB at 4M); `HeapFullError` once not even that buffer fits. On XRT (whose
+  plugin places instruction buffers in the same heap, out of the process's sight) an instruction
+  buffer is made at its allocation, so that one without room fails there and the same steps
+  follow (`shim_xrt/bo.h`).
 - Reading AIE tiles (`HwContext.read_aie_reg`: counter profiling, the paging probes) and a
   context's status are xdna-driver requests; Linux's driver serves neither (NotImplementedError).
 - In PASID mode the NPU addresses BOs by user VA through MMU notifiers: a `munmap`,

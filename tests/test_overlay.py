@@ -211,6 +211,35 @@ def test_kept_transactions_reclaim(monkeypatch: pytest.MonkeyPatch) -> None:
     assert model["s1"] == "again"
 
 
+def test_kept_transactions_release(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An owner with ``release`` (a decode's steps) keeps its keys when the heap is full: the least recently used one's
+    transactions are released (their words kept on the host), never one that its device runs, across owners by last
+    use; released keys are kept whatever their number, and a key kept again holds heap again."""
+    monkeypatch.setattr(Transactions, "all", set())
+    monkeypatch.setattr(overlay, "_SPARE", [])
+    monkeypatch.setattr(Transactions, "HOST_KEYS", 1)
+
+    class Tr:
+        def __init__(self) -> None:
+            self.running, self.released = False, False
+
+        def release(self) -> None:
+            self.released = True
+
+    steps, other = Transactions(release=lambda v: [v]), Transactions()
+    a, b, c = Tr(), Tr(), Tr()
+    steps["a"], other["x"], steps["b"], steps["c"] = a, "X", b, c
+    a.running = True
+    assert overlay._reclaim() and list(other) == [] and not b.released  # (a runs: the other owner's x is the oldest)
+    assert overlay._reclaim() and not a.released and b.released and steps.held() == 2
+    assert overlay._reclaim() and c.released
+    assert not overlay._reclaim() and list(steps) == ["a", "b", "c"]  # (a runs: nothing more to free)
+    a.running = False
+    assert overlay._reclaim() and a.released and not steps.held() and len(steps) == 3
+    steps["b"] = b
+    assert steps.held() == 1 and overlay._reclaim() and not steps.held()
+
+
 def test_streamed_kept(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keys kept with ``heap`` False (their transactions ``Streamed``) are never given up for the heap's room, and an
     owner keeps at most ``HOST_KEYS`` of them, the least recently used going first; ``streamed`` makes a program's

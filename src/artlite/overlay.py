@@ -9,8 +9,9 @@ context and dispatches transactions on host buffers; ``Transaction`` keeps one i
 own, to be patched (``txn.bd_words``) and dispatched again (its last durations time a spin on the CPU of the NPU's
 interrupts near its end: ``irq_cpu``); ``Transactions`` keeps those an owner runs again (a model's steps), the least
 recently used of them given up where an instruction buffer does not fit (``heap_spare``: a device heap that cannot
-grow, XRT's). Where even then a transaction finds no room, ``OverlayDevice.transaction`` keeps its words on the host
-(``Streamed``), copied into the device's stream buffer at each run. ``WeightBuffer`` packs
+grow, XRT's), or (a decode's steps) their buffers released, their words kept on the host (``Transaction.release``).
+Where even then a transaction finds no room, ``OverlayDevice.transaction`` keeps its words on the host (``Streamed``),
+copied into the device's stream buffer at each run. ``WeightBuffer`` packs
 a weight image in a thread. ``npu_turn`` holds the NPU's turn between processes (``csrc/artlite/turn.h``) across a
 check and the dispatches it decides.
 
@@ -454,9 +455,9 @@ class OverlayDevice:
 
     def _staged(self, transaction: Transaction | Streamed) -> tuple[Buffer, int]:
         """The instruction buffer a transaction runs from and its length (0: the whole buffer): its own, or a streamed
-        one's words copied into the stream buffer (as large as the largest streamed so far; one transaction runs at a
-        time: ``submit``)."""
-        if not isinstance(transaction, Streamed):
+        (or released) one's words copied into the stream buffer (as large as the largest streamed so far; one
+        transaction runs at a time: ``submit``)."""
+        if not isinstance(transaction, Streamed) and transaction.buffer is not None:
             return transaction.buffer, 0
         words = transaction.words
         if self._stream is None or self._stream.size < words.nbytes:
@@ -518,10 +519,10 @@ def _reclaim() -> bool:
     freed anything (called again while the buffer does not fit)."""
     if any(release() for release in _SPARE):
         return True
-    kept = [t for t in Transactions.all if t.held()]
+    kept = [(use, t) for t in Transactions.all if (use := t.oldest()) is not None]
     if not kept:
         return False
-    min(kept, key=Transactions.oldest).drop()
+    min(kept, key=lambda u: u[0])[1].drop()
     return True
 
 
@@ -531,20 +532,25 @@ _native.set_heap_reclaim(_reclaim)
 class Transactions:
     """What an owner keeps to run again, by key (a model's steps: per kind of step the object that holds its
     ``Transaction`` and what patches it): each transaction lies in a separate device-heap buffer, and a model's
-    kinds of steps together take tens of MB (Qwen3.6 35B-A3B with its drafter: 52 of 0.9 MB). Where the device heap is
-    full and cannot grow (or XRT has no room), the process gives them up one by one, the least recently used of all owners' first
-    (``_reclaim``): a key that is no longer here is built again by its owner. Reading a key marks it used. A key kept
-    with ``heap`` False (``keep``: its transactions ``Streamed``) holds no heap: a full heap never gives it up, and the
-    owner keeps at most ``HOST_KEYS`` of them, giving up the least recently used beyond (host memory: a DiT program's
-    words are tens of MB)."""
+    kinds of steps together take tens to hundreds of MB (Qwen3.6 35B-A3B with its drafter: 52 of 0.9 MB; Qwen4: 154 of
+    1.5 - 1.9 MB, its drafter's 72 of 0.05: S, the sub-steps, block ends, QSA's pools, two buffers ahead). Where the
+    device heap is full and cannot grow (or XRT has no room), the process gives them up one by one, the least recently
+    used of all owners' first (``_reclaim``): a key that is no longer here is built again by its owner; with
+    ``release`` (a key's transactions), the key stays, its transactions' buffers released (``Transaction.release``): a
+    decode step's words cost ~0.1 ms a run to copy into the stream buffer (1.85 MB), against tens of ms to build
+    again (on one heap of 64 MB, Qwen4's decode with drafts at half its speed). Reading a key marks it used. A key
+    kept with ``heap`` False (``keep``: its transactions ``Streamed``; or released) holds no heap: a full heap never
+    gives it up, and without ``release`` the owner keeps at most ``HOST_KEYS`` of them, giving up the least recently
+    used beyond (host memory: a DiT program's words are tens of MB)."""
 
     all: ClassVar[weakref.WeakSet[Transactions]] = weakref.WeakSet()
     _uses: ClassVar[Iterator[int]] = itertools.count()
     HOST_KEYS = 4
 
-    def __init__(self) -> None:
+    def __init__(self, release: Callable[[Any], list[Transaction]] | None = None) -> None:
         # (key -> its last use, the object, whether it holds device heap; the least recent first)
         self._kept: dict[Hashable, tuple[int, Any, bool]] = {}
+        self._release = release
         Transactions.all.add(self)
 
     def __contains__(self, key: Hashable) -> bool:
@@ -568,6 +574,8 @@ class Transactions:
         """``self[key] = value``; ``heap`` False: value's transactions are ``Streamed`` (class docstring)."""
         self._kept.pop(key, None)
         self._kept[key] = (next(self._uses), value, heap)
+        if self._release is not None:
+            return
         host = [k for k, (_, _, h) in self._kept.items() if not h]
         for k in host[:max(0, len(host) - self.HOST_KEYS)]:
             del self._kept[k]
@@ -576,13 +584,29 @@ class Transactions:
         """Its keys that hold device heap."""
         return sum(heap for _, _, heap in self._kept.values())
 
-    def oldest(self) -> int:
-        """The last use of its least recently used key that holds device heap (``held``)."""
-        return next(use for use, _, heap in self._kept.values() if heap)
+    def oldest(self) -> int | None:
+        """The last use of the key ``drop`` would give up (None: none)."""
+        k = self._next()
+        return None if k is None else self._kept[k][0]
+
+    def _next(self) -> Hashable | None:
+        """Its least recently used key that holds device heap (``held``); with ``release``, of those whose transactions
+        no device runs (``Transaction.running``)."""
+        for k, (_, value, heap) in self._kept.items():
+            if heap and (self._release is None or not any(t.running for t in self._release(value))):
+                return k
+        return None
 
     def drop(self) -> None:
-        """Give up its least recently used key that holds device heap (``held``)."""
-        del self._kept[next(k for k, (_, _, heap) in self._kept.items() if heap)]
+        """Give up the key ``oldest`` names, or with ``release`` release its transactions and keep it."""
+        k = self._next()
+        if self._release is None:
+            del self._kept[k]
+            return
+        use, value, _ = self._kept[k]
+        for t in self._release(value):
+            t.release()
+        self._kept[k] = (use, value, False)
 
     def clear(self) -> None:
         """Give up every key (what they hold is stale: images it addresses moved)."""
@@ -591,15 +615,29 @@ class Transactions:
 
 class Transaction:
     """A transaction in a dedicated instruction buffer: ``words`` is the buffer's uint32 view
-    (rewrite BD words there, then ``flush``); ``durations``: its last dispatches' (s)."""
+    (rewrite BD words there, then ``flush``); ``durations``: its last dispatches' (s). Released (``release``: for room
+    in the device heap), its words stay on the host, copied into the device's stream buffer at each run as a
+    ``Streamed``'s (``buffer`` None)."""
 
     def __init__(self, dev: OverlayDevice, words: np.ndarray):
         txn.verify_if_enabled(words, queues=False)
-        self.buffer = dev.device.alloc_insts_buffer(words.nbytes)
+        self.dev = dev
+        self.buffer: Buffer | None = dev.device.alloc_insts_buffer(words.nbytes)
         self.words = self.buffer.map().view(np.uint32)[:words.size]
         self.words[:] = words
         self.durations: collections.deque[float] = collections.deque(maxlen=8)
         self.flush()
+
+    @property
+    def running(self) -> bool:
+        """Whether its device runs it (``OverlayDevice.submit``)."""
+        return self.dev._submitted is not None and self.dev._submitted[0] is self
+
+    def release(self) -> None:
+        """Give the instruction buffer back, the words kept on the host (not while it runs: ``running``)."""
+        assert not self.running
+        self.words = np.array(self.words)
+        self.buffer = None
 
     def spin_after_us(self) -> int:
         """When a dispatch starts to poll for its end (``irq_cpu``): SPIN_MARGIN_US before its shortest recent
@@ -609,11 +647,13 @@ class Transaction:
         return max(0, int(min(self.durations) * 1e6) - SPIN_MARGIN_US)
 
     def flush(self) -> None:
-        self.buffer.sync_to_device(self.words.nbytes, 0)
+        if self.buffer is not None:
+            self.buffer.sync_to_device(self.words.nbytes, 0)
 
     def flush_lines(self, lines: np.ndarray) -> None:
         """Flush the lines (byte offsets, int64, no repeats) that a step patched: a step's control code is megabytes."""
-        self.buffer.sync_lines(lines)
+        if self.buffer is not None:
+            self.buffer.sync_lines(lines)
 
 
 class Streamed:

@@ -51,8 +51,10 @@ Related: aie2p-coding section 8 (BD fields, walks and limits), aie-kernel-perf-o
    a test at its edge, not a size the CLI refuses later.
 4. **Memory and the platform**:
    - Programs live in the device heap: 512 MB per process, or 64 MB on Linux before 7.2. Sum the programs a run keeps
-     (a DiT program is 45 / 94 / 185 MB at 1 / 2 / 4 MP). Keep them in `overlay.Transactions`, which gives up the
-     least recently used for room and falls back to `overlay.Streamed`; a cache bounded by a count fills the heap.
+     (a DiT program is 45 / 94 / 185 MB at 1 / 2 / 4 MP; Qwen4's decode steps 154 of 1.5 - 1.9 MB). Keep them in
+     `overlay.Transactions`, which gives up the least recently used for room (with `release`, a decode's steps: their
+     buffers released, their words streamed) and falls back to `overlay.Streamed`; a cache bounded by a count fills the
+     heap, and steps built again at their next use halve a decode's speed once its steps outgrow the heap.
    - On XRT, Windows' only backend, a command reaches at most 5 buffers. Allocate an overlay's buffers in groups
      (`Device.alloc_host_buffers`, `vision.images.ImageStore.alloc_group`) and count the XRT buffers one dispatch
      touches (`docs/install.md`, Windows).
@@ -145,7 +147,7 @@ Related: aie2p-coding section 8 (BD fields, walks and limits), aie-kernel-perf-o
   Poison shared buffers with random bytes (uniform 0xFF bfp16 panels produce no NaN) and compare every downstream
   state, not only the final output.
 - The smoke suite on both backends (`ARTLITE_BACKEND=xrt pytest tests -m smoke`) and a model run on a 64 MB heap
-  before a stage that adds an op or a program cache closes.
+  (with its drafter: its speed too) before a stage that adds an op or a program cache closes.
 
 ## 5. Finding the op of a hung or wrong dispatch
 

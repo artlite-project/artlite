@@ -116,6 +116,13 @@ class InputRegion:
     # a staged x's first cell)
 
 
+def step_transactions(value: Any) -> list[Transaction]:
+    """A kept step's transactions (``overlay.Transactions``' release): its ``tr``, or its parts' (a tuple of them: a
+    transaction they share once)."""
+    parts = value if isinstance(value, tuple) else (value,)
+    return list({id(v.tr): v.tr for v in parts}.values())
+
+
 def host_bytes(shape: tuple[int, ...]) -> np.ndarray:
     """An uninitialized uint8 host array in 4 KB pages: numpy asks for huge pages for large arrays, and when RAM runs
     short of free pages (a model's file in the page cache) the kernel compacts memory for them first - a copy of
@@ -263,7 +270,8 @@ class ModelOverlay:
         # (overlays that hold the same sequences beside this one, selected with it: a drafter's records of each)
         self.followers: list[ModelOverlay] = []
         self._layout: dict[str, int] = {}  # (buffer -> bytes so far: ``_take``)
-        self._steps = Transactions()  # (StepKey -> a step's transaction: built at its first use, ``_transaction``)
+        # (StepKey -> a step's transaction: built at its first use, ``_transaction``; a full heap releases it)
+        self._steps = Transactions(release=step_transactions)
         self._metas_s: tuple[int, int] = (0, 0)  # (the S and start the phases' metadata objects were written for)
         self._meta_bytes: dict[tuple[int, int], tuple] = {}  # (S, start) -> the objects' ACT bytes (``_metas``)
         self._last_s = 1
