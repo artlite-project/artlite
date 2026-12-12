@@ -9,7 +9,7 @@ __attribute__((noinline)) void {{ p }}_rows({{ p }}_mw *__restrict ws, int flags
     aie::set_rounding(aie::rounding_mode::conv_even);
     float *__restrict yt = ws->yt;
 {% if LANES > 1 %}
-    const int nl = ws->st[{{ S_NS }}] > 8 ? 2 : 1;  // (the step's lanes: lane 1 in a step of more than 8 slots)
+    const int nl = ws->st->ns > 8 ? 2 : 1;  // (the step's lanes: lane 1 in a step of more than 8 slots)
 {% endif %}
 {% if moe and rot %}
     if (flags & {{ F_NORM + F_PSQ + F_WS }}) {  // (F_WS: the slots' scales; F_PSQ: a rotated copy's 1 / rms)
@@ -140,6 +140,14 @@ __attribute__((noinline)) void {{ p }}_rows({{ p }}_mw *__restrict ws, int flags
 
 {% else %}
 {% if moe %}
+// M = 1.5 2^23 g of slot s's grid g = 2^-14 of its rms' binade (``gacc``), from its 1 / rms (inv: the phase's, [slot][8])
+template <unsigned N>
+[[clang::always_inline]] inline aie::vector<float, N> {{ p }}_grid(const float *inv, int s)
+{
+    const uint32_t eb = (__builtin_bit_cast(uint32_t, inv[8 * s]) >> 23) & 0xFFu;
+    return aie::broadcast<float, N>(__builtin_bit_cast(float, ((263u - eb) << 23) | 0x400000u));
+}
+
 // 32 rows v of slot s onto its grid g = 2^-14 of its rms' binade (the slots' 1 / rms of the phase, w_.inv: the same on
 // every column) - (v + M) - M, M = 1.5 2^23 g: a multiple of g for any v - into pa's lanes lo .. hi - 1 (fp32; st0: stored,
 // else added; the other lanes written back as they were). Sums of the grid's values are exact below 2^24 g (~2^10 of the
@@ -149,8 +157,7 @@ __attribute__((noinline)) void {{ p }}_rows({{ p }}_mw *__restrict ws, int flags
                                           bool st0, int lo, int hi)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const uint32_t eb = (__builtin_bit_cast(uint32_t, ws->inv[8 * s]) >> 23) & 0xFFu;
-    const aie::vector<float, 32> m = aie::broadcast<float, 32>(__builtin_bit_cast(float, ((263u - eb) << 23) | 0x400000u));
+    const aie::vector<float, 32> m = {{ p }}_grid<32>(ws->inv, s);
     const aie::vector<float, 32> vg = aie::sub(aie::add(v, m), m);
     const aie::vector<float, 32> old = aie::concat(aie::load_v<16>(pa), aie::load_v<16>(pa + 16));
     const aie::vector<int16, 32> li = aie::load_v<32>({{ p }}_iota);
@@ -194,7 +201,7 @@ __attribute__((noinline)) int {{ p }}_slot({{ p }}_mw *__restrict ws, int s, int
         const aie::vector<float, 8> pv = aie::add(aie::filter_even(y, 1), aie::filter_odd(y, 1));
 {% if keep_sg %}
         if (fw & {{ B_KEEP }}) {
-            ws->st[{{ S_SG }} + s] = __builtin_bit_cast(int32_t, pv.get(0));
+            ws->st->sg[s] = __builtin_bit_cast(int32_t, pv.get(0));
             return 0;
         }
 {% endif %}
@@ -368,16 +375,16 @@ __attribute__((noinline)) void {{ p }}_accum({{ p }}_mw *__restrict ws, int S, i
 {% if gu_win and wide %}
 
 // F_GU tiles of R != 16 rows (gu_win: their [8 gate | 8 up] row groups cross tiles; R <= 32): the tile's R rows of each
-// slot onto the slot's window (gw [slot][64] fp32, st[S_GN] rows); per 16 rows it holds, the window's 16 w .. 16 w + 15
+// slot onto the slot's window (gw [slot][64] fp32, st->gn rows); per 16 rows it holds, the window's 16 w .. 16 w + 15
 // as [8 gate | 8 up] into yt's rows 16 w .. (then act(gate) up: ``rows``), and the window moves down by 16 per window.
 // A SiLU group's 8th window (its 128 rows: the rest of its last tile is padding, ``decode.image.gate_up_rows``) empties
 // it. Returns the windows completed: 0, 1 or 2 (8 outputs each).
 __attribute__((noinline)) int {{ p }}_guwin({{ p }}_mw *__restrict ws, int S, int R)
 {
-    int32_t *__restrict st = ws->st;
+    {{ p }}_st *__restrict st = ws->st;
     float *__restrict yt = ws->yt;
     float *__restrict gw = ws->gw;
-    const int gn = st[{{ S_GN }}];
+    const int gn = st->gn;
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < S; s++) {  // (the window's halves: 32 rows each; shifts of 1024-bit vectors)
         aie::vector<float, 32> y = aie::concat(aie::load_v<8>(yt + 8 * s), aie::load_v<8>(yt + {{ 8 * SLOTS }} + 8 * s),
@@ -388,14 +395,14 @@ __attribute__((noinline)) int {{ p }}_guwin({{ p }}_mw *__restrict ws, int S, in
             aie::store_v(gw + 64 * s + 32, aie::add(aie::load_v<32>(gw + 64 * s + 32),
                                                     aie::shuffle_down_fill(y, aie::zeros<float, 32>(), 32 - gn)));
     }
-    const int k = st[{{ S_GK }}], have = (gn + R) >> 4;
+    const int k = st->gk, have = (gn + R) >> 4;
     const int nw = have < 8 - k ? have : 8 - k, last = k + nw == 8;  // (the SiLU group's 8th: its window empties)
     if (nw == 0) {
-        st[{{ S_GN }}] = gn + R;
+        st->gn = gn + R;
         return 0;
     }
-    st[{{ S_GK }}] = last ? 0 : k + nw;
-    st[{{ S_GN }}] = last ? 0 : gn + R - 16 * nw;
+    st->gk = last ? 0 : k + nw;
+    st->gn = last ? 0 : gn + R - 16 * nw;
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < S; s++) {  // (the other slots' rows go nowhere)
         const aie::vector<float, 32> w0 = aie::load_v<32>(gw + 64 * s), w1 = aie::load_v<32>(gw + 64 * s + 32);
@@ -414,15 +421,15 @@ __attribute__((noinline)) int {{ p }}_guwin({{ p }}_mw *__restrict ws, int S, in
 {% elif gu_win %}
 
 // F_GU tiles of R < 16 rows (gu_win: their [8 gate | 8 up] row groups cross tiles): the tile's R rows of each slot onto
-// the slot's window (gw [slot][32] fp32, st[S_GN] rows); once it holds 16, [8 gate | 8 up] into yt as a 16-row tile's
+// the slot's window (gw [slot][32] fp32, st->gn rows); once it holds 16, [8 gate | 8 up] into yt as a 16-row tile's
 // (then act(gate) up: ``rows``) and the window moves down by 16. A SiLU group's 8th (its 128 rows: the rest of its last
 // tile is padding, ``decode.image.gate_up_rows``) empties it. Returns the rows to stage: 8, or 0.
 __attribute__((noinline)) int {{ p }}_guwin({{ p }}_mw *__restrict ws, int S, int R)
 {
-    int32_t *__restrict st = ws->st;
+    {{ p }}_st *__restrict st = ws->st;
     float *__restrict yt = ws->yt;
     float *__restrict gw = ws->gw;
-    const int gn = st[{{ S_GN }}];
+    const int gn = st->gn;
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < S; s++) {
         aie::vector<float, 16> y = aie::concat(aie::load_v<8>(yt + 8 * s), aie::load_v<8>(yt + {{ 8 * SLOTS }} + 8 * s));  // rows 0 .. 15
@@ -433,12 +440,12 @@ __attribute__((noinline)) int {{ p }}_guwin({{ p }}_mw *__restrict ws, int S, in
         aie::store_v(gw + 32 * s, aie::add(aie::load_v<32>(gw + 32 * s), v));
     }
     if (gn + R < 16) {
-        st[{{ S_GN }}] = gn + R;
+        st->gn = gn + R;
         return 0;
     }
-    const int k = st[{{ S_GK }}] + 1, last = k == 8;  // (the SiLU group's 8th: its window empties)
-    st[{{ S_GK }}] = last ? 0 : k;
-    st[{{ S_GN }}] = last ? 0 : gn + R - 16;
+    const int k = st->gk + 1, last = k == 8;  // (the SiLU group's 8th: its window empties)
+    st->gk = last ? 0 : k;
+    st->gn = last ? 0 : gn + R - 16;
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < S; s++) {  // (the other slots' rows go nowhere)
         const aie::vector<float, 32> w = aie::load_v<32>(gw + 32 * s);
@@ -459,7 +466,7 @@ __attribute__((noinline)) int {{ p }}_guwin({{ p }}_mw *__restrict ws, int S, in
     return aie::shuffle_down_fill(aie::load_v<16>(q), aie::load_v<16>(q + 16), n & 15);
 }
 
-// A split block's tile (fw its format word; after ``rows``: its R rows of each slot in yt), st[S_GN] its place j in
+// A split block's tile (fw its format word; after ``rows``: its R rows of each slot in yt), st->gn its place j in
 // its group's tiles (gate then up; a block holds whole groups): part 0 or 1 (gate, up), rows o .. of the part's 64 (k of
 // them valid). A gate tile's rows go into the slot's window (gw [slot][64] fp32, rows o ..: per 16 rows of the window
 // the lanes of [0 x 16 | y | 0 x 16] in gs that fall on them); an up tile's rows times act(bf16(gate)) of the window's
@@ -468,12 +475,12 @@ __attribute__((noinline)) int {{ p }}_guwin({{ p }}_mw *__restrict ws, int S, in
 __attribute__((noinline)) int {{ p }}_gusplit({{ p }}_mw *__restrict ws, int S, int R, int fw)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = ws->st;
-    const int na = (fw >> {{ B_NA }}) & 15, f2 = (fw >> {{ B_FMT2 }}) & 255, j = st[{{ S_GN }}];
+    {{ p }}_st *__restrict st = ws->st;
+    const int na = (fw >> {{ B_NA }}) & 15, f2 = (fw >> {{ B_FMT2 }}) & 255, j = st->gn;
     const int jn = j + 1 == na + ((fw >> {{ B_NB }}) & 15) ? 0 : j + 1;
-    st[{{ S_GN }}] = jn;
+    st->gn = jn;
     if (jn)  // (else the next block's first tile, or this one's next group's: the gate rows' format, ``collect``'s)
-        st[{{ S_FMT }}] = jn < na ? fw & 255 : f2;
+        st->fmt = jn < na ? fw & 255 : f2;
     const int part = j >= na, o = (part ? j - na : j) * R;
     float *__restrict yt = ws->yt;
     float *__restrict gw = ws->gw;
@@ -534,11 +541,11 @@ __attribute__((noinline)) int {{ p }}_gusplit({{ p }}_mw *__restrict ws, int S, 
 
 // (B_PT blocks, ``decode.image.Region``) Row tile nrt's place in the pairs of its block bn (S_PT): 2 a pair's second (its
 // tail came with the first's), 1 a pair's first (its tail tile's second half: nrt + 1's), else 0
-[[clang::always_inline]] inline void {{ p }}_pplace(int32_t *__restrict st, int bn, int nrt)
+[[clang::always_inline]] inline void {{ p }}_pplace({{ p }}_st *__restrict st, int bn, int nrt)
 {
-    const int r0 = bn ? st[{{ S_B }} + 3 * (bn - 1)] : 0, rel = nrt - r0;
-    const int pt = st[{{ S_B }} + 3 * bn + 1] & {{ B_PT }};
-    st[{{ S_PT }}] = !pt ? 0 : (rel & 1) ? 2 : (rel + 1 < st[{{ S_B }} + 3 * bn] - r0 ? 1 : 0);
+    const int r0 = bn ? st->b[3 * (bn - 1)] : 0, rel = nrt - r0;
+    const int pt = st->b[3 * bn + 1] & {{ B_PT }};
+    st->pt = !pt ? 0 : (rel & 1) ? 2 : (rel + 1 < st->b[3 * bn] - r0 ? 1 : 0);
 }
 
 // The next row tile's yt: after a pair's first, the helper's partial rows of the pair's tail tile (the second's tail:

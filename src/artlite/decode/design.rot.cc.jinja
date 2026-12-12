@@ -108,19 +108,19 @@ __attribute__((minsize)) void {{ p }}_crotx(const {{ p }}_xo *__restrict x, cons
 // sums of res^2 (emit's src 7: the copy's 1 / rms, F_PSQ)
 __attribute__((minsize)) void {{ p }}_wpupd(const {{ p }}_ra *__restrict a, {{ p }}_mw *__restrict ws)
 {
-    int32_t *__restrict st = ws->st;
-    const int upd = st[{{ S_FLAGS }}] & {{ F_RUPD }}, h8 = st[{{ S_H8 }}], nobj = (h8 + {{ C_LEN - 1 }}) >> {{ C_LEN.bit_length() - 1 }};
-    st[{{ S_NWP }}] = 0;
+    {{ p }}_st *__restrict st = ws->st;
+    const int upd = st->flags & {{ F_RUPD }}, h8 = st->h8, nobj = (h8 + {{ C_LEN - 1 }}) >> {{ C_LEN.bit_length() - 1 }};
+    st->nwp = 0;
     if (upd)
         {{ p }}_pupd(a->wps, ws, 0, h8);
 {% if pli %}
     // (the column's per-layer projection norm weights: the pgate phase's after it, an rpgate's objects' bytes)
     {{ p }}_cv(ws->pli->w, a->pl, 2);
 {% endif %}
-    st[{{ S_ESRC }}] = 7;
-    st[{{ S_ESLOT }}] = 0;
-    st[{{ S_EJ }}] = upd ? 0 : nobj;
-    st[{{ S_NE }}] = (upd ? st[{{ S_NS }}] * nobj : 0) + 1;
+    st->esrc = {{ E_RUPD }};
+    st->eslot = 0;
+    st->ej = upd ? 0 : nobj;
+    st->ne = (upd ? st->ns * nobj : 0) + 1;
 }
 
 {% endif %}
@@ -130,13 +130,12 @@ __attribute__((minsize)) void {{ p }}_wpupd(const {{ p }}_ra *__restrict a, {{ p
     return left > 1 ? 2 : left;
 }
 
-// (rot) F_ROTE: the next group of the residual's rotated copies (st[S_RG]: copy S_RC, its group q of the column's slice),
+// (rot) F_ROTE: the next group of the residual's rotated copies (st->rg: copy S_RC, its group q of the column's slice),
 // its rotation object group S_RG & 1 of the A object a: the copy's partial sums object first (the slots' squares of the
-// slice, fp32 exact: [slot 4][8 lanes]{{ "; 8 slots: slots 0 .. 3's, then 4 .. 7's (hres)" if LS == 8 else "" }}), then the group's C objects (staged: S_ESRC 6)
-{% if LS == 8 %}
-// (the squares of 4 slots' rows of the slice: [slot 4][8 lanes]; 8 slots' designs: program memory over speed, the rounds
-// run while A streams)
-__attribute__((noinline, minsize)) aie::vector<float, 32> {{ p }}_rsq(const float *__restrict r)
+// slice, fp32 exact: [slot 4][8 lanes]{{ "; 8 slots: slots 0 .. 3's, then 4 .. 7's (hres)" if LS == 8 else "" }}), then the group's C objects (staged: E_ROT)
+// (the squares of 4 slots' rows of the slice: [slot 4][8 lanes]{{ "; 8 slots' designs: program memory over speed, the
+// rounds run while A streams" if LS == 8 else "" }})
+{{ "__attribute__((noinline, minsize))" if LS == 8 else "[[clang::always_inline]] inline" }} aie::vector<float, 32> {{ p }}_rsq(const float *__restrict r)
 {
     aie::accum<accfloat, 32> sq = aie::zeros<accfloat, 32>();
     AIE_LOOP_NO_UNROLL
@@ -150,25 +149,32 @@ __attribute__((noinline, minsize)) aie::vector<float, 32> {{ p }}_rsq(const floa
     return sq.template to_vector<float>();
 }
 
-__attribute__((noinline, minsize)) void {{ p }}_rote(const {{ p }}_ra *__restrict a, {{ p }}_mw *__restrict ws, const float *__restrict hres)
+__attribute__((noinline{{ ", minsize" if LS == 8 else "" }})) void {{ p }}_rote(const {{ p }}_ra *__restrict a, {{ p }}_mw *__restrict ws{{ ", const float *__restrict hres" if LS == 8 else "" }})
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = ws->st;
-    const int S = st[{{ S_NS }}], g = st[{{ S_RG }}], c = st[{{ S_RC }}], q = g - c * {{ H8 // 128 }};
+    {{ p }}_st *__restrict st = ws->st;
+    const int S = st->ns, g = st->rg, c = st->rc, q = g - c * {{ H8 // 128 }};
     const {{ p }}_rot *__restrict ro = (g & 1) ? a->g + 1 : a->g;  // (a select: a->g + (g & 1) multiplies by its size)
     bfloat16 *__restrict stg = ws->stg.h;
     int n = 0;
     if (q == 0) {
         aie::store_v(ws->stg.f, {{ p }}_rsq(ws->res));
+{% if LS == 8 %}
         aie::store_v(ws->stg.f + 32, {{ p }}_rsq(hres));
-        n = 2;
+{% endif %}
+        n = {{ LS // 4 }};
     }
     float *__restrict u = ws->scr.rot->u;
     bfloat16 *__restrict b0 = ws->scr.rot->b0;
     const bfloat16 *__restrict w = ro->w;
+{% if LS == 8 %}
     AIE_LOOP_NO_UNROLL
     for (int h = S > 4 ? 1 : 0; h >= 0; h--) {  // (half 1 first: ``rrun``)
         const float *__restrict r = (h ? hres : ws->res) + 128 * q;
+{% else %}
+    {
+        const float *__restrict r = ws->res + 128 * q;
+{% endif %}
         AIE_LOOP_NO_UNROLL
         for (int k = 0; k < 128; k += 8) {
             const aie::vector<float, 32> v = aie::concat(aie::load_v<8>(r + k), aie::load_v<8>(r + {{ RES_PITCH }} + k),
@@ -177,83 +183,38 @@ __attribute__((noinline, minsize)) void {{ p }}_rote(const {{ p }}_ra *__restric
             al::split2<32>(v, vh, vl);
             {{ p }}_ru0(vh, vl, w + k, u + 4 * k, b0 + 8 * k);
         }
-        {{ p }}_rrun(ro, ws->scr.rot, stg + {{ C_LEN }} * n, S, h);
+        {{ p }}_rrun(ro, ws->scr.rot, stg + {{ C_LEN }} * n, S{{ ", h" if LS == 8 else "" }});
     }
-    st[{{ S_NE }}] = n + 2 * S;
-    st[{{ S_EJ }}] = 0;
-    st[{{ S_ESRC }}] = 6;
-    st[{{ S_RG }}] = g + 1;
+    st->ne = n + 2 * S;
+    st->ej = 0;
+    st->esrc = {{ E_ROT }};
+    st->rg = g + 1;
     if (q + 1 == {{ H8 // 128 }})
-        st[{{ S_RC }}] = c + 1;
-    st[{{ S_NGA }}] = {{ p }}_nga(st[{{ S_RN }}] - g - 1);
+        st->rc = c + 1;
+    st->nga = {{ p }}_nga(st->rn - g - 1);
 }
-{% else %}
-__attribute__((noinline)) void {{ p }}_rote(const {{ p }}_ra *__restrict a, {{ p }}_mw *__restrict ws)
-{
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = ws->st;
-    const int S = st[{{ S_NS }}], g = st[{{ S_RG }}], c = st[{{ S_RC }}], q = g - c * {{ H8 // 128 }};
-    const {{ p }}_rot *__restrict ro = (g & 1) ? a->g + 1 : a->g;
-    bfloat16 *__restrict stg = ws->stg.h;
-    const float *__restrict r = ws->res;
-    int n = 0;
-    if (q == 0) {
-        aie::accum<accfloat, 32> sq = aie::zeros<accfloat, 32>();
-        AIE_LOOP_NO_UNROLL
-        for (int k = 0; k < {{ H8 }}; k += 8) {
-            const aie::vector<float, 32> v = aie::concat(aie::load_v<8>(r + k), aie::load_v<8>(r + {{ RES_PITCH }} + k),
-                                                         aie::load_v<8>(r + {{ 2 * RES_PITCH }} + k), aie::load_v<8>(r + {{ 3 * RES_PITCH }} + k));
-            aie::vector<bfloat16, 32> vh, vl;
-            al::split2<32>(v, vh, vl);
-            sq = aie::mac(aie::mac(aie::mac_square(sq, vh), vh, vl), vl, vh);
-        }
-        aie::store_v(ws->stg.f, sq.template to_vector<float>());
-        n = 1;
-    }
-    float *__restrict u = ws->scr.rot->u;
-    bfloat16 *__restrict b0 = ws->scr.rot->b0;
-    const bfloat16 *__restrict w = ro->w;
-    r += 128 * q;
-    AIE_LOOP_NO_UNROLL
-    for (int k = 0; k < 128; k += 8) {
-        const aie::vector<float, 32> v = aie::concat(aie::load_v<8>(r + k), aie::load_v<8>(r + {{ RES_PITCH }} + k),
-                                                     aie::load_v<8>(r + {{ 2 * RES_PITCH }} + k), aie::load_v<8>(r + {{ 3 * RES_PITCH }} + k));
-        aie::vector<bfloat16, 32> vh, vl;
-        al::split2<32>(v, vh, vl);
-        {{ p }}_ru0(vh, vl, w + k, u + 4 * k, b0 + 8 * k);
-    }
-    {{ p }}_rrun(ro, ws->scr.rot, stg + {{ C_LEN }} * n, S);
-    st[{{ S_NE }}] = n + 2 * S;
-    st[{{ S_EJ }}] = 0;
-    st[{{ S_ESRC }}] = 6;
-    st[{{ S_RG }}] = g + 1;
-    if (q + 1 == {{ H8 // 128 }})
-        st[{{ S_RC }}] = c + 1;
-    st[{{ S_NGA }}] = {{ p }}_nga(st[{{ S_RN }}] - g - 1);
-}
-{% endif %}
 
 // (rot) F_ROTX: the next group (S_RC of the X object x, S_RG of the column's slice) of the slice ([k block][slot SP][8]
 // bf16 payload; F_RACT: [gate SP | up SP] per k block, rotated: act(bf16(gate)) up), its rotation object group S_RG & 1 of
-// the A object a -> its C objects (staged: S_ESRC 6)
+// the A object a -> its C objects (staged: E_ROT)
 __attribute__((noinline{{ ", minsize" if LS == 8 else "" }})) void {{ p }}_rotx(const {{ p }}_xo *__restrict x, const {{ p }}_ra *__restrict a, {{ p }}_mw *__restrict ws)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = ws->st;
-    const int S = st[{{ S_NS }}], g = st[{{ S_RG }}], i = st[{{ S_RC }}], sp = st[{{ S_SP }}];
+    {{ p }}_st *__restrict st = ws->st;
+    const int S = st->ns, g = st->rg, i = st->rc, sp = st->sp;
 {% if moe %}
     const int act = 0, ls = sp == 1 ? 0 : (sp == 2 ? 1 : 2);  // (no F_RACT: an MoE design's experts rotate in ``hrot``)
 {% elif post %}
     // (F_RACT, F_RPOST: [gate | up], [v | r] per k block; F_RSLOT: a 64-slot input's 32 channels a slot)
-    const int fl = st[{{ S_FLAGS }}], act = (fl & {{ F_RACT }}) ? 1 : 0, rp = fl & {{ F_RPOST }}, rs = fl & {{ F_RSLOT }};
+    const int fl = st->flags, act = (fl & {{ F_RACT }}) ? 1 : 0, rp = fl & {{ F_RPOST }}, rs = fl & {{ F_RSLOT }};
     const int ls = (sp == 1 ? 0 : (sp == 2 ? 1 : 2)) + ((fl & {{ F_RACT + F_RPOST + F_RSLOT }}) ? 1 : 0);
     // (F_RPOST: the slots' 1 / rms(v) as bf16 hi + lo, the scale, w_post of the object's two groups)
     aie::vector<bfloat16, 32> ivh, ivl;
     al::split2<32>(aie::load_v<32>(ws->ivv), ivh, ivl);
-    const aie::vector<bfloat16, 32> sc = aie::broadcast<bfloat16, 32>(__builtin_bit_cast(bfloat16, (uint16_t)st[{{ S_SCALE }}]));
+    const aie::vector<bfloat16, 32> sc = aie::broadcast<bfloat16, 32>(__builtin_bit_cast(bfloat16, (uint16_t)st->scale));
     const bfloat16 *__restrict wpg = (g & 1) ? a->wpg[1] : a->wpg[0];  // (selects, as ro below)
 {% else %}
-    const int act = (st[{{ S_FLAGS }}] & {{ F_RACT }}) ? 1 : 0, ls = (sp == 1 ? 0 : (sp == 2 ? 1 : {{ "(sp == 4 ? 2 : 3)" if LS == 8 else "2" }})) + act;
+    const int act = (st->flags & {{ F_RACT }}) ? 1 : 0, ls = (sp == 1 ? 0 : (sp == 2 ? 1 : {{ "(sp == 4 ? 2 : 3)" if LS == 8 else "2" }})) + act;
 {% endif %}
     const int per = 16 >> ls;  // (groups of an X object: XPAY / (2 128 SP'))
     const {{ p }}_rot *__restrict ro = (g & 1) ? a->g + 1 : a->g;
@@ -312,18 +273,18 @@ __attribute__((noinline{{ ", minsize" if LS == 8 else "" }})) void {{ p }}_rotx(
     }
     {{ p }}_rrun(ro, ws->scr.rot, ws->stg.h, S);
 {% endif %}
-    st[{{ S_NE }}] = 2 * S;
-    st[{{ S_EJ }}] = 0;
-    st[{{ S_ESRC }}] = 6;
-    const int g1 = g + 1, left = st[{{ S_RN }}] - g1;
+    st->ne = 2 * S;
+    st->ej = 0;
+    st->esrc = {{ E_ROT }};
+    const int g1 = g + 1, left = st->rn - g1;
     int i1 = i + 1;
     if (i1 == per || left == 0) {  // (the X object's last: the next one's rotation objects)
         i1 = 0;
-        st[{{ S_NRP }}] = ((left < per ? left : per) + 1) >> 1;
+        st->nrp = ((left < per ? left : per) + 1) >> 1;
     }
-    st[{{ S_RC }}] = i1;
-    st[{{ S_RG }}] = g1;
-    st[{{ S_NGA }}] = {{ p }}_nga(per - i1 < left ? per - i1 : left);
+    st->rc = i1;
+    st->rg = g1;
+    st->nga = {{ p }}_nga(per - i1 < left ? per - i1 : left);
 }
 {% if moe %}
 

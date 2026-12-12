@@ -439,8 +439,8 @@ __attribute__((noinline)) void {{ p }}_hink_all(const int32_t *__restrict cmd, f
             {{ p }}_hips(q, bk, scr, 1, 3, sp);
             {{ p }}_hips(q + {{ 3 * H8 }}, bk, scr + 128, 1, 1, sp);
             {{ p }}_mw *__restrict mw = al::addr<{{ p }}_mw>(cmd[2] - offsetof({{ p }}_mw, res));  // (the main core's workspace: cmd[2] its res)
-            mw->st[{{ S_IX }}] = al::word(scr) - 0x30000;  // (as the main core sees its south neighbour's memory)
-            mw->st[{{ S_NE }}] += 8;
+            mw->st->ix = al::word(scr) - 0x30000;  // (as the main core sees its south neighbour's memory)
+            mw->st->ne += 8;
         }
     }
 }
@@ -494,10 +494,10 @@ __attribute__((noinline)) void {{ p }}_hsstrip(int32_t *__restrict cmd, float *_
 // A phase's partial sums object (F_COEF): the helper's command for its coefficient sets (``hcoef``)
 __attribute__((minsize)) void {{ p }}_ccoef(const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws, int32_t *__restrict cmd)
 {
-    const int32_t *__restrict st = ws->st;
+    const {{ p }}_st *__restrict st = ws->st;
     cmd[0] = al::word(x->h) + ({{ SHM }});
-    cmd[1] = st[{{ S_CSET }}];
-    cmd[2] = st[{{ S_CQN }}];
+    cmd[1] = st->cset;
+    cmd[2] = st->cqn;
 {% if hc %}
     cmd[3] = al::word(ws->inv) + ({{ SHM }});  // (hc: the streams' coefficients into inv, ``hcoef``)
 {% endif %}
@@ -511,42 +511,42 @@ __attribute__((minsize)) void {{ p }}_ccoef(const {{ p }}_xo *__restrict x, {{ p
 // slice (``hips``), then the staging goes out (source 9)
 __attribute__((minsize)) void {{ p }}_cinkh(const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws)
 {
-    int32_t *__restrict st = ws->st;
-    st[{{ S_ESRC }}] = 8;
-    st[{{ S_ESLOT }}] = 0;
-    st[{{ S_EJ }}] = 0;
-    st[{{ S_NE }}] = {{ H8 // 32 }} * (3 + ((st[{{ S_PQ }}] >> 8) & 15));  // (the pass's part's window: 3 rows and its slots')
-    st[{{ S_IX }}] = al::word(x->h);
+    {{ p }}_st *__restrict st = ws->st;
+    st->esrc = {{ E_HIST }};
+    st->eslot = 0;
+    st->ej = 0;
+    st->ne = {{ H8 // 32 }} * (3 + ((st->pq >> 8) & 15));  // (the pass's part's window: 3 rows and its slots')
+    st->ix = al::word(x->h);
 }
 
 __attribute__((minsize)) void {{ p }}_cink(const uint8_t *__restrict a, const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws,
                                           int32_t *__restrict cmd)
 {
-    int32_t *__restrict st = ws->st;
+    {{ p }}_st *__restrict st = ws->st;
     cmd[0] = al::word(x->h) + ({{ SHM }});
     cmd[1] = al::word(a) + ({{ SHM }});
     cmd[2] = al::word(ws->res) + ({{ SHM }});
-    cmd[{{ C_SP }}] = st[{{ S_SP }}];
-    cmd[{{ C_INKN }}] = st[{{ S_INKN }}];
-    const int pq = st[{{ S_PQ }}], a0 = pq & 255, n = (pq >> 8) & 15;
+    cmd[{{ C_SP }}] = st->sp;
+    cmd[{{ C_INKN }}] = st->inkn;
+    const int pq = st->pq, a0 = pq & 255, n = (pq >> 8) & 15;
     cmd[{{ C_PA }}] = a0 | n << 8 | (pq >> 12 ? 0 : 1 << 16);  // (the pass's part: its first slot, its slots, the last)
-    st[{{ S_PQ }}] = (a0 + n) | (pq >> 12) << 8;
+    st->pq = (a0 + n) | (pq >> 12) << 8;
     cmd[{{ C_KIND }}] = {{ K_INK }};
 }
 
 __attribute__((minsize)) void {{ p }}_cips(const uint8_t *__restrict a, {{ p }}_mw *__restrict ws, int32_t *__restrict cmd)
 {
-    int32_t *__restrict st = ws->st;
-    const int inkn = st[{{ S_INKN }}];
+    {{ p }}_st *__restrict st = ws->st;
+    const int inkn = st->inkn;
     cmd[1] = al::word(a) + ({{ SHM }});
     cmd[2] = al::word(ws->res) + ({{ SHM }});
     cmd[3] = (inkn >> 12) & 15;  // (the queries)
-    cmd[{{ C_SP }}] = st[{{ S_SP }}];
+    cmd[{{ C_SP }}] = st->sp;
     cmd[{{ C_INKN }}] = inkn;
     cmd[{{ C_KIND }}] = {{ K_IPS }};
-    st[{{ S_ESRC }}] = 9;
-    st[{{ S_EJ }}] = 0;
-    st[{{ S_NE }}] = ({{ H8 // 32 }} * st[{{ S_SP }}]) * (((inkn >> 16) & 1) + 1) + 4;  // (a bank's copy: the slice again)
+    st->esrc = {{ E_INK }};
+    st->ej = 0;
+    st->ne = ({{ H8 // 32 }} * st->sp) * (((inkn >> 16) & 1) + 1) + 4;  // (a bank's copy: the slice again)
 }
 
 

@@ -162,27 +162,27 @@ __attribute__((noinline)) void {{ p }}_qbits(const int16_t *__restrict k, uint32
 // record's C objects)
 __attribute__((noinline, minsize)) void {{ p }}_hidx(float *__restrict x, {{ p }}_mw *__restrict ws, int i)
 {
-    int32_t *__restrict st = ws->st;
+    {{ p }}_st *__restrict st = ws->st;
     al::panel *__restrict kb = reinterpret_cast<al::panel *>(ws->stg.f + {{ qsa }});  // (past the key's fp32 values)
     if (!(i & 1)) {
-        st[{{ S_NE }}] = 0;
+        st->ne = 0;
         {{ p }}_qkey(x, ws->stg.f, kb);
         return;
     }
     {{ p }}_lane(reinterpret_cast<uint8_t *>(x) + 9 * (i >> 1), kb->bytes);
-    st[{{ S_HX }}] = al::word(x) - ({{ SHM }});  // (the main core's address of the record)
-    st[{{ S_HN }}] = {{ 9 * qsa // (2 * C_LEN) }};
-    st[{{ S_EJ }}] = 0;
-    st[{{ S_NE }}] = {{ 9 * qsa // (2 * C_LEN) }};
+    st->hx = al::word(x) - ({{ SHM }});  // (the main core's address of the record)
+    st->hn = {{ 9 * qsa // (2 * C_LEN) }};
+    st->ej = 0;
+    st->ne = {{ 9 * qsa // (2 * C_LEN) }};
 }
 
 // The helper's out: n C objects from its own memory at a (``emit``'s source 10, as the main core sees it)
-[[clang::always_inline]] inline void {{ p }}_qout(int32_t *__restrict st, const void *a, int n)
+[[clang::always_inline]] inline void {{ p }}_qout({{ p }}_st *__restrict st, const void *a, int n)
 {
-    st[{{ S_HX }}] = al::word(a) + ({{ HSHM }});
-    st[{{ S_HN }}] = n;
-    st[{{ S_EJ }}] = 0;
-    st[{{ S_NE }}] = n;
+    st->hx = al::word(a) + ({{ HSHM }});
+    st->hn = n;
+    st->ej = 0;
+    st->ne = n;
 }
 
 // The helper, object i of a score phase (``hinjc``'s K_HEPS from {{ QSA.E_SCORE - 8 }} on; the column's records; xp,
@@ -192,8 +192,8 @@ __attribute__((noinline, minsize)) void {{ p }}_hidx(float *__restrict x, {{ p }
 __attribute__((noinline, minsize)) void {{ p }}_hscore(const float *__restrict x, {{ p }}_mw *__restrict ws, int i,
                                                       uint8_t *__restrict xp, uint8_t *__restrict scr)
 {
-    int32_t *__restrict st = ws->st;
-    st[{{ S_NE }}] = 0;
+    {{ p }}_st *__restrict st = ws->st;
+    st->ne = 0;
     float *__restrict c = reinterpret_cast<float *>(scr);
     const int32_t *__restrict wd = reinterpret_cast<const int32_t *>(scr + {{ QSA.CSW_W }});
     al::panel *__restrict qp = reinterpret_cast<al::panel *>(scr + {{ QSA.SCR_Q }});
@@ -224,8 +224,8 @@ __attribute__((noinline, minsize)) void {{ p }}_hscore(const float *__restrict x
 __attribute__((noinline, minsize)) void {{ p }}_hsel(const int32_t *__restrict x, {{ p }}_mw *__restrict ws, int i,
                                                     int16_t *__restrict k1, int16_t *__restrict k2)
 {
-    int32_t *__restrict st = ws->st;
-    st[{{ S_NE }}] = 0;
+    {{ p }}_st *__restrict st = ws->st;
+    st->ne = 0;
     const int s = i >> 4;
     i &= 15;
     int32_t *__restrict xw = reinterpret_cast<int32_t *>(k1) + {{ QSA.XP_W // 4 }};  // (the step's words)
@@ -290,8 +290,8 @@ inline __attribute__((always_inline)) int {{ p }}_pc(uint32_t b)
 __attribute__((noinline, minsize)) void {{ p }}_hgun(const int32_t *__restrict x, {{ p }}_mw *__restrict ws, int i,
                                                     uint8_t *__restrict xp, uint8_t *__restrict scr)
 {
-    int32_t *__restrict st = ws->st;
-    st[{{ S_NE }}] = 0;
+    {{ p }}_st *__restrict st = ws->st;
+    st->ne = 0;
     scr += {{ QSA.GS_KEEP }};  // (past the bytes a page load writes: the gather's two pages in a sub-step)
     int32_t *__restrict gs = reinterpret_cast<int32_t *>(scr);  // [0] the sub-step, [1] its F_ATT objects so far, [2]
     // their tails (M_NTAIL: past the first words), [3] its QSA objects so far, [4], [5] the core's units' groups, [6],
@@ -466,7 +466,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hgun(const int32_t *__restrict x
     }
     gs[6] = nr;
     gs[7] = ls;
-    st[{{ S_HE }}] += {{ QSA.E_GTH - QSA.E_GUN }};
+    st->he += {{ QSA.E_GTH - QSA.E_GUN }};
 }
 
 // The helper, a gather phase's sub-step's last object (``hgun``'s then on the gather's page, ``pgr_gth``): out of the
@@ -475,7 +475,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hgun(const int32_t *__restrict x
 __attribute__((noinline, minsize)) void {{ p }}_hgth({{ p }}_mw *__restrict ws, uint8_t *__restrict xp,
                                                     uint8_t *__restrict scr)
 {
-    int32_t *__restrict st = ws->st;
+    {{ p }}_st *__restrict st = ws->st;
     scr += {{ QSA.GS_KEEP }};
     int32_t *__restrict gs = reinterpret_cast<int32_t *>(scr);
     uint32_t *__restrict gw = reinterpret_cast<uint32_t *>(gs + {{ QSA.GS_GW }});
@@ -629,7 +629,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hgth({{ p }}_mw *__restrict ws, 
     }
     gs[0]++;
     gs[1] = 0;
-    st[{{ S_HE }}] -= {{ QSA.E_GTH - QSA.E_GUN }};
+    st->he -= {{ QSA.E_GTH - QSA.E_GUN }};
     {{ p }}_qout(st, o, nf + S * {{ QSA.ROW_BYTES // 128 }} + {{ QSA.G.STREAM // 128 }});
 }
 {% elif part == "entries" %}

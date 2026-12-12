@@ -6,10 +6,10 @@ objects, an hcu's mix, the Engram, QSA (``design.qsa.cc.jinja``). Part of ``desi
 
 // (hc) The helper, a combine's: its x's and x gamma's C objects each, n = 8 S rounded up to 8, 16, 32 (``hcomb``
 // compacts them), for the main core's ``emit`` (source 10) after our answer
-[[clang::always_inline]] inline int {{ p }}_hn(int32_t *__restrict st)
+[[clang::always_inline]] inline int {{ p }}_hn({{ p }}_st *__restrict st)
 {
-    const int S = st[{{ S_NS }}], n = 8 << ((S > 1) + (S > 2));
-    st[{{ S_HN }}] = n;
+    const int S = st->ns, n = 8 << ((S > 1) + (S > 2));
+    st->hn = n;
     return n;
 }
 
@@ -19,12 +19,12 @@ objects, an hcu's mix, the Engram, QSA (``design.qsa.cc.jinja``). Part of ``desi
 __attribute__((noinline, minsize)) void {{ p }}_hinj(const float *__restrict ps, {{ p }}_mw *__restrict ws)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = ws->st;
-    st[{{ S_EJ }}] = 2 * {{ p }}_hn(st);
-    st[{{ S_NE }}] = 0;
+    {{ p }}_st *__restrict st = ws->st;
+    st->ej = 2 * {{ p }}_hn(st);
+    st->ne = 0;
     float *__restrict inv = ws->inv;
     AIE_LOOP_NO_UNROLL
-    for (int s = 0; s < st[{{ S_NS }}]; s += 2) {  // (two slots a call: lanes 16 .. the next slot's)
+    for (int s = 0; s < st->ns; s += 2) {  // (two slots a call: lanes 16 .. the next slot's)
         aie::vector<float, 32> t = aie::concat(aie::load_v<16>(ps + 32 * s), aie::load_v<16>(ps + 32 * s + 32));
         AIE_LOOP_NO_UNROLL
         for (int c = 1; c < {{ COLS }}; c++)
@@ -91,10 +91,10 @@ __attribute__((noinline)) void {{ p }}_hcu(float *__restrict acc, float *__restr
 __attribute__((noinline)) void {{ p }}_htmix({{ p }}_mw *__restrict ws, al::panel *__restrict xp, int e)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = ws->st;
-    const int S = st[{{ S_NS }}];
+    {{ p }}_st *__restrict st = ws->st;
+    const int S = st->ns;
     AIE_LOOP_NO_UNROLL
-    for (int d = st[{{ S_HMD }}]; d < e; d += 32) {
+    for (int d = st->hmd; d < e; d += 32) {
         const int t = d >> {{ H8.bit_length() - 1 }}, j = d & {{ H8 - 1 }};
         const int u = S == 1 ? 0 : t;  // (the object's stream: of one slot stream t in slot t's lanes)
         const float *__restrict xg = reinterpret_cast<const float *>({{ p }}_xhc(xp, u >> 1, 1 + (u & 1))) + 4 * j + 8 * (t - u);
@@ -112,7 +112,7 @@ __attribute__((noinline)) void {{ p }}_htmix({{ p }}_mw *__restrict ws, al::pane
             aie::store_v(y, aie::zeros<float, 32>());
         }
     }
-    st[{{ S_HMD }}] = e;
+    st->hmd = e;
 }
 
 // The helper, a combine's object of stream t (x: the stream's states, [k block 32][slot 4][8] fp32, the main core's X
@@ -124,8 +124,8 @@ __attribute__((noinline)) void {{ p }}_htmix({{ p }}_mw *__restrict ws, al::pane
 __attribute__((noinline, minsize)) void {{ p }}_hcomb(float *__restrict xf, const float *__restrict a, {{ p }}_mw *__restrict ws, int t)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = ws->st;
-    const int S = st[{{ S_NS }}], eng = st[{{ S_HE }}] >= 0, one = S == 1 && !eng, n = one ? 32 : {{ p }}_hn(st);
+    {{ p }}_st *__restrict st = ws->st;
+    const int S = st->ns, eng = st->he >= 0, one = S == 1 && !eng, n = one ? 32 : {{ p }}_hn(st);
     const float *__restrict inv = ws->inv;
     const float *__restrict g = a + {{ H8 }} * t;
     const float *__restrict r = ws->res;
@@ -182,9 +182,9 @@ __attribute__((noinline, minsize)) void {{ p }}_hcomb(float *__restrict xf, cons
                                                    : n == 16 ? (s > 1 ? 0.0f : ss.get(s) + ss.get(s + 2)) : ss.get(s);
     // (the emission: an Engram combine's normed row first (S_HE >= 0: ``hengh``'s, res's slot 1, twice), x's and x
     // gamma's n objects, after the last stream the sums')
-    st[{{ S_HN }}] = n;
-    st[{{ S_EJ }}] = eng ? {{ -2 * H8 // 32 }} : 0;
-    st[{{ S_NE }}] = 2 * n + (one || t + 1 == {{ hc }} ? 4 : 0) + (eng ? {{ 2 * H8 // 32 }} : 0);
+    st->hn = n;
+    st->ej = eng ? {{ -2 * H8 // 32 }} : 0;
+    st->ne = 2 * n + (one || t + 1 == {{ hc }} ? 4 : 0) + (eng ? {{ 2 * H8 // 32 }} : 0);
 }
 
 // The Engram (``decode.hc``'s "Engram"; one slot: slot 0's rows) -------------------------------------------------------
@@ -209,9 +209,9 @@ __attribute__((noinline, minsize)) void {{ p }}_heps(const float *__restrict x, 
     aie::set_rounding(aie::rounding_mode::conv_even);
     float *__restrict o = ws->stg.f;
     {
-        int32_t *__restrict st = ws->st;  // (after the last object the staging's slots out)
-        st[{{ S_EJ }}] = 2 * {{ p }}_hn(st);
-        st[{{ S_NE }}] = i == 6 ? 4 : 0;
+        {{ p }}_st *__restrict st = ws->st;  // (after the last object the staging's slots out)
+        st->ej = 2 * {{ p }}_hn(st);
+        st->ne = i == 6 ? 4 : 0;
     }
     if (i == 0) {
         aie::vector<float, 16> t = aie::load_v<16>(x);
@@ -281,7 +281,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hengb(float *__restrict w)
 // combine's x += res). In three calls: the sigmoid's frame is the helper's deepest, under no other
 __attribute__((noinline, minsize)) void {{ p }}_hengw(const float *__restrict ps, {{ p }}_mw *__restrict ws)
 {
-    ws->st[{{ S_NE }}] = 0;
+    ws->st->ne = 0;
     float *__restrict w = ws->wsc;
     {{ p }}_hengs(ps, w);
     aie::store_v(w + 16, {{ ksig }}(aie::concat(aie::load_v<16>(w + 16), aie::zeros<float, 16>())).template extract<16>(0));
@@ -295,7 +295,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hengw(const float *__restrict ps
 // The helper, the Engram's value (``hinjc``; v: [H8] fp32 of slot 0) -> res's slot 2
 __attribute__((noinline, minsize)) void {{ p }}_hengv(const float *__restrict v, {{ p }}_mw *__restrict ws)
 {
-    ws->st[{{ S_NE }}] = 0;
+    ws->st->ne = 0;
     {{ p }}_cv(ws->res + {{ 2 * RES_PITCH }}, v, {{ H8 * 4 // 64 }});
 }
 
@@ -307,7 +307,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hengv(const float *__restrict v,
 __attribute__((noinline, minsize)) void {{ p }}_hengh(const float *__restrict h, const float *__restrict a, {{ p }}_mw *__restrict ws, int t)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    ws->st[{{ S_NE }}] = 0;
+    ws->st->ne = 0;
     float *__restrict r = ws->res;
     {
         const aie::vector<float, 32> b = aie::broadcast<float, 32>(ws->wsc[4 + t]);
@@ -352,10 +352,10 @@ __attribute__((noinline, minsize)) void {{ p }}_heng(const int32_t *__restrict c
 // ..: ``heps``), its sums out after the last (``emit``'s source 10 from the staging)
 __attribute__((minsize)) void {{ p }}_hinjc(const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws, int32_t *__restrict cmd)
 {
-    int32_t *__restrict st = ws->st;
-    const int e = st[{{ S_HE }}];
-    st[{{ S_HE }}] = e < 0 ? e : e + 1;
-    st[{{ S_ESRC }}] = 10;  // (the helper sets the emission)
+    {{ p }}_st *__restrict st = ws->st;
+    const int e = st->he;
+    st->he = e < 0 ? e : e + 1;
+    st->esrc = {{ E_HC }};  // (the helper sets the emission)
     cmd[0] = al::word(x->f) + ({{ SHM }});
     cmd[1] = al::word(ws) + ({{ SHM }});
     cmd[2] = e - 8;
@@ -365,9 +365,9 @@ __attribute__((minsize)) void {{ p }}_hinjc(const {{ p }}_xo *__restrict x, {{ p
 // (hc) An hcu phase's x gamma object of stream t = S_HS: the helper's command to stage it for the mix (``htmix``)
 __attribute__((minsize)) void {{ p }}_hxgc(const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws, int32_t *__restrict cmd)
 {
-    int32_t *__restrict st = ws->st;
-    const int t = st[{{ S_HS }}];
-    st[{{ S_HS }}] = t + 1;
+    {{ p }}_st *__restrict st = ws->st;
+    const int t = st->hs;
+    st->hs = t + 1;
     cmd[0] = al::word(x->f) + ({{ SHM }});
     cmd[1] = t;
     cmd[{{ C_KIND }}] = {{ K_HXG }};
@@ -381,12 +381,12 @@ __attribute__((minsize)) void {{ p }}_hxgc(const {{ p }}_xo *__restrict x, {{ p 
 __attribute__((minsize)) void {{ p }}_hcombc(const {{ p }}_xo *__restrict x, const uint8_t *__restrict a, {{ p }}_mw *__restrict ws,
                                             int32_t *__restrict cmd)
 {
-    int32_t *__restrict st = ws->st;
-    const int t = st[{{ S_HS }}], e = st[{{ S_HE }}], eng = e >= 0, hist = eng && !(e & 1);
-    st[{{ S_HE }}] = eng ? e + 1 : e;
-    st[{{ S_HS }}] = hist ? t : t + 1;
-    st[{{ S_HX }}] = al::word(x->f);
-    st[{{ S_ESRC }}] = 10;  // (the helper sets the emission)
+    {{ p }}_st *__restrict st = ws->st;
+    const int t = st->hs, e = st->he, eng = e >= 0, hist = eng && !(e & 1);
+    st->he = eng ? e + 1 : e;
+    st->hs = hist ? t : t + 1;
+    st->hx = al::word(x->f);
+    st->esrc = {{ E_HC }};  // (the helper sets the emission)
     cmd[0] = al::word(x->f) + ({{ SHM }});
     cmd[1] = al::word(a + (eng && !hist ? {{ 4 * H8 }} * (5 - t) : 0)) + ({{ SHM }});
     cmd[2] = al::word(ws) + ({{ SHM }});
@@ -397,7 +397,7 @@ __attribute__((minsize)) void {{ p }}_hcombc(const {{ p }}_xo *__restrict x, con
 // (hc) An hcu's rows are in the hold buffer (``slot``'s F_HMIX): the helper's command for the mix of the last (``htmix``)
 __attribute__((minsize)) void {{ p }}_htmixc({{ p }}_mw *__restrict ws, int32_t *__restrict cmd)
 {
-    ws->st[{{ S_NHM }}] = 0;
+    ws->st->nhm = 0;
     cmd[0] = al::word(ws) + ({{ SHM }});
     cmd[{{ C_KIND }}] = {{ K_HTMIX }};
 }
@@ -432,7 +432,7 @@ void {{ p }}_hpost(const int32_t *__restrict cmd, al::panel *__restrict xp)
     if (cmd[{{ C_KIND }}] != {{ K_TILE }})
         return;
     {{ p }}_mw *__restrict mw = al::addr<{{ p }}_mw>(cmd[{{ C_HM }}]);
-    if (mw->st[{{ S_FLAGS }}] & {{ F_HMIX }})
+    if (mw->st->flags & {{ F_HMIX }})
         {{ p }}_htmix(mw, xp, cmd[{{ C_HC }}]);
 }
 {% endif %}

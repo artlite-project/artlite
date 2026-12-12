@@ -79,7 +79,7 @@ __attribute__((noinline, minsize)) void {{ p }}_rsigw(float *__restrict v, float
 __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws, int col)
 {
     const int32_t *__restrict m = x->m;
-    int32_t *__restrict st = ws->st;
+    {{ p }}_st *__restrict st = ws->st;
     const {{ p }}_rp &ro = x->route;
     {{ p }}_rs *__restrict rs = ws->hold.route;
     uint32_t used[{{ E // 32 }}];
@@ -153,7 +153,7 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
 {% if shared_gate %}
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < 16; s++)  // the shared expert's gate per slot -> wsc [slot][8]
-        rs->v[s] = s < {{ SLOTS }} ? __builtin_bit_cast(float, st[{{ S_SG }} + s]) : 0.0f;
+        rs->v[s] = s < {{ SLOTS }} ? __builtin_bit_cast(float, st->sg[s]) : 0.0f;
     {{ p }}_rsig(rs->v, rs->t, rs->r);
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < {{ SLOTS }}; s++)
@@ -302,9 +302,9 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
     pk[{{ 12 * MAX_ITEMS + 3 }}] = {{ sh }}u;
     pk[{{ 12 * MAX_ITEMS + 4 }}] = {{ ch_lock }}u;
     pk[{{ 12 * MAX_ITEMS + 5 }}] = 1u;
-    st[{{ S_NS }}] = 1;  // (rbuf's objects in order)
-    st[{{ S_NE }}] = {{ RBUF_OBJECTS }};
-    st[{{ S_ESRC }}] = 5;
-    st[{{ S_EJ }}] = 0;
-    st[{{ S_ESLOT }}] = 0;
+    st->ns = 1;  // (rbuf's objects in order)
+    st->ne = {{ RBUF_OBJECTS }};
+    st->esrc = {{ E_ROUTE }};
+    st->ej = 0;
+    st->eslot = 0;
 }

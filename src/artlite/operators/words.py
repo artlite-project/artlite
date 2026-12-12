@@ -18,7 +18,9 @@ designs, of the MoE layers) and all meet, but the ones declared ``exclusive`` (t
 which a design calls with the kinds it enables, refuses them in one design).
 
 ``consts`` is what a kernel template receives: the names and values of the common words, the given kinds and what they
-extend, and nothing else.
+extend, and nothing else. ``members`` declares the words of a map of features as one design uses them, as a C++
+struct's members (the decode overlay's ``{p}_st``: ``st->ns``), so a kernel cannot name a word of a kind its design
+lacks.
 """
 
 from __future__ import annotations
@@ -192,6 +194,38 @@ class WordMap:
                     raise LayoutError(f"{self.name}: {owner[field, v]} and {name} take one {field.split(':')[0]} of "
                                       f"{field.split(':')[1]} ({v})")
         return out
+
+    def members(self, *kinds: Kind, words: int, prefix: str) -> str:
+        """The members of a C++ struct of the array's first ``words`` words as one design uses them (a map of features:
+        the common words and those of ``kinds``, which ``together`` accepts): a word's member is its name in lower case
+        without ``prefix`` (``st->ns`` for S_NS), a block's an array, a word with aliases an anonymous union of their
+        names; the words of the other kinds are unnamed, so a kernel that names one does not compile."""
+        self.together(*kinds)
+        ks: list[Kind] = [self.common]
+        for k in kinds:
+            ks += [e for e in (*self._closure(k), k) if e not in ks]
+        spans = sorted((s, n, name) for k in ks for name, (s, n) in k._words.items())
+        aliases: dict[int, list[str]] = {}
+        for k in ks:
+            for name, w in k._aliases.items():
+                aliases.setdefault(w, []).append(name)
+
+        lines, at = [], 0
+        for s, n, name in spans:
+            if s < at or s + n > words:
+                raise LayoutError(f"{self.name}: {name} (words {s}..{s + n - 1}) overlaps a word before it or lies past "
+                                  f"the {words} words")
+            if s > at:
+                lines.append(f"int32_t w{at}_[{s - at}];")
+            names = [name, *aliases.pop(s, [])] if n == 1 else [name]
+            decl = ", ".join(x.removeprefix(prefix).lower() for x in names) + (f"[{n}]" if n > 1 else "")
+            lines.append(f"union {{ int32_t {decl}; }};" if len(names) > 1 else f"int32_t {decl};")
+            at = s + n
+        if aliases:
+            raise LayoutError(f"{self.name}: aliases {sorted(aliases.values())} name no word of a single word")
+        if at < words:
+            lines.append(f"int32_t w{at}_[{words - at}];")
+        return "\n".join(lines)
 
     def layout(self) -> list[tuple[str, str, int, int]]:
         """(kind, name, first word, words) of every declared word, by first word."""

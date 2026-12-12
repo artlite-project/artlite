@@ -461,11 +461,13 @@ class DecodeOverlayOperator(ArtcOperator):
         assert bool(qsa) == bool(hc) and qsa % 64 == 0 and (not states or bool(paged)), (qsa, hc, paged)  # (hc: Qwen4's,
         # with QSA; hc and Inkling's residual stream: their helper work in pages, ``hc_page``, ``ink_page``)
         self.qsa = qsa
-        STATE.together(*([POST_STATE] if post else []), *([TOK_STATE] if tok or post else []),
-                       *([MOE_STATE] if moe else []), *(self.GATE_STATE if self.gate else ()), *([ROT_STATE] if rot else []),
-                       *([PT_STATE] if tails else []), *([QT_STATE] if qtails else []),
-                       *([STATES_STATE] if states else []), *([INK_STATE] if self.ink else []),
-                       *([HC_STATE] if hc else []), *([WIN_STATE] if slots == 16 else []))
+        # (the state words' kinds the design enables: the kernels' ``{p}_st``)
+        self.state_kinds = (*([POST_STATE] if post else []), *([TOK_STATE] if tok or post else []),
+                            *([MOE_STATE] if moe else []), *(self.GATE_STATE if self.gate else ()),
+                            *([ROT_STATE] if rot else []), *([PT_STATE] if tails else []), *([QT_STATE] if qtails else []),
+                            *([STATES_STATE] if states else []), *([INK_STATE] if self.ink else []),
+                            *([HC_STATE] if hc else []), *([WIN_STATE] if slots == 16 else []))
+        STATE.together(*self.state_kinds)
         self.rot = rot
         assert not states or ((packed or hc) and slots == 4 and not (post or rot or tails)), \
             "states: packed designs of 4 slots (hc: any of 4 slots, its state objects always of 4)"
@@ -665,10 +667,15 @@ class DecodeOverlayOperator(ArtcOperator):
         """(8 slots) The residual of slots 4 .. 7 (fp32, in the helper's memory: ``hres``)."""
         return 0 if self.slots == 16 else 4 * (self.slots - self.res_slots) * self.res_pitch  # (16 slots: the memtile's)
 
+    @property
+    def st_words(self) -> int:
+        """The main core's state words (``protocol.STATE``): a longer state for the kinds past S_WORDS."""
+        return S_WORDS_HC if self.hc else S_WORDS_ROT if self.rot or self.moe or self.states or self.slots == 16 else S_WORDS
+
     def workspace(self) -> dict[str, int]:
         """Byte offsets of the main core's workspace regions (and "size")."""
         S = self.slots
-        sizes = [("st", 4 * (S_WORDS_HC if self.hc else S_WORDS_ROT if self.rot or self.moe or self.states or S == 16 else S_WORDS)), ("res", 4 * self.res_slots * self.res_pitch), ("inv", 4 * 8 * S),
+        sizes = [("st", 4 * self.st_words), ("res", 4 * self.res_slots * self.res_pitch), ("inv", 4 * 8 * S),
                  ("yt", 4 * self.yt), ("stg", 2 * (2 * S + (2 if self.rot and S == 8 else 0)) * C_LEN),  # (rot, 8 slots:
                  # a rotated copy's group after its two partial sums objects, ``rote``)
                  ("gs", 2 * 16 * (max(S, 8) if self.split else S)),
@@ -723,7 +730,8 @@ class DecodeOverlayOperator(ArtcOperator):
         assert xp % 2 == 0 and ch.xs % gemv.xs_slot(self.ls) == 0
         gv = {"NSB": ch.nsb, "XP_CHUNK": L * xp, "XS_CHUNK": L * xs, "XP_LANE": xp // 2 if self.xh else xp, "XS_LANE": xs,
               "XPH": L * self.max_g * xp // 2, "XPHC": L * xp // 2, "Y_FLOATS": gemv.Y_FLOATS}
-        return src + _SRC.render(p=p, mp=f"{p}m", w_=Attr(self.workspace()), HS=self.hs_bytes, H=self.hidden, H8=self.h8, SHM=self.SHM,
+        return src + _SRC.render(p=p, mp=f"{p}m", w_=Attr(self.workspace()),
+                                 ST=STATE.members(*self.state_kinds, words=self.st_words, prefix="S_"), HS=self.hs_bytes, H=self.hidden, H8=self.h8, SHM=self.SHM,
                                  ACC_AT=self.ACC_AT,
                                  WIN=WINS.get(self.win, 0),
                                  RES_PITCH=self.res_pitch, eps=repr(self.eps), ple_eps=repr(self.eps * self.hidden),

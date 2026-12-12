@@ -10,7 +10,7 @@ panels, ``hinput``). The GEMV kernels themselves: ``gemv.render``. A feature's c
 goes; a part included twice takes ``part`` ("lib": the anonymous namespace's helpers, "entries": the entry points). #}
 {# (16 slots) a tile's format word's B_TWO in a step of more than 8 slots: lane 1 too (``gemv.B_TWO``) #}
 {% macro two() -%}
-{{ " | (st[%d] > 8 ? %d : 0)" % (S_NS, B_TWO) if LANES > 1 else "" }}
+{{ " | (st->ns > 8 ? %d : 0)" % B_TWO if LANES > 1 else "" }}
 {%- endmacro %}
 
 // A C object: C_LEN bf16 values, or fp32 ones
@@ -55,8 +55,15 @@ struct {{ p }}_pli {
 {% endif %}
 };
 
+// The main core's state words (``protocol.STATE``): the common words and those of the kinds the design enables
+// (``DecodeOverlayOperator.state_kinds``), the other kinds' words unnamed; w(): the words as an array
+struct {{ p }}_st {
+{{ ST | indent(4, first=True) }}
+    [[clang::always_inline]] int32_t *w() { return reinterpret_cast<int32_t *>(this); }
+};
+
 // The main core's workspace (DecodeOverlayOperator.workspace(); the helper reaches it as its south neighbour's memory)
-{{ region_struct(p ~ "_mw", w_, st="int32_t", res="float", inv="float", yt="float", stg={"h": "bfloat16", "f": "float"},
+{{ region_struct(p ~ "_mw", w_, st=p ~ "_st", res="float", inv="float", yt="float", stg={"h": "bfloat16", "f": "float"},
                  gs={"h": "bfloat16", "f": "float"}, scr={"g": mp ~ "_gs", "rot": p ~ "_rsc", "kt": "uintptr_t"},
                  pend="float", ivv="float", pli=p ~ "_pli", gw="float", wsc="float",
                  hold={"h": "bfloat16", "w": "int32_t", "f": "float", "route": p ~ "_rs"},
@@ -132,15 +139,15 @@ __attribute__((noinline)) void {{ p }}_put_bf16(bfloat16 *__restrict dst, aie::v
 }
 
 // the block of row tile rt: its index, first row tile and first output row (blocks' valid rows in order)
-[[clang::always_inline]] inline int {{ p }}_block(const int32_t *__restrict st, int rt, int &rt0, int &row0)
+[[clang::always_inline]] inline int {{ p }}_block(const {{ p }}_st *__restrict st, int rt, int &rt0, int &row0)
 {
     int b = 0;
     rt0 = 0;
     row0 = 0;
     AIE_LOOP_NO_UNROLL
-    while (b + 1 < st[{{ S_NB }}] && rt >= st[{{ S_B }} + 3 * b]) {
-        rt0 = st[{{ S_B }} + 3 * b];
-        row0 += st[{{ S_B }} + 3 * b + 2];
+    while (b + 1 < st->nb && rt >= st->b[3 * b]) {
+        rt0 = st->b[3 * b];
+        row0 += st->b[3 * b + 2];
         b++;
     }
     return b;
@@ -452,6 +459,29 @@ __attribute__((noinline)) void {{ p }}_hinput({{ mp }}_xs *__restrict xs, const 
 
 {% include "artlite/decode/design.rows.cc.jinja" %}
 
+{% if pli %}
+// (pli) The column's per-layer inputs pl = bf16(p / rms(p) w + e) (pl: p [32-value group 4][slot][8], then e alike), w
+// their weights / sqrt 2 (bf16 hi [32] | lo [32]), ih, il: 1 / rms(p) of the slots' lanes (bf16 hi, lo)
+[[clang::always_inline]] inline void {{ p }}_plfin(bfloat16 *pl, const bfloat16 *w,
+                                                   aie::vector<bfloat16, 32> ih, aie::vector<bfloat16, 32> il)
+{
+    const aie::vector<bfloat16, 32> one = aie::broadcast<bfloat16, 32>(1.0f);
+    AIE_LOOP_NO_UNROLL
+    AIE_PREPARE_FOR_POSTPIPELINING
+    for (int g = 0; g < 4; g++) {
+        const aie::vector<bfloat16, 8> h8 = aie::load_v<8>(w + 8 * g), l8 = aie::load_v<8>(w + 32 + 8 * g);
+        const aie::vector<bfloat16, 32> wh = h8.template grow_replicate<32>(), wl = l8.template grow_replicate<32>();
+        const aie::accum<accfloat, 32> c = aie::mac(aie::mac(aie::mul(ih, wh), ih, wl), il, wh);  // (1 / rms w)
+        aie::vector<bfloat16, 32> ch, cl;
+        al::split2<32>(c, ch, cl);
+        const aie::vector<bfloat16, 32> pv = aie::load_v<32>(pl + 32 * g);
+        const aie::accum<accfloat, 32> y = aie::mac(aie::mac(aie::mul(aie::load_v<32>(pl + {{ 4 * SLOTS * 8 }} + 32 * g), one),
+                                                             pv, ch), pv, cl);
+        aie::store_v(pl + 32 * g, y.template to_vector<bfloat16>());
+    }
+}
+
+{% endif %}
 }  // namespace
 
 extern "C" {
@@ -469,60 +499,60 @@ __attribute__((minsize)) void {{ p }}_begin(const {{ p }}_xo *__restrict x, {{ p
     event1();
 {% endif %}
     const int32_t *__restrict m = x->m;
-    int32_t *__restrict st = ws->st;
+    {{ p }}_st *__restrict st = ws->st;
     const int flags = m[{{ M_FLAGS }}];
 {% if WIN == 9 %}
     if ((flags & {{ F_MAIN }}) && !(flags & {{ F_LOADR }}))
         event1();
 {% endif %}
-    st[{{ S_FLAGS }}] = flags;
+    st->flags = flags;
     for (int i = 0; i < {{ S_FLAGS }}; i++)
-        st[i] = 0;
+        st->w()[i] = 0;
 {% if SLOTS == 16 %}
-    st[{{ S_NT1 }}] = 0;
-    st[{{ S_NTM1 }}] = 0;
-    st[{{ S_NC }}] = 0;
+    st->nt1 = 0;
+    st->ntm1 = 0;
+    st->nc = 0;
 {% endif %}
 {% if moe %}
-    st[{{ S_NSUB }}] = 1;  // (one pass: the object's own; an expert object's are its sub-phases, ``hexpert``)
-    st[{{ S_NSUBC }}] = 0;
-    st[{{ S_NLS }}] = 0;
+    st->nsub = 1;  // (one pass: the object's own; an expert object's are its sub-phases, ``hexpert``)
+    st->nsubc = 0;
+    st->nls = 0;
 {% endif %}
 {% if post %}
-    st[{{ S_NPS }}] = 0;
+    st->nps = 0;
 {% endif %}
 {% if rot %}
-    st[{{ S_NPQ }}] = 0;
-    st[{{ S_NRA }}] = 0;
-    st[{{ S_NRX }}] = 0;
+    st->npq = 0;
+    st->nra = 0;
+    st->nrx = 0;
 {% endif %}
 {% if states %}
-    st[{{ S_NCF }}] = 0;
+    st->ncf = 0;
 {% endif %}
 {% if ink %}
-    st[{{ S_NEGRP }}] = 0;
-    st[{{ S_NETL }}] = 0;
-    st[{{ S_NINK }}] = 0;
-    st[{{ S_NIQB }}] = 0;
+    st->negrp = 0;
+    st->netl = 0;
+    st->nink = 0;
+    st->niqb = 0;
 {% endif %}
 {% if hc %}
-    st[{{ S_NHG }}] = 0;
-    st[{{ S_NHI }}] = 0;
-    st[{{ S_NHM }}] = 0;
-    st[{{ S_NHA }}] = 0;
+    st->nhg = 0;
+    st->nhi = 0;
+    st->nhm = 0;
+    st->nha = 0;
 {% endif %}
     cmd[{{ C_KIND }}] = {{ K_NOP }};
     if (!(flags & {{ F_MAIN }})) {  // another core's: skip it, the X and A objects that follow it; relay its outputs
-        st[{{ S_NSKIP }}] = m[{{ M_SKIP }}];
-        st[{{ S_NASKIP }}] = m[{{ M_NASKIP }}];
-        st[{{ S_NR }}] = m[{{ M_NREL }}];
+        st->nskip = m[{{ M_SKIP }}];
+        st->naskip = m[{{ M_NASKIP }}];
+        st->nr = m[{{ M_NREL }}];
 {% if ink %}
-        st[{{ S_NEGRP }}] = m[{{ M_EGRP }}];  // (interleaved X and A objects: EGRP)
-        st[{{ S_NEGA }}] = m[{{ M_EGA }}];
-        st[{{ S_NETL }}] = m[{{ M_ETAIL }}];
+        st->negrp = m[{{ M_EGRP }}];  // (interleaved X and A objects: EGRP)
+        st->nega = m[{{ M_EGA }}];
+        st->netl = m[{{ M_ETAIL }}];
 {% endif %}
 {% if gate %}
-        {{ p }}_gbegin(m, st, col);  // (the model's: the gates its relay applies)
+        {{ p }}_gbegin(m, st->w(), col);  // (the model's: the gates its relay applies)
 {% endif %}
 {% if help_flag %}
         if (flags & {{ help_flag }}) {  // (the model core's work the helper shares)
@@ -532,13 +562,13 @@ __attribute__((minsize)) void {{ p }}_begin(const {{ p }}_xo *__restrict x, {{ p
 {% endif %}
 {% if tok %}
         if (flags & {{ F_TOK }}) {  // a layer kind's token object: the column's cache objects of its attentions
-            st[{{ S_NAS }} + m[{{ M_TOK_KIND }}]] = m[{{ M_TOK_NG }} + col];
+            st->nas[m[{{ M_TOK_KIND }}]] = m[{{ M_TOK_NG }} + col];
 {% if ink %}
             if (m[{{ M_TOK_KIND }}] == 0)  // (the step's parts: the residual stream's step per part)
-                st[{{ S_PARTS }}] = m[{{ M_TOK_PARTS }}];
+                st->parts = m[{{ M_TOK_PARTS }}];
 {% endif %}
         } else if (m[{{ M_NASKIP }}] < 0)
-            st[{{ S_NASKIP }}] = st[{{ S_NAS }} - 1 - m[{{ M_NASKIP }}]];
+            st->naskip = st->nas[-1 - m[{{ M_NASKIP }}]];
 {% endif %}
         return;
     }
@@ -559,7 +589,7 @@ __attribute__((minsize)) void {{ p }}_begin(const {{ p }}_xo *__restrict x, {{ p
 {% else %}
     {
 {% endif %}
-        st[{{ S_TEND }}] = 1;  // (tile: the window's end)
+        st->tend = 1;  // (tile: the window's end)
         event0();
     }
 {% endif %}
@@ -572,7 +602,7 @@ __attribute__((minsize)) void {{ p }}_begin(const {{ p }}_xo *__restrict x, {{ p
 __attribute__((minsize)) void {{ p }}_psums(const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const float ih = __builtin_bit_cast(float, ws->st[{{ S_IH }}]);
+    const float ih = __builtin_bit_cast(float, ws->st->ih);
     const float *__restrict ps = x->f;
     aie::vector<float, 32> t = aie::load_v<32>(ps);
     AIE_LOOP_NO_UNROLL
@@ -586,53 +616,40 @@ __attribute__((minsize)) void {{ p }}_psums(const {{ p }}_xo *__restrict x, {{ p
 // A norm-weight object: the input objects that use its weights
 __attribute__((minsize)) void {{ p }}_nbegin(const bfloat16 *__restrict a, {{ p }}_mw *__restrict ws)
 {
-    int32_t *__restrict st = ws->st;
-    const int left = st[{{ S_NX }}] - st[{{ S_XD }}], n = left > {{ NX_PER_NORM }} ? {{ NX_PER_NORM }} : left;
+    {{ p }}_st *__restrict st = ws->st;
+    const int left = st->nx - st->xd, n = left > {{ NX_PER_NORM }} ? {{ NX_PER_NORM }} : left;
 {% if packed %}
-    const int per = st[{{ S_NXS }}];
+    const int per = st->nxs;
 {% if SLOTS == 16 %}
-    st[{{ S_NXN }}] = (n + per - 1) >> ((per > 1) + (per > 2) + (per > 4) + (per > 8));  // (input objects of per = 1 .. 16 strips)
+    st->nxn = (n + per - 1) >> ((per > 1) + (per > 2) + (per > 4) + (per > 8));  // (input objects of per = 1 .. 16 strips)
 {% elif LS == 8 %}
-    st[{{ S_NXN }}] = (n + per - 1) >> ((per >> 1) - (per >> 3));  // (input objects of per = 1, 2, 4, 8 strips)
+    st->nxn = (n + per - 1) >> ((per >> 1) - (per >> 3));  // (input objects of per = 1, 2, 4, 8 strips)
 {% else %}
-    st[{{ S_NXN }}] = (n + per - 1) >> (per >> 1);  // (input objects of per = 1, 2, 4 strips)
+    st->nxn = (n + per - 1) >> (per >> 1);  // (input objects of per = 1, 2, 4 strips)
 {% endif %}
 {% if states %}
-    if (st[{{ S_FLAGS }}] & {{ F_STATES }})
-        st[{{ S_NXN }}] = st[{{ S_NX }}];  // (all its state objects under its one norm-weight object)
+    if (st->flags & {{ F_STATES }})
+        st->nxn = st->nx;  // (all its state objects under its one norm-weight object)
 {% endif %}
 {% else %}
-    st[{{ S_NXN }}] = n;
+    st->nxn = n;
 {% endif %}
 {% if post %}
-    if (st[{{ S_FLAGS }}] & {{ F_POST }}) {  // [w1 | w_post] of {{ NX_PER_NORM * POST_K }} k: the column's res slice where they lie
-        const int h8 = st[{{ S_H8 }}], k0 = st[{{ S_XD }}] * {{ POST_K }}, c0 = h8 * st[{{ S_COL }}];
+    if (st->flags & {{ F_POST }}) {  // [w1 | w_post] of {{ NX_PER_NORM * POST_K }} k: the column's res slice where they lie
+        const int h8 = st->h8, k0 = st->xd * {{ POST_K }}, c0 = h8 * st->col;
         const int lo = c0 > k0 ? c0 : k0, hi = c0 + h8 < k0 + {{ NX_PER_NORM * POST_K }} ? c0 + h8 : k0 + {{ NX_PER_NORM * POST_K }};
         if (lo < hi)
             {{ p }}_pupd(a + {{ NX_PER_NORM * POST_K }} + (lo - k0), ws, lo - c0, hi - lo);
     }
 {% endif %}
 {% if pli %}
-    if ((st[{{ S_FLAGS }}] & {{ F_PLI }}) && st[{{ S_XD }}] == 0) {  // (the phase's first) the column's per-layer
+    if ((st->flags & {{ F_PLI }}) && st->xd == 0) {  // (the phase's first) the column's per-layer
         // inputs pl = bf16(p / rms(p) w + e), w its weights / sqrt 2 after [w1 | w_post] (bf16 hi [32] | lo [32])
         aie::set_rounding(aie::rounding_mode::conv_even);
         bfloat16 *__restrict pl = ws->pli->p;
         const bfloat16 *__restrict ivb = ws->pli->iv;
         const aie::vector<bfloat16, 32> ih = aie::load_v<32>(ivb), il = aie::load_v<32>(ivb + 32);
-        const bfloat16 *__restrict w = a + {{ 2 * NX_PER_NORM * POST_K }};
-        const aie::vector<bfloat16, 32> one = aie::broadcast<bfloat16, 32>(1.0f);
-        AIE_LOOP_NO_UNROLL
-        for (int g = 0; g < 4; g++) {
-            const aie::vector<bfloat16, 8> h8 = aie::load_v<8>(w + 8 * g), l8 = aie::load_v<8>(w + 32 + 8 * g);
-            const aie::vector<bfloat16, 32> wh = h8.template grow_replicate<32>(), wl = l8.template grow_replicate<32>();
-            const aie::accum<accfloat, 32> c = aie::mac(aie::mac(aie::mul(ih, wh), ih, wl), il, wh);  // (1 / rms w)
-            aie::vector<bfloat16, 32> ch, cl;
-            al::split2<32>(c, ch, cl);
-            const aie::vector<bfloat16, 32> pv = aie::load_v<32>(pl + 32 * g);
-            const aie::accum<accfloat, 32> y = aie::mac(aie::mac(aie::mul(aie::load_v<32>(pl + {{ 4 * SLOTS * 8 }} + 32 * g), one),
-                                                                 pv, ch), pv, cl);
-            aie::store_v(pl + 32 * g, y.template to_vector<bfloat16>());
-        }
+        {{ p }}_plfin(pl, a + {{ 2 * NX_PER_NORM * POST_K }}, ih, il);
     }
 {% endif %}
 }
@@ -640,9 +657,9 @@ __attribute__((minsize)) void {{ p }}_nbegin(const bfloat16 *__restrict a, {{ p 
 {% if packed %}
 // Strip d's k blocks in its input object x: 2 OBJ_K SP bytes (plain: [k block][SP][8]; a header's: [k block][v | r][SP][8]
 // of POST_K k) at (d mod strips per object) of them
-[[clang::always_inline]] inline const bfloat16 *{{ p }}_strip_x(const {{ p }}_xo *x, const int32_t *__restrict st, int d)
+[[clang::always_inline]] inline const bfloat16 *{{ p }}_strip_x(const {{ p }}_xo *x, const {{ p }}_st *__restrict st, int d)
 {
-    return x->h + {{ OBJ_K }} * st[{{ S_SP }}] * (d & (st[{{ S_NXS }}] - 1));
+    return x->h + {{ OBJ_K }} * st->sp * (d & (st->nxs - 1));
 }
 
 {% endif %}
@@ -651,62 +668,62 @@ __attribute__((minsize)) void {{ p }}_nbegin(const bfloat16 *__restrict a, {{ p 
 __attribute__((noinline, minsize)) void {{ p }}_post(const {{ p }}_xo *x, const bfloat16 *w, {{ p }}_mw *__restrict ws,
                                                   int32_t *__restrict cmd)
 {
-    int32_t *__restrict st = ws->st;
+    {{ p }}_st *__restrict st = ws->st;
 {% if states %}
 {% if ink %}
-    if (st[{{ S_FLAGS }}] & {{ F_BLEND }}) {  // (a blend's input object: g, ``hblend``)
+    if (st->flags & {{ F_BLEND }}) {  // (a blend's input object: g, ``hblend``)
         cmd[0] = al::word(x->h) + ({{ SHM }});
         cmd[2] = al::word(ws->res) + ({{ SHM }});
         cmd[3] = -1;
-        cmd[{{ C_SP }}] = st[{{ S_SP }}];
-        cmd[{{ C_BLEND }}] = st[{{ S_BLEND }}];
+        cmd[{{ C_SP }}] = st->sp;
+        cmd[{{ C_BLEND }}] = st->blend;
         cmd[{{ C_KIND }}] = {{ K_BLEND }};
         return;
     }
 {% endif %}
-    if (st[{{ S_FLAGS }}] & {{ F_STATES }}) {  // (an fp32 state object: state d % nr of k range d / nr, ``hsacc``)
-        const int d = st[{{ S_XD }}], lnr = st[{{ S_NST }}], sp = st[{{ S_SP }}], lsp = (sp > 1) + (sp > 2);
-        st[{{ S_XD }}] = d + 1;
+    if (st->flags & {{ F_STATES }}) {  // (an fp32 state object: state d % nr of k range d / nr, ``hsacc``)
+        const int d = st->xd, lnr = st->nst, sp = st->sp, lsp = (sp > 1) + (sp > 2);
+        st->xd = d + 1;
         cmd[0] = al::word(x->h) + ({{ SHM }});
         cmd[1] = w ? al::word(w) + (2048 >> lsp) * (d >> lnr) + ({{ SHM }}) : 0;  // (the range's weights: 2048 >> lsp bytes)
         cmd[2] = d;
         cmd[{{ C_SP }}] = sp;
         cmd[{{ C_NST }}] = lnr;
-        cmd[{{ C_CSET }}] = st[{{ S_CSET }}];
-        cmd[{{ C_XC0 }}] = {{ "st[%d]" % S_XC0 if moe else "0" }};
+        cmd[{{ C_CSET }}] = st->cset;
+        cmd[{{ C_XC0 }}] = {{ "st->xc0" if moe else "0" }};
         cmd[{{ C_ACC }}] = al::word(ws->res) + ({{ SHM }});
 {% if qtails %}
-        cmd[{{ C_NG }}] = st[{{ S_K8 }}] >> 4;  // (its 128-k groups)
+        cmd[{{ C_NG }}] = st->k8 >> 4;  // (its 128-k groups)
 {% endif %}
 {% if hc %}
-        cmd[{{ C_HC }}] = (st[{{ S_FLAGS }}] & {{ F_HMIX }}) ? st[{{ S_NS }}] : -st[{{ S_NS }}];  // (an hcu's states: their sum
+        cmd[{{ C_HC }}] = (st->flags & {{ F_HMIX }}) ? st->ns : -st->ns;  // (an hcu's states: their sum
         // through silu, ``hcu``; an hcd's: minus the slots)
 {% endif %}
         cmd[{{ C_KIND }}] = {{ K_SSTRIP }};
         return;
     }
 {% endif %}
-    const int d = st[{{ S_XD }}];
-    st[{{ S_XD }}] = d + 1;
+    const int d = st->xd;
+    st->xd = d + 1;
 {% if packed %}
-    if (d >= st[{{ S_NX }}]) {  // (the last object's strips past the input)
+    if (d >= st->nx) {  // (the last object's strips past the input)
         cmd[{{ C_KIND }}] = {{ K_NOP }};
         return;
     }
     cmd[0] = al::word({{ p }}_strip_x(x, st, d)) + ({{ SHM }});
-    cmd[{{ C_SP }}] = st[{{ S_SP }}];
+    cmd[{{ C_SP }}] = st->sp;
 {% else %}
     cmd[0] = al::word(x->h) + ({{ SHM }});
 {% endif %}
     cmd[1] = w ? al::word(al::step<{{ OBJ_K }}>(w, d & {{ NX_PER_NORM - 1 }})) + ({{ SHM }}) : 0;
     cmd[2] = d;
 {% if SLOTS == 16 %}
-    cmd[3] = st[{{ S_WIN }}] & {{ W_IN }};  // (a later K group: the squares of the earlier ones kept)
+    cmd[3] = st->win & {{ W_IN }};  // (a later K group: the squares of the earlier ones kept)
 {% endif %}
     cmd[{{ C_KIND }}] = {{ K_STRIP }};
 {% if moe %}
-    cmd[3] = st[{{ S_XC0 }}];
-    if (st[{{ S_FLAGS }}] & {{ F_COMB }}) {  // (a combine's object d: slot d's partials into the residual)
+    cmd[3] = st->xc0;
+    if (st->flags & {{ F_COMB }}) {  // (a combine's object d: slot d's partials into the residual)
         cmd[1] = al::word(ws) + ({{ SHM }});
         cmd[{{ C_KIND }}] = {{ K_ACC }};
     }
@@ -725,17 +742,17 @@ __attribute__((minsize)) void {{ p }}_strip_n(const {{ p }}_xo *__restrict x, co
                      int32_t *__restrict cmd)
 {
 {% if post %}
-    int32_t *__restrict st = ws->st;
-    if (st[{{ S_FLAGS }}] & {{ F_POST }}) {  // a header's input strip: [v | r] under [w1 | w_post]
-        const int d = st[{{ S_XD }}];
-        st[{{ S_XD }}] = d + 1;
-        if (d >= st[{{ S_NX }}]) {
+    {{ p }}_st *__restrict st = ws->st;
+    if (st->flags & {{ F_POST }}) {  // a header's input strip: [v | r] under [w1 | w_post]
+        const int d = st->xd;
+        st->xd = d + 1;
+        if (d >= st->nx) {
             cmd[{{ C_KIND }}] = {{ K_NOP }};
             return;
         }
-        const int mir = (st[{{ S_FLAGS }}] & {{ F_KPAIR }}) ? (d & 1) : 0;  // (strip 1 of a K pair: strip 0's values)
+        const int mir = (st->flags & {{ F_KPAIR }}) ? (d & 1) : 0;  // (strip 1 of a K pair: strip 0's values)
         cmd[0] = al::word({{ p }}_strip_x(x, st, d - mir)) + ({{ SHM }});
-        cmd[{{ C_SP }}] = st[{{ S_SP }}] + (mir ? {{ C_MIRROR }} : 0);
+        cmd[{{ C_SP }}] = st->sp + (mir ? {{ C_MIRROR }} : 0);
         cmd[1] = al::word(al::step<{{ POST_K }}>(a, d & {{ NX_PER_NORM - 1 }})) + ({{ SHM }});
         cmd[2] = d;
         cmd[3] = al::word(ws->ivv) + ({{ SHM }});
@@ -754,16 +771,16 @@ __attribute__((minsize)) void {{ p }}_strip(const {{ p }}_xo *__restrict x, {{ p
 // The input is complete: the helper's command for the sum panels (into xs) and the 1 / rms
 __attribute__((minsize)) void {{ p }}_input({{ p }}_mw *__restrict ws, int32_t *__restrict cmd, {{ mp }}_xs *__restrict xs)
 {
-    const int32_t *__restrict st = ws->st;
-    cmd[0] = al::word({{ "al::step<%d>(xs, st[%d])" % (gv.XS_CHUNK, S_XC0) if moe else "xs" }}) + ({{ SHM }});
+    const {{ p }}_st *__restrict st = ws->st;
+    cmd[0] = al::word({{ "al::step<%d>(xs, st->xc0)" % gv.XS_CHUNK if moe else "xs" }}) + ({{ SHM }});
 {% if SLOTS == 16 %}
-    cmd[1] = (st[{{ S_FLAGS }}] & {{ F_NORM }}) && !(st[{{ S_WIN }}] & {{ W_OUT }});  // (1 / rms: the last K group's)
+    cmd[1] = (st->flags & {{ F_NORM }}) && !(st->win & {{ W_OUT }});  // (1 / rms: the last K group's)
 {% else %}
-    cmd[1] = st[{{ S_FLAGS }}] & {{ F_NORM }};
+    cmd[1] = st->flags & {{ F_NORM }};
 {% endif %}
-    cmd[2] = st[{{ S_K8 }}];
+    cmd[2] = st->k8;
 {% if post %}
-    cmd[3] = st[{{ S_IH }}];
+    cmd[3] = st->ih;
 {% endif %}
     cmd[{{ C_KIND }}] = {{ K_INPUT }};
 }
@@ -772,10 +789,10 @@ __attribute__((minsize)) void {{ p }}_input({{ p }}_mw *__restrict ws, int32_t *
 __attribute__((minsize)) void {{ p }}_inv(const float *__restrict r, {{ p }}_mw *__restrict ws)
 {
 {% if moe %}
-    if (ws->st[{{ S_FLAGS }}] & {{ F_NORM }})  // (moe: the expert's gate / up reuses a phase's 1 / rms)
+    if (ws->st->flags & {{ F_NORM }})  // (moe: the expert's gate / up reuses a phase's 1 / rms)
 {% endif %}
 {% if rot %}
-    if (!(ws->st[{{ S_FLAGS }}] & {{ F_PSQ }})) {  // (F_PSQ: the partial sums object's, ``psq``)
+    if (!(ws->st->flags & {{ F_PSQ }})) {  // (F_PSQ: the partial sums object's, ``psq``)
 {% endif %}
 {% for i in range(0, 8 * SLOTS, 32) %}
     aie::store_v(ws->inv + {{ i }}, aie::load_v<32>(r + {{ i }}));
@@ -784,12 +801,12 @@ __attribute__((minsize)) void {{ p }}_inv(const float *__restrict r, {{ p }}_mw 
     }
 {% endif %}
 {% if post %}
-    int32_t *__restrict st = ws->st;
-    if (st[{{ S_FLAGS }}] & {{ F_POST }}) {
-        st[{{ S_ESRC }}] = 3;
-        st[{{ S_EJ }}] = 0;
-        st[{{ S_ESLOT }}] = 0;
-        st[{{ S_NE }}] = st[{{ S_NS }}] * ((st[{{ S_H8 }}] + {{ C_LEN - 1 }}) >> {{ C_LEN.bit_length() - 1 }});
+    {{ p }}_st *__restrict st = ws->st;
+    if (st->flags & {{ F_POST }}) {
+        st->esrc = {{ E_HDR }};
+        st->ej = 0;
+        st->eslot = 0;
+        st->ne = st->ns * ((st->h8 + {{ C_LEN - 1 }}) >> {{ C_LEN.bit_length() - 1 }});
     }
 {% endif %}
 }
@@ -798,27 +815,27 @@ __attribute__((minsize)) void {{ p }}_inv(const float *__restrict r, {{ p }}_mw 
 // our half: the halves run at once)
 __attribute__((minsize)) void {{ p }}_cmd(uint8_t *__restrict a, {{ p }}_mw *__restrict ws, int32_t *__restrict cmd, {{ mp }}_xs *__restrict xs)
 {
-    int32_t *__restrict st = ws->st;
-    const int kc = st[{{ S_KC }}];
+    {{ p }}_st *__restrict st = ws->st;
+    const int kc = st->kc;
     cmd[0] = al::word(a) + ({{ SHM }});
 {% if ink %}
-    if (st[{{ S_FLAGS }}] & {{ F_BLEND }}) {  // (a blend's A object i, ``hblend``; after the last, the blended slice out)
-        const int i = st[{{ S_RT }}];
-        st[{{ S_RT }}] = i + 1;
+    if (st->flags & {{ F_BLEND }}) {  // (a blend's A object i, ``hblend``; after the last, the blended slice out)
+        const int i = st->rt;
+        st->rt = i + 1;
         cmd[1] = cmd[0];
         cmd[2] = al::word(ws->res) + ({{ SHM }});
         cmd[3] = i;
-        cmd[{{ C_SP }}] = st[{{ S_SP }}];
-        cmd[{{ C_BLEND }}] = st[{{ S_BLEND }}];
+        cmd[{{ C_SP }}] = st->sp;
+        cmd[{{ C_BLEND }}] = st->blend;
         cmd[{{ C_KIND }}] = {{ K_BLEND }};
-        st[{{ S_ESRC }}] = 9;
-        st[{{ S_EJ }}] = 0;
-        st[{{ S_NE }}] = i == {{ 2 * BLEND_OBJECTS - 1 }} ? {{ H8 // 32 }} * st[{{ S_SP }}] : 0;
+        st->esrc = {{ E_INK }};
+        st->ej = 0;
+        st->ne = i == {{ 2 * BLEND_OBJECTS - 1 }} ? {{ H8 // 32 }} * st->sp : 0;
         return;
     }
 {% endif %}
 {% if moe and rot %}
-    if (!st[{{ S_TL }}]) {  // (past the tiles: a PARO gate / up's rotation object of its hold buffer, ``hrot``)
+    if (!st->tl) {  // (past the tiles: a PARO gate / up's rotation object of its hold buffer, ``hrot``)
         cmd[2] = al::word(ws) + ({{ SHM }});
         cmd[{{ C_KIND }}] = {{ K_HROT }};
         return;
@@ -826,9 +843,9 @@ __attribute__((minsize)) void {{ p }}_cmd(uint8_t *__restrict a, {{ p }}_mw *__r
 {% endif %}
     cmd[1] = kc;
     cmd[2] = al::word(al::step<{{ gv.XS_CHUNK }}>(xs, kc)) + ({{ SHM }});
-    cmd[3] = st[{{ S_FMT }}]{{ two() }};
+    cmd[3] = st->fmt{{ two() }};
 {% if SLOTS == 16 %}
-    cmd[{{ C_SP }}] = st[{{ S_RT }}];  // (the row tile's accumulator, ``htask``)
+    cmd[{{ C_SP }}] = st->rt;  // (the row tile's accumulator, ``htask``)
 {% endif %}
 {% if hc %}
     cmd[{{ C_HM }}] = al::word(ws) + ({{ SHM }});  // (an hcu's mix, ``htask``)
@@ -841,15 +858,15 @@ __attribute__((minsize)) void {{ p }}_cmd(uint8_t *__restrict a, {{ p }}_mw *__r
 // its chunk, past the row tile's last the next row tile's first (its block's format), as collect then leaves the state
 __attribute__((minsize)) void {{ p }}_cmdn(uint8_t *__restrict a, {{ p }}_mw *__restrict ws, int32_t *__restrict cmd, {{ mp }}_xs *__restrict xs)
 {
-    int32_t *__restrict st = ws->st;
-    int kc = st[{{ S_KC }}] + st[{{ S_NC }}], rt = st[{{ S_RT }}], fmt = st[{{ S_FMT }}];
-    st[{{ S_NC }}] = 1;
-    st[{{ S_AP }}] = al::word(a);  // (our half of the tile: ``tile``)
-    if (kc == st[{{ S_G }}]) {
+    {{ p }}_st *__restrict st = ws->st;
+    int kc = st->kc + st->nc, rt = st->rt, fmt = st->fmt;
+    st->nc = 1;
+    st->ap = al::word(a);  // (our half of the tile: ``tile``)
+    if (kc == st->g) {
         int rt0, row0;
         kc = 0;
-        rt = rt + 1 < st[{{ S_NRT }}] ? rt + 1 : 0;
-        fmt = st[{{ S_B }} + 3 * {{ p }}_block(st, rt, rt0, row0) + 1] & 255;
+        rt = rt + 1 < st->nrt ? rt + 1 : 0;
+        fmt = st->b[3 * {{ p }}_block(st, rt, rt0, row0) + 1] & 255;
     }
     cmd[0] = al::word(a) + ({{ SHM }});
     cmd[1] = kc;
@@ -863,38 +880,38 @@ __attribute__((minsize)) void {{ p }}_cmdn(uint8_t *__restrict a, {{ p }}_mw *__
 // Our half of the tile{{ " (16 slots: of the A object of the helper's last command, ``cmdn``)" if SLOTS == 16 else "" }}
 void {{ p }}_tile({{ "" if SLOTS == 16 else "uint8_t *__restrict a, " }}{{ p }}_mw *__restrict ws, al::panel *__restrict xp, {{ mp }}_xs *__restrict xs)
 {
-    int32_t *__restrict st = ws->st;
+    {{ p }}_st *__restrict st = ws->st;
 {% if SLOTS == 16 %}
-    uint8_t *__restrict a = al::addr<uint8_t>(st[{{ S_AP }}]);
+    uint8_t *__restrict a = al::addr<uint8_t>(st->ap);
 {% endif %}
-    const int kc = st[{{ S_KC }}];
+    const int kc = st->kc;
 {% if moe and rot %}
-    if (!st[{{ S_TL }}])  // (the helper's ``hrot``)
+    if (!st->tl)  // (the helper's ``hrot``)
         return;
 {% endif %}
 {% if ink %}
-    if (st[{{ S_FLAGS }}] & {{ F_BLEND }})  // (a blend's object: the helper's, ``hblend``)
+    if (st->flags & {{ F_BLEND }})  // (a blend's object: the helper's, ``hblend``)
         return;
 {% endif %}
 {% if WIN in (5, 6, 7) %}
-    if (st[{{ S_TEND }}]) {
+    if (st->tend) {
         event1();
-        st[{{ S_TEND }}] = 0;
+        st->tend = 0;
     }
 {% endif %}
     {{ p }}_Win<1> w_;
-    {{ mp }}_mmv<0>(a, al::step<{{ gv.XPHC if xh else gv.XP_CHUNK }}>(xp, kc), al::step<{{ gv.XS_CHUNK }}>(xs, kc), ws->yt{{ " + st[%d]" % S_QY if qtails else "" }},
-                    ws->scr.g, st[{{ S_FMT }}]{{ two() }});
+    {{ mp }}_mmv<0>(a, al::step<{{ gv.XPHC if xh else gv.XP_CHUNK }}>(xp, kc), al::step<{{ gv.XS_CHUNK }}>(xs, kc), ws->yt{{ " + st->qy" if qtails else "" }},
+                    ws->scr.g, st->fmt{{ two() }});
 }
 
 // The phase's tiles are through: its last outputs, the residual (F_EMITR) or the staged values' last objects (the
 // staging past them is zero)
-__attribute__((noinline, minsize)) void {{ p }}_fin(int32_t *__restrict st)
+__attribute__((noinline, minsize)) void {{ p }}_fin({{ p }}_st *__restrict st)
 {
 {% if WIN in (8, 9) %}
     event0();
 {% endif %}
-    const int flags = st[{{ S_FLAGS }}], S = st[{{ S_NS }}];
+    const int flags = st->flags, S = st->ns;
 {% if rot %}
     if (flags & {{ F_ROTE }})  // (the rotated copies: ``rote``, per rotation object)
         return;
@@ -903,16 +920,16 @@ __attribute__((noinline, minsize)) void {{ p }}_fin(int32_t *__restrict st)
     if (flags & {{ F_EMITR }}) {
 {% if post %}
         const int v = (flags & {{ F_VOUT }}) ? 1 : 0;  // (v from pend, then its partial sums)
-        st[{{ S_ESRC }}] = 1 + v;
-        st[{{ S_EJ }}] = 0;
-        st[{{ S_NE }}] = S * ((st[{{ S_H8 }}] + {{ C_LEN - 1 }}) >> {{ C_LEN.bit_length() - 1 }}) + v;
+        st->esrc = {{ E_RES }} + v;
+        st->ej = 0;
+        st->ne = S * ((st->h8 + {{ C_LEN - 1 }}) >> {{ C_LEN.bit_length() - 1 }}) + v;
 {% else %}
-        st[{{ S_ESRC }}] = 1;
-        st[{{ S_EJ }}] = 0;
+        st->esrc = {{ E_RES }};
+        st->ej = 0;
 {% if SLOTS == 8 %}
-        st[{{ S_NE }}] = {{ H8 // C_LEN }} << {{ p }}_lsp(S);
+        st->ne = {{ H8 // C_LEN }} << {{ p }}_lsp(S);
 {% else %}
-        st[{{ S_NE }}] = S * {{ H8 // C_LEN }};
+        st->ne = S * {{ H8 // C_LEN }};
 {% endif %}
 {% endif %}
         return;
@@ -920,17 +937,17 @@ __attribute__((noinline, minsize)) void {{ p }}_fin(int32_t *__restrict st)
 {% endif %}
 {% if moe %}
     if (flags & {{ F_EMITA }}) {  // (the last down: acc out, objects of 32 rows: ``emit``)
-        st[{{ S_ESRC }}] = 4;
-        st[{{ S_EJ }}] = 0;
-        st[{{ S_ESLOT }}] = 0;
-        st[{{ S_NE }}] = S * {{ H // 32 }};
+        st->esrc = {{ E_ACC }};
+        st->ej = 0;
+        st->eslot = 0;
+        st->ne = S * {{ H // 32 }};
         return;
     }
     if (flags & {{ F_HOUT + F_ACCUM }})
         return;
 {% endif %}
-    const int t = st[{{ S_STG }}];
-    st[(flags & {{ F_MSG }}) ? {{ S_NM }} : {{ S_NE }}] = t > {{ C_LEN }} ? 2 * S : (t > 0 ? S : 0);
+    const int t = st->stg;
+    st->w()[(flags & {{ F_MSG }}) ? {{ S_NM }} : {{ S_NE }}] = t > {{ C_LEN }} ? 2 * S : (t > 0 ? S : 0);
 }
 
 {% if qtails %}
@@ -945,13 +962,13 @@ __attribute__((noinline)) void {{ p }}_cend({{ p }}_mw *__restrict ws{{ ", float
 // tile's rows past its R zeroed first (the GEMV leaves them undefined, and a residual window past them is the next
 // rows'). Returns whether the row tile's epilogue is skipped (a W_OUT group but a residual phase's last, W_RES: tl the
 // phase's tiles left)
-__attribute__((noinline)) bool {{ p }}_wins(int32_t *__restrict st, float *__restrict yt, float *__restrict wo,
+__attribute__((noinline)) bool {{ p }}_wins({{ p }}_st *__restrict st, float *__restrict yt, float *__restrict wo,
                                             const float *__restrict wi, int tl, int R)
 {
-    const int win = st[{{ S_WIN }}], nl = st[{{ S_NS }}] > 8 ? 2 : 1;  // (a step of 8 slots or fewer: lane 0's rows alone,
+    const int win = st->win, nl = st->ns > 8 ? 2 : 1;  // (a step of 8 slots or fewer: lane 0's rows alone,
     // lane 1's halves of the windows left as they are: unused, a step of more rewrites them from its first group, and the
     // residual's slots 8 .. 15 keep their rows)
-    int wp = st[{{ S_WP }}];
+    int wp = st->wp;
     if (R < 16 || (R > 16 && R < 32)) {  // (rows R .. 31: of each lane's g R / 8 on (R >= 8))
         AIE_LOOP_NO_UNROLL
         for (int g = R >> 3; g < 4; g++) {
@@ -1000,7 +1017,7 @@ __attribute__((noinline)) bool {{ p }}_wins(int32_t *__restrict st, float *__res
             release({{ 48 + L_WF }}, 1);
             wp ^= 2;
         }
-        st[{{ S_WP }}] = wp;
+        st->wp = wp;
         if (!(win & {{ W_RES }})) {  // (no epilogue)
             AIE_LOOP_NO_UNROLL
             for (int l = 0; l < nl; l++) {
@@ -1014,7 +1031,7 @@ __attribute__((noinline)) bool {{ p }}_wins(int32_t *__restrict st, float *__res
         }
         return false;
     }
-    st[{{ S_WP }}] = wp;
+    st->wp = wp;
     return false;
 }
 
@@ -1024,14 +1041,14 @@ __attribute__((noinline)) bool {{ p }}_wins(int32_t *__restrict st, float *__res
 {% include "artlite/decode/design.moe.cc.jinja" %}
 {% endwith %}
 {% endif %}
-// The helper's partial rows: a complete row tile's rows per slot -> the residual or the staging buffers (st[S_NE]
-// C objects / st[S_NM] M objects to emit); after the phase's last tile its last outputs (fin)
+// The helper's partial rows: a complete row tile's rows per slot -> the residual or the staging buffers (st->ne
+// C objects / st->nm M objects to emit); after the phase's last tile its last outputs (fin)
 void {{ p }}_collect(const float *__restrict r, {{ p }}_mw *__restrict ws{{ ", float *__restrict aw" if moe else "" }}{{ ", float *__restrict hres" if LS == 8 else "" }}{{ ", float *__restrict wo, const float *__restrict wi, const float *__restrict hacc" if SLOTS == 16 else "" }})
 {
     {{ p }}_Win<3> w_;
     aie::set_rounding(aie::rounding_mode::conv_even);
 {% if xpages %}
-    if (ws->st[{{ S_FLAGS }}] & {{ F_HOUT + F_ACCUM }}) {  // (an expert's tile: the page of its format collects it where
+    if (ws->st->flags & {{ F_HOUT + F_ACCUM }}) {  // (an expert's tile: the page of its format collects it where
         // the page has room for it, ``pgx``)
         const int32_t xe = al::addr<const volatile int32_t>({{ pg_state }})[2];
         if (xe) {
@@ -1040,24 +1057,24 @@ void {{ p }}_collect(const float *__restrict r, {{ p }}_mw *__restrict ws{{ ", f
         }
     }
 {% endif %}
-    int32_t *__restrict st = ws->st;
+    {{ p }}_st *__restrict st = ws->st;
     float *__restrict yt = ws->yt;
 {% if moe and rot %}
-    if (!st[{{ S_TL }}]) {  // (the helper's ``hrot``: no rows, no outputs)
-        st[{{ S_NE }}] = 0;
-        st[{{ S_NM }}] = 0;
+    if (!st->tl) {  // (the helper's ``hrot``: no rows, no outputs)
+        st->ne = 0;
+        st->nm = 0;
         return;
     }
 {% endif %}
 {% if ink %}
-    if (st[{{ S_FLAGS }}] & {{ F_BLEND }})  // (a blend's object: no rows; its outputs ``cmd``'s)
+    if (st->flags & {{ F_BLEND }})  // (a blend's object: no rows; its outputs ``cmd``'s)
         return;
 {% endif %}
 {% if qtails %}
     // (row groups: the helper's rows are separate rows after ours: its two groups' blocks, or its group's; else its
     // partial sums of our block, at yt + S_QY: a B_QT group's row tile's. Added: a group's blocks hold its row tiles' sums
     // of their chunks before the tail tile's)
-    const int fm = st[{{ S_FMT }}], qy = st[{{ S_QY }}];
+    const int fm = st->fmt, qy = st->qy;
     if (fm & {{ B_G2 + B_G4 + B_G8 }}) {
         const int gh = (fm & {{ B_G8 }}) ? {{ 4 * YB }} : ((fm & {{ B_G4 }}) ? {{ 2 * YB }} : {{ YB }});
         AIE_LOOP_NO_UNROLL
@@ -1070,7 +1087,7 @@ void {{ p }}_collect(const float *__restrict r, {{ p }}_mw *__restrict ws{{ ", f
             aie::store_v(yd + i, aie::add(aie::load_v<32>(yd + i), aie::load_v<32>(r + i)));
     }
 {% elif moe %}
-    const int fm = st[{{ S_FMT }}];
+    const int fm = st->fmt;
     if (fm & {{ B_G4 }})  // (row groups: the helper's rows are separate rows after ours: its two groups' blocks)
         al::copy<{{ 2 * YB }}, 32>(yt + {{ 2 * YB }}, r);
     else if (fm & {{ B_G2 }})  // (its group's block)
@@ -1093,15 +1110,15 @@ void {{ p }}_collect(const float *__restrict r, {{ p }}_mw *__restrict ws{{ ", f
 {% endif %}
     }
 {% elif rowsplit %}
-    float *__restrict yh = yt + {{ p }}_hy(st[{{ S_FMT }}]);  // (a row-split tile: the helper's rows)
+    float *__restrict yh = yt + {{ p }}_hy(st->fmt);  // (a row-split tile: the helper's rows)
     for (int i = 0; i < 64; i += 32)
         aie::store_v(yh + i, aie::add(aie::load_v<32>(yh + i), aie::load_v<32>(r + i)));
 {% elif tail_pairs %}
-    const int kc = st[{{ S_KC }}], more = kc + 1 < st[{{ S_G }}] - (st[{{ S_PT }}] >> 1);  // (a pair's second: its tail came
+    const int kc = st->kc, more = kc + 1 < st->g - (st->pt >> 1);  // (a pair's second: its tail came
     // before)
-    const int pf = st[{{ S_PT }}] & 1;
+    const int pf = st->pt & 1;
 {% if rg %}
-    if (st[{{ S_FMT }}] & {{ B_G4 }})  // (row groups: the helper's rows are separate rows after ours: its two groups' blocks)
+    if (st->fmt & {{ B_G4 }})  // (row groups: the helper's rows are separate rows after ours: its two groups' blocks)
         al::copy<{{ 2 * YB }}, 32>(yt + {{ 2 * YB }}, r);
     else
 {% endif %}
@@ -1120,42 +1137,42 @@ void {{ p }}_collect(const float *__restrict r, {{ p }}_mw *__restrict ws{{ ", f
     for (int i = 0; i < {{ YN }}; i += 32)
         aie::store_v(yt + i, aie::add(aie::load_v<32>(yt + i), aie::load_v<32>(r + i)));
 {% endif %}
-    st[{{ S_NE }}] = 0;
-    st[{{ S_NM }}] = 0;
-    const int tl = st[{{ S_TL }}] - 1;
-    st[{{ S_TL }}] = tl;
+    st->ne = 0;
+    st->nm = 0;
+    const int tl = st->tl - 1;
+    st->tl = tl;
 {% if tail_pairs %}
     if (more) {
-        st[{{ S_KC }}] = kc + 1;
+        st->kc = kc + 1;
         return;
     }
 {% else %}
-    const int kc = st[{{ S_KC }}];
+    const int kc = st->kc;
 {% if qtails %}
-    const int qm = st[{{ S_QM }}], qs = st[{{ S_QS }}];
+    const int qm = st->qm, qs = st->qs;
     if (qs < qm) {  // (a B_QT group's row tile qs: its chunks, then the next one's; after the last, the group's tail tile:
         // the last chunk, as row groups)
-        if (kc + 1 < st[{{ S_G }}] - 1) {
-            st[{{ S_KC }}] = kc + 1;
+        if (kc + 1 < st->g - 1) {
+            st->kc = kc + 1;
             return;
         }
         const int last = qs + 1 == qm;
-        st[{{ S_QS }}] = qs + 1;
-        st[{{ S_QY }}] = last ? 0 : qy + {{ YB }};
-        st[{{ S_KC }}] = last ? st[{{ S_G }}] - 1 : st[{{ S_XC0 }}];
-        st[{{ S_FMT }}] = last ? fm | {{ B_G4 }} : fm;
+        st->qs = qs + 1;
+        st->qy = last ? 0 : qy + {{ YB }};
+        st->kc = last ? st->g - 1 : {{ "st->xc0" if moe else "0" }};  // (the group's first chunk)
+        st->fmt = last ? fm | {{ B_G4 }} : fm;
         return;
     }
 {% endif %}
-    if (kc + 1 < st[{{ S_G }}]) {
-        st[{{ S_KC }}] = kc + 1;
+    if (kc + 1 < st->g) {
+        st->kc = kc + 1;
         return;
     }
 {% if SLOTS == 16 %}
-    const float *__restrict ha = hacc + {{ YN }} * (st[{{ S_RT }}] & 1);  // (the helper's partial rows of the row tile: lane
+    const float *__restrict ha = hacc + {{ YN }} * (st->rt & 1);  // (the helper's partial rows of the row tile: lane
     // 0's, and lane 1's in a step of more than 8 slots)
     AIE_LOOP_NO_UNROLL
-    for (int l = 0; l < (st[{{ S_NS }}] > 8 ? 2 : 1); l++) {
+    for (int l = 0; l < (st->ns > 8 ? 2 : 1); l++) {
         AIE_LOOP_UNROLL_FULL
         for (int i = 0; i < {{ YN // 2 }}; i += 64)
             aie::store_v(yt + {{ YN // 2 }} * l + i, aie::add(aie::load_v<64>(yt + {{ YN // 2 }} * l + i), aie::load_v<64>(ha + {{ YN // 2 }} * l + i)));
@@ -1171,66 +1188,66 @@ __attribute__((noinline)) void {{ p }}_cend({{ p }}_mw *__restrict ws{{ ", float
 {
     {{ p }}_Win<3> w_;
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = ws->st;
+    {{ p }}_st *__restrict st = ws->st;
     float *__restrict yt = ws->yt;
-    const int qm = st[{{ S_QM }}];
+    const int qm = st->qm;
 {% endif %}
-    st[{{ S_KC }}] = {{ "st[%d]" % S_XC0 if moe else "0" }};
-    const int rt = st[{{ S_RT }}], nrt = rt + 1 < st[{{ S_NRT }}] ? rt + 1 : 0;
-    st[{{ S_RT }}] = nrt;
+    st->kc = {{ "st->xc0" if moe else "0" }};
+    const int rt = st->rt, nrt = rt + 1 < st->nrt ? rt + 1 : 0;
+    st->rt = nrt;
     int rt0, row0;
     const int b = {{ p }}_block(st, rt, rt0, row0);
 {% if split %}
-    const int fw = st[{{ S_B }} + 3 * b + 1], R = {{ p }}_rtab[st[{{ S_FMT }}]];  // (the tile's format: a split block's part's)
+    const int fw = st->b[3 * b + 1], R = {{ p }}_rtab[st->fmt];  // (the tile's format: a split block's part's)
 {% else %}
-    const int fw = st[{{ S_B }} + 3 * b + 1], R = {{ p }}_rtab[fw & 255];
+    const int fw = st->b[3 * b + 1], R = {{ p }}_rtab[fw & 255];
 {% endif %}
-    const int bn = b + 1 < st[{{ S_NB }}] && nrt >= st[{{ S_B }} + 3 * b] ? b + 1 : (nrt ? b : 0);  // (the next row tile's)
+    const int bn = b + 1 < st->nb && nrt >= st->b[3 * b] ? b + 1 : (nrt ? b : 0);  // (the next row tile's)
 {% if tail_pairs %}
     {{ p }}_pplace(st, bn, nrt);
 {% endif %}
 {% if qtails %}
-    const int nfw = st[{{ S_B }} + 3 * bn + 1];
-    st[{{ S_FMT }}] = nfw & {{ 255 + B_G2 + B_G4 + B_G8 }};
+    const int nfw = st->b[3 * bn + 1];
+    st->fmt = nfw & {{ 255 + B_G2 + B_G4 + B_G8 }};
     // (a tile's outputs: G R rows; a B_QT group's: its row tiles', the groups 4 R rows apart; the next group's row tiles)
     const int G = qm ? qm : ((fw & {{ B_G8 }}) ? 8 : ((fw & {{ B_G4 }}) ? 4 : ((fw & {{ B_G2 }}) ? 2 : 1)));
     const int r0 = (rt - rt0) * R * (qm ? 4 : G);
-    st[{{ S_QM }}] = (nfw & {{ B_QT }}) ? (nrt + 1 < st[{{ S_B }} + 3 * bn] ? 4 : ((nfw >> {{ B_QM }}) & 3) + 1) : 0;
-    st[{{ S_QS }}] = 0;
-    st[{{ S_QY }}] = 0;
-    int nv = st[{{ S_B }} + 3 * b + 2] - r0;
+    st->qm = (nfw & {{ B_QT }}) ? (nrt + 1 < st->b[3 * bn] ? 4 : ((nfw >> {{ B_QM }}) & 3) + 1) : 0;
+    st->qs = 0;
+    st->qy = 0;
+    int nv = st->b[3 * b + 2] - r0;
     if (nv > R * G)
         nv = R * G;
 {% elif rg %}
-    st[{{ S_FMT }}] = st[{{ S_B }} + 3 * bn + 1] & {{ 255 + B_G2 + B_G4 }};
+    st->fmt = st->b[3 * bn + 1] & {{ 255 + B_G2 + B_G4 }};
     const int G = (fw & {{ B_G4 }}) ? 4 : ((fw & {{ B_G2 }}) ? 2 : 1);  // (a tile's outputs: G R rows)
     const int r0 = (rt - rt0) * R * G;
-    int nv = st[{{ S_B }} + 3 * b + 2] - r0;
+    int nv = st->b[3 * b + 2] - r0;
     if (nv > R * G)
         nv = R * G;
 {% else %}
-    st[{{ S_FMT }}] = st[{{ S_B }} + 3 * bn + 1] & 255;
+    st->fmt = st->b[3 * bn + 1] & 255;
     const int r0 = (rt - rt0) * R;
-    int nv = st[{{ S_B }} + 3 * b + 2] - r0;
+    int nv = st->b[3 * b + 2] - r0;
     if (nv > R)
         nv = R;
 {% endif %}
 {% if SLOTS == 16 %}
     // (a residual phase's rows: the updated residual (its windows), staged as F_EMITR's outputs)
-    const int flags = st[{{ S_FLAGS }}] & ~{{ F_RESID }}, S = st[{{ S_NS }}];
+    const int flags = st->flags & ~{{ F_RESID }}, S = st->ns;
 {% else %}
-    const int flags = st[{{ S_FLAGS }}], S = st[{{ S_NS }}];
+    const int flags = st->flags, S = st->ns;
 {% endif %}
-    const int n = st[{{ S_STG }}];
+    const int n = st->stg;
 {% if hc %}
     if (flags & {{ F_HMIX }}) {  // (an hcu's tile: the rows collected, the helper's mix of them after the next tile,
         // ``hpost``; the phase's last: the helper's mix of the last rows, ``htmixc``)
-        st[{{ S_HQ }}] = row0 + r0 + nv;
-        st[{{ S_NHM }}] = row0 + r0 + nv == {{ hc * H8 }};
+        st->hq = row0 + r0 + nv;
+        st->nhm = row0 + r0 + nv == {{ hc * H8 }};
     }
 {% endif %}
 {% if SLOTS == 16 %}
-    if (st[{{ S_WIN }}] && {{ p }}_wins(st, yt, wo, wi, tl, R))  // (row windows)
+    if (st->win && {{ p }}_wins(st, yt, wo, wi, tl, R))  // (row windows)
         return;
 {% endif %}
 {% if moe %}
@@ -1271,13 +1288,13 @@ __attribute__((noinline)) void {{ p }}_cend({{ p }}_mw *__restrict ws{{ ", float
     int add = 0;
     if (gu) {
         {{ p }}_rows(ws, flags & ~{{ F_GU }}, {{ YB }} * G);  // (F_WS: 1 / rms times the expert's scale)
-        st[{{ S_NQGU }}] = 1;
+        st->nqgu = 1;
         // (the group's G R / 16 windows; those of the unit's outputs (the block's valid rows / 2) written: a unit's last
         // group of 13-row tiles ends in zero rows)
-        const int nw = (G * R) >> 4, left = ((st[{{ S_B }} + 3 * b + 2] >> 1) - n) >> 3;
-        st[{{ S_QY }}] = G | (left < nw ? left : nw) << 4 | R << 8 | n << 16;  // (for ``qgu``, which zeroes it: the next
+        const int nw = (G * R) >> 4, left = ((st->b[3 * b + 2] >> 1) - n) >> 3;
+        st->qy = G | (left < nw ? left : nw) << 4 | R << 8 | n << 16;  // (for ``qgu``, which zeroes it: the next
         // group's first row tile's yt)
-        st[{{ S_STG }}] = n + 8 * nw;
+        st->stg = n + 8 * nw;
         if (tl == 0)
             {{ p }}_fin(st);
         return;
@@ -1432,26 +1449,26 @@ __attribute__((noinline)) void {{ p }}_cend({{ p }}_mw *__restrict ws{{ ", float
 {% endif %}
 {% endif %}
 {% endif %}
-    st[{{ S_STG }}] = n + add;
+    st->stg = n + add;
     if (n + add >= {{ C_LEN }}{{ " && !(flags & %d)" % F_HOUT if moe else "" }})
-        st[(flags & {{ F_MSG }}) ? {{ S_NM }} : {{ S_NE }}] = S;
+        st->w()[(flags & {{ F_MSG }}) ? {{ S_NM }} : {{ S_NE }}] = S;
     if (tl == 0)
         {{ p }}_fin(st);
 }
 
-// The next C (or M) object: slot e's first C_LEN staged values (after the last slot: the staging moves down), or
-// the residual's next object of a slot
+// The next C (or M) object from its source st->esrc (``protocol``'s E_*): E_STG, slot e's first C_LEN staged values
+// (after the last slot: the staging moves down), E_RES, the residual's next object of a slot, ..
 __attribute__((minsize)) void {{ p }}_emit({{ p }}_mw *__restrict ws, {{ p }}_co *__restrict c{{ ", const float *__restrict aw" if moe else "" }}{{ ", float *__restrict hres" if LS == 8 else "" }})
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = ws->st;
+    {{ p }}_st *__restrict st = ws->st;
 {% if hc %}
-    if (st[{{ S_ESRC }}] == 10) {  // (hc: a combine's stream, ``hcombc``) its x's n objects, its x gamma's; after the last
+    if (st->esrc == {{ E_HC }}) {  // (hc: a combine's stream, ``hcombc``) its x's n objects, its x gamma's; after the last
         // the sums (the helper's S_HN, S_EJ, S_NE)
-        const int j = st[{{ S_EJ }}], n = st[{{ S_HN }}];
-        st[{{ S_EJ }}] = j + 1;
+        const int j = st->ej, n = st->hn;
+        st->ej = j + 1;
         const float *__restrict src = j < 0 ? ws->res + {{ RES_PITCH }} + 32 * (j & {{ H8 // 32 - 1 }})  // (the Engram's row)
-                                    : j < n ? al::addr<const float>(st[{{ S_HX }}]) + 32 * j
+                                    : j < n ? al::addr<const float>(st->hx) + 32 * j
                                             : (j < 2 * n ? reinterpret_cast<const float *>(ws->hold.h) + 32 * (j - n)
                                                          : reinterpret_cast<const float *>(ws->stg.h) + 32 * (j - 2 * n));
         aie::store_v(c->f, aie::load_v<32>(src));
@@ -1459,19 +1476,20 @@ __attribute__((minsize)) void {{ p }}_emit({{ p }}_mw *__restrict ws, {{ p }}_co
     }
 {% endif %}
 {% if ink %}
-    if (st[{{ S_ESRC }}] >= 8) {  // (F_INK) 8: the history window (row r < 3: the X object's, then res's), 9: the staging
-        const int r = st[{{ S_ESLOT }}], j = st[{{ S_EJ }}];
+    if (st->esrc >= {{ E_HIST }}) {  // (F_INK: E_HIST, E_INK, the last two) the history window (row r < 3: the X object's,
+        // then res's), or the staging
+        const int r = st->eslot, j = st->ej;
         const float *__restrict src;
-        if (st[{{ S_ESRC }}] == 9) {  // (past cur's slice and the partial sums: the slice again, the bank's copy; then the
+        if (st->esrc == {{ E_INK }}) {  // (past cur's slice and the partial sums: the slice again, the bank's copy; then the
             // message mixes' sums in the helper's scratch, S_IX)
-            const int n0 = {{ H8 // 32 }} * st[{{ S_SP }}] + 4, nb = (st[{{ S_INKN }}] >> 16) & 1 ? n0 - 4 : 0;
-            src = j < n0 + nb ? ws->res + 32 * (j < n0 ? j : j - n0) : al::addr<const float>(st[{{ S_IX }}]) + 32 * (j - n0 - nb);
-            st[{{ S_EJ }}] = j + 1;
+            const int n0 = {{ H8 // 32 }} * st->sp + 4, nb = (st->inkn >> 16) & 1 ? n0 - 4 : 0;
+            src = j < n0 + nb ? ws->res + 32 * (j < n0 ? j : j - n0) : al::addr<const float>(st->ix) + 32 * (j - n0 - nb);
+            st->ej = j + 1;
         } else {
-            src = r < 3 ? al::addr<const float>(st[{{ S_IX }}]) + {{ H8 }} * r + 32 * j : ws->res + {{ RES_PITCH }} * (r - 3 + (st[{{ S_PQ }}] & 255)) + 32 * j;
+            src = r < 3 ? al::addr<const float>(st->ix) + {{ H8 }} * r + 32 * j : ws->res + {{ RES_PITCH }} * (r - 3 + (st->pq & 255)) + 32 * j;
             const int last = j + 1 == {{ H8 // 32 }};
-            st[{{ S_EJ }}] = last ? 0 : j + 1;
-            st[{{ S_ESLOT }}] = last ? r + 1 : r;
+            st->ej = last ? 0 : j + 1;
+            st->eslot = last ? r + 1 : r;
         }
         aie::store_v(c->f, aie::load_v<32>(src));
         return;
@@ -1481,37 +1499,32 @@ __attribute__((minsize)) void {{ p }}_emit({{ p }}_mw *__restrict ws, {{ p }}_co
     // (acc: its counter over slot 4 + object, the 4 objects of 32 rows of a slot's 128 rows j in a row: a combine's object,
     // half j & 1 of column j / 2's slice)
 {% if CPARTS == 2 %}
-    const int s = st[{{ S_ESLOT }}], S = st[{{ S_NS }}] << (st[{{ S_ESRC }}] == 4 ? 2 : 0);
+    const int s = st->eslot, S = st->ns << (st->esrc == {{ E_ACC }} ? 2 : 0);
 {% else %}
     // (acc: its counter over slot {{ H8 // 32 }} + object, the {{ H8 // 32 }} objects of 32 rows of a slot's slice of
     // column j in a row: a combine's objects, [column][96] per slot and third)
-    const int s = st[{{ S_ESLOT }}], S = st[{{ S_NS }}] * (st[{{ S_ESRC }}] == 4 ? {{ H8 // 32 }} : 1);
+    const int s = st->eslot, S = st->ns * (st->esrc == {{ E_ACC }} ? {{ H8 // 32 }} : 1);
 {% endif %}
 {% else %}
-    const int s = st[{{ S_ESLOT }}], S = st[{{ S_NS }}];
+    const int s = st->eslot, S = st->ns;
 {% endif %}
 {% if rot %}
-    if (st[{{ S_ESRC }}] == 6) {  // (a rotation's staged objects, in a row)
-        const int j = st[{{ S_EJ }}];
-        st[{{ S_EJ }}] = j + 1;
+    if (st->esrc == {{ E_ROT }}) {  // (a rotation's staged objects, in a row)
+        const int j = st->ej;
+        st->ej = j + 1;
         aie::store_v(c->h, aie::load_v<64>(ws->stg.h + {{ C_LEN }} * j));
         return;
     }
 {% endif %}
     const int last = s + 1 == S;
-    st[{{ S_ESLOT }}] = last ? 0 : s + 1;
+    st->eslot = last ? 0 : s + 1;
 {% if post %}
-    const int src = st[{{ S_ESRC }}];
+    const int src = st->esrc;
+    if (src) {  // (E_RES, E_PEND, E_HDR{{ ", E_RUPD" if rot else "" }})
+        const int j = st->ej, h8 = st->h8, nobj = (h8 + {{ C_LEN - 1 }}) >> {{ C_LEN.bit_length() - 1 }};
+        if (j == nobj) {  // (E_PEND) the column's sums of squares of v: [slot 4][8 lanes] fp32{{ " (E_RUPD: of res)" if rot else "" }}
 {% if rot %}
-    if (src) {  // 1: res, 2: pend then its partial sums, 3: res (a header's update) then back to the staging, 7: res then its
-        // partial sums (an R phase's: ``wpupd``)
-{% else %}
-    if (src) {  // 1: res, 2: pend then its partial sums, 3: res (a header's update) then back to the staging
-{% endif %}
-        const int j = st[{{ S_EJ }}], h8 = st[{{ S_H8 }}], nobj = (h8 + {{ C_LEN - 1 }}) >> {{ C_LEN.bit_length() - 1 }};
-        if (j == nobj) {  // (src 2) the column's sums of squares of v: [slot 4][8 lanes] fp32{{ " (src 7: of res)" if rot else "" }}
-{% if rot %}
-            const float *__restrict pv = ws->pend - (src == 7 ? {{ (w_.pend - w_.res) // 4 }} : 0);
+            const float *__restrict pv = ws->pend - (src == {{ E_RUPD }} ? {{ (w_.pend - w_.res) // 4 }} : 0);
 {% else %}
             const float *__restrict pv = ws->pend;
 {% endif %}
@@ -1527,19 +1540,19 @@ __attribute__((minsize)) void {{ p }}_emit({{ p }}_mw *__restrict ws, {{ p }}_co
             aie::store_v(c->f, sq.template to_vector<float>());
             return;
         }
-        st[{{ S_EJ }}] = last ? j + 1 : j;
-        const float *__restrict pr = ws->res + (src == 2 ? {{ w_.pend - w_.res }} / 4 : 0) + {{ RES_PITCH }} * s + {{ C_LEN }} * j;
+        st->ej = last ? j + 1 : j;
+        const float *__restrict pr = ws->res + (src == {{ E_PEND }} ? {{ w_.pend - w_.res }} / 4 : 0) + {{ RES_PITCH }} * s + {{ C_LEN }} * j;
         aie::store_v(c->h, aie::accum<accfloat, 64>(aie::load_v<64>(pr)).template to_vector<bfloat16>());
-        if (src == 3 && last && j + 1 == nobj)
-            st[{{ S_ESRC }}] = 0;
+        if (src == {{ E_HDR }} && last && j + 1 == nobj)
+            st->esrc = {{ E_STG }};
         return;
     }
 {% elif SLOTS != 16 %}{# (16 slots: the residual's outputs are staged rows, ``collect``) #}
-    if (st[{{ S_ESRC }}]) {
-        const int j = st[{{ S_EJ }}];
-        st[{{ S_EJ }}] = last ? j + 1 : j;
+    if (st->esrc) {
+        const int j = st->ej;
+        st->ej = last ? j + 1 : j;
 {% if moe %}
-        if (st[{{ S_ESRC }}] == 4) {  // 4: acc (fp32 [slot][H])
+        if (st->esrc == {{ E_ACC }}) {  // (acc: fp32 [slot][H])
 {% if CPARTS == 2 %}
             aie::store_v(c->f, aie::load_v<32>(aw + {{ ACC_AT // 4 }} + {{ H }} * (s >> 2) + 128 * j + 32 * (s & 3)));
 {% else %}
@@ -1548,7 +1561,7 @@ __attribute__((minsize)) void {{ p }}_emit({{ p }}_mw *__restrict ws, {{ p }}_co
 {% endif %}
             return;
         }
-        if (st[{{ S_ESRC }}] == 5) {  // 5: the routing's objects (S_NS 1)
+        if (st->esrc == {{ E_ROUTE }}) {  // (S_NS 1)
             aie::store_v(c->h, aie::load_v<64>(ws->rbuf.h + {{ C_LEN }} * j));
             return;
         }
@@ -1556,7 +1569,7 @@ __attribute__((minsize)) void {{ p }}_emit({{ p }}_mw *__restrict ws, {{ p }}_co
 {% if LS == 8 %}
         // (the next input's x, [k block][slot SP][8]: a column's whole rows in DDR, not 16 bytes of a slot at a time)
         const int ls = {{ p }}_lsp(S), q = (64 >> ls) * j;
-        st[{{ S_EJ }}] = j + 1;
+        st->ej = j + 1;
         const float *__restrict pa = ws->res + q;
         if (ls == 0) {
             aie::store_v(c->h, aie::accum<accfloat, 64>(aie::load_v<64>(pa)).template to_vector<bfloat16>());
@@ -1576,7 +1589,7 @@ __attribute__((minsize)) void {{ p }}_emit({{ p }}_mw *__restrict ws, {{ p }}_co
 {% if hc %}
         float *__restrict pr = ws->res + {{ RES_PITCH }} * s + {{ C_LEN }} * j;
         aie::store_v(c->h, aie::accum<accfloat, 64>(aie::load_v<64>(pr)).template to_vector<bfloat16>());
-        if (st[{{ S_FLAGS }}] & {{ F_HMIX }})  // (an hcu's mix out: res zero for its block's outputs)
+        if (st->flags & {{ F_HMIX }})  // (an hcu's mix out: res zero for its block's outputs)
             aie::store_v(pr, aie::zeros<float, 64>());
 {% else %}
         const float *__restrict pr = ws->res + {{ RES_PITCH }} * s + {{ C_LEN }} * j;
@@ -1594,7 +1607,7 @@ __attribute__((minsize)) void {{ p }}_emit({{ p }}_mw *__restrict ws, {{ p }}_co
         aie::store_v(stg + {{ 2 * C_LEN }} * i, aie::load_v<64>(stg + {{ 2 * C_LEN }} * i + {{ C_LEN }}));
         aie::store_v(stg + {{ 2 * C_LEN }} * i + {{ C_LEN }}, aie::zeros<bfloat16, 64>());
     }
-    st[{{ S_STG }}] -= {{ C_LEN }};
+    st->stg -= {{ C_LEN }};
 }
 
 {% if rot %}
@@ -1616,13 +1629,13 @@ __attribute__((minsize)) void {{ p }}_relay(const bfloat16 *__restrict r, bfloat
 // counts and the phase's state, or a slot's residual slice -> its residual (``begin``'s F_MAIN objects){{ "; the route object (``route``), an expert object (``hexpert``); a combine" if moe else "" }}
 __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict m, const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws, int32_t col{{ ", float *__restrict hres" if LS == 8 else "" }}{{ ", %s_ist *__restrict ist" % p if ink else "" }}{{ ", float *__restrict wo" if SLOTS == 16 else "" }})
 {
-    int32_t *__restrict st = ws->st;
+    {{ p }}_st *__restrict st = ws->st;
     const int flags = m[{{ M_FLAGS }}];
 {% if hc %}
     if (flags & {{ F_HMIX }}) {  // (an hcu: its streams' rows into a zero hold buffer, ``slot``'s F_HMIX; none mixed)
         {{ p }}_zv(ws->hold.f, {{ 4 * H8 * 4 // 64 }});
-        st[{{ S_HQ }}] = 0;
-        st[{{ S_HMD }}] = 0;
+        st->hq = 0;
+        st->hmd = 0;
     }
 {% endif %}
     if (flags & {{ F_LOADR }}) {
@@ -1635,14 +1648,14 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
         // (4 windows of the residual [slot][H / 8]: out through the main core's window-out buffers wo (its locks as our
         // north neighbour's) into the memtile, ``loadr_task``)
         const float *__restrict pv = x->f;
-        int wp = st[{{ S_WP }}];
+        int wp = st->wp;
         for (int j = 0; j < 4; j++) {
             acquire_greater_equal({{ 32 + L_WE }}, 1);
             {{ p }}_cv(wo + {{ WIN_FLOATS }} * ((wp >> 1) & 1), pv + {{ WIN_FLOATS }} * j, {{ WIN_FLOATS // 16 }});
             release({{ 32 + L_WF }}, 1);
             wp ^= 2;
         }
-        st[{{ S_WP }}] = wp;
+        st->wp = wp;
 {% elif LS == 8 %}
         {{ p }}_cv({{ p }}_res(ws, hres, m[{{ M_SLOT }}]), x->h, {{ H8 // 16 }});
 {% else %}
@@ -1679,147 +1692,147 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
 {% else %}
     const int nx = m[{{ M_NX }}];
 {% endif %}
-    st[{{ S_NS }}] = m[{{ M_NS }}];
+    st->ns = m[{{ M_NS }}];
 {% if packed and SLOTS >= 8 %}
     const int sp = m[{{ M_SP }}], lper = {{ lper("sp", SLOTS) }};  // (the host's: gdn_out 8)
 {% elif packed %}
     const int sp = m[{{ M_NS }}] == 1 ? 1 : (m[{{ M_NS }}] == 2 ? 2 : 4), lper = {{ lper("sp", 4) }};
 {% elif rot %}
     const int lper = 0;  // (inputs of the design's slots: an object a strip; the rotations read S_SP)
-    st[{{ S_SP }}] = {{ SLOTS }};
+    st->sp = {{ SLOTS }};
 {% endif %}
 {% if packed %}
-    st[{{ S_SP }}] = sp;
-    st[{{ S_NXS }}] = 1 << lper;
-    st[{{ S_NXS1 }}] = (1 << lper) - 1;
+    st->sp = sp;
+    st->nxs = 1 << lper;
+    st->nxs1 = (1 << lper) - 1;
 {% endif %}
 {% if states %}
     if (flags & {{ F_STATES }}) {  // (fp32 state objects: a command each, ``post``)
-        st[{{ S_NXS }}] = 1;
-        st[{{ S_NXS1 }}] = 0;
-        st[{{ S_NST }}] = (m[{{ M_NR }}] > 1) + (m[{{ M_NR }}] > 2) + (m[{{ M_NR }}] > 4);  // (log2 of the states: 1 .. 8)
-        st[{{ S_CSET }}] = m[{{ M_CSET }}];
-        st[{{ S_NCF }}] = (flags & {{ F_COEF }}) ? 1 : 0;
-        st[{{ S_CQN }}] = m[{{ M_NQ }}] | m[{{ M_NMIX }}] << 8;
+        st->nxs = 1;
+        st->nxs1 = 0;
+        st->nst = (m[{{ M_NR }}] > 1) + (m[{{ M_NR }}] > 2) + (m[{{ M_NR }}] > 4);  // (log2 of the states: 1 .. 8)
+        st->cset = m[{{ M_CSET }}];
+        st->ncf = (flags & {{ F_COEF }}) ? 1 : 0;
+        st->cqn = m[{{ M_NQ }}] | m[{{ M_NMIX }}] << 8;
 {% if hc %}
-        st[{{ S_SP }}] = 4;  // (an HC state object: the 4 slots' [k block 32][slot 4][8], of one slot the streams', ``decode.hc``)
+        st->sp = 4;  // (an HC state object: the 4 slots' [k block 32][slot 4][8], of one slot the streams', ``decode.hc``)
 {% endif %}
     }
 {% if hc %}
     if (flags & {{ F_HMIX }})  // (an hcu: the streams' x gamma objects before its states; of one slot their one object)
-        st[{{ S_NHG }}] = m[{{ M_NS }}] == 1 ? 1 : {{ hc }};
-    st[{{ S_HS }}] = 0;
+        st->nhg = m[{{ M_NS }}] == 1 ? 1 : {{ hc }};
+    st->hs = 0;
 {% endif %}
 {% endif %}
 {% if ink %}
     if (flags & {{ F_INK }}) {  // (the rows into a zeroed res, then the residual stream's step)
         const int inkn = m[{{ M_INKN }}];
-        st[{{ S_NINK }}] = 1;
-        const int pr = st[{{ S_PARTS }}];  // (its passes: one per part of the step, from slot 0)
-        st[{{ S_NPART }}] = pr ? pr & 15 : 1;
-        st[{{ S_PQ }}] = (pr ? pr >> 4 : m[{{ M_NS }}]) << 8;
-        st[{{ S_NIQB }}] = (inkn >> 12) & 15 ? 1 : 0;
-        st[{{ S_INKN }}] = inkn;
+        st->nink = 1;
+        const int pr = st->parts;  // (its passes: one per part of the step, from slot 0)
+        st->npart = pr ? pr & 15 : 1;
+        st->pq = (pr ? pr >> 4 : m[{{ M_NS }}]) << 8;
+        st->niqb = (inkn >> 12) & 15 ? 1 : 0;
+        st->inkn = inkn;
         {{ p }}_zv(ws->res, {{ SLOTS * RES_PITCH * 4 // 64 }});
     }
 {% endif %}
-    st[{{ S_NX }}] = nx;
-    st[{{ S_NIN }}] = 1;
+    st->nx = nx;
+    st->nin = 1;
 {% if SLOTS == 16 %}
-    st[{{ S_WIN }}] = m[{{ M_WIN }}];
+    st->win = m[{{ M_WIN }}];
 {% endif %}
-    st[{{ S_K8 }}] = m[{{ M_K }}] >> 3;
-    st[{{ S_NT }}] = m[{{ M_NT }}];
+    st->k8 = m[{{ M_K }}] >> 3;
+    st->nt = m[{{ M_NT }}];
 {% if SLOTS == 16 %}
-    st[{{ S_NT1 }}] = m[{{ M_NT }}] > 0;  // (the tiles' loop's first and others, ``tiles16``)
-    st[{{ S_NTM1 }}] = m[{{ M_NT }}] > 0 ? m[{{ M_NT }}] - 1 : 0;
+    st->nt1 = m[{{ M_NT }}] > 0;  // (the tiles' loop's first and others, ``tiles16``)
+    st->ntm1 = m[{{ M_NT }}] > 0 ? m[{{ M_NT }}] - 1 : 0;
 {% endif %}
-    st[{{ S_G }}] = m[{{ M_G }}];
-    st[{{ S_NRT }}] = m[{{ M_NRT }}];
-    st[{{ S_NB }}] = m[{{ M_NB }}];
+    st->g = m[{{ M_G }}];
+    st->nrt = m[{{ M_NRT }}];
+    st->nb = m[{{ M_NB }}];
     for (int i = 0; i < {{ 3 * NBLK }}; i++)
-        st[{{ S_B }} + i] = m[{{ M_B }} + i];
-    st[{{ S_FMT }}] = m[{{ M_B + 1 }}] & {{ (255 + B_G2 + B_G4 + (B_G8 if qtails else 0)) if rg else 255 }};  // (the first row tile's)
+        st->b[i] = m[{{ M_B }} + i];
+    st->fmt = m[{{ M_B + 1 }}] & {{ (255 + B_G2 + B_G4 + (B_G8 if qtails else 0)) if rg else 255 }};  // (the first row tile's)
 {% if qtails %}
-    st[{{ S_QM }}] = (m[{{ M_B + 1 }}] & {{ B_QT }}) ? (m[{{ M_B }}] > 1 ? 4 : ((m[{{ M_B + 1 }}] >> {{ B_QM }}) & 3) + 1) : 0;
-    st[{{ S_QS }}] = 0;
-    st[{{ S_QY }}] = 0;
+    st->qm = (m[{{ M_B + 1 }}] & {{ B_QT }}) ? (m[{{ M_B }}] > 1 ? 4 : ((m[{{ M_B + 1 }}] >> {{ B_QM }}) & 3) + 1) : 0;
+    st->qs = 0;
+    st->qy = 0;
 {% endif %}
 {% if tail_pairs %}
-    st[{{ S_PT }}] = (m[{{ M_B + 1 }}] & {{ B_PT }}) && m[{{ M_B }}] > 1;  // (the first row tile: a pair's first)
+    st->pt = (m[{{ M_B + 1 }}] & {{ B_PT }}) && m[{{ M_B }}] > 1;  // (the first row tile: a pair's first)
 {% endif %}
-    st[{{ S_TL }}] = m[{{ M_NT }}];
+    st->tl = m[{{ M_NT }}];
 {% if hc %}
     if (m[{{ M_HCOMB }}] != 5)  // (the Engram combine's second half: the first half's sums of squares kept, ``hcomb``)
 {% endif %}
     {{ p }}_zv(ws->stg.h, {{ 2 * SLOTS * C_LEN * 2 // 64 }});
-    st[{{ S_KC }}] = 0;
-    st[{{ S_RT }}] = 0;
-    st[{{ S_XD }}] = 0;
-    st[{{ S_STG }}] = 0;
-    st[{{ S_ESLOT }}] = 0;
-    st[{{ S_EJ }}] = 0;
-    st[{{ S_ESRC }}] = 0;
+    st->kc = 0;
+    st->rt = 0;
+    st->xd = 0;
+    st->stg = 0;
+    st->eslot = 0;
+    st->ej = 0;
+    st->esrc = {{ E_STG }};
 {% if moe %}
     const int xc0 = m[{{ M_XC0 }}];  // (the phase's first chunk of x / sum panels)
-    st[{{ S_XC0 }}] = xc0;
-    st[{{ S_KC }}] = xc0;
-    st[{{ S_G }}] = m[{{ M_G }}] + xc0;
-    st[{{ S_NIN }}] = nx > 0;
+    st->xc0 = xc0;
+    st->kc = xc0;
+    st->g = m[{{ M_G }}] + xc0;
+    st->nin = nx > 0;
     if (flags & {{ F_COMB }}) {  // (its objects add into the residual, which then goes out{{ "; F_ROTE: as its rotated copies" if rot else "" }})
-        st[{{ S_NIN }}] = 0;
+        st->nin = 0;
 {% if rot %}
-        st[{{ S_NE }}] = (flags & {{ F_ROTE }}) ? 0 : m[{{ M_NS }}] * {{ H8 // C_LEN }};
+        st->ne = (flags & {{ F_ROTE }}) ? 0 : m[{{ M_NS }}] * {{ H8 // C_LEN }};
 {% elif ink %}
-        st[{{ S_NE }}] = (flags & {{ F_INK }}) ? 0 : m[{{ M_NS }}] * {{ H8 // C_LEN }};  // (F_INK: the step's own)
+        st->ne = (flags & {{ F_INK }}) ? 0 : m[{{ M_NS }}] * {{ H8 // C_LEN }};  // (F_INK: the step's own)
 {% elif hc %}
-        st[{{ S_NE }}] = 0;  // (hc: the block's output stays in res for its combine)
+        st->ne = 0;  // (hc: the block's output stays in res for its combine)
 {% else %}
-        st[{{ S_NE }}] = m[{{ M_NS }}] * {{ H8 // C_LEN }};
+        st->ne = m[{{ M_NS }}] * {{ H8 // C_LEN }};
 {% endif %}
-        st[{{ S_ESRC }}] = 1;
+        st->esrc = {{ E_RES }};
 {% if packed %}
-        st[{{ S_NXS }}] = 1;  // (whole objects, not strips: a slot's half's partials each)
-        st[{{ S_NXS1 }}] = 0;
+        st->nxs = 1;  // (whole objects, not strips: a slot's half's partials each)
+        st->nxs1 = 0;
 {% endif %}
     }
 {% endif %}
 {% if post %}
 {% if rot %}
-    st[{{ S_NPS }}] = (flags & {{ F_POST }}) || (flags & {{ F_RPS + F_RUPD }}) == {{ F_RPS + F_RUPD }};  // (an update's first R
+    st->nps = (flags & {{ F_POST }}) || (flags & {{ F_RPS + F_RUPD }}) == {{ F_RPS + F_RUPD }};  // (an update's first R
     // phase: its partial sums object, 1 / rms(v) for the update's R phases)
 {% else %}
-    st[{{ S_NPS }}] = (flags & {{ F_POST }}) ? 1 : 0;
+    st->nps = (flags & {{ F_POST }}) ? 1 : 0;
 {% endif %}
-    st[{{ S_SCALE }}] = m[{{ M_SCALE }}];
-    st[{{ S_COL }}] = col;
-    st[{{ S_H8 }}] = m[{{ M_H8 }}];
-    st[{{ S_IH }}] = m[{{ M_IH }}];
+    st->scale = m[{{ M_SCALE }}];
+    st->col = col;
+    st->h8 = m[{{ M_H8 }}];
+    st->ih = m[{{ M_IH }}];
     if (flags & {{ F_PZERO }})
         {{ p }}_zv(ws->pend, {{ SLOTS * RES_PITCH * 4 // 64 }});
     if (flags & {{ F_NORM + F_POST }})
 {% else %}
     if (flags & {{ F_NORM }})
 {% endif %}
-        st[{{ S_NNO }}] = (nx + {{ NX_PER_NORM - 1 }}) / {{ NX_PER_NORM }};
+        st->nno = (nx + {{ NX_PER_NORM - 1 }}) / {{ NX_PER_NORM }};
     else
 {% if packed %}
-        st[{{ S_NXP }}] = (nx + (1 << lper) - 1) >> lper;  // (input objects of 1 << lper strips)
+        st->nxp = (nx + (1 << lper) - 1) >> lper;  // (input objects of 1 << lper strips)
 {% if moe %}
     if (flags & {{ F_COMB }})
-        st[{{ S_NXP }}] = nx;
+        st->nxp = nx;
 {% endif %}
 {% else %}
-        st[{{ S_NXP }}] = nx;
+        st->nxp = nx;
 {% endif %}
 {% if states %}
     if (flags & {{ F_STATES }}) {  // (its input under one norm-weight object at most)
-        st[{{ S_NNO }}] = (flags & {{ F_NORM }}) ? 1 : 0;
+        st->nno = (flags & {{ F_NORM }}) ? 1 : 0;
 {% if hc %}
         // (M_NX counts every X object for the other cores: the partial sums object and the x gamma objects too)
-        st[{{ S_NXP }}] = nx - st[{{ S_NCF }}] - st[{{ S_NHG }}];
+        st->nxp = nx - st->ncf - st->nhg;
 {% else %}
-        st[{{ S_NXP }}] = (flags & {{ F_NORM }}) ? 0 : nx;
+        st->nxp = (flags & {{ F_NORM }}) ? 0 : nx;
 {% endif %}
     }
 {% endif %}
@@ -1828,27 +1841,27 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
         // ``protocol``'s M_HNI ..; M_HCOMB 2, the step's first: the residual's streams as they are, res zeroed; 3, the
         // Engram's first half of the streams, res zeroed; 5, its second half, res kept (the value); 4, the Engram's sums)
         const int k = m[{{ M_HCOMB }}];
-        st[{{ S_NHI }}] = m[{{ M_HNI }}];
-        st[{{ S_NHA }}] = m[{{ M_HNA }}];
-        st[{{ S_NHC }}] = m[{{ M_HNC }}];
-        st[{{ S_HE }}] = m[{{ M_HE }}];
-        st[{{ S_HS }}] = m[{{ M_HS }}];
-        st[{{ S_NXP }}] = 0;
-        st[{{ S_NIN }}] = 0;
-        st[{{ S_NT }}] = 0;
-        st[{{ S_TL }}] = 0;
+        st->nhi = m[{{ M_HNI }}];
+        st->nha = m[{{ M_HNA }}];
+        st->nhc = m[{{ M_HNC }}];
+        st->he = m[{{ M_HE }}];
+        st->hs = m[{{ M_HS }}];
+        st->nxp = 0;
+        st->nin = 0;
+        st->nt = 0;
+        st->tl = 0;
         if (k == 2 || k == 3)  // (the Engram's: slots 1, 2 its staging, past the slot's x: zero for its slot 0)
             {{ p }}_zv(ws->res, {{ SLOTS * RES_PITCH * 4 // 64 }});
     }
 {% endif %}
 {% if ink %}
     if (flags & {{ F_BLEND }}) {  // (its input object: one strip, ``post``; its A objects: its tiles, ``cmd``)
-        st[{{ S_BLEND }}] = m[{{ M_BLEND }}];
-        st[{{ S_NXP }}] = 1;
-        st[{{ S_NXS1 }}] = 0;
-        st[{{ S_NNO }}] = 0;
-        st[{{ S_NIN }}] = 0;
-        st[{{ S_RT }}] = 0;
+        st->blend = m[{{ M_BLEND }}];
+        st->nxp = 1;
+        st->nxs1 = 0;
+        st->nno = 0;
+        st->nin = 0;
+        st->rt = 0;
     }
 {% endif %}
 {% if pli %}
@@ -1878,22 +1891,8 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
         aie::vector<bfloat16, 32> ih, il;
         al::split2<32>(al::rep8_t(al::inv_rms<{{ 32 * COLS }}, {{ SLOTS }}>(t.template grow<16>(), {{ ple_eps }}f), 0), ih, il);
 {% if rot %}
-        // (a rotated design: no norm-weight objects; the weights as the last R phase left them, ``wpupd``) pl = bf16(p /
-        // rms(p) w + e)
-        const bfloat16 *__restrict w = ws->pli->w;
-        const aie::vector<bfloat16, 32> one = aie::broadcast<bfloat16, 32>(1.0f);
-        AIE_LOOP_NO_UNROLL
-        for (int g = 0; g < 4; g++) {
-            const aie::vector<bfloat16, 8> h8 = aie::load_v<8>(w + 8 * g), l8 = aie::load_v<8>(w + 32 + 8 * g);
-            const aie::vector<bfloat16, 32> wh = h8.template grow_replicate<32>(), wl = l8.template grow_replicate<32>();
-            const aie::accum<accfloat, 32> c = aie::mac(aie::mac(aie::mul(ih, wh), ih, wl), il, wh);  // (1 / rms w)
-            aie::vector<bfloat16, 32> ch, cl;
-            al::split2<32>(c, ch, cl);
-            const aie::vector<bfloat16, 32> pv = aie::load_v<32>(pl + 32 * g);
-            const aie::accum<accfloat, 32> y = aie::mac(aie::mac(aie::mul(aie::load_v<32>(pl + {{ 4 * SLOTS * 8 }} + 32 * g), one),
-                                                                 pv, ch), pv, cl);
-            aie::store_v(pl + 32 * g, y.template to_vector<bfloat16>());
-        }
+        {{ p }}_plfin(pl, ws->pli->w, ih, il);  // (a rotated design: no norm-weight objects; the weights as the last R
+        // phase left them, ``wpupd``)
 {% else %}
         aie::store_v(ws->pli->iv, ih);
         aie::store_v(ws->pli->iv + 32, il);
@@ -1902,17 +1901,17 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
 {% endif %}
 {% if rot %}
     const int nrot = m[{{ M_NRA }}];  // (counted in M_NT: the other cores skip them as tiles)
-    st[{{ S_NT }}] = m[{{ M_NT }}] - nrot;
-    st[{{ S_TL }}] = m[{{ M_NT }}] - nrot;
-    st[{{ S_NIN }}] = nx > 0{{ " && !(flags & %d)" % F_COMB if moe else "" }};
-    st[{{ S_NPQ }}] = (flags & {{ F_PSQ }}) ? 1 : 0;
-    st[{{ S_RG }}] = 0;
-    st[{{ S_RC }}] = 0;
+    st->nt = m[{{ M_NT }}] - nrot;
+    st->tl = m[{{ M_NT }}] - nrot;
+    st->nin = nx > 0{{ " && !(flags & %d)" % F_COMB if moe else "" }};
+    st->npq = (flags & {{ F_PSQ }}) ? 1 : 0;
+    st->rg = 0;
+    st->rc = 0;
     if (flags & {{ F_ROTE }}) {
         const int n = m[{{ M_NRC }}] * {{ H8 // 128 }};
-        st[{{ S_NRA }}] = nrot;
-        st[{{ S_RN }}] = n;
-        st[{{ S_NGA }}] = {{ p }}_nga(n);
+        st->nra = nrot;
+        st->rn = n;
+        st->nga = {{ p }}_nga(n);
     }
     if (flags & {{ F_ROTX }}) {  // (its X objects: the column's slice)
 {% if post %}
@@ -1920,21 +1919,21 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
         // partial sums object counted in M_NX, an R phase's A objects past its rotation objects in M_NT, for the other
         // cores: a padding object, skipped)
         const int n = m[{{ M_RGN }}], per = 16 >> (2 - lper) >> ((flags & {{ F_RACT + F_RPOST + F_RSLOT }}) ? 1 : 0);
-        st[{{ S_NWP }}] = (flags & {{ F_RPS }}) ? 1 : 0;
-        st[{{ S_NASKIP }}] = st[{{ S_NT }}];
-        st[{{ S_NT }}] = 0;
-        st[{{ S_TL }}] = 0;
-        st[{{ S_NRX }}] = (m[{{ M_NX }}] >> lper) - st[{{ S_NPS }}];
+        st->nwp = (flags & {{ F_RPS }}) ? 1 : 0;
+        st->naskip = st->nt;
+        st->nt = 0;
+        st->tl = 0;
+        st->nrx = (m[{{ M_NX }}] >> lper) - st->nps;
 {% else %}
         const int n = m[{{ M_RGN }}], per = 16 >> (2 - lper) >> ((flags & {{ F_RACT }}) ? 1 : 0);
-        st[{{ S_NRX }}] = m[{{ M_NX }}] >> lper;
+        st->nrx = m[{{ M_NX }}] >> lper;
 {% endif %}
-        st[{{ S_NXP }}] = 0;
-        st[{{ S_NNO }}] = 0;
-        st[{{ S_NIN }}] = 0;
-        st[{{ S_RN }}] = n;
-        st[{{ S_NRP }}] = ((n < per ? n : per) + 1) >> 1;
-        st[{{ S_NGA }}] = {{ p }}_nga(n < per ? n : per);
+        st->nxp = 0;
+        st->nno = 0;
+        st->nin = 0;
+        st->rn = n;
+        st->nrp = ((n < per ? n : per) + 1) >> 1;
+        st->nga = {{ p }}_nga(n < per ? n : per);
     }
 {% endif %}
 {% if gu_win and moe %}
@@ -1942,14 +1941,14 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
     for (int i = 0; i < m[{{ M_NB }}]; i++)
         gub |= m[{{ M_B + 1 }} + 3 * i] & {{ B_GU }};
     if (gub) {  // (the slots' gate / up windows: ``guwin``; F_GU or a B_GU block)
-        st[{{ S_GN }}] = 0;
-        st[{{ S_GK }}] = 0;
+        st->gn = 0;
+        st->gk = 0;
         {{ p }}_zv(ws->gw, {{ (64 if wide else 32) * SLOTS * 4 // 64 }});
     }
 {% elif gu_win %}
     if (flags & {{ F_GU }}) {  // (the slots' gate / up windows: ``guwin``)
-        st[{{ S_GN }}] = 0;
-        st[{{ S_GK }}] = 0;
+        st->gn = 0;
+        st->gk = 0;
         {{ p }}_zv(ws->gw, {{ (64 if wide else 32) * SLOTS * 4 // 64 }});
     }
 {% endif %}
@@ -2061,7 +2060,7 @@ void {{ p }}_htask(int32_t *__restrict cmd, float *__restrict r, {{ p }}_hs *__r
 {% endif %}
     if (kind == {{ K_TILE }}) {
 {% if hc %}
-        cmd[{{ C_HC }}] = al::addr<{{ p }}_mw>(cmd[{{ C_HM }}])->st[{{ S_HQ }}] & ~31;  // (an hcu's rows collected before this
+        cmd[{{ C_HC }}] = al::addr<{{ p }}_mw>(cmd[{{ C_HM }}])->st->hq & ~31;  // (an hcu's rows collected before this
         // tile, down to a 32-row block: ``hpost`` mixes them after our answer)
 {% endif %}
         {{ p }}_Win<2> w_;

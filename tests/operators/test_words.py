@@ -89,6 +89,27 @@ def test_features_overlap_unless_exclusive() -> None:
         m.exclusive(m.kind("e", extends=(post,)), post)
 
 
+
+def test_members_of_a_design() -> None:
+    """A design's struct members: the common words and its kinds', the other kinds' words unnamed."""
+    m = WordMap("m", 12)
+    m.common.words("S_NS S_FLAGS")
+    post = m.kind("post")
+    moe = m.kind("moe", exclusive_with=(post,))
+    post.word("S_SCALE", at=4)
+    moe.block("S_SG", 4, at=4)
+    hq = moe.word("S_HQ", at=8)
+    moe.alias("S_HN", hq)
+    assert m.members(post, words=10, prefix="S_").split("\n") == [
+        "int32_t ns;", "int32_t flags;", "int32_t w2_[2];", "int32_t scale;", "int32_t w5_[5];"]
+    assert m.members(moe, words=10, prefix="S_").split("\n") == [
+        "int32_t ns;", "int32_t flags;", "int32_t w2_[2];", "int32_t sg[4];", "union { int32_t hq, hn; };",
+        "int32_t w9_[1];"]
+    with pytest.raises(LayoutError, match="never meet"):
+        m.members(post, moe, words=10, prefix="S_")
+    with pytest.raises(LayoutError, match="past the 8 words"):
+        m.members(moe, words=8, prefix="S_")
+
 def test_kinds_of_two_maps_do_not_mix() -> None:
     a, b = WordMap("a", 4), WordMap("b", 4)
     with pytest.raises(LayoutError, match="another map"):

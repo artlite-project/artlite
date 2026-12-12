@@ -12,15 +12,14 @@ __attribute__((noinline)) void {{ p }}_qacc({{ p }}_mw *__restrict ws, int G, in
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const float *__restrict yt = ws->yt;
-    const int S = ws->st[{{ S_NS }}], st0 = flags & {{ F_ACC0 }};
+    const int S = ws->st->ns, st0 = flags & {{ F_ACC0 }};
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < S; s++) {
         const int32_t wb = __builtin_bit_cast(int32_t, ws->wsc[8 * s]);  // (as integer bits: a float test is a soft-float call)
         if (!(wb & 0x7FFFFFFF) && !st0)  // (an expert the slot does not route to: its rows add zeros)
             continue;
         const float w = __builtin_bit_cast(float, wb);
-        const uint32_t eb = (__builtin_bit_cast(uint32_t, ws->inv[8 * s]) >> 23) & 0xFFu;
-        const aie::vector<float, 16> m = aie::broadcast<float, 16>(__builtin_bit_cast(float, ((263u - eb) << 23) | 0x400000u));
+        const aie::vector<float, 16> m = {{ p }}_grid<16>(ws->inv, s);
         const aie::vector<float, 16> wv = aie::broadcast<float, 16>(w);
         float *__restrict pa = acc + {{ H }} * s + q;
         AIE_LOOP_NO_UNROLL
@@ -40,16 +39,16 @@ __attribute__((noinline)) void {{ p }}_qacc({{ p }}_mw *__restrict ws, int G, in
 // (moe, ``xpages``: the tiles of an expert sub-phase in a format of 16-row tiles, collected by its page, ``pgx``; its
 // template's one block, ``experts``) A row tile through: ``cend``'s bookkeeping; returns the row tile's first output
 // row and sets G (its row groups) and nv (its valid rows)
-[[clang::always_inline]] inline int {{ p }}_xnext(int32_t *__restrict st, int &G, int &nv)
+[[clang::always_inline]] inline int {{ p }}_xnext({{ p }}_st *__restrict st, int &G, int &nv)
 {
-    st[{{ S_KC }}] = st[{{ S_XC0 }}];
-    const int rt = st[{{ S_RT }}];
-    st[{{ S_RT }}] = rt + 1 < st[{{ S_NRT }}] ? rt + 1 : 0;
-    const int fw = st[{{ S_B }} + 1];
-    st[{{ S_FMT }}] = fw & {{ 255 + B_G2 + B_G4 }};
+    st->kc = st->xc0;
+    const int rt = st->rt;
+    st->rt = rt + 1 < st->nrt ? rt + 1 : 0;
+    const int fw = st->b[1];
+    st->fmt = fw & {{ 255 + B_G2 + B_G4 }};
     G = (fw & {{ B_G4 }}) ? 4 : ((fw & {{ B_G2 }}) ? 2 : 1);
     const int r0 = rt * 16 * G;
-    nv = st[{{ S_B }} + 2] - r0;
+    nv = st->b[2] - r0;
     nv = nv > 16 * G ? 16 * G : nv;
     return r0;
 }
@@ -59,12 +58,12 @@ __attribute__((noinline)) void {{ p }}_qacc({{ p }}_mw *__restrict ws, int G, in
 __attribute__((noinline)) void {{ p }}_xgu({{ p }}_mw *__restrict ws, int tl)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = ws->st;
+    {{ p }}_st *__restrict st = ws->st;
     float *__restrict yt = ws->yt;
     int G, nv;
     {{ p }}_xnext(st, G, nv);
-    const int S = st[{{ S_NS }}], n = st[{{ S_STG }}];
-    {{ p }}_rows(ws, st[{{ S_FLAGS }}], {{ YB }});
+    const int S = st->ns, n = st->stg;
+    {{ p }}_rows(ws, st->flags, {{ YB }});
     bfloat16 *__restrict ph = ws->hold.h + 32 * (n >> 3);
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < S; s++) {
@@ -76,7 +75,7 @@ __attribute__((noinline)) void {{ p }}_xgu({{ p }}_mw *__restrict ws, int tl)
     AIE_LOOP_UNROLL_FULL
     for (int i = 0; i < {{ YB }}; i += 16)
         aie::store_v(yt + i, aie::zeros<float, 16>());
-    st[{{ S_STG }}] = n + 8;
+    st->stg = n + 8;
     if (tl == 0)
         {{ p }}_fin(st);
 }
@@ -88,20 +87,19 @@ __attribute__((noinline)) void {{ p }}_xgu({{ p }}_mw *__restrict ws, int tl)
 __attribute__((noinline)) void {{ p }}_xdn({{ p }}_mw *__restrict ws, const float *__restrict r, float *__restrict acc, int tl)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = ws->st;
+    {{ p }}_st *__restrict st = ws->st;
     float *__restrict yt = ws->yt;
     int G, nv;
     acc += {{ p }}_xnext(st, G, nv);
-    const int S = st[{{ S_NS }}], h = (G + 1) >> 1;
-    const bool st0 = st[{{ S_FLAGS }}] & {{ F_ACC0 }};
+    const int S = st->ns, h = (G + 1) >> 1;
+    const bool st0 = st->flags & {{ F_ACC0 }};
     AIE_LOOP_NO_UNROLL
     for (int j = 0; j < G; j++, acc += 16) {
         const float *__restrict yb = j < h ? yt + {{ YB }} * j : r + {{ YB }} * (j - h);
         AIE_LOOP_NO_UNROLL
         for (int s = 0; s < S && 16 * j < nv; s++) {
             const aie::vector<float, 16> w = aie::broadcast<float, 16>(ws->wsc[8 * s]);  // (the slot's 8 lanes of wsc: one value)
-            const uint32_t eb = (__builtin_bit_cast(uint32_t, ws->inv[8 * s]) >> 23) & 0xFFu;
-            const aie::vector<float, 16> m = aie::broadcast<float, 16>(__builtin_bit_cast(float, ((263u - eb) << 23) | 0x400000u));
+            const aie::vector<float, 16> m = {{ p }}_grid<16>(ws->inv, s);
             const aie::vector<float, 16> v = al::mulff<16>(aie::concat(aie::load_v<8>(yb + 8 * s), aie::load_v<8>(yb + {{ 8 * SLOTS }} + 8 * s)), w);
             const aie::vector<float, 16> vg = aie::sub(aie::add(v, m), m);
             float *__restrict pa = acc + {{ H }} * s;
@@ -121,26 +119,26 @@ __attribute__((noinline)) void {{ p }}_xdn({{ p }}_mw *__restrict ws, const floa
 void {{ p }}_pgx_{{ f | lower }}(const float *__restrict r, {{ p }}_mw *__restrict ws, float *__restrict aw)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = ws->st;
+    {{ p }}_st *__restrict st = ws->st;
     float *__restrict yt = ws->yt;
 {% if role >= 2 %}
-    if (!(st[{{ S_FMT }}] & {{ B_G2 + B_G4 }}))  // (row groups: the helper's rows are separate rows after ours, in r at the
+    if (!(st->fmt & {{ B_G2 + B_G4 }}))  // (row groups: the helper's rows are separate rows after ours, in r at the
         // tile's last chunk: ``xdn``'s; else its partial sums of our block)
 {% endif %}
         AIE_LOOP_UNROLL_FULL
         for (int i = 0; i < {{ YB }}; i += 32)
             aie::store_v(yt + i, aie::add(aie::load_v<32>(yt + i), aie::load_v<32>(r + i)));
-    st[{{ S_NE }}] = 0;
-    st[{{ S_NM }}] = 0;
-    const int tl = st[{{ S_TL }}] - 1;
-    st[{{ S_TL }}] = tl;
-    const int kc = st[{{ S_KC }}];
-    if (kc + 1 < st[{{ S_G }}]) {
-        st[{{ S_KC }}] = kc + 1;
+    st->ne = 0;
+    st->nm = 0;
+    const int tl = st->tl - 1;
+    st->tl = tl;
+    const int kc = st->kc;
+    if (kc + 1 < st->g) {
+        st->kc = kc + 1;
         return;
     }
 {% if role == 3 %}
-    if (st[{{ S_FLAGS }}] & {{ F_HOUT }})
+    if (st->flags & {{ F_HOUT }})
         {{ p }}_xgu(ws, tl);
     else
         {{ p }}_xdn(ws, r, aw + {{ ACC_AT // 4 }}, tl);
@@ -164,13 +162,13 @@ __attribute__((minsize)) void {{ p }}_sub({{ p }}_mw *__restrict ws, int32_t *__
 // The next strip of a down's input: the hold buffer's [h | h] (the helper's command)
 __attribute__((minsize)) void {{ p }}_lstrip({{ p }}_mw *__restrict ws, int32_t *__restrict cmd)
 {
-    int32_t *__restrict st = ws->st;
-    const int d = st[{{ S_XD }}];
-    st[{{ S_XD }}] = d + 1;
+    {{ p }}_st *__restrict st = ws->st;
+    const int d = st->xd;
+    st->xd = d + 1;
     cmd[0] = al::word(ws->hold.h) + ({{ SHM }});
     cmd[1] = 0;
     cmd[2] = d;
-    cmd[3] = st[{{ S_XC0 }}];
+    cmd[3] = st->xc0;
 {% if packed %}
     cmd[{{ C_SP }}] = {{ SLOTS }};  // (the hold buffer: every slot's rows)
 {% endif %}
@@ -182,11 +180,11 @@ __attribute__((minsize)) void {{ p }}_lstrip({{ p }}_mw *__restrict ws, int32_t 
 // rows R, the outputs n staged before it, which ``collect`` left in S_QY)
 __attribute__((minsize)) void {{ p }}_qgu({{ p }}_mw *__restrict ws, int32_t *__restrict cmd)
 {
-    int32_t *__restrict st = ws->st;
-    st[{{ S_NQGU }}] = 0;
+    {{ p }}_st *__restrict st = ws->st;
+    st->nqgu = 0;
     cmd[0] = al::word(ws) + ({{ SHM }});
-    cmd[1] = st[{{ S_QY }}];  // (G | R << 8 | n << 16: ``collect``'s)
-    st[{{ S_QY }}] = 0;
+    cmd[1] = st->qy;  // (G | R << 8 | n << 16: ``collect``'s)
+    st->qy = 0;
     cmd[{{ C_KIND }}] = {{ K_QGU }};
 }
 
@@ -197,7 +195,7 @@ __attribute__((minsize)) void {{ p }}_qgu({{ p }}_mw *__restrict ws, int32_t *__
 // sub-phases (per item and half: gate / up, down; the first down stores acc, the last emits it)
 __attribute__((noinline, minsize)) void {{ p }}_hexpert(const int32_t *__restrict m, {{ p }}_mw *__restrict ws)
 {
-    int32_t *__restrict st = ws->st;
+    {{ p }}_st *__restrict st = ws->st;
     int32_t *__restrict pl = ws->plan;
 {% if units %}
     {{ p }}_cv(pl, m, {{ PLAN_SUBS // 16 }});  // (its metadata, the templates per kind, the units' kinds)
@@ -230,10 +228,10 @@ __attribute__((noinline, minsize)) void {{ p }}_hexpert(const int32_t *__restric
 {% if qtails %}
     {{ p }}_zv(ws->hold.h, {{ 2 * SLOTS * OBJ_K // 64 }});  // (the slots an expert's item skips: zeros, ``hqgu``)
 {% endif %}
-    st[{{ S_NSUB }}] = ns;  // (its passes: each sets up its sub-phase first)
-    st[{{ S_NSUBC }}] = 1;
-    st[{{ S_SUB }}] = 0;
-    st[{{ S_NS }}] = m[{{ M_NS }}];
+    st->nsub = ns;  // (its passes: each sets up its sub-phase first)
+    st->nsubc = 1;
+    st->sub = 0;
+    st->ns = m[{{ M_NS }}];
 }
 
 {% if qtails %}
@@ -272,11 +270,12 @@ __attribute__((noinline)) void {{ p }}_hqgu(const int32_t *__restrict cmd, {{ p 
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     {{ p }}_mw *__restrict ws = al::addr<{{ p }}_mw>(cmd[0]);
-    const int32_t *__restrict st = ws->st, *__restrict pl = ws->plan;
+    const {{ p }}_st *__restrict st = ws->st;
+    const int32_t *__restrict pl = ws->plan;
     float *__restrict yt = ws->yt;
     bfloat16 *__restrict hold = ws->hold.h;
-    const int G = cmd[1] & 15, nw = (cmd[1] >> 4) & 15, n = cmd[1] >> 16, S = st[{{ S_NS }}];
-    const int32_t *__restrict wt = pl + {{ M_ITEM }} + {{ ITEM_WORDS }} * (pl[{{ PLAN_SUBS }} + st[{{ S_SUB }}] - 1] >> 5) + 1;
+    const int G = cmd[1] & 15, nw = (cmd[1] >> 4) & 15, n = cmd[1] >> 16, S = st->ns;
+    const int32_t *__restrict wt = pl + {{ M_ITEM }} + {{ ITEM_WORDS }} * (pl[{{ PLAN_SUBS }} + st->sub - 1] >> 5) + 1;
     float *__restrict g = scr->qgu.g, *__restrict u = scr->qgu.u;
     int k = 0;
     AIE_LOOP_NO_UNROLL
@@ -340,10 +339,10 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
 // side chunk, its rows times the item's weights into acc)
 __attribute__((noinline, minsize)) void {{ p }}_hsub({{ p }}_mw *__restrict ws{{ ", %s_ist *__restrict ist" % p if ink else "" }})
 {
-    int32_t *__restrict st = ws->st;
+    {{ p }}_st *__restrict st = ws->st;
     int32_t *__restrict pl = ws->plan;
-    const int j = st[{{ S_SUB }}];
-    st[{{ S_SUB }}] = j + 1;
+    const int j = st->sub;
+    st->sub = j + 1;
     const int w = pl[{{ PLAN_SUBS }} + j], down = w & 1;
     int32_t *__restrict sm = pl + {{ PLAN_META }};
 {% if units %}
@@ -362,13 +361,13 @@ __attribute__((noinline, minsize)) void {{ p }}_hsub({{ p }}_mw *__restrict ws{{
     sm[{{ M_XC0 }}] = down ? {{ SIDE }} : 0;
     {{ p }}_hbegin(sm, nullptr, ws, 0{{ ", ist" if ink else "" }});
 {% if rot %}
-    st[{{ S_NT }}] += down ? 0 : sm[{{ M_NRA }}];  // (a PARO gate / up: its half's rotation object after its tiles: ``hrot``)
+    st->nt += down ? 0 : sm[{{ M_NRA }}];  // (a PARO gate / up: its half's rotation object after its tiles: ``hrot``)
 {% endif %}
-    st[{{ S_FLAGS }}] = sm[{{ M_FLAGS }}];
-    st[{{ S_NIN }}] = down;
-    st[{{ S_NLS }}] = down ? 2 : 0;
-    st[{{ S_NE }}] = 0;
-    st[{{ S_NM }}] = 0;
+    st->flags = sm[{{ M_FLAGS }}];
+    st->nin = down;
+    st->nls = down ? 2 : 0;
+    st->ne = 0;
+    st->nm = 0;
     if (down) {  // (the item's weights per slot)
         const int32_t *__restrict ei = pl + {{ M_ITEM }} + {{ ITEM_WORDS }} * {{ "item" if units else "(w >> 4)" }};
         float *__restrict wsc = ws->wsc;

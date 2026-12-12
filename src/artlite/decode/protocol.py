@@ -265,6 +265,12 @@ _S = STATE.common
  S_RT, S_XD, S_NX, S_STG, S_ESLOT, S_EJ, S_ESRC, S_FMT, S_TL) = _S.words(
     "S_NNO S_NXN S_NXP S_NIN S_NT S_NE S_NSKIP S_NASKIP S_NM S_NR S_FLAGS S_NS S_K8 S_G S_NRT S_NB S_KC S_RT S_XD S_NX "
     "S_STG S_ESLOT S_EJ S_ESRC S_FMT S_TL", at=0)
+# the source of the next emitted object (S_ESRC, ``emit``): the staging, the residual's objects; (post) pend, then its
+# partial sums, the residual (a header's update), then the staging again; (moe) acc, the routing's objects; (rot) a
+# rotation's staged objects, the residual, then its partial sums (an R phase's, ``wpupd``); (ink) the history window, cur's
+# slice and the partial sums (then the message mixes' sums); (hc) a combine's stream
+E_STG, E_RES, E_PEND, E_HDR, E_ACC, E_ROUTE, E_ROT, E_RUPD, E_HIST, E_INK, E_HC = _S.values(
+    "E_STG E_RES E_PEND E_HDR E_ACC E_ROUTE E_ROT E_RUPD E_HIST E_INK E_HC", of="esrc")
 # (``packed`` designs) the slots of an input k block, the strips (helper input commands) of an input object, less one
 S_SP, S_NXS, S_NXS1 = _S.words("S_SP S_NXS S_NXS1")
 # (``gu_win`` designs) the rows in the gate / up windows (a split block's: its next tile's place in its group, ``gusplit``),
