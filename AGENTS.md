@@ -141,8 +141,9 @@ or moved module updates its row).
 - A change that keeps the per-element arithmetic order must produce bit-identical output, not just pass the
   tolerance test.
 - A change of kernel code or of the toolchain refreshes `tests/schedule_ledger.jsonl` in the same commit
-  (`python -m tests.schedule_ledger record APP ... --update`); refactoring checks (design and transaction dumps
-  before and after, data layouts on the host): `docs/development.md` "Checking a change".
+  (`python -m tests.schedule_ledger record APP ... --update`: every app, from its model files' skeletons in
+  `tests/skeletons/`, no model files needed); refactoring checks (design and transaction dumps before and after, data
+  layouts on the host): `docs/development.md` "Checking a change".
 - Long prompts use the essay corpus (`tests/datasets/`): the essays concatenated in file-name order.
 - References (the AIE API headers, MLIR-AIE's examples, Peano's backend and intrinsics, the AMD manuals by
   number): `docs/development.md` "References".

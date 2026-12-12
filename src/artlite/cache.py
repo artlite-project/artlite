@@ -11,7 +11,7 @@ two kinds of directories there, and marks each with a ``CACHEDIR.TAG`` that carr
   the same directory, and a locally built wheel with the same version string gets another one. The keys inside are
   content-only (no tool modification times, no absolute paths: ``operators.build``), so a moved cache keeps them.
 - ``common/`` holds what no toolchain builds: math fits (``kmath/``), the goldens' tools, the server's model index and
-  web UI, the pace calibration.
+  web UI, the pace calibration, the tests' model skeletons as model files (``skeletons/``).
 
 The tag never goes at the root: tar ``--exclude-caches``, borg and restic skip a directory that has one, which must
 not happen to a user's directory that holds the cache too.
@@ -254,11 +254,13 @@ KINDS = (
     Kind("kmath", "common", ("kmath", rf"\w+_{_H}{{16}}\.npy")),
     Kind("goldens", "common", ("goldens", rf"\w+_{_H}{{16}}")),
     Kind("ui", "common", ("ui", r"(?!tmp)[\w.-]+"), True, "index.html"),
+    Kind("skeletons", "common", ("skeletons", rf"{_H}{{16}}"), True, ENTRY_JSON),
     Kind("pace", "common", ("pace.json",), role="state"),
     Kind("server", "common", ("server", "models.json"), role="state"),
     Kind("temp", "common", ("kmath", rf"\w+_{_H}{{16}}\.npy\.\d+\.npy"), role="temp"),
     Kind("temp", "common", ("goldens", rf"\w+_{_H}{{16}}\.\d+\.tmp"), role="temp"),
     Kind("temp", "common", ("ui", r"tmp\w{8}"), True, role="temp"),
+    Kind("temp", "common", ("skeletons", r"tmp\w{8}"), True, role="temp"),
     Kind("temp", "common", ("server", r"\.models\.\w+"), role="temp"),
     Kind("temp", "common", (r"(pace\.json\.\d+|(CACHEDIR\.TAG|gc\.json)\.\d+\.\d+\.tmp)",), role="temp"),
     Kind("trash", "common", ("trash", r".+"), None, role="trash"),
@@ -283,7 +285,7 @@ _STRUCTURE = {"tc": (MARKER, TOOLCHAIN_JSON), "common": (MARKER, "gc.json", "gc.
 # (directories a cleaning removes once empty, deepest first: below an owned directory, and the legacy layout's)
 _DIRS = {"tc": ("pch", "render", "vision/*/*", "vision/*", "vision", "ledger/work", "ledger", "variant_search",
                 "locks", "trash"),
-         "common": ("kmath", "goldens", "ui", "server", "trash"),
+         "common": ("kmath", "goldens", "ui", "skeletons", "server", "trash"),
          "legacy": ("operators", "render", "kmath", "ledger/work", "ledger", "variant_search", "ui", "server",
                     f"{_VISION}/*", _VISION)}
 

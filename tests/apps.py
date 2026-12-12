@@ -7,8 +7,9 @@ MTP drafter file, the app's default: the design runs the drafter's formats too; 
 with its MTP block and with its DFlash2 drafter; the dense Qwen3.5 / 3.6 files' models of several sequences (-np8);
 Qwen4's decode overlay (hyper-connections, the Engram); LFM3's QAD-Q4_0 and Q4_K_M images; Spark-X2.6-4B with its
 DSpark drafter; Inkling 2's whole step: UD-Q4_K_XL, UD-Q4_K_M), the vision overlay (the Stable Diffusion UNet's and the
-media encoders' design), the DiT overlay (MOSS-Image's). ``test_app_designs.py`` builds them, ``schedule_ledger.py``
-reads their builds."""
+media encoders' design), the DiT overlay (MOSS-Image's; these two read no model file: path ""). ``test_app_designs.py``
+builds them, ``schedule_ledger.py`` reads their builds: from the model files' skeletons (``skeletons.path``), or from
+the files."""
 
 import os
 from collections.abc import Callable
@@ -28,7 +29,6 @@ from artlite.model_config import (
     inkling_gguf,
     lfm3_gguf,
     llama_gguf,
-    moss_image_dir,
     occamy_gguf,
     qwen3_gguf,
     qwen4_gguf,
@@ -36,7 +36,6 @@ from artlite.model_config import (
     qwen_dspine_of,
     qwen_gguf,
     qwen_mtp_of,
-    sd15_dir,
     spark_dspark_of,
     spark_gguf,
     swift_gguf,
@@ -285,6 +284,6 @@ APPS: dict[str, tuple[str, Callable[[str], AppBuild]]] = {
     "flint-int4": (flint_gguf(), _flint),
     "inkling2-UD-Q4_K_XL": (inkling_gguf(), _inkling),
     "inkling2-UD-Q4_K_M": (inkling_gguf("UD-Q4_K_M"), _inkling),
-    "sd15": (sd15_dir(), _sd15),
-    "moss-image": (moss_image_dir(), _moss_image),
+    "sd15": ("", _sd15),
+    "moss-image": ("", _moss_image),
 }

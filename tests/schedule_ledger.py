@@ -1,11 +1,14 @@
 """The schedule ledger: the loop schedules, call cycles, code bytes and stack of every kernel the apps ship, and the
 program memory of their cores, as rows of a committed baseline (``schedule_ledger.jsonl``) that
-``test_app_designs.py`` checks app by app. The apps are ``apps.py``'s (what the models run); a toolchain bump's survey
-is ``record`` against the baseline; ``rank`` weights an app's loops by their executions in a prefill chunk.
+``test_app_designs.py`` checks app by app. The apps are ``apps.py``'s (what the models run), built from their model
+files' skeletons (``skeletons.py``: every app, without its files; ``--model-files``: from the files, the same rows); a
+toolchain bump's survey is ``record`` against the baseline; ``rank`` weights an app's loops by their executions in a
+prefill chunk.
 
-    python -m tests.schedule_ledger record [APP ...]            # the apps present (or those named) against the baseline
+    python -m tests.schedule_ledger record [APP ...]            # every app (or those named) against the baseline
     python -m tests.schedule_ledger record [APP ...] --update   # their rows into the baseline (other apps' rows kept)
     python -m tests.schedule_ledger record [APP ...] --out FILE
+    python -m tests.schedule_ledger record [APP ...] --model-files   # built from the model files present
     python -m tests.schedule_ledger diff BASE NEW               # two ledgers
     python -m tests.schedule_ledger rank APP [-p TOKENS]        # a prefill chunk's kinds of items and loops by weight
     python -m tests.schedule_ledger measure FILE.cc [FILE2.cc ...] [--fn RE] [--variant 'OLD=>NEW' ...] [--include DIR]
@@ -81,6 +84,7 @@ from artlite.operators import build, kernel_source, toolchain
 from artlite.operators.fused.elf import FusedElf
 from artlite.operators.paging import PM_BYTES
 
+from . import skeletons
 from .apps import APPS, AppBuild
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -432,9 +436,15 @@ def _app_rows(units: list[_Unit], results: list[dict]) -> tuple[dict[str, tuple[
     return secs, rows
 
 
-def available() -> list[str]:
-    """The apps whose model files are present."""
-    return [app for app, (path, _) in APPS.items() if os.path.exists(path)]
+def available(*, files: bool = False) -> list[str]:
+    """The apps (``files``: those whose model files are present)."""
+    return [app for app, (path, _) in APPS.items() if not files or not path or os.path.exists(path)]
+
+
+def build_app(app: str, *, files: bool = False) -> AppBuild:
+    """An app built from its model files' skeletons (``files``: from the files)."""
+    path, builder = APPS[app]
+    return builder(path if files else skeletons.path(path))
 
 
 _Parts = tuple[str, list[_Unit], list[tuple[str, str, str]], dict[Key, dict]]
@@ -470,14 +480,13 @@ def ledger_of(app: str, b: AppBuild) -> Ledger:
     return _ledger([_parts(app, b)])
 
 
-def record(apps: Iterable[str], *, log: bool = True) -> Ledger:
-    """The ledger of ``apps``, built by their builders (``apps.py``: cached builds are not rebuilt); an app whose
-    builder skips (a drafter file missing) is left out."""
+def record(apps: Iterable[str], *, log: bool = True, files: bool = False) -> Ledger:
+    """The ledger of ``apps``, built by their builders (``apps.py``: cached builds are not rebuilt) from their model
+    files' skeletons (``files``: from the files); an app whose builder skips (a drafter file missing) is left out."""
     parts = []
     for app in apps:
-        path, builder = APPS[app]
         try:
-            parts.append(_parts(app, builder(path)))
+            parts.append(_parts(app, build_app(app, files=files)))
         except pytest.skip.Exception as e:
             if log:
                 print(f"{app}: skipped ({e})", file=sys.stderr)
@@ -903,7 +912,10 @@ def main(argv: list[str] | None = None) -> None:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("record", help="record apps' ledger; compare with the baseline, or write it")
-    r.add_argument("apps", nargs="*", help="app names (apps.APPS; default: those whose files exist)")
+    r.add_argument("apps", nargs="*", help="app names (apps.APPS; default: all, with --model-files those whose files "
+                   "exist)")
+    r.add_argument("--model-files", action="store_true", help="build the apps from their model files, not from the "
+                   "files' skeletons (skeletons.py)")
     r.add_argument("--update", action="store_true", help="write their rows into the baseline")
     r.add_argument("--out", help="write their ledger to this file")
     r.add_argument("--limit", type=int, default=40, help="lines per change class")
@@ -929,8 +941,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.cmd == "rank":
         if args.app not in APPS:
             ap.error(f"unknown app {args.app}; known: {', '.join(APPS)}")
-        path, builder = APPS[args.app]
-        print(rank_text(args.app, chunk_weights(builder(path), args.tokens), top=args.top))
+        print(rank_text(args.app, chunk_weights(build_app(args.app), args.tokens), top=args.top))
         return
     if args.cmd == "measure":
         texts = []
@@ -956,7 +967,7 @@ def main(argv: list[str] | None = None) -> None:
     unknown = [a for a in args.apps if a not in APPS]
     if unknown:
         ap.error(f"unknown apps {unknown}; known: {', '.join(APPS)}")
-    new = record(args.apps or available())
+    new = record(args.apps or available(files=args.model_files), files=args.model_files)
     if args.out:
         new.save(args.out)
     if args.update:

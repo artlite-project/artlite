@@ -4,13 +4,14 @@ chunks to 8192), a paged design's code pages link (each within the slot its core
 ``paging.link``, else only at load), their schedule ledger equals the committed baseline's rows (``schedule_ledger.py``:
 the kernels' loop schedules, call cycles, code bytes and stack, the cores' program memory; a change of kernel code or of
 the toolchain refreshes the baseline in its commit), and ``--dump-designs`` records them: the refactoring check covers
-the apps without running the slow tests."""
+the apps without running the slow tests. They build from the model files' skeletons (``skeletons.py``): every app, with
+or without its files."""
 
 import pytest
 
 from . import schedule_ledger as sl
+from . import skeletons
 from .apps import APPS
-from .model_files import require
 
 
 @pytest.fixture(scope="module")
@@ -21,8 +22,7 @@ def baseline() -> sl.Ledger:
 @pytest.mark.parametrize("app", list(APPS))
 def test_app_designs(app: str, baseline: sl.Ledger) -> None:
     path, build = APPS[app]
-    require(path)
-    new = sl.ledger_of(app, build(path))
+    new = sl.ledger_of(app, build(skeletons.path(path)))
     if app not in baseline.apps:
         pytest.fail(f"{app} is not in {sl.BASELINE}: python -m tests.schedule_ledger record {app} --update")
     changes = sl.diff(baseline, new, [app])
