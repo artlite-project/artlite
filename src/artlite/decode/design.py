@@ -155,6 +155,7 @@ from __future__ import annotations
 import dataclasses
 import math
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -351,6 +352,12 @@ ROT_GROUP, ROT_OBJ = 128, 3328  # (rot) a rotation group's channels; a group's r
 RWP_AT = 2 * ROT_OBJ
 RWS_AT = RWP_AT + 4 * ROT_GROUP
 RPL_AT = RWS_AT + 2 * 896
+
+
+def _worker(fn: Callable[..., None], args: dict[str, object], **kw: object) -> Worker:
+    """A Worker whose function takes its arguments by name: ``args`` in order (the order places the buffers)."""
+    names = tuple(args)
+    return Worker(lambda *a: fn(**dict(zip(names, a, strict=True))), list(args.values()), **kw)
 
 
 class DecodeOverlayOperator(ArtcOperator):
@@ -989,49 +996,47 @@ class DecodeOverlayOperator(ArtcOperator):
         hres_ty = np.ndarray[(max(self.hres_bytes, 4) // 4,), f32]  # (8 slots: slots 4 .. 7's residual)
         oh_ty = np.ndarray[(ONEHOT.size,), np.dtype[np.int8]]  # (8 slots: the B operands of the helper's 16-k sums)
         s8 = self.slots >= 8  # (16 slots: the 8-slot machinery per lane)
-        i_st = W["st"] // 4
-
         s16 = self.slots == 16
         win_ty = np.ndarray[(2 * WIN_FLOATS,), f32]  # (16 slots: two windows)
-        k_begin = Kernel(f"{p}_begin", "kernel.o", [x_ty, ws_ty, cmd_ty, np.int32, *[win_ty] * s16])
-        k_norm = [Kernel(f"{p}_nbegin", "kernel.o", [a_ty, ws_ty]),
-                  Kernel(f"{p}_strip_n", "kernel.o", [x_ty, a_ty, ws_ty, cmd_ty])] if self.norm_objs else []
-        k_strip = Kernel(f"{p}_strip", "kernel.o", [x_ty, ws_ty, cmd_ty])
-        k_input = Kernel(f"{p}_input", "kernel.o", [ws_ty, cmd_ty, xs_ty])
-        k_inv = Kernel(f"{p}_inv", "kernel.o", [r_ty, ws_ty])
-        k_cmd = Kernel(f"{p}_cmd", "kernel.o", [a_ty, ws_ty, cmd_ty, xs_ty])
-        k_cmdn = Kernel(f"{p}_cmdn", "kernel.o", [a_ty, ws_ty, cmd_ty, xs_ty]) if self.slots == 16 else None
-        k_tile = Kernel(f"{p}_tile", "kernel.o", [*([] if self.slots == 16 else [a_ty]), ws_ty, xp_ty, xs_ty])
-        k_collect = Kernel(f"{p}_collect", "kernel.o", [r_ty, ws_ty, *[hres_ty] * s8, *[win_ty, win_ty, hacc_ty] * s16])
-        k_emit = Kernel(f"{p}_emit", "kernel.o", [ws_ty, c_ty, *[hres_ty] * s8])
-        k_relay = (Kernel(f"{p}_mrelay", "kernel.o", [rr_ty, c_ty, ws_ty, xp_ty]) if self.gate else
-                   Kernel(f"{p}_relay", "kernel.o", [c_ty, c_ty]))
-        k_xgate = Kernel(f"{p}_mgate", "kernel.o", [x_ty, ws_ty, xp_ty]) if self.gate else None
         hst_ty = np.ndarray[(4,), i32]  # (help_flag: the helper's count of model work)
         # (states: the column's states, the banks, a blend's f / gn and its g (then its output), ``hink``, ``hblend``)
         ist_ty = np.ndarray[((INK_STATES + 2 * INK_BANKS + 3) * SLOTS * self.h8,), f32]
-        k_htask = Kernel(f"{p}_htask", "kernel.o", [cmd_ty, r_ty, hs_ty, sq_ty, xp_ty, *[hacc_ty] * s16, *[hres_ty, oh_ty] * s8,
-                                                    *[ist_ty] * self.ink, *[hst_ty] * bool(self.help_flag)])
-        k_hpost = [Kernel(f"{p}_hpost", "kernel.o", [cmd_ty, xp_ty])] if self.hc else []
-        k_psums = Kernel(f"{p}_psums", "kernel.o", [x_ty, ws_ty]) if self.post else None
-        k_ccoef = [Kernel(f"{p}_ccoef", "kernel.o", [x_ty, ws_ty, cmd_ty])] if self.states else []
-        k_ink = [Kernel(f"{p}_cinkh", "kernel.o", [x_ty, ws_ty]), Kernel(f"{p}_cink", "kernel.o", [a_ty, x_ty, ws_ty, cmd_ty]),
-                 Kernel(f"{p}_cips", "kernel.o", [a_ty, ws_ty, cmd_ty])] if self.ink else []
-        # (hc: an hcu's x gamma objects, a combine's inject object and stream objects)
-        k_hc = [Kernel(f"{p}_hxgc", "kernel.o", [x_ty, ws_ty, cmd_ty]), Kernel(f"{p}_hinjc", "kernel.o", [x_ty, ws_ty, cmd_ty]),
-                Kernel(f"{p}_hcombc", "kernel.o", [x_ty, a_ty, ws_ty, cmd_ty]),
-                Kernel(f"{p}_htmixc", "kernel.o", [ws_ty, cmd_ty])] if self.hc else []
-        # (the rotations: the helper's, these the main core's commands)
-        k_rot = [Kernel(f"{p}_cpsq", "kernel.o", [x_ty, ws_ty, cmd_ty]), Kernel(f"{p}_crote", "kernel.o", [a_ty, ws_ty, cmd_ty]),
-                 Kernel(f"{p}_crotx", "kernel.o", [x_ty, a_ty, ws_ty, cmd_ty])] if self.rot else []
-        k_rot += [Kernel(f"{p}_wpupd", "kernel.o", [a_ty, ws_ty])] if self.rot and self.post else []
-        if self.moe:  # (acc: the experts' partials of the column, fp32 on the slots' grids, in ``_acc``'s buffer)
-            aw_ty = self._acc_type()
-            k_collect = Kernel(f"{p}_collect", "kernel.o", [r_ty, ws_ty, aw_ty])
-            k_emit = Kernel(f"{p}_emit", "kernel.o", [ws_ty, c_ty, aw_ty])
-            k_sub = Kernel(f"{p}_sub", "kernel.o", [ws_ty, cmd_ty])
-            k_lstrip = Kernel(f"{p}_lstrip", "kernel.o", [ws_ty, cmd_ty])
-            k_qgu = [Kernel(f"{p}_qgu", "kernel.o", [ws_ty, cmd_ty])] if self.qtails else []
+
+        def kernel(name: str, *args: type) -> Kernel:
+            return Kernel(f"{p}_{name}", "kernel.o", list(args))
+
+        # the main core's kernels by the names ``_main_core`` takes them (moe: the sub-phases', before its acc buffer)
+        km_moe = {"sub": kernel("sub", ws_ty, cmd_ty), "lstrip": kernel("lstrip", ws_ty, cmd_ty)} if self.moe else {}
+        km_moe |= {"qgu": kernel("qgu", ws_ty, cmd_ty)} if self.moe and self.qtails else {}
+        km = {"xgate": kernel("mgate", x_ty, ws_ty, xp_ty)} if self.gate else {}
+        if self.rot:  # (the rotations: the helper's, these the main core's commands)
+            km |= {"psq": kernel("cpsq", x_ty, ws_ty, cmd_ty), "rote": kernel("crote", a_ty, ws_ty, cmd_ty),
+                   "rotx": kernel("crotx", x_ty, a_ty, ws_ty, cmd_ty)}
+            km |= {"wpupd": kernel("wpupd", a_ty, ws_ty)} if self.post else {}
+        km |= {"ccoef": kernel("ccoef", x_ty, ws_ty, cmd_ty)} if self.states else {}
+        if self.ink:
+            km |= {"cinkh": kernel("cinkh", x_ty, ws_ty), "cink": kernel("cink", a_ty, x_ty, ws_ty, cmd_ty),
+                   "cips": kernel("cips", a_ty, ws_ty, cmd_ty)}
+        if self.hc:  # (an hcu's x gamma objects, a combine's inject object and stream objects)
+            km |= {"hxgc": kernel("hxgc", x_ty, ws_ty, cmd_ty), "hinjc": kernel("hinjc", x_ty, ws_ty, cmd_ty),
+                   "hcombc": kernel("hcombc", x_ty, a_ty, ws_ty, cmd_ty), "htmixc": kernel("htmixc", ws_ty, cmd_ty)}
+        km |= {"begin": kernel("begin", x_ty, ws_ty, cmd_ty, np.int32, *[win_ty] * s16)}
+        if self.norm_objs:
+            km |= {"nbegin": kernel("nbegin", a_ty, ws_ty), "strip_n": kernel("strip_n", x_ty, a_ty, ws_ty, cmd_ty)}
+        # (collect's and emit's last argument: moe's acc, the experts' partials of the column, fp32 on the slots' grids
+        # in ``_acc``'s buffer; 8 slots' hres)
+        ea = [self._acc_type()] if self.moe else [hres_ty] * s8
+        km |= {"strip": kernel("strip", x_ty, ws_ty, cmd_ty), "inp": kernel("input", ws_ty, cmd_ty, xs_ty),
+               "inv": kernel("inv", r_ty, ws_ty),
+               "tcmd": kernel("cmdn" if s16 else "cmd", a_ty, ws_ty, cmd_ty, xs_ty),
+               "tile": kernel("tile", *[a_ty] * (not s16), ws_ty, xp_ty, xs_ty),
+               "collect": kernel("collect", r_ty, ws_ty, *ea, *[win_ty, win_ty, hacc_ty] * s16),
+               "emit": kernel("emit", ws_ty, c_ty, *ea),
+               "relay": kernel("mrelay", rr_ty, c_ty, ws_ty, xp_ty) if self.gate else kernel("relay", c_ty, c_ty)}
+        km |= {"psums": kernel("psums", x_ty, ws_ty)} if self.post else {}
+        k_htask = kernel("htask", cmd_ty, r_ty, hs_ty, sq_ty, xp_ty, *[hacc_ty] * s16, *[hres_ty, oh_ty] * s8,
+                         *[ist_ty] * self.ink, *[hst_ty] * bool(self.help_flag))
+        k_hpost = kernel("hpost", cmd_ty, xp_ty) if self.hc else None
 
         mr, hr = self.MAIN_ROW, self.HELPER_ROW
         akw, amt = ({"transport": Transport.dma(Packet(AID))}, {"port": Port.dma(A_MT)}) if self.a_bcast else ({}, {})
@@ -1056,340 +1061,19 @@ class DecodeOverlayOperator(ArtcOperator):
         # (16 slots: one buffer, the helper's partial rows of a row tile's chunks accumulated in it)
         ress = [ObjectFifo(r_ty, name=f"{P}_res{c}", depth=1 if s8 and self.tables else 2) for c in range(COLS)]
 
-        def main_fn(a_f, x_f, c_f, cmd_f, res_f, *rest):
-            rest = list(rest)
-            if s8:  # (the activation table's copies: placed, read through their addresses)
-                rest = rest[:-(1 if self.tables else 2)]
-            if self.tables:  # (the gather tables: placed, read through their addresses)
-                rest = rest[:-2]
-            if self.paged:  # (the pager's state words and the column's page store: placed, used by no code here)
-                rest = rest[:-2]
-            m_f = rest.pop(0) if self.msg else None
-            r_f = rest.pop(0) if self.relay else None
-            qgu = None
-            if self.moe:
-                sub, lstrip = rest.pop(0), rest.pop(0)
-                qgu = rest.pop(0) if self.qtails else None
-                acc, *rest = rest
-            elif s8:
-                acc, *rest = rest  # (8 slots: hres)
-            wins = (rest.pop(0), rest.pop(0), rest.pop(0)) if s16 else ()  # (16 slots: the window buffers, out and in;
-            # the helper's accumulators)
-            xgate = rest.pop(0) if self.gate else None
-            psq, rote, rotx = (rest.pop(0), rest.pop(0), rest.pop(0)) if self.rot else (None, None, None)
-            wpupd = rest.pop(0) if self.rot and self.post else None
-            ccoef = rest.pop(0) if self.states else None
-            cinkh, cink, cips = [rest.pop(0) for _ in range(3)] if self.ink else [None] * 3
-            hxgc, hinjc, hcombc, htmixc = [rest.pop(0) for _ in range(4)] if self.hc else [None] * 4
-            begin, *rest = rest
-            nbegin, strip_n = (rest.pop(0), rest.pop(0)) if self.norm_objs else (None, None)
-            strip, inp, inv, tcmd, tile, collect, emit, relay, *psums, ws, xp, xs, col = rest  # (16 slots: tcmd is
-            # ``cmdn``, a tile's command, the next one's before this one's collect: ``tiles16``)
-            ea = (acc,) if self.moe or s8 else ()  # (collect's and emit's last argument: moe's acc buffer, 8 slots' hres)
-
-            def command(call: object) -> None:  # a strip of the input object: the helper's command
-                c = cmd_f.acquire(1)
-                call(c)
-                cmd_f.release(1)
-
-            def answer() -> None:
-                res_f.acquire(1)
-                res_f.release(1)
-
-            def strips(call: object) -> None:  # (packed: the object's strips, the next command before an answer)
-                command(call)
-                if self.packed:
-                    for _ in range_(ws[i_st + S_NXS1]):
-                        command(call)
-                        answer()
-                answer()
-
-            def emits(msg: bool = True) -> None:  # (msg False: C objects alone, where no M object can be pending:
-                # 304 B less of control code for a combine's two loops)
-                for _ in range_(ws[i_st + S_NE]):
-                    o = c_f.acquire(1)
-                    emit(ws, o, *ea)
-                    c_f.release(1)
-                if m_f is not None and msg:
-                    for _ in range_(ws[i_st + S_NM]):
-                        o = m_f.acquire(1)
-                        emit(ws, o, *ea)
-                        m_f.release(1)
-
-            for _ in forever_():
-                x = x_f.acquire(1)
-                c = cmd_f.acquire(1)
-                begin(x, ws, c, col, *wins[:1])  # (a phase's metadata: the helper's command fills our state)
-                cmd_f.release(1)
-                answer()
-                x_f.release(1)
-                if psums:
-                    for _ in range_(ws[i_st + S_NPS]):  # (a header: the partial sums object)
-                        x = x_f.acquire(1)
-                        psums[0](x, ws)
-                        x_f.release(1)
-                if ccoef is not None:
-                    for _ in range_(ws[i_st + S_NCF]):  # (F_COEF: the partial sums object, the helper's coefficient sets)
-                        x = x_f.acquire(1)
-                        command(lambda c, x=x: ccoef(x, ws, c))
-                        answer()
-                        x_f.release(1)
-                if psq is not None:
-                    for _ in range_(ws[i_st + S_NPQ]):  # (rotated x: the partial sums object)
-                        x = x_f.acquire(1)
-                        command(lambda c, x=x: psq(x, ws, c))
-                        answer()
-                        x_f.release(1)
-                if hxgc is not None:  # (hc: an hcu's x gamma objects, staged on the helper for its mix, before its states:
-                    # the host fills them before the down's sync)
-                    for _ in range_(ws[i_st + S_NHG]):
-                        x = x_f.acquire(1)
-                        command(lambda c, x=x: hxgc(x, ws, c))
-                        answer()
-                        x_f.release(1)
-                if nbegin is not None:
-                    for _ in range_(ws[i_st + S_NNO]):  # the input under its norm-weight objects (the helper's work)
-                        a = a_f.acquire(1)
-                        nbegin(a, ws)
-                        for _ in range_(ws[i_st + S_NXN]):
-                            x = x_f.acquire(1)
-                            strips(lambda c, x=x, a=a: strip_n(x, a, ws, c))
-                            x_f.release(1)
-                        a_f.release(1)
-                for _ in range_(ws[i_st + S_NXP]):  # or without
-                    x = x_f.acquire(1)
-                    strips(lambda c, x=x: strip(x, ws, c))
-                    x_f.release(1)
-                def inputs() -> None:  # the sum panels, the 1 / rms
-                    for _ in range_(ws[i_st + S_NIN]):
-                        c = cmd_f.acquire(1)
-                        inp(ws, c, xs)
-                        cmd_f.release(1)
-                        r = res_f.acquire(1)
-                        inv(r, ws)
-                        res_f.release(1)
-
-                def tiles16() -> None:  # (16 slots) tile i + 1's command before tile i's collect: the helper runs it
-                    # meanwhile (two A objects held; the helper's partial rows in its accumulators, a row tile's by its
-                    # parity: ``htask``'s K_TILE). Our half reads the A object the helper's last command named
-                    # (``cmdn``): the last tile acquires none, as the lowering's acquire of an object already held is a
-                    # lock acquire of 0, "equal to 0", which waits for the next object to have left
-                    for _ in range_(ws[i_st + S_NT1]):  # (once: a phase with tiles)
-                        a = a_f.acquire(1)
-                        command(lambda k, a=a: tcmd(a, ws, k, xs))
-                        for _ in range_(ws[i_st + S_NTM1]):
-                            w = a_f.acquire(2)
-                            tile(ws, xp, xs)
-                            r = res_f.acquire(1)
-                            command(lambda k, w=w: tcmd(w[1], ws, k, xs))
-                            collect(r, ws, *ea, *wins)
-                            res_f.release(1)
-                            a_f.release(1)
-                            emits()
-                        tile(ws, xp, xs)
-                        r = res_f.acquire(1)
-                        collect(r, ws, *ea, *wins)
-                        res_f.release(1)
-                        a_f.release(1)
-                        emits()
-
-                def tiles() -> None:
-                    if s16:
-                        return tiles16()
-                    for _ in range_(ws[i_st + S_NT]):
-                        a = a_f.acquire(1)
-                        c = cmd_f.acquire(1)
-                        tcmd(a, ws, c, xs)
-                        cmd_f.release(1)
-                        tile(a, ws, xp, xs)
-                        r = res_f.acquire(1)
-                        collect(r, ws, *ea, *wins)
-                        res_f.release(1)
-                        a_f.release(1)
-                        if htmixc is not None:  # (hc: an hcu stream's rows complete: the helper's mix)
-                            for _ in range_(ws[i_st + S_NHM]):
-                                command(lambda c: htmixc(ws, c))
-                                answer()
-                        if qgu is not None:  # (a group of gate / up row tiles through: its epilogue on the helper)
-                            for _ in range_(ws[i_st + S_NQGU]):
-                                command(lambda c: qgu(ws, c))
-                                answer()
-                        emits()  # (after the last tile: the phase's last outputs too)
-
-                if self.moe:  # (the object's own passes, or an expert object's sub-phases, which the helper sets up)
-                    for _ in range_(ws[i_st + S_NSUB]):
-                        for _ in range_(ws[i_st + S_NSUBC]):
-                            command(lambda c: sub(ws, c))
-                            answer()
-                        for _ in range_(ws[i_st + S_NLS]):  # (a down's input: strips from the hold buffer)
-                            command(lambda c: lstrip(ws, c))
-                            answer()
-                        inputs()
-                        emits()  # (the routing's objects, the combine's residual)
-                        tiles()  # (a PARO gate / up's last: its hold buffer's rotation object, the helper's ``hrot``)
-                else:
-                    inputs()
-                    if psums:
-                        emits()  # (a header: the updated residual slice)
-                    tiles()
-                if hcombc is not None:  # (hc: a combine) its inject object (the helper's streams' weights; the Engram's:
-                    # its partial sums, then its value; an Engram sums phase's objects, its sums out after its last), then
-                    # per stream its object under the next mixer's gamma (A; the Engram's: per stream an A object, the
-                    # stream's history object before its own): updated by the helper, out with its x gamma; the sums last
-                    for _ in range_(ws[i_st + S_NHI]):
-                        x = x_f.acquire(1)
-                        command(lambda c, x=x: hinjc(x, ws, c))
-                        answer()
-                        emits(msg=False)
-                        x_f.release(1)
-                    for _ in range_(ws[i_st + S_NHA]):
-                        a = a_f.acquire(1)
-                        for _ in range_(ws[i_st + S_NHC]):
-                            x = x_f.acquire(1)
-                            command(lambda c, x=x, a=a: hcombc(x, a, ws, c))
-                            answer()
-                            emits(msg=False)
-                            x_f.release(1)
-                        a_f.release(1)
-                if self.ink:  # (F_INK) the residual stream's step on the phase's rows, per part of the step (several
-                    # sequences' slots): its history window out, the helper's step (its history: X, the taps: A); then the
-                    # next mix's partial sums (the queries: the next A object), cur's slice and the partial sums out
-                    for _ in range_(ws[i_st + S_NINK]):
-                        a = a_f.acquire(1)
-                        for _ in range_(ws[i_st + S_NPART]):
-                            x = x_f.acquire(1)
-                            cinkh(x, ws)
-                            emits()
-                            command(lambda c, x=x, a=a: cink(a, x, ws, c))
-                            answer()
-                            x_f.release(1)
-                        a_f.release(1)
-                        for _ in range_(ws[i_st + S_NIQB]):
-                            a = a_f.acquire(1)
-                            command(lambda c, a=a: cips(a, ws, c))
-                            answer()
-                            emits()  # (cur's slice, the partial sums; a bank's copy, the message mixes' sums)
-                            a_f.release(1)
-                if rote is not None:
-                    for _ in range_(ws[i_st + S_NRA]):  # (F_ROTE) the residual's rotated copies, per rotation object
-                        a = a_f.acquire(1)
-                        for _ in range_(ws[i_st + S_NGA]):
-                            command(lambda c, a=a: rote(a, ws, c))
-                            answer()
-                            emits()
-                        a_f.release(1)
-                    for _ in range_(ws[i_st + S_NRX]):  # (F_ROTX) the column's slice, per X object
-                        x = x_f.acquire(1)
-                        for _ in range_(ws[i_st + S_NRP]):
-                            a = a_f.acquire(1)
-                            if wpupd is not None:
-                                for _ in range_(ws[i_st + S_NWP]):  # (an R phase's first: the residual's update, its sums)
-                                    wpupd(a, ws)
-                                    emits()
-                            for _ in range_(ws[i_st + S_NGA]):
-                                command(lambda c, x=x, a=a: rotx(x, a, ws, c))
-                                answer()
-                                emits()
-                            a_f.release(1)
-                        x_f.release(1)
-                for _ in range_(ws[i_st + S_NSKIP]):  # the other cores' X objects (gate: a q object's gates)
-                    x = x_f.acquire(1)
-                    if xgate is not None:
-                        xgate(x, ws, xp)
-                    x_f.release(1)
-                for _ in range_(ws[i_st + S_NASKIP]):  # and A objects
-                    a_f.acquire(1)
-                    a_f.release(1)
-                if self.ink:  # (interleaved: per group an X object and its A objects, then the tail's A objects: EGRP)
-                    for _ in range_(ws[i_st + S_NEGRP]):
-                        x_f.acquire(1)
-                        x_f.release(1)
-                        for _ in range_(ws[i_st + S_NEGA]):
-                            a_f.acquire(1)
-                            a_f.release(1)
-                    for _ in range_(ws[i_st + S_NETL]):
-                        a_f.acquire(1)
-                        a_f.release(1)
-                if r_f is not None:
-                    for _ in range_(ws[i_st + S_NR]):  # the model core's outputs -> C
-                        r = r_f.acquire(1)
-                        o = c_f.acquire(1)
-                        if self.gate:
-                            relay(r, o, ws, xp)
-                        else:
-                            relay(r, o)
-                        c_f.release(1)
-                        r_f.release(1)
-
-        def helper_fn(cmd_f, res_f, htask, hs, sq, xp, *rest):
-            hpost, rest = (rest[0], rest[1:]) if self.hc else (None, rest)  # (hc: an hcu tile's mix after its answer)
-            ha = rest[:1] if s16 else ()  # (16 slots: the accumulators of its partial rows)
-            rest = rest[len(ha):]
-            eh = rest[:2] if s8 else ()  # (8 slots: hres, the one-hot panels; else the pager's state words, the grid
-            # tables: placed)
-            ih = rest[len(eh):len(eh) + 1] if self.ink else ()  # (ink: the column's states)
-            hp = rest[len(eh) + len(ih):len(eh) + len(ih) + 3] if self.help_flag else ()  # (hst, the model's kernel, its buffer)
-            for _ in forever_():
-                c = cmd_f.acquire(1)
-                r = res_f.acquire(1)
-                htask(c, r, hs, sq, xp, *ha, *eh, *ih, *hp[:1])
-                res_f.release(1)
-                if hpost is not None:
-                    hpost(c, xp)
-                cmd_f.release(1)
-                if hp:
-                    hst, hk, hb = hp
-                    for _ in range_(hst[0]):  # (the model core's work, K_HELP)
-                        hk(hb, xp)
-
-        workers, pg_flows, pg_locks, pg_main, pg_help = [], [], [], {}, {}
+        workers = []
         self._locks: list[Lock] = []  # (the model's: ``_extra_workers``)
         self._flows: list = []  # (the model's packet flows: ``_extra_workers``)
         self._dmas: list = []  # (16 slots: the row windows' BD chains, ``_windows``)
         self._win_probe: list = []  # (16 slots: per column the memtile, the window streams, the rows buffer)
-        xps = []
-        m_ws, m_xs, sqs = [], [], []
-        st_ty = np.ndarray[(paging.STATE_WORDS,), i32]
-        for c in range(COLS):  # (paged formats: per core its state words and wake lock, per column its store and routes)
-            if not self.paged:
-                break
-            mem, main, helper = Tile(c, 1), Tile(c, mr), Tile(c, hr)
-            store = Buffer(np.ndarray[(self.pg_store[2] // 4,), i32], tile=mem, name=f"{P}_pgstore{c}",
-                           address=self.pg_store[1])
-            pg_main[c] = [Buffer(st_ty, tile=main, name=f"{P}_pgst{c}_{mr}", address=PG_STATE), store]
-            pg_help[c] = [Buffer(st_ty, tile=helper, name=f"{P}_pgst{c}_{hr}", address=PG_STATE)]
-            pg_locks += [Lock(main, lock_id=PG_WAKE, init=0, name=f"{P}_pgw{c}_{mr}"),
-                         Lock(helper, lock_id=PG_WAKE, init=0, name=f"{P}_pgw{c}_{hr}")]
-            for h, t in enumerate((main, helper)):
-                pg_flows += [paging.page_flow(mem, t, channel=self.pg_channels[h], stream_id=PG_PAGE_ID[h]),
-                             paging.request_flow(t, mem, stream_id=PG_REQ_ID[h])]
-        grids = {}  # (the gather tables: per core two copies at TAB, used through their addresses only; ``tables``)
-        if self.tables:
-            t_ty = np.ndarray[(TAB_BYTES // 4,), np.dtype[np.uint32]]
-            res = [f for f in self.tables if f not in self.paged]
-            init = [np.zeros(TAB_BYTES // 4, np.uint32) for _ in range(2)]
-            if res:  # (a resident table; else every table comes with its format's page)
-                for i, tab in enumerate(table_copies(slot(res[0]).mmv_table(res[0]))):
-                    init[i][:tab.size] = tab
-            for c in range(COLS):
-                for h, r in enumerate((mr, hr)):
-                    grids[c, h] = [Buffer(t_ty, tile=Tile(c, r), name=f"{P}_grid{c}_{r}{i}",
-                                          address=self.tab[h][i] - 0x70000, initial_value=init[i])
-                                   for i in range(2)]
-        def act_tab(c: int) -> list[Buffer]:  # (placed, read through their addresses)
-            if not s8:
-                return []
-            words = kmath.TABLES[self.act].table_words()
-            at = [self.l1_8()["h_act"]] if self.tables else list(self._act8_at())
-            return [Buffer(np.ndarray[(words.size,), np.dtype[np.uint32]], name=f"{P}_mact{c}_{i}", tile=Tile(c, hr), address=a,
-                           initial_value=words) for i, a in enumerate(at)]
-
+        xps, m_ws, m_xs, sqs = [], [], [], []
+        pg_main, pg_help, pg_locks, pg_flows = self._page_parts()
+        grids = self._grids()
         # (paged: the main cores take COLS + their column, not a constant 0 in column 0, which can give its control code
         # another size: every core's resident kernels must lie where the pages were linked, ``paging.link``)
         for c in range(COLS):
             ws = Buffer(ws_ty, name=f"{P}_ws{c}", **({"tile": Tile(c, mr)} if self.LENDS_WS else {}))
             m_ws.append(ws)
-            moe_args = [k_sub, k_lstrip, *k_qgu, self._acc(c)] if self.moe else []
             hres = [Buffer(hres_ty, name=f"{P}_hres{c}", tile=Tile(c, hr))] if s8 else []
             # (16 slots: the row windows' buffers, the helper's accumulators)
             wins = self._windows(c, win_ty) + [Buffer(hacc_ty, name=f"{P}_hacc{c}", tile=Tile(c, hr))] if s16 else []
@@ -1401,30 +1085,32 @@ class DecodeOverlayOperator(ArtcOperator):
             hs = Buffer(hs_ty, name=f"{P}_hs{c}", tile=Tile(c, self.HS8_ROW if s8 else hr))
             sq = Buffer(sq_ty, name=f"{P}_sq{c}", tile=Tile(c, self.HS8_ROW if s8 else hr))
             sqs.append(sq)
-            workers.append(Worker(main_fn, [a_l1[c].cons(depth=3 if s16 else self.A_L1), x_l1[c].cons(depth=self.x_l1_depth, **x_kw), c_fifos[c].prod(), cmds[c].prod(),
-                                            ress[c].cons(), *([m_fifos[c].prod()] if self.msg else []),
-                                            *([r_fifos[c].cons()] if self.relay else []), *moe_args, *hres, *wins,
-                                            *([k_xgate] if self.gate else []), *k_rot, *k_ccoef, *k_ink, *k_hc, k_begin, *k_norm,
-                                            k_strip, k_input, k_inv, *([k_cmdn] if s16 else [k_cmd]), k_tile, k_collect,
-                                            k_emit, k_relay,
-                                            *([k_psums] if self.post else []), ws, xp, xs,
-                                            (COLS if self.paged else 0) + c, *pg_main.get(c, []),
-                                            *grids.get((c, 0), []), *act_tab(c)],
-                                  tile=Tile(c, mr), stack_size=self.stacks[0], dynamic_objfifo_lowering=True,
-                                  while_true=False))
-            help_args = []
+            main = {"a_f": a_l1[c].cons(depth=3 if s16 else self.A_L1),
+                    "x_f": x_l1[c].cons(depth=self.x_l1_depth, **x_kw), "c_f": c_fifos[c].prod(), "cmd_f": cmds[c].prod(),
+                    "res_f": ress[c].cons()}
+            main |= {"m_f": m_fifos[c].prod()} if self.msg else {}
+            main |= {"r_f": r_fifos[c].cons()} if self.relay else {}
+            main |= km_moe | ({"acc": self._acc(c)} if self.moe else {"acc": hres[0]} if s8 else {})
+            main |= dict(zip(("win_out", "win_in", "hacc"), wins)) | km
+            main |= {"ws": ws, "xp": xp, "xs": xs, "col": (COLS if self.paged else 0) + c}
+            main |= {f"placed{i}": b for i, b in enumerate([*pg_main.get(c, []), *grids.get((c, 0), []), *self._act_tab(c)])}
+            workers.append(_worker(self._main_core, main, tile=Tile(c, mr), stack_size=self.stacks[0],
+                                   dynamic_objfifo_lowering=True, while_true=False))
+            help_args = {}
             if self.help_flag:
                 hk, hb = self._help(c)
-                help_args = [Buffer(hst_ty, name=f"{P}_hst{c}", tile=Tile(c, hr), initial_value=np.zeros(4, np.int32)),
-                             hk, hb]
+                help_args = {"hst": Buffer(hst_ty, name=f"{P}_hst{c}", tile=Tile(c, hr), initial_value=np.zeros(4, np.int32)),
+                             "hk": hk, "hb": hb}
+            helper = {"cmd_f": cmds[c].cons(), "res_f": ress[c].prod(), "htask": k_htask, "hs": hs, "sq": sq, "xp": xp}
+            helper |= {"hpost": k_hpost} if self.hc else {}
+            helper |= {"hacc": wins[2]} if s16 else {}
+            helper |= {"hres": hres[0], "oh": oh[0]} if s8 else {}
             # (ink: the column's states in the helper's south neighbour, idle in these designs)
-            ist = [Buffer(ist_ty, name=f"{P}_ist{c}", tile=Tile(c, self.HS8_ROW))] if self.ink else []
-            workers.append(Worker(helper_fn, [cmds[c].cons(), ress[c].prod(), k_htask, hs, sq, xp, *k_hpost, *wins[2:], *hres,
-                                              *oh, *ist,
-                                              *help_args,
-                                              *pg_help.get(c, []), *grids.get((c, 1), [])],
-                                  tile=Tile(c, hr),
-                                  stack_size=self.stacks[1], dynamic_objfifo_lowering=True, while_true=False))
+            helper |= {"ist": Buffer(ist_ty, name=f"{P}_ist{c}", tile=Tile(c, self.HS8_ROW))} if self.ink else {}
+            helper |= help_args
+            helper |= {f"placed{i}": b for i, b in enumerate([*pg_help.get(c, []), *grids.get((c, 1), [])])}
+            workers.append(_worker(self._helper_core, helper, tile=Tile(c, hr), stack_size=self.stacks[1],
+                                   dynamic_objfifo_lowering=True, while_true=False))
         s = _Streams(p=p, a_ty=a_ty, x_ty=x_ty, c_ty=c_ty, r_ty=rr_ty, a_l1=a_l1, x_l1=x_l1, m_fifos=m_fifos, r_fifos=r_fifos,
                      ws=m_ws, xs=m_xs, xp=xps, sq=sqs, x_kw=x_kw)
         extra, d_fifos = self._extra_workers(s)
@@ -1463,6 +1149,312 @@ class DecodeOverlayOperator(ArtcOperator):
         for d in self._dmas:
             rt.add_tile_dma(d)
         module = Program(NPU2(), rt, workers=workers).resolve_program()
+        self._place(module, W["size"])
+        return module
+
+    def _main_core(self, *, a_f, x_f, c_f, cmd_f, res_f, m_f=None, r_f=None, sub=None, lstrip=None, qgu=None, acc=None,
+                   win_out=None, win_in=None, hacc=None, xgate=None, psq=None, rote=None, rotx=None, wpupd=None,
+                   ccoef=None, cinkh=None, cink=None, cips=None, hxgc=None, hinjc=None, hcombc=None, htmixc=None, begin,
+                   nbegin=None, strip_n=None, strip, inp, inv, tcmd, tile, collect, emit, relay, psums=None, ws, xp, xs,
+                   col, **placed):
+        """The main core's program (a Worker's: ``_worker``): per phase its metadata, which the helper's command turns
+        into the state words (``protocol.STATE``), then the objects and commands they count. placed: buffers no code
+        here names, read through their addresses (the activation table's copies, the gather tables, the pager's state
+        words and the column's page store); 16 slots: tcmd is ``cmdn``, a tile's command, the next one's before this
+        one's collect (``tiles16``)."""
+        s16, i_st = self.slots == 16, self.workspace()["st"] // 4
+        wins = (win_out, win_in, hacc) if s16 else ()  # (16 slots: the window buffers, the helper's accumulators)
+        ea = (acc,) if acc is not None else ()  # (collect's and emit's last argument: moe's acc buffer, 8 slots' hres)
+
+        def n(word: int) -> object:  # a count of the state words
+            return ws[i_st + word]
+
+        def command(call: Callable[..., None]) -> None:  # a strip of the input object: the helper's command
+            c = cmd_f.acquire(1)
+            call(c)
+            cmd_f.release(1)
+
+        def answer() -> None:
+            res_f.acquire(1)
+            res_f.release(1)
+
+        def ask(call: Callable[..., None]) -> None:  # a command and its answer
+            command(call)
+            answer()
+
+        def x_asks(word: int, k: Kernel) -> None:  # per X object a command k(x, ws, cmd)
+            for _ in range_(n(word)):
+                x = x_f.acquire(1)
+                ask(lambda c, x=x: k(x, ws, c))
+                x_f.release(1)
+
+        def strips(call: Callable[..., None]) -> None:  # (packed: the object's strips, the next command before an answer)
+            command(call)
+            if self.packed:
+                for _ in range_(n(S_NXS1)):
+                    ask(call)
+            answer()
+
+        def emits(msg: bool = True) -> None:  # (msg False: C objects alone, where no M object can be pending: 304 B less
+            # of control code for a combine's two loops)
+            for f, word in [(c_f, S_NE)] + ([(m_f, S_NM)] if m_f is not None and msg else []):
+                for _ in range_(n(word)):
+                    o = f.acquire(1)
+                    emit(ws, o, *ea)
+                    f.release(1)
+
+        def inputs() -> None:  # the sum panels, the 1 / rms
+            for _ in range_(n(S_NIN)):
+                c = cmd_f.acquire(1)
+                inp(ws, c, xs)
+                cmd_f.release(1)
+                r = res_f.acquire(1)
+                inv(r, ws)
+                res_f.release(1)
+
+        def tiles16() -> None:  # (16 slots) tile i + 1's command before tile i's collect: the helper runs it meanwhile
+            # (two A objects held; the helper's partial rows in its accumulators, a row tile's by its parity: ``htask``'s
+            # K_TILE). Our half reads the A object the helper's last command named (``cmdn``): the last tile acquires
+            # none, as the lowering's acquire of an object already held is a lock acquire of 0, "equal to 0", which
+            # waits for the next object to have left
+            for _ in range_(n(S_NT1)):  # (once: a phase with tiles)
+                a = a_f.acquire(1)
+                command(lambda k, a=a: tcmd(a, ws, k, xs))
+                for _ in range_(n(S_NTM1)):
+                    w = a_f.acquire(2)
+                    tile(ws, xp, xs)
+                    r = res_f.acquire(1)
+                    command(lambda k, w=w: tcmd(w[1], ws, k, xs))
+                    collect(r, ws, *ea, *wins)
+                    res_f.release(1)
+                    a_f.release(1)
+                    emits()
+                tile(ws, xp, xs)
+                r = res_f.acquire(1)
+                collect(r, ws, *ea, *wins)
+                res_f.release(1)
+                a_f.release(1)
+                emits()
+
+        def tiles() -> None:
+            if s16:
+                return tiles16()
+            for _ in range_(n(S_NT)):
+                a = a_f.acquire(1)
+                c = cmd_f.acquire(1)
+                tcmd(a, ws, c, xs)
+                cmd_f.release(1)
+                tile(a, ws, xp, xs)
+                r = res_f.acquire(1)
+                collect(r, ws, *ea, *wins)
+                res_f.release(1)
+                a_f.release(1)
+                if htmixc is not None:  # (hc: an hcu stream's rows complete: the helper's mix)
+                    for _ in range_(n(S_NHM)):
+                        ask(lambda c: htmixc(ws, c))
+                if qgu is not None:  # (a group of gate / up row tiles through: its epilogue on the helper)
+                    for _ in range_(n(S_NQGU)):
+                        ask(lambda c: qgu(ws, c))
+                emits()  # (after the last tile: the phase's last outputs too)
+
+        for _ in forever_():
+            x = x_f.acquire(1)
+            c = cmd_f.acquire(1)
+            begin(x, ws, c, col, *wins[:1])  # (a phase's metadata: the helper's command fills our state)
+            cmd_f.release(1)
+            answer()
+            x_f.release(1)
+            if psums is not None:
+                for _ in range_(n(S_NPS)):  # (a header: the partial sums object)
+                    x = x_f.acquire(1)
+                    psums(x, ws)
+                    x_f.release(1)
+            if ccoef is not None:
+                x_asks(S_NCF, ccoef)  # (F_COEF: the partial sums object, the helper's coefficient sets)
+            if psq is not None:
+                x_asks(S_NPQ, psq)  # (rotated x: the partial sums object)
+            if hxgc is not None:  # (hc: an hcu's x gamma objects, staged on the helper for its mix, before its states: the
+                # host fills them before the down's sync)
+                x_asks(S_NHG, hxgc)
+            if nbegin is not None:
+                for _ in range_(n(S_NNO)):  # the input under its norm-weight objects (the helper's work)
+                    a = a_f.acquire(1)
+                    nbegin(a, ws)
+                    for _ in range_(n(S_NXN)):
+                        x = x_f.acquire(1)
+                        strips(lambda c, x=x, a=a: strip_n(x, a, ws, c))
+                        x_f.release(1)
+                    a_f.release(1)
+            for _ in range_(n(S_NXP)):  # or without
+                x = x_f.acquire(1)
+                strips(lambda c, x=x: strip(x, ws, c))
+                x_f.release(1)
+            if self.moe:  # (the object's own passes, or an expert object's sub-phases, which the helper sets up)
+                for _ in range_(n(S_NSUB)):
+                    for _ in range_(n(S_NSUBC)):
+                        ask(lambda c: sub(ws, c))
+                    for _ in range_(n(S_NLS)):  # (a down's input: strips from the hold buffer)
+                        ask(lambda c: lstrip(ws, c))
+                    inputs()
+                    emits()  # (the routing's objects, the combine's residual)
+                    tiles()  # (a PARO gate / up's last: its hold buffer's rotation object, the helper's ``hrot``)
+            else:
+                inputs()
+                if psums is not None:
+                    emits()  # (a header: the updated residual slice)
+                tiles()
+            if hcombc is not None:  # (hc: a combine) its inject object (the helper's streams' weights; the Engram's: its
+                # partial sums, then its value; an Engram sums phase's objects, its sums out after its last), then per
+                # stream its object under the next mixer's gamma (A; the Engram's: per stream an A object, the stream's
+                # history object before its own): updated by the helper, out with its x gamma; the sums last
+                for _ in range_(n(S_NHI)):
+                    x = x_f.acquire(1)
+                    ask(lambda c, x=x: hinjc(x, ws, c))
+                    emits(msg=False)
+                    x_f.release(1)
+                for _ in range_(n(S_NHA)):
+                    a = a_f.acquire(1)
+                    for _ in range_(n(S_NHC)):
+                        x = x_f.acquire(1)
+                        ask(lambda c, x=x, a=a: hcombc(x, a, ws, c))
+                        emits(msg=False)
+                        x_f.release(1)
+                    a_f.release(1)
+            if self.ink:  # (F_INK) the residual stream's step on the phase's rows, per part of the step (several
+                # sequences' slots): its history window out, the helper's step (its history: X, the taps: A); then the
+                # next mix's partial sums (the queries: the next A object), cur's slice and the partial sums out
+                for _ in range_(n(S_NINK)):
+                    a = a_f.acquire(1)
+                    for _ in range_(n(S_NPART)):
+                        x = x_f.acquire(1)
+                        cinkh(x, ws)
+                        emits()
+                        ask(lambda c, x=x, a=a: cink(a, x, ws, c))
+                        x_f.release(1)
+                    a_f.release(1)
+                    for _ in range_(n(S_NIQB)):
+                        a = a_f.acquire(1)
+                        ask(lambda c, a=a: cips(a, ws, c))
+                        emits()  # (cur's slice, the partial sums; a bank's copy, the message mixes' sums)
+                        a_f.release(1)
+            if rote is not None:
+                for _ in range_(n(S_NRA)):  # (F_ROTE) the residual's rotated copies, per rotation object
+                    a = a_f.acquire(1)
+                    for _ in range_(n(S_NGA)):
+                        ask(lambda c, a=a: rote(a, ws, c))
+                        emits()
+                    a_f.release(1)
+                for _ in range_(n(S_NRX)):  # (F_ROTX) the column's slice, per X object
+                    x = x_f.acquire(1)
+                    for _ in range_(n(S_NRP)):
+                        a = a_f.acquire(1)
+                        if wpupd is not None:
+                            for _ in range_(n(S_NWP)):  # (an R phase's first: the residual's update, its sums)
+                                wpupd(a, ws)
+                                emits()
+                        for _ in range_(n(S_NGA)):
+                            ask(lambda c, x=x, a=a: rotx(x, a, ws, c))
+                            emits()
+                        a_f.release(1)
+                    x_f.release(1)
+            for _ in range_(n(S_NSKIP)):  # the other cores' X objects (gate: a q object's gates)
+                x = x_f.acquire(1)
+                if xgate is not None:
+                    xgate(x, ws, xp)
+                x_f.release(1)
+            for _ in range_(n(S_NASKIP)):  # and A objects
+                a_f.acquire(1)
+                a_f.release(1)
+            if self.ink:  # (interleaved: per group an X object and its A objects, then the tail's A objects: EGRP)
+                for _ in range_(n(S_NEGRP)):
+                    x_f.acquire(1)
+                    x_f.release(1)
+                    for _ in range_(n(S_NEGA)):
+                        a_f.acquire(1)
+                        a_f.release(1)
+                for _ in range_(n(S_NETL)):
+                    a_f.acquire(1)
+                    a_f.release(1)
+            if r_f is not None:
+                for _ in range_(n(S_NR)):  # the model core's outputs -> C
+                    r = r_f.acquire(1)
+                    o = c_f.acquire(1)
+                    if self.gate:
+                        relay(r, o, ws, xp)
+                    else:
+                        relay(r, o)
+                    c_f.release(1)
+                    r_f.release(1)
+
+    @staticmethod
+    def _helper_core(*, cmd_f, res_f, htask, hs, sq, xp, hpost=None, hacc=None, hres=None, oh=None, ist=None, hst=None,
+                     hk=None, hb=None, **placed):
+        """The helper's program (a Worker's: ``_worker``): per command its task and its answer. hpost: hc, an hcu
+        tile's mix after its answer; hacc: 16 slots, the accumulators of its partial rows; hres, oh: 8 slots, the
+        one-hot panels; ist: ink, the column's states; hst, hk, hb: help_flag, the count of the model core's work, its
+        kernel and buffer; placed: the pager's state words, the grid tables."""
+        ha = [b for b in (hacc, hres, oh, ist, hst) if b is not None]  # (htask's arguments after xp)
+        for _ in forever_():
+            c = cmd_f.acquire(1)
+            r = res_f.acquire(1)
+            htask(c, r, hs, sq, xp, *ha)
+            res_f.release(1)
+            if hpost is not None:
+                hpost(c, xp)
+            cmd_f.release(1)
+            if hst is not None:
+                for _ in range_(hst[0]):  # (the model core's work, K_HELP)
+                    hk(hb, xp)
+
+    def _page_parts(self) -> tuple[dict[int, list[Buffer]], dict[int, list[Buffer]], list[Lock], list]:
+        """(paged formats) Per column the main core's state words and the column's page store, the helper's state words
+        (placed buffers), the cores' wake locks and their page and request flows."""
+        P, mr, hr = self.PREFIX, self.MAIN_ROW, self.HELPER_ROW
+        pg_main, pg_help, locks, flows = {}, {}, [], []
+        st_ty = np.ndarray[(paging.STATE_WORDS,), np.dtype[np.int32]]
+        for c in range(COLS) if self.paged else ():
+            mem, main, helper = Tile(c, 1), Tile(c, mr), Tile(c, hr)
+            store = Buffer(np.ndarray[(self.pg_store[2] // 4,), np.dtype[np.int32]], tile=mem, name=f"{P}_pgstore{c}",
+                           address=self.pg_store[1])
+            pg_main[c] = [Buffer(st_ty, tile=main, name=f"{P}_pgst{c}_{mr}", address=PG_STATE), store]
+            pg_help[c] = [Buffer(st_ty, tile=helper, name=f"{P}_pgst{c}_{hr}", address=PG_STATE)]
+            locks += [Lock(main, lock_id=PG_WAKE, init=0, name=f"{P}_pgw{c}_{mr}"),
+                      Lock(helper, lock_id=PG_WAKE, init=0, name=f"{P}_pgw{c}_{hr}")]
+            for h, t in enumerate((main, helper)):
+                flows += [paging.page_flow(mem, t, channel=self.pg_channels[h], stream_id=PG_PAGE_ID[h]),
+                          paging.request_flow(t, mem, stream_id=PG_REQ_ID[h])]
+        return pg_main, pg_help, locks, flows
+
+    def _grids(self) -> dict[tuple[int, int], list[Buffer]]:
+        """(``tables``) The gather tables: per core ((column, 0) the main core, (column, 1) the helper) two copies at
+        TAB, used through their addresses only; a resident format's in them, else every table comes with its format's
+        page."""
+        if not self.tables:
+            return {}
+        P = self.PREFIX
+        t_ty = np.ndarray[(TAB_BYTES // 4,), np.dtype[np.uint32]]
+        res = [f for f in self.tables if f not in self.paged]
+        init = [np.zeros(TAB_BYTES // 4, np.uint32) for _ in range(2)]
+        if res:
+            for i, tab in enumerate(table_copies(slot(res[0]).mmv_table(res[0]))):
+                init[i][:tab.size] = tab
+        return {(c, h): [Buffer(t_ty, tile=Tile(c, r), name=f"{P}_grid{c}_{r}{i}", address=self.tab[h][i] - 0x70000,
+                                initial_value=init[i]) for i in range(2)]
+                for c in range(COLS) for h, r in enumerate((self.MAIN_ROW, self.HELPER_ROW))}
+
+    def _act_tab(self, c: int) -> list[Buffer]:
+        """(8 slots) Column c's helper's copies of the activation's table, read through their addresses."""
+        if self.slots < 8:
+            return []
+        words = kmath.TABLES[self.act].table_words()
+        at = [self.l1_8()["h_act"]] if self.tables else list(self._act8_at())
+        return [Buffer(np.ndarray[(words.size,), np.dtype[np.uint32]], name=f"{self.PREFIX}_mact{c}_{i}",
+                       tile=Tile(c, self.HELPER_ROW), address=a, initial_value=words) for i, a in enumerate(at)]
+
+    def _place(self, module: Module, ws_bytes: int) -> None:
+        """On the resolved design: the A FIFOs' memtile pools (``a_walk``), the L1 addresses of the cores' buffers and
+        objects (8 slots: ``l1_8``; ``pin``: ``TAB_PIN``; the model cores': ``_pins``), the broadcasts' packet flows."""
+        P, s8 = self.PREFIX, self.slots >= 8
         if self.a_walk:  # (the A FIFOs' memtile pools: one buffer a BD a side walks, ``a_depth``)
             walk_pools(module, {f"{P}_A{c}" for c in range(COLS)})
         at = self._pins()
@@ -1478,23 +1470,22 @@ class DecodeOverlayOperator(ArtcOperator):
             a0, a1 = self.stacks[0], 0x4000
             ws_at = TAB_PIN[0][0] - 0x70000 + TAB_BYTES
             assert a0 + self.tile_bytes <= a1 and a1 + self.tile_bytes <= ws_at - TAB_BYTES, (a0, a1, ws_at)
-            assert ws_at + W["size"] + self.xs_bytes <= TAB_PIN[0][1] - 0x70000, (ws_at, W["size"], self.xs_bytes)
+            assert ws_at + ws_bytes + self.xs_bytes <= TAB_PIN[0][1] - 0x70000, (ws_at, ws_bytes, self.xs_bytes)
             for c in range(COLS):
-                at |= {f"{P}_ws{c}": ws_at, f"{P}_xs{c}": ws_at + W["size"]}
+                at |= {f"{P}_ws{c}": ws_at, f"{P}_xs{c}": ws_at + ws_bytes}
                 pools |= {f"{P}_a{c}__cons0": [a0, a1]}
         elif s8:  # (the workspace and the sum panels in the main core's regions 1, 2: the A buffers in regions 0, 3)
-            at |= {f"{P}_ws{c}": WS8_AT for c in range(COLS)} | {f"{P}_xs{c}": WS8_AT + W["size"] for c in range(COLS)}
-            assert WS8_AT + W["size"] + self.xs_bytes + self.tile_bytes + XB + 4 * 2 * C_LEN <= 0x10000
+            at |= {f"{P}_ws{c}": WS8_AT for c in range(COLS)} | {f"{P}_xs{c}": WS8_AT + ws_bytes for c in range(COLS)}
+            assert WS8_AT + ws_bytes + self.xs_bytes + self.tile_bytes + XB + 4 * 2 * C_LEN <= 0x10000
         if at or pools:
             pin_l1_buffers(module, fifo=lambda name, depth: pools.get(name), buffer=at.get)
         if self.bcast:  # (on the placed design: the placer takes a flow from a shim channel an ObjectFifo uses for a channel more)
             packet_flow(module, BC_ID, (BC_COL, 0), self.ENDPOINTS["X"][1],
-                        [(c, r, X_CH) for c in range(COLS) for r in (mr, *self._x_rows())])
+                        [(c, r, X_CH) for c in range(COLS) for r in (self.MAIN_ROW, *self._x_rows())])
         if self.a_bcast and not s8:  # (placed: ``packet_flow``)
             pin_l1_buffers(module, fifo=lambda name, depth: None)
         for i, (c, d) in enumerate(self.a_bcast):
             packet_flow(module, AB_ID + i, (c, 0), self.ENDPOINTS["A"][1], [(c, 1, A_MT), (d, 1, A_MT)])
-        return module
 
     WIN_BDS: ClassVar[dict[int, tuple[int, ...]]] = {WIN_MT_IN: (16, 17, 18), WIN_MT_OUT: (40, 41, 42)}  # (the memtile
     # BDs the static channels leave the window streams: an even channel's 10 .. 20, an odd one's 34 .. 44)
