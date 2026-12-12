@@ -69,7 +69,13 @@ def cached_golden(model: str, prefix: str, key: object, src: str, run: Callable[
             shutil.rmtree(tmp)
             return path
         shutil.rmtree(path, ignore_errors=True)
-        os.replace(tmp, path)
+        try:
+            os.replace(tmp, path)
+        except OSError:  # (another process stored it between the check and the replace)
+            if not common.hit(os.path.join(path, marker)):
+                raise
+            shutil.rmtree(tmp)
+            return path
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise

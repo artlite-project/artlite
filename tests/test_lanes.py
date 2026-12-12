@@ -108,6 +108,9 @@ class Prefill:
     def plan(self, p0: int, n: int, *, steps: bool = True) -> list[int]:
         return [16] * (n // 16) if p0 % 8 == 0 else []
 
+    def take(self, T: int, p0: int, n: int) -> int:
+        return min(T, n)
+
     def prepare(self, position: int, n: int) -> None:
         pass
 
