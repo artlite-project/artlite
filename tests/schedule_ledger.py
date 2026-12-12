@@ -62,6 +62,7 @@ import functools
 import hashlib
 import inspect
 import json
+import multiprocessing
 import os
 import re
 import shutil
@@ -70,6 +71,7 @@ import tempfile
 import threading
 from collections import Counter, defaultdict
 from collections.abc import Iterable
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -480,16 +482,42 @@ def ledger_of(app: str, b: AppBuild) -> Ledger:
     return _ledger([_parts(app, b)])
 
 
-def record(apps: Iterable[str], *, log: bool = True, files: bool = False) -> Ledger:
+def _app_parts(app: str, files: bool) -> _Parts | str:
+    """``record``'s work for one app: what the ledger needs of its build, or why its builder skipped."""
+    try:
+        return _parts(app, build_app(app, files=files))
+    except pytest.skip.Exception as e:
+        return str(e)
+
+
+def _worker_init(jobs: int) -> None:
+    """A ``record`` worker process: its share of the concurrent builds (read when its build pool starts)."""
+    os.environ["ARTLITE_COMPILE_JOBS"] = str(jobs)
+
+
+def record(apps: Iterable[str], *, log: bool = True, files: bool = False, workers: int = 1) -> Ledger:
     """The ledger of ``apps``, built by their builders (``apps.py``: cached builds are not rebuilt) from their model
-    files' skeletons (``files``: from the files); an app whose builder skips (a drafter file missing) is left out."""
+    files' skeletons (``files``: from the files); an app whose builder skips (a drafter file missing) is left out.
+    workers: processes that build the apps at once. Rendering a design (Python and aie.iron, which is not thread-safe)
+    runs in its process's thread, so one process renders one design at a time. Any change to the packages' sources
+    makes every design render again (``render_cache``) even when its build is cached; the builds' lock files keep two
+    processes from building one design twice."""
+    apps = list(apps)
+    workers = min(workers, len(apps))
+    if workers > 1:
+        ctx = multiprocessing.get_context("spawn")  # (no fork of a process that holds threads)
+        with ProcessPoolExecutor(workers, mp_context=ctx, initializer=_worker_init,
+                                 initargs=(max(1, parallel_compile.jobs() // workers),)) as ex:
+            got = list(ex.map(_app_parts, apps, [files] * len(apps)))
+    else:
+        got = [_app_parts(app, files) for app in apps]
     parts = []
-    for app in apps:
-        try:
-            parts.append(_parts(app, build_app(app, files=files)))
-        except pytest.skip.Exception as e:
+    for app, g in zip(apps, got):
+        if isinstance(g, str):
             if log:
-                print(f"{app}: skipped ({e})", file=sys.stderr)
+                print(f"{app}: skipped ({g})", file=sys.stderr)
+        else:
+            parts.append(g)
     return _ledger(parts, log=log)
 
 
@@ -919,6 +947,8 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--update", action="store_true", help="write their rows into the baseline")
     r.add_argument("--out", help="write their ledger to this file")
     r.add_argument("--limit", type=int, default=40, help="lines per change class")
+    r.add_argument("-j", "--workers", type=int, default=max(1, parallel_compile.jobs() // 4),
+                   help="processes building the apps at once (default: a quarter of the concurrent builds)")
     k = sub.add_parser("rank", help="an app's prefill chunk: its kinds of items and loops by static weight")
     k.add_argument("app")
     k.add_argument("-p", "--tokens", type=int, default=1024, help="the chunk's tokens (its largest size up to it)")
@@ -967,7 +997,7 @@ def main(argv: list[str] | None = None) -> None:
     unknown = [a for a in args.apps if a not in APPS]
     if unknown:
         ap.error(f"unknown apps {unknown}; known: {', '.join(APPS)}")
-    new = record(args.apps or available(files=args.model_files), files=args.model_files)
+    new = record(args.apps or available(files=args.model_files), files=args.model_files, workers=args.workers)
     if args.out:
         new.save(args.out)
     if args.update:
