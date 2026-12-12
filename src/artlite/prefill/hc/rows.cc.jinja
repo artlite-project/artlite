@@ -1,0 +1,10 @@
+// HcRowsOperator: the residual's rows (module docstring of prefill/hc/rows.py)
+extern "C" {
+
+// a row of the residual
+void {{ p }}_copy(const bfloat16 *__restrict in, bfloat16 *__restrict out)
+{
+    al::copy<{{ H }}, 32>(out, in);
+}
+
+}  // extern "C"

@@ -7,6 +7,10 @@ channels, bf16 [token group of 8][stream][token][H]:
     init: x_s = e (the embeddings: [token][H]; the first mixer), then the same norms
     norm: the norms of x alone (x unchanged: the mixer after the Engram, ``prefill.hc.engram``)
 
+(``x_pitch``, add: x read as a GEMM's C, rows in the residual's order [token group][stream][token] of ``COLS`` column
+blocks at x_pitch (``prefill.gemm``'s output projections: a Qwen4 drafter's eh_proj per stream), x' written in the
+residual's layout to x_out, another buffer.)
+
 with xn as the down GEMM's A (``prefill.hc.gemm.down``): bfp16 panels of 8 tokens x 8 channels, a token group's row
 [column c][stream s][the column's H / 8 channels] (the image's K permutation: ``Block.cat``). x_s + w_s o is
 x + o w_hi + o w_lo in fp32, rounded once to bf16.
@@ -48,12 +52,15 @@ class HcNormOperator(ArtcOperator):
     STACK = 1024
     p = kernel_prefix("hn")
 
-    def __init__(self, *, T: int, H: int = 2048, hc: int = 4, eps: float = 1e-6, d_pitch: int = 0, mode: str = "add"):
+    def __init__(self, *, T: int, H: int = 2048, hc: int = 4, eps: float = 1e-6, d_pitch: int = 0, mode: str = "add",
+                 x_pitch: int = 0):
         assert T % (8 * COLS) == 0 and H == COLS * CH and hc == 4 and mode in ("add", "init", "norm"), (T, H, hc, mode)
         self.T, self.H, self.hc, self.eps, self.mode = T, H, hc, eps, mode
         self.init = mode == "init"
         self.d_pitch = d_pitch or H // COLS
-        assert self.d_pitch >= H // COLS and not (mode != "add" and d_pitch)
+        self.x_pitch = x_pitch
+        assert self.d_pitch >= H // COLS and not (mode != "add" and (d_pitch or x_pitch)) and x_pitch in (0, *range(
+            H // COLS, 1024, 32)), (d_pitch, x_pitch)
         super().__init__()
 
     @property
@@ -70,7 +77,8 @@ class HcNormOperator(ArtcOperator):
         if self.mode == "norm":
             return [ArgSpec("in", (n,), bfloat16), ArgSpec("in", (hc * H + G_PAD,), bfloat16),
                     ArgSpec("out", (self.xn_elems,), bfloat16)]
-        return [ArgSpec("in", (n,), bfloat16), ArgSpec("in", (T * COLS * self.d_pitch,), bfloat16),
+        nx = T * hc * COLS * self.x_pitch if self.x_pitch else n
+        return [ArgSpec("in", (nx,), bfloat16), ArgSpec("in", (T * COLS * self.d_pitch,), bfloat16),
                 ArgSpec("in", (T * hc * 2 + W_PAD,), bfloat16), ArgSpec("in", (hc * H + G_PAD,), bfloat16),
                 ArgSpec("out", (n,), bfloat16), ArgSpec("out", (self.xn_elems,), bfloat16)]
 
@@ -161,7 +169,7 @@ class HcNormOperator(ArtcOperator):
                         Buffer(st_ty, name=f"hn_st{c}_{h}"), Buffer(ws_ty, name=f"hn_ws{c}_{h}"), h]
                 workers.append(Worker(core, args, tile=Tile(c, 2 + h), stack_size=self.STACK, while_true=False))
 
-        n, dp = T * hc * H, self.d_pitch
+        n, dp, xp = T * hc * H, self.d_pitch, self.x_pitch
         row = hc * H  # (a token's x row)
         blk = 8 * row  # (a token group's block of x)
         g36 = row // 8 * 36  # (a token group's panel row)
@@ -181,6 +189,10 @@ class HcNormOperator(ArtcOperator):
                 if init:
                     xh[c].fill(e, TensorAccessPattern((T * H,), t0 * H, [1, n_g, 8 * H // 1024, 1024],
                                                       [0, 8 * COLS * H, 1024, 1]), group=tg)
+                elif xp:  # (a group's 8 hc rows of C, each its columns' blocks of CH)
+                    xh[c].fill(x, TensorAccessPattern((T * hc * COLS * xp,), c * 8 * hc * COLS * xp,
+                                                      [1, n_g, 8 * hc * COLS, CH], [0, COLS * 8 * hc * COLS * xp, xp, 1]),
+                               group=tg)
                 else:
                     xh[c].fill(x, TensorAccessPattern((n,), c * blk, [1, n_g, blk // 1024, 1024], [0, COLS * blk, 1024, 1]),
                                group=tg)

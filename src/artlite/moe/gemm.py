@@ -192,7 +192,8 @@ def row_group_gemm(region: object, T: int, *, pitch: int, row: int = 0, ops: dic
         try:
             op = PG.gemm_qd_op({**kw, "c_pack": True}, mac_rows=mac_rows, m=m, ops=ops)
         except L1Error:
-            assert not c_u8, "c_u8: packed C objects"
+            if c_u8:  # (packed C objects only: the caller's m and tiles)
+                raise
             one = {"c_pack": True, "slots": 1} if planar(b.fmt, R, region.kc) else {}
             op = PG.gemm_qd_op({**kw, **one}, mac_rows=mac_rows, m=m, ops=ops)
     return PG.Gemm(op, region.offset - op.hdr_skip)

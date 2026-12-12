@@ -23,6 +23,7 @@ import time
 from typing import TYPE_CHECKING
 
 import numpy as np
+from ml_dtypes import bfloat16
 
 if TYPE_CHECKING:
     from .qwen import NpuQwen
@@ -117,10 +118,13 @@ class MtpDrafting:
             m.prefill.dp.carry[:] = self.carry
 
     def after_prefill(self, n: int) -> None:
-        """After a prompt chunk of n valid tokens: its last row's hidden state is the next one's."""
+        """After a prompt chunk of n valid tokens: its last row's hidden state is the next one's (hyper-connections: its
+        residual's streams, the prefill's carry)."""
         m = self.model
-        x = m.prefill.hidden(n - 1)
-        self.h = m._normed(x)[0]
+        if m.cfg.hc:
+            self.h = m.prefill.dp.carry.view(bfloat16).astype(np.float32)
+        else:
+            self.h = m._normed(m.prefill.hidden(n - 1))[0]
         self.dpos = self.carry_at = m.position + n
         self.carry = m.prefill.dp.carry.copy()
 

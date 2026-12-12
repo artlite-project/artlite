@@ -12,6 +12,7 @@
 """
 
 from ...decode.image import Region, TileImage
+from ...gemm.geometry import L1Error
 from ...moe.gemm import row_group_block, row_group_gemm
 from ...operators.design import COLS
 from .. import gemm as PG
@@ -35,7 +36,7 @@ def down(image: TileImage, region: Region, T: int, *, pitch: int, ops: dict | No
 
 
 UP_TILES = 4  # tiles per pass of ``up`` (Q6_K: 44 rows a slot, 176 outputs a pass)
-UP_M = 48  # tokens per MAC row (four slots' C tiles and a pass's C object fit L1)
+UP_M = (48, 32)  # tokens per MAC row, the first whose four slots' C tiles and a pass's C object fit L1 (Q6_K's, Q5_K's)
 
 
 def up_pitch(region: Region) -> int:
@@ -47,6 +48,11 @@ def up_pitch(region: Region) -> int:
 def up(image: TileImage, region: Region, T: int, *, pitch: int, ops: dict | None = None) -> PG.Gemm:
     """The up GEMM of T tokens (module docstring), C rows of COLS ``pitch`` bytes (>= ``up_pitch``): a pass's G slots in
     one C object (``slots``: a token's pass outputs drain as one run), ``UP_M`` tokens per MAC row."""
-    rows = min(3, -(-T // UP_M))
-    return row_group_gemm(region, T, pitch=pitch, ops=ops, mac_rows=rows, m=UP_M, tiles=UP_TILES,
-                          slots=row_group_block(region)[0].G, c_u8=True)
+    for m in UP_M:
+        try:
+            return row_group_gemm(region, T, pitch=pitch, ops=ops, mac_rows=min(3, -(-T // m)), m=m, tiles=UP_TILES,
+                                  slots=row_group_block(region)[0].G, c_u8=True)
+        except L1Error:
+            if m == UP_M[-1]:
+                raise
+    raise AssertionError(UP_M)

@@ -189,7 +189,7 @@ class QwenPrefill(ChunkPrefill):
         self.pp_off = {L: i * self.n_p for i, L in enumerate(self.gdn)}
         self.qn_off = {L: i * 4 * 2 * AP.HD for i, L in enumerate(self.att + ([draft.L] if draft is not None else []))}
         # (an MTP drafter's cache records of the prompt: ``draft_prefill``)
-        self.dp = DraftPrefill(draft, self) if draft is not None else None
+        self.dp = self._draft(draft) if draft is not None else None
         # (a DFlash2 drafter's rows of the prompt: ``prefill.dflash``)
         self.fp = DFlashPrefill(dflash, self) if dflash is not None else None
         self.drafters: list[DrafterPrefill] = [d for d in (self.dp, self.fp) if d is not None]
@@ -598,6 +598,10 @@ class QwenPrefill(ChunkPrefill):
         self._starts[T] = [*starts, len(rl)]
         self._moe_marks[T] = marks
         return rl
+
+    def _draft(self, draft: object) -> DrafterPrefill:
+        """An MTP drafter's part of the chunks (``draft_prefill``)."""
+        return DraftPrefill(draft, self)
 
     # ------------------------------------------------------------------
     # Buffers

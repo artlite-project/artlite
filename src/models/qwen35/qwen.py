@@ -209,7 +209,7 @@ class NpuQwen(OverlayModel):
         self.dflash = block_drafter(self.overlay, dflash) if dflash else None
         self.mtp = MtpDrafting(self) if self.drafter is not None else None  # (the drafters' bookkeeping: ``drafting``)
         self.flash = DFlashDrafting(self) if self.dflash is not None else None
-        self.prefill = (None if not prefill else HcPrefill(self.overlay, sizes=sizes) if cfg.hc else
+        self.prefill = (None if not prefill else HcPrefill(self.overlay, sizes=sizes, draft=self.drafter) if cfg.hc else
                         QwenPrefill(self.overlay, sizes=sizes, draft=None if self.dflash is not None else self.drafter,
                                     dflash=self.dflash, precise=readout, pack=readout))
         self._open(threads=threads)
@@ -453,17 +453,17 @@ class NpuQwen(OverlayModel):
         """(the drafter's records of the rows before the chunk first; the chunk's carry after decode steps; the Engram's
         rows a keyword of the run, its window after the chunk)"""
         self._inject()
+        mtp = self.mtp if self._follows else None
+        if mtp is not None:
+            mtp.before_prefill()
         if self.engram is not None:
             x, rows, ids = args
             self.prefill.run(x, self.position, T, engram=rows)
             self.stale()
             k = self.engram.cfg.ngram - 1
             self._etail = (*self._etail, *map(int, ids))[-k:] if k else ()
-            return
-        mtp = self.mtp if self._follows else None
-        if mtp is not None:
-            mtp.before_prefill()
-        super()._prefill_run(args, T, n, sets)
+        else:
+            super()._prefill_run(args, T, n, sets)
         if mtp is not None:
             mtp.after_prefill(n)
 

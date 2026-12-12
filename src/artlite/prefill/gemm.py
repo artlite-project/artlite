@@ -500,7 +500,8 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
     qwen35's conv states in G's rows, or one item over a chunk of several sub-chunks in theirs; default T);
     ``layout``: an input projection's (``joined_layout``);
     ``a_width``: an input projection's A as K columns of panels that wide (a PARO checkpoint's rotated copies side by
-    side: the caller's slice starts at its copy)."""
+    side: the caller's slice starts at its copy); an output projection's in ``k_part`` parts: each part's A as panels of
+    its own (``a_width`` its K: a Qwen4 drafter's eh_proj, whose halves read different panels)."""
     name, K, S, KC = region.name, region.K_in, region.tile_bytes, region.kc
     which = WHICH[name]
     if name == "gate_up" and region.blocks[0].fmt2:
@@ -551,8 +552,9 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
             gemms = []
             for i in range(parts):
                 k0 = i * k_part
-                kw = _kw(region, [0], T, k_part * KC, COLS * pitch, oc, few=name == "down", k_part=(0, k_part),
-                         plan_T=TL)
+                kw = _kw(region, [0], T, k_part * KC, COLS * pitch, oc, few=name == "down",
+                         k_part=(0, 0 if a_width else k_part), plan_T=TL)
+                assert a_width in (0, k_part * KC), (a_width, k_part * KC)
                 kw.update(kc_group=k_part, rt_stride=g)
                 op = gemm_op(kw, T, which, ops)
                 gemms.append(Gemm(op, region.offset + ((k0 // g) * region.n_rt * g + k0 % g) * S - op.hdr_skip,

@@ -1,9 +1,8 @@
 // HcMixOperator: a mixer's block input from the normed streams and the gates (module docstring of prefill/hc/mix.py)
 namespace {
 // stream s's term of a group's mix: acc[64 kb + 8 t + e] (+)= xn_s b / (255 {{ hc }}) (xn: xn_s's {{ R // 8 }} panels; sg:
-// the bytes b = round(255 sigmoid(g_s)) [8-channel block][token 8][8], of {{ GB // 8 }} blocks, the first {{ R // 8 }}
-// valid; b / (255 {{ hc }}) as b times its bf16 hi and lo, rounded once; acc: per 8-channel block kb a panel's 64 values,
-// [token][channel])
+// the bytes b = round(255 sigmoid(g_s)) [8-channel block][token 8][8] of the {{ R // 8 }} valid blocks; b / (255 {{ hc }})
+// as b times its bf16 hi and lo, rounded once; acc: per 8-channel block kb a panel's 64 values, [token][channel])
 template <bool FIRST>
 [[clang::always_inline]] inline void {{ p }}_term(const al::panel *__restrict xn, const uint8 *__restrict sg,
                                                  float *__restrict acc)

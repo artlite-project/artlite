@@ -17,6 +17,7 @@ from artlite.prefill.hc import gemm as HG
 from artlite.prefill.hc.lo import HcLoOperator
 from artlite.prefill.hc.mix import HcMixOperator
 from artlite.prefill.hc.norm import G_PAD, W_PAD, HcNormOperator
+from artlite.prefill.hc.rows import HcRowsOperator
 
 from ..common import to_numpy, to_torch
 from ..numerics import rel, rel_native
@@ -73,7 +74,7 @@ def test_up(T: int) -> None:
     region = img.region(0, "hcu_a")
     pitch = HG.up_pitch(region)
     g8 = HG.up(img, region, T, pitch=pitch)
-    gm = row_group_gemm(region, T, pitch=pitch, mac_rows=min(3, -(-T // HG.UP_M)), m=HG.UP_M, tiles=HG.UP_TILES,
+    gm = row_group_gemm(region, T, pitch=pitch, mac_rows=min(3, -(-T // HG.UP_M[0])), m=HG.UP_M[0], tiles=HG.UP_TILES,
                         slots=row_group_block(region)[0].G)  # (``up`` in bf16: the bytes' reference)
     lib = Library("t_hc_up", [gm.op, _twin(gm.op), g8.op, _twin(g8.op)]).compile().load()
     A = (torch.randn(gm.op.M, rank, generator=torch.Generator().manual_seed(T)) * 0.5).bfloat16()
@@ -107,13 +108,17 @@ def _xn_ref(xs: torch.Tensor, gamma: torch.Tensor, eps: float) -> torch.Tensor:
     return ref.view(T, hc, COLS, H // COLS).transpose(1, 2).reshape(T, hc * H)
 
 
-@pytest.mark.parametrize("mode", ["add", "init", "norm"])
+@pytest.mark.parametrize("mode", ["add", "add_c", "init", "norm"])
 @pytest.mark.parametrize("T", [64, 256])
 def test_norm(T: int, mode: str) -> None:
-    H, hc, eps, dp = 2048, 4, 1e-6, 264
+    """(add_c: x as a GEMM's C rows at ``x_pitch``, x' into another buffer)"""
+    H, hc, eps, dp, xp = 2048, 4, 1e-6, 264, 288
     g = torch.Generator().manual_seed(T + len(mode))
     gamma = (torch.rand(hc, H, generator=g) + 0.5).bfloat16()
-    op = HcNormOperator(T=T, eps=eps, mode=mode, **({"d_pitch": dp} if mode == "add" else {})).compile()
+    c_rows = mode == "add_c"
+    mode = "add" if c_rows else mode
+    op = HcNormOperator(T=T, eps=eps, mode=mode, **({"d_pitch": dp} if mode == "add" else {}),
+                        **({"x_pitch": xp} if c_rows else {})).compile()
     dev = op.device
     xo = artlite.empty((T * hc * H,), dtype=bfloat16, device=dev)
     xnb = artlite.empty((op.xn_elems,), dtype=bfloat16, device=dev)
@@ -136,8 +141,13 @@ def test_norm(T: int, mode: str) -> None:
         wl = (w - wh.float()).bfloat16()
         wb = torch.zeros(T * hc * 2 + W_PAD).bfloat16()
         wb[:T * hc * 2] = torch.stack([wh, wl], -1).flatten()
-        xo = artlite.from_numpy(to_numpy(_blocks(x).flatten()), dev)
-        op.dispatch(xo, artlite.from_numpy(to_numpy(opad.flatten()), dev), artlite.from_numpy(to_numpy(wb), dev), gb,
+        if c_rows:  # (rows [token group][stream][token] of COLS blocks of xp, padding garbage; x' into xo)
+            xc = torch.full((T * hc, COLS, xp), 1e30).bfloat16()
+            xc[:, :, :H // COLS] = _blocks(x).view(T * hc, COLS, H // COLS)
+            xi = artlite.from_numpy(to_numpy(xc.flatten()), dev)
+        else:
+            xo = xi = artlite.from_numpy(to_numpy(_blocks(x).flatten()), dev)
+        op.dispatch(xi, artlite.from_numpy(to_numpy(opad.flatten()), dev), artlite.from_numpy(to_numpy(wb), dev), gb,
                     xo, xnb)
         # (x + o w_hi + o w_lo, each sum rounded to fp32, then to bf16)
         acc = (x.float() + o.float()[:, None] * wh.float()[..., None]).float()
@@ -149,6 +159,19 @@ def test_norm(T: int, mode: str) -> None:
     xn = to_torch(bfp16.from_panels(xnb.numpy(), T, hc * H))
     ref = _xn_ref(want.float(), gamma, eps)
     assert rel_native(xn, ref) < 1e-2, rel_native(xn, ref)
+
+
+@pytest.mark.parametrize("T", [64, 256])
+def test_rows(T: int) -> None:
+    """The residual's blocks as rows [token][stream][H], bit for bit."""
+    H, hc = 2048, 4
+    op = HcRowsOperator(T=T, H=H, hc=hc).compile()
+    dev = op.device
+    x = torch.randn(T, hc, H, generator=torch.Generator().manual_seed(T)).bfloat16()
+    y = artlite.empty((T * hc * H,), dtype=bfloat16, device=dev)
+    op.dispatch(artlite.from_numpy(to_numpy(_blocks(x).flatten()), dev), y)
+    y.sync_from_device()
+    assert torch.equal(to_torch(y.numpy()).view(T, hc, H), x)
 
 
 def _silu(x: torch.Tensor) -> torch.Tensor:
@@ -183,10 +206,11 @@ def test_lo(T: int, inject: bool) -> None:
         assert ((w.double() - want).abs() / want).max() < 1e-4, ((w.double() - want).abs() / want).max()
 
 
+@pytest.mark.parametrize("gb", [264, 260])  # (the up's gate blocks: Q6_K, Q5_K)
 @pytest.mark.parametrize("out", ["px", "moe"])
 @pytest.mark.parametrize("T", [64, 256])
-def test_mix(T: int, out: str) -> None:
-    H, hc, gp, gb = 2048, 4, 1056, 264
+def test_mix(T: int, out: str, gb: int) -> None:
+    H, hc, gp = 2048, 4, 1056
     h8 = H // COLS
     panels, rows = (1, False) if out == "px" else (2, True)
     op = HcMixOperator(T=T, g_pitch=gp, g_blk=gb, panels=panels, rows=rows).compile()

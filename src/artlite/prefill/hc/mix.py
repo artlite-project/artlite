@@ -12,8 +12,8 @@ bf16; the terms' sum runs in fp32 in stream order.
 
 Column c takes its channels (H / 8 of each stream: xn's [column c] part, the gates' column c) of every token group,
 its cores (c, 2 + h) (h = 0, 1) the groups 2 m + h: the memtile splits objects of two groups' xn and gates to them
-(per stream an L1 object of each; the gates as [8-channel block][token 8][8 bytes], one 64-byte load each), and
-joins their outputs, a group's [panels | rows] each, for the shim.
+(per stream an L1 object of each; the gates' valid blocks as [8-channel block][token 8][8 bytes], one 64-byte load
+each), and joins their outputs, a group's [panels | rows] each, for the shim.
 """
 
 import numpy as np
@@ -43,7 +43,7 @@ class HcMixOperator(ArtcOperator):
                  rows: bool = False):
         self.R = H // COLS  # (a column's channels)
         assert T % (8 * COLS) == 0 and hc == 4 and panels in (0, 1, 2) and (panels or rows), (T, panels, rows)
-        assert g_blk >= self.R and g_pitch >= hc * g_blk and g_blk % 8 == 0 and g_pitch % 4 == 0, (g_pitch, g_blk)
+        assert g_blk >= self.R and g_pitch >= hc * g_blk and g_blk % 4 == 0 and g_pitch % 4 == 0, (g_pitch, g_blk)
         self.T, self.H, self.hc, self.g_pitch, self.g_blk, self.panels, self.rows = T, H, hc, g_pitch, g_blk, panels, rows
         super().__init__()
 
@@ -69,7 +69,7 @@ class HcMixOperator(ArtcOperator):
     def get_kernel_src(self) -> str:
         q = 1.0 / (255 * self.hc)  # (a byte's scale: its bf16 hi and lo)
         qh = float(bfloat16(q))
-        return _SRC.render(p=self.p, R=self.R, GB=self.g_blk, hc=self.hc, panels=self.panels, rows=self.rows,
+        return _SRC.render(p=self.p, R=self.R, hc=self.hc, panels=self.panels, rows=self.rows,
                            qh=repr(qh), ql=repr(float(bfloat16(q - qh))))
 
     def get_mlir_artifact(self) -> Module:
@@ -79,14 +79,14 @@ class HcMixOperator(ArtcOperator):
         pg = R // 8 * 36  # (a column's panels of a group: one stream's, or one output's)
         xg, gg = hc * pg, 8 * hc * gb // 2  # (a group's xn and gate bytes of the column, bf16 units)
         og = panels * pg + (8 * R if rows else 0)  # (a group's outputs)
-        x1_ty, g1_ty = np.ndarray[(pg,), bf], np.ndarray[(8 * gb // 2,), bf]
+        x1_ty, g1_ty = np.ndarray[(pg,), bf], np.ndarray[(4 * R,), bf]
         out_ty = np.ndarray[(og,), bf]
         acc_ty = np.ndarray[(8 * R,), np.dtype[np.float32]]
         k_s0 = Kernel(f"{p}_s0", "kernel.o", [x1_ty, g1_ty, acc_ty])
         k_s = Kernel(f"{p}_s", "kernel.o", [x1_ty, g1_ty, acc_ty])
         k_o = Kernel(f"{p}_o", "kernel.o", [acc_ty, out_ty])
-        # (a group's gates as per-stream objects: [8-channel block][token 8][8 bytes], bf16 units)
-        gwalk = stream_walk(gg, [(hc, gb // 2), (gb // 8, 4), (8, hc * gb // 2), (4, 1)])
+        # (a group's gates as per-stream objects: [8-channel block][token 8][8 bytes], bf16 units; the valid blocks)
+        gwalk = stream_walk(gg, [(hc, gb // 2), (R // 8, 4), (8, hc * gb // 2), (4, 1)], [(0, 0)] * 4)
         xm = [ObjectFifo(np.ndarray[(2 * xg,), bf], name=f"hm_x{c}", depth=2) for c in range(COLS)]
         gm = [ObjectFifo(np.ndarray[(2 * gg,), bf], name=f"hm_g{c}", depth=2) for c in range(COLS)]
         om = [ObjectFifo(np.ndarray[(2 * og,), bf], name=f"hm_o{c}", depth=2) for c in range(COLS)]

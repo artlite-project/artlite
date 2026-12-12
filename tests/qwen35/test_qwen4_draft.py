@@ -10,7 +10,9 @@ steps of S rows from position 0 (``STEPS``):
   input (its mixer's output, ``head_input``) within ``HEAD_TOL``, the guess (``pick``) the oracle's argmax where its
   top two logits are ``CLEAR`` apart (the head input's error moves their gap by up to 0.2, on one row 0.63);
 - steps of 3 and 4 rows give the h, head inputs and logits of steps of one, bit for bit (the eh passes' drains into a
-  step's lanes; the decode's steps of S slots are S steps of one).
+  step's lanes; the decode's steps of S slots are S steps of one);
+- the prompt's records from the prefill (``prefill_hc.HcDraftPrefill``, ``test_draft_prefill``) against those of
+  drafter steps.
 
 The block's mixers are Q5_K (the model's Q8_0 and Q6_K), whose decode tiles hold d and dmin as bf16: the decode's
 arithmetic (``test_qwen4_decode.Emulation``, which the drafter's mixers meet within 5e-4) puts the attention's input 3.1%
@@ -25,9 +27,10 @@ from artlite.gguf_model import GGUFFile
 from artlite.model_config import QwenConfig, qwen4_gguf
 from models.qwen35.draft import QwenDraft, draft_formats, draft_gate_up
 from models.qwen35.overlay import QwenOverlay
+from models.qwen35.prefill_hc import HcPrefill
 
 from .. import np_ops
-from ..common import essay
+from ..common import essay, essays
 from ..goldens.text import golden
 from ..llama_cpp import QWEN4, llama_tokenize, require_name
 from ..model_files import require
@@ -40,6 +43,8 @@ TOL = (2.5e-2, 8e-2)  # (h: median, largest; module docstring)
 HEAD_TOL = (2.5e-2, 8e-2)  # (1.7% median, 5.4% at most)
 CLEAR = 0.3
 STEPS = (1, 3, 4)
+PREFILL_TOL = 5e-2  # (logits 3.4%, h 3.6%, head input 4.0%: ``test_draft_prefill``)
+PREFILL_KEY_TOL = 0.025, 0.075  # (``test_qwen4_prefill``'s QSA keys)
 
 
 @pytest.fixture(scope="module")
@@ -115,3 +120,60 @@ def test_draft_steps(setup: tuple, S: int) -> None:
         same = (a.view(np.uint16 if a.dtype.itemsize == 2 else np.uint32) ==
                 b.view(np.uint16 if b.dtype.itemsize == 2 else np.uint32)).all(-1)
         assert same.all(), (k, np.flatnonzero(~same)[:12])
+
+
+def test_draft_prefill() -> None:
+    """Three chunks of 1024 tokens of the essays through the slice's prefill with the drafter's records (the carry between
+    chunks; the last chunk past QSA's dense positions: its selection reads the pooled keys), then the drafter's step at
+    the next position; the same step after drafter steps of 4 rows wrote the records from the same inputs (the
+    embeddings, the slice's residual of the prefill's rows): its h, head input and logits within ``PREFILL_TOL``, the
+    same guess; the drafter's QSA keys of every complete block within ``PREFILL_KEY_TOL``. The carry after the last chunk
+    is its last row's residual, as the host's (``carry_of``) after decode steps.
+
+    The two paths' records differ by the block's Q5_K mixers' error (module docstring): the prefill's attention mixer
+    is 3.5% from fp32 on its own x0 (its up's gates: d and dmin as bf16 against lo's channels of up to 9 times their
+    median rms; its normed streams' and lo's bfp16 panels), x0 1.4% (the hnorm panels of the 8192-wide residual).
+    Judged by the oracle on 16 rows within QSA's dense positions, the prefill's records give h 5.0% median, the
+    steps' 4.3%."""
+    require(MODEL)
+    require_name(QWEN4)
+    g = GGUFFile(MODEL)
+    T, nch = 1024, 3
+    n = T * nch
+    target = QwenOverlay(g, layers=[0, 3], vocab=4096, max_positions=4096, formats=draft_formats(g),
+                         gu=draft_gate_up(g), drafts=True)
+    draft = QwenDraft(target, g)
+    pf = HcPrefill(target, sizes=(T,), draft=draft).compile()
+    target.load()
+    draft.load()
+    pf.bind()
+    tokens = llama_tokenize(MODEL, essays()[:5 * n])[:n + 1]
+    emb = g.rows("token_embd.weight", tokens)
+    for ov in (target, draft):
+        ov.rope[:n + 4] = np.arange(n + 4)[:, None]
+    hs = []
+    for c in range(nch):
+        pf.run(emb[c * T:(c + 1) * T], c * T, T)
+        hs.append(pf.streams(0, T).reshape(T, -1))
+    h = np.concatenate([np.zeros((1, draft.h_width), np.float32), *hs])  # (row q: the residual of q - 1)
+    carry = pf.dp.carry.copy()
+    pf.dp.carry_of(h[n])
+    assert (pf.dp.carry == carry).all(), "the carry: the last row's residual"
+    q, L = draft.qsa, draft.L
+    nb = n // 4  # (the complete blocks)
+
+    def step() -> tuple[np.ndarray, ...]:
+        lg = np.asarray(draft.step(emb[n:n + 1], h[n:n + 1], n), np.float32)[0]
+        return lg, draft.hidden_state(0), draft.head_input(0), q.keys(L, nb)
+
+    a = step()
+    draft.reset()
+    for p in range(0, n, 4):
+        draft.step(emb[p:p + 4], h[p:p + 4], p, logits=False)
+    b = step()
+    e = [float(np.sqrt(((u - v) ** 2).mean() / (v ** 2).mean())) for u, v in zip(a[:3], b[:3], strict=True)]
+    keys = np.linalg.norm(a[3] - b[3], axis=1) / np.linalg.norm(b[3], axis=1)
+    print(f"prefill's records against the steps': logits {e[0]:.2e}, h {e[1]:.2e}, head input {e[2]:.2e}; QSA keys mean "
+          f"{keys.mean():.2e} max {keys.max():.2e}")
+    assert max(e) < PREFILL_TOL and a[0].argmax() == b[0].argmax(), (e, a[0].argmax(), b[0].argmax())
+    assert keys.mean() < PREFILL_KEY_TOL[0] and keys.max() < PREFILL_KEY_TOL[1]

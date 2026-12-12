@@ -5,11 +5,11 @@ Qwen3.8-27B-PARO's (int4: gate and up as two GEMMs; int5) and Gemma 4 E4B PARO's
 inputs, the 27B's also with its base model's DFlash2 drafter; Qwen3.6-35B-A3B (and its PARO checkpoint) also with its
 MTP drafter file, the app's default: the design runs the drafter's formats too; Qwen3.8 27B on its design of 8 slots
 with its MTP block and with its DFlash2 drafter; the dense Qwen3.5 / 3.6 files' models of several sequences (-np8);
-Qwen4's decode overlay (hyper-connections, the Engram); LFM3's QAD-Q4_0 and Q4_K_M images; Spark-X2.6-4B with its
-DSpark drafter; Inkling 2's whole step: UD-Q4_K_XL, UD-Q4_K_M), the vision overlay (the Stable Diffusion UNet's and the
-media encoders' design), the DiT overlay (MOSS-Image's; these two read no model file: path ""). ``test_app_designs.py``
-builds them, ``schedule_ledger.py`` reads their builds: from the model files' skeletons (``skeletons.path``), or from
-the files."""
+Qwen4's decode overlay (hyper-connections, the Engram) with its MTP block; LFM3's QAD-Q4_0 and Q4_K_M images;
+Spark-X2.6-4B with its DSpark drafter; Inkling 2's whole step: UD-Q4_K_XL, UD-Q4_K_M), the vision overlay (the Stable
+Diffusion UNet's and the media encoders' design), the DiT overlay (MOSS-Image's; these two read no model file: path "").
+``test_app_designs.py`` builds them, ``schedule_ledger.py`` reads their builds: from the model files' skeletons
+(``skeletons.path``), or from the files."""
 
 import os
 from collections.abc import Callable
@@ -102,13 +102,15 @@ def _qwen(path: str, mtp: bool = False) -> AppBuild:
 
 
 def _qwen4(path: str) -> AppBuild:
-    """Qwen4 (hyper-connections, the Engram, QSA) as ``NpuQwen`` builds it: its decode overlay and its prefill
-    (``prefill_hc``)."""
+    """Qwen4 (hyper-connections, the Engram, QSA) as ``NpuQwen`` builds it: its decode overlay, which runs its MTP
+    block's formats too, and its prefill (``prefill_hc``) with the block's records."""
+    from models.qwen35.draft import QwenDraft, draft_formats, draft_gate_up
     from models.qwen35.overlay import QwenOverlay
     from models.qwen35.prefill_hc import HcPrefill
 
-    ov = QwenOverlay(open_weights(path), max_positions=4096)
-    pf = HcPrefill(ov)
+    g = open_weights(path)
+    ov = QwenOverlay(g, max_positions=4096, formats=draft_formats(g), gu=draft_gate_up(g), drafts=True)
+    pf = HcPrefill(ov, draft=QwenDraft(ov, g))
     return _built([ov.op, pf.lib], pf, ov)
 
 
