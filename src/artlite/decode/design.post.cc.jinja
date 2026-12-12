@@ -1,0 +1,147 @@
+{# The decode overlay's post-norm residual updates (``post``: Gemma's, LFM's): a header phase's exact update of the
+residual slice, its input strips on the helper (``hdr``: [v | r] under [w1 | w_post]). Part of ``design.cc.jinja``. #}
+// res[s][j0 .. j0 + n) = (res + pend ivv wp) scale for every slot (the exact residual update of a header phase; n a
+// multiple of 8, wp: n bf16 of w_post)
+__attribute__((noinline)) void {{ p }}_pupd(const bfloat16 *__restrict wp, {{ p }}_mw *__restrict ws, int j0, int n)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    float *__restrict r = ws->res + j0;
+    const float *__restrict v = ws->pend + j0;
+    aie::vector<bfloat16, 32> ivh, ivl;
+    al::split2<32>(aie::load_v<32>(ws->ivv), ivh, ivl);
+    const aie::vector<bfloat16, 32> sc = aie::broadcast<bfloat16, 32>(
+        __builtin_bit_cast(bfloat16, (uint16_t)ws->st[{{ S_SCALE }}]));
+    AIE_LOOP_NO_UNROLL
+    for (int j = 0; j < n; j += 8) {
+        const aie::vector<float, 32> rv = aie::concat(aie::load_v<8>(r + j), aie::load_v<8>(r + {{ RES_PITCH }} + j),
+                                                      aie::load_v<8>(r + {{ 2 * RES_PITCH }} + j), aie::load_v<8>(r + {{ 3 * RES_PITCH }} + j));
+        const aie::vector<float, 32> vv = aie::concat(aie::load_v<8>(v + j), aie::load_v<8>(v + {{ RES_PITCH }} + j),
+                                                      aie::load_v<8>(v + {{ 2 * RES_PITCH }} + j), aie::load_v<8>(v + {{ 3 * RES_PITCH }} + j));
+        const aie::vector<bfloat16, 8> w8 = aie::load_v<8>(wp + j);
+        aie::vector<bfloat16, 32> ah, al;  // (a = v wp; res + a ivv: al::mulff's three products onto res)
+        al::split2<32>(al::mulc<32>(vv, w8.template grow_replicate<32>()).template to_vector<float>(), ah, al);
+        const aie::vector<float, 32> n = aie::mac(aie::mac(aie::mac(aie::accum<accfloat, 32>(rv), ah, ivh), ah, ivl), al, ivh)
+                                             .template to_vector<float>();
+        const aie::vector<float, 32> rn = al::mulc<32>(n, sc).template to_vector<float>();
+        aie::store_v(r + j, rn.template extract<8>(0));
+        aie::store_v(r + {{ RES_PITCH }} + j, rn.template extract<8>(1));
+        aie::store_v(r + {{ 2 * RES_PITCH }} + j, rn.template extract<8>(2));
+        aie::store_v(r + {{ 3 * RES_PITCH }} + j, rn.template extract<8>(3));
+    }
+}
+
+// r + a iv (fp32) for a = its bf16 hi + lo exactly (a product of two bf16), iv = iv_hi + iv_lo: three products onto r
+[[clang::always_inline]] inline aie::vector<float, 32> {{ p }}_rvw(aie::vector<bfloat16, 32> r, aie::vector<float, 32> a,
+                                                                  aie::vector<bfloat16, 32> iv_hi, aie::vector<bfloat16, 32> iv_lo)
+{
+    aie::vector<bfloat16, 32> a_hi, a_lo;
+    al::split2<32>(a, a_hi, a_lo);
+    return aie::mac(aie::mac(aie::mac(aie::accum<accfloat, 32>(r), a_hi, iv_hi), a_hi, iv_lo), a_lo, iv_hi).template to_vector<float>();
+}
+
+{% if hdr %}
+// slot 0's 8 values of a k block in slot 1's lanes, the others zero (an F_KPAIR header's mirrored strip: its slot 1 is zero
+// in DDR)
+template <typename T>
+[[clang::always_inline]] inline aie::vector<bfloat16, 32> {{ p }}_kbm(const T *x)
+{
+    return aie::concat(aie::shuffle_up_rotate(aie::load_v<16>(x), 8), aie::zeros<bfloat16, 16>());  // ([s0 | 0] -> [0 | s0])
+}
+
+// hpstrip's first loop: per 16-k block n = r + v ivv wp of its two k blocks ([k block][v | r][slot SP][8] at x, wp per
+// k) -> nb [hi | lo] of each ([slot 4][8] bf16), sq += bf16(n)^2 (MIR: slot 0's values in slot 1's lanes)
+template <int SP, bool MIR>
+[[clang::always_inline]] inline void {{ p }}_hpn(const bfloat16 __aie_dm_resource_a *__restrict x,
+                                                 const bfloat16 __aie_dm_resource_b *__restrict wp,
+                                                 aie::vector<bfloat16, 32> iv_hi, aie::vector<bfloat16, 32> iv_lo,
+                                                 aie::accum<accfloat, 32> &sq, bfloat16 *__restrict nb)
+{
+    AIE_PREPARE_FOR_POSTPIPELINING
+    for (int j = 0; j < 8; j++) {
+        aie::vector<bfloat16, 32> v0, r0, v1, r1;
+        if constexpr (MIR) {
+            v0 = {{ p }}_kbm(x), r0 = {{ p }}_kbm(x + 8 * SP), v1 = {{ p }}_kbm(x + 16 * SP), r1 = {{ p }}_kbm(x + 24 * SP);
+        } else {
+            v0 = {{ p }}_kb<SP>(x), r0 = {{ p }}_kb<SP>(x + 8 * SP), v1 = {{ p }}_kb<SP>(x + 16 * SP), r1 = {{ p }}_kb<SP>(x + 24 * SP);
+        }
+        x += 32 * SP;
+        const v16int32 p2 = (v16int32)(v32bfloat16)aie::load_v<16>(wp).template grow<32>();
+        wp += 16;
+        const aie::vector<bfloat16, 32> wp0((v32bfloat16)broadcast_elem_128(p2, 0)), wp1((v32bfloat16)broadcast_elem_128(p2, 1));
+        const aie::vector<float, 32> n0 = {{ p }}_rvw(r0, aie::mul(v0, wp0).template to_vector<float>(), iv_hi, iv_lo);
+        const aie::vector<float, 32> n1 = {{ p }}_rvw(r1, aie::mul(v1, wp1).template to_vector<float>(), iv_hi, iv_lo);
+        aie::vector<bfloat16, 32> h0, l0, h1, l1;
+        al::split2<32>(n0, h0, l0);
+        al::split2<32>(n1, h1, l1);
+        sq = aie::mac_square(aie::mac_square(sq, h0), h1);
+        aie::store_v(nb, h0);
+        aie::store_v(nb + 32, l0);
+        aie::store_v(nb + 64, h1);
+        aie::store_v(nb + 96, l1);
+        nb += 128;
+    }
+}
+
+// hpstrip's second loop: x = (n_hi + n_lo) w1 (nb, w per k) -> the x panels at xp and the 16-k sums at t (as _hstrip)
+[[clang::always_inline]] inline void {{ p }}_hpx(const bfloat16 __aie_dm_resource_c *__restrict nb,
+                                                 const bfloat16 __aie_dm_resource_b *__restrict w,
+                                                 al::panel *__restrict xp, float *__restrict t)
+{
+    const al::BV nI = al::neg_eye();
+    al::BOut<> o(xp);
+    v64accfloat T = (v64accfloat)aie::zeros<accfloat, 64>();
+    al::BInR<aie_dm_resource::d> bs({{ p }}_ohp);
+    AIE_PREPARE_FOR_POSTPIPELINING
+    for (int j = 0; j < 8; j++) {
+        const aie::vector<bfloat16, 32> h0 = aie::load_v<32>(nb), l0 = aie::load_v<32>(nb + 32);
+        const aie::vector<bfloat16, 32> h1 = aie::load_v<32>(nb + 64), l1 = aie::load_v<32>(nb + 96);
+        nb += 128;
+        const v16int32 w2 = (v16int32)(v32bfloat16)aie::load_v<16>(w).template grow<32>();
+        w += 16;
+        const aie::vector<bfloat16, 32> w0((v32bfloat16)broadcast_elem_128(w2, 0)), w1((v32bfloat16)broadcast_elem_128(w2, 1));
+        const aie::accum<accfloat, 32> x0 = aie::mac(aie::mul(h0, w0), l0, w0);
+        const aie::accum<accfloat, 32> x1 = aie::mac(aie::mul(h1, w1), l1, w1);
+        const aie::accum<accfloat, 64> a = aie::concat(x0, x1);
+        al::MM8 l(a);
+        l.mac(a.template to_vector<bfp16ebs8>(), aie::op_transpose(nI));  // a - hi exactly
+        const aie::accum<accfloat, 64> lo = l.to_accum();
+        const al::BV q0 = aie::concat(x0, lo.template extract<32>(0)).template to_vector<bfp16ebs8>();
+        const al::BV q1 = aie::concat(x1, lo.template extract<32>(1)).template to_vector<bfp16ebs8>();
+        o.push(q0);
+        o.push(q1);
+        const v64bfp16ebs8 b = (v64bfp16ebs8)bs.pop();
+        T = mac_8x8_8x8T((v64bfp16ebs8)q0, 1, b, 0, T);
+        T = mac_8x8_8x8T((v64bfp16ebs8)q1, 1, b, 0, T);
+    }
+    const aie::accum<accfloat, 64> ts(T);  // rows: the slots' hi sums, then their lo sums
+    aie::store_v(t, aie::add(ts.template extract<32>(0), ts.template extract<32>(1)).template to_vector<float>());
+}
+
+// The helper, a header phase's input strip: {{ POST_K // 8 }} k blocks of [v | r] ([k block][v | r][slot SP][8] bf16) with
+// the norm object's w1 and w_post at w, wp (bf16 per k) and the slots' 1 / rms(v) at ivv ([slot][8] fp32): x = (r + v
+// ivv wp) w1 -> the x panels and 16-k sums as _hstrip; sq_ += bf16(r + v ivv wp)^2. Per 128-k group two loops through
+// nb (per 16-k block [hi | lo] of its two k blocks; as one loop: II 72, the register file): _hpn, then _hpx, each with
+// its buffers as distinct restrict parameters. MIR (F_KPAIR): slot 0's values and 1 / rms(v) as slot 1's
+template <int SP, bool MIR = false>
+__attribute__((noinline)) void {{ p }}_hpstrip(const bfloat16 *__restrict x, const bfloat16 *__restrict w,
+                                               const bfloat16 *__restrict wp, const float *__restrict ivv,
+                                               float *__restrict sq_, al::panel *__restrict xp, float *__restrict t,
+                                               bfloat16 *__restrict nb)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    aie::accum<accfloat, 32> sq(aie::load_v<32>(sq_));
+    aie::vector<float, 32> iv = aie::load_v<32>(ivv);
+    if constexpr (MIR)
+        iv = aie::concat(iv.template extract<8>(0), iv.template extract<8>(0), iv.template extract<8>(0), iv.template extract<8>(0));
+    aie::vector<bfloat16, 32> iv_hi, iv_lo;
+    al::split2<32>(iv, iv_hi, iv_lo);
+    AIE_LOOP_NO_UNROLL
+    for (int g = 0; g < {{ POST_K // 128 }}; g++) {
+        {{ p }}_hpn<SP, MIR>(al::bank<aie_dm_resource::a>(x + 256 * SP * g), al::bank<aie_dm_resource::b>(wp + 128 * g),
+                        iv_hi, iv_lo, sq, nb);
+        {{ p }}_hpx(al::bank<aie_dm_resource::c>(nb), al::bank<aie_dm_resource::b>(w + 128 * g), al::step<16>(xp, g), t + 32 * g);
+    }
+    aie::store_v(sq_, sq.template to_vector<float>());
+}
+
+{% endif %}

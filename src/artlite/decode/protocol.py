@@ -41,7 +41,7 @@ inputs' (``ROT_STATE``) and the last MoE word lie past the S_WORDS of the others
 The
 helper's command (``CMD``): its kind at ``C_KIND``, the input's slots per k block at ``C_SP``.
 
-Where the words are used: the main and helper cores' kernels (``design.cc.jinja``, ``gemv``), the attention cores
+Where the words are used: the main and helper cores' kernels (``design*.cc.jinja``, ``gemv``), the attention cores
 (``decode.attn``), the models' cores (``models.*.decode``: their words extend these), the host (``decode.phases``,
 ``decode.model``, the models' overlays).
 """

@@ -117,7 +117,7 @@ CSW_K, ATT_K = 12, 13  # (the CSW fills: the step's buffer; the attention's QSA 
 
 
 def kernel_consts(dim: int) -> dict[str, int]:
-    """The helper's layouts of QSA's objects and its memory (``design.cc.jinja``'s ``hscore``, ``hsel``): the IDX
+    """The helper's layouts of QSA's objects and its memory (``design.qsa.cc.jinja``'s ``hscore``, ``hsel``): the IDX
     object's weights and rotation (byte offsets in its payload), the CSW object's rotations, words and bytes, the
     scratch's Q panels, the x panels' rows, words and K16 objects, the commands' ranges, the keys' constants."""
     idx_w = RING * 4 * dim

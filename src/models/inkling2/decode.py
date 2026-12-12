@@ -2,7 +2,7 @@
 cores and their GEMV phases on the image's tiles, ``inkling2.image``) whose phases read fp32 states (``states``:
 ``decode.protocol.F_STATES``): the residual stream's vectors (the normed embedding, the depth mixes' states, the
 controllers' outputs) as fp32 in DDR, a k range's states mixed by the helper into the main core's res region, then
-built into the x panels (``design.cc.jinja``'s ``hsacc``, ``hspan``).
+built into the x panels (``design.states.cc.jinja``'s ``hsacc``, ``hspan``).
 
 The FFN (``moe``) runs on the shared MoE path with an expert's three units (512, 512, 128 channels of h:
 ``inkling2.image``), routed by sigmoid(l) + bias, weighted by the down's scales, the gate / up rows times the expert's

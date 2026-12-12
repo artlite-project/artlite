@@ -367,7 +367,7 @@ Silent wrong results:
 - **A vector access of 64 B or more (`load_v<32>` of bf16, `aie::store_v` of 64 fp32) at an address that is 32-B but
   not 64-B aligned** goes 32 B lower (the low address bits are dropped), so its stores overwrite the 32 B before the
   buffer (in sd15, the d-80 attention scores placed 1440 B into the Q object clobbered the queries' last rows). Start
-  such buffers at 64-B boundaries, or access a 32-B-aligned window as two 32-B halves (`decode/design.cc.jinja`'s MoE
+  such buffers at 64-B boundaries, or access a 32-B-aligned window as two 32-B halves (`decode/design.moe.cc.jinja`'s MoE
   accumulator).
 - **A bfp16 block-vector stream (`al::BIn`) constructed at an address that is not 64-B aligned** (a 72-B panel inside
   a packed array) reads garbage (NaN state or wrong values, as with the qwen35 decode's second pair of P panels at

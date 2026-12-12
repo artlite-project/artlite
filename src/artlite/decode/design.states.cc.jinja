@@ -1,0 +1,565 @@
+{# The decode overlay's helper on fp32 state objects (``states``: Inkling's residual stream, ``ink``; Qwen4's
+hyper-connections, ``hc``): the coefficient sets, the state objects' panels, Inkling's step, mixes and blends. Part of
+``design.cc.jinja``. #}
+{% if part == "lib" %}
+{% if ink %}
+// The helper's states (``protocol.F_INK``): the column's states, then the banks' (s[state][slot]: rows of H8 fp32), a
+// blend's f and gn ([f | gn][slot 4]), then its g ([slot 4][64]) and g's panels (``hrows``), or after them its out
+// ([slot 4])
+struct {{ p }}_ist {
+    float s[{{ INK_STATES + 2 * INK_BANKS }}][4][{{ H8 }}];
+    float fg[8][{{ H8 }}];
+    union {
+        struct {
+            float g[256];
+            al::panel p[8];
+        } g;
+        float out[4][{{ H8 }}];
+    };
+};
+{% endif %}
+
+{% set cexp = km.exp(16) if hc else km.exp(16, exp_fn=km.exp2(16, prec="fp32", inline=True)) %}
+{% set crcp = km.recip(16, steps=0) %}
+{{ cexp.src }}
+{{ crcp.src }}
+
+// 16 fp32 in place -> e^v (one copy), 1 / v (one copy): out of line, their frames the callers' none
+__attribute__((noinline)) void {{ p }}_sexp(float *__restrict v)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    aie::store_v(v, {{ cexp }}(aie::load_v<16>(v)));
+}
+
+__attribute__((noinline)) void {{ p }}_srcp(float *__restrict v)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    aie::store_v(v, {{ crcp }}(aie::load_v<16>(v)));
+}
+
+{% if hc %}
+// The helper, a phase's partial sums object ps (``protocol.F_COEF``: the 8 columns' [slot 4][32] fp32, 128 floats apart,
+// lanes b < hc stream b's sum of squares) -> per stream b the coefficient set set0 + b (tab: [set][state 8][slot 4] fp32)
+// of one state: 1 / (hc r_b) (r_b: the stream's RMS, eps the model's), also into inv's lanes 4 + b ([slot][8], the main
+// core's), and 1 / r_0 into lane 0 (the MoE grid's binade, ``gacc``)
+__attribute__((noinline, minsize)) void {{ p }}_hcoef(const float *__restrict ps, float *__restrict tab, int set0, float *__restrict inv)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    AIE_LOOP_NO_UNROLL
+    for (int s = 0; s < 4; s++) {
+        aie::vector<float, 16> t = aie::load_v<16>(ps + 32 * s);
+        AIE_LOOP_NO_UNROLL
+        for (int c = 1; c < {{ COLS }}; c++)
+            t = aie::add(t, aie::load_v<16>(ps + 128 * c + 32 * s));
+        const aie::vector<float, 16> ir = al::inv_rms<{{ H }}, 8>(t, {{ eps }});
+        const aie::vector<float, 16> c = al::mulff<16>(ir, aie::broadcast<float, 16>({{ 1.0 / hc }}f));
+        AIE_LOOP_NO_UNROLL
+        for (int b = 0; b < {{ hc }}; b++) {
+            tab[32 * (set0 + b) + s] = c.get(b);
+            inv[8 * s + 4 + b] = c.get(b);
+        }
+        inv[8 * s] = ir.get(0);
+    }
+}
+{% else %}
+// The helper, a phase's partial sums object ps (``protocol.F_COEF``: the 8 columns' [slot 4][32] fp32, 128 floats apart:
+// lanes b < 8 a state's sum of squares, 8 + 8 j + b its dot with query j) -> the coefficient sets set0 .. set0 + nq - 1
+// of the mix's n states (tab: [set][state 8][slot 4] fp32): per slot and query the softmax over b < n of q_j . x_b /
+// (r_b sqrt(hidden)), times 1 / r_b (r_b: the state's RMS, eps 1e-6; the other states' 0)
+__attribute__((noinline, minsize)) void {{ p }}_hcoef(const float *__restrict ps, float *__restrict tab, int set0, int nq, int n)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    const aie::mask<16> valid = aie::lt(aie::load_v<16>({{ p }}_iota).template unpack<int32>(), aie::broadcast<int32, 16>(n));
+    alignas(64) float e[16], r[16];
+    AIE_LOOP_NO_UNROLL
+    for (int s = 0; s < 4; s++) {
+        aie::vector<float, 32> t = aie::load_v<32>(ps + 32 * s);
+        AIE_LOOP_NO_UNROLL
+        for (int c = 1; c < {{ COLS }}; c++)
+            t = aie::add(t, aie::load_v<32>(ps + 128 * c + 32 * s));
+        const aie::vector<float, 16> ir = al::inv_rms<{{ H }}, 8>(t.template extract<16>(0), 1e-6f);  // (lanes b < 8)
+        AIE_LOOP_NO_UNROLL
+        for (int j = 0; j < nq; j++) {
+            const aie::vector<float, 16> d = t.template extract<8>(j + 1).template grow<16>();
+            aie::vector<float, 16> sc = al::mulff<16>(al::mulff<16>(d, ir), aie::broadcast<float, 16>({{ 1.0 / H ** 0.5 }}f));
+            sc = aie::select(aie::broadcast<float, 16>(-1e30f), sc, valid);
+            aie::store_v(e, aie::sub(sc, al::lanes_max<8>(sc)));  // (n <= 8 states)
+            {{ p }}_sexp(e);
+            const aie::vector<float, 16> ev = aie::select(aie::zeros<float, 16>(), aie::load_v<16>(e), valid);
+            aie::store_v(r, aie::broadcast<float, 16>(aie::reduce_add(ev)));
+            {{ p }}_srcp(r);
+            aie::store_v(e, al::mulff<16>(al::mulff<16>(ev, aie::load_v<16>(r)), ir));
+            float *__restrict out = tab + 32 * (set0 + j) + s;
+            AIE_LOOP_NO_UNROLL
+            for (int b = 0; b < 8; b++)
+                out[4 * b] = e[b];
+        }
+    }
+}
+{% endif %}
+
+// The helper, an fp32 state object (``states``: ``protocol.F_STATES``): state b's part of a k range (1024 fp32: [k block
+// 128 / sp][slot sp][8]) times the slots' coefficients c (fp32 [slot 4]; nullptr: 1) into acc (first: stored, else
+// added; the main core's res region, idle in these phases): x = c_hi s_hi + c_hi s_lo + c_lo s_hi (~2^-16){{ "; its first nf
+// floats (a range past the input's end: what is left)" if qtails else "" }}
+__attribute__((noinline)) void {{ p }}_hsacc(const float *__restrict x, const float *__restrict c, float *__restrict acc,
+                                             int first, int sp{{ ", int nf" if qtails else "" }})
+{
+{% if not qtails %}
+    constexpr int nf = 1024;
+{% endif %}
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    if (!c && first) {  // (one state, coefficient 1: its values as they are)
+        {{ p }}_cv(acc, x, nf / 16);
+        return;
+    }
+    // (lane l: slot (l / 8) % sp's coefficient)
+    const aie::vector<float, 32> cl = c ? aie::concat(aie::broadcast<float, 8>(c[0]), aie::broadcast<float, 8>(c[1 & (sp - 1)]),
+                                                       aie::broadcast<float, 8>(c[2 & (sp - 1)]), aie::broadcast<float, 8>(c[3 & (sp - 1)]))
+                                        : aie::broadcast<float, 32>(1.0f);
+    aie::vector<bfloat16, 32> ch, cw;
+    al::split2<32>(cl, ch, cw);
+    // (the whole object, past the range's nf floats its zero padding into acc's idle rest: the first state's products
+    // added to zeros, 2 vectors an iteration pipelined after register allocation: 86 + 371 cycles a call; 1036 / 654 the
+    // products stored / added a vector an iteration, unpipelined / pre-RA)
+    if (first) {
+        AIE_LOOP_NO_UNROLL
+        for (int i = 0; i < 1024; i += 64) {
+            aie::store_v(acc + i, aie::zeros<float, 32>());
+            aie::store_v(acc + i + 32, aie::zeros<float, 32>());
+        }
+    }
+    AIE_PREPARE_FOR_POSTPIPELINING
+    for (int i = 0; i < 1024; i += 64) {
+        aie::vector<bfloat16, 32> h0, l0, h1, l1;
+        al::split2<32>(aie::load_v<32>(x + i), h0, l0);
+        const aie::accum<accfloat, 32> a0 = aie::mac(aie::mac(aie::mac(aie::accum<accfloat, 32>(aie::load_v<32>(acc + i)), ch, h0), ch, l0), cw, h0);
+        al::split2<32>(aie::load_v<32>(x + i + 32), h1, l1);
+        const aie::accum<accfloat, 32> a1 = aie::mac(aie::mac(aie::mac(aie::accum<accfloat, 32>(aie::load_v<32>(acc + i + 32)), ch, h1), ch, l1), cw, h1);
+        aie::store_v(acc + i, a0.template to_vector<float>());
+        aie::store_v(acc + i + 32, a1.template to_vector<float>());
+    }
+}
+
+// The slots' 8 values of k block kb of acc ([k block][slot sp][8] fp32) as [slot 4][8] (the lanes of the slots past sp
+// undefined, as _kb's)
+[[clang::always_inline]] inline aie::vector<float, 32> {{ p }}_akb(const float *acc, int kb, int sp)
+{
+    const float *v = acc + 8 * sp * kb;
+    return aie::concat(aie::load_v<8>(v), aie::load_v<8>(v + 8), aie::load_v<8>(v + 16), aie::load_v<8>(v + 24));
+}
+
+alignas(32) static const bfloat16 {{ p }}_ones[16] = { {% for i in range(16) %}1.0f, {% endfor %}};
+
+// The helper: acc's k range (n 128-k groups of [k block][slot sp][8] fp32; the phase's groups g0 ..) times the norm
+// weights w (bf16 per k of the range, 16 apart per 16 k: ws 16; none: ``ones``, ws 0) -> their x panels ([hi of the
+// slots | lo of the slots] per k block, in the panels' place of group g0 + i: chunk, core half, super-block; xc0: the
+// phase's first chunk) and 16-k sums (t: 32 per group), sq_ += acc^2 ([slot 4][8] lanes)
+__attribute__((noinline)) void {{ p }}_hspan(const float *__restrict acc, const bfloat16 *__restrict w, int ws, float *__restrict sq_,
+                                             al::panel *__restrict xp, float *__restrict t, int g0, int n, int sp, int xc0)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    const al::BV nI = al::neg_eye();
+    aie::accum<accfloat, 32> sq(aie::load_v<32>(sq_));
+    const bfloat16 __aie_dm_resource_b *__restrict pw = al::bank<aie_dm_resource::b>(w);
+    AIE_LOOP_NO_UNROLL
+    for (int i = 0; i < n; i++) {
+        const int g = g0 + i, k = 128 * g, sb = (k >> 8) & {{ gv.NSB - 1 }};  // (its super-block of its chunk)
+        al::BOut<> o(al::step<32>({{ p }}_xhc(xp, sb >> 1, (k >> 10) + xc0), sb & 1) + ((k & 255) >> 3));
+        v64accfloat T = (v64accfloat)aie::zeros<accfloat, 64>();
+        const int8_t __aie_dm_resource_d *__restrict pb = al::bank<aie_dm_resource::d>({{ p }}_onehot[0]);
+        AIE_PREPARE_FOR_POSTPIPELINING
+        for (int j = 0; j < 8; j++) {  // 16-k block j: k blocks 2 j, 2 j + 1 of the group
+            aie::vector<bfloat16, 32> h0, l0, h1, l1;
+            al::split2<32>({{ p }}_akb(acc, 16 * i + 2 * j, sp), h0, l0);
+            al::split2<32>({{ p }}_akb(acc, 16 * i + 2 * j + 1, sp), h1, l1);
+            sq = aie::mac(aie::mac(aie::mac_square(aie::mac_square(sq, h0), h1), aie::add(h0, h0), l0), aie::add(h1, h1), l1);
+            // (the 8 weights of a k block for every slot)
+            const v16int32 w2 = (v16int32)(v32bfloat16)aie::load_v<16>(pw).template grow<32>();
+            pw += ws;
+            const aie::vector<bfloat16, 32> w0((v32bfloat16)broadcast_elem_128(w2, 0)), w1((v32bfloat16)broadcast_elem_128(w2, 1));
+            const aie::accum<accfloat, 32> x0 = aie::mac(aie::mul(h0, w0), l0, w0), x1 = aie::mac(aie::mul(h1, w1), l1, w1);
+            const aie::accum<accfloat, 64> a = aie::concat(x0, x1);
+            al::MM8 l(a);
+            l.mac(a.template to_vector<bfp16ebs8>(), aie::op_transpose(nI));  // a - hi exactly
+            const aie::accum<accfloat, 64> lo = l.to_accum();
+            const al::BV p0 = aie::concat(x0, lo.template extract<32>(0)).template to_vector<bfp16ebs8>();
+            const al::BV p1 = aie::concat(x1, lo.template extract<32>(1)).template to_vector<bfp16ebs8>();
+            o.push(p0);
+            o.push(p1);
+            v64bfp16ebs8 b;
+            b.mantissa = aie::load_v<64>(pb);
+            b.exponent = al::e8(0x85);
+            pb += 64;
+            T = mac_8x8_8x8T((v64bfp16ebs8)p0, 1, b, 0, T);
+            T = mac_8x8_8x8T((v64bfp16ebs8)p1, 1, b, 0, T);
+        }
+        const aie::accum<accfloat, 64> ts(T);  // rows: the slots' hi sums, then their lo sums
+        aie::store_v(t + 32 * g, aie::add(ts.template extract<32>(0), ts.template extract<32>(1)).template to_vector<float>());
+    }
+    aie::store_v(sq_, sq.template to_vector<float>());
+}
+
+{% if ink %}
+// The helper: a slice of the column's states (v: [slot 4][H8] fp32) into res as the state array lies ([k block][slot
+// sp][8] fp32: its staging)
+__attribute__((noinline)) void {{ p }}_hstage(const float *__restrict v, float *__restrict res, int sp)
+{
+    AIE_LOOP_NO_UNROLL
+    for (int kb = 0; kb < {{ H8 // 8 }}; kb++)
+        for (int s = 0; s < sp; s++)
+            aie::store_v(res + 8 * (sp * kb + s), aie::load_v<8>(v + {{ H8 }} * s + 8 * kb));
+}
+
+// The helper, the residual stream's step (``protocol.F_INK``): h the visit's 3 inputs before the step ([3][H8] fp32: the
+// history's X object), w the conv's taps (bf16 [4][H8]), res the step's rows v ([slot][RES_PITCH] fp32) -> per slot s < sp
+// out = (v_s + sum_t w_t xp_{s + t}) / sqrt(5) (xp: h, then v), cur (the column's states ist, [state][slot 4][H8] fp32:
+// state n += out; block: state n + 1 = out), then cur's slice into res ([k block][slot sp][8] fp32: the state array's)
+__attribute__((noinline)) void {{ p }}_hink(const float *__restrict h, const bfloat16 *__restrict w, float *__restrict res,
+                                           {{ p }}_ist *__restrict ist, int inkn, int sp, int pa)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    const int blk = (inkn >> 4) & 1, n1 = (inkn & 15) + blk, a = pa & 255, n = (pa >> 8) & 15;
+    AIE_LOOP_NO_UNROLL
+    for (int s = a; s < a + n; s++) {  // (the part's slots: its sequence's window h, then its rows)
+        float *__restrict cur = ist->s[n1][s];
+        AIE_LOOP_NO_UNROLL
+        for (int c = 0; c < {{ H8 }}; c += 32) {
+{% if ink_plain %}
+            const aie::vector<float, 32> o = aie::load_v<32>(res + {{ RES_PITCH }} * s + c);  // (INK_PLAIN: out = v_s, h and w unread)
+{% else %}
+            aie::accum<accfloat, 32> acc(aie::load_v<32>(res + {{ RES_PITCH }} * s + c));
+            for (int t = 0; t < 4; t++) {
+                const int i = s - a + t;
+                const float *__restrict xp = i < 3 ? h + {{ H8 }} * i + c : res + {{ RES_PITCH }} * (a + i - 3) + c;
+                aie::vector<bfloat16, 32> xh, xl;
+                al::split2<32>(aie::load_v<32>(xp), xh, xl);
+                const aie::vector<bfloat16, 32> wt = aie::load_v<32>(w + {{ H8 }} * t + c);
+                acc = aie::mac(aie::mac(acc, xh, wt), xl, wt);
+            }
+            const aie::vector<float, 32> o = al::mulff<32>(acc.template to_vector<float>(), aie::broadcast<float, 32>({{ 5 ** -0.5 }}f));
+{% endif %}
+            if (blk)
+                aie::store_v(cur + c, o);
+            else
+                aie::store_v(cur + c, aie::add(aie::accum<accfloat, 32>(aie::load_v<32>(cur + c)), o).template to_vector<float>());
+        }
+    }
+    if (!(pa >> 16))  // (the step's last part: then cur's slice of every slot, over res's rows)
+        return;
+    if ((inkn >> 16) & 1)  // (cur also into bank w's state i: ``protocol.M_INKN``)
+        {{ p }}_cv(ist->s[{{ INK_STATES }} + 2 * ((inkn >> 17) & 1) + ((inkn >> 18) & 1)][0], ist->s[n1][0], {{ 4 * H8 // 16 }});
+    {{ p }}_hstage(ist->s[n1][0], res, sp);
+}
+
+// The helper, the partial sums of the next mix (``protocol.F_INK``, after ``hink``): per slot s < sp and state b <= n1 of
+// the column's states ist the sum of squares (lane b) and the dots with the nq <= 3 queries q ([j][H8] fp32: lane 8 + 8 j
+// + b), fp32 from hi + lo products -> out [slot 4][32] (the slots past sp zero)
+__attribute__((noinline)) void {{ p }}_hips(const float *__restrict q, const float (*__restrict ist)[4][{{ H8 }}], float *__restrict out,
+                                           int n1, int nq, int sp)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    alignas(64) float e[32];
+    AIE_LOOP_NO_UNROLL
+    for (int s = 0; s < 4; s++) {
+        aie::store_v(e, aie::zeros<float, 16>());
+        aie::store_v(e + 16, aie::zeros<float, 16>());
+        AIE_LOOP_NO_UNROLL
+        for (int b = 0; b <= n1 && s < sp; b++) {
+            const float *__restrict x = ist[b][s];
+            AIE_LOOP_NO_UNROLL
+            for (int j = -1; j < nq; j++) {  // (-1: the sum of squares)
+                const float *__restrict y = j < 0 ? x : q + {{ H8 }} * j;
+                aie::accum<accfloat, 32> a = aie::zeros<accfloat, 32>();
+                AIE_LOOP_NO_UNROLL
+                for (int c = 0; c < {{ H8 }}; c += 32) {
+                    aie::vector<bfloat16, 32> xh, xl, yh, yl;
+                    al::split2<32>(aie::load_v<32>(x + c), xh, xl);
+                    al::split2<32>(aie::load_v<32>(y + c), yh, yl);
+                    a = aie::mac(aie::mac(aie::mac(a, xh, yh), xh, yl), xl, yh);
+                }
+                e[j < 0 ? b : 8 + 8 * j + b] = aie::reduce_add(a.template to_vector<float>());
+            }
+        }
+        aie::store_v(out + 32 * s, aie::load_v<16>(e));
+        aie::store_v(out + 32 * s + 16, aie::load_v<16>(e + 16));
+    }
+}
+
+// a + 32 fp32 at x times the fp32 c: hi + lo products (~2^-16)
+[[clang::always_inline]] inline aie::accum<accfloat, 32> {{ p }}_cmac(aie::accum<accfloat, 32> a, const float *__restrict x, float c)
+{
+    aie::vector<bfloat16, 32> xh, xl, ch, cl;
+    al::split2<32>(aie::load_v<32>(x), xh, xl);
+    al::split2<32>(aie::broadcast<float, 32>(c), ch, cl);
+    return aie::mac(aie::mac(aie::mac(a, xh, ch), xl, ch), xh, cl);
+}
+
+// (hblend) An A object's 72 rows (ab: bf16 [72][64]) . g of every slot (gp: g's panels per k block, rows 0 .. 3 the slots'
+// hi parts, 4 .. 7 their lo parts: ``al::hilo4``) -> o ([slot 4][H8] fp32, the object's 72 rows): per 8 rows and k block the
+// rows' block as hi and lo panels (split on the MMUL against -I, as the prefill's ``InkBlendOperator``: ~14 bits below
+// each block's maximum), two MMULs; two row blocks a popped g panel (block 9 past the object: its rows unread); the hi and
+// lo rows added. 1463 cycles a call for all slots (the rows as 32-lane dot products: 2088 a slot; bf16 aie::mmul is
+// emulated on AIE2P: 4111)
+__attribute__((noinline)) void {{ p }}_hrows(const bfloat16 *__restrict ab, const al::panel *__restrict gp, float *__restrict o)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    const al::BV nI = al::neg_eye();
+    AIE_LOOP_NO_UNROLL
+    for (int rb = 0; rb < 10; rb += 2) {
+        al::BInR<> gs(gp);
+        al::MM8 c0(aie::zeros<accfloat, 64>()), c1(aie::zeros<accfloat, 64>());
+        const bfloat16 *__restrict w = ab + 512 * rb;
+        AIE_LOOP_NO_UNROLL
+        for (int kb = 0; kb < 8; kb++) {
+            al::BV wh, wl, vh, vl;
+            const al::BV a = gs.pop();
+            al::split_hilo(aie::accum<accfloat, 64>(al::load_rows<8, 8>(w + 8 * kb, 64)), nI, wh, wl);
+            c0.mac(a, aie::op_transpose(wh));
+            c0.mac(a, aie::op_transpose(wl));
+            al::split_hilo(aie::accum<accfloat, 64>(al::load_rows<8, 8>(w + 512 + 8 * kb, 64)), nI, vh, vl);
+            c1.mac(a, aie::op_transpose(vh));
+            c1.mac(a, aie::op_transpose(vl));
+        }
+        const aie::accum<accfloat, 64> y0 = c0.to_accum(), y1 = c1.to_accum();
+        const aie::vector<float, 32> v0 = aie::add(y0.template extract<32>(0), y0.template extract<32>(1)).template to_vector<float>();
+        const aie::vector<float, 32> v1 = aie::add(y1.template extract<32>(0), y1.template extract<32>(1)).template to_vector<float>();
+        AIE_LOOP_UNROLL_FULL
+        for (int s = 0; s < 4; s++) {  // ([slot 4][row 8])
+            aie::store_v(o + {{ H8 }} * s + 8 * rb, v0.template extract<8>(s));
+            if (rb < 8)
+                aie::store_v(o + {{ H8 }} * s + 8 * rb + 8, v1.template extract<8>(s));
+        }
+    }
+}
+
+{% set ktanh = km.tanh(64) %}
+{{ ktanh.src }}
+
+// (hblend) tanh of H8 fp32 at x in place, 64 lanes a kmath.tanh call (one fp32 chain out of line: 1788 cycles for
+// Inkling's 288 values; one pass over the array per step of the chain, an L1 round trip each, took 4287 against 2498 for
+// the chain with a Taylor exp2 and Newton steps). H8 = 64 k + 32: the last 64 values overlap the block before; both are
+// computed from x before either is stored (no 32-lane copy)
+__attribute__((noinline)) void {{ p }}_htanh(float *__restrict x)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    static_assert({{ H8 }} % 64 == 32 && {{ H8 }} >= 96, "H8: 64-lane blocks and an overlapping last one");
+    AIE_LOOP_NO_UNROLL
+    for (int i = 0; i < {{ H8 - 96 }}; i += 64)
+        aie::store_v(x + i, {{ ktanh }}(aie::load_v<64>(x + i)));
+    const aie::vector<float, 64> a = {{ ktanh }}(aie::load_v<64>(x + {{ H8 - 96 }})),
+                                 b = {{ ktanh }}(aie::load_v<64>(x + {{ H8 - 64 }}));
+    aie::store_v(x + {{ H8 - 96 }}, a);
+    aie::store_v(x + {{ H8 - 64 }}, b);
+}
+
+// The helper, a blend's object (``protocol.F_BLEND``): i -1 its input object x ([half][column 8][slot 4][8] fp32): g = the
+// halves' sum into the blend's scratch, its MMUL panels; A object i (ab: bf16 [72][64] rows, i < 4 the forget matrix's
+// 72 i .., else the gain's): the rows . g of every slot into f, gn (``hrows``); at i 7 their tanh (``htanh``: the slots'
+// 576 values each), out = cur - f cur + gn msg (cur: states 0 .. n by coefficient set j, msg: bank w by set m;
+// ``protocol.M_BLEND``) into res as the state array lies
+__attribute__((noinline)) void {{ p }}_hblend(const float *__restrict x, const bfloat16 *__restrict ab, float *__restrict res,
+                                             {{ p }}_ist *__restrict ist, const float *__restrict sets, int blend, int i, int sp)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    float *__restrict g = ist->g.g;
+    float *__restrict fg = ist->fg[0];
+    al::panel *__restrict gp = ist->g.p;
+    if (i < 0) {  // (the input object: g, its panels)
+        AIE_LOOP_NO_UNROLL
+        for (int s = 0; s < 4; s++)
+            AIE_LOOP_NO_UNROLL
+            for (int c = 0; c < {{ COLS }}; c++)
+                aie::store_v(g + 64 * s + 8 * c, aie::add(aie::load_v<8>(x + 32 * c + 8 * s), aie::load_v<8>(x + {{ 32 * COLS }} + 32 * c + 8 * s)));
+        const al::BV nI = al::neg_eye();
+        al::BOut<> go(gp);
+        AIE_LOOP_NO_UNROLL
+        for (int kb = 0; kb < 8; kb++)
+            go.push(al::hilo4(aie::accum<accfloat, 32>(aie::concat(aie::load_v<8>(g + 8 * kb), aie::load_v<8>(g + 64 + 8 * kb),
+                                                                     aie::load_v<8>(g + 128 + 8 * kb), aie::load_v<8>(g + 192 + 8 * kb))), nI));
+        return;
+    }
+    {{ p }}_hrows(ab, gp, fg + {{ 4 * H8 }} * (i >> 2) + 72 * (i & 3));
+    if (i != 7)
+        return;
+    AIE_LOOP_NO_UNROLL
+    for (int s = 0; s < sp; s++) {
+        {{ p }}_htanh(fg + {{ H8 }} * s);
+        {{ p }}_htanh(fg + {{ 4 * H8 }} + {{ H8 }} * s);
+    }
+    const int j = blend & 15, m = (blend >> 4) & 15, n = (blend >> 8) & 15, w = (blend >> 12) & 1;
+    const float (*__restrict bank)[4][{{ H8 }}] = ist->s + {{ INK_STATES }} + 2 * w;
+    float *__restrict out = ist->out[0];  // (into the g scratch's place: g is done with)
+    AIE_LOOP_NO_UNROLL
+    for (int s = 0; s < sp; s++) {
+        AIE_LOOP_NO_UNROLL
+        for (int c = 0; c < {{ H8 }}; c += 32) {
+            aie::accum<accfloat, 32> cu = aie::zeros<accfloat, 32>(), ms = aie::zeros<accfloat, 32>();
+            AIE_LOOP_NO_UNROLL
+            for (int b = 0; b <= n; b++)  // (ist->s[b][s] as a float offset, which Peano strength-reduces: II 23, not 24)
+                cu = {{ p }}_cmac(cu, ist->s[0][s] + c + {{ 4 * H8 }} * b, sets[32 * j + 4 * b + s]);
+            AIE_LOOP_NO_UNROLL
+            for (int b = 0; b < 2; b++)
+                ms = {{ p }}_cmac(ms, bank[b][s] + c, sets[32 * m + 4 * b + s]);
+            const aie::vector<float, 32> cv = cu.template to_vector<float>(), mv = ms.template to_vector<float>();
+            const aie::vector<float, 32> f = aie::load_v<32>(fg + {{ H8 }} * s + c), gn = aie::load_v<32>(fg + {{ 4 * H8 }} + {{ H8 }} * s + c);
+            const aie::accum<accfloat, 32> v = aie::add(aie::sub(aie::accum<accfloat, 32>(cv), al::mulff<32>(f, cv)), al::mulff<32>(gn, mv));
+            aie::store_v(out + {{ H8 }} * s + c, v.template to_vector<float>());
+        }
+    }
+    {{ p }}_hstage(out, res, sp);
+}
+
+// The helper's blend commands: K_BLEND (``post``, ``cmd``: a blend's objects)
+__attribute__((noinline)) void {{ p }}_hmix(const int32_t *__restrict cmd, float *__restrict sq, {{ p }}_ist *__restrict ist)
+{
+    {{ p }}_hblend(al::addr<const float>(cmd[0]), al::addr<const bfloat16>(cmd[1]), al::addr<float>(cmd[2]), ist,
+                   sq + 32, cmd[{{ C_BLEND }}], cmd[3], cmd[{{ C_SP }}]);
+}
+
+// The helper's residual-stream commands: K_INK (``cink``: the step), K_IPS (``cips``: the next mix's partial sums
+// after cur's slice in res; with M_INKN's nm the message mixes' too, into the scratch scr, which the main core emits
+// after the others: its S_IX, S_NE), K_COEF (``ccoef``: a phase's partial sums object -> its coefficient sets)
+__attribute__((noinline)) void {{ p }}_hink_all(const int32_t *__restrict cmd, float *__restrict sq, {{ p }}_ist *__restrict ist,
+                                               float *__restrict scr)
+{
+    const int kind = cmd[{{ C_KIND }}], inkn = cmd[{{ C_INKN }}], sp = cmd[{{ C_SP }}];
+    if (kind == {{ K_COEF }})
+        {{ p }}_hcoef(al::addr<const float>(cmd[0]), sq + 32, cmd[1], cmd[2] & 255, cmd[2] >> 8);
+    else if (kind == {{ K_INK }})
+        {{ p }}_hink(al::addr<const float>(cmd[0]), al::addr<const bfloat16>(cmd[1]), al::addr<float>(cmd[2]), ist,
+                     inkn, sp, cmd[{{ C_PA }}]);
+    else if (kind == {{ K_IPS }}) {
+        {{ p }}_hips(al::addr<const float>(cmd[1]), ist->s, al::addr<float>(cmd[2]) + {{ H8 }} * sp,
+                     (inkn & 15) + ((inkn >> 4) & 1), cmd[3], sp);
+        if ((inkn >> 20) & 15) {  // (bank_m's 2 states, the nm queries after the nqb:
+            // objects of 3 and 1, after the others out of the scratch)
+            const float *__restrict q = al::addr<const float>(cmd[1]) + {{ H8 }} * cmd[3];
+            const float (*__restrict bk)[4][{{ H8 }}] = ist->s + {{ INK_STATES }} + 2 * ((inkn >> 24) & 1);
+            {{ p }}_hips(q, bk, scr, 1, 3, sp);
+            {{ p }}_hips(q + {{ 3 * H8 }}, bk, scr + 128, 1, 1, sp);
+            {{ p }}_mw *__restrict mw = al::addr<{{ p }}_mw>(cmd[2] - offsetof({{ p }}_mw, res));  // (the main core's workspace: cmd[2] its res)
+            mw->st[{{ S_IX }}] = al::word(scr) - 0x30000;  // (as the main core sees its south neighbour's memory)
+            mw->st[{{ S_NE }}] += 8;
+        }
+    }
+}
+{% endif %}
+{% elif part == "entries" %}
+// The helper's K_SSTRIP (``htask``): an fp32 state object d, state d % nr of k range d / nr (``post``); out of line (the
+// same code in htask: 224 B more of the helper's program memory)
+__attribute__((noinline)) void {{ p }}_hsstrip(int32_t *__restrict cmd, float *__restrict sq, al::panel *__restrict xp, float *__restrict t)
+{
+    if (cmd[2] == 0)
+        aie::store_v(sq, aie::zeros<float, 32>());
+    float *acc = al::addr<float>(cmd[{{ C_ACC }}]);
+    const int d = cmd[2], lnr = cmd[{{ C_NST }}], sp = cmd[{{ C_SP }}], lsp = (sp > 1) + (sp > 2);
+    const int b = d & ((1 << lnr) - 1), rg = d >> lnr, n = 8 >> lsp, nr = 1 << lnr;
+{% if hc %}
+    const int cs = cmd[{{ C_CSET }}] < 0 ? -1 : cmd[{{ C_CSET }}] + rg;  // (hc: a set per range, -1: one state of coefficient 1)
+    // (an hcd of a step of one slot, C_HC -1: its one object, the column's streams' x gamma [k block][stream 4][8]
+    // (``decode.hc``), lane group m times stream m's coefficient (``hcoef``'s copy in the main core's inv, slot 0's lanes
+    // 4 + m, after res), then stream m's k range as slot 0 of 4 slots' acc 8 m floats on)
+    const int one = cmd[{{ C_HC }}] == -1;
+    const float *__restrict c = one ? acc + (offsetof({{ p }}_mw, inv) - offsetof({{ p }}_mw, res)) / 4 + 4
+                                    : cs < 0 ? nullptr : sq + 32 + 32 * cs + 4 * b;
+{% else %}
+    const int cs = cmd[{{ C_CSET }}];  // (the coefficient set; -1: one state of coefficient 1)
+    const float *__restrict c = cs < 0 ? nullptr : sq + 32 + 32 * cs + 4 * b;
+{% endif %}
+{% if qtails %}
+    const int ng = cmd[{{ C_NG }}] - n * rg, nn = ng < n ? ng : n;  // (the range's groups: the last range's what is left)
+    {{ p }}_hsacc(al::addr<const float>(cmd[0]), c, acc, b == 0, sp, 128 * sp * nn);
+{% else %}
+    const int nn = n;
+    {{ p }}_hsacc(al::addr<const float>(cmd[0]), c, acc, b == 0, sp);
+{% endif %}
+    if (b == nr - 1) {  // (the range's sum: its panels, nn 128-k groups)
+{% if hc %}
+        if (cmd[{{ C_HC }}] > 0) {  // (an hcu's: through silu, every super-block's panels)
+            {{ p }}_hcu(acc, sq, xp, t, cmd[{{ C_XC0 }}], cmd[{{ C_HC }}]);
+            return;
+        }
+        AIE_LOOP_NO_UNROLL
+        for (int m = 0; m <= 3 * one; m++)
+            {{ p }}_hspan(acc + 8 * m, cmd[1] ? al::addr<const bfloat16>(cmd[1]) : {{ p }}_ones, cmd[1] ? 16 : 0, sq, xp, t,
+                          n * (rg + m), nn, sp, cmd[{{ C_XC0 }}]);
+{% else %}
+        {{ p }}_hspan(acc, cmd[1] ? al::addr<const bfloat16>(cmd[1]) : {{ p }}_ones, cmd[1] ? 16 : 0, sq, xp, t,
+                      n * rg, nn, sp, cmd[{{ C_XC0 }}]);
+{% endif %}
+    }
+}
+
+// A phase's partial sums object (F_COEF): the helper's command for its coefficient sets (``hcoef``)
+__attribute__((minsize)) void {{ p }}_ccoef(const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws, int32_t *__restrict cmd)
+{
+    const int32_t *__restrict st = ws->st;
+    cmd[0] = al::word(x->h) + ({{ SHM }});
+    cmd[1] = st[{{ S_CSET }}];
+    cmd[2] = st[{{ S_CQN }}];
+{% if hc %}
+    cmd[3] = al::word(ws->inv) + ({{ SHM }});  // (hc: the streams' coefficients into inv, ``hcoef``)
+{% endif %}
+    cmd[{{ C_KIND }}] = {{ K_COEF }};
+}
+{% if ink %}
+
+// (F_INK) The residual stream's step, the main core's part (the history's X object x, the taps' A object a): cinkh, the
+// history window goes out first (``emit``'s source 8: x's 3 rows, then res's S rows, the step's v); cink, the helper's
+// command (``hink``: the conv, cur, cur's slice into res); cips, the partial sums of the queries object a after cur's
+// slice (``hips``), then the staging goes out (source 9)
+__attribute__((minsize)) void {{ p }}_cinkh(const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws)
+{
+    int32_t *__restrict st = ws->st;
+    st[{{ S_ESRC }}] = 8;
+    st[{{ S_ESLOT }}] = 0;
+    st[{{ S_EJ }}] = 0;
+    st[{{ S_NE }}] = {{ H8 // 32 }} * (3 + ((st[{{ S_PQ }}] >> 8) & 15));  // (the pass's part's window: 3 rows and its slots')
+    st[{{ S_IX }}] = al::word(x->h);
+}
+
+__attribute__((minsize)) void {{ p }}_cink(const uint8_t *__restrict a, const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws,
+                                          int32_t *__restrict cmd)
+{
+    int32_t *__restrict st = ws->st;
+    cmd[0] = al::word(x->h) + ({{ SHM }});
+    cmd[1] = al::word(a) + ({{ SHM }});
+    cmd[2] = al::word(ws->res) + ({{ SHM }});
+    cmd[{{ C_SP }}] = st[{{ S_SP }}];
+    cmd[{{ C_INKN }}] = st[{{ S_INKN }}];
+    const int pq = st[{{ S_PQ }}], a0 = pq & 255, n = (pq >> 8) & 15;
+    cmd[{{ C_PA }}] = a0 | n << 8 | (pq >> 12 ? 0 : 1 << 16);  // (the pass's part: its first slot, its slots, the last)
+    st[{{ S_PQ }}] = (a0 + n) | (pq >> 12) << 8;
+    cmd[{{ C_KIND }}] = {{ K_INK }};
+}
+
+__attribute__((minsize)) void {{ p }}_cips(const uint8_t *__restrict a, {{ p }}_mw *__restrict ws, int32_t *__restrict cmd)
+{
+    int32_t *__restrict st = ws->st;
+    const int inkn = st[{{ S_INKN }}];
+    cmd[1] = al::word(a) + ({{ SHM }});
+    cmd[2] = al::word(ws->res) + ({{ SHM }});
+    cmd[3] = (inkn >> 12) & 15;  // (the queries)
+    cmd[{{ C_SP }}] = st[{{ S_SP }}];
+    cmd[{{ C_INKN }}] = inkn;
+    cmd[{{ C_KIND }}] = {{ K_IPS }};
+    st[{{ S_ESRC }}] = 9;
+    st[{{ S_EJ }}] = 0;
+    st[{{ S_NE }}] = ({{ H8 // 32 }} * st[{{ S_SP }}]) * (((inkn >> 16) & 1) + 1) + 4;  // (a bank's copy: the slice again)
+}
+
+
+// (pages of the helper: the residual stream's step, ``hink_all``, and the mixes' work, ``hmix``; external, as
+// ``pgr_route``)
+void {{ p }}_pgr_ink(const int32_t *__restrict cmd, float *__restrict sq, {{ p }}_ist *__restrict ist, float *__restrict scr)
+{
+    {{ p }}_hink_all(cmd, sq, ist, scr);
+}
+
+void {{ p }}_pgr_mix(const int32_t *__restrict cmd, float *__restrict sq, {{ p }}_ist *__restrict ist)
+{
+    {{ p }}_hmix(cmd, sq, ist);
+}
+{% endif %}
+{% endif %}

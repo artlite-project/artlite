@@ -1,0 +1,357 @@
+{# The decode overlay's rotated inputs (``rot``, ``decode.design``'s "Rotated inputs": PARO linears): a group's rotation
+in the main core's GEMV scratch (``ru0``, ``rrun``), F_PSQ's 1 / rms, the residual's rotated copies (F_ROTE: ``rote``), a
+rotation phase's slice (F_ROTX: ``rotx``), an R phase's residual update (``wpupd``) and, in an MoE design, the hold
+buffer's rotation (``hrot``): the helper runs them on the main core's commands. Part of ``design.cc.jinja``. #}
+}  // extern "C" (kmath's rotation, its callers: C++ linkage)
+
+{% set rotf = km.rotate(8) %}
+{{ rotf.src }}
+
+// (rot: "Rotated inputs") A group's rotation in the main core's GEMV scratch (idle between tiles): u (fp32 [128][4]), its
+// bf16 copies b0, b1 (the gathers' layout, kmath.rotate), 2 KB each. 8 channels' input: v [slot 4][8] as bf16 hi, lo;
+// w: their 8 bf16 of the rotation object's w' -> u0 = v w ([8][4] fp32) and its copy
+{% if LS == 8 %}__attribute__((noinline, minsize)) void{% else %}[[clang::always_inline]] inline void{% endif %} {{ p }}_ru0(aie::vector<bfloat16, 32> vh, aie::vector<bfloat16, 32> vl,
+                                                 const bfloat16 *__restrict w, float *__restrict u, bfloat16 *__restrict b)
+{
+    const aie::vector<bfloat16, 32> wt = al::rep4(aie::load_v<8>(w));
+    const aie::accum<accfloat, 32> a = aie::mac(aie::mul(aie::transpose(vh, 4, 8), wt), aie::transpose(vl, 4, 8), wt);
+    aie::store_v(u, a.template to_vector<float>());
+    {{ rotf }}_put(b, a.template to_vector<bfloat16>());
+}
+
+// The rounds on u (the rotation object at ro), then u -> the staged C objects at o: object j S + s (j = 0, 1; slot s < S)
+// holds channels 64 j .. 64 j + 63 of slot s in bf16 (each 8 channels' 4 slots stored: the stores past S land where a
+// later j's go, or past the objects{{ "; 8 slots: u holds half h's slots 4 h .. 4 h + 3, half 1 first: half 0's stores
+// overwrite the ones half 1's past S left" if LS == 8 else "" }})
+__attribute__((noinline{{ ", minsize" if LS == 8 else "" }})) void {{ p }}_rrun(const {{ p }}_rot *__restrict ro, {{ p }}_rsc *__restrict sc, bfloat16 *__restrict o, int S{{ ", int h" if LS == 8 else "" }})
+{
+    float *u = sc->u;
+    bfloat16 *b0 = sc->b0, *b1 = sc->b1;
+{% if "rot" not in ablate %}
+    {{ rotf }}(u, b0, b0, b1, b1, b0, b1, ro->coef);
+{% endif %}
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    bfloat16 *d = o{{ " + %d * h" % (4 * C_LEN) if LS == 8 else "" }};
+    dims_2d_t wd = dims_2d_from_steps(8, 8, {{ C_LEN }} * S);  // (channels 8 (q & 7) of object q >> 3: II 6; from q: II 10)
+    AIE_LOOP_NO_UNROLL
+    for (int q = 0; q < 16; q++) {
+        const aie::vector<bfloat16, 32> t =
+            aie::transpose(aie::accum<accfloat, 32>(aie::load_v<32>(u + 32 * q)).template to_vector<bfloat16>(), 8, 4);
+        aie::store_v(d, t.template extract<8>(0));
+        aie::store_v(d + {{ C_LEN }}, t.template extract<8>(1));
+        aie::store_v(d + {{ 2 * C_LEN }}, t.template extract<8>(2));
+        aie::store_v(d + {{ 3 * C_LEN }}, t.template extract<8>(3));
+        d = add_2d_ptr(d, wd);
+    }
+}
+
+extern "C" {
+
+// (rot) F_PSQ: the partial sums object (the 8 columns' C objects at 128 c: [slot 4][8 lanes] fp32 squares of their
+// residual slices{{ "; 8 slots: two a column, of slots 0 .. 3 and 4 .. 7, at 256 c" if LS == 8 else "" }}) -> the slots' 1 / rms
+// (8 lanes per slot)
+__attribute__((minsize)) void {{ p }}_psq(const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    const float *__restrict q = x->f;
+{% if LS == 8 %}
+    aie::vector<float, 32> sq = aie::load_v<32>(q), sq1 = aie::load_v<32>(q + 32);
+    AIE_LOOP_NO_UNROLL
+    for (int c = 1; c < {{ COLS }}; c++) {
+        sq = aie::add(sq, aie::load_v<32>(q + 64 * c));
+        sq1 = aie::add(sq1, aie::load_v<32>(q + 64 * c + 32));
+    }
+    const aie::vector<float, 16> iv = al::inv_rms<{{ H }}, 8>(al::row8_reduce<false>(aie::concat(sq, sq1)).template grow<16>(), {{ eps }}f);
+    aie::store_v(ws->inv, al::rep8(iv, 0));
+    aie::store_v(ws->inv + 32, al::rep8(iv, 1));
+}
+{% else %}
+    aie::vector<float, 32> sq = aie::load_v<32>(q);
+    AIE_LOOP_NO_UNROLL
+    for (int c = 1; c < {{ COLS }}; c++)
+        sq = aie::add(sq, aie::load_v<32>(q + 32 * c));
+    const aie::vector<float, 8> ss = al::row8_reduce<false>(aie::concat(sq, aie::zeros<float, 32>()));
+    aie::store_v(ws->inv, al::rep8(al::inv_rms<{{ H }}, {{ SLOTS }}>(ss.template grow<16>(), {{ eps }}f), 0));
+}
+{% endif %}
+
+// (rot) The rotations run on the helper (the main core's commands: their objects and its workspace as the helper sees
+// them; the helper's ``htask`` runs psq, rote, rotx{{ "; hrot: a gate / up's last tile, ``cmd``" if moe else "" }}): the main
+// core's program memory
+__attribute__((minsize)) void {{ p }}_cpsq(const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws, int32_t *__restrict cmd)
+{
+    cmd[1] = al::word(x) + ({{ SHM }});
+    cmd[2] = al::word(ws) + ({{ SHM }});
+    cmd[{{ C_KIND }}] = {{ K_PSQ }};
+}
+
+__attribute__((minsize)) void {{ p }}_crote(const {{ p }}_ra *__restrict a, {{ p }}_mw *__restrict ws, int32_t *__restrict cmd)
+{
+    cmd[0] = al::word(a) + ({{ SHM }});
+    cmd[2] = al::word(ws) + ({{ SHM }});
+    cmd[{{ C_KIND }}] = {{ K_ROTE }};
+}
+
+__attribute__((minsize)) void {{ p }}_crotx(const {{ p }}_xo *__restrict x, const {{ p }}_ra *__restrict a, {{ p }}_mw *__restrict ws,
+                                           int32_t *__restrict cmd)
+{
+    cmd[0] = al::word(a) + ({{ SHM }});
+    cmd[1] = al::word(x) + ({{ SHM }});
+    cmd[2] = al::word(ws) + ({{ SHM }});
+    cmd[{{ C_KIND }}] = {{ K_ROTX }};
+}
+
+
+{% if post %}
+// (rot and post) An R phase's first rotation object a (``gemma4.image``): with F_RUPD res = (res + pend ivv w_post) scale
+// (w_post of the column's residual slice at RWS_AT), res goes out (bf16, the next R region's r); then the column's partial
+// sums of res^2 (emit's src 7: the copy's 1 / rms, F_PSQ)
+__attribute__((minsize)) void {{ p }}_wpupd(const {{ p }}_ra *__restrict a, {{ p }}_mw *__restrict ws)
+{
+    int32_t *__restrict st = ws->st;
+    const int upd = st[{{ S_FLAGS }}] & {{ F_RUPD }}, h8 = st[{{ S_H8 }}], nobj = (h8 + {{ C_LEN - 1 }}) >> {{ C_LEN.bit_length() - 1 }};
+    st[{{ S_NWP }}] = 0;
+    if (upd)
+        {{ p }}_pupd(a->wps, ws, 0, h8);
+{% if pli %}
+    // (the column's per-layer projection norm weights: the pgate phase's after it, an rpgate's objects' bytes)
+    {{ p }}_cv(ws->pli->w, a->pl, 2);
+{% endif %}
+    st[{{ S_ESRC }}] = 7;
+    st[{{ S_ESLOT }}] = 0;
+    st[{{ S_EJ }}] = upd ? 0 : nobj;
+    st[{{ S_NE }}] = (upd ? st[{{ S_NS }}] * nobj : 0) + 1;
+}
+
+{% endif %}
+// the groups of the next rotation object after group g of n (pairs of the phase's groups; F_ROTX: of an X object)
+[[clang::always_inline]] inline int {{ p }}_nga(int left)
+{
+    return left > 1 ? 2 : left;
+}
+
+// (rot) F_ROTE: the next group of the residual's rotated copies (st[S_RG]: copy S_RC, its group q of the column's slice),
+// its rotation object group S_RG & 1 of the A object a: the copy's partial sums object first (the slots' squares of the
+// slice, fp32 exact: [slot 4][8 lanes]{{ "; 8 slots: slots 0 .. 3's, then 4 .. 7's (hres)" if LS == 8 else "" }}), then the group's C objects (staged: S_ESRC 6)
+{% if LS == 8 %}
+// (the squares of 4 slots' rows of the slice: [slot 4][8 lanes]; 8 slots' designs: program memory over speed, the rounds
+// run while A streams)
+__attribute__((noinline, minsize)) aie::vector<float, 32> {{ p }}_rsq(const float *__restrict r)
+{
+    aie::accum<accfloat, 32> sq = aie::zeros<accfloat, 32>();
+    AIE_LOOP_NO_UNROLL
+    for (int k = 0; k < {{ H8 }}; k += 8) {
+        const aie::vector<float, 32> v = aie::concat(aie::load_v<8>(r + k), aie::load_v<8>(r + {{ RES_PITCH }} + k),
+                                                     aie::load_v<8>(r + {{ 2 * RES_PITCH }} + k), aie::load_v<8>(r + {{ 3 * RES_PITCH }} + k));
+        aie::vector<bfloat16, 32> vh, vl;
+        al::split2<32>(v, vh, vl);
+        sq = aie::mac(aie::mac(aie::mac_square(sq, vh), vh, vl), vl, vh);
+    }
+    return sq.template to_vector<float>();
+}
+
+__attribute__((noinline, minsize)) void {{ p }}_rote(const {{ p }}_ra *__restrict a, {{ p }}_mw *__restrict ws, const float *__restrict hres)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    int32_t *__restrict st = ws->st;
+    const int S = st[{{ S_NS }}], g = st[{{ S_RG }}], c = st[{{ S_RC }}], q = g - c * {{ H8 // 128 }};
+    const {{ p }}_rot *__restrict ro = (g & 1) ? a->g + 1 : a->g;  // (a select: a->g + (g & 1) multiplies by its size)
+    bfloat16 *__restrict stg = ws->stg.h;
+    int n = 0;
+    if (q == 0) {
+        aie::store_v(ws->stg.f, {{ p }}_rsq(ws->res));
+        aie::store_v(ws->stg.f + 32, {{ p }}_rsq(hres));
+        n = 2;
+    }
+    float *__restrict u = ws->scr.rot->u;
+    bfloat16 *__restrict b0 = ws->scr.rot->b0;
+    const bfloat16 *__restrict w = ro->w;
+    AIE_LOOP_NO_UNROLL
+    for (int h = S > 4 ? 1 : 0; h >= 0; h--) {  // (half 1 first: ``rrun``)
+        const float *__restrict r = (h ? hres : ws->res) + 128 * q;
+        AIE_LOOP_NO_UNROLL
+        for (int k = 0; k < 128; k += 8) {
+            const aie::vector<float, 32> v = aie::concat(aie::load_v<8>(r + k), aie::load_v<8>(r + {{ RES_PITCH }} + k),
+                                                         aie::load_v<8>(r + {{ 2 * RES_PITCH }} + k), aie::load_v<8>(r + {{ 3 * RES_PITCH }} + k));
+            aie::vector<bfloat16, 32> vh, vl;
+            al::split2<32>(v, vh, vl);
+            {{ p }}_ru0(vh, vl, w + k, u + 4 * k, b0 + 8 * k);
+        }
+        {{ p }}_rrun(ro, ws->scr.rot, stg + {{ C_LEN }} * n, S, h);
+    }
+    st[{{ S_NE }}] = n + 2 * S;
+    st[{{ S_EJ }}] = 0;
+    st[{{ S_ESRC }}] = 6;
+    st[{{ S_RG }}] = g + 1;
+    if (q + 1 == {{ H8 // 128 }})
+        st[{{ S_RC }}] = c + 1;
+    st[{{ S_NGA }}] = {{ p }}_nga(st[{{ S_RN }}] - g - 1);
+}
+{% else %}
+__attribute__((noinline)) void {{ p }}_rote(const {{ p }}_ra *__restrict a, {{ p }}_mw *__restrict ws)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    int32_t *__restrict st = ws->st;
+    const int S = st[{{ S_NS }}], g = st[{{ S_RG }}], c = st[{{ S_RC }}], q = g - c * {{ H8 // 128 }};
+    const {{ p }}_rot *__restrict ro = (g & 1) ? a->g + 1 : a->g;
+    bfloat16 *__restrict stg = ws->stg.h;
+    const float *__restrict r = ws->res;
+    int n = 0;
+    if (q == 0) {
+        aie::accum<accfloat, 32> sq = aie::zeros<accfloat, 32>();
+        AIE_LOOP_NO_UNROLL
+        for (int k = 0; k < {{ H8 }}; k += 8) {
+            const aie::vector<float, 32> v = aie::concat(aie::load_v<8>(r + k), aie::load_v<8>(r + {{ RES_PITCH }} + k),
+                                                         aie::load_v<8>(r + {{ 2 * RES_PITCH }} + k), aie::load_v<8>(r + {{ 3 * RES_PITCH }} + k));
+            aie::vector<bfloat16, 32> vh, vl;
+            al::split2<32>(v, vh, vl);
+            sq = aie::mac(aie::mac(aie::mac_square(sq, vh), vh, vl), vl, vh);
+        }
+        aie::store_v(ws->stg.f, sq.template to_vector<float>());
+        n = 1;
+    }
+    float *__restrict u = ws->scr.rot->u;
+    bfloat16 *__restrict b0 = ws->scr.rot->b0;
+    const bfloat16 *__restrict w = ro->w;
+    r += 128 * q;
+    AIE_LOOP_NO_UNROLL
+    for (int k = 0; k < 128; k += 8) {
+        const aie::vector<float, 32> v = aie::concat(aie::load_v<8>(r + k), aie::load_v<8>(r + {{ RES_PITCH }} + k),
+                                                     aie::load_v<8>(r + {{ 2 * RES_PITCH }} + k), aie::load_v<8>(r + {{ 3 * RES_PITCH }} + k));
+        aie::vector<bfloat16, 32> vh, vl;
+        al::split2<32>(v, vh, vl);
+        {{ p }}_ru0(vh, vl, w + k, u + 4 * k, b0 + 8 * k);
+    }
+    {{ p }}_rrun(ro, ws->scr.rot, stg + {{ C_LEN }} * n, S);
+    st[{{ S_NE }}] = n + 2 * S;
+    st[{{ S_EJ }}] = 0;
+    st[{{ S_ESRC }}] = 6;
+    st[{{ S_RG }}] = g + 1;
+    if (q + 1 == {{ H8 // 128 }})
+        st[{{ S_RC }}] = c + 1;
+    st[{{ S_NGA }}] = {{ p }}_nga(st[{{ S_RN }}] - g - 1);
+}
+{% endif %}
+
+// (rot) F_ROTX: the next group (S_RC of the X object x, S_RG of the column's slice) of the slice ([k block][slot SP][8]
+// bf16 payload; F_RACT: [gate SP | up SP] per k block, rotated: act(bf16(gate)) up), its rotation object group S_RG & 1 of
+// the A object a -> its C objects (staged: S_ESRC 6)
+__attribute__((noinline{{ ", minsize" if LS == 8 else "" }})) void {{ p }}_rotx(const {{ p }}_xo *__restrict x, const {{ p }}_ra *__restrict a, {{ p }}_mw *__restrict ws)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    int32_t *__restrict st = ws->st;
+    const int S = st[{{ S_NS }}], g = st[{{ S_RG }}], i = st[{{ S_RC }}], sp = st[{{ S_SP }}];
+{% if moe %}
+    const int act = 0, ls = sp == 1 ? 0 : (sp == 2 ? 1 : 2);  // (no F_RACT: an MoE design's experts rotate in ``hrot``)
+{% elif post %}
+    // (F_RACT, F_RPOST: [gate | up], [v | r] per k block; F_RSLOT: a 64-slot input's 32 channels a slot)
+    const int fl = st[{{ S_FLAGS }}], act = (fl & {{ F_RACT }}) ? 1 : 0, rp = fl & {{ F_RPOST }}, rs = fl & {{ F_RSLOT }};
+    const int ls = (sp == 1 ? 0 : (sp == 2 ? 1 : 2)) + ((fl & {{ F_RACT + F_RPOST + F_RSLOT }}) ? 1 : 0);
+    // (F_RPOST: the slots' 1 / rms(v) as bf16 hi + lo, the scale, w_post of the object's two groups)
+    aie::vector<bfloat16, 32> ivh, ivl;
+    al::split2<32>(aie::load_v<32>(ws->ivv), ivh, ivl);
+    const aie::vector<bfloat16, 32> sc = aie::broadcast<bfloat16, 32>(__builtin_bit_cast(bfloat16, (uint16_t)st[{{ S_SCALE }}]));
+    const bfloat16 *__restrict wpg = (g & 1) ? a->wpg[1] : a->wpg[0];  // (selects, as ro below)
+{% else %}
+    const int act = (st[{{ S_FLAGS }}] & {{ F_RACT }}) ? 1 : 0, ls = (sp == 1 ? 0 : (sp == 2 ? 1 : {{ "(sp == 4 ? 2 : 3)" if LS == 8 else "2" }})) + act;
+{% endif %}
+    const int per = 16 >> ls;  // (groups of an X object: XPAY / (2 128 SP'))
+    const {{ p }}_rot *__restrict ro = (g & 1) ? a->g + 1 : a->g;
+    const bfloat16 *__restrict src = al::step<128>(x->h, i << ls);
+    float *__restrict u = ws->scr.rot->u;
+    bfloat16 *__restrict b0 = ws->scr.rot->b0;
+    const bfloat16 *__restrict w = ro->w;
+    bfloat16 *__restrict gs = ws->gs.h;
+{% if LS == 8 %}
+    // (8 slots: per half h of the slots, half 1 first (``rrun``), its 4 slots of each k block's [slot SP][8]; the
+    // activation table's copies in the helper's own memory: the gathers' operands need pointers)
+    volatile int32_t ta[2] = {{ "{%d, %d}" % (ACT8[0] + 0x30000, ACT8[1] + 0x30000) }};
+    AIE_LOOP_NO_UNROLL
+    for (int h = S > 4 ? 1 : 0; h >= 0; h--) {
+    AIE_LOOP_NO_UNROLL
+    for (int k = 0; k < 16; k++) {  // k block k: 8 channels
+        const bfloat16 *__restrict pk = src + (8 * k << ls) + 32 * h;
+        aie::vector<bfloat16, 32> vh, vl;
+        if (act) {  // h = act(bf16(gate)) up: exact in fp32 (a product of two bf16)
+            aie::store_v(gs, {{ p }}_kbr(pk));
+            {{ lut }}<32>(gs, gs + 32, al::addr<const uint32_t>(ta[0]), al::addr<const uint32_t>(ta[1]));
+            al::split2<32>(aie::mul({{ p }}_kbr(pk + 8 * sp), aie::load_v<32>(gs + 32)), vh, vl);
+        } else {
+            vh = {{ p }}_kbr(pk);
+            vl = aie::zeros<bfloat16, 32>();
+        }
+        {{ p }}_ru0(vh, vl, w + 8 * k, u + 32 * k, b0 + 64 * k);
+    }
+    {{ p }}_rrun(ro, ws->scr.rot, ws->stg.h, S, h);
+    }
+{% else %}
+    AIE_LOOP_NO_UNROLL
+    for (int k = 0; k < 16; k++) {  // k block k: 8 channels
+{% if post %}
+        const bfloat16 *__restrict pk = rs ? src + (8 * (k + (k & ~3)) << (ls - 1)) : src + (8 * k << ls);
+{% else %}
+        const bfloat16 *__restrict pk = src + (8 * k << ls);
+{% endif %}
+        aie::vector<bfloat16, 32> vh, vl;
+        if (act) {  // h = act(bf16(gate)) up: exact in fp32 (a product of two bf16)
+            aie::store_v(gs, {{ p }}_kbr(pk));
+            {{ lut }}<32>(gs, gs + 32);
+            al::split2<32>(aie::mul({{ p }}_kbr(pk + 8 * sp), aie::load_v<32>(gs + 32)), vh, vl);
+{% if post %}
+        } else if (rp) {  // n = (r + v w_post ivv) scale (v w_post exact in fp32: a product of two bf16)
+            const aie::vector<bfloat16, 32> wv = aie::load_v<8>(wpg + 8 * k).template grow_replicate<32>();
+            const aie::vector<float, 32> n = {{ p }}_rvw({{ p }}_kbr(pk + 8 * sp),
+                                                     aie::mul({{ p }}_kbr(pk), wv).template to_vector<float>(), ivh, ivl);
+            al::split2<32>(al::mulc<32>(n, sc).template to_vector<float>(), vh, vl);
+{% endif %}
+        } else {
+            vh = {{ p }}_kbr(pk);
+            vl = aie::zeros<bfloat16, 32>();
+        }
+        {{ p }}_ru0(vh, vl, w + 8 * k, u + 32 * k, b0 + 64 * k);
+    }
+    {{ p }}_rrun(ro, ws->scr.rot, ws->stg.h, S);
+{% endif %}
+    st[{{ S_NE }}] = 2 * S;
+    st[{{ S_EJ }}] = 0;
+    st[{{ S_ESRC }}] = 6;
+    const int g1 = g + 1, left = st[{{ S_RN }}] - g1;
+    int i1 = i + 1;
+    if (i1 == per || left == 0) {  // (the X object's last: the next one's rotation objects)
+        i1 = 0;
+        st[{{ S_NRP }}] = ((left < per ? left : per) + 1) >> 1;
+    }
+    st[{{ S_RC }}] = i1;
+    st[{{ S_RG }}] = g1;
+    st[{{ S_NGA }}] = {{ p }}_nga(per - i1 < left ? per - i1 : left);
+}
+{% if moe %}
+
+// (rot) An expert half's h (the hold buffer's [h | h]: [k block][slot 4][8] bf16, 256 channels) rotated in place by its
+// rotation object a (groups 0, 1: the half's groups of the downs' rotation), in the GEMV scratch (idle: before the down)
+__attribute__((noinline)) void {{ p }}_hrot(const {{ p }}_ra *__restrict a, {{ p }}_mw *__restrict ws)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    float *__restrict u = ws->scr.rot->u;
+    bfloat16 *__restrict b0 = ws->scr.rot->b0, *__restrict b1 = ws->scr.rot->b1;
+    AIE_LOOP_NO_UNROLL
+    for (int j = 0; j < 2; j++) {
+        const {{ p }}_rot *__restrict ro = a->g + j;
+        const bfloat16 *__restrict w = ro->w;
+        bfloat16 *__restrict h = ws->hold.h + 512 * j;  // (channels 128 j ..: k blocks 16 j ..)
+        AIE_LOOP_NO_UNROLL
+        for (int k = 0; k < 16; k++)
+            {{ p }}_ru0(aie::load_v<32>(h + 32 * k), aie::zeros<bfloat16, 32>(), w + 8 * k, u + 32 * k, b0 + 64 * k);
+{% if "rot" not in ablate %}
+        {{ rotf }}(u, b0, b0, b1, b1, b0, b1, ro->coef);
+{% endif %}
+        AIE_LOOP_NO_UNROLL
+        for (int q = 0; q < 16; q++) {
+            const aie::vector<bfloat16, 32> t =
+                aie::transpose(aie::accum<accfloat, 32>(aie::load_v<32>(u + 32 * q)).template to_vector<bfloat16>(), 8, 4);
+            aie::store_v(h + 32 * q, t);
+            aie::store_v(h + 32 * q + {{ 32 * (OBJ_K // 16) }}, t);
+        }
+    }
+}
+{% endif %}

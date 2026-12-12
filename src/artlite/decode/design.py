@@ -19,7 +19,8 @@ objects of ``C_LEN`` bf16) -> shim S2MM 0; D (a model core's outputs) -> shim S2
 X objects (``XB`` bytes: ``META`` metadata words, then a payload; a phase's input in DDR, its layout, the main core's
 program per object): ``decode.protocol``, which declares the words, flags and ids the cores and the host share.
 
-The cores' kernel source: ``design.cc.jinja`` (and ``gemv.py``).
+The cores' kernel source: ``design.cc.jinja`` and the feature parts it includes (``design.<part>.cc.jinja``: ``rows``
+the main core's row epilogue, ``post``, ``rot``, ``moe``, ``states``, ``hc``, ``qsa``), and ``gemv.py``.
 
 MoE (``moe``: an MoE model's FFN; its transaction: ``qwen35.overlay``): the X stream is packet-switched (``XID``),
 its shim channel also carrying control packets into the shim's own TileControl (``moe.route``); the decode's K groups
@@ -457,7 +458,8 @@ class DecodeOverlayOperator(ArtcOperator):
         # (a ``post`` design has TOK_STATE's words too: S_NAS is always declared)
         states = states or bool(hc)
         self.hc, self.ink = hc, states and not hc  # (ink: Inkling's residual stream, F_INK / F_BLEND, the helper's ist)
-        assert not qsa or (hc and qsa % 64 == 0), qsa
+        assert bool(qsa) == bool(hc) and qsa % 64 == 0 and (not states or bool(paged)), (qsa, hc, paged)  # (hc: Qwen4's,
+        # with QSA; hc and Inkling's residual stream: their helper work in pages, ``hc_page``, ``ink_page``)
         self.qsa = qsa
         STATE.together(*([POST_STATE] if post else []), *([TOK_STATE] if tok or post else []),
                        *([MOE_STATE] if moe else []), *(self.GATE_STATE if self.gate else ()), *([ROT_STATE] if rot else []),
@@ -501,11 +503,12 @@ class DecodeOverlayOperator(ArtcOperator):
         assert hidden % (COLS * C_LEN // (2 if states else 1)) == 0 and (hidden <= max_k or slots == 16)
         assert not moe or not (post or pli) and act in ("silu", "situ") and nsb == 4
         self.gating, self.shared_gate = gating, shared_gate
-        assert not units or moe, "units: an MoE design's"
+        assert not units or (moe and qtails), "units: an MoE design's of qtails (Inkling's)"
         self.units, self.situ = units, situ
         assert all(gemv.tile_rows_of(f, tile_bytes, nsb) == r for f, r in rows.items()), rows
         assert all(gemv.supported(f, nsb, self.ls) for f in rows), (rows, slots)  # (16 slots: lanes of 8)
-        assert act in ("silu", "gelu", "gelu_erf", "situ") and (not pli or act == "gelu") and (act != "situ" or states)
+        assert act in ("silu", "gelu", "gelu_erf", "situ") and (not pli or act == "gelu") and (act != "situ" or (qtails and moe))
+        assert not post or packed, "post: packed designs"
         self.hidden, self.rows, self.tile_bytes, self.eps = hidden, dict(sorted(rows.items())), tile_bytes, eps
         self.act, self.post, self.pli, self.packed, self.tok, self.gu_win = act, post, pli, packed, tok or post, gu_win
         self.paged = tuple(sorted(paged))
@@ -562,7 +565,7 @@ class DecodeOverlayOperator(ArtcOperator):
             self.A_DEPTH = self.a_depth()
         self.win = win  # (a stats build: the event window of a region, WINS)
         self.ablate: tuple[str, ...] = ()  # (a timing build: work compiled out, results wrong; "strip": the input strips,
-        # "rot": the rotations' rounds, "situ": the experts' activation)
+        # "rot": the rotations' rounds)
         self.h8 = hidden // COLS
         # (moe) the combine's objects per slot: halves of the residual slice (8 columns' fp32 partials within XPAY), or
         # thirds (Inkling's slice of 288)
@@ -786,22 +789,22 @@ class DecodeOverlayOperator(ArtcOperator):
     def ink_page(self) -> int:
         """(states) The first of the helper's two pages of the residual stream's work (``hink_all``: the step, the partial
         sums, the coefficient sets; then ``hmix``: the blends; their ids after the formats' and the routing's pages), 0:
-        resident (no paged formats)."""
-        return len(self.pages) + 1 + int(self.route_page) if self.ink and self.paged else 0
+        none."""
+        return len(self.pages) + 1 + int(self.route_page) if self.ink else 0
 
     @property
     def hc_page(self) -> int:
         """(hc) The helper's page of a combine's work (``hcomb``, ``hinj``, ``hengh``: phases without tiles; its id after
         the formats' and the routing's pages; the Engram's sums and gates the next; QSA's pooled keys, scores, selection
         and the gather's outputs and units the five after, ``pgr_idx``, ``pgr_score``, ``pgr_sel``, ``pgr_gth``,
-        ``pgr_gun``), 0: resident (no paged formats)."""
-        return len(self.pages) + 1 + int(self.route_page) if self.hc and self.paged else 0
+        ``pgr_gun``), 0: none."""
+        return len(self.pages) + 1 + int(self.route_page) if self.hc else 0
 
     @property
     def helper_pages(self) -> int:
         """(paged formats) The helper's pages past the formats': the routing's (``route_page``), the residual stream's two
         (``ink_page``), a combine's, the Engram's and QSA's five (``hc_page``)."""
-        return int(self.route_page) + 2 * int(self.ink_page > 0) + (2 + 5 * int(self.qsa > 0)) * int(self.hc_page > 0)
+        return int(self.route_page) + 2 * int(self.ink) + 7 * int(bool(self.hc))
 
     @property
     def pg_split(self) -> bool:

@@ -27,8 +27,12 @@ _EXPLICIT = {"C_LEN", "C_BYTES", "B_G4", "B_G8", "B_TWO", "V_NORM", "REC_K", "RE
 
 def _templates() -> dict[str, dict[str, int]]:
     """Template file -> the constants its renderers pass from the layouts."""
-    out = {
-        "artlite/decode/design.cc.jinja": protocol.consts(rpost=True) | protocol.consts(ink=True) | protocol.consts(hc=True),
+    root = os.path.dirname(os.path.dirname(templating.__file__))
+    # (the decode design's template and the parts it includes)
+    design = protocol.consts(rpost=True) | protocol.consts(ink=True) | protocol.consts(hc=True)
+    out = {f"artlite/decode/{os.path.basename(path)}": design
+           for path in glob.glob(os.path.join(root, "decode", "design*.cc.jinja"))}
+    out |= {
         "artlite/decode/attn.cc.jinja": decode_attn.consts(ink=True),
         "artlite/decode/gemv.cc.jinja": {},
         "models/lfm/conv.cc.jinja": lfm_conv.STATE.consts() | decode_attn.consts(),
@@ -38,7 +42,6 @@ def _templates() -> dict[str, dict[str, int]]:
                                                               "attn256.main_one.cc.jinja", "attn256.one.cc.jinja")}
     out |= {f"artlite/decode/dflash/{t}": dflash_core.consts() for t in ("core.att.cc.jinja", "core.conv.cc.jinja",
                                                                                    "core.res.cc.jinja")}
-    root = os.path.dirname(os.path.dirname(templating.__file__))
     for path in glob.glob(os.path.join(os.path.dirname(root), "models", "qwen35", "gdn*.jinja")):
         out[f"models/qwen35/{os.path.basename(path)}"] = gdn.consts()
     return out

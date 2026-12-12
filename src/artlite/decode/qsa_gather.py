@@ -151,7 +151,7 @@ def last_end(end: list[int]) -> list[int]:
 
 
 def kernel_consts() -> dict[str, object]:
-    """The builder's constants (``design.cc.jinja``'s ``hgun``, ``hgth``): the stream's sizes, the gather's words'
+    """The builder's constants (``design.qsa.cc.jinja``'s ``hgun``, ``hgth``): the stream's sizes, the gather's words'
     places, the pairs' walk."""
     return {"BLOCK0": BLOCK0_WORDS, "BLOCK": BLOCK_WORDS, "BLOCKS": BLOCKS, "ENTRIES": ENTRIES, "HDR": HDR_WORDS,
             "GW": GW // 4, "GW_UNITS": -(-GW_WORDS // 16), "HEAD": GW_HEAD, "RING": GW_RING, "CTL": GW_CTL,
