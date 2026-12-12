@@ -740,11 +740,10 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             k = r.index((hc.eng, "hce")) + 1
             rest = r[k:]
             del r[k:]
-        self._weight_run(seq, runs[0])
         hc.begin()
         if self.qsa:
             self.qsa.begin()
-        hc.combine(seq, S, first=True)
+        self._streams_in(seq, S, runs[0])
         for L in self.layers:
             if L == hc.eng:  # (the history transfers, patched per position: ``_set_position``)
                 st.ring = hc.engram(seq, S, again=lambda L=L: self._weight_run(seq, [(L, "hce")]),
@@ -778,6 +777,12 @@ class QwenOverlay(ParoSteps, ModelOverlay):
 
     def _head(self, seq: Sequence, S: int) -> None:
         """Phases before the first layer's (a drafter's eh: ``draft``)."""
+
+    def _streams_in(self, seq: Sequence, S: int, run: list[tuple[int, str]]) -> None:
+        """(hyper-connections) The step's first weight run and its first combine, of the input streams (``hc``'s
+        ``write_input``; a drafter's from its eh phases, ``draft``)."""
+        self._weight_run(seq, run)
+        self.hc.combine(seq, S, first=True)
 
     def _variant(self) -> tuple:
         """(a step of a chunkwise GDN core: whether its chain ends its block, ``ends``: only then its state panels

@@ -31,10 +31,11 @@ import dataclasses
 import numpy as np
 
 from artlite import _native
+from artlite.decode import phases as mp
 from artlite.decode.attn256 import OBJ_BYTES
 from artlite.decode.head import HEAD_ROWS, TABLE_ROWS, HeadTable, head_tokens
 from artlite.decode.image import column_rows
-from artlite.decode.protocol import interleave, norm_objects
+from artlite.decode.protocol import B_F32, F_RESID, XPAY, interleave, norm_objects
 from artlite.decode.screen import Screen, plane, screens
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import QwenConfig
@@ -71,6 +72,7 @@ class DraftImage(QwenImage):
         copies of the residual for the layer's q, k, v, "eh_rot"); plane: the head's rows as their plane
         (``decode.screen``: a Q6_K head's 39%; the logits estimates, ``QwenDraft.pick`` chooses exactly)."""
         self.head_plane = plane
+        self.hc_head = f"blk.{layers[0]}.nextn.hc_head"  # (hyper-connections: the head's mixer, ``decode.hc``)
         self.fixed, self.table = head_tokens(gguf, (vocab or HEAD_ROWS + TABLE_ROWS) - TABLE_ROWS)
         super().__init__(gguf, cfg, layers=layers, vocab=len(self.fixed) + len(self.table), tile_bytes=OBJ_BYTES,
                          rotated=rotated)
@@ -156,8 +158,9 @@ class QwenDraft(QwenOverlay):
         self.head_screen: Screen | None = None
         if planed:
             same = gguf is target.gguf and target.image.lm == lm and target.screen.n >= cfg.vocab_size
+            norm = None if cfg.hc else self._f32(f"blk.{self.L}.nextn.shared_head_norm.weight")
             self.head_screen = target.screen if same else Screen(
-                gguf, lm, self._f32(f"blk.{self.L}.nextn.shared_head_norm.weight"), cfg.rms_norm_eps, cfg.vocab_size)
+                gguf, lm, norm, cfg.rms_norm_eps, cfg.vocab_size)  # (hyper-connections: the head's mixer is its norm)
         target.followers.append(self)  # (its cache of each of the model's sequences: selected with the model's)
         self.w_of = target if own else None
         assert vars(self.ash) == vars(target.ash), "the drafter's attention: the design's"
@@ -175,17 +178,89 @@ class QwenDraft(QwenOverlay):
         return [(self.L, "eh"), *super()._phases()]
 
     def _input(self, L: int) -> tuple[int, str]:
-        return (L, "eh") if L == self.L else super()._input(L)
+        return (L, "eh") if L == self.L and not self.cfg.hc else super()._input(L)
 
     def _head(self, seq: Sequence, S: int) -> None:
         self._phase(seq, (self.L, "eh"), S, (self.L, "attn_in"))
 
+    def _eh(self, r: int) -> tuple[int, str]:
+        """(hyper-connections) The input of row r's hnorm half (``_plan``)."""
+        return (self.L, f"eh{r}")
+
+    def _plan(self) -> None:
+        """(hyper-connections: eh's K groups, its enorm half and its hnorm half, as inputs of their own: the enorm
+        half's of the step's rows, (L, "eh"), and per row r its hnorm half's, ``_eh``; ``_streams_in``)"""
+        super()._plan()
+        if self.cfg.hc:
+            eh = (self.L, "eh")
+            e = self.inp[eh][:1]
+            for r in range(self.SLOTS):
+                self._add_inputs(eh)
+                self.inp[self._eh(r)] = self.inp[eh][1:]
+            self.inp[eh] = e
+            self._sizes()
+
+    def _groups(self, L: int, name: str, S: int) -> list[mp.Group]:
+        """(hyper-connections: eh's enorm half (K group 0) of the step's slots, its rows into res; a row's hnorm half (K
+        group 1), its slots the hc streams, its rows fp32: ``_streams_in``)"""
+        if self.cfg.hc and name[:2] == "eh":
+            region = self.image.region(L, "eh")
+            if name == "eh":
+                return mp.groups(region, F_RESID, S, slots=self.SLOTS)[:1]
+            return mp.groups(region, 0, self.cfg.hc, block_flags={"eh": B_F32}, slots=self.SLOTS)[1:]
+        return super()._groups(L, name, S)
+
+    def _streams_in(self, seq: Sequence, S: int, run: list[tuple[int, str]]) -> None:
+        """(hyper-connections) The step's input streams x_s = eh_proj [enorm(emb) | hnorm(h)_s] from eh's two K groups (a
+        design of an MoE model takes K groups of 2048: ``image.payload``): per row r its pass of the hnorm half (its slots
+        the hc streams of hnorm(h)), its fp32 rows drained into row r's lanes of the streams (``HcTransfers``' x in HCX:
+        of a step of one slot [k block][stream 4][8], else per stream [k block][slot 4][8]); the step's first combine
+        (streams as they are, res zeroed); the enorm half of the step's rows into res (F_RESID); a combine of weights 1
+        (``inj0``) adds it to every stream. Each combine takes the first mixer's gamma (the run's hcc_i), the first
+        after the drains' sync, the second after the first's. Then the run's other phases."""
+        hc, dev, L = self.hc, self.dev, self.L
+        assert run[:2] == [(L, "eh"), (L, "hcc_i")] and self.image.column_major, run
+        region = self.image.region(L, "eh")
+        e, h = mp.groups(region, 0, 1, slots=self.SLOTS)
+
+        def tiles(gr: mp.Group) -> None:  # (a K group's tiles, every column's)
+            for c in range(COLS):
+                for o, n, dims, rep, it in mp.a_reads(region, c, gr):
+                    seq.fill("A", c, dev.address("W", o), n, dims, rep, it)
+
+        for r in range(S):
+            tiles(h)
+            for rg in self.inp[self._eh(r)]:
+                self._inputs(seq, rg, hc.hc, self._eh(r))
+            for c in range(COLS):  # (C objects (j, stream t) of 32 rows: rows 32 j .. of stream t, k blocks 4 j ..)
+                x = dev.address("ACT", hc.hcx[hc.nc % len(hc.hcx)] + c * hc.col)
+                if S == 1:
+                    seq.drain("C", c, x, 512, (8, 4, 32, 8), 8, (128, 8))
+                else:
+                    seq.drain("C", c, x + 32 * r, 512, (8, 4, 32, 2 * XPAY // 4), 8, (128, 8))
+        self._weight_run(seq, run[1:2])
+        seq.sync()
+        hc.combine(seq, S, first=True)
+        tiles(e)
+        for rg in self.inp[(L, "eh")]:
+            self._inputs(seq, rg, S, (L, "eh"))
+        self._weight_run(seq, run[1:2])
+        seq.sync()
+        hc.combine(seq, S, inj=hc.inj0)
+        self._weight_run(seq, run[2:])
+
     def _f32(self, name: str) -> np.ndarray:
         return super()._f32(f"blk.{self.L}.nextn.shared_head_norm.weight" if name == "output_norm.weight" else name)
 
+    @property
+    def h_width(self) -> int:
+        """The width of a row's h: the hidden size (hyper-connections: the residual's streams, hc of them)."""
+        return self.H * (self.cfg.hc or 1)
+
     def inputs(self, emb: np.ndarray, h: np.ndarray) -> np.ndarray:
         """The eh phase's input (S, 2 hidden) fp32: [enorm(emb) | hnorm(h)] of the slots' token embeddings and the
-        hidden states before them (S, hidden each)."""
+        hidden states before them (S, hidden each); hyper-connections (S, hc, 2 hidden): h (S, hc hidden) normed over
+        all its streams, each stream's [enorm(emb) | its part]."""
         eps, b = self.cfg.rms_norm_eps, f"blk.{self.L}.nextn."
 
         def norm(x: np.ndarray, w: str) -> np.ndarray:
@@ -193,46 +268,61 @@ class QwenDraft(QwenOverlay):
             r = 1 / np.sqrt((x * x).mean(-1, keepdims=True, dtype=np.float32) + np.float32(eps))
             return x * r * self._f32(b + w)
 
-        return np.concatenate([norm(emb, "enorm.weight"), norm(h, "hnorm.weight")], -1)
+        e, hn = norm(emb, "enorm.weight"), norm(h, "hnorm.weight")
+        if self.cfg.hc:
+            hn = hn.reshape(len(hn), self.cfg.hc, self.H)
+            return np.concatenate([np.broadcast_to(e[:, None], hn.shape), hn], -1)
+        return np.concatenate([e, hn], -1)
 
     def step(self, emb: np.ndarray, h: np.ndarray, position: int, *, logits: bool = True
              ) -> np.ndarray | None:
         """A step of S = len(emb) <= SLOTS rows at positions position .. position + S - 1 (their cache records): emb (S,
-        hidden) their tokens' embeddings, h (S, hidden) the hidden states of the positions before them. Returns the
+        hidden) their tokens' embeddings, h (S, ``h_width``) the hidden states of the positions before them. Returns the
         head's logits (S, vocab) bf16 (the tokens ``ids``; a view of the NPU's buffer, valid until the next step), or
         None."""
-        x = self.inputs(emb.reshape(-1, self.H), h.reshape(-1, self.H))
+        x = self.inputs(emb.reshape(-1, self.H), h.reshape(-1, self.h_width))
         S = x.shape[0]
         assert 1 <= S <= self.SLOTS
         if self._metas_s != (S, self.start):
             self._metas(S)
         self._set_branch(None, position, S)  # (its attention's rows' masks and K lanes)
+        if self.cfg.hc:  # (eh's enorm half of the rows, each row's hnorm half of its streams: ``_streams_in``)
+            self._write_phase_input((self.L, "eh"), x[:, 0], S)
+            for r in range(S):
+                self._write_phase_input(self._eh(r), x[r], self.cfg.hc)
+            return self._run(S, position, logits)
         self._write_loadr(np.zeros((S, self.H), np.float32))
         for rg in self.inp[(self.L, "eh")]:
             self._write_input(rg, interleave(x[:, rg.k0:rg.k0 + rg.K], self._sp(S, (self.L, "eh"))).view(np.uint8).reshape(-1))
         return self._run(S, position, logits)
 
     def hidden_state(self, slot: int = 0) -> np.ndarray:
-        """The next draft's h of a slot of the last step: its residual before the head, normed by shared_head_norm
-        (hidden,) fp32."""
+        """The next draft's h of a slot of the last step (``h_width``,) fp32: its residual before the head, normed by
+        shared_head_norm (hyper-connections: the residual's streams after the step's last combine)."""
+        if self.cfg.hc:
+            return self.hc.streams(self._last_s)[slot].reshape(-1)
         x = self.hidden(-1, slot)
         eps = np.float32(self.cfg.rms_norm_eps)
         r = 1 / np.sqrt((x * x).mean(dtype=np.float32) + eps)
         return x * r * self._f32(f"blk.{self.L}.nextn.shared_head_norm.weight")
 
+    def head_input(self, slot: int = 0) -> np.ndarray:
+        """The head's input of a slot of the last step (hidden,) fp32: ``hidden_state`` (hyper-connections: its head
+        mixer's output)."""
+        return self.hidden(-1, slot) if self.cfg.hc else self.hidden_state(slot)
+
     def pick(self, logits: np.ndarray, slot: int) -> tuple[int, float]:
         """A step's guess in a slot: the index of its largest logit (the token ``table.ids[i]``) and its probability. A
         plane head (``head_screen``): the ``PICK`` largest of the plane's logits (``decode.screen``: each ~0.75 from its
-        exact one) computed exactly from the file's rows against the head's input (``hidden_state``: the same h); the
-        probability's tail from the plane's logits (their sum past the candidates, at the candidates' mean 1 / (1 -
-        rho))."""
+        exact one) computed exactly from the file's rows against the head's input (``head_input``); the probability's
+        tail from the plane's logits (their sum past the candidates, at the candidates' mean 1 / (1 - rho))."""
         row = logits[slot]
         if self.head_screen is None:
             return max_prob(row)
         ids, sc = self.table.ids, self.head_screen
         cand = np.asarray(_native.top_logits(row.view(np.uint16), PICK)[1], np.int64)
         tok = ids[cand].astype(np.int32)
-        exact = sc.exact(tok, self.hidden_state(slot).astype(np.float32)).astype(np.float64)
+        exact = sc.exact(tok, self.head_input(slot).astype(np.float32)).astype(np.float64)
         j = int(np.argmax(exact))
         i0, p0 = max_prob(row)  # (the plane's: its largest logit r0 and their sum, 1 / p0 times e^r0)
         raw = row[cand].astype(np.float64)

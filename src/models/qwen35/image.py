@@ -420,7 +420,8 @@ class QwenImage(HcImage, RotatedImage, MoeImage, TileImage):
         """(``attention``: whether it is a full-attention layer, default ``cfg.attention``'s: an MTP block's is)"""
         cfg, b = self.cfg, f"blk.{layer}."
         H, I = cfg.hidden_size, cfg.intermediate_size
-        hc = cfg.hc and attention is None  # (the HC mixers; not built for an MTP block: Qwen4 runs without a drafter)
+        hc = cfg.hc and attention is None  # (the HC mixers; not for an MTP block in the model's image, which a model of
+        # hyper-connections never lays out: its block drafts from an image of its own, ``draft.DraftImage``)
         if hc:
             if layer == self.layers[0]:  # (the step's first combine: its gamma)
                 self.hc_combine(layer, "i")
@@ -430,7 +431,7 @@ class QwenImage(HcImage, RotatedImage, MoeImage, TileImage):
         if cfg.attention[layer] if attention is None else attention:
             hd = cfg.head_dim
             q, kv = self._attn_rows(cfg)  # (per head [q | gate])
-            # (QSA: the indexer's key rows, ``decode.qsa``; not built for an MTP block either)
+            # (QSA: the indexer's key rows, ``decode.qsa``)
             ik = [("ik", (b + "indexer.k_proj.weight",), column_rows(cfg.indexer_dim))] if cfg.indexer_heads and hc else []
             self._add(layer, "attn_in", [("q", (b + "attn_q.weight",), q), ("k", (b + "attn_k.weight",), kv),
                                          ("v", (b + "attn_v.weight",), kv), *ik], H)

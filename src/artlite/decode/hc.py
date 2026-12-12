@@ -113,12 +113,19 @@ def gamma_objects(gamma: np.ndarray, hc: int, tile_bytes: int) -> np.ndarray:
 class HcImage:
     """An image's HC regions (module docstring): ``hc_mixer`` (a mixer's hcd / hcu regions), ``hc_combine`` (the data
     region of the combine after a mixer's block). The model's image holds ``cfg`` (``hidden_size``, ``hc``,
-    ``hc_rank``), ``R``, ``kc``, ``tile_bytes`` and ``gguf``."""
+    ``hc_rank``), ``R``, ``kc``, ``tile_bytes`` and ``gguf``; ``hc_head``: the tensors' prefix of the head's mixer (an
+    MTP drafter's: its block's, ``blk.L.nextn.hc_head``)."""
+
+    hc_head = "output_hc"
+
+    def hc_prefix(self, layer: int, m: str) -> str:
+        """``hc_name`` of the image (the head's mixer: ``hc_head``)."""
+        return self.hc_head if m == "h" else hc_name(layer, m)
 
     def hc_mixer(self, layer: int, m: str) -> None:
         """Mixer m's regions "hcd_<m>", "hcu_<m>" (the head's: layer -1, m "h")."""
         cfg, H, hc = self.cfg, self.cfg.hidden_size, self.cfg.hc
-        p = hc_name(layer, m)
+        p = self.hc_prefix(layer, m)
         down = f"{p}_down_inject.weight" if f"{p}_down_inject.weight" in self.gguf else f"{p}_down.weight"
         n = self.gguf.tensor_info[down][0][1]
         G = hc * H // COLS // 256
@@ -172,7 +179,7 @@ class HcImage:
         if m == "a":
             return hc_name(layer, "f")
         i = self.layers.index(layer)
-        return hc_name(self.layers[i + 1], "a") if i + 1 < len(self.layers) else hc_name(-1, "h")
+        return hc_name(self.layers[i + 1], "a") if i + 1 < len(self.layers) else self.hc_prefix(-1, "h")
 
     def hc_objects(self, layer: int, name: str) -> np.ndarray | None:
         """A data region's objects (COLS, n, tile_bytes) if it is an HC one ("hcc_<m>", "hce"), else None. The combine
@@ -200,9 +207,10 @@ class HcTransfers:
     x gamma the next mixer's input, both of the combine before; of a step of one slot [column][x | x gamma][k block 32]
     [stream 4][8], the rest of a column's bytes idle), PS (the combine's partial sums: [column][slot 4][32]
     fp32, lane b the column's sum of stream b's squares; one X object's payload), INJ (the down's inject rows: [column]
-    [slot 4][32], lanes b < hc), LO (the down's rank rows: [column] state objects); each with 256 bytes before it (an X
-    object reads its payload's 256 bytes before). The step's first combine (``first``, M_HCOMB 2) takes the step's
-    input streams from x (``write_input``) with res zeroed; the slots past the step's stay zero in x (``hcomb``).
+    [slot 4][32], lanes b < hc; ``inj0``: one of zeros, a combine's weights 2 sigmoid(0) = 1), LO (the down's rank rows:
+    [column] state objects); each with 256 bytes before it (an X object reads its payload's 256 bytes before). The
+    step's first combine (``first``, M_HCOMB 2) takes the step's input streams from x (``write_input``) with res zeroed;
+    the slots past the step's stay zero in x (``hcomb``).
 
     ``KEEP``: every combine writes HCX and PS buffers of its own and every mixer LO and INJ buffers of its own (combine
     i reads HCX i and writes HCX i + 1), so that a test reads each op's inputs and outputs after the step; otherwise
@@ -228,6 +236,7 @@ class HcTransfers:
         self.hcx = [take("ACT", 256 + COLS * self.col) + 256 for _ in range(nc + 1 if self.KEEP else 1)]
         self.ps = [take("ACT", 256 + XPAY) + 256 for _ in range(nc)]
         self.inj = [take("ACT", 256 + XPAY) + 256 for _ in range(nm)]
+        self.inj0 = take("ACT", 256 + XPAY) + 256
         self.lo = [take("ACT", 256 + COLS * XPAY) + 256 for _ in range(nm)]
         mixers = [(L, m) for L in ov.layers for m in ("a", "f")] + [(-1, "h")]
         self.meta = {(L, f"{part}_{m}"): take("ACT", XB) for L, m in mixers for part in ("hcd", "hcu")}
@@ -249,7 +258,7 @@ class HcTransfers:
     def load(self) -> None:
         """The buffers zero (ACT is flushed after: the overlay's ``load``)."""
         act = self.ov.dev.view("ACT")
-        bufs = [(o, COLS * self.col) for o in self.hcx] + [(o, XPAY) for o in self.ps + self.inj]
+        bufs = [(o, COLS * self.col) for o in self.hcx] + [(o, XPAY) for o in (*self.ps, *self.inj, self.inj0)]
         if self.eng is not None:
             bufs += [(self.ekv, COLS * self.ecol), (self.pse, XPAY)]
         for off, n in bufs + [(o, COLS * XPAY) for o in self.lo]:
@@ -356,13 +365,15 @@ class HcTransfers:
         dims = None if sp == 4 else (8 * sp, self.H // COLS // 8, 32, XPAY // 4)
         seq.drain("C", c, self.ov.dev.address("ACT", off), parts * self.H // COLS * 4 * sp, dims)
 
-    def combine(self, seq: Sequence, S: int, *, first: bool = False) -> None:
+    def combine(self, seq: Sequence, S: int, *, first: bool = False, inj: int | None = None) -> None:
         """A combine after a block's output phase (no sync: its objects are in DDR, its block's rows in res; ``first``:
-        the step's first, of its input streams): X its metadata object, INJ, its column's streams; A the next mixer's
-        gamma (the weight run's); out its column's x and x gamma per stream, then its partial sums."""
+        the step's first, of its input streams): X its metadata object, INJ (``inj``: another inject object, ``inj0``),
+        its column's streams; A the next mixer's gamma (the weight run's); out its column's x and x gamma per stream,
+        then its partial sums."""
         dev, n = self.ov.dev, len(self.hcx)
         src, dst = self.hcx[self.nc % n], self.hcx[(self.nc + 1) % n]
-        ps, inj = self.ps[self.nc % len(self.ps)], self.inj[(self.nm - 1) % len(self.inj)]
+        ps = self.ps[self.nc % len(self.ps)]
+        inj = self.inj[(self.nm - 1) % len(self.inj)] if inj is None else inj
         self.nc += 1
         for c in range(COLS):
             self._x(seq, c, self.comb0 if first else self.comb, XB)

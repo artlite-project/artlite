@@ -134,7 +134,13 @@ def mtp_block(gguf: object, cfg: QwenConfig, emb: np.ndarray, h: np.ndarray, pos
     Returns its tensors by llama.cpp's names (``mtp_eh_proj``: the layer's input x0, ``mtp_attn_residual``,
     ``mtp_attn_post_norm``, ``mtp_ffn_out``, ``mtp_post_ffn``, ``h_nextn``: the next draft's h), an MoE's experts' ids
     and weights (``ids``, ``weights``) and the logits of the tokens ``head`` (None: none). ``swap`` (T,) bool: rows whose
-    router takes its 9th expert instead of its 8th (a near tie's other side)."""
+    router takes its 9th expert instead of its 8th (a near tie's other side).
+
+    Hyper-connections (Qwen4, ``qwen4exp.cpp``'s ``graph_mtp``): h (T, hc H) the model's residual streams before its
+    head's mixer, normed over all of them by hnorm; each stream's [enorm(emb) | its part] by eh_proj (``mtp_eh_proj``
+    (T, hc, H)); the layer's mixers in place of its norms (``qwen4_ref.Qwen4Ref``: ``mtp_attn_post_norm`` the FFN
+    mixer's output), its combines in place of the residual's sums; ``h_nextn`` (T, hc H) the streams after the FFN's
+    combine, ``result_norm`` the head mixer's (``nextn.hc_head``) output, which the logits read."""
     L, eps = cfg.num_hidden_layers, cfg.rms_norm_eps
     b = f"blk.{L}."
 
@@ -148,9 +154,22 @@ def mtp_block(gguf: object, cfg: QwenConfig, emb: np.ndarray, h: np.ndarray, pos
     T, d = emb.shape[0], cfg.head_dim
     nh, nkv = cfg.num_attention_heads, cfg.num_key_value_heads
     out = {}
-    cat = np.concatenate([rms_norm(emb, vec("nextn.enorm.weight"), eps), rms_norm(h, vec("nextn.hnorm.weight"), eps)], -1)
-    x0 = out["mtp_eh_proj"] = cat @ mat("nextn.eh_proj.weight").T
-    xa = rms_norm(x0, vec("attn_norm.weight"), eps)
+    hc = cfg.hc
+    if hc:
+        from .qwen4_ref import Qwen4Ref
+
+        r4 = Qwen4Ref(gguf, llama=False)
+        H = cfg.hidden_size
+        hn = rms_norm(h, vec("nextn.hnorm.weight"), eps).reshape(T, hc, H)
+        e = np.broadcast_to(rms_norm(emb, vec("nextn.enorm.weight"), eps)[:, None], hn.shape)
+        x0 = out["mtp_eh_proj"] = np.concatenate([e, hn], -1) @ mat("nextn.eh_proj.weight").T
+        mix = r4.hc_mix(x0, b + "hc_attn")
+        xa = mix["hc_mixed"]
+    else:
+        cat = np.concatenate([rms_norm(emb, vec("nextn.enorm.weight"), eps), rms_norm(h, vec("nextn.hnorm.weight"), eps)],
+                             -1)
+        x0 = out["mtp_eh_proj"] = cat @ mat("nextn.eh_proj.weight").T
+        xa = rms_norm(x0, vec("attn_norm.weight"), eps)
     q, gate = q_and_gate(xa @ mat("attn_q.weight").T, nh)
     k = (xa @ mat("attn_k.weight").T).reshape(T, nkv, d)
     v = (xa @ mat("attn_v.weight").T).reshape(T, nkv, d)
@@ -158,8 +177,14 @@ def mtp_block(gguf: object, cfg: QwenConfig, emb: np.ndarray, h: np.ndarray, pos
     q = rope_partial(rms_norm(q, vec("attn_q_norm.weight"), eps), theta)
     k = rope_partial(rms_norm(k, vec("attn_k_norm.weight"), eps), theta)
     o = attention_gqa(q, k, v, scale=1 / np.sqrt(d), q_pos=np.asarray(pos))
-    x1 = out["mtp_attn_residual"] = (o * sigmoid(gate)).reshape(T, -1) @ mat("attn_output.weight").T + x0
-    xm = out["mtp_attn_post_norm"] = rms_norm(x1, vec("post_attention_norm.weight"), eps)
+    ao = (o * sigmoid(gate)).reshape(T, -1) @ mat("attn_output.weight").T
+    if hc:
+        x1 = out["mtp_attn_residual"] = r4.hc_combine(x0, ao, mix["hc_inject"])
+        mix = r4.hc_mix(x1, b + "hc_ffn")
+        xm = out["mtp_attn_post_norm"] = mix["hc_mixed"]
+    else:
+        x1 = out["mtp_attn_residual"] = ao + x0
+        xm = out["mtp_attn_post_norm"] = rms_norm(x1, vec("post_attention_norm.weight"), eps)
     if cfg.moe:
         k, lg = cfg.n_experts_used, xm @ mat("ffn_gate_inp.weight").T
         ids, w = moe_route(lg, k)
@@ -174,8 +199,13 @@ def mtp_block(gguf: object, cfg: QwenConfig, emb: np.ndarray, h: np.ndarray, pos
     else:
         y = swiglu(xm, mat("ffn_gate.weight"), mat("ffn_up.weight"), mat("ffn_down.weight"))
     out["mtp_ffn_out"] = y
-    x2 = out["mtp_post_ffn"] = x1 + y
-    hn = out["h_nextn"] = rms_norm(x2, vec("nextn.shared_head_norm.weight"), eps)
+    if hc:
+        x2 = out["mtp_post_ffn"] = r4.hc_combine(x1, y, mix["hc_inject"])
+        out["h_nextn"] = x2.reshape(T, -1)
+        hn = out["result_norm"] = r4.hc_mix(x2, b + "nextn.hc_head")["hc_mixed"]
+    else:
+        x2 = out["mtp_post_ffn"] = x1 + y
+        hn = out["h_nextn"] = rms_norm(x2, vec("nextn.shared_head_norm.weight"), eps)
     if head is not None:
         out["logits"] = hn @ f32(gguf.rows("output.weight", head)).T
     return out

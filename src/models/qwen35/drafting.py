@@ -39,7 +39,7 @@ class MtpDrafting:
         """No drafter rows pending, nothing cached."""
         self.pend: list[tuple[np.ndarray, np.ndarray]] = []  # (embedding, h) per row
         self.dpos = 0
-        self.h = np.zeros(self.model.cfg.hidden_size, np.float32)  # (zeros before position 0)
+        self.h = np.zeros(self.model.drafter.h_width, np.float32)  # (zeros before position 0)
         self.carry_at = 0  # (the position after the last chunk: the prefill's carry is its)
         self.carry: np.ndarray | None = None  # (a copy of that carry: another lane's chunk leaves its own in the prefill)
         self.ran = True  # (the last round's drafter step ran: ``draft``)
@@ -61,8 +61,11 @@ class MtpDrafting:
 
     def hidden(self, n: int) -> np.ndarray:
         """The model's output-normed hidden states (n, hidden) fp32 of the last step's first n slots (several lanes:
-        of the lane's rows of its last step)."""
+        of the lane's rows of its last step; hyper-connections: the residual's streams after its last combine, (n, hc
+        hidden), ``QwenDraft.h_width``)."""
         m = self.model
+        if m.cfg.hc:
+            return m.overlay.hc.streams(m.overlay._last_s)[:n].reshape(n, -1)
         if m._rounds is not None:
             return m._normed(m._hid[:n].copy())
         return m._normed(np.stack([m.overlay.hidden(-1, s) for s in range(n)]))
