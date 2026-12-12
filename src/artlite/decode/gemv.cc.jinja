@@ -204,6 +204,14 @@ __attribute__((noinline)) void {{ p }}_pg_need(int page, {{ p }}_gs *__restrict 
                            (H ? {{ pg.bd0[1] }} : {{ pg.bd0[0] }}) + page - 1);
     }
 }
+
+// (resident) entry E of the page in program memory as a function F (the pager's state words: the page's id, then its
+// entries' addresses; 0: none)
+template <typename F, int E = 0>
+[[clang::always_inline]] inline F *{{ p }}_pg_entry()
+{
+    return al::addr<F>(al::addr<const volatile int32_t>({{ pg.state }})[1 + E]);
+}
 {% endif %}
 
 // One tile of format fmt, super-blocks 2 H, 2 H + 1: y[g][32] += their rows against xp (the 64 panels of those
@@ -253,8 +261,7 @@ __attribute__((noinline)) void {{ p }}_mmv(uint8_t *__restrict a, const al::pane
     {{ p }}_pg_need<H>(page, scr);
     using entry = void(uint8_t *, const al::panel *, const {{ p }}_xs *, float *, {{ p }}_gs *{{ ", int" if rg else "" }}
                        {{- ", int32_t" if shared or lanes > 1 else "" }});
-    al::addr<entry>(al::addr<const volatile int32_t>({{ pg.state }})[1])(a, xp, xs, y, scr{{ ", ys" if rg else "" }}
-                                                                     {{- ", fw" if lanes > 1 else (", fmt" if shared else "") }});
+    {{ p }}_pg_entry<entry>()(a, xp, xs, y, scr{{ ", ys" if rg else "" }}{{ ", fw" if lanes > 1 else (", fmt" if shared else "") }});
 {% endif %}
 }
 

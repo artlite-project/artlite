@@ -1050,7 +1050,7 @@ void {{ p }}_collect(const float *__restrict r, {{ p }}_mw *__restrict ws{{ ", f
 {% if xpages %}
     if (ws->st->flags & {{ F_HOUT + F_ACCUM }}) {  // (an expert's tile: the page of its format collects it where
         // the page has room for it, ``pgx``)
-        const int32_t xe = al::addr<const volatile int32_t>({{ pg_state }})[2];
+        const int32_t xe = al::addr<const volatile int32_t>({{ pg_state }})[2];  // (entry 1: 0 where none)
         if (xe) {
             al::addr<void(const float *, {{ p }}_mw *, float *)>(xe)(r, ws, aw);
             return;
@@ -1644,7 +1644,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
         volatile uintptr_t *__restrict kt = ws->scr.kt;
         kt[0] = (uintptr_t){{ p }}_ech;
         kt[1] = (uintptr_t){{ p }}_ebd;
-        al::addr<void(const {{ p }}_xo *, {{ p }}_mw *, int)>(al::addr<const volatile int32_t>({{ pg_state }})[1])(x, ws, col);
+        {{ mp }}_pg_entry<void(const {{ p }}_xo *, {{ p }}_mw *, int)>()(x, ws, col);
 {% else %}
         {{ p }}_route(x, ws, col);
 {% endif %}
@@ -1972,8 +1972,7 @@ void {{ p }}_htask(int32_t *__restrict cmd, float *__restrict r, {{ p }}_hs *__r
 {% if qtails %}
     if (kind == {{ K_QGU }}) {  // (a gate / up group's epilogue: ``hqgu``, the second entry of the page in: the group's
         // tiles' format's, the last tile's; situ's constants resident, a page writes no data: their address passed)
-        al::addr<void(const int32_t *, {{ p }}_hs *, const float *)>(al::addr<const volatile int32_t>({{ pg_state }})[2])(
-            cmd, scr, {{ ksitu }}_c);
+        {{ mp }}_pg_entry<void(const int32_t *, {{ p }}_hs *, const float *), 1>()(cmd, scr, {{ ksitu }}_c);
         return;
     }
 {% endif %}
@@ -1994,7 +1993,7 @@ void {{ p }}_htask(int32_t *__restrict cmd, float *__restrict r, {{ p }}_hs *__r
         cmd[{{ C_HSCR }}] = al::word(scr);
         {{ mp }}_pg_need<1>(kind > {{ K_HENGH }} ? {{ hc_page + 1 }} + (kind == {{ K_HEPS }} ? (cmd[2] + {{ QSA.E_RANGE - 16 }}) >> {{ QSA.E_SHIFT }} : 0)
                             : {{ hc_page }}, scr->g);
-        al::addr<void(const int32_t *)>(al::addr<const volatile int32_t>({{ pg_state }})[1])(cmd);
+        {{ mp }}_pg_entry<void(const int32_t *)>()(cmd);
         return;
     }
     if (kind == {{ K_HXG }}) {  // (``hxgc``: an hcu's x gamma object of stream cmd[1], as it is, for ``htmix``)
@@ -2013,12 +2012,11 @@ void {{ p }}_htask(int32_t *__restrict cmd, float *__restrict r, {{ p }}_hs *__r
         // between the strips' 16-k sums, takes the pager's data reads)
         if (kind == {{ K_BLEND }}) {
             {{ mp }}_pg_need<1>({{ ink_page + 1 }}, scr->g);
-            al::addr<void(const int32_t *, float *, {{ p }}_ist *)>(al::addr<const volatile int32_t>({{ pg_state }})[1])(cmd, sq, ist);
+            {{ mp }}_pg_entry<void(const int32_t *, float *, {{ p }}_ist *)>()(cmd, sq, ist);
             return;
         }
         {{ mp }}_pg_need<1>({{ ink_page }}, scr->g);
-        al::addr<void(const int32_t *, float *, {{ p }}_ist *, float *)>(al::addr<const volatile int32_t>({{ pg_state }})[1])(
-            cmd, sq, ist, scr->t);
+        {{ mp }}_pg_entry<void(const int32_t *, float *, {{ p }}_ist *, float *)>()(cmd, sq, ist, scr->t);
         return;
     }
 {% endif %}
