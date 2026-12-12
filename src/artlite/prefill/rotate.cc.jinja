@@ -40,7 +40,7 @@ __attribute__((noinline)) void {{ p }}_u0(const bfloat16 *__restrict x, const ui
     {{ act_t }}<{{ TOK * 128 }}>(x, y, {{ act_a }});
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int kb = 0; kb < 16; kb++) {
-        const aie::vector<bfloat16, 64> wt = al::rep8(aie::load_v<8>(w + 8 * kb));
+        const aie::vector<bfloat16, 64> wt = al::rep8_t(aie::load_v<8>(w + 8 * kb).template grow<32>(), 0);  // (II 95, rep8: 108)
         const uint16_t *__restrict dk = d + 8 * kb;
         int dd[8];
         AIE_LOOP_UNROLL_FULL
@@ -70,7 +70,7 @@ __attribute__((noinline)) void {{ p }}_u0(const bfloat16 *__restrict x, const ui
     {{ act_t }}<{{ TOK // 8 * 1024 }}>(x, y, {{ act_a }});
     AIE_PREPARE_FOR_POSTPIPELINING
     for (int kb = 0; kb < 16; kb++) {
-        const aie::vector<bfloat16, 64> wt = al::rep8(aie::load_v<8>(w + 8 * kb));
+        const aie::vector<bfloat16, 64> wt = al::rep8_t(aie::load_v<8>(w + 8 * kb).template grow<32>(), 0);  // (II 64, rep8: 69)
         const uint16_t *__restrict dk = d + 8 * kb;
         int dd[8];
         AIE_LOOP_UNROLL_FULL
