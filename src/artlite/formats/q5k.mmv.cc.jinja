@@ -3,7 +3,8 @@
 // (sb 2 p), (2 p + 1) | mn lo | mn lo | crumbs (2 p) | (2 p + 1) (nibble i = c_sc + 4 c_mn) | d pair | -dmin pair] | codes
 // [sb][plane 5][row R][32 B]: the low nibbles of step s (plane s), then qh (nibble of lane l: bit s = the high bit h
 // of step s). A code panel is two MMULs: the low nibbles and the masked qh at x 16 / 2^s (16 h). Scratch per
-// super-block: [i][step pair][g][ql s | ql s + 1 | h s | h s + 1: 32 B each] (4 KB) | tab [g][hl][i][r] | c [i][g][32]{{ "
+// super-block: [i][step pair][g][ql s | ql s + 1 | h s | h s + 1: 32 B each] (4 KB) | the pair's tab [sb 2][g][hl][i][r] |
+// c [i][g][32]{{ "
 // (row groups: super-block 2 H + 1's rows at y + ys)" if rg else "" }}
 
 // Pass 1: the codes of super-block sb -> scr (h 0 .. 3: the qh nibbles masked by 1 .. 8): per step its low-nibble plane
@@ -43,61 +44,61 @@ __attribute__((noinline)) void {{ p }}_q5k_tr(const uint8_t *__restrict src, uin
     }
 }
 
-// Pass 2: the table TD = d sc of super-block sb -> tab [g][hl][i][r]; y[g] += hilo(XS sc) 16 d + hilo(XS mn) (-dmin)
-__attribute__((noinline)) void {{ p }}_q5k_tab(const uint8_t *__restrict a, const {{ p }}_xs *__restrict xs,
-                                               bfloat16 *__restrict tab, float *__restrict y, int sb)
+// Pass 2: the tables TD = d sc of the pair's super-blocks 2 H, 2 H + 1 -> tab [sb 2][g][hl][i][r]; y[g] += hilo(XS sc)
+// 16 d + hilo(XS mn) (-dmin) (super-block 2 H + 1's: y + ys), a call per row group (both in one: 234 cycles, 4 KB of
+// stack): one transposition of the scale planes serves both super-blocks. Of one super-block (sbl) and row group: o0 ..
+// o3 its words (``shift_bytes`` past the pair's first), X its sum panel
+[[clang::always_inline]] inline void {{ p }}_q5k_tab1(v16int32 o0, v16int32 o1, v16int32 o2, v16int32 o3,
+                                                       v64bfp16ebs8 X,{{ " v64bfp16ebs8 XL," if slots == 8 else "" }} int sbl,
+                                                       bfloat16 *__restrict tab, float *__restrict y)
 {
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    const int sbl = sb & 1;
     const v64bfp16ebs8 I = al::eye();
     const v64uint8 m3 = broadcast_to_v64uint8((unsigned char)3), m12 = broadcast_to_v64uint8((unsigned char)12);
-    al::BIn<> xsp(xs->p);  // (the pair's slot: the panel of sb is the (sbl + 1)-th; 8 slots: its hi, lo)
+    const v64uint8 cr = unpack(extract_v64uint4((v128uint4)o2, 0));  // crumbs of sb
+    v64bfp16ebs8 Sl, Sc, Ml, Mc;
+    Sl.exponent = Ml.exponent = al::e8(0x85);
+    Sc.exponent = al::e8(0x89);
+    Mc.exponent = al::e8(0x87);
+    Sl.mantissa = (v64int8)unpack(extract_v64uint4((v128uint4)o0, 0));
+    Ml.mantissa = (v64int8)unpack(extract_v64uint4((v128uint4)o1, 0));
+    Sc.mantissa = (v64int8)band(cr, m3);
+    Mc.mantissa = (v64int8)band(cr, m12);
+    const aie::vector<bfloat16, 32> dp = aie::vector<bfloat16, 32>((v32bfloat16)o3);  // [d pairs | -dmin pairs]
+    const aie::vector<bfloat16, 16> dq = dp.template extract<16>(0), mq = dp.template extract<16>(1);
+    const aie::vector<bfloat16, 64> D = {{ p }}_pick(dq, sbl).template grow_replicate<64>();
+    {{ p }}_td(mac_8x8_8x8T(I, 1, Sc, 0, mul_8x8_8x8T(I, 1, Sl, 0)), D, tab);
 {% if slots == 8 %}
-    v64bfp16ebs8 X = xsp.pop(), XL = xsp.pop();
-    if (sbl) {
-        X = xsp.pop();
-        XL = xsp.pop();
-    }
+    aie::accum<accfloat, 64> Y = {{ p }}_mo(mac_8x8_8x8T(XL, 1, Sc, 0, mac_8x8_8x8T(XL, 1, Sl, 0, mac_8x8_8x8T(X, 1, Sc, 0, mul_8x8_8x8T(X, 1, Sl, 0)))),
+                                            aie::mul(D, aie::broadcast<bfloat16, 64>(16.0f)).template to_vector<bfloat16>(),
+                                            aie::zeros<accfloat, 64>());
+    Y = {{ p }}_mo(mac_8x8_8x8T(XL, 1, Mc, 0, mac_8x8_8x8T(XL, 1, Ml, 0, mac_8x8_8x8T(X, 1, Mc, 0, mul_8x8_8x8T(X, 1, Ml, 0)))),
+                   {{ p }}_pick(mq, sbl).template grow_replicate<64>(), Y);
+    {{ p }}_yadd8(y, Y);
 {% else %}
-    v64bfp16ebs8 X = xsp.pop();
-    if (sbl)
-        X = xsp.pop();
+    aie::accum<accfloat, 64> Y = {{ p }}_mo(mac_8x8_8x8T(X, 1, Sc, 0, mul_8x8_8x8T(X, 1, Sl, 0)),
+                                            aie::mul(D, aie::broadcast<bfloat16, 64>(16.0f)).template to_vector<bfloat16>(),
+                                            aie::zeros<accfloat, 64>());
+    Y = {{ p }}_mo(mac_8x8_8x8T(X, 1, Mc, 0, mul_8x8_8x8T(X, 1, Ml, 0)), {{ p }}_pick(mq, sbl).template grow_replicate<64>(), Y);
+    {{ p }}_yadd(y, Y);
 {% endif %}
-    AIE_LOOP_NO_UNROLL
-    for (int g = 0; g < 2; g++) {
-        v16int32 o0, o1, o2, o3;  // word panels of the pair's scale planes, rows 8 g ..: [w0 | w1], [w2 | w3], ..
-        {{ p }}_tr8<32>(a + {{ 32 * R5 }} * (sb >> 1) + 256 * g, o0, o1, o2, o3);
-        o0 = shift_bytes(o0, o0, 32 * sbl);  // (the words of sb: of each pair the first or the second)
-        o1 = shift_bytes(o1, o1, 32 * sbl);
-        o2 = shift_bytes(o2, o2, 32 * sbl);
-        const v64uint8 cr = unpack(extract_v64uint4((v128uint4)o2, 0));  // crumbs of sb
-        v64bfp16ebs8 Sl, Sc, Ml, Mc;
-        Sl.exponent = Ml.exponent = al::e8(0x85);
-        Sc.exponent = al::e8(0x89);
-        Mc.exponent = al::e8(0x87);
-        Sl.mantissa = (v64int8)unpack(extract_v64uint4((v128uint4)o0, 0));
-        Ml.mantissa = (v64int8)unpack(extract_v64uint4((v128uint4)o1, 0));
-        Sc.mantissa = (v64int8)band(cr, m3);
-        Mc.mantissa = (v64int8)band(cr, m12);
-        const aie::vector<bfloat16, 32> dp = aie::vector<bfloat16, 32>((v32bfloat16)o3);  // [d pairs | -dmin pairs]
-        const aie::vector<bfloat16, 16> dq = dp.template extract<16>(0), mq = dp.template extract<16>(1);
-        const aie::vector<bfloat16, 64> D = {{ p }}_pick(dq, sbl).template grow_replicate<64>();
-        {{ p }}_td(mac_8x8_8x8T(I, 1, Sc, 0, mul_8x8_8x8T(I, 1, Sl, 0)), D, tab + 128 * g);
+}
+
+// Of row group g (a: its rows of the pair's scale planes, tab and y: its parts)
+__attribute__((noinline)) void {{ p }}_q5k_tab(const uint8_t *__restrict a, const {{ p }}_xs *__restrict xs,
+                                               bfloat16 *__restrict tab, float *__restrict y, int ys)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    al::BIn<> xsp(xs->p);  // (the pair's slot: the panels of 2 H, 2 H + 1; 8 slots: each one's hi, lo)
 {% if slots == 8 %}
-        aie::accum<accfloat, 64> Y = {{ p }}_mo(mac_8x8_8x8T(XL, 1, Sc, 0, mac_8x8_8x8T(XL, 1, Sl, 0, mac_8x8_8x8T(X, 1, Sc, 0, mul_8x8_8x8T(X, 1, Sl, 0)))),
-                                                aie::mul(D, aie::broadcast<bfloat16, 64>(16.0f)).template to_vector<bfloat16>(),
-                                                aie::zeros<accfloat, 64>());
-        Y = {{ p }}_mo(mac_8x8_8x8T(XL, 1, Mc, 0, mac_8x8_8x8T(XL, 1, Ml, 0, mac_8x8_8x8T(X, 1, Mc, 0, mul_8x8_8x8T(X, 1, Ml, 0)))),
-                       {{ p }}_pick(mq, sbl).template grow_replicate<64>(), Y);
-        {{ p }}_yadd8(y + 64 * g, Y);
+    const v64bfp16ebs8 X0 = xsp.pop(), XL0 = xsp.pop(), X1 = xsp.pop(), XL1 = xsp.pop();
 {% else %}
-        aie::accum<accfloat, 64> Y = {{ p }}_mo(mac_8x8_8x8T(X, 1, Sc, 0, mul_8x8_8x8T(X, 1, Sl, 0)),
-                                                aie::mul(D, aie::broadcast<bfloat16, 64>(16.0f)).template to_vector<bfloat16>(),
-                                                aie::zeros<accfloat, 64>());
-        Y = {{ p }}_mo(mac_8x8_8x8T(X, 1, Mc, 0, mul_8x8_8x8T(X, 1, Ml, 0)), {{ p }}_pick(mq, sbl).template grow_replicate<64>(), Y);
-        {{ p }}_yadd(y + 32 * g, Y);
+    const v64bfp16ebs8 X0 = xsp.pop(), X1 = xsp.pop();
 {% endif %}
-    }
+    v16int32 o0, o1, o2, o3;  // word panels of the pair's scale planes, 8 rows: [w0 | w1], [w2 | w3], ..
+    {{ p }}_tr8<32>(a, o0, o1, o2, o3);
+    {{ p }}_q5k_tab1(o0, o1, o2, o3, X0,{{ " XL0," if slots == 8 else "" }} 0, tab, y);
+    {{ p }}_q5k_tab1(shift_bytes(o0, o0, 32), shift_bytes(o1, o1, 32), shift_bytes(o2, o2, 32), o3, X1,{{ " XL1," if slots == 8 else "" }} 1,
+                     tab + 256, y + ys);
 }
 
 // Pass 3: c_g,i = bf16(C[hi rows] + C[lo rows]) (8 slots: bf16(C)) -> c [i][g][{{ L }}]; C = -16 XS_i + sum_s X_s (ql_s +
@@ -152,8 +153,8 @@ __attribute__((noinline)) void {{ p }}_q5k_mm(const al::panel *__restrict xp, co
     }
 }
 
-// Q5_K's scratch: the codes of a super-block w (4 KB, ``_q5k_tr``) | tab [g][hl][i][r] | c [i][g][{{ L }}]
-{{ region_struct(p ~ "_q5k_s", {"w": 0, "tab": 4096, "c": 4608, "size": 4608 + 32 * L}, tab="bfloat16", c="bfloat16") }}
+// Q5_K's scratch: the codes of a super-block w (4 KB, ``_q5k_tr``) | tab [sb 2][g][hl][i][r] | c [i][g][{{ L }}]
+{{ region_struct(p ~ "_q5k_s", {"w": 0, "tab": 4096, "c": 5120, "size": 5120 + 32 * L}, tab="bfloat16", c="bfloat16") }}
 
 template <int HI>
 __attribute__((noinline)) void {{ p }}_q5k(uint8_t *__restrict a, const al::panel *__restrict xp,
@@ -161,15 +162,26 @@ __attribute__((noinline)) void {{ p }}_q5k(uint8_t *__restrict a, const al::pane
 {
     bfloat16 *__restrict tab = scr->tab;
     bfloat16 *__restrict c = scr->c;
+{% if "Q5_K" in compact %}
     AIE_LOOP_NO_UNROLL
+    for (int g = 0; g < 2; g++)
+        {{ p }}_q5k_tab(a + {{ 32 * R5 }} * HI + 256 * g, xs + HI, tab + 128 * g, y + {{ 64 if slots == 8 else 32 }} * g, {{ "ys" if rg else "0" }});
+{% else %}
+    {{ p }}_q5k_tab(a + {{ 32 * R5 }} * HI, xs + HI, tab, y, {{ "ys" if rg else "0" }});
+    {{ p }}_q5k_tab(a + {{ 32 * R5 }} * HI + 256, xs + HI, tab + 128, y + {{ 64 if slots == 8 else 32 }}, {{ "ys" if rg else "0" }});
+{% endif %}
+{% if "Q5_K" in compact %}
+    AIE_LOOP_NO_UNROLL
+{% else %}
+    AIE_LOOP_UNROLL_FULL
+{% endif %}
     for (int u = 0; u < 2; u++) {
         const int sb = 2 * HI + u;
 {% if rg %}
         float *__restrict yu = y + u * ys;  // (row groups: each super-block's rows are separate output rows)
 {% endif %}
         {{ p }}_q5k_tr(a + {{ q5_codes }} + {{ 5 * 32 * R5 }} * sb, scr->w);
-        {{ p }}_q5k_tab(a, xs + HI, tab, {{ "yu" if rg else "y" }}, sb);
         {{ p }}_q5k_mm(al::step<32>(xp, u), xs + HI, scr->w, c, u);
-        {{ p }}_sc(c, tab, {{ "yu" if rg else "y" }}, 128, 8, {{ 2 * L }});
+        {{ p }}_sc(c, tab + 256 * u, {{ "yu" if rg else "y" }}, 128, 8, {{ 2 * L }});
     }
 }

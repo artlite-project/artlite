@@ -139,7 +139,9 @@ operator's time goes, restructurings for a loop at its bound, bank conflicts, pr
   constant exponent (`b.mantissa = load; b.exponent = e8(0x85)`) pins its `ex` register pair, and the next
   iteration's loads into the same `x` register wait for the MMUL that reads it (RecMII 33). The same panels stored as
   bfp16 blocks and popped from a `BIn` stream reach II 18, the floor set by the panel pushes (`decode/design.py`
-  `_ohp`).
+  `_ohp`). Each assembled panel also writes its exponent with two moves (`mov el`, `mov eh`) on the move slot:
+  Q5_K's `_q5k_mm` (17 panels at 5 exponents an iteration) is bound at II 30 by them, 25 with its h panels at one
+  exponent.
 - **Load loop-invariant constants that spill.** Masks or coefficients held in registers across a loop compete with the
   iteration's values: the compiler parks them in accumulator registers and moves them back every iteration (`vmov x,
   bmlh`). Stored as a small L1 table (two copies, walked with `add_2d_ptr` so that the loads cannot be hoisted), they

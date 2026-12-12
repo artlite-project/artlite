@@ -194,7 +194,9 @@ The memory module of a core tile has 2 counters: control `0x11000` (start / stop
 - **A tile loop** (the decode overlays' main core): window a tile's period, from its command to the end of its epilogue
   (with the wait for the A object outside the window), per format and phase kind, and compare it against the DMA's time
   per tile (9280 B per column at 3.87 B / cycle: ~2400 cycles). Above that, the tiles are compute-bound even when both
-  cores' kernels are below it (`restructurings.md` R9: the MoE frame's epilogue). To get one format's share of the
+  cores' kernels are below it (`restructurings.md` R9: the MoE frame's epilogue). A segment that runs over its bytes
+  may be such a format: Qwen4's GDN GEMVs, Q5_K at 3268 cycles a tile, ran 53 us a layer over their bytes (its tables
+  once per super-block pair: 2804 cycles, -20 us a layer). To get one format's share of the
   step, ablate its compute while keeping its page loads. Window a paged format inside its page entries, not in the
   resident dispatcher: an event in one of the dispatcher's cases breaks its switch table and grows the resident code
   past the room left by the pages. Compare its cycles with the GEMV harness's: if they exceed the harness's without
