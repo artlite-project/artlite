@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 import torch
 
-from artlite.decode.image import pack_rows
 from artlite.formats.common import _word_order
 from artlite.gguf_model import GGUFFile, QTensor
 from artlite.model_config import FlintConfig, flint_gguf
@@ -16,6 +15,7 @@ from artlite.operators import bfp16
 from artlite.operators.design import COLS
 from models.flint.image import KC, FlintImage
 
+from ..decode.image_checks import pack_rows
 from ..model_files import require
 
 S = 9216

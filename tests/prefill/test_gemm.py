@@ -17,7 +17,6 @@ import torch
 from ml_dtypes import bfloat16
 
 import artlite
-from artlite.decode.image import pack_rows
 from artlite.formats import FORMATS
 from artlite.gemm.gemm_qd import GemmQdOperator
 from artlite.gemm.pacing import PACE, pace_word
@@ -44,6 +43,7 @@ from artlite.operators.fused import Library
 from artlite.prefill import gemm as PG
 
 from ..common import to_numpy, to_torch
+from ..decode.image_checks import pack_rows
 from ..model_files import require
 from ..numerics import rel_native
 

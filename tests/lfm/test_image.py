@@ -7,13 +7,14 @@ import numpy as np
 import pytest
 from ml_dtypes import bfloat16
 
-from artlite.decode.image import COL_SLOT, pack_rows
+from artlite.decode.image import COL_SLOT
 from artlite.decode.protocol import POST_K
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import LfmConfig, lfm3_gguf
 from artlite.operators.design import COLS
 from models.lfm.image import CH, KC, LfmImage
 
+from ..decode.image_checks import pack_rows
 from ..model_files import require
 
 TILES = {"QAD-Q4_0": 9280, "Q8_0": 9216, "BF16": 9216}  # (Q4_K_M's layout is QAD-Q4_0's)

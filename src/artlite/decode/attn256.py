@@ -177,7 +177,6 @@ MAX_ROWS = 16  # query rows of a sub-step at most (``AttnShape.sub``), the gates
 MAX_ROWS_G = 24  # with the main core applying the gates (``AttnShape.main_gates``: dense models' designs)
 # a V record's drain into its pair (txn.shim_bd dims, words): ND panels 144 B apart
 V_SCATTER = (18, ND, PANEL_ELEMS, PANEL_ELEMS * ND)
-K_SCATTER = V_SCATTER  # (one pass) a K record's drain into its pair
 TAILS = 2  # tail objects of a sub-step that attends to its group: the ring slots of its first and last records
 HOLD = 2  # the last A objects of an attention sub-step, held until its emission
 STACK = 1600  # the core's stack (its deepest kernel call: ~1.2 KB)

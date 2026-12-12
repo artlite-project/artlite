@@ -7,12 +7,12 @@ transcode and P4_128 packer against the slot's tiles (no NPU)."""
 import numpy as np
 import pytest
 
-from artlite.decode.image import pack_rows
 from artlite.formats import pack_tile, slice_fields
 from artlite.hf_model import HfModel
 from artlite.model_config import checkpoint
 from artlite.paro import ParoExperts, ParoTensor, Rotation, awq_unpack, bitplane_unpack, check_config
 
+from .decode.image_checks import pack_rows
 from .model_files import require
 
 ORDER = [0, 4, 1, 5, 2, 6, 3, 7]  # (AWQ: logical column j of a word in nibble ORDER[j])

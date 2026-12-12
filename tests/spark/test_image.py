@@ -7,12 +7,11 @@ import numpy as np
 import pytest
 from ml_dtypes import bfloat16
 
-from artlite.decode.image import pack_rows
 from artlite.gguf_model import GGUFFile
 from artlite.operators.design import COLS
 from models.spark.image import KC, NORMS, SparkImage
 
-from ..decode.image_checks import check_tails
+from ..decode.image_checks import check_tails, pack_rows
 from . import ref
 
 FILES = {"4B": ("4B", "Q4_K_M", "XHToken"), "1.7B": ("1.7B", "Q4_K_M", "XHToken"), "4B-Q8_0": ("4B", "Q8_0", "XHToken"),

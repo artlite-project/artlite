@@ -8,12 +8,13 @@ import numpy as np
 import pytest
 from ml_dtypes import bfloat16
 
-from artlite.decode.image import Block, Region, pack_rows
+from artlite.decode.image import Block, Region
 from artlite.gguf_model import GGUFFile, QTensor
 from artlite.model_config import InklingConfig, inkling_gguf
 from artlite.operators.design import COLS
 from models.inkling2.image import CTL_RANK, EXPERT_UNITS, KC, InklingImage, unit_k
 
+from ..decode.image_checks import pack_rows
 from ..model_files import require
 
 S = 9216

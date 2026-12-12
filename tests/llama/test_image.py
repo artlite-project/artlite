@@ -8,13 +8,13 @@ import numpy as np
 import pytest
 from ml_dtypes import bfloat16
 
-from artlite.decode.image import BLOCK_BYTES, COL_SLOT, pack_rows
+from artlite.decode.image import BLOCK_BYTES, COL_SLOT
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import LlamaConfig, llama_gguf, qwen3_gguf
 from artlite.operators.design import COLS
 from models.llama.image import KC, LlamaImage
 
-from ..decode.image_checks import check_tails, check_unpaired
+from ..decode.image_checks import check_tails, check_unpaired, pack_rows
 from ..model_files import require
 
 SIZES = {"1B": (16, 2048, 8192, 32, 64, 32.0), "3B": (28, 3072, 8192, 24, 128, 32.0),

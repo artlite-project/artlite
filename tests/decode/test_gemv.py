@@ -13,7 +13,7 @@ from ml_dtypes import bfloat16
 
 from artlite import _native
 from artlite.decode import gemv
-from artlite.decode.image import f32_planes, pack_rows
+from artlite.decode.image import f32_planes
 from artlite.formats import DERIVED, FORMATS, pack_tile, q4, q6h, q8h, slice_fields, tile_format
 from artlite.gguf_model import IQ4_VALUES, MXFP4_VALUES, QTensor
 from artlite.hf_model import open_weights
@@ -25,6 +25,7 @@ from ..model_files import require
 from ..numerics import bf16_round
 from ..tensors import random_tensor
 from . import mmv
+from .image_checks import pack_rows
 
 # (GGUF type, tile bytes, super-blocks per tile) the packer is checked at: Gemma's 512-column tiles, Llama's and Qwen's
 # 1024 (the tile sizes of the images that hold them)

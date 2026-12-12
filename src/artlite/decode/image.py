@@ -265,10 +265,6 @@ class Region:
         base = self.t0[b.name] + j // 2 * self.pair
         return base + (self.n_kc - 1 if kc == self.n_kc - 1 else kc + (self.n_kc if j % 2 else 0))
 
-    def tail_sb(self, rt: int) -> int:
-        """(``qt``) The first super-block of row tile rt's tail in its group's tail tile."""
-        return (rt - self.rt0[self.block_of(rt).name]) % self.qg * self.qt
-
     def tail_half(self, rt: int) -> int:
         """Which half of its last chunk's tile holds row tile rt's tail: 1 for the second of a ``pt`` block's pair."""
         if not self.half:
@@ -708,25 +704,6 @@ def _native_format(fmt: str, tensors: list[QTensor]) -> str:
 def _raw_bytes(t: QTensor) -> np.ndarray:
     """A tensor's rows as bytes (BF16 / F16: (rows, 2 cols), F32: (rows, 4 cols))."""
     return t.raw if t.raw.dtype == np.uint8 else t.raw.view(np.uint8)
-
-
-def pack_rows(tensors: list[QTensor], rows: np.ndarray, fmt: str, R: int, S: int, nch: int, *, kc: int = 1024,
-              G: int = 1) -> np.ndarray:
-    """Tiles (n / (R G), nch, S) of ``rows`` (-1: zero rows; n a multiple of R G; F32 tensors: BFP16 planes,
-    ``Block``) of the stacked tensors over nch K chunks of kc (``_native.pack_tiles``; columns past the tensors' as
-    zero super-blocks): tile (t, k) = ``pack_tile(fmt, fields of rows t R .. of chunk k, S)``; G > 1 (one chunk):
-    tile row v = rows v G .. v G + G - 1 along K."""
-    t = tensors[0]
-    assert packs_from(fmt, t.qtype) and t.cols * G <= nch * kc
-    assert rows.size % (R * G) == 0
-    n = rows.size // (R * G)
-    out = np.zeros(n * nch * S, np.uint8)
-    blk = (_native_format(fmt, tensors), R, S, kc // 256, nch, nch, n, 0, 0, out.size,
-           [_raw_bytes(x) for x in tensors], np.ascontiguousarray(rows, np.int64).reshape(1, -1), -(-t.cols // 256), G)
-    if t.cols % 256:  # (rows of part of a super-block: half ones of G 8 row groups, a K slice of the whole row)
-        blk += (-1, 0, 0, 0, _raw_bytes(t).shape[1])
-    _pack_tiles(out, [blk], threads=1)
-    return out.reshape(n, nch, S)
 
 
 def f32_planes(rows: np.ndarray, planes: int) -> np.ndarray:

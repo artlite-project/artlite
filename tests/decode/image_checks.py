@@ -1,20 +1,40 @@
-"""Checks of a weight image's half regions (``decode.image.Region.half``: an input half a chunk short of whole chunks),
-shared by the models' image tests: the layout of their pairs of row tiles and the packed tiles against ``pack_rows`` of
-the file's rows."""
+"""What the models' image tests share: ``pack_rows``, the tiles of given rows of a file's tensors (the reference of an
+image's packed tiles), and the checks of a weight image's half regions (``decode.image.Region.half``: an input half a
+chunk short of whole chunks): the layout of their pairs of row tiles and the packed tiles against ``pack_rows`` of the
+file's rows."""
 
 from collections.abc import Callable
 
 import numpy as np
 
-from artlite.decode.image import TileImage, group_rows, pack_rows
-from artlite.formats import slot
+from artlite.decode.image import TileImage, _native_format, _pack_tiles, _raw_bytes, group_rows
+from artlite.formats import packs_from, slot
 from artlite.gguf_model import QTensor
 from artlite.operators.design import COLS
 
 
+def pack_rows(tensors: list[QTensor], rows: np.ndarray, fmt: str, R: int, S: int, nch: int, *, kc: int = 1024,
+              G: int = 1) -> np.ndarray:
+    """Tiles (n / (R G), nch, S) of ``rows`` (-1: zero rows; n a multiple of R G; F32 tensors: BFP16 planes,
+    ``Block``) of the stacked tensors over nch K chunks of kc (``_native.pack_tiles``; columns past the tensors' as
+    zero super-blocks): tile (t, k) = ``pack_tile(fmt, fields of rows t R .. of chunk k, S)``; G > 1 (one chunk):
+    tile row v = rows v G .. v G + G - 1 along K."""
+    t = tensors[0]
+    assert packs_from(fmt, t.qtype) and t.cols * G <= nch * kc
+    assert rows.size % (R * G) == 0
+    n = rows.size // (R * G)
+    out = np.zeros(n * nch * S, np.uint8)
+    blk = (_native_format(fmt, tensors), R, S, kc // 256, nch, nch, n, 0, 0, out.size,
+           [_raw_bytes(x) for x in tensors], np.ascontiguousarray(rows, np.int64).reshape(1, -1), -(-t.cols // 256), G)
+    if t.cols % 256:  # (rows of part of a super-block: half ones of G 8 row groups, a K slice of the whole row)
+        blk += (-1, 0, 0, 0, _raw_bytes(t).shape[1])
+    _pack_tiles(out, [blk], threads=1)
+    return out.reshape(n, nch, S)
+
+
 def tail_tensor(t: QTensor) -> QTensor:
     """A tensor's last 512 columns as a separate tensor (contiguous rows)."""
-    raw = t.raw if t.raw.dtype == np.uint8 else t.raw.view(np.uint8)
+    raw = _raw_bytes(t)
     per = raw.shape[1] // (t.cols // 256)  # (bytes per super-block of a row)
     return QTensor(name=t.name, qtype=t.qtype, rows=t.rows, cols=512,
                    raw=np.ascontiguousarray(raw[:, per * (t.cols // 256 - 2):]))

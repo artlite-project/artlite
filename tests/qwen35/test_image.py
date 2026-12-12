@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 import torch
 
-from artlite.decode.image import BLOCK_BYTES, pack_rows
+from artlite.decode.image import BLOCK_BYTES
 from artlite.decode.protocol import norm_objects
 from artlite.formats import pack_tile, slice_fields
 from artlite.gguf_model import GGUFFile, QTensor
@@ -19,7 +19,7 @@ from artlite.operators import bfp16
 from artlite.operators.design import COLS
 from models.qwen35.image import KC, NORMS, QwenImage, gdn_v_heads
 
-from ..decode.image_checks import check_tails, check_unpaired
+from ..decode.image_checks import check_tails, check_unpaired, pack_rows
 from ..model_files import require, size_gguf
 from ..moe.ref import experts
 
