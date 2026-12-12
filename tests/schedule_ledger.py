@@ -947,8 +947,8 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--update", action="store_true", help="write their rows into the baseline")
     r.add_argument("--out", help="write their ledger to this file")
     r.add_argument("--limit", type=int, default=40, help="lines per change class")
-    r.add_argument("-j", "--workers", type=int, default=max(1, parallel_compile.jobs() // 4),
-                   help="processes building the apps at once (default: a quarter of the concurrent builds)")
+    r.add_argument("-j", "--workers", type=int, default=parallel_compile.jobs(),
+                   help="processes building the apps at once (default: ARTLITE_COMPILE_JOBS, the CPU count)")
     k = sub.add_parser("rank", help="an app's prefill chunk: its kinds of items and loops by static weight")
     k.add_argument("app")
     k.add_argument("-p", "--tokens", type=int, default=1024, help="the chunk's tokens (its largest size up to it)")

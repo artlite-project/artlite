@@ -18,10 +18,11 @@ default: the CPU count; 1 builds serially):
   not rendered (``operators.render_cache``).
 - ``parallel_map(fn, items)``: other compile-like work (kernel-only compiles, variant builds).
 - ``BuildQueue``: background builds that wait behind the foreground ones (the tests' precompilation).
-- ``Precompiler(cmd)``: run a command (tests, an app, a script) in planning mode in a subprocess
+- ``Precompiler(cmds)``: run commands (tests, an app, a script) in planning mode in subprocesses
   (``ARTLITE_PLANNING=1``: every ``compile()`` hands its spec to this process instead of building, the
-  first access to a device raises ``PlanStop``; its subprocesses inherit it and plan too) and build the designs
-  it renders in the background, so that the real run finds them in the cache.
+  first access to a device raises ``PlanStop``; their subprocesses inherit it and plan too) and build the designs
+  they render in the background, so that the real run finds them in the cache. Rendering runs on one thread per
+  process (aie.iron), so several commands (a test session's shards) render at once.
   The test session does this for the selected tests (``tests/conftest.py``). From a shell:
   ``python -m artlite.parallel_compile CMD ...`` builds everything CMD would compile, then exits.
 
@@ -283,22 +284,22 @@ def no_device() -> None:
 
 
 class Precompiler:
-    """Run ``cmd`` in planning mode in a subprocess (it builds nothing and never opens the NPU) and
-    build every design it renders in the background (``BuildQueue``), while this process goes on. The
-    specs come over a listener (a Unix socket, on Windows a named pipe) that the planning processes connect
-    to with the key in their environment. ``close()`` stops the planning process (safe to kill: it holds no
+    """Run each of ``cmds`` in planning mode in a subprocess, all at once (they build nothing and never open the
+    NPU), and build every design they render in the background (``BuildQueue``: each once), while this process goes
+    on. The specs come over a listener (a Unix socket, on Windows a named pipe) that the planning processes connect
+    to with the key in their environment. ``close()`` stops the planning processes (safe to kill: they hold no
     NPU context) and the builds that have not started; ``wait()`` lets both finish."""
 
-    def __init__(self, cmd: Sequence[str], *, cwd: str | None = None):
+    def __init__(self, cmds: Sequence[Sequence[str]], *, cwd: str | None = None):
         key = self._key = os.urandom(32)
         self._listener = Listener(authkey=key)
         self._stopping = False
         self._readers: list[threading.Thread] = []
         env = {**os.environ, settings.PLANNING.name: "1",
                settings.PLAN_SINK.name: f"{key.hex()}:{self._listener.address}"}
-        self._proc = subprocess.Popen(list(cmd), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                      **portable.group_options())
+        self._procs = [subprocess.Popen(list(cmd), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                        **portable.group_options()) for cmd in cmds]
         self.queue = BuildQueue()
         self._accepter = threading.Thread(target=self._accept, name="artlite-plan", daemon=True)
         self._accepter.start()
@@ -342,15 +343,17 @@ class Precompiler:
             reader.join()
 
     def wait(self) -> None:
-        """Wait for the planning process to end and every design it rendered to be built."""
-        self._proc.wait()
+        """Wait for the planning processes to end and every design they rendered to be built."""
+        for proc in self._procs:
+            proc.wait()
         self._stop()
         self.queue.wait()
 
     def close(self) -> None:
         """Stop planning (the process group: its subprocesses plan too, none holds an NPU context),
         cancel the builds not started, wait for the running ones."""
-        portable.kill_group(self._proc)
+        for proc in self._procs:
+            portable.kill_group(proc)
         self._stop()
         self.queue.close()
 
@@ -363,7 +366,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     if not cmd or cmd[0] in ("-h", "--help"):
         print(main.__doc__)
         sys.exit(0 if cmd else 2)
-    pre = Precompiler(cmd)
+    pre = Precompiler([cmd])
     try:
         pre.wait()
     finally:

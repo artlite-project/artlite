@@ -36,7 +36,9 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption("--dump-designs", metavar="DIR", default=None,
                      help="instead of compiling and running, render every operator's kernel source and MLIR design "
                           "into DIR (index.jsonl: test -> designs; the tests are skipped there). Diff two dumps to "
-                          "check that a refactoring leaves the designs unchanged.")
+                          "check that a refactoring leaves the designs unchanged. The tests run in "
+                          "ARTLITE_COMPILE_JOBS processes.")
+    parser.addoption("--dump-shard", action="store_true", help="(internal) one process of a --dump-designs run")
 
 
 @pytest.fixture(scope="module")
@@ -151,30 +153,48 @@ _stale_smoke: list[str] = []
 
 
 # Parallel compilation ---------------------------------------------------------------------------
-# A planning subprocess runs the selected tests (nothing built, no NPU) and streams their designs to
-# a background build queue (artlite.parallel_compile, ARTLITE_COMPILE_JOBS at a time) while the tests
-# run here: their compile() finds the cache, or waits for the build of the same design in progress.
+# Planning subprocesses run the selected tests (nothing built, no NPU; ARTLITE_COMPILE_JOBS processes, each a
+# contiguous chunk of the tests: rendering runs on one thread per process) and stream their designs to a background
+# build queue (artlite.parallel_compile, ARTLITE_COMPILE_JOBS at a time) while the tests run here: their compile()
+# finds the cache, or waits for the build of the same design in progress.
 
 _precompiler: list[parallel_compile.Precompiler] = []
 
 
+def _chunks(ids: list[str], n: int) -> list[list[str]]:
+    """``ids`` in at most ``n`` contiguous chunks (a module's tests together: its fixtures set up once per chunk)."""
+    n = min(n, len(ids))
+    return [ids[len(ids) * i // n:len(ids) * (i + 1) // n] for i in range(n)]
+
+
+def _pytest_cmd(ids: list[str], *args: str) -> list[str]:
+    """A pytest run of ``ids`` (selected here: the slow ones among them run)."""
+    return [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--run-slow", *args, *ids]
+
+
 def pytest_collection_finish(session: pytest.Session) -> None:
     config = session.config
-    if (parallel_compile.planning_active() or config.getoption("--dump-designs") or config.option.collectonly
-            or parallel_compile.jobs() == 1 or settings.IGNORE_CACHE.get()):
+    if config.option.collectonly or parallel_compile.planning_active():
+        return
+    if (out := config.getoption("--dump-designs")) and not config.getoption("--dump-shard"):
+        if parallel_compile.jobs() > 1:
+            _dump_in_processes(session, out)
+        return
+    if config.getoption("--dump-designs") or parallel_compile.jobs() == 1 or settings.IGNORE_CACHE.get():
         return
     from _pytest.skipping import evaluate_skip_marks
 
     ids = [item.nodeid for item in session.items if not evaluate_skip_marks(item)]
     if ids:
         _precompiler.append(parallel_compile.Precompiler(
-            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--run-slow", *ids],
-            cwd=str(config.rootpath)))
+            [_pytest_cmd(c) for c in _chunks(ids, parallel_compile.jobs())], cwd=str(config.rootpath)))
 
 
 def pytest_sessionfinish(session: pytest.Session) -> None:
     for pre in _precompiler:
         pre.close()
+    if _dump_failed:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
@@ -184,11 +204,49 @@ def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
         terminalreporter.write_line(
             f"artlite.parallel_compile: {pre.queue.submitted} design(s) of the selected tests compiled in the "
             f"background ({settings.COMPILE_JOBS.name}={parallel_compile.jobs()}; {pre.queue.failed} failed)")
+    for out in _dump_failed:
+        terminalreporter.write_line(f"--dump-designs: a process failed:\n{out}", red=True)
+    if _dump_runs:
+        terminalreporter.write_line(f"--dump-designs: {_dump_runs[0]} test(s) dumped by {_dump_runs[1]} processes "
+                                    f"({len(_dump_failed)} failed); the slowest:")
+        for sec, first, last, n in _dump_slow:
+            terminalreporter.write_line(f"  {sec:.0f} s: {n} test(s), {first} .. {last}")
 
 
 # --dump-designs ---------------------------------------------------------------------------------
 
 _dump_state: dict[str, object] = {"test": "", "lock": threading.Lock()}
+_dump_failed: list[str] = []  # (the processes of a --dump-designs run that failed: their output's end)
+_dump_runs: list[int] = []  # (tests, processes)
+_dump_slow: list[tuple[float, str, str, int]] = []  # (seconds, first test, last test, tests) of its slowest processes
+
+
+def _dump_in_processes(session: pytest.Session, out: str) -> None:
+    """--dump-designs in ARTLITE_COMPILE_JOBS processes at a time (rendering runs on one thread per process: aie.iron is
+    not thread-safe), each a contiguous chunk of the selected tests, all dumping into ``out``; the tests here are then
+    skipped."""
+    import subprocess
+    import time
+
+    from _pytest.skipping import evaluate_skip_marks
+
+    ids = [item.nodeid for item in session.items if not evaluate_skip_marks(item)]
+    chunks = _chunks(ids, 3 * parallel_compile.jobs())  # (more chunks than processes: their lengths differ)
+
+    def run(chunk: list[str]) -> tuple[float, str, str, int]:
+        t0 = time.monotonic()
+        r = subprocess.run(_pytest_cmd(chunk, "--dump-designs", out, "--dump-shard"), cwd=str(session.config.rootpath),
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+        if r.returncode not in (pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED):
+            _dump_failed.append((r.stdout[-4000:] + r.stderr[-2000:]).strip())
+        return time.monotonic() - t0, chunk[0], chunk[-1], len(chunk)
+
+    if chunks:
+        _dump_slow[:] = sorted(parallel_compile.parallel_map(run, chunks), reverse=True)[:3]
+    _dump_runs[:] = [len(ids), len(chunks)]
+    skip = pytest.mark.skip(reason="--dump-designs: dumped by its processes")
+    for item in session.items:
+        item.add_marker(skip)
 
 
 def _dump(out: str, op: object) -> None:
@@ -205,9 +263,11 @@ def _dump(out: str, op: object) -> None:
     with _dump_state["lock"]:
         for ext, text in ((".cc", src), (".mlir", mlir)):
             path = os.path.join(out, name + ext)
-            if not os.path.exists(path):
-                with open(path, "w") as f:
+            if not os.path.exists(path):  # (named by content; another process may write it at once: replaced whole)
+                tmp = f"{path}.{os.getpid()}.tmp"
+                with open(tmp, "w") as f:
                     f.write(text)
+                os.replace(tmp, path)
         with open(os.path.join(out, "index.jsonl"), "a") as f:
             f.write(json.dumps({"test": _dump_state["test"], "op": type(op).__name__, "design": name}) + "\n")
 

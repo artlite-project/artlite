@@ -77,14 +77,15 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
   Words a kernel and the host share (metadata, state, command words, flags) are declared in `words.py` layouts and
   reach a template as that layout's `consts()`, never by a name prefix of a module's globals.
 - A new operator lives with what it serves (an `artlite` subsystem, or its model's package: AGENTS.md's Layers) and is
-  tested in `tests/<package>/test_<module>.py`. Tests need no compile plumbing: pytest plans the selected tests in a
-  subprocess and builds their designs in the background.
+  tested in `tests/<package>/test_<module>.py`. Tests need no compile plumbing: pytest plans the selected tests in
+  `ARTLITE_COMPILE_JOBS` subprocesses (rendering runs on one thread per process: aie.iron) and builds their designs in
+  the background.
 - `compile()` = render (`build_spec()`, in the calling thread) + build (Peano: `kernel.cc` -> `kernel.o`; `aiecc`:
   `design.mlir` -> `main.pdi` + `insts.bin`). `kernel.cc` has a section per operator (a fused ELF's: each definition
   in the first section that uses it, a later one lists what it shares). `compile_all(ops)` builds many in
   parallel: use it wherever several designs are compiled before anything runs (`parallel_map` for other compile
-  work). `ARTLITE_COMPILE_JOBS` bounds the builds; `python -m artlite.parallel_compile CMD ...` fills the cache for
-  any command.
+  work). `ARTLITE_COMPILE_JOBS` bounds the builds and the processes that render at once (the tests' planning,
+  `--dump-designs`, the ledger's apps); `python -m artlite.parallel_compile CMD ...` fills the cache for any command.
 - Every compile runs `operators/checks.py`: each core's deepest kernel call against its Worker `stack_size`, kernel
   signatures against the design, rounding kernels that do not set the rounding mode, runtime-library arithmetic
   (`ARTLITE_SKIP_CHECKS=1` skips them).
@@ -212,7 +213,7 @@ table is the registry's (`tests/test_settings.py` compares it).
 | `ARTLITE_CACHE_DIR` | the build cache. Read at import. | ~/.cache/artlite |
 | `ARTLITE_CACHE_GC` | the build cache's automatic cleaning, after a process that built something, once a day: `auto` (`superseded=1d,unused=30d,pack=1d`), `off`, or rules that replace some of these (`superseded=4h,pack=off,size=30G`; also `legacy`, `interval`); `artlite-cache clean` applies them too. | auto |
 | `ARTLITE_BACKEND` | the NPU backend: `xdna` (the amdxdna driver) or `xrt` (XRT). Read at import. | the platform's own (xdna on Linux, xrt on Windows) |
-| `ARTLITE_COMPILE_JOBS` | concurrent design builds (1: serial). | the CPU count |
+| `ARTLITE_COMPILE_JOBS` | concurrent design builds and rendering processes (1: serial). | the CPU count |
 | `ARTLITE_IGNORE_CACHE` | rebuild every design instead of loading it from the cache. | off; `1` turns it on |
 | `ARTLITE_LOG_COMMANDS` | print every Peano and aiecc command line. | off; `1` turns it on |
 | `ARTLITE_GENERATE_ASM` | also write each built kernel's assembly (`kernel.cc.s` in its cache directory). | off; `1` turns it on |
