@@ -1,6 +1,8 @@
+import contextlib
 import hashlib
 import json
 import os
+import shutil
 import sys
 import threading
 from typing import TYPE_CHECKING
@@ -38,7 +40,8 @@ def pytest_addoption(parser: pytest.Parser) -> None:
                           "into DIR (index.jsonl: test -> designs; the tests are skipped there). Diff two dumps to "
                           "check that a refactoring leaves the designs unchanged. The tests run in "
                           "ARTLITE_COMPILE_JOBS processes.")
-    parser.addoption("--dump-shard", action="store_true", help="(internal) one process of a --dump-designs run")
+    parser.addoption("--dump-shard", metavar="PATH", default=None,
+                     help="(internal) one process of a --dump-designs run: its tests' seconds into PATH")
 
 
 @pytest.fixture(scope="module")
@@ -154,17 +157,44 @@ _stale_smoke: list[str] = []
 
 # Parallel compilation ---------------------------------------------------------------------------
 # Planning subprocesses run the selected tests (nothing built, no NPU; ARTLITE_COMPILE_JOBS processes, each a
-# contiguous chunk of the tests: rendering runs on one thread per process) and stream their designs to a background
+# contiguous chunk of the tests of about equal time: rendering runs on one thread per process) and stream their designs to a background
 # build queue (artlite.parallel_compile, ARTLITE_COMPILE_JOBS at a time) while the tests run here: their compile()
 # finds the cache, or waits for the build of the same design in progress.
 
 _precompiler: list[parallel_compile.Precompiler] = []
 
 
-def _chunks(ids: list[str], n: int) -> list[list[str]]:
-    """``ids`` in at most ``n`` contiguous chunks (a module's tests together: its fixtures set up once per chunk)."""
-    n = min(n, len(ids))
-    return [ids[len(ids) * i // n:len(ids) * (i + 1) // n] for i in range(n)]
+def _chunks(ids: list[str], n: int, seconds: dict[str, float] | None = None) -> list[list[str]]:
+    """``ids`` in about ``n`` contiguous chunks (a module's tests together: its fixtures set up once per chunk) of about
+    equal ``seconds`` (an earlier run's per test; a test it lacks counts as their median), the longest first."""
+    if not ids:
+        return []
+    known = sorted(seconds.values()) if seconds else []
+    default = known[len(known) // 2] if known else 1.0
+    est = [seconds.get(i, default) if seconds else 1.0 for i in ids]
+    target = sum(est) / min(n, len(ids))
+    chunks: list[list[str]] = []
+    cur: list[str] = []
+    t = 0.0
+    for i, e in zip(ids, est):
+        if cur and t + e / 2 > target:  # (a test goes where more than half of it fits)
+            chunks.append(cur)
+            cur, t = [], 0.0
+        cur.append(i)
+        t += e
+    chunks.append(cur)
+    cost = {i: e for i, e in zip(ids, est)}
+    return sorted(chunks, key=lambda c: -sum(cost[i] for i in c))
+
+
+def _test_seconds() -> dict[str, float]:
+    """The tests' seconds in the last --dump-designs runs (``dump_seconds.json`` in the cache's common directory: a
+    test's rendering, what its planning takes too)."""
+    from artlite import cache
+
+    with contextlib.suppress(OSError, ValueError), open(cache.common("dump_seconds.json")) as f:
+        return json.load(f)
+    return {}
 
 
 def _pytest_cmd(ids: list[str], *args: str) -> list[str]:
@@ -187,7 +217,7 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     ids = [item.nodeid for item in session.items if not evaluate_skip_marks(item)]
     if ids:
         _precompiler.append(parallel_compile.Precompiler(
-            [_pytest_cmd(c) for c in _chunks(ids, parallel_compile.jobs())], cwd=str(config.rootpath)))
+            [_pytest_cmd(c) for c in _chunks(ids, parallel_compile.jobs(), _test_seconds())], cwd=str(config.rootpath)))
 
 
 def pytest_sessionfinish(session: pytest.Session) -> None:
@@ -195,6 +225,13 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
         pre.close()
     if _dump_failed:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
+    if path := session.config.getoption("--dump-shard"):
+        with open(path, "w") as f:
+            json.dump(_shard_seconds, f)
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    _shard_seconds[report.nodeid] = _shard_seconds.get(report.nodeid, 0.0) + report.duration
 
 
 def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
@@ -219,30 +256,47 @@ _dump_state: dict[str, object] = {"test": "", "lock": threading.Lock()}
 _dump_failed: list[str] = []  # (the processes of a --dump-designs run that failed: their output's end)
 _dump_runs: list[int] = []  # (tests, processes)
 _dump_slow: list[tuple[float, str, str, int]] = []  # (seconds, first test, last test, tests) of its slowest processes
+_shard_seconds: dict[str, float] = {}  # (a process of a --dump-designs run: its tests' seconds)
 
 
 def _dump_in_processes(session: pytest.Session, out: str) -> None:
     """--dump-designs in ARTLITE_COMPILE_JOBS processes at a time (rendering runs on one thread per process: aie.iron is
     not thread-safe), each a contiguous chunk of the selected tests, all dumping into ``out``; the tests here are then
-    skipped."""
+    skipped. The chunks take about equal time by the tests' seconds in the last runs (``_test_seconds``:
+    ``test_app_designs`` builds a whole app per test), the longest first."""
     import subprocess
+    import tempfile
     import time
 
     from _pytest.skipping import evaluate_skip_marks
 
-    ids = [item.nodeid for item in session.items if not evaluate_skip_marks(item)]
-    chunks = _chunks(ids, 3 * parallel_compile.jobs())  # (more chunks than processes: their lengths differ)
+    from artlite import cache
 
-    def run(chunk: list[str]) -> tuple[float, str, str, int]:
-        t0 = time.monotonic()
-        r = subprocess.run(_pytest_cmd(chunk, "--dump-designs", out, "--dump-shard"), cwd=str(session.config.rootpath),
-                           stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+    seconds = _test_seconds()
+    ids = [item.nodeid for item in session.items if not evaluate_skip_marks(item)]
+    chunks = _chunks(ids, 3 * parallel_compile.jobs(), seconds)  # (more chunks than processes: estimates miss)
+    tmp = tempfile.mkdtemp(prefix="dump_seconds.")
+
+    def run(k: int) -> tuple[float, str, str, int]:
+        chunk, t0 = chunks[k], time.monotonic()
+        r = subprocess.run(_pytest_cmd(chunk, "--dump-designs", out, "--dump-shard", os.path.join(tmp, f"{k}.json")),
+                           cwd=str(session.config.rootpath), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           check=False)
         if r.returncode not in (pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED):
             _dump_failed.append((r.stdout[-4000:] + r.stderr[-2000:]).strip())
         return time.monotonic() - t0, chunk[0], chunk[-1], len(chunk)
 
     if chunks:
-        _dump_slow[:] = sorted(parallel_compile.parallel_map(run, chunks), reverse=True)[:3]
+        _dump_slow[:] = sorted(parallel_compile.parallel_map(run, range(len(chunks))), reverse=True)[:3]
+    for name in os.listdir(tmp):
+        with contextlib.suppress(OSError, ValueError), open(os.path.join(tmp, name)) as f:
+            seconds |= json.load(f)
+    shutil.rmtree(tmp, ignore_errors=True)
+    path = cache.common("dump_seconds.json")
+    with contextlib.suppress(OSError):
+        with open(path + ".tmp", "w") as f:
+            json.dump(seconds, f)
+        os.replace(path + ".tmp", path)
     _dump_runs[:] = [len(ids), len(chunks)]
     skip = pytest.mark.skip(reason="--dump-designs: dumped by its processes")
     for item in session.items:

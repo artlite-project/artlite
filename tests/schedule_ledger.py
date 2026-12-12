@@ -62,6 +62,7 @@ import functools
 import hashlib
 import inspect
 import json
+import math
 import multiprocessing
 import os
 import re
@@ -69,6 +70,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from concurrent.futures import ProcessPoolExecutor
@@ -482,12 +484,13 @@ def ledger_of(app: str, b: AppBuild) -> Ledger:
     return _ledger([_parts(app, b)])
 
 
-def _app_parts(app: str, files: bool) -> _Parts | str:
-    """``record``'s work for one app: what the ledger needs of its build, or why its builder skipped."""
+def _app_parts(app: str, files: bool) -> tuple[_Parts | str, float]:
+    """``record``'s work for one app: what the ledger needs of its build, or why its builder skipped; its seconds."""
+    t0 = time.monotonic()
     try:
-        return _parts(app, build_app(app, files=files))
+        return _parts(app, build_app(app, files=files)), time.monotonic() - t0
     except pytest.skip.Exception as e:
-        return str(e)
+        return str(e), time.monotonic() - t0
 
 
 def _worker_init(jobs: int) -> None:
@@ -498,21 +501,38 @@ def _worker_init(jobs: int) -> None:
 def record(apps: Iterable[str], *, log: bool = True, files: bool = False, workers: int = 1) -> Ledger:
     """The ledger of ``apps``, built by their builders (``apps.py``: cached builds are not rebuilt) from their model
     files' skeletons (``files``: from the files); an app whose builder skips (a drafter file missing) is left out.
-    workers: processes that build the apps at once. Rendering a design (Python and aie.iron, which is not thread-safe)
-    runs in its process's thread, so one process renders one design at a time. Any change to the packages' sources
-    makes every design render again (``render_cache``) even when its build is cached; the builds' lock files keep two
-    processes from building one design twice."""
+    workers: processes that build the apps at once, the slowest of the last run first (``app_seconds.json`` in the
+    ledger's cache). Rendering a design (Python and aie.iron, which is not thread-safe) runs in its process's thread,
+    so one process renders one design at a time. Any change to the packages' sources makes every design render again
+    (``render_cache``) even when its build is cached; the builds' lock files keep two processes from building one
+    design twice."""
     apps = list(apps)
+    seconds_path = _cache("app_seconds.json")
+    try:
+        with open(seconds_path) as f:
+            seconds = json.load(f)
+    except (OSError, ValueError):
+        seconds = {}
+    order = sorted(apps, key=lambda a: -seconds.get(a, math.inf))  # (the slowest first: they bound the run)
     workers = min(workers, len(apps))
     if workers > 1:
         ctx = multiprocessing.get_context("spawn")  # (no fork of a process that holds threads)
         with ProcessPoolExecutor(workers, mp_context=ctx, initializer=_worker_init,
                                  initargs=(max(1, parallel_compile.jobs() // workers),)) as ex:
-            got = list(ex.map(_app_parts, apps, [files] * len(apps)))
+            got = dict(zip(order, ex.map(_app_parts, order, [files] * len(order))))
     else:
-        got = [_app_parts(app, files) for app in apps]
+        got = {app: _app_parts(app, files) for app in order}
+    seconds |= {app: round(sec, 1) for app, (_, sec) in got.items()}
+    tmp = f"{seconds_path}.{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
+        json.dump(seconds, f, indent=0, sort_keys=True)
+    os.replace(tmp, seconds_path)
+    if log:
+        slow = sorted(((sec, app) for app, (_, sec) in got.items()), reverse=True)[:3]
+        print("the slowest apps: " + ", ".join(f"{app} {sec:.0f} s" for sec, app in slow), file=sys.stderr)
     parts = []
-    for app, g in zip(apps, got):
+    for app in apps:
+        g = got[app][0]
         if isinstance(g, str):
             if log:
                 print(f"{app}: skipped ({g})", file=sys.stderr)
