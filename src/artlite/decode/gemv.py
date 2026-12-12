@@ -144,7 +144,7 @@ def render(p: str, fmts: list[str], *, tile_bytes: int = 9280, nsb: int = 4, pag
            pg: paging.PageSpec | None = None, rg: bool = False, yb: int = 64, slots: int = SLOTS,
            tab: tuple[tuple[int, int], tuple[int, int]] | None = None, rg_all: bool = False,
            compact: tuple[str, ...] = (), pages: tuple[tuple[str, ...], ...] = (),
-           lanes: tuple[int, int, int, int] | None = None) -> str:
+           lanes: tuple[int, int, int, int] | None = None, small_stack: bool = False) -> str:
     """The kernel source of ``{p}_mmv<H>`` for the tile formats ``fmts`` (tiles of ``tile_bytes`` over nsb
     super-blocks): the frame and the slots' ``mmv/<fmt>`` sources (``Slot.mmv_parts``). ``paged``: formats whose kernels
     are code pages (``pg``: their pager); ``pages``: their pages in page-id order (from 1), the formats of each (default:
@@ -159,9 +159,12 @@ def render(p: str, fmts: list[str], *, tile_bytes: int = 9280, nsb: int = 4, pag
     little room: their loops of the fewest cycles a byte unpipelined; Q5_K: 608 B less, ~20% more cycles a half
     tile). ``lanes``: (n, x panel bytes, sum panel bytes, output floats) of a step of n lanes of 8 slots (a design of 16
     slots: n 2): each lane's panels and outputs those strides after the previous lane's (``slots`` 8); a format of
-    ``LANE_FORMATS`` takes them in one call, the others' kernels run once per lane."""
+    ``LANE_FORMATS`` takes them in one call, the others' kernels run once per lane. ``small_stack``: the cores have
+    ``design.STACK8``'s stacks (8 slots with gather tables): kernels whose frames would not fit take slower forms with
+    smaller frames (Q5_K's tables a call per super-block)."""
     assert all(supported(f, nsb, slots) for f in fmts), (fmts, nsb, slots)
     assert lanes is None or (slots == 8 and lanes[0] >= 2), (lanes, slots)
+    assert not small_stack or slots == 8, (small_stack, slots)
     assert all(f in fmts and not row_split(f, nsb) for f in paged) and (pg is not None or not paged), (paged, fmts)
     pages = pages or tuple((f,) for f in paged)
     assert sorted(f for g in pages for f in g) == sorted(paged), (pages, paged)
@@ -193,4 +196,4 @@ def render(p: str, fmts: list[str], *, tile_bytes: int = 9280, nsb: int = 4, pag
                             PANEL=PANEL, XS_SLOT=xs_slot(slots), slots=slots, L=8 * slots,
                             lanes=lanes[0] if lanes else 1, XPL=lanes[1] if lanes else 0, XSL=lanes[2] if lanes else 0,
                             YL=lanes[3] if lanes else 0, lane_fmts=LANE_FORMATS, B_TWO=B_TWO,
-                            SCR=scr_bytes(slots), **var)
+                            SCR=scr_bytes(slots), small_stack=small_stack, **var)

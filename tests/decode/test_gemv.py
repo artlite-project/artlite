@@ -285,6 +285,15 @@ def test_gemv8_compact(fmt: str, S_BYTES: int, NSB: int, key: tuple[str, ...], n
     _check_gemv(fmt, S_BYTES, NSB, key, name, (1, 8), slots=8, compact=True)
 
 
+SMALL8 = [c for c in GEMV8 if c[0] == "Q5_K"]
+
+
+@pytest.mark.parametrize(("fmt", "S_BYTES", "NSB", "key", "name"), SMALL8, ids=[f"{c[0]}-{c[1]}" for c in SMALL8])
+def test_gemv8_small_stack(fmt: str, S_BYTES: int, NSB: int, key: tuple[str, ...], name: str) -> None:
+    """The kernels' forms for the small stacks of designs of 8 slots with gather tables (``gemv.render(small_stack=)``)."""
+    _check_gemv(fmt, S_BYTES, NSB, key, name, (1, 8), slots=8, small_stack=True)
+
+
 GEMV16 = [c for c in GEMV8 if c[0] in ("Q4_K", "Q6_K", "Q6_KH", "BFP16")]
 
 
@@ -295,7 +304,7 @@ def test_gemv16(fmt: str, S_BYTES: int, NSB: int, key: tuple[str, ...], name: st
 
 
 def _check_gemv(fmt: str, S_BYTES: int, NSB: int, key: tuple[str, ...], name: str, slot_counts: tuple[int, ...],
-                slots: int = 4, lanes: int = 1, compact: bool = False) -> None:
+                slots: int = 4, lanes: int = 1, compact: bool = False, small_stack: bool = False) -> None:
     if key[0] == "random":
         t = random_tensor(name, 256, 2048, 4)
     else:
@@ -305,7 +314,8 @@ def _check_gemv(fmt: str, S_BYTES: int, NSB: int, key: tuple[str, ...], name: st
     assert t.qtype == DERIVED[fmt] if fmt in DERIVED else tile_format(t.qtype) == fmt
     KC = 256 * NSB
     n_tiles = 3
-    op = mmv.MmvOperator(fmt=fmt, n_tiles=n_tiles, tile_bytes=S_BYTES, nsb=NSB, slots=slots, lanes=lanes, compact=compact)
+    op = mmv.MmvOperator(fmt=fmt, n_tiles=n_tiles, tile_bytes=S_BYTES, nsb=NSB, slots=slots, lanes=lanes, compact=compact,
+                         small_stack=small_stack)
     R = op.rows
     if isinstance(t, ParoTensor):
         t = dataclasses.replace(t, rows=n_tiles * R, rows_of=np.arange(n_tiles * R))

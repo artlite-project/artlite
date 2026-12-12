@@ -533,14 +533,15 @@ class MmvOperator(ArtcOperator):
     [g][slot][r]; row groups: G blocks of ``y_floats(slots)``, the first core's G / 2, then the second's)."""
 
     def __init__(self, *, fmt: str = "Q4_K", n_tiles: int = 4, tile_bytes: int = 9280, nsb: int = 4, win: bool = False,
-                 slots: int = SLOTS, G: int = 1, compact: bool = False, lanes: int = 1):
+                 slots: int = SLOTS, G: int = 1, compact: bool = False, lanes: int = 1, small_stack: bool = False):
         """win: event0 / event1 around each core's half tile (the profiling skill's counters); slots: the design's token
         slots (``decode.gemv``); G: the tiles as row groups of a qtails design (``render(rg_all=)``: 4, B_G4, gives each
         super-block's rows a separate group; 8, B_G8, each half super-block's); compact: the format's compact kernels
         (``render(compact=)``); lanes: a step of that many lanes of 8 slots (``render(lanes=)``: X holds each lane's x
-        panels, then each lane's sum panels; OUT a tile's lanes' outputs in a row)."""
+        panels, then each lane's sum panels; OUT a tile's lanes' outputs in a row); small_stack: the kernels' forms for
+        ``design.STACK8``'s stacks (``render(small_stack=)``)."""
         self.fmt, self.n_tiles, self.tile_bytes, self.win, self.slots, self.G = fmt, n_tiles, tile_bytes, win, slots, G
-        self.compact, self.lanes = compact, lanes
+        self.compact, self.lanes, self.small_stack = compact, lanes, small_stack
         assert lanes == 1 or (slots == 8 and G == 1), (lanes, slots, G)
         assert G in (1, 4, 8) and (G == 1 or (slots == 4 and not row_split(fmt, nsb))), (G, fmt)
         self.chunk = Chunk(nsb, slots)
@@ -571,7 +572,7 @@ class MmvOperator(ArtcOperator):
         yn = self.yn * L
         return render("mmvh", [self.fmt], tile_bytes=self.tile_bytes, nsb=ch.nsb, slots=self.slots, rg=rg, rg_all=rg,
                       yb=y_floats(self.slots), compact=(self.fmt,) if self.compact else (),
-                      lanes=(L, ch.xp, ch.xs, self.yn) if L > 1 else None) + f"""
+                      lanes=(L, ch.xp, ch.xs, self.yn) if L > 1 else None, small_stack=self.small_stack) + f"""
 // x: the x panels, then the sum panels
 union mmvh_x {{
     struct {{

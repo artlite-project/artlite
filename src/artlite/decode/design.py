@@ -710,7 +710,8 @@ class DecodeOverlayOperator(ArtcOperator):
         src = gemv.render(f"{p}m", fmts, tile_bytes=self.tile_bytes, nsb=ch.nsb, paged=self.paged,
                           pg=self._page_spec() if self.paged else None, rg=self.rg, yb=self.yb, slots=self.ls,
                           tab=self.tab, rg_all=self.qtails, compact=self.COMPACT, pages=self.pages,
-                          lanes=(L, ch.xp // 2 if self.xh else ch.xp, ch.xs, self.yn // L) if L > 1 else None)
+                          lanes=(L, ch.xp // 2 if self.xh else ch.xp, ch.xs, self.yn // L) if L > 1 else None,
+                          small_stack=self.stacks == STACK8)
         types, members = self._x_payloads(p)
         src += types + protocol.x_object(f"{p}_xo", members) + "\n"
         src += self._extra_src(p)

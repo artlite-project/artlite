@@ -46,12 +46,27 @@ __attribute__((noinline)) void {{ p }}_q5k_tr(const uint8_t *__restrict src, uin
 
 // Pass 2: the tables TD = d sc of the pair's super-blocks 2 H, 2 H + 1 -> tab [sb 2][g][hl][i][r]; y[g] += hilo(XS sc)
 // 16 d + hilo(XS mn) (-dmin) (super-block 2 H + 1's: y + ys), a call per row group (both in one: 234 cycles, 4 KB of
-// stack): one transposition of the scale planes serves both super-blocks. Of one super-block (sbl) and row group: o0 ..
-// o3 its words (``shift_bytes`` past the pair's first), X its sum panel
+// stack): one transposition of the scale planes serves both super-blocks. A small stack (``small_stack``): a call per
+// super-block that transposes them itself (8 slots: 178 cycles a row group instead of 128, 64 B of stack instead of
+// 1280: inlined, the two super-blocks' MMUL chains spill their accumulators). Of one super-block (sbl) and row group:
+// o0 .. o3 its words (``shift_bytes`` past the pair's first), X its sum panel (8 slots: X, XL its hi, lo)
+{% if small_stack %}
+__attribute__((noinline)) void {{ p }}_q5k_tab1(const uint8_t *__restrict a, const {{ p }}_xs *__restrict xs, int sbl,
+                                                bfloat16 *__restrict tab, float *__restrict y)
+{
+    al::BIn<> xsp(xs->p + 2 * sbl);
+    const v64bfp16ebs8 X = xsp.pop(), XL = xsp.pop();
+    v16int32 o0, o1, o2, o3;
+    {{ p }}_tr8<32>(a, o0, o1, o2, o3);
+    o0 = shift_bytes(o0, o0, 32 * sbl);
+    o1 = shift_bytes(o1, o1, 32 * sbl);
+    o2 = shift_bytes(o2, o2, 32 * sbl);
+{% else %}
 [[clang::always_inline]] inline void {{ p }}_q5k_tab1(v16int32 o0, v16int32 o1, v16int32 o2, v16int32 o3,
                                                        v64bfp16ebs8 X,{{ " v64bfp16ebs8 XL," if slots == 8 else "" }} int sbl,
                                                        bfloat16 *__restrict tab, float *__restrict y)
 {
+{% endif %}
     const v64bfp16ebs8 I = al::eye();
     const v64uint8 m3 = broadcast_to_v64uint8((unsigned char)3), m12 = broadcast_to_v64uint8((unsigned char)12);
     const v64uint8 cr = unpack(extract_v64uint4((v128uint4)o2, 0));  // crumbs of sb
@@ -88,6 +103,10 @@ __attribute__((noinline)) void {{ p }}_q5k_tab(const uint8_t *__restrict a, cons
                                                bfloat16 *__restrict tab, float *__restrict y, int ys)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
+{% if small_stack %}
+    {{ p }}_q5k_tab1(a, xs, 0, tab, y);
+    {{ p }}_q5k_tab1(a, xs, 1, tab + 256, y + ys);
+{% else %}
     al::BIn<> xsp(xs->p);  // (the pair's slot: the panels of 2 H, 2 H + 1; 8 slots: each one's hi, lo)
 {% if slots == 8 %}
     const v64bfp16ebs8 X0 = xsp.pop(), XL0 = xsp.pop(), X1 = xsp.pop(), XL1 = xsp.pop();
@@ -99,6 +118,7 @@ __attribute__((noinline)) void {{ p }}_q5k_tab(const uint8_t *__restrict a, cons
     {{ p }}_q5k_tab1(o0, o1, o2, o3, X0,{{ " XL0," if slots == 8 else "" }} 0, tab, y);
     {{ p }}_q5k_tab1(shift_bytes(o0, o0, 32), shift_bytes(o1, o1, 32), shift_bytes(o2, o2, 32), o3, X1,{{ " XL1," if slots == 8 else "" }} 1,
                      tab + 256, y + ys);
+{% endif %}
 }
 
 // Pass 3: c_g,i = bf16(C[hi rows] + C[lo rows]) (8 slots: bf16(C)) -> c [i][g][{{ L }}]; C = -16 XS_i + sum_s X_s (ql_s +
