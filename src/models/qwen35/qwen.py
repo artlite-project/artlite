@@ -199,7 +199,9 @@ class NpuQwen(OverlayModel):
         own = own and self.overlay.image.mtp_layer >= 0
         self.drafter = QwenDraft(self.overlay, mtp) if mtp is not None else QwenDraft(self.overlay) if own else None
         self.DRAFTS = self.step_slots - 1
-        if cfg.moe:
+        if cfg.hc:
+            self.STEP_COST = (1.0, 1.28, 1.51, 1.71)  # (Qwen4 at 1K: 47.9 ms for one slot)
+        elif cfg.moe:
             self.STEP_COST = (1.0, 1.33, 1.60, 1.86)  # (35B-A3B at 1K: the slots route to different experts)
         elif self.overlay.SLOTS == 16:  # (27B's design of 16 slots: past 8 its GEMVs run both lanes, its GDN and attention
             # cores two parts)

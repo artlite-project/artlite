@@ -67,17 +67,13 @@ def test_attention_qsa(size: str, p: int, S: int, split: int) -> None:
 @pytest.mark.parametrize(("size", "p", "S", "split"), [
     ("35B-A3B", 38, 2, False), ("35B-A3B", 2210, 2, True), ("35B-A3B", 4000, 1, True), ("35B-A3B", 3001, 3, 2),
     ("35B-A3B", 3996, 4, 2)])
-@pytest.mark.parametrize("balanced", [False, True])
-def test_attention_qsa_gather(size: str, p: int, S: int, split: int, balanced: bool) -> None:
+def test_attention_qsa_gather(size: str, p: int, S: int, split: int) -> None:
     """QSA's gather: each chain core streams only its range's groups with a block that a slot of the sub-step selected
     (and the sub-step's group), as consecutive groups from G0 = the last one's - (n - 1), its QSA object their bytes
-    compacted: bit-identical to the masked form over the same ranges (a masked group adds exactly nothing), on few
-    selected groups (the masked form's ranges: one chain core's range without any, a fully masked group of its range;
-    balanced: ranges of a quarter of the units each, ``qsa_gather_ref.split``)."""
-    if balanced and not split:
-        pytest.skip("a chain's ranges only")
-    masked = _attention(size, p, S, split, False, qsa=True, sparse=True, balanced=balanced)
-    gathered = _attention(size, p, S, split, False, qsa=True, sparse=True, gather=True, balanced=balanced)
+    compacted: bit-identical to the masked form (a masked group adds exactly nothing), on few selected groups (one chain
+    core's range without any: a fully masked group of its range)."""
+    masked = _attention(size, p, S, split, False, qsa=True, sparse=True)
+    gathered = _attention(size, p, S, split, False, qsa=True, sparse=True, gather=True)
     for a, b in zip(masked, gathered, strict=True):
         assert np.array_equal(a, b)
 
@@ -87,27 +83,15 @@ def test_attention_qsa_gather(size: str, p: int, S: int, split: int, balanced: b
 def test_attention_qsa_control(size: str, p: int, S: int, split: int) -> None:
     """QSA's gather from control streams (``decode.qsa_gather``, the host's model of them, ``qsa_gather_ref``): the
     host pushes block 0 of each reading column's stream on A, the array the rest (its BDs and pushes through the shim's
-    TileControl, its last read releasing LOCK_DONE): bit-identical to the masked form over the same (balanced) ranges."""
-    masked = _attention(size, p, S, split, False, qsa=True, sparse=True, balanced=True)
-    ctl = _attention(size, p, S, split, False, qsa=True, sparse=True, gather=True, ctl=True, balanced=True)
+    TileControl, its last read releasing LOCK_DONE): bit-identical to the masked form."""
+    masked = _attention(size, p, S, split, False, qsa=True, sparse=True)
+    ctl = _attention(size, p, S, split, False, qsa=True, sparse=True, gather=True, ctl=True)
     for a, b in zip(masked, ctl, strict=True):
         assert np.array_equal(a, b)
 
 
-@pytest.mark.parametrize(("size", "p", "S", "split"), [
-    ("35B-A3B", 2210, 2, True), ("35B-A3B", 4000, 1, True), ("35B-A3B", 3001, 3, 2), ("35B-A3B", 3996, 4, 2)])
-@pytest.mark.parametrize("far", [QG.PAIR_GROUPS, 3])
-def test_attention_qsa_pairs(size: str, p: int, S: int, split: int, far: int) -> None:
-    """QSA's gather by pairs from control streams (``decode.qsa_gather``'s ``PAIRS``): most selected groups' blocks in
-    one pair, two such pairs at most far groups apart a virtual group (a 3-D walk, K and V its repeats; a pair left over
-    its group's both), the chain's quarters by pairs: within rounding of the reference (the pairs regroup the softmax's
-    positions)."""
-    _attention(size, p, S, split, False, qsa=True, sparse=True, gather=True, ctl=True, balanced=True, pairs=far)
-
-
 def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.0, tol: float = 3e-2,
-               qsa: bool = False, sparse: bool = False, gather: bool = False, ctl: bool = False, balanced: bool = False,
-               pairs: int = 0) -> tuple[np.ndarray, np.ndarray]:
+               qsa: bool = False, sparse: bool = False, gather: bool = False, ctl: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """A sub-step of S slots at positions p .. p + S - 1 over a cache of p positions on random inputs: per column and
     slot o within bfp16 / bf16 rounding of ref.core_attention over what the slot sees (closed records as the cache
     holds them, the open ones encoded from their exact rows up to the slot's position: the ring slot's rows before p,
@@ -123,10 +107,7 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
     per column a QSA object of 4 rows of ``QSA_ROW`` bytes from its core's first group, ``decode.qsa.attn_object``);
     sparse: the bits of about a third of the groups, none in chain core 1's range; gather: each chain core reads only its
     units (``qsa_gather_ref.units``), its F_ATT words and QSA object those of the gathered groups; ctl: its reads from a
-    control stream (``qsa_gather_ref.stream``); balanced: the chain's ranges a quarter of the selected groups each
-    (``qsa_gather_ref.split``, the gather's), for the masked form too; pairs (ctl): most groups' bits in one of their
-    pairs, the units by pairs at most that many groups apart (``qsa_gather_ref.core_entries``), the quarters of the
-    pairs. Returns the outputs and the relayed records."""
+    control stream (``qsa_gather_ref.stream``). Returns the outputs and the relayed records."""
     path = size_gguf(size)
     require(path)
     cfg = QwenConfig.from_gguf(GGUFFile(path))
@@ -180,22 +161,14 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
     b = ash.bounds(g) if split else None  # (split: chain core k's attention groups b[k] .. b[k + 1] - 1)
     if sparse:
         bits &= (rng.random(G) < 0.3).repeat(8)[None]
-        if pairs:  # (half groups: a pair's blocks cleared)
-            for x in np.flatnonzero(rng.random(G) < 0.6):
-                q = int(rng.integers(2))
-                bits[:, 8 * x + 4 * q:8 * x + 4 * q + 4] = False
         if split:
             bits[:, 8 * b[1]:8 * b[2]] = False
         bits[np.arange(S), (p + np.arange(S)) // 4] = True
     sel = np.zeros((max(S, 4), P // 32 + A1.QSA_ROW), np.uint8)  # (a QSA object: its first 4 rows)
     sel[:S, :P // 32] = np.packbits(bits, axis=1, bitorder="little")
     cap = QG.runs_cap(2 if rounds else 1) if ctl else 1 << 20
-    if balanced:
-        assert split
-        b = QR.split(sel[:S], g, QG.runs_cap(2 if rounds else 1), pairs=bool(pairs)) or b
-    ents_k = [QR.core_entries(sel[:S], *((b[k], b[k + 1]) if split else (0, G)), g, cap, pairs=bool(pairs),
-                              far=pairs) if gather else None for k in range(nph)]
-    assert not pairs or ctl and any(e < 0 for k in range(nph) for _, e in ents_k[k])
+    ents_k = [QR.core_runs(sel[:S], *((b[k], b[k + 1]) if split else (0, G)), g, cap) if gather else None
+              for k in range(nph)]
 
     def fatt(c: int, u: int) -> int:
         return c * per if u == 0 else COLS * per + S * PR.XB + c * PR.XB
@@ -263,9 +236,9 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
                                    ring=dev.address("KV", kvh * hb + h * rb), T=T, k=k, nph=nph, g=g, p=p, S=S,
                                    pkt=0 if pid is None else txn.bd_packet_bits(pid))
             at = dev.address("CTL", c * QG.CTL_BYTES)
-            cv[c * QG.CTL_BYTES // 4:(c + 1) * QG.CTL_BYTES // 4] = words = QR.stream(ents, at, T)
-            data, rd, lock, most = QR.replay(words, at, T)  # (as the shim runs it)
-            assert data == ents and rd == QR.reads(ents, T) and lock == QG.DONE and most <= 3, c
+            cv[c * QG.CTL_BYTES // 4:(c + 1) * QG.CTL_BYTES // 4] = words = QR.stream(ents, at)
+            data, rd, lock, most = QR.replay(words, at)  # (as the shim runs it)
+            assert data == ents and rd == QR.reads(ents) and lock == QG.DONE and most <= 3, c
         dev.flush("CTL")
     seq = Sequence(op)
     lock = [txn.tile_address(c, 0, txn.SHIM_LOCK0 + 16 * QG.LOCK_DONE) for c in range(COLS)]
@@ -285,7 +258,6 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
             base, ring = dev.address("KV", h * hb), dev.address("KV", kvh * hb + h * rb)
             if gather:  # (its units' runs of consecutive groups)
                 for g1, n1 in ents_k[k]:
-                    assert n1 > 0
                     seq.fill("A", c, base + o_k * g1 * T, o_k * n1 * T, **pk)
                 if split and k == 0:
                     seq.fill("A", c, base + o_k * g * T, 2 * T, **pk)

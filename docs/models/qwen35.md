@@ -231,8 +231,9 @@ the 8 columns, an up projection with the mix into the block's input, and after t
 output back into the streams (`decode/hc.py`). The n-gram table is never loaded: each token's 16 rows are read from
 the mapped file and decoded on the host (`artlite/engram.py`). The projections and the convolution run in the decode
 step. So does QSA: each attention layer pools its blocks' keys into records in DDR, and past 2051 positions the
-helper cores score every block against the step's index queries and keep each query's top 512; the attention reads
-the whole cache and masks the blocks a query did not select (`decode/qsa.py`).
+helper cores score every block against the step's index queries and keep each query's top 512; each attention core
+then streams only the cache groups of its range that hold a block one of the step's tokens selected, and masks the
+blocks a query did not select (`decode/qsa.py`, `decode/qsa_gather.py`).
 
 A prompt's chunks (up to 4096 tokens) run the same layers, layer by layer over sub-chunks of 256 tokens
 (`models/qwen35/prefill_hc.py`, `artlite/prefill/hc/`): the streams in bf16, each mixer as a down GEMM summed over the
@@ -245,19 +246,20 @@ masks' unit), so a prompt after a cached prefix may take a short chunk up to the
 
 What runs now, and its limits:
 
-- one sequence, without a drafter;
+- one sequence, with its MTP block as the drafter (below);
 - prompts in prefill chunks (`artlite-bench`: 0.88 s for 1024 tokens, 1600 tokens/s at 4096, 5.4 s at 8K, 24.7 s at
   32K, 57.6 s at 64K);
 - at most 65536 positions (the blocks' keys QSA's selection holds);
 - no images.
 
-A token takes 47 ms at 1K (21.2 tokens/s) and 54.6 ms at 32K (18.3 tokens/s: the attention reads the whole
-cache). RAM: 21.1 GB, 22.2 GB at most.
+Without drafts a token takes 47.2 ms at 1K (21.1 tokens/s over 256 greedy tokens after an essay prompt) and 49.7 ms
+at 32K (20.0 tokens/s); with the drafter 30.7 and 26.9 tokens/s. RAM: 22.8 GB at 1K (23.3 at most), 23.9 GB (24.7)
+with the drafter, 25.4 GB at 32K.
 
 Accuracy is measured against llama.cpp's serial run (one token per graph), on the same text:
 
 - after 1024 tokens of the essays, the decode's KL is 0.041, where llama.cpp's own batched run differs from the
-  serial one by 0.033 (and the NPU's prompt in steps of one token from its prompt in steps of four by 0.022);
+  serial one by 0.033 (the NPU's prompt in steps of one token and in steps of four give the same numbers);
 - teacher-forced through llama.cpp's replies to 5 chat prompts, the KL is 0.031 (llama.cpp's batched-prompt path:
   0.022), and the NPU's next token is llama.cpp's at 97.5% of the positions whose two best candidates are not a near tie
   (that path: 98.3%);
@@ -269,7 +271,7 @@ Accuracy is measured against llama.cpp's serial run (one token per graph), on th
 The model is chaotic: llama.cpp's own two paths give different greedy texts within the first 11 tokens of every reply,
 so the NPU's greedy text matches llama.cpp's only up to the first near tie.
 
-## Multi-token prediction (Qwen3.8-27B, Qwen3.6-27B, Qwen3.5-9B, Qwen3.6-35B-A3B, Occamy 1.0)
+## Multi-token prediction (Qwen3.8-27B, Qwen3.6-27B, Qwen3.5-9B, Qwen3.6-35B-A3B, Occamy 1.0, Qwen4 35B-A3B)
 
 With its drafter (the model's MTP layer: a separate attention layer and FFN; Qwen3.8-27B's FFN is dense and lives in its
 model file, as in unsloth's `Qwen3.5-9B-MTP` file; Qwen3.6-27B's is dense too, in ggml-org's separate file with a
@@ -301,6 +303,15 @@ greedy text with drafts can differ from greedy text without where the top two lo
 dense models' steps give the numbers of steps of one, so their greedy text is the same with drafts or without, except
 where the drafter's design is another than the model's own: the 9B's design of 8 tokens (x as single bfp16 rows; its
 own design runs 4, x as bfp16 hi + lo) takes another token at near ties.
+
+Qwen4's drafter is its MTP block (layer 40 of unsloth's file, Q5_K: 0.59 GB; `qwen35/draft.py`): its eh projection of
+each of the four residual streams, its hyper-connection mixers around an attention layer with its own QSA indexer and
+around an MoE layer, and the head's mixer before the model's head plane. Its row at a position takes that position's
+token and the model's streams before the head's mixer at the position before; a prompt chunk writes its records too
+(`qwen35/prefill_hc.py`). A draft takes 4.2 ms at 1K, 4.5 ms at 32K. Qwen4's steps of several tokens give the numbers
+of steps of one (its mixers sum their columns in a fixed order, QSA's gather reads whole cache groups of each core's
+range), so its greedy text is the same with drafts or without: after the essay prompts 30.7 tokens/s at 1K and 26.9 at
+32K with up to three drafts a step (21.1 and 20.0 without).
 
 Qwen3.8-27B drafts with z-lab's DFlash2 block drafter where its file is in the models directory
 (`--spec-type draft-mtp`: with its MTP layer, whose 263 MB the image otherwise leaves out, as with `--spec-type none`;

@@ -43,7 +43,7 @@ after a sync (``select_phases``):
 The attention's sub-steps then take after their F_ATT object a QSA object of BM's rows of their slots from the core's
 first group on (``attn_object``), whose unselected blocks' scores the cores mask. In a step whose sub-steps all split
 along the chains (``gathers``), a gather phase after the selection (``gather``, ``decode.qsa_gather``) has each core read
-only the groups with a selected block (a quarter of them each): its F_ATT words, its QSA object's compacted rows (CM)
+only the groups of its range with a selected block: its F_ATT words, its QSA object's compacted rows (CM)
 and its cache reads' control stream (CTL) come from the helpers. The pooled key, the scores, the selection, the
 gather's outputs and its units are five pages of the helper (``design``'s ``pgr_idx``, ``pgr_score``, ``pgr_sel``,
 ``pgr_gth``, ``pgr_gun``: their K_HEPS commands in ranges of ``E_RANGE``).
@@ -143,22 +143,21 @@ def gather_consts() -> dict[str, object]:
     scratch (state, selection words, runs) and its outputs per sub-step in the x panels, the control stream's
     (``qsa_gather.kernel_consts``)."""
     groups = 4 * max_blocks() // attn.POS_PER_GROUP
-    row = QG.row_bytes(-(-groups // 4))  # (a chain core's range: a quarter of the groups at most)
+    row = QG.row_bytes(-(-groups // 4))  # (a chain core's range: a quarter of the groups at most, ``AttnShape.bounds``)
     out_b = rup(2 * 4 * QG.HDR_WORDS + SLOTS * row + QG.STREAM_BYTES, 64)
     assert row <= attn.QSA_ROW and -(-groups // 4) + 3 <= attn.QRUN and 2 * out_b <= XP_BYTES
     # (the F_ATT words hgth reads from an object's first words, ``qsa_gather.HDR_WORDS``; M_NTAIL past them)
     assert max(M_NS, M_NASKIP, attn.M_POS, attn.M_SPLIT, attn.M_G0, attn.M_GATT) < QG.HDR_WORDS <= attn.M_NTAIL
     assert 16 + 16 * -(-QG.GW_WORDS // 16) <= 96 and 4 * (96 + 2 * QG.HDR_WORDS) <= 640  # (hgth's scratch: GS_*)
-    cum = groups // 32  # (the selection's words; then their whole groups', past the runs)
-    whole = 1152 + 4 * groups // 2
-    assert 640 + 4 * cum <= 896 and 896 + 2 * 2 * cum <= 1152 and GS_KEEP + whole + 4 * cum <= HS_BYTES
+    runs = 640 + 4 * -(-groups // 32)  # (past the selection's words: the runs, (first, count) int16 each)
+    assert GS_KEEP + runs + 4 * -(-groups // 2) <= HS_BYTES
     assert 2 * STASH_ROW == XB and STASH_ROW >= groups and 2 * out_b + 4 * STASH_ROW <= XP_BYTES
     assert GTH_OBJS <= E_RANGE and (E_GUN - 8 - 16) % E_RANGE == 0 and E_GUN - 8 + GTH_OBJS <= E_GUN - 8 + E_RANGE
     return {"E_GTH": E_GTH, "E_GUN": E_GUN, "M_NS": M_NS, "M_NASKIP": M_NASKIP, "M_POS": attn.M_POS, "M_SPLIT": attn.M_SPLIT,
             "M_G0": attn.M_G0, "M_GATT": attn.M_GATT, "M_NTAIL": attn.M_NTAIL, "NO_END": NO_END,
             "SPLIT_ROUND": attn.SPLIT_ROUND, "QSA_ROW": attn.QSA_ROW, "ROW_BYTES": row, "T": attn.OBJ_BYTES,
-            "GS_KEEP": GS_KEEP, "GS_GW": 16, "GS_HD": 96, "GS_SEL": 640, "GS_CUM": 896, "CUM": cum, "GS_RUNS": 1152,
-            "GS_WHOLE": whole, "GS_OUT": out_b, "GS_STASH": 2 * out_b, "STASH_ROW": STASH_ROW,
+            "GS_KEEP": GS_KEEP, "GS_GW": 16, "GS_HD": 96, "GS_SEL": 640, "GS_RUNS": runs, "GS_OUT": out_b,
+            "GS_STASH": 2 * out_b, "STASH_ROW": STASH_ROW,
             "G": QG.kernel_consts() | {"STREAM": QG.STREAM_BYTES}}
 
 
@@ -211,8 +210,6 @@ class QsaTransfers:
         self.rec = 9 * self.dim  # (a record's bytes: 8 keys of dim / 8 blocks of 9 bytes)
         self.ring = RING * 4 * self.dim  # (IDX's ring bytes)
         self.k = kernel_consts(self.dim)
-        # (a balanced quarter's groups: a quarter of the pairs of a sub-step's selected blocks, + 2; its row from byte 3)
-        assert SLOTS * (self.top + 2) // 4 + 2 + 3 <= self.k["ROW_BYTES"]
         self.junk = self.k["IDX_ROT"] + 256  # (the raw drains' rest: past the object's rotation)
         assert self.rec + 256 <= XPAY and self.junk <= XPAY
         self._bds: list[tuple[int, int, int, int, int]] = []
@@ -298,8 +295,7 @@ class QsaTransfers:
         k = c % ash.nph
         w[QG.GW_PKT] = 0 if pid is None else txn.bd_packet_bits(pid)
         w[QG.GW_PKT + 1] = txn.bd_packet_bits(AB_ID + ash.a_bcast.index((k, k + ash.nph)))
-        w[QG.GW_KH], w[QG.GW_K] = c // ash.nph, k if QG.BALANCE else ash.nph  # (a chain core past the chain: its range)
-        w[QG.GW_PAIRS] = int(QG.PAIRS)
+        w[QG.GW_KH] = c // ash.nph
         w[QG.GW_ENTRY:] = QG.const_words()
         return w.astype(np.uint32).view(np.int32)
 

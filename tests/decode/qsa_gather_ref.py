@@ -11,7 +11,7 @@ from artlite.decode import protocol as PR
 from artlite.decode import qsa_gather as QG
 from artlite.operators.fused.ctrlpkt import parity
 
-Entry = tuple[int, int, int, int]  # (device address, bytes, word 2's packet bits, a walk's d2 in bytes or 0)
+Entry = tuple[int, int, int]  # (device address, bytes, word 2's packet bits)
 
 
 def runs(units: list[int]) -> list[tuple[int, int]]:
@@ -23,41 +23,6 @@ def runs(units: list[int]) -> list[tuple[int, int]]:
         else:
             out.append((x, 1))
     return out
-
-
-def _or(sel: np.ndarray) -> np.ndarray:
-    """A group's byte of the sub-step's slots (sel: as ``units``) ORed: its blocks any slot selected."""
-    return np.bitwise_or.reduce(sel, axis=0)
-
-
-def _half(b: int) -> bool:
-    """Whether a group of ORed byte b is a half group (its selected blocks in one pair)."""
-    return bool(b) and not (b & 15 and b >> 4)
-
-
-def split(sel: np.ndarray, g: int, cap: int = 1 << 20, pairs: bool | None = None) -> list[int] | None:
-    """The chain's ranges of a sub-step in group g (``hgun``): core k the groups b[k] .. b[k + 1] - 1, a quarter of the
-    pairs each (core k's from pair n k / 4 on, n the pairs of the groups 0 .. g with a selected block, and g whole; a
-    half group's one, ``qsa_gather.PAIRS``; without pairs a group's one); None (each core its range of the masked form,
-    ``attn256.AttnShape.bounds``) where a quarter's entries would be more than ``cap`` (by pairs: its runs of whole
-    groups and half its half groups; without pairs: its runs of groups) or n < 8 (without pairs: 4). sel: as
-    ``units``."""
-    pairs = QG.PAIRS if pairs is None else pairs
-    ob = _or(sel[:, :g + 1])
-    grp = ob != 0
-    grp[g] = True
-    idx = np.flatnonzero(grp)
-    whole = {int(x) for x in idx if not pairs or x == g or not _half(int(ob[x]))}
-    w = np.array([1 + (pairs and int(x) in whole) for x in idx])
-    n, cum = int(w.sum()), np.concatenate([[0], np.cumsum(w)])
-    if n < (8 if pairs else 4):
-        return None
-    s = [0, *(int(np.searchsorted(cum, n * j // 4, side="right")) - 1 for j in (1, 2, 3)), len(idx)]
-    for k in range(4):
-        q = [int(x) for x in idx[s[k]:s[k + 1]]]
-        if 2 * len(runs([x for x in q if x in whole])) + sum(x not in whole for x in q) > 2 * cap:
-            return None
-    return [0, *(int(idx[s[j]]) for j in (1, 2, 3)), g + 1]
 
 
 def units(sel: np.ndarray, lo: int, hi: int, g: int, cap: int = 1 << 20) -> list[int]:
@@ -79,60 +44,21 @@ def units(sel: np.ndarray, lo: int, hi: int, g: int, cap: int = 1 << 20) -> list
     return [x for x0, n in rs for x in range(x0, x0 + n)]
 
 
-def pair_units(sel: np.ndarray, lo: int, hi: int, g: int, far: int = QG.PAIR_GROUPS) -> list[tuple[int, int]]:
-    """A chain core's units in its range lo .. hi - 1 by pairs (``hgth``'s scan): runs of whole groups (first, count)
-    and units of two pairs (2 ga + pa, -(2 gb + pb) - 1): a half group's pair with the next half group's at most far
-    groups on; a half group left over its group's pairs 0 and 1 (its first ga, gb = ga); g whole, the last."""
-    ob = _or(sel)
-    out: list[tuple[int, int]] = []
-    last, pend = -2, -1
-    for x in range(lo, hi):
-        if not ob[x] and x != g:
-            continue
-        if x != g and _half(int(ob[x])):
-            h = 2 * x + int(ob[x] >> 4 != 0)
-            if pend < 0:
-                pend = h
-                continue
-            f = x - (pend >> 1) > far
-            out.append((pend & ~1, -(pend | 1) - 1) if f else (pend, -h - 1))
-            pend, last = h if f else -1, -2
-            continue
-        if x == g and pend >= 0:
-            out.append((pend & ~1, -(pend | 1) - 1))
-            pend = last = -2
-        if x == last + 1:
-            out[-1] = (out[-1][0], out[-1][1] + 1)
-        else:
-            out.append((x, 1))
-        last = x
-    if pend >= 0:
-        out.append((pend & ~1, -(pend | 1) - 1))
-    return out
-
-
-def core_entries(sel: np.ndarray, lo: int, hi: int, g: int, cap: int = 1 << 20, pairs: bool | None = None,
-                 far: int = QG.PAIR_GROUPS) -> list[tuple[int, int]]:
-    """A chain core's units as ``hgth`` reads them: by pairs (``pair_units``) where they are some and at most cap
-    entries, else its groups whole (``units``' runs)."""
-    if QG.PAIRS if pairs is None else pairs:
-        e = pair_units(sel, lo, hi, g, far)
-        if 0 < len(e) <= cap:
-            return e
+def core_runs(sel: np.ndarray, lo: int, hi: int, g: int, cap: int = 1 << 20) -> list[tuple[int, int]]:
+    """A chain core's runs of units (first, count) as ``hgth`` reads them (``units``)."""
     return runs(units(sel, lo, hi, g, cap))
 
 
-def vgroups(ents: list[tuple[int, int]]) -> tuple[int, int]:
-    """Entries' (``core_entries``) virtual groups n and G0 = their last group - (n - 1)."""
-    n = sum(b if b > 0 else 1 for _, b in ents)
-    return n, max(a + b - 1 if b > 0 else (-b - 1) >> 1 for a, b in ents) - (n - 1)
+def vgroups(rs: list[tuple[int, int]]) -> tuple[int, int]:
+    """Runs' (``core_runs``) virtual groups n and G0 = their last group - (n - 1)."""
+    n = sum(b for _, b in rs)
+    return n, rs[-1][0] + rs[-1][1] - 1 - (n - 1)
 
 
-def header(words: np.ndarray, ents: list[tuple[int, int]], lo: int, hi: int, k: int) -> np.ndarray:
-    """An F_ATT object's first ``HDR_WORDS`` words (int32) with the gather's entries of chain core k's range
-    lo .. hi - 1."""
+def header(words: np.ndarray, rs: list[tuple[int, int]], lo: int, hi: int, k: int) -> np.ndarray:
+    """An F_ATT object's first ``HDR_WORDS`` words (int32) with the gather's runs of chain core k's range lo .. hi - 1."""
     w = np.array(words[:QG.HDR_WORDS], np.int32)
-    n, g0 = vgroups(ents)
+    n, g0 = vgroups(rs)
     w[PR.M_NASKIP] += 2 * (n - (hi - lo))
     w[A1.M_G0] = g0
     if k == 0:
@@ -140,46 +66,30 @@ def header(words: np.ndarray, ents: list[tuple[int, int]], lo: int, hi: int, k: 
     return w
 
 
-def unit_bytes(sel: np.ndarray, ents: list[tuple[int, int]]) -> np.ndarray:
-    """The units' bytes (S, n) of each slot (sel: as ``units``): a whole group's its own, a unit of two pairs their
-    nibbles (the first's low)."""
-    cols = []
-    for a, b in ents:
-        if b > 0:
-            cols += [sel[:, x] for x in range(a, a + b)]
-        else:
-            c = -b - 1
-            cols.append(((sel[:, a >> 1] >> 4 * (a & 1)) & 15) | ((sel[:, c >> 1] >> 4 * (c & 1)) & 15) << 4)
-    return np.stack(cols, 1).astype(np.uint8)
+def unit_bytes(sel: np.ndarray, rs: list[tuple[int, int]]) -> np.ndarray:
+    """The units' bytes (S, n) of each slot (sel: as ``units``)."""
+    return np.stack([sel[:, x] for a, b in rs for x in range(a, a + b)], 1).astype(np.uint8)
 
 
-def compact(sel: np.ndarray, ents: list[tuple[int, int]], row: int) -> np.ndarray:
-    """The compacted QSA rows (S, row) uint8 of the entries (sel: as ``units``): unit i's bytes at (G0 & 3) + i, the
-    rest 0."""
-    n, g0 = vgroups(ents)
+def compact(sel: np.ndarray, rs: list[tuple[int, int]], row: int) -> np.ndarray:
+    """The compacted QSA rows (S, row) uint8 of the runs (sel: as ``units``): unit i's bytes at (G0 & 3) + i, the rest
+    0."""
+    n, g0 = vgroups(rs)
     out = np.zeros((len(sel), row), np.uint8)
-    out[:, (g0 & 3) + np.arange(n)] = unit_bytes(sel, ents)
+    out[:, (g0 & 3) + np.arange(n)] = unit_bytes(sel, rs)
     return out
 
 
-def entries(ents: list[tuple[int, int]], *, head: int, ring: int, T: int, k: int, nph: int, g: int, p: int, S: int,
+def entries(rs: list[tuple[int, int]], *, head: int, ring: int, T: int, k: int, nph: int, g: int, p: int, S: int,
             pkt: int) -> list[Entry]:
-    """A round's data entries: its units' (a run: linear; two pairs: T bytes from the first on, the second d on, twice),
-    (k = 0) group g's K and V objects, (the last core) its tails (the ring's records of positions p and p + S - 1,
-    ``attn256.AttnShape.records``)."""
-    out = []
-    for a, b in ents:
-        if b > 0:
-            out.append((head + A1.OBJS * T * a, A1.OBJS * T * b, pkt, 0))
-        else:
-            c = -b - 1
-            at = A1.OBJS * T * (a >> 1) + QG.PAIR_BYTES * (a & 1)
-            out.append((head + at, T, pkt, A1.OBJS * T * (c >> 1) + QG.PAIR_BYTES * (c & 1) - at))
+    """A round's data entries: its runs' groups' K and V objects, (k = 0) group g's, (the last core) its tails (the
+    ring's records of positions p and p + S - 1, ``attn256.AttnShape.records``)."""
+    out = [(head + A1.OBJS * T * a, A1.OBJS * T * b, pkt) for a, b in rs]
     if k == 0:
-        out.append((head + A1.OBJS * T * g, A1.OBJS * T, pkt, 0))
+        out.append((head + A1.OBJS * T * g, A1.OBJS * T, pkt))
     if k == nph - 1:
         rp, rl = p >> 3, (p + S - 1) >> 3
-        out += [(ring + ((rl if t else rp) & 1) * T, T, pkt, 0) for t in range(2 if S > 1 else 1)]
+        out += [(ring + ((rl if t else rp) & 1) * T, T, pkt) for t in range(2 if S > 1 else 1)]
     return out
 
 
@@ -194,20 +104,12 @@ def _coalesce(rd: list[tuple[int, int]]) -> list[tuple[int, int]]:
     return out
 
 
-def reads(ents: list[Entry], T: int) -> list[tuple[int, int]]:
-    """The data entries' reads (address, bytes) in order, contiguous ones merged: a linear one's whole; two pairs' (K,
-    then V T on) each its pairs and its pad (the walk's 64 bytes 2 d on)."""
-    out = []
-    for a, n, _, d in ents:
-        if not d:
-            out.append((a, n))
-            continue
-        for v in (0, T):
-            out += [(a + v, QG.PAIR_BYTES), (a + v + d, QG.PAIR_BYTES), (a + v + 2 * d, T - 2 * QG.PAIR_BYTES)]
-    return _coalesce(out)
+def reads(ents: list[Entry]) -> list[tuple[int, int]]:
+    """The data entries' reads (address, bytes) in order, contiguous ones merged."""
+    return _coalesce([(a, n) for a, n, _ in ents])
 
 
-def stream(ents: list[Entry], base: int, T: int) -> np.ndarray:
+def stream(ents: list[Entry], base: int) -> np.ndarray:
     """The control stream (``CTL_BYTES`` / 4 uint32, zero past its blocks) of the data entries at device address base:
     block 0 (``qsa_gather.block0``), then the builder's blocks."""
     assert 1 <= len(ents) <= QG.ENTRIES, len(ents)
@@ -223,13 +125,11 @@ def stream(ents: list[Entry], base: int, T: int) -> np.ndarray:
             if i >= len(blk):
                 w += tpl[QG.PER_BLOCK]
                 continue
-            a, nbytes, pkt, d = blk[i]
+            a, nbytes, pkt = blk[i]
             e = list(tpl[i])
             e[2:5] = [nbytes // 4, a & 0xFFFFFFFF, (a >> 32) | pkt]
-            if d:
-                e[5], (e[8], e[9]), e[13] = QG.W3_WALK, QG.walk(d, T), e[13] | 1 << 16
-            if j == len(blocks) and i == len(blk) - 1:  # (the last entry: LOCK_DONE by DONE in all)
-                e[10] |= QG.REL_DONE | (QG.DONE >> bool(d)) << 18
+            if j == len(blocks) and i == len(blk) - 1:  # (the last entry: LOCK_DONE by DONE)
+                e[10] |= QG.REL_DONE
             w += e
         t = list(ends[(j + 1) & 1])
         if j < len(blocks):
@@ -242,11 +142,11 @@ def stream(ents: list[Entry], base: int, T: int) -> np.ndarray:
     return out
 
 
-def replay(words: np.ndarray, base: int, T: int) -> tuple[list[Entry], list[tuple[int, int]], int, int]:
+def replay(words: np.ndarray, base: int) -> tuple[list[Entry], list[tuple[int, int]], int, int]:
     """A stream (``stream``'s words at device address base) as the shim runs it: TileControl's writes and pushes, the A
-    channel's tasks in queue order (a task: a BD and its repeats, its address generator: d0 .. d2 and the iteration).
-    Returns the data entries (address, bytes, packet bits, a walk's d2 in bytes or 0), their reads (``reads``),
-    LOCK_DONE's value after them and the most tasks queued at once past the one that runs."""
+    channel's tasks in queue order (a task: a linear BD). Returns the data entries (address, bytes,
+    packet bits), their reads (``reads``), LOCK_DONE's value after them and the most tasks queued at once past the one
+    that runs."""
     regs: dict[int, int] = {}
     queue: list[tuple[int | None, int]] = [(None, 1)]  # (block 0: the host's task, its words at base)
     data: list[Entry] = []
@@ -276,22 +176,6 @@ def replay(words: np.ndarray, base: int, T: int) -> tuple[list[Entry], list[tupl
             i += 2 + k
         assert i == n
 
-    def walk(w: list[int], at: int) -> list[tuple[int, int]]:  # (the address generator's contiguous reads)
-        n0, n1 = w[3] >> 20 & 0x3FF, w[4] >> 20 & 0x3FF
-        if not n0:
-            return [(at, 4 * w[0])]
-        s0, s1, s2 = (w[3] & 0xFFFFF) + 1, (w[4] & 0xFFFFF) + 1, (w[5] & 0xFFFFF) + 1
-        out: list[tuple[int, int]] = []
-        for i in range(w[0]):
-            i0, r = i % n0, i // n0
-            i1, i2 = (r % n1, r // n1) if n1 else (r, 0)
-            a = at + 4 * (s0 * i0 + s1 * i1 + s2 * i2)
-            if out and out[-1][0] + out[-1][1] == a:
-                out[-1] = (out[-1][0], out[-1][1] + 4)
-            else:
-                out.append((a, 4))
-        return out
-
     while queue:
         t, rep = queue.pop(0)
         if t is None:
@@ -306,15 +190,9 @@ def replay(words: np.ndarray, base: int, T: int) -> tuple[list[Entry], list[tupl
             control(a, w[0])
             most = max(most, len(queue))
         else:
-            walked = bool(w[3] >> 20)
-            assert rep == (2 if walked else 1), (t, rep, w)
-            if walked:  # (two pairs: 576 words twice, then d2; repeats T apart)
-                want = (QG.W3_WALK, 2 << 20 | (QG.WALK - 1), QG.W6_KV | (T // 4 - 1))
-                assert (w[3], w[4] & 0x3FFFFFFF, w[6]) == want, w
-            data.append((a, 4 * w[0], w[2] & ~0xFFFF, 4 * ((w[5] & 0xFFFFF) + 1) if walked else 0))
-            step, count = (w[6] & 0xFFFFF) + 1, ((w[6] >> 20) & 0x3F) + 1
-            for r in range(rep):
-                rd += walk(w, a + 4 * step * (r % count) if walked else a)
+            assert rep == 1 and not w[3] >> 20, (t, rep, w)  # (one linear task)
+            data.append((a, 4 * w[0], w[2] & ~0xFFFF))
+            rd.append((a, 4 * w[0]))
         if w[7] >> 13 & 0xF == QG.LOCK_DONE and w[7] >> 18 & 0x7F:
             state["lock"] += rep * (w[7] >> 18 & 0x7F)
     return data, _coalesce(rd), state["lock"], most
