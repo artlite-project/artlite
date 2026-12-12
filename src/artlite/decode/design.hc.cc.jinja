@@ -39,27 +39,16 @@ __attribute__((noinline, minsize)) void {{ p }}_hinj(const float *__restrict ps,
 }
 
 // The helper, an hcu phase's states summed (``protocol.F_HMIX``: acc, the slots' lo of the hc rank, [k block 32][slot
-// 4][8] fp32; of S rounded up to sp = 1 or 2 slots, the lane groups of 4 / sp columns' partials, ``hc.HcTransfers.mixer``,
-// summed into the first): silu(lo) in place for the step's S slots (a vector holds 4 pieces of 8, k blocks 4 / sp's first
-// sp slots), then its x panels and 16-k sums as every super-block's of the chunk (the up's row groups: each super-block's
-// rows separate rows over the same 256 k, ``image.Block.G``)
+// 4][8] fp32, the 8 columns' partials an object each summed in column order whatever S, ``hc.HcTransfers.mixer``: a step
+// of S slots gives the numbers of S steps of one): silu(lo) in place for the step's S slots (a vector holds 4 pieces of 8,
+// of S rounded up to sp = 1, 2 or 4 slots k blocks 4 / sp's first sp slots), then its x panels and 16-k sums as every
+// super-block's of the chunk (the up's row groups: each super-block's rows separate rows over the same 256 k,
+// ``image.Block.G``)
 __attribute__((noinline)) void {{ p }}_hcu(float *__restrict acc, float *__restrict sq, al::panel *__restrict xp, float *__restrict t,
                                           int xc0, int S)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const int lsp = (S > 1) + (S > 2), o1 = lsp ? 8 : 32, o2 = 64 >> lsp, o3 = o1 + o2;  // (the pieces' offsets)
-    if (lsp < 2) {
-        float *__restrict q = acc;
-        AIE_LOOP_NO_UNROLL
-        for (int i = 0; i < 32; i++, q += 32) {
-            const aie::vector<float, 32> v = aie::load_v<32>(q);
-            const aie::vector<float, 16> h = aie::add(v.template extract<16>(0), v.template extract<16>(1));
-            if (lsp)
-                aie::store_v(q, h);
-            else
-                aie::store_v(q, aie::add(h.template extract<8>(0), h.template extract<8>(1)));
-        }
-    }
     float *__restrict pa = acc;
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < (8 << lsp); i++, pa += 128 >> lsp) {
@@ -148,8 +137,18 @@ __attribute__((noinline, minsize)) void {{ p }}_hcomb(float *__restrict xf, cons
             aie::store_v(xf + 32 * i, xn);
             aie::store_v(xg + 32 * i, al::mulff<32>(xn, aie::concat(aie::load_v<8>(pg), aie::load_v<8>(pg + g1), aie::load_v<8>(pg + r2),
                                                                      aie::load_v<8>(pg + g1 + r2))));
-            al::split2<32>(xn, h, l2);
-            sq = aie::mac(aie::mac_square(sq, h), aie::add(h, h), l2);
+            if (l) {  // (S 2: per slot its lanes' k blocks in order, k block 2 i's then 2 i + 1's into lane groups 0 and 1, as
+                // a step of 3 or 4 sums them: a step of S slots gives the numbers of S steps of one)
+                const aie::vector<float, 16> z16 = aie::zeros<float, 16>();
+                AIE_LOOP_NO_UNROLL
+                for (int k = 0; k < 2; k++) {
+                    al::split2<32>(aie::concat(xn.template extract<16>(k), z16), h, l2);
+                    sq = aie::mac(aie::mac_square(sq, h), aie::add(h, h), l2);
+                }
+            } else {
+                al::split2<32>(xn, h, l2);
+                sq = aie::mac(aie::mac_square(sq, h), aie::add(h, h), l2);
+            }
         }
     } else {  // (lane group m: slot m's weight, res and sum, stream t's gamma; of ``one`` stream m's weight, gamma and sum)
         const int wm = one ? 1 : 8, rm = one ? 0 : {{ RES_PITCH }}, gm = one ? {{ H8 }} : 0;
@@ -173,13 +172,12 @@ __attribute__((noinline, minsize)) void {{ p }}_hcomb(float *__restrict xf, cons
             sq = aie::mac(aie::mac_square(sq, h), aie::add(h, h), l);
         }
     }
-    // (the slots' sums: lane group m's of slot m, of S <= 2 slot m % S's; of ``one`` stream m's, slot 0's lane m: the
-    // other slots' lanes stay as ``begin`` zeroed them)
+    // (the slots' sums: lane group m's of slot m (of S 1, n 8: the four's of slot 0); of ``one`` stream m's, slot 0's lane
+    // m: the other slots' lanes stay as ``begin`` zeroed them)
     const aie::vector<float, 8> ss = al::row8_reduce<false>(aie::concat(sq.template to_vector<float>(), aie::zeros<float, 32>()));
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < 4; s++)
-        ws->stg.f[(one ? 1 : 32) * s + t] = n == 8 ? (s ? 0.0f : ss.get(0) + ss.get(1) + ss.get(2) + ss.get(3))
-                                                   : n == 16 ? (s > 1 ? 0.0f : ss.get(s) + ss.get(s + 2)) : ss.get(s);
+        ws->stg.f[(one ? 1 : 32) * s + t] = n == 8 ? (s ? 0.0f : ss.get(0) + ss.get(1) + ss.get(2) + ss.get(3)) : ss.get(s);
     // (the emission: an Engram combine's normed row first (S_HE >= 0: ``hengh``'s, res's slot 1, twice), x's and x
     // gamma's n objects, after the last stream the sums')
     st->hn = n;

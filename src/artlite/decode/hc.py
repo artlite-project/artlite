@@ -20,9 +20,9 @@ H / 8 c .. of every stream (the output projections' rows of the column, ``image.
 - "hcd" (the down, split K): column c reads its own channels of each stream, times gamma (the states the combine before
   wrote, fp32), mixed by the slots' 1 / rms_s (``hcoef``'s sets from the streams' partial sums), as hi + lo panels; its
   tiles hold every row of D over its own K slice (``HcImage``); its rows' partial sums go out as fp32;
-- "hcu" (the up and the mix): the 8 columns' partial sums of lo as states summed (of 1 or 2 slots, 4 or 2 columns'
-  an object: ``lo_objects``), silu(lo / hc), U's rows of the column's channels (a block per stream), the mix into the
-  block's input in the column's residual slice (fp32), out as the block's bf16 input;
+- "hcu" (the up and the mix): the 8 columns' partial sums of lo as states summed (an object each, in column order:
+  a step of S slots gives the numbers of S steps of one), silu(lo / hc), U's rows of the column's channels (a block per
+  stream), the mix into the block's input in the column's residual slice (fp32), out as the block's bf16 input;
 - the block, its outputs into the zeroed residual slice (no norms);
 - "hcc" (the combine, no tiles): the inject partials summed, x_s += 2 sigmoid(inject_s) o, x_s out, x_s gamma' (the
   next mixer's weights) out, the streams' partial sums of x_s^2 out.
@@ -72,15 +72,9 @@ from .protocol import (
 )
 
 MIXERS = {"a": "attn", "f": "ffn"}  # (a layer's mixers: before its attention / GDN block, before its FFN)
-RING_ROWS = 6  # (the Engram's history rows per stream and position class: 3 and their mirrors, ``HcTransfers``)
+RING_ROWS = 8  # (the Engram's history rows per stream and position class: 4 and their mirrors, ``HcTransfers.patch``)
 DIMS_STREAMS = (XB // 8, 2, XB // 8, 2 * XPAY // 4)  # (shim BD dims of a column's hc state objects in HCX: 2 XPAY apart)
 DIMS_ONE = (XB // 8, 2, XB // 8, 8)  # (of a step of one slot: the streams' objects, 32 bytes apart)
-
-
-def lo_objects(S: int) -> int:
-    """LO's X objects of an hcu of S slots: the columns' partials of the rank rows, 4 / sp columns an object for S slots
-    rounded up to sp = 1, 2 or 4 (``HcTransfers.mixer``)."""
-    return COLS << ((S > 1) + (S > 2)) >> 2
 
 
 def hc_name(layer: int, m: str) -> str:
@@ -297,9 +291,9 @@ class HcTransfers:
         flags = F_HSTATES | (F_HCOEF if down else F_HMIX | F_EMITR)
         gr, = mp.groups(self.ov.image.region(L, name), flags, S, block_flags={"down": B_F32} if down else None)
         m = gr.meta.copy()
-        m[M_NR], m[M_CSET] = (1, 0) if down else (lo_objects(S), -1)
+        m[M_NR], m[M_CSET] = (1, 0) if down else (COLS, -1)
         # (all its X objects, the other cores skip them; of one slot the column's streams' x gamma in one object)
-        m[M_NX] = (1 if down else lo_objects(S)) + (1 if S == 1 else self.hc)
+        m[M_NX] = (1 if down else COLS) + (1 if S == 1 else self.hc)
         m[M_NQ] = m[M_NMIX] = 0
         return m
 
@@ -336,10 +330,7 @@ class HcTransfers:
 
     def rank(self, S: int, m: int) -> np.ndarray:
         """(S, rank) fp32: mixer m's rank rows lo (its columns' partials summed in column order; ``KEEP``)."""
-        n = lo_objects(S)
-        sp = 4 * n // COLS
-        v = self._read(self.lo[m % len(self.lo)], n * XPAY).reshape(n, -1, 4 // sp, sp, 8)[:, :, :, :S]
-        v = v.transpose(0, 2, 1, 3, 4).reshape(COLS, -1, S, 8)  # (column c: object c // g's lane group c % g)
+        v = self._read(self.lo[m % len(self.lo)], COLS * XPAY).reshape(COLS, -1, 4, 8)[:, :, :S]  # (column c: object c)
         out = v[0].copy()
         for c in range(1, COLS):
             out += v[c]
@@ -391,8 +382,7 @@ class HcTransfers:
         """Mixer m of layer L (-1, "h": the head's) after its combine: hcd (the partial sums object, the column's x gamma
         objects; out the column's partials of the rank rows into LO, of the inject rows into INJ), hcu (the column's x
         gamma objects, filled before the hcd's sync, then LO's objects; out the mixed input) into phase ``to``'s input.
-        LO holds ``lo_objects`` X objects: of S slots rounded up to sp = 1 or 2, column c's partials in object c // g's
-        slot lanes of group c % g (g = 4 / sp columns an object; the helper's ``hcu`` sums the groups)."""
+        LO holds an X object per column, its partials in the slots' lanes."""
         ov = self.ov
         dev, h8 = ov.dev, self.H // COLS
         hcx, ps = self.hcx[self.nc % len(self.hcx)], self.ps[(self.nc - 1) % len(self.ps)]
@@ -406,12 +396,9 @@ class HcTransfers:
                 self._x(seq, c, hcx + c * self.col + XPAY - 256, XB)
             else:
                 self._x(seq, c, hcx + c * self.col + XPAY - 256, self.hc * XB, DIMS_STREAMS)
-        n = lo_objects(S)
-        g, sp = COLS // n, 4 * n // COLS
         for c in range(COLS):  # (C objects of 32 rows, slot-minor: rows 32 j .. of slot s at k blocks 4 j .. of column c's
-            # object, its slot sp (c % g) + s)
-            seq.drain("C", c, dev.address("ACT", lo + c // g * XPAY + 32 * sp * (c % g)), S * 128, (8, 4, 32, 8), 8,
-                      (128, 8))
+            # object, its slot s)
+            seq.drain("C", c, dev.address("ACT", lo + c * XPAY), S * 128, (8, 4, 32, 8), 8, (128, 8))
             if m != "h":
                 seq.drain("C", c, dev.address("ACT", inj + 512 * c), S * 128)
         for c in range(COLS):  # (the hcu's first X objects need no drain of the hcd: in before its sync)
@@ -422,7 +409,7 @@ class HcTransfers:
                 self._x(seq, c, hcx + c * self.col + XPAY - 256, self.hc * XB, DIMS_STREAMS)
         seq.sync()
         for c in range(COLS):
-            self._x(seq, c, lo - 256, n * XB, DIMS_OBJ)
+            self._x(seq, c, lo - 256, COLS * XB, DIMS_OBJ)
         for c in range(COLS):
             ov._values_to(seq, c, to, e0=h8 * c, n=h8, S=S)
 
@@ -493,13 +480,14 @@ class HcTransfers:
 
     def patch(self, words: np.ndarray, bds: np.ndarray, p: int) -> np.ndarray:
         """The history transfers ``bds`` (``engram``) of a step at position p in its transaction's words: per slot s
-        (its position u = p + s), stream and column the class u mod 3's rows of positions u - 9, u - 6, u - 3 (rows q,
-        q + 1, q + 2 of its 6, q = u / 3 mod 3, a row the mirror of the one 3 before it) in, the position's normed row
-        out into rows q and q + 3. Returns the words' byte offsets (to flush)."""
+        (its position u = p + s), stream and column the class u mod 3's rows of positions u - 9, u - 6, u - 3 (rows
+        q + 1, q + 2, q + 3 of its 8, q = u / 3 mod 4, a row the mirror of the one 4 before it) in, the position's
+        normed row out into rows q and q + 4 (over position u - 12's: a step's rows past its accepted ones, a rejected
+        draft's, overwrite none that the next step reads). Returns the words' byte offsets (to flush)."""
         at, c, t, kind, s = bds.T
         u = p + s
-        q = u // 3 % 3
+        q = u // 3 % 4
         base = self.ov.dev.address("GOBJ", self.ring) + c * self.rcol + (t * 3 + u % 3) * RING_ROWS * self.row
-        addr = base + np.select([kind == 0, kind == 1], [q * self.row - 256, q * self.row], (q + 3) * self.row)
+        addr = base + np.select([kind == 0, kind == 1], [(q + 1) * self.row - 256, q * self.row], (q + 4) * self.row)
         self.ov._bd_words(words, at, addr, np.where(kind == 0, XB, self.row))
         return np.concatenate([4 * at, 4 * at + 8])

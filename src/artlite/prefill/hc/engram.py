@@ -258,18 +258,18 @@ def slot_weights(taps: np.ndarray, gc: np.ndarray, hc: int = 4) -> np.ndarray:
 
 def ring_rows(ring: np.ndarray, p: int) -> np.ndarray:
     """(COLS, hc, HIST, CH) fp32: the history before position p (positions p - 9 .. p - 1) from the decode's ring
-    (``decode.hc.HcTransfers``: [column][stream][class 3][6 rows][CH] fp32, position u at rows u / 3 % 3 and its
+    (``decode.hc.HcTransfers``: [column][stream][class 3][8 rows][CH] fp32, position u at rows u / 3 % 4 and its
     mirror of class u % 3)."""
-    r = np.asarray(ring).view(np.float32).reshape(COLS, -1, 3, 6, CH)
+    r = np.asarray(ring).view(np.float32).reshape(COLS, -1, 3, 8, CH)
     u = p - HIST + np.arange(HIST)
-    return r[:, :, u % 3, u // 3 % 3]
+    return r[:, :, u % 3, u // 3 % 4]
 
 
 def to_ring(ring: np.ndarray, rows: np.ndarray, p: int) -> None:
     """The positions p - 9 .. p - 1's rows (COLS, hc, HIST, CH) into the decode's ring (``ring_rows``' layout, both
     copies)."""
-    r = ring.view(np.float32).reshape(COLS, -1, 3, 6, CH)
+    r = ring.view(np.float32).reshape(COLS, -1, 3, 8, CH)
     u = p - HIST + np.arange(HIST)
     keep = u >= 0  # (positions before the sequence: none)
-    r[:, :, u[keep] % 3, u[keep] // 3 % 3] = rows[:, :, keep]
-    r[:, :, u[keep] % 3, u[keep] // 3 % 3 + 3] = rows[:, :, keep]
+    r[:, :, u[keep] % 3, u[keep] // 3 % 4] = rows[:, :, keep]
+    r[:, :, u[keep] % 3, u[keep] // 3 % 4 + 4] = rows[:, :, keep]
