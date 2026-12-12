@@ -1215,23 +1215,17 @@ __attribute__((noinline)) void {{ p }}_cend({{ p }}_mw *__restrict ws{{ ", float
     st->qm = (nfw & {{ B_QT }}) ? (nrt + 1 < st->b[3 * bn] ? 4 : ((nfw >> {{ B_QM }}) & 3) + 1) : 0;
     st->qs = 0;
     st->qy = 0;
-    int nv = st->b[3 * b + 2] - r0;
-    if (nv > R * G)
-        nv = R * G;
 {% elif rg %}
     st->fmt = st->b[3 * bn + 1] & {{ 255 + B_G2 + B_G4 }};
     const int G = (fw & {{ B_G4 }}) ? 4 : ((fw & {{ B_G2 }}) ? 2 : 1);  // (a tile's outputs: G R rows)
     const int r0 = (rt - rt0) * R * G;
-    int nv = st->b[3 * b + 2] - r0;
-    if (nv > R * G)
-        nv = R * G;
 {% else %}
     st->fmt = st->b[3 * bn + 1] & 255;
     const int r0 = (rt - rt0) * R;
-    int nv = st->b[3 * b + 2] - r0;
-    if (nv > R)
-        nv = R;
 {% endif %}
+    int nv = st->b[3 * b + 2] - r0;
+    if (nv > {{ "R * G" if qtails or rg else "R" }})
+        nv = {{ "R * G" if qtails or rg else "R" }};
 {% if SLOTS == 16 %}
     // (a residual phase's rows: the updated residual (its windows), staged as F_EMITR's outputs)
     const int flags = st->flags & ~{{ F_RESID }}, S = st->ns;
@@ -1375,13 +1369,6 @@ __attribute__((noinline)) void {{ p }}_cend({{ p }}_mw *__restrict ws{{ ", float
     int add = nv0 > 0 ? {{ p }}_slots(ws, S, flags, fw, nv0, row0 + r0, n, hres, 0) : 0;
     if (nv1 > 0)
         add += {{ p }}_slots(ws, S, flags, fw, nv1, row0 + r0 + 16, n + add, hres, 1);
-{% if tail_pairs %}
-    {{ p }}_ynext(yt, r, pf);
-{% else %}
-    AIE_LOOP_UNROLL_FULL
-    for (int i = 0; i < {{ YT }}; i += 32)
-        aie::store_v(yt + i, aie::zeros<float, 32>());
-{% endif %}
 {% else %}
     int add = 0;
     AIE_LOOP_NO_UNROLL
@@ -1390,13 +1377,6 @@ __attribute__((noinline)) void {{ p }}_cend({{ p }}_mw *__restrict ws{{ ", float
         if (nv1 > 0)
             add += {{ p }}_slot(ws, s, flags, fw, nv1, row0 + r0 + 16, n + add, 1);
     }
-{% if tail_pairs %}
-    {{ p }}_ynext(yt, r, pf);
-{% else %}
-    AIE_LOOP_UNROLL_FULL  // (zv's rolled loop: ~10 cycles a store, on every row tile)
-    for (int i = 0; i < {{ YT }}; i += 16)
-        aie::store_v(yt + i, aie::zeros<float, 16>());
-{% endif %}
 {% endif %}
 {% else %}
     if (flags & {{ F_GU }})
@@ -1411,13 +1391,6 @@ __attribute__((noinline)) void {{ p }}_cend({{ p }}_mw *__restrict ws{{ ", float
 {% endif %}
 {% if LS == 8 %}
     const int add = {{ p }}_slots(ws, S, flags, fw, nv, row0 + r0, n, hres);
-{% if tail_pairs %}
-    {{ p }}_ynext(yt, r, pf);
-{% else %}
-    AIE_LOOP_UNROLL_FULL
-    for (int i = 0; i < {{ YT }}; i += 32)
-        aie::store_v(yt + i, aie::zeros<float, 32>());
-{% endif %}
 {% else %}
     int add = 0;
     AIE_LOOP_NO_UNROLL
@@ -1440,13 +1413,15 @@ __attribute__((noinline)) void {{ p }}_cend({{ p }}_mw *__restrict ws{{ ", float
     for (int s = 0; s < S; s++)
         add = {{ p }}_slot(ws, s, flags, fw, nv, row0 + r0, n);
 {% endif %}
+{% endif %}
+{% endif %}
+{% if not moe %}
 {% if tail_pairs %}
     {{ p }}_ynext(yt, r, pf);
 {% else %}
-    AIE_LOOP_UNROLL_FULL
-    for (int i = 0; i < {{ YT }}; i += 16)
-        aie::store_v(yt + i, aie::zeros<float, 16>());
-{% endif %}
+    AIE_LOOP_UNROLL_FULL  // (zv's rolled loop: ~10 cycles a store, on every row tile)
+    for (int i = 0; i < {{ YT }}; i += {{ 4 * LS }})
+        aie::store_v(yt + i, aie::zeros<float, {{ 4 * LS }}>());
 {% endif %}
 {% endif %}
     st->stg = n + add;
@@ -1575,25 +1550,21 @@ __attribute__((minsize)) void {{ p }}_emit({{ p }}_mw *__restrict ws, {{ p }}_co
             aie::store_v(c->h, aie::accum<accfloat, 64>(aie::load_v<64>(pa)).template to_vector<bfloat16>());
         } else if (ls == 1) {
             AIE_LOOP_NO_UNROLL
-            for (int b = 0; b < 32; b += 8) {
+            for (int b = 0; b < 32; b += 16) {
                 const aie::vector<float, 32> v = aie::concat(aie::load_v<8>(pa + b), aie::load_v<8>(pa + {{ RES_PITCH }} + b),
                                                              aie::load_v<8>(pa + b + 8), aie::load_v<8>(pa + {{ RES_PITCH }} + b + 8));
                 aie::store_v(c->h + 2 * b, aie::accum<accfloat, 32>(v).template to_vector<bfloat16>());
-                b += 8;
             }
         } else {
             {{ p }}_rows4(pa, c->h);
             {{ p }}_rows4(ls == 2 ? pa + 8 : hres + q, c->h + 32);
         }
 {% else %}
-{% if hc %}
-        float *__restrict pr = ws->res + {{ RES_PITCH }} * s + {{ C_LEN }} * j;
+        {{ "" if hc else "const " }}float *__restrict pr = ws->res + {{ RES_PITCH }} * s + {{ C_LEN }} * j;
         aie::store_v(c->h, aie::accum<accfloat, 64>(aie::load_v<64>(pr)).template to_vector<bfloat16>());
+{% if hc %}
         if (st->flags & {{ F_HMIX }})  // (an hcu's mix out: res zero for its block's outputs)
             aie::store_v(pr, aie::zeros<float, 64>());
-{% else %}
-        const float *__restrict pr = ws->res + {{ RES_PITCH }} * s + {{ C_LEN }} * j;
-        aie::store_v(c->h, aie::accum<accfloat, 64>(aie::load_v<64>(pr)).template to_vector<bfloat16>());
 {% endif %}
 {% endif %}
         return;
@@ -2037,7 +2008,7 @@ void {{ p }}_htask(int32_t *__restrict cmd, float *__restrict r, {{ p }}_hs *__r
 {% endif %}
 {% if ink %}
     if (kind == {{ K_INK }} || kind == {{ K_IPS }} || kind == {{ K_COEF }} || kind == {{ K_BLEND }}) {
-        // (the residual stream's work: ``hink_all``)
+        // (the residual stream's work: ``pgr_ink``, ``pgr_mix``)
         // (pages of the helper, ``ink_page``: the step's and the mixes' coefficient sets, the blends'; its scratch, idle
         // between the strips' 16-k sums, takes the pager's data reads)
         if (kind == {{ K_BLEND }}) {

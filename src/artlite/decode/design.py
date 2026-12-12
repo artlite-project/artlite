@@ -802,8 +802,8 @@ class DecodeOverlayOperator(ArtcOperator):
 
     @property
     def ink_page(self) -> int:
-        """(states) The first of the helper's two pages of the residual stream's work (``hink_all``: the step, the partial
-        sums, the coefficient sets; then ``hmix``: the blends; their ids after the formats' and the routing's pages), 0:
+        """(states) The first of the helper's two pages of the residual stream's work (``pgr_ink``: the step, the partial
+        sums, the coefficient sets; then ``pgr_mix``: the blends; their ids after the formats' and the routing's pages), 0:
         none."""
         return len(self.pages) + 1 + int(self.route_page) if self.ink else 0
 

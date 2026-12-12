@@ -197,33 +197,19 @@ __attribute__((noinline, minsize)) void {{ p }}_hexpert(const int32_t *__restric
 {
     {{ p }}_st *__restrict st = ws->st;
     int32_t *__restrict pl = ws->plan;
-{% if units %}
-    {{ p }}_cv(pl, m, {{ PLAN_SUBS // 16 }});  // (its metadata, the templates per kind, the units' kinds)
+{% set ub, sh = (4, 5) if units else (1, 4) %}{# (an item's units u: its word's first and last of 4 bits; else its halves) #}
+    {{ p }}_cv(pl, m, {{ PLAN_SUBS // 16 if units else 3 * META // 16 }});  // (its metadata, the templates per kind{{ ", the units' kinds" if units else "" }})
     int ns = 0, first = 2;
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < m[{{ M_NITEM }}]; i++) {
         const int w = m[{{ M_ITEM }} + {{ ITEM_WORDS }} * i];
         AIE_LOOP_NO_UNROLL
-        for (int u = (w >> 8) & 15; u <= ((w >> 12) & 15); u++) {  // (word: down | first << 1 | last << 2 | u << 3 | item << 5)
-            pl[{{ PLAN_SUBS }} + ns++] = i << 5 | u << 3;
-            pl[{{ PLAN_SUBS }} + ns++] = i << 5 | u << 3 | first | 1;
+        for (int u = (w >> 8) & {{ 2 ** ub - 1 }}; u <= ((w >> {{ 8 + ub }}) & {{ 2 ** ub - 1 }}); u++) {  // (word: down | first << 1 | last << 2 | u << 3 | item << {{ sh }})
+            pl[{{ PLAN_SUBS }} + ns++] = i << {{ sh }} | u << 3;
+            pl[{{ PLAN_SUBS }} + ns++] = i << {{ sh }} | u << 3 | first | 1;
             first = 0;
         }
     }
-{% else %}
-    {{ p }}_cv(pl, m, {{ 3 * META // 16 }});
-    int ns = 0, first = 2;
-    AIE_LOOP_NO_UNROLL
-    for (int i = 0; i < m[{{ M_NITEM }}]; i++) {
-        const int w = m[{{ M_ITEM }} + {{ ITEM_WORDS }} * i];
-        AIE_LOOP_NO_UNROLL
-        for (int h = (w >> 8) & 1; h <= ((w >> 9) & 1); h++) {  // (word: down | first << 1 | last << 2 | h << 3 | item << 4)
-            pl[{{ PLAN_SUBS }} + ns++] = i << 4 | h << 3;
-            pl[{{ PLAN_SUBS }} + ns++] = i << 4 | h << 3 | first | 1;
-            first = 0;
-        }
-    }
-{% endif %}
     pl[{{ PLAN_SUBS }} + ns - 1] |= 4;
 {% if qtails %}
     {{ p }}_zv(ws->hold.h, {{ 2 * SLOTS * OBJ_K // 64 }});  // (the slots an expert's item skips: zeros, ``hqgu``)

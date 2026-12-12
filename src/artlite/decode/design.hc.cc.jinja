@@ -332,18 +332,6 @@ __attribute__((noinline, minsize)) void {{ p }}_hengh(const float *__restrict h,
 }
 
 {% include "artlite/decode/design.qsa.cc.jinja" %}
-// The helper, a command of the Engram's sums or gates (K_HENGW, K_HENGV, K_HEPS: the Engram's page, ``hc_page`` + 1;
-// QSA's, K_HEPS from object 16 on: pages of their own, ``pgr_idx``)
-__attribute__((noinline, minsize)) void {{ p }}_heng(const int32_t *__restrict cmd)
-{
-    const int kind = cmd[{{ C_KIND }}];
-    if (kind == {{ K_HENGW }})
-        {{ p }}_hengw(al::addr<const float>(cmd[0]), al::addr<{{ p }}_mw>(cmd[1]));
-    else if (kind == {{ K_HENGV }})
-        {{ p }}_hengv(al::addr<const float>(cmd[0]), al::addr<{{ p }}_mw>(cmd[1]));
-    else
-        {{ p }}_heps(al::addr<const float>(cmd[0]), al::addr<{{ p }}_mw>(cmd[1]), cmd[2]);
-}
 {% elif part == "entries" %}
 
 // (hc) A combine's inject object (the 8 columns' partials of the down's inject rows: [column][slot 4][32] fp32, lanes b <
@@ -416,9 +404,17 @@ void {{ p }}_pgr_hcc(const int32_t *__restrict cmd)
         {{ p }}_hengh(al::addr<const float>(cmd[0]), al::addr<const float>(cmd[1]), al::addr<{{ p }}_mw>(cmd[2]), cmd[3]);
 }
 
-void {{ p }}_pgr_eng(const int32_t *__restrict cmd)
+// (the next page) The Engram's sums or gates: K_HENGW, K_HENGV, K_HEPS (QSA's K_HEPS from object 16 on: pages of their
+// own, ``pgr_idx``)
+__attribute__((minsize)) void {{ p }}_pgr_eng(const int32_t *__restrict cmd)
 {
-    {{ p }}_heng(cmd);
+    const int kind = cmd[{{ C_KIND }}];
+    if (kind == {{ K_HENGW }})
+        {{ p }}_hengw(al::addr<const float>(cmd[0]), al::addr<{{ p }}_mw>(cmd[1]));
+    else if (kind == {{ K_HENGV }})
+        {{ p }}_hengv(al::addr<const float>(cmd[0]), al::addr<{{ p }}_mw>(cmd[1]));
+    else
+        {{ p }}_heps(al::addr<const float>(cmd[0]), al::addr<{{ p }}_mw>(cmd[1]), cmd[2]);
 }
 {% include "artlite/decode/design.qsa.cc.jinja" %}
 
