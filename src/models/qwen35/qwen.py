@@ -647,7 +647,9 @@ class Qwen(Model):
             wide = lay_out(True)
             image = wide if wide.screen else image
         self.weights = WeightBuffer(image)
-        self.tokenizer = BpeTokenizer(self.gguf)
+        # (Qwen4 marks <think>, </think>, <tool_call> and </tool_call> as control tokens rather than user-defined)
+        preserved = ("<think>", "</think>", "<tool_call>", "</tool_call>") if self.cfg.hc else ()
+        self.tokenizer = BpeTokenizer(self.gguf, preserved=preserved)
         self.eos_token_ids = self.cfg.eos_token_ids
         self.minicpmv = self.cfg.rope_section_order == "zyxt"
         if self.minicpmv:
