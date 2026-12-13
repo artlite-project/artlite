@@ -8,8 +8,10 @@
   llama.cpp's Vulkan build (another implementation);
 - ``decode_1k``: 1024 tokens of the essays and 32 more, teacher-forced: llama.cpp's serial run (a token a graph: what
   a decode does) and its batched one (the prompt in one graph), whose KL is the floor of a decode's KL gate;
+  ``decode_1k_vulkan``: the serial run on the Vulkan build;
 - ``essay_8k``: 8192 tokens of the essays and 32 more: the prompt in ubatches of 512 then a token a graph, and the
-  serial run (every token a graph): a prefill's KL gate and its floor;
+  serial run (every token a graph): a prefill's KL gate and its floor; ``essay_8k_vulkan``: the serial run on the
+  Vulkan build;
 - ``selection``: the indexer's queries, raw keys and chosen blocks at every attention layer of a long prompt (the
   essays at 8K and 32K, a document in a chat at ~8K; ubatches of 2048: a query's choice of 512 blocks in each);
 - ``image``: llama.cpp's media path for an image and a question, its greedy answer teacher-forced."""
@@ -120,12 +122,22 @@ def decode_1k(k: int = 32) -> tuple[tuple[int, ...], Golden, Golden]:
             golden(MODEL, tokens, split=p, logits="f32", logits_from=p - 1))
 
 
+def decode_1k_vulkan(k: int = 32) -> Golden:
+    """``decode_1k``'s serial run on llama.cpp's Vulkan build (``greedy_vulkan``)."""
+    return golden(MODEL, decode_1k(k)[0], ubatch=1, logits="f32", logits_from=1023, build="build-vulkan")
+
+
 def essay_8k(k: int = 32) -> tuple[tuple[int, ...], Golden, Golden]:
     """8192 tokens of the essays and k more: (tokens, the batched run's logits of the last k + 1 (the prompt in ubatches
     of 512), the serial run's)."""
     tokens, p = essay_tokens(8192 + k), 8192
     return (tokens, golden(MODEL, tokens, ubatch=512, split=p, logits="f16", logits_from=p - 1),
             golden(MODEL, tokens, ubatch=1, logits="f16", logits_from=p - 1))
+
+
+def essay_8k_vulkan(k: int = 32) -> Golden:
+    """``essay_8k``'s serial run on llama.cpp's Vulkan build (``greedy_vulkan``)."""
+    return golden(MODEL, essay_8k(k)[0], ubatch=1, logits="f16", logits_from=8191, build="build-vulkan")
 
 
 def selection_tokens(what: str) -> tuple[int, ...]:
@@ -187,11 +199,13 @@ def main() -> None:
     _, ans, _ = image()
     print(f"image: answer of {len(ans)} tokens", flush=True)
     decode_1k()
+    decode_1k_vulkan()
     print("decode_1k", flush=True)
     for what in ("essay8k", "chat8k", "essay32k"):
         g = selection(what)
         print(what, os.path.basename(g.path), flush=True)
     essay_8k()
+    essay_8k_vulkan()
     print("essay_8k", flush=True)
 
 

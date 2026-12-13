@@ -13,27 +13,28 @@ on the DFlash2 drafter's of 8, whose steps of S slots are S steps of one, ``test
   position llama.cpp's own batching moves most (0.34 in ubatches of 16). The model is chaotic: llama.cpp's two paths
   part at ties up to 1.47 apart (its serial run leaves its greedy text by the 11th token of every chat), and the
   free-running texts then differ (printed: where the NPU's greedy reply leaves llama.cpp's);
+- past the chats, against two implementations at once: llama.cpp's CPU serial run, whose activations are rounded to Q8_K
+  (as in all its CPU paths: their KL from each other measures their difference, not their error), and the same serial
+  run on llama.cpp's Vulkan build (fp16 / fp32 activations). With the NPU as the third implementation, the three KLs
+  split into each one's own error (the three-cornered hat: the KL of two runs is about the sum of their own errors,
+  ``_refs``). The NPU's own error at most the CPU build's (its KL from the Vulkan run within the CPU run's), and its KL
+  from the Vulkan run within 1.5 x the CPU paths' + 2e-3 (the chats' rule). Measured own errors on the designs of 4 / 8
+  slots: the NPU's 0.017 - 0.024 / 0.014 - 0.029, the CPU build's 0.024 - 0.055, the Vulkan build's 0.010 - 0.018, in:
 - the long prompt (2597 tokens, through the prefill: QSA's chunks past 2051 positions, ``prefill.qsa``; its reply's
-  steps select, ``decode.qsa``) teacher-forced the same way, against two implementations: llama.cpp's CPU serial run,
-  whose activations are rounded to Q8_K as its greedy path's are (that path's KL from it, 0.0410, measures their
-  difference, not their error: llama.cpp's Vulkan build, the same weights without that rounding, is 0.0732 from it),
-  and the same serial run on the Vulkan build. The NPU's KL from the Vulkan run within 1.5 x the CPU paths' 0.0410 +
-  2e-3 (measured 0.0391), its KL from the CPU run within 1.1 x the Vulkan run's (measured 0.0770: the prompt cut into
-  a prompt and the rest at six places, 0.0725 - 0.0787, each path one sample of the model's chaos; with the HC gates in
-  bf16 instead of bytes 0.0656 - 0.0679, the Vulkan run's 0.0380 - 0.0459 against bytes' 0.0391 - 0.0484), its argmax
-  agreement with the CPU run within 0.05 of the greedy path's;
-- teacher-forced after 1024 tokens of the essays, the next-token distributions of 33 steps: after the prompt as decode
-  steps within a mean KL of 0.043 of llama.cpp's serial run (a token a graph, what a decode does), 1.3 x the KL of its
-  batched run (the prompt in one graph) against it, 0.0328; after the prompt through the prefill, cut at ``CUTS``
-  (each cut a prefill path: one chunk, or a prompt then the rest; one path's KL is one sample of the model's chaos,
-  0.0234 - 0.0340 between the NPU's two paths over the cuts), over the cuts' mean: the KL between the NPU's two paths
-  (the decode after a prefill as the decode after decode steps) within that of llama.cpp's batched and serial runs
-  (measured 0.0288), and the prefill path's KL from the serial run within the chats' rule (1.5 x its batched run's +
-  2e-3; measured 0.0420); the step's time (the median of all those steps) within ``STEP_MS``;
+  steps select, ``decode.qsa``) teacher-forced the same way (each position's KL capped at 0.5): the CPU paths' 0.0410
+  (its greedy path), the Vulkan run 0.0732 from the CPU one; the NPU's argmax agreement with the CPU run within 0.05 of
+  the Vulkan run's (the NPU and the Vulkan run part from the CPU run's argmax at the same positions, 5 of the NPU's 7);
+- teacher-forced after 1024 tokens of the essays, the next-token distributions of 33 steps after the prompt as decode
+  steps (a token a graph, what a decode does) and through the prefill, cut at ``CUTS`` (each cut a prefill path: one
+  chunk, or a prompt then the rest): the mean of the paths' KLs (one path's is one sample of the model's chaos:
+  0.035 - 0.049 from the CPU run), the CPU paths' floor its batched run's (the prompt in one graph) 0.0328, the Vulkan
+  run 0.0421 from the CPU one; the KL between the NPU's two paths (the decode after a prefill as the decode after
+  decode steps) over the cuts within llama.cpp's floor (measured 0.0227 / 0.0246); the step's time (the median of all
+  those steps) within ``STEP_MS``;
 - teacher-forced after 8192 tokens of the essays through the prefill (QSA's chunks past 2051 positions: the selection
-  and the masked attention), the next-token distributions of 33 steps within a mean KL of 1.3 x llama.cpp's own
-  distance between its batched run (the prompt in ubatches of 512) and its serial run, against the serial run (0.0376
-  -> 0.049; measured 0.0445, median 0.0189; the argmax agreement printed, also at the positions clear of a tie);
+  and the masked attention), the next-token distributions of 33 steps: the CPU paths' floor its run in ubatches of 512
+  (0.0376), the Vulkan run 0.0356 from the CPU one (the median and the paired NLL printed, the argmax agreement also at
+  the positions clear of a tie);
 - a prompt through the prefill after another sequence as alone, bit for bit."""
 
 import gc
@@ -52,7 +53,7 @@ from . import qwen4_goldens as goldens
 
 pytestmark = pytest.mark.slow  # the whole model: run with --run-slow
 
-KL_GATE, TIE = 0.043, 0.5
+TIE = 0.5
 STEP_MS = {4: 48.5, 8: 59.0}  # (a step of one's median at 1K, by the design's slots)
 CUTS = ((1023,), (100, 923), (300, 723), (1000, 23), (37, 986), (700, 323))  # (test_decode_kl's prompt paths)
 
@@ -112,6 +113,18 @@ def _gate(what: str, kl: np.ndarray, kl_llama: np.ndarray, n: int, hits: int, hi
     assert agree > agree_llama - 0.05, f"argmax agreement {agree:.3f}"
 
 
+def _refs(what: str, kl_cpu: float, kl_vk: float, vk_cpu: float, floor: float) -> None:
+    """The NPU's KLs from llama.cpp's CPU and Vulkan serial runs, ``vk_cpu`` the runs' from each other, ``floor`` the
+    CPU paths' (module docstring): each implementation's own error by the three-cornered hat, the NPU's at most the CPU
+    build's, its KL from the Vulkan run within 1.5 x ``floor`` + 2e-3."""
+    own = {"the NPU": kl_cpu + kl_vk - vk_cpu, "CPU": kl_cpu + vk_cpu - kl_vk, "Vulkan": vk_cpu + kl_vk - kl_cpu}
+    print(f"{what}: KL vs llama.cpp's CPU serial run {kl_cpu:.4f}, its Vulkan serial run {kl_vk:.4f} (the two runs "
+          f"{vk_cpu:.4f} apart, the CPU paths {floor:.4f}); own errors "
+          + ", ".join(f"{k} {v / 2:.4f}" for k, v in own.items()))
+    assert kl_vk <= vk_cpu, f"the NPU's own error {own['the NPU'] / 2:.4f} past the CPU build's {own['CPU'] / 2:.4f}"
+    assert kl_vk < 1.5 * floor + 2e-3, f"KL vs the Vulkan run {kl_vk:.4f}"
+
+
 def test_greedy(model: NpuQwen) -> None:
     """llama.cpp's greedy replies to the chat prompts teacher-forced: their KL and argmax agreement against llama.cpp's
     serial run, next to llama.cpp's greedy path's (module docstring)."""
@@ -125,15 +138,16 @@ def test_greedy_long(model: NpuQwen) -> None:
     Vulkan serial runs (module docstring)."""
     vk = np.asarray(goldens.greedy_vulkan("long").logits, np.float32)  # (the iGPU's run before the NPU's)
     want = np.asarray(goldens.greedy_forced("long").logits, np.float32)
-    kl, kl_llama, n, hits, hits_llama, got = _forced(model, "long")
+    kl, kl_llama, n, hits, _, got = _forced(model, "long")
     kl, floor = np.minimum(kl, 0.5).mean(), np.minimum(kl_llama, 0.5).mean()
     kl_vk, vk_cpu = np.minimum(kl_rows(vk, got), 0.5).mean(), np.minimum(kl_rows(want, vk), 0.5).mean()
-    print(f"the long prompt: KL vs llama.cpp's Vulkan serial run {kl_vk:.4f} (its CPU paths' {floor:.4f}); vs its CPU "
-          f"serial run {kl:.4f} (the Vulkan run's {vk_cpu:.4f}, x 1.1); argmax agreement {hits / n:.3f} "
-          f"({hits_llama / n:.3f}) over {n} positions (each position's KL capped at 0.5)")
-    assert kl_vk < 1.5 * floor + 2e-3, f"KL vs the Vulkan run {kl_vk:.4f}"
-    assert kl <= 1.1 * vk_cpu, f"KL vs the CPU run {kl:.4f}"
-    assert hits / n > hits_llama / n - 0.05, f"argmax agreement {hits / n:.3f}"
+    top2 = np.partition(want, -2, -1)[:, -2:]
+    sure = top2[:, 1] - top2[:, 0] >= TIE
+    hits_vk = int((sure & (vk.argmax(-1) == want.argmax(-1))).sum())
+    print(f"the long prompt: argmax agreement with llama.cpp's CPU serial run {hits / n:.3f} (its Vulkan run's "
+          f"{hits_vk / n:.3f}) over {n} positions")
+    _refs("the long prompt", kl, kl_vk, vk_cpu, floor)
+    assert hits / n > hits_vk / n - 0.05, f"argmax agreement {hits / n:.3f}"
 
 
 def test_decode_kl(model: NpuQwen) -> None:
@@ -141,7 +155,7 @@ def test_decode_kl(model: NpuQwen) -> None:
     ``CUTS``: their KL and the step's time (module docstring)."""
     tokens, serial, batched = goldens.decode_1k()
     p = 1024
-    want = np.asarray(serial.logits, np.float32)
+    want, vk = np.asarray(serial.logits, np.float32), np.asarray(goldens.decode_1k_vulkan().logits, np.float32)
     floor = kl_rows(want, np.asarray(batched.logits, np.float32)).mean()
     ms: list[float] = []
     prefill = model.prefill
@@ -168,28 +182,26 @@ def test_decode_kl(model: NpuQwen) -> None:
         got = np.stack(rows)
         print(f"after the prompt {'as decode steps' if cut is None else f'through the prefill in {cut}'}: KL vs "
               f"llama.cpp's serial run over {len(got)} steps: mean {kl_rows(want, got).mean():.4f} (its batched run "
-              f"{floor:.4f}), max {kl_rows(want, got).max():.4f}; argmax agreement "
+              f"{floor:.4f}), max {kl_rows(want, got).max():.4f}; vs its Vulkan run {kl_rows(vk, got).mean():.4f}; "
+              f"argmax agreement "
               f"{float((want.argmax(-1) == got.argmax(-1)).mean()):.3f}")
         return got
 
     dec = run(None)
     paths = [run(cut) for cut in CUTS]
-    kl_d = kl_rows(want, dec).mean()
-    kl_p = float(np.mean([kl_rows(want, g).mean() for g in paths]))
     apart = [kl_rows(dec, g).mean() for g in paths]
     step = float(np.median(ms))
     print(f"the two paths apart: KL {np.mean(apart):.4f} over the cuts ({np.min(apart):.4f} - {np.max(apart):.4f}; "
-          f"llama.cpp's {floor:.4f}); the prefill path's KL {kl_p:.4f}; step {step:.1f} ms (median), p10 "
-          f"{np.percentile(ms, 10):.1f} ms")
-    assert kl_d <= KL_GATE, f"KL after decode steps {kl_d:.4f}"
+          f"llama.cpp's {floor:.4f}); step {step:.1f} ms (median), p10 {np.percentile(ms, 10):.1f} ms")
+    _refs("the paths' mean", float(np.mean([kl_rows(want, g).mean() for g in [dec, *paths]])),
+          float(np.mean([kl_rows(vk, g).mean() for g in [dec, *paths]])), kl_rows(want, vk).mean(), floor)
     assert np.mean(apart) <= floor, f"KL between the paths {np.mean(apart):.4f}"
-    assert kl_p < 1.5 * floor + 2e-3, f"KL after the prefill {kl_p:.4f}"
     assert step <= STEP_MS[model.overlay.SLOTS], f"step {step:.1f} ms"
 
 
 def test_essay_8k(model: NpuQwen) -> None:
     """Teacher-forced decode steps after 8192 tokens of the essays through the prefill: their KL against llama.cpp's
-    serial run (module docstring), the median and the paired next-token NLL printed."""
+    serial runs (module docstring), the median and the paired next-token NLL printed."""
     tokens, batched, serial = goldens.essay_8k()
     p = 8192
     want = np.asarray(serial.logits, np.float32)
@@ -213,7 +225,8 @@ def test_essay_8k(model: NpuQwen) -> None:
           f"{nll(np.asarray(batched.logits, np.float32)):.4f}); argmax agreement "
           f"{float((want.argmax(-1) == got.argmax(-1)).mean()):.3f}, at the {int(sure.sum())} positions clear of a "
           f"tie {float((want.argmax(-1) == got.argmax(-1))[sure].mean()):.3f}")
-    assert kl.mean() <= 1.3 * floor.mean(), f"KL {kl.mean():.4f}"
+    vk = np.asarray(goldens.essay_8k_vulkan().logits, np.float32)
+    _refs("the 8K essay", kl.mean(), kl_rows(vk, got).mean(), kl_rows(want, vk).mean(), floor.mean())
 
 
 def test_prefill_alone(model: NpuQwen) -> None:
