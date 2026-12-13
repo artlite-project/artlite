@@ -75,3 +75,53 @@ def test_win_attention() -> None:
     assert at.kv_head_bytes == WinAttention.kv_image(8) // 4 > 0
     with pytest.raises(ValueError, match="image"):
         WinAttention(q=0, o=0, mask=0, kv=0, image_units=0)
+
+
+def _walk(addr: int, nbytes: int, dims: tuple | None, it: tuple | None, e: int) -> np.ndarray:
+    """The byte addresses of a shim BD's words in its execution e (``txn.shim_bd``'s dims and iteration)."""
+    w = np.arange(nbytes // 4)
+    if dims is not None:
+        n0, n1, s1, s2 = dims
+        w = w % n0 + (w // n0) % n1 * s1 + w // (n0 * n1) * s2
+    return addr + 4 * (w + (it[0] * (e % it[1]) if it else 0))
+
+
+@pytest.mark.parametrize("nb, kv_heads", [(1, 0), (8, 0), (64, 0), (128, 0), (8, 4)])
+def test_dense_slots(nb: int, kv_heads: int) -> None:
+    """A dense attention's K / V^T slots ([group][head]) at 1 .. 128 bands (Qwen3-VL's 16384 tokens; LFM3-VL's 4 KV
+    heads): each row streams its units' groups in order, a group's slots whole; the drains put each band's keys of
+    every head at those slots (K at the slot, V^T a B slot after it); the op's shim BDs within their fields at any band
+    count (a seq of the op, its rows and a band's drains)."""
+    from artlite.operators.design import COLS
+    from artlite.vision.seq import Seq
+    from artlite.vision.vit import Keys, vit_level
+
+    kv = 0x1_0000_0000
+    lv = vit_level(nb)
+    at = Keys("x", joint=True, dense=True, heads=16, kv_heads=kv_heads).attention(lv, kv=kv)
+    slot = lambda g, head: kv + (g * at.heads + head) * at.sb
+    for i, (r, ro) in enumerate(at.row_ops(0).items()):
+        for run in ro.runs[1:]:
+            got = np.concatenate([_walk(run[0], run[1] // run[3][1], run[2], run[3], e) for e in range(run[3][1])])
+            want = np.concatenate([slot(g, at.hpr * i + u) + np.arange(0, at.sb, 4) for u in range(at.hpr)
+                                   for g in range(at.ng)])
+            assert np.array_equal(got, want), (nb, r)
+    H = at.kvh
+    for band in range(nb):
+        for c in range(COLS):
+            g = (band * COLS + c) * at.kpi // at.gk
+            k, v = at.kv_drains(0, 0, c, part="k", band=band), at.kv_drains(0, 0, c, part="v", band=band)
+            for part, co, base in (("k", k, 0), ("v", v, D.Q)):
+                for t in co.drains:
+                    addr, nbytes, dims, it = t.ddr
+                    img = co.drains.index(t) // (at.heads // H)
+                    rep = co.drains.index(t) % (at.heads // H)
+                    for e in range(H):
+                        w = _walk(addr, nbytes, dims, it, e)
+                        s0 = slot(g + img * at.ngi, rep * H + e) + base
+                        assert s0 <= w.min() and w.max() < s0 + D.Q, (nb, band, c, part)
+    s = Seq(nop=kv, pages={r: kv for r in Role})
+    for part in ("k", "v"):  # (the layers' ops: K's drains, V^T's in another)
+        s.op({c: at.kv_drains(0, 0x4000, c, part=part, band=nb - 1) for c in range(COLS)}, {})
+    s.op({}, at.row_ops(kv))
+    s.finish()

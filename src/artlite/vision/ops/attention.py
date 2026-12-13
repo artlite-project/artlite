@@ -28,7 +28,8 @@ class Attention:
     op): row i of ``rows`` (in role a, s or c) runs the units (image, head) of heads [h i, h i + h), h = heads / len(rows),
     image-major. q: the op's query panels ([kb 8 d][np], scaled by log2 e / sqrt d),
     o: the output panels (the same layout); kv: the device address of the K / V^T slots ([image][head][group of
-    keys][K | V^T]: d 160 groups of 32 keys, d 80 of 64), written by ``kv_drains``. Self-attention (keys = the image's
+    keys][K | V^T]: d 160 groups of 32 keys, d 80 of 64; dense: [group][head][K | V^T]), written by ``kv_drains``.
+    Self-attention (keys = the image's
     tokens, of ``nbands`` ops of np token panels: band b's column c holds keys [(8 b + c) kpi, ..) of its image): an
     image's token panels in a column are 2 apart. Cross-attention: nkeys (the context's: ``layout.kv_slots``, the last
     group's keys from nkeys masked). d 40: a key group's K and V^T in one slot. raise_max: a key group whose P saturates
@@ -39,7 +40,10 @@ class Attention:
     lone entries): image 1's groups after image 0's in one slot region, which both images' units stream (valid: per
     image over that sequence). dense (joint, d 80; any number of groups): the groups up to the last with a valid key
     computed, every one before it whole (valid: over the joint sequence, both images' the same; None: all), the rest
-    streamed and skipped (``core``'s C_DENSE: the command's masks of that last live group only). kv_heads (grouped-query
+    streamed and skipped (``core``'s C_DENSE: the command's masks of that last live group only); its slots interleave
+    the heads by group, so that a drain's heads stay a slot apart at any key count (a head's groups past 2^20 words,
+    46 bands of Qwen3-VL's, are beyond a shim BD's iteration step), and a row streams each unit's groups by a strided
+    BD (``row_ops``). kv_heads (grouped-query
     attention, d 80): the K / V^T tensors' heads, each the keys of the query heads kv_heads apart (query head h reads
     KV head h mod kv_heads: ``kv_drains`` writes each KV head's slots for each of its query heads)."""
 
@@ -71,6 +75,7 @@ class Attention:
         # and receives to two BDs each)
         self.role = {40: Role.C, 80: Role.A, 160: Role.S}[self.d]
         self.slots = 1 if self.d == 40 else 2  # (B slots of a key group)
+        self.sb = self.slots * D.Q  # (bytes of a key group's slots)
         assert 8 * self.tile < self.np and (self.d != 40 or (self.kpi, self.tile) == (16, 0))
         keys = 8 * COLS * self.kpi * self.nbands
         self.ng = -(-(self.nkeys or keys) // (8 * self.gk))  # (key groups of an image; joint: of both)
@@ -156,11 +161,21 @@ class Attention:
         return co
 
     def row_ops(self, cmd: int) -> dict[int, RowOps]:
-        """The attention rows' B streams: the command, then per image its units' K / V^T slots (contiguous)."""
-        unit, h = self.ng * self.slots * D.Q, self.hpr
-        return {r: RowOps(runs=[(cmd, D.Q)] + [(self.kv + (self.heads * img * (not self.joint) + h * i) * unit, h * unit)
-                                               for img in range(2)],
-                          b_objects=1 + 2 * h * self.slots * self.ng, parity=self.kpc == 4, role=self.role)
+        """The attention rows' B streams: the command, then per image its units' K / V^T slots (contiguous; dense: per
+        unit its groups a strided walk, the units by the BD's iteration)."""
+        unit, h = self.ng * self.sb, self.hpr
+        words = self.sb // 4
+        n1 = -(-words // 1023)  # (a group's slots as n1 strips of at most 1023 words)
+        while words % n1:
+            n1 += 1
+        walk = (words // n1, n1, words // n1, self.heads * words)
+
+        def runs(i: int) -> list[tuple]:
+            if self.dense:  # (both images' units the joint sequence's)
+                return [(self.kv + h * i * self.sb, h * unit, walk, (words, h))] * 2
+            return [(self.kv + (self.heads * img * (not self.joint) + h * i) * unit, h * unit) for img in range(2)]
+        return {r: RowOps(runs=[(cmd, D.Q)] + runs(i), b_objects=1 + 2 * h * self.slots * self.ng, parity=self.kpc == 4,
+                          role=self.role)
                 for i, r in enumerate(self.rows)}
 
     def kv_bytes(self) -> int:
@@ -172,12 +187,13 @@ class Attention:
         [d-block pair][key panel][2]; per image a task of the heads. part: "k" / "v": only K's / V^T's."""
         g, kp0 = divmod((band * COLS + col) * self.kpi, self.gk)
         hstep, kb = self.nd * self.np * 18, self.np * 18
-        unit = self.ng * self.slots * D.Q  # (a head's slots in DDR)
+        # (a head's slots after the previous head's: dense, a group's; else all of the previous head's groups)
+        unit = self.sb if self.dense else self.ng * self.sb
         co = ColOps()
         H = self.kvh
         for img, rep in ((i, r) for i in range(2) for r in range(self.heads // H)):
-            slot = self.kv + (g + img * self.ngi if self.joint else self.heads * img * self.ng + g) * self.slots * D.Q + \
-                rep * H * unit
+            gi = g + img * self.ngi if self.joint else self.heads * img * self.ng + g
+            slot = self.kv + (gi * self.heads if self.dense else gi) * self.sb + rep * H * unit
             if self.d == 40:  # (the column's keys fill two groups: per head their K, their V^T parts of d-blocks 0..3
                 # ([d-block pair][key panel][2]) and of d-block 4 ([key panel])
                 assert self.kpi == 2 * self.gk

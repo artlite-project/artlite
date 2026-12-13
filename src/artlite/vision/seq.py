@@ -65,7 +65,8 @@ class ColOps:
 
 @dataclass
 class RowOps:
-    """An op's B stream in one row: (device address, bytes[, shim dims]) runs, the B objects each of its cores takes
+    """An op's B stream in one row: (device address, bytes[, shim dims[, shim iteration (step words, count)]]) runs (an
+    iteration: the run's BD a task of its own, repeated count times, its bytes in all), the B objects each of its cores takes
     (``D.Q`` bytes each: the runs' bytes are exactly those, a count off flips the row's B parity for every later op);
     parity: the op's command must be in B slot 0 (its k-tiles' B slots matter: m-64 GEMMs, convs and attention); role:
     the role whose code its command runs (``roles.Role``; None: shared code)."""
@@ -245,27 +246,38 @@ class Seq:
 
     def _b_chain(self, col: int, op: int, runs: list[tuple]) -> None:
         """A row's B runs as tasks of chained BDs on shim MM2S 1 (BDs from ``B_BDS`` in turn; a BD rewritten only when
-        its last user is complete): more runs than BDs go as several chains, each after the previous one completed
-        (its slots are taken as they arrive: the wait cannot block the cores)."""
+        its last user is complete; a run with an iteration a task of its own, repeated): more runs than BDs go as
+        several chains, each after the previous one completed (its slots are taken as they arrive: the wait cannot block
+        the cores)."""
         key = (0, col, txn.MM2S, 1)
-        for c0 in range(0, len(runs), len(B_BDS)):
-            chunk = runs[c0:c0 + len(B_BDS)]
-            if c0:  # (the previous chain complete: its BDs free)
+        tasks: list[list[tuple]] = []
+        for run in runs:
+            if len(run) > 3 or not tasks or len(tasks[-1][-1]) > 3 or len(tasks[-1]) == len(B_BDS):
+                tasks.append([run])
+            else:
+                tasks[-1].append(run)
+        used = 0
+        for chunk in tasks:
+            if used + len(chunk) > len(B_BDS):  # (the previous tasks complete: their BDs free)
                 self.t.set_token(self._ch[key].pending[-1][1])
                 self.t.sync(col=col, direction=txn.MM2S, channel=1)
                 self._ch[key].pending.pop()
+                used = 0
+            used += len(chunk)
             self._slot(key, op)
             ch = self._ch[key]
             ids = [B_BDS[(ch.b_rotation + i) % len(B_BDS)] for i in range(len(chunk))]
             ch.b_rotation += len(chunk)
+            it = chunk[0][3] if len(chunk[0]) > 3 else None
             for i, (bid, run) in enumerate(zip(ids, chunk, strict=True)):
                 if (u := self._b_user.get((col, bid))) is not None and u != op:
                     self.complete(u)
-                self.t.shim_bd(col, bid, address=run[0], nbytes=run[1], dims=run[2] if len(run) > 2 else None,
+                self.t.shim_bd(col, bid, address=run[0], nbytes=run[1] // (it[1] if it else 1),
+                               dims=run[2] if len(run) > 2 else None, iteration=it,
                                next_bd=ids[i + 1] if i + 1 < len(ids) else None)
                 self._b_user[(col, bid)] = op
             n = self.t.n_ops
-            self.t.shim_push(col, txn.MM2S, 1, ids[0])
+            self.t.shim_push(col, txn.MM2S, 1, ids[0], repeat=it[1] if it else 1)
             self._pushed(key, n)
 
     def _shim(self, col: int, d: int, ch: int, op: int, address: int, nbytes: int, dims: tuple | None,
