@@ -111,7 +111,9 @@ SUB = 256  # tokens per sub-chunk (the operators' T)
 PARO_IN = {True: ("attn_q", "attn_k", "attn_v"), False: ("gin_q", "gin_z")}
 SMALL = (64, 128)  # chunk sizes with dedicated operators (fewer passes for short prompts)
 SIZES = SMALL + tuple(range(SUB, 2049, SUB))  # chunk sizes (a flash attention design each)
-MOE_SIZES = SIZES + (4096,)  # an MoE model's (its experts' weights stream once per chunk)
+# an MoE model's: its experts' weights stream once per chunk, so a prompt of up to 4096 tokens runs as one (Qwen4's 3000
+# tokens: 1.97 s as 3072, 2.33 s as two of 1536; 2078 tokens: 1.53 s as 2304, 1.79 s as 64 + 2048)
+MOE_SIZES = SIZES + tuple(range(2048 + SUB, 4097, SUB))
 SPLIT_T = 2304  # a chunk size of the split attention (``SPA.SplitAttnOperator``: 24 passes of 96, 9 sub-chunks)
 SPLIT_PREP = 384  # tokens per AttnPrep of a split chunk (whole 96-query passes; a BD repeats per 8 tokens, at most 64 times)
 MAX_T = MOE_SIZES[-1]

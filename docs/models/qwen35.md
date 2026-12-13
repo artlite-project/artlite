@@ -90,7 +90,8 @@ be among the largest exactly, from the head's rows in the model file (a few rows
 sampler's 20 candidates, 0.2 - 0.3 ms): the choices are those of the exact fp32 head (the cores' own bf16 logits differ
 from it in the most likely token of ~0.5% of the steps). `ARTLITE_LM_SCREEN=0` reads the whole head on the NPU.
 
-The prompt runs in chunks of up to 2048 tokens (the 35B-A3B: 4096, its experts' weights streamed once per chunk;
+The prompt runs in chunks of up to 2048 tokens (the 35B-A3B models: any multiple of 256 up to 4096, their experts'
+weights streamed once per chunk;
 MiniCPM-V: 2304, its full attention split between pairs of cores, `artlite/prefill/attn256_split.py`, which stream
 the cache two thirds as often; layer-major, in sub-chunks of 256; short prompts in chunks of 64 or 128) through the
 prefill (`qwen35/prefill.py`):

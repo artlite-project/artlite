@@ -3,7 +3,8 @@ Engram's among them, and an attention layer; the head mixer after them), from th
 essay's tokens, then decode steps continuing from the state the prefill left, against the same overlay running every
 position as a decode step (fp32 residual, hi + lo GEMV inputs: ``test_qwen4_decode``'s design). The chunks: one of 256
 or of 512 (two sub-chunks; its last part padding), then one of 64 (its last tokens padding); or QSA's past 2051
-positions (``test_prefill_qsa``: window 0's selection, a chunk up to its end, window 1's). Gates:
+positions (``test_prefill_qsa``: window 0's selection, a chunk up to its end, window 1's); or an MoE size between 2048
+and 4096 from position 0 past 2051 (``test_prefill_size``). Gates:
 
 - the head mixer's output (the LM head's input) of every prompt token within ``HEAD_TOL`` (token-relative RMS over the
   tokens) of the decode path's; the logits of the chunks' last tokens (``QwenOverlay.logits_of``) within ``LOGIT_TOL``;
@@ -15,7 +16,7 @@ positions (``test_prefill_qsa``: window 0's selection, a chunk up to its end, wi
 The bounds sit above the measured errors (head rms 4.0-4.5%, max 29%; a chunk's last logits 2.2-7.7%, as its token's
 head input; decode after 1.0-2.1%; keys max 4.6%, the rings' blocks 1.3-1.7%; QSA's 4296 tokens: head rms 4.0%, its
 chunks' means 3.2-3.6% as the first's 3.6%, last logits 2.2-5.0%, decode after 1.4%, keys mean 2.0% and max 7.3%, at the
-tail of the head inputs' tokens), which move with the slice's routing: the prefill's GEMMs read bfp16 panels (~1.4% rms
+tail of the head inputs' tokens; the 2304 and 3840 chunks: head rms 4.0-4.1%, decode after 1.6-1.7%, keys max 7.2%), which move with the slice's routing: the prefill's GEMMs read bfp16 panels (~1.4% rms
 a projection: a block input 1.2% after layer 0, the MoE input 2.1%) and the decode's hi + lo inputs, the HC gates are
 bytes (rms 0.0013 of a sigmoid, below their GEMM's ~0.003), and the MoE layers flip near-tied experts (the largest token
 errors, as ``test_prefill``'s 35B-A3B: up to 14% at such tokens); the model's KL decides."""
@@ -126,6 +127,20 @@ def test_prefill_qsa() -> None:
     P = sum(n for _, n, _ in chunks)
     tokens = np.asarray(llama_tokenize(MODEL, essays()[:5 * (P + K)]), np.int32)[:P + K]
     head, last, cont, keys = _paths(tokens, chunks, sizes=(256, 2048), max_positions=8192)
+    assert np.sqrt((head ** 2).mean()) < HEAD_TOL and last.max() < LOGIT_TOL and cont.mean() < CONT_TOL
+    assert keys.mean() < QSA_KEY_TOL[0] and keys.max() < QSA_KEY_TOL[1]
+
+
+@pytest.mark.parametrize("T", [2304, 3840])
+def test_prefill_size(T: int) -> None:
+    """(module docstring) A chunk of ``MOE_SIZES`` between 2048 and 4096 (9 and 15 sub-chunks): T - 96 tokens from
+    position 0 (its queries past 2051 on window 0's selection), then N2 in 128."""
+    require(MODEL)
+    require_name(QWEN4)
+    chunks = [(0, T - 96, T), (T - 96, N2, 128)]
+    P = sum(n for _, n, _ in chunks)
+    tokens = np.asarray(llama_tokenize(MODEL, essays()[:5 * (P + K)]), np.int32)[:P + K]
+    head, last, cont, keys = _paths(tokens, chunks, sizes=(128, T), max_positions=8192)
     assert np.sqrt((head ** 2).mean()) < HEAD_TOL and last.max() < LOGIT_TOL and cont.mean() < CONT_TOL
     assert keys.mean() < QSA_KEY_TOL[0] and keys.max() < QSA_KEY_TOL[1]
 
