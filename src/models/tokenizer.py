@@ -7,7 +7,8 @@ from the file's vocabulary and merges (``gguf_model.bpe_tokenizer_json``). The s
 llama.cpp's for the file's pre-tokenizer (``src/llama-vocab.cpp``, ``LLAMA_VOCAB_PRE_TYPE_QWEN2`` / ``_QWEN35``: Qwen3.5
 also keeps marks with the letters; ``qwen4``: Qwen3.5's split, a word in the vocabulary one token whatever the merges
 say; ``lfm2``: Llama 3's split, ``ignore_merges`` too); control and user-defined tokens (``<|im_start|>``, ``<think>``, ...) written in a text become their ids, as
-llama.cpp's ``parse_special``. A pre-tokenizer gigatoken has no scanner for (``SPLITS``: ``spark2_5``, four regexes
+llama.cpp's ``parse_special``, but in a message's text where the file's chat protocol has it as data (Qwen4's:
+``as_data``). A pre-tokenizer gigatoken has no scanner for (``SPLITS``: ``spark2_5``, four regexes
 in sequence, a CJK run split before the main one; ``flint``: three, the last o200k's as llama.cpp runs it, the letter
 cases one class; ``inkling2``: GPT-4o's one regex as llama.cpp runs it, only the ASCII letters with a case, and
 ``ignore_merges``) encodes natively: the special tokens cut out, the rest split as llama.cpp's regexes split it
@@ -18,6 +19,7 @@ templates write it). Checked against ``llama-tokenize`` (tests/test_tokenizer.py
 """
 
 import functools
+import json
 import re
 import unicodedata
 from collections.abc import Sequence
@@ -55,6 +57,11 @@ PATTERNS = {"qwen35": (r"(?i:'s|'t|'re|'ve|'m|'ll|'d)"
                      r"|\s+")}
 PATTERNS["qwen4"] = PATTERNS["qwen35"]
 IGNORE_MERGES = {"lfm2", "inkling2", "qwen4"}  # (llama.cpp's ``ignore_merges``: a word in the vocabulary is one token)
+# the pre-tokenizers of the files whose chat protocol has a message's text as data, which holds no control token (Qwen4's
+# encoder: its data segments, tokenize_segment(allow_special=False)), and the mark of a control token's text in it
+# (``as_data``) after the text's first character: a noncharacter, Unicode's for a program's own use (a message's own
+# U+FDD0 is dropped)
+PLAIN_DATA, DATA = {"qwen4"}, "\ufdd0"
 SPLITS = {"spark2_5": _native.pretokenize_spark2_5,  # (the pre-tokenizers split natively: module docstring)
           "flint": _native.pretokenize_flint, "inkling2": _native.pretokenize_gpt4o}
 T_NORMAL, T_CONTROL, T_USER = 1, 3, 4  # tokenizer.ggml.token_type (5: unused, [PAD...]: not in the tokenizer)
@@ -125,13 +132,15 @@ class BpeTokenizer:
         self._plain: gigatoken.Tokenizer | None = None
         self._added: re.Pattern[str] | None = None
         self._split = SPLITS.get(str(pre))
+        self._special_ids: dict[str, int] = {}
+        self._special: re.Pattern[str] | None = None  # (gigatoken's own split: built when data needs it, ``_specials``)
         if self._split is not None:  # (the merges natively; the special tokens, longest first: llama.cpp's partition)
             names = gguf.strings("tokenizer.ggml.tokens")
             self._bpe = _native.BpeEncoder(names, gguf.strings("tokenizer.ggml.merges"),
                                            ignore_merges=pre in IGNORE_MERGES)
             self._special_ids = {names[i]: int(i) for i in np.flatnonzero((types == T_CONTROL) | (types == T_USER))}
-            self._special = re.compile("(" + "|".join(re.escape(t) for t in sorted(self._special_ids, key=len,
-                                                                                    reverse=True)) + ")")
+            self._special = texts_of(list(self._special_ids), group=True)
+        self.plain_data = pre in PLAIN_DATA
         # the tokens decode_bytes writes: text and user-defined tokens; with special the control tokens too
         self._decoded = {False: np.isin(types, (T_NORMAL, T_USER)), True: np.isin(types, (T_NORMAL, T_USER, T_CONTROL))}
         if preserved:
@@ -143,10 +152,14 @@ class BpeTokenizer:
         self.eos = int(gguf.meta["tokenizer.ggml.eos_token_id"])
 
     def encode(self, text: str) -> list[int]:
+        if self.plain_data and DATA in text:  # (data in it, ``as_data``: the special tokens cut out, the rest as text)
+            ids, pattern = self._specials()
+            return [t for k, part in enumerate(pattern.split(text)) if part
+                    for t in ([ids[part]] if k % 2 else self.encode_plain(part.replace(DATA, "")))]
         if self._split is None:
             return self.tokenizer.encode(text).tolist()
         out: list[int] = []
-        for k, part in enumerate(self._special.split(text)):
+        for k, part in enumerate(self._specials()[1].split(text)):
             if k % 2:
                 out.append(self._special_ids[part])
             elif part:
@@ -176,6 +189,15 @@ class BpeTokenizer:
             self._plain = gigatoken.Tokenizer.from_json(self._plain_json())
         return self._plain.encode(text).tolist()
 
+    def _specials(self) -> tuple[dict[str, int], re.Pattern[str]]:
+        """The special tokens (control and user-defined) by their texts, and a pattern that splits a text at them."""
+        if self._special is None:
+            pieces = self.vocabulary()[0]
+            self._special_ids = {pieces[i].decode("utf-8", "replace"): int(i)
+                                 for i in np.flatnonzero((self.types == T_CONTROL) | (self.types == T_USER))}
+            self._special = texts_of(list(self._special_ids), group=True)
+        return self._special_ids, self._special
+
     def vocabulary(self) -> tuple[list[bytes], list[int]]:
         """Every token's bytes as a generation's text has them (a control token's text too) and the special tokens
         (``special_ids``)."""
@@ -191,6 +213,27 @@ class BpeTokenizer:
         return self.decode_bytes(ids, special=special).decode("utf-8", errors="replace")
 
 
+def as_data[T](gguf: GGUFFile, value: T) -> T:
+    """``value`` (messages, the tools: dicts and lists of strings) as data where the file's chat protocol has a
+    message's text as data (``PLAIN_DATA``: Qwen4's): each control token's text in its strings marked (``DATA``),
+    which ``BpeTokenizer.encode`` writes as text, as ``encode_plain`` does; elsewhere ``value`` itself (the texts'
+    control tokens become their ids, as llama.cpp's ``parse_special`` reads a prompt)."""
+    if gguf.meta.get("tokenizer.ggml.pre") not in PLAIN_DATA:
+        return value
+    types = np.asarray(gguf.meta["tokenizer.ggml.token_type"])
+    controls = texts_of(list(json.loads(gguf.strings_json("tokenizer.ggml.tokens", np.flatnonzero(types == T_CONTROL)))))
+
+    def mark(v: object) -> object:
+        if isinstance(v, str):
+            return controls.sub(lambda m: m[0][0] + DATA + m[0][1:], v)
+        if isinstance(v, dict):
+            return {mark(k): mark(x) for k, x in v.items()}
+        if isinstance(v, list | tuple):
+            return type(v)(mark(x) for x in v)
+        return v
+    return mark(value)  # type: ignore[return-value]
+
+
 def chat_prompt(gguf: GGUFFile, messages: list[dict[str, object]], *, enable_thinking: bool = False,
                 tools: list[dict[str, object]] | None = None, preserve_thinking: bool = False,
                 template: str | None = None, **variables: object) -> str:
@@ -198,6 +241,7 @@ def chat_prompt(gguf: GGUFFile, messages: list[dict[str, object]], *, enable_thi
     in its place), up to the assistant's turn: ``<|im_start|>assistant\\n<think>\\n`` (thinking), or with an empty
     thought ``<think>\\n\\n</think>\\n\\n``; ``tools``: the functions the model may call; ``preserve_thinking``:
     the answers before the last user message keep their thoughts (Qwen3.6's template and later; Qwen3.5's and Qwen3's
-    drop them); ``variables``: the template's others (``reasoning_effort``: Qwen3.8's), over these."""
-    return render_chat(gguf, messages, tools=tools, template=template,
+    drop them); ``variables``: the template's others (``reasoning_effort``: Qwen3.8's), over these. The messages and
+    the tools are data where the file's chat protocol has them so (``as_data``)."""
+    return render_chat(gguf, as_data(gguf, messages), tools=as_data(gguf, tools), template=template,
                        **{"enable_thinking": enable_thinking, "preserve_thinking": preserve_thinking, **variables})
