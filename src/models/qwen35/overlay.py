@@ -262,6 +262,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
                 if b.fmt not in odd:
                     experts[b.fmt] = experts.get(b.fmt, 0) | (1 if r.name == "exp_gu" else 2)
         experts = tuple(sorted(experts.items()))
+        downs = tuple(sorted({f for r in xr if r.name == "exp_down" for b in r.blocks for f in (b.fmt, b.fmt2) if f}))
         paged = paged_formats(gguf, fmts, wide=cfg.moe and max(img.R[f] for f in fmts) > 16, rot=self.paro,
                               nbytes=tiles if self.paro else None, slots=slots)  # (PARO: its image's rows, not the
         # file's F16 tensors)
@@ -278,7 +279,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
                                       tail_pairs=any(b.pt for r in img.regions for b in r.blocks),
                                       **({"hc": cfg.hc} if cfg.hc else {}),
                                       **({"qsa": cfg.indexer_dim} if cfg.hc and cfg.indexer_heads else {}),
-                                      tall=tall, experts=experts)
+                                      tall=tall, experts=experts, downs=downs)
         self.g8 = self.gsh is not None and self.gsh.slots == 8  # (the GDN core of 8 slots: ``gdn``'s "8 slots")
         self.g4 = self.gsh is not None and slots == 4 and self.gsh.chunk  # (chunkwise of 4: ``gdn``'s "Chunkwise", "4 slots")
         self.blocks = self.g4 or self.g8  # (a chunkwise core: the states at the ends of blocks of 8 positions, ``GdnCursor.half``)

@@ -199,6 +199,25 @@ void {{ p }}_pgx_{{ f | lower }}(const float *__restrict r, {{ p }}_mw *__restri
 {% endif %}
 }
 {% endfor %}
+{% if xacc %}
+
+{% for f in xacc %}
+
+// (the main core's page of {{ f }}: its third entry, a down tile's acc of slots 0 .. 3 after ``hacc8c``, ``acc4``'s;
+// external, as ``pgr_route``)
+void {{ p }}_pga_{{ f | lower }}({{ p }}_mw *__restrict ws, float *__restrict aw)
+{
+    {{ p }}_st *__restrict st = ws->st;
+    {{ p }}_xacc<0>(ws, aw + {{ ACC_AT // 4 }}, st->ns, st->aq, st->aw);
+}
+
+// (the helper's page of {{ f }}: its second entry, a down tile's acc of slots 4 .. 7: K_HACC8's command, ``hacc8c``'s)
+void {{ p }}_pha_{{ f | lower }}(const int32_t *__restrict cmd)
+{
+    {{ p }}_xacc<4>(al::addr<{{ p }}_mw>(cmd[0]), al::addr<float>({{ ACC8_AT }}), cmd[3], cmd[1], cmd[2]);
+}
+{% endfor %}
+{% endif %}
 
 {% endif %}
 {% elif part == "entries" %}
@@ -273,7 +292,12 @@ __attribute__((minsize)) void {{ p }}_hacc8c({{ p }}_mw *__restrict ws, int32_t 
 
 __attribute__((minsize)) void {{ p }}_acc4({{ p }}_mw *__restrict ws, float *__restrict aw)
 {
+{% if xacc %}
+    if (ws->st->aw)  // (the down format's page, ``pga``; 0: hc, an hcu's tile, ``hacc8c``: no down's, a page without it)
+        {{ mp }}_pg_entry<void({{ p }}_mw *, float *), 2>()(ws, aw);
+{% else %}
     {{ p }}_accs<0>(ws, aw + {{ ACC_AT // 4 }}, ws->st->ns, ws->st->aq, ws->st->aw);
+{% endif %}
 }
 
 {% endif %}

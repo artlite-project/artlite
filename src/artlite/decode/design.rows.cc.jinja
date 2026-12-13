@@ -190,6 +190,50 @@ template <unsigned N>
 
 {% if moe %}
 
+{% if xacc %}
+// (8 slots, ``xacc``: a down tile of ``xdn``, 16-row blocks at a 16-aligned row, rows valid in whole blocks) Its acc of
+// slots S0 .. S0 + 3, as ``accs``: each block's rows 0 .. 7 and 8 .. 15 of the 4 slots ([slot 4][r 8] of yt's halves)
+// at once onto the slots' grids into acc ([slot - S0][H] fp32: ``gacc``; F_ACC0 stores; slots from S on keep theirs),
+// the halves' lanes zeroed (S0 0 in a step of 4 slots at most: every slot's)
+template <int S0>
+__attribute__((noinline)) void {{ p }}_xacc({{ p }}_mw *__restrict ws, float *__restrict acc, int S, int q, int w)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    float *__restrict yt = ws->yt;
+    const int nv = w & 255, nb = (w >> 16) & 15, n = (nv >> 4) < nb ? nv >> 4 : nb;
+    const int ns = (S0 == 0 && S > 4 ? 4 : S) - S0;  // (our slots in the step: 1 .. 4)
+    const aie::mask<32> keep = aie::mask<32>::from_uint32(~0u >> (32 - 8 * ns));
+    const aie::mask<32> st0 = aie::mask<32>::from_uint32((w >> 24) & 1 ? ~0u : 0u);
+    aie::vector<float, 32> m = {{ p }}_grid<32>(ws->inv, S0 + 3);  // (slot S0 + k's grid in lanes 8 k ..: selects,
+    // not concatenated 8-lane broadcasts, which compile to a lane insert each)
+    AIE_LOOP_UNROLL_FULL
+    for (int k = 2; k >= 0; k--)
+        m = aie::select(m, {{ p }}_grid<32>(ws->inv, S0 + k), aie::mask<32>::from_uint32(~0u >> (32 - 8 * (k + 1))));
+    float *__restrict y = yt + 8 * S0;
+    float *__restrict pa = acc + q;
+    AIE_LOOP_NO_UNROLL
+    for (int i = 0; i < 2 * n; i++, y += {{ 8 * SLOTS }}, pa += 8) {  // (block i / 2's rows 8 (i & 1) ..: yt's half i)
+        const aie::vector<float, 32> vg = aie::sub(aie::add(aie::load_v<32>(y), m), m);
+        const aie::vector<float, 32> old = aie::concat(aie::load_v<8>(pa), aie::load_v<8>(pa + {{ H }}),
+                                                       aie::load_v<8>(pa + {{ 2 * H }}), aie::load_v<8>(pa + {{ 3 * H }}));
+        const aie::vector<float, 32> nw = aie::select(old, aie::select(aie::add(old, vg), vg, st0), keep);
+        aie::store_v(pa, nw.template extract<8>(0));
+        aie::store_v(pa + {{ H }}, nw.template extract<8>(1));
+        aie::store_v(pa + {{ 2 * H }}, nw.template extract<8>(2));
+        aie::store_v(pa + {{ 3 * H }}, nw.template extract<8>(3));
+        aie::store_v(y, aie::zeros<float, 32>());
+    }
+    // (the halves of blocks without valid rows; S0 0 in a step of 4 slots at most: every half's lanes of the helper's
+    // slots too, which has no command)
+    const bool all = S0 == 0 && S <= 4;
+    float *__restrict z = yt + 8 * S0 + {{ 8 * SLOTS }} * (all ? 0 : 2 * n);
+    AIE_LOOP_NO_UNROLL
+    for (int i = all ? 0 : 2 * n; i < 2 * nb; i++, z += {{ 8 * SLOTS }}) {
+        aie::store_v(z, aie::zeros<float, 32>());
+        aie::store_v(z + (all ? 32 : 0), aie::zeros<float, 32>());
+    }
+}
+{% else %}
 // (8 slots, an expert's down: F_ACCUM) A down tile's rows after ``rows``' F_WS (w: its valid rows nv | its rows per block
 // R << 8 | its blocks nb << 16 | F_ACC0 << 24; block j's R rows at row q + R j, in yt's block j) of slots S0 .. s1 - 1
 // onto each slot's grid into acc ([slot - S0][H] fp32: ``gacc``; F_ACC0 stores), their lanes of yt's blocks zeroed. The
@@ -222,6 +266,7 @@ __attribute__((noinline)) void {{ p }}_accs({{ p }}_mw *__restrict ws, float *__
         for (int z = 0; z < zw; z += 32)
             aie::store_v(yt + 64 * i + 8 * S0 + z, aie::zeros<float, 32>());
 }
+{% endif %}
 {% endif %}
 {% else %}
 {% if qtails and not moe %}

@@ -2052,7 +2052,11 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
     }
 {% if SLOTS == 8 %}
     if (kind == {{ K_HACC8 }}) {  // (a down tile's acc of slots 4 .. 7, with the main core's of 0 .. 3: ``acc4``)
+{% if xacc %}
+        {{ mp }}_pg_entry<void(const int32_t *), 1>()(cmd);  // (the down format's page, ``pha``)
+{% else %}
         {{ p }}_accs<4>(al::addr<{{ p }}_mw>(cmd[0]), al::addr<float>({{ ACC8_AT }}), cmd[3], cmd[1], cmd[2]);
+{% endif %}
         return;
     }
 {% endif %}
