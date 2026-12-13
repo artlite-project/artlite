@@ -18,13 +18,20 @@ union {{ p }}_pw {
 struct {{ p }}_pf {
     bfloat16 P[{{ 256 * R }}], f[{{ 256 * R }}];
 };
+{% if QSA %}
+// (QSA) The pass's words (st)
+struct {{ p }}_qst {
+    int32_t g;  // (the group's index in the window)
+    int32_t kind;  // (its kind: 0 no key of the core's queries attended, skipped; 1 some; 2 all)
+    int32_t first;  // (the pass's first group still to come: its maxima raised)
+};
+{% endif %}
 {{ region_struct(p ~ "_ws", w, o="float", q={"p": "al::panel", "g": "bfloat16"}, sc="float", m="float", b="float", l="float",
-                 lh="int32_t", lv="int16_t", jl="int16_t", bm="int16_t", st="int32_t", mc="int16_t", mk="uint32_t", o1="float") }}
+                 lh="int32_t", lv="int16_t", jl="int16_t", bm="int16_t", st=p ~ "_qst", mc="int16_t", mk="uint32_t", o1="float") }}
 {% if QSA %}
 // (QSA) bm: the window's selection [group {{ QW }}][query 8] int16 (a byte each: bit 2 k + h of query q's = record k's
-// keys 4 h .. 4 h + 3 attended); st: [0] the group's index in the window, [1] its kind (0 no key of the core's queries
-// attended: skipped, 1 some, 2 all), [2] the pass's first group still to come (its maxima raised); mc: lane 8 q + j: 1 for
-// j < 4, else 2; mk: the group's 4 records' keep masks (64 bits each: lane 8 q + j attended)
+// keys 4 h .. 4 h + 3 attended); mc: lane 8 q + j: 1 for j < 4, else 2; mk: the group's 4 records' keep masks (64 bits
+// each: lane 8 q + j attended)
 {% endif %}
 {% else %}
 // The softmax's scratch pw: a row panel's P, f, or a rescale's row maxima
@@ -197,7 +204,7 @@ void {{ p }}_init({{ p }}_ws *__restrict ws)
     al::zero<{{ R * 64 }}, 64>(ws->b);
     al::zero<{{ R * 64 }}, 64>(ws->l);
 {% if QSA %}
-    ws->st[2] = 1;
+    ws->st->first = 1;
 {% endif %}
 }
 
@@ -232,7 +239,7 @@ __attribute__((noinline)) void {{ p }}_qk1(const al::panel *__restrict q, const 
 {% endif %}
     }
 {% if QSA %}
-    if (ws->st[1] == 1) {  // (keys no query of the row attends: -16384)
+    if (ws->st->kind == 1) {  // (keys no query of the row attends: -16384)
         const aie::vector<float, 64> ninf = aie::broadcast<float, 64>(-16384.0f);
         const uint32_t *__restrict mk = ws->mk;
         aie::store_v(sc, aie::select(ninf, a0.template to_vector<float>(), aie::mask<64>::from_uint32(mk[0], mk[1])));
@@ -257,12 +264,12 @@ void {{ p }}_qk(const al::panel *__restrict kr, {{ p }}_ws *__restrict ws)
 {% if QSA %}
     {  // (the group's selection: its kind, and the records' keep masks when some keys are attended; a group past the
         // window, a chunk's padding's: all)
-        const int32_t g = ws->st[0];
+        const int32_t g = ws->st->g;
         const int16_t *__restrict m = ws->bm + 8 * (g < {{ QW }} ? g : 0);
         const uint32_t *__restrict w = reinterpret_cast<const uint32_t *>(m);
         const uint32_t any = w[0] | w[1] | w[2] | w[3], all = w[0] & w[1] & w[2] & w[3];
         const int32_t kind = g >= {{ QW }} || all == 0x00FF00FFu ? 2 : any == 0 ? 0 : 1;
-        ws->st[1] = kind;
+        ws->st->kind = kind;
         if (kind == 0)
             return;
         if (kind == 1) {
@@ -339,7 +346,7 @@ void {{ p }}_soft({{ p }}_ws *__restrict ws, {{ p }}_pw *__restrict pw,{% if TWO
     return;
 {% endif %}
 {% if QSA %}
-    if (ws->st[1] == 0)  // (a group the core's queries do not attend: no scores)
+    if (ws->st->kind == 0)  // (a group the core's queries do not attend: no scores)
         return;
 {% endif %}
 {% if "ev_soft" in ablate %}
@@ -383,12 +390,12 @@ void {{ p }}_soft({{ p }}_ws *__restrict ws, {{ p }}_pw *__restrict pw,{% if TWO
     }
 {% if TWO %}
     // (both panels' P in one pass each; a raise for both when a row of either exceeds the bound: pw its scratch)
-    if (!{{ p1 }}<{{ 8 * R }}>(ws->sc, pf->P, pf->f) || {{ "ws->st[2]" if QSA else "g == 0" }}) {
+    if (!{{ p1 }}<{{ 8 * R }}>(ws->sc, pf->P, pf->f) || {{ "ws->st->first" if QSA else "g == 0" }}) {
         for (int h = 0; h < {{ R }}; h++)
             {{ p }}_raise(ws->sc + 256 * h, ws->o + {{ OPS }} * h, ws->l + 64 * h, ws->m + 64 * h, ws->b + 64 * h, pw->rm);
         {{ p1 }}<{{ 8 * R }}>(ws->sc, pf->P, pf->f);
 {% if QSA %}
-        ws->st[2] = 0;  // (the pass's first group with scores: QSA's groups before it skipped)
+        ws->st->first = 0;  // (the pass's first group with scores: QSA's groups before it skipped)
 {% endif %}
     }
     {{ tp2 }}<{{ 4 * R }}>(pf->P, pf->f, pw->pp.hi.p{{ ", pw->pp.lo.p" if PP == 2 }});
@@ -456,8 +463,8 @@ void {{ p }}_soft({{ p }}_ws *__restrict ws, {{ p }}_pw *__restrict pw,{% if TWO
 void {{ p }}_pv(const al::panel *__restrict v, {{ p }}_ws *__restrict ws, const {{ p }}_pw *__restrict pw)
 {
 {% if QSA %}
-    ws->st[0]++;
-    if (ws->st[1] == 0)
+    ws->st->g++;
+    if (ws->st->kind == 0)
         return;
 {% endif %}
 {% if "pv" in ablate %}
@@ -575,7 +582,7 @@ void {{ p }}_mcopy(const bfloat16 *__restrict a, {{ p }}_ws *__restrict ws, int3
     }
     aie::store_v(ws->mc, aie::select(aie::broadcast<int16, 64>(1), aie::broadcast<int16, 64>(2),
                                      aie::mask<64>::from_uint64(0xF0F0F0F0F0F0F0F0ull)));
-    ws->st[0] = 0;
+    ws->st->g = 0;
 }
 
 {% endif %}

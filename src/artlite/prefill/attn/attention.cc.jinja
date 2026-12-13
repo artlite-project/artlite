@@ -1,23 +1,36 @@
 
 // The attention core's buffers: wo = o [row block RB][db ND][8 x 8] fp32 (row block j QH + h: block j of head h; pairs
-// of row blocks 2 p, 2 p + 1){% if OC == 2 %}, in two copies {{ OS }} floats apart (P V reads one and writes the other: st[15] the
+// of row blocks 2 p, 2 p + 1){% if OC == 2 %}, in two copies {{ OS }} floats apart (P V reads one and writes the other: st->cur the
 // current one){% endif %}; q: per pair its Q panels [d-block pair ND / 2][hi 2 p, lo 2 p, hi 2 p + 1, lo 2 p + 1]
 // [d-block 2]; pp: [pair][record][row block 2]{{ "[hi, lo]" if PP == 2 else "" }} P panels; ws (bytes): sc [pair][record CR][row block 2] tiles of
 // [v 64 | f 64] bf16 (``vf``: the terms of 2^(A - 128), A = s + 192 - m: s the scores in log2 units, lane 8 q + k; m the
 // row's reference maximum), bias [row block][64] (192 - m), l [row block][64] (P's row sums, in every lane of the row),
-// vm [64] bf16 (the chunk's largest v per lane so far), up int32 (``soft`` raises), st
-// [16] int32 (the chunk's first record relative to
-// the core's first block, skip, the pass's first record{% if WIN %}, the masks below the rows' segments, the least and the
-// largest segment start of the core's rows, the chunk's first record, the window's, the history's chunks, the chunk's
-// first key (chunk-relative){% if RING %}, the pass's cache group{% endif %}, the pass's first computed chunk to come); lo
-// [QB][64] int16 (per query block its rows' segment starts, chunk-relative, per lane 8 q + i) and [64] int16 (lane 8 q + i:
-// i{% elif NC %}, the chunk's masks, the least and the largest lo of the core's rows, the chunk's first key, the least and
-// the largest hi, the pass's first computed chunk to come, the state's end S); lh [lo 8 QB][hi 8 QB] int16 (the core's
-// rows' own keys lo .. hi - 1: ``seg``{% else %}, the pass's first computed chunk to come{% endif %})
+// vm [64] bf16 (the chunk's largest v per lane so far), up int32 (``soft`` raises), st (the pass's and the chunk's
+// words){% if WIN %}, lo [QB][64] int16 (per query block its rows' segment starts, chunk-relative, per lane 8 q + i) and
+// [64] int16 (lane 8 q + i: i){% elif NC %}, lh [lo 8 QB][hi 8 QB] int16 (the core's rows' own keys lo .. hi - 1:
+// ``seg``){% endif +%}
 struct {{ p }}_tile {
     bfloat16 v[64], f[64];
 };
-{{ region_struct(p ~ "_ws", w, sc=p ~ "_tile", bias="float", l="float", vm="bfloat16", up="int32_t", st="int32_t", lo="int16_t",
+struct {{ p }}_st {
+    int32_t rho;  // (the chunk's first record relative to the core's first query block: block j's is rho - j)
+    int32_t skip;  // (the chunk is skipped)
+    int32_t p0;  // (the pass's first record)
+    int32_t msk;  // (WIN: the chunk reaches below a row's segment; NC: a row does not see all of its keys)
+    int32_t lo0, lo1;  // (the least and the largest segment start (WIN) or lo (NC) of the core's rows)
+    int32_t c0;  // (WIN: the chunk's first record)
+    int32_t w0;  // (the window's first record, or the near part's)
+    int32_t nfar;  // (the stream's chunks from position 0 before it: the history's, the far part's)
+    int32_t kc;  // (the chunk's first key, chunk-relative)
+    union { int32_t g, h0, fend; };  // (RING: the pass's cache group; NC: the least hi; INK: the far part's real end record)
+    union { int32_t slot, h1; };  // (RING: the group's slot; NC: the largest hi)
+    int32_t first;  // (the pass's first computed chunk to come: ``raise``)
+    int32_t g0;  // (RING: the chunk's first group every row sees)
+    int32_t hk;  // (the chunk's first key every row sees: WIN's lead, NC's state end)
+    int32_t cur;  // (OC 2: o's current copy)
+};
+static_assert(sizeof({{ p }}_st) == 64);
+{{ region_struct(p ~ "_ws", w, sc=p ~ "_tile", bias="float", l="float", vm="bfloat16", up="int32_t", st=p ~ "_st", lo="int16_t",
                  lh="int16_t", gt="float", sk="float", rp="al::panel", isk="float", bt="float", tt="float", ep="al::panel") }}
 
 namespace {
@@ -150,7 +163,7 @@ __attribute__((noinline)) void {{ p }}_maskset({{ p }}_tile *__restrict sc, cons
     const int16_t *__restrict lh = ws->lh;
     const aie::vector<int16, 8> i8 = aie::load_v<8>({{ p }}_lane8);
     const aie::vector<int16, 64> i = al::concat(i8, i8, i8, i8, i8, i8, i8, i8);
-    const int16_t s0 = (int16_t)(ws->st[14] - kc);
+    const int16_t s0 = (int16_t)(ws->st->hk - kc);
     for (int j = 0; j < {{ QB }}; j++) {
         const int16_t *__restrict l = lh + 8 * j;
         const aie::vector<int16, 64> lo = al::concat({% for q in range(8) %}aie::broadcast<int16, 8>((int16_t)(l[{{ q }}] - kc)){{ ", " if not loop.last }}{% endfor %});
@@ -306,41 +319,41 @@ __attribute__((minsize)) void {{ p }}_init({{ p }}_ws *__restrict ws, float *__r
     for (int b = 0; b < {{ RB }}; b++)
         aie::store_v(ws->bias + 64 * b, aie::broadcast<float, 64>(240.0f));
     al::zero<{{ RB * 64 }}, 64>(ws->l);
-    ws->st[2] = p8 + {{ 4 * QB }} * ({{ M }} * bg + bb);
-    ws->st[12] = 1;  // (the pass's first computed chunk to come: ``raise``)
+    ws->st->p0 = p8 + {{ 4 * QB }} * ({{ M }} * bg + bb);
+    ws->st->first = 1;  // (the pass's first computed chunk to come: ``raise``)
 {% if OC == 2 %}
-    ws->st[15] = 0;  // (o's current copy)
+    ws->st->cur = 0;  // (o's current copy)
 {% endif %}
 {% if SWA %}
-    ws->st[7] = p8 + {{ RG }} * (bg - {{ WG }});  // (the window's first record: {{ WG }} groups before the pass's)
+    ws->st->w0 = p8 + {{ RG }} * (bg - {{ WG }});  // (the window's first record: {{ WG }} groups before the pass's)
 {% endif %}
 {% if INK %}
 {% if SWA %}
-    ws->st[8] = 0;  // (no far chunks)
+    ws->st->nfar = 0;  // (no far chunks)
 {% else %}
     // (the far chunks: from position 0, the near ones from {{ WG }} groups before the chunk's first; the far part's real end
     // record, 0 for a chunk within {{ WG + 1 }} groups of position 0: its one far group skipped, the near part from the guard on)
-    ws->st[7] = p8 - {{ RG * WG }};
-    ws->st[8] = nfar;
-    ws->st[10] = ffar;
+    ws->st->w0 = p8 - {{ RG * WG }};
+    ws->st->nfar = nfar;
+    ws->st->fend = ffar;
 {% endif %}
 {% endif %}
 {% if NC %}
-    ws->st[14] = hk;  // (the state's end: the keys below it every row sees)
+    ws->st->hk = hk;  // (the state's end: the keys below it every row sees)
 {% endif %}
 {% if WIN %}
-    int32_t *__restrict st = ws->st;
-    st[6] = p8;
+    {{ p }}_st *__restrict st = ws->st;
+    st->c0 = p8;
 {% if RING %}
-    st[10] = bg;  // (the pass's group: the ring's slots hold the chunk's groups bg - {{ R - 1 }} .. bg)
-    st[11] = bg % {{ R }};  // (its slot)
+    st->g = bg;  // (the pass's group: the ring's slots hold the chunk's groups bg - {{ R - 1 }} .. bg)
+    st->slot = bg % {{ R }};  // (its slot)
 {% else %}
-    st[7] = p8 + {{ RG }} * (bg > {{ WIN }} ? bg - {{ WIN - 1 }} : 1);  // (the window: the chunk's groups max(1, bg - {{ WIN - 1 }}) .. bg)
+    st->w0 = p8 + {{ RG }} * (bg > {{ WIN }} ? bg - {{ WIN - 1 }} : 1);  // (the window: the chunk's groups max(1, bg - {{ WIN - 1 }}) .. bg)
 {% endif %}
-    st[8] = fq;
-    st[14] = hk;  // (the chunk's first keys every row sees: a lead{% if RING %}, its groups out of the ring's window{% endif %})
+    st->nfar = fq;
+    st->hk = hk;  // (the chunk's first keys every row sees: a lead{% if RING %}, its groups out of the ring's window{% endif %})
 {% if RING %}
-    st[13] = hk / {{ 8 * RG }};
+    st->g0 = hk / {{ 8 * RG }};
 {% endif %}
 {% endif %}
 }
@@ -362,9 +375,9 @@ __attribute__((minsize)) void {{ p }}_seg(const int16_t *__restrict u, {{ p }}_w
     }
     for (int k = 0; k < 64; k++)
         lv[{{ 64 * QB }} + k] = k & 7;
-    int32_t *__restrict st = ws->st;
-    st[4] = mn;
-    st[5] = mx;
+    {{ p }}_st *__restrict st = ws->st;
+    st->lo0 = mn;
+    st->lo1 = mx;
 }
 
 // Chunk t of the pass's stream (the history's {{ CR }} t .., then the window's): its first record relative to the core's
@@ -376,34 +389,34 @@ __attribute__((minsize)) void {{ p }}_grp({{ p }}_ws *__restrict ws, int32_t t, 
 {% if "ev_chunk" in ablate %}
     event0();
 {% endif %}
-    int32_t *__restrict st = ws->st;
+    {{ p }}_st *__restrict st = ws->st;
 {% if RING %}
-    // (the held history's {{ HBC }} chunks from position 0, the history's below st[8]; then the ring's {{ R }} slots of {{ GQ }}
+    // (the held history's {{ HBC }} chunks from position 0, the history's below st->nfar; then the ring's {{ R }} slots of {{ GQ }}
     // chunks: slot j holds the chunk's group g = bg - (bg - j) mod {{ R }}, in the window when g >= max(0, bg - {{ WIN - 1 }}))
     int32_t rec, out;
     if (t < {{ HBC }}) {
         rec = {{ CR }} * t;
-        out = t >= st[8];
+        out = t >= st->nfar;
     } else {
         const int32_t u = t - {{ HBC }}, j = u / {{ GQ }};
-        int32_t d = st[11] - j;
+        int32_t d = st->slot - j;
         d = d < 0 ? d + {{ R }} : d;
-        const int32_t g = st[10] - d;
-        out = (d > {{ WIN - 1 }}) | (g < st[13]);
-        rec = st[6] + {{ RG }} * g + {{ CR }} * (u - {{ GQ }} * j);
+        const int32_t g = st->g - d;
+        out = (d > {{ WIN - 1 }}) | (g < st->g0);
+        rec = st->c0 + {{ RG }} * g + {{ CR }} * (u - {{ GQ }} * j);
     }
 {% else %}
-    const int32_t rec = t < st[8] ? {{ CR }} * t : st[7] + {{ CR }} * (t - st[8]);
+    const int32_t rec = t < st->nfar ? {{ CR }} * t : st->w0 + {{ CR }} * (t - st->nfar);
 {% endif %}
-    const int32_t kc = 8 * (rec - st[6]);
-    st[0] = rec - st[2] - {{ QB }} * r;
-    st[1] = (st[0] - {{ QB - 1 }} > 0) | ((kc >= st[14]) & (kc + {{ 8 * CR }} <= st[4]));
-    st[3] = (kc >= st[14]) & (kc < st[5]);
+    const int32_t kc = 8 * (rec - st->c0);
+    st->rho = rec - st->p0 - {{ QB }} * r;
+    st->skip = (st->rho - {{ QB - 1 }} > 0) | ((kc >= st->hk) & (kc + {{ 8 * CR }} <= st->lo0));
+    st->msk = (kc >= st->hk) & (kc < st->lo1);
 {% if RING %}
-    st[1] |= out;
-    st[3] &= !out;
+    st->skip |= out;
+    st->msk &= !out;
 {% endif %}
-    st[9] = kc;
+    st->kc = kc;
 }
 {% elif NC %}
 // The pass's rows' own keys (its SEG object: per row of the pass lo, int16, then from value 72 on hi; a row sees the
@@ -412,7 +425,7 @@ __attribute__((minsize)) void {{ p }}_seg(const int16_t *__restrict u, {{ p }}_w
 {
     const int16_t *__restrict s = u + {{ 8 * QB }} * r;
     int16_t *__restrict lh = ws->lh;
-    int32_t *__restrict st = ws->st;
+    {{ p }}_st *__restrict st = ws->st;
     int32_t l0 = s[0], l1 = s[0], h0 = s[288], h1 = s[288];  // (value 72 of the object: 288 of the unit, stream B's walk)
     for (int i = 0; i < {{ 8 * QB }}; i++) {
         const int32_t lo = s[i], hi = s[288 + i];
@@ -423,10 +436,10 @@ __attribute__((minsize)) void {{ p }}_seg(const int16_t *__restrict u, {{ p }}_w
         h0 = hi < h0 ? hi : h0;
         h1 = hi > h1 ? hi : h1;
     }
-    st[4] = l0;
-    st[5] = l1;
-    st[10] = h0;
-    st[11] = h1;
+    st->lo0 = l0;
+    st->lo1 = l1;
+    st->h0 = h0;
+    st->h1 = h1;
 }
 
 // Chunk t of the pass's stream (non-causal: keys kc = {{ 8 * CR }} t .. kc + {{ 8 * CR - 1 }} from position 0): skipped where every one of
@@ -437,14 +450,14 @@ __attribute__((minsize)) void {{ p }}_grp({{ p }}_ws *__restrict ws, int32_t t, 
 {% if "ev_chunk" in ablate %}
     event0();
 {% endif %}
-    int32_t *__restrict st = ws->st;
+    {{ p }}_st *__restrict st = ws->st;
     const int32_t kc = {{ 8 * CR }} * t, ke = kc + {{ 8 * CR }};
-    st[1] = (kc >= st[11]) | ((kc >= st[14]) & (ke <= st[4]));
-    st[3] = !((ke <= st[14]) | ((kc >= st[5]) & (ke <= st[10])));
-    st[9] = kc;
+    st->skip = (kc >= st->h1) | ((kc >= st->hk) & (ke <= st->lo0));
+    st->msk = !((ke <= st->hk) | ((kc >= st->lo1) & (ke <= st->h0)));
+    st->kc = kc;
 }
 {% elif INK %}
-// (ink) Chunk t of the pass's stream ({{ "the window's: from st[7] on" if SWA else "the far part's (records " ~ CR ~ " t ..) below st[8], then the near part's from st[7]" }}): its first
+// (ink) Chunk t of the pass's stream ({{ "the window's: from st->w0 on" if SWA else "the far part's (records " ~ CR ~ " t ..) below st->nfar, then the near part's from st->w0" }}): its first
 // record relative to the core's first query block (rho0: block j's record is rho0 - j), skipped when past every one of
 // the core's queries, {{ "below every query's window" if SWA else "beyond the far part's real end (a far chunk) or below it (a near one)" }}, or the guard's
 __attribute__((minsize)) void {{ p }}_grp({{ p }}_ws *__restrict ws, int32_t t, int32_t r)
@@ -452,14 +465,14 @@ __attribute__((minsize)) void {{ p }}_grp({{ p }}_ws *__restrict ws, int32_t t, 
 {% if "ev_chunk" in ablate %}
     event0();
 {% endif %}
-    int32_t *__restrict st = ws->st;
-    const int32_t far = t < st[8];
-    const int32_t rec = far ? {{ CR }} * t : st[7] + {{ CR }} * (t - st[8]);
-    st[0] = rec - st[2] - {{ QB }} * r;
+    {{ p }}_st *__restrict st = ws->st;
+    const int32_t far = t < st->nfar;
+    const int32_t rec = far ? {{ CR }} * t : st->w0 + {{ CR }} * (t - st->nfar);
+    st->rho = rec - st->p0 - {{ QB }} * r;
 {% if SWA %}
-    st[1] = (st[0] - {{ QB - 1 }} > 0) | (st[0] + {{ CR - 1 }} < -{{ WR }}) | (rec < 0);
+    st->skip = (st->rho - {{ QB - 1 }} > 0) | (st->rho + {{ CR - 1 }} < -{{ WR }}) | (rec < 0);
 {% else %}
-    st[1] = (st[0] - {{ QB - 1 }} > 0) | (rec < 0) | (far ? rec >= st[10] : rec < st[10]);
+    st->skip = (st->rho - {{ QB - 1 }} > 0) | (rec < 0) | (far ? rec >= st->fend : rec < st->fend);
 {% endif %}
 }
 
@@ -467,7 +480,7 @@ __attribute__((minsize)) void {{ p }}_grp({{ p }}_ws *__restrict ws, int32_t t, 
 __attribute__((minsize)) void {{ p }}_efar({{ p }}_ws *__restrict ws, int32_t t, int32_t r)
 {
     {{ p }}_grp(ws, t, r);
-    if (ws->st[1])
+    if (ws->st->skip)
         return;
     float *__restrict bt = ws->bt;
     AIE_LOOP_NO_UNROLL
@@ -482,14 +495,14 @@ __attribute__((minsize)) void {{ p }}_grp({{ p }}_ws *__restrict ws, int32_t t, 
 {% if "ev_chunk" in ablate %}
     event0();
 {% endif %}
-    int32_t *__restrict st = ws->st;
+    {{ p }}_st *__restrict st = ws->st;
 {% if SWA %}
-    const int32_t rec = st[7] + {{ CR }} * t;  // (skipped: past every query, below every query's window, or the guard's)
-    st[0] = rec - st[2] - {{ QB }} * r;
-    st[1] = (st[0] - {{ QB - 1 }} > 0) | (st[0] + {{ CR - 1 }} < -{{ WR }}) | (rec < 0);
+    const int32_t rec = st->w0 + {{ CR }} * t;  // (skipped: past every query, below every query's window, or the guard's)
+    st->rho = rec - st->p0 - {{ QB }} * r;
+    st->skip = (st->rho - {{ QB - 1 }} > 0) | (st->rho + {{ CR - 1 }} < -{{ WR }}) | (rec < 0);
 {% else %}
-    st[0] = {{ CR }} * t - st[2] - {{ QB }} * r;
-    st[1] = st[0] - {{ QB - 1 }} > 0;
+    st->rho = {{ CR }} * t - st->p0 - {{ QB }} * r;
+    st->skip = st->rho - {{ QB - 1 }} > 0;
 {% endif %}
 }
 {% endif %}
@@ -625,14 +638,14 @@ __attribute__((noinline, minsize)) void {{ p }}_tmul(const al::panel *__restrict
 // row's reference; a chunk all at distances past the table (1024: the bias zero) the references alone
 __attribute__((noinline, minsize)) void {{ p }}_ebias(const bfloat16 *__restrict e, {{ p }}_ws *__restrict ws, int32_t t, int32_t r)
 {
-    {{ p }}_grp(ws, ws->st[8] + t, r);  // (t: the near part's chunk)
-    int32_t *__restrict st = ws->st;
-    if (st[1])
+    {{ p }}_grp(ws, ws->st->nfar + t, r);  // (t: the near part's chunk)
+    {{ p }}_st *__restrict st = ws->st;
+    if (st->skip)
         return;
     aie::set_rounding(aie::rounding_mode::conv_even);
     float *__restrict bt = ws->bt;
     const float *__restrict bias = ws->bias;
-    if (st[0] < -{{ (1024 + 31) // 8 }}) {  // (the core's nearest key 8 (-rho0) - 31 or more positions back: no bias)
+    if (st->rho < -{{ (1024 + 31) // 8 }}) {  // (the core's nearest key 8 (-rho0) - 31 or more positions back: no bias)
         AIE_LOOP_NO_UNROLL
         for (int i = 0; i < {{ RB * CR }}; i++)
             aie::store_v(bt + 64 * i, aie::load_v<64>(bias + 64 * (i / {{ CR }})));
@@ -682,7 +695,7 @@ void {{ p }}_qk(const al::panel *__restrict q, const al::panel *__restrict k, {{
 {% if "qk" in ablate %}
     return;
 {% endif %}
-    if (ws->st[1])
+    if (ws->st->skip)
         return;
 {% if "ev_qk" in ablate %}
     event0();
@@ -829,30 +842,30 @@ void {{ p }}_soft({{ p }}_ws *__restrict ws, float *__restrict wo, al::panel *__
 {% if "soft" in ablate %}
     return;
 {% endif %}
-    int32_t *__restrict st = ws->st;
-    if (st[1])
+    {{ p }}_st *__restrict st = ws->st;
+    if (st->skip)
         return;
-    const int32_t first = st[12];
-    st[12] = 0;
+    const int32_t first = st->first;
+    st->first = 0;
 {% if "ev_soft" in ablate %}
     event0();
 {% endif %}
     aie::set_rounding(aie::rounding_mode::conv_even);
     {{ p }}_tile *__restrict sc = ws->sc;
 {% if NC %}
-    if (st[3])  // (a row does not see all of the chunk's keys)
-        {{ p }}_maskset(sc, ws, st[9]);
+    if (st->msk)  // (a row does not see all of the chunk's keys)
+        {{ p }}_maskset(sc, ws, st->kc);
 {% else %}
-    if (st[0] + {{ CR - 1 }} >= 0)  // (the chunk reaches the first block's queries)
-        {{ p }}_mask(sc, st[0]);
+    if (st->rho + {{ CR - 1 }} >= 0)  // (the chunk reaches the first block's queries)
+        {{ p }}_mask(sc, st->rho);
 {% endif %}
 {% if SWA %}
-    if (st[0] - {{ QB - 1 }} <= -{{ WR }})  // (the chunk reaches below the last block's window)
-        {{ p }}_maskw(sc, st[0]);
+    if (st->rho - {{ QB - 1 }} <= -{{ WR }})  // (the chunk reaches below the last block's window)
+        {{ p }}_maskw(sc, st->rho);
 {% endif %}
 {% if WIN %}
-    if (st[3])  // (the chunk reaches below a row's segment)
-        {{ p }}_masklo(sc, ws->lo, st[9]);
+    if (st->msk)  // (the chunk reaches below a row's segment)
+        {{ p }}_masklo(sc, ws->lo, st->kc);
 {% endif %}
     if (ws->up[0]) {
 {% if "ev_raise" in ablate %}
@@ -878,7 +891,7 @@ void {{ p }}_pv(const al::panel *__restrict v, {{ p }}_ws *__restrict ws, float 
 {% if "pv" in ablate %}
     return;
 {% endif %}
-    if (ws->st[1]) {
+    if (ws->st->skip) {
 {% if "ev_chunk" in ablate %}
         if (u)
             event1();
@@ -891,11 +904,11 @@ void {{ p }}_pv(const al::panel *__restrict v, {{ p }}_ws *__restrict ws, float 
     aie::set_rounding(aie::rounding_mode::conv_even);
     float *__restrict o = wo + {{ 32 * ND }} * u;
 {% if OC == 2 %}
-    int32_t *__restrict st = ws->st;
-    const int32_t cur = st[15];
+    {{ p }}_st *__restrict st = ws->st;
+    const int32_t cur = st->cur;
     {{ p }}_pvh(pp, v, o + {{ OS }} * cur, o + {{ OS }} * (1 - cur));
     if (u)
-        st[15] = 1 - cur;
+        st->cur = 1 - cur;
 {% else %}
     {{ p }}_pvh(pp, v, o, o);
 {% endif %}

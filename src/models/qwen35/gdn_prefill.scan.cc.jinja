@@ -19,6 +19,17 @@ struct {{ p }}_sw {
     float r1[64], uf[128];
     al::panel rp[2], u[4];
 };
+{% if PACK %}
+// A chunk's segment words (``cuts``): lane masks are two words each, of the 8 x 8 blocks [j 8][t 8]
+struct {{ p }}_cw {
+    int32_t dist[16];  // (the tokens' distances from their segments' first, 3 from 3 on)
+    int32_t n;  // (the last one's: carried to the next chunk)
+    int32_t any;  // (a segment starts in the chunk: Gamma_C 0, the state zeroed)
+    uint32_t gz[4];  // (per token block the tokens of Gamma 0: from the first segment start on)
+    uint32_t ez[4];  // (per token block those of E15 cut: before the last segment start)
+    uint32_t pairs[6];  // (the blocks 00, 10, 11: lane 8 t + s where s lies below t's latest segment start)
+};
+{% endif %}
 // The scan core's workspace (GdnScanOperator.workspace_parts()): the common regions, then the groups that take the
 // same bytes in turn
 {{ region_struct(p ~ "_gates", wg.gates, g="float", er=p ~ "_er", ed="float", lt="bfloat16", tr="float", rb="bfloat16") }}
@@ -27,7 +38,7 @@ struct {{ p }}_sw {
 {{ region_struct(p ~ "_vconv", wg.vconv, yc="bfloat16", ys="bfloat16") }}
 {% endif %}
 {{ region_struct(p ~ "_common", wcom, wc="bfloat16", rows="bfloat16", yc="bfloat16", ys="bfloat16", vt="bfloat16", kt="al::panel",
-                 fv="float", pn="al::panel", dc="bfloat16", up="al::panel", pk="int32_t", cv0="bfloat16", tf="int32_t") }}
+                 fv="float", pn="al::panel", dc="bfloat16", up="al::panel", pk=p ~ "_cw", cv0="bfloat16", tf="int32_t") }}
 struct {{ p }}_ws : {{ p }}_common {
     union {
         {{ p }}_gates gates;
@@ -83,25 +94,22 @@ __attribute__((noinline)) void {{ p }}_conv8(const bfloat16 *__restrict r, const
 {% if PACK %}
 
 // A lane mask of two words (``cuts``)
-[[clang::always_inline]] inline aie::mask<64> {{ p }}_lanes(const int32_t *__restrict w)
+[[clang::always_inline]] inline aie::mask<64> {{ p }}_lanes(const uint32_t *__restrict w)
 {
-    return aie::mask<64>::from_uint64((uint64_t)(uint32_t)w[1] << 32 | (uint32_t)w[0]);
+    return aie::mask<64>::from_uint64((uint64_t)w[1] << 32 | w[0]);
 }
 
-// A chunk whose tokens of the bits sb are segments' first (E[t][s] of s < u <= t, u such a token, cut): st[0 ..] the
-// tokens' distances from their segments' first (3 from 3 on; the last's carried in st[16]), st[17] any (Gamma_C 0:
-// the state zeroed); as lane masks (two words each) of the 8 x 8 blocks [j 8][t 8], [18 ..] per token block the tokens
-// of Gamma 0 (from the first on), [22 ..] those of E15 cut (before the last); [26 ..] the pairs of the blocks 00, 10,
-// 11 (lane 8 t + s: s below t's latest first token)
-__attribute__((noinline, minsize)) void {{ p }}_cuts(unsigned sb, int32_t *__restrict st)
+// A chunk whose tokens of the bits sb are segments' first (E[t][s] of s < u <= t, u such a token, cut): its words
+// (``cw``; gz and ez written whole)
+__attribute__((noinline, minsize)) void {{ p }}_cuts(unsigned sb, {{ p }}_cw *__restrict st)
 {
-    for (int i = 18; i < 32; i++)
-        st[i] = 0;
-    int h = -1, n = st[16];
+    for (int i = 0; i < 6; i++)
+        st->pairs[i] = 0;
+    int h = -1, n = st->n;
     unsigned gz = 0, ez = 0;
     for (int t = 0; t < 16; t++) {
         n = (sb >> t) & 1u ? 0 : n < 3 ? n + 1 : 3;
-        st[t] = n;
+        st->dist[t] = n;
         if ((sb >> t) & 1u) {
             h = t;
             ez = (1u << t) - 1u;
@@ -109,33 +117,33 @@ __attribute__((noinline, minsize)) void {{ p }}_cuts(unsigned sb, int32_t *__res
         gz |= (h >= 0 ? 1u : 0u) << t;
         const uint32_t lo = h > 0 ? (1u << (h < 8 ? h : 8)) - 1u : 0u, hi = h > 8 ? (1u << (h - 8)) - 1u : 0u;
         const int sh = 8 * (t & 3), k = t >> 2;  // (row t's byte of its block's words)
-        st[26 + k] |= lo << sh;
+        st->pairs[k] |= lo << sh;
         if (t >= 8)
-            st[28 + k] |= hi << sh;
+            st->pairs[2 + k] |= hi << sh;
     }
-    st[16] = n;
-    st[17] = sb != 0;
+    st->n = n;
+    st->any = sb != 0;
     for (int b = 0; b < 2; b++) {  // (a token block's 8 bits in every j row)
-        st[18 + 2 * b] = st[19 + 2 * b] = ((gz >> (8 * b)) & 0xFFu) * 0x01010101u;
-        st[22 + 2 * b] = st[23 + 2 * b] = ((ez >> (8 * b)) & 0xFFu) * 0x01010101u;
+        st->gz[2 * b] = st->gz[2 * b + 1] = ((gz >> (8 * b)) & 0xFFu) * 0x01010101u;
+        st->ez[2 * b] = st->ez[2 * b + 1] = ((ez >> (8 * b)) & 0xFFu) * 0x01010101u;
     }
 }
 
 // X^T, Y^T of a j-block (xy: [X tb 0 | X tb 1 | Y tb 0 | Y tb 1]) zero for the tokens of Gamma 0 (S0's terms gone
 // exactly: mulff's products of bf16 hi and lo parts would leave x's low bits in x + (Gamma - 1) x)
-__attribute__((noinline, minsize)) void {{ p }}_xyz(float *__restrict xy, const int32_t *__restrict st)
+__attribute__((noinline, minsize)) void {{ p }}_xyz(float *__restrict xy, const {{ p }}_cw *__restrict st)
 {
     AIE_LOOP_NO_UNROLL
     for (int b = 0; b < 4; b++)
-        aie::store_v(xy + 64 * b, aie::select(aie::load_v<64>(xy + 64 * b), aie::zeros<float, 64>(), {{ p }}_lanes(st + 18 + 2 * (b & 1))));
+        aie::store_v(xy + 64 * b, aie::select(aie::load_v<64>(xy + 64 * b), aie::zeros<float, 64>(), {{ p }}_lanes(st->gz + 2 * (b & 1))));
 }
 
 // U^T of a j-block's token blocks (u: [tb 2][64]) zero for the tokens of E15 cut (their terms of the state gone)
-__attribute__((noinline, minsize)) void {{ p }}_uz(float *__restrict u, const int32_t *__restrict st)
+__attribute__((noinline, minsize)) void {{ p }}_uz(float *__restrict u, const {{ p }}_cw *__restrict st)
 {
     AIE_LOOP_NO_UNROLL
     for (int b = 0; b < 2; b++)
-        aie::store_v(u + 64 * b, aie::select(aie::load_v<64>(u + 64 * b), aie::zeros<float, 64>(), {{ p }}_lanes(st + 22 + 2 * b)));
+        aie::store_v(u + 64 * b, aie::select(aie::load_v<64>(u + 64 * b), aie::zeros<float, 64>(), {{ p }}_lanes(st->ez + 2 * b)));
 }
 
 // The state quarter zeroed (a segment's first token in the chunk: Gamma_C = 0)
@@ -308,7 +316,7 @@ __attribute__((noinline)) void {{ p }}_decays(const float *__restrict gt, {{ p }
 // M00, M10, M11 at pn + 2, 6, 8, 10 panels (rolled over the blocks: program memory)
 __attribute__((noinline)) void {{ p }}_lm(const float *__restrict gt, const float *__restrict g,
                                         const float *__restrict ed, bfloat16 *__restrict lb, al::panel *__restrict pn{% if PACK %},
-                                        const int32_t *__restrict st{% endif %})
+                                        const {{ p }}_cw *__restrict st{% endif %})
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const al::BV nI = al::neg_eye();
@@ -318,7 +326,7 @@ __attribute__((noinline)) void {{ p }}_lm(const float *__restrict gt, const floa
         const aie::vector<float, 64> e = aie::load_v<64>(ed + 64 * b);
 {% if PACK %}
         // (the pairs across a segment's first token: ``cuts``)
-        const aie::mask<64> cut = {{ p }}_lanes(st + 26 + 2 * b);
+        const aie::mask<64> cut = {{ p }}_lanes(st->pairs + 2 * b);
         const aie::vector<float, 64> l = aie::select(al::mulff<64>(al::rep8_t(aie::load_v<8>(gt + 16 + 8 * (b > 0))),
                                                                    aie::add(kk, al::mulff<64>(e, kk))), aie::zeros<float, 64>(), cut);
 {% else %}
@@ -460,7 +468,7 @@ __attribute__((noinline)) void {{ p }}_decay(const float *__restrict si, float *
 __attribute__((noinline)) void {{ p }}_solve(const float *__restrict xy, const bfloat16 *__restrict vt,
                                            const float *__restrict fv, const al::panel *__restrict pn,
                                            bfloat16 *__restrict o, al::panel *__restrict up, {{ p }}_sw *__restrict sw{% if PACK %},
-                                           const int32_t *__restrict st{% endif %})
+                                           const {{ p }}_cw *__restrict st{% endif %})
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     const al::BV nI = al::neg_eye();
@@ -602,7 +610,7 @@ __attribute__((minsize)) void {{ p }}_vinit(const bfloat16 *__restrict s, {{ p }
 {% endif %}
 {% if PACK %}
     if (k == 0)
-        ws->pk[16] = 3;  // (no segment start in the window)
+        ws->pk->n = 3;  // (no segment start in the window)
 {% endif %}
 }
 
@@ -630,10 +638,10 @@ void {{ p }}_chunk(const {{ p }}_rec *__restrict b, const bfloat16 *__restrict v
     aie::set_rounding(aie::rounding_mode::conv_even);
     bfloat16 *__restrict ys = ws->{{ VC }}ys;
 {% if PACK %}
-    int32_t *__restrict pk = ws->pk;  // (``cuts``: d = -2 the segments' first tokens)
+    {{ p }}_cw *__restrict pk = ws->pk;  // (``cuts``: d = -2 the segments' first tokens)
     {{ p }}_cuts(al::flt(aie::load_v<16>(b->g[h >> 1]), -1.5f).to_uint32(), pk);
-    {{ p }}_vblock(v, ws, ys, pk);
-    {{ p }}_vblock(v + 256, ws, ys + 256, pk + 8);
+    {{ p }}_vblock(v, ws, ys, pk->dist);
+    {{ p }}_vblock(v + 256, ws, ys + 256, pk->dist + 8);
 {% else %}
 {% if TREE %}
     const int32_t first = b->mask[0] == 0x3F800000;
@@ -669,7 +677,7 @@ void {{ p }}_chunk(const {{ p }}_rec *__restrict b, const bfloat16 *__restrict v
                       pk{% endif %});
     }
 {% if PACK %}
-    if (pk[17])  // (a segment's first token in the chunk: Gamma_C = 0, S0 gone exactly)
+    if (pk->any)  // (a segment's first token in the chunk: Gamma_C = 0, S0 gone exactly)
         {{ p }}_szero(S);
     else
         {{ p }}_decay(S, S, ws->dc);
