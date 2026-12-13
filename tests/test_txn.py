@@ -251,8 +251,9 @@ def _transaction_words(n: int) -> np.ndarray:
 
 
 def _fake_transaction(words: np.ndarray) -> object:
-    """A Transaction without a buffer: its words, no spin."""
-    return types.SimpleNamespace(buffer=None, words=words, durations=[], spin_after_us=lambda: -1)
+    """A Transaction with a stand-in instruction buffer (none: released, ``_staged`` copies its words into the device's
+    stream buffer): its words, no spin."""
+    return types.SimpleNamespace(buffer=object(), words=words, durations=[], spin_after_us=lambda: -1)
 
 
 def _hang(idx: int) -> _native.DispatchError:

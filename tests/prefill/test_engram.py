@@ -142,11 +142,11 @@ def test_ring_layout() -> None:
     """``to_ring`` then ``ring_rows`` at p: the rows back (positions before 0 left out)."""
     rng = np.random.default_rng(0)
     for p in (3, 9, 10, 37):
-        ring = np.zeros(COLS * HC * 3 * 6 * CH * 4, np.uint8)
+        ring = np.zeros(COLS * HC * 3 * 8 * CH * 4, np.uint8)
         rows = rng.standard_normal((COLS, HC, HIST, CH)).astype(np.float32)
         E.to_ring(ring, rows, p)
         back = E.ring_rows(ring, p)
         keep = p - HIST + np.arange(HIST) >= 0
         assert np.array_equal(back[:, :, keep], rows[:, :, keep])
-        r = ring.view(np.float32).reshape(COLS, HC, 3, 6, CH)
-        assert np.array_equal(r[:, :, :, :3], r[:, :, :, 3:])
+        r = ring.view(np.float32).reshape(COLS, HC, 3, 8, CH)
+        assert np.array_equal(r[:, :, :, :4], r[:, :, :, 4:])
