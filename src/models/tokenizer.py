@@ -89,7 +89,7 @@ def unicode_classes(cps: np.ndarray) -> np.ndarray:
 
 def special_ids(types: np.ndarray) -> list[int]:
     """The special tokens of a GGUF vocabulary (``tokenizer.ggml.token_type``) for structured output: the control ones
-    (llama.cpp's llguidance adapter's rule; the user-defined ones - Qwen's ``<tool_call>``, ``<think>``, LFM3's
+    (llama.cpp's llguidance adapter's rule; the user-defined ones - Qwen3.5's ``<tool_call>``, ``<think>``, LFM3's
     ``<parameter=`` - are text a model writes, as a grammar spells it)."""
     return [int(i) for i in np.flatnonzero(types == T_CONTROL)]
 
@@ -107,9 +107,10 @@ def texts_of(names: list[str], *, group: bool = False) -> re.Pattern[str]:
 
 
 class BpeTokenizer:
-    """``encode`` / ``decode`` as llama.cpp tokenizes for this vocabulary (special tokens parsed). ``preserved``: control
-    tokens that a generation's text writes (a model's block markers, ``Model.blocks``: llama.cpp's preserved tokens),
-    decoded as text, as the user-defined ones are."""
+    """``encode`` / ``decode`` as llama.cpp tokenizes for this vocabulary (special tokens parsed). ``preserved``: the
+    tokens of a model's markers, which a generation's text writes (llama.cpp's preserved tokens: Inkling's blocks,
+    ``Model.blocks``; Qwen's thought and tool calls), decoded as text where they are control tokens, as the user-defined
+    ones are."""
 
     def __init__(self, gguf: GGUFFile, *, preserved: Sequence[str] = ()):
         pre = gguf.meta.get("tokenizer.ggml.pre")

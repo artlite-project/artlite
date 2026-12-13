@@ -718,7 +718,7 @@ def bpe_tokenizer_json(gguf: GGUFFile, pattern: str | None, *, ignore_merges: bo
     """A Hugging Face tokenizer.json of a GGUF byte-level BPE vocabulary (``tokenizer.ggml.model == "gpt2"``), for
     ``gigatoken.Tokenizer.from_json``: the normal tokens (type 1) and the merges; the control and user-defined
     tokens (types 3, 4) as added tokens, recognized in a text (llama.cpp's ``parse_special``; ``special`` False: the
-    control ones left out, their text encoding as text, the user-defined ones kept: text a model writes, Qwen's
+    control ones left out, their text encoding as text, the user-defined ones kept: text a model writes, Qwen3.5's
     ``<tool_call>``); ``pattern`` the split regex in its tokenizer.json form (one of the schemes
     gigatoken implements; None: no split, each text one piece, the caller's pieces); the text NFC-normalized first where
     the file says so (``tokenizer.ggml.normalizer.nfc``: llama.cpp's converter writes it for an NFC tokenizer.json, and

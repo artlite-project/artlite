@@ -90,6 +90,9 @@ from .prefill_hc import HcPrefill
 THINK_SAMPLING = {"temp": 1.0, "top_k": 20, "top_p": 0.95}
 PLAIN_SAMPLING = {"temp": 0.7, "top_k": 20, "top_p": 0.8}
 MINICPMV_SAMPLING = {"temp": 0.7, "top_k": 100, "top_p": 0.95, "penalty_repeat": 1.03}
+# the thought's and the tool calls' markers, a token each, which the generated text keeps (llama.cpp's preserved tokens
+# of its Qwen formats): Qwen3.5 / 3.6 / 3.8's files have them as user-defined tokens, Qwen4's as control tokens
+MARKERS = ("<think>", "</think>", "<tool_call>", "</tool_call>")
 log = logging.getLogger("artlite")
 
 
@@ -586,7 +589,7 @@ class Qwen(Model):
 
     name = "Qwen3.5"
     thinks = True
-    reasoning = ("<think>", "</think>")
+    reasoning = MARKERS[:2]
     thought_first = True
     turn, user_turn = "<|im_start|>", "<|im_start|>user"
     projectors = minicpmv_npu.PROJECTORS + qwen3vl_npu.PROJECTORS
@@ -647,7 +650,7 @@ class Qwen(Model):
             wide = lay_out(True)
             image = wide if wide.screen else image
         self.weights = WeightBuffer(image)
-        self.tokenizer = BpeTokenizer(self.gguf)
+        self.tokenizer = BpeTokenizer(self.gguf, preserved=MARKERS)
         self.eos_token_ids = self.cfg.eos_token_ids
         self.minicpmv = self.cfg.rope_section_order == "zyxt"
         if self.minicpmv:

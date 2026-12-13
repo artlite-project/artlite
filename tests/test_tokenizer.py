@@ -13,6 +13,7 @@ import pytest
 
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import flint_gguf, inkling_gguf, lfm3_gguf, qwen3_gguf, qwen4_gguf, qwen_gguf, spark_gguf
+from models.qwen35.qwen import MARKERS
 from models.templating import chat_template, effort_levels, template_option, thought_end
 from models.tokenizer import BpeTokenizer, chat_prompt
 
@@ -79,6 +80,18 @@ def test_encode(pre: str, i: int) -> None:
     ids = t.encode(text)
     assert ids == llama_tokenize(path, text)
     assert t.decode(ids, special=True) == text
+
+
+@pytest.mark.parametrize("path", [qwen_gguf("Q4_K_M", "9B"), qwen4_gguf()], ids=["qwen35", "qwen4"])
+def test_markers(path: str) -> None:
+    """Qwen's markers stay in a generation's text (``qwen.MARKERS``: user-defined tokens in Qwen3.5's file, control
+    tokens in Qwen4's); the other control tokens do not."""
+    require(path)
+    t = BpeTokenizer(GGUFFile(path), preserved=MARKERS)
+    reply = "<think>ok</think><tool_call>\n<function=f>\n</function>\n</tool_call>"
+    ids = t.encode("<|im_start|>assistant\n" + reply + "<|im_end|>")
+    assert [t.decode([i], special=True) for i in ids if t.types[i] != 1] == ["<|im_start|>", *MARKERS, "<|im_end|>"]
+    assert t.decode(ids) == "assistant\n" + reply
 
 
 @pytest.mark.parametrize("thinking", [False, True])
