@@ -302,8 +302,20 @@ def _drafter_of(model: str, kind: str) -> str | None:
 
 def qwen_dflash_of(model: str) -> str | None:
     """The DFlash2 drafter (GGUF architecture ``dflash``) of a qwen35 model file: the file of a repository ``<model's
-    repository>-DFlash2-GGUF`` (z-lab's for Qwen3.8-27B; ``_drafter_of``)."""
-    return _drafter_of(model, "DFlash2")
+    repository>-DFlash2-GGUF`` (z-lab's for Qwen3.8-27B; ``_drafter_of``), else the Q4_K_M file ``dflash-*-Q4_K_M.gguf``
+    in the ``MTP`` folder of the model's own repository (unsloth's for Qwen4-35B-A3B; the model in it or in a folder of
+    its quantization)."""
+    found = _drafter_of(model, "DFlash2")
+    if found or not model.endswith(".gguf"):
+        return found
+    d = os.path.dirname(os.path.abspath(model))
+    for repo in (d, os.path.dirname(d)):
+        mtp = os.path.join(repo, "MTP")
+        files = sorted(f for f in os.listdir(mtp) if re.fullmatch(r"dflash-.*-Q4_K_M\.gguf", f)) \
+            if os.path.isdir(mtp) else []
+        if files:
+            return os.path.join(mtp, files[0])
+    return None
 
 
 def qwen_dspine_of(model: str) -> str | None:
@@ -1368,9 +1380,10 @@ class DFlashConfig:
     """A DFlash2 block drafter (GGUF architecture ``dflash``, llama.cpp's ``src/models/dflash.cpp``), from the metadata of
     its file: ``layers`` of ``hidden`` with ``ffn``, ``heads`` query heads over ``kv_heads`` KV heads of ``head_dim``
     (RMS-normed per dim, NeoX pairs on all of them), a block of ``block`` positions (``mask_token`` past the anchor),
-    each layer's attention over the ``window`` positions before a row and the whole block; per group of ``conv_group``
-    channels a conv of ``conv_kernel`` taps along the block; a selector of the ``top_k`` best logits per position in
-    ``rank`` dims; ``taps``: the model's layers whose inputs feed its cache."""
+    each layer's attention over the ``window`` positions before a row and the whole block (``causal``: the block's rows
+    up to its own); per group of ``conv_group`` channels a conv of ``conv_kernel`` taps along the block; a selector of
+    the ``top_k`` best logits per position in ``rank`` dims; ``taps``: the model's layers whose inputs feed its cache
+    (a model with hyper-connections: their attention mixer's output, the block's input)."""
 
     layers: int
     hidden: int
@@ -1388,6 +1401,7 @@ class DFlashConfig:
     mask_token: int
     rms_norm_eps: float
     rope_base: float
+    causal: bool = False  # (the block's rows attend to the block's rows up to their own: RadixArk's Qwen4 drafter)
 
     @property
     def hidden_size(self) -> int:
@@ -1405,7 +1419,8 @@ class DFlashConfig:
                    conv_group=int(m("conv_group_size")), rank=int(m("selector_rank")), top_k=int(m("selector_top_k")),
                    taps=tuple(int(x) for x in m("target_layers")),
                    mask_token=int(gguf.meta["tokenizer.ggml.mask_token_id"]),
-                   rms_norm_eps=float(m("attention.layer_norm_rms_epsilon")), rope_base=float(m("rope.freq_base")))
+                   rms_norm_eps=float(m("attention.layer_norm_rms_epsilon")), rope_base=float(m("rope.freq_base")),
+                   causal=bool(gguf.meta.get("dflash.attention.causal", False)))
 
     def rope_theta(self, positions: np.ndarray | range | list) -> np.ndarray:
         """(n, head_dim / 2) float32 angles of positions (n,): pair i turns by p * base^(-2 i / head_dim), the factor

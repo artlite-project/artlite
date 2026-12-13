@@ -30,9 +30,10 @@
 // LAYERS / REGEX (the MTP layer's index, "g") as OUTDIR/mtp.<name>-<il>.npy, its logits as OUTDIR/mtp.logits.npy.
 //
 // --dflash: then the DFlash2 drafter as llama.cpp's draft-dflash runs it (``common/speculative.cpp``'s
-// common_speculative_impl_draft_dflash): the model's rows 0 .. P - 1 injected (their target layers' inputs, in ubatches of
-// UBATCH), then the block at P: tokens[P] and mask tokens at P .. P + block_size - 1, non-causal (causal where the file's
-// dflash.attention.causal says: a DSpine drafter). OUTDIR/dflash.taps.npy:
+// common_speculative_impl_draft_dflash): the model's rows 0 .. P - 1 injected (their target layers' inputs, Qwen4's their
+// attention mixer's output where the build has PR #33695, in ubatches of UBATCH), then the block at P: tokens[P] and mask
+// tokens at P .. P + block_size - 1, non-causal (causal where the file's dflash.attention.causal says: a DSpine drafter,
+// Qwen4's DFlash2). OUTDIR/dflash.taps.npy:
 // (P, taps, hidden); its tensors matching REGEX (of every layer and without one) as OUTDIR/dflash.<name>-<il>.npy, stacked
 // over the rows of each graph (the injection's, the block's); OUTDIR/dflash.lattice.npy: (block_size, hidden): per block
 // position the candidates' ids (as float32 values), then their scores [predecessor][candidate]. --dflash-random: the taps
@@ -44,6 +45,11 @@
 #include "ggml.h"
 #include "llama-ext.h"
 #include "llama.h"
+
+// (llama.cpp PR #33695's DFlash2 inputs, weak: absent from the builds without it, which tap the layers' inputs)
+enum llama_layer_input : uint8_t;
+__attribute__((weak)) llama_layer_input llama_model_dflash2_default_layer_input(const llama_model * target);
+__attribute__((weak)) void llama_set_dflash_layer_inputs(llama_context * ctx, const llama_model * draft, llama_layer_input source);
 
 #include <sys/resource.h>
 
@@ -418,8 +424,13 @@ int main(int argc, char ** argv) {
             return 1;
         }
         tap_layers.assign(llama_model_target_layer_ids(dfm), llama_model_target_layer_ids(dfm) + llama_model_target_layer_ids_n(dfm));
-        for (const int32_t l : tap_layers) {
-            llama_set_embeddings_layer_inp(ctx, (uint32_t) l, true);
+        if (llama_set_dflash_layer_inputs && llama_model_dflash2_default_layer_input) {
+            // (a build with llama.cpp PR #33695: the target's own DFlash2 input, Qwen4's attention mixer output)
+            llama_set_dflash_layer_inputs(ctx, dfm, llama_model_dflash2_default_layer_input(model));
+        } else {
+            for (const int32_t l : tap_layers) {
+                llama_set_embeddings_layer_inp(ctx, (uint32_t) l, true);
+            }
         }
     }
     for (int p = 0; p < n && !dflash_random;) {

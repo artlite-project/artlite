@@ -75,13 +75,16 @@ class DFlash:
 
     def attention(self, L: int, q: np.ndarray, k: np.ndarray, v: np.ndarray, p: int) -> np.ndarray:
         """Layer L's attention of a block at p: rows q (T, heads, d), the block's K and V (T, KV heads, d) over the
-        cached positions before p: non-causal in the block, a row at r past the positions of r - window and before."""
+        cached positions before p: non-causal in the block (``cfg.causal``: up to the row's own position), a row at r
+        past the positions of r - window and before."""
         cfg = self.cfg
         T = q.shape[0]
         ws = max(0, p - cfg.window + 1)
         kc, vc = np.concatenate([self.K[L, ws:p], k]), np.concatenate([self.V[L, ws:p], v])
         P = np.arange(ws, p + T)
         mask = P[None, :] <= (p + np.arange(T))[:, None] - cfg.window
+        if cfg.causal:
+            mask |= P[None, :] > (p + np.arange(T))[:, None]
         kv = np.arange(cfg.heads) // (cfg.heads // cfg.kv_heads)
         s = np.einsum("thd,phd->thp", q, kc[:, kv]) * np.float32(1 / np.sqrt(cfg.head_dim))
         s = np.where(mask[:, None, :], -np.inf, s)

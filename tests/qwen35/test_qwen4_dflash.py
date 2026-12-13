@@ -1,0 +1,82 @@
+"""Qwen4-35B-A3B's DFlash2 block drafter (unsloth's ``MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf``, RadixArk's: 16 query heads
+over 2 KV heads, a causal block of 8; taps = the attention mixer's output of layers 20 .. 36): ``dflash_ref.DFlash``
+(fp32) against llama.cpp's draft-dflash on llama.cpp's taps (a build with PR #33695 takes the mixer's output, master the
+streams' mean: the test compares the drafters on the same taps either way)."""
+
+import numpy as np
+import pytest
+
+from artlite.gguf_model import GGUFFile
+from artlite.model_config import DFlashConfig, qwen4_gguf, qwen_dflash_of
+from models.tokenizer import BpeTokenizer
+
+from .. import np_ops
+from ..common import essays
+from ..goldens.text import golden
+from ..model_files import require
+from ..numerics import rel, rel_max
+from . import dflash_ref
+
+pytestmark = pytest.mark.slow  # the whole 35B on llama.cpp's CPU
+
+NAMES = ("noise_norm", "attn_conv_in", "Qcur", "Kcur", "Vcur", "attn_conv_out", "ffn_inp", "ffn_conv_in", "ffn_out", "ffn_conv_out", "l_out")
+
+
+def _files() -> tuple[str, str]:
+    model = qwen4_gguf()
+    require(model)
+    path = qwen_dflash_of(model)
+    if path is None:
+        pytest.skip(f"no DFlash2 drafter of {model}")
+    return model, path
+
+
+def test_config() -> None:
+    """The file's drafter: GQA 8:1, causal, the taps of the GDN layers."""
+    _, path = _files()
+    cfg = DFlashConfig.from_gguf(GGUFFile(path))
+    assert (cfg.heads, cfg.kv_heads, cfg.head_dim, cfg.block, cfg.causal, cfg.taps) == (16, 2, 128, 8, True,
+                                                                                        (20, 24, 28, 32, 36))
+
+
+def test_ref() -> None:
+    """The injection, the block's tensors per layer and the selector against llama.cpp on its taps."""
+    model, path = _files()
+    ids = BpeTokenizer(GGUFFile(model)).encode(essays()[:800])[:96]
+    P = 80
+    names = "|".join((*NAMES, "inp_g_embeddings", "Kcur_injected", "Vcur_injected", "result_norm", "result_output"))
+    g = golden(model, ids, ubatch=len(ids), logits="none", dflash=path, dflash_at=P, dflash_names=names)
+    taps = np.ascontiguousarray(g.dflash("taps"))
+    d = dflash_ref.DFlash(path, model, 256)
+    assert rel_max(d.inject(taps, np.arange(P)), g.dflash("inp_g_embeddings")) < 0.02
+    for L in range(d.cfg.layers):
+        assert rel_max(d.K[L, :P], np.asarray(g.dflash("Kcur_injected", L))) < 0.04
+        assert rel_max(d.V[L, :P], np.asarray(g.dflash("Vcur_injected", L))) < 0.04
+    emb = np_ops.f32(d.model.rows("token_embd.weight", [ids[P]] + [d.cfg.mask_token] * (d.cfg.block - 1)))
+    out = d.block(emb, P)
+    for L in range(d.cfg.layers):
+        for n in NAMES:
+            # (the conv-in rows: llama.cpp's Q8_K activations through the dynamic coefficients, one channel (1153, a
+            # large-norm one) up to 0.8 off where it is ~0.5: 5-6% in RMS, the conv-out rows and the residual within 6%)
+            if n.endswith("conv_in"):
+                assert rel(out[f"{n}-{L}"], np.asarray(g.dflash(n, L))) < 0.08, (n, L)
+            else:
+                assert rel_max(out[f"{n}-{L}"], np.asarray(g.dflash(n, L))) < 0.08, (n, L)
+    logits = np.asarray(g.dflash("result_output"))
+    assert rel_max(out["logits"], logits) < 0.05  # (3.6%: the last layer's residual 5.6% off at its maximum)
+    assert (out["logits"].argmax(-1) == logits.argmax(-1)).all()
+    k, T = d.cfg.top_k, d.cfg.block
+    lat = np.asarray(g["dflash.lattice"])
+    drafts = d.walk(lat[:, :k].astype(np.int64), lat[:, k:k + k * k].reshape(T, k, k))
+    cand, score = d.lattice(out["logits"], out["gate"], ids[P])
+    # llama.cpp's walk on our lattice: each of its drafts our best candidate after its predecessor, or within 1 of it
+    # (the lattices' scores, up to ~20, are up to 0.7 apart), until llama.cpp's own lattice has a near tie (its choice
+    # within 1 of its runner-up): past it the walks part ways at noise
+    lc, lsc = lat[:, :k].astype(np.int64), lat[:, k:k + k * k].reshape(T, k, k)
+    for i, t in enumerate(drafts, 1):
+        own = np.sort(lsc[i, 0 if i == 1 else list(lc[i - 1]).index(drafts[i - 2])])
+        if own[-1] - own[-2] < 1:
+            break
+        c = 0 if i == 1 else list(cand[i - 1]).index(drafts[i - 2])
+        assert t in cand[i] and score[i, c].max() - score[i, c, list(cand[i]).index(t)] < 1, (i, drafts)
+    assert i > 1, drafts
