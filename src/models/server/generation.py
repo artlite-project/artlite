@@ -46,6 +46,7 @@ class Generation:
         self.kept = 0  # (the prompt's tokens that were cached)
         self.drafted0 = self.accepted0 = self.d0 = 0
         self.logits: Any = None
+        self.due: list[int] | None = None  # (the prompt's end, its checkpoint not taken yet: ``_checkpoint``)
         # a forced call: its opener ends the prompt (``early``), or follows the thought where one may come first
         # (``late``)
         self.force: str | None = None
@@ -146,7 +147,7 @@ class Generation:
 
     def _prompt(self, last: Any) -> None:
         """The prompt through the NPU (in parts: a checkpoint after each), the logits at its end (a forced opener
-        after it)."""
+        after it); the end's checkpoint waits for the first token (``_checkpoint``)."""
         ids, kept, npu, cache = self.ids, self.kept, self.npu, self.cache
         self._progress(0)
         at = kept
@@ -158,9 +159,16 @@ class Generation:
             self.logits = last
         else:
             self.logits = npu.forward(ids[at:] + self.early, progress=lambda i, b=at - kept: self._progress(b + i))
-            cache.checkpoint(ids + self.early, self.logits)
+            self.due = ids + self.early
         self._forced(self.early)
         self.t1 = time.perf_counter()
+
+    def _checkpoint(self) -> None:
+        """The prompt end's checkpoint (``PromptCache.checkpoint``), once the first token's text was sent: the token
+        comes from the prompt's logits, so the device holds the prompt's end until the generation's next step."""
+        if self.due is not None:
+            tokens, self.due = self.due, None
+            self.cache.checkpoint(tokens, self.logits)
 
     def _times(self, t: float) -> dict[str, Any]:
         npu = self.npu
@@ -243,6 +251,7 @@ class Generation:
                 piece = self.text.feed(token)
                 s, hit = self.stop.feed(piece)
                 self._send(self._parse(s))
+                self._checkpoint()
                 if hit:
                     self.finish = "stop"
                     break
@@ -266,6 +275,7 @@ class Generation:
                     kind = "end" if ending else "opener" if forcing else None
                     break
         finally:
+            self._checkpoint()  # (the first token ended the step)
             npu.idle()  # (the generator stays suspended where the reading stopped)
         return kind
 
