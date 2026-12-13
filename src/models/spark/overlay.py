@@ -43,7 +43,7 @@ from artlite.decode import attn256 as attn
 from artlite.decode import phases as mp
 from artlite.decode.attn256 import F_ATT, KIND_FULL, KIND_SWA, M_KIND, M_WREC
 from artlite.decode.attn256_steps import AttentionSteps, AttnStep, pass_subs
-from artlite.decode.model import CacheRows, ModelOverlay, Snapshot, StepKey, host_bytes, paged_formats
+from artlite.decode.model import CacheRows, ModelOverlay, Snapshot, StepKey, paged_formats
 from artlite.decode.protocol import (
     F_EMITR,
     F_GU,
@@ -403,7 +403,7 @@ class SparkOverlay(ModelOverlay):
         swa = [L for L in self.kv_off if self.ring_groups(L)]
         gs = self._window_groups(position)
         gb, kv = attn.OBJS * self.T, self.dev.view("KV")
-        a = host_bytes((len(swa), self.ash.kvh, len(gs), gb))
+        a = np.empty((len(swa), self.ash.kvh, len(gs), gb), np.uint8)
         for i, L in enumerate(swa):
             for h in range(self.ash.kvh):
                 base = self.kv_off[L] + h * self.attn_steps.head_bytes(L)

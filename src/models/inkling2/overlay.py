@@ -79,7 +79,7 @@ from artlite.decode.attn import (
 )
 from artlite.decode.attn_overlay import AttentionOverlay, CacheKind, CacheUse
 from artlite.decode.design import BLEND_OBJECTS
-from artlite.decode.model import InputRegion, Snapshot, host_bytes
+from artlite.decode.model import InputRegion, Snapshot
 from artlite.decode.protocol import (
     B_F32,
     B_PAIR,
@@ -471,7 +471,7 @@ class InklingOverlay(AttentionOverlay):
         kv, parts = self.dev.view("KV"), []
         for o, n in self._conv_regions():
             self.dev.fetch("KV", o, n)
-            a = host_bytes((n,))
+            a = np.empty((n,), np.uint8)
             a[:] = kv[o:o + n]
             parts.append(a)
         snap.extra["conv"] = (parts, self._hbase[self.seq])

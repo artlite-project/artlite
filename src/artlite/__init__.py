@@ -37,6 +37,11 @@ import ml_dtypes
 import numpy as np
 from numpy.typing import DTypeLike
 
+# numpy's arrays in 4 KB pages: numpy asks for huge pages (madvise) from 4 MB on, and where RAM lacks free 2 MB pages (a
+# model's buffers, its files in the page cache) the kernel frees one inside each page fault - beside Qwen4's 20 GB an
+# image encoder's 16 MB of outputs took 0.2 - 0.5 s to read instead of 16 ms, a 600 MB copy ~1 s instead of ~0.15 s
+np._core.multiarray._set_madvise_hugepage(False)
+
 from . import profiling, settings, txn
 from .backend import _native  # (first: the backend ARTLITE_BACKEND selects is artlite._native)
 from .operators.base import ArgDirection, ArgSpec

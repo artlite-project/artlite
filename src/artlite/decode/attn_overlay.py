@@ -64,7 +64,7 @@ from .attn import (
     Attn,
     U,
 )
-from .model import CacheRows, InputRegion, ModelOverlay, Snapshot, host_bytes
+from .model import CacheRows, InputRegion, ModelOverlay, Snapshot
 from .protocol import (
     C_LEN,
     F_POST,
@@ -713,7 +713,7 @@ class AttentionOverlay(ModelOverlay):
         snap = super().snapshot(position)
         gb, kvv, parts = self.G * self.T, self.dev.view("KV"), []
         for L, kind, g0, g1 in self._ring_groups(position):
-            a = host_bytes((self.kv_heads, g1 - g0, gb))
+            a = np.empty((self.kv_heads, g1 - g0, gb), np.uint8)
             for h in range(self.kv_heads):
                 for i, g in enumerate(range(g0, g1)):
                     o = self.kv_base(L, h) + kind.slot(g) * gb

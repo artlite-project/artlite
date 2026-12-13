@@ -67,7 +67,7 @@ from artlite.decode.attn256 import F_ATT, M_ALANE, M_AMASK, M_BRANCH
 from artlite.decode.attn256_steps import AttentionSteps, pass_subs
 from artlite.decode.design import PG_ONE_CHANNEL, rows_bytes
 from artlite.decode.hc import HcTransfers
-from artlite.decode.model import CacheRows, ModelOverlay, Snapshot, StepKey, host_bytes, paged_formats
+from artlite.decode.model import CacheRows, ModelOverlay, Snapshot, StepKey, paged_formats
 from artlite.decode.protocol import (
     B_F32,
     F_EMITR,
@@ -1188,7 +1188,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             for name in ("GSTATE", "GOBJ", "GHDR"):
                 self.dev.fetch(name)
                 v = self.dev.view(name)[self._gspan()] if name == "GSTATE" else self.dev.view(name)
-                extra[name] = host_bytes(v.shape)
+                extra[name] = np.empty(v.shape, np.uint8)
                 extra[name][:] = v
         extra["cursor"] = self.cur.copy()
         extra["rope"] = self.rope.copy()

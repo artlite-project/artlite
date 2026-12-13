@@ -21,8 +21,6 @@ step's transaction (``_build``), its sub-steps (``subs``, repeating every ``peri
 """
 
 import inspect
-import math
-import mmap
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -123,15 +121,6 @@ def step_transactions(value: Any) -> list[Transaction]:
     return list({id(v.tr): v.tr for v in parts}.values())
 
 
-def host_bytes(shape: tuple[int, ...]) -> np.ndarray:
-    """An uninitialized uint8 host array in 4 KB pages: numpy asks for huge pages for large arrays, and when RAM runs
-    short of free pages (a model's file in the page cache) the kernel compacts memory for them first - a copy of
-    600 MB then takes ~1 s instead of ~0.15 s. (An anonymous mapping: no madvise, so no huge pages unless the system
-    makes every mapping huge.)"""
-    n = math.prod(shape)
-    return np.frombuffer(mmap.mmap(-1, max(n, 1)), np.uint8)[:n].reshape(shape)
-
-
 @dataclass(eq=False)
 class HostRecords:
     """Host copies of an overlay's KV records of positions start .. end - 1 (``ModelOverlay.read_records``): per cache
@@ -151,7 +140,7 @@ class HostRecords:
         assert self.start <= end <= self.end
         parts = []
         for pg, a in self.parts:
-            b = host_bytes((a.shape[0], -(-end // pg) - self.start // pg, a.shape[2]))
+            b = np.empty((a.shape[0], -(-end // pg) - self.start // pg, a.shape[2]), np.uint8)
             b[:] = a[:, :b.shape[1]]
             parts.append((pg, b))
         return HostRecords(self.start, end, parts)
@@ -970,7 +959,7 @@ class ModelOverlay:
         dev, kv, parts = self.dev, self.dev.view("KV"), []
         for offs, gb, pg in self.cache_rows():
             g0, g1 = start // pg, -(-end // pg)
-            a = host_bytes((len(offs), g1 - g0, gb))
+            a = np.empty((len(offs), g1 - g0, gb), np.uint8)
             for i, o in enumerate(offs):
                 dev.fetch("KV", o + g0 * gb, (g1 - g0) * gb)
                 a[i] = kv[o + g0 * gb:o + g1 * gb].reshape(g1 - g0, gb)
@@ -1000,7 +989,7 @@ class ModelOverlay:
         o, n = self.rings
         self.dev.fetch("KV", o, n)
         lo, hi = max(position - self.SLOTS, 0), min(position + 1, self.max_positions)
-        rings = host_bytes((n,))
+        rings = np.empty((n,), np.uint8)
         rings[:] = self.dev.view("KV")[o:o + n]
         return Snapshot(rings, self.vring.copy(), self._last_s, (lo, hi, self.read_records(lo, hi)))
 

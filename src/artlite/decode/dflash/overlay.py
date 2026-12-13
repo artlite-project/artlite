@@ -47,7 +47,7 @@ from artlite.decode.attn256 import F_ATT
 from artlite.decode.design import rows_bytes
 from artlite.decode.head import HeadTable
 from artlite.decode.image import Region
-from artlite.decode.model import InputRegion, ModelOverlay, host_bytes, paged_formats
+from artlite.decode.model import InputRegion, ModelOverlay, paged_formats
 from artlite.decode.protocol import (
     BC_COL,
     BC_ID,
@@ -784,7 +784,7 @@ class DFlashOverlay(ModelOverlay):
         assert position == self.next, (position, self.next)
         dev, kv, T = self.dev, self.dev.view("KV"), self.T
         n, heads = min(-(-position // POS_PER_GROUP), self.shape.ring), self.cfg.layers * COLS
-        ring, opened = host_bytes((heads, n, T)), host_bytes((heads * T,))
+        ring, opened = np.empty((heads, n, T), np.uint8), np.empty((heads * T,), np.uint8)
         for i in range(heads):
             o = self.ring_off + i * self.ring_bytes
             dev.fetch("KV", o, n * T)
