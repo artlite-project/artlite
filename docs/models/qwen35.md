@@ -7,8 +7,8 @@ mixture of experts as the FFN: [below](#mixture-of-experts-qwen36-35b-a3b)), als
 of it for agentic tool use, abliterated by IsValorum, in a 3-bit quantization: 15.8 GB instead of 21 GB), and the
 decision models vllm-sr d3-lite, d3-nano and Kev-4B ([below](#decision-models-vllm-d3-kev)), and Qwen4-35B-A3B
 (`qwen4exp`: hyper-connections, n-gram embeddings: [below](#qwen4-35b-a3b-hyper-connections-n-gram-embeddings));
-the Qwen3.5 / 3.6 / 3.8 models take images
-through their Qwen3-VL vision encoder ([below](#images-qwen35--36--38)). The architecture, tokenizer and chat template
+the Qwen3.5 / 3.6 / 3.8 models and Qwen4 take images
+through their Qwen3-VL vision encoder ([below](#images-qwen35--36--38-qwen4)). The architecture, tokenizer and chat template
 are read from the file's metadata.
 Running them: [artlite-cli](../cli.md); `--think` lets the model think (default: an empty thought); default sampling:
 the file's (`general.sampling.*`), else the model card's (MiniCPM-V's: temperature 0.7, top-p 0.95, top-k 100,
@@ -145,7 +145,7 @@ iGPU](../npu-vs-igpu.md#prefill-only-work-decisions-embeddings-rerank)).
 
 With their mmproj (`--mmproj`; the router pairs it by itself) the d3 models read pictures in a request's state
 ([Decisions](../server.md#decisions)): their Qwen3-VL towers are Qwen3.5-0.8B's (12 layers of 768, 12 heads) and
-Qwen3.5-2B's (24 layers of 1024), on the same encoder as the larger models' ([below](#images-qwen35--36--38)); a
+Qwen3.5-2B's (24 layers of 1024), on the same encoder as the larger models' ([below](#images-qwen35--36--38-qwen4)); a
 picture takes 64 to 1600 tokens (the files' limits). On 57 questions about pictures (16 requests: photos of 128 to 1600
 tokens, drawn shapes, an invoice; one or two pictures, pictures alone, a chat state) the answers are llama-server's
 (CPU) on 56 (d3-lite) and 57 (d3-nano), the probabilities within 0.12 and 0.10 (median 0.003, 0.001): as close as
@@ -225,6 +225,7 @@ Files (unsloth's UD-IQ4_XS, split in two; `model_config.qwen4_gguf(quant)`):
 ```
 $ARTLITE_MODELS_DIR/unsloth/Qwen4-35B-A3B-GGUF/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf  (-m names this one)
 $ARTLITE_MODELS_DIR/unsloth/Qwen4-35B-A3B-GGUF/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf  (the n-gram table, 11.5 GB)
+$ARTLITE_MODELS_DIR/unsloth/Qwen4-35B-A3B-GGUF/mmproj-BF16.gguf  (its vision encoder; model_config.qwen4_mmproj())
 ```
 
 On the NPU the residual's streams live in DDR as fp32 state. Each mixer runs three phases: a down projection over
@@ -251,7 +252,10 @@ What runs now, and its limits:
 - prompts in prefill chunks (`artlite-bench`: 0.88 s for 1024 tokens, 1600 tokens/s at 4096, 5.4 s at 8K, 24.7 s at
   32K, 57.6 s at 64K);
 - at most 65536 positions (the blocks' keys QSA's selection holds);
-- no images.
+- images through its mmproj ([below](#images-qwen35--36--38-qwen4); an image's tokens enter the n-gram hash as its
+  image token, as in llama.cpp): through artlite-server a question about a 720p photo gets its first token after
+  1.52 s, 1080p 2.92 s, 2K (2560 x 1440) 5.76 s, a 4K frame at its own size (8160 tokens: `--image-max-tokens
+  8160` or more) 19.5 s, at the default bound (resized to 2720 x 1536) 7.0 s.
 
 Without drafts a token takes 47.2 ms at 1K (21.1 tokens/s over 256 greedy tokens after an essay prompt) and 49.7 ms
 at 32K (20.0 tokens/s); with the drafter 30.7 and 26.9 tokens/s. RAM: 22.8 GB at 1K (23.3 at most), 23.9 GB (24.7)
@@ -355,7 +359,7 @@ Every qwen35 model, with a drafter or not, also takes draft tokens from the prom
 (`models/drafts.py`, [artlite-cli](../cli.md#text)); a step of them leaves the GDN states uncommitted as a drafter's
 does, and with a drafter its rows follow the step's kept tokens.
 
-## Images (Qwen3.5 / 3.6 / 3.8)
+## Images (Qwen3.5 / 3.6 / 3.8, Qwen4)
 
 ```bash
 artlite-cli -m lmstudio-community/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-Q4_K_M.gguf \
@@ -363,14 +367,16 @@ artlite-cli -m lmstudio-community/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-Q4_K_M.gg
 ```
 
 The Qwen models' vision encoder is their `mmproj-*.gguf` (projector `qwen3vl_merger`; BF16, F16 or Q8_0, tested:
-lmstudio-community's BF16 files of Qwen3.6-35B-A3B, Qwen3.6-27B and Qwen3.8-27B, IsValorum's Q8_0 for Occamy 1.0,
+lmstudio-community's BF16 files of Qwen3.6-35B-A3B, Qwen3.6-27B and Qwen3.8-27B, unsloth's BF16 for Qwen4-35B-A3B,
+IsValorum's Q8_0 for Occamy 1.0,
 ggml-org's Q8_0 for d3-lite and d3-nano: the one of the model's repository, whose width is the model's;
 [artlite-server](../server.md)'s router mode pairs it with the model by itself), or a checkpoint directory's vision tower
 (`--mmproj` the directory, read as llama.cpp's converter makes its mmproj: z-lab's PARO checkpoints of Qwen3.5-0.8B and
 Qwen3.6-35B-A3B, their towers F16; the router pairs a directory with the tower inside it). An image is resized whole, as
 transformers' processor and llama.cpp resize it: its sides to multiples of 32 pixels at its aspect, between
-`--image-min-tokens` and `--image-max-tokens` tokens of 32 x 32 pixels (default the mmproj's limits where it has them,
-d3's 64 and 1600, else llama.cpp's 8 and 4096; a 1024 x 768 photo is 768 tokens, a phone's 12-megapixel photo 4015). Its tokens take the
+`--image-min-tokens` and `--image-max-tokens` tokens of 32 x 32 pixels (at most 16384; default the mmproj's limits
+where it has them, d3's 64 and 1600, else llama.cpp's 8 and 4096; a 1024 x 768 photo is 768 tokens, a phone's
+12-megapixel photo 4015, a 4K frame at its own size 8160). Its tokens take the
 official M-RoPE positions (rows and columns from the position after `<|vision_start|>`; llama.cpp's are the same).
 
 The encoder (`qwen3vl/encoder.py`) runs on the vision overlay (in a separate hardware context): 27 layers of

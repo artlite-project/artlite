@@ -24,7 +24,7 @@ ParoQuant (PARO) checkpoints, int4 or int5 (`int5-bitplane`) with groups of 128 
 its router and shared expert F16) and `Gemma4ForConditionalGeneration` (its text; E4B): their linears as 4-bit (5-bit) tiles of the checkpoint's size (4.5, 5.5 bits per
 weight with their scales), each projection's input rotated on the NPU as the checkpoint prescribes (its channel scales
 and Givens rounds), the head and embeddings from the checkpoint's F16 tensors; a Qwen3.5 / 3.6 checkpoint's vision
-tower with `--mmproj` the directory ([images](qwen35.md#images-qwen35--36--38)). Tested: z-lab/Qwen3-0.6B-PARO (KL 0.0011
+tower with `--mmproj` the directory ([images](qwen35.md#images-qwen35--36--38-qwen4)). Tested: z-lab/Qwen3-0.6B-PARO (KL 0.0011
 against the checkpoint computed exactly on the CPU), z-lab/Llama-3.1-8B-Instruct-PARO (its first layers as the
 checkpoint computes them; a step of one token 81.7 ms, bartowski's Q4_K_S GGUF 76.0), z-lab/Qwen3.5-0.8B-PARO (KL 0.0003), Launch80/Qwen3.8-27B-PARO-int5
 (its first layers within 0.6% of the checkpoint computed exactly; with its base model's DFlash2 drafter,
@@ -75,7 +75,7 @@ chunk is compute bound.
 | | ✅ Occamy 1.0 (Qwen3.6 35B-A3B fine-tune, abliterated) | IsValorum APEX-I-MiniPlus V2.1 (IQ3_XXS / Q3_K experts), with its MTP drafter (Q4_K_M); its mmproj Q8_0 (images) | |
 | | 🤔 Bonsai 27B (1-bit) | | lmstudio-community Q1_0; vision |
 | | 🤔 Ternary Bonsai 2 27B | | prism-ml PTQ1_0, PQ2_0; vision |
-| qwen4exp | ✅ Qwen4 35B-A3B (one sequence, up to 65536 positions: [qwen35](qwen35.md#qwen4-35b-a3b-hyper-connections-n-gram-embeddings)) | unsloth UD-IQ4_XS (two files: the second the n-gram table; its MTP block as the drafter) | images |
+| qwen4exp | ✅ Qwen4 35B-A3B (one sequence, up to 65536 positions: [qwen35](qwen35.md#qwen4-35b-a3b-hyper-connections-n-gram-embeddings)) | unsloth UD-IQ4_XS (two files: the second the n-gram table; its MTP block as the drafter); its mmproj BF16 (images) | |
 | dspark | 🤔 Ternary Bonsai 27B's drafter | | prism-ml Q4_1; vision |
 | dflash | ✅ Qwen3.8 27B's DFlash2 drafter | z-lab Q4_K_M | |
 | | ✅ Flint's DFlash2 drafter | incoai Q4_K_M | |

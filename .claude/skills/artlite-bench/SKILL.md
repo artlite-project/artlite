@@ -108,6 +108,11 @@ The script sends each image with fresh pixels, so neither kept embeddings nor th
 stops if a server reports cached tokens). After a warmup, it prints the median of 3 runs per image, which reproduces
 within ~2%. Stop the server with SIGTERM, which waits for its NPU dispatch to finish.
 
+A server's image TTFT is the encoder, the prompt cache's save of the previous request's sequence, the prompt's prefill
+chunks (their plan for the prompt's length) and the first token, sampled from the prefill's logits. When it exceeds the
+encoder alone plus `artlite-bench -p N` at the prompt's length, time each stage inside the server (a launcher that
+wraps their methods): host steps run slower in a process that holds a model's RAM than in a standalone script.
+
 Other runtimes' servers work with the same script: `llama-server -m MODEL.gguf --mmproj MMPROJ.gguf -c 32768 -np 1
 -ngl 99` (Vulkan), and `flm serve <tag> --ctx-len <native> --prefill-chunk-len 4096` with the NPU in turbo mode. An
 iGPU's sessions (a server start and its requests) differ by up to 8%, so take the best of 3 after the machine has idled.
