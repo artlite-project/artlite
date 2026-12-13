@@ -6,8 +6,9 @@
   emits x for the next normed phase, computes conv-in from res, the phase's rows (dyn) and the norm's sums of squares (``sq``,
   the helper's, in this core's memory), conv-out from the K-group sums of an output phase, into res. A group of 16 channels
   and its 2 + 2 taps' coefficients stay in one column: dyn's rows are the column's own (``dflash.conv_rows``).
-- the attention core (c, 5): a KV head per column, its 4 query heads as octets of the 8 slots' rows (``attn``'s one-pass form: an
-  MMUL panel of 8 rows, single bfp16 Q and P), non-causal over the block.
+- the attention core (c, 5): the column's QC query heads (``DFlashShape.qc``: 4 of 8 KV heads, a KV head a column; Qwen4's 2
+  of 2 KV heads, a KV head per 4 columns) as octets of the 8 slots' rows (``attn``'s one-pass form: an MMUL panel of 8 rows,
+  single bfp16 Q and P) over the block, non-causal or causal (``DFlashConfig.causal``: a row up to its own position).
 
 Per block position p + s a row attends to the ``window`` positions up to its own and to the whole block. A KV head's cache (the
 buffer DKV) keeps closed records only, immutable, in a ring (``DFlashShape.ring``) of A objects, one per 32 positions (the prefill's
@@ -16,8 +17,9 @@ inside two records) are one A object, the open object: exact rows [K | V][record
 K and V go into the core's copy of it and nowhere else; an injection (rows of the verified tokens) writes the object back, and a
 record it closes into the ring, as K and V panels.
 
-A step of the core (the F_ATT object, its rope object, the layer's norms, a q object per slot): the open object first, its pair of
-records scored and added (the rows' references m are their maxima there: each row's own position is in it), then the ring's objects in
+A step of the core (the F_ATT object, its rope object, the layer's norms, a q object per slot, of a KV head of several columns then a
+K / V object per slot: each column projects its share of the head's K and V rows, ``DFlashImage``, and the host gathers them; every
+column of the head keeps its copy of the cache): the open object first, its pair of records scored and added (the rows' references m are their maxima there: each row's own position is in it), then the ring's objects in
 position order: scores, P, y += P V. The window's edge and the ring's slots past the closed records are
 masked per lane (P exactly 0). At the end o = y / l goes to the main core (R), which relays it to C.
 
@@ -65,7 +67,7 @@ from artlite.operators.l1_layout import REGION
 from artlite.operators.util import Attr, regions
 from artlite.operators.words import WordMap
 
-HD, QC, QH = 128, 4, 8 * 128  # (a head's dims, the query heads per column, the rows' stride of an octet)
+HD, QH = 128, 8 * 128  # (a head's dims, the rows' stride of an octet)
 ND = HD // 8
 REC = Records(HD, 1)
 REC_K, REC_V, ROWS_B = REC.k_bytes, REC.v_bytes, REC.rows_bytes
@@ -102,7 +104,6 @@ STATE = WordMap("attention core state", STATE_WORDS)
     "A_SOFT A_NRM A_ROPE A_KO A_VO", at=0)
 STACK = 1600
 V_STACK = 1024
-NE_BLOCK = QC * ND  # R objects of a block's o
 NE_INJ = (OPEN_BYTES + 2 * REC_K) // (2 * C_LEN)  # R objects of an injection: the open object, a record's K and V panels
 
 def consts() -> dict[str, int]:
@@ -118,8 +119,9 @@ _ATT = templating.load("artlite/decode/dflash/core.att.cc.jinja")
 
 
 class DFlashShape:
-    """The cores' sizes for a drafter ``cfg`` (8 KV heads of 128, 4 query heads per KV head; hidden a multiple of COLS 32:
-    ``h8`` channels a column, ``xk`` k blocks of them, ``groups`` conv groups, ``dyn_rows`` dyn's rows per slot: whole C
+    """The cores' sizes for a drafter ``cfg`` (heads of 128: ``qc`` query heads a column, ``group`` columns per KV head, 1 or
+    more: Qwen3.8's 8 KV heads of 4 query heads, Qwen4's 2 of 8; ``ne_block`` R objects of a column's o; hidden a multiple of
+    COLS 32: ``h8`` channels a column, ``xk`` k blocks of them, ``groups`` conv groups, ``dyn_rows`` dyn's rows per slot: whole C
     objects of its 4 groups; ``ne``, ``y_objs``, ``nobj_r``: D objects of a column's x, X objects of its y and of its res),
     the conv and attention workspaces, the ring of groups a window spans; ``a_bytes``: the objects' size (the model's tile
     size: the drafter's head reads the model's LM tiles); ``max_chunk``, ``max_padding``: the model's prefill chunks' and
@@ -131,7 +133,11 @@ class DFlashShape:
                  max_padding: int = MAX_PADDING):
         self.spine = isinstance(cfg, DSpineConfig)
         self.slots = 16 if self.spine else 8
-        assert cfg.head_dim == HD and cfg.kv_heads == COLS and cfg.heads == QC * COLS and cfg.hidden % (COLS * 32) == 0
+        self.qc, self.group = cfg.heads // COLS, COLS // cfg.kv_heads
+        assert cfg.head_dim == HD and cfg.hidden % (COLS * 32) == 0 and self.qc in (2, 4) and self.qc * COLS == cfg.heads, cfg
+        # (a KV head's share of a column's K / V rows is one C object: 2 x HD / 4 = C_LEN)
+        assert self.group * cfg.kv_heads == COLS and self.group in (1, 4) and (self.group == 1 or not self.spine), cfg
+        self.ne_block = self.qc * ND
         self.h8 = cfg.hidden // COLS
         self.xk = self.h8 // 8
         if self.spine:  # (the gate rows of 16 slots in two X objects, m in whole D objects)
@@ -156,7 +162,7 @@ class DFlashShape:
         self.max_chunk, self.max_padding = max_chunk, max_padding
         self.ring = -(-(cfg.window + 8 + max_padding) // POS_PER_GROUP) + 1
         self.over = max_chunk // POS_PER_GROUP  # (objects past the ring that a prefill chunk's writes reach)
-        self.sets = 2 * QC
+        self.sets = 2 * self.qc
         self.eps = cfg.rms_norm_eps
 
     def conv_workspace(self) -> dict[str, int]:
@@ -172,8 +178,9 @@ class DFlashShape:
         """The attention core's workspace. y: per set its blocks [db][row 4 x 8] fp32, then l (before the panels: the q rows
         [row][HD] fp32); sc: per octet the scores of 4 records [set 2][record 4][32] (before the cache: a row's K); pp: their P
         panels, [octet][P 4]; qa0, qa1: the Q panels [d-block][octet 2]."""
+        qa = [("qa0", 2 * PANEL_BYTES * ND)] + ([("qa1", 2 * PANEL_BYTES * ND)] if self.qc == 4 else [])
         return regions([("st", 4 * STATE_WORDS), ("y", 4 * 32 * (ND + 1) * self.sets), ("ml", 4 * 64 * self.sets),
-                        ("sc", 4 * 128 * self.sets), ("pp", CHUNK), ("qa0", 2 * PANEL_BYTES * ND), ("qa1", 2 * PANEL_BYTES * ND)])
+                        ("sc", 4 * 128 * self.sets), ("pp", CHUNK), *qa])
 
     def ext(self) -> dict[str, int]:
         """Regions in the main core's idle memory, past its residual: offsets from there."""
@@ -184,16 +191,16 @@ class DFlashShape:
         at = [(w, tail + e[w]) for w in ("nrm", "rope", "ko", "vo")]  # (the address words' members of {p}_ast)
         v = dict(p=p, a=Attr(self.workspace()), v=Attr(self.conv_workspace()), at=at,
                  ST=STATE.struct(f"{p}_ast", words=STATE_WORDS, prefix="A_"),
-                 VST=CONV_STATE.struct(f"{p}_vst", words=CONV_STATE.size, prefix="V_"), QC=QC, SETS=self.sets, HD=HD, ND=ND, PO=PO, CHUNK=CHUNK,
+                 VST=CONV_STATE.struct(f"{p}_vst", words=CONV_STATE.size, prefix="V_"), QC=self.qc, GQA=self.group > 1, SETS=self.sets, HD=HD, ND=ND, PO=PO, CHUNK=CHUNK,
                  PAIR=PAIR, REC_K=REC_K, REC_V=REC_V, ROWS_B=ROWS_B, OPEN_BYTES=OPEN_BYTES, C_LEN=C_LEN, eps=repr(self.eps),
                  WINDOW=self.window, META=META, XPAY=XPAY, H8=self.h8, XK=self.xk, NX_PER_NORM=nx_per_norm, GROUPS=self.groups,
                  DYN_ROWS=self.dyn_rows, H=self.cfg.hidden,
-                 NO_OBJ=NE_BLOCK, NE_INJ=NE_INJ, CV_LOAD=CV_LOAD, CV_IN=CV_IN, CV_OUT=CV_OUT, SLOTS=self.slots,
+                 NO_OBJ=self.ne_block, NE_INJ=NE_INJ, CV_LOAD=CV_LOAD, CV_IN=CV_IN, CV_OUT=CV_OUT, SLOTS=self.slots,
                  **consts())
         if self.spine:
             v |= {"RQ": self.rq, "DB": self.d_bytes, "RS_MSG": RS_MSG, "RS_SQ": RS_SQ, "W_IN": W_IN}
             return _RES.render(**v) + _ATT.render(**v, CAUSAL=True)
-        return _CONV.render(**v) + _ATT.render(**v, CAUSAL=False)
+        return _CONV.render(**v) + _ATT.render(**v, CAUSAL=self.cfg.causal)
 
 
 class DFlashOperator(DecodeOverlayOperator):

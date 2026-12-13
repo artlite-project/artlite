@@ -140,6 +140,7 @@ class QwenPrefill(ChunkPrefill):
 
     SUB, SMALL, MAX_T, MIN_TOKENS, NAME, KV_PAD = SUB, SMALL, MAX_T, 3, "qwen_prefill", KV_PAD
     SHARED_KV_RANGE = True  # (the attention's QA_KV, QA_OFF: one range for every size)
+    TAP_X = "PX"  # (the rows of a DFlash2 drafter's tap layer's input: the residual at the layer's start)
 
     def __init__(self, overlay: QwenOverlay, *, sizes: tuple[int, ...] | None = None, draft: object = None,
                  dflash: object = None, precise: bool = False, pack: bool = False):
@@ -193,7 +194,7 @@ class QwenPrefill(ChunkPrefill):
         # (an MTP drafter's cache records of the prompt: ``draft_prefill``)
         self.dp = self._draft(draft) if draft is not None else None
         # (a DFlash2 drafter's rows of the prompt: ``prefill.dflash``)
-        self.fp = DFlashPrefill(dflash, self) if dflash is not None else None
+        self.fp = DFlashPrefill(dflash, self, x=self.TAP_X) if dflash is not None else None
         self.drafters: list[DrafterPrefill] = [d for d in (self.dp, self.fp) if d is not None]
         hb, pad = overlay.ash.head_bytes, self.kv_pad
         self.attn = {T: SPA.SplitAttnOperator(T=T, cfg=cfg, head_bytes=hb, kv_pad=pad) if self._split(T) else

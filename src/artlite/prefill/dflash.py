@@ -2,12 +2,13 @@
 drafters: qwen35's ``QwenPrefill(dflash=)``): the chunk leaves the records of its positions, in the ring (``decode.dflash.core``), and the
 open rows of a record it does not fill. The rows are the injection's (``decode.dflash.overlay``), in GEMMs:
 
-- at each tap layer's start (PX holds the model's residual there): x as bfp16 panels into columns i H .. of FT's rows of len(taps) H
-  (``PrefillNormOperator(raw=True)``);
+- at each tap layer's start (PX holds the model's residual there; Qwen4's: the attention mixer's output rows, ``x``): x as bfp16
+  panels into columns i H .. of FT's rows of len(taps) H (``PrefillNormOperator(raw=True)``);
 - after the last layer: fc in K parts of hidden (``prefill.gemm.plan_phase(k_part=)``, one per tap) into FY; the residual norm adds them to a
   zero x (FZ) and writes g normed by enc.output_norm as panels (FPN);
 - per layer the K and V rows of g (``DFlashImage.ikv``, the same tiles as the block's) into FG, then ``DFlashPrepOperator``: K (RMS-normed,
-  rotated) and V as the ring's records of the chunk's positions.
+  rotated) and V as the ring's records of the chunk's positions (a KV head of several columns: each column gathers the head's rows from
+  their columns' shares and writes its own copy of the ring).
 
 The ring's slots follow the positions; a chunk's writes run on past its end (``DFlashShape.over``, slices of a chunk are consecutive), and
 the host moves what they wrote there to the ring's first slots (``after``: at most once per ring). The cos / sin of a chunk's positions (FCS)
@@ -60,15 +61,16 @@ _PREP = templating.load("artlite/prefill/dflash.cc.jinja")
 
 class DFlashPrepOperator(ArtcOperator):
     """A sub-chunk's records (module docstring). Runtime sequence: G (the K and V rows, ``layout``), CS (per token [cos | sin] fp32), NRM
-    (k_norm fp32, in one object of 8 tokens' CS), KV (a layer's rings, ``hb`` bytes per KV head). Per column a K core and a V core.
-    Parameter: ``QD_KV`` (T's): the first object's bf16 offset in a ring."""
+    (k_norm fp32, in one object of 8 tokens' CS), KV (a layer's rings, ``hb`` bytes per column). Per column a K core and a V core
+    (``group``: columns per KV head, each with a share of its rows in G). Parameter: ``QD_KV`` (T's): the first object's bf16 offset
+    in a ring."""
 
     STACK = 1536
     pfx = kernel_prefix("dfp")
 
-    def __init__(self, *, T: int, layout: PG.Layout, hb: int, obj: int, eps: float):
-        assert T % 32 == 0 and T // 8 <= MAX_BD_ITER and {"k", "v"} <= set(layout.off)
-        self.T, self.layout, self.hb, self.obj, self.eps = T, layout, hb, obj, eps
+    def __init__(self, *, T: int, layout: PG.Layout, hb: int, obj: int, eps: float, group: int = 1):
+        assert T % 32 == 0 and T // 8 <= MAX_BD_ITER and {"k", "v"} <= set(layout.off) and COLS % group == 0
+        self.T, self.layout, self.hb, self.obj, self.eps, self.group = T, layout, hb, obj, eps, group
         super().__init__()
 
     def workspace(self) -> dict[str, int]:
@@ -144,8 +146,11 @@ class DFlashPrepOperator(ArtcOperator):
         def seq(G, CS, NRM, KV, ah, bh, kh, vh):
             sync_parameters()
             tg = TaskGroup()
-            for c in range(COLS):
-                taps = [TensorAccessPattern((T * N,), c * pitch + lay.off[kind], [n_tg, 1, 8, HD], [8 * N, 0, N, 1]) for kind in "kv"]
+            g = self.group
+            for c in range(COLS):  # (a KV head of g columns: its rows the shares of HD / g at each column's pitch)
+                taps = [TensorAccessPattern((T * N,), c * pitch + lay.off[kind], [n_tg, 1, 8, HD], [8 * N, 0, N, 1]) if g == 1 else
+                        TensorAccessPattern((T * N,), c // g * g * pitch + lay.off[kind], [n_tg, 8, g, HD // g], [8 * N, N, pitch, 1])
+                        for kind in "kv"]
                 chained_fill(ah[c], G, taps, tg)
                 bh[c].fill(NRM, TensorAccessPattern((8 * 2 * HD,), 0, [1, 1, 8, 2 * HD], [0, 0, 2 * HD, 1]), group=tg)
                 bh[c].fill(CS, TensorAccessPattern((T * 2 * HD,), 0, [1, 1, T, 2 * HD], [0, 0, 2 * HD, 1]), group=tg)
@@ -164,10 +169,11 @@ class DFlashPrepOperator(ArtcOperator):
 
 
 class DFlashPrefill(DrafterPrefill):
-    """The records of ``draft``'s cache for chunks of the model's ``prefill`` (its GEMM objects)."""
+    """The records of ``draft``'s cache for chunks of the model's ``prefill`` (its GEMM objects); ``x``: the buffer of a tap
+    layer's input rows (``tap_items``)."""
 
-    def __init__(self, draft: DFlashOverlay, prefill: object):
-        self.d, self.pf = draft, prefill
+    def __init__(self, draft: DFlashOverlay, prefill: object, *, x: str = "PX"):
+        self.d, self.pf, self.x = draft, prefill, x
         cfg, img = draft.cfg, draft.image
         self.H, self.eps = cfg.hidden, cfg.rms_norm_eps
         self.n = len(cfg.taps)
@@ -200,7 +206,8 @@ class DFlashPrefill(DrafterPrefill):
         assert fc.parts == self.n, "fc in a K part per tap"
         kv = {L: PG.plan_phase(img, img.ikv[L], t, pitch=self.pitch, ops=pf._gemms) for L in range(d.cfg.layers)}
         fp = max(arg_bytes(g.op, 2) for g in fc.gemms)
-        prep = {p.layout.key: DFlashPrepOperator(T=t, layout=p.layout, hb=d.ring_bytes, obj=d.T, eps=eps) for p in kv.values()}
+        prep = {p.layout.key: DFlashPrepOperator(T=t, layout=p.layout, hb=d.ring_bytes, obj=d.T, eps=eps, group=d.shape.group)
+                for p in kv.values()}
         return SimpleNamespace(fc=fc, kv=kv, f_part=fp, prep=prep,
                                tap=[PrefillNormOperator(T=t, add=False, E=H, eps=eps, raw=True, out_pitch=self.n * H, out_col=i * H)
                                     for i in range(self.n)],
@@ -226,12 +233,12 @@ class DFlashPrefill(DrafterPrefill):
         return f"FNR[0:{2 * self.H}]"
 
     def tap_items(self, L: int, T: int, tok: object) -> list[tuple]:
-        """A chunk's items at layer L's start (PX: its input), when it is a tap's."""
+        """A chunk's items at layer L's start (``x``: its input), when it is a tap's."""
         if L not in self.taps:
             return []
         t = self.pf._t(T)
         op = self.ops[t].tap[self.taps[L]]
-        return [(op, tok("PX", j, op, i=0), self._ones(), tok("FT", j, op, i=2)) for j in range(T // t)]
+        return [(op, tok(self.x, j, op, i=0), self._ones(), tok("FT", j, op, i=2)) for j in range(T // t)]
 
     def end_items(self, T: int, tok: object, sl: object) -> list[tuple]:
         """A chunk's last items (module docstring)."""

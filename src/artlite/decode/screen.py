@@ -37,6 +37,7 @@ row to keep or to sum: the tail's ~0.7 costs a whole distribution ~0.004 nats of
 (``exact``: the whole head on the host, ~0.15 us per row and 1024 columns: tests and quality tools).
 """
 
+import copy
 from collections.abc import Callable
 from dataclasses import replace
 
@@ -132,6 +133,31 @@ class Screen:
         _native.screen_blocks(self.scale, self.bound, self.blocks)
         self.rows = 0  # (rows computed exactly so far)
         self.taken = 0  # (choices so far: ``candidates``)
+        self.tokens: np.ndarray | None = None  # (a view's: the token of each of its rows, ``view``)
+
+    def view(self, tokens: np.ndarray, norm: np.ndarray | None, eps: float, watch: np.ndarray, *, z: float = Z) -> "Screen":
+        """This head over the rows of ``tokens`` (a drafter head's: the token of each of its logits, ``head.HeadTable.ids``,
+        changed in place), its input normed by ``norm`` with ``eps`` (the drafter's output norm): every row's bounds (at
+        ``z`` sigma) and exact logits its token's, ``candidates`` and ``top`` in the view's rows. ``watch``: the rows whose
+        tokens may change (the table's): ``sync`` takes their bounds again."""
+        v = copy.copy(self)
+        v.base, v.tokens, v.watch, v.zs = self, tokens, np.asarray(watch, np.int64), np.float32(z / Z)
+        v.n, v.norm, v.eps = len(tokens), None if norm is None else np.ascontiguousarray(norm, np.float32), eps
+        v.scale, v.bound = self.scale[tokens], self.bound[tokens] * v.zs
+        v.blocks = np.empty(4 * -(-v.n // _native.SCREEN_BLOCK), np.float32)
+        v._known = tokens[v.watch].copy()
+        _native.screen_blocks(v.scale, v.bound, v.blocks)
+        return v
+
+    def sync(self) -> None:
+        """(a view) The bounds of the watched rows whose tokens changed since the last call."""
+        now = self.tokens[self.watch]
+        moved = now != self._known
+        if moved.any():
+            rows, t = self.watch[moved], now[moved]
+            self.scale[rows], self.bound[rows] = self.base.scale[t], self.base.bound[t] * self.zs
+            self._known = now.copy()
+            _native.screen_blocks(self.scale, self.bound, self.blocks)
 
     def input(self, x: np.ndarray) -> np.ndarray:
         """The head's input g (hidden,) fp32 of a slot's residual x (the bf16 values the head's phase read): x w / rms(x)
@@ -148,6 +174,8 @@ class Screen:
             self._populate()
             self._populate = None
         self.rows += len(ids)
+        if self.tokens is not None:  # (a view's rows: their tokens')
+            ids = self.tokens[ids]
         if self.half:
             return _native.screen_exact_half(self.raw, self.bf16, np.ascontiguousarray(ids, np.int32), g)
         if self.q8:

@@ -1,13 +1,16 @@
 """Qwen4-35B-A3B's DFlash2 block drafter (unsloth's ``MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf``, RadixArk's: 16 query heads
 over 2 KV heads, a causal block of 8; taps = the attention mixer's output of layers 20 .. 36): ``dflash_ref.DFlash``
 (fp32) against llama.cpp's draft-dflash on llama.cpp's taps (a build with PR #33695 takes the mixer's output, master the
-streams' mean: the test compares the drafters on the same taps either way)."""
+streams' mean: the test compares the drafters on the same taps either way); the model's rounds with it. Its design on the
+NPU: ``test_dflash``'s tests of kind "qwen4"."""
 
 import numpy as np
 import pytest
 
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import DFlashConfig, qwen4_gguf, qwen_dflash_of
+from models.qwen35.qwen import NpuQwen
+from models.sampling import Sampling
 from models.tokenizer import BpeTokenizer
 
 from .. import np_ops
@@ -80,3 +83,25 @@ def test_ref() -> None:
         c = 0 if i == 1 else list(cand[i - 1]).index(drafts[i - 2])
         assert t in cand[i] and score[i, c].max() - score[i, c, list(cand[i]).index(t)] < 1, (i, drafts)
     assert i > 1, drafts
+
+
+def test_rounds() -> None:
+    """Greedy rounds on a code prompt through the prefill (its records, the drafter's taps from the model's steps): the text of
+    one-token steps token for token (a step of S slots is S steps of one), more than 2.5 tokens a round of at most 4."""
+    model, path = _files()
+    g = GGUFFile(model)
+    tk = BpeTokenizer(g)
+    m = NpuQwen(g, capacity=2048, prefill=True, dflash=path)
+    m.lookup = False
+    ids = tk.encode("<|im_start|>user\nWrite a Python function that returns the n-th Fibonacci number using memoization, with a "
+                    "docstring and two tests.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n")
+    logits = m.forward(ids)
+    m.prepare(len(ids))
+    out = list(m.generate(logits, 160, Sampling(greedy=True), ids))
+    rounds = len(out) - 1 - m.accepted
+    print(f"{len(out)} tokens in {rounds} rounds: {(len(out) - 1) / rounds:.2f} a round")
+    m.reset()
+    m.DRAFTS = 0
+    plain = list(m.generate(m.forward(ids), 160, Sampling(greedy=True), ids))
+    assert out == plain, next(i for i, (a, b) in enumerate(zip(out, plain, strict=True)) if a != b)
+    assert (len(out) - 1) / rounds > 2.5, (len(out), rounds)

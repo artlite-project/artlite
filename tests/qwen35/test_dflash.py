@@ -1,5 +1,6 @@
 """The DFlash2 block drafter (``decode.dflash``) of Qwen3.8-27B: ``dflash_ref.DFlash`` (fp32) against llama.cpp's draft-dflash, its design on
-the NPU against ``dflash_ref.DFlash`` on the same taps, rounds of a generation.
+the NPU against ``dflash_ref.DFlash`` on the same taps, rounds of a generation; the design's tests also with Qwen4-35B-A3B's drafter (16 query
+heads over 2 KV heads, a causal block: ``test_qwen4_dflash`` holds its reference's).
 
 - the reference: the block's tensors (llama.cpp quantizes its activations to Q8_K: 1-7% per layer, as much as two of its builds
   differ by), the same drafts but at near ties; past the window, on random taps (the model does not run);
@@ -20,12 +21,12 @@ import numpy as np
 import pytest
 import torch
 
-from artlite.decode.dflash.core import HD, PAIR, POS_PER_GROUP, QC, ROWS_B
+from artlite.decode.dflash.core import HD, PAIR, POS_PER_GROUP, ROWS_B
 from artlite.decode.dflash.overlay import DFlashOverlay, DSpineOverlay
 from artlite.decode.kv import kv_from_groups
 from artlite.decode.protocol import META, XB, interleave
 from artlite.gguf_model import GGUFFile
-from artlite.model_config import qwen_dflash_of, qwen_dspine_of
+from artlite.model_config import qwen4_gguf, qwen_dflash_of, qwen_dspine_of
 from artlite.operators.bfp16 import block_bytes, block_values
 from artlite.operators.design import COLS
 from models.qwen35.image import QwenImage
@@ -52,9 +53,10 @@ DRAFTERS = ("dflash2", "dspine")  # (the block drafters whose rounds and paths t
 
 
 def _files(kind: str = "dflash2") -> tuple[str, str]:
-    model = size_gguf("3.8-27B")
+    """The model and the drafter of ``kind``: Qwen3.8-27B's DFlash2 or DSpine drafter, "qwen4" Qwen4-35B-A3B's DFlash2 drafter."""
+    model = qwen4_gguf() if kind == "qwen4" else size_gguf("3.8-27B")
     require(model)
-    path = qwen_dflash_of(model) if kind == "dflash2" else qwen_dspine_of(model)
+    path = qwen_dspine_of(model) if kind == "dspine" else qwen_dflash_of(model)
     if path is None:
         pytest.skip(f"no {kind} drafter of {model}")
     return model, path
@@ -137,6 +139,7 @@ class _Npu:
     """The drafter on the model's overlay (nothing else runs the model: taps go straight into its x)."""
 
     def __init__(self, model: str, path: str):
+        self.model, self.path = model, path
         g = GGUFFile(model)
         image = QwenImage(g, mtp=False, dflash=dflash_taps(path))  # (the app's: the drafter's head rows in the image)
         self.target = QwenOverlay(g, max_positions=4096, image=image)
@@ -153,13 +156,16 @@ class _Npu:
         for i, L in enumerate(self.d.cfg.taps):
             rg = tgt.inp[tgt._input(L)][0]
             x = interleave(rows[:, i], tgt._sp(S)).view(np.uint8).reshape(-1)
-            act[rg.off + XB:rg.off + XB + x.size] = x
-            tgt.dev.flush("ACT", rg.off + XB, x.size)
+            act[rg.off + rg.x0:rg.off + rg.x0 + x.size] = x
+            tgt.dev.flush("ACT", rg.off + rg.x0, x.size)
 
 
-@pytest.fixture(scope="module")
-def npu() -> _Npu:
-    return _Npu(*_files())
+NPU_KINDS = ("dflash2", "qwen4")  # (the drafters whose design the tests below run: Qwen3.8's, Qwen4's of GQA 8:1)
+
+
+@pytest.fixture(scope="module", params=NPU_KINDS)
+def npu(request: pytest.FixtureRequest) -> _Npu:
+    return _Npu(*_files(request.param))
 
 
 def _pan(x: np.ndarray) -> np.ndarray:
@@ -187,10 +193,14 @@ def _attention_errors(d: DFlashOverlay, rf: dflash_ref.DFlash, L: int, p: int) -
         y = x / np.sqrt((x * x).mean(-1, keepdims=True) + cfg.rms_norm_eps) * w
         return ref.rope_partial(y.reshape(8, -1, HD), th).astype(np.float64)
 
-    rg, errs = d.inp[(L, "aout")][0], []
-    for c in range(COLS):
-        raw = np.stack([_bf16(act[d._q(L, c) + s * XB + 4 * META:][:2 * (QC + 2) * HD]) for s in range(8)]).reshape(8, QC + 2, HD)
-        q, kb, vb = normed(raw[:, :QC], wq), normed(raw[:, QC:QC + 1], wk)[:, 0], raw[:, QC + 1]
+    rg, errs, qc, gqa = d.inp[(L, "aout")][0], [], d.shape.qc, d.shape.group > 1
+    for c in range(COLS):  # (a KV head of several columns: the q objects, then the head's K / V objects)
+        raw = np.stack([_bf16(act[d._q(L, c) + s * XB + 4 * META:][:2 * (qc + 2 * (not gqa)) * HD]) for s in range(8)])
+        if gqa:
+            raw = np.concatenate([raw, np.stack([_bf16(act[d._kv(L, c, d.hkv) + s * XB + 4 * META:][:2 * 2 * HD])
+                                                 for s in range(8)])], axis=1)
+        raw = raw.reshape(8, qc + 2, HD)
+        q, kb, vb = normed(raw[:, :qc], wq), normed(raw[:, qc:qc + 1], wk)[:, 0], raw[:, qc + 1]
         closed = [kv_from_groups(kv[a:a + 2 * 2 * PAIR].reshape(1, 2, 2 * PAIR).copy(), HD, dmajor=True)
                   for a in (d._ring(L, c) + g % G * T for g in range(first, ((ro - 1) >> 2) + 1))]
         n = 8 * ro - POS_PER_GROUP * first
@@ -203,10 +213,10 @@ def _attention_errors(d: DFlashOverlay, rf: dflash_ref.DFlash, L: int, p: int) -
         Ko[old:old + 8], Vo[old:old + 8] = kb, vb
         K, V = np.concatenate([Kc, _pan(Ko)]), np.concatenate([Vc, _pan(Vo.reshape(2, 8, HD).transpose(0, 2, 1)).transpose(0, 2, 1).reshape(16, HD)])
         pos = POS_PER_GROUP * first + np.arange(K.shape[0])
-        o = _bf16(act[rg.off + XB + 2 * 8 * QC * HD * c:][:2 * 8 * QC * HD]).reshape(QC, 16, 8, 8).transpose(2, 0, 1, 3).reshape(8, QC, HD)
+        o = _bf16(act[rg.off + XB + 2 * 8 * qc * HD * c:][:2 * 8 * qc * HD]).reshape(qc, 16, 8, 8).transpose(2, 0, 1, 3).reshape(8, qc, HD)
         for s in range(8):
             sc = _pan(q[s]) @ K.T / np.sqrt(HD)
-            sc[:, (pos <= p + s - W) | (pos >= p + 8)] = -np.inf
+            sc[:, (pos <= p + s - W) | (pos >= p + (s + 1 if cfg.causal else 8))] = -np.inf
             a = np.exp(sc - sc[:, -16:].max(-1, keepdims=True))
             want = (_pan(a) @ V) / a.sum(-1, keepdims=True)
             errs += np.sqrt(((o[s] - want) ** 2).sum(-1) / (want * want).sum(-1)).tolist()
@@ -214,10 +224,10 @@ def _attention_errors(d: DFlashOverlay, rf: dflash_ref.DFlash, L: int, p: int) -
 
 
 def _inject(n: _Npu, taps: np.ndarray, rng: np.random.Generator | None, start: int = 0) -> None:
-    """Rows from start on in steps of 8 of them, or (rng) of random S with rows past a random ``keep`` junk."""
-    q, P = start, taps.shape[0]
+    """Rows from start on in steps of the model's slots (8, Qwen4's 4), or (rng) of random S with rows past a random ``keep`` junk."""
+    q, P, n0 = start, taps.shape[0], n.target.SLOTS
     while q < P:
-        S = min(8 if rng is None else int(rng.integers(1, 9)), P - q)
+        S = min(n0 if rng is None else int(rng.integers(1, n0 + 1)), P - q)
         keep = S if rng is None else int(rng.integers(1, S + 1))
         rows = taps[q:q + S].copy()
         rows[keep:] = 7.0
@@ -227,8 +237,7 @@ def _inject(n: _Npu, taps: np.ndarray, rng: np.random.Generator | None, start: i
 
 
 def test_injection(npu: _Npu) -> None:
-    """An injection's records: the ring after a wrap, the open rows."""
-    _, path = _files()
+    """An injection's records: the ring after a wrap, the open rows (a column's: its KV head's)."""
     d = npu.d
     d.reset()
     P = 2603
@@ -236,9 +245,9 @@ def test_injection(npu: _Npu) -> None:
     taps = np.random.default_rng(2).normal(0, 1 / 16, (P, len(d.cfg.taps), d.H)).astype(np.float32)
     _inject(npu, taps, np.random.default_rng(1))
     assert d.next == P
-    rf = dflash_ref.DFlash(path, size_gguf("3.8-27B"), P + 8, head=np.arange(64))
+    rf = dflash_ref.DFlash(npu.path, npu.model, P + 8, head=np.arange(64))
     rf.inject(taps, np.arange(P))
-    kv, T, G = d.dev.view("KV"), d.T, d.shape.ring
+    kv, T, G, g = d.dev.view("KV"), d.T, d.shape.ring, d.shape.group
     d.dev.fetch("KV")
     ro = P >> 3
     for L, c in ((0, 0), (3, 5), (4, 7)):
@@ -246,14 +255,14 @@ def test_injection(npu: _Npu) -> None:
             a = d._ring(L, c) + (r >> 2) % G * T
             k, v = kv_from_groups(kv[a:a + 2 * 2 * PAIR].reshape(1, 2, 2 * PAIR).copy(), HD, dmajor=True)
             at = (r & 3) * 8
-            assert rel_max(k[at:at + 8], rf.K[L, 8 * r:8 * r + 8, c]) < 0.03, (L, c, r)
-            assert rel_max(v[at:at + 8], rf.V[L, 8 * r:8 * r + 8, c]) < 0.03, (L, c, r)
+            assert rel_max(k[at:at + 8], rf.K[L, 8 * r:8 * r + 8, c // g]) < 0.03, (L, c, r)
+            assert rel_max(v[at:at + 8], rf.V[L, 8 * r:8 * r + 8, c // g]) < 0.03, (L, c, r)
         o = kv[d._open(L, c):d._open(L, c) + 4 * ROWS_B].view(np.uint16).astype(np.uint16).view(np.int16).copy()
         rows = torch.from_numpy(o).view(torch.bfloat16).float().numpy().reshape(4, 16, 8, 8)
         pos = np.arange(8 * ro, P)
         for part, x in enumerate((rf.K, rf.V)):
             got = rows[2 * part + (ro & 1)][:, pos - 8 * ro].transpose(1, 0, 2).reshape(len(pos), -1)
-            assert rel_max(got, x[L, pos, c]) < 0.03
+            assert rel_max(got, x[L, pos, c // g]) < 0.03
 
 
 @pytest.mark.parametrize("P", [2292, 2600])
@@ -261,12 +270,11 @@ def test_attention_core(npu: _Npu, P: int) -> None:
     """The attention core against the attention computed from its operands, at every layer, on random taps (random S, junk rows, past the ring's
     wrap): their logits are no check, a broad softmax over random keys follows K's 8-bit mantissas (5-60% from fp32, reproduced by those
     panels alone), but each layer's o stays within its panels' rounding."""
-    _, path = _files()
     d = npu.d
     d.reset()
     taps = np.random.default_rng(3).normal(0, 1 / 16, (P, len(d.cfg.taps), d.H)).astype(np.float32)
     _inject(npu, taps, np.random.default_rng(1))
-    rf = dflash_ref.DFlash(path, size_gguf("3.8-27B"), 8)
+    rf = dflash_ref.DFlash(npu.path, npu.model, 8)
     emb = _emb(rf, 1000)
     d.step(0, 0, P, emb, P)
     for L in range(d.cfg.layers):
@@ -278,7 +286,7 @@ def test_attention_core(npu: _Npu, P: int) -> None:
 def test_block(npu: _Npu, P: int) -> None:
     """The block on an essay's taps: the logits and gates of the head's rows, the top 16, the drafts (on the oracle's lattice); the
     selector as ref's."""
-    model, path = _files()
+    model, path = npu.model, npu.path
     ids = _tokens(model, P + 16)
     g = golden(model, ids, ubatch=len(ids), logits="none", dflash=path, dflash_at=P, dflash_names="")
     taps = np.ascontiguousarray(g.dflash("taps"))
@@ -296,12 +304,37 @@ def test_block(npu: _Npu, P: int) -> None:
     top = [len(set(np.argsort(-logits[s])[:16].tolist()) & set(np.argsort(-out["logits"][s])[:16].tolist())) for s in range(1, 8)]
     assert min(top) >= 14, top
     drafts = rf.walk(*rf.lattice(logits, gates, ids[P]))
-    # (on the oracle's lattice: each draft its best candidate after its predecessor, or within 1 of it: a near tie, as test_ref's)
-    cand, score = rf.lattice(out["logits"], out["gate"], ids[P])
+    # (on the oracle's lattice, extended to the drafts: each within 1 of the oracle's best candidate after its predecessor, a near
+    # tie, as test_ref's; a draft may lie just past the oracle's top 16, where a pair term lifts a candidate at its edge: Qwen4's
+    # rank 17 at 0.02 under the 16th, rank 20 at 0.18, where the NPU's bf16 logit ties the 16th)
     for i, t in enumerate(drafts, 1):
-        c = 0 if i == 1 else list(cand[i - 1]).index(drafts[i - 2])
-        assert t in cand[i] and score[i, c].max() - score[i, c, list(cand[i]).index(t)] < 1, (i, drafts)
-    assert d.selector.walk(raw, gates, ids[P], npu.head, 7, set()) == drafts
+        lr = out["logits"][i]
+        top = np.argpartition(-lr, rf.cfg.top_k - 1)[:rf.cfg.top_k]
+        sc = rf.scores(lr, out["gate"][i], ids[P] if i == 1 else drafts[i - 2], np.append(top, list(npu.head).index(t)))
+        assert sc.max() - sc[-1] < 1, (i, drafts, sc.max() - sc[-1])
+    # (the selector's candidates: the head's exact top 16 of the plane's screened logits, ``DFlashOverlay.tops``, at bounds of 3 sigma
+    # those of all the head's exact logits against the same normed rows but at most one at the edge, and the walk the same; its
+    # drafts each within 1 of the best candidate after its predecessor on the exact lattice of the oracle's rows)
+    k, sc_ = rf.cfg.top_k, d.screen
+    tops = d.tops(7)
+    x = (d.phase_rows((-1, "gate"), d.SLOTS, range(1, 8)).astype(np.uint32) << 16).view(np.float32)
+    every = np.arange(sc_.n, dtype=np.int32)
+    rows = {int(tok): j for j, tok in enumerate(npu.head)}
+    full = []
+    for i, (v, t) in enumerate(tops, 1):
+        e = sc_.exact(every, sc_.input(x[i - 1]))
+        order = np.argsort(-e, kind="stable")[:k]
+        full.append((e[order], npu.head[order]))
+        assert len(set(t.tolist()) & set(npu.head[order].tolist())) >= k - 1, i
+        assert np.array_equal(v, e[[rows[int(tok)] for tok in t]]), i
+    assert d.selector.walk(tops, gates, ids[P], 7, set()) == d.selector.walk(full, gates, ids[P], 7, set())
+    drafts = d.selector.walk(tops, gates, ids[P], 7, set())
+    head = list(npu.head)
+    for i, t in enumerate(drafts, 1):
+        e = sc_.exact(every, out["result_norm"][i].astype(np.float32))
+        idx = np.append(np.argpartition(-e, k - 1)[:k], head.index(t))
+        sc = rf.scores(e, out["gate"][i], ids[P] if i == 1 else drafts[i - 2], idx)
+        assert sc.max() - sc[-1] < 1, (i, drafts, sc.max() - sc[-1])
 
 
 @pytest.mark.parametrize("kind", DRAFTERS)
@@ -354,7 +387,7 @@ def _state(d: DFlashOverlay) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
     return out
 
 
-@pytest.mark.parametrize("kind", DRAFTERS)
+@pytest.mark.parametrize("kind", (*DRAFTERS, "qwen4"))
 @pytest.mark.parametrize("n", [301, 2301])
 def test_prefill(n: int, kind: str) -> None:
     """The records of a prompt's chunks (``prefill.dflash``) are the injections' of the same rows, within the two paths' rounding (the
@@ -383,12 +416,15 @@ def test_prefill(n: int, kind: str) -> None:
         ev = [rel_max(x, y) for x, y in zip(va, vb, strict=True)]
         # (the 98th percentiles follow the unstable tokens: the decode GEMV's fp32 summation order alone moves K's at 301
         # tokens from 0.070 to 0.080, the model's KL against llama.cpp the same, 0.0040; DSpine's designs of 16 slots sum
-        # in K groups of 2048: 0.091)
-        tk = 0.1 if kind == "dspine" else 0.09
-        assert np.quantile(ek, 0.98) < tk and np.quantile(ev, 0.98) < 0.15, (np.quantile(ek, 0.98), np.quantile(ev, 0.98))
+        # in K groups of 2048: 0.091). Qwen4's taps part ways between any two paths within tens of tokens (its decode
+        # steps' against llama.cpp's: cosine 0.93 - 0.99 by token 24; hyper-connections, the routed experts' flips), so
+        # its records do too, from 0.01 at the first record on: their medians (0.06 - 0.10 K, 0.08 - 0.17 V, the open rows
+        # 0.08 - 0.23; a wrong row, column or position: ~1)
+        q, tk, tv, to = {"dspine": (0.98, 0.1, 0.15, 0.08), "qwen4": (0.5, 0.15, 0.25, 0.35)}.get(kind, (0.98, 0.09, 0.15, 0.08))
+        assert np.quantile(ek, q) < tk and np.quantile(ev, q) < tv, (np.quantile(ek, q), np.quantile(ev, q))
         if n & 7:
-            for part in (0, 2):
-                assert rel_max(oa[part + (r & 1)][:, :n & 7], ob[part + (r & 1)][:, :n & 7]) < 0.08
+            e = [rel_max(oa[part + (r & 1)][:, :n & 7], ob[part + (r & 1)][:, :n & 7]) for part in (0, 2)]
+            assert max(e) < to, e
 
 
 @pytest.fixture(scope="module", params=DRAFTERS)

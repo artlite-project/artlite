@@ -6,7 +6,6 @@ from collections import OrderedDict
 from typing import Any
 
 import numpy as np
-from ml_dtypes import bfloat16
 
 from artlite import _native
 from artlite.gguf_model import GGUFFile, tensor_f32
@@ -38,9 +37,10 @@ class Selector:
         for name in self.TABLES:
             self.gguf.willneed(name)
 
-    def walk(self, logits: np.ndarray, gates: np.ndarray, anchor: int, ids: np.ndarray, n: int, stop: set[int], *,
+    def walk(self, tops: list[tuple[np.ndarray, np.ndarray]], gates: np.ndarray, anchor: int, n: int, stop: set[int], *,
              sibling: int = 0) -> list[int]:
-        """Up to n drafts after the anchor token (logits (block, vocab): rows of the tokens ``ids``), ending with a token of ``stop``.
+        """Up to n drafts after the anchor token (``tops``: per block position 1 .. n its top_k logits, descending, and their
+        tokens: ``DFlashOverlay.tops``), ending with a token of ``stop``.
         ``sibling`` > 0: also ``self.sibling``, a branch of that many tokens from the first position's second candidate on (its
         walk) when that candidate's probability exceeds ``SIBLING`` times the n drafts' (the probabilities: the lattice's softmax
         over a position's candidates), else None: the drafts that a step gives their slots are the last ones, kept with the
@@ -51,9 +51,8 @@ class Selector:
         if n <= 0:
             return []
         k = self.top_k
-        bits = logits.view(np.uint16) if logits.dtype == bfloat16 else logits  # (the head's bf16 logits: the native code's)
-        top = [_native.top_logits(bits[i], k, 0.0, rows=ids) for i in range(1, n + 1)]
-        c = np.stack([c for _, c in top])
+        top = tops[:n]
+        c = np.stack([np.asarray(c, np.int64) for _, c in top])
         succ = self.gguf.rows(self.TABLES[0], c.reshape(-1), prefetch=False).reshape(n, k, -1)
         pred = self.gguf.rows(self.TABLES[1], np.concatenate([[anchor], c[:-1].reshape(-1)]), prefetch=False)
         out: list[int] = []
@@ -156,16 +155,16 @@ class Lattice:
         g = refined * (self.w / np.sqrt(np.mean(refined.astype(np.float64) ** 2) + self.cfg.rms_norm_eps)).astype(np.float32)
         return self.logits(cand, g)
 
-    def walk(self, logits: np.ndarray, parts: tuple[np.ndarray, np.ndarray, np.ndarray], anchor: int, ids: np.ndarray, n: int,
-             stop: set[int], *, sibling: int = 0) -> list[int]:
-        """Up to n drafts after the anchor token (``Selector.walk``'s contract: logits (block, vocab) rows of the tokens
-        ``ids``, ``stop``, ``chains``; the probabilities the softmax over a position's candidates; ``sibling`` 0)."""
+    def walk(self, tops: list[tuple[np.ndarray, np.ndarray]], parts: tuple[np.ndarray, np.ndarray, np.ndarray], anchor: int,
+             n: int, stop: set[int], *, sibling: int = 0) -> list[int]:
+        """Up to n drafts after the anchor token (``Selector.walk``'s contract: ``tops`` the candidates of positions 1 .. n,
+        here the head's own top_k, whose logits ``row`` takes again; ``stop``, ``chains``; the probabilities the softmax
+        over a position's candidates; ``sibling`` 0)."""
         assert not sibling, "DSpine: no sibling branches"
         self.chains = []
         if n <= 0:
             return []
-        bits = logits.view(np.uint16) if logits.dtype == bfloat16 else logits
-        cand = [_native.top_logits(bits[i], self.top_k, 0.0, rows=ids)[1] for i in range(1, n + 1)]
+        cand = [c for _, c in tops[:n]]
         out: list[int] = []
         j, chain = anchor, 1.0
         for i in range(n):

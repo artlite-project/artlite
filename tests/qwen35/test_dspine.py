@@ -199,7 +199,7 @@ def test_block(npu: _Npu, P: int) -> None:
     logits, out = _check_block(npu, rf, ids, P)
     top = [len(set(np.argsort(-logits[s])[:16].tolist()) & set(np.argsort(-out["logits"][s])[:16].tolist())) for s in range(1, 16)]
     assert min(top) >= 14, top
-    drafts = d.selector.walk(d.logits(), d.gates(), ids[P], npu.head, 15, set())
+    drafts = d.selector.walk(d.tops(15), d.gates(), ids[P], 15, set())
     cand, score = rf.lattice(out, ids[P])
     for i, t in enumerate(drafts, 1):
         c = 0 if i == 1 else list(cand[i - 1]).index(drafts[i - 2])

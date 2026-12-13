@@ -42,6 +42,7 @@ from typing import Any, NamedTuple, Protocol
 import numpy as np
 from ml_dtypes import bfloat16
 
+from artlite import _native
 from artlite.decode import phases as mp
 from artlite.decode.attn256 import F_ATT
 from artlite.decode.design import rows_bytes
@@ -97,12 +98,10 @@ from .core import (
     MAX_CHUNK,
     MAX_PADDING,
     ND,
-    NE_BLOCK,
     NE_INJ,
     OPEN_BYTES,
     PAIR,
     POS_PER_GROUP,
-    QC,
     REC_K,
     RS_MSG,
     DFlashOperator,
@@ -111,6 +110,8 @@ from .core import (
 from .host import Lattice, Selector, angles
 from .image import DFlashImage, DSpineImage
 
+Z_TOPS = 3.0  # the exact candidates' bounds (``Screen.view``): sigma of a row's screened logit; Qwen4's drafts of 1400 positions
+# at 3, 4 and 6 sigma alike with the whole head's exact logits', the host's time of a block's 7 positions 0.45, 0.70, 2.8 ms
 FLAGS = {"fc": F_RESID | F_EMITR, "ikv": F_NORM, "ain": F_NORM, "aqkv": 0, "aout": F_RESID | F_EMITR, "fin": F_NORM, "gu": F_GU,
          "down": F_RESID | F_EMITR, "gate": F_NORM, "lm": F_NORM}
 SCATTER = (18, ND, 36, 36 * ND)  # a record's drain into its pair (words): ND panels 144 B apart
@@ -191,6 +192,7 @@ class DFlashOverlay(ModelOverlay):
     FLAGS = FLAGS
     TARGET = f"a model of steps of at most {SLOTS_OF} tokens and a drafter head"  # (``_fits``)
     block = 8  # a block's rows, the anchor's and mask tokens'
+    SCREEN_TOPS = True  # (``tops``: exact on a screened head; DSpine's lattice computes its candidates' logits itself)
 
     def __init__(self, target: DFlashTarget, gguf: GGUFFile, *, max_chunk: int = MAX_CHUNK, max_padding: int = MAX_PADDING):
         self.target = target
@@ -215,6 +217,10 @@ class DFlashOverlay(ModelOverlay):
         self.flags = self.FLAGS
         self.n_norm = -(-cfg.hidden // (NX_PER_NORM * OBJ_K))
         self.selector = self._selector(gguf)
+        # (a head of the target's screened plane: its exact top_k on the host, ``tops``; bounds of 3 sigma, ``Z_TOPS``)
+        screen = getattr(target, "screen", None) if self.SCREEN_TOPS else None
+        self.screen = None if screen is None else screen.view(self.table.ids, self._f32("output_norm.weight"),
+                                                               cfg.rms_norm_eps, self.table.rows, z=Z_TOPS)
         # (a target of several sequences: whose sequence's records it holds, a ``models.dflash.DFlashDrafting``)
         self.owner: Any = None
         self._cs: dict[int, np.ndarray] = {}  # (``_angles``)
@@ -302,8 +308,10 @@ class DFlashOverlay(ModelOverlay):
         self.cvy = take("ACT", cfg.layers * 2 * COLS * (XB + sh.y_objs * XPAY))
         self.fatt = take("ACT", 2 * 2 * XB)  # ([block | injection][F_ATT object | rope object])
         self.norms = take("ACT", cfg.layers * XB)  # (a layer's q_norm, k_norm)
-        self.qobj = take("ACT", cfg.layers * COLS * self.SLOTS * XB)  # [layer][column][slot]: q, K, V
-        self.kvobj = take("ACT", cfg.layers * COLS * self.SLOTS * XB)  # [layer][column][slot]: K, V of an injection
+        g = self.shape.group  # (columns per KV head: more than one, a block's q objects and its KV heads' K / V objects)
+        self.qobj = take("ACT", cfg.layers * COLS * self.SLOTS * XB)  # [layer][column][slot]: q, K, V (KV heads of several columns: q)
+        self.kvobj = take("ACT", cfg.layers * COLS // g * self.SLOTS * XB)  # [layer][KV head][slot]: K, V of an injection
+        self.hkv = take("ACT", cfg.layers * COLS // g * self.SLOTS * XB) if g > 1 else 0  # [layer][KV head][slot]: a block's
         self.ring_bytes = (self.shape.ring + 1 + self.shape.over) * T  # (+ 1: an empty run's object; a chunk's writes past the ring)
         self.ring_off = take("KV", cfg.layers * COLS * self.ring_bytes)
         self.open_off = take("KV", cfg.layers * COLS * T)
@@ -331,8 +339,18 @@ class DFlashOverlay(ModelOverlay):
     def _q(self, L: int, c: int) -> int:
         return self.qobj + (L * COLS + c) * self.SLOTS * XB
 
-    def _kv(self, L: int, c: int) -> int:
-        return self.kvobj + (L * COLS + c) * self.SLOTS * XB
+    def _kv(self, L: int, c: int, base: int | None = None) -> int:
+        """ACT offset of column c's K / V objects of layer L (its KV head's), an injection's (``base``: another area's)."""
+        g = self.shape.group
+        return (self.kvobj if base is None else base) + (L * COLS // g + c // g) * self.SLOTS * XB
+
+    def _kv_drain(self, seq: Sequence, L: int, c: int, S: int, base: int | None = None) -> None:
+        """Column c's share of its KV head's K and V rows (one C object a slot: [K | V] of HD / g each) -> its place in the
+        head's K / V objects of S slots ([K HD | V HD] bf16 each)."""
+        g = self.shape.group
+        n = HD // g  # (the share's rows of K, of V)
+        seq.drain("C", c, self.dev.address("ACT", self._kv(L, c, base) + 4 * META + 2 * n * (c % g)), S * 2 * 2 * n,
+                  (n // 2, 2, HD // 2, XB // 4))
 
     # ------------------------------------------------------------------
     # Load
@@ -484,7 +502,11 @@ class DFlashOverlay(ModelOverlay):
             rg = self.inp[(L, "ikv")][0]
             self._bc(seq, rg.off, rg.K, sp, None if L == 0 else g0.off)
             for c in range(COLS):  # [K | V] per slot
-                seq.drain("C", c, dev.address("ACT", self._kv(L, c) + 4 * META), S * 2 * 2 * HD, (C_LEN // 2, S, XB // 4, C_LEN // 2))
+                if self.shape.group > 1:
+                    self._kv_drain(seq, L, c, S)
+                else:
+                    seq.drain("C", c, dev.address("ACT", self._kv(L, c) + 4 * META), S * 2 * 2 * HD,
+                              (C_LEN // 2, S, XB // 4, C_LEN // 2))
             seq.sync()
             for c in range(COLS):
                 seq.fill("A", c, dev.address("KV", self._open(L, c)), self.T)
@@ -546,8 +568,12 @@ class DFlashOverlay(ModelOverlay):
             self._rows_to(seq, (L, "ain"), L, 0)
             self._conv_in(seq, L, 0, (L, "aqkv"))
             self._phase_in(seq, (L, "aqkv"))
-            for c in range(COLS):
-                seq.drain("C", c, dev.address("ACT", self._q(L, c) + 4 * META), S * 2 * (QC + 2) * HD, (C_LEN // 2, S, XB // 4, C_LEN // 2))
+            qc, gqa = self.shape.qc, self.shape.group > 1
+            for c in range(COLS):  # ([q | K | V] per slot, or the q objects and the column's share of the head's K / V objects)
+                seq.drain("C", c, dev.address("ACT", self._q(L, c) + 4 * META), S * 2 * (qc if gqa else qc + 2) * HD,
+                          (C_LEN // 2, S, XB // 4, C_LEN // 2))
+                if gqa:
+                    self._kv_drain(seq, L, c, S, self.hkv)
             seq.sync()
             for c in range(COLS):
                 seq.fill("A", c, dev.address("KV", self._open(L, c)), self.T)
@@ -558,8 +584,10 @@ class DFlashOverlay(ModelOverlay):
                 seq.fill("X", c, dev.address("ACT", self.fatt), 2 * XB)
                 seq.fill("X", c, dev.address("ACT", self.norms + L * XB), XB)
                 seq.fill("X", c, dev.address("ACT", self._q(L, c)), S * XB)
+                if gqa:
+                    seq.fill("X", c, dev.address("ACT", self._kv(L, c, self.hkv)), S * XB)
             for c in range(COLS):  # o: the column's heads in aout's x (its K groups: Flint's two of 2048)
-                self._values_to(seq, c, (L, "aout"), e0=QC * HD * c, n=QC * HD, S=S, whole=True)
+                self._values_to(seq, c, (L, "aout"), e0=qc * HD * c, n=qc * HD, S=S, whole=True)
             self._phase_in(seq, (L, "aout"))
             self._y_drains(seq, L, 0)
             self._conv_out(seq, L, 0, (L, "fin"))
@@ -619,7 +647,8 @@ class DFlashOverlay(ModelOverlay):
         m = act[o:o + 4 * META].view(np.int32)
         m[:] = 0
         m[M_FLAGS], m[M_NS], m[M_POS], m[M_INJ], m[M_KEEP], m[M_ANOBJ], m[M_G0] = F_ATT, S, p, kind, keep, nobj, g0
-        m[M_SKIP], m[M_NASKIP], m[M_NREL] = 2 + S, 1 + nobj, NE_INJ if kind else NE_BLOCK
+        gqa = kind == 0 and self.shape.group > 1  # (a block's q objects, then its K / V objects)
+        m[M_SKIP], m[M_NASKIP], m[M_NREL] = 2 + S * (1 + gqa), 1 + nobj, NE_INJ if kind else self.shape.ne_block
         cs = np.zeros((8, HD), np.float32)  # (the attention core's rows: 8)
         cs[:S] = self._angles(p, S)
         act[o + XB + 4 * META:][:cs.nbytes] = cs.view(np.uint8).reshape(-1)
@@ -812,6 +841,22 @@ class DFlashOverlay(ModelOverlay):
         self.dev.fetch("LOGITS", 0, 2 * n * self.vocab)
         return self.dev.view("LOGITS")[:2 * n * self.vocab].view(bfloat16).reshape(n, self.vocab)
 
+    def tops(self, n: int) -> list[tuple[np.ndarray, np.ndarray]]:
+        """The selector's candidates of the last block's positions 1 .. n: per position its top_k logits (fp32, descending)
+        and their tokens. A head of the target's screened plane (``screen``: the plane's logits screened against the
+        block's rows normed by output_norm, ``Screen.view``) gives the exact ones, whose drafts the plane's alone lose 5 -
+        17% of on Qwen4's texts; another head its bf16 logits."""
+        logits, k, ids = self.logits(), self.cfg.top_k, self.table.ids
+        if self.screen is None:
+            return [_native.top_logits(logits[i].view(np.uint16), k, 0.0, rows=ids) for i in range(1, n + 1)]
+        self.screen.sync()
+        x = (self.phase_rows((-1, "gate"), self.SLOTS, range(1, n + 1)).astype(np.uint32) << 16).view(np.float32)
+        out = []
+        for i in range(1, n + 1):
+            v, r = self.screen.top(logits[i], self.screen.input(x[i - 1]), k)
+            out.append((v, ids[r]))
+        return out
+
     def gates(self) -> np.ndarray:
         """The block's selector gates (8, rank) fp32."""
         self.dev.fetch("GATE")
@@ -849,6 +894,7 @@ class DSpineOverlay(DFlashOverlay):
     FLAGS = SPINE_FLAGS
     TARGET = "a dense model of one sequence on the design of 16 slots and a drafter head"
     block = 16
+    SCREEN_TOPS = False
 
     def _fits(self, target: DFlashTarget) -> bool:
         return target.SLOTS == 16 and target.sequences == 1
@@ -1059,7 +1105,7 @@ class DSpineOverlay(DFlashOverlay):
         for L in range(cfg.layers):
             self._phase_in(seq, (L, "aqkv"), (L, "attn"), local=L == 0)
             for c in range(COLS):
-                seq.drain("C", c, dev.address("ACT", self._q(L, c) + 4 * META), S * 2 * (QC + 2) * HD, (C_LEN // 2, S, XB // 4, C_LEN // 2))
+                seq.drain("C", c, dev.address("ACT", self._q(L, c) + 4 * META), S * 2 * (self.shape.qc + 2) * HD, (C_LEN // 2, S, XB // 4, C_LEN // 2))
             self._attend(seq, st, L)
             self._phase_in(seq, (L, "aout"))
             self._emit(seq, (L, "gu"))
@@ -1103,10 +1149,10 @@ class DSpineOverlay(DFlashOverlay):
                 for c in range(COLS):
                     self._att_x(seq, c, L, 2, self._q(L, c), 8)
             for c in range(COLS):
-                at, left, _ = self.x_slot((L, "aout"), QC * HD * c, 16)
-                assert left >= 2 * 16 * QC * HD, (c, left)
+                at, left, _ = self.x_slot((L, "aout"), self.shape.qc * HD * c, 16)
+                assert left >= 2 * 16 * self.shape.qc * HD, (c, left)
                 cell = staged_cell(16) // 4
-                seq.drain("C", c, dev.address("ACT", at + 16 * 8 * i), 2 * 8 * QC * HD, (32, QC * ND, cell, cell * QC * ND))
+                seq.drain("C", c, dev.address("ACT", at + 16 * 8 * i), 2 * 8 * self.shape.qc * HD, (32, self.shape.qc * ND, cell, cell * self.shape.qc * ND))
                 if i == 0:
                     self._records(seq, st, L, c, WRITE_BACK, self._open2(L, c))
             if i == 0:

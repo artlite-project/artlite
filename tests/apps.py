@@ -114,6 +114,24 @@ def _qwen4(path: str) -> AppBuild:
     return _built([ov.op, pf.lib], pf, ov)
 
 
+def _qwen4_dflash(path: str) -> AppBuild:
+    """Qwen4 with its DFlash2 drafter (``model_config.qwen_dflash_of``) as ``NpuQwen`` builds it: the image with the
+    drafter's head rows and taps, the drafter's design beside the model's, the prefill with the drafter's records
+    (``prefill_hc``)."""
+    from models.qwen35.image import QwenImage
+    from models.qwen35.overlay import QwenOverlay
+    from models.qwen35.prefill_hc import HcPrefill
+    from models.qwen35.qwen import block_drafter, dflash_taps
+
+    if (file := qwen_dflash_of(path)) is None:
+        pytest.skip(f"no DFlash2 drafter of {path}")
+    g = open_weights(path)
+    ov = QwenOverlay(g, max_positions=4096, image=QwenImage(g, mtp=False, dflash=dflash_taps(file)), drafts=True)
+    drafter = block_drafter(ov, file)
+    pf = HcPrefill(ov, dflash=drafter)
+    return _built([ov.op, drafter.op, pf.lib], pf, ov)
+
+
 def _qwen_drafts(path: str, dflash: bool, spine: bool = False) -> AppBuild:
     """A dense qwen35 file with an MTP block (Qwen3.8 27B: a design of 8 slots, the one-pass attention) as its app
     builds it: the file's own block as the drafter, or (``dflash``) its DFlash2 drafter's file
@@ -278,6 +296,7 @@ APPS: dict[str, tuple[str, Callable[[str], AppBuild]]] = {
     "qwen-35B-A3B-Q4_K_M": (qwen_gguf("Q4_K_M", "35B-A3B"), _qwen),
     "qwen-35B-A3B-Q4_K_M-mtp": (qwen_gguf("Q4_K_M", "35B-A3B"), lambda path: _qwen(path, mtp=True)),
     "qwen4-35B-A3B-UD-IQ4_XS": (qwen4_gguf(), _qwen4),
+    "qwen4-35B-A3B-UD-IQ4_XS-dflash": (qwen4_gguf(), _qwen4_dflash),
     "occamy-1.0-APEX": (occamy_gguf(), _qwen),
     "swift-1.5-APEX": (swift_gguf(), _qwen),
     "lfm3-QAD-Q4_0": (lfm3_gguf("QAD-Q4_0"), _lfm),

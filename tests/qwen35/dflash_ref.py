@@ -151,6 +151,14 @@ class DFlash:
             score[i] = (pred * gate[i]) @ succ[i].T + un[i][None, :]
         return cand, score
 
+    def scores(self, logits: np.ndarray, gate: np.ndarray, prev: int, idx: np.ndarray) -> np.ndarray:
+        """The selector's scores at a block position (its logits and gate rows) of the candidates at logit indices ``idx`` (the
+        head's rows) after token ``prev``: ``lattice``'s for any candidates."""
+        tok = idx if self.head is None else self.head[idx]
+        succ = self._rows("selector_successor.weight", tok)
+        pred = self._rows("selector_predecessor.weight", np.array([prev]))[0]
+        return (pred * gate) @ succ.T + logits[idx]
+
     def _rows(self, name: str, ids: np.ndarray) -> np.ndarray:
         return f32(self.gguf.rows(name, ids))
 

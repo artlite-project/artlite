@@ -182,9 +182,9 @@ class QwenImage(HcImage, RotatedImage, MoeImage, TileImage):
         # (a design of 8 slots or of hyper-connections pages every format: its link checks the plane's page)
         screens = self.SCREEN and screened(self.qtype(lm), self.formats(),
                                            max_formats=None if eight or cfg.hc else FILE_FORMATS)
-        if dflash is not None and not cfg.moe and (self.paro or screens and not trunk):  # (a DFlash2 drafter's head: the
-            # first rows of each column of the screened head's plane, the logits of its drafts only; in a region-major
-            # image, which a PARO image always is)
+        if dflash is not None and (self.paro or screens and (cfg.hc or not trunk and not cfg.moe)):  # (a DFlash2 drafter's
+            # head: the first rows of each column of the screened head's plane, the logits of its drafts only; of a dense
+            # model's region-major image, which a PARO image always is, or of Qwen4's column-major one)
             self.draft_cols = self._draft_cols(self.R[plane(self.qtype(lm))], DFLASH_HEAD_ROWS)
         elif cfg.nextn_layers == 1 and not cfg.moe and not trunk and not self.paro and not screens:  # (an unscreened
             # head: a drafter's head a view of its rows, its MTP block's or its DFlash2 drafter's; else the block drafts

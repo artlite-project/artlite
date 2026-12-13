@@ -147,7 +147,7 @@ class DFlashDrafting:
             x = np.stack([m._rows([token])[0], *[m._mask] * (d.block - 1)])
             n = min(k, d.block - 1)
             self._run(x, m.position, token)
-            out = d.selector.walk(d.logits(), d.gates(), token, d.table.ids, n, set(m.eos_token_ids), sibling=0)
+            out = d.selector.walk(d.tops(n), d.gates(), token, n, set(m.eos_token_ids), sibling=0)
             chains = d.selector.chains
             out = out[:m._width(chains[:len(out)])]
             m._chains = tuple(chains[:len(out)])
@@ -223,7 +223,7 @@ class DFlashDrafting:
         L = self.BRANCH if (m.rounds and n > self.BRANCH and c + n + 1 == m.overlay.SLOTS
                             and getattr(m.overlay, "can_branch", False)
                             and p % 8 + c + self.BRANCH <= 7) else 0  # (a branch inside its parent's 8 positions: ``QwenOverlay.step``)
-        out = d.selector.walk(d.logits(), d.gates(), token, d.table.ids, n, set(m.eos_token_ids), sibling=L)
+        out = d.selector.walk(d.tops(n), d.gates(), token, n, set(m.eos_token_ids), sibling=L)
         self.sibling = d.selector.sibling if L else None
         if self.sibling is not None:  # (its step's slots all run; no calibration: a won branch's tokens are no drafts)
             out = out[:n - L]

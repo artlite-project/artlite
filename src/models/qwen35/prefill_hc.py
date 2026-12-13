@@ -18,7 +18,9 @@ head's "h" after the last layer) is five operators (``prefill.hc``):
 
 The gammas of the mixers are static (HGAM, ``_bind``). The decode's state after a chunk is the caches' and GDN states'
 (``QwenPrefill``'s): the residual is a step's own, from its tokens' embeddings. An MTP drafter's records after the
-head's mixer: ``HcDraftPrefill``.
+head's mixer: ``HcDraftPrefill``. A DFlash2 drafter's (``prefill.dflash``): its taps are the attention mixers' outputs of
+its layers, whose HcMixOperator also writes them as rows (PXR, free until the FFN mixer's), its records after the
+head's mixer.
 
 The Engram (``prefill.hc.engram``) before its layer's attention mixer: the "ekv" GEMM of the chunk's gathered n-gram
 rows (EA panels, ``run``'s ``engram``) into EKV; per sub-chunk and stream pair its sums (into ES), then its combines in
@@ -106,10 +108,13 @@ def qsa_rings(q: object, gdev: object, raw: dict[int, tuple[object, str, int]], 
 
 
 class HcPrefill(QwenPrefill):
-    """The prefill of a Qwen4 overlay (module docstring); ``QwenPrefill``'s ``sizes`` and ``draft`` (its MTP block's
-    records: ``HcDraftPrefill``)."""
+    """The prefill of a Qwen4 overlay (module docstring); ``QwenPrefill``'s ``sizes``, ``draft`` (its MTP block's
+    records: ``HcDraftPrefill``) and ``dflash`` (a DFlash2 drafter's)."""
 
-    def __init__(self, overlay: QwenOverlay, *, sizes: tuple[int, ...] | None = None, draft: QwenDraft | None = None):
+    TAP_X = "PXR"  # (a DFlash2 drafter's taps: the attention mixer's output rows)
+
+    def __init__(self, overlay: QwenOverlay, *, sizes: tuple[int, ...] | None = None, draft: QwenDraft | None = None,
+                 dflash: object = None):
         cfg, img = overlay.cfg, overlay.image
         assert cfg.hc and cfg.moe, "a Qwen4 overlay"
         e = cfg.engram
@@ -131,8 +136,9 @@ class HcPrefill(QwenPrefill):
         self._qs: dict[tuple, object] = {}  # (QSA chunks' operators: ``_qsa_ops``)
         self.qsa_sizes: tuple[int, ...] = ()  # (sizes with QSA chunks past ``dense``: ``_more_runlists``)
         self.windows = 0  # (the masks' windows: the positions' of QSA_POS)
-        super().__init__(overlay, sizes=sizes, draft=draft)
-        assert self.kh == self.H and not self.paro and self.fp is None, "the mixers' panels: the blocks' K"
+        self.taps = frozenset(dflash.cfg.taps) if dflash is not None else frozenset()  # (``_size_ops``' mixers)
+        super().__init__(overlay, sizes=sizes, draft=draft, dflash=dflash)
+        assert self.kh == self.H and not self.paro, "the mixers' panels: the blocks' K"
 
     # ------------------------------------------------------------------
     # Operators
@@ -155,7 +161,8 @@ class HcPrefill(QwenPrefill):
                 norm=HcNormOperator(T=n, H=H, hc=self.hc, eps=eps, mode="norm"),
                 lo=HcLoOperator(T=n, pitch=self.pd, rank=self.rank, hc=self.hc),
                 lo_h=HcLoOperator(T=n, pitch=self.pd, rank=self.rank, hc=self.hc, inject=False),
-                mix={"a": mix("a"), "f": mix("f", panels=2, rows=True), "h": mix("h", panels=0, rows=True)})
+                mix={"a": mix("a"), "f": mix("f", panels=2, rows=True), "h": mix("h", panels=0, rows=True),
+                     **({"tap": mix("a", rows=True)} if self.taps else {})})  # (a DFlash2 drafter's tap layer's)
 
         big = t == SUB and any(T >= HC_ROWS for T in self.sizes)
         o.hc = SimpleNamespace(
@@ -233,7 +240,9 @@ class HcPrefill(QwenPrefill):
 
         def mixer(L: int, m: str) -> list[tuple]:  # (down, lo, up, mix: from XN to the block's input)
             gd, gw = h.down[(L, m)], h.down_T.get(T, {}).get((L, m))
-            out = {"a": [("PXN", 2)], "f": [("PXM", 2), ("PXR", 3)], "h": [("MX", 2)]}[m]
+            tap = m == "a" and L in self.taps  # (a DFlash2 drafter's tap: the block's input as rows too)
+            out = {"a": [("PXN", 2), *([("PXR", 3)] if tap else [])], "f": [("PXM", 2), ("PXR", 3)], "h": [("MX", 2)]}[m]
+            mk = "tap" if tap else m
             rl = [(gw.op, ta("XN", 0, gw.op, i=0), self._w(gw), ta("CD", 0, gw.op, i=2))] if gw is not None else \
                 [(gd.op, tok("XN", j, gd.op, i=0), self._w(gd), tok("CD", j, gd.op, i=2)) for j in range(S)]
             for a, _, r in pieces:
@@ -241,8 +250,8 @@ class HcPrefill(QwenPrefill):
                 rl.append((lo, ta("CD", a, lo, i=0), ta("HL", a, lo, i=1), *([ta("HW", a, lo, i=2)] if m != "h" else [])))
             gu = h.up[T][(L, m)]
             rl.append((gu.op, ta("HL", 0, gu.op, i=0), self._w(gu), ta("HG", 0, gu.op, i=2)))
-            rl += [(r.mix[m], ta("XN", a, r.mix[m], i=0), ta("HG", a, r.mix[m], i=1),
-                    *(ta(b, a, r.mix[m], i=i) for b, i in out)) for a, _, r in pieces]
+            rl += [(r.mix[mk], ta("XN", a, r.mix[mk], i=0), ta("HG", a, r.mix[mk], i=1),
+                    *(ta(b, a, r.mix[mk], i=i) for b, i in out)) for a, _, r in pieces]
             return rl
 
         def combine(L: int, m: str, ob: str, row: int) -> list[tuple]:  # (the block's output into x; the next norms)
@@ -260,6 +269,8 @@ class HcPrefill(QwenPrefill):
             if L == self.eng:
                 rl += self._engram_items(T)
             rl += mixer(L, "a")
+            for d in self.drafters:  # (PXR: the attention mixer's output rows at a tap)
+                rl += d.tap_items(L, T, tok)
             kind = self._phases(L)[0]
             p_in = o.plans[(L, kind)]
             g_rb, a_rb = self.rb_g[kind], self.rb_a[kind]

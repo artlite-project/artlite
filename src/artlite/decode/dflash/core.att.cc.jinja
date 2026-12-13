@@ -74,12 +74,14 @@ __attribute__((noinline)) void {{ p }}_qk1(const al::panel *__restrict k, const 
 {{ p2.src }}
 
 {% include "artlite/decode/attn256.pv4.cc.jinja" %}
-// y += P V of the 4 octets (two calls) of pairs v, vb and their P panels (pp: [octet 4][P 4])
+// y += P V of the {{ QC }} octets (calls of two) of pairs v, vb and their P panels (pp: [octet {{ QC }}][P 4])
 __attribute__((noinline)) void {{ p }}_pvs(const al::panel *v, const al::panel *vb, const al::panel *__restrict pp, float *__restrict y)
 {
     {{ p }}_pv4<2>(v, vb, pp, al::bank<aie_dm_resource::c>(y), al::bank<aie_dm_resource::d>(y));
+{% if QC == 4 %}
     {{ p }}_pv4<2>(v, vb, pp + 8, al::bank<aie_dm_resource::c>(y + {{ 128 * (ND + 1) }}),
                    al::bank<aie_dm_resource::d>(y + {{ 128 * (ND + 1) }}));
+{% endif %}
 }
 
 __attribute__((noinline, minsize)) void {{ p }}_soft4({{ p }}_ws *__restrict ws, al::panel *__restrict pp)
@@ -230,7 +232,7 @@ __attribute__((minsize)) void {{ p }}_abegin(const {{ p }}_xo *__restrict x, {{ 
     }
     const int S = m[{{ M_NS }}], inj = m[{{ M_INJ }}];
     st->nstep = 1;
-    st->nq = S;
+    st->nq = {{ "inj ? S : 2 * S" if GQA else "S" }};  // (q objects{{ ", then a block's K / V objects of the head" if GQA }})
     st->s = S;
     st->p = m[{{ M_POS }}];
     st->inj = inj;
@@ -267,25 +269,42 @@ __attribute__((minsize)) void {{ p }}_anorm(const {{ p }}_xo *__restrict x, {{ p
     al::copy<{{ 2 * HD }}, 16>(al::addr<float>(ws->st->nrm), x->f);
 }
 
-// The next row's object ([q 4 heads | K | V], an injection's [K | V]): q (head h's octet h, row s) normed, rotated; K (normed, rotated)
-// and V into the open rows a (rows an injection does not keep: none)
+{% if GQA %}
+// The next row's object (a block's q objects [q {{ QC }} heads], then its K / V objects [K | V], an injection's K / V objects): q
+// (head h's octet h, row s) normed, rotated; K (normed, rotated) and V into the open rows a (rows an injection does not keep: none)
+{% else %}
+// The next row's object ([q {{ QC }} heads | K | V], an injection's [K | V]): q (head h's octet h, row s) normed, rotated; K (normed,
+// rotated) and V into the open rows a (rows an injection does not keep: none)
+{% endif %}
 __attribute__((minsize)) void {{ p }}_aq(const {{ p }}_xo *__restrict x, {{ p }}_ws *__restrict ws, {{ p }}_obj *__restrict a)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     {{ p }}_ast *__restrict st = ws->st;
-    const int s = st->qs, inj = st->inj;
-    st->qs = s + 1;
+    const int i = st->qs, inj = st->inj;
+    st->qs = i + 1;
+{% if GQA %}
+    const int s = inj || i < st->s ? i : i - st->s, qrow = !inj && i < st->s;
+{% else %}
+    const int s = i, qrow = !inj;
+{% endif %}
     const bfloat16 *__restrict pay = x->h;
     const float *__restrict nrm = al::addr<float>(st->nrm);
     const float *__restrict cs = al::addr<float>(st->rope) + {{ HD }} * s;
-    if (!inj) {
+    if (qrow) {
         AIE_LOOP_NO_UNROLL
         for (int h = 0; h < {{ QC }}; h++)
             {{ p }}_norm_rope(pay + {{ HD }} * h, nrm, cs, ws->y + {{ HD }} * (8 * h + s));
-    } else if (s >= st->keep) {
+{% if GQA %}
+        return;
+{% endif %}
+    } else if (inj && s >= st->keep) {
         return;
     }
+{% if GQA %}
+    const bfloat16 *__restrict kv = pay;
+{% else %}
     const bfloat16 *__restrict kv = pay + (inj == 1 ? 0 : {{ QC * HD }});  // (inj 2: a block's own q objects, its write-back)
+{% endif %}
     const int q = st->p + s, slot = (q >> 3) & 1, j = q & 7;
     float *__restrict kf = ws->sc.f;  // (the scores' region, before the cache)
     {{ p }}_norm_rope(kv, nrm + {{ HD }}, cs, kf);
@@ -313,7 +332,9 @@ __attribute__((minsize)) void {{ p }}_aopen({{ p }}_ws *__restrict ws, {{ p }}_o
     const int S = st->s, last = p + S;  // (the rows see the whole block{{ ", a causal one up to their own" if CAUSAL }})
     float *__restrict q = ws->y;
     {{ p }}_qpan<2>(q, ws->qa0);
+{% if QC == 4 %}
     {{ p }}_qpan<2>(q + {{ 16 * HD }}, ws->qa1);
+{% endif %}
     al::zero<{{ 32 * (ND + 1) * SETS }}, 32>(q);
     al::zero<{{ 64 * SETS }}, 32>(ws->ml);
     const int n0 = last - 8 * r, n1 = last - 8 * (r + 1);
@@ -321,7 +342,9 @@ __attribute__((minsize)) void {{ p }}_aopen({{ p }}_ws *__restrict ws, {{ p }}_o
     {{ p }}_vpair(a->rows[2 + odd], a->rows[3 - odd], vo, n0 > 8 ? 8 : n0, n1 < 0 ? 0 : n1);
     float *__restrict sc = ws->sc.f;
     {{ p }}_qk1(ko, ws->qa0, ws->ml, sc, 0);
+{% if QC == 4 %}
     {{ p }}_qk1(ko, ws->qa1, ws->ml + 256, sc + 512, 0);
+{% endif %}
     {{ p }}_kmask(ws, r, -(1 << 30), {{ "p + 1, 1" if CAUSAL else "last, 0" }});
     {{ p }}_m0(ws);
     al::panel *__restrict pp = ws->pp;
@@ -343,7 +366,9 @@ void {{ p }}_aobj({{ p }}_obj *__restrict a, {{ p }}_ws *__restrict ws)
     AIE_LOOP_NO_UNROLL
     for (int k = 0; k < 2; k++) {
         {{ p }}_qk1(a->pair[k], ws->qa0, ws->ml, sc, 64 * k);
+{% if QC == 4 %}
         {{ p }}_qk1(a->pair[k], ws->qa1, ws->ml + 256, sc + 512, 64 * k);
+{% endif %}
     }
     {{ p }}_kmask(ws, r, lo, end, 0);
     al::panel *__restrict pp = ws->pp;
@@ -362,7 +387,7 @@ __attribute__((minsize)) void {{ p }}_aend({{ p }}_ws *__restrict ws)
     }
 }
 
-// The next R object of o ([head 4][k block 16][slot 8][8] bf16 y / l)
+// The next R object of o ([head {{ QC }}][k block 16][slot 8][8] bf16 y / l)
 void {{ p }}_aemit({{ p }}_ws *__restrict ws, bfloat16 *__restrict r)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);

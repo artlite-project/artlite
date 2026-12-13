@@ -47,6 +47,7 @@ file in the page cache: 1.1 s): the buffer allocated and the image packed (C++) 
 the designs (found through the render manifest) and the overlay's other buffers load.
 """
 
+import itertools
 import logging
 import os
 import time
@@ -56,6 +57,7 @@ from collections.abc import Callable, Iterator
 import numpy as np
 
 from artlite.decode import qsa
+from artlite.decode.dflash.core import MAX_CHUNK, MAX_PADDING
 from artlite.decode.dflash.overlay import DFlashOverlay, DSpineOverlay
 from artlite.engram import Engram
 from artlite.gguf_model import GGUFFile
@@ -81,7 +83,7 @@ from .draft import HeadTable, QwenDraft, draft_formats, draft_gate_up
 from .drafting import MtpDrafting
 from .image import QwenImage
 from .overlay import QwenOverlay, runs_eight, slots_of
-from .prefill import QwenPrefill
+from .prefill import MOE_SIZES, SIZES, QwenPrefill
 from .prefill_hc import HcPrefill
 
 # the model card's sampling (thinking / instruct) when the file names none (general.sampling.*); MiniCPM-V 4.7's (one
@@ -128,10 +130,15 @@ def spine16(gguf: GGUFFile, cfg: QwenConfig, dflash: str | None) -> bool:
     return bool(dflash) and bool(DSpineConfig.of(GGUFFile(dflash))) and not cfg.moe and not getattr(gguf, "paro_bits", 0)
 
 
-def block_drafter(target: QwenOverlay, path: str) -> DFlashOverlay:
-    """The block drafter of a file on the model's overlay: DSpine's (a code bridge in the file) or DFlash2's."""
+def block_drafter(target: QwenOverlay, path: str, sizes: tuple[int, ...] | None = None) -> DFlashOverlay:
+    """The block drafter of a file on the model's overlay: DSpine's (a code bridge in the file) or DFlash2's, its ring
+    sized for the prefill's chunk ``sizes`` (default: the model's, ``QwenPrefill``'s; an MoE model's of up to 4096)."""
     g = GGUFFile(path)
-    return (DSpineOverlay if DSpineConfig.of(g) else DFlashOverlay)(target, g)
+    if DSpineConfig.of(g):
+        return DSpineOverlay(target, g)
+    chunks = sizes or (MOE_SIZES if target.cfg.moe else SIZES)
+    gap = max(b - a for a, b in itertools.pairwise((0, *chunks)))
+    return DFlashOverlay(target, g, max_chunk=max(chunks[-1], MAX_CHUNK), max_padding=max(gap, MAX_PADDING))
 
 
 class NpuQwen(OverlayModel):
@@ -169,8 +176,8 @@ class NpuQwen(OverlayModel):
         self.gguf = gguf
         cfg = QwenConfig.from_gguf(gguf)
         if cfg.hc:  # (hyper-connections: one sequence; its MTP block drafts from a buffer of its own, ``drafter_file``)
-            if dflash or sequences > 1:
-                raise ValueError(f"{gguf.path}: a model of hyper-connections runs one sequence, without a DFlash2 drafter")
+            if sequences > 1:
+                raise ValueError(f"{gguf.path}: a model of hyper-connections runs one sequence")
             if cfg.indexer_heads:  # (QSA: its selection among the blocks' keys it holds)
                 capacity = min(capacity, qsa.RING * qsa.max_blocks())
         own = drafter == "" and not dflash  # (the file's own MTP block may draft: the image lays it out)
@@ -208,10 +215,11 @@ class NpuQwen(OverlayModel):
             self.STEP_COST = (1.0, 1.003, 1.006, 1.009, 1.012, 1.015, 1.018, 1.021) + (1.207,) * 8
         else:  # (27B at 1K: the weights stream once)
             self.STEP_COST = (1.0, 1.002, 1.006, 1.008, 1.014, 1.018, 1.02, 1.02)[:self.overlay.SLOTS]
-        self.dflash = block_drafter(self.overlay, dflash) if dflash else None
+        self.dflash = block_drafter(self.overlay, dflash, sizes) if dflash else None
         self.mtp = MtpDrafting(self) if self.drafter is not None else None  # (the drafters' bookkeeping: ``drafting``)
         self.flash = DFlashDrafting(self) if self.dflash is not None else None
-        self.prefill = (None if not prefill else HcPrefill(self.overlay, sizes=sizes, draft=self.drafter) if cfg.hc else
+        self.prefill = (None if not prefill else HcPrefill(self.overlay, sizes=sizes, draft=self.drafter, dflash=self.dflash)
+                        if cfg.hc else
                         QwenPrefill(self.overlay, sizes=sizes, draft=None if self.dflash is not None else self.drafter,
                                     dflash=self.dflash, precise=readout, pack=readout))
         self._open(threads=threads)
@@ -611,8 +619,6 @@ class Qwen(Model):
             self.name = "Qwen4"
         kind = (drafter_type(spec_type, draft_model, ("draft-mtp", "draft-dflash"), self.name) if self.generates
                 else "none")
-        if self.cfg.hc and kind == "draft-dflash":  # (hyper-connections: its MTP block, ``NpuQwen``)
-            raise ValueError(f"{path}: {self.name} drafts with its MTP block, not a DFlash2 drafter")
         if kind == "draft-dflash" and mmproj is not None:
             raise ValueError(f"{mmproj}: images in prompts go without a DFlash2 drafter (its taps have no M-RoPE positions)")
         self.paro = bool(getattr(self.gguf, "paro_bits", 0))  # (a PARO checkpoint, no MTP tensors: a DFlash2 drafter)
