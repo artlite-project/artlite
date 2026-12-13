@@ -138,15 +138,17 @@ def test_engram(T: int, n: int, history: bool) -> None:
         assert np.array_equal(rb[j], rb[last]), j
 
 
-def test_ring_layout() -> None:
-    """``to_ring`` then ``ring_rows`` at p: the rows back (positions before 0 left out)."""
+@pytest.mark.parametrize("R", [4, 8])
+def test_ring_layout(R: int) -> None:
+    """``to_ring`` then ``ring_rows`` at p (R rows per class: the designs of 4 and 8 slots): the rows back (positions
+    before 0 left out), each row's mirror R on."""
     rng = np.random.default_rng(0)
     for p in (3, 9, 10, 37):
-        ring = np.zeros(COLS * HC * 3 * 8 * CH * 4, np.uint8)
+        ring = np.zeros(COLS * HC * 3 * 2 * R * CH * 4, np.uint8)
         rows = rng.standard_normal((COLS, HC, HIST, CH)).astype(np.float32)
-        E.to_ring(ring, rows, p)
-        back = E.ring_rows(ring, p)
+        E.to_ring(ring, rows, p, R)
+        back = E.ring_rows(ring, p, R)
         keep = p - HIST + np.arange(HIST) >= 0
         assert np.array_equal(back[:, :, keep], rows[:, :, keep])
-        r = ring.view(np.float32).reshape(COLS, HC, 3, 8, CH)
-        assert np.array_equal(r[:, :, :, :4], r[:, :, :, 4:])
+        r = ring.view(np.float32).reshape(COLS, HC, 3, 2 * R, CH)
+        assert np.array_equal(r[:, :, :, :R], r[:, :, :, R:])

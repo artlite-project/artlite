@@ -202,15 +202,23 @@ __attribute__((noinline)) void {{ p }}_att_need(void *ws)
 
 {% endif %}
 // (8 slots) A down tile's acc of slots 4 .. 7: the helper's command (``hacc8``; none in a step of 4 slots at most), then
-// ours of 0 .. 3 (``acc4``)
+// ours of 0 .. 3 (``acc4``){{ "; hc: an hcu's rows complete, the helper's mix (``htmix``; acc4's then none)" if hc else "" }}
 __attribute__((minsize)) void {{ p }}_hacc8c({{ p }}_mw *__restrict ws, int32_t *__restrict cmd)
 {
-    const {{ p }}_st *__restrict st = ws->st;
+    {{ p }}_st *__restrict st = ws->st;
     cmd[0] = al::word(ws) + ({{ SHM }});
     cmd[1] = st->aq;
     cmd[2] = st->aw;
     cmd[3] = st->ns;
+{% if hc %}
+    const int m = st->nhm;  // (the helper's mix reads word 0 alone)
+    st->nhm = 0;
+    if (m)
+        st->aw = 0;
+    cmd[{{ C_KIND }}] = m ? {{ K_HTMIX }} : st->ns > 4 ? {{ K_HACC8 }} : {{ K_NOP }};
+{% else %}
     cmd[{{ C_KIND }}] = st->ns > 4 ? {{ K_HACC8 }} : {{ K_NOP }};
+{% endif %}
 }
 
 __attribute__((minsize)) void {{ p }}_acc4({{ p }}_mw *__restrict ws, float *__restrict aw)
@@ -218,20 +226,6 @@ __attribute__((minsize)) void {{ p }}_acc4({{ p }}_mw *__restrict ws, float *__r
     {{ p }}_accs<0>(ws, aw + {{ ACC_AT // 4 }}, ws->st->ns, ws->st->aq, ws->st->aw);
 }
 
-// (8 slots) F_EMITA's next round: slots S_XA, S_XA + 1 (those of the step) of the helper's acc into its x panels (the
-// helper's command, ``heacc``), then out as E_XACC objects
-__attribute__((minsize)) void {{ p }}_eacc({{ p }}_mw *__restrict ws, int32_t *__restrict cmd, al::panel *__restrict xp)
-{
-    {{ p }}_st *__restrict st = ws->st;
-    const int w = st->xa, n = st->ns - w < 2 ? st->ns - w : 2;
-    st->xa = w + 2;
-    cmd[0] = w | n << 8;
-    cmd[{{ C_KIND }}] = {{ K_EACC }};
-    st->xp8 = al::word(xp);
-    st->esrc = {{ E_XACC }};
-    st->ej = 0;
-    st->ne = n * {{ H // 32 }};
-}
 {% endif %}
 
 {% if qtails %}
@@ -250,12 +244,19 @@ __attribute__((minsize)) void {{ p }}_qgu({{ p }}_mw *__restrict ws, int32_t *__
 {% endif %}
 {{ route }}
 
+// (the helper) The expert object's plan: in its own memory at 8 slots with gather tables (``plan_h``), else the workspace's
+[[clang::always_inline]] inline int32_t *{{ p }}_plan({{ p }}_mw *ws)
+{
+    return {{ "reinterpret_cast<int32_t *>(%d)" % PLAN_AT if PLAN_AT else "ws->plan" }};
+}
+
 // The helper, an expert object m: its metadata and the gate / up, down templates (its payload) into the plan, its
-// sub-phases (per item and half: gate / up, down; the first down stores acc, the last emits it)
+// sub-phases (per item and half: gate / up, down; the first down stores acc, the last emits it{{ "; then F_EMITA's
+// rounds of slots 4 .. 7 of a step of more than 4" if SLOTS == 8 else "" }})
 __attribute__((noinline, minsize)) void {{ p }}_hexpert(const int32_t *__restrict m, {{ p }}_mw *__restrict ws)
 {
     {{ p }}_st *__restrict st = ws->st;
-    int32_t *__restrict pl = ws->plan;
+    int32_t *__restrict pl = {{ p }}_plan(ws);
 {% set ub, sh = (4, 5) if units else (1, 4) %}{# (an item's units u: its word's first and last of 4 bits; else its halves) #}
     {{ p }}_cv(pl, m, {{ PLAN_SUBS // 16 if units else (TPL_AT + 2 * META) // 16 }});  // (its metadata, {{ "its items, " if SLOTS == 8 else "" }}the templates per kind{{ ", the units' kinds" if units else "" }})
     int ns = 0, first = 2;
@@ -270,6 +271,11 @@ __attribute__((noinline, minsize)) void {{ p }}_hexpert(const int32_t *__restric
         }
     }
     pl[{{ PLAN_SUBS }} + ns - 1] |= 4;
+{% if SLOTS == 8 %}
+    AIE_LOOP_NO_UNROLL
+    for (int s = 4; s < m[{{ M_NS }}]; s += 2)  // (F_EMITA's rounds of slots 4 .. 7: -s, ``hsub``)
+        pl[{{ PLAN_SUBS }} + ns++] = -s;
+{% endif %}
 {% if qtails %}
     {{ p }}_zv(ws->hold.h, {{ 2 * SLOTS * OBJ_K // 64 }});  // (the slots an expert's item skips: zeros, ``hqgu``)
 {% endif %}
@@ -316,7 +322,7 @@ __attribute__((noinline)) void {{ p }}_hqgu(const int32_t *__restrict cmd, {{ p 
     aie::set_rounding(aie::rounding_mode::conv_even);
     {{ p }}_mw *__restrict ws = al::addr<{{ p }}_mw>(cmd[0]);
     const {{ p }}_st *__restrict st = ws->st;
-    const int32_t *__restrict pl = ws->plan;
+    const int32_t *__restrict pl = {{ p }}_plan(ws);
     float *__restrict yt = ws->yt;
     bfloat16 *__restrict hold = ws->hold.h;
     const int G = cmd[1] & 15, nw = (cmd[1] >> 4) & 15, n = cmd[1] >> 16, S = st->ns;
@@ -379,16 +385,47 @@ extern "C" {
 {% endif %}
 __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict m, const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws, int32_t col{{ ", float *__restrict hres" if LS == 8 else "" }}{{ ", %s_ist *__restrict ist" % p if ink else "" }});
 
+{% if SLOTS == 8 %}
+// (8 slots, F_EMITA) Slots w .. w + n - 1 (wn: w | n << 8) of the GDN core's acc ([slot - 4][H] fp32) into o (the x
+// panels, idle until the combine) in the order of their objects: [H / 128][slot n][128] (``emit``'s E_XACC; ``hsub``)
+__attribute__((noinline)) void {{ p }}_heacc(float *__restrict o, int wn)
+{
+    const float *__restrict a = al::addr<const float>({{ ACC8_AT }}) + {{ H }} * ((wn & 255) - 4);
+    const int n = wn >> 8;
+    AIE_LOOP_NO_UNROLL
+    for (int j = 0; j < {{ H }}; j += 128)
+        AIE_LOOP_NO_UNROLL
+        for (int s = 0; s < n; s++, o += 128)
+            al::copy<128, 32>(o, a + {{ H }} * s + j);
+}
+{% endif %}
+
 // The helper, the next sub-phase of an expert object (``hexpert``): its metadata from its template (gate / up: on the
 // normed phase's x panels and 1 / rms, its outputs into the hold buffer; down: on two strips of the hold buffer in the
-// side chunk, its rows times the item's weights into acc)
-__attribute__((noinline, minsize)) void {{ p }}_hsub({{ p }}_mw *__restrict ws{{ ", float *__restrict hres" if LS == 8 else "" }}{{ ", %s_ist *__restrict ist" % p if ink else "" }})
+// side chunk, its rows times the item's weights into acc{{ "; after the last down, F_EMITA's rounds of slots 4 .. 7" if SLOTS == 8 else "" }})
+__attribute__((noinline, minsize)) void {{ p }}_hsub({{ p }}_mw *__restrict ws{{ ", float *__restrict hres, float *__restrict xp" if LS == 8 else "" }}{{ ", %s_ist *__restrict ist" % p if ink else "" }})
 {
     {{ p }}_st *__restrict st = ws->st;
-    int32_t *__restrict pl = ws->plan;
+    int32_t *__restrict pl = {{ p }}_plan(ws);
     const int j = st->sub;
     st->sub = j + 1;
     const int w = pl[{{ PLAN_SUBS }} + j], down = w & 1;
+{% if SLOTS == 8 %}
+    if (w < 0) {  // (F_EMITA's round after the last down: slots -w, -w + 1 (those of the step) of our acc staged in our x
+        // panels, out as E_XACC objects: no strips, no inputs, no tiles)
+        const int n = st->ns + w < 2 ? st->ns + w : 2;
+        {{ p }}_heacc(xp, -w | n << 8);
+        st->esrc = {{ E_XACC }};
+        st->ej = 0;
+        st->ne = n * {{ H // 32 }};
+        st->nm = 0;
+        st->nls = 0;
+        st->nin = 0;
+        st->nt = 0;
+        st->xp8 = al::word(xp) + ({{ HSHM }});
+        return;
+    }
+{% endif %}
     int32_t *__restrict sm = pl + {{ PLAN_META }};
 {% if units %}
     // (the unit's templates: its kind's; gate / up: F_WS, its wsc 1 / rms times the item's gscale)
@@ -452,21 +489,6 @@ __attribute__((noinline)) void {{ p }}_hacc(const float *__restrict x, {{ p }}_m
     }
 }
 
-{% if SLOTS == 8 %}
-
-// (8 slots, F_EMITA) Slots w .. w + n - 1 (wn: w | n << 8) of the GDN core's acc ([slot - 4][H] fp32) into o (the x
-// panels, idle until the combine) in the order of their objects: [H / 128][slot n][128] (``emit``'s E_XACC)
-__attribute__((noinline)) void {{ p }}_heacc(float *__restrict o, int wn)
-{
-    const float *__restrict a = al::addr<const float>({{ ACC8_AT }}) + {{ H }} * ((wn & 255) - 4);
-    const int n = wn >> 8;
-    AIE_LOOP_NO_UNROLL
-    for (int j = 0; j < {{ H }}; j += 128)
-        AIE_LOOP_NO_UNROLL
-        for (int s = 0; s < n; s++, o += 128)
-            al::copy<128, 32>(o, a + {{ H }} * s + j);
-}
-{% endif %}
 {% if route_page %}
 
 // (a page of the helper: the routing, entered through the pager's state words only; external, so that it stays in the

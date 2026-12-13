@@ -1,7 +1,8 @@
 """Qwen3.5 / Qwen3.6 (GGUF architectures ``qwen35``: Gated DeltaNet and full-attention layers, and ``qwen35moe``: the
 same with a mixture of experts as the FFN) on the NPU.
 
-A dispatch runs up to 4 tokens (the 27B models: 8, ``overlay.slots_of``) through every layer and the LM head on one
+A dispatch runs up to 4 tokens (the 27B models: 8, ``overlay.slots_of``; an MoE model with a DFlash2 drafter: 8, its
+rounds' blocks of 7 drafts) through every layer and the LM head on one
 stream of the weights (``models.qwen35.overlay.QwenOverlay``): the projections on the main cores and their helpers
 (the MMUL against exact-integer weight panels), the Gated DeltaNet steps (conv states and fp32 states in DDR) on the GDN cores,
 the full attention and its KV cache on the attention cores. The host reads the tokens' embedding rows from the mapped
@@ -197,7 +198,8 @@ class NpuQwen(OverlayModel):
                                    formats=draft_formats(mtp) if mtp is not None else (),
                                    gu=draft_gate_up(mtp) if mtp is not None else frozenset(),
                                    drafts=mtp is not None or bool(dflash) or (own and bool(cfg.nextn_layers)),
-                                   sequences=sequences, taps=taps or (), slots=16 if sixteen else None)
+                                   sequences=sequences, taps=taps or (),
+                                   slots=16 if sixteen else 8 if dflash and cfg.moe else None)
         self.cfg = self.overlay.cfg
         self.engram = Engram(gguf, cfg.engram) if cfg.engram is not None else None
         self.causal = self.cfg.causal
@@ -206,8 +208,12 @@ class NpuQwen(OverlayModel):
         own = own and self.overlay.image.mtp_layer >= 0
         self.drafter = QwenDraft(self.overlay, mtp) if mtp is not None else QwenDraft(self.overlay) if own else None
         self.DRAFTS = self.step_slots - 1
-        if cfg.hc:
+        if cfg.hc and self.overlay.SLOTS == 8:  # (Qwen4 at 1K on the DFlash2 drafter's design: 58.0 ms for one slot)
+            self.STEP_COST = (1.0, 1.23, 1.40, 1.54, 1.76, 1.86, 2.02, 2.14)
+        elif cfg.hc:
             self.STEP_COST = (1.0, 1.28, 1.51, 1.71)  # (Qwen4 at 1K: 47.9 ms for one slot)
+        elif cfg.moe and self.overlay.SLOTS == 8:  # (35B-A3B's transactions at 1K on the design of 8 slots)
+            self.STEP_COST = (1.0, 1.24, 1.50, 1.76, 2.0, 2.18, 2.37, 2.49)
         elif cfg.moe:
             self.STEP_COST = (1.0, 1.33, 1.60, 1.86)  # (35B-A3B at 1K: the slots route to different experts)
         elif self.overlay.SLOTS == 16:  # (27B's design of 16 slots: past 8 its GEMVs run both lanes, its GDN and attention

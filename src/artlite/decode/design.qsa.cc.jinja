@@ -84,9 +84,9 @@ __attribute__((noinline)) void {{ p }}_qrec(const al::panel *__restrict k, const
     }
 }
 
-// The q rows of S slots (qi: QI's [slot 4][head 4][{{ qsa }}] bf16; w: the q norm's weights, cs: the slots' [slot 4][64]
-// rotations) -> rows [4 s + h][{{ qsa }}] fp32 -> Q panels [d-block][octet 2] at qp (the rows past 4 S: what rows held,
-// scores of no slot)
+// The q rows of S <= 4 slots (qi: QI's [slot 4][head 4][{{ qsa }}] bf16; w: the q norm's weights, cs: the slots' [slot
+// 4][64] rotations) -> rows [4 s + h][{{ qsa }}] fp32 -> Q panels [d-block][octet 2] at qp (the rows past 4 S: what rows
+// held, scores of no slot)
 __attribute__((noinline, minsize)) void {{ p }}_qprep(const bfloat16 *__restrict qi, const float *__restrict w, const float *__restrict cs,
                                                      int S, float *__restrict rows, al::panel *__restrict qp)
 {
@@ -156,6 +156,32 @@ __attribute__((noinline)) void {{ p }}_qbits(const int16_t *__restrict k, uint32
     }
 }
 
+{% if QSA.PAIR %}
+// The helper, object i of a pooled keys' phase (``hinjc``'s K_HEPS from 16 on: i = 4 q + r, ``decode.qsa``'s pair of
+// blocks: q < 8 their lanes q, q + 1, the second's in the next record for q 7; q >= 8 one block, lane q - 8 twice): r 0,
+// 1, x a block's IDX object -> its key's bfp16 blocks into staging r; r 2, x KEYS' window from the first's record
+// ([d-block {{ qsa // 8 }}][key 8] bfp16 panels a record) -> the blocks into their lanes in place, its two records out
+// (``emit``'s source 10: their C objects)
+__attribute__((noinline, minsize)) void {{ p }}_hidx(float *__restrict x, {{ p }}_mw *__restrict ws, int i)
+{
+    {{ p }}_st *__restrict st = ws->st;
+    al::panel *__restrict kb = reinterpret_cast<al::panel *>(ws->stg.f + {{ qsa }});  // (past the key's fp32 values)
+    const int q = i >> 2, r = i & 3;
+    if (r < 2) {
+        st->ne = 0;
+        {{ p }}_qkey(x, ws->stg.f, kb + {{ qsa // 64 }} * r);
+        return;
+    }
+    const int l0 = q & 7, l1 = q < 8 ? (q + 1) & 7 : l0;
+    uint8_t *__restrict rec = reinterpret_cast<uint8_t *>(x);
+    {{ p }}_lane(rec + 9 * l0, kb->bytes);
+    {{ p }}_lane(rec + (q == 7 ? {{ 9 * qsa }} : 0) + 9 * l1, kb[{{ qsa // 64 }}].bytes);
+    st->hx = al::word(x) - ({{ SHM }});  // (the main core's address of the records)
+    st->hn = {{ 9 * qsa // C_LEN }};
+    st->ej = 0;
+    st->ne = {{ 9 * qsa // C_LEN }};
+}
+{% else %}
 // The helper, object i of a pooled key's phase (``hinjc``'s K_HEPS from 16 on: i = 2 j + h, j the key's lane in its
 // record): h 0, x the block's IDX object -> its key's bfp16 blocks into the staging; h 1, x the key's record (KEYS'
 // window: [d-block {{ qsa // 8 }}][key 8] bfp16 panels) -> the blocks into lane j in place, out (``emit``'s source 10: the
@@ -175,6 +201,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hidx(float *__restrict x, {{ p }
     st->ej = 0;
     st->ne = {{ 9 * qsa // (2 * C_LEN) }};
 }
+{% endif %}
 
 // The helper's out: n C objects from its own memory at a (``emit``'s source 10, as the main core sees it)
 [[clang::always_inline]] inline void {{ p }}_qout({{ p }}_st *__restrict st, const void *a, int n)
@@ -187,8 +214,9 @@ __attribute__((noinline, minsize)) void {{ p }}_hidx(float *__restrict x, {{ p }
 
 // The helper, object i of a score phase (``hinjc``'s K_HEPS from {{ QSA.E_SCORE - 8 }} on; the column's records; xp,
 // scr: its x panels and scratch): i 0 the step's CSW object (copied: the q norm's weights, the slots' rotations, the
-// step's words), i 1 the slots' q rows (QI) -> the Q panels; then per object 3 records -> their keys ([slot][192 j] in
-// xp); after the last the keys out
+// step's words), then the slots' q rows (QI{{ ": an object per 4 slots" if QSA.SLOTS == 8 else "" }}) -> the Q panels
+// ([half][d-block][octet 2]); then per object 3 records -> their keys ([slot][192] in xp, a chunk's), after a chunk's
+// {{ QSA.CHUNK }} objects out
 __attribute__((noinline, minsize)) void {{ p }}_hscore(const float *__restrict x, {{ p }}_mw *__restrict ws, int i,
                                                       uint8_t *__restrict xp, uint8_t *__restrict scr)
 {
@@ -202,19 +230,34 @@ __attribute__((noinline, minsize)) void {{ p }}_hscore(const float *__restrict x
         return;
     }
     const int S = wd[{{ QSA.W_S }}];
+{% if QSA.SLOTS == 8 %}
+    const int nq = S > 4 ? 2 : 1;  // (QI's objects)
+    if (i <= nq) {
+        const int h = i - 1, n = S - 4 * h;
+        {{ p }}_qprep(reinterpret_cast<const bfloat16 *>(x), c, c + {{ QSA.CSW_CS // 4 }} + 256 * h, n < 4 ? n : 4,
+                      reinterpret_cast<float *>(xp + {{ QSA.XP_ROWS }}), qp + {{ qsa // 4 }} * h);
+        return;
+    }
+{% else %}
+    const int nq = 1;
     if (i == 1) {
         {{ p }}_qprep(reinterpret_cast<const bfloat16 *>(x), c, c + {{ QSA.CSW_CS // 4 }}, S,
                       reinterpret_cast<float *>(xp + {{ QSA.XP_ROWS }}), qp);
         return;
     }
-    const int j = wd[{{ QSA.W_J }}];  // (a slot's keys: 192 j)
-    int16_t *__restrict out = reinterpret_cast<int16_t *>(xp) + 24 * (i - 2);
+{% endif %}
+    const int u = (i - 1 - nq) & {{ QSA.CHUNK - 1 }};  // (the object's place in its chunk)
+    int16_t *__restrict out = reinterpret_cast<int16_t *>(xp) + 24 * u;
     const al::panel *__restrict k = reinterpret_cast<const al::panel *>(x);
+{% if QSA.SLOTS == 8 %}
     AIE_LOOP_NO_UNROLL
-    for (int r = 0; r < 3; r++)
-        {{ p }}_qrec(k + {{ qsa // 8 }} * r, qp, out + 8 * r, 192 * j);
-    if (i == 1 + 8 * j)  // (the last)
-        {{ p }}_qout(st, xp, 3 * S * j);
+    for (int h = 0; h < nq; h++)
+{% endif %}
+        AIE_LOOP_NO_UNROLL
+        for (int r = 0; r < 3; r++)
+            {{ p }}_qrec(k + {{ qsa // 8 }} * r, qp{{ " + %d * h" % (qsa // 4) if QSA.SLOTS == 8 else "" }}, out{{ " + 768 * h" if QSA.SLOTS == 8 else "" }} + 8 * r, 192);
+    if (u == {{ QSA.CHUNK - 1 }})  // (the chunk's last)
+        {{ p }}_qout(st, xp, 3 * S);
 }
 
 // The helper, object i of slot s's select phase (``hinjc``'s K_HEPS from {{ QSA.E_SEL - 8 }} on: 16 s + i; k1, k2: its x
@@ -411,8 +454,9 @@ __attribute__((noinline, minsize)) void {{ p }}_hgth({{ p }}_mw *__restrict ws, 
     for (int j = 0; j < nr; j++)
         n += rs[2 * j + 1];
     const int g0 = ls - (n - 1);  // (unit i: group g0 + i; the last at its own)
-    // out: the F_ATT objects' words
-    uint8_t *__restrict o = xp + {{ QSA.GS_OUT }} * gs[0];
+    // out: the F_ATT objects' words (the sub-steps' buffers alternate: the main core emits a sub-step's outputs before
+    // its next object; a step of 8 slots across a group has 3 sub-steps)
+    uint8_t *__restrict o = xp + {{ QSA.GS_OUT }} * (gs[0] & 1);
     AIE_LOOP_NO_UNROLL
     for (int r = 0; r < nf; r++) {
         int32_t *__restrict w = reinterpret_cast<int32_t *>(o) + {{ QSA.G.HDR }} * r;

@@ -282,8 +282,8 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         self.g8 = self.gsh is not None and self.gsh.slots == 8  # (the GDN core of 8 slots: ``gdn``'s "8 slots")
         self.g4 = self.gsh is not None and slots == 4 and self.gsh.chunk  # (chunkwise of 4: ``gdn``'s "Chunkwise", "4 slots")
         self.blocks = self.g4 or self.g8  # (a chunkwise core: the states at the ends of blocks of 8 positions, ``GdnCursor.half``)
-        self.flags = FLAGS_HC if cfg.hc else FLAGS | ({"gdn_in": F_NORM | F_GIN} if self.g8 else {})
-        assert not cfg.hc or (cfg.moe and slots == 4 and not self.paro), "hyper-connections: an MoE design of 4 slots"
+        self.flags = (FLAGS_HC if cfg.hc else FLAGS) | ({"gdn_in": (0 if cfg.hc else F_NORM) | F_GIN} if self.g8 else {})
+        assert not cfg.hc or (cfg.moe and slots in (4, 8) and not self.paro), "hyper-connections: an MoE design of 4 or 8 slots"
         self.hc = HcTransfers(self) if cfg.hc else None  # (``decode.hc``)
         self._curs = [GdnCursor() for _ in range(sequences)]  # (the GDN layers' lazy commit and blocks, per sequence: ``cur``)
         # (chunkwise) whether the step's chain ends its block: its state panels drain (``_variant``); a step of several
@@ -911,10 +911,10 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             st.tr.flush_lines(np.unique(self.qsa.patch(st.tr.words, st.qsa, p, st.S, st.b) & ~63))
             if self.qsa.selects(p, st.S):
                 self.qsa.write_csw(st.b, p, st.S, np.concatenate(attn.rope_cs(self.cfg, rope), 1))
-            b = self.qsa.pooled(p, st.S)
-            q = RING * b
-            self.qsa.rotation(b, np.concatenate(attn.rope_cs(self.cfg, rope[q - p:q - p + 1] if q >= p else
-                                                              self.rope[q:q + 1]), 1)[0])
+            for b in set(self.qsa.pair(p, st.S)):
+                q = RING * b
+                self.qsa.rotation(b, np.concatenate(attn.rope_cs(self.cfg, rope[q - p:q - p + 1] if q >= p else
+                                                                  self.rope[q:q + 1]), 1)[0])
         if self.ash is not None:
             self.attn_steps.set_position(st, p, np.concatenate(attn.rope_cs(self.cfg, rope), 1))
         self._rope_used = (p, p + st.S, rope.tobytes())

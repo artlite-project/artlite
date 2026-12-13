@@ -112,8 +112,21 @@ class QwenDecodeOperator(Attn256DecodeOperator):
         assert gw["st"] + 4 * self.gdn.st_words <= gw["prm"] and gw["prm"] + (4 * self.hidden + 32) * 4 <= gw["size"], gw
         return 0x40000 + self.GWS8_AT + gw["prm"]
 
+    @property
+    def model_pages(self) -> tuple[tuple[str, tuple[str, ...], str], ...]:
+        """The helper's GDN turns (``hgdn``) as a page of the helper (``pgr_gdn``: loaded while it waits for the GDN core)
+        in a design of 8 slots with hyper-connections: its program memory holds their state work's resident part."""
+        if self.help_flag and self.hc and self.paged:
+            return (("GDN", (f"{self.pfx}_pgr_gdn",), f"{self.pfx}_hgdn"),)
+        return ()
+
     def _extra_src(self, p: str) -> str:
-        gdn = (self.gdn.render(p, xslots=self.slots) if self.slots == 16 else self.gdn.render(p)) if self.gdn is not None else ""
+        if self.gdn is None:
+            gdn = ""
+        elif self.slots == 16:
+            gdn = self.gdn.render(p, xslots=self.slots)
+        else:
+            gdn = self.gdn.render(p, page=self.model_page if self.model_pages else 0) if self.gdn.slots == 8 else self.gdn.render(p)
         return gdn + "\n" + super()._extra_src(p)  # (a render ends without its last newline)
 
     @property

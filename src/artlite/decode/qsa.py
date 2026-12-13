@@ -14,27 +14,32 @@ tiles. Per attention layer L, in GOBJ (a snapshot keeps them):
 - KEYS[L]: the pooled keys, records of 8 blocks' keys ([d-block dim / 8][key 8] bfp16 panels, ``decode.kv``'s K panels:
   a key's d-block 9 bytes, ``operators.bfp16``) one after another.
 
-A step of S <= 4 slots at positions p .. p + S - 1 drains each slot's raw keys into the ring of its block's parity (the
-positions take distinct ring slots) and, where a block completes in it (4 b + 3 among its positions: the overlay's
-transaction variant ``pools``), runs after its attention (a step that selects: before its scores) one phase of one slot
-on column ``COL`` (``pool``) for block b = max(0, (p + S - 4) // 4) (``pooled``; at another step that block would be
-the last complete one, whose ring is untouched since: the same bytes into its lane again). The phase takes its
-metadata object (``META``'s b % 8: ``hinjc``'s K_HEPS commands from M_HE ``E0`` + 2 (b % 8) on), IDX[L][b % 2], then
-KEYS' window from record b // 8 on. The helper (``hidx``, on QSA's first page) sums the ring's keys, norms and rotates the sum and puts it as bfp16 blocks
-into lane b % 8 of the record, which goes out into its place.
+A step of S slots at positions p .. p + S - 1 drains each slot's raw keys into the ring of its block (b % ``nring``:
+the blocks of its positions take distinct rings, the positions distinct ring slots) and, where a block completes in it
+(4 b + 3 among its positions: the overlay's transaction variant ``pools``), runs after its attention (a step that
+selects: before its scores) one phase of one slot on column ``COL`` (``pool``) for block b = max(0, (p + S - 4) // 4)
+(``pooled``; at another step that block would be the last complete one, whose ring is untouched since: the same bytes
+into its lane again). On a design of 4 slots (2 rings) the phase takes its metadata object (``META``'s b % 8:
+``hinjc``'s K_HEPS commands from M_HE ``E0`` + 2 (b % 8) on), IDX[L][b % 2], then KEYS' window from record b // 8 on.
+The helper (``hidx``, on QSA's first page) sums the ring's keys, norms and rotates the sum and puts it as bfp16 blocks
+into lane b % 8 of the record, which goes out into its place. A step of up to 8 slots completes two blocks: on a design
+of 8 slots (4 rings: the positions of a step and those a rejected step before it drained past them span 4 blocks at
+most) the phase pools blocks b0, b (``pair``: b0 = b - 1 where that block completes in the step too, else b) from
+their IDX objects, then KEYS' window from b0's record on (two records: lane 7's block and the next record's lane 0),
+and the two records go out (META's q, M_HE ``E0`` + 4 q: q < 8 the lanes q, q + 1, q >= 8 lane q - 8 twice).
 
 A step that selects (``selects``: a slot past 2051 positions; ``attn256.SPLIT_QSA`` in its sub-steps) runs before each
 attention layer's attention, after attn_in and attn_iq (the slots' index queries into QI, [slot][heads dim] bf16) and
 the pooled key, two combine-kind phases on the helpers (``protocol``'s M_HCOMB 4: each X object a K_HEPS command), each
 after a sync (``select_phases``):
 
-- the scores, on every column (``score``): its metadata object (META_S's j), the step's CSW[L] object (the q norm's
-  weights, the slots' rotations, the step's words: ``csw_words``), QI, then 8 j windows of KEYS of 3 records each
-  (column c's records 24 j c ..: the blocks 192 j c .. of every slot; j = ``chunks``). The helper (``hscore``) norms and
-  rotates the slots' heads' queries into Q panels (bfp16, the rows 4 s + h), scores each record against them on the
-  MMUL (bfp16 x bfp16, fp32 accumulation; relu per head, the heads summed) and keeps a 16-bit key per block and slot
-  (the score's fp32 bits' top 20 less those of 2^-12, then less 32767, within +-32767); after its last object the slots'
-  keys out into K16 ([slot][block] int16);
+- the scores, on every column (``score``): its metadata object (META_S's j and QI objects), the step's CSW[L] object
+  (the q norm's weights, the slots' rotations, the step's words: ``csw_words``), QI (an object per 4 slots), then 8 j
+  windows of KEYS of 3 records each (column c's records 24 j c ..: the blocks 192 j c .. of every slot; j = ``chunks``).
+  The helper (``hscore``) norms and rotates the slots' heads' queries into Q panels (bfp16, the rows 4 s + h, 4 slots'
+  a half), scores each record against them on the MMUL (bfp16 x bfp16, fp32 accumulation; relu per head, the heads
+  summed) and keeps a 16-bit key per block and slot (the score's fp32 bits' top 20 less those of 2^-12, then less 32767,
+  within +-32767); after each chunk's 8 objects the slots' 192 keys out into K16 ([slot][block] int16);
 - the selection, slot s on column s (``select``): META_SEL's (s, m), CSW[L] (its words), then m windows of the slot's
   K16 row of 2048 keys. The helper (``hsel``) finds the largest key t that the top keys reach (16 counting passes), takes the keys above it,
   those equal to it from the first block on (ties: the first ones) and every block from the slot's complete ones
@@ -82,7 +87,6 @@ from .protocol import (
     M_NT,
     M_NX,
     META,
-    SLOTS,
     XB,
     XPAY,
     input_fill,
@@ -96,7 +100,8 @@ E_RANGE = 1 << E_SHIFT
 E0, E_SCORE, E_SEL = 24, 24 + E_RANGE, 24 + 2 * E_RANGE
 E_GTH = E_SEL + E_RANGE  # (the gather's outputs, ``decode.qsa_gather``: a page of its own, ``pgr_gth``)
 E_GUN = E_GTH + E_RANGE  # (the gather's units: a page of its own, ``pgr_gun``)
-GTH_OBJS = 8  # (a gather phase's objects at most: per sub-step 1 - 2 F_ATT objects, 1 - 2 QSA objects, the last one)
+GTH_OBJS = 13  # (a gather phase's objects at most: per sub-step 1 - 2 F_ATT objects, 1 - 2 QSA objects, the last
+# one; 8 slots across a group: sub-steps of 3, 4 and 1 slots)
 STASH_ROW = XB // 2  # (the gather's QSA objects: 2 slots' selections each, from group 0)
 RING, KEYS = 4, 8  # (the ring's positions: a block's; the keys of a record)
 OBJ_RECS, CHUNK = 3, 8  # (records of a score object; a column's objects per j)
@@ -114,25 +119,32 @@ GS_KEEP = 192  # (the scratch's first bytes, which a page load writes: the GEMV'
 RING_K, META_K, IDX_K, REC_IN, REC_OUT = range(5)  # (the pool's transfers that a position patches)
 SC_META, SC_KEYS, SC_OUT, SEL_META, SEL_K16, SEL_OUT = range(5, 11)  # (the score's, the select's)
 CSW_K, ATT_K = 12, 13  # (the CSW fills: the step's buffer; the attention's QSA objects: its cores' first groups)
+IDX2_K = 14  # (8 slots: the pool's second IDX object, block b's)
+SUB = 4  # (the attention's sub-steps' slots at most: the gather's rows, ``attn256``)
 
 
-def kernel_consts(dim: int) -> dict[str, int]:
-    """The helper's layouts of QSA's objects and its memory (``design.qsa.cc.jinja``'s ``hscore``, ``hsel``): the IDX
-    object's weights and rotation (byte offsets in its payload), the CSW object's rotations, words and bytes, the
-    scratch's Q panels, the x panels' rows, words and K16 objects, the commands' ranges, the keys' constants."""
+def kernel_consts(dim: int, slots: int) -> dict[str, int]:
+    """The helper's layouts of QSA's objects and its memory (``design.qsa.cc.jinja``'s ``hidx``, ``hscore``, ``hsel``)
+    on a design of ``slots`` slots: the IDX object's weights and rotation (byte offsets in its payload), the CSW
+    object's rotations, words and bytes, the scratch's Q panels, the x panels' rows (past a chunk's keys), words and K16
+    objects, the commands' ranges, the keys' constants."""
+    assert slots in (4, 8), slots
     idx_w = RING * 4 * dim
     csw_cs = 4 * dim
-    csw_w = csw_cs + 4 * 64 * SLOTS
+    csw_w = csw_cs + 4 * 64 * slots
     scr_q = rup(csw_w + 64, 64)
-    xp_rows = 2 * SLOTS * 192 * max_chunks()  # (past the score's keys)
-    out = {"IDX_W": idx_w, "IDX_ROT": idx_w + 4 * dim, "CSW_CS": csw_cs, "CSW_W": csw_w, "CSW_BYTES": csw_w + 64,
-           "SCR_Q": scr_q, "XP_ROWS": xp_rows, "XP_W": XP_BYTES - 64, "XP_OBJS": (XP_BYTES - 64) // (2 * SEL_KEYS),
+    xp_rows = rup(2 * slots * 192, 64)  # (past a chunk's keys, [slot][192] int16)
+    out = {"SLOTS": slots, "PAIR": int(slots == 8), "CHUNK": CHUNK, "IDX_W": idx_w, "IDX_ROT": idx_w + 4 * dim,
+           "CSW_CS": csw_cs, "CSW_W": csw_w, "CSW_BYTES": csw_w + 64, "SCR_Q": scr_q, "XP_ROWS": xp_rows,
+           "XP_W": XP_BYTES - 64, "XP_OBJS": (XP_BYTES - 64) // (2 * SEL_KEYS),
            "W_S": W_S, "W_P": W_P, "W_B": W_B, "W_TOP": W_TOP, "W_J": W_J, "W_M": W_M,
            "KEY_BASE": KEY_BASE, "KEY_CLAMP": KEY_CLAMP, "E_SCORE": E_SCORE, "E_SEL": E_SEL, "E_RANGE": E_RANGE,
            "E_SHIFT": E_SHIFT}
     out |= gather_consts()
-    assert scr_q + 2 * dim // 8 * 72 <= HS_BYTES and xp_rows + 16 * 4 * dim <= out["XP_W"] and dim % 64 == 0, out
-    assert out["CSW_BYTES"] % 64 == 0 and 2 + CHUNK * max_chunks() <= E_RANGE and 16 * SLOTS <= E_RANGE
+    # (the Q panels of the design's slots; 4 slots' rows of fp32 at a time)
+    assert scr_q + slots // 2 * dim // 8 * 72 <= HS_BYTES and xp_rows + 16 * 4 * dim <= out["XP_W"] and dim % 64 == 0, out
+    assert out["CSW_BYTES"] % 64 == 0 and 3 + CHUNK * max_chunks() <= E_RANGE and 16 * slots <= E_RANGE
+    assert 4 * 16 <= E_SCORE - E0 and CHUNK & (CHUNK - 1) == 0  # (the pool's commands of 8 slots: 4 q + r, q < 16)
     # (the select's bits past the x panels' keys, which end on a 256-key group: ``hsel``'s counts)
     assert 2 * SEL_KEYS * out["XP_OBJS"] + max_blocks() // 8 <= out["XP_W"] and SEL_KEYS * out["XP_OBJS"] % 256 == 0
     return out
@@ -144,7 +156,7 @@ def gather_consts() -> dict[str, object]:
     (``qsa_gather.kernel_consts``)."""
     groups = 4 * max_blocks() // attn.POS_PER_GROUP
     row = QG.row_bytes(-(-groups // 4))  # (a chain core's range: a quarter of the groups at most, ``AttnShape.bounds``)
-    out_b = rup(2 * 4 * QG.HDR_WORDS + SLOTS * row + QG.STREAM_BYTES, 64)
+    out_b = rup(2 * 4 * QG.HDR_WORDS + SUB * row + QG.STREAM_BYTES, 64)
     assert row <= attn.QSA_ROW and -(-groups // 4) + 3 <= attn.QRUN and 2 * out_b <= XP_BYTES
     # (the F_ATT words hgth reads from an object's first words, ``qsa_gather.HDR_WORDS``; M_NTAIL past them)
     assert max(M_NS, M_NASKIP, attn.M_POS, attn.M_SPLIT, attn.M_G0, attn.M_GATT) < QG.HDR_WORDS <= attn.M_NTAIL
@@ -209,7 +221,9 @@ class QsaTransfers:
         self.layers = [L for L in ov.layers if cfg.attention[L]]
         self.rec = 9 * self.dim  # (a record's bytes: 8 keys of dim / 8 blocks of 9 bytes)
         self.ring = RING * 4 * self.dim  # (IDX's ring bytes)
-        self.k = kernel_consts(self.dim)
+        self.slots = ov.SLOTS
+        self.k = kernel_consts(self.dim, self.slots)
+        self.nring = 2 if self.slots == 4 else 4  # (IDX's rings per layer, module docstring)
         self.junk = self.k["IDX_ROT"] + 256  # (the raw drains' rest: past the object's rotation)
         assert self.rec + 256 <= XPAY and self.junk <= XPAY
         self._bds: list[tuple[int, int, int, int, int]] = []
@@ -228,18 +242,20 @@ class QsaTransfers:
         nb = -(-mp // RING)
         assert nb <= max_blocks(), f"QSA: {mp} positions, the selection holds {max_blocks()} blocks' keys"
         self.jmax, self.mmax = Shape.of(mp - 1, 1).j, Shape.of(mp - 1, 1).m
-        self.meta = [take("ACT", XB) for _ in range(KEYS)]
-        self.meta_s = {j: take("ACT", XB) for j in range(1, self.jmax + 1)}
-        self.meta_sel = {(s, m): take("ACT", XB) for s in range(SLOTS) for m in range(1, self.mmax + 1)}
+        self.meta = [take("ACT", XB) for _ in range(KEYS if self.slots == 4 else 2 * KEYS)]
+        self.nqi = self.slots // 4  # (QI's objects at most: 4 slots' rows each)
+        self.meta_s = {(j, nq): take("ACT", XB) for j in range(1, self.jmax + 1) for nq in range(1, self.nqi + 1)}
+        self.meta_sel = {(s, m): take("ACT", XB) for s in range(self.slots) for m in range(1, self.mmax + 1)}
         self.nrec = BLOCKS_J * self.jmax // KEYS
-        self.idx = {(L, h): take("GOBJ", 256 + self.junk + self.ring) + 256 for L in self.layers for h in (0, 1)}
+        self.idx = {(L, h): take("GOBJ", 256 + self.junk + self.ring) + 256 for L in self.layers
+                    for h in range(self.nring)}
         self.recs = {L: take("GOBJ", 256 + self.nrec * self.rec + XB) + 256 for L in self.layers}  # (KEYS[L])
         # (past the last KEYS: the prefill's pooled-key slices, ``prefill.qsa.QsaPoolOperator``'s ``pad``)
         take("GOBJ", self.ov.KV_PAD // (RING * KEYS) * self.rec)
         self.csw = {(L, b): take("ACT", XB) + 256 for L in self.layers for b in (0, 1)}  # (payloads; per step buffer)
-        self.qi = take("ACT", XB) + 256  # (the slots' queries: [slot][heads dim] bf16)
+        self.qi = take("ACT", 256 + self.nqi * XPAY) + 256  # (the slots' queries: [slot][heads dim] bf16)
         self.krow = rup(max(2 * BLOCKS_J * self.jmax, 2 * SEL_KEYS * self.mmax), 64)
-        self.k16 = take("ACT", 256 + SLOTS * self.krow) + 256
+        self.k16 = take("ACT", 256 + self.slots * self.krow) + 256
         self.bmrow = SEL_KEYS * self.mmax // 8
         self.bm = take("ACT", 8 * self.bmrow + XB)  # (a QSA object reads 4 rows from a slot's row and a group on)
         # (the gather, ``decode.qsa_gather``: its phase's metadata objects per number of objects; per column and sub-step
@@ -255,7 +271,7 @@ class QsaTransfers:
         v = dev.view("GOBJ")
         for L in self.layers:
             w = ov._f32(f"blk.{L}.indexer.k_norm.weight").view(np.uint8)
-            for h in (0, 1):
+            for h in range(self.nring):
                 o = self.idx[L, h]
                 v[o - 256:o + self.junk + self.ring] = 0
                 v[o + self.k["IDX_W"]:o + self.k["IDX_ROT"]] = w
@@ -311,9 +327,12 @@ class QsaTransfers:
             out.append((off, m.view(np.uint8)))
 
         for j, off in enumerate(self.meta):
-            meta(off, 2, E0 + 2 * j)
-        for j, off in self.meta_s.items():
-            meta(off, 2 + CHUNK * j, E_SCORE)
+            if self.slots == 4:
+                meta(off, 2, E0 + 2 * j)
+            else:
+                meta(off, 3, E0 + 4 * j)  # (j: q, module docstring)
+        for (j, nq), off in self.meta_s.items():
+            meta(off, 1 + nq + CHUNK * j, E_SCORE)
         for (s, m), off in self.meta_sel.items():
             meta(off, 1 + m, E_SEL + 16 * s)  # (CSW, then m K16 windows)
         for n, off in self.meta_gth.items():
@@ -334,7 +353,7 @@ class QsaTransfers:
         rest past the object's rotation. A drain per slot: two blocks' rings are no affine walk, and the tasks cost
         ~0.5 us each."""
         n0 = self.dim // COLS
-        for s in range(S):
+        for s in range(S):  # (a drain per slot: its block's ring, ``patch``)
             at = seq.drain("C", c, self.ov.dev.address("GOBJ", self.idx[L, 0] + 4 * n0 * c), 2 * C_LEN,
                            (n0, 2, self.junk // 4, self.dim))[0]
             self._bds.append((at, L, c, RING_K, s))
@@ -356,24 +375,31 @@ class QsaTransfers:
             seq.drain("C", c, dev.address("ACT", self.qi + 2 * n * c), S * 2 * n,
                       (n // 2, S, self.heads * self.dim // 2, n // 2))
 
-    def score_in(self, seq: Sequence, L: int) -> None:
+    @staticmethod
+    def qi_objects(S: int) -> int:
+        """QI's objects of a step of S slots (4 slots' rows each)."""
+        return 1 if S <= 4 else 2
+
+    def score_in(self, seq: Sequence, L: int, S: int) -> None:
         """Layer L's score phase's first objects (module docstring; j: ``patch``), which no earlier phase of the layer
         writes: issued before the pool's sync, so that the helpers prepare the queries meanwhile."""
         dev = self.ov.dev
         for c in range(COLS):
-            self._bds.append((seq.fill("X", c, dev.address("ACT", self.meta_s[1]), XB), L, c, SC_META, 0))
+            self._bds.append((seq.fill("X", c, dev.address("ACT", self.meta_s[1, 1]), XB), L, c, SC_META, 0))
             self._bds.append((seq.fill("X", c, dev.address("ACT", self.csw[L, 0] - 256), XB), L, c, CSW_K, 0))
-            seq.fill("X", c, dev.address("ACT", self.qi - 256), XB)
+            nq = self.qi_objects(S)
+            seq.fill("X", c, dev.address("ACT", self.qi - 256), nq * XB, DIMS_OBJ if nq > 1 else None)
 
     def score(self, seq: Sequence, L: int, S: int) -> None:
-        """Layer L's score phase after ``score_in``: per column its keys' objects, then its keys out."""
+        """Layer L's score phase after ``score_in``: per column its keys' objects, then its keys out (a chunk's 192 per
+        slot at a time: [chunk][slot][192] -> K16's rows at the column's blocks)."""
         dev = self.ov.dev
         for c in range(COLS):
             self._bds.append((seq.fill("X", c, dev.address("GOBJ", self.recs[L] - 256), CHUNK * XB,
                                        (XB // 8, 2, XB // 8, OBJ_RECS * self.rec // 4)), L, c, SC_KEYS, 0))
         for c in range(COLS):
             self._bds.append((seq.drain("C", c, dev.address("ACT", self.k16), S * 384,
-                                        (96, 1, 96, self.krow // 4))[0], L, c, SC_OUT, 0))
+                                        (96, S, self.krow // 4, 96))[0], L, c, SC_OUT, 0))
 
     def select_in(self, seq: Sequence, L: int, S: int) -> None:
         """Layer L's selection's first objects (module docstring; m, b: ``patch``), slot s's on column s: issued
@@ -402,10 +428,10 @@ class QsaTransfers:
         gather = self.gathers(st.subs)
         if self.ov.pools:
             self.pool(seq, L, S)
-            self.score_in(seq, L)
+            self.score_in(seq, L, S)
             seq.sync()
         else:
-            self.score_in(seq, L)
+            self.score_in(seq, L, S)
         self.score(seq, L, S)
         self.select_in(seq, L, S)
         seq.sync()
@@ -514,17 +540,26 @@ class QsaTransfers:
 
     def pool(self, seq: Sequence, L: int, S: int) -> None:
         """Layer L's pooled key (module docstring: the block ``pooled``): column COL's metadata
-        object, IDX[L][b % 2], KEYS' window of the key's record in; the record out."""
+        object, IDX[L][b % 2], KEYS' window of the key's record in; the record out. 8 slots: the blocks b0, b
+        (``pair``): IDX[L][b0 % 4], IDX[L][b % 4], KEYS' window of b0's record; its two records out."""
         dev = self.ov.dev
         self._bds.append((seq.fill("X", COL, dev.address("ACT", self.meta[0]), XB), L, COL, META_K, 0))
         self._bds.append((seq.fill("X", COL, dev.address("GOBJ", self.idx[L, 0] - 256), XB), L, COL, IDX_K, 0))
+        if self.slots == 8:
+            self._bds.append((seq.fill("X", COL, dev.address("GOBJ", self.idx[L, 0] - 256), XB), L, COL, IDX2_K, 0))
         self._bds.append((seq.fill("X", COL, dev.address("GOBJ", self.recs[L] - 256), XB), L, COL, REC_IN, 0))
-        self._bds.append((seq.drain("C", COL, dev.address("GOBJ", self.recs[L]), self.rec)[0], L, COL, REC_OUT, 0))
+        self._bds.append((seq.drain("C", COL, dev.address("GOBJ", self.recs[L]), self.rec * self.slots // 4)[0],
+                          L, COL, REC_OUT, 0))
 
     @staticmethod
     def pooled(p: int, S: int) -> int:
         """The block a step of S slots at position p pools (module docstring)."""
         return max(0, (p + S - 4) // RING)
+
+    def pair(self, p: int, S: int) -> tuple[int, int]:
+        """The blocks (b0, b) a step of S slots at position p pools (module docstring; 4 slots: b0 = b)."""
+        b = self.pooled(p, S)
+        return (b - 1 if self.slots == 8 and b and RING * b - 1 >= p else b), b
 
     def bds(self) -> np.ndarray:
         """The step's transfers that the position patches (``begin`` on): (BD word index, layer, column, kind, slot)
@@ -537,49 +572,52 @@ class QsaTransfers:
 
     def patch(self, words: np.ndarray, bds: np.ndarray, p: int, S: int, buf: int = 0) -> np.ndarray:
         """The transfers ``bds`` (``bds``) of a step of S slots at position p in its transaction's words (``buf``: its
-        transaction buffer's CSW objects): slot s's raw keys into ring slot q % 4 of block parity q // 4 % 2 (q = p + s);
-        the pooled block b's (``pooled``) metadata object of lane b % 8, its ring IDX[L][b % 2] and KEYS' window from
-        record b // 8 in, the record out; the score's metadata of j chunks, its windows and keys out, the select's
-        metadata of m objects, its K16 windows and bits out (``Shape``); the attention's QSA objects from their
-        cores' first groups (``attn256_steps.att_words``' g0). Returns the words' byte offsets (to flush)."""
+        transaction buffer's CSW objects): slot s's raw keys into ring slot q % 4 of ring q // 4 % ``nring`` (q = p + s);
+        the pooled blocks' (``pair``: b0, b) metadata object (4 slots: lane b % 8; 8 slots: module docstring's q), their
+        rings IDX[L][b0 % nring] (and IDX[L][b % nring]) and KEYS' window from record b0 // 8 in, the record (two)
+        out; the score's metadata of j chunks, its windows and keys out, the select's metadata of m objects, its K16
+        windows and bits out (``Shape``); the attention's QSA objects from their cores' first groups
+        (``attn256_steps.att_words``' g0). Returns the words' byte offsets (to flush)."""
         at, L, c, kind, s = bds.T
         sh = Shape.of(p, S)
-        q, b = p + s, sh.b
+        b0, b = self.pair(p, S)
+        q = p + s
         dev, ash = self.ov.dev, self.ov.ash
         g = (p + s) // attn.POS_PER_GROUP  # (an attention object's: its sub-step's first slot's group, ``bounds``)
         g0 = np.where(g >= 3, (g + 1) * (c % ash.nph) // ash.nph, 0)
         assert all(ash.splits(x) == (x >= 3) for x in (2, 3))
         csw = np.array([self.csw[x, buf] for x in L.tolist()], np.int64)
-        idx = np.array([self.idx[x, h] for x, h in zip(L.tolist(), np.where(kind == RING_K, q // RING % 2, b % 2).tolist(),
-                                                        strict=True)], np.int64)
+        ring = np.select([kind == RING_K, kind == IDX2_K], [q // RING, np.full(len(at), b)], b0) % self.nring
+        idx = np.array([self.idx[x, h] for x, h in zip(L.tolist(), ring.tolist(), strict=True)], np.int64)
         rec = np.array([self.recs[x] for x in L.tolist()], np.int64)
         a = dev.address("ACT")
         j, m = sh.j, sh.m
-        meta_sel = np.array([self.meta_sel[min(int(x), SLOTS - 1), m] for x in s.tolist()], np.int64)
+        meta_sel = np.array([self.meta_sel[min(int(x), self.slots - 1), m] for x in s.tolist()], np.int64)
+        lanes = b % KEYS if self.slots == 4 else b0 % KEYS + KEYS * (b0 == b)  # (META's object, ``meta_writes``)
         go = dev.address("GOBJ")
         addr = np.select(
-            [kind == RING_K, kind == META_K, kind == IDX_K, kind == REC_IN, kind == REC_OUT, kind == SC_META,
-             kind == SC_KEYS, kind == SC_OUT, kind == SEL_META, kind == SEL_K16, kind == SEL_OUT, kind == CSW_K],
+            [kind == RING_K, kind == META_K, (kind == IDX_K) | (kind == IDX2_K), kind == REC_IN, kind == REC_OUT,
+             kind == SC_META, kind == SC_KEYS, kind == SC_OUT, kind == SEL_META, kind == SEL_K16, kind == SEL_OUT,
+             kind == CSW_K],
             [go + idx + 4 * (self.dim // COLS) * c + 4 * self.dim * (q % RING),
-             np.full(len(at), a + self.meta[b % KEYS]), go + idx - 256, go + rec + b // KEYS * self.rec - 256,
-             go + rec + b // KEYS * self.rec, np.full(len(at), a + self.meta_s[j]),
+             np.full(len(at), a + self.meta[lanes]), go + idx - 256, go + rec + b0 // KEYS * self.rec - 256,
+             go + rec + b0 // KEYS * self.rec, np.full(len(at), a + self.meta_s[j, self.qi_objects(S)]),
              go + rec - 256 + OBJ_RECS * self.rec * CHUNK * j * c, a + self.k16 + 384 * j * c, a + meta_sel,
              a + self.k16 + s * self.krow - 256, a + self.bm + s * self.bmrow, a + csw - 256],
             a + self.bm + s * self.bmrow + (g0 & ~3))
         n = np.select([kind == RING_K, kind == REC_OUT, kind == SC_KEYS, kind == SC_OUT, kind == SEL_K16,
                        kind == SEL_OUT],
-                      [2 * C_LEN, self.rec, CHUNK * j * XB, S * 384 * j, m * XB, 2 * 2 * C_LEN * m], XB)
+                      [2 * C_LEN, self.rec * self.slots // 4, CHUNK * j * XB, S * 384 * j, m * XB,
+                       2 * 2 * C_LEN * m], XB)
         self.ov._bd_words(words, at, addr, n)
-        out = kind == SC_OUT  # (its walk's n1: j)
-        words[at[out] + 4] = words[at[out] + 4] & ~np.int64(0x3FF << 20) | j << 20
-        return np.concatenate([4 * at, 4 * at + 8, 4 * at[out] + 16])
+        return np.concatenate([4 * at, 4 * at + 8])
 
     def rotation(self, b: int, cs: np.ndarray) -> None:
         """The rotation [cos 32 | sin 32] (fp32, ``decode.attn256.rope_cs``) of block b's first position into its
         IDX object, in every layer (flushed)."""
         v = self.ov.dev.view("GOBJ")
         for L in self.layers:
-            o = self.idx[L, b % 2] + self.k["IDX_ROT"]
+            o = self.idx[L, b % self.nring] + self.k["IDX_ROT"]
             v[o:o + 256] = np.asarray(cs, np.float32).view(np.uint8)
             self.ov.dev.flush("GOBJ", o, 256)
 
@@ -594,7 +632,7 @@ class QsaTransfers:
         """Buffer ``buf``'s CSW objects of a step at p (cs: its slots' rotations (S, 64) fp32), flushed."""
         dev = self.ov.dev
         v = dev.view("ACT")
-        rot = np.zeros((SLOTS, 64), np.float32)
+        rot = np.zeros((self.slots, 64), np.float32)
         rot[:S] = cs
         body = np.concatenate([rot.reshape(-1).view(np.uint8), self.csw_words(p, S).view(np.uint8)])
         for L in self.layers:
@@ -621,8 +659,8 @@ class QsaTransfers:
         """(S, heads, dim) fp32: the last layer's index query rows of the step's slots (QI, fetched)."""
         from ml_dtypes import bfloat16
         self.ov.dev.fetch("ACT")
-        v = self.ov.dev.view("ACT")[self.qi:self.qi + 2 * SLOTS * self.heads * self.dim]
-        return v.view(bfloat16).astype(np.float32).reshape(SLOTS, self.heads, self.dim)[:S]
+        v = self.ov.dev.view("ACT")[self.qi:self.qi + 2 * self.slots * self.heads * self.dim]
+        return v.view(bfloat16).astype(np.float32).reshape(self.slots, self.heads, self.dim)[:S]
 
     def block_keys(self, S: int, n: int) -> np.ndarray:
         """(S, n) int16: the last score phase's keys of blocks 0 .. n - 1 per slot (K16, fetched)."""

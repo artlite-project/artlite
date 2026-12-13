@@ -277,13 +277,15 @@ def test_gemv8(fmt: str, S_BYTES: int, NSB: int, key: tuple[str, ...], name: str
     _check_gemv(fmt, S_BYTES, NSB, key, name, (1, 8), slots=8)
 
 
-COMPACT8 = [c for c in GEMV8 if c[0] == "Q6_K"]
+COMPACT8 = [(*c, "Q6_K") for c in GEMV8 if c[0] == "Q6_K"] + [(*c, "Q5_K.qh") for c in GEMV8 if c[0] == "Q5_K"]
 
 
-@pytest.mark.parametrize(("fmt", "S_BYTES", "NSB", "key", "name"), COMPACT8, ids=[f"{c[0]}-{c[1]}" for c in COMPACT8])
-def test_gemv8_compact(fmt: str, S_BYTES: int, NSB: int, key: tuple[str, ...], name: str) -> None:
-    """The compact kernels of the drafters' designs (``decode.dflash.core.DFlashOperator.COMPACT``)."""
-    _check_gemv(fmt, S_BYTES, NSB, key, name, (1, 8), slots=8, compact=True)
+@pytest.mark.parametrize(("fmt", "S_BYTES", "NSB", "key", "name", "compact"), COMPACT8,
+                         ids=[f"{c[5]}-{c[1]}" for c in COMPACT8])
+def test_gemv8_compact(fmt: str, S_BYTES: int, NSB: int, key: tuple[str, ...], name: str, compact: str) -> None:
+    """The compact kernels of designs of 8 slots (``decode.dflash.core.DFlashOperator.COMPACT``, the hyper-connections'
+    ``decode.design``)."""
+    _check_gemv(fmt, S_BYTES, NSB, key, name, (1, 8), slots=8, compact=compact)
 
 
 SMALL8 = [c for c in GEMV8 if c[0] == "Q5_K"]
@@ -305,7 +307,7 @@ def test_gemv16(fmt: str, S_BYTES: int, NSB: int, key: tuple[str, ...], name: st
 
 
 def _check_gemv(fmt: str, S_BYTES: int, NSB: int, key: tuple[str, ...], name: str, slot_counts: tuple[int, ...],
-                slots: int = 4, lanes: int = 1, compact: bool = False, small_stack: bool = False) -> None:
+                slots: int = 4, lanes: int = 1, compact: bool | str = False, small_stack: bool = False) -> None:
     if key[0] == "random":
         t = random_tensor(name, 256, 2048, 4)
     else:

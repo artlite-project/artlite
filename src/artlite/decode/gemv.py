@@ -156,8 +156,8 @@ def render(p: str, fmts: list[str], *, tile_bytes: int = 9280, nsb: int = 4, pag
     (row groups of half super-blocks: each super-block's halves are separate rows, ``yb`` apart: ys -yb). ``slots``: the
     design's token slots (module docstring). ``tab``: the gather tables' two copies per core half (default
     ``formats.TAB``). ``compact``: formats whose kernels trade cycles for program memory (a design's code pages of
-    little room: their loops of the fewest cycles a byte unpipelined; Q5_K: 608 B less, ~20% more cycles a half
-    tile). ``lanes``: (n, x panel bytes, sum panel bytes, output floats) of a step of n lanes of 8 slots (a design of 16
+    little room: their loops of the fewest cycles a byte unpipelined; Q5_K: 528 B less, ~27% more cycles a half tile at
+    8 slots; Q6_K: 544 B less, ~7% more; "Q5_K.qh": Q5_K's qh masks loop alone, 144 B less, ~1% more). ``lanes``: (n, x panel bytes, sum panel bytes, output floats) of a step of n lanes of 8 slots (a design of 16
     slots: n 2): each lane's panels and outputs those strides after the previous lane's (``slots`` 8); a format of
     ``LANE_FORMATS`` takes them in one call, the others' kernels run once per lane. ``small_stack``: the cores have
     ``design.STACK8``'s stacks (8 slots with gather tables): kernels whose frames would not fit take slower forms with

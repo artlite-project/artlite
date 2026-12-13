@@ -149,6 +149,55 @@ __attribute__((noinline)) void {{ p }}_hsacc(const float *__restrict x, const fl
     return aie::concat(aie::load_v<8>(v), aie::load_v<8>(v + 8), aie::load_v<8>(v + 16), aie::load_v<8>(v + 24));
 }
 
+{% if LS == 8 %}
+// The helper (8 slots, ``hc``): the k range of acc's halves (a0: slots 0 .. 3, a1: 4 .. 7; n 128-k groups of [k block][slot
+// 4][8] fp32 each; the phase's groups g0 ..) -> their x panels (per k block one panel of the 8 slots' single bfp16 rows, in
+// the panels' place of group g0 + i: chunk, core half, super-block; xc0: the phase's first chunk) and 16-k sums (t: 64 per
+// group, [slot 8][16-k block 8]: the panels' rows summed on the MMUL against the one-hot B_j of oh)
+__attribute__((noinline)) void {{ p }}_hspan8(const float *__restrict a0, const float *__restrict a1, al::panel *__restrict xp,
+                                              float *__restrict t, int g0, int n, int xc0, const int8_t *__restrict oh)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    AIE_LOOP_NO_UNROLL
+    for (int i = 0; i < n; i++) {
+        const int g = g0 + i, d = g >> 1;  // (input strip d of 256 k: super-block d & 3 of chunk d / 4, half (d >> 1) & 1)
+        al::BOut<> o(al::step<32>({{ p }}_xhc(xp, (d >> 1) & 1, (d >> 2) + xc0), d & 1) + 16 * (g & 1));
+        v64accfloat T = (v64accfloat)aie::zeros<accfloat, 64>();
+        const int8_t __aie_dm_resource_d *__restrict pb = al::bank<aie_dm_resource::d>(oh);
+        const float *__restrict p0 = a0 + 512 * i, *__restrict p1 = a1 + 512 * i;
+        AIE_PREPARE_FOR_POSTPIPELINING
+        for (int j = 0; j < 8; j++) {  // 16-k block j: k blocks 2 j, 2 j + 1 of the group
+            const al::BV b0 = aie::accum<accfloat, 64>(aie::concat(aie::load_v<32>(p0), aie::load_v<32>(p1))).template to_vector<bfp16ebs8>();
+            const al::BV b1 = aie::accum<accfloat, 64>(aie::concat(aie::load_v<32>(p0 + 32), aie::load_v<32>(p1 + 32))).template to_vector<bfp16ebs8>();
+            p0 += 64;
+            p1 += 64;
+            o.push(b0);
+            o.push(b1);
+            v64bfp16ebs8 b;
+            b.mantissa = aie::load_v<64>(pb);
+            b.exponent = al::e8(0x85);
+            pb += 64;
+            T = mac_8x8_8x8T((v64bfp16ebs8)b0, 1, b, 0, T);
+            T = mac_8x8_8x8T((v64bfp16ebs8)b1, 1, b, 0, T);
+        }
+        aie::store_v(t + 64 * g, aie::accum<accfloat, 64>(T).template to_vector<float>());  // (rows: the slots)
+    }
+}
+
+// The helper (8 slots, ``hc``): half kh of a column's rank rows (x: [k block 16][slot 8][8] fp32, k blocks 16 kh ..) into
+// acc's halves (a0: slots 0 .. 3, a1: 4 .. 7, [k block 32][slot 4][8]): stored (first) or added
+__attribute__((noinline)) void {{ p }}_hlo8(const float *__restrict x, float *__restrict a0, float *__restrict a1, int first, int kh)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    float *__restrict q0 = a0 + 512 * kh, *__restrict q1 = a1 + 512 * kh;
+    AIE_LOOP_NO_UNROLL
+    for (int kb = 0; kb < 16; kb++) {
+        const aie::vector<float, 32> v0 = aie::load_v<32>(x + 64 * kb), v1 = aie::load_v<32>(x + 64 * kb + 32);
+        aie::store_v(q0 + 32 * kb, first ? v0 : aie::add(aie::load_v<32>(q0 + 32 * kb), v0));
+        aie::store_v(q1 + 32 * kb, first ? v1 : aie::add(aie::load_v<32>(q1 + 32 * kb), v1));
+    }
+}
+{% else %}
 alignas(32) static const bfloat16 {{ p }}_ones[16] = { {% for i in range(16) %}1.0f, {% endfor %}};
 
 // The helper: acc's k range (n 128-k groups of [k block][slot sp][8] fp32; the phase's groups g0 ..) times the norm
@@ -199,6 +248,7 @@ __attribute__((noinline)) void {{ p }}_hspan(const float *__restrict acc, const 
     }
     aie::store_v(sq_, sq.template to_vector<float>());
 }
+{% endif %}
 
 {% if ink %}
 // The helper: a slice of the column's states (v: [slot 4][H8] fp32) into res as the state array lies ([k block][slot
@@ -412,6 +462,56 @@ __attribute__((noinline)) void {{ p }}_hblend(const float *__restrict x, const b
 
 {% endif %}
 {% elif part == "entries" %}
+{% if LS == 8 %}
+// The helper's K_SSTRIP of an hcd (``htask``), 8 slots (``hc``; the HCD page of the helper, ``hcs_page``): object d,
+// stream d / nr's x gamma of half d % nr (M_NR 2: the halves of a step of more than 4 slots, each its own acc: res,
+// hres), its range's panels after its last; a step of one slot's one object of the column's streams (``decode.hc``)
+void {{ p }}_pgr_hcd(const int32_t *__restrict cmd, float *__restrict sq, al::panel *__restrict xp, float *__restrict t,
+                     float *__restrict hres, const int8_t *__restrict oh)
+{
+    float *acc = al::addr<float>(cmd[{{ C_ACC }}]);
+    const int d = cmd[2], lnr = cmd[{{ C_NST }}];
+    const int b = d & ((1 << lnr) - 1), rg = d >> lnr;
+    const int one = cmd[{{ C_HC }}] == -1;
+    const float *__restrict c = one ? acc + (offsetof({{ p }}_mw, inv) - offsetof({{ p }}_mw, res)) / 4 + 4
+                                    : sq + {{ 8 * LS }} + 32 * (cmd[{{ C_CSET }}] + rg) + 4 * b;
+    {{ p }}_hsacc(al::addr<const float>(cmd[0]), c, b ? hres : acc, 1, 4);
+    if (b == (1 << lnr) - 1) {
+        AIE_LOOP_NO_UNROLL
+        for (int m = 0; m <= 3 * one; m++) {
+            const float *a = acc;
+            if (m) {  // (one slot: stream m's lanes as slot 0's, copied into hres, idle then: hspan8's 128-byte loads
+                // round acc + 8 m down to 64 bytes)
+                const float *__restrict s = acc + 8 * m;
+                AIE_LOOP_NO_UNROLL
+                for (int i = 0; i < 1024; i += 32)
+                    aie::store_v(hres + i, aie::concat(aie::load_v<8>(s + i), aie::load_v<8>(s + i + 8),
+                                                       aie::load_v<8>(s + i + 16), aie::load_v<8>(s + i + 24)));
+                a = hres;
+            }
+            {{ p }}_hspan8(a, hres, xp, t, 2 * (rg + m), 2, cmd[{{ C_XC0 }}], oh);
+        }
+    }
+}
+
+// The helper's K_COEF (``ccoef``: the streams' coefficients, ``hcoef``), the HCD page's second entry
+void {{ p }}_pgr_hcoef(const int32_t *__restrict cmd, float *__restrict sq)
+{
+    {{ p }}_hcoef(al::addr<const float>(cmd[0]), sq + {{ 8 * LS }} + 4 * cmd[2], cmd[1], al::addr<float>(cmd[3]));
+}
+
+// The helper's K_SSTRIP of an hcu (the HCU page of the helper, ``hcs_page`` + 1): object d, column d / 2's rank rows, half
+// d % 2 of their k blocks (``hlo8``: summed in column order into res and hres); after the last silu and the panels (``hcu8``)
+void {{ p }}_pgr_hcu(const int32_t *__restrict cmd, al::panel *__restrict xp, float *__restrict t, float *__restrict hres,
+                     const int8_t *__restrict oh)
+{
+    float *acc = al::addr<float>(cmd[{{ C_ACC }}]);
+    const int d = cmd[2];
+    {{ p }}_hlo8(al::addr<const float>(cmd[0]), acc, hres, d < 2, d & 1);
+    if (d == {{ 2 * COLS - 1 }})
+        {{ p }}_hcu8(acc, hres, xp, t, cmd[{{ C_XC0 }}], cmd[{{ C_HC }}], oh);
+}
+{% else %}
 // The helper's K_SSTRIP (``htask``): an fp32 state object d, state d % nr of k range d / nr (``post``); out of line (the
 // same code in htask: 224 B more of the helper's program memory)
 __attribute__((noinline)) void {{ p }}_hsstrip(int32_t *__restrict cmd, float *__restrict sq, al::panel *__restrict xp, float *__restrict t)
@@ -456,19 +556,19 @@ __attribute__((noinline)) void {{ p }}_hsstrip(int32_t *__restrict cmd, float *_
 {% endif %}
     }
 }
+{% endif %}
 
-// A phase's partial sums object (F_COEF): the helper's command for its coefficient sets (``hcoef``)
+{% if not hc %}
+// A phase's partial sums object (F_COEF): the helper's command for its coefficient sets (``hcoef``; hc: ``hxr``'s)
 __attribute__((minsize)) void {{ p }}_ccoef(const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws, int32_t *__restrict cmd)
 {
-    const {{ p }}_st *__restrict st = ws->st;
+    {{ p }}_st *__restrict st = ws->st;
     cmd[0] = al::word(x->h) + ({{ SHM }});
     cmd[1] = st->cset;
     cmd[2] = st->cqn;
-{% if hc %}
-    cmd[3] = al::word(ws->inv) + ({{ SHM }});  // (hc: the streams' coefficients into inv, ``hcoef``)
-{% endif %}
     cmd[{{ C_KIND }}] = {{ K_COEF }};
 }
+{% endif %}
 {% if ink %}
 
 // (F_INK) The residual stream's step, the main core's part (the history's X object x, the taps' A object a): cinkh, the

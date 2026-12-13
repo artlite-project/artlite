@@ -26,7 +26,7 @@ tokens on it in place (their updates are not written: the next step replays the 
 writes the state after the step's tokens instead (S = 1 decoding, before a prefill). Outputs on D (objects of
 ``D_BYTES``): the q / k blocks' histories (2 blocks per object), the step's K object, and per pair: its v blocks'
 histories, the 32 state panels, the delta object of the step's tokens and the gated outputs rms(o) ssm_norm silu(z)
-(Qwen4's sigmoid(z): the chunkwise core of 4 slots) of the pair's heads, slot-interleaved as the gdn_out phase reads them ([head 2][k block 16][slot 4][8] bf16, then
+(Qwen4's sigmoid(z): the chunkwise cores) of the pair's heads, slot-interleaved as the gdn_out phase reads them ([head 2][k block 16][slot 4][8] bf16, then
 2 KB of padding).
 
 Chunkwise (``GdnShape(chunk=True)``: an MoE model with its drafter, ``overlay.chunk_of``, 4 slots; every design of 8 slots):
@@ -247,7 +247,7 @@ class Gdn4(GdnShape):
         return regions(sizes)
 
     def render(self, p: str) -> str:
-        assert not self.gsig, "a sigmoid output gate: the chunkwise core of 4 slots"
+        assert not self.gsig, "a sigmoid output gate: the chunkwise cores"
         return _SRC.render(p=p, g=Attr(self.workspace()), ST=self.st_struct(p), gm=MATH, sigmoid=False, CH=self.ch, HC=self.hc, D=D, n_msg=self.n_msg,
                            gtypes=GDN4_TYPES, MSGP=self.msgp, C_LEN=self.c_len, META=self.meta, XPAY=self.xpay, D_BYTES=D_BYTES,
                            PANEL=PANEL, SMAX=SLOTS, HIST=HIST, eps=repr(self.eps), parts=self.parts,
@@ -376,16 +376,18 @@ class Gdn8(GdnShape):
         assert out["vh"] + 2 * 24 * D + D_BYTES // 2 <= out["size"], out
         return out
 
-    def render(self, p: str, xslots: int = 8) -> str:
-        """xslots: the main cores' slots (a design of 16 runs this core per part of 8: the input objects it skips)."""
-        assert not self.gsig, "a sigmoid output gate: the chunkwise core of 4 slots"
+    def render(self, p: str, xslots: int = 8, page: int = 0) -> str:
+        """xslots: the main cores' slots (a design of 16 runs this core per part of 8: the input objects it skips); page:
+        the helper's turns (``hgdn``) as its page of this id (``pgr_gdn``), 0: resident."""
         strict, lower = mask64(lambda t, j: j < t), mask64(lambda t, j: j <= t)
-        return _SRC8.render(p=p, g=Attr(self.workspace()), ST=self.st_struct(p), gtypes=CHUNK_TYPES, gm=MATH, HC=self.hc, D=D, C_LEN=self.c_len,
+        # (a sigmoid gate: the core's softplus and sigmoid share their e^(-|x|) and reciprocal, out of line)
+        gm = MATH | {"softplus": MATH["softplus_s"], "sigmoid": MATH["sigmoid_s"]} if self.gsig else MATH
+        return _SRC8.render(p=p, g=Attr(self.workspace()), ST=self.st_struct(p), gtypes=CHUNK_TYPES, gm=gm, HC=self.hc, D=D, C_LEN=self.c_len,
                             META=self.meta,
                             SMAX=self.slots, XS=xslots, eps=repr(self.eps), rs=bf16_hilo(1 / math.sqrt(D)),
                             H_AB=H_AB, H_PRM=H_PRM, H_DN=H_DN, HS_OFF=HS8_AT - GWS_AT, HB=HB,
                             PAN=PANEL_BYTES, strict=f"{strict:016X}", lower=f"{lower:016X}", L_HRDY=L_HRDY, L_HDONE=L_HDONE,
-                            TAB=SILU_TAB, gsig=False, **consts())
+                            TAB=SILU_TAB, gsig=self.gsig, page=page, **consts())
 
 
 # ----------------------------------------------------------------------

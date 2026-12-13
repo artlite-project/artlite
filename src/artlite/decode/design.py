@@ -246,7 +246,6 @@ from .protocol import (
     S_NASKIP,
     S_NCF,
     S_NE,
-    S_NEA8,
     S_NEGA,
     S_NEGRP,
     S_NETL,
@@ -254,7 +253,6 @@ from .protocol import (
     S_NHA,
     S_NHA8,
     S_NHC,
-    S_NHG,
     S_NHI,
     S_NHM,
     S_NIN,
@@ -487,8 +485,8 @@ class DecodeOverlayOperator(ArtcOperator):
                             *([HC_STATE] if hc else []), *([WIN_STATE] if slots == 16 else []))
         STATE.together(*self.state_kinds)
         self.rot = rot
-        assert not states or ((packed or hc) and slots == 4 and not (post or rot or tails)), \
-            "states: packed designs of 4 slots (hc: any of 4 slots, its state objects always of 4)"
+        assert not states or (((packed and slots == 4) or (hc and moe and slots in (4, 8))) and not (post or rot or tails)), \
+            "states: packed designs of 4 slots (hc: MoE designs of 4 or 8 slots, its state objects always of 4)"
         self.states = states
         assert norm_objs or rot or hc, "norm_objs: rotated and hc designs only"
         self.norm_objs = norm_objs
@@ -597,6 +595,12 @@ class DecodeOverlayOperator(ArtcOperator):
         self.res_pitch = -(-(self.h8 + (16 if slots == 8 and self.tables else 32)) // 16) * 16
         self.res_slots = 0 if slots == 16 else min(slots, 4)  # (the slots of the residual in the main core's workspace;
         # the others' in hres; 16 slots: in the memtile)
+        if hc and slots == 8:  # (the main core's program memory, which its format pages need: the cores' control code
+            # with loops without duplicated headers, 816 B less (the kernels are compiled apart and keep their schedules);
+            # Q6_K's compact kernels, 544 B less of its page, ~7% more cycles on the few Q6_K tiles (the streams' ups);
+            # Q5_K's qh masks loop compact, 144 B less, ~6 cycles more a call)
+            self.AIECC_FLAGS = (*self.AIECC_FLAGS, "--Xopt=--rotation-max-header-size=0")
+            self.COMPACT = (*self.COMPACT, "Q6_K", "Q5_K.qh")
         super().__init__()
 
     @property
@@ -619,6 +623,17 @@ class DecodeOverlayOperator(ArtcOperator):
         return min(A_WALK, (self.mt_top - self.X_DEPTH * XB - 1024) // self.tile_bytes)
 
     @property
+    def plan_h(self) -> bool:
+        """(moe) The expert object's plan in the helper's memory (``l1_8``: 8 slots with gather tables, the main core's
+        room), else in the workspace: only the helper reads and writes it (``hexpert``)."""
+        return bool(self.moe) and self.slots == 8 and bool(self.tables)
+
+    @property
+    def plan_bytes(self) -> int:
+        """(moe) The expert object's plan (``moe_k.plan_layout``)."""
+        return 4 * moe_k.plan_layout(self.units, self.slots)[2]
+
+    @property
     def x_l1_depth(self) -> int:
         """The main core's X objects: two in a design of 8 slots (the next object comes in while the helper converts this
         one's strips), one with gather tables (``l1_8``: their room) or of 16 slots (the room of its third A object:
@@ -629,11 +644,12 @@ class DecodeOverlayOperator(ArtcOperator):
     def l1_8(self) -> dict[str, int]:
         """(8 slots with gather tables) The pinned buffers (local addresses) of the main core (``m_*``): A object 0 and the
         X object in region 0 after its stack, table copy 0 at region 1's start, the workspace (its scratch in region 2) and
-        the sum panels after it, A object 1 and table copy 1 in region 3; of the helper (``h_*``): table copy 0 after its
-        stack, the x panels, slots 4 .. 7's residual (``hres``), its partial rows (one object), the activation table (one copy,
-        the main core gathers it twice) and ``hst``, table copy 1 (its scratch is in the core south of it: ``HS8_ROW``).
-        The rest (statics, C and command objects) goes into the gaps: no room is left for a second X object or table copy
-        (``x_l1_depth``, ``act8_addresses``)."""
+        the sum panels after it, A object 1 (a states design's second X object after it) and table copy 1 in region 3; of
+        the helper (``h_*``): table copy 0 after its stack, the x panels, slots 4 .. 7's residual (``hres``), its partial
+        rows (one object), the activation table (one copy, the main core gathers it twice), ``hst`` and (moe) the expert
+        object's plan (``plan_h``), table copy 1 (its scratch is in the core south of it: ``HS8_ROW``). The rest (statics,
+        C and command objects) goes into the gaps: no room is left for a second X object in other designs or for a
+        second table copy (``x_l1_depth``, ``act8_addresses``)."""
         W, (mt, ht) = self.workspace(), self.tab
 
         def up(n: int) -> int:
@@ -643,15 +659,21 @@ class DecodeOverlayOperator(ArtcOperator):
         out["m_x0"] = out["m_a0"] + up(self.tile_bytes)
         out["m_xs"] = out["m_ws"] + W["size"]
         out["m_a1"] = out["m_xs"] + up(self.xs_bytes)
+        end = out["m_a1"] + up(self.tile_bytes)
+        if self.x_l1_depth == 2:
+            out["m_x1"], end = end, end + XB
         assert out["m_x0"] + XB + 4 * 2 * C_LEN <= mt[0] - 0x70000, out  # (and the C and command objects)
-        assert out["m_a1"] + self.tile_bytes <= mt[1] - 0x70000, out
+        assert 0xC000 <= out["m_a1"] and end <= mt[1] - 0x70000, out
         assert ht[0] - 0x70000 >= self.stacks[1], (ht, self.stacks)
         out["h_xp"] = ht[0] - 0x70000 + TAB_BYTES
         out["h_hres"] = out["h_xp"] + up(self.xp_bytes)
         out["h_res"] = out["h_hres"] + up(self.hres_bytes)
         out["h_act"] = out["h_res"] + up(4 * self.yn)
         out["h_hst"] = out["h_act"] + up(4 * kmath.TABLES[self.act].table_words().size)
-        assert out["h_hst"] + 16 <= ht[1] - 0x70000, out
+        end = out["h_hst"] + 64
+        if self.plan_h:
+            out["h_plan"], end = end, end + self.plan_bytes
+        assert end <= ht[1] - 0x70000, out
         return out
 
     def act8_addresses(self) -> list[int]:
@@ -710,9 +732,9 @@ class DecodeOverlayOperator(ArtcOperator):
             sizes += [("gw", 4 * S * (64 if self.wide or self.split else 32))]
         if self.moe:  # (the slots' scales of F_WS ([slot][8] fp32), the hold buffer ([h | h] of a half: [k block][slot][8]
             # bf16; 8 slots: [h]), the routing's C objects (control packets, the expert object's metadata and items), the
-            # expert object's plan)
-            sizes += [("wsc", 4 * 8 * S), ("hold", 2 * S * self.obj_k), ("rbuf", 2 * C_LEN * moe_k.rbuf_objects(S)),
-                      ("plan", 4 * moe_k.plan_layout(self.units, S)[2])]
+            # expert object's plan, unless the helper keeps it: ``plan_h``)
+            sizes += [("wsc", 4 * 8 * S), ("hold", 2 * S * self.obj_k), ("rbuf", 2 * C_LEN * moe_k.rbuf_objects(S))]
+            sizes += [] if self.plan_h else [("plan", self.plan_bytes)]
         out = regions(sizes)
         assert self.slots >= 8 or MAX_K + 2048 <= self.hs_bytes  # (the 16-k sums of a K group, fp32, and hpstrip's nb
         # in the helper's scratch)
@@ -758,6 +780,7 @@ class DecodeOverlayOperator(ArtcOperator):
               "XPH": L * self.max_g * xp // 2, "XPHC": L * xp // 2, "Y_FLOATS": gemv.Y_FLOATS}
         return src + _SRC.render(p=p, mp=f"{p}m", w_=Attr(self.workspace()), HS=self.hs_bytes, H=self.hidden, H8=self.h8, SHM=self.SHM,
                                  ACC_AT=self.ACC_AT, ACC8_AT=self.ACC8_AT,
+                                 PLAN_AT=0x70000 + self.l1_8()["h_plan"] if self.plan_h else 0,
                                  WIN=WINS.get(self.win, 0),
                                  RES_PITCH=self.res_pitch, eps=repr(self.eps), ple_eps=repr(self.eps * self.hidden),
                                  META=META, C_LEN=C_LEN, NBLK=NBLK,
@@ -782,10 +805,10 @@ class DecodeOverlayOperator(ArtcOperator):
                                  rot=self.rot, norm_objs=self.norm_objs, ROT_OBJ=ROT_OBJ, ROT_W=ROT_OBJ - 2 * ROT_GROUP,
                                  rg=self.rg, hdr=self.post and not self.rot, RWP_AT=RWP_AT, RWS_AT=RWS_AT, RPL_AT=RPL_AT,
                                  states=self.states, ink=self.ink, hc=self.hc, qsa=self.qsa, units=self.units,
-                                 QSA=Attr(qsa_kernel_consts(self.qsa) if self.qsa else {}), HSHM=self.HSHM,
+                                 QSA=Attr(qsa_kernel_consts(self.qsa, self.slots) if self.qsa else {}), HSHM=self.HSHM,
                                  CPARTS=self.cparts,
                                  situ=self.situ,
-                                 ink_page=self.ink_page, hc_page=self.hc_page, att_page=self.att_page, pg_pairs=self.pg_pairs, pg_state=0x70000 + PG_STATE, INK_STATES=INK_STATES,
+                                 ink_page=self.ink_page, hc_page=self.hc_page, hcs_page=self.hcs_page, att_page=self.att_page, pg_pairs=self.pg_pairs, pg_state=0x70000 + PG_STATE, INK_STATES=INK_STATES,
                                  INK_BANKS=INK_BANKS, BLEND_OBJECTS=BLEND_OBJECTS,
                                  paged_pages=[(g, sorted({self.rows[f] for f in g})) for g in self.pages],
                                  ink_plain=self.INK_PLAIN,
@@ -847,6 +870,24 @@ class DecodeOverlayOperator(ArtcOperator):
         return len(self.pages) + 1 + int(self.route_page) if self.hc else 0
 
     @property
+    def hcs_page(self) -> int:
+        """(hc, 8 slots) The helper's page of an hcd's state work (``pgr_hcd``, ``pgr_hcoef``) and the next of an hcu's
+        (``pgr_hcu``), their ids after QSA's (``hc_page``): its program memory at 8 slots, the slots 4 .. 7 work and the
+        GDN core's turns resident; 0: resident (``hsstrip``)."""
+        return self.hc_page + 2 + 5 * int(self.qsa > 0) if self.hc and self.slots == 8 and self.paged else 0
+
+    @property
+    def model_pages(self) -> tuple[tuple[str, tuple[str, ...], str], ...]:
+        """The model's pages of the helper (name, entries, the resident kernel that calls them), their ids after the
+        design's (``model_page``)."""
+        return ()
+
+    @property
+    def model_page(self) -> int:
+        """The id of the model's first page of the helper (``model_pages``)."""
+        return len(self.pages) + 1 + self.helper_pages - len(self.model_pages)
+
+    @property
     def pg_pairs(self) -> bool:
         """Whether ``slots``' B_PAIR blocks (an F32 matrix's: BFP16 tiles) are the BFP16 page's second entry
         (``pgp_bfp16``): an MoE design of 8 slots, its main core's program memory for the experts' epilogues."""
@@ -862,8 +903,10 @@ class DecodeOverlayOperator(ArtcOperator):
     @property
     def helper_pages(self) -> int:
         """(paged formats) The helper's pages past the formats': the routing's (``route_page``), the residual stream's two
-        (``ink_page``), a combine's, the Engram's and QSA's five (``hc_page``)."""
-        return int(self.route_page) + 2 * int(self.ink) + 7 * int(bool(self.hc))
+        (``ink_page``), a combine's, the Engram's and QSA's five (``hc_page``), at 8 slots an hcd's and an hcu's
+        (``hcs_page``), the model's (``model_pages``)."""
+        return int(self.route_page) + 2 * int(self.ink) + (2 + 5 * int(self.qsa > 0)) * int(bool(self.hc)) + \
+            2 * int(bool(self.hcs_page)) + len(self.model_pages)
 
     @property
     def pg_split(self) -> bool:
@@ -886,8 +929,8 @@ class DecodeOverlayOperator(ArtcOperator):
         """(first BD, store address, bytes) of the page store: PG_BD, PG_STORE, PG_STORE_BYTES for up to 4 paged
         formats; of more, a BD per format and core half up to the channel's last (``pg_channels``' parity: 47 or 23), and
         per format and core half its page's stream (control packets: 1.5 B per byte of code and data, the code at most
-        ``PG_ROOM``) plus 6 KB per paged format with a gather table (its two 2 KB copies), and ``QSA_STORE_PAGES``
-        pages more for QSA's five pages of the helpers (``pg_halves``), the store ending at the memtile's end
+        ``PG_ROOM``) plus 6 KB per paged format with a gather table (its two 2 KB copies), and the helpers' pages past
+        those (``helper_store_pages``, ``pg_halves``), the store ending at the memtile's end
         (``pg_split``: the first BD of the main cores' pages; the helpers' end at BD 47, their bytes the second half)."""
         n = len(self.pages)
         if n <= 4 and not self.tables and not self.pg_split:
@@ -897,10 +940,16 @@ class DecodeOverlayOperator(ArtcOperator):
                              f"channel's BDs; a design of 8 slots, a channel per core half: {PG_SPLIT})")
         page, m = self.pg_store_page, int(bool(self.att_page))  # (m: the main cores' pages past the formats')
         size = max(0xC000, 2 * page * (len(self.paged) + m)) + 0x3000 * len([f for f in self.tables if f in self.paged])
-        size += QSA_STORE_PAGES * page * int(self.qsa > 0)
+        size += self.helper_store_pages * page
         ch = self.pg_channels[0]
         assert self.pg_split or not m
         return 24 * (ch % 2) + 24 - (n + m if self.pg_split else 2 * n), 0x80000 - size, size
+
+    @property
+    def helper_store_pages(self) -> int:
+        """(``pg_store``) The helpers' page store's room past the formats' pages, in pages of PG_ROOM: QSA's five
+        pages' (``QSA_STORE_PAGES``), an hcd's and an hcu's (``hcs_page``), the model's (``model_pages``)."""
+        return QSA_STORE_PAGES * int(self.qsa > 0) + 2 * int(bool(self.hcs_page)) + len(self.model_pages)
 
     @property
     def pg_store_page(self) -> int:
@@ -912,7 +961,7 @@ class DecodeOverlayOperator(ArtcOperator):
         bd0, base, size = self.pg_store
         if not self.pg_split:
             return ((self.pg_channels[0], bd0, base, size),)
-        qp = QSA_STORE_PAGES * self.pg_store_page * int(self.qsa > 0)  # (QSA's pages: the helpers')
+        qp = self.helper_store_pages * self.pg_store_page  # (the helpers' pages past the formats')
         n, main = len(self.pages), (size - qp) // 2
         return ((4, bd0, base, main), (5, 48 - n - self.helper_pages, base + main, size - main))
 
@@ -944,6 +993,10 @@ class DecodeOverlayOperator(ArtcOperator):
                     for name in ("IDX", "SCORE", "SEL", "GTH", "GUN"):
                         pages[name] = (f"{self.pfx}_pgr_{name.lower()}",)
                         calls[f"{self.pfx}_htask"] += pages[name]
+                if self.hcs_page:  # (8 slots: an hcd's and an hcu's state work, ``hcs_page``)
+                    pages["HCD"] = (f"{self.pfx}_pgr_hcd", f"{self.pfx}_pgr_hcoef")
+                    pages["HCU"] = (f"{self.pfx}_pgr_hcu",)
+                    calls[f"{self.pfx}_htask"] += pages["HCD"] + pages["HCU"]
             if h == 1 and self.ink_page:  # (the residual stream's work: the helper's page after those, ``ink_page``)
                 pages["INK"] = (f"{self.pfx}_pgr_ink",)
                 pages["MIX"] = (f"{self.pfx}_pgr_mix",)
@@ -962,6 +1015,9 @@ class DecodeOverlayOperator(ArtcOperator):
                 pages["ATT"] = (f"{self.pfx}_pgr_mgate", f"{self.pfx}_pgr_mrelay")
                 calls[f"{self.pfx}_mgate"] = pages["ATT"][:1]
                 calls[f"{self.pfx}_mrelay"] = pages["ATT"][1:]
+            for name, entries, caller in self.model_pages if h == 1 else ():  # (the model's, ``model_pages``)
+                pages[name] = entries
+                calls[caller] = (*calls.get(caller, ()), *entries)
             pgx = {gemv.page_name((f,)): f"{self.pfx}_pgx_{f.lower()}" for f, _ in self.xpages} if h == 0 else {}
             for name, entry in pgx.items():  # (an expert format's page: its tiles' collect, where it has room)
                 pages[name] = (*pages[name], entry)
@@ -970,7 +1026,7 @@ class DecodeOverlayOperator(ArtcOperator):
             return paging.link(wd, pages=pages, pager=f"{fp}_pg_request", calls=calls,
                                roots=(f"{self.pfx}_tile", *[f"{self.pfx}_collect"] * bool(pgx),
                                       *[f"{self.pfx}_mgate", f"{self.pfx}_mrelay"] * bool(self.att_page)) if h == 0 else
-                               (f"{self.pfx}_htask",), stack=stack,
+                               (f"{self.pfx}_htask", *dict.fromkeys(c for _, _, c in self.model_pages)), stack=stack,
                                cores=[(c, row) for c in range(COLS)], state=PG_STATE, wake=PG_WAKE,
                                stream_id=PG_PAGE_ID[h], optional=tuple(pgx.values()))
         pagers = []
@@ -1063,21 +1119,21 @@ class DecodeOverlayOperator(ArtcOperator):
         km_moe = {"sub": kernel("sub", ws_ty, cmd_ty), "lstrip": kernel("lstrip", ws_ty, cmd_ty)} if self.moe else {}
         if self.moe and s8:  # (a down tile's acc of slots 4 .. 7 on the helper, F_EMITA's rounds of them)
             assert self.ACC8_AT, "an MoE design of 8 slots: the model's ACC8_AT"
-            km_moe |= {"hacc8c": kernel("hacc8c", ws_ty, cmd_ty), "acc4": kernel("acc4", ws_ty, self._acc_type()),
-                       "eacc": kernel("eacc", ws_ty, cmd_ty, xp_ty)}
+            km_moe |= {"hacc8c": kernel("hacc8c", ws_ty, cmd_ty), "acc4": kernel("acc4", ws_ty, self._acc_type())}
         km_moe |= {"qgu": kernel("qgu", ws_ty, cmd_ty)} if self.moe and self.qtails else {}
         km = {"xgate": kernel("mgate", x_ty, ws_ty, xp_ty)} if self.gate else {}
         if self.rot:  # (the rotations: the helper's, these the main core's commands)
             km |= {"psq": kernel("cpsq", x_ty, ws_ty, cmd_ty), "rote": kernel("crote", a_ty, ws_ty, cmd_ty),
                    "rotx": kernel("crotx", x_ty, a_ty, ws_ty, cmd_ty)}
             km |= {"wpupd": kernel("wpupd", a_ty, ws_ty)} if self.post else {}
-        km |= {"ccoef": kernel("ccoef", x_ty, ws_ty, cmd_ty)} if self.states else {}
+        km |= {"ccoef": kernel("ccoef", x_ty, ws_ty, cmd_ty)} if self.states and not self.hc else {}
         if self.ink:
             km |= {"cinkh": kernel("cinkh", x_ty, ws_ty), "cink": kernel("cink", a_ty, x_ty, ws_ty, cmd_ty),
                    "cips": kernel("cips", a_ty, ws_ty, cmd_ty)}
-        if self.hc:  # (an hcu's x gamma objects, a combine's inject object and stream objects)
-            km |= {"hxgc": kernel("hxgc", x_ty, ws_ty, cmd_ty), "hinjc": kernel("hinjc", x_ty, ws_ty, cmd_ty),
-                   "hcombc": kernel("hcombc", x_ty, a_ty, ws_ty, cmd_ty), "htmixc": kernel("htmixc", ws_ty, cmd_ty)}
+        if self.hc:  # (the partial sums, an hcu's x gamma and a combine's inject objects, ``hxr``; a combine's stream
+            # objects; an hcu's mix, which an MoE design of 8 slots asks for in its acc4 loop, ``hacc8c``)
+            km |= {"hxr": kernel("hxr", x_ty, ws_ty, cmd_ty), "hcombc": kernel("hcombc", x_ty, a_ty, ws_ty, cmd_ty)}
+            km |= {} if self.moe and s8 else {"htmixc": kernel("htmixc", ws_ty, cmd_ty)}
         km |= {"begin": kernel("begin", x_ty, ws_ty, cmd_ty, np.int32, *[win_ty] * s16)}
         if self.norm_objs:
             km |= {"nbegin": kernel("nbegin", a_ty, ws_ty), "strip_n": kernel("strip_n", x_ty, a_ty, ws_ty, cmd_ty)}
@@ -1094,7 +1150,7 @@ class DecodeOverlayOperator(ArtcOperator):
         km |= {"psums": kernel("psums", x_ty, ws_ty)} if self.post else {}
         k_htask = kernel("htask", cmd_ty, r_ty, hs_ty, sq_ty, xp_ty, *[hacc_ty] * s16, *[hres_ty, oh_ty] * s8,
                          *[ist_ty] * self.ink, *[hst_ty] * bool(self.help_flag))
-        k_hpost = kernel("hpost", cmd_ty, xp_ty) if self.hc else None
+        k_hpost = kernel("hpost", cmd_ty, hres_ty if s8 else xp_ty) if self.hc else None  # (8 slots: the mix's slots 4 .. 7)
 
         mr, hr = self.MAIN_ROW, self.HELPER_ROW
         akw, amt = ({"transport": Transport.dma(Packet(AID))}, {"port": Port.dma(A_MT)}) if self.a_bcast else ({}, {})
@@ -1166,7 +1222,10 @@ class DecodeOverlayOperator(ArtcOperator):
             # (ink: the column's states in the helper's south neighbour, idle in these designs)
             helper |= {"ist": Buffer(ist_ty, name=f"{P}_ist{c}", tile=Tile(c, self.HS8_ROW))} if self.ink else {}
             helper |= help_args
-            helper |= {f"placed{i}": b for i, b in enumerate([*pg_help.get(c, []), *grids.get((c, 1), [])])}
+            # (``plan_h``: the expert object's plan, used through its address)
+            plan = [Buffer(np.ndarray[(self.plan_bytes // 4,), np.dtype[np.int32]], name=f"{P}_plan{c}", tile=Tile(c, hr),
+                           address=self.l1_8()["h_plan"])] if self.plan_h else []
+            helper |= {f"placed{i}": b for i, b in enumerate([*pg_help.get(c, []), *grids.get((c, 1), []), *plan])}
             workers.append(_worker(self._helper_core, helper, tile=Tile(c, hr), stack_size=self.stacks[1],
                                    dynamic_objfifo_lowering=True, while_true=False))
         s = _Streams(p=p, a_ty=a_ty, x_ty=x_ty, c_ty=c_ty, r_ty=rr_ty, a_l1=a_l1, x_l1=x_l1, m_fifos=m_fifos, r_fifos=r_fifos,
@@ -1211,9 +1270,9 @@ class DecodeOverlayOperator(ArtcOperator):
         return module
 
     def _main_core(self, *, a_f, x_f, c_f, cmd_f, res_f, m_f=None, r_f=None, sub=None, lstrip=None, qgu=None, acc=None,
-                   hres=None, hacc8c=None, acc4=None, eacc=None,
+                   hres=None, hacc8c=None, acc4=None,
                    win_out=None, win_in=None, hacc=None, xgate=None, psq=None, rote=None, rotx=None, wpupd=None,
-                   ccoef=None, cinkh=None, cink=None, cips=None, hxgc=None, hinjc=None, hcombc=None, htmixc=None, begin,
+                   ccoef=None, cinkh=None, cink=None, cips=None, hxr=None, hcombc=None, htmixc=None, begin,
                    nbegin=None, strip_n=None, strip, inp, inv, tcmd, tile, collect, emit, relay, psums=None, ws, xp, xs,
                    col, **placed):
         """The main core's program (a Worker's: ``_worker``): per phase its metadata, which the helper's command turns
@@ -1309,7 +1368,8 @@ class DecodeOverlayOperator(ArtcOperator):
                 collect(r, ws, *ea, *wins)
                 res_f.release(1)
                 a_f.release(1)
-                if acc4 is not None:  # (8 slots: a down tile's acc, slots 4 .. 7 on the helper meanwhile)
+                if acc4 is not None:  # (8 slots: a down tile's acc, slots 4 .. 7 on the helper meanwhile; hc: or an hcu
+                    # stream's rows complete, the helper's mix)
                     for _ in range_(n(S_NHA8)):
                         command(lambda c: hacc8c(ws, c))
                         acc4(ws, acc)
@@ -1334,13 +1394,20 @@ class DecodeOverlayOperator(ArtcOperator):
                     x = x_f.acquire(1)
                     psums(x, ws)
                     x_f.release(1)
+            if hxr is not None:  # (hc: the partial sums objects, the helper's coefficient sets; an hcu's x gamma objects,
+                # staged on the helper for its mix, before its states (the host fills them before the down's sync); a
+                # combine's inject object (the helper's streams' weights; the Engram's: its partial sums, then its value;
+                # an Engram sums phase's objects, its sums out after its last: a combine runs no pass of its own, whose
+                # emits would send them again). One loop: 320 B less of control code)
+                for _ in range_(n(S_NHI)):
+                    x = x_f.acquire(1)
+                    ask(lambda c, x=x: hxr(x, ws, c))
+                    emits(msg=False)
+                    x_f.release(1)
             if ccoef is not None:
                 x_asks(S_NCF, ccoef)  # (F_COEF: the partial sums object, the helper's coefficient sets)
             if psq is not None:
                 x_asks(S_NPQ, psq)  # (rotated x: the partial sums object)
-            if hxgc is not None:  # (hc: an hcu's x gamma objects, staged on the helper for its mix, before its states: the
-                # host fills them before the down's sync)
-                x_asks(S_NHG, hxgc)
             if nbegin is not None:
                 for _ in range_(n(S_NNO)):  # the input under its norm-weight objects (the helper's work)
                     a = a_f.acquire(1)
@@ -1363,24 +1430,14 @@ class DecodeOverlayOperator(ArtcOperator):
                     inputs()
                     emits()  # (the routing's objects, the combine's residual)
                     tiles()  # (a PARO gate / up's last: its hold buffer's rotation object, the helper's ``hrot``)
-                    if eacc is not None:  # (8 slots: F_EMITA's slots 4 .. 7, staged by the helper)
-                        for _ in range_(n(S_NEA8)):
-                            ask(lambda c: eacc(ws, c, xp))
-                            emits()
             else:
                 inputs()
                 if psums is not None:
                     emits()  # (a header: the updated residual slice)
                 tiles()
-            if hcombc is not None:  # (hc: a combine) its inject object (the helper's streams' weights; the Engram's: its
-                # partial sums, then its value; an Engram sums phase's objects, its sums out after its last), then per
-                # stream its object under the next mixer's gamma (A; the Engram's: per stream an A object, the stream's
-                # history object before its own): updated by the helper, out with its x gamma; the sums last
-                for _ in range_(n(S_NHI)):
-                    x = x_f.acquire(1)
-                    ask(lambda c, x=x: hinjc(x, ws, c))
-                    emits(msg=False)
-                    x_f.release(1)
+            if hcombc is not None:  # (hc: a combine, after its inject object, ``hxr``) per stream its object under the
+                # next mixer's gamma (A; the Engram's: per stream an A object, the stream's history object before its
+                # own): updated by the helper, out with its x gamma; the sums last
                 for _ in range_(n(S_NHA)):
                     a = a_f.acquire(1)
                     for _ in range_(n(S_NHC)):
@@ -1469,7 +1526,7 @@ class DecodeOverlayOperator(ArtcOperator):
             htask(c, r, hs, sq, xp, *ha)
             res_f.release(1)
             if hpost is not None:
-                hpost(c, xp)
+                hpost(c, xp if hres is None else hres)
             cmd_f.release(1)
             if hst is not None:
                 for _ in range_(hst[0]):  # (the model core's work, K_HELP)
@@ -1533,7 +1590,8 @@ class DecodeOverlayOperator(ArtcOperator):
             for c in range(COLS):
                 at |= {f"{P}_ws{c}": L["m_ws"], f"{P}_xs{c}": L["m_xs"], f"{P}_xp{c}": L["h_xp"], f"{P}_hres{c}": L["h_hres"],
                        f"{P}_hst{c}": L["h_hst"]}
-                pools |= {f"{P}_a{c}__cons0": [L["m_a0"], L["m_a1"]], f"{P}_x{c}__cons0": [L["m_x0"]], f"{P}_res{c}": [L["h_res"]]}
+                pools |= {f"{P}_a{c}__cons0": [L["m_a0"], L["m_a1"]], f"{P}_x{c}__cons0": [L[k] for k in ("m_x0", "m_x1") if k in L],
+                          f"{P}_res{c}": [L["h_res"]]}
         elif self.pin:  # (the main core's A objects in regions 0 and 1 after its stack, the workspace after table copy 0
             # at region 2's start, the sum panels after it: ``TAB_PIN``)
             a0, a1 = self.stacks[0], 0x4000

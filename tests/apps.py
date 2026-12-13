@@ -116,8 +116,8 @@ def _qwen4(path: str) -> AppBuild:
 
 def _qwen4_dflash(path: str) -> AppBuild:
     """Qwen4 with its DFlash2 drafter (``model_config.qwen_dflash_of``) as ``NpuQwen`` builds it: the image with the
-    drafter's head rows and taps, the drafter's design beside the model's, the prefill with the drafter's records
-    (``prefill_hc``)."""
+    drafter's head rows and taps, the model's design of 8 slots, the drafter's design beside it, the prefill with the
+    drafter's records (``prefill_hc``)."""
     from models.qwen35.image import QwenImage
     from models.qwen35.overlay import QwenOverlay
     from models.qwen35.prefill_hc import HcPrefill
@@ -126,7 +126,7 @@ def _qwen4_dflash(path: str) -> AppBuild:
     if (file := qwen_dflash_of(path)) is None:
         pytest.skip(f"no DFlash2 drafter of {path}")
     g = open_weights(path)
-    ov = QwenOverlay(g, max_positions=4096, image=QwenImage(g, mtp=False, dflash=dflash_taps(file)), drafts=True)
+    ov = QwenOverlay(g, max_positions=4096, image=QwenImage(g, mtp=False, dflash=dflash_taps(file)), drafts=True, slots=8)
     drafter = block_drafter(ov, file)
     pf = HcPrefill(ov, dflash=drafter)
     return _built([ov.op, drafter.op, pf.lib], pf, ov)

@@ -16,7 +16,7 @@ void {{ p }}_ghv2({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
     {{ p }}_cp4k(d, ws->vh + {{ 16 * D }});
 }
 
-// The v head's gated outputs rms(o) ssm_norm silu(z) of the step's lanes (t0 + r) & 7 (a branching step's branch slots: o's
+// The v head's gated outputs rms(o) ssm_norm silu(z) (``gsig``: sigmoid(z)) of the step's lanes (t0 + r) & 7 (a branching step's branch slots: o's
 // lanes past the chain's, ``gpanel``) -> d ([k block 16][slot 8][8] bf16), then the block's lanes' gates ([lane 16][d 8 | beta 8]
 // fp32: the next step's, from the last head's into the header); the next v head (of the next k head after the last of this
 // one's). (o: [panel 16][lane 8][8]; z: [half 2][slot 8][64], its SiLU in vt, the panels being through; the slots past the
@@ -28,8 +28,15 @@ void {{ p }}_gout({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
     const int t0 = st->nrep;
     const float *__restrict nw = ws->prm + 32;
     float *__restrict sz = ws->vt;
+{% if gsig %}
+    const bfloat16 *__restrict pz = ws->zr;
+    AIE_LOOP_NO_UNROLL
+    for (int i = 0; i < {{ 8 * D }}; i += 16)
+        aie::store_v(sz + i, {{ gm.sigmoid }}(aie::accum<accfloat, 16>(aie::load_v<16>(pz + i)).template to_vector<float>()));
+{% else %}
     {{ p }}_silu(ws->zr, ws->cc.h, sz, st);
     {{ p }}_silu(ws->zr + {{ 4 * D }}, ws->cc.h, sz + {{ 4 * D }}, st);
+{% endif %}
     const float *__restrict o = ws->o;
     {{ p }}_gnorm(o, ws->xy.f);
     const aie::vector<float, 64> iv = al::rep8_t(aie::shuffle_down_rotate(aie::load_v<8>(ws->xy.f + 64), t0));

@@ -219,8 +219,12 @@ void {{ p }}_gwait({{ p }}_gdw *__restrict ws)
 
 // (the helper) On the GDN core's workspace gws, its turn taken from the GDN tile's locks (the helper's 0 .. 15): a k head's
 // Gram blocks and K^T's panels (past the block's end in the step, the next block's Gram blocks too), a v head's chunk constants
-// (``vhead``), or the step's end (its last request: until then the helper's scratch holds a branch's regions); hs: unused
+// (``vhead``), or the step's end (its last request: until then the helper's scratch holds a branch's regions){{ "" if page else "; hs: unused" }}
+{% if page %}
+void {{ p }}_pgr_gdn({{ p }}_gdw *__restrict gws)
+{% else %}
 void {{ p }}_hgdn({{ p }}_gdw *__restrict gws, uint8_t *__restrict hs)
+{% endif %}
 {
     acquire_greater_equal(gws, {{ L_HRDY }}, 1);
     {{ p }}_gdw *__restrict ws = gws;
@@ -244,4 +248,15 @@ void {{ p }}_hgdn({{ p }}_gdw *__restrict gws, uint8_t *__restrict hs)
     }
     release(gws, {{ L_HDONE }}, 1);
 }
+{% if page %}
+
+// The helper's GDN turn: ``pgr_gdn`` (a page of the helper, ``models.qwen35.decode``'s ``model_pages``; loaded before the
+// turn is taken: the step's first turn waits for the GDN core anyway). hs: the helper's x panels, idle in a GDN step (the
+// main core began its phase past its last tile), take the pager's data reads
+void {{ p }}_hgdn({{ p }}_gdw *__restrict gws, uint8_t *__restrict hs)
+{
+    {{ p }}m_pg_need<1>({{ page }}, reinterpret_cast<{{ p }}m_gs *>(hs));
+    {{ p }}m_pg_entry<void({{ p }}_gdw *)>()(gws);
+}
+{% endif %}
 

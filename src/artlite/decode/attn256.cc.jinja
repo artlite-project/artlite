@@ -1,3 +1,4 @@
+{% from "artlite/decode/protocol.macros.cc.jinja" import lper %}
 // The attention core's state words (``decode.attn256.STATE``)
 {{ ST }}
 
@@ -252,11 +253,16 @@ __attribute__((minsize)) void {{ p }}_abegin(const {{ p }}_xo *__restrict x, {{ 
     if (flags & {{ F_MAIN }}) {
         if (!(flags & {{ F_LOADR }})) {  // its input objects (under its norm-weight objects), its tiles
             const int nx = m[{{ M_NX }}];
+{% if PACKED %}
+            // (a packed design of XS slots: input objects of XS / M_SP strips each; M_SP 0, whole objects)
+            const int sp = m[{{ M_SP }}], lper = {{ lper("sp", XS) }};
+            st->lper = lper;
+{% endif %}
             if (flags & {{ F_NORM }}) {
                 st->nno = (nx + {{ NX_PER_NORM - 1 }}) / {{ NX_PER_NORM }};
                 st->xl = nx;
             } else {
-                st->nxskip = nx;
+                st->nxskip = {{ "(nx + (1 << lper) - 1) >> lper" if PACKED else "nx" }};
             }
             st->naskip = m[{{ M_NT }}];
         }
@@ -313,7 +319,7 @@ __attribute__((minsize)) void {{ p }}_anb({{ p }}_ws *__restrict ws)
 {
     {{ p }}_ast *__restrict st = ws->st;
     const int left = st->xl, n = left > {{ NX_PER_NORM }} ? {{ NX_PER_NORM }} : left;
-    st->nxn = n;
+    st->nxn = {{ "(n + (1 << st->lper) - 1) >> st->lper" if PACKED else "n" }};
     st->xl = left - n;
 }
 

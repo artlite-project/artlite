@@ -251,7 +251,7 @@ What runs now, and its limits:
 
 - one sequence, with its MTP block as the drafter (below), or with `--spec-type draft-dflash` its DFlash2 drafter
   (`decode/dflash/`: 2 KV heads of 8 query heads, a causal block; its taps are the attention mixers' outputs),
-  whose rounds verify up to 3 of its drafts on the design of 4 slots;
+  whose rounds verify up to 7 of its drafts (its block of 8) on a design of 8 slots;
 - prompts in prefill chunks (`artlite-bench`: 0.88 s for 1024 tokens, 1600 tokens/s at 4096, 5.4 s at 8K, 24.7 s at
   32K, 57.6 s at 64K);
 - at most 65536 positions (the blocks' keys QSA's selection holds);

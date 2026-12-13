@@ -304,13 +304,14 @@ S_NSUB, S_NLS, S_XC0, S_SUB = MOE_STATE.words("S_NSUB S_NLS S_XC0 S_SUB", at=44)
 S_SG = MOE_STATE.block("S_SG", SLOTS, at=48)
 S_NSUBC = MOE_STATE.word("S_NSUBC", at=S_WORDS + 8)
 # (moe, 8 slots: past S_WORDS_HC) an expert down tile's acc of slots 0 .. 3 by the main core, 4 .. 7 by the helper at
-# once (a trip count: ``acc4``, ``hacc8``), F_EMITA's rounds of slots 4 .. 7 from the helper's staging (a trip count:
-# ``eacc``), the next round's first slot, the down tile's first row and its rows' words (``accs``), the staging's
+# once (a trip count: ``acc4``, ``hacc8``), the down tile's first row and its rows' words (``accs``), the staging's
 # address (E_XACC); the shared gate's logits of the 8 slots
 MOE8_STATE = STATE.kind("moe8", extends=(MOE_STATE,))
-S_NHA8, S_NEA8, S_XA, S_AQ, S_AW, S_XP8 = MOE8_STATE.words("S_NHA8 S_NEA8 S_XA S_AQ S_AW S_XP8", at=S_WORDS_HC)
+S_NHA8, S_AQ, S_AW, S_XP8 = MOE8_STATE.words("S_NHA8 S_AQ S_AW S_XP8", at=S_WORDS_HC)
 S_SG8 = MOE8_STATE.block("S_SG8", 8, at=S_WORDS_MOE8 - 8)
-(E_XACC,) = MOE8_STATE.values("E_XACC", of="esrc", start=E_HC + 1)  # (8 slots) F_EMITA's slots 4 .. 7, staged by the helper
+# (8 slots) F_EMITA's slots 4 .. 7, staged by the helper in its x panels: rounds of two, sub-phases after the last down
+# (``hexpert``, ``hsub``)
+(E_XACC,) = MOE8_STATE.values("E_XACC", of="esrc", start=E_HC + 1)
 # (rot) the partial sums object (a trip count), F_ROTE's rotation objects, the groups of the next rotation object, F_ROTX's
 # X objects, the rotation objects of the next one (trip counts); the copy (F_ROTX: the group in its X object), the group
 # and the groups of the phase's rotations; (rot and post) an R phase's residual update before its first group (a trip
@@ -415,10 +416,10 @@ K_HINJ, K_HXG, K_HTMIX, K_HCOMB = CMD.common.values("K_HINJ K_HXG K_HTMIX K_HCOM
 # the scores, the selection, a page each; C_HXP, C_HSCR the helper's x panels and scratch, which ``htask`` writes)
 K_HENGH, K_HENGW, K_HENGV, K_HEPS = CMD.common.values("K_HENGH K_HENGW K_HENGV K_HEPS", of="kind", start=24)
 C_HXP, C_HSCR = CMD.common.alias("C_HXP", C_SP), CMD.common.alias("C_HSCR", C_NST)
+C_HRES = CMD.common.alias("C_HRES", C_CSET)  # (8 slots: the helper's hres, which ``htask`` writes for these pages)
 # (moe, 8 slots) K_HACC8: a down tile's acc of slots 4 .. 7 (``hacc8``: word 0 the main core's workspace, 1 S_AQ, 2
-# S_AW, 3 the step's slots); K_EACC: slots w .. w + n - 1 of that acc into the x panels in F_EMITA's order (``heacc``:
-# word 0 w | n << 8)
-K_HACC8, K_EACC = CMD.common.values("K_HACC8 K_EACC", of="kind", start=28)
+# S_AW, 3 the step's slots)
+(K_HACC8,) = CMD.common.values("K_HACC8", of="kind", start=28)
 
 # ----------------------------------------------------------------------
 # Streams, packets and pages

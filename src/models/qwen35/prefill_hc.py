@@ -91,9 +91,9 @@ QSA_PAIR_S = 1.6e-10  # a QSA chunk's selection per query and block (score, K16 
 def qsa_rings(q: object, gdev: object, raw: dict[int, tuple[object, str, int]], p0: int, n: int) -> None:
     """The raw keys of a chunk at p0 with n valid tokens (bf16 [token][dim]; of layer L: ``raw[L]`` = (device, buffer,
     the byte offset of the chunk's first token)), from the last complete block's first position on, into the decode's
-    rings of their blocks' parities (``decode.qsa.QsaTransfers`` q in GOBJ of ``gdev``: fp32 [position % 4][dim]): a
-    step after the chunk pools that block again or the open one (``QsaTransfers.pooled``); the positions before p0 are
-    there already."""
+    rings of their blocks (``decode.qsa.QsaTransfers`` q in GOBJ of ``gdev``: fp32 [position % 4][dim], ring b %
+    ``nring``): a step after the chunk pools that block again or the open one (``QsaTransfers.pair``); the positions
+    before p0 are there already."""
     P = p0 + n
     lo, row = max(p0, RING * (P // RING - 1)), 2 * q.dim
     g = gdev.view("GOBJ")
@@ -101,9 +101,9 @@ def qsa_rings(q: object, gdev: object, raw: dict[int, tuple[object, str, int]], 
         dev.fetch(name, o + (lo - p0) * row, (P - lo) * row)
         keys = dev.view(name)[o + (lo - p0) * row:o + (P - p0) * row].view(bfloat16).astype(np.float32)
         for i, pos in enumerate(range(lo, P)):
-            r = q.idx[L, pos // RING % 2] + 4 * q.dim * (pos % RING)
+            r = q.idx[L, pos // RING % q.nring] + 4 * q.dim * (pos % RING)
             g[r:r + 4 * q.dim] = keys[i * q.dim:(i + 1) * q.dim].view(np.uint8)
-        for h in (0, 1):
+        for h in range(q.nring):
             gdev.flush("GOBJ", q.idx[L, h], RING * 4 * q.dim)
 
 
@@ -531,7 +531,7 @@ class HcPrefill(QwenPrefill):
         if p0:
             q = self.ov.hc
             dev.fetch("GOBJ", q.ring, COLS * q.rcol)
-            rows0 = EG.ring_rows(dev.view("GOBJ")[q.ring:q.ring + COLS * q.rcol], p0)
+            rows0 = EG.ring_rows(dev.view("GOBJ")[q.ring:q.ring + COLS * q.rcol], p0, q.rrows)
             h0[:] = np.ascontiguousarray(rows0).view(np.uint8).reshape(COLS * hc, -1)
         else:
             h0[:] = 0
@@ -545,7 +545,8 @@ class HcPrefill(QwenPrefill):
         dev.fetch("EWH", j * self.eslots, self.eslots)
         h = dev.view("EWH")[j * self.eslots:(j + 1) * self.eslots].reshape(COLS, hc, EG.SLOT)
         rows = np.ascontiguousarray(h[..., EG.OBJ:EG.OBJ + 4 * EG.HIST * EG.CH]).view(np.float32)
-        EG.to_ring(dev.view("GOBJ")[q.ring:q.ring + COLS * q.rcol], rows.reshape(COLS, hc, EG.HIST, EG.CH), p0 + n)
+        EG.to_ring(dev.view("GOBJ")[q.ring:q.ring + COLS * q.rcol], rows.reshape(COLS, hc, EG.HIST, EG.CH), p0 + n,
+                   q.rrows)
         dev.flush("GOBJ", q.ring, COLS * q.rcol)
 
     def _qsa_rings(self, p0: int, n: int, T: int) -> None:

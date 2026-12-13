@@ -119,6 +119,7 @@ from ..operators.words import Kind, WordMap
 from .kv import Records
 from .protocol import F_EXPERT, INK_STATE, M_MODEL, M_NTH, META, PHASE, SLOTS, STATES_STATE, TOK_STATE, XB, XMETA
 from .protocol import STATE as MAIN_STATE
+from .vring import substeps
 
 
 class AttnConfig(Protocol):
@@ -300,10 +301,10 @@ class AttnShape:
         ACC_AT)."""
         self._ext_sizes = ext
         self.acc = acc  # (an MoE design's acc past the state words: the workspace's floats from there at least)
-        assert not qsa or (slots == SLOTS and spec == QWEN), "QSA: sub-steps of 4 slots"
+        assert not qsa or spec == QWEN, "QSA: Qwen4's attention"
         self.qsa = qsa
         assert cfg.head_dim == HD and cfg.rope_dims == 2 * ROT and cfg.num_attention_heads % COLS == 0
-        self.one = slots == 8  # (module docstring "One pass")
+        self.one = slots == 8 and not qsa  # (module docstring "One pass"; QSA's masks and gather: sub-steps of 4 slots)
         self.spec = spec
         assert spec == QWEN or self.one, spec
         assert spec.gate in ("dim", "head") and (spec.window == 0 or spec.window % 8 == 0), spec
@@ -326,9 +327,12 @@ class AttnShape:
         self.rounds = not self.one and self.nph == 4 and self.kvh == 2 and self.sub1 < SLOTS
         self.a_bcast = tuple((c, c + 4) for c in range(COLS // 2)) if self.rounds else ()
         self.sub = SLOTS if self.rounds else self.sub1
-        # (a step's sub-steps at most, a round each: one more where a sub-step of more slots than sub1 runs in two)
+        # (a step's sub-steps at most, a round each: one more where a sub-step of more slots than sub1 runs in two; 8
+        # slots across a group: 3 + 4 + 1 slots, 5 rounds)
         assert passes == 1 or (self.one and passes <= slots), (passes, slots)
-        self.u = passes if self.one else -(-(slots - 1) // self.sub) + 1 + self.rounds
+        self.u = passes if self.one else max(
+            sum(1 + (self.rounds and n > self.sub1) for _, n in substeps(k, S, POS_PER_GROUP, self.sub))
+            for S in range(1, slots + 1) for k in range(POS_PER_GROUP))
         self.rows = 8 * self.qc if self.one else self.sub1 * self.nph * self.qc  # (a sub-step's query rows at most)
         self.main_gates = self.one or self.rows > MAX_ROWS
         assert not (self.rounds and self.main_gates)  # (``_MAIN_SRC``: a chain's last column gates o)
@@ -475,22 +479,24 @@ class AttnShape:
         (qa1: octets 1, 2 of three; done with in the tails: qa1 a tail's V pair)."""
         return dict(self._ws)
 
-    def render(self, p: str, *, tail: int, nx_per_norm: int, xslots: int = 8, gate_page: int = 0,
+    def render(self, p: str, *, tail: int, nx_per_norm: int, xslots: int = 8, packed: bool = False, gate_page: int = 0,
                moe: bool = False) -> str:
-        """nx_per_norm: the design's input objects per norm-weight object; xslots: (one pass) the slots of the design, 8
-        or 16, whose main core's inputs are packed (``decode.protocol.M_SP``); gate_page: (one pass) the main core's page
+        """nx_per_norm: the design's input objects per norm-weight object; xslots: the slots of the design; packed: its
+        main core's inputs are packed (a design of 8 or 16 slots: ``decode.protocol.M_SP``'s strips per k block; one pass:
+        always), the core skips a phase's objects as the host sends them; gate_page: (one pass) the main core's page
         of the gates' work (``decode.design``'s ``att_page``), 0: resident; moe: (one pass) an MoE design's, whose
         expert objects' A objects differ per column: the core skips its chain head's (``M_NTH``)."""
         v = dict(p=p, a=Attr(self.workspace()), at=self.at(tail),
                  ST=STATE.struct(f"{p}_ast", *self.state_kinds, words=self.st_words, prefix="A_"), QC=self.qc, NPH=self.nph, SETS=self.sets, NO=self.octets, SMAX=self.smax,
                  HD=HD, ND=ND, HOLD=HOLD, PS=self.ps, PO=self.po, REC_K=REC_K, REC_V=REC_V, ROWS_B=ROWS_B, eps=repr(self.eps),
                  C_LEN=self.c_len, META=META, NX_PER_NORM=nx_per_norm, OBJ=self.a_bytes, PAIR_K=2 * REC_K, NO_OBJ=32 * self.qc,
-                 GATE_MAIN=self.main_gates, GATE_PAGE=gate_page, XS=xslots, ROUNDS=self.rounds, NORMS=self.spec.norms,
+                 GATE_MAIN=self.main_gates, GATE_PAGE=gate_page, XS=xslots, PACKED=packed, ROUNDS=self.rounds, NORMS=self.spec.norms,
                  GATE_HEAD=self.spec.gate == "head", WINDOW=self.spec.window, BRANCH=self.spec.branch,
                  KIND_SWA=KIND_SWA, LOG2E16=repr(float(np.float32(math.log2(math.e) / 16))),
                  SPLIT_ROUND=SPLIT_ROUND, SPLIT_NOREC=SPLIT_NOREC, QSA=self.qsa, QRUN=QRUN, QSA_ROW=QSA_ROW,
                  QLG=[(x).bit_length() - 1 for x in (self.qc, 2 * self.qc, self.nph * self.qc)],
                  MOE=moe, F_EXPERT=F_EXPERT, M_NTH=M_NTH, **consts())
+        assert not packed or xslots >= 8, xslots  # (M_SP: the host's of a design of 8 or 16 slots)
         if self.one:
             return _ONE.render(**v) + _MAIN_ONE.render(**v)
         return _SRC.render(**v) + (_MAIN_SRC.render(**v) if self.main_gates else "")

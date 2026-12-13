@@ -1,6 +1,7 @@
 """Qwen4 on the NPU (``models.qwen35.qwen.NpuQwen`` with hyper-connections and the Engram: decode steps of one slot,
-prompts through the prefill, ``prefill_hc``, where its chunks reach, else as decode steps) against llama.cpp
-(``qwen4_goldens``):
+prompts through the prefill, ``prefill_hc``, where its chunks reach, else as decode steps; on the design of 4 slots and
+on the DFlash2 drafter's of 8, whose steps of S slots are S steps of one, ``test_qwen4_dflash``) against llama.cpp
+(``qwen4_goldens``), each design to the same gates:
 
 - llama.cpp's greedy replies to the 5 chat prompts (up to 128 tokens) teacher-forced, against llama.cpp's serial run
   through them (a token a graph, what the NPU's steps do: ``greedy_forced``) within llama.cpp's own noise: its
@@ -35,12 +36,15 @@ prompts through the prefill, ``prefill_hc``, where its chunks reach, else as dec
   -> 0.049; measured 0.0445, median 0.0189; the argmax agreement printed, also at the positions clear of a tie);
 - a prompt through the prefill after another sequence as alone, bit for bit."""
 
+import gc
 import time
+from collections.abc import Iterator
 
 import numpy as np
 import pytest
 
 from artlite.gguf_model import GGUFFile
+from artlite.model_config import qwen_dflash_of
 from models.qwen35.qwen import NpuQwen
 
 from ..numerics import kl_rows
@@ -48,14 +52,24 @@ from . import qwen4_goldens as goldens
 
 pytestmark = pytest.mark.slow  # the whole model: run with --run-slow
 
-KL_GATE, STEP_MS, TIE = 0.043, 48.5, 0.5
+KL_GATE, TIE = 0.043, 0.5
+STEP_MS = {4: 48.5, 8: 59.0}  # (a step of one's median at 1K, by the design's slots)
 CUTS = ((1023,), (100, 923), (300, 723), (1000, 23), (37, 986), (700, 323))  # (test_decode_kl's prompt paths)
 
 
-@pytest.fixture(scope="module")
-def model() -> NpuQwen:
+@pytest.fixture(scope="module", params=["s4", "s8"])
+def model(request: pytest.FixtureRequest) -> Iterator[NpuQwen]:
+    """The model on its design of 4 slots (s4) or on the DFlash2 drafter's design of 8 (s8: its steps of one; the
+    prefill with the drafter's records)."""
     goldens.require_qwen4()
-    return NpuQwen(GGUFFile(goldens.MODEL), capacity=16384)  # (the 8K essay's prompt and steps)
+    dflash = qwen_dflash_of(goldens.MODEL) if request.param == "s8" else None
+    if request.param == "s8" and dflash is None:
+        pytest.skip(f"no DFlash2 drafter of {goldens.MODEL}")
+    m = NpuQwen(GGUFFile(goldens.MODEL), capacity=16384, dflash=dflash)  # (the 8K essay's prompt and steps)
+    assert m.overlay.SLOTS == int(request.param[1:])
+    yield m
+    del m
+    gc.collect()  # (the image's buffers before the other design's)
 
 
 def _forced(model: NpuQwen, i: int | str) -> tuple[np.ndarray, np.ndarray, int, int, int, np.ndarray]:
@@ -170,7 +184,7 @@ def test_decode_kl(model: NpuQwen) -> None:
     assert kl_d <= KL_GATE, f"KL after decode steps {kl_d:.4f}"
     assert np.mean(apart) <= floor, f"KL between the paths {np.mean(apart):.4f}"
     assert kl_p < 1.5 * floor + 2e-3, f"KL after the prefill {kl_p:.4f}"
-    assert step <= STEP_MS, f"step {step:.1f} ms"
+    assert step <= STEP_MS[model.overlay.SLOTS], f"step {step:.1f} ms"
 
 
 def test_essay_8k(model: NpuQwen) -> None:

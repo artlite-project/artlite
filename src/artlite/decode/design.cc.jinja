@@ -227,16 +227,17 @@ template <typename T>
 }
 
 {% if LS == 8 %}
-// x times no weights at SP 8 (``_hstrip``: x times 1 is x exactly, and that loop's II is 8 against 12 without the MACs)
+// x times no weights (``_hstrip``: x times 1 is x exactly; at SP 8 that loop's II is 8 against 12 without the MACs, and
+// one copy of the loop serves both)
 alignas(32) static const bfloat16 {{ p }}_w1[16] = { {% for i in range(16) %}1.0f, {% endfor %}};
 
 // The helper: a strip of {{ OBJ_K // 8 }} k blocks of x ([k block][slot SP][8] bf16, times the norm weights w (bf16 per
-// k, ws elements per step) when NORM) -> their x panels at xp (per k block the slots' x as single bfp16, ``gemv``) and
-// the slots' 16-k sums at t ([128-k group][slot 8][16-k block 8] fp32: the panels' rows summed on the MMUL against B_j,
-// oh [j][64]: the htask's argument, in the core south of the helper: its own memory has no room);
-// sq_ += the squares ([slot 8][8] lanes). The rows and lanes of the slots past SP are undefined (as _kb's); SPM: SP is
-// 8 or 16 (x: a lane's first slot), 0: sp <= 4
-template <bool NORM, int SPM>
+// k, ws elements per step; an input without them: ``_w1``, ws 0) -> their x panels at xp (per k block the slots' x as
+// single bfp16, ``gemv``) and the slots' 16-k sums at t ([128-k group][slot 8][16-k block 8] fp32: the panels' rows summed
+// on the MMUL against B_j, oh [j][64]: the htask's argument, in the core south of the helper: its own memory has no
+// room); sq_ += the squares ([slot 8][8] lanes). The rows and lanes of the slots past SP are undefined (as _kb's); SPM:
+// SP is 8 or 16 (x: a lane's first slot), 0: sp <= 4
+template <int SPM>
 __attribute__((noinline)) void {{ p }}_hstrip(const bfloat16 *__restrict x, const bfloat16 *__restrict w,
                                               float *__restrict sq_, al::panel *__restrict xp, float *__restrict t, int sp,
                                               int ws, const int8_t *__restrict oh)
@@ -262,16 +263,9 @@ __attribute__((noinline)) void {{ p }}_hstrip(const bfloat16 *__restrict x, cons
                 px += 16 * sp;
             }
             sq = aie::mac_square(aie::mac_square(sq, v0), v1);
-            aie::accum<accfloat, 64> x0, x1;
-            if constexpr (NORM) {  // (the 8 weights of a k block for every slot)
-                const aie::vector<bfloat16, 16> w2 = aie::load_v<16>(pw);
-                pw += ws;
-                x0 = aie::mul(v0, al::bcst128<64>(w2, 0));
-                x1 = aie::mul(v1, al::bcst128<64>(w2, 1));
-            } else {
-                x0 = aie::accum<accfloat, 64>(v0);
-                x1 = aie::accum<accfloat, 64>(v1);
-            }
+            const aie::vector<bfloat16, 16> w2 = aie::load_v<16>(pw);  // (the 8 weights of a k block for every slot)
+            pw += ws;
+            const aie::accum<accfloat, 64> x0 = aie::mul(v0, al::bcst128<64>(w2, 0)), x1 = aie::mul(v1, al::bcst128<64>(w2, 1));
             const al::BV p0 = x0.template to_vector<bfp16ebs8>(), p1 = x1.template to_vector<bfp16ebs8>();
             o.push(p0);
             o.push(p1);
@@ -532,7 +526,6 @@ __attribute__((minsize)) void {{ p }}_begin(const {{ p }}_xo *__restrict x, {{ p
     st->nls = 0;
 {% if SLOTS == 8 %}
     st->nha8 = 0;
-    st->nea8 = 0;
 {% endif %}
 {% endif %}
 {% if post %}
@@ -961,9 +954,7 @@ __attribute__((noinline, minsize)) void {{ p }}_fin({{ p }}_st *__restrict st)
         st->ej = 0;
         st->eslot = 0;
 {% if SLOTS == 8 %}
-        st->ne = (S < 4 ? S : 4) * {{ H // 32 }};  // (slots 0 .. 3; then 4 .. 7 in rounds of two, ``eacc``)
-        st->nea8 = S > 4 ? (S - 3) >> 1 : 0;
-        st->xa = 4;
+        st->ne = (S < 4 ? S : 4) * {{ H // 32 }};  // (slots 0 .. 3; then 4 .. 7 in rounds of two, ``hsub``)
 {% else %}
         st->ne = S * {{ H // 32 }};
 {% endif %}
@@ -1117,8 +1108,9 @@ void {{ p }}_collect(const float *__restrict r, {{ p }}_mw *__restrict ws{{ ", f
     if (fm & {{ B_G4 }})  // (row groups: the helper's rows are separate rows after ours: its two groups' blocks)
         al::copy<{{ 2 * YB }}, 32>(yt + {{ 2 * YB }}, r);
     else if (fm & {{ B_G2 }})  // (its group's block)
-{% if not wide %}
-        for (int i = 0; i < {{ YB }}; i += 32)  // (as al::copy: one tail with the unrolled copy above, 6 cycles more)
+{% if not wide and LS != 8 %}
+        for (int i = 0; i < {{ YB }}; i += 32)  // (as al::copy: one tail with the unrolled copy above, 6 cycles more;
+            // at 8 slots that tail is ~30 cycles less than this loop, and 128 B less of the main core)
             aie::store_v(yt + {{ YB }} + i, aie::load_v<32>(r + i));
 {% else %}
         al::copy<{{ YB }}, 32>(yt + {{ YB }}, r);
@@ -1268,6 +1260,9 @@ __attribute__((noinline)) void {{ p }}_cend({{ p }}_mw *__restrict ws{{ ", float
         // ``hpost``; the phase's last: the helper's mix of the last rows, ``htmixc``)
         st->hq = row0 + r0 + nv;
         st->nhm = row0 + r0 + nv == {{ hc * H8 }};
+{% if moe and LS == 8 %}
+        st->nha8 = st->nhm;  // (the program's acc4 loop: ``hacc8c``)
+{% endif %}
     }
 {% endif %}
 {% if SLOTS == 16 %}
@@ -1522,7 +1517,7 @@ __attribute__((minsize)) void {{ p }}_emit({{ p }}_mw *__restrict ws, {{ p }}_co
     // (acc: its counter over slot 4 + object, the 4 objects of 32 rows of a slot's 128 rows j in a row: a combine's object,
     // half j & 1 of column j / 2's slice)
 {% if CPARTS == 2 and SLOTS == 8 %}
-    if (st->esrc == {{ E_XACC }}) {  // (slots 4 .. 7 of acc, staged by the helper in its x panels: ``heacc``)
+    if (st->esrc == {{ E_XACC }}) {  // (slots 4 .. 7 of acc, staged by the helper in its x panels: ``hsub``)
         const int j = st->ej;
         st->ej = j + 1;
         aie::store_v(c->f, aie::load_v<32>(al::addr<const float>(st->xp8) + 32 * j));
@@ -1601,20 +1596,23 @@ __attribute__((minsize)) void {{ p }}_emit({{ p }}_mw *__restrict ws, {{ p }}_co
         // (the next input's x, [k block][slot SP][8]: a column's whole rows in DDR, not 16 bytes of a slot at a time)
         const int ls = {{ p }}_lsp(S), q = (64 >> ls) * j;
         st->ej = j + 1;
+        // (each half of the object 4 pieces of 8 at r, r + a, r + b, r + a + b: of one slot its next 32 rows, of 2 two
+        // k blocks of both, of 4 a k block of all; of 8 slots 4 .. 7's in hres)
         const float *__restrict pa = ws->res + q;
-        if (ls == 0) {
-            aie::store_v(c->h, aie::accum<accfloat, 64>(aie::load_v<64>(pa)).template to_vector<bfloat16>());
-        } else if (ls == 1) {
+        const int a = ls ? {{ RES_PITCH }} : 8, b = ls == 0 ? 16 : ls == 1 ? 8 : {{ 2 * RES_PITCH }};
+        {{ p }}_rows4(pa, c->h, a, b);
+        {{ p }}_rows4(ls == 3 ? hres + q : pa + (32 >> ls), c->h + 32, a, b);
+{% if hc %}
+        if ((st->flags & {{ F_HMIX }}) && j + 1 == {{ H8 // C_LEN }} << ls) {  // (an hcu's mix out, after its last object:
+            // res and hres zero for its block's outputs; one loop for both: ``zv`` is no other resident's of ours)
+            float *__restrict r0 = ws->res;
             AIE_LOOP_NO_UNROLL
-            for (int b = 0; b < 32; b += 16) {
-                const aie::vector<float, 32> v = aie::concat(aie::load_v<8>(pa + b), aie::load_v<8>(pa + {{ RES_PITCH }} + b),
-                                                             aie::load_v<8>(pa + b + 8), aie::load_v<8>(pa + {{ RES_PITCH }} + b + 8));
-                aie::store_v(c->h + 2 * b, aie::accum<accfloat, 32>(v).template to_vector<bfloat16>());
+            for (int i = 0; i < {{ RES_SLOTS * RES_PITCH }}; i += 16) {
+                aie::store_v(r0 + i, aie::zeros<float, 16>());
+                aie::store_v(hres + i, aie::zeros<float, 16>());
             }
-        } else {
-            {{ p }}_rows4(pa, c->h);
-            {{ p }}_rows4(ls == 2 ? pa + 8 : hres + q, c->h + 32);
         }
+{% endif %}
 {% else %}
         {{ "" if hc else "const " }}float *__restrict pr = ws->res + {{ RES_PITCH }} * s + {{ C_LEN }} * j;
         aie::store_v(c->h, aie::accum<accfloat, 64>(aie::load_v<64>(pr)).template to_vector<bfloat16>());
@@ -1739,7 +1737,11 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
         st->nxs1 = 0;
         st->nst = (m[{{ M_NR }}] > 1) + (m[{{ M_NR }}] > 2) + (m[{{ M_NR }}] > 4);  // (log2 of the states: 1 .. 8)
         st->cset = m[{{ M_CSET }}];
+{% if hc and LS == 8 %}
+        st->ncf = (flags & {{ F_COEF }}) ? 1 + (m[{{ M_NS }}] > 4) : 0;  // (8 slots: a partial sums object per half)
+{% else %}
         st->ncf = (flags & {{ F_COEF }}) ? 1 : 0;
+{% endif %}
         st->cqn = m[{{ M_NQ }}] | m[{{ M_NMIX }}] << 8;
 {% if hc %}
         st->sp = 4;  // (an HC state object: the 4 slots' [k block 32][slot 4][8], of one slot the streams', ``decode.hc``)
@@ -1747,7 +1749,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
     }
 {% if hc %}
     if (flags & {{ F_HMIX }})  // (an hcu: the streams' x gamma objects before its states; of one slot their one object)
-        st->nhg = m[{{ M_NS }}] == 1 ? 1 : {{ hc }};
+        st->nhg = m[{{ M_NS }}] == 1 ? 1 : {{ hc }}{{ " << (m[%d] > 4)" % M_NS if LS == 8 else "" }};  // (8 slots: per stream its halves)
     st->hs = 0;
 {% endif %}
 {% endif %}
@@ -1876,12 +1878,13 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
         st->he = m[{{ M_HE }}];
         st->hs = m[{{ M_HS }}];
         st->nxp = 0;
-        st->nin = 0;
-        st->nt = 0;
+        st->nsub = 0;  // (no pass of the object's own: its emission is the relay's, ``hxr``, which runs before it)
         st->tl = 0;
-        if (k == 2 || k == 3)  // (the Engram's: slots 1, 2 its staging, past the slot's x: zero for its slot 0)
-            {{ p }}_zv(ws->res, {{ SLOTS * RES_PITCH * 4 // 64 }});
+        if (k == 2 || k == 3)  // (the Engram's: slots 1, 2 its staging, past the slot's x: zero for its slot 0{{ "; 8
+            // slots: hres, the first combine's ``hinj``" if LS == 8 else "" }})
+            {{ p }}_zv(ws->res, {{ RES_SLOTS * RES_PITCH * 4 // 64 }});
     }
+    st->nhi += st->ncf + st->nhg;  // (the X objects through ``hxr``)
 {% endif %}
 {% if ink %}
     if (flags & {{ F_BLEND }}) {  // (its input object: one strip, ``post``; its A objects: its tiles, ``cmd``)
@@ -1982,8 +1985,9 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
 
 // The helper: one command of the main core. K_TILE: the partial rows of its super-blocks -> r; K_STRIP: an input
 // object (its x panels into xp, its 16-k sums into the scratch); K_INPUT: the sum panels of every chunk (into the main
-// core's xs), the slots' 1 / rms -> r (8 lanes per slot); K_BEGIN: a phase's metadata (hbegin)
-void {{ p }}_htask(int32_t *__restrict cmd, float *__restrict r, {{ p }}_hs *__restrict scr, float *__restrict sq,
+// core's xs), the slots' 1 / rms -> r (8 lanes per slot); K_BEGIN: a phase's metadata (hbegin){{ ". For size: the
+// helper's program memory of 8 slots" if LS == 8 else "" }}
+{{ "__attribute__((minsize)) " if LS == 8 else "" }}void {{ p }}_htask(int32_t *__restrict cmd, float *__restrict r, {{ p }}_hs *__restrict scr, float *__restrict sq,
                    al::panel *__restrict xp{{ ", float *__restrict hacc" if SLOTS == 16 else "" }}{{ ", float *__restrict hres, const int8_t *__restrict oh" if LS == 8 else "" }}{{ ", %s_ist *__restrict ist" % p if ink else "" }}{{ ", int32_t *__restrict hst" if help_flag else "" }})
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
@@ -2020,7 +2024,7 @@ void {{ p }}_htask(int32_t *__restrict cmd, float *__restrict r, {{ p }}_hs *__r
 {% endif %}
 {% if moe %}
     if (kind == {{ K_SUB }}) {
-        {{ p }}_hsub(al::addr<{{ p }}_mw>(cmd[1]){{ ", hres" if LS == 8 else "" }}{{ ", ist" if ink else "" }});
+        {{ p }}_hsub(al::addr<{{ p }}_mw>(cmd[1]){{ ", hres, reinterpret_cast<float *>(xp)" if LS == 8 else "" }}{{ ", ist" if ink else "" }});
         return;
     }
 {% if qtails %}
@@ -2039,15 +2043,17 @@ void {{ p }}_htask(int32_t *__restrict cmd, float *__restrict r, {{ p }}_hs *__r
         {{ p }}_accs<4>(al::addr<{{ p }}_mw>(cmd[0]), al::addr<float>({{ ACC8_AT }}), cmd[3], cmd[1], cmd[2]);
         return;
     }
-    if (kind == {{ K_EACC }}) {  // (F_EMITA's round: its slots staged in our x panels, ``heacc``)
-        {{ p }}_heacc(reinterpret_cast<float *>(xp), cmd[0]);
-        return;
-    }
 {% endif %}
 {% endif %}
 {% if hc %}
     if (kind == {{ K_COEF }}) {  // (``ccoef``: the streams' coefficients, ``hcoef``)
-        {{ p }}_hcoef(al::addr<const float>(cmd[0]), sq + 32, cmd[1], al::addr<float>(cmd[3]));
+{% if LS == 8 %}
+        // (the HCD page's second entry, ``hcs_page``: an hcd's first command; its scratch takes the pager's data reads)
+        {{ mp }}_pg_need<1>({{ hcs_page }}, scr->g);
+        {{ mp }}_pg_entry<void(const int32_t *, float *), 1>()(cmd, sq);
+{% else %}
+        {{ p }}_hcoef(al::addr<const float>(cmd[0]), sq + {{ 8 * LS }} + 4 * cmd[2], cmd[1], al::addr<float>(cmd[3]));
+{% endif %}
         return;
     }
     if (kind == {{ K_HINJ }} || kind == {{ K_HCOMB }} || kind >= {{ K_HENGH }}) {  // (a combine's work and the
@@ -2055,17 +2061,24 @@ void {{ p }}_htask(int32_t *__restrict cmd, float *__restrict r, {{ p }}_hs *__r
         // idle in a phase without tiles, takes the pager's data reads)
         cmd[{{ C_HXP }}] = al::word(xp);  // (QSA's pages: its x panels and scratch, idle in a phase without tiles)
         cmd[{{ C_HSCR }}] = al::word(scr);
+{% if LS == 8 %}
+        cmd[{{ C_HRES }}] = al::word(hres);  // (a combine's slots 4 .. 7)
+{% endif %}
         {{ mp }}_pg_need<1>(kind > {{ K_HENGH }} ? {{ hc_page + 1 }} + (kind == {{ K_HEPS }} ? (cmd[2] + {{ QSA.E_RANGE - 16 }}) >> {{ QSA.E_SHIFT }} : 0)
                             : {{ hc_page }}, scr->g);
         {{ mp }}_pg_entry<void(const int32_t *)>()(cmd);
         return;
     }
-    if (kind == {{ K_HXG }}) {  // (``hxgc``: an hcu's x gamma object of stream cmd[1], as it is, for ``htmix``)
+    if (kind == {{ K_HXG }}) {  // (``hxr``: an hcu's x gamma object cmd[1], as it is, for ``htmix``{{ ": in the GDN core's memory, the x panels have no room for 8" if LS == 8 else "" }})
+{% if LS == 8 %}
+        {{ p }}_cv(al::addr<float>({{ ACC8_AT }}) + 1024 * cmd[1], al::addr<const float>(cmd[0]), {{ H8 // 4 }});
+{% else %}
         {{ p }}_cv({{ p }}_xhc(xp, cmd[1] >> 1, 1 + (cmd[1] & 1)), al::addr<const float>(cmd[0]), {{ H8 // 4 }});
+{% endif %}
         return;
     }
-    if (kind == {{ K_HTMIX }}) {  // (``htmixc``: an hcu's last rows)
-        {{ p }}_htmix(al::addr<{{ p }}_mw>(cmd[0]), xp, {{ hc * H8 }});
+    if (kind == {{ K_HTMIX }}) {  // (an hcu's last rows: {{ "``hacc8c``" if LS == 8 else "``htmixc``" }})
+        {{ p }}_htmix(al::addr<{{ p }}_mw>(cmd[0]), {{ "hres" if LS == 8 else "xp" }}, {{ hc * H8 }});
         return;
     }
 {% endif %}
@@ -2087,7 +2100,23 @@ void {{ p }}_htask(int32_t *__restrict cmd, float *__restrict r, {{ p }}_hs *__r
 {% if states %}
     if (kind == {{ K_SSTRIP }}) {  // an fp32 state object (``hsstrip``)
         {{ p }}_Win<4> w_;
+{% if LS == 8 %}
+        // (an hcd's or an hcu's: the HCD and HCU pages, ``hcs_page``; the scratch takes the pager's data reads before
+        // the phase's first 16-k sums)
+        const int u = cmd[{{ C_HC }}] > 0;
+        {{ mp }}_pg_need<1>({{ hcs_page }} + u, scr->g);
+        if (u) {
+            {{ mp }}_pg_entry<void(const int32_t *, al::panel *, float *, float *, const int8_t *)>()(cmd, xp, scr->t, hres, oh);
+        } else {
+            {{ mp }}_pg_entry<void(const int32_t *, float *, al::panel *, float *, float *, const int8_t *)>()(cmd, sq, xp, scr->t,
+                                                                                                         hres, oh);
+            // (a call, not a tail call: with its six pointers in p0 .. p5, Peano's tail call jumps through p6, which the
+            // epilogue restores before the jump reads it; the volatile read keeps the call out of the tail position)
+            (void)*static_cast<const volatile int32_t *>(cmd);
+        }
+{% else %}
         {{ p }}_hsstrip(cmd, sq, xp, scr->t);
+{% endif %}
         return;
     }
 {% endif %}
@@ -2143,16 +2172,14 @@ void {{ p }}_htask(int32_t *__restrict cmd, float *__restrict r, {{ p }}_hs *__r
 {% if LANES > 1 %}
         if (sp == 16)  // (each lane's 8 slots of the k blocks)
             for (int l = 0; l < {{ LANES }}; l++)
-                {{ p }}_hstrip<true, 16>(x + 64 * l, w ? w : {{ p }}_w1, sq + 64 * l, al::step<{{ gv.XP_LANE }}>(xpk, l),
-                                         t + {{ T_LANE }} * l, sp, w ? 16 : 0, oh);
+                {{ p }}_hstrip<16>(x + 64 * l, w ? w : {{ p }}_w1, sq + 64 * l, al::step<{{ gv.XP_LANE }}>(xpk, l),
+                                   t + {{ T_LANE }} * l, sp, w ? 16 : 0, oh);
         else
 {% endif %}
         if (sp == 8)
-            {{ p }}_hstrip<true, 8>(x, w ? w : {{ p }}_w1, sq, xpk, t, sp, w ? 16 : 0, oh);
-        else if (w)
-            {{ p }}_hstrip<true, 0>(x, w, sq, xpk, t, sp, 16, oh);
+            {{ p }}_hstrip<8>(x, w ? w : {{ p }}_w1, sq, xpk, t, sp, w ? 16 : 0, oh);
         else
-            {{ p }}_hstrip<false, 0>(x, nullptr, sq, xpk, t, sp, 0, oh);
+            {{ p }}_hstrip<0>(x, w ? w : {{ p }}_w1, sq, xpk, t, sp, w ? 16 : 0, oh);
 {% else %}
         const int sp = {{ "cmd[%d]" % C_SP if packed else 4 }};
 {% if norm_objs %}

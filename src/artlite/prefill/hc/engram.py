@@ -256,20 +256,20 @@ def slot_weights(taps: np.ndarray, gc: np.ndarray, hc: int = 4) -> np.ndarray:
     return np.ascontiguousarray(np.concatenate([t, g], 2)).view(np.uint8).reshape(COLS, hc, W_BYTES)
 
 
-def ring_rows(ring: np.ndarray, p: int) -> np.ndarray:
+def ring_rows(ring: np.ndarray, p: int, R: int) -> np.ndarray:
     """(COLS, hc, HIST, CH) fp32: the history before position p (positions p - 9 .. p - 1) from the decode's ring
-    (``decode.hc.HcTransfers``: [column][stream][class 3][8 rows][CH] fp32, position u at rows u / 3 % 4 and its
-    mirror of class u % 3)."""
-    r = np.asarray(ring).view(np.float32).reshape(COLS, -1, 3, 8, CH)
+    (``decode.hc.HcTransfers``: [column][stream][class 3][2 R rows][CH] fp32, R its rows per class (``rrows``), position
+    u at row u / 3 % R and its mirror R on, of class u % 3)."""
+    r = np.asarray(ring).view(np.float32).reshape(COLS, -1, 3, 2 * R, CH)
     u = p - HIST + np.arange(HIST)
-    return r[:, :, u % 3, u // 3 % 4]
+    return r[:, :, u % 3, u // 3 % R]
 
 
-def to_ring(ring: np.ndarray, rows: np.ndarray, p: int) -> None:
-    """The positions p - 9 .. p - 1's rows (COLS, hc, HIST, CH) into the decode's ring (``ring_rows``' layout, both
-    copies)."""
-    r = ring.view(np.float32).reshape(COLS, -1, 3, 8, CH)
+def to_ring(ring: np.ndarray, rows: np.ndarray, p: int, R: int) -> None:
+    """The positions p - 9 .. p - 1's rows (COLS, hc, HIST, CH) into the decode's ring of R rows per class
+    (``ring_rows``' layout, both copies)."""
+    r = ring.view(np.float32).reshape(COLS, -1, 3, 2 * R, CH)
     u = p - HIST + np.arange(HIST)
     keep = u >= 0  # (positions before the sequence: none)
-    r[:, :, u[keep] % 3, u[keep] // 3 % 4] = rows[:, :, keep]
-    r[:, :, u[keep] % 3, u[keep] // 3 % 4 + 4] = rows[:, :, keep]
+    r[:, :, u[keep] % 3, u[keep] // 3 % R] = rows[:, :, keep]
+    r[:, :, u[keep] % 3, u[keep] // 3 % R + R] = rows[:, :, keep]

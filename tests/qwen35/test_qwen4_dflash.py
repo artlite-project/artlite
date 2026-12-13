@@ -4,11 +4,14 @@ over 2 KV heads, a causal block of 8; taps = the attention mixer's output of lay
 streams' mean: the test compares the drafters on the same taps either way); the model's rounds with it. Its design on the
 NPU: ``test_dflash``'s tests of kind "qwen4"."""
 
+from typing import Any
+
 import numpy as np
 import pytest
 
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import DFlashConfig, qwen4_gguf, qwen_dflash_of
+from models.drafts import Planner
 from models.qwen35.qwen import NpuQwen
 from models.sampling import Sampling
 from models.tokenizer import BpeTokenizer
@@ -105,3 +108,60 @@ def test_rounds() -> None:
     plain = list(m.generate(m.forward(ids), 160, Sampling(greedy=True), ids))
     assert out == plain, next(i for i, (a, b) in enumerate(zip(out, plain, strict=True)) if a != b)
     assert (len(out) - 1) / rounds > 2.5, (len(out), rounds)
+
+
+def _row_bytes(raw: Any, s: int) -> bytes:
+    """Slot s's logits of a step as the NPU gave them (a screened head's: its screened bf16 row and the residual its
+    exact logits come from)."""
+    r = raw[s]
+    return r.screened.tobytes() + np.asarray(r.x).tobytes() if hasattr(r, "screened") else np.asarray(r).tobytes()
+
+
+@pytest.mark.parametrize("P", [2100, 8192])
+def test_rounds_exact(monkeypatch: pytest.MonkeyPatch, P: int) -> None:
+    """The design of 8 slots (the drafter's), after P tokens of the essays through the prefill (QSA's selection from 2052
+    positions on): greedy rounds of random widths (the token and 0 .. 7 of the block's drafts, the drafter in every
+    round) give every kept slot the logits of steps of one on the same design, bit for bit."""
+    model, path = _files()
+    g = GGUFFile(model)
+    m = NpuQwen(g, capacity=P + 160, prefill=True, dflash=path)
+    assert m.overlay.SLOTS == 8
+    m.lookup = False
+    ids = BpeTokenizer(g).encode(essays()[:8 * P])[:P]
+    rng = np.random.default_rng(P)
+    monkeypatch.setattr(m, "_width", lambda chains: int(rng.integers(0, len(chains) + 1)))
+    monkeypatch.setattr(Planner, "choose", lambda self, m, k, *, agree, drafter: None if drafter else 0)
+    verify, kept = m._verify, m._kept
+    rows: dict[int, bytes] = {}
+    slots: dict[int, tuple[int, int]] = {}  # (a kept position's step: its S, its slot)
+    last: list[Any] = []
+    widths: list[int] = []
+
+    def _verify(tokens: list[int], mtp: bool) -> Any:
+        last[:] = [verify(tokens, mtp)]
+        widths.append(len(tokens))
+        return last[0]
+
+    def _kept(p: int, tokens: list[int], n: int, mtp: bool, won: int = 0) -> None:
+        for s in range(n):
+            rows[p + s], slots[p + s] = _row_bytes(last[0], s), (widths[-1], s)
+        kept(p, tokens, n, mtp, won)
+
+    monkeypatch.setattr(m, "_verify", _verify)
+    monkeypatch.setattr(m, "_kept", _kept)
+    logits = m.forward(ids)
+    m.prepare(len(ids))
+    out = list(m.generate(logits, 96, Sampling(greedy=True), ids))
+    drafted, where = dict(rows), dict(slots)
+    print(f"steps of S: {np.bincount(widths, minlength=9)[1:].tolist()}")
+    rows.clear()
+    m.reset()
+    m.DRAFTS = 0
+    plain = list(m.generate(m.forward(ids), 96, Sampling(greedy=True), ids))
+    same = next((i for i, (a, b) in enumerate(zip(out, plain, strict=False)) if a != b), min(len(out), len(plain)))
+    # (position q's row follows the tokens through q: the texts' common start)
+    bad = [q for q in sorted(drafted) if q < P + same and drafted[q] != rows[q]]
+    assert not bad, (f"{len(bad)} of {len(drafted)} positions differ, the first at {bad[0]} (a step of S {where[bad[0]][0]}, "
+                     f"slot {where[bad[0]][1]}): {[(q, *where[q]) for q in bad[:8]]}")
+    assert out == plain, same
+    assert max(widths) == 8
