@@ -90,7 +90,8 @@ def test_ref() -> None:
 
 def test_rounds() -> None:
     """Greedy rounds on a code prompt through the prefill (its records, the drafter's taps from the model's steps): the text of
-    one-token steps token for token (a step of S slots is S steps of one), more than 2.5 tokens a round of at most 4."""
+    one-token steps token for token (a step of S slots is S steps of one), more than 4.5 tokens a round of at most 8 (the
+    drafter's design: 5.13)."""
     model, path = _files()
     g = GGUFFile(model)
     tk = BpeTokenizer(g)
@@ -107,7 +108,8 @@ def test_rounds() -> None:
     m.DRAFTS = 0
     plain = list(m.generate(m.forward(ids), 160, Sampling(greedy=True), ids))
     assert out == plain, next(i for i, (a, b) in enumerate(zip(out, plain, strict=True)) if a != b)
-    assert (len(out) - 1) / rounds > 2.5, (len(out), rounds)
+    assert m.overlay.SLOTS == 8
+    assert (len(out) - 1) / rounds > 4.5, (len(out), rounds)
 
 
 def _row_bytes(raw: Any, s: int) -> bytes:
