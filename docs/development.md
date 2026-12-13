@@ -192,7 +192,9 @@ Chromium JSON for Perfetto) is switched on by `ARTLITE_PROFILE` (below).
   asm). The apps' full designs are dumped too (`test_app_designs.py`); the slow tests are not. A change of shared
   kernel code (`kmath/`, `include/kernel_lib.h`) re-renders only the tests it touches: `--affected REGEX --compile` on
   BEFORE before the change, `--partial --asm` after (`design_diff.py`'s docstring); on the NPU then only the tests of
-  the designs whose code changed.
+  the designs whose code changed. A dump renders in `ARTLITE_COMPILE_JOBS` processes (default: one per CPU) of up to a
+  few GB each: put DIR on a disk, not a tmpfs, and lower the jobs on a machine with less memory; where available memory
+  falls below 4 GB the processes are stopped and the run fails.
 - Host-side refactoring check (the overlays' step building and patching, metadata and command writes, weight
   packing): `python tests/txn_dump.py DIR` before and after, then `python tests/txn_dump.py --diff BEFORE AFTER` (every
   app's decode overlay and media encoder on a fake device, no NPU: per dispatch the transaction's words and the host

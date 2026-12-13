@@ -259,6 +259,19 @@ _dump_slow: list[tuple[float, str, str, int]] = []  # (seconds, first test, last
 _shard_seconds: dict[str, float] = {}  # (a process of a --dump-designs run: its tests' seconds)
 
 
+# (--dump-designs) the memory a process starts with at least, and below which every one is stopped (bytes)
+_DUMP_START_FREE, _DUMP_MIN_FREE = 8 << 30, 4 << 30
+
+
+def _mem_available() -> int:
+    """MemAvailable (bytes; where /proc/meminfo is missing: unbounded)."""
+    with contextlib.suppress(OSError, ValueError), open("/proc/meminfo") as f:
+        for line in f:
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) << 10
+    return 1 << 62
+
+
 def _dump_in_processes(session: pytest.Session, out: str) -> None:
     """--dump-designs in ARTLITE_COMPILE_JOBS processes at a time (rendering runs on one thread per process: aie.iron is
     not thread-safe), each a contiguous chunk of the selected tests, all dumping into ``out``; the tests here are then
@@ -276,18 +289,45 @@ def _dump_in_processes(session: pytest.Session, out: str) -> None:
     ids = [item.nodeid for item in session.items if not evaluate_skip_marks(item)]
     chunks = _chunks(ids, 3 * parallel_compile.jobs(), seconds)  # (more chunks than processes: estimates miss)
     tmp = tempfile.mkdtemp(prefix="dump_seconds.")
+    procs: set[subprocess.Popen] = set()
+    low = threading.Event()  # (memory ran short: the processes stopped, the run failed)
 
     def run(k: int) -> tuple[float, str, str, int]:
         chunk, t0 = chunks[k], time.monotonic()
-        r = subprocess.run(_pytest_cmd(chunk, "--dump-designs", out, "--dump-shard", os.path.join(tmp, f"{k}.json")),
-                           cwd=str(session.config.rootpath), stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                           check=False)
-        if r.returncode not in (pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED):
-            _dump_failed.append((r.stdout[-4000:] + r.stderr[-2000:]).strip())
+        while not low.is_set() and _mem_available() < _DUMP_START_FREE:  # (a process starts with room for it)
+            time.sleep(1)
+        if low.is_set():
+            return 0.0, chunk[0], chunk[-1], 0
+        with tempfile.TemporaryFile("w+") as log:  # (a file, not a pipe: no reader thread per process)
+            p = subprocess.Popen(_pytest_cmd(chunk, "--dump-designs", out, "--dump-shard", os.path.join(tmp, f"{k}.json")),
+                                 cwd=str(session.config.rootpath), stdin=subprocess.DEVNULL, stdout=log,
+                                 stderr=subprocess.STDOUT, text=True)
+            procs.add(p)
+            code = p.wait()
+            procs.discard(p)
+            log.seek(0)
+            text = log.read()
+        if code not in (pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED) and not low.is_set():
+            _dump_failed.append(text[-6000:].strip())
         return time.monotonic() - t0, chunk[0], chunk[-1], len(chunk)
 
+    def watch() -> None:  # (the processes render only, no NPU context: stopped where memory runs short, before the
+        # machine thrashes: no swap, and the dump may be on a tmpfs)
+        while not done.is_set():
+            if _mem_available() < _DUMP_MIN_FREE:
+                low.set()
+                for p in list(procs):
+                    p.kill()
+                _dump_failed.append(f"memory below {_DUMP_MIN_FREE >> 30} GB available: the processes were stopped; "
+                                    f"rerun with fewer of them ({settings.COMPILE_JOBS.name}) or fewer tests")
+                return
+            time.sleep(0.5)
+
+    done = threading.Event()
+    threading.Thread(target=watch, daemon=True).start()
     if chunks:
         _dump_slow[:] = sorted(parallel_compile.parallel_map(run, range(len(chunks))), reverse=True)[:3]
+    done.set()
     for name in os.listdir(tmp):
         with contextlib.suppress(OSError, ValueError), open(os.path.join(tmp, name)) as f:
             seconds |= json.load(f)
