@@ -403,7 +403,12 @@ __attribute__((minsize)) void {{ p }}_abegin(const {{ p }}_xo *__restrict x, {{ 
             } else {
                 st->nxskip = (nx + (1 << lper) - 1) >> lper;
             }
+{% if MOE %}
+            // (an expert object: the A objects of its chain head's, whose A stream this core takes)
+            st->naskip = m[(flags & {{ F_EXPERT }}) ? {{ M_NTH }} : {{ M_NT }}];
+{% else %}
             st->naskip = m[{{ M_NT }}];
+{% endif %}
         }
         return;
     }

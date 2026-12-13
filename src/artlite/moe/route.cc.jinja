@@ -5,8 +5,8 @@
 // the shared expert's gate per slot (sigmoid of S_SG) in wsc;
 {% endif %}
 // the K's weights: {{ "sigmoid(l) / (sum + 1e-20) over the K times the expert's dscale, the K chosen by sigmoid(l) + bias" if units else ("sigmoid(l) / max(sum, 2^-14) over the K" if sigmoid else "the softmax over the K") }}
-alignas(64) static const uint32_t {{ p }}_ech[{{ 2 * MAX_ITEMS }}] = { {% for h in ch %}{{ h }}u, {% endfor %}};  // (the BDs' control headers)
-alignas(64) static const int32_t {{ p }}_ebd[{{ MAX_ITEMS + 1 }}] = { {% for b in bds %}{{ b }}, {% endfor %}0 };
+alignas(64) static const uint32_t {{ p }}_ech[{{ 2 * CHAIN }}] = { {% for h in ch %}{{ h }}u, {% endfor %}};  // (the BDs' control headers)
+alignas(64) static const int32_t {{ p }}_ebd[{{ CHAIN + 1 }}] = { {% for b in bds %}{{ b }}, {% endfor %}0 };
 
 {% set exp = km.exp(32) if shared_exp else km.exp(16, exp_fn=km.exp2(16, prec="fp32", inline=True)) %}
 {% set recip = km.recip(16, steps=0) %}
@@ -82,13 +82,26 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
     {{ p }}_st *__restrict st = ws->st;
     const {{ p }}_rp &ro = x->route;
     {{ p }}_rs *__restrict rs = ws->hold.route;
-    uint32_t used[{{ E // 32 }}];
     const int S = m[{{ M_NS }}];
+{% if SLOTS == 8 %}
+    // (a route object's slots s0 .. s1 - 1: the step's first 4, then the rest; the union etc. after the last)
+    uint32_t *__restrict used = rs->used;
+    const int s0 = 4 * m[{{ M_RHALF }}], s1 = S < s0 + 4 ? S : s0 + 4;
+    if (!s0) {
+        AIE_LOOP_NO_UNROLL
+        for (int i = 0; i < {{ E // 32 }}; i++)
+            used[i] = 0;
+    }
+    AIE_LOOP_NO_UNROLL
+    for (int s = s0; s < s1; s++) {  // the slot's top K: insertion into a sorted list
+{% else %}
+    uint32_t used[{{ E // 32 }}];
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < {{ E // 32 }}; i++)
         used[i] = 0;
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < S; s++) {  // the slot's top K: insertion into a sorted list
+{% endif %}
         int32_t tk[{{ K }}];
         int32_t *__restrict ti = rs->ids[s];
         AIE_LOOP_NO_UNROLL
@@ -96,7 +109,7 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
             tk[j] = (int32_t)0x80000000;
             ti[j] = 0;
         }
-        const float *__restrict kf = ro.lg[s];
+        const float *__restrict kf = ro.lg[{{ "s - s0" if SLOTS == 8 else "s" }}];
 {% if units %}
         AIE_LOOP_NO_UNROLL
         for (int e = 0; e < {{ E }}; e += 16) {  // (the keys: sigmoid(l) + bias)
@@ -150,10 +163,17 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
         for (int j = 0; j < {{ K }}; j++)
             used[ti[j] >> 5] |= 1u << (ti[j] & 31);
     }
+{% if SLOTS == 8 %}
+    if (s1 < S) {  // (the step's first route object of two: no objects out)
+        st->ns = 1;
+        st->ne = 0;
+        return;
+    }
+{% endif %}
 {% if shared_gate %}
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < 16; s++)  // the shared expert's gate per slot -> wsc [slot][8]
-        rs->v[s] = s < {{ SLOTS }} ? __builtin_bit_cast(float, st->sg[s]) : 0.0f;
+        rs->v[s] = s < {{ SLOTS }} ? __builtin_bit_cast(float, st->{{ "sg8" if SLOTS == 8 else "sg" }}[s]) : 0.0f;
     {{ p }}_rsig(rs->v, rs->t, rs->r);
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < {{ SLOTS }}; s++)
@@ -226,9 +246,9 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
     for (int j = col; j < 2 * rest; j += {{ COLS }})
         rs->it[n++] = rs->un[{{ COLS }} * nw + (j >> 1)] | (j & 1) << 8 | (j & 1) << 9;
 {% endif %}
-    // the expert object's metadata: its items with their weights per slot, its A objects
+    // the expert object's metadata: its items with their weights per slot{{ " (past its metadata)" if SLOTS == 8 else "" }}, its A objects
     int32_t *__restrict em = ws->rbuf.w + {{ RBUF_META }};
-    {{ p }}_zv(em, {{ META // 16 }});
+    {{ p }}_zv(em, {{ (ITEM_AT + ITEM_WORDS * MAX_ITEMS + 15) // 16 }});
     em[{{ M_FLAGS }}] = {{ F_MAIN + F_EXPERT }};
     em[{{ M_NS }}] = S;
     em[{{ M_NITEM }}] = n;
@@ -247,7 +267,7 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
 {% else %}
         nt += (((rs->it[i] >> 9) & 1) - ((rs->it[i] >> 8) & 1) + 1) * per;
 {% endif %}
-        int32_t *__restrict ei = em + {{ M_ITEM }} + {{ ITEM_WORDS }} * i;
+        int32_t *__restrict ei = em + {{ ITEM_AT }} + {{ ITEM_WORDS }} * i;
         ei[0] = rs->it[i];
         AIE_LOOP_NO_UNROLL
         for (int s = 0; s < S; s++)
@@ -257,9 +277,59 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
                     ei[1 + s] = __builtin_bit_cast(int32_t, rs->wt[s][j]);
     }
     em[{{ M_NT }}] = nt;
+{% if A_CHAIN > 1 %}
+    // (the A objects of the chain head's, column c0's: its whole experts' halves and its halves j = c0, c0 + COLS of the
+    // rest)
+    const int c0 = col & {{ COLS - A_CHAIN }};
+    em[{{ M_NTH }}] = (2 * nw + (2 * rest > c0 ? ((2 * rest - 1 - c0) >> {{ (COLS - 1).bit_length() }}) + 1 : 0)) * per;
+{% endif %}
     // the control packets: per item a whole BD (its halves' run, chained to the next item's), the push, the lock
     uint32_t *__restrict pk = ws->rbuf.u;
     const uint32_t blo = (uint32_t)m[{{ M_RBASE }}], bhi = (uint32_t)m[{{ M_RBASE + 1 }}], str = (uint32_t)m[{{ M_RSTR }}];
+{% if CHAINS == 2 %}
+    // (chains of {{ CHAIN }} items, a control task each, {{ TASK_AT }} words apart: the first chain's last BD releases LOCK_CH;
+    // the push where the chain has items, LOCK_DONE with the last chain's push; the packets a column does not need
+    // write LOCK_CP, 0 then: ``route.packet_words``)
+    AIE_LOOP_NO_UNROLL
+    for (int k = 0; k < 2; k++, pk += {{ TASK_AT }}) {
+        AIE_LOOP_NO_UNROLL
+        for (int j = 0; j < {{ CHAIN }}; j++) {
+            const int i = {{ CHAIN }} * k + j;
+            uint32_t w0 = 0, w1 = 0, w2 = 0, w4 = 0, w5 = 0, w7 = 0;
+            if (i < n) {
+                const int h0 = (rs->it[i] >> 8) & 1, h1 = (rs->it[i] >> 9) & 1;
+                const uint32_t off = (uint32_t)(2 * (rs->it[i] & 255) + h0) * str;
+                w0 = (uint32_t)(h1 - h0 + 1) * (str >> 2);
+                w1 = blo + off;
+                w2 = ((bhi + (w1 < off ? 1u : 0u)) & 0xFFFFu) | {{ bd_w2 }}u;
+                w4 = {{ BD_W4 }}u;
+                w5 = {{ BD_W5 }}u;
+                const bool last = i + 1 == n || j == {{ CHAIN - 1 }};
+                w7 = {{ BD_VALID }}u | (last ? (k ? 0u : {{ rel_ch }}u) : {{ BD_USE_NEXT }}u | (uint32_t){{ p }}_ebd[j + 1] << 27);
+            }
+            uint32_t *__restrict q = pk + 12 * j;
+            q[0] = {{ sh }}u;
+            q[1] = {{ p }}_ech[2 * j];
+            q[2] = w0;
+            q[3] = w1;
+            q[4] = w2;
+            q[5] = 0;
+            q[6] = {{ sh }}u;
+            q[7] = {{ p }}_ech[2 * j + 1];
+            q[8] = w4;
+            q[9] = w5;
+            q[10] = 0;
+            q[11] = w7;
+        }
+        const bool push = n > {{ CHAIN }} * k, done = k || n <= {{ CHAIN }};
+        pk[{{ 12 * CHAIN }}] = {{ sh }}u;
+        pk[{{ 12 * CHAIN + 1 }}] = push ? {{ ch_push }}u : {{ ch_lkcp }}u;
+        pk[{{ 12 * CHAIN + 2 }}] = push ? {{ bds[0] }}u : 0u;
+        pk[{{ 12 * CHAIN + 3 }}] = {{ sh }}u;
+        pk[{{ 12 * CHAIN + 4 }}] = push && done ? {{ ch_lock }}u : {{ ch_lkcp }}u;
+        pk[{{ 12 * CHAIN + 5 }}] = push && done ? 1u : 0u;
+    }
+{% else %}
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < {{ MAX_ITEMS }}; i++) {
         uint32_t w0 = 0, w1 = 0, w2 = 0, w4 = 0, w5 = 0, w7 = 0;
@@ -302,6 +372,7 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
     pk[{{ 12 * MAX_ITEMS + 3 }}] = {{ sh }}u;
     pk[{{ 12 * MAX_ITEMS + 4 }}] = {{ ch_lock }}u;
     pk[{{ 12 * MAX_ITEMS + 5 }}] = 1u;
+{% endif %}
     st->ns = 1;  // (rbuf's objects in order)
     st->ne = {{ RBUF_OBJECTS }};
     st->esrc = {{ E_ROUTE }};

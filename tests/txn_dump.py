@@ -123,7 +123,7 @@ class _Kernel:
     def dispatch(self, insts: _Buffer, buffers: list[_Buffer], **kw: object) -> None:
         self.log.record(insts, buffers)
 
-    def dispatch_async(self, insts: _Buffer, buffers: list[_Buffer]) -> None:
+    def dispatch_async(self, insts: _Buffer, buffers: list[_Buffer], **kw: object) -> None:
         self.log.record(insts, buffers)
 
     def dispatch_wait(self, **kw: object) -> None:

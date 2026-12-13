@@ -15,8 +15,9 @@ reaches every core of a KV head's chain. Per step a core gets
 - from the X stream (the others skip them: ``M_SKIP``): the ``F_ATT`` object [q_norm x log2(e) / 16, k_norm (256 fp32 each)
   | cos, sin per slot (8 x 64 fp32)], the slots' q objects ([q | gate] x QC heads, bf16, as attn_in drained them), then the
   slots' raw K, V objects ([K 256 | V 256] per KV head, bf16);
-- from the A stream (broadcast from the main core's, whose objects it skips; two buffers: an object streams in while
-  the core works on the last one): the cache up to the group of the step's last position, then the two tail objects.
+- from the A stream (the chain's first column's, broadcast from its main core's, whose objects it skips: an MoE
+  design's expert objects count their chain head's, ``M_NTH``; two buffers: an object streams in while the core works
+  on the last one): the cache up to the group of the step's last position, then the two tail objects.
 
 The slots' K rows (normed, rotated) wait as one panel per d-block by position & 7, a step's at most 8 positions apart
 there (``kr``, ``kn``); each open record takes its rows as its K object passes (``kmerge``: lanes of the popped panels,
@@ -116,7 +117,7 @@ from ..operators.l1_layout import L1_BYTES
 from ..operators.util import Attr, cos_sin_rows, regions, rup
 from ..operators.words import Kind, WordMap
 from .kv import Records
-from .protocol import INK_STATE, M_MODEL, META, PHASE, SLOTS, STATES_STATE, TOK_STATE, XB, XMETA
+from .protocol import F_EXPERT, INK_STATE, M_MODEL, M_NTH, META, PHASE, SLOTS, STATES_STATE, TOK_STATE, XB, XMETA
 from .protocol import STATE as MAIN_STATE
 
 
@@ -287,15 +288,18 @@ class AttnShape:
 
     def __init__(self, cfg: AttnConfig, max_positions: int, *, c_len: int = 64, a_bytes: int = OBJ_BYTES, xpay: int = 4096,
                  slots: int = SLOTS, spec: AttnSpec = QWEN, passes: int = 1, core_gates: bool = False,
-                 ext: tuple[int, int] | None = None, qsa: bool = False):
+                 ext: tuple[int, int] | None = None, qsa: bool = False, acc: int = 0):
         """slots: a step's slots at most (a design of 8: ``one``); spec: the model's attention (``AttnSpec``); passes:
         (one pass) a step's passes at most (the sequences whose slots a step may hold: module docstring); core_gates: a
         dense model's gates in the attention core all the same (its sub-steps of fewer slots: the main core's program
         memory for other code, a PARO checkpoint's rotations); ext: (one pass) the bytes of the main core's workspace
         past its residual and of its sum panels that the core may use (default: a design of 8 slots', ``EXT_W8``,
         ``EXT_X8``; a design of 16 slots runs this core per part of 8); qsa: QSA's selected blocks (``SPLIT_QSA``: the
-        sub-steps' QSA objects, ``qsa`` of the workspace: [slot 4][QRUN] bytes of the core's groups)."""
+        sub-steps' QSA objects, ``qsa`` of the workspace: [slot 4][QRUN] bytes of the core's groups); acc: the floats of an
+        MoE design's acc, which the workspace holds past its state words (scratch of a sub-step: ``decode.design``'s
+        ACC_AT)."""
         self._ext_sizes = ext
+        self.acc = acc  # (an MoE design's acc past the state words: the workspace's floats from there at least)
         assert not qsa or (slots == SLOTS and spec == QWEN), "QSA: sub-steps of 4 slots"
         self.qsa = qsa
         assert cfg.head_dim == HD and cfg.rope_dims == 2 * ROT and cfg.num_attention_heads % COLS == 0
@@ -389,6 +393,7 @@ class AttnShape:
             # second octet's Q panels)
         self.mx_bytes = self.ext_x - free["mx"]  # (of the main core's sum panels)
         self._ws = regions(own)
+        self._ws["size"] = max(self._ws["size"], self._ws["y"] + 4 * self.acc)
         assert self._ws["size"] + fixed <= L1_BYTES, (self._ws["size"], fixed)
         assert 4 * 128 * self.sets >= 4 * HD  # (kf: the scores' region)
 
@@ -470,19 +475,22 @@ class AttnShape:
         (qa1: octets 1, 2 of three; done with in the tails: qa1 a tail's V pair)."""
         return dict(self._ws)
 
-    def render(self, p: str, *, tail: int, nx_per_norm: int, xslots: int = 8) -> str:
+    def render(self, p: str, *, tail: int, nx_per_norm: int, xslots: int = 8, gate_page: int = 0,
+               moe: bool = False) -> str:
         """nx_per_norm: the design's input objects per norm-weight object; xslots: (one pass) the slots of the design, 8
-        or 16, whose main core's inputs are packed (``decode.protocol.M_SP``)."""
+        or 16, whose main core's inputs are packed (``decode.protocol.M_SP``); gate_page: (one pass) the main core's page
+        of the gates' work (``decode.design``'s ``att_page``), 0: resident; moe: (one pass) an MoE design's, whose
+        expert objects' A objects differ per column: the core skips its chain head's (``M_NTH``)."""
         v = dict(p=p, a=Attr(self.workspace()), at=self.at(tail),
                  ST=STATE.struct(f"{p}_ast", *self.state_kinds, words=self.st_words, prefix="A_"), QC=self.qc, NPH=self.nph, SETS=self.sets, NO=self.octets, SMAX=self.smax,
                  HD=HD, ND=ND, HOLD=HOLD, PS=self.ps, PO=self.po, REC_K=REC_K, REC_V=REC_V, ROWS_B=ROWS_B, eps=repr(self.eps),
                  C_LEN=self.c_len, META=META, NX_PER_NORM=nx_per_norm, OBJ=self.a_bytes, PAIR_K=2 * REC_K, NO_OBJ=32 * self.qc,
-                 GATE_MAIN=self.main_gates, XS=xslots, ROUNDS=self.rounds, NORMS=self.spec.norms,
+                 GATE_MAIN=self.main_gates, GATE_PAGE=gate_page, XS=xslots, ROUNDS=self.rounds, NORMS=self.spec.norms,
                  GATE_HEAD=self.spec.gate == "head", WINDOW=self.spec.window, BRANCH=self.spec.branch,
                  KIND_SWA=KIND_SWA, LOG2E16=repr(float(np.float32(math.log2(math.e) / 16))),
                  SPLIT_ROUND=SPLIT_ROUND, SPLIT_NOREC=SPLIT_NOREC, QSA=self.qsa, QRUN=QRUN, QSA_ROW=QSA_ROW,
                  QLG=[(x).bit_length() - 1 for x in (self.qc, 2 * self.qc, self.nph * self.qc)],
-                 **consts())
+                 MOE=moe, F_EXPERT=F_EXPERT, M_NTH=M_NTH, **consts())
         if self.one:
             return _ONE.render(**v) + _MAIN_ONE.render(**v)
         return _SRC.render(**v) + (_MAIN_SRC.render(**v) if self.main_gates else "")

@@ -100,6 +100,18 @@ class QwenDecodeOperator(Attn256DecodeOperator):
                          experts=experts, norm_objs=not (rot or hc), **({"rot": True} if rot else {}))  # (rot: ``paro_steps``, the LM
         # head's copy too; hc: no norms)
 
+    @property
+    def ACC8_AT(self) -> int:
+        """(moe, 8 slots) acc of slots 4 .. 7 in the GDN workspace past its state words (the helper's south neighbour:
+        the GDN core skips the MoE phases' objects on its state words, and writes the regions after them in a layer
+        before it reads them)."""
+        if not (self.moe and self.slots == 8):
+            return 0
+        assert self.gdn is not None
+        gw = self.gdn.workspace()
+        assert gw["st"] + 4 * self.gdn.st_words <= gw["prm"] and gw["prm"] + (4 * self.hidden + 32) * 4 <= gw["size"], gw
+        return 0x40000 + self.GWS8_AT + gw["prm"]
+
     def _extra_src(self, p: str) -> str:
         gdn = (self.gdn.render(p, xslots=self.slots) if self.slots == 16 else self.gdn.render(p)) if self.gdn is not None else ""
         return gdn + "\n" + super()._extra_src(p)  # (a render ends without its last newline)

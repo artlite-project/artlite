@@ -71,9 +71,11 @@ CMD_WORDS = 16  # words of the helper's command
 S_WORDS = 64  # state words of the main core's workspace (a ``rot``, ``moe`` or ``states`` design's: ``S_WORDS_ROT``, words past them)
 S_WORDS_ROT = 80
 S_WORDS_HC = 82  # (an ``hc`` design's longer state: the Engram's words past S_WORDS_ROT)
+S_WORDS_MOE8 = 96  # (an MoE design of 8 slots: MOE8_STATE's words past S_WORDS_HC)
 N_TOK = 8  # token objects (``tok`` designs: the cache objects per token object, TOK_STATE's S_NAS)
 POST_K = 256  # (post designs) k of a header phase's input object: [k block 32][v | r][slot 4][8] bf16
 ITEM_WORDS = 1 + SLOTS  # (MoE designs, of 4 slots) the expert object's item: e | h0 << 8 | h1 << 9, its weight in each slot
+# (8 slots: ``moe.route.item_words``, the items in the expert object's payload)
 
 # ----------------------------------------------------------------------
 # X metadata
@@ -252,6 +254,11 @@ M_ITEM = MOE.block("M_ITEM", ITEM_WORDS * MAX_ITEMS)
 M_RBASE = MOE.block("M_RBASE", 2, at=50)
 M_RSTR, M_RTGU, M_RTDN = MOE.words("M_RSTR M_RTGU M_RTDN")
 M_IGS = MOE.block("M_IGS", MAX_ITEMS, at=56)  # (``units`` routings) the expert object's items' gate / up scales (fp32 bits)
+M_RHALF = MOE.word("M_RHALF", at=61)  # (8 slots) a route object's slots: 0 .. 3, or 4 .. 7 (1)
+# (the expert object, a design whose chains of columns share an A stream: ``moe.route.render``'s a_chain) the A objects
+# of the expert object of its column's chain head: what a core that takes the head's A stream skips (a one-pass
+# attention core: ``decode.attn256``)
+M_NTH = MOE.word("M_NTH", at=62)
 F_ROUTE = MOE.flag("F_ROUTE", 20)  # the route object: the router's logits as its payload -> the routing (control packets, expert object)
 F_EXPERT = MOE.flag("F_EXPERT", 21)  # the expert object: the column's items, M_NT their A objects (the main core's sub-phases)
 
@@ -259,7 +266,7 @@ F_EXPERT = MOE.flag("F_EXPERT", 21)  # the expert object: the column's items, M_
 # State words of the main core
 # ----------------------------------------------------------------------
 
-STATE = WordMap("main core state", S_WORDS_HC)
+STATE = WordMap("main core state", S_WORDS_MOE8)
 _S = STATE.common
 (S_NNO, S_NXN, S_NXP, S_NIN, S_NT, S_NE, S_NSKIP, S_NASKIP, S_NM, S_NR, S_FLAGS, S_NS, S_K8, S_G, S_NRT, S_NB, S_KC,
  S_RT, S_XD, S_NX, S_STG, S_ESLOT, S_EJ, S_ESRC, S_FMT, S_TL) = _S.words(
@@ -296,6 +303,14 @@ MOE_STATE = STATE.kind("moe", exclusive_with=(POST_STATE,))
 S_NSUB, S_NLS, S_XC0, S_SUB = MOE_STATE.words("S_NSUB S_NLS S_XC0 S_SUB", at=44)
 S_SG = MOE_STATE.block("S_SG", SLOTS, at=48)
 S_NSUBC = MOE_STATE.word("S_NSUBC", at=S_WORDS + 8)
+# (moe, 8 slots: past S_WORDS_HC) an expert down tile's acc of slots 0 .. 3 by the main core, 4 .. 7 by the helper at
+# once (a trip count: ``acc4``, ``hacc8``), F_EMITA's rounds of slots 4 .. 7 from the helper's staging (a trip count:
+# ``eacc``), the next round's first slot, the down tile's first row and its rows' words (``accs``), the staging's
+# address (E_XACC); the shared gate's logits of the 8 slots
+MOE8_STATE = STATE.kind("moe8", extends=(MOE_STATE,))
+S_NHA8, S_NEA8, S_XA, S_AQ, S_AW, S_XP8 = MOE8_STATE.words("S_NHA8 S_NEA8 S_XA S_AQ S_AW S_XP8", at=S_WORDS_HC)
+S_SG8 = MOE8_STATE.block("S_SG8", 8, at=S_WORDS_MOE8 - 8)
+(E_XACC,) = MOE8_STATE.values("E_XACC", of="esrc", start=E_HC + 1)  # (8 slots) F_EMITA's slots 4 .. 7, staged by the helper
 # (rot) the partial sums object (a trip count), F_ROTE's rotation objects, the groups of the next rotation object, F_ROTX's
 # X objects, the rotation objects of the next one (trip counts); the copy (F_ROTX: the group in its X object), the group
 # and the groups of the phase's rotations; (rot and post) an R phase's residual update before its first group (a trip
@@ -400,6 +415,10 @@ K_HINJ, K_HXG, K_HTMIX, K_HCOMB = CMD.common.values("K_HINJ K_HXG K_HTMIX K_HCOM
 # the scores, the selection, a page each; C_HXP, C_HSCR the helper's x panels and scratch, which ``htask`` writes)
 K_HENGH, K_HENGW, K_HENGV, K_HEPS = CMD.common.values("K_HENGH K_HENGW K_HENGV K_HEPS", of="kind", start=24)
 C_HXP, C_HSCR = CMD.common.alias("C_HXP", C_SP), CMD.common.alias("C_HSCR", C_NST)
+# (moe, 8 slots) K_HACC8: a down tile's acc of slots 4 .. 7 (``hacc8``: word 0 the main core's workspace, 1 S_AQ, 2
+# S_AW, 3 the step's slots); K_EACC: slots w .. w + n - 1 of that acc into the x panels in F_EMITA's order (``heacc``:
+# word 0 w | n << 8)
+K_HACC8, K_EACC = CMD.common.values("K_HACC8 K_EACC", of="kind", start=28)
 
 # ----------------------------------------------------------------------
 # Streams, packets and pages
@@ -437,8 +456,8 @@ def consts(rpost: bool = False, ink: bool = False, hc: bool = False) -> dict[str
     """The words, flags and values the decode design's kernels take (``DecodeOverlayOperator.get_kernel_src``; ``rpost``:
     a rotated post design's, RPOST's flags too; ``ink``: INK's, ``hc``: HC's)."""
     return XMETA.consts(PHASE, TOKEN, MOE, *([RPOST] if rpost else []), *([INK, EGRP] if ink else []), *([HC] if hc else [])) | \
-        STATE.consts(POST_STATE, TOK_STATE, MOE_STATE, ROT_STATE, STATES_STATE, INK_STATE, HC_STATE, QT_STATE, PT_STATE,
-                     WIN_STATE) | CMD.consts() | \
+        STATE.consts(POST_STATE, TOK_STATE, MOE_STATE, MOE8_STATE, ROT_STATE, STATES_STATE, INK_STATE, HC_STATE, QT_STATE,
+                     PT_STATE, WIN_STATE) | CMD.consts() | \
         {"B_FMT2": B_FMT2, "B_NA": B_NA, "B_NB": B_NB, "B_QM": B_QM}
 
 

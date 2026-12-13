@@ -223,6 +223,11 @@ class Sequence:
         self._queued.setdefault((col, stream), []).append(None)
         self._array_tasks = True
 
+    def array_tasks(self, stream: str, col: int) -> int:
+        """The array's tasks of a column's stream not known complete (``device_task``, ``device_done``): a wait for a
+        later host task retires them."""
+        return self._queued.get((col, stream), []).count(None)
+
     def device_done(self, stream: str, col: int) -> None:
         """The array's tasks of the column's stream are complete (a sync waited for outputs that consumed them), and so
         are the tasks queued before them: no wait for those."""

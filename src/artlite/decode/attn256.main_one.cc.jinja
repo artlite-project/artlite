@@ -1,3 +1,21 @@
+{# A q object's gates (``mgate``: x, i, gt in scope): its heads' sigmoid(gate) into rows 8 h + i of gt #}
+{% macro mgate_work() %}
+    const bfloat16 *__restrict pay = x->h;
+    AIE_LOOP_NO_UNROLL
+    for (int h = 0; h < {{ QC }}; h++)
+{% if GATE_HEAD %}
+        {{ p }}_gate1(pay[{{ QC * HD }} + h], gt + {{ HD }} * (8 * h + i));  // (the heads' gates after their q)
+{% else %}
+        {{ p }}_gates(pay + {{ 2 * HD }} * h + {{ HD }}, gt + {{ HD }} * (8 * h + i));
+{% endif %}
+{%- endmacro %}
+{# o object e's products (``mrelay``: r, o, e, gt in scope) #}
+{% macro mrelay_work() %}
+    const bfloat16 *__restrict g = gt + {{ 8 * HD }} * (e >> 5) + 8 * (e & 31);
+    const aie::vector<bfloat16, 64> gv = al::load_rows<8, 8>(g, {{ HD }});
+    // (g bf16: mulff's products less g's lo part, 0)
+    aie::store_v(o, al::mulc<64>(aie::load_v<64>(r->o), gv).template to_vector<bfloat16>());
+{%- endmacro %}
 
 {% set sig = km.sigmoid(32, prec="bf16", inline=True) %}
 {{ sig.src }}
@@ -43,29 +61,48 @@ namespace {
 
 }  // namespace
 
+{% if GATE_PAGE %}
+// (the main core's page of the gates, ``decode.design``'s ``att_page``: its scratch, idle in an attention phase, takes
+// the pager's data reads)
+extern "C" void {{ p }}_att_need(void *ws);
+
+// (a page of the main core: a q object's gates, as ``mgate``'s; external, as ``pgr_route``)
+void {{ p }}_pgr_mgate(const {{ p }}_xo *__restrict x, int i, bfloat16 *__restrict gt)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+{{ mgate_work() }}
+}
+
+// (a page of the main core: an o object's products, as ``mrelay``'s)
+void {{ p }}_pgr_mrelay(const {{ p }}_r *__restrict r, bfloat16 *__restrict o, int e, const bfloat16 *__restrict gt)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+{{ mrelay_work() }}
+}
+
+{% endif %}
 extern "C" {
 
 // A skipped X object: a q object: its heads' sigmoid(gate) into the gate table gt ([row 8 h + s][256] bf16 in the helper's x
-// panels, idle in the attention); st: the main core's workspace, its state words first
+// panels, idle in the attention); st: the main core's workspace, its state words first{{ " (the work: a page, ``pgr_mgate``)" if GATE_PAGE else "" }}
 __attribute__((minsize)) void {{ p }}_mgate(const {{ p }}_xo *__restrict x, {{ p }}_st *__restrict st, bfloat16 *__restrict gt)
 {
     const int i = st->mg_i;
     if (i >= st->mg_q)
         return;
+{% if GATE_PAGE %}
+    st->mg_i = i + 1;
+    {{ p }}_att_need(st);
+    {{ p }}m_pg_entry<void(const {{ p }}_xo *, int, bfloat16 *)>()(x, i, gt);
+{% else %}
     aie::set_rounding(aie::rounding_mode::conv_even);
     st->mg_i = i + 1;
-    const bfloat16 *__restrict pay = x->h;
-    AIE_LOOP_NO_UNROLL
-    for (int h = 0; h < {{ QC }}; h++)
-{% if GATE_HEAD %}
-        {{ p }}_gate1(pay[{{ QC * HD }} + h], gt + {{ HD }} * (8 * h + i));  // (the heads' gates after their q)
-{% else %}
-        {{ p }}_gates(pay + {{ 2 * HD }} * h + {{ HD }}, gt + {{ HD }} * (8 * h + i));
+{{ mgate_work() }}
 {% endif %}
 }
 
 // An R object -> a C object: of o (fp32 y / l [slot 8][8] of a head's k block: the gates' products, bf16), or a record's
-// (bf16)
+// (bf16){{ " (the products: a page, ``pgr_mrelay``)" if GATE_PAGE else "" }}
 void {{ p }}_mrelay(const {{ p }}_r *__restrict r, bfloat16 *__restrict o, {{ p }}_st *__restrict st, const bfloat16 *__restrict gt)
 {
     const int e = st->mg_e;
@@ -74,11 +111,13 @@ void {{ p }}_mrelay(const {{ p }}_r *__restrict r, bfloat16 *__restrict o, {{ p 
         aie::store_v(o, aie::load_v<{{ C_LEN }}>(r->raw));
         return;
     }
+{% if GATE_PAGE %}
+    {{ p }}_att_need(st);
+    {{ p }}m_pg_entry<void(const {{ p }}_r *, bfloat16 *, int, const bfloat16 *), 1>()(r, o, e, gt);
+{% else %}
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const bfloat16 *__restrict g = gt + {{ 8 * HD }} * (e >> 5) + 8 * (e & 31);
-    const aie::vector<bfloat16, 64> gv = al::load_rows<8, 8>(g, {{ HD }});
-    // (g bf16: mulff's products less g's lo part, 0)
-    aie::store_v(o, al::mulc<64>(aie::load_v<64>(r->o), gv).template to_vector<bfloat16>());
+{{ mrelay_work() }}
+{% endif %}
 }
 
 }  // extern "C"

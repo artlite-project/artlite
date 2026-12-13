@@ -49,7 +49,8 @@ class Attn256DecodeOperator(DecodeOverlayOperator):
         assert not self.gate or self.xp_bytes >= 2 * self.attn.rows * AT.HD  # (the gate table in the helper's xp)
         # (the one-pass form's main core reads packed inputs: a design of 8 or 16 slots, its inputs packed)
         assert self.attn.one == (self.packed and self.slots >= 8), (self.attn.one, self.packed, self.slots)
-        return self.attn.render(p, tail=W["inv"], nx_per_norm=self.nx_per_norm, xslots=self.slots)
+        return self.attn.render(p, tail=W["inv"], nx_per_norm=self.nx_per_norm, xslots=self.slots,
+                                gate_page=self.att_page, moe=self.moe)
 
     def _extra_workers(self, s: _Streams) -> tuple[list[Worker], list[tuple[int, ObjectFifo]]]:
         workers: list[Worker] = []
@@ -181,8 +182,14 @@ class Attn256DecodeOperator(DecodeOverlayOperator):
         if not self.moe or self.attn is None:
             return 0
         aw = self.attn.workspace()
-        assert aw["y"] == aw["st"] + 192 and aw["y"] + (SLOTS * self.hidden + 32) * 4 <= aw["size"], aw
+        assert aw["st"] + 4 * self.attn.st_words <= aw["y"] and aw["y"] + (SLOTS * self.hidden + 32) * 4 <= aw["size"], aw
         return aw["y"]
+
+    @property
+    def a_chain(self) -> int:
+        """(moe) One pass: a KV head's chain of attention cores takes its first column's A stream (the expert phase's
+        A objects differ per column: each core skips its chain head's, M_NTH)."""
+        return self.attn.nph if self.attn is not None and self.attn.one else 1
 
     def _acc_type(self) -> type:
         n = self.attn.workspace()["size"] // 4 if self.attn is not None else SLOTS * self.hidden + 32

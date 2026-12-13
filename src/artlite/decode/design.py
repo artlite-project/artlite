@@ -63,8 +63,11 @@ holds a second X object, so that the next object comes in while the helper conve
 block the objects double). With gather tables (paged formats, tiles
 of more than 16 rows, gate / up windows) every byte counts: the cores' buffers pinned (``l1_8``), one X object, one activation
 copy, smaller stacks (``STACK8``: the pages' frames counted, ``operators.checks``), the residual's pitch 16 past a row.
-Their memtiles' channels leave a side 14 BDs: each core half's pages have a dedicated channel (``pg_split``). No moe,
-post, packed designs.
+Their memtiles' channels leave a side 14 BDs: each core half's pages have a dedicated channel (``pg_split``). No post
+or packed designs. An MoE design of 8 slots routes on two route objects (slots 0 .. 3, then 4 .. 7, the second's helper
+deals the union), a column's up to 10 items in two chains of 5 on the experts' shim BDs (``moe.steps``: a second control
+task rewrites them once the first chain's last BD releases shim lock LOCK_CH); acc holds slots 0 .. 3 in the attention
+core's scratch and 4 .. 7 in a model core's (``ACC8_AT``), which the helper adds into and emits through its x panels.
 
 Designs of 16 slots (``slots=16``: a step's verify of 15 drafts, or 16 sequences' tokens) run as two lanes of the 8-slot
 design: the GEMV kernels take both lanes (``gemv.render(lanes=)``), the helper converts an input strip's two halves of
@@ -215,12 +218,13 @@ from .protocol import (
     INK_BANKS,
     INK_STATE,
     INK_STATES,
-    ITEM_WORDS,
     M_FLAGS,
+    M_ITEM,
     M_WIN,
     MAX_K,
     META,
     MOE,
+    MOE8_STATE,
     MOE_STATE,
     NBLK,
     NORM_K,
@@ -242,11 +246,13 @@ from .protocol import (
     S_NASKIP,
     S_NCF,
     S_NE,
+    S_NEA8,
     S_NEGA,
     S_NEGRP,
     S_NETL,
     S_NGA,
     S_NHA,
+    S_NHA8,
     S_NHC,
     S_NHG,
     S_NHI,
@@ -277,6 +283,7 @@ from .protocol import (
     S_NXS1,
     S_WORDS,
     S_WORDS_HC,
+    S_WORDS_MOE8,
     S_WORDS_ROT,
     SLOTS,
     STATE,
@@ -400,6 +407,9 @@ class DecodeOverlayOperator(ArtcOperator):
     # the count at metadata word help_word), then the helper runs ``_help``'s kernel that many times
     help_flag, help_word = 0, 0
     ACC_AT = 0  # (moe) acc's byte offset in ``_acc``'s buffer
+    # (moe, 8 slots) the address of slots 4 .. 7's acc in the helper's view (fp32 [slot 4][hidden], a window of 32 past
+    # its end): scratch of a model core in the helper's reach that the MoE phases leave idle (the model's)
+    ACC8_AT = 0
     GATE_STATE: ClassVar[tuple[Kind, ...]] = ()  # (gate) the state words (``protocol.STATE``'s kinds) the model's gate code adds
     META_KINDS: ClassVar[tuple[Kind, ...]] = ()  # the kinds of X objects (``protocol.XMETA``) the model's cores add to the design's
     INK_PLAIN = False  # (states) the F_INK steps without the conv: cur += the phase's rows (a DSpark drafter's residual)
@@ -457,7 +467,7 @@ class DecodeOverlayOperator(ArtcOperator):
         their roles (1: gate / up, 2: down, 3: both): the pages of those of 16-row tiles collect their tiles (the main core's
         second entry, ``pgx``: code that the resident core has no room for), where the page has room for it
         (``paging.link``'s ``optional``)."""
-        assert slots in (4, 8, 16) and (slots == 4 or not (post or pli or tok or moe)), slots
+        assert slots in (4, 8, 16) and (slots == 4 or not (post or pli or tok)) and (slots <= 8 or not moe), slots
         assert slots != 16 or not (rot or states or split or pairs or tails or qtails or rg or units), \
             "designs of 16 slots: dense, plain features (``decode.design``'s \"Designs of 16 slots\")"
         assert not rot or (post or hidden // COLS % ROT_GROUP == 0), \
@@ -470,7 +480,8 @@ class DecodeOverlayOperator(ArtcOperator):
         self.qsa = qsa
         # (the state words' kinds the design enables: the kernels' ``{p}_st``)
         self.state_kinds = (*([POST_STATE] if post else []), *([TOK_STATE] if tok or post else []),
-                            *([MOE_STATE] if moe else []), *(self.GATE_STATE if self.gate else ()),
+                            *([MOE_STATE] if moe else []), *([MOE8_STATE] if moe and slots == 8 else []),
+                            *(self.GATE_STATE if self.gate else ()),
                             *([ROT_STATE] if rot else []), *([PT_STATE] if tails else []), *([QT_STATE] if qtails else []),
                             *([STATES_STATE] if states else []), *([INK_STATE] if self.ink else []),
                             *([HC_STATE] if hc else []), *([WIN_STATE] if slots == 16 else []))
@@ -545,11 +556,11 @@ class DecodeOverlayOperator(ArtcOperator):
         self.tails, self.tail_pairs = tails, tail_pairs
         assert not tails or (self.xh and moe is None), "tails: dense designs of the super-block split"
         assert not tail_pairs or tails, "tail_pairs: designs with tails"
-        assert not tall or (moe and slots == 4 and not qtails and all(16 < rows[f] <= 32 for f in tall)), tall
+        assert not tall or (moe and not qtails and all(16 < rows[f] <= 32 for f in tall)), tall
         self.wide = any(r > 16 for f, r in rows.items() if f not in tall)  # (tiles of more than 16 rows: not tall ones)
         self.tall = () if self.wide else tuple(sorted(tall))  # (a wide frame reads them anyway)
         # (the expert formats whose pages collect their tiles: narrow designs' paged formats of 16-row tiles, a page each)
-        self.xpages = tuple(sorted((f, role) for f, role in experts if moe and not (self.wide or qtails or rot)
+        self.xpages = tuple(sorted((f, role) for f, role in experts if moe and slots == 4 and not (self.wide or qtails or rot)
                                    and rows[f] == 16 and (f,) in self.pages))
         self.yt = (128 if self.wide else 64) * slots // 4  # (floats of a row tile's outputs)
         # (floats of the helper's partial rows: [g][slot][r] of its row groups of a tile in the super-block split, 4 at 4
@@ -558,13 +569,14 @@ class DecodeOverlayOperator(ArtcOperator):
         self.yn = self.lanes * ((8 * self.ls * (4 if slots == 4 else -(-wide_r // 8))) if wide_r else gemv.y_floats(self.ls))
         self.yb = self.yt  # (floats of a tile's row block: 16 rows [g 2][slot][r], 32 rows [g 4][slot][r])
         if self.rg:  # (row groups: a tile's 4 blocks, the helper's two; an MoE design's tiles of more than 16 rows: blocks of
-            # 32 rows, their gate / up rows through the windows, ``gu_win``)
+            # 32 rows, their gate / up rows through the windows, ``gu_win``; 8 slots: blocks of 16 rows [g 2][slot 8][r 8])
             assert self.moe or not self.wide, "row groups: tiles of 16 rows at most (an MoE design's: windows)"
-            self.yb = 128 if self.wide else 64
+            assert slots == 4 or not (self.wide or qtails), "row groups of 8 slots: narrow designs"
+            self.yb = (128 if self.wide else 64) * slots // 4
             self.yt, self.yn = 4 * self.yb, 2 * self.yb
             if qtails:  # (B_G8 tiles: 8 row groups, the helper's 4)
                 self.yt, self.yn = 8 * self.yb, 4 * self.yb
-            self.gu_win = self.gu_win or self.yb == 128
+            self.gu_win = self.gu_win or self.wide
         if self.moe:
             self.PACKET, self.BD_COUNT = {"X": XID}, {"A": 3}  # (shim BD 3: the experts' tasks, ``moe``)
         self.a_bcast = a_bcast
@@ -677,6 +689,8 @@ class DecodeOverlayOperator(ArtcOperator):
     @property
     def st_words(self) -> int:
         """The main core's state words (``protocol.STATE``): a longer state for the kinds past S_WORDS."""
+        if self.moe and self.slots == 8:
+            return S_WORDS_MOE8
         return S_WORDS_HC if self.hc else S_WORDS_ROT if self.rot or self.moe or self.states or self.slots == 16 else S_WORDS
 
     def workspace(self) -> dict[str, int]:
@@ -694,10 +708,11 @@ class DecodeOverlayOperator(ArtcOperator):
             sizes += [("pli", 2 * 2 * 4 * S * 8 + 4 * 32 + (128 if self.rot else 0))]
         if self.gu_win:  # (a window of 64 rows per slot for tiles of more than 16 rows or split blocks, else 32)
             sizes += [("gw", 4 * S * (64 if self.wide or self.split else 32))]
-        if self.moe:  # (the slots' scales of F_WS, the hold buffer ([h | h] of a half: [k block][slot][8] bf16), the
-            # routing's C objects (control packets, the expert object's metadata), the expert object's plan)
-            sizes += [("wsc", 4 * 32), ("hold", 2 * S * self.obj_k), ("rbuf", 2 * C_LEN * moe_k.RBUF_OBJECTS),
-                      ("plan", 4 * moe_k.plan_layout(self.units)[2])]
+        if self.moe:  # (the slots' scales of F_WS ([slot][8] fp32), the hold buffer ([h | h] of a half: [k block][slot][8]
+            # bf16; 8 slots: [h]), the routing's C objects (control packets, the expert object's metadata and items), the
+            # expert object's plan)
+            sizes += [("wsc", 4 * 8 * S), ("hold", 2 * S * self.obj_k), ("rbuf", 2 * C_LEN * moe_k.rbuf_objects(S)),
+                      ("plan", 4 * moe_k.plan_layout(self.units, S)[2])]
         out = regions(sizes)
         assert self.slots >= 8 or MAX_K + 2048 <= self.hs_bytes  # (the 16-k sums of a K group, fp32, and hpstrip's nb
         # in the helper's scratch)
@@ -742,7 +757,7 @@ class DecodeOverlayOperator(ArtcOperator):
         gv = {"NSB": ch.nsb, "XP_CHUNK": L * xp, "XS_CHUNK": L * xs, "XP_LANE": xp // 2 if self.xh else xp, "XS_LANE": xs,
               "XPH": L * self.max_g * xp // 2, "XPHC": L * xp // 2, "Y_FLOATS": gemv.Y_FLOATS}
         return src + _SRC.render(p=p, mp=f"{p}m", w_=Attr(self.workspace()), HS=self.hs_bytes, H=self.hidden, H8=self.h8, SHM=self.SHM,
-                                 ACC_AT=self.ACC_AT,
+                                 ACC_AT=self.ACC_AT, ACC8_AT=self.ACC8_AT,
                                  WIN=WINS.get(self.win, 0),
                                  RES_PITCH=self.res_pitch, eps=repr(self.eps), ple_eps=repr(self.eps * self.hidden),
                                  META=META, C_LEN=C_LEN, NBLK=NBLK,
@@ -770,7 +785,7 @@ class DecodeOverlayOperator(ArtcOperator):
                                  QSA=Attr(qsa_kernel_consts(self.qsa) if self.qsa else {}), HSHM=self.HSHM,
                                  CPARTS=self.cparts,
                                  situ=self.situ,
-                                 ink_page=self.ink_page, hc_page=self.hc_page, pg_state=0x70000 + PG_STATE, INK_STATES=INK_STATES,
+                                 ink_page=self.ink_page, hc_page=self.hc_page, att_page=self.att_page, pg_pairs=self.pg_pairs, pg_state=0x70000 + PG_STATE, INK_STATES=INK_STATES,
                                  INK_BANKS=INK_BANKS, BLEND_OBJECTS=BLEND_OBJECTS,
                                  paged_pages=[(g, sorted({self.rows[f] for f in g})) for g in self.pages],
                                  ink_plain=self.INK_PLAIN,
@@ -789,19 +804,32 @@ class DecodeOverlayOperator(ArtcOperator):
         ``_x_payloads``), the side chunk, the plan's layout."""
         if not self.moe:
             return {}
-        route = moe_k.render(p, consts | {"META": META, "SLOTS": self.slots, "ITEM_WORDS": ITEM_WORDS},
+        S = self.slots
+        iw = moe_k.item_words(S)
+        assert S == 4 or iw * moe_k.max_items(S) <= 96 and META + 96 + 2 * META <= moe_k.plan_layout(self.units, S)[0]
+        route = moe_k.render(p, consts | {"META": META, "SLOTS": S, "ITEM_WORDS": iw},
                              experts=self.experts, top=self.top, cols=COLS,
                              a_packet=AID if self.a_bcast else None, gating=self.gating, shared_gate=self.shared_gate,
-                             units=self.units, shared_exp=bool(self.hc))
-        subs, meta, _ = moe_k.plan_layout(self.units)
-        return {"route": route, "SIDE": self.max_g - 1, "PLAN_SUBS": subs,
-                "PLAN_META": meta, "ITEM_WORDS": ITEM_WORDS, "route_page": len(self.pages) + 1 if self.route_page else 0}
+                             units=self.units, shared_exp=bool(self.hc), a_chain=self.a_chain)
+        subs, meta, _ = moe_k.plan_layout(self.units, S)
+        # (the items' first word in an expert object and its plan: its metadata's M_ITEM, 8 slots: its payload's first;
+        # the templates after its metadata, 8 slots: after the items)
+        item_at, tpl_at = (M_ITEM, META) if S == 4 else (META, META + 96)
+        return {"route": route, "SIDE": self.max_g - 1, "PLAN_SUBS": subs, "ITEM_AT": item_at, "TPL_AT": tpl_at,
+                "PLAN_META": meta, "ITEM_WORDS": iw, "route_page": len(self.pages) + 1 if self.route_page else 0}
+
+    @property
+    def a_chain(self) -> int:
+        """(moe) The columns of a chain whose model cores take its first column's A stream (``moe.route.render``: the
+        expert object's M_NTH); 1: every core takes its own column's."""
+        return 1
 
     @property
     def route_page(self) -> bool:
         """(moe) Whether the routing is a page of the helper (after the paged formats' pages: their ids from 1): a rotated
-        design's, whose helper holds the rotations (``rote`` ..), or a states design's (the mixes, the residual stream)."""
-        return self.moe and (self.rot or self.states) and bool(self.paged)
+        design's, whose helper holds the rotations (``rote`` ..), a states design's (the mixes, the residual stream), or a
+        design of 8 slots' (the experts' accumulators and the strips of 8 slots)."""
+        return self.moe and (self.rot or self.states or self.slots == 8) and bool(self.paged)
 
     @property
     def ink_page(self) -> int:
@@ -817,6 +845,19 @@ class DecodeOverlayOperator(ArtcOperator):
         and the gather's outputs and units the five after, ``pgr_idx``, ``pgr_score``, ``pgr_sel``, ``pgr_gth``,
         ``pgr_gun``), 0: none."""
         return len(self.pages) + 1 + int(self.route_page) if self.hc else 0
+
+    @property
+    def pg_pairs(self) -> bool:
+        """Whether ``slots``' B_PAIR blocks (an F32 matrix's: BFP16 tiles) are the BFP16 page's second entry
+        (``pgp_bfp16``): an MoE design of 8 slots, its main core's program memory for the experts' epilogues."""
+        return self.moe and self.ls == 8 and (self.wide or self.rg) and "BFP16" in self.paged
+
+    @property
+    def att_page(self) -> int:
+        """The main core's page of the attention's gates (``mgate``'s and ``mrelay``'s work: phases without tiles; its id
+        after the formats' pages), 0: resident. An MoE design of 8 slots: its main core's program memory for the experts'
+        epilogues."""
+        return len(self.pages) + 1 if self.gate and self.moe and self.slots == 8 and self.paged else 0
 
     @property
     def helper_pages(self) -> int:
@@ -854,11 +895,12 @@ class DecodeOverlayOperator(ArtcOperator):
         if not self.pg_split and n > PG_ONE_CHANNEL:
             raise ValueError(f"{n} paged formats: a design of 4 slots holds the pages of {PG_ONE_CHANNEL} (its memtile "
                              f"channel's BDs; a design of 8 slots, a channel per core half: {PG_SPLIT})")
-        page = self.pg_store_page
-        size = max(0xC000, 2 * page * len(self.paged)) + 0x3000 * len([f for f in self.tables if f in self.paged])
+        page, m = self.pg_store_page, int(bool(self.att_page))  # (m: the main cores' pages past the formats')
+        size = max(0xC000, 2 * page * (len(self.paged) + m)) + 0x3000 * len([f for f in self.tables if f in self.paged])
         size += QSA_STORE_PAGES * page * int(self.qsa > 0)
         ch = self.pg_channels[0]
-        return 24 * (ch % 2) + 24 - (1 if self.pg_split else 2) * n, 0x80000 - size, size
+        assert self.pg_split or not m
+        return 24 * (ch % 2) + 24 - (n + m if self.pg_split else 2 * n), 0x80000 - size, size
 
     @property
     def pg_store_page(self) -> int:
@@ -912,13 +954,22 @@ class DecodeOverlayOperator(ArtcOperator):
                 for name, entry in pgq.items():
                     pages[name] = (*pages[name], entry)
                 calls[f"{self.pfx}_htask"] = (*calls.get(f"{self.pfx}_htask", ()), *pgq.values())
+            if h == 0 and self.pg_pairs:  # (the B_PAIR blocks: the BFP16 page's second entry)
+                name = gemv.page_name(next(g for g in self.pages if "BFP16" in g))
+                pages[name] = (*pages[name], f"{self.pfx}_pgp_bfp16")
+                calls[f"{self.pfx}_slots"] = pages[name][1:]
+            if h == 0 and self.att_page:  # (the attention's gates: the main core's page after the formats')
+                pages["ATT"] = (f"{self.pfx}_pgr_mgate", f"{self.pfx}_pgr_mrelay")
+                calls[f"{self.pfx}_mgate"] = pages["ATT"][:1]
+                calls[f"{self.pfx}_mrelay"] = pages["ATT"][1:]
             pgx = {gemv.page_name((f,)): f"{self.pfx}_pgx_{f.lower()}" for f, _ in self.xpages} if h == 0 else {}
             for name, entry in pgx.items():  # (an expert format's page: its tiles' collect, where it has room)
                 pages[name] = (*pages[name], entry)
             if pgx:
                 calls[f"{self.pfx}_collect"] = tuple(pgx.values())
             return paging.link(wd, pages=pages, pager=f"{fp}_pg_request", calls=calls,
-                               roots=(f"{self.pfx}_tile", *[f"{self.pfx}_collect"] * bool(pgx)) if h == 0 else
+                               roots=(f"{self.pfx}_tile", *[f"{self.pfx}_collect"] * bool(pgx),
+                                      *[f"{self.pfx}_mgate", f"{self.pfx}_mrelay"] * bool(self.att_page)) if h == 0 else
                                (f"{self.pfx}_htask",), stack=stack,
                                cores=[(c, row) for c in range(COLS)], state=PG_STATE, wake=PG_WAKE,
                                stream_id=PG_PAGE_ID[h], optional=tuple(pgx.values()))
@@ -1010,6 +1061,10 @@ class DecodeOverlayOperator(ArtcOperator):
 
         # the main core's kernels by the names ``_main_core`` takes them (moe: the sub-phases', before its acc buffer)
         km_moe = {"sub": kernel("sub", ws_ty, cmd_ty), "lstrip": kernel("lstrip", ws_ty, cmd_ty)} if self.moe else {}
+        if self.moe and s8:  # (a down tile's acc of slots 4 .. 7 on the helper, F_EMITA's rounds of them)
+            assert self.ACC8_AT, "an MoE design of 8 slots: the model's ACC8_AT"
+            km_moe |= {"hacc8c": kernel("hacc8c", ws_ty, cmd_ty), "acc4": kernel("acc4", ws_ty, self._acc_type()),
+                       "eacc": kernel("eacc", ws_ty, cmd_ty, xp_ty)}
         km_moe |= {"qgu": kernel("qgu", ws_ty, cmd_ty)} if self.moe and self.qtails else {}
         km = {"xgate": kernel("mgate", x_ty, ws_ty, xp_ty)} if self.gate else {}
         if self.rot:  # (the rotations: the helper's, these the main core's commands)
@@ -1028,7 +1083,7 @@ class DecodeOverlayOperator(ArtcOperator):
             km |= {"nbegin": kernel("nbegin", a_ty, ws_ty), "strip_n": kernel("strip_n", x_ty, a_ty, ws_ty, cmd_ty)}
         # (collect's and emit's last argument: moe's acc, the experts' partials of the column, fp32 on the slots' grids
         # in ``_acc``'s buffer; 8 slots' hres)
-        ea = [self._acc_type()] if self.moe else [hres_ty] * s8
+        ea = ([self._acc_type()] if self.moe else []) + [hres_ty] * s8
         km |= {"strip": kernel("strip", x_ty, ws_ty, cmd_ty), "inp": kernel("input", ws_ty, cmd_ty, xs_ty),
                "inv": kernel("inv", r_ty, ws_ty),
                "tcmd": kernel("cmdn" if s16 else "cmd", a_ty, ws_ty, cmd_ty, xs_ty),
@@ -1093,7 +1148,7 @@ class DecodeOverlayOperator(ArtcOperator):
                     "res_f": ress[c].cons()}
             main |= {"m_f": m_fifos[c].prod()} if self.msg else {}
             main |= {"r_f": r_fifos[c].cons()} if self.relay else {}
-            main |= km_moe | ({"acc": self._acc(c)} if self.moe else {"acc": hres[0]} if s8 else {})
+            main |= km_moe | ({"acc": self._acc(c)} if self.moe else {}) | ({"hres": hres[0]} if s8 else {})
             main |= dict(zip(("win_out", "win_in", "hacc"), wins)) | km
             main |= {"ws": ws, "xp": xp, "xs": xs, "col": (COLS if self.paged else 0) + c}
             main |= {f"placed{i}": b for i, b in enumerate([*pg_main.get(c, []), *grids.get((c, 0), []), *self._act_tab(c)])}
@@ -1156,6 +1211,7 @@ class DecodeOverlayOperator(ArtcOperator):
         return module
 
     def _main_core(self, *, a_f, x_f, c_f, cmd_f, res_f, m_f=None, r_f=None, sub=None, lstrip=None, qgu=None, acc=None,
+                   hres=None, hacc8c=None, acc4=None, eacc=None,
                    win_out=None, win_in=None, hacc=None, xgate=None, psq=None, rote=None, rotx=None, wpupd=None,
                    ccoef=None, cinkh=None, cink=None, cips=None, hxgc=None, hinjc=None, hcombc=None, htmixc=None, begin,
                    nbegin=None, strip_n=None, strip, inp, inv, tcmd, tile, collect, emit, relay, psums=None, ws, xp, xs,
@@ -1167,7 +1223,8 @@ class DecodeOverlayOperator(ArtcOperator):
         one's collect (``tiles16``)."""
         s16, i_st = self.slots == 16, self.workspace()["st"] // 4
         wins = (win_out, win_in, hacc) if s16 else ()  # (16 slots: the window buffers, the helper's accumulators)
-        ea = (acc,) if acc is not None else ()  # (collect's and emit's last argument: moe's acc buffer, 8 slots' hres)
+        ea = tuple(b for b in (acc, hres) if b is not None)  # (collect's and emit's last arguments: moe's acc buffer,
+        # 8 slots' hres)
 
         def n(word: int) -> object:  # a count of the state words
             return ws[i_st + word]
@@ -1252,6 +1309,11 @@ class DecodeOverlayOperator(ArtcOperator):
                 collect(r, ws, *ea, *wins)
                 res_f.release(1)
                 a_f.release(1)
+                if acc4 is not None:  # (8 slots: a down tile's acc, slots 4 .. 7 on the helper meanwhile)
+                    for _ in range_(n(S_NHA8)):
+                        command(lambda c: hacc8c(ws, c))
+                        acc4(ws, acc)
+                        answer()
                 if htmixc is not None:  # (hc: an hcu stream's rows complete: the helper's mix)
                     for _ in range_(n(S_NHM)):
                         ask(lambda c: htmixc(ws, c))
@@ -1301,6 +1363,10 @@ class DecodeOverlayOperator(ArtcOperator):
                     inputs()
                     emits()  # (the routing's objects, the combine's residual)
                     tiles()  # (a PARO gate / up's last: its hold buffer's rotation object, the helper's ``hrot``)
+                    if eacc is not None:  # (8 slots: F_EMITA's slots 4 .. 7, staged by the helper)
+                        for _ in range_(n(S_NEA8)):
+                            ask(lambda c: eacc(ws, c, xp))
+                            emits()
             else:
                 inputs()
                 if psums is not None:

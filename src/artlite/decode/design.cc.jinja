@@ -12,6 +12,26 @@ goes; a part included twice takes ``part`` ("lib": the anonymous namespace's hel
 {% macro two() -%}
 {{ " | (st->ns > 8 ? %d : 0)" % B_TWO if LANES > 1 else "" }}
 {%- endmacro %}
+{# (8 slots) ``slots``' B_PAIR block (ws, yt, S, fw, nb, sh, m, pw in scope): resident, or the BFP16 page's ``pgp_bfp16`` #}
+{% macro slot_pairs() %}
+{% if moe and keep_sg %}
+        if (fw & {{ B_KEEP }}) {  // (a shared expert's gate: each slot's first pair's sum kept, S_SG8)
+            AIE_LOOP_NO_UNROLL
+            for (int s = 0; s < S; s++) {
+                const aie::vector<float, 16> y = aie::concat(aie::load_v<8>(yt + 8 * s), aie::load_v<8>(yt + 64 + 8 * s));
+                ws->st->sg8[s] = __builtin_bit_cast(int32_t, aie::add(aie::filter_even(y, 1), aie::filter_odd(y, 1)).get(0));
+            }
+            return 0;
+        }
+{% endif %}
+        AIE_LOOP_NO_UNROLL
+        for (int s = 0; s < S; s++) {
+            const aie::vector<float, 16> y = aie::concat(aie::load_v<8>(yt + 8 * s), aie::load_v<8>(yt + 64 + 8 * s));
+            {{ p }}_stage(aie::add(aie::filter_even(y, 1), aie::filter_odd(y, 1)).template cast_to<bfloat16>(), sh, m,
+                          pw + {{ 2 * C_LEN }} * s);
+        }
+        return nb;
+{%- endmacro %}
 
 // A C object: C_LEN bf16 values, or fp32 ones
 union {{ p }}_co {
@@ -510,6 +530,10 @@ __attribute__((minsize)) void {{ p }}_begin(const {{ p }}_xo *__restrict x, {{ p
     st->nsub = 1;  // (one pass: the object's own; an expert object's are its sub-phases, ``hexpert``)
     st->nsubc = 0;
     st->nls = 0;
+{% if SLOTS == 8 %}
+    st->nha8 = 0;
+    st->nea8 = 0;
+{% endif %}
 {% endif %}
 {% if post %}
     st->nps = 0;
@@ -782,7 +806,7 @@ __attribute__((minsize)) void {{ p }}_input({{ p }}_mw *__restrict ws, int32_t *
 __attribute__((minsize)) void {{ p }}_inv(const float *__restrict r, {{ p }}_mw *__restrict ws)
 {
 {% if moe %}
-    if (ws->st->flags & {{ F_NORM }})  // (moe: the expert's gate / up reuses a phase's 1 / rms)
+    if (ws->st->flags & {{ F_NORM }}) {  // (moe: the expert's gate / up reuses a phase's 1 / rms)
 {% endif %}
 {% if rot %}
     if (!(ws->st->flags & {{ F_PSQ }})) {  // (F_PSQ: the partial sums object's, ``psq``)
@@ -791,6 +815,9 @@ __attribute__((minsize)) void {{ p }}_inv(const float *__restrict r, {{ p }}_mw 
     aie::store_v(ws->inv + {{ i }}, aie::load_v<32>(r + {{ i }}));
 {% endfor %}
 {% if rot %}
+    }
+{% endif %}
+{% if moe %}
     }
 {% endif %}
 {% if post %}
@@ -933,7 +960,13 @@ __attribute__((noinline, minsize)) void {{ p }}_fin({{ p }}_st *__restrict st)
         st->esrc = {{ E_ACC }};
         st->ej = 0;
         st->eslot = 0;
+{% if SLOTS == 8 %}
+        st->ne = (S < 4 ? S : 4) * {{ H // 32 }};  // (slots 0 .. 3; then 4 .. 7 in rounds of two, ``eacc``)
+        st->nea8 = S > 4 ? (S - 3) >> 1 : 0;
+        st->xa = 4;
+{% else %}
         st->ne = S * {{ H // 32 }};
+{% endif %}
         return;
     }
     if (flags & {{ F_HOUT + F_ACCUM }})
@@ -1092,14 +1125,15 @@ void {{ p }}_collect(const float *__restrict r, {{ p }}_mw *__restrict ws{{ ", f
 {% endif %}
     else {  // (its partial sums of our block, on every tile: unrolled, 19 cycles at YB 64; Peano's rolled loop, a
         // pipelined ZOL, takes 40 and 160 B more of the main core, where the 35B-A3B drafter design's pages need room)
+{% set v = 64 if LS == 8 else 32 %}
         AIE_LOOP_UNROLL_FULL
-        for (int i = 0; i < {{ YB }}; i += 32)
-            aie::store_v(yt + i, aie::add(aie::load_v<32>(yt + i), aie::load_v<32>(r + i)));
+        for (int i = 0; i < {{ YB }}; i += {{ v }})
+            aie::store_v(yt + i, aie::add(aie::load_v<{{ v }}>(yt + i), aie::load_v<{{ v }}>(r + i)));
 {% if tall %}
         if ({% for f in tall %}{{ " || " if not loop.first else "" }}(fm & 255) == {{ fid[f] }}{% endfor %})  // (a tall tile: block 1's too)
             AIE_LOOP_UNROLL_FULL
-            for (int i = {{ YB }}; i < {{ 2 * YB }}; i += 32)
-                aie::store_v(yt + i, aie::add(aie::load_v<32>(yt + i), aie::load_v<32>(r + i)));
+            for (int i = {{ YB }}; i < {{ 2 * YB }}; i += {{ v }})
+                aie::store_v(yt + i, aie::add(aie::load_v<{{ v }}>(yt + i), aie::load_v<{{ v }}>(r + i)));
 {% endif %}
     }
 {% elif rowsplit %}
@@ -1132,6 +1166,9 @@ void {{ p }}_collect(const float *__restrict r, {{ p }}_mw *__restrict ws{{ ", f
 {% endif %}
     st->ne = 0;
     st->nm = 0;
+{% if moe and LS == 8 %}
+    st->nha8 = 0;
+{% endif %}
     const int tl = st->tl - 1;
     st->tl = tl;
 {% if tail_pairs %}
@@ -1309,7 +1346,25 @@ __attribute__((noinline)) void {{ p }}_cend({{ p }}_mw *__restrict ws{{ ", float
     {{ p }}_rows(ws, flags | gu, {{ YB }} * nb);
 {% endif %}
 {% endif %}
-{% if not wide and not qtails %}
+{% if LS == 8 %}
+    const int RB = {{ "R > 16 ? 16 : R" if tall else "R" }};  // (the rows of a block)
+    if (flags & {{ F_ACCUM }}) {  // (a down tile: slots 0 .. 3 into acc by us, 4 .. 7 by the helper at once: the program's
+        // ``acc4`` after its command, ``hacc8``; yt's lanes zeroed there)
+        st->nha8 = 1;
+        st->aq = row0 + r0;
+        st->aw = nv | RB << 8 | nb << 16 | ((flags & {{ F_ACC0 }}) ? 1 << 24 : 0);
+        if (tl == 0)
+            {{ p }}_fin(st);
+        return;
+    }
+    int add = 0;
+    AIE_LOOP_NO_UNROLL
+    for (int j = 0; j < nb; j++) {  // (per block of 16 rows: R rows of a row group, or a tile's rows; F_GU: 8 outputs)
+        const int k = gu ? {{ "nw" if gu_win else 8 }} : (nv - RB * j > RB ? RB : nv - RB * j);
+        if (k > 0)
+            add += {{ p }}_slots(ws, S, flags, fw, k, row0 + r0 + RB * j, n + add, hres, j);
+    }
+{% elif not wide and not qtails %}
     const int RB = {{ "R > 16 ? 16 : R" if tall else "R" }};  // (the rows of a block)
     int add = 0;
     AIE_LOOP_NO_UNROLL
@@ -1466,7 +1521,15 @@ __attribute__((minsize)) void {{ p }}_emit({{ p }}_mw *__restrict ws, {{ p }}_co
 {% if moe %}
     // (acc: its counter over slot 4 + object, the 4 objects of 32 rows of a slot's 128 rows j in a row: a combine's object,
     // half j & 1 of column j / 2's slice)
-{% if CPARTS == 2 %}
+{% if CPARTS == 2 and SLOTS == 8 %}
+    if (st->esrc == {{ E_XACC }}) {  // (slots 4 .. 7 of acc, staged by the helper in its x panels: ``heacc``)
+        const int j = st->ej;
+        st->ej = j + 1;
+        aie::store_v(c->f, aie::load_v<32>(al::addr<const float>(st->xp8) + 32 * j));
+        return;
+    }
+    const int s = st->eslot, S = (st->esrc == {{ E_ACC }} && st->ns > 4 ? 4 : st->ns) << (st->esrc == {{ E_ACC }} ? 2 : 0);
+{% elif CPARTS == 2 %}
     const int s = st->eslot, S = st->ns << (st->esrc == {{ E_ACC }} ? 2 : 0);
 {% else %}
     // (acc: its counter over slot {{ H8 // 32 }} + object, the {{ H8 // 32 }} objects of 32 rows of a slot's slice of
@@ -1751,6 +1814,8 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
         st->ne = (flags & {{ F_INK }}) ? 0 : m[{{ M_NS }}] * {{ H8 // C_LEN }};  // (F_INK: the step's own)
 {% elif hc %}
         st->ne = 0;  // (hc: the block's output stays in res for its combine)
+{% elif SLOTS == 8 %}
+        st->ne = {{ H8 // C_LEN }} << {{ p }}_lsp(m[{{ M_NS }}]);  // (as F_EMITR's)
 {% else %}
         st->ne = m[{{ M_NS }}] * {{ H8 // C_LEN }};
 {% endif %}
@@ -1955,7 +2020,7 @@ void {{ p }}_htask(int32_t *__restrict cmd, float *__restrict r, {{ p }}_hs *__r
 {% endif %}
 {% if moe %}
     if (kind == {{ K_SUB }}) {
-        {{ p }}_hsub(al::addr<{{ p }}_mw>(cmd[1]){{ ", ist" if ink else "" }});
+        {{ p }}_hsub(al::addr<{{ p }}_mw>(cmd[1]){{ ", hres" if LS == 8 else "" }}{{ ", ist" if ink else "" }});
         return;
     }
 {% if qtails %}
@@ -1966,9 +2031,19 @@ void {{ p }}_htask(int32_t *__restrict cmd, float *__restrict r, {{ p }}_hs *__r
     }
 {% endif %}
     if (kind == {{ K_ACC }}) {
-        {{ p }}_hacc(al::addr<const float>(cmd[0]), al::addr<{{ p }}_mw>(cmd[1]), cmd[2]);
+        {{ p }}_hacc(al::addr<const float>(cmd[0]), al::addr<{{ p }}_mw>(cmd[1]), cmd[2]{{ ", hres" if LS == 8 else "" }});
         return;
     }
+{% if SLOTS == 8 %}
+    if (kind == {{ K_HACC8 }}) {  // (a down tile's acc of slots 4 .. 7, with the main core's of 0 .. 3: ``acc4``)
+        {{ p }}_accs<4>(al::addr<{{ p }}_mw>(cmd[0]), al::addr<float>({{ ACC8_AT }}), cmd[3], cmd[1], cmd[2]);
+        return;
+    }
+    if (kind == {{ K_EACC }}) {  // (F_EMITA's round: its slots staged in our x panels, ``heacc``)
+        {{ p }}_heacc(reinterpret_cast<float *>(xp), cmd[0]);
+        return;
+    }
+{% endif %}
 {% endif %}
 {% if hc %}
     if (kind == {{ K_COEF }}) {  // (``ccoef``: the streams' coefficients, ``hcoef``)
@@ -2054,8 +2129,8 @@ void {{ p }}_htask(int32_t *__restrict cmd, float *__restrict r, {{ p }}_hs *__r
         // sums in its t, [lane][strip][slot 8][16-k block 8]; an input of SP <= 8 slots per k block: lane 0's)
         al::panel *xpk = al::step<16>({{ p }}_xhc(xp, (d >> 2) & 1, d >> 3), d & 3);
 {% elif xh and LS == 8 %}
-        // (strip d: super-block d & 3 of chunk d / 4, in half (d >> 1) & 1)
-        al::panel *xpk = al::step<32>({{ p }}_xhc(xp, (d >> 1) & 1, d >> 2), d & 1);
+        // (strip d: super-block d & 3 of chunk d / 4{{ " + the phase's first" if moe else "" }}, in half (d >> 1) & 1)
+        al::panel *xpk = al::step<32>({{ p }}_xhc(xp, (d >> 1) & 1, {{ "(d >> 2) + cmd[3]" if moe else "d >> 2" }}), d & 1);
 {% elif xh %}
         al::panel *xpk = {{ p }}_xhc(xp, d & 1, {{ "(d >> 1) + cmd[3]" if moe else "d >> 1" }});  // (strip d: half d & 1 of chunk d / 2{{ " + the phase's first" if moe else "" }})
 {% else %}

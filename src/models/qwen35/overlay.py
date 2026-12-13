@@ -94,7 +94,7 @@ from artlite.decode.vring import substeps
 from artlite.gguf_model import GGUFFile, tensor_f32
 from artlite.model_config import QwenConfig
 from artlite.moe import route as MR
-from artlite.moe.steps import CP_BYTES, MOE_BLOCKS, MoeTransfers
+from artlite.moe.steps import MOE_BLOCKS, MoeTransfers, cp_bytes
 from artlite.operators import cdo
 from artlite.operators.design import COLS
 from artlite.overlay import Sequence, Transaction, WeightBuffer
@@ -145,6 +145,9 @@ def runs_eight(cfg: QwenConfig, fmts: set[str]) -> bool:
 # (a design of 16 slots: the attention core's regions in the main core's memory, its workspace past the residual's place
 # and its sum panels, all of them: ``attn256.AttnShape``'s ext)
 EXT16 = (16384, 7680)
+# (an MoE design of 8 slots: its sum panels those of K groups of 2048 and the side chunk, its workspace longer than a dense
+# one's by the MoE regions, idle in a sub-step too)
+EXT8M = (16384, 5760)
 
 
 def chunk_of(cfg: QwenConfig) -> bool:
@@ -230,6 +233,8 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         self.ash = attn.AttnShape(cfg, max_positions, a_bytes=img.tile_bytes, slots=min(slots, 8),
                                   passes=max(sequences, 2 if slots == 16 else 1),
                                   **({"ext": EXT16} if slots == 16 else {}),
+                                  # (an MoE design of 8 slots: acc of slots 0 .. 3 in the workspace, ``decode.design``)
+                                  **({"ext": EXT8M, "acc": 4 * cfg.hidden_size + 32} if slots == 8 and cfg.moe else {}),
                                   **({"qsa": True} if cfg.hc and cfg.indexer_heads else {}),  # (``decode.qsa``)
                                   core_gates=self.paro) if any(att) else None
         self.max_positions = self.ash.max_positions if self.ash else max_positions
@@ -266,7 +271,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
                                       moe=(cfg.n_experts, cfg.n_experts_used) if cfg.moe else None,
                                       max_k=MOE_MAX_K if cfg.moe else max_k_of(slots),
                                       paged=paged,
-                                      slots=slots, bcast=slots >= 8, gu_win=gu_win, split=img.split,
+                                      slots=slots, bcast=slots >= 8 and not cfg.moe, gu_win=gu_win, split=img.split,
                                       **({"rows_bytes": rows_bytes(img)} if slots == 16 else {}),
                                       pairs=not cfg.moe and any(b.pairs for r in img.regions for b in r.blocks),
                                       tails=any(r.half for r in img.regions),
@@ -435,8 +440,8 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         self.xch, self.cp = {}, {}
         if self.moe:  # (per MoE layer its route object, per column its routing's objects and expert object; PART)
             for L in self.layers:
-                self.xch[L] = take("ACT", XB)
-                self.cp[L] = take("ACT", COLS * (CP_BYTES + XB))
+                self.xch[L] = take("ACT", XB * (2 if self.SLOTS == 8 else 1))  # (8 slots: a route object per 4 slots)
+                self.cp[L] = take("ACT", COLS * (cp_bytes(self.SLOTS) + XB))
             self.part = take("ACT", COLS * self.part_col)
             if self.paro:  # (per layer its combine's metadata objects: the next layer's copies, ``paro_steps.comb_meta``)
                 self.comb = {L: take("ACT", COLS * XB) for L in self.layers}
