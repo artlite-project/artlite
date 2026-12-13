@@ -1058,22 +1058,34 @@ __attribute__((noinline)) bool {{ p }}_wins({{ p }}_st *__restrict st, float *__
 {% include "artlite/decode/design.moe.cc.jinja" %}
 {% endwith %}
 {% endif %}
-// The helper's partial rows: a complete row tile's rows per slot -> the residual or the staging buffers (st->ne
-// C objects / st->nm M objects to emit); after the phase's last tile its last outputs (fin)
-void {{ p }}_collect(const float *__restrict r, {{ p }}_mw *__restrict ws{{ ", float *__restrict aw" if moe else "" }}{{ ", float *__restrict hres" if LS == 8 else "" }}{{ ", float *__restrict wo, const float *__restrict wi, const float *__restrict hacc" if SLOTS == 16 else "" }})
+{% set cargs = "const float *__restrict r, %s_mw *__restrict ws" % p ~ (", float *__restrict aw" if moe else "") ~ (", float *__restrict hres" if LS == 8 else "") ~ (", float *__restrict wo, const float *__restrict wi, const float *__restrict hacc" if SLOTS == 16 else "") %}
+{% if xpages %}
+__attribute__((noinline)) void {{ p }}_cbody({{ cargs }});
+
+// The helper's partial rows: an expert's tile collected by the page of its format where the page has room for it
+// (``pgx``), else by ``cbody`` (a function of its own: the hook's path saves no registers)
+void {{ p }}_collect({{ cargs }})
 {
     {{ p }}_Win<3> w_;
-    aie::set_rounding(aie::rounding_mode::conv_even);
-{% if xpages %}
-    if (ws->st->flags & {{ F_HOUT + F_ACCUM }}) {  // (an expert's tile: the page of its format collects it where
-        // the page has room for it, ``pgx``)
+    if (ws->st->flags & {{ F_HOUT + F_ACCUM }}) {
         const int32_t xe = al::addr<const volatile int32_t>({{ pg_state }})[2];  // (entry 1: 0 where none)
         if (xe) {
             al::addr<void(const float *, {{ p }}_mw *, float *)>(xe)(r, ws, aw);
             return;
         }
     }
+    {{ p }}_cbody(r, ws, aw{{ ", hres" if LS == 8 else "" }});
+}
+
 {% endif %}
+// The helper's partial rows: a complete row tile's rows per slot -> the residual or the staging buffers (st->ne
+// C objects / st->nm M objects to emit); after the phase's last tile its last outputs (fin)
+{{ "__attribute__((noinline)) void %s_cbody" % p if xpages else "void %s_collect" % p }}({{ cargs }})
+{
+{% if not xpages %}
+    {{ p }}_Win<3> w_;
+{% endif %}
+    aie::set_rounding(aie::rounding_mode::conv_even);
     {{ p }}_st *__restrict st = ws->st;
     float *__restrict yt = ws->yt;
 {% if moe and rot %}

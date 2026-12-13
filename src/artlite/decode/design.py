@@ -558,7 +558,8 @@ class DecodeOverlayOperator(ArtcOperator):
         self.wide = any(r > 16 for f, r in rows.items() if f not in tall)  # (tiles of more than 16 rows: not tall ones)
         self.tall = () if self.wide else tuple(sorted(tall))  # (a wide frame reads them anyway)
         # (the expert formats whose pages collect their tiles: narrow designs' paged formats of 16-row tiles, a page each)
-        self.xpages = tuple(sorted((f, role) for f, role in experts if moe and slots == 4 and not (self.wide or qtails or rot)
+        self.xpages = tuple(sorted((f, role) for f, role in experts
+                                   if moe and slots in (4, 8) and not (self.wide or qtails or rot)
                                    and rows[f] == 16 and (f,) in self.pages))
         self.yt = (128 if self.wide else 64) * slots // 4  # (floats of a row tile's outputs)
         # (floats of the helper's partial rows: [g][slot][r] of its row groups of a tile in the super-block split, 4 at 4
@@ -1020,6 +1021,7 @@ class DecodeOverlayOperator(ArtcOperator):
                 calls[caller] = (*calls.get(caller, ()), *entries)
             pgx = {gemv.page_name((f,)): f"{self.pfx}_pgx_{f.lower()}" for f, _ in self.xpages} if h == 0 else {}
             for name, entry in pgx.items():  # (an expert format's page: its tiles' collect, where it has room)
+                assert len(pages[name]) == 1, f"{name}: collect calls the page's entry 1"
                 pages[name] = (*pages[name], entry)
             if pgx:
                 calls[f"{self.pfx}_collect"] = tuple(pgx.values())

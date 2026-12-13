@@ -53,6 +53,45 @@ __attribute__((noinline)) void {{ p }}_qacc({{ p }}_mw *__restrict ws, int G, in
     return r0;
 }
 
+{% if SLOTS == 8 %}
+// (``pgx``) A gate / up row tile ([8 gate | 8 up] rows) through: act(gate) up (``rows``), the slots' 8 outputs [slot
+// 8][r 8] into k block n / 8 of the hold buffer's [h] (as ``slots``' F_HOUT)
+__attribute__((noinline)) void {{ p }}_xgu({{ p }}_mw *__restrict ws)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    {{ p }}_st *__restrict st = ws->st;
+    float *__restrict yt = ws->yt;
+    int G, nv;
+    {{ p }}_xnext(st, G, nv);
+    const int n = st->stg;
+    st->stg = n + 8;
+    {{ p }}_rows(ws, st->flags, {{ YB }});
+    aie::store_v(ws->hold.h + 64 * (n >> 3), aie::accum<accfloat, 64>(aie::load_v<64>(yt)).template to_vector<bfloat16>());
+    AIE_LOOP_UNROLL_FULL
+    for (int i = 0; i < {{ YB }}; i += 32)
+        aie::store_v(yt + i, aie::zeros<float, 32>());
+}
+
+// (``pgx``) A down row tile (G row groups of 16 rows, group j's in yt's block j, the helper's (G > 1: the second half)
+// in r's; its blocks' rows multiples of 16: ``experts``) through: the helper's blocks after ours (both cores' ``accs``
+// read yt), the state words of the program's ``hacc8c`` and ``acc4`` (slots 4 .. 7 onto their grids into acc by the
+// helper, 0 .. 3 by us: S_NHA8, S_AQ, S_AW as ``collect``'s), the rows times the item's weights (``rows``' F_WS)
+__attribute__((noinline)) void {{ p }}_xdn({{ p }}_mw *__restrict ws, const float *__restrict r)
+{
+    {{ p }}_st *__restrict st = ws->st;
+    float *__restrict yt = ws->yt;
+    int G, nv;
+    const int q = {{ p }}_xnext(st, G, nv), h = (G + 1) >> 1;
+    AIE_LOOP_NO_UNROLL
+    for (int j = h; j < G; j++)
+        al::copy<{{ YB }}, 32>(yt + {{ YB }} * j, r + {{ YB }} * (j - h));
+    const int flags = st->flags;
+    st->nha8 = 1;
+    st->aq = q;
+    st->aw = nv | 16 << 8 | G << 16 | ((flags & {{ F_ACC0 }}) ? 1 << 24 : 0);
+    {{ p }}_rows(ws, flags, {{ YB }} * G);
+}
+{% else %}
 // (``pgx``) A gate / up row tile ([8 gate | 8 up] rows) through: act(gate) up (``rows``), each slot's 8 outputs into k
 // block n / 8 of the hold buffer's [h | h] (as ``slot``'s F_HOUT); tl the phase's tiles left
 __attribute__((noinline)) void {{ p }}_xgu({{ p }}_mw *__restrict ws, int tl)
@@ -112,6 +151,7 @@ __attribute__((noinline)) void {{ p }}_xdn({{ p }}_mw *__restrict ws, const floa
     if (tl == 0)
         {{ p }}_fin(st);
 }
+{% endif %}
 {% for f, role in xpages %}
 
 // (the main core's page of {{ f }}: its second entry, ``collect`` of an expert sub-phase's tile ({{ ("gate / up", "down", "gate / up or down")[role - 1] }}), as
@@ -130,6 +170,9 @@ void {{ p }}_pgx_{{ f | lower }}(const float *__restrict r, {{ p }}_mw *__restri
             aie::store_v(yt + i, aie::add(aie::load_v<32>(yt + i), aie::load_v<32>(r + i)));
     st->ne = 0;
     st->nm = 0;
+{% if SLOTS == 8 %}
+    st->nha8 = 0;
+{% endif %}
     const int tl = st->tl - 1;
     st->tl = tl;
     const int kc = st->kc;
@@ -137,15 +180,22 @@ void {{ p }}_pgx_{{ f | lower }}(const float *__restrict r, {{ p }}_mw *__restri
         st->kc = kc + 1;
         return;
     }
+{% if SLOTS == 8 %}
+    if (tl == 0)  // (the phase's last tile: its outputs' counts, F_EMITA's acc; the row tile's work below sets none)
+        {{ p }}_fin(st);
+{% set xgu, xdn = "%s_xgu(ws)" % p, "%s_xdn(ws, r)" % p %}
+{% else %}
+{% set xgu, xdn = "%s_xgu(ws, tl)" % p, "%s_xdn(ws, r, aw + %d, tl)" % (p, ACC_AT // 4) %}
+{% endif %}
 {% if role == 3 %}
     if (st->flags & {{ F_HOUT }})
-        {{ p }}_xgu(ws, tl);
+        {{ xgu }};
     else
-        {{ p }}_xdn(ws, r, aw + {{ ACC_AT // 4 }}, tl);
+        {{ xdn }};
 {% elif role == 1 %}
-    {{ p }}_xgu(ws, tl);
+    {{ xgu }};
 {% else %}
-    {{ p }}_xdn(ws, r, aw + {{ ACC_AT // 4 }}, tl);
+    {{ xdn }};
 {% endif %}
 }
 {% endfor %}
