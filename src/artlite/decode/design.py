@@ -731,14 +731,17 @@ class DecodeOverlayOperator(ArtcOperator):
                           small_stack=self.stacks == STACK8)
         types, members = self._x_payloads(p)
         src += types + protocol.x_object(f"{p}_xo", members) + "\n"
+        # (before the model's cores' source: their gate code reads the main core's words, ``gate``)
+        src += ("// The main core's state words (``protocol.STATE``): the common words and those of the kinds the design\n"
+                "// enables (``DecodeOverlayOperator.state_kinds``), the other kinds' words unnamed; w(): the words as an array\n"
+                + STATE.struct(f"{p}_st", *self.state_kinds, words=self.st_words, prefix="S_") + "\n\n")
         src += self._extra_src(p)
         # (the x panels' places in panels, the sum panels' in their slots)
         xp, xs = ch.xp // gemv.PANEL, ch.xs // gemv.xs_slot(self.ls)
         assert xp % 2 == 0 and ch.xs % gemv.xs_slot(self.ls) == 0
         gv = {"NSB": ch.nsb, "XP_CHUNK": L * xp, "XS_CHUNK": L * xs, "XP_LANE": xp // 2 if self.xh else xp, "XS_LANE": xs,
               "XPH": L * self.max_g * xp // 2, "XPHC": L * xp // 2, "Y_FLOATS": gemv.Y_FLOATS}
-        return src + _SRC.render(p=p, mp=f"{p}m", w_=Attr(self.workspace()),
-                                 ST=STATE.members(*self.state_kinds, words=self.st_words, prefix="S_"), HS=self.hs_bytes, H=self.hidden, H8=self.h8, SHM=self.SHM,
+        return src + _SRC.render(p=p, mp=f"{p}m", w_=Attr(self.workspace()), HS=self.hs_bytes, H=self.hidden, H8=self.h8, SHM=self.SHM,
                                  ACC_AT=self.ACC_AT,
                                  WIN=WINS.get(self.win, 0),
                                  RES_PITCH=self.res_pitch, eps=repr(self.eps), ple_eps=repr(self.eps * self.hidden),

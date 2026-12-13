@@ -24,8 +24,8 @@ void {{ p }}_ghv2({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
 void {{ p }}_gout({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = ws->st;
-    const int t0 = st[{{ G_NREP }}];
+    {{ p }}_gst *__restrict st = ws->st;
+    const int t0 = st->nrep;
     const float *__restrict nw = ws->prm + 32;
     float *__restrict sz = ws->vt;
     {{ p }}_silu(ws->zr, ws->cc.h, sz, st);
@@ -47,16 +47,16 @@ void {{ p }}_gout({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
         aie::store_v(d + 64 * kb, aie::accum<accfloat, 64>(t).template to_vector<bfloat16>());
     }
     {{ p }}_cp4k(d + {{ 8 * D }}, ws->dn, 16);
-    st[{{ G_PANEL }}] = 0;
-    const int vi = st[{{ G_VI }}] + 1, last = vi == {{ HC // 2 }};
-    const int kh = st[{{ G_KH }}] + last;
-    st[{{ G_VI }}] = last ? 0 : vi;
-    st[{{ G_KH }}] = kh;
-    st[{{ G_VH }}] = 2 * (last ? 0 : vi) + kh;
+    st->panel = 0;
+    const int vi = st->vi + 1, last = vi == {{ HC // 2 }};
+    const int kh = st->kh + last;
+    st->vi = last ? 0 : vi;
+    st->kh = kh;
+    st->vh = 2 * (last ? 0 : vi) + kh;
     if (last)
-        st[{{ G_CB }}] = 0;
+        st->cb = 0;
     if (kh == 2) {  // (the step's last v head: the helper's last request, ``hgdn``)
-        st[{{ G_HK }}] = 2;
+        st->hk = 2;
         release(ws, {{ 48 + L_HRDY }}, 1);
     }
 }

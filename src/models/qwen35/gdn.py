@@ -91,7 +91,7 @@ read them.
 """
 
 import math
-from typing import Self
+from typing import ClassVar, Self
 
 import numpy as np
 from jinja2 import Template
@@ -102,7 +102,7 @@ from artlite.operators import templating
 from artlite.operators.bfp16 import PANEL_BYTES
 from artlite.operators.l1_layout import REGION
 from artlite.operators.util import Attr, bf16_hilo, bf16_hilo_bits, mask64, regions
-from artlite.operators.words import WordMap
+from artlite.operators.words import Kind, WordMap
 
 from .gdn_math import MATH, PANEL, D, GdnDims
 from .words import FLAGS, GDN_IN, MP_J0, MP_LAST
@@ -124,13 +124,16 @@ G_NPD, G_NPX = _G.alias("G_NPD", G_NCP), _G.alias("G_NPX", G_COMMIT)  # (8 slots
 # a state panel has a D object, G_NPX the other (whether its solve follows the X object's release)
 G_BR = _G.word("G_BR")  # (8 slots) a branching step's word (``M_BRANCH``: its parent slot + 1 | its slots << 8, or 0)
 G_WORDS = G_BR + 1
-G_TA = _G.block("G_TA", 2)  # (chunkwise) the SiLU table's addresses
-G_BN = _G.word("G_BN")  # (8 slots) a branching step's branch chunk: the block's lanes through its last (0: none)
+CHUNKWISE = STATE.kind("chunkwise")
+G_TA = CHUNKWISE.block("G_TA", 2)  # (chunkwise) the SiLU table's addresses
+EIGHT = STATE.kind("8 slots", extends=(CHUNKWISE,))
+G_BN = EIGHT.word("G_BN")  # (8 slots) a branching step's branch chunk: the block's lanes through its last (0: none)
 
 
 def consts() -> dict[str, int]:
-    """The words and flags the GDN core's kernels take: the metadata words of its objects and its state words."""
-    return XMETA.consts(PHASE, GDN_IN, FLAGS) | STATE.consts() | {"MP_LAST": MP_LAST, "MP_J0": MP_J0}
+    """The words and flags the GDN core's kernels take: the metadata words of its objects (its state words: the members of
+    ``GdnShape.st_struct``)."""
+    return XMETA.consts(PHASE, GDN_IN, FLAGS) | {"MP_LAST": MP_LAST, "MP_J0": MP_J0}
 
 
 # (8 slots) the GDN tile's locks of the k and v heads' constants, which the helper core computes (``hgdn``): asked, done;
@@ -163,7 +166,7 @@ KH_SPAN4, V_SLOT4, V_SPAN4, P_D, P_PRM = 3, 6, 2, 1792, 2560
 
 _SRC = templating.load("models/qwen35/gdn.cc.jinja")
 # (the workspace views of the core of 4 slots (``region_struct``): ``Gdn4.workspace``'s regions)
-GDN4_TYPES = {"st": "int32_t", "prm": "float", "msg": {"h": "bfloat16", "f": "float"}, "kq": {"h": "bfloat16", "w": "int32_t"},
+GDN4_TYPES = {"prm": "float", "msg": {"h": "bfloat16", "f": "float"}, "kq": {"h": "bfloat16", "w": "int32_t"},
               "gt": "float", "v": "float", "o": "float", "dl": {"w": "int32_t", "f": "float"},
               "kold": {"w": "int32_t", "h": "bfloat16"}, "dold": "float", "y": {"f": "float", "h": "bfloat16"}, "uw": "float"}
 
@@ -179,7 +182,7 @@ _SRC8 = _chunkwise("entry8", "out8")
 _SRC4 = _chunkwise("entry4", "out4")
 # (the chunkwise cores' workspace views (``region_struct``): ``Gdn4Chunk.workspace``'s regions and ``Gdn8``'s; er:
 # ``{p}_ger``)
-CHUNK_TYPES = {"st": "int32_t", "prm": "float", "msg": {"h": "bfloat16", "f": "float"}, "dn": "float", "kq": "al::panel",
+CHUNK_TYPES = {"prm": "float", "msg": {"h": "bfloat16", "f": "float"}, "dn": "float", "kq": "al::panel",
                "qp": "al::panel", "k2": "al::panel", "kt": "al::panel", "gg": "float", "vt": "float", "o": "float",
                "u": "float", "cc": {"f": "float", "h": "bfloat16"}, "uf": "float", "dc": "bfloat16",
                "xy": {"f": "float", "pan": "al::panel"}, "cw": "bfloat16", "zb": "bfloat16", "kh": "bfloat16",
@@ -194,6 +197,7 @@ class GdnShape(GdnDims):
 
     slots: int
     chunk: bool
+    STATE_KINDS: ClassVar[tuple[Kind, ...]] = ()  # (the kinds of its state words past the common ones: ``STATE``)
 
     def __new__(cls, cfg: QwenConfig | None = None, /, *, slots: int = SLOTS, chunk: bool = False,
                 c_len: int = 64, xpay: int = 4096, meta: int = 64, parts: bool = False) -> Self:
@@ -216,6 +220,15 @@ class GdnShape(GdnDims):
         assert 8 * D * 2 + HIST * D * 2 + 4 * SLOTS * 16 <= xpay  # a conv object
         assert SLOTS * 2 * 2 * D * 2 <= xpay and 2 * SLOTS * D * 4 <= xpay  # the K and delta objects
 
+    @property
+    def st_words(self) -> int:
+        """The state words: the common ones and those of ``STATE_KINDS``."""
+        return max([G_WORDS] + [s + n for k in self.STATE_KINDS for s, n in k.spans().values()])
+
+    def st_struct(self, p: str) -> str:
+        """The C++ struct ``{p}_gst`` of the core's state words (``STATE``)."""
+        return STATE.struct(f"{p}_gst", *self.STATE_KINDS, words=self.st_words, prefix="G_")
+
 
 class Gdn4(GdnShape):
     """The core of 4 slots whose message stays on M (module docstring "4 slots" of the decode core)."""
@@ -228,14 +241,14 @@ class Gdn4(GdnShape):
         return 5 + self.hc // 2 * 35
 
     def workspace(self) -> dict[str, int]:
-        sizes = [("st", 4 * G_WORDS), ("prm", 4 * 160), ("msg", 2 * SLOTS * self.msgp), ("kq", 2 * SLOTS * 8 * D),
+        sizes = [("st", 4 * self.st_words), ("prm", 4 * 160), ("msg", 2 * SLOTS * self.msgp), ("kq", 2 * SLOTS * 8 * D),
                  ("gt", 4 * SLOTS * 48), ("v", 4 * 2 * SLOTS * D), ("o", 4 * 2 * SLOTS * D), ("dl", 4 * 2 * SLOTS * D),
                  ("kold", 2 * SLOTS * 4 * D), ("dold", 4 * SLOTS * 16), ("y", max(4 * D, 2 * SLOTS * D)), ("uw", 4 * 16)]
         return regions(sizes)
 
     def render(self, p: str) -> str:
         assert not self.gsig, "a sigmoid output gate: the chunkwise core of 4 slots"
-        return _SRC.render(p=p, g=Attr(self.workspace()), gm=MATH, sigmoid=False, CH=self.ch, HC=self.hc, D=D, n_msg=self.n_msg,
+        return _SRC.render(p=p, g=Attr(self.workspace()), ST=self.st_struct(p), gm=MATH, sigmoid=False, CH=self.ch, HC=self.hc, D=D, n_msg=self.n_msg,
                            gtypes=GDN4_TYPES, MSGP=self.msgp, C_LEN=self.c_len, META=self.meta, XPAY=self.xpay, D_BYTES=D_BYTES,
                            PANEL=PANEL, SMAX=SLOTS, HIST=HIST, eps=repr(self.eps), parts=self.parts,
                            rs=bf16_hilo(1 / math.sqrt(D)), **consts())
@@ -245,6 +258,7 @@ class Gdn4Chunk(GdnShape):
     """The chunkwise core of 4 slots (module docstring "Chunkwise"): the objects per k head [P, W, K], per v head [A, H]."""
 
     slots, chunk = SLOTS, True
+    STATE_KINDS = (CHUNKWISE,)
 
     @property
     def n_objects(self) -> int:
@@ -284,7 +298,7 @@ class Gdn4Chunk(GdnShape):
         # hb | dn | prm: a P object's in a row, its D object one call)
         assert P_D == 2 * (3 + S) * D and P_PRM - P_D == 64 * 12
         pan2 = 16 * 2 * PANEL_BYTES
-        sizes = [("st", 4 * (G_WORDS + 2)), ("msg", 2 * S * self.msgp), ("kq", pan2), ("qp", pan2),
+        sizes = [("st", 4 * self.st_words), ("msg", 2 * S * self.msgp), ("kq", pan2), ("qp", pan2),
                  ("k2", pan2), ("kt", pan2), ("gg", 4 * 256), ("vt", 4 * 8 * D), ("o", 4 * 8 * D),
                  ("u", 4 * 64), ("er", 4 * 128 + 64), ("cc", 2 * 4 * 144), ("uf", 4 * 16), ("dc", 2 * 64),
                  ("xy", 4 * 128), ("cw", 2 * 8 * D), ("zb", 2 * 8 * D), ("kh", 4096), ("hb", P_D),
@@ -297,7 +311,7 @@ class Gdn4Chunk(GdnShape):
         strict, lower = mask64(lambda t, j: j < t), mask64(lambda t, j: j <= t)
         # (a sigmoid gate: the core's softplus and sigmoid share their e^(-|x|) and reciprocal, out of line)
         gm = MATH | {"softplus": MATH["softplus_s"], "sigmoid": MATH["sigmoid_s"]} if self.gsig else MATH
-        return _SRC4.render(p=p, g=Attr(self.workspace()), gm=gm, HC=self.hc, CH=self.ch, D=D, C_LEN=self.c_len, META=self.meta,
+        return _SRC4.render(p=p, g=Attr(self.workspace()), ST=self.st_struct(p), gm=gm, HC=self.hc, CH=self.ch, D=D, C_LEN=self.c_len, META=self.meta,
                             gtypes=CHUNK_TYPES,
                             MSGP=self.msgp, n_msg=self.n_msg, SMAX=self.slots, eps=repr(self.eps), rs=bf16_hilo(1 / math.sqrt(D)),
                             PAN=PANEL_BYTES, P_D=P_D, P_PRM=P_PRM, strict=f"{strict:016X}", lower=f"{lower:016X}", TAB=SILU_TAB,
@@ -309,6 +323,7 @@ class Gdn8(GdnShape):
     head [A, B, R]."""
 
     slots, chunk = 8, True
+    STATE_KINDS = (EIGHT,)
 
     def __init__(self, cfg: QwenConfig, **kwargs: int):
         super().__init__(cfg, **kwargs)
@@ -352,7 +367,7 @@ class Gdn8(GdnShape):
         # head's z rows, [half 2][slot 8][64] bf16); hb: the q history [base 3 | the step's 8 rows] in vh's first rows (out
         # before the k block's history comes in), a D object's 4 KB from it on)
         pan2 = 16 * 2 * PANEL_BYTES
-        sizes = [("st", 4 * (G_BN + 1)), ("prm", 4 * 160), ("dn", 4 * 24 * 16), ("kq", pan2), ("qp", pan2),
+        sizes = [("st", 4 * self.st_words), ("prm", 4 * 160), ("dn", 4 * 24 * 16), ("kq", pan2), ("qp", pan2),
                  ("k2", pan2), ("kt", pan2), ("gg", 4 * 384), ("vt", 4 * 8 * D), ("o", 4 * 8 * D),
                  ("u", 4 * 64), ("er", 4 * 128 + 64), ("cc", 3 * 4 * 144), ("uf", 4 * 16), ("dc", 2 * 64),
                  ("xy", 4 * 128), ("cw", 2 * 8 * D), ("zb", 2 * 8 * D), ("vh", 2 * 24 * D), ("zr", 2 * 8 * D)]
@@ -365,7 +380,7 @@ class Gdn8(GdnShape):
         """xslots: the main cores' slots (a design of 16 runs this core per part of 8: the input objects it skips)."""
         assert not self.gsig, "a sigmoid output gate: the chunkwise core of 4 slots"
         strict, lower = mask64(lambda t, j: j < t), mask64(lambda t, j: j <= t)
-        return _SRC8.render(p=p, g=Attr(self.workspace()), gtypes=CHUNK_TYPES, gm=MATH, HC=self.hc, D=D, C_LEN=self.c_len,
+        return _SRC8.render(p=p, g=Attr(self.workspace()), ST=self.st_struct(p), gtypes=CHUNK_TYPES, gm=MATH, HC=self.hc, D=D, C_LEN=self.c_len,
                             META=self.meta,
                             SMAX=self.slots, XS=xslots, eps=repr(self.eps), rs=bf16_hilo(1 / math.sqrt(D)),
                             H_AB=H_AB, H_PRM=H_PRM, H_DN=H_DN, HS_OFF=HS8_AT - GWS_AT, HB=HB,

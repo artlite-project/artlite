@@ -3,10 +3,10 @@
 __attribute__((noinline)) void {{ p }}_ggates({{ p }}_gdw *__restrict ws)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const int32_t *__restrict st = ws->st;
-    const int S = st[{{ G_NS }}];
+    const {{ p }}_gst *__restrict st = ws->st;
+    const int S = st->ns;
     const float *__restrict prm = ws->prm;
-    float *__restrict dn = ws->dn + 16 * st[{{ G_NREP }}];
+    float *__restrict dn = ws->dn + 16 * st->nrep;
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < S; s++) {
         const aie::vector<float, 16> ab = aie::load_v<16>(ws->msg.f + {{ MSGP // 2 }} * s + {{ (CH + HC * D) // 2 }});
@@ -31,7 +31,7 @@ __attribute__((noinline)) void {{ p }}_rows({{ p }}_gdw *__restrict ws, bfloat16
 {
     const bfloat16 *__restrict r = ws->msg.h + {{ D }} * b;
     AIE_LOOP_NO_UNROLL
-    for (int s = 0; s < ws->st[{{ G_NS }}]; s++) {
+    for (int s = 0; s < ws->st->ns; s++) {
         {{ p }}_cp4k(h + {{ D }} * s, r, {{ 2 * D // 64 }});
         r += {{ MSGP }};
     }
@@ -43,7 +43,7 @@ __attribute__((noinline)) void {{ p }}_cblock({{ p }}_gdw *__restrict ws, const 
                                             int n, int l0, float *__restrict y)
 {
     bfloat16 *__restrict yc = ws->zb, *__restrict tt = ws->cc.h;
-    const int32_t *__restrict st = ws->st;
+    const {{ p }}_gst *__restrict st = ws->st;
     {{ p }}_pconv(r, w, yc, n, l0);
     {{ p }}_silu(yc, tt, y, st);
     {{ p }}_silu(yc + {{ 4 * D }}, tt, y + {{ 4 * D }}, st);
@@ -58,55 +58,55 @@ extern "C" {
 __attribute__((minsize)) void {{ p }}_gbegin(const {{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws)
 {
     const int32_t *__restrict m = x->m;
-    int32_t *__restrict st = ws->st;
+    {{ p }}_gst *__restrict st = ws->st;
     const int flags = m[{{ M_FLAGS }}];
-    st[{{ G_NSKIP }}] = 0;
-    st[{{ G_NMSG }}] = 0;
-    st[{{ G_ON }}] = 0;
+    st->nskip = 0;
+    st->nmsg = 0;
+    st->on = 0;
     if (!(flags & {{ F_MAIN }}))
-        st[{{ G_NSKIP }}] = m[{{ M_SKIP }}];
+        st->nskip = m[{{ M_SKIP }}];
     else if (!(flags & {{ F_LOADR }}))
-        st[{{ G_NSKIP }}] = m[{{ M_NX }}];
+        st->nskip = m[{{ M_NX }}];
     if (!(flags & {{ F_MSG }}))
         return;
 {% if parts %}
     // (a part of the message: words.M_MPART; every part carries the step's words, the last continues the first's objects)
     const int S = m[{{ M_NS }}], part = m[{{ M_MPART }}];
-    st[{{ G_NS }}] = S;
-    st[{{ G_NMSG }}] = part & 0xFFFF;
-    st[{{ G_ON }}] = (part & {{ MP_LAST }}) ? 1 : 0;
+    st->ns = S;
+    st->nmsg = part & 0xFFFF;
+    st->on = (part & {{ MP_LAST }}) ? 1 : 0;
 {% else %}
     const int S = m[{{ M_NS }}];
-    st[{{ G_NS }}] = S;
-    st[{{ G_NMSG }}] = S * {{ n_msg }};
-    st[{{ G_ON }}] = 1;
+    st->ns = S;
+    st->nmsg = S * {{ n_msg }};
+    st->on = 1;
 {% endif %}
-    st[{{ G_NREP }}] = m[{{ M_NREP }}];
+    st->nrep = m[{{ M_NREP }}];
     const int npd = (m[{{ M_NREP }}] + S) >> 3;  // (1: the step ends its block, its state panels' update goes out)
-    st[{{ G_NPD }}] = npd;
-    st[{{ G_NPX }}] = npd ^ 1;
-    st[{{ G_CSHIFT }}] = m[{{ M_CSHIFT }}];
-    st[{{ G_KSHIFT }}] = m[{{ M_KSHIFT }}];
+    st->npd = npd;
+    st->npx = npd ^ 1;
+    st->cshift = m[{{ M_CSHIFT }}];
+    st->kshift = m[{{ M_KSHIFT }}];
 {% if parts %}
-    st[{{ G_MJ }}] = part >> {{ MP_J0 }};
+    st->mj = part >> {{ MP_J0 }};
 {% else %}
-    st[{{ G_MJ }}] = 0;
+    st->mj = 0;
 {% endif %}
-    st[{{ G_MS }}] = 0;
-    st[{{ G_KH }}] = 0;
-    st[{{ G_PANEL }}] = 0;
-    st[{{ G_TA }}] = 0x{{ "%x" % TAB[0] }};
-    st[{{ G_TA + 1 }}] = 0x{{ "%x" % TAB[1] }};
+    st->ms = 0;
+    st->kh = 0;
+    st->panel = 0;
+    st->ta[0] = 0x{{ "%x" % TAB[0] }};
+    st->ta[1] = 0x{{ "%x" % TAB[1] }};
 }
 
 // The next message object: object j of slot s
 void {{ p }}_gmsg(const bfloat16 *__restrict m, {{ p }}_gdw *__restrict ws)
 {
-    int32_t *__restrict st = ws->st;
-    const int j = st[{{ G_MJ }}], s = st[{{ G_MS }}];
-    const int last = s + 1 == st[{{ G_NS }}];
-    st[{{ G_MS }}] = last ? 0 : s + 1;
-    st[{{ G_MJ }}] = last ? j + 1 : j;
+    {{ p }}_gst *__restrict st = ws->st;
+    const int j = st->mj, s = st->ms;
+    const int last = s + 1 == st->ns;
+    st->ms = last ? 0 : s + 1;
+    st->mj = last ? j + 1 : j;
     aie::store_v(ws->msg.h + {{ MSGP }} * s + {{ C_LEN }} * j, aie::load_v<{{ C_LEN }}>(m));
 }
 
@@ -114,27 +114,27 @@ void {{ p }}_gmsg(const bfloat16 *__restrict m, {{ p }}_gdw *__restrict ws)
 // lanes' gates before the step (from row M_KSHIFT), the step's
 void {{ p }}_gq(const {{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws)
 {
-    int32_t *__restrict st = ws->st;
+    {{ p }}_gst *__restrict st = ws->st;
     const bfloat16 *__restrict p = x->h;
-    if (!st[{{ G_KH }}]) {
-        st[{{ G_VI }}] = 0;
+    if (!st->kh) {
+        st->vi = 0;
         {{ p }}_cp4k(ws->prm, p + {{ P_PRM // 2 }}, 10);
         // (the block's lanes before the step, and one more: ``cp4k`` copies a line at least, ggates writes the step's)
-        {{ p }}_cp4k(ws->dn, p + {{ P_D // 2 }} + 32 * st[{{ G_KSHIFT }}], st[{{ G_NREP }}] + 1);
+        {{ p }}_cp4k(ws->dn, p + {{ P_D // 2 }} + 32 * st->kshift, st->nrep + 1);
         {{ p }}_ggates(ws);
     }
-    {{ p }}_cp4k(ws->hb, p + {{ D }} * st[{{ G_CSHIFT }}], {{ 3 * 2 * D // 64 }});
+    {{ p }}_cp4k(ws->hb, p + {{ D }} * st->cshift, {{ 3 * 2 * D // 64 }});
 }
 
 // A k head's W object ([q weights | k weights]): its q block at the step's lanes, Q's panels; k's weights kept
 void {{ p }}_gqw(const {{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws)
 {
-    const int32_t *__restrict st = ws->st;
+    const {{ p }}_gst *__restrict st = ws->st;
     const bfloat16 *__restrict w = x->h;
-    const unsigned S = st[{{ G_NS }}], t0 = st[{{ G_NREP }}], m = ((1u << S) - 1u) << t0;
+    const unsigned S = st->ns, t0 = st->nrep, m = ((1u << S) - 1u) << t0;
     bfloat16 *__restrict h = ws->hb;
     float *__restrict y = ws->vt;
-    {{ p }}_rows(ws, h + {{ 3 * D }}, st[{{ G_KH }}]);
+    {{ p }}_rows(ws, h + {{ 3 * D }}, st->kh);
     {{ p }}_cblock(ws, h, w, S, t0, y);
     {{ p }}_l2panels(y, ws->xy.f, (m | m >> 8) & 0xFFu, 1, ws->qp);
     {{ p }}_cp4k(ws->cw, w + {{ 8 * D }}, {{ 16 * D // 64 }});
@@ -145,14 +145,14 @@ void {{ p }}_gqw(const {{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws)
 // the step, the next block's lanes' K panels and Gram blocks
 void {{ p }}_gk(const {{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws)
 {
-    const int32_t *__restrict st = ws->st;
+    const {{ p }}_gst *__restrict st = ws->st;
     const bfloat16 *__restrict p = x->h;
-    const int t0 = st[{{ G_NREP }}], e = t0 + st[{{ G_NS }}], n = e < 8 ? e : 8;
+    const int t0 = st->nrep, e = t0 + st->ns, n = e < 8 ? e : 8;
     bfloat16 *__restrict h = ws->kh;
     float *__restrict y = ws->vt, *__restrict sq = ws->xy.f;
     const al::panel *__restrict qp = ws->qp;
-    {{ p }}_cp4k(h, p + {{ D }} * st[{{ G_KSHIFT }}], (3 + t0) * {{ 2 * D // 64 }});
-    {{ p }}_rows(ws, h + {{ D }} * (3 + t0), 2 + st[{{ G_KH }}]);
+    {{ p }}_cp4k(h, p + {{ D }} * st->kshift, (3 + t0) * {{ 2 * D // 64 }});
+    {{ p }}_rows(ws, h + {{ D }} * (3 + t0), 2 + st->kh);
     AIE_LOOP_NO_UNROLL
     for (int c = 0; c < 1 + (e > 8); c++) {  // (the block's lanes, then the next block's)
         const int nc = c ? e - 8 : n;
@@ -168,7 +168,7 @@ void {{ p }}_gv(const {{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws)
 {
     const bfloat16 *__restrict w = x->h;
     {{ p }}_cp4k(ws->cw, w, {{ 16 * D // 64 }});
-    if (!ws->st[{{ G_KSHIFT }}])
+    if (!ws->st->kshift)
         {{ p }}_cp4k(ws->kh, w + {{ 8 * D }}, {{ 16 * D // 64 }});
 }
 
@@ -177,11 +177,11 @@ void {{ p }}_gv(const {{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws)
 // chunks' constants
 void {{ p }}_gvh(const {{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws)
 {
-    const int32_t *__restrict st = ws->st;
-    const int t0 = st[{{ G_NREP }}], e = t0 + st[{{ G_NS }}];
+    const {{ p }}_gst *__restrict st = ws->st;
+    const int t0 = st->nrep, e = t0 + st->ns;
     bfloat16 *__restrict h = ws->kh;
-    {{ p }}_cp4k(h + {{ D }} * (8 - st[{{ G_KSHIFT }}]), x->h, {{ 16 * D // 64 }});
-    {{ p }}_rows(ws, h + {{ D }} * (3 + t0), 4 + st[{{ G_VH }}]);
+    {{ p }}_cp4k(h + {{ D }} * (8 - st->kshift), x->h, {{ 16 * D // 64 }});
+    {{ p }}_rows(ws, h + {{ D }} * (3 + t0), 4 + st->vh);
     {{ p }}_cblock(ws, h, ws->cw, e < 8 ? e : 8, 0, ws->vt);
     if (e > 8)  // (the next block's lanes)
         {{ p }}_cblock(ws, h + {{ 8 * D }}, ws->cw, e - 8, 0, ws->o);

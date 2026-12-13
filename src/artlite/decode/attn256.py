@@ -114,7 +114,7 @@ from ..operators.design import COLS
 from ..operators.kmath import SIGMOID
 from ..operators.l1_layout import L1_BYTES
 from ..operators.util import Attr, cos_sin_rows, regions, rup
-from ..operators.words import WordMap
+from ..operators.words import Kind, WordMap
 from .kv import Records
 from .protocol import INK_STATE, M_MODEL, META, PHASE, SLOTS, STATES_STATE, TOK_STATE, XB, XMETA
 from .protocol import STATE as MAIN_STATE
@@ -347,8 +347,7 @@ class AttnShape:
         the gates there (unless the main core applies them), the norms and the step's V too where the octets' Q panels
         then fit the core's L1, else the Q panels that do not."""
         y = ("y", 4 * 32 * (ND + 1) * self.sets)
-        st = (STATE.size if self.spec.window else ONE_WORDS) if self.one else A_WORDS
-        own = [("st", 4 * st), y, ("ml", 4 * 64 * self.sets), ("sc", 4 * 128 * self.sets),
+        own = [("st", 4 * self.st_words), y, ("ml", 4 * 64 * self.sets), ("sc", 4 * 128 * self.sets),
                ("pp", self.ps)] + [("qsa", SLOTS * QRUN)] * self.qsa
         self.gate_tab = not self.one and not self.main_gates  # (the sigmoid's table in the core's L1)
         fixed = 2 * self.a_bytes + XB + 2 * self.r_bytes + 64 + STACK + (SIGMOID.table_words().nbytes if self.gate_tab else 0)
@@ -393,13 +392,13 @@ class AttnShape:
         assert self._ws["size"] + fixed <= L1_BYTES, (self._ws["size"], fixed)
         assert 4 * 128 * self.sets >= 4 * HD  # (kf: the scores' region)
 
-    def at(self, tail: int) -> list[tuple[int, Addr]]:
-        """The address state words abegin sets: (word, address); tail: the main core's workspace offset past its
-        residual."""
+    def at(self, tail: int) -> list[tuple[str, Addr]]:
+        """The address state words abegin sets: (its member of ``{p}_ast``, address); tail: the main core's workspace
+        offset past its residual."""
         out = []
-        names = [(A_NRM, "nrm"), (A_VN, "vn")] + [(A_GS, "gs")] * (not self.main_gates)
-        names += [(A_KR, "kr"), (A_KN, "kn"), (A_KM, "km"), (A_KB, "kb")] if self.one else []
-        for w, name in names + [(A_QA + o, f"qa{o}") for o in range((1 + (self.qc > 2)) if self.one else self.octets)]:
+        names = ["nrm", "vn"] + ["gs"] * (not self.main_gates) + (["kr", "kn", "km", "kb"] if self.one else [])
+        octets = (1 + (self.qc > 2)) if self.one else self.octets
+        for w, name in [(n, n) for n in names] + [(f"qa[{o}]", f"qa{o}") for o in range(octets)]:
             if name in self.ext:
                 a = self.ext[name]
                 out.append((w, Addr(a.base, a.off + (tail if a.base == "mw" else 0))))
@@ -454,6 +453,16 @@ class AttnShape:
         assert G >= n
         return [G * k // n for k in range(n + 1)]
 
+    @property
+    def state_kinds(self) -> tuple[Kind, ...]:
+        """The kinds of the state words past the common ones (``STATE``) the core uses: one pass's, a windowed spec's."""
+        return (ONE, *([WIN] if self.spec.window else [])) if self.one else ()
+
+    @property
+    def st_words(self) -> int:
+        """The state words: the common ones and those of ``state_kinds``."""
+        return (STATE.size if self.spec.window else ONE_WORDS) if self.one else A_WORDS
+
     def workspace(self) -> dict[str, int]:
         """Byte offsets of the core's workspace regions (and "size"). y: per set its blocks [db][row 4 x 8] fp32, then
         l (before the panels: the q rows [row][256] fp32); sc: per set the group's scores [record 4][row 4 x 8] (before
@@ -464,7 +473,8 @@ class AttnShape:
     def render(self, p: str, *, tail: int, nx_per_norm: int, xslots: int = 8) -> str:
         """nx_per_norm: the design's input objects per norm-weight object; xslots: (one pass) the slots of the design, 8
         or 16, whose main core's inputs are packed (``decode.protocol.M_SP``)."""
-        v = dict(p=p, a=Attr(self.workspace()), at=self.at(tail), QC=self.qc, NPH=self.nph, SETS=self.sets, NO=self.octets, SMAX=self.smax,
+        v = dict(p=p, a=Attr(self.workspace()), at=self.at(tail),
+                 ST=STATE.struct(f"{p}_ast", *self.state_kinds, words=self.st_words, prefix="A_"), QC=self.qc, NPH=self.nph, SETS=self.sets, NO=self.octets, SMAX=self.smax,
                  HD=HD, ND=ND, HOLD=HOLD, PS=self.ps, PO=self.po, REC_K=REC_K, REC_V=REC_V, ROWS_B=ROWS_B, eps=repr(self.eps),
                  C_LEN=self.c_len, META=META, NX_PER_NORM=nx_per_norm, OBJ=self.a_bytes, PAIR_K=2 * REC_K, NO_OBJ=32 * self.qc,
                  GATE_MAIN=self.main_gates, XS=xslots, ROUNDS=self.rounds, NORMS=self.spec.norms,

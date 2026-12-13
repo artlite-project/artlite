@@ -89,9 +89,8 @@ def test_features_overlap_unless_exclusive() -> None:
         m.exclusive(m.kind("e", extends=(post,)), post)
 
 
-
 def test_members_of_a_design() -> None:
-    """A design's struct members: the common words and its kinds', the other kinds' words unnamed."""
+    """A design's struct members: the common words and its kinds', the other kinds' words unnamed; the struct of them."""
     m = WordMap("m", 12)
     m.common.words("S_NS S_FLAGS")
     post = m.kind("post")
@@ -109,6 +108,11 @@ def test_members_of_a_design() -> None:
         m.members(post, moe, words=10, prefix="S_")
     with pytest.raises(LayoutError, match="past the 8 words"):
         m.members(moe, words=8, prefix="S_")
+    assert m.struct("x_st", post, words=10, prefix="S_").split("\n") == [
+        "struct x_st {", "    int32_t ns;", "    int32_t flags;", "    int32_t w2_[2];", "    int32_t scale;",
+        "    int32_t w5_[5];", "    [[clang::always_inline]] int32_t *w() { return reinterpret_cast<int32_t *>(this); }",
+        "};", "static_assert(sizeof(x_st) == 40);"]
+
 
 def test_kinds_of_two_maps_do_not_mix() -> None:
     a, b = WordMap("a", 4), WordMap("b", 4)

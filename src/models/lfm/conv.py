@@ -28,10 +28,10 @@ pass's region's: by its sequence). A prefill leaves rows 0 .. 5 = its last 6 row
 import numpy as np
 from ml_dtypes import bfloat16
 
+from artlite.decode import attn
 from artlite.decode.attn import TOKEN_ATT
 from artlite.decode.protocol import META, SLOTS, XB, XMETA, XPAY, packed_slots
 from artlite.operators import templating
-from artlite.operators.words import WordMap
 
 CONV = XMETA.kind("lfm conv")
 F_CONV = CONV.flag("F_CONV", 8)  # M_FLAGS of a conv region's first object (the other cores skip it and M_SKIP objects after it)
@@ -50,11 +50,12 @@ YO, HO = CH * 2 // D_BYTES, ROW // D_BYTES  # D objects of a slot's y, of a hist
 assert 4 * TAP == XPAY and H8 + 2 * ROW == 2 * XPAY and 8 * ROW == XPAY and 8 * SLOTS * 128 == XPAY
 assert YO == HO  # (a pass's y objects from its D objects, YO n + HO (6 + n): ``cemit``)
 
-# state words of the operator core (after decode.attn's A_WORDS)
-C_WORDS = 8
-STATE = WordMap("conv state", C_WORDS)
-C_NCV, C_CX, C_CJ, C_A = STATE.common.words("C_NCV C_CX C_CJ C_A", at=0)  # (C_A: the pass's first slot)
-C_PASS = STATE.common.block("C_PASS", SLOTS, at=4)  # per slot its token object's M_CPASS (the step's passes)
+# state words of the operator core past the attention's (``decode.attn.STATE``): a job's (its passes, a pass's objects after
+# its first: ``JOB_STATE``), then the pass's next object, its first slot (``st->c_a``), per slot its token object's
+# M_CPASS (the step's passes)
+STATE = attn.STATE.kind("lfm conv", extends=(attn.JOB_STATE,), exclusive_with=(attn.INK_STATE, attn.STATES_STATE))
+C_CJ, C_A = STATE.words("C_CJ C_A", at=attn.A_NJX + 1)
+C_PASS = STATE.block("C_PASS", SLOTS)
 
 
 def tap_objects(w: np.ndarray) -> np.ndarray:
@@ -132,7 +133,7 @@ class ConvJob:
     passes)."""
 
     flag = F_CONV
-    words = C_WORDS
+    state = STATE
     d_bytes = D_BYTES
 
     @staticmethod
@@ -153,14 +154,14 @@ class ConvJob:
         """(X: the suffix of the worker's kernels when they are page code: ``decode.attn.Attn(pages=)``; after the
         attention's workspace struct)"""
         return _SRC.render(p=p, X=X, c=self.layout(), CH=CH, WIDTH=WIDTH, ROW=ROW, TAP=TAP, XPAY=XPAY,
-                           META=META, OBJS=OBJS, D_BYTES=D_BYTES, YO=YO, HO=HO, SLOTS=SLOTS, **STATE.consts(), **consts)
+                           META=META, OBJS=OBJS, D_BYTES=D_BYTES, YO=YO, HO=HO, SLOTS=SLOTS, **consts)
 
     def begin_src(self, p: str) -> str:
         """abegin's call for an F_CONV object (x, ws in scope)."""
         return f"{p}_cbegin(x, ws);"
 
-    def token_src(self, A_WORDS: int) -> str:
+    def token_src(self) -> str:
         """abegin's lines for a token object of the first kind t (m, st, t in scope): its slot's pass; the step's first
         pass from slot 0."""
-        return (f"st[{A_WORDS + C_PASS} + t] = m[{M_CPASS}];\n"
-                f"            st[{A_WORDS + C_A}] = 0;")
+        return (f"st->c_pass[t] = m[{M_CPASS}];\n"
+                "            st->c_a = 0;")

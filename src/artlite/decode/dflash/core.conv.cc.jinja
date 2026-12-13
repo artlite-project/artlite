@@ -1,7 +1,9 @@
 {% from "artlite/decode/protocol.macros.cc.jinja" import lper %}
 
-// The conv core (``decode.dflash.core``'s docstring); its workspace: DFlashShape.conv_workspace()
-{{ region_struct(p ~ "_vw", v, st="int32_t", res="float", cs="bfloat16", dyn="bfloat16", ir="float") }}
+// The conv core (``decode.dflash.core``'s docstring): its state words (``CONV_STATE``), its workspace
+// (DFlashShape.conv_workspace())
+{{ VST }}
+{{ region_struct(p ~ "_vw", v, st=p ~ "_vst", res="float", cs="bfloat16", dyn="bfloat16", ir="float") }}
 
 namespace {
 
@@ -31,23 +33,23 @@ extern "C" {
 __attribute__((minsize)) void {{ p }}_vbegin(const {{ p }}_xo *__restrict x, {{ p }}_vw *__restrict ws)
 {
     const int32_t *__restrict m = x->m;
-    int32_t *__restrict st = ws->st;
+    {{ p }}_vst *__restrict st = ws->st;
     const int flags = m[{{ M_FLAGS }}];
-    st[{{ V_NSKIP }}] = 0;
-    st[{{ V_NOBJ }}] = 0;
-    st[{{ V_NE }}] = 0;
+    st->nskip = 0;
+    st->nobj = 0;
+    st->ne = 0;
     if (flags & {{ F_CV }}) {
-        st[{{ V_NOBJ }}] = m[{{ M_SKIP }}];
-        st[{{ V_NE }}] = m[{{ M_CVNE }}];
-        st[{{ V_OP }}] = m[{{ M_CVOP }}];
-        st[{{ V_I }}] = 0;
-        st[{{ V_IE }}] = 0;
+        st->nobj = m[{{ M_SKIP }}];
+        st->ne = m[{{ M_CVNE }}];
+        st->op = m[{{ M_CVOP }}];
+        st->i = 0;
+        st->ie = 0;
         al::copy<{{ 3 * H8 }}, 32>(ws->cs, x->h);
     } else if (!(flags & {{ F_MAIN }})) {
-        st[{{ V_NSKIP }}] = m[{{ M_SKIP }}];
+        st->nskip = m[{{ M_SKIP }}];
     } else if (!(flags & {{ F_LOADR }})) {  // (its input objects: of 8 / M_SP strips)
         const int sp = m[{{ M_SP }}], lper = {{ lper("sp", 8) }};
-        st[{{ V_NSKIP }}] = (m[{{ M_NX }}] + (1 << lper) - 1) >> lper;
+        st->nskip = (m[{{ M_NX }}] + (1 << lper) - 1) >> lper;
     }
 }
 
@@ -55,9 +57,9 @@ __attribute__((minsize)) void {{ p }}_vbegin(const {{ p }}_xo *__restrict x, {{ 
 __attribute__((minsize)) void {{ p }}_vobj(const {{ p }}_xo *__restrict x, {{ p }}_vw *__restrict ws)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = ws->st;
-    const int op = st[{{ V_OP }}], i = st[{{ V_I }}];
-    st[{{ V_I }}] = i + 1;
+    {{ p }}_vst *__restrict st = ws->st;
+    const int op = st->op, i = st->i;
+    st->i = i + 1;
     const bfloat16 *__restrict pay = x->h;
     if (op == {{ CV_IN }}) {
         al::copy<{{ 8 * DYN_ROWS }}, 32>(ws->dyn, pay);
@@ -89,11 +91,11 @@ __attribute__((minsize)) void {{ p }}_vobj(const {{ p }}_xo *__restrict x, {{ p 
 void {{ p }}_vout({{ p }}_vw *__restrict ws, bfloat16 *__restrict d, const float *__restrict sq)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = ws->st;
-    const int e = st[{{ V_IE }}];
-    st[{{ V_IE }}] = e + 1;
+    {{ p }}_vst *__restrict st = ws->st;
+    const int e = st->ie;
+    st->ie = e + 1;
     const float *__restrict r = ws->res + 64 * 16 * e;
-    if (st[{{ V_OP }}] != {{ CV_IN }}) {
+    if (st->op != {{ CV_IN }}) {
         AIE_LOOP_NO_UNROLL
         for (int k = 0; k < 16; k++)
             aie::store_v(d + 64 * k, aie::accum<accfloat, 64>(aie::load_v<64>(r + 64 * k)).template to_vector<bfloat16>());

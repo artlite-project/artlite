@@ -5,10 +5,10 @@
 __attribute__((noinline)) void {{ p }}_ggates(const float *__restrict hab, {{ p }}_gdw *__restrict ws)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const int32_t *__restrict st = ws->st;
-    const int S = st[{{ G_NS }}] + (st[{{ G_BR }}] >> 8);
+    const {{ p }}_gst *__restrict st = ws->st;
+    const int S = st->ns + (st->br >> 8);
     const float *__restrict prm = ws->prm;
-    float *__restrict dn = ws->dn + 16 * st[{{ G_NREP }}];
+    float *__restrict dn = ws->dn + 16 * st->nrep;
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < S; s++) {
         const aie::vector<float, 16> ab = aie::load_v<16>(hab + {{ C_LEN // 2 }} * s);  // (alpha HC | beta HC | ..)
@@ -24,9 +24,9 @@ __attribute__((noinline)) void {{ p }}_ggates(const float *__restrict hab, {{ p 
 // The step's rows of a block (a branch's after the chain's), [half 2][slot 8][64] at r -> h ([row][D] bf16)
 __attribute__((noinline)) void {{ p }}_rows({{ p }}_gdw *__restrict ws, bfloat16 *__restrict h, const bfloat16 *__restrict r)
 {
-    const int32_t *__restrict st = ws->st;
+    const {{ p }}_gst *__restrict st = ws->st;
     AIE_LOOP_NO_UNROLL
-    for (int s = 0; s < st[{{ G_NS }}] + (st[{{ G_BR }}] >> 8); s++) {
+    for (int s = 0; s < st->ns + (st->br >> 8); s++) {
         aie::store_v(h + {{ D }} * s, aie::load_v<64>(r + 64 * s));
         aie::store_v(h + {{ D }} * s + 64, aie::load_v<64>(r + {{ 64 * SMAX }} + 64 * s));
     }
@@ -38,7 +38,7 @@ __attribute__((noinline)) void {{ p }}_cblock({{ p }}_gdw *__restrict ws, const 
                                             int n, int l0, float *__restrict y)
 {
     bfloat16 *__restrict yc = ws->zb, *__restrict tt = ws->cc.h;
-    const int32_t *__restrict st = ws->st;
+    const {{ p }}_gst *__restrict st = ws->st;
     {{ p }}_pconv(r, w, yc, n, l0);
     {{ p }}_silu(yc, tt, y, st);
     {{ p }}_silu(yc + {{ 4 * D }}, tt, y + {{ 4 * D }}, st);
@@ -50,12 +50,12 @@ __attribute__((noinline)) void {{ p }}_cblock({{ p }}_gdw *__restrict ws, const 
 __attribute__((noinline, minsize)) void {{ p }}_bconv({{ p }}_gdw *__restrict ws, const bfloat16 *__restrict r3, const bfloat16 *__restrict rb,
                                                     const bfloat16 *__restrict w, float *__restrict y)
 {
-    const int32_t *__restrict st = ws->st;
-    const int L = st[{{ G_BR }}] >> 8;
+    const {{ p }}_gst *__restrict st = ws->st;
+    const int L = st->br >> 8;
     bfloat16 *__restrict r = {{ p }}_branch(ws)->r;
     {{ p }}_cp4k(r, r3, {{ 3 * 2 * D // 64 }});
     {{ p }}_cp4k(r + {{ 3 * D }}, rb, L * {{ 2 * D // 64 }});
-    {{ p }}_cblock(ws, r, w, L, st[{{ G_BN }}] - L, y);
+    {{ p }}_cblock(ws, r, w, L, st->bn - L, y);
 }
 
 }  // namespace
@@ -68,47 +68,47 @@ extern "C" {
 __attribute__((minsize)) void {{ p }}_gbegin(const {{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws)
 {
     const int32_t *__restrict m = x->m;
-    int32_t *__restrict st = ws->st;
+    {{ p }}_gst *__restrict st = ws->st;
     const int flags = m[{{ M_FLAGS }}];
-    st[{{ G_NSKIP }}] = 0;
-    st[{{ G_ON }}] = 0;
+    st->nskip = 0;
+    st->on = 0;
     if (flags & {{ F_GIN }}) {  // (a branching step: S counts the chain's slots; the branch chunk the lanes 0 .. t0 + c + L)
         const int br = m[{{ M_BRANCH }}];
-        st[{{ G_NS }}] = m[{{ M_NS }}] - (br >> 8);
-        st[{{ G_NREP }}] = m[{{ M_NREP }}];
-        st[{{ G_CSHIFT }}] = m[{{ M_CSHIFT }}];
-        st[{{ G_KSHIFT }}] = m[{{ M_KSHIFT }}];
-        st[{{ G_BR }}] = br;
-        st[{{ G_BN }}] = br ? m[{{ M_NREP }}] + (br & 255) + (br >> 8) : 0;
-        const int ends = m[{{ M_NREP }}] + st[{{ G_NS }}] >= 8;
-        st[{{ G_NPD }}] = ends ? 16 : 0;
-        st[{{ G_NPX }}] = ends ? 0 : 16;
+        st->ns = m[{{ M_NS }}] - (br >> 8);
+        st->nrep = m[{{ M_NREP }}];
+        st->cshift = m[{{ M_CSHIFT }}];
+        st->kshift = m[{{ M_KSHIFT }}];
+        st->br = br;
+        st->bn = br ? m[{{ M_NREP }}] + (br & 255) + (br >> 8) : 0;
+        const int ends = m[{{ M_NREP }}] + st->ns >= 8;
+        st->npd = ends ? 16 : 0;
+        st->npx = ends ? 0 : 16;
     }
     if (flags & {{ F_GDN }}) {
         const float *__restrict pay = x->f;
         {{ p }}_cp4k(ws->prm, pay + {{ H_PRM // 4 }}, 10);
-        {{ p }}_cp4k(ws->dn, pay + {{ H_DN // 4 }} + 16 * st[{{ G_KSHIFT }}], st[{{ G_NREP }}]);
-        st[{{ G_TA }}] = 0x{{ "%x" % TAB[0] }};
-        st[{{ G_TA + 1 }}] = 0x{{ "%x" % TAB[1] }};
+        {{ p }}_cp4k(ws->dn, pay + {{ H_DN // 4 }} + 16 * st->kshift, st->nrep);
+        st->ta[0] = 0x{{ "%x" % TAB[0] }};
+        st->ta[1] = 0x{{ "%x" % TAB[1] }};
         {{ p }}_ggates(pay + {{ H_AB // 4 }}, ws);
         // (the branch chunk's gates at dn's lanes 16 ..: the chain's up to the branch's parent, then the branch's)
-        if (const int nb = st[{{ G_BN }}]) {
-            const int L = st[{{ G_BR }}] >> 8;
+        if (const int nb = st->bn) {
+            const int L = st->br >> 8;
             float *__restrict dn = ws->dn;
             {{ p }}_cp4k(dn + 256, dn, nb - L);
-            {{ p }}_cp4k(dn + 256 + 16 * (nb - L), dn + 16 * (st[{{ G_NREP }}] + st[{{ G_NS }}]), L);
+            {{ p }}_cp4k(dn + 256 + 16 * (nb - L), dn + 16 * (st->nrep + st->ns), L);
         }
-        st[{{ G_CB }}] = 0;
-        st[{{ G_PANEL }}] = 0;
-        st[{{ G_KH }}] = 0;
-        st[{{ G_VI }}] = 0;
-        st[{{ G_VH }}] = 0;
-        st[{{ G_ON }}] = 1;
+        st->cb = 0;
+        st->panel = 0;
+        st->kh = 0;
+        st->vi = 0;
+        st->vh = 0;
+        st->on = 1;
     } else if (!(flags & {{ F_MAIN }})) {
-        st[{{ G_NSKIP }}] = m[{{ M_SKIP }}];
+        st->nskip = m[{{ M_SKIP }}];
     } else if (!(flags & {{ F_LOADR }})) {  // (its input objects: of XS / M_SP strips, XS the main core's slots)
         const int sp = m[{{ M_SP }}], lper = {{ lper("sp", XS) }};
-        st[{{ G_NSKIP }}] = (m[{{ M_NX }}] + (1 << lper) - 1) >> lper;
+        st->nskip = (m[{{ M_NX }}] + (1 << lper) - 1) >> lper;
     }
 }
 
@@ -117,16 +117,16 @@ __attribute__((minsize)) void {{ p }}_gbegin(const {{ p }}_xo *__restrict x, {{ 
 // -> vh (from M_KSHIFT 8 on: none of them)
 __attribute__((minsize)) void {{ p }}_gw(const {{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws)
 {
-    const int32_t *__restrict st = ws->st;
+    const {{ p }}_gst *__restrict st = ws->st;
     const bfloat16 *__restrict w = x->h;
     {{ p }}_cp4k(ws->cw, w, {{ 16 * D // 64 }});
-    if (st[{{ G_CB }}] == 0) {
-        const int c0 = st[{{ G_CSHIFT }}];
+    if (st->cb == 0) {
+        const int c0 = st->cshift;
         AIE_LOOP_NO_UNROLL
         for (int i = 0; i < 3; i++)
             if (c0 + i < 8)
                 {{ p }}_cp4k(ws->hb + {{ D }} * i, w + {{ 8 * D }} + {{ D }} * (c0 + i), {{ 2 * D // 64 }});
-    } else if (!st[{{ G_KSHIFT }}]) {
+    } else if (!st->kshift) {
         {{ p }}_cp4k(ws->vh, w + {{ 8 * D }}, {{ 16 * D // 64 }});
     }
 }
@@ -136,16 +136,16 @@ __attribute__((minsize)) void {{ p }}_gw(const {{ p }}_xo *__restrict x, {{ p }}
 // lanes, Q's panels; a k or v block's ([its history's rows 8 .. 23]): the rows into vh (from row M_KSHIFT on)
 void {{ p }}_gconv(const {{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws)
 {
-    int32_t *__restrict st = ws->st;
+    {{ p }}_gst *__restrict st = ws->st;
     const bfloat16 *__restrict r8 = x->h;
-    const int b = st[{{ G_CB }}];
-    st[{{ G_CB }}] = b + 1;
+    const int b = st->cb;
+    st->cb = b + 1;
     if (b) {
-        {{ p }}_cp4k(ws->vh + {{ D }} * (8 - st[{{ G_KSHIFT }}]), r8, {{ 32 * D // 64 }});
+        {{ p }}_cp4k(ws->vh + {{ D }} * (8 - st->kshift), r8, {{ 32 * D // 64 }});
         return;
     }
     bfloat16 *__restrict h = ws->hb;
-    const unsigned S = st[{{ G_NS }}], t0 = st[{{ G_NREP }}], c0 = st[{{ G_CSHIFT }}], m = ((1u << S) - 1u) << t0;
+    const unsigned S = st->ns, t0 = st->nrep, c0 = st->cshift, m = ((1u << S) - 1u) << t0;
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < 3; i++)
         if (c0 + i >= 8)
@@ -154,8 +154,8 @@ void {{ p }}_gconv(const {{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws)
     float *__restrict y = ws->vt;
     {{ p }}_cblock(ws, h, ws->cw, S, t0, y);
     {{ p }}_l2panels(y, ws->xy.f, (m | m >> 8) & 0xFFu, 1, ws->qp);
-    if (const int nb = st[{{ G_BN }}]) {  // (the branch's Q at its lanes: its parent's rows before it, slots c - 2 .. c)
-        const int br = st[{{ G_BR }}], L = br >> 8;
+    if (const int nb = st->bn) {  // (the branch's Q at its lanes: its parent's rows before it, slots c - 2 .. c)
+        const int br = st->br, L = br >> 8;
         {{ p }}_bconv(ws, h + {{ D }} * (br & 255), h + {{ D }} * (3 + S), ws->cw, y);
         {{ p }}_l2panels(y, ws->xy.f, (1u << nb) - (1u << (nb - L)), 1, {{ p }}_branch(ws)->q);
     }
@@ -167,22 +167,22 @@ void {{ p }}_gconv(const {{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws)
 // past the block's end in the step, the next block's lanes' K panels; then the helper's Gram blocks (``hgdn``)
 void {{ p }}_gk(const {{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws)
 {
-    int32_t *__restrict st = ws->st;
-    const int t0 = st[{{ G_NREP }}], e = t0 + st[{{ G_NS }}], n = e < 8 ? e : 8, nb = st[{{ G_BN }}];
+    {{ p }}_gst *__restrict st = ws->st;
+    const int t0 = st->nrep, e = t0 + st->ns, n = e < 8 ? e : 8, nb = st->bn;
     bfloat16 *__restrict h = ws->vh;
     float *__restrict y = ws->vt, *__restrict sq = ws->xy.f;
     {{ p }}_rows(ws, h + {{ D }} * (3 + t0), x->h);
     {{ p }}_cblock(ws, h, ws->cw, n, 0, y);
     {{ p }}_l2panels(y, sq, (1u << n) - 1u, 0, ws->kq);
     if (nb) {
-        {{ p }}_bconv(ws, h + {{ D }} * (nb - (st[{{ G_BR }}] >> 8)), h + {{ D }} * (3 + e), ws->cw, y);
+        {{ p }}_bconv(ws, h + {{ D }} * (nb - (st->br >> 8)), h + {{ D }} * (3 + e), ws->cw, y);
         {{ p }}_l2panels(y, sq, (1u << nb) - 1u, 0, {{ p }}_branch(ws)->k);
     }
     if (e > 8) {  // (the next block's lanes)
         {{ p }}_cblock(ws, h + {{ 8 * D }}, ws->cw, e - 8, 0, y);
         {{ p }}_l2panels(y, sq, (1u << (e - 8)) - 1u, 0, ws->k2);
     }
-    st[{{ G_HK }}] = 1;
+    st->hk = 1;
     release(ws, {{ 48 + L_HRDY }}, 1);
 }
 
@@ -191,22 +191,22 @@ void {{ p }}_gk(const {{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws)
 // do not take), z kept; then (the k head's Gram blocks through) the helper's chunk constants
 void {{ p }}_gvr(const {{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws)
 {
-    int32_t *__restrict st = ws->st;
-    const int t0 = st[{{ G_NREP }}], e = t0 + st[{{ G_NS }}];
+    {{ p }}_gst *__restrict st = ws->st;
+    const int t0 = st->nrep, e = t0 + st->ns;
     const bfloat16 *__restrict r = x->h;
     bfloat16 *__restrict h = ws->vh;
     {{ p }}_rows(ws, h + {{ D }} * (3 + t0), r);
     {{ p }}_cp4k(ws->zr, r + {{ 8 * D }}, {{ 16 * D // 64 }});
     {{ p }}_cblock(ws, h, ws->cw, e < 8 ? e : 8, 0, ws->vt);
     // (the branch's V: the chain lanes from zb, then the branch's rows at its lanes, SiLU into vb)
-    if (const int nb = st[{{ G_BN }}])
-        {{ p }}_bconv(ws, h + {{ D }} * (nb - (st[{{ G_BR }}] >> 8)), h + {{ D }} * (3 + e), ws->cw,
+    if (const int nb = st->bn)
+        {{ p }}_bconv(ws, h + {{ D }} * (nb - (st->br >> 8)), h + {{ D }} * (3 + e), ws->cw,
                       {{ p }}_branch(ws)->v);
     if (e > 8)  // (the next block's lanes)
         {{ p }}_cblock(ws, h + {{ 8 * D }}, ws->cw, e - 8, 0, ws->o);
-    if (st[{{ G_HK }}]) {  // (the k head's first v head: its Gram blocks first)
+    if (st->hk) {  // (the k head's first v head: its Gram blocks first)
         acquire_greater_equal(ws, {{ 48 + L_HDONE }}, 1);
-        st[{{ G_HK }}] = 0;
+        st->hk = 0;
     }
     release(ws, {{ 48 + L_HRDY }}, 1);
 }
@@ -224,22 +224,22 @@ void {{ p }}_hgdn({{ p }}_gdw *__restrict gws, uint8_t *__restrict hs)
 {
     acquire_greater_equal(gws, {{ L_HRDY }}, 1);
     {{ p }}_gdw *__restrict ws = gws;
-    const int32_t *__restrict st = ws->st;
-    const int nc = 1 + (st[{{ G_NREP }}] + st[{{ G_NS }}] > 8);
-    if (st[{{ G_HK }}] == 2)  // (the step's end: its scratch, which held a branch, is the helper's again)
+    const {{ p }}_gst *__restrict st = ws->st;
+    const int nc = 1 + (st->nrep + st->ns > 8);
+    if (st->hk == 2)  // (the step's end: its scratch, which held a branch, is the helper's again)
         return;
-    if (st[{{ G_HK }}]) {
+    if (st->hk) {
         {{ p }}_gram(ws->kq, ws->qp, ws->gg, ws->kt);
         if (nc > 1)
             {{ p }}_gram(ws->k2, ws->qp, ws->gg + 128, nullptr);
-        if (st[{{ G_BN }}])  // (the branch chunk's)
+        if (st->bn)  // (the branch chunk's)
             {{ p }}_gram({{ p }}_branch(ws)->k, {{ p }}_branch(ws)->q,
                          ws->gg + 256, nullptr);
     } else {
         AIE_LOOP_NO_UNROLL
         for (int c = 0; c < nc; c++)
             {{ p }}_vhead(gws, c);
-        if (st[{{ G_BN }}])
+        if (st->bn)
             {{ p }}_vhead(gws, 2);
     }
     release(gws, {{ L_HDONE }}, 1);

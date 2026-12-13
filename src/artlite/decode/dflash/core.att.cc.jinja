@@ -1,8 +1,11 @@
 {% from "artlite/decode/protocol.macros.cc.jinja" import lper %}
 
-// The attention core (``decode.dflash.core``'s docstring). Its workspace: DFlashShape.workspace(); a region whose address a
-// state word holds (DFlashShape.ext: in the main core's memory): al::addr<T>(ws->st[w])
-{{ region_struct(p ~ "_ws", a, st="int32_t", y="float", ml="float", sc={"f": "float", "p": "al::pstep"}, pp="al::panel",
+// The attention core (``decode.dflash.core``'s docstring). Its state words (``STATE``)
+{{ ST }}
+
+// Its workspace: DFlashShape.workspace(); a region whose address a state word holds (DFlashShape.ext: in the main core's
+// memory): al::addr<T> of the word (``st->nrm``)
+{{ region_struct(p ~ "_ws", a, st=p ~ "_ast", y="float", ml="float", sc={"f": "float", "p": "al::pstep"}, pp="al::panel",
                  qa0="al::panel", qa1="al::panel") }}
 
 // An A object: a ring object (its two pairs of K records, then its two of V records: [d-block][record 2] panels), or the
@@ -203,65 +206,65 @@ extern "C" {
 __attribute__((minsize)) void {{ p }}_abegin(const {{ p }}_xo *__restrict x, {{ p }}_ws *__restrict ws, int32_t *__restrict mw)
 {
     const int32_t *__restrict m = x->m;
-    int32_t *__restrict st = ws->st;
+    {{ p }}_ast *__restrict st = ws->st;
     const int flags = m[{{ M_FLAGS }}];
     for (int i = 0; i < {{ A_LPER }}; i++)
-        st[i] = 0;
+        st->w()[i] = 0;
     if (flags & {{ F_MAIN }}) {
         if (!(flags & {{ F_LOADR }})) {
             const int nx = m[{{ M_NX }}], sp = m[{{ M_SP }}], lper = {{ lper("sp", SLOTS) }};
-            st[{{ A_LPER }}] = lper;
+            st->lper = lper;
             if (flags & {{ F_NORM }}) {
-                st[{{ A_NNO }}] = (nx + {{ NX_PER_NORM - 1 }}) / {{ NX_PER_NORM }};
-                st[{{ A_XL }}] = nx;
+                st->nno = (nx + {{ NX_PER_NORM - 1 }}) / {{ NX_PER_NORM }};
+                st->xl = nx;
             } else {
-                st[{{ A_NXSKIP }}] = (nx + (1 << lper) - 1) >> lper;
+                st->nxskip = (nx + (1 << lper) - 1) >> lper;
             }
-            st[{{ A_NASKIP }}] = m[{{ M_NT }}];
+            st->naskip = m[{{ M_NT }}];
         }
         return;
     }
     if (!(flags & {{ F_ATT }})) {
-        st[{{ A_NXSKIP }}] = m[{{ M_SKIP }}];
+        st->nxskip = m[{{ M_SKIP }}];
         return;
     }
     const int S = m[{{ M_NS }}], inj = m[{{ M_INJ }}];
-    st[{{ A_NSTEP }}] = 1;
-    st[{{ A_NQ }}] = S;
-    st[{{ A_S }}] = S;
-    st[{{ A_P }}] = m[{{ M_POS }}];
-    st[{{ A_INJ }}] = inj;
-    st[{{ A_KEEP }}] = m[{{ M_KEEP }}];
-    st[{{ A_NE1 }}] = inj ? {{ NE_INJ }} : 0;
-    st[{{ A_NOBJ }}] = m[{{ M_ANOBJ }}];
-    st[{{ A_NE }}] = inj ? 0 : {{ NO_OBJ }};
-    st[{{ A_G0 }}] = m[{{ M_G0 }}];
-    st[{{ A_I }}] = 0;
-    st[{{ A_QS }}] = 0;
-    st[{{ A_EIDX }}] = 0;
+    st->nstep = 1;
+    st->nq = S;
+    st->s = S;
+    st->p = m[{{ M_POS }}];
+    st->inj = inj;
+    st->keep = m[{{ M_KEEP }}];
+    st->ne1 = inj ? {{ NE_INJ }} : 0;
+    st->nobj = m[{{ M_ANOBJ }}];
+    st->ne = inj ? 0 : {{ NO_OBJ }};
+    st->g0 = m[{{ M_G0 }}];
+    st->i = 0;
+    st->qs = 0;
+    st->eidx = 0;
 {% for w, off in at %}
-    st[{{ w }}] = al::word(mw) + {{ off }};
+    st->{{ w }} = al::word(mw) + {{ off }};
 {% endfor %}
 }
 
 // A main core's norm-weight object: the input objects under it
 __attribute__((minsize)) void {{ p }}_anb({{ p }}_ws *__restrict ws)
 {
-    int32_t *__restrict st = ws->st;
-    const int left = st[{{ A_XL }}], n = left > {{ NX_PER_NORM }} ? {{ NX_PER_NORM }} : left;
-    st[{{ A_NXN }}] = (n + (1 << st[{{ A_LPER }}]) - 1) >> st[{{ A_LPER }}];
-    st[{{ A_XL }}] = left - n;
+    {{ p }}_ast *__restrict st = ws->st;
+    const int left = st->xl, n = left > {{ NX_PER_NORM }} ? {{ NX_PER_NORM }} : left;
+    st->nxn = (n + (1 << st->lper) - 1) >> st->lper;
+    st->xl = left - n;
 }
 
 // The rope object: the rows' cos, sin ([slot 8][cos 64 | sin 64] fp32); the norms: q_norm x log2(e) / sqrt(HD), k_norm
 __attribute__((minsize)) void {{ p }}_arope(const {{ p }}_xo *__restrict x, {{ p }}_ws *__restrict ws)
 {
-    al::copy<{{ 128 * 8 }}, 16>(al::addr<float>(ws->st[{{ A_ROPE }}]), x->f);
+    al::copy<{{ 128 * 8 }}, 16>(al::addr<float>(ws->st->rope), x->f);
 }
 
 __attribute__((minsize)) void {{ p }}_anorm(const {{ p }}_xo *__restrict x, {{ p }}_ws *__restrict ws)
 {
-    al::copy<{{ 2 * HD }}, 16>(al::addr<float>(ws->st[{{ A_NRM }}]), x->f);
+    al::copy<{{ 2 * HD }}, 16>(al::addr<float>(ws->st->nrm), x->f);
 }
 
 // The next row's object ([q 4 heads | K | V], an injection's [K | V]): q (head h's octet h, row s) normed, rotated; K (normed, rotated)
@@ -269,21 +272,21 @@ __attribute__((minsize)) void {{ p }}_anorm(const {{ p }}_xo *__restrict x, {{ p
 __attribute__((minsize)) void {{ p }}_aq(const {{ p }}_xo *__restrict x, {{ p }}_ws *__restrict ws, {{ p }}_obj *__restrict a)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = ws->st;
-    const int s = st[{{ A_QS }}], inj = st[{{ A_INJ }}];
-    st[{{ A_QS }}] = s + 1;
+    {{ p }}_ast *__restrict st = ws->st;
+    const int s = st->qs, inj = st->inj;
+    st->qs = s + 1;
     const bfloat16 *__restrict pay = x->h;
-    const float *__restrict nrm = al::addr<float>(ws->st[{{ A_NRM }}]);
-    const float *__restrict cs = al::addr<float>(ws->st[{{ A_ROPE }}]) + {{ HD }} * s;
+    const float *__restrict nrm = al::addr<float>(st->nrm);
+    const float *__restrict cs = al::addr<float>(st->rope) + {{ HD }} * s;
     if (!inj) {
         AIE_LOOP_NO_UNROLL
         for (int h = 0; h < {{ QC }}; h++)
             {{ p }}_norm_rope(pay + {{ HD }} * h, nrm, cs, ws->y + {{ HD }} * (8 * h + s));
-    } else if (s >= st[{{ A_KEEP }}]) {
+    } else if (s >= st->keep) {
         return;
     }
     const bfloat16 *__restrict kv = pay + (inj == 1 ? 0 : {{ QC * HD }});  // (inj 2: a block's own q objects, its write-back)
-    const int q = st[{{ A_P }}] + s, slot = (q >> 3) & 1, j = q & 7;
+    const int q = st->p + s, slot = (q >> 3) & 1, j = q & 7;
     float *__restrict kf = ws->sc.f;  // (the scores' region, before the cache)
     {{ p }}_norm_rope(kv, nrm + {{ HD }}, cs, kf);
     {{ p }}_krow(kf, a->rows[slot] + 8 * j);
@@ -295,11 +298,11 @@ __attribute__((minsize)) void {{ p }}_aq(const {{ p }}_xo *__restrict x, {{ p }}
 __attribute__((minsize)) void {{ p }}_aopen({{ p }}_ws *__restrict ws, {{ p }}_obj *__restrict a)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = ws->st;
-    const int p = st[{{ A_P }}], r = p >> 3, odd = r & 1;
-    al::panel *__restrict ko = al::addr<al::panel>(ws->st[{{ A_KO }}]), *__restrict vo = al::addr<al::panel>(ws->st[{{ A_VO }}]);
-    if (st[{{ A_INJ }}]) {
-        const int end = p + st[{{ A_KEEP }}], rc = (end >> 3) - 1;  // (the record it closes, when it reaches its end)
+    {{ p }}_ast *__restrict st = ws->st;
+    const int p = st->p, r = p >> 3, odd = r & 1;
+    al::panel *__restrict ko = al::addr<al::panel>(st->ko), *__restrict vo = al::addr<al::panel>(st->vo);
+    if (st->inj) {
+        const int end = p + st->keep, rc = (end >> 3) - 1;  // (the record it closes, when it reaches its end)
         if (rc >= r) {
             const int sl = rc & 1;
             {{ p }}_krec(a->rows[sl], ko);
@@ -307,7 +310,7 @@ __attribute__((minsize)) void {{ p }}_aopen({{ p }}_ws *__restrict ws, {{ p }}_o
         }
         return;
     }
-    const int S = st[{{ A_S }}], last = p + S;  // (the rows see the whole block{{ ", a causal one up to their own" if CAUSAL }})
+    const int S = st->s, last = p + S;  // (the rows see the whole block{{ ", a causal one up to their own" if CAUSAL }})
     float *__restrict q = ws->y;
     {{ p }}_qpan<2>(q, ws->qa0);
     {{ p }}_qpan<2>(q + {{ 16 * HD }}, ws->qa1);
@@ -330,10 +333,10 @@ __attribute__((minsize)) void {{ p }}_aopen({{ p }}_ws *__restrict ws, {{ p }}_o
 void {{ p }}_aobj({{ p }}_obj *__restrict a, {{ p }}_ws *__restrict ws)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = ws->st;
-    const int i = st[{{ A_I }}];
-    st[{{ A_I }}] = i + 1;
-    const int p = st[{{ A_P }}], lo = p - {{ WINDOW }} + 1, end = 8 * (p >> 3), r = 4 * (st[{{ A_G0 }}] + i);
+    {{ p }}_ast *__restrict st = ws->st;
+    const int i = st->i;
+    st->i = i + 1;
+    const int p = st->p, lo = p - {{ WINDOW }} + 1, end = 8 * (p >> 3), r = 4 * (st->g0 + i);
     if (8 * (r + 4) <= lo || 8 * r >= end)
         return;
     float *__restrict sc = ws->sc.f;
@@ -363,9 +366,9 @@ __attribute__((minsize)) void {{ p }}_aend({{ p }}_ws *__restrict ws)
 void {{ p }}_aemit({{ p }}_ws *__restrict ws, bfloat16 *__restrict r)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = ws->st;
-    const int e = st[{{ A_EIDX }}];
-    st[{{ A_EIDX }}] = e + 1;
+    {{ p }}_ast *__restrict st = ws->st;
+    const int e = st->eidx;
+    st->eidx = e + 1;
     const int o = e >> 4, db = e & 15;
     const float *__restrict y = ws->y + {{ 64 * (ND + 1) }} * o + 32 * db;
     const float *__restrict il = ws->ml + 128 * o + 32;
@@ -378,13 +381,13 @@ void {{ p }}_aemit({{ p }}_ws *__restrict ws, bfloat16 *__restrict r)
 // it when none closes)
 __attribute__((minsize)) void {{ p }}_aemit1({{ p }}_ws *__restrict ws, bfloat16 *__restrict r, const {{ p }}_obj *__restrict a)
 {
-    int32_t *__restrict st = ws->st;
-    const int e = st[{{ A_EIDX }}];
-    st[{{ A_EIDX }}] = e + 1;
+    {{ p }}_ast *__restrict st = ws->st;
+    const int e = st->eidx;
+    st->eidx = e + 1;
     const int n = {{ OPEN_BYTES // (2 * C_LEN) }}, nr = {{ REC_K // (2 * C_LEN) }};
     const bfloat16 *__restrict src = e < n ? a->raw + {{ C_LEN }} * e
-                                   : e < n + nr ? al::addr<const bfloat16>(ws->st[{{ A_KO }}]) + {{ C_LEN }} * (e - n)
-                                                : al::addr<const bfloat16>(ws->st[{{ A_VO }}]) + {{ C_LEN }} * (e - n - nr);
+                                   : e < n + nr ? al::addr<const bfloat16>(st->ko) + {{ C_LEN }} * (e - n)
+                                                : al::addr<const bfloat16>(st->vo) + {{ C_LEN }} * (e - n - nr);
     aie::store_v(r, aie::load_v<{{ C_LEN }}>(src));
 }
 

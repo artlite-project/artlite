@@ -1,6 +1,7 @@
 
-// The GDN core's workspace (GdnShape.workspace())
-{{ region_struct(p ~ "_gdw", g, **gtypes) }}
+// The GDN core's state words (``gdn.STATE``) and workspace (GdnShape.workspace())
+{{ ST }}
+{{ region_struct(p ~ "_gdw", g, st=p ~ "_gst", **gtypes) }}
 
 namespace {
 
@@ -13,7 +14,7 @@ namespace {
 __attribute__((noinline)) void {{ p }}_ggates({{ p }}_gdw *__restrict ws)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const int S = ws->st[{{ G_NS }}];
+    const int S = ws->st->ns;
     const float *__restrict prm = ws->prm;
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < S; s++) {
@@ -41,52 +42,52 @@ extern "C" {
 void {{ p }}_gbegin(const {{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws)
 {
     const int32_t *__restrict m = x->m;
-    int32_t *__restrict st = ws->st;
+    {{ p }}_gst *__restrict st = ws->st;
     const int flags = m[{{ M_FLAGS }}];
-    st[{{ G_NSKIP }}] = 0;
-    st[{{ G_NMSG }}] = 0;
-    st[{{ G_ON }}] = 0;
+    st->nskip = 0;
+    st->nmsg = 0;
+    st->on = 0;
     if (!(flags & {{ F_MAIN }}))
-        st[{{ G_NSKIP }}] = m[{{ M_SKIP }}];
+        st->nskip = m[{{ M_SKIP }}];
     else if (!(flags & {{ F_LOADR }}))
-        st[{{ G_NSKIP }}] = m[{{ M_NX }}];
+        st->nskip = m[{{ M_NX }}];
     if (!(flags & {{ F_MSG }}))
         return;
 {% if parts %}
     // (a part of the message: words.M_MPART; every part carries the step's words, the last continues the first's objects)
     const int S = m[{{ M_NS }}], part = m[{{ M_MPART }}];
-    st[{{ G_NS }}] = S;
-    st[{{ G_NMSG }}] = part & 0xFFFF;
-    st[{{ G_ON }}] = (part & {{ MP_LAST }}) ? 1 : 0;
+    st->ns = S;
+    st->nmsg = part & 0xFFFF;
+    st->on = (part & {{ MP_LAST }}) ? 1 : 0;
 {% else %}
     const int S = m[{{ M_NS }}];
-    st[{{ G_NS }}] = S;
-    st[{{ G_NMSG }}] = S * {{ n_msg }};
-    st[{{ G_ON }}] = 1;
+    st->ns = S;
+    st->nmsg = S * {{ n_msg }};
+    st->on = 1;
 {% endif %}
-    st[{{ G_NCP }}] = 2 + {{ HC // 2 }};
-    st[{{ G_NREP }}] = m[{{ M_NREP }}];
-    st[{{ G_CSHIFT }}] = m[{{ M_CSHIFT }}];
-    st[{{ G_COMMIT }}] = m[{{ M_COMMIT }}];
+    st->ncp = 2 + {{ HC // 2 }};
+    st->nrep = m[{{ M_NREP }}];
+    st->cshift = m[{{ M_CSHIFT }}];
+    st->commit = m[{{ M_COMMIT }}];
 {% if parts %}
-    st[{{ G_MJ }}] = part >> {{ MP_J0 }};
+    st->mj = part >> {{ MP_J0 }};
 {% else %}
-    st[{{ G_MJ }}] = 0;
+    st->mj = 0;
 {% endif %}
-    st[{{ G_MS }}] = 0;
-    st[{{ G_CB }}] = 0;
-    st[{{ G_PAIR }}] = 0;
-    st[{{ G_PANEL }}] = 0;
+    st->ms = 0;
+    st->cb = 0;
+    st->pair = 0;
+    st->panel = 0;
 }
 
 // The next message object: object j of slot s
 void {{ p }}_gmsg(const bfloat16 *__restrict m, {{ p }}_gdw *__restrict ws)
 {
-    int32_t *__restrict st = ws->st;
-    const int j = st[{{ G_MJ }}], s = st[{{ G_MS }}];
-    const int last = s + 1 == st[{{ G_NS }}];
-    st[{{ G_MS }}] = last ? 0 : s + 1;
-    st[{{ G_MJ }}] = last ? j + 1 : j;
+    {{ p }}_gst *__restrict st = ws->st;
+    const int j = st->mj, s = st->ms;
+    const int last = s + 1 == st->ns;
+    st->ms = last ? 0 : s + 1;
+    st->mj = last ? j + 1 : j;
     aie::store_v(ws->msg.h + {{ MSGP }} * s + {{ C_LEN }} * j, aie::load_v<{{ C_LEN }}>(m));
 }
 
@@ -103,14 +104,14 @@ static_assert(sizeof({{ p }}_dhalf) == {{ D_BYTES // 2 }});
 void {{ p }}_gconv(const {{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws, {{ p }}_dhalf *__restrict d)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = ws->st;
-    const int b = st[{{ G_CB }}];
-    st[{{ G_CB }}] = b + 1;
-    st[{{ G_KO }}] = b == 3;  // (after the k blocks: the K objects; after a pair's v blocks: its panels)
-    st[{{ G_PO }}] = b >= 4 && (b & 1);
-    const int S = st[{{ G_NS }}];
+    {{ p }}_gst *__restrict st = ws->st;
+    const int b = st->cb;
+    st->cb = b + 1;
+    st->ko = b == 3;  // (after the k blocks: the K objects; after a pair's v blocks: its panels)
+    st->po = b >= 4 && (b & 1);
+    const int S = st->ns;
     const bfloat16 *__restrict w = x->h;  // [tap 4][hi 128 | lo 128]
-    const bfloat16 *__restrict base = w + {{ 8 * D }} + {{ D }} * st[{{ G_CSHIFT }}];  // the step's 3 base rows
+    const bfloat16 *__restrict base = w + {{ 8 * D }} + {{ D }} * st->cshift;  // the step's 3 base rows
     const bfloat16 *__restrict msg = ws->msg.h + {{ D }} * b;
     {{ p }}_dhalf *__restrict h = d + (b & 1);
     const float *__restrict pad = x->f + {{ (8 * D + HIST * D) // 2 }};  // (64 fp32)
@@ -189,11 +190,11 @@ void {{ p }}_gdl(const {{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws)
 void {{ p }}_gpanel({{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws, float *__restrict out)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = ws->st;
-    const int pi = st[{{ G_PANEL }}];
-    st[{{ G_PANEL }}] = pi + 1;
-    const int hl = pi >> 4, pj = pi & 15, h = 2 * st[{{ G_PAIR }}] + hl;  // (v head h reads k head h & 1 = hl)
-    const int S = st[{{ G_NS }}], nrep = st[{{ G_NREP }}], commit = st[{{ G_COMMIT }}];
+    {{ p }}_gst *__restrict st = ws->st;
+    const int pi = st->panel;
+    st->panel = pi + 1;
+    const int hl = pi >> 4, pj = pi & 15, h = 2 * st->pair + hl;  // (v head h reads k head h & 1 = hl)
+    const int S = st->ns, nrep = st->nrep, commit = st->commit;
     float *sp = x->f;
     float *__restrict dl = ws->dl.f + {{ SMAX * D }} * hl + 8 * pj;  // [hl][token][128]
     for (int r = 0; r < nrep; r++)
@@ -233,10 +234,10 @@ void {{ p }}_gdlout({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
 void {{ p }}_gout({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = ws->st;
-    const int pair = st[{{ G_PAIR }}], S = st[{{ G_NS }}];
-    st[{{ G_PAIR }}] = pair + 1;
-    st[{{ G_PANEL }}] = 0;
+    {{ p }}_gst *__restrict st = ws->st;
+    const int pair = st->pair, S = st->ns;
+    st->pair = pair + 1;
+    st->panel = 0;
     const float *__restrict nw = ws->prm + 32;
     bfloat16 *__restrict g = ws->y.h;  // [slot 4][128]
     AIE_LOOP_NO_UNROLL

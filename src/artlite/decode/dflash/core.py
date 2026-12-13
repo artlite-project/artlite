@@ -164,8 +164,8 @@ class DFlashShape:
         core's: state words, an RS_MSG's constants, its gate rows, the read's sums of squares, the messages)."""
         if self.spine:
             rq = self.rq
-            return regions([("st", 4 * 16), ("cs", 4 * 3 * rq), ("rows", 2 * 16 * 3 * rq), ("sq", 4 * 128), ("m", 4 * 16 * rq)])
-        return regions([("st", 4 * 16), ("res", 4 * 8 * 8 * self.xk), ("cs", 2 * 3 * self.h8), ("dyn", 2 * 8 * self.dyn_rows),
+            return regions([("st", 4 * CONV_STATE.size), ("cs", 4 * 3 * rq), ("rows", 2 * 16 * 3 * rq), ("sq", 4 * 128), ("m", 4 * 16 * rq)])
+        return regions([("st", 4 * CONV_STATE.size), ("res", 4 * 8 * 8 * self.xk), ("cs", 2 * 3 * self.h8), ("dyn", 2 * 8 * self.dyn_rows),
                         ("ir", 4 * 64)])
 
     def workspace(self) -> dict[str, int]:
@@ -181,8 +181,10 @@ class DFlashShape:
 
     def render(self, p: str, *, tail: int, nx_per_norm: int) -> str:
         e = self.ext()
-        at = [(A_NRM, tail + e["nrm"]), (A_ROPE, tail + e["rope"]), (A_KO, tail + e["ko"]), (A_VO, tail + e["vo"])]
-        v = dict(p=p, a=Attr(self.workspace()), v=Attr(self.conv_workspace()), at=at, QC=QC, SETS=self.sets, HD=HD, ND=ND, PO=PO, CHUNK=CHUNK,
+        at = [(w, tail + e[w]) for w in ("nrm", "rope", "ko", "vo")]  # (the address words' members of {p}_ast)
+        v = dict(p=p, a=Attr(self.workspace()), v=Attr(self.conv_workspace()), at=at,
+                 ST=STATE.struct(f"{p}_ast", words=STATE_WORDS, prefix="A_"),
+                 VST=CONV_STATE.struct(f"{p}_vst", words=CONV_STATE.size, prefix="V_"), QC=QC, SETS=self.sets, HD=HD, ND=ND, PO=PO, CHUNK=CHUNK,
                  PAIR=PAIR, REC_K=REC_K, REC_V=REC_V, ROWS_B=ROWS_B, OPEN_BYTES=OPEN_BYTES, C_LEN=C_LEN, eps=repr(self.eps),
                  WINDOW=self.window, META=META, XPAY=XPAY, H8=self.h8, XK=self.xk, NX_PER_NORM=nx_per_norm, GROUPS=self.groups,
                  DYN_ROWS=self.dyn_rows, H=self.cfg.hidden,

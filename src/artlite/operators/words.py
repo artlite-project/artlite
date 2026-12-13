@@ -19,8 +19,8 @@ which a design calls with the kinds it enables, refuses them in one design).
 
 ``consts`` is what a kernel template receives: the names and values of the common words, the given kinds and what they
 extend, and nothing else. ``members`` declares the words of a map of features as one design uses them, as a C++
-struct's members (the decode overlay's ``{p}_st``: ``st->ns``), so a kernel cannot name a word of a kind its design
-lacks.
+struct's members (``struct``: the decode overlay's ``{p}_st``, ``st->ns``; each core's state words), so a kernel cannot
+name a word of a kind its design lacks.
 """
 
 from __future__ import annotations
@@ -226,6 +226,14 @@ class WordMap:
         if at < words:
             lines.append(f"int32_t w{at}_[{words - at}];")
         return "\n".join(lines)
+
+    def struct(self, name: str, *kinds: Kind, words: int, prefix: str) -> str:
+        """The C++ struct ``name`` of ``members`` (the array's first ``words`` words as one design uses them) with
+        ``w()``: the words as an array (a loop over them: ``st->w()[i] = 0``)."""
+        return "\n".join([f"struct {name} {{",
+                          *(f"    {m}" for m in self.members(*kinds, words=words, prefix=prefix).split("\n")),
+                          "    [[clang::always_inline]] int32_t *w() { return reinterpret_cast<int32_t *>(this); }",
+                          "};", f"static_assert(sizeof({name}) == {4 * words});"])
 
     def layout(self) -> list[tuple[str, str, int, int]]:
         """(kind, name, first word, words) of every declared word, by first word."""

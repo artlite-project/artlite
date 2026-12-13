@@ -17,13 +17,16 @@ CASES = {  # id: offsets, types
                                                   "kb": {"p": "al::panel", "raw": "bfloat16"}}),
     "aliased": ({"a": 0, "b": 0, "c": 128, "size": 256}, {"a": "float", "b": {"p": "al::panel", "h": "bfloat16"}}),
     "aliased-short": ({"a": 0, "b": 0, "size": 128}, {"a": "al::panel", "b": "al::panel"}),
+    # (a struct shorter than its region, then regions at one offset: their union aligned all the same)
+    "struct-short": ({"st": 0, "a": 128, "b": 128, "size": 256}, {"st": "words_t", "a": "float", "b": "bfloat16"}),
 }
+TYPES = "struct words_t { int32_t w[20]; };\n"  # (the struct of "struct-short")
 
 
 @pytest.mark.parametrize("case", CASES)
 def test_region_struct_compiles(case: str):
     offsets, types = CASES[case]
-    src = "#include \"operators.h\"\n" + region_struct("rs", offsets, **types) + "\n"
+    src = "#include \"operators.h\"\n" + TYPES + region_struct("rs", offsets, **types) + "\n"
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "rs.cc")
         with open(path, "w") as f:

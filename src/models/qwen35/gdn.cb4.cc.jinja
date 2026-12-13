@@ -59,9 +59,9 @@ __attribute__((noinline)) void {{ p }}_lm(const float *__restrict be, const floa
 __attribute__(({{ cold }})) void {{ p }}_vhead({{ p }}_gdw *__restrict ws, int c)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const int32_t *__restrict st = ws->st;
-    const int h = st[{{ G_VH }}], e = st[{{ G_NREP }}] + st[{{ G_NS }}];
-    const int n = {% if SMAX == 8 %}c > 1 ? st[{{ G_BN }}] : {% endif %}c ? e - 8 : (e < 8 ? e : 8);
+    const {{ p }}_gst *__restrict st = ws->st;
+    const int h = st->vh, e = st->nrep + st->ns;
+    const int n = {% if SMAX == 8 %}c > 1 ? st->bn : {% endif %}c ? e - 8 : (e < 8 ? e : 8);
     {{ p }}_ger *__restrict er = ws->er;
     float *__restrict tv = ws->xy.f;  // (d [16] | beta [16])
     const float *__restrict dn = ws->dn + 128 * c;

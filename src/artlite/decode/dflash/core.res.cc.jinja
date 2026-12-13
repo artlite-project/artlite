@@ -1,7 +1,8 @@
 {% from "artlite/decode/protocol.macros.cc.jinja" import lper %}
 // The residual core of a DSpine drafter (``decode.dflash.core``'s docstring): RS_SQ and RS_MSG of a block of 16 rows, its
-// inputs of 16 slots a k block; its workspace: DFlashShape.conv_workspace()
-{{ region_struct(p ~ "_vw", v, st="int32_t", cs="float", rows="bfloat16", sq="float", m="float") }}
+// inputs of 16 slots a k block; its state words (``CONV_STATE``), its workspace: DFlashShape.conv_workspace()
+{{ VST }}
+{{ region_struct(p ~ "_vw", v, st=p ~ "_vst", cs="float", rows="bfloat16", sq="float", m="float") }}
 
 namespace {
 
@@ -44,30 +45,30 @@ extern "C" {
 __attribute__((minsize)) void {{ p }}_vbegin(const {{ p }}_xo *__restrict x, {{ p }}_vw *__restrict ws)
 {
     const int32_t *__restrict m = x->m;
-    int32_t *__restrict st = ws->st;
+    {{ p }}_vst *__restrict st = ws->st;
     const int flags = m[{{ M_FLAGS }}];
-    st[{{ V_NSKIP }}] = 0;
-    st[{{ V_NOBJ }}] = 0;
-    st[{{ V_NE }}] = 0;
+    st->nskip = 0;
+    st->nobj = 0;
+    st->ne = 0;
     if (flags & {{ F_CV }}) {
-        st[{{ V_NOBJ }}] = m[{{ M_SKIP }}];
-        st[{{ V_NE }}] = m[{{ M_CVNE }}];
-        st[{{ V_OP }}] = m[{{ M_CVOP }}];
-        st[{{ V_I }}] = 0;
-        st[{{ V_IE }}] = 0;
+        st->nobj = m[{{ M_SKIP }}];
+        st->ne = m[{{ M_CVNE }}];
+        st->op = m[{{ M_CVOP }}];
+        st->i = 0;
+        st->ie = 0;
         al::copy<{{ 3 * RQ }}, 16>(ws->cs, x->f);
     } else if (!(flags & {{ F_MAIN }})) {
-        st[{{ V_NSKIP }}] = m[{{ M_SKIP }}];
+        st->nskip = m[{{ M_SKIP }}];
     } else if (!(flags & {{ F_LOADR }})) {  // (its input objects: of 16 / M_SP strips)
         const int sp = m[{{ M_SP }}], lper = {{ lper("sp", 16) }};
         const int n = (m[{{ M_NX }}] + (1 << lper) - 1) >> lper;
         if (flags & {{ F_SQ }}) {
             if (!(m[{{ M_WIN }}] & {{ W_IN }}))
                 al::zero<128, 16>(ws->sq);
-            st[{{ V_NOBJ }}] = n;
-            st[{{ V_OP }}] = {{ RS_SQ }};
+            st->nobj = n;
+            st->op = {{ RS_SQ }};
         } else {
-            st[{{ V_NSKIP }}] = n;
+            st->nskip = n;
         }
     }
 }
@@ -77,11 +78,11 @@ __attribute__((minsize)) void {{ p }}_vbegin(const {{ p }}_xo *__restrict x, {{ 
 __attribute__((minsize)) void {{ p }}_vobj(const {{ p }}_xo *__restrict x, {{ p }}_vw *__restrict ws)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = ws->st;
-    const int i = st[{{ V_I }}];
-    st[{{ V_I }}] = i + 1;
+    {{ p }}_vst *__restrict st = ws->st;
+    const int i = st->i;
+    st->i = i + 1;
     const bfloat16 *__restrict pay = x->h;
-    if (st[{{ V_OP }}] == {{ RS_SQ }}) {
+    if (st->op == {{ RS_SQ }}) {
         float *__restrict sq = ws->sq;
         aie::accum<accfloat, 64> a0(aie::load_v<64>(sq)), a1(aie::load_v<64>(sq + 64));
         AIE_LOOP_NO_UNROLL
@@ -106,9 +107,9 @@ __attribute__((minsize)) void {{ p }}_vobj(const {{ p }}_xo *__restrict x, {{ p 
 void {{ p }}_vout({{ p }}_vw *__restrict ws, bfloat16 *__restrict d)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    int32_t *__restrict st = ws->st;
-    const int e = st[{{ V_IE }}];
-    st[{{ V_IE }}] = e + 1;
+    {{ p }}_vst *__restrict st = ws->st;
+    const int e = st->ie;
+    st->ie = e + 1;
     float *__restrict mm = ws->m;
     if (e == 0)
         {{ p }}_msg(ws->cs, ws->rows, ws->sq, mm);

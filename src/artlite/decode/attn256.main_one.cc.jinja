@@ -32,13 +32,13 @@ namespace {
 
 // An object of another core (the main core's begin): an F_ATT object: its q objects' gates and its o's R objects
 // (the state words MG_*)
-[[clang::always_inline]] inline void {{ p }}_gbegin(const int32_t *__restrict m, int32_t *__restrict st, int32_t col)
+[[clang::always_inline]] inline void {{ p }}_gbegin(const int32_t *__restrict m, {{ p }}_st *__restrict st, int32_t col)
 {
     const int att = m[{{ M_FLAGS }}] & {{ F_ATT }};
-    st[{{ MG_Q }}] = att ? m[{{ M_NS }}] : 0;
-    st[{{ MG_I }}] = 0;
-    st[{{ MG_NO }}] = att ? {{ NO_OBJ }} : 0;
-    st[{{ MG_E }}] = 0;
+    st->mg_q = att ? m[{{ M_NS }}] : 0;
+    st->mg_i = 0;
+    st->mg_no = att ? {{ NO_OBJ }} : 0;
+    st->mg_e = 0;
 }
 
 }  // namespace
@@ -46,15 +46,14 @@ namespace {
 extern "C" {
 
 // A skipped X object: a q object: its heads' sigmoid(gate) into the gate table gt ([row 8 h + s][256] bf16 in the helper's x
-// panels, idle in the attention)
-__attribute__((minsize)) void {{ p }}_mgate(const {{ p }}_xo *__restrict x, int32_t *__restrict ws, bfloat16 *__restrict gt)
+// panels, idle in the attention); st: the main core's workspace, its state words first
+__attribute__((minsize)) void {{ p }}_mgate(const {{ p }}_xo *__restrict x, {{ p }}_st *__restrict st, bfloat16 *__restrict gt)
 {
-    int32_t *__restrict st = ws;
-    const int i = st[{{ MG_I }}];
-    if (i >= st[{{ MG_Q }}])
+    const int i = st->mg_i;
+    if (i >= st->mg_q)
         return;
     aie::set_rounding(aie::rounding_mode::conv_even);
-    st[{{ MG_I }}] = i + 1;
+    st->mg_i = i + 1;
     const bfloat16 *__restrict pay = x->h;
     AIE_LOOP_NO_UNROLL
     for (int h = 0; h < {{ QC }}; h++)
@@ -67,12 +66,11 @@ __attribute__((minsize)) void {{ p }}_mgate(const {{ p }}_xo *__restrict x, int3
 
 // An R object -> a C object: of o (fp32 y / l [slot 8][8] of a head's k block: the gates' products, bf16), or a record's
 // (bf16)
-void {{ p }}_mrelay(const {{ p }}_r *__restrict r, bfloat16 *__restrict o, int32_t *__restrict ws, const bfloat16 *__restrict gt)
+void {{ p }}_mrelay(const {{ p }}_r *__restrict r, bfloat16 *__restrict o, {{ p }}_st *__restrict st, const bfloat16 *__restrict gt)
 {
-    int32_t *__restrict st = ws;
-    const int e = st[{{ MG_E }}];
-    st[{{ MG_E }}] = e + 1;
-    if (e >= st[{{ MG_NO }}]) {
+    const int e = st->mg_e;
+    st->mg_e = e + 1;
+    if (e >= st->mg_no) {
         aie::store_v(o, aie::load_v<{{ C_LEN }}>(r->raw));
         return;
     }

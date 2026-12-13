@@ -55,13 +55,6 @@ struct {{ p }}_pli {
 {% endif %}
 };
 
-// The main core's state words (``protocol.STATE``): the common words and those of the kinds the design enables
-// (``DecodeOverlayOperator.state_kinds``), the other kinds' words unnamed; w(): the words as an array
-struct {{ p }}_st {
-{{ ST | indent(4, first=True) }}
-    [[clang::always_inline]] int32_t *w() { return reinterpret_cast<int32_t *>(this); }
-};
-
 // The main core's workspace (DecodeOverlayOperator.workspace(); the helper reaches it as its south neighbour's memory)
 {{ region_struct(p ~ "_mw", w_, st=p ~ "_st", res="float", inv="float", yt="float", stg={"h": "bfloat16", "f": "float"},
                  gs={"h": "bfloat16", "f": "float"}, scr={"g": mp ~ "_gs", "rot": p ~ "_rsc", "kt": "uintptr_t"},
@@ -552,7 +545,7 @@ __attribute__((minsize)) void {{ p }}_begin(const {{ p }}_xo *__restrict x, {{ p
         st->netl = m[{{ M_ETAIL }}];
 {% endif %}
 {% if gate %}
-        {{ p }}_gbegin(m, st->w(), col);  // (the model's: the gates its relay applies)
+        {{ p }}_gbegin(m, st, col);  // (the model's: the gates its relay applies)
 {% endif %}
 {% if help_flag %}
         if (flags & {{ help_flag }}) {  // (the model core's work the helper shares)

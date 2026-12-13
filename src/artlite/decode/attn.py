@@ -76,7 +76,7 @@ from ml_dtypes import bfloat16
 from ..operators import paging, templating
 from ..operators.design import COLS
 from ..operators.util import Attr, bf16_bits, bf16_hilo, regions, rup
-from ..operators.words import WordMap
+from ..operators.words import Kind, WordMap
 from .kv import Records
 from .protocol import INK, M_MODEL, META, NX_PER_NORM, PHASE, SLOTS, TOKEN, XMETA
 from .protocol import WINS as DESIGN_WINS
@@ -106,7 +106,7 @@ M_TOK_G0 = TOKEN_ATT.block("M_TOK_G0", COLS, at=56)
 # two kinds of layer at most)
 A_TOK_AT = 40
 A_WORDS = A_TOK_AT + 4 * 2 * SLOTS
-STATE = WordMap("attention core state", A_WORDS + 10)  # (ink: its words past A_WORDS, ``INK_STATE``)
+STATE = WordMap("attention core state", A_WORDS + 10)  # (ink, states, a job: their words past A_WORDS)
 (A_NNO, A_NXN, A_NXSKIP, A_NASKIP, A_NQ, A_NQP, A_NKV, A_NOBJ, A_NE, A_NO, A_NPS, A_XL, A_P, A_S, A_I, A_EIDX,
  A_HD, A_KIND, A_OWN, A_WIN, A_QC, A_NH, A_SA, A_POS, A_MERGE, A_CEND, A_INS, A_QS, A_KS, A_EOFF0, A_EN0, A_EOFF1,
  A_EN1, A_EREC) = STATE.common.words(
@@ -132,7 +132,11 @@ A_NRING, A_NKVR, A_NRE, A_NEX, A_GP0, A_FULL, A_EP0 = INK_STATE.words(
 STATES_STATE = STATE.kind("states")
 A_NPARTS = STATES_STATE.word("A_NPARTS", at=A_WORDS + 7)
 A_NXSKIP2, A_NASKIP2 = STATES_STATE.words("A_NXSKIP2 A_NASKIP2", at=A_WORDS + 8)
-A_WORDS_INK = A_WORDS + 10
+# (``conv``: a second job of the cores, ``AttnJob``) state words past A_WORDS: the job's steps that follow the X object
+# (abegin zeroes it, the job's begin_src sets it), a step's X objects after its first; the job's own words after them (its
+# ``state``: a kind that extends this one)
+JOB_STATE = STATE.kind("job", exclusive_with=(INK_STATE, STATES_STATE))
+A_NJOB, A_NJX = JOB_STATE.words("A_NJOB A_NJX", at=A_WORDS)
 # (ink) an F_ATT object's words: the layer is a full one (M_AFULL), the relative extent (M_AEXT)
 ATT_INK = XMETA.kind("ink attention", extends=(ATT,))
 M_AFULL, M_AEXT = ATT_INK.words("M_AFULL M_AEXT", at=34)
@@ -186,7 +190,7 @@ def consts(ink: bool = False, states: bool = False) -> dict[str, int]:
     steps to skip)."""
     states = states or ink
     return XMETA.consts(PHASE, ATT, TOKEN_ATT, *([ATT_INK] if ink else []), *([INK] if states else [])) | \
-        STATE.consts(*([INK_STATE] if ink else []), *([STATES_STATE] if states else [])) | {"A_WORDS": A_WORDS}
+        STATE.consts(*([INK_STATE] if ink else []), *([STATES_STATE] if states else []))
 
 
 def ink_rel(E: np.ndarray) -> np.ndarray:
@@ -207,12 +211,13 @@ _SRC = templating.load("artlite/decode/attn.cc.jinja")
 
 class AttnJob(Protocol):
     """A second job of the attention cores (``Attn(conv=)``: LFM3's short convolution, ``models.lfm.conv.ConvJob``): the
-    M_FLAGS ``flag`` of its regions' first object, its state words (``words``, after A_WORDS), the bytes of a D object it
-    emits (``d_bytes``), its workspace (``need`` bytes), its kernels (``render``) and the lines it adds to abegin
-    (``begin_src``: a region's first object, ``token_src``: a token object of the first kind, t < SLOTS)."""
+    M_FLAGS ``flag`` of its regions' first object, its state words (``state``: a kind of ``STATE`` that extends
+    ``JOB_STATE``), the bytes of a D object it emits (``d_bytes``), its workspace (``need`` bytes), its kernels
+    (``render``) and the lines it adds to abegin (``begin_src``: a region's first object, ``token_src``: a token object of
+    the first kind, t < SLOTS)."""
 
     flag: int
-    words: int
+    state: Kind
     d_bytes: int
 
     @property
@@ -222,7 +227,7 @@ class AttnJob(Protocol):
 
     def begin_src(self, p: str) -> str: ...
 
-    def token_src(self, A_WORDS: int) -> str: ...
+    def token_src(self) -> str: ...
 
 
 class Attn:
@@ -234,7 +239,7 @@ class Attn:
     every raw K / V object, one head dim) and of v (``v_norm``), a sigmoid output gate per head (``gate``: its logits in
     the q objects, ``goff``; the chain's end emits o = y sigmoid(g) / l), the cache objects of ``a_bytes`` (the A
     stream's). ``conv``: a second job of the cores between attention layers (LFM3's short convolution,
-    ``models.lfm.conv.ConvJob``: its kernels, its state words after A_WORDS, its workspace over the attention's scratch,
+    ``models.lfm.conv.ConvJob``: its kernels, its state words past A_WORDS, its workspace over the attention's scratch,
     its X objects from one with its ``flag``, its outputs on D). ``pages``: the cores' code as pages (a program beyond 16
     KB: ``PAGES``), the memtile transport's words (``paging.PageSpec``: one core half). ``sinks``: a learned sink per query
     head (module docstring); ``moe``: the design's MoE layers pass (their combine's objects are skipped whole, not as an
@@ -309,9 +314,7 @@ class Attn:
         rg = max(self.rg.values())
         sets = max(self.rows(hd) // 4 for hd in self.hds)
         kb = max(self.kb_slot * SLOTS, 72 * hm // 8)  # (the slots' new K blocks; a record's V panels)
-        assert not (self.states and self.conv is not None), "states: no conv job (its words past A_WORDS)"
-        words = A_WORDS_INK if self.states else A_WORDS + (self.conv.words if self.conv is not None else 0)
-        sizes = [("st", 4 * words), ("cs", 4 * 2 * SLOTS * sum(self.rot)), *([("itau", 64)] if self.ink else []),
+        sizes = [("st", 4 * self.st_words), ("cs", 4 * 2 * SLOTS * sum(self.rot)), *([("itau", 64)] if self.ink else []),
                  ("y", 4 * self.y_floats()), ("qa", qa),
                  ("kf", 4 * hm), ("kb", kb), ("vn", 2 * hm * SLOTS), ("sc", 4 * 32 * rg * sets),
                  ("pp", self.ppo * sets // 2 if len(self.hds) == 1 else 72 * rg), ("m", 4 * 32 * sets)]
@@ -336,6 +339,20 @@ class Attn:
         return out
 
     @property
+    def state_kinds(self) -> tuple[Kind, ...]:
+        """The kinds of the state words past A_WORDS (``STATE``) the cores use: Inkling's, a states design's, or the job's
+        (``AttnJob.state``)."""
+        if self.conv is not None:
+            assert not self.states, "states: no conv job (both take the words past A_WORDS)"
+            return (JOB_STATE, self.conv.state)
+        return (*([INK_STATE] if self.ink else []), *([STATES_STATE] if self.states else []))
+
+    @property
+    def st_words(self) -> int:
+        """The state words: the common ones and those of ``state_kinds``."""
+        return max([A_WORDS] + [s + n for k in self.state_kinds for s, n in k.spans().values()])
+
+    @property
     def ppo(self) -> int:
         """(one head dim) Bytes of an octet's P panels in pp: per record of a group [P hi | P lo] of its 8 rows."""
         return 144 * max(self.rg.values())
@@ -353,14 +370,15 @@ class Attn:
         conv = self.conv
         pg = self.pages
         X = "_x" if pg is not None else ""
-        conv_src = "" if conv is None else conv.render(p, X=X, consts=STATE.consts() | {"A_WORDS": A_WORDS})
+        conv_src = "" if conv is None else conv.render(p, X=X, consts=STATE.consts())
 
         def by(var: str, vals: dict[int, object], key: object = lambda hd: hd) -> str:  # (a value per head dim)
             if len(hds) == 1:
                 return str(vals[hds[0]])
             return f"{var} == {key(hds[0])} ? {vals[hds[0]]} : {vals[hds[1]]}"
 
-        return _SRC.render(p=p, a=Attr(ws), eps=repr(self.eps), SMAX=SLOTS, ROT=self.rot, HDS=hds,
+        return _SRC.render(p=p, a=Attr(ws), ST=STATE.struct(f"{p}_ast", *self.state_kinds, words=self.st_words, prefix="A_"),
+                           eps=repr(self.eps), SMAX=SLOTS, ROT=self.rot, HDS=hds,
                            WINS=WINS, KPER=self.kper, RG=self.rg, RG_MAX=max(self.rg.values()), D_LEN=self.d_len,
                            D_SHIFT=int(math.log2(2 * self.d_len)), WIN=WINS.get(win, 0), Y_FLOATS=self.y_floats(),
                            KB_SLOT=self.kb_slot, KP=self.kp, DB=nd_min, ND_MIN=nd_min, ONE_HD=len(hds) == 1,
@@ -370,10 +388,10 @@ class Attn:
                            QK_NORM=self.qk_norm, QK_W=self.qk_weights, V_NORM=self.v_norm, CHAIN=self.chain,
                            QCOPY=self.heads * max(hds), GATE=self.gate, GOFF=self.goff if self.gate else 0,
                            GPER=self.heads // self.chain,
-                           K0=f"hd == {hds[0]}" if len(hds) == 2 else f"st[{A_KIND}] == 0",
+                           K0=f"hd == {hds[0]}" if len(hds) == 2 else "st->kind == 0",
                            CONV=conv is not None, CONV_SRC=conv_src, CONV_FLAG=conv.flag if conv else 0, X=X, PAGED=pg is not None, PG=pg,
                            PAGER=paging.source(p, wake=pg.wake, request=True) if pg is not None else "",
-                           CONV_BEGIN=conv.begin_src(p) if conv else "", CONV_TOK=conv.token_src(A_WORDS) if conv else "",
+                           CONV_BEGIN=conv.begin_src(p) if conv else "", CONV_TOK=conv.token_src() if conv else "",
                            NH_POW2=self.heads in (1, 2, 4, 8),
                            lnh=lambda nh: f"{nh} == 8 ? 3 : ({nh} == 4 ? 2 : 1)" if self.heads == 8 else f"{nh} == 4 ? 2 : 1",
                            SINKS=self.sinks, MOE=self.moe, HEADS=self.heads, ROWS=max(self.rows(hd) for hd in hds),
@@ -507,8 +525,8 @@ class Attn:
                         aemit(ws, d)
                         d_f.release(1)
                 if conv is not None:
-                    for _ in range_(ws[i_a + A_WORDS]):  # (a conv step: the region's other objects, then its D objects)
-                        for _ in range_(ws[i_a + A_WORDS + 1]):
+                    for _ in range_(ws[i_a + A_NJOB]):  # (a conv step: the region's other objects, then its D objects)
+                        for _ in range_(ws[i_a + A_NJX]):
                             x = x_f.acquire(1)
                             cobj(x, ws)
                             x_f.release(1)

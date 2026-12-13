@@ -6,8 +6,9 @@ struct {{ p }}_ger {
     bfloat16 dh[16];
     bfloat16 dl[16];
 };
-// The GDN core's workspace (GdnShape.workspace())
-{{ region_struct(p ~ "_gdw", g, er=p ~ "_ger", **gtypes) }}
+// The GDN core's state words (``gdn.STATE``) and workspace (GdnShape.workspace())
+{{ ST }}
+{{ region_struct(p ~ "_gdw", g, st=p ~ "_gst", er=p ~ "_ger", **gtypes) }}
 {% if SMAX == 8 %}
 // The helper's scratch, a branching step's branch (gdn.HB): V and O, K and Q panels, the scratch of its rows
 {{ region_struct(p ~ "_gbr", HB, v="float", k="al::panel", q="al::panel", r="bfloat16") }}
@@ -33,9 +34,9 @@ namespace {
 
 // 512 SiLUs: t scratch, y fp32 (the table's addresses run-time values: llvm-aie's gathers want pointers)
 [[clang::always_inline]] inline void {{ p }}_silu(const bfloat16 *__restrict x, bfloat16 *__restrict t, float *__restrict y,
-                                                 const int32_t *__restrict st)
+                                                 const {{ p }}_gst *__restrict st)
 {
-    {{ silu }}<{{ 4 * D }}>(x, t, y, al::addr<const uint32_t>(st[{{ G_TA }}]), al::addr<const uint32_t>(st[{{ G_TA + 1 }}]));
+    {{ silu }}<{{ 4 * D }}>(x, t, y, al::addr<const uint32_t>(st->ta[0]), al::addr<const uint32_t>(st->ta[1]));
 }
 
 // 1 / rms of 8 rows' squares summed (16 lanes: the rows', 0) over n = 1 or D values (as al::inv_rms<n, 8>)
