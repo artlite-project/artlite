@@ -605,6 +605,27 @@ def test_tool_calls(tooled: tuple) -> None:
     assert evs[-2]["choices"][0]["finish_reason"] == "tool_calls"
 
 
+def test_spelled_markers(tooled: tuple) -> None:
+    """Markers that the model spells (other tokens: it quotes them) are text, its markers' own tokens are markers
+    (``Model.marks``, llama.cpp's token-aware parsing): the thought goes on past a spelled </think> and <tool_call>,
+    the answer keeps them, and only the call that its tokens open is a call; no mark is sent."""
+    _model, npu, _engine, client = tooled
+    reply = ["Quote", " ", *"</think>", " and", " ", "<tool", "_call>", "\n", "</think>", "\n\n", "Say", " ",
+             *"<tool_call>\n<function=get_time>\n</function>\n</tool_call>", "\n\n"] + call_pieces("get_weather", city="Rome")
+    npu.replies = [reply, reply, reply]
+    body = {"tools": [WEATHER, TIME], "chat_template_kwargs": {"enable_thinking": True}}
+    said = "Say <tool_call>\n<function=get_time>\n</function>\n</tool_call>"
+    msg = chat(client, "Q", **body).json()["choices"][0]["message"]
+    assert msg["reasoning_content"] == "Quote </think> and <tool_call>" and msg["content"] == said
+    assert [(c["function"]["name"], c["function"]["arguments"]) for c in msg["tool_calls"]] == \
+        [("get_weather", '{"city": "Rome"}')]
+    evs = events(chat(client, "Q", stream=True, **body))
+    assert deltas(evs, "reasoning_content") == "Quote </think> and <tool_call>" and deltas(evs) == said
+    assert [c["name"] for c in streamed_calls(evs)] == ["get_weather"]
+    raw = chat(client, "Q", reasoning_format="none", **body).json()["choices"][0]["message"]
+    assert raw["content"] == "Quote </think> and <tool_call>\n</think>\n\n" + said
+
+
 def test_tool_calls_parallel(tooled: tuple) -> None:
     """Two calls in one answer, or the first alone (parallel_tool_calls false: the generation ends after it)."""
     _model, npu, _engine, client = tooled
@@ -1531,7 +1552,8 @@ def test_realtime_tools_images() -> None:
     model, _, engine = _speaker()
     model.vision = FakeEncoder()
     model.chat_template = "<tool_call> <function= <parameter="  # (Qwen's XML calls: tools.syntax_of)
-    model.say = ["<tool_call>\n<function=weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call>"]
+    model.say = ["<tool_call>", "\n<function=weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n",
+                 "</tool_call>"]  # (the markers' tokens)
     tools = [{"type": "function", "name": "weather", "description": "the weather", "parameters": {
         "type": "object", "properties": {"city": {"type": "string"}}}}]
     image = "data:image/png;base64," + base64.b64encode(b"cam" * 8).decode()

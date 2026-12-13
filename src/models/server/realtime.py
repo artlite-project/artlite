@@ -38,7 +38,7 @@ from .conversation import Conversation
 from .engine import Engine
 from .ids import hex_id
 from .speech import speaks, worker
-from .tools import Calls, Syntax, functions, syntax_of
+from .tools import Calls, Syntax, functions, syntax_of, visible_parts
 
 log = logging.getLogger("artlite.server")
 
@@ -492,7 +492,7 @@ class ConversationSession(Session):
         def produce(push: Callable[[tuple[str, Any]], None], stop: threading.Event) -> None:
             from ..lfm3a.speech import SpeechStats
             self.stop = stop
-            dec, st = StreamDecoder(model.tokenizer), SpeechStats()
+            dec, st = StreamDecoder(model.tokenizer, marks=model.marks), SpeechStats()
             mask = structured.GrammarMask(self.engine.vocab(), grammar.grammar, name="realtime") \
                 if grammar is not None else None
             for kind, x in conv.respond(mode, mx, st, mask=mask):
@@ -512,7 +512,7 @@ class ConversationSession(Session):
         while True:
             kind, x = await q.get()
             if kind == "text":
-                await (out.parts(parser.parts([("content", x)])) if parser is not None else out.content(x))
+                await out.parts(visible_parts(parser.parts([("content", x)]) if parser is not None else [("content", x)]))
             elif kind == "audio":
                 await out.audio(x)
             elif kind == "error":
@@ -524,7 +524,7 @@ class ConversationSession(Session):
                 status, n_out = "cancelled" if stopped else "completed", st.frames
                 break
         if parser is not None:
-            await out.parts(parser.flush())
+            await out.parts(visible_parts(parser.flush()))
         await out.finish(status, n_out)
 
     async def calls_grammar(self, syntax: Syntax | None) -> structured.Compiled | None:

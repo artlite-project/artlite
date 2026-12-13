@@ -308,6 +308,7 @@ class Gemma(Model):
     parallel = True
     thinks = True
     reasoning = ("<|channel>thought", "<channel|>")  # (a thought is the "thought" channel)
+    markers = ("<|channel>", "<channel|>", "<|tool_call>", "<tool_call|>", '<|"|>')  # (a call's strings between <|"|>)
 
     def __init__(self, path: str, *, kv_k: str = "hilo", spec_type: str = "auto", draft_model: str | None = None):
         kv_precision(kv_k)  # (a K precision the overlay takes, before the file opens)

@@ -483,13 +483,13 @@ def main(argv: list[str] | None = None) -> None:
         mask = None
         if constraint is not None:  # (the answer's: after the thought; not a raw prompt's)
             v = structured.vocab(model.tokenizer, int(getattr(getattr(model, "cfg", None), "vocab_size", 0)),
-                                 sorted(model.eos_token_ids))
+                                 sorted(model.eos_token_ids), markers=list(model.marks.ids))
             opened = not args.raw and model.reasoning is not None and \
                 structured.ends_inside(model.tokenizer, token_ids(ids), model.reasoning[0])
             # (a model of blocks: the grammar holds its whole turn, its thoughts too)
             c = structured.compiled(constraint, v, blocks=None if args.raw else model.blocks)
             thought = None if c.turn else structured.thought_of(model.reasoning, model.tokenizer, opened=opened,
-                                                                think=think and not args.raw)
+                                                                think=think and not args.raw, marks=model.marks)
             mask = structured.GrammarMask(v, c.grammar, thought=thought, digits=constraint.json, opens=c.opens)
     except jinja2.TemplateError as e:  # (the template refuses the prompt or a variable)
         fail(f"the chat template failed: {e}")

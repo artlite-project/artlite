@@ -47,6 +47,7 @@ import llguidance
 import numpy as np
 from llguidance.gbnf_to_lark import GbnfToLarkError, any_to_lark
 
+from .detokenizer import Marks
 from .sampling import pack_mask
 
 if TYPE_CHECKING:
@@ -319,9 +320,10 @@ class Vocab:
     """A model's tokens for llguidance: ``tokenizer`` (``llguidance.LLTokenizer``) over every token's bytes
     (``pieces``, padded with empty ones to the logits' width ``n``), the special ones marked, the end-of-sequence tokens
     ``eos`` (allowed once a grammar is complete); per token its leading ASCII digits (``digit_bits(j)``: the tokens with
-    at least j, for ``DIGITS``)."""
+    at least j, for ``DIGITS``); ``markers``: the model's marker tokens (``Model.marks``), which a grammar names as
+    tokens (``special_id``) as it names the special ones."""
 
-    def __init__(self, tokenizer: GrammarTokenizer, n: int, eos: Sequence[int]):
+    def __init__(self, tokenizer: GrammarTokenizer, n: int, eos: Sequence[int], *, markers: Sequence[int] = ()):
         t0 = time.perf_counter()
         pieces, special = tokenizer.vocabulary()
         n = max(n, len(pieces))
@@ -337,14 +339,16 @@ class Vocab:
         self._digits = {j: pack_mask(lead >= j, self.words) for j in range(1, self.max_digits + 1)}
         self.seconds = time.perf_counter() - t0
         self._names = {self.pieces[i]: i for i in special}
+        self._tokens = self._names | {self.pieces[i]: i for i in markers}
 
     def special_name(self, text: str) -> bool:
         """Whether a text is a special token's (a grammar names it ``<...>``)."""
         return text.encode() in self._names
 
     def special_id(self, text: str) -> int | None:
-        """The special token whose text is ``text`` (a grammar names it ``<[id]>``), or None."""
-        return self._names.get(text.encode())
+        """The special token or the marker whose text is ``text`` (a grammar names it ``<[id]>``: text that spells it
+        is no match), or None."""
+        return self._tokens.get(text.encode())
 
     def digit_bits(self, j: int) -> np.ndarray:
         """The tokens that begin with at least j digits (a bitmask)."""
@@ -352,19 +356,20 @@ class Vocab:
 
 
 _aside = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="artlite-mask")  # (``GrammarMask.prefetch``)
-_vocabs: dict[int, tuple[object, Vocab]] = {}
+_vocabs: dict[tuple[int, tuple[int, ...]], tuple[object, Vocab]] = {}
 _vocab_lock = threading.Lock()
 
 
-def vocab(tokenizer: GrammarTokenizer, n: int, eos: Sequence[int]) -> Vocab:
-    """The ``Vocab`` of a model's tokenizer (``n``: its logits' width; ``eos``: its end-of-sequence tokens), built on
-    the first call (others wait for it), logged."""
+def vocab(tokenizer: GrammarTokenizer, n: int, eos: Sequence[int], *, markers: Sequence[int] = ()) -> Vocab:
+    """The ``Vocab`` of a model's tokenizer (``n``: its logits' width; ``eos``: its end-of-sequence tokens; ``markers``:
+    its marker tokens), built on the first call (others wait for it), logged."""
+    key = (id(tokenizer), tuple(sorted(markers)))
     with _vocab_lock:
-        hit = _vocabs.get(id(tokenizer))
+        hit = _vocabs.get(key)
         if hit is not None and hit[0] is tokenizer:
             return hit[1]
-        v = Vocab(tokenizer, n, eos)
-        _vocabs[id(tokenizer)] = (tokenizer, v)
+        v = Vocab(tokenizer, n, eos, markers=markers)
+        _vocabs[key] = (tokenizer, v)
     log.info("structured output: a vocabulary of %d tokens in %.0f ms", v.n, v.seconds * 1e3)
     return v
 
@@ -541,13 +546,14 @@ def prompt_thinks(tokenizer: Any, ids: Sequence[int], reasoning: tuple[str, str]
 
 
 def thought_of(reasoning: tuple[str, str] | None, tokenizer: Any, *, opened: bool, think: bool,
-               ends: tuple[str, ...] = ()) -> "Thought | None":
+               ends: tuple[str, ...] = (), marks: Marks | None = None) -> "Thought | None":
     """Where a model's thought is (``Model.reasoning``: its markers; ``opened``: the prompt opened one, ``ends_inside``;
-    ``think``: the model thinks first; ``ends``: texts that end it and begin the answer), or None: the answer starts
-    at once (a grammar that holds the whole turn, ``Compiled.turn``, has none before it)."""
+    ``think``: the model thinks first; ``ends``: texts that end it and begin the answer; ``marks``: ``Model.marks``), or
+    None: the answer starts at once (a grammar that holds the whole turn, ``Compiled.turn``, has none before it)."""
     if reasoning is None or not (opened or think):
         return None
-    return Thought(reasoning[1], inside=opened, opener=None if opened else tokenizer.encode(reasoning[0])[0], ends=ends)
+    return Thought(reasoning[1], inside=opened, opener=None if opened else tokenizer.encode(reasoning[0])[0], ends=ends,
+                   marks=marks)
 
 
 class Ban:
@@ -573,12 +579,14 @@ class Thought:
     """Where a generation's thought is (the answer's constraint starts after it): ``close``, the text that ends it
     (``Model.reasoning``); ``inside``: the prompt opened it; ``opener``: the token that opens one, which the model may
     write first (it thinks and the prompt did not open it), or None; ``ends``: texts that end it and begin the answer (a
-    Qwen tool call: ``tools.Syntax.ends``)."""
+    Qwen tool call: ``tools.Syntax.ends``); ``marks``: the markers found only where their tokens wrote them
+    (``Model.marks``)."""
 
     close: str
     inside: bool = False
     opener: int | None = None
     ends: tuple[str, ...] = ()
+    marks: Marks | None = None
 
 
 class GrammarMask:
@@ -601,7 +609,7 @@ class GrammarMask:
         self._bits: np.ndarray | None = None
         self.phase = "answer"  # answer, maybe (a thought may open first), thought, off
         self.thought = thought
-        self._tail = b""  # (a thought's last bytes: its end marker)
+        self._tail = ""  # (a thought's last characters, marked: its end marker)
         if thought is not None:
             self.phase = "thought" if thought.inside else "maybe" if thought.opener is not None else "answer"
         self._in_string = self._escape = False
@@ -735,12 +743,14 @@ class GrammarMask:
             self._digits(self.v.pieces[token])
 
     def _in_thought(self, token: int) -> None:
-        """A token of the thought: the answer begins after its end marker (or with a text that ends it)."""
+        """A token of the thought: the answer begins after its end marker (or with a text that ends it), a marker's
+        token where the model writes it as one (``Thought.marks``)."""
         th = self.thought
-        tail = self._tail + self.v.pieces[token]
-        close = th.close.encode()
+        piece = self.v.pieces[token].decode("utf-8", errors="replace")  # (the markers are whole characters)
+        tail = self._tail + (th.marks.mark(self._tail, token, piece) if th.marks is not None else piece)
+        close = th.close
         for end in th.ends:
-            if tail.endswith(end.encode()) and close not in tail:
+            if tail.endswith(end) and close not in tail:
                 self._answer()
                 self._consume(token)  # (the text that ended the thought begins the answer)
                 return
@@ -750,7 +760,7 @@ class GrammarMask:
             if tail[i + len(close):].strip():
                 self.give_up("the answer's first text came with the thought's end marker")
             return
-        keep = max(len(close), *(len(e.encode()) for e in th.ends)) if th.ends else len(close)
+        keep = max(len(close), *(len(e) for e in th.ends), th.marks.keep if th.marks is not None else 0)
         self._tail = tail[-keep:]
 
     def _digits(self, piece: bytes) -> None:

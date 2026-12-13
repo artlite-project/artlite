@@ -91,7 +91,11 @@ nested properties; an object that lists its properties takes no others unless `a
 call parses; the text around the calls stays free, and with a `response_format` beside the tools the answer is a call or
 that JSON. A tool with `strict: true` is held exactly: a keyword its call syntax cannot hold (`format`, `uniqueItems`,
 ...) is a 400 that names it; without, such a keyword is not enforced. OpenAI's custom tools take text in a grammar's
-form: [Custom tools](#custom-tools).
+form: [Custom tools](#custom-tools). The thoughts' and the calls' markers (`<think>`, `</think>`, `<tool_call>`, Gemma 4's
+`<|channel>`, `<|tool_call>`, `<|"|>`, Inkling's blocks) count only where the model writes them as their tokens, as in
+llama.cpp's parsers: a thought or an answer that quotes them keeps them as text, and neither ends the thought nor
+opens a call. Qwen4's messages and tools are text, as its encoder writes data: a control token's text in them reaches
+the model as text, never as the token.
 
 ## Structured output
 

@@ -357,6 +357,7 @@ class Inkling(Model):
                     call="<|content_invoke_tool_json|>")
     reasoning = (blocks.header + blocks.thought, blocks.end)
     thought_first = True
+    markers = blocks.tokens
     user_turn = "<|message_user|>"  # (where the first user message begins: the system blocks and tools before it)
     projectors = vision_npu.PROJECTORS
 
@@ -365,7 +366,7 @@ class Inkling(Model):
         kv_precision(kv_k)  # (a K precision the overlay takes, before the file opens)
         self.gguf = GGUFFile(path)
         self.cfg = InklingConfig.from_gguf(self.gguf)
-        self.tokenizer = BpeTokenizer(self.gguf, preserved=self.blocks.tokens)
+        self.tokenizer = BpeTokenizer(self.gguf, preserved=self.markers)
         self.eos_token_ids = self.cfg.eos_token_ids
         self.kv_k = kv_k
         kind = drafter_type(spec_type, draft_model, ("draft-dspark",), self.name)

@@ -14,7 +14,7 @@ from artlite.hf_model import open_weights
 from artlite.model_config import LlamaConfig
 from artlite.overlay import WeightBuffer
 
-from ..model import Model
+from ..model import QWEN_MARKERS, Model
 from ..readouts import READOUT_VOCAB, readout_model
 from ..sampling import Sampling
 from ..tokenizer import BpeTokenizer, chat_prompt
@@ -35,8 +35,9 @@ class Qwen3(Model):
     name = "Qwen3"
     parallel = True
     thinks = True
-    reasoning = ("<think>", "</think>")
+    reasoning = QWEN_MARKERS[:2]
     thought_first = True
+    markers = QWEN_MARKERS
     turn, user_turn = "<|im_start|>", "<|im_start|>user"
 
     def __init__(self, path: str, *, kv_k: str = "hilo"):

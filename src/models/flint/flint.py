@@ -51,7 +51,7 @@ from artlite.overlay import WeightBuffer
 
 from ..dflash import DFlashDrafting
 from ..lanes import alone
-from ..model import Model
+from ..model import QWEN_MARKERS, Model
 from ..npu_model import Checkpoint
 from ..overlay_model import OverlayModel
 from ..sampling import TOP_K_ALL, Mask, Penalties, Probs, Sampling
@@ -326,8 +326,9 @@ class Flint(Model):
     name = "Flint"
     parallel = True
     thinks = True
-    reasoning = ("<think>", "</think>")
+    reasoning = QWEN_MARKERS[:2]
     thought_first = True
+    markers = QWEN_MARKERS
     user_turn = "<|user|>"  # (where the first user message begins: a prompt cache's mark once the rings wrap)
 
     def __init__(self, path: str, *, kv_k: str = "hilo", spec_type: str = "auto", draft_model: str | None = None):

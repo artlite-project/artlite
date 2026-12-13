@@ -21,6 +21,7 @@ from ..detokenizer import StreamDecoder
 from ..structured import Ban, GrammarMask, thought_of
 from .jobs import Cancelled, Delta, Done, Job, Progress, prob_entry, timings
 from .textflow import BlockSplitter, ReasoningSplitter, StopMatcher, ThoughtBudget, thought_split
+from .tools import visible_parts
 
 if TYPE_CHECKING:
     from .engine import Engine, Lane
@@ -119,7 +120,7 @@ class Generation:
             # (a grammar of a model of blocks holds the whole turn, its thoughts too: ``Compiled.turn``)
             thought = None if job.grammar.turn else \
                 thought_of(model.reasoning, model.tokenizer, opened=job.opened, think=job.think,
-                           ends=tools.syntax.ends if tools is not None else ())
+                           ends=tools.syntax.ends if tools is not None else (), marks=model.marks)
             self.mask = GrammarMask(self.engine.vocab(), job.grammar.grammar, thought=thought,
                                     digits=job.grammar.json, name=job.name, opens=job.grammar.opens)
             if tools is not None:  # (the grammar holds the answer to its call: no opener after the thought)
@@ -169,10 +170,11 @@ class Generation:
 
     def _filters(self) -> None:
         """The generated text's filters: the stop strings, the thought split, the tool call parser, and the
-        probabilities' entries."""
+        probabilities' entries. The text is marked (``Model.marks``): they find the model's markers only where their
+        tokens wrote them, the stop strings too; what is sent drops the marks (``_send``)."""
         job, model = self.job, self.model
         tools = job.tools
-        self.text = StreamDecoder(model.tokenizer)
+        self.text = StreamDecoder(model.tokenizer, marks=model.marks)
         inside = job.opened if self._blocks is not None else job.inside  # (blocks: read in either case)
         self.split = thought_split(model.reasoning, self._blocks, inside=inside, once=model.thought_first,
                                    ends=tools.syntax.ends if tools is not None else (), lead=not job.continued,
@@ -191,7 +193,7 @@ class Generation:
 
     def _send(self, parts: list[tuple[str, Any]]) -> None:
         if parts:
-            data: Delta = {"parts": parts, "timings": self._times(time.perf_counter())}
+            data: Delta = {"parts": visible_parts(parts), "timings": self._times(time.perf_counter())}
             if self.probs is not None:  # (the sampled tokens up to here, whose text this delta holds)
                 data["probs"], self.sent = self.entries[self.sent:self.sampled], self.sampled
             self.job.emit("delta", data)

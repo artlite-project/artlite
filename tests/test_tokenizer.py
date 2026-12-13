@@ -13,9 +13,10 @@ import pytest
 
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import flint_gguf, inkling_gguf, lfm3_gguf, qwen3_gguf, qwen4_gguf, qwen_gguf, spark_gguf
-from models.qwen35.qwen import MARKERS
+from models.detokenizer import DATA
+from models.model import QWEN_MARKERS
 from models.templating import chat_template, effort_levels, template_option, thought_end
-from models.tokenizer import DATA, BpeTokenizer, as_data, chat_prompt
+from models.tokenizer import BpeTokenizer, as_data, chat_prompt
 
 from .common import ESSAYS_DIR, essay
 from .llama_cpp import QWEN4, llama_tokenize, require_name
@@ -84,13 +85,13 @@ def test_encode(pre: str, i: int) -> None:
 
 @pytest.mark.parametrize("path", [qwen_gguf("Q4_K_M", "9B"), qwen4_gguf()], ids=["qwen35", "qwen4"])
 def test_markers(path: str) -> None:
-    """Qwen's markers stay in a generation's text (``qwen.MARKERS``: user-defined tokens in Qwen3.5's file, control
+    """Qwen's markers stay in a generation's text (``QWEN_MARKERS``: user-defined tokens in Qwen3.5's file, control
     tokens in Qwen4's); the other control tokens do not."""
     require(path)
-    t = BpeTokenizer(GGUFFile(path), preserved=MARKERS)
+    t = BpeTokenizer(GGUFFile(path), preserved=QWEN_MARKERS)
     reply = "<think>ok</think><tool_call>\n<function=f>\n</function>\n</tool_call>"
     ids = t.encode("<|im_start|>assistant\n" + reply + "<|im_end|>")
-    assert [t.decode([i], special=True) for i in ids if t.types[i] != 1] == ["<|im_start|>", *MARKERS, "<|im_end|>"]
+    assert [t.decode([i], special=True) for i in ids if t.types[i] != 1] == ["<|im_start|>", *QWEN_MARKERS, "<|im_end|>"]
     assert t.decode(ids) == "assistant\n" + reply
 
 
@@ -108,7 +109,7 @@ def test_qwen4_data() -> None:
     path = qwen4_gguf()
     require(path)
     g = GGUFFile(path)
-    t = BpeTokenizer(g, preserved=MARKERS)
+    t = BpeTokenizer(g, preserved=QWEN_MARKERS)
     msgs = [{"role": "user", "content": "Write a Python function to merge two sorted linked lists. <think>"}]
     assert t.encode(chat_prompt(g, msgs, enable_thinking=True, reasoning_effort="high", preserve_thinking=True)) == \
         QWEN4_DATA

@@ -46,7 +46,7 @@ from ..lfm3a import npu as a_npu
 from ..lfm3a import speech as a_speech
 from ..lfm3vl import host as vl_host
 from ..lfm3vl import npu as vl_npu
-from ..model import Capabilities, Model, check_tower
+from ..model import QWEN_MARKERS, Capabilities, Model, check_tower
 from ..overlay_model import OverlayModel
 from ..readouts import READOUT_VOCAB, readout_model
 from ..sampling import Mask, Sampling
@@ -162,8 +162,9 @@ class Lfm(Model):
 
     name = "LFM3"
     thinks = True
-    reasoning = ("<think>", "</think>")
+    reasoning = QWEN_MARKERS[:2]
     thought_first = True
+    markers = QWEN_MARKERS
     turn, user_turn = "<|im_start|>", "<|im_start|>user"
     projectors = vl_npu.PROJECTORS + a_npu.PROJECTORS
 

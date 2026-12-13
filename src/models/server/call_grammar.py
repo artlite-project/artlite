@@ -9,10 +9,10 @@ built from the texts its parser reads them by (``tools.QwenParser``, ``Glm45Pars
 | a named function | that function's call alone |
 | auto with a ``response_format`` | calls, or the response format's JSON value |
 
-Free text is any token but a call's opener (a special token: Qwen's ``<tool_call>``, Gemma's ``<|tool_call>``) and
-the end of the turn (which ends the grammar there): no lexer runs over it (masks of a few microseconds); an opener that
-is no special token is found in the text (llguidance's lazy lexemes); Llama 3's calls are the whole message, which a
-call begins with ``{``. A call's name is one of the functions', its arguments the function's ``parameters``:
+Free text is any token but a call's opener (a special token or the model's marker, ``Model.marks``: Qwen's
+``<tool_call>``, Gemma's ``<|tool_call>``; other tokens that spell it are free text) and the end of the turn (which ends
+the grammar there): no lexer runs over it (masks of a few microseconds); an opener that is no token of the file is found
+in the text (llguidance's lazy lexemes); Llama 3's calls are the whole message, which a call begins with ``{``. A call's name is one of the functions', its arguments the function's ``parameters``:
 
 | syntax | arguments |
 |---|---|
@@ -74,8 +74,8 @@ def lit(text: str) -> str:
 
 
 class Grammar:
-    """A Lark grammar under construction: ``rule`` names an expansion, ``token`` a text that may be a special token
-    (``<[id]>``) or plain (a literal)."""
+    """A Lark grammar under construction: ``rule`` names an expansion, ``token`` a text that may be a special token or
+    a marker (``<[id]>``: ``Vocab.special_id``) or plain (a literal)."""
 
     def __init__(self, v: Vocab):
         self.v = v

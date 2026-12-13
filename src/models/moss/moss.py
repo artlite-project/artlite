@@ -44,6 +44,7 @@ class Moss(Qwen3):
     thinks = False
     reasoning = None
     thought_first = False
+    markers = ()
     transcript_tokens = (128, 16)  # (its segments' times and tags: about as many tokens as its words)
     media = ("audio",)
 

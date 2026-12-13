@@ -281,7 +281,8 @@ class Engine:
         if not hasattr(tokenizer, "vocabulary"):
             raise ValueError("structured output is not supported by this model's tokenizer")
         cfg = getattr(self.npu, "cfg", None)
-        return structured.vocab(tokenizer, int(getattr(cfg, "vocab_size", 0)), sorted(self.model.eos_token_ids))
+        return structured.vocab(tokenizer, int(getattr(cfg, "vocab_size", 0)), sorted(self.model.eos_token_ids),
+                                markers=list(self.model.marks.ids))
 
     def waiting(self) -> int:
         """Jobs in the queue (not running)."""

@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from models import structured as S
+from models.detokenizer import Marks
 from models.sampling import Penalties, Sampling, seed
 
 SPECIAL = ["<|end|>", "<think>", "</think>", "<tool_call>", "</tool_call>"]
@@ -247,6 +248,19 @@ def test_thought() -> None:
     assert allowed(f.bits()) == {TOK.encode_plain("x")[0]}
     walk(m, close)
     assert allowed(m.bits()) == {TOK.id("<tool_call>")}
+
+
+def test_thought_marks() -> None:
+    """Markers the model writes as tokens (``Thought.marks``) end the thought only as those tokens: text that spells
+    them (a byte a token: the model quotes them) is thought; without marks a spelled end marker ends it."""
+    close, spelled = "</think>", TOK.encode_plain("quoting </think> and <tool_call> here")
+    marks = Marks(TOK, ["<think>", close, "<tool_call>", "</tool_call>"])
+    m = mask_of(OBJ, thought=S.Thought(close, inside=True, ends=("<tool_call>",), marks=marks))
+    assert walk(m, spelled) == len(spelled) and m.bits() is None
+    m.accept(TOK.id(close))
+    assert m.active and TOK.encode('{"')[0] in allowed(m.bits())
+    m = mask_of(OBJ, thought=S.Thought(close, inside=True))
+    assert walk(m, spelled) < len(spelled)
 
 
 def test_give_up() -> None:

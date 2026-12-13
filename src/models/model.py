@@ -1,18 +1,22 @@
 """The host side of a model file (``Model``: tokenizer, chat template, default sampling, what it takes and gives:
 ``Capabilities``); ``load`` puts it on the NPU (``npu_model.NpuModel``)."""
 
+import functools
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from artlite.gguf_model import GGUFFile
 
-from .detokenizer import Tokenizer
+from .detokenizer import Marks, Tokenizer
 from .npu_model import NpuModel
 from .sampling import Sampling
 from .sequence import Sequence as Tokens
 
 MEDIA_MARKER = "<__media__>"  # where an image goes in a prompt's text (llama.cpp's mtmd marker)
+# Qwen's thought and tool-call markers (``Model.markers``; llama.cpp's preserved tokens of its Qwen formats): a token each
+# in the files of Qwen3 on and of the models that write them (LFM3, Spark-X, Flint)
+QWEN_MARKERS = ("<think>", "</think>", "<tool_call>", "</tool_call>")
 
 
 def media_parts(*, images: Sequence[object] = (), videos: Sequence[object] = (), audio: Sequence[object] = ()
@@ -82,6 +86,9 @@ class Model:
     efforts: dict[str, str] = {}  # noqa: RUF012
     thought_first = False  # a thought only begins an answer (its markers later in the answer are text)
     blocks: Blocks | None = None  # a turn the model writes as blocks (``Blocks``: Inkling's), or None
+    # the markers of its thoughts and tool calls that the model writes as a token each, which the parsers of its text
+    # find only as those tokens (``marks``; llama.cpp's preserved tokens)
+    markers: tuple[str, ...] = ()
     turn: str | None = None  # the text that begins every message in the chat template (a prompt cache's marks)
     user_turn: str | None = None  # the text that begins a user message
     chat_template: str | None = None  # a Jinja chat template in place of the file's (``open_model``'s); None: the file's
@@ -94,6 +101,11 @@ class Model:
     tokenizer: Tokenizer
     eos_token_ids: tuple[int, ...] | set[int]
     _npu: NpuModel | None = None  # (the model on the NPU, once ``load``ed)
+
+    @functools.cached_property
+    def marks(self) -> Marks:
+        """``markers`` as the parsers of the generated text take them (``detokenizer.Marks``)."""
+        return Marks(self.tokenizer, self.markers)
 
     @property
     def capabilities(self) -> Capabilities:

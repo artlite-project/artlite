@@ -121,6 +121,7 @@ class FakeModel(Model):
         if blocks is not None:
             reasoning = (blocks.header + blocks.thought, blocks.end)
         self.reasoning = reasoning
+        self.markers = tuple(SPECIAL[5:])  # (the special tokens but the turns': the blocks', thoughts', calls')
         self.thinks = reasoning is not None
         self.thought_first = reasoning == QWEN or blocks is not None
         self.rendered: tuple[list[dict[str, object]], list[dict[str, object]] | None] = ([], None)

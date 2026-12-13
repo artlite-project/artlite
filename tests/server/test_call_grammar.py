@@ -16,7 +16,9 @@ import pytest
 
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import gemma_gguf, inkling_gguf, lfm3_gguf, llama_gguf, minicpmv_gguf, spark_gguf
+from models import model_class
 from models import structured as S
+from models.detokenizer import Marks
 from models.inkling2.inkling import Inkling
 from models.server import call_grammar as CG
 from models.server.textflow import BlockSplitter
@@ -228,7 +230,8 @@ def model_vocab(family: str) -> tuple[Syntax, object, S.Vocab]:
     eos = [int(g.meta["tokenizer.ggml.eos_token_id"])] + \
         [int(i) for i in np.flatnonzero(np.asarray(g.meta["tokenizer.ggml.token_type"]) == 3)
          if g.strings("tokenizer.ggml.tokens")[int(i)] in ("<|eot_id|>", "<|eom_id|>", "<turn|>", "<|im_end|>")]
-    return syntax, tok, S.vocab(tok, 0, sorted(set(eos)))
+    markers = Marks(tok, model_class(g.meta["general.architecture"]).markers).ids  # (the model's: ``Model.marks``)
+    return syntax, tok, S.vocab(tok, 0, sorted(set(eos)), markers=list(markers))
 
 
 @pytest.mark.parametrize("family", TEMPLATES)
@@ -252,6 +255,27 @@ def test_templates(family: str) -> None:
         else:
             _, calls = parse(syntax, lead + text, len(text))
         assert calls and all(valid(n, a) for n, a in calls)
+
+
+@pytest.mark.parametrize("family", ["qwen", "lfm3", "gemma", "spark"])
+def test_spelled_opener(family: str) -> None:
+    """A call's opener is the model's marker token (``Model.marks``): free text that spells it (other tokens: the model
+    quotes it) stays free text, any text may follow and the turn may end; the marker's token opens a call."""
+    syntax, tok, v = model_vocab(family)
+    m = S.GrammarMask(v, grammar(syntax, TOOLS, v))
+    opener = syntax.parser_class.OPEN
+    ids = tok.encode_plain(f"Write {opener[:2]}") + tok.encode_plain(f"{opener[2:]} then a call; ") + \
+        tok.encode("plain words")
+    assert len(tok.encode(opener)) == 1 and tok.encode(opener)[0] not in ids
+    for i, t in enumerate(ids):
+        b = m.bits()
+        assert b is None or (b[t >> 5] >> (t & 31)) & 1, (family, i, tok.decode_bytes(ids[:i + 1], special=True))
+        m.accept(t)
+    b = m.bits()
+    assert any((b[e >> 5] >> (e & 31)) & 1 for e in v.eos), family
+    m.accept(tok.encode(opener)[0])
+    b = m.bits()
+    assert not any((b[e >> 5] >> (e & 31)) & 1 for e in v.eos), family  # (a call follows)
 
 
 TYPED = functions([{"type": "function", "function": {"name": "set", "parameters": {

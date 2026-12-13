@@ -30,6 +30,7 @@ import numpy as np
 from artlite import _native
 from artlite.gguf_model import GGUFFile, bpe_tokenizer_json
 
+from .detokenizer import DATA
 from .templating import render_chat
 
 # the split regexes of the tokenizer.json files by ``tokenizer.ggml.pre`` (llama.cpp spells the case-insensitive
@@ -58,10 +59,9 @@ PATTERNS = {"qwen35": (r"(?i:'s|'t|'re|'ve|'m|'ll|'d)"
 PATTERNS["qwen4"] = PATTERNS["qwen35"]
 IGNORE_MERGES = {"lfm2", "inkling2", "qwen4"}  # (llama.cpp's ``ignore_merges``: a word in the vocabulary is one token)
 # the pre-tokenizers of the files whose chat protocol has a message's text as data, which holds no control token (Qwen4's
-# encoder: its data segments, tokenize_segment(allow_special=False)), and the mark of a control token's text in it
-# (``as_data``) after the text's first character: a noncharacter, Unicode's for a program's own use (a message's own
-# U+FDD0 is dropped)
-PLAIN_DATA, DATA = {"qwen4"}, "\ufdd0"
+# encoder: its data segments, tokenize_segment(allow_special=False)); ``as_data`` marks a control token's text in it
+# after its first character (``DATA``; a message's own U+FDD0 is dropped)
+PLAIN_DATA = {"qwen4"}
 SPLITS = {"spark2_5": _native.pretokenize_spark2_5,  # (the pre-tokenizers split natively: module docstring)
           "flint": _native.pretokenize_flint, "inkling2": _native.pretokenize_gpt4o}
 T_NORMAL, T_CONTROL, T_USER = 1, 3, 4  # tokenizer.ggml.token_type (5: unused, [PAD...]: not in the tokenizer)
@@ -115,9 +115,9 @@ def texts_of(names: list[str], *, group: bool = False) -> re.Pattern[str]:
 
 class BpeTokenizer:
     """``encode`` / ``decode`` as llama.cpp tokenizes for this vocabulary (special tokens parsed). ``preserved``: the
-    tokens of a model's markers, which a generation's text writes (llama.cpp's preserved tokens: Inkling's blocks,
-    ``Model.blocks``; Qwen's thought and tool calls), decoded as text where they are control tokens, as the user-defined
-    ones are."""
+    tokens of a model's markers, which a generation's text writes (``Model.markers``: llama.cpp's preserved tokens;
+    Qwen4's thoughts and tool calls, Inkling's blocks), decoded as text where they are control tokens, as the
+    user-defined ones are."""
 
     def __init__(self, gguf: GGUFFile, *, preserved: Sequence[str] = ()):
         pre = gguf.meta.get("tokenizer.ggml.pre")

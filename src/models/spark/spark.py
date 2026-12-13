@@ -27,7 +27,7 @@ from artlite.model_config import SparkConfig, spark_dspark_of
 
 from ..dspark import MarkovChain
 from ..lanes import alone
-from ..model import Model
+from ..model import QWEN_MARKERS, Model
 from ..npu_model import Checkpoint
 from ..overlay_model import OverlayModel
 from ..sampling import TOP_K_ALL, Mask, Penalties, Probs, Sampling
@@ -280,8 +280,9 @@ class Spark(Model):
     name = "Spark-X"
     parallel = True
     thinks = True
-    reasoning = ("<think>", "</think>")
+    reasoning = QWEN_MARKERS[:2]
     thought_first = True
+    markers = QWEN_MARKERS
     turn, user_turn = "<｜start▁of▁sentence｜>", "<｜start▁of▁sentence｜><|User|>"
     efforts = {"minimal": "low", "low": "low", "medium": "high", "high": "high", "xhigh": "high"}  # noqa: RUF012
 

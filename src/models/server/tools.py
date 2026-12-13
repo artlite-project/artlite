@@ -30,11 +30,13 @@ OpenAI's custom tools (text in a grammar's form: ``Custom``) are functions of on
 from __future__ import annotations
 
 import ast
+import dataclasses
 import json
 import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..detokenizer import visible
 from .ids import alnum_id
 from .textflow import held
 
@@ -184,6 +186,16 @@ class ToolCall:
 
 
 Part = tuple[str, Any]  # ("content", text), ("reasoning_content", text) or ("tool_call", ToolCall)
+
+
+def visible_parts(parts: list[Part]) -> list[Part]:
+    """``parts`` without the marks of the text they come from (``detokenizer.Marks``)."""
+    out = []
+    for kind, x in parts:
+        if isinstance(x, ToolCall):
+            x = dataclasses.replace(x, name=x.name and visible(x.name), arguments=visible(x.arguments))
+        out.append((kind, visible(x) if isinstance(x, str) else x))
+    return out
 
 
 def resolve(root: dict[str, Any], schema: object) -> object:
