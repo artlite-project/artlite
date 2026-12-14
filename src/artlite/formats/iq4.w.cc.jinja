@@ -16,10 +16,12 @@ __attribute__((noinline)) void {{ p }}_iq4_w(const uint8_t *__restrict codes, co
     const v64uint8 __aie_dm_resource_a *__restrict pi = (const v64uint8 __aie_dm_resource_a *)codes;
     v64int8 __aie_dm_resource_c *__restrict pw = (v64int8 __aie_dm_resource_c *)wp;
     AIE_PREPARE_FOR_POSTPIPELINING
-    for (int t = 0; t < 32; t++) {  // (II 20: the gathers' DM_ADA 17)
+    for (int t = 0; t < 32; t++) {  // (II 19: QEY_RS 18, the gathers' 16 and the stores)
         const v64acc32 q = mul_elem_64_2(*pi++, four);
-        pw[0] = (v64int8)concat({{ p }}_g16(add((v16int32)extract_v16acc32(q, 0), b16)), {{ p }}_g16(add((v16int32)extract_v16acc32(q, 1), b16)));
-        pw[1] = (v64int8)concat({{ p }}_g16(add((v16int32)extract_v16acc32(q, 2), b16)), {{ p }}_g16(add((v16int32)extract_v16acc32(q, 3), b16)));
+        pw[0] = (v64int8)::shuffle({{ p }}_g16w(add((v16int32)extract_v16acc32(q, 0), b16)),
+                                   {{ p }}_g16w(add((v16int32)extract_v16acc32(q, 1), b16)), T256_2x2_lo);
+        pw[1] = (v64int8)::shuffle({{ p }}_g16w(add((v16int32)extract_v16acc32(q, 2), b16)),
+                                   {{ p }}_g16w(add((v16int32)extract_v16acc32(q, 3), b16)), T256_2x2_lo);
         pw += 2;
     }
 }
