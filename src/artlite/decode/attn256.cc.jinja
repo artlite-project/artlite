@@ -591,6 +591,22 @@ __attribute__((minsize)) void {{ p }}_aend({{ p }}_ws *__restrict ws, const {{ p
     }
 }
 
+{% set OT, OB = ("float", 32) if GATE_MAIN else ("bfloat16", 64) %}
+// 8 chunks of o into an R object from y at the object's first k block (``oset``'s o: a set every
+// {{ OB * (ND + 1) }} values, a k block every {{ OB }}, a row's 8 at 8 (row & 3)), from row ``row`` on, slots first: the
+// rows h + QR s up to ``last``, then the next k block's from h
+__attribute__((noinline)) void {{ p }}_ochunks(const {{ OT }} *__restrict y, {{ OT }} *__restrict o, int row, int h,
+                                               int QR, int last)
+{
+    for (int j = 0; j < 8; j++) {
+        aie::store_v(o, aie::load_v<8>(y + {{ OB * (ND + 1) }} * (row >> 2) + 8 * (row & 3)));
+        o += 8;
+        const int w = row == last;
+        y += w ? {{ OB }} : 0;
+        row = w ? h : row + QR;
+    }
+}
+
 // The next R object: of o ([head QR][k block 32][slot S][8] bf16: the sub-step's slots, o = y / l * sigmoid(gate)),
 // then of the records (a chain's first column the pairs of K records of the step's first and last positions, from the held
 // K object; its last one their V panels up to the last position, encoded again, and rows, from the held tail objects:
@@ -621,21 +637,11 @@ __attribute__((minsize)) void {{ p }}_aemit({{ p }}_ws *__restrict ws, {{ p }}_r
         aie::store_v(r->raw, aie::load_v<{{ C_LEN }}>(src));
         return;
     }
-    // (chunk c = 8 e + j of 8 values: (head, k block) hk = c / S, slot s = c - S hk; row QR s + (hk >> 5), its block hk & 31)
-    int hk = {{ p }}_divs(8 * e, S), s = 8 * e - S * hk;
-    AIE_LOOP_NO_UNROLL
-    for (int j = 0; j < 8; j++) {
-        const int row = QR * s + (hk >> 5);
-        const float *__restrict b = ws->y + {{ 32 * (ND + 1) }} * (row >> 2) + 32 * (hk & 31);
-{% if GATE_MAIN %}
-        aie::store_v(r->o + 8 * j, aie::load_v<8>(b + 8 * (row & 3)));
-{% else %}
-        aie::store_v(r->o + 8 * j, aie::load_v<8>(reinterpret_cast<const bfloat16 *>(b) + 8 * (row & 3)));
-{% endif %}
-        const int w = s + 1 == S;
-        hk += w;
-        s = w ? 0 : s + 1;
-    }
+    // (chunk c = 8 e + j of 8 values: (head, k block) hk = c / S, slot s = c - S hk; row QR s + (hk >> 5), its block
+    // hk & 31. A head has 32 S chunks, 4 S objects: an object's chunks are of one head)
+    const int hk = {{ p }}_divs(8 * e, S), h = hk >> 5, s = 8 * e - S * hk;
+    {{ p }}_ochunks(reinterpret_cast<const {{ OT }} *>(ws->y) + {{ OB }} * (hk & 31), r->o, QR * s + h, h, QR,
+                    QR * (S - 1) + h);
 }
 
 }  // extern "C"
