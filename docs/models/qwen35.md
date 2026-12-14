@@ -226,7 +226,7 @@ Files (unsloth's UD-IQ4_XS, split in two; `model_config.qwen4_gguf(quant)`):
 $ARTLITE_MODELS_DIR/unsloth/Qwen4-35B-A3B-GGUF/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf  (-m names this one)
 $ARTLITE_MODELS_DIR/unsloth/Qwen4-35B-A3B-GGUF/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf  (the n-gram table, 11.5 GB)
 $ARTLITE_MODELS_DIR/unsloth/Qwen4-35B-A3B-GGUF/mmproj-BF16.gguf  (its vision encoder; model_config.qwen4_mmproj())
-$ARTLITE_MODELS_DIR/unsloth/Qwen4-35B-A3B-GGUF/MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf  (its DFlash2 drafter, optional)
+$ARTLITE_MODELS_DIR/unsloth/Qwen4-35B-A3B-GGUF/MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf  (its DFlash2 drafter, optional, the default where it is here)
 ```
 
 On the NPU the residual's streams live in DDR as fp32 state. Each mixer runs three phases: a down projection over
@@ -249,9 +249,8 @@ masks' unit), so a prompt after a cached prefix may take a short chunk up to the
 
 What runs now, and its limits:
 
-- one sequence, with its MTP block as the drafter (below), or with `--spec-type draft-dflash` its DFlash2 drafter
-  (`decode/dflash/`: 2 KV heads of 8 query heads, a causal block; its taps are the attention mixers' outputs),
-  whose rounds verify up to 7 of its drafts (its block of 8) on a design of 8 slots;
+- one sequence, with its DFlash2 drafter where its file is here, else (or with `--spec-type draft-mtp`) its MTP
+  block ([below](#multi-token-prediction-qwen38-27b-qwen36-27b-qwen35-9b-qwen36-35b-a3b-occamy-10-qwen4-35b-a3b));
 - prompts in prefill chunks (`artlite-bench`: 0.88 s for 1024 tokens, 1600 tokens/s at 4096, 5.4 s at 8K, 24.7 s at
   32K, 57.6 s at 64K);
 - at most 65536 positions (the blocks' keys QSA's selection holds);
@@ -261,8 +260,10 @@ What runs now, and its limits:
   8160` or more) 19.5 s, at the default bound (resized to 2720 x 1536) 7.0 s.
 
 Without drafts a token takes 47.2 ms at 1K (21.1 tokens/s over 256 greedy tokens after an essay prompt) and 49.7 ms
-at 32K (20.0 tokens/s); with the drafter 30.7 and 26.9 tokens/s. RAM: 22.8 GB at 1K (23.3 at most), 23.9 GB (24.7)
-with the drafter, 25.4 GB at 32K.
+at 32K (20.0 tokens/s); with the MTP block 30.7 and 26.9 tokens/s, with the DFlash2 drafter 25.0 and 26.3 (and 61.6
+after a math question: [below](#multi-token-prediction-qwen38-27b-qwen36-27b-qwen35-9b-qwen36-35b-a3b-occamy-10-qwen4-35b-a3b)).
+RAM: 22.8 GB at 1K (23.3 at most), 23.9 GB (24.7) with the MTP block, 25.2 at most with the DFlash2 drafter; 25.4 GB at
+32K, 28.5 at most with the DFlash2 drafter.
 
 Accuracy is measured against llama.cpp's serial run (one token per graph), on the same text:
 
@@ -312,7 +313,8 @@ dense models' steps give the numbers of steps of one, so their greedy text is th
 where the drafter's design is another than the model's own: the 9B's design of 8 tokens (x as single bfp16 rows; its
 own design runs 4, x as bfp16 hi + lo) takes another token at near ties.
 
-Qwen4's drafter is its MTP block (layer 40 of unsloth's file, Q5_K: 0.59 GB; `qwen35/draft.py`): its eh projection of
+Qwen4's MTP block (its drafter without the DFlash2 file below, or with `--spec-type draft-mtp`; layer 40 of unsloth's
+file, Q5_K: 0.59 GB; `qwen35/draft.py`): its eh projection of
 each of the four residual streams, its hyper-connection mixers around an attention layer with its own QSA indexer and
 around an MoE layer, and the head's mixer before the model's head plane. Its row at a position takes that position's
 token and the model's streams before the head's mixer at the position before; a prompt chunk writes its records too
@@ -357,6 +359,25 @@ measured step times. On 256 greedy tokens after short prompts it is ahead of DFl
 tokens/s) and about even on math (19.0 against 18.7), behind on prose (essays 6.6 against 7.4, general text 9.0 against
 9.6): at an equal count of drafts this file's DFlash2 is the more accurate, and DSpine gains where its chains run past 8
 tokens.
+
+Qwen4 drafts with its DFlash2 drafter where unsloth's file is in the models directory
+(`MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf`, 0.24 GB; `--spec-type draft-mtp`: with its MTP block). Its block is causal, of
+8 positions (the round's token and 7 drafts), with 2 KV heads of 8 query heads; its cache takes the attention mixers'
+outputs (the attention blocks' inputs) at layers 20, 24, 28, 32 and 36 of the last 2048 positions, from each step and
+prompt chunk, and its head is the first rows of the model's screened head's plane, as Qwen3.8's. The model then runs
+its design of 8 slots, whose attention and QSA run each step in sub-steps of up to 4 tokens (so no sibling branches,
+which need a branch slot computed as a step of one): a step of 1 .. 8 tokens takes 55.9 / 66.5 / 73.2 / 78.8 / 88.8 /
+92.9 / 100.4 / 104.6 ms at 1K (the design of 4's step of one: 47.2), and the block 8.5 - 10 ms, of which the two
+context switches (to the drafter's design and back) take 3.8. A round verifies as many of the 7 drafts as pay at those
+times. On 256 greedy tokens after short prompts it is ahead of the MTP block wherever the text is predictable: 61.6
+against 42.7 tokens/s on a math question (5.95 tokens a round), 58.6 against 42.0 on a word problem, 51.8 against 41.1
+on JSON from a table; on prose it is behind (an essay's continuation 25.0 against 30.4, a summary of a 1K essay 27.4
+against 31.5) and about even at 32K (26.3 against 25.9). On prose both drafters keep about as many tokens a round (the
+sampler held to the same texts); the 8-slot design's step of one token and the block cost the difference. A load builds
+the step programs of 1 .. 8 tokens for every position pattern of the attention's sub-steps (496 against the MTP block's
+144): 73 s for 4096 positions. A prompt cache's checkpoints hold its records (a checkpoint of the model and the
+drafter: 118 MB). The greedy text is that of the 8-slot design's steps of one, which can take another token than the
+design of 4 at a near tie (its x as single bfp16 rows, the design of 4's as bfp16 hi + lo).
 
 Every qwen35 model, with a drafter or not, also takes draft tokens from the prompt where the text repeats it
 (`models/drafts.py`, [artlite-cli](../cli.md#text)); a step of them leaves the GDN states uncommitted as a drafter's

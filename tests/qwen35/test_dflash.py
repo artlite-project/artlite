@@ -1,6 +1,7 @@
 """The DFlash2 block drafter (``decode.dflash``) of Qwen3.8-27B: ``dflash_ref.DFlash`` (fp32) against llama.cpp's draft-dflash, its design on
 the NPU against ``dflash_ref.DFlash`` on the same taps, rounds of a generation; the design's tests also with Qwen4-35B-A3B's drafter (16 query
-heads over 2 KV heads, a causal block: ``test_qwen4_dflash`` holds its reference's).
+heads over 2 KV heads, a causal block: ``test_qwen4_dflash`` holds its reference's; its goldens from a llama.cpp build with Qwen4,
+``ARTLITE_LLAMA_CPP_DIR``).
 
 - the reference: the block's tensors (llama.cpp quantizes its activations to Q8_K: 1-7% per layer, as much as two of its builds
   differ by), the same drafts but at near ties; past the window, on random taps (the model does not run);
@@ -10,7 +11,9 @@ heads over 2 KV heads, a causal block: ``test_qwen4_dflash`` holds its reference
   in their last slots) against the chains they stand for, rounds with them;
 - a prompt through prefill chunks against the same prompt as decode steps: the ring's records and the open rows, the rounds after it;
 - the paths of a real session: sampled rounds, context rounds between the drafter's, a second turn (decode steps and a chunk after a
-  generation), chunks over the ring's wrap, a prompt ending on a record's or a chunk's edge, the prompt cache's restores.
+  generation), chunks over the ring's wrap, a prompt ending on a record's or a chunk's edge, the prompt cache's restores; with Qwen4's
+  drafter too, its steps of 8 the oracle where the others' is llama.cpp's (its rounds' records those of the same prompt chunks and the
+  kept tokens as steps, bit for bit).
 """
 
 import itertools
@@ -114,7 +117,7 @@ def test_options(monkeypatch: pytest.MonkeyPatch) -> None:
     """The drafter of ``Qwen``'s ``spec_type`` / ``draft_model``: the DFlash2 file by default (its head the first rows of
     the screened head's plane), the MTP block (from a buffer of its own: the image holds no block), none, the file given
     (the head screened with each); one asked for where it cannot run says so; by default none for a file without an MTP
-    block (unsloth's UD-IQ1_M)."""
+    block (unsloth's UD-IQ1_M); Qwen4's DFlash2 file where it is here, else its MTP block."""
     model, path = _files()
     monkeypatch.setattr("models.qwen35.qwen.WeightBuffer", lambda image: SimpleNamespace(image=image))  # (no packing)
     for spec, draft, dflash, mtp in [("auto", None, path, None), ("draft-mtp", None, None, ""), ("none", None, None, None),
@@ -130,9 +133,16 @@ def test_options(monkeypatch: pytest.MonkeyPatch) -> None:
     if os.path.exists(iq1m):
         q = Qwen(iq1m)
         assert (q.dflash, q.mtp, q.weights.image.mtp_layer) == (None, None, -1)
+    q4 = qwen4_gguf()
+    if os.path.exists(q4) and (q4d := qwen_dflash_of(q4)):  # (Qwen4: its DFlash2 file by default, else its MTP block)
+        for spec, dflash, mtp in [("auto", q4d, None), ("draft-mtp", None, "")]:
+            q = Qwen(q4, spec_type=spec)
+            assert (q.dflash, q.mtp) == (dflash, mtp), spec
     monkeypatch.setattr("models.qwen35.qwen.qwen_dflash_of", lambda _: None)
     with pytest.raises(ValueError, match="no DFlash2 drafter"):
         Qwen(model, spec_type="draft-dflash")
+    if os.path.exists(q4):
+        assert Qwen(q4).dflash is None and Qwen(q4).mtp == ""
 
 
 class _Npu:
@@ -427,9 +437,10 @@ def test_prefill(n: int, kind: str) -> None:
             assert max(e) < to, e
 
 
-@pytest.fixture(scope="module", params=DRAFTERS)
+@pytest.fixture(scope="module", params=(*DRAFTERS, "qwen4"))
 def app(request: pytest.FixtureRequest) -> tuple[NpuQwen, BpeTokenizer]:
-    """The whole path, prompts through the prefill, with each drafter (``DRAFTERS``); a test's first ``reset``."""
+    """The whole path, prompts through the prefill, with each drafter (``DRAFTERS``) and Qwen4-35B-A3B's; a test's first
+    ``reset``."""
     model, path = _files(request.param)
     g = GGUFFile(model)
     m = NpuQwen(g, capacity=8192, prefill=True, dflash=path)
@@ -441,32 +452,55 @@ def _chat(tk: BpeTokenizer, text: str) -> list[int]:
     return tk.encode(f"<|im_start|>user\n{text}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n")
 
 
-def _by_steps(m: NpuQwen, ids: list[int]) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
-    """The records of ``ids`` as steps of one token."""
+def _by_steps(m: NpuQwen, ids: list[int], S: int = 1) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """The records of ``ids`` as steps of S tokens (Qwen4's steps of 8: those of one, bit for bit)."""
     pf, m.prefill = m.prefill, None
     try:
         m.reset()
-        for t in ids:
-            m.steps([t], logits=False)
+        for i in range(0, len(ids), S):
+            m.steps(ids[i:i + S], logits=False)
         m._inject()
         return _state(m.dflash)
     finally:
         m.prefill = pf
 
 
-def _close(a: list, b: list, n: int) -> None:
+def _replay(m: NpuQwen, runs: list[tuple[list[int], bool]]) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """The records of ``runs`` (tokens, prompt): a prompt through ``m.forward`` as the live path ran it, the generated
+    tokens as steps of 8 (Qwen4's: those of one, bit for bit, as its rounds')."""
+    m.reset()
+    for ids, prompt in runs:
+        if prompt:
+            m.forward(ids)
+        else:
+            for i in range(0, len(ids), 8):
+                m.steps(ids[i:i + 8], logits=False)
+    m._inject()
+    return _state(m.dflash)
+
+
+def _same(a: list, b: list) -> None:
+    """Records of two paths that compute every row the same way: bit for bit."""
+    for (ka, va, oa), (kb, vb, ob) in zip(a, b, strict=True):
+        for x, y in ((ka, kb), (va, vb), (oa, ob)):
+            assert np.array_equal(x, y), f"{np.count_nonzero(x != y)} of {x.size} differ, rel_max {rel_max(x, y):.4f}"
+
+
+def _close(a: list, b: list, n: int, *, hc: bool = False) -> None:
     """Records of two paths over the same n tokens: per position (the model's rows differ between the paths: K ~2%, V ~4%, and at its unstable
-    tokens by far more, up to 3% of a text's: ``test_prefill``), and the open rows."""
+    tokens by far more, up to 3% of a text's: ``test_prefill``; ``hc``, Qwen4's: its taps part ways between any two paths, so its records'
+    medians, as ``test_prefill``'s), and the open rows."""
     r = n >> 3
+    q, tk, tv, to = (0.5, 0.15, 0.25, 0.35) if hc else (0.9, 0.08, 0.15, 0.08)
     for (ka, va, oa), (kb, vb, ob) in zip(a, b, strict=True):
         ek = [rel_max(x, y) for x, y in zip(ka, kb, strict=True)]
         ev = [rel_max(x, y) for x, y in zip(va, vb, strict=True)]
-        assert np.quantile(ek, 0.9) < 0.08 and np.quantile(ev, 0.9) < 0.15, (np.quantile(ek, 0.9), np.quantile(ev, 0.9))
+        assert np.quantile(ek, q) < tk and np.quantile(ev, q) < tv, (np.quantile(ek, q), np.quantile(ev, q))
         for part in (0, 2) if n & 7 else ():
             x, y = oa[part + (r & 1)], ob[part + (r & 1)]
             e = [rel_max(x[:, j], y[:, j]) for j in range(n & 7)]
             print(f"open rows {part}: {np.round(e, 3)}")
-            assert np.median(e) < 0.08, e
+            assert np.median(e) < to, e
 
 
 def test_sampled(app: tuple[NpuQwen, BpeTokenizer]) -> None:
@@ -505,7 +539,7 @@ def test_branch(app: tuple[NpuQwen, BpeTokenizer]) -> None:
     m, tk = app
     ov = m.overlay
     if not ov.can_branch:
-        pytest.skip("a design of 16 slots (DSpine's): no sibling branches")
+        pytest.skip("a design whose attention runs in sub-steps (DSpine's of 16 slots, Qwen4's of 8): no sibling branches")
     rng = np.random.default_rng(5)
     text = _tokens(m.gguf.path, 1200)
 
@@ -582,7 +616,10 @@ def test_context_rounds(app: tuple[NpuQwen, BpeTokenizer]) -> None:
     assert d.next == m.position == len(ids) + len(out) - 1
     n = m.position
     a = _state(d)
-    _close(a, _by_steps(m, (ids + out)[:n]), n)
+    if m.cfg.hc:  # (Qwen4's paths part ways: the same prompt chunks, the rounds' tokens as steps)
+        _same(a, _replay(m, [(ids, True), (out[:-1], False)]))
+    else:
+        _close(a, _by_steps(m, (ids + out)[:n]), n)
 
 
 def test_second_turn(app: tuple[NpuQwen, BpeTokenizer]) -> None:
@@ -605,7 +642,10 @@ def test_second_turn(app: tuple[NpuQwen, BpeTokenizer]) -> None:
     assert d.next == n
     a = _state(d)
     seq = first + gen[:-1] + second
-    _close(a, _by_steps(m, seq), n)
+    if m.cfg.hc:  # (Qwen4's paths part ways: the same prompt chunks, the rounds' tokens as steps)
+        _same(a, _replay(m, [(first, True), (gen[:-1], False), (second, True)]))
+    else:
+        _close(a, _by_steps(m, seq), n)
     m.reset()
     lg = m.forward(first)
     assert list(m.generate(lg, 24, Sampling(greedy=True), first)) == gen
@@ -631,11 +671,27 @@ def _llama_records(n: int) -> tuple[list[int], dflash_ref.DFlash]:
 def test_ring_wraps(app: tuple[NpuQwen, BpeTokenizer]) -> None:
     """A prompt of several chunks over wraps of the ring, its last one padded: every closed record of the window against the injection of
     llama.cpp's taps of the same tokens (K, V: as ``test_prefill``'s paths differ, and the rare token with them), the padding rows' records
-    past the window (DFlash2's: llama.cpp runs its drafter)."""
+    past the window (DFlash2's: llama.cpp runs its drafter); Qwen4's, whose taps part from llama.cpp's within tens of tokens, against its
+    steps of 8 over the same tokens (``_close``'s medians; a padding row's record, zeros, has an energy ratio of 0)."""
     m, _ = app
     _dflash2_only(m)
     m.lookup = False
     n = 5000
+    if m.cfg.hc:
+        ids = _tokens(m.gguf.path, n)
+        assert m.prefill.plan(0, n)[-1] > n - sum(m.prefill.plan(0, n)[:-1]), "a padded last chunk"
+        m.reset()
+        m.forward(ids)
+        m._inject()
+        d = m.dflash
+        assert d.next == n and n > 2 * d.shape.ring * 32
+        a = _state(d)
+        b = _by_steps(m, ids, 8)
+        _close(a, b, n, hc=True)
+        for (ka, va, _), (kb, vb, _) in zip(a, b, strict=True):
+            energy = np.linalg.norm(va.reshape(-1, 8 * HD), axis=1) / np.linalg.norm(vb.reshape(-1, 8 * HD), axis=1)
+            assert energy.min() > 0.5, (int(np.argmin(energy)), energy.min())
+        return
     ids, rf = _llama_records(n)
     assert m.prefill.plan(0, n)[-1] > n - sum(m.prefill.plan(0, n)[:-1]), "a padded last chunk"
     m.reset()
@@ -663,10 +719,30 @@ def test_ring_wraps(app: tuple[NpuQwen, BpeTokenizer]) -> None:
 @pytest.mark.parametrize("n", [256, 264, 320, 325])
 def test_record_edges(app: tuple[NpuQwen, BpeTokenizer], n: int) -> None:
     """A prompt ending on a chunk's end, a record's, a cache group's, and past it: the block after it has the drafts of the same taps
-    run through ``dflash_ref.DFlash`` (DFlash2's: llama.cpp runs its drafter)."""
+    run through ``dflash_ref.DFlash`` (DFlash2's: llama.cpp runs its drafter); Qwen4's, the block after its steps of 8 over the same tokens
+    (its taps part from llama.cpp's within tens of tokens: ``test_prefill``)."""
     m, _ = app
     _dflash2_only(m)
     m.lookup = False
+    if m.cfg.hc:
+        ids = _tokens(m.gguf.path, n + 1)
+        d = m.dflash
+
+        def block() -> tuple[np.ndarray, np.ndarray]:
+            m._inject()
+            assert d.next == n
+            d.step(0, 0, n, np.stack([m._rows([ids[n]])[0], *[m._mask] * (d.block - 1)]), n, anchor=ids[n])
+            return d.logits().astype(np.float32), d.gates()
+
+        m.reset()
+        m.forward(ids[:n])
+        la, ga = block()
+        _by_steps(m, ids[:n], 8)
+        lb, gb = block()
+        top = [len(set(np.argsort(-la[s])[:16].tolist()) & set(np.argsort(-lb[s])[:16].tolist())) for s in range(1, 8)]
+        print(f"the block after the prefill against the steps': logits {rel_max(la, lb):.4f}, gates {rel_max(ga, gb):.4f}, top 16 {top}")
+        assert min(top) >= 12, top
+        return
     model, path = _files()
     ids = _tokens(model, n + 8)
     g = golden(model, ids, ubatch=len(ids), logits="none", dflash=path, dflash_at=n, dflash_names="")

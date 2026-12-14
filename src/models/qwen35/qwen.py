@@ -208,8 +208,8 @@ class NpuQwen(OverlayModel):
         own = own and self.overlay.image.mtp_layer >= 0
         self.drafter = QwenDraft(self.overlay, mtp) if mtp is not None else QwenDraft(self.overlay) if own else None
         self.DRAFTS = self.step_slots - 1
-        if cfg.hc and self.overlay.SLOTS == 8:  # (Qwen4 at 1K on the DFlash2 drafter's design: 58.0 ms for one slot)
-            self.STEP_COST = (1.0, 1.23, 1.40, 1.54, 1.76, 1.86, 2.02, 2.14)
+        if cfg.hc and self.overlay.SLOTS == 8:  # (Qwen4 at 1K on the DFlash2 drafter's design: 55.9 ms for one slot)
+            self.STEP_COST = (1.0, 1.19, 1.31, 1.41, 1.59, 1.66, 1.80, 1.87)
         elif cfg.hc:
             self.STEP_COST = (1.0, 1.28, 1.51, 1.71)  # (Qwen4 at 1K: 47.9 ms for one slot)
         elif cfg.moe and self.overlay.SLOTS == 8:  # (35B-A3B's transactions at 1K on the design of 8 slots)
@@ -583,7 +583,7 @@ class NpuQwen(OverlayModel):
 
 class Qwen(Model):
     """A qwen35 model from a GGUF file (Qwen3.5 / 3.6 / 3.8, MiniCPM-V 4.7's language model; Qwen4, ``qwen4exp``: one
-    sequence, its MTP block the drafter, ``NpuQwen``): the architecture,
+    sequence, its DFlash2 drafter or its MTP block, ``NpuQwen``): the architecture,
     tokenizer and chat template from its metadata. Opening the file allocates the weight image's buffer and packs it in
     a thread (``WeightBuffer``) while the tokenizer and the designs load. ``mmproj``: the vision encoder's file (images
     in prompts), by its projector: Qwen3-VL's for Qwen3.5 / 3.6 / 3.8 (``models.qwen3vl.npu.NpuVision``;
@@ -591,7 +591,8 @@ class Qwen(Model):
     language model (``models.minicpmv.npu.NpuVision``; ``max_slices``: an image's slices at most, default the file's);
     ``spec_type``, ``draft_model``: the drafter (``spec_options.drafter_type``): auto, the model's DFlash2 drafter
     (``model_config.qwen_dflash_of``; not with images) where its file exists, the model's has an MTP block (the drafter's
-    head) and its design runs steps of 8 tokens (every tile format's GEMV at 8 slots: ``overlay.slots_of``) or it is a PARO
+    head) and its design runs steps of 8 tokens (every tile format's GEMV at 8 slots: ``overlay.slots_of``) or it is
+    Qwen4 (its design of 8 slots for the drafter's block: ``NpuQwen``; on prose its MTP block is faster), or it is a PARO
     checkpoint (its design of 4 slots, the drafter's head on the screened head's plane, its taps as plain copies:
     ``image.QwenImage``'s ``dflash``), else its MTP block, else its MTP file (``drafter_file``); none (the image leaves the
     MTP block out); draft-mtp, draft-dflash: that one, which must exist; ``draft_model``: that file. ``readout``: open
@@ -630,9 +631,10 @@ class Qwen(Model):
         self.paro = bool(getattr(self.gguf, "paro_bits", 0))  # (a PARO checkpoint, no MTP tensors: a DFlash2 drafter)
         self.dflash = (draft_model or qwen_dflash_of(path) if kind == "draft-dflash" else
                        qwen_dflash_of(path) if kind == "auto" and mmproj is None
-                       and (self.paro or self.cfg.nextn_layers and self._eight()) else None)
+                       and (self.paro or self.cfg.hc or self.cfg.nextn_layers and self._eight()) else None)
         if kind == "draft-dflash" and self.dflash is None:
-            raise ValueError(f"{path}: no DFlash2 drafter (a <repository>-DFlash2-GGUF of Q4_K_M) in the models directory")
+            raise ValueError(f"{path}: no DFlash2 drafter (a <repository>-DFlash2-GGUF of Q4_K_M, or the model's "
+                             "MTP/dflash-*-Q4_K_M.gguf) in the models directory")
         # (the MTP drafter, ``NpuQwen``'s: "" the file's own block, else its ``drafter_file``; a file; None)
         self.mtp = None if self.dflash is not None or kind == "none" else draft_model or ""
         # (a readout model's image: no LM head, its half regions unpaired; ``qwen35.image``; a drafter's design of 8
