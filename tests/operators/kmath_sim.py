@@ -343,6 +343,18 @@ def _act(table: kmath.ActTable, x: np.ndarray, f32: bool = False) -> np.ndarray:
     return y if f32 else bf16(y)
 
 
+def _act_vec(table: kmath.ActTable, x: np.ndarray) -> np.ndarray:
+    """``kmath.act_vec(table)``: fp32 x clamped, v = bf16(m + x) (fp32 first), r = bf16((m - v) + x), the segment's
+    quadratic."""
+    tm, m = np.float32(table.t_max), np.float32(table.m)
+    t = np.clip(_f32(x), -tm, tm)
+    v = bf16(add(m, t))
+    r = bf16(add(_f32(m - v), t))
+    s = ((v - table.base) / table.seg).astype(np.int64)
+    c0, c1, c2 = (_f32(table.coefficients[s, i]) for i in range(3))
+    return mac(mac(c0, c1, r), c2, bf16(mul(r, r)))
+
+
 def _silu_tanh(x: np.ndarray) -> np.ndarray:
     """``kmath.silu_tanh``: A (vtanh, the chord tail below -3), then B (its silu_small below |x| = 2.5)."""
     x = bf16(x)
@@ -523,6 +535,8 @@ def emulate(fn: kmath.Fn, x: np.ndarray) -> np.ndarray:
         return _exp(fn, x)
     if fn.func == "act":
         return _act(p["table"], x, p["f32"])
+    if fn.func == "act_vec":
+        return _act_vec(p["table"], x)
     if fn.func == "silu_tanh":
         return _silu_tanh(x)
     models = {"expneg": _expneg, "expm1": _expm1, "sigmoid": _logistic, "softplus": _logistic, "silu": _silu,
@@ -546,7 +560,7 @@ def exact(fn: kmath.Fn, x: np.ndarray) -> np.ndarray:
         "silu": lambda: x * sig(x),
         "tanh": lambda: np.tanh(x),
     }
-    if fn.func == "act":
+    if fn.func in ("act", "act_vec"):
         return fn.params["table"].f64(x)
     if fn.func == "silu_tanh":
         return kmath.silu64(x)

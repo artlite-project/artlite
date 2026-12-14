@@ -647,13 +647,21 @@ class DecodeOverlayOperator(ArtcOperator):
         mixes this one, ``hsacc``)."""
         return 2 if (self.slots == 8 and not self.tables) or self.states else 1
 
+    @property
+    def sig8(self) -> bool:
+        """(hc) The helper's sigmoids of an hcu (its mix, ``htmix``, and the silu of its states, ``hcu8``) through the
+        sigmoid's table (``kmath.act_vec``: ~40 cycles a 32-lane call, the fp32 sigmoid's ~240; ~1.5e-5 absolute error on
+        average, 1.2e-4 at most), its two copies in the helper's memory (``l1_8``): 8 slots with gather tables."""
+        return bool(self.hc) and self.slots == 8 and bool(self.tables)
+
     def l1_8(self) -> dict[str, int]:
         """(8 slots with gather tables) The pinned buffers (local addresses) of the main core (``m_*``): A object 0 and the
         X object in region 0 after its stack, table copy 0 at region 1's start, the workspace (its scratch in region 2) and
         the sum panels after it, A object 1 (a states design's second X object after it) and table copy 1 in region 3; of
         the helper (``h_*``): table copy 0 after its stack, the x panels, slots 4 .. 7's residual (``hres``), its partial
         rows (one object), the activation table (one copy, the main core gathers it twice), ``hst`` and (moe) the expert
-        object's plan (``plan_h``), table copy 1 (its scratch is in the core south of it: ``HS8_ROW``). The rest (statics,
+        object's plan (``plan_h``), (hc) the sigmoid's table copy 0 (``sig8``), its copy 1 and table copy 1 at region 3's
+        end (its scratch is in the core south of it: ``HS8_ROW``). The rest (statics,
         C and command objects) goes into the gaps: no room is left for a second X object in other designs or for a
         second table copy (``x_l1_depth``, ``act8_addresses``)."""
         W, (mt, ht) = self.workspace(), self.tab
@@ -679,7 +687,13 @@ class DecodeOverlayOperator(ArtcOperator):
         end = out["h_hst"] + 64
         if self.plan_h:
             out["h_plan"], end = end, end + self.plan_bytes
-        assert end <= ht[1] - 0x70000, out
+        top = ht[1] - 0x70000
+        if self.sig8:  # (two copies in two 16 KB regions, as a gather reads them)
+            sig = up(4 * kmath.SIGMOID.table_words().size)
+            out["h_sig0"], end, top = end, end + sig, top - sig
+            out["h_sig1"] = top
+            assert out["h_sig0"] // 0x4000 != top // 0x4000, out
+        assert end <= top, out
         return out
 
     def act8_addresses(self) -> list[int]:
@@ -786,7 +800,7 @@ class DecodeOverlayOperator(ArtcOperator):
               "XPH": L * self.max_g * xp // 2, "XPHC": L * xp // 2, "Y_FLOATS": gemv.Y_FLOATS}
         return src + _SRC.render(p=p, mp=f"{p}m", w_=Attr(self.workspace()), HS=self.hs_bytes, H=self.hidden, H8=self.h8, SHM=self.SHM,
                                  ACC_AT=self.ACC_AT, ACC8_AT=self.ACC8_AT,
-                                 PLAN_AT=0x70000 + self.l1_8()["h_plan"] if self.plan_h else 0,
+                                 PLAN_AT=0x70000 + self.l1_8()["h_plan"] if self.plan_h else 0, SIG8=self.sig8_addresses(),
                                  WIN=WINS.get(self.win, 0),
                                  RES_PITCH=self.res_pitch, eps=repr(self.eps), ple_eps=repr(self.eps * self.hidden),
                                  META=META, C_LEN=C_LEN, NBLK=NBLK,
@@ -1241,7 +1255,8 @@ class DecodeOverlayOperator(ArtcOperator):
             # (``plan_h``: the expert object's plan, used through its address)
             plan = [Buffer(np.ndarray[(self.plan_bytes // 4,), np.dtype[np.int32]], name=f"{P}_plan{c}", tile=Tile(c, hr),
                            address=self.l1_8()["h_plan"])] if self.plan_h else []
-            helper |= {f"placed{i}": b for i, b in enumerate([*pg_help.get(c, []), *grids.get((c, 1), []), *plan])}
+            helper |= {f"placed{i}": b for i, b in enumerate([*pg_help.get(c, []), *grids.get((c, 1), []), *plan,
+                                                               *self._sig_tab(c)])}
             workers.append(_worker(self._helper_core, helper, tile=Tile(c, hr), stack_size=self.stacks[1],
                                    dynamic_objfifo_lowering=True, while_true=False))
         s = _Streams(p=p, a_ty=a_ty, x_ty=x_ty, c_ty=c_ty, r_ty=rr_ty, a_l1=a_l1, x_l1=x_l1, m_fifos=m_fifos, r_fifos=r_fifos,
@@ -1583,6 +1598,17 @@ class DecodeOverlayOperator(ArtcOperator):
         return {(c, h): [Buffer(t_ty, tile=Tile(c, r), name=f"{P}_grid{c}_{r}{i}", address=self.tab[h][i] - 0x70000,
                                 initial_value=init[i]) for i in range(2)]
                 for c in range(COLS) for h, r in enumerate((self.MAIN_ROW, self.HELPER_ROW))}
+
+    def sig8_addresses(self) -> list[int]:
+        """(``sig8``) The sigmoid table's two copies in the helper's memory, as it reads them (none: the fp32 sigmoid)."""
+        return [0x70000 + self.l1_8()[f"h_sig{i}"] for i in range(2)] if self.sig8 else []
+
+    def _sig_tab(self, c: int) -> list[Buffer]:
+        """(``sig8``) Column c's helper's copies of the sigmoid's table, read through their addresses."""
+        words = kmath.SIGMOID.table_words()
+        return [Buffer(np.ndarray[(words.size,), np.dtype[np.uint32]], name=f"{self.PREFIX}_hsig{c}_{i}",
+                       tile=Tile(c, self.HELPER_ROW), address=a - 0x70000, initial_value=words)
+                for i, a in enumerate(self.sig8_addresses())]
 
     def _act_tab(self, c: int) -> list[Buffer]:
         """(8 slots) Column c's helper's copies of the activation's table, read through their addresses."""

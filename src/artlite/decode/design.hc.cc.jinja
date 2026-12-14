@@ -3,6 +3,20 @@ objects, an hcu's mix, the Engram, QSA (``design.qsa.cc.jinja``). Part of ``desi
 {% if part == "lib" %}
 {% set ksig = km.sigmoid(32) %}
 {{ ksig.src }}
+{% if SIG8 %}
+{% set ksv = km.act_vec(km.SIGMOID, table_arg=True) %}
+{{ ksv.src }}
+
+// (``sig8``) The sigmoid's table copies in the helper's memory (through volatile words: the gathers' memory operands
+// need pointers)
+[[clang::always_inline]] inline void {{ p }}_sigtab(const uint32_t *&tab_ab, const uint32_t *&tab_cd)
+{
+    volatile int32_t ta[2] = { {{ SIG8[0] }}, {{ SIG8[1] }} };
+    tab_ab = al::addr<const uint32_t>(ta[0]);
+    tab_cd = al::addr<const uint32_t>(ta[1]);
+}
+{% endif %}
+{% set sig = (ksv ~ "(%s, tab_ab, tab_cd)") if SIG8 else (ksig ~ "(%s)") %}
 
 // (hc) The helper, a combine's: its x's and x gamma's C objects each, n = 8 S rounded up to 8, 16, 32 (``hcomb``
 // compacts them), for the main core's ``emit`` (source 10) after our answer
@@ -53,10 +67,14 @@ __attribute__((noinline, minsize)) void {{ p }}_hinj(const float *__restrict ps,
 [[clang::always_inline]] inline void {{ p }}_hsilu(float *__restrict a)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
+{% if SIG8 %}
+    const uint32_t *tab_ab, *tab_cd;
+    {{ p }}_sigtab(tab_ab, tab_cd);
+{% endif %}
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < 1024; i += 32) {
         const aie::vector<float, 32> v = aie::load_v<32>(a + i);
-        aie::store_v(a + i, al::mulff<32>(v, {{ ksig }}(v)));
+        aie::store_v(a + i, al::mulff<32>(v, {{ sig % "v" }}));
     }
 }
 
@@ -118,7 +136,8 @@ __attribute__((noinline)) void {{ p }}_hcu(float *__restrict acc, float *__restr
 {% if LS == 8 %}
 // (8 slots: y a ring of 128 rows a slot, [slot 8][128] fp32, row d at d mod 128 (``slots``' F_HMIX: the rows collected
 // and not yet mixed are fewer); the x gamma objects in the GDN core's memory at ACC8_AT, [stream][half][1024] fp32, of 4
-// slots or fewer [stream][1024] (K_HXG, whose order they come in); slots 4 .. 7's res in hres)
+// slots or fewer [stream][1024] (K_HXG, whose order they come in); slots 4 .. 7's res in hres; ``sig8``: the sigmoid
+// through its table)
 __attribute__((noinline)) void {{ p }}_htmix({{ p }}_mw *__restrict ws, float *__restrict hres, int e)
 {% else %}
 __attribute__((noinline)) void {{ p }}_htmix({{ p }}_mw *__restrict ws, al::panel *__restrict xp, int e)
@@ -127,6 +146,10 @@ __attribute__((noinline)) void {{ p }}_htmix({{ p }}_mw *__restrict ws, al::pane
     aie::set_rounding(aie::rounding_mode::conv_even);
     {{ p }}_st *__restrict st = ws->st;
     const int S = st->ns;
+{% if SIG8 %}
+    const uint32_t *tab_ab, *tab_cd;
+    {{ p }}_sigtab(tab_ab, tab_cd);
+{% endif %}
     AIE_LOOP_NO_UNROLL
     for (int d = st->hmd; d < e; d += 32) {
         const int t = d >> {{ H8.bit_length() - 1 }}, j = d & {{ H8 - 1 }};
@@ -148,7 +171,7 @@ __attribute__((noinline)) void {{ p }}_htmix({{ p }}_mw *__restrict ws, al::pane
             float *__restrict r = ws->res + {{ RES_PITCH }} * s + j;
             const float *__restrict g = xg + 8 * s;
 {% endif %}
-            const aie::vector<float, 32> m = al::mulff<32>(al::mulff<32>({{ ksig }}(aie::load_v<32>(y)),
+            const aie::vector<float, 32> m = al::mulff<32>(al::mulff<32>({{ sig % "aie::load_v<32>(y)" }},
                                                                          aie::concat(aie::load_v<8>(g), aie::load_v<8>(g + 32),
                                                                                      aie::load_v<8>(g + 64), aie::load_v<8>(g + 96))),
                                                            aie::broadcast<float, 32>(ws->inv[8 * s + 4 + t]));

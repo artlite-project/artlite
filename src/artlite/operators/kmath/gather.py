@@ -137,6 +137,29 @@ def act(table: ActTable, *, table_arg: bool = False, walk: tuple[int, int] = (1,
                 rel=_ACT_REL.get(table.name) if f32 else None)
 
 
+_ACT_VEC = {"sigmoid": (9.0e-4, 1.2e-4)}  # (act_vec's bounds: relative, absolute; tests/operators/test_kmath.py)
+
+
+def act_vec(table: ActTable, *, table_arg: bool = False, inline: bool = True) -> Fn:
+    """``table``'s activation (a full table: SIGMOID) of 32 fp32 lanes, a vector function ``(x[, tab_ab, tab_cd])``:
+    ``act``'s quadratic of fp32 x, whose offset in its segment is exact in fp32 before its bf16 rounding (2^-9 of at
+    most a half segment), so that the result follows fp32 x: sigmoid within 2^-10.1 relative, 1.2e-4 absolute, mean
+    2^-14.1 relative over [-16, 16) (kmath.sigmoid's fp32 one: ~1e-5 absolute at most, ~1e-6 on average); act of
+    bf16(x): 8.2e-4 absolute. One unpipelined call: ~40 cycles (the fp32 sigmoid's: ~240). ``table_arg``: the table's copies the caller's (``table_pass``),
+    else static in banks 0 and 1."""
+    if not isinstance(table, ActTable) or not table.full:
+        raise ValueError(f"kmath: act_vec of {table!r}: a full table (x itself, clamped)")
+    rel, ab = _ACT_VEC[table.name]
+    shift = int(np.log2(16 / table.seg))
+    variables = {"table": table.name, "lut16": _lut16().name, "M": repr(table.m), "shift": shift, "t_max": table.t_max,
+                 "words": [f"0x{w:08x}u" for w in table.table_words()], "bias": int(table.base * 2 ** shift),
+                 "table_arg": table_arg, "bound": f"{bound(None, rel)}, {ab:.1e} absolute"}
+    local = f"{table.name}_vec" + ("_t" if table_arg else "") + ("_i" if inline else "")
+    return make(local, "gather.act_vec.cc.jinja", variables=variables, inline=inline, deps=(_lut16(),), lanes=32,
+                arg="float", ret="float", func="act_vec", params={"table": table, "table_arg": table_arg, "inline": inline},
+                domain=(-table.t_max, table.t_max), valid=(-3e38, 3e38), rel=rel, floor=0.0)
+
+
 def silu_tanh(*, walk: tuple[int, int] = (1, 32), inline: bool = True) -> Fn:
     """silu of N bf16 into y (a template ``<N>(x, y, zero)``, ``zero`` a runtime 0) in two pipelined passes through
     vtanh, one vexp2 chord and a fit for |x| < 2.5: ~0.6 cycles per element, up to 38 bf16 ULP below x = -2.5

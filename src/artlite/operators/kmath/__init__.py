@@ -20,7 +20,7 @@ the softmax passes through the attention operators' tests).
 
 The package: ``fn`` (``Fn``, the renderer of the templates, the contract checks), ``exponent`` (``exp2``: three forms),
 ``reciprocal``, ``composite`` (exp, expneg, expm1, softplus, sigmoid: fp32 or a bf16 gate, silu, tanh, situ: fp32 arrays or bf16 vectors), ``acttable`` (the gather tables' host fit),
-``gather`` (the tables' kernels: ``table_pass``, ``act``, ``silu_tanh``), ``rows`` (a head's row:
+``gather`` (the tables' kernels: ``table_pass``, ``act``, ``act_vec``, ``silu_tanh``), ``rows`` (a head's row:
 ``rms_norm``, ``rope``), ``softmax`` (a softmax's P in two passes: ``p_pass1``, ``p_pass2``), ``rotate`` (a PARO
 rotation's rounds in their tan form: ``rotate``). Each function's C++ is a template file
 ``<module>.<part>.cc.jinja`` next to its module.
@@ -46,7 +46,7 @@ from .composite import (
 )
 from .exponent import ACC_C, ACC_Q, CHORD2_C, CHORD2_SCALE, CUBIC, EXP2_P5, exp2
 from .fn import KM, LANES, Fn
-from .gather import act, silu_tanh, table_pass
+from .gather import act, act_vec, silu_tanh, table_pass
 from .reciprocal import recip
 from .rotate import rotate
 from .rows import rms_norm, rope
@@ -54,8 +54,8 @@ from .softmax import p_pass1, p_pass2
 
 __all__ = [
     "ACC_C", "ACC_Q", "ATANH_C", "CHORD2_C", "CHORD2_SCALE", "CUBIC", "EXP2_P5", "EXPM1_C", "GELU", "GELU_ERF", "KM",
-    "LANES", "SIGMOID", "SIGMOID255", "SILU", "SITU_TABLE", "SITU_TANH", "SITU_TANH12", "TABLES", "ActTable", "Fn", "act",
-    "bf16_values", "exp", "exp2", "expm1", "expneg", "p_pass1", "p_pass2", "recip", "rms_norm", "rope", "rotate",
-    "sigmoid", "silu", "silu64", "silu_tanh", "situ", "situ_coefficients", "situ_table", "softplus", "table_pass",
-    "tanh",
+    "LANES", "SIGMOID", "SIGMOID255", "SILU", "SITU_TABLE", "SITU_TANH", "SITU_TANH12", "TABLES", "ActTable", "Fn",
+    "act", "act_vec", "bf16_values", "exp", "exp2", "expm1", "expneg", "p_pass1", "p_pass2", "recip", "rms_norm",
+    "rope", "rotate", "sigmoid", "silu", "silu64", "silu_tanh", "situ", "situ_coefficients", "situ_table", "softplus",
+    "table_pass", "tanh",
 ]

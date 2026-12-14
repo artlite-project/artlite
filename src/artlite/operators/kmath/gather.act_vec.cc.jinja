@@ -1,0 +1,33 @@
+{% if not table_arg %}
+alignas(64) static const uint32_t {{ name }}_ab[{{ words | length }}] __attribute__((section(".aie.bank0.{{ name }}"))) = { {{ words | join(", ") }} };
+alignas(64) static const uint32_t {{ name }}_cd[{{ words | length }}] __attribute__((section(".aie.bank1.{{ name }}"))) = { {{ words | join(", ") }} };
+
+{% endif %}
+// {{ table }} of 32 fp32 lanes through its table (kmath.act_vec: {{ bound }}): x clamped to +-{{ t_max | float | int }}, its
+// segment's v = bf16(t + {{ M | float | int }}) (the grid), r = bf16(({{ M | float | int }} - v) + t) (the sum exact in fp32), c0 + c1 r + c2 bf16(r^2)
+{{ attr }} aie::vector<float, 32> {{ name }}(aie::vector<float, 32> x{{ ", const uint32_t *__restrict tab_ab, const uint32_t *__restrict tab_cd" if table_arg }})
+{
+    const aie::vector<bfloat16, 32> one = aie::broadcast<bfloat16, 32>(1.0f);
+    const aie::accum<accfloat, 32> k(aie::broadcast<float, 32>({{ M }}f));
+{% if table_arg %}
+    const v16int32 base = ::sel(broadcast_s32((long)tab_ab - {{ bias }}), broadcast_s32((long)tab_cd - {{ bias }}), 0xCCCC);
+{% else %}
+    const v16int32 base = ::sel(broadcast_s32((long){{ name }}_ab - {{ bias }}), broadcast_s32((long){{ name }}_cd - {{ bias }}),
+                                0xCCCC);
+{% endif %}
+    const aie::vector<float, 32> t = al::fclamp<32>(x, {{ t_max }}f);
+    const aie::vector<bfloat16, 32> v = aie::add(k, t).template to_vector<bfloat16>();  // t on the grid
+    v32bfloat16 q0, q1, q2, q3;
+    {{ lut16 }}(::add(base, bfloat16_to_int(v.extract<16>(0), {{ shift }})), q0, q1);
+    {{ lut16 }}(::add(base, bfloat16_to_int(v.extract<16>(1), {{ shift }})), q2, q3);
+    const aie::vector<bfloat16, 32> r = aie::add(aie::msc(k, v, one), t).template to_vector<bfloat16>();
+    const aie::vector<bfloat16, 32> r2 = aie::mul(r, r).template to_vector<bfloat16>();
+    const v32bfloat16 s0 = ::shuffle(q0, q1, T16_16x4_lo);  // c2 | c1 of lanes 0-15
+    const v32bfloat16 s1 = ::shuffle(q2, q3, T16_16x4_lo);
+    aie::accum<accfloat, 32> acc;
+    acc.insert(0, aie::accum<accfloat, 16>((v16accfloat)::shuffle(q0, q1, T32_16x2_hi)));  // c0
+    acc.insert(1, aie::accum<accfloat, 16>((v16accfloat)::shuffle(q2, q3, T32_16x2_hi)));
+    acc = aie::mac(acc, aie::vector<bfloat16, 32>(::shuffle(s0, s1, T256_2x2_hi)), r);
+    acc = aie::mac(acc, aie::vector<bfloat16, 32>(::shuffle(s0, s1, T256_2x2_lo)), r2);
+    return acc.template to_vector<float>();
+}
