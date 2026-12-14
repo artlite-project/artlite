@@ -45,6 +45,7 @@ CASES = {  # id: the function and its arguments
     "act-silu-f32": ("act", {"table": "silu", "f32": True}),
     "act-sigmoid": ("act", {"table": "sigmoid"}),
     "act_vec-sigmoid": ("act_vec", {"table": "sigmoid"}),
+    "act_vec-silu": ("act_vec", {"table": "silu"}),
     "act-sigmoid255": ("act", {"table": "sigmoid255"}),
     "act-gelu": ("act", {"table": "gelu"}),
     "act-gelu_erf": ("act", {"table": "gelu_erf"}),
@@ -73,7 +74,8 @@ def _arguments(fn: kmath.Fn) -> tuple[np.ndarray, np.ndarray]:
     b = b[np.isfinite(b)] + bias
     rng = np.random.default_rng(0)
     wide = lo > 0 and hi / lo > 1e3
-    r = np.exp2(rng.uniform(np.log2(lo), np.log2(hi), 1 << 18)) if wide else rng.uniform(lo, hi, 1 << 18)
+    r = (np.exp2(rng.uniform(np.log2(lo), np.log2(hi), 1 << 18)) if wide
+         else rng.uniform(max(lo, -3e38), min(hi, 3e38), 1 << 18))  # (a domain open to infinity: its finite part)
     dom = np.concatenate([b[(b >= lo) & (b < hi)], r]).astype(np.float32)
     if fn.arg == "bfloat16":
         dom = kmath_sim.bf16(dom)
@@ -103,7 +105,8 @@ def _contracts() -> list[kmath.Fn]:
         fns += [kmath.act(t), kmath.act(t, f32=True)] + [kmath.table_pass(t, table_arg=a, walk=w)
                                                           for a, w in itertools.product((False, True), ((1, 32), (1, 64), (2, 128)))]
         fns += [kmath.act(t, table_arg=True, walk=(2, 128))]
-    fns += [kmath.act_vec(kmath.SIGMOID, table_arg=a, inline=i) for a, i in itertools.product((False, True), (False, True))]
+    fns += [kmath.act_vec(t, table_arg=a, inline=i)
+            for t, a, i in itertools.product((kmath.SIGMOID, kmath.SILU), (False, True), (False, True))]
     fns += [kmath.situ(beta=4.0, linear_beta=25.0, unroll=u, inline=i) for u, i in itertools.product((False, True), (False, True))]
     fns += [kmath.situ(32, beta=4.0, linear_beta=25.0, prec="bf16", inline=i) for i in (False, True)]
     fns += [kmath.situ(64, beta=4.0, linear_beta=25.0, prec="bf16")]
@@ -130,7 +133,7 @@ def test_kmath_sources() -> None:
                 lambda: kmath.softplus(16, recip_fn=kmath.recip(32)), lambda: kmath.recip(16, steps=1),
                 lambda: kmath.table_pass(kmath.GELU, walk=(2, 48)), lambda: kmath.table_pass(kmath.SILU, n=48),
                 lambda: kmath.silu_tanh(walk=(0, 32)), lambda: kmath.act(kmath.SILU, scale=3),
-                lambda: kmath.act(kmath.SIGMOID, scale=2), lambda: kmath.act_vec(kmath.SILU)):
+                lambda: kmath.act(kmath.SIGMOID, scale=2)):
         with pytest.raises(ValueError):
             bad()
 

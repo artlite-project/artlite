@@ -707,6 +707,13 @@ class DecodeOverlayOperator(ArtcOperator):
         """(8 slots, no gather tables) The activation table's copies in the helper's memory."""
         return ACT8_PAGED if self.paged else ACT8_AT
 
+    def res8_addresses(self) -> list[int]:
+        """(8 slots with gather tables) The helper's partial rows (its one RES object, ``l1_8``) as the main core and the
+        helper read them (the xacc pages read a down tile's blocks there, ``xacc``); else none."""
+        if self.slots != 8 or not self.tables:
+            return []
+        return [0x40000 + self.l1_8()["h_res"], 0x70000 + self.l1_8()["h_res"]]
+
     @property
     def xp_bytes(self) -> int:
         """The x panels of a K group (in the helper's memory; 16 slots: each lane's)."""
@@ -821,6 +828,7 @@ class DecodeOverlayOperator(ArtcOperator):
                                  keep_sg=self.shared_gate or not self.qtails,  # (B_KEEP: a shared expert's gate)
                                  COLS=COLS, paged=bool(self.paged),
                                  packed=self.packed, MAX_K=MAX_K, ablate=self.ablate, ACT8=self.act8_addresses(),
+                                 RES8=self.res8_addresses(),
                                  moe=self.moe, pairs=self.pairs, gate=self.gate, help_flag=self.help_flag, help_word=self.help_word,
                                  rot=self.rot, norm_objs=self.norm_objs, ROT_OBJ=ROT_OBJ, ROT_W=ROT_OBJ - 2 * ROT_GROUP,
                                  rg=self.rg, hdr=self.post and not self.rot, RWP_AT=RWP_AT, RWS_AT=RWS_AT, RPL_AT=RPL_AT,

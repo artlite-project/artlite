@@ -141,22 +141,32 @@ _ACT_VEC = {"sigmoid": (9.0e-4, 1.2e-4)}  # (act_vec's bounds: relative, absolut
 
 
 def act_vec(table: ActTable, *, table_arg: bool = False, inline: bool = True) -> Fn:
-    """``table``'s activation (a full table: SIGMOID) of 32 fp32 lanes, a vector function ``(x[, tab_ab, tab_cd])``:
-    ``act``'s quadratic of fp32 x, whose offset in its segment is exact in fp32 before its bf16 rounding (2^-9 of at
-    most a half segment), so that the result follows fp32 x: sigmoid within 2^-10.1 relative, 1.2e-4 absolute, mean
-    2^-14.1 relative over [-16, 16) (kmath.sigmoid's fp32 one: ~1e-5 absolute at most, ~1e-6 on average); act of
-    bf16(x): 8.2e-4 absolute. One unpipelined call: ~40 cycles (the fp32 sigmoid's: ~240). ``table_arg``: the table's copies the caller's (``table_pass``),
-    else static in banks 0 and 1."""
-    if not isinstance(table, ActTable) or not table.full:
-        raise ValueError(f"kmath: act_vec of {table!r}: a full table (x itself, clamped)")
-    rel, ab = _ACT_VEC[table.name]
+    """``table``'s activation of 32 lanes, a vector function ``(x[, tab_ab, tab_cd])``. A full table (SIGMOID): fp32
+    lanes, ``act``'s quadratic of fp32 x, whose offset in its segment is exact in fp32 before its bf16 rounding (2^-9
+    of at most a half segment), so that the result follows fp32 x: sigmoid within 2^-10.1 relative, 1.2e-4 absolute,
+    mean 2^-14.1 relative over [-16, 16) (kmath.sigmoid's fp32 one: ~1e-5 absolute at most, ~1e-6 on average); act of
+    bf16(x): 8.2e-4 absolute. One unpipelined call: ~40 cycles (the fp32 sigmoid's: ~240). Any other table (SILU, GELU):
+    bf16 lanes, ``act``'s two passes in registers, its results (a caller whose values are in registers saves their
+    round trips through memory and the calls). ``table_arg``: the table's copies the caller's (``table_pass``), else
+    static in banks 0 and 1. The caller sets the rounding mode (conv_even)."""
+    if not isinstance(table, ActTable):
+        raise TypeError(f"kmath: act_vec of {table!r}: not an ActTable")
     shift = int(np.log2(16 / table.seg))
     variables = {"table": table.name, "lut16": _lut16().name, "M": repr(table.m), "shift": shift, "t_max": table.t_max,
                  "words": [f"0x{w:08x}u" for w in table.table_words()], "bias": int(table.base * 2 ** shift),
-                 "table_arg": table_arg, "bound": f"{bound(None, rel)}, {ab:.1e} absolute"}
+                 "table_arg": table_arg, "full": table.full}
     local = f"{table.name}_vec" + ("_t" if table_arg else "") + ("_i" if inline else "")
+    params = {"table": table, "table_arg": table_arg, "inline": inline}
+    if not table.full:
+        ulp, dom = _ACT_BOUND[table.name]
+        variables["bound"] = f"{bound(ulp, None)} for x in [{dom[0]:g}, {dom[1]:g})"
+        return make(local, "gather.act_vec.cc.jinja", variables=variables, inline=inline, deps=(_lut16(),), lanes=32,
+                    arg="bfloat16", ret="bfloat16", func="act_vec", params=params, domain=dom, valid=(-3e38, 3e38),
+                    ulp=ulp)
+    rel, ab = _ACT_VEC[table.name]
+    variables["bound"] = f"{bound(None, rel)}, {ab:.1e} absolute"
     return make(local, "gather.act_vec.cc.jinja", variables=variables, inline=inline, deps=(_lut16(),), lanes=32,
-                arg="float", ret="float", func="act_vec", params={"table": table, "table_arg": table_arg, "inline": inline},
+                arg="float", ret="float", func="act_vec", params=params,
                 domain=(-table.t_max, table.t_max), valid=(-3e38, 3e38), rel=rel, floor=0.0)
 
 

@@ -54,42 +54,80 @@ __attribute__((noinline)) void {{ p }}_qacc({{ p }}_mw *__restrict ws, int G, in
 }
 
 {% if SLOTS == 8 %}
-// (``pgx``) A gate / up row tile ([8 gate | 8 up] rows) through: act(gate) up (``rows``), the slots' 8 outputs [slot
+{% set kav = km.act_vec(km.TABLES[act], table_arg=True) %}
+{{ kav.src }}
+
+// (8 slots) A gate / up row tile's rows (yt: gate [slot 8][r 8], then up) -> {{ act }}(bf16(gate)) up as bf16 into h
+// [slot 8][r 8]{{ " (both times the slots' 1 / rms first, F_NORM)" if not hc else "" }}, yt zeroed: ``rows``' F_GU
+// with its table pass in registers (``kmath.act_vec``: the same values)
+__attribute__((noinline)) void {{ p }}_gu8(float *__restrict yt, bfloat16 *__restrict h
+                                           {{- ", const float *__restrict inv" if not hc else "" }})
+{
+    // (the helper's copies of the tables: the gathers' operands need pointers)
+    volatile int32_t ta[2] = {{ "{%d, %d}" % (ACT8[0], ACT8[1]) }};
+    const uint32_t *tab_ab = al::addr<const uint32_t>(ta[0]), *tab_cd = al::addr<const uint32_t>(ta[1]);
+    AIE_LOOP_UNROLL_FULL
+    for (int i = 0; i < 64; i += 32) {
+        aie::vector<float, 32> g = aie::load_v<32>(yt + i), u = aie::load_v<32>(yt + 64 + i);
+{% if not hc %}
+        const aie::vector<float, 32> iv = aie::load_v<32>(inv + i);
+        g = al::mulff<32>(g, iv);
+        u = al::mulff<32>(u, iv);
+{% endif %}
+        const aie::vector<bfloat16, 32> gb = aie::accum<accfloat, 32>(g).template to_vector<bfloat16>();
+        const aie::vector<bfloat16, 32> s = {{ kav }}(gb, tab_ab, tab_cd);
+        aie::store_v(h + i, al::mulc<32>(u, s).template to_vector<bfloat16>());
+        aie::store_v(yt + i, aie::zeros<float, 32>());
+        aie::store_v(yt + 64 + i, aie::zeros<float, 32>());
+    }
+}
+
+// (``pgx``) A gate / up row tile ([8 gate | 8 up] rows) through: act(gate) up (``gu8``), the slots' 8 outputs [slot
 // 8][r 8] into k block n / 8 of the hold buffer's [h] (as ``slots``' F_HOUT)
 __attribute__((noinline)) void {{ p }}_xgu({{ p }}_mw *__restrict ws)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     {{ p }}_st *__restrict st = ws->st;
-    float *__restrict yt = ws->yt;
     int G, nv;
     {{ p }}_xnext(st, G, nv);
     const int n = st->stg;
     st->stg = n + 8;
-    {{ p }}_rows(ws, st->flags, {{ YB }});
-    aie::store_v(ws->hold.h + 64 * (n >> 3), aie::accum<accfloat, 64>(aie::load_v<64>(yt)).template to_vector<bfloat16>());
-    AIE_LOOP_UNROLL_FULL
-    for (int i = 0; i < {{ YB }}; i += 32)
-        aie::store_v(yt + i, aie::zeros<float, 32>());
+    {{ p }}_gu8(ws->yt, ws->hold.h + 64 * (n >> 3){{ ", ws->inv" if not hc else "" }});
 }
 
+{% set rin = xacc and RES8 %}{# (both cores' xacc read the helper's blocks in its RES object) #}
+{% if rin %}
+// (``pgx``) A down row tile (G row groups of 16 rows, group j's in yt's block j, the helper's (G > 1: the second half)
+// in r's; its blocks' rows multiples of 16: ``experts``) through: the state words of the program's ``hacc8c`` and
+// ``acc4`` (slots 4 .. 7 onto their grids into acc by the helper, 0 .. 3 by us, both reading the helper's blocks in r:
+// S_NHA8, S_AQ, S_AW as ``collect``'s; the rows times the item's weights: ``xacc``'s)
+{% else %}
 // (``pgx``) A down row tile (G row groups of 16 rows, group j's in yt's block j, the helper's (G > 1: the second half)
 // in r's; its blocks' rows multiples of 16: ``experts``) through: the helper's blocks after ours (both cores' ``accs``
 // read yt), the state words of the program's ``hacc8c`` and ``acc4`` (slots 4 .. 7 onto their grids into acc by the
-// helper, 0 .. 3 by us: S_NHA8, S_AQ, S_AW as ``collect``'s), the rows times the item's weights (``rows``' F_WS)
+// helper, 0 .. 3 by us: S_NHA8, S_AQ, S_AW as ``collect``'s), the rows times the item's weights
+// ({{ "``xacc``'s" if xacc else "``rows``' F_WS" }})
+{% endif %}
 __attribute__((noinline)) void {{ p }}_xdn({{ p }}_mw *__restrict ws, const float *__restrict r)
 {
     {{ p }}_st *__restrict st = ws->st;
-    float *__restrict yt = ws->yt;
     int G, nv;
+{% if rin %}
+    const int q = {{ p }}_xnext(st, G, nv);
+{% else %}
+    float *__restrict yt = ws->yt;
     const int q = {{ p }}_xnext(st, G, nv), h = (G + 1) >> 1;
     AIE_LOOP_NO_UNROLL
     for (int j = h; j < G; j++)
         al::copy<{{ YB }}, 32>(yt + {{ YB }} * j, r + {{ YB }} * (j - h));
+{% endif %}
     const int flags = st->flags;
     st->nha8 = 1;
     st->aq = q;
     st->aw = nv | 16 << 8 | G << 16 | ((flags & {{ F_ACC0 }}) ? 1 << 24 : 0);
+{% if not xacc %}
     {{ p }}_rows(ws, flags, {{ YB }} * G);
+{% endif %}
 }
 {% else %}
 // (``pgx``) A gate / up row tile ([8 gate | 8 up] rows) through: act(gate) up (``rows``), each slot's 8 outputs into k

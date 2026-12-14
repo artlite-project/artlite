@@ -344,8 +344,10 @@ def _act(table: kmath.ActTable, x: np.ndarray, f32: bool = False) -> np.ndarray:
 
 
 def _act_vec(table: kmath.ActTable, x: np.ndarray) -> np.ndarray:
-    """``kmath.act_vec(table)``: fp32 x clamped, v = bf16(m + x) (fp32 first), r = bf16((m - v) + x), the segment's
-    quadratic."""
+    """``kmath.act_vec(table)``: a full table's fp32 x clamped, v = bf16(m + x) (fp32 first), r = bf16((m - v) + x),
+    the segment's quadratic; any other table's: ``act``'s."""
+    if not table.full:
+        return _act(table, x)
     tm, m = np.float32(table.t_max), np.float32(table.m)
     t = np.clip(_f32(x), -tm, tm)
     v = bf16(add(m, t))
