@@ -543,9 +543,33 @@ __attribute__((minsize)) void {{ p }}_asoft({{ p }}_ws *__restrict ws)
     }
 }
 
+// A set's o in y, in place: y / l (il: 1 / l per row, a row's 8 lanes){{ "" if GATE_MAIN else " times the rows' gates (g: [row][HD] bf16), bf16 in each block's first half" }}
+// (a block: [row 4][8] of a d-block)
+__attribute__((noinline)) void {{ p }}_oset(const float *__restrict y, {{ "float" if GATE_MAIN else "bfloat16" }} *__restrict o, const float *__restrict il,
+                                            const bfloat16 *__restrict g)
+{
+    const aie::vector<float, 16> i0 = aie::load_v<16>(il), i1 = aie::load_v<16>(il + 16);
+    AIE_PREPARE_FOR_POSTPIPELINING
+    AIE_LOOP_MIN_ITERATION_COUNT({{ ND }})
+    for (int db = 0; db < {{ ND }}; db++) {
+        const aie::vector<float, 16> v0 = al::mulff<16>(aie::load_v<16>(y), i0), v1 = al::mulff<16>(aie::load_v<16>(y + 16), i1);
+{% if GATE_MAIN %}
+        aie::store_v(o, v0);
+        aie::store_v(o + 16, v1);
+{% else %}
+        aie::store_v(o, al::mulc<16>(v0, al::concat(aie::load_v<8>(g), aie::load_v<8>(g + {{ HD }}))).template to_vector<bfloat16>());
+        aie::store_v(o + 16, al::mulc<16>(v1, al::concat(aie::load_v<8>(g + {{ 2 * HD }}), aie::load_v<8>(g + {{ 3 * HD }})))
+                                 .template to_vector<bfloat16>());
+        g += 8;
+{% endif %}
+        y += 32;
+        o += {{ 32 if GATE_MAIN else 64 }};
+    }
+}
+
 // The attention is through (split: first the west neighbour's partial merged in, pw its workspace through shared
-// memory; the partial of a core with an east neighbour then stays for it): 1 / l per row (8 lanes each); st->ne R
-// objects (o, then the records)
+// memory; the partial of a core with an east neighbour then stays for it): 1 / l per row (8 lanes each), o in y
+// (``oset``); st->ne R objects (o, then the records)
 __attribute__((minsize)) void {{ p }}_aend({{ p }}_ws *__restrict ws, const {{ p }}_ws *__restrict pw)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
@@ -561,8 +585,9 @@ __attribute__((minsize)) void {{ p }}_aend({{ p }}_ws *__restrict ws, const {{ p
         return;
     AIE_LOOP_NO_UNROLL
     for (int set = 0; set < nsets; set++) {
-        const float *__restrict l = ws->y + {{ 32 * (ND + 1) }} * set + {{ 32 * ND }};
-        aie::store_v(ws->ml + 64 * set + 32, al::row8_inv(al::row8_sum(aie::load_v<32>(l))));
+        float *y = ws->y + {{ 32 * (ND + 1) }} * set;
+        aie::store_v(ws->ml + 64 * set + 32, al::row8_inv(al::row8_sum(aie::load_v<32>(y + {{ 32 * ND }}))));
+        {{ p }}_oset(y, ({{ "float" if GATE_MAIN else "bfloat16" }} *)y, ws->ml + 64 * set + 32, {{ "nullptr" if GATE_MAIN else "al::addr<bfloat16>(st->gs) + " ~ (4 * HD) ~ " * set" }});
     }
 }
 
@@ -596,28 +621,20 @@ __attribute__((minsize)) void {{ p }}_aemit({{ p }}_ws *__restrict ws, {{ p }}_r
         aie::store_v(r->raw, aie::load_v<{{ C_LEN }}>(src));
         return;
     }
+    // (chunk c = 8 e + j of 8 values: (head, k block) hk = c / S, slot s = c - S hk; row QR s + (hk >> 5), its block hk & 31)
+    int hk = {{ p }}_divs(8 * e, S), s = 8 * e - S * hk;
     AIE_LOOP_NO_UNROLL
-    for (int i = 0; i < 8; i += 2) {  // (two chunks of 8 values: chunk c = (head, k block) S + slot)
-        aie::vector<float, 16> yv, il;
-{% if not GATE_MAIN %}
-        aie::vector<bfloat16, 8> gk[2];
-{% endif %}
-        AIE_LOOP_UNROLL_FULL
-        for (int k = 0; k < 2; k++) {
-            const int c = 8 * e + i + k, hk = {{ p }}_divs(c, S), s = c - S * hk, row = QR * s + (hk >> 5), db = hk & 31;
-            const int set = row >> 2, q = row & 3;
-            yv.insert(k, aie::load_v<8>(ws->y + {{ 32 * (ND + 1) }} * set + 32 * db + 8 * q));
-            il.insert(k, aie::broadcast<float, 8>(ws->ml[64 * set + 32 + 8 * q]));
-{% if not GATE_MAIN %}
-            gk[k] = aie::load_v<8>(al::addr<bfloat16>(st->gs) + {{ HD }} * row + 8 * db);
-{% endif %}
-        }
+    for (int j = 0; j < 8; j++) {
+        const int row = QR * s + (hk >> 5);
+        const float *__restrict b = ws->y + {{ 32 * (ND + 1) }} * (row >> 2) + 32 * (hk & 31);
 {% if GATE_MAIN %}
-        aie::store_v(r->o + 8 * i, al::mulff<16>(yv, il));
+        aie::store_v(r->o + 8 * j, aie::load_v<8>(b + 8 * (row & 3)));
 {% else %}
-        // (g bf16: mulff's products less g's lo part, 0)
-        aie::store_v(r->o + 8 * i, al::mulc<16>(al::mulff<16>(yv, il), al::concat(gk[0], gk[1])).template to_vector<bfloat16>());
+        aie::store_v(r->o + 8 * j, aie::load_v<8>(reinterpret_cast<const bfloat16 *>(b) + 8 * (row & 3)));
 {% endif %}
+        const int w = s + 1 == S;
+        hk += w;
+        s = w ? 0 : s + 1;
     }
 }
 
