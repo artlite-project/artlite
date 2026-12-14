@@ -76,6 +76,60 @@ __attribute__((noinline, minsize)) void {{ p }}_rsigw(float *__restrict v, float
 }
 {% endif %}
 
+// A slot's top K by key (k: E int32, the order of keys as int32 order; {{ "the caller's" if units else "the logits l's fp32 order: b ^ ((b >> 31) &
+// 0x7FFFFFFF) of their bits b" }}), by decreasing key, ties to the lower id -> ti, their bits into used{{ "" if units else ", their logits into w (16 fp32: -1e30 past the K, weights below 2^-126 of the sum)" }}; the
+// chosen keys become INT32_MIN; cm: 16 int32 of scratch, the 16-key chunks' maxima. A pick takes the first chunk of the
+// largest maximum, its first lane of that key, then that chunk's maximum again: ~45 cycles (an insertion into a sorted
+// list over the E keys: ~25 a key)
+__attribute__((noinline)) void {{ p }}_rtopk(const float *__restrict l, int32_t *__restrict k, int32_t *__restrict cm,
+                                            int32_t *__restrict ti, float *__restrict w, uint32_t *__restrict used)
+{
+    aie::store_v(cm, aie::broadcast<int32_t, 16>((int32_t)0x80000000));
+{% if not units %}
+    aie::store_v(w, aie::broadcast<float, 16>(-1e30f));
+{% endif %}
+    AIE_LOOP_NO_UNROLL
+    for (int c = 0; c < {{ E // 16 }}; c++) {
+{% if units %}
+        const aie::vector<int32_t, 16> v = aie::load_v<16>(k + 16 * c);
+{% else %}
+        const aie::vector<int32_t, 16> b = aie::vector_cast<int32_t>(aie::load_v<16>(l + 16 * c));
+        const aie::vector<int32_t, 16> v = aie::select(b, aie::bit_xor(b, aie::broadcast<int32_t, 16>(0x7FFFFFFF)),
+                                                       aie::lt(b, 0));
+        aie::store_v(k + 16 * c, v);
+{% endif %}
+        cm[c] = aie::reduce_max(v);
+    }
+    AIE_LOOP_NO_UNROLL
+    for (int j = 0; j < {{ K }}; j++) {
+        const aie::vector<int32_t, 16> v = aie::load_v<16>(cm);
+        const int32_t mx = aie::reduce_max(v);
+        const int c = __builtin_ctz(aie::eq(v, mx).to_uint32());
+        int32_t *kc = k + 16 * c;
+        const int e = __builtin_ctz(aie::eq(aie::load_v<16>(kc), mx).to_uint32()), id = 16 * c + e;
+        ti[j] = id;
+{% if not units %}
+        w[j] = l[id];
+{% endif %}
+        used[id >> 5] |= 1u << (id & 31);
+        kc[e] = (int32_t)0x80000000;
+        cm[c] = aie::reduce_max(aie::load_v<16>(kc));
+    }
+}
+{% if not units %}
+
+// Expert e's weights in the slots s < S (their K ids, a vector) -> ei[1 + s]
+__attribute__((noinline, minsize)) void {{ p }}_rwt(const {{ p }}_rs *__restrict rs, int32_t *__restrict ei, int e, int S)
+{
+    AIE_LOOP_NO_UNROLL
+    for (int s = 0; s < S; s++) {
+        const uint32_t m = aie::eq(aie::load_v<8>(rs->ids[s]), e).to_uint32() & {{ 2 ** K - 1 }}u;
+        if (m)
+            ei[1 + s] = __builtin_bit_cast(int32_t, rs->wt[s][__builtin_ctz(m)]);
+    }
+}
+{% endif %}
+
 __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws, int col)
 {
     const int32_t *__restrict m = x->m;
@@ -93,22 +147,16 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
             used[i] = 0;
     }
     AIE_LOOP_NO_UNROLL
-    for (int s = s0; s < s1; s++) {  // the slot's top K: insertion into a sorted list
+    for (int s = s0; s < s1; s++) {  // the slot's top K
 {% else %}
     uint32_t used[{{ E // 32 }}];
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < {{ E // 32 }}; i++)
         used[i] = 0;
     AIE_LOOP_NO_UNROLL
-    for (int s = 0; s < S; s++) {  // the slot's top K: insertion into a sorted list
+    for (int s = 0; s < S; s++) {  // the slot's top K
 {% endif %}
-        int32_t tk[{{ K }}];
         int32_t *__restrict ti = rs->ids[s];
-        AIE_LOOP_NO_UNROLL
-        for (int j = 0; j < {{ K }}; j++) {
-            tk[j] = (int32_t)0x80000000;
-            ti[j] = 0;
-        }
         const float *__restrict kf = ro.lg[{{ "s - s0" if SLOTS == 8 else "s" }}];
 {% if units %}
         AIE_LOOP_NO_UNROLL
@@ -116,27 +164,15 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
             aie::store_v(rs->sg + e, aie::load_v<16>(kf + e));
             {{ p }}_rsig(rs->sg + e, rs->t, rs->r);
         }
-{% endif %}
         AIE_LOOP_NO_UNROLL
-        for (int e = 0; e < {{ E }}; e++) {  // (k: the key, its fp32 order as int32 order)
-{% if units %}
-            const int32_t b = __builtin_bit_cast(int32_t, rs->sg[e] + ro.bias[e]), k = b ^ ((b >> 31) & 0x7FFFFFFF);
-{% else %}
-            const int32_t b = __builtin_bit_cast(int32_t, kf[e]), k = b ^ ((b >> 31) & 0x7FFFFFFF);
-{% endif %}
-            if (k > tk[{{ K - 1 }}]) {
-                int j = {{ K - 1 }};
-                AIE_LOOP_NO_UNROLL
-                for (; j > 0 && k > tk[j - 1]; j--) {
-                    tk[j] = tk[j - 1];
-                    ti[j] = ti[j - 1];
-                }
-                tk[j] = k;
-                ti[j] = e;
-            }
+        for (int e = 0; e < {{ E }}; e++) {  // (their fp32 order as int32 order: ``rtopk``'s keys)
+            const int32_t b = __builtin_bit_cast(int32_t, rs->sg[e] + ro.bias[e]);
+            rs->key[e] = b ^ ((b >> 31) & 0x7FFFFFFF);
         }
+{% endif %}
+        float *__restrict w = rs->wt[s];  // ({{ "the K sigmoids / (their sum + 1e-20), times the experts' dscale" if units else "their weights" }})
+        {{ p }}_rtopk(kf, rs->key, rs->cm, ti, w, used);
 {% if units %}
-        float *__restrict w = rs->wt[s];  // (the K sigmoids / (their sum + 1e-20), times the experts' dscale)
         AIE_LOOP_NO_UNROLL
         for (int j = 0; j < 16; j++)
             w[j] = j < {{ K }} ? rs->sg[ti[j]] : 0.0f;
@@ -147,21 +183,11 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
             rs->t[j] = j < {{ K }} ? ro.dsc[ti[j]] : 0.0f;
         aie::store_v(w, al::mulff<16>(al::mulff<16>(aie::load_v<16>(w), aie::load_v<16>(rs->v)),
                                       aie::load_v<16>(rs->t)));
-{% else %}
-        float *__restrict w = rs->wt[s];  // (the K logits, then -1e30: weights below 2^-126 of the sum)
-        AIE_LOOP_NO_UNROLL
-        for (int j = 0; j < 16; j++)
-            w[j] = j < {{ K }} ? kf[ti[j]] : -1e30f;
-{% endif %}
-{% if units %}
 {% elif sigmoid %}
-        {{ p }}_rsigw(rs->wt[s], rs->t, rs->r);
+        {{ p }}_rsigw(w, rs->t, rs->r);
 {% else %}
-        {{ p }}_rsoft(rs->wt[s], rs->t);
+        {{ p }}_rsoft(w, rs->t);
 {% endif %}
-        AIE_LOOP_NO_UNROLL
-        for (int j = 0; j < {{ K }}; j++)
-            used[ti[j] >> 5] |= 1u << (ti[j] & 31);
     }
 {% if SLOTS == 8 %}
     if (s1 < S) {  // (the step's first route object of two: no objects out)
@@ -181,9 +207,10 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
 {% endif %}
     int u = 0;  // the union, by id
     AIE_LOOP_NO_UNROLL
-    for (int e = 0; e < {{ E }}; e++)
-        if ((used[e >> 5] >> (e & 31)) & 1)
-            rs->un[u++] = e;
+    for (int i = 0; i < {{ E // 32 }}; i++)
+        AIE_LOOP_NO_UNROLL
+        for (uint32_t b = used[i]; b; b &= b - 1)
+            rs->un[u++] = 32 * i + __builtin_ctz(b);
 {% if units %}
     // column col's items (e | u0 << 8 | u1 << 12): whole experts un[col + COLS q], then the rest's units by decreasing
     // work (each unit, in a stable order of the units' table, over the rest's experts in order) to the least loaded
@@ -258,8 +285,8 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
     int nt = 0;
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < n; i++) {
-        const int e = rs->it[i] & 255;
 {% if units %}
+        const int e = rs->it[i] & 255;
         AIE_LOOP_NO_UNROLL
         for (int v = (rs->it[i] >> 8) & 15; v <= ((rs->it[i] >> 12) & 15); v++)
             nt += ro.unit[v].objs;
@@ -269,12 +296,16 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
 {% endif %}
         int32_t *__restrict ei = em + {{ ITEM_AT }} + {{ ITEM_WORDS }} * i;
         ei[0] = rs->it[i];
+{% if not units %}
+        {{ p }}_rwt(rs, ei, rs->it[i] & 255, S);
+{% else %}
         AIE_LOOP_NO_UNROLL
         for (int s = 0; s < S; s++)
             AIE_LOOP_NO_UNROLL
             for (int j = 0; j < {{ K }}; j++)
                 if (rs->ids[s][j] == e)
                     ei[1 + s] = __builtin_bit_cast(int32_t, rs->wt[s][j]);
+{% endif %}
     }
     em[{{ M_NT }}] = nt;
 {% if A_CHAIN > 1 %}
