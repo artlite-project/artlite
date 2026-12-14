@@ -172,6 +172,10 @@ ND = HD // 8  # d-blocks (panels per record part)
 REC = Records(HD, 1)
 REC_K, REC_V, ROWS_B = REC.k_bytes, REC.v_bytes, REC.rows_bytes  # bytes of a K record, a V record, its rows (a ring slot)
 POS_PER_GROUP = 32  # 4 records: a K object and a V object
+# (a split sub-step: a chain's cores' work besides their groups, in groups' worth (Qwen4's sub-steps of 4 slots: ~7 us a
+# group on a core): every core past the first merges its west neighbour's partial (MERGE_G), the last one also puts the
+# step's V in its records and emits o (LAST_G); ``chain_bounds`` evens the cores' work out)
+MERGE_G, LAST_G = 1.3, 5.3
 OBJS = REC.objects  # cache objects of a group
 OBJ_BYTES = 9280  # the overlay's objects: a weight tile (1024 columns: 16 rows of Q4_0, Q4_K) and a cache object
 ROT = 32  # rotated pairs (dims i, i + 32 for i < 32)
@@ -280,6 +284,20 @@ class Addr(NamedTuple):
 
     base: Literal["ws", "mw", "mx"]
     off: int
+
+
+def chain_bounds(G: int, n: int) -> list[int]:
+    """Groups 0 .. G - 1 over a chain of n cores, core k's from bounds[k] to bounds[k + 1]: their work alike (``MERGE_G``,
+    ``LAST_G``), a group each at least. A function of G alone: a slot's row sees the same runs, merged in the same order,
+    in a step of any S."""
+    assert G >= n
+    e = [0.0] + [MERGE_G] * (n - 1)
+    e[-1] += LAST_G
+    t, acc, out = (G + sum(e)) / n, 0.0, [0]
+    for k in range(n - 1):
+        acc += t - e[k]
+        out.append(min(max(round(acc), out[-1] + 1), G - (n - 1 - k)))
+    return [*out, G]
 
 
 class AttnShape:
@@ -457,10 +475,9 @@ class AttnShape:
         return split | (SPLIT_NOREC if split & 3 == SPLIT_ROUND and c // self.nph != (split & SPLIT_KV) >> 2 else 0)
 
     def bounds(self, g: int) -> list[int]:
-        """A split sub-step in group g: the groups of a chain's cores, core k's from bounds[k] to bounds[k + 1]."""
-        G, n = g + 1, self.nph
-        assert G >= n
-        return [G * k // n for k in range(n + 1)]
+        """A split sub-step in group g: the groups of a chain's cores, core k's from bounds[k] to bounds[k + 1]
+        (``chain_bounds``)."""
+        return chain_bounds(g + 1, self.nph)
 
     @property
     def state_kinds(self) -> tuple[Kind, ...]:

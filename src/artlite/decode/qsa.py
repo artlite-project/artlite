@@ -155,9 +155,10 @@ def gather_consts() -> dict[str, object]:
     scratch (state, selection words, runs) and its outputs per sub-step in the x panels, the control stream's
     (``qsa_gather.kernel_consts``)."""
     groups = 4 * max_blocks() // attn.POS_PER_GROUP
-    row = QG.row_bytes(-(-groups // 4))  # (a chain core's range: a quarter of the groups at most, ``AttnShape.bounds``)
+    run = max(np.diff(attn.chain_bounds(groups, 4)))  # (a chain core's range at most, ``AttnShape.bounds``)
+    row = QG.row_bytes(run)
     out_b = rup(2 * 4 * QG.HDR_WORDS + SUB * row + QG.STREAM_BYTES, 64)
-    assert row <= attn.QSA_ROW and -(-groups // 4) + 3 <= attn.QRUN and 2 * out_b <= XP_BYTES
+    assert row <= attn.QSA_ROW and run + 3 <= attn.QRUN and 2 * out_b <= XP_BYTES
     # (the F_ATT words hgth reads from an object's first words, ``qsa_gather.HDR_WORDS``; M_NTAIL past them)
     assert max(M_NS, M_NASKIP, attn.M_POS, attn.M_SPLIT, attn.M_G0, attn.M_GATT) < QG.HDR_WORDS <= attn.M_NTAIL
     assert 16 + 16 * -(-QG.GW_WORDS // 16) <= 96 and 4 * (96 + 2 * QG.HDR_WORDS) <= 640  # (hgth's scratch: GS_*)
@@ -584,8 +585,9 @@ class QsaTransfers:
         q = p + s
         dev, ash = self.ov.dev, self.ov.ash
         g = (p + s) // attn.POS_PER_GROUP  # (an attention object's: its sub-step's first slot's group, ``bounds``)
-        g0 = np.where(g >= 3, (g + 1) * (c % ash.nph) // ash.nph, 0)
-        assert all(ash.splits(x) == (x >= 3) for x in (2, 3))
+        ug, gi = np.unique(g, return_inverse=True)
+        bnd = np.array([ash.bounds(x) if ash.splits(x) else [0] * (ash.nph + 1) for x in ug.tolist()], np.int64)
+        g0 = bnd[gi, c % ash.nph]
         csw = np.array([self.csw[x, buf] for x in L.tolist()], np.int64)
         ring = np.select([kind == RING_K, kind == IDX2_K], [q // RING, np.full(len(at), b)], b0) % self.nring
         idx = np.array([self.idx[x, h] for x, h in zip(L.tolist(), ring.tolist(), strict=True)], np.int64)
