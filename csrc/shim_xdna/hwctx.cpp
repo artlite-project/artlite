@@ -93,7 +93,7 @@ void hw_ctx::destroy() noexcept {
     amdxdna_drm_destroy_hwctx arg = {.handle = m_handle};
     p.try_ioctl(DRM_IOCTL_AMDXDNA_DESTROY_HWCTX, &arg);
     m_handle = AMDXDNA_INVALID_CTX_HANDLE;
-    p.context_heap(-1);
+    p.context_released();
   }
   if (m_syncobj != AMDXDNA_INVALID_FENCE_HANDLE) {
     drm_syncobj_destroy dsobj = {.handle = m_syncobj};
@@ -116,9 +116,8 @@ void hw_ctx::create_ctx_on_device() {
   arg.max_opc = 2048;  // (ignored by the AIE2 driver)
   arg.num_tiles = m_num_rows * m_num_cols;
   arg.log_buf_bo = AMDXDNA_INVALID_BO_HANDLE;
-  m_device.get_pdev().ioctl(DRM_IOCTL_AMDXDNA_CREATE_HWCTX, &arg);
+  m_device.get_pdev().create_hwctx(arg);
   m_handle = arg.handle;
-  m_device.get_pdev().context_heap(1);
   m_syncobj = arg.syncobj_handle;
   if (m_syncobj == AMDXDNA_INVALID_FENCE_HANDLE) {
     destroy();

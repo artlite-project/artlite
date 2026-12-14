@@ -63,19 +63,21 @@ struct pdev {
   void* mmap(void* addr, size_t len, int prot, int flags, off_t offset) const;
   // CREATE_BO of a DEV BO, adding heap BOs while it does not fit; a full heap throws ENOSPC.
   void create_dev_bo(amdxdna_drm_create_bo& cbo) const;
-  // The heap's accounting: a DEV BO of `size` bytes released; a hardware context created (+1) or
-  // destroyed (-1).
+  // CREATE_HWCTX: the driver takes the context's command buffers from the heap, so where they do not
+  // fit, as a DEV BO's create_dev_bo; a full heap throws ENOSPC.
+  void create_hwctx(amdxdna_drm_create_hwctx& arg) const;
+  // The heap's accounting: a DEV BO of `size` bytes released; a hardware context destroyed.
   void dev_bo_released(size_t size) const;
-  void context_heap(int delta) const;
+  void context_released() const;
   // Bytes of the heap BOs the process does not use yet (m_heap_used).
   size_t heap_free() const;
   // The driver refused a heap BO: the heap cannot grow.
   bool heap_fixed() const;
   // Adds a heap BO; false where the driver cannot grow the heap (then heap_fixed) or at its maximum.
   bool grow_heap() const;
-  // Called, without the heap's lock, when a DEV BO does not fit a heap that cannot grow: frees a DEV BO the process
-  // can spare (true: the BO is tried again, and the function called again while it does not fit; false: nothing left
-  // to free). One for the process (set_heap_reclaim).
+  // Called, without the heap's lock, when a DEV BO (or a context's command buffers) does not fit a heap that cannot
+  // grow: frees a DEV BO the process can spare (true: the BO is tried again, and the function called again while it
+  // does not fit; false: nothing left to free). One for the process (set_heap_reclaim).
   inline static std::function<bool()> heap_reclaim;
   // The CPU address of a DEV BO at device address xdna_addr.
   void* dev_bo_address(uint64_t xdna_addr) const;
@@ -84,6 +86,9 @@ struct pdev {
   void add_heap_bo() const;
   // add_heap_bo (m_heap_lock held); false where the driver refuses one (m_heap_fixed set) or at the maximum.
   bool try_add_heap_bo() const;
+  // After an ioctl that allocates from the heap failed with err (EAGAIN or ENOSPC; guard holds m_heap_lock): a heap
+  // BO added, or what heap_reclaim freed; false: no room to be had.
+  bool make_room(int err, std::unique_lock<std::mutex>& guard) const;
 };
 
 inline void set_heap_reclaim(std::function<bool()> f) { pdev::heap_reclaim = std::move(f); }

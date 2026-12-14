@@ -312,8 +312,8 @@ a clean failure, never while a job may be hung (a mailbox timeout destroys the c
   heap (`Device.heap_free` counts both). Linux's driver before 7.2 allows one heap BO: 64 MB per
   process (`Device.heap_fixed` once it refused one). There a prefill's instruction pieces
   (`fused.library.Pieces`: two per process) take what the heap has left but 8 MB instead of 24 MB
-  each (only more dispatches), and a DEV BO that does not fit makes the process give up what it
-  can build again (`overlay.heap_spare`): the pieces between two programs, then the models' step
+  each (only more dispatches), and a DEV BO, or a new context's command buffers, that does not fit
+  makes the process give up what it can build again (`overlay.heap_spare`): the pieces between two programs, then the models' step
   transactions, the least recently used first (`overlay.Transactions`: a model's kinds of steps
   take up to ~250 MB; a decode step's buffer is released, its words kept on the host and copied
   into the stream buffer at each run, ~0.1 ms; another owner's is built again at its next use).

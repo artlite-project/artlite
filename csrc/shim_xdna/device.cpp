@@ -136,23 +136,27 @@ bool pdev::try_add_heap_bo() const {
   }
 }
 
-void pdev::create_dev_bo(amdxdna_drm_create_bo& cbo) const {
-  std::unique_lock guard(m_heap_lock);
+bool pdev::make_room(int err, std::unique_lock<std::mutex>& guard) const {
   // EAGAIN: the driver placed the BO past the heap BOs; ENOSPC below the maximum: a driver that
   // never places one there (one heap BO: Linux before 7.2)
+  if (err == EAGAIN && try_add_heap_bo()) return true;
+  size_t heap = m_heap_bos.size() * heap_bo_size;
+  if (err == ENOSPC && heap < heap_max_size) m_heap_fixed = true;
+  if (!(m_heap_fixed || heap >= heap_max_size) || !heap_reclaim) return false;
+  // (a heap that cannot grow; again while it frees something; its BOs' release takes the lock)
+  guard.unlock();
+  bool freed = heap_reclaim();
+  guard.lock();
+  return freed;
+}
+
+void pdev::create_dev_bo(amdxdna_drm_create_bo& cbo) const {
+  std::unique_lock guard(m_heap_lock);
   while (::ioctl(m_dev_fd, DRM_IOCTL_AMDXDNA_CREATE_BO, &cbo) == -1) {
     int err = errno;
-    if (err == EAGAIN && try_add_heap_bo()) continue;
     if (err != EAGAIN && err != ENOSPC) shim_err(err, "DRM_IOCTL_AMDXDNA_CREATE_BO IOCTL failed");
+    if (make_room(err, guard)) continue;
     size_t heap = m_heap_bos.size() * heap_bo_size;
-    if (err == ENOSPC && heap < heap_max_size) m_heap_fixed = true;
-    // (a heap that cannot grow; again while it frees something; its BOs' release takes the lock)
-    if ((m_heap_fixed || heap >= heap_max_size) && heap_reclaim) {
-      guard.unlock();
-      bool freed = heap_reclaim();
-      guard.lock();
-      if (freed) continue;
-    }
     if (m_heap_fixed)
       shim_err(ENOSPC,
                "a DEV BO of {:.1f} MB does not fit the NPU's device heap ({:.1f} of {} MB in use): this NPU driver "
@@ -170,9 +174,23 @@ void pdev::dev_bo_released(size_t size) const {
   m_heap_used -= std::min(m_heap_used, dev_bo_bytes(size));
 }
 
-void pdev::context_heap(int delta) const {
+void pdev::create_hwctx(amdxdna_drm_create_hwctx& arg) const {
+  std::unique_lock guard(m_heap_lock);
+  // (EAGAIN, ENOSPC: the context's command buffers found no room in the heap; a shortage of columns or of contexts
+  // fails with other errors)
+  while (::ioctl(m_dev_fd, DRM_IOCTL_AMDXDNA_CREATE_HWCTX, &arg) == -1) {
+    int err = errno;
+    if (err != EAGAIN && err != ENOSPC) shim_err(err, "DRM_IOCTL_AMDXDNA_CREATE_HWCTX IOCTL failed");
+    if (make_room(err, guard)) continue;
+    shim_err(ENOSPC, "a hardware context's command buffers do not fit the NPU's device heap ({:.1f} of {} MB in use)",
+             m_heap_used / 1048576.0, (m_heap_bos.size() * heap_bo_size) >> 20);
+  }
+  m_heap_used += context_heap_bytes;
+}
+
+void pdev::context_released() const {
   std::lock_guard guard(m_heap_lock);
-  m_heap_used = delta > 0 ? m_heap_used + context_heap_bytes : m_heap_used - std::min(m_heap_used, context_heap_bytes);
+  m_heap_used -= std::min(m_heap_used, context_heap_bytes);
 }
 
 size_t pdev::heap_free() const {

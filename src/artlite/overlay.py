@@ -531,9 +531,9 @@ def heap_spare(release: Callable[[], bool]) -> None:
 
 
 def _reclaim() -> bool:
-    """(``_native.set_heap_reclaim``: an instruction buffer does not fit) Free one thing the process can have again:
-    what ``heap_spare`` named, else the least recently used of all kept transactions (``Transactions``); whether it
-    freed anything (called again while the buffer does not fit)."""
+    """(``_native.set_heap_reclaim``: an instruction buffer, or a hardware context's command buffers, does not fit)
+    Free one thing the process can have again: what ``heap_spare`` named, else the least recently used of all kept
+    transactions (``Transactions``); whether it freed anything (called again while the buffer does not fit)."""
     if any(release() for release in _SPARE):
         return True
     kept = [(use, t) for t in Transactions.all if (use := t.oldest()) is not None]
