@@ -127,6 +127,31 @@ __attribute__((noinline)) void {{ p }}_hcu(float *__restrict acc, float *__restr
 }
 {% endif %}
 
+{% if LS == 8 %}
+// (8 slots) A 32-row block of the 8 slots (r: slot 0's res, slots 0 .. 3 RES_PITCH apart, slot 4's ``jump`` floats past
+// slot 3's, hres; y: the ring's rows, 128 floats a slot; g: slot 0's x gamma, 8 floats a slot, slot 4's 1024 floats on;
+// iv: c_t, 8 floats a slot): res += c_t sigmoid(y) xg (stream 0: res =), the slots from S on unchanged; y zeroed. The
+// halves' strides as 2-D walks: one slot an iteration, every slot's pointers distinct parameters
+[[clang::always_inline]] inline void {{ p }}_hmix8(float *__restrict y, float *__restrict r, const float *__restrict g,
+                                                  const float *__restrict iv, int jump, aie::mask<32> add, int S{{ ", const uint32_t *__restrict tab_ab, const uint32_t *__restrict tab_cd" if SIG8 else "" }})
+{
+    const aie::mask<32> all = aie::mask<32>::from_uint32(0xFFFFFFFFu), none = aie::mask<32>::from_uint32(0u);
+    int cr = 0, cg = 0;
+    AIE_LOOP_MIN_ITERATION_COUNT(8)
+    for (int s = 0; s < 8; s++, y += 128, iv += 8) {
+        const aie::vector<float, 32> m = al::mulff<32>(al::mulff<32>({{ sig % "aie::load_v<32>(y)" }},
+                                                                     aie::concat(aie::load_v<8>(g), aie::load_v<8>(g + 32),
+                                                                                 aie::load_v<8>(g + 64), aie::load_v<8>(g + 96))),
+                                                       aie::broadcast<float, 32>(iv[0]));
+        const aie::vector<float, 32> a = aie::load_v<32>(r);
+        aie::store_v(r, aie::select(a, aie::select(m, aie::add(a, m), add), s < S ? all : none));
+        aie::store_v(y, aie::zeros<float, 32>());
+        r = add_2d_ptr(r, jump, 3, cr, {{ RES_PITCH }});
+        g = add_2d_ptr(g, 1000, 3, cg, 8);
+    }
+}
+{% endif %}
+
 // The helper, an hcu's mix of its rows [S_HMD, e) (e: the rows the main core has collected down to a 32-row block, a
 // stream's at most, or the phase's last: ``hpost``, K_HTMIX), S_HMD then e. Row d of stream t = d / H8 at
 // channel j = d % H8: y, the main core's hold buffer [slot 4][H8] fp32 (``slot``'s F_HMIX), res[s][j] (+)= c_t sigmoid(y)
@@ -134,10 +159,10 @@ __attribute__((noinline)) void {{ p }}_hcu(float *__restrict acc, float *__restr
 // idle chunk, half t / 2, chunk 1 + t % 2, [k block][slot 4][8]; of a step of one slot the streams' one object in stream
 // 0's place, [k block][stream 4][8]; stream 0 stores), y zeroed for the next stream
 {% if LS == 8 %}
-// (8 slots: y a ring of 128 rows a slot, [slot 8][128] fp32, row d at d mod 128 (``slots``' F_HMIX: the rows collected
-// and not yet mixed are fewer); the x gamma objects in the GDN core's memory at ACC8_AT, [stream][half][1024] fp32, of 4
-// slots or fewer [stream][1024] (K_HXG, whose order they come in); slots 4 .. 7's res in hres; ``sig8``: the sigmoid
-// through its table)
+// (8 slots: y a ring of 128 rows a slot, [slot 8][128] fp32, row d at d mod 128 (``hplace``: the rows placed and not yet
+// mixed are fewer); the x gamma objects in the GDN core's memory at ACC8_AT, [stream][half][1024] fp32, of 4 slots or
+// fewer [stream][1024] (K_HXG, whose order they come in); slots 4 .. 7's res in hres; ``sig8``: the sigmoid through its
+// table; a 32-row block's slots s and s + 4 at a time, ``hmix8``)
 __attribute__((noinline)) void {{ p }}_htmix({{ p }}_mw *__restrict ws, float *__restrict hres, int e)
 {% else %}
 __attribute__((noinline)) void {{ p }}_htmix({{ p }}_mw *__restrict ws, al::panel *__restrict xp, int e)
@@ -150,6 +175,9 @@ __attribute__((noinline)) void {{ p }}_htmix({{ p }}_mw *__restrict ws, al::pane
     const uint32_t *tab_ab, *tab_cd;
     {{ p }}_sigtab(tab_ab, tab_cd);
 {% endif %}
+{% if LS == 8 %}
+    const int jump = ((int)al::word(hres) - (int)al::word(ws->res)) / 4 - {{ 3 * RES_PITCH }};  // (slot 4's res from slot 3's)
+{% endif %}
     AIE_LOOP_NO_UNROLL
     for (int d = st->hmd; d < e; d += 32) {
         const int t = d >> {{ H8.bit_length() - 1 }}, j = d & {{ H8 - 1 }};
@@ -160,17 +188,14 @@ __attribute__((noinline)) void {{ p }}_htmix({{ p }}_mw *__restrict ws, al::pane
         const float *__restrict xg = reinterpret_cast<const float *>({{ p }}_xhc(xp, u >> 1, 1 + (u & 1))) + 4 * j + 8 * (t - u);
 {% endif %}
         const aie::mask<32> add = aie::mask<32>::from_uint32(t ? 0xFFFFFFFFu : 0u);
+{% if LS == 8 %}
+        {{ p }}_hmix8(ws->hold.f + (j & 127), ws->res + j, xg, ws->inv + 4 + t, jump, add, S{{ ", tab_ab, tab_cd" if SIG8 else "" }});
+{% else %}
         AIE_LOOP_NO_UNROLL
         for (int s = 0; s < S; s++) {
-{% if LS == 8 %}
-            float *__restrict y = ws->hold.f + 128 * s + (j & 127);
-            float *__restrict r = (s < 4 ? ws->res + {{ RES_PITCH }} * s : hres + {{ RES_PITCH }} * (s - 4)) + j;
-            const float *__restrict g = xg + 8 * s + (s < 4 ? 0 : 992);  // (slot s of half s / 4's object)
-{% else %}
             float *__restrict y = ws->hold.f + {{ H8 }} * s + j;
             float *__restrict r = ws->res + {{ RES_PITCH }} * s + j;
             const float *__restrict g = xg + 8 * s;
-{% endif %}
             const aie::vector<float, 32> m = al::mulff<32>(al::mulff<32>({{ sig % "aie::load_v<32>(y)" }},
                                                                          aie::concat(aie::load_v<8>(g), aie::load_v<8>(g + 32),
                                                                                      aie::load_v<8>(g + 64), aie::load_v<8>(g + 96))),
@@ -178,6 +203,7 @@ __attribute__((noinline)) void {{ p }}_htmix({{ p }}_mw *__restrict ws, al::pane
             aie::store_v(r, aie::select(m, aie::add(aie::load_v<32>(r), m), add));
             aie::store_v(y, aie::zeros<float, 32>());
         }
+{% endif %}
     }
     st->hmd = e;
 }
@@ -525,20 +551,108 @@ __attribute__((minsize)) void {{ p }}_pgr_eng(const int32_t *__restrict cmd)
 {% include "artlite/decode/design.qsa.cc.jinja" %}
 
 
+{% if LS == 8 %}
+// (hc, 8 slots) One row group's rows of every slot into the hold buffer's ring (y: its block of yt, [2][slot 8][8], rows
+// 0 .. 7 then 8 .. 15; h0, h1: the halves of its window of 32 rows at its 16-aligned base, slot s's 128 floats on; sh: its
+// first row's place in the window), lanes m zero, the slots from S on adding zeros; y zeroed for the next tile's GEMV
+// (through the loads' pointer: another pointer's zeros could be stored before the loads)
+[[clang::always_inline]] inline void {{ p }}_hplace_g(float *__restrict y, float *__restrict h0, float *__restrict h1, int sh,
+                                                     aie::mask<16> m, int S)
+{
+    const aie::mask<16> none = aie::mask<16>::from_uint32(0xFFFFu);
+    for (int s = 0; s < 8; s++, y += 8, h0 += 128, h1 += 128) {
+        aie::vector<float, 16> v = aie::concat(aie::load_v<8>(y), aie::load_v<8>(y + 64));
+        v = aie::select(v, aie::zeros<float, 16>(), s < S ? m : none);
+        const aie::vector<float, 32> w = aie::shuffle_up_fill(aie::concat(v, aie::zeros<float, 16>()), aie::zeros<float, 32>(), sh);
+        aie::store_v(h0, aie::add(aie::load_v<16>(h0), w.template extract<16>(0)));
+        aie::store_v(h1, aie::add(aie::load_v<16>(h1), w.template extract<16>(1)));
+        aie::store_v(y, aie::zeros<float, 8>());
+        aie::store_v(y + 64, aie::zeros<float, 8>());
+    }
+}
+
+// (hc, 8 slots) The main core, an hcu tile's rows [q0, q1) (``cbody``: collected into yt, the helper's row groups
+// after ours) into the hold buffer's ring ([slot 8][128] fp32, row d at d mod 128; zero where no row is: ``htmix``
+// zeroes the rows it mixes, which are all but fewer than 32 + a tile's), yt zeroed: row group g's rows q0 + R g .. (rg:
+// R | G << 8, the tile's rows a group and its groups)
+[[clang::always_inline]] inline void {{ p }}_hplace({{ p }}_mw *__restrict ws, int q0, int q1, int rg)
+{
+    const int R = rg & 255, G = rg >> 8, S = ws->st->ns;
+    float *__restrict hold = ws->hold.f;
+    AIE_LOOP_NO_UNROLL
+    for (int g = 0; g < G; g++) {
+        const int q = q0 + R * g, k = q1 - q < R ? q1 - q : R, b = q & ~15;
+        const uint32_t mz = k <= 0 ? 0xFFFFu : 0xFFFFu << k;  // (the lanes past the group's rows)
+        {{ p }}_hplace_g(ws->yt + {{ YB }} * g, hold + (b & 127), hold + ((b + 16) & 127), q & 15,
+                         aie::mask<16>::from_uint32(mz), S);
+    }
+}
+
+{% for g in pgh_pages %}
+
+// (hc, 8 slots: the main core's page of {{ g | join(", ") }}: its second entry, an hcu tile's placement, ``cbody``;
+// external, as ``pgr_route``)
+void {{ p }}_pgh_{{ g | join("_") | lower }}({{ p }}_mw *__restrict ws, int q0, int q1, int rg)
+{
+    {{ p }}_hplace(ws, q0, q1, rg);
+}
+{% endfor %}
+
+{% if hcs_page %}
+{% for g in pgm_pages %}
+
+// (hc, 8 slots: the helper's page of {{ g | join(", ") }}: its second entry, an hcu's mix of the rows placed below e,
+// ``hmix``, K_HTMIX; external, as ``pgr_route``)
+void {{ p }}_pgm_{{ g | join("_") | lower }}({{ p }}_mw *__restrict ws, float *__restrict hres, int e)
+{
+    {{ p }}_htmix(ws, hres, e);
+}
+{% endfor %}
+{% endif %}
+
+// (hc, 8 slots) An hcu's mix of the rows placed below e ({{ "the page of the tile's format still in: ``pgm``" if hcs_page else "``htmix``" }})
+[[clang::always_inline]] inline void {{ p }}_hmixe({{ p }}_mw *__restrict ws, float *__restrict hres, int e)
+{
+{% if hcs_page %}
+    {{ mp }}_pg_entry<void({{ p }}_mw *, float *, int), 1>()(ws, hres, e);
+{% else %}
+    {{ p }}_htmix(ws, hres, e);
+{% endif %}
+}
+
+// (hc) The helper after a command's answer, its command still held (the main core's next command waits for it): an hcu
+// tile's (K_TILE of an F_HMIX phase) mix of the rows the main core placed before it, down to a 32-row block (C_HC,
+// ``htask``'s), left to ``hmix`` after the command's release (hmx: its count, 1, the workspace's word, the mix's end)
+void {{ p }}_hpost(const int32_t *__restrict cmd, int32_t *__restrict hmx)
+{
+    if (cmd[{{ C_KIND }}] != {{ K_TILE }})
+        return;
+    if (al::addr<{{ p }}_mw>(cmd[{{ C_HM }}])->st->flags & {{ F_HMIX }}) {
+        hmx[0] = 1;
+        hmx[1] = cmd[{{ C_HM }}];
+        hmx[2] = cmd[{{ C_HC }}];
+    }
+}
+
+// (hc, 8 slots) The helper after its command's release, as hmx counts it: the mix ``hpost`` left, while the main core
+// places the tile's rows past it (a tile's ~44 rows: none of the ring's rows we mix and zero) and starts its next tile
+void {{ p }}_hmix(int32_t *__restrict hmx, float *__restrict hres)
+{
+    hmx[0] = 0;
+    {{ p }}_hmixe(al::addr<{{ p }}_mw>(hmx[1]), hres, hmx[2]);
+}
+{% else %}
 // (hc) The helper after a command's answer, its command still held: an hcu tile's (K_TILE of an F_HMIX phase) mix of the
 // rows the main core had collected before it (C_HC, ``htask``'s), while the main core collects the tile's. The rows it
-// collects meanwhile lie past them, less than {{ "128 rows (the ring's: 31 unmixed and two tiles of ~44 rows)" if LS == 8 else "a stream's H8" }} past their
-// start (a tile's ~44 rows), so that the hold buffer's places they add into are none of those we mix and zero
-{% if LS == 8 %}
-void {{ p }}_hpost(const int32_t *__restrict cmd, float *__restrict hres)
-{% else %}
+// collects meanwhile lie past them, less than a stream's H8 past their start (a tile's ~44 rows), so that the hold
+// buffer's places they add into are none of those we mix and zero
 void {{ p }}_hpost(const int32_t *__restrict cmd, al::panel *__restrict xp)
-{% endif %}
 {
     if (cmd[{{ C_KIND }}] != {{ K_TILE }})
         return;
     {{ p }}_mw *__restrict mw = al::addr<{{ p }}_mw>(cmd[{{ C_HM }}]);
     if (mw->st->flags & {{ F_HMIX }})
-        {{ p }}_htmix(mw, {{ "hres" if LS == 8 else "xp" }}, cmd[{{ C_HC }}]);
+        {{ p }}_htmix(mw, xp, cmd[{{ C_HC }}]);
 }
+{% endif %}
 {% endif %}

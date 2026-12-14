@@ -405,7 +405,8 @@ C_NG = CMD.common.word("C_NG")  # (``qtails``, K_SSTRIP) the phase's 128-k group
 # (word 0 its payload, 1 its stream: copied for ``htmix``); K_HTMIX, an hcu's last rows (word 0 the main
 # core's workspace: ``htmix``); K_HCOMB, a combine's stream (words 0 .. 3 its payload, the A object, the workspace, the
 # stream: ``hcomb``); K_TILE: C_HM the main core's workspace (an hcu's: the rows collected before it, which the helper
-# keeps in C_HC and mixes after its answer, ``hpost``; C_PA's word: hc and ink designs exclude each other)
+# keeps in C_HC and mixes after its answer, ``hpost``; 8 slots: after its command's release, ``hmix``; C_PA's word: hc
+# and ink designs exclude each other)
 C_HC = CMD.common.word("C_HC")
 C_HM = CMD.common.alias("C_HM", C_PA)
 K_HINJ, K_HXG, K_HTMIX, K_HCOMB = CMD.common.values("K_HINJ K_HXG K_HTMIX K_HCOMB", of="kind", start=20)

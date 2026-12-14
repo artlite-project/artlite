@@ -1267,14 +1267,27 @@ __attribute__((noinline)) void {{ p }}_cend({{ p }}_mw *__restrict ws{{ ", float
     const int flags = st->flags, S = st->ns;
 {% endif %}
     const int n = st->stg;
-{% if hc %}
+{% if hc and LS == 8 %}
+    if (flags & {{ F_HMIX }}) {  // (an hcu's tile: its rows, all in yt, into the hold buffer's ring, yt zeroed; the
+        // helper mixes them after its next tile, ``hpost``)
+{% if pgh_pages %}
+        {{ mp }}_pg_entry<void({{ p }}_mw *, int, int, int), 1>()(ws, row0 + r0, row0 + r0 + nv,
+                                                                   R | {{ "G << 8" if qtails or rg else "1 << 8" }});  // (``pgh``)
+{% else %}
+        {{ p }}_hplace(ws, row0 + r0, row0 + r0 + nv, R | {{ "G << 8" if qtails or rg else "1 << 8" }});
+{% endif %}
+        st->hq = row0 + r0 + nv;
+        st->nhm = row0 + r0 + nv == {{ hc * H8 }};
+        st->nha8 = st->nhm;  // (the program's acc4 loop: ``hacc8c``)
+        if (tl == 0)
+            {{ p }}_fin(st);
+        return;
+    }
+{% elif hc %}
     if (flags & {{ F_HMIX }}) {  // (an hcu's tile: the rows collected, the helper's mix of them after the next tile,
         // ``hpost``; the phase's last: the helper's mix of the last rows, ``htmixc``)
         st->hq = row0 + r0 + nv;
         st->nhm = row0 + r0 + nv == {{ hc * H8 }};
-{% if moe and LS == 8 %}
-        st->nha8 = st->nhm;  // (the program's acc4 loop: ``hacc8c``)
-{% endif %}
     }
 {% endif %}
 {% if SLOTS == 16 %}
@@ -2053,7 +2066,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
 {% if SLOTS == 8 %}
     if (kind == {{ K_HACC8 }}) {  // (a down tile's acc of slots 4 .. 7, with the main core's of 0 .. 3: ``acc4``)
 {% if xacc %}
-        {{ mp }}_pg_entry<void(const int32_t *), 1>()(cmd);  // (the down format's page, ``pha``)
+        {{ mp }}_pg_entry<void(const int32_t *), {{ pha_entry }}>()(cmd);  // (the down format's page, ``pha``{{ ", after ``pgm``" if pha_entry == 2 else "" }})
 {% else %}
         {{ p }}_accs<4>(al::addr<{{ p }}_mw>(cmd[0]), al::addr<float>({{ ACC8_AT }}), cmd[3], cmd[1], cmd[2]);
 {% endif %}
@@ -2093,10 +2106,17 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
 {% endif %}
         return;
     }
-    if (kind == {{ K_HTMIX }}) {  // (an hcu's last rows: {{ "``hacc8c``" if LS == 8 else "``htmixc``" }})
-        {{ p }}_htmix(al::addr<{{ p }}_mw>(cmd[0]), {{ "hres" if LS == 8 else "xp" }}, {{ hc * H8 }});
+{% if LS == 8 %}
+    if (kind == {{ K_HTMIX }}) {  // (an hcu's last rows, the main core's last tile's: ``hacc8c``)
+        {{ p }}_hmixe(al::addr<{{ p }}_mw>(cmd[0]), hres, {{ hc * H8 }});
         return;
     }
+{% else %}
+    if (kind == {{ K_HTMIX }}) {  // (an hcu's last rows: ``htmixc``)
+        {{ p }}_htmix(al::addr<{{ p }}_mw>(cmd[0]), xp, {{ hc * H8 }});
+        return;
+    }
+{% endif %}
 {% endif %}
 {% if ink %}
     if (kind == {{ K_INK }} || kind == {{ K_IPS }} || kind == {{ K_COEF }} || kind == {{ K_BLEND }}) {

@@ -425,18 +425,8 @@ __attribute__((noinline)) int {{ p }}_slots({{ p }}_mw *__restrict ws, int S, in
     aie::set_rounding(aie::rounding_mode::conv_even);
     const float *__restrict yt = ws->yt{{ " + 128 * h" if wide or rg else "" }};
 {% if SLOTS != 16 %}{# (16 slots: the residual is the memtile's, ``collect``) #}
-{% if hc %}
-    if (flags & {{ F_RESID + F_HMIX }}) {  // (a window of 32 floats at the 16-aligned base; F_HMIX, an hcu tile's rows:
-        // into the hold buffer, a ring [slot 8][128] fp32 at the stream's channel q mod 128, the window's halves 16-row
-        // blocks of it, zero before: the helper's mix, ``htmix``)
-{% else %}
     if (flags & {{ F_RESID }}) {  // (a window of 32 floats at the 16-aligned base)
-{% endif %}
         const int b = q & ~15, sh = q & 15;
-{% if hc %}
-        const bool hm = flags & {{ F_HMIX }};
-        const int wrap = hm ? 127 : -1, o0 = b & wrap, o1 = (b + 16) & wrap;  // (the ring's halves wrap)
-{% endif %}
         const aie::mask<16> m = aie::mask<16>::from_uint32(0xFFFFu << nv);
         AIE_LOOP_NO_UNROLL
         for (int s = 0; s < S; s++) {
@@ -445,14 +435,8 @@ __attribute__((noinline)) int {{ p }}_slots({{ p }}_mw *__restrict ws, int S, in
             aie::vector<float, 32> v = aie::zeros<float, 32>();
             v.insert(0, y);
             v = aie::shuffle_up_fill(v, aie::zeros<float, 32>(), sh);
-{% if hc %}
-            float *__restrict pb = hm ? ws->hold.f + 128 * s : {{ p }}_res(ws, hres, s);
-            aie::store_v(pb + o0, aie::add(aie::load_v<16>(pb + o0), v.template extract<16>(0)));
-            aie::store_v(pb + o1, aie::add(aie::load_v<16>(pb + o1), v.template extract<16>(1)));
-{% else %}
             float *__restrict pr = {{ p }}_res(ws, hres, s) + b;
             aie::store_v(pr, aie::add(aie::load_v<32>(pr), v));
-{% endif %}
         }
         return 0;
     }

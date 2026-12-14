@@ -279,7 +279,9 @@ class QwenOverlay(ParoSteps, ModelOverlay):
                                       tail_pairs=any(b.pt for r in img.regions for b in r.blocks),
                                       **({"hc": cfg.hc} if cfg.hc else {}),
                                       **({"qsa": cfg.indexer_dim} if cfg.hc and cfg.indexer_heads else {}),
-                                      tall=tall, experts=experts, downs=downs)
+                                      tall=tall, experts=experts, downs=downs,
+                                      hcu=tuple(sorted({f for r in img.regions + img.slabs if r.name.startswith("hcu_")
+                                                        for b in r.blocks for f in (b.fmt, b.fmt2) if f})))
         self.g8 = self.gsh is not None and self.gsh.slots == 8  # (the GDN core of 8 slots: ``gdn``'s "8 slots")
         self.g4 = self.gsh is not None and slots == 4 and self.gsh.chunk  # (chunkwise of 4: ``gdn``'s "Chunkwise", "4 slots")
         self.blocks = self.g4 or self.g8  # (a chunkwise core: the states at the ends of blocks of 8 positions, ``GdnCursor.half``)

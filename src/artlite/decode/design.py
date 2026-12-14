@@ -424,7 +424,8 @@ class DecodeOverlayOperator(ArtcOperator):
                  tails: bool = False, tail_pairs: bool = False, gating: str = "softmax", shared_gate: bool = True,
                  rot: bool = False, norm_objs: bool = True, rg: bool = False, states: bool = False, units: int = 0,
                  situ: tuple[float, float] = (4.0, 25.0), qtails: bool = False, hc: int = 0, qsa: int = 0,
-                 tall: tuple[str, ...] = (), experts: tuple[tuple[str, int], ...] = (), downs: tuple[str, ...] = ()):
+                 tall: tuple[str, ...] = (), experts: tuple[tuple[str, int], ...] = (), downs: tuple[str, ...] = (),
+                 hcu: tuple[str, ...] = ()):
         """act: the gate/up activation ("silu", "gelu": its tanh form, "gelu_erf"; "situ": Inkling's experts' b tanh(g / b)
         sigmoid(g) lb tanh(u / lb), (b, lb) = ``situ``: ``kmath.situ``); post: post-norm residual updates (F_POST, F_VOUT); pli: the
         F_PLI epilogue (gelu(y) times per-layer inputs); packed: the phases' inputs hold the step's slots only
@@ -465,7 +466,9 @@ class DecodeOverlayOperator(ArtcOperator):
         their roles (1: gate / up, 2: down, 3: both): the pages of those of 16-row tiles collect their tiles (the main core's
         second entry, ``pgx``: code that the resident core has no room for), where the page has room for it
         (``paging.link``'s ``optional``); downs: (moe) every format of the experts' downs: where the pages collect them
-        all, a design of 8 slots adds a down tile into acc by its page too (``xacc``)."""
+        all, a design of 8 slots adds a down tile into acc by its page too (``xacc``); hcu: (hc, 8 slots) the formats of the
+        hcu phases' tiles (``decode.hc``'s "hcu_<m>" regions: their pages mix such tiles' rows, ``pgm_pages``; none
+        given: every format)."""
         assert slots in (4, 8, 16) and (slots == 4 or not (post or pli or tok)) and (slots <= 8 or not moe), slots
         assert slots != 16 or not (rot or states or split or pairs or tails or qtails or rg or units), \
             "designs of 16 slots: dense, plain features (``decode.design``'s \"Designs of 16 slots\")"
@@ -490,6 +493,7 @@ class DecodeOverlayOperator(ArtcOperator):
             "states: packed designs of 4 slots (hc: MoE designs of 4 or 8 slots, its state objects always of 4)"
         self.states = states
         assert norm_objs or rot or hc, "norm_objs: rotated and hc designs only"
+        assert not (hc and slots == 16), "hc: designs of up to 8 slots"
         self.norm_objs = norm_objs
         # (the design's words and flags: each name and bit once; a rotated post design's R phases: RPOST)
         XMETA.consts(PHASE, TOKEN, MOE, *self.META_KINDS, *([RPOST] if rot and post else []),
@@ -566,6 +570,8 @@ class DecodeOverlayOperator(ArtcOperator):
         # helper's second; every down format's page collects its tiles, so the resident cores hold no acc code)
         xdowns = {f for f, role in self.xpages if role & 2}
         self.xacc = tuple(sorted(xdowns)) if slots == 8 and downs and set(downs) <= xdowns else ()
+        assert set(hcu) <= set(paged), (hcu, paged)
+        self.hcu = tuple(sorted(hcu))
         self.yt = (128 if self.wide else 64) * slots // 4  # (floats of a row tile's outputs)
         # (floats of the helper's partial rows: [g][slot][r] of its row groups of a tile in the super-block split, 4 at 4
         # slots, the formats' at 8, or half a row-split's)
@@ -836,7 +842,9 @@ class DecodeOverlayOperator(ArtcOperator):
                                  QSA=Attr(qsa_kernel_consts(self.qsa, self.slots) if self.qsa else {}), HSHM=self.HSHM,
                                  CPARTS=self.cparts,
                                  situ=self.situ,
-                                 ink_page=self.ink_page, hc_page=self.hc_page, hcs_page=self.hcs_page, att_page=self.att_page, pg_pairs=self.pg_pairs, pg_state=0x70000 + PG_STATE, INK_STATES=INK_STATES,
+                                 ink_page=self.ink_page, hc_page=self.hc_page, hcs_page=self.hcs_page,
+                                 pgm_pages=self.pgm_pages, pgh_pages=self.pgh_pages, pha_entry=1 + any(set(g) & set(self.xacc) for g in self.pgm_pages),
+                                 att_page=self.att_page, pg_pairs=self.pg_pairs, pg_state=0x70000 + PG_STATE, INK_STATES=INK_STATES,
                                  INK_BANKS=INK_BANKS, BLEND_OBJECTS=BLEND_OBJECTS,
                                  paged_pages=[(g, sorted({self.rows[f] for f in g})) for g in self.pages],
                                  ink_plain=self.INK_PLAIN,
@@ -929,6 +937,28 @@ class DecodeOverlayOperator(ArtcOperator):
         return len(self.pages) + 1 if self.gate and self.moe and self.slots == 8 and self.paged else 0
 
     @property
+    def pgh_pages(self) -> tuple[tuple[str, ...], ...]:
+        """(hc, 8 slots) The main core's format pages whose second entry places an hcu tile's rows into the hold
+        buffer's ring (``pgh``, ``cbody``): those of the hcu phases' formats (``hcu``)."""
+        if not (self.hc and self.slots == 8 and self.paged):
+            return ()
+        hcu = set(self.hcu or self.paged)
+        return tuple(g for g in self.pages if set(g) & hcu)
+
+    @property
+    def pgm_pages(self) -> tuple[tuple[str, ...], ...]:
+        """(hc, 8 slots: ``hcs_page``) The helper's format pages whose second entry mixes an hcu's rows (``pgm``, after
+        the GEMV's; ``hmix``, K_HTMIX): those of the hcu phases' formats (``hcu``), and with one of them every page of
+        the experts' downs (``xacc``: their entry after it, at one index on every page)."""
+        if not self.hcs_page:
+            return ()
+        hcu, xacc = set(self.hcu or self.paged), set(self.xacc)
+        out = {g for g in self.pages if set(g) & hcu}
+        if any(set(g) & xacc for g in out):
+            out |= {g for g in self.pages if set(g) & xacc}
+        return tuple(g for g in self.pages if g in out)
+
+    @property
     def helper_pages(self) -> int:
         """(paged formats) The helper's pages past the formats': the routing's (``route_page``), the residual stream's two
         (``ink_page``), a combine's, the Engram's and QSA's five (``hc_page``), at 8 slots an hcd's and an hcu's
@@ -1011,8 +1041,19 @@ class DecodeOverlayOperator(ArtcOperator):
         def pager(h: int, row: int, stack: int) -> paging.Pager:
             pages = gemv.page_entries(fp, self.pages, h)
             calls = {f"{fp}_mmv": tuple(e for es in pages.values() for e in es)}
+            hcm = h == 1 and bool(self.hcs_page)
+            pgm = {gemv.page_name(g): f"{self.pfx}_pgm_{'_'.join(f.lower() for f in g)}" for g in self.pgm_pages} \
+                if hcm else {}
+            if pgm:  # (8 slots: an hcu's mix, ``hmix``, K_HTMIX: the page of its tiles' format's second entry, in since
+                # the tile's answer)
+                assert not self.qtails, "hc: no qtails designs (``pgq``, the pages' second entries)"
+                for name, entry in pgm.items():
+                    pages[name] = (*pages[name], entry)
+                calls[f"{self.pfx}_hmix"] = tuple(pgm.values())
             if h == 1 and self.route_page:  # (the routing: the helper's page after the formats', ``route_page``)
                 pages["ROUTE"] = calls[f"{self.pfx}_hbegin"] = (f"{self.pfx}_pgr_route",)
+            if pgm:
+                calls[f"{self.pfx}_hbegin"] = (*calls.get(f"{self.pfx}_hbegin", ()), *pgm.values())
             if h == 1 and self.hc_page:  # (a combine's work and the Engram's: the helper's pages after those, ``hc_page``)
                 pages["HCC"] = (f"{self.pfx}_pgr_hcc",)
                 pages["ENG"] = (f"{self.pfx}_pgr_eng",)
@@ -1052,19 +1093,30 @@ class DecodeOverlayOperator(ArtcOperator):
                 pages[name] = (*pages[name], entry)
             if pgx:
                 calls[f"{self.pfx}_collect"] = tuple(pgx.values())
+            pgh = {gemv.page_name(g): f"{self.pfx}_pgh_{'_'.join(f.lower() for f in g)}" for g in self.pgh_pages} \
+                if h == 0 else {}
+            for name, entry in pgh.items():  # (8 slots: an hcu tile's placement, ``cbody``: its format's page's second
+                # entry, in since the tile's GEMV)
+                assert len(pages[name]) == 1, f"{name}: cbody calls the page's entry 1"
+                pages[name] = (*pages[name], entry)
+            if pgh:
+                cb = f"{self.pfx}_cbody" if self.xpages else f"{self.pfx}_collect"
+                calls[cb] = (*calls.get(cb, ()), *pgh.values())
             xacc = {gemv.page_name((f,)): f"{self.pfx}_{'pga' if h == 0 else 'pha'}_{f.lower()}" for f in self.xacc}
             for name, entry in xacc.items():  # (8 slots: a down tile's acc, the page's entry after pgx; the helper's
                 # second, its command's: ``acc4``, K_HACC8)
-                assert len(pages[name]) == 2 - h, f"{name}: {entry} is entry {2 - h}"
+                k = 2 - h + (name in pgm)
+                assert len(pages[name]) == k, f"{name}: {entry} is entry {k}"
                 pages[name] = (*pages[name], entry)
             if xacc:
                 caller = f"{self.pfx}_acc4" if h == 0 else f"{self.pfx}_htask"
                 calls[caller] = (*calls.get(caller, ()), *xacc.values())
             return paging.link(wd, pages=pages, pager=f"{fp}_pg_request", calls=calls,
-                               roots=(f"{self.pfx}_tile", *[f"{self.pfx}_collect"] * bool(pgx),
+                               roots=(f"{self.pfx}_tile", *[f"{self.pfx}_collect"] * bool(pgx or pgh),
                                       *[f"{self.pfx}_acc4"] * bool(self.xacc),
                                       *[f"{self.pfx}_mgate", f"{self.pfx}_mrelay"] * bool(self.att_page)) if h == 0 else
-                               (f"{self.pfx}_htask", *dict.fromkeys(c for _, _, c in self.model_pages)), stack=stack,
+                               (f"{self.pfx}_htask", *[f"{self.pfx}_hmix"] * hcm,
+                                *dict.fromkeys(c for _, _, c in self.model_pages)), stack=stack,
                                cores=[(c, row) for c in range(COLS)], state=PG_STATE, wake=PG_WAKE,
                                stream_id=PG_PAGE_ID[h], optional=tuple(e for n, e in pgx.items() if n not in xacc))
         pagers = []
@@ -1188,7 +1240,12 @@ class DecodeOverlayOperator(ArtcOperator):
         km |= {"psums": kernel("psums", x_ty, ws_ty)} if self.post else {}
         k_htask = kernel("htask", cmd_ty, r_ty, hs_ty, sq_ty, xp_ty, *[hacc_ty] * s16, *[hres_ty, oh_ty] * s8,
                          *[ist_ty] * self.ink, *[hst_ty] * bool(self.help_flag))
-        k_hpost = kernel("hpost", cmd_ty, hres_ty if s8 else xp_ty) if self.hc else None  # (8 slots: the mix's slots 4 .. 7)
+        hc8 = self.hc and s8
+        # (8 slots: hpost leaves the mix of the rows the main core placed before an hcu tile to hmix, after the command's
+        # release, in hmx: its count of mixes pending (0 or 1), the main core's workspace, the mix's end; else the mix's
+        # x panels)
+        k_hpost = kernel("hpost", cmd_ty, hst_ty if hc8 else xp_ty) if self.hc else None
+        k_hmix = kernel("hmix", hst_ty, hres_ty) if hc8 else None
 
         mr, hr = self.MAIN_ROW, self.HELPER_ROW
         akw, amt = ({"transport": Transport.dma(Packet(AID))}, {"port": Port.dma(A_MT)}) if self.a_bcast else ({}, {})
@@ -1255,6 +1312,8 @@ class DecodeOverlayOperator(ArtcOperator):
                              "hk": hk, "hb": hb}
             helper = {"cmd_f": cmds[c].cons(), "res_f": ress[c].prod(), "htask": k_htask, "hs": hs, "sq": sq, "xp": xp}
             helper |= {"hpost": k_hpost} if self.hc else {}
+            helper |= {"hmix": k_hmix, "hmx": Buffer(hst_ty, name=f"{P}_hmx{c}", tile=Tile(c, hr),
+                                                     initial_value=np.zeros(4, np.int32))} if hc8 else {}
             helper |= {"hacc": wins[2]} if s16 else {}
             helper |= {"hres": hres[0], "oh": oh[0]} if s8 else {}
             # (ink: the column's states in the helper's south neighbour, idle in these designs)
@@ -1552,21 +1611,27 @@ class DecodeOverlayOperator(ArtcOperator):
                     r_f.release(1)
 
     @staticmethod
-    def _helper_core(*, cmd_f, res_f, htask, hs, sq, xp, hpost=None, hacc=None, hres=None, oh=None, ist=None, hst=None,
-                     hk=None, hb=None, **placed):
+    def _helper_core(*, cmd_f, res_f, htask, hs, sq, xp, hpost=None, hmix=None, hmx=None, hacc=None, hres=None, oh=None,
+                     ist=None, hst=None, hk=None, hb=None, **placed):
         """The helper's program (a Worker's: ``_worker``): per command its task and its answer. hpost: hc, an hcu
-        tile's mix after its answer; hacc: 16 slots, the accumulators of its partial rows; hres, oh: 8 slots, the
-        one-hot panels; ist: ink, the column's states; hst, hk, hb: help_flag, the count of the model core's work, its
-        kernel and buffer; placed: the pager's state words, the grid tables."""
+        tile's mix after its answer (8 slots: the mix of the rows placed before it after the command's release, hmix, as
+        hmx counts it: the main core's next command meanwhile); hacc: 16 slots, the accumulators of its partial
+        rows; hres, oh: 8 slots, the one-hot panels; ist: ink, the column's states; hst, hk, hb: help_flag, the count of
+        the model core's work, its kernel and buffer; placed: the pager's state words, the grid tables."""
         ha = [b for b in (hacc, hres, oh, ist, hst) if b is not None]  # (htask's arguments after xp)
         for _ in forever_():
             c = cmd_f.acquire(1)
             r = res_f.acquire(1)
             htask(c, r, hs, sq, xp, *ha)
             res_f.release(1)
-            if hpost is not None:
-                hpost(c, xp if hres is None else hres)
+            if hmix is not None:
+                hpost(c, hmx)
+            elif hpost is not None:
+                hpost(c, xp)
             cmd_f.release(1)
+            if hmix is not None:
+                for _ in range_(hmx[0]):
+                    hmix(hmx, hres)
             if hst is not None:
                 for _ in range_(hst[0]):  # (the model core's work, K_HELP)
                     hk(hb, xp)
