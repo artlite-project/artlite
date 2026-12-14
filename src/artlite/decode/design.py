@@ -1222,7 +1222,8 @@ class DecodeOverlayOperator(ArtcOperator):
                    "cips": kernel("cips", a_ty, ws_ty, cmd_ty)}
         if self.hc:  # (the partial sums, an hcu's x gamma and a combine's inject objects, ``hxr``; a combine's stream
             # objects; an hcu's mix, which an MoE design of 8 slots asks for in its acc4 loop, ``hacc8c``)
-            km |= {"hxr": kernel("hxr", x_ty, ws_ty, cmd_ty), "hcombc": kernel("hcombc", x_ty, a_ty, ws_ty, cmd_ty)}
+            km |= {"hxr": kernel("hxr", x_ty, ws_ty, cmd_ty), "hcombc": kernel("hcombc", x_ty, a_ty, ws_ty, cmd_ty),
+                   "hemit": kernel("hemit", ws_ty, c_ty)}
             km |= {} if self.moe and s8 else {"htmixc": kernel("htmixc", ws_ty, cmd_ty)}
         km |= {"begin": kernel("begin", x_ty, ws_ty, cmd_ty, np.int32, *[win_ty] * s16)}
         if self.norm_objs:
@@ -1370,7 +1371,7 @@ class DecodeOverlayOperator(ArtcOperator):
     def _main_core(self, *, a_f, x_f, c_f, cmd_f, res_f, m_f=None, r_f=None, sub=None, lstrip=None, qgu=None, acc=None,
                    hres=None, hacc8c=None, acc4=None,
                    win_out=None, win_in=None, hacc=None, xgate=None, psq=None, rote=None, rotx=None, wpupd=None,
-                   ccoef=None, cinkh=None, cink=None, cips=None, hxr=None, hcombc=None, htmixc=None, begin,
+                   ccoef=None, cinkh=None, cink=None, cips=None, hxr=None, hcombc=None, hemit=None, htmixc=None, begin,
                    nbegin=None, strip_n=None, strip, inp, inv, tcmd, tile, collect, emit, relay, psums=None, ws, xp, xs,
                    col, **placed):
         """The main core's program (a Worker's: ``_worker``): per phase its metadata, which the helper's command turns
@@ -1412,13 +1413,18 @@ class DecodeOverlayOperator(ArtcOperator):
                     ask(call)
             answer()
 
-        def emits(msg: bool = True) -> None:  # (msg False: C objects alone, where no M object can be pending: 304 B less
-            # of control code for a combine's two loops)
-            for f, word in [(c_f, S_NE)] + ([(m_f, S_NM)] if m_f is not None and msg else []):
+        def emits() -> None:
+            for f, word in [(c_f, S_NE)] + ([(m_f, S_NM)] if m_f is not None else []):
                 for _ in range_(n(word)):
                     o = f.acquire(1)
                     emit(ws, o, *ea)
                     f.release(1)
+
+        def hemits() -> None:  # (hc: the C objects of the helper's command before, ``hemit``; no M object is pending)
+            for _ in range_(n(S_NE)):
+                o = c_f.acquire(1)
+                hemit(ws, o)
+                c_f.release(1)
 
         def inputs() -> None:  # the sum panels, the 1 / rms
             for _ in range_(n(S_NIN)):
@@ -1500,7 +1506,7 @@ class DecodeOverlayOperator(ArtcOperator):
                 for _ in range_(n(S_NHI)):
                     x = x_f.acquire(1)
                     ask(lambda c, x=x: hxr(x, ws, c))
-                    emits(msg=False)
+                    hemits()
                     x_f.release(1)
             if ccoef is not None:
                 x_asks(S_NCF, ccoef)  # (F_COEF: the partial sums object, the helper's coefficient sets)
@@ -1541,7 +1547,7 @@ class DecodeOverlayOperator(ArtcOperator):
                     for _ in range_(n(S_NHC)):
                         x = x_f.acquire(1)
                         ask(lambda c, x=x, a=a: hcombc(x, a, ws, c))
-                        emits(msg=False)
+                        hemits()
                         x_f.release(1)
                     a_f.release(1)
             if self.ink:  # (F_INK) the residual stream's step on the phase's rows, per part of the step (several

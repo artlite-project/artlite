@@ -275,9 +275,10 @@ _S = STATE.common
 # the source of the next emitted object (S_ESRC, ``emit``): the staging, the residual's objects; (post) pend, then its
 # partial sums, the residual (a header's update), then the staging again; (moe) acc, the routing's objects; (rot) a
 # rotation's staged objects, the residual, then its partial sums (an R phase's, ``wpupd``); (ink) the history window, cur's
-# slice and the partial sums (then the message mixes' sums); (hc) a combine's stream
-E_STG, E_RES, E_PEND, E_HDR, E_ACC, E_ROUTE, E_ROT, E_RUPD, E_HIST, E_INK, E_HC = _S.values(
-    "E_STG E_RES E_PEND E_HDR E_ACC E_ROUTE E_ROT E_RUPD E_HIST E_INK E_HC", of="esrc")
+# slice and the partial sums (then the message mixes' sums). (hc: the objects of the helper's commands through ``hxr``
+# and ``hcombc`` go out through ``hemit``)
+E_STG, E_RES, E_PEND, E_HDR, E_ACC, E_ROUTE, E_ROT, E_RUPD, E_HIST, E_INK = _S.values(
+    "E_STG E_RES E_PEND E_HDR E_ACC E_ROUTE E_ROT E_RUPD E_HIST E_INK", of="esrc")
 # (``packed`` designs) the slots of an input k block, the strips (helper input commands) of an input object, less one
 S_SP, S_NXS, S_NXS1 = _S.words("S_SP S_NXS S_NXS1")
 # (``gu_win`` designs) the rows in the gate / up windows (a split block's: its next tile's place in its group, ``gusplit``),
@@ -311,7 +312,7 @@ S_NHA8, S_AQ, S_AW, S_XP8 = MOE8_STATE.words("S_NHA8 S_AQ S_AW S_XP8", at=S_WORD
 S_SG8 = MOE8_STATE.block("S_SG8", 8, at=S_WORDS_MOE8 - 8)
 # (8 slots) F_EMITA's slots 4 .. 7, staged by the helper in its x panels: rounds of two, sub-phases after the last down
 # (``hexpert``, ``hsub``)
-(E_XACC,) = MOE8_STATE.values("E_XACC", of="esrc", start=E_HC + 1)
+(E_XACC,) = MOE8_STATE.values("E_XACC", of="esrc", start=E_INK + 1)
 # (rot) the partial sums object (a trip count), F_ROTE's rotation objects, the groups of the next rotation object, F_ROTX's
 # X objects, the rotation objects of the next one (trip counts); the copy (F_ROTX: the group in its X object), the group
 # and the groups of the phase's rotations; (rot and post) an R phase's residual update before its first group (a trip
@@ -337,7 +338,7 @@ S_BLEND = INK_STATE.word("S_BLEND", at=S_WORDS + 14)  # (F_BLEND) M_BLEND
 # part: its first slot | the slots of it and the parts after it, 4 bits each, from bit 8
 S_PARTS, S_NPART, S_PQ = INK_STATE.words("S_PARTS S_NPART S_PQ", at=60)
 # (``hc`` designs) trip counts: an hcu phase's x gamma objects to stage (hc), a combine's inject object (1) and its
-# streams' objects (hc); the X object whose payload goes out (its address: ``emit``'s source 10), the stream of the next
+# streams' objects (hc); the X object whose payload goes out (its address: ``hemit``'s), the stream of the next
 # x gamma or combine object; an hcu's rows complete (a trip count: the helper's mix of the last, ``htmixc``), the rows
 # collected (an hcu tile's end), the rows the helper has mixed (``htmix``)
 HC_STATE = STATE.kind("hc", exclusive_with=(ROT_STATE, INK_STATE))
@@ -345,7 +346,7 @@ S_NHG, S_NHI, S_NHC, S_HX = HC_STATE.words("S_NHG S_NHI S_NHC S_HX", at=S_WORDS)
 S_HS, S_NHM, S_HQ = HC_STATE.words("S_HS S_NHM S_HQ", at=S_WORDS + 5)
 S_HMD = HC_STATE.word("S_HMD", at=S_WORDS + 14)
 # (hc, a combine's: S_HQ's word) its x's and x gamma's C objects each (8 S rounded up to 8, 16, 32: the helper's, ``hcomb``;
-# ``emit``'s source 10)
+# ``hemit``)
 S_HN = HC_STATE.alias("S_HN", S_HQ)
 # (hc, past S_WORDS_ROT) a combine's A objects (a trip count: 1; the Engram's: one per stream); the Engram's object counter
 # (``hinjc``, ``hcombc``: which of its objects it builds a command for; -1: a combine's)

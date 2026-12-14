@@ -161,7 +161,7 @@ __attribute__((noinline)) void {{ p }}_qbits(const int16_t *__restrict k, uint32
 // blocks: q < 8 their lanes q, q + 1, the second's in the next record for q 7; q >= 8 one block, lane q - 8 twice): r 0,
 // 1, x a block's IDX object -> its key's bfp16 blocks into staging r; r 2, x KEYS' window from the first's record
 // ([d-block {{ qsa // 8 }}][key 8] bfp16 panels a record) -> the blocks into their lanes in place, its two records out
-// (``emit``'s source 10: their C objects)
+// (``hemit``: their C objects)
 __attribute__((noinline, minsize)) void {{ p }}_hidx(float *__restrict x, {{ p }}_mw *__restrict ws, int i)
 {
     {{ p }}_st *__restrict st = ws->st;
@@ -184,7 +184,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hidx(float *__restrict x, {{ p }
 {% else %}
 // The helper, object i of a pooled key's phase (``hinjc``'s K_HEPS from 16 on: i = 2 j + h, j the key's lane in its
 // record): h 0, x the block's IDX object -> its key's bfp16 blocks into the staging; h 1, x the key's record (KEYS'
-// window: [d-block {{ qsa // 8 }}][key 8] bfp16 panels) -> the blocks into lane j in place, out (``emit``'s source 10: the
+// window: [d-block {{ qsa // 8 }}][key 8] bfp16 panels) -> the blocks into lane j in place, out (``hemit``: the
 // record's C objects)
 __attribute__((noinline, minsize)) void {{ p }}_hidx(float *__restrict x, {{ p }}_mw *__restrict ws, int i)
 {
@@ -203,7 +203,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hidx(float *__restrict x, {{ p }
 }
 {% endif %}
 
-// The helper's out: n C objects from its own memory at a (``emit``'s source 10, as the main core sees it)
+// The helper's out: n C objects from its own memory at a (``hemit``, as the main core sees it)
 [[clang::always_inline]] inline void {{ p }}_qout({{ p }}_st *__restrict st, const void *a, int n)
 {
     st->hx = al::word(a) + ({{ HSHM }});

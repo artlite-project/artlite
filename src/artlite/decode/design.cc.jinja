@@ -1505,19 +1505,6 @@ __attribute__((minsize)) void {{ p }}_emit({{ p }}_mw *__restrict ws, {{ p }}_co
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     {{ p }}_st *__restrict st = ws->st;
-{% if hc %}
-    if (st->esrc == {{ E_HC }}) {  // (hc: a combine's stream, ``hcombc``) its x's n objects, its x gamma's; after the last
-        // the sums (the helper's S_HN, S_EJ, S_NE)
-        const int j = st->ej, n = st->hn;
-        st->ej = j + 1;
-        const float *__restrict src = j < 0 ? ws->res + {{ RES_PITCH }} + 32 * (j & {{ H8 // 32 - 1 }})  // (the Engram's row)
-                                    : j < n ? al::addr<const float>(st->hx) + 32 * j
-                                            : (j < 2 * n ? reinterpret_cast<const float *>(ws->hold.h) + 32 * (j - n)
-                                                         : reinterpret_cast<const float *>(ws->stg.h) + 32 * (j - 2 * n));
-        aie::store_v(c->f, aie::load_v<32>(src));
-        return;
-    }
-{% endif %}
 {% if ink %}
     if (st->esrc >= {{ E_HIST }}) {  // (F_INK: E_HIST, E_INK, the last two) the history window (row r < 3: the X object's,
         // then res's), or the staging
