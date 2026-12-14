@@ -31,8 +31,8 @@ void {{ p }}_gout({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
 {% if gsig %}
     const bfloat16 *__restrict pz = ws->zr;
     AIE_LOOP_NO_UNROLL
-    for (int i = 0; i < {{ 8 * D }}; i += 16)
-        aie::store_v(sz + i, {{ gm.sigmoid }}(aie::accum<accfloat, 16>(aie::load_v<16>(pz + i)).template to_vector<float>()));
+    for (int i = 0; i < {{ 8 * D }}; i += {{ GL }})
+        aie::store_v(sz + i, {{ gm.sigmoid }}(aie::accum<accfloat, {{ GL }}>(aie::load_v<{{ GL }}>(pz + i)).template to_vector<float>()));
 {% else %}
     {{ p }}_silu(ws->zr, ws->cc.h, sz, st);
     {{ p }}_silu(ws->zr + {{ 4 * D }}, ws->cc.h, sz + {{ 4 * D }}, st);

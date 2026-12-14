@@ -100,11 +100,12 @@ from artlite.decode.protocol import PHASE, SLOTS, XMETA
 from artlite.model_config import QwenConfig
 from artlite.operators import templating
 from artlite.operators.bfp16 import PANEL_BYTES
+from artlite.operators.kmath import Fn
 from artlite.operators.l1_layout import REGION
 from artlite.operators.util import Attr, bf16_hilo, bf16_hilo_bits, mask64, regions
 from artlite.operators.words import Kind, WordMap
 
-from .gdn_math import MATH, PANEL, D, GdnDims
+from .gdn_math import GATE_MATH, MATH, PANEL, D, GdnDims
 from .words import FLAGS, GDN_IN, MP_J0, MP_LAST
 
 D_BYTES = 4096  # bytes of a D object
@@ -225,6 +226,13 @@ class GdnShape(GdnDims):
         """The state words: the common ones and those of ``STATE_KINDS``."""
         return max([G_WORDS] + [s + n for k in self.STATE_KINDS for s, n in k.spans().values()])
 
+    def math(self) -> dict[str, Fn]:
+        """The core's math (``gm``): of a sigmoid gate, ``GATE_MATH``'s, its softplus and sigmoid sharing their e^(-|x|)
+        and reciprocal, out of line."""
+        if not self.gsig:
+            return MATH
+        return GATE_MATH | {"softplus": GATE_MATH["softplus_s"], "sigmoid": GATE_MATH["sigmoid_s"]}
+
     def st_struct(self, p: str) -> str:
         """The C++ struct ``{p}_gst`` of the core's state words (``STATE``)."""
         return STATE.struct(f"{p}_gst", *self.STATE_KINDS, words=self.st_words, prefix="G_")
@@ -309,9 +317,7 @@ class Gdn4Chunk(GdnShape):
 
     def render(self, p: str) -> str:
         strict, lower = mask64(lambda t, j: j < t), mask64(lambda t, j: j <= t)
-        # (a sigmoid gate: the core's softplus and sigmoid share their e^(-|x|) and reciprocal, out of line)
-        gm = MATH | {"softplus": MATH["softplus_s"], "sigmoid": MATH["sigmoid_s"]} if self.gsig else MATH
-        return _SRC4.render(p=p, g=Attr(self.workspace()), ST=self.st_struct(p), gm=gm, HC=self.hc, CH=self.ch, D=D, C_LEN=self.c_len, META=self.meta,
+        return _SRC4.render(p=p, g=Attr(self.workspace()), ST=self.st_struct(p), gm=self.math(), HC=self.hc, CH=self.ch, D=D, C_LEN=self.c_len, META=self.meta,
                             gtypes=CHUNK_TYPES,
                             MSGP=self.msgp, n_msg=self.n_msg, SMAX=self.slots, eps=repr(self.eps), rs=bf16_hilo(1 / math.sqrt(D)),
                             PAN=PANEL_BYTES, P_D=P_D, P_PRM=P_PRM, strict=f"{strict:016X}", lower=f"{lower:016X}", TAB=SILU_TAB,
@@ -380,9 +386,7 @@ class Gdn8(GdnShape):
         """xslots: the main cores' slots (a design of 16 runs this core per part of 8: the input objects it skips); page:
         the helper's turns (``hgdn``) as its page of this id (``pgr_gdn``), 0: resident."""
         strict, lower = mask64(lambda t, j: j < t), mask64(lambda t, j: j <= t)
-        # (a sigmoid gate: the core's softplus and sigmoid share their e^(-|x|) and reciprocal, out of line)
-        gm = MATH | {"softplus": MATH["softplus_s"], "sigmoid": MATH["sigmoid_s"]} if self.gsig else MATH
-        return _SRC8.render(p=p, g=Attr(self.workspace()), ST=self.st_struct(p), gtypes=CHUNK_TYPES, gm=gm, HC=self.hc, D=D, C_LEN=self.c_len,
+        return _SRC8.render(p=p, g=Attr(self.workspace()), ST=self.st_struct(p), gtypes=CHUNK_TYPES, gm=self.math(), HC=self.hc, D=D, C_LEN=self.c_len,
                             META=self.meta,
                             SMAX=self.slots, XS=xslots, eps=repr(self.eps), rs=bf16_hilo(1 / math.sqrt(D)),
                             H_AB=H_AB, H_PRM=H_PRM, H_DN=H_DN, HS_OFF=HS8_AT - GWS_AT, HB=HB,

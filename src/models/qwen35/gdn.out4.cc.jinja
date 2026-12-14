@@ -26,11 +26,11 @@ void {{ p }}_gout({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
     const bfloat16 *__restrict pz = z;
     int k = 0;
     AIE_LOOP_NO_UNROLL
-    AIE_LOOP_MIN_ITERATION_COUNT({{ D // 16 }})
-    for (int i = 0; i < {{ D // 16 }} * st->ns; i++) {  // (the step's slots' rows)
-        const aie::vector<float, 16> v = aie::accum<accfloat, 16>(aie::load_v<16>(pz)).template to_vector<float>();
-        aie::store_v(sz + 16 * i, {{ gm.sigmoid }}(v));
-        pz = add_2d_ptr(pz, {{ MSGP - D + 16 }}, {{ D // 16 - 1 }}, k, 16);
+    AIE_LOOP_MIN_ITERATION_COUNT({{ D // GL }})
+    for (int i = 0; i < {{ D // GL }} * st->ns; i++) {  // (the step's slots' rows)
+        const aie::vector<float, {{ GL }}> v = aie::accum<accfloat, {{ GL }}>(aie::load_v<{{ GL }}>(pz)).template to_vector<float>();
+        aie::store_v(sz + {{ GL }} * i, {{ gm.sigmoid }}(v));
+        pz = add_2d_ptr(pz, {{ MSGP - D + GL }}, {{ D // GL - 1 }}, k, {{ GL }});
     }
 {% else %}
     bfloat16 *__restrict zb = ws->zb;

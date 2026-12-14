@@ -12,9 +12,9 @@ __attribute__((noinline)) void {{ p }}_ggates({{ p }}_gdw *__restrict ws)
         const aie::vector<float, 16> ab = aie::load_v<16>(ws->msg.f + {{ MSGP // 2 }} * s + {{ (CH + HC * D) // 2 }});
 {% if gsig %}
         // (the core's sigmoid, which the output gate calls too; the lanes after alpha's: don't care)
-        const aie::vector<float, 16> sp = {{ gm.softplus }}(aie::add(ab, aie::load_v<16>(prm)));
-        aie::store_v(dn, {{ gm.expm1 }}(al::mulff<16>(sp, aie::load_v<16>(prm + 16))).template extract<8>(0));
-        aie::store_v(dn + 8, {{ gm.sigmoid }}(aie::shuffle_down(ab, {{ HC }})).template extract<8>(0));
+        const aie::vector<float, {{ GL }}> sp = {{ gm.softplus }}({{ gw("aie::add(ab, aie::load_v<16>(prm))") }});
+        aie::store_v(dn, {{ gm.expm1 }}(al::mulff<{{ GL }}>(sp, {{ gw("aie::load_v<16>(prm + 16)") }})).template extract<8>(0));
+        aie::store_v(dn + 8, {{ gm.sigmoid }}({{ gw("aie::shuffle_down(ab, %d)" % HC) }}).template extract<8>(0));
 {% else %}
         // softplus(alpha + dt), then softplus(-beta) in the lanes after: sigmoid(beta) = e^(-softplus(-beta)) (one call)
         const aie::vector<float, 16> sp = {{ gm.softplus }}(aie::select(aie::sub(aie::zeros<float, 16>(), ab), aie::add(ab, aie::load_v<16>(prm)),
