@@ -162,13 +162,15 @@ class Sequence:
         key = (col, stream)
         self._controller(col, direction, channel)
         n_bd = self._bd_count.get(stream, txn.QUEUE_DEPTH)
-        self._room(stream, col, lambda q: len(q) < txn.QUEUE_DEPTH and sum(e is not None for e in q) < n_bd)
+        q = self._queued.setdefault(key, [])
+        if len(q) >= txn.QUEUE_DEPTH or n_bd < txn.QUEUE_DEPTH and sum(e is not None for e in q) >= n_bd:
+            self._room(stream, col, lambda q: len(q) < txn.QUEUE_DEPTH and sum(e is not None for e in q) < n_bd)
         k = self._next_bd.get(key, 0)
         self._next_bd[key] = k + 1
         bd = self.op.BD_BASE[stream] + k % n_bd
         at = self.txn.shim_bd(col, bd, address=address, nbytes=nbytes, dims=dims, iteration=iteration, packet=packet,
                               acquire=acquire, release=release)
-        self._queued[key].append(self.txn.n_ops)
+        q.append(self.txn.n_ops)
         self.txn.shim_push(col, direction, channel, bd, repeat=repeat)
         return at
 

@@ -34,6 +34,7 @@ Memory-tile DMA (AM029 MEMORY_TILE_MODULE; the words aiecc writes for its runtim
 - every memory tile's task-complete tokens go to controller ``MEM_CONTROLLER_ID`` (as aiecc routes them).
 """
 
+from array import array
 from collections.abc import Mapping
 
 import numpy as np
@@ -106,21 +107,31 @@ def address_row(addr: int) -> int:
 
 
 class Txn:
-    """A transaction under construction; ``words()`` returns it with its header."""
+    """A transaction under construction; ``words()`` returns it with its header. Its operations' words lie in one flat
+    array: a list per operation, flattened into the words at the end, made Qwen4's load build its 496 decode steps in
+    150 s instead of 53."""
 
     def __init__(self, *, dev_gen: int = 4, rows: int = 6, cols: int = 8, mem_rows: int = 1):
         self._header = ((rows << 24) | (dev_gen << 16) | (1 << 8), (mem_rows << 8) | cols)
-        self._ops: list[list[int]] = []
-        self.n_ops = 0
-        self.n_words = 4  # words so far, with the header
+        self._body = array("I")  # (the operations' words)
+        self._starts: list[int] = []  # (each operation's first word in ``_body``)
         self.addrs: list[tuple[int, int]] = []  # (the word index of each shim BD's address low word, the address)
+
+    @property
+    def n_ops(self) -> int:
+        """Operations so far."""
+        return len(self._starts)
+
+    @property
+    def n_words(self) -> int:
+        """Words so far, with the header."""
+        return 4 + len(self._body)
 
     def _add(self, words: list[int]) -> int:
         """Append an operation; returns its word index in ``words()``."""
-        at = self.n_words
-        self._ops.append(words)
-        self.n_ops += 1
-        self.n_words += len(words)
+        at = 4 + len(self._body)
+        self._starts.append(at - 4)
+        self._body.extend(words)
         return at
 
     def write32(self, addr: int, value: int) -> int:
@@ -206,10 +217,10 @@ class Txn:
 
     def set_token(self, op: int) -> None:
         """Give the queue push of operation number ``op`` (a ``shim_push``) a task-complete token."""
-        words = self._ops[op]
-        if words[0] != OP_WRITE:
-            raise ValueError(f"operation {op} is not a queue push: {words}")
-        words[4] |= 1 << 31
+        i = self._starts[op]
+        if self._body[i] != OP_WRITE:
+            raise ValueError(f"operation {op} is not a queue push: {self._body[i:i + 6].tolist()}")
+        self._body[i + 4] |= 1 << 31
 
     def shim_task(self, col: int, direction: int, channel: int, bd: int, *, address: int, nbytes: int,
                   token: bool = False, dims: tuple[int, int, int, int] | None = None, repeat: int = 1,
@@ -252,8 +263,8 @@ class Txn:
         self.write32(tile_address(col, row, (MEM_LOCK0 if row == 1 else CORE_LOCK0) + 16 * lock), value)
 
     def words(self) -> np.ndarray:
-        body = [w for op in self._ops for w in op]
-        return np.array([*self._header, self.n_ops, 4 * (4 + len(body)), *body], np.uint32)
+        return np.concatenate([np.array([*self._header, self.n_ops, 4 * self.n_words], np.uint32),
+                               np.frombuffer(self._body, np.uint32)])
 
 
 def mem_lock(lock: int, base: int = MEM_OWN) -> int:
