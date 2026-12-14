@@ -99,14 +99,15 @@ class Sequence:
     TILE_WRITES: ClassVar[tuple[tuple[int, int, int, int], ...]] = ()
 
     def __init__(self, op: OverlayOperator, *, inputs: tuple[str, ...] = ()):
-        """Every transfer is issued at once; a channel with 4 queued tasks first waits for its oldest: the transaction
-        runs ahead of the array, ``sync`` waits for the drains only. A task carries a task-complete token only when a
-        wait needs it (its push is patched when the wait is issued): a channel completes its tasks in order, so one wait
-        per channel covers its earlier tasks too, and every waited token costs the firmware ~0.3 us (a sync that waits
-        for each of a phase's 2-3 drains per column costs a phase boundary ~5 us). ``inputs``: fill streams the drains
-        of every sync depend on (a phase's inputs, not weight runs that span phases): a sync waits for them first, one
-        wait per run of columns, while the phase still runs, so the next phase's fills after the sync find empty queues
-        instead of each waiting for its column's oldest (Gemma's step: 1366 waits instead of 3751, 0.2 ms less).
+        """Every transfer is issued at once; a channel with 4 tasks first waits for its oldest (``_room``): the
+        transaction runs ahead of the array, ``sync`` waits for the drains only. A task carries a task-complete token
+        only when a wait needs it (its push is patched when the wait is issued): a channel completes its tasks in order,
+        so one wait per channel covers its earlier tasks too, and every waited token costs the firmware ~0.36 us (a sync
+        that waits for each of a phase's 2-3 drains per column costs a phase boundary ~5 us). ``inputs``: fill streams
+        the drains of every sync depend on (a phase's inputs, not weight runs that span phases): a sync waits for them
+        first, one wait per run of columns, while the phase still runs, so the next phase's fills after the sync find
+        empty queues instead of each waiting for its column's oldest (Gemma's step: 1366 waits instead of 3751, 0.2 ms
+        less).
 
         A task the array pushes itself (``device_task``: control packets that write and push BDs the host does not
         use) takes a queue slot without a token: the channel's later host task's token covers it."""
@@ -171,12 +172,21 @@ class Sequence:
         self.txn.shim_push(col, direction, channel, bd, repeat=repeat)
         return at
 
-    def _room(self, stream: str, col: int, ok: object) -> None:
-        """Wait for a column's oldest host tasks of a stream (and the array's tasks before them) until its queue is
-        ``ok``."""
+    def _room(self, stream: str, col: int, ok: Callable[[list[int | None]], bool]) -> None:
+        """Wait for a column's oldest tasks of a stream until its queue is ``ok``: where the queue holds host tasks
+        alone, a poll of the channel's status until all but its newest 2 are complete (``txn.QUEUE_POLL``: ~0.1 us of
+        the firmware's, and it frees 2 tasks); else (the array's tasks reach the queue when the array pushes them, which
+        its status shows and the words do not) a token on the oldest host task and a wait for it (~0.36 us), which
+        retires the array's tasks before it too."""
         direction, channel = self.op.ENDPOINTS[stream]
         queued = self._queued.setdefault((col, stream), [])
         while not ok(queued):
+            if None not in queued:
+                keep = next(k for k in (2, 1, 0) if ok(queued[len(queued) - k:]))
+                self.txn.maskpoll32(txn.tile_address(col, 0, txn.QUEUE_STATUS[direction][channel]), 0,
+                                    txn.QUEUE_POLL[keep])
+                del queued[:len(queued) - keep]
+                continue
             i = next(i for i, e in enumerate(queued) if e is not None)  # (the array's tasks carry no token)
             self.txn.set_token(queued[i])
             del queued[:i + 1]

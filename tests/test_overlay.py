@@ -53,9 +53,9 @@ def test_txn_bd_iteration() -> None:
 
 def test_sequence() -> None:
     """Sequence: a channel never holds more than 4 tasks no wait covered (the 5th waits for its
-    oldest), a BD is rewritten only after its task completed, a task carries a token only where a wait takes it (a
-    wait covers its channel's earlier tasks: in-order completion), every token is taken, and sync(fills=True)
-    leaves no task uncovered."""
+    oldest: a poll of its status that leaves at most 2 incomplete), a BD is rewritten only after its task completed,
+    a task carries a token only where a wait takes it (a wait covers its channel's earlier tasks: in-order
+    completion), every token is taken, and sync(fills=True) leaves no task uncovered."""
     op = types.SimpleNamespace(ENDPOINTS={"A": (txn.MM2S, 0), "X0": (txn.MM2S, 1), "C": (txn.S2MM, 0)},
                                BD_BASE={"A": 0, "X0": 4, "C": 8})
     seq = Sequence(op)
@@ -70,9 +70,16 @@ def test_sequence() -> None:
     seq.sync(fills=True)
     queues = {txn.tile_address(c, 0, txn.QUEUE[d][ch]): (c, d, ch)
               for c in range(COLS) for d, ch in op.ENDPOINTS.values()}
+    status = {txn.tile_address(c, 0, txn.QUEUE_STATUS[d][ch]): (c, d, ch)
+              for c in range(COLS) for d, ch in op.ENDPOINTS.values()}
     queued: dict[tuple[int, int, int], list[tuple[int, bool]]] = {}  # (BD, token) of the tasks no wait covered
-    pushes = tokens = waits = 0
+    pushes = tokens = waits = polls = 0
     for name, a in txn.decode(seq.words()):
+        if name == "maskpoll32":  # (the channel's status: all but its newest k tasks complete)
+            q = queued[status[a["addr"]]]
+            assert a["value"] == 0 and len(q) == 4, "a poll of a channel that has room"
+            del q[:len(q) - txn.QUEUE_POLL.index(a["mask"])]
+            polls += 1
         if name == "write32" and a["addr"] in queues:
             q = queued.setdefault(queues[a["addr"]], [])
             bd, token = a["value"] & 0xF, bool(a["value"] >> 31)
@@ -89,7 +96,7 @@ def test_sequence() -> None:
                 del q[:k + 1]
                 waits += 1
     assert pushes == 11 + 4 + 8 + 1 and not any(queued.values())
-    assert tokens == waits < pushes, (tokens, waits, pushes)
+    assert tokens == waits < pushes and polls == 3, (tokens, waits, pushes, polls)
 
 
 def test_sequence_inputs() -> None:

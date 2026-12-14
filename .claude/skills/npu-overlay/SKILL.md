@@ -66,10 +66,12 @@ Related: aie2p-coding section 8 (BD fields, walks and limits), aie-kernel-perf-o
 
 ## 2. Sequencing rules
 
-- **Queue depth**: a DMA channel (shim or memtile) holds at most 4 queued tasks (`txn.QUEUE_DEPTH`). A push onto a
-  full queue is dropped (aiecc polls `Task_Queue_Size` bit 22 before each shim push), so the sequencers poll the
-  channel's status for room first (memtile `0xA0660` / `0xA0680` + 4 ch, shim `txn.QUEUE_STATUS`). A BD is rewritten
-  only once its last task has completed.
+- **Queue depth**: a DMA channel (shim or memtile) holds at most 4 queued tasks (`txn.QUEUE_DEPTH`) behind the one it
+  runs (`Task_Queue_Size` counts the queued ones only: aie-rt's pending count adds the running one). A push onto a full
+  queue is dropped (aiecc polls `Task_Queue_Size` bit 22 before each shim push), so the sequencers poll the channel's
+  status for room first (memtile `0xA0660` / `0xA0680` + 4 ch, shim `txn.QUEUE_STATUS`). A BD is rewritten only once
+  its last task has completed: a poll that reads at most k - 1 queued proves all but the newest k pushed complete
+  (`txn.QUEUE_POLL`), so with as many BDs as the queue's depth a poll for room frees 2 tasks, not one.
 - **Issue order decides deadlock.** The transaction stops at a full queue or at a BD still in use until a task
   completes, and a task completes only once the cores have consumed it. A wait must never depend on a task that is
   pushed after it:

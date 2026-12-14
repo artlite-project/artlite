@@ -59,10 +59,14 @@ BD_BYTES = 0x20
 S2MM, MM2S = 0, 1  # directions (the sync operation's encoding)
 CTRL = {S2MM: (0x1D200, 0x1D208), MM2S: (0x1D210, 0x1D218)}
 QUEUE = {S2MM: (0x1D204, 0x1D20C), MM2S: (0x1D214, 0x1D21C)}
-QUEUE_STATUS = {S2MM: (0x1D220, 0x1D224), MM2S: (0x1D228, 0x1D22C)}  # (Task_Queue_Size: bits 22:20)
+# a channel's status: Task_Queue_Size (bits 22:20) counts the tasks queued behind the one it runs, Channel_Running (bit
+# 19) is set while it runs one (aie-rt's pending count: the size, plus 1 while running)
+QUEUE_STATUS = {S2MM: (0x1D220, 0x1D224), MM2S: (0x1D228, 0x1D22C)}
 SHIM_LOCK0 = 0x14000  # shim lock n's value at SHIM_LOCK0 + 16 n (16 locks)
 SHIM_BDS = 16
-QUEUE_DEPTH = 4  # tasks a channel queues
+QUEUE_DEPTH = 4  # tasks a channel queues (behind the one it runs)
+QUEUE_POLL = (0x780000, 0x700000, 0x600000)  # (status bits a poll waits to read as zero so that all but the newest
+# k = 0, 1, 2 tasks pushed are complete: not running and none queued, none queued, at most one queued)
 CONTROLLER_ID = 15  # the firmware's task-complete-token controller (as aiecc sets it)
 
 # memory tile (row 1; its registers: ``npu_regs.MEM_TILE``)
@@ -496,11 +500,12 @@ def verify(words: np.ndarray, *, queues: bool = True) -> None:
       written (else the token is lost, and the ``sync`` hangs);
     - ``queues``: the shim channels' task queues, modelled as the host sequencers drive them (``overlay.Sequence``): a
       push queues a task (with the BDs of its chain), a ``sync`` retires a channel's tasks up to its first token task
-      (none: it would wait forever; several token tasks take several syncs), a poll of a channel's queue status register retires the oldest tasks until the
-      polled size holds; a channel never holds more than ``QUEUE_DEPTH`` tasks (a push on a full queue blocks the
-      firmware), no BD is rewritten while a task that uses it is queued (the task would run with the new words),
-      and no task is queued at the end (the next dispatch rewrites the BDs from its start). A sequencer whose waits
-      the words do not show (``vision.seq``: the handover locks retire its tasks) verifies with ``queues=False``.
+      (none: it would wait forever; several token tasks take several syncs), a poll of a channel's status register
+      retires the oldest tasks until the status it waits for holds (``QUEUE_STATUS``: the oldest task runs, the
+      others are queued); a channel never queues more than ``QUEUE_DEPTH`` tasks behind the one it runs (a push on a
+      full queue is dropped), no BD is rewritten while a task that uses it is queued (the task would run with the new
+      words), and no task is queued at the end (the next dispatch rewrites the BDs from its start). A sequencer whose
+      waits the words do not show (``vision.seq``: the handover locks retire its tasks) verifies with ``queues=False``.
     """
     w = np.ascontiguousarray(words, np.uint32)
     ops = op_offsets(w[4:])
@@ -566,17 +571,17 @@ def verify(words: np.ndarray, *, queues: bool = True) -> None:
                         bd = chain.get((col, bd))
                     tasks = queue.setdefault((col, d, ch), [])
                     tasks.append((i, token, tuple(bds)))
-                    if len(tasks) > QUEUE_DEPTH:
-                        problems.append(f"operation {i}: {len(tasks)} tasks queued on {_DIRECTION[d]} "
-                                        f"channel {ch} of column {col} (at most {QUEUE_DEPTH})")
+                    if len(tasks) > QUEUE_DEPTH + 1:
+                        problems.append(f"operation {i}: {len(tasks)} tasks on {_DIRECTION[d]} channel {ch} of "
+                                        f"column {col} (at most {QUEUE_DEPTH} queued behind the one it runs)")
                         del tasks[0]
         elif op == OP_MASKPOLL and queues:
             addr, value, mask = body[p + 2], body[p + 4], body[p + 5]
             col, row, reg = addr >> 25, (addr >> 20) & 0x1F, addr & 0xFFFFF
-            if row == 0 and reg in _SHIM_STATUS and mask & 0x700000:
+            if row == 0 and reg in _SHIM_STATUS and mask & QUEUE_POLL[0]:
                 d, ch = _SHIM_STATUS[reg]
                 tasks = queue.get((col, d, ch), [])
-                while tasks and (len(tasks) << 20) & mask != value & mask:
+                while tasks and ((len(tasks) - 1) << 20 | 1 << 19) & mask != value & mask:
                     del tasks[0]
         elif op == OP_TCT and queues:
             a, b = body[p + 2], body[p + 3]

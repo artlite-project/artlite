@@ -78,6 +78,8 @@ def test_verify_sequence() -> None:
     words = seq.words()
     txn.verify(words)
     txn.verify(words, queues=False)
+    ops = [op for _, op in txn.op_offsets(words[4:])]
+    assert ops.count(txn.OP_MASKPOLL) == 2  # (A's room: 6 and 5 fills on 2 columns of 4 BDs, a poll frees 2)
 
 
 def test_verify_array_tasks() -> None:
@@ -163,8 +165,9 @@ def test_verify_queue_model() -> None:
             t.shim_task(0, txn.MM2S, 0, i, address=0x8000_0000, nbytes=64, token=i == token_at)
         return t
 
-    with pytest.raises(HardwareLimitError, match=r"5 tasks queued on MM2S channel 0 of column 0 \(at most 4\)"):
-        txn.verify(pushes(5).words())
+    txn.verify(pushes(5).words(), queues=False)
+    with pytest.raises(HardwareLimitError, match=r"6 tasks on MM2S channel 0 of column 0 \(at most 4 queued behind"):
+        txn.verify(pushes(6).words())
     t = pushes(4, token_at=1)
     t.sync(col=0, direction=txn.MM2S, channel=0)  # (retires tasks 0 and 1)
     t.shim_task(0, txn.MM2S, 0, 4, address=0x8000_0000, nbytes=64)
@@ -178,7 +181,8 @@ def test_verify_queue_model() -> None:
     with pytest.raises(HardwareLimitError, match=r"end: 2 tasks still queued on MM2S channel 0 of column 0"):
         txn.verify(pushes(2).words())
     txn.verify(pushes(2).words(), queues=False)
-    # a poll of the queue status (as ``Run.guarded`` puts before a push) retires the oldest tasks until it is below 4
+    # a poll of the queue status (as ``Run.guarded`` puts before a push) retires the oldest tasks until fewer than 4
+    # are queued behind the one the channel runs
     status = txn.tile_address(0, 0, txn.QUEUE_STATUS[txn.MM2S][0])
     t = pushes(4)
     t.maskpoll32(status, 0, txn.QUEUE_DEPTH << 20)
@@ -189,6 +193,19 @@ def test_verify_queue_model() -> None:
     t.maskpoll32(status, 0, txn.QUEUE_DEPTH << 20)
     t.shim_task(0, txn.MM2S, 0, 3, address=0x8000_0000, nbytes=64)  # (BD 3 is of a task still queued)
     with pytest.raises(HardwareLimitError, match="BD 3 of column 0 rewritten"):
+        txn.verify(t.words())
+    # ``QUEUE_POLL[k]``: all but the newest k tasks complete (at most k - 1 queued behind the one the channel runs)
+    for k in range(3):
+        t = pushes(4)
+        t.maskpoll32(status, 0, txn.QUEUE_POLL[k])
+        t.shim_bd(0, 3 - k, address=0x8000_0000, nbytes=64)  # (the newest complete task's BD)
+        if k:
+            with pytest.raises(HardwareLimitError, match=f"BD {4 - k} of column 0 rewritten"):
+                t2 = pushes(4)
+                t2.maskpoll32(status, 0, txn.QUEUE_POLL[k])
+                t2.shim_bd(0, 4 - k, address=0x8000_0000, nbytes=64)
+                txn.verify(t2.words())
+        t.maskpoll32(status, 0, txn.QUEUE_POLL[0])
         txn.verify(t.words())
 
 

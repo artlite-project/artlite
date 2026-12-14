@@ -268,11 +268,13 @@ What a host-built transaction must do to be correct (queue depth, push order, fe
 tokens, coherence) is in the **npu-overlay** skill. What it costs:
 - **Rolling retirement** (`overlay.Sequence`): before a 5th task on a channel, the transaction waits for that
   channel's oldest task, so 192 fills per column cost the same as 3. `sync()` waits for the drains, `sync(fills=True)`
-  for everything.
+  for everything. The room waits poll the channel's status (all but the newest 2 complete: one poll frees 2 tasks)
+  instead of taking a token from the oldest: Qwen4's 8-slot step, ~9300 token waits, 1.6 ms faster.
 - **Queue rounds**: a round over the columns holds at most 4 tasks of a channel per column; a fifth task waits for the
   first task of the same round, column after column, so the columns run one at a time (a GDN layer's last v head: 59
   -> 142 us per layer).
-- **Task cost**: a BD write takes ~0.08 µs, a queue push ~0.15 µs, and a token wait ~0.3 µs per column (timed in a
+- **Task cost**: a BD write takes ~0.08 µs, a queue push ~0.15 µs, a token wait ~0.36 µs per column even when the task
+  is long done, and a status poll that holds at once ~0.11 µs (10000 of them added 1.0-1.1 ms to a step) (timed in a
   host-built transaction); one column's round trip (fill -> the cores take it -> token -> the firmware's wait) takes
   2.3 µs. On the Gemma decode step, most waits were not the limit (a token and a wait per task vs. per channel and sync
   gave the same 57 ms): count tasks as well as bytes, but measure before cutting them. Where the cores take a stream's
