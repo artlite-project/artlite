@@ -21,7 +21,7 @@ tool.
 | WAW-rewrite / GPR-realloc hints; ignore-mem-deps alone on the MAC loop | ±0-3 cycles |
 | Pre-RA pipeliner with a forced small II (`AIE_TRY_INITIATION_INTERVAL(4)`) | reports a small II, then produces 10+ spills (NS 10, a 20-bundle body) |
 | `AIE_TRY_INITIATION_INTERVAL(12)` on `al::scale` (its 64-lane loop at II 22 after a shorter exp2 before it) | that caller -2%, but the plain caller (II 8) spills at II 12; the cause was a value held across the loop (aie-kernel-loops section 3) |
-| Raising `-aie-postpipeliner-maxii` / `-maxtry-ii` for one operator in a fused ELF | flags apply to the whole ELF, not one operator; maxii 140 / maxtry 80 **miscompiled** a spilling loop (it was pipelined with stack accesses in its body and gave wrong results) |
+| Raising `-aie-postpipeliner-maxii` / `-maxtry-ii` for one operator in a fused ELF | flags apply to the whole ELF, not one operator |
 
 ## Shared helpers (`kernel_lib.h`)
 

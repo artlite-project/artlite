@@ -80,9 +80,9 @@ Some options are plain `cl::opt`s read globally rather than per loop, so they on
 - `-mllvm -aie-postpipeliner-maxii=N -mllvm -aie-postpipeliner-maxtry-ii=M` widen the post-RA II search range (defaults
   60 / 20; mlir-aie's `mm_bfp_mixed.cc` uses 120 / 50). They help only loops whose schedule exists above the default
   search window; they do not fix register-pressure or acyclic-resource failures. No pragma or loop hint widens the window
-  (`AIE_TRY_INITIATION_INTERVAL(75)` on a loop with ResMII ~72 left it unpipelined). With maxii 140 / maxtry 80, the
-  compiler pipelined a spilling SiLU epilogue loop with stack accesses inside its body and produced wrong results: never
-  ship these flags on a kernel file with spilling loops.
+  (`AIE_TRY_INITIATION_INTERVAL(75)` on a loop with ResMII ~72 left it unpipelined). They apply to every loop of the
+  file: other loops change schedule too, and the file compiles slower (the DiT core: 6.2 s by default, 10.8 s with
+  maxii 120).
 - `-mllvm -aie-postpipeliner-heuristic-runs=N` (default 11): the post-pipeliner's budget per converging heuristic.
   20 gives Q5_K's GemmQd dequant II 50 (51 at 11), 40 gives II 48 and the prefill attention's P V loop II 18 (20): no
   per-loop form exists, and the flag changes every loop of the file.

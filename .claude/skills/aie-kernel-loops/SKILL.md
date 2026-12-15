@@ -119,12 +119,12 @@ operator's time goes, restructurings for a loop at its bound, bank conflicts, pr
 - **Two pipeliners.** Pre-RA (MachinePipeliner) plans an II that register allocation may then break with spills and
   moves; post-RA schedules real registers. `AIE_PREPARE_FOR_POSTPIPELINING` skips pre-RA. Try with and without it, and
   in two statement orders (the same values gave II 11 vs. 13; one GEMM MAC loop got II 41 without it and 60 with it).
-- **The post-pipeliner searches II only up to 60** (`-aie-postpipeliner-maxii`, a flag for the whole file that has
-  miscompiled spilling loops). No pragma or loop hint widens the window: a body whose II would be above 60 stays
-  unpipelined (`AIE_TRY_INITIATION_INTERVAL(75)` on a loop with ResMII ~72 left it so). Split such a body (fission)
-  or give it fewer operations per iteration; the pre-RA pipeliner skips every loop whose MII exceeds 27. Where
-  neither is possible, `AIE_PREPARE_FOR_POSTPIPELINING` still pays: `gemm_q`'s pack of 11-row tiles in 4 slots (mv
-  bound 70) kept 2 spills instead of 9 and took 13% fewer cycles a call.
+- **The post-pipeliner searches II only up to 60** (`-aie-postpipeliner-maxii`, a flag for the whole file). No pragma
+  or loop hint widens the window: a body whose II would be above 60 stays unpipelined
+  (`AIE_TRY_INITIATION_INTERVAL(75)` on a loop with ResMII ~72 left it so). Split such a body (fission) or give it
+  fewer operations per iteration; the pre-RA pipeliner skips every loop whose MII exceeds 27. Where neither is
+  possible, `AIE_PREPARE_FOR_POSTPIPELINING` still pays: `gemm_q`'s pack of 11-row tiles in 4 slots (mv bound 70)
+  kept 2 spills instead of 9 and took 13% fewer cycles a call.
 - **Post-RA register rules.** Every value must be consumed within II cycles of its definition; the pipeliner never
   rotates a value through two registers and re-allocates only iteration-local values (it renames no `dm`). Therefore:
   - carry nothing in vector registers across iterations (no software prefetch into `x`), and hold nothing across the
@@ -173,8 +173,8 @@ operator's time goes, restructurings for a loop at its bound, bank conflicts, pr
   header copies II 9 -> 6, gather loops 40 -> 29 and 28 -> 21: `loop-hints.md`) and is useless below the bound.
 - **Short trips**: a pipelined loop peels NS - 1 iterations into its prologue and epilogue, so for a few iterations
   the ramp can cost as much as the steady state.
-- **Global flags** (`-aie-postpipeliner-maxii` etc.) apply to every loop in the kernel file and have miscompiled a
-  spilling loop. Tune per loop instead (`loop-hints.md`).
+- **Global flags** (`-aie-postpipeliner-maxii` etc.) apply to every loop in the kernel file. Tune per loop instead
+  (`loop-hints.md`).
 
 ## 4. Checklist for a loop
 
