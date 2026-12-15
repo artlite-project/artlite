@@ -88,6 +88,10 @@ _KERNEL = load("artlite/<subsystem>/my_op.cc.jinja")  # StrictUndefined: a missp
   (one translation unit) holds identical code only once and never mixes up two configurations (AGENTS.md "Rules").
 - The speed rules (512-bit vectors, bank qualifiers, `__restrict` parameters, no division or branches in loop bodies)
   are in aie-kernel-loops section 2.
+- IRON's and mlir-aie's kernels annotate their loops for AMD's Vitis compiler (`chess_prepare_for_pipelining`,
+  `chess_loop_range`, `chess_flatten_loop`, `chess_unroll_loop`). Peano defines these as empty macros, so a copied
+  kernel compiles but loses them. Write the `AIE_*` macros of aie-kernel-loops `reference/loop-hints.md` instead
+  (`AIE_LOOP_RANGE`, `AIE_LOOP_UNROLL_FULL`, `AIE_LOOP_UNROLL(N)`).
 
 ## 3. The design
 

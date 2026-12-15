@@ -148,7 +148,7 @@ operator's time goes, restructurings for a loop at its bound, bank conflicts, pr
   iteration's values: the compiler parks them in accumulator registers and moves them back every iteration (`vmov x,
   bmlh`). Stored as a small L1 table (two copies, walked with `add_2d_ptr` so that the loads cannot be hoisted), they
   become iteration-local loads on idle load slots: the Q3_K decode MMUL loop went from II 20 with 3 spills to II 13
-  with none (`formats/q3k.py` `_q3k_mm`). Inlined into a large kernel, the walk itself can become a loop-carried
+  with none (`formats/q3k.mmv.cc.jinja` `_q3k_mm`). Inlined into a large kernel, the walk itself can become a loop-carried
   pointer; an address that is constant but not provably so (`t + 32 * (j >> 30)` with `j` below 2^30:
   `operators/kmath/composite.situ_nd.cc.jinja`) keeps the loads in the iteration.
 - **At most two bfp16 panel streams per loop** (there are 2 `lf` registers). A third `BIn` stream's load state is
