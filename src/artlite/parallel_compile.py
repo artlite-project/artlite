@@ -17,6 +17,7 @@ default: the CPU count; 1 builds serially):
   before any of them runs (apps, scripts, experiments). A design whose build the render manifest knows is
   not rendered (``operators.render_cache``).
 - ``parallel_map(fn, items)``: other compile-like work (kernel-only compiles, variant builds).
+- ``render_mlir(operators)``: render many operators' MLIR at once in processes (a library's designs).
 - ``BuildQueue``: background builds that wait behind the foreground ones (the tests' precompilation).
 - ``Precompiler(cmds)``: run commands (tests, an app, a script) in planning mode in subprocesses
   (``ARTLITE_PLANNING=1``: every ``compile()`` hands its spec to this process instead of building, the
@@ -36,6 +37,7 @@ import gc
 import heapq
 import itertools
 import os
+import pickle
 import subprocess
 import sys
 import threading
@@ -134,6 +136,87 @@ def parallel_map[T, R](fn: Callable[[T], R], items: Iterable[T], *, limit: int |
     if first is not None:
         raise first
     return [f.result() for f in futs]
+
+
+RENDER_PROCESSES_FROM = 16  # operators to render, at least, for render_mlir to start processes (~1 s to start them)
+_RENDERED = ("_mlir_text", "_kernel_source")  # what ArtcOperator.mlir_text caches, and the kernel_source it names
+
+
+def render_mlir(operators: Sequence[ArtcOperator]) -> None:
+    """Render the MLIR of those of ``operators`` that have none yet (``mlir_text``), and the kernel sources it names,
+    in ``jobs()`` processes, since aie.iron renders on one thread per process: a fused ELF's designs. Each operator
+    goes to a process pickled and comes back as what it cached (``_RENDERED``); the processes start as ``python -c``
+    with this process's environment and ``sys.path`` (not multiprocessing's, which imports the caller's main script
+    again). Fewer than ``RENDER_PROCESSES_FROM`` operators, or any that does not pickle, are left to render here."""
+    todo = [op for op in operators if "_mlir_text" not in op.__dict__]
+    width = min(jobs(), len(todo))
+    if len(todo) < RENDER_PROCESSES_FROM or width <= 1:
+        return
+    try:
+        blobs = [pickle.dumps(op) for op in todo]
+    except (pickle.PicklingError, TypeError, AttributeError):
+        return
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
+    cmd = [sys.executable, "-c", "from artlite.parallel_compile import _render_worker; _render_worker()"]
+    rendered: list[dict[str, object]] = [{}] * len(todo)
+    errors: list[BaseException] = []
+    pending = iter(range(len(todo)))
+    lock = threading.Lock()
+
+    def serve() -> None:  # (one process, fed an operator at a time)
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env) as proc:
+            assert proc.stdin is not None and proc.stdout is not None
+            try:
+                while not errors:
+                    with lock:
+                        i = next(pending, None)
+                    if i is None:
+                        break
+                    pickle.dump(blobs[i], proc.stdin)
+                    proc.stdin.flush()
+                    ok, value = pickle.load(proc.stdout)
+                    if not ok:
+                        raise value
+                    rendered[i] = value
+            except BaseException as exc:  # noqa: BLE001 (raised by the caller)
+                errors.append(exc if not isinstance(exc, EOFError) else RuntimeError("a render process exited"))
+            finally:
+                proc.stdin.close()
+
+    threads = [threading.Thread(target=serve, name=f"artlite-render-{i}") for i in range(width)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    if errors:
+        raise errors[0]
+    for op, cached in zip(todo, rendered, strict=True):
+        for key, value in cached.items():
+            op.__dict__.setdefault(key, value)
+
+
+def _render_worker() -> None:
+    """A render_mlir process: renders each pickled operator it reads from stdin, answering (True, what it cached) or
+    (False, the exception) on the original stdout; whatever rendering prints goes to stderr."""
+    answers = os.fdopen(os.dup(1), "wb")
+    os.dup2(2, 1)
+    while True:
+        try:
+            blob = pickle.load(sys.stdin.buffer)
+        except EOFError:
+            return
+        try:
+            op = pickle.loads(blob)
+            op.mlir_text()
+            answer: tuple[bool, object] = (True, {k: op.__dict__[k] for k in _RENDERED if k in op.__dict__})
+        except Exception as exc:  # noqa: BLE001 (handed to the caller)
+            answer = (False, exc)
+        try:
+            data = pickle.dumps(answer)
+        except Exception:  # noqa: BLE001 (an exception that does not pickle)
+            data = pickle.dumps((False, RuntimeError(repr(answer[1]))))
+        answers.write(data)
+        answers.flush()
 
 
 def compile_all(operators: Sequence[ArtcOperator | FusedElf], *, device: Device | None = None,

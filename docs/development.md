@@ -80,7 +80,8 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
   tested in `tests/<package>/test_<module>.py`. Tests need no compile plumbing: pytest plans the selected tests in
   `ARTLITE_COMPILE_JOBS` subprocesses (rendering runs on one thread per process: aie.iron) and builds their designs in
   the background.
-- `compile()` = render (`build_spec()`, in the calling thread) + build (Peano: `kernel.cc` -> `kernel.o`; `aiecc`:
+- `compile()` = render (`build_spec()`, in the calling thread; a fused ELF of many operators renders their designs in
+  processes first: `render_mlir`) + build (Peano: `kernel.cc` -> `kernel.o`; `aiecc`:
   `design.mlir` -> `main.pdi` + `insts.bin`). `kernel.cc` has a section per operator (a fused ELF's: each definition
   in the first section that uses it, a later one lists what it shares). `compile_all(ops)` builds many in
   parallel: use it wherever several designs are compiled before anything runs (`parallel_map` for other compile

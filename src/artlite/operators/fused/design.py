@@ -59,53 +59,45 @@ def render(entries: Sequence[tuple[ArtcOperator, Sequence[Arg]]], *, arg_bytes: 
     main's arguments; ``closing``: main ends with the closing device's configuration (module docstring)."""
     from aie.extras.context import mlir_mod_ctx
 
+    from ... import parallel_compile
+
     ops = distinct(op for op, _ in entries)
     names = {id(op): f"op{i}_{type(op).__name__}" for i, op in enumerate(ops)}
+    parallel_compile.render_mlir(ops)
     texts = {names[id(op)]: op.mlir_text() for op in ops}
-    device = _device(texts)
     designs: dict[str, str] = {}
     host = {n: designs.setdefault(without_sequences(t), n) if library else n for n, t in texts.items()}
     with mlir_mod_ctx() as ctx:
-        sequences = _merge(ctx, texts, host)
+        device, sequences = _merge(ctx, texts, host)
         _main(device, [(names[id(op)], args) for op, args in entries], arg_bytes, host, sequences, library, closing)
         return str(ctx.module)
 
 
-def _device(texts: dict[str, str]) -> Any:
-    """The devices' common type (each design: one device with a runtime sequence)."""
-    from aie import ir
-    from aie.extras.context import mlir_mod_ctx
-
-    device = None
-    for name, text in texts.items():
-        with mlir_mod_ctx() as ctx:
-            module = ir.Module.parse(text, ctx.context)  # (kept: its operations live as long as it)
-            devices = device_ops(module)
-            if len(devices) != 1:
-                raise ValueError(f"{name}: expected one device operation, got {len(devices)}")
-            if device is None:
-                device = devices[0].device
-            elif str(device) != str(devices[0].device):
-                raise ValueError(f"{name}: device {devices[0].device}, not {device}")
-            try:
-                runtime_sequence(devices[0])
-            except StopIteration:
-                raise ValueError(f"{name}: no runtime sequence") from None
-    return device
-
-
-def _merge(ctx: Any, texts: dict[str, str], host: dict[str, str]) -> dict[str, Any]:
+def _merge(ctx: Any, texts: dict[str, str], host: dict[str, str]) -> tuple[Any, dict[str, Any]]:
     """Move the designs into the fused module: module-scope declarations once each, each device under its operator's
     name, or (an operator sharing another's device) only its runtime sequence into the host device, renamed. Returns
-    each operator's runtime sequence."""
+    the devices' common type (each design: one device with a runtime sequence) and each operator's runtime
+    sequence."""
     from aie import ir
     from aie.dialects import aie
 
+    kind = None
     declared: dict[str, str] = {}  # symbol -> its declaration (two designs of one operator declare the same parameters)
     devices: dict[str, Any] = {}
     sequences: dict[str, Any] = {}
     for name, text in texts.items():
         parsed = ir.Module.parse(text, ctx.context)  # (in the fused context: symbol references resolve)
+        found = device_ops(parsed)
+        if len(found) != 1:
+            raise ValueError(f"{name}: expected one device operation, got {len(found)}")
+        if kind is None:
+            kind = found[0].device
+        elif str(kind) != str(found[0].device):
+            raise ValueError(f"{name}: device {found[0].device}, not {kind}")
+        try:
+            runtime_sequence(found[0])
+        except StopIteration:
+            raise ValueError(f"{name}: no runtime sequence") from None
         for op in list(parsed.body.operations):
             if isinstance(op, aie.DeviceOp):
                 continue
@@ -141,7 +133,7 @@ def _merge(ctx: Any, texts: dict[str, str], host: dict[str, str]) -> dict[str, A
         else:
             sequence.operation.move_after(body[-1].operation)
         device.operation.erase()
-    return sequences
+    return kind, sequences
 
 
 def _main(device: Any, entries: list[tuple[str, Sequence[Arg]]], arg_bytes: Sequence[int], host: dict[str, str],

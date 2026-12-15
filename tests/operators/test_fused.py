@@ -710,6 +710,27 @@ def test_without_sequences():
     assert without_sequences(text) == 'aie.device(npu2) {\n  %t = aie.tile(0, 0)\n  aie.end\n}'
 
 
+class _FailingAddOperator(AddOperator):
+    def get_kernel_src(self) -> str:
+        raise RuntimeError("no kernel source")
+
+
+def test_render_mlir(monkeypatch):
+    """A library's designs rendered in processes (``parallel_compile.render_mlir``) equal those rendered here, and an
+    operator whose render fails raises its exception here (no NPU)."""
+    from artlite import parallel_compile
+    monkeypatch.setattr(parallel_compile, "jobs", lambda: 4)
+    sizes = [32 * (i + 1) for i in range(parallel_compile.RENDER_PROCESSES_FROM)]
+    ops = [AddOperator(size=n) for n in sizes]
+    parallel_compile.render_mlir(ops)
+    assert all("_mlir_text" in op.__dict__ and "_kernel_source" in op.__dict__ for op in ops)
+    for op, n in zip(ops, sizes, strict=True):
+        here = AddOperator(size=n)
+        assert op.mlir_text() == here.mlir_text() and op.kernel_source().texts == here.kernel_source().texts
+    with pytest.raises(RuntimeError, match="no kernel source"):
+        parallel_compile.render_mlir([AddOperator(size=n) for n in sizes[1:]] + [_FailingAddOperator(size=32)])
+
+
 def test_skip_known_bds():
     """A memory tile's BD written again with the values it holds is left out (its words, operation count and the BD
     address words after it moved); a BD with an iteration (word 6: the DMA advances its current step) never is."""
