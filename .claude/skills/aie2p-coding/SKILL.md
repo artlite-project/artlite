@@ -343,7 +343,7 @@ Crashes:
 - **`AIE_LOOP_UNROLL` in an always_inline helper inlined into a loop** makes llvm-aie emit a debug location in the
   wrong subprogram. This shows up as "Broken module found" (`!dbg attachment points at wrong subprogram`) only with
   line tables, so measure_ii's compile fails while the plain build works. Write the unrolled body out by hand.
-- Peano cannot lower inline `asm`.
+- Peano cannot lower inline `asm` or `__builtin_return_address` ("cannot select ... llvm.returnaddress").
 
 Code generation:
 - **Constants live from a function's entry**: Peano's GlobalISel runs no Localizer pass, so every constant a function
