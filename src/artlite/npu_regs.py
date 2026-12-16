@@ -18,7 +18,9 @@ register there, e.g. 0x91030) wedges the hardware context: ``CounterModule.addre
 - ``CORE``: a core tile's core module (4 counters), ``MEM``: its memory module (the 64 KB data memory with locks and
   DMAs, 2 counters), ``MEMTILE``: the memory tile's module (row 1, 4), ``SHIM``: the shim tile's PL module (row 0, 2).
 - ``PC_EVENTS``: a core's four instruction addresses whose execution raises the events ``EVENT_PC`` (a counter of one
-  counts the calls of the function that starts there).
+  counts the calls of the function that starts there), and pairs of which bound the ranges of ``EVENT_PC_RANGE``.
+- A module's ``event_generate`` register raises the event written to it, such as one of its ``user_events``: a
+  transaction's write there is a timestamp on that module's counters (``artlite.timeline``).
 - ``window_counter_writes``: the control writes of the event0 / event1 windows of a kernel (``event0()`` /
   ``event1()``) that the timing builds of the prefill and MoE operators program.
 """
@@ -40,6 +42,11 @@ EVENT_MEMORY_STALL = 23
 EVENT_STREAM_STALL = 24
 EVENT_ACTIVE = 28  # (the core enabled and not done: running or stalled)
 EVENT_PC = (16, 17, 18, 19)  # PC_0..3: the core reaches the instruction at its PC_EVENTS register's address (pulses)
+EVENT_PC_RANGE = (20, 21)  # PC_RANGE_0_1, PC_RANGE_2_3: the core's PC between PC_EVENTS 0 and 1, 2 and 3 (levels)
+# a shim channel's stall levels (shim module events) by (direction, channel), direction 0 S2MM, 1 MM2S (``txn``'s): an
+# MM2S channel's memory starvation (it waits for DRAM) and stream backpressure (the array takes no words); an S2MM
+# channel's stream starvation (no words come) and memory backpressure (DRAM takes none)
+SHIM_CHANNEL_STALLS = {(0, 0): (30, 34), (0, 1): (31, 35), (1, 0): (36, 32), (1, 1): (37, 33)}
 
 
 # --- tile registers ---------------------------------------------------------------------------------------------------
@@ -239,6 +246,8 @@ class CounterModule:
     base: int  # counter 0's value register
     max_counters: int
     tiles: str  # the class of tiles that carry the module: "core" (core tiles), "mt" (row 1), "sh" (row 0)
+    event_generate: int  # the register that raises the event written to it
+    user_events: tuple[int, ...]  # USER_EVENT_0, 1, ...
 
     def address(self, index: int) -> int:
         """The value register of counter ``index``."""
@@ -260,10 +269,10 @@ class CounterModule:
 PC_EVENTS = (0x32020, 0x32024, 0x32028, 0x3202C)
 PC_VALID = 1 << 31
 
-CORE = CounterModule("core", "CoreEvent", (0x31500, 0x31504), 0x31520, 4, "core")
-MEM = CounterModule("mem", "MemEvent", (0x11000,), 0x11020, 2, "core")
-MEMTILE = CounterModule("mt", "MemTileEvent", (0x91000, 0x91004), 0x91020, 4, "mt")
-SHIM = CounterModule("sh", "ShimTileEvent", (0x31000,), 0x31020, 2, "sh")
+CORE = CounterModule("core", "CoreEvent", (0x31500, 0x31504), 0x31520, 4, "core", 0x34008, (124, 125, 126, 127))
+MEM = CounterModule("mem", "MemEvent", (0x11000,), 0x11020, 2, "core", 0x14008, (124, 125, 126, 127))
+MEMTILE = CounterModule("mt", "MemTileEvent", (0x91000, 0x91004), 0x91020, 4, "mt", 0x94008, (159, 160))
+SHIM = CounterModule("sh", "ShimTileEvent", (0x31000,), 0x31020, 2, "sh", 0x34008, (126, 127))
 MODULES = {module.name: module for module in (CORE, MEM, MEMTILE, SHIM)}
 
 

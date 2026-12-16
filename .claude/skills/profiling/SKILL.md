@@ -8,10 +8,12 @@ description: NPU-side profiling of Artlite RTC operators — hardware performanc
 There are two mechanisms, both controlled by environment variables. Both dump **Chromium JSON**, which you can load
 in https://ui.perfetto.dev or `perfetto`, or grep.
 
-Fused operators and libraries (`operators/fused/`) and the decode overlays (host-built transactions with no MLIR
-runtime sequence) bypass the hook. For them, program the same counters by hand (aie-kernel-perf-optimization
-`reference/measuring.md` "Per-core event windows and counters"): an overlay through `overlay.Sequence.TILE_WRITES`,
-and a library with one item per dispatch.
+Fused operators and libraries (`operators/fused/`) and the overlays (host-built transactions with no MLIR runtime
+sequence) bypass the hook. An overlay's dispatches are profiled by `python -m artlite.timeline -- COMMAND`: the
+firmware's timeline per phase with each phase's bytes, the cores' stalls, PC ranges and calls by function name, the
+shims' channel stalls. A library's items are counted by hand, one item per dispatch. Both, and the rules for
+attributing the counts (stalled acquires, code pages, the build's addresses): aie-kernel-perf-optimization
+`reference/measuring.md` "Per-core event windows and counters".
 
 ## Modes
 

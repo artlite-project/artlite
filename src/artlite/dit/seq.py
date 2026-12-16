@@ -94,6 +94,7 @@ class _Queue:
 # a DMA channel's status register (memtile: S2MM 0xA0660 + 4 ch, MM2S 0xA0680 + 4 ch; shim: txn.QUEUE_STATUS):
 # Task_Queue_Size bits 22:20 (the tasks queued), Channel_Running bit 19 (a transfer or a queued task)
 ROOM, EMPTY, IDLE = 1 << 22, 7 << 20, 1 << 19  # (the masks a poll waits to read as zero)
+UNPROVEN = {ROOM: 4, EMPTY: 1, IDLE: 0}  # (per mask, the newest pushes a poll leaves unproven: all others complete)
 
 
 def status_register(key: tuple) -> int:
@@ -107,15 +108,11 @@ def status_register(key: tuple) -> int:
 class DitSeq:
     """A dispatch's transaction under construction (``mem`` / ``shim`` / ``finish``)."""
 
-    def __init__(self, *, nr: int = 2, tile_writes: tuple[tuple[int, int, int, int], ...] = ()) -> None:
-        """nr: the output rings' chunks (``gemm.Gemm.max_nr``: what the dispatch's GEMMs leave room for); tile_writes:
-        (column, row, register, value) words the transaction starts with (performance counters:
-        ``npu_regs.window_counter_writes``)."""
+    def __init__(self, *, nr: int = 2) -> None:
+        """nr: the output rings' chunks (``gemm.Gemm.max_nr``: what the dispatch's GEMMs leave room for)."""
         assert 2 <= nr <= D.NR_MAX, nr
         self.nr = nr
         self.t = txn.Txn()
-        for col, row, reg, value in tile_writes:
-            self.t.write32(txn.tile_address(col, row, reg), value)
         for col in range(COLS):  # (each core's column, for its phase: ``core``)
             for row in range(ROWS):
                 self.t.write32(txn.tile_address(col, row + 2, D.L1["ws"] + 4 * K.WS_COL), col)
@@ -197,7 +194,7 @@ class DitSeq:
         newest 4 pushed are complete; EMPTY: none queued, all but the newest complete; IDLE: all complete)."""
         q = self._q[key]
         self.t.maskpoll32(status_register(key), 0, mask)
-        q.done = max(q.done, q.n - {ROOM: 4, EMPTY: 1, IDLE: 0}[mask])
+        q.done = max(q.done, q.n - UNPROVEN[mask])
 
     def _wait(self, key: tuple, push: int) -> None:
         """Until push number ``push`` of the channel ``key`` is complete (a channel completes in order): the weakest

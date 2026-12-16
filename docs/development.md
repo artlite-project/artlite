@@ -204,7 +204,11 @@ cores' static cycles and its loops by weight and by slack (II above the resource
 session can win back.
 
 On-NPU profiling (hardware counters between a kernel's `event0()` / `event1()` markers, or event traces, as
-Chromium JSON for Perfetto) is switched on by `ARTLITE_PROFILE` (below).
+Chromium JSON for Perfetto) is switched on by `ARTLITE_PROFILE` (below). The overlays' dispatches bypass it:
+`python -m artlite.timeline [options] -- COMMAND [ARGS]` runs a command (`artlite-cli ...`) with their transactions
+instrumented and prints where each kind of dispatch spends its time, phase by phase, with the bytes each phase pushes;
+it also counts the cores' stalls, cycles in functions and calls of functions (`--cores`, `--pc`, `--calls`), and the
+shims' channel stalls (`--shim`). Production code carries none of it.
 
 ## Checking a change
 
@@ -286,7 +290,7 @@ Markdown that people can read too:
 | [npu-debugging](../.claude/skills/npu-debugging/SKILL.md) | a hang or wrong output on the NPU: what is safe to read, the hang report, the ladder down to a core's instruction, miscompile signatures, debug builds |
 | [aie-kernel-perf-optimization](../.claude/skills/aie-kernel-perf-optimization/SKILL.md) | making operators and designs fast: where the time goes, proven restructurings, bank conflicts, data movement, program memory, numerics, rejected ideas |
 | [measure-ii](../.claude/skills/measure-ii/SKILL.md) | `artlite.measure_ii` and `artlite.variant_search` |
-| [profiling](../.claude/skills/profiling/SKILL.md) | hardware counters and event traces on the NPU |
+| [profiling](../.claude/skills/profiling/SKILL.md) | hardware counters and event traces on the NPU, the overlays' timeline |
 | [npu-prefill](../.claude/skills/npu-prefill/SKILL.md) | a model's prefill on top of its decode overlay |
 | [iron-porting](../.claude/skills/iron-porting/SKILL.md) | porting an IRON operator to an Artlite operator |
 | [artlite-bench](../.claude/skills/artlite-bench/SKILL.md) | measuring a model for the README's charts |

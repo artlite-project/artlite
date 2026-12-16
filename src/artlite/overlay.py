@@ -93,11 +93,6 @@ class Sequence:
     ``fill`` / ``drain`` return the word index of the transfer's BD in ``words()`` (``drain``: in a one-element list):
     its length and address may be rewritten there before another dispatch (``txn.bd_words``)."""
 
-    # tile register writes (column, row, register, value) every transaction starts with: performance counters and PC
-    # events of the designs driven by host-built transactions (the profiling skill); set before the model builds its
-    # transactions (they are kept)
-    TILE_WRITES: ClassVar[tuple[tuple[int, int, int, int], ...]] = ()
-
     def __init__(self, op: OverlayOperator, *, inputs: tuple[str, ...] = ()):
         """Every transfer is issued at once; a channel with 4 tasks first waits for its oldest (``_room``): the
         transaction runs ahead of the array, ``sync`` waits for the drains only. A task carries a task-complete token
@@ -124,8 +119,6 @@ class Sequence:
         self._mem_ctl: set[tuple[int, int, int]] = set()  # (memtile tasks: ``mem_task``)
         self._mem_queued: dict[tuple[int, int, int], list[int]] = {}
         self._mem_next: dict[tuple[int, int, int], int] = {}
-        for col, row, reg, value in self.TILE_WRITES:
-            self.txn.write32(txn.tile_address(col, row, reg), value)
 
     def _controller(self, col: int, direction: int, channel: int) -> None:
         if (col, direction, channel) not in self._controlled:

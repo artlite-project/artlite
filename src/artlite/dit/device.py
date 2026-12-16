@@ -117,9 +117,9 @@ class DitDevice(ImageStore):
             self.view(f"{name}_{r}")[:g.npass * stride].reshape(g.npass, stride)[:, :G.HDR_BYTES] = block[r]
             self.flush_lines(f"{name}_{r}", lines)
 
-    def seq(self, *, nr: int = 2, tile_writes: tuple = ()) -> Dispatch:
+    def seq(self, *, nr: int = 2) -> Dispatch:
         """A dispatch (nr: its output rings' chunks: ``gemm.Gemm.max_nr`` of its GEMMs)."""
-        return Dispatch(self, nr=nr, tile_writes=tile_writes)
+        return Dispatch(self, nr=nr)
 
     def run(self, tr: Transaction | Streamed) -> None:
         self.dev.dispatch(tr)
@@ -145,8 +145,8 @@ class Dispatch:
     across them; NOP commands at the end so that the cores' A objects and B slots are even: every dispatch starts at
     slot 0 of both, also after a configuration (another context's run) restarts the cores and their chains."""
 
-    def __init__(self, npu: DitDevice, *, nr: int = 2, tile_writes: tuple = ()) -> None:
-        self.npu, self.s, self.par = npu, DitSeq(nr=nr, tile_writes=tile_writes), [0]
+    def __init__(self, npu: DitDevice, *, nr: int = 2) -> None:
+        self.npu, self.s, self.par = npu, DitSeq(nr=nr), [0]
         self.page: str | None = None
 
     def _slots(self) -> tuple[int, int]:

@@ -154,17 +154,24 @@ def test_txn_registers(h: Header) -> None:
 
 
 def test_counter_registers(h: Header) -> None:
-    """The performance counters' control and counter registers of each module (the map is the NPU's, not AM029's)."""
+    """The performance counters' control and counter registers of each module (the map is the NPU's, not AM029's),
+    its Event_Generate register and its user events."""
+    from aie.utils.trace.events import get_events_for_device
+
+    events = get_events_for_device("npu2p")
     for module, prefix, ctrl in (
-        (npu_regs.CORE, "CORE_MODULE_PERFORMANCE_", ("CONTROL0", "CONTROL1")),
-        (npu_regs.MEM, "MEMORY_MODULE_PERFORMANCE_", ("CONTROL0",)),
-        (npu_regs.MEMTILE, "MEM_TILE_MODULE_PERFORMANCE_", ("CONTROL0", "CONTROL1")),
-        (npu_regs.SHIM, "PL_MODULE_PERFORMANCE_", ("CTRL0",)),
+        (npu_regs.CORE, "CORE_MODULE_", ("CONTROL0", "CONTROL1")),
+        (npu_regs.MEM, "MEMORY_MODULE_", ("CONTROL0",)),
+        (npu_regs.MEMTILE, "MEM_TILE_MODULE_", ("CONTROL0", "CONTROL1")),
+        (npu_regs.SHIM, "PL_MODULE_", ("CTRL0",)),
     ):
-        assert list(module.ctrl) == [h.reg(prefix + name) for name in ctrl]
+        assert list(module.ctrl) == [h.reg(prefix + "PERFORMANCE_" + name) for name in ctrl]
         assert [module.address(i) for i in range(module.max_counters)] == [
-            h.reg(f"{prefix}COUNTER{i}") for i in range(module.max_counters)
+            h.reg(f"{prefix}PERFORMANCE_COUNTER{i}") for i in range(module.max_counters)
         ]
+        assert module.event_generate == h.reg(prefix + "EVENT_GENERATE")
+        enum = getattr(events, module.events)
+        assert list(module.user_events) == [e.value for e in enum if e.name.startswith("USER_EVENT_")], module.name
 
 
 def test_core_events(h: Header) -> None:
@@ -178,6 +185,12 @@ def test_core_events(h: Header) -> None:
         ev.STREAM_STALL.value, ev.ACTIVE.value, *(getattr(ev, f"PC_{k}").value for k in range(4))]
     assert list(npu_regs.PC_EVENTS) == [h.reg(f"CORE_MODULE_PC_EVENT{k}") for k in range(4)]
     assert npu_regs.PC_VALID == 1 << h.lsb("CORE_MODULE_PC_EVENT0_VALID")
+    assert list(npu_regs.EVENT_PC_RANGE) == [ev.PC_RANGE_0_1.value, ev.PC_RANGE_2_3.value]
+    shim = get_events_for_device("npu2p").ShimTileEvent
+    for (d, ch), (a, b) in npu_regs.SHIM_CHANNEL_STALLS.items():
+        want = (f"DMA_S2MM_{ch}_STREAM_STARVATION", f"DMA_S2MM_{ch}_MEMORY_BACKPRESSURE") if d == txn.S2MM else \
+            (f"DMA_MM2S_{ch}_MEMORY_STARVATION", f"DMA_MM2S_{ch}_STREAM_BACKPRESSURE")
+        assert (shim(a).name, shim(b).name) == want
 
 
 def test_dma_status(h: Header) -> None:

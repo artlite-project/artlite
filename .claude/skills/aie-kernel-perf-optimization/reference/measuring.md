@@ -12,6 +12,7 @@ Where a design's time goes, measured on the hardware rather than inferred from s
   - the firmware's timeline and stream stalls
   - which counters to program
   - reading the numbers
+  - attributing a core's counts
 - Reading core L1 from the host
 - The core's timer in a kernel
 - What does not work
@@ -90,9 +91,9 @@ item's run (which ends by waiting for its outputs). The counters stop there and 
 ACTIVE - LOCK_STALL - STREAM_STALL per core and item gives each item's standalone compute time (with no overlap with
 the next item); for a 1024-token Qwen3.5 9B chunk, the 1272 items take 4 s.
 
-### Designs driven by host-built transactions (the decode overlay: Gemma, Qwen3.5, Llama)
+### Designs driven by host-built transactions (the overlays)
 
-These have no MLIR runtime sequence, so the profiling hook does not apply. Do it manually:
+These have no MLIR runtime sequence, so the profiling hook does not apply:
 
 1. **One region per build.** Wrap each candidate region in an RAII marker that fires only for the selected region, so
    every build runs the same code:
@@ -109,35 +110,47 @@ These have no MLIR runtime sequence, so the profiling hook does not apply. Do it
    `decode.protocol.WINS`, and those of the attention cores (Gemma, Llama) in `decode.attn.WINS`. Spans across kernel
    calls use explicit `event0()` / `event1()` at their two ends, e.g., `"gap"` spans from a phase's last tile to the
    next X object.
-2. **Program the counters in the transaction**, once per dispatch, for every core: set `overlay.Sequence.TILE_WRITES`
-   (the (column, row, register, value) words that every transaction starts with) before the model builds its step
-   transactions. To change them later, drop the cached transactions (`overlay.Transactions.all`, `drop()`); they are
-   rebuilt.
-3. **Read them** with `ctx.read_aie_reg(col, row, addr)` before and after one dispatch (`ctx = op._program._ctx`). Each
-   read is one firmware round trip (~20 µs), so read outside the timed region.
+2. **Count them with the timeline** (below): `python -m artlite.timeline --counters 4:33:34,26:26 -- artlite-cli ...`
+   programs those pairs on row 4 of `--cols` in every transaction and reads them after each dispatch, with
+   `--gate CLASS` only during that class's segments.
 
 Useful harness switches: the region and position to window, memory stalls instead of lock stalls in counter 1, the
 step without its syncs, and conflicts on two banks (memory-module counters).
 
 ### The firmware's timeline and stream stalls
 
-A step's transaction can time itself: after a chosen operation, `write32` a user event (124 .. 127) into a core
-tile's `Event_Generate` (0x34008), and count cycles between the events with that tile's counters (0 -> 1, 0 -> 2, ...
-gives the cycles from one operation to another; any tile's counters work, including those of the design's cores).
-With such an event after every `Sequence.sync` and one tile per segment type (a segment is the set of transfers
-between two syncs of one phase kind), a single dispatch breaks the step down by phase kind: each segment's time, the
-firmware's time spent issuing its operations, and the time spent in the next sync's waits. Compare these against each
-segment's bytes from the transaction: tally fills and drains per stream and buffer on the fake device of
-`tests/txn_dump.py`, and take the array's own pushes (such as an MoE's expert slabs) from the image, per layer.
+`python -m artlite.timeline [options] -- COMMAND [ARGS]` runs a command (`artlite-cli`, `artlite-bench`, a script)
+with the overlays' sequencers instrumented and prints, per kind of dispatch (the function that built its transaction:
+`QwenOverlay._build_hc(S=4, lm=True, b=0)`), a row per class of segments. A segment is the work between two syncs of
+`overlay.Sequence` (a vision or DiT op), named by the code that started it (`QwenOverlay._phase(gdn_out)#0`,
+`MoeTransfers.build#2`; a DiT op also by its shape, `_program:gemm 3072x9216`). Its transaction writes a user event
+into a tile's `Event_Generate` at each segment's start, after its operations are issued and at its end, and one tile's
+counters per class count those cycles; the module's docstring has the method. Per class it prints the time, the
+firmware's issue time and its wait for the class's work (a decode phase's at the next sync; a vision or DiT op's in the
+later ops' waits for its completion or its pushes, its own waits being part of its issue), the bytes the segments push (the host's from the transaction's BDs, the array's from the control packets it reads back),
+their time at the port's rate (`--rate`, `artlite-probe`'s DRAM rate) and the time over it. It keeps no other
+dispatch out: the counters are zeroed inside the transaction and read as it ends, and a dispatch whose counts do not
+match its segments (another hardware context ran in between: a drafter's) is discarded and counted. A vision
+encoder's networks are built in the process, as at a cold load (their cached transactions carry no timeline).
 
-The shim tile's two counters (control 0x31000, values 0x31020 / 0x31024) on a channel's level events show what is
-stalling the channel. For an MM2S channel: `MEMORY_STARVATION` (36 / 37: it waits for DDR, so the port is the bound)
-and `STREAM_BACKPRESSURE` (32 / 33: the array does not accept its words). For an S2MM channel: `STREAM_STARVATION`
-(30 / 31) and `MEMORY_BACKPRESSURE` (34 / 35). Together with the transfer time (bytes at 8 B per cycle), the two add up
-to the time the channel has a task (a decode step's LM head: 3018 us = 1474 + 1530 + 14). To split by phase kind,
-write the events into the control register at the start of a kind's segments and 0 at their end, using one column per
-kind (the columns carry similar loads). Backpressure on one column does not stall the DDR port, which serves the other
-columns in the meantime; the actual loss is a segment's time minus its bytes at the port's rate.
+- The classes' sum falls short of the dispatch by the firmware's start and end; "implies >= N MHz" bounds the clock
+  (a dispatch's cycles over its wall time).
+- **Bytes are priced at the segment that pushes them.** A column-major weight run (`ModelOverlay._weight_run`: a
+  column's task covers several phases), a phase's weights queued before its sync, and the array's pushes go into an
+  earlier segment than the one whose cores read them, so a pushing segment runs far under its bytes ("over" < 0) and
+  its readers over theirs. Compare "over" across the classes of a layer together, and the dispatch's total.
+- The device's times are those of a plain run, the host's are not: after each dispatch the tool reads about three
+  registers per class (~20 us each) and, at a transaction's first dispatch, parses its words. Choices that follow the
+  host's timing (a drafter's tokens per step) may differ from a plain run's, so compare kinds of dispatch, not tokens
+  per second.
+
+The shim tile's two counters on a channel's level events show what stalls the channel (`--shim STREAM`, every
+column's). For an MM2S channel: `MEMORY_STARVATION` (36 / 37: it waits for DDR, so the port is the bound) and
+`STREAM_BACKPRESSURE` (32 / 33: the array does not accept its words). For an S2MM channel: `STREAM_STARVATION`
+(30 / 31) and `MEMORY_BACKPRESSURE` (34 / 35) (`npu_regs.SHIM_CHANNEL_STALLS`). Together with the transfer time (bytes
+at 8 B per cycle), the two add up to the time the channel has a task (a decode step's LM head: 3018 us = 1474 + 1530 +
+14). `--gate CLASS` counts them in one class's segments only. Backpressure on one column does not stall the DDR port,
+which serves the other columns in the meantime; the actual loss is a segment's time minus its bytes at the port's rate.
 
 Time the same thing on both sides of a comparison: `artlite-cli`'s "dispatches of N ms" measures `overlay.step`,
 including the host's work inside it, while a `Transaction.durations` entry measures the dispatch alone (35B-A3B:
@@ -202,20 +215,35 @@ The memory module of a core tile has 2 counters: control `0x11000` (start / stop
   past the room left by the pages. Compare its cycles with the GEMV harness's: if they exceed the harness's without
   any stalls to explain it, the shared code is picking up other formats' calls (aie-kernel-loops section 2, compile-time
   shapes).
-- **Inside page code**: PC_RANGE_0_1 (event 20; set PC_Event0 / 1 at 0x32020 / 0x32024 with bit 31 set) over the page
-  slot, combined through COMBO_EVENT_0 (event 9: Combo_event_inputs 0x34400, control 0x34404, 0 = A and B) with
-  MEMORY_STALL, counts a core's cycles and memory stalls in its pages. With every other format's page entries emptied,
-  the range can cover a single format's functions. Get their addresses with `llvm-nm -n` on the build's
-  `page_<col>_<row>_<format>.elf` of the first core of a core kind (row 4 for the main cores, row 3 for the helpers).
-- **Calls of a function** (in an overlay, whose loops run whatever the commands say): set PC_Event0..3
-  (`npu_regs.PC_EVENTS`, the address | `PC_VALID`) to four functions' entry addresses, and count `EVENT_PC` (16 .. 19)
-  with start == stop counters. This gives calls per step for four functions per core per pass. Get the addresses with
-  `llvm-nm` on the core's ELF; for a page's function, use its page's ELF, and only where no other function of the core
-  starts at that address (every page's entry shares the slot). The counts follow the call structure (one call of each
-  of a tile's kernels per command). Multiplying call counts by measure_ii's cycle estimates does not match an overlay
-  core's busy time: its kernels' trip counts come from arguments and its dispatchers' branches from data, which no
-  static path knows (36% off on a Qwen 9B decode step, every block of a branch counted).
+- **Inside page code**: `--pc ROW:FUNCTION[,FUNCTION]` counts a core's cycles in up to two functions (PC_RANGE_0_1
+  and PC_RANGE_2_3, events 20 / 21, over `npu_regs.PC_EVENTS`), beside its lock stalls and all its cycles. With every
+  other format's page entries emptied, a range can cover a single format's paged functions. By hand, PC_RANGE_0_1
+  combined through COMBO_EVENT_0 (event 9: Combo_event_inputs 0x34400, control 0x34404, 0 = A and B) with MEMORY_STALL
+  counts the memory stalls in a range.
+- **Calls of a function** (in an overlay, whose loops run whatever the commands say): `--calls ROW:F1[,F2,F3,F4]` sets
+  PC_Event0..3 to four functions' entries and counts `EVENT_PC` (16 .. 19) with start == stop counters: calls per step
+  for four functions per core per pass. The counts follow the call structure (one call of each of a tile's kernels per
+  command). Multiplying call counts by measure_ii's cycle estimates does not match an overlay core's busy time: its
+  kernels' trip counts come from arguments and its dispatchers' branches from data, which no static path knows (36%
+  off on a Qwen 9B decode step, every block of a branch counted).
 - Example: `restructurings.md` R1 (570 -> 437 cycles per unit; memory stall 7.25 -> 0.24 ms per core and chunk).
+
+### Attributing a core's counts
+
+PC ranges and PC events count where the core's PC is, which is not always the instruction that waits:
+
+- **A stalled lock acquire counts its cycles after the next lock operation** (or after a jump's delay slots), not at
+  its own bundle. A range that ends at an acquire misses its stall, and the next range takes it: waits blamed on a
+  command slot's and a result's acquire were the X object's acquire before them. End a range at the next lock
+  operation, and read a stall as the wait of the acquire before it.
+- **Pages share their slot's addresses**: a range inside a code page counts whichever page is loaded (a helper's
+  `pgr_hcu` range measured the Q6_K GEMV). `artlite.timeline` refuses a function whose range other pages of the core
+  also hold code in; empty their entries, or count a range past their code.
+- **PC_Event registers hold the address's bits 13:0**: a range ending at 0x4000 wraps to 0 and counts nothing. The tool
+  writes the last byte's address (end - 1); by hand, end it at 0x3ff0.
+- **The addresses must be the build's**: another build's addresses (a 4-slot design's on the 8-slot one) count other
+  code without any error. The tool resolves names from the ELFs and code pages of the design that dispatches the
+  transaction.
 
 ## Reading core L1 from the host
 
