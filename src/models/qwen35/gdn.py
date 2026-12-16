@@ -96,6 +96,7 @@ from typing import ClassVar, Self
 import numpy as np
 from jinja2 import Template
 
+from artlite.decode import counts
 from artlite.decode.protocol import PHASE, SLOTS, XMETA
 from artlite.model_config import QwenConfig
 from artlite.operators import templating
@@ -254,9 +255,10 @@ class Gdn4(GdnShape):
                  ("kold", 2 * SLOTS * 4 * D), ("dold", 4 * SLOTS * 16), ("y", max(4 * D, 2 * SLOTS * D)), ("uw", 4 * 16)]
         return regions(sizes)
 
-    def render(self, p: str) -> str:
+    def render(self, p: str, *, skip: counts.PhaseSkip) -> str:
+        """skip: how the core skips the main core's phases (the design's ``phase_skip``)."""
         assert not self.gsig, "a sigmoid output gate: the chunkwise cores"
-        return _SRC.render(p=p, g=Attr(self.workspace()), ST=self.st_struct(p), gm=MATH, sigmoid=False, CH=self.ch, HC=self.hc, D=D, n_msg=self.n_msg,
+        return _SRC.render(p=p, SKIP_INPUTS=counts.c(skip.inputs("nskip"), " " * 8), g=Attr(self.workspace()), ST=self.st_struct(p), gm=MATH, sigmoid=False, CH=self.ch, HC=self.hc, D=D, n_msg=self.n_msg,
                            gtypes=GDN4_TYPES, MSGP=self.msgp, C_LEN=self.c_len, META=self.meta, XPAY=self.xpay, D_BYTES=D_BYTES,
                            PANEL=PANEL, SMAX=SLOTS, HIST=HIST, eps=repr(self.eps), parts=self.parts,
                            rs=bf16_hilo(1 / math.sqrt(D)), **consts())
@@ -315,9 +317,10 @@ class Gdn4Chunk(GdnShape):
         assert out["prm"] == out["hb"] + P_PRM
         return out
 
-    def render(self, p: str) -> str:
+    def render(self, p: str, *, skip: counts.PhaseSkip) -> str:
+        """skip: how the core skips the main core's phases (the design's ``phase_skip``)."""
         strict, lower = mask64(lambda t, j: j < t), mask64(lambda t, j: j <= t)
-        return _SRC4.render(p=p, g=Attr(self.workspace()), ST=self.st_struct(p), gm=self.math(), HC=self.hc, CH=self.ch, D=D, C_LEN=self.c_len, META=self.meta,
+        return _SRC4.render(p=p, SKIP_INPUTS=counts.c(skip.inputs("nskip"), " " * 8), g=Attr(self.workspace()), ST=self.st_struct(p), gm=self.math(), HC=self.hc, CH=self.ch, D=D, C_LEN=self.c_len, META=self.meta,
                             gtypes=CHUNK_TYPES,
                             MSGP=self.msgp, n_msg=self.n_msg, SMAX=self.slots, eps=repr(self.eps), rs=bf16_hilo(1 / math.sqrt(D)),
                             PAN=PANEL_BYTES, P_D=P_D, P_PRM=P_PRM, strict=f"{strict:016X}", lower=f"{lower:016X}", TAB=SILU_TAB,
@@ -382,13 +385,14 @@ class Gdn8(GdnShape):
         assert out["vh"] + 2 * 24 * D + D_BYTES // 2 <= out["size"], out
         return out
 
-    def render(self, p: str, xslots: int = 8, page: int = 0) -> str:
-        """xslots: the main cores' slots (a design of 16 runs this core per part of 8: the input objects it skips); page:
-        the helper's turns (``hgdn``) as its page of this id (``pgr_gdn``), 0: resident."""
+    def render(self, p: str, *, skip: counts.PhaseSkip, page: int = 0) -> str:
+        """skip: how the core skips the main core's phases (the design's ``phase_skip``: a design of 16 runs this core
+        per part of 8, its input objects of 16 slots); page: the helper's turns (``hgdn``) as its page of this id
+        (``pgr_gdn``), 0: resident."""
         strict, lower = mask64(lambda t, j: j < t), mask64(lambda t, j: j <= t)
-        return _SRC8.render(p=p, g=Attr(self.workspace()), ST=self.st_struct(p), gtypes=CHUNK_TYPES, gm=self.math(), HC=self.hc, D=D, C_LEN=self.c_len,
+        return _SRC8.render(p=p, SKIP_INPUTS=counts.c(skip.inputs("nskip"), " " * 8), g=Attr(self.workspace()), ST=self.st_struct(p), gtypes=CHUNK_TYPES, gm=self.math(), HC=self.hc, D=D, C_LEN=self.c_len,
                             META=self.meta,
-                            SMAX=self.slots, XS=xslots, eps=repr(self.eps), rs=bf16_hilo(1 / math.sqrt(D)),
+                            SMAX=self.slots, eps=repr(self.eps), rs=bf16_hilo(1 / math.sqrt(D)),
                             H_AB=H_AB, H_PRM=H_PRM, H_DN=H_DN, HS_OFF=HS8_AT - GWS_AT, HB=HB,
                             PAN=PANEL_BYTES, strict=f"{strict:016X}", lower=f"{lower:016X}", L_HRDY=L_HRDY, L_HDONE=L_HDONE,
                             TAB=SILU_TAB, gsig=self.gsig, page=page, **consts())

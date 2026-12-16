@@ -879,12 +879,13 @@ def test_overlay_slice(mode: str, size: str) -> None:
 
 
 _PARO_CASES = [("qwen3.5-0.8B-paro", 1, 4), ("qwen3.5-0.8B-paro", 4, 4), ("qwen3.5-0.8B-paro", 8, 8),
-               ("qwen3.8-27B-paro-int5", 1, 8), ("qwen3.8-27B-paro-int5", 8, 8), ("qwen3.8-27B-paro-int5", 4, 4),
-               ("qwen3.6-35B-A3B-paro", 1, 4), ("qwen3.6-35B-A3B-paro", 4, 4)]
+               ("qwen3.5-0.8B-paro", 1, 8), ("qwen3.8-27B-paro-int5", 1, 8), ("qwen3.8-27B-paro-int5", 8, 8),
+               ("qwen3.8-27B-paro-int5", 4, 4), ("qwen3.6-35B-A3B-paro", 1, 4), ("qwen3.6-35B-A3B-paro", 4, 4)]
 
 
-@pytest.mark.parametrize(("case", "S", "slots"), _PARO_CASES, ids=["0.8B-s1", "0.8B-s4", "0.8B-s8-d8", "27B-s1-d8", "27B-s8-d8",
-                                                                   "27B-s4-d4", "35B-A3B-s1", "35B-A3B-s4"])
+@pytest.mark.parametrize(("case", "S", "slots"), _PARO_CASES, ids=["0.8B-s1", "0.8B-s4", "0.8B-s8-d8", "0.8B-s1-d8",
+                                                                   "27B-s1-d8", "27B-s8-d8", "27B-s4-d4", "35B-A3B-s1",
+                                                                   "35B-A3B-s4"])
 def test_overlay_paro(case: str, S: int, slots: int) -> None:
     """Qwen3.5-0.8B-PARO, Qwen3.8-27B-PARO-int5 and Qwen3.6-35B-A3B-PARO (checkpoint directories: their inputs rotated,
     ``paro_steps``; their GDN layers' a / b rows folded into gin_z's rotation, F32 planes; the 27B's P5_128 tiles of 13

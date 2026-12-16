@@ -17,6 +17,7 @@ from ..operators import kmath
 from ..operators.design import COLS
 from ..operators.words import Kind
 from . import attn256 as AT
+from . import counts
 from .design import DecodeOverlayOperator, _Streams
 from .protocol import C_LEN, SLOTS
 
@@ -41,6 +42,12 @@ class Attn256DecodeOperator(DecodeOverlayOperator):
         self.R_LEN = attn.r_bytes // 2 if attn is not None else C_LEN
         super().__init__(a_bcast=attn.a_bcast if attn is not None else (), **kw)
 
+    @property
+    def attn_skip(self) -> counts.PhaseSkip:
+        """How the attention core skips the main core's phases (one pass, MoE: an expert object's A objects are its
+        chain head's)."""
+        return self.phase_skip(expert=self.attn.one and self.moe)
+
     def _extra_src(self, p: str) -> str:
         if self.attn is None:
             return ""
@@ -50,8 +57,9 @@ class Attn256DecodeOperator(DecodeOverlayOperator):
         # (the one-pass form's main core reads packed inputs: a design of 8 or 16 slots, its inputs packed; a QSA design
         # of 8 slots runs sub-steps)
         assert self.attn.one == (self.packed and self.slots >= 8 and not self.attn.qsa), (self.attn.one, self.packed, self.slots)
-        return self.attn.render(p, tail=W["inv"], nx_per_norm=self.nx_per_norm, xslots=self.slots,
-                                packed=self.packed and self.slots >= 8, gate_page=self.att_page, moe=self.moe)
+        assert not self.packed or self.slots >= 8, (self.packed, self.slots)
+        return self.attn.render(p, tail=W["inv"], skip=self.attn_skip,
+                                gate_page=self.att_page)
 
     def _extra_workers(self, s: _Streams) -> tuple[list[Worker], list[tuple[int, ObjectFifo]]]:
         workers: list[Worker] = []

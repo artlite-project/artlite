@@ -51,6 +51,7 @@ from aie.iron.controlflow import forever_, range_
 from aie.iron.device import Tile
 from ml_dtypes import bfloat16
 
+from artlite.decode import counts
 from artlite.decode.attn256 import (  # (POS_PER_GROUP: an A object of the ring: 4 records [K pairs 2 | V pairs 2])
     FLAGS,
     OBJ_BYTES,
@@ -186,17 +187,21 @@ class DFlashShape:
         """Regions in the main core's idle memory, past its residual: offsets from there."""
         return regions([("nrm", 4 * 2 * HD), ("rope", 4 * 128 * 8), ("ko", PAIR), ("vo", PAIR)])
 
-    def render(self, p: str, *, tail: int, nx_per_norm: int) -> str:
+    def render(self, p: str, *, tail: int, skip: counts.PhaseSkip) -> str:
+        """skip: how the cores skip the main core's phases (the design's ``phase_skip``)."""
         e = self.ext()
         at = [(w, tail + e[w]) for w in ("nrm", "rope", "ko", "vo")]  # (the address words' members of {p}_ast)
         v = dict(p=p, a=Attr(self.workspace()), v=Attr(self.conv_workspace()), at=at,
                  ST=STATE.struct(f"{p}_ast", words=STATE_WORDS, prefix="A_"),
                  VST=CONV_STATE.struct(f"{p}_vst", words=CONV_STATE.size, prefix="V_"), QC=self.qc, GQA=self.group > 1, SETS=self.sets, HD=HD, ND=ND, PO=PO, CHUNK=CHUNK,
                  PAIR=PAIR, REC_K=REC_K, REC_V=REC_V, ROWS_B=ROWS_B, OPEN_BYTES=OPEN_BYTES, C_LEN=C_LEN, eps=repr(self.eps),
-                 WINDOW=self.window, META=META, XPAY=XPAY, H8=self.h8, XK=self.xk, NX_PER_NORM=nx_per_norm, GROUPS=self.groups,
+                 WINDOW=self.window, META=META, XPAY=XPAY, H8=self.h8, XK=self.xk, GROUPS=self.groups,
                  DYN_ROWS=self.dyn_rows, H=self.cfg.hidden,
                  NO_OBJ=self.ne_block, NE_INJ=NE_INJ, CV_LOAD=CV_LOAD, CV_IN=CV_IN, CV_OUT=CV_OUT, SLOTS=self.slots,
-                 **consts())
+                 SKIP_BEGIN=counts.c(skip.begin(), " " * 12), SKIP_ANB=counts.c(skip.anb(), " " * 4),
+                 SKIP_INPUTS=counts.c(skip.inputs("nskip"), " " * 8),
+                 SKIP_INPUTS_N=counts.c(skip.inputs("n", word=False), " " * 8), **consts())
+        assert skip.slots == self.slots and skip.packed, skip
         if self.spine:
             v |= {"RQ": self.rq, "DB": self.d_bytes, "RS_MSG": RS_MSG, "RS_SQ": RS_SQ, "W_IN": W_IN}
             return _RES.render(**v) + _ATT.render(**v, CAUSAL=True)
@@ -229,7 +234,7 @@ class DFlashOperator(DecodeOverlayOperator):
     def _extra_src(self, p: str) -> str:
         W = self.workspace()
         assert W["size"] - W["inv"] >= self.shape.ext()["size"], W
-        return self.shape.render(p, nx_per_norm=self.nx_per_norm, tail=W["inv"])
+        return self.shape.render(p, tail=W["inv"], skip=self.phase_skip())
 
     @property
     def d_cols(self) -> list[int]:

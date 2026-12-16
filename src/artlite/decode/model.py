@@ -18,6 +18,13 @@ buffers (``_plan``: ``_layout``'s buffers, ``loadr``, the phases' input regions,
 step's transaction (``_build``), its sub-steps (``subs``, repeating every ``period`` positions), per-step patches
 (``_set_position``: with ``AHEAD`` it takes ``ahead`` and returns whether the step was patched) and ring bookkeeping
 (``_ran``), the LM head's phase alone (``_lm_phase``), its caches' rows (``cache_rows``) and rings (``rings``).
+
+Map: the buffers' layout ``_take``, ``_add_inputs``, ``_sizes``; a phase's metadata objects ``_groups``
+(``phases.groups``), ``_meta``, ``_sp`` (M_SP: the input's slots per k block), written per slot count by ``_metas`` /
+``_meta_writes``; its transfers ``_inputs`` (``protocol.input_fill``: the X objects the cores count,
+``decode.counts``), ``_values_to`` / ``_logits_out`` (drains), ``_weight_run`` / ``_group_fills`` (A fills); a step's
+transaction ``_transaction`` (``_build`` per ``StepKey``) and its patches ``_set_position``, ``_set_parts``,
+``_bd_words``; the LM head of a design of 16 slots in row ranges ``_lm_ranges``, ``_lm_meta_writes``, ``_lm_ranged``.
 """
 
 import inspect

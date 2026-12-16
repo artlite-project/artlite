@@ -125,9 +125,11 @@ class QwenDecodeOperator(Attn256DecodeOperator):
         if self.gdn is None:
             gdn = ""
         elif self.slots == 16:
-            gdn = self.gdn.render(p, xslots=self.slots)
+            gdn = self.gdn.render(p, skip=self.phase_skip())
+        elif self.gdn.slots == 8:
+            gdn = self.gdn.render(p, skip=self.phase_skip(), page=self.model_page if self.model_pages else 0)
         else:
-            gdn = self.gdn.render(p, page=self.model_page if self.model_pages else 0) if self.gdn.slots == 8 else self.gdn.render(p)
+            gdn = self.gdn.render(p, skip=self.phase_skip())
         return gdn + "\n" + super()._extra_src(p)  # (a render ends without its last newline)
 
     @property

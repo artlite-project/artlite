@@ -204,7 +204,7 @@ class RotatedOverlay:
                 return True
             elif rg.x0 != XB:  # (F_PSQ: the partial sums object after the metadata object)
                 for c in range(COLS):
-                    seq.fill("X", c, self.dev.address("ACT", rg.off), *rot_input_fill(rg.K, sp))
+                    seq.fill("X", c, self.dev.address("ACT", rg.off), *rot_input_fill(rg.K, sp, self.SLOTS))
             else:
                 self._inputs(seq, rg, st.S, phase)
         return False

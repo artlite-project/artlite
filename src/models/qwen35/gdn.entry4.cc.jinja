@@ -65,8 +65,9 @@ __attribute__((minsize)) void {{ p }}_gbegin(const {{ p }}_xo *__restrict x, {{ 
     st->on = 0;
     if (!(flags & {{ F_MAIN }}))
         st->nskip = m[{{ M_SKIP }}];
-    else if (!(flags & {{ F_LOADR }}))
-        st->nskip = m[{{ M_NX }}];
+    else if (!(flags & {{ F_LOADR }})) {  // (its input objects: ``counts.PhaseSkip.inputs``)
+{{ SKIP_INPUTS }}
+    }
     if (!(flags & {{ F_MSG }}))
         return;
 {% if parts %}

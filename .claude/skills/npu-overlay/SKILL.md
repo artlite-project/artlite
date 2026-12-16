@@ -132,6 +132,10 @@ Related: aie2p-coding section 8 (BD fields, walks and limits), aie-kernel-perf-o
   bytes out, every memtile lock ends where it started, every walk stays inside its memory with no dimension of size
   1) and `txn`'s field checks (`HardwareLimitError`). A new op keeps them complete: a flow or lock the checks do not
   know about is a hang they cannot see.
+- The decode overlays: the counts a core takes after an X object come from `decode.counts` (the model cores' skip
+  rules, the main core's input objects), and `tests/decode/test_protocol_model.py` walks every app's steps of 1 ..
+  SLOTS slots on the fake device against the host's pushes. A new phase kind, flag or core takes its counts from
+  `decode.counts` and its walk in `tests/decode/protocol_model.py` (`MainCore` mirrors `hbegin`).
 - Balance checks cannot see a push-order deadlock. Replay the transaction's pushes, waits and lock handovers against
   queues of 4 and cores that consume their objects in order: a wait that no earlier task can satisfy is a deadlock.
   Replay at the size with the most tasks per channel, not at the test shapes.

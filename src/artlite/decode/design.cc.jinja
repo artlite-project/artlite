@@ -1,4 +1,3 @@
-{% from "artlite/decode/protocol.macros.cc.jinja" import lper %}
 {# The kernel source of the decode overlay's main and helper cores: ``design.DecodeOverlayOperator.get_kernel_src``
 renders it with the design's constants and ``decode.protocol``'s words (``protocol.consts``); what calls its entry
 points, and how often: the cores' programs (``decode.cores``). The GEMV kernels themselves: ``gemv.render``.

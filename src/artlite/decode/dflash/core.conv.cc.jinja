@@ -1,4 +1,3 @@
-{% from "artlite/decode/protocol.macros.cc.jinja" import lper %}
 
 // The conv core (``decode.dflash.core``'s docstring): its state words (``CONV_STATE``), its workspace
 // (DFlashShape.conv_workspace())
@@ -47,9 +46,8 @@ __attribute__((minsize)) void {{ p }}_vbegin(const {{ p }}_xo *__restrict x, {{ 
         al::copy<{{ 3 * H8 }}, 32>(ws->cs, x->h);
     } else if (!(flags & {{ F_MAIN }})) {
         st->nskip = m[{{ M_SKIP }}];
-    } else if (!(flags & {{ F_LOADR }})) {  // (its input objects: of 8 / M_SP strips)
-        const int sp = m[{{ M_SP }}], lper = {{ lper("sp", 8) }};
-        st->nskip = (m[{{ M_NX }}] + (1 << lper) - 1) >> lper;
+    } else if (!(flags & {{ F_LOADR }})) {  // (its input objects: ``counts.PhaseSkip.inputs``)
+{{ SKIP_INPUTS }}
     }
 }
 

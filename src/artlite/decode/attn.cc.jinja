@@ -1,4 +1,3 @@
-{% from "artlite/decode/protocol.macros.cc.jinja" import lper %}
 
 {% set kn = KP * (HDS | max) // 8 %}
 // The new K blocks of a step's slot (``akv``): their mantissas (64 B per 8 blocks), then their exponents (8 B per 8
@@ -844,42 +843,9 @@ __attribute__((minsize)) void {{ p }}_abegin(const {{ p }}_xo *__restrict x, {{ 
     st->naskip2 = 0;
 {% endif %}
     if (flags & {{ F_MAIN }}) {
-        if (!(flags & {{ F_LOADR }})) {  // its input objects (under its norm-weight objects), its tiles
-{% if MOE %}
-            // (a combine's objects: whole, a slot's half's partials each)
-            const int nx = m[{{ M_NX }}], S = m[{{ M_NS }}], lper = (flags & {{ F_COMB }}) ? 0 : ({{ lper("S", 4) }});
-{% else %}
-            const int nx = m[{{ M_NX }}], S = m[{{ M_NS }}], lper = {{ lper("S", 4) }};
-{% endif %}
-            st->nps = (flags & {{ F_POST }}) ? 1 : 0;
-            st->lper = lper;
-{% if STATES %}
-            if (flags & {{ F_STATES }}) {  // (fp32 state objects: an object each, under one norm-weight object at most; a
-                // partial sums object first: F_COEF)
-                st->lper = 0;
-                st->nps = (flags & {{ F_COEF }}) ? 1 : 0;
-                st->nno = (flags & {{ F_NORM }}) ? 1 : 0;
-                st->xl = nx;
-                st->nxskip = (flags & {{ F_NORM }}) ? 0 : nx;
-                st->naskip = m[{{ M_NT }}];
-                return;
-            }
-{% endif %}
-            if (flags & {{ F_NORM + F_POST }}) {
-                st->nno = (nx + {{ NX_PER_NORM - 1 }}) / {{ NX_PER_NORM }};
-                st->xl = nx;
-            } else {
-                st->nxskip = (nx + (1 << lper) - 1) >> lper;
-            }
-            st->naskip = m[{{ M_NT }}];
-{% if STATES %}
-            if (flags & {{ F_INK }}) {  // (the residual stream's step after the tiles: the taps' A object, the history's X
-                // object per part of the step, a queries object: in the main core's order)
-                st->naskip += 1;
-                st->nxskip2 = st->nparts;
-                st->naskip2 = ((m[{{ M_INKN }}] >> 12) & 15) ? 1 : 0;
-            }
-{% endif %}
+        if (!(flags & {{ F_LOADR }})) {  // its input objects (under its norm-weight objects), its tiles, in the main
+            // core's order (``counts.PhaseSkip``)
+{{ SKIP_BEGIN }}
         }
         return;
     }
@@ -997,17 +963,11 @@ __attribute__((minsize)) void {{ p }}_abegin(const {{ p }}_xo *__restrict x, {{ 
 {% endif %}
 }
 
-// A main core's norm-weight object: the input objects under it
+// A main core's norm-weight object: the input objects under it (``counts.PhaseSkip.anb``)
 __attribute__((minsize)) void {{ p }}_anb({{ p }}_ws *__restrict ws)
 {
     {{ p }}_ast *__restrict st = ws->st;
-{% if STATES %}
-    const int left = st->xl, n = st->nno == 1 ? left : (left > {{ NX_PER_NORM }} ? {{ NX_PER_NORM }} : left), lper = st->lper;
-{% else %}
-    const int left = st->xl, n = left > {{ NX_PER_NORM }} ? {{ NX_PER_NORM }} : left, lper = st->lper;
-{% endif %}
-    st->nxn = (n + (1 << lper) - 1) >> lper;
-    st->xl = left - n;
+{{ SKIP_ANB }}
 }
 
 {% if GATE %}

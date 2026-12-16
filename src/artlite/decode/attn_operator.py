@@ -25,6 +25,7 @@ from aie.iron.device import Tile
 from .. import txn
 from ..operators import paging
 from ..operators.design import COLS
+from . import counts
 from .attn import ATT, TOKEN_ATT, Attn, page_calls, page_entries
 from .design import DecodeOverlayOperator, _Streams
 from .pages import PG_ROOM
@@ -120,10 +121,15 @@ class AttentionDecodeOperator(DecodeOverlayOperator):
     def _acc(self, c: int) -> Buffer:
         return self._aws_of(c)
 
+    @property
+    def attn_skip(self) -> counts.PhaseSkip:
+        """How the attention core skips the main core's phases (an ink design's: its F_STATES and F_INK phases too)."""
+        return self.phase_skip(states=self.attn.states)
+
     def _extra_src(self, p: str) -> str:
         if self.attn is None:
             return ""
-        return self.attn.render(p, self.win)
+        return self.attn.render(p, self.win, skip=self.attn_skip)
 
     def _x_payloads(self, p: str) -> tuple[str, tuple[str, ...]]:
         types, members = super()._x_payloads(p)

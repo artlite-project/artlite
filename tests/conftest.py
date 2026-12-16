@@ -61,7 +61,8 @@ def npu() -> "VisionDevice":
 # prompt end to end. Entries: test files or test ids.
 SMOKE = (
     # host
-    "decode/test_kv.py", "test_overlay.py", "test_gguf_model.py", "operators/test_render_cache.py", "test_sampling.py",
+    "decode/test_kv.py", "decode/test_protocol_model.py", "test_overlay.py", "test_gguf_model.py",
+    "operators/test_render_cache.py", "test_sampling.py",
     "prefill/test_pace.py", "minicpmv/test_host.py", "moe/test_route.py", "moe/test_plan.py", "spark/test_host.py",
     "moss/test_host.py",
     "vision/test_weights.py", "test_probe.py::test_page_cases", "qwen3vl/test_ref.py::test_sizes",

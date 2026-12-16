@@ -77,8 +77,9 @@ from ..operators import paging, templating
 from ..operators.design import COLS
 from ..operators.util import Attr, bf16_bits, bf16_hilo, regions, rup
 from ..operators.words import Kind, WordMap
+from . import counts
 from .kv import Records
-from .protocol import INK, M_MODEL, META, NX_PER_NORM, PHASE, SLOTS, TOKEN, XMETA
+from .protocol import INK, M_MODEL, META, PHASE, SLOTS, TOKEN, XMETA
 from .protocol import WINS as DESIGN_WINS
 
 U = 3  # sub-steps of a layer kind per step at most (``substeps``: slots of 2 at head_dim 512)
@@ -363,7 +364,9 @@ class Attn:
         on: the mantissas' vector stores)."""
         return rup(9 * self.kp * max(self.hds) // 8)
 
-    def render(self, p: str, win: str = "") -> str:
+    def render(self, p: str, win: str = "", *, skip: counts.PhaseSkip) -> str:
+        """skip: how the core takes the main core's phases (``DecodeOverlayOperator.phase_skip``)."""
+        assert skip.states == self.states, (skip, self.states)
         nd_min = min(32, min(self.hds) // 8)
         hds = self.hds
         ws = self.workspace()
@@ -378,6 +381,7 @@ class Attn:
             return f"{var} == {key(hds[0])} ? {vals[hds[0]]} : {vals[hds[1]]}"
 
         return _SRC.render(p=p, a=Attr(ws), ST=STATE.struct(f"{p}_ast", *self.state_kinds, words=self.st_words, prefix="A_"),
+                           SKIP_BEGIN=counts.c(skip.begin(), " " * 12), SKIP_ANB=counts.c(skip.anb(), " " * 4),
                            eps=repr(self.eps), SMAX=SLOTS, ROT=self.rot, HDS=hds,
                            WINS=WINS, KPER=self.kper, RG=self.rg, RG_MAX=max(self.rg.values()), D_LEN=self.d_len,
                            D_SHIFT=int(math.log2(2 * self.d_len)), WIN=WINS.get(win, 0), Y_FLOATS=self.y_floats(),
@@ -398,7 +402,7 @@ class Attn:
                            by_hd=lambda vals: by("hd", vals), by_nd=lambda vals: by("nd", vals, lambda hd: hd // 8),
                            INK=self.ink, INK_QC=INK_QC, INK_EW=INK_EW,
                            INK_ED0=INK_ED0, INK_EG=INK_EG, STATES=self.states, BLOCK=self.block,
-                           META=META, NX_PER_NORM=NX_PER_NORM, COLS=COLS, **consts(self.ink, self.states))
+                           META=META, COLS=COLS, **consts(self.ink, self.states))
 
     def workers(self, s: object, *, prefix: str, row: int, stack: int, a_depth: int = 1,
                 extra: dict[int, list] | None = None,

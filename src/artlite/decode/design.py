@@ -27,7 +27,8 @@ helper cores' programs (``cores.OverlayCores``, whose docstring lists which stat
 ``pages.OverlayPages`` the paged code; ``win_tasks`` and ``loadr_task`` the host's memtile tasks (16 slots). The
 protocol's words are set by the host (a phase's metadata: ``phases.groups``, the models' ``model.ModelOverlay``), by the
 helper's ``hbegin`` (``design.hbegin.cc.jinja``: the main core's trip counts) and by each core's ``begin`` from another
-core's object (the main core's: ``design.main.cc.jinja``; the model cores': their sources).
+core's object (the main core's: ``design.main.cc.jinja``; the model cores': their sources, which render how they skip
+the main core's phases from ``phase_skip``, ``counts.PhaseSkip``).
 
 MoE (``moe``: an MoE model's FFN; its transaction: ``qwen35.overlay``): the X stream is packet-switched (``XID``),
 its shim channel also carrying control packets into the shim's own TileControl (``moe.route``); the decode's K groups
@@ -204,7 +205,7 @@ from ..operators.kernel_source import kernel_prefix
 from ..operators.l1_layout import pin_l1_buffers, walk_pools
 from ..operators.util import Attr, regions
 from ..operators.words import Kind
-from . import gemv, protocol
+from . import counts, gemv, protocol
 from .cores import OverlayCores
 from .image import SPLIT_ROWS, TileImage
 from .pages import OverlayPages
@@ -745,6 +746,14 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         """The placeholder prefix of the kernels (``kernel_source``), under ``PREFIX``."""
         return kernel_prefix(self.PREFIX)
 
+    def phase_skip(self, *, states: bool = False, expert: bool = False) -> counts.PhaseSkip:
+        """How the design's model cores take the main core's phases (``counts.PhaseSkip``: its slots, packed inputs,
+        norm-weight objects and post headers); ``states``: the core skips F_STATES and F_INK phases too (an ink design's
+        attention), ``expert``: an expert object's A objects are its chain head's (M_NTH)."""
+        return counts.PhaseSkip(slots=self.slots, packed=self.packed, npn=self.nx_per_norm, post=self.post,
+                                states=states, expert=expert, moe=self.moe,
+                                flags=protocol.consts(ink=True) if states else {})
+
     def get_kernel_src(self) -> str:
         p = self.pfx
         consts = protocol.consts(rpost=self.rot and self.post, ink=self.ink, hc=bool(self.hc))
@@ -779,6 +788,9 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
                                  W_IN=W_IN, W_OUT=W_OUT, W_RES=W_RES, L_WE=L_WE, L_WF=L_WF, WIN_FLOATS=WIN_FLOATS,
                                  B_TWO=gemv.B_TWO,
                                  XPAY=XPAY, OBJ_K=self.obj_k, NX_PER_NORM=self.nx_per_norm,
+                                 IN_SP=counts.input_sp(self.slots).c(),
+                                 IN_LPER=counts.input_lper(packed=self.packed, slots=self.slots, moe=self.moe,
+                                                           sp=counts.local("sp")).c(),
                                  RES_SLOTS=self.res_slots, wide=self.wide, tall=self.tall, gv=Attr(gv),
                                  rows=list(self.rows.items()), fid={n: f.fid for n, f in FORMATS.items()}, xpages=self.xpages, xacc=self.xacc,
                                  rtab=[{FORMATS[f].fid: r for f, r in self.rows.items()}.get(i, 0)

@@ -6,11 +6,11 @@ import); the kernels receive them as ``consts()``, never by prefix.
 X objects (``XB`` bytes): ``META`` metadata words, then a payload of ``XPAY`` bytes. A phase's input of K elements
 per slot lives in DDR as ``[metadata object | x]`` (``region_bytes(K)``), x slot-interleaved: [k block K / 8][slot
 4][8] bf16 (unused slots zero; ``packed`` designs: the step's slots only, [k block][slot SP][8], ``packed_slots``: an
-input object then holds 4 / SP strips of ``OBJ_K`` k); one shim BD reads it as the metadata object and the input
-objects, each the ``XB`` bytes that end with its part of x (``input_fill``: its first ``4 META`` bytes are the
-previous ones' end, unread). Outputs go out per slot: whenever every slot has ``C_LEN`` new values, one C object per slot
-(slot 0 .. S - 1), so that one drain BD scatters a column's outputs (into the next input's interleaved layout or by
-slot).
+input object then holds the design's slots / SP strips of ``OBJ_K`` k, ``input_objects``); one shim BD reads it as the
+metadata object and the input objects, each the ``XB`` bytes that end with its part of x (``input_fill``: its first
+``4 META`` bytes are the previous ones' end, unread). Outputs go out per slot: whenever every slot has ``C_LEN`` new
+values, one C object per slot (slot 0 .. S - 1), so that one drain BD scatters a column's outputs (into the next
+input's interleaved layout or by slot).
 
 The main core's program, per X object (``_begin``):
 
@@ -18,15 +18,16 @@ The main core's program, per X object (``_begin``):
   ``M_NREL`` R objects to relay);
 - ``F_LOADR``: the payload holds slot ``M_SLOT``'s part of the residual stream (fp32, hidden / 8 values: the column's
   rows of every output projection), kept in the main core's workspace across layers;
-- else a phase's metadata object: ``M_NX`` input objects follow; with ``F_NORM`` they arrive under norm-weight A
-  objects (``nbegin``: each holds the weights of ``NX_PER_NORM`` input objects, the input is multiplied by them,
-  and the outputs are scaled by the slots' 1 / rms), then ``M_NT`` weight tiles (``M_NRT`` row tiles x ``M_G`` K
-  chunks, a row tile's chunks in a row; a ``B_PT`` block's pairs of row tiles share the tile of their last chunk, the
-  second one a chunk less: ``S_PT``; blocks of row tiles ``M_B``: end row tile, format (| ``B_F32``), valid
-  rows). Per tile the main core posts the helper's command, runs its half, adds the helper's partial rows; a
-  complete row tile's rows per slot: ``F_RESID`` into the residual (fp32), ``F_GU`` (rows 0 .. 7 gate, 8 .. 15 up) ->
-  bf16(act(bf16(gate))) up (``kmath.act``'s SiLU table), else the rows (bf16; ``B_F32``: fp32 as two bf16); ``F_EMITR``:
-  after the tiles the residual goes out (bf16; ``F_ROTE``: as rotated copies, ``decode.design``'s "Rotated inputs").
+- else a phase's metadata object: its input of ``M_NX`` strips follows (``input_objects``; the counts of every core:
+  ``decode.counts``); with ``F_NORM`` they arrive under norm-weight A objects (``nbegin``: each holds the weights of
+  ``NX_PER_NORM`` strips, the input is multiplied by them, and the outputs are scaled by the slots' 1 / rms), then
+  ``M_NT`` weight tiles (``M_NRT`` row tiles x ``M_G`` K chunks, a row tile's chunks in a row; a ``B_PT`` block's
+  pairs of row tiles share the tile of their last chunk, the second one a chunk less: ``S_PT``; blocks of row tiles
+  ``M_B``: end row tile, format (| ``B_F32``), valid rows). Per tile the main core posts the helper's command, runs its
+  half, adds the helper's partial rows; a complete row tile's rows per slot: ``F_RESID`` into the residual (fp32),
+  ``F_GU`` (rows 0 .. 7 gate, 8 .. 15 up) -> bf16(act(bf16(gate))) up (``kmath.act``'s SiLU table), else the rows
+  (bf16; ``B_F32``: fp32 as two bf16); ``F_EMITR``: after the tiles the residual goes out (bf16; ``F_ROTE``: as rotated
+  copies, ``decode.design``'s "Rotated inputs").
 
 Metadata words (``XMETA``): the words from 0 to ``M_MODEL`` are every object's header. Each kind of object owns a
 separate set of words past it (``objects``: one kind's words may reuse another's offsets): a phase's metadata object
@@ -38,12 +39,27 @@ State words (``STATE``): those of the main core's workspace; the first ones are 
 the words of the post-norm designs, the token objects and the MoE layers are features of one array (``POST_STATE``,
 ``TOK_STATE``, ``MOE_STATE``: the MoE words reuse the others', ``STATE.together`` refuses both in one design); the rotated
 inputs' (``ROT_STATE``) and the last MoE word lie past the S_WORDS of the others, in a rotated or MoE design's longer state.
-The
-helper's command (``CMD``): its kind at ``C_KIND``, the input's slots per k block at ``C_SP``.
+The helper's command (``CMD``): its kind at ``C_KIND``, the input's slots per k block at ``C_SP``.
 
 Where the words are used: the main and helper cores' kernels (``design*.cc.jinja``, ``gemv``), the attention cores
 (``decode.attn``), the models' cores (``models.*.decode``: their words extend these), the host (``decode.phases``,
 ``decode.model``, the models' overlays).
+
+Map of the counts (what a core takes after an X object; a host that pushes other counts hangs the array, and
+``tests/decode/protocol_model.py`` checks every app's steps on a fake device):
+
+- a phase's words: ``phases.groups`` (M_FLAGS, M_NS, M_NX, M_K, M_NT, M_G, M_NRT, M_NB, M_B, M_WIN); M_SP, a design of
+  8 or 16 slots': the overlays' ``_sp`` per phase (``ModelOverlay._sp``, written by qwen35's ``_groups`` and
+  ``paro_groups``, Spark's, the block drafters'); a rotated phase's: ``rotated._rot_groups`` (M_RGN, M_NRA, M_NRC, an
+  F_PSQ phase's partial sums object in M_NX); an MoE combine's (F_COMB): ``moe.steps`` (a PARO checkpoint's and
+  Inkling 2's: their overlays'); an hc combine's (M_HCOMB ..): ``hc``, ``qsa``; an expert object's: the route kernel
+  (``moe.route``: M_NT, M_NTH);
+- another core's object (M_SKIP, M_NASKIP, M_NREL; ``EGRP``): the attention steps (``attn_overlay``,
+  ``attn256_steps``), the GDN steps (qwen35's), LFM's conv, Inkling 2's (``_set_parts``), the block drafters'
+  (``dflash.overlay``);
+- the cores' counts: the main core's ``begin`` and the helper's ``hbegin`` (``design.main.cc.jinja``,
+  ``design.hbegin.cc.jinja``), every model core's from ``decode.counts`` (a phase's input objects: ``input_objects``
+  here, ``counts.input_lper`` in the cores).
 """
 
 import numpy as np
@@ -482,6 +498,21 @@ def packed_slots(S: int) -> int:
     return 1 if S == 1 else (2 if S == 2 else (4 if S <= 4 else (8 if S <= 8 else 16)))
 
 
+def lper_table(slots: int) -> dict[int, int]:
+    """{sp: lper} of a packed design of ``slots``: an input object at sp slots per k block (``packed_slots``) holds the k
+    blocks of slots / sp = 2^lper strips; any other sp (slots; 0, a phase whose objects are whole) has lper 0. The cores'
+    expression of it: ``counts.input_lper``."""
+    return {slots >> b: b for b in range(1, slots.bit_length())}
+
+
+def input_objects(nx: int, sp: int, slots: int = SLOTS) -> int:
+    """The X objects of a phase input of nx strips at sp slots per k block in a packed design of ``slots``: the host's
+    fills push them, the cores take them (``counts.input_lper``)."""
+    assert 0 < sp <= slots and slots % sp == 0, (sp, slots)
+    s = lper_table(slots).get(sp, 0)
+    return (nx + (1 << s) - 1) >> s
+
+
 def max_k_of(slots: int) -> int:
     """The k of a phase's K group in a design of ``slots``: its x panels in the helper's memory (16 slots: two lanes of
     8 slots' panels of 2048 k, 36.9 KB)."""
@@ -504,7 +535,7 @@ def input_fill(K: int, sp: int = SLOTS, slots: int = SLOTS) -> tuple[int, tuple[
     """(bytes, shim BD dims) of the X fill of a phase's input from the start of its region: the metadata object, then
     object i = the XB bytes that end with x's i-th XPAY bytes (strides of XPAY, extents of XB); x of sp slots per k
     block (``packed_slots``) of a design of ``slots``."""
-    return (1 + -(-n_inputs(K, slots) * sp // slots)) * XB, DIMS_OBJ
+    return (1 + input_objects(n_inputs(K, slots), sp, slots)) * XB, DIMS_OBJ
 
 
 def staged_cell(slots: int = SLOTS) -> int:
@@ -541,7 +572,7 @@ def post_region_bytes(K: int) -> int:
 def post_input_fill(K: int, sp: int = SLOTS) -> tuple[int, tuple[int, int, int, int]]:
     """(bytes, shim BD dims) of the X fill of a header phase's input (as ``input_fill``: the metadata object, the
     partial sums object, then the input objects: K / POST_K strips, SLOTS / sp per object)."""
-    return (2 + -(-(K // POST_K) * sp // SLOTS)) * XB, (XB // 8, 2, XB // 8, XPAY // 4)
+    return (2 + input_objects(K // POST_K, sp)) * XB, (XB // 8, 2, XB // 8, XPAY // 4)
 
 
 def rot_region_bytes(K: int, sp: int = SLOTS) -> int:
@@ -553,7 +584,7 @@ def rot_region_bytes(K: int, sp: int = SLOTS) -> int:
 def rot_input_fill(K: int, sp: int = SLOTS, slots: int = SLOTS) -> tuple[int, tuple[int, int, int, int]]:
     """(bytes, shim BD dims) of the X fill of an F_PSQ phase's input (``input_fill`` with the partial sums object after
     the metadata object)."""
-    return (2 + -(-n_inputs(K, slots) * sp // slots)) * XB, DIMS_OBJ
+    return (2 + input_objects(n_inputs(K, slots), sp, slots)) * XB, DIMS_OBJ
 
 
 def rot_objects(objs: np.ndarray, tile_bytes: int) -> np.ndarray:

@@ -116,6 +116,7 @@ from ..operators.kmath import SIGMOID
 from ..operators.l1_layout import L1_BYTES
 from ..operators.util import Attr, cos_sin_rows, regions, rup
 from ..operators.words import Kind, WordMap
+from . import counts
 from .kv import Records
 from .protocol import INK_STATE, M_MODEL, META, MOE, PHASE, SLOTS, STATES_STATE, TOK_STATE, XB, XMETA
 from .protocol import STATE as MAIN_STATE
@@ -496,24 +497,22 @@ class AttnShape:
         (qa1: octets 1, 2 of three; done with in the tails: qa1 a tail's V pair)."""
         return dict(self._ws)
 
-    def render(self, p: str, *, tail: int, nx_per_norm: int, xslots: int = 8, packed: bool = False, gate_page: int = 0,
-               moe: bool = False) -> str:
-        """nx_per_norm: the design's input objects per norm-weight object; xslots: the slots of the design; packed: its
-        main core's inputs are packed (a design of 8 or 16 slots: ``decode.protocol.M_SP``'s strips per k block; one pass:
-        always), the core skips a phase's objects as the host sends them; gate_page: (one pass) the main core's page
-        of the gates' work (``decode.design``'s ``att_page``), 0: resident; moe: (one pass) an MoE design's, whose
-        expert objects' A objects differ per column: the core skips its chain head's (``M_NTH``)."""
+    def render(self, p: str, *, tail: int, skip: counts.PhaseSkip, gate_page: int = 0) -> str:
+        """skip: how the core skips the main core's phases (the design's ``phase_skip``: its packed inputs, a design of 8
+        or 16 slots; one pass: an MoE design's expert objects, the A objects of the chain head's, ``M_NTH``); gate_page:
+        (one pass) the main core's page of the gates' work (``decode.design``'s ``att_page``), 0: resident."""
         v = dict(p=p, a=Attr(self.workspace()), at=self.at(tail),
                  ST=STATE.struct(f"{p}_ast", *self.state_kinds, words=self.st_words, prefix="A_"), QC=self.qc, NPH=self.nph, SETS=self.sets, NO=self.octets, SMAX=self.smax,
                  HD=HD, ND=ND, HOLD=HOLD, PS=self.ps, PO=self.po, REC_K=REC_K, REC_V=REC_V, ROWS_B=ROWS_B, eps=repr(self.eps),
-                 C_LEN=self.c_len, META=META, NX_PER_NORM=nx_per_norm, OBJ=self.a_bytes, PAIR_K=2 * REC_K, NO_OBJ=32 * self.qc,
-                 GATE_MAIN=self.main_gates, GATE_PAGE=gate_page, XS=xslots, PACKED=packed, ROUNDS=self.rounds, NORMS=self.spec.norms,
+                 C_LEN=self.c_len, META=META, OBJ=self.a_bytes, PAIR_K=2 * REC_K, NO_OBJ=32 * self.qc,
+                 GATE_MAIN=self.main_gates, GATE_PAGE=gate_page, ROUNDS=self.rounds, NORMS=self.spec.norms,
                  GATE_HEAD=self.spec.gate == "head", WINDOW=self.spec.window, BRANCH=self.spec.branch,
                  KIND_SWA=KIND_SWA, LOG2E16=repr(float(np.float32(math.log2(math.e) / 16))),
                  SPLIT_ROUND=SPLIT_ROUND, SPLIT_NOREC=SPLIT_NOREC, QSA=self.qsa, QRUN=QRUN, QSA_ROW=QSA_ROW,
                  QLG=[(x).bit_length() - 1 for x in (self.qc, 2 * self.qc, self.nph * self.qc)],
-                 MOE=moe, **consts())
-        assert not packed or xslots >= 8, xslots  # (M_SP: the host's of a design of 8 or 16 slots)
+                 SKIP_BEGIN=counts.c(skip.begin(), " " * 12), SKIP_ANB=counts.c(skip.anb(), " " * 4), **consts())
+        assert not skip.packed or skip.slots >= 8, skip  # (M_SP: the host's of a design of 8 or 16 slots)
+        assert not skip.expert or self.one, skip
         if self.one:
             return _ONE.render(**v) + _MAIN_ONE.render(**v)
         return _SRC.render(**v) + (_MAIN_SRC.render(**v) if self.main_gates else "")

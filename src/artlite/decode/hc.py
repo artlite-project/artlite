@@ -33,6 +33,11 @@ Image (``HcImage``, a mixin of the model's image): per mixer m (``MIXERS``) of a
 padded to whole tiles) and "hcu_<m>" (the up: K r as row groups of kc / r, ``image.group_rows``; a block per stream of
 the column's channels, each padded to whole tiles), and after its block the data region "hcc_<m>" (the combine's A
 object: per column the next mixer's gamma of its channels, fp32 [stream][H / 8]); the head's ("h") before the LM head.
+
+Map: ``HcImage`` (the regions: ``hc_mixer``, ``hc_engram``, ``hc_combine``); ``HcTransfers`` (the buffers: ``plan``,
+``load``; the metadata objects: ``meta_writes``, the combines' M_HCOMB .., ``mixer_meta``, a mixer's F_STATES /
+F_HMIX phases; a step's transfers: ``combine``, ``mixer``, ``engram``; its patches: ``patch``; readbacks: ``streams``,
+``rank``, ``inject``).
 """
 
 from collections.abc import Callable

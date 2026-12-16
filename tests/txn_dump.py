@@ -91,14 +91,15 @@ class _Buffer:
 class _Log:
     """The dispatches of a run: (label, transaction words, [(buffer size, digest or None)])."""
 
-    def __init__(self):
-        self.label = ""
+    def __init__(self, digests: bool = True):
+        self.label, self.digests = "", digests
         self.entries: list[tuple[str, np.ndarray, list[tuple[int, str | None]]]] = []
 
     def record(self, insts: _Buffer, buffers: list[_Buffer]) -> None:
         w = insts.map().view(np.uint32)
         words = w[:int(w[3]) // 4].copy()  # (header word 3: the transaction's bytes)
-        bufs = [(b.size, hashlib.sha256(b.map()).hexdigest()[:16] if b.size <= DIGEST_MAX else None) for b in buffers]
+        bufs = [(b.size, hashlib.sha256(b.map()).hexdigest()[:16] if self.digests and b.size <= DIGEST_MAX else None)
+                for b in buffers]
         self.entries.append((self.label, words, bufs))
 
 
@@ -143,10 +144,10 @@ class _Program:
 
 
 @contextlib.contextmanager
-def fake_npu() -> Iterator[Callable[[object], _Log]]:
+def fake_npu(*, digests: bool = True) -> Iterator[Callable[[object], _Log]]:
     """Within: ``attach(op)`` gives a decode design's operator a fake program (on one fake device) and returns the log
-    of its dispatches. The NPU's turn is a no-op, the weight image is not packed, the checks that read the compiled
-    design (its endpoints, the MoE routes) do not run."""
+    of its dispatches (``digests``: with its buffers' digests). The NPU's turn is a no-op, the weight image is not
+    packed, the checks that read the compiled design (its endpoints, the MoE routes) do not run."""
     with tempfile.NamedTemporaryFile(suffix=".bin") as empty, \
             mock.patch.object(_native, "turn_enter", lambda: None), \
             mock.patch.object(_native, "turn_leave", lambda: None), \
@@ -154,7 +155,7 @@ def fake_npu() -> Iterator[Callable[[object], _Log]]:
             mock.patch.object(TileImage, "pack", lambda self, out, **kw: False), \
             mock.patch.object(cdo, "values", lambda work_dir: {}), \
             mock.patch.object(moe_route, "check_route", lambda values, cols: None):  # (the compiled design's)
-        dev, log = _Device(), _Log()
+        dev, log = _Device(), _Log(digests)
 
         def attach(op: object) -> _Log:
             op._program = _Program(dev, log, empty.name)

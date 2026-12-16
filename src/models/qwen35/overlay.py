@@ -49,6 +49,13 @@ attention runs a pass per sequence (``decode.attn256_steps``' "Several sequences
 (``gdn_steps``' "Several sequences": its words in its header object, its rows drained into its objects, its outputs
 into its slots of gdn_out's staged x; a PARO checkpoint's: rot_g's, and the attention's passes write rot_o's), and every
 slot's numbers are those of a step of its sequence alone.
+
+Map: ``_plan`` (the buffers' layout), ``_load`` / ``_load_attention`` / ``_load_gdn`` (the static objects), ``_groups``
+/ ``_sp`` / ``_meta_writes`` (the phases' metadata objects: M_SP per phase, the MoE templates, hc's and QSA's; a PARO
+checkpoint's: ``paro_steps``), ``_build`` / ``_build_hc`` (a step's transaction per slot count and sub-steps),
+``_phase`` (a phase's weights, inputs and outputs), ``_set_position`` / ``_set_parts`` / ``_set_branch`` (a step's
+patches), ``step`` / ``accept`` (the GDN layers' lazy commit), ``_lm_phase`` / ``logits_of``, ``snapshot`` /
+``restore``.
 """
 
 import dataclasses

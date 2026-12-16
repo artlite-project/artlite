@@ -61,22 +61,19 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
         return;
     }
 {% endif %}
-{% if rot and packed %}
-    const int nx = m[{{ M_NX }}] - ((flags & {{ F_PSQ }}) ? (m[{{ M_NS }}] == 1 ? {{ SLOTS }} : (m[{{ M_NS }}] == 2 ? {{ SLOTS // 2 }} : (m[{{ M_NS }}] <= 4 ? {{ SLOTS // 4 }} : 1))) : 0);
-    // (F_PSQ: the partial sums object counted in as an object's strips, for the other cores)
-{% elif rot %}
-    const int nx = m[{{ M_NX }}] - ((flags & {{ F_PSQ }}) ? 1 : 0);  // (F_PSQ: the partial sums object counted in)
-{% else %}
-    const int nx = m[{{ M_NX }}];
-{% endif %}
     st->ns = m[{{ M_NS }}];
-{% if packed and SLOTS >= 8 %}
-    const int sp = m[{{ M_SP }}], lper = {{ lper("sp", SLOTS) }};  // (the host's: gdn_out 8)
-{% elif packed %}
-    const int sp = m[{{ M_NS }}] == 1 ? 1 : (m[{{ M_NS }}] == 2 ? 2 : 4), lper = {{ lper("sp", 4) }};
+{% if packed %}
+    // (the input's slots per k block, log2 of its objects' strips: ``counts.input_lper``, as the model cores')
+    const int sp = {{ IN_SP }}, lper = {{ IN_LPER }};
 {% elif rot %}
     const int lper = 0;  // (inputs of the design's slots: an object a strip; the rotations read S_SP)
     st->sp = {{ SLOTS }};
+{% endif %}
+{% if rot %}
+    // (F_PSQ: the partial sums object counted in as an object's strips, for the other cores)
+    const int nx = m[{{ M_NX }}] - ((flags & {{ F_PSQ }}) ? 1 << lper : 0);
+{% else %}
+    const int nx = m[{{ M_NX }}];
 {% endif %}
 {% if packed %}
     st->sp = sp;
@@ -174,10 +171,6 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
         st->ne = m[{{ M_NS }}] * {{ H8 // C_LEN }};
 {% endif %}
         st->esrc = {{ E_RES }};
-{% if packed %}
-        st->nxs = 1;  // (whole objects, not strips: a slot's half's partials each)
-        st->nxs1 = 0;
-{% endif %}
     }
 {% endif %}
 {% if post %}
@@ -200,11 +193,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
         st->nno = (nx + {{ NX_PER_NORM - 1 }}) / {{ NX_PER_NORM }};
     else
 {% if packed %}
-        st->nxp = (nx + (1 << lper) - 1) >> lper;  // (input objects of 1 << lper strips)
-{% if moe %}
-    if (flags & {{ F_COMB }})
-        st->nxp = nx;
-{% endif %}
+        st->nxp = (nx + (1 << lper) - 1) >> lper;  // (input objects of 1 << lper strips; a combine's: whole, lper 0)
 {% else %}
         st->nxp = nx;
 {% endif %}
@@ -302,14 +291,16 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
         // (F_RACT's [gate | up], an R phase's [v | r], F_RSLOT's 64-slot input: two k blocks' room a k block; F_RPS: the
         // partial sums object counted in M_NX, an R phase's A objects past its rotation objects in M_NT, for the other
         // cores: a padding object, skipped)
-        const int n = m[{{ M_RGN }}], per = 16 >> (2 - lper) >> ((flags & {{ F_RACT + F_RPOST + F_RSLOT }}) ? 1 : 0);
+        const int n = m[{{ M_RGN }}], lsp = {{ SLOTS.bit_length() - 1 }} - lper;  // (log2 of the input's slots per k block)
+        const int per = 16 >> lsp >> ((flags & {{ F_RACT + F_RPOST + F_RSLOT }}) ? 1 : 0);  // (as ``rotx``'s)
         st->nwp = (flags & {{ F_RPS }}) ? 1 : 0;
         st->naskip = st->nt;
         st->nt = 0;
         st->tl = 0;
         st->nrx = (m[{{ M_NX }}] >> lper) - st->nps;
 {% else %}
-        const int n = m[{{ M_RGN }}], per = 16 >> (2 - lper) >> ((flags & {{ F_RACT }}) ? 1 : 0);
+        const int n = m[{{ M_RGN }}], lsp = {{ SLOTS.bit_length() - 1 }} - lper;  // (log2 of the input's slots per k block)
+        const int per = 16 >> lsp >> ((flags & {{ F_RACT }}) ? 1 : 0);  // (as ``rotx``'s)
         st->nrx = m[{{ M_NX }}] >> lper;
 {% endif %}
         st->nxp = 0;

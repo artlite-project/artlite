@@ -1,4 +1,3 @@
-{% from "artlite/decode/protocol.macros.cc.jinja" import lper %}
 // The residual core of a DSpine drafter (``decode.dflash.core``'s docstring): RS_SQ and RS_MSG of a block of 16 rows, its
 // inputs of 16 slots a k block; its state words (``CONV_STATE``), its workspace: DFlashShape.conv_workspace()
 {{ VST }}
@@ -59,9 +58,8 @@ __attribute__((minsize)) void {{ p }}_vbegin(const {{ p }}_xo *__restrict x, {{ 
         al::copy<{{ 3 * RQ }}, 16>(ws->cs, x->f);
     } else if (!(flags & {{ F_MAIN }})) {
         st->nskip = m[{{ M_SKIP }}];
-    } else if (!(flags & {{ F_LOADR }})) {  // (its input objects: of 16 / M_SP strips)
-        const int sp = m[{{ M_SP }}], lper = {{ lper("sp", 16) }};
-        const int n = (m[{{ M_NX }}] + (1 << lper) - 1) >> lper;
+    } else if (!(flags & {{ F_LOADR }})) {  // (its input objects: ``counts.PhaseSkip.inputs``)
+{{ SKIP_INPUTS_N }}
         if (flags & {{ F_SQ }}) {
             if (!(m[{{ M_WIN }}] & {{ W_IN }}))
                 al::zero<128, 16>(ws->sq);
