@@ -844,7 +844,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         # the templates after its metadata, 8 slots: after the items)
         item_at, tpl_at = (M_ITEM, META) if S == 4 else (META, META + 96)
         return {"route": route, "SIDE": self.max_g - 1, "PLAN_SUBS": subs, "ITEM_AT": item_at, "TPL_AT": tpl_at,
-                "PLAN_META": meta, "ITEM_WORDS": iw, "route_page": len(self.pages) + 1 if self.route_page else 0}
+                "PLAN_META": meta, "ITEM_WORDS": iw, "route_page": self.helper_page("ROUTE")}
 
     @property
     def a_chain(self) -> int:

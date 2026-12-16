@@ -1,9 +1,23 @@
 """The decode overlay's paged code (``DecodeOverlayOperator``'s ``OverlayPages``): which kernels are code pages and
-their ids (the paged formats' GEMV pages from 1, then the helper's pages: ``route_page``, ``ink_page``, ``hc_page`` and
-QSA's, ``hcs_page``, ``model_pages``; the main core's ``att_page``), the second entries of the format pages (``pgh``,
-``pgm``, ``pgq``, ``pgp``, ``pgx``, the experts' acc), the page stores in the memtiles (``pg_store``, a store per core
-half: ``pg_split``) and their links (``page_store``, ``operators.paging``), the transaction that loads them
-(``page_prologue``) and the program's pager buffers, locks and flows (``_page_parts``).
+their ids (the paged formats' GEMV pages from 1, then the helper's pages in ``helper_feature_pages``' order: the
+routing's, the residual stream's, a combine's, the Engram's, QSA's, an hcd's and an hcu's, the model's; the main core's
+``att_page``), the second entries of the format pages (``pgh``, ``pgm``, ``pgq``, ``pgp``, ``pgx``, the experts' acc),
+the page stores in the memtiles (``pg_store``, a store per core half: ``pg_split``) and their links (``page_store``,
+``operators.paging``), the transaction that loads them (``page_prologue``, ``load_pages``) and the program's pager
+buffers, locks and flows (``_page_parts``).
+
+Where code goes, for every model on the overlay (``python -m tests.program_memory APP`` shows each core's room; the
+schedule ledger's core rows keep it per commit):
+
+- resident on the main and helper cores: the control code, the per-tile path (the GEMV dispatcher, a tile's command,
+  its collect and the resident fallback, the slots' epilogues) and the kernels that every phase runs. Per-phase code
+  in a page would cost two page loads a phase (its page, then the format's again);
+- a paged format is a page of each core half; per-tile work of one format is an entry of its page, ``optional`` where
+  the caller has a resident fallback (``pgx``: a page without room for it drops it, ``paging.link`` reports that);
+- the work of a command or phase of its own (once a layer or a step) is a page of its own on the core that runs it
+  (``helper_feature_pages``, ``att_page``), loaded once per use (86 cycles + ~0.39 us per KB of code), never resident;
+- the resident code is closed: whatever is added to it shrinks every page's room by its bytes, so it moves as many
+  bytes into a page. The model cores (GDN, attention) are full on the MoE designs and keep their own code.
 """
 
 import dataclasses
@@ -29,6 +43,7 @@ from .protocol import PG_BD, PG_CH, PG_PAGE_ID, PG_REQ_ID, PG_STATE, PG_STORE, P
 PG_ONE_CHANNEL, PG_SPLIT = 10, 14
 QSA_STORE_PAGES = 3  # (``pg_store``) the helpers' page store's room for QSA's five pages, in pages of PG_ROOM
 PG_ROOM = 3968  # (bytes) a page's code at most: a design of 8 slots leaves its main core ~3920 B past the resident code
+QSA_PAGES = ("IDX", "SCORE", "SEL", "GTH", "GUN")  # (QSA's pooled keys, scores, selection, the gather's outputs and units)
 
 
 class OverlayPages:
@@ -41,38 +56,54 @@ class OverlayPages:
         design of 8 slots' (the experts' accumulators and the strips of 8 slots)."""
         return self.moe and (self.rot or self.states or self.slots == 8) and bool(self.paged)
 
+    def helper_feature_pages(self) -> tuple[tuple[str, tuple[str, ...], str], ...]:
+        """The helper's pages past the paged formats', in the order of their ids (after the formats': ``helper_page``):
+        (name, entries, the resident kernel that calls them). ROUTE (``route_page``); a residual stream's INK (the step,
+        the partial sums, the coefficient sets) and MIX (the blends); a combine's HCC (``hcomb``, ``hinj``, ``hengh``:
+        phases without tiles), the Engram's sums and gates ENG and QSA's five (``QSA_PAGES``), at 8 slots an hcd's state
+        work HCD and an hcu's HCU (resident at 4 slots: ``hsstrip``); the model's (``model_pages``)."""
+        p, task = self.pfx, f"{self.pfx}_htask"
+        out = [("ROUTE", (f"{p}_pgr_route",), f"{p}_hbegin")] if self.route_page else []
+        if self.ink:
+            out += [("INK", (f"{p}_pgr_ink",), task), ("MIX", (f"{p}_pgr_mix",), task)]
+        if self.hc:
+            out += [("HCC", (f"{p}_pgr_hcc",), task), ("ENG", (f"{p}_pgr_eng",), task)]
+            out += [(n, (f"{p}_pgr_{n.lower()}",), task) for n in QSA_PAGES if self.qsa]
+            if self.slots == 8 and self.paged:
+                out += [("HCD", (f"{p}_pgr_hcd", f"{p}_pgr_hcoef"), task), ("HCU", (f"{p}_pgr_hcu",), task)]
+        return (*out, *self.model_pages)
+
+    def helper_page(self, name: str) -> int:
+        """The id of the helper's page ``name`` (``helper_feature_pages``), 0: none."""
+        names = [n for n, _, _ in self.helper_feature_pages()]
+        return len(self.pages) + 1 + names.index(name) if name in names else 0
+
     @property
     def ink_page(self) -> int:
-        """(states) The first of the helper's two pages of the residual stream's work (``pgr_ink``: the step, the partial
-        sums, the coefficient sets; then ``pgr_mix``: the blends; their ids after the formats' and the routing's pages), 0:
-        none."""
-        return len(self.pages) + 1 + int(self.route_page) if self.ink else 0
+        """(states) The id of the helper's INK page, MIX the next (``helper_feature_pages``), 0: none."""
+        return self.helper_page("INK")
 
     @property
     def hc_page(self) -> int:
-        """(hc) The helper's page of a combine's work (``hcomb``, ``hinj``, ``hengh``: phases without tiles; its id after
-        the formats' and the routing's pages; the Engram's sums and gates the next; QSA's pooled keys, scores, selection
-        and the gather's outputs and units the five after, ``pgr_idx``, ``pgr_score``, ``pgr_sel``, ``pgr_gth``,
-        ``pgr_gun``), 0: none."""
-        return len(self.pages) + 1 + int(self.route_page) if self.hc else 0
+        """(hc) The id of the helper's HCC page, ENG and QSA's the next (``helper_feature_pages``), 0: none."""
+        return self.helper_page("HCC")
 
     @property
     def hcs_page(self) -> int:
-        """(hc, 8 slots) The helper's page of an hcd's state work (``pgr_hcd``, ``pgr_hcoef``) and the next of an hcu's
-        (``pgr_hcu``), their ids after QSA's (``hc_page``): its program memory at 8 slots, the slots 4 .. 7 work and the
-        GDN core's turns resident; 0: resident (``hsstrip``)."""
-        return self.hc_page + 2 + 5 * int(self.qsa > 0) if self.hc and self.slots == 8 and self.paged else 0
+        """(hc, 8 slots) The id of the helper's HCD page, HCU the next (``helper_feature_pages``), 0: their work resident
+        (``hsstrip``)."""
+        return self.helper_page("HCD")
 
     @property
     def model_pages(self) -> tuple[tuple[str, tuple[str, ...], str], ...]:
-        """The model's pages of the helper (name, entries, the resident kernel that calls them), their ids after the
-        design's (``model_page``)."""
+        """The model's pages of the helper (name, entries, the resident kernel that calls them), the last of
+        ``helper_feature_pages``."""
         return ()
 
     @property
     def model_page(self) -> int:
-        """The id of the model's first page of the helper (``model_pages``)."""
-        return len(self.pages) + 1 + self.helper_pages - len(self.model_pages)
+        """The id of the model's first page of the helper (``model_pages``), 0: none."""
+        return self.helper_page(self.model_pages[0][0]) if self.model_pages else 0
 
     @property
     def pg_pairs(self) -> bool:
@@ -111,11 +142,8 @@ class OverlayPages:
 
     @property
     def helper_pages(self) -> int:
-        """(paged formats) The helper's pages past the formats': the routing's (``route_page``), the residual stream's two
-        (``ink_page``), a combine's, the Engram's and QSA's five (``hc_page``), at 8 slots an hcd's and an hcu's
-        (``hcs_page``), the model's (``model_pages``)."""
-        return int(self.route_page) + 2 * int(self.ink) + (2 + 5 * int(self.qsa > 0)) * int(bool(self.hc)) + \
-            2 * int(bool(self.hcs_page)) + len(self.model_pages)
+        """(paged formats) The helper's pages past the formats' (``helper_feature_pages``)."""
+        return len(self.helper_feature_pages())
 
     @property
     def pg_split(self) -> bool:
@@ -206,27 +234,10 @@ class OverlayPages:
                 assert not self.qtails, "hc: no qtails designs (``pgq``, the pages' second entries)"
                 for name, entry in pgm.items():
                     pages[name] = (*pages[name], entry)
-                calls[f"{self.pfx}_hmix"] = tuple(pgm.values())
-            if h == 1 and self.route_page:  # (the routing: the helper's page after the formats', ``route_page``)
-                pages["ROUTE"] = calls[f"{self.pfx}_hbegin"] = (f"{self.pfx}_pgr_route",)
-            if pgm:
-                calls[f"{self.pfx}_hbegin"] = (*calls.get(f"{self.pfx}_hbegin", ()), *pgm.values())
-            if h == 1 and self.hc_page:  # (a combine's work and the Engram's: the helper's pages after those, ``hc_page``)
-                pages["HCC"] = (f"{self.pfx}_pgr_hcc",)
-                pages["ENG"] = (f"{self.pfx}_pgr_eng",)
-                calls[f"{self.pfx}_htask"] = (f"{self.pfx}_pgr_hcc", f"{self.pfx}_pgr_eng")
-                if self.qsa:  # (QSA's pooled keys, scores, selection and gather: the ones after them)
-                    for name in ("IDX", "SCORE", "SEL", "GTH", "GUN"):
-                        pages[name] = (f"{self.pfx}_pgr_{name.lower()}",)
-                        calls[f"{self.pfx}_htask"] += pages[name]
-                if self.hcs_page:  # (8 slots: an hcd's and an hcu's state work, ``hcs_page``)
-                    pages["HCD"] = (f"{self.pfx}_pgr_hcd", f"{self.pfx}_pgr_hcoef")
-                    pages["HCU"] = (f"{self.pfx}_pgr_hcu",)
-                    calls[f"{self.pfx}_htask"] += pages["HCD"] + pages["HCU"]
-            if h == 1 and self.ink_page:  # (the residual stream's work: the helper's page after those, ``ink_page``)
-                pages["INK"] = (f"{self.pfx}_pgr_ink",)
-                pages["MIX"] = (f"{self.pfx}_pgr_mix",)
-                calls[f"{self.pfx}_htask"] = (f"{self.pfx}_pgr_ink", f"{self.pfx}_pgr_mix")
+                calls[f"{self.pfx}_hmix"] = calls[f"{self.pfx}_hbegin"] = tuple(pgm.values())
+            for name, entries, caller in self.helper_feature_pages() if h == 1 else ():
+                pages[name] = entries
+                calls[caller] = (*calls.get(caller, ()), *entries)
             if h == 1 and self.qtails and self.moe:  # (a gate / up group's epilogue: an entry of every format's page, the
                 # page of its tiles' format is in: ``hqgu``)
                 pgq = {gemv.page_name(g): f"{self.pfx}_pgq_{'_'.join(f.lower() for f in g)}" for g in self.pages}
@@ -241,9 +252,6 @@ class OverlayPages:
                 pages["ATT"] = (f"{self.pfx}_pgr_mgate", f"{self.pfx}_pgr_mrelay")
                 calls[f"{self.pfx}_mgate"] = pages["ATT"][:1]
                 calls[f"{self.pfx}_mrelay"] = pages["ATT"][1:]
-            for name, entries, caller in self.model_pages if h == 1 else ():  # (the model's, ``model_pages``)
-                pages[name] = entries
-                calls[caller] = (*calls.get(caller, ()), *entries)
             pgx = {gemv.page_name((f,)): f"{self.pfx}_pgx_{f.lower()}" for f, _ in self.xpages} if h == 0 else {}
             for name, entry in pgx.items():  # (an expert format's page: its tiles' collect, where it has room)
                 assert len(pages[name]) == 1, f"{name}: collect calls the page's entry 1"
