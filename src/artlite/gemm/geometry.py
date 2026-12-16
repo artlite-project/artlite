@@ -406,7 +406,8 @@ class Geometry:
         KA = k_rep * K // groups * (2 if dual else 1)
         a_k0, a_K = spec.a_cols[0], spec.a_cols[1] or KA
         assert a_k0 % kc == 0 and a_k0 + KA + (COLS - 1) * spec.a_split <= a_K
-        assert not spec.a_split or (dq_core and spec.a_split % KT == 0 and k_rep == 1 and groups == 1), "a_split: GemmQd"
+        assert not spec.a_split or (spec.a_split % KT == 0 and k_rep == 1 and groups == 1 and not spec.dual
+                                    and not spec.ptail and spec.ptail_part < 0), "a_split: plain passes"
         if spec.w_res and not (dq_core and k_rep == 1 and groups == 1 and not (silu or spec.a_split or spec.mc_param
                                or spec.ptail or spec.qt or spec.dual) and spec.ptail_part < 0 and spec.run == 1
                                and K % kc == 0):

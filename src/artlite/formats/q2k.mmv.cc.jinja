@@ -90,10 +90,11 @@ __attribute__((noinline)) void {{ p }}_q2k_tab8(const uint8_t *__restrict hw, co
 }
 
 {% endif %}
-// super-blocks 2 H, 2 H + 1 of a Q2_K tile: y[g][32] (rows 8 g ..) += their rows against xp (their 64 panels)
+// super-blocks 2 H, 2 H + 1 of a Q2_K tile: y[g][32] (rows 8 g ..) += their rows against xp (their 64 panels){{ "; ys:
+// the second super-block's rows at y + ys (row groups)" if rg else "" }}
 template <int H>
 __attribute__((noinline)) void {{ p }}_q2k(uint8_t *__restrict a, const al::panel *__restrict xp,
-                                           const {{ p }}_xs *__restrict xs, float *__restrict y, {{ p }}_q2k_s *__restrict scr)
+                                           const {{ p }}_xs *__restrict xs, float *__restrict y, {{ p }}_q2k_s *__restrict scr{{ ", int ys" if rg else "" }})
 {
 {% if slots == 8 %}
     uint8_t *hw = scr->hw;
@@ -104,12 +105,12 @@ __attribute__((noinline)) void {{ p }}_q2k(uint8_t *__restrict a, const al::pane
     {{ p }}_k23al(a + {{ 4 * R2 * 16 }} + {{ 4 * R2 * 2 }} * H, hw + 1024, 2, {{ 4 * R2 }});  // (d | dmin)
     AIE_LOOP_NO_UNROLL
     for (int u = 0; u < 2; u++) {
-        {{ p }}_q2k_tab8(hw, xs + (2 + 2 * H + u), sct, yu, dg, y, u);
+        {{ p }}_q2k_tab8(hw, xs + (2 + 2 * H + u), sct, yu, dg, y{{ " + u * ys" if rg else "" }}, u);
         AIE_LOOP_NO_UNROLL
         for (int h = 0; h < 2; h++) {  // (sub-blocks 8 h ..: the offsets with the first half's)
             {{ p }}_q2k_mm8(al::step<16>(al::step<32>(xp, u), h),
                             a + {{ 4 * R2 * NW2 }} + {{ 4 * R2 * 16 }} * (2 * H + u) + {{ 4 * R2 * 8 }} * h, c);
-            {{ p }}_k23scg<4, 8, 256, 64, 8, 128>(c, sct + 64 * h, h ? zy : yu, h ? 0 : 64, dg, y);
+            {{ p }}_k23scg<4, 8, 256, 64, 8, 128>(c, sct + 64 * h, h ? zy : yu, h ? 0 : 64, dg, y{{ " + u * ys" if rg else "" }});
         }
     }
 {% else %}
@@ -122,9 +123,9 @@ __attribute__((noinline)) void {{ p }}_q2k(uint8_t *__restrict a, const al::pane
     for (int u = 0; u < 2; u++) {
         const {{ p }}_xs *xs16 = xs + (2 + 2 * H + u);
         const uint8_t *w = a + {{ 4 * R2 * NW2 }} + {{ 4 * R2 * 16 }} * (2 * H + u);
-        {{ p }}_q2k_tab(hw, xs16, sct, yu, dg, y, u);
+        {{ p }}_q2k_tab(hw, xs16, sct, yu, dg, y{{ " + u * ys" if rg else "" }}, u);
         {{ p }}_q2k_mm(al::step<32>(xp, u), w, c);
-        {{ p }}_k23sc(c, sct, yu, dg, y);
+        {{ p }}_k23sc(c, sct, yu, dg, y{{ " + u * ys" if rg else "" }});
     }
 {% endif %}
 }

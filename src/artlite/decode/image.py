@@ -44,6 +44,7 @@ from ..formats import FORMATS, choose_tile_bytes, gu_tiles, has_tile_format, iq1
 from ..gguf_model import GGUFFile, QTensor
 from ..operators.design import COLS
 from ..paro import ParoTensor
+from .gemv import RG_ALL, RG_FORMATS
 from .protocol import NX_PER_NORM, OBJ_K, POST_K
 from .screen import HALF, derived, plane_rows
 
@@ -411,6 +412,7 @@ class TileImage:
             fmt = fmts[0]
             R = self.R[fmt]
             assert G == 1 or rows.shape[1] % (R * G) == 0, (name, bname)
+            assert G == 1 or cat or fmt in RG_FORMATS + RG_ALL, f"{name}: {fmt} tiles have no decode kernel of row groups"
             pairs = all(self.qtype(t) == "F32" for t in tensors) and bool((rows[rows >= 0] % 2).any())
             # (a tail tile's halves: the super-block split's)
             pt = half and not pairs and not slot(fmt).mmv_split(fmt, self.nsb) and self.pairs(name, bname, fmt, R)

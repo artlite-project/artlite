@@ -3,7 +3,8 @@
 ``tile_format``.) Of an F32 tensor (an MoE router's rows), two planes per row: hi = bfp16(w) and lo = bfp16(w - hi)
 (``decode.image.Block``), whose sum is w to ~3e-5.
 
-Prefill: GemmQ's tile-major permutation delivers them as MMUL B panels (no dequant). Decode: the panels against the x
+Prefill: GemmQ's tile-major permutation delivers them as MMUL B panels (no dequant); GemmQd's dequantizing core copies
+them into its D objects (its row groups, byte C: Qwen4's HC up of a BF16 mixer). Decode: the panels against the x
 panels as they are (``_MMV``)."""
 
 from typing import ClassVar
@@ -14,7 +15,7 @@ from ml_dtypes import bfloat16
 from ..operators import bfp16, templating
 from .common import Slot, TileFormat
 
-# GemmQ: no dequant (the tile-major Q4 dequant renders unused)
+# GemmQ: no dequant (the tile-major Q4 dequant renders unused); GemmQd: a copy
 _GEMM = templating.source("artlite/formats/bf16.gemm.cc.jinja")
 
 # the decode GEMV (``decode.gemv``): the tile's panels are MMUL B operands
@@ -48,6 +49,9 @@ class Bf16Slot(Slot):
         T = op.tiles
         assert T % 2 == 0, "whole 16-row blocks"
         return [(T, 144), (4, 144 * T), (144, 1)], [(2 * T, 288), (8, 18), (2, 144), (18, 1)]
+
+    def qd_scratch(self, op: object) -> dict[str, tuple[int, int]]:
+        return {"ws": (1, 64), "hb": (1, 64)}  # (none used)
 
     def mmv_slots(self, fmt: str) -> tuple[int, ...]:
         return (4, 8)

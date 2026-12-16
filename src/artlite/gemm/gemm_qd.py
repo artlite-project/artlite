@@ -91,7 +91,7 @@ class GemmQdOperator(GemmQOperator):
         self.T = kw.pop("M")
         step = mac_rows * m
         super().__init__(nrows=mac_rows, M=-(-self.T // step) * step, m=m, **kw)
-        assert self.dequant, "GemmQd: dequantized tile formats"
+        assert self.dequant or self.fmt == "BFP16", "GemmQd: dequantized tile formats, BFP16's copied"
         assert not self.ptail, "GemmQd: passes of one row tile each (no pass pairs)"
         assert not self.pingpong or self.k_tiles % 2 == 0
         # two C tiles (a pass's halves), each in halves 16 KB apart (``csplit``, plan g1s): the MAC loop's blocks

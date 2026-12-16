@@ -1,12 +1,13 @@
-{# one body: NS sub-block pairs, the rows at pitch (a row of 32: sum2; 8 slots: 64: c8) #}
-{% macro q2k_mm(name, ns, pitch, fin) -%}
+{# one body: NS sub-block pairs of tiles of R rows, the rows at pitch (a row of 32: sum2; 8 slots: 64: c8), the codes
+   centered at -zp #}
+{% macro q2k_mm(name, ns, pitch, fin, R, zp) -%}
 __attribute__((noinline)) void {{ p }}_{{ name }}(const al::panel *__restrict xp, const uint8_t *w, bfloat16 *__restrict c)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     al::BInR<aie_dm_resource::a> xs(xp);
     const v64uint8 m3 = broadcast_to_v64uint8((unsigned char)3), m12 = broadcast_to_v64uint8((unsigned char)12);
     v64bfp16ebs8 N2, A0, A1, A2, A3, B0, B1, B2, B3;  // (the zero point, the codes & 3, the codes & 12 per row group)
-    N2.mantissa = broadcast_to_v64int8(-2);
+    N2.mantissa = broadcast_to_v64int8({{ zp }});
     N2.exponent = al::e8(0x85);
     A0.exponent = A1.exponent = A2.exponent = A3.exponent = al::e8(0x85);
     B0.exponent = B1.exponent = B2.exponent = B3.exponent = al::e8(0x83);
@@ -16,7 +17,7 @@ __attribute__((noinline)) void {{ p }}_{{ name }}(const al::panel *__restrict xp
     for (int s = 0; s < {{ ns }}; s++) {
         const v64bfp16ebs8 x0 = xs.pop(), x1 = xs.pop();
         v16int32 lo, hi;
-        {{ p }}_k23w2(o, {{ 4 * R2 }}, lo, hi);
+        {{ p }}_k23w2(o, {{ 4 * R }}, lo, hi);
         const v64accfloat Z = mac_8x8_8x8T(x1, 1, N2, 1, mul_8x8_8x8T(x0, 1, N2, 1));
 {% for g in range(4) %}
         {
@@ -26,27 +27,39 @@ __attribute__((noinline)) void {{ p }}_{{ name }}(const al::panel *__restrict xp
             aie::store_v(pc + {{ pitch * g }}, {{ p }}_{{ fin }}(mac_8x8_8x8T(x1, 1, B{{ g }}, 0, mac_8x8_8x8T(x0, 1, A{{ g }}, 0, Z))));
         }
 {% endfor %}
-        o += {{ 4 * R2 }};
+        o += {{ 4 * R }};
         pc += {{ 4 * pitch }};
     }
 }
 {%- endmacro %}
-// ---- the sub-block sums of 2-bit code words (Q2_K's, and Q6_K's high plane: ``q6h``): codes [sb][word j 16] of
-// {{ R2 }} rows (word j = sub-block j: nibble b = c(16 j + b) + 4 c(16 j + 8 + b)), word-major
+// ---- the sub-block sums of 2-bit code words (Q2_K's, Q6_K's high plane's: ``q6h``, Q2_0's: ``q20``): codes [sb][word
+// j 16] (word j = sub-block j: nibble b = c(16 j + b) + 4 c(16 j + 8 + b)), word-major
+{% if R2 is defined %}
 
-// c_j,g = bf16(C[hi rows] + C[lo rows]) -> c [j][g 4][32] for the 16 sub-blocks j of a super-block, every row group:
-// C = x(2 j) (w & 3 - 2) + x(2 j + 1) ((w & 12) / 4 - 2) (w: word j's row group, realigned from the tile: o the super-block's
-// first word; xp: its 32 panels; the -2: x against a constant panel, once per sub-block for the four groups); the panels'
-// exponents set outside the loop (a code panel: one vband)
-{{ q2k_mm("q2k_mm", 16, 32, "sum2") }}
+// c_j,g = bf16(C[hi rows] + C[lo rows]) -> c [j][g 4][32] for the 16 sub-blocks j of a super-block of {{ R2 }} rows, every
+// row group: C = x(2 j) (w & 3 - 2) + x(2 j + 1) ((w & 12) / 4 - 2) (w: word j's row group, realigned from the tile: o the
+// super-block's first word; xp: its 32 panels; the -2: x against a constant panel, once per sub-block for the four
+// groups); the panels' exponents set outside the loop (a code panel: one vband)
+{{ q2k_mm("q2k_mm", 16, 32, "sum2", R2, -2) }}
 {% if slots == 8 %}
 
 // (8 slots) _q2k_mm's for 8 sub-blocks (half a super-block: xp its 16 panels, w its first word) -> c [s 8][g 4][64] =
 // bf16(C)
-{{ q2k_mm("q2k_mm8", 8, 64, "c8") }}
+{{ q2k_mm("q2k_mm8", 8, 64, "c8", R2, -2) }}
+{% endif %}
+{% endif %}
+{% if R20 is defined %}
+
+// (Q2_0: {{ R20 }} rows) _q2k_mm's with the codes centered at 1: the sums of the weights w / d = c - 1
+{{ q2k_mm("q20_mm", 16, 32, "sum2", R20, -1) }}
+{% if slots == 8 %}
+
+// (Q2_0, 8 slots) _q2k_mm8's centered at 1
+{{ q2k_mm("q20_mm8", 8, 64, "c8", R20, -1) }}
+{% endif %}
 {% endif %}
 
-// The scratch of Q2_K's and Q6_KH's dispatchers: the header's words realigned hw (``_k23al``), the tables sct, the
+// The scratch of Q2_K's, Q6_KH's and Q2_0's dispatchers: the header's words realigned hw (``_k23al``), the tables sct, the
 // offsets' sums yu, d dg, (8 slots) 64 fp32 zeros zy, the sums c (8 slots: [s 8][g 4][64])
 {% if slots == 8 %}
 {{ region_struct(p ~ "_q2k_s", {"hw": 0, "sct": 1280, "yu": 2304, "dg": 3328, "zy": 3392, "c": 3648, "size": 7744}, sct="bfloat16",

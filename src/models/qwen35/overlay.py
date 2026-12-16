@@ -274,6 +274,9 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         paged = paged_formats(gguf, fmts, wide=cfg.moe and max(img.R[f] for f in fmts) > 16, rot=self.paro,
                               nbytes=tiles if self.paro else None, slots=slots)  # (PARO: its image's rows, not the
         # file's F16 tensors)
+        if cfg.hc and not paged:  # (hyper-connections: the helper's work in pages, ``decode.design``; a design of few
+            # formats, an MTP block's Q4_K and BFP16 with a Q5_K head, pages them all)
+            paged = tuple(sorted(fmts))
         self.op = QwenDecodeOperator(hidden=self.H, rows={f: img.R[f] for f in sorted(fmts)}, tile_bytes=img.tile_bytes,
                                       **({"rot": True} if self.paro else {}),
                                       eps=cfg.rms_norm_eps, gdn=self.gsh, attn=self.ash,

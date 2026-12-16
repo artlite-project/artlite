@@ -327,6 +327,20 @@ def _q6h(fmt: str, f: dict[str, np.ndarray], x: MmvX) -> np.ndarray:
     return ((_hilo(Y0) + _hilo(Y1)) * d.T[None]).sum(1)
 
 
+def _q20(fmt: str, f: dict[str, np.ndarray], x: MmvX) -> np.ndarray:
+    # (w = d (q - 1), d per 64 k: c = bf16(sum (q - 1) X_a) per 16-k sub-block, the codes centered against the panels'
+    # rows (Q2_K's sums at zero point 1); per super-block hilo(sum c d), sums in fp32; 8 slots: per half super-block)
+    q = f["q"].astype(np.float64) - 1
+    R, K = q.shape
+    nsb = K // 256
+    C = np.einsum("ask,rsk->asr", x.X.reshape(8, K // 16, 16), q.reshape(R, K // 16, 16))
+    d = np.repeat(_bf64(f["d"]).reshape(R, K // 64), 4, 1).reshape(R, nsb, 16)
+    cs = np.einsum("sbjr,rbj->sbjr", x.csum(C).reshape(x.slots, nsb, 16, R), d)
+    if x.slots == 4:
+        return _hilo(cs.sum(2)).sum(1)
+    return (_hilo(cs[:, :, :8].sum(2)) + _hilo(cs[:, :, 8:].sum(2))).sum(1)
+
+
 def _q3k(fmt: str, f: dict[str, np.ndarray], x: MmvX) -> np.ndarray:
     # (w = d sc (q - 4): per super-block hilo(sum c sc) d, c = bf16(sum (q - 4) X_a): the codes centered against the
     # panels' rows; sums in fp32)
@@ -428,13 +442,13 @@ def _bfp16(fmt: str, f: dict[str, np.ndarray], x: MmvX) -> np.ndarray:
     return x.fold(C)
 
 
-_REFS = {"Q4_0": _q4, "Q4_1": _q4, "Q4_1_64": _q4, "Q8_0": _q8, "Q4_K": _q4k, "Q5_K": _q5k, "Q6_K": _q6k, "Q2_K": _q2k, "Q3_K": _q3k,
+_REFS = {"Q4_0": _q4, "Q4_1": _q4, "Q4_1_64": _q4, "Q8_0": _q8, "Q4_K": _q4k, "Q5_K": _q5k, "Q6_K": _q6k, "Q2_K": _q2k, "Q2_0": _q20, "Q3_K": _q3k,
          "IQ1_S": _iq1, "IQ1_M": _iq1, "IQ2_XXS": _iq2, "IQ2_XS": _iq2, "IQ2_S": _iq2, "IQ3_XXS": _iq3, "IQ3_S": _iq3s, "IQ4_NL": _iq4, "IQ4_XS": _iq4,
          "NVFP4": _nvfp4, "BFP16": _bfp16, "Q6_KH": _q6h, "Q8_0H": _q8h, "P4_128": _p4, "P5_128": _p4}
 
 
 # (the formats with kernels of 8 slots)
-GEMV8_FORMATS = ("Q4_0", "Q4_1", "Q4_1_64", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "Q2_K", "Q3_K", "IQ1_S", "IQ1_M", "IQ2_XXS", "IQ2_XS",
+GEMV8_FORMATS = ("Q4_0", "Q4_1", "Q4_1_64", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "Q2_K", "Q2_0", "Q3_K", "IQ1_S", "IQ1_M", "IQ2_XXS", "IQ2_XS",
                  "IQ2_S", "IQ3_XXS", "IQ3_S", "IQ4_NL", "IQ4_XS", "NVFP4", "BFP16", "Q6_KH", "Q8_0H", "P4_128",
                  "P5_128")
 
@@ -530,29 +544,35 @@ class MmvOperator(ArtcOperator):
     into the second one's memory.
 
     Args: A (n_tiles tile_bytes uint8), X (x panels + sum panels of a chunk, uint8), OUT (n_tiles x ``y_floats`` fp32:
-    [g][slot][r]; row groups: G blocks of ``y_floats(slots)``, the first core's G / 2, then the second's)."""
+    [g][slot][r]; row groups: G blocks of ``yb`` floats, the first core's G / 2, then the second's)."""
 
     def __init__(self, *, fmt: str = "Q4_K", n_tiles: int = 4, tile_bytes: int = 9280, nsb: int = 4, win: bool = False,
                  slots: int = SLOTS, G: int = 1, compact: bool | str = False, lanes: int = 1,
-                 small_stack: bool = False):
+                 small_stack: bool = False, wide: bool = False):
         """win: event0 / event1 around each core's half tile (the profiling skill's counters); slots: the design's token
-        slots (``decode.gemv``); G: the tiles as row groups of a qtails design (``render(rg_all=)``: 4, B_G4, gives each
-        super-block's rows a separate group; 8, B_G8, each half super-block's); compact: the format's compact kernels
+        slots (``decode.gemv``); G: the tiles as row groups (4, B_G4, gives each super-block's rows a separate group; 8,
+        B_G8, each half super-block's) of a qtails design (``render(rg_all=)``: tiles of 16 rows) or, at 8 slots or with
+        tiles of more than 16 rows, of an MoE design's expert downs (``gemv.RG_FORMATS``, B_G4: a group's block of 32 rows
+        in a wide frame, ``decode.design``'s ``yb``); compact: the format's compact kernels
         (``render(compact=)``; a name: that key, such as "Q5_K.qh"); lanes: a step of that many lanes of 8 slots
         (``render(lanes=)``: X holds each lane's x panels, then each lane's sum panels; OUT a tile's lanes' outputs in a
-        row); small_stack: the kernels' forms for ``design.STACK8``'s stacks (``render(small_stack=)``)."""
+        row); small_stack: the kernels' forms for ``design.STACK8``'s stacks (``render(small_stack=)``); wide: (G > 1) a
+        wide frame's MoE design (``decode.design``: a format of more than 16 rows; tiles of 16 rows or fewer too, such as
+        an HC mixer's BFP16 up) instead of a qtails one."""
         self.fmt, self.n_tiles, self.tile_bytes, self.win, self.slots, self.G = fmt, n_tiles, tile_bytes, win, slots, G
         self.compact, self.lanes, self.small_stack = compact, lanes, small_stack
         assert lanes == 1 or (slots == 8 and G == 1), (lanes, slots, G)
-        assert G in (1, 4, 8) and (G == 1 or (slots == 4 and not row_split(fmt, nsb))), (G, fmt)
+        assert G in (1, 4, 8) and (G == 1 or not row_split(fmt, nsb)), (G, fmt)
+        self.rg_all = G > 1 and slots == 4 and tile_rows_of(fmt, tile_bytes, nsb) <= 16 and not wide  # (qtails')
+        assert G in (1, 4) or self.rg_all, (G, fmt, slots)
         self.chunk = Chunk(nsb, slots)
         self.rows = tile_rows_of(fmt, tile_bytes, nsb)
         self.hy = helper_y(fmt, nsb)  # (where the second core's rows go)
         # (a core's output: [g][slot][r], 4 row groups for tiles of more than 16 rows)
         self.yn = (4 * 8 * slots) if self.rows > 16 and not row_split(fmt, nsb) else y_floats(slots)
-        if G > 1:  # (a core's G / 2 groups of R <= 16 rows, ``y_floats`` apart; the second core's after the first's)
-            assert self.rows <= 16, self.rows
-            self.yn = self.hy = G // 2 * y_floats(slots)
+        self.yb = 4 * 8 * slots if self.rows > 16 or wide else y_floats(slots)  # (a row group's block)
+        if G > 1:  # (a core's G / 2 groups, ``yb`` apart; the second core's after the first's)
+            self.yn = self.hy = G // 2 * self.yb
         self.y_floats = (self.yn + self.hy) * lanes
         super().__init__()
 
@@ -571,8 +591,8 @@ class MmvOperator(ArtcOperator):
         npan, nxs = L * ch.xp // PANEL, L * ch.xs // xs_slot(self.slots)
         rg = self.G > 1
         yn = self.yn * L
-        return render("mmvh", [self.fmt], tile_bytes=self.tile_bytes, nsb=ch.nsb, slots=self.slots, rg=rg, rg_all=rg,
-                      yb=y_floats(self.slots), compact=((self.compact if isinstance(self.compact, str) else self.fmt),)
+        return render("mmvh", [self.fmt], tile_bytes=self.tile_bytes, nsb=ch.nsb, slots=self.slots, rg=rg,
+                      rg_all=self.rg_all, yb=self.yb, compact=((self.compact if isinstance(self.compact, str) else self.fmt),)
                       if self.compact else (),
                       lanes=(L, ch.xp, ch.xs, self.yn) if L > 1 else None, small_stack=self.small_stack) + f"""
 // x: the x panels, then the sum panels

@@ -8,7 +8,7 @@ ggml blocks along the row (the reduction dimension K of a linear layer).
 losslessly (only fp16 scales become bf16, NPU side). ``dequantize`` gives
 the fp32 weights the ggml reference would compute.
 
-Supported: F32, F16, BF16, Q4_0, Q4_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S,
+Supported: F32, F16, BF16, Q4_0, Q4_1, Q8_0, Q2_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S,
 IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS, NVFP4 (their tables: gguf-py's, ``iq1_grid``, ``iq2_grid``, ``iq3xxs_grid``,
 ``iq3s_grid``, ``IQ4_VALUES``, ``MXFP4_VALUES``, ``UE4M3_HALF``). A tensor of another type is listed
 (``tensor_info``: its size unknown, None) and raises NotImplementedError when read.
@@ -58,6 +58,7 @@ class QTensor:
         Q4_0:  d (rows, cols/32) f32 (fp16 values), q (rows, cols) u8 in [0, 15]; w = d (q - 8)
         Q4_1:  d, m (rows, cols/32), q u8 in [0, 15];                              w = d q + m
         Q8_0:  d (rows, cols/32), q (rows, cols) i8;                               w = d q
+        Q2_0:  d (rows, cols/64), q (rows, cols) u8 in [0, 3];                     w = d (q - 1)
         Q4_K:  d, dmin (rows, cols/256), sc, mn (rows, cols/256, 8) u8 in [0, 63],
                q u8 in [0, 15];                          w = d sc_j q - dmin mn_j (j = 32-group)
         Q5_K:  as Q4_K, q u8 in [0, 31] (the high bit from the qh plane)
@@ -121,6 +122,10 @@ class QTensor:
         if t == "Q8_0":
             b = self.blocks(34)
             return {"d": _f16(b[..., 0:2]), "q": np.ascontiguousarray(b[..., 2:]).view(np.int8).reshape(self.rows, self.cols)}
+        if t == "Q2_0":  # (element j of a 64-block: bits 2 (j % 4) of qs[j / 4])
+            b = self.blocks(18)
+            q = (b[..., 2:, None] >> np.arange(0, 8, 2, dtype=np.uint8)) & 3
+            return {"d": _f16(b[..., 0:2]), "q": q.reshape(self.rows, self.cols)}
         if t in ("Q4_K", "Q5_K"):
             b = self.blocks(144 if t == "Q4_K" else 176)
             s = b[..., 4:16]
@@ -305,6 +310,8 @@ class QTensor:
             w = f["d"][..., None] * f["q"].reshape(r, -1, 32) + f["m"][..., None]
         elif t == "Q8_0":
             w = f["d"][..., None] * f["q"].reshape(r, -1, 32).astype(np.float32)
+        elif t == "Q2_0":
+            w = f["d"][..., None] * (f["q"].reshape(r, -1, 64).astype(np.float32) - 1.0)
         elif t in ("Q4_K", "Q5_K"):
             a = f["d"][..., None] * f["sc"]  # (r, nb, 8)
             b = f["dmin"][..., None] * f["mn"]
@@ -417,7 +424,8 @@ _GGML_TYPES = {0: ("F32", 1, 4), 1: ("F16", 1, 2), 2: ("Q4_0", 32, 18), 3: ("Q4_
                10: ("Q2_K", 256, 84), 11: ("Q3_K", 256, 110), 12: ("Q4_K", 256, 144), 13: ("Q5_K", 256, 176),
                14: ("Q6_K", 256, 210), 16: ("IQ2_XXS", 256, 66), 17: ("IQ2_XS", 256, 74), 18: ("IQ3_XXS", 256, 98),
                19: ("IQ1_S", 256, 50), 20: ("IQ4_NL", 32, 18), 21: ("IQ3_S", 256, 110), 22: ("IQ2_S", 256, 82),
-               23: ("IQ4_XS", 256, 136), 29: ("IQ1_M", 256, 56), 30: ("BF16", 1, 2), 40: ("NVFP4", 64, 36)}
+               23: ("IQ4_XS", 256, 136), 29: ("IQ1_M", 256, 56), 30: ("BF16", 1, 2), 40: ("NVFP4", 64, 36),
+               42: ("Q2_0", 64, 18)}
 _BLOCKS = {name: (per, nb) for name, per, nb in _GGML_TYPES.values()}
 # the names of ggml's other tensor types (unsupported: their tensors raise, ``tensor``; their files' errors name them)
 _GGML_NAMES = {6: "Q5_0", 7: "Q5_1", 9: "Q8_1", 15: "Q8_K", 24: "I8", 25: "I16", 26: "I32", 27: "I64", 28: "F64",

@@ -420,12 +420,14 @@ CASES_PLANAR = [
                               "m": 48}),
     ("Q4_1", 14, 9280, 1024, {"M": 96, "K": 3072, "tiles": 10, "blocks": ((0, 2),), "region_rt": 20, "silu": True,
                               "m": 48, "mac_rows": 2}),
-    # word-major tiles ([word][row]: Q2_K, Q3_K; header units from before the tile, row-direct)
+    # word-major tiles ([word][row]: Q2_K, Q3_K, Q2_0; header units from before the tile, row-direct)
     ("Q2_K", 26, 9408, 1024, {"M": 192, "K": 3072, "tiles": 3, "blocks": ((0, 2), (6, 1)), "region_rt": 9}),
     ("Q2_K", 26, 9408, 1024, {"M": 192, "K": 3072, "tiles": 5, "blocks": ((0, 2),), "region_rt": 10, "silu": True}),
     ("Q3_K", 21, 9408, 1024, {"M": 192, "K": 8192, "tiles": 4, "blocks": ((0, 3),), "region_rt": 12, "kc_group": 2}),
     ("Q3_K", 22, 9856, 1024, {"M": 128, "K": 2048, "tiles": 6, "blocks": ((0, 2),), "region_rt": 12, "silu": True,
                               "mac_rows": 2}),
+    ("Q2_0", 32, 9280, 1024, {"M": 192, "K": 2048, "tiles": 3, "blocks": ((0, 2), (6, 1)), "region_rt": 9}),
+    ("Q2_0", 32, 9280, 1024, {"M": 192, "K": 2048, "tiles": 4, "blocks": ((0, 2),), "region_rt": 8, "silu": True}),
     # Gemma's Q4_0 tiles of 32 rows x 512 columns: 16-row sub-units, a header unit per 4 K chunks (groups of 4 and 1)
     ("Q4_0", 32, 9216, 512, {"M": 288, "K": 2560, "tiles": 2, "blocks": ((0, 5),), "region_rt": 10, "m": 96}),
     ("Q4_0", 32, 9216, 512, {"M": 288, "K": 2560, "tiles": 4, "blocks": ((0, 3),), "region_rt": 12, "silu": True,

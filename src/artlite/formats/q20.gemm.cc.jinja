@@ -1,0 +1,27 @@
+{% include "gemm/k23" %}
+// super-block sb's scales of the pass's rows: ws [16-row block][h 2][A rows 0 .. 7, A 8 .. 15, B 0 .. 7, B 8 .. 15][s 8]
+// [r 8] = d, -d of sub-block 8 h + s's 64-k block 2 h + s / 4 (the header word 2 sb + h: [r][d 2 h, d 2 h + 1]; zero for
+// the padding rows)
+void {{ p }}_hdr_sb(const uint32_t *__restrict hb, bfloat16 *__restrict ws, int32_t sb)
+{
+{% if "hdr" in ablate %}
+    return;
+{% endif %}
+    const uint32_t *__restrict dw = hb + ({{ hpad }} + 2 * sb) * {{ n }};
+    bfloat16 *__restrict o = ws;
+    int cq = 0;
+    AIE_LOOP_NO_UNROLL
+    for (int q = 0; q < {{ n // 8 }}; q++) {  // (16-row block, its rows 0 .. 7 or 8 .. 15) = (q / 2, q % 2)
+        AIE_LOOP_UNROLL_FULL
+        for (int h = 0; h < 2; h++) {
+            const aie::vector<bfloat16, 16> v = aie::load_v<16>((const bfloat16 *)(dw + h * {{ n }} + 8 * q));
+            const aie::vector<bfloat16, 64> A = aie::concat(aie::filter_even(v, 1).template grow_replicate<32>(),
+                                                            aie::filter_odd(v, 1).template grow_replicate<32>());
+            aie::store_v(o + 256 * h, A);
+            aie::store_v(o + 256 * h + 128, aie::neg(A));
+        }
+        o = add_2d_ptr(o, 448, 1, cq, 64);
+    }
+}
+
+{% include "gemm/q2dq" %}

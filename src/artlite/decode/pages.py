@@ -41,6 +41,8 @@ from .protocol import PG_BD, PG_CH, PG_PAGE_ID, PG_REQ_ID, PG_STATE, PG_STORE, P
 # paged formats whose pages a memtile channel's free BDs hold: one channel for both core halves next to a dense design of 4
 # slots (BDs 4 .. 23, two per format), a channel per core half in a design of 8 (BDs 10 .. 23, 34 .. 47)
 PG_ONE_CHANNEL, PG_SPLIT = 10, 14
+HELPER_BDS = 20  # (``pg_split``) the helpers' pages' BDs, the formats' and the others' (``helper_pages``): 28 .. 47, past an
+# MoE design's memtile channels' BDs 24 .. 27 (4 and 8 slots; ``paging``'s store check refuses a BD the design configures)
 QSA_STORE_PAGES = 3  # (``pg_store``) the helpers' page store's room for QSA's five pages, in pages of PG_ROOM
 PG_ROOM = 3968  # (bytes) a page's code at most: a design of 8 slots leaves its main core ~3920 B past the resident code
 QSA_PAGES = ("IDX", "SCORE", "SEL", "GTH", "GUN")  # (QSA's pooled keys, scores, selection, the gather's outputs and units)

@@ -3,8 +3,9 @@ combine) on the decode images (``qwen35.image.QwenImage``, ``flint.image.FlintIm
 GEMM's W argument copied to the device) of Qwen3.6-35B-A3B Q4_K_M (layers 3, 5: Q6_K / Q4_K downs), Occamy 1.0 APEX
 (layers 3, 13: Q3_K / IQ3_XXS experts, a Q5_K shared expert), Flint's official file (layer 2: Q4_1_64 tiles, the
 top 6 by sigmoid, an ungated shared expert of 1024) and ggml-org's Q8_0 MTP file of Qwen3.6-35B-A3B (its block, layer 40:
-Q8_0 experts and shared expert, gate / up passes of half a SiLU group), against fp64 models on the operators' own
-inputs."""
+Q8_0 experts and shared expert, gate / up passes of half a SiLU group), the experts of ISTA-DASLab's Qwen4-35B-A3B
+GSQ-RCO IQ3_S, Q3_K and IQ2_S (IQ1_S .. IQ3_S, Q2_0, Q2_K and Q5_K tiles, many of 20 .. 32 rows; Q2_K downs of two
+header units), against fp64 models on the operators' own inputs."""
 
 
 import numpy as np
@@ -14,7 +15,7 @@ from ml_dtypes import bfloat16
 
 import artlite
 from artlite.gguf_model import GGUFFile
-from artlite.model_config import flint_gguf, occamy_gguf, qwen_gguf, qwen_mtp_gguf
+from artlite.model_config import flint_gguf, occamy_gguf, qwen4_gsq_gguf, qwen_gguf, qwen_mtp_gguf
 from artlite.moe import gemm as MG
 from artlite.moe.gather import SHARED_W
 from artlite.operators import bfp16
@@ -28,12 +29,15 @@ from . import ref
 
 # (model, layer): the layers each image holds
 MODELS = {"35B-A3B": (lambda: qwen_gguf("Q4_K_M", "35B-A3B"), (3, 5)), "occamy": (occamy_gguf, (3, 13)),
-          "flint": (flint_gguf, (2,)), "mtp8": (lambda: qwen_mtp_gguf("Q8_0"), (40,))}
+          "flint": (flint_gguf, (2,)), "mtp8": (lambda: qwen_mtp_gguf("Q8_0"), (40,)),
+          **{f"gsq-{q}": (lambda q=q: qwen4_gsq_gguf(q), L) for q, L in (("IQ3_S", (1, 2, 3, 4, 5)), ("Q3_K", (1, 37)),
+                                                                        ("IQ2_S", (0, 1)))}}
 FLINT = "flint"  # (its block's norm: ffn_norm; sigmoid gating; no shared gate)
 MTP = "mtp8"  # (an MTP file: its block's image, ``qwen35.draft.DraftImage``)
 ROUTER = [("35B-A3B", 3), ("occamy", 3), ("flint", 2)]  # (the router's design is a model's; a layer changes data)
 EXPERTS = [("35B-A3B", 3), ("35B-A3B", 5), ("occamy", 3), ("occamy", 13), ("flint", 2),
-           ("mtp8", 40)]  # (every expert format once)
+           ("mtp8", 40), *(("gsq-IQ3_S", L) for L in (1, 2, 3, 4, 5)), ("gsq-Q3_K", 1), ("gsq-Q3_K", 37),
+           ("gsq-IQ2_S", 0), ("gsq-IQ2_S", 1)]  # (every expert format once)
 BLOCK = [("35B-A3B", 5), ("occamy", 13), ("flint", 2), ("mtp8", 40)]
 _state: dict[str, object] = {}
 
@@ -217,8 +221,9 @@ def test_expert_gemms(model: str, L: int) -> None:
     random expert, rows 64 .. 191 active or not; the weights, A strips and drains pushed by the column's control stream)
     in one program: per chunk H = silu(gate) up within 3.5e-2 of fp64 on the chunk's A panels, the down within 3.4e-2
     of the exact product of the NPU's H (both halves; the 35B's Q4_K gate / up, Q6_K / Q4_K downs; Occamy's Q3_K and
-    IQ3_XXS; the MTP block's Q8_0, gate / up in half SiLU groups: H 3.3e-2, the largest), on the rows that move; an
-    inactive chunk's rows 64 .. (but the column's last chunk's) untouched; columns of 1 .. cap chunks."""
+    IQ3_XXS; the MTP block's Q8_0, gate / up in half SiLU groups: H 3.3e-2, the largest; the GSQ files' formats), on
+    the rows that move; an inactive chunk's rows 64 .. (but the column's last chunk's) untouched; columns of 1 .. cap
+    chunks."""
     from artlite.moe.expert_gemm import CHUNK, N_PARAM, ExpertGemmOperator, M
     from artlite.operators.fused import Library
     from artlite.txn import device_address

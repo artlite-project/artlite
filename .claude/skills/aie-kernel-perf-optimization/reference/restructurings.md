@@ -211,9 +211,9 @@ was only 30 (variant_search's `port` column, aie-kernel-loops `machine-model.md`
 - **Size epilogues to the tile**: a decode tile's row epilogue (the main core's `collect`) ran after the slower core's
   half on every tile. In the MoE frame of 32-row blocks it scaled all four blocks of `yt` (`al::mulff`, II 27 per 32
   floats: 440 cycles) even for a one-block tile, and it added an expert down's 4 row groups into `acc` with two `_slot`
-  calls (16 + 7 rows) per group and slot (~130 cycles each). Scaling only the tile's blocks and making one `_accum` call
-  per tile (a group's 32 rows onto one 48-lane window) took Q3_K downs from 3503 to 2965 cycles per tile at S 1 and from
-  5984 to 3626 at S 4, and cut the whole step by 2.4 ms of 44 at S 1, bit-exact. Time a tile's period (from its command
+  calls (16 + 7 rows) per group and slot (~130 cycles each). Scaling only the tile's blocks and adding each group's 32
+  rows onto one 48-lane window (`acc32`, inline in `collect`'s loop) took Q3_K downs from 3503 to 2965 cycles per
+  tile at S 1 and from 5984 to 3626 at S 4, and cut the whole step by 2.4 ms of 44 at S 1, bit-exact. Time a tile's period (from its command
   to the end of its epilogue) against the DMA's time per tile (`measuring.md`), not only the kernel.
 - **For a RecMII-bound loop, process two blocks per iteration**, with two independent chains in one body (a split +
   MMUL chain of RecMII 11 per block reaches II 12-14 per two blocks). Write the copies out by hand: `AIE_LOOP_UNROLL`

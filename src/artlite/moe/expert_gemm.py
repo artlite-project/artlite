@@ -74,6 +74,7 @@ from ml_dtypes import bfloat16
 
 from .. import txn
 from ..formats import KT, gu_tiles, slot
+from ..formats.common import table_copies
 from ..gemm.gemm_qd import D_DEPTH, DQ_ONLY, GemmQdOperator
 from ..gemm.geometry import Geometry, gu_groups, planar
 from ..npu_regs import EVENT_LOCK_STALL, EVENT_MEMORY_STALL, window_counter_writes
@@ -88,7 +89,7 @@ CHUNK = MAC_ROWS * M  # tokens of a chunk
 N_PARAM = "eg_n"  # (+ the column: its chunks; bits 8 .. 19 its gathered row groups, from bit 20 PARO's slot items)
 N_GROUPS, N_ITEMS = 8, 20  # (the fields' first bits)
 BLOCK_BDS = (14, 15)  # the control blocks' shim BDs (the sequence's own, block 0's fill: the low ids)
-W_BDS = (9, 10, 11, 12, 13)  # the weight tasks' BDs
+W_BDS = (8, 9, 10, 11, 12, 13)  # the weight tasks' BDs (a down of two header units: 6, Q2_K's)
 A_BDS = (1, 2, 3)  # a chunk's A strips (MM2S0)
 C_BDS = ((4, 5), (6, 7))  # per BD set (chunk parity): row 0's drain (S2MM0), rows 1 and 2's (S2MM1)
 LOCKS = (2, 3)  # the drain sets' shim locks
@@ -279,7 +280,7 @@ class ExpertGemmOperator(GemmQdOperator):
             assert hu == 0 and eh == 2
             return [[TensorAccessPattern((1, 1 << 30), h * half + j * spg * sw, [self.ph, spg, nt, sw],
                                          [nt * rs * tw, sw, rs * tw, 1]) for j in range(self.G) for h in range(2)]]
-        assert hu <= 1 and eh == 2, (hu, eh)
+        assert eh == 2 and hu + self.G <= len(W_BDS), (hu, eh)
         return [[TensorAccessPattern((1, 1 << 30), j * sw, [self.ph, 2, nt, sw], [nt * rs * tw, half, rs * tw, 1])
                  for j in range(hu + self.G)]]
 
@@ -556,11 +557,12 @@ class ExpertGemmOperator(GemmQdOperator):
                                     sbk(hb0, ws0, sb)
                                 dq_tiles(bf, dfo, dq, ws0, sb, ex)
                         continue
-                    for hb, ws in ((hb0, ws0), (hb1, ws1)):  # (the halves' header units, in turn)
-                        for kt in range_(4):
-                            b = bf.acquire(1)
-                            hdr(b, hb if dk.collect else ws, *([0] if dk.unit else []), kt)
-                            bf.release(1)
+                    for pl in range(planes):  # (the halves' header units, in turn: ``w_chains``' order)
+                        for hb, ws in ((hb0, ws0), (hb1, ws1)):
+                            for kt in range_(4):
+                                b = bf.acquire(1)
+                                hdr(b, hb if dk.collect else ws, *([pl] if dk.unit else []), kt)
+                                bf.release(1)
                     if chunk is not None:
                         chunk(hb0, ws0)
                         chunk(hb1, ws1)
@@ -641,7 +643,8 @@ class ExpertGemmOperator(GemmQdOperator):
             if dk.ex_ty is not None:
                 bufs.append(Buffer(dk.ex_ty, name=f"eg_ex_{c}"))
             if dk.tables is not None:  # (a lookup table's two copies, in two regions: ``_place_plan``)
-                bufs += [Buffer(dk.tables[0], name=f"eg_{key}_{c}", initial_value=dk.tables[1]) for key in ("tab", "tabb")]
+                bufs += [Buffer(dk.tables[0], name=f"eg_{key}_{c}", initial_value=t)
+                         for key, t in zip(("tab", "tabb"), table_copies(dk.tables[1]))]
             workers.append(Worker(dq_fn, [b_l1[c].cons(), d_f[c].prod(), pn[c], *(k for _, k in kerns), *bufs],
                                   tile=Tile(c, 2), stack_size=2048, dynamic_objfifo_lowering=True))
             for r in range(MR):

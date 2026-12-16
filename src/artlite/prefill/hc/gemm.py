@@ -1,10 +1,11 @@
 """The HC mixers' GEMMs of a prefill on the decode image's regions (``decode.hc``: "hcd_<m>", "hcu_<m>").
 
 - ``down``: [lo | inject] partial sums: column c's tiles hold every row of the down matrix over its own K slice (the
-  streams' channels H / 8 c .. of each, ``Block.cat``), so the GEMM runs split over K (``GemmQdOperator``'s
+  streams' channels H / 8 c .. of each, ``Block.cat``), so the GEMM runs split over K (``GemmQOperator``'s
   ``a_split``): column c's A is the normed streams' panels from K column c ``K`` on (the panels' K permuted as the
   image's: [column][stream][its channels]), its rows' partial sums (bf16) at c ``pitch`` of each token's C row; the
-  consumer sums the 8 columns' parts.
+  consumer sums the 8 columns' parts. Planar tiles run planned passes (``prefill.planar``), tile-major ones (BFP16 of
+  a BF16 mixer, Q4_K: ``gemm.geometry.tile_major``) passes of 64 rows.
 - ``up``: the gates of the streams: GemmQd on the row-group tiles (K = the rank, a block per stream of the column's
   channels, ``moe.gemm.row_group_gemm``), column c's at c ``pitch``: [stream][the block's rows] (each block's valid
   rows first, then its tile padding), as their sigmoids' bytes round(255 sigmoid(g)) (``GemmQOperator``'s ``c_u8``:
@@ -12,7 +13,7 @@
 """
 
 from ...decode.image import Region, TileImage
-from ...gemm.geometry import L1Error
+from ...gemm.geometry import L1Error, planar
 from ...moe.gemm import row_group_block, row_group_gemm
 from ...operators.design import COLS
 from .. import gemm as PG
@@ -20,16 +21,18 @@ from .. import gemm as PG
 
 def down_pitch(region: Region, T: int) -> int:
     """C columns per column of ``down`` (its passes' whole-line windows, in whole 64-byte lines)."""
-    plan = PG._plan(region, [0], T, region.K_in, False)
-    return -(-plan.line_pitches[0] // 32) * 32
+    return -(-PG._extents(region, [0], T, region.K_in, False)[0] // 32) * 32
 
 
 def down(image: TileImage, region: Region, T: int, *, pitch: int, ops: dict | None = None) -> PG.Gemm:
     """The down GEMM of T tokens (module docstring), C rows of COLS ``pitch`` (>= ``down_pitch``)."""
     (b,) = region.blocks
     assert b.cat and region.n_kc == 1 and pitch >= down_pitch(region, T), (region.name, pitch)
-    plan = PG._plan(region, [0], T, region.K_in, False)
-    kw = PG._kw(region, [0], T, region.K_in, COLS * pitch, plan.out_cols([0], [pitch]), few=False)
+    if planar(b.fmt, b.R, region.kc):
+        out_cols = PG._plan(region, [0], T, region.K_in, False).out_cols([0], [pitch])
+    else:  # (tile-major passes of ``PG.ROWS`` rows)
+        out_cols = [[pitch * c + PG.ROWS * p for p in range(-(-b.tiles // PG._tp(b)))] for c in range(COLS)]
+    kw = PG._kw(region, [0], T, region.K_in, COLS * pitch, out_cols, few=False)
     kw.update(a_cols=(0, COLS * region.K), a_split=region.K)
     op = PG.gemm_op(kw, T, "qkv", ops)
     return PG.Gemm(op, region.offset - op.hdr_skip)

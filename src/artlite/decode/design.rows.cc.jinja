@@ -1,6 +1,6 @@
 {# The decode overlay's row epilogue on the main core: a complete row tile's norm scale, gate / up activation and
 per-layer inputs (``rows``), a slot's outputs into the residual, the hold buffer or the staging (``slot``, ``slots``), the
-experts' downs (``accum``), the gate / up windows of tiles of other than 16 rows (``guwin``, ``gusplit``), the tail
+experts' downs of a wide frame (``acc32``), the gate / up windows of tiles of other than 16 rows (``guwin``, ``gusplit``), the tail
 pairs' places. Part of ``design.cc.jinja``. #}
 // A complete row tile of every slot (yt [g {{ YT // 32 }}][slot 4][r 8], rows 8 g + r): F_NORM{{ ", F_PSQ" if rot else "" }}: times the slots' 1 / rms{{ " (moe: the nf floats of the tile's row blocks)" if moe else "" }}; F_GU
 // ({{ "per 16 rows: " if rowsplit else "" }}g 0 gate, g 1 up): {{ act }}(bf16(gate)) up into g 0 (kmath.act: the gather LUT, through gs){{ "; F_PLI: gelu(bf16(y)) pli" if pli else "" }}
@@ -153,7 +153,7 @@ template <unsigned N>
 // else added; the other lanes written back as they were). Sums of the grid's values are exact below 2^24 g (~2^10 of the
 // rms): a slot's partials of its experts' rows and the combine's sum of the columns' do not depend on how a step's experts
 // are dealt to the columns (``moe.route``)
-{{ "__attribute__((noinline))" if wide else "[[clang::always_inline]] inline" }} void {{ p }}_gacc({{ p }}_mw *__restrict ws, int s, float *__restrict pa, aie::vector<float, 32> v,
+[[clang::always_inline]] inline void {{ p }}_gacc({{ p }}_mw *__restrict ws, int s, float *__restrict pa, aie::vector<float, 32> v,
                                           bool st0, int lo, int hi)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
@@ -165,6 +165,26 @@ template <unsigned N>
     aie::store_v(pa, nw.template extract<16>(0));
     aie::store_v(pa + 16, nw.template extract<16>(1));
 }
+{% if wide %}
+
+// (an expert's down, F_ACCUM) Slot s's rows 0 .. nv - 1 of row group j of the tile (yt's block j; nv <= 32) into its row
+// as of acc (fp32 [H]) at row q, on its grid (``gacc``; st0: stores, F_ACC0): its 32 rows shifted onto a window of 48 at
+// q's 16-aligned base, lanes 0 .. 31, then 32 .. 47 where its rows reach them (a window past the last row's end stays in
+// acc's buffer). Inline in collect's loop: a call per row group and slot costs more than its work
+[[clang::always_inline]] inline void {{ p }}_acc32({{ p }}_mw *__restrict ws, int s, int j, float *__restrict as, int q, int nv,
+                                                 bool st0)
+{
+    const float *__restrict yb = ws->yt + {{ YB }} * j + 8 * s;
+    const aie::vector<float, 32> y = aie::concat(aie::load_v<8>(yb), aie::load_v<8>(yb + {{ 8 * SLOTS }}),
+                                                 aie::load_v<8>(yb + {{ 16 * SLOTS }}), aie::load_v<8>(yb + {{ 24 * SLOTS }}));
+    const int sh = q & 15;
+    float *__restrict pa = as + (q & ~15);
+    AIE_LOOP_NO_UNROLL
+    for (int w = 0; w < 1 + (sh + nv > 32); w++)  // (window w: rows 32 w - sh ..; one copy of gacc)
+        {{ p }}_gacc(ws, s, pa + 32 * w, w ? aie::shuffle_down_fill(y, aie::zeros<float, 32>(), 32 - sh)
+                                         : aie::shuffle_up_fill(y, aie::zeros<float, 32>(), sh), st0, w ? 0 : sh, sh + nv - 32 * w);
+}
+{% endif %}
 
 {% endif %}
 {% if LS == 8 %}
@@ -481,37 +501,6 @@ __attribute__((noinline)) int {{ p }}_slots({{ p }}_mw *__restrict ws, int S, in
         {{ p }}_stage(aie::accum<accfloat, 16>(y).template to_vector<bfloat16>(), sh, m, pw + {{ 2 * C_LEN }} * s);
     }
     return nb;
-}
-{% endif %}
-{% if moe and wide %}
-
-// (an expert's down, F_ACCUM) rows 0 .. nv - 1 of a tile of G row groups of R <= 32 rows (group j's in yt's block j) of
-// every slot into acc at row q (fp32 [slot][H], on the slot's grid: _gacc; F_ACC0 stores):
-// _slot's sums, a group at a time (its 32 rows shifted onto a window of 48 at its 16-aligned base: lanes 0 .. 31, then
-// 32 .. 47 where its rows reach them)
-__attribute__((noinline)) void {{ p }}_accum({{ p }}_mw *__restrict ws, int S, int flags, int nv, int q, int R, int G,
-                                            float *__restrict acc)
-{
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    const float *__restrict yt = ws->yt;
-    const bool st0 = flags & {{ F_ACC0 }};
-    AIE_LOOP_NO_UNROLL
-    for (int s = 0; s < S; s++) {
-        float *__restrict as = acc + {{ H }} * s;
-        AIE_LOOP_NO_UNROLL
-        for (int j = 0; j < G; j++) {
-            const int k = nv - R * j > R ? R : nv - R * j, qj = q + R * j, sh = qj & 15;
-            if (k <= 0)
-                break;
-            const float *__restrict yb = yt + {{ YB }} * j + 8 * s;
-            const aie::vector<float, 32> y = aie::concat(aie::load_v<8>(yb), aie::load_v<8>(yb + 32), aie::load_v<8>(yb + 64),
-                                                         aie::load_v<8>(yb + 96));  // rows 0 .. 31
-            float *__restrict pa = as + (qj & ~15);
-            {{ p }}_gacc(ws, s, pa, aie::shuffle_up_fill(y, aie::zeros<float, 32>(), sh), st0, sh, sh + k);
-            if (sh + k > 32)  // (rows 32 - sh .. k - 1: a window past the last row's end stays in acc's buffer)
-                {{ p }}_gacc(ws, s, pa + 32, aie::shuffle_down_fill(y, aie::zeros<float, 32>(), 32 - sh), st0, 0, sh + k - 32);
-        }
-    }
 }
 {% endif %}
 {% if gu_win and wide %}

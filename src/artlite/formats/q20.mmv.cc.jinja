@@ -1,0 +1,60 @@
+// ---- Q2_0 ({{ R20 }} rows, {{ G20 }} row groups; row groups past R: junk): header words [sb][2 words w: bf16 d of the
+// super-block's 64-k blocks 2 w, 2 w + 1] | codes [sb][word j 16] (Q2_K's code words), word-major. w = d (c - 1): per
+// super-block u the blocks' d per sub-block (_tab), the sub-block sums of c - 1 (Q2_K's _mm centered at 1), then y +=
+// hilo(sum c d) (_k23sc with d 1, no offsets). Scratch: Q2_K's (hw [d 4][128 B] | sct [g 4][j 16][r] | yu (4 slots:
+// zeros) | dg (ones) | c [j 16][g 4][32])
+
+// Super-block u: the d of its four 64-k blocks (hw: the words 2 u, 2 u + 1, [row][d, d]) -> sct [g][j][r] (sub-block j:
+// block j / 4)
+__attribute__((noinline)) void {{ p }}_q20_tab(const uint8_t *__restrict hw, bfloat16 *__restrict sct, int u)
+{
+    const bfloat16 __aie_dm_resource_a *ps = (const bfloat16 __aie_dm_resource_a *)(hw + 256 * u);
+    bfloat16 *__restrict pt = sct;
+    AIE_LOOP_NO_UNROLL
+    for (int g = 0; g < 4; g++) {
+        const aie::vector<bfloat16, 16> w0 = aie::load_v<16>(ps), w1 = aie::load_v<16>(ps + 64);
+        ps += 16;
+        aie::store_v(pt, aie::concat(aie::filter_even(w0, 1).template grow_replicate<32>(),
+                                     aie::filter_odd(w0, 1).template grow_replicate<32>()));
+        aie::store_v(pt + 64, aie::concat(aie::filter_even(w1, 1).template grow_replicate<32>(),
+                                          aie::filter_odd(w1, 1).template grow_replicate<32>()));
+        pt += 128;
+    }
+}
+
+using {{ p }}_q20_s = {{ p }}_q2k_s;  // (Q2_K's scratch: mmv/q2mm)
+
+// super-blocks 2 H, 2 H + 1 of a Q2_0 tile: y[g] (rows 8 g ..) += their rows against xp (their 64 panels){{ "; ys:
+// the second super-block's rows at y + ys (row groups)" if rg else "" }}
+template <int H>
+__attribute__((noinline)) void {{ p }}_q20(uint8_t *__restrict a, const al::panel *__restrict xp,
+                                           const {{ p }}_xs *__restrict xs, float *__restrict y, {{ p }}_q20_s *__restrict scr{{ ", int ys" if rg else "" }})
+{
+    uint8_t *hw = scr->hw;
+    bfloat16 *sct = scr->sct, *dg = scr->dg, *c = scr->c;
+{% if slots == 8 %}
+    float *zy = scr->zy;
+    aie::store_v(zy, aie::zeros<float, 64>());
+{% else %}
+    float *zy = scr->yu;
+    aie::store_v(zy, aie::zeros<float, 64>());
+    aie::store_v(zy + 64, aie::zeros<float, 64>());
+{% endif %}
+    aie::store_v(dg, aie::broadcast<bfloat16, 32>(1.0f));
+    {{ p }}_k23al(a + {{ 4 * R20 * 4 }} * H, hw, 4, {{ 4 * R20 }});  // (the d of the two)
+    AIE_LOOP_NO_UNROLL
+    for (int u = 0; u < 2; u++) {
+        {{ p }}_q20_tab(hw, sct, u);
+{% if slots == 8 %}
+        AIE_LOOP_NO_UNROLL
+        for (int h = 0; h < 2; h++) {  // (sub-blocks 8 h ..)
+            {{ p }}_q20_mm8(al::step<16>(al::step<32>(xp, u), h),
+                            a + {{ 4 * R20 * NW20 }} + {{ 4 * R20 * 16 }} * (2 * H + u) + {{ 4 * R20 * 8 }} * h, c);
+            {{ p }}_k23scg<4, 8, 256, 64, 8, 128>(c, sct + 64 * h, zy, 0, dg, y{{ " + u * ys" if rg else "" }});
+        }
+{% else %}
+        {{ p }}_q20_mm(al::step<32>(xp, u), a + {{ 4 * R20 * NW20 }} + {{ 4 * R20 * 16 }} * (2 * H + u), c);
+        {{ p }}_k23sc(c, sct, zy, dg, y{{ " + u * ys" if rg else "" }});
+{% endif %}
+    }
+}

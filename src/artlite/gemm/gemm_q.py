@@ -197,7 +197,7 @@ class GemmQOperator(ArtcOperator):
         act(first part's C tile) times the second's (``act``: the gate / up activation), one C object per pair. ``qt``: a
         ``decode.image.Region.qt`` region's blocks (``geometry.Geometry.qt``: row tiles in groups sharing their last
         chunk's tile, a pass a group's; ``region_rt``: a column's tiles). ``act`` "situ" (Inkling's experts, GemmQd: C
-        = situ(gate, up), ``kmath.situ``): its linear beta ``situ_lb``. ``a_split`` (GemmQd): column c's A is the K
+        = situ(gate, up), ``kmath.situ``): its linear beta ``situ_lb``. ``a_split``: column c's A is the K
         columns from ``a_cols``' k0 + c a_split (a projection split over K per column: each column's tiles hold its own
         K slice of every row, Qwen4's HC down; C: the columns' partial sums), its strips in the column's memtile.
         ``c_u8`` (GemmQd, packed row groups): C = round(255 sigmoid(c)) as bytes (Qwen4's HC gates), a token's row N
@@ -556,7 +556,12 @@ class GemmQOperator(ArtcOperator):
         # each core's dequantized half, consumed by its partner (adjacent cores: shared memory, no DMA)
         x_f = {(c, row): ObjectFifo(X_ty, name=f"gqX_{c}_{row}", depth=2) for c in range(COLS) for row in range(ROWS)
                } if pair else {}
-        a_l3, a_l1 = DP.a_chain(df, A_l2_ty, A_l1_ty, ROWS)
+        if self.a_split:  # (A per column: its rows' strips of its K slice)
+            a_l3, a_split = DP.a_split_chain(df, np.ndarray[(ROWS * df.a_obj,), np.dtype[bfloat16]], A_l1_ty, ROWS)
+            a_l1 = [[a_split[c][row] for c in range(COLS)] for row in range(ROWS)]
+        else:
+            a_l3, a_rows = DP.a_chain(df, A_l2_ty, A_l1_ty, ROWS)
+            a_l1 = [[a_rows[row]] * COLS for row in range(ROWS)]
         # C: the column's cores join in its memtile
         c_l3, c_l1 = DP.c_join(df, C_l2_ty, C_l1_ty, ROWS, self.plan.c_depth)
 
@@ -656,12 +661,12 @@ class GemmQOperator(ArtcOperator):
                 if pair:
                     h = row % 2
                     ws = Buffer(ws_ty, name=f"gq_ws_{c}_{row}")
-                    args = [pc, prm, b_l1[c][h].cons(), a_l1[row].cons(), c_l1[row][c].prod(), x_f[c, row].prod(),
+                    args = [pc, prm, b_l1[c][h].cons(), a_l1[row][c].cons(), c_l1[row][c].prod(), x_f[c, row].prod(),
                             x_f[c, row ^ 1].cons(), k_zero, k_hdr, k_dq, k_mm, ws, st, h, *extra]
                     workers.append(Worker(pair_fn, args, tile=Tile(c, row + 2), stack_size=2048,
                                           dynamic_objfifo_lowering=True))
                     continue
-                workers.append(Worker(core_fn, [pc, prm, b_l1[c].cons(), a_l1[row].cons(), c_l1[row][c].prod(), k_zero, k_mm,
+                workers.append(Worker(core_fn, [pc, prm, b_l1[c].cons(), a_l1[row][c].cons(), c_l1[row][c].prod(), k_zero, k_mm,
                                                  st, *extra],
                                       tile=Tile(c, row + 2), stack_size=2048, dynamic_objfifo_lowering=True))
 

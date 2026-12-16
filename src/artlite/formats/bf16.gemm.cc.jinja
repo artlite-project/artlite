@@ -1,1 +1,16 @@
+{% if dqb %}
+// GemmQd's dequantizing core: the k-tile objects hold the MAC's B panels already ([16-row block][k-step][8-row half]
+// [panel], the tile-major permutation's order): a copy into the D object ({{ n }} MMUL columns x 64 k)
+void {{ p }}_dq(const uint8_t *__restrict b, const bfloat16 *__restrict ws, uint8_t *__restrict d, int32_t sb,
+                int32_t kt{{ half_arg }})
+{
+    al::copy<{{ n * 72 }}, 64>(d, b);
+}
+
+// (no header units: never called)
+void {{ p }}_hdr(const uint8_t *__restrict b, bfloat16 *__restrict ws, int32_t unit, int32_t kt)
+{
+}
+{% else %}
 {% include "gemm/dq_tile_major" %}
+{% endif %}

@@ -142,7 +142,7 @@ def ggml_act(x: object, qtype: str) -> np.ndarray | torch.Tensor:
     Q8_0, the 4-bit block types and NVFP4, Q8_K for the K-quants and IQ4_XS, bf16 for BF16, fp16 for F16, x for F32."""
     if qtype == "F32":
         return x
-    if qtype in ("Q8_0", "NVFP4", "Q4_0", "IQ4_NL"):
+    if qtype in ("Q8_0", "NVFP4", "Q4_0", "IQ4_NL", "Q2_0"):
         return q8_0(x)
     if qtype in ("Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "IQ4_XS"):
         return q8_k(x)

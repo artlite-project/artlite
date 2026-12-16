@@ -71,9 +71,10 @@ def scr_bytes(slots: int = SLOTS) -> int:
     """A core's scratch (designs of 8 slots: IQ3_XXS's tables up to 8 KB; Q6_K's 4 KB of codes and 576 B of tables)."""
     return SCR_BYTES if slots == 4 else 9216
 SCR_BYTES = 8192  # a core's scratch: transposed codes, tables, partial sums
-RG_FORMATS = ("Q4_0", "Q4_K", "Q5_K", "Q6_K", "Q3_K", "IQ3_XXS", "Q8_0", "Q4_1_64", "P4_128", "NVFP4")  # (``render(rg=)``) the formats of
-# row-group tiles
-RG_ALL = ("BFP16", "Q8_0H")  # (``render(rg_all=)``) and these, in a design whose every format's tiles may be row groups
+RG_FORMATS = ("Q4_0", "Q4_K", "Q5_K", "Q6_K", "Q2_K", "Q2_0", "Q3_K", "IQ1_S", "IQ1_M", "IQ2_XXS", "IQ2_XS", "IQ2_S",
+              "IQ3_XXS", "IQ3_S", "IQ4_NL", "IQ4_XS", "Q8_0", "Q4_1_64", "P4_128", "NVFP4", "BFP16")  # (``render(rg=)``) the
+# formats of row-group tiles (B_G4: an MoE's expert downs, ``moe.image``; HC mixers, ``decode.hc``)
+RG_ALL = ("Q8_0H",)  # (``render(rg_all=)``) and these, in a design whose every format's tiles may be row groups
 G8_FORMATS = ("NVFP4", "Q8_0")  # (``render(rg_all=)``) the formats of B_G8 tiles (an expert unit's down of K 128)
 B_TWO = 1 << 30  # (``render(lanes=)``) the dispatcher's format word: lane 1 too (a step of more than 8 slots; else lane 0 alone)
 LANE_FORMATS = ("Q4_K", "Q6_K")  # (``render(lanes=)``) the formats whose kernels take a step's lanes themselves (the work that
@@ -149,9 +150,9 @@ def render(p: str, fmts: list[str], *, tile_bytes: int = 9280, nsb: int = 4, pag
     super-blocks): the frame and the slots' ``mmv/<fmt>`` sources (``Slot.mmv_parts``). ``paged``: formats whose kernels
     are code pages (``pg``: their pager); ``pages``: their pages in page-id order (from 1), the formats of each (default:
     a page a format; a page of several enters one entry, which dispatches on the format word). ``rg``: the format word's
-    B_G4 tiles of the
-    ``RG_FORMATS`` (row groups of 4, an MoE's expert downs: ``decode.image.Block.G``) put super-block 2 H + 1's rows
-    ``yb`` floats after 2 H's instead of adding them; ``rg_all``: and those of ``RG_ALL`` (a design whose every format's
+    B_G4 tiles of the ``RG_FORMATS`` (row groups of 4, an MoE's expert downs and the HC mixers' ups:
+    ``decode.image.Block.G``) put super-block 2 H + 1's rows ``yb`` floats after 2 H's instead of adding them;
+    ``rg_all``: and those of ``RG_ALL`` (a design whose every format's
     tiles may be row groups: the tail tiles of ``decode.image.Region.qt`` regions), and B_G8 tiles of ``G8_FORMATS``
     (row groups of half super-blocks: each super-block's halves are separate rows, ``yb`` apart: ys -yb). ``slots``: the
     design's token slots (module docstring). ``tab``: the gather tables' two copies per core half (default

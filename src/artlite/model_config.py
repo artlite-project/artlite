@@ -96,6 +96,17 @@ def qwen4_gguf(quant: str = "UD-IQ4_XS") -> str:
     return os.path.join(MODELS_DIR, QWEN4_REPO, f"Qwen4-35B-A3B-{quant}.gguf")
 
 
+QWEN4_GSQ_REPO = "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF"
+
+
+def qwen4_gsq_gguf(quant: str = "IQ3_S") -> str:
+    """ISTA-DASLab's GSQ-RCO quantizations of Qwen4-35B-A3B (a type per tensor: IQ builds IQ2_S, Q2_K_XL, IQ3_XXS, IQ3_S
+    with IQ1_S .. IQ3_S experts; K builds Q3_K_XXS, Q3_K, Q3_K_XL, Q4_K_S with Q2_0 .. Q5_K experts; BF16 HC mixers of
+    the head, sparse attention's K and V, GDN's beta / alpha): the first of a build's 2 files, the second the n-gram table
+    (the repository's ``ngram/`` file, BF16 or Q8_0, placed next to it under the build's second file name)."""
+    return os.path.join(MODELS_DIR, QWEN4_GSQ_REPO, f"Qwen4-35B-A3B-GSQ-RCO-{quant}-00001-of-00002.gguf")
+
+
 def qwen4_mmproj(quant: str = "BF16") -> str:
     """Qwen4-35B-A3B's vision encoder (Qwen3-VL's: ``mmproj-<quant>.gguf``)."""
     return os.path.join(MODELS_DIR, QWEN4_REPO, f"mmproj-{quant}.gguf")

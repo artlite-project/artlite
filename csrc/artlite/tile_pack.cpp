@@ -563,6 +563,29 @@ void tile_q6kh(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
   }
 }
 
+/// Q2_0 (q20.py, word-major): header words [sb][2 words w: bf16 d of the 64-k blocks 2 w | 2 w + 1 << 16], then per
+/// super-block 16 code words, word j: nibble b = c(16 j + b) + 4 c(16 j + 8 + b) (Q2_K's); a block's element e: bits
+/// 2 (e % 4) of qs[e / 4].
+void tile_q20(uint8_t* t, const uint8_t* const* src, int R, int nsb) {
+  uint32_t* hw = reinterpret_cast<uint32_t*>(t);
+  uint32_t* cw = hw + size_t(2 * nsb) * R;
+  for (int r = 0; r < R; r++)
+    for (int sb = 0; sb < nsb; sb++) {
+      const uint8_t* b = src[r] + 72 * sb;
+      for (int w = 0; w < 2; w++)
+        hw[size_t(2 * sb + w) * R + r] = uint32_t(bf16_of(b + 36 * w)) | (uint32_t(bf16_of(b + 36 * w + 18)) << 16);
+      auto c = [&](int k) {  // (element k of the super-block)
+        const uint8_t* qs = b + 18 * (k >> 6) + 2;
+        return uint32_t(qs[(k & 63) >> 2] >> (2 * (k & 3))) & 3;
+      };
+      for (int j = 0; j < 16; j++) {
+        uint32_t v[8];
+        for (int bb = 0; bb < 8; bb++) v[bb] = c(16 * j + bb) + 4 * c(16 * j + 8 + bb);
+        cw[(size_t(sb) * 16 + j) * R + r] = nib_word(v);
+      }
+    }
+}
+
 /// Q3_K (q3k.py, word-major): header words [sb][h 2] the low nibbles of u = sc + 32 of sub-blocks 8 h .. | [sb] the
 /// high crumbs, nibble s = c(s) + 4 c(s + 8) | [sb pair] bf16 d of both, then per super-block
 /// 24 code words, word 3 p + t (t < 3): nibble b = q(32 p + 8 t + b) + 8 (bit t of q(32 p + 24 + b)).
@@ -999,6 +1022,7 @@ constexpr FormatInfo kFormats[] = {
     {TileFormat::NVFP4, "NVFP4", 144, false, false,
      [](int R, int nsb) { return R % 8 ? ~size_t(0) : 144 * size_t(nsb) * R; }, plain<tile_nvfp4>},
     {TileFormat::Q8_0H, "Q8_0H", 272, false, false, [](int R, int nsb) { return 144 * size_t(nsb) * R; }, plain<tile_q8_0h>},
+    {TileFormat::Q2_0, "Q2_0", 72, false, false, [](int R, int nsb) { return 72 * size_t(nsb) * R; }, plain<tile_q20>},
     {TileFormat::BFP16_BF16, "BFP16/BF16", 512, false, true, [](int R, int nsb) { return 288 * size_t(nsb) * R; },
      plain<tile_bfp16<false>>},
     {TileFormat::BFP16_F16, "BFP16/F16", 512, false, true, [](int R, int nsb) { return 288 * size_t(nsb) * R; },

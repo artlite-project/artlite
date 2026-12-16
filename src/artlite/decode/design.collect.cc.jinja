@@ -73,15 +73,25 @@ void {{ p }}_collect({{ cargs }})
     }
 {% elif moe %}
     const int fm = st->fmt;
+{% if wide %}
+    if (fm & {{ B_G2 + B_G4 }}) {  // (row groups: the helper's rows are separate rows after ours: its two groups' blocks
+        // (B_G4) or its group's; one loop: 160 B less of the main core than al::copy's two)
+        const int nh = (fm & {{ B_G4 }}) ? {{ 2 * YB }} : {{ YB }};
+        AIE_LOOP_NO_UNROLL
+        for (int i = 0; i < nh; i += 32)
+            aie::store_v(yt + nh + i, aie::load_v<32>(r + i));
+    }
+{% else %}
     if (fm & {{ B_G4 }})  // (row groups: the helper's rows are separate rows after ours: its two groups' blocks)
         al::copy<{{ 2 * YB }}, 32>(yt + {{ 2 * YB }}, r);
     else if (fm & {{ B_G2 }})  // (its group's block)
-{% if not wide and LS != 8 %}
+{% if LS != 8 %}
         for (int i = 0; i < {{ YB }}; i += 32)  // (as al::copy: one tail with the unrolled copy above, 6 cycles more;
             // at 8 slots that tail is ~30 cycles less than this loop, and 128 B less of the main core)
             aie::store_v(yt + {{ YB }} + i, aie::load_v<32>(r + i));
 {% else %}
         al::copy<{{ YB }}, 32>(yt + {{ YB }}, r);
+{% endif %}
 {% endif %}
     else {  // (its partial sums of our block, on every tile: unrolled, 19 cycles at YB 64; Peano's rolled loop, a
         // pipelined ZOL, takes 40 and 160 B more of the main core, where the 35B-A3B drafter design's pages need room)
@@ -256,30 +266,26 @@ __attribute__((noinline)) void {{ p }}_cend({{ p }}_mw *__restrict ws{{ ", float
 {% if wide %}
     {{ p }}_rows(ws, flags & ~{{ F_GU }}, 0, {{ YB }} * G);
     const int nw = gu ? {{ p }}_guwin(ws, S, R) : 0;  // (gate / up: the windows completed, [8 gate | 8 up] each)
+    // (per block h of 16 rows: a row group's rows 0 .. 15, 16 .. (group j = h / 2), a window's 8 outputs (h: its index);
+    // F_ACCUM, an expert's down: per row group h, its rows into acc, ``acc32``)
+    const int acc = flags & {{ F_ACCUM }}, nh = gu ? nw : (acc ? G : 2 * G);
     int add = 0;
-    if (flags & {{ F_ACCUM }})  // (an expert's down: its rows into acc)
-        {{ p }}_accum(ws, S, flags, nv, row0 + r0, R, G, aw + {{ ACC_AT // 4 }});
-    else {
+    AIE_LOOP_NO_UNROLL
+    for (int s = 0; s < S; s++) {
+        int a = 0;
+        float *__restrict as = aw + {{ ACC_AT // 4 }} + {{ H }} * s;
         AIE_LOOP_NO_UNROLL
-        for (int s = 0; s < S; s++) {  // (per 16 rows: a row group's rows 0 .. 15, 16 .. (block j: halves 2 j, 2 j + 1),
-            // a window's 8 outputs)
-            int a = 0;
-            if (gu) {
-                AIE_LOOP_NO_UNROLL
-                for (int w = 0; w < nw; w++)
-                    a += {{ p }}_slot(ws, s, flags, fw, 8, 0, n + a, w, nullptr);  // (F_ACCUM: _accum)
-            } else {
-                AIE_LOOP_NO_UNROLL
-                for (int j = 0; j < G; j++) {
-                    const int k = nv - R * j > R ? R : nv - R * j;
-                    if (k > 0)
-                        a += {{ p }}_slot(ws, s, flags, fw, k > 16 ? 16 : k, row0 + r0 + R * j, n + a, 2 * j, nullptr);
-                    if (k > 16)
-                        a += {{ p }}_slot(ws, s, flags, fw, k - 16, row0 + r0 + R * j + 16, n + a, 2 * j + 1, nullptr);
-                }
-            }
-            add = a;
+        for (int h = 0; h < nh; h++) {
+            const int j = acc ? h : h >> 1, o = acc ? 0 : 16 * (h & 1), rj = nv - R * j > R ? R : nv - R * j;
+            const int k = gu ? 8 : (acc || rj - o < 16 ? rj - o : 16), q = row0 + r0 + R * j + o;
+            if (k <= 0)
+                continue;
+            if (acc)
+                {{ p }}_acc32(ws, s, j, as, q, k, flags & {{ F_ACC0 }});
+            else
+                a += {{ p }}_slot(ws, s, flags, fw, k, gu ? 0 : q, n + a, h, nullptr);
         }
+        add = a;
     }
 {% elif qtails %}
     // (a B_QT group's gate / up rows: the helper's ``hqgu`` after this tile, its blocks zeroed there: their [8 gate |

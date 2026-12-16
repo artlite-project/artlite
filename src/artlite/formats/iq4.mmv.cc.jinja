@@ -89,10 +89,11 @@ __attribute__((noinline)) void {{ p }}_iq4xs_ss(const uint8_t *__restrict lo, co
     }
 }
 
-// super-blocks 2 H, 2 H + 1 of an IQ4 tile (X: IQ4_XS): y[g][32] (rows 8 g ..) += their rows against xp (their 64 panels)
+// super-blocks 2 H, 2 H + 1 of an IQ4 tile (X: IQ4_XS): y[g][32] (rows 8 g ..) += their rows against xp (their 64 panels){{ "; ys:
+// the second super-block's rows at y + ys (row groups)" if rg else "" }}
 template <int H, bool X>
 [[clang::always_inline]] inline void {{ p }}_iq4(uint8_t *__restrict a, const al::panel *__restrict xp, float *__restrict y,
-                                                 {{ p }}_iq4_s *__restrict scr)
+                                                 {{ p }}_iq4_s *__restrict scr{{ ", int ys" if rg else "" }})
 {
     constexpr int U = X ? {{ 136 * R4 }} : {{ 144 * R4 }};
     bfloat16 *sct = scr->sct;
@@ -106,6 +107,6 @@ template <int H, bool X>
             {{ p }}_iq4xs_ss(hd, hd + {{ 4 * R4 }}, sct);
         {{ p }}_iq4_w(un, tab_ab, tab_cd, scr->w);
         {{ p }}_iq4_x(al::step<32>(xp, u), scr->w, scr->c);
-        {{ p }}_iq4_sc<X>(scr->c, X ? sct : (const bfloat16 *)hd, (const bfloat16 *)(hd + {{ 6 * R4 }}), y);
+        {{ p }}_iq4_sc<X>(scr->c, X ? sct : (const bfloat16 *)hd, (const bfloat16 *)(hd + {{ 6 * R4 }}), y{{ " + u * ys" if rg else "" }});
     }
 }

@@ -176,10 +176,11 @@ def row_group_gemm(region: object, T: int, *, pitch: int, row: int = 0, ops: dic
         kw["c_u8"] = True
     if planar(b.fmt, R, region.kc):
         kw["tiles"] = tiles
-    elif tiles != ROW_GROUP_TILES:  # (tile-major passes of other than 64 rows: a column's tiles in one pass)
-        assert b.fmt != "BFP16" and 64 // R == ROW_GROUP_TILES, (b.fmt, R)
+    elif tiles != 64 // R:  # (tile-major passes of other than 64 rows: a column's tiles in one pass; BFP16's 8-row
+        # tiles in passes of ``tiles``)
         kw["tiles"] = tiles
-    if b.fmt == "BFP16":  # (a PARO checkpoint's F16 shared down: GemmQ on its slots as tiles of kc / G, ``run``)
+    if b.fmt == "BFP16" and not c_u8 and region.kc // G >= 512:  # (a PARO checkpoint's F16 shared down: GemmQ on its
+        # slots as tiles of kc / G, ``run``; else GemmQd, its dequantizing core copying the panels)
         n = 64 // R  # (row tiles of a pass)
         kw.update(K=region.kc // G, kc=region.kc // G, kc_group=1, groups=1, run=G, region_rt=G * kw["region_rt"],
                   passes=-(-nt * G // n),

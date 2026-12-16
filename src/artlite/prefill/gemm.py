@@ -38,7 +38,7 @@ is within ~1.35 2^-9 sqrt(K / 64) of the exact product (relative rms; ``tests/pr
 from dataclasses import dataclass, replace
 
 from ..decode.image import Block, Region, TileImage
-from ..formats import gu_tiles, slot
+from ..formats import FORMATS, gu_tiles, slot
 from ..gemm.gemm_q import GemmQOperator
 from ..gemm.gemm_qd import GemmQdOperator
 from ..gemm.geometry import GemmSpec, gu_groups, planar
@@ -125,6 +125,9 @@ def gemm_op(kw: dict[str, object], T: int, which: str, ops: dict[tuple, GemmQOpe
     kw = {**kw, "pace": pace_class(which, is_planar)}
     assert kw["passes"] // (2 if kw.get("dual") else 1) <= MAX_BD_ITER, kw["passes"]  # (dual: per pass pair)
     mac_rows = gemm_mac_rows(T, which, kw["fmt"], is_planar)
+    if kw.get("a_split") and not mac_rows and FORMATS[kw["fmt"]].dequant:  # (GemmQ's dequantizing pairs: the A split's
+        # strips to 4 core rows and the split weights leave the memtile's 6 output channels one short: GemmQd)
+        mac_rows = 1 if T <= 64 else 2 if T <= 128 else 3
     if kw.get("w_res") and not (is_planar and mac_rows == 3 and T >= 256):  # (``planar_gemm``'s option only)
         kw = {**kw, "w_res": False}
     if is_planar and mac_rows == 3 and T >= 256:

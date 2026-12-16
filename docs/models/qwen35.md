@@ -229,6 +229,20 @@ $ARTLITE_MODELS_DIR/unsloth/Qwen4-35B-A3B-GGUF/mmproj-BF16.gguf  (its vision enc
 $ARTLITE_MODELS_DIR/unsloth/Qwen4-35B-A3B-GGUF/MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf  (its DFlash2 drafter, optional, the default where it is here)
 ```
 
+ISTA-DASLab's GSQ-RCO builds run too (`model_config.qwen4_gsq_gguf(quant)`): the IQ builds IQ2_S, Q2_K_XL, IQ3_XXS and
+IQ3_S (IQ1_S .. IQ3_S experts) and the K builds Q3_K_XXS, Q3_K, Q3_K_XL and Q4_K_S (Q2_0 .. Q5_K experts), with BF16
+mixers at the LM head. Their repository holds the n-gram table once, in `ngram/` (BF16 or Q8_0): as for llama.cpp,
+link it next to the build under the build's second file name:
+
+```
+$ARTLITE_MODELS_DIR/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf  (-m names this one)
+$ARTLITE_MODELS_DIR/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00002-of-00002.gguf  (a link to ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf)
+```
+
+They draft with their MTP block (the repository has no DFlash2 drafter). After 1024 tokens of the essays the decode's KL
+from llama.cpp's serial run is 0.022 for IQ3_S (llama.cpp's batched run: 0.027) and 0.026 for Q3_K (0.021); a
+decode step takes 48.8 ms (IQ3_S) and 52.1 ms (Q3_K).
+
 On the NPU the residual's streams live in DDR as fp32 state. Each mixer runs three phases: a down projection over
 the 8 columns, an up projection with the mix into the block's input, and after the block the combine that writes its
 output back into the streams (`decode/hc.py`). The n-gram table is never loaded: each token's 16 rows are read from

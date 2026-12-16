@@ -208,7 +208,7 @@ from ..operators.words import Kind
 from . import counts, gemv, protocol
 from .cores import OverlayCores
 from .image import SPLIT_ROWS, TileImage
-from .pages import OverlayPages
+from .pages import HELPER_BDS, OverlayPages
 from .protocol import (
     A_MT,
     AB_ID,
@@ -419,7 +419,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         keys (``decode.qsa``: the helper's ``hidx``, on a page of its own after the Engram's); tall: (moe) formats of tiles of
         more than 16 rows that only plain row tiles take (a screened head's plane: no gate / up, no expert down, no row
         groups): the narrow frame reads such a tile's rows as two blocks of 16, where any other format of more than 16
-        rows makes the design wide (its gate / up windows of 32 rows and the downs' ``accum``: 1.6 KB of the main core);
+        rows makes the design wide (its gate / up windows of 32 rows and the downs' row groups of 32, ``acc32``);
         experts: (moe) the formats of the experts whose sub-phases' templates hold one block (a down's of 16 k rows) and
         their roles (1: gate / up, 2: down, 3: both): the pages of those of 16-row tiles collect their tiles (the main core's
         second entry, ``pgx``: code that the resident core has no room for), where the page has room for it
@@ -498,6 +498,10 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         # shares one page, and every other format gets a separate page)
         groups = [tuple(sorted(g)) for g in self.PAGE_GROUPS if set(g) <= set(self.paged)]
         self.pages = tuple(sorted(groups + [(f,) for f in self.paged if not any(f in g for g in groups)]))
+        if self.pg_split and len(self.pages) + self.helper_pages > HELPER_BDS and \
+                {("BFP16",), ("Q8_0",)} <= set(self.pages):  # (more pages than the helpers' memtile BDs: BFP16 and
+            # Q8_0, the two smallest, share a page: Qwen4-35B-A3B-GSQ-RCO's 13 formats)
+            self.pages = tuple(sorted(set(self.pages) - {("BFP16",), ("Q8_0",)} | {("BFP16", "Q8_0")}))
         # (the formats with a gather table: one table slot per core, TAB; a resident format's table resident, else every
         # one in its format's page)
         self.tables = [f for f in self.rows if slot(f).mmv_table(f) is not None]
@@ -565,11 +569,12 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         self.res_pitch = -(-(self.h8 + (16 if slots == 8 and self.tables else 32)) // 16) * 16
         self.res_slots = 0 if slots == 16 else min(slots, 4)  # (the slots of the residual in the main core's workspace;
         # the others' in hres; 16 slots: in the memtile)
-        if hc and slots == 8:  # (the main core's program memory, which its format pages need: the cores' control code
-            # with loops without duplicated headers, 816 B less (the kernels are compiled apart and keep their schedules);
-            # Q6_K's compact kernels, 544 B less of its page, ~7% more cycles on the few Q6_K tiles (the streams' ups);
-            # Q5_K's qh masks loop compact, 144 B less, ~6 cycles more a call)
+        if hc and (slots == 8 or self.wide):  # (the main core's program memory, which its format pages need: the cores'
+            # control code with loops without duplicated headers, 816 B less at 8 slots, 880 B at 4 in a wide frame (the
+            # kernels are compiled apart and keep their schedules))
             self.AIECC_FLAGS = (*self.AIECC_FLAGS, "--Xopt=--rotation-max-header-size=0")
+        if hc and slots == 8:  # (Q6_K's compact kernels, 544 B less of its page, ~7% more cycles on the few Q6_K tiles
+            # (the streams' ups); Q5_K's qh masks loop compact, 144 B less, ~6 cycles more a call)
             self.COMPACT = (*self.COMPACT, "Q6_K", "Q5_K.qh")
         super().__init__()
 
