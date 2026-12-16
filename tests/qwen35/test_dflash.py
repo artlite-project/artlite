@@ -42,6 +42,7 @@ from models.tokenizer import BpeTokenizer
 from .. import np_ops
 from ..common import essays, to_torch
 from ..goldens.text import golden
+from ..llama_cpp import QWEN4, require_name
 from ..model_files import require, size_gguf
 from ..numerics import from_bf16_bits, rel_max
 from . import dflash_ref, ref
@@ -297,6 +298,8 @@ def test_block(npu: _Npu, P: int) -> None:
     """The block on an essay's taps: the logits and gates of the head's rows, the top 16, the drafts (on the oracle's lattice); the
     selector as ref's."""
     model, path = npu.model, npu.path
+    if model == qwen4_gguf():  # (its taps from llama.cpp's run)
+        require_name(QWEN4)
     ids = _tokens(model, P + 16)
     g = golden(model, ids, ubatch=len(ids), logits="none", dflash=path, dflash_at=P, dflash_names="")
     taps = np.ascontiguousarray(g.dflash("taps"))

@@ -66,8 +66,10 @@ def test_walk() -> None:
     cand, score = d.lattice(a, 3000)
     lat = Lattice(d.gguf, d.model, d.cfg)
     lat.logits = lambda ids, g: d.lm_rows(ids) @ g  # (the reference's rows: any head)
-    L = d.cfg.layers - 1
-    got = lat.walk(np.asarray(a["logits"], np.float32), (a[f"raw-{L}"], a["rms"], a["q"]), 3000, head.astype(np.int32), 15, set())
+    L, lg = d.cfg.layers - 1, np.asarray(a["logits"], np.float32)
+    idx = np.argsort(-lg, -1, kind="stable")[:, :d.cfg.top_k]
+    tops = [(lg[t, idx[t]], head[idx[t]].astype(np.int32)) for t in range(1, 16)]  # (``DFlashOverlay.tops``)
+    got = lat.walk(tops, (a[f"raw-{L}"], a["rms"], a["q"]), 3000, 15, set())
     assert got == d.walk(cand, score, 15)
 
 
