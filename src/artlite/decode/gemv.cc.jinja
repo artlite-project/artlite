@@ -199,6 +199,9 @@ __attribute__((noinline)) void {{ p }}_pg_need(int page, {{ p }}_gs *__restrict 
 {% if keep or keep_nz %}
         {{ p }}_keep(scr->keep);
 {% endif %}
+{% if pg.check %}
+        {{ p }}_pg_fill();
+{% endif %}
         {{ p }}_pg_request(H ? (int32_t){{ pg.hdr[1] }}u : (int32_t){{ pg.hdr[0] }}u,
                            H ? (int32_t){{ pg.ctl[1] }}u : (int32_t){{ pg.ctl[0] }}u,
                            (H ? {{ pg.bd0[1] }} : {{ pg.bd0[0] }}) + page - 1);
@@ -211,6 +214,18 @@ template <typename F, int E = 0>
 [[clang::always_inline]] inline F *{{ p }}_pg_entry()
 {
     return al::addr<F>(al::addr<const volatile int32_t>({{ pg.state }})[1 + E]);
+}
+
+// (resident) the word of the loaded page's entry E (>= 1): its address, 0 where the page has none{{ " (or pg_none)" if pg.check else "" }}
+template <int E>
+[[clang::always_inline]] inline int32_t {{ p }}_pg_word()
+{
+    const int32_t a = al::addr<const volatile int32_t>({{ pg.state }})[1 + E];
+{% if pg.check %}
+    if (a == (int32_t)(intptr_t)&{{ p }}_pg_none)
+        return 0;
+{% endif %}
+    return a;
 }
 {% endif %}
 

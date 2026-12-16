@@ -24,7 +24,7 @@ void {{ p }}_collect({{ cargs }})
 {
     {{ p }}_Win<3> w_;
     if (ws->st->flags & {{ F_HOUT + F_ACCUM }}) {
-        const int32_t xe = al::addr<const volatile int32_t>({{ pg_state }})[2];  // (entry 1: 0 where none)
+        const int32_t xe = {{ mp }}_pg_word<1>();
         if (xe) {
             al::addr<void(const float *, {{ p }}_mw *, float *)>(xe)(r, ws, aw);
             return;

@@ -194,9 +194,7 @@ class AttentionDecodeOperator(DecodeOverlayOperator):
             store.load(t, range(j, COLS, chain))
         for store in stores[chain:]:  # (the paged formats' stores)
             store.load(t, range(COLS))
-        for c in range(COLS):
-            for row in (self.ATTN_ROW, *((self.MAIN_ROW, self.HELPER_ROW) if self.paged else ())):
-                t.write32(txn.tile_address(c, row, PG_STATE), 0)
+        self.clear_states(t, (self.ATTN_ROW, *((self.MAIN_ROW, self.HELPER_ROW) if self.paged else ())))
         return t.words()
 
     def _extra_workers(self, s: _Streams) -> tuple[list[Worker], list[tuple[int, ObjectFifo]]]:

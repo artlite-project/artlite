@@ -162,12 +162,18 @@ Pick one based on the symptom; `restructurings.md` has each case study with its 
 ## 5. Program memory
 
 Each core has 16 KB for the startup code (144 B), the Worker's control code (`core_<col>_<row>`, which aiecc generates
-from the IRON program: ~2-3 KB in an overlay), and every kernel function its entry kernels reach. An overflow shows up
+from the IRON program: 2.8-5 KB on a decode overlay's main core), and every kernel function its entry kernels reach. An overflow shows up
 as "section '.text' will not fit in region 'program'" at link time, or `_XAie_LoadProgMemSection: Overflow of program
-memory` at load time. Count a core's bytes with `llvm-nm -S --size-sort` on its `design.mlir.prj/elfs_*/*.elf`
-(`llvm-size -A` for its `.text`), or, before linking, walk the kernel object's call graph from the core's entry
-kernels (calls are relocations to function symbols in `llvm-objdump -dr`; sizes come from `llvm-nm -S`). Rank variants
-by the core's bytes and cycles in one `variant_search` run.
+memory` at load time, and a page that does not fit as `paging.link`'s error with the page's functions by size.
+`python -m tests.program_memory APP [--row R] [--design NAME]` (no NPU; seconds on a built app) shows where an app's
+program memory goes: per design and core row its resident code, a paged core's slot and each page's bytes, room and
+entries (optional ones `paging.link` dropped too), the functions by size and the deepest stack chain with page entries;
+`--all --below 512` lists the full rows of every app. The schedule ledger's core rows keep a paged core's slot, page
+bytes and dropped entries, so `record` reports a page that grew or an entry that dropped. Before linking, walk the
+kernel object's call graph from the core's entry kernels (calls are relocations to function symbols in
+`llvm-objdump -dr`; sizes come from `llvm-nm -S`). Rank variants by the core's bytes and cycles in one
+`variant_search` run. Where a decode overlay feature's code goes (resident, an entry of a format's page, a page of its
+own) is `decode/pages.py`'s placement rule.
 
 Levers that worked (1.1 KB saved on the decode overlay's main core):
 - **Worker loops**: use IRON's `range_` (aiecc narrows its counter to i32 when the bound is a constant or read from a

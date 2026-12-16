@@ -47,19 +47,19 @@ from artlite.operators.fused.elf import FusedElf
 
 class AppBuild(NamedTuple):
     """An app's compiled designs, its prefill (the chunks' runlists; None without one), its decode overlay (None: the
-    vision overlay) and the pagers of its paged designs' cores."""
+    vision overlay) and per design the pagers of its paged cores (none: an empty list)."""
 
     designs: list[ArtcOperator | FusedElf]
     prefill: Any
     overlay: Any
-    pagers: list[paging.Pager]
+    pagers: list[list[paging.Pager]]
 
 
 def _built(designs: list[ArtcOperator | FusedElf], prefill: Any, overlay: Any) -> AppBuild:
-    """Compile ``designs`` and link the overlay's code pages."""
+    """Compile ``designs`` and link their code pages (the overlay's, a drafter's)."""
     parallel_compile.compile_all(designs)
-    stores = overlay.op.page_store() or ()
-    return AppBuild(designs, prefill, overlay, [pg for store in stores for pg in store.pagers])
+    stores = [getattr(d, "page_store", lambda: None)() or () for d in designs]
+    return AppBuild(designs, prefill, overlay, [[pg for store in s for pg in store.pagers] for s in stores])
 
 
 def _llama(path: str, kv_k: str) -> tuple[str, Callable[[str], AppBuild]]:
@@ -254,7 +254,7 @@ def _sd15(path: str) -> AppBuild:
 
     design = VisionDesign()
     parallel_compile.compile_all([design])
-    return AppBuild([design], None, None, [role_pages(os.path.dirname(design._program.insts_path))])
+    return AppBuild([design], None, None, [[role_pages(os.path.dirname(design._program.insts_path))]])
 
 
 def _moss_image(path: str) -> AppBuild:
@@ -263,7 +263,7 @@ def _moss_image(path: str) -> AppBuild:
 
     design = DitDesign()
     parallel_compile.compile_all([design])
-    return AppBuild([design], None, None, [pages(os.path.dirname(design._program.insts_path))])
+    return AppBuild([design], None, None, [[pages(os.path.dirname(design._program.insts_path))]])
 
 
 APPS: dict[str, tuple[str, Callable[[str], AppBuild]]] = {

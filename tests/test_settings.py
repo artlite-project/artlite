@@ -37,7 +37,7 @@ def test_registry_is_consistent() -> None:
     assert all(s.doc for s in settings.SWITCHES), "every switch is documented"
     assert all(s.why for s in settings.SWITCHES if s.read != "call"), "a read at another time says why"
     assert {s.name for s in settings.BUILD_SWITCHES} == {"ARTLITE_IGNORE_CACHE", "ARTLITE_MEASURE_II",
-                                                          "ARTLITE_GENERATE_ASM"}
+                                                          "ARTLITE_GENERATE_ASM", "ARTLITE_PAGE_CHECK"}
     members = [s for s in settings.SWITCHES if s.family is settings.PROFILE_FAMILY]
     assert members and all(settings.PROFILE_FAMILY.owns(s.name) for s in members)
     assert settings.PROFILE_FAMILY.owns(settings.PROFILE.name)

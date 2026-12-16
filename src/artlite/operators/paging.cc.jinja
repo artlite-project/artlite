@@ -21,3 +21,24 @@ __attribute__((noinline)) void {{ p }}_pg_request(int32_t hdr, int32_t ctl, int3
   __builtin_aie2p_sched_barrier();
 }
 {% endif %}
+{% if check is not none %}
+
+// (paging: ``artlite.operators.paging``, ARTLITE_PAGE_CHECK) an entry word past the loaded page's own (``Pager.check``):
+// a call puts the page's id into the trap word (the last such call's, for the host: ``traps``) and returns 0, where
+// address 0 would restart the core
+__attribute__((noinline)) int32_t {{ p }}_pg_none() {
+  volatile int32_t *st = (volatile int32_t *)(intptr_t){{ check }};
+  st[{{ trap }}] = st[0] | (int32_t)0x80000000u;
+  return 0;
+}
+
+// (paging, ARTLITE_PAGE_CHECK) before a page's request: the entry words past the first, which the page overwrites with
+// its own
+[[clang::always_inline]] inline void {{ p }}_pg_fill() {
+  volatile int32_t *st = (volatile int32_t *)(intptr_t){{ check }};
+  const int32_t none = (int32_t)(intptr_t)&{{ p }}_pg_none;
+{% for e in range(1, entries) %}
+  st[{{ 1 + e }}] = none;
+{% endfor %}
+}
+{% endif %}

@@ -179,7 +179,7 @@ def render(p: str, fmts: list[str], *, tile_bytes: int = 9280, nsb: int = 4, pag
                 var.update(s.mmv_vars(f.name, tile_bytes, nsb))
     if tab is not None:
         var["TAB"] = tab
-    pager = paging.source(p, wake=pg.wake, request=True) if paged else ""
+    pager = paging.source(p, wake=pg.wake, request=True, check=pg.state if pg.check else None) if paged else ""
     # (keep: every format paged, the inline tables of kernel_lib its pages read kept by resident code, or a screened
     # head's pages: with Q6_KH every format but the largest pages whatever their number (``decode.model.paged_formats``),
     # and a page may read a table that the resident format's kernels do not (Q4_1's al::neg_eye next to Q4_0);

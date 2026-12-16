@@ -226,6 +226,11 @@ VERIFY_TXN = _declare(
 PM_PACKETS = _declare(
     "PM_PACKETS", "flag", ON, "a library configuration's tile writes go as control packets where that is cheaper "
     "(off: all in the transaction, and no configuration without the array reset)", _off_when_zero)
+PAGE_CHECK = _declare(
+    "PAGE_CHECK", "flag", OFF, "the decode overlays' main and helper cores check each call of a code page's entry: a "
+    "call of an entry the loaded page lacks is skipped and recorded, and the host raises after the dispatch "
+    "(``paging.traps``; Linux driver only), instead of a jump to address 0 that hangs the NPU", _on_when_one,
+    affects_build=True)
 PDI_RESET = _declare(
     "PDI_RESET", "flag", OFF, "every library configuration with the array reset (none without it after another of "
     "the same piece)", _on_when_one)

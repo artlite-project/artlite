@@ -161,6 +161,9 @@ Related: aie2p-coding section 8 (BD fields, walks and limits), aie-kernel-perf-o
   the last operation the firmware ran, and `txn.hang_note` decodes the operations around it (a hang usually sits at a
   wait). Record each op's first operation index while building, so the index names the op. Never kill the process.
 - `smu cmd 4 failed` or `Access power failed` in dmesg means the firmware is dead: stop NPU work and reboot.
+- A decode overlay that hangs in its cores: rerun with `ARTLITE_PAGE_CHECK=1`. Its build sends a call of an entry
+  the loaded page lacks to a stub instead of address 0 (the startup code, a hang), and the host raises after the
+  dispatch with the core, the page and its entries (`paging.traps`; Linux's out-of-tree driver).
 - Split the dispatch: each command alone, then pairs. An op that passes alone and fails behind another lacks a fence
   or reuses a BD at a stale step; one that fails only at some sizes breaks the push order or a BD field.
 - For wrong output, compare op by op against the emulation at the failing size, and look at the pattern: an earlier

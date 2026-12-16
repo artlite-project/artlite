@@ -46,9 +46,12 @@ Transports, how the packets reach the TileControl:
 """
 
 import hashlib
+import json
 import os
 import re
 import subprocess
+import sys
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -69,6 +72,7 @@ PM_BYTES = CORE_TILE.program[1] - CORE_TILE.program[0]
 CORE_LOCK0 = CORE_TILE.locks[0]  # (a core tile's lock values, 16 B apart)
 LOCK_BASE = 48  # (core lock 0 in the core's lock numbering: acquire / release ids)
 STATE_WORDS = 4  # the pager's state: [page id, entry 0, entry 1, entry 2] (0: no page)
+TRAP = STATE_WORDS  # (``PageSpec.check``) the word after the state: a call of an entry the loaded page lacks
 STARTUP = "_main_init"
 LOOP_ID = 7  # (the self-DMA flows' stream id: a packet flow inside each tile's switchbox)
 
@@ -102,10 +106,12 @@ def symbol(names: list[str], name: str) -> str:
 
 @dataclass(frozen=True)
 class Page:
-    """A page's code (program-memory words from ``Pager.slot``) and its entries' program addresses."""
+    """A page's code (program-memory words from ``Pager.slot``), its entries' program addresses and their linked
+    names (0 and "": an optional entry ``link`` left out)."""
 
     code: np.ndarray
     entries: tuple[int, ...]
+    names: tuple[str, ...] = ()
 
     @property
     def nbytes(self) -> int:
@@ -118,7 +124,9 @@ class Pager:
     ``state``), the wake lock, the packets' stream id (their route to the core's TileControl). Page ids count from 1
     in ``pages``' order (0 in the state: no page). ``data``: words a page writes into data memory besides (per page
     (byte address, words) runs: a table its code reads), before its state words. ``cores``: the (column, row) of the
-    cores that load them."""
+    cores that load them; ``dropped``: per page the optional entries ``link`` left out; ``calls``: the resident functions'
+    calls of page entries (the stack's call graph); names are linked names. ``check`` (``PageSpec.check``): a page
+    writes its id and its own entries' words, the others keep the core's ``pg_none`` (``source``)."""
 
     slot: int
     state: int
@@ -127,13 +135,16 @@ class Pager:
     pages: dict[str, Page]
     data: dict[str, tuple[tuple[int, np.ndarray], ...]] = field(default_factory=dict)
     cores: tuple[tuple[int, int], ...] = ()
+    dropped: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    calls: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    check: bool = False
 
     def page_id(self, name: str) -> int:
         return list(self.pages).index(name) + 1
 
     def _state(self, name: str) -> np.ndarray:
         e = self.pages[name].entries
-        return np.array([self.page_id(name), *e, *[0] * (STATE_WORDS - 1 - len(e))], np.uint32)
+        return np.array([self.page_id(name), *e, *[0] * (0 if self.check else STATE_WORDS - 1 - len(e))], np.uint32)
 
     def stream(self, name: str) -> np.ndarray:
         """Page ``name`` as control packets: its code at the slot, its data, the state words, the wake lock (last)."""
@@ -235,13 +246,18 @@ class PageSpec:
     stream header of the half's request route (``request``), the BD of its first page (``Store.bd``: page i at
     bd0 + i - 1) and the control header writing its page channel's start queue (``request``). The cores' resident stubs (the code
     that asks for a page: the decode GEMV's, the attention's) stay in their own sources: they differ in the scratch
-    pointer and in what they keep across the call."""
+    pointer and in what they keep across the call. ``check`` (``ARTLITE_PAGE_CHECK``): the stubs point the entry words
+    to ``pg_none`` before each request (``source``) and the page writes only its own (``Pager.check``), so that a call
+    of an entry the page lacks leaves the page's id in the trap word after the state (the design places the state with
+    it) for ``traps`` to read, where address 0 would restart the core and hang the NPU; a caller that tests whether the
+    page has an entry reads its word through ``pg_word``."""
 
     state: int
     wake: int
     hdr: tuple[int, ...]
     bd0: tuple[int, ...]
     ctl: tuple[int, ...]
+    check: bool = False
 
 
 @dataclass(frozen=True)
@@ -313,11 +329,32 @@ class Store:
 _SRC = templating.load("artlite/operators/paging.cc.jinja")
 
 
-def source(p: str, *, wake: int, send: int | None = None, nslots: int = 2, request: bool = False) -> str:
+def source(p: str, *, wake: int, send: int | None = None, nslots: int = 2, request: bool = False,
+           check: int | None = None) -> str:
     """The pager's kernel source under prefix ``p``: ``{p}_pg_self()`` (self-DMA: releases core lock ``send`` by
     ``nslots``, the slots' MM2S BDs' acquire) and / or ``{p}_pg_request(hdr, ctl, bd)`` (memtile); both sleep on core
-    lock ``wake``."""
-    return _SRC.render(p=p, wake=wake, send=send, nslots=nslots, request=request, base=LOCK_BASE)
+    lock ``wake``. ``check`` (``PageSpec.check``): the state words' core address; ``{p}_pg_fill()``, run before each
+    page's request, points the entry words past entry 0 to ``{p}_pg_none``, which records a call in the trap word and
+    returns 0 (the page overwrites the words of its own entries: ``Pager.check``)."""
+    return _SRC.render(p=p, wake=wake, send=send, nslots=nslots, request=request, base=LOCK_BASE, check=check,
+                       trap=TRAP, entries=STATE_WORDS - 1)
+
+
+def traps(read: Callable[[int, int, int], int], pagers: Iterable[Pager]) -> list[str]:
+    """(``Pager.check``) The calls of entries their page lacks that the cores of ``pagers`` recorded (each core's last
+    one), read with ``read(column, row, address)`` from its trap word (the word after the state's), as messages."""
+    out = []
+    for pg in pagers:
+        names = list(pg.pages)
+        for c, r in pg.cores if pg.check else ():
+            w = read(c, r, pg.state + 4 * TRAP) & 0xFFFFFFFF
+            if w:
+                page = w & 0xFFFF
+                name = names[page - 1] if 0 < page <= len(names) else "none"
+                have = [n for n in pg.pages[name].names if n] if name in pg.pages else []
+                out.append(f"core ({c}, {r}) called an entry that page {page} ({name}) lacks: it has "
+                           f"{', '.join(have) or 'none'}")
+    return out
 
 
 def check_pager(elf_path: str, *, pager: str, wake: int) -> None:
@@ -376,30 +413,39 @@ def _same_kernels(ref: ObjectFile, other: ObjectFile, end: int, where: str) -> N
 
 def link(work_dir: str, *, pages: dict[str, tuple[str, ...]], pager: str, calls: dict[str, tuple[str, ...]],
          roots: tuple[str, ...], stack: int, cores: list[tuple[int, int]], state: int, wake: int,
-         stream_id: int = LOOP_ID, optional: tuple[str, ...] = ()) -> Pager:
+         stream_id: int = LOOP_ID, optional: tuple[str, ...] = (), check: bool = False) -> Pager:
     """The pages of the cores ``cores`` (their resident code alike: checked) of a compiled design in ``work_dir``:
     ``pages`` maps a page's name to its entries (the state's entry words in order); ``pager``: the pager function
     (``pg_self`` / ``pg_request``), ``calls``: per resident function the entries it calls (through the state words),
-    ``roots``: the core's kernels (their stack, ``stack`` bytes); ``optional``: entries a page drops where it would not
-    fit in program memory with them (its state word 0: the caller's own code instead). Names are kernel names
-    (``{p}_<local>``: ``symbols``; a caller or root may be a template). Each page's ELF is kept in the project directory
+    ``roots``: the core's kernels (their stack, ``stack`` bytes); ``optional``: entries past a page's first that it
+    drops where it would not fit in program memory with them (their state words 0, the other entries' in place: the
+    caller's own code instead; each drop is reported on stderr whenever the pages are linked or read from the cache and
+    kept in ``Pager.dropped``, which the schedule ledger's core rows hold); ``check``: ``Pager.check``. Names are kernel
+    names (``{p}_<local>``: ``symbols``; a caller or root may be a template). Each page's ELF is kept in the project directory
     (``page_<col>_<row>_<name>.elf``, named by the first core: two kinds of cores may have pages of one name), the result
     too (``pages_<key>.npz``: a design's directory is named by its content, the key is the arguments and this module's
     source)."""
     prj = os.path.join(work_dir, "design.mlir.prj")
-    key = _key(pages, pager, calls, roots, stack, cores, state, wake, stream_id, optional)
+    key = _key(pages, pager, calls, roots, stack, cores, state, wake, stream_id, optional, check)
     cached = os.path.join(prj, f"pages_{key}.npz")
     if os.path.exists(cached):
         with np.load(cached) as z:
-            return Pager(int(z["slot"]), state, wake, stream_id,
-                         {n: Page(z[f"code_{i}"], tuple(int(e) for e in z[f"entries_{i}"])) for i, n in enumerate(pages)},
-                         cores=tuple(cores))
+            meta = json.loads(str(z["meta"]))
+            pg = Pager(int(z["slot"]), state, wake, stream_id,
+                       {n: Page(z[f"code_{i}"], tuple(int(e) for e in z[f"entries_{i}"]), tuple(meta["names"][i]))
+                        for i, n in enumerate(pages)},
+                       cores=tuple(cores), dropped={n: tuple(d) for n, (d, _) in meta["dropped"].items()},
+                       calls={n: tuple(c) for n, c in meta["calls"].items()}, check=check)
+        _report_drops(pg, {n: why for n, (_, why) in meta["dropped"].items()}, work_dir)
+        return pg
     c0, r0 = cores[0]
     ref_path = _core_elf(prj, c0, r0)
     ref = read_object(ref_path)
     obj = read_object(os.path.join(work_dir, "kernel.o"))
     names = [s.name for s in obj.symbols if s.name]
     entries = {e for es in pages.values() for e in es}
+    if any(es[0] in optional for es in pages.values()):
+        raise PagingError("a page's first entry is not optional")
     if {e for es in calls.values() for e in es} - entries:
         raise PagingError(f"calls of functions no page enters: {sorted({e for es in calls.values() for e in es} - entries)}")
     lname = {n: symbol(names, n) for n in {pager, *entries}}
@@ -422,7 +468,8 @@ def link(work_dir: str, *, pages: dict[str, tuple[str, ...]], pager: str, calls:
     for c, r in cores[1:]:
         _same_kernels(ref, read_object(_core_elf(prj, c, r)), slot, f"core ({c}, {r})")
     check_pager(ref_path, pager=lname[pager], wake=wake)
-    usage = _stack(work_dir, {c: {lname[e] for e in es} for n, es in calls.items() for c in many[n]})
+    linked_calls = {c: tuple(sorted({lname[e] for e in es})) for n, es in calls.items() for c in many[n]}
+    usage = _stack(work_dir, {c: set(es) for c, es in linked_calls.items()})
     need = max(usage.get(r, 0) for n in roots for r in many[n]) + \
         core_frames(work_dir).get(f"{c0},{r0}", CORE_FRAME) + MAIN_INIT_FRAME
     if need > stack:
@@ -441,7 +488,12 @@ def link(work_dir: str, *, pages: dict[str, tuple[str, ...]], pager: str, calls:
         bad = [obj.sections[s].name for s in own if not obj.sections[s].name.startswith(".text.")]
         if bad:
             raise PagingError(f"page {name} needs data the resident code does not have: {', '.join(sorted(bad))}")
-        elf = _link_page(prj, obj, own, script, slot, name, (c0, r0))
+        try:
+            elf = _link_page(prj, obj, own, script, slot, name, (c0, r0))
+        except _Overflow as e:
+            sizes = sorted(((len(obj.sections[s].data), obj.sections[s].name[len(".text."):]) for s in own), reverse=True)
+            raise _Overflow(f"{e} (the slot {slot:#x}: {PM_BYTES - slot} B; the page's functions: "
+                            + ", ".join(f"{n} {b}" for b, n in sizes) + ")") from None
         e = read_object(elf)
         if _without_start(e, slot) != _without_start(ref, slot):
             raise PagingError(f"page {name}: its link moved the resident code")
@@ -453,22 +505,40 @@ def link(work_dir: str, *, pages: dict[str, tuple[str, ...]], pager: str, calls:
             raise PagingError(f"page {name}: its code at {pt and hex(pt.addr)} ({pt and len(pt.data)} B) is not within "
                               f"[{slot:#x}, {PM_BYTES:#x})")
         code = pt.data + bytes(-len(pt.data) % 4)
-        return Page(np.frombuffer(code, np.uint32).copy(), tuple(e.address(lname[x]) for x in entries))
+        return Page(np.frombuffer(code, np.uint32).copy(), tuple(e.address(lname[x]) for x in entries),
+                    tuple(lname[x] for x in entries))
 
     out: dict[str, Page] = {}
+    dropped: dict[str, tuple[str, ...]] = {}
+    why: dict[str, str] = {}
     for name, entries in pages.items():
         short = tuple(e for e in entries if e not in optional)
         try:
             out[name] = page(name, entries)
-        except _Overflow:
+        except _Overflow as e:
             if short == entries:
                 raise
-            out[name] = page(name, short)
+            kept = page(name, short)
+            at = dict(zip(short, zip(kept.entries, kept.names)))  # (the entries after a dropped one keep their words)
+            words, linked = zip(*(at.get(x, (0, "")) for x in entries))
+            out[name] = Page(kept.code, words, linked)
+            dropped[name], why[name] = tuple(lname[x] for x in entries if x in optional), str(e)
     tmp = f"{cached}.{os.getpid()}.npz"
-    np.savez(tmp, slot=slot, **{f"code_{i}": p.code for i, p in enumerate(out.values())},
+    meta = {"names": [list(p.names) for p in out.values()], "dropped": {n: [d, why[n]] for n, d in dropped.items()},
+            "calls": linked_calls}
+    np.savez(tmp, slot=slot, meta=json.dumps(meta), **{f"code_{i}": p.code for i, p in enumerate(out.values())},
              **{f"entries_{i}": np.array(p.entries, np.int64) for i, p in enumerate(out.values())})
     os.replace(tmp, cached)
-    return Pager(slot, state, wake, stream_id, out, cores=tuple(cores))
+    pg = Pager(slot, state, wake, stream_id, out, cores=tuple(cores), dropped=dropped, calls=linked_calls, check=check)
+    _report_drops(pg, why, work_dir)
+    return pg
+
+
+def _report_drops(pg: Pager, why: dict[str, str], work_dir: str) -> None:
+    """The optional entries a link dropped, on stderr (an optimization left out reads as no gain in an A/B)."""
+    for name, entries in pg.dropped.items():
+        sys.stderr.write(f"paging: page {name} of the cores like {pg.cores[0]} leaves out its optional entries "
+                         f"{', '.join(entries)} ({work_dir}): {why[name]}\n")
 
 
 def _key(*args: object) -> str:

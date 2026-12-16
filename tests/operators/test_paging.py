@@ -84,6 +84,9 @@ __attribute__((noinline)) void {{ p }}_pg_need(const volatile int32_t *st, int p
   const int32_t hdr = r == 0 ? (int32_t){{ hdr[0] }}u : r == 1 ? (int32_t){{ hdr[1] }}u : r == 2 ? (int32_t){{ hdr[2] }}u
                                                                                         : (int32_t){{ hdr[3] }}u;
   event0();
+{% if variant == "check" %}
+  {{ p }}_pg_fill();
+{% endif %}
   {{ p }}_pg_request(hdr, (int32_t){{ ctl }}u, {{ bd0 }} + r * {{ npages }} + page - 1);
   event1();
 }
@@ -123,6 +126,17 @@ void {{ p }}_main(int32_t *slots, int32_t *res, int32_t *st) {
       res[2] = ++pages;
     }
 {% endif %}
+{% if variant == "check" %}
+    if (k == 3 || k == 4) {  // (the loaded page's entry b[3]; 4: whether it has one, pg_word)
+      const int32_t w = st[1 + b[3]];
+      if (k == 4)
+        res[5] = w == (int32_t)(intptr_t)&{{ p }}_pg_none ? 0 : w;
+      else
+        res[b[3] ? 0 : 6] = ((int32_t (*)(int32_t))(intptr_t)w)(x);
+      res[1] = ++seq;
+      continue;
+    }
+{% endif %}
     res[0] = {{ p }}_call((const volatile int32_t *)st, x);
     res[1] = ++seq;
     res[4] = st[0];
@@ -146,7 +160,8 @@ def big(x: int, chain: int = CHAIN) -> int:
 class PagingProbe(ArtcOperator):
     """The probe design on ``cols`` columns (the module docstring); ``variant``: a kernel the linker must refuse
     ("reach": a page calls the pager, "data": a page with a jump table, "acq": the wake lock acquired outside the
-    pager)."""
+    pager), or "check" (memtile, ``PageSpec.check``: command kind 3 calls the loaded page's entry ``b[3]``, kind 4
+    reads its word as ``pg_word`` does)."""
 
     ENDPOINTS: ClassVar[dict[str, tuple[int, int]]] = {}
     BD_BASE: ClassVar[dict[str, int]] = {}
@@ -158,7 +173,9 @@ class PagingProbe(ArtcOperator):
 
     def get_kernel_src(self) -> str:
         mem = self.transport == "memtile"
-        pager = paging.source(P, wake=LW, request=True) if mem else paging.source(P, wake=LW, send=LS, nslots=NS)
+        check = 0x70000 + ST if self.variant == "check" else None
+        pager = paging.source(P, wake=LW, request=True, check=check) if mem else \
+            paging.source(P, wake=LW, send=LS, nslots=NS)
         req = [paging.request(stream_id=i, channel=PCH) for i in REQ_ID]
         return JINJA_ENV.from_string(_SRC).render(p=P, pager=pager, variant=self.variant, chain=self.chain, SW=SW, NS=NS,
                                                   L=paging.LOCK_BASE, LE=LE, LF=LF, LD=LD, LW=LW,
@@ -240,7 +257,7 @@ def _link(op: PagingProbe) -> paging.Pager:
     return paging.link(_work_dir(op), pages={n: (f"{P}_pg_{n}",) for n in PAGES},
                        pager=f"{P}_pg_self" if op.transport == "self" else f"{P}_pg_request",
                        calls={f"{P}_call": tuple(f"{P}_pg_{n}" for n in PAGES)}, roots=(f"{P}_main",), stack=STACK,
-                       cores=cores, state=ST, wake=LW)
+                       cores=cores, state=ST, wake=LW, check=op.variant == "check")
 
 
 def _compiled(op: PagingProbe) -> PagingProbe:
@@ -264,6 +281,25 @@ def test_link(probe: PagingProbe) -> None:
     assert s.size == NS * SW and s[0] == paging.header()
     with pytest.raises(paging.PagingError, match="does not fit"):
         pg.slots("big", words=SW, n=2)
+
+
+def test_link_drops_optional(capsys: pytest.CaptureFixture[str]) -> None:
+    """An optional entry that does not fit in program memory with its page is left out of it (its state word 0, the
+    caller's own code instead), kept in ``Pager.dropped`` and reported (compile only: a big entry past the slot)."""
+    op = _compiled(PagingProbe(cols=1, chain=1400))
+    entries = {n: (f"{P}_pg_{n}",) for n in ("a", "b")}
+    pg = paging.link(_work_dir(op), pages={"a": (*entries["a"], f"{P}_pg_big"), "b": entries["b"]},
+                     pager=f"{P}_pg_self", calls={f"{P}_call": (f"{P}_pg_a", f"{P}_pg_b", f"{P}_pg_big")},
+                     roots=(f"{P}_main",), stack=STACK, cores=[(0, 2), (0, 3)], state=ST, wake=LW,
+                     optional=(f"{P}_pg_big",))
+    (drop,) = pg.dropped["a"]
+    assert set(pg.dropped) == {"a"} and paging.symbol([drop], f"{P}_pg_big") == drop
+    assert pg.pages["a"].entries[1:] == (0,) and paging.symbol([pg.pages["a"].names[0]], f"{P}_pg_a")
+    assert "leaves out its optional entries" in capsys.readouterr().err
+    with pytest.raises(paging.PagingError, match="will not fit"):  # (not optional: the link fails, naming the code)
+        paging.link(_work_dir(op), pages={"big": (f"{P}_pg_big",)}, pager=f"{P}_pg_self",
+                    calls={f"{P}_call": (f"{P}_pg_big",)}, roots=(f"{P}_main",), stack=STACK, cores=[(0, 2), (0, 3)],
+                    state=ST, wake=LW)
 
 
 @pytest.mark.parametrize("variant, message", [("reach", "reaches the pager"), ("data", "needs data"),
@@ -313,9 +349,9 @@ class _Bench:
         return np.array([self.reg(c, r, CORE.address(0)) for c, r in self.tiles], np.int64)
 
 
-def _cmd(x: int, kind: int = 1, page: int = 0) -> np.ndarray:
+def _cmd(x: int, kind: int = 1, page: int = 0, entry: int = 0) -> np.ndarray:
     s = np.zeros(SW, np.uint32)
-    s[0], s[1], s[2] = kind, np.uint32(np.int32(x).view(np.uint32)), page
+    s[0], s[1], s[2], s[3] = kind, np.uint32(np.int32(x).view(np.uint32)), page, entry
     return s
 
 
@@ -406,3 +442,28 @@ def test_memtile(mprobe: PagingProbe) -> None:
     per_big = float(np.median((bench.cycles() - c0) % (1 << 32)))
     print(f"\nstore {store.nbytes} B per column; a 32-B page {per:.0f} cycles from the request, the a and big pages "
           f"({pg.pages['big'].nbytes} B) {per_big:.0f}")
+
+
+def test_memtile_check() -> None:
+    """``PageSpec.check``: a call of an entry the loaded page lacks goes to ``pg_none`` (returns 0), which leaves the
+    page's id in the trap word (the last such call's) for ``traps``; ``pg_word`` reads its word as 0."""
+    import dataclasses
+    op = _compiled(PagingProbe(transport="memtile", variant="check", chain=4))
+    pg = _link(op)
+    store = paging.Store(base=STORE, size=STORE_BYTES, channel=PCH, bd0=PBD0,
+                         pagers=tuple(dataclasses.replace(pg, stream_id=i) for i in PAGE_ID))
+    bench = _Bench(op)
+    t = txn.Txn()
+    store.load(t, range(op.cols))
+    for c, r in bench.tiles:
+        t.write32(txn.tile_address(c, r, ST + 4 * paging.TRAP), 0)
+    bench.dev.dispatch(Transaction(bench.dev, t.words()))
+    a, b = pg.page_id("a"), pg.page_id("b")
+    n = len(bench.tiles)
+    bench.run([_cmd(10, 2, a), _cmd(20, 3, a, 0), _cmd(30, 4, a, 1), _cmd(40, 3, a, 1), _cmd(0, 2, b)])
+    assert bench.res(1) == [5] * n and bench.res(0) == [7] * n and bench.res(5) == [0] * n  # (b(0); pg_word<1>: 0)
+    assert bench.res(6) == [61] * n  # (a(20): entry 0's word)
+    assert [bench.reg(c, r, ST + 4 * paging.TRAP) for c, r in bench.tiles] == [0x80000000 | a] * n
+    msgs = paging.traps(bench.reg, [dataclasses.replace(pg, cores=tuple(bench.tiles))])
+    assert len(msgs) == n and msgs[0] == f"core (0, 2) called an entry that page {a} (a) lacks: it has " \
+        f"{pg.pages['a'].names[0]}", msgs[0]

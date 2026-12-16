@@ -164,6 +164,7 @@ python -m tests.schedule_ledger record [APP ...] --update   # refresh tests/sche
 python -m tests.schedule_ledger rank APP                    # a prefill chunk's loops by weight and slack
 python -m tests.schedule_ledger measure FILE.cc --fn RE     # one rendered source's functions (a --dump-designs file)
                                                             # beside --variant 'OLD=>NEW' rewrites or --include DIR
+python -m tests.program_memory APP [--row R]                # its cores' program memory: resident code, pages, room
 python -m tests.skeletons add ORG/REPO/FILE.gguf | ORG/REPO   # a model file's skeleton (tests/skeletons/)
 
 # build everything a script compiles, ARTLITE_COMPILE_JOBS at a time, then run it
@@ -228,6 +229,7 @@ table is the registry's (`tests/test_settings.py` compares it).
 | `ARTLITE_PLAN_SINK` | `<key>:<address>` of the precompiler's listener that planning processes send to (set with `ARTLITE_PLANNING`). | none |
 | `ARTLITE_VERIFY_TXN` | check every host-built transaction where it is built or loaded (`txn.verify`: AxQoS 0, valid BDs, token controllers, the shim channels' queues; the tests turn it on). | off; `1` turns it on |
 | `ARTLITE_PM_PACKETS` | a library configuration's tile writes go as control packets where that is cheaper (off: all in the transaction, and no configuration without the array reset). | on; `0` turns it off |
+| `ARTLITE_PAGE_CHECK` | the decode overlays' main and helper cores check each call of a code page's entry: a call of an entry the loaded page lacks is skipped and recorded, and the host raises after the dispatch (`paging.traps`; Linux driver only), instead of a jump to address 0 that hangs the NPU. | off; `1` turns it on |
 | `ARTLITE_PDI_RESET` | every library configuration with the array reset (none without it after another of the same piece). | off; `1` turns it on |
 | `ARTLITE_PACE` | the prefill GEMMs' pace levels: `auto` (calibrated per machine and cached), `off`, `recalibrate`, or levels (`gu=3,qkv=2`, or one level for every class). | auto |
 | `ARTLITE_LM_SCREEN` | a Q6_K LM head is screened: the NPU reads its high plane (39% of its bytes; F16 / BF16 heads: a Q4_0 plane, 28%; a Q8_0 head where a model asks: its high plane, 53%), the host computes the logits that matter exactly (`decode.screen`; off: the NPU reads the whole head). | on; `0` turns it off |

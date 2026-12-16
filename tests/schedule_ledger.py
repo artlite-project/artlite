@@ -32,7 +32,10 @@ Rows, one JSON object per line, sorted; a function or core row lists the apps it
   port; ``iters``: iterations per entry; ``spills``: spill and reload instructions; ``bytes``: its body's);
 - a core row, ``{"core", "design", "entry", "apps", "bytes"}``: the most program memory a core of that row takes in a
   design entry (a fused ELF's operator; ``design`` "": an operator's own design), a paged core's slot and largest page
-  included.
+  included; a paged core's also ``"slot"`` (where its resident code ends), ``"pages"`` (each page's bytes: its room is
+  16 KB less the slot and the page, the budget of the code a feature adds there) and ``"dropped"`` (the optional
+  entries ``paging.link`` left out of their pages: a newly dropped one fails ``test_app_designs``).
+  ``python -m tests.program_memory`` shows the same rows with their functions and stacks.
 
 Keys: a function by (section, name), a core row by (design, entry, row): the same across a toolchain change (the sources
 do not change) and across a change of shared kernel code (names lose their hashes, sections keep their arguments). A
@@ -361,8 +364,8 @@ class _Unit:
 def _units(b: AppBuild) -> tuple[list[_Unit], list[tuple[str, str, str]], dict[Key, dict]]:
     """An app's translation units, its core rows' sections ((id, label, detail) besides the key's) and its core rows."""
     units, secs, cores = [], [], {}
-    pagers = {core: pg for pg in b.pagers for core in pg.cores}  # (the first design's: the overlay, the vision overlay)
     for k, design in enumerate(b.designs):
+        pagers = {core: pg for pg in b.pagers[k] for core in pg.cores}
         if isinstance(design, FusedElf):
             if design.elf_path is None:  # (planning mode: nothing built)
                 raise parallel_compile.PlanStop(f"{design.name} is not built")
@@ -379,17 +382,27 @@ def _units(b: AppBuild) -> tuple[list[_Unit], list[tuple[str, str, str]], dict[K
             source = f.read()
         units.append(_Unit(source, [*toolchain.clang_cmd_common(), f"--target={toolchain.AIE_TARGET}", *flags.pop()],
                            "" if isinstance(design, FusedElf) else design.kernel_detail()))
-        rows: dict[tuple[str, int], int] = {}
+        rows: dict[tuple[str, int], dict] = {}
+        sids: dict[int, str] = {}
         for (entry, c, r), end in core_bytes(work_dir).items():
-            op = ops[entry] if entry >= 0 else ops[0]
-            sid = section_id(op.kernel_label(), op.kernel_detail())
-            secs.append((sid, op.kernel_label(), op.kernel_detail()))
-            pg = pagers.get((c, r)) if k == 0 else None
-            if pg is not None:
+            if entry not in sids:
+                op = ops[entry] if entry >= 0 else ops[0]
+                sids[entry] = section_id(op.kernel_label(), op.kernel_detail())
+                secs.append((sids[entry], op.kernel_label(), op.kernel_detail()))
+            row = rows.setdefault((sids[entry], r), {"bytes": 0})
+            pg = pagers.get((c, r))
+            if pg is not None:  # (a paged core: its slot, each page's bytes, the optional entries its link dropped)
                 end = max(end, pg.slot + max((p.nbytes for p in pg.pages.values()), default=0))
-            rows[(sid, r)] = max(rows.get((sid, r), 0), end)
-        for (sid, r), end in rows.items():
-            cores[("core", name, sid, r)] = {"bytes": end}
+                row["slot"] = max(row.get("slot", 0), pg.slot)
+                pages = row.setdefault("pages", {})
+                for n, p in pg.pages.items():
+                    pages[n] = max(pages.get(n, 0), p.nbytes)
+                drops = {f"{n}: {_HASH.sub('', e)}" for n, es in pg.dropped.items() for e in es}
+                if drops:
+                    row["dropped"] = sorted(set(row.get("dropped", ())) | drops)
+            row["bytes"] = max(row["bytes"], end)
+        for (sid, r), row in rows.items():
+            cores[("core", name, sid, r)] = row
     return units, secs, cores
 
 
@@ -846,9 +859,10 @@ def measure_rows(results: list[tuple[str, dict]], pattern: str = "") -> str:
 # The diff -----------------------------------------------------------------------------------------------------------
 
 # change classes, worst first (the improvements after the regressions)
-CLASSES = ("failed", "pipelining lost", "spills up", "II up", "NS up", "loops changed", "cycles up", "stack up",
-           "bytes up", f"cores below {LOW} B free", "core bytes up", "removed", "added", "pipelining gained",
-           "spills down", "II down", "NS down", "cycles down", "stack down", "bytes down", "core bytes down", "loops moved")
+CLASSES = ("failed", "entries dropped", "pipelining lost", "spills up", "II up", "NS up", "loops changed", "cycles up",
+           "stack up", "bytes up", f"cores below {LOW} B free", "core bytes up", "page bytes up", "removed", "added",
+           "entries restored", "pipelining gained", "spills down", "II down", "NS down", "cycles down", "stack down",
+           "bytes down", "core bytes down", "page bytes down", "loops moved")
 
 
 def _name(led: Ledger, key: Key) -> str:
@@ -866,11 +880,7 @@ def _changes(key: Key, a: dict | None, b: dict | None) -> list[tuple[str, str]]:
     if b is None:
         return [("removed", "")]
     if key[0] == "core":
-        out = [("core bytes up" if b["bytes"] > a["bytes"] else "core bytes down",
-                f"{a['bytes']} -> {b['bytes']} B ({PM_BYTES - b['bytes']} free)")]
-        if PM_BYTES - b["bytes"] < LOW:
-            out.insert(0, (f"cores below {LOW} B free", f"{PM_BYTES - b['bytes']} B free (was {PM_BYTES - a['bytes']})"))
-        return out
+        return _core_changes(a, b)
     out = []
     la, lb = a["loops"], b["loops"]
     if len(la) != len(lb):
@@ -901,6 +911,32 @@ def _changes(key: Key, a: dict | None, b: dict | None) -> list[tuple[str, str]]:
     if not out:  # (calls, loop places, bounds or iterations)
         out.append(_other_change(a, b))
     return out
+
+
+def _core_changes(a: dict, b: dict) -> list[tuple[str, str]]:
+    """(class, text) of a core row's change: optional page entries dropped or restored, its bytes (a paged core's:
+    its slot and its fullest page), its slot (the resident code), each page's bytes."""
+    out = []
+    da, db = set(a.get("dropped", ())), set(b.get("dropped", ()))
+    if db - da:
+        out.append(("entries dropped", f"optional page entries {', '.join(sorted(db - da))}"))
+    if da - db:
+        out.append(("entries restored", f"optional page entries {', '.join(sorted(da - db))}"))
+    if a["bytes"] != b["bytes"]:
+        out.append(("core bytes up" if b["bytes"] > a["bytes"] else "core bytes down",
+                    f"{a['bytes']} -> {b['bytes']} B ({PM_BYTES - b['bytes']} free)"))
+        if PM_BYTES - b["bytes"] < LOW:
+            out.insert(0, (f"cores below {LOW} B free", f"{PM_BYTES - b['bytes']} B free (was {PM_BYTES - a['bytes']})"))
+    x, y = a.get("slot"), b.get("slot")
+    if x != y:
+        out.append(("core bytes up" if (y or 0) > (x or 0) else "core bytes down", f"resident code (the slot) {x} -> {y}"))
+    pa, pb = a.get("pages", {}), b.get("pages", {})
+    for n in sorted(set(pa) | set(pb)):
+        x, y = pa.get(n), pb.get(n)
+        if x != y:
+            room = f" ({PM_BYTES - b['slot'] - y} free)" if y is not None else ""
+            out.append(("page bytes up" if (y or 0) > (x or 0) else "page bytes down", f"page {n} {x} -> {y} B{room}"))
+    return out or [("core bytes up", "the row's fields changed")]
 
 
 def _other_change(a: dict, b: dict) -> tuple[str, str]:

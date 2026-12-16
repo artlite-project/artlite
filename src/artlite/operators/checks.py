@@ -58,11 +58,9 @@ def _callees(fn: str, f: objdump.Function) -> set[str]:
     return {c for c in f.relocs if re.fullmatch(r"[A-Za-z_]\w*", c) and c != fn}
 
 
-def stack_usage(obj_path: str, su_path: str, *, calls: dict[str, set[str]] | None = None,
-                indirect: Iterable[tuple[str, str]] = ()) -> dict[str, int]:
-    """Deepest stack (bytes) of every function of kernel.o: its frame plus the deepest callee. Indirect calls are
-    callees too: ``calls`` by function name, ``indirect`` as (pattern of a caller's name, template of the pattern of
-    its callees' names, expanded with the caller's match: ``ArtcOperator.INDIRECT_CALLS``)."""
+def _stack_graph(obj_path: str, su_path: str, calls: dict[str, set[str]] | None,
+                 indirect: Iterable[tuple[str, str]]) -> tuple[dict[str, int], dict[str, set[str]]]:
+    """(each function's own frame, its callees) of kernel.o (``stack_usage``)."""
     own: dict[str, int] = {}
     with open(su_path) as f:
         for line in f:
@@ -77,6 +75,28 @@ def stack_usage(obj_path: str, su_path: str, *, calls: dict[str, set[str]] | Non
                 graph[fn] |= {g for g in graph if re.search(pattern, g)}
     for fn, more in (calls or {}).items():
         graph[fn] = graph.get(fn, set()) | more
+    return own, graph
+
+
+def stack_chain(obj_path: str, su_path: str, root: str, *, calls: dict[str, set[str]] | None = None,
+                indirect: Iterable[tuple[str, str]] = ()) -> list[tuple[str, int]]:
+    """The deepest call chain of kernel.o's function ``root`` (``stack_usage``'s calls): (function, its own frame) from
+    ``root`` down."""
+    own, graph = _stack_graph(obj_path, su_path, calls, indirect)
+    usage = stack_usage(obj_path, su_path, calls=calls, indirect=indirect)
+    chain, fn = [], root
+    while fn is not None and fn not in {f for f, _ in chain}:
+        chain.append((fn, own.get(fn, _UNKNOWN_FRAME)))
+        fn = max(sorted(graph.get(fn, ())), key=lambda c: usage.get(c, 0), default=None)
+    return chain
+
+
+def stack_usage(obj_path: str, su_path: str, *, calls: dict[str, set[str]] | None = None,
+                indirect: Iterable[tuple[str, str]] = ()) -> dict[str, int]:
+    """Deepest stack (bytes) of every function of kernel.o: its frame plus the deepest callee. Indirect calls are
+    callees too: ``calls`` by function name, ``indirect`` as (pattern of a caller's name, template of the pattern of
+    its callees' names, expanded with the caller's match: ``ArtcOperator.INDIRECT_CALLS``)."""
+    own, graph = _stack_graph(obj_path, su_path, calls, indirect)
     memo: dict[str, int] = {}
 
     def depth(fn: str, seen: frozenset[str]) -> tuple[int, bool]:
@@ -143,8 +163,8 @@ def library_arithmetic(obj_path: str) -> dict[str, set[str]]:
     return out
 
 
-def _design(mlir_text: str) -> tuple[dict[str, list[str]], list[tuple[str, int, set[str]]]]:
-    """(kernel declarations: name -> arg types, cores: (tile, stack_size, called kernels))."""
+def design(mlir_text: str) -> tuple[dict[str, list[str]], list[tuple[str, int, set[str]]]]:
+    """(kernel declarations: name -> arg types, cores: (tile "col,row", stack_size, called kernels))."""
     from aie import ir
     from aie.extras.context import mlir_mod_ctx
 
@@ -228,7 +248,7 @@ def _check_signatures(source: str, decls: dict[str, list[str]]) -> list[str]:
 def analyze(*, source: str | None, mlir_text: str, obj_path: str | None,
             indirect: Iterable[tuple[str, str]] = ()) -> tuple[list[str], list[str]]:
     """The design's (errors, warnings) (``obj_path``: kernel.o, with kernel.su next to it)."""
-    decls, cores = _design(mlir_text)
+    decls, cores = design(mlir_text)
     errors = _check_signatures(source, decls) if source else []
     warnings: list[str] = []
     su = obj_path[: -len(".o")] + ".su" if obj_path else None

@@ -292,6 +292,7 @@ class OverlayDevice:
     """The compiled decode design on the NPU and its host buffers."""
 
     _last_prog: ClassVar[object] = None  # (the hardware context of this process's last overlay dispatch: ``set_prologue``)
+    after: Callable[[], None] | None = None  # (run after each dispatch that ended: ``decode.pages``' ARTLITE_PAGE_CHECK)
 
     def __init__(self, op: OverlayOperator, *, device: object = None):
         """device: an ``artlite.Device`` to share (buffers of both designs, one per hardware context). An op that
@@ -447,6 +448,8 @@ class OverlayDevice:
             finally:
                 self._last = portable.uptime()
         transaction.durations.append(time.perf_counter() - t0)
+        if self.after is not None:
+            self.after()
 
     def submit(self, transaction: Transaction | Streamed) -> None:
         """Start a transaction and return: ``wait`` waits for it (the host prepares the next one meanwhile)."""
@@ -501,6 +504,13 @@ class OverlayDevice:
             raise
         finally:
             self._last = portable.uptime()
+        if self.after is not None:
+            self.after()
+
+    def read_word(self, col: int, row: int, address: int) -> int:
+        """A word of a tile's memory or registers (``address`` in the tile's space: a core's data at 0 to 0xFFFF), read
+        by the driver: Linux's ``amdxdna`` out of tree only (else NotImplementedError)."""
+        return self._prog._ctx.read_aie_reg(col, row, address) & 0xFFFFFFFF
 
     def _failed(self, e: DispatchError, transaction: Transaction, queued: bool) -> None:
         """A dispatch failed: the array's state is unknown from here on (``stale``), and e's notes say where the

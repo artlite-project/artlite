@@ -7,17 +7,20 @@ half: ``pg_split``) and their links (``page_store``, ``operators.paging``), the 
 """
 
 import dataclasses
+import functools
 import os
+import sys
 
 import numpy as np
 from aie.iron import Buffer, Lock
 from aie.iron.device import Tile
 
-from .. import txn
+from .. import settings, txn
 from ..formats import slot
 from ..formats.common import table_copies
 from ..operators import paging
 from ..operators.design import COLS
+from ..overlay import OverlayDevice
 from . import gemv
 from .protocol import PG_BD, PG_CH, PG_PAGE_ID, PG_REQ_ID, PG_STATE, PG_STORE, PG_STORE_BYTES, PG_WAKE
 
@@ -176,7 +179,13 @@ class OverlayPages:
         (h0, c0), (h1, c1) = (paging.request(stream_id=i, channel=ch) for i, ch in zip(PG_REQ_ID, self.pg_channels))
         bd0 = self.pg_store[0]
         bd1 = self.pg_halves()[1][1] if self.pg_split else bd0 + len(self.pages)
-        return paging.PageSpec(state=0x70000 + PG_STATE, wake=PG_WAKE, hdr=(h0, h1), bd0=(bd0, bd1), ctl=(c0, c1))
+        return paging.PageSpec(state=0x70000 + PG_STATE, wake=PG_WAKE, hdr=(h0, h1), bd0=(bd0, bd1), ctl=(c0, c1),
+                               check=self.page_check)
+
+    @property
+    def page_check(self) -> bool:
+        """(``ARTLITE_PAGE_CHECK``) The main and helper cores check their calls of page entries (``paging.PageSpec``)."""
+        return bool(self.paged) and settings.PAGE_CHECK.get()
 
     def page_store(self) -> tuple[paging.Store, ...] | None:
         """The compiled design's page stores (the paged formats' pages of the main cores, then of the helpers; ``pg_split``:
@@ -266,7 +275,7 @@ class OverlayPages:
                                (f"{self.pfx}_htask", *[f"{self.pfx}_hmix"] * hcm,
                                 *dict.fromkeys(c for _, _, c in self.model_pages)), stack=stack,
                                cores=[(c, row) for c in range(COLS)], state=PG_STATE, wake=PG_WAKE,
-                               stream_id=PG_PAGE_ID[h], optional=tuple(e for n, e in pgx.items() if n not in xacc))
+                               stream_id=PG_PAGE_ID[h], optional=tuple(pgx.values()), check=self.page_check)
         pagers = []
         for h, (row, stack) in enumerate(zip((self.MAIN_ROW, self.HELPER_ROW), self.stacks)):
             pg = pager(h, row, stack)
@@ -287,17 +296,33 @@ class OverlayPages:
         t = txn.Txn()
         for store in stores:
             store.load(t, range(COLS))
-        for c in range(COLS):
-            for row in (self.MAIN_ROW, self.HELPER_ROW):
-                t.write32(txn.tile_address(c, row, PG_STATE), 0)
+        self.clear_states(t, (self.MAIN_ROW, self.HELPER_ROW))
         return t.words()
+
+    def clear_states(self, t: txn.Txn, rows: tuple[int, ...]) -> None:
+        """The paging cores' state words cleared in every column (``page_check``: the main and helper cores' trap words
+        too)."""
+        for c in range(COLS):
+            for row in rows:
+                t.write32(txn.tile_address(c, row, PG_STATE), 0)
+                if self.page_check and row in (self.MAIN_ROW, self.HELPER_ROW):
+                    t.write32(txn.tile_address(c, row, PG_STATE + 4 * paging.TRAP), 0)
+
+    def load_pages(self, dev: OverlayDevice) -> None:
+        """The pages loadable before each of ``dev``'s dispatches (``OverlayDevice.set_prologue``); ``page_check``: a
+        dispatch in which a main or helper core called an entry its page lacks raises after it (``paging.traps``)."""
+        if (stores := self.page_store()) is None:
+            return
+        dev.set_prologue(self.page_prologue(stores))
+        if self.page_check:
+            dev.after = functools.partial(_check_traps, dev, [pg for store in stores for pg in store.pagers])
 
     def _page_parts(self) -> tuple[dict[int, list[Buffer]], dict[int, list[Buffer]], list[Lock], list]:
         """(paged formats) Per column the main core's state words and the column's page store, the helper's state words
         (placed buffers), the cores' wake locks and their page and request flows."""
         P, mr, hr = self.PREFIX, self.MAIN_ROW, self.HELPER_ROW
         pg_main, pg_help, locks, flows = {}, {}, [], []
-        st_ty = np.ndarray[(paging.STATE_WORDS,), np.dtype[np.int32]]
+        st_ty = np.ndarray[(paging.STATE_WORDS + self.page_check,), np.dtype[np.int32]]  # (``page_check``: the trap)
         for c in range(COLS) if self.paged else ():
             mem, main, helper = Tile(c, 1), Tile(c, mr), Tile(c, hr)
             store = Buffer(np.ndarray[(self.pg_store[2] // 4,), np.dtype[np.int32]], tile=mem, name=f"{P}_pgstore{c}",
@@ -310,3 +335,16 @@ class OverlayPages:
                 flows += [paging.page_flow(mem, t, channel=self.pg_channels[h], stream_id=PG_PAGE_ID[h]),
                           paging.request_flow(t, mem, stream_id=PG_REQ_ID[h])]
         return pg_main, pg_help, locks, flows
+
+
+def _check_traps(dev: OverlayDevice, pagers: list[paging.Pager]) -> None:
+    """(``OverlayPages.load_pages``) Raise when a core of ``pagers`` recorded a call of an entry its page lacks; a driver
+    that reads no AIE tiles (Linux's own, XRT) turns the check off."""
+    try:
+        found = paging.traps(dev.read_word, pagers)
+    except NotImplementedError as e:
+        dev.after = None
+        sys.stderr.write(f"ARTLITE_PAGE_CHECK: no check of the page entries' calls: {e}\n")
+        return
+    if found:
+        raise paging.PagingError("; ".join(found))

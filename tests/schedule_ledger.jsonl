@@ -8179,128 +8179,128 @@
 {"core": 4, "design": "", "entry": "e2721eded36c", "apps": ["qwen-3.8-27B-Q4_K_M-dflash"], "bytes": 15664}
 {"core": 5, "design": "", "entry": "e2721eded36c", "apps": ["qwen-3.8-27B-Q4_K_M-dflash", "qwen3.8-27B-PARO-dflash", "qwen3.8-27B-PARO-int5-dflash"], "bytes": 11840}
 {"core": 2, "design": "", "entry": "b5b6c376de00", "apps": ["qwen-3.8-27B-Q4_K_M-dspine"], "bytes": 4144}
-{"core": 3, "design": "", "entry": "b5b6c376de00", "apps": ["qwen-3.8-27B-Q4_K_M-dspine"], "bytes": 6112}
-{"core": 4, "design": "", "entry": "b5b6c376de00", "apps": ["qwen-3.8-27B-Q4_K_M-dspine"], "bytes": 10800}
+{"core": 3, "design": "", "entry": "b5b6c376de00", "apps": ["qwen-3.8-27B-Q4_K_M-dspine"], "bytes": 9136, "slot": 6016, "pages": {"BFP16": 496, "Q4_K": 3088, "Q6_K": 2576, "Q6_KH": 3120}}
+{"core": 4, "design": "", "entry": "b5b6c376de00", "apps": ["qwen-3.8-27B-Q4_K_M-dspine"], "bytes": 13792, "slot": 10704, "pages": {"BFP16": 480, "Q4_K": 3056, "Q6_K": 2576, "Q6_KH": 3088}}
 {"core": 5, "design": "", "entry": "b5b6c376de00", "apps": ["qwen-3.8-27B-Q4_K_M-dspine"], "bytes": 11904}
-{"core": 3, "design": "", "entry": "a3c91cdf0cfb", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 7584}
-{"core": 4, "design": "", "entry": "a3c91cdf0cfb", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 11952}
-{"core": 5, "design": "", "entry": "a3c91cdf0cfb", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4384}
-{"core": 2, "design": "", "entry": "5d0373353d53", "apps": ["moss-image"], "bytes": 11808}
-{"core": 3, "design": "", "entry": "5d0373353d53", "apps": ["moss-image"], "bytes": 11808}
-{"core": 4, "design": "", "entry": "5d0373353d53", "apps": ["moss-image"], "bytes": 11808}
-{"core": 5, "design": "", "entry": "5d0373353d53", "apps": ["moss-image"], "bytes": 11808}
+{"core": 3, "design": "", "entry": "a3c91cdf0cfb", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 12848, "slot": 7488, "pages": {"BFP16": 656, "Q8_0": 1568, "Q8_0H": 2128, "INK": 4976, "MIX": 5360}}
+{"core": 4, "design": "", "entry": "a3c91cdf0cfb", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 13952, "slot": 11856, "pages": {"BFP16": 656, "Q8_0": 1568, "Q8_0H": 2096}}
+{"core": 5, "design": "", "entry": "a3c91cdf0cfb", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 13328, "slot": 4288, "pages": {"prep": 4528, "main": 9040}}
+{"core": 2, "design": "", "entry": "5d0373353d53", "apps": ["moss-image"], "bytes": 11808, "slot": 1120, "pages": {"gemm": 5264, "gemmf": 9040, "qkv": 8336, "situ": 6160, "attn": 8176, "conv": 6624, "gna": 5744, "vatt": 10688}}
+{"core": 3, "design": "", "entry": "5d0373353d53", "apps": ["moss-image"], "bytes": 11808, "slot": 1120, "pages": {"gemm": 5264, "gemmf": 9040, "qkv": 8336, "situ": 6160, "attn": 8176, "conv": 6624, "gna": 5744, "vatt": 10688}}
+{"core": 4, "design": "", "entry": "5d0373353d53", "apps": ["moss-image"], "bytes": 11808, "slot": 1120, "pages": {"gemm": 5264, "gemmf": 9040, "qkv": 8336, "situ": 6160, "attn": 8176, "conv": 6624, "gna": 5744, "vatt": 10688}}
+{"core": 5, "design": "", "entry": "5d0373353d53", "apps": ["moss-image"], "bytes": 11808, "slot": 1120, "pages": {"gemm": 5264, "gemmf": 9040, "qkv": 8336, "situ": 6160, "attn": 8176, "conv": 6624, "gna": 5744, "vatt": 10688}}
 {"core": 3, "design": "", "entry": "5b0be307d841", "apps": ["flint-int4"], "bytes": 12672}
 {"core": 4, "design": "", "entry": "5b0be307d841", "apps": ["flint-int4"], "bytes": 12240}
-{"core": 5, "design": "", "entry": "5b0be307d841", "apps": ["flint-int4"], "bytes": 13344}
+{"core": 5, "design": "", "entry": "5b0be307d841", "apps": ["flint-int4"], "bytes": 13344, "slot": 3856, "pages": {"prep": 6752, "main": 9488}}
 {"core": 3, "design": "", "entry": "d67308990234", "apps": ["gemma-E4B-Q4_0"], "bytes": 13072}
 {"core": 4, "design": "", "entry": "d67308990234", "apps": ["gemma-E4B-Q4_0"], "bytes": 12960}
 {"core": 5, "design": "", "entry": "d67308990234", "apps": ["gemma-E4B-Q4_0"], "bytes": 15952}
 {"core": 3, "design": "", "entry": "0de3321d675f", "apps": ["gemma-E4B-PARO"], "bytes": 15136}
 {"core": 4, "design": "", "entry": "0de3321d675f", "apps": ["gemma-E4B-PARO"], "bytes": 16128}
 {"core": 5, "design": "", "entry": "0de3321d675f", "apps": ["gemma-E4B-PARO"], "bytes": 15952}
-{"core": 3, "design": "", "entry": "b5dca55726a2", "apps": ["inkling2-UD-Q4_K_XL"], "bytes": 15472}
-{"core": 3, "design": "", "entry": "b5dca55726a2", "apps": ["inkling2-UD-Q4_K_M"], "bytes": 15568}
-{"core": 4, "design": "", "entry": "b5dca55726a2", "apps": ["inkling2-UD-Q4_K_XL"], "bytes": 15776}
-{"core": 4, "design": "", "entry": "b5dca55726a2", "apps": ["inkling2-UD-Q4_K_M"], "bytes": 16224}
-{"core": 5, "design": "", "entry": "b5dca55726a2", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 16032}
+{"core": 3, "design": "", "entry": "b5dca55726a2", "apps": ["inkling2-UD-Q4_K_XL"], "bytes": 15472, "slot": 9808, "pages": {"BFP16+Q8_0": 4352, "NVFP4": 4240, "Q8_0H": 4320, "ROUTE": 5664, "INK": 5568, "MIX": 5360}}
+{"core": 3, "design": "", "entry": "b5dca55726a2", "apps": ["inkling2-UD-Q4_K_M"], "bytes": 15568, "slot": 9904, "pages": {"BFP16+Q8_0": 4352, "NVFP4": 4240, "Q5_K": 4864, "Q8_0H": 4320, "ROUTE": 5664, "INK": 5568, "MIX": 5360}}
+{"core": 4, "design": "", "entry": "b5dca55726a2", "apps": ["inkling2-UD-Q4_K_XL"], "bytes": 15776, "slot": 13536, "pages": {"BFP16+Q8_0": 2240, "NVFP4": 2032, "Q8_0H": 2096}}
+{"core": 4, "design": "", "entry": "b5dca55726a2", "apps": ["inkling2-UD-Q4_K_M"], "bytes": 16224, "slot": 13584, "pages": {"BFP16+Q8_0": 2240, "NVFP4": 2032, "Q5_K": 2640, "Q8_0H": 2096}}
+{"core": 5, "design": "", "entry": "b5dca55726a2", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 16032, "slot": 5520, "pages": {"prep": 8976, "main": 10512}}
 {"core": 3, "design": "", "entry": "1d1ef07f3633", "apps": ["lfm3-Q4_K_M"], "bytes": 13888}
 {"core": 3, "design": "", "entry": "1d1ef07f3633", "apps": ["lfm3-QAD-Q4_0"], "bytes": 13936}
 {"core": 4, "design": "", "entry": "1d1ef07f3633", "apps": ["lfm3-Q4_K_M"], "bytes": 13824}
 {"core": 4, "design": "", "entry": "1d1ef07f3633", "apps": ["lfm3-QAD-Q4_0"], "bytes": 13856}
-{"core": 5, "design": "", "entry": "1d1ef07f3633", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 15472}
-{"core": 3, "design": "", "entry": "21f3fadbb307", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 9264}
-{"core": 4, "design": "", "entry": "21f3fadbb307", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 12384}
+{"core": 5, "design": "", "entry": "1d1ef07f3633", "apps": ["lfm3-Q4_K_M", "lfm3-QAD-Q4_0"], "bytes": 15472, "slot": 4752, "pages": {"prep": 4544, "main": 10720, "conv": 1696}}
+{"core": 3, "design": "", "entry": "21f3fadbb307", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 9264, "slot": 6672, "pages": {"Q6_KH": 2592}}
+{"core": 4, "design": "", "entry": "21f3fadbb307", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 12384, "slot": 9824, "pages": {"Q6_KH": 2560}}
 {"core": 5, "design": "", "entry": "21f3fadbb307", "apps": ["qwen3-0.6B-Q4_1"], "bytes": 15872}
 {"core": 3, "design": "", "entry": "c60c6d31af62", "apps": ["qwen3-0.6B-PARO"], "bytes": 12192}
 {"core": 4, "design": "", "entry": "c60c6d31af62", "apps": ["qwen3-0.6B-PARO"], "bytes": 12240}
 {"core": 5, "design": "", "entry": "c60c6d31af62", "apps": ["qwen3-0.6B-PARO"], "bytes": 15872}
-{"core": 3, "design": "", "entry": "ddbd280c919d", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q4_K_M-hilo"], "bytes": 8880}
-{"core": 4, "design": "", "entry": "ddbd280c919d", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q4_K_M-hilo"], "bytes": 12112}
+{"core": 3, "design": "", "entry": "ddbd280c919d", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q4_K_M-hilo"], "bytes": 8880, "slot": 6272, "pages": {"Q6_K": 2608, "Q6_KH": 2592}}
+{"core": 4, "design": "", "entry": "ddbd280c919d", "apps": ["llama-1B-Q4_K_M", "llama-1B-Q4_K_M-hilo"], "bytes": 12112, "slot": 9440, "pages": {"Q6_K": 2672, "Q6_KH": 2560}}
 {"core": 5, "design": "", "entry": "ddbd280c919d", "apps": ["llama-1B-Q4_K_M"], "bytes": 14800}
 {"core": 5, "design": "", "entry": "ddbd280c919d", "apps": ["llama-1B-Q4_K_M-hilo"], "bytes": 15344}
-{"core": 3, "design": "", "entry": "3b8a9b17491b", "apps": ["llama-1B-Q5_K_M"], "bytes": 9904}
-{"core": 4, "design": "", "entry": "3b8a9b17491b", "apps": ["llama-1B-Q5_K_M"], "bytes": 13952}
+{"core": 3, "design": "", "entry": "3b8a9b17491b", "apps": ["llama-1B-Q5_K_M"], "bytes": 9904, "slot": 7296, "pages": {"Q6_K": 2608, "Q6_KH": 2592}}
+{"core": 4, "design": "", "entry": "3b8a9b17491b", "apps": ["llama-1B-Q5_K_M"], "bytes": 13952, "slot": 11280, "pages": {"Q6_K": 2672, "Q6_KH": 2560}}
 {"core": 5, "design": "", "entry": "3b8a9b17491b", "apps": ["llama-1B-Q5_K_M"], "bytes": 14800}
-{"core": 3, "design": "", "entry": "9d61474a4cb1", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9296}
-{"core": 4, "design": "", "entry": "9d61474a4cb1", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 12400}
+{"core": 3, "design": "", "entry": "9d61474a4cb1", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 9296, "slot": 6688, "pages": {"Q6_K": 2608, "Q6_KH": 2592}}
+{"core": 4, "design": "", "entry": "9d61474a4cb1", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 12400, "slot": 9728, "pages": {"Q6_K": 2672, "Q6_KH": 2560}}
 {"core": 5, "design": "", "entry": "9d61474a4cb1", "apps": ["qwen3-embedding-4B-Q4_K_M"], "bytes": 15872}
-{"core": 3, "design": "", "entry": "2d0852bc679e", "apps": ["llama-3B-Q4_K_M"], "bytes": 8928}
-{"core": 4, "design": "", "entry": "2d0852bc679e", "apps": ["llama-3B-Q4_K_M"], "bytes": 12112}
+{"core": 3, "design": "", "entry": "2d0852bc679e", "apps": ["llama-3B-Q4_K_M"], "bytes": 8928, "slot": 6320, "pages": {"Q6_K": 2608, "Q6_KH": 2592}}
+{"core": 4, "design": "", "entry": "2d0852bc679e", "apps": ["llama-3B-Q4_K_M"], "bytes": 12112, "slot": 9440, "pages": {"Q6_K": 2672, "Q6_KH": 2560}}
 {"core": 5, "design": "", "entry": "2d0852bc679e", "apps": ["llama-3B-Q4_K_M"], "bytes": 15456}
-{"core": 3, "design": "", "entry": "2fc0feb39916", "apps": ["llama-8B-Q4_K_S"], "bytes": 9120}
-{"core": 4, "design": "", "entry": "2fc0feb39916", "apps": ["llama-8B-Q4_K_S"], "bytes": 12288}
+{"core": 3, "design": "", "entry": "2fc0feb39916", "apps": ["llama-8B-Q4_K_S"], "bytes": 9120, "slot": 6240, "pages": {"Q5_K": 2880, "Q6_KH": 2592}}
+{"core": 4, "design": "", "entry": "2fc0feb39916", "apps": ["llama-8B-Q4_K_S"], "bytes": 12288, "slot": 9424, "pages": {"Q5_K": 2864, "Q6_KH": 2560}}
 {"core": 5, "design": "", "entry": "2fc0feb39916", "apps": ["llama-8B-Q4_K_S"], "bytes": 15328}
 {"core": 2, "design": "", "entry": "e670d2477856", "apps": ["qwen-1B-Q4_K_M"], "bytes": 13632}
-{"core": 3, "design": "", "entry": "e670d2477856", "apps": ["qwen-1B-Q4_K_M"], "bytes": 9008}
-{"core": 4, "design": "", "entry": "e670d2477856", "apps": ["qwen-1B-Q4_K_M"], "bytes": 12032}
+{"core": 3, "design": "", "entry": "e670d2477856", "apps": ["qwen-1B-Q4_K_M"], "bytes": 9008, "slot": 6400, "pages": {"Q6_K": 2608, "Q6_KH": 2592}}
+{"core": 4, "design": "", "entry": "e670d2477856", "apps": ["qwen-1B-Q4_K_M"], "bytes": 12032, "slot": 9360, "pages": {"Q6_K": 2672, "Q6_KH": 2560}}
 {"core": 5, "design": "", "entry": "e670d2477856", "apps": ["qwen-1B-Q4_K_M"], "bytes": 15328}
 {"core": 2, "design": "", "entry": "9fc28bb77f9e", "apps": ["qwen-1B-Q4_K_M-np8"], "bytes": 15360}
-{"core": 3, "design": "", "entry": "9fc28bb77f9e", "apps": ["qwen-1B-Q4_K_M-np8"], "bytes": 10672}
-{"core": 4, "design": "", "entry": "9fc28bb77f9e", "apps": ["qwen-1B-Q4_K_M-np8"], "bytes": 13024}
+{"core": 3, "design": "", "entry": "9fc28bb77f9e", "apps": ["qwen-1B-Q4_K_M-np8"], "bytes": 10672, "slot": 7648, "pages": {"Q4_K": 1968, "Q6_K": 3024, "Q6_KH": 2896}}
+{"core": 4, "design": "", "entry": "9fc28bb77f9e", "apps": ["qwen-1B-Q4_K_M-np8"], "bytes": 13024, "slot": 10000, "pages": {"Q4_K": 1936, "Q6_K": 3024, "Q6_KH": 2864}}
 {"core": 5, "design": "", "entry": "9fc28bb77f9e", "apps": ["qwen-1B-Q4_K_M-np8"], "bytes": 13872}
 {"core": 2, "design": "", "entry": "81cb1167f2ae", "apps": ["qwen3.5-0.8B-PARO"], "bytes": 13648}
-{"core": 3, "design": "", "entry": "81cb1167f2ae", "apps": ["qwen3.5-0.8B-PARO"], "bytes": 10352}
-{"core": 4, "design": "", "entry": "81cb1167f2ae", "apps": ["qwen3.5-0.8B-PARO"], "bytes": 10480}
+{"core": 3, "design": "", "entry": "81cb1167f2ae", "apps": ["qwen3.5-0.8B-PARO"], "bytes": 10352, "slot": 8336, "pages": {"BFP16": 320, "P4_128": 1776, "Q4_0": 2016}}
+{"core": 4, "design": "", "entry": "81cb1167f2ae", "apps": ["qwen3.5-0.8B-PARO"], "bytes": 10480, "slot": 8464, "pages": {"BFP16": 304, "P4_128": 1776, "Q4_0": 2016}}
 {"core": 5, "design": "", "entry": "81cb1167f2ae", "apps": ["qwen3.5-0.8B-PARO"], "bytes": 15328}
 {"core": 2, "design": "", "entry": "4577911c5e2d", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 15472}
-{"core": 3, "design": "", "entry": "4577911c5e2d", "apps": ["qwen-35B-A3B-Q4_K_M"], "bytes": 12768}
-{"core": 3, "design": "", "entry": "4577911c5e2d", "apps": ["qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 12800}
-{"core": 4, "design": "", "entry": "4577911c5e2d", "apps": ["qwen-35B-A3B-Q4_K_M"], "bytes": 13392}
-{"core": 4, "design": "", "entry": "4577911c5e2d", "apps": ["qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 13408}
+{"core": 3, "design": "", "entry": "4577911c5e2d", "apps": ["qwen-35B-A3B-Q4_K_M"], "bytes": 12768, "slot": 9808, "pages": {"BFP16": 320, "Q4_K": 2320, "Q6_K": 2960, "Q6_KH": 2592}}
+{"core": 3, "design": "", "entry": "4577911c5e2d", "apps": ["qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 12800, "slot": 9840, "pages": {"BFP16": 320, "Q4_0": 2048, "Q4_K": 2320, "Q6_K": 2960, "Q6_KH": 2592}}
+{"core": 4, "design": "", "entry": "4577911c5e2d", "apps": ["qwen-35B-A3B-Q4_K_M"], "bytes": 13392, "slot": 9584, "pages": {"BFP16": 304, "Q4_K": 3808, "Q6_K": 2944, "Q6_KH": 2560}}
+{"core": 4, "design": "", "entry": "4577911c5e2d", "apps": ["qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 13408, "slot": 9600, "pages": {"BFP16": 304, "Q4_0": 2016, "Q4_K": 3808, "Q6_K": 2944, "Q6_KH": 2560}}
 {"core": 5, "design": "", "entry": "4577911c5e2d", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 15584}
 {"core": 2, "design": "", "entry": "2e39ce6ae2a2", "apps": ["occamy-1.0-APEX"], "bytes": 15472}
-{"core": 3, "design": "", "entry": "2e39ce6ae2a2", "apps": ["occamy-1.0-APEX"], "bytes": 13344}
-{"core": 4, "design": "", "entry": "2e39ce6ae2a2", "apps": ["occamy-1.0-APEX"], "bytes": 14768}
+{"core": 3, "design": "", "entry": "2e39ce6ae2a2", "apps": ["occamy-1.0-APEX"], "bytes": 13344, "slot": 10112, "pages": {"BFP16": 320, "IQ3_XXS": 2976, "Q3_K": 2656, "Q4_K": 2320, "Q5_K": 3232, "Q6_K": 2960, "Q8_0": 1184}}
+{"core": 4, "design": "", "entry": "2e39ce6ae2a2", "apps": ["occamy-1.0-APEX"], "bytes": 14768, "slot": 11552, "pages": {"BFP16": 304, "IQ3_XXS": 2976, "Q3_K": 2640, "Q4_K": 2288, "Q5_K": 3216, "Q6_K": 2944, "Q8_0": 1168}}
 {"core": 5, "design": "", "entry": "2e39ce6ae2a2", "apps": ["occamy-1.0-APEX"], "bytes": 15584}
 {"core": 2, "design": "", "entry": "ce6d5faf44f0", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 16080}
-{"core": 3, "design": "", "entry": "ce6d5faf44f0", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 16160}
-{"core": 4, "design": "", "entry": "ce6d5faf44f0", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 15728}
+{"core": 3, "design": "", "entry": "ce6d5faf44f0", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 16160, "slot": 12464, "pages": {"BFP16": 320, "IQ4_XS": 2112, "Q4_K": 2320, "Q5_K": 3232, "Q6_K": 2960, "Q6_KH": 2592, "Q8_0": 1184, "ROUTE": 3696, "HCC": 3696, "ENG": 2752, "IDX": 1632, "SCORE": 2496, "SEL": 2656, "GTH": 2688, "GUN": 1472}}
+{"core": 4, "design": "", "entry": "ce6d5faf44f0", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 15728, "slot": 12512, "pages": {"BFP16": 304, "IQ4_XS": 2816, "Q4_K": 3216, "Q5_K": 3216, "Q6_K": 2944, "Q6_KH": 2560, "Q8_0": 1168}}
 {"core": 5, "design": "", "entry": "ce6d5faf44f0", "apps": ["qwen4-35B-A3B-UD-IQ4_XS"], "bytes": 16336}
 {"core": 2, "design": "", "entry": "252c13a55890", "apps": ["qwen4-35B-A3B-UD-IQ4_XS-dflash"], "bytes": 16064}
-{"core": 3, "design": "", "entry": "252c13a55890", "apps": ["qwen4-35B-A3B-UD-IQ4_XS-dflash"], "bytes": 15440}
-{"core": 4, "design": "", "entry": "252c13a55890", "apps": ["qwen4-35B-A3B-UD-IQ4_XS-dflash"], "bytes": 16208}
+{"core": 3, "design": "", "entry": "252c13a55890", "apps": ["qwen4-35B-A3B-UD-IQ4_XS-dflash"], "bytes": 15440, "slot": 9728, "pages": {"BFP16": 336, "IQ4_XS": 2288, "Q4_K": 2976, "Q5_K": 2912, "Q6_K": 3632, "Q6_KH": 2896, "Q8_0": 2160, "ROUTE": 5200, "HCC": 5712, "ENG": 3904, "IDX": 1792, "SCORE": 2704, "SEL": 2656, "GTH": 2688, "GUN": 1472, "HCD": 2576, "HCU": 2336, "GDN": 2640}}
+{"core": 4, "design": "", "entry": "252c13a55890", "apps": ["qwen4-35B-A3B-UD-IQ4_XS-dflash"], "bytes": 16208, "slot": 12576, "pages": {"BFP16": 912, "IQ4_XS": 3392, "Q4_K": 3632, "Q5_K": 2896, "Q6_K": 2944, "Q6_KH": 2864, "Q8_0": 1504}}
 {"core": 5, "design": "", "entry": "252c13a55890", "apps": ["qwen4-35B-A3B-UD-IQ4_XS-dflash"], "bytes": 16272}
 {"core": 2, "design": "", "entry": "8f6683537689", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 15504}
-{"core": 3, "design": "", "entry": "8f6683537689", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 14592}
-{"core": 4, "design": "", "entry": "8f6683537689", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 13840}
+{"core": 3, "design": "", "entry": "8f6683537689", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 14592, "slot": 10288, "pages": {"BFP16": 320, "P4_128": 1856, "Q4_0": 2048, "ROUTE": 4304}}
+{"core": 4, "design": "", "entry": "8f6683537689", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 13840, "slot": 11824, "pages": {"BFP16": 304, "P4_128": 1840, "Q4_0": 2016}}
 {"core": 5, "design": "", "entry": "8f6683537689", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 15584}
 {"core": 2, "design": "", "entry": "56da5ce801c8", "apps": ["qwen-9B-Q4_K_M"], "bytes": 13680}
-{"core": 3, "design": "", "entry": "56da5ce801c8", "apps": ["qwen-9B-Q4_K_M"], "bytes": 8960}
-{"core": 4, "design": "", "entry": "56da5ce801c8", "apps": ["qwen-9B-Q4_K_M"], "bytes": 12224}
+{"core": 3, "design": "", "entry": "56da5ce801c8", "apps": ["qwen-9B-Q4_K_M"], "bytes": 8960, "slot": 6080, "pages": {"Q5_K": 2880, "Q6_K": 2608, "Q6_KH": 2592}}
+{"core": 4, "design": "", "entry": "56da5ce801c8", "apps": ["qwen-9B-Q4_K_M"], "bytes": 12224, "slot": 9360, "pages": {"Q5_K": 2864, "Q6_K": 2672, "Q6_KH": 2560}}
 {"core": 5, "design": "", "entry": "56da5ce801c8", "apps": ["qwen-9B-Q4_K_M"], "bytes": 15472}
 {"core": 2, "design": "", "entry": "a5384c7dbd7f", "apps": ["qwen-9B-Q4_K_M-np8"], "bytes": 15360}
-{"core": 3, "design": "", "entry": "a5384c7dbd7f", "apps": ["qwen-9B-Q4_K_M-np8"], "bytes": 10624}
-{"core": 4, "design": "", "entry": "a5384c7dbd7f", "apps": ["qwen-9B-Q4_K_M-np8"], "bytes": 13424}
+{"core": 3, "design": "", "entry": "a5384c7dbd7f", "apps": ["qwen-9B-Q4_K_M-np8"], "bytes": 10624, "slot": 7344, "pages": {"Q4_K": 1968, "Q5_K": 3280, "Q6_K": 3024, "Q6_KH": 2896}}
+{"core": 4, "design": "", "entry": "a5384c7dbd7f", "apps": ["qwen-9B-Q4_K_M-np8"], "bytes": 13424, "slot": 10160, "pages": {"Q4_K": 1936, "Q5_K": 3264, "Q6_K": 3024, "Q6_KH": 2864}}
 {"core": 5, "design": "", "entry": "a5384c7dbd7f", "apps": ["qwen-9B-Q4_K_M-np8"], "bytes": 14496}
 {"core": 2, "design": "", "entry": "9cfdb83d7112", "apps": ["qwen-3.8-27B-Q4_K_M-dspine"], "bytes": 15376}
-{"core": 3, "design": "", "entry": "9cfdb83d7112", "apps": ["qwen-3.8-27B-Q4_K_M-dspine"], "bytes": 12016}
-{"core": 4, "design": "", "entry": "9cfdb83d7112", "apps": ["qwen-3.8-27B-Q4_K_M-dspine"], "bytes": 15232}
+{"core": 3, "design": "", "entry": "9cfdb83d7112", "apps": ["qwen-3.8-27B-Q4_K_M-dspine"], "bytes": 12016, "slot": 8896, "pages": {"Q4_K": 3088, "Q6_K": 3120, "Q6_KH": 3120}}
+{"core": 4, "design": "", "entry": "9cfdb83d7112", "apps": ["qwen-3.8-27B-Q4_K_M-dspine"], "bytes": 15232, "slot": 12112, "pages": {"Q4_K": 3056, "Q6_K": 3120, "Q6_KH": 3088}}
 {"core": 5, "design": "", "entry": "9cfdb83d7112", "apps": ["qwen-3.8-27B-Q4_K_M-dspine"], "bytes": 15888}
 {"core": 2, "design": "", "entry": "dbb3a86b2251", "apps": ["qwen-27B-Q4_K_M"], "bytes": 13712}
-{"core": 3, "design": "", "entry": "dbb3a86b2251", "apps": ["qwen-27B-Q4_K_M"], "bytes": 8736}
-{"core": 4, "design": "", "entry": "dbb3a86b2251", "apps": ["qwen-27B-Q4_K_M"], "bytes": 13920}
+{"core": 3, "design": "", "entry": "dbb3a86b2251", "apps": ["qwen-27B-Q4_K_M"], "bytes": 8736, "slot": 6128, "pages": {"Q6_K": 2608, "Q6_KH": 2592}}
+{"core": 4, "design": "", "entry": "dbb3a86b2251", "apps": ["qwen-27B-Q4_K_M"], "bytes": 13920, "slot": 11248, "pages": {"Q6_K": 2672, "Q6_KH": 2560}}
 {"core": 5, "design": "", "entry": "dbb3a86b2251", "apps": ["qwen-27B-Q4_K_M"], "bytes": 15072}
 {"core": 2, "design": "", "entry": "691f1006e0ba", "apps": ["qwen-27B-Q4_K_M-np8", "qwen-3.8-27B-Q4_K_M-dflash", "qwen-3.8-27B-Q4_K_M-mtp"], "bytes": 15360}
-{"core": 3, "design": "", "entry": "691f1006e0ba", "apps": ["qwen-27B-Q4_K_M-np8", "qwen-3.8-27B-Q4_K_M-dflash", "qwen-3.8-27B-Q4_K_M-mtp"], "bytes": 10448}
-{"core": 4, "design": "", "entry": "691f1006e0ba", "apps": ["qwen-27B-Q4_K_M-np8", "qwen-3.8-27B-Q4_K_M-dflash", "qwen-3.8-27B-Q4_K_M-mtp"], "bytes": 13200}
+{"core": 3, "design": "", "entry": "691f1006e0ba", "apps": ["qwen-27B-Q4_K_M-np8", "qwen-3.8-27B-Q4_K_M-dflash", "qwen-3.8-27B-Q4_K_M-mtp"], "bytes": 10448, "slot": 7424, "pages": {"Q4_K": 1968, "Q6_K": 3024, "Q6_KH": 2896}}
+{"core": 4, "design": "", "entry": "691f1006e0ba", "apps": ["qwen-27B-Q4_K_M-np8", "qwen-3.8-27B-Q4_K_M-dflash", "qwen-3.8-27B-Q4_K_M-mtp"], "bytes": 13200, "slot": 10176, "pages": {"Q4_K": 1936, "Q6_K": 3024, "Q6_KH": 2864}}
 {"core": 5, "design": "", "entry": "691f1006e0ba", "apps": ["qwen-27B-Q4_K_M-np8", "qwen-3.8-27B-Q4_K_M-dflash", "qwen-3.8-27B-Q4_K_M-mtp"], "bytes": 15840}
 {"core": 2, "design": "", "entry": "8c5d15c6aea9", "apps": ["swift-1.5-APEX"], "bytes": 15360}
-{"core": 3, "design": "", "entry": "8c5d15c6aea9", "apps": ["swift-1.5-APEX"], "bytes": 11008}
-{"core": 4, "design": "", "entry": "8c5d15c6aea9", "apps": ["swift-1.5-APEX"], "bytes": 14464}
+{"core": 3, "design": "", "entry": "8c5d15c6aea9", "apps": ["swift-1.5-APEX"], "bytes": 11008, "slot": 7504, "pages": {"BFP16": 336, "IQ3_S": 3504, "IQ3_XXS": 3184, "IQ4_XS": 2288, "Q4_0": 2048, "Q4_1": 2528, "Q4_K": 1968, "Q5_K": 3024, "Q6_K": 3024, "Q8_0": 1056}}
+{"core": 4, "design": "", "entry": "8c5d15c6aea9", "apps": ["swift-1.5-APEX"], "bytes": 14464, "slot": 10960, "pages": {"BFP16": 320, "IQ3_S": 3504, "IQ3_XXS": 3184, "IQ4_XS": 2272, "Q4_0": 2032, "Q4_1": 2528, "Q4_K": 1936, "Q5_K": 3008, "Q6_K": 3024, "Q8_0": 1040}}
 {"core": 5, "design": "", "entry": "8c5d15c6aea9", "apps": ["swift-1.5-APEX"], "bytes": 15840}
 {"core": 2, "design": "", "entry": "306e5b05557b", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash", "qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "bytes": 15360}
-{"core": 3, "design": "", "entry": "306e5b05557b", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "bytes": 14544}
-{"core": 3, "design": "", "entry": "306e5b05557b", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "bytes": 15504}
-{"core": 4, "design": "", "entry": "306e5b05557b", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "bytes": 13040}
-{"core": 4, "design": "", "entry": "306e5b05557b", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "bytes": 14000}
+{"core": 3, "design": "", "entry": "306e5b05557b", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "bytes": 14544, "slot": 12528, "pages": {"BFP16": 336, "P4_128": 1664, "Q4_0": 2016}}
+{"core": 3, "design": "", "entry": "306e5b05557b", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "bytes": 15504, "slot": 12528, "pages": {"BFP16": 336, "P5_128": 2976, "Q4_0": 2016}}
+{"core": 4, "design": "", "entry": "306e5b05557b", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "bytes": 13040, "slot": 11024, "pages": {"BFP16": 320, "P4_128": 1648, "Q4_0": 2016}}
+{"core": 4, "design": "", "entry": "306e5b05557b", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "bytes": 14000, "slot": 11024, "pages": {"BFP16": 320, "P5_128": 2976, "Q4_0": 2016}}
 {"core": 5, "design": "", "entry": "306e5b05557b", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash", "qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "bytes": 15840}
-{"core": 3, "design": "", "entry": "28048ccdf7ff", "apps": ["spark-4B-Q4_K_M"], "bytes": 7984}
-{"core": 4, "design": "", "entry": "28048ccdf7ff", "apps": ["spark-4B-Q4_K_M"], "bytes": 13696}
+{"core": 3, "design": "", "entry": "28048ccdf7ff", "apps": ["spark-4B-Q4_K_M"], "bytes": 7984, "slot": 4960, "pages": {"BFP16": 336, "Q4_K": 1968, "Q6_K": 3024, "Q8_0": 1056}}
+{"core": 4, "design": "", "entry": "28048ccdf7ff", "apps": ["spark-4B-Q4_K_M"], "bytes": 13696, "slot": 10672, "pages": {"BFP16": 320, "Q4_K": 1936, "Q6_K": 3024, "Q8_0": 1040}}
 {"core": 5, "design": "", "entry": "28048ccdf7ff", "apps": ["spark-4B-Q4_K_M"], "bytes": 14384}
-{"core": 2, "design": "", "entry": "384421ae6f3e", "apps": ["sd15"], "bytes": 16176}
-{"core": 3, "design": "", "entry": "384421ae6f3e", "apps": ["sd15"], "bytes": 16176}
-{"core": 4, "design": "", "entry": "384421ae6f3e", "apps": ["sd15"], "bytes": 16176}
-{"core": 5, "design": "", "entry": "384421ae6f3e", "apps": ["sd15"], "bytes": 16176}
+{"core": 2, "design": "", "entry": "384421ae6f3e", "apps": ["sd15"], "bytes": 16176, "slot": 9088, "pages": {"a": 6112, "c": 5520, "v": 3184, "gn": 4640, "ln": 7088, "w": 3776, "r": 5232, "d": 5744, "s": 7056, "e": 2224, "g": 6928}}
+{"core": 3, "design": "", "entry": "384421ae6f3e", "apps": ["sd15"], "bytes": 16176, "slot": 9088, "pages": {"a": 6112, "c": 5520, "v": 3184, "gn": 4640, "ln": 7088, "w": 3776, "r": 5232, "d": 5744, "s": 7056, "e": 2224, "g": 6928}}
+{"core": 4, "design": "", "entry": "384421ae6f3e", "apps": ["sd15"], "bytes": 16176, "slot": 9088, "pages": {"a": 6112, "c": 5520, "v": 3184, "gn": 4640, "ln": 7088, "w": 3776, "r": 5232, "d": 5744, "s": 7056, "e": 2224, "g": 6928}}
+{"core": 5, "design": "", "entry": "384421ae6f3e", "apps": ["sd15"], "bytes": 16176, "slot": 9088, "pages": {"a": 6112, "c": 5520, "v": 3184, "gn": 4640, "ln": 7088, "w": 3776, "r": 5232, "d": 5744, "s": 7056, "e": 2224, "g": 6928}}
 {"core": 2, "design": "flint_prefill", "entry": "22f6e6960eda", "apps": ["flint-int4"], "bytes": 10176}
 {"core": 3, "design": "flint_prefill", "entry": "22f6e6960eda", "apps": ["flint-int4"], "bytes": 10176}
 {"core": 4, "design": "flint_prefill", "entry": "22f6e6960eda", "apps": ["flint-int4"], "bytes": 10176}

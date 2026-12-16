@@ -229,8 +229,7 @@ class DSparkOverlay(SparkOverlay):
                     act[base + (c * self.SLOTS + s) * XB:][:4 * META] = mp.loadr_meta(s).view(np.uint8)
         self._load()
         dev.flush("ACT")
-        if (store := self.op.page_store()) is not None:
-            dev.set_prologue(self.op.page_prologue(store))
+        self.op.load_pages(dev)
         self._w_out = self._f32("output_norm.weight")
         self.gguf.release()
         for s in reversed(range(self.sequences)):  # (every sequence starts over; the selected one: the model's)
