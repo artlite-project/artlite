@@ -317,13 +317,16 @@ class OverlayPages:
                     t.write32(txn.tile_address(c, row, PG_STATE + 4 * paging.TRAP), 0)
 
     def load_pages(self, dev: OverlayDevice) -> None:
-        """The pages loadable before each of ``dev``'s dispatches (``OverlayDevice.set_prologue``); ``page_check``: a
-        dispatch in which a main or helper core called an entry its page lacks raises after it (``paging.traps``)."""
+        """The pages loadable before each of ``dev``'s dispatches (``OverlayDevice.set_prologue``; a hang's report names
+        each core's: ``watch_pages``); ``page_check``: a dispatch in which a main or helper core called an entry its page
+        lacks raises after it (``paging.traps``)."""
         if (stores := self.page_store()) is None:
             return
         dev.set_prologue(self.page_prologue(stores))
+        pagers = [pg for store in stores for pg in store.pagers]
+        dev.watch_pages(pagers)
         if self.page_check:
-            dev.after = functools.partial(_check_traps, dev, [pg for store in stores for pg in store.pagers])
+            dev.after = functools.partial(_check_traps, dev, pagers)
 
     def _page_parts(self) -> tuple[dict[int, list[Buffer]], dict[int, list[Buffer]], list[Lock], list]:
         """(paged formats) Per column the main core's state words and the column's page store, the helper's state words

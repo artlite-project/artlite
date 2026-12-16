@@ -286,10 +286,12 @@ Low-level DRM errors from the `shim_xdna` layer are thrown as `std::system_error
 errno) with descriptive messages.
 
 In Python, these map to `artlite.Error`, `artlite.ExecutableError`, and `artlite.DispatchError`
-(attributes `state`, `state_name`, `health`: a dict or None). The runtimes of the overlays, fused ELFs and
-libraries add a note: the transaction's operations at `txn_op_idx` and the last sync before them (a library: the
-item and operator that hold it; the code pages' prologue gets a separate note); `0xFFFFFFFF` means the firmware
-reports no operation. `HwContext.status()` and
+(attributes `state`, `state_name`, `health`: a dict or None; a hang's array state: `dump`, the driver's dump of every
+tile as uint32 words, or `registers`, rows of column, row, address and value, and `dump_note`, where it comes from or
+why there is none). The runtimes of the overlays, fused ELFs and libraries add a note: the transaction's operations at
+`txn_op_idx` and the last sync before them (a library: the item and operator that hold it; the code pages' prologue
+gets a separate note); `0xFFFFFFFF` means the firmware reports no operation. Every runtime (`Program` too) adds the
+array state's report (`artlite.coredump`; [Development: hangs](development.md#hangs-and-wrong-output)). `HwContext.status()` and
 `Device.last_async_error()` query the firmware through the management mailbox: use them after
 a clean failure, never while a job may be hung (a mailbox timeout destroys the channel).
 

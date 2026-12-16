@@ -6,6 +6,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace xrt {
 class hw_context;
@@ -39,6 +40,7 @@ struct hw_ctx {
   uint32_t read_aie_reg(uint32_t col, uint32_t row, uint32_t reg_addr) const;
   uint32_t partition_start_col() const;
   amdxdna_drm_hwctx_entry status() const;
+  std::vector<uint8_t> coredump() const;
 };
 
 }  // namespace shim_xdna

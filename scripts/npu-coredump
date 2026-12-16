@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Turn the amdxdna driver's auto coredump on or off: at its hang detection (TDR) the driver then keeps the firmware's
+dump of the hung context's tiles, which Artlite decodes into the DispatchError's report (docs/development.md, "Hangs
+and wrong output").
+
+  npu-coredump [status]   whether it is on (exit 0: on, 1: off, 2: the driver has none)
+  npu-coredump on | off   as root; device-wide, until the driver is reloaded
+
+xdna-driver's amdxdna module only (Linux's own driver and XRT have none). Python's standard library: no venv needed.
+"""
+
+import ctypes
+import errno
+import fcntl
+import glob
+import os
+import struct
+import sys
+
+GET_INFO, SET_STATE = 7, 8  # (amdxdna_drm_ioctl_id)
+GET_AUTO_COREDUMP, SET_AUTO_COREDUMP = 15, 9  # (DRM_AMDXDNA_GET_AUTO_COREDUMP, DRM_AMDXDNA_SET_AUTO_COREDUMP)
+
+
+def iowr(nr: int, size: int) -> int:
+    return (3 << 30) | (size << 16) | (ord("d") << 8) | (0x40 + nr)
+
+
+def device() -> str:
+    for d in sorted(glob.glob("/sys/class/accel/accel*")):
+        if os.path.basename(os.path.realpath(os.path.join(d, "device", "driver"))) == "amdxdna":
+            return os.path.join("/dev/accel", os.path.basename(d))
+    sys.exit("npu-coredump: no amdxdna device")
+
+
+def call(fd: int, nr: int, param: int, state: bytearray) -> None:
+    buf = (ctypes.c_char * len(state)).from_buffer(state)
+    arg = bytearray(struct.pack("<IIQ", param, len(state), ctypes.addressof(buf)))  # (get_info / set_state: same shape)
+    fcntl.ioctl(fd, iowr(nr, len(arg)), arg)
+
+
+def main() -> int:
+    what = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if what not in ("status", "on", "off"):
+        sys.exit(__doc__)
+    fd = os.open(device(), os.O_RDWR)
+    try:
+        if what != "status":
+            call(fd, SET_STATE, SET_AUTO_COREDUMP, bytearray([what == "on"]) + bytearray(7))
+        state = bytearray(8)
+        call(fd, GET_INFO, GET_AUTO_COREDUMP, state)
+    except OSError as e:
+        if e.errno in (errno.EOPNOTSUPP, errno.EINVAL):
+            print("npu-coredump: the driver has no auto coredump (xdna-driver's amdxdna module has it)")
+            return 2
+        if e.errno == errno.EACCES:
+            sys.exit("npu-coredump: on and off need root")
+        raise
+    print(f"auto coredump {'on' if state[0] else 'off'}")
+    return 0 if state[0] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

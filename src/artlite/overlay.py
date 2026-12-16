@@ -31,12 +31,12 @@ import os
 import threading
 import time
 import weakref
-from collections.abc import Callable, Hashable, Iterator, Mapping
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
 from typing import Any, ClassVar, Protocol
 
 import numpy as np
 
-from . import _native, backend, parallel_compile, portable, txn
+from . import _native, backend, coredump, parallel_compile, portable, txn
 from ._native import Buffer, Device, DispatchError, HeapFullError
 
 SPIN_MARGIN_US = 1000  # a transaction's spin starts this long before its shortest recent duration
@@ -318,6 +318,7 @@ class OverlayDevice:
         self._shared: dict[str, bool] = vars(prog).setdefault("_overlay_shared", {"stale": False})
         self._turns = -1  # (``turn_foreign`` at the last dispatch)
         self._last = -IDLE_S  # (``portable.uptime`` at the last dispatch's end)
+        self.pages: tuple[coredump.Pages, ...] = ()  # (``watch_pages``)
 
     @property
     def stale(self) -> bool:
@@ -340,6 +341,16 @@ class OverlayDevice:
         with no wait between them. Stale from here on."""
         self._prologue = Transaction(self, words)
         self.stale = True
+
+    def watch_pages(self, pagers: Iterable[Any]) -> None:
+        """The code pages the design's cores load (``paging.Pager``s): a hang's report names the page each core runs
+        (``coredump``; a long dispatch's wait reads their state words)."""
+        self.pages = tuple(coredump.Pages.of(pg) for pg in pagers)
+        self._prog.watch((c, r, p.state) for p in self.pages for c, r in p.cores)
+
+    def designs(self) -> list[coredump.Design]:
+        """What a hang's report names addresses by (``coredump.annotate``)."""
+        return [coredump.Design(os.path.dirname(self._prog.insts_path), pages=self.pages)]
 
     def open(self) -> None:
         """The hardware context now (else at the first dispatch): before a timed dispatch, as the first context of a
@@ -364,6 +375,7 @@ class OverlayDevice:
                 kernel.dispatch(self._prologue.buffer, bufs)
         except DispatchError as e:
             self._note(e, self._prologue, what="the prologue's transaction (code pages)")
+            coredump.annotate(e, self.designs)
             raise
         kernel.dispatch_async(self._prologue.buffer, bufs)
         self.stale = False
@@ -514,11 +526,13 @@ class OverlayDevice:
 
     def _failed(self, e: DispatchError, transaction: Transaction, queued: bool) -> None:
         """A dispatch failed: the array's state is unknown from here on (``stale``), and e's notes say where the
-        firmware was, in the transaction or in the prologue queued ahead of it (``queued``: either may have failed)."""
+        firmware was, in the transaction or in the prologue queued ahead of it (``queued``: either may have failed), and
+        a hang's array state (``coredump``)."""
         self.stale = True
         if queued:
             self._note(e, self._prologue, what="the prologue's transaction (code pages), queued ahead of it")
         self._note(e, transaction)
+        coredump.annotate(e, self.designs)
 
     def _note(self, e: DispatchError, transaction: Transaction, *, what: str = "a transaction") -> None:
         """Add where the firmware was to a DispatchError (``txn.hang_note``): in the transaction ``transaction`` (a

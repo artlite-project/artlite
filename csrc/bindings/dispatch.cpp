@@ -1,5 +1,6 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string_view.h>
+#include <nanobind/stl/vector.h>
 
 #include <cstdint>
 #include <functional>
@@ -123,7 +124,11 @@ void bind_dispatch(nb::module_& m) {
           "asynchronous dispatch's submit, then poll on CPU spin_cpu (as dispatch does).")
       .def(
           "dispatch_poll", [](const PyKernel& self) { return self.k.dispatch_poll(); },
-          "Whether every pending dispatch has finished (reads the command states, no syscall).");
+          "Whether every pending dispatch has finished (reads the command states, no syscall).")
+      .def(
+          "watch", [](PyKernel& self, std::vector<uint32_t> words) { self.k.watch(std::move(words)); }, "words"_a,
+          "Words of the design's own (column, row, address: 3 values each) that a long dispatch's wait reads with the "
+          "hang probe's registers (set_hang_probe; DispatchError.registers); on XRT nothing.");
 }
 
 }  // namespace artlite::bindings

@@ -6,6 +6,7 @@
 #include <cstring>
 #include <deque>
 #include <format>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -25,6 +26,7 @@ using namespace shim_xdna;
 namespace {
 
 constexpr size_t kCmdBoSize = 4096;
+HangProbe g_hang_probe;  // (set once at import, before any dispatch)
 
 uint32_t state_of(const bo& cmd) {
   return std::atomic_ref<uint32_t>(*static_cast<uint32_t*>(cmd.map())).load(std::memory_order_acquire) &
@@ -47,6 +49,12 @@ struct Kernel::Impl {
   std::deque<Command> pending;            // submitted, in timeline order
   std::vector<uint32_t> arg_handles;
   std::chrono::steady_clock::time_point t_submit;  // the last submit's (once the NPU's turn was this process's)
+  // The registers a wait for command watched_seq read once it ran past hang_probe().ms: the state of a failing command
+  // up to it (attach_dump); dropped once that command retires.
+  std::shared_ptr<const std::vector<uint32_t>> watched;
+  std::string watched_note;
+  uint64_t watched_seq = 0;
+  std::vector<uint32_t> words;  // (Kernel::watch)
 
   Impl(device& d, hw_ctx& c, std::string_view name)
       : dev(d), ctx(c), cu_mask(1u << c.cu_index(name.empty() ? c.m_cu_info[0].m_name : name)) {}
@@ -101,7 +109,71 @@ struct Kernel::Impl {
     pending.push_back({std::move(cmd), seq, opcode});
   }
 
-  DispatchError failure(const Command& c, uint32_t state) const {
+  // ctx.wait for command c, with the array's registers read (watched) once it runs past hang_probe().ms: they say
+  // where a hang waits, and the hang detection resets them.
+  bool wait_seq(const Command& c, uint32_t timeout_ms) {
+    const HangProbe& probe = hang_probe();
+    if (!probe.ms || (timeout_ms && timeout_ms <= probe.ms)) return ctx.wait(c.seq, timeout_ms);
+    if (ctx.wait(c.seq, probe.ms)) return true;
+    const auto t0 = std::chrono::steady_clock::now();
+    read_registers(probe, c);
+    if (!timeout_ms) return ctx.wait(c.seq, 0);
+    const auto spent = probe.ms + std::chrono::duration_cast<std::chrono::milliseconds>(
+                                      std::chrono::steady_clock::now() - t0).count();
+    return spent < timeout_ms && ctx.wait(c.seq, static_cast<uint32_t>(timeout_ms - spent));
+  }
+
+  // The registers of every tile (watched), unless command c finishes first (a tile's reads take a few ms: a long
+  // command that was no hang ends its wait no later than that).
+  void read_registers(const HangProbe& probe, const Command& c) {
+    const auto t0 = std::chrono::steady_clock::now();
+    auto regs = std::make_shared<std::vector<uint32_t>>();
+    try {
+      for (uint32_t col = 0; col < ctx.m_num_cols; col++)
+        for (uint32_t row = 0; row < ctx.m_num_rows + 2; row++) {
+          if (ert_cmd_state_is_terminal(state_of(*c.cmd))) return;
+          for (uint32_t addr : row == 0 ? probe.shim : row == 1 ? probe.memtile : probe.core)
+            regs->insert(regs->end(), {col, row, addr, ctx.read_aie_reg(col, row, addr)});
+        }
+      for (size_t i = 0; i + 2 < words.size(); i += 3)
+        regs->insert(regs->end(), {words[i], words[i + 1], words[i + 2],
+                                   ctx.read_aie_reg(words[i], words[i + 1], words[i + 2])});
+    } catch (const std::exception& e) {
+      watched.reset();
+      watched_seq = c.seq;
+      watched_note = std::format("no registers {} ms into the wait: {}", probe.ms, e.what());
+      return;
+    }
+    watched = std::move(regs);
+    watched_seq = c.seq;
+    watched_note = std::format("registers read {} ms into the wait for it ({} ms; ARTLITE_HANG_DUMP)", probe.ms,
+                               std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now() - t0).count());
+  }
+
+  // A hung command's state: the dump the driver kept at its hang detection (its auto coredump), else the wait's
+  // registers (watched). Never a coredump the driver did not keep: one of a running context stops it, and one of the
+  // context the hang detection restarted shows the array after a reset and hangs the context's next command.
+  void attach_dump(DispatchError& e) {
+    if (dev.auto_coredump()) {
+      try {
+        e.dump = std::make_shared<const std::vector<uint8_t>>(ctx.coredump());
+        e.dump_note = "the driver's dump at its hang detection (auto coredump)";
+        return;
+      } catch (const std::exception& x) {
+        e.dump_note = std::format("the driver's dump could not be read ({}); ", x.what());
+      }
+    }
+    e.registers = watched;
+    e.dump_note += !watched_note.empty() ? watched_note
+                   : hang_probe().ms
+                       ? std::string("no array state: no wait for it ran past ARTLITE_HANG_DUMP ms, and the driver's "
+                                     "auto coredump is off (sudo scripts/npu-coredump on)")
+                       : std::string("no array state: ARTLITE_HANG_DUMP is 0 and the driver's auto coredump is off "
+                                     "(sudo scripts/npu-coredump on)");
+  }
+
+  DispatchError failure(const Command& c, uint32_t state) {
     const char* what = c.opcode == ERT_START_NPU_PREEMPT_ELF ? "ELF" : "transaction";
     std::string msg = std::format("NPU {} execution failed: {} (state {})", what, ert_cmd_state_name(state), state);
     std::optional<CommandHealth> health;
@@ -123,7 +195,9 @@ struct Kernel::Impl {
     } else if (state == ERT_CMD_STATE_ABORT) {
       msg += " (cancelled by the recovery from a stall)";
     }
-    return DispatchError(msg, state, health);
+    DispatchError e(msg, state, health);
+    if (state == ERT_CMD_STATE_TIMEOUT) attach_dump(e);
+    return e;
   }
 
   // Retire the first n commands (all: n = pending's size), finished after a completed wait; throws the first failure.
@@ -152,6 +226,10 @@ struct Kernel::Impl {
       idle.push_back(std::move(c.cmd));
       pending.pop_front();
     }
+    if (pending.empty() || pending.front().seq > watched_seq) {
+      watched.reset();
+      watched_note.clear();
+    }
     if (first) throw *first;
   }
 
@@ -161,12 +239,15 @@ struct Kernel::Impl {
     const size_t n = pending.size() - keep;
     const Command& last = pending[n - 1];
     uint32_t state = state_of(*last.cmd);
-    if (!ert_cmd_state_is_terminal(state) && !ctx.wait(last.seq, timeout_ms)) {
+    if (!ert_cmd_state_is_terminal(state) && !wait_seq(last, timeout_ms)) {
       state = state_of(*last.cmd);
-      throw DispatchError(std::format("NPU command did not finish within {} ms (state {}); it keeps running "
-                                      "and cannot be cancelled",
-                                      timeout_ms, ert_cmd_state_name(state)),
-                          state, std::nullopt);
+      DispatchError e(std::format("NPU command did not finish within {} ms (state {}); it keeps running and cannot "
+                                  "be cancelled",
+                                  timeout_ms, ert_cmd_state_name(state)),
+                      state, std::nullopt);
+      e.registers = watched;
+      e.dump_note = watched_note;
+      throw e;
     }
     reap(n);
   }
@@ -265,5 +346,11 @@ void Kernel::dispatch_wait(uint32_t timeout_ms, int64_t spin_after_us, int spin_
 }
 
 bool Kernel::dispatch_poll() const { return impl_->done(); }
+
+void Kernel::watch(std::vector<uint32_t> words) { impl_->words = std::move(words); }
+
+void set_hang_probe(HangProbe probe) { g_hang_probe = std::move(probe); }
+
+const HangProbe& hang_probe() { return g_hang_probe; }
 
 }  // namespace artlite

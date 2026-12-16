@@ -75,6 +75,13 @@ struct hw_ctx {
   /// destroys the management channel).
   amdxdna_drm_hwctx_entry status() const;
 
+  /// The firmware's dump of this context's tiles (DRM_AMDXDNA_AIE_COREDUMP): 1 MB per tile, each tile's address space
+  /// from 0, the tiles of each column from row 0. The one the driver kept at its hang detection when its auto coredump
+  /// is on (root: DRM_AMDXDNA_SET_AUTO_COREDUMP), which a call consumes; else the array as it is now. Never while a
+  /// command runs (the dump stops the context: the command then ends in the hang detection), nor after a hang
+  /// detection that kept none (the dump of the restarted context makes its next command hang).
+  std::vector<uint8_t> coredump() const;
+
  private:
   void create_ctx_on_device();
   void configure_cus();

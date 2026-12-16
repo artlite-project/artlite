@@ -111,7 +111,7 @@ or moved module updates its row).
 | path | what |
 |---|---|
 | `csrc/` | the C++ runtime (device, buffers, HW contexts, dispatch, profiler) and the host's hot code (weight packers, dequantization, sampling, the MoE prefill's host step, BPE); the Python module `bindings/`, the XRT backend `shim_xrt/` |
-| `src/artlite/` | the runtime's Python side: `settings.py` (every `ARTLITE_*` switch), `backend.py`, control programs and overlays (`txn.py`, `elf_parser.py`, `overlay.py`), model files (`model_config.py`, `gguf_model.py`, `hf_model.py`, `paro.py`), `npu_regs.py`, `parallel_compile.py`, the schedule tools (`measure_ii/`, `variant_search/`) |
+| `src/artlite/` | the runtime's Python side: `settings.py` (every `ARTLITE_*` switch), `backend.py`, control programs and overlays (`txn.py`, `elf_parser.py`, `overlay.py`), model files (`model_config.py`, `gguf_model.py`, `hf_model.py`, `paro.py`), `npu_regs.py`, a hang's array state (`coredump.py`), `parallel_compile.py`, the schedule tools (`measure_ii/`, `variant_search/`) |
 | `src/artlite/operators/` | the operator framework (`base.py`, `build.py`, `templating.py`, `kernel_source.py`, `checks.py`, `words.py`), `kmath/` (math functions per contract), `paging.py` (code pages), `fused/` (several designs in one ELF) |
 | `src/artlite/include/` | the kernels' headers: `operators.h`, `kernel_lib.h` |
 | `src/artlite/{formats,gemm,decode,prefill,moe,vision,dit}/` | the subsystems the models share: the GGUF tile formats, the GEMMs on them, the decode overlay, the chunk prefill, MoE layers, the vision overlay (image networks, speech), the DiT overlay (diffusion transformers streaming through DDR) |
@@ -120,7 +120,7 @@ or moved module updates its row).
 | `src/models/*.py` | what the models share: `Model`, `NpuModel`, `OverlayModel`, several sequences (`lanes.py`), sampling, chat templates, structured output, drafts; `artlite-cli`, `artlite-bench`, `artlite-probe` |
 | `tests/` | a directory per package of `src/`; the shared helpers (`conftest.py`, `common.py`, `numerics.py`, `model_files.py`), llama.cpp's goldens (`goldens/`), CPU references, `dma_model.py`, `design_diff.py`, `txn_dump.py`, `schedule_ledger.py`, the C++ gtests (`csrc/`), `datasets/` |
 | `docs/` | the user documentation (index: `docs/README.md`); the README's charts (`data/`, `charts.py`) |
-| `scripts/`, `flake.nix`, `.github/` | the FCLK hold of Strix Halo, NixOS's development shell, GitHub's workflows (`ruff check`, the imports on Python 3.12) and templates |
+| `scripts/`, `flake.nix`, `.github/` | the FCLK hold of Strix Halo and the driver's auto coredump (`npu-coredump`), NixOS's development shell, GitHub's workflows (`ruff check`, the imports on Python 3.12) and templates |
 
 ## Where the rest is
 
@@ -128,14 +128,15 @@ or moved module updates its row).
   first (the `ArtcOperator` contract, the shared pieces to reuse, compile, cache and dispatch, a core's budget).
 - One NPU dispatch must finish within the driver's hang detection (2 s): split long work into pieces well under
   it. A killed job fails with `DispatchError ... TIMEOUT (state 8)` and "TDR timeout detected" in dmesg;
-  `health["txn_op_idx"]` is the last control-code operation the firmware ran (0xFFFFFFFF: none reported).
+  `health["txn_op_idx"]` is the last control-code operation the firmware ran (0xFFFFFFFF: none reported), and its
+  notes hold the array's state (every core's PC and stall, every DMA channel's lock wait): the npu-debugging skill.
 - The other NPU pitfalls (the device heap, `FusedOperator`'s buffers, kernel statics, rounding, alignment, shim BD
   limits, host-built transactions): `docs/development.md` "NPU pitfalls"; read them before writing a kernel, a
   design, a dispatch or a transaction.
 - Load the skill of a task before starting it, not after its first failure: any kernel loop, `aie-kernel-loops`;
   a host-built transaction or an op on an overlay, `npu-overlay`; speed or numerics, `aie-kernel-perf-optimization`,
-  `measure-ii`, `profiling`; hardware facts and toolchain traps, `aie2p-coding`; a prefill, `npu-prefill`; an IRON
-  port, `iron-porting`; a model's charts, `artlite-bench`.
+  `measure-ii`, `profiling`; hardware facts and toolchain traps, `aie2p-coding`; a prefill, `npu-prefill`; a hang or
+  wrong output on the NPU, `npu-debugging`; an IRON port, `iron-porting`; a model's charts, `artlite-bench`.
 - Measure one NPU job at a time: each variant in its own process, processes alternated, median and p10 over several
   reps, an idle CPU (a memory-heavy CPU job slows DMA-bound NPU work a lot).
 - A change that keeps the per-element arithmetic order must produce bit-identical output, not just pass the

@@ -6,6 +6,7 @@
 #include <memory>
 #include <span>
 #include <string_view>
+#include <vector>
 
 namespace shim_xdna {
 struct bo;
@@ -83,6 +84,10 @@ class Kernel {
 
   // Whether every pending dispatch has finished (no syscall: reads the command states).
   bool dispatch_poll() const;
+
+  // Words of the design's own (column, row, address: 3 values each) that a wait reads with hang_probe()'s registers
+  // (a core's data: which code page it runs); on XRT nothing.
+  void watch(std::vector<uint32_t> words);
 
  private:
   struct Impl;

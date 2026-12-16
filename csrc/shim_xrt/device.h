@@ -56,6 +56,7 @@ struct device {
 
   clocks query_clocks() const;
   int power_mode() const { return -1; }  // (xrt-smi reports it)
+  bool auto_coredump() const { return false; }
   std::string driver_version() const { return {}; }
   size_t get_info(uint32_t, std::span<uint8_t>) const {
     throw std::system_error(EOPNOTSUPP, std::generic_category(), "GET_INFO is not available through XRT");

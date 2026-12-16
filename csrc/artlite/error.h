@@ -1,9 +1,11 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace artlite {
 
@@ -37,6 +39,22 @@ struct DispatchError : Error {
   /// wait timed out; 0 when no command state applies.
   uint32_t state = 0;
   std::optional<CommandHealth> health;
+  /// A hung command's array state (artlite.coredump decodes both): the driver's dump of the context's tiles at its
+  /// hang detection (hw_ctx::coredump; its auto coredump on), else the registers the wait read once the command ran
+  /// past hang_probe() (column, row, address, value: 4 words each); dump_note says which, or why there is none.
+  std::shared_ptr<const std::vector<uint8_t>> dump;
+  std::shared_ptr<const std::vector<uint32_t>> registers;
+  std::string dump_note;
 };
+
+/// What a wait reads of a command still running after `ms` (0: nothing): per tile kind (shim, memory tile, core
+/// tile) the register addresses to read in every tile of the context's columns (ARTLITE_HANG_DUMP; the list is
+/// artlite.npu_regs.hang_registers). Register reads leave a running command alone; a coredump would stop it.
+struct HangProbe {
+  uint32_t ms = 0;
+  std::vector<uint32_t> shim, memtile, core;
+};
+void set_hang_probe(HangProbe probe);
+const HangProbe& hang_probe();
 
 }  // namespace artlite

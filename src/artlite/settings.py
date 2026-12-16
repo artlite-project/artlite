@@ -231,6 +231,13 @@ PAGE_CHECK = _declare(
     "call of an entry the loaded page lacks is skipped and recorded, and the host raises after the dispatch "
     "(``paging.traps``; Linux driver only), instead of a jump to address 0 that hangs the NPU", _on_when_one,
     affects_build=True)
+HANG_DUMP = _declare(
+    "HANG_DUMP", "int", "1000", "a dispatch still running after this many ms of its wait has every tile's state read "
+    "(DMA channels, locks, BD locks; a core's status, PC, SP and LR; ~0.15 s of register reads beside the running "
+    "dispatch, cut short when it ends; Linux): the DispatchError of a hang reports it (``artlite.coredump``; 0: never). With the driver's auto "
+    "coredump on (``sudo scripts/npu-coredump on``) the error carries the whole array's memory instead",
+    _integer("ARTLITE_HANG_DUMP", 1000), read="import", why="the C++ dispatch reads it: set once when artlite loads",
+    native=True)
 PDI_RESET = _declare(
     "PDI_RESET", "flag", OFF, "every library configuration with the array reset (none without it after another of "
     "the same piece)", _on_when_one)

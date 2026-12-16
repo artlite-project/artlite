@@ -134,6 +134,7 @@ def test_memory_tile(h: Header) -> None:
 
 
 def test_shim_tile(h: Header) -> None:
+    _locks_and_bds(h, "NOC_MODULE", SHIM_TILE, 16, 16, 7)
     _switch(h, "PL_MODULE", SHIM_TILE)
     assert h.reg("PL_MODULE_STREAM_SWITCH_SLAVE_CONFIG_SOUTH_3") == npu_regs.SHIM_SLAVE_SOUTH3
     assert h.reg("NOC_MODULE_MUX_CONFIG") == npu_regs.SHIM_MUX
@@ -177,6 +178,43 @@ def test_core_events(h: Header) -> None:
         ev.STREAM_STALL.value, ev.ACTIVE.value, *(getattr(ev, f"PC_{k}").value for k in range(4))]
     assert list(npu_regs.PC_EVENTS) == [h.reg(f"CORE_MODULE_PC_EVENT{k}") for k in range(4)]
     assert npu_regs.PC_VALID == 1 << h.lsb("CORE_MODULE_PC_EVENT0_VALID")
+
+
+def test_dma_status(h: Header) -> None:
+    """Every tile kind's channel status registers (S2MM, then MM2S) and the fields ``DmaStatus`` decodes."""
+    for module, tile in (("MEMORY_MODULE", CORE_TILE), ("MEM_TILE_MODULE", MEM_TILE), ("NOC_MODULE", SHIM_TILE)):
+        want = [v for d in ("S2MM", "MM2S") for i in range(8) if (v := h.defs.get(f"{module}_DMA_{d}_STATUS_{i}"))]
+        assert list(tile.status_registers) == want, module
+        for d in ("S2MM", "MM2S"):
+            f = f"{module}_DMA_{d}_STATUS_0_"
+            assert h.lsb(f + "STATUS") == 0 and h.width(f + "STATUS") == 2
+            assert h.lsb(f + "STALLED_LOCK_ACQ") == 2 and h.lsb(f + "STALLED_LOCK_REL") == 3
+            assert h.lsb(f + ("STALLED_STREAM_STARVATION" if d == "S2MM" else "STALLED_STREAM_BACKPRESSURE")) == 4
+            assert h.lsb(f + ("STALLED_TCT_OR_COUNT_FIFO_FULL" if d == "S2MM" else "STALLED_TCT")) == 5
+            assert h.lsb(f + "TASK_QUEUE_OVERFLOW") == 18 and h.lsb(f + "CHANNEL_RUNNING") == 19
+            assert h.lsb(f + "TASK_QUEUE_SIZE") == 20 and h.width(f + "TASK_QUEUE_SIZE") == 3
+            assert h.lsb(f + "CUR_BD") == 24 and tile.n_bds <= 1 << h.width(f + "CUR_BD") <= 64
+            errors = {h.lsb(k[:-4]) for k in h.defs if k.startswith(f) and k.endswith("_LSB")
+                      and ("ERROR" in k or "AXI" in k)}
+            assert errors <= set(npu_regs.DMA_ERRORS) and all(8 <= b < 18 for b in errors), (f, errors)
+    w = 2 | 1 << 2 | 1 << 11 | 1 << 19 | 2 << 20 | 37 << 24
+    s = npu_regs.DmaStatus.of(w)
+    assert (s.state, s.lock_acquire, s.errors, s.running, s.queue, s.bd) == (2, True, 1 << 3, True, 2, 37)
+    assert not s.idle and npu_regs.DmaStatus.of(0).idle
+
+
+def test_core_state(h: Header) -> None:
+    assert h.reg("CORE_MODULE_CORE_STATUS") == npu_regs.CORE_STATUS
+    assert (h.reg("CORE_MODULE_CORE_PC"), h.reg("CORE_MODULE_CORE_SP"), h.reg("CORE_MODULE_CORE_LR")) == \
+        (npu_regs.CORE_PC, npu_regs.CORE_SP, npu_regs.CORE_LR)
+    bits = {h.lsb(k[:-4]): k[len("CORE_MODULE_CORE_STATUS_"):-4] for k in h.defs
+            if k.startswith("CORE_MODULE_CORE_STATUS_") and k.endswith("_LSB")}
+    norm = lambda s: s.upper().replace(" ", "_").replace("CORE_", "")
+    assert {b: norm(n) for b, n in npu_regs.CORE_STATUS_BITS.items()} == {b: norm(n) for b, n in bits.items()}
+    shim, mem, core = npu_regs.hang_registers()
+    assert core[:4] == [npu_regs.CORE_STATUS, npu_regs.CORE_PC, npu_regs.CORE_SP, npu_regs.CORE_LR]
+    assert len(shim) == 4 + 16 + 16 and len(mem) == 12 + 64 + 48 and len(core) == 4 + 4 + 16 + 16
+    assert all(len(set(r)) == len(r) for r in (shim, mem, core))
 
 
 def test_bd_locks() -> None:

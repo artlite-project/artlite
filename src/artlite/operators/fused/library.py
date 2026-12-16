@@ -18,7 +18,7 @@ from typing import Any, NamedTuple, Protocol
 
 import numpy as np
 
-from ... import _native, portable, txn
+from ... import _native, coredump, portable, txn
 from ...elf_parser import ParsedElf
 from ...overlay import SPIN_MARGIN_US, heap_spare, irq_cpu, npu_turn
 from ..base import ArtcOperator
@@ -313,7 +313,8 @@ class Library(FusedElf):
             try:
                 kern.dispatch_wait(0, max(0, after) if cpu >= 0 else -1, max(cpu, 0), keep)
             except _native.DispatchError as e:
-                self._note(e, piece)
+                entry = self._note(e, piece)
+                coredump.annotate(e, lambda: self.designs(entry))
                 raise
             end = time.perf_counter()
             self._cache.note_end(piece.items, piece.first, piece.end, end - start)
@@ -375,26 +376,28 @@ class Library(FusedElf):
         wait(last, 0)
         return k + 1
 
-    def _note(self, e: _native.DispatchError, piece: _Flight) -> None:
+    def _note(self, e: _native.DispatchError, piece: _Flight) -> int | None:
         """Add to a DispatchError where in the program the firmware was: the item and entry (operator) that hold the
-        operation its health reports. Never raises."""
+        operation its health reports; returns the entry (None: unknown). Never raises."""
         try:
             n = f"{self.name}: piece of items {piece.first}..{piece.first + len(piece.item_ops or ())}"
             if piece.item_ops is None:
                 e.add_note(f"{n} (no operation map)")
-                return
+                return None
             i = txn.reported_op(e.health, piece.item_ops[-1])
             if i is None:
                 e.add_note(f"{n}: {txn.no_op_note(e.health, piece.item_ops[-1])}")
-                return
+                return None
             k = bisect.bisect_right(piece.item_ops, i)
             entry, addrs = piece.items[piece.first + k]
             start = piece.item_ops[k - 1] if k else 0
             e.add_note(f"{n}: operation {i} is in item {piece.first + k} (entry {entry}: "
                        f"{type(self.runlist[entry][0]).__name__}, operations {start}..{piece.item_ops[k]}; its arguments "
                        f"at {[hex(a) for a in addrs]})")
+            return entry
         except Exception as note_error:  # noqa: BLE001 (the dispatch's error is the one to see)
             e.add_note(f"(no program position: {note_error!r})")
+            return None
 
     def _ahead(self, items: Sequence[Item], key: tuple, asm: Assembler) -> None:
         """While a program of one piece runs from the BO of one parity: the program again from the other (its

@@ -179,6 +179,32 @@ amdxdna_drm_hwctx_entry hw_ctx::status() const {
   return e;
 }
 
+std::vector<uint8_t> hw_ctx::coredump() const {
+  // A request too small for the dump fails with ENOSPC and the size it needs in element_size.
+  auto request = [&](std::vector<uint8_t>& buf, amdxdna_drm_get_array& ga) {
+    amdxdna_drm_aie_coredump c = {.pid = static_cast<__u64>(getpid()), .context_id = m_handle, .pad = 0};
+    std::memcpy(buf.data(), &c, sizeof(c));
+    ga = {.param = DRM_AMDXDNA_AIE_COREDUMP, .element_size = static_cast<uint32_t>(buf.size()), .num_element = 1,
+          .buffer = reinterpret_cast<uintptr_t>(buf.data())};
+    try {
+      m_device.get_pdev().ioctl(DRM_IOCTL_AMDXDNA_GET_ARRAY, &ga);
+      return 0;
+    } catch (const std::system_error& e) {
+      return e.code().value();
+    }
+  };
+  std::vector<uint8_t> buf(sizeof(amdxdna_drm_aie_coredump));
+  amdxdna_drm_get_array ga;
+  int err = request(buf, ga);
+  if (err == ENOSPC) {
+    buf.resize(ga.element_size);
+    err = request(buf, ga);
+  }
+  if (err == EOPNOTSUPP) shim_err(EOPNOTSUPP, "an AIE coredump needs xdna-driver's amdxdna module and firmware 7.x");
+  if (err) shim_err(err, "DRM_AMDXDNA_AIE_COREDUMP failed");
+  return buf;
+}
+
 uint32_t hw_ctx::partition_start_col() const {
   if (m_partition_start_col < 0) m_partition_start_col = static_cast<int>(status().start_col);
   return m_partition_start_col;

@@ -53,6 +53,12 @@ def without_sequences(mlir: str) -> str:
     return "\n".join(out)
 
 
+def device_names(ops: Sequence[ArtcOperator]) -> dict[int, str]:
+    """Each distinct operator's device in the fused design (by id): ``op<i>_<class>``, in the runlist's order of first
+    use (a library's operator may run on an equal operator's device: ``coredump.configured``)."""
+    return {id(op): f"op{i}_{type(op).__name__}" for i, op in enumerate(ops)}
+
+
 def render(entries: Sequence[tuple[ArtcOperator, Sequence[Arg]]], *, arg_bytes: Sequence[int],
            library: bool, closing: bool) -> str:
     """The fused MLIR of ``entries`` (an operator and where its arguments lie, per run). ``arg_bytes``: the sizes of
@@ -62,7 +68,7 @@ def render(entries: Sequence[tuple[ArtcOperator, Sequence[Arg]]], *, arg_bytes: 
     from ... import parallel_compile
 
     ops = distinct(op for op, _ in entries)
-    names = {id(op): f"op{i}_{type(op).__name__}" for i, op in enumerate(ops)}
+    names = device_names(ops)
     parallel_compile.render_mlir(ops)
     texts = {names[id(op)]: op.mlir_text() for op in ops}
     designs: dict[str, str] = {}

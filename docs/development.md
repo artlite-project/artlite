@@ -142,6 +142,25 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
   one has come in. Read a held object through a pointer kept in state instead (`decode.design`'s `tiles16`). A pool
   that more than one consumer drains keeps its declared depth under `acquire(2)`; declare 3 where a core holds two.
 
+## Hangs and wrong output
+
+A dispatch the driver's hang detection stopped raises `DispatchError` with state `TIMEOUT` (8). Its notes say where
+the firmware was in the transaction (`txn_op_idx`) and what the array was doing (`artlite.coredump`): per core its
+status (lock, stream or memory stall, done), its PC and caller as functions of its ELF or code page and its stack use;
+per DMA channel that is not idle its state and stalls, its BD and the lock that BD waits for with the lock's value.
+The state comes from registers read while the dispatch was still running (`ARTLITE_HANG_DUMP` ms into the wait, 1000
+by default) or, with xdna-driver's module, from the driver's dump at its hang detection:
+
+```bash
+sudo scripts/npu-coredump on       # until the driver reloads; status / off; then the notes compare program memory
+                                   # with the ELFs too, and the saved state holds the data memories
+python -m artlite.coredump FILE    # the report of a saved state (the note names FILE: the cache's hangs/, the last 8)
+python -m artlite.coredump FILE --buffer NAME    # a design buffer's words on every core (a dump)
+```
+
+Every build refuses code that llvm-aie miscompiles into a jump through a register restored from the stack
+(`checks.restored_jumps`; aie2p-coding section 9). The method, from these notes down to a core's instruction, and the
+traps of debug builds: the [npu-debugging](../.claude/skills/npu-debugging/SKILL.md) skill.
 
 ## Kernel tools
 
@@ -230,6 +249,7 @@ table is the registry's (`tests/test_settings.py` compares it).
 | `ARTLITE_VERIFY_TXN` | check every host-built transaction where it is built or loaded (`txn.verify`: AxQoS 0, valid BDs, token controllers, the shim channels' queues; the tests turn it on). | off; `1` turns it on |
 | `ARTLITE_PM_PACKETS` | a library configuration's tile writes go as control packets where that is cheaper (off: all in the transaction, and no configuration without the array reset). | on; `0` turns it off |
 | `ARTLITE_PAGE_CHECK` | the decode overlays' main and helper cores check each call of a code page's entry: a call of an entry the loaded page lacks is skipped and recorded, and the host raises after the dispatch (`paging.traps`; Linux driver only), instead of a jump to address 0 that hangs the NPU. | off; `1` turns it on |
+| `ARTLITE_HANG_DUMP` | a dispatch still running after this many ms of its wait has every tile's state read (DMA channels, locks, BD locks; a core's status, PC, SP and LR; ~0.15 s of register reads beside the running dispatch, cut short when it ends; Linux): the DispatchError of a hang reports it (`artlite.coredump`; 0: never). With the driver's auto coredump on (`sudo scripts/npu-coredump on`) the error carries the whole array's memory instead. Read at import. | 1000 |
 | `ARTLITE_PDI_RESET` | every library configuration with the array reset (none without it after another of the same piece). | off; `1` turns it on |
 | `ARTLITE_PACE` | the prefill GEMMs' pace levels: `auto` (calibrated per machine and cached), `off`, `recalibrate`, or levels (`gu=3,qkv=2`, or one level for every class). | auto |
 | `ARTLITE_LM_SCREEN` | a Q6_K LM head is screened: the NPU reads its high plane (39% of its bytes; F16 / BF16 heads: a Q4_0 plane, 28%; a Q8_0 head where a model asks: its high plane, 53%), the host computes the logits that matter exactly (`decode.screen`; off: the NPU reads the whole head). | on; `0` turns it off |
@@ -262,7 +282,8 @@ Markdown that people can read too:
 |---|---|
 | [aie2p-coding](../.claude/skills/aie2p-coding/SKILL.md) | AIE2P facts and limits for writing kernels and designs: tiles, memory, vector and MMUL shapes, DMA, toolchain traps |
 | [aie-kernel-loops](../.claude/skills/aie-kernel-loops/SKILL.md) | writing kernel loops that pipeline: the source rules, a loop's bound, the pipeliners, loop hints, compiler feedback |
-| [npu-overlay](../.claude/skills/npu-overlay/SKILL.md) | host-built transactions and new overlay ops: checks before the first run, push order, fences, BD reuse, debugging a hang |
+| [npu-overlay](../.claude/skills/npu-overlay/SKILL.md) | host-built transactions and new overlay ops: checks before the first run, push order, fences, BD reuse, the op of a hung dispatch |
+| [npu-debugging](../.claude/skills/npu-debugging/SKILL.md) | a hang or wrong output on the NPU: what is safe to read, the hang report, the ladder down to a core's instruction, miscompile signatures, debug builds |
 | [aie-kernel-perf-optimization](../.claude/skills/aie-kernel-perf-optimization/SKILL.md) | making operators and designs fast: where the time goes, proven restructurings, bank conflicts, data movement, program memory, numerics, rejected ideas |
 | [measure-ii](../.claude/skills/measure-ii/SKILL.md) | `artlite.measure_ii` and `artlite.variant_search` |
 | [profiling](../.claude/skills/profiling/SKILL.md) | hardware counters and event traces on the NPU |

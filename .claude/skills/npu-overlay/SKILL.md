@@ -1,6 +1,6 @@
 ---
 name: npu-overlay
-description: Host-built transactions of Artlite's overlays, the static designs that the host drives with a transaction per dispatch (the decode overlays' overlay.Sequence, the vision overlay's vision.seq, the DiT overlay's dit.seq.DitSeq), and new ops or command kinds on them. Load it before adding an op, a command kind or a dispatch layout to an overlay, before sizing an overlay model's programs, caches and buffers, and when a dispatch hangs (TDR, TIMEOUT state 8), deadlocks only at some sizes, returns partly stale or wrong output, or fails on XRT or on a small device heap. Covers the checks to run on paper and on the host before the first NPU run (L1, memtile, page room, BD counts and fields, iteration steps, tasks per queue, dispatch time, the device heap, XRT's 5 buffers, the whole shape range), push order and queue deadlocks, fences between dependent ops, BD reuse and Iteration_Current, size-1 walks that kill the firmware, tokens versus status polls, coherence, the tests that catch these failures, and finding the op of a hung or wrong dispatch.
+description: Host-built transactions of Artlite's overlays, the static designs that the host drives with a transaction per dispatch (the decode overlays' overlay.Sequence, the vision overlay's vision.seq, the DiT overlay's dit.seq.DitSeq), and new ops or command kinds on them. Load it before adding an op, a command kind or a dispatch layout to an overlay, before sizing an overlay model's programs, caches and buffers, and when a dispatch hangs (TDR, TIMEOUT state 8), deadlocks only at some sizes, returns partly stale or wrong output, or fails on XRT or on a small device heap. Covers the checks to run on paper and on the host before the first NPU run (L1, memtile, page room, BD counts and fields, iteration steps, tasks per queue, dispatch time, the device heap, XRT's 5 buffers, the whole shape range), push order and queue deadlocks, fences between dependent ops, BD reuse and Iteration_Current, size-1 walks that kill the firmware, tokens versus status polls, coherence, the tests that catch these failures, and finding the op of a hung or wrong dispatch (the npu-debugging skill has the general method).
 ---
 
 # Overlays: host-built transactions
@@ -157,13 +157,10 @@ Related: aie2p-coding section 8 (BD fields, walks and limits), aie-kernel-perf-o
 
 ## 5. Finding the op of a hung or wrong dispatch
 
-- A hang ends in `DispatchError ... TIMEOUT (state 8)` and "TDR timeout detected" in dmesg; `health["txn_op_idx"]` is
-  the last operation the firmware ran, and `txn.hang_note` decodes the operations around it (a hang usually sits at a
-  wait). Record each op's first operation index while building, so the index names the op. Never kill the process.
-- `smu cmd 4 failed` or `Access power failed` in dmesg means the firmware is dead: stop NPU work and reboot.
-- A decode overlay that hangs in its cores: rerun with `ARTLITE_PAGE_CHECK=1`. Its build sends a call of an entry
-  the loaded page lacks to a stub instead of address 0 (the startup code, a hang), and the host raises after the
-  dispatch with the core, the page and its entries (`paging.traps`; Linux's out-of-tree driver).
+The npu-debugging skill has the method: the DispatchError's notes (the transaction's operation, the array's state at
+the hang), what is safe to read, the ladder down to a core's instruction. Overlay-specific:
+
+- `txn_op_idx` names an op only if each op's first operation index is recorded while the transaction is built.
 - Split the dispatch: each command alone, then pairs. An op that passes alone and fails behind another lacks a fence
   or reuses a BD at a stale step; one that fails only at some sizes breaks the push order or a BD field.
 - For wrong output, compare op by op against the emulation at the failing size, and look at the pattern: an earlier

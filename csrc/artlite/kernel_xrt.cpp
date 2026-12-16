@@ -257,4 +257,15 @@ void Kernel::dispatch_wait(uint32_t timeout_ms, int64_t spin_after_us, int spin_
 
 bool Kernel::dispatch_poll() const { return impl_->done(); }
 
+void Kernel::watch(std::vector<uint32_t>) {}
+
+// (XRT reads no tiles: a hang's DispatchError carries no array state)
+namespace {
+HangProbe g_hang_probe;
+}
+
+void set_hang_probe(HangProbe probe) { g_hang_probe = std::move(probe); }
+
+const HangProbe& hang_probe() { return g_hang_probe; }
+
 }  // namespace artlite

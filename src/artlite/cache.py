@@ -5,8 +5,9 @@ The root may be shared with other files, because a user may point the variable a
 two kinds of directories there, and marks each with a ``CACHEDIR.TAG`` that carries Artlite's line (``owned``):
 
 - ``tc-<id>/`` holds what one toolchain built: builds (``rtc_<key>/``, ``fused_<key>/``), precompiled headers
-  (``pch/``), the render manifest (``render/``), the vision networks' states (``vision/``), the build locks (``locks/``)
-  and the tools' caches (``ledger/``, ``variant_search/``). ``<id>`` is a hash of the llvm-aie and mlir-aie wheels'
+  (``pch/``), the render manifest (``render/``), the vision networks' states (``vision/``), the build locks (``locks/``),
+  the tools' caches (``ledger/``, ``variant_search/``) and the array states of the last hangs (``hangs/``:
+  ``coredump.save``, read with the builds they name). ``<id>`` is a hash of the llvm-aie and mlir-aie wheels'
   contents (their ``RECORD`` files, ``toolchain_id``): a reinstall of the same wheels, or another venv with them, finds
   the same directory, and a locally built wheel with the same version string gets another one. The keys inside are
   content-only (no tool modification times, no absolute paths: ``operators.build``), so a moved cache keeps them.
@@ -242,11 +243,13 @@ KINDS = (
     Kind("vision", "tc", ("vision", r"[a-z0-9_]+", rf"{_H}{{12}}", rf"{_H}{{16}}"), True, ENTRY_JSON),
     Kind("ledger", "tc", ("ledger", rf"(tu|cores_rtc|cores_fused)_{_H}{{16}}\.json")),
     Kind("variant_search", "tc", ("variant_search", rf"{_H}{{12}}"), True),
+    Kind("hangs", "tc", ("hangs", r"\d{8}-\d{6}-\d+\.npz")),
     Kind("temp", "tc", ("pch", rf"{_H}{{16}}\.tmp\.pch"), role="temp"),
     Kind("temp", "tc", ("render", rf"{_H}{{32}}\.json\.\d+\.\d+\.tmp"), role="temp"),
     Kind("temp", "tc", ("vision", r"[a-z0-9_]+", rf"{_H}{{12}}", rf"{_H}{{16}}\.\d+"), True, role="temp"),
     Kind("temp", "tc", ("ledger", r"\w+\.json\.\d+\.tmp"), role="temp"),
     Kind("temp", "tc", ("ledger", "work", rf"{_H}{{16}}"), True, role="temp"),
+    Kind("temp", "tc", ("hangs", r"\d{8}-\d{6}-\d+\.npz\.tmp"), role="temp"),
     Kind("temp", "tc", (r"(CACHEDIR\.TAG|toolchain\.json)\.\d+\.\d+\.tmp",), role="temp"),
     Kind("lock", "tc", ("locks", r"[\w.-]+\.lock"), lock="locks/{name}", role="temp"),
     Kind("trash", "tc", ("trash", r".+"), None, role="trash"),
@@ -284,7 +287,7 @@ KINDS = (
 _STRUCTURE = {"tc": (MARKER, TOOLCHAIN_JSON), "common": (MARKER, "gc.json", "gc.lock")}
 # (directories a cleaning removes once empty, deepest first: below an owned directory, and the legacy layout's)
 _DIRS = {"tc": ("pch", "render", "vision/*/*", "vision/*", "vision", "ledger/work", "ledger", "variant_search",
-                "locks", "trash"),
+                "hangs", "locks", "trash"),
          "common": ("kmath", "goldens", "ui", "skeletons", "server", "trash"),
          "legacy": ("operators", "render", "kmath", "ledger/work", "ledger", "variant_search", "ui", "server",
                     f"{_VISION}/*", _VISION)}

@@ -21,7 +21,7 @@ import os
 import shutil
 import sys
 
-from . import settings
+from . import npu_regs, settings
 
 _DEFAULT = "xrt" if sys.platform == "win32" else "xdna"
 
@@ -41,6 +41,7 @@ def _select() -> object:
 
 
 _native = _select()
+_native.set_hang_probe(settings.HANG_DUMP.get(), *npu_regs.hang_registers())
 NAME: str = _native.BACKEND
 XRT = NAME == "xrt"
 # A buffer's device address needs an open context (txn.device_address of a context's buffers)

@@ -3,6 +3,7 @@ ELF (``design.render``; cached on disk), and on the NPU the ELF's PDIs, its cont
 parameters) and its hardware context, created at the first dispatch (on XRT at the load: ``backend``).
 """
 
+import contextlib
 import gc
 import os
 import threading
@@ -11,7 +12,7 @@ from typing import Any, NamedTuple, Self
 
 import numpy as np
 
-from ... import backend, txn
+from ... import backend, coredump, txn
 from ..._native import ParameterScratchpad
 from ...elf_parser import CTRL_SCRATCHPAD, DataBd, ParsedElf, parse_elf, patch_control_code, pdi_sections
 from ..build import BuildKind, BuildSpec
@@ -63,6 +64,21 @@ class FusedElf:
     def render_args(self) -> tuple:
         """What the render depends on besides the runlist and its operators (``render_cache``'s key)."""
         return self.expand_load_pdis, layout.SEGMENT_BYTES
+
+    def designs(self, entry: int | None) -> list[coredump.Design]:
+        """What a hang's report names addresses by (``coredump.annotate``): the build directory and the device of runlist
+        entry ``entry``'s configuration (None: any device)."""
+        work_dir = os.path.dirname(self.elf_path)
+        if entry is None:
+            return [coredump.Design(work_dir)]
+        op = self.runlist[entry][0]
+        name = design.device_names(self.operators)[id(op)]
+        if self.LIBRARY:  # (the device main configures for the entry: an equal operator's)
+            with contextlib.suppress(OSError, IndexError):
+                configured = coredump.configured(work_dir)[entry]
+                if configured.endswith(f"_{type(op).__name__}"):
+                    name = configured
+        return [coredump.Design(work_dir, devices=(name,))]
 
     @property
     def artifacts(self) -> tuple[str, ...]:

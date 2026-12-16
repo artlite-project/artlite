@@ -278,6 +278,14 @@ int device::power_mode() const {
   return query<amdxdna_drm_get_power_mode>(*m_pdev, DRM_AMDXDNA_GET_POWER_MODE).power_mode;
 }
 
+bool device::auto_coredump() const {
+  amdxdna_drm_attribute_state state = {};
+  amdxdna_drm_get_info arg = {.param = DRM_AMDXDNA_GET_AUTO_COREDUMP,
+                              .buffer_size = sizeof(state),
+                              .buffer = reinterpret_cast<uintptr_t>(&state)};
+  return ::ioctl(m_pdev->m_dev_fd, DRM_IOCTL_AMDXDNA_GET_INFO, &arg) == 0 && state.state;  // (no error message)
+}
+
 size_t device::get_info(uint32_t param, std::span<uint8_t> buf) const {
   amdxdna_drm_get_info arg = {.param = param,
                               .buffer_size = static_cast<uint32_t>(buf.size()),

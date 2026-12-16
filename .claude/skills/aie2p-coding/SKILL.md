@@ -1,6 +1,6 @@
 ---
 name: aie2p-coding
-description: AIE2P (NPU2 / XDNA2) facts and constraints for writing Artlite kernels and array designs - tile, memtile and register-file architecture, clocks and bandwidth, vector widths and MMUL shapes, L1 budget and GEMM tiling, DMA / BD / ObjectFifo limits (what builds, what hangs), Peano and aie_api traps (crashes, miscompiles, silent garbage), stack sizing, numerical verification, the build and debugging checklist and performance reference points. Use when writing or debugging a new kernel or design, choosing tile sizes or data layouts, checking a hardware limit, or when a compile crashes or a kernel returns wrong values. Use aie-kernel-loops to write a kernel's loops, npu-overlay for host-built transactions, and aie-kernel-perf-optimization to make an operator fast.
+description: AIE2P (NPU2 / XDNA2) facts and constraints for writing Artlite kernels and array designs - tile, memtile and register-file architecture, clocks and bandwidth, vector widths and MMUL shapes, L1 budget and GEMM tiling, DMA / BD / ObjectFifo limits (what builds, what hangs), Peano and aie_api traps (crashes, miscompiles, silent garbage), stack sizing, numerical verification, the build checklist and performance reference points. Use when writing or debugging a new kernel or design, choosing tile sizes or data layouts, checking a hardware limit, or when a compile crashes or a kernel returns wrong values. Use aie-kernel-loops to write a kernel's loops, npu-overlay for host-built transactions, npu-debugging for a hang or wrong output on the NPU, and aie-kernel-perf-optimization to make an operator fast.
 ---
 
 # AIE2P coding reference
@@ -12,7 +12,8 @@ architecture, AM029: its register reference), mlir-aie / llvm-aie paths relative
 Related skills: **aie-kernel-loops** (the source rules every kernel loop follows: widths, compile-time shapes and
 lanes, `__restrict` parameters, bank qualifiers, and no division, branches or calls in loop bodies; its
 `reference/compiler-feedback.md` covers reading schedules, spills and assembly), **npu-overlay** (host-built
-transactions: push order, fences, BD reuse, the checks before a new op), **aie-kernel-perf-optimization** (speed),
+transactions: push order, fences, BD reuse, the checks before a new op), **npu-debugging** (a hang or wrong output on
+the NPU), **aie-kernel-perf-optimization** (speed),
 **measure-ii** (loop schedules), **profiling** (counters).
 
 The two GEMM papers cited: [ATB] "Can Asymmetric Tile Buffering Be Beneficial?" (BFP16 GEMM on XDNA2: microkernel and
@@ -386,6 +387,13 @@ Silent wrong results:
   acquire-equal encoding): the core waits until the lock is empty, which a counting lock whose DMA keeps filling never
   is (a hang). Where a count can be 0, use the conditional forms `acquire_greater_equal(lock, n, cond)` /
   `release(lock, n, cond)` (the DiT's `_ktn`).
+- **An indirect tail call whose target lands in p6 or p7** (a call through a function pointer in tail position whose
+  pointer arguments fill p0 .. p5, or keep p5 busy) jumps to the caller's saved pointer: the epilogue restores the
+  callee-saved p6 / p7 from the stack over the target before `j p6` reads it (llvm-aie issue #1607, PR #1608, not in
+  the pinned wheel). The core runs whatever that pointer addresses (a stale code page) and its stack pointer drifts by
+  the frame. Every build refuses the code pattern (`checks.restored_jumps`: `j pN` after `lda pN, [sp, ...]`). Make
+  the call a call, not a tail call: read an argument after it through a volatile pointer
+  (`decode/design.helper.cc.jinja`).
 - **A lock acquire before a call can land in the call's delay slots** (`jl p0` with `acq` in slot 4): the core then
   fetches the callee before the acquire completes. This is fatal when the wait is for that very code (pages written by
   control packets): the core runs stale code, and its fetch then blocks the writes. Put
@@ -448,17 +456,14 @@ Address spaces and layout:
 - For large outputs, a stochastic 1000-sample check is acceptable.
 - One-hot A / B inputs catch layout regressions.
 
-## 14. Build and debugging checklist
+## 14. Build checklist
+
+Debugging a hang or wrong output on the NPU: the npu-debugging skill.
 
 - The compile cache key (`docs/development.md`, Operators) covers the rendered sources, flags, design MLIR,
   `operators.h` and the toolchain versions; in-place edits of installed toolchain headers are not detected, so set
   `ARTLITE_IGNORE_CACHE=1`.
 - `ARTLITE_LOG_COMMANDS=1` with `ARTLITE_IGNORE_CACHE=1` shows the exact `clang++` / `aiecc` invocations.
-- `dmesg` shows `amdxdna ... IO_PAGE_FAULT` when DMA addresses or buffer layouts are wrong.
-- A dispatch that hangs only after a pause (`TIMEOUT`, state 8) means the idle NPU powered down (on Linux, 5 s after
-  its last job with the driver's default `power/control` `auto`; a machine where it is `on` never shows this), and the
-  context came back with only its configuration. Whatever a design keeps on the array across dispatches must be written
-  again (`OverlayDevice.set_prologue`); test it with an 8 s sleep between two dispatches and `power/control` `auto`.
 - Bring designs up incrementally: one block / layer at a time, then the host handoff between dispatches, then the
   whole chain. [mlir-aie `skills/aie-hw-bringup`]
 - Before blaming the compiler, rule out the stack (section 10), the layout (`tests/dma_model.py`) and the DMA

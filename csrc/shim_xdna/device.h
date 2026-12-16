@@ -126,6 +126,9 @@ struct device {
   clocks query_clocks() const;
   // The NPU's power mode (enum amdxdna_power_mode_type).
   int power_mode() const;
+  // Whether the driver keeps a coredump of a context its hang detection stops (DRM_AMDXDNA_GET_AUTO_COREDUMP; set by
+  // root: scripts/npu-coredump); false from a driver without it.
+  bool auto_coredump() const;
   // The DRM driver's name and version ("amdxdna_accel_driver 0.6.0": Linux 7.0's).
   std::string driver_version() const;
   // GET_INFO for `param` (DRM_AMDXDNA_QUERY_*: sensors, telemetry, ...) in `buf`, which may carry the query's input

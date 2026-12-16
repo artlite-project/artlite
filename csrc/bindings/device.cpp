@@ -181,7 +181,19 @@ void bind_device(nb::module_& m) {
           },
           "The driver's entry of this context, with the firmware's health report (txn_op_idx, "
           "ctx_pc, fatal error fields). A firmware query: only after a clean failure, never while "
-          "a job may be hung.");
+          "a job may be hung.")
+      .def(
+          "coredump",
+          [](const shim_xdna::hw_ctx& self) {
+            auto* v = new std::vector<uint8_t>(self.coredump());
+            nb::capsule owner(v, [](void* p) noexcept { delete static_cast<std::vector<uint8_t>*>(p); });
+            return nb::ndarray<nb::numpy, uint32_t, nb::ndim<1>>(v->data(), {v->size() / 4}, owner);
+          },
+          "The firmware's dump of the context's tiles as words (1 MB per tile: its address space from 0; column by "
+          "column, rows from 0; artlite.coredump): the one the driver kept at its hang detection (auto coredump "
+          "on), else the array now. Never while a command runs (the dump stops it: its wait then ends in the hang "
+          "detection), nor after a hang detection that kept none (the restarted context's next command hangs). "
+          "xdna-driver's module.");
 
   // --- KernelEntry ---
   nb::class_<artlite::KernelEntry>(m, "KernelEntry")
@@ -298,6 +310,9 @@ void bind_device(nb::module_& m) {
           "The driver's GET_INFO answer for param (DRM_AMDXDNA_QUERY_*) in a buffer of query's size that starts as "
           "query (the input of queries that take one: telemetry's type), cut to the size the driver reports "
           "(artlite-probe --diagnose: sensors, firmware telemetry). NotImplementedError on XRT.")
+      .def("auto_coredump", &shim_xdna::device::auto_coredump,
+           "Whether the driver keeps the dump of a context its hang detection stops (scripts/npu-coredump; False on "
+           "a driver without it).")
       .def("power_mode", &shim_xdna::device::power_mode,
            "The NPU's power mode: 0 default, 1 low, 2 medium, 3 high, 4 turbo (-1 on XRT: xrt-smi reports it).")
       .def("heap_free", &shim_xdna::device::heap_free,

@@ -1,10 +1,12 @@
 """The AIE2P array's registers: the one place that knows their addresses (tile registers, then performance counters).
 
 Tile registers (``TileMap``: ``CORE_TILE``, ``MEM_TILE``, ``SHIM_TILE``, ``tile_map(row)``): where a tile kind's locks,
-DMA BD file, DMA channels, program and data memory, core control and stream switch ports are, and the fields of a BD's
-lock word (``BdLocks``) that the program assembler reads. The shim's DMA BDs, queues and the words of a BD are
-``txn``'s. ``tests/test_npu_regs.py`` compares every constant here with the mlir_aie wheel's header. Offsets are
-within a tile (``txn.tile_address`` adds its column and row).
+DMA BD file, DMA channels and their status (``DmaStatus``), program and data memory, core control and stream switch
+ports are, and the fields of a BD's lock word (``BdLocks``) that the program assembler and ``artlite.coredump`` read.
+The shim's DMA channel control, its queues and the other words of its BDs are ``txn``'s. A core's state
+(``CORE_STATUS``, ``CORE_PC``) and what a long dispatch's wait reads (``hang_registers``). ``tests/test_npu_regs.py``
+compares every constant here with the mlir_aie wheel's header. Offsets are within a tile (``txn.tile_address`` adds
+its column and row).
 
 Performance counters:
 
@@ -95,6 +97,15 @@ class TileMap:
     north0_master: int  # its master North 0
     lock_word: _LockWord | None
     iteration_mask: int = 0
+    dma_status: tuple[int, int] | None = None  # the first S2MM and the first MM2S channel's status register, 4 B apart
+
+    @property
+    def status_registers(self) -> tuple[int, ...]:
+        """The DMA channels' status registers (``DmaStatus``), S2MM first, in ``channel_ctrl``'s order."""
+        n = len(self.channel_ctrl) if self.dma else 4  # (the shim: 2 + 2)
+        s2mm = self.s2mm_channels
+        return tuple(self.dma_status[0] + 4 * i for i in range(s2mm)) + \
+            tuple(self.dma_status[1] + 4 * i for i in range(n - s2mm))
 
     @property
     def channel_ctrl(self) -> tuple[int, ...]:
@@ -141,17 +152,76 @@ CORE_TILE = TileMap(
     start_bd_mask=0xF, dma=(0x1DE00, 0x1DE20), s2mm_channels=2, program=(0x20000, 0x24000),
     control=(0x32000, 0x32004), data_bytes=0x10000,
     masters=(0x3F000, 0x3F05C), slaves=(0x3F100, 0x3F164), slot0=0x3F200, south0_slave=0x3F114, south0_slots=0x3F250,
-    tile_ctrl_master=0x3F00C, north0_master=0x3F034, lock_word=_LockWord(5, 25, 12, 4, 5, 13, 18))
+    tile_ctrl_master=0x3F00C, north0_master=0x3F034, lock_word=_LockWord(5, 25, 12, 4, 5, 13, 18),
+    dma_status=(0x1DF00, 0x1DF10))
 MEM_TILE = TileMap(
     "memtile", locks=(0xC0000, 0xC0400), own_locks=range(64, 128), bds=(0xA0000, 0xA0600), iteration_word=6,
     start_bd_mask=0x3F, dma=(0xA0600, 0xA0660), s2mm_channels=6, program=None, control=None, data_bytes=0x80000,
     masters=(0xB0000, 0xB0044), slaves=(0xB0100, 0xB0148), slot0=0xB0200, south0_slave=0xB011C, south0_slots=0xB0270,
     tile_ctrl_master=0xB0018, north0_master=0xB002C, lock_word=_LockWord(7, 31, 15, 8, 8, 16, 24),
-    iteration_mask=(1 << 23) - 1)  # (word 6: Iteration_Current 28:23, the DMA's; Wrap 22:17, Stepsize 16:0)
+    iteration_mask=(1 << 23) - 1,  # (word 6: Iteration_Current 28:23, the DMA's; Wrap 22:17, Stepsize 16:0)
+    dma_status=(0xA0660, 0xA0680))
 SHIM_TILE = TileMap(
-    "shim", locks=None, own_locks=None, bds=None, iteration_word=None, start_bd_mask=0, dma=None, s2mm_channels=2,
-    program=None, control=None, data_bytes=None, masters=(0x3F000, 0x3F058), slaves=(0x3F100, 0x3F15C), slot0=0x3F200,
-    south0_slave=None, south0_slots=None, tile_ctrl_master=None, north0_master=0x3F030, lock_word=None)
+    "shim", locks=(0x14000, 0x14100), own_locks=range(16), bds=(0x1D000, 0x1D200), iteration_word=None,
+    start_bd_mask=0, dma=None, s2mm_channels=2, program=None, control=None, data_bytes=None,
+    masters=(0x3F000, 0x3F058), slaves=(0x3F100, 0x3F15C), slot0=0x3F200, south0_slave=None, south0_slots=None,
+    tile_ctrl_master=None, north0_master=0x3F030, lock_word=_LockWord(7, 25, 12, 4, 5, 13, 18),
+    dma_status=(0x1D220, 0x1D228))
+
+# A core's state (``artlite.coredump``): its status register's bits (``CORE_STATUS_BITS``: bit -> name), the registers
+# of its program counter, stack pointer and link register (the debug registers of aie-codegen's map: aie-rt's older
+# map has them 0x100 lower, where nothing answers)
+CORE_STATUS = 0x32004
+CORE_PC, CORE_SP, CORE_LR = 0x30F00, 0x30F20, 0x30F30
+CORE_STATUS_BITS = {0: "enable", 1: "reset", 2: "memory stall S", 3: "memory stall W", 4: "memory stall N",
+                    5: "memory stall E", 6: "lock stall S", 7: "lock stall W", 8: "lock stall N", 9: "lock stall E",
+                    10: "stream stall SS0", 12: "stream stall MS0", 14: "cascade stall SCD", 15: "cascade stall MCD",
+                    16: "debug halt", 17: "ECC error stall", 18: "ECC scrubbing stall", 19: "error halt", 20: "done",
+                    21: "processor bus stall"}
+
+
+class DmaStatus(NamedTuple):
+    """A DMA channel's status register (``TileMap.status_registers``; the bits every tile kind shares): ``state``
+    (0 idle, 1 starting, 2 running), the stalls, the error bits (8-17: which exist differs by tile and direction), the
+    queue's tasks and the BD it runs."""
+
+    state: int
+    lock_acquire: bool  # waits to acquire the current BD's lock
+    lock_release: bool
+    stream: bool  # S2MM: no data comes (starvation); MM2S: the stream does not take it (backpressure)
+    tct: bool  # waits to send its task-complete token (S2MM: or its count FIFO is full)
+    errors: int  # bits 8-17 (``DMA_ERRORS``)
+    overflow: bool  # its task queue overflowed
+    running: bool
+    queue: int
+    bd: int
+
+    @classmethod
+    def of(cls, w: int) -> DmaStatus:
+        return cls(w & 3, bool(w >> 2 & 1), bool(w >> 3 & 1), bool(w >> 4 & 1), bool(w >> 5 & 1), w >> 8 & 0x3FF,
+                   bool(w >> 18 & 1), bool(w >> 19 & 1), w >> 20 & 7, w >> 24 & 0x3F)
+
+    @property
+    def idle(self) -> bool:
+        return not (self.state or self.running or self.queue or self.errors or self.overflow)
+
+
+# a DMA channel status's error bits (each tile kind and direction has some of them: the shim alone the AXI ones)
+DMA_ERRORS = {8: "lock unavailable", 9: "memory unavailable", 10: "BD unavailable", 11: "BD invalid",
+              12: "finish-on-TLAST length exceeded", 13: "finish-on-TLAST BDs per task", 16: "AXI decode error",
+              17: "AXI slave error"}
+
+
+def hang_registers() -> tuple[list[int], list[int], list[int]]:
+    """What a wait reads of every tile when a dispatch runs long (``ARTLITE_HANG_DUMP``; per tile kind: shim, memory
+    tile, core tile): the DMA channels' status, the locks, each BD's lock word, and a core's status, PC, SP and LR.
+    Register reads leave the running array alone; about 2400 of them, ~0.15 s."""
+    def dma(t: TileMap) -> list[int]:
+        return [*t.status_registers, *range(t.locks[0], t.locks[1], LOCK_STRIDE),
+                *(t.bd_register(bd, t.lock_word.word) for bd in range(t.n_bds))]
+    return dma(SHIM_TILE), dma(MEM_TILE), [CORE_STATUS, CORE_PC, CORE_SP, CORE_LR, *dma(CORE_TILE)]
+
+
 SHIM_MUX, SHIM_MUX_SOUTH3_DMA = 0x1F000, 0x400  # (the shim's mux: South 3 from its DMA; the loader's route)
 SHIM_SLAVE_SOUTH3 = 0x3F114  # (the slave port South 3's configuration; its port number is 5)
 

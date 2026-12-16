@@ -35,4 +35,6 @@ uint32_t hw_ctx::partition_start_col() const { not_on_xrt("the partition's start
 
 amdxdna_drm_hwctx_entry hw_ctx::status() const { not_on_xrt("the context's driver entry"); }
 
+std::vector<uint8_t> hw_ctx::coredump() const { not_on_xrt("the AIE coredump"); }
+
 }  // namespace shim_xdna

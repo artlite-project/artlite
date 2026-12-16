@@ -27,6 +27,13 @@ import gc
 import math
 import os
 import time
+import warnings
+from collections.abc import Iterable, Sequence
+
+# ``python -m artlite.<module>`` of a module the package imports itself (parallel_compile, profiling, coredump): runpy
+# imports the package first, then warns that the module it runs as __main__ is loaded already (harmless for these CLIs)
+warnings.filterwarnings("ignore", r"'artlite\.\w+' found in sys\.modules after import of package 'artlite'",
+                        RuntimeWarning)
 
 # numpy's OpenBLAS on one thread (read as numpy loads it): the host's products are a few rows (a decision head, a pooling),
 # which a pool of threads turns into busy-waiting cores (Kev-4B's head, 512 x 2560 against a question's rows: 11.5 CPUs
@@ -152,6 +159,7 @@ class Program:
         self._kern = None
         self._ctx = None
         self._insts_buf = None
+        self._watched: list[tuple[int, int, int]] = []  # (``watch``)
         # Profiling state (set by profiling_attach when ARTLITE_PROFILE on)
         self._prof_cfg = None
         self._prof_name = None
@@ -220,6 +228,8 @@ class Program:
             gc.collect()
             self._ctx = dev.create_context(self._exe)
         self._kern = _native.Kernel(dev, self._ctx)
+        if self._watched:
+            self._kern.watch([v for w in self._watched for v in w])
 
         cfg = self._prof_cfg
         if cfg is not None:
@@ -247,10 +257,18 @@ class Program:
                     self._profilers.append(prof)
         return self._kern
 
+    def watch(self, words: Iterable[tuple[int, int, int]]) -> None:
+        """Words of the design's own (column, row, tile-local address) that a long dispatch's wait reads with the
+        array's registers (``ARTLITE_HANG_DUMP``, ``Kernel.watch``): a hang's report reads them (the code pages' state
+        words: ``coredump.Pages``)."""
+        self._watched = sorted(set(self._watched) | {(int(c), int(r), int(a)) for c, r, a in words})
+        if self._kern is not None:
+            self._kern.watch([v for w in self._watched for v in w])
+
     def dispatch(self, *buffers: Tensor) -> None:
         """Dispatch the program on the NPU with pre-allocated Buffers.
 
-        No host<->device sync is performed.
+        No host<->device sync is performed. The DispatchError of a hang reports the array's state (``coredump``).
 
         Args:
             *buffers: Buffer instances in MLIR sequence order, each at least its ArgSpec's
@@ -259,6 +277,15 @@ class Program:
         for i, (b, nbytes) in enumerate(zip(buffers, self._arg_bytes)):
             if b._raw.size < nbytes:
                 raise ValueError(f"Buffer {i}: {b._raw.size} bytes, its ArgSpec {nbytes}")
+        try:
+            self._dispatch(buffers)
+        except DispatchError as e:
+            from . import coredump
+
+            coredump.annotate(e, [coredump.Design(os.path.dirname(self.insts_path))])
+            raise
+
+    def _dispatch(self, buffers: Sequence[Tensor]) -> None:
         kern = self._kernel()
         raw_bufs = [b._raw for b in buffers]
         if self._prof_cfg is not None and self._prof_cfg.mode == "trace":
