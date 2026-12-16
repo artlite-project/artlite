@@ -19,8 +19,15 @@ objects of ``C_LEN`` bf16) -> shim S2MM 0; D (a model core's outputs) -> shim S2
 X objects (``XB`` bytes: ``META`` metadata words, then a payload; a phase's input in DDR, its layout, the main core's
 program per object): ``decode.protocol``, which declares the words, flags and ids the cores and the host share.
 
-The cores' kernel source: ``design.cc.jinja`` and the feature parts it includes (``design.<part>.cc.jinja``: ``rows``
-the main core's row epilogue, ``post``, ``rot``, ``moe``, ``states``, ``hc``, ``qsa``), and ``gemv.py``.
+Map: ``DecodeOverlayOperator.__init__`` takes the configuration (features, formats, slots) and lays out the cores' L1
+(``workspace``, ``l1_8``); ``get_kernel_src`` renders the main and helper cores' kernel source (``design.cc.jinja``,
+whose header lists its parts, and ``gemv.render``) with the protocol's words (``protocol.consts``); ``get_mlir_artifact``
+builds the array (the streams ``_Streams``, the memtiles' links, the model's cores: ``_extra_workers``) and the main and
+helper cores' programs (``cores.OverlayCores``, whose docstring lists which state word counts which loop);
+``pages.OverlayPages`` the paged code; ``win_tasks`` and ``loadr_task`` the host's memtile tasks (16 slots). The
+protocol's words are set by the host (a phase's metadata: ``phases.groups``, the models' ``model.ModelOverlay``), by the
+helper's ``hbegin`` (``design.hbegin.cc.jinja``: the main core's trip counts) and by each core's ``begin`` from another
+core's object (the main core's: ``design.main.cc.jinja``; the model cores': their sources).
 
 MoE (``moe``: an MoE model's FFN; its transaction: ``qwen35.overlay``): the X stream is packet-switched (``XID``),
 its shim channel also carrying control packets into the shim's own TileControl (``moe.route``); the decode's K groups
@@ -155,9 +162,7 @@ the NPU may have powered down).
 
 from __future__ import annotations
 
-import dataclasses
 import math
-import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import ClassVar
@@ -184,7 +189,6 @@ from aie.iron import (
     Transport,
     Worker,
 )
-from aie.iron.controlflow import forever_, range_
 from aie.iron.dataflow.objectfifo import ObjectFifoLink
 from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
@@ -193,7 +197,7 @@ from .. import txn
 from ..formats import FORMATS, TAB, TAB_BYTES, slot
 from ..formats.common import table_copies
 from ..moe import route as moe_k
-from ..operators import kmath, paging, templating
+from ..operators import kmath, templating
 from ..operators.base import ArgSpec, ArtcOperator
 from ..operators.design import COLS, linear_tap, packet_flow
 from ..operators.kernel_source import kernel_prefix
@@ -201,7 +205,9 @@ from ..operators.l1_layout import pin_l1_buffers, walk_pools
 from ..operators.util import Attr, regions
 from ..operators.words import Kind
 from . import gemv, protocol
+from .cores import OverlayCores
 from .image import SPLIT_ROWS, TileImage
+from .pages import OverlayPages
 from .protocol import (
     A_MT,
     AB_ID,
@@ -228,14 +234,7 @@ from .protocol import (
     MOE_STATE,
     NBLK,
     NORM_K,
-    PG_BD,
-    PG_CH,
-    PG_PAGE_ID,
-    PG_REQ_ID,
     PG_STATE,
-    PG_STORE,
-    PG_STORE_BYTES,
-    PG_WAKE,
     PHASE,
     POST_K,
     POST_STATE,
@@ -243,42 +242,6 @@ from .protocol import (
     QT_STATE,
     ROT_STATE,
     RPOST,
-    S_NASKIP,
-    S_NCF,
-    S_NE,
-    S_NEGA,
-    S_NEGRP,
-    S_NETL,
-    S_NGA,
-    S_NHA,
-    S_NHA8,
-    S_NHC,
-    S_NHI,
-    S_NHM,
-    S_NIN,
-    S_NINK,
-    S_NIQB,
-    S_NLS,
-    S_NM,
-    S_NNO,
-    S_NPART,
-    S_NPQ,
-    S_NPS,
-    S_NQGU,
-    S_NR,
-    S_NRA,
-    S_NRP,
-    S_NRX,
-    S_NSKIP,
-    S_NSUB,
-    S_NSUBC,
-    S_NT,
-    S_NT1,
-    S_NTM1,
-    S_NWP,
-    S_NXN,
-    S_NXP,
-    S_NXS1,
     S_WORDS,
     S_WORDS_HC,
     S_WORDS_MOE8,
@@ -339,13 +302,8 @@ TAB8 = ((0x74000, 0x7F780), (0x70400, 0x7F780))
 # neither the tables nor the tile the GEMV reads, which with its tables and sum panels takes three regions
 TAB_PIN = ((0x78000, 0x7F780), TAB[1])
 STACK8 = (1536, 1024)  # (8 slots with gather tables) the main and helper cores' stacks (their deepest calls, pages included)
-# paged formats whose pages a memtile channel's free BDs hold: one channel for both core halves next to a dense design of 4
-# slots (BDs 4 .. 23, two per format), a channel per core half in a design of 8 (BDs 10 .. 23, 34 .. 47)
-PG_ONE_CHANNEL, PG_SPLIT = 10, 14
 MT_BYTES = 0x80000  # a memtile's bytes
 A_WALK = 63  # (``a_walk``) the A FIFO's objects at most: its locks' largest value
-QSA_STORE_PAGES = 3  # (``pg_store``) the helpers' page store's room for QSA's five pages, in pages of PG_ROOM
-PG_ROOM = 3968  # (bytes) a page's code at most: a design of 8 slots leaves its main core ~3920 B past the resident code
 # (8 slots) the helper's B operands of its 16-k sums ([j][64]: row j ones, ``_hstrip``), in the core south of it
 # (``HS8_ROW``): its own memory has no room left for them as static data
 ONEHOT = (np.arange(64)[None, :] // 8 == np.arange(8)[:, None]).astype(np.int8).reshape(-1)
@@ -365,7 +323,7 @@ def _worker(fn: Callable[..., None], args: dict[str, object], **kw: object) -> W
     return Worker(lambda *a: fn(**dict(zip(names, a, strict=True))), list(args.values()), **kw)
 
 
-class DecodeOverlayOperator(ArtcOperator):
+class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
     """The shared decode overlay design (module docstring): the main and helper cores of every column. ``hidden``: the
     model's hidden size (the norm length, the residual slices; one of part of a K chunk: the phases reading it take
     whole chunks of zero-padded weights, their inputs' padding k zero, which the helper's norm squares, or with ``tails``
@@ -884,267 +842,6 @@ class DecodeOverlayOperator(ArtcOperator):
         return 1
 
     @property
-    def route_page(self) -> bool:
-        """(moe) Whether the routing is a page of the helper (after the paged formats' pages: their ids from 1): a rotated
-        design's, whose helper holds the rotations (``rote`` ..), a states design's (the mixes, the residual stream), or a
-        design of 8 slots' (the experts' accumulators and the strips of 8 slots)."""
-        return self.moe and (self.rot or self.states or self.slots == 8) and bool(self.paged)
-
-    @property
-    def ink_page(self) -> int:
-        """(states) The first of the helper's two pages of the residual stream's work (``pgr_ink``: the step, the partial
-        sums, the coefficient sets; then ``pgr_mix``: the blends; their ids after the formats' and the routing's pages), 0:
-        none."""
-        return len(self.pages) + 1 + int(self.route_page) if self.ink else 0
-
-    @property
-    def hc_page(self) -> int:
-        """(hc) The helper's page of a combine's work (``hcomb``, ``hinj``, ``hengh``: phases without tiles; its id after
-        the formats' and the routing's pages; the Engram's sums and gates the next; QSA's pooled keys, scores, selection
-        and the gather's outputs and units the five after, ``pgr_idx``, ``pgr_score``, ``pgr_sel``, ``pgr_gth``,
-        ``pgr_gun``), 0: none."""
-        return len(self.pages) + 1 + int(self.route_page) if self.hc else 0
-
-    @property
-    def hcs_page(self) -> int:
-        """(hc, 8 slots) The helper's page of an hcd's state work (``pgr_hcd``, ``pgr_hcoef``) and the next of an hcu's
-        (``pgr_hcu``), their ids after QSA's (``hc_page``): its program memory at 8 slots, the slots 4 .. 7 work and the
-        GDN core's turns resident; 0: resident (``hsstrip``)."""
-        return self.hc_page + 2 + 5 * int(self.qsa > 0) if self.hc and self.slots == 8 and self.paged else 0
-
-    @property
-    def model_pages(self) -> tuple[tuple[str, tuple[str, ...], str], ...]:
-        """The model's pages of the helper (name, entries, the resident kernel that calls them), their ids after the
-        design's (``model_page``)."""
-        return ()
-
-    @property
-    def model_page(self) -> int:
-        """The id of the model's first page of the helper (``model_pages``)."""
-        return len(self.pages) + 1 + self.helper_pages - len(self.model_pages)
-
-    @property
-    def pg_pairs(self) -> bool:
-        """Whether ``slots``' B_PAIR blocks (an F32 matrix's: BFP16 tiles) are the BFP16 page's second entry
-        (``pgp_bfp16``): an MoE design of 8 slots, its main core's program memory for the experts' epilogues."""
-        return self.moe and self.ls == 8 and (self.wide or self.rg) and "BFP16" in self.paged
-
-    @property
-    def att_page(self) -> int:
-        """The main core's page of the attention's gates (``mgate``'s and ``mrelay``'s work: phases without tiles; its id
-        after the formats' pages), 0: resident. An MoE design of 8 slots: its main core's program memory for the experts'
-        epilogues."""
-        return len(self.pages) + 1 if self.gate and self.moe and self.slots == 8 and self.paged else 0
-
-    @property
-    def pgh_pages(self) -> tuple[tuple[str, ...], ...]:
-        """(hc, 8 slots) The main core's format pages whose second entry places an hcu tile's rows into the hold
-        buffer's ring (``pgh``, ``cbody``): those of the hcu phases' formats (``hcu``)."""
-        if not (self.hc and self.slots == 8 and self.paged):
-            return ()
-        hcu = set(self.hcu or self.paged)
-        return tuple(g for g in self.pages if set(g) & hcu)
-
-    @property
-    def pgm_pages(self) -> tuple[tuple[str, ...], ...]:
-        """(hc, 8 slots: ``hcs_page``) The helper's format pages whose second entry mixes an hcu's rows (``pgm``, after
-        the GEMV's; ``hmix``, K_HTMIX): those of the hcu phases' formats (``hcu``), and with one of them every page of
-        the experts' downs (``xacc``: their entry after it, at one index on every page)."""
-        if not self.hcs_page:
-            return ()
-        hcu, xacc = set(self.hcu or self.paged), set(self.xacc)
-        out = {g for g in self.pages if set(g) & hcu}
-        if any(set(g) & xacc for g in out):
-            out |= {g for g in self.pages if set(g) & xacc}
-        return tuple(g for g in self.pages if g in out)
-
-    @property
-    def helper_pages(self) -> int:
-        """(paged formats) The helper's pages past the formats': the routing's (``route_page``), the residual stream's two
-        (``ink_page``), a combine's, the Engram's and QSA's five (``hc_page``), at 8 slots an hcd's and an hcu's
-        (``hcs_page``), the model's (``model_pages``)."""
-        return int(self.route_page) + 2 * int(self.ink) + (2 + 5 * int(self.qsa > 0)) * int(bool(self.hc)) + \
-            2 * int(bool(self.hcs_page)) + len(self.model_pages)
-
-    @property
-    def pg_split(self) -> bool:
-        """Whether each core half's pages have a dedicated memtile channel (``pg_channels``), their BDs in both halves of
-        the memtile's BDs alike: a design of 8 slots, an MoE design of more than 4 paged formats."""
-        return self.slots >= 8 or (self.moe and len(self.pages) > 4)
-
-    @property
-    def pg_channels(self) -> tuple[int, int]:
-        """The memtile MM2S channel of each core half's pages: PG_CH (odd: BDs 24-47) for up to 4 paged formats or an MoE
-        design, else 4 (even: BDs 0-23; a dense design's memtile channels take BDs 0-3 and 24-39 of them); ``pg_split``: 4
-        and 5."""
-        if self.pg_split:
-            return 4, 5
-        ch = PG_CH if len(self.pages) <= 4 or self.moe else 4
-        return ch, ch
-
-    @property
-    def pg_store(self) -> tuple[int, int, int]:
-        """(first BD, store address, bytes) of the page store: PG_BD, PG_STORE, PG_STORE_BYTES for up to 4 paged
-        formats; of more, a BD per format and core half up to the channel's last (``pg_channels``' parity: 47 or 23), and
-        per format and core half its page's stream (control packets: 1.5 B per byte of code and data, the code at most
-        ``PG_ROOM``) plus 6 KB per paged format with a gather table (its two 2 KB copies), and the helpers' pages past
-        those (``helper_store_pages``, ``pg_halves``), the store ending at the memtile's end
-        (``pg_split``: the first BD of the main cores' pages; the helpers' end at BD 47, their bytes the second half)."""
-        n = len(self.pages)
-        if n <= 4 and not self.tables and not self.pg_split:
-            return PG_BD, PG_STORE, PG_STORE_BYTES
-        if not self.pg_split and n > PG_ONE_CHANNEL:
-            raise ValueError(f"{n} paged formats: a design of 4 slots holds the pages of {PG_ONE_CHANNEL} (its memtile "
-                             f"channel's BDs; a design of 8 slots, a channel per core half: {PG_SPLIT})")
-        page, m = self.pg_store_page, int(bool(self.att_page))  # (m: the main cores' pages past the formats')
-        size = max(0xC000, 2 * page * (len(self.paged) + m)) + 0x3000 * len([f for f in self.tables if f in self.paged])
-        size += self.helper_store_pages * page
-        ch = self.pg_channels[0]
-        assert self.pg_split or not m
-        return 24 * (ch % 2) + 24 - (n + m if self.pg_split else 2 * n), 0x80000 - size, size
-
-    @property
-    def helper_store_pages(self) -> int:
-        """(``pg_store``) The helpers' page store's room past the formats' pages, in pages of PG_ROOM: QSA's five
-        pages' (``QSA_STORE_PAGES``), an hcd's and an hcu's (``hcs_page``), the model's (``model_pages``)."""
-        return QSA_STORE_PAGES * int(self.qsa > 0) + 2 * int(bool(self.hcs_page)) + len(self.model_pages)
-
-    @property
-    def pg_store_page(self) -> int:
-        """Bytes of a page's stream at most (``pg_store``), its state and wake words included."""
-        return -(-(3 * PG_ROOM // 2 + 64) // 64) * 64
-
-    def pg_halves(self) -> tuple[tuple[int, int, int, int], ...]:
-        """Per page store (``pg_split``: per core half) (channel, first BD, store address, bytes)."""
-        bd0, base, size = self.pg_store
-        if not self.pg_split:
-            return ((self.pg_channels[0], bd0, base, size),)
-        qp = self.helper_store_pages * self.pg_store_page  # (the helpers' pages past the formats')
-        n, main = len(self.pages), (size - qp) // 2
-        return ((4, bd0, base, main), (5, 48 - n - self.helper_pages, base + main, size - main))
-
-    def _page_spec(self) -> paging.PageSpec:
-        """The pager of the paged formats (main core: half 0, helper: half 1)."""
-        (h0, c0), (h1, c1) = (paging.request(stream_id=i, channel=ch) for i, ch in zip(PG_REQ_ID, self.pg_channels))
-        bd0 = self.pg_store[0]
-        bd1 = self.pg_halves()[1][1] if self.pg_split else bd0 + len(self.pages)
-        return paging.PageSpec(state=0x70000 + PG_STATE, wake=PG_WAKE, hdr=(h0, h1), bd0=(bd0, bd1), ctl=(c0, c1))
-
-    def page_store(self) -> tuple[paging.Store, ...] | None:
-        """The compiled design's page stores (the paged formats' pages of the main cores, then of the helpers; ``pg_split``:
-        a store per core half), checked against the design's configuration; None without paged formats."""
-        if not self.paged:
-            return None
-        wd = os.path.dirname(self._program.insts_path)
-        fp = f"{self.pfx}m"
-
-        def pager(h: int, row: int, stack: int) -> paging.Pager:
-            pages = gemv.page_entries(fp, self.pages, h)
-            calls = {f"{fp}_mmv": tuple(e for es in pages.values() for e in es)}
-            hcm = h == 1 and bool(self.hcs_page)
-            pgm = {gemv.page_name(g): f"{self.pfx}_pgm_{'_'.join(f.lower() for f in g)}" for g in self.pgm_pages} \
-                if hcm else {}
-            if pgm:  # (8 slots: an hcu's mix, ``hmix``, K_HTMIX: the page of its tiles' format's second entry, in since
-                # the tile's answer)
-                assert not self.qtails, "hc: no qtails designs (``pgq``, the pages' second entries)"
-                for name, entry in pgm.items():
-                    pages[name] = (*pages[name], entry)
-                calls[f"{self.pfx}_hmix"] = tuple(pgm.values())
-            if h == 1 and self.route_page:  # (the routing: the helper's page after the formats', ``route_page``)
-                pages["ROUTE"] = calls[f"{self.pfx}_hbegin"] = (f"{self.pfx}_pgr_route",)
-            if pgm:
-                calls[f"{self.pfx}_hbegin"] = (*calls.get(f"{self.pfx}_hbegin", ()), *pgm.values())
-            if h == 1 and self.hc_page:  # (a combine's work and the Engram's: the helper's pages after those, ``hc_page``)
-                pages["HCC"] = (f"{self.pfx}_pgr_hcc",)
-                pages["ENG"] = (f"{self.pfx}_pgr_eng",)
-                calls[f"{self.pfx}_htask"] = (f"{self.pfx}_pgr_hcc", f"{self.pfx}_pgr_eng")
-                if self.qsa:  # (QSA's pooled keys, scores, selection and gather: the ones after them)
-                    for name in ("IDX", "SCORE", "SEL", "GTH", "GUN"):
-                        pages[name] = (f"{self.pfx}_pgr_{name.lower()}",)
-                        calls[f"{self.pfx}_htask"] += pages[name]
-                if self.hcs_page:  # (8 slots: an hcd's and an hcu's state work, ``hcs_page``)
-                    pages["HCD"] = (f"{self.pfx}_pgr_hcd", f"{self.pfx}_pgr_hcoef")
-                    pages["HCU"] = (f"{self.pfx}_pgr_hcu",)
-                    calls[f"{self.pfx}_htask"] += pages["HCD"] + pages["HCU"]
-            if h == 1 and self.ink_page:  # (the residual stream's work: the helper's page after those, ``ink_page``)
-                pages["INK"] = (f"{self.pfx}_pgr_ink",)
-                pages["MIX"] = (f"{self.pfx}_pgr_mix",)
-                calls[f"{self.pfx}_htask"] = (f"{self.pfx}_pgr_ink", f"{self.pfx}_pgr_mix")
-            if h == 1 and self.qtails and self.moe:  # (a gate / up group's epilogue: an entry of every format's page, the
-                # page of its tiles' format is in: ``hqgu``)
-                pgq = {gemv.page_name(g): f"{self.pfx}_pgq_{'_'.join(f.lower() for f in g)}" for g in self.pages}
-                for name, entry in pgq.items():
-                    pages[name] = (*pages[name], entry)
-                calls[f"{self.pfx}_htask"] = (*calls.get(f"{self.pfx}_htask", ()), *pgq.values())
-            if h == 0 and self.pg_pairs:  # (the B_PAIR blocks: the BFP16 page's second entry)
-                name = gemv.page_name(next(g for g in self.pages if "BFP16" in g))
-                pages[name] = (*pages[name], f"{self.pfx}_pgp_bfp16")
-                calls[f"{self.pfx}_slots"] = pages[name][1:]
-            if h == 0 and self.att_page:  # (the attention's gates: the main core's page after the formats')
-                pages["ATT"] = (f"{self.pfx}_pgr_mgate", f"{self.pfx}_pgr_mrelay")
-                calls[f"{self.pfx}_mgate"] = pages["ATT"][:1]
-                calls[f"{self.pfx}_mrelay"] = pages["ATT"][1:]
-            for name, entries, caller in self.model_pages if h == 1 else ():  # (the model's, ``model_pages``)
-                pages[name] = entries
-                calls[caller] = (*calls.get(caller, ()), *entries)
-            pgx = {gemv.page_name((f,)): f"{self.pfx}_pgx_{f.lower()}" for f, _ in self.xpages} if h == 0 else {}
-            for name, entry in pgx.items():  # (an expert format's page: its tiles' collect, where it has room)
-                assert len(pages[name]) == 1, f"{name}: collect calls the page's entry 1"
-                pages[name] = (*pages[name], entry)
-            if pgx:
-                calls[f"{self.pfx}_collect"] = tuple(pgx.values())
-            pgh = {gemv.page_name(g): f"{self.pfx}_pgh_{'_'.join(f.lower() for f in g)}" for g in self.pgh_pages} \
-                if h == 0 else {}
-            for name, entry in pgh.items():  # (8 slots: an hcu tile's placement, ``cbody``: its format's page's second
-                # entry, in since the tile's GEMV)
-                assert len(pages[name]) == 1, f"{name}: cbody calls the page's entry 1"
-                pages[name] = (*pages[name], entry)
-            if pgh:
-                cb = f"{self.pfx}_cbody" if self.xpages else f"{self.pfx}_collect"
-                calls[cb] = (*calls.get(cb, ()), *pgh.values())
-            xacc = {gemv.page_name((f,)): f"{self.pfx}_{'pga' if h == 0 else 'pha'}_{f.lower()}" for f in self.xacc}
-            for name, entry in xacc.items():  # (8 slots: a down tile's acc, the page's entry after pgx; the helper's
-                # second, its command's: ``acc4``, K_HACC8)
-                k = 2 - h + (name in pgm)
-                assert len(pages[name]) == k, f"{name}: {entry} is entry {k}"
-                pages[name] = (*pages[name], entry)
-            if xacc:
-                caller = f"{self.pfx}_acc4" if h == 0 else f"{self.pfx}_htask"
-                calls[caller] = (*calls.get(caller, ()), *xacc.values())
-            return paging.link(wd, pages=pages, pager=f"{fp}_pg_request", calls=calls,
-                               roots=(f"{self.pfx}_tile", *[f"{self.pfx}_collect"] * bool(pgx or pgh),
-                                      *[f"{self.pfx}_acc4"] * bool(self.xacc),
-                                      *[f"{self.pfx}_mgate", f"{self.pfx}_mrelay"] * bool(self.att_page)) if h == 0 else
-                               (f"{self.pfx}_htask", *[f"{self.pfx}_hmix"] * hcm,
-                                *dict.fromkeys(c for _, _, c in self.model_pages)), stack=stack,
-                               cores=[(c, row) for c in range(COLS)], state=PG_STATE, wake=PG_WAKE,
-                               stream_id=PG_PAGE_ID[h], optional=tuple(e for n, e in pgx.items() if n not in xacc))
-        pagers = []
-        for h, (row, stack) in enumerate(zip((self.MAIN_ROW, self.HELPER_ROW), self.stacks)):
-            pg = pager(h, row, stack)
-            data = {f: tuple((a - 0x70000, t) for a, t in zip(self.tab[h], table_copies(slot(f).mmv_table(f))))
-                    for f in self.paged if f in self.tables}  # (a format with a table gets a separate page)
-            pagers.append(dataclasses.replace(pg, data=data) if data else pg)
-        halves = self.pg_halves()
-        groups = [tuple(pagers)] if len(halves) == 1 else [(pg,) for pg in pagers]
-        stores = tuple(paging.Store(base=base, size=size, channel=ch, bd0=bd0, pagers=g)
-                       for (ch, bd0, base, size), g in zip(halves, groups))
-        for store in stores:
-            store.check(wd, range(COLS))
-        return stores
-
-    def page_prologue(self, stores: tuple[paging.Store, ...]) -> np.ndarray:
-        """The transaction that makes the pages loadable: the stores and their BDs in every memtile, every paging core's
-        state words cleared (a configuration rewrites the slot's start with the startup code)."""
-        t = txn.Txn()
-        for store in stores:
-            store.load(t, range(COLS))
-        for c in range(COLS):
-            for row in (self.MAIN_ROW, self.HELPER_ROW):
-                t.write32(txn.tile_address(c, row, PG_STATE), 0)
-        return t.words()
-
-    @property
     def d_cols(self) -> list[int]:
         """The columns whose model cores drain a D stream."""
         return []
@@ -1367,299 +1064,6 @@ class DecodeOverlayOperator(ArtcOperator):
         module = Program(NPU2(), rt, workers=workers).resolve_program()
         self._place(module, W["size"])
         return module
-
-    def _main_core(self, *, a_f, x_f, c_f, cmd_f, res_f, m_f=None, r_f=None, sub=None, lstrip=None, qgu=None, acc=None,
-                   hres=None, hacc8c=None, acc4=None,
-                   win_out=None, win_in=None, hacc=None, xgate=None, psq=None, rote=None, rotx=None, wpupd=None,
-                   ccoef=None, cinkh=None, cink=None, cips=None, hxr=None, hcombc=None, hemit=None, htmixc=None, begin,
-                   nbegin=None, strip_n=None, strip, inp, inv, tcmd, tile, collect, emit, relay, psums=None, ws, xp, xs,
-                   col, **placed):
-        """The main core's program (a Worker's: ``_worker``): per phase its metadata, which the helper's command turns
-        into the state words (``protocol.STATE``), then the objects and commands they count. placed: buffers no code
-        here names, read through their addresses (the activation table's copies, the gather tables, the pager's state
-        words and the column's page store); 16 slots: tcmd is ``cmdn``, a tile's command, the next one's before this
-        one's collect (``tiles16``)."""
-        s16, i_st = self.slots == 16, self.workspace()["st"] // 4
-        wins = (win_out, win_in, hacc) if s16 else ()  # (16 slots: the window buffers, the helper's accumulators)
-        ea = tuple(b for b in (acc, hres) if b is not None)  # (collect's and emit's last arguments: moe's acc buffer,
-        # 8 slots' hres)
-
-        def n(word: int) -> object:  # a count of the state words
-            return ws[i_st + word]
-
-        def command(call: Callable[..., None]) -> None:  # a strip of the input object: the helper's command
-            c = cmd_f.acquire(1)
-            call(c)
-            cmd_f.release(1)
-
-        def answer() -> None:
-            res_f.acquire(1)
-            res_f.release(1)
-
-        def ask(call: Callable[..., None]) -> None:  # a command and its answer
-            command(call)
-            answer()
-
-        def x_asks(word: int, k: Kernel) -> None:  # per X object a command k(x, ws, cmd)
-            for _ in range_(n(word)):
-                x = x_f.acquire(1)
-                ask(lambda c, x=x: k(x, ws, c))
-                x_f.release(1)
-
-        def strips(call: Callable[..., None]) -> None:  # (packed: the object's strips, the next command before an answer)
-            command(call)
-            if self.packed:
-                for _ in range_(n(S_NXS1)):
-                    ask(call)
-            answer()
-
-        def emits() -> None:
-            for f, word in [(c_f, S_NE)] + ([(m_f, S_NM)] if m_f is not None else []):
-                for _ in range_(n(word)):
-                    o = f.acquire(1)
-                    emit(ws, o, *ea)
-                    f.release(1)
-
-        def hemits() -> None:  # (hc: the C objects of the helper's command before, ``hemit``; no M object is pending)
-            for _ in range_(n(S_NE)):
-                o = c_f.acquire(1)
-                hemit(ws, o)
-                c_f.release(1)
-
-        def inputs() -> None:  # the sum panels, the 1 / rms
-            for _ in range_(n(S_NIN)):
-                c = cmd_f.acquire(1)
-                inp(ws, c, xs)
-                cmd_f.release(1)
-                r = res_f.acquire(1)
-                inv(r, ws)
-                res_f.release(1)
-
-        def tiles16() -> None:  # (16 slots) tile i + 1's command before tile i's collect: the helper runs it meanwhile
-            # (two A objects held; the helper's partial rows in its accumulators, a row tile's by its parity: ``htask``'s
-            # K_TILE). Our half reads the A object the helper's last command named (``cmdn``): the last tile acquires
-            # none, as the lowering's acquire of an object already held is a lock acquire of 0, "equal to 0", which
-            # waits for the next object to have left
-            for _ in range_(n(S_NT1)):  # (once: a phase with tiles)
-                a = a_f.acquire(1)
-                command(lambda k, a=a: tcmd(a, ws, k, xs))
-                for _ in range_(n(S_NTM1)):
-                    w = a_f.acquire(2)
-                    tile(ws, xp, xs)
-                    r = res_f.acquire(1)
-                    command(lambda k, w=w: tcmd(w[1], ws, k, xs))
-                    collect(r, ws, *ea, *wins)
-                    res_f.release(1)
-                    a_f.release(1)
-                    emits()
-                tile(ws, xp, xs)
-                r = res_f.acquire(1)
-                collect(r, ws, *ea, *wins)
-                res_f.release(1)
-                a_f.release(1)
-                emits()
-
-        def tiles() -> None:
-            if s16:
-                return tiles16()
-            for _ in range_(n(S_NT)):
-                a = a_f.acquire(1)
-                c = cmd_f.acquire(1)
-                tcmd(a, ws, c, xs)
-                cmd_f.release(1)
-                tile(a, ws, xp, xs)
-                r = res_f.acquire(1)
-                collect(r, ws, *ea, *wins)
-                res_f.release(1)
-                a_f.release(1)
-                if acc4 is not None:  # (8 slots: a down tile's acc, slots 4 .. 7 on the helper meanwhile; hc: or an hcu
-                    # stream's rows complete, the helper's mix)
-                    for _ in range_(n(S_NHA8)):
-                        command(lambda c: hacc8c(ws, c))
-                        acc4(ws, acc)
-                        answer()
-                if htmixc is not None:  # (hc: an hcu stream's rows complete: the helper's mix)
-                    for _ in range_(n(S_NHM)):
-                        ask(lambda c: htmixc(ws, c))
-                if qgu is not None:  # (a group of gate / up row tiles through: its epilogue on the helper)
-                    for _ in range_(n(S_NQGU)):
-                        ask(lambda c: qgu(ws, c))
-                emits()  # (after the last tile: the phase's last outputs too)
-
-        for _ in forever_():
-            x = x_f.acquire(1)
-            c = cmd_f.acquire(1)
-            begin(x, ws, c, col, *wins[:1])  # (a phase's metadata: the helper's command fills our state)
-            cmd_f.release(1)
-            answer()
-            x_f.release(1)
-            if psums is not None:
-                for _ in range_(n(S_NPS)):  # (a header: the partial sums object)
-                    x = x_f.acquire(1)
-                    psums(x, ws)
-                    x_f.release(1)
-            if hxr is not None:  # (hc: the partial sums objects, the helper's coefficient sets; an hcu's x gamma objects,
-                # staged on the helper for its mix, before its states (the host fills them before the down's sync); a
-                # combine's inject object (the helper's streams' weights; the Engram's: its partial sums, then its value;
-                # an Engram sums phase's objects, its sums out after its last: a combine runs no pass of its own, whose
-                # emits would send them again). One loop: 320 B less of control code)
-                for _ in range_(n(S_NHI)):
-                    x = x_f.acquire(1)
-                    ask(lambda c, x=x: hxr(x, ws, c))
-                    hemits()
-                    x_f.release(1)
-            if ccoef is not None:
-                x_asks(S_NCF, ccoef)  # (F_COEF: the partial sums object, the helper's coefficient sets)
-            if psq is not None:
-                x_asks(S_NPQ, psq)  # (rotated x: the partial sums object)
-            if nbegin is not None:
-                for _ in range_(n(S_NNO)):  # the input under its norm-weight objects (the helper's work)
-                    a = a_f.acquire(1)
-                    nbegin(a, ws)
-                    for _ in range_(n(S_NXN)):
-                        x = x_f.acquire(1)
-                        strips(lambda c, x=x, a=a: strip_n(x, a, ws, c))
-                        x_f.release(1)
-                    a_f.release(1)
-            for _ in range_(n(S_NXP)):  # or without
-                x = x_f.acquire(1)
-                strips(lambda c, x=x: strip(x, ws, c))
-                x_f.release(1)
-            if self.moe:  # (the object's own passes, or an expert object's sub-phases, which the helper sets up)
-                for _ in range_(n(S_NSUB)):
-                    for _ in range_(n(S_NSUBC)):
-                        ask(lambda c: sub(ws, c))
-                    for _ in range_(n(S_NLS)):  # (a down's input: strips from the hold buffer)
-                        ask(lambda c: lstrip(ws, c))
-                    inputs()
-                    emits()  # (the routing's objects, the combine's residual)
-                    tiles()  # (a PARO gate / up's last: its hold buffer's rotation object, the helper's ``hrot``)
-            else:
-                inputs()
-                if psums is not None:
-                    emits()  # (a header: the updated residual slice)
-                tiles()
-            if hcombc is not None:  # (hc: a combine, after its inject object, ``hxr``) per stream its object under the
-                # next mixer's gamma (A; the Engram's: per stream an A object, the stream's history object before its
-                # own): updated by the helper, out with its x gamma; the sums last
-                for _ in range_(n(S_NHA)):
-                    a = a_f.acquire(1)
-                    for _ in range_(n(S_NHC)):
-                        x = x_f.acquire(1)
-                        ask(lambda c, x=x, a=a: hcombc(x, a, ws, c))
-                        hemits()
-                        x_f.release(1)
-                    a_f.release(1)
-            if self.ink:  # (F_INK) the residual stream's step on the phase's rows, per part of the step (several
-                # sequences' slots): its history window out, the helper's step (its history: X, the taps: A); then the
-                # next mix's partial sums (the queries: the next A object), cur's slice and the partial sums out
-                for _ in range_(n(S_NINK)):
-                    a = a_f.acquire(1)
-                    for _ in range_(n(S_NPART)):
-                        x = x_f.acquire(1)
-                        cinkh(x, ws)
-                        emits()
-                        ask(lambda c, x=x, a=a: cink(a, x, ws, c))
-                        x_f.release(1)
-                    a_f.release(1)
-                    for _ in range_(n(S_NIQB)):
-                        a = a_f.acquire(1)
-                        ask(lambda c, a=a: cips(a, ws, c))
-                        emits()  # (cur's slice, the partial sums; a bank's copy, the message mixes' sums)
-                        a_f.release(1)
-            if rote is not None:
-                for _ in range_(n(S_NRA)):  # (F_ROTE) the residual's rotated copies, per rotation object
-                    a = a_f.acquire(1)
-                    for _ in range_(n(S_NGA)):
-                        ask(lambda c, a=a: rote(a, ws, c))
-                        emits()
-                    a_f.release(1)
-                for _ in range_(n(S_NRX)):  # (F_ROTX) the column's slice, per X object
-                    x = x_f.acquire(1)
-                    for _ in range_(n(S_NRP)):
-                        a = a_f.acquire(1)
-                        if wpupd is not None:
-                            for _ in range_(n(S_NWP)):  # (an R phase's first: the residual's update, its sums)
-                                wpupd(a, ws)
-                                emits()
-                        for _ in range_(n(S_NGA)):
-                            ask(lambda c, x=x, a=a: rotx(x, a, ws, c))
-                            emits()
-                        a_f.release(1)
-                    x_f.release(1)
-            for _ in range_(n(S_NSKIP)):  # the other cores' X objects (gate: a q object's gates)
-                x = x_f.acquire(1)
-                if xgate is not None:
-                    xgate(x, ws, xp)
-                x_f.release(1)
-            for _ in range_(n(S_NASKIP)):  # and A objects
-                a_f.acquire(1)
-                a_f.release(1)
-            if self.ink:  # (interleaved: per group an X object and its A objects, then the tail's A objects: EGRP)
-                for _ in range_(n(S_NEGRP)):
-                    x_f.acquire(1)
-                    x_f.release(1)
-                    for _ in range_(n(S_NEGA)):
-                        a_f.acquire(1)
-                        a_f.release(1)
-                for _ in range_(n(S_NETL)):
-                    a_f.acquire(1)
-                    a_f.release(1)
-            if r_f is not None:
-                for _ in range_(n(S_NR)):  # the model core's outputs -> C
-                    r = r_f.acquire(1)
-                    o = c_f.acquire(1)
-                    if self.gate:
-                        relay(r, o, ws, xp)
-                    else:
-                        relay(r, o)
-                    c_f.release(1)
-                    r_f.release(1)
-
-    @staticmethod
-    def _helper_core(*, cmd_f, res_f, htask, hs, sq, xp, hpost=None, hmix=None, hmx=None, hacc=None, hres=None, oh=None,
-                     ist=None, hst=None, hk=None, hb=None, **placed):
-        """The helper's program (a Worker's: ``_worker``): per command its task and its answer. hpost: hc, an hcu
-        tile's mix after its answer (8 slots: the mix of the rows placed before it after the command's release, hmix, as
-        hmx counts it: the main core's next command meanwhile); hacc: 16 slots, the accumulators of its partial
-        rows; hres, oh: 8 slots, the one-hot panels; ist: ink, the column's states; hst, hk, hb: help_flag, the count of
-        the model core's work, its kernel and buffer; placed: the pager's state words, the grid tables."""
-        ha = [b for b in (hacc, hres, oh, ist, hst) if b is not None]  # (htask's arguments after xp)
-        for _ in forever_():
-            c = cmd_f.acquire(1)
-            r = res_f.acquire(1)
-            htask(c, r, hs, sq, xp, *ha)
-            res_f.release(1)
-            if hmix is not None:
-                hpost(c, hmx)
-            elif hpost is not None:
-                hpost(c, xp)
-            cmd_f.release(1)
-            if hmix is not None:
-                for _ in range_(hmx[0]):
-                    hmix(hmx, hres)
-            if hst is not None:
-                for _ in range_(hst[0]):  # (the model core's work, K_HELP)
-                    hk(hb, xp)
-
-    def _page_parts(self) -> tuple[dict[int, list[Buffer]], dict[int, list[Buffer]], list[Lock], list]:
-        """(paged formats) Per column the main core's state words and the column's page store, the helper's state words
-        (placed buffers), the cores' wake locks and their page and request flows."""
-        P, mr, hr = self.PREFIX, self.MAIN_ROW, self.HELPER_ROW
-        pg_main, pg_help, locks, flows = {}, {}, [], []
-        st_ty = np.ndarray[(paging.STATE_WORDS,), np.dtype[np.int32]]
-        for c in range(COLS) if self.paged else ():
-            mem, main, helper = Tile(c, 1), Tile(c, mr), Tile(c, hr)
-            store = Buffer(np.ndarray[(self.pg_store[2] // 4,), np.dtype[np.int32]], tile=mem, name=f"{P}_pgstore{c}",
-                           address=self.pg_store[1])
-            pg_main[c] = [Buffer(st_ty, tile=main, name=f"{P}_pgst{c}_{mr}", address=PG_STATE), store]
-            pg_help[c] = [Buffer(st_ty, tile=helper, name=f"{P}_pgst{c}_{hr}", address=PG_STATE)]
-            locks += [Lock(main, lock_id=PG_WAKE, init=0, name=f"{P}_pgw{c}_{mr}"),
-                      Lock(helper, lock_id=PG_WAKE, init=0, name=f"{P}_pgw{c}_{hr}")]
-            for h, t in enumerate((main, helper)):
-                flows += [paging.page_flow(mem, t, channel=self.pg_channels[h], stream_id=PG_PAGE_ID[h]),
-                          paging.request_flow(t, mem, stream_id=PG_REQ_ID[h])]
-        return pg_main, pg_help, locks, flows
 
     def _grids(self) -> dict[tuple[int, int], list[Buffer]]:
         """(``tables``) The gather tables: per core ((column, 0) the main core, (column, 1) the helper) two copies at

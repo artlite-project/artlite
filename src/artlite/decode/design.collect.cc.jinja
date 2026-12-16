@@ -1,0 +1,457 @@
+{# The main core's ``collect``: a tile's partial rows from the helper, a row tile's epilogue (``cend``: the rows
+into the residual or the staging, the C / M objects to emit). Part of ``design.cc.jinja``. #}
+{% if qtails %}
+__attribute__((noinline)) void {{ p }}_cend({{ p }}_mw *__restrict ws{{ ", float *__restrict aw" if moe else "" }}, int tl);
+
+{% endif %}
+{% if SLOTS == 16 %}
+{% with part = "wins" %}
+{% include "artlite/decode/design.s16.cc.jinja" %}
+{% endwith %}
+{% endif %}
+{% if moe %}
+{% with part = "collect" %}
+{% include "artlite/decode/design.moe.cc.jinja" %}
+{% endwith %}
+{% endif %}
+{% set cargs = "const float *__restrict r, %s_mw *__restrict ws" % p ~ (", float *__restrict aw" if moe else "") ~ (", float *__restrict hres" if LS == 8 else "") ~ (", float *__restrict wo, const float *__restrict wi, const float *__restrict hacc" if SLOTS == 16 else "") %}
+{% if xpages %}
+__attribute__((noinline)) void {{ p }}_cbody({{ cargs }});
+
+// The helper's partial rows: an expert's tile collected by the page of its format where the page has room for it
+// (``pgx``), else by ``cbody`` (a function of its own: the hook's path saves no registers)
+void {{ p }}_collect({{ cargs }})
+{
+    {{ p }}_Win<3> w_;
+    if (ws->st->flags & {{ F_HOUT + F_ACCUM }}) {
+        const int32_t xe = al::addr<const volatile int32_t>({{ pg_state }})[2];  // (entry 1: 0 where none)
+        if (xe) {
+            al::addr<void(const float *, {{ p }}_mw *, float *)>(xe)(r, ws, aw);
+            return;
+        }
+    }
+    {{ p }}_cbody(r, ws, aw{{ ", hres" if LS == 8 else "" }});
+}
+
+{% endif %}
+// The helper's partial rows: a complete row tile's rows per slot -> the residual or the staging buffers (st->ne
+// C objects / st->nm M objects to emit); after the phase's last tile its last outputs (fin)
+{{ "__attribute__((noinline)) void %s_cbody" % p if xpages else "void %s_collect" % p }}({{ cargs }})
+{
+{% if not xpages %}
+    {{ p }}_Win<3> w_;
+{% endif %}
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    {{ p }}_st *__restrict st = ws->st;
+    float *__restrict yt = ws->yt;
+{% if moe and rot %}
+    if (!st->tl) {  // (the helper's ``hrot``: no rows, no outputs)
+        st->ne = 0;
+        st->nm = 0;
+        return;
+    }
+{% endif %}
+{% if ink %}
+    if (st->flags & {{ F_BLEND }})  // (a blend's object: no rows; its outputs ``cmd``'s)
+        return;
+{% endif %}
+{% if qtails %}
+    // (row groups: the helper's rows are separate rows after ours: its two groups' blocks, or its group's; else its
+    // partial sums of our block, at yt + S_QY: a B_QT group's row tile's. Added: a group's blocks hold its row tiles' sums
+    // of their chunks before the tail tile's)
+    const int fm = st->fmt, qy = st->qy;
+    if (fm & {{ B_G2 + B_G4 + B_G8 }}) {
+        const int gh = (fm & {{ B_G8 }}) ? {{ 4 * YB }} : ((fm & {{ B_G4 }}) ? {{ 2 * YB }} : {{ YB }});
+        AIE_LOOP_NO_UNROLL
+        for (int i = 0; i < gh; i += 32)  // (B_G8: its 4 half super-blocks' blocks after ours)
+            aie::store_v(yt + gh + i, aie::add(aie::load_v<32>(yt + gh + i), aie::load_v<32>(r + i)));
+    } else {  // (most tiles: unrolled)
+        float *__restrict yd = yt + qy;
+        AIE_LOOP_UNROLL_FULL
+        for (int i = 0; i < {{ YB }}; i += 32)
+            aie::store_v(yd + i, aie::add(aie::load_v<32>(yd + i), aie::load_v<32>(r + i)));
+    }
+{% elif moe %}
+    const int fm = st->fmt;
+    if (fm & {{ B_G4 }})  // (row groups: the helper's rows are separate rows after ours: its two groups' blocks)
+        al::copy<{{ 2 * YB }}, 32>(yt + {{ 2 * YB }}, r);
+    else if (fm & {{ B_G2 }})  // (its group's block)
+{% if not wide and LS != 8 %}
+        for (int i = 0; i < {{ YB }}; i += 32)  // (as al::copy: one tail with the unrolled copy above, 6 cycles more;
+            // at 8 slots that tail is ~30 cycles less than this loop, and 128 B less of the main core)
+            aie::store_v(yt + {{ YB }} + i, aie::load_v<32>(r + i));
+{% else %}
+        al::copy<{{ YB }}, 32>(yt + {{ YB }}, r);
+{% endif %}
+    else {  // (its partial sums of our block, on every tile: unrolled, 19 cycles at YB 64; Peano's rolled loop, a
+        // pipelined ZOL, takes 40 and 160 B more of the main core, where the 35B-A3B drafter design's pages need room)
+{% set v = 64 if LS == 8 else 32 %}
+        AIE_LOOP_UNROLL_FULL
+        for (int i = 0; i < {{ YB }}; i += {{ v }})
+            aie::store_v(yt + i, aie::add(aie::load_v<{{ v }}>(yt + i), aie::load_v<{{ v }}>(r + i)));
+{% if tall %}
+        if ({% for f in tall %}{{ " || " if not loop.first else "" }}(fm & 255) == {{ fid[f] }}{% endfor %})  // (a tall tile: block 1's too)
+            AIE_LOOP_UNROLL_FULL
+            for (int i = {{ YB }}; i < {{ 2 * YB }}; i += {{ v }})
+                aie::store_v(yt + i, aie::add(aie::load_v<{{ v }}>(yt + i), aie::load_v<{{ v }}>(r + i)));
+{% endif %}
+    }
+{% elif rowsplit %}
+    float *__restrict yh = yt + {{ p }}_hy(st->fmt);  // (a row-split tile: the helper's rows)
+    for (int i = 0; i < 64; i += 32)
+        aie::store_v(yh + i, aie::add(aie::load_v<32>(yh + i), aie::load_v<32>(r + i)));
+{% elif tail_pairs %}
+    const int kc = st->kc, more = kc + 1 < st->g - (st->pt >> 1);  // (a pair's second: its tail came
+    // before)
+    const int pf = st->pt & 1;
+{% if rg %}
+    if (st->fmt & {{ B_G4 }})  // (row groups: the helper's rows are separate rows after ours: its two groups' blocks)
+        al::copy<{{ 2 * YB }}, 32>(yt + {{ 2 * YB }}, r);
+    else
+{% endif %}
+    if (more || !pf)  // (a pair's tail tile: the helper's rows are the next row tile's, ``ynext``)
+{% set v = 64 if LS == 8 else 32 %}
+        AIE_LOOP_UNROLL_FULL
+        for (int i = 0; i < {{ YN }}; i += {{ v }})
+            aie::store_v(yt + i, aie::add(aie::load_v<{{ v }}>(yt + i), aie::load_v<{{ v }}>(r + i)));
+{% elif SLOTS == 16 %}
+    // (the helper's partial rows accumulate over the row tile's chunks in r: added at its last, below)
+{% elif LS == 8 %}
+    AIE_LOOP_UNROLL_FULL
+    for (int i = 0; i < {{ YN }}; i += 64)
+        aie::store_v(yt + i, aie::add(aie::load_v<64>(yt + i), aie::load_v<64>(r + i)));
+{% else %}
+    for (int i = 0; i < {{ YN }}; i += 32)
+        aie::store_v(yt + i, aie::add(aie::load_v<32>(yt + i), aie::load_v<32>(r + i)));
+{% endif %}
+    st->ne = 0;
+    st->nm = 0;
+{% if moe and LS == 8 %}
+    st->nha8 = 0;
+{% endif %}
+    const int tl = st->tl - 1;
+    st->tl = tl;
+{% if tail_pairs %}
+    if (more) {
+        st->kc = kc + 1;
+        return;
+    }
+{% else %}
+    const int kc = st->kc;
+{% if qtails %}
+    const int qm = st->qm, qs = st->qs;
+    if (qs < qm) {  // (a B_QT group's row tile qs: its chunks, then the next one's; after the last, the group's tail tile:
+        // the last chunk, as row groups)
+        if (kc + 1 < st->g - 1) {
+            st->kc = kc + 1;
+            return;
+        }
+        const int last = qs + 1 == qm;
+        st->qs = qs + 1;
+        st->qy = last ? 0 : qy + {{ YB }};
+        st->kc = last ? st->g - 1 : {{ "st->xc0" if moe else "0" }};  // (the group's first chunk)
+        st->fmt = last ? fm | {{ B_G4 }} : fm;
+        return;
+    }
+{% endif %}
+    if (kc + 1 < st->g) {
+        st->kc = kc + 1;
+        return;
+    }
+{% if SLOTS == 16 %}
+    const float *__restrict ha = hacc + {{ YN }} * (st->rt & 1);  // (the helper's partial rows of the row tile: lane
+    // 0's, and lane 1's in a step of more than 8 slots)
+    AIE_LOOP_NO_UNROLL
+    for (int l = 0; l < (st->ns > 8 ? 2 : 1); l++) {
+        AIE_LOOP_UNROLL_FULL
+        for (int i = 0; i < {{ YN // 2 }}; i += 64)
+            aie::store_v(yt + {{ YN // 2 }} * l + i, aie::add(aie::load_v<64>(yt + {{ YN // 2 }} * l + i), aie::load_v<64>(ha + {{ YN // 2 }} * l + i)));
+    }
+{% endif %}
+{% endif %}
+{% if qtails %}
+    {{ p }}_cend(ws{{ ", aw" if moe else "" }}, tl);  // (the rest in a separate function: no register saves above)
+}
+
+// A row tile (a group, a down tile) is through: ``collect``'s epilogue; tl the phase's tiles left
+__attribute__((noinline)) void {{ p }}_cend({{ p }}_mw *__restrict ws{{ ", float *__restrict aw" if moe else "" }}, int tl)
+{
+    {{ p }}_Win<3> w_;
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    {{ p }}_st *__restrict st = ws->st;
+    float *__restrict yt = ws->yt;
+    const int qm = st->qm;
+{% endif %}
+    st->kc = {{ "st->xc0" if moe else "0" }};
+    const int rt = st->rt, nrt = rt + 1 < st->nrt ? rt + 1 : 0;
+    st->rt = nrt;
+    int rt0, row0;
+    const int b = {{ p }}_block(st, rt, rt0, row0);
+{% if split %}
+    const int fw = st->b[3 * b + 1], R = {{ p }}_rtab[st->fmt];  // (the tile's format: a split block's part's)
+{% else %}
+    const int fw = st->b[3 * b + 1], R = {{ p }}_rtab[fw & 255];
+{% endif %}
+    const int bn = b + 1 < st->nb && nrt >= st->b[3 * b] ? b + 1 : (nrt ? b : 0);  // (the next row tile's)
+{% if tail_pairs %}
+    {{ p }}_pplace(st, bn, nrt);
+{% endif %}
+{% if qtails %}
+    const int nfw = st->b[3 * bn + 1];
+    st->fmt = nfw & {{ 255 + B_G2 + B_G4 + B_G8 }};
+    // (a tile's outputs: G R rows; a B_QT group's: its row tiles', the groups 4 R rows apart; the next group's row tiles)
+    const int G = qm ? qm : ((fw & {{ B_G8 }}) ? 8 : ((fw & {{ B_G4 }}) ? 4 : ((fw & {{ B_G2 }}) ? 2 : 1)));
+    const int r0 = (rt - rt0) * R * (qm ? 4 : G);
+    st->qm = (nfw & {{ B_QT }}) ? (nrt + 1 < st->b[3 * bn] ? 4 : ((nfw >> {{ B_QM }}) & 3) + 1) : 0;
+    st->qs = 0;
+    st->qy = 0;
+{% elif rg %}
+    st->fmt = st->b[3 * bn + 1] & {{ 255 + B_G2 + B_G4 }};
+    const int G = (fw & {{ B_G4 }}) ? 4 : ((fw & {{ B_G2 }}) ? 2 : 1);  // (a tile's outputs: G R rows)
+    const int r0 = (rt - rt0) * R * G;
+{% else %}
+    st->fmt = st->b[3 * bn + 1] & 255;
+    const int r0 = (rt - rt0) * R;
+{% endif %}
+    int nv = st->b[3 * b + 2] - r0;
+    if (nv > {{ "R * G" if qtails or rg else "R" }})
+        nv = {{ "R * G" if qtails or rg else "R" }};
+{% if SLOTS == 16 %}
+    // (a residual phase's rows: the updated residual (its windows), staged as F_EMITR's outputs)
+    const int flags = st->flags & ~{{ F_RESID }}, S = st->ns;
+{% else %}
+    const int flags = st->flags, S = st->ns;
+{% endif %}
+    const int n = st->stg;
+{% if hc and LS == 8 %}
+    if (flags & {{ F_HMIX }}) {  // (an hcu's tile: its rows, all in yt, into the hold buffer's ring, yt zeroed; the
+        // helper mixes them after its next tile, ``hpost``)
+{% if pgh_pages %}
+        {{ mp }}_pg_entry<void({{ p }}_mw *, int, int, int), 1>()(ws, row0 + r0, row0 + r0 + nv,
+                                                                   R | {{ "G << 8" if qtails or rg else "1 << 8" }});  // (``pgh``)
+{% else %}
+        {{ p }}_hplace(ws, row0 + r0, row0 + r0 + nv, R | {{ "G << 8" if qtails or rg else "1 << 8" }});
+{% endif %}
+        st->hq = row0 + r0 + nv;
+        st->nhm = row0 + r0 + nv == {{ hc * H8 }};
+        st->nha8 = st->nhm;  // (the program's acc4 loop: ``hacc8c``)
+        if (tl == 0)
+            {{ p }}_fin(st);
+        return;
+    }
+{% elif hc %}
+    if (flags & {{ F_HMIX }}) {  // (an hcu's tile: the rows collected, the helper's mix of them after the next tile,
+        // ``hpost``; the phase's last: the helper's mix of the last rows, ``htmixc``)
+        st->hq = row0 + r0 + nv;
+        st->nhm = row0 + r0 + nv == {{ hc * H8 }};
+    }
+{% endif %}
+{% if SLOTS == 16 %}
+    if (st->win && {{ p }}_wins(st, yt, wo, wi, tl, R))  // (row windows)
+        return;
+{% endif %}
+{% if moe %}
+    const int gu = (flags & {{ F_GU }}) | ((fw & {{ B_GU }}) ? {{ F_GU }} : 0);  // (F_GU, or this block's B_GU)
+    const int nb = G{{ " + (R > 16)" if tall else "" }};  // (the tile's row blocks{{ ": a tall tile's (G 1) two, its rows 16 .. in block 1" if tall else "" }})
+{% if wide %}
+    {{ p }}_rows(ws, flags & ~{{ F_GU }}, 0, {{ YB }} * G);
+    const int nw = gu ? {{ p }}_guwin(ws, S, R) : 0;  // (gate / up: the windows completed, [8 gate | 8 up] each)
+    int add = 0;
+    if (flags & {{ F_ACCUM }})  // (an expert's down: its rows into acc)
+        {{ p }}_accum(ws, S, flags, nv, row0 + r0, R, G, aw + {{ ACC_AT // 4 }});
+    else {
+        AIE_LOOP_NO_UNROLL
+        for (int s = 0; s < S; s++) {  // (per 16 rows: a row group's rows 0 .. 15, 16 .. (block j: halves 2 j, 2 j + 1),
+            // a window's 8 outputs)
+            int a = 0;
+            if (gu) {
+                AIE_LOOP_NO_UNROLL
+                for (int w = 0; w < nw; w++)
+                    a += {{ p }}_slot(ws, s, flags, fw, 8, 0, n + a, w, nullptr);  // (F_ACCUM: _accum)
+            } else {
+                AIE_LOOP_NO_UNROLL
+                for (int j = 0; j < G; j++) {
+                    const int k = nv - R * j > R ? R : nv - R * j;
+                    if (k > 0)
+                        a += {{ p }}_slot(ws, s, flags, fw, k > 16 ? 16 : k, row0 + r0 + R * j, n + a, 2 * j, nullptr);
+                    if (k > 16)
+                        a += {{ p }}_slot(ws, s, flags, fw, k - 16, row0 + r0 + R * j + 16, n + a, 2 * j + 1, nullptr);
+                }
+            }
+            add = a;
+        }
+    }
+{% elif qtails %}
+    // (a B_QT group's gate / up rows: the helper's ``hqgu`` after this tile, its blocks zeroed there: their [8 gate |
+    // 8 up] windows, 16 rows each or the pairs of 8-row ones, 8 outputs each into the hold buffer; a down's row groups:
+    // ``qacc``; else the rows, normed, out)
+    int add = 0;
+    if (gu) {
+        {{ p }}_rows(ws, flags & ~{{ F_GU }}, {{ YB }} * G);  // (F_WS: 1 / rms times the expert's scale)
+        st->nqgu = 1;
+        // (the group's G R / 16 windows; those of the unit's outputs (the block's valid rows / 2) written: a unit's last
+        // group of 13-row tiles ends in zero rows)
+        const int nw = (G * R) >> 4, left = ((st->b[3 * b + 2] >> 1) - n) >> 3;
+        st->qy = G | (left < nw ? left : nw) << 4 | R << 8 | n << 16;  // (for ``qgu``, which zeroes it: the next
+        // group's first row tile's yt)
+        st->stg = n + 8 * nw;
+        if (tl == 0)
+            {{ p }}_fin(st);
+        return;
+    }
+    if (flags & {{ F_ACCUM }})
+        {{ p }}_qacc(ws, G, R, row0 + r0, flags, aw + {{ ACC_AT // 4 }});
+    else
+        {{ p }}_rows(ws, flags, {{ YB }} * G);
+    AIE_LOOP_NO_UNROLL
+    for (int s = 0; s < S && !(flags & {{ F_ACCUM }}); s++) {
+        int a = 0;
+        AIE_LOOP_NO_UNROLL
+        for (int j = 0; j < G; j++) {
+            const int k = nv - R * j > R ? R : nv - R * j;
+            if (k > 0)
+                a += {{ p }}_slot(ws, s, flags, fw, k, row0 + r0 + R * j, n + a, j, nullptr);
+        }
+        add = a;
+    }
+{% else %}
+{% if gu_win %}
+    {{ p }}_rows(ws, flags & ~{{ F_GU }}, {{ YB }} * nb);
+    const int nw = gu ? {{ p }}_guwin(ws, S, R) : 0;  // (gate / up: 8 outputs once the window completes, else none)
+{% else %}
+    {{ p }}_rows(ws, flags | gu, {{ YB }} * nb);
+{% endif %}
+{% endif %}
+{% if LS == 8 %}
+    const int RB = {{ "R > 16 ? 16 : R" if tall else "R" }};  // (the rows of a block)
+    if (flags & {{ F_ACCUM }}) {  // (a down tile: slots 0 .. 3 into acc by us, 4 .. 7 by the helper at once: the program's
+        // ``acc4`` after its command, ``hacc8``; yt's lanes zeroed there)
+        st->nha8 = 1;
+        st->aq = row0 + r0;
+        st->aw = nv | RB << 8 | nb << 16 | ((flags & {{ F_ACC0 }}) ? 1 << 24 : 0);
+        if (tl == 0)
+            {{ p }}_fin(st);
+        return;
+    }
+    int add = 0;
+    AIE_LOOP_NO_UNROLL
+    for (int j = 0; j < nb; j++) {  // (per block of 16 rows: R rows of a row group, or a tile's rows; F_GU: 8 outputs)
+        const int k = gu ? {{ "nw" if gu_win else 8 }} : (nv - RB * j > RB ? RB : nv - RB * j);
+        if (k > 0)
+            add += {{ p }}_slots(ws, S, flags, fw, k, row0 + r0 + RB * j, n + add, hres, j);
+    }
+{% elif not wide and not qtails %}
+    const int RB = {{ "R > 16 ? 16 : R" if tall else "R" }};  // (the rows of a block)
+    int add = 0;
+    AIE_LOOP_NO_UNROLL
+    for (int s = 0; s < S; s++) {  // (per block of 16 rows: R rows of a row group, or a tile's rows; F_GU: 8 outputs)
+        int a = 0;
+        float *__restrict as = aw + {{ ACC_AT // 4 }} + {{ H }} * s;
+        AIE_LOOP_NO_UNROLL
+        for (int j = 0; j < nb; j++) {  // (a gate / up tile: one row group)
+            const int k = gu ? {{ "nw" if gu_win else 8 }} : (nv - RB * j > RB ? RB : nv - RB * j);
+            if (k > 0)
+                a += {{ p }}_slot(ws, s, flags, fw, k, row0 + r0 + RB * j, n + a, j, as);
+        }
+        add = a;
+    }
+{% endif %}
+    AIE_LOOP_NO_UNROLL
+    for (int b = 0; b < nb; b++)  // (the tile's row blocks; the others are zero)
+        AIE_LOOP_UNROLL_FULL
+        for (int i = 0; i < {{ YB }}; i += 16)
+            aie::store_v(yt + {{ YB }} * b + i, aie::zeros<float, 16>());
+{% elif qtails %}
+    {{ p }}_rows(ws, flags & ~{{ F_GU }}, {{ YB }} * G);  // (a dense gate / up group: its windows after it, ``qguw``)
+    const int nw = (flags & {{ F_GU }}) ? {{ p }}_qguw(ws, qm ? qm : G, R) : 0;
+{% else %}
+    {{ p }}_rows(ws, {{ "flags & ~%d" % F_GU if gu_win else "flags" }}{{ ", 2" if gwin else "" }}{{ ", %d * G" % YB if rg else "" }}{{ ", row0 + r0" if pli and rot else "" }});
+{% endif %}
+{% if moe %}
+{% elif wide %}
+    int nv0 = nv > 16 ? 16 : nv, nv1 = nv - nv0;  // (the tile's rows 0 .. 15, 16 .. 31)
+{% if gu_win %}
+{% if split %}
+    if ((flags & {{ F_GU }}) && (fw & {{ B_SPLIT }})) {  // (a split block's tile: its up rows' outputs)
+        const int k = {{ p }}_gusplit(ws, S, R, fw);
+        nv0 = k > 16 ? 16 : k;
+        nv1 = k - nv0;
+    } else
+{% endif %}
+    if (flags & {{ F_GU }}) {  // (the windows completed: [8 gate | 8 up] at rows 0 .., 16 ..)
+        const int nw = {{ p }}_guwin(ws, S, R);
+        nv0 = nw > 0 ? 8 : 0;
+        nv1 = nw > 1 ? 8 : 0;
+    }
+{% else %}
+    if (flags & {{ F_GU }}) {  // ([8 gate | 8 up] per 16 rows)
+        nv0 = 8;
+        nv1 = R > 16 ? 8 : 0;
+    }
+{% endif %}
+{% if LS == 8 %}
+    int add = nv0 > 0 ? {{ p }}_slots(ws, S, flags, fw, nv0, row0 + r0, n, hres, 0) : 0;
+    if (nv1 > 0)
+        add += {{ p }}_slots(ws, S, flags, fw, nv1, row0 + r0 + 16, n + add, hres, 1);
+{% else %}
+    int add = 0;
+    AIE_LOOP_NO_UNROLL
+    for (int s = 0; s < S; s++) {
+        add = {{ p }}_slot(ws, s, flags, fw, nv0, row0 + r0, n, 0);
+        if (nv1 > 0)
+            add += {{ p }}_slot(ws, s, flags, fw, nv1, row0 + r0 + 16, n + add, 1);
+    }
+{% endif %}
+{% else %}
+    if (flags & {{ F_GU }})
+{% if split %}
+        nv = (fw & {{ B_SPLIT }}) ? {{ p }}_gusplit(ws, S, R, fw) : {{ p }}_guwin(ws, S, R);
+{% elif gu_win %}
+        nv = {{ p }}_guwin(ws, S, R);
+{% elif qtails %}
+        nv = 8 * nw;
+{% else %}
+        nv = 8;
+{% endif %}
+{% if LS == 8 %}
+    const int add = {{ p }}_slots(ws, S, flags, fw, nv, row0 + r0, n, hres);
+{% else %}
+    int add = 0;
+    AIE_LOOP_NO_UNROLL
+{% if rg %}
+    for (int s = 0; s < S; s++) {  // (per row group: its R rows of the tile's block j)
+        int a = 0;
+        AIE_LOOP_NO_UNROLL
+        for (int j = 0; j < G; j++) {
+{% if qtails %}
+            const int k = (flags & {{ F_GU }}) ? (j < nw ? 8 : 0) : (nv - R * j > R ? R : nv - R * j);  // (gate / up: a window's 8)
+{% else %}
+            const int k = nv - R * j > R ? R : nv - R * j;
+{% endif %}
+            if (k > 0)
+                a += {{ p }}_slot(ws, s, flags, fw, k, row0 + r0 + R * j, n + a, j);
+        }
+        add = a;
+    }
+{% else %}
+    for (int s = 0; s < S; s++)
+        add = {{ p }}_slot(ws, s, flags, fw, nv, row0 + r0, n);
+{% endif %}
+{% endif %}
+{% endif %}
+{% if not moe %}
+{% if tail_pairs %}
+    {{ p }}_ynext(yt, r, pf);
+{% else %}
+    AIE_LOOP_UNROLL_FULL  // (zv's rolled loop: ~10 cycles a store, on every row tile)
+    for (int i = 0; i < {{ YT }}; i += {{ 4 * LS }})
+        aie::store_v(yt + i, aie::zeros<float, {{ 4 * LS }}>());
+{% endif %}
+{% endif %}
+    st->stg = n + add;
+    if (n + add >= {{ C_LEN }}{{ " && !(flags & %d)" % F_HOUT if moe else "" }})
+        st->w()[(flags & {{ F_MSG }}) ? {{ S_NM }} : {{ S_NE }}] = S;
+    if (tl == 0)
+        {{ p }}_fin(st);
+}
+

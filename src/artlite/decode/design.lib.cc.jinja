@@ -1,0 +1,128 @@
+{# The anonymous namespace's shared helpers of the main and helper cores: the stats build's event windows, vector
+copies, a bf16 window store, a row tile's block, the row tables, the one-hot panels, an input k block's loads.
+Part of ``design.cc.jinja``. #}
+namespace {
+
+// The event window of a stats build (DecodeOverlayOperator(win=)): event0 / event1 around region K
+template <int K>
+struct {{ p }}_Win {
+    [[clang::always_inline]] {{ p }}_Win() { if constexpr (K == {{ WIN }}) event0(); }
+    [[clang::always_inline]] ~{{ p }}_Win() { if constexpr (K == {{ WIN }}) event1(); }
+};
+
+alignas(64) static const int16_t {{ p }}_iota[64] = { {% for i in range(64) %}{{ i }}, {% endfor %}};
+
+// n 64-byte vectors of zeros at p, of src at dst (64-byte aligned, any data): one copy for the cold paths (a template's
+// inline loop per call site costs ~150 B of program memory)
+__attribute__((noinline, minsize)) void {{ p }}_zv(void *__restrict p_, int n)
+{
+    int32_t *__restrict p = static_cast<int32_t *>(p_);
+    AIE_LOOP_NO_UNROLL
+    for (int i = 0; i < n; i++)
+        aie::store_v(p + 16 * i, aie::zeros<int32, 16>());
+}
+
+__attribute__((noinline, minsize)) void {{ p }}_cv(void *__restrict dst_, const void *__restrict src_, int n)
+{
+    int32_t *__restrict dst = static_cast<int32_t *>(dst_);
+    const int32_t *__restrict src = static_cast<const int32_t *>(src_);
+    AIE_LOOP_NO_UNROLL
+    for (int i = 0; i < n; i++)
+        aie::store_v(dst + 16 * i, aie::load_v<16>(src + 16 * i));
+}
+
+// The x panels of core half h of chunk c (x panels [core half][chunk][...])
+[[clang::always_inline]] inline al::panel *{{ p }}_xhc(al::panel *xp, int h, int c)
+{
+    return al::step<{{ gv.XPHC }}>(al::step<{{ gv.XPH }}>(xp, h), c);
+}
+
+// dst[0 .. R) = o[0 .. R) (R <= N <= 32) through an aligned 64-element window
+template <unsigned N>
+__attribute__((noinline)) void {{ p }}_put_bf16(bfloat16 *__restrict dst, aie::vector<bfloat16, N> o, int R)
+{
+    bfloat16 *__restrict pw = al::down<64>(dst);
+    const int sh = al::lane<64>(dst);
+    aie::vector<bfloat16, 64> v = aie::zeros<bfloat16, 64>();
+    v.insert(0, o);
+    v = aie::shuffle_up_fill(v, aie::zeros<bfloat16, 64>(), sh);
+    const aie::vector<int16, 64> li = aie::load_v<64>({{ p }}_iota);
+    const aie::mask<64> m = aie::ge(li, (int16)sh) & aie::lt(li, (int16)(sh + R));
+    aie::store_v(pw, aie::select(aie::load_v<64>(pw), v, m));
+}
+
+// the block of row tile rt: its index, first row tile and first output row (blocks' valid rows in order)
+[[clang::always_inline]] inline int {{ p }}_block(const {{ p }}_st *__restrict st, int rt, int &rt0, int &row0)
+{
+    int b = 0;
+    rt0 = 0;
+    row0 = 0;
+    AIE_LOOP_NO_UNROLL
+    while (b + 1 < st->nb && rt >= st->b[3 * b]) {
+        rt0 = st->b[3 * b];
+        row0 += st->b[3 * b + 2];
+        b++;
+    }
+    return b;
+}
+
+// the rows of a tile of format id fmt (a table: a chain of compares is a jump table of ~250 B)
+alignas(16) static const int8_t {{ p }}_rtab[{{ rtab | length }}] = { {{ rtab | join(", ") }} };
+{% if rowsplit %}
+
+// a row-split format's tile (the helper takes its second half of the rows: gemv.row_split), where the helper's rows
+// go in the tile's output (gemv.helper_y)
+[[clang::always_inline]] inline int {{ p }}_rs(int fmt)
+{
+    return {% for f in rows_split %}fmt == {{ fid[f] }}{{ " || " if not loop.last else "" }}{% endfor %};
+}
+
+[[clang::always_inline]] inline int {{ p }}_hy(int fmt)
+{
+{% for f, y in helper_y %}
+    if (fmt == {{ fid[f] }})
+        return {{ y }};
+{% endfor %}
+    return 0;
+}
+{% endif %}
+
+// B_j: the 8x8 panel [n][k] of ones in row n = j (value 1: mantissa 1 at exponent 133): A B_j^T sums each row of A
+// into lane j
+// B_j (block j ones, the others zero; exponent 133: values 1) as bfp16 panels in memory order ([E, m0 .. m7] per block):
+// popped from a stream, not assembled from a mantissa load and a constant exponent (that pins the register pair the
+// next iteration's loads reuse: RecMII 33)
+alignas(64) static const al::panel {{ p }}_ohp[8] = {
+{% for j in range(8) %}
+    {{ "{{" }}{% for i in range(8) %}133, {% for m in range(8) %}{{ 1 if i == j else 0 }}, {% endfor %}{% endfor %}{{ "}}" }},
+{% endfor %}
+};
+
+{% if LS != 8 %}
+alignas(64) static const int8_t {{ p }}_onehot[8][64] = {
+{% for j in range(8) %}
+    { {% for l in range(64) %}{{ 1 if l // 8 == j else 0 }}, {% endfor %}},
+{% endfor %}
+};
+{% endif %}
+
+// The 4 slots' 8 values of an input k block of SP slots ([SP][8] bf16 at x). The lanes of the slots past SP are
+// undefined: every use of x is per slot (rows of the panels and the MMUL, lanes of the squares), and their outputs go
+// nowhere
+template <int SP, typename T>
+[[clang::always_inline]] inline aie::vector<bfloat16, 32> {{ p }}_kb(const T *x)
+{
+    if constexpr (SP == 4)
+        return aie::load_v<32>(x);
+    else
+        return aie::load_v<8 * SP>(x).template grow<32>();
+}
+
+// _kb of a runtime count of slots (x 16-byte aligned): four 16-byte loads, the lanes past the slots the next k blocks'
+// values (undefined as _kb's)
+template <typename T>
+[[clang::always_inline]] inline aie::vector<bfloat16, 32> {{ p }}_kbr(const T *x)
+{
+    return al::load_rows<4, 8>(x, 8);
+}
+

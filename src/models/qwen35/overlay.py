@@ -65,9 +65,10 @@ from artlite.decode import gemv, qsa_gather
 from artlite.decode import phases as mp
 from artlite.decode.attn256 import F_ATT, M_ALANE, M_AMASK, M_BRANCH
 from artlite.decode.attn256_steps import AttentionSteps, pass_subs
-from artlite.decode.design import PG_ONE_CHANNEL, rows_bytes
+from artlite.decode.design import rows_bytes
 from artlite.decode.hc import HcTransfers
 from artlite.decode.model import CacheRows, ModelOverlay, Snapshot, StepKey, paged_formats
+from artlite.decode.pages import PG_ONE_CHANNEL
 from artlite.decode.protocol import (
     B_F32,
     F_EMITR,
@@ -126,7 +127,7 @@ PREP_PAD = 384  # (and past those) positions an attention prep's KV argument ext
 def slots_of(cfg: QwenConfig, fmts: set[str], drafts: bool) -> int:
     """A step's token slots at most: 8 for a dense model of a KV head per 2 columns whose formats the decode GEMV runs at
     8 slots (``decode.gemv``), either Q4_K and Q6_K only (no slower at S 1, S 4 3% faster) or with ``drafts`` (a drafter's
-    steps of several tokens) or of more formats than a design of 4 slots pages (``decode.design.PG_ONE_CHANNEL``: unsloth's
+    steps of several tokens) or of more formats than a design of 4 slots pages (``decode.pages.PG_ONE_CHANNEL``: unsloth's
     dynamic quantizations, 12): other formats' designs of 8 slots are slower at S 1 (the 9B's Q5_K +1.4%; Swift 1.5's IQ
     formats, their tables' layout with one X object, +2%), which only the drafts pay for (Swift 1.5's MTP layer at 1K:
     +10% on prose). Else 4: an MoE design has no broadcast input, a KV head per 4 columns makes the one-pass attention

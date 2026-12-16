@@ -1,0 +1,460 @@
+{# The main core's entry points per X object and input: ``begin`` (a phase's metadata through the helper's
+``hbegin``, a residual slice, another core's object: its skip counts), ``psums`` (post), ``nbegin`` (a
+norm-weight object), the strips' commands (``post``, ``strip_n``, ``strip``), ``input`` / ``inv`` (the sum
+panels, 1 / rms), per tile ``cmd`` (the helper's half) and ``tile`` (ours), ``fin`` (a phase's last outputs).
+Part of ``design.cc.jinja``. #}
+// A new X object: a slot's residual slice, another core's object, or the phase's metadata; the helper's command cmd
+// (K_BEGIN: its ``hbegin`` copies the residual slice, or takes a phase's metadata: the trip counts and the phase's
+// state; else K_NOP)
+__attribute__((minsize)) void {{ p }}_begin(const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws, int32_t *__restrict cmd,
+                                           int32_t col{{ ", float *__restrict wo" if SLOTS == 16 else "" }})
+{
+{% if paged %}
+    col -= {{ COLS }};  // (paged designs pass COLS + the column: ``decode``)
+{% endif %}
+{% if WIN == 8 %}
+    event1();
+{% endif %}
+    const int32_t *__restrict m = x->m;
+    {{ p }}_st *__restrict st = ws->st;
+    const int flags = m[{{ M_FLAGS }}];
+{% if WIN == 9 %}
+    if ((flags & {{ F_MAIN }}) && !(flags & {{ F_LOADR }}))
+        event1();
+{% endif %}
+    st->flags = flags;
+    for (int i = 0; i < {{ S_FLAGS }}; i++)
+        st->w()[i] = 0;
+{% if SLOTS == 16 %}
+    st->nt1 = 0;
+    st->ntm1 = 0;
+    st->nc = 0;
+{% endif %}
+{% if moe %}
+    st->nsub = 1;  // (one pass: the object's own; an expert object's are its sub-phases, ``hexpert``)
+    st->nsubc = 0;
+    st->nls = 0;
+{% if SLOTS == 8 %}
+    st->nha8 = 0;
+{% endif %}
+{% endif %}
+{% if post %}
+    st->nps = 0;
+{% endif %}
+{% if rot %}
+    st->npq = 0;
+    st->nra = 0;
+    st->nrx = 0;
+{% endif %}
+{% if states %}
+    st->ncf = 0;
+{% endif %}
+{% if ink %}
+    st->negrp = 0;
+    st->netl = 0;
+    st->nink = 0;
+    st->niqb = 0;
+{% endif %}
+{% if hc %}
+    st->nhg = 0;
+    st->nhi = 0;
+    st->nhm = 0;
+    st->nha = 0;
+{% endif %}
+    cmd[{{ C_KIND }}] = {{ K_NOP }};
+    if (!(flags & {{ F_MAIN }})) {  // another core's: skip it, the X and A objects that follow it; relay its outputs
+        st->nskip = m[{{ M_SKIP }}];
+        st->naskip = m[{{ M_NASKIP }}];
+        st->nr = m[{{ M_NREL }}];
+{% if ink %}
+        st->negrp = m[{{ M_EGRP }}];  // (interleaved X and A objects: EGRP)
+        st->nega = m[{{ M_EGA }}];
+        st->netl = m[{{ M_ETAIL }}];
+{% endif %}
+{% if gate %}
+        {{ p }}_gbegin(m, st, col);  // (the model's: the gates its relay applies)
+{% endif %}
+{% if help_flag %}
+        if (flags & {{ help_flag }}) {  // (the model core's work the helper shares)
+            cmd[1] = m[{{ help_word }}];
+            cmd[{{ C_KIND }}] = {{ K_HELP }};
+        }
+{% endif %}
+{% if tok %}
+        if (flags & {{ F_TOK }}) {  // a layer kind's token object: the column's cache objects of its attentions
+            st->nas[m[{{ M_TOK_KIND }}]] = m[{{ M_TOK_NG }} + col];
+{% if ink %}
+            if (m[{{ M_TOK_KIND }}] == 0)  // (the step's parts: the residual stream's step per part)
+                st->parts = m[{{ M_TOK_PARTS }}];
+{% endif %}
+        } else if (m[{{ M_NASKIP }}] < 0)
+            st->naskip = st->nas[-1 - m[{{ M_NASKIP }}]];
+{% endif %}
+        return;
+    }
+    cmd[0] = al::word(x) + ({{ SHM }});
+    cmd[1] = al::word(ws) + ({{ SHM }});
+    cmd[2] = col;
+    cmd[{{ C_KIND }}] = {{ K_BEGIN }};
+{% if SLOTS == 16 %}
+    cmd[3] = al::word(wo) + ({{ SHM }});  // (F_LOADR: hbegin's)
+{% endif %}
+    if (flags & {{ F_LOADR }})  // (a slot's residual slice: hbegin copies it)
+        return;
+{% if WIN in (5, 6, 7) %}
+{% if WIN == 6 %}
+    if (flags & {{ F_POST }}) {
+{% elif WIN == 7 %}
+    if (!(flags & {{ F_POST }})) {
+{% else %}
+    {
+{% endif %}
+        st->tend = 1;  // (tile: the window's end)
+        event0();
+    }
+{% endif %}
+}
+
+{% if post %}
+
+// A header phase's partial sums object (the 8 columns' C objects of v's sums of squares: [column][slot 4][8 lanes]
+// fp32): ivv = the slots' 1 / rms(v) (8 lanes per slot)
+__attribute__((minsize)) void {{ p }}_psums(const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    const float ih = __builtin_bit_cast(float, ws->st->ih);
+    const float *__restrict ps = x->f;
+    aie::vector<float, 32> t = aie::load_v<32>(ps);
+    AIE_LOOP_NO_UNROLL
+    for (int c = 1; c < {{ COLS }}; c++)
+        t = aie::add(t, aie::load_v<32>(ps + 32 * c));
+    const aie::vector<float, 8> ss = al::row8_reduce<false>(aie::concat(t, aie::zeros<float, 32>()));
+    aie::store_v(ws->ivv, al::rep8(al::inv_rms<{{ SLOTS }}>(ss.template grow<16>(), ih, {{ eps }}f), 0));
+}
+{% endif %}
+
+// A norm-weight object: the input objects that use its weights
+__attribute__((minsize)) void {{ p }}_nbegin(const bfloat16 *__restrict a, {{ p }}_mw *__restrict ws)
+{
+    {{ p }}_st *__restrict st = ws->st;
+    const int left = st->nx - st->xd, n = left > {{ NX_PER_NORM }} ? {{ NX_PER_NORM }} : left;
+{% if packed %}
+    const int per = st->nxs;
+{% if SLOTS == 16 %}
+    st->nxn = (n + per - 1) >> ((per > 1) + (per > 2) + (per > 4) + (per > 8));  // (input objects of per = 1 .. 16 strips)
+{% elif LS == 8 %}
+    st->nxn = (n + per - 1) >> ((per >> 1) - (per >> 3));  // (input objects of per = 1, 2, 4, 8 strips)
+{% else %}
+    st->nxn = (n + per - 1) >> (per >> 1);  // (input objects of per = 1, 2, 4 strips)
+{% endif %}
+{% if states %}
+    if (st->flags & {{ F_STATES }})
+        st->nxn = st->nx;  // (all its state objects under its one norm-weight object)
+{% endif %}
+{% else %}
+    st->nxn = n;
+{% endif %}
+{% if post %}
+    if (st->flags & {{ F_POST }}) {  // [w1 | w_post] of {{ NX_PER_NORM * POST_K }} k: the column's res slice where they lie
+        const int h8 = st->h8, k0 = st->xd * {{ POST_K }}, c0 = h8 * st->col;
+        const int lo = c0 > k0 ? c0 : k0, hi = c0 + h8 < k0 + {{ NX_PER_NORM * POST_K }} ? c0 + h8 : k0 + {{ NX_PER_NORM * POST_K }};
+        if (lo < hi)
+            {{ p }}_pupd(a + {{ NX_PER_NORM * POST_K }} + (lo - k0), ws, lo - c0, hi - lo);
+    }
+{% endif %}
+{% if pli %}
+    if ((st->flags & {{ F_PLI }}) && st->xd == 0) {  // (the phase's first) the column's per-layer
+        // inputs pl = bf16(p / rms(p) w + e), w its weights / sqrt 2 after [w1 | w_post] (bf16 hi [32] | lo [32])
+        aie::set_rounding(aie::rounding_mode::conv_even);
+        bfloat16 *__restrict pl = ws->pli->p;
+        const bfloat16 *__restrict ivb = ws->pli->iv;
+        const aie::vector<bfloat16, 32> ih = aie::load_v<32>(ivb), il = aie::load_v<32>(ivb + 32);
+        {{ p }}_plfin(pl, a + {{ 2 * NX_PER_NORM * POST_K }}, ih, il);
+    }
+{% endif %}
+}
+
+{% if packed %}
+// Strip d's k blocks in its input object x: 2 OBJ_K SP bytes (plain: [k block][SP][8]; a header's: [k block][v | r][SP][8]
+// of POST_K k) at (d mod strips per object) of them
+[[clang::always_inline]] inline const bfloat16 *{{ p }}_strip_x(const {{ p }}_xo *x, const {{ p }}_st *__restrict st, int d)
+{
+    return x->h + {{ OBJ_K }} * st->sp * (d & (st->nxs - 1));
+}
+
+{% endif %}
+// A strip d of the input object x under the norm-weight object w / without one (w = 0): the helper's command (x and w as
+// the helper sees them: the main core's memory is its south neighbour's). (One copy for strip_n and strip)
+__attribute__((noinline, minsize)) void {{ p }}_post(const {{ p }}_xo *x, const bfloat16 *w, {{ p }}_mw *__restrict ws,
+                                                  int32_t *__restrict cmd)
+{
+    {{ p }}_st *__restrict st = ws->st;
+{% if states %}
+{% if ink %}
+    if (st->flags & {{ F_BLEND }}) {  // (a blend's input object: g, ``hblend``)
+        cmd[0] = al::word(x->h) + ({{ SHM }});
+        cmd[2] = al::word(ws->res) + ({{ SHM }});
+        cmd[3] = -1;
+        cmd[{{ C_SP }}] = st->sp;
+        cmd[{{ C_BLEND }}] = st->blend;
+        cmd[{{ C_KIND }}] = {{ K_BLEND }};
+        return;
+    }
+{% endif %}
+    if (st->flags & {{ F_STATES }}) {  // (an fp32 state object: state d % nr of k range d / nr, ``hsacc``)
+        const int d = st->xd, lnr = st->nst, sp = st->sp, lsp = (sp > 1) + (sp > 2);
+        st->xd = d + 1;
+        cmd[0] = al::word(x->h) + ({{ SHM }});
+        cmd[1] = w ? al::word(w) + (2048 >> lsp) * (d >> lnr) + ({{ SHM }}) : 0;  // (the range's weights: 2048 >> lsp bytes)
+        cmd[2] = d;
+        cmd[{{ C_SP }}] = sp;
+        cmd[{{ C_NST }}] = lnr;
+        cmd[{{ C_CSET }}] = st->cset;
+        cmd[{{ C_XC0 }}] = {{ "st->xc0" if moe else "0" }};
+        cmd[{{ C_ACC }}] = al::word(ws->res) + ({{ SHM }});
+{% if qtails %}
+        cmd[{{ C_NG }}] = st->k8 >> 4;  // (its 128-k groups)
+{% endif %}
+{% if hc %}
+        cmd[{{ C_HC }}] = (st->flags & {{ F_HMIX }}) ? st->ns : -st->ns;  // (an hcu's states: their sum
+        // through silu, ``hcu``; an hcd's: minus the slots)
+{% endif %}
+        cmd[{{ C_KIND }}] = {{ K_SSTRIP }};
+        return;
+    }
+{% endif %}
+    const int d = st->xd;
+    st->xd = d + 1;
+{% if packed %}
+    if (d >= st->nx) {  // (the last object's strips past the input)
+        cmd[{{ C_KIND }}] = {{ K_NOP }};
+        return;
+    }
+    cmd[0] = al::word({{ p }}_strip_x(x, st, d)) + ({{ SHM }});
+    cmd[{{ C_SP }}] = st->sp;
+{% else %}
+    cmd[0] = al::word(x->h) + ({{ SHM }});
+{% endif %}
+    cmd[1] = w ? al::word(al::step<{{ OBJ_K }}>(w, d & {{ NX_PER_NORM - 1 }})) + ({{ SHM }}) : 0;
+    cmd[2] = d;
+{% if SLOTS == 16 %}
+    cmd[3] = st->win & {{ W_IN }};  // (a later K group: the squares of the earlier ones kept)
+{% endif %}
+    cmd[{{ C_KIND }}] = {{ K_STRIP }};
+{% if moe %}
+    cmd[3] = st->xc0;
+    if (st->flags & {{ F_COMB }}) {  // (a combine's object d: slot d's partials into the residual)
+        cmd[1] = al::word(ws) + ({{ SHM }});
+        cmd[{{ C_KIND }}] = {{ K_ACC }};
+    }
+{% endif %}
+}
+
+{% if states %}
+{% with part = "entries" %}
+{% include "artlite/decode/design.states.cc.jinja" %}
+{% if hc %}
+{% include "artlite/decode/design.hc.cc.jinja" %}
+{% endif %}
+{% endwith %}
+{% endif %}
+__attribute__((minsize)) void {{ p }}_strip_n(const {{ p }}_xo *__restrict x, const bfloat16 *__restrict a, {{ p }}_mw *__restrict ws,
+                     int32_t *__restrict cmd)
+{
+{% if post %}
+    {{ p }}_st *__restrict st = ws->st;
+    if (st->flags & {{ F_POST }}) {  // a header's input strip: [v | r] under [w1 | w_post]
+        const int d = st->xd;
+        st->xd = d + 1;
+        if (d >= st->nx) {
+            cmd[{{ C_KIND }}] = {{ K_NOP }};
+            return;
+        }
+        const int mir = (st->flags & {{ F_KPAIR }}) ? (d & 1) : 0;  // (strip 1 of a K pair: strip 0's values)
+        cmd[0] = al::word({{ p }}_strip_x(x, st, d - mir)) + ({{ SHM }});
+        cmd[{{ C_SP }}] = st->sp + (mir ? {{ C_MIRROR }} : 0);
+        cmd[1] = al::word(al::step<{{ POST_K }}>(a, d & {{ NX_PER_NORM - 1 }})) + ({{ SHM }});
+        cmd[2] = d;
+        cmd[3] = al::word(ws->ivv) + ({{ SHM }});
+        cmd[{{ C_KIND }}] = {{ K_PSTRIP }};
+        return;
+    }
+{% endif %}
+    {{ p }}_post(x, a, ws, cmd);
+}
+
+__attribute__((minsize)) void {{ p }}_strip(const {{ p }}_xo *__restrict x, {{ p }}_mw *__restrict ws, int32_t *__restrict cmd)
+{
+    {{ p }}_post(x, nullptr, ws, cmd);
+}
+
+// The input is complete: the helper's command for the sum panels (into xs) and the 1 / rms
+__attribute__((minsize)) void {{ p }}_input({{ p }}_mw *__restrict ws, int32_t *__restrict cmd, {{ mp }}_xs *__restrict xs)
+{
+    const {{ p }}_st *__restrict st = ws->st;
+    cmd[0] = al::word({{ "al::step<%d>(xs, st->xc0)" % gv.XS_CHUNK if moe else "xs" }}) + ({{ SHM }});
+{% if SLOTS == 16 %}
+    cmd[1] = (st->flags & {{ F_NORM }}) && !(st->win & {{ W_OUT }});  // (1 / rms: the last K group's)
+{% else %}
+    cmd[1] = st->flags & {{ F_NORM }};
+{% endif %}
+    cmd[2] = st->k8;
+{% if post %}
+    cmd[3] = st->ih;
+{% endif %}
+    cmd[{{ C_KIND }}] = {{ K_INPUT }};
+}
+
+// The helper's answer to the input command: the slots' 1 / rms{{ "; a header: the updated res slice goes out next" if post else "" }}
+__attribute__((minsize)) void {{ p }}_inv(const float *__restrict r, {{ p }}_mw *__restrict ws)
+{
+{% if moe %}
+    if (ws->st->flags & {{ F_NORM }}) {  // (moe: the expert's gate / up reuses a phase's 1 / rms)
+{% endif %}
+{% if rot %}
+    if (!(ws->st->flags & {{ F_PSQ }})) {  // (F_PSQ: the partial sums object's, ``psq``)
+{% endif %}
+{% for i in range(0, 8 * SLOTS, 32) %}
+    aie::store_v(ws->inv + {{ i }}, aie::load_v<32>(r + {{ i }}));
+{% endfor %}
+{% if rot %}
+    }
+{% endif %}
+{% if moe %}
+    }
+{% endif %}
+{% if post %}
+    {{ p }}_st *__restrict st = ws->st;
+    if (st->flags & {{ F_POST }}) {
+        st->esrc = {{ E_HDR }};
+        st->ej = 0;
+        st->eslot = 0;
+        st->ne = st->ns * ((st->h8 + {{ C_LEN - 1 }}) >> {{ C_LEN.bit_length() - 1 }});
+    }
+{% endif %}
+}
+
+// A weight tile: the helper's command (its super-blocks: the tile and the sum panels as it sees them; released before
+// our half: the halves run at once)
+__attribute__((minsize)) void {{ p }}_cmd(uint8_t *__restrict a, {{ p }}_mw *__restrict ws, int32_t *__restrict cmd, {{ mp }}_xs *__restrict xs)
+{
+    {{ p }}_st *__restrict st = ws->st;
+    const int kc = st->kc;
+    cmd[0] = al::word(a) + ({{ SHM }});
+{% if ink %}
+    if (st->flags & {{ F_BLEND }}) {  // (a blend's A object i, ``hblend``; after the last, the blended slice out)
+        const int i = st->rt;
+        st->rt = i + 1;
+        cmd[1] = cmd[0];
+        cmd[2] = al::word(ws->res) + ({{ SHM }});
+        cmd[3] = i;
+        cmd[{{ C_SP }}] = st->sp;
+        cmd[{{ C_BLEND }}] = st->blend;
+        cmd[{{ C_KIND }}] = {{ K_BLEND }};
+        st->esrc = {{ E_INK }};
+        st->ej = 0;
+        st->ne = i == {{ 2 * BLEND_OBJECTS - 1 }} ? {{ H8 // 32 }} * st->sp : 0;
+        return;
+    }
+{% endif %}
+{% if moe and rot %}
+    if (!st->tl) {  // (past the tiles: a PARO gate / up's rotation object of its hold buffer, ``hrot``)
+        cmd[2] = al::word(ws) + ({{ SHM }});
+        cmd[{{ C_KIND }}] = {{ K_HROT }};
+        return;
+    }
+{% endif %}
+    cmd[1] = kc;
+    cmd[2] = al::word(al::step<{{ gv.XS_CHUNK }}>(xs, kc)) + ({{ SHM }});
+    cmd[3] = st->fmt{{ two() }};
+{% if SLOTS == 16 %}
+    cmd[{{ C_SP }}] = st->rt;  // (the row tile's accumulator, ``htask``)
+{% endif %}
+{% if hc %}
+    cmd[{{ C_HM }}] = al::word(ws) + ({{ SHM }});  // (an hcu's mix, ``htask``)
+{% endif %}
+    cmd[{{ C_KIND }}] = {{ K_TILE }};
+}
+
+{% if SLOTS == 16 %}
+{% with part = "cmdn" %}
+{% include "artlite/decode/design.s16.cc.jinja" %}
+{% endwith %}
+{% endif %}
+// Our half of the tile{{ " (16 slots: of the A object of the helper's last command, ``cmdn``)" if SLOTS == 16 else "" }}
+void {{ p }}_tile({{ "" if SLOTS == 16 else "uint8_t *__restrict a, " }}{{ p }}_mw *__restrict ws, al::panel *__restrict xp, {{ mp }}_xs *__restrict xs)
+{
+    {{ p }}_st *__restrict st = ws->st;
+{% if SLOTS == 16 %}
+    uint8_t *__restrict a = al::addr<uint8_t>(st->ap);
+{% endif %}
+    const int kc = st->kc;
+{% if moe and rot %}
+    if (!st->tl)  // (the helper's ``hrot``)
+        return;
+{% endif %}
+{% if ink %}
+    if (st->flags & {{ F_BLEND }})  // (a blend's object: the helper's, ``hblend``)
+        return;
+{% endif %}
+{% if WIN in (5, 6, 7) %}
+    if (st->tend) {
+        event1();
+        st->tend = 0;
+    }
+{% endif %}
+    {{ p }}_Win<1> w_;
+    {{ mp }}_mmv<0>(a, al::step<{{ gv.XPHC if xh else gv.XP_CHUNK }}>(xp, kc), al::step<{{ gv.XS_CHUNK }}>(xs, kc), ws->yt{{ " + st->qy" if qtails else "" }},
+                    ws->scr.g, st->fmt{{ two() }});
+}
+
+// The phase's tiles are through: its last outputs, the residual (F_EMITR) or the staged values' last objects (the
+// staging past them is zero)
+__attribute__((noinline, minsize)) void {{ p }}_fin({{ p }}_st *__restrict st)
+{
+{% if WIN in (8, 9) %}
+    event0();
+{% endif %}
+    const int flags = st->flags, S = st->ns;
+{% if rot %}
+    if (flags & {{ F_ROTE }})  // (the rotated copies: ``rote``, per rotation object)
+        return;
+{% endif %}
+{% if SLOTS != 16 %}{# (16 slots: F_EMITR's outputs are the last group's staged rows, ``collect``) #}
+    if (flags & {{ F_EMITR }}) {
+{% if post %}
+        const int v = (flags & {{ F_VOUT }}) ? 1 : 0;  // (v from pend, then its partial sums)
+        st->esrc = {{ E_RES }} + v;
+        st->ej = 0;
+        st->ne = S * ((st->h8 + {{ C_LEN - 1 }}) >> {{ C_LEN.bit_length() - 1 }}) + v;
+{% else %}
+        st->esrc = {{ E_RES }};
+        st->ej = 0;
+{% if SLOTS == 8 %}
+        st->ne = {{ H8 // C_LEN }} << {{ p }}_lsp(S);
+{% else %}
+        st->ne = S * {{ H8 // C_LEN }};
+{% endif %}
+{% endif %}
+        return;
+    }
+{% endif %}
+{% if moe %}
+    if (flags & {{ F_EMITA }}) {  // (the last down: acc out, objects of 32 rows: ``emit``)
+        st->esrc = {{ E_ACC }};
+        st->ej = 0;
+        st->eslot = 0;
+{% if SLOTS == 8 %}
+        st->ne = (S < 4 ? S : 4) * {{ H // 32 }};  // (slots 0 .. 3; then 4 .. 7 in rounds of two, ``hsub``)
+{% else %}
+        st->ne = S * {{ H // 32 }};
+{% endif %}
+        return;
+    }
+    if (flags & {{ F_HOUT + F_ACCUM }})
+        return;
+{% endif %}
+    const int t = st->stg;
+    st->w()[(flags & {{ F_MSG }}) ? {{ S_NM }} : {{ S_NE }}] = t > {{ C_LEN }} ? 2 * S : (t > 0 ? S : 0);
+}
+

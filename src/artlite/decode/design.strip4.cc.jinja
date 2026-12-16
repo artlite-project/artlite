@@ -1,0 +1,77 @@
+{# (designs of 4 slots) The helper's input strip (``hstrip``: x panels as hi and lo bfp16, the slots' 16-k sums on
+the MMUL, the squares) and a super-block's sum panels (``xs_sb``). Part of ``design.cc.jinja``. #}
+// The helper: a strip of {{ OBJ_K // 8 }} k blocks of x ([k block][slot sp][8] bf16, times the norm weights w (bf16 per
+// k) when NORM) -> their x panels at xp ([hi of the slots | lo of the slots] per k block) and the slots' 16-k sums at t
+// ([128-k group][slot 4][16-k block 8] fp32: the panels' rows summed on the MMUL against B_j); sq_ += the squares
+// ([slot 4][8] lanes). (II ~17 per 16 k: the panel stream's push / flush chain)
+template <bool NORM>
+__attribute__((noinline)) void {{ p }}_hstrip(const bfloat16 *__restrict x, const bfloat16 *__restrict w,
+                                              float *__restrict sq_, al::panel *__restrict xp, float *__restrict t, int sp)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    const al::BV nI = al::neg_eye();
+    al::BOut<> o(xp);
+    aie::accum<accfloat, 32> sq(aie::load_v<32>(sq_));
+    const bfloat16 __aie_dm_resource_a *__restrict px = al::bank<aie_dm_resource::a>(x);
+    const bfloat16 __aie_dm_resource_b *__restrict pw = al::bank<aie_dm_resource::b>(w);
+    float *__restrict pt = t;
+    AIE_LOOP_NO_UNROLL
+    for (int g = 0; g < {{ OBJ_K // 128 }}; g++) {
+        v64accfloat T = (v64accfloat)aie::zeros<accfloat, 64>();
+        const int8_t __aie_dm_resource_d *__restrict pb = al::bank<aie_dm_resource::d>({{ p }}_onehot[0]);
+        AIE_PREPARE_FOR_POSTPIPELINING
+        for (int j = 0; j < 8; j++) {  // 16-k block j: k blocks 2 j, 2 j + 1
+            const aie::vector<bfloat16, 32> v0 = {{ p }}_kbr(px), v1 = {{ p }}_kbr(px + 8 * sp);
+            px += 16 * sp;
+            sq = aie::mac_square(aie::mac_square(sq, v0), v1);
+            aie::accum<accfloat, 32> x0, x1;
+            if constexpr (NORM) {  // (the 8 weights of a k block for every slot)
+                const v16int32 w2 = (v16int32)(v32bfloat16)aie::load_v<16>(pw).template grow<32>();
+                pw += 16;
+                x0 = aie::mul(v0, aie::vector<bfloat16, 32>((v32bfloat16)broadcast_elem_128(w2, 0)));
+                x1 = aie::mul(v1, aie::vector<bfloat16, 32>((v32bfloat16)broadcast_elem_128(w2, 1)));
+            } else {
+                x0 = aie::accum<accfloat, 32>(v0);
+                x1 = aie::accum<accfloat, 32>(v1);
+            }
+            const aie::accum<accfloat, 64> a = aie::concat(x0, x1);
+            al::MM8 l(a);
+            l.mac(a.template to_vector<bfp16ebs8>(), aie::op_transpose(nI));  // a - hi exactly
+            const aie::accum<accfloat, 64> lo = l.to_accum();
+            const al::BV p0 = aie::concat(x0, lo.template extract<32>(0)).template to_vector<bfp16ebs8>();
+            const al::BV p1 = aie::concat(x1, lo.template extract<32>(1)).template to_vector<bfp16ebs8>();
+            o.push(p0);
+            o.push(p1);
+            v64bfp16ebs8 b;
+            b.mantissa = aie::load_v<64>(pb);
+            b.exponent = al::e8(0x85);
+            pb += 64;
+            T = mac_8x8_8x8T((v64bfp16ebs8)p0, 1, b, 0, T);
+            T = mac_8x8_8x8T((v64bfp16ebs8)p1, 1, b, 0, T);
+        }
+        const aie::accum<accfloat, 64> ts(T);  // rows: the slots' hi sums, then their lo sums
+        aie::store_v(pt, aie::add(ts.template extract<32>(0), ts.template extract<32>(1)).template to_vector<float>());
+        pt += 32;
+    }
+    aie::store_v(sq_, sq.template to_vector<float>());
+}
+
+// the sum panels of a chunk's super-block sb from its 16-k sums t (64 fp32 [128-k group 2][slot 4][16-k block 8])
+// -> xs (its 32-k panel at the slot of its pair, its two 16-k panels at slot 2 + sb)
+__attribute__((noinline)) void {{ p }}_xs_sb(const float *__restrict t, {{ mp }}_xs *__restrict xs, int sb)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    const al::BV nI = al::neg_eye();
+    const aie::vector<float, 32> t0 = aie::load_v<32>(t), t1 = aie::load_v<32>(t + 32);
+    {
+        al::BOut<> o(xs[{{ gv.NSB // 2 }} + sb].p);
+        o.push(al::hilo4(aie::accum<accfloat, 32>(t0), nI));
+        o.push(al::hilo4(aie::accum<accfloat, 32>(t1), nI));
+    }
+    // the 32-k sums [slot 4][32-k block 8]: block 4 g + i of a slot = t_g[slot][2 i] + t_g[slot][2 i + 1]
+    const aie::vector<float, 16> s0 = aie::add(aie::filter_even(t0, 1), aie::filter_odd(t0, 1));
+    const aie::vector<float, 16> s1 = aie::add(aie::filter_even(t1, 1), aie::filter_odd(t1, 1));
+    const auto [z0, z1] = aie::interleave_zip(s0, s1, 4);
+    al::BOut<> o(xs[sb >> 1].p + (sb & 1));
+    o.push(al::hilo4(aie::accum<accfloat, 32>(aie::concat(z0, z1)), nI));
+}

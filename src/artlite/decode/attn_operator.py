@@ -26,7 +26,8 @@ from .. import txn
 from ..operators import paging
 from ..operators.design import COLS
 from .attn import ATT, TOKEN_ATT, Attn, page_calls, page_entries
-from .design import PG_ROOM, DecodeOverlayOperator, _Streams
+from .design import DecodeOverlayOperator, _Streams
+from .pages import PG_ROOM
 from .protocol import C_LEN, PG_BD, PG_CH, PG_STATE, PG_STORE, PG_STORE_BYTES, PG_WAKE, SLOTS
 
 OP_PAGE_ID, OP_REQ_ID = 5, 6  # the attention cores' pages' and requests' stream ids (``PAGES``)

@@ -117,7 +117,7 @@ from ..operators.l1_layout import L1_BYTES
 from ..operators.util import Attr, cos_sin_rows, regions, rup
 from ..operators.words import Kind, WordMap
 from .kv import Records
-from .protocol import F_EXPERT, INK_STATE, M_MODEL, M_NTH, META, PHASE, SLOTS, STATES_STATE, TOK_STATE, XB, XMETA
+from .protocol import INK_STATE, M_MODEL, META, MOE, PHASE, SLOTS, STATES_STATE, TOK_STATE, XB, XMETA
 from .protocol import STATE as MAIN_STATE
 from .vring import substeps
 
@@ -243,8 +243,8 @@ ROLE_K, ROLE_V, ROLE_O = _A.values("ROLE_K ROLE_V ROLE_O", of="role")
 
 def consts() -> dict[str, int]:
     """The words and flags the attention core's kernels take (and the main core's, for the gates): the metadata words of its
-    objects, its state words and the main core's gate words."""
-    return XMETA.consts(PHASE, ATT, FLAGS) | STATE.consts(ONE, WIN) | GATES.consts()
+    objects (an MoE design's expert objects': ``MOE``), its state words and the main core's gate words."""
+    return XMETA.consts(PHASE, MOE, ATT, FLAGS) | STATE.consts(ONE, WIN) | GATES.consts()
 
 
 _SRC = templating.load("artlite/decode/attn256.cc.jinja")
@@ -512,7 +512,7 @@ class AttnShape:
                  KIND_SWA=KIND_SWA, LOG2E16=repr(float(np.float32(math.log2(math.e) / 16))),
                  SPLIT_ROUND=SPLIT_ROUND, SPLIT_NOREC=SPLIT_NOREC, QSA=self.qsa, QRUN=QRUN, QSA_ROW=QSA_ROW,
                  QLG=[(x).bit_length() - 1 for x in (self.qc, 2 * self.qc, self.nph * self.qc)],
-                 MOE=moe, F_EXPERT=F_EXPERT, M_NTH=M_NTH, **consts())
+                 MOE=moe, **consts())
         assert not packed or xslots >= 8, xslots  # (M_SP: the host's of a design of 8 or 16 slots)
         if self.one:
             return _ONE.render(**v) + _MAIN_ONE.render(**v)
