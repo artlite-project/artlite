@@ -73,6 +73,34 @@ def test_parse() -> None:
     assert f["core_1_2"].frame == 0x80 and f["leaf"].frame is None and not f["leaf"].jumps
 
 
+def test_restored_jumps() -> None:
+    """llvm-aie's indirect tail call through p6 restored from the stack is flagged (its disassembly); a jump table's
+    target, loaded from the table, and a target written after the restore are not."""
+    text = """
+00000000 <call6>:
+       0:      	nopa	;		paddxm	 [sp], #0x40
+       a:      	st	 p6, [sp, #-64]
+       e:      	lda	 p6, [sp, #-64]
+		...
+      1e:      	j	p6
+      22:      	nop	
+      28:      	paddxm	 [sp], #-0x40
+
+00000040 <table>:
+       0:      	lda	 p6, [sp, #-64]
+       4:      	nopa	;		lda	 p6, [p0, dj0]
+       e:      	j	p6
+
+00000080 <rewritten>:
+       0:      	lda	 p7, [sp, #-32]
+       4:      	mov	p7, p1
+       6:      	j	p7
+"""
+    f = objdump.parse(text)
+    assert f["call6"].restored_jumps == ("1e: j p6 after lda p6, [sp, #-64]",)
+    assert not f["table"].restored_jumps and not f["rewritten"].restored_jumps
+
+
 def test_parse_objects() -> None:
     """The heads of an output of several objects split it."""
     text = "a.o:\tfile format elf32-aie2p\n\n00000000 <x>:\n 0: acq #5, r0\nb.o:\tfile format elf32-aie2p\n\n" \
@@ -162,7 +190,7 @@ MLIR = """module {
 
 
 def test_design() -> None:
-    decls, cores = checks._design(MLIR)
+    decls, cores = checks.design(MLIR)
     assert decls == {"k": ["memref<16xi32>", "i32"]}
     assert cores == [("0,2", 256, {"k"}), ("1,2", checks.DEFAULT_STACK, {"k"})]
 

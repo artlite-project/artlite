@@ -15,6 +15,10 @@
   one); the mode is per-core state that survives kernel calls, so relying on
   another kernel to set it breaks when that kernel is absent. Reported as a
   warning.
+- Restored jump targets: an indirect jump (``j pN``) whose register the code last loaded from the stack, the
+  signature of llvm-aie's indirect tail-call miscompile (the epilogue restores the callee-saved p6 / p7 over the call's
+  target; the aie2p-coding skill's section 9 has the workaround). An error: the core would jump to its caller's
+  saved pointer.
 - Library arithmetic: calls of compiler-rt arithmetic helpers (the core has no scalar floating
   point: a scalar float product is ``__mulsf3``; a signed division by a constant is ``__divsi3``):
   slow, and each helper costs program memory. Reported as a warning; vectorize the math (e.g.
@@ -245,12 +249,22 @@ def _check_signatures(source: str, decls: dict[str, list[str]]) -> list[str]:
     return errors
 
 
+def restored_jumps(obj_path: str) -> dict[str, tuple[str, ...]]:
+    """Per function of ``obj_path``, its indirect jumps through a register restored from the stack (``objdump``)."""
+    return {fn: f.restored_jumps for fn, f in objdump.functions(obj_path).items() if f.restored_jumps}
+
+
 def analyze(*, source: str | None, mlir_text: str, obj_path: str | None,
             indirect: Iterable[tuple[str, str]] = ()) -> tuple[list[str], list[str]]:
     """The design's (errors, warnings) (``obj_path``: kernel.o, with kernel.su next to it)."""
     decls, cores = design(mlir_text)
     errors = _check_signatures(source, decls) if source else []
     warnings: list[str] = []
+    if obj_path and os.path.exists(obj_path):
+        errors += [f"{fn}: an indirect jump through a register restored from the stack ({'; '.join(js)}): llvm-aie's "
+                   "indirect tail-call miscompile, the core jumps to its caller's saved pointer (call through a "
+                   "function pointer with a use of an argument after the call: aie2p-coding section 9)"
+                   for fn, js in restored_jumps(obj_path).items()]
     su = obj_path[: -len(".o")] + ".su" if obj_path else None
     if obj_path and os.path.exists(obj_path) and su and os.path.exists(su):
         usage = stack_usage(obj_path, su, indirect=indirect)

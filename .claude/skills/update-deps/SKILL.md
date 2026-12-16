@@ -59,6 +59,9 @@ mismatch, import failure). Report its output to the user; do not retry blindly.
   its Linux build job failed), and the script then keeps the newest Linux build. A failed `uv sync` leaves no `.venv`.
 - A toolchain bump can change kernel schedules (II) or break compilation of RTC templates. If a test regresses,
   compare against the previous pin (`git diff pyproject.toml`) before debugging the operator.
+- A wheel with an llvm-aie fix that Artlite works around retires the workaround in the same commit: aie2p-coding
+  section 9 names each (the indirect tail-call clobber: PR #1608). Every build keeps checking that fix's code pattern
+  (`checks.restored_jumps`), so a regression shows as a refused build, not as a hang.
 - Check that every flag Artlite passes still exists: `toolchain.CORE_LLC_FLAGS`, the designs' `AIECC_FLAGS`, and the
   loop hints in `include/operators.h`. These are llc options, except `aie-loop-versioning`, which belongs to an IR pass;
   they are documented in llvm-aie's PERF_OPT_GUIDE.md, whose "Changes" section lists what a newer Peano reads
