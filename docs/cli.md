@@ -37,7 +37,7 @@ generation speeds go to stderr.
 | `--chat-template JINJA_TEMPLATE`, `--chat-template-file FILE` | a Jinja chat template, or a file holding one, in place of the model file's (`tokenizer.chat_template`); it gets the variables the file's gets (`enable_thinking`, `bos_token`, ...); where it opens or closes the thought itself (inline switches such as `<\|think_off\|>` in the prompt), that decides over `--think` |
 | `--jinja` | accepted: chat templates always render with Jinja (llama-cli's switch to them) |
 | `-n N`, `--n-predict` | tokens to generate (default -1: until an end-of-sequence token or a full KV cache) |
-| `-c N`, `--ctx-size` | KV cache positions (default 0: a power of two >= prompt + `-n` tokens, from 4096) |
+| `-c N`, `--ctx-size` | KV cache positions (default 0: prompt + `-n` tokens + 256, rounded up to a multiple of 4096) |
 | `--temp X` | sampling temperature (default: the model's; 0: greedy) |
 | `--top-k N` | sample among the k most likely tokens (default: the model's) |
 | `--top-p X` | nucleus sampling threshold (default: the model's) |

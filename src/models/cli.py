@@ -105,7 +105,7 @@ def arg_parser() -> argparse.ArgumentParser:
     p.add_argument("-n", "--n-predict", type=int, default=-1,
                    help="tokens to generate (default: -1, until an end-of-sequence token or a full KV cache)")
     p.add_argument("-c", "--ctx-size", type=int, default=0,
-                   help="KV cache positions (default: 0, a power of two >= prompt + n-predict tokens, from 4096)")
+                   help="KV cache positions (default: 0, prompt + n-predict tokens + 256, rounded up to a multiple of 4096)")
     p.add_argument("--temp", type=float, help="sampling temperature (default: the model's; 0: greedy)")
     p.add_argument("--top-k", type=int, help="sample among the k most likely tokens (default: the model's)")
     p.add_argument("--top-p", type=float, help="nucleus sampling threshold (default: the model's)")

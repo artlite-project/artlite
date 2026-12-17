@@ -57,7 +57,6 @@ from collections.abc import Callable, Iterator
 
 import numpy as np
 
-from artlite.decode import qsa
 from artlite.decode.dflash.core import MAX_CHUNK, MAX_PADDING
 from artlite.decode.dflash.overlay import DFlashOverlay, DSpineOverlay
 from artlite.engram import Engram
@@ -180,11 +179,8 @@ class NpuQwen(OverlayModel):
             raise ValueError("an expert pool (pool, --moe-slots) runs without a drafter")
         self.gguf = gguf
         cfg = QwenConfig.from_gguf(gguf)
-        if cfg.hc:  # (hyper-connections: one sequence; its MTP block drafts from a buffer of its own, ``drafter_file``)
-            if sequences > 1:
-                raise ValueError(f"{gguf.path}: a model of hyper-connections runs one sequence")
-            if cfg.indexer_heads:  # (QSA: its selection among the blocks' keys it holds)
-                capacity = min(capacity, qsa.RING * qsa.max_blocks())
+        if cfg.hc and sequences > 1:  # (hyper-connections: its MTP block drafts from a buffer of its own, ``drafter_file``)
+            raise ValueError(f"{gguf.path}: a model of hyper-connections runs one sequence")
         own = drafter == "" and not dflash  # (the file's own MTP block may draft: the image lays it out)
         taps = dflash_taps(dflash)
         image = QwenImage(gguf, cfg, mtp=own, dflash=taps, pool=pool) if weights is None else None

@@ -16,12 +16,9 @@ if TYPE_CHECKING:
 
 
 def auto_capacity(tokens: int) -> int:
-    """KV cache positions for a session of ``tokens`` (prompt and generated): a power of two from 4096 (one decode
-    design per size), with room for a prefill's padded last chunk."""
-    need, cap = max(tokens, 1) + 256, 4096
-    while cap < need:
-        cap *= 2
-    return cap
+    """KV cache positions for a session of ``tokens`` (prompt and generated), with room for a prefill's padded last
+    chunk, in whole 4096s (no design depends on the capacity: a cache holds what its session needs)."""
+    return -(-(max(tokens, 1) + 256) // 4096) * 4096
 
 
 @dataclass(eq=False)

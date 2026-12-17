@@ -267,7 +267,10 @@ What runs now, and its limits:
   block ([below](#multi-token-prediction-qwen38-27b-qwen36-27b-qwen35-9b-qwen36-35b-a3b-occamy-10-qwen4-35b-a3b));
 - prompts in prefill chunks (`artlite-bench`: 0.88 s for 1024 tokens, 1600 tokens/s at 4096, 5.4 s at 8K, 24.7 s at
   32K, 57.6 s at 64K);
-- at most 65536 positions (the blocks' keys QSA's selection holds);
+- `-c` up to the model's 1048576 positions: each position takes 14.4 KB of buffers (11.6 KB of KV cache, 2 KB of
+  QSA's chunk scores; 15 GB at 1M) beside the RAM below. With the DFlash2 drafter, a 295023-token prompt (`-c 300000`)
+  takes 578 s (511 tokens/s) and a step after it 64.1 ms, in 30.7 GB of RAM; a 1046023-token prompt (`-c 1048576`)
+  takes 5457 s (192 tokens/s) and a step 155.5 ms, in 41.8 GB;
 - images through its mmproj ([below](#images-qwen35--36--38-qwen4); an image's tokens enter the n-gram hash as its
   image token, as in llama.cpp): through artlite-server a question about a 720p photo gets its first token after
   1.52 s, 1080p 2.92 s, 2K (2560 x 1440) 5.76 s, a 4K frame at its own size (8160 tokens: `--image-max-tokens

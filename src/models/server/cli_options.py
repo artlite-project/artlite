@@ -203,17 +203,10 @@ def given(argv: list[str]) -> set[str]:
 
 
 def capacity(ctx_size: int, n_ctx_train: int) -> int:
-    """KV cache positions of ``-c``: as given, or for 0 ``DEFAULT_CTX`` at most the model's context, rounded up to a
-    power of two from 4096 (the designs a size compiles serve every ``-c 0`` model of that size)."""
+    """KV cache positions of ``-c``: as given, or for 0 ``DEFAULT_CTX`` at most the model's context (from 4096)."""
     if ctx_size:
         return ctx_size
-    want = min(DEFAULT_CTX, n_ctx_train) if n_ctx_train else DEFAULT_CTX
-    cap = 4096
-    while cap < want:
-        cap *= 2
-    while n_ctx_train and cap > max(n_ctx_train, 4096):
-        cap //= 2
-    return cap
+    return max(4096, min(DEFAULT_CTX, n_ctx_train or DEFAULT_CTX))
 
 
 def api_keys(args: argparse.Namespace) -> frozenset[str]:
