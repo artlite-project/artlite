@@ -102,6 +102,9 @@ across dispatches is written again by `OverlayDevice.set_prologue`; test with an
   step, a BD's iteration state; one 64-byte line of old data, a missed flush (`docs/development.md` "NPU pitfalls").
 - Output that changes between runs: a broken `__restrict` promise (aie-kernel-loops), a host write not flushed, or a
   missing fence.
+- Output that changes when a dispatch boundary moves (a transaction cut into parts): rerun in `turbo` and read the
+  error's size. Words that a gated dispatch end loses or repeats (aie2p-coding section 2) give garbage or a consumer
+  that waits forever, and vanish in `turbo`; an ulp that stays in `turbo` is arithmetic, not lost data.
 - `IO_PAGE_FAULT` from amdxdna in the kernel log: a DMA address outside the process's buffers (a wrong address or
   layout). With a numpy or CPython crash after it (`flags=0x0027`, a write): the NPU wrote past a host buffer
   (`Program.dispatch` refuses a buffer smaller than its ArgSpec; transactions are sized by their builders and not
