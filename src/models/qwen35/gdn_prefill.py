@@ -38,6 +38,8 @@ the last three valid tokens (GC: G's rows of the whole prompt chunk, a runtime o
 import math
 
 import numpy as np
+from aie.dialects import arith
+from aie.dialects.aie import T as T_
 from aie.helpers.taplib import TensorAccessPattern
 from aie.ir import Module
 from aie.iron import (
@@ -61,7 +63,7 @@ from artlite.operators import templating
 from artlite.operators.base import ArgSpec, ArtcOperator
 from artlite.operators.bfp16 import PANEL_BYTES, PANEL_ELEMS, panel_elems
 from artlite.operators.chain import ChainPart, chained_fill
-from artlite.operators.design import COLS, MAX_BD_ITER, TILE_BDS, check_bd_iterations
+from artlite.operators.design import COLS, MAX_BD_ITER, TILE_BDS, check_bd_iterations, range32
 from artlite.operators.kernel_source import kernel_prefix
 from artlite.operators.util import Attr, arg_elems, bf16_hilo, bf16_hilo_bits, mask64, regions
 from artlite.prefill.gemm import Layout
@@ -349,14 +351,14 @@ class GdnScanOperator(ArtcOperator):
     pfx = kernel_prefix("gdsc")
 
     def __init__(self, *, T: int, cfg: QwenConfig, layout: Layout, sub: int = 0, ablate: tuple[str, ...] = (),
-                 pack: bool = False, tree: bool = False):
+                 pack: bool = False, tree: bool = False, t_param: str = ""):
         """``ablate`` (timing experiments, wrong results): "chunk" the chunk's math compiled out (the v conv and SiLU
         kept); "ev_chunk": an event window around a chunk call (results unchanged). ``pack``: several inputs
         (segments) in the chunk (GdnPrep's packed records: d = -2 at a segment's first token): the state reset there
         exactly (E's cut terms -1 exactly, Gamma X and Gamma Y exact zeros, the state zeroed where Gamma_C = 0), a
         segment's first three tokens' v convs from its first token on."""
         self.sub = sub or T
-        self.pack, self.tree = pack, tree
+        self.pack, self.tree, self.t_param = pack, tree, t_param
         assert T % self.sub == 0 and not (pack and tree) and self.sub % C == 0
         check_bd_iterations(T // self.sub, "GdnScan: the sub-chunks")
         if T > MAX_RUNS * self.RUN:
@@ -401,6 +403,10 @@ class GdnScanOperator(ArtcOperator):
                             PART=PART, PAN=PANEL_BYTES, KP_BYTES=KP_BYTES, strict=f"{strict:016X}", lower=f"{lower:016X}",
                             ablate=self.ablate, PACK=self.pack, TREE=self.tree, VH=self.vh)
 
+    def item_params(self) -> dict[str, int]:
+        """The scratchpad parameter of a shared scan operator (``t_param``)."""
+        return {self.t_param: self.T} if self.t_param else {}
+
     def get_arg_spec(self) -> list[ArgSpec]:
         return [ArgSpec("in", (COLS * 2 * self.T // C * jobj_bytes(self.vh + self.tree) // 2,), bfloat16),
                 ArgSpec("in", (self.T * self.layout.N,), bfloat16),
@@ -435,8 +441,11 @@ class GdnScanOperator(ArtcOperator):
         o1 = [o3[c].prod().join([PART * r for r in range(4)], tile=Tile(c, 1), depths=[2] * 4,
                                 obj_types=[part_ty] * 4, names=[f"gs_op{c}_{r}" for r in range(4)]) for c in range(COLS)]
         n_ch = T // C
+        p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
+        shift = C.bit_length() - 1
+        assert 1 << shift == C
 
-        def core(b_f, v_f, o_f, vinit, sin, sout, chunk, ws, S):
+        def core(b_f, v_f, o_f, vinit, sin, sout, chunk, ws, S, t_p):
             for _ in forever_():
                 for h in range_(hc):
                     for k in range_(2):
@@ -447,7 +456,8 @@ class GdnScanOperator(ArtcOperator):
                         v = v_f.acquire(1)
                         sin(v, S, k)
                         v_f.release(1)
-                    for _ in range_(n_ch):
+                    for _ in (range32(arith.shrui(t_p.read(), arith.constant(T_.i32(), shift)))
+                              if t_p is not None else range_(n_ch)):
                         b = b_f.acquire(1)
                         v = v_f.acquire(1)
                         o = o_f.acquire(1)
@@ -460,7 +470,7 @@ class GdnScanOperator(ArtcOperator):
                         sout(S, o, k)
                         o_f.release(1)
 
-        def core_tree(b_f, v_f, o_f, vinit, sin, chunk, post, ws, S, Sp):
+        def core_tree(b_f, v_f, o_f, vinit, sin, chunk, post, ws, S, Sp, t_p):
             for _ in forever_():
                 for h in range_(hc):
                     for k in range_(2):
@@ -471,7 +481,8 @@ class GdnScanOperator(ArtcOperator):
                         v = v_f.acquire(1)
                         sin(v, Sp, k)
                         v_f.release(1)
-                    for _ in range_(n_ch):
+                    for _ in (range32(arith.shrui(t_p.read(), arith.constant(T_.i32(), shift)))
+                              if t_p is not None else range_(n_ch)):
                         b = b_f.acquire(1)
                         v = v_f.acquire(1)
                         o = o_f.acquire(1)
@@ -488,9 +499,9 @@ class GdnScanOperator(ArtcOperator):
                 S = Buffer(S_ty, name=f"gs_S{c}_{r}")
                 if self.tree:
                     args = [b1[c].cons(depth=1), v1[c][r].cons(depth=1), o1[c][r].prod(depth=1), k_vinit, k_sin,
-                            k_chunk, k_post, ws, S, Buffer(S_ty, name=f"gs_Sp{c}_{r}")]
+                            k_chunk, k_post, ws, S, Buffer(S_ty, name=f"gs_Sp{c}_{r}"), p_t]
                 else:
-                    args = [b1[c].cons(), v1[c][r].cons(), o1[c][r].prod(), k_vinit, k_sin, k_sout, k_chunk, ws, S]
+                    args = [b1[c].cons(), v1[c][r].cons(), o1[c][r].prod(), k_vinit, k_sin, k_sout, k_chunk, ws, S, p_t]
                 workers.append(Worker(core_tree if self.tree else core, args,
                                       tile=Tile(c, 2 + r), stack_size=self.STACK,
                                       dynamic_objfifo_lowering=True,
@@ -503,6 +514,8 @@ class GdnScanOperator(ArtcOperator):
         runs = [(t0, min(self.RUN, T - t0)) for t0 in range(0, T, self.RUN)]
 
         def seq(PR, G, CV, P, GS, O, bh, vh, oh):
+            if p_t is not None:
+                sync_parameters()
             for h in range(hc):  # (a round on every column at once)
                 kh = h & 1
                 tg = TaskGroup()

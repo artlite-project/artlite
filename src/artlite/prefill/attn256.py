@@ -46,8 +46,11 @@ the softmax 308, P V 354.
 """
 
 import math
+from collections.abc import Iterator
 
 import numpy as np
+from aie.dialects import arith
+from aie.dialects.aie import T as T_
 from aie.dialects.aiex import npu_write32
 from aie.helpers.taplib import TensorAccessPattern
 from aie.ir import Module
@@ -79,8 +82,10 @@ from artlite.operators.design import (
     MAX_INNER_WORDS,
     SHIM_QUEUE,
     check_bd_iterations,
+    plus_i32,
     range32,
     stream_walk,
+    times_i32,
 )
 from artlite.operators.fused import repeat
 from artlite.operators.kernel_source import kernel_prefix
@@ -449,6 +454,30 @@ def qsa_mask_bytes(windows: int) -> int:
     return windows * QSA_PITCH * QSA_WINDOW + SLOT // 2
 
 
+def _pass_bounds(n_p: ScratchpadParameter, b: object, qg: int, *, causal: bool, window: int, nw: int,
+                 parameterized: bool) -> tuple[object, tuple[object, ...]]:
+    """Number of cache groups ``n`` and window end index ``ghi`` for attention pass ``b``."""
+    if parameterized:
+        bg = times_i32(b, qg) if qg > 1 else b
+        if not causal:
+            return n_p.read(), ()
+        n = nw if window else (plus_i32(arith.addi(n_p.read(), bg), qg - 1) if qg > 1 else arith.addi(n_p.read(), bg))
+        ghi = (plus_i32(arith.addi(n_p.read(), bg), qg - 2),) if window else ()
+        return n, ghi
+    n = (nw if window else n_p.read() + b * qg + (qg - 1)) if causal else n_p.read()
+    ghi = (n_p.read() + b * qg + (qg - 2),) if window else ()
+    return n, ghi
+
+
+def _pass_range(n_pass: int, qg: int, t_p: ScratchpadParameter | None) -> Iterator[object]:
+    """Iterate pass index ``b`` over the chunk's attention passes."""
+    if t_p is None:
+        return range_(n_pass)
+    shift = (32 * qg).bit_length() - 1
+    assert 1 << shift == 32 * qg
+    return range32(arith.shrui(t_p.read(), arith.constant(T_.i32(), shift)))
+
+
 class PrefillAttnOperator(ArtcOperator):
     """Causal attention of a T-token chunk at p0 (module docstring) on the cache that already holds the chunk's K and V
     (``AttnPrepOperator``). Column c (q heads QC c .., KV head c // NPH), core row r; passes of 32 QG queries (``qg``):
@@ -495,7 +524,8 @@ class PrefillAttnOperator(ArtcOperator):
 
     def __init__(self, *, T: int, cfg: AttnConfig, head_bytes: int, ablate: tuple[str, ...] = (), causal: bool = True,
                  pp: int = 1, pack: bool = False, window: int = 0, ring: int = 0, spec: AT.AttnSpec = AT.QWEN,
-                 stage: int = 0, qsa: int = 0, windows: int = 0, band: int = QSA_BAND, kv_pad: int = 0):
+                 stage: int = 0, qsa: int = 0, windows: int = 0, band: int = QSA_BAND, kv_pad: int = 0,
+                 t_param: str = ""):
         """``ablate`` (timing experiments): kernel bodies compiled out ("qk", "soft", "pv", packed: "mask": wrong
         results); "ev_qk", "ev_soft", "ev_pv": an event window around each call of the kernel, the cores' counters
         programmed (``npu_regs.window_counter_writes``; two streams only). ``pp``: P as single bfp16 panels (1) or
@@ -530,7 +560,7 @@ class PrefillAttnOperator(ArtcOperator):
         self.ob = self.R <= 2 and not self.two  # (o's second copy fits: regions 2 and 3)
         self.nw = window // 32 + self.qg  # (a sliding-window layer: groups every pass streams)
         assert not ring or self.nw <= ring
-        self.qsa, self.windows, self.band = qsa, windows, band
+        self.qsa, self.windows, self.band, self.t_param = qsa, windows, band, t_param
         assert not qsa or (self.two and self.qg == 1 and causal and not pack and not window and pp == 1
                            and 1 <= qsa <= qsa_kind(windows - 1) and 1 <= band <= QSA_BAND), (qsa, windows, T)
         super().__init__()
@@ -610,15 +640,17 @@ class PrefillAttnOperator(ArtcOperator):
     def params(self, p0: int, n: int = 0) -> dict[str, int]:
         """(n: the valid tokens of a non-causal chunk, the prompt's)"""
         assert p0 % 32 == 0 and not (self.pack and p0 and not self.causal), "a non-causal packed chunk at position 0"
+        base = {self.t_param: self.T} if self.t_param else {}
         if not self.causal:
             assert p0 == 0 and 0 < n <= self.T, (p0, n)
-            return {QA_N: -(-n // 32)} | ({} if self.pack else {QA_NK: n - 32 * (-(-n // 32) - 1)})
+            return base | {QA_N: -(-n // 32)} | ({} if self.pack else {QA_NK: n - 32 * (-(-n // 32) - 1)})
         if self.window:  # (the ring's pieces of the window's history and of the chunk's groups)
             wg = self.window // 32
             h, c = ring_pieces(p0 // 32 - wg, wg, self.ring), ring_pieces(p0 // 32, self.T // 32, self.ring)
-            return {QA_N: p0 // 32 + 1, QA_HA: GROUP // 2 * h[0], QA_HAN: h[1], QA_HB: GROUP // 2 * h[2], QA_HBN: h[3],
-                    QA_CA: GROUP // 2 * c[0], QA_CAN: c[1], QA_CB: GROUP // 2 * c[2], QA_CBN: c[3]}
-        out = {QA_OFF: GROUP // 2 * (p0 // 32 + 1)}
+            return base | {QA_N: p0 // 32 + 1, QA_HA: GROUP // 2 * h[0], QA_HAN: h[1], QA_HB: GROUP // 2 * h[2],
+                           QA_HBN: h[3], QA_CA: GROUP // 2 * c[0], QA_CAN: c[1], QA_CB: GROUP // 2 * c[2],
+                           QA_CBN: c[3]}
+        out = base | {QA_OFF: GROUP // 2 * (p0 // 32 + 1)}
         if self.qsa:  # (the chunk's window: its full windows before it, its groups before the chunk's second; its
             # valid tokens in it, the padding's past it attend all of their groups past it)
             W, h = QSA_WINDOW, p0 // 32 + 1
@@ -700,6 +732,7 @@ class PrefillAttnOperator(ArtcOperator):
         p_n, p_off = ScratchpadParameter(QA_N, np.int32), ScratchpadParameter(QA_OFF, np.int32)
         causal, pack = self.causal, self.pack
         p_nk = None if causal or pack else ScratchpadParameter(QA_NK, np.int32)
+        p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
         n_pass, nph, n_kvh = T // (32 * qg), self.nph, self.kvh
         assert nph >= 2, "a KV head's stream from two shims of its columns"
         n_q = nph * 4 * qg * qc  # (a pass's slots of a KV head's cores, one object each)
@@ -715,9 +748,9 @@ class PrefillAttnOperator(ArtcOperator):
                                 obj_types=[o_ty] * 4, names=[f"pa_or{c}_{r}" for r in range(4)]) for c in range(COLS)]
         cp, co = self._copy_fifos() if self.window else ([], [])
 
-        def core(kv_h, o_h, init, qsel, qk, soft, pv, fin, ws, pw, qb, n_p, row, me, *seg):
+        def core(kv_h, o_h, init, qsel, qk, soft, pv, fin, ws, pw, qb, n_p, row, me, t_p, *seg):
             for _ in forever_():
-                for b in range_(n_pass):
+                for b in _pass_range(n_pass, qg, t_p):
                     for i in range_(n_q):
                         a = kv_h.acquire(1)
                         qsel(a, qb, i, me)
@@ -729,9 +762,9 @@ class PrefillAttnOperator(ArtcOperator):
                     init(ws)
                     # read after this dispatch's first object: the host wrote it before the fills (non-causal: the
                     # prompt's groups; row: the prompt's keys in the last; packed: the core's row)
-                    n = (self.nw if self.window else n_p.read() + b * qg + (qg - 1)) if causal else n_p.read()
+                    n, ghi = _pass_bounds(n_p, b, qg, causal=causal, window=self.window, nw=self.nw,
+                                          parameterized=t_p is not None)
                     last = row if causal or seg else row.read()
-                    ghi = (n_p.read() + b * qg + (qg - 2),) if self.window else ()  # (the pass's last group)
                     for g in range32(n):
                         for k in range(2):
                             kr = kv_h.acquire(1)
@@ -754,7 +787,7 @@ class PrefillAttnOperator(ArtcOperator):
         workers = [Worker(core, [kv[c // nph].cons(), o1[c][r].prod(), k_init, k_qsel, k_qk, k_soft, k_pv, k_fin,
                                  Buffer(ws_ty, name=f"pa_ws{c}_{r}"), Buffer(pw_ty, name=f"pa_pw{c}_{r}"),
                                  Buffer(q_ty, name=f"pa_qb{c}_{r}"), p_n, r if causal or pack else p_nk,
-                                 (c % nph * 4 * qg + qg * r) * qc, *([k_seg] if pack else [])],
+                                 (c % nph * 4 * qg + qg * r) * qc, p_t, *([k_seg] if pack else [])],
                           tile=Tile(c, 2 + r), stack_size=self.STACK, dynamic_objfifo_lowering=True, while_true=False)
                    for c in range(COLS) for r in range(4)]
         n_qs, n_kv, n_a = (arg_elems(self, i) for i in range(3))
@@ -872,6 +905,7 @@ class PrefillAttnOperator(ArtcOperator):
         if far:  # (QSA, a chunk in window 1 or later: the full windows' count, the chunk's window's masks and groups)
             p_kn, p_kw, p_mw, p_ko, p_nl, p_bm, p_bk = (ScratchpadParameter(n, np.int32)
                                                         for n in (QA_KN, QA_KW, QA_MW, QA_KO, QA_NL, QA_BM, QA_BK))
+        p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
         n_pass, nph, n_kvh = T // (32 * qg), self.nph, self.kvh
         n_q = nph * 4 * qg * qc  # (a pass's slots of a KV head's cores)
 
@@ -910,10 +944,10 @@ class PrefillAttnOperator(ArtcOperator):
             a_h.release(1)
             b_h.release(1)
 
-        def core(a_h, b_h, o_h, init, qsel, qk, soft, pv, fin, ws, pw, pf, n_p, row, me, *ext):
+        def core(a_h, b_h, o_h, init, qsel, qk, soft, pv, fin, ws, pw, pf, n_p, row, me, t_p, *ext):
             seg = ext if pack else ()
             for _ in forever_():
-                for b in range_(n_pass):
+                for b in _pass_range(n_pass, qg, t_p):
                     for i in range_(n_q // 2):
                         a = a_h.acquire(1)
                         b_h.acquire(1)  # (b's object follows a's: l1_layout)
@@ -929,9 +963,9 @@ class PrefillAttnOperator(ArtcOperator):
                     init(ws)
                     # read after this dispatch's first object: the host wrote it before the fills (non-causal: the
                     # prompt's groups; row: the prompt's keys in the last; packed: the core's row)
-                    n = (self.nw if self.window else n_p.read() + b * qg + (qg - 1)) if causal else n_p.read()
+                    n, ghi = _pass_bounds(n_p, b, qg, causal=causal, window=self.window, nw=self.nw,
+                                          parameterized=t_p is not None)
                     last = row if causal or seg else row.read()
-                    ghi = (n_p.read() + b * qg + (qg - 2),) if self.window else ()  # (the pass's last group)
                     if self.qsa:  # (each window: its masks object pair, then its groups; the chunk's window last)
                         if far:  # (the full windows: no diagonal group)
                             for _ in range32(ext[1].read()):
@@ -960,7 +994,7 @@ class PrefillAttnOperator(ArtcOperator):
                                              k_soft, k_pv, k_fin, Buffer(ws_ty, name=f"pa_ws{c}_{r}"),
                                              Buffer(pw_ty, name=f"pa_pw{c}_{r}"), Buffer(pf_ty, name=f"pa_pf{c}_{r}"),
                                              p_nl if far else p_n, r if causal or pack else p_nk,
-                                             (c % nph) * 4 + r, *([k_seg] if pack else []),
+                                             (c % nph) * 4 + r, p_t, *([k_seg] if pack else []),
                                              *([k_mcopy] if self.qsa else []), *([p_kn] if far else [])],
                                       tile=Tile(c, 2 + r), stack_size=self.STACK, dynamic_objfifo_lowering=True,
                                       while_true=False))
