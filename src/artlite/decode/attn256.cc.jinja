@@ -381,33 +381,16 @@ __attribute__((minsize)) void {{ p }}_akv(const {{ p }}_xo *__restrict x, {{ p }
     al::copy<{{ HD }}, 64>(al::addr<bfloat16>(st->vn) + {{ HD }} * s, kv + {{ HD }});
 }
 
-// A sub-step's A object i: a cache object (i = 2 k + ph: group k of its run, K object ph 0: the slots' K inserted into
-// its records, the records' scores of the sub-step's octets (then ``asoft``: the group's softmax); the V object ph 1: y +=
-// P V of its records before the open ones (the open ones: the tail objects, after the column's range, from their
-// scores, still in sc)), a tail object (``tobj``), or the sub-step group's K object again and its V object (A_NKH: the
-// slots' K in, for the emission). The objects of the sub-step's group that a column reads only for its records are its
-// last two: held (A_HP)
-__attribute__((minsize)) void {{ p }}_aobj({{ p }}_obj *__restrict a, {{ p }}_ws *__restrict ws)
+// A sub-step's cache object i = 2 k + ph: group k of its run, K object ph 0: the slots' K inserted into its records, the
+// records' scores of the sub-step's octets (then ``asoft``: the group's softmax); the V object ph 1: y += P V of its
+// records before the open ones (the open ones: the tail objects, after the column's range, from their scores, still in
+// sc)
+__attribute__((noinline, minsize)) void {{ p }}_acache({{ p }}_obj *__restrict a, {{ p }}_ws *__restrict ws, int i)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     {{ p }}_ast *__restrict st = ws->st;
-    const int i = st->i, p = st->p, S = st->s, QR = st->qr;
-    st->i = i + 1;
+    const int p = st->p, S = st->s, QR = st->qr;
     const int rp = p >> 3, rl = (p + S - 1) >> 3;  // the records of the first and last slot
-    const int n = st->nobj + {{ HOLD }}, nk = st->nkh;
-    if (i >= n - nk) {
-        const int kh = i - (n - nk);
-        if (!kh)
-            {{ p }}_put_ks(a, ws, rp & ~3);
-        st->hp[kh] = al::word(a);
-        return;
-    }
-    const int t = i - (n - nk - st->ntail);
-    if (t >= 0) {
-        st->hp[t] = al::word(a);
-        {{ p }}_tobj(a, ws, t);
-        return;
-    }
     const int k2 = i >> 1, ph = i & 1;
     // its group: the core's attention groups G0 .. GATT - 1, then (split, even core) the new positions' group from GJ on
     const int na = st->gatt - st->g0;
@@ -475,6 +458,32 @@ __attribute__((minsize)) void {{ p }}_aobj({{ p }}_obj *__restrict a, {{ p }}_ws
     }
     if (rp > 4 * g)  // (the records before the open ones: their P in pp, ``asoft``; P 0 from there on)
         {{ p }}_pvs(a->pair[0], a->pair[1], ws->pp.p, ws->y, {{ p }}_octets(st));
+}
+
+// A sub-step's A object i: a cache object (``acache``), a tail object (``tobj``), or the sub-step group's K object again
+// and its V object (A_NKH: the slots' K in, for the emission). The objects of the sub-step's group that a column reads
+// only for its records are its last two: held (A_HP). Each path a tail call, which saves no registers (``acache``'s
+// prologue saves them all)
+__attribute__((minsize)) void {{ p }}_aobj({{ p }}_obj *__restrict a, {{ p }}_ws *__restrict ws)
+{
+    {{ p }}_ast *__restrict st = ws->st;
+    const int i = st->i;
+    st->i = i + 1;
+    const int n = st->nobj + {{ HOLD }}, nk = st->nkh;
+    if (i >= n - nk) {
+        const int kh = i - (n - nk);
+        st->hp[kh] = al::word(a);
+        if (!kh)
+            {{ p }}_put_ks(a, ws, (st->p >> 3) & ~3);
+        return;
+    }
+    const int t = i - (n - nk - st->ntail);
+    if (t >= 0) {
+        st->hp[t] = al::word(a);
+        {{ p }}_tobj(a, ws, t);
+        return;
+    }
+    {{ p }}_acache(a, ws, i);
 }
 
 // A set's y, l and m at new row maxima max(m, m1): with ye another core's y, l (of maxima m1) added, else rescaled by

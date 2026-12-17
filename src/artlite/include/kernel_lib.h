@@ -68,11 +68,14 @@ template <int N, int V>
     copy<N, V>(static_cast<uint8_t *>(dst), static_cast<const uint8_t *>(src));
 }
 
-// dst[0 .. N) = 0 in vectors of V elements: walked, II 1 per 64-byte store (indexed dst + i: II 3-4)
+// dst[0 .. N) = 0 in vectors of V elements: walked, II 1 per 64-byte store (indexed dst + i: II 3-4); up to 16 stores
+// unrolled (Peano keeps a short constant loop rolled, a ZOL whose setup pads the body to 112 B: 9 stores' loop 148 B)
 template <int N, int V, typename T>
 [[clang::always_inline]] inline void zero(T *__restrict dst)
 {
     static_assert(N % V == 0, "whole vectors");
+    constexpr int STORES = N / V * ((V * int(sizeof(T)) + 63) / 64);
+    AIE_LOOP_UNROLL(STORES <= 16 ? N / V : 1)
     for (int i = 0; i < N / V; i++) {
         aie::store_v(dst, aie::zeros<T, V>());
         dst += V;
