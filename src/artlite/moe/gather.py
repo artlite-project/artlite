@@ -55,7 +55,7 @@ from .. import txn
 from ..operators import templating
 from ..operators.base import ArgSpec, ArtcOperator
 from ..operators.chain import ChainPart, chained_fill
-from ..operators.design import COLS, range32, stream_walk
+from ..operators.design import COLS, ceildiv_i32, range32, stream_walk, times_i32
 from ..operators.kernel_source import kernel_prefix
 from . import ctl
 from .expert_gemm import CHUNK, N_GROUPS, N_PARAM
@@ -342,10 +342,11 @@ class CombineOperator(_Gathered):
     ``SHARED_W``)."""
 
     def __init__(self, *, E: int, T: int, ds_pitch: int, y_layout: tuple[int, int, int, int, int], K: int = 8,
-                 y2: tuple[int, int, int, int, int] | None = None):
+                 y2: tuple[int, int, int, int, int] | None = None, t_param: str = "", t_unit: int = 0):
         assert T % COLS == 0 and ds_pitch % 32 == 0 and 1 <= K <= SHARED_W
         self.T, self.y_layout, self.K = T, tuple(y_layout), K
         self.y2 = tuple(y2) if y2 is not None else None
+        self.t_param, self.t_unit = t_param, t_unit
         passes, vp, tiles, run, row = self.y_layout
         assert passes * vp * tiles * run >= E and run % 2 == 0 and row >= tiles * run
         if self.y2 is not None:  # (the first in output order; the second's runs of 32: the kernel's vectors)
@@ -430,9 +431,19 @@ class CombineOperator(_Gathered):
         df = [ObjectFifo(obj_ty, name=f"mcd{c}", depth=2) for c in range(COLS)]
         of = [ObjectFifo(out_ty, name=f"mco{c}", depth=2) for c in range(COLS)]
         tpc = T // COLS
+        p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
+        unit = self.t_unit or COLS
+        if p_t is not None:
+            assert (unit % COLS == 0) if unit >= COLS else (COLS % unit == 0), (unit, COLS)
 
-        def core(y_f, d_f, o_f, cs, cy, co, acc, *cy2):
-            for _ in range_(tpc):
+        def core(y_f, d_f, o_f, cs, cy, co, acc, t_p, *cy2):
+            if t_p is not None:
+                n = t_p.read()
+                trips = (times_i32(n, unit // COLS) if unit > COLS else n) if unit >= COLS else \
+                    ceildiv_i32(n, COLS // unit)
+            else:
+                trips = None
+            for _ in (range32(trips) if trips is not None else range_(tpc)):
                 d = d_f.acquire(1)
                 cs(d, acc)
                 for k_y in (cy, *cy2):  # (the first Y's rows, then the second's)
@@ -446,12 +457,14 @@ class CombineOperator(_Gathered):
                 o_f.release(1)
 
         workers = [Worker(core, [yf[c].cons(), df[c].cons(), of[c].prod(), k_cs, k_cy, k_co,
-                                 Buffer(acc_ty, name=f"mc_acc{c}"), *([k_cy2] if k_cy2 else [])],
+                                 Buffer(acc_ty, name=f"mc_acc{c}"), p_t, *([k_cy2] if k_cy2 else [])],
                           tile=Tile(c, 2), stack_size=1024, while_true=False, dynamic_objfifo_lowering=True)
                    for c in range(COLS)]
         n_cb, n_ds, n_o = COLS * self.cb_words * 2, T * dr, T * E
 
         def seq(CB, DS, O, yh, dh, oh):
+            if p_t is not None:
+                sync_parameters()
             self._route()
             tg = TaskGroup()
             for c in range(COLS):
