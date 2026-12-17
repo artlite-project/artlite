@@ -24,7 +24,8 @@ def down_pitch(region: Region, T: int) -> int:
     return -(-PG._extents(region, [0], T, region.K_in, False)[0] // 32) * 32
 
 
-def down(image: TileImage, region: Region, T: int, *, pitch: int, ops: dict | None = None) -> PG.Gemm:
+def down(image: TileImage, region: Region, T: int, *, pitch: int, ops: dict | None = None,
+         mc_param: str = "", mc_unit: int = 0) -> PG.Gemm:
     """The down GEMM of T tokens (module docstring), C rows of COLS ``pitch`` (>= ``down_pitch``)."""
     (b,) = region.blocks
     assert b.cat and region.n_kc == 1 and pitch >= down_pitch(region, T), (region.name, pitch)
@@ -34,6 +35,8 @@ def down(image: TileImage, region: Region, T: int, *, pitch: int, ops: dict | No
         out_cols = [[pitch * c + PG.ROWS * p for p in range(-(-b.tiles // PG._tp(b)))] for c in range(COLS)]
     kw = PG._kw(region, [0], T, region.K_in, COLS * pitch, out_cols, few=False)
     kw.update(a_cols=(0, COLS * region.K), a_split=region.K)
+    if mc_param:
+        kw.update(mc_param=mc_param, mc_unit=mc_unit)
     op = PG.gemm_op(kw, T, "qkv", ops)
     return PG.Gemm(op, region.offset - op.hdr_skip)
 
@@ -48,13 +51,15 @@ def up_pitch(region: Region) -> int:
     return -(-(-(-nt // UP_TILES) * UP_TILES * b.G * b.R) // 32) * 32
 
 
-def up(image: TileImage, region: Region, T: int, *, pitch: int, ops: dict | None = None) -> PG.Gemm:
+def up(image: TileImage, region: Region, T: int, *, pitch: int, ops: dict | None = None,
+       mc_param: str = "", mc_unit: int = 0) -> PG.Gemm:
     """The up GEMM of T tokens (module docstring), C rows of COLS ``pitch`` bytes (>= ``up_pitch``): a pass's G slots in
     one C object (``slots``: a token's pass outputs drain as one run), ``UP_M`` tokens per MAC row."""
     for m in UP_M:
         try:
             return row_group_gemm(region, T, pitch=pitch, ops=ops, mac_rows=min(3, -(-T // m)), m=m, tiles=UP_TILES,
-                                  slots=row_group_block(region)[0].G, c_u8=True)
+                                  slots=row_group_block(region)[0].G, c_u8=True,
+                                  mc_param=mc_param, mc_unit=mc_unit)
         except L1Error:
             if m == UP_M[-1]:
                 raise

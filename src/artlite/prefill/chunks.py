@@ -68,6 +68,7 @@ CONFIG_S = 0.12e-3  # a ConfigureOp (~30-40 us alone: no array reset but at a pi
 # cores' programs by control packets: Llama's fitted 0.111 ms, Qwen's 0.085 ms, each in its model's fit; Gemma's model
 # 1.5-1.6x its chunks)
 GROUP = 32  # positions a chunk starts at a multiple of (whole cache groups; a model's default ``group``)
+CHUNK_T = "chunk_t"  # scratchpad parameter holding the chunk's token count T across shared prefill designs
 
 
 def positions_bound(capacity: int, context: int) -> int:

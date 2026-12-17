@@ -493,7 +493,7 @@ def plan_gate_up_rows(image: TileImage, gate: Region, up: Region, T: int, ops: d
 
 def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops: dict[tuple, GemmQOperator] | None = None,
                act: str = "silu", k_part: int = 0, layout_T: int = 0, layout: Layout | None = None,
-               a_width: int = 0, w_res: bool = False) -> PhasePlan:
+               a_width: int = 0, w_res: bool = False, mc_param: str = "", mc_unit: int = 0) -> PhasePlan:
     """The GEMMs of a region for T tokens (``pitch``: the output column pitch, ``phase_pitch``; required for the output
     projections; for an input projection, at least its own output width). ``ops``: the GEMM objects of earlier plans,
     reused for identical GEMMs (and extended). ``act``: gate_up's activation (silu, gelu, gelu_erf). ``k_part``: an output
@@ -565,6 +565,8 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
             return PhasePlan(gemms, None, parts)
         if nk <= (k_part or MAX_CHAIN_BDS):
             kw = _kw(region, [0], T, K, COLS * pitch, oc, few=name == "down", plan_T=TL)
+            if mc_param:
+                kw.update(mc_param=mc_param, mc_unit=mc_unit)
             op = gemm_op({**kw, "w_res": True} if w_res else kw, T, which, ops)
             return PhasePlan([Gemm(op, region.offset - op.hdr_skip)], None)
         # K parts of whole chunk groups (chunks outer: any split), at most k_part chunks each (else what a chained fill
@@ -596,6 +598,8 @@ def plan_phase(image: TileImage, region: Region, T: int, *, pitch: int = 0, ops:
             oc = [[lay.pitch * c + o + 64 * p for i, o in zip(run, col0s)
                    for p in range(-(-region.blocks[i].tiles // _tp(region.blocks[i])))] for c in range(COLS)]
         kw = _kw(region, run, T, K, lay.N, oc, few=False, plan_T=TL)
+        if mc_param:
+            kw.update(mc_param=mc_param, mc_unit=mc_unit)
         if a_width:
             kw["a_cols"] = (0, a_width)
         if w_res and planar(b0.fmt, b0.R, KC) and not b0.pairs:  # (GemmQd's)
