@@ -289,6 +289,9 @@ fills within 14 shim BDs, zeroed strides of size-1 dimensions):
   before its next dispatch (`OverlayModel.stale`, or `dev.stale = True`): the chunk's configurations replace the
   overlay's code pages, so a paged overlay (Qwen3.6-35B-A3B, Occamy) runs stale pages and hangs (TDR) at its second
   dispatch after a chunk.
+- `Library.run` pins its calling thread to the CPU of the NPU's interrupts (`irq_cpu`), so a thread that a hook starts
+  inherits that one CPU for good (a `ThreadPoolExecutor` spawns its worker at the first `submit`): give host workers
+  `portable.start_cpus` as their initializer (native ones: `unpinned`, `csrc/artlite/platform.h`).
 - A GEMM's weight argument spans its region's 8 columns, which in a column-major image is nearly the whole image
   (Llama 8B: 4.3 GB, past the 4 GB argument limit). `TileImage` lays out a column-major image in blocks of whole layers
   under 3 GiB (`BLOCK_BYTES`), and the decode's weight runs use one task per block.
