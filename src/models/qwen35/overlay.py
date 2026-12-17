@@ -102,6 +102,7 @@ from artlite.decode.vring import substeps
 from artlite.gguf_model import GGUFFile, tensor_f32
 from artlite.model_config import QwenConfig
 from artlite.moe import route as MR
+from artlite.moe.pool import Cuts, ExpertPool
 from artlite.moe.steps import MOE_BLOCKS, MoeTransfers, cp_bytes
 from artlite.operators import cdo
 from artlite.operators.design import COLS
@@ -585,8 +586,14 @@ class QwenOverlay(ParoSteps, ModelOverlay):
                 gobj[self.gdn_payload(L, c, k):self.gdn_payload(L, c, k) + XPAY] = pay
 
     def load(self, *, threads: int = 0, also: Mapping[str, int] | None = None) -> None:
-        """(every sequence's GDN objects and zero states)"""
+        """(every sequence's GDN objects and zero states; an image of an expert pool: its pool, its steps' cuts)"""
         super().load(threads=threads, also=also)
+        if self.image.pool:
+            if self.image.pool < self.SLOTS * self.cfg.n_experts_used:  # (a step's experts, each in a slot of its own)
+                raise ValueError(f"an expert pool of {self.SLOTS * self.cfg.n_experts_used} slots at least (a step's "
+                                 f"{self.SLOTS} tokens' experts), not {self.image.pool}")
+            self.expert_pool = ExpertPool(self.image, self.gguf, self.dev.view("W"), self.dev.address("W"))
+            self.dev.cuts = Cuts(self.expert_pool, self.dev, self.cp, cp_bytes(self.SLOTS) + XB, self.SLOTS)
         for s in range(1, self.sequences):
             self.select(s)
             self.reset()
@@ -678,7 +685,8 @@ class QwenOverlay(ParoSteps, ModelOverlay):
     def _runs(self, lm: bool, iq: bool = False) -> list[list[tuple[int, str]]]:
         """A column-major step's weight runs: its phases up to the first attention's attn_in, then from each
         attention's attn_out up to the next one's attn_in (or the end); an MoE layer's run ends with its sdown (the
-        array pushes its experts' slabs next). ``iq``: QSA's attn_iq after each attn_in (a step that selects)."""
+        array pushes its experts' slabs next; an expert pool's: before its sdown, which ``moe.steps`` pushes after its
+        cut). ``iq``: QSA's attn_iq after each attn_in (a step that selects)."""
         out: list[list[tuple[int, str]]] = [[]]
         for phase in self._phases():
             if phase[0] < 0 and not lm:  # (the LM head's phases: an HC head's mixer too)
@@ -689,6 +697,8 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             if phase[1] == "attn_in" and iq:
                 out[-1].append((phase[0], "attn_iq"))
             if phase[1] == "sdown":
+                if self.expert_pool is not None:
+                    out[-1].pop()
                 out.append([])
         return [r for r in out if r]
 

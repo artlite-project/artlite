@@ -72,7 +72,8 @@ class MoeOverlay(Protocol):
     objects, by layer: the MoE layers; ``cp``: per column its routing's objects and expert object; ``part``: the
     combine's objects, ``part_col`` bytes per column), the phases' input regions (``inp``) and its fills (``_weights``: a
     region-major image's A fills of a phase, ``_inputs``, ``_values_to``, ``_weight_run``; ``_sp``: a phase's slots per
-    input k block)."""
+    input k block); ``expert_pool``: its expert pool (``moe.pool``; None: every expert resident), whose steps are cut
+    after each MoE layer's routing."""
 
     dev: Any
     H: int
@@ -84,6 +85,7 @@ class MoeOverlay(Protocol):
     part: int
     part_col: int
     inp: dict
+    expert_pool: Any
 
     def _weights(self, seq: Sequence, phase: tuple[int, str], gi: int) -> None: ...
 
@@ -189,13 +191,31 @@ class MoeTransfers:
                 n = min(S - 4 * h, 4) if s8 else S
                 seq.drain("C", c, dev.address("ACT", ov.xch[L] + h * XB + 4 * META + 128 * c), n * 128, (32, n, 256, 32))
         seq.sync()
+        cut = ov.expert_pool is not None  # (an expert pool: the step cut after the routing, ``moe.pool``)
         for c in range(COLS):
             cp = ov.cp[L] + c * (cpb + XB)
             for h in range(nr):
                 seq.fill("X", c, dev.address("ACT", ov.xch[L] + h * XB), XB)
             seq.drain("C", c, dev.address("ACT", cp), cpb, release=(MR.LOCK_CP, 1))
-            seq.fill("X", c, dev.address("ACT", cp), 4 * MR.PACKET_WORDS, packet=False, acquire=(MR.LOCK_CP, 1))
-            seq.device_task("A", c)
+            if not cut:
+                seq.fill("X", c, dev.address("ACT", cp), 4 * MR.PACKET_WORDS, packet=False, acquire=(MR.LOCK_CP, 1))
+                seq.device_task("A", c)
+        if cut:  # (the cut once the routing's objects are in DDR, nothing in flight: a part that ended with sdown's
+            # weights and inputs on their way to the cores lost or repeated some of their words (the clock gating
+            # between dispatches, the aie2p-coding skill). The host reads the packets, rewrites their addresses and
+            # queues the next part: sdown's weights (not in the run before: ``ModelOverlay`` runs), then the packets into
+            # the shims' TileControl again, whose A tasks follow them)
+            seq.sync()
+            seq.cut()
+            for c in range(COLS):
+                MR.control_route(seq.txn, c)
+                seq.txn.write32(txn.tile_address(c, 0, txn.SHIM_LOCK0 + 16 * MR.LOCK_CP), 1)
+                seq.txn.write32(txn.tile_address(c, 0, txn.SHIM_LOCK0 + 16 * MR.LOCK_DONE), 0)
+            ov._weight_run(seq, [(L, "sdown")])
+            for c in range(COLS):
+                cp = ov.cp[L] + c * (cpb + XB)
+                seq.fill("X", c, dev.address("ACT", cp), 4 * MR.PACKET_WORDS, packet=False, acquire=(MR.LOCK_CP, 1))
+                seq.device_task("A", c)
         ov._weights(seq, (L, "sdown"), 0)
         rg = ov.inp[(L, "sdown")][0]
         if 2 * ov.cfg.shared_ffn == ov.image.kc:  # (its x [h | h]: h's input objects twice)

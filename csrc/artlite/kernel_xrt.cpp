@@ -67,9 +67,11 @@ struct Kernel::Impl {
   // buffers; a drafter's context of 5 buffers listed only its own).
   // instr_bytes: the transaction's length (0: the whole BO).
   void submit_cu(bo& ctrl_code, std::span<const std::reference_wrapper<bo>> data_bufs, size_t instr_bytes = 0,
-                 bool resolved = false) {
-    if (instr_bytes > ctrl_code.size())
-      throw DispatchError(std::format("{} bytes of control code in a BO of {}", instr_bytes, ctrl_code.size()));
+                 bool resolved = false, size_t instr_offset = 0) {
+    if (instr_offset % sizeof(uint32_t) || instr_offset > ctrl_code.size() ||
+        instr_bytes > ctrl_code.size() - instr_offset)
+      throw DispatchError(std::format("{} bytes of control code at {} in a BO of {}", instr_bytes, instr_offset,
+                                      ctrl_code.size()));
     const bool patched = !resolved && ctrl_code.ddr_patched();
     const bool regions = !patched || data_bufs.size() > kMaxBuffers;
     if (regions && patched)
@@ -109,8 +111,10 @@ struct Kernel::Impl {
         idle.erase(same);
       }
       run.set_arg(kArgOpcode, kFirmwareOpcode);
-      run.set_arg(kArgInstr, ctrl_code.xrt_for(ctx, kArgInstr));
-      run.set_arg(kArgWords, static_cast<uint32_t>((instr_bytes ? instr_bytes : ctrl_code.size()) / sizeof(uint32_t)));
+      run.set_arg(kArgInstr, instr_offset ? ctrl_code.xrt_part(ctx, kArgInstr, instr_offset)
+                                          : ctrl_code.xrt_for(ctx, kArgInstr));
+      run.set_arg(kArgWords, static_cast<uint32_t>((instr_bytes ? instr_bytes : ctrl_code.size() - instr_offset) /
+                                                   sizeof(uint32_t)));
       for (size_t i = 0; i < args.size(); i++) run.set_arg(kArgFirstBuffer + static_cast<unsigned>(i), *args[i]);
       turn::enter();  // (turn.h: held until the run is retired)
       t_submit = std::chrono::steady_clock::now();
@@ -243,8 +247,8 @@ void Kernel::dispatch_elf_async(bo& instr_bo, std::span<const std::reference_wra
 }
 
 void Kernel::dispatch_async(bo& ctrl_code, std::span<const std::reference_wrapper<bo>> data_bufs,
-                            size_t instr_bytes) {
-  impl_->submit_cu(ctrl_code, data_bufs, instr_bytes);
+                            size_t instr_bytes, size_t instr_offset) {
+  impl_->submit_cu(ctrl_code, data_bufs, instr_bytes, false, instr_offset);
 }
 
 void Kernel::dispatch_wait(uint32_t timeout_ms) { impl_->wait_all(timeout_ms); }

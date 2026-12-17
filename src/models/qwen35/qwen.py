@@ -168,12 +168,16 @@ class NpuQwen(OverlayModel):
 
     def __init__(self, gguf: GGUFFile, *, capacity: int = 4096, threads: int = 0, prefill: bool = True,
                  sizes: tuple[int, ...] | None = None, weights: WeightBuffer | None = None, drafter: str | None = "",
-                 dflash: str | None = None, readout: bool = False, sequences: int = 1):
+                 dflash: str | None = None, readout: bool = False, sequences: int = 1, pool: int = 0):
         """weights: the weight image's buffer, allocated ahead (``WeightBuffer``); readout: a readout model
         (``models.readouts.readout_model``): the prefill's precise variants and packed chunks (``QwenPrefill``'s
-        ``precise``, ``pack``), no text generation (``generates``: its image holds no LM head)."""
+        ``precise``, ``pack``), no text generation (``generates``: its image holds no LM head); pool: an MoE model's
+        experts resident per layer (``artlite.moe.pool``; 0: all of them; a weight buffer's image: its own)."""
         if sequences > 1 and dflash:
             raise ValueError("several sequences: without a DFlash2 drafter (its records follow one sequence)")
+        pool = weights.image.pool if weights is not None else pool
+        if pool and (drafter is not None or dflash):
+            raise ValueError("an expert pool (pool, --moe-slots) runs without a drafter")
         self.gguf = gguf
         cfg = QwenConfig.from_gguf(gguf)
         if cfg.hc:  # (hyper-connections: one sequence; its MTP block drafts from a buffer of its own, ``drafter_file``)
@@ -183,7 +187,7 @@ class NpuQwen(OverlayModel):
                 capacity = min(capacity, qsa.RING * qsa.max_blocks())
         own = drafter == "" and not dflash  # (the file's own MTP block may draft: the image lays it out)
         taps = dflash_taps(dflash)
-        image = QwenImage(gguf, cfg, mtp=own, dflash=taps) if weights is None else None
+        image = QwenImage(gguf, cfg, mtp=own, dflash=taps, pool=pool) if weights is None else None
         path = None if dflash else drafter_file(gguf.path, cfg, weights.image if weights else image) if drafter == "" \
             else drafter
         # (a DSpine drafter of a dense model of one sequence: the design of 16 slots, ``spine16``; a weight buffer's image
@@ -295,9 +299,11 @@ class NpuQwen(OverlayModel):
             self.stale()
 
     def stats(self) -> str:
-        """(and the rounds' siblings)"""
+        """(and the rounds' siblings, an expert pool's counters)"""
         out = super().stats()
-        return out + (f"; {self.siblings} siblings, {self.flash.siblings_won} kept" if self.siblings else "")
+        out += f"; {self.siblings} siblings, {self.flash.siblings_won} kept" if self.siblings else ""
+        pool = self.overlay.expert_pool
+        return out + ("; " if out else "") + pool.stats() if pool is not None else out
 
     def describe(self) -> str:
         ov, f = self.overlay, self.dflash
@@ -597,7 +603,9 @@ class Qwen(Model):
     ``image.QwenImage``'s ``dflash``), else its MTP block, else its MTP file (``drafter_file``); none (the image leaves the
     MTP block out); draft-mtp, draft-dflash: that one, which must exist; ``draft_model``: that file. ``readout``: open
     any file as a readout model (``readouts.readout_model``: its prompts' rows alone, no LM head on the NPU; MOSS-Image's
-    text encoder from a chat model's file)."""
+    text encoder from a chat model's file). ``moe_slots``: an MoE model's experts per layer in the weight image
+    (``artlite.moe.pool``; 0: all), the others packed from the file when a token routes to them; one sequence, no
+    drafter (``spec_type`` auto: none)."""
 
     name = "Qwen3.5"
     thinks = True
@@ -617,13 +625,20 @@ class Qwen(Model):
 
     def __init__(self, path: str, *, mmproj: str | None = None, max_slices: int | None = None,
                  image_min_tokens: int | None = None, image_max_tokens: int | None = None, spec_type: str = "auto",
-                 draft_model: str | None = None, readout: bool = False):
+                 draft_model: str | None = None, readout: bool = False, moe_slots: int = 0):
         self.gguf = open_weights(path)
         self.cfg = QwenConfig.from_gguf(self.gguf)
         self.generates = not (readout or readout_model(self.gguf.meta, self.gguf.arch))
         # (a readout model drafts nothing: its prompts only)
         if self.cfg.hc:
             self.name = "Qwen4"
+        if moe_slots:
+            if not 0 < moe_slots < self.cfg.n_experts:
+                raise ValueError(f"{path}: --moe-slots of 1 .. {self.cfg.n_experts - 1} (its MoE layers' experts)"
+                                 if self.cfg.n_experts else f"{path}: --moe-slots is an MoE model's (no experts)")
+            if spec_type not in ("auto", "none") or draft_model is not None:
+                raise ValueError("--moe-slots runs without a drafter (--spec-type none)")
+            spec_type = "none"
         kind = (drafter_type(spec_type, draft_model, ("draft-mtp", "draft-dflash"), self.name) if self.generates
                 else "none")
         if kind == "draft-dflash" and mmproj is not None:
@@ -645,7 +660,7 @@ class Qwen(Model):
             if sixteen:
                 return QwenImage(self.gguf, self.cfg, mtp=False, dflash=dflash_taps(self.dflash), sixteen=True, tails=False)
             return QwenImage(self.gguf, self.cfg, mtp=self.mtp == "", vocab=None if self.generates else READOUT_VOCAB,
-                             pairs=self.generates, dflash=dflash_taps(self.dflash), eight=eight)
+                             pairs=self.generates, dflash=dflash_taps(self.dflash), eight=eight, pool=moe_slots)
 
         eight = (self.mtp is not None or self.dflash is not None) and self._eight()
         image = lay_out(eight)
@@ -731,6 +746,8 @@ class Qwen(Model):
             self._npu = NpuQwen(self.gguf, capacity=capacity, prefill=prefill, weights=self.weights, drafter=self.mtp,
                                 dflash=self.dflash, readout=not self.generates)
             return self._npu
+        if self.weights.image.pool:
+            raise ValueError("--moe-slots runs one sequence (artlite-server -np 1)")
         own = self._own()
         if self.dflash is not None:
             log.warning("%s with %d sequences %s (the DFlash2 drafter's records follow one sequence)", self.name,

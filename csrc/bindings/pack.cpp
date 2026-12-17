@@ -36,7 +36,7 @@ void bind_pack(nb::module_& m) {
   m.def(
       "pack_tiles",
       [](Array<uint8_t> out, const nb::typed<nb::list, nb::tuple>& blocks, unsigned threads, const Files& files,
-         std::optional<Array<const uint16_t>> iq1_masks) {
+         std::optional<Array<const uint16_t>> iq1_masks, int64_t item_rows) {
         using Rows = Array<const int64_t, 2>;
         using Raw = Array<const uint8_t, 2>;
         std::vector<artlite::PackBlock> bs;
@@ -87,7 +87,7 @@ void bind_pack(nb::module_& m) {
           b.n = static_cast<int64_t>(rows.shape(1));
           bs.push_back(std::move(b));
         }
-        artlite::PackOptions opt{threads};
+        artlite::PackOptions opt{threads, item_rows};
         for (const auto& [path, map] : files) opt.files.push_back({path, map.data(), map.shape(0)});
         if (iq1_masks) {
           if (iq1_masks->shape(0) != 2048) throw artlite::Error("pack_tiles: iq1_masks holds the grid's 2048 entries");
@@ -97,6 +97,7 @@ void bind_pack(nb::module_& m) {
         artlite::pack_tiles(out.data(), out.shape(0), bs, opt);
       },
       "out"_a.noconvert(), "blocks"_a, "threads"_a = 0, "files"_a.noconvert() = Files(), "iq1_masks"_a = nb::none(),
+      "item_rows"_a = 0,
       "Pack weight tiles (every tile format: bit-identical to the formats' pack_tile) into out. A block: "
       "(format, R, S, nsb, n_kc, kc_group, n_rt, rt0, offset, col_stride, tensors, rows, row_sb, G) as "
       "decode.image.TileImage.pack builds it (format: a tile format, BFP16 as \"BFP16/BF16\", \"BFP16/F16\" or "
@@ -111,7 +112,8 @@ void bind_pack(nb::module_& m) {
       "whole file) of the files the tensors lie in: a tensor inside one of these mappings is read through views of the "
       "packer's own, read into the page cache ahead of the workers and unmapped tensor by tensor (the caller's mapping "
       "stays untouched), any other as the memory it is; "
-      "iq1_masks: the IQ1_S grid's masks (formats.iq1.grid_masks), which IQ1_S blocks need.");
+      "iq1_masks: the IQ1_S grid's masks (formats.iq1.grid_masks), which IQ1_S blocks need; item_rows: rows of a work "
+      "item at most (0: 2048).");
 
   m.def(
       "stream_copy",

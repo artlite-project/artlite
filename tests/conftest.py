@@ -63,7 +63,8 @@ SMOKE = (
     # host
     "decode/test_kv.py", "decode/test_protocol_model.py", "test_overlay.py", "test_gguf_model.py",
     "operators/test_render_cache.py", "test_sampling.py",
-    "prefill/test_pace.py", "minicpmv/test_host.py", "moe/test_route.py", "moe/test_plan.py", "spark/test_host.py",
+    "prefill/test_pace.py", "minicpmv/test_host.py", "moe/test_route.py", "moe/test_plan.py", "moe/test_pool.py",
+    "spark/test_host.py",
     "moss/test_host.py",
     "vision/test_weights.py", "test_probe.py::test_page_cases", "qwen3vl/test_ref.py::test_sizes",
     "qwen3vl/test_encoder.py::test_layout[64-64]",
@@ -112,6 +113,7 @@ SMOKE = (
     "gemma4/test_prefill.py::test_attn_prefill[hd512-p96-T64]", "gemma4/test_prefill.py::test_ple",
     "qwen35/test_decode.py::test_overlay_slice[s3-9B]", "qwen35/test_decode.py::test_overlay_slice[split-1B]",
     "qwen35/test_decode.py::test_overlay_slice[lazy-35B-A3B]", "qwen35/test_decode.py::test_moe_layer[35B-A3B-0]",
+    "qwen35/test_decode.py::test_overlay_pool",
     "qwen35/test_prefill.py::test_prefill_slice[9B]", "qwen35/test_gdn_prefill.py::test_gdn_scan[64-9B]",
     "moe/test_prefill.py::test_moe_block[35B-A3B-5]",
     "spark/test_overlay.py::test_spark_overlay_steps", "flint/test_decode.py::test_flint_overlay_steps",

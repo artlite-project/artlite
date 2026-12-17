@@ -277,7 +277,8 @@ Without drafts a token takes 47.2 ms at 1K (21.1 tokens/s over 256 greedy tokens
 at 32K (20.0 tokens/s); with the MTP block 30.7 and 26.9 tokens/s, with the DFlash2 drafter 25.0 and 26.3 (and 61.6
 after a math question: [below](#multi-token-prediction-qwen38-27b-qwen36-27b-qwen35-9b-qwen36-35b-a3b-occamy-10-qwen4-35b-a3b)).
 RAM: 22.8 GB at 1K (23.3 at most), 23.9 GB (24.7) with the MTP block, 25.2 at most with the DFlash2 drafter; 25.4 GB at
-32K, 28.5 at most with the DFlash2 drafter.
+32K, 28.5 at most with the DFlash2 drafter. With 128 of each layer's 256 experts in the weights (`--moe-slots 128`,
+[cli.md](../cli.md)), 14.3 GB at 1K (15.0 at most) and 15.7 GB at 32K, at 18.8 and 17.7 tokens/s.
 
 Accuracy is measured against llama.cpp's serial run (one token per graph), on the same text:
 

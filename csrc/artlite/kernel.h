@@ -71,7 +71,7 @@ class Kernel {
   // Asynchronous dispatch of a transaction: submit the command and return immediately (its submit time is the one
   // dispatch_wait's spin counts from); instr_bytes as dispatch's.
   void dispatch_async(shim_xdna::bo& ctrl_code, std::span<const std::reference_wrapper<shim_xdna::bo>> data_bufs,
-                      size_t instr_bytes = 0);
+                      size_t instr_bytes = 0, size_t instr_offset = 0);
 
   // Wait for every pending dispatch; throws DispatchError if one failed (the first failure) or
   // the timeout expired (timeout_ms 0: none; the commands then stay pending).

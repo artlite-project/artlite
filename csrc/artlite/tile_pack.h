@@ -86,6 +86,9 @@ struct PackBlock {
 
 struct PackOptions {
   unsigned threads = 0;  // 0: one per physical core
+  /// Rows of a work item at most (0: 2048). A packing of a few experts (an expert pool's refills: one expert's halves,
+  /// 512 gate / up rows and 2048 down rows each) takes more items of fewer rows, so that its threads share them evenly.
+  int64_t item_rows = 0;
   /// The files the tensors lie in and the caller's mappings of them (pack::MappedFile): a tensor inside a mapping is read
   /// through views of the packer's own, read into the page cache a window ahead of the workers (a file not in the page
   /// cache streams from the disk while they pack) and unmapped tensor by tensor (pack::Views); a tensor outside every
@@ -96,8 +99,8 @@ struct PackOptions {
 };
 
 /// Write the tiles of every block into ``out`` (the PAD bytes and other gaps are left as they are), bit-identical
-/// to the slots' ``pack_tile``. Threads take items of about 2048 rows of a block's column; the tiles go out with
-/// direct stores into DRAM (``memory::stream_copy``: no flush needed for the device after it).
+/// to the slots' ``pack_tile``. Threads take items of about 2048 rows of a block's column (``item_rows``); the tiles go
+/// out with direct stores into DRAM (``memory::stream_copy``: no flush needed for the device after it).
 void pack_tiles(uint8_t* out, size_t out_size, const std::vector<PackBlock>& blocks, const PackOptions& opt = {});
 
 }  // namespace artlite

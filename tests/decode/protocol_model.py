@@ -533,7 +533,7 @@ def checked(op: object, log: list[Exception] | None = None) -> Iterator[None]:
     state: dict[int, tuple[MainCore, list[ModelCore]]] = {}
 
     def dispatch(insts: object, buffers: list[object], **kw: object) -> None:
-        w = insts.map().view(np.uint32)
+        w = insts.map().view(np.uint32)[int(kw.get("instr_offset", 0)) // 4:]
         words = w[:int(w[3]) // 4].copy()
         try:
             check(op, words, Memory(buffers), state=state)

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <exception>
 #include <memory>
 #include <mutex>
@@ -23,6 +24,65 @@ namespace {
 constexpr size_t kReadWindow = size_t(512) << 20;
 constexpr size_t kReadPiece = size_t(8) << 20;
 constexpr unsigned kReadThreads = 16;
+
+/// Threads kept for packings that read no file (an expert pool's refills: one expert in ~0.2 ms, where starting
+/// threads took ~50 us of it). ``try_run(n, f)`` runs f on n - 1 of them (woken one by one: the pool's others sleep
+/// on) and on the caller, returning once all have returned; one packing at a time (false while another runs, whose
+/// caller then starts threads).
+class Workers {
+ public:
+  static Workers& get() {
+    static Workers* w = new Workers;  // (never destroyed: its threads wait for work until the process exits)
+    return *w;
+  }
+
+  bool try_run(unsigned n, const std::function<void()>& f) {
+    std::unique_lock busy(busy_, std::try_to_lock);
+    if (!busy) return false;
+    {
+      std::lock_guard lock(m_);
+      while (threads_.size() + 1 < n) threads_.emplace_back([this] {
+        platform::start_cpus();
+        loop();
+      });
+      job_ = &f;
+      want_ = n - 1;
+      done_ = 0;
+      gen_++;
+    }
+    for (unsigned i = 1; i < n; i++) cv_.notify_one();
+    f();
+    std::unique_lock lock(m_);
+    done_cv_.wait(lock, [&] { return done_ == want_; });
+    job_ = nullptr;
+    return true;
+  }
+
+ private:
+  void loop() {
+    uint64_t seen = 0;
+    std::unique_lock lock(m_);
+    for (;;) {
+      cv_.wait(lock, [&] { return gen_ != seen; });
+      seen = gen_;
+      if (taken_of_ != seen) taken_of_ = seen, taken_ = 0;
+      if (taken_ >= want_) continue;  // (a run of fewer threads than the pool's)
+      taken_++;
+      const std::function<void()>* f = job_;
+      lock.unlock();
+      (*f)();
+      lock.lock();
+      if (++done_ == want_) done_cv_.notify_one();
+    }
+  }
+
+  std::mutex busy_, m_;
+  std::condition_variable cv_, done_cv_;
+  std::vector<std::thread> threads_;
+  const std::function<void()>* job_ = nullptr;
+  uint64_t gen_ = 0, taken_of_ = 0;
+  unsigned want_ = 0, taken_ = 0, done_ = 0;
+};
 
 /// The whole pages around [p, p + n).
 std::pair<uintptr_t, size_t> pages(const uint8_t* p, size_t n) {
@@ -167,10 +227,14 @@ void run_items(const Items& items, Views& views, unsigned threads,
   threads = threads ? threads : std::max(1u, std::thread::hardware_concurrency() / 2);
   threads = static_cast<unsigned>(std::min<size_t>(threads, std::max<size_t>(1, items.size())));
   std::vector<std::thread> pool, readers;
-  for (unsigned i = 0; !pieces.empty() && i < kReadThreads; i++) readers.emplace_back(reader);
-  for (unsigned i = 1; i < threads; i++) pool.emplace_back(worker);
-  worker();
-  for (auto& th : pool) th.join();
+  const std::function<void()> work = worker;
+  // (reading a file: threads of its own)
+  if (!pieces.empty() || threads == 1 || !Workers::get().try_run(threads, work)) {
+    for (unsigned i = 0; !pieces.empty() && i < kReadThreads; i++) readers.emplace_back(platform::unpinned(reader));
+    for (unsigned i = 1; i < threads; i++) pool.emplace_back(platform::unpinned(worker));
+    worker();
+    for (auto& th : pool) th.join();
+  }
   finished = true;
   for (auto& th : readers) th.join();
   if (error) std::rethrow_exception(error);

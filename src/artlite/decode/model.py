@@ -236,6 +236,7 @@ class ModelOverlay:
     # overlay holds one sequence
     SEQ: ClassVar[tuple[str, ...]] = ()
     rings = (0, 0)  # (byte offset, bytes) in KV of the attention layers' rings (``vring``), set by ``_plan``
+    expert_pool: Any = None  # (an MoE model's image of an expert pool: its ``moe.pool.ExpertPool``, set at ``load``)
 
     def __init__(self, gguf: GGUFFile, *, layers: list[int] | None, vocab: int | None, weights: WeightBuffer | None,
                  image: TileImage | None = None, sequences: int = 1):

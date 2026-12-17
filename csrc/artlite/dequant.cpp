@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "artlite/error.h"
+#include "platform.h"
 
 namespace artlite {
 
@@ -204,7 +205,8 @@ void dequant_rows(std::string_view qtype, const uint8_t* raw, size_t n, size_t r
     return;
   }
   std::vector<std::thread> ts;
-  for (size_t i = 0; i < nt; i++) ts.emplace_back(rows_of, t, raw, n * i / nt, n * (i + 1) / nt, row_bytes, cols, out);
+  for (size_t i = 0; i < nt; i++)
+    ts.emplace_back(platform::unpinned(&rows_of), t, raw, n * i / nt, n * (i + 1) / nt, row_bytes, cols, out);
   for (auto& th : ts) th.join();
 }
 
@@ -231,7 +233,7 @@ void quantize_q8_0(const uint16_t* bf16, size_t n, size_t cols, uint8_t* out) {
     return;
   }
   std::vector<std::thread> ts;
-  for (size_t i = 0; i < nt; i++) ts.emplace_back(run, blocks * i / nt, blocks * (i + 1) / nt);
+  for (size_t i = 0; i < nt; i++) ts.emplace_back(platform::unpinned(run), blocks * i / nt, blocks * (i + 1) / nt);
   for (auto& th : ts) th.join();
 }
 

@@ -1,6 +1,6 @@
 # What every backend shares (dequantization, executables, GGUF strings, host memory operations, the parameter
-# scratchpad, weight packing, the MoE prefill's host step, sampling, byte-level BPE, torch's normal noise, the DiT's
-# activation panels, Qwen4's n-gram embeddings)
+# scratchpad, weight packing, the MoE prefill's host step, an expert pool's cuts, sampling, byte-level BPE, torch's
+# normal noise, the DiT's activation panels, Qwen4's n-gram embeddings)
 add_library(artlite_core OBJECT
   artlite/awq_rows.cpp
   artlite/bpe.cpp
@@ -10,6 +10,7 @@ add_library(artlite_core OBJECT
   artlite/gguf_json.cpp
   artlite/memory.cpp
   artlite/moe_host.cpp
+  artlite/moe_pool.cpp
   artlite/pack_run.cpp
   artlite/panels.cpp
   artlite/paro_rounds.cpp

@@ -3,6 +3,7 @@
 #include <nanobind/stl/pair.h>
 #include <nanobind/stl/vector.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -11,6 +12,7 @@
 
 #include "artlite/error.h"
 #include "artlite/moe_host.h"
+#include "artlite/moe_pool.h"
 #include "bindings/bindings.h"
 
 using namespace nb::literals;
@@ -95,6 +97,45 @@ void bind_moe(nb::module_& m) {
       "A control stream into out (artlite::ctl_assemble): block 0, then block i from template blocks[i] (words, "
       "slots (S, 4): lo, hi (-1: lo alone), base index, offset) patched from bases[i], each with the tail that writes "
       "and pushes the next. Returns its words.");
+
+  // --- An expert pool's decode (artlite/moe/pool.py) ---
+  auto slots = [](Array<int64_t>& slot, Array<int64_t>& expert, Array<int64_t>& last, Array<int64_t, 2>& miss) {
+    const size_t C = expert.shape(0);
+    if (last.shape(0) != C || miss.shape(0) < C || miss.shape(1) != 2)
+      throw artlite::Error("moe_pool: a slot table, its clocks and the misses' pairs of C entries");
+    return artlite::PoolSlots{slot.data(), expert.data(), last.data(), int64_t(slot.shape(0)), int64_t(C)};
+  };
+  m.def(
+      "moe_pool_serve",
+      [slots](Array<const int64_t> ids, Array<int64_t> slot, Array<int64_t> expert, Array<int64_t> last, int64_t clock,
+              Array<int64_t, 2> miss) {
+        const artlite::PoolSlots s = slots(slot, expert, last, miss);
+        nb::gil_scoped_release release;
+        return artlite::pool_serve(ids.data(), ids.shape(0), s, clock, miss.data());
+      },
+      "ids"_a, "slot"_a.noconvert(), "expert"_a.noconvert(), "last"_a.noconvert(), "clock"_a, "miss"_a.noconvert(),
+      "The slots of a step's distinct experts ids at clock (artlite::pool_serve): slot (E), expert and last (C) "
+      "updated, the misses' (expert, slot) in miss (C x 2). Returns the misses.");
+  m.def(
+      "moe_pool_cut",
+      [slots](Array<uint32_t> words, Array<const int64_t> probe, Array<const int64_t> len_w, uint64_t base,
+              int64_t stride, Array<int64_t> slot, Array<int64_t> expert, Array<int64_t> last, int64_t clock,
+              Array<int64_t, 2> miss, double timeout_s) {
+        const artlite::PoolSlots s = slots(slot, expert, last, miss);
+        const int64_t n = int64_t(words.shape(0));
+        const auto outside = [n](const auto& a, int64_t past) {
+          return std::any_of(a.data(), a.data() + a.shape(0), [&](int64_t i) { return i < 0 || i + past >= n; });
+        };
+        if (stride <= 0 || outside(probe, 0) || outside(len_w, 2))
+          throw artlite::Error("moe_pool_cut: words outside the buffer");
+        nb::gil_scoped_release release;
+        return artlite::pool_cut(words.data(), probe.data(), probe.shape(0), len_w.data(), len_w.shape(0), base,
+                                 stride, s, clock, miss.data(), timeout_s);
+      },
+      "words"_a.noconvert(), "probe"_a, "len_w"_a, "base"_a, "stride"_a, "slot"_a.noconvert(), "expert"_a.noconvert(),
+      "last"_a.noconvert(), "clock"_a, "miss"_a.noconvert(), "timeout_s"_a,
+      "A decode step's cut (artlite::pool_cut): the layer's control packets awaited in words (the probe words), their "
+      "experts served at clock and their addresses rewritten to the slots. Returns (misses, distinct experts).");
 }
 
 }  // namespace artlite::bindings

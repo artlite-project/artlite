@@ -878,6 +878,42 @@ def test_overlay_slice(mode: str, size: str) -> None:
     assert errs.max() < top and errs.mean(0).max() < mean, (errs.max(), errs.mean(0))
 
 
+def test_overlay_pool() -> None:
+    """Qwen3.6-35B-A3B's first layers (every one an MoE layer) on an image of an expert pool of 32 slots a layer
+    (``artlite.moe.pool``: each step cut after every MoE layer's routing, the missing experts packed into the least
+    recently used slots and the routing's packets rewritten between the parts) against the resident image: the residual
+    into the LM head bit for bit over 40 positions, in steps of one token, then of four (up to 32 experts a layer: every
+    slot), most of the steps' experts missed at first."""
+    from models.qwen35.overlay import QwenOverlay
+
+    path = size_gguf("35B-A3B")
+    require(path)
+    g = GGUFFile(path)
+    cfg = QwenConfig.from_gguf(g)
+    layers = list(range(cfg.attention_layers[0] + 1))
+    x = g.rows("token_embd.weight", [int(t) for t in np.random.default_rng(3).integers(0, 50000, 40)])
+    sizes = [1] * 24 + [4] * 4
+    runs = []
+    for pool in (0, 32):
+        ov = QwenOverlay(g, layers=layers, vocab=COLS * 64, max_positions=128, slots=4,
+                         image=QwenImage(g, cfg, layers=layers, vocab=COLS * 64, pool=pool))
+        ov.load()
+        rows, t = [], 0
+        for S in sizes:
+            ov.step(x[t:t + S], t, logits=False)
+            rows += [ov.hidden(-1, s).copy() for s in range(S)]
+            ov.accept(S)
+            t += S
+        runs.append(rows)
+        stats = ov.expert_pool and (ov.expert_pool.misses, ov.expert_pool.uses)
+        ov.dev = None
+    bad = [p for p, (a, b) in enumerate(zip(*runs, strict=True)) if not np.array_equal(a, b)]
+    assert not bad, f"positions {bad[:8]} differ from the resident image's"
+    misses, uses = stats
+    print(f"{misses} of {uses} expert uses missed")
+    assert misses > 2 * 32 * len(layers) and uses > misses
+
+
 _PARO_CASES = [("qwen3.5-0.8B-paro", 1, 4), ("qwen3.5-0.8B-paro", 4, 4), ("qwen3.5-0.8B-paro", 8, 8),
                ("qwen3.5-0.8B-paro", 1, 8), ("qwen3.8-27B-paro-int5", 1, 8), ("qwen3.8-27B-paro-int5", 8, 8),
                ("qwen3.8-27B-paro-int5", 4, 4), ("qwen3.6-35B-A3B-paro", 1, 4), ("qwen3.6-35B-A3B-paro", 4, 4)]

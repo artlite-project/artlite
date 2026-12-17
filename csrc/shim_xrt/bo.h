@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -109,6 +110,9 @@ struct bo {
   // The XRT buffer for kernel argument `arg` of `ctx`'s kernel: exactly this buffer (a data buffer in a shared region:
   // a sub-buffer of it), created on first use.
   xrt::bo& xrt_for(const hw_ctx& ctx, unsigned arg);
+  // An instruction buffer's bytes from `offset` on, for kernel argument `arg` of `ctx`'s kernel: a sub-buffer of
+  // xrt_for's (a later part of a transaction in parts), kept until the XRT buffer is made again.
+  xrt::bo& xrt_part(const hw_ctx& ctx, unsigned arg, size_t offset);
   // The XRT buffer of a data buffer's whole region (what a command lists so that the NPU reaches the buffer).
   xrt::bo& region_for(const hw_ctx& ctx);
   bool is_data() const { return m_kind == kind::data; }
@@ -134,6 +138,7 @@ struct bo {
   std::unique_ptr<xrt::hw_context> m_hold;  // (instruction buffers: as region::hold)
   std::unique_ptr<xrt::bo> m_xrt;  // (instruction buffers: theirs)
   std::unique_ptr<xrt::bo> m_sub;  // (data buffers in a shared region: their sub-buffer)
+  std::map<size_t, std::unique_ptr<xrt::bo>> m_parts;  // (instruction buffers: xrt_part's sub-buffers by offset)
   size_t m_dirty_lo = ~size_t(0), m_dirty_hi = 0;  // (instruction buffers: the bytes where the host copy is newer)
   std::optional<bool> m_patched;  // (instruction buffers: ddr_patched since the last upload)
 };

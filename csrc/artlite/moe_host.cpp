@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "artlite/error.h"
+#include "platform.h"
 
 namespace artlite {
 
@@ -266,7 +267,7 @@ void in_threads(int64_t n, int64_t least, const F& fn) {
   const int64_t nt = std::min<int64_t>(n / least, std::max(1u, std::thread::hardware_concurrency() / 2));
   if (nt <= 1) return fn(0, n);
   std::vector<std::thread> ts;
-  for (int64_t t = 0; t < nt; t++) ts.emplace_back(fn, n * t / nt, n * (t + 1) / nt);
+  for (int64_t t = 0; t < nt; t++) ts.emplace_back(platform::unpinned(fn), n * t / nt, n * (t + 1) / nt);
   for (auto& t : ts) t.join();
 }
 

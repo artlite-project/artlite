@@ -263,7 +263,8 @@ struct Kernel::Impl {
   //   regmap[2-3]: instruction buffer BO (device address, 64-bit)
   //   regmap[4]:   instruction count (uint32, number of uint32s: instr_bytes', 0 the whole BO)
   //   regmap[5..]: data buffer BOs (device address, 64-bit each)
-  void submit_cu(bo& ctrl_code, std::span<const std::reference_wrapper<bo>> data_bufs, size_t instr_bytes = 0) {
+  void submit_cu(bo& ctrl_code, std::span<const std::reference_wrapper<bo>> data_bufs, size_t instr_bytes = 0,
+                 size_t instr_offset = 0) {
     static constexpr uint32_t kFirmwareOpcode = 3;
     uint32_t payload[kCmdBoSize / sizeof(uint32_t)];
     size_t n = 0;
@@ -271,13 +272,16 @@ struct Kernel::Impl {
       payload[n++] = static_cast<uint32_t>(v);
       payload[n++] = static_cast<uint32_t>(v >> 32);
     };
-    if (instr_bytes > ctrl_code.size())
-      throw DispatchError(std::format("{} bytes of control code in a BO of {}", instr_bytes, ctrl_code.size()));
+    if (instr_offset % sizeof(uint32_t) || instr_offset > ctrl_code.size() ||
+        instr_bytes > ctrl_code.size() - instr_offset)
+      throw DispatchError(std::format("{} bytes of control code at {} in a BO of {}", instr_bytes, instr_offset,
+                                      ctrl_code.size()));
     if (5 + 2 * data_bufs.size() > std::size(payload) - 2)
       throw DispatchError(std::format("{} data buffers do not fit the exec buffer", data_bufs.size()));
     put64(kFirmwareOpcode);
-    put64(ctrl_code.get_paddr());
-    payload[n++] = static_cast<uint32_t>((instr_bytes ? instr_bytes : ctrl_code.size()) / sizeof(uint32_t));
+    put64(ctrl_code.get_paddr() + instr_offset);
+    payload[n++] =
+        static_cast<uint32_t>((instr_bytes ? instr_bytes : ctrl_code.size() - instr_offset) / sizeof(uint32_t));
     for (auto& b : data_bufs) put64(b.get().get_paddr());
     submit(ERT_START_CU, {payload, n}, ctrl_code, data_bufs);
   }
@@ -333,8 +337,8 @@ void Kernel::dispatch_elf_async(bo& instr_bo, std::span<const std::reference_wra
 }
 
 void Kernel::dispatch_async(bo& ctrl_code, std::span<const std::reference_wrapper<bo>> data_bufs,
-                            size_t instr_bytes) {
-  impl_->submit_cu(ctrl_code, data_bufs, instr_bytes);
+                            size_t instr_bytes, size_t instr_offset) {
+  impl_->submit_cu(ctrl_code, data_bufs, instr_bytes, instr_offset);
 }
 
 void Kernel::dispatch_wait(uint32_t timeout_ms) { impl_->wait_all(timeout_ms); }

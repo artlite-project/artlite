@@ -103,15 +103,15 @@ void bind_dispatch(nb::module_& m) {
           "instr_bo"_a, "data_bufs"_a, "instr_bytes"_a = 0)
       .def(
           "dispatch_async",
-          [](PyKernel& self, BufferArg ctrl_code, Buffers data_bufs, size_t instr_bytes) {
+          [](PyKernel& self, BufferArg ctrl_code, Buffers data_bufs, size_t instr_bytes, size_t instr_offset) {
             auto refs = buffer_refs(data_bufs);
             {
               nb::gil_scoped_release release;  // (the NPU's turn may be another process's)
-              self.k.dispatch_async(*ctrl_code.p, refs, instr_bytes);
+              self.k.dispatch_async(*ctrl_code.p, refs, instr_bytes, instr_offset);
             }
             keep_inflight(self, ctrl_code, std::move(data_bufs));
           },
-          "ctrl_code"_a, "data_bufs"_a, "instr_bytes"_a = 0,
+          "ctrl_code"_a, "data_bufs"_a, "instr_bytes"_a = 0, "instr_offset"_a = 0,
           "Submit a transaction and return (dispatch_wait waits for it); instr_bytes as dispatch's.")
       .def(
           "dispatch_wait",

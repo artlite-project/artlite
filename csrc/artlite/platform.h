@@ -15,6 +15,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <utility>
 
 #ifdef _WIN32
 #include <malloc.h>
@@ -204,6 +205,33 @@ class ThreadOnCpu {
   bool pinned_ = false;
 #endif
 };
+
+#ifndef _WIN32
+// The CPUs the process may run on as the library loads (the importing thread's, before any ThreadOnCpu).
+inline const cpu_set_t kStartCpus = [] {
+  cpu_set_t s;
+  if (::sched_getaffinity(0, sizeof s, &s) != 0) CPU_ZERO(&s);
+  return s;
+}();
+#endif
+
+// The calling thread back on the CPUs the process started with. On Linux a thread inherits its creator's affinity: the
+// workers that a thread on one CPU starts (ThreadOnCpu; Python's prefill runs its pieces' host work on the CPU of the
+// NPU's interrupts, operators/fused/library.py) would all share that CPU. Windows starts a thread on the process's.
+inline void start_cpus() {
+#ifndef _WIN32
+  if (CPU_COUNT(&kStartCpus) > 0) ::sched_setaffinity(0, sizeof kStartCpus, &kStartCpus);
+#endif
+}
+
+// f with start_cpus first: a worker thread's function (std::thread(unpinned(f), args...)).
+template <class F>
+auto unpinned(F f) {
+  return [f = std::move(f)](auto&&... a) mutable {
+    start_cpus();
+    return f(std::forward<decltype(a)>(a)...);
+  };
+}
 
 // The Python side's paths are UTF-8, and Windows reads a narrow path in the ANSI code page (a model under a user
 // directory with other letters would not open): the path for the standard library's streams, the wide string of the

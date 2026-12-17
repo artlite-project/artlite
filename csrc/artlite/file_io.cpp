@@ -17,6 +17,7 @@
 #include "artlite/memory.h"
 #include "artlite/platform.h"
 #include "artlite/shim.h"
+#include "platform.h"
 
 namespace artlite {
 
@@ -58,13 +59,13 @@ void read_file(shim_xdna::bo& buf, size_t offset, const std::string& path, uint6
   std::vector<std::thread> pool;
   for (unsigned t = 1; t < threads; t++) {
     size_t a = std::min(nbytes, t * step), b = std::min(nbytes, a + step);
-    pool.emplace_back([&, t, a, b] {
+    pool.emplace_back(platform::unpinned([&, t, a, b] {
       try {
         copy_range(file, dst + a, file_offset + a, b - a);
       } catch (...) {
         errors[t] = std::current_exception();
       }
-    });
+    }));
   }
   try {
     copy_range(file, dst, file_offset, std::min(nbytes, step));

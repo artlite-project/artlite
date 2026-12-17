@@ -30,7 +30,10 @@ region's last tile.
 An MoE layer's experts are slab regions (``slabs``, after the column-major or region-major regions): one block per
 expert half instead of per column (``Region.cols``), the layer's slab regions back to back in a half (``_add_slab``),
 so that expert e's two halves (blocks 2 e, 2 e + 1) are one contiguous run of the image that a decode column streams
-whole.
+whole. An image of an expert pool (``pool`` C > 0: ``moe.pool``) lays out a layer's slab regions for C experts (its
+slots: expert runs, slot s at ``Region.offset`` + 2 s ``col_stride``) and after the layers' slots a staging area of
+``staging`` expert runs of the largest layer's size (a prefill chunk's experts that are not resident); ``pack``
+leaves them out, and ``place`` turns a layer's ``expert_blocks`` into the blocks of chosen experts in chosen runs.
 """
 
 from dataclasses import dataclass, field, replace
@@ -291,15 +294,18 @@ class TileImage:
 
     def __init__(self, gguf: GGUFFile, *, kc: int, payload: int, tile_bytes: int, vocab: int,
                  max_rows: dict[str, int] | None = None, column_major: bool = False, tails: frozenset[str] = frozenset(),
-                 qtails: bool = False):
+                 qtails: bool = False, pool: int = 0):
         """kc: the K chunk of a tile (columns); payload: the elements of an activation object's payload (the K groups);
         tile_bytes: the object size (0: chosen from the file's formats, ``choose_tile_bytes``); max_rows: the rows of
         a format's tile at most (default: the format's); column_major: the layout (module docstring); tails: the regions
         (names) whose input of half a chunk short of whole chunks is a ``Region.half`` region, its blocks of one tile
         format read in the super-block split ``pt`` blocks; qtails: every input of whole super-blocks that ends inside
-        its last chunk is a ``Region.qt`` region (one K group)."""
+        its last chunk is a ``Region.qt`` region (one K group); pool: the experts of an MoE layer's slots (0: all of
+        them; module docstring)."""
         self.gguf, self.kc, self.nsb, self.payload, self.vocab = gguf, kc, kc // 256, payload, vocab
-        self.tails, self.qtails = tails, qtails
+        self.tails, self.qtails, self.pool = tails, qtails, pool
+        # (``pool``: the staging area's runs, its offset, an expert run's bytes)
+        self.staging = self.staging_at = self.run_bytes = 0
         self.tile_bytes = tile_bytes or self._choose_tile_bytes()
         mr = max_rows or {}
         self.R = {f: FORMATS[f].rows(self.tile_bytes, self.nsb, mr.get(f, 0)) for f in FORMATS
@@ -449,10 +455,15 @@ class TileImage:
             half = sum(r.col_bytes for r in rs)
             off = end
             for r in rs:
-                assert r.cols == rs[0].cols
+                assert r.cols == rs[0].cols and not (self.pool and r.data), (r.name, self.pool)
                 r.offset, r.col_stride = off, half
                 off += r.col_bytes
-            end += rs[0].cols * half
+            assert self.pool <= rs[0].cols // 2, (self.pool, rs[0].cols)
+            end += (2 * self.pool or rs[0].cols) * half
+            self.run_bytes = max(self.run_bytes, 2 * half)
+        if self.pool and self.slabs:  # (the staging area: a layer's experts that its slots do not hold)
+            self.staging_at, self.staging = end, self.slabs[0].cols // 2 - self.pool
+            end += self.staging * self.run_bytes
         self.nbytes = -(-(end + PAD) // 4096) * 4096
         self._index = {(r.layer, r.name): r for r in self.regions + self.slabs}
 
@@ -555,9 +566,9 @@ class TileImage:
         data regions (``_fill_data``). Every byte goes straight into DRAM (``memory::stream_copy``): a device buffer
         packed so needs no flush. Tensors computed on read (a checkpoint's re-ordered projections,
         ``GGUFFile.computed``) are computed once each, ``COMPUTED_BYTES`` of them at a time, and the file's pages they
-        were computed from given back after each batch."""
+        were computed from given back after each batch. An expert pool's slots stay as they are (``expert_blocks``)."""
         assert out.dtype == np.uint8 and out.size >= self.nbytes
-        blocks = [(r, b) for r in self.regions + self.slabs for b in r.blocks]
+        blocks = [(r, b) for r in self.regions + ([] if self.pool else self.slabs) for b in r.blocks]
         paro = [x for x in blocks if any(self._paro(t) for t in x[1].tensors)]
         # (a half-precision head's Q4_0 plane: rows quantized here, ``decode.screen``)
         paro += [x for x in blocks if any(derived(x[1].fmt, self.qtype(t)) for t in x[1].tensors)]
@@ -595,6 +606,23 @@ class TileImage:
                 del self._own[t]
                 self.gguf.release(t)
         self._fill_data(out)
+
+    def expert_blocks(self, layer: int) -> list[tuple[Region, tuple]]:
+        """An MoE layer's slab blocks for ``_native.pack_tiles`` (``_native_blocks``), each with its region (their rows
+        those of every half: ``place`` picks an expert's)."""
+        return [(r, x) for r in self.slabs if r.layer == layer for b in r.blocks for x in self._native_blocks(r, b)]
+
+    def place(self, blocks: list[tuple[Region, tuple]], experts: list[tuple[int, int]]) -> list[tuple]:
+        """``expert_blocks``' blocks of the experts (e, at): expert e's two halves into the run at byte ``at`` of the
+        image (a slot's, or the staging area's)."""
+        base = blocks[0][0].offset - next(r.offset for r in self.slabs if r.layer == blocks[0][0].layer)
+        assert base == 0, base  # (the layer's first slab region)
+        out = []
+        for r, x in blocks:
+            rel = r.offset - blocks[0][0].offset  # (the region's first byte in a half)
+            for e, at in experts:
+                out.append((*x[:8], at + rel, *x[9:11], np.ascontiguousarray(x[11][2 * e:2 * e + 2]), *x[12:]))
+        return out
 
     def paro_rows(self, name: str) -> QTensor:
         """A PARO linear's rows of blocks for the packer (``paro.ParoTensor.blocks``), its K in the storage order of its

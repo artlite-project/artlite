@@ -13,6 +13,7 @@
 
 #include "artlite/dequant.h"
 #include "artlite/error.h"
+#include "platform.h"
 
 namespace artlite {
 
@@ -111,7 +112,7 @@ void engram_gather(std::string_view qtype, const uint8_t* table, size_t table_ro
     return;
   }
   std::vector<std::thread> ts;
-  for (size_t i = 1; i < nt; i++) ts.emplace_back(run, n * i / nt, n * (i + 1) / nt);
+  for (size_t i = 1; i < nt; i++) ts.emplace_back(platform::unpinned(run), n * i / nt, n * (i + 1) / nt);
   run(0, n / nt);
   for (auto& t : ts) t.join();
 }

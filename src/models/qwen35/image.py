@@ -134,7 +134,7 @@ class QwenImage(HcImage, RotatedImage, MoeImage, TileImage):
     def __init__(self, gguf: GGUFFile, cfg: QwenConfig | None = None, *, layers: list[int] | None = None,
                  vocab: int | None = None, tile_bytes: int = 0, mtp: bool = True, tails: bool = True,
                  pairs: bool = True, dflash: tuple[int, ...] | None = None, rotated: bool = False, eight: bool = False,
-                 sixteen: bool = False):
+                 sixteen: bool = False, pool: int = 0):
         """layers: the layers to lay out (default: all); vocab: LM rows (default: the padded vocabulary; tests take
         fewer: the ids below it, ``n_ids``, and with an MTP block the drafter's table besides); mtp: the MTP block's regions
         (False: the drafter head's rows alone, a DFlash2 drafter reads them and not the block); tails: a dense model's
@@ -145,7 +145,8 @@ class QwenImage(HcImage, RotatedImage, MoeImage, TileImage):
         MTP drafter, ``draft.DraftImage``); eight: its design runs steps of 8 slots (``overlay.slots_of``), whose code
         pages every format past two: the head screened whatever its file's count of formats (``decode.screen.screened``;
         unsloth's Qwen3.5-9B: its F32 GDN alpha and beta a fourth, BFP16); sixteen: its design runs steps of 16 slots
-        (K groups of ``max_k_of(16)``)."""
+        (K groups of ``max_k_of(16)``); pool: an MoE layer's expert slots (``decode.image``'s ``pool``: ``moe.pool``;
+        0: every expert resident)."""
         self.cfg = cfg = cfg or QwenConfig.from_gguf(gguf)
         self.layers = list(range(cfg.num_hidden_layers)) if layers is None else list(layers)
         H, I = cfg.hidden_size, cfg.intermediate_size
@@ -166,7 +167,7 @@ class QwenImage(HcImage, RotatedImage, MoeImage, TileImage):
         self.slots_k = 16 if sixteen else SLOTS  # (the design whose K groups the chunk groups follow: ``contiguous``)
         super().__init__(gguf, kc=KC, payload=payload(H, cfg.moe),
                          tile_bytes=tile_bytes or OBJ_BYTES, vocab=vocab,
-                         tails=TAILS if tails and not cfg.moe else frozenset())
+                         tails=TAILS if tails and not cfg.moe else frozenset(), pool=pool)
         assert H % (64 * COLS) == 0 and I % (64 * COLS) == 0
         assert cfg.ssm_k_heads % COLS == 0 and cfg.num_attention_heads % COLS == 0
         assert cfg.num_key_value_heads * cfg.head_dim % (COLS * 64) == 0

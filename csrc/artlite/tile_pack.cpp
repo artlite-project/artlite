@@ -1118,7 +1118,7 @@ void pack_tiles(uint8_t* out, size_t out_size, const std::vector<PackBlock>& blo
         throw Error(std::format("pack_tiles: block {}: row {} of {} stacked rows", bi, b.rows[i], indices));
     max_S = std::max(max_S, b.S);
     // (a pair's row tiles in one item: its tail tile packs both)
-    const int64_t q = kItemRows / tile_rows;
+    const int64_t q = (opt.item_rows > 0 ? opt.item_rows : kItemRows) / tile_rows;
     const int64_t step = b.pair ? std::max<int64_t>(2, q / 2 * 2) : b.qt ? std::max<int64_t>(qg, q / qg * qg)
                                                                          : std::max<int64_t>(1, q), tiles = b.n / tile_rows;
     for (int c = 0; c < b.cols; c++)

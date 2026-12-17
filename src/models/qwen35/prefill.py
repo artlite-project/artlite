@@ -815,7 +815,8 @@ class QwenPrefill(ChunkPrefill):
         key = ("fresh", T) if fresh else self._chunk_key(T, p0)
         hooks = dict(hooks or {})
         for L, (_, i_e, i_g) in self._moe_marks.get(self._split_key(T, key), ()):
-            hooks[i_e] = functools.partial(self.moe.host_route, L, n=n, T=T, dev=dev, lib=self.lib)
+            hooks[i_e] = functools.partial(self.moe.host_route, L, n=n, T=T, dev=dev, lib=self.lib,
+                                           pool=self.ov.expert_pool)
             hooks[i_g] = functools.partial(self.moe.host_streams, L, n=n, T=T, dev=dev, lib=self.lib)
         self._launch(T, p0, self.params(T, p0, n, self._cs_row(p0, n) if self.att else None), hooks or None, key=key)
         for d in self.drafters:

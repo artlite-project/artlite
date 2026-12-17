@@ -355,11 +355,13 @@ class ExpertGemmOperator(GemmQdOperator):
 
     def streams(self, experts: list[np.ndarray], active: list[np.ndarray], *, cb: list[int], slab: int,
                 slab_stride: int, c_address: list[int], a_address: list[int], out: list[np.ndarray],
-                expert_stride: int = 0, col0: int = 0) -> list[np.ndarray]:
+                expert_stride: int = 0, col0: int = 0, runs: np.ndarray | None = None) -> list[np.ndarray]:
         """``stream`` of several columns (their blocks computed together): per column its experts, active flags,
         addresses and output array (the column's whole control buffer: the marker panel at its end); returns each
         column's words. ``expert_stride``: bytes from an expert's slab to the next's (default 2 ``slab_stride``: its
-        two halves; Inkling's: the units' run); ``col0``: a gate / up's first column of H (``drain_taps``)."""
+        two halves; Inkling's: the units' run); ``col0``: a gate / up's first column of H (``drain_taps``); ``runs``:
+        per expert its slab's bytes from ``slab`` instead (an image of an expert pool: its slot's or staging run,
+        ``moe.pool``)."""
         n = np.array([len(e) for e in experts])
         assert ((1 <= n) & (n <= self.cap)).all()
         e = np.concatenate(experts).astype(np.int64)
@@ -371,7 +373,9 @@ class ExpertGemmOperator(GemmQdOperator):
               for ac in (False, True)]
         blocks = (4 * (k % 2) + 2 * last + act).astype(np.int32)
         marker = [x + 4 * (self.cb_words - MARKER) for x in cb]
-        bases = np.stack([slab + e * (expert_stride or 2 * slab_stride), np.asarray(c_address, np.int64)[col] + 2 * self.c_slot * k,
+        at = e * (expert_stride or 2 * slab_stride) if runs is None else np.asarray(runs, np.int64)[e]
+        assert (at >= 0).all(), "an expert without a run"
+        bases = np.stack([slab + at, np.asarray(c_address, np.int64)[col] + 2 * self.c_slot * k,
                           np.asarray(a_address, np.int64)[col] + 2 * self.a_slot * k,
                           np.asarray(marker, np.int64)[col]], 1)
         # (block k acquires its set's lock for chunk k - 2's drains: an object each of row 0's, of rows 1 and 2's if

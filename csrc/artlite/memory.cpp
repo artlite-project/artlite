@@ -1,4 +1,5 @@
 #include "artlite/memory.h"
+#include "platform.h"
 
 #include <emmintrin.h>
 
@@ -61,7 +62,7 @@ void populate_zeroed(void* mem_, size_t n) {
     }
   };
   std::vector<std::thread> pool;
-  for (unsigned t = 1; t < threads; t++) pool.emplace_back(work, t);
+  for (unsigned t = 1; t < threads; t++) pool.emplace_back(platform::unpinned(work), t);
   work(0);
   for (auto& th : pool) th.join();
   for (auto& e : errors)

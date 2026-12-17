@@ -7,6 +7,7 @@
 // and the pass runs at the rate the logits come from memory.
 
 #include "artlite/sampling.h"
+#include "platform.h"
 
 #include <immintrin.h>
 
@@ -637,9 +638,9 @@ void q4_0_rows(const uint16_t* x, bool bf16, size_t stride, size_t n, size_t col
   const unsigned nt = std::max(1u, threads ? threads : std::thread::hardware_concurrency() / 2);
   std::vector<std::thread> pool;
   for (unsigned t = 0; t < nt; t++)
-    pool.emplace_back([=] {
+    pool.emplace_back(platform::unpinned([=] {
       for (size_t i = n * t / nt; i < n * (t + 1) / nt; i++) q4_0_row(x + i * stride, bf16, cols, out + i * rb);
-    });
+    }));
   for (auto& t : pool) t.join();
 }
 

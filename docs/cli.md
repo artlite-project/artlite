@@ -54,6 +54,7 @@ generation speeds go to stderr.
 | `-md FILE`, `--spec-draft-model` | the drafter's GGUF file in place of the one found by name (an MTP, a DFlash2, a DSpine or a DSpark drafter, by its architecture) |
 | `--spec-draft-n-max N` | draft tokens per step at most, from the prompt or the drafter (default and at most: the step's slots - 1, 3 or Qwen3.8 27B's 7; 0: steps of one token, no drafter loaded) |
 | `--kv-k single`, `--kv-k hilo` | the KV cache's K precision (Llama, Qwen3, Gemma 4, LFM3), below |
+| `--moe-slots N` | an MoE model's experts per layer in the weights on the NPU (Qwen4 35B-A3B, Qwen3.6 35B-A3B; default 0: all of them), the others packed from the model file when a token routes to them: less memory, below |
 | `--mmproj FILE` | the vision or speech encoder's file (Qwen3.5 / 3.6 / 3.8: `mmproj-<model>-BF16.gguf`, or a checkpoint directory: its vision tower; MiniCPM-V 4.7: `mmproj-model-f16.gguf`; LFM3-VL-2B: `mmproj-LFM3-VL-2B-BF16.gguf`; LFM3-Audio-2B: `mmproj-LFM3-Audio-2B-Q8_0.gguf`; LFM3-Omni-2B: `mmproj-LFM3-Omni-2B-Q8_0.gguf`; Inkling 2 Mini: `mmproj-F16.gguf`): images, videos or audio in the prompt |
 | `--image FILE` | an image (repeatable), where the prompt has `<__media__>` (llama.cpp's marker), else before it ([Qwen](models/qwen35.md#images-qwen35--36--38-qwen4), [MiniCPM-V 4.7](models/qwen35.md#images-minicpm-v-47), [LFM3-VL-2B](models/lfm3.md#lfm3-vl-2b-images), [Inkling 2](models/inkling2.md#images)) |
 | `--video FILE` | a video (repeatable; [LFM3-VL-2B, LFM3-Omni-2B](models/lfm3.md#videos); FFmpeg's `ffmpeg` and `ffprobe` on PATH), where the prompt has `<__media__>`, else before it, after the images; LFM3-Omni hears its soundtrack |
@@ -88,6 +89,17 @@ nothing does. A draft is kept only where the model's own
 token at its position is that draft, so the text is the one without drafts (greedy: the same tokens, except at near
 ties on Qwen3.6 35B-A3B and Occamy, whose steps of several tokens sum their experts in another order). The summary on
 stderr counts each kind's draft tokens and the accepted ones.
+
+`--moe-slots` trades speed for memory on a machine whose RAM does not hold the model, as llama.cpp's MoE cache does
+(`--moe-cache-mib`), but every expert still runs on the NPU. The weights hold N of each MoE layer's experts; an expert
+that a token routes to and that no slot holds is packed from the model file into the least recently used slot, between
+the decode step's layers, and a prompt's chunk packs the experts it uses before each layer. Every routed expert runs,
+so the text is the one with all experts in memory. Qwen4 35B-A3B UD-IQ4_XS at 128 of 256 slots (Strix Halo): 11.2 GB
+of weights instead of 20.1; loaded, the process holds 14.3 GB instead of 22.8 for a 1K prompt and 15.7 instead of
+25.4 for a 32K one (a prompt adds the file pages it reads: reclaimable); decode 18.8 tokens/s at 1K instead of 21.3
+and 17.7 at 32K instead of 20.0; a 1K prompt takes 2.0 s instead of 1.0, a 32K one 29.5 s instead of 24.4. A miss
+costs ~0.2 ms while the system's file cache holds the model file, ~1.4 ms read from the disk; the summary on stderr
+counts them. It runs without a drafter, one sequence at a time.
 
 ## Images
 

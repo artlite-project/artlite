@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "artlite/error.h"
+#include "platform.h"
 
 namespace artlite {
 
@@ -90,7 +91,7 @@ void awq_rows(uint8_t* out, const AwqSource& s, unsigned threads) {
       if (!error) error = std::current_exception();
     }
   };
-  for (unsigned t = 1; t < nt; t++) pool.emplace_back(work);
+  for (unsigned t = 1; t < nt; t++) pool.emplace_back(platform::unpinned(work));
   work();
   for (auto& t : pool) t.join();
   if (error) std::rethrow_exception(error);

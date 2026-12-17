@@ -74,7 +74,10 @@ NPUs" (GEMM design and evaluation on XDNA / XDNA2).
   DMA streams; a DMA link also lost whole 1 KB BDs) or 512-bit cascade words. A transfer within one column (N -> S
   cascades included) pauses and resumes exactly. The same binaries fail in `performance` and are exact in `turbo`, at
   the same clock: the firmware's gating causes it, not the compilers. End a dispatch only after its transfers between
-  columns have arrived.
+  columns have arrived. Fills from DDR are not safe either: a decode step cut into parts (`overlay.Sequence.cut`)
+  where an MoE layer's sdown weights and inputs, each column's shim feeding its own cores, were still on their way
+  went wrong at some steps (power mode `default`). Cut after a sync on the drains of what the fills fed, with nothing
+  in flight (`moe.steps`).
 - DMA channels per tile: compute and shim tiles have 2 S2MM + 2 MM2S; memory tiles have 6 S2MM + 6 MM2S. [AM027,
   GEMM-gen]
 - A core reads and writes its own data memory and the data memories of its north, south and west neighbours (shared
