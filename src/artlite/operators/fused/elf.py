@@ -43,7 +43,8 @@ class FusedElf:
         configuration's writes inlined."""
         self.name = name
         self.runlist = list(runlist)
-        self.layout = BufferLayout(self.runlist, inputs=inputs, outputs=outputs, sizes=sizes or {}, external=external)
+        self.layout = BufferLayout(self.runlist, inputs=inputs, outputs=outputs, sizes=sizes, external=external,
+                                   per_entry=self.LIBRARY)
         self.layout.check_limit(layout.SEGMENT_BYTES)
         self.segments = scratch_segments((self.layout.span(n) for _, *names in self.runlist for n in names),
                                          layout.SEGMENT_BYTES)

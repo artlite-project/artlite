@@ -47,7 +47,7 @@ from artlite.operators.design import COLS
 from artlite.operators.util import arg_bytes
 from artlite.prefill import attn as PA
 from artlite.prefill import gemm as PG
-from artlite.prefill.chunks import PIECE_BUDGET_S, ChunkPrefill
+from artlite.prefill.chunks import PIECE_BUDGET_S, ChunkPrefill, heads_ref, positions_bound
 from artlite.prefill.dflash import DFlashPrefill
 from artlite.prefill.drafter import DrafterPrefill
 from artlite.prefill.norm import PrefillNormOperator
@@ -94,10 +94,13 @@ class FlintPrefill(ChunkPrefill):
         self.kv_layers = list(self.layers)  # (every layer has a separate cache and ring)
         self.shape = s
         self.group = s.pg
-        self.cs_rows = ov.max_positions + MAX_T
+        bound = positions_bound(ov.max_positions, self.cfg.max_position_embeddings)
+        self.cs_rows, self.cs_bound = ov.max_positions + MAX_T, bound + MAX_T  # (the table's rows, the operators')
         self.pad = KV_PAD // s.pg * s.group  # (the attention's KV arguments past a layer's caches: the overlay's padding)
         self.prep_pad = SUB // s.pg * s.group  # (the preps': a sub-chunk's groups, as ``LfmPrefill``'s)
-        self.kv_bytes = {cfg.kinds[L]: ov.kv_bytes(L) for L in self.layers}  # (per KV head, a guard included)
+        # (per KV head, a guard included: the operators' at the library's bound, the overlay's pitch per run)
+        self.kv_bytes = {cfg.kinds[L]: ov.kv_bytes(L, bound) for L in self.layers}
+        self.kv_pitch = {cfg.kinds[L]: ov.kv_bytes(L) for L in self.layers}
         self.kv0 = {"swa": ov.guard * s.group, "full": 0}
         self.win = {"swa": cfg.sliding_window, "full": 0}
         self.wrap = {"swa": ov.kinds[0].wrap, "full": 0}  # (a ring's chunks: within one turn of it, ``fits``)
@@ -175,7 +178,7 @@ class FlintPrefill(ChunkPrefill):
             for pt in {self._pt(T) for T in self.sizes if self._t(T) == t}:
                 if (k, lay.key, pt) not in preps:
                     preps[(k, lay.key, pt)] = PA.PrepOperator(
-                        T=pt, shape=self.shape, layout=lay, kv_bytes=self.kv_bytes[k], cs_positions=self.cs_rows,
+                        T=pt, shape=self.shape, layout=lay, kv_bytes=self.kv_bytes[k], cs_positions=self.cs_bound,
                         kv_pad=self.prep_pad, norm=True, eps=eps, kv0=self.kv0[k], wrap=self.wrap[k])
         return SimpleNamespace(
             plans=plans, d_pitch=dp, f_part=f_part, rb_y=2 * COLS * dp, preps=preps,
@@ -253,14 +256,16 @@ class FlintPrefill(ChunkPrefill):
             rl += [(g.op, tok("PXN", j, g.op, i=0), self._w(g), tok("G", j, g.op, i=2, row=rg))
                    for g in p_in.gemms for j in range(S)]
             prep = o.preps[(kind, p_in.layout.key, pt)]
-            kv0, kvb = ov.kv_off[L], arg_bytes(prep, 3)
+            kv0, pitch = ov.kv_off[L], self.kv_pitch[kind]
             gb = pt // s.pg * s.group  # (a block's cache groups)
+            kv = [heads_ref("KV", kv0 + b * gb, heads=s.kvh, pitch=pitch, pad=self.prep_pad) for b in range(T // pt)]
             cs = "CSS" if kind == "swa" else "CSF"
             nw = f"NW[{i * self.nw}:{(i + 1) * self.nw}]"
             rl += [(prep, tok("G", 0, prep, i=0, row=rg, extra=b * pt * rg), sl(cs, b * pt * 4 * s.hd, prep, i=1),
-                    tok("QS", 0, prep, i=2, extra=b * pt * self.rb["QS"]), f"KV[{kv0 + b * gb}:{kv0 + b * gb + kvb}]", nw)
+                    tok("QS", 0, prep, i=2, extra=b * pt * self.rb["QS"]), kv[b], nw)
                    for b in range(T // pt)]
-            rl += [(at, sl("QS", j * at.T * self.rb["QS"], at, i=0), f"KV[{kv0}:{kv0 + arg_bytes(at, 1)}]",
+            rl += [(at, sl("QS", j * at.T * self.rb["QS"], at, i=0),
+                    heads_ref("KV", kv0, heads=s.kvh, pitch=pitch, pad=self.pad),
                     sl("A", j * at.T * self.rb["A"], at, i=2), f"SK[{i * self.sk}:{(i + 1) * self.sk}]")
                    for j, at in enumerate(self._attns(kind, T))]
             (g,) = o.plans[(L, "o")].gemms
@@ -309,6 +314,9 @@ class FlintPrefill(ChunkPrefill):
         for name, r in self.rb.items():  # (the GEMMs' padding rows past the last sub-chunk)
             if name in own:
                 own[name] = max(own[name], (self.sizes[-1] + 64) * r)
+        for name in ("CSS", "CSF"):  # (the tables, ``_bind``)
+            if name in own:
+                own[name] = self.cs_rows * PA.cs_table(np.zeros(self.shape.hd // 2), 1).nbytes
 
     def _external(self) -> set[str]:
         return set().union(*(d.external() for d in self.drafters))

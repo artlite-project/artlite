@@ -214,9 +214,12 @@ class AttentionOverlay(ModelOverlay):
         """The step's first header (its r slots: x from the host)."""
         return next(x for x in self.phases() if x[1] not in self.OPS and self._flags(*x) & F_POST)
 
-    def kv_bytes(self, L: int) -> int:
-        """Bytes of a KV head's cache of own-cache layer L (a sliding-window cache: with its guard)."""
-        return self.kinds[self.uses[L].kind].groups * self.G * self.T
+    def kv_bytes(self, L: int, positions: int = 0) -> int:
+        """Bytes of a KV head's cache of own-cache layer L (a sliding-window cache: with its guard); ``positions``: at
+        that capacity (a linear cache's; a ring's do not depend on it)."""
+        kind = self.kinds[self.uses[L].kind]
+        groups = kind.guard + -(-positions // kind.pg) if positions and not kind.wrap else kind.groups
+        return groups * self.G * self.T
 
     def kv_base(self, L: int, h: int) -> int:
         """Byte offset in KV of group 0 of KV head h's cache of own-cache layer L."""

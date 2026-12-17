@@ -58,7 +58,7 @@ from artlite.operators.design import COLS
 from artlite.operators.util import arg_bytes
 from artlite.prefill import attn as PA
 from artlite.prefill import gemm as PG
-from artlite.prefill.chunks import ChunkPrefill, norm_blocks
+from artlite.prefill.chunks import ChunkPrefill, heads_ref, norm_blocks, positions_bound
 from artlite.prefill.norm import PrefillNormOperator
 from artlite.prefill.rotate import OBJ as ROT_OBJ
 from artlite.prefill.rotate import PrefillRotOperator, row_floats
@@ -154,14 +154,17 @@ class LlamaPrefill(ChunkPrefill):
         super().__init__(overlay, tuple(t for t in sizes if t % ov.pg == 0 and t // pq <= 64))
         self.layers = ov.layers
         self.kv_layers = [0]  # (the overlay's rings: one state for every layer, key 0)
-        self.kv_bytes = ov.kv_bytes(ov.layers[0])  # (a KV head's cache of a layer: the same for every layer)
+        # (a KV head's cache of a layer, the same for every layer: the operators' at the library's bound, the overlay's
+        # pitch per run)
+        bound = positions_bound(ov.max_positions, self.cfg.max_position_embeddings)
+        self.kv_bytes, self.kv_pitch = ov.kv_bytes(ov.layers[0], bound), ov.kv_bytes(ov.layers[0])
         self.shape = s
         self.group = s.pg
         # the norms' panel rows: the K of the GEMMs that read them (``Region.K_in``: the hidden size, or padded to whole
         # K chunks, the padding columns never written: zero)
         self.kh = PG.input_k(ov.image, ("q", "k", "v", "gate", "up") if self.paro else ("qkv", "gate_up"))
         self._out_pitch = self.kh if self.kh != ov.H else 0
-        self.cs_rows = ov.max_positions + MAX_T
+        self.cs_rows, self.cs_bound = ov.max_positions + MAX_T, bound + MAX_T  # (the table's rows, the operators')
         self.pad = KV_PAD // s.pg * s.group  # (the KV arguments past a layer's caches: the overlay's padding)
         self._norm_ops: dict[tuple, PrefillNormOperator] = {}  # (one object per distinct norm)
         self._k_parts: dict[tuple, int] = {}  # (the output projections' K parts per region shape: plan_gemm)
@@ -241,7 +244,7 @@ class LlamaPrefill(ChunkPrefill):
             for pt in {self._pt(T) for T in self.sizes if self._t(T) == t}:
                 if (lay.key, pt) not in preps:
                     preps[(lay.key, pt)] = PA.PrepOperator(T=pt, shape=self.shape, layout=lay, kv_bytes=self.kv_bytes,
-                                                             cs_positions=self.cs_rows, kv_pad=self.pad,
+                                                             cs_positions=self.cs_bound, kv_pad=self.pad,
                                                              norm=cfg.qk_norm, eps=cfg.rms_norm_eps)
         o = _Ops(plans, rots, qt, pitch, dp, parts, f_part,
                  PrefillNormOperator(T=t, add=False, E=H, eps=cfg.rms_norm_eps, cols=self._norm_cols(t),
@@ -363,6 +366,9 @@ class LlamaPrefill(ChunkPrefill):
             C, c = int(g.a[2]), int(g.a[3])
             return sl("XR", (tk * C + 8 * c) * self.pr, g.op, i=0)
 
+        def kv(start: int) -> str:  # (a layer's KV heads from byte ``start`` of KV on)
+            return heads_ref("KV", start, heads=s.kvh, pitch=self.kv_pitch, pad=self.pad)
+
         if self.paro:
             rl += rot(self.layers[0], "qkv", "PXN", "XR")
         starts = []
@@ -374,13 +380,13 @@ class LlamaPrefill(ChunkPrefill):
             pt = self._pt(S * t)  # (the prep's blocks of the chunk)
             prep = o.preps[(o.plans[(L, "qkv")].layout.key, pt)]
             attn = (self.rattn if ring else self.pattn if packed else self.attn)[S * t]
-            kv0, kvb = ov.kv_off[L], arg_bytes(prep, 3)
+            kv0 = ov.kv_off[L]
             pg = pt // s.pg * s.group
             nw = [f"NW[{self.nw * li}:{self.nw * (li + 1)}]"] if self.nw else []
             rl += [(prep, tok("G", 0, prep, i=0, row=rg, extra=b * pt * rg), sl("CS", b * pt * 4 * s.hd, prep, i=1),
-                    tok("QS", 0, prep, i=2, extra=b * pt * rb["QS"]), f"KV[{kv0 + b * pg}:{kv0 + b * pg + kvb}]", *nw)
+                    tok("QS", 0, prep, i=2, extra=b * pt * rb["QS"]), kv(kv0 + b * pg), *nw)
                    for b in range(S * t // pt)]
-            rl.append((attn, sl("QS", 0, attn, i=0), f"KV[{kv0}:{kv0 + arg_bytes(attn, 1)}]", sl("A", 0, attn, i=2),
+            rl.append((attn, sl("QS", 0, attn, i=0), kv(kv0), sl("A", 0, attn, i=2),
                        *([sl("SEG", 0, attn, i=3)] if packed else [])))
             if self.paro:
                 rl += rot(L, "o", "A", "AR")
@@ -419,6 +425,7 @@ class LlamaPrefill(ChunkPrefill):
 
     def _own_sizes(self, own: dict[str, int]) -> None:
         own["F"] = own["F"] + max(o.f_part for o in self.ops.values())
+        own["CS"] = self.cs_rows * PA.cs_table(np.zeros(self.shape.hd // 2), 1).nbytes  # (the table, ``_bind``)
 
     def _bind(self) -> None:
         """The norms' parameter objects (NP), the q / k norms' weights (NW: Qwen3), the cos / sin table (CS)."""

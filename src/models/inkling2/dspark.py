@@ -215,8 +215,8 @@ class DSparkOverlay(AttentionOverlay):
     def ring(self, L: int, h: int) -> int:
         return super().ring(L % INJ, h)
 
-    def kv_bytes(self, L: int) -> int:
-        return super().kv_bytes(L % INJ)
+    def kv_bytes(self, L: int, positions: int = 0) -> int:
+        return super().kv_bytes(L % INJ, positions)
 
     def ranges(self, kind: int, p: int, n: int = 1) -> list[tuple[int, int]]:
         """(the cache range of a sub-step of n slots from p: to its last position's group, ``subs``; an injection's: its

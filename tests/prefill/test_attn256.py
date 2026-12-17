@@ -7,12 +7,14 @@ import numpy as np
 import pytest
 from ml_dtypes import bfloat16
 
+import artlite
 from artlite.decode import attn256 as AT
 from artlite.decode import kv as KV
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import QwenConfig, decision_gguf, qwen_gguf
 from artlite.operators import FusedOperator, bfp16
 from artlite.operators.design import COLS
+from artlite.operators.fused import Library
 from artlite.prefill import attn256 as AP
 from artlite.prefill import gemm as PG
 from models.qwen35.image import QwenImage
@@ -53,10 +55,11 @@ def _gate_sigmoid(slots: np.ndarray) -> np.ndarray:
     return np.moveaxis(g, -3, -2).reshape(*lead, 8, AP.HD)
 
 
-def _qs_slots(fused: FusedOperator, T: int, qc: int, qg: int) -> np.ndarray:
-    """QS (pass-major: [32 QG-token pass][column][token group 4 QG][Q | gate][head][SLOT]) as [column][token group][Q |
-    gate][head][SLOT] uint8."""
-    qs = fused.get_buffer("QS").view(np.uint8).reshape(T // (32 * qg), COLS, 4 * qg, 2, qc, AP.SLOT)
+def _qs_slots(fused: FusedOperator | np.ndarray, T: int, qc: int, qg: int) -> np.ndarray:
+    """QS (pass-major: [32 QG-token pass][column][token group 4 QG][Q | gate][head][SLOT]; a fused operator's, or its
+    bytes) as [column][token group][Q | gate][head][SLOT] uint8."""
+    qs = fused if isinstance(fused, np.ndarray) else fused.get_buffer("QS")
+    qs = qs.view(np.uint8).reshape(T // (32 * qg), COLS, 4 * qg, 2, qc, AP.SLOT)
     return np.ascontiguousarray(qs.swapaxes(0, 1)).reshape(COLS, T // 8, 2, qc, AP.SLOT)
 
 
@@ -117,6 +120,21 @@ def _prep_fused(s: _Setup) -> tuple[AP.AttnPrepOperator, FusedOperator]:
     fused.get_buffer("NRM").view(np.uint8)[:] = nrm.view(np.uint8)
     fused.get_buffer("KV")[:] = 0
     return op, fused
+
+
+def _lib_run(name: str, runlist: list[tuple], bufs: dict[str, np.ndarray], params: dict[str, int],
+             repeats: dict[object, int]) -> dict[str, np.ndarray]:
+    """A program of ``runlist`` in a library of its operators on device copies of ``bufs`` (with ``params`` and each
+    operator's copies of its repeat regions): the buffers' bytes after it."""
+    lib = Library(name, list(dict.fromkeys(op for op, *_ in runlist))).compile().load()
+    dev = artlite.Device()
+    dbuf = {k: artlite.from_numpy(v, dev) for k, v in bufs.items()}
+    raw = {k: getattr(v, "_raw", v) for k, v in dbuf.items()}
+    lib.set_params(params)
+    lib.run(lib.items(runlist, raw, repeats=repeats), bufs=list(raw.values()))
+    for v in dbuf.values():
+        v.sync_from_device()
+    return {k: v.numpy().view(np.uint8) for k, v in dbuf.items()}
 
 
 def _run(fused: FusedOperator, params: dict[str, int], G: np.ndarray) -> None:
@@ -606,15 +624,17 @@ def test_spark_attention(size: str, kind: str, T: int, p0: int) -> None:
 
 
 @pytest.mark.parametrize(("T", "p0", "band"), [(256, 512, AP.QSA_BAND), (256, 4352, AP.QSA_BAND),
-                                               (128, 8448, AP.QSA_BAND), (128, 12544, 1), (128, 12544, 2),
+                                               (128, 8448, AP.QSA_BAND), (128, 12544, 1), (128, 16640, 2),
                                                (128, 20736, 2)])
 def test_attn_qsa(T: int, p0: int, band: int) -> None:
-    """QSA's masked attention (``PrefillAttnOperator(qsa=)``; two streams: the 35B-A3B's shape) after AttnPrep, a chunk
-    at p0 after a random history: random selections (BM, a byte per query and cache group: per token group and group
-    none attended, all, or random bytes; each query's own block attended; a token group's first groups none) against
-    the exact masked attention of the cores' own operands; in window 0 (``qsa`` 1) and later (2: the full windows' task
-    repeated; past ``band`` of them, in bands: 3 and 4). Single P on random keys: rows of a few hundred keys peak as the 1B's (its 1.5e-2); with every block
-    selected (the unmasked path) the same data's error is the same (norm 1.06e-2 vs. 1.03e-2 masked, p0 512)."""
+    """QSA's masked attention (``PrefillAttnOperator(qsa=)``; two streams: the 35B-A3B's shape) after AttnPrep in a
+    library program, a chunk at p0 after a random history: random selections (BM, a byte per query and cache group: per
+    token group and group none attended, all, or random bytes; each query's own block attended; a token group's first
+    groups none) against the exact masked attention of the cores' own operands; in window 0 (``qsa`` 1) and later (2:
+    the full windows' task repeated; past ``band`` of them, the bands' repeat region copied, ``copies``: 2, 1 with a
+    last band of 2 windows, 2). Single P on random keys: rows of a few hundred keys peak as the 1B's (its 1.5e-2); with
+    every block selected (the unmasked path) the same data's error is the same (norm 1.06e-2 vs. 1.03e-2 masked, p0
+    512). The window count is the chunk's: a larger one (a library's) changes only the arguments' declared sizes."""
     path = qwen_gguf("Q4_K_M", "35B-A3B")
     require(path)
     g = GGUFFile(path)
@@ -624,21 +644,23 @@ def test_attn_qsa(T: int, p0: int, band: int) -> None:
     lay = PG.plan_phase(img, img.region(L, "attn_in"), T, pitch=PG.phase_pitch(img, "attn_in", T)).layout
     P, W = p0 + T, AP.QSA_WINDOW
     windows, kw = -(-P // (32 * W)), p0 // (32 * W)
-    ash = AT.AttnShape(cfg, P, a_bytes=img.tile_bytes)
+    ash = AT.AttnShape(cfg, 32 * W * windows, a_bytes=img.tile_bytes)  # (a last band's walk: to its windows' end)
     prep = AP.AttnPrepOperator(T=T, cfg=cfg, layout=lay, head_bytes=ash.head_bytes, cs_positions=P)
-    attn = AP.PrefillAttnOperator(T=T, cfg=cfg, head_bytes=ash.head_bytes, qsa=AP.qsa_kind(kw, band), windows=windows,
+    attn = AP.PrefillAttnOperator(T=T, cfg=cfg, head_bytes=ash.head_bytes, qsa=AP.qsa_kind(kw), windows=windows,
                                   band=band)
-    fused = FusedOperator(name=f"attn_qsa{attn.qsa}", runlist=[(prep, "G", "CS", "NRM", "QS", "KV"),
-                                                               (attn, "QS", "KV", "A", "BM")],
-                          input_args=["G", "CS", "NRM", "BM"], output_args=["A"]).compile()
-    fused.get_buffer("CS").view(np.uint8)[:] = AP.cs_table(cfg, P).view(np.uint8).reshape(-1)
+    rl = [(prep, "G", "CS", "NRM", "QS", "KV"), (attn, "QS", "KV", "A", "BM")]
+    sizes: dict[str, int] = {}
+    for op, *names in rl:
+        for spec, n in zip(op.get_arg_spec(), names, strict=True):
+            sizes[n] = max(sizes.get(n, 0), spec.nbytes)
+    bufs = {n: np.zeros(v, np.uint8) for n, v in sizes.items()}
+    bufs["CS"][:] = AP.cs_table(cfg, P).view(np.uint8).reshape(-1)
     qn = np.asarray(g.tensor(f"blk.{L}.attn_q_norm.weight").raw, np.float32).reshape(-1)
     kn = np.asarray(g.tensor(f"blk.{L}.attn_k_norm.weight").raw, np.float32).reshape(-1)
-    fused.get_buffer("NRM").view(np.uint8)[:] = np.concatenate([qn, kn]).astype(np.float32).view(np.uint8)
+    bufs["NRM"][:] = np.concatenate([qn, kn]).astype(np.float32).view(np.uint8)
     rng = np.random.default_rng(p0 + T)
     kvh, H, qc, hd = cfg.num_key_value_heads, cfg.num_attention_heads, cfg.num_attention_heads // COLS, AT.HD
-    kv = fused.get_buffer("KV").view(np.uint8).reshape(kvh, -1, AT.OBJS, AT.OBJ_BYTES)
-    kv[:] = 0
+    kv = bufs["KV"].reshape(kvh, -1, AT.OBJS, AT.OBJ_BYTES)
     for h in range(kvh):  # (the history: random K, V in the decode's layout)
         k = rng.standard_normal((p0, hd)) * kn[None]
         kv[h, :p0 // 32] = KV.kv_groups(k, rng.standard_normal((p0, hd)), AT.OBJ_BYTES, 1, dmajor=True)
@@ -650,13 +672,13 @@ def test_attn_qsa(T: int, p0: int, band: int) -> None:
     sel[:8, :10] = 0
     pos = p0 + np.arange(T)
     sel[np.arange(T), pos // 32] |= (1 << (pos // 4 % 8)).astype(np.uint8)
-    bm = fused.get_buffer("BM").view(np.uint8)
-    bm[:] = 0
-    bm[:windows * AP.QSA_PITCH * W].reshape(windows, AP.QSA_PITCH, W)[:, :T] = \
+    bufs["BM"][:windows * AP.QSA_PITCH * W].reshape(windows, AP.QSA_PITCH, W)[:, :T] = \
         sel.reshape(T, windows, W).transpose(1, 0, 2)
-    _run(fused, prep.params(p0) | attn.params(p0), rng.standard_normal((T, lay.N)))
-    A = bfp16.from_panels(fused.get_buffer("A"), T, H * hd).reshape(T, H, hd)
-    slots = _qs_slots(fused, T, qc, prep.qg)
+    bufs["G"][:] = rng.standard_normal((T, lay.N)).astype(bfloat16).view(np.uint8).reshape(-1)
+    out = _lib_run(f"t_attn_qsa{attn.qsa}", rl, bufs, prep.params(p0) | attn.params(p0), {attn: attn.copies(p0)})
+    A = bfp16.from_panels(out["A"].view(bfloat16), T, H * hd).reshape(T, H, hd)
+    kv = out["KV"].reshape(kvh, -1, AT.OBJS, AT.OBJ_BYTES)
+    slots = _qs_slots(out["QS"], T, qc, prep.qg)
     q = _q_panels(slots[:, :, 0]).transpose(0, 2, 1, 3, 4).reshape(H, T, hd) * (16 / np.log2(np.e))
     sg = _gate_sigmoid(slots[:, :, 1]).transpose(0, 2, 1, 3, 4).reshape(H, T, hd)
     keys = np.arange(P)

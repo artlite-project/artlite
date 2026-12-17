@@ -123,8 +123,9 @@ class PrepOperator(ArtcOperator):
 
     def get_arg_spec(self) -> list[ArgSpec]:
         nw = [ArgSpec("in", (self.nw_bytes(self.shape.hd) // 2,), bfloat16)] if self.norm else []
-        return [ArgSpec("in", (self.T * self.layout.N,), bfloat16), ArgSpec("in", (self.n_cs,), bfloat16),
-                ArgSpec("out", (self.n_qs,), bfloat16), ArgSpec("out", (self.n_kv,), bfloat16), *nw]
+        return [ArgSpec("in", (self.T * self.layout.N,), bfloat16), ArgSpec("in", (self.n_cs,), bfloat16, bound=True),
+                ArgSpec("out", (self.n_qs,), bfloat16),
+                ArgSpec("out", (self.n_kv,), bfloat16, heads=self.shape.kvh, pitch=self.kv_bytes, bound=True), *nw]
 
     def params(self, p0: int) -> dict[str, int]:
         """The scratchpad parameters of a chunk at position p0 (a group start)."""

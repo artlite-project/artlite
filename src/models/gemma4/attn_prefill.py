@@ -61,6 +61,7 @@ from . import attn as AT
 
 OBJ = 9216  # a cache object
 QH = AT.QH  # query heads per KV head
+KVH = COLS // QH  # KV heads of a layer
 WINDOW_GROUPS = 17  # groups a sliding-window pass streams (the window's 16 before the pass's group, then that group)
 # scratchpad parameters
 QA_CS = {256: "g4_cs_s", 512: "g4_cs_f"}  # bf16 offset of the chunk's rows in the cos / sin table
@@ -187,10 +188,11 @@ class GemmaPrepOperator(ArtcOperator):
     def get_arg_spec(self) -> list[ArgSpec]:
         k = self.kind
         return [ArgSpec("in", (self.T * self.layout.N,), bfloat16),
-                ArgSpec("in", (self.n_cs,), bfloat16),
+                ArgSpec("in", (self.n_cs,), bfloat16, bound=True),
                 ArgSpec("in", (8 * 4 * k.rot,), bfloat16),
                 ArgSpec("out", (self.n_qs,), bfloat16),
-                ArgSpec("out", (COLS // QH * self.kv_bytes // 2,), bfloat16)]
+                ArgSpec("out", (COLS // QH * self.kv_bytes // 2,), bfloat16, heads=COLS // QH, pitch=self.kv_bytes,
+                        bound=True)]
 
     def params(self, p0: int, guard: int) -> dict[str, int]:
         """The scratchpad parameters of a chunk at position p0 (``guard``: the cache's groups before group 0)."""
@@ -353,7 +355,8 @@ class GemmaAttnOperator(ArtcOperator):
     def get_arg_spec(self) -> list[ArgSpec]:
         hd = self.kind.hd
         return [ArgSpec("in", (self.n_qs,), bfloat16),
-                ArgSpec("in", ((COLS // QH * self.kv_bytes + self.kv_pad) // 2,), bfloat16),
+                ArgSpec("in", ((COLS // QH * self.kv_bytes + self.kv_pad) // 2,), bfloat16, heads=COLS // QH,
+                        pitch=self.kv_bytes, bound=True),
                 ArgSpec("out", (self.n_pass * self.pq * COLS * hd * 9 // 16,), bfloat16)]
 
     def params(self, p0: int) -> dict[str, int]:

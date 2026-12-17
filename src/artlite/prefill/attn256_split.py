@@ -130,7 +130,8 @@ class SplitAttnOperator(ArtcOperator):
     def get_arg_spec(self) -> list[ArgSpec]:
         T = self.T
         return [ArgSpec("in", (COLS * T // 8 * 2 * SL,), bfloat16),
-                ArgSpec("in", ((self.kvh * self.head_bytes + self.kv_pad) // 2,), bfloat16),
+                ArgSpec("in", ((self.kvh * self.head_bytes + self.kv_pad) // 2,), bfloat16, heads=self.kvh,
+                        pitch=self.head_bytes, bound=True),
                 ArgSpec("out", (panel_elems(T * self.H * HD),), bfloat16)]
 
     def params(self, p0: int, n: int = 0) -> dict[str, int]:

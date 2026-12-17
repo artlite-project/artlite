@@ -92,7 +92,7 @@ from artlite.operators.util import arg_bytes
 from artlite.prefill import attn256 as AP
 from artlite.prefill import attn256_split as SPA
 from artlite.prefill import gemm as PG
-from artlite.prefill.chunks import PIECE_BUDGET_S, ChunkPrefill
+from artlite.prefill.chunks import PIECE_BUDGET_S, ChunkPrefill, heads_ref, positions_bound
 from artlite.prefill.dflash import DFlashPrefill
 from artlite.prefill.drafter import DrafterPrefill
 from artlite.prefill.norm import PrefillNormOperator
@@ -196,7 +196,11 @@ class QwenPrefill(ChunkPrefill):
         # (a DFlash2 drafter's rows of the prompt: ``prefill.dflash``)
         self.fp = DFlashPrefill(dflash, self, x=self.TAP_X) if dflash is not None else None
         self.drafters: list[DrafterPrefill] = [d for d in (self.dp, self.fp) if d is not None]
-        hb, pad = overlay.ash.head_bytes, self.kv_pad
+        # (a KV head's cache: the operators' at the library's bound, the overlay's pitch per run; the cos / sin table's
+        # rows: theirs)
+        self.pos_bound = positions_bound(overlay.max_positions, self.cfg.max_position_embeddings)
+        self.hb = hb = overlay.ash.cache_bytes(self.pos_bound)
+        pad = self.kv_pad
         self.attn = {T: SPA.SplitAttnOperator(T=T, cfg=cfg, head_bytes=hb, kv_pad=pad) if self._split(T) else
                      AP.PrefillAttnOperator(T=T, cfg=cfg, head_bytes=hb, causal=cfg.causal, pp=2 if precise else 1,
                                             kv_pad=pad)
@@ -402,10 +406,10 @@ class QwenPrefill(ChunkPrefill):
         """(its cos / sin table: the text positions, its tokens' rows past them for a chunk's own rows: ``_cs_row``,
         whose parameter is every prep's; a split chunk's: per ``SPLIT_PREP`` tokens, the split attention's passes)"""
         if self._split(T):
-            return self._op(AP.AttnPrepOperator, lay, T=SPLIT_PREP, head_bytes=self.ov.ash.head_bytes,
-                            cs_positions=self.ov.max_positions + SPLIT_PREP, qg=SPA.QG, kv_pad=self.prep_pad)
-        return self._op(AP.AttnPrepOperator, lay, T=self._t(T), head_bytes=self.ov.ash.head_bytes,
-                        cs_positions=self.ov.max_positions + SUB, kv_pad=self.prep_pad)
+            return self._op(AP.AttnPrepOperator, lay, T=SPLIT_PREP, head_bytes=self.hb,
+                            cs_positions=self.pos_bound + SPLIT_PREP, qg=SPA.QG, kv_pad=self.prep_pad)
+        return self._op(AP.AttnPrepOperator, lay, T=self._t(T), head_bytes=self.hb, cs_positions=self.pos_bound + SUB,
+                        kv_pad=self.prep_pad)
 
     def _rows(self) -> None:
         """Bytes per token of the chunk's buffers (G and A: per phase kind)."""
@@ -626,15 +630,15 @@ class QwenPrefill(ChunkPrefill):
         if cfg.attention[L]:
             prep, qsa = self._prep(p_in.layout, T), attn is not None
             attn = attn or (self.pattn if packed or tree else self.attn)[T]
-            kv0, hb = ov.kv_off[L], ov.ash.kvh * ov.ash.head_bytes
+            kv0, kv = ov.kv_off[L], {"heads": ov.ash.kvh, "pitch": ov.ash.head_bytes}
             qn = f"PQN[{self.qn_off[L]}:{self.qn_off[L] + 4 * 2 * AP.HD}]"
             qs_g = COLS * 2 * prep.qc * AP.SLOT  # (bytes of a token group's Q slots: QS pass-major)
             u = prep.T  # (tokens per prep: a sub-chunk, or ``SPLIT_PREP``)
             grp = u // 32 * AP.GROUP  # (its cache groups)
             rl += [(prep, sl("G", j * u * g_rb, prep, i=0), sl("PCS", j * u * 256, prep, i=1), qn,
-                    sl("QS", j * u // 8 * qs_g, prep, i=3), f"KV[{kv0 + j * grp}:{kv0 + j * grp + hb + self.prep_pad}]")
+                    sl("QS", j * u // 8 * qs_g, prep, i=3), heads_ref("KV", kv0 + j * grp, **kv, pad=self.prep_pad))
                    for j in range(T // u if T >= SUB else 1)]
-            rl.append((attn, sl("QS", 0, attn, i=0), f"KV[{kv0}:{kv0 + hb + self.kv_pad}]", sl("A", 0, attn, i=2),
+            rl.append((attn, sl("QS", 0, attn, i=0), heads_ref("KV", kv0, **kv, pad=self.kv_pad), sl("A", 0, attn, i=2),
                        *([sl("SEG", 0, attn, i=3)] if packed or tree else [sl("BM", 0, attn, i=3)] if qsa else [])))
         else:
             gprep, scan, gout = self._gdn_ops(p_in.layout, T, packed or fresh, tree)
@@ -656,7 +660,9 @@ class QwenPrefill(ChunkPrefill):
         return rl
 
     def _own_sizes(self, own: dict[str, int]) -> None:
-        self.cs_rows = own.get("PCS", 0) // 256  # (the cos / sin table: every position the sub-chunks' slices reach)
+        if "PCS" in own:  # (the cos / sin table: the text positions, a chunk's own rows past them, ``_cs_row``)
+            own["PCS"] = (self.ov.max_positions + self.sizes[-1]) * AP.cs_table(self.cfg, 1).nbytes
+        self.cs_rows = own.get("PCS", 0) // AP.cs_table(self.cfg, 1).nbytes
 
     def _bind(self) -> None:
         """The GDN layers' scan parameters (PP), the attention layers' q / k norms (PQN), the cos / sin table (PCS)."""
@@ -696,7 +702,7 @@ class QwenPrefill(ChunkPrefill):
     def _external(self) -> set[str]:
         return set().union(*(d.external() for d in self.drafters))
 
-    def _program(self, key: int | tuple[str, int]) -> list[tuple[int, list[int]]]:
+    def _program(self, key: int | tuple) -> list[tuple[int, list[int]]]:
         """(a chunkwise GDN core of 4: the GDN states in the half that the overlay's next position's block starts from,
         ``GdnCursor.half``)"""
         ov = self.ov
@@ -709,8 +715,9 @@ class QwenPrefill(ChunkPrefill):
                 base, a, b = parse_name(name)
                 return f"GSTATE[{a + h * ov.ghalf}:{b + h * ov.ghalf}]" if base == "GSTATE" else name
 
-            rl = [(op, *map(other, names)) for op, *names in self.runlists[key]]
-            self._items[k1] = self.lib.items(rl, self._buffers())
+            rk, reps = self._repeats(key)
+            rl = [(op, *map(other, names)) for op, *names in self.runlists[rk]]
+            self._items[k1] = self.lib.items(rl, self._buffers(), repeats=reps)
         return self._items[k1]
 
     def _buffers(self) -> dict[str, object]:

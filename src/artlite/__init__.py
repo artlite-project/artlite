@@ -153,7 +153,7 @@ class Program:
         self.pdi_path = pdi_path
         self.insts_path = insts_path
         self.arg_specs = arg_specs
-        self._arg_bytes = [math.prod(shape) * np.dtype(dtype).itemsize for _, shape, dtype in arg_specs]
+        self._arg_bytes = [math.prod(s.shape) * np.dtype(s.dtype).itemsize for s in arg_specs]
         self._device = device
         self._exe = None
         self._kern = None
@@ -337,16 +337,8 @@ class Program:
             one ``ArgDirection.OUT`` spec, otherwise a tuple of arrays.
         """
 
-        input_specs = [
-            (shape, dtype)
-            for direction, shape, dtype in self.arg_specs
-            if direction == ArgDirection.IN
-        ]
-        output_specs = [
-            (shape, dtype)
-            for direction, shape, dtype in self.arg_specs
-            if direction == ArgDirection.OUT
-        ]
+        input_specs = [(s.shape, s.dtype) for s in self.arg_specs if s.direction == ArgDirection.IN]
+        output_specs = [(s.shape, s.dtype) for s in self.arg_specs if s.direction == ArgDirection.OUT]
 
         if len(inputs) != len(input_specs):
             raise ValueError(

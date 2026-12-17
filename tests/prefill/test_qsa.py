@@ -7,9 +7,10 @@
 - ``QsaPrepOperator`` (the index queries as Q panels) within 1.1 x the bfp16 rounding of the exact normed and rotated
   queries;
 - ``QsaScoreOperator`` (the blocks' 16-bit keys): against the keys of the fp64 scores of the same bfp16 queries and
-  records (the cores accumulate in fp32), the keys past the last object of 4 records untouched;
+  records (the cores accumulate in fp32), the objects past the last one of the chunk's blocks untouched;
 - ``QsaSelectOperator`` (the blocks each query attends) exact: the top of its complete blocks by key (ties: the first
-  ones) and every block from them on."""
+  ones) and every block from them on, in the windows of the chunk's blocks (the others untouched), in L1 and in the
+  long form, with arguments for more positions than the chunk's (a library's)."""
 
 import numpy as np
 import pytest
@@ -21,6 +22,7 @@ from artlite.operators import FusedOperator, bfp16
 from artlite.operators.design import COLS
 from artlite.prefill import attn256 as AP
 from artlite.prefill.qsa import (
+    KW,
     WINDOW,
     QsaPoolOperator,
     QsaPrepOperator,
@@ -137,8 +139,9 @@ def _key16(score: np.ndarray) -> np.ndarray:
 
 @pytest.mark.parametrize("T, p0", [(256, 0), (1024, 2048), (1280, 2208)])
 def test_score(T: int, p0: int) -> None:
-    nb, records, unset = 4096, 256, 12345
-    op = QsaScoreOperator(T=T, nb=nb, records=records)
+    records, unset = 256, 12345
+    op = QsaScoreOperator(T=T, records=records)
+    nb = 8 * records
     fused = FusedOperator(name="qsa_score", runlist=[(op, "QP", "KEYS", "K16")], input_args=["QP", "KEYS"],
                           output_args=["K16"]).compile()
     rng = np.random.default_rng(T + p0)
@@ -152,7 +155,7 @@ def test_score(T: int, p0: int) -> None:
     fused.set_params(op.params(p0))
     fused()
     fused.sync_outputs()
-    got = fused.get_buffer("K16").view(np.int16).reshape(T, nb)
+    got = fused.get_buffer("K16").view(np.int16).reshape(nb // 32, T, 32).transpose(1, 0, 2).reshape(T, nb)
     n = (p0 + T) // 4
     assert (got[:, -(-n // 32) * 32:] == unset).all()  # (the records' objects up to the chunk's end, the last one's all)
     qv = _panel_rows(qp, T).astype(np.float64)
@@ -163,27 +166,33 @@ def test_score(T: int, p0: int) -> None:
     assert np.mean(d == 0) >= 0.999 and abs(d).max() <= 1, (np.mean(d == 0), abs(d).max())
 
 
-@pytest.mark.parametrize("T, p0, windows, top", [(256, 1024, 1, 64), (1024, 15360, 4, 64), (256, 16384, 5, 64),
-                                                 (256, 0, 17, 64), (256, 69376, 17, 64), (1024, 64512, 17, 512),
-                                                 (256, 1048320, 256, 512)])
-def test_select(T: int, p0: int, windows: int, top: int) -> None:
+@pytest.mark.parametrize("T, p0, positions, top, long", [
+    (256, 1024, 4096, 64, False), (1024, 15360, 16384, 64, False), (256, 16384, 65536, 64, False),
+    (1024, 64512, 65536, 512, False), (256, 0, 1 << 20, 64, True), (256, 69376, 1 << 20, 64, True),
+    (256, 1048320, 1 << 20, 512, True)])
+def test_select(T: int, p0: int, positions: int, top: int, long: bool) -> None:
     """QSA's select: per token the top of its complete blocks' keys (ties: the first ones) and the blocks from them on;
-    past ``QsaSelectOperator.LONG`` keys (17 windows on) its long form, up to 1M positions."""
-    op = QsaSelectOperator(T=T, windows=windows, top=top)
-    fused = FusedOperator(name="qsa_select", runlist=[(op, "K16", "BM")], input_args=["K16"], output_args=["BM"]).compile()
+    its rows in L1 up to ``QsaSelectOperator.LONG`` keys (16 windows), the long form at any count, up to 1M
+    positions."""
+    op = QsaSelectOperator(T=T, top=top, positions=positions, long=long)
+    fused = FusedOperator(name="qsa_select", runlist=[(op, "K16", "BM")], input_args=["K16", "BM"],
+                          output_args=["BM"]).compile()
     rng = np.random.default_rng(T + p0)
-    k16 = rng.integers(-300, 300, (T, op.nb)).astype(np.int16)  # (ties)
-    fused.get_buffer("K16").view(np.int16)[:] = k16.reshape(-1)
+    nw, unset = op.windows_of(p0, T), 0x5A
+    k16 = rng.integers(-300, 300, (T, nw * KW)).astype(np.int16)  # (ties)
+    kin = fused.get_buffer("K16").view(np.int16).reshape(-1, T, 32)  # ([object][token][32])
+    kin[:nw * KW // 32] = k16.reshape(T, -1, 32).transpose(1, 0, 2)
+    fused.get_buffer("BM").view(np.uint8)[:] = unset
     fused.sync_inputs()
     fused.set_params(op.params(p0))
     fused()
     fused.sync_outputs()
-    bm = fused.get_buffer("BM").view(np.uint8).reshape(windows, AP.QSA_PITCH, WINDOW)[:, :T].transpose(1, 0, 2)
-    bm = bm.reshape(T, -1)
-    got = np.unpackbits(bm, axis=-1, bitorder="little").astype(bool)
+    bm = fused.get_buffer("BM").view(np.uint8).reshape(op.windows, AP.QSA_PITCH, WINDOW)
+    assert (bm[nw:] == unset).all() and (bm[:nw, T:] == unset).all(), "BM past the chunk's rows and windows"
+    got = np.unpackbits(bm[:nw, :T].transpose(1, 0, 2).reshape(T, -1), axis=-1, bitorder="little").astype(bool)
     for t in range(T):
         nv = (p0 + t + 1) // 4
-        want = np.ones(op.nb, bool)
+        want = np.ones(nw * KW, bool)
         if nv > top:
             order = np.argsort(-k16[t, :nv].astype(np.int32), kind="stable")
             want[:nv] = False

@@ -35,6 +35,10 @@ its own ``_layer_starts``;
 
 The dense GEMMs are paced designs (``gemm.pacing``): every chunk's parameters carry the machine's ``PACE``
 word (``pace.resolve``: before the first chunk, or at ``prepare``; 0 where nothing throttles them).
+
+The library does not depend on the overlay's capacity: the operators' arguments that scale with positions (the caches,
+the cos / sin table, QSA's records) are sized for ``positions_bound`` (``ArgSpec.bound``), and the KV heads, at that
+pitch in the designs, are placed at the caches' pitch per run (``ArgSpec.heads``: the runlist's ``"KV[a:b:pitch]"``).
 """
 
 from __future__ import annotations
@@ -50,6 +54,7 @@ from .. import _native, parallel_compile
 from ..gemm.pacing import PACE, PACE_IDLE, pace_levels
 from ..operators.base import ArtcOperator
 from ..operators.fused import Library
+from ..operators.fused.layout import parse_name
 from ..operators.fused.library import Guest
 from ..operators.util import arg_bytes, rup
 from . import gemm as PG
@@ -63,6 +68,19 @@ CONFIG_S = 0.12e-3  # a ConfigureOp (~30-40 us alone: no array reset but at a pi
 # cores' programs by control packets: Llama's fitted 0.111 ms, Qwen's 0.085 ms, each in its model's fit; Gemma's model
 # 1.5-1.6x its chunks)
 GROUP = 32  # positions a chunk starts at a multiple of (whole cache groups; a model's default ``group``)
+
+
+def positions_bound(capacity: int, context: int) -> int:
+    """The positions a library's operators are sized for: the power of two of the model's context (its GGUF's
+    ``context_length``), or of a larger capacity. The designs address any capacity up to it the same way, so a library
+    is the same at any ``-c`` up to the model's context."""
+    return 1 << (max(capacity, context) - 1).bit_length()
+
+
+def heads_ref(buf: str, start: int, *, heads: int, pitch: int, pad: int = 0) -> str:
+    """A runlist's reference to ``heads`` KV heads of ``buf``, ``pitch`` bytes apart from byte ``start`` on, ``pad``
+    bytes past the last one (``ArgSpec.heads``)."""
+    return f"{buf}[{start}:{start + heads * pitch + pad}:{pitch}]"
 
 
 def norm_blocks(T: int, t: int, sizes: Sequence[int]) -> list[tuple[int, int]]:
@@ -224,23 +242,25 @@ class ChunkPrefill:
     # ------------------------------------------------------------------
 
     def _sizes(self) -> None:
-        """The sizes of the prefill's own buffers (``own``: the largest reference of any size's runlist, then the
-        model's ``_own_sizes``), in 4 KB."""
+        """The sizes of the prefill's own buffers (``own``: the largest reference of any size's runlist, but a
+        ``bound`` argument's start, then the model's ``_own_sizes``), in 4 KB."""
         own: dict[str, int] = {}
         ovb = {"W", *self.ov.sizes, *self._external()}
         for rl in self.runlists.values():
             for op, *bufs in rl:
-                for i, b in enumerate(bufs):
-                    base = b.split("[")[0]
+                specs = op.get_arg_spec()
+                for spec, b in zip(specs, bufs, strict=True):
+                    base, start, end = parse_name(b)
                     if base in ovb:
                         continue
-                    end = int(b[b.index(":") + 1:-1]) if "[" in b else arg_bytes(op, i)
+                    end = start if spec.bound else spec.nbytes if end is None else end
                     own[base] = max(own.get(base, 0), end)
         self._own_sizes(own)
         self.own = {n: rup(v, 4096) for n, v in own.items()}
 
     def _own_sizes(self, own: dict[str, int]) -> None:
-        """The model's changes to the sizes of its own buffers (in place)."""
+        """The model's changes to the sizes of its own buffers (in place): those that ``bound`` arguments read (the
+        positions their runs reach, the capacity's: a cos / sin table)."""
 
     def _external(self) -> set[str]:
         """Names of buffers the items address beyond the overlay's and the prefill's own (``_buffers``)."""
@@ -287,13 +307,19 @@ class ChunkPrefill:
     def _bind(self) -> None:
         """The model's static buffers (``bind``)."""
 
-    def _program(self, key: int | tuple[str, int]) -> list[tuple[int, list[int]]]:
-        """The items of a chunk's program (``key``: its size, or ("pack" / "tree", size)): (library entry, device
-        addresses of its arguments' slices), in the selected sequence's buffers."""
+    def _program(self, key: int | tuple) -> list[tuple[int, list[int]]]:
+        """The items of a chunk's program (``key``: its size, or ("pack" / "tree", size), ``_chunk_key``): (library
+        entry, device addresses of its arguments' slices), in the selected sequence's buffers."""
         k = (key, self.ov.seq)
         if k not in self._items:
-            self._items[k] = self.lib.items(self.runlists[key], self._buffers())
+            rk, reps = self._repeats(key)
+            self._items[k] = self.lib.items(self.runlists[rk], self._buffers(), repeats=reps)
         return self._items[k]
+
+    def _repeats(self, key: int | tuple) -> tuple[int | tuple[str, int], dict[ArtcOperator, int] | None]:
+        """The runlist of a program ``key`` and, per operator, the copies of its repeat regions (``Library.items(
+        repeats=)``): the key's own runlist and none, or a model's (a key that holds a position's copies)."""
+        return key, None
 
     # ------------------------------------------------------------------
     # Compile, run

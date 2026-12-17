@@ -55,7 +55,7 @@ from artlite.moe import gemm as MG
 from artlite.operators.design import COLS
 from artlite.operators.util import arg_bytes
 from artlite.prefill import gemm as PG
-from artlite.prefill.chunks import CONFIG_S, ChunkPrefill
+from artlite.prefill.chunks import CONFIG_S, ChunkPrefill, heads_ref, positions_bound
 from artlite.prefill.norm import ResidualNormOperator, residual_params
 from artlite.prefill.rotate import OBJ as ROT_OBJ
 from artlite.prefill.rotate import PrefillRotOperator
@@ -138,12 +138,16 @@ class GemmaPrefill(ChunkPrefill):
         self.ple = PleOperator(T=SUB, pitch=self.ple_plan.layout.pitch, eps=eps * H)
         self.hds = sorted({cfg.head_dim(L) for L in own})
         self.kind = {hd: AP.kind_of(cfg, hd, ov.at.kp) for hd in self.hds}
-        self.cs_rows = ov.max_positions + self.MAX_T
-        self.kv_bytes = {cfg.head_dim(L): ov.kv_bytes(L) for L in own}
-        pad = KV_PAD // 16 * ov.G * AP.OBJ  # (the KV arguments past a layer's caches: the overlay's padding at the end)
+        bound = positions_bound(ov.max_positions, self.cfg.max_position_embeddings)
+        self.cs_rows, cs_bound = ov.max_positions + self.MAX_T, bound + self.MAX_T  # (the table's rows, the operators')
+        # (per KV head: the operators' at the library's bound, the overlay's pitch per run)
+        self.kv_bytes = {cfg.head_dim(L): ov.kv_bytes(L, bound) for L in own}
+        self.kv_pitch = {cfg.head_dim(L): ov.kv_bytes(L) for L in own}
+        # (the KV arguments past a layer's caches: the overlay's padding at the end)
+        pad = self.kv_pad = KV_PAD // 16 * ov.G * AP.OBJ
         self.prep = {hd: AP.GemmaPrepOperator(T=SUB, cfg=cfg, hd=hd, layout=self.plans[(next(
             L for L in own if cfg.head_dim(L) == hd), "qkv")].layout, kv_bytes=self.kv_bytes[hd],
-            cs_positions=self.cs_rows, kp=ov.at.kp) for hd in self.hds}
+            cs_positions=cs_bound, kp=ov.at.kp) for hd in self.hds}
         self.attn = {(hd, T): AP.GemmaAttnOperator(T=T, cfg=cfg, hd=hd, kv_bytes=self.kv_bytes[hd], kv_pad=pad,
                                                    kp=ov.at.kp) for hd in self.hds for T in self.sizes}
         self._starts: dict[int, list[int]] = {}  # (per chunk size: its layers' first items, ``_layer_starts``)
@@ -201,12 +205,15 @@ class GemmaPrefill(ChunkPrefill):
         self.ples = {u: PleOperator(T=u, pitch=self.ple_plan.layout.pitch, eps=eps * H, dense=True) for u in us}
         self.ple = self.ples[t]
         self.kind = {hd: AP.kind_of(cfg, hd, ov.at.kp) for hd in self.hds}
-        self.cs_rows = ov.max_positions + self.MAX_T
-        self.kv_bytes = {cfg.head_dim(L): ov.kv_bytes(L) for L in own}
-        pad = KV_PAD // 16 * ov.G * AP.OBJ
+        bound = positions_bound(ov.max_positions, self.cfg.max_position_embeddings)
+        self.cs_rows, cs_bound = ov.max_positions + self.MAX_T, bound + self.MAX_T  # (the table's rows, the operators')
+        # (per KV head: the operators' at the library's bound, the overlay's pitch per run)
+        self.kv_bytes = {cfg.head_dim(L): ov.kv_bytes(L, bound) for L in own}
+        self.kv_pitch = {cfg.head_dim(L): ov.kv_bytes(L) for L in own}
+        pad = self.kv_pad = KV_PAD // 16 * ov.G * AP.OBJ
         self.preps = {(hd, v): AP.GemmaPrepOperator(T=v, cfg=cfg, hd=hd, layout=self.plans[(next(
             L for L in own if cfg.head_dim(L) == hd), "qkv")].layout, kv_bytes=self.kv_bytes[hd],
-            cs_positions=self.cs_rows, kp=ov.at.kp) for hd in self.hds for v in vs}
+            cs_positions=cs_bound, kp=ov.at.kp) for hd in self.hds for v in vs}
         self.prep = {hd: self.preps[(hd, t)] for hd in self.hds}  # (``params``: every block size's)
         self.attn = {(hd, T): AP.GemmaAttnOperator(T=T, cfg=cfg, hd=hd, kv_bytes=self.kv_bytes[hd], kv_pad=pad,
                                                    kp=ov.at.kp) for hd in self.hds for T in self.sizes}
@@ -339,16 +346,17 @@ class GemmaPrefill(ChunkPrefill):
             rl += [(g.op, a_in(g, j), self._w(g), blk("G", j, g.op, i=2, row=rg))
                    for g in gp[(L, "qkv")].gemms for j in range(nb)]
             prep, attn = self.preps[(hd, v)], self.attn[(hd, T)]
-            kv0, kvb = ov.kv_off[L], arg_bytes(prep, 4)
+            kv0, pitch = ov.kv_off[L], self.kv_pitch[hd]
             grp = v // kd.pg * kd.group
             cs = "CSS" if kd.swa else "CSF"
             prm = f"PRM[{self.prm_off[L]}:{self.prm_off[L] + arg_bytes(prep, 2)}]"
             rl += [(prep, blk("G", j, prep, i=0, row=rg, n=v), sl(cs, j * v * 8 * kd.rot, prep, i=1), prm,
-                    blk("QS", j, prep, i=3, row=rq, n=v), f"KV[{kv0 + j * grp}:{kv0 + j * grp + kvb}]")
+                    blk("QS", j, prep, i=3, row=rq, n=v), heads_ref("KV", kv0 + j * grp, heads=AP.KVH, pitch=pitch))
                    for j in range(nv)]
             if i == len(self.layers) - 1:
                 break
-            rl.append((attn, sl("QS", 0, attn, i=0), f"KV[{kv0}:{kv0 + arg_bytes(attn, 1)}]", sl("A", 0, attn, i=2)))
+            rl.append((attn, sl("QS", 0, attn, i=0), heads_ref("KV", kv0, heads=AP.KVH, pitch=pitch, pad=self.kv_pad),
+                       sl("A", 0, attn, i=2)))
             rl += rot(L, "o", "A", "AR", ra)
             (g,) = gp[(L, "o")].gemms
             rl += [(g.op, blk("AR", j, g.op, i=0, row=ra), self._w(g), blk("Y", j, g.op, i=2)) for j in range(nb)]
@@ -429,15 +437,17 @@ class GemmaPrefill(ChunkPrefill):
             rl += [(g.op, tok("PXN", j, g.op, i=0), self._w(g), tok("G", j, g.op, i=2, row=rg))
                    for g in self.plans[(L, "qkv")].gemms for j in range(S)]
             prep, attn = self.prep[hd], self.attn[(hd, T)]
-            kv0, kvb = ov.kv_off[L], arg_bytes(prep, 4)
+            kv0, pitch = ov.kv_off[L], self.kv_pitch[hd]
             grp = SUB // kd.pg * kd.group  # (a sub-chunk's cache groups)
             cs = "CSS" if kd.swa else "CSF"
             prm = f"PRM[{self.prm_off[L]}:{self.prm_off[L] + arg_bytes(prep, 2)}]"
             rl += [(prep, tok("G", j, prep, i=0, row=rg), sl(cs, j * SUB * 8 * kd.rot, prep, i=1), prm,
-                    tok("QS", j, prep, i=3, row=rq), f"KV[{kv0 + j * grp}:{kv0 + j * grp + kvb}]") for j in range(S)]
+                    tok("QS", j, prep, i=3, row=rq), heads_ref("KV", kv0 + j * grp, heads=AP.KVH, pitch=pitch))
+                   for j in range(S)]
             if i == len(self.layers) - 1:  # (the last layer: its cache only)
                 break
-            rl.append((attn, sl("QS", 0, attn, i=0), f"KV[{kv0}:{kv0 + arg_bytes(attn, 1)}]", sl("A", 0, attn, i=2)))
+            rl.append((attn, sl("QS", 0, attn, i=0), heads_ref("KV", kv0, heads=AP.KVH, pitch=pitch, pad=self.kv_pad),
+                       sl("A", 0, attn, i=2)))
             (g,) = self.plans[(L, "o")].gemms
             rl += [(g.op, tok("A", j, g.op, i=0, row=ra), self._w(g), tok("Y", j, g.op, i=2)) for j in range(S)]
             n = self.n_o
@@ -477,6 +487,9 @@ class GemmaPrefill(ChunkPrefill):
         own["F"] = own["F"] + (max(self.f_parts.values()) if self.paro else self.f_part)
         own["Z"] = max(arg_bytes(n["raw"], 2) for n in self.norms.values()) if self.paro else arg_bytes(self.n_raw, 2)
         own["PLW"] = arg_bytes(self.ple, 3)
+        for hd, name in ((256, "CSS"), (512, "CSF")):  # (the tables, ``_bind``)
+            if hd in self.kind:
+                own[name] = self.cs_rows * AP.cs_table(self.cfg, self.kind[hd], 1).nbytes
 
     def _bind(self) -> None:
         """The norms' parameter objects (NP), the preps' (PRM), the cos / sin tables (CSS, CSF), the per-layer inputs'

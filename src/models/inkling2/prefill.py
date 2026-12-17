@@ -60,7 +60,7 @@ from artlite.prefill import attn as PA
 from artlite.prefill import gemm as PG
 from artlite.prefill.attn.ink import RING_BYTES, InkPrepOperator, ink_shape
 from artlite.prefill.attn.shape import P_CS
-from artlite.prefill.chunks import ChunkPrefill
+from artlite.prefill.chunks import ChunkPrefill, heads_ref, positions_bound
 from artlite.prefill.ink_stream import InkBlendOperator, InkGateOperator, InkMixOperator, InkResidOperator
 from artlite.prefill.norm import PrefillNormOperator
 
@@ -125,6 +125,8 @@ class InklingPrefill(ChunkPrefill):
         self.group = self.shape.pg
         self.guard = PA.mode.swa_groups(cfg.sliding_window, self.shape.pg)
         self.wrap = ov.kinds[0].wrap  # (the sliding-window caches' ring: a chunk within one turn of it, ``fits``)
+        # (the operators' caches and tau table: ``ArgSpec.bound``)
+        self.pos_bound = positions_bound(ov.max_positions, self.cfg.max_position_embeddings)
         assert self.guard == ov.guard and self.shape.pg == ov.pg == CG, (self.guard, self.shape.pg)
         self.walk = self._walk()
         self._gemms: dict = {}
@@ -203,7 +205,8 @@ class InklingPrefill(ChunkPrefill):
         there: the argument starts that far before the cache, ``_kv``)."""
         s, ov = self.shape, self.ov
         first = next(v for v in self.layers if self.vis[v].kind == kind)
-        return PA.AttnOperator(T=T, shape=s, kv_bytes=ov.kv_bytes(first), kv_pad=self._kv_pad(kind), sub=self._pt(T),
+        return PA.AttnOperator(T=T, shape=s, kv_bytes=ov.kv_bytes(first, self.pos_bound), kv_pad=self._kv_pad(kind),
+                               sub=self._pt(T),
                                swa=self.cfg.sliding_window if kind == "swa" else 0, kv0=self.guard * s.group, ink=True,
                                part=part, wrap=self.wrap if kind == "swa" else 0)
 
@@ -225,8 +228,8 @@ class InklingPrefill(ChunkPrefill):
         plans, ov = self.sz[self._t(T)].plans, self.ov
         L = self.vis[v].layer
         return [InkPrepOperator(T=pt, shape=self.shape, lq=plans[(L, "q")].layout, lk=plans[(L, "k")].layout,
-                                lv=plans[(L, "v")].layout, full=kind == "full", kv_bytes=ov.kv_bytes(v),
-                                tau_positions=ov.max_positions + self.MAX_T, kv_pad=self._kv_pad(kind),
+                                lv=plans[(L, "v")].layout, full=kind == "full", kv_bytes=ov.kv_bytes(v, self.pos_bound),
+                                tau_positions=self.pos_bound + self.MAX_T, kv_pad=self._kv_pad(kind),
                                 eps=self.cfg.rms_norm_eps, kv0=self.guard * self.shape.group, part=k,
                                 wrap=self.wrap if kind == "swa" else 0)
                 for k in range(T // pt)]
@@ -282,11 +285,11 @@ class InklingPrefill(ChunkPrefill):
         prep = {}
         for L in ds.layers:
             lay, kind = plans[L].layout, ds.kinds[ds.uses[L].kind]
-            key = (lay.key, kind.guard, kind.wrap, ds.kv_bytes(L))
+            key = (lay.key, kind.guard, kind.wrap, ds.kv_bytes(L, self.pos_bound))
             if key not in made:  # (its queries read the K / V rows: QS is a sink; its KV argument reaches as far past
                 # the cache as the smallest chunk's last group needs: they share P_KV / P_KVR, ``_kv_pad``)
                 made[key] = PA.PrepOperator(T=t, shape=self.dshape, layout=PG.Layout(lay.pitch, {"q": 0, **lay.off}),
-                                            kv_bytes=ds.kv_bytes(L), cs_positions=t,
+                                            kv_bytes=ds.kv_bytes(L, self.pos_bound), cs_positions=t,
                                             kv_pad=(t - min(self.sizes)) // self.shape.pg * self.shape.group,
                                             norm=True, eps=dc.rms_norm_eps, kv0=kind.guard * self.dshape.group,
                                             wrap=kind.wrap)
@@ -430,10 +433,10 @@ class InklingPrefill(ChunkPrefill):
                 pt = prep.T
                 rl.append((prep, *(tok(b_, 0, prep, i=i, extra=b * pt * gr[b_]) for i, b_ in enumerate(("GQ", "GK", "GV"))),
                            sl("TAU", 0, prep, i=3), self._prm(L, prep),
-                           tok("QS", 0, prep, i=5, extra=b * pt * self.rb["QS"]), self._kv(v, prep, 6), ring,
+                           tok("QS", 0, prep, i=5, extra=b * pt * self.rb["QS"]), self._kv(v, prep), ring,
                            sl("JUNK", 0, prep, i=8)))
             for j, at in enumerate(self._attns(x.kind, T)):  # (its parts after every prep part: the chunk's records)
-                rl.append((at, sl("QS", j * at.T * self.rb["QS"], at, i=0), self._kv(v, at, 1),
+                rl.append((at, sl("QS", j * at.T * self.rb["QS"], at, i=0), self._kv(v, at),
                            sl("A", j * at.T * self.rb["A"], at, i=2), self._eb(L, at)))
             gt = o.gate
             rl += [(gt, tok("A", jj, gt, i=0), tok("GQ", jj, gt, i=1, row=gr["GQ"]), tok("A", jj, gt, i=2)) for jj in range(S)]
@@ -516,17 +519,18 @@ class InklingPrefill(ChunkPrefill):
             for jj in range(S):
                 o = ds.kv_off[L] + jj * t // self.shape.pg * self.shape.group
                 rl.append((pr, tok("DG", jj, pr, i=0, row=dg), self._sl("FCS", jj * t * 4 * ds.hd, pr, i=1),
-                           self._sl("DQS", 0, pr, i=2), f"DKV[{o}:{o + arg_bytes(pr, 3)}]",
+                           self._sl("DQS", 0, pr, i=2),
+                           heads_ref("DKV", o, heads=self.dshape.kvh, pitch=ds.kv_bytes(L), pad=pr.kv_pad),
                            f"DNW[{nw}:{nw + arg_bytes(pr, 4)}]"))
         return rl
 
-    def _kv(self, v: int, op: object, i: int) -> str:
-        """Visit v's caches as the argument i of the prep / attention: from its kv0 before the cache (a full visit's 16
-        groups: the near part's reads before group 0, skipped)."""
+    def _kv(self, v: int, op: object) -> str:
+        """Visit v's caches as the KV argument of the prep / attention ``op``: from its kv0 before the cache (a full
+        visit's 16 groups: the near part's reads before group 0, skipped)."""
         ov = self.ov
         full = self.vis[v].kind == "full"
         o = ov.kv_off[v] - (self.guard * self.shape.group if full else 0)
-        return f"KV[{o}:{o + arg_bytes(op, i)}]"
+        return heads_ref("KV", o, heads=self.shape.kvh, pitch=ov.kv_bytes(v), pad=op.kv_pad)
 
     def _layer_starts(self, T: int) -> list[int]:
         return self._starts[T]
@@ -556,6 +560,9 @@ class InklingPrefill(ChunkPrefill):
         own["PRM"] = max(own.get("PRM", 0), n * self.prm_w)
         own["ET"] = max(own.get("ET", 0), n * max(self.e_w.values()))
         own["TP"] = max(own.get("TP", 0), n * self.tp_w)
+        own["TAU"] = 4 * (self.ov.max_positions + self.MAX_T)  # (tau per position as fp32, ``_bind``)
+        if self.ds is not None:  # (the drafter's cos / sin rows of a chunk, ``_bind``)
+            own["FCS"] = 4 * self.ds.hd * self.sizes[-1]
         if self.taps:
             own["QO"] = max(own.get("QO", 0), 4 * self.H)
         if self.ds is not None:

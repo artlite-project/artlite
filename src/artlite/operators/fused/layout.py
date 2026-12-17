@@ -4,7 +4,10 @@ sequence as one argument, but scratch as several (segments) when it exceeds what
 A runlist names its buffers per operator argument; ``"W[a:b]"`` names bytes a .. b of buffer W. A buffer is as large
 as the largest argument that references it whole, or as given (``sizes``; required for a buffer referenced only by
 slices). The input and output spaces hold the input and output buffers in the given order, scratch the others in
-the order of their first reference, the external ones (living in another BO) last.
+the order of their first reference, the external ones (living in another BO) last. A library's layout (``per_entry``)
+places each entry's buffers from scratch offset 0 instead, over those of the other entries: its buffers are argument
+slots that the host fills per run, so an entry's addresses depend on its own arguments alone, and scratch spans the
+largest entry.
 """
 
 from collections.abc import Collection, Iterable, Mapping, Sequence
@@ -28,17 +31,40 @@ class Span(NamedTuple):
 
 
 def parse_name(name: str) -> tuple[str, int, int | None]:
-    """A buffer reference -> (buffer, start, end): ``"W[a:b]"`` -> ("W", a, b), ``"W"`` -> ("W", 0, None)."""
+    """A buffer reference -> (buffer, start, end): ``"W[a:b]"`` -> ("W", a, b), ``"W"`` -> ("W", 0, None); a library
+    run's ``"W[a:b:s]"`` (``name_step``) -> ("W", a, b)."""
     if not name.endswith("]"):
         return name, 0, None
     base, rng = name[:-1].split("[")
-    start, end = rng.split(":")
+    start, end, *_ = rng.split(":")
     return base, int(start), int(end)
 
 
+def name_step(name: str) -> int | None:
+    """The step of a buffer reference ``"W[a:b:s]"`` (a library run's argument of KV heads s bytes apart:
+    ``ArgSpec.heads``), else None."""
+    parts = name[:-1].split("[")[1].split(":") if name.endswith("]") else []
+    return int(parts[2]) if len(parts) == 3 else None
+
+
 class BufferLayout:
-    def __init__(self, runlist: Runlist, *, inputs: Sequence[str], outputs: Sequence[str],
-                 sizes: Mapping[str, int], external: Collection[str] = ()):
+    def __init__(self, runlist: Runlist, *, inputs: Sequence[str] = (), outputs: Sequence[str] = (),
+                 sizes: Mapping[str, int] | None = None, external: Collection[str] = (), per_entry: bool = False):
+        sizes = sizes or {}
+        if per_entry:
+            if inputs or outputs or sizes or external:
+                raise ValueError("a per-entry layout has scratch buffers only")
+            self.spans = {}
+            for op, *names in runlist:
+                offset = 0
+                for name, spec in zip(names, op.get_arg_spec(), strict=True):
+                    if name in self.spans or parse_name(name)[2] is not None:
+                        raise ValueError(f"a per-entry layout's buffers are whole and of one entry: {name}")
+                    self.spans[name] = Span("scratch", offset, spec.nbytes)
+                    offset += spec.nbytes
+            self.space_bytes = {"input": 0, "output": 0,
+                                "scratch": max((s.offset + s.nbytes for s in self.spans.values()), default=0)}
+            return
         whole: dict[str, int] = {}  # buffer -> bytes of its largest whole reference
         sliced: set[str] = set()
         for op, *names in runlist:
@@ -46,6 +72,8 @@ class BufferLayout:
             if len(specs) != len(names):
                 raise ValueError(f"buffer count ({len(names)}) != arg spec count ({len(specs)}) for {op!r}")
             for spec, name in zip(specs, names):
+                if name_step(name) is not None:
+                    raise ValueError(f"{name}: a step only in a library run's buffer names")
                 base, _, end = parse_name(name)
                 if end is not None:
                     sliced.add(base)

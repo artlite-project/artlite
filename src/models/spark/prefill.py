@@ -38,7 +38,7 @@ from artlite.operators.design import COLS
 from artlite.operators.util import arg_bytes
 from artlite.prefill import attn256 as AP
 from artlite.prefill import gemm as PG
-from artlite.prefill.chunks import ChunkPrefill
+from artlite.prefill.chunks import ChunkPrefill, heads_ref, positions_bound
 from artlite.prefill.norm import ResidualNormOperator, residual_params
 
 from .overlay import CHUNK, SparkOverlay
@@ -103,12 +103,15 @@ class SparkPrefill(ChunkPrefill):
         # (a full layer's KV arguments past its caches, the attention's and the preps': SHARED_KV_RANGE; a prep's slice
         # starts at its sub-chunk's groups)
         self.kv_pad, self.prep_pad = self.KV_PAD // 32 * AP.GROUP, SUB // 32 * AP.GROUP
+        # (a full layer's KV head: the operators' at the library's bound, the overlay's pitch per run)
+        bound = positions_bound(ov.max_positions, self.cfg.max_position_embeddings)
+        self.hb = ov.ash.cache_bytes(bound)
         self.attn = {(k, T): AP.PrefillAttnOperator(
             T=T, cfg=cfg, spec=ov.ash.spec, window=self.window if k == "swa" else 0, ring=ov.nr if k == "swa" else 0,
-            head_bytes=ov.nr * AP.GROUP if k == "swa" else ov.ash.head_bytes, stage=self.stage if k == "swa" else 0,
+            head_bytes=ov.nr * AP.GROUP if k == "swa" else self.hb, stage=self.stage if k == "swa" else 0,
             kv_pad=0 if k == "swa" else self.kv_pad)
             for k in ("full", "swa") for T in self.sizes}
-        self.cs_rows = ov.max_positions + MAX_T
+        self.cs_rows, self.cs_bound = ov.max_positions + MAX_T, bound + MAX_T  # (the table's rows, the operators')
         self._starts: dict[int, list[int]] = {}  # (per chunk size: its layers' first items)
         if dspark is not None:
             dc, di = dspark.cfg, dspark.image
@@ -144,8 +147,8 @@ class SparkPrefill(ChunkPrefill):
         if key not in self._preps:
             swa = kind == "swa"
             self._preps[key] = AP.AttnPrepOperator(
-                T=t, cfg=self.cfg, layout=lay, cs_positions=self.cs_rows, spec=ov.ash.spec, kind=kind,
-                head_bytes=self.stage * AP.GROUP if swa else ov.ash.head_bytes, hist=self.wg if swa else 0,
+                T=t, cfg=self.cfg, layout=lay, cs_positions=self.cs_bound, spec=ov.ash.spec, kind=kind,
+                head_bytes=self.stage * AP.GROUP if swa else self.hb, hist=self.wg if swa else 0,
                 kv_pad=0 if swa else self.prep_pad)
         return self._preps[key]
 
@@ -242,11 +245,12 @@ class SparkPrefill(ChunkPrefill):
                 rl.append((attn, sl("QS", 0, attn, i=0), f"KV[{kv0}:{kv0 + arg_bytes(attn, 1)}]", sl("A", 0, attn, i=2),
                            sl("S", 0, attn, i=3)))
             else:
-                hb = arg_bytes(prep, 3)
+                kv = {"heads": attn.kvh, "pitch": ov.ash.head_bytes}
                 rl += [(prep, tok("G", j * t, prep, i=0, row=rg), sl(cs, j * t * crow, prep, i=1),
-                        sl("QS", j * t // 8 * qs_g, prep, i=2), f"KV[{kv0 + j * grp}:{kv0 + j * grp + hb}]")
+                        sl("QS", j * t // 8 * qs_g, prep, i=2), heads_ref("KV", kv0 + j * grp, **kv, pad=self.prep_pad))
                        for j in range(S)]
-                rl.append((attn, sl("QS", 0, attn, i=0), f"KV[{kv0}:{kv0 + arg_bytes(attn, 1)}]", sl("A", 0, attn, i=2)))
+                rl.append((attn, sl("QS", 0, attn, i=0), heads_ref("KV", kv0, **kv, pad=self.kv_pad),
+                           sl("A", 0, attn, i=2)))
             # (Y and F: per sub-chunk j and K part p a slot of the GEMMs' C at (parts j + p) cb; the norm takes the parts)
             for name, src, dst, key in (("attn_out", "A", "Y", "o"), ("down", "HP", "F", "d")):
                 plan = plans[(L, name)]
@@ -280,7 +284,7 @@ class SparkPrefill(ChunkPrefill):
         key = ("dspark", lay.key, t)
         if key not in self._preps:
             self._preps[key] = AP.AttnPrepOperator(
-                T=t, cfg=self.cfg, layout=lay, cs_positions=self.cs_rows, spec=self.ov.ash.spec, kind="swa",
+                T=t, cfg=self.cfg, layout=lay, cs_positions=self.cs_bound, spec=self.ov.ash.spec, kind="swa",
                 head_bytes=self.dstage * AP.GROUP, q=False, staged=True)
         return self._preps[key]
 
@@ -344,6 +348,8 @@ class SparkPrefill(ChunkPrefill):
             own[name] = max(own.get(name, 0), (self.sizes[-1] + 64) * r)
         own["NP"] = max(own.get("NP", 0), max(self.np_off.values()) + 16 * self.H)
         own["S"] = max(own.get("S", 0), self.ov.ash.kvh * self.stage * AP.GROUP)
+        for kind, name in (("swa", "CSS"), ("full", "CSF")):  # (the tables, ``_bind``)
+            own[name] = self.cs_rows * AP.cs_table(self.cfg, 1, kind).nbytes
         if self.ds is not None:
             own["FT"] = max(own.get("FT", 0), len(self.ds.cfg.taps) * self.ft_rows * self.rb["PXN"])
             own["DS"] = max(own.get("DS", 0), (len(self.ds.layers) + 1) * self.ov.ash.kvh * self.dstage * AP.GROUP)

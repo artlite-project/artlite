@@ -24,7 +24,7 @@ from ...overlay import SPIN_MARGIN_US, heap_spare, irq_cpu, npu_turn
 from ..base import ArtcOperator
 from . import locks, program
 from .elf import FusedElf
-from .layout import Runlist, distinct, parse_name
+from .layout import Runlist, distinct, name_step, parse_name
 from .program import PIECE_BYTES, Assembler, Item
 
 
@@ -208,29 +208,51 @@ class Library(FusedElf):
     def __contains__(self, op: ArtcOperator) -> bool:
         return id(op) in self._entry
 
-    def items(self, runlist: Runlist, buffers: Mapping[str, Any]) -> list[Item]:
+    def items(self, runlist: Runlist, buffers: Mapping[str, Any], *,
+              repeats: Mapping[ArtcOperator, int] | None = None) -> list[Item]:
         """A program's items: per run of ``runlist`` ((operator, *buffer names)) its entry and the device addresses of
         its arguments in ``buffers`` (host buffers by name; ``"NAME[a:b]"`` its bytes a .. b), each at least its
         argument's bytes (``get_arg_spec``: the NPU reads and writes that many from the address, past a smaller buffer
-        into whatever the process maps after it)."""
+        into whatever the process maps after it), except a ``bound`` argument's (the positions its parameters reach,
+        whatever the reference's end). An argument of ``heads`` > 1 has an address per head: ``"NAME[a:b:s]"`` places
+        them s bytes apart (default: the argument's ``pitch``). ``repeats``: per operator, the copies of its runtime
+        sequence's repeat regions (``repeat``; default none)."""
         ctx = self.load()._ctx  # (on XRT: open, its addresses)
 
-        def address(op: ArtcOperator, i: int, name: str) -> int:
+        def addresses(op: ArtcOperator, i: int, name: str) -> list[int]:
+            spec = op.get_arg_spec()[i]
             base, start, end = parse_name(name)
             size = getattr(buffers[base], "_raw", buffers[base]).size
             end = size if end is None else end
-            if end > size or end - start < op.get_arg_spec()[i].nbytes:
-                raise ValueError(f"{self.name}: {type(op).__name__}'s argument {i} needs "
-                                 f"{op.get_arg_spec()[i].nbytes} bytes, {name} has {min(end, size) - start}")
-            return txn.device_address(buffers[base], start, ctx)
+            if not spec.bound and (end > size or end - start < spec.nbytes):
+                raise ValueError(f"{self.name}: {type(op).__name__}'s argument {i} needs {spec.nbytes} bytes, {name} "
+                                 f"has {min(end, size) - start}")
+            step = name_step(name)
+            if step is not None and spec.heads == 1:
+                raise ValueError(f"{self.name}: {type(op).__name__}'s argument {i} has one head, {name} a step")
+            a = txn.device_address(buffers[base], start, ctx)
+            return [a + h * (spec.pitch if step is None else step) for h in range(spec.heads)]
 
-        return [(self._entry[id(op)], [address(op, i, n) for i, n in enumerate(names)]) for op, *names in runlist]
+        def entry(op: ArtcOperator) -> int:
+            e, n = self._entry[id(op)], (repeats or {}).get(op, 0)
+            if not n:
+                return e
+            strides = op.repeat_strides()
+            return self._asm.variant(e, n, np.array([strides.get(i, 0) for i, spec in enumerate(op.get_arg_spec())
+                                                     for _ in range(spec.heads)], np.int64))
+
+        return [(entry(op), [a for i, n in enumerate(names) for a in addresses(op, i, n)]) for op, *names in runlist]
 
     def _load(self, elf: ParsedElf) -> None:
         super()._load(elf)
         code, bds = self._control_program(elf, lambda bd: 0)  # (the items' addresses: written per item)
-        slots = [(s.offset, s.offset + s.nbytes, e, k)
-                 for e, (_, *names) in enumerate(self.runlist) for k, s in enumerate(map(self.layout.span, names))]
+        slots = []  # (entry e's item addresses in order; an argument of ``heads`` > 1: one per head, to the next head)
+        for e, (op, *names) in enumerate(self.runlist):
+            ends = []
+            for spec, s in zip(op.get_arg_spec(), map(self.layout.span, names), strict=True):
+                ends += [(s.offset + h * spec.pitch, s.offset + (h + 1) * spec.pitch if h < spec.heads - 1 else
+                          s.offset + s.nbytes) for h in range(spec.heads)]
+            slots += [(a, b, e, j) for j, (a, b) in enumerate(ends)]
         census = locks.census(os.path.dirname(self.elf_path)) if program.quiet_enabled() else None
         self._asm = Assembler(code, bds, slots, census)
         assert len(self._asm.blocks) == len(self.runlist), (len(self._asm.blocks), len(self.runlist))
@@ -389,7 +411,8 @@ class Library(FusedElf):
                 e.add_note(f"{n}: {txn.no_op_note(e.health, piece.item_ops[-1])}")
                 return None
             k = bisect.bisect_right(piece.item_ops, i)
-            entry, addrs = piece.items[piece.first + k]
+            block, addrs = piece.items[piece.first + k]
+            entry = self._asm.blocks[block].entry  # (a variant's: ``Assembler.variant``)
             start = piece.item_ops[k - 1] if k else 0
             e.add_note(f"{n}: operation {i} is in item {piece.first + k} (entry {entry}: "
                        f"{type(self.runlist[entry][0]).__name__}, operations {start}..{piece.item_ops[k]}; its arguments "

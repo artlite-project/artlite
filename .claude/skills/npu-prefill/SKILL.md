@@ -70,6 +70,13 @@ movement, **aie-kernel-perf-optimization**.
   A library's runtime sequence reads at most 32 parameters (aiecc refuses more), so names per size run out fast
   (Qwen4's 11 sizes reached 80): pad instead, and give per-size data a pitch that does not depend on the size (QSA's
   masks at 4096 tokens a window, so a window's offset is one parameter).
+- **No design depends on the capacity** (`-c`): an argument read at runtime positions (a cache, QSA's keys and masks)
+  is declared for the model's context (`ArgSpec(bound=True)`, `chunks.positions_bound`), its pitches and counts are
+  fixed or parameters, and the buffers behind it are sized for the capacity (`_own_sizes`), so one library serves every
+  `-c` up to the context (`Library.items` checks no bound argument's size). Work whose count grows with the position
+  past what a BD's iteration counts (64) is a repeat region (`fused.repeat`: QSA's bands of 64 full windows), which
+  each program puts as many times as its chunk needs (`Library.items(repeats=)`, the key's copies: `_repeats`): a
+  design per count made Qwen4's library grow with the capacity (108 MB of MLIR at 40K positions, 184 MB at 1M).
 - **Caches in the decode's layout**: a prep operator writes the chunk's K / V records where the decode would, and the
   flash attention reads the chunk's history from the same cache, so the decode continues with no host work. Linear
   caches (also used for sliding windows, after a guard of one window) keep the window reads at one BD per pass.

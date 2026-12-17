@@ -46,7 +46,7 @@ from artlite.operators.design import COLS, MAX_BD_STEP_WORDS
 from artlite.operators.util import arg_bytes
 from artlite.prefill import attn as PA
 from artlite.prefill import gemm as PG
-from artlite.prefill.chunks import ChunkPrefill, norm_blocks
+from artlite.prefill.chunks import ChunkPrefill, heads_ref, norm_blocks, positions_bound
 from artlite.prefill.norm import ResidualNormOperator, residual_params
 
 from . import conv as CV
@@ -116,13 +116,16 @@ class LfmPrefill(ChunkPrefill):
         self.kv_layers = [L for L in self.layers if ov.kind(L) != "conv"]
         self.shape = s
         self.group = s.pg
-        self.cs_rows = ov.max_positions + MAX_T
+        bound = positions_bound(ov.max_positions, self.cfg.max_position_embeddings)
+        self.cs_rows, self.cs_bound = ov.max_positions + MAX_T, bound + MAX_T  # (the table's rows, the operators')
         self.pad = KV_PAD // s.pg * s.group  # (the KV arguments past a layer's caches: the overlay's padding)
         # (the preps': a sub-chunk's groups, so that P_KV's one range, a sub-chunk's prep's, reaches a SMALL chunk at
         # the caches' end; their slices start a block's groups apart, within the rings and KV_PAD past the caches)
         self.prep_pad = SUB // s.pg * s.group
         kinds = sorted({ov.kind(L) for L in self.kv_layers})
-        self.kv_bytes = {ov.kind(L): ov.kv_bytes(L) for L in self.kv_layers}  # (per KV head, a guard included)
+        # (per KV head, a guard included: the operators' at the library's bound, the overlay's pitch per run)
+        self.kv_bytes = {ov.kind(L): ov.kv_bytes(L, bound) for L in self.kv_layers}
+        self.kv_pitch = {ov.kind(L): ov.kv_bytes(L) for L in self.kv_layers}
         self.kv0 = {"swa": ov.guard * s.group, "full": 0}
         self.win = {"swa": self.cfg.sliding_window, "full": 0}
         self._starts: dict[int, list[int]] = {}  # (per chunk size: its layers' first items, ``_layer_starts``)
@@ -179,7 +182,7 @@ class LfmPrefill(ChunkPrefill):
             for pt in {self._pt(T) for T in self.sizes if self._t(T) == t}:
                 if (k, lay.key, pt) not in preps:
                     preps[(k, lay.key, pt)] = PA.PrepOperator(
-                        T=pt, shape=self.shape, layout=lay, kv_bytes=self.kv_bytes[k], cs_positions=self.cs_rows,
+                        T=pt, shape=self.shape, layout=lay, kv_bytes=self.kv_bytes[k], cs_positions=self.cs_bound,
                         kv_pad=self.prep_pad, norm=True, eps=eps, kv0=self.kv0[k])
         return _Ops(plans, qt, pitch, dp, f_part, n_in, norms, preps)
 
@@ -252,6 +255,10 @@ class LfmPrefill(ChunkPrefill):
 
         rl: list[tuple] = [(o.n_in, self._np("in", o.n_in), tok("PX", j * t, o.n_in, i=1),
                             tok("PXN", j * t, o.n_in, i=2)) for j in range(S)]
+
+        def kv(start: int, kind: str, pad: int) -> str:  # (a layer's KV heads from byte ``start`` of KV on)
+            return heads_ref("KV", start, heads=s.kvh, pitch=self.kv_pitch[kind], pad=pad)
+
         starts = []
         for L in self.layers:
             starts.append(len(rl))
@@ -266,16 +273,15 @@ class LfmPrefill(ChunkPrefill):
                 rl.append((cv, sl("G", 0, cv, i=0), f"KV[{h0}:{h0 + arg_bytes(cv, 1)}]", sl("A", 0, cv, i=2)))
             else:
                 prep, attn = o.preps[(kind, plan.layout.key, pt)], self.attn[(kind, T)]
-                kv0, kvb = ov.kv_off[L], arg_bytes(prep, 3)
+                kv0 = ov.kv_off[L]
                 gb = pt // s.pg * s.group  # (a block's cache groups)
                 cs = "CSS" if kind == "swa" else "CSF"
                 nw = f"NW[{self.nw_off[L]}:{self.nw_off[L] + self.nw}]"
                 rl += [(prep, tok("G", b * pt, prep, i=0, row=rg), sl(cs, b * pt * 4 * s.hd, prep, i=1),
-                        tok("QS", b * pt, prep, i=2), f"KV[{kv0 + b * gb}:{kv0 + b * gb + kvb}]", nw)
+                        tok("QS", b * pt, prep, i=2), kv(kv0 + b * gb, kind, self.prep_pad), nw)
                        for b in range(T // pt)]
                 seg = [sl("SEG", 0, attn, i=3)] if attn.nc else []  # (non-causal: its rows' keys, ``run``)
-                rl.append((attn, sl("QS", 0, attn, i=0), f"KV[{kv0}:{kv0 + arg_bytes(attn, 1)}]", sl("A", 0, attn, i=2),
-                           *seg))
+                rl.append((attn, sl("QS", 0, attn, i=0), kv(kv0, kind, self.pad), sl("A", 0, attn, i=2), *seg))
             (g,) = o.plans[(L, "out" if kind == "conv" else "o")].gemms
             rl += [(g.op, tok("A", j * t, g.op, i=0), self._w(g), tok("Y", j * t, g.op, i=2, row=ry)) for j in range(S)]
             for a, nt in blocks:
@@ -307,6 +313,8 @@ class LfmPrefill(ChunkPrefill):
         for name, r in self.rb.items():  # (the GEMMs' padding rows past the last sub-chunk)
             own[name] = max(own.get(name, 0), (self.sizes[-1] + 64) * r)
         own["F"] = own["F"] + max(o.f_part for o in self.ops.values())
+        for name in ("CSS", "CSF"):  # (the tables, ``_bind``)
+            own[name] = self.cs_rows * PA.cs_table(np.zeros(self.shape.hd // 2), 1).nbytes
 
     def _bind(self) -> None:
         """The norms' parameter objects (NP), the q / k norms' weights (NW), the cos / sin tables (CSS, CSF)."""

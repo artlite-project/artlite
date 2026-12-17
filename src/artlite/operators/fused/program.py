@@ -28,7 +28,9 @@ configuration only where the previous item is of another design:
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
+import threading
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -37,7 +39,7 @@ import numpy as np
 
 from ... import settings, txn
 from ...npu_regs import CORE_CONTROL_RESET, CORE_TILE, MEM_TILE, tile_map
-from . import ctrlpkt, quiet
+from . import ctrlpkt, quiet, repeat
 from .bdelide import Run
 from .elf import ShimBd
 from .prune import prune
@@ -66,7 +68,8 @@ class Block:
     argument of each data BD and its byte offset in it. ``design``: the first entry with the same configuration and
     packets (operators that share one array design and differ in their runtime sequences; designs that differ only in
     program memory differ only in their packets). ``packets``: the control packets
-    of its program memory (``ctrlpkt``) and the configuration word of each one's shim BD address (``Assembler.place``)."""
+    of its program memory (``ctrlpkt``) and the configuration word of each one's shim BD address (``Assembler.place``).
+    A RunOp with repeat regions (``repeat``) holds none of them; ``Assembler.variant`` puts them in."""
 
     config: np.ndarray
     n_config: int
@@ -77,6 +80,8 @@ class Block:
     packets: list[tuple[int, np.ndarray]] = field(default_factory=list)
     ports: dict[int, dict[int, int]] = field(default_factory=dict)  # (``quiet.ports`` of its configuration)
     quiet: quiet.Quiet | None = None
+    entry: int = 0  # (the runlist entry: a variant's, ``Assembler.variant``)
+    regions: repeat.Regions | None = None  # (its RunOp's repeat regions; ``run`` has none of them)
 
 
 def _cut(code: np.ndarray, bds: Sequence[ShimBd], slots: Sequence[Slot]
@@ -99,8 +104,10 @@ def _cut(code: np.ndarray, bds: Sequence[ShimBd], slots: Sequence[Slot]
         ops, starts = ops[:cut], starts[:cut + 1]
         loads[-2:] = [cut]
     assert all(op == txn.OP_CREATE_SCRATCHPAD for _, op in ops[:loads[0]]), "operations before the first PDI load"
-    slot_starts = np.array([s[0] for s in slots])
-    order = np.argsort(slot_starts)
+    by_entry: dict[int, list[int]] = {}  # entry -> its slots' indices by start (entries' slots overlap)
+    for i in sorted(range(len(slots)), key=lambda i: slots[i][0]):
+        by_entry.setdefault(slots[i][2], []).append(i)
+    slot_starts = np.array([s[0] for s in slots], np.int64)
     bd_at = np.array([bd.offset // 4 + 1 for bd in bds], np.int64)  # (the address word)
     bd_start = np.array([bd.start for bd in bds], np.int64)
     designs: dict[bytes, int] = {}  # configuration (after its PDI load) and its packets -> the first entry with them
@@ -112,8 +119,9 @@ def _cut(code: np.ndarray, bds: Sequence[ShimBd], slots: Sequence[Slot]
         lo, mid, hi = starts[a], starts[r], starts[b]
         assert not ((bd_at >= lo) & (bd_at < mid)).any(), f"block {e}: a data BD in the configuration"
         sel = (bd_at >= mid) & (bd_at < hi)
-        k = order[np.searchsorted(slot_starts[order], bd_start[sel], side="right") - 1]
-        assert all(slots[i][2] == e for i in k) and (bd_start[sel] < [slots[i][1] for i in k]).all(), \
+        order = np.array(by_entry.get(e, []), np.int64)
+        k = order[np.searchsorted(slot_starts[order], bd_start[sel], side="right") - 1] if sel.any() else order[:0]
+        assert (bd_start[sel] >= slot_starts[k]).all() and (bd_start[sel] < [slots[i][1] for i in k]).all(), \
             f"block {e}: BD arguments"
         cfg, loader, pm = code[lo + 4:mid], None, None
         if ctrlpkt.enabled():
@@ -128,10 +136,13 @@ def _cut(code: np.ndarray, bds: Sequence[ShimBd], slots: Sequence[Slot]
             packets = [(4 + w, p) for w, p in at]
         config = np.concatenate([code[lo:lo + 4], rest])
         run = Run(code[mid:hi].copy(), b - r, bd_at[sel] - mid)
-        blocks.append(Block(config, 1 + len(txn.op_offsets(rest)), run,
-                            np.array([slots[i][3] for i in k], np.int64), bd_start[sel] - slot_starts[k],
+        bd_arg, bd_rel = np.array([slots[i][3] for i in k], np.int64), bd_start[sel] - slot_starts[k]
+        if (regions := repeat.find(run, bd_arg, bd_rel)) is not None:
+            run, bd_arg, bd_rel = repeat.expand(regions, 0, np.zeros(1 + int(bd_arg.max(initial=0)), np.int64))
+        blocks.append(Block(config, 1 + len(txn.op_offsets(rest)), run, bd_arg, bd_rel,
                             designs.setdefault(b"".join([config[4:].tobytes(), *(p.tobytes() for _, p in packets)]), e),
-                            packets, quiet.ports(rest), quiet.quiet(code[lo:lo + 4], without, pm, run) if pm else None))
+                            packets, quiet.ports(rest), quiet.quiet(code[lo:lo + 4], without, pm, run) if pm else None,
+                            e, regions))
     loadpdi = {tuple(int(v) for v in blk.config[:4]) for blk in blocks}
     assert len(loadpdi) == 2, f"configurations alternate between two PDI loads: {len(loadpdi)}"
     return code[:4].copy(), code[4:starts[loads[0]]].copy(), blocks, [np.array(v, np.uint32) for v in sorted(loadpdi)]
@@ -153,6 +164,8 @@ class Assembler:
         self._neighbours = {e: (frozenset(t for t, _, _ in v), frozenset((lt, k) for _, lt, k in v))
                             for e, v in (census or {}).items()}
         self._pre: dict[tuple[int, int], tuple[np.ndarray, int]] = {}
+        self._variants: dict[tuple[int, int], int] = {}  # ((entry, copies) -> its block: ``variant``)
+        self._lock = threading.Lock()
         self._offsets: dict[bytes, int] = {}  # (each distinct packet stream's byte offset in the packet buffer)
         self.packet_bytes = 0
         for blk in self.blocks:
@@ -160,6 +173,19 @@ class Assembler:
                 if (key := p.tobytes()) not in self._offsets:
                     self._offsets[key] = self.packet_bytes
                     self.packet_bytes += len(key)
+
+    def variant(self, e: int, n: int, strides: np.ndarray) -> int:
+        """The block of entry ``e`` with each repeat region n times (``repeat.expand``; ``strides``: bytes per copy, per
+        argument slot), added once per (e, n); returns its index (an item's entry). Its design is the entry's."""
+        with self._lock:
+            if (e, n) not in self._variants:
+                blk = self.blocks[e]
+                if blk.regions is None:
+                    raise ValueError(f"entry {e}: no repeat region")
+                run, arg, rel = repeat.expand(blk.regions, n, strides)
+                self.blocks.append(dataclasses.replace(blk, run=run, bd_arg=arg, bd_rel=rel))
+                self._variants[(e, n)] = len(self.blocks) - 1
+            return self._variants[(e, n)]
 
     def place(self, view: np.ndarray, address: int) -> None:
         """Write the configurations' control packets into the packet buffer (``view``: its uint32 words, at the device

@@ -379,8 +379,12 @@ class AttnShape:
         self.eps = cfg.rms_norm_eps
         self.groups = -(-max_positions // POS_PER_GROUP)
         self.max_positions = self.groups * POS_PER_GROUP
-        self.head_bytes = OBJS * a_bytes * self.groups  # a KV head's cache
+        self.head_bytes = self.cache_bytes(max_positions)  # a KV head's cache
         self._plan()
+
+    def cache_bytes(self, positions: int) -> int:
+        """Bytes of a KV head's cache of ``positions`` positions."""
+        return OBJS * self.a_bytes * -(-positions // POS_PER_GROUP)
 
     def _plan(self) -> None:
         """The workspace (the core's L1 next to its two A buffers, X buffer, R buffers, token and stack) and the regions

@@ -222,6 +222,11 @@ class Shape:
         return cls(nb, max(1, -(-nb // BLOCKS_J)), m, QsaTransfers.pooled(p, S), m > long_m())
 
 
+def records(positions: int) -> int:
+    """A layer's KEYS records at a capacity of ``positions`` (whole score chunks: ``BLOCKS_J`` blocks each)."""
+    return BLOCKS_J * Shape.of(positions - 1, 1).j // KEYS
+
+
 class QsaTransfers:
     """A model overlay's QSA (module docstring): its buffers, the phases' metadata objects, the raw keys' drains
     (``raw_drain``: attn_in's, after K and V), the index query rows (``iq_phase``), the score and select phases
@@ -272,7 +277,7 @@ class QsaTransfers:
         self.nqi = self.nqi_of(self.slots)  # (QI's objects at most: 4 slots' rows each)
         self.meta_s = {(j, nq): take("ACT", XB) for j in range(1, self.jmax + 1) for nq in range(1, self.nqi + 1)}
         self.meta_sel = {(s, m): take("ACT", XB) for s in range(self.slots) for m in range(1, self.mmax + 1)}
-        self.nrec = BLOCKS_J * self.jmax // KEYS
+        self.nrec = records(mp)
         self.idx = {(L, h): take("GOBJ", 256 + self.junk + self.ring) + 256 for L in self.layers
                     for h in range(self.nring)}
         self.recs = {L: take("GOBJ", 256 + self.nrec * self.rec + XB) + 256 for L in self.layers}  # (KEYS[L])

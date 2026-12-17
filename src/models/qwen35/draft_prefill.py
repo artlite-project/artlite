@@ -29,6 +29,7 @@ from ml_dtypes import bfloat16
 from artlite.operators.design import COLS
 from artlite.prefill import attn256 as AP
 from artlite.prefill import gemm as PG
+from artlite.prefill.chunks import heads_ref
 from artlite.prefill.drafter import DrafterPrefill
 from artlite.prefill.norm import PrefillNormOperator
 
@@ -119,12 +120,12 @@ class DraftPrefill(DrafterPrefill):
                for g in o.attn.gemms for j in range(S)]
         prep = self.pf._prep(o.attn.layout, T)
         d, L = self.d, self.L
-        kv0, hb = d.kv_off[L], d.ash.kvh * d.ash.head_bytes + self.pf.prep_pad  # (the prep's argument: ``kv_pad``)
+        kv0, kv = d.kv_off[L], {"heads": d.ash.kvh, "pitch": d.ash.head_bytes, "pad": self.pf.prep_pad}
         qn = f"PQN[{self.pf.qn_off[L]}:{self.pf.qn_off[L] + 4 * 2 * AP.HD}]"
         qs_g = COLS * 2 * prep.qc * AP.SLOT  # (bytes of a token group's Q slots)
         grp = t // 32 * AP.GROUP  # (a sub-chunk's cache groups)
         rl += [(prep, tok("DG", j, prep, i=0, row=g_rb), sl("PCS", j * t * 256, prep, i=1), qn,
-                sl("QS", j * t // 8 * qs_g, prep, i=3), f"DKV[{kv0 + j * grp}:{kv0 + j * grp + hb}]") for j in range(S)]
+                sl("QS", j * t // 8 * qs_g, prep, i=3), heads_ref("DKV", kv0 + j * grp, **kv)) for j in range(S)]
         return rl
 
     def seconds(self, Ss: float, *, weight_s: float, gemm_s: float, norm_s: float, prep_s: float, cfg_s: float) -> float:

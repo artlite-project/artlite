@@ -158,9 +158,11 @@ class InkPrepOperator(ArtcOperator):
     def get_arg_spec(self) -> list[ArgSpec]:
         T = self.T
         return [ArgSpec("in", (T * self.lq.N,), bfloat16), ArgSpec("in", (T * self.lk.N,), bfloat16),
-                ArgSpec("in", (T * self.lv.N,), bfloat16), ArgSpec("in", (2 * self.tau_positions,), bfloat16),
+                ArgSpec("in", (T * self.lv.N,), bfloat16),
+                ArgSpec("in", (2 * self.tau_positions,), bfloat16, bound=True),
                 ArgSpec("in", (COLS * self.prm_w,), bfloat16), ArgSpec("out", (self.n_qs,), bfloat16),
-                ArgSpec("out", (self.n_kv,), bfloat16), ArgSpec("out", (COLS * RING_BYTES // 2,), bfloat16),
+                ArgSpec("out", (self.n_kv,), bfloat16, heads=self.shape.kvh, pitch=self.kv_bytes, bound=True),
+                ArgSpec("out", (COLS * RING_BYTES // 2,), bfloat16),
                 ArgSpec("out", (self.n_junk,), bfloat16)]
 
     def params(self, p0: int, n: int) -> dict[str, int]:

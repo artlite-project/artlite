@@ -277,7 +277,8 @@ class AttnOperator(ArtcOperator):
         seg = [ArgSpec("in", (self.n_seg,), bfloat16)] if self.mode.has_seg else []
         sk = [ArgSpec("in", (self.n_sk,), bfloat16)] if self.shape.sink else []
         e = [ArgSpec("in", (self.n_e,), bfloat16)] if self.ink else []
-        return [ArgSpec("in", (self.n_qs,), bfloat16), ArgSpec("in", (self.n_kv,), bfloat16),
+        return [ArgSpec("in", (self.n_qs,), bfloat16),
+                ArgSpec("in", (self.n_kv,), bfloat16, heads=self.shape.kvh, pitch=self.kv_bytes, bound=True),
                 ArgSpec("out", (self.n_a,), bfloat16), *seg, *sk, *e]
 
     def seg(self, lo: np.ndarray) -> np.ndarray:

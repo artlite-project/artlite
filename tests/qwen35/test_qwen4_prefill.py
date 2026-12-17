@@ -15,7 +15,7 @@ and 4096 from position 0 past 2051 (``test_prefill_size``). Gates:
 
 The bounds sit above the measured errors (head rms 4.0-4.5%, max 29%; a chunk's last logits 2.2-7.7%, as its token's
 head input; decode after 1.0-2.1%; keys max 4.6%, the rings' blocks 1.3-1.7%; QSA's 4296 tokens: head rms 4.0%, its
-chunks' means 3.2-3.6% as the first's 3.6%, last logits 2.2-5.0%, decode after 1.4%, keys mean 2.0% and max 7.3%, at the
+chunks' means 3.2-3.6% as the first's 3.6%, last logits 2.6-4.2%, decode after 2.1%, keys mean 2.0% and max 7.2%, at the
 tail of the head inputs' tokens; the 2304 and 3840 chunks: head rms 4.0-4.1%, decode after 1.6-1.7%, keys max 7.2%), which move with the slice's routing: the prefill's GEMMs read bfp16 panels (~1.4% rms
 a projection: a block input 1.2% after layer 0, the MoE input 2.1%) and the decode's hi + lo inputs, the HC gates are
 bytes (rms 0.0013 of a sigmoid, below their GEMM's ~0.003), and the MoE layers flip near-tied experts (the largest token

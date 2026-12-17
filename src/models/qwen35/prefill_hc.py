@@ -33,13 +33,14 @@ chunk puts its blocks' pooled keys into the layer's KEYS (the decode's records, 
 and its raw keys into QR ([layer][token][dim] bf16); after the chunk the host copies the raw keys of the positions from
 the last complete block's first on into the decode's rings (``_qsa_rings``: the blocks a next step pools).
 
-A chunk past ``dense`` = 2051 positions (sizes from QSA_MIN) runs a QSA program (``qsa_key``: ("qsa", T) in the first
-window of QSA_POS positions, ("qsa2", T) in a later one, ("qsa3", T) .. where the full windows before it come in more
-bands, ``PrefillAttnOperator(qsa=)``): per attention layer also the attn_iq GEMM (IQ), then after the pool
-``QsaPrepOperator`` (QP), ``QsaScoreOperator`` (K16: every query against every block of KEYS up to the chunk's end),
-``QsaSelectOperator`` (BM; past 64K positions its long form) and the masked attention. Its valid tokens lie in one
-window (``take``: a chunk that would cross a window's end takes the tokens up to it; its padding may cross); the planner
-gives such a chunk only sizes up to the window's end or the smallest past it (``_fits_budget``)."""
+A chunk past ``dense`` = 2051 positions (sizes from QSA_MIN) runs a QSA program (``QSA_KEYS``: ("qsa", T) in the first
+window of QSA_POS positions, ("qsa2", T) in a later one up to 64K positions, ("qsa2l", T) past them, with the select's
+long form): per attention layer also the attn_iq GEMM (IQ), then after the pool ``QsaPrepOperator`` (QP),
+``QsaScoreOperator`` (K16: every query against every block of KEYS up to the chunk's end), ``QsaSelectOperator`` (BM)
+and the masked attention (``PrefillAttnOperator(qsa=)``; past 64 full windows a chunk's program repeats its bands,
+``_repeats``). Their designs are those of the model's context, whatever the capacity. A QSA chunk's valid tokens lie
+in one window (``take``: a chunk that would cross a window's end takes the tokens up to it; its padding may cross); the
+planner gives such a chunk only sizes up to the window's end or the smallest past it (``_fits_budget``)."""
 
 from concurrent.futures import Future
 from types import SimpleNamespace
@@ -48,11 +49,14 @@ import numpy as np
 from ml_dtypes import bfloat16
 
 from artlite.decode.hc import hc_name
+from artlite.decode.qsa import records
 from artlite.operators import bfp16
 from artlite.operators.design import COLS
 from artlite.operators.util import arg_bytes
 from artlite.prefill import attn256 as AP
 from artlite.prefill import gemm as PG
+from artlite.prefill.attn256 import QSA_POS, qsa_mask_bytes
+from artlite.prefill.chunks import heads_ref
 from artlite.prefill.drafter import DrafterPrefill
 from artlite.prefill.hc import engram as EG
 from artlite.prefill.hc import gemm as HG
@@ -63,8 +67,8 @@ from artlite.prefill.hc.rows import HcRowsOperator
 from artlite.prefill.norm import PrefillNormOperator
 from artlite.prefill.qsa import (
     KEYS,
+    KW,
     RING,
-    WINDOW,
     QsaPoolOperator,
     QsaPrepOperator,
     QsaScoreOperator,
@@ -83,15 +87,12 @@ HC_ROWS = 512  # tokens of a mixer's row operators' items in chunks from that si
 # HcNorm 192 -> 168 us, HcLo 43 -> 31, HcMix 144 -> 130 against items of 256; the down's A stays resident: 256)
 HC_ROWS_S = 0.536e-3  # a mixer per sub-chunk with items of HC_ROWS (a 4096 chunk's kinds alone: HcNorm 163, down 129,
 # HcLo 27, up 129, HcMix 89 us)
-QSA_POS = 32 * WINDOW  # positions of a window of QSA's masks (a QSA chunk's valid tokens in one)
 QSA_MIN = 128  # the smallest QSA chunk (the score's: a column's 128 queries)
 QSA_PAIR_S = 1.6e-10  # a QSA chunk's selection per query and block (score, K16 written and read, select)
 QSA_LONG_S = 3.2e-10  # the same, the select's long form (its row read 5 times: DDR-bound)
-
-
-def qsa_key(k: int) -> str:
-    """A QSA chunk's runlist of kind k (``PrefillAttnOperator``'s qsa: 1 in window 0, 2 + b later)."""
-    return "qsa" if k == 1 else f"qsa{k}"
+# a QSA chunk's runlists: its attention's kind (``attn256.qsa_kind``), the select's long form (past the rows its cores
+# hold: ``QsaSelectOperator.LONG``)
+QSA_KEYS = {"qsa": (1, False), "qsa2": (2, False), "qsa2l": (2, True)}
 
 
 def qsa_rings(q: object, gdev: object, raw: dict[int, tuple[object, str, int]], p0: int, n: int) -> None:
@@ -141,7 +142,7 @@ class HcPrefill(QwenPrefill):
         self._qp: dict[tuple, QsaPoolOperator] = {}
         self._qs: dict[tuple, object] = {}  # (QSA chunks' operators: ``_qsa_ops``)
         self.qsa_sizes: tuple[int, ...] = ()  # (sizes with QSA chunks past ``dense``: ``_more_runlists``)
-        self.windows = 0  # (the masks' windows: the positions' of QSA_POS)
+        self.windows = 0  # (the masks' windows: the positions' of QSA_POS, the library's)
         self.taps = frozenset(dflash.cfg.taps) if dflash is not None else frozenset()  # (``_size_ops``' mixers)
         super().__init__(overlay, sizes=sizes, draft=draft, dflash=dflash)
         assert self.kh == self.H and not self.paro, "the mixers' panels: the blocks' K"
@@ -229,8 +230,8 @@ class HcPrefill(QwenPrefill):
         return (self.layers[k + 1], "a") if k + 1 < len(self.layers) else (-1, "h")
 
     def _runlist_of(self, T: int, *, packed: bool = False, tree: bool = False, fresh: bool = False,
-                    qsa: int = 0) -> list[tuple]:
-        """(module docstring; ``qsa``: a QSA chunk's, ``qsa_key``)"""
+                    qsa: str = "") -> list[tuple]:
+        """(module docstring; ``qsa``: a QSA chunk's, ``QSA_KEYS``)"""
         assert not (packed or tree or fresh), "Qwen4: chunks of one sequence"
         sl, t = self._sl, self._t(T)
         S, o = T // t, self.sz[t]
@@ -288,7 +289,7 @@ class HcPrefill(QwenPrefill):
                        for g in h.iq[L].gemms for j in range(S)]
             rl += self._qsa_items(L, T, p_in.layout)
             if sel:
-                rl += self._select_items(L, T)
+                rl += self._select_items(L, T, qsa)
             rl += self._block_items(L, T, p_in, attn=self._qsa_ops(T, qsa).attn if sel else None)
             assert o.plans[(L, self._phases(L)[1])].parts == 1, "a mixer's out projection in one part"
             rl += self._gemm_items(T, L, self._phases(L)[1], lambda g, tk, r=a_rb: ta("A", tk, g.op, i=0, row=r),
@@ -309,7 +310,7 @@ class HcPrefill(QwenPrefill):
 
         for d in self.drafters:
             rl += d.end_items(T, dtok, lambda b, off, op, i: sl(b, off, op, i=i))
-        key = (qsa_key(qsa), T) if qsa else T
+        key = (qsa, T) if qsa else T
         self._starts[key] = [*starts, len(rl)]
         self._moe_marks[key] = marks
         return rl
@@ -359,8 +360,8 @@ class HcPrefill(QwenPrefill):
         their parameters the same, ``params``)."""
         key, q = (T, lay.key), self.ov.qsa
         if key not in self._qp:
-            self._qp[key] = QsaPoolOperator(T=T, pitch=lay.pitch, ik_off=lay.off["ik"],
-                                            cs_positions=self.ov.max_positions + T, records=q.nrec, dim=q.dim,
+            self._qp[key] = QsaPoolOperator(T=T, pitch=lay.pitch, ik_off=lay.off["ik"], cs_positions=self.pos_bound + T,
+                                            records=records(self.pos_bound), dim=q.dim,
                                             eps=self.cfg.rms_norm_eps, pad=self.KV_PAD // (RING * KEYS))
         return self._qp[key]
 
@@ -374,58 +375,75 @@ class HcPrefill(QwenPrefill):
                  sl("GOBJ", q.recs[L], op, i=3), sl("QR", a * T * 2 * q.dim, op, i=4))]
 
     def _more_runlists(self) -> dict[tuple[str, int], list[tuple]]:
-        """(QSA: the chunks past ``dense`` positions, of the sizes from QSA_MIN, ``qsa_key``: their index queries'
-        GEMM, prep, scores and selection, the masked attention; a window's of the capacity's, the bands' of its full
-        windows)"""
-        q, mp = self.ov.qsa, self.ov.max_positions
-        if q is None or not self.att or mp <= q.dense:
+        """(QSA: the chunks past ``dense`` positions, of the sizes from QSA_MIN, ``QSA_KEYS``: their index queries'
+        GEMM, prep, scores and selection, the masked attention; every key the library's positions reach)"""
+        q = self.ov.qsa
+        if q is None or not self.att or self.ov.max_positions <= q.dense:
             return {}
-        self.windows = -(-mp // QSA_POS)
+        self.windows = -(-self.pos_bound // QSA_POS)
         self.qsa_sizes = tuple(T for T in self.sizes if T >= QSA_MIN)
-        kinds = range(1, 1 + AP.qsa_kind(self.windows - 1))
-        return {(qsa_key(k), T): self._runlist_of(T, qsa=k) for T in self.qsa_sizes for k in kinds}
+        keys = [k for k, (kind, long) in QSA_KEYS.items()
+                if kind <= AP.qsa_kind(self.windows - 1) and (not long or self.windows * KW > QsaSelectOperator.LONG)]
+        return {(k, T): self._runlist_of(T, qsa=k) for T in self.qsa_sizes for k in keys}
 
-    def _qsa_ops(self, T: int, k: int) -> SimpleNamespace:
-        """A QSA chunk of T's operators (its layers share them): the prep, score and select of its size, the attention
-        of its kind k (``qsa_key``)."""
-        if (T, k) not in self._qs:
-            q, ov = self.ov.qsa, self.ov
+    def _qsa_ops(self, T: int, key: str) -> SimpleNamespace:
+        """A QSA chunk of T's operators (its layers share them): the prep and score of its size, the select and the
+        attention of its runlist ``key`` (``QSA_KEYS``)."""
+        if (T, key) not in self._qs:
+            q, (kind, long) = self.ov.qsa, QSA_KEYS[key]
             if T not in self._qs:
                 lay = self.sz[self._t(T)].hc.iq[self.att[0]].layout
                 self._qs[T] = SimpleNamespace(
-                    prep=QsaPrepOperator(T=T, pitch=lay.pitch, iq_off=lay.off["iq"], cs_positions=ov.max_positions + T,
+                    prep=QsaPrepOperator(T=T, pitch=lay.pitch, iq_off=lay.off["iq"], cs_positions=self.pos_bound + T,
                                          heads=q.heads, dim=q.dim, eps=self.cfg.rms_norm_eps),
-                    score=QsaScoreOperator(T=T, nb=8 * WINDOW * self.windows, records=q.nrec, dim=q.dim),
-                    select=QsaSelectOperator(T=T, windows=self.windows, top=q.top))
-            self._qs[(T, k)] = SimpleNamespace(**vars(self._qs[T]), attn=AP.PrefillAttnOperator(
-                T=T, cfg=self.cfg, head_bytes=ov.ash.head_bytes, qsa=k, windows=self.windows, kv_pad=self.kv_pad))
-        return self._qs[(T, k)]
+                    score=QsaScoreOperator(T=T, records=records(self.pos_bound), dim=q.dim), select={}, attn={})
+            o = self._qs[T]
+            if long not in o.select:
+                o.select[long] = QsaSelectOperator(T=T, top=q.top, positions=self.pos_bound, long=long)
+            if kind not in o.attn:
+                o.attn[kind] = AP.PrefillAttnOperator(T=T, cfg=self.cfg, head_bytes=self.hb, qsa=kind,
+                                                      windows=self.windows, kv_pad=self.kv_pad)
+            self._qs[(T, key)] = SimpleNamespace(prep=o.prep, score=o.score, select=o.select[long], attn=o.attn[kind])
+        return self._qs[(T, key)]
 
-    def _select_items(self, L: int, T: int) -> list[tuple]:
-        """Attention layer L's selection in a QSA chunk of T (module docstring): the index queries' panels (QP), their
-        blocks' keys (K16), the blocks' bits (BM)."""
+    def _select_items(self, L: int, T: int, key: str) -> list[tuple]:
+        """Attention layer L's selection in a QSA chunk of T (module docstring; ``key``: its runlist's): the index
+        queries' panels (QP), their blocks' keys (K16), the blocks' bits (BM)."""
         q, a, sl = self.ov.qsa, self.att.index(L), self._sl
-        o = self._qsa_ops(T, 1)
+        o = self._qsa_ops(T, key)
         pr, sc, se = o.prep, o.score, o.select
         return [(pr, sl("IQ", 0, pr, i=0), sl("PCS", 0, pr, i=1), sl("QKN", 8 * q.dim * a + 4 * q.dim, pr, i=2),
                  sl("QP", 0, pr, i=3)),
                 (sc, sl("QP", 0, sc, i=0), sl("GOBJ", q.recs[L], sc, i=1), sl("K16", 0, sc, i=2)),
                 (se, sl("K16", 0, se, i=0), sl("BM", 0, se, i=1))]
 
-    def _qsa_kind(self, T: int, p0: int) -> int:
-        """A chunk of size T at p0's QSA kind (``qsa_key``): 0 up to ``dense`` positions, 1 in window 0, else 2 + its full
-        windows' bands less 1 (``PrefillAttnOperator(qsa=)``)."""
+    def _qsa_key(self, T: int, p0: int) -> str:
+        """A chunk of size T at p0's QSA runlist (``QSA_KEYS``): none up to ``dense`` positions, else by its window and
+        its rows' blocks."""
         if not self.qsa_sizes or p0 + T <= self.ov.qsa.dense:
-            return 0
-        return AP.qsa_kind(p0 // QSA_POS)
+            return ""
+        if AP.qsa_kind(p0 // QSA_POS) == 1:
+            return "qsa"
+        return "qsa2l" if QsaSelectOperator.windows_of(p0, T) * KW > QsaSelectOperator.LONG else "qsa2"
 
-    def _chunk_key(self, T: int, p0: int) -> int | tuple[str, int]:
-        k = self._qsa_kind(T, p0)
-        return (qsa_key(k), T) if k else T
+    def _chunk_key(self, T: int, p0: int) -> int | tuple[str, int] | tuple[str, int, int]:
+        """(a QSA chunk's runlist; past 64 full windows also its copies of the attention's bands, ``_repeats``)"""
+        if not (k := self._qsa_key(T, p0)):
+            return T
+        c = self._qsa_ops(T, k).attn.copies(p0)
+        return (k, T, c) if c else (k, T)
 
-    def _split_key(self, T: int, key: int | tuple[str, int] | None) -> int | tuple[str, int]:
+    def _repeats(self, key: int | tuple[str, int] | tuple[str, int, int]
+                 ) -> tuple[int | tuple[str, int], dict[object, int] | None]:
+        """(a QSA chunk's copies of its attention's bands: ``PrefillAttnOperator.copies``)"""
+        if isinstance(key, tuple) and len(key) == 3:
+            k, T, c = key
+            return (k, T), {self._qsa_ops(T, k).attn: c}
+        return key, None
+
+    def _split_key(self, T: int, key: int | tuple[str, int] | tuple[str, int, int] | None) -> int | tuple[str, int]:
         """(a QSA chunk's: its own items per layer)"""
-        return key if isinstance(key, tuple) and key[0].startswith("qsa") else T
+        return key[:2] if isinstance(key, tuple) and key[0].startswith("qsa") else T
 
     def take(self, T: int, p0: int, n: int) -> int:
         """(with QSA: the tokens up to the end of p0's window of the masks)"""
@@ -434,6 +452,14 @@ class HcPrefill(QwenPrefill):
     # ------------------------------------------------------------------
     # Buffers, run
     # ------------------------------------------------------------------
+
+    def _own_sizes(self, own: dict[str, int]) -> None:
+        """(and QSA's K16 and BM: the capacity's windows)"""
+        super()._own_sizes(own)
+        if "BM" in own:
+            nw = -(-self.ov.max_positions // QSA_POS)
+            own["K16"] = 2 * max(self.qsa_sizes) * KW * nw
+            own["BM"] = qsa_mask_bytes(nw)
 
     def _bind(self) -> None:
         """(and the mixers' gammas: HGAM, bf16 [stream][H] each, ``G_PAD`` zeros after; the Engram's GQ and slots; QSA's key
@@ -480,7 +506,7 @@ class HcPrefill(QwenPrefill):
         if self.ov.qsa is None or not self.att:
             return out
         out |= self._qsa_op(T).params(p0, cs_row)
-        if k := self._qsa_kind(T, p0):  # (a QSA chunk's selection and masked attention)
+        if k := self._qsa_key(T, p0):  # (a QSA chunk's selection and masked attention)
             o = self._qsa_ops(T, k)
             out |= o.prep.params(p0, cs_row) | o.score.params(p0) | o.select.params(p0) | o.attn.params(p0, n)
         return out
@@ -511,7 +537,7 @@ class HcPrefill(QwenPrefill):
 
     def _engram_at(self, T: int, p0: int) -> int:
         """The program item of a chunk's Engram block (its first: the GEMM), where its rows are needed."""
-        return self._starts[self._chunk_key(T, p0)][self.layers.index(self.eng)]
+        return self._starts[self._split_key(T, self._chunk_key(T, p0))][self.layers.index(self.eng)]
 
     def _engram_rows(self, rows: np.ndarray, n: int, T: int) -> None:
         """A chunk's Engram rows as EA's panels, the padding's zero (as PX's: the padding tokens' rows reach the valid
@@ -594,8 +620,8 @@ class HcPrefill(QwenPrefill):
         Ss, T = S if S >= 1 else S + SMALL_S * (1 - S), round(S * SUB)
         mix = HC_ROWS_S if T >= HC_ROWS and HC_ROWS in self.sz[self._t(T)].hc.rows else HC_MIXER_S
         s = super().layer_seconds(L, p0, S) + (2 + (L == self.layers[-1])) * Ss * mix
-        if self.cfg.attention[L] and self._qsa_kind(T, p0):
-            s += (QSA_LONG_S if 8 * WINDOW * self.windows > QsaSelectOperator.LONG else QSA_PAIR_S) * T * (p0 + T) / RING
+        if self.cfg.attention[L] and (k := self._qsa_key(T, p0)):
+            s += (QSA_LONG_S if QSA_KEYS[k][1] else QSA_PAIR_S) * T * (p0 + T) / RING
         return s
 
     def layer_configs(self, L: int) -> int:
@@ -697,13 +723,13 @@ class HcDraftPrefill(DraftPrefill):
             rl.append((op, sl("G", 0, op, i=0), sl("PCS", 0, op, i=1), sl("QKN", self.qkn, op, i=2),
                        sl("DGOBJ", q.recs[L], op, i=3), sl("DQR", 0, op, i=4)))
         prep = pf._prep(o.attn.layout, T)
-        kv0, hb = d.kv_off[L], d.ash.kvh * d.ash.head_bytes + pf.prep_pad
+        kv0, kv = d.kv_off[L], {"heads": d.ash.kvh, "pitch": d.ash.head_bytes, "pad": pf.prep_pad}
         qn = f"PQN[{pf.qn_off[L]}:{pf.qn_off[L] + 4 * 2 * AP.HD}]"
         qs_g = COLS * 2 * prep.qc * AP.SLOT  # (bytes of a token group's Q slots)
         u = prep.T  # (tokens per prep)
         grp = u // 32 * AP.GROUP
         rl += [(prep, sl("G", j * u * g_rb, prep, i=0), sl("PCS", j * u * 256, prep, i=1), qn,
-                sl("QS", j * u // 8 * qs_g, prep, i=3), f"DKV[{kv0 + j * grp}:{kv0 + j * grp + hb}]")
+                sl("QS", j * u // 8 * qs_g, prep, i=3), heads_ref("DKV", kv0 + j * grp, **kv))
                for j in range(T // u if T >= pf.SUB else 1)]
         return rl
 
