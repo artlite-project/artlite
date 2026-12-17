@@ -279,14 +279,16 @@ class NpuQwen(OverlayModel):
         return self.flash.siblings if self.flash is not None else 0
 
     def prepare(self, prompt_len: int) -> None:
-        """(also the generation's step transactions: the model's of 1 token with logits, and with drafts the rounds' of
-        1 .. DRAFTS + 1 tokens and the drafter's, 1.3 s on the 35B-A3B (a step of one: 0.5 s on Qwen4, which its first
-        generated token would wait for); without ``prepare``, each is built at its first use)"""
+        """(also the generation's step transactions at the positions after the prompt: the model's of 1 token with
+        logits, and with drafts the rounds' of 1 .. DRAFTS + 1 tokens and the drafter's, 1.3 s on the 35B-A3B (a step
+        of one: 0.5 s on Qwen4, which its first generated token would wait for); without ``prepare``, each is built at
+        its first use)"""
         super().prepare(prompt_len)
+        at = self.position + prompt_len
         for S in range(1, self.DRAFTS + 2 if self.lookup or self._follows else 2):
-            self.overlay.prepare(S)
+            self.overlay.prepare(S, position=at)
             for logits in (True, False) if self.drafter is not None and self.DRAFTS else ():
-                self.drafter.prepare(S, logits=logits)
+                self.drafter.prepare(S, logits=logits, position=at)
             if self.dflash is not None:
                 self.dflash.prepare(S)
         if self.dflash is not None:

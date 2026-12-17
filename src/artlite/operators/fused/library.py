@@ -79,6 +79,11 @@ class PieceCache:
         self._pieces.clear()
         self._bytes = 0
 
+    @property
+    def room(self) -> int:
+        """Bytes of pieces it keeps before it drops them all."""
+        return self.limit - self._bytes
+
     def end(self, items: Sequence[Item], a: int, b: int) -> float | None:
         """The shortest seen duration (s) of the piece ``items[a:b]``."""
         hit = self._ends.get((id(items), a, b))
@@ -271,16 +276,26 @@ class Library(FusedElf):
         with _PIECES.lock:
             _PIECES.ensure(self._device)
 
-    def assemble(self, items: Sequence[Item], *, splits: Iterable[int] = ()) -> None:
+    def assemble(self, items: Sequence[Item], *, splits: Iterable[int] = ()) -> int:
         """The pieces of the program of ``items`` (``run``'s: cut at ``splits`` and at its hooks) from either PDI
         parity, kept for its runs: before a timed run (a program's first run at each parity assembles its pieces as it
-        runs, ~1 ms each, and the NPU waits for most of them)."""
+        runs, ~1 ms each, and the NPU waits for most of them). Returns the bytes of the pieces it assembled (those
+        not kept already), against ``room``."""
         with _PIECES.lock:
             asm = self.load()._asm
             bounds = asm.bounds(items, set(splits), _PIECES.ensure(self._device))
+            nbytes = 0
             for parity in (0, 1):
                 for a, b in itertools.pairwise(bounds):
-                    parity = self._piece(items, a, b, parity).parity
+                    kept = self._cache.get(items, a, b, parity)
+                    piece = kept or self._piece(items, a, b, parity)
+                    nbytes += 0 if kept else piece.code.nbytes
+                    parity = piece.parity
+            return nbytes
+
+    def room(self) -> int:
+        """Bytes of assembled pieces the library keeps before it drops them all (``assemble``)."""
+        return self._cache.room
 
     def run(self, items: Sequence[Item], *, splits: Iterable[int] = (), bufs: Sequence[Any],
             hooks: Mapping[int, Callable[[], None]] | None = None, synced: Collection[int] = (),

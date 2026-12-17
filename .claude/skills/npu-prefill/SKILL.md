@@ -56,7 +56,8 @@ movement, **aie-kernel-perf-optimization**.
   piece). `run` assembles the next piece behind the one running and, as a run ends, what it can of the next run's (the
   other parity); the rest waits for the first runs (Qwen4's 1024-token chunk: +0.14 s, then +0.08 s), so
   `ChunkPrefill.prepare` assembles a prompt's chunks from both parities before it is timed (`Library.assemble`, with
-  the hooks' items as cuts: a model whose hooks start pieces lists them in `hook_points`).
+  the hooks' items as cuts: a model whose hooks start pieces lists them in `hook_points`), up to the chunk whose
+  pieces the library no longer keeps (`PIECES_KEPT`; a 295K-token Qwen4 prompt's 102 chunks are 3 GB of pieces).
 - **Runtime values** (position, cache offsets, window starts) are scratchpad parameters set per chunk (`params()`).
   They exist only for operators in the library (an unknown name raises) and are range-checked against the arguments'
   declared sizes (declare the cache argument with padding past its end). One parameter name has one value per program,

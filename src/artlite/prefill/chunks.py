@@ -335,14 +335,18 @@ class ChunkPrefill:
     def prepare(self, p0: int, n: int) -> None:
         """Before a prompt of n tokens at p0 is timed: the library's hardware context and piece BOs, the items of the
         plan's chunks and their pieces from either PDI parity (``Library.assemble``: else the first two runs of a
-        program pay for them, Qwen4's 1024-token chunk 0.08 - 0.14 s each)."""
+        program pay for them, Qwen4's 1024-token chunk 0.08 - 0.14 s each), up to the chunk whose pieces the library
+        keeps no longer (a long prompt's later chunks assemble as they run: a run assembles a piece behind the one that
+        runs)."""
         self.lib.prepare()
         self.pace_ready()
         p, left = p0, n
         for k, T in enumerate(self.plan(p0, n)):
             key = self._chunk_key(T, p)
-            self.lib.assemble(self._program(key), splits=[*self._cuts(T, p, key, PIECE_BUDGET_S),
-                                                          *self.hook_points(T, p, first=k == 0)])
+            nbytes = self.lib.assemble(self._program(key), splits=[*self._cuts(T, p, key, PIECE_BUDGET_S),
+                                                                   *self.hook_points(T, p, first=k == 0)])
+            if nbytes > self.lib.room():  # (the next chunk's, of about as many, would drop them all)
+                break
             m = self.take(T, p, left)
             p, left = p + m, left - m
 

@@ -54,7 +54,10 @@ Related: aie2p-coding section 8 (BD fields, walks and limits), aie-kernel-perf-o
      (a DiT program is 45 / 94 / 185 MB at 1 / 2 / 4 MP; Qwen4's decode steps 154 of 1.5 - 1.9 MB). Keep them in
      `overlay.Transactions`, which gives up the least recently used for room (with `release`, a decode's steps: their
      buffers released, their words streamed) and falls back to `overlay.Streamed`; a cache bounded by a count fills the
-     heap, and steps built again at their next use halve a decode's speed once its steps outgrow the heap.
+     heap, and steps built again at their next use halve a decode's speed once its steps outgrow the heap. Build ahead
+     only the steps the generation reaches next (`DecodeOverlay.prepare(position=)`: from the prompt's end on): every
+     period's from position 0 (Qwen4 with DFlash2: 992 at a capacity past 64K positions, none of them the 34 that run
+     after a 295K-token prompt) took 2 minutes and outgrew the heap.
    - On XRT, Windows' only backend, a command reaches at most 5 buffers. Allocate an overlay's buffers in groups
      (`Device.alloc_host_buffers`, `vision.images.ImageStore.alloc_group`) and count the XRT buffers one dispatch
      touches (`docs/install.md`, Windows).

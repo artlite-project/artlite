@@ -169,11 +169,11 @@ class GemmaOverlay(GemmaParo, AttentionOverlay):
     def _variant(self) -> tuple:
         return (self.start, self.ple)
 
-    def prepare(self, S: int, logits: bool = True, start: int | None = None) -> None:
+    def prepare(self, S: int, logits: bool = True, start: int | None = None, *, position: int = 0) -> None:
         """(the steps from the first layer: with and without the per-layer projection)"""
         both = self.cfg.per_layer_dim and start in (None, self.layers[0])
         for self.ple in (True, False) if both else (True,):
-            super().prepare(S, logits, start)
+            super().prepare(S, logits, start, position=position)
         self.ple = True
 
     def _scale(self, L: int, name: str) -> float:

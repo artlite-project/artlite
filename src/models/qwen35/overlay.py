@@ -852,15 +852,17 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         finally:
             self.ends, self.pools, self.longsel = ends, pools, longsel
 
-    def periods(self) -> tuple[int, ...]:
-        """(and one past QSA's dense positions, where every step selects, ``decode.qsa``: its sub-steps' flag)"""
+    def periods(self, position: int = 0) -> tuple[int, ...]:
+        """(and one past QSA's dense positions where it follows ``position``: every step there selects, ``decode.qsa``:
+        its sub-steps' flag)"""
         if self.qsa is None or not self.qsa.selects(self.max_positions - 1, 1):
-            return (0,)
-        return 0, (self.qsa.dense // self.period + 1) * self.period
+            return (position,)
+        selects = (self.qsa.dense // self.period + 1) * self.period
+        return (position, selects) if position < selects else (position,)
 
-    def prepare(self, S: int, logits: bool = True, start: int | None = None) -> None:
-        """(chunkwise: the steps that end their block and those that do not; a design of 16 slots: a step of more than
-        8 its two parts', all 16 slots, ``_step_parts``)"""
+    def prepare(self, S: int, logits: bool = True, start: int | None = None, *, position: int = 0) -> None:
+        """(chunkwise: the steps that end their block and those that do not; QSA's long select where those positions
+        use it; a design of 16 slots: a step of more than 8 its two parts', all 16 slots, ``_step_parts``)"""
         if self.SLOTS == 16 and S > 8:
             self._mode(start)
             self._meta_of(16)
@@ -869,10 +871,9 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             return
         for ends, pools, longsel in itertools.product((True, False) if self.blocks else (True,),
                                                       (True, False) if self.qsa and self.POOL_SKIP else (True,),
-                                                      (False, True) if self._longsel(self.max_positions - 1, S)
-                                                      else (False,)):
+                                                      sorted({self._longsel(p, S) for p in self._prepared(position, S)})):
             self.ends, self.pools, self.longsel = ends, pools, longsel
-            super().prepare(S, logits, start)
+            super().prepare(S, logits, start, position=position)
         self.ends, self.pools, self.longsel = True, True, False
 
     def prepare_joint(self) -> None:

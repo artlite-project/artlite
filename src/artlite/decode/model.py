@@ -733,20 +733,26 @@ class ModelOverlay:
         self.start = start
         return start
 
-    def prepare(self, S: int, logits: bool = True, start: int | None = None) -> None:
-        """Build the transactions of a step of S slots (from layer ``start`` on: one per pattern of sub-steps over the
-        positions, ``period``, from each of ``periods``; an overlay of several sequences: those of their joint steps too,
-        which run with logits) and its metadata ahead (a step builds them at its first use)."""
+    def prepare(self, S: int, logits: bool = True, start: int | None = None, *, position: int = 0) -> None:
+        """Build the transactions of a step of S slots at the positions from ``position`` on (from layer ``start`` on:
+        one per pattern of sub-steps over the positions, ``period``, from each of ``periods``; an overlay of several
+        sequences: those of their joint steps too, which run with logits) and its metadata ahead (a step builds them at
+        its first use: a step before ``position``, or one whose sub-steps change past the periods, as QSA's do)."""
         start = self._mode(start)
         self._meta_of(S)
         joint = self._joint_subs(S) if self.sequences > 1 and logits else set()
-        for subs in {self.subs(a + p, S) for a in self.periods() for p in range(self.period)} | joint:
+        for subs in {self.subs(p, S) for p in self._prepared(position, S)} | joint:
             for b in range(2 if self.AHEAD and self.AHEAD_PREPARED else 1):
                 self._transaction(self._key(S, logits, subs, b))
 
-    def periods(self) -> tuple[int, ...]:
-        """The first positions of the periods whose steps' sub-steps (``subs``) are every step's."""
-        return (0,)
+    def _prepared(self, position: int, S: int) -> list[int]:
+        """The positions of the steps of S slots whose transactions ``prepare`` builds: a period from each of
+        ``periods(position)``, those that fit the caches."""
+        return [a + p for a in self.periods(position) for p in range(self.period) if a + p + S <= self.max_positions]
+
+    def periods(self, position: int = 0) -> tuple[int, ...]:
+        """The first positions of the periods whose steps' sub-steps (``subs``) are every step's from ``position`` on."""
+        return (position,)
 
     def patch_ahead(self, S: int, p: int) -> None:
         """Patch the step of S slots at p (with logits) and write its phases' metadata objects (``_metas``) while another

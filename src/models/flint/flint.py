@@ -155,7 +155,7 @@ class NpuFlint(OverlayModel):
         """(with drafts: the rounds' steps' transactions and the drafter's, else built at their first use)"""
         super().prepare(prompt_len)
         for S in range(1, self.DRAFTS + 2) if self.lookup or self._follows else ():
-            self.overlay.prepare(S)
+            self.overlay.prepare(S, position=self.position + prompt_len)
             if self.dflash is not None:
                 self.dflash.prepare(S)
         if self.dflash is not None:
