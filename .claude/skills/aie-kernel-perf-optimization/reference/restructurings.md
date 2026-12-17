@@ -87,7 +87,8 @@ fix took 48-59 cycles per 32 lanes as one unpipelined loop, and 10 + 10 as two l
   `x - hi` exactly. With both halves converted, this keeps about 14 bits per block (`al::split_hilo`, `al::hilo4`).
 - **Affine dequant `w = a q + b`**: compute `diag(a) Q^T - diag(|b|) 1^T` with unsigned mantissas, which is exact when
   the products are. This took a dequant stage from II 34 per 4 panels to II 21 per 8. Diagonal panels assembled in
-  registers cost 2 `mov` per panel on the mv slot (aie-kernel-loops section 3; `rejected.md` "Prefill GEMM dequant").
+  registers cost 2 `mov` per panel on the mv slot (aie-kernel-loops `pipelining.md`; `rejected.md` "Prefill GEMM
+  dequant").
 
 ## R5 Dequantizing on the vector unit
 

@@ -144,8 +144,8 @@ The NPU path has no system cache: reuse distance is irrelevant, and every re-rea
   - Split the objects so that each kernel loop still reads two block-vector streams. Split by d-block halves: d-blocks
     0-31 of a K record's hi and lo panels go on one stream and 32-63 on the other, the memtile interleaves them per
     d-block, and there is one loop per stream object, with the accumulation order unchanged. Splitting by part instead
-    (K hi on one stream, K lo on the other) makes the score loop read three streams (aie-kernel-loops section 3): II 12 instead
-    of 6, 249 ms.
+    (K hi on one stream, K lo on the other) makes the score loop read three streams (aie-kernel-loops
+    `pipelining.md`): II 12 instead of 6, 249 ms.
   - A core's per-pass input rides ahead on the same streams: the pass's 16 Q objects arrive in a row, and each core
     copies out its own Q object (the paper's duplicated Q broadcast); the producer writes them so that the memtile's
     walk restores them.

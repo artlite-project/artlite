@@ -1,8 +1,40 @@
 # Development
 
-The rules every change follows and the commands are in [AGENTS.md](../AGENTS.md), the map of the code in [Code
-map](code-map.md); contributions are accepted under the agreement in [CONTRIBUTING.md](../CONTRIBUTING.md). Building:
-[Installation](install.md), the development venv: [Installation: Development](install.md#development).
+The rules every change follows and the everyday commands are in [AGENTS.md](../AGENTS.md), their details in
+[Conventions](#conventions), the map of the code in [Code map](code-map.md); contributions are accepted under the
+agreement in [CONTRIBUTING.md](../CONTRIBUTING.md). Building: [Installation](install.md), the development venv:
+[Installation: Development](install.md#development).
+
+## Conventions
+
+The details behind [AGENTS.md](../AGENTS.md)'s rules, and the commands it leaves out:
+
+```bash
+uv venv && uv sync && uv pip install --no-build-isolation --no-deps -ve .  # first setup (uv sync: with the dev group)
+artlite-server                                   # router mode: the models dir's models, one process each
+artlite-probe                                    # NPU clock, dispatch, DRAM rates: [Probe](probe.md)
+artlite-cache [list | clean -n]                  # the build cache: sizes, cleaning (no NPU)
+```
+
+- **Build**: rebuild with `--no-deps`, or uv reinstalls `llvm_aie` every time (its wheel's tags). The cached designs
+  survive a rebuild: the cache is keyed by the wheels' contents (`artlite/cache.py`). `build/` is scikit-build's
+  editable-install tree: configure standalone CMake builds elsewhere (`build-tests/`, [Tests](#tests)); libdrm and
+  gtest are installed system-wide. The toolchain is pinned in `pyproject.toml` (`mlir_aie`, `llvm_aie` = Peano):
+  `aiecc` is on PATH, Peano's `clang++` is `artlite.operators.toolchain.clangpp()`, and the `update-deps` skill
+  upgrades them.
+- **Python**: `from __future__ import annotations` only where 3.12 needs it: an annotation naming a class defined
+  later in the module or imported only under `TYPE_CHECKING`, an attribute of a package still loading (such as
+  `artlite.Device` in a module that `import artlite` loads), or a module the class body rebinds (a dataclass field
+  `np: int = 8` before `-> np.ndarray`). ruff refuses a torch import outside `tests/`, and `tests/test_no_torch.py`
+  imports every module without it.
+- **Weights**: every load converts them from the model's files on the fly with the native AVX-512 packers
+  (`csrc/artlite/tile_pack.cpp`: the GGUF tile formats; `slot_pack.cpp`: the vision and DiT overlays' B slots; both
+  on `pack_run.h`'s threads and read-ahead, `memory.h`'s non-temporal stores). Preprocessing them (padding,
+  permutations, scales, folded normalizations) happens at load, never into a file. Caches keep only what the code
+  builds: designs, transactions, and a vision network's commands, which carry its biases and norm parameters.
+- **Licenses**: Artlite is LGPL-2.1-or-later and its own files carry no license header. Code from another project
+  keeps its copyright and license notices plus a "Modified for Artlite" line, and is listed with its license in a
+  LICENSE next to it (`csrc/shim_xdna/LICENSE`).
 
 ## Tests
 

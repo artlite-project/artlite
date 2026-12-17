@@ -71,7 +71,7 @@ runs one).
 |---|---|---|
 | pre-RA pipelined, but body > II or spills | register allocation broke the pre-RA plan | `AIE_PREPARE_FOR_POSTPIPELINING` |
 | post-RA II far above ResMII, "out of resources" at every II | a shared port is saturated (shuffles + panel pushes on `L_RM_PORT`; `variant_search`'s `port` column) | use fewer shuffles: broadcast + transpose expansions, transposes before the arithmetic (`restructurings.md` R7) |
-| post-RA II far above ResMII, no spills | a loop-carried dependency, a pointer kept live across the whole iteration, or unprovable memory independence | load inside the iteration; use separate walking load / store pointers; use distinct `__restrict` parameters (`SKILL.md` section 3) |
+| post-RA II far above ResMII, no spills | a loop-carried dependency, a pointer kept live across the whole iteration, or unprovable memory independence | load inside the iteration; use separate walking load / store pointers; use distinct `__restrict` parameters (`pipelining.md`) |
 | alu-bound loop (`lshl`, `and`, `or`) | indices decoded from a flat loop counter | use `add_2d_ptr` / `add_3d_ptr` walks (`restructurings.md` R8) |
 | a copy or other 1-D loop far above its slot counts, a `lshl` + `add` per pointer | the pointers share one index | walk each pointer (`restructurings.md` R8) |
 | an unpipelined outer loop around a short pipelined inner loop | the inner prologue and epilogue run on every outer iteration | flatten the nest into one walked loop (`restructurings.md` R8) |
@@ -80,7 +80,7 @@ runs one).
 | not pipelined, "Not a single basic block" | a branch, a switch (runtime lane index), or a call in the body | use a select instead of an if; unroll lane loops; hoist the branch; split the loop (fission) |
 | not pipelined, "The loop structure is not supported" | a runtime trip count or a call-like construct | use a constant trip count (Jinja) and mask the tail |
 | a long elementwise chain with II = its latency | fp32-emulated steps in one dependence chain | use a LUT or algebraic identity rewrite, or split the loop (`restructurings.md` R3) |
-| II jumps after adding a stream | a third bank shares a load slot with the heaviest stream, or a third panel stream was added | reorder the first loads or change bank annotations (`machine-model.md`); keep two panel streams per loop (`SKILL.md` section 3) |
+| II jumps after adding a stream | a third bank shares a load slot with the heaviest stream, or a third panel stream was added | reorder the first loads or change bank annotations (`machine-model.md`); keep two panel streams per loop (`pipelining.md`) |
 | ZOL false | several exits or an unknown trip count | use a constant trip count |
 | large prologue + epilogue vs. `iters * II` | high NS on a short trip count | use fewer stages or a longer trip (merge loops), or accept it |
 | good schedule, but 20-30% more cycles per window on the NPU than static cycles | bank conflicts, read-modify-write of L1 accumulators, spills next to streams | keep accumulators in registers; `pin_l1_buffers` (aie-kernel-perf-optimization `bank-conflicts.md`) |
