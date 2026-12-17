@@ -147,7 +147,8 @@ def row_group_tiles(region: object) -> int:
 
 
 def row_group_gemm(region: object, T: int, *, pitch: int, row: int = 0, ops: dict | None = None, mac_rows: int = 0,
-                   m: int = 0, whole: bool = False, tiles: int = 0, slots: int = 0, c_u8: bool = False) -> PG.Gemm:
+                   m: int = 0, whole: bool = False, tiles: int = 0, slots: int = 0, c_u8: bool = False,
+                   mc_param: str = "", mc_unit: int = 0) -> PG.Gemm:
     """A dense GEMM of T tokens on a region of row-group tiles (the shared down; a PARO Gemma's proj; Qwen4's HC up:
     consecutive blocks, ``row_group_block``): GemmQd, ``groups`` G, passes of ``tiles`` tiles (default
     ``row_group_tiles``), column c's outputs from c pitch on (its tiles' rows in order), in rows of ``row`` bf16
@@ -170,6 +171,8 @@ def row_group_gemm(region: object, T: int, *, pitch: int, row: int = 0, ops: dic
           "groups": G}
     if whole:
         kw.update(mc_param=CHUNK_PARAM, mc_unit=CHUNK_UNIT)
+    elif mc_param:
+        kw.update(mc_param=mc_param, mc_unit=mc_unit)
     if slots:
         kw["slots"] = slots
     if c_u8:

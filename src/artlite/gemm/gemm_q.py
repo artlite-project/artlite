@@ -73,7 +73,7 @@ from ..formats import KC, KT, kernel_template, slot
 from ..operators import kmath, templating
 from ..operators.base import ArgSpec, ArtcOperator
 from ..operators.chain import chained_fill
-from ..operators.design import COLS, ROWS, SHIM_QUEUE, TILE_BDS, range32, times_i32
+from ..operators.design import COLS, ROWS, SHIM_QUEUE, TILE_BDS, ceildiv_i32, range32, times_i32
 from ..operators.kernel_source import kernel_prefix
 from ..operators.l1_layout import REGION, align64
 from . import design_parts as DP
@@ -287,9 +287,17 @@ class GemmQOperator(ArtcOperator):
             for _ in range_(self.mc * passes):
                 yield None
             return
-        n, scale = prm.read(), (self.mc_unit or self.nrows * self.m) // (self.nrows * self.m)
-        assert scale * self.nrows * self.m == (self.mc_unit or self.nrows * self.m), (self.mc_unit, self.nrows, self.m)
-        for _ in range32(times_i32(n, scale) if scale > 1 else n):
+        chunk = self.nrows * self.m
+        unit = self.mc_unit or chunk
+        n = prm.read()
+        if unit >= chunk:
+            assert unit % chunk == 0, (unit, chunk)
+            scale = unit // chunk
+            trips = times_i32(n, scale) if scale > 1 else n
+        else:
+            assert chunk % unit == 0, (unit, chunk)
+            trips = ceildiv_i32(n, chunk // unit)
+        for _ in range32(trips):
             for p in range_(passes):
                 yield p if index else None
 
@@ -299,8 +307,13 @@ class GemmQOperator(ArtcOperator):
 
     def item_params(self) -> dict[str, int]:
         """The scratchpad parameters an item of this GEMM over its M tokens reads besides ``PACE``: ``mc_param``'s
-        token chunks (none without it)."""
-        return {self.mc_param: self.M // (self.mc_unit or self.nrows * self.m)} if self.mc_param else {}
+        value (none without it)."""
+        if not self.mc_param:
+            return {}
+        unit = self.mc_unit or self.nrows * self.m
+        t = getattr(self, "T", self.M) if unit < self.nrows * self.m else self.M
+        assert t % unit == 0, (t, unit)
+        return {self.mc_param: t // unit}
 
     def _pace_vars(self) -> dict[str, object]:
         return {"pace": self.pace, "pace_idle": hex(sum(v << 8 * i for i, v in enumerate(PACE_IDLE))),

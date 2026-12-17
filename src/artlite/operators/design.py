@@ -62,6 +62,25 @@ def plus_i32(value: object, k: int) -> object:
     return arith.addi(value, arith.constant(T.i32(), k))
 
 
+def ceildiv_i32(value: object, d: int, *, max_value: int = 65536) -> object:
+    """Exact ceil(value / d) for non-negative i32 ``value`` up to ``max_value`` and positive constant ``d``."""
+    assert d > 0, d
+    if d == 1:
+        return value
+    num = plus_i32(value, d - 1)
+    g = d & -d
+    shift_g = g.bit_length() - 1
+    q = arith.shrui(num, arith.constant(T.i32(), shift_g)) if shift_g else num
+    odd = d // g
+    if odd == 1:
+        return q
+    shift = 16
+    magic = -(-(1 << shift) // odd)
+    q_max = (max_value + d - 1) // g
+    assert q_max * magic < (1 << 31) and q_max * (magic * odd - (1 << shift)) < (1 << shift), (d, max_value)
+    return arith.shrui(times_i32(q, magic), arith.constant(T.i32(), shift))
+
+
 def linear_tap(size: int, offset: int, length: int) -> TensorAccessPattern:
     """``length`` consecutive elements from ``offset`` of a 1-D tensor of ``size`` elements."""
     return TensorAccessPattern((size,), offset, [1, 1, 1, length], [0, 0, 0, 1])

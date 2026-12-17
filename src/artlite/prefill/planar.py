@@ -116,9 +116,10 @@ def planar_gemm(kw: dict[str, object], T: int) -> GemmQdOperator:
     their weights resident where that fits and ``planar_seconds`` finds it faster (Qwen4's output projections at
     T = 4096: 2.45 ms against 4.11 with the weights streamed per chunk), else the chunks outer."""
     best = None
+    cand_kw = {k: v for k, v in kw.items() if k not in ("mc_param", "mc_unit")} if kw.get("w_res") else kw
     for m in (96, 80, 64):
         try:
-            cand = GemmQdOperator(mac_rows=3, m=m, **kw)
+            cand = GemmQdOperator(mac_rows=3, m=m, **cand_kw)
         except (L1Error, MemtileError):
             continue
         sweeps = -(-T // (3 * m))
