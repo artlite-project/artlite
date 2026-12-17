@@ -201,10 +201,11 @@ class MoeTransfers:
                 seq.fill("X", c, dev.address("ACT", cp), 4 * MR.PACKET_WORDS, packet=False, acquire=(MR.LOCK_CP, 1))
                 seq.device_task("A", c)
         if cut:  # (the cut once the routing's objects are in DDR, nothing in flight: a part that ended with sdown's
-            # weights and inputs on their way to the cores lost or repeated some of their words (the clock gating
-            # between dispatches, the aie2p-coding skill). The host reads the packets, rewrites their addresses and
-            # queues the next part: sdown's weights (not in the run before: ``ModelOverlay`` runs), then the packets into
-            # the shims' TileControl again, whose A tasks follow them)
+            # weights on their way to the cores, its inputs too or not, changed some of the step's values by an ulp in
+            # every power mode, turbo too, where its order in one dispatch is exact; in the clock-gated modes words on
+            # their way from a shim are lost or repeated besides (the aie2p-coding skill). The host reads the packets,
+            # rewrites their addresses and queues the next part: sdown's weights (not in the run before: ``ModelOverlay``
+            # runs), then the packets into the shims' TileControl again, whose A tasks follow them)
             seq.sync()
             seq.cut()
             for c in range(COLS):

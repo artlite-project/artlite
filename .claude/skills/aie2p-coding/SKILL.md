@@ -67,17 +67,19 @@ NPUs" (GEMM design and evaluation on XDNA / XDNA2).
   A cascade read is `vmov.k dm, scd` on load A (4 per 2048-bit accumulator) and a write is `vmov mcd, bm` on the
   store slot, so it uses the same slots as an L1 C round trip (the ISA's `vaddmac.f dst, acc, scd, ...`, which adds
   the cascade inside the MAC, has no Peano intrinsic). Streams (core ports and DMA channels) and cascades are
-  flow-controlled and exact during a dispatch, under any pacing, in every power mode. **A transfer between two columns
-  that is still in flight between dispatches loses or duplicates data in every mode but `turbo`** (all five
-  measured): clock gating stops the array's clock between dispatches (section 4), each column has its own clock gate
-  [AM027 "Clocking Structure"], and a link whose ends sit in two columns repeats or drops 64-bit pairs (core-port and
-  DMA streams; a DMA link also lost whole 1 KB BDs) or 512-bit cascade words. A transfer within one column (N -> S
-  cascades included) pauses and resumes exactly. The same binaries fail in `performance` and are exact in `turbo`, at
-  the same clock: the firmware's gating causes it, not the compilers. End a dispatch only after its transfers between
-  columns have arrived. Fills from DDR are not safe either: a decode step cut into parts (`overlay.Sequence.cut`)
-  where an MoE layer's sdown weights and inputs, each column's shim feeding its own cores, were still on their way
-  went wrong at some steps (power mode `default`). Cut after a sync on the drains of what the fills fed, with nothing
-  in flight (`moe.steps`).
+  flow-controlled and exact during a dispatch, under any pacing, in every power mode. **A transfer still in flight
+  between dispatches loses or duplicates data in every mode but `turbo` when its ends sit behind different clock
+  gates: in two columns, or in a shim tile and its own column.** Clock gating stops the array's clock between
+  dispatches (section 4), and an interface tile's column clock gate covers its column's memory tile and cores, not the
+  interface tile itself [AM027 "Clocking Structure"]. Such a link repeats or drops 64-bit pairs (core-port, DMA and
+  shim streams; DMA links also lost whole 1 KB BDs, and drains left DDR unwritten) or 512-bit cascade words (core
+  links measured in all five modes, shim links in `default`, `performance` and `turbo`). Fills from DDR are such
+  links, to the column's own cores too (shim -> core, shim -> memory tile -> core), and so are drains to DDR. A fill
+  whose shim task's token was waited for still has its last words in the column: 2-5 of 12 such dispatch ends
+  repeated some. Between the memory tile and cores of one column (core ports, DMA, N -> S cascades) a transfer pauses
+  and resumes exactly. The same binaries fail in `performance` and are exact in `turbo`, at the same clock: the
+  firmware's gating causes it, not the compilers. End a dispatch only after every transfer through a shim or between
+  columns has arrived: after a sync on the drains of what its fills fed (`overlay.Sequence.cut`).
 - DMA channels per tile: compute and shim tiles have 2 S2MM + 2 MM2S; memory tiles have 6 S2MM + 6 MM2S. [AM027,
   GEMM-gen]
 - A core reads and writes its own data memory and the data memories of its north, south and west neighbours (shared

@@ -285,8 +285,9 @@ class Sequence:
     def cut(self) -> None:
         """End a part of the transaction (``txn.Txn.cut``): every task queued so far waited for (``sync(fills=True)``);
         the next part runs as a dispatch of its own, so it writes its token controllers again. Cut where nothing is on
-        its way to the cores (after a sync on the drains of what the fills fed): a dispatch's end gates the clocks, and
-        words still in flight are lost or repeated (the aie2p-coding skill)."""
+        its way to the cores (after a sync on the drains of what the fills fed): in the clock-gated power modes a
+        dispatch's end loses or repeats words still on their way from a shim (the aie2p-coding skill), and an MoE step
+        cut while sdown's data was on its way rounded some values differently in every mode (``moe.steps``)."""
         self.sync(fills=True)
         self.txn.cut()
         self._controlled.clear()
