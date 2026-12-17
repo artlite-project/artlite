@@ -24,13 +24,29 @@ traps).
 
 ## 1. Workflow
 
-1. **Find where the time goes on the NPU** (`measuring.md`). Kernel II is irrelevant until you know the operator is
-   compute-bound.
-   - Ablate: build variants with one piece compiled out (a loop's compute, a phase, or the whole kernel, which gives
-     the DMA floor) inside the real design (library program, overlay), not standalone. Full minus ablated is that
-     piece's cost in context. Ablate through a parameter or a replaced method of the operator's class: patching a
-     module global (a slot's `formats.SOURCES` entry, a template) keeps the render manifest's key, so the build reruns
-     unpatched (`render_cache.py`).
+1. **Find where the time goes on the NPU** (`measuring.md`), in this order: the counters, then an ablation of the
+   candidate in place, and only then the compiler (step 2). Kernel II is irrelevant until both say the piece is
+   compute-bound and worth its time.
+   - Rank by share from the counters before optimizing anything. An overlay's step: each phase's time over its bytes
+     (`python -m artlite.timeline`). A library program: per operator kind (drop its items from the program) and per
+     design switch (`data-movement.md` "Overlays, libraries and fused ELFs"); `python -m tests.schedule_ledger rank
+     APP` (no NPU) ranks a prefill chunk's kinds by the static cycles of their busiest cores, and its loops by weight
+     and by slack (II above the resource bound). A loop already at its bound only gets faster with fewer operations; a
+     loop with no weight does not move the model. A kernel with unmarked branches (the attention cores) counts its
+     longest path there, an upper bound, with the busiest cores' shortest paths beside it (measure-ii skill, "Paths");
+     the decode overlays have no static weights (`measuring.md`, calls).
+   - In a phase that runs over, read its shim channels' stall counters (starved: DDR or the port is the bound;
+     backpressured: the array does not take the words) and each core's busy time and lock stall. They settle most
+     "why does it wait" questions at once: on Qwen4's 8-slot HC up phase, handshake micro-benchmarks, page-request
+     counts and NOP ablations explain none of its waits; its shim X channel's starvation does (each column reads all
+     8 columns' partials, 45 MB a step).
+   - Ablate the candidate: build variants with one piece compiled out (a loop's compute, a phase, or the whole kernel,
+     which gives the DMA floor) inside the real design (library program, overlay), not standalone. Full minus ablated
+     is that piece's cost in context, and the bound of any work on it. Skip a candidate whose bound is under 0.5% of
+     the step (or of the operator's time): Qwen4's 8-slot HC mix, an unpipelined loop, holds ~0.4 ms of an 88 ms step,
+     and its pipelined fissions cost more than the loop. Ablate through a parameter or a replaced method of the
+     operator's class: patching a module global (a slot's `formats.SOURCES` entry, a template) keeps the render
+     manifest's key, so the build reruns unpatched (`render_cache.py`).
    - Count per core: put `event0()` / `event1()` around one region, then read the cycles in the region, the window
      count, lock stalls, memory stalls and the memory module's bank conflicts. Comparing cycles per window with the
      static schedule reveals memory stalls; lock stalls show time spent waiting for data.
@@ -40,16 +56,10 @@ traps).
      - Slower than its schedule: memory stalls, section 3.
      - Pieces that add up (full ≈ floor + each piece's ablation): the stages do not overlap, so shrinking one saves only
        that stage's share (`measuring.md` "Ablations").
-   - In a model's program, rank by share before optimizing anything: per operator kind (drop its items from a library
-     program) and per design switch (`data-movement.md` "Overlays, libraries and fused ELFs").
-     `python -m tests.schedule_ledger rank APP` (no NPU) ranks a prefill chunk's kinds by the static cycles of their
-     busiest cores, and its loops by weight and by slack (II above the resource bound). A loop already at its bound
-     only gets faster with fewer operations; a loop with no weight does not move the model. A kernel with unmarked
-     branches (the attention cores) counts its longest path there, an upper bound, with the busiest cores' shortest
-     paths beside it (measure-ii skill, "Paths"); the decode overlays have no static weights (`measuring.md`, calls).
 2. **Make the hot loop fast** with the **aie-kernel-loops** skill: its bound, the source rules, the measure_ii /
    variant_search iteration and the pipelining playbook. If the achieved II is already near the bound, change the
-   algorithm (section 2), not the syntax.
+   algorithm (section 2), not the syntax. Compiler work (the post-pipeliner's reasons, llvm-aie's debug output) is
+   for a loop whose ablation passed step 1.
 3. **Verify on hardware**, in this order:
    1. bit-exact against the previous kernel when the arithmetic order is unchanged (otherwise the tolerance test plus
       a model-level metric such as KL);
@@ -255,7 +265,8 @@ Rejected size levers: `rejected.md` "Program memory".
 
 ## 6. Review checklist
 
-1. Bottleneck identified on the NPU (ablation inside the real design, window counters) before kernel work.
+1. Bottleneck identified on the NPU before kernel or compiler work: the phase's counters, then the candidate's
+   ablation inside the real design; a candidate under 0.5% of the step skipped.
 2. Each hot loop passes the **aie-kernel-loops** checklist; cycles per window compared against the schedule.
 3. Data arrives in pop order; DMA-written buffers are not in the hot loop's banks.
 4. Output bit-exact against the previous kernel (same arithmetic order), or tolerance + KL.
