@@ -32,8 +32,9 @@ expert half instead of per column (``Region.cols``), the layer's slab regions ba
 so that expert e's two halves (blocks 2 e, 2 e + 1) are one contiguous run of the image that a decode column streams
 whole. An image of an expert pool (``pool`` C > 0: ``moe.pool``) lays out a layer's slab regions for C experts (its
 slots: expert runs, slot s at ``Region.offset`` + 2 s ``col_stride``) and after the layers' slots a staging area of
-``staging`` expert runs of the largest layer's size (a prefill chunk's experts that are not resident); ``pack``
-leaves them out, and ``place`` turns a layer's ``expert_blocks`` into the blocks of chosen experts in chosen runs.
+``staging`` expert runs of the largest layer's size (a ring of two layers' experts that the slots do not hold: the
+prefill's, ``moe.pool``); ``pack`` leaves them out, and ``place`` turns a layer's ``expert_blocks`` into the blocks of
+chosen experts in chosen runs.
 """
 
 from dataclasses import dataclass, field, replace
@@ -461,8 +462,8 @@ class TileImage:
             assert self.pool <= rs[0].cols // 2, (self.pool, rs[0].cols)
             end += (2 * self.pool or rs[0].cols) * half
             self.run_bytes = max(self.run_bytes, 2 * half)
-        if self.pool and self.slabs:  # (the staging area: a layer's experts that its slots do not hold)
-            self.staging_at, self.staging = end, self.slabs[0].cols // 2 - self.pool
+        if self.pool and self.slabs:  # (the staging area: two layers' experts that their slots do not hold)
+            self.staging_at, self.staging = end, 2 * (self.slabs[0].cols // 2 - self.pool)
             end += self.staging * self.run_bytes
         self.nbytes = -(-(end + PAD) // 4096) * 4096
         self._index = {(r.layer, r.name): r for r in self.regions + self.slabs}

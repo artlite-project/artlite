@@ -93,13 +93,16 @@ stderr counts each kind's draft tokens and the accepted ones.
 `--moe-slots` trades speed for memory on a machine whose RAM does not hold the model, as llama.cpp's MoE cache does
 (`--moe-cache-mib`), but every expert still runs on the NPU. The weights hold N of each MoE layer's experts; an expert
 that a token routes to and that no slot holds is packed from the model file into the least recently used slot, between
-the decode step's layers, and a prompt's chunk packs the experts it uses before each layer. Every routed expert runs,
-so the text is the one with all experts in memory. Qwen4 35B-A3B UD-IQ4_XS at 128 of 256 slots (Strix Halo): 11.2 GB
-of weights instead of 20.1; loaded, the process holds 14.3 GB instead of 22.8 for a 1K prompt and 15.7 instead of
-25.4 for a 32K one (a prompt adds the file pages it reads: reclaimable); decode 18.8 tokens/s at 1K instead of 21.3
-and 17.7 at 32K instead of 20.0; a 1K prompt takes 2.0 s instead of 1.0, a 32K one 29.5 s instead of 24.4. A miss
-costs ~0.2 ms while the system's file cache holds the model file, ~1.4 ms read from the disk; the summary on stderr
-counts them. It runs without a drafter, one sequence at a time.
+the decode step's layers. A prompt packs the experts that no slot holds into a ring of two layers' experts while the
+NPU computes the layers before (a prompt of fewer than 320 tokens: the ones it uses, as each layer routes), and the
+slots then take each layer's most used experts. Every routed expert runs, so the text is the one with all experts in
+memory. Qwen4 35B-A3B UD-IQ4_XS at 128 of 256 slots (Strix Halo): 11.5 GB of weights instead of 20.1; loaded, the
+process holds 14.5 GB instead of 22.8 for a 1K prompt and 15.9 instead of 25.4 for a 32K one (a prompt adds the file
+pages it reads: reclaimable); decode 18.8 tokens/s at 1K instead of 21.3 and 17.6 at 32K instead of 20.0. A prompt
+of 8K tokens or more takes about as long as with all experts in memory (8K: 5.6 s; 32K: 25.3 s instead of 24.4),
+shorter ones 1.1-1.25x as long (1K: 1.15 s instead of 1.05); the first prompt after loading also fills the slots
+(1K: 1.4 s). A miss costs ~0.2 ms while the system's file cache holds the model file, ~1.4 ms read from the disk; the
+summary on stderr counts them. It runs without a drafter, one sequence at a time.
 
 ## Images
 

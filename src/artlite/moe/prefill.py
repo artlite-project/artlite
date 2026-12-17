@@ -156,8 +156,8 @@ class MoEPrefill:
                    pool: ExpertPool | None = None) -> MP.Plan:
         """Route the n valid tokens of a chunk of T from layer L's logits (LG) and write what the gathered norm needs:
         its control streams (CBG), the chunk counts (``lib``'s scratchpad parameters); ``host_streams`` writes the
-        rest. ``pool``: the image's expert pool (``moe.pool``): the chunk's experts packed into its slots and staging
-        area (``ExpertPool.stage``), the shared expert's piece running meanwhile."""
+        rest. ``pool``: the image's expert pool (``moe.pool``): the runs of the chunk's experts, in its slots or its
+        ring (``ExpertPool.route``)."""
         rb = self.rows()
         dev.fetch("LG", 0, T * rb["LG"])
         lg = dev.view("LG")[:T * rb["LG"]].view(np.float32).reshape(T, -1)
@@ -177,15 +177,15 @@ class MoEPrefill:
         groups = [int((-(-plan.sizes[c] // CHAIN)).sum()) for c in range(COLS)]  # (the gather norm's)
         items = self.srot.items(plan.sizes) if self.srot else [0] * COLS
         lib.set_params({f"{N_PARAM}{c}": counts[c] | groups[c] << N_GROUPS | items[c] << N_ITEMS for c in range(COLS)})
-        runs = None if pool is None else pool.stage(L, np.bincount(ids.reshape(-1), minlength=self.E))
-        self._routed = (L, n, plan, wts, sg, runs)
+        runs = None if pool is None else pool.route(L, np.bincount(ids.reshape(-1), minlength=self.E))
+        self._routed = (L, n, plan, wts, sg, runs, pool)
         return plan
 
     def host_streams(self, L: int, *, n: int, T: int, dev: object, lib: object) -> None:
         """The rest of layer L's routed work (after ``host_route``): the expert GEMMs' and the combine's control streams
         (CBU, CBD, CBC; PARO: the slot rotation's CBR), the weights (DS rows' last ``WT_ROW`` fp32: the shared down
-        writes the rest of them)."""
-        L_, n_, plan, wts, sg, runs = self._routed
+        writes the rest of them); an expert pool's packs of the layer done (``ExpertPool.ready``)."""
+        L_, n_, plan, wts, sg, runs, pool = self._routed
         assert (L_, n_) == (L, n), (L_, L)
 
         def addr(name: str, off: int = 0) -> int:
@@ -227,6 +227,8 @@ class MoEPrefill:
         for name in ("CBU", "CBD", "CBC", *(("CBR",) if self.srot else ())):
             dev.flush(name)
         dev.flush("DS", 0, T * rb["DS"])  # (the weights' lines: the host writes no other line of DS)
+        if pool is not None:
+            pool.ready()
 
     @staticmethod
     def _addr(dev: object, lib: object, name: str, off: int = 0) -> int:

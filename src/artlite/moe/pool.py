@@ -13,11 +13,19 @@ expert packed from the file into the least recently used slot that the step does
 their slots, and queues the next part (``_native.moe_pool_cut``: ~2 us without a miss). The NPU waits for it: a layer
 whose experts are all resident costs ~80 us on Strix Halo, a miss its pack besides (~0.21 ms from the page cache).
 
-The prefill (``moe.prefill``): per chunk and MoE layer, while the shared expert's piece runs, the slots become the C
-experts the chunk uses most (``ExpertPool.stage``; on ties the resident ones), packed into the slots of the experts they
-replace, and the chunk's other experts go to the staging area (one layer's at a time: the layers' blocks run one after
-another); after a prompt the slots hold its last chunk's most used experts. Each expert the chunk uses but no slot held
-is packed once.
+The prefill (``moe.prefill``): a chunk's MoE layers are visited in its program's order, and the experts that the slots
+do not hold pass through a ring of two layers' runs (the image's staging area). A worker thread packs visit k's E - C
+non-resident experts into the ring's half k % 2 ahead (``chunk``: the first two visits, before the program starts;
+``route``: visit k + 1, once visit k - 1's experts have run), all of them since a chunk's routing is known only at its
+router and a chunk of 4096 tokens uses nearly every expert, in batches of ``STAGE_BATCH``: a batch that starts once the
+visit's routing is known packs only the experts the chunk uses. A chunk of fewer than ``AHEAD_TOKENS`` valid tokens,
+whose layers take a few ms and which uses few experts that the slots do not hold, packs each visit's at its routing,
+only those it uses. The host waits for them only before the experts' GEMMs (``ready``), so that the packs run while
+the NPU computes the layers before, or the layer's shared expert. Once a visit's experts have run (at the next visit's
+routing, or after the program: ``finish``), its slots take the C experts the chunk used most (on ties the resident
+ones), copied from the ring into the slots of the least used (``_settle``): after a prompt the slots hold its last
+chunk's most used experts. A pool never filled takes the lowest ids into its empty slots at its first visit (a short
+chunk's: the experts it uses). The decode waits for the worker's last job before its first step (``settle``).
 
 A pack reads the tensors' rows through the file's mapping (from the page cache, else the disk) and gives the layer's
 tensors' pages back after (``GGUFFile.release``: whole tensors, as a page fault maps the pages around the expert's too):
@@ -27,11 +35,13 @@ Halo's SSD)."""
 
 import os
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 
-from .. import _native
+from .. import _native, portable
 from ..decode.image import _pack_tiles
 from ..gguf_model import GGUFFile
 from ..operators.design import COLS
@@ -40,7 +50,24 @@ from . import route as MR
 # a miss's pack: one expert's tiles (1.78 MB of UD-IQ4_XS) in items of 64 rows on up to 12 threads, one a core
 # (Strix Halo: ~0.17 ms from the page cache; 8 threads of 128 rows ~0.22)
 PACK_THREADS, PACK_ROWS = max(1, min(12, (os.cpu_count() or 2) // 2)), 64
+STAGE_BATCH = 16  # (a prefill visit's packs ahead in batches of 16 experts, 28 MB of UD-IQ4_XS: ~2 ms on Strix Halo)
+AHEAD_TOKENS = 320  # (a chunk of fewer valid tokens packs a visit's experts at its routing, only those it uses:
+# faster below ~320 tokens on Strix Halo, as a short chunk uses few experts that the slots do not hold)
 POLL_S = 2.0  # (a cut's wait for its packets at most: the driver's hang detection)
+
+
+@dataclass(slots=True)
+class _Visit:
+    """A prefill visit's experts: its layer, their runs (``at``), its routing's counts once known (``route``), the
+    packs (the first ``fills``: empty slots'), how many of them the worker took (``_stage``), its last job."""
+
+    L: int
+    at: np.ndarray
+    counts: np.ndarray | None
+    packs: list[tuple[int, int]]
+    fills: int
+    done: int = 0
+    job: Future | None = None
 
 
 class ExpertPool:
@@ -63,10 +90,17 @@ class ExpertPool:
         self._mapped: set[int] = set()  # (layers whose packs left the file's pages mapped: ``release``)
         self._tensors = {L: sorted({t for r in image.slabs if r.layer == L for b in r.blocks for t in b.tensors})
                          for L in self.layers}
-        # (the decode's expert uses, those missed, its packs' seconds; the prefill's experts packed into slots, into
-        # the staging area, its packs' seconds)
+        # (the decode's expert uses, those missed, its packs' seconds; the prefill's experts packed into the ring, into
+        # slots, the worker's seconds, the host's waits for it)
         self.uses = self.misses = self.staged = self.slotted = 0
-        self.decode_s = self.prefill_s = 0.0
+        self.decode_s = self.prefill_s = self.wait_s = 0.0
+        # (the prefill: the chunk's visits (layers), the next one to route, whether they are packed ahead, the visits
+        # packed and not settled; the worker thread, its last job)
+        self._visits: list[int] = []
+        self._k, self._early = 0, True
+        self._pending: dict[int, _Visit] = {}
+        self._worker: ThreadPoolExecutor | None = None
+        self._last: Future | None = None
 
     def slot_at(self, L: int, s: int) -> int:
         """Slot s's run in the image (byte offset)."""
@@ -130,42 +164,142 @@ class ExpertPool:
                                        release=False)
 
     # ------------------------------------------------------------------
-    # The prefill: a chunk's experts
+    # The prefill: a chunk's experts through the ring
     # ------------------------------------------------------------------
 
-    def stage(self, L: int, counts: np.ndarray) -> np.ndarray:
-        """Layer L's experts for a prefill chunk that uses expert e counts[e] times: the slots take the C most used
-        (ties: resident first, then the lower id), packed into the slots of the experts they replace (empty ones first,
-        then the least recently used); the other used ones are packed into the staging area. Returns each expert's run
-        (byte offset in the image; -1: unused). The slots' clocks follow the counts (the most used, the most recent)."""
+    def chunk(self, layers: list[int], tokens: int) -> None:
+        """A prefill chunk's MoE layers, in the order its program visits them (each once), for ``tokens`` valid tokens:
+        its first two visits' experts packed ahead, or at a short chunk's routing (module docstring)."""
+        assert len(layers) >= 2 and len(set(layers)) == len(layers), layers  # (visit k + 1 packed ahead of visit k's
+        # settling: a layer's next visit at least two visits later)
+        if self._visits:  # (a chunk that did not end: its packs and settling waited for, nothing of it kept)
+            self.settle()
+            self._pending.clear()
+        self._visits, self._k, self._early = list(layers), 0, tokens >= AHEAD_TOKENS
+        if self._early:
+            for k in range(2):
+                self._pack_visit(k)
+
+    def route(self, L: int, counts: np.ndarray) -> np.ndarray:
+        """Visit k's routing (layer L's experts used counts[e] times): its experts' runs (byte offsets in the image:
+        each expert's slot, or its run in the ring's half k % 2), packed now in a short chunk; visit k - 1's experts have
+        run (its piece ended before this visit's router), so its slots settle, and in a long chunk visit k + 1's experts
+        are packed ahead into that half."""
+        k = self._k
+        assert self._visits and self._visits[k] == L, (L, self._visits, k)
+        if k not in self._pending:
+            self._pack_visit(k, counts)
+        self._pending[k].counts = counts
+        if k:
+            self._settle(k - 1)
+        if self._early and k + 1 < len(self._visits) and k + 1 not in self._pending:
+            self._pack_visit(k + 1)
+        self._k += 1
+        return self._pending[k].at
+
+    def ready(self) -> None:
+        """Before the experts' GEMMs of the visit routed last: its packs done (the host waits for them)."""
+        t0 = time.perf_counter()
+        self._pending[self._k - 1].job.result()
+        self.wait_s += time.perf_counter() - t0
+
+    def finish(self) -> None:
+        """After a chunk's program: its last visit's slots settle (the worker's job: ``settle`` waits for it)."""
+        assert self._k == len(self._visits), (self._k, self._visits)
+        self._settle(self._k - 1)
+        self._visits = []
+
+    def settle(self) -> None:
+        """Wait for the worker's jobs (before the decode's first step)."""
+        if self._last is not None:
+            self._last.result()
+            self._last = None
+
+    def _pack_visit(self, k: int, counts: np.ndarray | None = None) -> None:
+        """Visit k's experts that the slots do not hold (in id order; a layer never filled: its empty slots take the
+        lowest ids first) packed into the ring's half k % 2 by the worker (``counts``: the visit's routing known, only
+        the experts it uses, into the empty slots first), in batches of ``STAGE_BATCH`` while its routing is not known
+        (``_stage``)."""
+        L = self._visits[k]
+        slot, expert = self.slot[L], self.expert[L]
+        empty, fill = np.flatnonzero(expert < 0), np.flatnonzero(slot < 0)
+        if counts is not None:  # (the routing known: only experts it uses fill the empty slots)
+            fill = fill[counts[fill] > 0]
+        fill = fill[:len(empty)]
+        empty = empty[:len(fill)]
+        expert[empty], slot[fill] = fill, empty
+        rest = np.flatnonzero(slot < 0)
+        at = np.empty(self.E, np.int64)
+        held = np.flatnonzero(slot >= 0)
+        at[held] = self.slot_at(L, 0) + 2 * slot[held] * self.stride(L)
+        at[rest] = self.img.staging_at + ((k % 2) * (self.E - self.C) + np.arange(len(rest))) * self.img.run_bytes
+        v = self._pending[k] = _Visit(L=L, at=at, counts=counts, packs=[(int(e), int(at[e])) for e in (*fill, *rest)],
+                                    fills=len(fill))
+        self.slotted += len(fill)
+        jobs = 1 if counts is not None else -(-len(v.packs) // STAGE_BATCH)
+        for _ in range(jobs):
+            v.job = self._submit(self._stage, v)
+
+    def _stage(self, v: _Visit) -> float:
+        """The worker's job of a visit's packs: the next ``STAGE_BATCH``, or once the visit's routing is known, all
+        that are left, only the experts it uses (and the empty slots' fills), the file's pages given back after each
+        (a visit's at once: 0.2-0.4 GB more RSS)."""
+        t0 = time.perf_counter()
+        counts = v.counts  # (``route`` sets it: read once)
+        i0 = v.done
+        v.done = i1 = len(v.packs) if counts is not None else min(len(v.packs), i0 + STAGE_BATCH)
+        rest = [p for p in v.packs[max(i0, v.fills):i1] if counts is None or counts[p[0]]]
+        self.staged += len(rest)
+        self.pack(v.L, v.packs[i0:min(i1, v.fills)] + rest, few=False)
+        return time.perf_counter() - t0
+
+    def _settle(self, k: int) -> None:
+        """Visit k's experts have run: layer L's slots take its C most used (ties: resident first, then the lower id),
+        each new one copied by the worker from its run in the ring into the slot of no wanted expert (empty ones first,
+        then the least recently used); the slots' clocks follow the counts (the most used, the most recent)."""
+        v = self._pending.pop(k)
+        L, at, counts = v.L, v.at, v.counts
         slot, expert, last = self.slot[L], self.expert[L], self.last[L]
         used = np.flatnonzero(counts > 0)
-        order = np.array(sorted(used.tolist(), key=lambda e: (-int(counts[e]), bool(slot[e] < 0), e)), np.int64)
-        want, rest = order[:self.C], order[self.C:]
+        want = used[np.lexsort((slot[used] < 0, -counts[used]))][:self.C]  # (stable: equal keys keep the id order)
         new = want[slot[want] < 0]
         cand = np.flatnonzero(~np.isin(expert, want))  # (slots of no wanted expert: empty, then least recent)
         free = cand[np.argsort(np.where(expert[cand] >= 0, last[cand], -1), kind="stable")][:len(new)]
         old = expert[free]
         slot[old[old >= 0]] = -1
         expert[free], slot[new] = new, free
-        assert len(rest) <= self.img.staging, (len(rest), self.img.staging)
-        at = np.full(self.E, -1, np.int64)
-        at[want] = [self.slot_at(L, int(s)) for s in slot[want]]
-        at[rest] = self.img.staging_at + np.arange(len(rest)) * self.img.run_bytes
-        packs = [(int(e), int(at[e])) for e in (*new, *rest)]
-        self.prefill_s += self.pack(L, packs, few=len(packs) <= 2)
-        self.slotted += len(new)
-        self.staged += len(rest)
         last[slot[want[::-1]]] = self.clock + 1 + np.arange(len(want))  # (the least used first)
         self.clock += 1 + len(want)
-        return at
+        self.slotted += len(new)
+        if len(new):
+            n = 2 * self.stride(L)
+            self._submit(self._copy, [(self.slot_at(L, int(s)), int(at[e]), n) for e, s in zip(new, free)])
+
+    def _copy(self, runs: list[tuple[int, int, int]]) -> float:
+        """Copy runs (to, from, bytes) of the image straight into DRAM; returns its seconds."""
+        t0 = time.perf_counter()
+        _native.stream_copy(self.out, [(to, self.out[at:at + n]) for to, at, n in runs])
+        return time.perf_counter() - t0
+
+    def _submit(self, fn: Any, *args: Any, **kw: Any) -> Future:
+        """A job of the worker (one thread: the jobs run in order; started on the process's CPUs, as the first job may
+        come from a hook on the CPU of the NPU's interrupts); its seconds into ``prefill_s``."""
+        if self._worker is None:
+            self._worker = ThreadPoolExecutor(1, thread_name_prefix="expert-pool", initializer=portable.start_cpus)
+
+        def job() -> None:
+            self.prefill_s += fn(*args, **kw)
+
+        self._last = self._worker.submit(job)
+        return self._last
 
     def stats(self) -> str:
-        """The counters, for a report: the decode's hits and packs, the prefill's packs."""
+        """The counters, for a report: the decode's hits and packs, the prefill's packs and copies (the worker's
+        seconds) and its waits for them."""
         hit = 1 - self.misses / max(self.uses, 1)
         return (f"experts in {self.C} slots of {self.E}: decode {hit:.1%} of {self.uses} uses resident, "
-                f"{self.misses} packed in {self.decode_s:.2f} s; prefill {self.slotted} packed into slots and "
-                f"{self.staged} staged in {self.prefill_s:.2f} s")
+                f"{self.misses} packed in {self.decode_s:.2f} s; prefill {self.staged} staged and {self.slotted} into "
+                f"slots in {self.prefill_s:.2f} s, waited for {self.wait_s:.2f} s")
 
 
 class Cuts:
@@ -194,7 +328,9 @@ class Cuts:
         self.base = {L: pool.base + pool.first[L].offset for L in self.layers}  # (device address of slot 0)
 
     def begin(self) -> None:
-        """Before a step: every layer's probe words zeroed in DDR."""
+        """Before a step: the prefill's last jobs done (``ExpertPool.settle``), every layer's probe words zeroed in
+        DDR."""
+        self.pool.settle()
         self.words[self.zero] = 0
         self.dev.flush_lines("ACT", self.zero * 4)
 

@@ -115,6 +115,18 @@ def kill_group(proc: subprocess.Popen) -> None:
     proc.wait()
 
 
+# The CPUs the process may run on as Artlite loads, before any ``on_cpu`` (Linux; else empty).
+START_CPUS = os.sched_getaffinity(0) if hasattr(os, "sched_getaffinity") else set()
+
+
+def start_cpus() -> None:
+    """The calling thread back on the CPUs the process started with (Linux; else nothing). A thread inherits its
+    creator's affinity, so one that a thread inside ``on_cpu`` starts would share that CPU: a worker thread's
+    initializer."""
+    if START_CPUS:
+        os.sched_setaffinity(0, START_CPUS)
+
+
 @contextlib.contextmanager
 def on_cpu(cpu: int) -> Iterator[None]:
     """The calling thread on CPU ``cpu`` meanwhile (Linux; if its affinity allows that CPU), its affinity restored

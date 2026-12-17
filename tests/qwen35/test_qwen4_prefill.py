@@ -145,5 +145,47 @@ def test_prefill_size(T: int) -> None:
     assert keys.mean() < QSA_KEY_TOL[0] and keys.max() < QSA_KEY_TOL[1]
 
 
+def test_prefill_pool() -> None:
+    """The slice on an image of an expert pool (``artlite.moe.pool``: 64 of each layer's 256 experts in slots, the
+    others through the ring of two layers' runs; the slots settled to each chunk's most used) against the resident
+    image: chunks of 416 random tokens in 512 (packed ahead) and 216 in 256 (at each layer's routing), two decode
+    steps of 4, a chunk of 45 in 64, two decode steps; the head inputs of every prompt token and the steps' logits bit
+    for bit."""
+    from models.qwen35.image import QwenImage
+    from models.qwen35.overlay import QwenOverlay
+    from models.qwen35.prefill_hc import HcPrefill
+
+    require(MODEL)
+    g = GGUFFile(MODEL)
+    plan = [("chunk", 0, 416, 512), ("chunk", 416, 216, 256), ("steps", 632, 8, 0), ("chunk", 640, 45, 64),
+            ("steps", 685, 8, 0)]
+    P = 693
+    tokens = np.random.default_rng(3).integers(0, 50000, P).astype(np.int32)
+    x = g.rows("token_embd.weight", tokens)
+    runs, stats = [], None
+    for pool in (0, 64):
+        ov = QwenOverlay(g, layers=LAYERS, vocab=512, max_positions=1024,
+                         image=QwenImage(g, layers=LAYERS, vocab=512, pool=pool))
+        emb = Engram(g, ov.cfg.engram).embed(tokens)
+        pf = HcPrefill(ov, sizes=(64, 256, 512)).compile()
+        ov.load()
+        pf.bind()
+        ov.reset()
+        out = []
+        for kind, t0, n, T in plan:
+            if kind == "chunk":
+                pf.run(x[t0:t0 + n], t0, T, engram=emb[t0:t0 + n])
+                out.append(pf.hidden(0, n).copy())
+            else:
+                for t in range(t0, t0 + n, 4):
+                    out.append(np.asarray(ov.step(x[t:t + 4], t, logits=True, engram=emb[t:t + 4]), np.float32))
+        runs.append(out)
+        stats = ov.expert_pool and ov.expert_pool.stats()
+        ov.dev = None
+    bad = [i for i, (a, b) in enumerate(zip(*runs, strict=True)) if not np.array_equal(a, b)]
+    print(stats)
+    assert not bad, f"outputs {bad} (chunks and steps in order) differ from the resident image's"
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-s"])

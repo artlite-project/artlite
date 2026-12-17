@@ -1,8 +1,10 @@
 """The expert pool's host side (``artlite.moe.pool``), without the NPU: the LRU of the decode's misses
-(``ExpertPool.serve``), a prefill chunk's slots and staging (``stage``), the cuts' reading and rewriting of the
-routing's control packets (``Cuts``: the packets ``route.packet_words`` builds, as the helper core writes them) and,
-with Qwen4's file, an expert packed into a slot and into the staging area byte for byte the resident image's run."""
+(``ExpertPool.serve``), a prefill chunk's experts through the ring and the slots after it (``chunk``, ``route``,
+``finish``), the cuts' reading and rewriting of the routing's control packets (``Cuts``: the packets
+``route.packet_words`` builds, as the helper core writes them) and, with Qwen4's file, an expert packed into a slot and
+into the ring byte for byte the resident image's run."""
 
+import threading
 from types import SimpleNamespace
 
 import numpy as np
@@ -24,20 +26,26 @@ BASE = 0x1_2340_0000  # (the image's device address: above 4 GB, the BDs' high w
 
 
 class Recorded(P.ExpertPool):
-    """A pool of a stand-in image (``layers`` of E experts, C slots each, the staging area after them) whose packs are
-    recorded, not made."""
+    """A pool of a stand-in image (``layers`` of E experts, C slots each, the ring of two layers' E - C runs after them)
+    whose packs and copies are recorded, not made."""
 
     def __init__(self, *, C: int, E: int, layers: tuple[int, ...] = (0, 3)):
         slabs = [SimpleNamespace(layer=L, cols=2 * E, offset=i * 2 * C * STRIDE, col_stride=STRIDE,
                                  blocks=[SimpleNamespace(tensors=(f"blk.{L}.ffn_gate_up_exps.weight",))])
                  for i, L in enumerate(layers)]
-        image = SimpleNamespace(pool=C, slabs=slabs, staging=E - C, staging_at=len(layers) * 2 * C * STRIDE,
+        image = SimpleNamespace(pool=C, slabs=slabs, staging=2 * (E - C), staging_at=len(layers) * 2 * C * STRIDE,
                                 run_bytes=2 * STRIDE)
         super().__init__(image, GGUFFile.__new__(GGUFFile), np.zeros(0, np.uint8), BASE)
         self.done: list[tuple[int, list[tuple[int, int]]]] = []
+        self.copied: list[list[tuple[int, int, int]]] = []
 
     def pack(self, L: int, experts: list[tuple[int, int]], *, few: bool = True, release: bool = True) -> float:
-        self.done.append((L, list(experts)))
+        if experts:  # (as ``ExpertPool.pack``: nothing to pack, nothing done)
+            self.done.append((L, list(experts)))
+        return 0.0
+
+    def _copy(self, runs: list[tuple[int, int, int]]) -> float:
+        self.copied.append(list(runs))
         return 0.0
 
 
@@ -62,28 +70,107 @@ def test_serve() -> None:
         pool.serve(0, np.arange(6, 11))
 
 
-def test_stage() -> None:
-    """A chunk's C most used experts take the slots (ties: the resident ones first, then the lower id), the new ones
-    packed into the slots of no wanted expert (empty ones first); the others go to the staging area; the slots' clocks
-    follow the counts, so that the decode's first miss replaces the least used."""
-    pool = Recorded(C=4, E=16)
-    pool.serve(0, np.array([1, 2]))  # (1 in slot 0, 2 in slot 1)
+def test_ring() -> None:
+    """A chunk's visits pack every expert the slots do not hold into the ring's half of the visit (in id order; a layer
+    never filled: its empty slots take the lowest ids first), two visits ahead of the routing; once a visit's experts
+    have run, its slots take its C most used (ties: the resident ones first, then the lower id), copied from the ring
+    into the slots of no wanted expert (empty ones first, then the least recently used), and their clocks follow the
+    counts, so that the decode's first miss replaces the least used."""
+    E, C = 16, 4
+    pool = Recorded(C=C, E=E)
+    pool.serve(0, np.array([1, 2]))  # (layer 0: 1 in slot 0, 2 in slot 1; layer 3 empty)
     pool.done.clear()
-    counts = np.zeros(16, np.int64)
+    run = {L: [pool.slot_at(L, s) for s in range(C)] for L in (0, 3)}
+    ring = [[pool.img.staging_at + (h * (E - C) + i) * pool.img.run_bytes for i in range(E - C)] for h in (0, 1)]
+    pool.chunk([0, 3], 4096)
+    pool.settle()
+    rest0 = [e for e in range(E) if e not in (1, 2, 0, 3)]
+    assert pool.done == [(0, [(0, run[0][2]), (3, run[0][3]), *zip(rest0, ring[0])]),
+                         (3, [*((e, run[3][e]) for e in range(C)), *zip(range(C, E), ring[1])])]
+    counts = np.zeros(E, np.int64)
     counts[[3, 1, 7, 2, 9, 10]] = [5, 3, 3, 1, 1, 1]
-    at = pool.stage(0, counts)
-    run = [pool.slot_at(0, s) for s in range(4)]
-    staging = [pool.img.staging_at + k * pool.img.run_bytes for k in range(2)]
-    assert [pool.slot[0][e] for e in (3, 1, 7, 2)] == [2, 0, 3, 1]
-    assert list(at[[3, 1, 7, 2, 9, 10]]) == [run[2], run[0], run[3], run[1], *staging]
-    assert (at[[0, 4, 5, 6, 8, 11]] == -1).all()
-    assert pool.done == [(0, [(3, run[2]), (7, run[3]), (9, staging[0]), (10, staging[1])])]
-    assert (pool.slotted, pool.staged) == (2, 2)
+    at = pool.route(0, counts)
+    pool.ready()
+    assert list(at[[1, 2, 0, 3]]) == run[0] and list(at[rest0]) == ring[0]
+    assert pool.copied == []  # (visit 0's experts have not run yet)
+    c3 = np.zeros(E, np.int64)
+    c3[[5, 6]] = [2, 1]
+    at3 = pool.route(3, c3)  # (visit 0 settles: 7 takes expert 0's slot, the one wanted expert not resident)
+    assert list(at3[:C]) == run[3] and at3[5] == ring[1][1]
+    pool.finish()  # (visit 1 settles: 5 and 6 take the slots of the lowest clocks, 0 and 1)
+    pool.settle()
+    n = 2 * STRIDE
+    assert pool.copied == [[(run[0][2], ring[0][rest0.index(7)], n)], [(run[3][0], ring[1][1], n),
+                                                                        (run[3][1], ring[1][2], n)]]
+    assert [pool.slot[0][e] for e in (3, 1, 7, 2)] == [3, 0, 2, 1] and pool.slot[0][0] == -1
+    assert [pool.slot[3][e] for e in (5, 6)] == [0, 1] and pool.slot[3][2] == 2
+    pool.done.clear()
+    pool.chunk([0, 3], 4096)  # (the next chunk's ring: what the slots now leave out)
+    pool.settle()
+    assert pool.done[0] == (0, list(zip([e for e in range(E) if e not in (1, 2, 7, 3)], ring[0])))
+    pool.route(0, counts)
+    pool.route(3, c3)
+    pool.finish()
+    pool.done.clear()
     assert list(pool.serve(0, np.array([11]))) == [1]  # (expert 2's slot: the least used of the chunk's four)
-    counts[:] = 0
-    counts[[12]] = 1  # (fewer experts than slots: one slot taken, the least recent)
-    at = pool.stage(0, counts)
-    assert pool.slot[0][12] == 3 and at[12] == run[3] and pool.slot[0][7] == -1  # (7: the least used left)
+    assert pool.done == [(0, [(11, run[0][1])])]
+
+
+def test_ring_routed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A visit's packs ahead run in batches: a job that starts once the visit's routing is known takes all that are
+    left, only the experts it uses besides the empty slots' fills; one that starts before packs its batch."""
+    monkeypatch.setattr(P, "STAGE_BATCH", 4)
+    E, C = 16, 4
+    pool = Recorded(C=C, E=E)
+    pool.serve(0, np.array([1, 2]))  # (layer 0: 1 in slot 0, 2 in slot 1, slots 2 and 3 empty; layer 3 empty)
+    pool.done.clear()
+    gate = threading.Event()
+    pool._submit(lambda: gate.wait() and 0.0)  # (the worker held until the routing is known)
+    pool.chunk([0, 3], 4096)
+    counts = np.zeros(E, np.int64)
+    counts[[1, 5, 9, 15]] = 1
+    at = pool.route(0, counts)
+    gate.set()
+    pool.settle()
+    rest0 = [e for e in range(E) if e not in (1, 2, 0, 3)]
+    ring = [pool.img.staging_at + i * pool.img.run_bytes for i in range(E - C)]
+    assert list(at[rest0]) == ring
+    assert pool.done[0] == (0, [(0, pool.slot_at(0, 2)), (3, pool.slot_at(0, 3)), (5, ring[1]),
+                                (9, ring[rest0.index(9)]), (15, ring[-1])])
+    assert [(L, len(p)) for L, p in pool.done[1:]] == [(3, 4)] * 4  # (visit 1: not routed yet)
+    assert pool.staged == 3 + E - C
+    pool.route(3, counts)
+    pool.finish()
+    pool.settle()
+
+
+def test_ring_short() -> None:
+    """A short chunk packs each visit's experts at its routing, only those it uses: the empty slots take them first,
+    the others go to the ring; its slots settle as a long chunk's."""
+    E, C = 16, 4
+    pool = Recorded(C=C, E=E)
+    pool.serve(0, np.array([1, 2]))  # (layer 0: 1 in slot 0, 2 in slot 1, slots 2 and 3 empty; layer 3 empty)
+    pool.done.clear()
+    pool.chunk([0, 3], P.AHEAD_TOKENS - 1)
+    pool.settle()
+    assert pool.done == []
+    counts = np.zeros(E, np.int64)
+    counts[[1, 5, 9, 15]] = 1
+    at = pool.route(0, counts)
+    pool.ready()
+    rest0 = [e for e in range(E) if e not in (1, 2, 5, 9)]
+    ring = [pool.img.staging_at + i * pool.img.run_bytes for i in range(E - C)]
+    assert pool.done == [(0, [(5, pool.slot_at(0, 2)), (9, pool.slot_at(0, 3)), (15, ring[rest0.index(15)])])]
+    assert at[15] == ring[rest0.index(15)] and pool.staged == 1
+    c3 = np.zeros(E, np.int64)
+    c3[[5, 6]] = [2, 1]
+    pool.route(3, c3)  # (visit 0 settles: 15 takes expert 2's slot)
+    pool.ready()
+    assert pool.done[1] == (3, [(5, pool.slot_at(3, 0)), (6, pool.slot_at(3, 1))])
+    pool.finish()
+    pool.settle()
+    assert pool.copied == [[(pool.slot_at(0, 1), ring[rest0.index(15)], 2 * STRIDE)]]
+    assert [pool.slot[0][e] for e in (1, 15, 5, 9)] == [0, 1, 2, 3] and pool.expert[3][2] == -1
 
 
 def packets(items: list[list[tuple[int, int, int]]], *, base: int, slots: int) -> np.ndarray:
@@ -152,9 +239,9 @@ def test_cuts(slots: int, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_place() -> None:
-    """Qwen4's experts packed into slots and into the staging area of a pooled image (``ExpertPool.pack``) are the
-    resident image's runs of them, byte for byte, and touch nothing around; the pooled image is the resident one less
-    E - C experts' runs a layer, plus the staging area of E - C runs."""
+    """Qwen4's experts packed into slots and into the ring of a pooled image (``ExpertPool.pack``) are the resident
+    image's runs of them, byte for byte, and touch nothing around; the pooled image is the resident one less E - C
+    experts' runs a layer, plus the ring of 2 (E - C) runs."""
     path = qwen4_gguf()
     require(path)
     g = GGUFFile(path)
@@ -162,8 +249,8 @@ def test_place() -> None:
     full, pooled = QwenImage(g, cfg, mtp=False), QwenImage(g, cfg, mtp=False, pool=128)
     E, C = cfg.n_experts, 128
     runs = [2 * r.col_stride for r in full.slabs if r is next(s for s in full.slabs if s.layer == r.layer)]
-    assert pooled.run_bytes == max(runs) and pooled.staging == E - C
-    assert full.nbytes - pooled.nbytes == (E - C) * sum(runs) - (E - C) * pooled.run_bytes
+    assert pooled.run_bytes == max(runs) and pooled.staging == 2 * (E - C)
+    assert full.nbytes - pooled.nbytes == (E - C) * sum(runs) - 2 * (E - C) * pooled.run_bytes
     out = np.zeros(pooled.nbytes, np.uint8)  # (lazily allocated: the packs touch a few MB)
     pool = P.ExpertPool(pooled, g, out, 0)
     for L in (pool.layers[0], pool.layers[-1]):

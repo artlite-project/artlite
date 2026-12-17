@@ -1,9 +1,9 @@
 """Qwen4 35B-A3B on an expert pool (``--moe-slots``: ``artlite.moe.pool``, 128 of each layer's 256 experts in the image)
-against the resident image: the chat prompts and an essay of 32K tokens through the prefill (its chunks' experts
-staged), then greedy decode steps of one token (the misses packed between the step's parts); every prompt's logits and
-every step's bit for bit the resident run's, as every routed expert runs whole from a slot or the staging area. Each
-run in a process of its own (``python -m tests.qwen35.test_qwen4_pool SLOTS``: the hashes as JSON), one after the
-other."""
+against the resident image: the chat prompts and an essay of 32K tokens through the prefill (the experts the slots do
+not hold through the ring, the slots settled to each chunk's most used), then greedy decode steps of one token (the
+misses packed between the step's parts); every prompt's logits and every step's bit for bit the resident run's, as
+every routed expert runs whole from a slot or the ring. Each run in a process of its own (``python -m
+tests.qwen35.test_qwen4_pool SLOTS``: the hashes as JSON), one after the other."""
 
 import hashlib
 import json
