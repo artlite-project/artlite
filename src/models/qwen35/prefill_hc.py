@@ -56,7 +56,7 @@ from artlite.operators.util import arg_bytes
 from artlite.prefill import attn256 as AP
 from artlite.prefill import gemm as PG
 from artlite.prefill.attn256 import QSA_POS, qsa_mask_bytes
-from artlite.prefill.chunks import heads_ref
+from artlite.prefill.chunks import CHUNK_T, heads_ref
 from artlite.prefill.drafter import DrafterPrefill
 from artlite.prefill.hc import engram as EG
 from artlite.prefill.hc import gemm as HG
@@ -172,16 +172,18 @@ class HcPrefill(QwenPrefill):
                      **({"tap": mix("a", rows=True)} if self.taps else {})})  # (a DFlash2 drafter's tap layer's)
 
         big = t == SUB and any(T >= HC_ROWS for T in self.sizes)
+        down = {(L, m): HG.down(img, img.region(L, f"hcd_{m}"), t, pitch=self.pd, ops=self._gemms)
+                for L, m in self.mixers}
         o.hc = SimpleNamespace(
             rows={n: rows(n) for n in ((t, HC_ROWS) if big else (t,))},
-            down={(L, m): HG.down(img, img.region(L, f"hcd_{m}"), t, pitch=self.pd, ops=self._gemms)
-                  for L, m in self.mixers},
+            down=down,
             # (the downs of a chunk of several sub-chunks as one item over it where its plan at T keeps the columns)
             down_T={T: {(L, m): d for L, m in self.mixers
-                        if (d := HG.down(img, img.region(L, f"hcd_{m}"), T, pitch=self.pd, ops=self._gemms)).op.out_cols
-                        == HG.down(img, img.region(L, f"hcd_{m}"), t, pitch=self.pd, ops=self._gemms).op.out_cols}
+                        if (d := HG.down(img, img.region(L, f"hcd_{m}"), T, pitch=self.pd, ops=self._gemms,
+                                         mc_param=CHUNK_T, mc_unit=1)).op.out_cols == down[(L, m)].op.out_cols}
                     for T in self.sizes if self._t(T) == t and T > t},
-            up={T: {(L, m): HG.up(img, img.region(L, f"hcu_{m}"), T, pitch=self.pu, ops=self._gemms)
+            up={T: {(L, m): HG.up(img, img.region(L, f"hcu_{m}"), T, pitch=self.pu, ops=self._gemms,
+                                  mc_param=CHUNK_T, mc_unit=1)
                     for L, m in self.mixers} for T in self.sizes if self._t(T) == t})
         if self.ov.qsa is not None:  # (QSA chunks: the index queries' GEMM after each attention layer's attn_in)
             o.hc.iq = {L: PG.plan_phase(img, img.region(L, "attn_iq"), t, ops=self._gemms) for L in self.att}
@@ -362,7 +364,8 @@ class HcPrefill(QwenPrefill):
         if key not in self._qp:
             self._qp[key] = QsaPoolOperator(T=T, pitch=lay.pitch, ik_off=lay.off["ik"], cs_positions=self.pos_bound + T,
                                             records=records(self.pos_bound), dim=q.dim,
-                                            eps=self.cfg.rms_norm_eps, pad=self.KV_PAD // (RING * KEYS))
+                                            eps=self.cfg.rms_norm_eps, pad=self.KV_PAD // (RING * KEYS),
+                                            t_param=CHUNK_T if T >= COLS * RING * KEYS else "")
         return self._qp[key]
 
     def _qsa_items(self, L: int, T: int, lay: PG.Layout) -> list[tuple]:
@@ -395,14 +398,16 @@ class HcPrefill(QwenPrefill):
                 lay = self.sz[self._t(T)].hc.iq[self.att[0]].layout
                 self._qs[T] = SimpleNamespace(
                     prep=QsaPrepOperator(T=T, pitch=lay.pitch, iq_off=lay.off["iq"], cs_positions=self.pos_bound + T,
-                                         heads=q.heads, dim=q.dim, eps=self.cfg.rms_norm_eps),
-                    score=QsaScoreOperator(T=T, records=records(self.pos_bound), dim=q.dim), select={}, attn={})
+                                         heads=q.heads, dim=q.dim, eps=self.cfg.rms_norm_eps, t_param=CHUNK_T),
+                    score=QsaScoreOperator(T=T, records=records(self.pos_bound), dim=q.dim,
+                                           t_param=CHUNK_T if T >= COLS * 128 else ""), select={}, attn={})
             o = self._qs[T]
             if long not in o.select:
-                o.select[long] = QsaSelectOperator(T=T, top=q.top, positions=self.pos_bound, long=long)
+                o.select[long] = QsaSelectOperator(T=T, top=q.top, positions=self.pos_bound, long=long,
+                                                   t_param=CHUNK_T)
             if kind not in o.attn:
                 o.attn[kind] = AP.PrefillAttnOperator(T=T, cfg=self.cfg, head_bytes=self.hb, qsa=kind,
-                                                      windows=self.windows, kv_pad=self.kv_pad)
+                                                      windows=self.windows, kv_pad=self.kv_pad, t_param=CHUNK_T)
             self._qs[(T, key)] = SimpleNamespace(prep=o.prep, score=o.score, select=o.select[long], attn=o.attn[kind])
         return self._qs[(T, key)]
 
@@ -682,7 +687,8 @@ class HcDraftPrefill(DraftPrefill):
             add={n: HcNormOperator(T=n, H=H, hc=hc, eps=eps, d_pitch=dp, x_pitch=self.e_pitch) for n in pf.sz[t].hc.rows},
             mix={n: HcMixOperator(T=n, g_pitch=pf.pu, H=H, hc=hc, g_blk=g_blk) for n in pf.sz[t].hc.rows},
             down=HG.down(img, img.region(L, "hcd_a"), t, pitch=pf.pd, ops=pf._gemms),
-            up={T: HG.up(img, up, T, pitch=pf.pu, ops=pf._gemms) for T in pf.sizes if pf._t(T) == t})
+            up={T: HG.up(img, up, T, pitch=pf.pu, ops=pf._gemms, mc_param=CHUNK_T, mc_unit=1)
+                for T in pf.sizes if pf._t(T) == t})
 
     def rows(self) -> dict[str, int]:
         """(its buffers' slices are by bytes: none by the token)"""
