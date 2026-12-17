@@ -67,14 +67,15 @@ class QsaPoolOperator(ArtcOperator):
     p = kernel_prefix("qp")
 
     def __init__(self, *, T: int, pitch: int, ik_off: int, cs_positions: int, records: int = 0, dim: int = 128,
-                 eps: float = 1e-6, pad: int = 0):
+                 eps: float = 1e-6, pad: int = 0, t_param: str = ""):
         n = T // (RING * KEYS)  # (the chunk's records)
         self.cols = min(COLS, n)
+        assert not t_param or self.cols == COLS, (t_param, self.cols)
         self.R = n // self.cols  # (records a column)
         assert n * RING * KEYS == T and self.R * self.cols == n and self.R <= MAX_BD_ITER and dim == 128, (T, dim)
         assert not records or records >= n, (records, n)
         self.T, self.pitch, self.ik_off, self.cs_positions, self.dim, self.eps = T, pitch, ik_off, cs_positions, dim, eps
-        self.records, self.pad = records, pad if records else 0
+        self.records, self.pad, self.t_param = records, pad if records else 0, t_param
         super().__init__()
 
     @property
@@ -95,6 +96,8 @@ class QsaPoolOperator(ArtcOperator):
         ``cs_row`` (default p0)."""
         assert p0 % (RING * KEYS) == 0, p0
         out = {QA_CS: 128 * (p0 if cs_row is None else cs_row)}
+        if self.t_param:
+            out[self.t_param] = self.T
         return out | ({QA_REC: p0 // (RING * KEYS) * self.rec_bytes // 2} if self.records else {})
 
     def get_kernel_src(self) -> str:
@@ -109,14 +112,15 @@ class QsaPoolOperator(ArtcOperator):
         rec_ty = np.ndarray[(self.rec_bytes // 2,), bf]
         k_ty = np.ndarray[(KEYS * d,), f32]
         k_pool = Kernel(f"{p}_pool", "kernel.o", [in_ty, wc_ty, rec_ty, in_ty, k_ty])
-        R, dp = self.R, 2 if self.R > 1 else 1
+        R, dp = self.R, 2 if self.R > 1 or self.t_param else 1
         fi = [ObjectFifo(in_ty, name=f"qp_i{c}", depth=dp) for c in range(self.cols)]
         fw = [ObjectFifo(wc_ty, name=f"qp_w{c}", depth=dp) for c in range(self.cols)]
         fo = [ObjectFifo(rec_ty, name=f"qp_o{c}", depth=dp) for c in range(self.cols)]
         fr = [ObjectFifo(in_ty, name=f"qp_r{c}", depth=dp) for c in range(self.cols)]
+        p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
 
-        def core(f_i, f_w, f_o, f_r, kp, k):
-            for _ in range_(R):
+        def core(f_i, f_w, f_o, f_r, kp, k, t_p):
+            for _ in (range32(arith.shrui(t_p.read(), arith.constant(T_.i32(), 8))) if t_p is not None else range_(R)):
                 x, w, o, r = f_i.acquire(1), f_w.acquire(1), f_o.acquire(1), f_r.acquire(1)
                 kp(x, w, o, r, k)
                 f_r.release(1)
@@ -125,7 +129,7 @@ class QsaPoolOperator(ArtcOperator):
                 f_i.release(1)
 
         workers = [Worker(core, [fi[c].cons(), fw[c].cons(), fo[c].prod(), fr[c].prod(), k_pool,
-                                 Buffer(k_ty, name=f"qp_k{c}")], tile=Tile(c, 2), stack_size=self.STACK)
+                                 Buffer(k_ty, name=f"qp_k{c}"), p_t], tile=Tile(c, 2), stack_size=self.STACK)
                    for c in range(self.cols)]
         p_cs = ScratchpadParameter(QA_CS, np.int32)
         p_rec = ScratchpadParameter(QA_REC, np.int32) if self.records else None
@@ -176,10 +180,10 @@ class QsaPrepOperator(ArtcOperator):
     p = kernel_prefix("qq")
 
     def __init__(self, *, T: int, pitch: int, iq_off: int, cs_positions: int, heads: int = 4, dim: int = 128,
-                 eps: float = 1e-6):
+                 eps: float = 1e-6, t_param: str = ""):
         assert T % 32 == 0 and heads == 4 and dim == 128 and heads * dim % COLS == 0, (T, heads, dim)
         self.T, self.pitch, self.iq_off, self.cs_positions, self.heads, self.dim = T, pitch, iq_off, cs_positions, heads, dim
-        self.eps = eps
+        self.eps, self.t_param = eps, t_param
         super().__init__()
 
     def get_arg_spec(self) -> list[ArgSpec]:
@@ -191,7 +195,8 @@ class QsaPrepOperator(ArtcOperator):
     def params(self, p0: int, cs_row: int | None = None) -> dict[str, int]:
         """The parameters of a chunk at position p0 whose first token's rotation is table row ``cs_row`` (default
         p0)."""
-        return {QA_CS: 128 * (p0 if cs_row is None else cs_row)}
+        out = {QA_CS: 128 * (p0 if cs_row is None else cs_row)}
+        return out | ({self.t_param: self.T} if self.t_param else {})
 
     def get_kernel_src(self) -> str:
         return _SEL.render(p=self.p, kind="prep", D=self.dim, eps=repr(float(np.float32(self.eps))))
@@ -206,15 +211,16 @@ class QsaPrepOperator(ArtcOperator):
         n = T // COLS // 4  # (a core's objects)
         fi = [ObjectFifo(in_ty, name=f"qq_i{c}", depth=2) for c in range(COLS)]
         fo = [ObjectFifo(qp_ty, name=f"qq_o{c}", depth=2) for c in range(COLS)]
+        p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
 
-        def core(f_i, f_o, kp, rows):
-            for _ in range_(n):
+        def core(f_i, f_o, kp, rows, t_p):
+            for _ in (range32(arith.shrui(t_p.read(), arith.constant(T_.i32(), 5))) if t_p is not None else range_(n)):
                 x, o = f_i.acquire(1), f_o.acquire(1)
                 kp(x, rows, o)
                 f_o.release(1)
                 f_i.release(1)
 
-        workers = [Worker(core, [fi[c].cons(), fo[c].prod(), k_prep, Buffer(rows_ty, name=f"qq_r{c}")],
+        workers = [Worker(core, [fi[c].cons(), fo[c].prod(), k_prep, Buffer(rows_ty, name=f"qq_r{c}"), p_t],
                           tile=Tile(c, 2), stack_size=self.STACK) for c in range(COLS)]
         p_cs = ScratchpadParameter(QA_CS, np.int32)
         n_cs, n_qp, cv = self.cs_positions * 128, T // 4 * QP_BYTES // 2, hd // COLS
@@ -253,11 +259,12 @@ class QsaScoreOperator(ArtcOperator):
     R = 4  # records an object
     p = kernel_prefix("qs")
 
-    def __init__(self, *, T: int, records: int, dim: int = 128):
+    def __init__(self, *, T: int, records: int, dim: int = 128, t_param: str = ""):
         self.cols = min(COLS, T // 128)
         self.tp = COLS * 128  # (a pass's tokens; the last pass's columns up to T)
+        assert not t_param or self.cols == COLS, (t_param, self.cols)
         assert T % 128 == 0 and dim == 128 and records % self.R == 0, (T, records)
-        self.T, self.records, self.dim = T, records, dim
+        self.T, self.records, self.dim, self.t_param = T, records, dim, t_param
         super().__init__()
 
     @property
@@ -275,7 +282,7 @@ class QsaScoreOperator(ArtcOperator):
         their blocks' keys past every query's complete ones, which the selection drops)."""
         n = -(-(p0 + self.T) // (32 * self.R))
         assert self.R * n <= self.records, (p0, n)
-        return {QS_N: n}
+        return {QS_N: n} | ({self.t_param: self.T} if self.t_param else {})
 
     def get_kernel_src(self) -> str:
         from ..decode.qsa import KEY_BASE, KEY_CLAMP
@@ -300,9 +307,11 @@ class QsaScoreOperator(ArtcOperator):
         o1 = [o3[c].prod().join([32 * 8 * R * r for r in range(4)], tile=Tile(c, 1), depths=[2] * 4,
                                 obj_types=[o_ty] * 4, names=[f"qs_or{c}_{r}" for r in range(4)]) for c in range(cols)]
         p_n = ScratchpadParameter(QS_N, np.int32)
+        p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
 
-        def core(f_q, f_k, f_o, ks, n_p, passes):
-            for _ in range_(passes):
+        def core(f_q, f_k, f_o, ks, n_p, passes, t_p):
+            trips = arith.shrui(plus_i32(t_p.read(), passes), arith.constant(T_.i32(), 10)) if t_p is not None else None
+            for _ in (range32(trips) if trips is not None else range_(passes)):
                 q = f_q.acquire(1)
                 for _ in range32(n_p.read()):
                     k, o = f_k.acquire(1), f_o.acquire(1)
@@ -312,8 +321,8 @@ class QsaScoreOperator(ArtcOperator):
                 f_q.release(1)
 
         workers = [Worker(core, [q1[c][r].cons(), fk[c].cons(), o1[c][r].prod(), k_score, p_n,
-                                 -(-(T - 128 * c) // self.tp)], tile=Tile(c, 2 + r), stack_size=self.STACK)
-                   for c in range(cols) for r in range(4)]
+                                 self.tp - 1 - 128 * c if p_t is not None else -(-(T - 128 * c) // self.tp), p_t],
+                          tile=Tile(c, 2 + r), stack_size=self.STACK) for c in range(cols) for r in range(4)]
         n_qp, n_k, n_o = T // 4 * QP_BYTES // 2, self.records * self.rec_bytes // 2, T * 8 * self.records
         ko, no = R * self.rec_bytes // 2, 128 * 8 * R  # (bf16 of an object of records; int16 of a column's keys of one)
 
@@ -360,10 +369,10 @@ class QsaSelectOperator(ArtcOperator):
     PASSES = 5  # (the long form) passes over the row
     p = kernel_prefix("ql")
 
-    def __init__(self, *, T: int, top: int, positions: int, long: bool = False):
+    def __init__(self, *, T: int, top: int, positions: int, long: bool = False, t_param: str = ""):
         assert T % 32 == 0 and T <= QSA_PITCH, T
         self.windows = -(-positions // QSA_POS)  # (K16's and BM's)
-        self.T, self.top, self.long, self.positions = T, top, long, positions
+        self.T, self.top, self.long, self.positions, self.t_param = T, top, long, positions, t_param
         super().__init__()
 
     def get_arg_spec(self) -> list[ArgSpec]:
@@ -378,7 +387,7 @@ class QsaSelectOperator(ArtcOperator):
     def params(self, p0: int) -> dict[str, int]:
         nw = self.windows_of(p0, self.T)
         assert nw <= self.windows and (self.long or nw * KW <= self.LONG), (p0, self.T)
-        return {QL_P0: p0, QL_NW: nw}
+        return {QL_P0: p0, QL_NW: nw} | ({self.t_param: self.T} if self.t_param else {})
 
     def get_kernel_src(self) -> str:
         return _SEL.render(p=self.p, kind="select", TOP=self.top, LONG=self.long, KW=KW)
@@ -405,14 +414,23 @@ class QsaSelectOperator(ArtcOperator):
         o1 = [o3[c].prod().join([KW // 32 * r for r in range(4)], tile=Tile(c, 1), depths=[2] * 4,
                                 obj_types=[o_ty] * 4, names=[f"ql_or{c}_{r}" for r in range(4)]) for c in range(COLS)]
         p_p0, p_nw = ScratchpadParameter(QL_P0, np.int32), ScratchpadParameter(QL_NW, np.int32)
+        p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
 
-        def core(f_k, f_o, kc, kp, ke, p0, nw, t0, row, st):
-            base, r = plus_i32(p0.read(), t0), arith.constant(T_.i32(), t0 % 4)
-            for s in range32(n):
+        def loop_bounds(p0, t0, c, r, t_p):
+            if t_p is None:
+                return plus_i32(p0.read(), t0), arith.constant(T_.i32(), t0 % 4), n
+            tv = t_p.read()
+            tc_v = arith.shrui(tv, arith.constant(T_.i32(), 3))
+            t0_v = plus_i32(times_i32(tc_v, c), r) if c else arith.constant(T_.i32(), r)
+            return arith.addi(p0.read(), t0_v), arith.constant(T_.i32(), r), arith.shrui(tv, arith.constant(T_.i32(), 5))
+
+        def core(f_k, f_o, kc, kp, ke, p0, nw, t0, row, st, c, r, t_p):
+            base, r_v, n_v = loop_bounds(p0, t0, c, r, t_p)
+            for s in range32(n_v):
                 n_w, pos = nw.read(), arith.addi(base, times_i32(s, 4))
                 for w in range32(n_w, unroll=False):
                     x = f_k.acquire(1)
-                    kc(x, row, w, r)
+                    kc(x, row, w, r_v)
                     f_k.release(1)
                 kp(row, st, pos, n_w)
                 for w in range32(n_w, unroll=False):
@@ -420,28 +438,30 @@ class QsaSelectOperator(ArtcOperator):
                     ke(row, o, st, pos, w)
                     f_o.release(1)
 
-        def core_long(f_k, f_o, ka, kb, p0, nw, t0, win, st):
-            base, r = plus_i32(p0.read(), t0), arith.constant(T_.i32(), t0 % 4)
-            for s in range32(n):
+        def core_long(f_k, f_o, ka, kb, p0, nw, t0, win, st, c, r, t_p):
+            base, r_v, n_v = loop_bounds(p0, t0, c, r, t_p)
+            for s in range32(n_v):
                 n_w, pos = nw.read(), arith.addi(base, times_i32(s, 4))
                 for _ in range32(times_i32(n_w, self.PASSES - 1), unroll=False):  # (the counting passes' windows)
                     x = f_k.acquire(1)
-                    ka(x, win, st, pos, n_w, r)
+                    ka(x, win, st, pos, n_w, r_v)
                     f_k.release(1)
                 for _ in range32(n_w, unroll=False):  # (the last pass: each window's bits)
                     x, o = f_k.acquire(1), f_o.acquire(1)
-                    kb(x, win, o, st, pos, n_w, r)
+                    kb(x, win, o, st, pos, n_w, r_v)
                     f_o.release(1)
                     f_k.release(1)
 
         def state(c: int, r: int) -> Buffer:
             return Buffer(st_ty, name=f"ql_st{c}_{r}", initial_value=np.zeros(32, np.int32))
 
-        workers = [Worker(core_long, [r3[c].cons(), o1[c][r].prod(), k_a, k_b, p_p0, p_nw, tc * c + r,
-                                      Buffer(r_ty, name=f"ql_win{c}_{r}"), state(c, r)],
+        workers = [Worker(core_long, [r3[c].cons(), o1[c][r].prod(), k_a, k_b, p_p0, p_nw,
+                                      0 if p_t is not None else tc * c + r, Buffer(r_ty, name=f"ql_win{c}_{r}"),
+                                      state(c, r), c, r, p_t],
                           tile=Tile(c, 2 + r), stack_size=self.STACK) if long else
-                   Worker(core, [r3[c].cons(), o1[c][r].prod(), k_c, k_p, k_e, p_p0, p_nw, tc * c + r,
-                                 Buffer(row_ty, name=f"ql_row{c}_{r}"), state(c, r)],
+                   Worker(core, [r3[c].cons(), o1[c][r].prod(), k_c, k_p, k_e, p_p0, p_nw,
+                                 0 if p_t is not None else tc * c + r, Buffer(row_ty, name=f"ql_row{c}_{r}"),
+                                 state(c, r), c, r, p_t],
                           tile=Tile(c, 2 + r), stack_size=self.STACK) for c in range(COLS) for r in range(4)]
         n_k, n_o, wb = T * KW * self.windows, self.windows * QSA_PITCH * WINDOW // 2, WINDOW // 2  # (wb: a row's bf16)
 
