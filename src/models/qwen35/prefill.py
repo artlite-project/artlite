@@ -105,7 +105,7 @@ from artlite.operators.util import arg_bytes
 from artlite.prefill import attn256 as AP
 from artlite.prefill import attn256_split as SPA
 from artlite.prefill import gemm as PG
-from artlite.prefill.chunks import PIECE_BUDGET_S, ChunkPrefill, heads_ref, positions_bound
+from artlite.prefill.chunks import CHUNK_T, PIECE_BUDGET_S, ChunkPrefill, heads_ref, positions_bound
 from artlite.prefill.dflash import DFlashPrefill
 from artlite.prefill.drafter import DrafterPrefill
 from artlite.prefill.norm import PrefillNormOperator
@@ -217,13 +217,13 @@ class QwenPrefill(ChunkPrefill):
         pad = self.kv_pad
         self.attn = {T: SPA.SplitAttnOperator(T=T, cfg=cfg, head_bytes=hb, kv_pad=pad) if self._split(T) else
                      AP.PrefillAttnOperator(T=T, cfg=cfg, head_bytes=hb, causal=cfg.causal, pp=2 if precise else 1,
-                                            kv_pad=pad)
+                                            kv_pad=pad, t_param=CHUNK_T)
                      for T in self.sizes} if self.att else {}
         pack = pack and not cfg.moe and draft is None and dflash is None  # (a dense model's prefill alone)
         self.pack_sizes = self.sizes if pack else ()
         self.span = self.sizes[-1] if pack else 0  # (the attention streams a packed chunk whole: any input that fits)
         self.pattn = {T: AP.PrefillAttnOperator(T=T, cfg=cfg, head_bytes=hb, causal=cfg.causal,
-                                                pp=2 if precise else 1, pack=True, kv_pad=pad)
+                                                pp=2 if precise else 1, pack=True, kv_pad=pad, t_param=CHUNK_T)
                       for T in self.pack_sizes} if self.att else {}
         # (tree chunks: a causal model's segments after a prefix; GdnOut's conv state the prefix's, from CVL)
         self.tree_sizes = self.pack_sizes if cfg.causal and self.gdn else ()
@@ -242,6 +242,8 @@ class QwenPrefill(ChunkPrefill):
         self._rows()
         self._library()
         self.runlists |= {("fresh", T): self._runlist_of(T, fresh=True) for T in self.fresh_sizes}
+        self._chunk_t = any(CHUNK_T in getattr(op, "item_params", dict)() or getattr(op, "t_param", "") == CHUNK_T
+                            for rl in self.runlists.values() for op, *_ in rl)
 
     # ------------------------------------------------------------------
     # The runlists
@@ -354,11 +356,12 @@ class QwenPrefill(ChunkPrefill):
                     continue
                 region = img.region(L, name)
                 if p.layout is not None:
-                    wp = PG.plan_phase(img, region, T, ops=self._gemms, layout=p.layout, layout_T=t, w_res=True)
+                    wp = PG.plan_phase(img, region, T, ops=self._gemms, layout=p.layout, layout_T=t, w_res=True,
+                                       mc_param=CHUNK_T, mc_unit=1)
                 else:
                     key = (name, region.K_in, region.kc_group, tuple(b.formats for b in region.blocks), t)
                     wp = PG.plan_phase(img, region, T, pitch=dpt, ops=self._gemms, k_part=self._k_parts[key],
-                                       layout_T=t, w_res=True)
+                                       layout_T=t, w_res=True, mc_param=CHUNK_T, mc_unit=1)
                 if [(g.w_off, g.op.out_cols, g.op.N) for g in wp.gemms] == [(g.w_off, g.op.out_cols, g.op.N)
                                                                               for g in p.gemms]:
                     out[(T, L, name)] = wp
@@ -416,7 +419,8 @@ class QwenPrefill(ChunkPrefill):
         t = self._t(T)
         pk = {"pack": True} if packed else {"tree": True} if tree else {}
         ab = {"ab32": True} if self.paro else {}  # (a PARO checkpoint's alpha and beta: fp32 planes, ``image``'s PARO)
-        return (self._op(GP.GdnPrepOperator, lay, T=t, **pk, **ab), self._op(GP.GdnScanOperator, lay, T=T, sub=t, **pk),
+        return (self._op(GP.GdnPrepOperator, lay, T=t, **pk, **ab),
+                self._op(GP.GdnScanOperator, lay, T=T, sub=t, t_param=CHUNK_T, **pk),
                 self._op(GP.GdnOutOperator, lay, T=t, hslot=self.ov.hslot, cs_off=CS_OFF,
                          gc_rows=3 if tree else self.max_t))
 
@@ -804,6 +808,8 @@ class QwenPrefill(ChunkPrefill):
         """The scratchpad parameters of a chunk of size T at position p0 with n valid tokens (their cos / sin from
         table row ``cs_row``, default p0; ``tree``: a tree chunk's)."""
         out = self.moe.params(T) if self.moe else {}
+        if self._chunk_t:
+            out[CHUNK_T] = T
         if self.gdn and not tree:  # (a tree chunk's GdnOut: the conv state at CVL's rows, no parameter)
             out[GP.CONV_OFF] = self._gdn_ops(self.sz[self._t(T)].plans[(self.gdn[0], "gdn_in")].layout, T)[2] \
                 .conv_offset(n)
