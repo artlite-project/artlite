@@ -30,7 +30,12 @@ slots: single bfp16), the k groups' sums rounded to bf16; fp32 outputs; the rest
   blocks: the select's keys past its x panels' in the helper's scratch, the threshold's ties across both; there QSA's
   gather (``decode.qsa_gather``) gives the masked form's logits and streams bit for bit, and steps of several slots
   those of steps of one on the same design (``LONG_STEPS``: 4 slots; 8 slots across a group of the caches), and the
-  select streamed (``qsa.LONG_M``: the long form past 64K positions) the bits of the select that holds the row.
+  select streamed (``qsa.LONG_M``: the long form past 64K positions) the bits of the select that holds the row;
+- the attention's pieces (``attn256.AttnShape.pieces``: a chain core's range a segment at a time, past 64K positions)
+  with segments of ``PIECE_SEG`` groups over the long run: the gather's words of each piece, its logits and streams
+  bit-identical to the dense form's (``qsa.GATHER`` off: every group of a piece's range streamed and masked) and steps
+  of several slots to steps of one, and within ``PIECE_TOL`` of the run without pieces (the cores' partials merge over
+  other ranges).
 
 Each in steps of one slot, of 3 and of 4 (after one of 2) on the design of 4 slots, and in steps of 5 .. 8 and of 1 .. 4
 and 6 on the design of 8 (``SIZES``): the Engram a pass per slot (the last slot of a step of 4 reads its first's history
@@ -370,6 +375,9 @@ def test_qsa_selection(sizes: str) -> None:
 
 
 LONG = 53248  # (the long run's first position: past 4 x 12288, where the select's keys spill into the helper's scratch)
+# (the pieces' test: segments of 512 groups, 4 pieces at LONG; logits apart at most: the attention's partials merged in
+# another order, its outputs ~1e-2 apart, ``tests/decode/test_attn256.py``'s ``test_attention_qsa_pieces``)
+PIECE_SEG, PIECE_TOL = 512, 2e-2
 POOL = 97  # (the long run's distinct block keys: the threshold's ties spread over both of the select's key buffers)
 
 
@@ -385,18 +393,20 @@ def lsteps(request: pytest.FixtureRequest) -> str:
 
 
 @functools.cache
-def long_run(gather: bool, steps: tuple[int, ...], slots: int, streamed: bool = False) -> dict | Exception:
+def long_run(gather: bool, steps: tuple[int, ...], slots: int, streamed: bool = False, seg: int = 0
+             ) -> dict | Exception:
     try:
-        return _long_run(gather, steps, slots, streamed)
+        return _long_run(gather, steps, slots, streamed, seg)
     except Exception as e:  # noqa: BLE001
         return e
 
 
-def _long_run(gather: bool, steps: tuple[int, ...], slots: int, streamed: bool) -> dict:
+def _long_run(gather: bool, steps: tuple[int, ...], slots: int, streamed: bool, seg: int) -> dict:
     """The slice's steps of ``steps`` slots from position ``LONG`` on, on the design of ``slots`` slots (the cursor
     jumped there; the attention layer's block keys drawn from ``POOL`` random ones, the model's top; its caches' history
-    random), QSA's gather on or off (``qsa.GATHER``), the select streamed or not (``qsa.LONG_M``): per step its queries,
-    block keys and bits, its logits and streams (out), the gather's words against the host's model (``gather_check``)."""
+    random), QSA's gather on or off (``qsa.GATHER``), the select streamed or not (``qsa.LONG_M``), segments of ``seg``
+    groups (``attn256.SEG``, 0: the design's): per step its queries, block keys and bits, its logits and streams (out),
+    the gather's words against the host's model (``gather_check``)."""
     require(MODEL)
     require_name(QWEN4)
     tokens, G = chat()
@@ -406,6 +416,8 @@ def _long_run(gather: bool, steps: tuple[int, ...], slots: int, streamed: bool) 
         mp.setattr(qsa_module, "GATHER", gather)
         if streamed:
             mp.setattr(qsa_module, "LONG_M", 1)
+        if seg:
+            mp.setattr(A1, "SEG", seg)
         ov = QwenOverlay(g, layers=LAYERS, vocab=4096, max_positions=LONG + 64, slots=slots)
         emb = Engram(g, ov.cfg.engram).embed(tokens[:sum(steps)])
         ov.load()
@@ -432,7 +444,7 @@ def _long_run(gather: bool, steps: tuple[int, ...], slots: int, streamed: bool) 
             n = (p + S) // 4
             sel.append((p, S, qsa.queries(S), qsa.block_keys(S, n), qsa.selection(S, n + 8)))
             out.append((np.array(lg), [np.array(hc.streams(S, i)) for i in range(nc)]))
-            if gather:
+            if gather or seg:
                 gather_check(ov, p, S)
             t += S
     return {"sel": sel, "out": out, "keys": qsa.keys(QSA, (LONG + t) // 4), "top": qsa.top}
@@ -441,24 +453,27 @@ def _long_run(gather: bool, steps: tuple[int, ...], slots: int, streamed: bool) 
 def gather_check(ov: QwenOverlay, p: int, S: int) -> None:
     """A gathered step's words of the attention layer (``decode.qsa_gather``) against the host's model
     (``tests.decode.qsa_gather_ref`` of BM's bits): per sub-step and column its F_ATT objects' words, its compacted
-    rows (CM), its control stream (CTL), which the replay reads as the model's entries."""
+    rows (CM), its pieces' objects' words and rows, its control stream (CTL), which the replay reads as the model's
+    entries."""
     qsa, ash, dev = ov.qsa, ov.ash, ov.dev
     dev.fetch("ACT")
     act = dev.view("ACT")
     subs = ov.subs(p, S)
     assert qsa.gathers(subs), subs
-    row = qsa.k["ROW_BYTES"]
+    row, T = qsa.k["ROW_BYTES"], ov.T
     hdr = F_ATT_AT < QG.HDR_WORDS  # (the words the gather drains over an F_ATT object's)
     at = F_ATT_AT[hdr]
-    for u, e, a, n in qsa.sub_steps(subs):
+    for u, e, a, n, Z in qsa.sub_steps(subs):
         g = (p + a) // A1.POS_PER_GROUP
         bm = np.stack([act[qsa.bm + s * qsa.bmrow:qsa.bm + (s + 1) * qsa.bmrow] for s in range(a, a + n)])
         w = att_words(ash, subs, p)[0]
         for c in range(COLS):
             k = c % ash.nph
             lo, hi = ash.bounds(g)[k:k + 2]
-            units = QR.core_runs(bm, lo, hi, g, QG.runs_cap(e))
-            ents, gw = [], qsa.gather_words(QSA, c, u).view(np.uint32).astype(np.int64)
+            pieces = [QR.core_runs(bm, *ash.bounds(g, z)[k:k + 2], g, QG.runs_cap(e), not qsa_module.GATHER)
+                      for z in range(Z)]
+            ents, gw = [[] for _ in pieces], qsa.gather_words(QSA, c, u).view(np.uint32).astype(np.int64)
+            po = dev.address("ACT", qsa.po[c, u]) if Z > 1 else 0
             for r in range(e):
                 want = np.zeros(QG.HDR_WORDS, np.int32)
                 want[at] = w[u + r, c, hdr]
@@ -466,30 +481,43 @@ def gather_check(ov: QwenOverlay, p: int, S: int) -> None:
                 got = [act[o:o + 4 * QG.HDR_WORDS].view(np.int32) for o in fo]
                 got = [x for x in got if x[A1.M_POS] == p + a]
                 assert len(got) == 1, (u, r, c)
-                np.testing.assert_array_equal(got[0][at], QR.header(want, units, lo, hi, k)[at],
+                np.testing.assert_array_equal(got[0][at], QR.piece_words(want, pieces, lo, hi, k)[at],
                                               err_msg=f"F_ATT words: p {p} sub-step {u} round {r} column {c}")
+                for z in range(1, Z):
+                    o = qsa.po[c, u] + (z - 1) * T
+                    np.testing.assert_array_equal(
+                        act[o:o + 4 * QG.HDR_WORDS].view(np.int32)[at],
+                        QR.piece_object(want, pieces[z], end=z == Z - 1, k=k)[at],
+                        err_msg=f"piece {z}'s words: p {p} sub-step {u} column {c}")
                 split = subs[u + r][2]
                 h = (split & A1.SPLIT_KV) >> 2 if e == 2 else int(gw[QG.GW_KH])
                 head = int(gw[QG.GW_HEAD + 2 * h] | gw[QG.GW_HEAD + 2 * h + 1] << 32)
                 ring = int(gw[QG.GW_RING + 2 * h] | gw[QG.GW_RING + 2 * h + 1] << 32)
-                ents += QR.entries(units, head=head, ring=ring, T=ov.T, k=k, nph=ash.nph, g=g, p=p + a, S=n,
-                                   pkt=int(gw[QG.GW_PKT + (e == 2)]))
-            cm = act[qsa.cm[c, u]:qsa.cm[c, u] + n * A1.QSA_ROW].reshape(n, A1.QSA_ROW)[:, :row]
-            np.testing.assert_array_equal(cm, QR.compact(bm, units, row), err_msg=f"CM: p {p} sub-step {u} column {c}")
+                for z, rs in enumerate(pieces):  # (a round's entries after the round before's; pieces: one round)
+                    ents[z] += QR.entries(rs, head=head, ring=ring, T=T, k=k, nph=ash.nph, g=g, p=p + a, S=n,
+                                          pkt=int(gw[QG.GW_PKT + (e == 2)]), nxt=po + z * T if z < Z - 1 else None)
+            for z, rs in enumerate(pieces):
+                o = qsa.cm[c, u] if not z else qsa.po[c, u] + (z - 1) * T + A1.PIECE_ROWS
+                np.testing.assert_array_equal(act[o:o + n * A1.QSA_ROW].reshape(n, A1.QSA_ROW)[:, :row],
+                                              QR.compact(bm, rs, row), err_msg=f"rows: p {p} sub-step {u} column {c} "
+                                              f"piece {z}")
             base = dev.address("ACT", qsa.ctl[c, u])
-            words = act[qsa.ctl[c, u]:qsa.ctl[c, u] + QG.CTL_BYTES].view(np.uint32)
-            end = QG.block_at(-(-len(ents) // QG.PER_BLOCK)) // 4 + QG.BLOCK_WORDS
-            np.testing.assert_array_equal(words[:end], QR.stream(ents, base)[:end],
-                                          err_msg=f"CTL: p {p} sub-step {u} column {c}")
+            words = act[qsa.ctl[c, u]:qsa.ctl[c, u] + QG.ctl_bytes(qsa.zmax)].view(np.uint32)
+            want = QR.stream(ents, base)
+            for z, pe in enumerate(ents):  # (each piece's blocks; block 0 with the first)
+                a0, a1 = QG.block_at(1, z) // 4, QG.block_at(-(-len(pe) // QG.PER_BLOCK), z) // 4 + QG.BLOCK_WORDS
+                np.testing.assert_array_equal(words[0 if not z else a0:a1], want[0 if not z else a0:a1],
+                                              err_msg=f"CTL: p {p} sub-step {u} column {c} piece {z}")
             data, rd, lock, most = QR.replay(words, base)
-            assert data == ents and rd == QR.reads(ents) and lock == QG.DONE and most <= 3, (p, u, c, lock, most)
+            flat = [x for pe in ents for x in pe]
+            assert data == flat and rd == QR.reads(flat) and lock == QG.DONE and most <= 3, (p, u, c, lock, most)
 
 
-def long(lsteps: str, gather: bool = True, ones: bool = False, streamed: bool = False) -> dict:
+def long(lsteps: str, gather: bool = True, ones: bool = False, streamed: bool = False, seg: int = 0) -> dict:
     """``long_run``'s of ``LONG_STEPS[lsteps]`` (``ones``: as many steps of one slot on the same design), its failure
     raised again."""
     steps, slots = LONG_STEPS[lsteps]
-    r = long_run(gather, (1,) * sum(steps) if ones else steps, slots, streamed)
+    r = long_run(gather, (1,) * sum(steps) if ones else steps, slots, streamed, seg)
     if isinstance(r, Exception):
         raise r
     return r
@@ -535,12 +563,30 @@ def test_qsa_steps_long(lsteps: str) -> None:
     """The long run's steps of several slots, gathered (the units of the union of the slots' selections), against steps
     of one at the same positions on the same design: the logits and streams of each slot bit for bit
     (``decode.qsa_gather``: a group another slot selected is fully masked for this one)."""
-    ones = long(lsteps, ones=True)
+    check_ones(lsteps, long(lsteps), long(lsteps, ones=True))
+
+
+def check_ones(lsteps: str, got: dict, ones: dict) -> None:
+    """A long run's steps against steps of one (``test_qsa_steps_long``)."""
     t = 0
-    for S, (lg, xs) in zip(LONG_STEPS[lsteps][0], long(lsteps)["out"], strict=True):
+    for S, (lg, xs) in zip(LONG_STEPS[lsteps][0], got["out"], strict=True):
         for s in range(S):
             lw, xw = ones["out"][t + s]
             np.testing.assert_array_equal(lg[s], lw[0], err_msg=f"position {LONG + t + s}: logits")
             for i, (x, y) in enumerate(zip(xs, xw, strict=True)):
                 np.testing.assert_array_equal(x[s], y[0], err_msg=f"position {LONG + t + s}: combine {i}'s streams")
         t += S
+
+
+def test_qsa_pieces_long(lsteps: str) -> None:
+    """The long run with segments of ``PIECE_SEG`` groups (4 pieces a sub-step; the gather's words of each checked in
+    each step): its logits and streams bit-identical to the dense form's, its steps of several slots to steps of one,
+    and its logits within ``PIECE_TOL`` of the run without pieces."""
+    got = long(lsteps, seg=PIECE_SEG)
+    for t, ((lg, xs), (lw, xw)) in enumerate(zip(got["out"], long(lsteps, False, seg=PIECE_SEG)["out"], strict=True)):
+        np.testing.assert_array_equal(lg, lw, err_msg=f"step {t}: logits")
+        for i, (x, y) in enumerate(zip(xs, xw, strict=True)):
+            np.testing.assert_array_equal(x, y, err_msg=f"step {t}: combine {i}'s streams")
+    check_ones(lsteps, got, long(lsteps, ones=True, seg=PIECE_SEG))
+    for t, ((lg, _), (lw, _)) in enumerate(zip(got["out"], long(lsteps)["out"], strict=True)):
+        assert token_rel(lg, lw) <= PIECE_TOL, (t, token_rel(lg, lw))

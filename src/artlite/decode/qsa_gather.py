@@ -43,7 +43,19 @@ then (the chain's last core) its tails (the ring's records of the sub-step's fir
 both rounds of a sub-step (column c < 4 reads for c + 4 too). F_ATT's payload words from ``GW`` (bytes) hold what the
 builder needs beyond the step's words (the host's, written at load): the layer's KV heads' and rings' addresses, the
 sub-step's CTL address, the A packet words of a chain and of a round, the chain's KV head, the stream's constant words
-(``const_words``: copied, smaller code than the builder's own immediates on the helper's page)."""
+(``const_words``: copied, smaller code than the builder's own immediates on the helper's page).
+
+A sub-step past ``attn256.SEG`` + NPH - 1 groups comes in pieces (``attn256.AttnShape.pieces``: one per segment of SEG
+groups, a chain core's range in each, the last one's from its F_ATT words, the others' from the gather's words ``BL``,
+``BH`` past the segment's first group s0), each with units, rows and entries of its own, and the gather phase takes
+per piece its QSA objects (BM's rows from group s0 on) and a last object. Its outputs, per piece: the F_ATT objects'
+words at the last (M_NASKIP the total of the A objects, the pieces' objects among them; M_G0 piece 0's, M_GATT NO_END,
+M_PE piece 0's A objects); a piece past the first its object's words (M_PE its A objects, NO_END for the last; M_G0,
+M_GATT, M_GJ) into its object PO (``GW_PO`` + (z - 1) T, the attention's ``aobj`` reads it on A); its rows, piece 0's
+into CM, the others' into their objects from ``attn256.PIECE_ROWS`` on; its stream's blocks from ``block_at(1, z)``. One
+stream runs the sub-step's pieces in order: a piece's last block pushes the next piece's first, a piece's entries end
+with the next piece's object, and only the last piece's last entry releases LOCK_DONE. ``GW_DENSE`` (the tests' masked
+form of a sub-step of pieces, ``qsa.GATHER`` off): every group of a core's range a unit."""
 
 from .. import txn
 from ..moe import route as MR
@@ -62,14 +74,14 @@ BLOCK_WORDS = PER_BLOCK * ENTRY_WORDS + 8  # (a block: its entries, then its end
 BLOCKS = 40  # blocks after block 0 a stream holds
 ENTRIES = PER_BLOCK * BLOCKS  # data entries of a stream at most
 STREAM_BYTES = 4 * BLOCK_WORDS * BLOCKS  # (the builder's: whole C objects)
-CTL_BYTES = 4 * BLOCK0_WORDS + STREAM_BYTES  # (a stream with its block 0)
 HDR_WORDS = 32
 GW = 3072  # (bytes of F_ATT's payload: the gather's words, past the norms' weights and the slots' rotations)
-# the gather's words (int32: 2 per address; packets: of a chain, of a round; the chain's KV head), then the stream's
-# constant words (``const_words``: per data BD an entry's words, the second's where a last block has none, a block's
-# end: its next block on B0, on B1)
-GW_HEAD, GW_RING, GW_CTL, GW_PKT, GW_KH = 0, 4, 8, 10, 12
-GW_ENTRY = 13
+# the gather's words (int32: 2 per address; packets: of a chain, of a round; the chain's KV head; pieces: the sub-step's
+# pieces' objects, the chain core's range in a segment ``BL`` .. ``BH``; the dense flag), then the stream's constant
+# words (``const_words``: per data BD an entry's words, the second's where a last block has none, a block's end: its
+# next block on B0, on B1)
+GW_HEAD, GW_RING, GW_CTL, GW_PKT, GW_KH, GW_PO, GW_BL, GW_BH, GW_DENSE = 0, 4, 8, 10, 12, 13, 15, 16, 17
+GW_ENTRY = 18
 GW_NULL = GW_ENTRY + PER_BLOCK * ENTRY_WORDS
 GW_NEXT = GW_NULL + ENTRY_WORDS
 GW_WORDS = GW_NEXT + 2 * 8
@@ -78,9 +90,14 @@ ONE = 2 << 20 | 1 << 31  # (a control header of 3 words ^ ONE: of 1, its parity 
 assert STREAM_BYTES % 128 == 0 and len(D_BDS) == PER_BLOCK
 
 
-def block_at(j: int) -> int:
-    """Byte offset of block j in a stream (with its block 0)."""
-    return 0 if j == 0 else 4 * BLOCK0_WORDS + 4 * BLOCK_WORDS * (j - 1)
+def block_at(j: int, z: int = 0) -> int:
+    """Byte offset of block j of piece z in a stream (with its block 0)."""
+    return 0 if j == 0 else 4 * BLOCK0_WORDS + STREAM_BYTES * z + 4 * BLOCK_WORDS * (j - 1)
+
+
+def ctl_bytes(pieces: int) -> int:
+    """A stream's bytes with its block 0, of a sub-step of ``pieces`` pieces at most."""
+    return 4 * BLOCK0_WORDS + STREAM_BYTES * pieces
 
 
 def runs_cap(rounds: int) -> int:
@@ -130,8 +147,8 @@ def kernel_consts() -> dict[str, object]:
     places."""
     return {"BLOCK0": BLOCK0_WORDS, "BLOCK": BLOCK_WORDS, "BLOCKS": BLOCKS, "ENTRIES": ENTRIES, "HDR": HDR_WORDS,
             "GW": GW // 4, "GW_UNITS": -(-GW_WORDS // 16), "HEAD": GW_HEAD, "RING": GW_RING, "CTL": GW_CTL,
-            "PKT": GW_PKT, "KH": GW_KH, "ENTRY": GW_ENTRY, "NULL": GW_NULL, "NEXT": GW_NEXT, "EW": ENTRY_WORDS,
-            "REL": REL_DONE, "ONE": ONE}
+            "PKT": GW_PKT, "KH": GW_KH, "PO": GW_PO, "BL": GW_BL, "BH": GW_BH, "DENSE": GW_DENSE, "ENTRY": GW_ENTRY,
+            "NULL": GW_NULL, "NEXT": GW_NEXT, "EW": ENTRY_WORDS, "REL": REL_DONE, "ONE": ONE}
 
 
 def block0(base: int) -> list[int]:

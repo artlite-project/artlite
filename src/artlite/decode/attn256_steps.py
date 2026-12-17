@@ -36,7 +36,7 @@ from ..operators.bfp16 import block_values
 from ..operators.design import COLS
 from ..overlay import Sequence, Transaction
 from . import attn256 as attn
-from .attn256 import M_ANA, M_G0, M_GATT, M_GJ, M_NTAIL, M_POS, M_SA, M_SPLIT
+from .attn256 import M_ANA, M_G0, M_GATT, M_GJ, M_NTAIL, M_PE, M_POS, M_PZ, M_SA, M_SPLIT
 from .protocol import AB_ID, C_LEN, M_NASKIP, M_NREL, M_NS, M_SKIP, META, XB
 from .step import Part
 from .vring import VRing
@@ -174,7 +174,8 @@ class WindowOverlay(AttnOverlay, Protocol):
 
 
 F_WORDS = {"pos": M_POS, "ns": M_NS, "sa": M_SA, "skip": M_SKIP, "split": M_SPLIT, "nrel": M_NREL, "ntail": M_NTAIL,
-           "naskip": M_NASKIP, "g0": M_G0, "gatt": M_GATT, "gj": M_GJ, "ana": M_ANA}  # (an F_ATT object's words, by name)
+           "naskip": M_NASKIP, "g0": M_G0, "gatt": M_GATT, "gj": M_GJ, "ana": M_ANA, "pe": M_PE,
+           "pz": M_PZ}  # (an F_ATT object's words, by name)
 F_LINES = np.arange(0, 4 * META, 64)  # (the cache lines of an F_ATT object's words)
 F_ATT_AT = np.array(list(F_WORDS.values()))
 NO_END = 1 << 20  # a core's end of attention groups: none
@@ -190,13 +191,15 @@ def att_words(ash: attn.AttnShape, subs: tuple[tuple[int, int, int], ...], p: in
     """The attention cores' words of a step at p with sub-steps ``subs`` (``F_WORDS``, per sub-step and column), the groups
     each kind of fill reads (per sub-step, ``FILLS``, place in a chain: first group, past the last) and per sub-step its first
     position and slots; ``first``: (one pass) the first group streamed (a sliding-window layer's window's,
-    ``attn256.window_words``)."""
+    ``attn256.window_words``). A sub-step of pieces (``attn256.AttnShape.pieces``): the words of its last piece, which
+    QSA's gather completes (``decode.qsa_gather``)."""
     nph, U = ash.nph, len(subs)
     w = np.zeros((U, COLS, len(F_WORDS)), np.int32)  # (per sub-step and column)
     gr = np.zeros((U, len(FILLS), nph, 2), np.int64)  # (a fill's groups, per place in a chain)
     su = np.zeros((U, 2), np.int64)  # (a sub-step's first position, slots)
     for u, (a, n, split) in enumerate(subs):
         qsa, split = split & attn.SPLIT_QSA, split & ~attn.SPLIT_QSA  # (QSA: the selection's object after F_ATT)
+        pz, split = ash.pz(split), split & ((1 << attn.SPLIT_PZ) - 1)
         q, g = p + a, (p + a) // attn.POS_PER_GROUP
         # (groups through the last slot's; split: chain core k's attention groups b[k] .. b[k + 1] - 1)
         G = (q + n - 1) // attn.POS_PER_GROUP + 1
@@ -209,7 +212,7 @@ def att_words(ash: attn.AttnShape, subs: tuple[tuple[int, int, int], ...], p: in
             if not split:  # (a chain's first column: then group g's K and V objects, for its K records; one pass: none)
                 na, g0, ga, gj = o * (G - first) + nt + (2 if k == 0 and not ash.one else 0), first, NO_END, 0
             elif k == 0:  # (then group g's K and V objects for its K records)
-                na, g0, ga, gj = o * b[1] + 2, 0, b[1], g
+                na, g0, ga, gj = o * (b[1] - b[0]) + 2, b[0], b[1], g
             else:
                 na, g0, ga, gj = o * (b[k + 1] - b[k]) + nt, b[k], NO_END, 0
             ana, na = na, 0 if ash.one and k else na  # (one pass: the chain's cores on the first column's stream)
@@ -217,7 +220,7 @@ def att_words(ash: attn.AttnShape, subs: tuple[tuple[int, int, int], ...], p: in
             sw = ash.round_word(split, c)
             v = {"pos": q, "ns": n, "sa": 0, "skip": nq * n + (qsa > 0), "split": sw | qsa, "nrel": ash.n_rel(c, sw, n),
                  "ntail": nt,
-                 "naskip": na, "g0": g0, "gatt": ga, "gj": gj, "ana": ana}
+                 "naskip": na, "g0": g0, "gatt": ga, "gj": gj, "ana": ana, "pe": NO_END, "pz": pz}
             w[u, c] = [v[k] for k in F_WORDS]  # (by name: a word of F_WORDS without a value is a KeyError)
         for k in range(nph):
             gr[u, :, k] = (first, G), (g, g + 1), (b[k], b[k + 1]), (first, G), (first, G)

@@ -107,7 +107,10 @@ Related: aie2p-coding section 8 (BD fields, walks and limits), aie-kernel-perf-o
   another channel's token waits forever (`vision.design`, `decode.design`'s window probe). Wait for a channel by
   polling its status register rather than by a token: the hangs that killed the firmware waited on tokens, while TDRs
   inside polls have recovered. A task carries a token only where a wait uses it (one wait on a channel's last task
-  covers the others; `Txn.set_token` patches the push).
+  covers the others; `Txn.set_token` patches the push). A wait takes the channel's next token, whichever task issued
+  it: wait in the order of the pushes. A wait for a task pushed after an unawaited one with a token returns at that
+  one's token, and the BDs it frees are rewritten under the running task (a hang: `prefill.attn256`'s QSA bands wait
+  after the passes in flight).
 - **Memtile walks**: give a contiguous walk as a linear BD and drop dimensions of size 1 (`vision.ops.common.dims`,
   `dit.gemm.mdims`; `dit.seq.check_mem_bd` refuses them). The same contiguous transfers as dims
   (`[(288, 1), (6, 288)]` with an iteration, `[(288, 1), (6, 288), (4, 1728)]`) hung the DMA and left the NPU's

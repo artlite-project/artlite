@@ -605,13 +605,15 @@ def test_spark_attention(size: str, kind: str, T: int, p0: int) -> None:
     assert rel_max(A, want) < 1.5e-2 and np.linalg.norm(A - want) / np.linalg.norm(want) < 1.2e-2
 
 
-@pytest.mark.parametrize(("T", "p0"), [(256, 512), (256, 4352), (128, 8448)])
-def test_attn_qsa(T: int, p0: int) -> None:
+@pytest.mark.parametrize(("T", "p0", "band"), [(256, 512, AP.QSA_BAND), (256, 4352, AP.QSA_BAND),
+                                               (128, 8448, AP.QSA_BAND), (128, 12544, 1), (128, 12544, 2),
+                                               (128, 20736, 2)])
+def test_attn_qsa(T: int, p0: int, band: int) -> None:
     """QSA's masked attention (``PrefillAttnOperator(qsa=)``; two streams: the 35B-A3B's shape) after AttnPrep, a chunk
     at p0 after a random history: random selections (BM, a byte per query and cache group: per token group and group
     none attended, all, or random bytes; each query's own block attended; a token group's first groups none) against
     the exact masked attention of the cores' own operands; in window 0 (``qsa`` 1) and later (2: the full windows' task
-    repeated). Single P on random keys: rows of a few hundred keys peak as the 1B's (its 1.5e-2); with every block
+    repeated; past ``band`` of them, in bands: 3 and 4). Single P on random keys: rows of a few hundred keys peak as the 1B's (its 1.5e-2); with every block
     selected (the unmasked path) the same data's error is the same (norm 1.06e-2 vs. 1.03e-2 masked, p0 512)."""
     path = qwen_gguf("Q4_K_M", "35B-A3B")
     require(path)
@@ -624,7 +626,8 @@ def test_attn_qsa(T: int, p0: int) -> None:
     windows, kw = -(-P // (32 * W)), p0 // (32 * W)
     ash = AT.AttnShape(cfg, P, a_bytes=img.tile_bytes)
     prep = AP.AttnPrepOperator(T=T, cfg=cfg, layout=lay, head_bytes=ash.head_bytes, cs_positions=P)
-    attn = AP.PrefillAttnOperator(T=T, cfg=cfg, head_bytes=ash.head_bytes, qsa=2 if kw else 1, windows=windows)
+    attn = AP.PrefillAttnOperator(T=T, cfg=cfg, head_bytes=ash.head_bytes, qsa=AP.qsa_kind(kw, band), windows=windows,
+                                  band=band)
     fused = FusedOperator(name=f"attn_qsa{attn.qsa}", runlist=[(prep, "G", "CS", "NRM", "QS", "KV"),
                                                                (attn, "QS", "KV", "A", "BM")],
                           input_args=["G", "CS", "NRM", "BM"], output_args=["A"]).compile()

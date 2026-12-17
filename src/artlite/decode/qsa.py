@@ -54,7 +54,10 @@ along the chains (``gathers``), a gather phase after the selection (``gather``, 
 only the groups of its range with a selected block: its F_ATT words, its QSA object's compacted rows (CM)
 and its cache reads' control stream (CTL) come from the helpers. The pooled key, the scores, the selection, the
 gather's outputs and its units are five pages of the helper (``design``'s ``pgr_idx``, ``pgr_score``, ``pgr_sel``,
-``pgr_gth``, ``pgr_gun``: their K_HEPS commands in ranges of ``E_RANGE``).
+``pgr_gth``, ``pgr_gun``: their K_HEPS commands in ranges of ``E_RANGE``). Past ``attn256.SEG`` + NPH - 1 groups (64K
+positions) a sub-step's chain core reads its range in pieces, a segment of SEG groups each (``AttnShape.pieces``): the
+gather phase takes and puts out each piece's objects in turn, and the attention's cores go on from piece to piece
+(``qsa_gather``'s module docstring); the tests' masked form of such a step is the gather's dense one (``GATHER``).
 
 Numerics (the other engines': bf16 queries and keys, fp32 scores, the query's own complete block among the others,
 ties in any order): bfp16 queries and keys, fp32 accumulation, 1 / sqrt(dim) left out (the order of the scores is
@@ -104,8 +107,8 @@ E_RANGE = 1 << E_SHIFT
 E0, E_SCORE, E_SEL = 24, 24 + E_RANGE, 24 + 2 * E_RANGE
 E_GTH = E_SEL + E_RANGE  # (the gather's outputs, ``decode.qsa_gather``: a page of its own, ``pgr_gth``)
 E_GUN = E_GTH + E_RANGE  # (the gather's units: a page of its own, ``pgr_gun``)
-GTH_OBJS = 13  # (a gather phase's objects at most: per sub-step 1 - 2 F_ATT objects, 1 - 2 QSA objects, the last
-# one; 8 slots across a group: sub-steps of 3, 4 and 1 slots)
+GTH_OBJS = 13  # (a gather phase's objects at most without pieces: per sub-step 1 - 2 F_ATT objects, 1 - 2 QSA objects,
+# the last one; 8 slots across a group: sub-steps of 3, 4 and 1 slots)
 STASH_ROW = XB // 2  # (the gather's QSA objects: 2 slots' selections each, from group 0)
 RING, KEYS = 4, 8  # (the ring's positions: a block's; the keys of a record)
 OBJ_RECS, CHUNK = 3, 8  # (records of a score object; a column's objects per j)
@@ -114,7 +117,8 @@ SEL_KEYS = XPAY // 2  # (keys of a select object)
 TOP = 0  # (tests: the selection's top blocks instead of ``indexer_top`` / ``qsa_block``, 0: the model's)
 LONG_M = 0  # (tests: the K16 objects past which the select streams its row, ``long_m``; 0: what the helper holds)
 PASSES = 5  # (the long form's passes over a slot's K16 row: 4 of the threshold's bits, then the bits out)
-GATHER = True  # (tests, False: the attention reads every group, its unselected blocks masked: the gather's reference)
+GATHER = True  # (tests, False: the attention reads every group, its unselected blocks masked: the gather's reference;
+# a step of pieces: the gather's dense form, ``qsa_gather.GW_DENSE``)
 # the CSW object's words (int32 after the q norm's weights and the slots' rotations): the step's slots, first position,
 # pooled block, top blocks, chunks j of the score phase, K16 objects m of the select phase, its long form (``Shape``)
 W_S, W_P, W_B, W_TOP, W_J, W_M, W_L = range(7)
@@ -129,7 +133,7 @@ IDX2_K = 14  # (8 slots: the pool's second IDX object, block b's)
 SUB = 4  # (the attention's sub-steps' slots at most: the gather's rows, ``attn256``)
 
 
-def kernel_consts(dim: int, slots: int) -> dict[str, int]:
+def kernel_consts(dim: int, slots: int, seg: int) -> dict[str, int]:
     """The helper's layouts of QSA's objects and its memory (``design.qsa.cc.jinja``'s ``hidx``, ``hscore``, ``hsel``)
     on a design of ``slots`` slots: the IDX object's weights and rotation (byte offsets in its payload), the CSW
     object's rotations, words and bytes, the scratch's Q panels, the x panels' rows (past a chunk's keys), words and K16
@@ -146,7 +150,7 @@ def kernel_consts(dim: int, slots: int) -> dict[str, int]:
            "W_S": W_S, "W_P": W_P, "W_B": W_B, "W_TOP": W_TOP, "W_J": W_J, "W_M": W_M, "W_L": W_L,
            "KEY_BASE": KEY_BASE, "KEY_CLAMP": KEY_CLAMP, "E_SCORE": E_SCORE, "E_SEL": E_SEL, "E_RANGE": E_RANGE,
            "E_SHIFT": E_SHIFT, "SEL_SHIFT": SEL_SHIFT}
-    out |= gather_consts()
+    out |= gather_consts(seg)
     # (the Q panels of the design's slots; 4 slots' rows of fp32 at a time)
     assert scr_q + slots // 2 * dim // 8 * 72 <= HS_BYTES and xp_rows + 16 * 4 * dim <= out["XP_W"] and dim % 64 == 0, out
     assert out["CSW_BYTES"] % 64 == 0 and slots << SEL_SHIFT <= E_RANGE
@@ -157,24 +161,29 @@ def kernel_consts(dim: int, slots: int) -> dict[str, int]:
     return out
 
 
-def gather_consts() -> dict[str, object]:
+def gather_consts(seg: int) -> dict[str, object]:
     """The gather's (``hgth``): its commands, the F_ATT and attention words it reads, its compacted rows' bytes, its
     scratch (state, selection words, runs) and its outputs per sub-step in the x panels, the control stream's
     (``qsa_gather.kernel_consts``)."""
-    groups = 4 * max_blocks() // attn.POS_PER_GROUP
+    groups = seg + 3  # (a sub-step's groups at most, or its last piece's: ``AttnShape.pieces``, chains of 4)
     run = max(np.diff(attn.chain_bounds(groups, 4)))  # (a chain core's range at most, ``AttnShape.bounds``)
+    assert seg % 32 == 0  # (a segment's first group: a word of the selection's bits)
     row = QG.row_bytes(run)
     out_b = rup(2 * 4 * QG.HDR_WORDS + SUB * row + QG.STREAM_BYTES, 64)
     assert row <= attn.QSA_ROW and run + 3 <= attn.QRUN and 2 * out_b <= XP_BYTES
     # (the F_ATT words hgth reads from an object's first words, ``qsa_gather.HDR_WORDS``; M_NTAIL past them)
-    assert max(M_NS, M_NASKIP, attn.M_POS, attn.M_SPLIT, attn.M_G0, attn.M_GATT) < QG.HDR_WORDS <= attn.M_NTAIL
+    assert max(M_NS, M_NASKIP, attn.M_POS, attn.M_SPLIT, attn.M_G0, attn.M_GATT, attn.M_GJ, attn.M_PE,
+               attn.M_PZ) < QG.HDR_WORDS <= attn.M_NTAIL
+    assert 4 * QG.HDR_WORDS <= attn.PIECE_ROWS and attn.PIECE_ROWS + 4 * attn.QSA_ROW <= attn.OBJ_BYTES
     assert 16 + 16 * -(-QG.GW_WORDS // 16) <= 96 and 4 * (96 + 2 * QG.HDR_WORDS) <= 640  # (hgth's scratch: GS_*)
+    assert 2 * 4 * QG.HDR_WORDS + SUB * row + QG.STREAM_BYTES <= out_b  # (a piece's outputs: an F_ATT and its object)
     runs = 640 + 4 * -(-groups // 32)  # (past the selection's words: the runs, (first, count) int16 each)
     assert GS_KEEP + runs + 4 * -(-groups // 2) <= HS_BYTES
     assert 2 * STASH_ROW == XB and STASH_ROW >= groups and 2 * out_b + 4 * STASH_ROW <= XP_BYTES
     assert GTH_OBJS <= E_RANGE and (E_GUN - 8 - 16) % E_RANGE == 0 and E_GUN - 8 + GTH_OBJS <= E_GUN - 8 + E_RANGE
     return {"E_GTH": E_GTH, "E_GUN": E_GUN, "M_NS": M_NS, "M_NASKIP": M_NASKIP, "M_POS": attn.M_POS, "M_SPLIT": attn.M_SPLIT,
-            "M_G0": attn.M_G0, "M_GATT": attn.M_GATT, "M_NTAIL": attn.M_NTAIL, "NO_END": NO_END,
+            "M_G0": attn.M_G0, "M_GATT": attn.M_GATT, "M_GJ": attn.M_GJ, "M_PE": attn.M_PE, "M_PZ": attn.M_PZ,
+            "M_NTAIL": attn.M_NTAIL, "NO_END": NO_END, "SEG": seg,
             "SPLIT_ROUND": attn.SPLIT_ROUND, "QSA_ROW": attn.QSA_ROW, "ROW_BYTES": row, "T": attn.OBJ_BYTES,
             "GS_KEEP": GS_KEEP, "GS_GW": 16, "GS_HD": 96, "GS_SEL": 640, "GS_RUNS": runs, "GS_OUT": out_b,
             "GS_STASH": 2 * out_b, "STASH_ROW": STASH_ROW,
@@ -234,7 +243,7 @@ class QsaTransfers:
         self.rec = 9 * self.dim  # (a record's bytes: 8 keys of dim / 8 blocks of 9 bytes)
         self.ring = RING * 4 * self.dim  # (IDX's ring bytes)
         self.slots = ov.SLOTS
-        self.k = kernel_consts(self.dim, self.slots)
+        self.k = kernel_consts(self.dim, self.slots, ov.ash.seg)
         self.nring = 2 if self.slots == 4 else 4  # (IDX's rings per layer, module docstring)
         self.junk = self.k["IDX_ROT"] + 256  # (the raw drains' rest: past the object's rotation)
         assert self.rec + 256 <= XPAY and self.junk <= XPAY
@@ -277,10 +286,16 @@ class QsaTransfers:
         self.bm = take("ACT", 8 * self.bmrow + XB)  # (a QSA object reads 4 rows from a slot's row and a group on)
         # (the gather, ``decode.qsa_gather``: its phase's metadata objects per number of objects; per column and sub-step
         # the attention's compacted QSA object, the control stream)
-        self.meta_gth = {n: take("ACT", XB) for n in range(3, GTH_OBJS + 1)}
-        nu = self.ov.ash.u
+        ash = self.ov.ash
+        nu, self.zmax = ash.u, ash.pieces((mp - 1) // attn.POS_PER_GROUP)  # (a sub-step's pieces at most)
+        self.gth_objs = max(GTH_OBJS, nu * (1 + 2 * self.zmax))  # (pieces: sub-steps of 2 slots, a QSA object a piece)
+        assert self.gth_objs <= E_RANGE
+        self.meta_gth = {n: take("ACT", XB) for n in range(3, self.gth_objs + 1)}
         self.cm = {(c, u): take("ACT", XB) for c in range(COLS) for u in range(nu)}
-        self.ctl = {(c, u): take("ACT", QG.CTL_BYTES) for c in range(COLS) for u in range(nu)}
+        self.ctl = {(c, u): take("ACT", QG.ctl_bytes(self.zmax)) for c in range(COLS) for u in range(nu)}
+        # (pieces past the first: their objects, ``qsa_gather``)
+        self.po = {(c, u): take("ACT", (self.zmax - 1) * attn.OBJ_BYTES) for c in range(COLS) for u in range(nu)} \
+            if self.zmax > 1 else {}
 
     def load(self) -> None:
         """The rings and keys zero, the key norm's weights; the CSW objects' q norm weights (flushed)."""
@@ -314,8 +329,9 @@ class QsaTransfers:
 
     def gather_words(self, L: int, c: int, u: int) -> np.ndarray:
         """Layer L's column c's F_ATT object u's gather words (``qsa_gather``'s GW_*): its KV heads' caches and rings,
-        its sub-step's control stream, the A packet headers of a chain and of a round, its chain's KV head, the
-        stream's constant words."""
+        its sub-step's control stream, the A packet headers of a chain and of a round, its chain's KV head, its
+        sub-step's pieces' objects and its core's range in a segment, the dense flag (``GATHER`` off), the stream's
+        constant words."""
         ov = self.ov
         dev, ash = ov.dev, ov.ash
         assert ash.kvh == 2 and ash.rounds, "the gather: 2 KV heads, sub-steps of 3 and 4 slots in rounds"
@@ -329,6 +345,10 @@ class QsaTransfers:
         w[QG.GW_PKT] = 0 if pid is None else txn.bd_packet_bits(pid)
         w[QG.GW_PKT + 1] = txn.bd_packet_bits(AB_ID + ash.a_bcast.index((k, k + ash.nph)))
         w[QG.GW_KH] = c // ash.nph
+        if self.po:
+            w[QG.GW_PO:QG.GW_PO + 2] = _split(dev.address("ACT", self.po[c, u]))
+        w[QG.GW_BL:QG.GW_BH + 1] = attn.chain_bounds(ash.seg, ash.nph)[k:k + 2]
+        w[QG.GW_DENSE] = not GATHER
         w[QG.GW_ENTRY:] = QG.const_words()
         return w.astype(np.uint32).view(np.int32)
 
@@ -466,22 +486,22 @@ class QsaTransfers:
     def gathers(subs: tuple[tuple[int, int, int], ...]) -> bool:
         """Whether a selecting step of sub-steps ``subs`` reads only the selected groups (``decode.qsa_gather``;
         ``GATHER``): where each splits along the chains (the model's: from 2052 positions on; the tests' small tops
-        select before)."""
-        return GATHER and all(split & 3 for *_, split in subs)
+        select before). A step of pieces (``attn256.AttnShape.pieces``) gathers in any case: GATHER off, densely."""
+        return all(split & 3 for *_, split in subs) and (GATHER or any(attn.AttnShape.pz(sp) for *_, sp in subs))
 
     @staticmethod
-    def sub_steps(subs: tuple[tuple[int, int, int], ...]) -> list[tuple[int, int, int, int]]:
-        """A step's sub-steps (``subs``: a round each) as (first entry, entries, first slot, slots): a round's sub-step
-        two entries."""
+    def sub_steps(subs: tuple[tuple[int, int, int], ...]) -> list[tuple[int, int, int, int, int]]:
+        """A step's sub-steps (``subs``: a round each) as (first entry, entries, first slot, slots, pieces): a round's
+        sub-step two entries."""
         out = []
         for u, (a, n, split) in enumerate(subs):
             if not split & attn.SPLIT_KV:
-                out.append((u, 2 if split & 3 == attn.SPLIT_ROUND else 1, a, n))
+                out.append((u, 2 if split & 3 == attn.SPLIT_ROUND else 1, a, n, attn.AttnShape.pz(split) + 1))
         return out
 
-    def _gather_meta(self, subs: list[tuple[int, int, int, int]]) -> int:
+    def _gather_meta(self, subs: list[tuple[int, int, int, int, int]]) -> int:
         """The gather phase's metadata object (address) of sub-steps ``subs``."""
-        return self.ov.dev.address("ACT", self.meta_gth[sum(e + (n + 1) // 2 + 1 for _, e, _, n in subs)])
+        return self.ov.dev.address("ACT", self.meta_gth[sum(e + Z * ((n + 1) // 2 + 1) for _, e, _, n, Z in subs)])
 
     def gather_in(self, seq: Sequence, L: int, st: Any) -> None:
         """Layer L's gather phase's first objects (``gather``), which the selection does not write: per column its
@@ -489,7 +509,7 @@ class QsaTransfers:
         ov = self.ov
         subs = self.sub_steps(st.subs)
         meta = self._gather_meta(subs)
-        u, e = subs[0][:2]
+        u, e = subs[0][:2]  # (the first piece's)
         for c in range(COLS):
             seq.fill("X", c, meta, XB)
             for r in range(e):
@@ -497,34 +517,44 @@ class QsaTransfers:
                 st.fatt.append((at, L, c, u + r))
 
     def gather(self, seq: Sequence, L: int, st: Any) -> None:
-        """Layer L's gather phase (``decode.qsa_gather``) on every column, per sub-step its F_ATT objects, its QSA
-        objects (BM's rows of 2 slots from group 0 each) and a last object in, then its F_ATT objects' words,
-        compacted rows (into CM) and control stream (into CTL past its block 0) out: a sub-step's objects on every
-        column, then its outputs (the F_ATT objects' transfers recorded in st's ``fatt`` and ``fatt_hdr``: the second
-        buffer's copy)."""
+        """Layer L's gather phase (``decode.qsa_gather``) on every column, per sub-step and piece (``sub_steps``) its
+        F_ATT objects (the first piece's), its QSA objects (BM's rows of 2 slots from the piece's segment on each) and a
+        last object in, then out: the F_ATT objects' words (the last piece's), a later piece's object's words, the
+        compacted rows (piece 0's into CM, a later one's into its object) and the control stream's blocks (into CTL past
+        block 0, piece z's ``STREAM_BYTES`` z further): a piece's objects on every column, then its outputs (the F_ATT
+        objects' transfers recorded in st's ``fatt`` and ``fatt_hdr``: the second buffer's copy)."""
         ov = self.ov
         dev = ov.dev
         subs = self.sub_steps(st.subs)
         meta = self._gather_meta(subs)
-        row = self.k["ROW_BYTES"]
+        row, T = self.k["ROW_BYTES"], attn.OBJ_BYTES
         for c in range(COLS):
             QG.control_route(seq.txn, c)
-        for i, (u, e, a, n) in enumerate(subs):
-            for c in range(COLS):
-                if i:
-                    for r in range(e):
-                        at = seq.fill("X", c, dev.address("ACT", ov.fatt_object(L, c, u + r, st.b)), XB)
-                        st.fatt.append((at, L, c, u + r))
-                for s in range(a, a + n, 2):  # (2 slots' selections an object, from group 0)
-                    seq.fill("X", c, dev.address("ACT", self.bm + s * self.bmrow), XB,
-                             (STASH_ROW // 4, 2, self.bmrow // 4, STASH_ROW // 4))
-                seq.fill("X", c, meta, XB)  # (the sub-step's last object: ``hgth``'s, whatever its bytes)
-            for c in range(COLS):
-                for r in range(e):
-                    at = seq.drain("C", c, dev.address("ACT", ov.fatt_object(L, c, u + r, st.b)), 4 * QG.HDR_WORDS)[0]
-                    st.fatt_hdr.append((at, L, c, u + r))
-                seq.drain("C", c, dev.address("ACT", self.cm[c, u]), n * row, (row // 4, n, attn.QSA_ROW // 4, n * row))
-                seq.drain("C", c, dev.address("ACT", self.ctl[c, u] + 4 * QG.BLOCK0_WORDS), QG.STREAM_BYTES)
+        for i, (u, e, a, n, Z) in enumerate(subs):
+            for z in range(Z):
+                s0 = z * ov.ash.seg
+                for c in range(COLS):
+                    if i and not z:
+                        for r in range(e):
+                            at = seq.fill("X", c, dev.address("ACT", ov.fatt_object(L, c, u + r, st.b)), XB)
+                            st.fatt.append((at, L, c, u + r))
+                    for s in range(a, a + n, 2):  # (2 slots' selections an object, from the segment's first group)
+                        seq.fill("X", c, dev.address("ACT", self.bm + s * self.bmrow + s0), XB,
+                                 (STASH_ROW // 4, 2, self.bmrow // 4, STASH_ROW // 4))
+                    seq.fill("X", c, meta, XB)  # (the piece's last object: ``hgth``'s, whatever its bytes)
+                for c in range(COLS):
+                    if z == Z - 1:
+                        for r in range(e):
+                            at = seq.drain("C", c, dev.address("ACT", ov.fatt_object(L, c, u + r, st.b)),
+                                           4 * QG.HDR_WORDS)[0]
+                            st.fatt_hdr.append((at, L, c, u + r))
+                    rows = self.cm[c, u]
+                    if z:
+                        rows = self.po[c, u] + (z - 1) * T
+                        seq.drain("C", c, dev.address("ACT", rows), 4 * QG.HDR_WORDS)
+                        rows += attn.PIECE_ROWS
+                    seq.drain("C", c, dev.address("ACT", rows), n * row, (row // 4, n, attn.QSA_ROW // 4, n * row))
+                    seq.drain("C", c, dev.address("ACT", self.ctl[c, u] + QG.block_at(1, z)), QG.STREAM_BYTES)
 
     def chain(self, seq: Sequence, st: Any, u: int) -> None:
         """Sub-step u's control streams (its first entry's): each reading column's block 0 on A (a round's: the first

@@ -1,5 +1,5 @@
 """The QSA gather's host model (``artlite.decode.qsa_gather``): a chain core's units, its F_ATT words, its compacted QSA
-rows and its A control stream, as the helper's ``hgun`` and ``hgth`` build them."""
+rows and its A control stream, as the helper's ``hgun`` and ``hgth`` build them; a sub-step's pieces' (``Piece``)."""
 
 import itertools
 
@@ -9,6 +9,7 @@ from artlite import txn
 from artlite.decode import attn256 as A1
 from artlite.decode import protocol as PR
 from artlite.decode import qsa_gather as QG
+from artlite.decode.attn256_steps import NO_END
 from artlite.operators.fused.ctrlpkt import parity
 
 Entry = tuple[int, int, int]  # (device address, bytes, word 2's packet bits)
@@ -25,9 +26,12 @@ def runs(units: list[int]) -> list[tuple[int, int]]:
     return out
 
 
-def units(sel: np.ndarray, lo: int, hi: int, g: int, cap: int = 1 << 20) -> list[int]:
+def units(sel: np.ndarray, lo: int, hi: int, g: int, cap: int = 1 << 20, dense: bool = False) -> list[int]:
     """A chain core's units in its range lo .. hi - 1 read as whole groups (module docstring of ``qsa_gather``): sel
-    (S, groups) uint8, per slot a byte a group (its blocks' bits); at most ``cap`` runs (the smallest gaps merged)."""
+    (S, groups) uint8, per slot a byte a group (its blocks' bits); at most ``cap`` runs (the smallest gaps merged);
+    ``dense``: every group of the range."""
+    if dense:
+        return list(range(lo, hi))
     u = [x for x in range(lo, hi) if sel[:, x].any()]
     if lo <= g < hi and (not u or u[-1] != g):
         u.append(g)
@@ -44,9 +48,10 @@ def units(sel: np.ndarray, lo: int, hi: int, g: int, cap: int = 1 << 20) -> list
     return [x for x0, n in rs for x in range(x0, x0 + n)]
 
 
-def core_runs(sel: np.ndarray, lo: int, hi: int, g: int, cap: int = 1 << 20) -> list[tuple[int, int]]:
+def core_runs(sel: np.ndarray, lo: int, hi: int, g: int, cap: int = 1 << 20, dense: bool = False
+              ) -> list[tuple[int, int]]:
     """A chain core's runs of units (first, count) as ``hgth`` reads them (``units``)."""
-    return runs(units(sel, lo, hi, g, cap))
+    return runs(units(sel, lo, hi, g, cap, dense))
 
 
 def vgroups(rs: list[tuple[int, int]]) -> tuple[int, int]:
@@ -66,6 +71,30 @@ def header(words: np.ndarray, rs: list[tuple[int, int]], lo: int, hi: int, k: in
     return w
 
 
+def piece_words(words: np.ndarray, pieces: list[list[tuple[int, int]]], lo: int, hi: int, k: int) -> np.ndarray:
+    """``header`` of a sub-step of pieces (their runs: the last one's in lo .. hi - 1, the masked words'): M_NASKIP the
+    total of the A objects (the later pieces' objects among them), M_G0 piece 0's, M_GATT NO_END, M_PE piece 0's A
+    objects (``qsa_gather``)."""
+    w = header(words, pieces[-1], lo, hi, k)
+    if len(pieces) > 1:
+        w[PR.M_NASKIP] += sum(2 * vgroups(rs)[0] + 1 for rs in pieces[:-1])
+        w[A1.M_G0] = vgroups(pieces[0])[1]
+        w[A1.M_GATT] = NO_END
+        w[A1.M_PE] = 2 * vgroups(pieces[0])[0]
+    return w
+
+
+def piece_object(words: np.ndarray, rs: list[tuple[int, int]], *, end: bool, k: int) -> np.ndarray:
+    """A later piece's object's first ``HDR_WORDS`` words (int32) of its runs (words: the host's F_ATT words): M_PE its
+    A objects (the last: NO_END), M_G0, M_GATT (k = 0, the last piece: G0 + n, else NO_END)."""
+    w = np.array(words[:QG.HDR_WORDS], np.int32)
+    n, g0 = vgroups(rs)
+    w[A1.M_PE] = NO_END if end else 2 * n
+    w[A1.M_G0] = g0
+    w[A1.M_GATT] = g0 + n if end and k == 0 else NO_END
+    return w
+
+
 def unit_bytes(sel: np.ndarray, rs: list[tuple[int, int]]) -> np.ndarray:
     """The units' bytes (S, n) of each slot (sel: as ``units``)."""
     return np.stack([sel[:, x] for a, b in rs for x in range(a, a + b)], 1).astype(np.uint8)
@@ -81,10 +110,13 @@ def compact(sel: np.ndarray, rs: list[tuple[int, int]], row: int) -> np.ndarray:
 
 
 def entries(rs: list[tuple[int, int]], *, head: int, ring: int, T: int, k: int, nph: int, g: int, p: int, S: int,
-            pkt: int) -> list[Entry]:
+            pkt: int, nxt: int | None = None) -> list[Entry]:
     """A round's data entries: its runs' groups' K and V objects, (k = 0) group g's, (the last core) its tails (the
-    ring's records of positions p and p + S - 1, ``attn256.AttnShape.records``)."""
+    ring's records of positions p and p + S - 1, ``attn256.AttnShape.records``); a piece before the last (``nxt``: the
+    next piece's object's address): its runs', then that object."""
     out = [(head + A1.OBJS * T * a, A1.OBJS * T * b, pkt) for a, b in rs]
+    if nxt is not None:
+        return [*out, (nxt, T, pkt)]
     if k == 0:
         out.append((head + A1.OBJS * T * g, A1.OBJS * T, pkt))
     if k == nph - 1:
@@ -109,36 +141,42 @@ def reads(ents: list[Entry]) -> list[tuple[int, int]]:
     return _coalesce([(a, n) for a, n, _ in ents])
 
 
-def stream(ents: list[Entry], base: int) -> np.ndarray:
-    """The control stream (``CTL_BYTES`` / 4 uint32, zero past its blocks) of the data entries at device address base:
-    block 0 (``qsa_gather.block0``), then the builder's blocks."""
-    assert 1 <= len(ents) <= QG.ENTRIES, len(ents)
-    sh, out = parity(QG.CID), np.zeros(QG.CTL_BYTES // 4, np.uint32)
+def stream(ents: list[Entry] | list[list[Entry]], base: int) -> np.ndarray:
+    """The control stream (``ctl_bytes`` / 4 uint32, zero past its blocks) of the data entries (of a sub-step's pieces:
+    a list per piece) at device address base: block 0 (``qsa_gather.block0``), then the builder's blocks, piece z's from
+    ``block_at(1, z)`` on, the B BDs in turn over all of them."""
+    pieces = ents if ents and isinstance(ents[0], list) else [ents]
+    sh, out = parity(QG.CID), np.zeros(QG.ctl_bytes(len(pieces)) // 4, np.uint32)
     out[:QG.BLOCK0_LEN] = QG.block0(base)
     cw = QG.const_words()
     tpl = [cw[QG.ENTRY_WORDS * i:QG.ENTRY_WORDS * (i + 1)] for i in range(QG.PER_BLOCK + 1)]  # (the entries', none)
     ends = [cw[(QG.GW_NEXT - QG.GW_ENTRY) + 8 * i:(QG.GW_NEXT - QG.GW_ENTRY) + 8 * (i + 1)] for i in range(2)]
-    blocks = [ents[i:i + QG.PER_BLOCK] for i in range(0, len(ents), QG.PER_BLOCK)]
-    for j, blk in enumerate(blocks, 1):
-        w: list[int] = []
-        for i in range(QG.PER_BLOCK):
-            if i >= len(blk):
-                w += tpl[QG.PER_BLOCK]
-                continue
-            a, nbytes, pkt = blk[i]
-            e = list(tpl[i])
-            e[2:5] = [nbytes // 4, a & 0xFFFFFFFF, (a >> 32) | pkt]
-            if j == len(blocks) and i == len(blk) - 1:  # (the last entry: LOCK_DONE by DONE)
-                e[10] |= QG.REL_DONE
-            w += e
-        t = list(ends[(j + 1) & 1])
-        if j < len(blocks):
-            a = base + QG.block_at(j + 1)
-            t[3:5] = [a & 0xFFFFFFFF, a >> 32]
-        w += t if j < len(blocks) else QG.last_end(t)
-        assert len(w) == QG.BLOCK_WORDS and w[0] == sh
-        o = QG.block_at(j) // 4
-        out[o:o + len(w)] = w
+    nb = 0  # (blocks before the piece)
+    for z, pe in enumerate(pieces):
+        assert 1 <= len(pe) <= QG.ENTRIES, len(pe)
+        last = z == len(pieces) - 1
+        blocks = [pe[i:i + QG.PER_BLOCK] for i in range(0, len(pe), QG.PER_BLOCK)]
+        for j, blk in enumerate(blocks, 1):
+            w: list[int] = []
+            for i in range(QG.PER_BLOCK):
+                if i >= len(blk):
+                    w += tpl[QG.PER_BLOCK]
+                    continue
+                a, nbytes, pkt = blk[i]
+                e = list(tpl[i])
+                e[2:5] = [nbytes // 4, a & 0xFFFFFFFF, (a >> 32) | pkt]
+                if last and j == len(blocks) and i == len(blk) - 1:  # (the last entry: LOCK_DONE by DONE)
+                    e[10] |= QG.REL_DONE
+                w += e
+            t = list(ends[(nb + j + 1) & 1])
+            if j < len(blocks) or not last:
+                a = base + (QG.block_at(j + 1, z) if j < len(blocks) else QG.block_at(1, z + 1))
+                t[3:5] = [a & 0xFFFFFFFF, a >> 32]
+            w += t if j < len(blocks) or not last else QG.last_end(t)
+            assert len(w) == QG.BLOCK_WORDS and w[0] == sh
+            o = QG.block_at(j, z) // 4
+            out[o:o + len(w)] = w
+        nb += len(blocks)
     return out
 
 

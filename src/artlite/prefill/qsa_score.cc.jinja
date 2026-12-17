@@ -124,7 +124,7 @@ __attribute__((noinline)) int {{ p }}_cnt(const int16_t *__restrict k, int n, in
     return aie::reduce_add(c.template to_vector<int32>());
 }
 
-// The first block past the first *need keys == t of n at k (*need counted down; n where fewer)
+// The first block past the first *need keys == t of n at k (*need counted down, 0 once they are found; n where fewer)
 __attribute__((noinline, minsize)) int {{ p }}_ties(const int16_t *__restrict k, int n, int t, int *__restrict need)
 {
     int r = *need;
@@ -133,22 +133,25 @@ __attribute__((noinline, minsize)) int {{ p }}_ties(const int16_t *__restrict k,
         uint32_t e = aie::eq(aie::load_v<32>(k + c), aie::broadcast<int16, 32>(t)).to_uint32();
         AIE_LOOP_NO_UNROLL
         for (int b = 0; e; b++, e >>= 1)
-            if ((e & 1) && --r == 0)
+            if ((e & 1) && --r == 0) {
+                *need = 0;
                 return c + b + 1;
+            }
     }
     *need = r;
     return n;
 }
 
-// The selection's words (a bit a block, 32 a word) of the {{ NB }} keys at k: key > t, key == t at blocks before bt,
-// every block from nv on
-__attribute__((noinline)) void {{ p }}_bits(const int16_t *__restrict k, uint32_t *__restrict out, int t, int bt, int nv)
+// The selection's words (a bit a block, 32 a word) of n keys (a multiple of 256) at k: key > t, key == t at blocks
+// before bt, every block from nv on
+__attribute__((noinline)) void {{ p }}_bits(const int16_t *__restrict k, uint32_t *__restrict out, int n, int t, int bt,
+                                           int nv)
 {
     const aie::vector<int16, 32> tv = aie::broadcast<int16, 32>(t), btv = aie::broadcast<int16, 32>(bt);
     const aie::vector<int16, 32> nvv = aie::broadcast<int16, 32>(nv), step = aie::broadcast<int16, 32>(32);
     aie::vector<int16, 32> b = aie::iota<int16, 32>(0);
     AIE_LOOP_MIN_ITERATION_COUNT(8)
-    for (int i = 0; i < {{ NB }}; i += 32, k += 32) {
+    for (int i = 0; i < n; i += 32, k += 32) {
         const aie::vector<int16, 32> v = aie::load_v<32>(k);
         *out++ = aie::gt(v, tv).to_uint32() | (aie::eq(v, tv).to_uint32() & aie::lt(b, btv).to_uint32()) |
                  aie::ge(b, nvv).to_uint32();
@@ -159,6 +162,56 @@ __attribute__((noinline)) void {{ p }}_bits(const int16_t *__restrict k, uint32_
 
 extern "C" {
 
+{% if LONG %}
+// A query at position pos, window w of its {{ NB }} blocks' keys in nw windows of {{ KW }} (k: blocks {{ KW }} w ..,
+// those from its complete blocks nv = (pos + 1) / 4 on set to -32768 in place): one step of the search over the windows
+// (the decode's ``qstep``; ls: the state, [0] the pass r, [1] the window, [2] u, [3] ca, [4] need, from [16] the
+// candidates' counts). Passes r < 4 take 4 bits each of t, the largest key that the top {{ TOP }} keys reach (u: its
+// bits so far): per candidate c < 16 the keys >= (u | c << sh) - 32768 counted over the windows, then the largest c
+// whose count reaches the top taken (ca: the keys past the pass's range, need: top - ca, the keys == t the selection
+// takes); the last pass puts each window's bits into out (``select``'s: a byte a group of 8 blocks; key > t, key == t at
+// the first need of them, every block from nv on; past the nw windows every block) and clears the state
+void {{ p }}_lselect(int16_t *__restrict k, uint32_t *__restrict out, int32_t *__restrict ls, int32_t pos, int32_t nw)
+{
+    const int r = ls[0], w = ls[1], f = ((pos + 1) >> 2) - {{ KW }} * w;
+    ls[1] = w + 1;
+    AIE_LOOP_NO_UNROLL
+    for (int c = f > 0 ? f & ~31 : 0; c < {{ KW }}; c += 32)
+        aie::store_v(k + c, aie::select(aie::load_v<32>(k + c), aie::broadcast<int16, 32>(-32768),
+                                        aie::mask<32>::from_uint32(c >= f ? ~0u : ~((1u << (f & 31)) - 1))));
+    if (r < 4) {
+        const int sh = 12 - 4 * r;
+        AIE_LOOP_NO_UNROLL
+        for (int c = 1; c < 16; c++)
+            ls[16 + c] += {{ p }}_cnt(k, {{ KW }}, (ls[2] | c << sh) - 32768);
+        if (w + 1 < nw)
+            return;
+        int c = 15;
+        AIE_LOOP_NO_UNROLL
+        while (c && ls[16 + c] < {{ TOP }})
+            c--;
+        ls[3] = c < 15 ? ls[17 + c] : ls[3];
+        ls[2] |= c << sh;
+        ls[4] = {{ TOP }} - ls[3];
+        ls[0] = r + 1;
+        ls[1] = 0;
+        AIE_LOOP_NO_UNROLL
+        for (int i = 17; i < 32; i++)
+            ls[i] = 0;
+        return;
+    }
+    const int t = ls[2] - 32768, bt = ls[4] > 0 ? {{ p }}_ties(k, {{ KW }}, t, ls + 4) : 0;
+    {{ p }}_bits(k, out + {{ KW // 32 }} * w, {{ KW }}, t, bt, f < 0 ? 0 : f < {{ KW }} ? f : {{ KW }});
+    if (w + 1 < nw)
+        return;
+    AIE_LOOP_NO_UNROLL
+    for (int i = {{ KW // 32 }} * nw; i < {{ NB // 32 }}; i += 16)
+        aie::store_v(out + i, aie::broadcast<uint32, 16>(~0u));
+    AIE_LOOP_NO_UNROLL
+    for (int i = 0; i < 32; i++)
+        ls[i] = 0;
+}
+{% else %}
 // A query at position pos: its {{ NB }} blocks' keys (k, int16; those from its complete blocks nv = (pos + 1) / 4 on set
 // to -32768 in place) -> the blocks it attends, a bit each (out: a byte a group of 8 blocks): the top {{ TOP }} of its
 // complete blocks by key (ties: the first ones; all of them when there are at most {{ TOP }}) and every block from nv on
@@ -193,8 +246,9 @@ void {{ p }}_select(int16_t *__restrict k, uint32_t *__restrict out, int32_t pos
             bt = {{ p }}_ties(k, na, t, &need);
         }
     }
-    {{ p }}_bits(k, out, t, bt, nv);
+    {{ p }}_bits(k, out, {{ NB }}, t, bt, nv);
 }
+{% endif %}
 
 }  // extern "C"
 {% endif %}

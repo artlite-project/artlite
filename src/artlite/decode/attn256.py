@@ -153,6 +153,10 @@ BRANCH = XMETA.kind("attn256 branch")
 M_BRANCH = BRANCH.word("M_BRANCH", at=37)
 ATT = XMETA.kind("attn256", extends=(BRANCH,))
 M_POS, M_SPLIT, M_G0, M_GATT, M_GJ, M_SA, M_NTAIL = ATT.words("M_POS M_SPLIT M_G0 M_GATT M_GJ M_SA M_NTAIL", at=M_MODEL + 3)
+# (QSA, ``AttnShape.pieces``) the A objects of the sub-step's first piece (NO_END: one piece); its pieces less one.
+# After a piece's A objects comes on A the next piece's object (``decode.qsa_gather``): its words M_PE (its A objects,
+# NO_END for the last), M_G0, M_GATT, M_GJ, then its QSA rows (``PIECE_ROWS`` on)
+M_PE, M_PZ = ATT.words("M_PE M_PZ", at=M_MODEL + 1)
 M_ANA = ATT.word("M_ANA", at=36)  # (one pass) the core's A objects through its held ones
 M_AMASK = ATT.block("M_AMASK", 4, at=38)  # (one pass) the rows' masks of the step's first two records (A_MK)
 M_ALANE = ATT.word("M_ALANE", at=42)  # (one pass) the slots' K lanes (A_LN)
@@ -198,10 +202,14 @@ GATES = MAIN_STATE.kind("attn256 gates", exclusive_with=(TOK_STATE, STATES_STATE
 MG_Q, MG_I, MG_S, MG_QR, MG_NO, MG_E, MG_SI = GATES.words("MG_Q MG_I MG_S MG_QR MG_NO MG_E MG_SI", at=56)
 # M_SPLIT, bits 1:0: the chain divides the cache (0: each column over all of it), a round's chains do; bit 2 (a round):
 # its KV head; bit 3: no records (a round's other chain); bit 4: QSA's selection (``AttnShape.qsa``: a QSA object before
-# the q objects, the selected blocks of the sub-step's slots, ``decode.qsa``)
+# the q objects, the selected blocks of the sub-step's slots, ``decode.qsa``); bits 5 on (a sub-step's split only, not
+# the word): its pieces less one (``AttnShape.pieces``)
 SPLIT_CHAIN, SPLIT_ROUND, SPLIT_KV, SPLIT_NOREC, SPLIT_QSA = 1, 2, 4, 8, 16
+SPLIT_PZ = 5
 QRUN = 544  # (QSA) bytes of a slot's selection a core keeps: a byte a group of its run, from a 4-byte boundary
 QSA_ROW = 2 * QRUN  # (QSA) a slot's bytes in the QSA object (4 slots: the object's XB)
+SEG = 2048  # (QSA) groups of a segment: a chain core's range past them comes in pieces (``AttnShape.pieces``)
+PIECE_ROWS = 4 * META  # (QSA) a piece's object: the first byte of its QSA rows (``QSA_ROW`` apart)
 
 
 # state words of the attention core (the first ones are trip counts of its program). A_NOBJ: the A objects before the
@@ -221,12 +229,16 @@ A_RW = _A.block("A_RW", TAILS)
 A_QSA = _A.word("A_QSA")  # (QSA) the sub-step selects blocks (M_SPLIT's SPLIT_QSA): its QSA object, the masks
 A_LPER = _A.alias("A_LPER", A_TP)  # (a main core's phase of a packed design of 8 slots) log2 of its input objects' strips
 A_WORDS = _A.next_free()
+# (QSA, pieces: ``AttnShape.pieces``) the A object of the sub-step's current piece's first and that of its next piece's
+# object (``aobj``: the units of a piece count from its first)
+PIECE = STATE.kind("qsa pieces")
+A_PB, A_PE = PIECE.words("A_PB A_PE", at=A_WORDS)
 # (one pass) the new K's rows, panels; the merged records; a branch's K panels (its rows at their positions' lanes); a
 # branching step's word (``M_BRANCH``: its first lane in its record | its slots << 8 | its record past the step's first
 # << 12, or 0); from A_MK 4 words: the rows' masks of the step's first two records (``M_AMASK``: per record those of rows
 # 0 .. 3, 4 .. 7, a row's lanes past its position); the slots' K lanes (``M_ALANE``: 3 bits a slot, a branch slot's at its
 # position)
-ONE = STATE.kind("one pass")
+ONE = STATE.kind("one pass", exclusive_with=(PIECE,))  # (QSA designs: sub-steps)
 A_KR, A_KN, A_KM, A_KB, A_BR = ONE.words("A_KR A_KN A_KM A_KB A_BR", at=A_WORDS)
 A_MK = ONE.block("A_MK", 4)
 A_LN = ONE.word("A_LN")
@@ -245,7 +257,7 @@ ROLE_K, ROLE_V, ROLE_O = _A.values("ROLE_K ROLE_V ROLE_O", of="role")
 def consts() -> dict[str, int]:
     """The words and flags the attention core's kernels take (and the main core's, for the gates): the metadata words of its
     objects (an MoE design's expert objects': ``MOE``), its state words and the main core's gate words."""
-    return XMETA.consts(PHASE, MOE, ATT, FLAGS) | STATE.consts(ONE, WIN) | GATES.consts()
+    return XMETA.consts(PHASE, MOE, ATT, FLAGS) | STATE.consts(ONE, WIN) | STATE.consts(PIECE) | GATES.consts()
 
 
 _SRC = templating.load("artlite/decode/attn256.cc.jinja")
@@ -322,6 +334,7 @@ class AttnShape:
         self.acc = acc  # (an MoE design's acc past the state words: the workspace's floats from there at least)
         assert not qsa or spec == QWEN, "QSA: Qwen4's attention"
         self.qsa = qsa
+        self.seg = SEG  # (QSA) groups of a segment (``pieces``; an attribute: a test's segments make a design of their own)
         assert cfg.head_dim == HD and cfg.rope_dims == 2 * ROT and cfg.num_attention_heads % COLS == 0
         self.one = slots == 8 and not qsa  # (module docstring "One pass"; QSA's masks and gather: sub-steps of 4 slots)
         self.spec = spec
@@ -350,8 +363,9 @@ class AttnShape:
         # slots across a group: 3 + 4 + 1 slots, 5 rounds)
         assert passes == 1 or (self.one and passes <= slots), (passes, slots)
         self.u = passes if self.one else max(
-            sum(1 + (self.rounds and n > self.sub1) for _, n in substeps(k, S, POS_PER_GROUP, self.sub))
-            for S in range(1, slots + 1) for k in range(POS_PER_GROUP))
+            sum(max(1 + (self.rounds and n > self.sub1), -(-n // self.sub1) if qsa else 1)
+                for _, n in substeps(k, S, POS_PER_GROUP, self.sub))
+            for S in range(1, slots + 1) for k in range(POS_PER_GROUP))  # (QSA's pieces: sub-steps of sub1 slots)
         self.rows = 8 * self.qc if self.one else self.sub1 * self.nph * self.qc  # (a sub-step's query rows at most)
         self.main_gates = self.one or self.rows > MAX_ROWS
         assert not (self.rounds and self.main_gates)  # (``_MAIN_SRC``: a chain's last column gates o)
@@ -466,29 +480,61 @@ class AttnShape:
 
     def split_of(self, g: int, n: int) -> tuple[int, ...]:
         """The splits of a sub-step of n slots in group g, a round each: 0, SPLIT_CHAIN, or more slots than a chain
-        holds: ``SPLIT_ROUND`` of KV head 0, then 1 (M_SPLIT's bits less the no-records one: ``round_word``)."""
+        holds: ``SPLIT_ROUND`` of KV head 0, then 1 (M_SPLIT's bits less the no-records one: ``round_word``); a
+        sub-step of pieces (``pieces``: of ``sub1`` slots at most, ``substeps``) SPLIT_CHAIN with their number less one
+        from bit ``SPLIT_PZ`` on."""
         if not self.splits(g):
             return (0,)
+        if (z := self.pieces(g) - 1) > 0:
+            assert n <= self.sub1, (g, n)
+            return (SPLIT_CHAIN | z << SPLIT_PZ,)
         return (SPLIT_ROUND, SPLIT_ROUND | SPLIT_KV) if n > self.sub1 else (SPLIT_CHAIN,)
+
+    def substeps(self, p: int, S: int) -> list[tuple[int, int]]:
+        """The sub-steps (first slot, slots) of a step at p .. p + S - 1 (``vring.substeps``: ``sub`` slots at most, of
+        one group), those of a group with pieces (``pieces``) ``sub1`` slots at most: they run in no rounds."""
+        out = []
+        for a, n in substeps(p, S, POS_PER_GROUP, self.sub):
+            r = self.sub1 if self.pieces((p + a) // POS_PER_GROUP) > 1 else n
+            out += [(a + i, min(r, n - i)) for i in range(0, n, r)]
+        return out
+
+    def pieces(self, g: int) -> int:
+        """(QSA) The pieces of a split sub-step in group g: past ``seg`` + NPH - 1 groups a chain core's range comes in
+        pieces, one per segment of ``seg`` groups (the last one seg .. seg + NPH - 1 groups up to g), each with QSA rows and
+        units of its own (a core keeps ``QRUN`` groups' rows, a control stream ``decode.qsa_gather.ENTRIES`` entries);
+        the core's partial goes on from piece to piece. 1 below (and without QSA)."""
+        return max(1, (g + 1 - self.nph) // self.seg + 1) if self.qsa and self.splits(g) else 1
+
+    @staticmethod
+    def pz(split: int) -> int:
+        """The pieces less one of a sub-step's split (``split_of``)."""
+        return split >> SPLIT_PZ
 
     def round_word(self, split: int, c: int) -> int:
         """Column c's M_SPLIT of a sub-step's split: a round's no-records bit where c's chain is not the KV head's."""
         return split | (SPLIT_NOREC if split & 3 == SPLIT_ROUND and c // self.nph != (split & SPLIT_KV) >> 2 else 0)
 
-    def bounds(self, g: int) -> list[int]:
-        """A split sub-step in group g: the groups of a chain's cores, core k's from bounds[k] to bounds[k + 1]
-        (``chain_bounds``)."""
-        return chain_bounds(g + 1, self.nph)
+    def bounds(self, g: int, z: int = -1) -> list[int]:
+        """A split sub-step in group g: the groups of a chain's cores in its piece z (``pieces``; -1: the last, the only
+        one below seg + NPH groups), core k's from bounds[k] to bounds[k + 1] (``chain_bounds`` over the piece's
+        segment: seg groups, the last one's up to g). A function of g alone, as the runs a slot's row sees."""
+        nz = self.pieces(g)
+        s0, seg = (nz - 1 if z < 0 else z) * self.seg, self.seg
+        return [s0 + b for b in chain_bounds(seg if s0 < (nz - 1) * seg else g + 1 - s0, self.nph)]
 
     @property
     def state_kinds(self) -> tuple[Kind, ...]:
-        """The kinds of the state words past the common ones (``STATE``) the core uses: one pass's, a windowed spec's."""
-        return (ONE, *([WIN] if self.spec.window else [])) if self.one else ()
+        """The kinds of the state words past the common ones (``STATE``) the core uses: one pass's, a windowed spec's,
+        QSA's pieces'."""
+        return (ONE, *([WIN] if self.spec.window else [])) if self.one else (PIECE,) if self.qsa else ()
 
     @property
     def st_words(self) -> int:
         """The state words: the common ones and those of ``state_kinds``."""
-        return (STATE.size if self.spec.window else ONE_WORDS) if self.one else A_WORDS
+        if self.one:
+            return STATE.size if self.spec.window else ONE_WORDS
+        return PIECE.next_free() if self.qsa else A_WORDS
 
     def workspace(self) -> dict[str, int]:
         """Byte offsets of the core's workspace regions (and "size"). y: per set its blocks [db][row 4 x 8] fp32, then
@@ -509,6 +555,7 @@ class AttnShape:
                  GATE_HEAD=self.spec.gate == "head", WINDOW=self.spec.window, BRANCH=self.spec.branch,
                  KIND_SWA=KIND_SWA, LOG2E16=repr(float(np.float32(math.log2(math.e) / 16))),
                  SPLIT_ROUND=SPLIT_ROUND, SPLIT_NOREC=SPLIT_NOREC, QSA=self.qsa, QRUN=QRUN, QSA_ROW=QSA_ROW,
+                 PIECE_ROWS=PIECE_ROWS,
                  QLG=[(x).bit_length() - 1 for x in (self.qc, 2 * self.qc, self.nph * self.qc)],
                  SKIP_BEGIN=counts.c(skip.begin(), " " * 12), SKIP_ANB=counts.c(skip.anb(), " " * 4), **consts())
         assert not skip.packed or skip.slots >= 8, skip  # (M_SP: the host's of a design of 8 or 16 slots)

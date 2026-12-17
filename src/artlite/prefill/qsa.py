@@ -153,6 +153,7 @@ class QsaPoolOperator(ArtcOperator):
 
 QS_N = "qs_n"  # the KEYS records a score pass streams, in objects of ``QsaScoreOperator.R`` ((p0 + T) / 32 / R)
 QL_P0 = "ql_p0"  # the chunk's first position (the select's queries' positions from it)
+QL_NW = "ql_nw"  # (the select's long form) the windows of a row it streams (the chunk's complete blocks)
 WINDOW = QSA_WINDOW  # cache groups (32 positions) of a window of the masked attention: BM's bytes a query and window
 QP_BYTES = 2304  # bytes of 4 queries' Q panels ([d-block 16][octet 2] of 72 B)
 _SEL = templating.load("artlite/prefill/qsa_score.cc.jinja")
@@ -337,14 +338,20 @@ class QsaSelectOperator(ArtcOperator):
     there are at most ``top``) and every block from them on, a bit each: BM, [window ``windows``][token ``QSA_PITCH``]
     [``WINDOW`` bytes] (a byte a cache group, its window's part of the query's row: the masked attention's objects; a
     window's first T tokens the chunk's). Core (c, r)
-    takes token 4 s + r of the column's T / 8 at step s (the column's 4 rows a memtile object, split)."""
+    takes token 4 s + r of the column's T / 8 at step s (the column's 4 rows a memtile object, split). A row longer than
+    a core holds (``LONG`` keys: past 64K positions) streams in the long form: ``PASSES`` times in windows of ``KW``
+    keys (QL_NW of them, the chunk's complete blocks), 4 bits of the threshold a pass, then the bits (``lselect``: the
+    decode's ``qstep``), the token's bits a row in L1."""
 
     STACK = 1024
+    LONG = 16384  # keys of a row in a core's L1 (32 KB)
+    KW, PASSES = 1024, 5  # (the long form) keys of a window (a BD's first dimension: at most 1023 words), passes
     p = kernel_prefix("ql")
 
     def __init__(self, *, T: int, windows: int, top: int):
         self.nb = 8 * WINDOW * windows
-        assert T % 32 == 0 and T <= QSA_PITCH, T
+        self.long = self.nb > self.LONG
+        assert T % 32 == 0 and T <= QSA_PITCH and self.nb % self.KW == 0, T
         self.T, self.windows, self.top = T, windows, top
         super().__init__()
 
@@ -354,27 +361,32 @@ class QsaSelectOperator(ArtcOperator):
 
     def params(self, p0: int) -> dict[str, int]:
         assert p0 + self.T <= 4 * self.nb, (p0, self.T)
-        return {QL_P0: p0}
+        return {QL_P0: p0} | ({QL_NW: -(-(p0 + self.T) // 4 // self.KW)} if self.long else {})
 
     def get_kernel_src(self) -> str:
-        return _SEL.render(p=self.p, kind="select", NB=self.nb, TOP=self.top)
+        return _SEL.render(p=self.p, kind="select", NB=self.nb, TOP=self.top, LONG=self.long, KW=self.KW)
 
     def get_mlir_artifact(self) -> Module:
-        T, p, nb, k = self.T, self.p, self.nb, self.windows
+        T, p, nb, k, long, kw = self.T, self.p, self.nb, self.windows, self.long, self.KW
         i16 = np.dtype[np.int16]
-        r_ty, r4_ty = np.ndarray[(nb,), i16], np.ndarray[(4 * nb,), i16]
+        rn = kw if long else nb  # (keys of a core's object: a window, or the row)
+        r_ty, r4_ty = np.ndarray[(rn,), i16], np.ndarray[(4 * rn,), i16]
         o_ty, o4_ty = np.ndarray[(k * WINDOW // 4,), np.dtype[np.uint32]], np.ndarray[(4 * k * WINDOW // 4,),
                                                                                        np.dtype[np.uint32]]
-        k_sel = Kernel(f"{p}_select", "kernel.o", [r_ty, o_ty, np.int32])
+        st_ty = np.ndarray[(32,), np.dtype[np.int32]]
+        k_sel = Kernel(f"{p}_lselect", "kernel.o", [r_ty, o_ty, st_ty, np.int32, np.int32]) if long else \
+            Kernel(f"{p}_select", "kernel.o", [r_ty, o_ty, np.int32])
         tc = T // COLS  # (a column's tokens)
         n = tc // 4  # (its steps)
         r3 = [ObjectFifo(r4_ty, name=f"ql_k{c}", depth=2) for c in range(COLS)]
-        r1 = [r3[c].cons().split([nb * r for r in range(4)], tile=Tile(c, 1), depths=[1] * 4, obj_types=[r_ty] * 4,
+        r1 = [r3[c].cons().split([rn * r for r in range(4)], tile=Tile(c, 1),
+                                 depths=[2 if long else 1] * 4, obj_types=[r_ty] * 4,
                                  names=[f"ql_kr{c}_{r}" for r in range(4)]) for c in range(COLS)]
         o3 = [ObjectFifo(o4_ty, name=f"ql_o{c}", depth=2) for c in range(COLS)]
-        o1 = [o3[c].prod().join([k * WINDOW // 4 * r for r in range(4)], tile=Tile(c, 1), depths=[2] * 4,
+        o1 = [o3[c].prod().join([k * WINDOW // 4 * r for r in range(4)], tile=Tile(c, 1), depths=[1 if long else 2] * 4,
                                 obj_types=[o_ty] * 4, names=[f"ql_or{c}_{r}" for r in range(4)]) for c in range(COLS)]
         p_p0 = ScratchpadParameter(QL_P0, np.int32)
+        p_nw = ScratchpadParameter(QL_NW, np.int32) if long else None
 
         def core(f_k, f_o, ks, p0, t0):
             base = plus_i32(p0.read(), t0)
@@ -384,7 +396,20 @@ class QsaSelectOperator(ArtcOperator):
                 f_o.release(1)
                 f_k.release(1)
 
-        workers = [Worker(core, [r1[c][r].cons(), o1[c][r].prod(), k_sel, p_p0, tc * c + r], tile=Tile(c, 2 + r),
+        def core_long(f_k, f_o, ks, p0, t0, st, nw):
+            base = plus_i32(p0.read(), t0)
+            for s in range32(n):
+                o, n_w = f_o.acquire(1), nw.read()
+                for _ in range32(times_i32(n_w, self.PASSES), unroll=False):  # (the row's windows, every pass)
+                    x = f_k.acquire(1)
+                    ks(x, o, st, arith.addi(base, times_i32(s, 4)), n_w)
+                    f_k.release(1)
+                f_o.release(1)
+
+        workers = [Worker(core_long, [r1[c][r].cons(), o1[c][r].prod(), k_sel, p_p0, tc * c + r,
+                                      Buffer(st_ty, name=f"ql_st{c}_{r}", initial_value=np.zeros(32, np.int32)), p_nw],
+                          tile=Tile(c, 2 + r), stack_size=self.STACK) if long else
+                   Worker(core, [r1[c][r].cons(), o1[c][r].prod(), k_sel, p_p0, tc * c + r], tile=Tile(c, 2 + r),
                           stack_size=self.STACK) for c in range(COLS) for r in range(4)]
         n_k, n_o, wb = T * nb, k * QSA_PITCH * WINDOW // 2, WINDOW // 2  # (bf16 of a window's row)
 
@@ -394,7 +419,14 @@ class QsaSelectOperator(ArtcOperator):
             for c in range(COLS):
                 for s0 in range(0, n, MAX_BD_ITER):  # (tasks of at most MAX_BD_ITER steps)
                     S, t0 = min(MAX_BD_ITER, n - s0), tc * c + 4 * s0
-                    kh[c].fill(K16, TensorAccessPattern((n_k,), t0 * nb, [1, 1, S, 4 * nb], [0, 0, 4 * nb, 1]), group=tg)
+                    if long:  # (a step's 4 rows in windows, [window][row 4][KW] up to QL_NW windows, PASSES times)
+                        row = ChainPart(K16, TensorAccessPattern((n_k,), t0 * nb, [S, nb // kw, 4, kw],
+                                                                 [4 * nb, kw, nb, 1]),
+                                        length_parameter=p_nw, length_unit=4 * kw)
+                        chained_fill(kh[c], K16, [row] * self.PASSES, tg)
+                    else:
+                        kh[c].fill(K16, TensorAccessPattern((n_k,), t0 * nb, [1, 1, S, 4 * nb], [0, 0, 4 * nb, 1]),
+                                   group=tg)
                     # (a step's 4 tokens' rows [token][window][WINDOW] into BM's [window][token][WINDOW])
                     oh[c].drain(BM, TensorAccessPattern((n_o,), t0 * wb, [S, 4, k, wb],
                                                         [4 * wb, wb, QSA_PITCH * wb, 1]),

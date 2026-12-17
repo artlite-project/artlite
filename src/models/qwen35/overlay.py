@@ -99,7 +99,6 @@ from artlite.decode.protocol import (
 from artlite.decode.qsa import RING, QsaTransfers
 from artlite.decode.screen import Screen, Screened
 from artlite.decode.step import Part
-from artlite.decode.vring import substeps
 from artlite.gguf_model import GGUFFile, tensor_f32
 from artlite.model_config import QwenConfig
 from artlite.moe import route as MR
@@ -902,14 +901,14 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         return len({(a, n) for a, n, _ in self.subs(p, S)})
 
     def subs(self, p: int, S: int) -> tuple[tuple[int, int, int], ...]:
-        """The attention's sub-steps of a step at p .. p + S - 1 (``decode.vring.substeps``), a round each: (first slot,
-        slots, how the chains divide the cache: by its group and slots alone, ``attn.AttnShape.split_of``)."""
+        """The attention's sub-steps of a step at p .. p + S - 1 (``attn.AttnShape.substeps``), a round each: (first
+        slot, slots, how the chains divide the cache: by its group and slots alone, ``attn.AttnShape.split_of``)."""
         if self.ash is None:
             return ()
         if self.ash.one:
             return ((0, S, False),)
         q = attn.SPLIT_QSA if self.qsa and self.qsa.selects(p, S) else 0  # (QSA's selection, ``decode.qsa``)
-        return tuple((a, n, split | q) for a, n in substeps(p, S, attn.POS_PER_GROUP, self.ash.sub)
+        return tuple((a, n, split | q) for a, n in self.ash.substeps(p, S)
                      for split in self.ash.split_of((p + a) // attn.POS_PER_GROUP, n))
 
     def _join(self, parts: tuple[Part, ...]) -> tuple[tuple[int, int, int], ...]:

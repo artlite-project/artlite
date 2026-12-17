@@ -163,9 +163,12 @@ def test_score(T: int, p0: int) -> None:
     assert np.mean(d == 0) >= 0.999 and abs(d).max() <= 1, (np.mean(d == 0), abs(d).max())
 
 
-@pytest.mark.parametrize("T, p0, windows", [(256, 1024, 1), (1024, 15360, 4), (256, 16384, 5)])
-def test_select(T: int, p0: int, windows: int) -> None:
-    top = 64
+@pytest.mark.parametrize("T, p0, windows, top", [(256, 1024, 1, 64), (1024, 15360, 4, 64), (256, 16384, 5, 64),
+                                                 (256, 0, 17, 64), (256, 69376, 17, 64), (1024, 64512, 17, 512),
+                                                 (256, 1048320, 256, 512)])
+def test_select(T: int, p0: int, windows: int, top: int) -> None:
+    """QSA's select: per token the top of its complete blocks' keys (ties: the first ones) and the blocks from them on;
+    past ``QsaSelectOperator.LONG`` keys (17 windows on) its long form, up to 1M positions."""
     op = QsaSelectOperator(T=T, windows=windows, top=top)
     fused = FusedOperator(name="qsa_select", runlist=[(op, "K16", "BM")], input_args=["K16"], output_args=["BM"]).compile()
     rng = np.random.default_rng(T + p0)
