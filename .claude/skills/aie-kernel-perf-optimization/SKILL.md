@@ -225,7 +225,7 @@ Levers that worked (1.1 KB saved on the decode overlay's main core):
   e^(-|x|) and one reciprocal, `gdn_math`'s `softplus_s`).
 - Avoid runtime-library arithmetic (`checks.py` warns when a kernel calls it).
 - **Pages: code the cores load themselves** (`operators/paging.py`, whose docstring lists the hazards and their guards;
-  used by the vision overlay). A core keeps resident code (aiecc's link of the core) plus pages holding what only a
+  used by every overlay: `docs/paging.md`). A core keeps resident code (aiecc's link of the core) plus pages holding what only a
   page's entries reach. Each page is linked at the slot from a copy of `kernel.o` with the page's sections renamed; the
   slot starts at the resident end (`_main_init`, the crt's startup code, is linked last). On every core, `paging.link`
   checks that the resident code and data match aiecc's, that each page fits within 16 KB, that pages hold no data, that
@@ -240,15 +240,15 @@ Levers that worked (1.1 KB saved on the decode overlay's main core):
   ~0.39 µs per KB of code, with at most 4 cores per channel. The memtile's store and BDs must be reloaded after another
   hardware context has run and after a pause in which the NPU may have powered down (`OverlayDevice.set_prologue`:
   0.3 ms). Anything else a design keeps on the array across dispatches needs the same treatment: Linux suspends the
-  idle device after 5 s, and a resume restores only its configuration. Decode overlays page every tile format except
-  the one with the most bytes when four or more formats do not fit (`DecodeOverlayOperator(paged=)`: Llama 3B Q3_K_M,
-  a few loads per step, 2.4 KB freed on the main core). Each page also takes one memtile BD per core half, next to the
+  idle device after 5 s, and a resume restores only its configuration. Decode overlays page the tile formats a main core
+  cannot hold (`decode.model.paged_formats`: of four, all but the one with the most bytes; Llama 3B Q3_K_M, a few
+  loads per step, 2.4 KB freed on the main core). Each page also takes one memtile BD per core half, next to the
   A FIFO's BDs in the same half. When a slot runs short of BDs or room, formats can share a page (`PAGE_GROUPS`:
   Inkling's BFP16 + Q8_0, with its A FIFO 2 objects deeper and no loads between them), and compact kernels can fill a
   short slot (`gemv.render(compact=)`: for each format, the unpipelined loops with the fewest cycles per byte; Q5_K
   takes 608 B for ~20% of its half tile, still under the tile's DMA time). Put a rarely used epilogue in the page of the
   role that runs before it (sd15's GEGLU in the LayerNorm page took 1.7 KB off the resident code). The vision overlay's
-  pages hold 7232 B (16 KB minus its 9152-B resident code; read sizes with
+  pages hold 7296 B (16 KB minus its 9088-B resident code; read sizes with
   `llvm-readelf -S design.mlir.prj/page_0_2_<role>.elf`, `.ptxt`). Each overlay's room follows from its own resident
   code and page slots (the DiT overlay's pages, two B slots of its stream, hold ~12 KB: `dit.core`), so count a
   planned command kind's code against it before writing the kind (`paging.link` refuses a page that does not fit). A

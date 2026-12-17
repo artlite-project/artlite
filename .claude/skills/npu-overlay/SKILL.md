@@ -35,7 +35,7 @@ Related: aie2p-coding section 8 (BD fields, walks and limits), aie-kernel-perf-o
      64 queries per core; 48 did.
    - Memtile: 512 KB per column, shared with the overlay's rings, areas and page stores. A hi + lo A strip of 663 KB
      did not fit.
-   - Program memory: the op's code against the room of a page (the vision overlay's 7232 B, the DiT overlay's ~12 KB:
+   - Program memory: the op's code against the room of a page (the vision overlay's 7296 B, the DiT overlay's ~12 KB:
      aie-kernel-perf-optimization section 5), compiled before the op is designed around it.
    - BDs: memtile 48 per tile (24 per channel parity), shim 16 per tile, within the ranges the sequencer reserves
      (`dit.seq.SHIM_BDS`, `dit.design.POOLS`, `vision.seq.B_BDS`).
