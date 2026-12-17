@@ -14,6 +14,7 @@ from artlite.prefill.drafter import DrafterPrefill
 from models.dflash import DFlashDrafting, Injection
 from models.qwen35 import conv_state
 from models.qwen35.cursor import GdnCursor
+from models.qwen35.draft import QwenDraft
 from models.qwen35.steps import PanelTable, StatePanel
 
 
@@ -122,3 +123,28 @@ def test_dflash_prefill_sizes() -> None:
         _dflash_prefill((*SIZES, 4096))._check_sizes()
     with pytest.raises(txn.HardwareLimitError, match="padding rows"):
         _dflash_prefill((256, 256 + MAX_PADDING + 32))._check_sizes()
+
+
+def test_draft_step_longsel() -> None:
+    """``QwenDraft.step`` updates ``longsel`` for positions past 64K while keeping ``pools`` enabled."""
+    draft = object.__new__(QwenDraft)
+    draft.cfg = SimpleNamespace(hc=4)
+    draft.op = SimpleNamespace(slots=4)
+    draft.L, draft.H, draft.start = 0, 4, 0
+    draft._metas_s = None
+    draft.POOL_SKIP, draft.pools, draft.longsel = False, True, False
+    draft.qsa = SimpleNamespace(selects=lambda p, S: (p + S) // 4 > 512)
+    seen: list[tuple[bool, bool]] = []
+    draft.inputs = lambda emb, h: np.zeros((len(emb), 4, 8), np.float32)
+    draft._metas = lambda S: setattr(draft, "_metas_s", (S, draft.start))
+    draft._set_branch = lambda branch, position, S: None
+    draft._write_phase_input = lambda phase, x, S: None
+    draft._eh = lambda r: (0, f"eh{r}")
+
+    def fake_run(S: int, position: int, logits: bool) -> None:
+        seen.append((draft.pools, draft.longsel))
+
+    draft._run = fake_run
+    for pos, S in ((65532, 4), (65534, 4), (65536, 1), (4096, 1)):
+        draft.step(np.zeros((S, 4), np.float32), np.zeros((S, 16), np.float32), pos)
+    assert seen == [(True, False), (True, True), (True, True), (True, False)]

@@ -23,8 +23,12 @@ llama.cpp's to 6e-7."""
 import numpy as np
 import pytest
 
+from artlite.decode import qsa as qsa_module
+from artlite.decode.attn256 import HD
+from artlite.decode.kv import kv_groups
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import QwenConfig, qwen4_gguf
+from artlite.operators.bfp16 import block_bytes
 from models.qwen35.draft import QwenDraft, draft_formats, draft_gate_up
 from models.qwen35.overlay import QwenOverlay
 from models.qwen35.prefill_hc import HcPrefill
@@ -177,3 +181,73 @@ def test_draft_prefill() -> None:
           f"{keys.mean():.2e} max {keys.max():.2e}")
     assert max(e) < PREFILL_TOL and a[0].argmax() == b[0].argmax(), (e, a[0].argmax(), b[0].argmax())
     assert keys.mean() < PREFILL_KEY_TOL[0] and keys.max() < PREFILL_KEY_TOL[1]
+
+
+def test_draft_past_64k() -> None:
+    """``QwenDraft.step`` past 64K positions (streamed select ``longsel`` and multi-piece gather): matches the in-L1
+    select at the 64K boundary bit for bit, and steps of 4 rows match 4 steps of 1 row bit for bit past 64K."""
+    require(MODEL)
+    g = GGUFFile(MODEL)
+    target = QwenOverlay(g, layers=[0, 3], vocab=4096, max_positions=65728, formats=draft_formats(g),
+                         gu=draft_gate_up(g), drafts=True)
+    draft = QwenDraft(target, g)
+    target.load()
+    draft.load()
+    qsa, L = draft.qsa, draft.L
+    rng = np.random.default_rng(0)
+    nr = -(-draft.max_positions // (qsa_module.RING * qsa_module.KEYS))
+    keys = rng.standard_normal((64, qsa.dim)).astype(np.float32)[rng.integers(64, size=qsa_module.KEYS * nr)]
+    one_group = kv_groups(*rng.standard_normal((2, 32, HD)).astype(np.float32), draft.T, 1, dmajor=True)
+    kv_bytes = np.tile(one_group, (draft.ash.groups, 1, 1))
+    emb = rng.standard_normal((8, draft.H)).astype(np.float32) * 0.1
+    h = rng.standard_normal((8, draft.h_width)).astype(np.float32) * 0.1
+
+    def seed(p0: int) -> None:
+        draft.reset()
+        draft.rope[:] = np.arange(draft.max_positions)[:, None]
+        k = keys.copy()
+        k[p0 // 4 - 1] = 0
+        recs = block_bytes(k.reshape(nr, qsa_module.KEYS, -1, 8)).transpose(0, 2, 1, 3).reshape(-1)
+        gobj = draft.dev.view("GOBJ")
+        gobj[qsa.recs[L]:qsa.recs[L] + recs.size] = recs
+        for ring in range(qsa.nring):
+            o = qsa.idx[L, ring]
+            gobj[o:o + qsa.ring] = 0
+        draft.dev.flush("GOBJ")
+        kv = draft.dev.view("KV")
+        for head in range(draft.ash.kvh):
+            o = draft.kv_off[L] + head * draft.ash.head_bytes
+            kv[o:o + kv_bytes.nbytes] = kv_bytes.reshape(-1)
+        draft.dev.flush("KV")
+
+    def run_steps(p0: int, sizes: tuple[int, ...], *, longsel: bool) -> dict[str, np.ndarray]:
+        seed(p0)
+        out: dict[str, list[np.ndarray]] = {"logits": [], "h": [], "head": []}
+        t = 0
+        for S in sizes:
+            raw = draft.step(emb[t:t + S], h[t:t + S], p0 + t)
+            assert draft.longsel is longsel
+            out["logits"].append(raw.copy())
+            out["h"] += [draft.hidden_state(s) for s in range(S)]
+            out["head"] += [draft.head_input(s) for s in range(S)]
+            t += S
+        return {"logits": np.concatenate(out["logits"], axis=0), "h": np.stack(out["h"]),
+                "head": np.stack(out["head"])}
+
+    at_edge = run_steps(65528, (4, 4), longsel=False)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(qsa_module, "LONG_M", 1)
+        draft._meta_bytes.clear()
+        draft._metas_s = None
+        streamed = run_steps(65528, (4, 4), longsel=True)
+    draft._meta_bytes.clear()
+    draft._metas_s = None
+    for key in ("logits", "h", "head"):
+        np.testing.assert_array_equal(streamed[key], at_edge[key], err_msg=f"boundary 64K: {key}")
+
+    for p0 in (65536, 65632):
+        assert draft.ash.pieces(p0 // 32) == (1 if p0 == 65536 else 2)
+        s4 = run_steps(p0, (4,), longsel=True)
+        s1 = run_steps(p0, (1, 1, 1, 1), longsel=True)
+        for key in ("logits", "h", "head"):
+            np.testing.assert_array_equal(s4[key], s1[key], err_msg=f"position {p0}: {key}")

@@ -132,7 +132,7 @@ class QwenDraft(QwenOverlay):
 
     CONFIG, IMAGE = _DraftConfig, DraftImage
     STEPS_AHEAD = False  # (its steps follow the model's rounds, not each other)
-    POOL_SKIP = False  # (its steps pool at every position: ``step`` keeps ``pools``)
+    POOL_SKIP = False  # (its steps pool at every position)
     ROT_IN = False  # (a PARO checkpoint's drafter: its layer's copies from its eh phase, ``paro_steps``)
 
     def __init__(self, target: QwenOverlay, gguf: GGUFFile | None = None):
@@ -286,6 +286,7 @@ class QwenDraft(QwenOverlay):
         if self._metas_s != (S, self.start):
             self._metas(S)
         self._set_branch(None, position, S)  # (its attention's rows' masks and K lanes)
+        self.pools, self.longsel = self._pools(position, S), self._longsel(position, S)
         if self.cfg.hc:  # (eh's enorm half of the rows, each row's hnorm half of its streams: ``_streams_in``)
             self._write_phase_input((self.L, "eh"), x[:, 0], S)
             for r in range(S):
