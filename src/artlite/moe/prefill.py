@@ -64,8 +64,10 @@ class MoEPrefill:
                    for L in layers}
         self.dn = {L: self._op(ExpertGemmOperator.of("down", image.region(L, "exp_down"), cap=self.cap, out=self.H))
                    for L in layers}
-        self.comb = {(T, op.y_layout): CombineOperator(E=self.H, T=T, ds_pitch=self.pitch, y_layout=op.y_layout,
-                                                       K=self.K) for T in sizes for op in self.dn.values()}
+        self.comb = {(T, op.y_layout): CombineOperator(
+            E=self.H, T=T, ds_pitch=self.pitch, y_layout=op.y_layout, K=self.K,
+            **({"t_param": MG.CHUNK_PARAM, "t_unit": MG.CHUNK_UNIT} if T >= self.sub else {}),
+        ) for T in sizes for op in self.dn.values()}
         self.y_pitch = max(op.N for op in self.dn.values())
         # (the post-attention norm with lo panels: the out projection's output at the prefill's column pitch)
         dp = {t: PG.d_pitch(image, t) for t in {min(T, sub) for T in sizes}}
