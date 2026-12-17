@@ -14,6 +14,7 @@ from typing import Any, ClassVar, TypeVar
 
 import numpy as np
 
+from artlite import parallel_compile
 from artlite.decode.model import HostRecords, nbytes_of
 from artlite.decode.screen import Screened, ScreenedRow
 
@@ -108,7 +109,12 @@ class OverlayModel(SpeculativeMixin, NpuModel):
     def _open(self, *, threads: int) -> None:
         """Load the overlay: its weights pack (``threads``) while the prefill's designs compile, then the drafters' (``_load_
         drafters``), the steps' transactions (``_prepare_steps``), the prefill's buffers (``bind``: after the overlay's
-        device is loaded) and the wait for the weights' thread (``ready``)."""
+        device is loaded) and the wait for the weights' thread (``ready``). Weights that the free memory holds without a
+        cold build beside them (``WeightBuffer.deferred``) wait for the overlay's and the prefill's designs to build."""
+        weights = self.overlay.weights
+        if weights is not None and weights.deferred:
+            parallel_compile.compile_all([self.overlay.op, *([self.prefill.lib] if self.prefill is not None else [])])
+            weights.start()
         with ThreadPoolExecutor(1) as pool:
             build = pool.submit(self.prefill.compile) if self.prefill is not None else None  # (while the weights are packed)
             self.overlay.load(threads=threads, also=self._also())

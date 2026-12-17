@@ -272,7 +272,8 @@ def _aiecc_cmd(spec: BuildSpec, *, aiecc_jobs: int | None, work_dir: str, mlir_p
 
 def build(spec: BuildSpec, *, aiecc_jobs: int | None = None, measure: bool = True) -> str:
     """Build ``spec`` into its cache directory (skipped when cached) and return the directory.
-    aiecc_jobs: aiecc's compile threads (default: aiecc chooses);
+    aiecc_jobs: aiecc's compile threads (default: the CPU count; fewer where the free memory holds fewer core
+    compiles, ``parallel_compile.admit``);
     measure: print the ARTLITE_MEASURE_II report."""
     ignore_cache = settings.IGNORE_CACHE.get()
     clang_cmd = spec.clang_cmd
@@ -296,9 +297,11 @@ def build(spec: BuildSpec, *, aiecc_jobs: int | None = None, measure: bool = Tru
                 os.remove(os.path.join(work_dir, cache.TEMPS))
             with _in_progress(work_dir):
                 _write_design(spec, mlir_path, work_dir)
-                cmd = _aiecc_cmd(spec, aiecc_jobs=aiecc_jobs, work_dir=work_dir, mlir_path=mlir_path)
-                toolchain.run_aiecc(cmd, cwd=work_dir, link_files=lambda: _kernel_and_checks(
-                    spec, work_dir=work_dir, pch_path=pch_path, ignore_cache=ignore_cache, measure=measure))
+                from ..parallel_compile import admit  # (which imports this module)
+                with admit(os.path.getsize(mlir_path), aiecc_jobs) as jobs:  # (once the free memory holds it)
+                    cmd = _aiecc_cmd(spec, aiecc_jobs=jobs, work_dir=work_dir, mlir_path=mlir_path)
+                    toolchain.run_aiecc(cmd, cwd=work_dir, link_files=lambda: _kernel_and_checks(
+                        spec, work_dir=work_dir, pch_path=pch_path, ignore_cache=ignore_cache, measure=measure))
                 _drop_copies(spec, work_dir)
             cache.write_entry(work_dir, spec.kind.value, spec.label)
             cache.note_build()

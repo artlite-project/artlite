@@ -10,7 +10,8 @@ Compiling an operator has two parts:
   then find the cache, so a build may run in any thread or process.
 
 This module runs the builds on one process-wide pool of ``jobs()`` threads (``ARTLITE_COMPILE_JOBS``,
-default: the CPU count; 1 builds serially):
+default: the CPU count, a build admitted once the free memory holds it: ``admit``, ``build_memory``; 1 builds
+serially):
 
 - ``compile_all(operators)``: compile ArtcOperators and fused ELFs (``FusedOperator``, ``Library``), the
   builds in parallel (their ``compile()`` runs it for one). Use it wherever several designs are compiled
@@ -41,7 +42,7 @@ import pickle
 import subprocess
 import sys
 import threading
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import Future
 from multiprocessing import AuthenticationError
 from multiprocessing.connection import Client, Connection, Listener
@@ -59,13 +60,103 @@ FOREGROUND, BACKGROUND = 0, 1  # pool priorities
 
 
 def jobs() -> int:
-    """Concurrent builds: ``ARTLITE_COMPILE_JOBS``, default the CPU count."""
+    """Concurrent builds: ``ARTLITE_COMPILE_JOBS``, default the CPU count (fewer at a time where the free memory holds
+    fewer: ``admit``)."""
     return settings.COMPILE_JOBS.get() or os.cpu_count() or 1
 
 
 def aiecc_jobs(concurrent: int) -> int:
     """aiecc compile threads for one of ``concurrent`` simultaneous builds (they share the CPUs)."""
     return max(1, (os.cpu_count() or 1) // max(1, concurrent))
+
+
+# The build memory model (``build_memory``), fitted to ``python -m tests.build_memory`` with the pinned toolchain (the
+# peaks of aiecc's process tree): aiecc lowers a whole design in one process, its memory growing with the design's
+# MLIR, while up to -j core compiles (Peano) run beside it, each growing with the design too (a fused library's 155 MB
+# design: 16.5 GiB at -j1, 33.1 GiB at -j32); a render process (``render_mlir``) holds an interpreter with aie.iron. A
+# toolchain bump refits them (the update-deps skill).
+AIECC_BASE = 160 << 20
+AIECC_PER_MLIR_BYTE = 128
+CORE_COMPILE = 32 << 20
+CORE_PER_MLIR_BYTE = 3.5
+RENDER_PROCESS = 256 << 20
+MEMORY_LEFT = 1 << 30  # (the free memory the builds leave to the rest of the system)
+LARGEST_DESIGN = 160_000_000  # (bytes of the largest design.mlir an app builds: a fused prefill library's)
+
+
+def core_memory(mlir_bytes: int) -> int:
+    """A core compile's estimated peak memory in a build of a design.mlir of ``mlir_bytes``."""
+    return CORE_COMPILE + int(CORE_PER_MLIR_BYTE * mlir_bytes)
+
+
+def build_memory(mlir_bytes: int, threads: int) -> int:
+    """A build's estimated peak memory: aiecc on a design.mlir of ``mlir_bytes`` with ``threads`` core compiles at
+    once."""
+    return AIECC_BASE + AIECC_PER_MLIR_BYTE * mlir_bytes + threads * core_memory(mlir_bytes)
+
+
+class _Memory:
+    """The builds' admission by memory (``ARTLITE_COMPILE_JOBS`` unset): a build waits while its estimate
+    (``build_memory``) and the running builds' exceed the free memory (``portable.available_memory``, less
+    ``MEMORY_LEFT``), and gets fewer aiecc threads where that holds fewer core compiles; one build always runs. The
+    running builds' estimates count whole although the free memory already lacks what they hold: a margin."""
+
+    def __init__(self) -> None:
+        self._cv = threading.Condition()
+        self._held = 0
+        self._running = 0
+
+    @contextlib.contextmanager
+    def admit(self, mlir_bytes: int, threads: int) -> Iterator[int]:
+        with self._cv:
+            while True:
+                free = portable.available_memory()
+                if free is None:
+                    j = threads
+                    break
+                room = free - MEMORY_LEFT - self._held
+                j = int(max(1, min(threads, (room - build_memory(mlir_bytes, 0)) // core_memory(mlir_bytes))))
+                if build_memory(mlir_bytes, j) <= room or not self._running:
+                    break
+                self._cv.wait(1.0)
+            need = build_memory(mlir_bytes, j)
+            self._held += need
+            self._running += 1
+        try:
+            yield j
+        finally:
+            with self._cv:
+                self._held -= need
+                self._running -= 1
+                self._cv.notify_all()
+
+
+_memory = _Memory()
+# (what a model's cold load builds need beside its weights: its largest build with one core compile, ``MEMORY_LEFT``;
+# ``overlay.WeightBuffer.deferred``)
+LOAD_BUILDS = build_memory(LARGEST_DESIGN, 1) + MEMORY_LEFT
+
+
+@contextlib.contextmanager
+def admit(mlir_bytes: int, threads: int | None) -> Iterator[int | None]:
+    """A build of a design.mlir of ``mlir_bytes`` whose aiecc would run ``threads`` core compiles (None: aiecc's
+    default, the CPU count): once the free memory holds it, with the aiecc threads it gets (``_Memory``);
+    ``ARTLITE_COMPILE_JOBS`` given: at once, with ``threads``."""
+    if settings.COMPILE_JOBS.get():
+        yield threads
+        return
+    with _memory.admit(mlir_bytes, threads or os.cpu_count() or 1) as j:
+        yield j
+
+
+def render_processes(n: int) -> int:
+    """Processes that render n operators' designs at once (``render_mlir``): ``jobs()``, fewer where the free memory
+    holds fewer (``ARTLITE_COMPILE_JOBS`` unset)."""
+    width = min(jobs(), n)
+    free = portable.available_memory()
+    if settings.COMPILE_JOBS.get() or free is None:
+        return width
+    return int(max(1, min(width, (free - MEMORY_LEFT) // RENDER_PROCESS)))
 
 
 class _Pool:
@@ -144,12 +235,12 @@ _RENDERED = ("_mlir_text", "_kernel_source")  # what ArtcOperator.mlir_text cach
 
 def render_mlir(operators: Sequence[ArtcOperator]) -> None:
     """Render the MLIR of those of ``operators`` that have none yet (``mlir_text``), and the kernel sources it names,
-    in ``jobs()`` processes, since aie.iron renders on one thread per process: a fused ELF's designs. Each operator
+    in ``render_processes`` processes, since aie.iron renders on one thread per process: a fused ELF's designs. Each operator
     goes to a process pickled and comes back as what it cached (``_RENDERED``); the processes start as ``python -c``
     with this process's environment and ``sys.path`` (not multiprocessing's, which imports the caller's main script
     again). Fewer than ``RENDER_PROCESSES_FROM`` operators, or any that does not pickle, are left to render here."""
     todo = [op for op in operators if "_mlir_text" not in op.__dict__]
-    width = min(jobs(), len(todo))
+    width = render_processes(len(todo))
     if len(todo) < RENDER_PROCESSES_FROM or width <= 1:
         return
     try:

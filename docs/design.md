@@ -266,7 +266,8 @@ operators, or of two configurations of one, is one function; a section lists wha
 The first run of a model compiles its designs, from seconds to a few minutes per model (Stable Diffusion's UNet
 program: about 2 minutes); later runs load them from the cache (`ARTLITE_CACHE_DIR` moves it; its layout and
 `artlite-cache`: [Installation](install.md#build-cache)). Uncached designs build in parallel, `ARTLITE_COMPILE_JOBS` at a
-time (default: the CPU count).
+time (default: the CPU count, as many as the free memory holds; a model whose weights the free memory holds but not a
+cold build beside them builds its designs before it packs them).
 
 The map of the code: [Code map](code-map.md).
 

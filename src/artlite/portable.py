@@ -178,8 +178,9 @@ def process_memory() -> tuple[int, int] | None:
 
 
 def available_memory() -> int | None:
-    """Bytes of RAM the system can still give processes without swapping (Linux: MemAvailable; Windows: the available
-    physical memory), or None when unknown."""
+    """Bytes of RAM the system can still give processes without swapping (Linux: MemAvailable, at most what the
+    process's cgroups leave under their limits, ``_cgroup_room``; Windows: the available physical memory), or None when
+    unknown."""
     if WINDOWS:
         import ctypes
 
@@ -193,9 +194,45 @@ def available_memory() -> int | None:
         return int(st.avail) if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)) else None
     try:
         with open("/proc/meminfo") as f:
-            return next((int(line.split()[1]) * 1024 for line in f if line.startswith("MemAvailable:")), None)
+            free = next((int(line.split()[1]) * 1024 for line in f if line.startswith("MemAvailable:")), None)
     except OSError:
         return None
+    room = _cgroup_room()
+    return free if room is None or free is None else min(free, room)
+
+
+def _cgroup_room() -> int | None:
+    """(Linux, cgroup v2) The least room under memory.max and memory.high of the process's cgroup and its ancestors (a
+    container's, a ``systemd-run -p MemoryMax=`` scope's: past it the kernel reclaims or kills the process although
+    the system has memory), their reclaimable file cache counted as room; None without such a limit."""
+    try:
+        with open("/proc/self/cgroup") as f:
+            path = next((line.split(":", 2)[2].strip() for line in f if line.startswith("0::")), None)
+    except OSError:
+        return None
+    if path is None:
+        return None
+    room = None
+    d = os.path.join("/sys/fs/cgroup", path.lstrip("/"))
+    while d.startswith("/sys/fs/cgroup/"):
+        try:
+            limits = []
+            for name in ("memory.max", "memory.high"):
+                with open(os.path.join(d, name)) as f:
+                    v = f.read().strip()
+                if v != "max":
+                    limits.append(int(v))
+            if limits:
+                with open(os.path.join(d, "memory.current")) as f:
+                    used = int(f.read())
+                with open(os.path.join(d, "memory.stat")) as f:
+                    cache = next((int(line.split()[1]) for line in f if line.startswith("file ")), 0)
+                r = min(limits) - used + cache
+                room = r if room is None else min(room, r)
+        except (OSError, ValueError):
+            pass
+        d = os.path.dirname(d)
+    return room
 
 
 def widen_pipe(fd: int, nbytes: int) -> None:

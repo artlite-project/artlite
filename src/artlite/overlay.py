@@ -786,15 +786,31 @@ class WeightBuffer:
     and the overlay's other buffers meanwhile (the allocation and the C++ packer release the GIL). ``image``: an
     ``decode.image.TileImage``.
     ``threads``: the packer's (default: 3/4 of the physical cores: the 27B's pack still ends before the app's main
-    thread, which all 16 slow down by ~0.1 s)."""
+    thread, which all 16 slow down by ~0.1 s).
+
+    ``deferred``: the free memory holds the image but not the image and a model's cold builds beside it
+    (``parallel_compile.LOAD_BUILDS``): the thread starts at ``start`` (or ``buffer``, ``wait``), which the model calls
+    once its designs are built (``models.overlay_model``'s ``_open``)."""
 
     def __init__(self, image: object, *, threads: int = 0):
         self.image = image
         threads = threads or max(1, (os.cpu_count() or 2) * 3 // 8)
+        free = portable.available_memory()
+        self.deferred = free is not None and free < image.nbytes + parallel_compile.LOAD_BUILDS
         self._allocated = threading.Event()
         self._out: list = []
         self._thread = threading.Thread(target=self._run, args=(threads,), name="weights", daemon=True)
-        self._thread.start()
+        self._lock = threading.Lock()
+        self._started = False
+        if not self.deferred:
+            self.start()
+
+    def start(self) -> None:
+        """Start the thread (once)."""
+        with self._lock:
+            if not self._started:
+                self._started = True
+                self._thread.start()
 
     def _run(self, threads: int) -> None:
         try:
@@ -810,6 +826,7 @@ class WeightBuffer:
 
     def buffer(self) -> tuple[Device, Buffer]:
         """(the device, the buffer) once allocated (its packing may still run: ``wait``)."""
+        self.start()
         self._allocated.wait()
         if isinstance(self._out[0], BaseException):
             raise self._out[0]
@@ -817,6 +834,7 @@ class WeightBuffer:
 
     def wait(self) -> None:
         """Until the image is packed."""
+        self.start()
         self._thread.join()
         if isinstance(self._out[0], BaseException):
             raise self._out[0]

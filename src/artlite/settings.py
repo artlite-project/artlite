@@ -194,7 +194,9 @@ BACKEND = _declare(
 
 # Builds
 COMPILE_JOBS = _declare(
-    "COMPILE_JOBS", "int", "the CPU count", "concurrent design builds and rendering processes (1: serial)",
+    "COMPILE_JOBS", "int", "auto: the CPU count, as many as the free memory holds",
+    "concurrent design builds and rendering processes (1: serial; unset: each build waits until the free memory holds "
+    "its estimate, ``parallel_compile.build_memory``, and its aiecc gets the core compiles that fit)",
     _positive("ARTLITE_COMPILE_JOBS"))
 IGNORE_CACHE = _declare(
     "IGNORE_CACHE", "flag", OFF, "rebuild every design instead of loading it from the cache",
