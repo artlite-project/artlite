@@ -428,7 +428,8 @@ ENGINES: list[Engine] = []  # (stopped after each test: a worker left running ke
 def make(*, reasoning: tuple[str, str] | None = None, load: object = None, vision: bool = False, audio: bool = False,
          turns: tuple[str, str] | None = None, cache: dict[str, int] | None = None, chars: bool = True,
          blocks: Blocks | None = None, **kw: object) -> tuple[FakeModel, FakeNpu, Engine]:
-    """A fake model's engine, started: ``turns``: the model's ``turn`` and ``user_turn`` (its prompt cache's marks),
+    """A fake model's engine, started (and loaded, unless ``load`` is given: a request before that answers 503):
+    ``turns``: the model's ``turn`` and ``user_turn`` (its prompt cache's marks),
     ``cache``: the prompt cache's options; ``chars``: the tokenizer's ``chars``; ``blocks``: the model's
     (``FakeModel``'s); ``kw``: the ``FakeNpu``'s."""
     model = FakeAudio() if audio else FakeVision() if vision else FakeModel(reasoning=reasoning, chars=chars,
@@ -438,6 +439,8 @@ def make(*, reasoning: tuple[str, str] | None = None, load: object = None, visio
     engine = Engine(load or (lambda: (model, npu)), warmup=False, **(cache or {}))
     ENGINES.append(engine)
     engine.start()
+    if load is None:
+        assert engine.wait_ready(5)
     return model, npu, engine
 
 

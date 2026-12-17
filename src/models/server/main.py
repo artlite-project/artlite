@@ -92,6 +92,8 @@ def serve_model(args: argparse.Namespace, report: Report | None) -> None:
             report({"error": f"{type(e).__name__}: {e}"})
         sys.exit(f"artlite-server: {e}")
     n_ctx = capacity(args.ctx_size, info.n_ctx_train)
+    if info.n_ctx_train and n_ctx > info.n_ctx_train:
+        log.warning("-c %d is above the %d positions the model was trained for", n_ctx, info.n_ctx_train)
     options = Options.from_args(args, alias=args.alias or name, n_ctx=n_ctx, api_keys=keys, reasoning_effort=effort,
                                 penalties=penalties, pooling=pooling)
     options.constraint = constraint
@@ -126,10 +128,11 @@ def serve_model(args: argparse.Namespace, report: Report | None) -> None:
             server.should_exit = True
 
     def ready() -> None:
-        if report is None:
-            return
         while server is not None and not server.started and not server.should_exit:  # (and uvicorn listens)
             time.sleep(0.01)
+        if report is None:  # (a client may wait for this line: the API answers 503 until then)
+            log.info("ready: the API at http://%s:%d/v1", args.host, sock.getsockname()[1])
+            return
         report({"ready": {"name": engine.model.name, "n_ctx": engine.npu.capacity, "describe": engine.npu.describe()}})
 
     engine = Engine(load, warmup=args.warmup, on_ready=ready, on_exit=failed,

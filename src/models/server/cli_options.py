@@ -66,8 +66,7 @@ def arg_parser(*, env: bool = True) -> argparse.ArgumentParser:
                         help="load the model a request names (default: on; a request's ?autoload=false: not)")
     gen = p.add_argument_group("generation")
     gen.add_argument("-c", "--ctx-size", type=int, default=0,
-                     help=f"KV cache positions, rounded up to a power of two >= 4096 (default: 0, {DEFAULT_CTX} capped "
-                          f"at the model's context)")
+                     help=f"KV cache positions (default: 0, {DEFAULT_CTX} capped at the model's context)")
     gen.add_argument("-n", "--n-predict", type=int, default=-1,
                      help="tokens to generate when a request does not say (default: -1, until an end-of-sequence "
                           "token or a full KV cache)")
@@ -204,11 +203,11 @@ def given(argv: list[str]) -> set[str]:
 
 
 def capacity(ctx_size: int, n_ctx_train: int) -> int:
-    """KV cache positions of ``-c``: a power of two from 4096 (a decode design per size), at most the model's
-    context (when it is a power of two from 4096)."""
-    want = ctx_size or DEFAULT_CTX
-    if n_ctx_train:
-        want = min(want, n_ctx_train)
+    """KV cache positions of ``-c``: as given, or for 0 ``DEFAULT_CTX`` at most the model's context, rounded up to a
+    power of two from 4096 (the designs a size compiles serve every ``-c 0`` model of that size)."""
+    if ctx_size:
+        return ctx_size
+    want = min(DEFAULT_CTX, n_ctx_train) if n_ctx_train else DEFAULT_CTX
     cap = 4096
     while cap < want:
         cap *= 2

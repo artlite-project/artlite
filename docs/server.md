@@ -463,10 +463,11 @@ curl http://127.0.0.1:8080/tts -H "Content-Type: application/json" -d '{"input":
 
 ## Requests
 
-With `-m`, the model loads after the server starts; until then the API answers 503 `Loading model`, which the UI
-retries. A model's requests run one at a time, in arrival order (several at a time with `-np`:
-[below](#several-requests-at-a-time)); a waiting stream gets pings. A client that goes away, the UI's Stop
-button and the shutdown stop a request at its next token or prompt chunk.
+With `-m`, the model loads after the server starts and runs one token (`--warmup`); until then the API answers 503
+`Loading model`, which the UI retries, and the log's `ready: the API at http://...` line marks the end. A model's
+requests run one at a time, in arrival order (several at a time with `-np`: [below](#several-requests-at-a-time)); a
+waiting stream gets pings. A client that goes away, the UI's Stop button and the shutdown stop a request at its next
+token or prompt chunk.
 
 A chat's next turn continues from the KV cache: the server keeps the prefix a prompt shares with the cached tokens,
 rounded down to where a prefill chunk can start, and runs the rest. Other conversations stay in host RAM, as in
@@ -699,7 +700,7 @@ Generation:
 
 | option | |
 |---|---|
-| `-c N`, `--ctx-size` | KV cache positions, rounded up to a power of two >= 4096 (default 0: 32768, at most the model's context) |
+| `-c N`, `--ctx-size` | KV cache positions (default 0: 32768, at most the model's context) |
 | `-n N`, `--n-predict` | tokens to generate when a request does not say (default -1: until an end-of-sequence token or a full KV cache) |
 | `-np N`, `--parallel` | requests at a time (default 1): [Llama 3.x, Qwen3, Gemma 4, Flint, Inkling 2, LFM3, Spark-X, the 9B / 27B Qwen models and MiniCPM-V](#several-requests-at-a-time) generate for N at once, each with KV caches of `-c` positions; another model serves one at a time |
 | `--cache-prompt`, `--no-cache-prompt` | continue from the prefix a prompt shares with the cached tokens (default on) |
