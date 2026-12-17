@@ -43,7 +43,10 @@ after a sync (``select_phases``):
 - the selection, slot s on column s (``select``): META_SEL's (s, m), CSW[L] (its words), then m windows of the slot's
   K16 row of 2048 keys. The helper (``hsel``) finds the largest key t that the top keys reach (16 counting passes), takes the keys above it,
   those equal to it from the first block on (ties: the first ones) and every block from the slot's complete ones
-  (n_s = (p + s + 1) // 4) on, a bit each, out into BM ([slot][bmrow] bytes: a byte a group of 32 positions).
+  (n_s = (p + s + 1) // 4) on, a bit each, out into BM ([slot][bmrow] bytes: a byte a group of 32 positions). A row
+  longer than the helper holds (``long_m``: past 64K positions) streams ``PASSES`` times (``hlong``): four passes
+  count the keys against 15 candidates each, the threshold's next 4 bits, and the fifth puts out each window's bits,
+  the same selection.
 
 The attention's sub-steps then take after their F_ATT object a QSA object of BM's rows of their slots from the core's
 first group on (``attn_object``), whose unselected blocks' scores the cores mask. In a step whose sub-steps all split
@@ -94,8 +97,9 @@ from .protocol import (
 
 COL = 1  # (the pooled key's column: a chain's second, which emits no records, ``decode.attn256``)
 # (the K_HEPS commands of a phase's object i, ``hinjc``'s M_HE + i - 8: the pool's 16 + 2 j + h, ``hidx``; the score's
-# from 16 + E_RANGE on; the select's of slot s from 16 + 2 E_RANGE + 16 s on; the gather's: a page's range each)
-E_SHIFT = 7
+# from 16 + E_RANGE on; the select's of slot s from 16 + 2 E_RANGE + 2^SEL_SHIFT s on; the gather's: a page's range
+# each)
+E_SHIFT, SEL_SHIFT = 14, 11
 E_RANGE = 1 << E_SHIFT
 E0, E_SCORE, E_SEL = 24, 24 + E_RANGE, 24 + 2 * E_RANGE
 E_GTH = E_SEL + E_RANGE  # (the gather's outputs, ``decode.qsa_gather``: a page of its own, ``pgr_gth``)
@@ -108,10 +112,12 @@ OBJ_RECS, CHUNK = 3, 8  # (records of a score object; a column's objects per j)
 BLOCKS_J = COLS * CHUNK * OBJ_RECS * KEYS  # (blocks scored per j: 1536)
 SEL_KEYS = XPAY // 2  # (keys of a select object)
 TOP = 0  # (tests: the selection's top blocks instead of ``indexer_top`` / ``qsa_block``, 0: the model's)
+LONG_M = 0  # (tests: the K16 objects past which the select streams its row, ``long_m``; 0: what the helper holds)
+PASSES = 5  # (the long form's passes over a slot's K16 row: 4 of the threshold's bits, then the bits out)
 GATHER = True  # (tests, False: the attention reads every group, its unselected blocks masked: the gather's reference)
 # the CSW object's words (int32 after the q norm's weights and the slots' rotations): the step's slots, first position,
-# pooled block, top blocks, chunks j of the score phase, K16 objects m of the select phase
-W_S, W_P, W_B, W_TOP, W_J, W_M = range(6)
+# pooled block, top blocks, chunks j of the score phase, K16 objects m of the select phase, its long form (``Shape``)
+W_S, W_P, W_B, W_TOP, W_J, W_M, W_L = range(7)
 KEY_BASE = (115 << 23) + (32767 << 12)  # (a block's key: the bits of 2^-12, then -32767 in the top 20 bits)
 KEY_CLAMP = 32767 << 12
 XP_BYTES, HS_BYTES = 27648, 8192  # (the helper's x panels and scratch, which QSA's phases use whole)
@@ -137,16 +143,17 @@ def kernel_consts(dim: int, slots: int) -> dict[str, int]:
     out = {"SLOTS": slots, "PAIR": int(slots == 8), "CHUNK": CHUNK, "IDX_W": idx_w, "IDX_ROT": idx_w + 4 * dim,
            "CSW_CS": csw_cs, "CSW_W": csw_w, "CSW_BYTES": csw_w + 64, "SCR_Q": scr_q, "XP_ROWS": xp_rows,
            "XP_W": XP_BYTES - 64, "XP_OBJS": (XP_BYTES - 64) // (2 * SEL_KEYS),
-           "W_S": W_S, "W_P": W_P, "W_B": W_B, "W_TOP": W_TOP, "W_J": W_J, "W_M": W_M,
+           "W_S": W_S, "W_P": W_P, "W_B": W_B, "W_TOP": W_TOP, "W_J": W_J, "W_M": W_M, "W_L": W_L,
            "KEY_BASE": KEY_BASE, "KEY_CLAMP": KEY_CLAMP, "E_SCORE": E_SCORE, "E_SEL": E_SEL, "E_RANGE": E_RANGE,
-           "E_SHIFT": E_SHIFT}
+           "E_SHIFT": E_SHIFT, "SEL_SHIFT": SEL_SHIFT}
     out |= gather_consts()
     # (the Q panels of the design's slots; 4 slots' rows of fp32 at a time)
     assert scr_q + slots // 2 * dim // 8 * 72 <= HS_BYTES and xp_rows + 16 * 4 * dim <= out["XP_W"] and dim % 64 == 0, out
-    assert out["CSW_BYTES"] % 64 == 0 and 3 + CHUNK * max_chunks() <= E_RANGE and 16 * slots <= E_RANGE
+    assert out["CSW_BYTES"] % 64 == 0 and slots << SEL_SHIFT <= E_RANGE
     assert 4 * 16 <= E_SCORE - E0 and CHUNK & (CHUNK - 1) == 0  # (the pool's commands of 8 slots: 4 q + r, q < 16)
-    # (the select's bits past the x panels' keys, which end on a 256-key group: ``hsel``'s counts)
-    assert 2 * SEL_KEYS * out["XP_OBJS"] + max_blocks() // 8 <= out["XP_W"] and SEL_KEYS * out["XP_OBJS"] % 256 == 0
+    # (the select's bits past the x panels' keys, then its search's state words: ``hsel``)
+    out["SEL_BITS"] = rup(max_blocks() // 8, 64)
+    assert 2 * SEL_KEYS * out["XP_OBJS"] + out["SEL_BITS"] + 128 <= out["XP_W"]
     return out
 
 
@@ -174,32 +181,36 @@ def gather_consts() -> dict[str, object]:
             "G": QG.kernel_consts() | {"STREAM": QG.STREAM_BYTES}}
 
 
-def max_chunks() -> int:
-    """The score phase's chunks j at most: 64K positions (``max_blocks``)."""
-    return -(-max_blocks() // BLOCKS_J)
-
-
 def max_blocks() -> int:
-    """The blocks QSA selects among at most: the select's keys in the helper's x panels and scratch, 64K positions."""
+    """The blocks whose keys the select holds at once (the helper's x panels and scratch, 64K positions): a longer row
+    streams (``long_m``)."""
     return SEL_KEYS * ((XP_BYTES - 64) // (2 * SEL_KEYS) + HS_BYTES // (2 * SEL_KEYS))
+
+
+def long_m() -> int:
+    """The K16 objects of a slot's row past which the select streams it (``hlong``: ``PASSES`` passes over the row):
+    those of ``max_blocks`` (tests: ``LONG_M``)."""
+    return LONG_M or max_blocks() // SEL_KEYS
 
 
 @dataclasses.dataclass(frozen=True)
 class Shape:
     """A step's QSA sizes at p .. p + S - 1: its slots' complete blocks at most (``nb``), the score phase's chunks
     ``j`` (blocks 1536 j), the select's K16 objects ``m`` (keys 2048 m: through the groups of 32 positions the
-    attention reads) and the pooled block ``b``."""
+    attention reads), the pooled block ``b`` and whether the select streams the rows (``long``, past ``long_m``)."""
 
     nb: int
     j: int
     m: int
     b: int
+    long: bool
 
     @classmethod
     def of(cls, p: int, S: int) -> "Shape":
         nb = (p + S) // RING
         groups = (p + S - 1) // 32 + 1
-        return cls(nb, max(1, -(-nb // BLOCKS_J)), max(1, -(-8 * groups // SEL_KEYS)), QsaTransfers.pooled(p, S))
+        m = max(1, -(-8 * groups // SEL_KEYS))
+        return cls(nb, max(1, -(-nb // BLOCKS_J)), m, QsaTransfers.pooled(p, S), m > long_m())
 
 
 class QsaTransfers:
@@ -229,6 +240,11 @@ class QsaTransfers:
         assert self.rec + 256 <= XPAY and self.junk <= XPAY
         self._bds: list[tuple[int, int, int, int, int]] = []
 
+    @staticmethod
+    def nqi_of(slots: int) -> int:
+        """QI's objects of a design of ``slots`` slots at most."""
+        return slots // 4
+
     def selects(self, p: int, S: int) -> bool:
         """Whether a step at p .. p + S - 1 selects blocks (a slot past ``indexer_top`` + 3 positions, ``TOP``'s)."""
         return (p + S) // RING > self.top
@@ -240,11 +256,11 @@ class QsaTransfers:
     def plan(self) -> None:
         """The buffers' offsets (the overlay's ``_take``)."""
         take, mp = self.ov._take, self.ov.max_positions
-        nb = -(-mp // RING)
-        assert nb <= max_blocks(), f"QSA: {mp} positions, the selection holds {max_blocks()} blocks' keys"
         self.jmax, self.mmax = Shape.of(mp - 1, 1).j, Shape.of(mp - 1, 1).m
+        assert 1 + self.nqi_of(self.slots) + CHUNK * self.jmax <= E_RANGE and 1 + PASSES * self.mmax < 1 << SEL_SHIFT, \
+            f"QSA: {mp} positions, past the commands of a phase"
         self.meta = [take("ACT", XB) for _ in range(KEYS if self.slots == 4 else 2 * KEYS)]
-        self.nqi = self.slots // 4  # (QI's objects at most: 4 slots' rows each)
+        self.nqi = self.nqi_of(self.slots)  # (QI's objects at most: 4 slots' rows each)
         self.meta_s = {(j, nq): take("ACT", XB) for j in range(1, self.jmax + 1) for nq in range(1, self.nqi + 1)}
         self.meta_sel = {(s, m): take("ACT", XB) for s in range(self.slots) for m in range(1, self.mmax + 1)}
         self.nrec = BLOCKS_J * self.jmax // KEYS
@@ -334,8 +350,8 @@ class QsaTransfers:
                 meta(off, 3, E0 + 4 * j)  # (j: q, module docstring)
         for (j, nq), off in self.meta_s.items():
             meta(off, 1 + nq + CHUNK * j, E_SCORE)
-        for (s, m), off in self.meta_sel.items():
-            meta(off, 1 + m, E_SEL + 16 * s)  # (CSW, then m K16 windows)
+        for (s, m), off in self.meta_sel.items():  # (CSW, then m K16 windows; the long form: PASSES times)
+            meta(off, 1 + (PASSES * m if m > long_m() else m), E_SEL + (s << SEL_SHIFT))
         for n, off in self.meta_gth.items():
             meta(off, n, E_GUN)  # (per sub-step its F_ATT objects, its QSA objects, its last object)
         return out
@@ -411,11 +427,13 @@ class QsaTransfers:
             self._bds.append((seq.fill("X", s, dev.address("ACT", self.csw[L, 0] - 256), XB), L, s, CSW_K, s))
 
     def select(self, seq: Sequence, L: int, S: int) -> None:
-        """Layer L's selection after ``select_in``: slot s on column s, its keys' objects, then its bits out."""
+        """Layer L's selection after ``select_in``: slot s on column s, its keys' objects (the long form, the
+        overlay's ``longsel``: ``PASSES`` times), then its bits out."""
         dev = self.ov.dev
         for s in range(S):
             self._bds.append((seq.fill("X", s, dev.address("ACT", self.k16 + s * self.krow - 256), XB,
-                                       (XB // 8, 2, XB // 8, SEL_KEYS // 2)), L, s, SEL_K16, s))
+                                       (XB // 8, 2, XB // 8, SEL_KEYS // 2), repeat=PASSES if self.ov.longsel else 1),
+                              L, s, SEL_K16, s))
         for s in range(S):
             self._bds.append((seq.drain("C", s, dev.address("ACT", self.bm + s * self.bmrow), 2 * 2 * C_LEN)[0],
                               L, s, SEL_OUT, s))
@@ -627,7 +645,7 @@ class QsaTransfers:
         """A step's CSW words (int32, ``W_*``)."""
         sh = Shape.of(p, S)
         w = np.zeros(16, np.int32)
-        w[[W_S, W_P, W_B, W_TOP, W_J, W_M]] = S, p, sh.b, self.top, sh.j, sh.m
+        w[[W_S, W_P, W_B, W_TOP, W_J, W_M, W_L]] = S, p, sh.b, self.top, sh.j, sh.m, sh.long
         return w
 
     def write_csw(self, buf: int, p: int, S: int, cs: np.ndarray) -> None:

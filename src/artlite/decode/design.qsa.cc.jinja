@@ -123,7 +123,7 @@ __attribute__((noinline)) int {{ p }}_qcnt(const int16_t *__restrict k, int n, i
     return aie::reduce_add(c.template to_vector<int32>());
 }
 
-// The first block past the first *need keys == t of n at k (*need counted down; n where fewer)
+// The first block past the first *need keys == t of n at k (*need counted down, 0 once they are found; n where fewer)
 __attribute__((noinline, minsize)) int {{ p }}_qties(const int16_t *__restrict k, int n, int t, int *__restrict need)
 {
     int r = *need;
@@ -132,8 +132,10 @@ __attribute__((noinline, minsize)) int {{ p }}_qties(const int16_t *__restrict k
         uint32_t e = aie::eq(aie::load_v<32>(k + c), aie::broadcast<int16, 32>(t)).to_uint32();
         AIE_LOOP_NO_UNROLL
         for (int b = 0; e; b++, e >>= 1)
-            if ((e & 1) && --r == 0)
+            if ((e & 1) && --r == 0) {
+                *need = 0;
                 return c + b + 1;
+            }
     }
     *need = r;
     return n;
@@ -260,62 +262,94 @@ __attribute__((noinline, minsize)) void {{ p }}_hscore(const float *__restrict x
         {{ p }}_qout(st, xp, 3 * S);
 }
 
-// The helper, object i of slot s's select phase (``hinjc``'s K_HEPS from {{ QSA.E_SEL - 8 }} on: 16 s + i; k1, k2: its x
-// panels and scratch): i 0 the step's CSW object (its words), then the slot's keys (K16's row, 2048 an object: k1,
-// then k2); after the last: the blocks a query at p + s attends, the top of its complete ones nv = (p + s + 1) / 4 by
-// key (ties: the first ones) and every block from nv on, a bit each, out
+// The select's search (``hsel``, ``hlong``) over a slot's row of keys in windows of 2048 (m of them), a window a call
+// (k: its keys, those from block f on none; ls: the state words, [0] the pass r, [1] the window w, [2] u, [3] ca, [4]
+// need, from [16] the candidates' counts). Passes r < 16 / b take b bits each of t, the largest key that the top keys
+// reach (u: its bits so far): per candidate c < 2^b the keys >= (u | c << sh) - 32768 counted over the windows, then
+// the largest c whose count reaches the top taken (ca: the keys past the pass's range, need: top - ca, the keys == t the
+// selection takes); the last pass puts the window's bits at bits (``qbits``: key > t, key == t at the first need of
+// them, every block from f on). Returns whether it did.
+__attribute__((noinline, minsize)) int {{ p }}_qstep(const int16_t *__restrict k, int32_t *__restrict ls,
+                                                    const int32_t *__restrict xw, int b, uint32_t *__restrict bits,
+                                                    int f)
+{
+    const int r = ls[0], w = ls[1], cm = (1 << b) - 1, sh = 16 - b * (r + 1);
+    ls[1] = w + 1;
+    if (sh >= 0) {
+        AIE_LOOP_NO_UNROLL
+        for (int c = 1; c <= cm; c++)
+            ls[16 + c] += {{ p }}_qcnt(k, 2048, (ls[2] | c << sh) - 32768);
+        if (w + 1 < xw[{{ QSA.W_M }}])
+            return 0;
+        int c = cm;
+        AIE_LOOP_NO_UNROLL
+        while (c && ls[16 + c] < xw[{{ QSA.W_TOP }}])
+            c--;
+        ls[3] = c < cm ? ls[17 + c] : ls[3];
+        ls[2] |= c << sh;
+        ls[4] = xw[{{ QSA.W_TOP }}] - ls[3];
+        ls[0] = r + 1;
+        ls[1] = 0;
+        {{ p }}_zv(ls + 16, 1);
+        return 0;
+    }
+    const int t = ls[2] - 32768, bt = ls[4] > 0 ? {{ p }}_qties(k, 2048, t, ls + 4) : 0;
+    {{ p }}_qbits(k, bits, 2048, t, 0, bt, f < 0 ? 0 : f < 2048 ? f : 2048);
+    return 1;
+}
+
+// An object of K16's row into the window at k, its keys from block f on none (-32768)
+__attribute__((noinline, minsize)) void {{ p }}_qload(int16_t *__restrict k, const int32_t *__restrict x, int f)
+{
+    {{ p }}_cv(k, x, 64);
+    AIE_LOOP_NO_UNROLL
+    for (int c = f > 0 ? f & ~31 : 0; c < 2048; c += 32)
+        aie::store_v(k + c, aie::select(aie::load_v<32>(k + c), aie::broadcast<int16, 32>(-32768),
+                                        aie::mask<32>::from_uint32(c >= f ? ~0u : ~((1u << (f & 31)) - 1))));
+}
+
+// The helper, object i of slot s's select phase (``hinjc``'s K_HEPS from {{ QSA.E_SEL - 8 }} on: {{ 2 ** QSA.SEL_SHIFT }} s + i; k1, k2:
+// its x panels and scratch): i 0 the step's CSW object (its words), then the slot's keys (K16's row, 2048 an object:
+// k1, then k2); after the last: the blocks a query at p + s attends, the top of its complete ones nv = (p + s + 1) / 4
+// by key (ties: the first ones) and every block from nv on, a bit each, out (``qstep``: passes of a bit over the
+// windows, its state past the bits). A row longer than k1 and k2 hold (the CSW word W_L, ``decode.qsa``) streams 5
+// times instead, a window at a time in k1 (the state in k2): passes of 4 bits, then each window's bits out (2 C objects)
 __attribute__((noinline, minsize)) void {{ p }}_hsel(const int32_t *__restrict x, {{ p }}_mw *__restrict ws, int i,
                                                     int16_t *__restrict k1, int16_t *__restrict k2)
 {
     {{ p }}_st *__restrict st = ws->st;
     st->ne = 0;
-    const int s = i >> 4;
-    i &= 15;
+    const int s = i >> {{ QSA.SEL_SHIFT }};
+    i &= {{ 2 ** QSA.SEL_SHIFT - 1 }};
     int32_t *__restrict xw = reinterpret_cast<int32_t *>(k1) + {{ QSA.XP_W // 4 }};  // (the step's words)
     if (i == 0) {
         {{ p }}_cv(xw, x + {{ QSA.CSW_W // 4 }}, 1);
         return;
     }
-    const int o = i - 1, m = xw[{{ QSA.W_M }}];
-    {{ p }}_cv(o < {{ QSA.XP_OBJS }} ? k1 + 2048 * o : k2 + 2048 * (o - {{ QSA.XP_OBJS }}), x, 64);
+    const int o = i - 1, m = xw[{{ QSA.W_M }}], nv = (xw[{{ QSA.W_P }}] + s + 1) >> 2;
+    if (xw[{{ QSA.W_L }}]) {
+        int32_t *__restrict ls = reinterpret_cast<int32_t *>(k2);
+        if (o == 0)
+            {{ p }}_zv(ls, 2);
+        const int f = nv - 2048 * ls[1];
+        uint32_t *__restrict bits = reinterpret_cast<uint32_t *>(k1 + 2048) + 64 * (ls[1] & 1);
+        {{ p }}_qload(k1, x, f);
+        if ({{ p }}_qstep(k1, ls, xw, 4, bits, f))
+            {{ p }}_qout(st, bits, 2);
+        return;
+    }
+    {{ p }}_qload(o < {{ QSA.XP_OBJS }} ? k1 + 2048 * o : k2 + 2048 * (o - {{ QSA.XP_OBJS }}), x, nv - 2048 * o);
     if (o + 1 < m)
         return;
-    const int p = xw[{{ QSA.W_P }}], top = xw[{{ QSA.W_TOP }}], nv = (p + s + 1) >> 2;
-    const int na = (nv + 255) & ~255, n1 = na < {{ 2048 * QSA.XP_OBJS }} ? na : {{ 2048 * QSA.XP_OBJS }}, n2 = na - n1;
-    {  // (the keys past nv up to na: none; k1's end a multiple of 256, so that they lie in one of k1, k2)
-        const int g = nv & ~31;
-        int16_t *__restrict kt = g < {{ 2048 * QSA.XP_OBJS }} ? k1 + g : k2 + (g - {{ 2048 * QSA.XP_OBJS }});
-        AIE_LOOP_NO_UNROLL
-        for (int c = g; c < na; c += 32, kt += 32)
-            aie::store_v(kt, aie::select(aie::load_v<32>(kt), aie::broadcast<int16, 32>(-32768),
-                                         aie::mask<32>::from_uint32(c >= nv ? ~0u : ~((1u << (nv & 31)) - 1))));
-    }
-    int t = -32768, bt = 0;
-    if (nv > top) {  // (t: the largest key that top keys reach)
-        int u = 0, cu = 0;
-        AIE_LOOP_NO_UNROLL
-        for (int bit = 15; bit >= 0; bit--) {
-            const int cand = u | (1 << bit);
-            const int nc = {{ p }}_qcnt(k1, n1, cand - 32768) + (n2 ? {{ p }}_qcnt(k2, n2, cand - 32768) : 0);
-            if (nc >= top) {
-                u = cand;
-                cu = nc;
-            }
-        }
-        t = u - 32768;
-        bt = na;
-        if (cu > top) {  // (more keys == t than the selection takes: the first ones)
-            int need = t == 32767 ? top : top - {{ p }}_qcnt(k1, n1, t + 1) - (n2 ? {{ p }}_qcnt(k2, n2, t + 1) : 0);
-            bt = {{ p }}_qties(k1, n1, t, &need);
-            if (bt == n1 && n2)
-                bt = n1 + {{ p }}_qties(k2, n2, t, &need);
-        }
-    }
-    const int nb = 2048 * m, m1 = nb < {{ 2048 * QSA.XP_OBJS }} ? nb : {{ 2048 * QSA.XP_OBJS }};
     uint32_t *__restrict bits = reinterpret_cast<uint32_t *>(k1 + {{ 2048 * QSA.XP_OBJS }});  // (past k1's keys)
-    {{ p }}_qbits(k1, bits, m1, t, 0, bt, nv);
-    if (nb > m1)
-        {{ p }}_qbits(k2, bits + m1 / 32, nb - m1, t, m1, bt, nv);
+    int32_t *__restrict ls = reinterpret_cast<int32_t *>(bits) + {{ QSA.SEL_BITS // 4 }};
+    {{ p }}_zv(ls, 2);
+    AIE_LOOP_NO_UNROLL
+    for (int z = 0; z < 17 * m; z++) {
+        const int w = ls[1];
+        {{ p }}_qstep(w < {{ QSA.XP_OBJS }} ? k1 + 2048 * w : k2 + 2048 * (w - {{ QSA.XP_OBJS }}), ls, xw, 1,
+                      bits + 64 * w, nv - 2048 * w);
+    }
     {{ p }}_qout(st, bits, 2 * m);
 }
 
@@ -556,8 +590,8 @@ __attribute__((noinline, minsize)) void {{ p }}_hgth({{ p }}_mw *__restrict ws, 
 }
 {% elif part == "entries" %}
 
-// (QSA's: K_HEPS from object 16 on, by its ranges of {{ QSA.E_RANGE }}: the pooled key, the scores, the selection; the
-// helper's x panels and scratch in the command, ``htask``)
+// (QSA's: K_HEPS from object 16 on, by its ranges of {{ QSA.E_RANGE }}: the pooled key, the scores, the selection, the
+// gather's outputs and units; the helper's x panels and scratch in the command, ``htask``)
 void {{ p }}_pgr_idx(const int32_t *__restrict cmd)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);

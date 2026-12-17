@@ -70,6 +70,7 @@ from ml_dtypes import bfloat16
 from artlite.decode import attn256 as attn
 from artlite.decode import gemv, qsa_gather
 from artlite.decode import phases as mp
+from artlite.decode import qsa as qsa_module
 from artlite.decode.attn256 import F_ATT, M_ALANE, M_AMASK, M_BRANCH
 from artlite.decode.attn256_steps import AttentionSteps, pass_subs
 from artlite.decode.design import rows_bytes
@@ -307,6 +308,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         # (QSA) whether the step's positions complete a block, whose pooled key the step then makes (``_variant``; a
         # step that completes none would only write the last complete block's record again: ``QsaTransfers.pooled``)
         self.pools = True
+        self.longsel = False  # (QSA) whether the step's select streams the rows (``_variant``, ``decode.qsa``'s ``hlong``)
         self.gdn_steps, self.attn_steps, self.moe_steps = GdnTransfers(self), AttentionSteps(self), MoeTransfers(self)
         # (QSA, ``decode.qsa``: of the attention layers in the overlay's)
         self.qsa = QsaTransfers(self) if cfg.hc and cfg.indexer_heads and any(cfg.attention[L] for L in self.layers) \
@@ -815,15 +817,20 @@ class QwenOverlay(ParoSteps, ModelOverlay):
 
     def _variant(self) -> tuple:
         """(a step of a chunkwise GDN core: whether its chain ends its block, ``ends``: only then its state panels
-        drain; QSA: whether its positions complete a block, ``pools``: only then it pools a key)"""
-        return (self.start, self.ends, self.pools)
+        drain; QSA: whether its positions complete a block, ``pools``: only then it pools a key; whether its select
+        streams the rows, ``longsel``)"""
+        return (self.start, self.ends, self.pools, self.longsel)
 
     def _variant_ahead(self, p: int, S: int) -> tuple:
-        return (self.start, not self.blocks or p % 8 + S >= 8, self._pools(p, S))
+        return (self.start, not self.blocks or p % 8 + S >= 8, self._pools(p, S), self._longsel(p, S))
 
     def _pools(self, p: int, S: int) -> bool:
         """Whether a step of S slots at p pools a key (``pools``): one of its positions ends a block."""
         return not self.POOL_SKIP or self.qsa is None or p % RING + S >= RING
+
+    def _longsel(self, p: int, S: int) -> bool:
+        """Whether a step of S slots at p selects in the long form (``decode.qsa``'s ``hlong``: past 64K positions)."""
+        return self.qsa is not None and self.qsa.selects(p, S) and qsa_module.Shape.of(p, S).long
 
     def _transaction(self, key: StepKey) -> Step:
         """(built as the key's variant: ``_build`` reads ``ends``, which is the running step's when the next one's is
@@ -839,12 +846,12 @@ class QwenOverlay(ParoSteps, ModelOverlay):
                     self._bd_words(words, at, self.dev.address("ACT") + objs, np.full(len(at), n, np.int64))
             self._steps[key] = dataclasses.replace(st, tr=Transaction(self.dev, words), b=1)
             return self._steps[key]
-        ends, pools = self.ends, self.pools
-        self.ends, self.pools = key.variant[1:]
+        ends, pools, longsel = self.ends, self.pools, self.longsel
+        self.ends, self.pools, self.longsel = key.variant[1:]
         try:
             return super()._transaction(key)
         finally:
-            self.ends, self.pools = ends, pools
+            self.ends, self.pools, self.longsel = ends, pools, longsel
 
     def periods(self) -> tuple[int, ...]:
         """(and one past QSA's dense positions, where every step selects, ``decode.qsa``: its sub-steps' flag)"""
@@ -861,16 +868,18 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             self.ends = self.pools = True
             self._transaction(self._key(16, logits, pass_subs(2)))
             return
-        for ends, pools in itertools.product((True, False) if self.blocks else (True,),
-                                             (True, False) if self.qsa and self.POOL_SKIP else (True,)):
-            self.ends, self.pools = ends, pools
+        for ends, pools, longsel in itertools.product((True, False) if self.blocks else (True,),
+                                                      (True, False) if self.qsa and self.POOL_SKIP else (True,),
+                                                      (False, True) if self._longsel(self.max_positions - 1, S)
+                                                      else (False,)):
+            self.ends, self.pools, self.longsel = ends, pools, longsel
             super().prepare(S, logits, start)
-        self.ends = self.pools = True
+        self.ends, self.pools, self.longsel = True, True, False
 
     def prepare_joint(self) -> None:
         """(several sequences) Build the transactions of the steps of several parts (``_step_parts``: all the design's
         slots) and their patch tables: one per number of sequences in the step."""
-        self.ends = self.pools = True
+        self.ends, self.pools, self.longsel = True, True, False
         for k in range(2, self.sequences + 1):
             st = self._transaction(self._key(self.SLOTS, True, pass_subs(k)))
             self.gdn_steps.chain_table(st)
@@ -884,7 +893,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             return
         if self.blocks:
             self.ends = p % 8 + S >= 8
-        self.pools = self._pools(p, S)
+        self.pools, self.longsel = self._pools(p, S), self._longsel(p, S)
         super().patch_ahead(S, p)
         self._round = True
 
@@ -1049,7 +1058,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         if self._metas_s != (S, self.start):
             self._metas(S)
         self._set_branch(branch, position, S)
-        self.pools = self._pools(position, S)
+        self.pools, self.longsel = self._pools(position, S), self._longsel(position, S)
         if self.blocks:  # (the block's lanes before the step; the step's words do not depend on commit)
             assert position == cur.gnext, (position, cur.gnext)
             self.ends = position % 8 + S - (branch[1] if branch else 0) >= 8
@@ -1117,7 +1126,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
                 cur.gpos, cur.committed = q.position, False
                 cur.parts = sum(r.seq == q.seq for r in parts)
         self.ends = len(parts) > 1 or parts[0].position % 8 + parts[0].n >= 8
-        self.pools = True
+        self.pools, self.longsel = True, any(self._longsel(q.position, q.n) for q in parts)
         self._kept_rows = keep
         self.gdn_steps.set_chain_words(parts)
         self._write_loadr(x)

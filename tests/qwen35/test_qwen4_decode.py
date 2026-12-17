@@ -29,7 +29,8 @@ slots: single bfp16), the k groups' sums rounded to bf16; fp32 outputs; the rest
   cursor jumped there, the attention layer's block keys drawn from ``POOL`` random ones) with the model's top of 512
   blocks: the select's keys past its x panels' in the helper's scratch, the threshold's ties across both; there QSA's
   gather (``decode.qsa_gather``) gives the masked form's logits and streams bit for bit, and steps of several slots
-  those of steps of one on the same design (``LONG_STEPS``: 4 slots; 8 slots across a group of the caches).
+  those of steps of one on the same design (``LONG_STEPS``: 4 slots; 8 slots across a group of the caches), and the
+  select streamed (``qsa.LONG_M``: the long form past 64K positions) the bits of the select that holds the row.
 
 Each in steps of one slot, of 3 and of 4 (after one of 2) on the design of 4 slots, and in steps of 5 .. 8 and of 1 .. 4
 and 6 on the design of 8 (``SIZES``): the Engram a pass per slot (the last slot of a step of 4 reads its first's history
@@ -384,18 +385,18 @@ def lsteps(request: pytest.FixtureRequest) -> str:
 
 
 @functools.cache
-def long_run(gather: bool, steps: tuple[int, ...], slots: int) -> dict | Exception:
+def long_run(gather: bool, steps: tuple[int, ...], slots: int, streamed: bool = False) -> dict | Exception:
     try:
-        return _long_run(gather, steps, slots)
+        return _long_run(gather, steps, slots, streamed)
     except Exception as e:  # noqa: BLE001
         return e
 
 
-def _long_run(gather: bool, steps: tuple[int, ...], slots: int) -> dict:
+def _long_run(gather: bool, steps: tuple[int, ...], slots: int, streamed: bool) -> dict:
     """The slice's steps of ``steps`` slots from position ``LONG`` on, on the design of ``slots`` slots (the cursor
     jumped there; the attention layer's block keys drawn from ``POOL`` random ones, the model's top; its caches' history
-    random), QSA's gather on or off (``qsa.GATHER``): per step its queries, block keys and bits, its logits and streams
-    (out), the gather's words against the host's model (``gather_check``)."""
+    random), QSA's gather on or off (``qsa.GATHER``), the select streamed or not (``qsa.LONG_M``): per step its queries,
+    block keys and bits, its logits and streams (out), the gather's words against the host's model (``gather_check``)."""
     require(MODEL)
     require_name(QWEN4)
     tokens, G = chat()
@@ -403,6 +404,8 @@ def _long_run(gather: bool, steps: tuple[int, ...], slots: int) -> dict:
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(HcTransfers, "KEEP", True)
         mp.setattr(qsa_module, "GATHER", gather)
+        if streamed:
+            mp.setattr(qsa_module, "LONG_M", 1)
         ov = QwenOverlay(g, layers=LAYERS, vocab=4096, max_positions=LONG + 64, slots=slots)
         emb = Engram(g, ov.cfg.engram).embed(tokens[:sum(steps)])
         ov.load()
@@ -482,11 +485,11 @@ def gather_check(ov: QwenOverlay, p: int, S: int) -> None:
             assert data == ents and rd == QR.reads(ents) and lock == QG.DONE and most <= 3, (p, u, c, lock, most)
 
 
-def long(lsteps: str, gather: bool = True, ones: bool = False) -> dict:
+def long(lsteps: str, gather: bool = True, ones: bool = False, streamed: bool = False) -> dict:
     """``long_run``'s of ``LONG_STEPS[lsteps]`` (``ones``: as many steps of one slot on the same design), its failure
     raised again."""
     steps, slots = LONG_STEPS[lsteps]
-    r = long_run(gather, (1,) * sum(steps) if ones else steps, slots)
+    r = long_run(gather, (1,) * sum(steps) if ones else steps, slots, streamed)
     if isinstance(r, Exception):
         raise r
     return r
@@ -503,6 +506,18 @@ def test_qsa_selection_long(lsteps: str) -> None:
     """The long run's bits (``check_selection``) with the model's top."""
     r = long(lsteps)
     check_selection(r["sel"], r["top"])
+
+
+def test_qsa_select_streamed(lsteps: str) -> None:
+    """The long run with the select streamed past one K16 object (``qsa.LONG_M``: the long form, ``hlong``, of the
+    rows past 64K positions) against the select that holds the row: the same bits, logits and streams."""
+    got, want = long(lsteps, streamed=True), long(lsteps)
+    for (p, S, *_, bg), (*_, bw) in zip(got["sel"], want["sel"], strict=True):
+        np.testing.assert_array_equal(bg, bw, err_msg=f"p {p} S {S}: bits")
+    for t, ((lg, xs), (lw, xw)) in enumerate(zip(got["out"], want["out"], strict=True)):
+        np.testing.assert_array_equal(lg, lw, err_msg=f"step {t}: logits")
+        for i, (x, y) in enumerate(zip(xs, xw, strict=True)):
+            np.testing.assert_array_equal(x, y, err_msg=f"step {t}: combine {i}'s streams")
 
 
 def test_qsa_gather_long(lsteps: str) -> None:
