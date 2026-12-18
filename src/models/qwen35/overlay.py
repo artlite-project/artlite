@@ -304,10 +304,11 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         # (chunkwise) whether the step's chain ends its block: its state panels drain (``_variant``); a step of several
         # sequences: every chain does (``_step_parts``)
         self.ends = True
-        # (QSA) whether the step's positions complete a block, whose pooled key the step then makes (``_variant``; a
-        # step that completes none would only write the last complete block's record again: ``QsaTransfers.pooled``)
+        # (QSA, set by ``_run`` from the step's positions) whether they complete a block, whose pooled key the step then
+        # makes (``_variant``; a step that completes none would only write the last complete block's record again:
+        # ``QsaTransfers.pooled``), and whether the step's select streams the rows (``decode.qsa``'s ``hlong``)
         self.pools = True
-        self.longsel = False  # (QSA) whether the step's select streams the rows (``_variant``, ``decode.qsa``'s ``hlong``)
+        self.longsel = False
         self.gdn_steps, self.attn_steps, self.moe_steps = GdnTransfers(self), AttentionSteps(self), MoeTransfers(self)
         # (QSA, ``decode.qsa``: of the attention layers in the overlay's)
         self.qsa = QsaTransfers(self) if cfg.hc and cfg.indexer_heads and any(cfg.attention[L] for L in self.layers) \
@@ -1058,7 +1059,6 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         if self._metas_s != (S, self.start):
             self._metas(S)
         self._set_branch(branch, position, S)
-        self.pools, self.longsel = self._pools(position, S), self._longsel(position, S)
         if self.blocks:  # (the block's lanes before the step; the step's words do not depend on commit)
             assert position == cur.gnext, (position, cur.gnext)
             self.ends = position % 8 + S - (branch[1] if branch else 0) >= 8
@@ -1126,7 +1126,6 @@ class QwenOverlay(ParoSteps, ModelOverlay):
                 cur.gpos, cur.committed = q.position, False
                 cur.parts = sum(r.seq == q.seq for r in parts)
         self.ends = len(parts) > 1 or parts[0].position % 8 + parts[0].n >= 8
-        self.pools, self.longsel = True, any(self._longsel(q.position, q.n) for q in parts)
         self._kept_rows = keep
         self.gdn_steps.set_chain_words(parts)
         self._write_loadr(x)
@@ -1142,7 +1141,13 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         return out.rows(sel) if isinstance(out, Screened) else out[sel]
 
     def _run(self, S: int, position: int | tuple[Part, ...], logits: bool) -> np.ndarray | None:
-        """(a step that ``patch_ahead`` patched patches none ahead itself: ``STEPS_AHEAD``)"""
+        """(QSA's variant from the step's positions, ``pools`` and ``longsel``, whichever ``step`` runs it, a drafter's
+        too; a step of parts pools in any case. A step that ``patch_ahead`` patched patches none ahead itself:
+        ``STEPS_AHEAD``)"""
+        if isinstance(position, tuple):
+            self.pools, self.longsel = True, any(self._longsel(q.position, q.n) for q in position)
+        else:
+            self.pools, self.longsel = self._pools(position, S), self._longsel(position, S)
         ahead, self.AHEAD = self.AHEAD, self.AHEAD and not self._round
         self._round = False
         try:

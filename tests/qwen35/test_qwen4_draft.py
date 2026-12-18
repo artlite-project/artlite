@@ -12,7 +12,9 @@ steps of S rows from position 0 (``STEPS``):
 - steps of 3 and 4 rows give the h, head inputs and logits of steps of one, bit for bit (the eh passes' drains into a
   step's lanes; the decode's steps of S slots are S steps of one);
 - the prompt's records from the prefill (``prefill_hc.HcDraftPrefill``, ``test_draft_prefill``) against those of
-  drafter steps.
+  drafter steps;
+- steps of 4 rows across 64K positions give the selections, h, head inputs and logits of steps of one, bit for bit
+  (``test_draft_past_64k``): the select's long form against the select that holds the row, the attention's pieces.
 
 The block's mixers are Q5_K (the model's Q8_0 and Q6_K), whose decode tiles hold d and dmin as bf16: the decode's
 arithmetic (``test_qwen4_decode.Emulation``, which the drafter's mixers meet within 5e-4) puts the attention's input 3.1%
@@ -23,8 +25,12 @@ llama.cpp's to 6e-7."""
 import numpy as np
 import pytest
 
+from artlite.decode import attn256 as A1
+from artlite.decode import qsa as qsa_module
+from artlite.decode.kv import kv_groups
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import QwenConfig, qwen4_gguf
+from artlite.operators.bfp16 import block_bytes
 from models.qwen35.draft import QwenDraft, draft_formats, draft_gate_up
 from models.qwen35.overlay import QwenOverlay
 from models.qwen35.prefill_hc import HcPrefill
@@ -45,6 +51,12 @@ CLEAR = 0.3
 STEPS = (1, 3, 4)
 PREFILL_TOL = 5e-2  # (logits 3.4%, h 3.6%, head input 4.0%: ``test_draft_prefill``)
 PREFILL_KEY_TOL = 0.025, 0.075  # (``test_qwen4_prefill``'s QSA keys)
+EDGE = 65504  # (``test_draft_past_64k``'s first position: a group of the caches before 65536)
+# (its steps: 28 positions in steps of 4, a step of one, a step of 4 whose last slot is 65536, which selects in the long
+# form where steps of one at its first 3 slots hold the row in L1, then steps of 4 across group 2051, past which the
+# attention comes in pieces)
+EDGE_STEPS = (4,) * 7 + (1, 4) + (4,) * 25
+EDGE_POOL = 97  # (the attention layer's distinct block keys before EDGE: ``test_qwen4_decode``'s ``POOL``)
 
 
 @pytest.fixture(scope="module")
@@ -177,3 +189,57 @@ def test_draft_prefill() -> None:
           f"{keys.mean():.2e} max {keys.max():.2e}")
     assert max(e) < PREFILL_TOL and a[0].argmax() == b[0].argmax(), (e, a[0].argmax(), b[0].argmax())
     assert keys.mean() < PREFILL_KEY_TOL[0] and keys.max() < PREFILL_KEY_TOL[1]
+
+
+def test_draft_past_64k() -> None:
+    """The drafter's steps of ``EDGE_STEPS`` from ``EDGE`` on (its attention layer's history random, the block keys
+    before EDGE drawn from ``EDGE_POOL`` random ones) against steps of one at the same positions: each slot's selection
+    of its complete blocks, its h, head input and logits bit for bit. The step across 65536 selects in the long form
+    (``decode.qsa``'s ``hlong``, the overlay's ``longsel``) where the steps of one before 65536 hold the row; past group
+    2050 the attention comes in pieces (``attn256.AttnShape.pieces``)."""
+    require(MODEL)
+    g = GGUFFile(MODEL)
+    n = sum(EDGE_STEPS)
+    target = QwenOverlay(g, layers=[0, 3], vocab=4096, max_positions=EDGE + 160, formats=draft_formats(g),
+                         gu=draft_gate_up(g), drafts=True)
+    draft = QwenDraft(target, g)
+    target.load()
+    draft.load()
+    q, L, dev, ash = draft.qsa, draft.L, draft.dev, draft.ash
+    p = EDGE + sum(EDGE_STEPS[:8])
+    assert qsa_module.Shape.of(p, 4).long and not qsa_module.Shape.of(65535, 1).long
+    assert ash.pieces((EDGE + n - 1) // A1.POS_PER_GROUP) > 1
+    rng = np.random.default_rng(0)
+    nr = -(-draft.max_positions // (qsa_module.RING * qsa_module.KEYS))  # (records of KEYS blocks: [d-block][key][9 B])
+    keys = rng.standard_normal((EDGE_POOL, q.dim)).astype(np.float32)[rng.integers(EDGE_POOL, size=qsa_module.KEYS * nr)]
+    keys[EDGE // qsa_module.RING - 1] = 0  # (a step of one at EDGE pools the block before it again: from a zero ring)
+    recs = block_bytes(keys.reshape(nr, qsa_module.KEYS, -1, 8)).transpose(0, 2, 1, 3).reshape(-1)
+    kv = [kv_groups(*rng.standard_normal((2, EDGE, A1.HD)).astype(np.float32), draft.T, 1, dmajor=True)
+          for _ in range(ash.kvh)]
+    emb = rng.standard_normal((n, draft.H)).astype(np.float32)
+    h = rng.standard_normal((n, draft.h_width)).astype(np.float32)
+
+    def run(steps: tuple[int, ...]) -> list[tuple]:
+        draft.reset()
+        gobj = dev.view("GOBJ")
+        gobj[q.recs[L]:q.recs[L] + recs.size] = recs
+        for r in range(q.nring):
+            gobj[q.idx[L, r]:q.idx[L, r] + q.ring] = 0
+        dev.flush("GOBJ")
+        for k, gr in enumerate(kv):
+            o = draft.kv_off[L] + k * ash.head_bytes
+            dev.view("KV")[o:o + gr.nbytes] = gr.reshape(-1)
+        dev.flush("KV")
+        out, t = [], 0
+        for S in steps:
+            p = EDGE + t
+            lg = draft.step(emb[t:t + S], h[t:t + S], p)
+            bits = q.selection(S, (p + S) // qsa_module.RING)
+            out += [(p + s, bits[s, :(p + s + 1) // qsa_module.RING], lg[s].view(np.uint16).copy(),
+                     draft.hidden_state(s), draft.head_input(s)) for s in range(S)]
+            t += S
+        return out
+
+    for (p, *got), (_, *want) in zip(run(EDGE_STEPS), run((1,) * n), strict=True):
+        for what, a, b in zip(("selection", "logits", "h", "head input"), got, want, strict=True):
+            np.testing.assert_array_equal(a, b, err_msg=f"position {p}: {what}")
