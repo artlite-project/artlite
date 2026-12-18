@@ -442,6 +442,13 @@ class _Reads:
         want = [e for e, _ in batches[0]]
         if self._ahead is not None and self._ahead[0] == L and set(want) <= set(self._ahead[1]):
             job, views = self._ahead[2:]
+        elif len(batches) == 1 and ahead is None:  # (a decode's misses: read here, no hand-off to the read thread)
+            if self._ahead is not None:
+                self._ahead[2].result()
+            self._layer(L)  # (the buffers sized for its experts)
+            buf = self._bufs[self._next]
+            self._next ^= 1
+            views, job = self._read(L, want, buf), _DONE
         else:
             if self._ahead is not None:
                 self._ahead[2].result()
@@ -470,6 +477,10 @@ class _Reads:
                     tensors = [got[t[0], e].reshape(t[2], t[3]) for t in ts]
                     blocks.append((*x[:8], at + rel, x[9], tensors, np.ascontiguousarray(rows), *x[12:]))
             _pack_tiles(pool.out, blocks, **kw)
+
+
+_DONE: Future = Future()
+_DONE.set_result(None)
 
 
 def _aligned(n: int) -> np.ndarray:
