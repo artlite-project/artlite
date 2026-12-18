@@ -321,8 +321,8 @@ class FlintPrefill(ChunkPrefill):
     def _external(self) -> set[str]:
         return set().union(*(d.external() for d in self.drafters))
 
-    def _buffers(self) -> dict[str, object]:
-        return super()._buffers() | {k: v for d in self.drafters for k, v in d.buffers().items()}
+    def _buffers(self, copy: int = 0) -> dict[str, object]:
+        return super()._buffers(copy) | {k: v for d in self.drafters for k, v in d.buffers().items()}
 
     def _bind(self) -> None:
         """The norms' weights (NP), the q / k norms' weights (NW), the sinks (SK), the cos / sin tables (CSS, CSF); the

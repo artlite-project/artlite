@@ -93,25 +93,27 @@ stderr counts each kind's draft tokens and the accepted ones.
 `--moe-slots` trades speed for memory on a machine whose RAM does not hold the model, as llama.cpp's MoE cache does
 (`--moe-cache-mib`), but every expert still runs on the NPU. The weights hold N of each MoE layer's experts; an expert
 that a token routes to and that no slot holds is packed from the model file into the least recently used slot, between
-the decode step's layers. A prompt packs the experts that no slot holds into a ring of two layers' experts while the
-NPU computes the layers before (a prompt of fewer than 320 tokens: the ones it uses, as each layer routes), and the
+the decode step's layers. A prompt packs the experts that no slot holds into a ring of two layers' experts while the NPU
+computes the layers before (a prompt of fewer than 320 tokens: the ones it uses, as each layer routes; one of more than
+4096 tokens runs its chunks two at a time, layer by layer, so that a layer's experts are packed once for both), and the
 slots then take each layer's most used experts. Every routed expert runs, so the text is the one with all experts in
 memory. Qwen4 35B-A3B UD-IQ4_XS at 128 of 256 slots (Strix Halo): 11.5 GB of weights instead of 20.1; loaded, the
 process holds 14.5 GB instead of 22.8 for a 1K prompt and 15.9 instead of 25.4 for a 32K one (a prompt adds the file
-pages it reads: reclaimable); decode 18.8 tokens/s at 1K instead of 21.3 and 17.6 at 32K instead of 20.0. A prompt
-of 8K tokens or more takes about as long as with all experts in memory (8K: 5.6 s; 32K: 25.3 s instead of 24.4),
-shorter ones 1.1-1.25x as long (1K: 1.15 s instead of 1.05); the first prompt after loading also fills the slots
-(1K: 1.4 s). A miss costs ~0.2 ms while the system's file cache holds the model file, ~1.5 ms read from the disk; the
-summary on stderr counts them. It runs without a drafter, one sequence at a time.
+pages it reads: reclaimable); decode 18.8 tokens/s at 1K instead of 21.3 and 17.6 at 32K instead of 20.0. A prompt of 8K
+tokens or more takes about as long as with all experts in memory (8K: 5.6 s; 32K: 24.5 s instead of 24.4), shorter ones
+1.1-1.25x as long (1K: 1.15 s instead of 1.05); the first prompt after loading also fills the slots (1K: 1.4 s). A miss
+costs ~0.2 ms while the system's file cache holds the model file, ~1.5 ms read from the disk; the summary on stderr
+counts them. It runs without a drafter, one sequence at a time.
 
 Without `--moe-slots`, a model whose weights do not fit the free memory beside the session's other memory (its KV
 cache, the prompt's buffers, the process's own, and 1 GiB to spare, as llama.cpp's `--fit`) takes the most slots that
 fit, and no drafter; the load line says so. Where the file's experts exceed 1.2 times the free memory, the system's
 file cache could not keep them, so they are read past it (direct I/O, as llama.cpp's MoE cache: `ARTLITE_DIRECT_IO`),
 which on Strix Halo's SSD makes a prompt 2.8x and a step 5% faster than reads through the file cache. In a cgroup of
-16 GiB with the model file not cached, Qwen4 35B-A3B UD-IQ4_XS takes 141 slots for a 1K prompt, 134 for 32K and 127
-for 64K: decode 15.2, 14.5 and 14.1 tokens/s; a prompt of 8K tokens in 6.6 s, 32K in 32.8 s and 64K in 73.7 s; 1K in
-2.1 s (4.6 s as the first prompt, which also fills the slots).
+16 GiB with the model file not cached, Qwen4 35B-A3B UD-IQ4_XS takes 140 slots for a 1K prompt, 133 for 32K and 126
+for 64K: decode 15.4, 14.4 and 14.3 tokens/s; a prompt of 8K tokens in 6.0 s, 32K in 26.7 s and 64K in 61.0 s
+(1.06-1.1x as long as with all experts in memory); 1K in 2.1 s (4.6 s as the first prompt, which also fills the
+slots).
 
 ## Images
 

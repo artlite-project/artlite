@@ -30,6 +30,14 @@ row of x through the overlay, ``QwenOverlay.logits_of``).
 The control code is assembled on the host from one library ELF and runs in pieces of whole layers
 (``prefill.chunks.ChunkPrefill``).
 
+Groups: an expert pool's prompt (``moe.pool``) runs its chunks of ``AHEAD_TOKENS`` or more layer-major in groups of up
+to ``GROUP_CHUNKS`` (``run_group``), so that a layer's experts that the slots do not hold are packed once per group,
+not once per chunk: per layer each chunk's items in turn, in one program. Each chunk of a group has its own copies of
+the buffers a layer hands on to the next (``CARRIED``: the residual and the next layer's input panels), the other
+buffers are the layer's and shared. Before each (layer, chunk) slice, once the slice before it has ended, the host sets
+the chunk's parameters, its GDN layer's conv states from the slice of the chunk before (``_conv_layer``) and, at the
+first layer, its input (``_enter``); the caches and states are a layer's own, and each layer sees the chunks in order.
+
 A GEMM writes whole MAC tiles (GemmQd: 288 rows for 256 tokens): its padding rows land on the next sub-chunk's first
 rows, which the next sub-chunk's GEMM writes afterwards (the last's in the buffers' padding); a projection in P parts
 writes [part 0 | part 1 | ..] per sub-chunk, in slots of the largest part's C (the norm's d_stride). Every buffer of
@@ -80,11 +88,14 @@ import dataclasses
 import functools
 import math
 from collections.abc import Callable
+from concurrent.futures import Future
 from types import SimpleNamespace
 
 import numpy as np
 from ml_dtypes import bfloat16
 
+from artlite.gemm.pacing import PACE
+from artlite.moe.pool import AHEAD_TOKENS, GROUP_CHUNKS
 from artlite.moe.prefill import MoEPrefill
 from artlite.operators.design import COLS
 from artlite.operators.fused.layout import parse_name
@@ -140,6 +151,7 @@ class QwenPrefill(ChunkPrefill):
 
     SUB, SMALL, MAX_T, MIN_TOKENS, NAME, KV_PAD = SUB, SMALL, MAX_T, 3, "qwen_prefill", KV_PAD
     SHARED_KV_RANGE = True  # (the attention's QA_KV, QA_OFF: one range for every size)
+    CARRIED = ("PX", "PXN")  # (the residual, the next layer's input norm's panels)
     TAP_X = "PX"  # (the rows of a DFlash2 drafter's tap layer's input: the residual at the layer's start)
 
     def __init__(self, overlay: QwenOverlay, *, sizes: tuple[int, ...] | None = None, draft: object = None,
@@ -217,6 +229,13 @@ class QwenPrefill(ChunkPrefill):
         # that no reset zeroes its states: ``run``)
         self.fresh_sizes = tuple(T for T in self.pack_sizes if T <= SUB) if not cfg.causal and self.gdn else ()
         self._starts: dict[int | tuple[str, int], list[int]] = {}
+        # (an expert pool's prompt: its chunks layer-major in groups, each visit's experts packed once, ``run_group``;
+        # PARO: the next layer's rotated copies too)
+        self.together = GROUP_CHUNKS if self.img.pool and cfg.causal else 1
+        if self.paro:
+            self.CARRIED = (*self.CARRIED, "XR")
+        self._groups: dict[tuple, tuple[list, list[tuple[int, int, int, int]]]] = {}  # (``_group_program``)
+        self._pm: tuple[int, int] | None = None  # (PM's chunk size and valid tokens as a group's slices wrote it)
         self._rows()
         self._library()
         self.runlists |= {("fresh", T): self._runlist_of(T, fresh=True) for T in self.fresh_sizes}
@@ -702,14 +721,14 @@ class QwenPrefill(ChunkPrefill):
     def _external(self) -> set[str]:
         return set().union(*(d.external() for d in self.drafters))
 
-    def _program(self, key: int | tuple) -> list[tuple[int, list[int]]]:
+    def _program(self, key: int | tuple, copy: int = 0) -> list[tuple[int, list[int]]]:
         """(a chunkwise GDN core of 4: the GDN states in the half that the overlay's next position's block starts from,
         ``GdnCursor.half``)"""
         ov = self.ov
         if not (ov.blocks and ov.cur.gcur):
-            return super()._program(key)
+            return super()._program(key, copy)
         h = ov.cur.gcur  # (of two halves, or of three: an overlay of 16 slots)
-        k1 = ("half", h, key)
+        k1 = ("half", h, key, copy)
         if k1 not in self._items:
             def other(name: str) -> str:
                 base, a, b = parse_name(name)
@@ -717,11 +736,11 @@ class QwenPrefill(ChunkPrefill):
 
             rk, reps = self._repeats(key)
             rl = [(op, *map(other, names)) for op, *names in self.runlists[rk]]
-            self._items[k1] = self.lib.items(rl, self._buffers(), repeats=reps)
+            self._items[k1] = self.lib.items(rl, self._buffers(copy), repeats=reps)
         return self._items[k1]
 
-    def _buffers(self) -> dict[str, object]:
-        return super()._buffers() | {k: v for d in self.drafters for k, v in d.buffers().items()}
+    def _buffers(self, copy: int = 0) -> dict[str, object]:
+        return super()._buffers(copy) | {k: v for d in self.drafters for k, v in d.buffers().items()}
 
     def _conv_index(self) -> None:
         """The GHDR bytes of the GDN layers' conv states (3 rows x the column's channels, bf16) and their places in CVL
@@ -748,6 +767,20 @@ class QwenPrefill(ChunkPrefill):
         cvl = dev.view("CVL").view(np.uint16)
         cvl[self._cv_dst] = dev.view("GHDR").view(np.uint16)[self._cv_src]
         dev.flush("CVL", 0, 2 * (int(self._cv_dst.max()) + 1))
+        self._cvl_zero = False
+
+    def _conv_layer(self, i: int) -> None:
+        """CVL's rows of GDN layer index i from GHDR (``_conv_states``' of one layer: a group's chunk after its first,
+        from the conv state that the chunk before left)."""
+        dev, ov = self.ov.dev, self.ov
+        L, m = self.gdn[i], len(self._cv_src) // len(self.gdn)
+        dev.fetch("GHDR", ov.ghdr[L], COLS * ov.hslot)
+        cvl = dev.view("CVL").view(np.uint16)
+        dst = self._cv_dst[i * m:(i + 1) * m]
+        cvl[dst] = dev.view("GHDR").view(np.uint16)[self._cv_src[i * m:(i + 1) * m]]
+        rb = self.rb_g["gdn_in"]
+        assert 3 * i * rb <= 2 * dst.min() and 2 * dst.max() < 3 * (i + 1) * rb, i
+        dev.flush("CVL", 3 * i * rb, 3 * rb)
         self._cvl_zero = False
 
     def _conv_zero(self) -> None:
@@ -833,6 +866,127 @@ class QwenPrefill(ChunkPrefill):
             pool.finish()
         for d in self.drafters:
             d.after(dev, p0, n, T)
+
+    @staticmethod
+    def carried_bytes(cfg: object) -> int:
+        """Bytes of a group's chunk's copies of the ``CARRIED`` buffers at ``MAX_T`` tokens (the residual, the norm's
+        panels: ``Qwen``'s fit to the free memory)."""
+        return MAX_T * cfg.hidden_size * (2 * 8 + 9) // 8
+
+    def joins(self, n: int) -> bool:
+        """Whether a chunk of n valid tokens runs in a group (``run_group``: an expert pool's, whose visits' experts are
+        packed ahead, ``ExpertPool.chunk``)."""
+        return self.together > 1 and n >= AHEAD_TOKENS
+
+    def run_group(self, chunks: list[tuple[np.ndarray | Future, int, int]], p0: int) -> None:
+        """Chunks from position p0, each (x, its valid tokens n, its size T; x as ``run``'s, or its Future, staged at
+        the chunk's first layer), layer-major together (module docstring's "groups"). Leaves the last chunk's output as
+        ``run`` does."""
+        self._run_group(self._group_chunks(chunks, p0))
+
+    def _group_chunks(self, chunks: list[tuple[np.ndarray | Future, int, int]], p0: int) -> list[SimpleNamespace]:
+        """A group's chunks: per chunk its copy c, input x, position, valid tokens, size, program key, split key, cos /
+        sin row, parameters."""
+        out = []
+        for c, (x, n, T) in enumerate(chunks):
+            T = self._size(n, p0, T)
+            key = self._chunk_key(T, p0)
+            cs = self._cs_row(p0, n) if self.att else None
+            params = self.params(T, p0, n, cs)
+            out.append(SimpleNamespace(c=c, x=x, p0=p0, n=n, T=T, key=key, sk=self._split_key(T, key), cs=cs,
+                                       params={**params, PACE: self.pace_ready()} if self.paced else params))
+            p0 += n
+        return out
+
+    def _group_program(self, cs: list[SimpleNamespace]) -> tuple[list, list[tuple[int, int, int, int]]]:
+        """A group's program (``_run_group``): per layer each chunk's items in turn, on its copies (``_program``), the
+        first layer's with the chunk's first items, the last's with its last; and its slices (first item, layer index,
+        chunk, the chunk program's first item)."""
+        ov = self.ov
+        k = (tuple(ch.key for ch in cs), ov.seq, ov.cur.gcur if ov.blocks else 0)
+        if k not in self._groups:
+            progs = [self._program(ch.key, ch.c) for ch in cs]
+            items: list = []
+            slices = []
+            for i in range(len(self.layers)):
+                for ch, prog in zip(cs, progs, strict=True):
+                    st = self._starts[ch.sk]
+                    a, b = st[i] if i else 0, st[i + 1] if i + 1 < len(self.layers) else len(prog)
+                    slices.append((len(items), i, ch.c, a))
+                    items += prog[a:b]
+            if len(self._groups) >= 16:  # (a long prompt's: its windows' variants)
+                self._groups.clear()
+            self._groups[k] = (items, slices)
+        return self._groups[k]
+
+    def _run_group(self, cs: list[SimpleNamespace]) -> None:
+        """Run a group's chunks (``_group_chunks``) in one program (``_group_program``): a host function before each
+        slice, after the slice before it ended (``_enter``: the chunk's parameters, its conv states, its input; the slice
+        before's ``_leave``), the MoE layers' host steps with the chunk's buffers, the pool's visits routed once per
+        chunk (``ExpertPool.chunk``'s ``routings``)."""
+        dev, lib, pool = self.ov.dev, self.lib, self.ov.expert_pool
+        assert 1 < len(cs) <= self.together and not self.drafters and pool is not None, len(cs)
+        assert all(self.joins(ch.n) for ch in cs) and not (cs[0].p0 == 0 and cs[0].T in self.fresh_sizes)
+        if self.gdn:
+            self._pm = None  # (``run`` writes PM too)
+            if cs[0].p0 == 0:
+                self.ov.conv.fresh()
+                self._conv_zero()
+            else:
+                self.ov.conv.for_prefill()  # (the GDN states' half: the program's, ``_program``)
+                self._conv_states()
+        items, slices = self._group_program(cs)
+        bufs = [self._buffers(ch.c) for ch in cs]
+        hooks: dict[int, Callable[[], None]] = {}
+        splits = []
+        last = None
+        marks = [dict(self._moe_marks.get(ch.sk, ())) for ch in cs]
+        for start, i, c, a in slices:
+            L, ch = self.layers[i], cs[c]
+            hooks[start] = functools.partial(self._enter, i, ch, last)
+            last = (i, ch)
+            if L in marks[c]:  # (the MoE block's pieces, its host steps)
+                at = [start + j - a for j in marks[c][L]]
+                splits += at
+                hooks[at[1]] = functools.partial(self.moe.host_route, L, n=ch.n, T=ch.T, dev=dev, lib=lib, pool=pool,
+                                                 bufs=bufs[c])
+                hooks[at[2]] = functools.partial(self.moe.host_streams, L, n=ch.n, T=ch.T, dev=dev, lib=lib)
+        pool.chunk(list(marks[0]), min(ch.n for ch in cs), routings=len(cs))
+        self.ov.ready()
+        self.dispatches = lib.run(items, splits=[*splits, *hooks], bufs=list({id(b): b for bs in bufs
+                                                                              for b in bs.values()}.values()),
+                                  hooks=hooks, synced={s for s, *_ in slices}, guest=self.guest)
+        self._leave(*last)
+        pool.finish()
+        dev.stale = True
+        self.ov.vring.from_prefill.update(self.kv_layers)
+        self._last_copy = cs[-1].c
+
+    def _enter(self, i: int, ch: SimpleNamespace, before: tuple[int, SimpleNamespace] | None) -> None:
+        """Before a group's slice of layer index i of chunk ch (the slice before it ended): that slice's ``_leave``, the
+        chunk's parameters, PM, its GDN layer's conv states (``_conv_layer``: a chunk after the group's first), its cos
+        / sin rows past the text positions, its input (the first layer's)."""
+        if before is not None:
+            self._leave(*before)
+        dev, L = self.ov.dev, self.layers[i]
+        self.lib.set_params(ch.params)
+        if self.gdn:
+            if self._pm != (ch.T, ch.n):
+                m = np.arange(ch.T) < ch.n
+                dev.view("PM").view(np.float32)[:m.size] = m
+                dev.flush("PM", 0, 4 * m.size)
+                self._pm = (ch.T, ch.n)
+            if ch.c and L in self.gdn:
+                self._conv_layer(self.gdn.index(L))
+        if self.att and ch.cs == self.ov.max_positions:  # (rows past the text positions: the chunk's own)
+            self._cs_row(ch.p0, ch.n)
+        if i == 0:
+            x = ch.x.result() if isinstance(ch.x, Future) else ch.x
+            assert x.shape[0] == ch.n, (x.shape, ch.n)
+            self._stage_px(x, ch.T, bfloat16, copy=ch.c)
+
+    def _leave(self, i: int, ch: SimpleNamespace) -> None:
+        """After a group's slice of layer index i of chunk ch: the model's host work of the layer's outputs."""
 
     def run_packed(self, x: np.ndarray, p0: int, pos: np.ndarray, lo: np.ndarray, T: int = 0) -> None:
         """A packed chunk of size T at position p0 (default: the smallest of ``packed_sizes(p0)`` that holds x): x (n,

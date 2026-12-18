@@ -119,6 +119,8 @@ class ChunkPrefill:
     SHARED_KV_RANGE: ClassVar[bool] = False  # the chunk sizes' attention offsets are one runtime parameter
     KV_PAD: ClassVar[int]  # positions the overlay's KV arguments extend past the caches (its ``KV_PAD``)
     PIECES_KEPT: ClassVar[int] = Library.PIECES_KEPT  # bytes of its library's assembled pieces kept
+    CARRIED: ClassVar[tuple[str, ...]] = ()  # buffers a chunk's layers hand on to the next layer (its residual): a
+    # copy of each per chunk of a group (``together``)
     CFG_S: ClassVar[float]  # the time model's constants (``_layer_static``): a ConfigureOp,
     WEIGHT_S: ClassVar[float]  # a byte of a layer's weights per sub-chunk
 
@@ -145,11 +147,14 @@ class ChunkPrefill:
         # what a chunk lets in between its pieces (``Library.run``'s: the steps of the model's other sequences), or None
         self.guest: Guest | None = None
         self._last_pack: tuple[tuple, Packing] | None = None  # (``pack``'s last request and plan)
-        self._items: dict[tuple[int | tuple[str, int], int], list] = {}  # (a program's items, per sequence: ``_program``)
+        self._items: dict[tuple, list] = {}  # (a program's items, per sequence and copy: ``_program``)
         self._static_s: dict[tuple[int, float], float] = {}  # (``_layer_static`` by layer and sub-chunks)
         self.dispatches = 0  # (the last chunk's)
+        self._last_copy = 0  # (the copy of the ``CARRIED`` buffers the last chunk ran on: a group's last chunk's)
         self.bound = False
         self.pace: int | None = None  # (the PACE word, once resolved: ``pace_ready``)
+        self.together = 1  # (chunks a prompt may run layer-major together, each with copies of the ``CARRIED`` buffers
+        # of its own: a model's, set before ``_library``)
 
     def _library(self) -> None:
         """The runlists of the chunk sizes, the prefill's own buffers, the library of their operators."""
@@ -256,6 +261,7 @@ class ChunkPrefill:
                     end = start if spec.bound else spec.nbytes if end is None else end
                     own[base] = max(own.get(base, 0), end)
         self._own_sizes(own)
+        own |= {self._copy(name, c): own[name] for c in range(1, self.together) for name in self.CARRIED}
         self.own = {n: rup(v, 4096) for n, v in own.items()}
 
     def _own_sizes(self, own: dict[str, int]) -> None:
@@ -266,31 +272,39 @@ class ChunkPrefill:
         """Names of buffers the items address beyond the overlay's and the prefill's own (``_buffers``)."""
         return set()
 
-    def _buffers(self) -> dict[str, Any]:
+    def _buffers(self, copy: int = 0) -> dict[str, Any]:
         """The device buffers the items address by name: the overlay's (the prefill's own among them; a sequence's
-        buffers under their plain names: the selected one's, ``ModelOverlay.select``)."""
+        buffers under their plain names: the selected one's, ``ModelOverlay.select``); ``copy``: a group's chunk's, the
+        ``CARRIED`` buffers its copies."""
         dev = self.ov.dev
-        return dev.buffers | {name: dev.buffers[b] for name, b in dev.alias.items()}
+        out = dev.buffers | {name: dev.buffers[b] for name, b in dev.alias.items()}
+        return out | {name: dev.buffers[self._copy(name, copy)] for name in self.CARRIED} if copy else out
 
-    def _stage_px(self, x: np.ndarray, T: int, dtype: type, *, zero: np.ndarray | None = None) -> None:
+    @staticmethod
+    def _copy(name: str, copy: int) -> str:
+        """The device buffer of a ``CARRIED`` buffer of a group's chunk ``copy`` (the first's: the buffer itself)."""
+        return f"{name}.{copy}" if copy else name
+
+    def _stage_px(self, x: np.ndarray, T: int, dtype: type, *, zero: np.ndarray | None = None, copy: int = 0) -> None:
         """The chunk's input: x (n, hidden) as the first rows of the residual stream PX in ``dtype`` (``bfloat16`` or
-        ``np.float32``), the rows to T zero (and those at the indices ``zero``), flushed to the device."""
-        dev, H, n = self.ov.dev, self.H, x.shape[0]
+        ``np.float32``), the rows to T zero (and those at the indices ``zero``), flushed to the device (``copy``: a
+        group's chunk's PX)."""
+        dev, H, n, name = self.ov.dev, self.H, x.shape[0], self._copy("PX", copy)
         size = np.dtype(dtype).itemsize
-        px = dev.view("PX")[:size * T * H].view(dtype).reshape(T, H)
+        px = dev.view(name)[:size * T * H].view(dtype).reshape(T, H)
         px[:n] = np.asarray(x, np.float32)
         px[n:] = 0
         if zero is not None:
             px[zero] = 0
-        dev.flush("PX", 0, size * T * H)
+        dev.flush(name, 0, size * T * H)
 
     def _px_rows(self, i: int, n: int, dtype: type) -> np.ndarray:
         """Rows i .. i + n - 1 (n, hidden) fp32 of the residual stream PX the last chunk left (``dtype``: ``bfloat16`` or
-        ``np.float32``, as ``_stage_px``)."""
-        dev, H = self.ov.dev, self.H
+        ``np.float32``, as ``_stage_px``; a group's last chunk's copy)."""
+        dev, H, name = self.ov.dev, self.H, self._copy("PX", self._last_copy)
         size = np.dtype(dtype).itemsize
-        dev.fetch("PX", size * i * H, size * n * H)
-        rows = dev.view("PX")[size * i * H:size * (i + n) * H].copy()
+        dev.fetch(name, size * i * H, size * n * H)
+        rows = dev.view(name)[size * i * H:size * (i + n) * H].copy()
         return rows.view(dtype).astype(np.float32).reshape(n, H)
 
     def bind(self) -> ChunkPrefill:
@@ -307,13 +321,14 @@ class ChunkPrefill:
     def _bind(self) -> None:
         """The model's static buffers (``bind``)."""
 
-    def _program(self, key: int | tuple) -> list[tuple[int, list[int]]]:
+    def _program(self, key: int | tuple, copy: int = 0) -> list[tuple[int, list[int]]]:
         """The items of a chunk's program (``key``: its size, or ("pack" / "tree", size), ``_chunk_key``): (library
-        entry, device addresses of its arguments' slices), in the selected sequence's buffers."""
-        k = (key, self.ov.seq)
+        entry, device addresses of its arguments' slices), in the selected sequence's buffers (``copy``: a group's
+        chunk's, ``_buffers``)."""
+        k = (key, self.ov.seq, copy)
         if k not in self._items:
             rk, reps = self._repeats(key)
-            self._items[k] = self.lib.items(self.runlists[rk], self._buffers(), repeats=reps)
+            self._items[k] = self.lib.items(self.runlists[rk], self._buffers(copy), repeats=reps)
         return self._items[k]
 
     def _repeats(self, key: int | tuple) -> tuple[int | tuple[str, int], dict[ArtcOperator, int] | None]:
@@ -420,6 +435,10 @@ class ChunkPrefill:
         """The tokens of n that a chunk of size T at p0 takes (the rest: the next chunks')."""
         return min(T, n)
 
+    def joins(self, n: int) -> bool:
+        """Whether a chunk of n valid tokens runs layer-major with others (a model's ``run_group``, ``together``)."""
+        return False
+
     def alone_seconds(self, n: int, p0: int) -> float:
         """Estimated time of an input of n tokens at p0 alone: its chunks (``plan`` of a readout)."""
         key = ("alone", n, p0)
@@ -521,6 +540,7 @@ class ChunkPrefill:
                                        synced=synced, guest=self.guest)
         self.ov.dev.stale = True  # (another hardware context ran: the overlay's code pages again before its next dispatch)
         self.ov.vring.from_prefill.update(self.kv_layers)
+        self._last_copy = 0
 
     # ------------------------------------------------------------------
     # Time estimates

@@ -331,9 +331,9 @@ class SparkPrefill(ChunkPrefill):
     def _external(self) -> set[str]:
         return {"DW"} if self.ds is not None else set()
 
-    def _buffers(self) -> dict[str, object]:
+    def _buffers(self, copy: int = 0) -> dict[str, object]:
         """(the drafter's weights: its device's)"""
-        out = super()._buffers()
+        out = super()._buffers(copy)
         return {**out, "DW": self.ds.dev.buffers["W"]} if self.ds is not None else out
 
     def _layer_starts(self, T: int) -> list[int]:

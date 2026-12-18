@@ -538,9 +538,9 @@ class InklingPrefill(ChunkPrefill):
     def _external(self) -> set[str]:
         return {"DW", "DKV"} if self.ds is not None else set()
 
-    def _buffers(self) -> dict[str, object]:
+    def _buffers(self, copy: int = 0) -> dict[str, object]:
         """(the drafter's weights and caches: its device's)"""
-        out = super()._buffers()
+        out = super()._buffers(copy)
         if self.ds is None:
             return out
         dev = self.ds.dev

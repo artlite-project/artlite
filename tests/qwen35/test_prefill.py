@@ -22,6 +22,54 @@ from ..model_files import require, size_gguf
 from ..numerics import rel_max
 
 
+def test_prefill_group() -> None:
+    """Qwen3.6-35B-A3B's first layers (to its first attention layer) on an image of an expert pool of 64 slots a layer:
+    chunks layer-major in groups of two (``QwenPrefill.run_group``: each chunk on its copies of the residual and the
+    panels, the pool's visits routed per chunk and packed once) against the same chunks one at a time, 512 + 512 random
+    tokens from position 0, 32 decode steps, then 512 + 416 in 512 (the GDN states' half the steps left), 4 decode
+    steps; each group's last outputs and the steps' residual bit for bit."""
+    from models.qwen35.image import QwenImage
+    from models.qwen35.overlay import QwenOverlay
+    from models.qwen35.prefill import QwenPrefill
+
+    path = size_gguf("35B-A3B")
+    require(path)
+    g = GGUFFile(path)
+    cfg = QwenConfig.from_gguf(g)
+    layers = list(range(cfg.attention_layers[0] + 1))
+    plan = [[(0, 512, 512), (512, 512, 512)], (1024, 32), [(1056, 512, 512), (1568, 416, 512)], (1984, 4)]
+    P = 1988
+    x = g.rows("token_embd.weight", [int(t) for t in np.random.default_rng(5).integers(0, 50000, P)])
+    runs, stats = [], []
+    for together in (False, True):
+        ov = QwenOverlay(g, layers=layers, vocab=512, max_positions=2560,
+                         image=QwenImage(g, cfg, layers=layers, vocab=512, pool=64))
+        pf = QwenPrefill(ov, sizes=(512,)).compile()
+        assert pf.together == 2
+        ov.load()
+        pf.bind()
+        ov.reset()
+        out = []
+        for part in plan:
+            if isinstance(part, tuple):  # (decode steps of one token)
+                for t in range(part[0], sum(part)):
+                    ov.step(x[t], t, logits=False)
+                    out.append(ov.hidden(-1).copy())
+                continue
+            if together:
+                pf.run_group([(x[t0:t0 + n], n, T) for t0, n, T in part], part[0][0])
+            else:
+                for t0, n, T in part:
+                    pf.run(x[t0:t0 + n], t0, T)
+            out.append(pf.hidden(0, part[-1][1]).copy())
+        runs.append(out)
+        stats.append(ov.expert_pool.stats())
+        ov.dev = None
+    bad = [i for i, (a, b) in enumerate(zip(*runs, strict=True)) if not np.array_equal(a, b)]
+    print(*stats, sep="\n")
+    assert not bad, f"outputs {bad} (groups, steps) differ from the chunks' one at a time"
+
+
 @pytest.mark.parametrize(("size", "La"), [("9B", 0), ("27B", 0), ("1B", 0), ("35B-A3B", 0), ("35B-A3B-ggml", 0),
                                          ("occamy", 0), ("kev", 0), ("ud-iq4xs", 15),
                                          pytest.param("ud-iq3xxs", 15, marks=pytest.mark.slow)],

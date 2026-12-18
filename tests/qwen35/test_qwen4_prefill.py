@@ -187,5 +187,55 @@ def test_prefill_pool() -> None:
     assert not bad, f"outputs {bad} (chunks and steps in order) differ from the resident image's"
 
 
+def test_prefill_group() -> None:
+    """Chunks of an expert pool's prompt layer-major in groups of two (``HcPrefill.run_group``: each chunk on its copies
+    of the carried buffers, the pool's visits routed per chunk and packed once) against the same chunks one at a time:
+    an essay's 1024 + 1024 tokens from position 0, 8 decode steps of 4, then 1024 + 416 in 512 from 2080 (QSA's past
+    2051; the GDN states' half the steps left), 2 decode steps; each group's last head inputs, the steps' logits and
+    the attention layer's QSA keys bit for bit."""
+    from models.qwen35.image import QwenImage
+    from models.qwen35.overlay import QwenOverlay
+    from models.qwen35.prefill_hc import HcPrefill
+
+    require(MODEL)
+    require_name(QWEN4)
+    plan = [[(0, 1024, 1024), (1024, 1024, 1024)], (2048, 32), [(2080, 1024, 1024), (3104, 416, 512)], (3520, 8)]
+    P = 3528
+    g = GGUFFile(MODEL)
+    tokens = np.asarray(llama_tokenize(MODEL, essays()[:5 * P]), np.int32)[:P]
+    x = g.rows("token_embd.weight", tokens)
+    runs, stats = [], []
+    for together in (False, True):
+        ov = QwenOverlay(g, layers=LAYERS, vocab=512, max_positions=8192,
+                         image=QwenImage(g, layers=LAYERS, vocab=512, pool=64))
+        emb = Engram(g, ov.cfg.engram).embed(tokens)
+        pf = HcPrefill(ov, sizes=(512, 1024)).compile()
+        assert pf.together == 2
+        ov.load()
+        pf.bind()
+        ov.reset()
+        out = []
+        for part in plan:
+            if isinstance(part, tuple):  # (decode steps of 4)
+                t0, n = part
+                for t in range(t0, t0 + n, 4):
+                    out.append(np.asarray(ov.step(x[t:t + 4], t, logits=True, engram=emb[t:t + 4]), np.float32))
+            elif together:
+                pf.run_group([(x[t0:t0 + n], n, T) for t0, n, T in part], part[0][0],
+                             engram=[emb[t0:t0 + n] for t0, n, _ in part])
+            else:
+                for t0, n, T in part:
+                    pf.run(x[t0:t0 + n], t0, T, engram=emb[t0:t0 + n])
+            if isinstance(part, list):
+                out.append(pf.hidden(0, part[-1][1]).copy())
+        out += [ov.qsa.keys(L, P // 4) for L in LAYERS if ov.cfg.attention[L]]
+        runs.append(out)
+        stats.append(ov.expert_pool.stats())
+        ov.dev = None
+    bad = [i for i, (a, b) in enumerate(zip(*runs, strict=True)) if not np.array_equal(a, b)]
+    print(*stats, sep="\n")
+    assert not bad, f"outputs {bad} (groups, steps, keys) differ from the chunks' one at a time"
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-s"])

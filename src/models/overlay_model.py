@@ -9,7 +9,7 @@ import dataclasses
 import functools
 import time
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, ClassVar, TypeVar
 
 import numpy as np
@@ -372,6 +372,29 @@ class OverlayModel(SpeculativeMixin, NpuModel):
         self.prefill.run(*args, self.position, T, **({"sets": sets} if sets is not None else {}))
         self.stale()
 
+    def _group(self, T: int, n: int, i: int, end: int, steps: bool) -> list[tuple[int, int]]:
+        """The chunks (size, tokens) that run layer-major together from token i on, the first one of size T taking n
+        tokens (``ChunkPrefill.together``): the chunks after it, while each joins (``ChunkPrefill.joins``), up to the
+        prefill's group; ``end``: the tokens chunks may take."""
+        pf, out = self.prefill, [(T, n)]
+        if pf.together < 2 or not pf.joins(n):
+            return out
+        p, j = self.position + n, i + n
+        while len(out) < pf.together and end > j:
+            t = self._chunk(end - j, p, steps=steps)
+            m = pf.take(t, p, end - j) if t else 0
+            if not (t and pf.joins(m)):
+                break
+            out.append((t, m))
+            p, j = p + m, j + m
+        return out
+
+    def _prefill_group(self, args: list[tuple | Future], group: list[tuple[int, int]]) -> None:
+        """Prompt chunks from the next position (``group``: each one's size and tokens; ``args``: its inputs, as
+        ``_prefill_run``'s, the first's, then the Futures of the others') layer-major together (``ChunkPrefill.
+        together``)."""
+        raise NotImplementedError
+
     def prompt_seconds(self, n: int, position: int = 0) -> float | None:
         """(its prefill chunks' estimates, ``ChunkPrefill.chunk_seconds``; the tokens left for decode steps not
         counted)"""
@@ -505,24 +528,33 @@ class OverlayModel(SpeculativeMixin, NpuModel):
                     progress(i)
                 continue
             n = self.prefill.take(T, self.position, end - i)
+            group = self._group(T, n, i, end, steps) if readout is None and sets is None else [(T, n)]
+            k = sum(m for _, m in group)  # (the tokens of the chunks that run now)
             t0 = time.perf_counter()
             args = nxt.result() if nxt is not None else self._chunk_inputs(tokens[i:i + n], first=True)
+            later, j = [], i + n
+            for _, m in group[1:]:  # (a group's later chunks: their inputs meanwhile, in order)
+                later.append(self._pool.submit(lambda t: self._chunk_inputs(t, first=False), tokens[j:j + m]))
+                j += m
             t1 = time.perf_counter()
-            m = self._chunk(end - i - n, self.position + n, steps=steps) if end > i + n else 0  # (the next chunk: its
+            m = self._chunk(end - i - k, self.position + k, steps=steps) if end > i + k else 0  # (the next chunk: its
             # inputs meanwhile)
             nxt = self._pool.submit(lambda t: self._chunk_inputs(t, first=False),
-                                    tokens[i + n:min(i + n + m, end)]) if m else None
-            self._prefill_run(args, T, n, sets)
+                                    tokens[i + k:min(i + k + m, end)]) if m else None
+            if later:
+                self._prefill_group([args, *later], group)
+            else:
+                self._prefill_run(args, T, n, sets)
             self.t_host += t1 - t0
             self.t_npu += time.perf_counter() - t1
             self.dispatches += self.prefill.dispatches
             if readout is not None:
                 readout.take(i, n, self.prefill.hidden)
-            if logits and i + n == len(tokens):
-                out = self.cap(self._chunk_logits(tokens[-1], n))
+            if logits and i + k == len(tokens):
+                out = self.cap(self._chunk_logits(tokens[-1], group[-1][1]))
                 self.slot = 0
-            self.position += n
-            i += n
+            self.position += k
+            i += k
             if progress is not None:
                 progress(i)
             if self._rounds is not None and i < len(tokens):  # (the other lanes' turn, between two chunks)

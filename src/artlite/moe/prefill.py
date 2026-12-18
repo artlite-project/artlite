@@ -153,11 +153,13 @@ class MoEPrefill:
     # ------------------------------------------------------------------
 
     def host_route(self, L: int, *, n: int, T: int, dev: object, lib: object,
-                   pool: ExpertPool | None = None) -> MP.Plan:
+                   pool: ExpertPool | None = None, bufs: dict[str, object] | None = None) -> MP.Plan:
         """Route the n valid tokens of a chunk of T from layer L's logits (LG) and write what the gathered norm needs:
         its control streams (CBG), the chunk counts (``lib``'s scratchpad parameters); ``host_streams`` writes the
         rest. ``pool``: the image's expert pool (``moe.pool``): the runs of the chunk's experts, in its slots or its
-        ring (``ExpertPool.route``)."""
+        ring (``ExpertPool.route``). ``bufs``: the device buffers the program's items address by name (default the
+        device's: a chunk of a group, ``QwenPrefill.run_group``, reads its own residual)."""
+        self._bufs = dev.buffers if bufs is None else bufs
         rb = self.rows()
         dev.fetch("LG", 0, T * rb["LG"])
         lg = dev.view("LG")[:T * rb["LG"]].view(np.float32).reshape(T, -1)
@@ -165,12 +167,12 @@ class MoEPrefill:
         ids, wts = MP.route(lg[:n], self.K, E=self.E, per_col=self.E // COLS, pitch=pitch, gating=self.gating)
         sg = lg[:n, self.gate].astype(np.float64) if self.gated else None
         plan = MP.Plan.of(ids, cap=self.cap, E=self.E)
-        px = self._addr(dev, lib, "PXR" if self.plain else "PX") + 2 * self.H * np.arange(T, dtype=np.int64)
+        px = self._addr(lib, "PXR" if self.plain else "PX") + 2 * self.H * np.arange(T, dtype=np.int64)
         w = self.gnorm.cb_words
         v = dev.view("CBG").view(np.uint32)
         self.gnorm.streams([px[r] for r in plan.rows], plan.sizes,
-                           cb=[self._addr(dev, lib, "CBG", 4 * c * w) for c in range(COLS)],
-                           xp=[self._addr(dev, lib, "XP", 2 * c * self.cap * self.gnorm.slot) for c in range(COLS)],
+                           cb=[self._addr(lib, "CBG", 4 * c * w) for c in range(COLS)],
+                           xp=[self._addr(lib, "XP", 2 * c * self.cap * self.gnorm.slot) for c in range(COLS)],
                            out=[v[c * w:(c + 1) * w] for c in range(COLS)])
         dev.flush("CBG")
         counts = plan.counts
@@ -189,7 +191,7 @@ class MoEPrefill:
         assert (L_, n_) == (L, n), (L_, L)
 
         def addr(name: str, off: int = 0) -> int:
-            return self._addr(dev, lib, name, off)
+            return self._addr(lib, name, off)
 
         gu, dn = self.gu[L], self.dn[L]
         cb = self.comb[T, dn.y_layout]
@@ -230,10 +232,9 @@ class MoEPrefill:
         if pool is not None:
             pool.ready()
 
-    @staticmethod
-    def _addr(dev: object, lib: object, name: str, off: int = 0) -> int:
-        """A device buffer's device address (+ off bytes)."""
-        return txn.device_address(dev.buffers[name], off, lib._ctx)
+    def _addr(self, lib: object, name: str, off: int = 0) -> int:
+        """A device buffer's device address (+ off bytes; ``host_route``'s buffers)."""
+        return txn.device_address(self._bufs[name], off, lib._ctx)
 
     # ------------------------------------------------------------------
     # Time estimates

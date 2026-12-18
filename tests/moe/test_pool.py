@@ -145,6 +145,30 @@ def test_ring_routed(monkeypatch: pytest.MonkeyPatch) -> None:
     pool.settle()
 
 
+def test_ring_group() -> None:
+    """A group's chunks route each visit once per chunk (``chunk``'s ``routings``): its experts packed once, the same
+    runs for every chunk, its slots settled at the next visit's first routing to the most used of the counts' sum."""
+    E, C = 16, 4
+    pool = Recorded(C=C, E=E)
+    pool.chunk([0, 3], 4096, routings=2)
+    pool.settle()
+    assert [(L, len(p)) for L, p in pool.done] == [(0, E), (3, E)]  # (each visit's experts: empty slots, the ring)
+    a, b = np.zeros(E, np.int64), np.zeros(E, np.int64)
+    a[[4, 5, 6, 7, 8]] = [9, 1, 1, 1, 1]
+    b[[5, 6, 7, 9]] = [3, 3, 3, 9]
+    at = pool.route(0, a)
+    pool.ready()
+    assert list(pool.route(0, b)) == list(at) and pool.copied == []  # (the visit's second chunk: no settling yet)
+    pool.ready()
+    pool.route(3, a)  # (visit 0 settles to the sum's most used: 9 and 4 (9 each), then 5, 6, 7 tie at 4: 5, 6)
+    pool.route(3, b)
+    pool.finish()
+    pool.settle()
+    assert sorted(pool.expert[0]) == [4, 5, 6, 9] and len(pool.done) == 2
+    with pytest.raises(AssertionError):  # (a visit's routings: each chunk of the group, the layers in order)
+        pool.route(0, a)
+
+
 def test_ring_short() -> None:
     """A short chunk packs each visit's experts at its routing, only those it uses: the empty slots take them first,
     the others go to the ring; its slots settle as a long chunk's."""

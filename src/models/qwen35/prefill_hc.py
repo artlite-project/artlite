@@ -40,7 +40,11 @@ long form): per attention layer also the attn_iq GEMM (IQ), then after the pool 
 and the masked attention (``PrefillAttnOperator(qsa=)``; past 64 full windows a chunk's program repeats its bands,
 ``_repeats``). Their designs are those of the model's context, whatever the capacity. A QSA chunk's valid tokens lie
 in one window (``take``: a chunk that would cross a window's end takes the tokens up to it; its padding may cross); the
-planner gives such a chunk only sizes up to the window's end or the smallest past it (``_fits_budget``)."""
+planner gives such a chunk only sizes up to the window's end or the smallest past it (``_fits_budget``).
+
+An expert pool's groups (``QwenPrefill``'s "groups"): a chunk's copies of PX, HX and XN; the Engram's slots and rows
+before its layer's slice, its ring after it; an attention layer's raw keys into the rings after its slice, before the
+next chunk's slice writes QR."""
 
 from concurrent.futures import Future
 from types import SimpleNamespace
@@ -78,7 +82,7 @@ from artlite.prefill.qsa import (
 from .draft import QwenDraft
 from .draft_prefill import DraftPrefill
 from .overlay import QwenOverlay
-from .prefill import SMALL_S, SUB, QwenPrefill
+from .prefill import MAX_T, SMALL_S, SUB, QwenPrefill
 
 # a mixer's five operators per sub-chunk of 256 tokens (measured, Strix Halo: HcNorm 189, down 139, HcLo 42, up 156,
 # HcMix 145 us), and its ConfigureOps
@@ -119,6 +123,7 @@ class HcPrefill(QwenPrefill):
     records: ``HcDraftPrefill``) and ``dflash`` (a DFlash2 drafter's)."""
 
     TAP_X = "PXR"  # (a DFlash2 drafter's taps: the attention mixer's output rows)
+    CARRIED = ("PX", "HX", "XN")  # (the embeddings, the residual, the next mixer's norms)
 
     def __init__(self, overlay: QwenOverlay, *, sizes: tuple[int, ...] | None = None, draft: QwenDraft | None = None,
                  dflash: object = None):
@@ -530,6 +535,37 @@ class HcPrefill(QwenPrefill):
         if self.ov.qsa is not None and self.att:
             self._qsa_rings(p0, n, T)
 
+    @staticmethod
+    def carried_bytes(cfg: object) -> int:
+        """(the embeddings, the streams' residual and norms)"""
+        return MAX_T * cfg.hidden_size * (2 * 8 + cfg.hc * (2 * 8 + 9)) // 8
+
+    def run_group(self, chunks: list[tuple[np.ndarray | Future, int, int]], p0: int, *,
+                  engram: list[np.ndarray | Future] | None = None) -> None:
+        """(``engram``: each chunk's Engram rows, as ``run``'s, written before its Engram layer's slice; QSA's rings
+        after each attention layer's slice)"""
+        cs = self._group_chunks(chunks, p0)
+        if self.eng is not None:
+            assert engram is not None and len(engram) == len(cs), "the Engram's rows of the chunks' tokens"
+            for ch, rows in zip(cs, engram, strict=True):
+                ch.engram = rows
+        self._run_group(cs)
+
+    def _enter(self, i: int, ch: SimpleNamespace, before: tuple[int, SimpleNamespace] | None) -> None:
+        """(the Engram's layer: the chunk's slots and rows)"""
+        super()._enter(i, ch, before)
+        if self.layers[i] == self.eng:
+            self._engram_slots(ch.p0, ch.n, ch.T)
+            self._engram_rows(ch.engram.result() if isinstance(ch.engram, Future) else ch.engram, ch.n, ch.T)
+
+    def _leave(self, i: int, ch: SimpleNamespace) -> None:
+        """(the Engram's layer: the conv's ring into the decode's; an attention layer: its raw keys into QSA's rings)"""
+        L = self.layers[i]
+        if L == self.eng:
+            self._engram_ring(ch.p0, ch.n, ch.T)
+        if self.ov.qsa is not None and L in self.att:
+            self._qsa_rings(ch.p0, ch.n, ch.T, [L])
+
     def hook_points(self, T: int, p0: int, *, first: bool) -> tuple[int, ...]:
         """(a prompt's first chunk: its Engram rows' hook)"""
         eng = (self._engram_at(T, p0),) if first and self.eng is not None else ()
@@ -584,11 +620,12 @@ class HcPrefill(QwenPrefill):
                    q.rrows)
         dev.flush("GOBJ", q.ring, COLS * q.rcol)
 
-    def _qsa_rings(self, p0: int, n: int, T: int) -> None:
+    def _qsa_rings(self, p0: int, n: int, T: int, layers: list[int] | None = None) -> None:
         """The raw keys (QR: [layer][token][dim]) of a chunk of T at p0 with n valid tokens into the decode's rings
-        (``qsa_rings``)."""
+        (``qsa_rings``; ``layers``: those attention layers', default all)."""
         q, dev = self.ov.qsa, self.ov.dev
-        qsa_rings(q, dev, {L: (dev, "QR", a * T * 2 * q.dim) for a, L in enumerate(self.att)}, p0, n)
+        qsa_rings(q, dev, {L: (dev, "QR", a * T * 2 * q.dim) for a, L in enumerate(self.att)
+                           if layers is None or L in layers}, p0, n)
 
     def hidden(self, i: int, n: int = 1) -> np.ndarray:
         """Rows i .. i + n - 1 (n, hidden) of the last chunk's head mixer output (the LM head's input; bf16 values,

@@ -25,7 +25,10 @@ the NPU computes the layers before, or the layer's shared expert. Once a visit's
 routing, or after the program: ``finish``), its slots take the C experts the chunk used most (on ties the resident
 ones), copied from the ring into the slots of the least used (``_settle``): after a prompt the slots hold its last
 chunk's most used experts. A pool never filled takes the lowest ids into its empty slots at its first visit (a short
-chunk's: the experts it uses). The decode waits for the worker's last job before its first step (``settle``).
+chunk's: the experts it uses). The decode waits for the worker's last job before its first step (``settle``). A
+group of chunks that the prefill runs layer-major (``GROUP_CHUNKS``, ``qwen35.prefill``'s "groups") routes each visit
+once per chunk (``chunk``'s ``routings``): its experts packed once for all of them, its slots settled to the most used
+of their counts' sum.
 
 A pack reads the tensors' rows through the file's mapping (from the page cache, else the disk) and gives the layer's
 tensors' pages back after (``GGUFFile.release``: whole tensors, as a page fault maps the pages around the expert's too):
@@ -58,6 +61,10 @@ AHEAD_TOKENS = 320  # (a chunk of fewer valid tokens packs a visit's experts at 
 # faster below ~320 tokens on Strix Halo, as a short chunk uses few experts that the slots do not hold)
 POLL_S = 2.0  # (a cut's wait for its packets at most: the driver's hang detection)
 READ_THREADS = 8  # (direct reads: Strix Halo's SSD reads as fast with 8 threads as with 16 or 32)
+GROUP_CHUNKS = 2  # (a prompt's chunks of ``AHEAD_TOKENS`` at least run layer-major in groups of this many: each
+# visit's experts packed once per group, ``chunk``'s ``routings``; Qwen4 in 16 GiB, its file read past the file cache: a
+# 32K prompt 26.9 s instead of 32.4; groups of 4 another 1-2% faster, their copies of the carried buffers 4 slots, the
+# decode 2% slower)
 DIRECT_ROOM = 1.2  # (direct reads where the file's experts exceed this many times the available memory)
 
 
@@ -138,6 +145,8 @@ class ExpertPool:
         # packed and not settled; the worker thread, its last job)
         self._visits: list[int] = []
         self._k, self._early = 0, True
+        self._routings, self._routed, self._cur = 1, 0, 0  # (a visit's routings, those done; the visit routed last)
+        self._sum = np.zeros(0, np.int64)  # (a group's visit: its routings' counts so far)
         self._pending: dict[int, _Visit] = {}
         self._worker: ThreadPoolExecutor | None = None
         self._last: Future | None = None
@@ -215,15 +224,19 @@ class ExpertPool:
     # The prefill: a chunk's experts through the ring
     # ------------------------------------------------------------------
 
-    def chunk(self, layers: list[int], tokens: int) -> None:
+    def chunk(self, layers: list[int], tokens: int, *, routings: int = 1) -> None:
         """A prefill chunk's MoE layers, in the order its program visits them (each once), for ``tokens`` valid tokens:
-        its first two visits' experts packed ahead, or at a short chunk's routing (module docstring)."""
+        its first two visits' experts packed ahead, or at a short chunk's routing (module docstring). ``routings``: a
+        group of chunks run layer-major (``GROUP_CHUNKS``), each visit routed once per chunk, its experts packed once
+        (all those the slots do not hold: their union is known at its last routing), each of ``tokens`` at least."""
         assert len(layers) >= 2 and len(set(layers)) == len(layers), layers  # (visit k + 1 packed ahead of visit k's
         # settling: a layer's next visit at least two visits later)
         if self._visits:  # (a chunk that did not end: its packs and settling waited for, nothing of it kept)
             self.settle()
             self._pending.clear()
         self._visits, self._k, self._early = list(layers), 0, tokens >= AHEAD_TOKENS
+        assert routings == 1 or self._early, (routings, tokens)
+        self._routings, self._routed = routings, 0
         if self._early:
             for k in range(2):
                 self._pack_visit(k)
@@ -232,23 +245,34 @@ class ExpertPool:
         """Visit k's routing (layer L's experts used counts[e] times): its experts' runs (byte offsets in the image:
         each expert's slot, or its run in the ring's half k % 2), packed now in a short chunk; visit k - 1's experts have
         run (its piece ended before this visit's router), so its slots settle, and in a long chunk visit k + 1's experts
-        are packed ahead into that half."""
+        are packed ahead into that half. A group's visit (``chunk``'s ``routings``): its first routing does so, the
+        counts add up to its last one's."""
         k = self._k
         assert self._visits and self._visits[k] == L, (L, self._visits, k)
-        if k not in self._pending:
-            self._pack_visit(k, counts)
-        self._pending[k].counts = counts
-        if k:
-            self._settle(k - 1)
-        if self._early and k + 1 < len(self._visits) and k + 1 not in self._pending:
-            self._pack_visit(k + 1)
-        self._k += 1
-        return self._pending[k].at
+        if not self._routed:
+            if k not in self._pending:
+                self._pack_visit(k, counts)
+            if k:
+                self._settle(k - 1)
+            if self._early and k + 1 < len(self._visits) and k + 1 not in self._pending:
+                self._pack_visit(k + 1)
+        v = self._pending[k]
+        self._routed += 1
+        if self._routings == 1:
+            v.counts = counts
+        else:
+            self._sum = counts.copy() if self._routed == 1 else self._sum + counts
+            if self._routed == self._routings:
+                v.counts = self._sum
+        if self._routed == self._routings:
+            self._k, self._routed = k + 1, 0
+        self._cur = k
+        return v.at
 
     def ready(self) -> None:
         """Before the experts' GEMMs of the visit routed last: its packs done (the host waits for them)."""
         t0 = time.perf_counter()
-        self._pending[self._k - 1].job.result()
+        self._pending[self._cur].job.result()
         self.wait_s += time.perf_counter() - t0
 
     def finish(self) -> None:

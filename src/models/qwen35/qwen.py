@@ -54,6 +54,7 @@ import os
 import time
 from collections import abc
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future
 
 import numpy as np
 
@@ -64,7 +65,7 @@ from artlite.engram import Engram
 from artlite.gguf_model import GGUFFile
 from artlite.hf_model import open_mmproj, open_weights
 from artlite.model_config import ClipConfig, DFlashConfig, DSpineConfig, QwenConfig, qwen_dflash_of, qwen_mtp_of
-from artlite.moe.pool import fit_slots
+from artlite.moe.pool import GROUP_CHUNKS, fit_slots
 from artlite.overlay import WeightBuffer
 
 from ..dflash import DFlashDrafting
@@ -498,6 +499,30 @@ class NpuQwen(OverlayModel):
         if mtp is not None:
             mtp.after_prefill(n)
 
+    def _prefill_group(self, args: list[tuple | Future], group: list[tuple[int, int]]) -> None:
+        """(the Engram's rows of each chunk; its window after the chunks)"""
+        assert self.mtp is None and self.flash is None, "an expert pool's prompt: no drafter"
+
+        def part(a: tuple | Future, k: int) -> object:  # (a chunk's input k, or its Future)
+            if not isinstance(a, Future):
+                return a[k]
+            out: Future = Future()
+            a.add_done_callback(lambda f: out.set_exception(f.exception()) if f.exception() is not None else
+                                out.set_result(f.result()[k]))
+            return out
+
+        chunks = [(part(a, 0), n, T) for a, (T, n) in zip(args, group, strict=True)]
+        if self.engram is None:
+            self.prefill.run_group(chunks, self.position)
+        else:
+            self.prefill.run_group(chunks, self.position, engram=[part(a, 1) for a in args])
+        self.stale()
+        if self.engram is not None:
+            k = self.engram.cfg.ngram - 1
+            for a in args:
+                ids = (a.result() if isinstance(a, Future) else a)[2]
+                self._etail = (*self._etail, *map(int, ids))[-k:] if k else ()
+
     def draft(self, token: int, n: int) -> list[int]:
         """The MTP drafter's guesses of up to n tokens after ``token`` (``MtpDrafting.draft``)."""
         return self.mtp.draft(token, n)
@@ -770,13 +795,14 @@ class Qwen(Model):
 
     def _fit_weights(self, capacity: int) -> None:
         """The weight image of a model whose resident image did not fit at ``FIT_CONTEXT`` (``_fit``): all experts where
-        the free memory holds them with the session's ``capacity``, else the most that it holds (``moe.pool``'s
-        ``fit_slots``)."""
+        the free memory holds them with the session's ``capacity`` (and a pool's prefill groups' copies of their carried
+        buffers, ``QwenPrefill.together``), else the most that it holds (``moe.pool``'s ``fit_slots``)."""
         image, self._fit = self._fit, None
         free = portable.available_memory()
+        groups = (GROUP_CHUNKS - 1) * (HcPrefill if self.cfg.hc else QwenPrefill).carried_bytes(self.cfg)
         C = self.cfg.n_experts if free is None else \
-            fit_slots(image, self._need(capacity), free, 4 * self.cfg.n_experts_used)  # (the design of 4 slots: a
-        # step's experts, each in a slot of its own)
+            fit_slots(image, self._need(capacity) + groups, free, 4 * self.cfg.n_experts_used)  # (the design of
+        # 4 slots: a step's experts, each in a slot of its own)
         if C < self.cfg.n_experts:
             image = QwenImage(self.gguf, self.cfg, mtp=False, pairs=self.generates, pool=C)
             self.fitted = True
