@@ -85,7 +85,7 @@ void bo::release() noexcept {
     drm_gem_close close_bo = {m_handle, 0};
     m_pdev.try_ioctl(DRM_IOCTL_GEM_CLOSE, &close_bo);
     m_handle = AMDXDNA_INVALID_BO_HANDLE;
-    if (m_type == AMDXDNA_BO_DEV) m_pdev.dev_bo_released(m_aligned_size);
+    if (m_type == AMDXDNA_BO_DEV) m_pdev.dev_bo_released(m_xdna_addr);
   }
 }
 
@@ -94,14 +94,17 @@ bo::bo(const pdev& pdev, size_t size, shim_xcl_bo_flags flags, amdxdna_bo_type t
   if (m_type == AMDXDNA_BO_INVALID) shim_err(EINVAL, "Invalid BO flags: {:#x}", flags.all);
 
   amdxdna_drm_create_bo cbo = {.size = size, .type = static_cast<uint32_t>(m_type)};
+  amdxdna_drm_get_bo_info info = {};
   if (m_type == AMDXDNA_BO_DEV)
-    m_pdev.create_dev_bo(cbo);
+    info = m_pdev.create_dev_bo(cbo);
   else
     m_pdev.ioctl(DRM_IOCTL_AMDXDNA_CREATE_BO, &cbo);
   m_handle = cbo.handle;
   try {
-    amdxdna_drm_get_bo_info info = {.handle = m_handle};
-    m_pdev.ioctl(DRM_IOCTL_AMDXDNA_GET_BO_INFO, &info);
+    if (m_type != AMDXDNA_BO_DEV) {
+      info.handle = m_handle;
+      m_pdev.ioctl(DRM_IOCTL_AMDXDNA_GET_BO_INFO, &info);
+    }
     m_map_offset = info.map_offset;
     m_xdna_addr = info.xdna_addr;
     mmap_bo(at);

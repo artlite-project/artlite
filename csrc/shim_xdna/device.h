@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -42,6 +43,9 @@ struct pdev {
   // The heap the process uses as the driver spends it: each DEV BO rounded up to 32 KB, 128 KB per
   // hardware context (its 4 command buffers); and whether the driver refused a heap BO.
   mutable size_t m_heap_used = 0;  // (m_heap_lock)
+  // The DEV BOs' ranges in it (device address -> bytes, as m_heap_used counts them): the holes
+  // between them, but for the contexts' command buffers, are the driver's (m_heap_lock).
+  mutable std::map<uint64_t, size_t> m_dev_bos;
   mutable bool m_heap_fixed = false;  // (m_heap_lock)
   mutable std::mutex m_heap_lock;
 
@@ -61,13 +65,13 @@ struct pdev {
   // For destructors: returns 0 or the errno.
   int try_ioctl(unsigned long cmd, void* arg) const noexcept;
   void* mmap(void* addr, size_t len, int prot, int flags, off_t offset) const;
-  // CREATE_BO of a DEV BO, adding heap BOs while it does not fit; a full heap throws ENOSPC.
-  void create_dev_bo(amdxdna_drm_create_bo& cbo) const;
-  // CREATE_HWCTX: the driver takes the context's command buffers from the heap, so where they do not
-  // fit, as a DEV BO's create_dev_bo; a full heap throws ENOSPC.
+  // CREATE_BO of a DEV BO (allocate) and its GET_BO_INFO; a full heap throws ENOSPC.
+  amdxdna_drm_get_bo_info create_dev_bo(amdxdna_drm_create_bo& cbo) const;
+  // CREATE_HWCTX: the driver takes the context's command buffers from the heap, so as a DEV BO's
+  // create_dev_bo; a full heap throws ENOSPC.
   void create_hwctx(amdxdna_drm_create_hwctx& arg) const;
-  // The heap's accounting: a DEV BO of `size` bytes released; a hardware context destroyed.
-  void dev_bo_released(size_t size) const;
+  // The heap's accounting: the DEV BO at device address xdna_addr released; a hardware context destroyed.
+  void dev_bo_released(uint64_t xdna_addr) const;
   void context_released() const;
   // Bytes of the heap BOs the process does not use yet (m_heap_used).
   size_t heap_free() const;
@@ -76,19 +80,36 @@ struct pdev {
   // Adds a heap BO; false where the driver cannot grow the heap (then heap_fixed) or at its maximum.
   bool grow_heap() const;
   // Called, without the heap's lock, when a DEV BO (or a context's command buffers) does not fit a heap that cannot
-  // grow: frees a DEV BO the process can spare (true: the BO is tried again, and the function called again while it
-  // does not fit; false: nothing left to free). One for the process (set_heap_reclaim).
+  // grow: frees a DEV BO the process can spare (true: the function is called again while it does not fit; false:
+  // nothing left to free). One for the process (set_heap_reclaim).
   inline static std::function<bool()> heap_reclaim;
   // The CPU address of a DEV BO at device address xdna_addr.
   void* dev_bo_address(uint64_t xdna_addr) const;
 
  private:
   void add_heap_bo() const;
-  // add_heap_bo (m_heap_lock held); false where the driver refuses one (m_heap_fixed set) or at the maximum.
+  // add_heap_bo (m_heap_lock held); false where the driver refuses one (m_heap_fixed set), had refused one, or at the
+  // maximum.
   bool try_add_heap_bo() const;
-  // After an ioctl that allocates from the heap failed with err (EAGAIN or ENOSPC; guard holds m_heap_lock): a heap
-  // BO added, or what heap_reclaim freed; false: no room to be had.
+  // heap_reclaim, the lock that guard holds released meanwhile; false: nothing freed.
+  bool reclaim(std::unique_lock<std::mutex>& guard) const;
+  // Whether a range of `run` bytes of the heap holds no DEV BO (m_dev_bos).
+  bool hole_for(size_t run) const;
+  // Room for `bytes` more by the count (m_heap_used), `run` of them in one range (hole_for; guard holds m_heap_lock):
+  // heap BOs added while the heap can grow, else what heap_reclaim frees; false: no room to be had.
+  bool fit(size_t bytes, size_t run, std::unique_lock<std::mutex>& guard) const;
+  // After the driver refused what fits by the count (err: EAGAIN or ENOSPC): a heap BO added, or what heap_reclaim
+  // freed; false: no room to be had.
   bool make_room(int err, std::unique_lock<std::mutex>& guard) const;
+  // The ioctl `cmd` of `arg`, which takes `bytes` of the heap in ranges of `run` (what: its name for the error;
+  // guard holds m_heap_lock), asked of the driver only once they fit (fit). Every driver logs a DEV BO it cannot
+  // place as an error ("Failed to alloc dev bo memory, ret -28"; a context's command buffers: "Init hwctx failed",
+  // even where they only need a heap BO more) and AMD's own runtime treats it as one, so a full heap is the process's
+  // to see: the driver places a DEV BO at the start of the smallest hole that holds it, and refuses one only where a
+  // context's command buffers lie in the hole m_dev_bos shows, or a finished job still holds a closed BO (Linux's
+  // driver frees its range at the job's cleanup); make_room then retries. Throws ENOSPC without room.
+  void allocate(std::unique_lock<std::mutex>& guard, unsigned long cmd, void* arg, size_t bytes, size_t run,
+                const char* what) const;
 };
 
 inline void set_heap_reclaim(std::function<bool()> f) { pdev::heap_reclaim = std::move(f); }

@@ -13,6 +13,9 @@ of a dispatch), **aie2p-coding** (section 9: toolchain traps and miscompiles, se
 
 - Never kill a process that holds an NPU context, and never write a nonzero shim BD AxQoS (AGENTS.md).
 - `smu cmd 4 failed` or `Access power failed` in dmesg: the firmware is dead. Stop NPU work; only a reboot recovers.
+- `Failed to alloc dev bo memory, ret -28` in dmesg is no failure: a hole that the runtime's map of the device heap
+  showed free held a context's command buffers (or a finished job's last reference), and the runtime gave up kept
+  programs and tried again (`shim_xdna/device.h`, `allocate`). A `HeapFullError` after it is one.
 - Read only registers that `xaie2pgbl_params.h` names (`artlite.npu_regs`, whose constants `tests/test_npu_regs.py`
   checks against it). A read of an address with no register (AM029's Versal Core_Status 0x38004; a memtile counter past
   0x9102C) wedged the NPU beyond a driver reload. A core's data memory (0 .. 0xFFFF) reads safely

@@ -313,7 +313,12 @@ a clean failure, never while a job may be hung (a mailbox timeout destroys the c
 - DEV BOs (control code, PDIs) are ranges of the DRM file's device heap: heap BOs of 64 MB,
   contiguous in the NPU's and the CPU's addresses, added while a DEV BO does not fit, up to
   512 MB. The driver places each DEV BO at 32 KB and takes 128 KB per hardware context from the
-  heap (`Device.heap_free` counts both). Linux's driver before 7.2 allows one heap BO: 64 MB per
+  heap (`Device.heap_free` counts both). The runtime asks the driver only for what fits by that
+  count and, for a DEV BO, has a hole in its map of the process's DEV BOs (the driver places one
+  at the start of the smallest hole that holds it), making room first as below: the driver logs a
+  DEV BO it cannot place as an error (`Failed to alloc dev bo memory, ret -28`), which then marks
+  only a hole that a context's command buffers took, or that a finished job still held (Linux's
+  driver frees a range at the job's cleanup). Linux's driver before 7.2 allows one heap BO: 64 MB per
   process (`Device.heap_fixed` once it refused one). There a prefill's instruction pieces
   (`fused.library.Pieces`: two per process) take what the heap has left but 8 MB instead of 24 MB
   each (only more dispatches), and a DEV BO, or a new context's command buffers, that does not fit
