@@ -652,6 +652,10 @@ class GGUFFile:
         """The (path, whole mapping) of the file a tensor's bytes are in (None: a tensor of memory)."""
         return self.shards[self._shard.get(name, 0)]
 
+    def location(self, name: str) -> tuple[int, int]:
+        """A tensor's (index of its file in ``files``, byte offset in that file)."""
+        return self._shard.get(name, 0), self.tensor_info[name][2]
+
     def computed(self, name: str) -> bool:
         """Whether a tensor is computed on read (``hf_model``'s transformed tensors: each ``tensor`` computes it again,
         ``release`` gives back the pages of the tensor it is computed from)."""

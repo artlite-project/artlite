@@ -1,6 +1,7 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -13,6 +14,7 @@
 #include "artlite/engram.h"
 #include "artlite/error.h"
 #include "artlite/file_io.h"
+#include "artlite/file_reads.h"
 #include "artlite/gguf_json.h"
 #include "bindings/bindings.h"
 
@@ -106,6 +108,44 @@ void bind_gguf(nb::module_& m) {
       "qtype"_a, "table"_a.noconvert(), "rows"_a, "out"_a.noconvert(), "threads"_a = 0,
       "Rows of a table (table: (rows, row bytes) of a GGUF type, a type of dequant_supported) decoded into out (n, cols): "
       "uint16 out as bf16 bits rounded to nearest even, float32 out as fp32: artlite::engram_gather.");
+
+  nb::class_<artlite::FileReads>(m, "FileReads")
+      .def(nb::init<const std::vector<std::string>&, bool, unsigned>(), "paths"_a, "direct"_a, "threads"_a = 8,
+           "The files of paths read at scattered offsets by threads threads (the caller among them): direct, past the "
+           "system's file cache (Linux O_DIRECT, Windows unbuffered reads) where the file system allows it, else "
+           "buffered without read-ahead: artlite::FileReads.")
+      .def_prop_ro("direct", &artlite::FileReads::direct, "Whether every file reads past the file cache.")
+      .def_ro_static("ALIGN", &artlite::FileReads::kAlign, "A direct read's alignment: its offset, length and buffer.")
+      .def(
+          "read",
+          [](artlite::FileReads& self, Array<uint8_t> out, Array<const int64_t, 2> reads) {
+            if (reads.shape(1) != 4) throw artlite::Error("FileReads.read: reads are rows of (file, offset, bytes, at)");
+            std::vector<artlite::FileReads::Read> rs(reads.shape(0));
+            for (size_t i = 0; i < rs.size(); i++) {
+              const int64_t* r = reads.data() + 4 * i;
+              if (r[0] < 0 || r[1] < 0 || r[2] < 0 || r[3] < 0 || size_t(r[3]) > out.shape(0) ||
+                  size_t(r[2]) > out.shape(0) - size_t(r[3]))
+                throw artlite::Error("FileReads.read: a read outside out");
+              rs[i] = {uint32_t(r[0]), uint64_t(r[1]), size_t(r[2]), out.data() + r[3]};
+            }
+            nb::gil_scoped_release release;
+            self.read(rs);
+          },
+          "out"_a.noconvert(), "reads"_a,
+          "Read each (file, offset, bytes, at) of reads (int64, n x 4) into out[at:at + bytes] (direct: offset, bytes "
+          "and out's address at at multiples of 4096; a file's last read may end past it, those bytes left as they "
+          "are).")
+      .def(
+          "read_rows",
+          [](artlite::FileReads& self, uint32_t file, uint64_t base, uint64_t stride, Array<const int32_t> rows,
+             Array<uint8_t, 2> out) {
+            if (out.shape(0) != rows.shape(0)) throw artlite::Error("FileReads.read_rows: out's rows are not rows'");
+            nb::gil_scoped_release release;
+            self.read_rows(file, base, stride, out.shape(1), {rows.data(), rows.shape(0)}, out.data());
+          },
+          "file"_a, "base"_a, "stride"_a, "rows"_a, "out"_a.noconvert(),
+          "Rows of out.shape[1] bytes at file offset base + row stride of file `file` into out (n x row bytes), "
+          "buffered reads (a FileReads opened without direct).");
 }
 
 }  // namespace artlite::bindings

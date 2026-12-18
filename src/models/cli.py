@@ -131,8 +131,9 @@ def arg_parser() -> argparse.ArgumentParser:
                         "time)")
     p.add_argument("--moe-slots", type=int, metavar="N",
                    help="an MoE model's experts per layer in the weight image (Qwen4 35B-A3B, Qwen3.6 35B-A3B; "
-                   "default: 0, all): the others are packed from the model file when a token routes to them, with "
-                   "less memory and slower prompts and steps (no drafter, one sequence)")
+                   "default: all where the free memory holds them, else the most it holds; 0: all): the others are "
+                   "packed from the model file when a token routes to them, with less memory and slower prompts and "
+                   "steps (no drafter, one sequence)")
     vis = p.add_argument_group("images in the prompt (Qwen3.5 / 3.6 / 3.8, MiniCPM-V 4.7, LFM3-VL)")
     vis.add_argument("--mmproj", type=model_path, help="the vision or speech encoder's GGUF file (mmproj-*.gguf), or a checkpoint directory (its vision tower)")
     vis.add_argument("--image", action="append", default=[],

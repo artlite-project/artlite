@@ -54,7 +54,7 @@ generation speeds go to stderr.
 | `-md FILE`, `--spec-draft-model` | the drafter's GGUF file in place of the one found by name (an MTP, a DFlash2, a DSpine or a DSpark drafter, by its architecture) |
 | `--spec-draft-n-max N` | draft tokens per step at most, from the prompt or the drafter (default and at most: the step's slots - 1, 3 or Qwen3.8 27B's 7; 0: steps of one token, no drafter loaded) |
 | `--kv-k single`, `--kv-k hilo` | the KV cache's K precision (Llama, Qwen3, Gemma 4, LFM3), below |
-| `--moe-slots N` | an MoE model's experts per layer in the weights on the NPU (Qwen4 35B-A3B, Qwen3.6 35B-A3B; default 0: all of them), the others packed from the model file when a token routes to them: less memory, below |
+| `--moe-slots N` | an MoE model's experts per layer in the weights on the NPU (Qwen4 35B-A3B, Qwen3.6 35B-A3B; default: all of them where the free memory holds them, else the most it holds; 0: all), the others packed from the model file when a token routes to them: less memory, below |
 | `--mmproj FILE` | the vision or speech encoder's file (Qwen3.5 / 3.6 / 3.8: `mmproj-<model>-BF16.gguf`, or a checkpoint directory: its vision tower; MiniCPM-V 4.7: `mmproj-model-f16.gguf`; LFM3-VL-2B: `mmproj-LFM3-VL-2B-BF16.gguf`; LFM3-Audio-2B: `mmproj-LFM3-Audio-2B-Q8_0.gguf`; LFM3-Omni-2B: `mmproj-LFM3-Omni-2B-Q8_0.gguf`; Inkling 2 Mini: `mmproj-F16.gguf`): images, videos or audio in the prompt |
 | `--image FILE` | an image (repeatable), where the prompt has `<__media__>` (llama.cpp's marker), else before it ([Qwen](models/qwen35.md#images-qwen35--36--38-qwen4), [MiniCPM-V 4.7](models/qwen35.md#images-minicpm-v-47), [LFM3-VL-2B](models/lfm3.md#lfm3-vl-2b-images), [Inkling 2](models/inkling2.md#images)) |
 | `--video FILE` | a video (repeatable; [LFM3-VL-2B, LFM3-Omni-2B](models/lfm3.md#videos); FFmpeg's `ffmpeg` and `ffprobe` on PATH), where the prompt has `<__media__>`, else before it, after the images; LFM3-Omni hears its soundtrack |
@@ -101,8 +101,17 @@ process holds 14.5 GB instead of 22.8 for a 1K prompt and 15.9 instead of 25.4 f
 pages it reads: reclaimable); decode 18.8 tokens/s at 1K instead of 21.3 and 17.6 at 32K instead of 20.0. A prompt
 of 8K tokens or more takes about as long as with all experts in memory (8K: 5.6 s; 32K: 25.3 s instead of 24.4),
 shorter ones 1.1-1.25x as long (1K: 1.15 s instead of 1.05); the first prompt after loading also fills the slots
-(1K: 1.4 s). A miss costs ~0.2 ms while the system's file cache holds the model file, ~1.4 ms read from the disk; the
+(1K: 1.4 s). A miss costs ~0.2 ms while the system's file cache holds the model file, ~1.5 ms read from the disk; the
 summary on stderr counts them. It runs without a drafter, one sequence at a time.
+
+Without `--moe-slots`, a model whose weights do not fit the free memory beside the session's other memory (its KV
+cache, the prompt's buffers, the process's own, and 1 GiB to spare, as llama.cpp's `--fit`) takes the most slots that
+fit, and no drafter; the load line says so. Where the file's experts exceed 1.2 times the free memory, the system's
+file cache could not keep them, so they are read past it (direct I/O, as llama.cpp's MoE cache: `ARTLITE_DIRECT_IO`),
+which on Strix Halo's SSD makes a prompt 2.8x and a step 5% faster than reads through the file cache. In a cgroup of
+16 GiB with the model file not cached, Qwen4 35B-A3B UD-IQ4_XS takes 141 slots for a 1K prompt, 134 for 32K and 127
+for 64K: decode 15.2, 14.5 and 14.1 tokens/s; a prompt of 8K tokens in 6.6 s, 32K in 32.8 s and 64K in 73.7 s; 1K in
+2.1 s (4.6 s as the first prompt, which also fills the slots).
 
 ## Images
 

@@ -112,8 +112,9 @@ def arg_parser() -> argparse.ArgumentParser:
     add_spec_options(p, n_max=False)
     p.add_argument("--moe-slots", type=int, metavar="N",
                    help="an MoE model's experts per layer in the weight image (Qwen4 35B-A3B, Qwen3.6 35B-A3B; "
-                   "default: 0, all): the others are packed from the model file when a token routes to them, with "
-                   "less memory and slower prompts and steps (no drafter, one sequence)")
+                   "default: all where the free memory holds them, else the most it holds; 0: all): the others are "
+                   "packed from the model file when a token routes to them, with less memory and slower prompts and "
+                   "steps (no drafter, one sequence)")
     return p
 
 
@@ -349,7 +350,8 @@ def main(argv: list[str] | None = None) -> None:
         capacity = auto_capacity(max(t.n_depth + t.n_prompt + t.n_gen for t in group))
         try:
             info, n_vocab = file_info(path)
-            model = open_model(path, **spec_options(args), **({"moe_slots": args.moe_slots} if args.moe_slots else {}))
+            model = open_model(path, **spec_options(args),
+                               **({"moe_slots": args.moe_slots} if args.moe_slots is not None else {}))
             npu = model.load(capacity=capacity)
         except (OSError, ValueError, NotImplementedError) as e:
             sys.exit(f"artlite-bench: {name}: {e}")

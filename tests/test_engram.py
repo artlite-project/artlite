@@ -81,7 +81,8 @@ def test_gather(tmp_path: Path, qtype: str) -> None:
     tokens = [3, 4, EOS, 5, 6]
     assert np.array_equal(e.embed(tokens, f32=True), w[e.rows(tokens).reshape(-1)].reshape(len(tokens), -1))
     bad = np.array([0, len(w)], np.int32)
-    with pytest.raises(Error):  # (the prefetch's range check, then the gather's)
+    with pytest.raises(Error, match=f"row {len(w)} of a table of {len(w)}"):  # (the read's range check, then the
+        # gather's)
         e.gather(bad)
     with pytest.raises(Error, match="row 414 of a table of 414"):
         _native.engram_gather(e.qtype, e.table, bad, np.empty((2, CFG.dim), np.float32), 1)

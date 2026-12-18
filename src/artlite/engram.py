@@ -4,10 +4,12 @@ its n-gram heads' hashes (``Engram.rows``: the native hash of a window of tokens
 value projections read, the activations llama.cpp's CPU rounds to bf16 for their BF16 weights too).
 
 The table (unsloth's: 160M rows of 128 IQ4_NL values, 11.5 GB, the second of the model's files) is never copied: the
-rows are read from the mapping, their pages asked for at once first (``prefetch``: the reads issued together; a decode
-step's 16 rows from a cold SSD in 0.24 ms against 1.8 ms faulted one by one, 0.02 ms in the file cache; a 4096-token
-prompt chunk's 65536 in 0.32 s, 0.02 s cached), then decoded (the native gather: AVX-512 IQ4_NL, the other types through
-the row dequantization).
+rows are read from the file with plain reads (``_native.FileReads.read_rows``: each thread's rows' pages asked for at
+once first, then read; a 4096-token prompt chunk's 65536 rows from a cold SSD in ~0.26 s, ~10 ms from the file cache, a
+decode step's 16 in ~20 us), then decoded (the native gather: AVX-512 IQ4_NL, the other types through the row
+dequantization). No mapping of the file holds their pages: read through it, a prompt's rows stayed in the process
+(RSS: 1.2 GB after an 8K prompt, 2.3 GiB after a 1K one with the table in the file cache, the faults mapping the pages
+around each row).
 
 A position's window is the ``ngram - 1`` tokens before it in its sequence (``before``: fewer at the sequence's start;
 an image position's token is ``EngramConfig.image``)."""
@@ -18,10 +20,12 @@ import numpy as np
 from ml_dtypes import bfloat16
 
 from . import _native
+from ._native import Error
 from .gguf_model import GGUFFile
 from .model_config import EngramConfig
 
 TABLE = "per_layer_token_embd.weight"
+READ_THREADS = 8  # (the rows' reads: a cold chunk's 65536 rows as fast on 8 threads as on 16)
 
 
 class Engram:
@@ -35,9 +39,11 @@ class Engram:
             raise ValueError(f"{gguf.path}: {TABLE} ({t.rows}, {t.cols}) holds no rows of {cfg.dim} for the hash's "
                              "heads")
         self.gguf, self.cfg, self.qtype = gguf, cfg, t.qtype
-        self.table = t.raw if t.raw.dtype == np.uint8 else t.raw.view(np.uint8)
+        self.table = t.raw if t.raw.dtype == np.uint8 else t.raw.view(np.uint8)  # (the mapping's view: never read here)
         self._hash = (np.asarray(cfg.multipliers, np.uint64), np.asarray(cfg.offsets, np.uint32),
                       np.asarray(cfg.sizes, np.uint32))
+        self._reads = _native.FileReads([p for p, _ in gguf.files], False, READ_THREADS)
+        self._at = gguf.location(TABLE)
 
     @property
     def width(self) -> int:
@@ -64,13 +70,14 @@ class Engram:
         return self.gather(rows, f32=f32, threads=threads).reshape(-1, self.width)
 
     def gather(self, rows: np.ndarray, *, f32: bool = False, threads: int = 0) -> np.ndarray:
-        """(len(rows), dim): table rows decoded (bf16, or fp32), their pages asked for at once first."""
+        """(len(rows), dim): table rows read from the file and decoded (bf16, or fp32)."""
         rows = np.ascontiguousarray(rows, np.int32)
-        self.prefetch(rows)
+        n, width = self.table.shape
+        if len(rows) and (rows.min() < 0 or rows.max() >= n):
+            raise Error(f"{TABLE}: row {int(rows.max()) if rows.max() >= n else int(rows.min())} of a table of {n}")
+        raw = np.empty((len(rows), width), np.uint8)
+        self._reads.read_rows(self._at[0], self._at[1], width, rows, raw)
         out = np.empty((len(rows), self.cfg.dim), np.float32 if f32 else bfloat16)
-        _native.engram_gather(self.qtype, self.table, rows, out if f32 else out.view(np.uint16), threads)
+        _native.engram_gather(self.qtype, raw, np.arange(len(rows), dtype=np.int32), out if f32 else out.view(np.uint16),
+                              threads)
         return out
-
-    def prefetch(self, rows: np.ndarray) -> None:
-        """Ask for the pages of table rows at once (``GGUFFile``'s row prefetch: the reads issued together)."""
-        self.gguf._prefetch(TABLE, self.table.strides[0], rows, self.table.shape[1])

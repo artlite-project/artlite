@@ -246,7 +246,7 @@ decode step takes 48.8 ms (IQ3_S) and 52.1 ms (Q3_K).
 On the NPU the residual's streams live in DDR as fp32 state. Each mixer runs three phases: a down projection over
 the 8 columns, an up projection with the mix into the block's input, and after the block the combine that writes its
 output back into the streams (`decode/hc.py`). The n-gram table is never loaded: each token's 16 rows are read from
-the mapped file and decoded on the host (`artlite/engram.py`). The projections and the convolution run in the decode
+the file and decoded on the host (`artlite/engram.py`). The projections and the convolution run in the decode
 step. So does QSA: each attention layer pools its blocks' keys into records in DDR, and past 2051 positions the
 helper cores score every block against the step's index queries and keep each query's top 512; each attention core
 then streams only the cache groups of its range that hold a block one of the step's tokens selected, and masks the

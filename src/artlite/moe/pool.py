@@ -30,8 +30,11 @@ chunk's: the experts it uses). The decode waits for the worker's last job before
 A pack reads the tensors' rows through the file's mapping (from the page cache, else the disk) and gives the layer's
 tensors' pages back after (``GGUFFile.release``: whole tensors, as a page fault maps the pages around the expert's too):
 the process's RSS does not grow with the experts it read. From the page cache an expert packs in ~0.12 ms in a chunk's
-batch and ~0.21 ms alone in a decode step, from the disk in ~1.4 ms (scattered reads of 0.6 MB, ~1.3 GB/s on Strix
-Halo's SSD)."""
+batch and ~0.21 ms alone in a decode step. Where the file's experts exceed 1.2 times the available memory (llama.cpp's
+MoE cache's rule: the page cache could not keep them; ``settings.DIRECT_IO``), the experts are read past the page cache
+instead (``_Reads``: ``_native.FileReads``' direct reads of the experts' rows into a staging buffer, the adjacent
+experts of a tensor in one read, then packed from there; a decode miss ~1.1 ms on Strix Halo's SSD, the pages faulted
+in through the mapping ~1.5 ms; a prefill visit's 128 experts ~70 ms, 3.1 GB/s, through the mapping ~1.3 GB/s)."""
 
 import os
 import time
@@ -41,7 +44,7 @@ from typing import Any
 
 import numpy as np
 
-from .. import _native, portable
+from .. import _native, portable, settings
 from ..decode.image import _pack_tiles
 from ..gguf_model import GGUFFile
 from ..operators.design import COLS
@@ -54,6 +57,41 @@ STAGE_BATCH = 16  # (a prefill visit's packs ahead in batches of 16 experts, 28 
 AHEAD_TOKENS = 320  # (a chunk of fewer valid tokens packs a visit's experts at its routing, only those it uses:
 # faster below ~320 tokens on Strix Halo, as a short chunk uses few experts that the slots do not hold)
 POLL_S = 2.0  # (a cut's wait for its packets at most: the driver's hang detection)
+READ_THREADS = 8  # (direct reads: Strix Halo's SSD reads as fast with 8 threads as with 16 or 32)
+DIRECT_ROOM = 1.2  # (direct reads where the file's experts exceed this many times the available memory)
+
+
+def fit_slots(image: Any, need: int, free: int, least: int) -> int:
+    """The most experts per MoE layer of a resident image (``image``) whose image of an expert pool holds them with
+    ``need`` more bytes in ``free`` bytes: E where the resident image fits, else C < E (each expert fewer saves its run in
+    every layer, less two runs of the ring, ``decode.image``). ValueError where fewer than ``least`` (a step's experts,
+    each in a slot of its own) would fit."""
+    assert not image.pool and image.slabs, "a resident image of an MoE model"
+    E, over = image.slabs[0].cols // 2, image.nbytes + need - free
+    if over <= 0:
+        return E
+    runs = [2 * next(r for r in image.slabs if r.layer == L).col_stride
+            for L in dict.fromkeys(r.layer for r in image.slabs)]
+    C = E - -(-over // (sum(runs) - 2 * max(runs)))
+    if C < least:
+        lowest = image.nbytes - (E - least) * (sum(runs) - 2 * max(runs)) + need
+        raise ValueError(f"{free / 1e9:.1f} GB of free memory: an expert pool of {least} experts a layer takes "
+                         f"{lowest / 1e9:.1f} GB with the session's {need / 1e9:.1f} GB besides its weights")
+    return C
+
+
+def direct_reads(image: Any, gguf: GGUFFile) -> bool:
+    """Whether a pool reads its experts past the page cache (``settings.DIRECT_IO``; auto: where the file's experts
+    exceed ``DIRECT_ROOM`` times the available memory, ``portable.available_memory``, measured once the image is
+    allocated)."""
+    mode = settings.DIRECT_IO.get()
+    if mode in ("0", "1"):
+        return mode == "1"
+    if mode != "auto":
+        raise ValueError(f"{settings.DIRECT_IO.name}={mode!r}: auto, 0 or 1")
+    free = portable.available_memory()
+    names = {t for r in image.slabs for b in r.blocks for t in b.tensors}
+    return free is not None and sum(gguf.tensor_info[t][3] or 0 for t in names) > DIRECT_ROOM * free
 
 
 @dataclass(slots=True)
@@ -74,7 +112,9 @@ class ExpertPool:
     """The slots of a pooled image (``image.pool`` C per MoE layer) in its buffer ``out`` (uint8; ``base``: its device
     address): which expert each slot holds, an LRU clock per slot, the packs."""
 
-    def __init__(self, image: Any, gguf: GGUFFile, out: np.ndarray, base: int, *, threads: int = 0):
+    def __init__(self, image: Any, gguf: GGUFFile, out: np.ndarray, base: int, *, threads: int = 0,
+                 direct: bool | None = None):
+        """(``direct``: the experts read past the page cache, ``_Reads``; None: ``direct_reads``)"""
         assert image.pool > 0 and image.slabs, "an image of an expert pool"
         self.img, self.gguf, self.out, self.base = image, gguf, out, base
         self.C, self.E = image.pool, image.slabs[0].cols // 2
@@ -101,6 +141,9 @@ class ExpertPool:
         self._pending: dict[int, _Visit] = {}
         self._worker: ThreadPoolExecutor | None = None
         self._last: Future | None = None
+        self.reads = _Reads(self) if (direct_reads(image, gguf) if direct is None else direct) else None
+        if self.reads is not None and not self.reads.files.direct:  # (a file system without direct reads: the mapping)
+            self.reads = None
 
     def slot_at(self, L: int, s: int) -> int:
         """Slot s's run in the image (byte offset)."""
@@ -115,16 +158,21 @@ class ExpertPool:
     # Packing
     # ------------------------------------------------------------------
 
-    def pack(self, L: int, experts: list[tuple[int, int]], *, few: bool = True, release: bool = True) -> float:
+    def pack(self, L: int, experts: list[tuple[int, int]], *, few: bool = True, release: bool = True,
+             ahead: tuple[int, list[int]] | None = None) -> float:
         """Pack layer L's experts (e, at) into the runs at byte ``at`` of the image (``few``: in ``threads`` threads and
         items of ``PACK_ROWS``, else one thread a core), then give the file's pages they were read from back (module
-        docstring; ``release`` False: at the next ``release``). Returns its seconds."""
+        docstring; ``release`` False: at the next ``release``). Read past the page cache (``reads``): ``ahead``, a
+        layer's experts packed next, whose reads start while these pack. Returns its seconds."""
         if not experts:
             return 0.0
         t0 = time.perf_counter()
         if L not in self._blocks:
             self._blocks[L] = self.img.expert_blocks(L)
         kw = {"threads": self.threads, "item_rows": PACK_ROWS} if few else {}
+        if self.reads is not None:
+            self.reads.pack(L, experts, ahead, **kw)
+            return time.perf_counter() - t0
         _pack_tiles(self.out, self.img.place(self._blocks[L], experts), **kw)
         self._mapped.add(L)
         if release:
@@ -250,7 +298,9 @@ class ExpertPool:
         v.done = i1 = len(v.packs) if counts is not None else min(len(v.packs), i0 + STAGE_BATCH)
         rest = [p for p in v.packs[max(i0, v.fills):i1] if counts is None or counts[p[0]]]
         self.staged += len(rest)
-        self.pack(v.L, v.packs[i0:min(i1, v.fills)] + rest, few=False)
+        nxt = v.packs[i1:i1 + STAGE_BATCH] if counts is None else []  # (direct reads: the next batch's ahead)
+        self.pack(v.L, v.packs[i0:min(i1, v.fills)] + rest, few=False,
+                  ahead=(v.L, [e for e, _ in nxt]) if nxt else None)
         return time.perf_counter() - t0
 
     def _settle(self, k: int) -> None:
@@ -300,6 +350,134 @@ class ExpertPool:
         return (f"experts in {self.C} slots of {self.E}: decode {hit:.1%} of {self.uses} uses resident, "
                 f"{self.misses} packed in {self.decode_s:.2f} s; prefill {self.staged} staged and {self.slotted} into "
                 f"slots in {self.prefill_s:.2f} s, waited for {self.wait_s:.2f} s")
+
+
+class _Reads:
+    """An expert pool's experts read past the page cache (``_native.FileReads``, direct): a batch's rows of each tensor
+    of its layer's blocks (an expert's: its rows' range, the same for every expert of the tensor), the adjacent experts
+    of a tensor in one read, into a staging buffer of ``BATCH`` experts at most, then packed from there with the blocks'
+    rows rebased (``place``'s blocks of the staging buffer). Two buffers: a batch's reads start while the one before
+    packs (``pack``'s next batch, its ``ahead``: the caller's next batch, read by a thread of its own)."""
+
+    BATCH = STAGE_BATCH
+
+    def __init__(self, pool: ExpertPool):
+        self.pool = pool
+        files = pool.gguf.files
+        self.files = _native.FileReads([p for p, _ in files], True, READ_THREADS)
+        self._maps = [(m.ctypes.data, m.size) for _, m in files]
+        self._layers: dict[int, list[tuple]] = {}
+        self._per = 0  # (an expert's staging bytes at most: its tensors' rows, each range's alignment slack)
+        self._bufs = [np.empty(0, np.uint8)] * 2
+        self._next = 0
+        self._reader = ThreadPoolExecutor(1, thread_name_prefix="expert-read", initializer=portable.start_cpus)
+        self._ahead: tuple[int, tuple[int, ...], Future, dict] | None = None  # (layer, experts, the read, its views)
+
+    def _layer(self, L: int) -> list[tuple]:
+        """Layer L's blocks with their tensors: (region, block, [(key, stack start, rows, an expert's rows)])."""
+        if L in self._layers:
+            return self._layers[L]
+        pool, E = self.pool, self.pool.E
+        out = []
+        if L not in pool._blocks:
+            pool._blocks[L] = pool.img.expert_blocks(L)
+        for r, x in pool._blocks[L]:
+            ts, start = [], 0
+            for t in x[10]:
+                assert t.shape[0] % E == 0, (r.name, t.shape, E)
+                at = t.ctypes.data
+                f = next(i for i, (m, n) in enumerate(self._maps) if m <= at < m + n)
+                n = t.shape[0] // E  # (an expert's rows: rows e n .. (e + 1) n - 1)
+                ts.append(((f, at - self._maps[f][0], n * t.shape[1]), start, n, t.shape[1]))
+                start += t.shape[0]
+            out.append((r, x, ts))
+        self._layers[L] = out
+        per = sum(-(-k[2] // _native.FileReads.ALIGN) * _native.FileReads.ALIGN + _native.FileReads.ALIGN
+                  for k in {k for _, _, ts in out for k, *_ in ts})
+        if per > self._per:
+            self._per = per
+            self._bufs = [_aligned(self.BATCH * per) for _ in range(2)]
+        return out
+
+    def _read(self, L: int, experts: list[int], buf: np.ndarray) -> dict:
+        """Read layer L's experts (distinct ids) into buf: {(tensor key, e): its rows' bytes}."""
+        A = _native.FileReads.ALIGN
+        keys = sorted({k for _, _, ts in self._layer(L) for k, *_ in ts})
+        es = sorted(experts)
+        reads, views, at = [], {}, 0
+        for key in keys:
+            f, off, per = key
+            i = 0
+            while i < len(es):  # (a run of adjacent experts: one read)
+                j = i + 1
+                while j < len(es) and es[j] == es[j - 1] + 1:
+                    j += 1
+                lo = off + es[i] * per
+                a = lo // A * A
+                n = -(-(off + es[j - 1] * per + per - a) // A) * A
+                reads.append((f, a, n, at))
+                for k in range(i, j):
+                    b = at + lo - a + (k - i) * per
+                    views[key, es[k]] = buf[b:b + per]
+                at += n
+                i = j
+        assert at <= buf.size, (at, buf.size)
+        self.files.read(buf, np.array(reads, np.int64).reshape(-1, 4))
+        return views
+
+    def _start(self, L: int, experts: list[int]) -> tuple[Future, dict]:
+        """Layer L's experts read into the next buffer by the read thread."""
+        self._layer(L)
+        buf = self._bufs[self._next]
+        self._next ^= 1
+        box: dict = {}
+        return self._reader.submit(lambda: box.update(self._read(L, experts, buf))), box
+
+    def pack(self, L: int, experts: list[tuple[int, int]], ahead: tuple[int, list[int]] | None = None,
+             **kw: Any) -> None:
+        """``ExpertPool.pack``'s experts (e, at) of layer L, ``BATCH`` at a time (each batch's reads while the one before
+        packs; the first one's taken from an ``ahead`` read of these experts), then ``ahead``'s read started."""
+        pool = self.pool
+        batches = [experts[i:i + self.BATCH] for i in range(0, len(experts), self.BATCH)]
+        want = [e for e, _ in batches[0]]
+        if self._ahead is not None and self._ahead[0] == L and set(want) <= set(self._ahead[1]):
+            job, views = self._ahead[2:]
+        else:
+            if self._ahead is not None:
+                self._ahead[2].result()
+            job, views = self._start(L, want)
+        self._ahead = None
+        for k, batch in enumerate(batches):
+            job.result()
+            got = views
+            if k + 1 < len(batches):
+                job, views = self._start(L, [e for e, _ in batches[k + 1]])
+            elif ahead is not None and ahead[1]:
+                job, views = self._start(*ahead)
+                self._ahead = (ahead[0], tuple(ahead[1]), job, views)
+            blocks = []
+            for r, x, ts in self._layer(L):
+                rel = r.offset - pool.first[L].offset  # (the region's first byte in a half)
+                starts = np.array([t[1] for t in ts], np.int64)
+                n = np.array([t[2] for t in ts], np.int64)
+                local = np.concatenate([[0], np.cumsum(n)[:-1]])
+                for e, at in batch:
+                    rows = x[11][2 * e:2 * e + 2]
+                    i = np.searchsorted(starts, rows, side="right") - 1
+                    off = rows - starts[i] - e * n[i]
+                    assert ((rows < 0) | ((off >= 0) & (off < n[i]))).all(), (r.name, e)
+                    rows = np.where(rows >= 0, off + local[i], -1)
+                    tensors = [got[t[0], e].reshape(t[2], t[3]) for t in ts]
+                    blocks.append((*x[:8], at + rel, x[9], tensors, np.ascontiguousarray(rows), *x[12:]))
+            _pack_tiles(pool.out, blocks, **kw)
+
+
+def _aligned(n: int) -> np.ndarray:
+    """n bytes at an address of a multiple of ``FileReads.ALIGN`` (a direct read's buffer)."""
+    A = _native.FileReads.ALIGN
+    b = np.empty(n + A, np.uint8)
+    a = -b.ctypes.data % A
+    return b[a:a + n]
 
 
 class Cuts:

@@ -35,11 +35,12 @@ class Recorded(P.ExpertPool):
                  for i, L in enumerate(layers)]
         image = SimpleNamespace(pool=C, slabs=slabs, staging=2 * (E - C), staging_at=len(layers) * 2 * C * STRIDE,
                                 run_bytes=2 * STRIDE)
-        super().__init__(image, GGUFFile.__new__(GGUFFile), np.zeros(0, np.uint8), BASE)
+        super().__init__(image, GGUFFile.__new__(GGUFFile), np.zeros(0, np.uint8), BASE, direct=False)
         self.done: list[tuple[int, list[tuple[int, int]]]] = []
         self.copied: list[list[tuple[int, int, int]]] = []
 
-    def pack(self, L: int, experts: list[tuple[int, int]], *, few: bool = True, release: bool = True) -> float:
+    def pack(self, L: int, experts: list[tuple[int, int]], *, few: bool = True, release: bool = True,
+             ahead: tuple[int, list[int]] | None = None) -> float:
         if experts:  # (as ``ExpertPool.pack``: nothing to pack, nothing done)
             self.done.append((L, list(experts)))
         return 0.0
@@ -238,10 +239,12 @@ def test_cuts(slots: int, monkeypatch: pytest.MonkeyPatch) -> None:
         cuts.cut(0)
 
 
-def test_place() -> None:
+@pytest.mark.parametrize("direct", [False, True], ids=["mapped", "direct"])
+def test_place(direct: bool) -> None:
     """Qwen4's experts packed into slots and into the ring of a pooled image (``ExpertPool.pack``) are the resident
-    image's runs of them, byte for byte, and touch nothing around; the pooled image is the resident one less E - C
-    experts' runs a layer, plus the ring of 2 (E - C) runs."""
+    image's runs of them, byte for byte, and touch nothing around, read through the file's mapping or past the page
+    cache (``_Reads``: a batch of more than ``BATCH`` experts, adjacent ones in one read, the next batch's read ahead);
+    the pooled image is the resident one less E - C experts' runs a layer, plus the ring of 2 (E - C) runs."""
     path = qwen4_gguf()
     require(path)
     g = GGUFFile(path)
@@ -252,7 +255,8 @@ def test_place() -> None:
     assert pooled.run_bytes == max(runs) and pooled.staging == 2 * (E - C)
     assert full.nbytes - pooled.nbytes == (E - C) * sum(runs) - 2 * (E - C) * pooled.run_bytes
     out = np.zeros(pooled.nbytes, np.uint8)  # (lazily allocated: the packs touch a few MB)
-    pool = P.ExpertPool(pooled, g, out, 0)
+    pool = P.ExpertPool(pooled, g, out, 0, direct=direct)
+    assert (pool.reads is not None) == direct
     for L in (pool.layers[0], pool.layers[-1]):
         first = next(r for r in full.slabs if r.layer == L)
         lo = first.offset
@@ -264,9 +268,29 @@ def test_place() -> None:
         n = 2 * first.col_stride
         staging = pooled.staging_at + 5 * pooled.run_bytes
         places = [(17, pool.slot_at(L, 3)), (200, pool.slot_at(L, C - 1)), (9, staging)]
+        batch = [(e, staging + (2 + 2 * k) * pooled.run_bytes) for k, e in enumerate([*range(30, 47), 60, 62, 255])]
         pool.pack(L, places[:1])
-        pool.pack(L, places[1:], few=False)
+        pool.pack(L, places[1:], few=False, ahead=(L, [e for e, _ in batch[:P._Reads.BATCH]]))
+        pool.pack(L, batch, few=False)
+        places += batch
         for e, at in places:
             assert np.array_equal(out[at:at + n], resident[e * n:(e + 1) * n]), (L, e)
             assert out[at:at + n].any()
             assert not out[at - 64:at].any() and not out[at + n:at + n + 64].any()
+
+
+def test_fit_slots() -> None:
+    """``fit_slots`` gives the most slots whose pooled image fits beside the session's need: the resident image's E
+    where it fits, C for exactly the room of the image of C, C - 1 for a byte less, ValueError below the least."""
+    path = qwen4_gguf()
+    require(path)
+    g = GGUFFile(path)
+    cfg = QwenConfig.from_gguf(g)
+    full, need, E = QwenImage(g, cfg, mtp=False), 3 << 30, cfg.n_experts
+    assert P.fit_slots(full, need, full.nbytes + need, 32) == E
+    for C in (200, 64):
+        room = QwenImage(g, cfg, mtp=False, pool=C).nbytes + need
+        assert P.fit_slots(full, need, room, 32) == C
+        assert P.fit_slots(full, need, room - 1, 32) == C - 1
+    with pytest.raises(ValueError, match="an expert pool of 32 experts a layer takes"):
+        P.fit_slots(full, need, QwenImage(g, cfg, mtp=False, pool=32).nbytes + need - 1, 32)
