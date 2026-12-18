@@ -105,15 +105,17 @@ tokens or more takes about as long as with all experts in memory (8K: 5.6 s; 32K
 costs ~0.2 ms while the system's file cache holds the model file, ~1.5 ms read from the disk; the summary on stderr
 counts them. It runs without a drafter, one sequence at a time.
 
-Without `--moe-slots`, a model whose weights do not fit the free memory beside the session's other memory (its KV
-cache, the prompt's buffers, the process's own, and 1 GiB to spare, as llama.cpp's `--fit`) takes the most slots that
-fit, and no drafter; the load line says so. Where the file's experts exceed 1.2 times the free memory, the system's
-file cache could not keep them, so they are read past it (direct I/O, as llama.cpp's MoE cache: `ARTLITE_DIRECT_IO`),
-which on Strix Halo's SSD makes a prompt 2.8x and a step 5% faster than reads through the file cache. In a cgroup of
-16 GiB with the model file not cached, Qwen4 35B-A3B UD-IQ4_XS takes 140 slots for a 1K prompt, 133 for 32K and 126
-for 64K: decode 15.4, 14.4 and 14.3 tokens/s; a prompt of 8K tokens in 6.0 s, 32K in 26.7 s and 64K in 61.0 s
-(1.06-1.1x as long as with all experts in memory); 1K in 2.1 s (4.6 s as the first prompt, which also fills the
-slots).
+Without `--moe-slots`, a model whose weights do not fit the free memory beside the session's other memory (its KV cache,
+the prompt's buffers, the process's own, and 1 GiB to spare, as llama.cpp's `--fit`) takes the most slots that fit, and
+no drafter; the load line says so. Where the file's experts exceed 1.2 times the free memory, the system's file cache
+could not keep them, so they are read past it (direct I/O, as llama.cpp's MoE cache: `ARTLITE_DIRECT_IO`), which on
+Strix Halo's SSD makes a prompt 2.8x and a step 5% faster than reads through the file cache. Where the file cache can
+keep the experts that no slot holds (a machine of 32 GB running the pool of a 16 GB one), a decode step's misses still
+go through it, which then serves the misses that recur: 2% faster over a 584-token reply after a 32K prompt, more as a
+session goes on. In a cgroup of 16 GiB with the model file not cached, Qwen4 35B-A3B UD-IQ4_XS takes 140 slots for a 1K
+prompt, 133 for 32K and 126 for 64K: decode 15.4, 14.4 and 14.3 tokens/s; a prompt of 8K tokens in 6.0 s, 32K in 26.7 s
+and 64K in 61.0 s (1.06-1.1x as long as with all experts in memory); 1K in 2.1 s (4.6 s as the first prompt, which also
+fills the slots).
 
 ## Images
 

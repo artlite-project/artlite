@@ -252,8 +252,9 @@ LM_SCREEN = _declare(
     "matter exactly (``decode.screen``; off: the NPU reads the whole head)", _off_when_zero)
 DIRECT_IO = _declare(
     "DIRECT_IO", "choice", "auto", "an expert pool's experts (``--moe-slots``) read from the model file past the system's "
-    "file cache: ``auto`` (where the file's experts exceed 1.2 times the available memory, llama.cpp's rule), ``1`` "
-    "(always), ``0`` (never: through the file's mapping)", _lower("auto"))
+    "file cache: ``auto`` (where the file's experts exceed 1.2 times the available memory, llama.cpp's rule; a decode "
+    "step's misses only where the experts that no slot holds exceed it too), ``1`` (always), ``0`` (never: through the "
+    "file's mapping)", _lower("auto"))
 LARGE_PAGES = _declare(
     "LARGE_PAGES", "flag", OFF, "Windows: host buffers of 2 MB and more on 2 MB pages (``MEM_LARGE_PAGES``) where the "
     "account holds the \"Lock pages in memory\" right, else 4 KB pages (``artlite-probe --pages`` reports which)",
