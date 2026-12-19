@@ -8,7 +8,8 @@ file), Q8_0 (super-block units: Occamy's GDN z; vllm-d3's d3-lite: GDN in, attn 
 16-row copy of the per-layer projection), F32 rows as BFP16 plane pairs (Occamy's GDN alpha: fp32 sums); LFM3's conv layers'
 in / out and its qkv with a gate block of one tile (two rows a column). The GEMMs
 run in a library program as the prefill's do, paced (``gemm.pacing``) at level 0 and at ``LEVEL``, and as unpaced
-twins: their outputs bit-identical."""
+twins: their outputs bit-identical. GEMMs whose token chunks come from the chunk's T (``CHUNK_T``) share one device
+across T and match their twins of each T bit for bit."""
 
 
 import numpy as np
@@ -18,6 +19,7 @@ from ml_dtypes import bfloat16
 
 import artlite
 from artlite.formats import FORMATS
+from artlite.gemm.gemm_q import GemmQOperator
 from artlite.gemm.gemm_qd import GemmQdOperator
 from artlite.gemm.pacing import PACE, pace_word
 from artlite.gguf_model import GGUFFile
@@ -40,7 +42,9 @@ from artlite.model_config import (
 from artlite.operators import bfp16
 from artlite.operators.design import COLS
 from artlite.operators.fused import Library
+from artlite.operators.fused.design import without_sequences
 from artlite.prefill import gemm as PG
+from artlite.prefill.chunks import CHUNK_T
 
 from ..common import to_numpy, to_torch
 from ..decode.image_checks import pack_rows
@@ -490,3 +494,43 @@ def test_gate_up_pair_sizes(K: int, ffn: int, dual: bool) -> None:
                                                                       [(False, groups)] * 2), T
     op = PG.plan_gate_up_pair(img, gate, up, 128, {}, 2 * K, act="silu").gemms[0].op
     assert op.dual and op.passes // 2 <= MAX_BD_ITER and len(op.flow.b_chain(0)[0]) == 2 * n_kc <= MAX_CHAIN_BDS
+
+
+def _chunk_t_kw(K: int = 1024, rows: int = 8, tiles: int = 8) -> dict[str, object]:
+    """A BFP16 GEMM's arguments: K of one chunk, ``tiles`` row tiles of ``rows`` a column in one pass."""
+    S = rows * K // 8 * 9
+    return {"fmt": "BFP16", "rows": rows, "K": K, "N": COLS * rows * tiles, "kc": K, "tile_bytes": S,
+            "col_bytes": tiles * S, "passes": 1, "out_cols": [[rows * tiles * c] for c in range(COLS)]}
+
+
+def test_chunk_t_devices() -> None:
+    """GemmQ and GemmQd with ``mc_param`` ``CHUNK_T`` in token units: one device for every T (GemmQd's MAC steps of 192
+    tokens dividing none of them: ``ceildiv_i32``), each item reading its T."""
+    kw = _chunk_t_kw() | {"mc_param": CHUNK_T, "mc_unit": 1}
+    sizes = (256, 512, 1024)
+    for make in (lambda T: GemmQOperator(M=T, **kw), lambda T: GemmQdOperator(M=T, mac_rows=3, m=64, **kw)):
+        ops = [make(T) for T in sizes]
+        assert len({without_sequences(op.mlir_text()) for op in ops}) == 1, type(ops[0]).__name__
+        assert [op.item_params() for op in ops] == [{CHUNK_T: T} for T in sizes]
+
+
+def test_chunk_t_gemm() -> None:
+    """GemmQd with ``mc_param`` ``CHUNK_T`` (``test_chunk_t_devices``) at T = 256 and 512 in one library: bit-identical
+    to the GemmQd of each T without it."""
+    K, rows = 1024, 8
+    kw = _chunk_t_kw(K, rows)
+    rng = np.random.default_rng(7)
+    w = (rng.standard_normal((kw["N"], K)) * 0.2).astype(np.float32)
+    W = np.concatenate([bfp16.to_panels(t).view(np.uint8).reshape(-1) for t in w.reshape(-1, rows, K)])
+    ops = {(T, shared): GemmQdOperator(M=T, mac_rows=3, m=64, **kw, **({"mc_param": CHUNK_T, "mc_unit": 1} if shared
+                                                                         else {}))
+           for T in (256, 512) for shared in (False, True)}
+    lib = Library("t_chunk_t_gemm", list(ops.values())).compile().load()
+    A = (torch.randn(max(op.M for op in ops.values()), K, generator=torch.Generator().manual_seed(1)) * 0.5).bfloat16()
+    for T in (256, 512):
+        C = {}
+        for shared in (False, True):
+            op = ops[T, shared]
+            lib.set_params(op.item_params())
+            C[shared] = _run(lib, op, A[:op.M], W, -op.hdr_skip)
+        assert torch.equal(C[True].view(torch.int16), C[False].view(torch.int16)), T

@@ -180,9 +180,10 @@ class GemmQOperator(ArtcOperator):
         G R i + R j + r; A has K / G columns, the K chunks' parts of a slot one after the other): per pass G slots, each a
         GEMM of the A strip with its super-blocks (the strip resent per slot), C objects of ``slots`` slots
         (default: two when ``c_pack`` and G is even, else one; GemmQd only). ``mc_param``: the cores run as many token
-        chunks as this scratchpad parameter says, in units of ``mc_unit`` tokens (a multiple of nrows m; default
-        nrows m): the designs of any M are one (the runtime sequence: M / (nrows m) chunks). ``pace``: the design's pace
-        class (``pacing.PACE_CLASSES``; None: unpaced), its level from the ``PACE`` parameter (``pacing``).
+        chunks as this scratchpad parameter says, in units of ``mc_unit`` tokens (a multiple of nrows m, or a divisor
+        of it: the chunks rounded up; default nrows m): the designs of any M are one (the runtime sequence: M / (nrows
+        m) chunks). ``pace``: the design's pace class (``pacing.PACE_CLASSES``; None: unpaced), its level from the
+        ``PACE`` parameter (``pacing``).
         ``pass_step``: row tiles from a pass's first to the next's within a block (default ``tiles``; a split gate / up
         block's part: its group, ``prefill.gemm``). A K of half a chunk short (``decode.image.Region.half``: K 2560 of
         tiles of 1024 columns): the last chunk's first half of the super-blocks (``Geometry.tail``); ``ptail``: a block
@@ -307,7 +308,7 @@ class GemmQOperator(ArtcOperator):
 
     def item_params(self) -> dict[str, int]:
         """The scratchpad parameters an item of this GEMM over its M tokens reads besides ``PACE``: ``mc_param``'s
-        value (none without it)."""
+        value, its tokens in ``mc_unit``s (GemmQd's T where the unit is below its M's rounding; none without it)."""
         if not self.mc_param:
             return {}
         unit = self.mc_unit or self.nrows * self.m

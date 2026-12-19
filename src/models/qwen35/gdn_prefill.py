@@ -38,8 +38,6 @@ the last three valid tokens (GC: G's rows of the whole prompt chunk, a runtime o
 import math
 
 import numpy as np
-from aie.dialects import arith
-from aie.dialects.aie import T as T_
 from aie.helpers.taplib import TensorAccessPattern
 from aie.ir import Module
 from aie.iron import (
@@ -63,7 +61,7 @@ from artlite.operators import templating
 from artlite.operators.base import ArgSpec, ArtcOperator
 from artlite.operators.bfp16 import PANEL_BYTES, PANEL_ELEMS, panel_elems
 from artlite.operators.chain import ChainPart, chained_fill
-from artlite.operators.design import COLS, MAX_BD_ITER, TILE_BDS, check_bd_iterations, range32
+from artlite.operators.design import COLS, MAX_BD_ITER, TILE_BDS, check_bd_iterations, div_i32, range32
 from artlite.operators.kernel_source import kernel_prefix
 from artlite.operators.util import Attr, arg_elems, bf16_hilo, bf16_hilo_bits, mask64, regions
 from artlite.prefill.gemm import Layout
@@ -356,7 +354,9 @@ class GdnScanOperator(ArtcOperator):
         kept); "ev_chunk": an event window around a chunk call (results unchanged). ``pack``: several inputs
         (segments) in the chunk (GdnPrep's packed records: d = -2 at a segment's first token): the state reset there
         exactly (E's cut terms -1 exactly, Gamma X and Gamma Y exact zeros, the state zeroed where Gamma_C = 0), a
-        segment's first three tokens' v convs from its first token on."""
+        segment's first three tokens' v convs from its first token on. ``t_param``: the scratchpad parameter of the
+        chunk's T (``prefill.chunks.CHUNK_T``), which the cores' loop over its GDN chunks reads: one device for every T
+        (``item_params``)."""
         self.sub = sub or T
         self.pack, self.tree, self.t_param = pack, tree, t_param
         assert T % self.sub == 0 and not (pack and tree) and self.sub % C == 0
@@ -404,7 +404,6 @@ class GdnScanOperator(ArtcOperator):
                             ablate=self.ablate, PACK=self.pack, TREE=self.tree, VH=self.vh)
 
     def item_params(self) -> dict[str, int]:
-        """The scratchpad parameter of a shared scan operator (``t_param``)."""
         return {self.t_param: self.T} if self.t_param else {}
 
     def get_arg_spec(self) -> list[ArgSpec]:
@@ -442,8 +441,6 @@ class GdnScanOperator(ArtcOperator):
                                 obj_types=[part_ty] * 4, names=[f"gs_op{c}_{r}" for r in range(4)]) for c in range(COLS)]
         n_ch = T // C
         p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
-        shift = C.bit_length() - 1
-        assert 1 << shift == C
 
         def core(b_f, v_f, o_f, vinit, sin, sout, chunk, ws, S, t_p):
             for _ in forever_():
@@ -456,8 +453,7 @@ class GdnScanOperator(ArtcOperator):
                         v = v_f.acquire(1)
                         sin(v, S, k)
                         v_f.release(1)
-                    for _ in (range32(arith.shrui(t_p.read(), arith.constant(T_.i32(), shift)))
-                              if t_p is not None else range_(n_ch)):
+                    for _ in range_(n_ch) if t_p is None else range32(div_i32(t_p.read(), C)):
                         b = b_f.acquire(1)
                         v = v_f.acquire(1)
                         o = o_f.acquire(1)
@@ -481,8 +477,7 @@ class GdnScanOperator(ArtcOperator):
                         v = v_f.acquire(1)
                         sin(v, Sp, k)
                         v_f.release(1)
-                    for _ in (range32(arith.shrui(t_p.read(), arith.constant(T_.i32(), shift)))
-                              if t_p is not None else range_(n_ch)):
+                    for _ in range_(n_ch) if t_p is None else range32(div_i32(t_p.read(), C)):
                         b = b_f.acquire(1)
                         v = v_f.acquire(1)
                         o = o_f.acquire(1)

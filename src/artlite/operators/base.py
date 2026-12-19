@@ -164,6 +164,11 @@ class ArtcOperator:
         """
         raise NotImplementedError
 
+    def item_params(self) -> dict[str, int]:
+        """The scratchpad parameters every item of the operator reads whatever its position (a chunk program sets them
+        once: ``prefill.chunks.CHUNK_T``, MoE's token chunks; ``prefill.pace``'s GEMM items); default none."""
+        return {}
+
     def repeat_strides(self) -> dict[int, int]:
         """(an operator whose runtime sequence has repeat regions: ``fused.repeat``) per argument (index), the bytes by
         which each copy of a region moves the addresses of its BDs on it (every head's); others stay."""

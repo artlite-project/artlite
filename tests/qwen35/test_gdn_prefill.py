@@ -2,7 +2,8 @@
 prompt-mode tensors of an essay laid out as the gdn_in GEMMs write them): GdnPrep and GdnScan, two chunks, the
 second continuing the first's state and conv state with padding tokens after its valid ones (an odd count: masked);
 o and the state against the cores' arithmetic (``ref.core_gdn_scan``: the exact SiLU, the cores' table SiLU is
-within 0.59 bf16 ULP) and llama.cpp's."""
+within 0.59 bf16 ULP) and llama.cpp's. GdnScan also with ``t_param`` (its loop over GDN chunks from the chunk's T,
+``CHUNK_T``), whose sizes share one device (``test_scan_shared_device``, host only)."""
 
 
 import numpy as np
@@ -13,11 +14,14 @@ from artlite.gguf_model import GGUFFile
 from artlite.model_config import QwenConfig
 from artlite.operators import FusedOperator
 from artlite.operators.design import COLS
+from artlite.operators.fused.design import without_sequences
 from artlite.prefill import gemm as PG
+from artlite.prefill.chunks import CHUNK_T
 from models.qwen35 import gdn_prefill as GP
 from models.qwen35.gdn_math import GdnDims
 from models.qwen35.image import QwenImage, gdn_v_heads
 
+from .. import skeletons
 from ..common import essay, to_numpy
 from ..goldens.text import golden
 from ..llama_cpp import llama_tokenize
@@ -33,11 +37,11 @@ def _bits(x: np.ndarray) -> np.ndarray:
     return torch.from_numpy(np.ascontiguousarray(x, np.float32)).bfloat16().view(torch.int16).numpy().view(np.uint16)
 
 
-@pytest.mark.parametrize("size", ["9B", "1B", "occamy", "9B-ab32"])
-@pytest.mark.parametrize("T", [64])
+@pytest.mark.parametrize(("size", "T"), [("9B", 64), ("1B", 64), ("occamy", 64), ("9B-ab32", 64), ("9B-shared", 128)])
 def test_gdn_scan(T: int, size: str) -> None:
     """(Occamy: its F32 alpha in the ab slot as fp32, ``gdn_prefill.ab_f32``; ab32: alpha and beta both fp32 in the ab
-    slot, a PARO checkpoint's, ``GdnPrepOperator``'s ``ab32``)"""
+    slot, a PARO checkpoint's, ``GdnPrepOperator``'s ``ab32``; shared: the scan's ``t_param``)"""
+    shared, size = size.endswith("-shared"), size.removesuffix("-shared")
     size, ab32 = size.removesuffix("-ab32"), size.endswith("-ab32")
     path = size_gguf(size)
     require(path)
@@ -57,7 +61,7 @@ def test_gdn_scan(T: int, size: str) -> None:
     alpha = alpha if GP.ab_f32(lay) or ab32 else bf16_round(alpha)  # (the ab slot's values: fp32 or bf16)
     beta = np.asarray(G_["beta", L], np.float32).reshape(len(tokens), -1)
     beta = beta if ab32 else bf16_round(beta)
-    op = GP.GdnScanOperator(T=T, cfg=cfg, layout=lay)
+    op = GP.GdnScanOperator(T=T, cfg=cfg, layout=lay, t_param=CHUNK_T if shared else "")
     prep = GP.GdnPrepOperator(T=T, cfg=cfg, layout=lay, ab32=ab32)
     fused = FusedOperator(name="gdn_scan", runlist=[(prep, "G", "CV", "P", "M", "PR"),
                                                     (op, "PR", "G", "CV", "P", "GS", "O")],
@@ -70,6 +74,7 @@ def test_gdn_scan(T: int, size: str) -> None:
     for name in ("G", "P", "M", "CV", "GS"):
         fused.get_buffer(name)[:] = 0
     fused.get_buffer("P").view(np.uint8)[:P.size] = P
+    fused.set_params(op.item_params())
     st = [np.zeros((sh.hc, 128, 128), np.float32) for _ in range(COLS)]
     cs = [np.zeros((3, sh.ch), np.float32) for _ in range(COLS)]
     cv = fused.get_buffer("CV").view(np.int16).reshape(-1, lay.N)
@@ -131,6 +136,18 @@ def test_gdn_scan(T: int, size: str) -> None:
           f"exact arithmetic's {e_ref:.5f}; rms {r_npu:.6f} / {r_ref:.6f}")
     # (rms: the largest of 2M values moves with any rounding near it, 1B 1.09x the exact arithmetic's, 9B 1.00x)
     assert r_npu < 1.05 * r_ref  # (measured 9B 1.002, 1B 1.004)
+
+
+def test_scan_shared_device() -> None:
+    """With ``t_param``, GdnScan's chunk sizes share one device (the designs differ in their runtime sequences alone),
+    its sub-chunks the prefill's (``QwenPrefill._gdn_ops``)."""
+    g = GGUFFile(skeletons.path(size_gguf("9B")))
+    cfg = QwenConfig.from_gguf(g)
+    L = cfg.gdn_layers[0]
+    img = QwenImage(g, cfg, layers=[L], vocab=COLS * 64)
+    lay = PG.plan_phase(img, img.region(L, "gdn_in"), 256, pitch=PG.phase_pitch(img, "gdn_in", 256)).layout
+    ops = [GP.GdnScanOperator(T=T, cfg=cfg, layout=lay, sub=min(T, 256), t_param=CHUNK_T) for T in (128, 256, 768)]
+    assert len({without_sequences(op.mlir_text()) for op in ops}) == 1
 
 
 @pytest.mark.parametrize("size", ["9B", "1B"])

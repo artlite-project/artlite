@@ -68,7 +68,9 @@ CONFIG_S = 0.12e-3  # a ConfigureOp (~30-40 us alone: no array reset but at a pi
 # cores' programs by control packets: Llama's fitted 0.111 ms, Qwen's 0.085 ms, each in its model's fit; Gemma's model
 # 1.5-1.6x its chunks)
 GROUP = 32  # positions a chunk starts at a multiple of (whole cache groups; a model's default ``group``)
-CHUNK_T = "chunk_t"  # scratchpad parameter holding the chunk's token count T across shared prefill designs
+CHUNK_T = "chunk_t"  # the scratchpad parameter of a chunk program's T: an operator whose design depends on T only
+# through its cores' loop counts reads them from it (``item_params``), one device for every T. A program has one T, and
+# its first item configures its design (``fused.program``): the cores may read it before their first object.
 
 
 def positions_bound(capacity: int, context: int) -> int:
@@ -168,6 +170,21 @@ class ChunkPrefill:
         self.lib = Library(self.NAME, (op for rl in self.runlists.values() for op, *_ in rl),
                            pieces_kept=self.PIECES_KEPT)
         self.paced = any(getattr(op, "pace", None) is not None for rl in self.runlists.values() for op, *_ in rl)
+        self._chunk_t = self._reads_chunk_t()  # (a model's ``params`` sets CHUNK_T where it is read)
+
+    def _reads_chunk_t(self) -> bool:
+        """Whether an item of the runlists reads ``CHUNK_T``. Each reads it as its chunk's T (an operator of a sub-chunk
+        would run the whole chunk's loops), and the items of a runlist agree on every parameter they read whatever their
+        position (``item_params``: a program sets one value)."""
+        reads = False
+        for key, rl in self.runlists.items():
+            T = key if isinstance(key, int) else key[1]
+            seen = {CHUNK_T: T}
+            for op, *_ in rl:
+                for name, value in op.item_params().items():
+                    assert seen.setdefault(name, value) == value, f"{key}: {type(op).__name__} reads {name} as {value}"
+                    reads |= name == CHUNK_T
+        return reads
 
     # ------------------------------------------------------------------
     # The runlists

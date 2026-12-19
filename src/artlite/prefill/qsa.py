@@ -46,7 +46,7 @@ from ml_dtypes import bfloat16
 from ..operators import templating
 from ..operators.base import ArgSpec, ArtcOperator
 from ..operators.chain import ChainPart, chained_fill
-from ..operators.design import COLS, MAX_BD_ITER, plus_i32, range32, times_i32
+from ..operators.design import COLS, MAX_BD_ITER, div_i32, plus_i32, range32, times_i32
 from ..operators.kernel_source import kernel_prefix
 from .attn256 import QA_CS, QSA_PITCH, QSA_POS, QSA_WINDOW
 
@@ -61,7 +61,9 @@ class QsaPoolOperator(ArtcOperator):
     column's first raw-key row in its ``pitch``), the table of ``cs_positions`` rows (``AttnPrepOperator``'s CS: QA_CS);
     ``records``: the REC argument a layer's KEYS of that many records (QA_REC), else the call's records; ``pad``: the
     records the REC argument extends past them (QA_REC's range: the tightest of the chunk sizes', so their largest
-    less their smallest, as ``attn256``'s ``kv_pad``)."""
+    less their smallest, as ``attn256``'s ``kv_pad``). ``t_param``: the scratchpad parameter of the chunk's T
+    (``prefill.chunks.CHUNK_T``), which the cores' record loop reads: one device for every T of a record per column at
+    least (``item_params``)."""
 
     STACK = 1024
     p = kernel_prefix("qp")
@@ -96,9 +98,10 @@ class QsaPoolOperator(ArtcOperator):
         ``cs_row`` (default p0)."""
         assert p0 % (RING * KEYS) == 0, p0
         out = {QA_CS: 128 * (p0 if cs_row is None else cs_row)}
-        if self.t_param:
-            out[self.t_param] = self.T
         return out | ({QA_REC: p0 // (RING * KEYS) * self.rec_bytes // 2} if self.records else {})
+
+    def item_params(self) -> dict[str, int]:
+        return {self.t_param: self.T} if self.t_param else {}
 
     def get_kernel_src(self) -> str:
         return _SRC.render(p=self.p, D=self.dim, eps16=repr(16 * float(np.float32(self.eps))))
@@ -120,7 +123,7 @@ class QsaPoolOperator(ArtcOperator):
         p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
 
         def core(f_i, f_w, f_o, f_r, kp, k, t_p):
-            for _ in (range32(arith.shrui(t_p.read(), arith.constant(T_.i32(), 8))) if t_p is not None else range_(R)):
+            for _ in range_(R) if t_p is None else range32(div_i32(t_p.read(), tk * COLS)):
                 x, w, o, r = f_i.acquire(1), f_w.acquire(1), f_o.acquire(1), f_r.acquire(1)
                 kp(x, w, o, r, k)
                 f_r.release(1)
@@ -174,7 +177,9 @@ class QsaPrepOperator(ArtcOperator):
     the rows 4 s + h of token s's head h): q / rms(q) w, its first 64 dims rotated by the token's position (the decode's
     ``qprep``). From IQ ([T][N] bf16: the attn_iq GEMM's rows, ``iq_off`` the column's first in its ``pitch``: heads x
     dim / 8 values a column), the prep's cos / sin table (CS: QA_CS the chunk's first token's row) and the q norm's
-    weights (W: dim fp32). Core (c, 2) takes tokens c T / 8 .. in objects of 4 [IQ | W | CS rows]."""
+    weights (W: dim fp32). Core (c, 2) takes tokens c T / 8 .. in objects of 4 [IQ | W | CS rows]. ``t_param``: the
+    scratchpad parameter of the chunk's T (``prefill.chunks.CHUNK_T``), which the cores' loop reads: one device for
+    every T (``item_params``)."""
 
     STACK = 1024
     p = kernel_prefix("qq")
@@ -195,8 +200,10 @@ class QsaPrepOperator(ArtcOperator):
     def params(self, p0: int, cs_row: int | None = None) -> dict[str, int]:
         """The parameters of a chunk at position p0 whose first token's rotation is table row ``cs_row`` (default
         p0)."""
-        out = {QA_CS: 128 * (p0 if cs_row is None else cs_row)}
-        return out | ({self.t_param: self.T} if self.t_param else {})
+        return {QA_CS: 128 * (p0 if cs_row is None else cs_row)}
+
+    def item_params(self) -> dict[str, int]:
+        return {self.t_param: self.T} if self.t_param else {}
 
     def get_kernel_src(self) -> str:
         return _SEL.render(p=self.p, kind="prep", D=self.dim, eps=repr(float(np.float32(self.eps))))
@@ -214,7 +221,7 @@ class QsaPrepOperator(ArtcOperator):
         p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
 
         def core(f_i, f_o, kp, rows, t_p):
-            for _ in (range32(arith.shrui(t_p.read(), arith.constant(T_.i32(), 5))) if t_p is not None else range_(n)):
+            for _ in range_(n) if t_p is None else range32(div_i32(t_p.read(), 4 * COLS)):
                 x, o = f_i.acquire(1), f_o.acquire(1)
                 kp(x, rows, o)
                 f_o.release(1)
@@ -253,7 +260,9 @@ class QsaScoreOperator(ArtcOperator):
     one's columns up to T); core (c, r) takes 32 consecutive tokens of a pass (their Q panels, QP, from the column's
     memtile object) and the records, an object broadcast to the column's cores, from record 0 on, QS_N objects
     (``params``); its keys of an object [32 tokens][32] joined into the column's [128][32], drained into the object's
-    rows of K16. ``records``: KEYS' records (the layer's), K16's objects: as many (bound: a library's positions)."""
+    rows of K16. ``records``: KEYS' records (the layer's), K16's objects: as many (bound: a library's positions).
+    ``t_param``: the scratchpad parameter of the chunk's T (``prefill.chunks.CHUNK_T``), which the cores' pass loop
+    reads: one device for every T of a pass at least (``item_params``)."""
 
     STACK = 1024
     R = 4  # records an object
@@ -282,7 +291,10 @@ class QsaScoreOperator(ArtcOperator):
         their blocks' keys past every query's complete ones, which the selection drops)."""
         n = -(-(p0 + self.T) // (32 * self.R))
         assert self.R * n <= self.records, (p0, n)
-        return {QS_N: n} | ({self.t_param: self.T} if self.t_param else {})
+        return {QS_N: n}
+
+    def item_params(self) -> dict[str, int]:
+        return {self.t_param: self.T} if self.t_param else {}
 
     def get_kernel_src(self) -> str:
         from ..decode.qsa import KEY_BASE, KEY_CLAMP
@@ -309,9 +321,8 @@ class QsaScoreOperator(ArtcOperator):
         p_n = ScratchpadParameter(QS_N, np.int32)
         p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
 
-        def core(f_q, f_k, f_o, ks, n_p, passes, t_p):
-            trips = arith.shrui(plus_i32(t_p.read(), passes), arith.constant(T_.i32(), 10)) if t_p is not None else None
-            for _ in (range32(trips) if trips is not None else range_(passes)):
+        def core(f_q, f_k, f_o, ks, n_p, passes, t_p):  # (t_p: ceil((T - 128 c) / tp) passes, ``passes`` tp - 1 - 128 c)
+            for _ in range_(passes) if t_p is None else range32(div_i32(plus_i32(t_p.read(), passes), self.tp)):
                 q = f_q.acquire(1)
                 for _ in range32(n_p.read()):
                     k, o = f_k.acquire(1), f_o.acquire(1)
@@ -362,7 +373,9 @@ class QsaSelectOperator(ArtcOperator):
     rows in BM). A
     row a core holds (``LONG`` keys: 64K positions; ``long`` False) is copied into L1 and selected there (``pick``); a
     longer one (``long``) streams ``PASSES`` times, 4 bits of the threshold a pass, then the bits (``lcount``,
-    ``lbits``: the decode's ``qstep``). ``positions``: K16's and BM's (bound: a library's)."""
+    ``lbits``: the decode's ``qstep``). ``positions``: K16's and BM's (bound: a library's). ``t_param``: the scratchpad
+    parameter of the chunk's T (``prefill.chunks.CHUNK_T``), which the cores' steps and first tokens derive from: one
+    device for every T (``item_params``)."""
 
     STACK = 1024
     LONG = 16384  # keys of a row in a core's L1 (32 KB)
@@ -387,7 +400,10 @@ class QsaSelectOperator(ArtcOperator):
     def params(self, p0: int) -> dict[str, int]:
         nw = self.windows_of(p0, self.T)
         assert nw <= self.windows and (self.long or nw * KW <= self.LONG), (p0, self.T)
-        return {QL_P0: p0, QL_NW: nw} | ({self.t_param: self.T} if self.t_param else {})
+        return {QL_P0: p0, QL_NW: nw}
+
+    def item_params(self) -> dict[str, int]:
+        return {self.t_param: self.T} if self.t_param else {}
 
     def get_kernel_src(self) -> str:
         return _SEL.render(p=self.p, kind="select", TOP=self.top, LONG=self.long, KW=KW)
@@ -416,16 +432,19 @@ class QsaSelectOperator(ArtcOperator):
         p_p0, p_nw = ScratchpadParameter(QL_P0, np.int32), ScratchpadParameter(QL_NW, np.int32)
         p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
 
-        def loop_bounds(p0, t0, c, r, t_p):
+        def bounds(p0: ScratchpadParameter, t0: int, t_p: ScratchpadParameter | None, *, c: int,
+                   r: int) -> tuple[object, object, object]:
+            """Core (c, r)'s first token's position, its token in a step of 4 and its steps: t0 = c T / 8 + r and n,
+            or from ``t_p``'s T."""
             if t_p is None:
                 return plus_i32(p0.read(), t0), arith.constant(T_.i32(), t0 % 4), n
-            tv = t_p.read()
-            tc_v = arith.shrui(tv, arith.constant(T_.i32(), 3))
+            t = t_p.read()
+            tc_v = div_i32(t, COLS)
             t0_v = plus_i32(times_i32(tc_v, c), r) if c else arith.constant(T_.i32(), r)
-            return arith.addi(p0.read(), t0_v), arith.constant(T_.i32(), r), arith.shrui(tv, arith.constant(T_.i32(), 5))
+            return arith.addi(p0.read(), t0_v), arith.constant(T_.i32(), r), div_i32(t, 4 * COLS)
 
         def core(f_k, f_o, kc, kp, ke, p0, nw, t0, row, st, c, r, t_p):
-            base, r_v, n_v = loop_bounds(p0, t0, c, r, t_p)
+            base, r_v, n_v = bounds(p0, t0, t_p, c=c, r=r)
             for s in range32(n_v):
                 n_w, pos = nw.read(), arith.addi(base, times_i32(s, 4))
                 for w in range32(n_w, unroll=False):
@@ -439,7 +458,7 @@ class QsaSelectOperator(ArtcOperator):
                     f_o.release(1)
 
         def core_long(f_k, f_o, ka, kb, p0, nw, t0, win, st, c, r, t_p):
-            base, r_v, n_v = loop_bounds(p0, t0, c, r, t_p)
+            base, r_v, n_v = bounds(p0, t0, t_p, c=c, r=r)
             for s in range32(n_v):
                 n_w, pos = nw.read(), arith.addi(base, times_i32(s, 4))
                 for _ in range32(times_i32(n_w, self.PASSES - 1), unroll=False):  # (the counting passes' windows)

@@ -242,8 +242,7 @@ class QwenPrefill(ChunkPrefill):
         self._rows()
         self._library()
         self.runlists |= {("fresh", T): self._runlist_of(T, fresh=True) for T in self.fresh_sizes}
-        self._chunk_t = any(CHUNK_T in getattr(op, "item_params", dict)() or getattr(op, "t_param", "") == CHUNK_T
-                            for rl in self.runlists.values() for op, *_ in rl)
+        self._chunk_t = self._reads_chunk_t()  # (the fresh runlists' too)
 
     # ------------------------------------------------------------------
     # The runlists

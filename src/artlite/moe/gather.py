@@ -339,7 +339,8 @@ class CombineOperator(_Gathered):
     ``cb_words``), DS (per token its shared-down row and weights: ``ds_row``), the output (T rows of E bf16). Column c
     takes tokens c T / COLS .. ; ``ds_pitch``: the shared down's column pitch; ``y_layout``: Y's chunk slots
     (``ExpertGemmOperator.y_layout``); K: the experts per token (their weights the first K, the shared expert's at
-    ``SHARED_W``)."""
+    ``SHARED_W``). ``t_param``: a scratchpad parameter of the chunk's tokens in ``t_unit``s (default COLS; MoE's
+    ``moe.gemm.CHUNK_PARAM``), which the cores' token loop reads: one device for every T (``item_params``)."""
 
     def __init__(self, *, E: int, T: int, ds_pitch: int, y_layout: tuple[int, int, int, int, int], K: int = 8,
                  y2: tuple[int, int, int, int, int] | None = None, t_param: str = "", t_unit: int = 0):
@@ -404,6 +405,11 @@ class CombineOperator(_Gathered):
             n = 2 * self.T // COLS
             return -(-(self.b0_words + n * (len(self._templates[0][0]) + ctl.NEXT_WORDS)) // 16) * 16
         return -(-(self.b0_words + self.stream_words(self.T // COLS * self.K)) // 16) * 16
+
+    def item_params(self) -> dict[str, int]:
+        unit = self.t_unit or COLS
+        assert self.T % unit == 0, (self.T, unit)
+        return {self.t_param: self.T // unit} if self.t_param else {}
 
     def get_arg_spec(self) -> list[ArgSpec]:
         return [ArgSpec("in", (COLS * self.cb_words * 2,), bfloat16),

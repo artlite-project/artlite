@@ -1,6 +1,8 @@
 """The attention prefill operators (artlite/prefill/attn256.py) on the NPU, on an attention layer's own inputs
 (llama.cpp's prompt-mode projections of an essay laid out as the attn_in GEMMs write them), two chunks: the second
-at position T, with padding tokens after its valid ones; non-causal (d3-lite's), one chunk with padding tokens."""
+at position T, with padding tokens after its valid ones; non-causal (d3-lite's), one chunk with padding tokens. Also
+with ``t_param`` (the passes from the chunk's T, ``CHUNK_T``), whose sizes share one device (``test_shared_devices``,
+host only)."""
 
 
 import numpy as np
@@ -15,10 +17,13 @@ from artlite.model_config import QwenConfig, decision_gguf, qwen_gguf
 from artlite.operators import FusedOperator, bfp16
 from artlite.operators.design import COLS
 from artlite.operators.fused import Library
+from artlite.operators.fused.design import without_sequences
 from artlite.prefill import attn256 as AP
 from artlite.prefill import gemm as PG
+from artlite.prefill.chunks import CHUNK_T
 from models.qwen35.image import QwenImage
 
+from .. import skeletons
 from ..common import essay
 from ..goldens.text import golden
 from ..llama_cpp import llama_tokenize
@@ -178,19 +183,21 @@ def test_attn_prep(size: str) -> None:
         assert rel_max(K[:T + n2], k_gold) < 1e-2, h
 
 
-@pytest.mark.parametrize(("size", "T", "pp"), [("9B", 64, 1), ("27B", 64, 1), ("35B-A3B", 64, 1), ("9B", 64, 2),
-                                              ("1B", 192, 2)])
-def test_attn_prefill(size: str, T: int, pp: int) -> None:
+@pytest.mark.parametrize(("size", "T", "pp", "shared"), [("9B", 64, 1, False), ("27B", 64, 1, False),
+                                                        ("35B-A3B", 64, 1, False), ("9B", 64, 2, False),
+                                                        ("1B", 192, 2, False), ("9B", 128, 1, True),
+                                                        ("1B", 192, 2, True)])
+def test_attn_prefill(size: str, T: int, pp: int, shared: bool) -> None:
     """AttnPrep then PrefillAttn (one fused runlist) over two chunks: the output panels against the exact attention
     of the cores' own operands (their Q panels, the cache they wrote, their sigmoid(gate): within 0.7%, the bfp16
     output and P panels; hi + lo P, ``pp`` 2: the output's rounding alone) and llama.cpp's attn_gated (~1% rms). The
-    1B: passes of 64 queries (one head per column)."""
+    1B: passes of 64 queries (one head per column). ``shared``: the passes from ``CHUNK_T``."""
     from artlite.operators import bfp16
 
     n2 = 45
     s = _Setup(size, T, n2)
     prep = AP.AttnPrepOperator(T=T, cfg=s.cfg, layout=s.lay, head_bytes=s.ash.head_bytes, cs_positions=MAX_POS)
-    attn = AP.PrefillAttnOperator(T=T, cfg=s.cfg, head_bytes=s.ash.head_bytes, pp=pp)
+    attn = AP.PrefillAttnOperator(T=T, cfg=s.cfg, head_bytes=s.ash.head_bytes, pp=pp, t_param=CHUNK_T if shared else "")
     fused = FusedOperator(name=f"attn_prefill{pp}", runlist=[(prep, "G", "CS", "NRM", "QS", "KV"), (attn, "QS", "KV", "A")],
                           input_args=["G", "CS", "NRM"], output_args=["A"]).compile()
     _fill_cs(fused, s.cfg)
@@ -198,7 +205,7 @@ def test_attn_prefill(size: str, T: int, pp: int) -> None:
     fused.get_buffer("KV")[:] = 0
     H, qc, hd = s.cfg.num_attention_heads, s.qc, AT.HD
     for t0, n in [(0, T), (T, n2)]:
-        _run(fused, prep.params(t0) | attn.params(t0), s.G(t0, n))
+        _run(fused, prep.params(t0) | attn.params(t0) | attn.item_params(), s.G(t0, n))
         A = bfp16.from_panels(fused.get_buffer("A"), T, H * hd).reshape(T, H, hd)[:n]
         slots = _qs_slots(fused, T, qc, prep.qg)
         q = _q_panels(slots[:, :, 0]).transpose(0, 2, 1, 3, 4).reshape(H, T, hd)[:, :n] * (16 / np.log2(np.e))
@@ -623,10 +630,11 @@ def test_spark_attention(size: str, kind: str, T: int, p0: int) -> None:
     assert rel_max(A, want) < 1.5e-2 and np.linalg.norm(A - want) / np.linalg.norm(want) < 1.2e-2
 
 
-@pytest.mark.parametrize(("T", "p0", "band"), [(256, 512, AP.QSA_BAND), (256, 4352, AP.QSA_BAND),
-                                               (128, 8448, AP.QSA_BAND), (128, 12544, 1), (128, 16640, 2),
-                                               (128, 20736, 2)])
-def test_attn_qsa(T: int, p0: int, band: int) -> None:
+@pytest.mark.parametrize(("T", "p0", "band", "shared"), [(256, 512, AP.QSA_BAND, False), (256, 4352, AP.QSA_BAND, False),
+                                                         (128, 8448, AP.QSA_BAND, False), (128, 12544, 1, False),
+                                                         (128, 16640, 2, False), (128, 20736, 2, False),
+                                                         (512, 512, AP.QSA_BAND, True), (256, 4352, AP.QSA_BAND, True)])
+def test_attn_qsa(T: int, p0: int, band: int, shared: bool) -> None:
     """QSA's masked attention (``PrefillAttnOperator(qsa=)``; two streams: the 35B-A3B's shape) after AttnPrep in a
     library program, a chunk at p0 after a random history: random selections (BM, a byte per query and cache group: per
     token group and group none attended, all, or random bytes; each query's own block attended; a token group's first
@@ -634,7 +642,8 @@ def test_attn_qsa(T: int, p0: int, band: int) -> None:
     the full windows' task repeated; past ``band`` of them, the bands' repeat region copied, ``copies``: 2, 1 with a
     last band of 2 windows, 2). Single P on random keys: rows of a few hundred keys peak as the 1B's (its 1.5e-2); with
     every block selected (the unmasked path) the same data's error is the same (norm 1.06e-2 vs. 1.03e-2 masked, p0
-    512). The window count is the chunk's: a larger one (a library's) changes only the arguments' declared sizes."""
+    512). The window count is the chunk's: a larger one (a library's) changes only the arguments' declared sizes.
+    ``shared``: the passes from ``CHUNK_T``."""
     path = qwen_gguf("Q4_K_M", "35B-A3B")
     require(path)
     g = GGUFFile(path)
@@ -647,7 +656,7 @@ def test_attn_qsa(T: int, p0: int, band: int) -> None:
     ash = AT.AttnShape(cfg, 32 * W * windows, a_bytes=img.tile_bytes)  # (a last band's walk: to its windows' end)
     prep = AP.AttnPrepOperator(T=T, cfg=cfg, layout=lay, head_bytes=ash.head_bytes, cs_positions=P)
     attn = AP.PrefillAttnOperator(T=T, cfg=cfg, head_bytes=ash.head_bytes, qsa=AP.qsa_kind(kw), windows=windows,
-                                  band=band)
+                                  band=band, t_param=CHUNK_T if shared else "")
     rl = [(prep, "G", "CS", "NRM", "QS", "KV"), (attn, "QS", "KV", "A", "BM")]
     sizes: dict[str, int] = {}
     for op, *names in rl:
@@ -675,7 +684,8 @@ def test_attn_qsa(T: int, p0: int, band: int) -> None:
     bufs["BM"][:windows * AP.QSA_PITCH * W].reshape(windows, AP.QSA_PITCH, W)[:, :T] = \
         sel.reshape(T, windows, W).transpose(1, 0, 2)
     bufs["G"][:] = rng.standard_normal((T, lay.N)).astype(bfloat16).view(np.uint8).reshape(-1)
-    out = _lib_run(f"t_attn_qsa{attn.qsa}", rl, bufs, prep.params(p0) | attn.params(p0), {attn: attn.copies(p0)})
+    out = _lib_run(f"t_attn_qsa{attn.qsa}", rl, bufs, prep.params(p0) | attn.params(p0) | attn.item_params(),
+                   {attn: attn.copies(p0)})
     A = bfp16.from_panels(out["A"].view(bfloat16), T, H * hd).reshape(T, H, hd)
     kv = out["KV"].reshape(kvh, -1, AT.OBJS, AT.OBJ_BYTES)
     slots = _qs_slots(out["QS"], T, qc, prep.qg)
@@ -696,3 +706,19 @@ def test_attn_qsa(T: int, p0: int, band: int) -> None:
           f"{seen.mean():.3f}")
     assert rel_max(A, want) < 1.5e-2
     assert np.linalg.norm(A - want) / np.linalg.norm(want) < 1.2e-2
+
+
+def test_shared_devices() -> None:
+    """With ``t_param``, PrefillAttn's chunk sizes share one device (the designs differ in their runtime sequences
+    alone): passes of 32 and 64 queries (the 9B's, the 1B's), QSA's in window 0 and later (the 35B-A3B's)."""
+    def cfg(size: str) -> QwenConfig:
+        return QwenConfig.from_gguf(GGUFFile(skeletons.path(qwen_gguf("Q4_K_M", size))))
+
+    hb = 4096 * 9 * 16
+    qsa = cfg("35B-A3B")
+    sets = [*([AP.PrefillAttnOperator(T=T, cfg=cfg(size), head_bytes=hb, t_param=CHUNK_T) for T in (256, 512, 1024)]
+              for size in ("9B", "1B")),
+            *([AP.PrefillAttnOperator(T=T, cfg=qsa, head_bytes=hb, qsa=kind, windows=windows, t_param=CHUNK_T)
+               for T in (256, 512, 1024)] for kind, windows in ((1, 4), (2, 16)))]
+    for ops in sets:
+        assert len({without_sequences(op.mlir_text()) for op in ops}) == 1, (ops[0].cfg.num_attention_heads, ops[0].qsa)

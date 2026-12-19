@@ -50,7 +50,6 @@ from collections.abc import Iterator
 
 import numpy as np
 from aie.dialects import arith
-from aie.dialects.aie import T as T_
 from aie.dialects.aiex import npu_write32
 from aie.helpers.taplib import TensorAccessPattern
 from aie.ir import Module
@@ -82,6 +81,7 @@ from artlite.operators.design import (
     MAX_INNER_WORDS,
     SHIM_QUEUE,
     check_bd_iterations,
+    div_i32,
     plus_i32,
     range32,
     stream_walk,
@@ -456,7 +456,8 @@ def qsa_mask_bytes(windows: int) -> int:
 
 def _pass_bounds(n_p: ScratchpadParameter, b: object, qg: int, *, causal: bool, window: int, nw: int,
                  parameterized: bool) -> tuple[object, tuple[object, ...]]:
-    """Number of cache groups ``n`` and window end index ``ghi`` for attention pass ``b``."""
+    """Pass b's cache groups and, in a sliding-window layer, its last one (``ghi``), from ``n_p``: the groups before
+    the chunk (non-causal: the prompt's). ``parameterized``: b is ``_pass_range``'s i32 loop value."""
     if parameterized:
         bg = times_i32(b, qg) if qg > 1 else b
         if not causal:
@@ -470,12 +471,8 @@ def _pass_bounds(n_p: ScratchpadParameter, b: object, qg: int, *, causal: bool, 
 
 
 def _pass_range(n_pass: int, qg: int, t_p: ScratchpadParameter | None) -> Iterator[object]:
-    """Iterate pass index ``b`` over the chunk's attention passes."""
-    if t_p is None:
-        return range_(n_pass)
-    shift = (32 * qg).bit_length() - 1
-    assert 1 << shift == 32 * qg
-    return range32(arith.shrui(t_p.read(), arith.constant(T_.i32(), shift)))
+    """The loop over a chunk's passes of 32 qg queries: ``n_pass``, or as many as the chunk size ``t_p`` holds."""
+    return range_(n_pass) if t_p is None else range32(div_i32(t_p.read(), 32 * qg))
 
 
 class PrefillAttnOperator(ArtcOperator):
@@ -532,7 +529,9 @@ class PrefillAttnOperator(ArtcOperator):
         hi + lo (2: P V's error gone; one stream: the lo pair in the same loop, two streams: P V once per part); a
         non-causal prompt's (a readout model's, ``QwenPrefill``'s precise one) 2. ``qsa`` (QSA's selection, two streams):
         1 a chunk in window 0, 2 one in a later window (``qsa_kind``), its full windows in bands of ``band`` (at most
-        ``QSA_BAND``); ``windows``: BM's (bound: the most a library's chunks reach)."""
+        ``QSA_BAND``); ``windows``: BM's (bound: the most a library's chunks reach). ``t_param``: the scratchpad
+        parameter of the chunk's T (``prefill.chunks.CHUNK_T``), which the cores' pass loop reads: one device for every
+        T (``item_params``)."""
         self.kvh = cfg.num_key_value_heads
         assert cfg.head_dim == HD and COLS % self.kvh == 0
         assert T % 32 == 0
@@ -640,17 +639,15 @@ class PrefillAttnOperator(ArtcOperator):
     def params(self, p0: int, n: int = 0) -> dict[str, int]:
         """(n: the valid tokens of a non-causal chunk, the prompt's)"""
         assert p0 % 32 == 0 and not (self.pack and p0 and not self.causal), "a non-causal packed chunk at position 0"
-        base = {self.t_param: self.T} if self.t_param else {}
         if not self.causal:
             assert p0 == 0 and 0 < n <= self.T, (p0, n)
-            return base | {QA_N: -(-n // 32)} | ({} if self.pack else {QA_NK: n - 32 * (-(-n // 32) - 1)})
+            return {QA_N: -(-n // 32)} | ({} if self.pack else {QA_NK: n - 32 * (-(-n // 32) - 1)})
         if self.window:  # (the ring's pieces of the window's history and of the chunk's groups)
             wg = self.window // 32
             h, c = ring_pieces(p0 // 32 - wg, wg, self.ring), ring_pieces(p0 // 32, self.T // 32, self.ring)
-            return base | {QA_N: p0 // 32 + 1, QA_HA: GROUP // 2 * h[0], QA_HAN: h[1], QA_HB: GROUP // 2 * h[2],
-                           QA_HBN: h[3], QA_CA: GROUP // 2 * c[0], QA_CAN: c[1], QA_CB: GROUP // 2 * c[2],
-                           QA_CBN: c[3]}
-        out = base | {QA_OFF: GROUP // 2 * (p0 // 32 + 1)}
+            return {QA_N: p0 // 32 + 1, QA_HA: GROUP // 2 * h[0], QA_HAN: h[1], QA_HB: GROUP // 2 * h[2], QA_HBN: h[3],
+                    QA_CA: GROUP // 2 * c[0], QA_CAN: c[1], QA_CB: GROUP // 2 * c[2], QA_CBN: c[3]}
+        out = {QA_OFF: GROUP // 2 * (p0 // 32 + 1)}
         if self.qsa:  # (the chunk's window: its full windows before it, its groups before the chunk's second; its
             # valid tokens in it, the padding's past it attend all of their groups past it)
             W, h = QSA_WINDOW, p0 // 32 + 1
@@ -662,6 +659,9 @@ class PrefillAttnOperator(ArtcOperator):
                 return out | {QA_KN: kw, QA_KW: kw - 1 - w0, QA_MW: kw * QSA_PITCH * W // 2, QA_KO: kw * W * GROUP // 2,
                               QA_NL: h - kw * W, QA_BM: w0 * QSA_PITCH * W // 2, QA_BK: w0 * W * GROUP // 2}
         return out | {QA_N: p0 // 32 + 1}
+
+    def item_params(self) -> dict[str, int]:
+        return {self.t_param: self.T} if self.t_param else {}
 
     def copies(self, p0: int) -> int:
         """(QSA) The copies of the bands' repeat region in a chunk at p0 (``Library.items(repeats=)``): its full windows'

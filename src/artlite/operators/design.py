@@ -62,8 +62,16 @@ def plus_i32(value: object, k: int) -> object:
     return arith.addi(value, arith.constant(T.i32(), k))
 
 
+def div_i32(value: object, d: int) -> object:
+    """A non-negative i32 value divided by the constant power of two d (rounded down: a shift), in a core's program."""
+    shift = d.bit_length() - 1
+    assert d == 1 << shift, d
+    return arith.shrui(value, arith.constant(T.i32(), shift))
+
+
 def ceildiv_i32(value: object, d: int, *, max_value: int = 65536) -> object:
-    """Exact ceil(value / d) for non-negative i32 ``value`` up to ``max_value`` and positive constant ``d``."""
+    """ceil(value / d) of a non-negative i32 value up to ``max_value`` and the positive constant d, in a core's program
+    (a shift by d's power of two, then a multiply by a magic constant: exact up to ``max_value``)."""
     assert d > 0, d
     if d == 1:
         return value

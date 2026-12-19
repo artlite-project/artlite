@@ -78,6 +78,15 @@ movement, **aie-kernel-perf-optimization**.
   past what a BD's iteration counts (64) is a repeat region (`fused.repeat`: QSA's bands of 64 full windows), which
   each program puts as many times as its chunk needs (`Library.items(repeats=)`, the key's copies: `_repeats`): a
   design per count made Qwen4's library grow with the capacity (108 MB of MLIR at 40K positions, 184 MB at 1M).
+- **A device per chunk size only where the data movement differs**: an operator whose design depends on T only through
+  its cores' loop counts reads them from `CHUNK_T` (`prefill.chunks`: the program's T, which the model's `params` sets;
+  the operator declares it in `item_params`, and `ChunkPrefill._reads_chunk_t` checks that every item reads it as its
+  chunk's T, never a sub-chunk's): `t_param` on the attention, QSA, GDN scan and combine operators, `mc_param` /
+  `mc_unit` on GEMMs (`ceildiv_i32` for a unit below the MAC step, `div_i32` for powers of two). Its sizes then share
+  one device while each keeps its own runtime sequence (BDs, lengths, addresses), and the outputs stay bit-identical.
+  Where BD counts or memtile walks change with T (a `repeatCount`, a pool size), give the sizes separate T-groups, not
+  a parameter. A device per T took Qwen4 + DFlash2's library to 418 devices (121 MB of MLIR, a 312 s cold build)
+  against 164 (82 MB, 142 s) at the same speed.
 - **Caches in the decode's layout**: a prep operator writes the chunk's K / V records where the decode would, and the
   flash attention reads the chunk's history from the same cache, so the decode continues with no host work. Linear
   caches (also used for sliding windows, after a guard of one window) keep the window reads at one BD per pass.

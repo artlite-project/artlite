@@ -5,7 +5,8 @@ GEMM's W argument copied to the device) of Qwen3.6-35B-A3B Q4_K_M (layers 3, 5: 
 top 6 by sigmoid, an ungated shared expert of 1024) and ggml-org's Q8_0 MTP file of Qwen3.6-35B-A3B (its block, layer 40:
 Q8_0 experts and shared expert, gate / up passes of half a SiLU group), the experts of ISTA-DASLab's Qwen4-35B-A3B
 GSQ-RCO IQ3_S, Q3_K and IQ2_S (IQ1_S .. IQ3_S, Q2_0, Q2_K and Q5_K tiles, many of 20 .. 32 rows; Q2_K downs of two
-header units), against fp64 models on the operators' own inputs."""
+header units), against fp64 models on the operators' own inputs. The combine's sizes with ``t_param`` (its token loop
+from MoE's ``CHUNK_PARAM``) share one device (host only)."""
 
 
 import numpy as np
@@ -17,9 +18,10 @@ import artlite
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import flint_gguf, occamy_gguf, qwen4_gsq_gguf, qwen_gguf, qwen_mtp_gguf
 from artlite.moe import gemm as MG
-from artlite.moe.gather import SHARED_W
+from artlite.moe.gather import SHARED_W, CombineOperator
 from artlite.operators import bfp16
 from artlite.operators.design import COLS
+from artlite.operators.fused.design import without_sequences
 from artlite.prefill.norm import PrefillNormOperator
 
 from ..common import to_numpy
@@ -414,3 +416,13 @@ def test_moe_block(model: str, L: int) -> None:
     assert err < 4e-2 and rms < 3e-2
     assert np.array_equal(bufs["PX"].numpy().reshape(T, H).view(np.uint16),
                           (x.astype(np.float32) + got.astype(np.float32)).astype(bfloat16).view(np.uint16))
+
+
+def test_combine_shared_device() -> None:
+    """With ``t_param``, the combine's chunk sizes share one device (the designs differ in their runtime sequences
+    alone), each item reading its token chunks."""
+    sizes = (256, 512, 1536)
+    ops = [CombineOperator(E=2048, T=T, ds_pitch=256, y_layout=(16, 1, 8, 16, 128), t_param=MG.CHUNK_PARAM,
+                           t_unit=MG.CHUNK_UNIT) for T in sizes]
+    assert len({without_sequences(op.mlir_text()) for op in ops}) == 1
+    assert [op.item_params() for op in ops] == [{MG.CHUNK_PARAM: T // MG.CHUNK_UNIT} for T in sizes]

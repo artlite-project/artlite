@@ -10,7 +10,10 @@
   records (the cores accumulate in fp32), the objects past the last one of the chunk's blocks untouched;
 - ``QsaSelectOperator`` (the blocks each query attends) exact: the top of its complete blocks by key (ties: the first
   ones) and every block from them on, in the windows of the chunk's blocks (the others untouched), in L1 and in the
-  long form, with arguments for more positions than the chunk's (a library's)."""
+  long form, with arguments for more positions than the chunk's (a library's).
+
+Each also with ``t_param`` (its loops' counts from the chunk's T, ``CHUNK_T``), whose sizes share one device
+(``test_shared_devices``, host only)."""
 
 import numpy as np
 import pytest
@@ -20,7 +23,9 @@ from artlite.gguf_model import GGUFFile
 from artlite.model_config import QwenConfig, qwen4_gguf
 from artlite.operators import FusedOperator, bfp16
 from artlite.operators.design import COLS
+from artlite.operators.fused.design import without_sequences
 from artlite.prefill import attn256 as AP
+from artlite.prefill.chunks import CHUNK_T
 from artlite.prefill.qsa import (
     KW,
     WINDOW,
@@ -36,14 +41,14 @@ from ..numerics import rel
 MAX_POS = 2048
 
 
-@pytest.mark.parametrize("T, records", [(64, 0), (256, 0), (1024, 48)])
-def test_pool(T: int, records: int) -> None:
+@pytest.mark.parametrize("T, records, shared", [(64, 0, False), (256, 0, False), (1024, 48, False), (256, 0, True)])
+def test_pool(T: int, records: int, shared: bool) -> None:
     path = qwen4_gguf()
     require(path)
     cfg = QwenConfig.from_gguf(GGUFFile(path))
     pitch, ik_off, d, p0 = 1216, 1200, 128, 96
     op = QsaPoolOperator(T=T, pitch=pitch, ik_off=ik_off, cs_positions=MAX_POS, records=records,
-                         eps=cfg.rms_norm_eps)
+                         eps=cfg.rms_norm_eps, t_param=CHUNK_T if shared else "")
     fused = FusedOperator(name="qsa_pool", runlist=[(op, "G", "CS", "W", "REC", "RAW")], input_args=["G", "CS", "W"],
                           output_args=["REC", "RAW"]).compile()
     cs = AP.cs_table(cfg, MAX_POS)
@@ -58,7 +63,7 @@ def test_pool(T: int, records: int) -> None:
     fused.get_buffer("G")[:] = G.reshape(-1)
     fused.get_buffer("REC").view(np.uint8)[:] = 0x5A
     fused.sync_inputs()
-    fused.set_params(op.params(p0))
+    fused.set_params(op.params(p0) | op.item_params())
     fused()
     fused.sync_outputs()
     assert np.array_equal(fused.get_buffer("RAW").view(np.uint16).reshape(T, d), keys.view(np.uint16))
@@ -101,11 +106,12 @@ def _panel_rows(qp: np.ndarray, n: int) -> np.ndarray:
     return v.transpose(0, 2, 3, 1, 4).reshape(n, 4, 128)
 
 
-@pytest.mark.parametrize("T, p0", [(256, 0), (1024, 1536)])
-def test_prep(T: int, p0: int) -> None:
+@pytest.mark.parametrize("T, p0, shared", [(256, 0, False), (1024, 1536, False), (512, 512, True)])
+def test_prep(T: int, p0: int, shared: bool) -> None:
     cfg = _cfg()
     pitch, iq_off, n_pos = 80, 8, 4096
-    op = QsaPrepOperator(T=T, pitch=pitch, iq_off=iq_off, cs_positions=n_pos, eps=cfg.rms_norm_eps)
+    op = QsaPrepOperator(T=T, pitch=pitch, iq_off=iq_off, cs_positions=n_pos, eps=cfg.rms_norm_eps,
+                         t_param=CHUNK_T if shared else "")
     fused = FusedOperator(name="qsa_prep", runlist=[(op, "IQ", "CS", "W", "QP")], input_args=["IQ", "CS", "W"],
                           output_args=["QP"]).compile()
     cs = AP.cs_table(cfg, n_pos)
@@ -119,7 +125,7 @@ def test_prep(T: int, p0: int) -> None:
         IQ[:, c * pitch + iq_off + np.arange(64)] = q.reshape(T, 512)[:, 64 * c:64 * (c + 1)]
     fused.get_buffer("IQ")[:] = IQ.reshape(-1)
     fused.sync_inputs()
-    fused.set_params(op.params(p0))
+    fused.set_params(op.params(p0) | op.item_params())
     fused()
     fused.sync_outputs()
     got = _panel_rows(fused.get_buffer("QP"), T)
@@ -137,10 +143,11 @@ def _key16(score: np.ndarray) -> np.ndarray:
     return np.round(y / 4096).astype(np.int16)
 
 
-@pytest.mark.parametrize("T, p0", [(256, 0), (1024, 2048), (1280, 2208)])
-def test_score(T: int, p0: int) -> None:
+@pytest.mark.parametrize("T, p0, shared", [(256, 0, False), (1024, 2048, False), (1280, 2208, False),
+                                           (1280, 2208, True)])
+def test_score(T: int, p0: int, shared: bool) -> None:
     records, unset = 256, 12345
-    op = QsaScoreOperator(T=T, records=records)
+    op = QsaScoreOperator(T=T, records=records, t_param=CHUNK_T if shared else "")
     nb = 8 * records
     fused = FusedOperator(name="qsa_score", runlist=[(op, "QP", "KEYS", "K16")], input_args=["QP", "KEYS"],
                           output_args=["K16"]).compile()
@@ -152,7 +159,7 @@ def test_score(T: int, p0: int) -> None:
     fused.get_buffer("QP").view(np.uint8)[:] = qp.reshape(-1)
     fused.get_buffer("K16").view(np.int16)[:] = unset
     fused.sync_inputs()
-    fused.set_params(op.params(p0))
+    fused.set_params(op.params(p0) | op.item_params())
     fused()
     fused.sync_outputs()
     got = fused.get_buffer("K16").view(np.int16).reshape(nb // 32, T, 32).transpose(1, 0, 2).reshape(T, nb)
@@ -166,15 +173,16 @@ def test_score(T: int, p0: int) -> None:
     assert np.mean(d == 0) >= 0.999 and abs(d).max() <= 1, (np.mean(d == 0), abs(d).max())
 
 
-@pytest.mark.parametrize("T, p0, positions, top, long", [
-    (256, 1024, 4096, 64, False), (1024, 15360, 16384, 64, False), (256, 16384, 65536, 64, False),
-    (1024, 64512, 65536, 512, False), (256, 0, 1 << 20, 64, True), (256, 69376, 1 << 20, 64, True),
-    (256, 1048320, 1 << 20, 512, True)])
-def test_select(T: int, p0: int, positions: int, top: int, long: bool) -> None:
+@pytest.mark.parametrize("T, p0, positions, top, long, shared", [
+    (256, 1024, 4096, 64, False, False), (1024, 15360, 16384, 64, False, False), (256, 16384, 65536, 64, False, False),
+    (1024, 64512, 65536, 512, False, False), (256, 0, 1 << 20, 64, True, False), (256, 69376, 1 << 20, 64, True, False),
+    (256, 1048320, 1 << 20, 512, True, False), (1024, 15360, 16384, 64, False, True),
+    (256, 69376, 1 << 20, 64, True, True)])
+def test_select(T: int, p0: int, positions: int, top: int, long: bool, shared: bool) -> None:
     """QSA's select: per token the top of its complete blocks' keys (ties: the first ones) and the blocks from them on;
     its rows in L1 up to ``QsaSelectOperator.LONG`` keys (16 windows), the long form at any count, up to 1M
     positions."""
-    op = QsaSelectOperator(T=T, top=top, positions=positions, long=long)
+    op = QsaSelectOperator(T=T, top=top, positions=positions, long=long, t_param=CHUNK_T if shared else "")
     fused = FusedOperator(name="qsa_select", runlist=[(op, "K16", "BM")], input_args=["K16", "BM"],
                           output_args=["BM"]).compile()
     rng = np.random.default_rng(T + p0)
@@ -184,7 +192,7 @@ def test_select(T: int, p0: int, positions: int, top: int, long: bool) -> None:
     kin[:nw * KW // 32] = k16.reshape(T, -1, 32).transpose(1, 0, 2)
     fused.get_buffer("BM").view(np.uint8)[:] = unset
     fused.sync_inputs()
-    fused.set_params(op.params(p0))
+    fused.set_params(op.params(p0) | op.item_params())
     fused()
     fused.sync_outputs()
     bm = fused.get_buffer("BM").view(np.uint8).reshape(op.windows, AP.QSA_PITCH, WINDOW)
@@ -198,3 +206,16 @@ def test_select(T: int, p0: int, positions: int, top: int, long: bool) -> None:
             want[:nv] = False
             want[order[:top]] = True
         np.testing.assert_array_equal(got[t], want, err_msg=f"token {t}")
+
+
+def test_shared_devices() -> None:
+    """With ``t_param``, an operator's chunk sizes share one device: the designs differ in their runtime sequences
+    alone."""
+    sets = [[QsaPoolOperator(T=T, pitch=1216, ik_off=1200, cs_positions=4096, records=64, pad=16, t_param=CHUNK_T)
+             for T in (256, 512, 1024)],
+            [QsaPrepOperator(T=T, pitch=80, iq_off=8, cs_positions=4096, t_param=CHUNK_T) for T in (128, 256, 512)],
+            [QsaScoreOperator(T=T, records=128, t_param=CHUNK_T) for T in (1024, 1280, 2048)],
+            *([QsaSelectOperator(T=T, top=64, positions=positions, long=long, t_param=CHUNK_T) for T in (128, 256, 1024)]
+              for positions, long in ((16384, False), (1 << 20, True)))]
+    for ops in sets:
+        assert len({without_sequences(op.mlir_text()) for op in ops}) == 1, type(ops[0]).__name__
