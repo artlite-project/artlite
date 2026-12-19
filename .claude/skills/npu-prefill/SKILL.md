@@ -89,8 +89,8 @@ movement, **aie-kernel-perf-optimization**.
   syncs each one a core reads in every RunOp (a write, the firmware's `update_from_scratchpad` at ~0.17 µs and a lock
   release: +5-10 µs an item for the HC, GDN and norm operators at 256 tokens), which `Library` turns into a write32 of
   the value (`bdelide.host_params`). Where BD counts or memtile walks change with T (a `repeatCount`, a pool size),
-  give the sizes separate T-groups, not a parameter. A device per T took Qwen4 + DFlash2's library to 418 devices (121 MB of MLIR, a 312 s cold build)
-  against 164 (82 MB, 142 s) at the same speed.
+  give the sizes separate T-groups, not a parameter. A device per T took Qwen4 + DFlash2's library to 418 devices
+  (121 MB of MLIR, a 312 s cold build) against 126 (79 MB, 127 s) at the same speed.
 - **Caches in the decode's layout**: a prep operator writes the chunk's K / V records where the decode would, and the
   flash attention reads the chunk's history from the same cache, so the decode continues with no host work. Linear
   caches (also used for sliding windows, after a guard of one window) keep the window reads at one BD per pass.
