@@ -21,6 +21,7 @@ rows_out), which the gather takes plain; the experts' h rotated in place before 
 item's pipeline fill and drain). The buffers are the chunk's, shared by the layers (one layer's block in flight). ``cap``: chunks per column at most (the worst case of a chunk of ``max_t`` tokens: ceil((256 + max_t k /
 CHUNK) / COLS))."""
 
+import functools
 from types import SimpleNamespace
 
 import numpy as np
@@ -102,6 +103,11 @@ class MoEPrefill:
 
     def rows(self) -> dict[str, int]:
         """Bytes per token of the per-token buffers."""
+        return dict(self._rows)
+
+    @functools.cached_property
+    def _rows(self) -> dict[str, int]:
+        """(``rows``: each host step reads them, and the router's GEMM plan takes ~0.1 ms to build)"""
         g = self.gemms(self.layers[0], self.sub)
         x = {"XR": self.paro} if self.paro else {"PXM": 2 * self.H * 9 // 8}  # (the A, the rows)
         if self.plain:
