@@ -242,11 +242,11 @@ class Assembler:
             es = [e for e, b in enumerate(self.blocks[:self._entries]) if b.design == design]
             runs = [self.blocks[e].regions.run if self.blocks[e].regions is not None else self.blocks[e].run
                     for e in es]
-            if any(trim.controls(r.words) for r in runs) or \
+            if any(trim.controls(r.words, ops=r.ops) for r in runs) or \
                     trim.controls(runs[0].words[:0], trim.left(*self._config(es[0], True), trim.unknown())):
                 out = np.arange(trim.N_REGS)
             else:
-                out = np.unique(np.concatenate([trim.writes(r.words) for r in runs]))
+                out = np.unique(np.concatenate([trim.writes(r.words, r.ops) for r in runs]))
             self._run_writes[design] = out
         return out
 

@@ -114,29 +114,43 @@ def _controls() -> np.ndarray:
     return index(np.array(regs, np.int64))
 
 
-def controls(words: np.ndarray, values: np.ndarray | None = None) -> bool:
-    """Whether a TileControl master port is enabled: by a write of a transaction body (no header), or in ``values`` (per
-    tracked index, what a configuration leaves: ``left``)."""
-    enabled = lambda v: bool((np.asarray(v, np.int64) >> 31 & 1).any())
-    if values is not None and enabled(np.maximum(values[_controls()], 0)):
+@functools.cache
+def _is_control() -> np.ndarray:
+    """Per tracked index, and False at the end for -1 (not tracked): whether it is a TileControl master port."""
+    out = np.zeros(N_REGS + 1, bool)
+    c = _controls()
+    out[c[c >= 0]] = True
+    return out
+
+
+def _targets(words: np.ndarray, codes: tuple[int, ...],
+             ops: list[tuple[int, int]] | None) -> tuple[np.ndarray, np.ndarray]:
+    """Per word that the operations of ``codes`` in a transaction body (no header; ``ops``: its ``txn.op_offsets``, if
+    known) write: its tracked index (-1: not tracked) and the place of its value in ``words`` (a maskwrite's value; an
+    update writes none of the body's)."""
+    w = np.asarray(words, np.uint32)
+    at = np.array([p for p, op in (txn.op_offsets(w) if ops is None else ops) if op in codes], np.int64)
+    if not at.size:
+        return np.zeros(0, np.int64), np.zeros(0, np.int64)
+    n = np.where(w[at] & 0xFF == txn.OP_BLOCKWRITE, (w[at + 3].astype(np.int64) >> 2) - 4, 1)
+    k = np.repeat(np.arange(at.size), n)
+    j = np.arange(k.size) - (np.cumsum(n) - n)[k]
+    return index(w[at + 2].astype(np.int64)[k] + 4 * j), at[k] + 4 + j
+
+
+def controls(words: np.ndarray, values: np.ndarray | None = None, ops: list[tuple[int, int]] | None = None) -> bool:
+    """Whether a TileControl master port is enabled: by a write of a transaction body (no header; ``ops``: its
+    ``txn.op_offsets``, if known), or in ``values`` (per tracked index, what a configuration leaves: ``left``)."""
+    if values is not None and (np.maximum(values[_controls()], 0) >> 31 & 1).any():
         return True
-    for p, op in txn.op_offsets(words):
-        if op in (txn.OP_WRITE, txn.OP_BLOCKWRITE, txn.OP_MASKWRITE):
-            n = int(words[p + 3]) // 4 - 4 if op == txn.OP_BLOCKWRITE else 1
-            hit = np.isin(index(int(words[p + 2]) + 4 * np.arange(n)), _controls())
-            if hit.any() and enabled(words[p + 4:p + 4 + n][hit]):
-                return True
-    return False
+    idx, pos = _targets(words, (txn.OP_WRITE, txn.OP_BLOCKWRITE, txn.OP_MASKWRITE), ops)
+    return bool((np.asarray(words, np.int64)[pos[_is_control()[idx]]] >> 31 & 1).any())
 
 
-def writes(words: np.ndarray) -> np.ndarray:
-    """The tracked indices a transaction body (no header) writes or updates."""
-    out = []
-    for p, op in txn.op_offsets(words):
-        if op in (txn.OP_WRITE, txn.OP_BLOCKWRITE, txn.OP_MASKWRITE, txn.OP_UPDATE):
-            n = int(words[p + 3]) // 4 - 4 if op == txn.OP_BLOCKWRITE else 1
-            out.append(index(int(words[p + 2]) + 4 * np.arange(n)))
-    idx = np.concatenate(out) if out else np.zeros(0, np.int64)
+def writes(words: np.ndarray, ops: list[tuple[int, int]] | None = None) -> np.ndarray:
+    """The tracked indices a transaction body (no header; ``ops``: its ``txn.op_offsets``, if known) writes or
+    updates."""
+    idx, _ = _targets(words, (txn.OP_WRITE, txn.OP_BLOCKWRITE, txn.OP_MASKWRITE, txn.OP_UPDATE), ops)
     return np.unique(idx[idx >= 0])
 
 

@@ -358,8 +358,11 @@ tokens, coherence) is in the **npu-overlay** skill. What it costs:
   transaction writes a register: the DMA advancing a BD's Iteration_Current (unknown after a BD with a wrap), and
   control packets a RunOp streams into a TileControl port (the MoE work lists, `moe.ctl`, rewrite shim BDs 1-15: a trim
   that assumed the loader's BDs held hung the next configuration's packet stream). After a design whose RunOps or
-  configuration enable a TileControl master, assume nothing (`trim.controls`). To find such waste, read the generated
-  control code op by op (`txn.op_offsets`; a quiet configuration and a RunOp of each class), not only the counts.
+  configuration enable a TileControl master, assume nothing (`trim.controls`). The prompt that first assembles a
+  program pays for these analyses on the host, so vectorize them over a transaction's words: with a numpy call per
+  operation (370 K over Qwen4's RunOps), its first 4096-token prompt took 11.1 s instead of 2.8. To find such waste,
+  read the generated control code op by op (`txn.op_offsets`; a quiet configuration and a RunOp of each class), not
+  only the counts.
 - **A design that ends leaves its lock waits pending.** A core or DMA channel blocked on a lock when its design ends
   keeps its acquire pending in the lock's module: neither a core reset (Core_Control) nor a DMA channel reset cancels
   it, and the next design's first release of that lock goes to it. That object never reaches its consumer, which causes
