@@ -59,8 +59,13 @@ mismatch, import failure). Report its output to the user; do not retry blindly.
   version may contain no compiler changes.
 - A pin held below the newest wheel states the reason on its `pyproject.toml` line. Before the script moves it, check
   that the reason no longer applies (the upstream fix is in the newer wheel).
-- Only wheels that this machine can install count: a nightly can publish its Windows wheel without the Linux one (when
-  its Linux build job failed), and the script then keeps the newest Linux build. A failed `uv sync` leaves no `.venv`.
+- Only a version with wheels for Linux and Windows and every Python version of `requires-python` counts: a nightly
+  whose build job failed on one platform publishes the other's wheels alone, and Artlite builds on both. The script
+  names each version it skips and why. A failed `uv sync` leaves no `.venv`.
+- `uv lock` and `uv sync` read the wheels from GitHub's release pages, whose downloads offer no range requests: uv
+  fetches whole wheels for their metadata, and a slow connection to GitHub stalls it for many minutes. Download the
+  wheels with a faster client, serve their directory with a page of links over local HTTP, point `find-links` at it for
+  the lock and the sync, then restore the GitHub URLs in `pyproject.toml` and `uv.lock` (`uv lock --check` passes).
 - A toolchain bump can change kernel schedules (II) or break compilation of RTC templates. If a test regresses,
   compare against the previous pin (`git diff pyproject.toml`) before debugging the operator.
 - A wheel with an llvm-aie fix that Artlite works around retires the workaround in the same commit: aie2p-coding

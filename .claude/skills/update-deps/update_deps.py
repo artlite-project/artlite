@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Bump the mlir-aie / llvm-aie pins in pyproject.toml to the newest published wheels.
 
-Steps: fetch the find-links release pages, pick the highest version of each wheel,
-rewrite the pins, `uv lock`, `uv sync`, then verify the installed
-versions and that `artlite._native` imports.
+Steps: fetch the find-links release pages, pick the highest version of each package that publishes wheels for Linux
+and Windows and every Python version of requires-python, rewrite the pins, `uv lock`, `uv sync`, then verify the
+installed versions and that `artlite._native` imports.
 
 Usage (from anywhere inside the repo):
     python .claude/skills/update-deps/update_deps.py            # update + install + verify
@@ -14,7 +14,6 @@ Usage (from anywhere inside the repo):
 import argparse
 import json
 import os
-import platform
 import re
 import subprocess
 import sys
@@ -53,25 +52,51 @@ def current_pin(text: str, name: str) -> str:
     return m.group(2)
 
 
-def installable(wheel: str) -> bool:
-    """Whether this machine can install ``wheel``: its platform tag names this OS and CPU (a nightly's Linux wheel
-    can be missing while its Windows one is published)."""
-    tags = wheel.removesuffix(".whl").split("-")[-1].split(".")
-    if sys.platform == "win32":
-        return "win_amd64" in tags
-    machine = platform.machine().lower()
-    return any(re.fullmatch(rf"((many|musl)linux_\d+_\d+|linux)_{machine}", t) for t in tags)
+# Platforms every pinned version must publish wheels for (Artlite runs on Linux and on Windows): the tag regex each
+# matches. A nightly whose build failed on one platform publishes only the other's wheels.
+PLATFORMS: dict[str, str] = {
+    "Linux x86_64": r"((many|musl)linux_\d+_\d+|linux)_x86_64",
+    "Windows amd64": r"win_amd64",
+}
 
 
-def latest_version(url: str, regex: str) -> str:
+def pythons(text: str) -> list[str]:
+    """The CPython tags of pyproject's ``requires-python`` range (``>=3.12,<3.15`` -> cp312, cp313, cp314)."""
+    m = re.search(r'requires-python = ">=3\.(\d+),\s*<3\.(\d+)"', text)
+    if not m:
+        sys.exit(f"error: no requires-python = \">=3.X,<3.Y\" in {PYPROJECT}")
+    return [f"cp3{i}" for i in range(int(m.group(1)), int(m.group(2)))]
+
+
+def missing(wheels: set[str], cps: list[str]) -> list[str]:
+    """The platforms and Python versions that ``wheels`` (one version's file names) have no wheel for."""
+    tags = [w.removesuffix(".whl").split("-")[-3:] for w in wheels]  # (python, abi, platform) of each wheel
+
+    def has(plat: str, cp: str) -> bool:
+        return any((py == cp or py.startswith("py3")) and any(re.fullmatch(plat, t) for t in pl.split("."))
+                   for py, _, pl in tags)
+
+    return [f"{name} {cp}" for name, plat in PLATFORMS.items() for cp in cps if not has(plat, cp)]
+
+
+def latest_version(url: str, regex: str, cps: list[str]) -> str:
+    """The newest version on ``url`` that publishes a wheel for every platform and Python version."""
     with urllib.request.urlopen(url, timeout=60) as resp:
         html = resp.read().decode()
-    found = {m.group(1) for w in set(re.findall(r"[\w.+-]+\.whl", html)) if (m := re.match(regex, w)) and installable(w)}
-    if not found:
-        sys.exit(f"error: no wheels for this platform matched on {url} (page layout changed?)")
+    by_version: dict[str, set[str]] = {}
+    for w in set(re.findall(r"[\w.+-]+\.whl", html)):
+        if m := re.match(regex, w):
+            by_version.setdefault(m.group(1), set()).add(w)
+    if not by_version:
+        sys.exit(f"error: no wheels matched on {url} (page layout changed?)")
     # Local segment (+hash) doesn't order meaningfully; compare the public part.
     # For llvm-aie the 4th component is YYYYMMDDNN, so the newest nightly wins.
-    return max(found, key=lambda v: Version(v.split("+")[0]))
+    ordered = sorted(by_version, key=lambda v: Version(v.split("+")[0]), reverse=True)
+    for v in ordered:
+        if not (gaps := missing(by_version[v], cps)):
+            return v
+        print(f"skipping {v}: no wheel for {', '.join(gaps)}")
+    sys.exit(f"error: no version on {url} has wheels for every platform")
 
 
 def newer_release(url: str) -> str | None:
@@ -123,7 +148,7 @@ def main() -> None:
 
     text = PYPROJECT.read_text()
     pins = {n: current_pin(text, n) for n in SOURCES}
-    latest = {n: latest_version(*SOURCES[n]) for n in SOURCES}
+    latest = {n: latest_version(*SOURCES[n], pythons(text)) for n in SOURCES}
 
     changed = False
     for n in SOURCES:
