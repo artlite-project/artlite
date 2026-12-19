@@ -13,12 +13,14 @@ __attribute__((noinline)) void {{ p }}_l2(const float *__restrict x, bfloat16 *_
     aie::set_rounding(aie::rounding_mode::conv_even);
     aie::accum<accfloat, 64> ss = aie::zeros<accfloat, 64>();
     aie::vector<bfloat16, 64> xh[2], xl[2];
+    AIE_LOOP_UNROLL_FULL
     for (int k = 0; k < 2; k++) {
         al::split2<64>(aie::load_v<64>(x + 64 * k), xh[k], xl[k]);
         ss = aie::mac(aie::mac(aie::mac(ss, xh[k], xh[k]), xh[k], xl[k]), xh[k], xl[k]);
     }
     const float inv = al::inv_rms<1>(aie::reduce_add(ss.template to_vector<float>()), {{ eps }}f);
     const aie::vector<float, 64> iv = aie::broadcast<float, 64>(inv);
+    AIE_LOOP_UNROLL_FULL
     for (int k = 0; k < 2; k++) {
         aie::vector<bfloat16, 64> a, b;
         al::split2<64>(al::mulff<64>(aie::load_v<64>(x + 64 * k), iv), a, b);

@@ -50,7 +50,8 @@ def rms_norm(n: int | tuple[int, ...], *, eps: float, weight: bool = False, lane
     """out = x / rms(x) (n bf16 -> fp32; ``weight``: times w, n fp32, by ``al::mulff``): a function ``(x, [w,] out)``;
     1 / rms through ``al::inv_rms`` (the scalar invsqrt) of ``aie::mac_square``'s sums in 64 lanes, then per
     ``lanes`` (32 or 64) values x times its bf16 parts (2^-16). ``loop``: that loop's pragma ("" or "min1": no hardware
-    loop). ``n`` a tuple of values (multiples of 64): a function ``(x, [w,] out, n)`` of the run-time n (module
+    loop; "" with two trips: unrolled, 16 B and ~50 cycles less than the rolled hardware loop, which at four trips is 48
+    B smaller). ``n`` a tuple of values (multiples of 64): a function ``(x, [w,] out, n)`` of the run-time n (module
     docstring). ``minsize``: for a ``minsize`` caller (``make``)."""
     check("lanes", lanes, (32, 64))
     check("loop", loop, tuple(PRAGMAS))
@@ -73,7 +74,8 @@ def rms_norm(n: int | tuple[int, ...], *, eps: float, weight: bool = False, lane
                 variables={"n": "n" if rt else ns[0], "rt": rt, "label": f"n = {' | '.join(map(str, ns))}" if rt else ns[0],
                            "inv_n": inv_n, "inv_rms": "inv_rms_k" if all(pow2) else "inv_rms", "eps": repr(float(eps)),
                            "weight": weight, "L": lanes,
-                           "pragma": PRAGMAS[loop] or ("AIE_LOOP_NO_UNROLL" if rt else "")})
+                           "pragma": PRAGMAS[loop] or ("AIE_LOOP_NO_UNROLL" if rt else
+                                                       "AIE_LOOP_UNROLL_FULL" if ns[0] <= 2 * lanes else "")})
 
 
 def rope(rot: int | tuple[int, ...], *, dist: int | tuple[int, ...] | None = None, table: str = "fp32",

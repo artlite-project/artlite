@@ -13,6 +13,11 @@
         bfloat16 __aie_dm_resource_b *__restrict pw = al::bank<aie_dm_resource::b>({{ "t" if f32 else "y" }});
 {{ wx.decl }}
         AIE_PREPARE_FOR_POSTPIPELINING
+{% if not full %}
+        // (up to 8 vectors unrolled: 80-112 B less than the rolled loop; the full table's two-sided clamp unrolled
+        // takes a 64 B stack frame)
+        AIE_LOOP_UNROLL({{ n or "N" }} <= 256 ? {{ n or "N" }} / 32 : 1)
+{% endif %}
         for (int j = 0; j < {{ n or "N" }} / 32; j++) {
 {% if full %}
             aie::store_v(pw, aie::min(aie::max(aie::load_v<32>(px), lo), hi));

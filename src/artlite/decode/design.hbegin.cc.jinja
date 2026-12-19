@@ -254,6 +254,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hbegin(const int32_t *__restrict
             }
             const aie::accum<accfloat, 16> h = aie::add(sq.template extract<16>(0), sq.template extract<16>(1));
             aie::store_v(ss + 8 * s, aie::add(h.template extract<8>(0), h.template extract<8>(1)).template to_vector<float>());
+            AIE_LOOP_UNROLL_FULL
             for (int g = 0; g < 4; g++) {
                 aie::store_v(pl + 32 * g + 8 * s, aie::load_v<8>(ps + 32 * col + 8 * g));
                 aie::store_v(pl + {{ 4 * SLOTS * 8 }} + 32 * g + 8 * s,

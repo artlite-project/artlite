@@ -56,6 +56,7 @@ void {{ p }}_ple(const bfloat16 *__restrict y, const bfloat16 *__restrict pew, b
                 o.push(aie::mul(g, l).template to_vector<bfp16ebs8>());
             }
 {% if not dense %}
+            AIE_LOOP_UNROLL_FULL
             for (int q = 0; q < 4; q++)
                 o.push(aie::zeros<accfloat, 64>().template to_vector<bfp16ebs8>());
 {% endif %}

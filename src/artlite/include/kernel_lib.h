@@ -689,11 +689,13 @@ template <int MIN = 32>
     }
 }
 
-// row (ND * 8 fp32) -> row r of the stage [d-block ND][r 8][8]
+// row (ND * 8 fp32) -> row r of the stage [d-block ND][r 8][8]; up to 16 blocks unrolled (64-112 B less than the
+// pipelined ZOL; 32 blocks: 32 B more)
 template <int ND>
 [[clang::always_inline]] inline void stage_row(const float *__restrict row, float *__restrict st, int r)
 {
     float *__restrict d = st + 8 * r;
+    AIE_LOOP_UNROLL(ND <= 16 ? ND : 1)
     for (int db = 0; db < ND; db++) {
         aie::store_v(d, aie::load_v<8>(row));
         row += 8;
@@ -728,11 +730,13 @@ template <int ND, bool INTERLEAVED>
     }
 }
 
-// the stage [d-block ND][r 8][8] -> per d-block the single bfp16 panel
+// the stage [d-block ND][r 8][8] -> per d-block the single bfp16 panel; up to 8 blocks unrolled (16 B and ~30 cycles
+// less; 16 blocks: 130-180 B more)
 template <int ND>
 [[clang::always_inline]] inline void encode_panel(const float *__restrict st, panel *__restrict out)
 {
     BOut<> o(out);
+    AIE_LOOP_UNROLL(ND <= 8 ? ND : 1)
     for (int db = 0; db < ND; db++) {
         o.push(aie::accum<accfloat, 64>(aie::load_v<64>(st)).template to_vector<bfp16ebs8>());
         st += 64;

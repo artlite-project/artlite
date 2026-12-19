@@ -18,6 +18,9 @@ __attribute__((noinline)) void {{ p }}_rope(const bfloat16 *__restrict x, const 
 // x (HD bf16) -> row (fp32), the pairs (i, i + HD / 2) rotated by cs [cos HD / 2 | sin HD / 2]
 __attribute__((noinline)) void {{ p }}_rope(const bfloat16 *__restrict x, const float *__restrict cs, float *__restrict row)
 {
+{% if HD <= 128 %}
+    AIE_LOOP_UNROLL_FULL
+{% endif %}
     for (int i = 0; i < {{ HD }}; i += 32)
         aie::store_v(row + i, aie::accum<accfloat, 32>(aie::load_v<32>(x + i)).template to_vector<float>());
 {% endif %}
@@ -46,6 +49,9 @@ __attribute__((noinline)) void {{ p }}_qh(const bfloat16 *__restrict q, const fl
     float *__restrict st = ws->stage;
     for (int r = 0; r < 8; r++) {
         {{ p }}_rope(q + {{ HD }} * (nq * r + h), {% if NORM %}ws->nrm, {% endif %}cs + {{ HD }} * r, row);
+{% if HD <= 128 %}
+        AIE_LOOP_UNROLL_FULL
+{% endif %}
         for (int i = 0; i < {{ HD }}; i += 64)
             aie::store_v(row + i, al::mul_hilo<64, {{ qc[0] }}f, {{ qc[1] }}f>(aie::load_v<64>(row + i)));
         {{ p }}_scatter(row, st, r);

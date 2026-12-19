@@ -100,6 +100,9 @@ void {{ p }}_a0(const bfloat16 *__restrict x, bfloat16 *__restrict g, al::norm_s
         if (kc == 0)
             acc = aie::zeros<accfloat, 32>();
         AIE_PREPARE_FOR_POSTPIPELINING
+{% if C >= 256 %}
+        AIE_LOOP_UNROLL_FULL  // (8 vectors: 32 B, 22 cycles less; 4: 48 B more)
+{% endif %}
         for (int j = 0; j < {{ C // 32 }}; j++) {
             aie::vector<bfloat16, 32> v = aie::load_v<32>(px);
             px += 32;
@@ -153,6 +156,9 @@ void {{ p }}_ra{{ sfx }}(const bfloat16 *__restrict x, {{ "const bfloat16 *__res
         if (kc == 0)
             acc = aie::zeros<accfloat, 32>();
         AIE_PREPARE_FOR_POSTPIPELINING
+{% if nd != 1 and C >= 256 %}
+        AIE_LOOP_UNROLL_FULL  // (48-128 B, 48-158 cycles less; with one delta 176 B less, 42 cycles more)
+{% endif %}
         for (int j = 0; j < {{ C // 32 }}; j++) {
 {% if nd == 2 %}
             const aie::vector<bfloat16, 32> v = {{ p }}_add2(aie::load_v<32>(px), aie::load_v<32>(pd), aie::load_v<32>(pd2));
@@ -277,6 +283,9 @@ void {{ p }}_ra0p(const bfloat16 *__restrict x, const bfloat16 *__restrict w1, a
         if (kc == 0)
             acc = aie::zeros<accfloat, 32>();
         AIE_PREPARE_FOR_POSTPIPELINING
+{% if C >= 256 %}
+        AIE_LOOP_UNROLL_FULL
+{% endif %}
         for (int j = 0; j < {{ C // 32 }}; j++) {
             const aie::vector<bfloat16, 32> v = aie::mul(aie::load_v<32>(px), aie::load_v<32>(pw)).template to_vector<bfloat16>();
             px += 32;

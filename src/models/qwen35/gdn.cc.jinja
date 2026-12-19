@@ -120,11 +120,17 @@ void {{ p }}_gconv(const {{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws, {
     al::copy<64, 16>(pad_out, pad);
     if (b == 0) {  // d of the previous step's tokens (the replay); dt, A -> the gates; the step's d
         float *__restrict prm = ws->prm;
+{% if SMAX <= 8 %}
+        AIE_LOOP_UNROLL_FULL
+{% endif %}
         for (int r = 0; r < {{ SMAX }}; r++)
             aie::store_v(ws->dold + 16 * r, aie::concat(aie::load_v<8>(pad + 8 * r), aie::zeros<float, 8>()));
         aie::store_v(prm, aie::concat(aie::load_v<8>(pad + {{ 8 * SMAX }}), aie::zeros<float, 8>()));
         aie::store_v(prm + 16, aie::concat(aie::load_v<8>(pad + {{ 8 * SMAX + 8 }}), aie::zeros<float, 8>()));
         {{ p }}_ggates(ws);
+{% if SMAX <= 8 %}
+        AIE_LOOP_UNROLL_FULL
+{% endif %}
         for (int r = 0; r < {{ SMAX }}; r++)
             aie::store_v(pad_out + 8 * r, aie::load_v<8>(ws->gt + 48 * r));
     } else if (b < 3) {
@@ -138,6 +144,7 @@ void {{ p }}_gconv(const {{ p }}_xo *__restrict x, {{ p }}_gdw *__restrict ws, {
         AIE_LOOP_NO_UNROLL
         for (int v = 0; v < {{ D }}; v += 64) {
             aie::accum<accfloat, 64> acc = aie::zeros<accfloat, 64>();
+            AIE_LOOP_UNROLL_FULL
             for (int t = 0; t < 4; t++) {
                 const int r = s + t;  // (rows 0 .. 2: the base, then the slots' raw rows)
                 const bfloat16 *row = r < 3 ? base + {{ D }} * r : msg + {{ MSGP }} * (r - 3);
@@ -249,6 +256,7 @@ void {{ p }}_gout({{ p }}_gdw *__restrict ws, bfloat16 *__restrict d)
             const float *__restrict o = ws->o + {{ SMAX * D }} * hl + {{ D }} * s;
             const bfloat16 *__restrict z = ws->msg.h + {{ MSGP }} * s + {{ CH }} + {{ D }} * (2 * pair + hl);
             aie::accum<accfloat, 64> ss = aie::zeros<accfloat, 64>();
+            AIE_LOOP_UNROLL_FULL
             for (int i = 0; i < {{ D }}; i += 64) {
                 aie::vector<bfloat16, 64> a, b;
                 al::split2<64>(aie::load_v<64>(o + i), a, b);

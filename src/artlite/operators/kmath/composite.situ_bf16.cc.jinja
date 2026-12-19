@@ -34,6 +34,7 @@
     const aie::vector<bfloat16, 32> D = aie::mul(aie::mul(q, dg).template to_vector<bfloat16>(), du).template to_vector<bfloat16>();
     aie::vector<bfloat16, 32> r = aie::sub(aie::broadcast<int16_t, 32>(0x7EF3), D.template cast_to<int16_t>()).template cast_to<bfloat16>();
     const aie::accum<accfloat, 32> one(aie::broadcast<float, 32>(1.0f));
+    AIE_LOOP_UNROLL_FULL
     for (int k = 0; k < 2; k++) {
         const aie::vector<bfloat16, 32> e = aie::msc(one, D, r).template to_vector<bfloat16>();
         r = aie::mac(aie::accum<accfloat, 32>(r), r, e).template to_vector<bfloat16>();

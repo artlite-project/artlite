@@ -373,6 +373,7 @@ __attribute__((minsize)) void {{ p }}_aqpan({{ p }}_ws *__restrict ws)
 {% if NO > 2 %}
     {{ p }}_qpan<2>(q + {{ 8 * HD }}, al::addr<al::panel>(ws->st->qa[1]));  // (octets 1, 2: ``qk`` takes the second)
 {% endif %}
+    AIE_LOOP_UNROLL_FULL
     for (int set = 0; set < {{ SETS }}; set++)
         aie::store_v(ws->ml + 64 * set, aie::broadcast<float, 32>(-8192.0f));  // (bf16-exact)
     al::zero<{{ 32 * (ND + 1) * SETS }}, 32>(q);

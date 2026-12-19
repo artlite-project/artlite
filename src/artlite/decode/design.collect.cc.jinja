@@ -108,6 +108,7 @@ void {{ p }}_collect({{ cargs }})
     }
 {% elif rowsplit %}
     float *__restrict yh = yt + {{ p }}_hy(st->fmt);  // (a row-split tile: the helper's rows)
+    AIE_LOOP_UNROLL_FULL
     for (int i = 0; i < 64; i += 32)
         aie::store_v(yh + i, aie::add(aie::load_v<32>(yh + i), aie::load_v<32>(r + i)));
 {% elif tail_pairs %}
@@ -131,6 +132,7 @@ void {{ p }}_collect({{ cargs }})
     for (int i = 0; i < {{ YN }}; i += 64)
         aie::store_v(yt + i, aie::add(aie::load_v<64>(yt + i), aie::load_v<64>(r + i)));
 {% else %}
+    AIE_LOOP_UNROLL_FULL
     for (int i = 0; i < {{ YN }}; i += 32)
         aie::store_v(yt + i, aie::add(aie::load_v<32>(yt + i), aie::load_v<32>(r + i)));
 {% endif %}

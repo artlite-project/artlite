@@ -192,6 +192,9 @@ __attribute__((noinline, minsize)) void {{ p }}_raise({{ p }}_ws *__restrict ws,
         for (int hf = 0; hf < 2; hf++) {
             {{ p }}_tile *__restrict t = ws->sc + {{ 2 * CR }} * (b >> 1) + (b & 1);
             aie::vector<bfloat16, 32> v = aie::load_v<32>(t->v + 32 * hf);
+{% if CR <= 4 %}
+            AIE_LOOP_UNROLL_FULL
+{% endif %}
             for (int k = 1; k < {{ CR }}; k++)
                 v = aie::max(v, aie::load_v<32>(t[2 * k].v + 32 * hf));
             if (aie::lt(v, aie::broadcast<bfloat16, 32>(208.0f)).full())
@@ -316,6 +319,9 @@ __attribute__((minsize)) void {{ p }}_init({{ p }}_ws *__restrict ws, float *__r
     event1();
 {% endif %}
     al::zero<{{ RB * 64 * ND }}, 64>(wo);
+{% if RB <= 6 %}
+    AIE_LOOP_UNROLL_FULL
+{% endif %}
     for (int b = 0; b < {{ RB }}; b++)
         aie::store_v(ws->bias + 64 * b, aie::broadcast<float, 64>(240.0f));
     al::zero<{{ RB * 64 }}, 64>(ws->l);
@@ -929,6 +935,9 @@ void {{ p }}_pv(const al::panel *__restrict v, {{ p }}_ws *__restrict ws, float 
 // values in place): the column's heads' (hc ..) into sk
 __attribute__((minsize)) void {{ p }}_ssel(const float *__restrict u, {{ p }}_ws *__restrict ws, int32_t hc)
 {
+{% if QH <= 4 %}
+    AIE_LOOP_UNROLL_FULL
+{% endif %}
     for (int h = 0; h < {{ QH }}; h++)
         ws->sk[h] = u[hc + h];
 }

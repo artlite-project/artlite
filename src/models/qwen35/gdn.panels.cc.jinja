@@ -68,6 +68,7 @@ __attribute__((noinline)) void {{ p }}_cp4k(void *__restrict dst, const void *__
 __attribute__((noinline)) float {{ p }}_kdotq(const bfloat16 *__restrict k, const bfloat16 *__restrict q)
 {
     aie::accum<accfloat, 64> a = aie::zeros<accfloat, 64>();
+    AIE_LOOP_UNROLL_FULL
     for (int i = 0; i < {{ D }}; i += 64) {
         const aie::vector<bfloat16, 64> kh_ = aie::load_v<64>(k + i), kl = aie::load_v<64>(k + {{ D }} + i);
         const aie::vector<bfloat16, 64> qh = aie::load_v<64>(q + i), ql = aie::load_v<64>(q + {{ D }} + i);

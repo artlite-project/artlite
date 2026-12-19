@@ -23,6 +23,7 @@ __attribute__((minsize)) void {{ p }}_begin(const {{ p }}_xo *__restrict x, {{ p
         event1();
 {% endif %}
     st->flags = flags;
+    AIE_LOOP_UNROLL_FULL
     for (int i = 0; i < {{ S_FLAGS }}; i++)
         st->w()[i] = 0;
 {% if SLOTS == 16 %}

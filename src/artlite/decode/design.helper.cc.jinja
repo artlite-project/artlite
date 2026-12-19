@@ -200,6 +200,7 @@ K_PSTRIP input strips, K_INPUT sum panels and 1 / rms, K_BEGIN ``hbegin``, the f
         const int sp = cmd[{{ C_SP }}];
 {% if LANES > 1 %}
         if (sp == 16)  // (each lane's 8 slots of the k blocks)
+            AIE_LOOP_UNROLL_FULL
             for (int l = 0; l < {{ LANES }}; l++)
                 {{ p }}_hstrip<16>(x + 64 * l, w ? w : {{ p }}_w1, sq + 64 * l, al::step<{{ gv.XP_LANE }}>(xpk, l),
                                    t + {{ T_LANE }} * l, sp, w ? 16 : 0, oh);

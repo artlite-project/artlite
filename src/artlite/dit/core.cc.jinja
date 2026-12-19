@@ -312,7 +312,7 @@ __attribute__((noinline)) void {{ p }}_out_bf16({{ p }}_st &s, bfloat16 *__restr
   for (int rb = 0; rb < nrb; rb++) {
     bfloat16 *d = {{ p }}_take_o(s)->h;
     const bfloat16 *c0 = c + 512 * rb, *c1 = c0 + {{ p }}_HB;
-    AIE_LOOP_MIN_ITERATION_COUNT(4)
+#pragma unroll
     for (int j = 0; j < 4; j++) {
       bfloat16 *dj = d + {{ p }}_cj(j);
       aie::store_v(dj, {{ p }}_sub(c0 + 128 * j));
@@ -509,6 +509,7 @@ __attribute__((noinline)) void {{ p }}_rstd({{ p }}_st &s, float *__restrict rec
   for (int b = 0; b < nbr; b++) {
     const float *q = a + 64 * b;
     aie::vector<float, 16> t = aie::concat(aie::load_v<8>(q), aie::load_v<8>(q + 32));
+#pragma unroll
     for (int r = 1; r < 4; r++) t = aie::add(t, aie::concat(aie::load_v<8>(q + 8 * r), aie::load_v<8>(q + 32 + 8 * r)));
     aie::store_v(rec + 16 * b, al::inv_rms<16>(t, inv_n, {{ EPS }}f));
   }
@@ -1048,6 +1049,7 @@ __attribute__((noinline, minsize)) void {{ p }}_raise(const float *__restrict a,
                                                   int first) {
   {{ p }}_smax(a, sc + 128);
   const int todo = {{ p }}_ref(sc + 128, bias, sc, first);
+#pragma unroll
   for (int rb = 0; rb < 2; rb++)
     if (todo & (1 << rb)) {
       {{ p }}_scale<16>(o + 1024 * rb, o + 1024 * rb, sc + 64 * rb);
@@ -1244,6 +1246,7 @@ __attribute__((noinline, minsize)) void {{ p }}_vraise(const float *__restrict a
   const int todo = {{ p }}_ref(sc + 128, bias, sc, first);
   for (int rb = 0; rb < 2; rb++)
     if (todo & (1 << rb)) {
+#pragma unroll
       for (int t = 0; t < 3; t++) {{ p }}_scale<16>(o + 2048 * t + 1024 * rb, o + 2048 * t + 1024 * rb, sc + 64 * rb);
       {{ p }}_scale<1>(l + 64 * rb, l + 64 * rb, sc + 64 * rb);
     }
@@ -1419,6 +1422,7 @@ __attribute__((noinline)) void {{ p }}_cv_res(float *__restrict c, const al::pan
   const al::BV I = {{ p }}_eye();
   for (int i = 0; i < 4; i++)
     for (int kap = 0; kap < 12; kap++)
+#pragma unroll
       for (int hf = 0; hf < 2; hf++) {
         float *q = c + {{ p }}_cvo(i, kap, hf);
         al::MM8 m((aie::accum<accfloat, 64>(aie::load_v<64>(q))));
@@ -1678,6 +1682,7 @@ __attribute__((noinline, minsize)) void {{ p }}_gna({{ p }}_st &s, {{ p }}_cbuf 
   for (int tc = 0; tc < ntc; tc++) {
     const int t0 = tc * g + 4 * j;
     int nlg[4];
+#pragma unroll
     for (int i = 0; i < 4; i++) {
       const int gi = t0 + i;
       nlg[i] = gi < lg ? (q + (gi < rem) > 16 ? 16 : q + (gi < rem)) : 0;
@@ -1685,6 +1690,7 @@ __attribute__((noinline, minsize)) void {{ p }}_gna({{ p }}_st &s, {{ p }}_cbuf 
     for (int yy = 0; yy < nr; yy++) {
       const int yr = col * nr + yy;
       int nl[4];
+#pragma unroll
       for (int i = 0; i < 4; i++) nl[i] = yr < h ? nlg[i] : 0;
       {{ p }}_aslot *a = {{ p }}_take_a(s);
       {{ p }}_gn_obj(s, a, bet, dp, z, y, gn->tab0.u, gn->tab1.u, nl, silu);

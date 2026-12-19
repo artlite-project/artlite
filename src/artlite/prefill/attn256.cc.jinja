@@ -156,6 +156,7 @@ __attribute__((noinline)) void {{ p }}_raise(float *__restrict s, float *__restr
     const aie::vector<float, 64> bn = aie::sub(aie::broadcast<float, 64>(192.0f), aie::load_v<64>(pm));
     const aie::vector<float, 64> d = aie::sub(bn, b);
     aie::store_v(pb, bn);
+    AIE_LOOP_UNROLL_FULL
     for (int k = 0; k < 4; k++)
         aie::store_v(s + 64 * k, aie::add(aie::load_v<64>(s + 64 * k), d));
 }
@@ -199,6 +200,7 @@ void {{ p }}_init({{ p }}_ws *__restrict ws)
     al::zero<2048, 64>(ws->o + {{ OPS * h }});
 {% endfor %}
     float *__restrict m = ws->m;
+    AIE_LOOP_UNROLL_FULL
     for (int i = 0; i < {{ R }}; i++)
         aie::store_v(m + 64 * i, aie::broadcast<float, 64>(-1e30f));
     al::zero<{{ R * 64 }}, 64>(ws->b);

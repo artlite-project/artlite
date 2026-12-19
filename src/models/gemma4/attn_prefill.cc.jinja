@@ -280,6 +280,9 @@ void {{ p }}_soft({{ p }}_ws *__restrict ws, float *__restrict wo)
         {{ p }}_pexp(s, s, pm, pl);
         const al::BV nI = al::neg_eye();
         al::BOut<> po(al::step<{{ 2 * RG }}>(ws->pp, bq));
+{% if RG <= 2 %}
+        AIE_LOOP_UNROLL_FULL
+{% endif %}
         for (int k = 0; k < {{ RG }}; k++) {
             al::BV h, l;
             al::split_hilo(aie::accum<accfloat, 64>(aie::load_v<64>(s)), nI, h, l);

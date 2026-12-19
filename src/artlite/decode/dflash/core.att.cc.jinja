@@ -102,6 +102,7 @@ __attribute__((noinline, minsize)) void {{ p }}_soft4({{ p }}_ws *__restrict ws,
 // A row's K (HD fp32) into its row of the open rows ([d-block][position 8][8] bf16: dst its first values)
 __attribute__((noinline)) void {{ p }}_krow(const float *__restrict k, bfloat16 *__restrict dst)
 {
+    AIE_LOOP_UNROLL_FULL
     for (int db = 0; db < {{ ND }}; db += 4) {
         const aie::vector<bfloat16, 32> b = aie::accum<accfloat, 32>(aie::load_v<32>(k + 8 * db)).template to_vector<bfloat16>();
         aie::store_v(dst + 64 * db, b.template extract<8>(0));

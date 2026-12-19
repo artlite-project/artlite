@@ -77,6 +77,9 @@ void {{ p }}_a0(const bfloat16 *__restrict x, bfloat16 *__restrict g, al::norm_s
         if (kc == 0)
             acc = aie::zeros<accfloat, 32>();
         AIE_PREPARE_FOR_POSTPIPELINING
+{% if C >= 256 %}
+        AIE_LOOP_UNROLL_FULL  // (as prefill_norm's a0)
+{% endif %}
         for (int j = 0; j < {{ C // 32 }}; j++) {
             const aie::vector<bfloat16, 32> v = aie::load_v<32>(px);
             px += 32;
