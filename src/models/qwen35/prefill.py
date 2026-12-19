@@ -33,10 +33,12 @@ The control code is assembled on the host from one library ELF and runs in piece
 Groups: an expert pool's prompt (``moe.pool``) runs its chunks of ``AHEAD_TOKENS`` or more layer-major in groups of up
 to ``GROUP_CHUNKS`` (``run_group``), so that a layer's experts that the slots do not hold are packed once per group,
 not once per chunk: per layer each chunk's items in turn, in one program. Each chunk of a group has its own copies of
-the buffers a layer hands on to the next (``CARRIED``: the residual and the next layer's input panels), the other
-buffers are the layer's and shared. Before each (layer, chunk) slice, once the slice before it has ended, the host sets
-the chunk's parameters, its GDN layer's conv states from the slice of the chunk before (``_conv_layer``) and, at the
-first layer, its input (``_enter``); the caches and states are a layer's own, and each layer sees the chunks in order.
+the buffers a layer hands on to the next (``CARRIED``: the residual and the next layer's input panels; a drafter's that
+its records read, ``DrafterPrefill.carried``), the other buffers are the layer's and shared. Before each (layer, chunk)
+slice, once the slice before it has ended, the host sets the chunk's parameters, its GDN layer's conv states from the
+slice of the chunk before (``_conv_layer``) and, at the first layer, its input (``_enter``); the caches and states are a
+layer's own, and each layer sees the chunks in order. The drafters' records end the last layer's slice of each chunk,
+their host work around it (``before``: the carry from the chunk before's ``after``).
 
 A GEMM writes whole MAC tiles (GemmQd: 288 rows for 256 tokens): its padding rows land on the next sub-chunk's first
 rows, which the next sub-chunk's GEMM writes afterwards (the last's in the buffers' padding); a projection in P parts
@@ -230,10 +232,11 @@ class QwenPrefill(ChunkPrefill):
         self.fresh_sizes = tuple(T for T in self.pack_sizes if T <= SUB) if not cfg.causal and self.gdn else ()
         self._starts: dict[int | tuple[str, int], list[int]] = {}
         # (an expert pool's prompt: its chunks layer-major in groups, each visit's experts packed once, ``run_group``;
-        # PARO: the next layer's rotated copies too)
+        # PARO: the next layer's rotated copies too; the drafters' buffers that a chunk carries to its records)
         self.together = GROUP_CHUNKS if self.img.pool and cfg.causal else 1
         if self.paro:
             self.CARRIED = (*self.CARRIED, "XR")
+        self.CARRIED = (*self.CARRIED, *(b for d in self.drafters for b in d.carried()))
         self._groups: dict[tuple, tuple[list, list[tuple[int, int, int, int]]]] = {}  # (``_group_program``)
         self._pm: tuple[int, int] | None = None  # (PM's chunk size and valid tokens as a group's slices wrote it)
         self._rows()
@@ -868,10 +871,10 @@ class QwenPrefill(ChunkPrefill):
             d.after(dev, p0, n, T)
 
     @staticmethod
-    def carried_bytes(cfg: object) -> int:
+    def carried_bytes(cfg: object, *, taps: int = 0, mtp: bool = False) -> int:
         """Bytes of a group's chunk's copies of the ``CARRIED`` buffers at ``MAX_T`` tokens (the residual, the norm's
-        panels: ``Qwen``'s fit to the free memory)."""
-        return MAX_T * cfg.hidden_size * (2 * 8 + 9) // 8
+        panels; a DFlash2 drafter's ``taps`` rows, an MTP drafter's enorm(emb): ``Qwen``'s fit to the free memory)."""
+        return MAX_T * cfg.hidden_size * (2 * 8 + 9 + 9 * taps + (18 if mtp else 0)) // 8
 
     def joins(self, n: int) -> bool:
         """Whether a chunk of n valid tokens runs in a group (``run_group``: an expert pool's, whose visits' experts are
@@ -925,7 +928,7 @@ class QwenPrefill(ChunkPrefill):
         before's ``_leave``), the MoE layers' host steps with the chunk's buffers, the pool's visits routed once per
         chunk (``ExpertPool.chunk``'s ``routings``)."""
         dev, lib, pool = self.ov.dev, self.lib, self.ov.expert_pool
-        assert 1 < len(cs) <= self.together and not self.drafters and pool is not None, len(cs)
+        assert 1 < len(cs) <= self.together and pool is not None, len(cs)
         assert all(self.joins(ch.n) for ch in cs) and not (cs[0].p0 == 0 and cs[0].T in self.fresh_sizes)
         if self.gdn:
             self._pm = None  # (``run`` writes PM too)
@@ -965,7 +968,8 @@ class QwenPrefill(ChunkPrefill):
     def _enter(self, i: int, ch: SimpleNamespace, before: tuple[int, SimpleNamespace] | None) -> None:
         """Before a group's slice of layer index i of chunk ch (the slice before it ended): that slice's ``_leave``, the
         chunk's parameters, PM, its GDN layer's conv states (``_conv_layer``: a chunk after the group's first), its cos
-        / sin rows past the text positions, its input (the first layer's)."""
+        / sin rows past the text positions, its input (the first layer's), the drafters' host work before its records
+        (the last layer's, whose slice ends with them: ``DrafterPrefill.before``)."""
         if before is not None:
             self._leave(*before)
         dev, L = self.ov.dev, self.layers[i]
@@ -984,9 +988,16 @@ class QwenPrefill(ChunkPrefill):
             x = ch.x.result() if isinstance(ch.x, Future) else ch.x
             assert x.shape[0] == ch.n, (x.shape, ch.n)
             self._stage_px(x, ch.T, bfloat16, copy=ch.c)
+        if i == len(self.layers) - 1:
+            for d in self.drafters:
+                d.before(dev, ch.p0, ch.T)
 
     def _leave(self, i: int, ch: SimpleNamespace) -> None:
-        """After a group's slice of layer index i of chunk ch: the model's host work of the layer's outputs."""
+        """After a group's slice of layer index i of chunk ch: the model's host work of the layer's outputs (the last
+        layer's: the drafters' after its records, ``DrafterPrefill.after``)."""
+        if i == len(self.layers) - 1:
+            for d in self.drafters:
+                d.after(self.ov.dev, ch.p0, ch.n, ch.T)
 
     def run_packed(self, x: np.ndarray, p0: int, pos: np.ndarray, lo: np.ndarray, T: int = 0) -> None:
         """A packed chunk of size T at position p0 (default: the smallest of ``packed_sizes(p0)`` that holds x): x (n,

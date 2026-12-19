@@ -30,6 +30,12 @@ group of chunks that the prefill runs layer-major (``GROUP_CHUNKS``, ``qwen35.pr
 once per chunk (``chunk``'s ``routings``): its experts packed once for all of them, its slots settled to the most used
 of their counts' sum.
 
+A drafter's verify step of S tokens routes all of them before its cut, which serves the union of their experts (the
+design of 8 slots: two control tasks a column, ``Cuts``). An MTP block (``qwen35.draft``) holds its MoE layer's experts
+in a pool of its own with the same C and no staging area (``decode.image``'s ``STAGING``: its prompt's records run no
+experts), its draft steps cut after their routing as the model's steps are. Qwen4 35B-A3B UD-IQ4_XS at 128 slots
+decodes a 1K prompt's reply 0.89x as fast as the resident image with its MTP block and 0.92x with its DFlash2 drafter.
+
 A pack reads the tensors' rows through the file's mapping (from the page cache, else the disk) and gives the layer's
 tensors' pages back after (``GGUFFile.release``: whole tensors, as a page fault maps the pages around the expert's too):
 the process's RSS does not grow with the experts it read. From the page cache an expert packs in ~0.12 ms in a chunk's
@@ -73,20 +79,26 @@ DIRECT_ROOM = 1.2  # (direct reads where the file's experts, or for a step's mis
 # times the available memory)
 
 
-def fit_slots(image: Any, need: int, free: int, least: int) -> int:
+def fit_slots(image: Any, need: int, free: int, least: int, *, others: tuple[Any, ...] = ()) -> int:
     """The most experts per MoE layer of a resident image (``image``) whose image of an expert pool holds them with
     ``need`` more bytes in ``free`` bytes: E where the resident image fits, else C < E (each expert fewer saves its run in
-    every layer, less two runs of the ring, ``decode.image``). ValueError where fewer than ``least`` (a step's experts,
-    each in a slot of its own) would fit."""
+    every layer, less two runs of the ring, ``decode.image``); ``others``: resident images whose pools take the same C
+    (an MTP drafter's, ``qwen35.draft``: no ring where ``STAGING`` is False). ValueError where fewer than ``least`` (a
+    step's experts, each in a slot of its own) would fit."""
     assert not image.pool and image.slabs, "a resident image of an MoE model"
-    E, over = image.slabs[0].cols // 2, image.nbytes + need - free
+    E, over = image.slabs[0].cols // 2, image.nbytes + sum(o.nbytes for o in others) + need - free
     if over <= 0:
         return E
-    runs = [2 * next(r for r in image.slabs if r.layer == L).col_stride
-            for L in dict.fromkeys(r.layer for r in image.slabs)]
-    C = E - -(-over // (sum(runs) - 2 * max(runs)))
+
+    def saved(img: Any) -> int:  # (an expert fewer: its runs, less its ring's two)
+        runs = [2 * next(r for r in img.slabs if r.layer == L).col_stride
+                for L in dict.fromkeys(r.layer for r in img.slabs)]
+        return sum(runs) - (2 * max(runs) if img.STAGING else 0)
+
+    per = sum(saved(img) for img in (image, *others))
+    C = E - -(-over // per)
     if C < least:
-        lowest = image.nbytes - (E - least) * (sum(runs) - 2 * max(runs)) + need
+        lowest = image.nbytes + sum(o.nbytes for o in others) - (E - least) * per + need
         raise ValueError(f"{free / 1e9:.1f} GB of free memory: an expert pool of {least} experts a layer takes "
                          f"{lowest / 1e9:.1f} GB with the session's {need / 1e9:.1f} GB besides its weights")
     return C
@@ -380,15 +392,16 @@ class ExpertPool:
         self._last = self._worker.submit(job)
         return self._last
 
-    def stats(self) -> str:
+    def stats(self, *, prefill: bool = True) -> str:
         """The counters, for a report: how the experts are read, the decode's hits and packs, the prefill's packs and
-        copies (the worker's seconds) and its waits for them."""
+        copies (the worker's seconds) and its waits for them (``prefill`` False: a pool of no prefill's, a drafter's)."""
         hit = 1 - self.misses / max(self.uses, 1)
         how = "" if self.reads is None else " (direct reads)" if self.reads.steps.direct else \
             " (direct reads, a step's misses through the file cache)"
-        return (f"experts in {self.C} slots of {self.E}{how}: decode {hit:.1%} of {self.uses} uses resident, "
-                f"{self.misses} packed in {self.decode_s:.2f} s; prefill {self.staged} staged and {self.slotted} into "
-                f"slots in {self.prefill_s:.2f} s, waited for {self.wait_s:.2f} s")
+        out = (f"experts in {self.C} slots of {self.E}{how}: decode {hit:.1%} of {self.uses} uses resident, "
+               f"{self.misses} packed in {self.decode_s:.2f} s")
+        return out + (f"; prefill {self.staged} staged and {self.slotted} into slots in {self.prefill_s:.2f} s, waited "
+                      f"for {self.wait_s:.2f} s" if prefill else "")
 
 
 class _Reads:

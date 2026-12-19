@@ -114,7 +114,7 @@ def arg_parser() -> argparse.ArgumentParser:
                    help="an MoE model's experts per layer in the weight image (Qwen4 35B-A3B, Qwen3.6 35B-A3B; "
                    "default: all where the free memory holds them, else the most it holds; 0: all): the others are "
                    "packed from the model file when a token routes to them, with less memory and slower prompts and "
-                   "steps (no drafter, one sequence)")
+                   "steps (one sequence)")
     return p
 
 

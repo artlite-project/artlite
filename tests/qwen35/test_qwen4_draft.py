@@ -134,6 +134,48 @@ def test_draft_steps(setup: tuple, S: int) -> None:
         assert same.all(), (k, np.flatnonzero(~same)[:12])
 
 
+def test_draft_pool(setup: tuple) -> None:
+    """The slice and its drafter on images of an expert pool of 32 slots a layer (``artlite.moe.pool``: the drafter's
+    MoE layer a pool of its own, each draft step cut after its routing, its misses packed from the file): steps of S
+    rows give the h, head inputs and logits of the resident drafter's steps of one, bit for bit, most of the first
+    steps' experts missed."""
+    from models.qwen35.image import QwenImage
+
+    _, _, runs = setup
+    g = GGUFFile(MODEL)
+    cfg = QwenConfig.from_gguf(g)
+    N_ = len(runs[1]["h"])
+    L = cfg.num_hidden_layers
+    tokens = llama_tokenize(MODEL, essay("apple.txt"))[:N_]
+    G = golden(MODEL, tokens, layers=(L, "g"), names="mtp_tok_embd|h_nextn", logits="none", mtp=MODEL)
+    emb = np.asarray(G.mtp("mtp_tok_embd", L), np.float32).reshape(N_, -1)
+    hm = np.asarray(G["h_nextn"], np.float32).reshape(N_, -1)
+    h = np.concatenate([np.zeros_like(hm[:1]), hm[:-1]])
+    target = QwenOverlay(g, layers=[0, 3], vocab=4096, max_positions=1024, formats=draft_formats(g),
+                         gu=draft_gate_up(g), drafts=True, image=QwenImage(g, cfg, layers=[0, 3], vocab=4096, pool=32))
+    draft = QwenDraft(target, g)
+    target.load()
+    draft.load()
+    pool = draft.expert_pool
+    assert pool is not None and draft.image.pool == 32 and not draft.image.staging
+    for S in STEPS:
+        draft.reset()
+        out: dict[str, list] = {"logits": [], "h": [], "head": []}
+        for q in range(0, N_, S):
+            k = min(S, N_ - q)
+            raw = draft.step(emb[q:q + k], h[q:q + k], q)
+            out["logits"] += [raw[s].copy() for s in range(k)]
+            out["h"] += [draft.hidden_state(s) for s in range(k)]
+            out["head"] += [draft.head_input(s) for s in range(k)]
+        for key, v in out.items():
+            a, b = np.stack(v), runs[1][key]
+            same = (a.view(np.uint16 if a.dtype.itemsize == 2 else np.uint32) ==
+                    b.view(np.uint16 if b.dtype.itemsize == 2 else np.uint32)).all(-1)
+            assert same.all(), (S, key, np.flatnonzero(~same)[:12])
+    print(pool.stats(prefill=False))
+    assert pool.misses > 32 and pool.uses > pool.misses
+
+
 def test_draft_prefill() -> None:
     """Three chunks of 1024 tokens of the essays through the slice's prefill with the drafter's records (the carry between
     chunks; the last chunk past QSA's dense positions: its selection reads the pooled keys), then the drafter's step at

@@ -42,9 +42,9 @@ and the masked attention (``PrefillAttnOperator(qsa=)``; past 64 full windows a 
 in one window (``take``: a chunk that would cross a window's end takes the tokens up to it; its padding may cross); the
 planner gives such a chunk only sizes up to the window's end or the smallest past it (``_fits_budget``).
 
-An expert pool's groups (``QwenPrefill``'s "groups"): a chunk's copies of PX, HX and XN; the Engram's slots and rows
-before its layer's slice, its ring after it; an attention layer's raw keys into the rings after its slice, before the
-next chunk's slice writes QR."""
+An expert pool's groups (``QwenPrefill``'s "groups"): a chunk's copies of PX, HX and XN (a DFlash2 drafter's FT too);
+the Engram's slots and rows before its layer's slice, its ring after it; an attention layer's raw keys into the rings
+after its slice, before the next chunk's slice writes QR."""
 
 from concurrent.futures import Future
 from types import SimpleNamespace
@@ -536,9 +536,9 @@ class HcPrefill(QwenPrefill):
             self._qsa_rings(p0, n, T)
 
     @staticmethod
-    def carried_bytes(cfg: object) -> int:
-        """(the embeddings, the streams' residual and norms)"""
-        return MAX_T * cfg.hidden_size * (2 * 8 + cfg.hc * (2 * 8 + 9)) // 8
+    def carried_bytes(cfg: object, *, taps: int = 0, mtp: bool = False) -> int:
+        """(the embeddings, the streams' residual and norms; an MTP block's records carry none of their own)"""
+        return MAX_T * cfg.hidden_size * (2 * 8 + cfg.hc * (2 * 8 + 9) + 9 * taps) // 8
 
     def run_group(self, chunks: list[tuple[np.ndarray | Future, int, int]], p0: int, *,
                   engram: list[np.ndarray | Future] | None = None) -> None:
@@ -560,6 +560,7 @@ class HcPrefill(QwenPrefill):
 
     def _leave(self, i: int, ch: SimpleNamespace) -> None:
         """(the Engram's layer: the conv's ring into the decode's; an attention layer: its raw keys into QSA's rings)"""
+        super()._leave(i, ch)
         L = self.layers[i]
         if L == self.eng:
             self._engram_ring(ch.p0, ch.n, ch.T)
@@ -724,6 +725,10 @@ class HcDraftPrefill(DraftPrefill):
     def rows(self) -> dict[str, int]:
         """(its buffers' slices are by bytes: none by the token)"""
         return {}
+
+    def carried(self) -> tuple[str, ...]:
+        """(none: its records read the chunk's carried embeddings and residual, PX and HX)"""
+        return ()
 
     def end_items(self, T: int, tok: object, sl: object) -> list[tuple]:
         """A chunk's last items (HX: the last layer's residual): the records (module docstring)."""

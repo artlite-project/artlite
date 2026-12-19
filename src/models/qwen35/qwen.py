@@ -48,6 +48,7 @@ file in the page cache: 1.1 s): the buffer allocated and the image packed (C++) 
 the designs (found through the render manifest) and the overlay's other buffers load.
 """
 
+import functools
 import itertools
 import logging
 import os
@@ -82,7 +83,7 @@ from ..sampling import Mask, Penalties, Probs, Sampling
 from ..sequence import MEDIA, Sequence, embedding_rows, token_ids
 from ..spec_options import drafter_type
 from ..tokenizer import BpeTokenizer, chat_prompt
-from .draft import HeadTable, QwenDraft, draft_formats, draft_gate_up
+from .draft import DraftImage, HeadTable, QwenDraft, draft_formats, draft_gate_up, mtp_config
 from .drafting import MtpDrafting
 from .image import QwenImage
 from .overlay import QwenOverlay, runs_eight, slots_of
@@ -102,6 +103,10 @@ log = logging.getLogger("artlite")
 # the capacity its KV cache (11.6 KB) and QSA's chunk scores (2 KB); the free memory left (llama.cpp's --fit-target)
 FIT_REST, FIT_POSITION, FIT_MARGIN = 3.2e9, 14.4e3, 1 << 30
 FIT_CONTEXT = 65536  # (the capacity a resident image is fitted at when the model opens: its packing starts there)
+# what a drafter holds besides its weights (an MTP block's image, ``Qwen._draft_image``; a DFlash2 drafter's file): its
+# buffers and host memory, and per position of the capacity what its caches and the prompt's records touch, measured on
+# Qwen4 35B-A3B at 116 slots (prompts of 8K and 64K tokens filling the capacity: a short prompt touches few pages)
+FIT_DRAFTER = {"draft-mtp": (0.19e9, 1.0e3), "draft-dflash": (0.55e9, 4.4e3)}
 
 
 def drafter_file(path: str, cfg: QwenConfig, image: QwenImage | None) -> str | None:
@@ -185,8 +190,6 @@ class NpuQwen(OverlayModel):
         if sequences > 1 and dflash:
             raise ValueError("several sequences: without a DFlash2 drafter (its records follow one sequence)")
         pool = weights.image.pool if weights is not None else pool
-        if pool and (drafter is not None or dflash):
-            raise ValueError("an expert pool (pool, --moe-slots) runs without a drafter")
         self.gguf = gguf
         cfg = QwenConfig.from_gguf(gguf)
         if cfg.hc and sequences > 1:  # (hyper-connections: its MTP block drafts from a buffer of its own, ``drafter_file``)
@@ -307,11 +310,13 @@ class NpuQwen(OverlayModel):
             self.stale()
 
     def stats(self) -> str:
-        """(and the rounds' siblings, an expert pool's counters)"""
+        """(and the rounds' siblings, an expert pool's counters, its MTP drafter's)"""
         out = super().stats()
         out += f"; {self.siblings} siblings, {self.flash.siblings_won} kept" if self.siblings else ""
         pool = self.overlay.expert_pool
-        return out + ("; " if out else "") + pool.stats() if pool is not None else out
+        out = out + ("; " if out else "") + pool.stats() if pool is not None else out
+        pool = self.drafter.expert_pool if self.drafter is not None else None
+        return out + "; the MTP block's " + pool.stats(prefill=False) if pool is not None else out
 
     def describe(self) -> str:
         ov, f = self.overlay, self.dflash
@@ -500,8 +505,12 @@ class NpuQwen(OverlayModel):
             mtp.after_prefill(n)
 
     def _prefill_group(self, args: list[tuple | Future], group: list[tuple[int, int]]) -> None:
-        """(the Engram's rows of each chunk; its window after the chunks)"""
-        assert self.mtp is None and self.flash is None, "an expert pool's prompt: no drafter"
+        """(the drafter's records of the rows before the chunks first, as ``_prefill_run``'s; the Engram's rows of each
+        chunk; its window after the chunks)"""
+        self._inject()
+        mtp = self.mtp if self._follows else None
+        if mtp is not None:
+            mtp.before_prefill()
 
         def part(a: tuple | Future, k: int) -> object:  # (a chunk's input k, or its Future)
             if not isinstance(a, Future):
@@ -517,6 +526,8 @@ class NpuQwen(OverlayModel):
         else:
             self.prefill.run_group(chunks, self.position, engram=[part(a, 1) for a in args])
         self.stale()
+        if mtp is not None:
+            mtp.after_prefill(group[-1][1], sum(n for _, n in group))
         if self.engram is not None:
             k = self.engram.cfg.ngram - 1
             for a in args:
@@ -639,10 +650,10 @@ class Qwen(Model):
     any file as a readout model (``readouts.readout_model``: its prompts' rows alone, no LM head on the NPU; MOSS-Image's
     text encoder from a chat model's file). ``moe_slots``: an MoE model's experts per layer in the weight image
     (``artlite.moe.pool``; 0 or the layers' count: all), the others packed from the file when a token routes to them;
-    one sequence, no drafter (``spec_type`` auto: none). None, as llama.cpp's ``--fit``: all of them where the free
-    memory holds them with the session's other memory (``FIT_*``) at ``FIT_CONTEXT`` positions (the image packed from
-    the opening on, as any model's), else the most that it holds at the capacity of the ``load`` (the image packed
-    from there; no drafter)."""
+    one sequence (a drafter's steps read the union of their tokens' experts, an MTP block's in a pool of its own:
+    ``draft``). None, as llama.cpp's ``--fit``: all of them where the free memory holds them with the session's other
+    memory (``FIT_*``, its drafter's among it) at ``FIT_CONTEXT`` positions (the image packed from the opening on, as
+    any model's), else the most that it holds at the capacity of the ``load`` (the image packed from there)."""
 
     name = "Qwen3.5"
     thinks = True
@@ -670,17 +681,12 @@ class Qwen(Model):
         if self.cfg.hc:
             self.name = "Qwen4"
         E = self.cfg.n_experts
-        # (--moe-slots not given: fitted to the free memory, where a pool may run)
-        fit = moe_slots is None and self.cfg.moe and self.generates and draft_model is None and \
-            spec_type in ("auto", "none")
+        fit = moe_slots is None and self.cfg.moe and self.generates  # (--moe-slots not given: fitted to the free
+        # memory, where a pool may run)
         moe_slots = 0 if moe_slots is None or (E and moe_slots == E) else moe_slots
-        if moe_slots:
-            if not 0 < moe_slots < E:
-                raise ValueError(f"{path}: --moe-slots of 1 .. {E} (its MoE layers' experts)"
-                                 if E else f"{path}: --moe-slots is an MoE model's (no experts)")
-            if spec_type not in ("auto", "none") or draft_model is not None:
-                raise ValueError("--moe-slots runs without a drafter (--spec-type none)")
-            spec_type = "none"
+        if moe_slots and not 0 < moe_slots < E:
+            raise ValueError(f"{path}: --moe-slots of 1 .. {E} (its MoE layers' experts)"
+                             if E else f"{path}: --moe-slots is an MoE model's (no experts)")
         kind = (drafter_type(spec_type, draft_model, ("draft-mtp", "draft-dflash"), self.name) if self.generates
                 else "none")
         if kind == "draft-dflash" and mmproj is not None:
@@ -698,11 +704,11 @@ class Qwen(Model):
         # slots pages every format, the head screened whatever the file's count of them: ``eight``)
         sixteen = spine16(self.gguf, self.cfg, self.dflash)  # (the design of 16 slots: ``NpuQwen``'s)
 
-        def lay_out(eight: bool) -> QwenImage:
+        def lay_out(eight: bool, pool: int = moe_slots) -> QwenImage:
             if sixteen:
                 return QwenImage(self.gguf, self.cfg, mtp=False, dflash=dflash_taps(self.dflash), sixteen=True, tails=False)
             return QwenImage(self.gguf, self.cfg, mtp=self.mtp == "", vocab=None if self.generates else READOUT_VOCAB,
-                             pairs=self.generates, dflash=dflash_taps(self.dflash), eight=eight, pool=moe_slots)
+                             pairs=self.generates, dflash=dflash_taps(self.dflash), eight=eight, pool=pool)
 
         eight = (self.mtp is not None or self.dflash is not None) and self._eight()
         image = lay_out(eight)
@@ -719,11 +725,12 @@ class Qwen(Model):
             wide = lay_out(True)
             image = wide if wide.screen else image
         self.fitted = False  # (the experts' slots chosen by the free memory: ``load``)
-        self._fit: QwenImage | None = None  # (a resident image without a drafter, which ``load`` fits to its capacity)
+        # (a resident image that ``load`` fits to its capacity, and its layout of C slots)
+        self._fit: tuple[QwenImage, Callable[[int], QwenImage]] | None = None
         free = portable.available_memory() if fit else None
-        if free is not None and image.nbytes + self._need(FIT_CONTEXT) > free:
-            self.mtp = self.dflash = None
-            self._fit = lay_out(False)
+        draft = self._draft_image() if free is not None else None
+        if free is not None and image.nbytes + (draft.nbytes if draft else 0) + self._need(FIT_CONTEXT) > free:
+            self._fit = image, functools.partial(lay_out, image.eight)
         self.weights: WeightBuffer | None = WeightBuffer(image) if self._fit is None else None
         self.tokenizer = BpeTokenizer(self.gguf, preserved=self.markers)
         self.eos_token_ids = self.cfg.eos_token_ids
@@ -788,23 +795,40 @@ class Qwen(Model):
         return runs_eight(self.cfg, QwenImage(self.gguf, self.cfg, mtp=self._own()).formats())
 
     def _need(self, capacity: int) -> int:
-        """Bytes a session of ``capacity`` positions holds besides the weight image (``FIT_*``), its drafter's file
-        among them."""
-        drafter = self.dflash or self.mtp  # (a file's path; "": the model's own MTP block, in the image)
-        return int(FIT_REST + FIT_POSITION * capacity + FIT_MARGIN) + (os.path.getsize(drafter) if drafter else 0)
+        """Bytes a session of ``capacity`` positions holds besides the weight image (``FIT_*``), its drafter's among
+        them (``FIT_DRAFTER``, a DFlash2 drafter's file; an MTP block's image apart: ``_draft_image``)."""
+        fixed, per = FIT_DRAFTER["draft-dflash" if self.dflash else "draft-mtp"] if self.dflash or self.mtp is not None \
+            else (0.0, 0.0)
+        out = int(FIT_REST + (FIT_POSITION + per) * capacity + FIT_MARGIN + fixed)
+        return out + (os.path.getsize(self.dflash) if self.dflash else 0)
+
+    def _draft_image(self) -> QwenImage | None:
+        """The MTP drafter's weight image where it drafts from a buffer of its own (``draft.DraftImage``: every expert
+        resident, its head's rows, not their plane: ``QwenDraft``'s at most), else None."""
+        path = None if self.mtp is None else self.mtp or drafter_file(self.gguf.path, self.cfg, None)
+        if path is None:
+            return None
+        g = self.gguf if path == self.gguf.path else GGUFFile(path)
+        cfg = mtp_config(g)
+        return DraftImage(g, cfg, layers=[cfg.num_hidden_layers - 1])
 
     def _fit_weights(self, capacity: int) -> None:
         """The weight image of a model whose resident image did not fit at ``FIT_CONTEXT`` (``_fit``): all experts where
-        the free memory holds them with the session's ``capacity`` (and a pool's prefill groups' copies of their carried
-        buffers, ``QwenPrefill.together``), else the most that it holds (``moe.pool``'s ``fit_slots``)."""
-        image, self._fit = self._fit, None
+        the free memory holds them with the session's ``capacity``, its drafter's (an MTP block's image of as many
+        slots) and a pool's prefill groups' copies of their carried buffers (``QwenPrefill.together``), else the most
+        that it holds (``moe.pool``'s ``fit_slots``: at least a step's experts, each in a slot of its own)."""
+        (image, lay_out), self._fit = self._fit, None
         free = portable.available_memory()
-        groups = (GROUP_CHUNKS - 1) * (HcPrefill if self.cfg.hc else QwenPrefill).carried_bytes(self.cfg)
+        taps = dflash_taps(self.dflash)
+        groups = (GROUP_CHUNKS - 1) * (HcPrefill if self.cfg.hc else QwenPrefill).carried_bytes(
+            self.cfg, taps=len(taps or ()), mtp=self.mtp is not None)
+        draft = self._draft_image()
+        slots = 8 if self.dflash or image.eight else 4  # (the design's: ``NpuQwen``'s)
         C = self.cfg.n_experts if free is None else \
-            fit_slots(image, self._need(capacity) + groups, free, 4 * self.cfg.n_experts_used)  # (the design of
-        # 4 slots: a step's experts, each in a slot of its own)
+            fit_slots(image, self._need(capacity) + groups, free, slots * self.cfg.n_experts_used,
+                      others=(draft,) if draft is not None else ())
         if C < self.cfg.n_experts:
-            image = QwenImage(self.gguf, self.cfg, mtp=False, pairs=self.generates, pool=C)
+            image = lay_out(C)
             self.fitted = True
         self.weights = WeightBuffer(image)
 

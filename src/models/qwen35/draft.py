@@ -19,6 +19,10 @@ scripts, CJK or Cyrillic, keeps 6-17% out: tokens it had not used before). The r
 output-normed hidden state of q - 1) writes its cache record at q and predicts t_{q+1}; the next draft's h is this row's
 residual normed by shared_head_norm (``hidden_state``).
 
+On a model's expert pool (``artlite.moe.pool``: its image's ``pool`` C) the block's MoE layer holds C of its experts
+in a pool of its own: a draft step is cut after its routing, as the model's steps after each MoE layer's, and packs the
+experts it misses from the file (no staging area: the prompt's records need none of its experts).
+
 Per step of S slots (``step``): the host writes the eh phase's input [enorm(emb) | hnorm(h)] (K 2 hidden: two K
 groups) and zero residual slices; the eh phase (F_RESID | F_EMITR) adds eh_proj's rows into them and sends the
 residual to attn_in. A generation round after a verify step at q .. q + S - 1 that accepted a tokens: one step of
@@ -65,17 +69,19 @@ class DraftImage(QwenImage):
 
     SCREEN = False  # (a draft's logits: its head's rows as they are)
     ROT_IN = False  # (rotated: its layer's copies come from its eh phase)
+    STAGING = False  # (an expert pool's: no staging area, as the prompt's records need no experts, ``draft_prefill``)
 
     def __init__(self, gguf: GGUFFile, cfg: QwenConfig, *, layers: list[int], vocab: int | None = None,
-                 rotated: bool = False, plane: bool = False):
+                 rotated: bool = False, plane: bool = False, pool: int = 0):
         """rotated: the drafter of a PARO checkpoint (its design's phases: ``QwenImage``'s ``rotated``, the eh phase's
         copies of the residual for the layer's q, k, v, "eh_rot"); plane: the head's rows as their plane
-        (``decode.screen``: a Q6_K head's 39%; the logits estimates, ``QwenDraft.pick`` chooses exactly)."""
+        (``decode.screen``: a Q6_K head's 39%; the logits estimates, ``QwenDraft.pick`` chooses exactly); pool: its MoE
+        layer's expert slots (``QwenImage``'s; 0: every expert resident)."""
         self.head_plane = plane
         self.hc_head = f"blk.{layers[0]}.nextn.hc_head"  # (hyper-connections: the head's mixer, ``decode.hc``)
         self.fixed, self.table = head_tokens(gguf, (vocab or HEAD_ROWS + TABLE_ROWS) - TABLE_ROWS)
         super().__init__(gguf, cfg, layers=layers, vocab=len(self.fixed) + len(self.table), tile_bytes=OBJ_BYTES,
-                         rotated=rotated)
+                         rotated=rotated, pool=pool)
 
     def head_rows(self) -> np.ndarray:
         """(per column: its fixed tokens, then its table's)"""
@@ -151,7 +157,7 @@ class QwenDraft(QwenOverlay):
         planed = (not own and not target.paro and target.image.screen and screens(gguf.tensor_info[lm][1])
                   and plane(gguf.tensor_info[lm][1]) in target.op.rows)
         image = (target.image.mtp_view(cfg) if own else DraftImage(gguf, cfg, layers=[self.L], rotated=True)
-                 if target.paro else DraftImage(gguf, cfg, layers=[self.L], plane=planed))
+                 if target.paro else DraftImage(gguf, cfg, layers=[self.L], plane=planed, pool=target.image.pool))
         super().__init__(gguf, layers=[self.L], max_positions=target.max_positions, image=image, slots=target.SLOTS,
                          sequences=target.sequences)
         # (the host side of a plane head: the file's rows, the model's own screen where they are its head's)

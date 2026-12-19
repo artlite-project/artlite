@@ -33,8 +33,8 @@ so that expert e's two halves (blocks 2 e, 2 e + 1) are one contiguous run of th
 whole. An image of an expert pool (``pool`` C > 0: ``moe.pool``) lays out a layer's slab regions for C experts (its
 slots: expert runs, slot s at ``Region.offset`` + 2 s ``col_stride``) and after the layers' slots a staging area of
 ``staging`` expert runs of the largest layer's size (a ring of two layers' experts that the slots do not hold: the
-prefill's, ``moe.pool``); ``pack`` leaves them out, and ``place`` turns a layer's ``expert_blocks`` into the blocks of
-chosen experts in chosen runs.
+prefill's, ``moe.pool``; ``STAGING`` False: none, an image whose prefill runs no experts); ``pack`` leaves them out,
+and ``place`` turns a layer's ``expert_blocks`` into the blocks of chosen experts in chosen runs.
 """
 
 from dataclasses import dataclass, field, replace
@@ -293,6 +293,8 @@ class TileImage:
     """A weight image of a GGUF file: ``regions`` and ``slabs`` (``region(layer, name)``), ``nbytes``; ``pack(out)``
     fills a buffer of nbytes. A model's subclass adds its regions (``_add``, ``_add_slab``) and calls ``_place``."""
 
+    STAGING = True  # (an expert pool's staging area: module docstring)
+
     def __init__(self, gguf: GGUFFile, *, kc: int, payload: int, tile_bytes: int, vocab: int,
                  max_rows: dict[str, int] | None = None, column_major: bool = False, tails: frozenset[str] = frozenset(),
                  qtails: bool = False, pool: int = 0):
@@ -462,7 +464,7 @@ class TileImage:
             assert self.pool <= rs[0].cols // 2, (self.pool, rs[0].cols)
             end += (2 * self.pool or rs[0].cols) * half
             self.run_bytes = max(self.run_bytes, 2 * half)
-        if self.pool and self.slabs:  # (the staging area: two layers' experts that their slots do not hold)
+        if self.pool and self.slabs and self.STAGING:  # (the staging area: two layers' experts that no slot holds)
             self.staging_at, self.staging = end, 2 * (self.slabs[0].cols // 2 - self.pool)
             end += self.staging * self.run_bytes
         self.nbytes = -(-(end + PAD) // 4096) * 4096

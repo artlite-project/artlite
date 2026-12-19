@@ -117,15 +117,15 @@ class MtpDrafting:
         elif m.position and self.carry is not None:  # (several lanes: another's chunk ran since)
             m.prefill.dp.carry[:] = self.carry
 
-    def after_prefill(self, n: int) -> None:
-        """After a prompt chunk of n valid tokens: its last row's hidden state is the next one's (hyper-connections: its
-        residual's streams, the prefill's carry)."""
+    def after_prefill(self, n: int, k: int = 0) -> None:
+        """After a prompt chunk of n valid tokens (k: the tokens of a group's chunks, the last one's n): its last row's
+        hidden state is the next one's (hyper-connections: its residual's streams, the prefill's carry)."""
         m = self.model
         if m.cfg.hc:
             self.h = m.prefill.dp.carry.view(bfloat16).astype(np.float32)
         else:
             self.h = m._normed(m.prefill.hidden(n - 1))[0]
-        self.dpos = self.carry_at = m.position + n
+        self.dpos = self.carry_at = m.position + (k or n)
         self.carry = m.prefill.dp.carry.copy()
 
     def draft(self, token: int, n: int) -> list[int]:

@@ -88,6 +88,10 @@ class DraftPrefill(DrafterPrefill):
         bufs = dev.buffers | {name: dev.buffers[b] for name, b in dev.alias.items()}
         return {"D" + k: v for k, v in bufs.items() if k != "W" or self.wbuf == "DW"}
 
+    def carried(self) -> tuple[str, ...]:
+        """(enorm(emb): the chunk's first items write it, the records' read it)"""
+        return ("PEH",)
+
     def external(self) -> set[str]:
         """(their names before the drafter is loaded)"""
         names = {"D" + k for k in ("W", *self.d.sizes)}

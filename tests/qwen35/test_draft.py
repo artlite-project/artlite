@@ -67,17 +67,20 @@ def _files(size: str) -> tuple[str, str]:
     return model, mtp
 
 
-def _slice(model: str, mtp: str, max_positions: int, sequences: int = 1) -> tuple[QwenOverlay, QwenDraft]:
+def _slice(model: str, mtp: str, max_positions: int, sequences: int = 1, *, pool: int = 0
+           ) -> tuple[QwenOverlay, QwenDraft]:
     """Layers 0 and 3 of the model (``sequences``: of that many) and its drafter (an MTP file's, or a block that the
     image does not hold, the head screened: the vocabulary's first 4096 rows; the model's own block in an image whose head
-    is not screened: on the model's image, its head the first rows of the model's whole one)."""
+    is not screened: on the model's image, its head the first rows of the model's whole one); ``pool``: an MoE model's
+    expert slots a layer (``QwenImage``'s, the drafter's too)."""
     g = GGUFFile(model)
     if mtp == model and QwenImage(g, layers=[0, 3]).mtp_layer >= 0:
         target = QwenOverlay(g, layers=[0, 3], max_positions=max_positions, sequences=sequences)
         return target, QwenDraft(target)
     gm = GGUFFile(mtp)
     cfg = QwenConfig.from_gguf(g)
-    image = QwenImage(g, layers=[0, 3], vocab=4096, eight=not cfg.moe and drafts_eight(g, cfg))  # (the app's: ``Qwen``'s)
+    image = QwenImage(g, layers=[0, 3], vocab=4096, eight=not cfg.moe and drafts_eight(g, cfg),
+                      pool=pool)  # (the app's: ``Qwen``'s)
     target = QwenOverlay(g, layers=[0, 3], vocab=4096, max_positions=max_positions, formats=draft_formats(gm),
                          gu=draft_gate_up(gm), drafts=True, image=image, sequences=sequences)  # (``NpuQwen``'s design)
     return target, QwenDraft(target, gm)
@@ -142,6 +145,39 @@ def test_draft_steps(setup: tuple, request: pytest.FixtureRequest) -> None:
         top2 = np.sort(want, -1)[:, -2:]
         clear = top2[:, 1] - top2[:, 0] > CLEAR.get(size, 0.1)
         assert (picks == want.argmax(-1))[clear].all(), S
+
+
+def test_draft_pool() -> None:
+    """The 35B-A3B's drafter (ggml-org's Q4_0 MTP file) on images of an expert pool of 32 slots a layer
+    (``artlite.moe.pool``: the drafter's MoE layer a pool of its own, packed from the MTP file, each draft step cut after
+    its routing): steps of S rows (``STEPS``) give the resident drafter's h and logits bit for bit, most of the first
+    steps' experts missed."""
+    model, mtp = _files("35B-A3B")
+    g = GGUFFile(model)
+    tokens = llama_tokenize(model, essay("apple.txt"))[:N + 1]
+    emb, h = g.rows("token_embd.weight", tokens[1:]), g.rows("token_embd.weight", tokens[:-1])  # (h: any rows)
+    runs = []
+    for pool in (0, 32):
+        target, draft = _slice(model, mtp, 1024, pool=pool)
+        target.load()
+        draft.load()
+        rows = []
+        for S in STEPS["35B-A3B"]:
+            draft.reset()
+            for p in range(0, N, S):
+                k = min(S, N - p)
+                raw = draft.step(emb[p:p + k], h[p:p + k], p)
+                rows += [(np.asarray(raw[s]).copy(), draft.hidden_state(s).copy()) for s in range(k)]
+        runs.append(rows)
+        dp = draft.expert_pool
+        assert (dp is not None) == bool(pool) and draft.image.pool == pool
+        stats = dp and (dp.misses, dp.uses)
+        target.dev = draft.dev = None
+    bad = [i for i, (a, b) in enumerate(zip(*runs, strict=True)) if not all(np.array_equal(x, y) for x, y in zip(a, b))]
+    assert not bad, f"rows {bad[:8]} differ from the resident drafter's"
+    misses, uses = stats
+    print(f"{misses} of {uses} expert uses missed")
+    assert misses > 32 and uses > misses
 
 
 def test_table(setup: tuple, request: pytest.FixtureRequest) -> None:

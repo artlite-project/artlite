@@ -878,12 +878,14 @@ def test_overlay_slice(mode: str, size: str) -> None:
     assert errs.max() < top and errs.mean(0).max() < mean, (errs.max(), errs.mean(0))
 
 
-def test_overlay_pool() -> None:
-    """Qwen3.6-35B-A3B's first layers (every one an MoE layer) on an image of an expert pool of 32 slots a layer
-    (``artlite.moe.pool``: each step cut after every MoE layer's routing, the missing experts packed into the least
-    recently used slots and the routing's packets rewritten between the parts) against the resident image: the residual
-    into the LM head bit for bit over 40 positions, in steps of one token, then of four (up to 32 experts a layer: every
-    slot), most of the steps' experts missed at first."""
+@pytest.mark.parametrize("slots", [4, 8], ids=["d4", "d8"])
+def test_overlay_pool(slots: int) -> None:
+    """Qwen3.6-35B-A3B's first layers (every one an MoE layer) on an image of an expert pool of 8 slots a layer per
+    slot of the design (``artlite.moe.pool``: each step cut after every MoE layer's routing, the missing experts packed
+    into the least recently used slots and the routing's packets rewritten between the parts; the design of 8 slots, a
+    block drafter's: two control chains) against the resident image: the residual into the LM head bit for bit, in 24
+    steps of one token, then 4 of all the slots (8 experts a token: up to every slot of the pool), most of the steps'
+    experts missed at first."""
     from models.qwen35.overlay import QwenOverlay
 
     path = size_gguf("35B-A3B")
@@ -891,11 +893,11 @@ def test_overlay_pool() -> None:
     g = GGUFFile(path)
     cfg = QwenConfig.from_gguf(g)
     layers = list(range(cfg.attention_layers[0] + 1))
-    x = g.rows("token_embd.weight", [int(t) for t in np.random.default_rng(3).integers(0, 50000, 40)])
-    sizes = [1] * 24 + [4] * 4
+    sizes = [1] * 24 + [slots] * 4
+    x = g.rows("token_embd.weight", [int(t) for t in np.random.default_rng(3).integers(0, 50000, sum(sizes))])
     runs = []
-    for pool in (0, 32):
-        ov = QwenOverlay(g, layers=layers, vocab=COLS * 64, max_positions=128, slots=4,
+    for pool in (0, 8 * slots):
+        ov = QwenOverlay(g, layers=layers, vocab=COLS * 64, max_positions=128, slots=slots,
                          image=QwenImage(g, cfg, layers=layers, vocab=COLS * 64, pool=pool))
         ov.load()
         rows, t = [], 0
@@ -911,7 +913,7 @@ def test_overlay_pool() -> None:
     assert not bad, f"positions {bad[:8]} differ from the resident image's"
     misses, uses = stats
     print(f"{misses} of {uses} expert uses missed")
-    assert misses > 2 * 32 * len(layers) and uses > misses
+    assert misses > 2 * 8 * slots * len(layers) and uses > misses
 
 
 _PARO_CASES = [("qwen3.5-0.8B-paro", 1, 4), ("qwen3.5-0.8B-paro", 4, 4), ("qwen3.5-0.8B-paro", 8, 8),

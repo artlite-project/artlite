@@ -7,7 +7,10 @@ DFlash2 drafter's); the prefill holds its drafters and calls each at the same pl
 - the buffers it adds (``rows``: bytes per token; ``buffers``, ``external``), its static contents (``static``);
 - items of the chunk's runlist: at its start (``start_items``), at the start of a layer (``tap_items``), at its end
   (``end_items``), their scratchpad parameters (``params``);
-- host work around the chunk (``before``, ``after``) and its time (``seconds``).
+- host work around the chunk (``before``, ``after``) and its time (``seconds``);
+- the token buffers its items write before the chunk's last layer and read after it (``carried``): the chunks of a
+  group that runs layer-major (``ChunkPrefill.together``) each have their own copies, and ``before`` and ``after`` run
+  around the chunk's last layer's slice there.
 
 A drafter leaves out what it does not need (the defaults).
 """
@@ -65,3 +68,7 @@ class DrafterPrefill(abc.ABC):
 
     def after(self, dev: Any, p0: int, n: int, T: int) -> None:
         """Host work after a chunk of n valid tokens of T at p0."""
+
+    def carried(self) -> tuple[str, ...]:
+        """The names of the token buffers (``rows``) its items write before the chunk's last layer and read after it."""
+        return ()

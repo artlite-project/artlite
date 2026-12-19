@@ -222,6 +222,10 @@ class DFlashPrefill(DrafterPrefill):
         """The drafter's device buffers by the names the items use."""
         return {"F" + k: v for k, v in self.d.dev.buffers.items() if k in ("W", "KV")}
 
+    def carried(self) -> tuple[str, ...]:
+        """(the taps' rows: the tap layers' items write them, the records' read them)"""
+        return ("FT",)
+
     def external(self) -> set[str]:
         """(their names before the drafter is loaded)"""
         return {"FW", "FKV"}

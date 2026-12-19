@@ -103,19 +103,31 @@ pages it reads: reclaimable); decode 18.8 tokens/s at 1K instead of 21.3 and 17.
 tokens or more takes about as long as with all experts in memory (8K: 5.6 s; 32K: 24.5 s instead of 24.4), shorter ones
 1.1-1.25x as long (1K: 1.15 s instead of 1.05); the first prompt after loading also fills the slots (1K: 1.4 s). A miss
 costs ~0.2 ms while the system's file cache holds the model file, ~1.5 ms read from the disk; the summary on stderr
-counts them. It runs without a drafter, one sequence at a time.
+counts them. It runs one sequence at a time. A drafter's step of several tokens reads the union of their experts, and
+an MTP block's experts take as many slots of their own: Qwen4 35B-A3B at 128 slots decodes 28.4 tokens/s at 1K with
+its MTP block instead of 31.8 (15.3 GB instead of 24.2), 25.3 with the DFlash2 drafter instead of 27.6 (15.9 GB); on
+chat prompts (math, thinking, CSV) 44-54 tokens/s with DFlash2, 36-38 with MTP.
 
 Without `--moe-slots`, a model whose weights do not fit the free memory beside the session's other memory (its KV cache,
-the prompt's buffers, the process's own, and 1 GiB to spare, as llama.cpp's `--fit`) takes the most slots that fit, and
-no drafter; the load line says so. Where the file's experts exceed 1.2 times the free memory, the system's file cache
+the prompt's buffers, the process's own, its drafter's, and 1 GiB to spare, as llama.cpp's `--fit`) takes the most
+slots that fit; the load line says so. Where the file's experts exceed 1.2 times the free memory, the system's file cache
 could not keep them, so they are read past it (direct I/O, as llama.cpp's MoE cache: `ARTLITE_DIRECT_IO`), which on
 Strix Halo's SSD makes a prompt 2.8x and a step 5% faster than reads through the file cache. Where the file cache can
 keep the experts that no slot holds (a machine of 32 GB running the pool of a 16 GB one), a decode step's misses still
 go through it, which then serves the misses that recur: 2% faster over a 584-token reply after a 32K prompt, more as a
-session goes on. In a cgroup of 16 GiB with the model file not cached, Qwen4 35B-A3B UD-IQ4_XS takes 140 slots for a 1K
-prompt, 133 for 32K and 126 for 64K: decode 15.4, 14.4 and 14.3 tokens/s; a prompt of 8K tokens in 6.0 s, 32K in 26.7 s
-and 64K in 61.0 s (1.06-1.1x as long as with all experts in memory); 1K in 2.1 s (4.6 s as the first prompt, which also
-fills the slots).
+session goes on. In a cgroup of 16 GiB with the model file not cached, Qwen4 35B-A3B UD-IQ4_XS on essay prompts:
+
+| drafter | slots at 1K / 32K / 64K | decode tokens/s at 1K / 32K / 64K |
+|---|---|---|
+| DFlash2 (`auto`) | 129 / 119 / 110 | 16.3 / 14.5 / 11.2 |
+| its MTP block (`--spec-type draft-mtp`) | 132 / 124 / 117 | 17.0 / 14.9 / 14.4 |
+| none (`--spec-type none`) | 140 / 133 / 126 | 15.4 / 14.4 / 14.3 |
+
+On chat prompts DFlash2 decodes 22-28 tokens/s there, MTP 18-21. On long prose MTP is the faster one: the misses are
+disk reads, so the memory DFlash2 holds (1.1 GB at 64K, 16 slots) and its design's slower steps of one token cost more
+than its drafts give. A prompt of 8K tokens takes 6.0 s, 32K 26.7 s and 64K 61.0 s without a drafter (1.06-1.1x as long
+as with all experts in memory; with a drafter 27.2-27.5 s and 62.3-62.4 s), 1K 2.1 s (4.3-4.6 s as the first prompt,
+which also fills the slots).
 
 ## Images
 

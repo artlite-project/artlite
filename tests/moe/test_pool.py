@@ -308,17 +308,25 @@ def test_place(reads: str) -> None:
 
 def test_fit_slots() -> None:
     """``fit_slots`` gives the most slots whose pooled image fits beside the session's need: the resident image's E
-    where it fits, C for exactly the room of the image of C, C - 1 for a byte less, ValueError below the least."""
+    where it fits, C for exactly the room of the image of C, C - 1 for a byte less, ValueError below the least; with
+    the MTP block's image (``others``: its pool of the same C, no ring) the same for the room of both."""
+    from models.qwen35.draft import DraftImage, mtp_config
+
     path = qwen4_gguf()
     require(path)
     g = GGUFFile(path)
     cfg = QwenConfig.from_gguf(g)
     full, need, E = QwenImage(g, cfg, mtp=False), 3 << 30, cfg.n_experts
+    dc = mtp_config(g)
+    draft = lambda C: DraftImage(g, dc, layers=[dc.num_hidden_layers - 1], pool=C)
     assert P.fit_slots(full, need, full.nbytes + need, 32) == E
     for C in (200, 64):
         room = QwenImage(g, cfg, mtp=False, pool=C).nbytes + need
         assert P.fit_slots(full, need, room, 32) == C
         assert P.fit_slots(full, need, room - 1, 32) == C - 1
+        room += draft(C).nbytes
+        assert P.fit_slots(full, need, room, 32, others=(draft(0),)) == C
+        assert P.fit_slots(full, need, room - 1, 32, others=(draft(0),)) == C - 1
     with pytest.raises(ValueError, match="an expert pool of 32 experts a layer takes"):
         P.fit_slots(full, need, QwenImage(g, cfg, mtp=False, pool=32).nbytes + need - 1, 32)
 
