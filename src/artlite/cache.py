@@ -806,7 +806,7 @@ TEMPS = "temps.tar.xz"
 # and the frames objects_*, profiling input_with_addresses.mlir: those, and any name not listed here, stay plain.
 _COLD = re.compile(r"design\.mlir")
 _COLD_PRJ = re.compile(r"(peano-compat|peano-opted)_.+\.ll|canonical_[0-9A-F]+(\.ll)?|probe(Elfs|Scripts)_.+"
-                       r"|ldScripts_op\d+_.+|cdo_(op\d+_.+|empty_\d+|closing)|(op\d+_\w+|empty_\d+|closing)\.pdi"
+                       r"|ldScripts_op\d+_.+|cdo_(op\d+_.+|empty_\d+)|(op\d+_\w+|empty_\d+)\.pdi"
                        r"|bif_.+\.bif")
 
 

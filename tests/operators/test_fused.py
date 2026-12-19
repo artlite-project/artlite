@@ -165,6 +165,14 @@ def test_library_program():
     torch.testing.assert_close(to_torch(out.numpy()).float(), want.float(), rtol=1e-2, atol=1e-2)
 
 
+def test_library_odd_entries():
+    """A library of an odd number of entries, whose sequence aiecc ends with one more PDI load (``program._cut``)."""
+    n = 1024
+    ops = [ShiftOperator(n=n), AddOperator(size=n), AddOperator(size=2 * n)]
+    lib = Library("t_library_odd", ops).compile().load()
+    assert len(lib._asm.blocks) == len(ops)
+
+
 def test_library_program_packets(monkeypatch):
     """The program of ``test_library_program`` with every configuration's program memory by control packets (the
     loader of ``ctrlpkt``) gives the outputs of the one with blockwrites."""

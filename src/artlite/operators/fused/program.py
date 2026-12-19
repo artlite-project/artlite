@@ -92,11 +92,12 @@ def _cut(code: np.ndarray, bds: Sequence[ShimBd], slots: Sequence[Slot]
          ) -> tuple[np.ndarray, np.ndarray, list[Block], list[np.ndarray]]:
     """A library ELF's control program (patched, 32-bit words) -> its header, its preamble (the operations before the
     first PDI load: the scratchpad's creation), one ``Block`` per entry and the two PDI loads its configurations
-    alternate between; the closing configuration after the last entry, which enables no core, left out. ``bds``: its
-    data BDs, ``slots``: where the ELF placed each entry's arguments. Its DDR patches go, and the no-ops XRT's form puts
-    in their place (``txn.without_ddr_patches``): aiebu made each patch a relocation of the BD before it, which the
-    host resolves and the firmware skips (0.018 us each, as 12 no-ops on XRT 0.35 us). The RunOps' parameter syncs
-    into the cores become host writes (``bdelide.host_params``)."""
+    alternate between; the load that aiecc appends to a sequence of an odd number of configurations (so that it ends
+    on the PDI opposite its first, which the next dispatch's first load must not skip) left out. ``bds``: its data
+    BDs, ``slots``: where the ELF placed each entry's arguments. Its DDR patches go, and the no-ops XRT's form puts in
+    their place (``txn.without_ddr_patches``): aiebu made each patch a relocation of the BD before it, which the host
+    resolves and the firmware skips (0.018 us each, as 12 no-ops on XRT 0.35 us). The RunOps' parameter syncs into the
+    cores become host writes (``bdelide.host_params``)."""
     keep = np.ones(len(code), bool)
     for p, op in txn.op_offsets(code[4:]):
         if op in (txn.OP_DDR_PATCH, txn.OP_NOOP):
@@ -112,7 +113,7 @@ def _cut(code: np.ndarray, bds: Sequence[ShimBd], slots: Sequence[Slot]
         return [i for i in range(a, b) if ops[i][1] == txn.OP_MASKWRITE
                 and code[starts[i] + 2] & 0xFFFFF == CORE_TILE.control[0] and code[starts[i] + 4] & 1]
 
-    while len(loads) > 2 and not enables(loads[-2], loads[-1]):  # (the closing configuration: ``design.CLOSING``)
+    if len(loads) > 2 and not enables(loads[-2], loads[-1]):  # (aiecc's parity load: docstring)
         cut = loads[-2]
         ops, starts = ops[:cut], starts[:cut + 1]
         loads[-2:] = [cut]
