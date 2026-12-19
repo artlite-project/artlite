@@ -79,14 +79,14 @@ extern "C" {
 // the slot's first object: W ([tap][{{ C }}], gamma_c: fp32) -> w; its valid tokens (int32 {{ EN_AT }}) -> st: [0] the
 // call's next token, [1] its last valid one (< 0: none), [2] the ring's slot of the next token, [3] the newest row's
 // slot
-void {{ p }}_w(const bfloat16 *__restrict in, float *__restrict w, int32_t *__restrict st)
+void {{ p }}_w(const bfloat16 *__restrict in, float *__restrict w, int32_t *__restrict st, int32_t T)
 {
     const float *__restrict s = reinterpret_cast<const float *>(in);
     for (int i = 0; i < {{ (TAPS + 1) * C }}; i += 32)
         aie::store_v(w + i, aie::load_v<32>(s + i));
     const int32_t n = reinterpret_cast<const int32_t *>(in)[{{ EN_AT }}];
     st[0] = 0;
-    st[1] = (n < {{ T }} ? n : {{ T }}) - 1;
+    st[1] = (n < T ? n : T) - 1;
     st[2] = 0;
     st[3] = {{ HIST - 1 }};
 }

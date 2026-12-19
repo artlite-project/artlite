@@ -6,7 +6,7 @@ top 6 by sigmoid, an ungated shared expert of 1024) and ggml-org's Q8_0 MTP file
 Q8_0 experts and shared expert, gate / up passes of half a SiLU group), the experts of ISTA-DASLab's Qwen4-35B-A3B
 GSQ-RCO IQ3_S, Q3_K and IQ2_S (IQ1_S .. IQ3_S, Q2_0, Q2_K and Q5_K tiles, many of 20 .. 32 rows; Q2_K downs of two
 header units), against fp64 models on the operators' own inputs. The combine's sizes with ``t_param`` (its token loop
-from MoE's ``CHUNK_PARAM``) share one device (host only)."""
+from ``CHUNK_T``, MoEPrefill's, or from MoE's ``CHUNK_PARAM``) share one device (host only)."""
 
 
 import numpy as np
@@ -22,6 +22,7 @@ from artlite.moe.gather import SHARED_W, CombineOperator
 from artlite.operators import bfp16
 from artlite.operators.design import COLS
 from artlite.operators.fused.design import without_sequences
+from artlite.prefill.chunks import CHUNK_T, SUB_T
 from artlite.prefill.norm import PrefillNormOperator
 
 from ..common import to_numpy
@@ -314,13 +315,13 @@ def test_moe_block(model: str, L: int) -> None:
     eps, cap = cfg.rms_norm_eps, 34
     mi, sd = img.region(L, "moe_in"), img.region(L, "sdown")
     pitch = MG.shared_pitch(img, [L])
-    norm_lo = PrefillNormOperator(T=T, E=H, eps=eps, lo=True)
+    norm_lo = PrefillNormOperator(T=T, E=H, eps=eps, lo=True, t_param=SUB_T)  # (as MoEPrefill's: the sizes' device)
     router, sgu = MG.router(img, mi, T, whole=True), MG.shared_gate_up(img, mi, T, width=Fs, whole=True)
     sdown = MG.row_group_gemm(sd, T, pitch=pitch, row=ds_row(H, pitch), whole=True)
     gnorm = GatherNormOperator(E=H, eps=eps, cap=cap)
     gu = ExpertGemmOperator.of("gu", img.region(L, "exp_gu"), cap=cap, out=F)
     dn = ExpertGemmOperator.of("down", img.region(L, "exp_down"), cap=cap, out=H)
-    comb = CombineOperator(E=H, T=T, ds_pitch=pitch, y_layout=dn.y_layout, K=K)
+    comb = CombineOperator(E=H, T=T, ds_pitch=pitch, y_layout=dn.y_layout, K=K, t_param=CHUNK_T, t_unit=1)
     norm = PrefillNormOperator(T=T, E=H, eps=eps)
     ops = [norm_lo, router.op, sgu.op, sdown.op, gnorm, gu, dn, comb, norm]
     lib = Library(f"t_moe_block_{model}{L}", ops).compile().load()
@@ -353,7 +354,7 @@ def test_moe_block(model: str, L: int) -> None:
     buf("XN", T * H * 9 // 16)
     a = {k: device_address(b, 0, lib._ctx) for k, b in bufs.items()}
     raw = [b._raw for b in bufs.values()]
-    lib.set_params({MG.CHUNK_PARAM: T // MG.CHUNK_UNIT})
+    lib.set_params({MG.CHUNK_PARAM: T // MG.CHUNK_UNIT} | norm_lo.item_params() | comb.item_params())
     lib.run([(0, [a["PX"], a["D"], a["WN"], a["PX"], a["XN2"]]),
              (1, [a["XN2"], a["W"] + router.w_off, a["LG"]]),
              (2, [a["XN2"], a["W"] + sgu.w_off, a["HS"]]),
@@ -420,9 +421,13 @@ def test_moe_block(model: str, L: int) -> None:
 
 def test_combine_shared_device() -> None:
     """With ``t_param``, the combine's chunk sizes share one device (the designs differ in their runtime sequences
-    alone), each item reading its token chunks."""
-    sizes = (256, 512, 1536)
-    ops = [CombineOperator(E=2048, T=T, ds_pitch=256, y_layout=(16, 1, 8, 16, 128), t_param=MG.CHUNK_PARAM,
-                           t_unit=MG.CHUNK_UNIT) for T in sizes]
+    alone), each item reading its tokens (``MoEPrefill``'s: ``CHUNK_T``) or its token chunks."""
+    sizes = (64, 128, 256, 512, 1536)
+    ops = [CombineOperator(E=2048, T=T, ds_pitch=256, y_layout=(16, 1, 8, 16, 128), t_param=CHUNK_T, t_unit=1)
+           for T in sizes]
     assert len({without_sequences(op.mlir_text()) for op in ops}) == 1
-    assert [op.item_params() for op in ops] == [{MG.CHUNK_PARAM: T // MG.CHUNK_UNIT} for T in sizes]
+    assert [op.item_params() for op in ops] == [{CHUNK_T: T} for T in sizes]
+    ops = [CombineOperator(E=2048, T=T, ds_pitch=256, y_layout=(16, 1, 8, 16, 128), t_param=MG.CHUNK_PARAM,
+                           t_unit=MG.CHUNK_UNIT) for T in sizes[2:]]
+    assert len({without_sequences(op.mlir_text()) for op in ops}) == 1
+    assert [op.item_params() for op in ops] == [{MG.CHUNK_PARAM: T // MG.CHUNK_UNIT} for T in sizes[2:]]

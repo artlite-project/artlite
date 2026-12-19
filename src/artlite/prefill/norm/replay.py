@@ -5,13 +5,13 @@ from typing import TYPE_CHECKING
 import numpy as np
 from aie.helpers.taplib import TensorAccessPattern
 from aie.ir import Module
-from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, TaskGroup, Worker
+from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, ScratchpadParameter, TaskGroup, Worker
 from aie.iron.controlflow import forever_, range_
 from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
 from ...operators.chain import chained_fill
-from ...operators.design import COLS, stream_walk
+from ...operators.design import COLS, steps, stream_walk
 from .plain import CH
 
 if TYPE_CHECKING:
@@ -55,7 +55,9 @@ def replay_design(op: "PrefillNormOperator") -> Module:
     of = [ObjectFifo(chunk_ty, name=f"pn_o{c}", depth=2) for c in range(op.cols)] if add else []
     pf = [ObjectFifo(pan_ty, name=f"pn_p{c}", depth=2) for c in range(op.cols)]
 
-    def core(x_f, p_f, kw, ka, kb, wb, st, *rest):
+    p_t = ScratchpadParameter(op.t_param, np.int32) if op.t_param else None
+
+    def core(x_f, p_f, kw, ka, kb, wb, st, t_p, *rest):
         d_f, o_f = rest if add else (None, None)
         wp = list(rest) if pre else []  # (pre: w1's buffer)
         for _ in forever_():
@@ -66,7 +68,7 @@ def replay_design(op: "PrefillNormOperator") -> Module:
                         if rep == 0:
                             kw(w, wt, kc)
                         x_f.release(1)
-            for _ in range_(n_g):
+            for _ in steps(n_g, t_p, 8 * op.cols):
                 for kc in range_(n_kc):
                     x = x_f.acquire(1)
                     if add:
@@ -93,7 +95,7 @@ def replay_design(op: "PrefillNormOperator") -> Module:
     workers = []
     for c in range(op.cols):
         args = [xf[c][1].cons(), pf[c].prod(), k_w, k_a, k_b, Buffer(w_ty, name=f"pn_w{c}"),
-                Buffer(st_ty, name=f"pn_st{c}")]
+                Buffer(st_ty, name=f"pn_st{c}"), p_t]
         if add:
             args += [df[c][1].cons(), of[c].prod()]
         elif pre:

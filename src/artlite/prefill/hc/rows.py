@@ -9,29 +9,33 @@ writes to the group's rows."""
 import numpy as np
 from aie.helpers.taplib import TensorAccessPattern
 from aie.ir import Module
-from aie.iron import Kernel, ObjectFifo, Program, Runtime, TaskGroup, Worker
-from aie.iron.controlflow import forever_, range_
+from aie.iron import Kernel, ObjectFifo, Program, Runtime, ScratchpadParameter, TaskGroup, Worker
+from aie.iron.controlflow import forever_
 from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
 from ...operators import templating
 from ...operators.base import ArgSpec, ArtcOperator
-from ...operators.design import COLS, stream_walk
+from ...operators.design import COLS, steps, stream_walk
 from ...operators.kernel_source import kernel_prefix
 
 _SRC = templating.load("artlite/prefill/hc/rows.cc.jinja")
 
 
 class HcRowsOperator(ArtcOperator):
-    """The residual of T tokens as rows (module docstring)."""
+    """The residual of T tokens as rows (module docstring). ``t_param``: the scratchpad parameter holding T
+    (``prefill.chunks``), which the cores' loop reads: one device for every T (``item_params``)."""
 
     STACK = 512
     p = kernel_prefix("hr")
 
-    def __init__(self, *, T: int, H: int = 2048, hc: int = 4):
+    def __init__(self, *, T: int, H: int = 2048, hc: int = 4, t_param: str = ""):
         assert T % (8 * COLS) == 0 and H % 1024 == 0 and hc == 4, (T, H, hc)
-        self.T, self.H, self.hc = T, H, hc
+        self.T, self.H, self.hc, self.t_param = T, H, hc, t_param
         super().__init__()
+
+    def item_params(self) -> dict[str, int]:
+        return {self.t_param: self.T} if self.t_param else {}
 
     def get_arg_spec(self) -> list[ArgSpec]:
         n = self.T * self.hc * self.H
@@ -53,15 +57,17 @@ class HcRowsOperator(ArtcOperator):
               for c in range(COLS)]
         om = [ObjectFifo(row_ty, name=f"hr_o{c}", depth=2) for c in range(COLS)]
 
-        def core(x_f, o_f, kc):
+        p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
+
+        def core(x_f, o_f, kc, t_p):
             for _ in forever_():
-                for _ in range_(n_g * 8 * hc):
+                for _ in steps(n_g * 8 * hc, t_p, 8 * COLS // (8 * hc)):
                     x, o = x_f.acquire(1), o_f.acquire(1)
                     kc(x, o)
                     x_f.release(1)
                     o_f.release(1)
 
-        workers = [Worker(core, [x1[c].cons(), om[c].prod(), k_copy], tile=Tile(c, 2), stack_size=self.STACK,
+        workers = [Worker(core, [x1[c].cons(), om[c].prod(), k_copy, p_t], tile=Tile(c, 2), stack_size=self.STACK,
                           while_true=False) for c in range(COLS)]
 
         def seq(x, y, xh, oh):

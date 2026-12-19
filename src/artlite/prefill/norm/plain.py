@@ -5,12 +5,12 @@ from typing import TYPE_CHECKING
 import numpy as np
 from aie.helpers.taplib import TensorAccessPattern
 from aie.ir import Module
-from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, TaskGroup, Worker
+from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, ScratchpadParameter, TaskGroup, Worker
 from aie.iron.controlflow import forever_, range_
 from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
-from ...operators.design import COLS
+from ...operators.design import COLS, steps
 
 if TYPE_CHECKING:
     from .prefill_norm import PrefillNormOperator
@@ -44,7 +44,9 @@ def plain_design(op: "PrefillNormOperator") -> Module:
     of = [ObjectFifo(grp_ty, name=f"pn_o{c}", depth=1) for c in range(op.cols)] if add else []
     pf = [ObjectFifo(pan_ty, name=f"pn_p{c}", depth=2) for c in range(op.cols)]
 
-    def core(x_f, p_f, kw, ka, kb, wb, st, *rest):
+    p_t = ScratchpadParameter(op.t_param, np.int32) if op.t_param else None
+
+    def core(x_f, p_f, kw, ka, kb, wb, st, t_p, *rest):
         if add:
             d_f, o_f = rest
         elif pre:
@@ -59,7 +61,7 @@ def plain_design(op: "PrefillNormOperator") -> Module:
             w = x_f.acquire(1)
             kw(w, wb)
             x_f.release(1)
-            for _ in range_(n_g):
+            for _ in steps(n_g, t_p, 8 * op.cols):
                 g = o_f.acquire(1) if add else gb
                 for kc in range_(E // CH):
                     x = x_f.acquire(1)
@@ -82,7 +84,7 @@ def plain_design(op: "PrefillNormOperator") -> Module:
     workers = []
     for c in range(op.cols):
         args = [xf[c].cons(), pf[c].prod(), k_w, k_a, k_b, Buffer(w_ty, name=f"pn_w{c}"),
-                Buffer(st_ty, name=f"pn_st{c}")]
+                Buffer(st_ty, name=f"pn_st{c}"), p_t]
         args += [df[c].cons(), of[c].prod()] if add else [Buffer(grp_ty, name=f"pn_g{c}")]
         args += [Buffer(w_ty, name=f"pn_w1{c}")] if pre else []
         workers.append(Worker(core, args, tile=Tile(c, 2), stack_size=op.STACK, while_true=False))

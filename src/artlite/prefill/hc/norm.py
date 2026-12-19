@@ -28,7 +28,7 @@ streams h and 2 + h; ``G_PAD`` elements past it read).
 import numpy as np
 from aie.helpers.taplib import TensorAccessPattern
 from aie.ir import Module
-from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, TaskGroup, Worker
+from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, ScratchpadParameter, TaskGroup, Worker
 from aie.iron.controlflow import forever_, range_
 from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
@@ -36,7 +36,7 @@ from ml_dtypes import bfloat16
 from ...operators import templating
 from ...operators.base import ArgSpec, ArtcOperator
 from ...operators.chain import ChainPart, chained_fill
-from ...operators.design import COLS, stream_walk
+from ...operators.design import COLS, steps, stream_walk
 from ...operators.kernel_source import kernel_prefix
 
 CH = 256  # channels per chunk (a column's H / 8)
@@ -47,18 +47,20 @@ _SRC = templating.load("artlite/prefill/hc/norm.cc.jinja")
 
 class HcNormOperator(ArtcOperator):
     """The combine and norms of T tokens (module docstring); ``mode``: "add", "init" (the first mixer's: x from the
-    embeddings), "norm"."""
+    embeddings), "norm". ``t_param``: the scratchpad parameter holding T (``prefill.chunks``), which the cores'
+    group loop reads: one device for every T (``item_params``)."""
 
     STACK = 1024
     p = kernel_prefix("hn")
 
     def __init__(self, *, T: int, H: int = 2048, hc: int = 4, eps: float = 1e-6, d_pitch: int = 0, mode: str = "add",
-                 x_pitch: int = 0):
+                 x_pitch: int = 0, t_param: str = ""):
         assert T % (8 * COLS) == 0 and H == COLS * CH and hc == 4 and mode in ("add", "init", "norm"), (T, H, hc, mode)
         self.T, self.H, self.hc, self.eps, self.mode = T, H, hc, eps, mode
         self.init = mode == "init"
         self.d_pitch = d_pitch or H // COLS
         self.x_pitch = x_pitch
+        self.t_param = t_param
         assert self.d_pitch >= H // COLS and not (mode != "add" and (d_pitch or x_pitch)) and x_pitch in (0, *range(
             H // COLS, 1024, 32)), (d_pitch, x_pitch)
         super().__init__()
@@ -81,6 +83,9 @@ class HcNormOperator(ArtcOperator):
         return [ArgSpec("in", (nx,), bfloat16), ArgSpec("in", (T * COLS * self.d_pitch,), bfloat16),
                 ArgSpec("in", (T * hc * 2 + W_PAD,), bfloat16), ArgSpec("in", (hc * H + G_PAD,), bfloat16),
                 ArgSpec("out", (n,), bfloat16), ArgSpec("out", (self.xn_elems,), bfloat16)]
+
+    def item_params(self) -> dict[str, int]:
+        return {self.t_param: self.T} if self.t_param else {}
 
     def get_kernel_src(self) -> str:
         return _SRC.render(p=self.p, H=self.H, C=CH, hc=self.hc, eps=repr(self.eps))
@@ -128,7 +133,9 @@ class HcNormOperator(ArtcOperator):
                                 obj_types=[pan_ty] * 2, names=[f"hn_p{c}_{h}" for h in range(2)])
               for c in range(COLS)]
 
-        def core(x_f, o_f, g_f, p_f, kg, kw, ka, kb, gam0, gam1, st, ws, h):
+        p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
+
+        def core(x_f, o_f, g_f, p_f, kg, kw, ka, kb, gam0, gam1, st, ws, h, t_p):
             gams = (gam0, gam1)
             for _ in forever_():
                 for j in range(2):  # (the gamma object, sent twice: chunk object s is stream s's; core h's h, 2 + h)
@@ -137,7 +144,7 @@ class HcNormOperator(ArtcOperator):
                         if i == 2 * j + h:
                             kg(gc, gams[j])
                         o_f.release(1)
-                for _ in range_(n_g):
+                for _ in steps(n_g, t_p, 8 * COLS):
                     for j in range(2):
                         g = g_f if norm else g_f.acquire(1)
                         if not (init or norm):
@@ -166,7 +173,7 @@ class HcNormOperator(ArtcOperator):
                 g = Buffer(grp_ty, name=f"hn_xg{c}_{h}") if norm else g1[c][h].prod()
                 args = [x1[c][h].cons(), o1[c].cons(), g, p1[c][h].prod(), k_gam, k_w, k_a, k_b,
                         Buffer(gam_ty, name=f"hn_gma{c}_{h}"), Buffer(gam_ty, name=f"hn_gmb{c}_{h}"),
-                        Buffer(st_ty, name=f"hn_st{c}_{h}"), Buffer(ws_ty, name=f"hn_ws{c}_{h}"), h]
+                        Buffer(st_ty, name=f"hn_st{c}_{h}"), Buffer(ws_ty, name=f"hn_ws{c}_{h}"), h, p_t]
                 workers.append(Worker(core, args, tile=Tile(c, 2 + h), stack_size=self.STACK, while_true=False))
 
         n, dp, xp = T * hc * H, self.d_pitch, self.x_pitch

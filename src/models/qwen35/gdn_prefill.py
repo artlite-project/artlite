@@ -61,7 +61,16 @@ from artlite.operators import templating
 from artlite.operators.base import ArgSpec, ArtcOperator
 from artlite.operators.bfp16 import PANEL_BYTES, PANEL_ELEMS, panel_elems
 from artlite.operators.chain import ChainPart, chained_fill
-from artlite.operators.design import COLS, MAX_BD_ITER, TILE_BDS, check_bd_iterations, div_i32, range32
+from artlite.operators.design import (
+    COLS,
+    MAX_BD_ITER,
+    TILE_BDS,
+    check_bd_iterations,
+    div_i32,
+    range32,
+    steps,
+    times_i32,
+)
 from artlite.operators.kernel_source import kernel_prefix
 from artlite.operators.util import Attr, arg_elems, bf16_hilo, bf16_hilo_bits, mask64, regions
 from artlite.prefill.gemm import Layout
@@ -167,13 +176,18 @@ class GdnPrepOperator(ArtcOperator):
     pfx = kernel_prefix("gdp")
 
     def __init__(self, *, T: int, cfg: QwenConfig, layout: Layout, pack: bool = False, tree: bool = False,
-                 ab32: bool = False):
+                 ab32: bool = False, t_param: str = "", t_max: int = 0):
         """ab32: the "ab" block's alpha and beta both fp32 (plane pairs: a PARO checkpoint's folded ``ssm_alpha`` /
-        ``ssm_beta``)."""
-        assert T % C == 0 and 4 * T <= 2 * QB_ELEMS and not (pack and tree)
+        ``ssm_beta``). t_param: the scratchpad parameter holding T (``prefill.chunks``), which the cores' loop
+        over its GDN chunks and the kernels' mask read: one device for every T up to ``t_max`` (the mask's workspace;
+        default T: ``item_params``)."""
+        t_max = t_max or T
+        assert T % C == 0 and T <= t_max and 4 * t_max <= 2 * QB_ELEMS and not (pack and tree)
+        assert t_max == T or t_param, "t_max: a device for several T"
         assert not (ab32 and ab_f32(layout)), "ab32: one block of both"
         check_bd_iterations(T // 8, "GdnPrep")
         self.T, self.cfg, self.layout, self.pack, self.tree, self.ab32 = T, cfg, layout, pack, tree, ab32
+        self.t_param, self.t_max = t_param, t_max
         self.hc = GdnDims(cfg).hc
         self.vh = self.hc // 2
         assert {"qkv", "z"} <= set(layout.off) and ("ab" in layout.off or {"alpha", "beta"} <= set(layout.off)) \
@@ -182,14 +196,17 @@ class GdnPrepOperator(ArtcOperator):
 
     def workspace(self) -> dict[str, int]:
         sizes = [("wc", 2 * 8 * 128), ("rows", 2 * 11 * 128), ("yc", 2 * 8 * 128), ("ys", 2 * 8 * 128),
-                 ("xf", 4 * 8 * 128), ("gp", 4 * 32), ("mask", 4 * (self.T + 16))]
+                 ("xf", 4 * 8 * 128), ("gp", 4 * 32), ("mask", 4 * (self.t_max + 16))]
         return regions(sizes + ([("cv0", 2 * 3 * 128)] if self.tree else []))
+
+    def item_params(self) -> dict[str, int]:
+        return {self.t_param: self.T} if self.t_param else {}
 
     def get_kernel_src(self) -> str:
         return _PREP.render(p=self.pfx, g=GDN, gm=MATH, helpers=helpers_source(self.cfg.rms_norm_eps), w=Attr(self.workspace()),
                             D=D, HC=self.hc,
                             F32A=ab_f32(self.layout) or self.ab32, F32B=self.ab32,
-                            VH=self.vh, T=self.T, PAN=PANEL_BYTES, KP_BYTES=KP_BYTES, eps=repr(self.cfg.rms_norm_eps),
+                            VH=self.vh, TM=self.t_max, PAN=PANEL_BYTES, KP_BYTES=KP_BYTES, eps=repr(self.cfg.rms_norm_eps),
                             rs=bf16_hilo(1 / math.sqrt(D)), PACK=self.pack, TREE=self.tree,
                             SEG=self.pack or self.tree)
 
@@ -237,8 +254,8 @@ class GdnPrepOperator(ArtcOperator):
         b_ty, qb_ty, kb_ty = (np.ndarray[(n,), bf] for n in (B_ELEMS, QB_ELEMS, B_ELEMS - QB_ELEMS))
         j_ty, ko_ty, qo_ty = (np.ndarray[(n,), bf] for n in (self.jobj, kq, self.jobj - kq))
         ws_ty = np.ndarray[(W["size"] // 4,), np.dtype[np.int32]]
-        k_qinit = Kernel(f"{p}_qinit", "kernel.o", [qb_ty, ws_ty, np.int32])
-        k_kinit = Kernel(f"{p}_kinit", "kernel.o", [kb_ty, ws_ty, np.int32])
+        k_qinit = Kernel(f"{p}_qinit", "kernel.o", [qb_ty, ws_ty, np.int32, np.int32])
+        k_kinit = Kernel(f"{p}_kinit", "kernel.o", [kb_ty, ws_ty, np.int32, np.int32])
         k_q = Kernel(f"{p}_qblock", "kernel.o", [qb_ty, ws_ty, qo_ty, np.int32, np.int32, np.int32])
         k_k = Kernel(f"{p}_kblock", "kernel.o", [kb_ty, ws_ty, ko_ty, np.int32, np.int32])
         i3 = [[ObjectFifo(b_ty, name=f"gp_i{c}_{kh}", depth=2) for kh in range(2)] for c in range(COLS)]
@@ -250,14 +267,15 @@ class GdnPrepOperator(ArtcOperator):
                                      names=[f"gp_ok{c}_{kh}", f"gp_oq{c}_{kh}"]) for kh in range(2)]
               for c in range(COLS)]
         n_ch = T // C
+        p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
 
-        def core_q(i_h, o_h, init, block, ws, kh):
+        def core_q(i_h, o_h, init, block, ws, kh, t_p):
             for _ in forever_():
                 for k in range_(3):
                     b = i_h.acquire(1)
-                    init(b, ws, k)
+                    init(b, ws, k, T if t_p is None else t_p.read())
                     i_h.release(1)
-                for i in range_(n_ch):
+                for i in steps(n_ch, t_p, C):
                     o = o_h.acquire(1)
                     for tb in range(2):
                         b = i_h.acquire(1)
@@ -265,13 +283,13 @@ class GdnPrepOperator(ArtcOperator):
                         i_h.release(1)
                     o_h.release(1)
 
-        def core_k(i_h, o_h, init, block, ws):
+        def core_k(i_h, o_h, init, block, ws, t_p):
             for _ in forever_():
                 for k in range_(3):
                     b = i_h.acquire(1)
-                    init(b, ws, k)
+                    init(b, ws, k, T if t_p is None else t_p.read())
                     i_h.release(1)
-                for i in range_(n_ch):
+                for i in steps(n_ch, t_p, C):
                     o = o_h.acquire(1)
                     for tb in range(2):
                         b = i_h.acquire(1)
@@ -283,11 +301,11 @@ class GdnPrepOperator(ArtcOperator):
         for c in range(COLS):
             for kh in range(2):
                 workers.append(Worker(core_k, [i1[c][kh][1].cons(), o1[c][kh][0].prod(), k_kinit, k_k,
-                                               Buffer(ws_ty, name=f"gp_wk{c}_{kh}")],
+                                               Buffer(ws_ty, name=f"gp_wk{c}_{kh}"), p_t],
                                       tile=Tile(c, 2 + 2 * kh), stack_size=self.STACK, dynamic_objfifo_lowering=True,
                                       while_true=False))
                 workers.append(Worker(core_q, [i1[c][kh][0].cons(), o1[c][kh][1].prod(), k_qinit, k_q,
-                                               Buffer(ws_ty, name=f"gp_wq{c}_{kh}"), kh],
+                                               Buffer(ws_ty, name=f"gp_wq{c}_{kh}"), kh, p_t],
                                       tile=Tile(c, 3 + 2 * kh), stack_size=self.STACK, dynamic_objfifo_lowering=True,
                                       while_true=False))
         N, pitch = lay.N, lay.pitch
@@ -557,13 +575,16 @@ class GdnOutOperator(ArtcOperator):
     between the cores, their panels joined back; the conv state goes from GC through the memtile into GHDR (no core).
     Runtime sequence: O (the scan's), G (z), GC (``gc_rows`` rows of G's layout: the prompt chunk's; the conv state rows
     from the scratchpad parameter ``gdn_conv``: ``conv_offset``; 3 rows: the conv state itself, no parameter), P
-    (ssm_norm first), GHDR (the conv states written), A (the ssm_out GEMM's panels, T x hv 128)."""
+    (ssm_norm first), GHDR (the conv states written), A (the ssm_out GEMM's panels, T x hv 128). ``t_param``: the
+    scratchpad parameter holding T (``prefill.chunks``), which the cores' loop reads: one device for every T
+    (``item_params``)."""
 
     STACK = 4096
     OBJ = 2048  # bf16 of an o (or z) unit: 8 tokens x a pair of heads
     pfx = kernel_prefix("gdo")
 
-    def __init__(self, *, T: int, cfg: QwenConfig, layout: Layout, hslot: int, cs_off: int, gc_rows: int = 0):
+    def __init__(self, *, T: int, cfg: QwenConfig, layout: Layout, hslot: int, cs_off: int, gc_rows: int = 0,
+                 t_param: str = ""):
         assert T % 32 == 0
         check_bd_iterations(T // 8, "GdnOut")
         self.T, self.cfg, self.layout, self.hslot, self.cs_off = T, cfg, layout, hslot, cs_off
@@ -572,7 +593,11 @@ class GdnOutOperator(ArtcOperator):
         self.hc, self.ch, self.hv = self.dims.hc, self.dims.ch, cfg.ssm_v_heads
         assert self.hc % 2 == 0 and 3 * self.ch <= 2 * self.OBJ
         assert cs_off + 4 * self.OBJ <= hslot, "the conv-state objects end in the column's slot"
+        self.t_param = t_param
         super().__init__()
+
+    def item_params(self) -> dict[str, int]:
+        return {self.t_param: self.T} if self.t_param else {}
 
     def get_kernel_src(self) -> str:
         p = self.pfx
@@ -615,21 +640,23 @@ class GdnOutOperator(ArtcOperator):
         d3 = [ObjectFifo(obj_ty, name=f"go_d{c}", depth=2) for c in range(COLS)]  # (the conv state: DDR -> memtile -> DDR)
         d1 = [d3[c].cons().forward(tile=Tile(c, 1), depth=2, name=f"go_dm{c}") for c in range(COLS)]
         n_g, npair = T // 8, hc // 2
-        per_core = n_g * npair // 4
+        per_core = n_g * npair // 4  # (T / 32 npair)
+        p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
 
-        def core(a_h, c_h, norm, pair, ws):
+        def core(a_h, c_h, norm, pair, ws, t_p):
             for _ in forever_():
                 a = a_h.acquire(1)
                 norm(a, ws)
                 a_h.release(1)
-                for _ in range_(per_core):
+                for _ in range_(per_core) if t_p is None else range32(times_i32(div_i32(t_p.read(), 32), npair)
+                                                                      if npair > 1 else div_i32(t_p.read(), 32)):
                     a = a_h.acquire(1)
                     c = c_h.acquire(1)
                     pair(a, ws, c)
                     c_h.release(1)
                     a_h.release(1)
 
-        workers = [Worker(core, [a1[c][r].cons(), c1[c][r].prod(), k_norm, k_pair, Buffer(ws_ty, name=f"go_ws{c}_{r}")],
+        workers = [Worker(core, [a1[c][r].cons(), c1[c][r].prod(), k_norm, k_pair, Buffer(ws_ty, name=f"go_ws{c}_{r}"), p_t],
                           tile=Tile(c, 2 + r), stack_size=self.STACK, dynamic_objfifo_lowering=True, while_true=False)
                    for c in range(COLS) for r in range(4)]
         N = lay.N

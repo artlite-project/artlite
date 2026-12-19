@@ -35,7 +35,7 @@ from aie.iron import (
     Worker,
     sync_parameters,
 )
-from aie.iron.controlflow import forever_, range_
+from aie.iron.controlflow import forever_
 from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
@@ -47,10 +47,11 @@ from artlite.operators import templating
 from artlite.operators.base import ArgSpec, ArtcOperator
 from artlite.operators.bfp16 import block_values
 from artlite.operators.chain import chained_fill
-from artlite.operators.design import COLS, MAX_BD_ITER
+from artlite.operators.design import COLS, MAX_BD_ITER, steps
 from artlite.operators.kernel_source import kernel_prefix
 from artlite.operators.util import Attr, arg_bytes
 from artlite.prefill import gemm as PG
+from artlite.prefill.chunks import SUB_T
 from artlite.prefill.drafter import DrafterPrefill
 from artlite.prefill.norm import PrefillNormOperator
 
@@ -62,16 +63,21 @@ _PREP = templating.load("artlite/prefill/dflash.cc.jinja")
 class DFlashPrepOperator(ArtcOperator):
     """A sub-chunk's records (module docstring). Runtime sequence: G (the K and V rows, ``layout``), CS (per token [cos | sin] fp32), NRM
     (k_norm fp32, in one object of 8 tokens' CS), KV (a layer's rings, ``hb`` bytes per column). Per column a K core and a V core
-    (``group``: columns per KV head, each with a share of its rows in G). Parameter: ``QD_KV`` (T's): the first object's bf16 offset
-    in a ring."""
+    (``group``: columns per KV head, each with a share of its rows in G). Parameter: ``QD_KV``: the first object's bf16 offset
+    in a ring (every T's: the rings hold the largest T's objects past their end). ``t_param``: the scratchpad parameter
+    holding T (``prefill.chunks``), which the cores' loops read: one device for every T (``item_params``)."""
 
     STACK = 1536
     pfx = kernel_prefix("dfp")
 
-    def __init__(self, *, T: int, layout: PG.Layout, hb: int, obj: int, eps: float, group: int = 1):
+    def __init__(self, *, T: int, layout: PG.Layout, hb: int, obj: int, eps: float, group: int = 1, t_param: str = ""):
         assert T % 32 == 0 and T // 8 <= MAX_BD_ITER and {"k", "v"} <= set(layout.off) and COLS % group == 0
         self.T, self.layout, self.hb, self.obj, self.eps, self.group = T, layout, hb, obj, eps, group
+        self.t_param = t_param
         super().__init__()
+
+    def item_params(self) -> dict[str, int]:
+        return {self.t_param: self.T} if self.t_param else {}
 
     def workspace(self) -> dict[str, int]:
         return {"nrm": 0, "row": 4 * HD, "stage": 8 * HD, "kf": 8 * HD + 4 * 64 * ND, "size": 8 * HD + 4 * 64 * ND + REC_K}
@@ -86,7 +92,7 @@ class DFlashPrepOperator(ArtcOperator):
 
     def params(self, slot: int) -> dict[str, int]:
         """The scratchpad parameters of a chunk whose first object lies at ``slot`` of the rings."""
-        return {f"{QD_KV}{self.T}": self.obj // 2 * slot}
+        return {QD_KV: self.obj // 2 * slot}
 
     def get_mlir_artifact(self) -> Module:
         p, T, lay = self.pfx, self.T, self.layout
@@ -100,7 +106,8 @@ class DFlashPrepOperator(ArtcOperator):
         k_prm = Kernel(f"{p}_prm", "kernel.o", [cs_ty, ws_ty])
         k_k = Kernel(f"{p}_k", "kernel.o", [kv_ty, cs_ty, ws_ty, rec_ty, np.int32])
         k_v = Kernel(f"{p}_v", "kernel.o", [kv_ty, ws_ty, rec_ty, np.int32])
-        p_kv = ScratchpadParameter(f"{QD_KV}{T}", np.int32)
+        p_kv = ScratchpadParameter(QD_KV, np.int32)
+        p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
         n_tg = T // 8
         a3 = [ObjectFifo(in_ty, name=f"dp_a{c}", depth=2) for c in range(COLS)]
         a1 = [a3[c].cons().split([0, 8 * HD], tile=Tile(c, 1), depths=[2, 2], obj_types=[kv_ty, kv_ty],
@@ -109,12 +116,12 @@ class DFlashPrepOperator(ArtcOperator):
         ok = [ObjectFifo(rec_ty, name=f"dp_ok{c}", depth=2) for c in range(COLS)]
         ov = [ObjectFifo(rec_ty, name=f"dp_ov{c}", depth=2) for c in range(COLS)]
 
-        def core_k(a_h, b_h, o_h, prm, k, ws):
+        def core_k(a_h, b_h, o_h, prm, k, ws, t_p):
             for _ in forever_():
                 n = b_h.acquire(1)
                 prm(n, ws)
                 b_h.release(1)
-                for _ in range_(n_tg // 2):
+                for _ in steps(n_tg // 2, t_p, 16):
                     o = o_h.acquire(1)
                     for half in range(2):
                         x = a_h.acquire(1)
@@ -124,9 +131,9 @@ class DFlashPrepOperator(ArtcOperator):
                         a_h.release(1)
                     o_h.release(1)
 
-        def core_v(a_h, o_h, v, ws):
+        def core_v(a_h, o_h, v, ws, t_p):
             for _ in forever_():
-                for _ in range_(n_tg // 2):
+                for _ in steps(n_tg // 2, t_p, 16):
                     o = o_h.acquire(1)
                     for half in range(2):
                         x = a_h.acquire(1)
@@ -137,9 +144,9 @@ class DFlashPrepOperator(ArtcOperator):
         workers = []
         for c in range(COLS):
             wk, wv = Buffer(ws_ty, name=f"dp_wk{c}"), Buffer(ws_ty, name=f"dp_wv{c}")
-            workers.append(Worker(core_k, [a1[c][0].cons(), b[c].cons(), ok[c].prod(), k_prm, k_k, wk], tile=Tile(c, 2),
+            workers.append(Worker(core_k, [a1[c][0].cons(), b[c].cons(), ok[c].prod(), k_prm, k_k, wk, p_t], tile=Tile(c, 2),
                                   stack_size=self.STACK, dynamic_objfifo_lowering=True, while_true=False))
-            workers.append(Worker(core_v, [a1[c][1].cons(), ov[c].prod(), k_v, wv], tile=Tile(c, 3), stack_size=self.STACK,
+            workers.append(Worker(core_v, [a1[c][1].cons(), ov[c].prod(), k_v, wv, p_t], tile=Tile(c, 3), stack_size=self.STACK,
                                   dynamic_objfifo_lowering=True, while_true=False))
         n_kv, hb, o2 = COLS * self.hb // 2, self.hb // 2, self.obj // 2
 
@@ -206,12 +213,12 @@ class DFlashPrefill(DrafterPrefill):
         assert fc.parts == self.n, "fc in a K part per tap"
         kv = {L: PG.plan_phase(img, img.ikv[L], t, pitch=self.pitch, ops=pf._gemms) for L in range(d.cfg.layers)}
         fp = max(arg_bytes(g.op, 2) for g in fc.gemms)
-        prep = {p.layout.key: DFlashPrepOperator(T=t, layout=p.layout, hb=d.ring_bytes, obj=d.T, eps=eps, group=d.shape.group)
-                for p in kv.values()}
+        prep = {p.layout.key: DFlashPrepOperator(T=t, layout=p.layout, hb=d.ring_bytes, obj=d.T, eps=eps, group=d.shape.group,
+                                                 t_param=SUB_T) for p in kv.values()}
         return SimpleNamespace(fc=fc, kv=kv, f_part=fp, prep=prep,
-                               tap=[PrefillNormOperator(T=t, add=False, E=H, eps=eps, raw=True, out_pitch=self.n * H, out_col=i * H)
-                                    for i in range(self.n)],
-                               nx=PrefillNormOperator(T=t, E=H, eps=eps, deltas=self.n, d_stride=fp // 2))
+                               tap=[PrefillNormOperator(T=t, add=False, E=H, eps=eps, raw=True, out_pitch=self.n * H, out_col=i * H,
+                                                        t_param=SUB_T) for i in range(self.n)],
+                               nx=PrefillNormOperator(T=t, E=H, eps=eps, deltas=self.n, d_stride=fp // 2, t_param=SUB_T))
 
     def rows(self) -> dict[str, int]:
         """Bytes per token of the token buffers."""

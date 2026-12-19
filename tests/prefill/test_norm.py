@@ -1,5 +1,6 @@
 """The prefills' norms (prefill/norm/): PrefillNormOperator ((x += delta,) RMSNorm on a bf16 residual:
-Qwen's, Llama's) vs torch, ResidualNormOperator (an fp32 residual: Gemma's modes) vs its fp64 model."""
+Qwen's, Llama's) vs torch, ResidualNormOperator (an fp32 residual: Gemma's modes) vs its fp64 model. PrefillNorm's
+sizes with ``t_param`` share one device (``test_shared_devices``, host only: qwen35's prefill runs them on the NPU)."""
 
 import numpy as np
 import pytest
@@ -9,6 +10,8 @@ from ml_dtypes import bfloat16
 import artlite
 from artlite.operators import bfp16
 from artlite.operators.design import COLS
+from artlite.operators.fused.design import without_sequences
+from artlite.prefill.chunks import SUB_T
 from artlite.prefill.norm import PrefillNormOperator, ResidualNormOperator, residual_params
 
 from ..common import to_numpy, to_torch
@@ -300,3 +303,17 @@ def test_residual_norm_bf16(mode: str) -> None:
     err = rel(got_n, want_n)
     print(f"{mode}: xn {err:.2e}")
     assert err < 3e-3, err  # (bf16's rounding: ~1.6e-3)
+
+
+@pytest.mark.parametrize("kw", [{"cols": 4}, {"d_pitch": 264}, {"add": False, "out_pitch": 4096, "out_col": 2048},
+                                {"add": False, "raw": True, "out_pitch": 10240, "out_col": 4096}, {"lo": True},
+                                {"add": False, "pre": True, "out_pitch": 4096, "out_col": 2048},
+                                {"deltas": 2, "d_stride": 256 * 2048}, {"add": False, "E": 8192},
+                                {"deltas": 5, "d_stride": 256 * 2048}],
+                         ids=["plain4", "plain", "out", "raw", "lo", "pre", "replay2", "replay", "hold"])
+def test_shared_devices(kw: dict) -> None:
+    """With ``t_param``, PrefillNorm's sub-chunk sizes share one device per design (plain, replay, hold: the designs
+    differ in their runtime sequences alone)."""
+    ops = [PrefillNormOperator(**{"T": T, "E": 2048, "eps": 1e-6, "t_param": SUB_T} | kw) for T in (64, 128, 256)]
+    assert len({op.design for op in ops}) == 1
+    assert len({without_sequences(op.mlir_text()) for op in ops}) == 1, ops[0].design

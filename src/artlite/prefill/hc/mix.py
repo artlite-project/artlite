@@ -19,33 +19,37 @@ each), and joins their outputs, a group's [panels | rows] each, for the shim.
 import numpy as np
 from aie.helpers.taplib import TensorAccessPattern
 from aie.ir import Module
-from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, TaskGroup, Worker
-from aie.iron.controlflow import range_
+from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, ScratchpadParameter, TaskGroup, Worker
 from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
 from ...operators import templating
 from ...operators.base import ArgSpec, ArtcOperator
 from ...operators.chain import ChainPart, chained_fill
-from ...operators.design import COLS, stream_walk
+from ...operators.design import COLS, steps, stream_walk
 from ...operators.kernel_source import kernel_prefix
 
 _SRC = templating.load("artlite/prefill/hc/mix.cc.jinja")
 
 
 class HcMixOperator(ArtcOperator):
-    """The block input of T tokens (module docstring)."""
+    """The block input of T tokens (module docstring). ``t_param``: the scratchpad parameter holding T
+    (``prefill.chunks``), which the cores' group loop reads: one device for every T (``item_params``)."""
 
     STACK = 1536
     p = kernel_prefix("hm")
 
     def __init__(self, *, T: int, g_pitch: int, g_blk: int, H: int = 2048, hc: int = 4, panels: int = 1,
-                 rows: bool = False):
+                 rows: bool = False, t_param: str = ""):
         self.R = H // COLS  # (a column's channels)
         assert T % (8 * COLS) == 0 and hc == 4 and panels in (0, 1, 2) and (panels or rows), (T, panels, rows)
         assert g_blk >= self.R and g_pitch >= hc * g_blk and g_blk % 4 == 0 and g_pitch % 4 == 0, (g_pitch, g_blk)
         self.T, self.H, self.hc, self.g_pitch, self.g_blk, self.panels, self.rows = T, H, hc, g_pitch, g_blk, panels, rows
+        self.t_param = t_param
         super().__init__()
+
+    def item_params(self) -> dict[str, int]:
+        return {self.t_param: self.T} if self.t_param else {}
 
     @property
     def xn_elems(self) -> int:
@@ -97,8 +101,10 @@ class HcMixOperator(ArtcOperator):
         o1 = [om[c].prod().join([h * og for h in range(2)], tile=Tile(c, 1), depths=[2] * 2, obj_types=[out_ty] * 2,
                                 names=[f"hm_o{c}_{h}" for h in range(2)]) for c in range(COLS)]
 
-        def core(f_x, f_g, f_o, ks0, ks, ko, acc):
-            for _ in range_(n_g // 2):
+        p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
+
+        def core(f_x, f_g, f_o, ks0, ks, ko, acc, t_p):
+            for _ in steps(n_g // 2, t_p, 16):
                 for s in range(hc):
                     x = f_x.acquire(1)
                     g = f_g.acquire(1)
@@ -110,7 +116,7 @@ class HcMixOperator(ArtcOperator):
                 f_o.release(1)
 
         workers = [Worker(core, [x1[c][h].cons(), g1[c][h].cons(), o1[c][h].prod(), k_s0, k_s, k_o,
-                                 Buffer(acc_ty, name=f"hm_a{c}_{h}")],
+                                 Buffer(acc_ty, name=f"hm_a{c}_{h}"), p_t],
                           tile=Tile(c, 2 + h), stack_size=self.STACK)
                    for c in range(COLS) for h in range(2)]
         xrow = COLS * xg  # (a group's xn row)

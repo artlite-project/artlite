@@ -2,7 +2,8 @@
 the sub-chunks of a chunk (calls of T tokens chaining their rings through EWH's slots, the last ones partly or wholly
 padding) on random x, keys, values, weights and history, against fp64 of the same operands: x' within 1.1 x the bf16
 rounding of the exact values plus SiLU's input rounding (bf16(conv): the table's), the ring after the last valid token
-(fp32) within ``RING_TOL``; the decode ring's layout (``ring_rows``, ``to_ring``) on the host."""
+(fp32) within ``RING_TOL``; also with ``t_param`` (the loops and the combine's last token from ``SUB_T``), whose sizes
+share one device (``test_shared_devices``); the decode ring's layout (``ring_rows``, ``to_ring``) on the host."""
 
 import numpy as np
 import pytest
@@ -11,6 +12,8 @@ from ml_dtypes import bfloat16
 import artlite
 from artlite.operators.design import COLS
 from artlite.operators.fused import Library
+from artlite.operators.fused.design import without_sequences
+from artlite.prefill.chunks import SUB_T
 from artlite.prefill.hc import engram as E
 from artlite.prefill.hc.engram import CH, HIST, OBJ, SLOT, TAPS
 
@@ -57,14 +60,18 @@ def _blocks(x: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(x.reshape(T // 8, 8, HC, H).transpose(0, 2, 1, 3))
 
 
-@pytest.mark.parametrize("T, n, history", [(64, 84, True), (64, 84, False), (128, 128, True)],
-                         ids=["t64-hist", "t64-p0", "t128-full"])
-def test_engram(T: int, n: int, history: bool) -> None:
+@pytest.mark.parametrize("T, n, history, shared", [(64, 84, True, False), (64, 84, False, False),
+                                                    (128, 128, True, False), (64, 84, True, True)],
+                         ids=["t64-hist", "t64-p0", "t128-full", "t64-hist-shared"])
+def test_engram(T: int, n: int, history: bool, shared: bool) -> None:
     S = 3 if n < 2 * T else 1  # (n = 84 of 3 calls of 64: the second partly padding, the third wholly)
     e_pitch, key_off, val_off = 5 * CH + 64, 0, HC * CH
-    sums = E.EngramSumsOperator(T=T, e_pitch=e_pitch, key_off=key_off, val_off=val_off, H=H, hc=HC)
-    comb = E.EngramCombineOperator(T=T, e_pitch=e_pitch, val_off=val_off, H=H, hc=HC, eps=EPS)
-    lib = Library("t_engram", [sums, comb]).compile().load()
+    t_param = SUB_T if shared else ""
+    sums = E.EngramSumsOperator(T=T, e_pitch=e_pitch, key_off=key_off, val_off=val_off, H=H, hc=HC, t_param=t_param)
+    comb = E.EngramCombineOperator(T=T, e_pitch=e_pitch, val_off=val_off, H=H, hc=HC, eps=EPS, t_param=t_param)
+    lib = Library(f"t_engram{'_s' if shared else ''}", [sums, comb]).compile().load()
+    if shared:
+        lib.set_params(sums.item_params() | comb.item_params())
     dev = artlite.Device()
     rng = np.random.default_rng(T + n + history)
     N = S * T
@@ -152,3 +159,12 @@ def test_ring_layout(R: int) -> None:
         assert np.array_equal(back[:, :, keep], rows[:, :, keep])
         r = ring.view(np.float32).reshape(COLS, HC, 3, 2 * R, CH)
         assert np.array_equal(r[:, :, :, :R], r[:, :, :, R:])
+
+
+def test_shared_devices() -> None:
+    """With ``t_param``, the sums' and the combine's sub-chunk sizes share one device each (the designs differ in their
+    runtime sequences alone)."""
+    kw = {"e_pitch": 5 * CH + 64, "val_off": HC * CH, "H": H, "hc": HC, "t_param": SUB_T}
+    for ops in ([E.EngramSumsOperator(T=T, key_off=0, **kw) for T in (64, 128, 256)],
+                [E.EngramCombineOperator(T=T, eps=EPS, **kw) for T in (64, 128, 256)]):
+        assert len({without_sequences(op.mlir_text()) for op in ops}) == 1, type(ops[0]).__name__

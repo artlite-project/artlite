@@ -262,16 +262,15 @@ class QsaScoreOperator(ArtcOperator):
     (``params``); its keys of an object [32 tokens][32] joined into the column's [128][32], drained into the object's
     rows of K16. ``records``: KEYS' records (the layer's), K16's objects: as many (bound: a library's positions).
     ``t_param``: the scratchpad parameter of the chunk's T (``prefill.chunks.CHUNK_T``), which the cores' pass loop
-    reads: one device for every T of a pass at least (``item_params``)."""
+    reads: one device for every T, on every column (those past a short chunk's T take no pass: ``item_params``)."""
 
     STACK = 1024
     R = 4  # records an object
     p = kernel_prefix("qs")
 
     def __init__(self, *, T: int, records: int, dim: int = 128, t_param: str = ""):
-        self.cols = min(COLS, T // 128)
+        self.cols = COLS if t_param else min(COLS, T // 128)  # (with t_param, the columns past T take no pass)
         self.tp = COLS * 128  # (a pass's tokens; the last pass's columns up to T)
-        assert not t_param or self.cols == COLS, (t_param, self.cols)
         assert T % 128 == 0 and dim == 128 and records % self.R == 0, (T, records)
         self.T, self.records, self.dim, self.t_param = T, records, dim, t_param
         super().__init__()

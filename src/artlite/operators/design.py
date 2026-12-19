@@ -10,6 +10,7 @@ from aie.dialects._aie_enum_gen import WireBundle
 from aie.dialects.aie import T
 from aie.helpers.taplib import TensorAccessPattern
 from aie.ir import Attribute, IndexType, InsertionPoint, Location, Module
+from aie.iron.controlflow import range_
 from aie.iron.dataflow import objectfifo as _objectfifo
 
 from ..txn import QUEUE_DEPTH, SHIM_BDS, HardwareLimitError
@@ -50,6 +51,15 @@ def range32(stop: object, *, unroll: bool = True) -> Iterator[object]:
     with InsertionPoint(for_op.body):
         yield for_op.induction_variable
         scf.yield_([])
+
+
+def steps(n: int, t_p: object | None, unit: int) -> Iterator[object]:
+    """A core's loop over its share of a chunk in steps of ``unit`` tokens (a power of two): n steps, or with ``t_p``
+    (a chunk size's ``ScratchpadParameter``: ``prefill.chunks.CHUNK_T``, ``SUB_T``) as many as its value holds; the
+    loop value is IRON's index, or the i32 of ``range32``."""
+    if t_p is None:
+        return range_(n)
+    return range32(div_i32(t_p.read(), unit))
 
 
 def times_i32(value: object, k: int) -> object:

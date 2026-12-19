@@ -370,7 +370,7 @@ class FlintPrefill(ChunkPrefill):
 
     def params(self, T: int, p0: int) -> dict[str, int]:
         """The scratchpad parameters of a chunk of size T at position p0."""
-        out = self.moe.params(T) if self.moe else {}
+        out = (self.moe.params(T) if self.moe else {}) | self.chunk_params(T)
         for d in self.drafters:
             out |= d.params(T, p0)
         for (k, _, pt), prep in self.sz[self._t(T)].preps.items():

@@ -60,7 +60,7 @@ from artlite.operators.util import arg_bytes
 from artlite.prefill import attn256 as AP
 from artlite.prefill import gemm as PG
 from artlite.prefill.attn256 import QSA_POS, qsa_mask_bytes
-from artlite.prefill.chunks import CHUNK_T, heads_ref
+from artlite.prefill.chunks import CHUNK_T, SUB_T, heads_ref
 from artlite.prefill.drafter import DrafterPrefill
 from artlite.prefill.hc import engram as EG
 from artlite.prefill.hc import gemm as HG
@@ -161,18 +161,22 @@ class HcPrefill(QwenPrefill):
         o = super()._size_ops(t)
         cfg, img, H, eps = self.cfg, self.img, self.H, self.cfg.rms_norm_eps
 
-        def rows(n: int) -> SimpleNamespace:  # (the row operators of n tokens)
+        def rows(n: int) -> SimpleNamespace:  # (the row operators of n tokens: a sub-chunk's read SUB_T)
+            sub = {"t_param": SUB_T} if n == t else {}
+            lo = sub if n >= 2 * 8 * COLS else {}  # (HcLo below: one core a column, a design of its own)
+
             def mix(m: str, **kw: object) -> HcMixOperator:
                 return HcMixOperator(T=n, g_pitch=self.pu, H=H, hc=self.hc,
-                                     g_blk=self.g_blk[(self.layers[0], m) if m != "h" else (-1, m)], **kw)
+                                     g_blk=self.g_blk[(self.layers[0], m) if m != "h" else (-1, m)], **kw, **sub)
 
             return SimpleNamespace(
-                init=HcNormOperator(T=n, H=H, hc=self.hc, eps=eps, mode="init"),
-                add_y=HcNormOperator(T=n, H=H, hc=self.hc, eps=eps, d_pitch=o.d_pitch if o.d_pitch != H // COLS else 0),
-                add_dl=HcNormOperator(T=n, H=H, hc=self.hc, eps=eps),
-                norm=HcNormOperator(T=n, H=H, hc=self.hc, eps=eps, mode="norm"),
-                lo=HcLoOperator(T=n, pitch=self.pd, rank=self.rank, hc=self.hc),
-                lo_h=HcLoOperator(T=n, pitch=self.pd, rank=self.rank, hc=self.hc, inject=False),
+                init=HcNormOperator(T=n, H=H, hc=self.hc, eps=eps, mode="init", **sub),
+                add_y=HcNormOperator(T=n, H=H, hc=self.hc, eps=eps, d_pitch=o.d_pitch if o.d_pitch != H // COLS else 0,
+                                     **sub),
+                add_dl=HcNormOperator(T=n, H=H, hc=self.hc, eps=eps, **sub),
+                norm=HcNormOperator(T=n, H=H, hc=self.hc, eps=eps, mode="norm", **sub),
+                lo=HcLoOperator(T=n, pitch=self.pd, rank=self.rank, hc=self.hc, **lo),
+                lo_h=HcLoOperator(T=n, pitch=self.pd, rank=self.rank, hc=self.hc, inject=False, **lo),
                 mix={"a": mix("a"), "f": mix("f", panels=2, rows=True), "h": mix("h", panels=0, rows=True),
                      **({"tap": mix("a", rows=True)} if self.taps else {})})  # (a DFlash2 drafter's tap layer's)
 
@@ -198,9 +202,9 @@ class HcPrefill(QwenPrefill):
             lay = ekv.layout
             o.hc.ekv = ekv
             o.hc.es = EG.EngramSumsOperator(T=t, e_pitch=lay.pitch, key_off=lay.off["key"], val_off=lay.off["value"],
-                                            H=H, hc=self.hc)
+                                            H=H, hc=self.hc, t_param=SUB_T)
             o.hc.ec = EG.EngramCombineOperator(T=t, e_pitch=lay.pitch, val_off=lay.off["value"], H=H, hc=self.hc,
-                                               eps=eps)
+                                               eps=eps, t_param=SUB_T)
         return o
 
     def _rows(self) -> None:
@@ -404,8 +408,8 @@ class HcPrefill(QwenPrefill):
                 self._qs[T] = SimpleNamespace(
                     prep=QsaPrepOperator(T=T, pitch=lay.pitch, iq_off=lay.off["iq"], cs_positions=self.pos_bound + T,
                                          heads=q.heads, dim=q.dim, eps=self.cfg.rms_norm_eps, t_param=CHUNK_T),
-                    score=QsaScoreOperator(T=T, records=records(self.pos_bound), dim=q.dim,
-                                           t_param=CHUNK_T if T >= COLS * 128 else ""), select={}, attn={})
+                    score=QsaScoreOperator(T=T, records=records(self.pos_bound), dim=q.dim, t_param=CHUNK_T),
+                    select={}, attn={})
             o = self._qs[T]
             if long not in o.select:
                 o.select[long] = QsaSelectOperator(T=T, top=q.top, positions=self.pos_bound, long=long,
@@ -719,11 +723,13 @@ class HcDraftPrefill(DraftPrefill):
         g_blk = up.blocks[0].tiles * up.blocks[0].G * up.blocks[0].R  # (its formats': its own mix)
         dp = self.e_pitch if self.e_pitch != H // COLS else 0
         return SimpleNamespace(
-            eh=eh, attn=attn, rows=HcRowsOperator(T=t, H=H, hc=hc),
-            nh=PrefillNormOperator(T=t, add=False, E=hc * H, eps=eps),
-            ne=PrefillNormOperator(T=t, add=False, E=H, eps=eps),
-            add={n: HcNormOperator(T=n, H=H, hc=hc, eps=eps, d_pitch=dp, x_pitch=self.e_pitch) for n in pf.sz[t].hc.rows},
-            mix={n: HcMixOperator(T=n, g_pitch=pf.pu, H=H, hc=hc, g_blk=g_blk) for n in pf.sz[t].hc.rows},
+            eh=eh, attn=attn, rows=HcRowsOperator(T=t, H=H, hc=hc, t_param=SUB_T),
+            nh=PrefillNormOperator(T=t, add=False, E=hc * H, eps=eps, t_param=SUB_T),
+            ne=PrefillNormOperator(T=t, add=False, E=H, eps=eps, t_param=SUB_T),
+            add={n: HcNormOperator(T=n, H=H, hc=hc, eps=eps, d_pitch=dp, x_pitch=self.e_pitch,
+                                   **({"t_param": SUB_T} if n == t else {})) for n in pf.sz[t].hc.rows},
+            mix={n: HcMixOperator(T=n, g_pitch=pf.pu, H=H, hc=hc, g_blk=g_blk, **({"t_param": SUB_T} if n == t else {}))
+                 for n in pf.sz[t].hc.rows},
             down=HG.down(img, img.region(L, "hcd_a"), t, pitch=pf.pd, ops=pf._gemms),
             up={T: HG.up(img, up, T, pitch=pf.pu, ops=pf._gemms, mc_param=CHUNK_T, mc_unit=1)
                 for T in pf.sizes if pf._t(T) == t})

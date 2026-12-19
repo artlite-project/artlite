@@ -5,13 +5,13 @@ from typing import TYPE_CHECKING
 import numpy as np
 from aie.helpers.taplib import TensorAccessPattern
 from aie.ir import Module
-from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, TaskGroup, Worker
+from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, ScratchpadParameter, TaskGroup, Worker
 from aie.iron.controlflow import forever_, range_
 from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
 from ...operators.chain import chained_fill
-from ...operators.design import COLS, stream_walk
+from ...operators.design import COLS, steps, stream_walk
 
 if TYPE_CHECKING:
     from .prefill_norm import PrefillNormOperator
@@ -58,13 +58,15 @@ def hold_design(op: "PrefillNormOperator") -> Module:
     of = [ObjectFifo(chunk_ty, name=f"pnh_o{c}", depth=2) for c in range(cols)]
     pf = [panels(c) for c in range(cols)]
 
-    def core(x_f, d_f, o_f, p_f, kw, ka, kb, vb, wb, st):
+    p_t = ScratchpadParameter(op.t_param, np.int32) if op.t_param else None
+
+    def core(x_f, d_f, o_f, p_f, kw, ka, kb, vb, wb, st, t_p):
         for _ in forever_():
             for j in range_(n_w):  # (w: the first objects of the x stream)
                 w = x_f.acquire(1)
                 kw(w, wb, j)
                 x_f.release(1)
-            for _ in range_(n_g):
+            for _ in steps(n_g, t_p, HG * cols):
                 for kc in range_(n_kc):
                     x, d, xo = x_f.acquire(1), d_f.acquire(1), o_f.acquire(1)
                     ka(x, d, vb, xo, st, kc)
@@ -78,7 +80,7 @@ def hold_design(op: "PrefillNormOperator") -> Module:
 
     workers = [Worker(core, [xf[c].cons(), df[c][1].cons(), of[c].prod(), pf[c][0].prod(), k_w, k_a, k_b,
                              Buffer(v_ty, name=f"pnh_v{c}"), Buffer(w_ty, name=f"pnh_w{c}"),
-                             Buffer(st_ty, name=f"pnh_st{c}")],
+                             Buffer(st_ty, name=f"pnh_st{c}"), p_t],
                       tile=Tile(c, 2), stack_size=op.STACK, while_true=False) for c in range(cols)]
     n, dp, n_d = T * E, op.d_pitch, T * COLS * op.d_pitch
     ed = COLS * dp

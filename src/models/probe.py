@@ -399,8 +399,9 @@ def kinds(path: str, *, tokens: int, seconds: float) -> tuple[list[str], list[tu
     if pf is None:
         raise SystemExit(f"artlite-probe --kinds: {os.path.basename(path)} has no chunk prefill")
     T = max([t for t in pf.sizes if t <= tokens] or [min(pf.sizes)])
-    rng = np.random.default_rng(0)  # (a prompt first: the buffers hold its activations, and zeros draw less)
-    npu.forward(token_source(file_info(path)[1], model.encode("")[:1], rng)(T + 8, 0))
+    rng = np.random.default_rng(0)  # (a prompt of one chunk of T first: the buffers hold its activations, and zeros
+    # draw less; its parameters stay set, the cores' loop counts included: ``prefill.chunks.CHUNK_T``)
+    npu.forward(token_source(file_info(path)[1], model.encode("")[:1], rng)(T, 0))
     items = pf._program(T)
 
     def kind_of(op: object) -> str:

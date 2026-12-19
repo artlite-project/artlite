@@ -35,7 +35,7 @@ class PrefillNormOperator(ArtcOperator):
 
     def __init__(self, *, T: int, add: bool = True, E: int = 2048, eps: float = 1e-5, d_pitch: int = 0,
                  cols: int = COLS, deltas: int = 1, d_stride: int = 0, lo: bool = False, pre: bool = False,
-                 out_pitch: int = 0, out_col: int = 0, raw: bool = False, bf16: bool = False):
+                 out_pitch: int = 0, out_col: int = 0, raw: bool = False, bf16: bool = False, t_param: str = ""):
         """cols: cores (one per column) taking the token groups in turn: few for short prompts, where the
         op's reconfiguration costs more than its work. deltas = 2 (replay mode): x += d + d2 (a projection in two
         K parts: summed in fp32, rounded once), both at d_pitch, d2 ``d_stride`` elements after d
@@ -47,7 +47,9 @@ class PrefillNormOperator(ArtcOperator):
         in the hold design). raw (no add): xn = x w, without the norm (a drafter's taps as panels: w of ones). bf16:
         xn as bf16 blocks of 8 tokens x 8 columns in the panels' order (128 B each, ``unit``: a PARO checkpoint's
         rotations read them, ``prefill.rotate``: rounded once per element, where a block's shared exponent loses the
-        small channels beside an outlier one, which the rotation would spread)."""
+        small channels beside an outlier one, which the rotation would spread). t_param: the scratchpad parameter
+        holding T (``prefill.chunks``), which the cores' group loop reads: one device for every T
+        (``item_params``)."""
         assert T % (8 * cols) == 0 and T > 0 and E % CH == 0 and 1 <= cols <= COLS
         self.T, self.add, self.E, self.eps, self.cols, self.lo = T, add, E, eps, cols, lo
         self.d_pitch = d_pitch or E // COLS  # (pitch of delta's column blocks)
@@ -70,6 +72,7 @@ class PrefillNormOperator(ArtcOperator):
         assert not (bf16 and lo), "bf16 blocks: no lo panels"
         assert not raw or not (add or pre or lo), "raw: x's own panels"
         self.out_pitch, self.out_col = out_pitch or E, out_col
+        self.t_param = t_param
         assert not pre or not add, "pre: a norm without a delta"
         assert (self.out_pitch, out_col) == (E, 0) or not (lo or self.hold) and (
             out_col % 8 == 0 and out_col + E <= self.out_pitch), (out_pitch, out_col)
@@ -87,6 +90,9 @@ class PrefillNormOperator(ArtcOperator):
     @property
     def replay(self) -> bool:
         return self.design is Design.REPLAY
+
+    def item_params(self) -> dict[str, int]:
+        return {self.t_param: self.T} if self.t_param else {}
 
     def get_arg_spec(self) -> list[ArgSpec]:
         EMB = self.E

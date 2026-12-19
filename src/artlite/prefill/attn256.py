@@ -46,7 +46,6 @@ the softmax 308, P V 354.
 """
 
 import math
-from collections.abc import Iterator
 
 import numpy as np
 from aie.dialects import arith
@@ -81,9 +80,9 @@ from artlite.operators.design import (
     MAX_INNER_WORDS,
     SHIM_QUEUE,
     check_bd_iterations,
-    div_i32,
     plus_i32,
     range32,
+    steps,
     stream_walk,
     times_i32,
 )
@@ -206,7 +205,8 @@ class AttnPrepOperator(ArtcOperator):
     attention's staging (``PrefillAttnOperator``'s S: per KV head ``hist`` groups of the window's history, then the
     chunk's), the chunk's records after the history at a static offset (no ``QA_KV``). ``q`` False: K and V alone
     (``layout`` of their blocks, no QS: a drafter's records, ``models.spark.dspark``); ``staged``: KV a staging whose
-    records start at the static offset ``hist`` groups (0 too)."""
+    records start at the static offset ``hist`` groups (0 too). ``t_param``: the scratchpad parameter holding T
+    (``prefill.chunks``), which the cores' loops read: one device for every T (``item_params``)."""
 
     STACK = 3072
     GW = 16  # (a gate per head) gate values a Q core reads per row from the column's gate block (32 bytes: aligned rows)
@@ -219,7 +219,7 @@ class AttnPrepOperator(ArtcOperator):
 
     def __init__(self, *, T: int, cfg: AttnConfig, layout: Layout, head_bytes: int, cs_positions: int,
                  spec: AT.AttnSpec = AT.QWEN, kind: str = "full", hist: int = 0, q: bool = True, staged: bool = False,
-                 qg: int = 0, kv_pad: int = 0):
+                 qg: int = 0, kv_pad: int = 0, t_param: str = ""):
         self.kvh = cfg.num_key_value_heads
         assert cfg.head_dim == HD and cfg.rope_dims == 2 * AT.ROT and COLS % (2 * self.kvh) == 0
         assert T % 32 == 0, "whole cache groups"
@@ -239,7 +239,11 @@ class AttnPrepOperator(ArtcOperator):
         self.head_bytes, self.cs_positions, self.kv_pad = head_bytes, cs_positions, kv_pad
         self.qg = qg or pass_groups(cfg, T)  # (QS's passes: ``qg`` the attention's, e.g. ``attn256_split.QG``)
         assert T % (32 * self.qg) == 0
+        self.t_param = t_param
         super().__init__()
+
+    def item_params(self) -> dict[str, int]:
+        return {self.t_param: self.T} if self.t_param else {}
 
     def workspace(self) -> dict[str, int]:
         return {"nrm": 0, "row": 8 * HD, "stage": 12 * HD, "kf": 44 * HD, "size": 44 * HD + AT.REC_K}
@@ -326,13 +330,15 @@ class AttnPrepOperator(ArtcOperator):
               for c in o3}
         k = {c: ObjectFifo(vr_ty, name=f"qp_k{c}", depth=2) for c in jobs}
 
-        def core(a_h, b_h, o_h, prm, fn, ws, sg=None, head=None):
+        p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
+
+        def core(a_h, b_h, o_h, prm, fn, ws, t_p, sg=None, head=None):
             for _ in forever_():
                 if prm is not None:  # (the norms: the first object)
                     n = b_h.acquire(1)
                     prm(n, ws)
                     b_h.release(1)
-                for _ in range_(n_tg):
+                for _ in steps(n_tg, t_p, 8):
                     x = a_h.acquire(1)
                     cs = b_h.acquire(1)
                     o = o_h.acquire(1)
@@ -345,16 +351,16 @@ class AttnPrepOperator(ArtcOperator):
                     b_h.release(1)
                     a_h.release(1)
 
-        def core_q(a_h, b_h, o_h, prm, fn, sg, ws, head):
-            core(a_h, b_h, o_h, prm, fn, ws, sg, head)
+        def core_q(a_h, b_h, o_h, prm, fn, sg, ws, head, t_p):
+            core(a_h, b_h, o_h, prm, fn, ws, t_p, sg, head)
 
-        def core_v(a_h, b_h, o_h, prm, fn, ws):  # (a KV job: two token groups' records per object)
+        def core_v(a_h, b_h, o_h, prm, fn, ws, t_p):  # (a KV job: two token groups' records per object)
             for _ in forever_():
                 if prm is not None:
                     n = b_h.acquire(1)
                     prm(n, ws)
                     b_h.release(1)
-                for _ in range_(n_tg // 2):
+                for _ in steps(n_tg // 2, t_p, 16):
                     o = o_h.acquire(1)
                     for half in range(2):
                         x = a_h.acquire(1)
@@ -369,9 +375,10 @@ class AttnPrepOperator(ArtcOperator):
             for h in range(nq + (c in jobs)):
                 ws = Buffer(ws_ty, name=f"qp_ws{c}_{h}")
                 if h < nq:
-                    fn, args = core_q, [a1[c][h].cons(), b[c].cons(), o1[c][h].prod(), k_prm, k_q, k_sg, ws, h]
+                    fn, args = core_q, [a1[c][h].cons(), b[c].cons(), o1[c][h].prod(), k_prm, k_q, k_sg, ws, h, p_t]
                 else:
-                    args = [a1[c][h].cons(), b[c].cons(), k[c].prod(), k_prm, k_k if jobs[c][0] == "k" else k_v, ws]
+                    args = [a1[c][h].cons(), b[c].cons(), k[c].prod(), k_prm, k_k if jobs[c][0] == "k" else k_v, ws,
+                            p_t]
                     fn = core_v
                 workers.append(Worker(fn, args, tile=Tile(c, 2 + h), stack_size=self.STACK,
                                       dynamic_objfifo_lowering=True, while_true=False))
@@ -457,7 +464,7 @@ def qsa_mask_bytes(windows: int) -> int:
 def _pass_bounds(n_p: ScratchpadParameter, b: object, qg: int, *, causal: bool, window: int, nw: int,
                  parameterized: bool) -> tuple[object, tuple[object, ...]]:
     """Pass b's cache groups and, in a sliding-window layer, its last one (``ghi``), from ``n_p``: the groups before
-    the chunk (non-causal: the prompt's). ``parameterized``: b is ``_pass_range``'s i32 loop value."""
+    the chunk (non-causal: the prompt's). ``parameterized``: b is ``steps``' i32 loop value."""
     if parameterized:
         bg = times_i32(b, qg) if qg > 1 else b
         if not causal:
@@ -468,11 +475,6 @@ def _pass_bounds(n_p: ScratchpadParameter, b: object, qg: int, *, causal: bool, 
     n = (nw if window else n_p.read() + b * qg + (qg - 1)) if causal else n_p.read()
     ghi = (n_p.read() + b * qg + (qg - 2),) if window else ()
     return n, ghi
-
-
-def _pass_range(n_pass: int, qg: int, t_p: ScratchpadParameter | None) -> Iterator[object]:
-    """The loop over a chunk's passes of 32 qg queries: ``n_pass``, or as many as the chunk size ``t_p`` holds."""
-    return range_(n_pass) if t_p is None else range32(div_i32(t_p.read(), 32 * qg))
 
 
 class PrefillAttnOperator(ArtcOperator):
@@ -750,7 +752,7 @@ class PrefillAttnOperator(ArtcOperator):
 
         def core(kv_h, o_h, init, qsel, qk, soft, pv, fin, ws, pw, qb, n_p, row, me, t_p, *seg):
             for _ in forever_():
-                for b in _pass_range(n_pass, qg, t_p):
+                for b in steps(n_pass, t_p, 32 * qg):
                     for i in range_(n_q):
                         a = kv_h.acquire(1)
                         qsel(a, qb, i, me)
@@ -947,7 +949,7 @@ class PrefillAttnOperator(ArtcOperator):
         def core(a_h, b_h, o_h, init, qsel, qk, soft, pv, fin, ws, pw, pf, n_p, row, me, t_p, *ext):
             seg = ext if pack else ()
             for _ in forever_():
-                for b in _pass_range(n_pass, qg, t_p):
+                for b in steps(n_pass, t_p, 32 * qg):
                     for i in range_(n_q // 2):
                         a = a_h.acquire(1)
                         b_h.acquire(1)  # (b's object follows a's: l1_layout)

@@ -10,7 +10,7 @@ union {{ p }}_init {
         float gp[32];
     } w;
     bfloat16 rows[{{ 3 * 128 }}];
-    float mask[{{ T + 16 }}];
+    float mask[{{ TM + 16 }}];
 };
 // A q core's block object: the ab slot ([token 8][alpha | beta]: fp32 words or bf16 halves), the q rows [8][128]
 struct {{ p }}_qin {
@@ -160,11 +160,12 @@ template <bool Q>
 extern "C" {
 
 // The first objects (q core: k = 0 the q conv weights ([tap][hi, lo][128]) then the gate parameters (dt, ssm_a of the
-// k head's v heads: fp32 [16] each); k = 1 the conv state rows (12 read, 3 used); k = 2 the token mask (fp32 [T]: {% if SEG %}0
+// k head's v heads: fp32 [16] each); k = 1 the conv state rows (12 read, 3 used); k = 2 the token mask of the call's n
+// tokens (fp32 [n], TM copied: {% if SEG %}0
 // padding, else 1 + the token's distance from its segment's first token, 4 from 3 on{% else %}1
 // a valid token, 0 padding{% endif %}{% if TREE %}; then 1 in a layer's first call: the conv state rows are the prefix's,
 // which a segment's first block takes as its window{% endif %}))
-void {{ p }}_qinit(const {{ p }}_init *__restrict b, {{ p }}_ws *__restrict ws, int32_t k)
+void {{ p }}_qinit(const {{ p }}_init *__restrict b, {{ p }}_ws *__restrict ws, int32_t k, int32_t n)
 {
     if (k == 0) {
         al::copy<{{ 8 * 128 }}, 64>(ws->wc, b->w.wc);
@@ -173,17 +174,17 @@ void {{ p }}_qinit(const {{ p }}_init *__restrict b, {{ p }}_ws *__restrict ws, 
         al::copy<{{ 3 * 128 }}, 64>(ws->rows, b->rows);
     } else {
 {% if TREE %}
-        al::copy<{{ T + 16 }}, 16>(ws->mask.f, b->mask);
-        if (ws->mask.bits[{{ T }}])
+        al::copy<{{ TM + 16 }}, 16>(ws->mask.f, b->mask);
+        if (ws->mask.bits[n])
             al::copy<{{ 3 * 128 }}, 64>(ws->cv0, ws->rows);
 {% else %}
-        al::copy<{{ T }}, 16>(ws->mask.f, b->mask);
+        al::copy<{{ TM }}, 16>(ws->mask.f, b->mask);
 {% endif %}
     }
 }
 
 // (k core: the k conv weights, the conv state rows{% if SEG %}, the token mask{% else %}; the mask object is not its{% endif %})
-void {{ p }}_kinit(const {{ p }}_init *__restrict b, {{ p }}_ws *__restrict ws, int32_t k)
+void {{ p }}_kinit(const {{ p }}_init *__restrict b, {{ p }}_ws *__restrict ws, int32_t k, int32_t n)
 {
     if (k == 0)
         al::copy<{{ 8 * 128 }}, 64>(ws->wc, b->w.wc);
@@ -191,13 +192,13 @@ void {{ p }}_kinit(const {{ p }}_init *__restrict b, {{ p }}_ws *__restrict ws, 
         al::copy<{{ 3 * 128 }}, 64>(ws->rows, b->rows);
 {% if TREE %}
     else {
-        al::copy<{{ T + 16 }}, 16>(ws->mask.f, b->mask);
-        if (ws->mask.bits[{{ T }}])
+        al::copy<{{ TM + 16 }}, 16>(ws->mask.f, b->mask);
+        if (ws->mask.bits[n])
             al::copy<{{ 3 * 128 }}, 64>(ws->cv0, ws->rows);
     }
 {% elif PACK %}
     else
-        al::copy<{{ T }}, 16>(ws->mask.f, b->mask);
+        al::copy<{{ TM }}, 16>(ws->mask.f, b->mask);
 {% endif %}
 }
 

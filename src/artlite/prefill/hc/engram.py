@@ -33,15 +33,14 @@ Numerics: the sums in fp32 of bf16 products (x gamma in fp32, as hi + lo); the g
 import numpy as np
 from aie.helpers.taplib import TensorAccessPattern
 from aie.ir import Module
-from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, TaskGroup, Worker
-from aie.iron.controlflow import range_
+from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, ScratchpadParameter, TaskGroup, Worker
 from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
 from ...operators import templating
 from ...operators.base import ArgSpec, ArtcOperator
 from ...operators.chain import ChainPart, chained_fill
-from ...operators.design import COLS
+from ...operators.design import COLS, steps
 from ...operators.kernel_source import kernel_prefix
 from ...operators.kmath import SILU
 
@@ -68,15 +67,21 @@ class EngramSumsOperator(ArtcOperator):
     """The Engram's partial sums of T tokens, one stream pair (module docstring): HX (from the pair's first stream),
     EKV twice (C rows of COLS ``e_pitch``: a column's keys from ``key_off`` + 256 t, from the pair's first stream; then
     from its start: its value at ``val_off``), GQ (per column and stream a gamma object: gamma_q gamma_k fp32 of its
-    channels, then padding) -> ES."""
+    channels, then padding) -> ES. ``t_param``: the scratchpad parameter holding T (``prefill.chunks``), which
+    the cores' group loop reads: one device for every T (``item_params``)."""
 
     STACK = 1024
     p = kernel_prefix("es")
 
-    def __init__(self, *, T: int, e_pitch: int, key_off: int, val_off: int, H: int = 2048, hc: int = 4):
+    def __init__(self, *, T: int, e_pitch: int, key_off: int, val_off: int, H: int = 2048, hc: int = 4,
+                 t_param: str = ""):
         assert T % 8 == 0 and T // 8 <= 64 and H == COLS * CH and hc == 4, (T, H)
         self.T, self.e_pitch, self.key_off, self.val_off, self.H, self.hc = T, e_pitch, key_off, val_off, H, hc
+        self.t_param = t_param
         super().__init__()
+
+    def item_params(self) -> dict[str, int]:
+        return {self.t_param: self.T} if self.t_param else {}
 
     def get_arg_spec(self) -> list[ArgSpec]:
         T, H, hc, n_e = self.T, self.H, self.hc, self.T * COLS * self.e_pitch
@@ -99,17 +104,19 @@ class EngramSumsOperator(ArtcOperator):
         fi = {k: ObjectFifo(in_ty, name=f"es_i{k[0]}_{k[1]}", depth=2) for k in cores}
         fo = {k: ObjectFifo(out_ty, name=f"es_o{k[0]}_{k[1]}", depth=2) for k in cores}
 
-        def core(f_i, f_o, kg, ks, g):
+        p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
+
+        def core(f_i, f_o, kg, ks, g, t_p):
             a = f_i.acquire(1)
             kg(a, g)
             f_i.release(1)
-            for _ in range_(n_g):
+            for _ in steps(n_g, t_p, 8):
                 a, o = f_i.acquire(1), f_o.acquire(1)
                 ks(a, g, o)
                 f_o.release(1)
                 f_i.release(1)
 
-        workers = [Worker(core, [fi[c, h].cons(), fo[c, h].prod(), k_g, k_s, Buffer(g_ty, name=f"es_g{c}_{h}")],
+        workers = [Worker(core, [fi[c, h].cons(), fo[c, h].prod(), k_g, k_s, Buffer(g_ty, name=f"es_g{c}_{h}"), p_t],
                           tile=Tile(c, 2 + h), stack_size=self.STACK) for c, h in cores]
         N = COLS * self.e_pitch
         n_x, n_e, n_s = T * hc * H, T * N, 2 * COLS * hc * T * 4
@@ -141,15 +148,22 @@ def _part(src: object, n: int, off: int, n_g: int, N: int) -> ChainPart:
 class EngramCombineOperator(ArtcOperator):
     """The Engram's combine of T tokens (a call: a sub-chunk), one stream pair (module docstring): HX (from the pair's
     first stream), EKV (the value at ``val_off`` of each column's C row of ``e_pitch``), ES (from the pair's first),
-    EWH's slots of the call (from the pair's first) -> HX (x', in place), EWH's slots of the next call (H)."""
+    EWH's slots of the call (from the pair's first) -> HX (x', in place), EWH's slots of the next call (H).
+    ``t_param``: the scratchpad parameter holding T (``prefill.chunks``), which the cores' group loop and the
+    call's valid tokens read: one device for every T (``item_params``)."""
 
     STACK = 2048
     p = kernel_prefix("ec")
 
-    def __init__(self, *, T: int, e_pitch: int, val_off: int, H: int = 2048, hc: int = 4, eps: float = 1e-6):
+    def __init__(self, *, T: int, e_pitch: int, val_off: int, H: int = 2048, hc: int = 4, eps: float = 1e-6,
+                 t_param: str = ""):
         assert T % 8 == 0 and T // 8 <= 64 and H == COLS * CH and hc == 4, (T, H)
         self.T, self.e_pitch, self.val_off, self.H, self.hc, self.eps = T, e_pitch, val_off, H, hc, eps
+        self.t_param = t_param
         super().__init__()
+
+    def item_params(self) -> dict[str, int]:
+        return {self.t_param: self.T} if self.t_param else {}
 
     def get_arg_spec(self) -> list[ArgSpec]:
         T, H, hc = self.T, self.H, self.hc
@@ -159,8 +173,8 @@ class EngramCombineOperator(ArtcOperator):
                 ArgSpec("out", (T * hc * H,), bfloat16), ArgSpec("out", (n_w,), bfloat16)]
 
     def get_kernel_src(self) -> str:
-        return _COMB.render(p=self.p, C=CH, H=self.H, eps=repr(float(np.float32(self.eps))), T=self.T, EN_AT=EN_AT,
-                            HIST=HIST, TAPS=TAPS)
+        return _COMB.render(p=self.p, C=CH, H=self.H, eps=repr(float(np.float32(self.eps))), EN_AT=EN_AT, HIST=HIST,
+                            TAPS=TAPS)
 
     def get_mlir_artifact(self) -> Module:
         T, H, hc, p = self.T, self.H, self.hc, self.p
@@ -176,7 +190,7 @@ class EngramCombineOperator(ArtcOperator):
         tb_ty = np.ndarray[(CH,), bf]
         tab = SILU.table_words()
         tab_ty = np.ndarray[(tab.size,), np.dtype[np.uint32]]
-        k_w = Kernel(f"{p}_w", "kernel.o", [in_ty, w_ty, st_ty])
+        k_w = Kernel(f"{p}_w", "kernel.o", [in_ty, w_ty, st_ty, np.int32])
         k_h = Kernel(f"{p}_h", "kernel.o", [in_ty, ring_ty])
         k_g = Kernel(f"{p}_grp", "kernel.o", [in_ty, out_ty, w_ty, ring_ty, row_ty, sc_ty, st_ty, row_ty, row_ty,
                                                tb_ty, tb_ty, tab_ty, tab_ty])
@@ -185,14 +199,16 @@ class EngramCombineOperator(ArtcOperator):
         fi = {k: ObjectFifo(in_ty, name=f"ec_i{k[0]}_{k[1]}", depth=2) for k in cores}
         fo = {k: ObjectFifo(out_ty, name=f"ec_o{k[0]}_{k[1]}", depth=2) for k in cores}
 
-        def core(f_i, f_o, kw, kh, kg, ke, w, ring, junk, sc, st, y, z, tb, ts, ta, tb2):
+        p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
+
+        def core(f_i, f_o, kw, kh, kg, ke, w, ring, junk, sc, st, y, z, tb, ts, ta, tb2, t_p):
             a = f_i.acquire(1)
-            kw(a, w, st)
+            kw(a, w, st, T if t_p is None else t_p.read())
             f_i.release(1)
             a = f_i.acquire(1)
             kh(a, ring)
             f_i.release(1)
-            for _ in range_(n_g):
+            for _ in steps(n_g, t_p, 8):
                 a, o = f_i.acquire(1), f_o.acquire(1)
                 kg(a, o, w, ring, junk, sc, st, y, z, tb, ts, ta, tb2)
                 f_o.release(1)
@@ -210,7 +226,7 @@ class EngramCombineOperator(ArtcOperator):
                     Buffer(tab_ty, name=f"ec_ta{n}", initial_value=tab),
                     Buffer(tab_ty, name=f"ec_tc{n}", initial_value=tab)]
 
-        workers = [Worker(core, [fi[c, h].cons(), fo[c, h].prod(), k_w, k_h, k_g, k_e, *bufs(c, h)],
+        workers = [Worker(core, [fi[c, h].cons(), fo[c, h].prod(), k_w, k_h, k_g, k_e, *bufs(c, h), p_t],
                           tile=Tile(c, 2 + h), stack_size=self.STACK) for c, h in cores]
         N = COLS * self.e_pitch
         n_x, n_e, n_s, n_w = T * hc * H, T * N, 2 * COLS * hc * T * 4, COLS * hc * SLOT // 2

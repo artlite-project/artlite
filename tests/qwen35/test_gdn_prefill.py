@@ -2,8 +2,8 @@
 prompt-mode tensors of an essay laid out as the gdn_in GEMMs write them): GdnPrep and GdnScan, two chunks, the
 second continuing the first's state and conv state with padding tokens after its valid ones (an odd count: masked);
 o and the state against the cores' arithmetic (``ref.core_gdn_scan``: the exact SiLU, the cores' table SiLU is
-within 0.59 bf16 ULP) and llama.cpp's. GdnScan also with ``t_param`` (its loop over GDN chunks from the chunk's T,
-``CHUNK_T``), whose sizes share one device (``test_scan_shared_device``, host only)."""
+within 0.59 bf16 ULP) and llama.cpp's. GdnScan, GdnPrep and GdnOut also with ``t_param`` (their loops from the chunk's
+T, ``CHUNK_T``, or the sub-chunk's, ``SUB_T``), whose sizes share one device (``test_shared_devices``, host only)."""
 
 
 import numpy as np
@@ -16,7 +16,7 @@ from artlite.operators import FusedOperator
 from artlite.operators.design import COLS
 from artlite.operators.fused.design import without_sequences
 from artlite.prefill import gemm as PG
-from artlite.prefill.chunks import CHUNK_T
+from artlite.prefill.chunks import CHUNK_T, SUB_T
 from models.qwen35 import gdn_prefill as GP
 from models.qwen35.gdn_math import GdnDims
 from models.qwen35.image import QwenImage, gdn_v_heads
@@ -40,7 +40,8 @@ def _bits(x: np.ndarray) -> np.ndarray:
 @pytest.mark.parametrize(("size", "T"), [("9B", 64), ("1B", 64), ("occamy", 64), ("9B-ab32", 64), ("9B-shared", 128)])
 def test_gdn_scan(T: int, size: str) -> None:
     """(Occamy: its F32 alpha in the ab slot as fp32, ``gdn_prefill.ab_f32``; ab32: alpha and beta both fp32 in the ab
-    slot, a PARO checkpoint's, ``GdnPrepOperator``'s ``ab32``; shared: the scan's ``t_param``)"""
+    slot, a PARO checkpoint's, ``GdnPrepOperator``'s ``ab32``; shared: the scan's and the prep's ``t_param``, the
+    prep's mask workspace a 256-token sub-chunk's)"""
     shared, size = size.endswith("-shared"), size.removesuffix("-shared")
     size, ab32 = size.removesuffix("-ab32"), size.endswith("-ab32")
     path = size_gguf(size)
@@ -62,7 +63,7 @@ def test_gdn_scan(T: int, size: str) -> None:
     beta = np.asarray(G_["beta", L], np.float32).reshape(len(tokens), -1)
     beta = beta if ab32 else bf16_round(beta)
     op = GP.GdnScanOperator(T=T, cfg=cfg, layout=lay, t_param=CHUNK_T if shared else "")
-    prep = GP.GdnPrepOperator(T=T, cfg=cfg, layout=lay, ab32=ab32)
+    prep = GP.GdnPrepOperator(T=T, cfg=cfg, layout=lay, ab32=ab32, **({"t_param": SUB_T, "t_max": 256} if shared else {}))
     fused = FusedOperator(name="gdn_scan", runlist=[(prep, "G", "CV", "P", "M", "PR"),
                                                     (op, "PR", "G", "CV", "P", "GS", "O")],
                           input_args=["G", "P", "M", "CV"], output_args=["O"]).compile()  # (GS: scratch, written and read)
@@ -74,7 +75,7 @@ def test_gdn_scan(T: int, size: str) -> None:
     for name in ("G", "P", "M", "CV", "GS"):
         fused.get_buffer(name)[:] = 0
     fused.get_buffer("P").view(np.uint8)[:P.size] = P
-    fused.set_params(op.item_params())
+    fused.set_params(op.item_params() | prep.item_params())
     st = [np.zeros((sh.hc, 128, 128), np.float32) for _ in range(COLS)]
     cs = [np.zeros((3, sh.ch), np.float32) for _ in range(COLS)]
     cv = fused.get_buffer("CV").view(np.int16).reshape(-1, lay.N)
@@ -138,24 +139,32 @@ def test_gdn_scan(T: int, size: str) -> None:
     assert r_npu < 1.05 * r_ref  # (measured 9B 1.002, 1B 1.004)
 
 
-def test_scan_shared_device() -> None:
+def test_shared_devices() -> None:
     """With ``t_param``, GdnScan's chunk sizes share one device (the designs differ in their runtime sequences alone),
-    its sub-chunks the prefill's (``QwenPrefill._gdn_ops``)."""
+    its sub-chunks the prefill's (``QwenPrefill._gdn_ops``), and so do GdnPrep's (each variant's) and GdnOut's
+    sub-chunk sizes."""
     g = GGUFFile(skeletons.path(size_gguf("9B")))
     cfg = QwenConfig.from_gguf(g)
     L = cfg.gdn_layers[0]
     img = QwenImage(g, cfg, layers=[L], vocab=COLS * 64)
     lay = PG.plan_phase(img, img.region(L, "gdn_in"), 256, pitch=PG.phase_pitch(img, "gdn_in", 256)).layout
-    ops = [GP.GdnScanOperator(T=T, cfg=cfg, layout=lay, sub=min(T, 256), t_param=CHUNK_T) for T in (128, 256, 768)]
-    assert len({without_sequences(op.mlir_text()) for op in ops}) == 1
+    sub = (64, 128, 256)
+    sets = [[GP.GdnScanOperator(T=T, cfg=cfg, layout=lay, sub=min(T, 256), t_param=CHUNK_T) for T in (128, 256, 768)],
+            *([GP.GdnPrepOperator(T=T, cfg=cfg, layout=lay, t_param=SUB_T, t_max=256, **kw) for T in sub]
+              for kw in ({}, {"pack": True}, {"tree": True})),
+            [GP.GdnOutOperator(T=T, cfg=cfg, layout=lay, hslot=HSLOT, cs_off=CS_OFF, gc_rows=4096, t_param=SUB_T)
+             for T in sub]]
+    for ops in sets:
+        assert len({without_sequences(op.mlir_text()) for op in ops}) == 1, (type(ops[0]).__name__, ops[0]._ctor)
 
 
-@pytest.mark.parametrize("size", ["9B", "1B"])
+@pytest.mark.parametrize("size", ["9B", "1B", "9B-shared"])
 def test_gdn_out(size: str) -> None:
     """GdnOut on random o and z of the model's shapes: the panels against rms(o) ssm_norm silu(z) in bfp16 blocks;
-    the conv state = G's qkv rows of the last three valid tokens, bit for bit."""
+    the conv state = G's qkv rows of the last three valid tokens, bit for bit (shared: ``t_param``)."""
     from artlite.operators import bfp16
 
+    shared, size = size.endswith("-shared"), size.removesuffix("-shared")
     path = size_gguf(size)
     require(path)
     g = GGUFFile(path)
@@ -164,7 +173,7 @@ def test_gdn_out(size: str) -> None:
     img = QwenImage(g, cfg, layers=[L], vocab=COLS * 64)
     region = img.region(L, "gdn_in")
     lay = PG.plan_phase(img, region, T, pitch=PG.phase_pitch(img, "gdn_in", T)).layout
-    op = GP.GdnOutOperator(T=T, cfg=cfg, layout=lay, hslot=HSLOT, cs_off=CS_OFF)
+    op = GP.GdnOutOperator(T=T, cfg=cfg, layout=lay, hslot=HSLOT, cs_off=CS_OFF, t_param=SUB_T if shared else "")
     fused = FusedOperator(name="gdn_out", runlist=[(op, "O", "G", "G", "P", "GH", "A")], input_args=["O", "G", "P"],
                           output_args=["A"]).compile()
     gen = torch.Generator().manual_seed(1)
@@ -177,7 +186,7 @@ def test_gdn_out(size: str) -> None:
     fused.get_buffer("P").view(np.uint8)[:P.size] = P
     fused.get_buffer("GH")[:] = 0
     fused.sync_inputs()
-    fused.set_params({GP.CONV_OFF: op.conv_offset(n)})
+    fused.set_params({GP.CONV_OFF: op.conv_offset(n)} | op.item_params())
     fused()
     fused.sync_outputs()
     fused.sync_scratch_from_device()

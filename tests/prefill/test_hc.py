@@ -1,6 +1,7 @@
 """Qwen4's HC mixers in a prefill (``artlite.prefill.hc``) on the decode image (``decode.hc``'s regions), against the
 dequantized GGUF rows: the down GEMM split over K per column (``GemmQdOperator``'s ``a_split``: each column's partial
-sums of every row over its K slice), the up GEMM on the row-group tiles (a block per stream)."""
+sums of every row over its K slice), the up GEMM on the row-group tiles (a block per stream). The row operators' sizes
+with ``t_param`` share one device (``test_shared_devices``, host only: the model's prefill runs them on the NPU)."""
 
 import numpy as np
 import pytest
@@ -13,6 +14,8 @@ from artlite.moe.gemm import row_group_block, row_group_gemm
 from artlite.operators import bfp16
 from artlite.operators.design import COLS
 from artlite.operators.fused import Library
+from artlite.operators.fused.design import without_sequences
+from artlite.prefill.chunks import SUB_T
 from artlite.prefill.hc import gemm as HG
 from artlite.prefill.hc.lo import HcLoOperator
 from artlite.prefill.hc.mix import HcMixOperator
@@ -248,3 +251,18 @@ def test_mix(T: int, out: str, gb: int) -> None:
         got.append(("rows", rel(to_torch(bufs[1].numpy()).view(T, H), exact), 1.1 * (bfloor + floor)))
     for name, e, tol in got:
         assert e < tol, (name, e, tol, floor)
+
+
+def test_shared_devices() -> None:
+    """With ``t_param``, the row operators' sub-chunk sizes share one device each (the designs differ in their runtime
+    sequences alone): HcLo from 128 tokens (two cores a column)."""
+    sizes = (64, 128, 256)
+    sets = [*([HcNormOperator(T=T, eps=1e-6, t_param=SUB_T, **kw) for T in sizes]
+              for kw in ({"mode": "init"}, {"mode": "norm"}, {"d_pitch": 264}, {"d_pitch": 264, "x_pitch": 288})),
+            [HcRowsOperator(T=T, H=2048, hc=4, t_param=SUB_T) for T in sizes],
+            *([HcLoOperator(T=T, pitch=320, rank=256, hc=4, inject=inject, t_param=SUB_T) for T in sizes[1:]]
+              for inject in (True, False)),
+            *([HcMixOperator(T=T, g_pitch=1056, g_blk=264, panels=panels, rows=rows, t_param=SUB_T) for T in sizes]
+              for panels, rows in ((1, False), (2, True), (0, True)))]
+    for ops in sets:
+        assert len({without_sequences(op.mlir_text()) for op in ops}) == 1, (type(ops[0]).__name__, ops[0]._ctor)

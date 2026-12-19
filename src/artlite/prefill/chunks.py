@@ -71,6 +71,8 @@ GROUP = 32  # positions a chunk starts at a multiple of (whole cache groups; a m
 CHUNK_T = "chunk_t"  # the scratchpad parameter of a chunk program's T: an operator whose design depends on T only
 # through its cores' loop counts reads them from it (``item_params``), one device for every T. A program has one T, and
 # its first item configures its design (``fused.program``): the cores may read it before their first object.
+SUB_T = "sub_t"  # the same for the program's sub-chunk t (``ChunkPrefill._t``: T, or SUB from SUB on), which an
+# operator of a sub-chunk reads: one device for every t of the same cores
 
 
 def positions_bound(capacity: int, context: int) -> int:
@@ -170,21 +172,32 @@ class ChunkPrefill:
         self.lib = Library(self.NAME, (op for rl in self.runlists.values() for op, *_ in rl),
                            pieces_kept=self.PIECES_KEPT)
         self.paced = any(getattr(op, "pace", None) is not None for rl in self.runlists.values() for op, *_ in rl)
-        self._chunk_t = self._reads_chunk_t()  # (a model's ``params`` sets CHUNK_T where it is read)
+        self._chunk_t = self._reads_chunk_t()  # (a model's ``params`` sets CHUNK_T and SUB_T where they are read)
 
-    def _reads_chunk_t(self) -> bool:
-        """Whether an item of the runlists reads ``CHUNK_T``. Each reads it as its chunk's T (an operator of a sub-chunk
-        would run the whole chunk's loops), and the items of a runlist agree on every parameter they read whatever their
-        position (``item_params``: a program sets one value)."""
-        reads = False
+    def _t(self, T: int) -> int:
+        """The sub-chunk of a chunk of size T (a ``SMALL`` size: itself)."""
+        return min(T, self.SUB)
+
+    def _reads_chunk_t(self) -> frozenset[str]:
+        """Which of ``CHUNK_T`` and ``SUB_T`` the runlists' items read. Each reads CHUNK_T as its chunk's T and SUB_T as
+        its sub-chunk's (an operator of a sub-chunk would run the whole chunk's loops), and the items of a runlist agree
+        on every parameter they read whatever their position (``item_params``: a program sets one value)."""
+        reads: set[str] = set()
         for key, rl in self.runlists.items():
             T = key if isinstance(key, int) else key[1]
             seen = {CHUNK_T: T}
             for op, *_ in rl:
+                if SUB_T in op.item_params():
+                    seen.setdefault(SUB_T, self._t(T))
                 for name, value in op.item_params().items():
                     assert seen.setdefault(name, value) == value, f"{key}: {type(op).__name__} reads {name} as {value}"
-                    reads |= name == CHUNK_T
-        return reads
+                    if name in (CHUNK_T, SUB_T):
+                        reads.add(name)
+        return frozenset(reads)
+
+    def chunk_params(self, T: int) -> dict[str, int]:
+        """The chunk size parameters of a program of a chunk of size T that its items read (``_reads_chunk_t``)."""
+        return {name: T if name == CHUNK_T else self._t(T) for name in self._chunk_t}
 
     # ------------------------------------------------------------------
     # The runlists

@@ -16,7 +16,7 @@ partials (``P`` of each: the r + hc rows and their padding, in whole 64-byte lin
 import numpy as np
 from aie.helpers.taplib import TensorAccessPattern
 from aie.ir import Module
-from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, TaskGroup, Worker
+from aie.iron import Buffer, Kernel, ObjectFifo, Program, Runtime, ScratchpadParameter, TaskGroup, Worker
 from aie.iron.controlflow import range_
 from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
@@ -24,7 +24,7 @@ from ml_dtypes import bfloat16
 from ...operators import templating
 from ...operators.base import ArgSpec, ArtcOperator
 from ...operators.chain import ChainPart, chained_fill
-from ...operators.design import COLS
+from ...operators.design import COLS, div_i32, plus_i32, range32
 from ...operators.kernel_source import kernel_prefix
 from ...operators.kmath import SILU
 
@@ -33,16 +33,21 @@ _SRC = templating.load("artlite/prefill/hc/lo.cc.jinja")
 
 class HcLoOperator(ArtcOperator):
     """The middle step of T tokens (module docstring) from the down's C rows of COLS ``pitch``; ``inject``: a mixer
-    with scatter weights (W out)."""
+    with scatter weights (W out). ``t_param``: the scratchpad parameter holding T (``prefill.chunks``), which the
+    cores' group loops read: one device for every T of two cores a column (from 128 tokens: ``item_params``)."""
 
     STACK = 2048
     p = kernel_prefix("hl")
 
-    def __init__(self, *, T: int, pitch: int, rank: int = 256, hc: int = 4, inject: bool = True):
+    def __init__(self, *, T: int, pitch: int, rank: int = 256, hc: int = 4, inject: bool = True, t_param: str = ""):
         self.P = -(-(rank + (hc if inject else 0)) // 32) * 32  # (a column's partials read: whole 64-byte lines)
         assert T % (8 * COLS) == 0 and rank % 32 == 0 and hc == 4 and pitch >= self.P, (T, rank, pitch)
-        self.T, self.pitch, self.R, self.hc, self.inject = T, pitch, rank, hc, inject
+        assert not t_param or T >= 2 * 8 * COLS, "t_param: two cores a column"
+        self.T, self.pitch, self.R, self.hc, self.inject, self.t_param = T, pitch, rank, hc, inject, t_param
         super().__init__()
+
+    def item_params(self) -> dict[str, int]:
+        return {self.t_param: self.T} if self.t_param else {}
 
     @property
     def l_elems(self) -> int:
@@ -76,8 +81,11 @@ class HcLoOperator(ArtcOperator):
         fi = {(c, h): ObjectFifo(in_ty, name=f"hl_i{c}_{h}", depth=2) for c, h, _ in cores}
         fo = {(c, h): ObjectFifo(out_ty, name=f"hl_o{c}_{h}", depth=2) for c, h, _ in cores}
 
-        def core(f_i, f_o, kt, kf, lb, st, ts, y, ta, tb, n_k):
-            for _ in range_(n_k):
+        p_t = ScratchpadParameter(self.t_param, np.int32) if self.t_param else None
+
+        def core(f_i, f_o, kt, kf, lb, st, ts, y, ta, tb, n_k, h, t_p):  # (core h's groups: h, h + 2, ..)
+            for _ in range_(n_k) if t_p is None else range32(div_i32(plus_i32(t_p.read(), 8 * COLS * (1 - h)),
+                                                                     2 * 8 * COLS)):
                 for t in range(8):
                     x = f_i.acquire(1)
                     kt(x, lb, st, t)
@@ -92,7 +100,7 @@ class HcLoOperator(ArtcOperator):
                     Buffer(tab_ty, name=f"hl_ta{c}_{h}", initial_value=tab),
                     Buffer(tab_ty, name=f"hl_tb{c}_{h}", initial_value=tab)]
 
-        workers = [Worker(core, [fi[c, h].cons(), fo[c, h].prod(), k_t, k_f, *bufs(c, h), n_k],
+        workers = [Worker(core, [fi[c, h].cons(), fo[c, h].prod(), k_t, k_f, *bufs(c, h), n_k, h, p_t],
                           tile=Tile(c, 2 + h), stack_size=self.STACK) for c, h, n_k in cores]
         row = COLS * self.pitch  # (a token's C row)
 

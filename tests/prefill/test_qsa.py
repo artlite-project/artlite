@@ -144,7 +144,7 @@ def _key16(score: np.ndarray) -> np.ndarray:
 
 
 @pytest.mark.parametrize("T, p0, shared", [(256, 0, False), (1024, 2048, False), (1280, 2208, False),
-                                           (1280, 2208, True)])
+                                           (1280, 2208, True), (256, 0, True)])
 def test_score(T: int, p0: int, shared: bool) -> None:
     records, unset = 256, 12345
     op = QsaScoreOperator(T=T, records=records, t_param=CHUNK_T if shared else "")
@@ -214,7 +214,7 @@ def test_shared_devices() -> None:
     sets = [[QsaPoolOperator(T=T, pitch=1216, ik_off=1200, cs_positions=4096, records=64, pad=16, t_param=CHUNK_T)
              for T in (256, 512, 1024)],
             [QsaPrepOperator(T=T, pitch=80, iq_off=8, cs_positions=4096, t_param=CHUNK_T) for T in (128, 256, 512)],
-            [QsaScoreOperator(T=T, records=128, t_param=CHUNK_T) for T in (1024, 1280, 2048)],
+            [QsaScoreOperator(T=T, records=128, t_param=CHUNK_T) for T in (128, 256, 1024, 1280, 2048)],
             *([QsaSelectOperator(T=T, top=64, positions=positions, long=long, t_param=CHUNK_T) for T in (128, 256, 1024)]
               for positions, long in ((16384, False), (1 << 20, True)))]
     for ops in sets:

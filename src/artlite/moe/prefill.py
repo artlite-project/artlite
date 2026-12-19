@@ -28,6 +28,7 @@ import numpy as np
 from .. import txn
 from ..operators.design import COLS
 from ..prefill import gemm as PG
+from ..prefill.chunks import CHUNK_T, SUB_T
 from ..prefill.norm import PrefillNormOperator
 from . import gemm as MG
 from . import plan as MP
@@ -66,12 +67,12 @@ class MoEPrefill:
                    for L in layers}
         self.comb = {(T, op.y_layout): CombineOperator(
             E=self.H, T=T, ds_pitch=self.pitch, y_layout=op.y_layout, K=self.K,
-            **({"t_param": MG.CHUNK_PARAM, "t_unit": MG.CHUNK_UNIT} if T >= self.sub else {}),
+            t_param=CHUNK_T, t_unit=1,
         ) for T in sizes for op in self.dn.values()}
         self.y_pitch = max(op.N for op in self.dn.values())
         # (the post-attention norm with lo panels: the out projection's output at the prefill's column pitch)
         dp = {t: PG.d_pitch(image, t) for t in {min(T, sub) for T in sizes}}
-        self.ln = {t: PrefillNormOperator(T=t, E=self.H, eps=eps, lo=True,
+        self.ln = {t: PrefillNormOperator(T=t, E=self.H, eps=eps, lo=True, t_param=SUB_T,
                                           **({"d_pitch": p} if p != self.H // COLS else {})) for t, p in dp.items()}
 
     def _op(self, op: ExpertGemmOperator) -> ExpertGemmOperator:
@@ -94,7 +95,8 @@ class MoEPrefill:
                                                        row=ds_row(self.H, self.pitch), ops=self._gemms, whole=whole))
 
     def params(self, T: int) -> dict[str, int]:
-        """The scratchpad parameters of a chunk of T tokens: the whole-chunk GEMMs' token chunks (``gemms``)."""
+        """The scratchpad parameters of a chunk of T tokens: the whole-chunk GEMMs' token chunks (``gemms``; the
+        combines' ``CHUNK_T`` and the norms' ``SUB_T`` are the model's: ``ChunkPrefill.chunk_params``)."""
         assert T < self.sub or T % MG.CHUNK_UNIT == 0, T
         return {MG.CHUNK_PARAM: T // MG.CHUNK_UNIT} if T >= self.sub else {}
 

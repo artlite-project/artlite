@@ -29,7 +29,7 @@ from ml_dtypes import bfloat16
 from artlite.operators.design import COLS
 from artlite.prefill import attn256 as AP
 from artlite.prefill import gemm as PG
-from artlite.prefill.chunks import heads_ref
+from artlite.prefill.chunks import SUB_T, heads_ref
 from artlite.prefill.drafter import DrafterPrefill
 from artlite.prefill.norm import PrefillNormOperator
 
@@ -71,10 +71,10 @@ class DraftPrefill(DrafterPrefill):
             attn = PG.plan_phase(img, img.region(self.L, "attn_in"), t, pitch=self.pitch, ops=self.pf._gemms)
         return SimpleNamespace(
             eh=eh, attn=attn,
-            ne=PrefillNormOperator(T=t, add=False, E=H, eps=eps, out_pitch=2 * H, out_col=0),
-            nh=PrefillNormOperator(T=t, add=False, E=H, eps=eps, pre=True, out_pitch=2 * H, out_col=H),
+            ne=PrefillNormOperator(T=t, add=False, E=H, eps=eps, out_pitch=2 * H, out_col=0, t_param=SUB_T),
+            nh=PrefillNormOperator(T=t, add=False, E=H, eps=eps, pre=True, out_pitch=2 * H, out_col=H, t_param=SUB_T),
             nx=PrefillNormOperator(T=t, E=H, eps=eps, deltas=2, d_stride=self.R0 * self.row // 2,
-                                   d_pitch=self.d_pitch if self.d_pitch != H // COLS else 0))
+                                   d_pitch=self.d_pitch if self.d_pitch != H // COLS else 0, t_param=SUB_T))
 
     def rows(self) -> dict[str, int]:
         """Bytes per token of the token buffers."""

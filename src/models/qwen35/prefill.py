@@ -105,7 +105,7 @@ from artlite.operators.util import arg_bytes
 from artlite.prefill import attn256 as AP
 from artlite.prefill import attn256_split as SPA
 from artlite.prefill import gemm as PG
-from artlite.prefill.chunks import CHUNK_T, PIECE_BUDGET_S, ChunkPrefill, heads_ref, positions_bound
+from artlite.prefill.chunks import CHUNK_T, PIECE_BUDGET_S, SUB_T, ChunkPrefill, heads_ref, positions_bound
 from artlite.prefill.dflash import DFlashPrefill
 from artlite.prefill.drafter import DrafterPrefill
 from artlite.prefill.norm import PrefillNormOperator
@@ -329,12 +329,15 @@ class QwenPrefill(ChunkPrefill):
                 rots["o_attn"] = rot(K=cfg.num_attention_heads * AP.HD)
         return SimpleNamespace(
             plans=plans, whole=whole, d_pitch=dpt, f_part=f_part, rb_y=2 * COLS * dpt, rots=rots,
-            pn0=PrefillNormOperator(T=t, add=False, E=H, eps=eps, out_pitch=out, cols=cols, bf16=self.paro),
-            pn=PrefillNormOperator(T=t, E=H, eps=eps, d_pitch=dp, out_pitch=out, cols=cols, bf16=self.paro),
+            pn0=PrefillNormOperator(T=t, add=False, E=H, eps=eps, out_pitch=out, cols=cols, bf16=self.paro,
+                                    t_param=SUB_T),
+            pn=PrefillNormOperator(T=t, E=H, eps=eps, d_pitch=dp, out_pitch=out, cols=cols, bf16=self.paro,
+                                   t_param=SUB_T),
             # (an MoE layer's delta: rows of H)
-            pnm=PrefillNormOperator(T=t, E=H, eps=eps, out_pitch=out, cols=cols, bf16=self.paro) if dp else None,
+            pnm=PrefillNormOperator(T=t, E=H, eps=eps, out_pitch=out, cols=cols, bf16=self.paro,
+                                    t_param=SUB_T) if dp else None,
             pnd={P: PrefillNormOperator(T=t, E=H, eps=eps, d_pitch=dp, deltas=P, d_stride=f_part // 2, out_pitch=out,
-                                        cols=cols, bf16=self.paro)
+                                        cols=cols, bf16=self.paro, t_param=SUB_T)
                  for P in sorted({p.parts for p in plans.values() if p.parts > 1})})
 
     def _whole_plans(self, t: int, plans: dict[tuple[int, str], PG.PhasePlan], dpt: int
@@ -418,10 +421,10 @@ class QwenPrefill(ChunkPrefill):
         t = self._t(T)
         pk = {"pack": True} if packed else {"tree": True} if tree else {}
         ab = {"ab32": True} if self.paro else {}  # (a PARO checkpoint's alpha and beta: fp32 planes, ``image``'s PARO)
-        return (self._op(GP.GdnPrepOperator, lay, T=t, **pk, **ab),
+        return (self._op(GP.GdnPrepOperator, lay, T=t, t_param=SUB_T, t_max=SUB, **pk, **ab),
                 self._op(GP.GdnScanOperator, lay, T=T, sub=t, t_param=CHUNK_T, **pk),
                 self._op(GP.GdnOutOperator, lay, T=t, hslot=self.ov.hslot, cs_off=CS_OFF,
-                         gc_rows=3 if tree else self.max_t))
+                         gc_rows=3 if tree else self.max_t, t_param=SUB_T))
 
     def _split(self, T: int, packed: bool = False) -> bool:
         """Whether a chunk of size T runs the split attention."""
@@ -434,7 +437,7 @@ class QwenPrefill(ChunkPrefill):
             return self._op(AP.AttnPrepOperator, lay, T=SPLIT_PREP, head_bytes=self.hb,
                             cs_positions=self.pos_bound + SPLIT_PREP, qg=SPA.QG, kv_pad=self.prep_pad)
         return self._op(AP.AttnPrepOperator, lay, T=self._t(T), head_bytes=self.hb, cs_positions=self.pos_bound + SUB,
-                        kv_pad=self.prep_pad)
+                        kv_pad=self.prep_pad, t_param=SUB_T)
 
     def _rows(self) -> None:
         """Bytes per token of the chunk's buffers (G and A: per phase kind)."""
@@ -807,8 +810,7 @@ class QwenPrefill(ChunkPrefill):
         """The scratchpad parameters of a chunk of size T at position p0 with n valid tokens (their cos / sin from
         table row ``cs_row``, default p0; ``tree``: a tree chunk's)."""
         out = self.moe.params(T) if self.moe else {}
-        if self._chunk_t:
-            out[CHUNK_T] = T
+        out |= self.chunk_params(T)
         if self.gdn and not tree:  # (a tree chunk's GdnOut: the conv state at CVL's rows, no parameter)
             out[GP.CONV_OFF] = self._gdn_ops(self.sz[self._t(T)].plans[(self.gdn[0], "gdn_in")].layout, T)[2] \
                 .conv_offset(n)

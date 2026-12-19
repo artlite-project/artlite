@@ -20,7 +20,7 @@ from artlite.operators.fused import Library
 from artlite.operators.fused.design import without_sequences
 from artlite.prefill import attn256 as AP
 from artlite.prefill import gemm as PG
-from artlite.prefill.chunks import CHUNK_T
+from artlite.prefill.chunks import CHUNK_T, SUB_T
 from models.qwen35.image import QwenImage
 
 from .. import skeletons
@@ -191,12 +191,14 @@ def test_attn_prefill(size: str, T: int, pp: int, shared: bool) -> None:
     """AttnPrep then PrefillAttn (one fused runlist) over two chunks: the output panels against the exact attention
     of the cores' own operands (their Q panels, the cache they wrote, their sigmoid(gate): within 0.7%, the bfp16
     output and P panels; hi + lo P, ``pp`` 2: the output's rounding alone) and llama.cpp's attn_gated (~1% rms). The
-    1B: passes of 64 queries (one head per column). ``shared``: the passes from ``CHUNK_T``."""
+    1B: passes of 64 queries (one head per column). ``shared``: the passes from ``CHUNK_T``, the prep's loops from
+    ``SUB_T``."""
     from artlite.operators import bfp16
 
     n2 = 45
     s = _Setup(size, T, n2)
-    prep = AP.AttnPrepOperator(T=T, cfg=s.cfg, layout=s.lay, head_bytes=s.ash.head_bytes, cs_positions=MAX_POS)
+    prep = AP.AttnPrepOperator(T=T, cfg=s.cfg, layout=s.lay, head_bytes=s.ash.head_bytes, cs_positions=MAX_POS,
+                               t_param=SUB_T if shared else "")
     attn = AP.PrefillAttnOperator(T=T, cfg=s.cfg, head_bytes=s.ash.head_bytes, pp=pp, t_param=CHUNK_T if shared else "")
     fused = FusedOperator(name=f"attn_prefill{pp}", runlist=[(prep, "G", "CS", "NRM", "QS", "KV"), (attn, "QS", "KV", "A")],
                           input_args=["G", "CS", "NRM"], output_args=["A"]).compile()
@@ -205,7 +207,7 @@ def test_attn_prefill(size: str, T: int, pp: int, shared: bool) -> None:
     fused.get_buffer("KV")[:] = 0
     H, qc, hd = s.cfg.num_attention_heads, s.qc, AT.HD
     for t0, n in [(0, T), (T, n2)]:
-        _run(fused, prep.params(t0) | attn.params(t0) | attn.item_params(), s.G(t0, n))
+        _run(fused, prep.params(t0) | attn.params(t0) | attn.item_params() | prep.item_params(), s.G(t0, n))
         A = bfp16.from_panels(fused.get_buffer("A"), T, H * hd).reshape(T, H, hd)[:n]
         slots = _qs_slots(fused, T, qc, prep.qg)
         q = _q_panels(slots[:, :, 0]).transpose(0, 2, 1, 3, 4).reshape(H, T, hd)[:, :n] * (16 / np.log2(np.e))
@@ -710,15 +712,23 @@ def test_attn_qsa(T: int, p0: int, band: int, shared: bool) -> None:
 
 def test_shared_devices() -> None:
     """With ``t_param``, PrefillAttn's chunk sizes share one device (the designs differ in their runtime sequences
-    alone): passes of 32 and 64 queries (the 9B's, the 1B's), QSA's in window 0 and later (the 35B-A3B's)."""
+    alone): passes of 32 and 64 queries (the 9B's, the 1B's), QSA's in window 0 and later (the 35B-A3B's); and so do
+    AttnPrep's sub-chunk sizes."""
     def cfg(size: str) -> QwenConfig:
         return QwenConfig.from_gguf(GGUFFile(skeletons.path(qwen_gguf("Q4_K_M", size))))
 
     hb = 4096 * 9 * 16
     qsa = cfg("35B-A3B")
+    g = GGUFFile(skeletons.path(qwen_gguf("Q4_K_M", "9B")))
+    c9 = QwenConfig.from_gguf(g)
+    L = next(i for i, a in enumerate(c9.attention) if a)
+    img = QwenImage(g, c9, layers=[L], vocab=COLS * 64)
+    lay = PG.plan_phase(img, img.region(L, "attn_in"), 256, pitch=PG.phase_pitch(img, "attn_in", 256)).layout
     sets = [*([AP.PrefillAttnOperator(T=T, cfg=cfg(size), head_bytes=hb, t_param=CHUNK_T) for T in (256, 512, 1024)]
               for size in ("9B", "1B")),
             *([AP.PrefillAttnOperator(T=T, cfg=qsa, head_bytes=hb, qsa=kind, windows=windows, t_param=CHUNK_T)
-               for T in (256, 512, 1024)] for kind, windows in ((1, 4), (2, 16)))]
+               for T in (256, 512, 1024)] for kind, windows in ((1, 4), (2, 16))),
+            [AP.AttnPrepOperator(T=T, cfg=c9, layout=lay, head_bytes=hb, cs_positions=MAX_POS, kv_pad=192, t_param=SUB_T)
+             for T in (64, 128, 256)]]
     for ops in sets:
-        assert len({without_sequences(op.mlir_text()) for op in ops}) == 1, (ops[0].cfg.num_attention_heads, ops[0].qsa)
+        assert len({without_sequences(op.mlir_text()) for op in ops}) == 1, ops[0]._ctor
