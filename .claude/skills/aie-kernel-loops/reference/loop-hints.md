@@ -34,7 +34,7 @@ take integers (use the macros).
 | `AIE_LOOP_REALLOC_II_BIAS(N)` | `aie-realloc-ii-bias` | MinII bias in swpaware mode |
 | `AIE_LOOP_REG_REWRITE_{BASIC,LATENCYAWARE,SWPAWARE,SWPAWARE_AUTO}` | `aie-reg-rewrite-mode` | rewriting mode (0/2/3/4; default auto = 1) |
 | `AIE_LOOP_NO_PRESCHEDULER` | `aie-disable-prescheduler` | the pre-RA scheduler skips this single-block loop; the pipeliners still run (`AIE_PREPARE_FOR_POSTPIPELINING` skips it too, but also the pre-RA pipeliner) |
-| `AIE_LOOP_IGNORE_MEM_DEPS` | `aie-safe-to-ignore-memory-deps` | The scheduler ignores ALL memory dependences in this loop, including the compiler's own spill / reload pairs. Use it only for spill-free loops whose dependences you know are false (a spilling k=32 MAC loop miscompiled); prefer distinct `__restrict` helper parameters. |
+| `AIE_LOOP_IGNORE_MEM_DEPS` | `aie-safe-to-ignore-memory-deps` | The scheduler ignores the dependences between this loop's loads and stores (two stores keep their order), including the compiler's own spill / reload pairs. Use it only for spill-free loops whose dependences you know are false (a spilling k=32 MAC loop miscompiled); prefer distinct `__restrict` helper parameters. |
 | `AIE_LOOP_OLP_WAR_RENAME` | `aie-olp-war-rename` | WAR renaming in the epilogues of outer-loop-pipelined loops |
 | `AIE_LOOP_OUTER_PIPELINING` / `_NO_OUTER_PIPELINING` | `aie-enable-outer-loop-pipelining` | the IR outer-loop pipeliner (put it on the OUTER loop) |
 | `AIE_LOOP_OUTER_MIN_TRIP_COUNT(N)`, `_NO_SPLIT_PROLOGUE`, `_LEAN_STAGE0`, `_SPECULATIVE` | `aie-outer-loop-pipelining-*` | outer-loop pipeliner tuning |

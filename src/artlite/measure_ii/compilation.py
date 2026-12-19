@@ -37,7 +37,8 @@ class _Compilation:
 # probabilities. Metadata only: the code is the same.
 BRANCH_PROBABILITIES = ("-Xclang", "-fbasic-block-address-map", "-mllvm", "-pgo-analysis-map=br-prob")
 
-COMPILE_TIMEOUT = 120  # seconds (a fused library's translation unit takes ~30 s, ~45 s with 16 compiles at once)
+COMPILE_TIMEOUT = 240  # seconds (the largest translation unit, a Qwen4 prefill library's 585 KB, takes ~52 s alone,
+# over 120 s beside other builds on every core)
 
 
 def _run_compiler(command: list[str]) -> tuple[str, str, int]:

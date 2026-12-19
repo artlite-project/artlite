@@ -63,7 +63,9 @@ operator's time goes, restructurings for a loop at its bound, bank conflicts, pr
   pipeliner sees a loop-carried store -> load dependence (RecMII = the whole chain). GdnOut's loop over its tables and
   `y` in one workspace had RecMII equal to its 48-bundle body; as an `always_inline` helper with distinct parameters it
   reached II 14 (7713 -> 4565 cycles per call). An in-place pass got II 23 vs. 5. An in-place pass may take the same
-  buffer twice if every element's store depends on its load. A store that does not (zeros after the read) may be
+  buffer twice if every element's store depends on its load, and it should step two pointers: through one pointer
+  variable the load and the store share a register, and its update after the store feeds the next iteration's load
+  (HcMix's accumulator pass: II 27 with one pointer, 18 with `pl` and `ps`). A store that does not (zeros after the read) may be
   scheduled before the load: store it through the load's own pointer (the 8-slot `xacc` zeroed its rows through a
   second pointer in the same bundle as their loads, and the logits changed from run to run).
 - **DM-bank qualifiers** (`__aie_dm_resource_a/b/c/d`) go on every load pointer and must survive casts. They model bank

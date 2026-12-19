@@ -11,7 +11,10 @@ template <bool FIRST>
     const al::BV I = al::eye();
     al::BIn<aie_dm_resource::a> xi(xn);
     const uint8 __aie_dm_resource_b *__restrict pg = al::bank<aie_dm_resource::b>(sg);
-    float *__restrict pa = acc;
+    // the load and the store step their own pointers: on one shared register, the store's address reaches the next
+    // iteration's load through a register copy, a recurrence of II 27 instead of 18
+    const float *pl = acc;
+    float *ps = acc;
     const aie::vector<bfloat16, 64> qh = aie::broadcast<bfloat16, 64>({{ qh }}f);
     const aie::vector<bfloat16, 64> ql = aie::broadcast<bfloat16, 64>({{ ql }}f);
     AIE_LOOP_NO_UNROLL
@@ -25,10 +28,11 @@ template <bool FIRST>
                                                         aie::to_float<bfloat16>(b.template extract<32>(1)));
         const aie::vector<bfloat16, 64> s = aie::mac(aie::mul(g, qh), g, ql).template to_vector<bfloat16>();
         if constexpr (FIRST)
-            aie::store_v(pa, aie::mul(x, s).template to_vector<float>());
+            aie::store_v(ps, aie::mul(x, s).template to_vector<float>());
         else
-            aie::store_v(pa, aie::mac(aie::accum<accfloat, 64>(aie::load_v<64>(pa)), x, s).template to_vector<float>());
-        pa += 64;
+            aie::store_v(ps, aie::mac(aie::accum<accfloat, 64>(aie::load_v<64>(pl)), x, s).template to_vector<float>());
+        pl += 64;
+        ps += 64;
     }
 }
 }  // namespace

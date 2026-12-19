@@ -375,7 +375,7 @@ void {{ name }}(float *__restrict input, float *__restrict output)
     aie::set_rounding(aie::rounding_mode::conv_even);
     alignas(64) bfloat16 g[512], u[512], t[{{ table }}];
     {{ fn }}_table(t);
-    const aie::accum<accfloat, 64> one({{ fn }}_c(t + 192, 0));
+    const aie::accum<accfloat, 64> one({{ fn }}_c(t + 192, t + 192, 0));
     for (int i = 0; i < {{ ts // 2 }}; i += 512) {
         for (int j = 0; j < 512; j += 32) {
             aie::store_v(g + j, aie::accum<accfloat, 32>(aie::load_v<32>(input + i + j)).template to_vector<bfloat16>());
