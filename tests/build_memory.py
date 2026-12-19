@@ -39,10 +39,13 @@ def tree_rss(pid: int) -> int:
 
 
 def run(work: str, *, fused: bool, jobs: int) -> tuple[int, float]:
-    """aiecc on ``work``'s design.mlir with ``jobs`` threads: (its tree's peak RSS, seconds)."""
+    """aiecc on ``work``'s design.mlir with ``jobs`` threads: (its tree's peak RSS, seconds). A cache directory keeps
+    no build command: every fused build expands its PDI loads, and --allow-deadlock-prone-routing (the decode
+    overlays' packet flows) only lifts a refusal."""
     cmd = [toolchain.aiecc(), f"-j{jobs}", "--unified", f"--peano={toolchain.peano_dir()}",
-           *(f"-Xllc={flag}" for flag in CORE_LLC_FLAGS)]
-    cmd += (["--get-full-elf", "--get-scratchpad-parameters", "--full-elf-name", os.path.join(work, "out.elf")]
+           *(f"-Xllc={flag}" for flag in CORE_LLC_FLAGS), "--allow-deadlock-prone-routing"]
+    cmd += (["--expand-load-pdis", "--get-full-elf", "--get-scratchpad-parameters", "--full-elf-name",
+             os.path.join(work, "out.elf")]
             if fused else ["--get-pdi", "--get-npu-insts", "--pdi-name=main.pdi", "--npu-insts-name=insts.bin"])
     t0 = time.perf_counter()
     proc = subprocess.Popen([*cmd, os.path.join(work, "design.mlir")], cwd=work, stdout=subprocess.DEVNULL,
