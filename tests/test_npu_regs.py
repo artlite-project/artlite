@@ -96,10 +96,10 @@ def _switch(h: Header, module: str, tile: npu_regs.TileMap) -> None:
     assert h.span(prefix + "SLAVE_CONFIG_") == tile.slaves
     assert min(v for k, v in h.defs.items() if k.startswith(prefix + "SLAVE_") and k.endswith("_SLOT0")) == tile.slot0
     assert h.reg(prefix + "MASTER_CONFIG_NORTH0") == tile.north0_master
+    assert h.reg(prefix + "MASTER_CONFIG_TILE_CTRL") == tile.tile_ctrl_master
     if tile.south0_slave is not None:
         assert h.reg(prefix + "SLAVE_CONFIG_SOUTH_0") == tile.south0_slave
         assert h.reg(prefix + "SLAVE_SOUTH_0_SLOT0") == tile.south0_slots
-        assert h.reg(prefix + "MASTER_CONFIG_TILE_CTRL") == tile.tile_ctrl_master
     master = prefix + "MASTER_CONFIG_NORTH0"
     assert h.reg(master + "_MASTER_ENABLE_MASK") == npu_regs.SWITCH_ENABLE
     assert h.reg(master + "_PACKET_ENABLE_MASK") == npu_regs.SWITCH_PACKET

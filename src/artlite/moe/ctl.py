@@ -20,13 +20,14 @@ import numpy as np
 from aie.helpers.taplib import TensorAccessPattern
 
 from .. import _native, txn
+from ..npu_regs import SHIM_TILE
 from ..operators.fused.ctrlpkt import parity, slot
 
 CID, XID = 9, 3  # stream ids: control packets, the channel's data (as the decode overlay's: ``route``)
 # the control route on a shim's MM2S1 (stream-switch slave South 7; the configuration's: slot 0, the data's id -> arbiter
 # 0 -> North; its control-packet overlay: arbiter 5): slot 1 (CID) -> arbiter 1 -> master Tile_Ctrl, packet mode, the
 # header kept (AM029 PL_MODULE Stream_Switch_*)
-SW_SOUTH7_SLOT1, SW_MASTER_TILE_CTRL, CTL_ARB = 0x3F294, 0x3F000, 1
+SW_SOUTH7_SLOT1, SW_MASTER_TILE_CTRL, CTL_ARB = 0x3F294, SHIM_TILE.tile_ctrl_master, 1
 ROUTE = ((SW_SOUTH7_SLOT1, slot(CID, CTL_ARB)), (SW_MASTER_TILE_CTRL, 1 << 31 | 1 << 30 | 1 << 3 | CTL_ARB))
 NEXT_WORDS = 15  # (a block's tail: the next block's BD, whole, and its push)
 

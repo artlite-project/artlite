@@ -315,9 +315,9 @@ tokens, coherence) is in the **npu-overlay** skill. What it costs:
   segments (`fused.layout.SEGMENT_BYTES`); host-built transactions carry 64-bit addresses.
 - **`FusedOperator(expand_load_pdis=False)`** for a single-design ELF: the ConfigureOp is skipped when the PDI is
   unchanged (-0.28 ms per dispatch). For multi-design ELFs, keep the default.
-- **ConfigureOp cost** (in a library): ~0.1-0.13 µs per transaction operation (stream switch ports, core enables, the
-  shim), plus a few µs of packets per column; the PDI load's reset costs 37 µs, but only on the first configuration of a
-  piece. When program memory is loaded by control packets, size each design for its work, not for its configuration
+- **ConfigureOp cost** (in a library): ~0.06 µs per transaction operation, a write32 or a short blockwrite alike (a word
+  more costs next to nothing), and ~0.13 µs per maskwrite (operations injected into a 9B chunk's configurations), plus a
+  few µs of packets per column; the PDI load's reset costs 37 µs, but only on the first configuration of a piece. When program memory is loaded by control packets, size each design for its work, not for its configuration
   cost (Llama chunks of 64 / 128 tokens: GemmQ over 1-2-row GemmQd, the attention on 4 rows over 1, the norms on 4
   columns over 2: -10 to -12%); with blockwrites (~1.5 µs per KB), fewer cores would win on short prompts.
 - **An ELF's control code must fit its device's 64 MB heap** (each `FusedOperator` opens a separate device): a
@@ -348,6 +348,18 @@ tokens, coherence) is in the **npu-overlay** skill. What it costs:
   GEMM: 854 -> 306 operations; Llama 1B chunk of 128 tokens: 43 -> 31 ms; Gemma / Qwen chat TTFT: -20%). A slave port
   has 4 slots: match the ids above by a differing bit rather than one slot each. Firmware PDI loads
   (`expand_load_pdis=False`) are slower: +1.1 ms per switch.
+- **Write only what changes a register: the host knows the array's state.** Consecutive designs leave most stream
+  switch ports, slots, the shim's mux and the loader's BDs as the next one writes them, so the assembler drops the writes
+  of held values, cuts a blockwrite to its first to last changed word, and writes a known register's maskwrite as a
+  write32 (`fused.trim`, with the state after each configuration and its RunOps; Qwen3.5 9B's 256-token chunk 176.2 ->
+  174.0 ms, bit-identical); a core's enable after its control words went by packets is a write32 too (`ctrlpkt.split`),
+  and the RunOps' shim channel controller-id maskwrites, the same in every design, go after a piece's first
+  (`Run.controller_ids`: Qwen4's 256-token chunk 12,608 -> 88). Such tracking breaks wherever something besides the
+  transaction writes a register: the DMA advancing a BD's Iteration_Current (unknown after a BD with a wrap), and
+  control packets a RunOp streams into a TileControl port (the MoE work lists, `moe.ctl`, rewrite shim BDs 1-15: a trim
+  that assumed the loader's BDs held hung the next configuration's packet stream). After a design whose RunOps or
+  configuration enable a TileControl master, assume nothing (`trim.controls`). To find such waste, read the generated
+  control code op by op (`txn.op_offsets`; a quiet configuration and a RunOp of each class), not only the counts.
 - **A design that ends leaves its lock waits pending.** A core or DMA channel blocked on a lock when its design ends
   keeps its acquire pending in the lock's module: neither a core reset (Core_Control) nor a DMA channel reset cancels
   it, and the next design's first release of that lock goes to it. That object never reaches its consumer, which causes
@@ -364,11 +376,15 @@ tokens, coherence) is in the **npu-overlay** skill. What it costs:
   stops anywhere. A configuration pruned for a reset array then runs on a live one: a hang. A dispatch whose first
   configuration needs the reset therefore loads the other PDI first (`fused.program`; it costs 0.25 µs when that PDI is
   the last one loaded and the firmware skips it).
-- **Control code is the fixed cost of a small operator**: ~0.1 us per TXN operation (measured with injected write32s),
-  and an overlay operator issues 300-900 of them (memtile BDs and their address fields, shim BDs, address patches, queue
-  pushes, task waits): 35-65 us per operator before any data moves. The library assembler leaves out memtile BD writes
-  that the registers already hold (except BDs with an iteration, since the DMA advances word 6's current step): -24%. A
-  single-piece program that runs again reuses its assembled control code.
+- **Control code is the fixed cost of a small operator**: in a RunOp the firmware takes ~0.03 µs per write32, ~0.04 per
+  short blockwrite (~0.009 a word more), ~0.07 per maskwrite, ~0.09 per poll, ~0.17 per `update_from_scratchpad` and
+  ~0.02 per DDR patch (a 9B chunk's RunOps with injected operations; XRT runs a patch as 12 NOOPs, 0.35 µs), and an
+  overlay operator issues 300-900 operations (memtile BDs and their address fields, shim BDs, address patches, queue
+  pushes, task waits) before any data moves. A scratchpad parameter costs each RunOp an update and the cores' wait for
+  it: a library writes the values from the host instead (`bdelide.host_params`), and drops the DDR patches of the BD
+  addresses it writes itself (`program._cut`). The library assembler leaves out memtile BD writes that the registers
+  already hold (except BDs with an iteration, since the DMA advances word 6's current step): -24%. A single-piece
+  program that runs again reuses its assembled control code.
 - **Two cores on one object through shared memory**: post the other core's command and release it before computing your
   own half, or the halves run one after the other (a GEMV phase: 29 -> 47 GB/s).
 - **Separate hardware contexts** (e.g. decode + prefill designs) cost ~0.8-2.5 ms per switch. Share device buffers

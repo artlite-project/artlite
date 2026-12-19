@@ -745,11 +745,11 @@ def test_skip_known_bds():
 
     state = np.full((64, 384), -1, np.int64)
     r1 = run(0)
-    words, _, n = r1.emit(state)
-    assert len(words) == len(r1.words) and n == 3
-    words, bd_words, n = r1.emit(state)
-    assert np.array_equal(words, r1.words[-6:]) and n == 1 and bd_words[0] == 2
+    out = r1.emit(state)
+    assert len(out.words) == len(r1.words) and out.n_ops == 3
+    out = r1.emit(state)
+    assert np.array_equal(out.words, r1.words[-6:]) and out.n_ops == 1 and out.bd_words[0] == 2
     r3 = run(5 << 17)  # (Iteration_Wrap 5)
     for _ in range(2):
-        words, _, n = r3.emit(state)
-        assert len(words) == len(r3.words) and n == 3
+        out = r3.emit(state)
+        assert len(out.words) == len(r3.words) and out.n_ops == 3

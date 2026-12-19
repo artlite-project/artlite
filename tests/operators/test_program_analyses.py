@@ -1,12 +1,12 @@
 """The analyses the library program assembler runs on a configuration (operators/fused/: ``prune``, ``quiet``,
-``bdelide``) and the pieces a library keeps (``PieceCache``), on hand-built transactions (no NPU)."""
+``bdelide``, ``trim``) and the pieces a library keeps (``PieceCache``), on hand-built transactions (no NPU)."""
 
 import numpy as np
 import pytest
 
 from artlite import txn
-from artlite.npu_regs import CORE_TILE, MEM_TILE
-from artlite.operators.fused import ctrlpkt, program, quiet
+from artlite.npu_regs import CORE_TILE, MEM_TILE, SHIM_TILE
+from artlite.operators.fused import ctrlpkt, program, quiet, trim
 from artlite.operators.fused.library import PieceCache, _Piece
 from artlite.operators.fused.prune import prune
 
@@ -53,6 +53,19 @@ def test_prune_core_control() -> None:
     t.maskwrite32(core(CORE_TILE.control[0]), 1, 1)
     rest, _ = prune(t.words()[4:])
     assert [(op, v) for op, _, v in ops(rest)] == [(txn.OP_MASKWRITE, 1)]
+
+
+def test_split_core_enable() -> None:
+    """A core's control writes go to its packets as the values they leave; its enable stays in the transaction, as
+    the write of the value it leaves after them (a masked write without them)."""
+    t = txn.Txn()
+    for v, m in ((0, 1), (2, 2), (0, 2), (1, 1)):  # (aiecc's: disable, reset, unreset, enable)
+        t.maskwrite32(core(CORE_TILE.control[0]), v, m)
+    t.maskwrite32(txn.tile_address(0, 3, CORE_TILE.control[0]), 1, 1)  # (an enable alone)
+    rest, moved = ctrlpkt.split(t.words()[4:])
+    assert [(op, r, v) for op, r, v in ops(rest)] == [(txn.OP_WRITE, core(CORE_TILE.control[0]), 1),
+                                                      (txn.OP_MASKWRITE, txn.tile_address(0, 3, CORE_TILE.control[0]), 1)]
+    assert [(a, w.tolist()) for a, w in moved[(0, 2)]] == [(CORE_TILE.control[0], [v]) for v in (2, 2, 0)]
 
 
 def bd(lock: int, *, enable: bool = True, value: int = 1) -> dict[int, int]:
@@ -128,3 +141,110 @@ def test_piece_cache() -> None:
     cache.note_end(items, 0, 1, 0.5)
     cache.note_end(items, 0, 1, 0.7)
     assert cache.end(items, 0, 1) == 0.5 and cache.end(list(items), 0, 1) is None
+
+
+def test_host_params() -> None:
+    """A core's parameter sync (a write32 of 0 into its word, the firmware's add from the scratchpad) becomes one write32
+    whose value the host writes (its word and slot in ``params``; the BD address words after it moved); right after its
+    own design the RunOp leaves that write out (the lock write stays) and polls the queue before a shim push; a memory
+    tile BD left out moves the parameter words after it."""
+    from artlite.operators.fused.bdelide import Run, host_params
+
+    word, lock = core(0xEE00), core(CORE_TILE.locks[0] + 16 * 8)
+
+    def build(mem_bd: bool) -> tuple[Run, int, int]:  # (the RunOp, its shim BD's address word, its operations)
+        t = txn.Txn()
+        if mem_bd:
+            t.blockwrite(txn.tile_address(0, 1, MEM_TILE.bds[0]), [7, 0, 0, 0, 0, 0, 0, 0x8000])
+        t.write32(word, 0)
+        t._add([txn.OP_UPDATE | 3 << 8 | txn.UPDATE_INCR << 16, 0, word])  # (slot 3)
+        t.write32(lock, 1)
+        t.blockwrite(txn.tile_address(0, 0, txn.SHIM_BD0), [64, 0, 0, 0, 0, 0, 0, 0])
+        t.write32(txn.tile_address(0, 0, txn.QUEUE[txn.MM2S][0]), 0)
+        words = t.words()[4:]
+        bd = len(words) - 6 - 8 + 1
+        return Run(words, t.n_ops, np.array([bd])), bd, t.n_ops
+
+    raw, bd, n = build(False)
+    run = host_params(raw)
+    assert run.n_ops == n - 1 and run.bd_words[0] == bd - 3
+    (v, slot), = run.params
+    assert slot == 3 and v == 4 and run.words[v - 2] == word and [op for _, op in run.ops][:2] == [txn.OP_WRITE] * 2
+    again = run.guarded
+    assert len(again.params) == 0 and txn.OP_UPDATE not in [op for _, op in again.ops]
+    assert next(int(again.words[p + 2]) for p, op in again.ops if op == txn.OP_WRITE) == lock
+    assert again.n_ops == run.n_ops - 1 + 1 and again.bd_words[0] == run.bd_words[0] - 6
+    first = host_params(build(True)[0])
+    state = np.full((64, 384), -1, np.int64)
+    assert first.emit(state) is first
+    out = first.emit(state)  # (the memory tile BD: held)
+    assert out.n_ops == first.n_ops - 1 and out.params[0, 0] == v and out.bd_words[0] == run.bd_words[0]
+
+
+def test_controller_ids() -> None:
+    """A RunOp's maskwrites of its shim channels' controller ids, and the RunOp without them (its BD address words
+    moved back); one without any is itself."""
+    from artlite.operators.fused.bdelide import Run
+
+    t = txn.Txn()
+    t.maskwrite32(txn.tile_address(0, 0, txn.CTRL[txn.S2MM][0]), txn.CONTROLLER_ID << 8, 0x1F00)
+    t.blockwrite(txn.tile_address(0, 0, txn.SHIM_BD0), [64, 0, 0, 0, 0, 0, 0, 0])
+    t.maskwrite32(txn.tile_address(1, 0, txn.CTRL[txn.MM2S][1]), txn.CONTROLLER_ID << 8, 0x1F00)
+    t.write32(txn.tile_address(0, 0, txn.QUEUE[txn.S2MM][0]), 0)
+    words = t.words()[4:]
+    run = Run(words, t.n_ops, np.array([7 + 4]))  # (the BD's first word)
+    ids, bare = run.controller_ids
+    assert ids == {(txn.tile_address(0, 0, txn.CTRL[txn.S2MM][0]), 0xF00, 0x1F00),
+                   (txn.tile_address(1, 0, txn.CTRL[txn.MM2S][1]), 0xF00, 0x1F00)}
+    assert [op for _, op in bare.ops] == [txn.OP_BLOCKWRITE, txn.OP_WRITE] and bare.n_ops == t.n_ops - 2
+    assert bare.bd_words[0] == 4 and bare.words[bare.bd_words[0]] == 64
+    assert bare.controller_ids == (frozenset(), bare)
+
+
+def test_trim() -> None:
+    """A configuration on known registers: a port blockwrite keeps its words from the first to the last that changes,
+    a maskwrite of a known register becomes the write of its value or goes (on an unknown one it stays), a register
+    written twice is compared with its first write, a shim BD's iteration word with a wrap is unknown after it,
+    untracked operations stay; what it leaves is what the untrimmed configuration leaves; an enabled TileControl master
+    port is seen in writes and in values."""
+    masters = core(CORE_TILE.masters[0])
+    mux, bd = txn.tile_address(0, 0, 0x1F000), txn.tile_address(0, 0, txn.SHIM_BD0)
+    t = txn.Txn()
+    vals = [0] * 23
+    vals[0], vals[1], vals[3], vals[9] = 5, 6, 9, 7  # (known: 5 at 0, 0 elsewhere: words 1 .. 9 written)
+    t.blockwrite(masters, vals)
+    t.write32(core(CORE_TILE.program[0]), 0x1234)  # (untracked)
+    t.write32(mux, 0x400)
+    t.maskwrite32(mux, 0x400, 0xC00)  # (holds it: goes)
+    t.maskwrite32(mux, 0x4000, 0xC000)  # (becomes a write of 0x4400)
+    t.maskwrite32(mux + 4, 0x10, 0x30)  # (the demux: unknown, stays)
+    t.blockwrite(bd, [64, 0, 0, 0, 0, 0, 1 << 20, 0])  # (an iteration wrap: word 6 unknown after it)
+    t.write32(masters + 4, 6)  # (its first write's value: goes)
+    cfg = np.concatenate([np.array([txn.OP_LOAD_PDI, 0, 0, 0], np.uint32), t.words()[4:]])
+    known = trim.without(trim.reset(), [])
+    known[trim.index(np.array([masters]))] = 5
+    parsed = trim.parse(cfg)
+    words, n = trim.trim(cfg, parsed, known)
+    body = words[4:]
+    got = [(op, int(body[p + 2]), body[p + 4:p + (int(body[p + 3]) >> 2 if op == txn.OP_BLOCKWRITE else 5)].tolist())
+           for p, op in txn.op_offsets(body)]
+    assert got == [(txn.OP_BLOCKWRITE, masters + 4, [6, 0, 9, 0, 0, 0, 0, 0, 7]),
+                   (txn.OP_WRITE, core(CORE_TILE.program[0]), [0x1234]),
+                   (txn.OP_WRITE, mux, [0x400]),
+                   (txn.OP_WRITE, mux, [0x4400]),
+                   (txn.OP_MASKWRITE, mux + 4, [0x10]),
+                   (txn.OP_BLOCKWRITE, bd, [64, 0, 0, 0, 0, 0, 1 << 20, 0])], got
+    assert n == 1 + len(got)
+    after = trim.left(cfg, parsed, known)
+    ix = lambda r: int(trim.index(np.array([r]))[0])
+    assert after[ix(masters)] == 5 and after[ix(masters + 4)] == 6 and after[ix(masters + 36)] == 7
+    assert after[ix(mux)] == 0x4400 and after[ix(mux + 4)] == trim.UNKNOWN
+    assert after[ix(bd + 24)] == trim.UNKNOWN and after[ix(bd)] == 64 and after[ix(bd + 4)] == 0
+    assert (trim.left(words, trim.parse(words), known) == after).all()  # (the trimmed one leaves the same)
+    ctl = txn.tile_address(0, 0, SHIM_TILE.tile_ctrl_master)  # (an enabled TileControl master: control packets)
+    t = txn.Txn()
+    t.write32(ctl, 0xC0000009)
+    assert trim.controls(t.words()[4:]) and not trim.controls(body)
+    values = after.copy()
+    values[ix(ctl)] = 0x80000000
+    assert trim.controls(body[:0], values) and not trim.controls(body[:0], after)

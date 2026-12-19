@@ -1,74 +1,129 @@
-"""The RunOp of a library entry (``Run``): its control code, as it runs again right after its own design (``guarded``)
-and without the memory-tile BD writes the registers already hold (``emit``)."""
+"""The RunOp of a library entry (``Run``): its control code with the cores' parameter words written by the host
+(``host_params``), as it runs again right after its own design (``guarded``: task queue polls, no parameter writes),
+without its shim channels' controller-id writes (``controller_ids``) and without the memory-tile BD writes the
+registers already hold (``emit``)."""
 
 from __future__ import annotations
 
 import functools
-from dataclasses import dataclass
+import itertools
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from ... import txn
-from ...npu_regs import MEM_TILE
+from ...npu_regs import CORE_TILE, MEM_TILE
 
 _QUEUE_STATUS = {q: s for d in txn.QUEUE for q, s in zip(txn.QUEUE[d], txn.QUEUE_STATUS[d])}
+_SHIM_CTRL = frozenset(r for d in txn.CTRL for r in txn.CTRL[d])  # (the shim's DMA channel control registers)
 _QUEUE_FULL = txn.QUEUE_DEPTH << 20  # (Task_Queue_Size, bits 22:20)
+
+
+def _no_params() -> np.ndarray:
+    return np.zeros((0, 2), np.int64)
 
 
 @dataclass(eq=False)
 class Run:
-    """A RunOp's control code: its words, its operation count, and the word of each data BD's address (bits 31:2;
-    the next word's low half: bits 47:32)."""
+    """A RunOp's control code: its words, its operation count, the word of each data BD's address (bits 31:2; the next
+    word's low half: bits 47:32), and per core parameter word the host writes (``host_params``) the word of its value
+    and its scratchpad slot."""
 
     words: np.ndarray
     n_ops: int
     bd_words: np.ndarray
+    params: np.ndarray = field(default_factory=_no_params)
 
     @functools.cached_property
     def ops(self) -> list[tuple[int, int]]:
         return txn.op_offsets(self.words)
 
+    def _without(self, keep: np.ndarray, n_ops: int) -> Run:
+        """This RunOp with only the words of ``keep`` (whole operations; ``n_ops`` left)."""
+        shift = np.cumsum(~keep)  # (words dropped up to each word: a kept word moves back by as many)
+        return Run(self.words[keep], n_ops, self.bd_words - shift[self.bd_words],
+                   np.stack([self.params[:, 0] - shift[self.params[:, 0]], self.params[:, 1]], axis=1))
+
     @functools.cached_property
     def guarded(self) -> Run:
         """This RunOp as it runs again right after its own design: a poll for a free slot in the channel's task queue
         before each shim task push (the previous run's unawaited tasks may still be queued, and a push onto a full
-        queue is dropped; aiecc inserts these polls where its queue model cannot rule that out)."""
-        parts, cuts, last = [], [], 0
-        for p, op in self.ops:
-            reg = int(self.words[p + 2]) if op == txn.OP_WRITE else 0
+        queue is dropped; aiecc inserts these polls where its queue model cannot rule that out), and without its writes
+        of the cores' parameter words (``params``), which hold a dispatch's one value per parameter since the
+        configuration. The parameter syncs' lock writes stay: a core that waits for its parameters per item takes one
+        per run."""
+        w, keep = self.words, np.ones(len(self.words), bool)
+        for v in self.params[:, 0]:
+            keep[v - 4:v + 2] = False  # (the write32: value at word 4 of 6)
+        run = self._without(keep, self.n_ops - len(self.params)) if len(self.params) else self
+        w = run.words
+        parts, at, last = [], [], 0
+        for p, op in run.ops:
+            reg = int(w[p + 2]) if op == txn.OP_WRITE else 0
             if op != txn.OP_WRITE or txn.address_row(reg) != 0 or (status := _QUEUE_STATUS.get(reg & 0xFFFFF)) is None:
                 continue
-            parts += [self.words[last:p],
+            parts += [w[last:p],
                       np.array([txn.OP_MASKPOLL, 0, (reg & ~0xFFFFF) | status, 0, 0, _QUEUE_FULL, 28], np.uint32)]
-            cuts.append(p)
+            at.append(p)
             last = p
-        parts.append(self.words[last:])
-        shift = 7 * np.searchsorted(np.asarray(cuts, np.int64), self.bd_words, side="right")
-        return Run(np.concatenate(parts), self.n_ops + len(cuts), self.bd_words + shift)
+        parts.append(w[last:])
+        shift = 7 * np.searchsorted(np.asarray(at, np.int64), run.bd_words, side="right")
+        return Run(np.concatenate(parts), run.n_ops + len(at), run.bd_words + shift)
+
+    @functools.cached_property
+    def controller_ids(self) -> tuple[frozenset[tuple[int, int, int]], Run]:
+        """Its maskwrites of a shim DMA channel's controller id ((register, value, mask): aiecc's before the channel's
+        tasks, ``txn.CONTROLLER_ID`` in every design), and this RunOp without them, for a program that wrote them since
+        the array reset (no configuration writes those registers, nor do control packets: ``Assembler``)."""
+        w, keep, ids = self.words, np.ones(len(self.words), bool), set()
+        for p, op in self.ops:
+            if op == txn.OP_MASKWRITE and txn.address_row(reg := int(w[p + 2])) == 0 and reg & 0xFFFFF in _SHIM_CTRL \
+                    and int(w[p + 5]) == 0x1F00:
+                ids.add((reg, int(w[p + 4]), 0x1F00))
+                keep[p:p + 7] = False
+        return frozenset(ids), (self._without(keep, self.n_ops - int((~keep).sum()) // 7) if ids else self)
 
     @functools.cached_property
     def _bd_units(self) -> _BdUnits:
         return _bd_units(self.words, self.ops)
 
-    def emit(self, state: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
-        """(words, BD address words, operation count) of this RunOp without its memory-tile BD writes whose registers
-        already hold their values. ``state``: per column and BD register word, the value since the last configuration
-        (-1: unknown); updated."""
+    def emit(self, state: np.ndarray) -> Run:
+        """This RunOp without its memory-tile BD writes whose registers already hold their values. ``state``: per
+        column and BD register word, the value since the last configuration (-1: unknown); updated."""
         units = self._bd_units
         if not len(units.start):
-            return self.words, self.bd_words, self.n_ops
+            return self
         held = (state[units.col, units.reg] == units.val) & (units.val >= 0)
         state[units.col[units.last], units.reg[units.last]] = units.val[units.last]
         if units.dup:
-            return self.words, self.bd_words, self.n_ops
+            return self
         drop = np.minimum.reduceat(held, units.first).astype(bool)
         if not drop.any():
-            return self.words, self.bd_words, self.n_ops
+            return self
         keep = np.ones(len(self.words), bool)
         for s, e in zip(units.start[drop], units.end[drop]):
             keep[s:e] = False
-        shift = np.cumsum(~keep)
-        return self.words[keep], self.bd_words - shift[self.bd_words], self.n_ops - int(units.nops[drop].sum())
+        return self._without(keep, self.n_ops - int(units.nops[drop].sum()))
+
+
+def host_params(run: Run) -> Run:
+    """``run`` with each sync of a core's parameter word (aiecc's: a write32 of 0, then the firmware's add of the value
+    from the scratchpad, ``txn.OP_UPDATE``, which reads the host's scratchpad: ~0.17 us, against 0.04 for a write32)
+    as one write32 whose value the host writes at each dispatch (``params``: ``Library``): the slot's scratchpad word
+    (the parameter's value << 2, ``ParameterScratchpad``), which the update leaves in the core's word."""
+    ops, w = run.ops, run.words
+    keep, params = np.ones(len(w), bool), []
+    for (p, op), (q, nxt) in itertools.pairwise(ops):
+        if op != txn.OP_WRITE or nxt != txn.OP_UPDATE:
+            continue
+        reg = int(w[p + 2])
+        if txn.address_row(reg) >= 2 and (reg & 0xFFFFF) < CORE_TILE.data_bytes and w[p + 4] == 0 \
+                and w[q + 2] == reg and (w[q] >> 16 & 0xFF) == txn.UPDATE_INCR:
+            keep[q:q + 3] = False
+            params.append((p + 4, int(w[q]) >> 8 & 0xFF))
+    if not params:
+        return run
+    return replace(run, params=np.array(params, np.int64))._without(keep, run.n_ops - len(params))
 
 
 @dataclass(eq=False)

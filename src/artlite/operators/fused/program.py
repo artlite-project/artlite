@@ -10,8 +10,12 @@ configuration only where the previous item is of another design:
   piece: 0.25 us), so that its own load resets whatever ran before (a piece assembled and never dispatched, one a
   TDR stopped, another context's, a fresh context: neither PDI loaded yet);
 - a RunOp again right after its own design: the form with a poll for a free task-queue slot before each shim task
-  push (``Run.guarded``);
-- memory-tile BDs the registers already hold since the last configuration left out (``Run.emit``);
+  push, without the scratchpad parameters' writes into the cores, which still hold them (``Run.guarded``);
+- memory-tile BDs the registers already hold since the last configuration left out (``Run.emit``), and the shim
+  channels' controller ids the program wrote since the last array reset (``Run.controller_ids``);
+- each configuration without its writes of values the stream switch ports, slots, shim mux and shim BDs hold after the
+  previous configuration and its design's RunOps (``trim``, cached per pair of entries: ``Assembler._trim``; Qwen3.5
+  9B's 256-token chunk 176.2 -> 174.0 ms);
 - the configurations without the writes their PDI load's array reset makes redundant, a tile's stream switch ports
   as blockwrites (``prune``: 57% fewer configuration operations in a Llama prefill chunk, -6% time at 1K tokens);
 - the cores' program and data memory by control packets where they cost less than blockwrites (``ctrlpkt``: a Llama
@@ -39,8 +43,8 @@ import numpy as np
 
 from ... import settings, txn
 from ...npu_regs import CORE_CONTROL_RESET, CORE_TILE, MEM_TILE, tile_map
-from . import ctrlpkt, quiet, repeat
-from .bdelide import Run
+from . import ctrlpkt, quiet, repeat, trim
+from .bdelide import Run, host_params
 from .elf import ShimBd
 from .prune import prune
 
@@ -89,7 +93,16 @@ def _cut(code: np.ndarray, bds: Sequence[ShimBd], slots: Sequence[Slot]
     """A library ELF's control program (patched, 32-bit words) -> its header, its preamble (the operations before the
     first PDI load: the scratchpad's creation), one ``Block`` per entry and the two PDI loads its configurations
     alternate between; the closing configuration after the last entry, which enables no core, left out. ``bds``: its
-    data BDs, ``slots``: where the ELF placed each entry's arguments."""
+    data BDs, ``slots``: where the ELF placed each entry's arguments. Its DDR patches go, and the no-ops XRT's form puts
+    in their place (``txn.without_ddr_patches``): aiebu made each patch a relocation of the BD before it, which the
+    host resolves and the firmware skips (0.018 us each, as 12 no-ops on XRT 0.35 us). The RunOps' parameter syncs
+    into the cores become host writes (``bdelide.host_params``)."""
+    keep = np.ones(len(code), bool)
+    for p, op in txn.op_offsets(code[4:]):
+        if op in (txn.OP_DDR_PATCH, txn.OP_NOOP):
+            keep[4 + p:4 + p + (int(code[5 + p]) // 4 if op == txn.OP_DDR_PATCH else 1)] = False
+    moved = np.cumsum(keep) - 1  # (each kept word's index after)
+    code = code[keep]
     ops = [(p + 4, op) for p, op in txn.op_offsets(code[4:])]
     starts = [p for p, _ in ops] + [len(code)]
     loads = [i for i, (_, op) in enumerate(ops) if op == txn.OP_LOAD_PDI] + [len(ops)]
@@ -108,7 +121,7 @@ def _cut(code: np.ndarray, bds: Sequence[ShimBd], slots: Sequence[Slot]
     for i in sorted(range(len(slots)), key=lambda i: slots[i][0]):
         by_entry.setdefault(slots[i][2], []).append(i)
     slot_starts = np.array([s[0] for s in slots], np.int64)
-    bd_at = np.array([bd.offset // 4 + 1 for bd in bds], np.int64)  # (the address word)
+    bd_at = moved[np.array([bd.offset // 4 + 1 for bd in bds], np.int64)]  # (the address word)
     bd_start = np.array([bd.start for bd in bds], np.int64)
     designs: dict[bytes, int] = {}  # configuration (after its PDI load) and its packets -> the first entry with them
     blocks: list[Block] = []
@@ -135,7 +148,7 @@ def _cut(code: np.ndarray, bds: Sequence[ShimBd], slots: Sequence[Slot]
             rest = np.concatenate([pre, rest])
             packets = [(4 + w, p) for w, p in at]
         config = np.concatenate([code[lo:lo + 4], rest])
-        run = Run(code[mid:hi].copy(), b - r, bd_at[sel] - mid)
+        run = host_params(Run(code[mid:hi].copy(), b - r, bd_at[sel] - mid))
         bd_arg, bd_rel = np.array([slots[i][3] for i in k], np.int64), bd_start[sel] - slot_starts[k]
         if (regions := repeat.find(run, bd_arg, bd_rel)) is not None:
             run, bd_arg, bd_rel = repeat.expand(regions, 0, np.zeros(1 + int(bd_arg.max(initial=0)), np.int64))
@@ -159,6 +172,7 @@ class Assembler:
         # the second, as aiecc starts)
         self.parity = 1
         self.item_ops: list[int] = []  # (the last ``assemble``'s operation count through the end of each of its items)
+        self.params = np.zeros((0, 2), np.int64)  # (the last ``assemble``'s core parameter words: ``assemble``)
         self.reuse = quiet_enabled() and census is not None  # (configurations without the array reset: ``Quiet``)
         # (per entry: its cores that acquire a neighbour's lock, and those (tile, lock))
         self._neighbours = {e: (frozenset(t for t, _, _ in v), frozenset((lt, k) for _, lt, k in v))
@@ -173,6 +187,12 @@ class Assembler:
                 if (key := p.tobytes()) not in self._offsets:
                     self._offsets[key] = self.packet_bytes
                     self.packet_bytes += len(key)
+        self._parsed: dict[tuple[int, bool], trim.Parsed] = {}  # ((entry, with the reset) -> its configuration's)
+        self._entries = len(self.blocks)  # (the runlist's; ``variant`` appends)
+        self._run_writes: dict[int, np.ndarray] = {}  # (per design: ``_voided``)
+        self._after: dict[tuple[int, bool], np.ndarray] = {}
+        self._trimmed: dict[tuple[tuple[int, bool] | None, int], tuple[np.ndarray, int]] = {}
+        self._address(0)  # (until ``place``: the packets' offsets, so that distinct packet BDs differ)
 
     def variant(self, e: int, n: int, strides: np.ndarray) -> int:
         """The block of entry ``e`` with each repeat region n times (``repeat.expand``; ``strides``: bytes per copy, per
@@ -192,11 +212,61 @@ class Assembler:
         address ``address``) and their shim BDs' addresses into the configurations."""
         for data, off in self._offsets.items():
             view[off // 4:off // 4 + len(data) // 4] = np.frombuffer(data, np.uint32)
+        self._address(address)
+
+    def _address(self, address: int) -> None:
+        """Write the packets' shim BD addresses (the packet buffer at ``address``) into the configurations; the trimmed
+        ones (``_trim``: copies) are made again."""
         for cfg, packets in [(b.config, b.packets) for b in self.blocks] + \
                             [(b.quiet.config, b.quiet.packets) for b in self.blocks if b.quiet is not None]:
             for w, p in packets:
                 a = address + self._offsets[p.tobytes()]
                 cfg[w], cfg[w + 1] = a & 0xFFFFFFFF, a >> 32
+        self._parsed.clear()
+        self._after.clear()
+        self._trimmed.clear()
+
+    def _config(self, e: int, reset: bool) -> tuple[np.ndarray, trim.Parsed]:
+        """Entry ``e``'s configuration with the array reset or its ``Quiet``, and ``trim.parse`` of it."""
+        blk = self.blocks[e]
+        cfg = blk.config if reset else blk.quiet.config
+        if (parsed := self._parsed.get((blk.entry, reset))) is None:
+            parsed = self._parsed[(blk.entry, reset)] = trim.parse(cfg)
+        return cfg, parsed
+
+    def _voided(self, design: int) -> np.ndarray:
+        """The tracked registers (``trim``) a design's RunOps leave unknown: those they write, every one where a
+        TileControl master port is enabled while they run (by the design's configuration or by a RunOp: control
+        packets write registers then, ``trim.controls``)."""
+        if (out := self._run_writes.get(design)) is None:
+            es = [e for e, b in enumerate(self.blocks[:self._entries]) if b.design == design]
+            runs = [self.blocks[e].regions.run if self.blocks[e].regions is not None else self.blocks[e].run
+                    for e in es]
+            if any(trim.controls(r.words) for r in runs) or \
+                    trim.controls(runs[0].words[:0], trim.left(*self._config(es[0], True), trim.unknown())):
+                out = np.arange(trim.N_REGS)
+            else:
+                out = np.unique(np.concatenate([trim.writes(r.words) for r in runs]))
+            self._run_writes[design] = out
+        return out
+
+    def _known(self, conf: tuple[int, bool]) -> np.ndarray:
+        """What the tracked registers (``trim``) hold after the configuration ``conf`` (its entry, whether the one with
+        the array reset) and its design's RunOps."""
+        if (known := self._after.get(conf)) is None:
+            e, reset = conf
+            left = trim.left(*self._config(e, reset), trim.reset() if reset else trim.unknown())
+            known = self._after[conf] = trim.without(left, self._voided(self.blocks[e].design))
+        return known
+
+    def _trim(self, conf: tuple[int, bool] | None, e: int) -> tuple[np.ndarray, int]:
+        """Entry ``e``'s configuration without the writes of values its registers hold (``trim``; its words and
+        operation count): after the configuration ``conf`` (``_known``), its ``Quiet``; None: the one with the array
+        reset."""
+        if (out := self._trimmed.get((conf, e))) is None:
+            known = trim.reset() if conf is None else self._known(conf)
+            out = self._trimmed[(conf, e)] = trim.trim(*self._config(e, conf is None), known)
+        return out
 
     def _configure(self, e: int, prev: int | None) -> bool:
         """Whether item ``e`` after item ``prev`` takes its design's configuration."""
@@ -245,34 +315,51 @@ class Assembler:
         return True
 
     def assemble(self, items: Sequence[Item]) -> np.ndarray:
-        """A control program (a TXN) of the items; advances ``parity``; ``item_ops`` holds where each item ends."""
+        """A control program (a TXN) of the items; advances ``parity``; ``item_ops`` holds where each item ends,
+        ``params`` the word of each core parameter value the host writes and its scratchpad slot (``bdelide.Run``)."""
         parts, n_ops, prev = [self.header, self.preamble], len(self.preamble) // 4, None  # (CREATE_SCRATCHPAD: 4 words)
         self.item_ops = ends = []
+        size, params = self.header.size + self.preamble.size, []
         state = np.full((64, (MEM_TILE.bds[1] - MEM_TILE.bds[0]) // 4), -1, np.int64)  # (per column: the BDs held)
         ports: dict[int, dict[int, int]] = {}  # (the port configurations since the last array reset, per tile)
+        conf: tuple[int, bool] | None = None  # (the last configuration's entry, whether with the reset: ``_trim``)
+        ids: set[tuple[int, int, int]] = set()  # (the shim channels' controller ids since the last array reset)
         for e, addrs in items:
             blk = self.blocks[e]
             configure = self._configure(e, prev)
             if configure and self._quiet(prev, e, ports):
                 pre, n_pre = self._before(prev, e)
-                parts += [self.loadpdi[self.parity ^ 1], pre, blk.quiet.config[4:]]  # (the PDI loaded last: skipped)
-                n_ops += blk.quiet.n_config + n_pre
+                cfg, n_cfg = self._trim(conf, e)
+                parts += [self.loadpdi[self.parity ^ 1], pre, cfg[4:]]  # (the PDI loaded last: skipped)
+                size += parts[-3].size + pre.size + parts[-1].size
+                n_ops += n_cfg + n_pre
                 for tile, regs in blk.quiet.ports.items():
                     ports.setdefault(tile, {}).update(regs)
                 state[:] = -1
+                conf = (e, False)
             elif configure:
-                cfg = blk.config.copy()
+                cfg, n_cfg = self._trim(None, e)
+                cfg = cfg.copy()
                 cfg[:4] = self.loadpdi[self.parity]
                 if prev is None:  # (a piece's first: the other PDI loaded first, so that this load is never skipped)
                     parts.append(self.loadpdi[self.parity ^ 1])
+                    size += parts[-1].size
                     n_ops += 1
                 self.parity ^= 1
                 parts.append(cfg)
-                n_ops += blk.n_config
+                size += cfg.size
+                n_ops += n_cfg
                 ports = {tile: dict(regs) for tile, regs in blk.ports.items()}
                 state[:] = -1
-            words, bd_words, n = (blk.run if configure else blk.run.guarded).emit(state)
-            words = words.copy()
+                conf = (e, True)
+                ids.clear()
+            run = blk.run if configure else blk.run.guarded
+            written, bare = run.controller_ids
+            if written <= ids:
+                run = bare
+            ids |= written
+            run = run.emit(state)
+            words, bd_words = run.words.copy(), run.bd_words
             addr = np.asarray(addrs, np.int64)[blk.bd_arg] + blk.bd_rel
             if addr.size and (addr.min() < 0 or addr.max() >= 1 << 48):
                 raise txn.HardwareLimitError(f"item {len(ends)} (entry {e}): BD addresses {int(addr.min()):#x} .. "
@@ -280,11 +367,14 @@ class Assembler:
             words[bd_words] = (addr & 0xFFFFFFFC).astype(np.uint32)
             words[bd_words + 1] = (words[bd_words + 1] & 0xFFFF0000) | (addr >> 32).astype(np.uint32)
             parts.append(words)
-            n_ops += n
+            params.append(run.params + [size, 0])
+            size += words.size
+            n_ops += run.n_ops
             ends.append(n_ops)
             prev = e
         out = np.concatenate(parts)
         out[2], out[3] = n_ops, 4 * out.size
+        self.params = np.concatenate(params) if params else np.zeros((0, 2), np.int64)
         return out
 
     def bounds(self, items: Sequence[Item], splits: Collection[int], limit: int = PIECE_BYTES) -> list[int]:

@@ -46,13 +46,16 @@ DDR_AIE_ADDR_OFFSET = 0x80000000  # device address of a host buffer = its paddr 
 
 # opcodes
 OP_WRITE, OP_BLOCKWRITE, OP_MASKWRITE, OP_MASKPOLL, OP_TCT, OP_DDR_PATCH = 0, 1, 3, 4, 0x80, 0x81
-OP_NOOP, OP_LOAD_PDI, OP_CREATE_SCRATCHPAD = 5, 8, 10
+OP_NOOP, OP_LOAD_PDI, OP_CREATE_SCRATCHPAD = 5, 8, 10  # (a PDI load's id: word 0 bits 31:16, not in words 1 .. 3)
+# a register (pair) updated from a scratchpad parameter: word 0 bits 15:8 the parameter's slot, 23:16 the function
+# (UPDATE_INCR: the value added), word 2 the register's address
+OP_UPDATE, UPDATE_INCR = 12, 1
 # words of the fixed-size operations (a blockwrite and the custom operations, 0x80 on, carry their byte size)
 _OP_WORDS = {OP_WRITE: 6, OP_MASKWRITE: 7, OP_MASKPOLL: 7, OP_NOOP: 1, 6: 1, 7: 7, OP_LOAD_PDI: 4,
-             OP_CREATE_SCRATCHPAD: 4, 12: 3}
+             OP_CREATE_SCRATCHPAD: 4, OP_UPDATE: 3}
 _OP_NAMES = {OP_WRITE: "write32", OP_BLOCKWRITE: "blockwrite", OP_MASKWRITE: "maskwrite32", OP_MASKPOLL: "maskpoll32",
              OP_TCT: "sync", OP_DDR_PATCH: "patch", OP_NOOP: "noop", OP_LOAD_PDI: "load_pdi",
-             OP_CREATE_SCRATCHPAD: "create_scratchpad"}
+             OP_CREATE_SCRATCHPAD: "create_scratchpad", OP_UPDATE: "update_from_scratchpad"}
 
 # shim tile DMA registers (row 0)
 SHIM_BD0 = 0x1D000
@@ -480,6 +483,8 @@ def decode(words: np.ndarray) -> list[tuple[str, dict[str, int]]]:
                       "nrow": (b >> 8) & 0xFF, "ncol": (b >> 16) & 0xFF, "channel": b >> 24}
         elif op == OP_DDR_PATCH:
             fields = {"addr": int(w[p + 6]), "arg": int(w[p + 8]), "offset": int(w[p + 10]) | (int(w[p + 11]) << 32)}
+        elif op == OP_UPDATE:
+            fields = {"addr": int(w[p + 2]), "slot": int(w[p]) >> 8 & 0xFF, "func": int(w[p]) >> 16 & 0xFF}
         else:
             fields = {}
         out.append((_OP_NAMES.get(op, f"op{op:#x}"), fields))

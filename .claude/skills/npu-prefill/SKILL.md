@@ -82,10 +82,14 @@ movement, **aie-kernel-perf-optimization**.
   its cores' loop counts reads them from `CHUNK_T` (`prefill.chunks`: the program's T, which the model's `params` sets;
   the operator declares it in `item_params`, and `ChunkPrefill._reads_chunk_t` checks that every item reads it as its
   chunk's T, never a sub-chunk's): `t_param` on the attention, QSA, GDN scan and combine operators, `mc_param` /
-  `mc_unit` on GEMMs (`ceildiv_i32` for a unit below the MAC step, `div_i32` for powers of two). Its sizes then share
-  one device while each keeps its own runtime sequence (BDs, lengths, addresses), and the outputs stay bit-identical.
-  Where BD counts or memtile walks change with T (a `repeatCount`, a pool size), give the sizes separate T-groups, not
-  a parameter. A device per T took Qwen4 + DFlash2's library to 418 devices (121 MB of MLIR, a 312 s cold build)
+  `mc_unit` on GEMMs (`ceildiv_i32` for a unit below the MAC step, `div_i32` for powers of two). An operator of a
+  sub-chunk reads `SUB_T` instead (the sub-chunk's t: the norms, the HC operators, GDN's prep and out, AttnPrep,
+  Engram, DFlashPrep; `ChunkPrefill.chunk_params` sets both). Its sizes then share one device while each keeps its own
+  runtime sequence (BDs, lengths, addresses), and the outputs stay bit-identical. A parameter is not free: mlir-aie
+  syncs each one a core reads in every RunOp (a write, the firmware's `update_from_scratchpad` at ~0.17 µs and a lock
+  release: +5-10 µs an item for the HC, GDN and norm operators at 256 tokens), which `Library` turns into a write32 of
+  the value (`bdelide.host_params`). Where BD counts or memtile walks change with T (a `repeatCount`, a pool size),
+  give the sizes separate T-groups, not a parameter. A device per T took Qwen4 + DFlash2's library to 418 devices (121 MB of MLIR, a 312 s cold build)
   against 164 (82 MB, 142 s) at the same speed.
 - **Caches in the decode's layout**: a prep operator writes the chunk's K / V records where the decode would, and the
   flash attention reads the chunk's history from the same cache, so the decode continues with no host work. Linear
@@ -223,8 +227,9 @@ movement, **aie-kernel-perf-optimization**.
 - Per operator kind: drop its items from the program and time the rest.
 - Per design switch: time a program in which one item of the design alternates with another kind's item, minus both
   repeated alone (with no switch between them); or time the program's configurations alone (with its RunOps dropped).
-  Each switch costs ~30-40 µs: ~0.1 µs per transaction operation (stream switch ports, the loader's route, the shim,
-  the previous design's cores held in reset), plus program and data memory, BDs and locks written by control packets
+  Each switch costs ~30-40 µs: ~0.06 µs per transaction operation, 0.13 per maskwrite (stream switch ports, the
+  loader's route, the shim, the previous design's cores held in reset, the core enables; less the writes of values the
+  previous design left: `fused.trim`), plus program and data memory, BDs and locks written by control packets
   (`fused.ctrlpkt`, each tile quiesced first); the PDI load's array reset (37 µs) happens only at a piece's first
   configuration (`fused.program.Quiet`). A layer of a dozen operators spends ~0.4 ms on switches whatever the chunk
   size (d3-lite's 64-token chunk: 7.1 of 23.5 ms; Qwen3 0.6B's: 6.8 of 20.9 ms), which is a third of a 64-token chunk.

@@ -1,4 +1,4 @@
-"""A library configuration with fewer operations (``prune``): each costs the firmware ~0.1 us."""
+"""A library configuration with fewer operations (``prune``): each costs the firmware ~0.06 us (a maskwrite ~0.13)."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ _CORE_DMA_CTRL = CORE_TILE.channel_ctrl  # (a core's DMA channel controls: Reset
 
 
 def prune(cfg: np.ndarray, zero: Collection[int] = ()) -> tuple[np.ndarray, list[int]]:
-    """A configuration (after its PDI load: an array reset) with fewer operations (each costs the firmware ~0.1 us):
+    """A configuration (after its PDI load: an array reset) with fewer operations (``prune``'s module docstring):
     without the writes the reset makes redundant (lock values written the value they hold, 0 after the reset, before
     the tile's DMA starts; the core DMA channels' reset pulses, set then cleared before the channel starts;
     Core_Control writes that leave its value, 0x2 after the reset: in reset, disabled), and a tile's stream switch port

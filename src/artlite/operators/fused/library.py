@@ -41,12 +41,14 @@ class _Flight(NamedTuple):
 
 class _Piece(NamedTuple):
     """An assembled piece of a program: its items (the list it was assembled from), its control code, the PDI parity
-    after it and the operation count through the end of each of its items (``Assembler.item_ops``)."""
+    after it, the operation count through the end of each of its items (``Assembler.item_ops``) and the words of the
+    core parameter values the host writes, with their scratchpad slots (``Assembler.params``)."""
 
     items: Sequence[Item]
     code: np.ndarray
     parity: int
     item_ops: list[int]
+    params: np.ndarray = np.zeros((0, 2), np.int64)
 
 
 class PieceCache:
@@ -194,6 +196,7 @@ class Library(FusedElf):
                                              for e, op in enumerate(ops)])
         self._entry = {id(op): e for e, op in enumerate(ops)}
         self._asm: Assembler | None = None
+        self._words: np.ndarray | None = None  # (the scratchpad's words: ``_values``)
         self._cache = PieceCache(pieces_kept)
 
     def _piece(self, items: Sequence[Item], a: int, b: int, parity: int) -> _Piece:
@@ -204,7 +207,7 @@ class Library(FusedElf):
             asm = self._asm
             saved, asm.parity = asm.parity, parity
             try:
-                hit = _Piece(items, asm.assemble(items[a:b]), asm.parity, asm.item_ops)
+                hit = _Piece(items, asm.assemble(items[a:b]), asm.parity, asm.item_ops, asm.params)
             finally:
                 asm.parity = saved
             self._cache.put(a, b, parity, hit)
@@ -358,7 +361,7 @@ class Library(FusedElf):
             return end
 
         if len(bounds) == 2 and not hooks:  # (a program of one piece run again: still in the BO of its parity)
-            key = (hash(tuple((e, tuple(addrs)) for e, addrs in items)), asm.parity)
+            key = (hash(tuple((e, tuple(addrs)) for e, addrs in items)), asm.parity, self._values().tobytes())
             held = _PIECES.holds(asm.parity, self, key)
             if held is not None:
                 with npu_turn():
@@ -373,7 +376,8 @@ class Library(FusedElf):
         for k, (a, b) in enumerate(itertools.pairwise(bounds)):
             starts.append(asm.parity)
             slot = asm.parity if key is not None else k % 2
-            piece, asm.parity, item_ops = self._piece(items, a, b, asm.parity)[1:]
+            pc = self._filled(self._piece(items, a, b, asm.parity))
+            piece, asm.parity, item_ops = pc.code, pc.parity, pc.item_ops
             nbytes += piece.nbytes
             if piece.nbytes > limit:
                 raise ValueError(f"{self.name}: items {a}..{b} take {piece.nbytes} bytes of control code, more than "
@@ -384,7 +388,9 @@ class Library(FusedElf):
                 if a in synced and last is not None:  # (the hook reads the previous piece's outputs)
                     end = wait(last, 0)
                     last = None
+                values = self._values().copy()
                 hooks[a]()
+                self._refill(bo, pc, values)
             ours = last is not None and guest is not None and guest.waiting()
             if last is not None and (ours or _native.turn_peers()):  # (none queued ahead of another's turn)
                 end = wait(last, 0)
@@ -442,8 +448,34 @@ class Library(FusedElf):
         configurations' PDI slots swapped), assembled into that BO, so that a run again needs neither (a prompt's
         second chunk of a size: 6 ms)."""
         p = asm.parity
-        key = (key[0], p)  # (the key of a run that starts at this parity)
+        key = (key[0], p, key[2])  # (the key of a run that starts at this parity)
         if _PIECES.holds(p, self, key) is not None:
             return
-        piece = self._piece(items, 0, len(items), p)
+        piece = self._filled(self._piece(items, 0, len(items), p))
         _PIECES.write(p, piece.code, (self, key, piece.parity))
+
+    def _values(self) -> np.ndarray:
+        """The scratchpad's words (``set_params``; none without parameters)."""
+        if self._scratchpad is None:
+            return np.zeros(0, np.uint32)
+        if self._words is None:
+            self._words = self._scratchpad.map().view(np.uint32)
+        return self._words
+
+    def _refill(self, bo: Any, piece: _Piece, before: np.ndarray) -> None:
+        """The words of ``piece``'s core parameters (in ``bo``) whose values changed from ``before`` (a hook's
+        ``set_params``: an MoE layer's counts) written again, their lines flushed."""
+        now = self._values()
+        if not len(piece.params) or np.array_equal(now, before):
+            return
+        sel = piece.params[(now != before)[piece.params[:, 1]]]
+        if len(sel):
+            bo.map()[:piece.code.nbytes].view(np.uint32)[sel[:, 0]] = now[sel[:, 1]]
+            bo.sync_lines(np.unique(4 * sel[:, 0] & ~63))
+
+    def _filled(self, piece: _Piece) -> _Piece:
+        """``piece`` with the values of its cores' parameter words (``Assembler.params``): the scratchpad's words of
+        their slots, as the firmware's update would add them (``bdelide.host_params``)."""
+        if len(piece.params):
+            piece.code[piece.params[:, 0]] = self._values()[piece.params[:, 1]]
+        return piece

@@ -145,7 +145,8 @@ def split(cfg: np.ndarray) -> tuple[np.ndarray, Writes]:
     """A configuration (after its PDI load) without the writes control packets take (per core and memory tile its
     program memory, data memory but the marker's word, DMA BDs, DMA channels, locks, the core's control but its enable:
     writes, blockwrites, masked writes as the values they leave; not masked writes to data memory, whose old values are
-    unknown), and those per tile in their order."""
+    unknown), and those per tile in their order. A core's enable stays, as the write of the value it leaves where the
+    moved writes set the rest of the register (a masked write costs the firmware twice a write)."""
     rest, moved = [], defaultdict(list)
     value, big = {}, []  # (the moved writes: per word of short ones (seq, value); long ones (seq, address, words))
 
@@ -164,8 +165,12 @@ def split(cfg: np.ndarray) -> tuple[np.ndarray, Writes]:
         reg = int(cfg[p + 2]) if op in (txn.OP_WRITE, txn.OP_BLOCKWRITE, txn.OP_MASKWRITE) else 0
         row, off = min((reg >> 20) & 0x1F, 2), reg & 0xFFFFF
         n = (e - p - 4) if op == txn.OP_BLOCKWRITE else 1
-        if not row or not any(a <= off and off + 4 * n <= b for a, b in _MOVED[row]) or \
-                (op == txn.OP_MASKWRITE and row == 2 and off == _CORE_CONTROL and int(cfg[p + 4]) & int(cfg[p + 5]) & 1) or \
+        enable = op == txn.OP_MASKWRITE and row == 2 and off == _CORE_CONTROL and int(cfg[p + 4]) & int(cfg[p + 5]) & 1
+        if enable and reg in value:  # (the core's enable after its moved control writes: the value it leaves)
+            v, m = int(cfg[p + 4]), int(cfg[p + 5])
+            rest.append(np.array([txn.OP_WRITE, 0, reg, 0, (last(reg, 0) & ~m) | (v & m), 24], np.uint32))
+            continue
+        if not row or not any(a <= off and off + 4 * n <= b for a, b in _MOVED[row]) or enable or \
                 (op == txn.OP_MASKWRITE and off < _DATA_END[row]):
             rest.append(cfg[p:e])  # (not a tile's, the core's enable, or a masked write to memory)
             continue

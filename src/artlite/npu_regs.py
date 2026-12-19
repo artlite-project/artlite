@@ -100,7 +100,7 @@ class TileMap:
     slot0: int  # the slave slots: 4 words a slave port, in the ports' order
     south0_slave: int | None  # its slave South 0's configuration
     south0_slots: int | None  # its slots
-    tile_ctrl_master: int | None  # its master TileControl
+    tile_ctrl_master: int  # its master TileControl
     north0_master: int  # its master North 0
     lock_word: _LockWord | None
     iteration_mask: int = 0
@@ -172,7 +172,7 @@ SHIM_TILE = TileMap(
     "shim", locks=(0x14000, 0x14100), own_locks=range(16), bds=(0x1D000, 0x1D200), iteration_word=None,
     start_bd_mask=0, dma=None, s2mm_channels=2, program=None, control=None, data_bytes=None,
     masters=(0x3F000, 0x3F058), slaves=(0x3F100, 0x3F15C), slot0=0x3F200, south0_slave=None, south0_slots=None,
-    tile_ctrl_master=None, north0_master=0x3F030, lock_word=_LockWord(7, 25, 12, 4, 5, 13, 18),
+    tile_ctrl_master=0x3F000, north0_master=0x3F030, lock_word=_LockWord(7, 25, 12, 4, 5, 13, 18),
     dma_status=(0x1D220, 0x1D228))
 
 # A core's state (``artlite.coredump``): its status register's bits (``CORE_STATUS_BITS``: bit -> name), the registers

@@ -83,20 +83,23 @@ def find(run: Run, bd_arg: np.ndarray, bd_rel: np.ndarray) -> Regions | None:
         for p, op in run.ops:
             reg = int(run.words[p + 2]) if op in (txn.OP_WRITE, txn.OP_BLOCKWRITE) else 0
             assert not (b < p < e and txn.address_row(reg) == 1), "a memory-tile write in a repeat region"
-    return Regions(Run(words, run.n_ops - len(marks), at[run.bd_words]), bd_arg, bd_rel, tuple(spans), tuple(ops))
+    params = np.stack([at[run.params[:, 0]], run.params[:, 1]], axis=1)
+    return Regions(Run(words, run.n_ops - len(marks), at[run.bd_words], params), bd_arg, bd_rel, tuple(spans),
+                   tuple(ops))
 
 
 def expand(reg: Regions, n: int, strides: np.ndarray) -> tuple[Run, np.ndarray, np.ndarray]:
     """The RunOp with each region n times (copy j's BDs ``j * strides[arg]`` bytes further in their arguments), its
     BDs' arguments and offsets."""
-    words, bd_words = reg.run.words, reg.run.bd_words
-    parts, out_w, out_arg, out_rel, last, size = [], [], [], [], 0, 0
+    words, bd_words, params = reg.run.words, reg.run.bd_words, reg.run.params
+    parts, out_w, out_p, out_arg, out_rel, last, size = [], [], [], [], [], 0, 0
 
     def take(a: int, b: int, shift: np.ndarray | int = 0) -> None:
         nonlocal size
         sel = (bd_words >= a) & (bd_words < b)
         parts.append(words[a:b])
         out_w.append(bd_words[sel] - a + size)
+        out_p.append(params[(params[:, 0] >= a) & (params[:, 0] < b)] + [size - a, 0])
         out_arg.append(reg.bd_arg[sel])
         out_rel.append(reg.bd_rel[sel] + (shift[reg.bd_arg[sel]] if isinstance(shift, np.ndarray) else 0))
         size += b - a
@@ -108,5 +111,5 @@ def expand(reg: Regions, n: int, strides: np.ndarray) -> tuple[Run, np.ndarray, 
         last = b
     take(last, len(words))
     n_ops = reg.run.n_ops + sum((n - 1) * k for k in reg.ops)
-    return (Run(np.concatenate(parts), n_ops, np.concatenate(out_w)), np.concatenate(out_arg),
+    return (Run(np.concatenate(parts), n_ops, np.concatenate(out_w), np.concatenate(out_p)), np.concatenate(out_arg),
             np.concatenate(out_rel).astype(np.int64))
