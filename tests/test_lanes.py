@@ -100,7 +100,7 @@ class Prefill:
     separate dispatch, in the overlay's ``ran`` as the selected sequence's part of 16 slots; between them the
     chunk lets its ``guest`` in (``artlite.operators.fused.library.Guest``: the lanes' round), if it waits."""
 
-    group, dispatches, guest = 8, 2, None
+    group, dispatches, guest, together = 8, 2, None, 1  # (together: ``ChunkPrefill``'s, chunks one at a time)
 
     def __init__(self, ov: Overlay):
         self.ov = ov
