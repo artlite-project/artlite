@@ -75,17 +75,22 @@ def test_ref() -> None:
     lat = np.asarray(g["dflash.lattice"])
     drafts = d.walk(lat[:, :k].astype(np.int64), lat[:, k:k + k * k].reshape(T, k, k))
     cand, score = d.lattice(out["logits"], out["gate"], ids[P])
-    # llama.cpp's walk on our lattice: each of its drafts our best candidate after its predecessor, or within 1 of it
-    # (the lattices' scores, up to ~20, are up to 0.7 apart), until llama.cpp's own lattice has a near tie (its choice
-    # within 1 of its runner-up): past it the walks part ways at noise
+    # the lattices along llama.cpp's walk (its drafts from its own lattice): after each draft that both top-k lists hold,
+    # the next scores of the candidates both lists hold within 1 of llama.cpp's (scores up to ~20; measured up to 0.6),
+    # 12 of the 16 common at least (14). (Not the walks: ours parts from llama.cpp's at a near tie, or at a candidate
+    # past the other list's last, its logit within 0.15 of the boundary.)
     lc, lsc = lat[:, :k].astype(np.int64), lat[:, k:k + k * k].reshape(T, k, k)
-    for i, t in enumerate(drafts, 1):
-        own = np.sort(lsc[i, 0 if i == 1 else list(lc[i - 1]).index(drafts[i - 2])])
-        if own[-1] - own[-2] < 1:
-            break
-        c = 0 if i == 1 else list(cand[i - 1]).index(drafts[i - 2])
-        assert t in cand[i] and score[i, c].max() - score[i, c, list(cand[i]).index(t)] < 1, (i, drafts)
-    assert i > 1, drafts
+    compared = 0
+    for i in range(1, T):
+        prev = drafts[i - 2] if i > 1 else None
+        if prev is not None and not (prev in lc[i - 1] and prev in cand[i - 1]):
+            continue
+        rl, ro = (0, 0) if prev is None else (list(lc[i - 1]).index(prev), list(cand[i - 1]).index(prev))
+        common = set(lc[i].tolist()) & set(cand[i].tolist())
+        diff = [score[i, ro, list(cand[i]).index(t)] - lsc[i, rl, list(lc[i]).index(t)] for t in common]
+        assert len(common) >= 12 and np.abs(diff).max() < 1, (i, drafts, sorted(common), np.abs(diff).max())
+        compared += 1
+    assert compared >= T - 2, (compared, drafts)
 
 
 def test_rounds() -> None:
