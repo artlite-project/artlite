@@ -2,8 +2,8 @@
 take ~7 min (512²) to over half an hour (1024²) of CPU each, so the tests read them instead of computing them.
 ``manifest.json`` holds each image's inputs and the checkpoint's identity (its files' SHA-256, as the Hub lists them);
 an image is replaced only when the official computation or the checkpoint changes. Nothing else is committed: the
-tests compute their other references (trajectories, velocities) and cache them in ``tests/refs``. The 1024² images
-are forks (``test_pipeline.STABLE``): references to compare the NPU's by eye.
+tests compute their other references (trajectories, velocities) and cache them in ``tests/refs``. The images outside
+``test_pipeline.STABLE`` (fridge512, the 1024² ones) are forks: references to compare the NPU's by eye.
 
 An image is the official computation (``ref.py``: the DiT in bf16, the scheduler, the guidance loop, FLUX.2's decoder,
 diffusers' postprocessing) from the prompt's rows of llama.cpp's text model (``result_norm`` of the checkpoint's

@@ -2,7 +2,7 @@
 the defaults are the pipeline's (MOSS-Image's the official's), refusals come before the load, ``--size``'s forms, the
 output files' names, a drawn seed and a cut prompt reported. MOSS-Image runs on a tiny random DiT with a stand-in text
 encoder and decoder, Stable Diffusion 1.5 on networks that return zeros (no NPU). Slow, on the NPU: artlite-cli makes the
-committed fridge512 image (test_pipeline's ``test_image`` bound) in a subprocess."""
+committed poster512 image (test_pipeline's ``test_image`` bound) in a subprocess."""
 
 import argparse
 import functools
@@ -209,21 +209,21 @@ def test_sd15(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.Ca
 
 @pytest.mark.slow
 def test_npu(tmp_path: Path) -> None:
-    """artlite-cli in a subprocess on fridge512's inputs (its defaults but the size): the committed image within
+    """artlite-cli in a subprocess on poster512's inputs (its defaults but the size): the committed image within
     ``test_image``'s bound, the report on stderr."""
     path = moss_image_dir()
     require(f"{path}/model_index.json", f"{path}/vae/diffusion_pytorch_model.safetensors")
-    case = make_goldens.manifest()["images"]["fridge512"]
+    case = make_goldens.manifest()["images"]["poster512"]
     assert (case["negative_prompt"], case["steps"], case["cfg_scale"], case["seed"], case["uncond_skip_layers"]) == \
         ("", 50, 3.0, 42, [22])
-    out = str(tmp_path / "fridge.png")
+    out = str(tmp_path / "poster.png")
     r = subprocess.run([sys.executable, "-m", "models.cli", "-m", path, "-p", make_goldens.PROMPTS[case["prompt"]],
                         "-W", "512", "-H", "512", "-o", out], capture_output=True, text=True, check=False)
     print(r.stderr)
     assert r.returncode == 0, r.stderr
-    d = png(out).astype(np.float64) - make_goldens.image("fridge512")
+    d = png(out).astype(np.float64) - make_goldens.image("poster512")
     mean, psnr = np.abs(d).mean(), 10 * np.log10(255**2 / np.mean(d**2))
-    print(f"fridge512 by artlite-cli: mean |diff| {mean:.2f}, PSNR {psnr:.2f} dB")
+    print(f"poster512 by artlite-cli: mean |diff| {mean:.2f}, PSNR {psnr:.2f} dB")
     assert mean <= IMAGE_BOUND[0] and psnr >= IMAGE_BOUND[1], (mean, psnr)
     assert "50 steps (euler, cfg scale 3, shift 5)" in r.stderr and f"{out}: 512x512, seed 42" in r.stderr
 

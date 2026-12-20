@@ -231,10 +231,13 @@ def test_npu_run() -> None:
         x = euler(x, v, sigmas[i], sigmas[i + 1])
 
 
-# The committed images that the NPU must reproduce: those the official pipeline's own move of the noise by 1e-6 changes
-# by at most LPIPS 0.005 (fridge512 0.0014, poster512 0.0005). It changes the 1024² ones by 0.021 / 0.0085: forks that
-# no other arithmetic reproduces, whose NPU images are checked by eye instead (coherent, the prompt's text exact).
-STABLE = ("fridge512", "poster512")
+# The committed images that the NPU must reproduce: those that fork neither under the official pipeline's own move of
+# the noise by 1e-6 (at most LPIPS 0.005: poster512 0.0005) nor under the text encoder's rounding. fridge512 passes the
+# first (0.0014), not the second: through one DiT and decoder, the rows of NPU text encoders that round differently at
+# the same precision (each ~3.5% from llama.cpp's BF16 run) put it 1.95 .. 4.92 mean |diff| from its image, llama.cpp's
+# rows 2.40. The noise moves the 1024² ones by 0.021 / 0.0085. The forks' NPU images are checked by eye instead
+# (coherent, the prompt's text exact).
+STABLE = ("poster512",)
 IMAGE_BOUND = (2.5, 33.0)  # (mean |diff| at most, PSNR dB at least)
 
 
@@ -252,9 +255,7 @@ def npu_pipe() -> MossImage:
 @pytest.mark.parametrize("name", STABLE)
 def test_image(npu_pipe: MossImage, name: str) -> None:
     """The NPU's image of a committed official image's inputs (``make_goldens``: the prompt's text, 50 steps, CFG 3,
-    block 22 skipped, seed 42) against it in pixel space (measured: mean |diff| 1.95 / 1.79, PSNR 35.4 / 38.1 dB; with
-    the official decoder on the CPU 1.93 / 1.87, 35.4 / 37.9 dB, LPIPS 0.0063 / 0.0065, latent cosine 0.9959 /
-    0.9953)."""
+    block 22 skipped, seed 42) against it in pixel space (measured: mean |diff| 1.71, PSNR 38.4 dB)."""
     case = make_goldens.manifest()["images"][name]
     got = npu_pipe.txt2img(make_goldens.PROMPTS[case["prompt"]], negative_prompt=case["negative_prompt"],
                            width=case["width"], height=case["height"], steps=case["steps"], cfg_scale=case["cfg_scale"],
