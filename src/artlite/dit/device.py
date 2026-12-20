@@ -79,21 +79,21 @@ class DitDevice(ImageStore):
         return ([self.address(name, 2 * r * D.Q) for r in range(ROWS)],
                 [self.address(name, (2 * r + 1) * D.Q) for r in range(ROWS)])
 
-    def conv_weights(self, name: str, c: C.Conv, w: object, *, wx: object = None, threads: int = 0) -> list[int]:
+    def conv_weights(self, name: str, c: C.Conv, w: object, *, wx: object = None) -> list[int]:
         """W (cout, cin, k, k) (and the shortcut's Wx) packed into the slices' weight images ``name``_i: their device
         addresses."""
         for i in range(c.s):
             self.alloc(f"{name}_{i}", c.w_bytes())
         jobs = c.jobs(w, [(f"{name}_{i}", 0) for i in range(c.s)], wx=wx)
-        pack_arrays(job_arrays(jobs, self.span), self.dev.view, threads=threads)
+        pack_arrays(job_arrays(jobs, self.span), self.dev.view)
         return [self.address(f"{name}_{i}") for i in range(c.s)]
 
-    def weights(self, name: str, g: G.Gemm, w: object, *, threads: int = 0) -> list[int]:
+    def weights(self, name: str, g: G.Gemm, w: object) -> list[int]:
         """W (N, K) packed into the core rows' weight images ``name``_r (headers zero): their device addresses."""
         for r in range(ROWS):
             self.alloc(f"{name}_{r}", g.w_bytes())
         jobs = g.jobs(w, [(f"{name}_{r}", 0) for r in range(ROWS)])
-        pack_arrays(job_arrays(jobs, self.span), self.dev.view, threads=threads)
+        pack_arrays(job_arrays(jobs, self.span), self.dev.view)
         return [self.address(f"{name}_{r}") for r in range(ROWS)]
 
     def headers(self, name: str, g: G.Gemm, *, bias: np.ndarray | None = None, gate: np.ndarray | None = None,

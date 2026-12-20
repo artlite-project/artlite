@@ -169,7 +169,7 @@ class LiveAsr:
             bos_token=pieces[model.bos], messages=[], add_generation_prompt=True)
         self.prompt = model.tokenizer.encode(text)
         self.text_end, self.mixed_end = pieces.index(TEXT_END), pieces.index(MIXED_END)
-        self.sampling = Sampling(greedy=True, banned=tuple(pieces.index(p) for p in BANNED))
+        self.sampling = Sampling(temp=0.0, banned=tuple(pieces.index(p) for p in BANNED))
         self.stream = Stream(encoder, ran=model.vision_ran)
         self._sync = sync
         self.start()

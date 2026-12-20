@@ -235,6 +235,8 @@ class ModelOverlay:
     # the buffers that each sequence has a separate copy of (``sequences``: sequence s > 0's as ``seq_name``); (): the model's
     # overlay holds one sequence
     SEQ: ClassVar[tuple[str, ...]] = ()
+    # the packer's threads where ``load`` packs the image (no ``weights``; 0: one per physical core)
+    PACK_THREADS: ClassVar[int] = 0
     rings = (0, 0)  # (byte offset, bytes) in KV of the attention layers' rings (``vring``), set by ``_plan``
     expert_pool: Any = None  # (an MoE model's image of an expert pool: its ``moe.pool.ExpertPool``, set at ``load``)
 
@@ -390,7 +392,7 @@ class ModelOverlay:
     # Load
     # ------------------------------------------------------------------
 
-    def load(self, *, threads: int = 0, also: Mapping[str, int] | None = None) -> None:
+    def load(self, *, also: Mapping[str, int] | None = None) -> None:
         """Compile the design, allocate the buffers, pack the weight image (or adopt the ``WeightBuffer``'s), write the
         static objects. ``also``: buffers of the overlay's device that others use (a prefill's own, a drafter's on the
         model's device), allocated with the overlay's (``OverlayDevice.alloc_all``)."""
@@ -404,7 +406,7 @@ class ModelOverlay:
         else:
             self.dev = dev = OverlayDevice(self.op)
             dev.alloc_all({"W": img.nbytes, **sizes})
-            img.pack(dev.view("W"), threads=threads)  # (straight into DRAM: no flush)
+            img.pack(dev.view("W"), threads=self.PACK_THREADS)  # (straight into DRAM: no flush)
         dev.alias = self._alias()
         act = dev.view("ACT")
         for c in range(COLS):

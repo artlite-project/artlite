@@ -41,31 +41,31 @@ from ..sampling import Sampling
 from ..sequence import Sequence, embedding_rows
 from .image import LlamaImage
 from .overlay import LlamaOverlay, check_formats
-from .prefill import SIZES, LlamaPrefill
+from .prefill import LlamaPrefill
 from .tokenizer import BOS, chat_prompt, load_tokenizer
 
 
 class NpuLlama(OverlayModel):
-    """The model on the NPU (Llama 3.x, or Qwen3: ``qwen3.Qwen3`` loads it). ``capacity``: the positions the KV caches hold; ``kv_k``: their K precision ("single",
-    "hilo"); ``prefill``: prompts in chunks through the prefill (else as decode steps), of the sizes ``sizes``
-    (default ``prefill.SIZES``); ``weights``: the weight image's buffer, allocated ahead (``WeightBuffer``); ``readout``:
-    a readout model (``models.readouts.readout_model``): the prefill's precise variants and packed chunks
-    (``LlamaPrefill``'s ``precise``, ``pack``), no text generation (``generates``: its image holds no LM head);
-    ``sequences``: the sequences the device holds, each with KV caches of ``capacity`` positions (``lanes``: the
-    model of each; their generations share decode steps)."""
+    """The model on the NPU (Llama 3.x, or Qwen3: ``qwen3.Qwen3`` loads it). ``capacity``: the positions the KV
+    caches hold; ``kv_k``: their K precision ("single", "hilo"); ``prefill``: prompts in chunks through the prefill
+    (else as decode steps, ``LlamaPrefill``); ``weights``: the weight image's buffer, allocated ahead
+    (``WeightBuffer``); ``readout``: a readout model (``models.readouts.readout_model``): the prefill's precise
+    variants and packed chunks (``LlamaPrefill``'s ``precise``, ``pack``), no text generation (``generates``: its
+    image holds no LM head); ``sequences``: the sequences the device holds, each with KV caches of ``capacity``
+    positions (``lanes``: the model of each; their generations share decode steps)."""
 
     LANE_SHARED = (*OverlayModel.LANE_SHARED, "gguf")
 
-    def __init__(self, gguf: GGUFFile, *, capacity: int = 4096, kv_k: str = "single", threads: int = 0,
-                 prefill: bool = True, sizes: tuple[int, ...] = SIZES, weights: WeightBuffer | None = None,
+    def __init__(self, gguf: GGUFFile, *, capacity: int = 4096, kv_k: str = "single",
+                 prefill: bool = True, weights: WeightBuffer,
                  readout: bool = False, sequences: int = 1):
         self.gguf = gguf
         self.overlay = LlamaOverlay(gguf, max_positions=capacity, kv_k=kv_k, weights=weights, sequences=sequences)
         self.cfg = self.overlay.cfg
         self.eos_token_ids = self.cfg.eos_token_ids
         self.generates = not readout
-        self.prefill = LlamaPrefill(self.overlay, sizes=sizes, precise=readout, pack=readout) if prefill else None
-        self._open(threads=threads)
+        self.prefill = LlamaPrefill(self.overlay, precise=readout, pack=readout) if prefill else None
+        self._open()
         self._w_out = gguf.tensor("output_norm.weight").dequantize().reshape(-1)
         gguf.release()
         self.position = 0

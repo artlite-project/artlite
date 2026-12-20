@@ -21,6 +21,7 @@ from collections.abc import Iterator, Sequence
 
 import numpy as np
 
+from artlite.decode.head import HeadTable
 from artlite.gguf_model import GGUFFile
 from artlite.hf_model import open_weights
 from artlite.model_config import SparkConfig, spark_dspark_of
@@ -36,12 +37,12 @@ from ..spec_options import drafter_type
 from ..tokenizer import BpeTokenizer, chat_prompt
 from .dspark import DSparkOverlay, needs
 from .overlay import SparkOverlay
-from .prefill import SIZES, SparkPrefill
+from .prefill import SparkPrefill
 
 
 class NpuSpark(OverlayModel):
     """The model on the NPU. ``capacity``: the positions the full layers' caches hold; ``prefill``: prompts in chunks
-    (else as decode steps), of the sizes ``sizes``; ``dspark``: a DSpark drafter's file: a generation's rounds of its
+    (else as decode steps); ``dspark``: a DSpark drafter's file: a generation's rounds of its
     drafts (``dspark.DSparkOverlay``, the Markov chain on the host: ``models.dspark``); ``sequences``: the sequences
     the device holds, each with caches of ``capacity`` positions (``lanes``: the model of each; their generations share
     decode steps).
@@ -66,8 +67,8 @@ class NpuSpark(OverlayModel):
     _rows_from = 0  # (several lanes: the position of the first of the rows that wait for the drafter)
     _rows_at: tuple[np.ndarray, ...] = ()  # (those rows: the taps of a position each, ``SparkOverlay.tap_rows``)
 
-    def __init__(self, gguf: GGUFFile, *, capacity: int = 4096, threads: int = 0, prefill: bool = True,
-                 sizes: tuple[int, ...] = SIZES, dspark: str | None = None, sequences: int = 1):
+    def __init__(self, gguf: GGUFFile, *, capacity: int = 4096, prefill: bool = True,
+                 dspark: str | None = None, sequences: int = 1):
         self.gguf = gguf
         dg = GGUFFile(dspark) if dspark else None
         self.overlay = SparkOverlay(gguf, max_positions=capacity, sequences=sequences,
@@ -78,16 +79,16 @@ class NpuSpark(OverlayModel):
         self.chain = MarkovChain(dg) if dg is not None else None
         self.drafter = self.dspark
         self.DRAFTS = self.overlay.SLOTS - 1
-        self.prefill = SparkPrefill(self.overlay, sizes=sizes, dspark=self.dspark) if prefill else None
-        self._open(threads=threads)
+        self.prefill = SparkPrefill(self.overlay, dspark=self.dspark) if prefill else None
+        self._open()
         self._w_out = self.overlay._f32("output_norm.weight")
         gguf.release()
         self.position = 0
         self._open_lanes()
 
-    def _load_drafters(self, threads: int) -> None:
+    def _load_drafters(self) -> None:
         if self.dspark is not None:
-            self.dspark.load(threads=threads)
+            self.dspark.load()
             self.chain.resident()
             self._mask = self._rows([self.dspark.cfg.mask_token])[0]
 
@@ -119,6 +120,11 @@ class NpuSpark(OverlayModel):
     def _follows(self) -> bool:
         """Whether the drafter's records follow the model's steps (``_drafting``: whether it may draft now)."""
         return self.dspark is not None and self.DRAFTS > 0
+
+    @property
+    def _table(self) -> HeadTable:
+        """The drafter's head."""
+        return self.dspark.table
 
     @alone
     def reset(self) -> None:
@@ -230,20 +236,13 @@ class NpuSpark(OverlayModel):
     def generate(self, logits: np.ndarray, max_tokens: int, sampling: Sampling, prompt: Sequence[int] = (),
                  mask: Mask | None = None, probs: Probs | None = None, *, drafts: int | None = None) -> Iterator[int]:
         """(the drafter's head table follows the prompt and each token: ``HeadTable.see``)"""
-        see = self.dspark.table.see if self._follows else None
+        see = self._table.see if self._follows else None
         if see is not None:
             see(token_ids(prompt))
         for token in super().generate(logits, max_tokens, sampling, prompt, mask, probs, drafts=drafts):
             if see is not None:
                 see((token,))
             yield token
-
-    def forced_drafts(self, tokens: list[int], first: int, *, turns: Sequence[int] = (), prefill: bool = True
-                      ) -> Iterator[tuple[list[int], np.ndarray]]:
-        """(the drafter's table sees all the tokens first: runs over the same tokens draft from the same rows)"""
-        if self._follows:
-            self.dspark.table.see(tokens)
-        return super().forced_drafts(tokens, first, turns=turns, prefill=prefill)
 
     def _mtp(self, token: int, k: int, penalties: Penalties) -> list[int]:
         """A round's drafts after ``token`` (the next position's): the last step's rows injected and the block at the

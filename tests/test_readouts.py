@@ -39,16 +39,17 @@ def loaded(request: pytest.FixtureRequest) -> tuple[str, Model, NpuModel]:
     return path, model, model.load(capacity=8192)
 
 
-def test_rows(loaded: tuple[str, Model, NpuModel]) -> None:
+def test_rows(loaded: tuple[str, Model, NpuModel], monkeypatch: pytest.MonkeyPatch) -> None:
     _, model, npu = loaded
+    monkeypatch.setattr(npu, "_normed", lambda x: x)  # (the last layer's rows before the output norm: ``logits_of``'s)
     ids = model.encode(essay("addiction.txt") * 3)
     big = npu.prefill.sizes[-1]
     for n in (64, 99, big + 1, big + 2):  # (a chunk, a padded one; full chunks and a tail of 1-2 tokens)
         toks = ids[:n]
         npu.reset()
-        rows = npu.outputs(toks, [0, n // 2, -1], norm=False)
+        rows = npu.outputs(toks, [0, n // 2, -1])
         npu.reset()
-        every = npu.outputs(toks, None, norm=False)
+        every = npu.outputs(toks, None)
         assert np.array_equal(rows, every[[0, n // 2, n - 1]]), n
         assert np.isfinite(every).all()
         npu.reset()

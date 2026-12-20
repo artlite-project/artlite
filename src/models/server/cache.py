@@ -117,8 +117,8 @@ class PromptCache:
     sequence at most; ``turn``, ``user_turn``: the tokens that begin a message, a user message (a recurrent model's
     marks; None: none)."""
 
-    def __init__(self, npu: NpuModel, *, ram: int = 8192 << 20, checkpoints: int = 32, turn: list[int] | None = None,
-                 user_turn: list[int] | None = None):
+    def __init__(self, npu: NpuModel, *, ram: int, checkpoints: int, turn: list[int] | None,
+                 user_turn: list[int] | None):
         self.npu, self.ram, self.max_checkpoints = npu, ram, checkpoints
         self.turn, self.user_turn = turn, user_turn
         self.active = Entry()

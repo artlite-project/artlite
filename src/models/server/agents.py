@@ -297,7 +297,7 @@ class Anthropic:
     prompt's cached tokens are known), ``parts`` and ``end`` the events."""
 
     def __init__(self, model: str):
-        self.id, self.model = alnum_id(24, "msg_"), model
+        self.id, self.model = alnum_id("msg_"), model
         self.blocks = Blocks()
         self.started = False
 
@@ -565,7 +565,7 @@ class Responses:
     def item_id(self, b: Block) -> str:
         kind = "ctc_" if self._custom(b) else {"thinking": "rs_", "text": "msg_", "call": "fc_"}[b.kind]
         return self.ids.setdefault(b.index, kind + (b.call.id.removeprefix("call_") if b.kind == "call" else
-                                                    alnum_id(24)))
+                                                    alnum_id()))
 
     def item(self, b: Block, *, status: str = "completed") -> dict[str, Any]:
         """A block as an output item (``status`` in_progress: as just added, without its text)."""

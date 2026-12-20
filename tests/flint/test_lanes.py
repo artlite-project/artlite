@@ -21,7 +21,7 @@ from ..model_files import require
 
 pytestmark = pytest.mark.slow  # the whole model on the NPU: run with --run-slow
 
-GREEDY = Sampling(greedy=True)
+GREEDY = Sampling(temp=0.0)
 N = 64  # a reply's tokens
 
 

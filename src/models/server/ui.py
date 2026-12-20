@@ -33,30 +33,30 @@ from artlite import cache as cache_dir
 TAG = "b12588"
 SHA256 = "071451d62e20fc4479b58e481fc5f9892dcb71d495dcc00c788040e632e803f6"
 URL = "https://huggingface.co/buckets/ggml-org/llama-ui/resolve/{tag}/dist.tar.gz?download=true"
+TIMEOUT = 60.0  # (seconds without data the download waits)
 # (the UI checks them for updates; sw.js: older builds' worker, which unregisters itself)
 UNCACHED = ("index.html", "service-worker.js", "sw.js", "build.json", "_app/version.json")
 
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 
 
-def fetch(*, tag: str = TAG, sha256: str = SHA256, cache: str | None = None, timeout: float = 60.0) -> str:
-    """The directory of the pinned UI build: the cached copy, else downloaded, verified and unpacked. OSError (or
-    ValueError: a wrong checksum) when it cannot be fetched. ``cache``: the directory of the UI builds (default: the
-    cache's ``common/ui``)."""
-    out = (os.path.join(cache, tag) if cache is not None
-           else cache_dir.adopt(cache_dir.common("ui", tag), "ui", tag))
+def fetch() -> str:
+    """The directory of the pinned UI build (``TAG``): the copy in the cache's ``common/ui``, else downloaded, verified
+    and unpacked there. OSError (or ValueError: a wrong checksum) when it cannot be fetched."""
+    tag = TAG
+    out = cache_dir.adopt(cache_dir.common("ui", tag), "ui", tag)
     if os.path.isfile(os.path.join(out, "index.html")):
         cache_dir.touch(os.path.join(out, "index.html"))
         return out
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with tempfile.TemporaryDirectory(dir=os.path.dirname(out)) as tmp:
         archive = os.path.join(tmp, "dist.tar.gz")
-        with urllib.request.urlopen(URL.format(tag=tag), timeout=timeout) as r, open(archive, "wb") as f:
+        with urllib.request.urlopen(URL.format(tag=tag), timeout=TIMEOUT) as r, open(archive, "wb") as f:
             shutil.copyfileobj(r, f)
         with open(archive, "rb") as f:
             digest = hashlib.file_digest(f, "sha256").hexdigest()
-        if digest != sha256:
-            raise ValueError(f"the UI archive of {tag} has sha256 {digest}, not {sha256}")
+        if digest != SHA256:
+            raise ValueError(f"the UI archive of {tag} has sha256 {digest}, not {SHA256}")
         files = os.path.join(tmp, "files")
         with tarfile.open(archive) as t:
             t.extractall(files, filter="data")

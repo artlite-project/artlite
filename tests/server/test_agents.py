@@ -14,7 +14,20 @@ from fastapi.testclient import TestClient
 from models.server.agents import Blocks, Store, anthropic_chat, billing
 from models.server.tools import ToolCall
 
-from .fakes import QWEN, TOOLS_TEMPLATE, WEATHER, FakeModel, FakeNpu, app_of, call_pieces, chat, live, make, rest_of
+from .fakes import (
+    QWEN,
+    TOOLS_TEMPLATE,
+    WEATHER,
+    FakeModel,
+    FakeNpu,
+    app_of,
+    call_pieces,
+    chat,
+    live,
+    make,
+    rest_of,
+    wait_ready,
+)
 
 # a template that takes a system message only first, as Qwen's (the fake model renders the prompt its own way)
 FIRST = "{% for m in messages %}{% if m.role == 'system' and not loop.first %}" \
@@ -30,7 +43,7 @@ def agent() -> Iterator[tuple[FakeModel, FakeNpu, TestClient]]:
     """A thinking Qwen-like fake with tool calls, whose template takes a system message only first."""
     model, npu, engine = make(reasoning=QWEN)
     with TestClient(app_of(engine, template=FIRST)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         yield model, npu, client
 
 

@@ -17,10 +17,11 @@ from artlite.decode import kv as KV
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import ClipConfig, minicpmv_gguf
 from models.minicpmv import host as M
+from models.qwen35 import qwen
 from models.qwen35.qwen import NpuQwen, Qwen
 from models.tokenizer import BpeTokenizer, chat_prompt
 
-from ..common import ASTRONAUT, essay
+from ..common import ASTRONAUT, chunk_sizes, essay
 from ..goldens.media import golden, seq_golden
 from ..model_files import require
 from ..numerics import kl_report
@@ -78,14 +79,15 @@ def _k_cache(model: NpuQwen, n: int) -> np.ndarray:
     return np.stack(out)
 
 
-def test_image_prompt(case: tuple) -> None:
+def test_image_prompt(case: tuple, monkeypatch: pytest.MonkeyPatch) -> None:
     path, seq, K, want = case
     i_img = int(np.flatnonzero(seq.ids == M.IMAGE)[0])
     i_end = int(np.flatnonzero(seq.ids == M.SLICE_END)[-1])
     assert i_img < 256 < i_end < 512 < K - 3, (i_img, i_end, K)  # (the chunks the docstring names)
     caches = {}
+    chunk_sizes(monkeypatch, qwen, "QwenPrefill", (256,))
     for prefill in (True, False):
-        model = NpuQwen(GGUFFile(path), capacity=1024, prefill=prefill, sizes=(256,))
+        model = Qwen(path, spec_type="none").load(capacity=1024, prefill=prefill)
         got = [model.forward(seq[:K])]
         caches[prefill] = _k_cache(model, K - K % 32)
         got.append(model.step(int(seq.ids[K])))

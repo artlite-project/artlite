@@ -5,7 +5,7 @@ template, the inputs the host computes) or diffusers pipeline, what they share (
 
 ``open_model`` reads a GGUF file's architecture from its metadata (``general.architecture``; a Hugging Face checkpoint
 directory: the GGUF architecture it opens as, ``artlite.hf_model``) and opens it with the ``Model`` of its package;
-``open_pipeline`` opens a diffusers directory by the pipeline class of its ``model_index.json`` (``pipeline_class``).
+``pipeline_class`` is the pipeline class of a diffusers directory (its ``model_index.json``), which opens it.
 A pipeline reads its configurations when it opens and its networks at ``load()`` (or its first run); its
 ``check_request(**options)`` refuses a request that ``txt2img(prompt, **options)`` would refuse before anything
 loads, and ``txt2img`` returns a ``Txt2Img``:
@@ -127,11 +127,6 @@ def pipeline_class(path: str) -> type[StableDiffusion | MossImage]:
         raise NotImplementedError(f"{path}: pipeline {name!r} is not supported (supported: {', '.join(PIPELINES)})")
     module, cls = PIPELINES[name]
     return getattr(importlib.import_module(module), cls)
-
-
-def open_pipeline(path: str, **options: object) -> StableDiffusion | MossImage:
-    """Open a diffusers directory with the class of its pipeline; ``options``: that class's keyword arguments."""
-    return pipeline_class(path)(path, **options)
 
 
 @dataclass

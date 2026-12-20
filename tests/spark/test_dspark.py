@@ -21,6 +21,7 @@ from models.spark.overlay import SparkOverlay
 from models.spark.prefill import SparkPrefill
 from models.spark.spark import NpuSpark, Spark
 
+from ..common import forced_drafts
 from ..model_files import require
 from ..numerics import rel_finite
 from . import cpu, ref
@@ -285,7 +286,7 @@ def test_dspark_model() -> None:
         m.reset()
         logits = m.forward(ids)
         m.blocks = m.accepted = 0
-        texts.append(list(m.generate(logits, 200, Sampling(greedy=True), ids, drafts=drafts)))
+        texts.append(list(m.generate(logits, 200, Sampling(temp=0.0), ids, drafts=drafts)))
         rounds.append(m.blocks)
     assert texts[0] == texts[1]
     tpr = len(texts[1]) / max(rounds[1], 1)
@@ -299,7 +300,7 @@ def test_dspark_model() -> None:
         return out
 
     m.steps = steps
-    npu = [d for d, _ in m.forced_drafts(seq, len(ids))]
+    npu = [d for d, _ in forced_drafts(m, seq, len(ids))]
     m.steps = run
     g = ref.gguf(size)
     R = DSparkCpu(dpath, emb=cpu.SparkCpu(g, layers=[]).emb,

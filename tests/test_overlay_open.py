@@ -8,12 +8,13 @@ from models.overlay_model import OverlayModel
 
 class _Overlay:
     SLOTS = 2
+    weights = None  # (the image packs in ``load``)
 
     def __init__(self, log: list[str]):
         self.log = log
 
-    def load(self, *, threads: int, also: dict[str, int]) -> None:
-        self.log.append(f"load {threads}")
+    def load(self, *, also: dict[str, int]) -> None:
+        self.log.append("load")
 
     def prepare(self, S: int, logits: bool = True) -> None:
         self.log.append(f"prepare {S} {logits}")
@@ -33,26 +34,26 @@ class _Model(OverlayModel):
     def _compile(self, log: list[str]) -> None:
         log.append("compile")
 
-    def _load_drafters(self, threads: int) -> None:
+    def _load_drafters(self) -> None:
         self.overlay.log.append("drafters")
 
 
 def test_open_order_with_prefill() -> None:
     log: list[str] = []
-    _Model(log, prefill=True)._open(threads=3)
-    assert set(log[:2]) == {"compile", "load 3"}  # (concurrent: either first)
+    _Model(log, prefill=True)._open()
+    assert set(log[:2]) == {"compile", "load"}  # (concurrent: either first)
     assert log[2:] == ["drafters", "prepare 1 False", "prepare 1 True", "prepare 2 False", "prepare 2 True", "bind", "ready"]
 
 
 def test_open_without_prefill() -> None:
     log: list[str] = []
-    _Model(log, prefill=False)._open(threads=0)
-    assert log == ["load 0", "drafters", "prepare 1 False", "prepare 1 True", "prepare 2 False", "prepare 2 True", "ready"]
+    _Model(log, prefill=False)._open()
+    assert log == ["load", "drafters", "prepare 1 False", "prepare 1 True", "prepare 2 False", "prepare 2 True", "ready"]
 
 
 def test_non_causal_model_prepares_no_steps() -> None:
     log: list[str] = []
     model = _Model(log, prefill=False)
     model.causal = False
-    model._open(threads=0)
-    assert log == ["load 0", "drafters", "ready"]
+    model._open()
+    assert log == ["load", "drafters", "ready"]

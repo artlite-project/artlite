@@ -29,7 +29,7 @@ from models.llama.tokenizer import LLAMA3_PATTERN
 from models.templating import render_chat
 from models.tokenizer import BpeTokenizer
 
-from .common import essays
+from .common import essays, forced_logits
 from .model_files import require
 from .test_tokenizer import MESSAGES, TEXTS
 
@@ -218,7 +218,7 @@ def test_npu_logits(case: str) -> None:
     for path in (checkpoint(case), CONVERTED[case]):
         model = open_model(path)
         seq = model.chat([{"role": "user", "content": "Explain photosynthesis."}]) + model.encode(text)
-        out.append(model.load(capacity=256).forced_logits(seq, len(seq) - 24, batch=1))
+        out.append(forced_logits(model.load(capacity=256), seq, len(seq) - 24, batch=1))
     if case.startswith("qwen3.5"):
         assert np.abs(out[0] - out[1]).max() < 1e-3 * np.ptp(out[1])
         assert (out[0].argmax(-1) == out[1].argmax(-1)).all()

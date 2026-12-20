@@ -9,7 +9,6 @@ import math
 import random
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Protocol
 
 import numpy as np
 from ml_dtypes import bfloat16
@@ -37,12 +36,11 @@ class Sampling:
     """How the next token is chosen: the logits penalized as llama.cpp's penalties sampler does (``Penalties``: the
     tokens among the last ``repeat_last_n`` of the prompt and the generated ones), among the ``top_k`` largest of them,
     softmax at temperature ``temp``, then the smallest prefix of them reaching probability ``top_p``, of those the ones
-    with at least ``min_p`` times the largest probability; the argmax when ``greedy`` or ``temp`` <= 0."""
+    with at least ``min_p`` times the largest probability; the argmax when ``temp`` <= 0 (greedy)."""
 
     temp: float = 1.0
     top_k: int = 64
     top_p: float = 1.0
-    greedy: bool = False
     min_p: float = 0.0
     repeat_penalty: float = 1.0  # a recent token's logit divided by it (multiplied when <= 0); 1: none
     repeat_last_n: int = 64  # the recent tokens (0: no penalties)
@@ -62,7 +60,7 @@ class Sampling:
     @property
     def k(self) -> int:
         """The candidates a choice needs (1: the argmax)."""
-        return 1 if self.greedy or self.temp <= 0 else self.top_k
+        return 1 if self.temp <= 0 else self.top_k
 
     @property
     def penalized(self) -> bool:
@@ -135,22 +133,39 @@ def max_prob(logits: LogitsLike) -> tuple[int, float]:
 Probs = Callable[[LogitsLike, int, float, tuple[np.ndarray, np.ndarray]], None]
 
 
-class Mask(Protocol):
-    """A constraint on a generation's tokens (a grammar's: ``structured.GrammarMask``, which also forks for a drafter,
-    cuts drafts, gives forced tokens and computes masks ahead: ``speculative.SpeculativeMixin.generate``)."""
+class Mask:
+    """A constraint on a generation's tokens: ``bits``, ``accept`` and ``first_allowed`` (a grammar's:
+    ``structured.GrammarMask``, which also forks for a drafter, cuts drafts, gives forced tokens and computes masks
+    ahead: ``speculative.SpeculativeMixin.generate``; these defaults: none of that)."""
 
     def bits(self) -> np.ndarray | None:
         """The tokens the next one may be as a vocabulary bitmask (uint32: bit i % 32 of word i // 32 for token i,
         llguidance's), or None: any."""
-        ...
+        raise NotImplementedError
 
     def accept(self, token: int) -> None:
         """The sequence's next token."""
-        ...
+        raise NotImplementedError
 
     def first_allowed(self, candidates: Sequence[int]) -> int:
         """The index of the first of ``candidates`` the next token may be, or -1 (a drafter's guesses, best first)."""
-        ...
+        raise NotImplementedError
+
+    def fork(self) -> "Mask | None":
+        """An independent copy that a drafter's guesses follow (None: the guesses are not held to the mask)."""
+        return None
+
+    def valid_prefix(self, tokens: Sequence[int]) -> int:
+        """How many of ``tokens`` the mask takes from here (a round's drafts are cut there)."""
+        return len(tokens)
+
+    def forced(self) -> list[int]:
+        """The tokens the mask forces next (a round's drafts that it keeps by construction)."""
+        return []
+
+    def prefetch(self, drafts: Sequence[int] = ()) -> None:
+        """Compute the next choices' masks aside while the NPU runs a step (after the tokens accepted so far and after
+        each of ``drafts``)."""
 
 
 class Penalties:
@@ -184,8 +199,8 @@ class Penalties:
         """Another window of the same tokens (a drafter's guesses': the mask forked where it forks, ``GrammarMask.fork``:
         they follow its grammar; else without it)."""
         out = copy.copy(self)
-        fork = getattr(self.mask, "fork", None)
-        out.last, out.counts, out.mask = self.last.copy(), self.counts.copy(), fork() if fork is not None else None
+        out.last, out.counts = self.last.copy(), self.counts.copy()
+        out.mask = self.mask.fork() if self.mask is not None else None
         return out
 
     def accept(self, token: int) -> None:

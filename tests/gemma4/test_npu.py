@@ -34,7 +34,7 @@ from models.gemma4.overlay import GemmaOverlay
 from models.gemma4.tokenizer import GemmaTokenizer, chat_prompt
 from models.sampling import Sampling
 
-from ..common import as_torch, cached_ref, draft_gate, draft_prompts, model_key, to_torch
+from ..common import as_torch, cached_ref, draft_gate, draft_prompts, forced_logits, model_key, to_torch
 from ..model_files import require
 from ..numerics import kl_rows, rel_finite
 from . import cpu as gemma_cpu
@@ -274,7 +274,7 @@ def test_gemma_npu_teacher_forced(cpu: _Cpu, npu: object) -> None:
     first = len(prompt) - 1  # the prompt's tokens before its last run without logits
     want = cpu.logits(seq, slice(first, None))
     for batch in (1, NB):
-        got = torch.from_numpy(npu.forced_logits(seq, first, batch=batch))
+        got = torch.from_numpy(forced_logits(npu, seq, first, batch=batch))
         kl = float(kl_rows(want, got).mean())
         agree = float((want.argmax(-1) == got.argmax(-1)).float().mean())
         print(f"{batch} per dispatch: KL(same) {kl:.5f}, argmax agreement {agree:.3f} over {len(seq) - first} tokens")
@@ -427,7 +427,7 @@ def test_gemma_mtp_generation(npu: object) -> None:
         first = npu.forward(ids)
         log.append((len(ids) - 1, ids[-1:], torch.from_numpy(first)[None]))  # (the prompt's last token: through the prefill's step)
         d0 = npu.dispatches
-        out = list(npu.generate(first, 48, Sampling(greedy=True)))
+        out = list(npu.generate(first, 48, Sampling(temp=0.0)))
         dispatches = npu.dispatches - d0
     finally:
         del npu.steps
@@ -442,7 +442,7 @@ def test_gemma_mtp_generation(npu: object) -> None:
     mine = torch.stack([got[p] for p in pos])
     assert [int(t) for t in mine.argmax(-1)] == out, "a token is not the argmax of its position's logits"
     assert npu.position == len(seq) - 1, "the rejected drafts' positions were not forgotten"
-    want = torch.from_numpy(npu.forced_logits(seq[:-1], len(ids) - 1))
+    want = torch.from_numpy(forced_logits(npu, seq[:-1], len(ids) - 1))
     kl = float(kl_rows(want, mine).mean())
     agree = float((want.argmax(-1) == mine.argmax(-1)).float().mean())
     print(f"{len(out)} tokens in {dispatches} dispatches; KL(same) {kl:.5f}, argmax agreement {agree:.3f}")

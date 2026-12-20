@@ -305,14 +305,14 @@ class GemmaDraft:
         """The drafter's buffers on the overlay's device: its weight image, its objects, its logits."""
         return {"DW": self.image.nbytes, "DACT": self.nbytes, "DLOGITS": 2 * self.vocab}
 
-    def load(self, *, threads: int = 0) -> None:
+    def load(self) -> None:
         """Pack the drafter's weights into a buffer of the overlay's device (``sizes``: the overlay's load allocated
         them together with the overlay's own; otherwise they are allocated here), write the static objects, and build
         the transaction."""
         dev = self.ov.dev
         assert dev is not None, "load the overlay first"
         dev.alloc_all(self.sizes)
-        self.image.pack(dev.view("DW"), threads=threads)
+        self.image.pack(dev.view("DW"), threads=self.ov.PACK_THREADS)
         self.image._own.clear()  # (the re-laid-out copies)
         act = dev.view("DACT")
         for kind in (0, 1):  # (the first sub-step's token of each layer kind)

@@ -88,7 +88,7 @@ class GemmaCpu(GemmaHost):
         names = [n for n in names if n in self.gguf]
         if lm_head:
             names.append("token_embd.weight")
-        with ThreadPoolExecutor(self._threads) as ex:  # numpy releases the GIL
+        with ThreadPoolExecutor(8) as ex:  # numpy releases the GIL
             list(ex.map(self.mat, names))
 
     def mat(self, name: str) -> torch.Tensor:

@@ -11,14 +11,14 @@ from starlette.concurrency import run_in_threadpool
 
 from ..sequence import Sequence, data_bytes
 from .context import ApiContext
-from .decisions import D1, IMAGE_TYPES, TYPES, BadRequest, Decisions, Unsupported, spoken
+from .decisions import D1, IMAGE_TYPES, TYPES, BadRequest, Decisions, spoken
 from .errors import bad_request, not_supported
 
 
 def add_routes(api: APIRouter, ctx: ApiContext) -> None:
-    """``/v1/systemone`` on ``api`` (the model file's decision type: None, not a decision model; its ``Decisions``,
-    ``ModelInfo.decisions`` or built on the first request)."""
-    engine, alias, kind, info = ctx.engine, ctx.options.alias, ctx.info.decision, ctx.info
+    """``/v1/systemone`` on ``api`` (the model file's decision type: None, not a decision model; its ``Decisions``
+    built on the first request)."""
+    engine, alias, kind, path = ctx.engine, ctx.options.alias, ctx.info.decision, ctx.info.path
     made: list[Decisions] = []
     lock = asyncio.Lock()
 
@@ -29,7 +29,7 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
                     raise not_supported(f"decision model type {kind!r} is not supported by artlite-server (it answers "
                                       f"{', '.join(TYPES)})")
                 made.append(await run_in_threadpool(
-                    lambda: info.decisions or Decisions.of(info.path, engine.model.tokenizer.encode)))
+                    lambda: Decisions.of(path, engine.model.tokenizer.encode)))
         return made[0]
 
     @api.post("/v1/systemone")
@@ -44,8 +44,6 @@ def add_routes(api: APIRouter, ctx: ApiContext) -> None:
             set_size = d.set_size(body) if d.type in D1 else 1
         except BadRequest as e:
             raise bad_request(str(e)) from None
-        except Unsupported as e:
-            raise not_supported(str(e)) from None
         model = engine.model
         kinds = [m.kind for m in images]
         if d.type not in D1 and any(k != "image" for k in kinds):

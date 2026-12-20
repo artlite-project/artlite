@@ -109,7 +109,7 @@ class ApiContext:
         """llama-server's generation settings (/props, /slots; ``drafts``: a job's draft tokens per step at most)."""
         options, npu = self.options, self.engine.npu
         most = npu.DRAFTS if drafts is None else min(drafts, npu.DRAFTS)
-        return {"seed": options.seed, "temperature": 0.0 if s.greedy else s.temp, "top_k": s.top_k, "top_p": s.top_p,
+        return {"seed": options.seed, "temperature": s.temp, "top_k": s.top_k, "top_p": s.top_p,
                 "min_p": s.min_p, **{k: getattr(s, k) for k in PENALTIES}, **OTHER_PARAMS,
                 "max_tokens": options.n_predict, "n_predict": options.n_predict,
                 "stream": False, "reasoning_format": options.reasoning_format, "samplers": SAMPLERS,
@@ -182,8 +182,6 @@ class ApiContext:
             s = dataclasses.replace(s, **{k: v for k, v in given.items() if v is not None})
         except ValueError as e:  # (a penalty out of range)
             raise bad_request(str(e)) from None
-        if req.temperature is not None and req.temperature > 0:
-            s = dataclasses.replace(s, greedy=False)
         return dataclasses.replace(s, top_k=min(s.top_k, TOP_K_ALL) if s.top_k > 0 else TOP_K_ALL)
 
     @staticmethod

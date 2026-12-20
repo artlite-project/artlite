@@ -356,13 +356,13 @@ class DFlashOverlay(ModelOverlay):
     # Load
     # ------------------------------------------------------------------
 
-    def load(self, *, threads: int = 0) -> None:
+    def load(self) -> None:
         """The design in its own hardware context on the target's device, the image packed, the target's buffers adopted, the static
         objects written; then the file's pages given back and the selector's tables read ahead."""
         img, dev0 = self.image, self.target.dev
         self.dev = dev = OverlayDevice(self.op, device=dev0.device)
         dev.alloc_all({"W": img.nbytes, **self.sizes})
-        img.pack(dev.view("W"), threads=threads)
+        img.pack(dev.view("W"))
         dev.adopt("MW", dev0.buffers["W"])
         dev.adopt("MACT", dev0.buffers["ACT"])
         self._load()

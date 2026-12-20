@@ -53,7 +53,7 @@ def test_rewind(loaded: tuple[Model, NpuModel], where: str) -> None:
     text = essay("addiction.txt")[:3000]
     a = model.chat([{"role": "user", "content": f"{text}\n\n{QUESTION_A}"}])
     npu.reset()
-    gen = list(npu.generate(npu.forward(a), 8, Sampling(greedy=True)))
+    gen = list(npu.generate(npu.forward(a), 8, Sampling(temp=0.0)))
     cached = (a + gen)[:npu.position]
     if where == "prompt":
         b = model.chat([{"role": "user", "content": f"{text}\n\n{QUESTION_B}"}])

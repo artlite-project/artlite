@@ -13,7 +13,7 @@ from artlite import _native
 from artlite.decode import screen as SC
 from artlite.formats import q6h, q8h
 from artlite.gguf_model import QTensor
-from models.sampling import Penalties, Sampling, argmax, pack_mask, top_logits
+from models.sampling import Mask, Penalties, Sampling, argmax, pack_mask, top_logits
 
 from ..tensors import random_tensor
 
@@ -174,7 +174,7 @@ def test_sampling(head: tuple) -> None:
             assert len(i) == k and np.array_equal(i[:m], wi[:m])
             assert np.allclose(v[:m], wv[:m], rtol=1e-5, atol=1e-5 * np.abs(wv).max())
 
-        class Mask:
+        class Only(Mask):
             def __init__(self, ids: np.ndarray):
                 allowed = np.zeros(V, bool)
                 allowed[ids] = True
@@ -186,14 +186,14 @@ def test_sampling(head: tuple) -> None:
             def accept(self, token: int) -> None:
                 pass
 
-        p = Penalties(s, recent, Mask(np.empty(0, np.int64)))  # (none allowed: the unmasked choice)
+        p = Penalties(s, recent, Only(np.empty(0, np.int64)))  # (none allowed: the unmasked choice)
         assert len(p.top(row, 20)[1]) == 20
         # (a mask's candidates as exact as an unmasked choice's: a few tokens, their rows; many, the masked screen)
         order = np.argsort(-exact)
         for ids in (rng.choice(V, 10, replace=False), rng.choice(V, 300, replace=False),
                     np.concatenate([order[1:4], rng.choice(V, V // 2, replace=False)]), order[5:]):
             for s2 in (Sampling(top_k=20), s):
-                p = Penalties(s2, recent, Mask(ids))
+                p = Penalties(s2, recent, Only(ids))
                 v, i = p.top(row, 20)
                 wv, wi = p.top(e32, 20)
                 # (exact: a few tokens' rows all, else those the window holds below the largest allowed logit)

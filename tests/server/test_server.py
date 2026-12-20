@@ -51,10 +51,12 @@ from .fakes import (
     call_pieces,
     chat,
     deltas,
+    engine_of,
     events,
     live,
     make,
     rest_of,
+    wait_ready,
 )
 
 
@@ -62,7 +64,7 @@ from .fakes import (
 def fake() -> Iterator[tuple[FakeModel, FakeNpu, Engine, TestClient]]:
     model, npu, engine = make()
     with TestClient(app_of(engine)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         yield model, npu, engine, client
 
 
@@ -131,7 +133,7 @@ def test_penalties() -> None:
     whose logit the frequency penalty pushes below the others' gives another token."""
     _model, npu, engine = make()
     with TestClient(app_of(engine, repeat_penalty=1.2)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         assert client.get("/props").json()["default_generation_settings"]["params"]["repeat_penalty"] == 1.2
         body = {"prompt": "hello there", "temperature": 0}
         npu.replies = [["hello"]]
@@ -185,7 +187,7 @@ def test_reasoning_template_decides() -> None:
     for rea, content, thinks in [("on", "Q <|think_off|>", False), ("off", "Q <|think_on|>", True),
                                  ("on", "Q", True), ("off", "Q", False)]:
         with TestClient(app_of(engine, reasoning=rea)) as client:
-            assert engine.wait_ready(5)
+            assert wait_ready(engine, 5)
             npu.replies = [["Hmm", "\n", "</think>", "\n\n", "Yes"] if thinks else ["Yes"]]
             message = chat(client, content).json()["choices"][0]["message"]
             assert message.get("reasoning_content") == ("Hmm" if thinks else None), (rea, content)
@@ -198,7 +200,7 @@ def test_reasoning_budget() -> None:
     Gemma's thought, which the model opens, is counted from its opener."""
     _model, npu, engine = make(reasoning=QWEN)
     with TestClient(app_of(engine, reasoning="on", reasoning_budget_message=" Enough.")) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         npu.replies = [["A", " B", " C", " D"], ["\n\n", "Yes"]]
         msg = chat(client, "Q", thinking_budget_tokens=2).json()["choices"][0]["message"]
         assert msg == {"role": "assistant", "content": "Yes", "reasoning_content": "A B\n\nEnough."}
@@ -245,7 +247,7 @@ def test_reasoning_budget_end() -> None:
         return chat_template(template, [q, msg, {"role": "user", "content": "Q2"}], enable_thinking=True)
 
     with TestClient(app_of(engine, template=QWEN_ENDS, reasoning="on")) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         npu.replies = [["A", " B", "\n", " C", " D"], ["Yes"]]  # (the budget spent at a newline: the end after " C")
         msg = chat(client, "Q", reasoning_budget_tokens=3).json()["choices"][0]["message"]
         assert msg == {"role": "assistant", "content": "Yes", "reasoning_content": "A B\n C"}
@@ -289,7 +291,7 @@ def test_effort_budget() -> None:
         return len((r.json()["choices"][0]["message"].get("reasoning_content") or "").split())
 
     with TestClient(app_of(engine, reasoning="on", reasoning_budget=300, n_ctx=8192)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         assert thought(client, reasoning_effort="low") == 1024 and thought(client, reasoning_effort="medium") == 1500
         assert thought(client, reasoning_effort="high") == thought(client) == 300  # (the server's)
         assert thought(client, reasoning_effort="low", reasoning_budget_tokens=10) == 10
@@ -309,7 +311,7 @@ def test_reasoning_control() -> None:
     """/v1/chat/completions/control ends a running completion's thought (its id), where the request armed it."""
     _model, npu, engine = make(reasoning=QWEN, delay=0.01)
     client = TestClient(app_of(engine, reasoning="on"))
-    assert engine.wait_ready(5)
+    assert wait_ready(engine, 5)
     out: dict[str, httpx.Response] = {}
     for armed in (True, False):
         npu.replies = [[f" w{i}" for i in range(400)], ["\n\n", "Yes"]]
@@ -353,7 +355,7 @@ def test_continue_final_message() -> None:
     q, a = {"role": "user", "content": "Q"}, {"role": "assistant", "content": "The ans", "reasoning_content": "Hmm"}
     prompt = lambda client, **kw: client.post("/apply-template", json={"messages": [q, a], **kw}).json()["prompt"]
     with TestClient(app_of(engine, template=CONTINUED)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         assert prompt(client).endswith("<|assistant|><think>Hmm</think>The ans")
         assert prompt(client, continue_final_message="reasoning_content").endswith("<|assistant|><think>Hmm")
         npu.replies = [[" wer", "."]]  # (the new text as it comes: its leading space too)
@@ -413,7 +415,7 @@ def test_blocks() -> None:
               '{"name":"get_time","args":{}}'):
         model.tokenizer.id(p)  # (the tokens structured output knows: those of its first request)
     with TestClient(app_of(engine, template=BLOCKS_TEMPLATE)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         npu.replies = [[*thought, H, TX, "The", " answer", E]] * 2
         evs = events(chat(client, "Q", stream=True))
         assert deltas(evs, "reasoning_content") == "Let me think" and deltas(evs) == "The answer"
@@ -469,7 +471,7 @@ def test_preserve_reasoning() -> None:
                                   ({"chat_template_kwargs": {"preserve_reasoning": False}},
                                    {"preserve_thinking": True}, True)]:
         with TestClient(app_of(engine, **options)) as client:
-            assert engine.wait_ready(5)
+            assert wait_ready(engine, 5)
             body = {"chat_template_kwargs": kwargs} if kwargs is not None else {}
             assert chat(client, "Hi", **body).status_code == 200
             assert model.preserved is want, (options, kwargs)
@@ -487,7 +489,7 @@ def test_template_variables() -> None:
     model.takes = ("xhigh", "medium", "low")
     hi = [{"role": "user", "content": "Hi"}]
     with TestClient(app_of(engine, chat_template_kwargs={"add_vision_id": True, "x": 1})) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         kw = {"x": 2, "tools_in_user_message": False, "messages": [], "add_generation_prompt": False,
               "enable_thinking": True, "preserve_thinking": False}
         assert chat(client, "Hi", chat_template_kwargs=kw).status_code == 200
@@ -520,7 +522,7 @@ def test_chat_template_option() -> None:
     template's tool-call syntax, content parts and system messages are read from it."""
     model, _npu, engine = make()
     with TestClient(app_of(engine)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         assert client.get("/props").json()["chat_template_caps"]["supports_tools"] is False
     template = "{%- for m in messages %}{{ m.content if m.content is string else m.content|map(attribute='text')|" \
                "join }}{% endfor %}{# <tool_call> <function= <parameter= #}"
@@ -546,7 +548,7 @@ def test_stop_strings_drafts() -> None:
     """A stop string inside a step of several tokens: the cache holds the tokens the step ran past it too."""
     _model, npu, engine = make(drafts=3)
     with TestClient(app_of(engine)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         npu.replies = [["Hello", " STO", "P", " more", " text", " end"]]
         body = chat(client, "Hi", stop="STOP").json()
         assert body["choices"][0]["message"]["content"] == "Hello "
@@ -561,7 +563,7 @@ def test_stop_strings_drafts() -> None:
 def tooled() -> Iterator[tuple[FakeModel, FakeNpu, Engine, TestClient]]:
     model, npu, engine = make(reasoning=QWEN)
     with TestClient(app_of(engine, template=TOOLS_TEMPLATE)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         yield model, npu, engine, client
 
 
@@ -681,7 +683,7 @@ def test_tool_choice_own_thought() -> None:
     not think (its thought's opener allowed beside the call's)."""
     model, npu, engine = make(reasoning=GEMMA)
     with TestClient(app_of(engine, template=TOOLS_TEMPLATE)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         body = {"tools": [WEATHER], "tool_choice": "required", "chat_template_kwargs": {"enable_thinking": True}}
         npu.replies = [["<|channel>thought", "\n", "Hmm", "<channel|>", *call_pieces("get_weather", city="Rome")]]
         msg = chat(client, "Q", **body).json()["choices"][0]["message"]
@@ -714,7 +716,7 @@ def test_tool_calls_drafts() -> None:
     the tokens of the answer."""
     _model, npu, engine = make(reasoning=QWEN, drafts=3)
     with TestClient(app_of(engine, template=TOOLS_TEMPLATE)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         npu.replies = [["Need", " Oslo", "</think>", "\n\n", *call_pieces("get_weather", city="Oslo")]]
         r = chat(client, "Q", tools=[WEATHER], tool_choice={"type": "function", "function": {"name": "get_weather"}},
                  chat_template_kwargs={"enable_thinking": True}).json()
@@ -840,7 +842,7 @@ def test_images() -> None:
     between jobs); the prompt cache tells images apart by their rows; vision in /props and /v1/models."""
     model, _npu, engine = make(vision=True)
     with TestClient(app_of(engine)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         turn1 = [{"role": "user", "content": [{"type": "text", "text": "look"}, _image(b"cat" * 8),
                                               {"type": "text", "text": "what is it"}]}]
         b1 = chat(client, turn1).json()
@@ -871,7 +873,7 @@ def test_videos() -> None:
     model, _npu, engine = make(vision=True)
     model.__class__ = FakeVideo
     with TestClient(app_of(engine)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         for part in parts:
             b = chat(client, [{"role": "user", "content": [part, {"type": "text", "text": "what happens"}]}])
             assert b.status_code == 200
@@ -887,7 +889,7 @@ def test_videos() -> None:
         assert MEDIA_MARKER in prompt["prompt"]
     model, _npu, engine = make(vision=True)
     with TestClient(app_of(engine)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         r = chat(client, [{"role": "user", "content": [parts[0]]}])
         assert r.status_code == 400 and "images (image_url)" in r.json()["error"]["message"]
         assert client.get("/props").json()["modalities"]["video"] is False
@@ -911,7 +913,7 @@ def test_audio() -> None:
     clip = wav_bytes(np.linspace(-0.5, 0.5, 1600))
     data = base64.b64encode(clip).decode()
     with TestClient(app_of(engine)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         b = chat(client, [{"role": "user", "content": [
             {"type": "text", "text": "hear"}, {"type": "input_audio", "input_audio": {"data": data, "format": "wav"}}]}])
         assert b.status_code == 200 and model.threads == ["artlite-npu"]
@@ -974,7 +976,7 @@ def test_realtime(monkeypatch: pytest.MonkeyPatch, fake: tuple) -> None:
     _model, _npu, engine = make(audio=True)
     pcm = base64.b64encode((np.full(1600, 0.25) * 32768).astype("<i2").tobytes()).decode()
     with TestClient(app_of(engine)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         with client.websocket_connect("/v1/realtime?intent=transcription") as ws:
             ev = ws.receive_json()
             assert ev["type"] == "session.created" and ev["session"]["audio"]["input"]["format"]["rate"] == 16000
@@ -1007,7 +1009,7 @@ def test_live_hold() -> None:
     """``Engine.hold`` / ``ran`` around a live stream's chunks: the device's own sequence runs nothing again; after a
     request displaced it, the prompt cache's copy (a sequence of more than MIN_SAVE positions) comes back."""
     model, npu, engine = make(audio=True, capacity=4096, exact=True)
-    assert engine.wait_ready(5)
+    assert wait_ready(engine, 5)
     words = model.tokenizer.encode(" ".join(f"w{i % 50}" for i in range(700)))
 
     def chunk(prev: list[int], seq: list[int]) -> None:  # (seq: prev and the chunk's tokens)
@@ -1084,7 +1086,7 @@ def run_job(engine: Engine, ids: list[int], *, until: object = None, **kw: objec
         if kind in ("done", "error", "cancelled"):
             done.set()
 
-    job = Job(ids=ids, emit=emit, sampling=Sampling(greedy=True), **kw)
+    job = Job(ids=ids, emit=emit, sampling=Sampling(temp=0.0), **kw)
     engine.submit(job)
     assert done.wait(10)
     return job, got
@@ -1092,7 +1094,7 @@ def run_job(engine: Engine, ids: list[int], *, until: object = None, **kw: objec
 
 def test_cancel_between_tokens() -> None:
     model, npu, engine = make(delay=0.002)
-    assert engine.wait_ready(5)
+    assert wait_ready(engine, 5)
     npu.replies = [[f" w{i}" for i in range(100)]]
     ids = model.encode("tell me a long story")
     _job, got = run_job(engine, ids, until=lambda g: sum(k == "delta" for k, _ in g) == 5)
@@ -1105,7 +1107,7 @@ def test_cancel_between_tokens() -> None:
 
 def test_cancel_between_chunks() -> None:
     model, npu, engine = make(chunk=4, delay=0.002)
-    assert engine.wait_ready(5)
+    assert wait_ready(engine, 5)
     ids = model.encode(" ".join(f"w{i}" for i in range(40)))
     _job, got = run_job(engine, ids, until=lambda g: g[-1][0] == "progress" and g[-1][1]["processed"] >= 8,
                        progress=True)
@@ -1237,10 +1239,10 @@ def test_loading() -> None:
         assert chat(client, "x").status_code == 503
         assert client.get("/v1/models").status_code == 200
         gate.set()
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         assert client.get("/health").json() == {"status": "ok"}
     failed = []
-    engine = Engine(lambda: 1 / 0, on_exit=lambda: failed.append(1))
+    engine = engine_of(lambda: 1 / 0, on_exit=lambda: failed.append(1))
     ENGINES.append(engine)
     engine.start()
     engine.join(5)
@@ -1255,7 +1257,7 @@ def test_api_keys(tmp_path: object) -> None:
     (ui_dir / "app.js").write_text("console.log(1)")
     app = app_of(engine, api_keys=frozenset({"k1", "k2"}), ui=lambda a: ui.mount(a, str(ui_dir)))
     with TestClient(app) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         r = client.get("/props")
         assert r.status_code == 401 and r.json()["error"]["type"] == "authentication_error"
         assert client.get("/props", headers={"Authorization": "Bearer k2"}).status_code == 200
@@ -1299,7 +1301,7 @@ def test_speculative_n_max() -> None:
     other speculative fields are ignored; below 0 is a bad request."""
     _model, npu, engine = make(drafts=3)
     with TestClient(app_of(engine)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         assert client.get("/props").json()["default_generation_settings"]["params"]["speculative.n_max"] == 3
         assert chat(client, "hi").status_code == 200
         assert chat(client, "hi", **{"speculative.n_max": 1, "speculative.n_min": 0}).status_code == 200
@@ -1385,12 +1387,12 @@ def test_speech() -> None:
     /v1/models' output modalities; a model that does not speak: 501."""
     model = FakeSpeaker()
     npu = FakeNpu(model)
-    engine = Engine(lambda: (model, npu), warmup=False)
+    engine = engine_of(lambda: (model, npu), warmup=False)
     ENGINES.append(engine)
     engine.start()
     want = (np.concatenate([np.full(480, i / 10, np.float32) for i in range(3)]) * 32767).round().astype("<i2")
     with TestClient(app_of(engine)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         r = client.post("/tts", json={"input": "hello", "seed": 7, "voice": "male", "lang": "de", "n_predict": 20})
         assert r.status_code == 200 and r.headers["content-type"] == "audio/wav" and r.content[:4] == b"RIFF"
         assert int.from_bytes(r.content[40:44], "little") == 2 * 1440 and r.content[24:28] == (24000).to_bytes(4, "little")
@@ -1440,13 +1442,13 @@ def test_chat_audio() -> None:
     the model as it was said (its text and its frames' feedback rows); an unknown voice or format: 400."""
     model = FakeSpeaker()
     npu = FakeNpu(model)
-    engine = Engine(lambda: (model, npu), warmup=False)
+    engine = engine_of(lambda: (model, npu), warmup=False)
     ENGINES.append(engine)
     engine.start()
     want = (np.concatenate([np.full(480, i / 10, np.float32) for i in range(2)]) * 32767).round().astype("<i2")
     msgs = [{"role": "user", "content": "hi"}]
     with TestClient(app_of(engine)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         r = client.post("/v1/chat/completions", json={"messages": msgs, "modalities": ["text", "audio"],
                                                       "audio": {"voice": "female", "format": "wav"}})
         m = r.json()["choices"][0]["message"]
@@ -1479,7 +1481,7 @@ def test_chat_audio() -> None:
 def _speaker() -> tuple[FakeSpeaker, FakeNpu, Engine]:
     model = FakeSpeaker()
     npu = model.npu = FakeNpu(model, capacity=1024)
-    engine = Engine(lambda: (model, npu), warmup=False)
+    engine = engine_of(lambda: (model, npu), warmup=False)
     ENGINES.append(engine)
     engine.start()
     return model, npu, engine
@@ -1503,7 +1505,7 @@ def test_realtime_conversation() -> None:
     pcm = lambda n: base64.b64encode((np.full(n, 0.25) * 32768).astype("<i2").tobytes()).decode()
     enc = model.tokenizer.encode
     with TestClient(app_of(engine)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         with client.websocket_connect("/v1/realtime") as ws:
             ev = ws.receive_json()
             assert ev["type"] == "session.created" and ev["session"]["audio"]["output"]["format"]["rate"] == 24000
@@ -1558,7 +1560,7 @@ def test_realtime_tools_images() -> None:
         "type": "object", "properties": {"city": {"type": "string"}}}}]
     image = "data:image/png;base64," + base64.b64encode(b"cam" * 8).decode()
     with TestClient(app_of(engine)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         with client.websocket_connect("/v1/realtime") as ws:
             ws.receive_json()
             ws.send_json({"type": "session.update", "session": {"tools": tools, "output_modalities": ["text"]}})
@@ -1597,7 +1599,7 @@ def test_realtime_transcription_offline() -> None:
     model.gguf = types.SimpleNamespace(meta={})  # (no asr template)
     pcm = base64.b64encode((np.full(1600, 0.25) * 32768).astype("<i2").tobytes()).decode()
     with TestClient(app_of(engine)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         with client.websocket_connect("/v1/realtime?intent=transcription") as ws:
             assert ws.receive_json()["session"]["type"] == "transcription"
             npu.replies = [["hello", " world"]]
@@ -1616,7 +1618,7 @@ def test_realtime_unknown_event_types() -> None:
     model, _, engine = make(audio=True)
     model.gguf = types.SimpleNamespace(meta={})  # (no asr template)
     with TestClient(app_of(engine)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         with client.websocket_connect("/v1/realtime?intent=transcription") as ws:
             ws.receive_json()
             for kind in ([1], {}, "nope"):

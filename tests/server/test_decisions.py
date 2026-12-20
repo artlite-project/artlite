@@ -22,7 +22,7 @@ from models.server import decisions as D
 from models.server.cache import common_prefix
 from models.server.decisions import Decisions
 
-from .fakes import app_of, fake_row, make
+from .fakes import app_of, decision_client, fake_row, make, wait_ready
 
 STATE = "I was charged twice for my order last week and nobody has replied."
 QUESTIONS = {  # (llama.cpp's test_systemone)
@@ -55,8 +55,8 @@ def client_of(kind: str, template: str = TEMPLATE, *, npu_kw: dict | None = None
               ) -> Iterator[tuple[object, object, Decisions, TestClient]]:
     model, npu, engine = make(**(npu_kw or {}))
     d = context(kind, model, template, **kw)
-    with TestClient(app_of(engine, decisions=d)) as client:
-        assert engine.wait_ready(5)
+    with decision_client(engine, d) as client:
+        assert wait_ready(engine, 5)
         yield model, npu, d, client
 
 
@@ -148,14 +148,14 @@ def test_not_supported(pplx: tuple) -> None:
         assert r.status_code == 501 and "/v1/systemone" in r.text, (route, r.text)
     _, _, engine = make()
     with TestClient(app_of(engine)) as plain:  # (not a decision model)
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         r = plain.post("/v1/systemone", json={"state": STATE, "questions": QUESTIONS})
         assert r.status_code == 501 and "not a decision model" in r.json()["error"]["message"]
         assert plain.get("/v1/models").json()["data"][0]["architecture"]["output_modalities"] == ["text"]
     assert client.get("/v1/models").json()["data"][0]["architecture"]["output_modalities"] == ["decisions"]
     _, _, engine = make()
-    with TestClient(app_of(engine, decisions=Decisions(type="clef", template=TEMPLATE))) as other:
-        assert engine.wait_ready(5)
+    with TestClient(app_of(engine, decision="clef")) as other:
+        assert wait_ready(engine, 5)
         r = other.post("/v1/systemone", json={"state": STATE, "questions": QUESTIONS})
         assert r.status_code == 501 and "clef" in r.json()["error"]["message"]
 
@@ -393,8 +393,8 @@ def test_d1() -> None:
     model, npu, engine = make()
     d = d1_context(model)
     enc = model.tokenizer.encode
-    with TestClient(app_of(engine, decisions=d)) as client:
-        assert engine.wait_ready(5)
+    with decision_client(engine, d) as client:
+        assert wait_ready(engine, 5)
         npu.causal, npu.prefill = False, types.SimpleNamespace(sizes=(64, 128, 256))
         body = {"state": {"note <|user|> x": "a <|user|> b"}, "questions": QUESTIONS}
         qs = d.questions(body)
@@ -457,8 +457,8 @@ def test_images() -> None:
     d = d1_context(model)
     d.temperatures["image"] = 0.5
     enc = model.tokenizer.encode
-    with TestClient(app_of(engine, decisions=d)) as client:
-        assert engine.wait_ready(5)
+    with decision_client(engine, d) as client:
+        assert wait_ready(engine, 5)
         npu.causal, npu.prefill = False, types.SimpleNamespace(sizes=(64, 128, 256))
         state = f"a note {MEDIA_MARKER} with the marker"
         body = {"state": state, "questions": QUESTIONS, "images": URLS[:1], "set_size": 2}
@@ -511,8 +511,8 @@ def test_images() -> None:
         assert client.post("/v1/systemone", json={**body, "images": ["data:image/png;base64,A"]}).status_code == 400
     model, npu, engine = make(vision=True)
     d = context("vllm-d3", model, "{% for image in images %}{{ image }}{% endfor %}" + TEMPLATE)
-    with TestClient(app_of(engine, decisions=d)) as client:
-        assert engine.wait_ready(5)
+    with decision_client(engine, d) as client:
+        assert wait_ready(engine, 5)
         npu.causal, npu.prefill = False, types.SimpleNamespace(sizes=(64, 128))
         npu.calls.clear()
         r = client.post("/v1/systemone", json={"state": STATE, "questions": QUESTIONS, "images": URLS})

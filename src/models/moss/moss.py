@@ -88,7 +88,7 @@ class Moss(Qwen3):
         return host.plain(text), [s._asdict() for s in host.segments(text)]
 
     def sampling(self, *, think: bool = False) -> Sampling:
-        return Sampling(greedy=True)
+        return Sampling(temp=0.0)
 
     def load(self, *, capacity: int, prefill: bool = True, sequences: int = 1) -> NpuLlama:
         self._npu = npu = super().load(capacity=capacity, prefill=prefill, sequences=sequences)

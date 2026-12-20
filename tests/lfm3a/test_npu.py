@@ -8,7 +8,7 @@ import pytest
 import torch
 
 from artlite.gguf_model import GGUFFile
-from models.lfm.lfm import Lfm, NpuLfm
+from models.lfm.lfm import Lfm
 from models.lfm3a import host as A
 from models.sequence import MEDIA
 from models.tokenizer import BpeTokenizer
@@ -49,7 +49,7 @@ def test_audio_prompt(case: tuple) -> None:
     """llama.cpp's embeddings at the prompt's positions, as decode steps (no prefill library), within the language
     model's own distance from llama.cpp's."""
     seq, answer, want = case
-    model = NpuLfm(GGUFFile(MODEL), capacity=1024, prefill=False)
+    model = Lfm(MODEL).load(capacity=1024, prefill=False)
     got = torch.from_numpy(np.stack([model.forward(seq)] + [model.step(t) for t in answer[:-1]]))
     kl, agree = kl_report("steps", want, got)
     assert kl < 0.003 and agree > 0.95

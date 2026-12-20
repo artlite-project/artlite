@@ -18,6 +18,7 @@ from models.server.settings import ModelInfo, Options
 
 from ..common import essay
 from ..model_files import require
+from .fakes import engine_of, wait_ready
 
 pytestmark = pytest.mark.slow  # a GGUF model on the NPU: run with --run-slow
 
@@ -32,10 +33,10 @@ def served(request: pytest.FixtureRequest) -> Iterator[tuple[TestClient, Engine]
     require(path)
     model = open_model(path)
     npu = model.load(capacity=4096, sequences=3)
-    engine = Engine(lambda: (model, npu))
+    engine = engine_of(lambda: (model, npu))
     engine.start()
     with TestClient(create_app(engine, Options(alias="test", n_ctx=4096), ModelInfo.from_gguf(path))) as c:
-        assert engine.wait_ready(300)
+        assert wait_ready(engine, 300)
         yield c, engine
     engine.stop()
     engine.join(30)

@@ -82,7 +82,7 @@ class NpuVae:
     ``DitDevice``, default a new one): ``self(latents)`` (B, 128, H / 16, W / 16) -> images (B, 3, H, W) fp32 in [-1, 1]
     (module docstring)."""
 
-    def __init__(self, path: str, *, npu: DitDevice | None = None, threads: int = 0) -> None:
+    def __init__(self, path: str, *, npu: DitDevice | None = None) -> None:
         sub = os.path.join(path, "vae")
         d = sub if os.path.isdir(sub) else path
         with open(os.path.join(d, "config.json")) as f:
@@ -101,16 +101,16 @@ class NpuVae:
         self._vecs: dict[str, np.ndarray] = {}
         self._programs = Transactions()  # (sizes' programs: given up where the device heap is full)
         self._loaded: tuple[int, int] | None = None  # (the size whose commands the command images hold)
-        self._load(threads)
+        self._load()
 
     # -- weights (size-free: packed once)
     def _vec(self, name: str) -> np.ndarray:
         return np.asarray(self.w[name], np.float32).reshape(-1)
 
-    def _pack(self, key: str, c: V.Conv, w: object, *, wx: object = None, threads: int) -> None:
-        self._weights[key] = self.npu.conv_weights(f"vae.{key}", c, w, wx=wx, threads=threads)
+    def _pack(self, key: str, c: V.Conv, w: object, *, wx: object = None) -> None:
+        self._weights[key] = self.npu.conv_weights(f"vae.{key}", c, w, wx=wx)
 
-    def _load(self, threads: int) -> None:
+    def _load(self) -> None:
         w, lv = self.w, V.Level.of(256, 256, 0)  # (a template level: weight images do not depend on it)
         p = "decoder."
         # conv_in after post_quant_conv: W' = Wc Wp per tap, the ones channel's column Wc bp
@@ -119,18 +119,16 @@ class NpuVae:
         wi = np.zeros((CH[0], CIN, 3, 3), np.float32)
         wi[:, :LATENT] = np.einsum("ojyx,jc->ocyx", wc, wp)
         wi[:, LATENT] = np.einsum("ojyx,j->oyx", wc, bp)
-        self._pack("conv_in", V.Conv(lv=lv, cin=CIN, cout=CH[0]), wi, threads=threads)
+        self._pack("conv_in", V.Conv(lv=lv, cin=CIN, cout=CH[0]), wi)
         self._vecs["conv_in"] = self._vec(p + "conv_in.bias")
         for name, cin, cout in self._resnets():
             r = p + name + "."
-            self._pack(name + ".conv1", V.Conv(lv=lv, cin=cin, cout=cout, s_in=cin // V.SLICE), w[r + "conv1.weight"],
-                       threads=threads)
+            self._pack(name + ".conv1", V.Conv(lv=lv, cin=cin, cout=cout, s_in=cin // V.SLICE), w[r + "conv1.weight"])
             self._vecs[name + ".conv1"] = self._vec(r + "conv1.bias")
             sc = r + "conv_shortcut.weight" in w
             c2 = V.Conv(lv=lv, cin=cout, cout=cout, s_in=cout // V.SLICE, cx=cin if sc else 0,
                         s_x=cin // V.SLICE if sc else 0)
-            self._pack(name + ".conv2", c2, w[r + "conv2.weight"], wx=w[r + "conv_shortcut.weight"] if sc else None,
-                       threads=threads)
+            self._pack(name + ".conv2", c2, w[r + "conv2.weight"], wx=w[r + "conv_shortcut.weight"] if sc else None)
             self._vecs[name + ".conv2"] = self._vec(r + "conv2.bias") + (self._vec(r + "conv_shortcut.bias") if sc
                                                                        else 0)
             for n in ("norm1", "norm2"):
@@ -141,7 +139,7 @@ class NpuVae:
             for a in range(2):
                 c = V.Conv(lv=V.Level.of(256, 256, k), lvo=V.Level.of(256, 256, k + 1), cin=CH[k], cout=CH[k],
                            s_in=CH[k] // V.SLICE, up=a)
-                self._pack(f"up{k}.{a}", c, wu, threads=threads)
+                self._pack(f"up{k}.{a}", c, wu)
             self._vecs[f"up{k}"] = self._vec(p + u + "bias")
         t = p + "mid_block.attentions.0."
         self._vecs["attn.norm"] = np.stack([self._vec(t + "group_norm.weight"), self._vec(t + "group_norm.bias")])
@@ -151,11 +149,11 @@ class NpuVae:
             if n == "q":
                 wt, b = wt * SCALE_Q, b * SCALE_Q
             c = V.Conv(lv=lv, cin=A.VD, cout=A.VD, k=1, s_in=4, res=n == "o", out=out)
-            self._pack("attn." + n, c, wt.reshape(A.VD, A.VD, 1, 1), threads=threads)
+            self._pack("attn." + n, c, wt.reshape(A.VD, A.VD, 1, 1))
             self._vecs["attn." + n] = b
         wo = np.zeros((CH[3], CH[3], 3, 3), np.float32)
         wo[:3] = values(w[p + "conv_out.weight"])
-        self._pack("conv_out", V.Conv(lv=lv, cin=CH[3], cout=CH[3], s_in=1), wo, threads=threads)
+        self._pack("conv_out", V.Conv(lv=lv, cin=CH[3], cout=CH[3], s_in=1), wo)
         bo = np.zeros(CH[3], np.float32)
         bo[:3] = self._vec(p + "conv_out.bias")
         self._vecs["conv_out"] = bo

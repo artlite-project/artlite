@@ -20,7 +20,7 @@ from typing import Any
 
 import numpy as np
 
-from ..npu_model import NpuModel
+from ..overlay_model import OverlayModel
 from ..sampling import LogitsLike
 from ..structured import Vocab
 
@@ -94,13 +94,11 @@ def _values(row: LogitsLike, ids: list[int], cap: Any) -> np.ndarray:
     return np.asarray(cap(r) if cap is not None else r, np.float64)
 
 
-def _after(npu: NpuModel, token: int) -> tuple[LogitsLike, bool]:
-    """The next token's logits after running ``token`` (an overlay's: its raw row, a screened head's exact where read;
-    another model's: ``step``'s, capped) and whether they are capped."""
-    if getattr(npu, "overlay", None) is None:
-        return npu.step(token), True
+def _after(npu: OverlayModel, token: int) -> LogitsLike:
+    """The next token's logits after running ``token``: the overlay's raw row (not capped; a screened head's exact
+    where read)."""
     row = npu.steps([token])[0]
-    return (row if hasattr(row, "at") else np.array(row, copy=True)), False
+    return row if hasattr(row, "at") else np.array(row, copy=True)
 
 
 def _pieces(v: Vocab) -> dict[bytes, list[int]]:
@@ -117,19 +115,18 @@ def _pieces(v: Vocab) -> dict[bytes, list[int]]:
 
 _by_bytes: dict[int, dict[bytes, list[int]]] = {}
 MAX_TOKEN = 64  # a token's bytes at most (the prefixes of an option's text looked up)
+MAX_STEPS = 8  # the decode steps of an answer's walk at most
 
 
-def score(npu: NpuModel, logits: LogitsLike, texts: list[bytes], v: Vocab, *, capped: bool = True,
-          max_steps: int = 8) -> list[float]:
+def score(npu: OverlayModel, logits: LogitsLike, texts: list[bytes], v: Vocab) -> list[float]:
     """The log-probabilities of answers ``texts`` (their bytes, then the end of the turn) after the device's position,
-    whose next token's logits are ``logits`` (``capped``: under the model's soft cap already, ``NpuModel.forward``'s),
-    along the model's own tokens: at each point the tokens whose bytes continue some answer's text, their
-    probabilities among them (the end of the turn one choice of all its tokens, for the answers complete); a token one
-    answer alone continues gives it its whole share, the most likely one several continue runs next (a decode step
-    from where the device is, a checkpoint taken first), the others' share dropped; the answers' probabilities
+    whose next token's logits are ``logits`` (under the model's soft cap already: ``NpuModel.forward``'s), along the
+    model's own tokens: at each point the tokens whose bytes continue some answer's text, their probabilities among
+    them (the end of the turn one choice of all its tokens, for the answers complete); a token one answer alone
+    continues gives it its whole share, the most likely one several continue runs next (a decode step from where the
+    device is, a checkpoint taken first; ``MAX_STEPS`` at most), the others' share dropped; the answers' probabilities
     renormalized. The device ends where it began."""
     pieces, eos = _pieces(v), sorted(v.eos)
-    cap = getattr(npu, "cap", None)
     p0, cp = npu.position, None
     out = [-math.inf] * len(texts)
     END = -1
@@ -146,11 +143,12 @@ def score(npu: NpuModel, logits: LogitsLike, texts: list[bytes], v: Vocab, *, ca
                     c.setdefault(t, []).append(i)
         return c
 
-    def walk(row: LogitsLike, rest: dict[int, bytes], logp: float, is_capped: bool, steps: int) -> None:
+    def walk(row: LogitsLike, rest: dict[int, bytes], logp: float, cap: Any, steps: int) -> None:
+        """(``cap``: the soft cap ``row`` needs, None: capped already)"""
         nonlocal cp
         c = cands(rest)
         toks = [t for t in c if t != END]
-        vals = _values(row, toks + eos, None if is_capped else cap)
+        vals = _values(row, toks + eos, cap)
         score = dict(zip(toks, vals[:len(toks)], strict=True))
         if END in c:
             score[END] = float(np.logaddexp.reduce(vals[len(toks):]))
@@ -171,11 +169,11 @@ def score(npu: NpuModel, logits: LogitsLike, texts: list[bytes], v: Vocab, *, ca
             return
         if cp is None:  # (the device back at p0 at the end)
             cp = npu.checkpoint()
-        nxt, nxt_capped = _after(npu, t)  # (the walk follows one token at a time: it goes on from there)
+        nxt = _after(npu, t)  # (the walk follows one token at a time: it goes on from there)
         tb = v.pieces[t]
-        walk(nxt, {i: rest[i][len(tb):] for i in set(ids)}, lp, nxt_capped, steps - 1)
+        walk(nxt, {i: rest[i][len(tb):] for i in set(ids)}, lp, npu.cap, steps - 1)
 
-    walk(logits, dict(enumerate(texts)), 0.0, capped, max_steps)
+    walk(logits, dict(enumerate(texts)), 0.0, None, MAX_STEPS)
     if cp is not None:
         npu.restore(p0, cp)
     norm = float(np.logaddexp.reduce(out))

@@ -17,11 +17,10 @@ from artlite.model_config import GemmaConfig
 class GemmaHost:
     """The tensors of a GGUF file the host reads, and the inputs it computes from them."""
 
-    def __init__(self, gguf: GGUFFile, *, threads: int = 8):
+    def __init__(self, gguf: GGUFFile):
         self.gguf = gguf
         self.cfg = GemmaConfig.from_gguf(gguf)
         self._mats: dict[str, np.ndarray] = {}
-        self._threads = threads
 
     def mat(self, name: str) -> np.ndarray:
         """The dequantized matrix (rows, cols) fp32, or vector (n,)."""

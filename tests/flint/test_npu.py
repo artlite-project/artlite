@@ -13,11 +13,10 @@ import numpy as np
 import pytest
 import torch
 
-from artlite.gguf_model import GGUFFile
 from artlite.model_config import flint_gguf
-from models.flint.flint import NpuFlint
+from models.flint.flint import Flint
 
-from ..common import essay, essays
+from ..common import essay, essays, forced_logits
 from ..goldens.text import golden
 from ..llama_cpp import llama_tokenize
 from ..model_files import require
@@ -46,8 +45,8 @@ def test_teacher_forced() -> None:
     tokens = _tokens(path, 128)
     dec = torch.from_numpy(np.asarray(golden(path, tokens, ubatch=1, logits="f32").logits, np.float32).copy())
     pro = torch.from_numpy(np.asarray(golden(path, tokens, ubatch=0, logits="f32").logits, np.float32).copy())
-    model = NpuFlint(GGUFFile(path), capacity=256, prefill=False)
-    got = torch.from_numpy(model.forced_logits(tokens))
+    model = Flint(path, spec_type="none").load(capacity=256, prefill=False)
+    got = torch.from_numpy(forced_logits(model, tokens))
     kl, kl_llama = float(kl_rows(dec, got).mean()), float(kl_rows(dec, pro).mean())
     top2 = torch.topk(dec, 2).values
     sure = top2[:, 0] - top2[:, 1] >= 1
@@ -71,7 +70,7 @@ def test_prefill() -> None:
                                         np.float32)[:K].copy())
     dec = torch.from_numpy(np.asarray(golden(path, tokens, ubatch=1, logits="f32", logits_from=P - 1).logits,
                                       np.float32)[:K].copy())
-    model = NpuFlint(GGUFFile(path), capacity=4096)
+    model = Flint(path, spec_type="none").load(capacity=4096)
     got = torch.from_numpy(np.stack([model.forward(tokens[:P])] + [model.step(t) for t in tokens[P:P + K - 1]]))
     kl, kl_llama = kl_rows(split, got), kl_rows(split, dec)
     top2 = torch.topk(split, 2).values

@@ -190,11 +190,11 @@ class Router:
     ``-c``); ``command``: a model server's process (default: ``python -m models.server.child``); ``spare``: keep one
     started ahead."""
 
-    def __init__(self, catalog: Catalog, *, models_max: int = 1, autoload: bool = True,
-                 defaults: argparse.Namespace | None = None, command: list[str] | None = None, spare: bool = True):
+    def __init__(self, catalog: Catalog, *, models_max: int, autoload: bool, defaults: argparse.Namespace,
+                 command: list[str] | None = None, spare: bool = True):
         self.catalog = catalog
         self.models_max, self.autoload, self.spare_on = models_max, autoload, spare
-        self.defaults = defaults or cli_options.arg_parser(env=False).parse_args([])
+        self.defaults = defaults
         self.command = command or [sys.executable, "-m", "models.server.child"]
         hidden = cli_options.ROUTER | cli_options.MODEL  # (the children's env: none of the router's own, nor a model's)
         self.env = {k: v for k, v in os.environ.items()

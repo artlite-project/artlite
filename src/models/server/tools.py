@@ -43,7 +43,7 @@ from .textflow import held
 
 def call_id() -> str:
     """A new tool call's id (OpenAI's form)."""
-    return alnum_id(24, "call_")
+    return alnum_id("call_")
 
 
 INPUT = {"type": "object", "properties": {"input": {"type": "string"}}, "required": ["input"]}  # (a custom tool's)

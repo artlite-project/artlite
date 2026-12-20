@@ -232,7 +232,7 @@ class DSparkOverlay(AttentionOverlay):
     # Load
     # ------------------------------------------------------------------
 
-    def load(self, *, threads: int = 0) -> None:
+    def load(self) -> None:
         """The design in a separate hardware context on the model's device, the image packed, the model's weight buffer
         adopted ("MW"), the static objects written."""
         img, tgt = self.image, self.target
@@ -240,7 +240,7 @@ class DSparkOverlay(AttentionOverlay):
         dev.alloc_all({"W": img.nbytes, **self.sizes,
                        **{self.seq_name(b, s): self.sizes[b] for b in self.SEQ for s in range(1, self.sequences)}})
         dev.alias = self._alias()
-        img.pack(dev.view("W"), threads=threads)
+        img.pack(dev.view("W"))
         dev.adopt("MW", tgt.dev.buffers["W"])
         act = dev.view("ACT")
         act[:] = 0

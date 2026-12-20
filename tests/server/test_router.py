@@ -109,6 +109,11 @@ def catalog_of(models_dir: str, tmp_path: object, **kw: object) -> Catalog:
     return Catalog(models_dir, parser=arg_parser(env=False), cache=str(tmp_path / "cache"), **kw)
 
 
+def router_of(catalog: Catalog, **kw: object) -> Router:
+    """A router with the command line's defaults (one model at a time, loaded by its requests) under ``kw``."""
+    return Router(catalog, **{"models_max": 1, "autoload": True, "defaults": arg_parser(env=False).parse_args([])} | kw)
+
+
 # ----------------------------------------------------------------------
 # The catalog
 # ----------------------------------------------------------------------
@@ -152,7 +157,7 @@ def test_catalog_omni(tmp_path: object) -> None:
     o = entries["org/o-GGUF:Q4_K_M"]
     assert os.path.basename(o.mmproj) == "mmproj-o-Q8_0.gguf" and o.media == ["image", "audio", "video", "speech"]
     cat.entries = entries
-    m = Router(cat, spare=False).listing()["data"][0]["architecture"]
+    m = router_of(cat, spare=False).listing()["data"][0]["architecture"]
     assert m["input_modalities"] == ["text", "image", "audio", "video"] and m["output_modalities"] == ["text", "audio"]
 
 
@@ -191,7 +196,7 @@ def test_catalog_own_tower(tmp_path: object) -> None:
     cat.entries = cat.scan()
     e = cat.entries["OpenMOSS-Team/MOSS-Transcribe-Diarize"]
     assert e.header["arch"] == "moss" and e.mmproj is None and e.media == ["audio"]
-    assert Router(cat, spare=False).listing()["data"][0]["architecture"]["input_modalities"] == ["text", "audio"]
+    assert router_of(cat, spare=False).listing()["data"][0]["architecture"]["input_modalities"] == ["text", "audio"]
 
 
 def test_catalog_diffusers(tmp_path: object, caplog: pytest.LogCaptureFixture) -> None:
@@ -313,7 +318,7 @@ def live_router(models_dir: str, tmp_path: object, *, api_keys: frozenset[str] =
                 preset: str | None = None, **kw: object) -> Iterator[tuple[str, Router]]:
     """The router of ``models_dir`` under uvicorn on a free port (fake model servers; ``ui``: a web UI without files;
     ``preset``: a preset file): its URL and the router; at the end every model server has ended."""
-    router = Router(catalog_of(models_dir, tmp_path, preset=preset), command=CHILD, **kw)
+    router = router_of(catalog_of(models_dir, tmp_path, preset=preset), command=CHILD, **kw)
     app = create_router_app(router, RouterOptions(api_keys=api_keys, ui=(lambda app: None) if ui else None))
     config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", lifespan="on")
     sock = listen(config)
@@ -688,7 +693,7 @@ if __name__ == "__main__":
                      "org/f-GGUF/fail-1B-Q4_0.gguf"):
             write_gguf(f"{tmp}/{name}")
         d = args.path or ui.fetch()
-        r = Router(Catalog(tmp, parser=arg_parser(env=False), cache=tmp), command=CHILD)
+        r = router_of(Catalog(tmp, parser=arg_parser(env=False), cache=tmp), command=CHILD)
         uvicorn.run(create_router_app(r, RouterOptions(ui=lambda app: ui.mount(app, d))), port=args.port,
                     lifespan="on")
         r.close()

@@ -9,7 +9,7 @@ import time
 import httpx
 from fastapi.testclient import TestClient
 
-from .fakes import FakeNpu, app_of, chat, deltas, events, make
+from .fakes import FakeNpu, app_of, chat, deltas, events, make, wait_ready
 
 
 def _ran(npu: FakeNpu) -> int:
@@ -24,7 +24,7 @@ def test_requests_meet() -> None:
     a, b = npu.lanes
     a.replies, b.replies = [[f" a{i}" for i in range(40)], [" third"]], [[f" b{i}" for i in range(40)], [" third"]]
     with TestClient(app_of(engine)) as client:
-        assert engine.wait_ready(5) and len(engine.lanes) == 2
+        assert wait_ready(engine, 5) and len(engine.lanes) == 2
         assert client.get("/props").json()["total_slots"] == 2
         out: dict[str, httpx.Response] = {}
 
@@ -61,7 +61,7 @@ def test_lane_of_a_prompt() -> None:
     _model, npu, engine = make(lanes=3)
     a, b, c = npu.lanes
     with TestClient(app_of(engine)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         first = [{"role": "user", "content": "tell me about the first of the many things"}]
         other = [{"role": "user", "content": "and now something else entirely, at length please"}]
         assert chat(client, first).status_code == 200 and [_ran(x) for x in npu.lanes] == [1, 0, 0]
@@ -81,7 +81,7 @@ def test_call_beside_a_job() -> None:
     _model, npu, engine = make(lanes=2, delay=0.01)
     npu.lanes[1].replies = [[f" b{i}" for i in range(60)]]
     with TestClient(app_of(engine)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         out: list[httpx.Response] = []
         t = threading.Thread(target=lambda: out.append(chat(client, "go", id_slot=1)))
         t.start()
@@ -101,7 +101,7 @@ def test_one_lane_fails() -> None:
     a, b = npu.lanes
     a.replies, b.replies = [[f" a{i}" for i in range(30)]], [[" never"], [" again"]]
     with TestClient(app_of(engine)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         assert chat(client, "warm", id_slot=1).status_code == 200  # (lane 1 holds a sequence)
         b.fail = RuntimeError("boom")
         out: dict[str, httpx.Response] = {}
@@ -127,7 +127,7 @@ def test_cancel_and_stop() -> None:
     for lane in npu.lanes:
         lane.replies = [[f" w{i}" for i in range(500)]] * 2
     with TestClient(app_of(engine)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         out: dict[str, httpx.Response] = {}
 
         def post(key: str, slot: int) -> None:

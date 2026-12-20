@@ -44,9 +44,8 @@ from collections.abc import Iterator
 import numpy as np
 import pytest
 
-from artlite.gguf_model import GGUFFile
 from artlite.model_config import qwen_dflash_of
-from models.qwen35.qwen import NpuQwen
+from models.qwen35.qwen import NpuQwen, Qwen
 
 from ..numerics import kl_rows
 from . import qwen4_goldens as goldens
@@ -66,7 +65,8 @@ def model(request: pytest.FixtureRequest) -> Iterator[NpuQwen]:
     dflash = qwen_dflash_of(goldens.MODEL) if request.param == "s8" else None
     if request.param == "s8" and dflash is None:
         pytest.skip(f"no DFlash2 drafter of {goldens.MODEL}")
-    m = NpuQwen(GGUFFile(goldens.MODEL), capacity=16384, dflash=dflash)  # (the 8K essay's prompt and steps)
+    # (the 8K essay's prompt and steps)
+    m = Qwen(goldens.MODEL, spec_type="draft-dflash" if dflash else "none", draft_model=dflash).load(capacity=16384)
     assert m.overlay.SLOTS == int(request.param[1:])
     yield m
     del m

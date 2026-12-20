@@ -20,7 +20,7 @@ from ..model_files import require, size_gguf
 
 pytestmark = pytest.mark.slow  # the whole model on the NPU: run with --run-slow
 
-GREEDY = Sampling(greedy=True)
+GREEDY = Sampling(temp=0.0)
 N = 40  # a reply's tokens
 
 

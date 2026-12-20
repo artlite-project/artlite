@@ -39,6 +39,7 @@ from ..lfm3vl import ref as VR
 from ..llama_cpp import llama_tokenize
 from ..model_files import require
 from ..numerics import kl_agree
+from ..server.fakes import engine_of, wait_ready
 
 MODEL, MMPROJ = lfm3omni_gguf(), lfm3omni_mmproj()
 MARKER = "<__media__>"
@@ -337,7 +338,6 @@ def test_realtime_conversation(app: tuple[Lfm, object], question: str) -> None:
     operands against decode steps: KL ~1e-3; the same split gives the same bits)."""
     from models.lfm3a.speech import SpeechStats
     from models.server.conversation import Conversation
-    from models.server.engine import Engine
     m, npu = app
     x = load_audio(question)
     example = os.path.join(os.path.dirname(ASTRONAUT), "sd15-example.jpg")  # (another astronaut on another horse)
@@ -345,9 +345,9 @@ def test_realtime_conversation(app: tuple[Lfm, object], question: str) -> None:
 
     def session(displace: bool) -> tuple[object, np.ndarray, list[str], float]:
         npu.reset()
-        engine = Engine(lambda: (m, npu), warmup=False)
+        engine = engine_of(lambda: (m, npu), warmup=False)
         engine.start()
-        assert engine.wait_ready(60)
+        assert wait_ready(engine, 60)
         run = lambda fn: engine.run(fn).result()
         conv = Conversation(engine, m)
 

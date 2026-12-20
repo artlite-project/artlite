@@ -17,7 +17,7 @@ from ..model_files import llama_path
 
 pytestmark = pytest.mark.slow  # whole models on the NPU: run with --run-slow
 
-GREEDY = Sampling(greedy=True)
+GREEDY = Sampling(temp=0.0)
 N = 96  # a reply's tokens
 
 

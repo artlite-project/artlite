@@ -35,7 +35,7 @@ generation speeds go to stderr.
 | `--reasoning-effort LEVEL` | the chat template's `reasoning_effort`, with `--think` (Qwen3.8: `xhigh`, `medium`, `low`; Spark-X: `high`, `low`; Inkling 2: `minimal` .. `max`; default `default`: the template's own) |
 | `--chat-template-kwargs JSON` | chat template variables as a JSON object (`{"tools_in_user_message": false}`, `{"date_string": "26 Jul 2024"}`, ...) |
 | `--chat-template JINJA_TEMPLATE`, `--chat-template-file FILE` | a Jinja chat template, or a file holding one, in place of the model file's (`tokenizer.chat_template`); it gets the variables the file's gets (`enable_thinking`, `bos_token`, ...); where it opens or closes the thought itself (inline switches such as `<\|think_off\|>` in the prompt), that decides over `--think` |
-| `--jinja` | accepted: chat templates always render with Jinja (llama-cli's switch to them) |
+| `--jinja` | accepted and ignored: chat templates always render with Jinja (llama-cli's switch to them) |
 | `-n N`, `--n-predict` | tokens to generate (default -1: until an end-of-sequence token or a full KV cache) |
 | `-c N`, `--ctx-size` | KV cache positions (default 0: prompt + `-n` tokens + 256, rounded up to a multiple of 4096) |
 | `--temp X` | sampling temperature (default: the model's; 0: greedy) |
@@ -44,7 +44,7 @@ generation speeds go to stderr.
 | `--repeat-penalty X` | divide the logits of the last `--repeat-last-n` tokens, the prompt's too, by X (multiply the negative ones) (default: the model's; 1: none) |
 | `--repeat-last-n N` | the tokens the penalties look back at (default: the model's, 64; 0: none) |
 | `--presence-penalty X`, `--frequency-penalty X` | subtract X, or X times their count, from those tokens' logits (default: the model's, 0) |
-| `--greedy` | always the most likely token |
+| `--greedy` | always the most likely token (`--temp 0`) |
 | `--grammar GRAMMAR`, `--grammar-file FILE` | the answer follows a GBNF grammar (Lark after `%llguidance`; llama.cpp's `grammars/README.md`), after the model's thought |
 | `-j SCHEMA`, `--json-schema`; `-jf FILE`, `--json-schema-file` | the answer is JSON of the schema (`{}`: any JSON object), held as [artlite-server](server.md#structured-output) holds it |
 | `-s SEED`, `--seed` | sampling seed (default 1608560892; images: [the pipeline's](#images)) |
@@ -53,7 +53,7 @@ generation speeds go to stderr.
 | `--spec-type auto\|none\|draft-mtp\|draft-dflash\|draft-dspark` | the model's drafter, below (llama-server's names): `auto` (default) the one found by its file name, `none` no drafter (its file is not loaded, Qwen3.8 27B's MTP layer is left out of the weights), `draft-mtp` an MTP drafter, `draft-dflash` a DFlash2 or DSpine block drafter (Qwen3.8 27B: [qwen35](models/qwen35.md#multi-token-prediction-qwen38-27b-qwen36-27b-qwen35-9b-qwen36-35b-a3b-occamy-10-qwen4-35b-a3b); Flint: [flint](models/flint.md#drafting)), `draft-dspark` a DSpark block drafter (Spark-X2.6; Inkling 2: [inkling2](models/inkling2.md#model-files)); one asked for that the model does not have is an error |
 | `-md FILE`, `--spec-draft-model` | the drafter's GGUF file in place of the one found by name (an MTP, a DFlash2, a DSpine or a DSpark drafter, by its architecture) |
 | `--spec-draft-n-max N` | draft tokens per step at most, from the prompt or the drafter (default and at most: the step's slots - 1, 3 or Qwen3.8 27B's 7; 0: steps of one token, no drafter loaded) |
-| `--kv-k single`, `--kv-k hilo` | the KV cache's K precision (Llama, Qwen3, Gemma 4, LFM3), below |
+| `--kv-k single`, `--kv-k hilo` | the KV cache's K precision (Llama, Qwen3, Gemma 4, LFM3, Flint, Inkling 2, MOSS), below |
 | `--moe-slots N` | an MoE model's experts per layer in the weights on the NPU (Qwen4 35B-A3B, Qwen3.6 35B-A3B; default: all of them where the free memory holds them, else the most it holds; 0: all), the others packed from the model file when a token routes to them: less memory, below |
 | `--mmproj FILE` | the vision or speech encoder's file (Qwen3.5 / 3.6 / 3.8: `mmproj-<model>-BF16.gguf`, or a checkpoint directory: its vision tower; MiniCPM-V 4.7: `mmproj-model-f16.gguf`; LFM3-VL-2B: `mmproj-LFM3-VL-2B-BF16.gguf`; LFM3-Audio-2B: `mmproj-LFM3-Audio-2B-Q8_0.gguf`; LFM3-Omni-2B: `mmproj-LFM3-Omni-2B-Q8_0.gguf`; Inkling 2 Mini: `mmproj-F16.gguf`): images, videos or audio in the prompt |
 | `--image FILE` | an image (repeatable), where the prompt has `<__media__>` (llama.cpp's marker), else before it ([Qwen](models/qwen35.md#images-qwen35--36--38-qwen4), [MiniCPM-V 4.7](models/qwen35.md#images-minicpm-v-47), [LFM3-VL-2B](models/lfm3.md#lfm3-vl-2b-images), [Inkling 2](models/inkling2.md#images)) |

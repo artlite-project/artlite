@@ -11,6 +11,6 @@ def hex_id(prefix: str, nbytes: int) -> str:
     return prefix + secrets.token_hex(nbytes)
 
 
-def alnum_id(n: int, prefix: str = "") -> str:
-    """``prefix`` and ``n`` random letters and digits."""
-    return prefix + "".join(secrets.choice(ALNUM) for _ in range(n))
+def alnum_id(prefix: str = "") -> str:
+    """``prefix`` and 24 random letters and digits."""
+    return prefix + "".join(secrets.choice(ALNUM) for _ in range(24))

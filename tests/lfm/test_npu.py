@@ -17,7 +17,7 @@ from ..common import essay
 from . import ref
 
 pytestmark = pytest.mark.slow  # the whole model on the NPU: run with --run-slow
-GREEDY = Sampling(greedy=True)
+GREEDY = Sampling(temp=0.0)
 
 
 @pytest.fixture(scope="module")

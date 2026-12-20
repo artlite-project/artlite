@@ -8,12 +8,15 @@ import pytest
 import torch
 
 from artlite.gguf_model import GGUFFile
+from artlite.model_config import LlamaConfig
+from artlite.overlay import WeightBuffer
 from models import open_model
+from models.llama.image import LlamaImage
 from models.llama.llama import NpuLlama
 from models.llama.tokenizer import chat_prompt
 from models.npu_model import auto_capacity
 
-from ..common import cached_ref, essays, model_key
+from ..common import cached_ref, essays, forced_logits, model_key
 from ..model_files import llama_path
 from ..numerics import kl_agree
 from . import cpu as llama_cpu
@@ -50,9 +53,13 @@ def test_llama_npu_teacher_forced(quant: str, size: str, kv_k: str) -> None:
     first = len(prompt) - 1  # (the prompt's tokens before its last run without logits)
     want = _cpu_logits(path, seq, first)
     # (an embedding model's file, whose app holds no LM head: its Q8_0 tiles of 8 rows on an image that does)
-    npu = model.load(capacity=256) if model.generates else NpuLlama(GGUFFile(path), capacity=256, kv_k=kv_k)
+    if model.generates:
+        npu = model.load(capacity=256)
+    else:
+        g = GGUFFile(path)
+        npu = NpuLlama(g, capacity=256, kv_k=kv_k, weights=WeightBuffer(LlamaImage(g, LlamaConfig.from_gguf(g))))
     for batch in (1, 4):
-        got = npu.forced_logits(seq, first, batch=batch)
+        got = forced_logits(npu, seq, first, batch=batch)
         kl, agree = kl_agree(want, got)
         print(f"{size} {quant} {kv_k}, {batch} per dispatch: KL(same) {kl:.5f}, argmax agreement {agree:.3f}")
         assert kl < 0.006 and agree > 0.9, f"KL(same) {kl:.5f}, argmax agreement {agree:.3f}"
@@ -67,7 +74,7 @@ def test_llama_npu_long_prompt(quant: str, size: str) -> None:
     ids = model.encode(essays())[:P + N]
     want = _cpu_logits(path, ids, P - 1)
     npu: NpuLlama = model.load(capacity=auto_capacity(P + N))
-    got = npu.forced_logits(ids, P - 1, batch=1)
+    got = forced_logits(npu, ids, P - 1, batch=1)
     kl, agree = kl_agree(want, got)
     print(f"{size} {quant} at {P}: KL(same) {kl:.5f}, argmax agreement {agree:.3f}")
     assert kl < 0.006 and agree > 0.85, f"KL(same) {kl:.5f}, argmax agreement {agree:.3f}"

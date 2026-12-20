@@ -38,7 +38,7 @@ from .common import essay
 from .model_files import require
 
 VOCAB = 32
-GREEDY = Sampling(greedy=True)
+GREEDY = Sampling(temp=0.0)
 
 
 def test_lookup() -> None:
@@ -236,7 +236,7 @@ def test_generate_drafts() -> None:
         capped = Text(text)
         assert list(capped.generate(capped.first(P), -1, GREEDY, text[:P], drafts=drafts)) == out
         assert max(map(len, capped.calls)) == min(drafts, capped.DRAFTS) + 1
-    s = Sampling(greedy=True, repeat_penalty=1.0001, repeat_last_n=8)
+    s = Sampling(temp=0.0, repeat_penalty=1.0001, repeat_last_n=8)
     pen = Text(text)
     assert list(pen.generate(pen.first(P), -1, s, text[:P])) == out
     short = Text(text)

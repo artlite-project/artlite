@@ -185,7 +185,7 @@ movement, **aie-kernel-perf-optimization**.
    reference (Gemma: <= ~0.0005), argmax agreement, and `forward`'s last-token logits vs. a whole decode step's. Once
    the numbers are known, tighten the asserts to just above them.
 5. **The drafter**, for a model that has one: compare its teacher-forced drafts after a fixed prompt set through the
-   prefill vs. as decode steps (`tests/common.py` `draft_gate` over `SpeculativeMixin.forced_drafts`: for each position
+   prefill vs. as decode steps (`tests/common.py` `draft_gate` over its `forced_drafts`: for each position
    of the model's greedy replies, the tokens a round would give, whether the first guess equals the model's argmax, and
    its probability). The drafter reads what the prefill wrote (Qwen: the drafter's own records of the prompt's rows,
    built from the prefill's hidden states and the host's carry after decode steps; Gemma: the caches of the last layers

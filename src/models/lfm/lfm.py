@@ -55,7 +55,7 @@ from ..templating import TEMPLATE_KEY, file_template, render_template
 from ..tokenizer import BpeTokenizer, chat_prompt
 from .image import LfmImage
 from .overlay import LfmOverlay
-from .prefill import SIZES, LfmPrefill
+from .prefill import LfmPrefill
 
 # the model card's sampling (the file's general.sampling.* over it)
 SAMPLING = {"temp": 0.1, "top_k": 50, "penalty_repeat": 1.1}
@@ -67,7 +67,7 @@ KEEP_VIDEOS = 2  # (videos whose sequences are kept)
 
 class NpuLfm(OverlayModel):
     """The model on the NPU. ``capacity``: the positions the KV caches hold; ``kv_k``: their K precision ("single",
-    "hilo"); ``prefill``: prompts in chunks through the prefill (else as decode steps), of the sizes ``sizes``;
+    "hilo"); ``prefill``: prompts in chunks through the prefill (else as decode steps);
     ``weights``: the weight image's buffer, allocated ahead (``WeightBuffer``); ``readout``: a readout model (d1's
     decision models, ``models.readouts.readout_model``): no text generation (``generates``: its image holds no LM
     head); ``sequences``: the sequences the device holds, each with KV caches of ``capacity`` positions and conv
@@ -77,8 +77,8 @@ class NpuLfm(OverlayModel):
     STEP_COST = (1.0, 1.02, 1.05, 1.06)  # (decode steps at 1K: QAD-Q4_0 20.2 ms for one slot, Q4_K_M 21.3)
     LANE_SHARED = (*OverlayModel.LANE_SHARED, "gguf", "causal", "_w_post")
 
-    def __init__(self, gguf: GGUFFile, *, capacity: int = 4096, kv_k: str = "single", threads: int = 0,
-                 prefill: bool = True, sizes: tuple[int, ...] = SIZES, weights: WeightBuffer | None = None,
+    def __init__(self, gguf: GGUFFile, *, capacity: int = 4096, kv_k: str = "single",
+                 prefill: bool = True, weights: WeightBuffer,
                  readout: bool = False, sequences: int = 1):
         self.gguf = gguf
         self.overlay = LfmOverlay(gguf, max_positions=capacity, kv_k=kv_k, weights=weights, sequences=sequences)
@@ -86,8 +86,8 @@ class NpuLfm(OverlayModel):
         self.causal = self.cfg.causal  # (d1's decision models: readouts of whole prompts, no decode steps)
         self.generates = not readout
         self.eos_token_ids = self.cfg.eos_token_ids
-        self.prefill = LfmPrefill(self.overlay, sizes=sizes) if prefill else None
-        self._open(threads=threads)
+        self.prefill = LfmPrefill(self.overlay) if prefill else None
+        self._open()
         self._w_out = gguf.tensor("output_norm.weight").dequantize().reshape(-1)
         self._w_post = gguf.tensor(f"blk.{self.cfg.num_hidden_layers - 1}.post_ffw_norm.weight").dequantize().reshape(-1)
         gguf.release()

@@ -15,7 +15,7 @@ import pytest
 import torch
 
 from artlite.model_config import moss_image_dir
-from models import open_pipeline
+from models import pipeline_class
 from models.moss_image.pipeline import Branch, MossImage, load_backend, pixels
 from models.moss_image.sampling import Scheduler, euler, guided, noise, skip_active
 
@@ -178,12 +178,12 @@ def test_refusals(tiny: tuple[MossImage, ref.Memo], options: dict, message: str)
                         | options))
 
 
-def test_open_pipeline(tmp_path: Path) -> None:
+def test_pipeline_class(tmp_path: Path) -> None:
     """The checkpoint's directory opens as ``MossImage`` by its model_index.json (a given backend: no NPU), another
     pipeline's class is refused."""
     path = moss_image_dir()
     require(f"{path}/model_index.json")
-    pipe = open_pipeline(path, backend=ref.backend(torch.nn.Identity()))
+    pipe = pipeline_class(path)(path, backend=ref.backend(torch.nn.Identity()))
     assert isinstance(pipe, MossImage) and pipe.depth == 42 and pipe.scheduler.shift == 5.0
     shutil.copy(f"{path}/model_index.json", tmp_path / "model_index.json")
     (tmp_path / "transformer").mkdir()

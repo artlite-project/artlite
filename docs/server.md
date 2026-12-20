@@ -721,7 +721,7 @@ Generation:
 | `--prefill-assistant`, `--no-prefill-assistant` | a conversation that ends with an assistant's message continues it (default on) |
 | `--chat-template-kwargs JSON` | chat template variables, under each request's own: `enable_thinking`, `preserve_reasoning`, and any other the template reads (`reasoning_effort`, Llama 3.1's `tools_in_user_message`, ...) |
 | `--chat-template JINJA_TEMPLATE`, `--chat-template-file FILE` | a Jinja chat template, or a file holding one, in place of the model file's (`tokenizer.chat_template`), [below](#chat-template) |
-| `--jinja` | accepted: chat templates always render with Jinja (llama-server's switch to them) |
+| `--jinja` | accepted and ignored: chat templates always render with Jinja (llama-server's switch to them) |
 | `--grammar GRAMMAR`, `--grammar-file FILE` | a GBNF grammar (Lark after `%llguidance`) that the answers follow when a request sets no constraint itself and has no tools ([Structured output](#structured-output)) |
 | `-j SCHEMA`, `--json-schema`; `-jf FILE`, `--json-schema-file` | a JSON schema the same (`{}`: any JSON object); beside a request's tools, the answer that is no call |
 
@@ -730,7 +730,7 @@ NPU:
 | option | |
 |---|---|
 | `--no-prefill` | run prompts as decode steps |
-| `--kv-k single\|hilo` | the KV cache's K precision (Llama, Qwen3, Gemma 4), as [artlite-cli](cli.md)'s |
+| `--kv-k single\|hilo` | the KV cache's K precision (Llama, Qwen3, Gemma 4, LFM3, Flint, Inkling 2, MOSS), as [artlite-cli](cli.md)'s |
 | `--warmup`, `--no-warmup` | run one token after loading (default on) |
 
 Embeddings and rerank ([above](#embeddings-and-rerank)):

@@ -79,17 +79,15 @@ class NpuInkling(OverlayModel):
     STEP_COST = (1.0, 1.35, 1.61, 1.79)  # (steps of S on essay tokens: each slot's own experts)
     PLANNER = {"ewma_rate": 0.2}  # noqa: RUF012  (the drafter's edge is small: ``drafts.Planner``)
 
-    def __init__(self, gguf: GGUFFile, *, capacity: int = 4096, kv_k: str = "hilo", threads: int = 0,
-                 wrap: int | None = None, sequences: int = 1, prefill: bool = False, taps: tuple[int, ...] = (),
-                 dspark: str | None = None):
+    def __init__(self, gguf: GGUFFile, *, capacity: int = 4096, kv_k: str = "hilo",
+                 wrap: int | None = None, sequences: int = 1, prefill: bool = False, dspark: str | None = None):
         self.gguf = gguf
         if prefill and wrap is None:  # (a ring a chunk of the largest size fits in, from its multiples)
             wrap = InklingPrefill.ring(capacity)
         if dspark and sequences > 1:
             raise ValueError("the DSpark drafter drafts for one sequence (sequences > 1: none)")
         dg = GGUFFile(dspark) if dspark else None
-        if dg is not None:
-            taps = InklingDSparkConfig.from_gguf(dg).taps[:-1]
+        taps = InklingDSparkConfig.from_gguf(dg).taps[:-1] if dg is not None else ()
         self.overlay = InklingOverlay(gguf, max_positions=capacity, kv_k=kv_k, wrap=wrap, sequences=sequences, taps=taps)
         if dg is not None and self.overlay.screen is None:  # (its Markov head walks the screened head's candidates)
             raise ValueError("the DSpark drafter drafts from the screened LM head (ARTLITE_LM_SCREEN is off)")
@@ -108,16 +106,16 @@ class NpuInkling(OverlayModel):
         self.softcap = self.cfg.softcap
         self.prefill = InklingPrefill(self.overlay, dspark=self.dspark) if prefill else None
         self._tn = np.asarray(gguf.tensor("token_embd_norm.weight").dequantize(), np.float32).reshape(-1)
-        self._open(threads=threads)
+        self._open()
         self._w_out = np.asarray(gguf.tensor("output_norm.weight").dequantize(), np.float32).reshape(-1)
         gguf.release()
         self.position = 0
         self._open_lanes()
 
-    def _load_drafters(self, threads: int) -> None:
+    def _load_drafters(self) -> None:
         if self.dspark is not None:
             d = self.dspark
-            d.load(threads=threads)
+            d.load()
             self.chain = MarkovChain(d.gguf, d.cfg, d.screen, d.fb)
             self.chain.resident()
 

@@ -1,7 +1,7 @@
 """Sampling on the host: the native top-k of a vocabulary's logits (``models.sampling.top_logits``, ``max_prob``), llama.cpp's
 penalties (``models.sampling.Penalties``) on a few candidates against their definition on the whole vocabulary, with a
 mask of the tokens allowed, the choice among the candidates (``Sampling.pick``), and the generation loops' window of
-recent tokens (``NpuModel.generate``, the overlay models' bf16 logits with a soft cap)."""
+recent tokens (``SpeculativeMixin.generate``, the overlay models' bf16 logits with a soft cap)."""
 
 import collections
 import dataclasses
@@ -14,9 +14,8 @@ import pytest
 from ml_dtypes import bfloat16
 
 from artlite import _native
-from models.npu_model import NpuModel
 from models.overlay_model import OverlayModel
-from models.sampling import Penalties, Sampling, max_prob, pack_mask, seed, top_logits
+from models.sampling import Mask, Penalties, Sampling, max_prob, pack_mask, seed, top_logits
 
 VOCAB = 4096
 CAP = 30.0
@@ -151,24 +150,16 @@ def test_penalties(s: Sampling, dtype: str) -> None:
         logits = np.roll(logits, 1)
 
 
-class Steps(NpuModel):
-    """A model whose logits after any token prefer 5, then 6, then 7 (by 0.1), the others far below."""
-
-    eos_token_ids = (0,)
-    capacity = 64
-
-    def __init__(self) -> None:
-        self.position = 0
-
-    def step(self, token: int) -> np.ndarray:
-        self.position += 1
-        out = np.full(16, -5.0, np.float32)
-        out[5:8] = [2.0, 1.9, 1.8]
-        return out
+def step_logits() -> np.ndarray:
+    """A model's logits after any token: 5 preferred, then 6, then 7 (by 0.1), the others far below."""
+    out = np.full(16, -5.0, np.float32)
+    out[5:8] = [2.0, 1.9, 1.8]
+    return out
 
 
 class OverlaySteps(OverlayModel):
-    """The same logits as an overlay's (bf16, from ``steps``) under a soft cap."""
+    """A model whose logits after any token are ``step_logits`` as an overlay's (bf16, from ``steps``) under a soft
+    cap."""
 
     eos_token_ids = (0,)
     capacity = 64
@@ -180,21 +171,20 @@ class OverlaySteps(OverlayModel):
 
     def steps(self, tokens: list[int], *, logits: bool = True) -> np.ndarray:
         self.position += len(tokens)
-        return np.tile(Steps().step(0).astype(bfloat16), (len(tokens), 1))
+        return np.tile(step_logits().astype(bfloat16), (len(tokens), 1))
 
     def _crossing(self) -> tuple[bool, ...]:
         return (False,) * (self.DRAFTS + 1)
 
 
-@pytest.mark.parametrize("model", [Steps, OverlaySteps])
-def test_generate(model: type[NpuModel]) -> None:
+def test_generate() -> None:
     """Greedy: the same token without penalties; with them, the next best once the window (2 tokens) holds the best,
     from the prompt's tokens on."""
-    npu = model()
-    first = Steps().step(0)
-    greedy = Sampling(greedy=True)
+    npu = OverlaySteps()
+    first = step_logits()
+    greedy = Sampling(temp=0.0)
     assert list(npu.generate(first, 6, greedy)) == [5] * 6
-    s = Sampling(greedy=True, repeat_penalty=1.5, repeat_last_n=2)
+    s = Sampling(temp=0.0, repeat_penalty=1.5, repeat_last_n=2)
     assert list(npu.generate(first, 6, s)) == [5, 6, 7, 5, 6, 7]
     assert list(npu.generate(first, 4, s, prompt=[5, 6])) == [7, 5, 6, 7]
     assert list(npu.generate(first, 4, s, prompt=[5, 6, -1])) == [7, 5, 6, 7]  # (an image's row: not a token)
@@ -204,7 +194,7 @@ def test_generate(model: type[NpuModel]) -> None:
         Sampling(repeat_last_n=-1)
 
 
-class Allowed:
+class Allowed(Mask):
     """A mask of a fixed set of tokens (a vocabulary bitmask of ``n``); ``seen``: the tokens it was told."""
 
     def __init__(self, ids: list[int], n: int = VOCAB):
@@ -277,7 +267,7 @@ def test_mask(dtype: str) -> None:
     assert mask.seen == [order[1]] and q.mask is None
     v, i = Penalties(Sampling(top_k=64), (), Allowed([3, 9])).top(raw, 64, cap)
     assert sorted(i.tolist()) == [3, 9] and len(v) == 2
-    assert list(Steps().generate(Steps().step(0), 4, Sampling(greedy=True), mask=Allowed([6, 7, 9]))) == [6] * 4
+    assert list(OverlaySteps().generate(step_logits(), 4, Sampling(temp=0.0), mask=Allowed([6, 7, 9]))) == [6] * 4
     rows = np.random.default_rng(3).permutation(VOCAB).astype(np.int32)  # (a drafter's logits: another order)
     where = np.argsort(rows).astype(np.int32)
     v, i = Penalties(s, prompt, Allowed(allowed)).top(raw[rows], s.top_k, cap, rows=rows, where=where)

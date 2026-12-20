@@ -52,7 +52,7 @@ def hashes(slots: int, spec: str) -> dict[str, list[str | int]]:
         logits = np.asarray(model.forward(ids))
         out[name] = [digest(logits)]
         if spec != "none":
-            out[name] += [int(t) for t in model.generate(logits, GENERATED, Sampling(greedy=True), ids)]
+            out[name] += [int(t) for t in model.generate(logits, GENERATED, Sampling(temp=0.0), ids)]
             continue
         for _ in range(STEPS):
             logits = np.asarray(model.step(int(logits.argmax())))

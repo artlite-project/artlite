@@ -31,7 +31,7 @@ def test_spark_continuation() -> None:
     require(dpath)
     host = Spark(path)
     m = NpuSpark(GGUFFile(path), capacity=2048, dspark=dpath)
-    greedy = Sampling(greedy=True)
+    greedy = Sampling(temp=0.0)
     first = [{"role": "user", "content": TURN1}]
     t1 = host.chat(first)
     reply = list(m.generate(m.forward(t1), 40, greedy, t1))  # (cut short of its end: the template closes it)

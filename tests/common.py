@@ -2,7 +2,8 @@ import hashlib
 import inspect
 import os
 import shutil
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from types import ModuleType
 from typing import Any
 
 import numpy as np
@@ -10,7 +11,7 @@ import pytest
 import torch
 from ml_dtypes import bfloat16
 
-from models.sampling import Sampling
+from models.sampling import Penalties, Sampling
 
 # CPU reference results of the slow tests (whole-model logits), cached across runs in a folder per model: gitignored
 REFS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "refs")
@@ -132,9 +133,63 @@ def check_param_ranges(pf: Any) -> int:
     return checked
 
 
+def chunk_sizes(monkeypatch: pytest.MonkeyPatch, module: ModuleType, name: str, sizes: tuple[int, ...]) -> None:
+    """A model's prefill class (``module.name``, as the model constructs it) of chunks of ``sizes`` alone: a test's
+    prompt in the chunks it asks for."""
+    base = getattr(module, name)
+
+    class Sized(base):
+        def __init__(self, overlay: Any, **kw: Any) -> None:
+            super().__init__(overlay, sizes=sizes, **kw)
+
+    Sized.__name__ = Sized.__qualname__ = base.__name__
+    monkeypatch.setattr(module, name, Sized)
+
+
+def forced_logits(npu: Any, tokens: list[int], first: int = 0, *, batch: int = 1) -> np.ndarray:
+    """Teacher-forced logits (len(tokens) - first, vocab) fp32 of tokens[first:] by an overlay model (``OverlayModel``),
+    from position 0, ``batch`` tokens per dispatch."""
+    npu._generating()
+    npu.reset()
+    npu.prompt(tokens[:first])
+    # (a screened head's rows as arrays: every logit exact)
+    return np.concatenate([npu.cap(np.asarray(npu.steps(tokens[i:i + batch])))
+                           for i in range(first, len(tokens), batch)])
+
+
+def forced_drafts(npu: Any, tokens: list[int], first: int, *, turns: Sequence[int] = (), prefill: bool = True
+                  ) -> Iterator[tuple[list[int], np.ndarray]]:
+    """Teacher-forced drafts of an overlay model's drafter (``SpeculativeMixin``): tokens[:first] from position 0 as
+    prompts that start at 0 and at ``turns`` (a later one after the cached positions, as a chat's next turn; with
+    ``prefill`` False all as decode steps), then per position of tokens[first:-1] the drafter's guesses after its token
+    (``_mtp``, as a generation's round: up to ``DRAFTS``) and the model's step of the token alone (a round that keeps
+    it): the guesses (of the tokens after it) and the model's logits (vocab,) fp32 of the next token. A drafter with a
+    head table (``_table``) sees all the tokens first: runs over the same tokens draft from the same rows."""
+    assert npu._drafting, "a drafter"
+    if getattr(npu, "_follows", False):
+        npu._table.see(tokens)
+    npu.reset()
+    pf = npu.prefill
+    if not prefill:
+        npu.prefill = None
+    try:
+        for a, b in zip((0, *turns), (*turns, first)):
+            npu.prompt(tokens[a:b], logits=b == first)
+    finally:
+        npu.prefill = pf
+    penalties = Penalties(Sampling(temp=0))
+    npu._begin()
+    for token in tokens[first:-1]:
+        p = npu.position
+        d = npu._mtp(token, npu.DRAFTS, penalties)
+        logits = npu.cap(npu._verify([token], True)[0])
+        npu._kept(p, [token], 1, True)
+        yield d, logits
+
+
 def draft_prompts(host: Any) -> dict[str, tuple[list[int], tuple[int, ...]]]:
     """The drafter gate's prompts (``draft_gate``) as a model's host side (``models.model.Model``) tokenizes them: the
-    ids and where later prompts start (``OverlayModel.forced_drafts(turns=)``). Replies that copy their context (a
+    ids and where later prompts start (``forced_drafts(turns=)``). Replies that copy their context (a
     summary, a quote: the drafter attends to the prompt's positions), the quote's second half as a later prompt (decode
     steps up to a cache group, then a chunk after them), a question without context (the prefill's smallest chunks) and
     an essay to continue (no chat template)."""
@@ -150,7 +205,7 @@ def draft_prompts(host: Any) -> dict[str, tuple[list[int], tuple[int, ...]]]:
 
 def draft_gate(model: Any, prompts: dict[str, tuple[list[int], tuple[int, ...]]], n: int = 128
                ) -> dict[str, np.ndarray]:
-    """A drafter's teacher-forced drafts (``OverlayModel.forced_drafts``) after each prompt through the prefill and as
+    """A drafter's teacher-forced drafts (``forced_drafts``) after each prompt through the prefill and as
     decode steps, over the model's greedy reply of up to n tokens after the decode steps' prompt (the reference the
     prefill is held to). Per path ("prefill", "steps"), per position of the replies: the tokens a round starting there
     gives (1 + the leading guesses the reply has), whether the first guess is the model's argmax and its probability
@@ -160,14 +215,15 @@ def draft_gate(model: Any, prompts: dict[str, tuple[list[int], tuple[int, ...]]]
         model.reset()
         pf, model.prefill = model.prefill, None
         try:
-            reply = list(model.generate(model.forward(ids), n, Sampling(greedy=True), ids))
+            reply = list(model.generate(model.forward(ids), n, Sampling(temp=0.0), ids))
         finally:
             model.prefill = pf
         seq = ids + reply
         line = f"{name}: prompt {len(ids)}, reply {len(reply)}:"
         for path, rows in out.items():
             r = []
-            for q, (d, logits) in enumerate(model.forced_drafts(seq, len(ids), turns=turns, prefill=path == "prefill")):
+            for q, (d, logits) in enumerate(forced_drafts(model, seq, len(ids), turns=turns,
+                                                          prefill=path == "prefill")):
                 after = seq[len(ids) + q + 1:]
                 a = next((i for i, (x, y) in enumerate(zip(d, after)) if x != y), min(len(d), len(after)))
                 r.append((1 + a, bool(d) and d[0] == int(logits.argmax()),

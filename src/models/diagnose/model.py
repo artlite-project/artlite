@@ -32,6 +32,8 @@ from .. import open_model
 from ..bench import Test, file_info, measure, token_source
 
 MB = 1 << 20
+CHUNK = 1024  # the prefill chunk the kinds are timed in (the prefill's smallest size of at least it)
+SWITCH_REPS = 5  # ``design_switch_us``' runs of each program
 FILE = "unsloth/Llama-3.2-1B-Instruct-GGUF/Llama-3.2-1B-Instruct-Q4_K_M.gguf"
 # (name, host pages, whole-line drains, a busy CPU, paced): V0 is Artlite's own unpaced, V4 V0 with one CPU spinning
 # elsewhere (CPU load raises the fabric clock on Phoenix; it keeps cores out of deep C-states), V5 V0 at the paces the
@@ -170,14 +172,13 @@ def _loop_ms(pf: object, prog: list, seconds: float) -> float:
     return statistics.median(t) * 1e3
 
 
-def kinds(npu: object, *, step: Callable[[str], None], end: Callable[[str], None], tag: str,
-          T: int = 1024) -> dict[str, object]:
+def kinds(npu: object, *, step: Callable[[str], None], end: Callable[[str], None], tag: str) -> dict[str, object]:
     """The chunk program's ms as a whole and per operator kind, with the items and configurations of each. Each
     kind's items run as a separate program (with wrong results and a configuration per design change) for KIND_SECONDS
     after IDLE_SECONDS idle, in a separate telemetry step (``{tag}: kinds: {kind}``), to show which kinds the platform
     throttles when they run alone."""
     pf = npu.prefill
-    T = min(s for s in pf.sizes if s >= T)
+    T = min(s for s in pf.sizes if s >= CHUNK)
     items = pf._program(T)
     names = [kind_of(pf, op) for op, *_ in pf.runlists[T]]
     asm = pf.lib.load()._asm
@@ -204,13 +205,13 @@ def kinds(npu: object, *, step: Callable[[str], None], end: Callable[[str], None
     return out
 
 
-def pace_sweep(npu: object, kind: str, *, step: Callable[[str], None], end: Callable[[str], None], tag: str,
-               T: int = 1024) -> dict[str, object]:
+def pace_sweep(npu: object, kind: str, *, step: Callable[[str], None], end: Callable[[str], None], tag: str
+               ) -> dict[str, object]:
     """The items of one operator kind of the chunk (a paced GEMM's) as a separate program at each pace level
     (``pacing.PACE_IDLE``), each for KIND_SECONDS after IDLE_SECONDS idle (telemetry steps ``{tag}: pace {level}``): the
     level from which the platform lets the kind run unthrottled, and its time there."""
     pf = npu.prefill
-    T = min(s for s in pf.sizes if s >= T)
+    T = min(s for s in pf.sizes if s >= CHUNK)
     items = pf._program(T)
     pairs = [(it, op) for it, (op, *_) in zip(items, pf.runlists[T]) if kind_of(pf, op) == kind]
     cls = pairs[0][1].pace
@@ -226,11 +227,11 @@ def pace_sweep(npu: object, kind: str, *, step: Callable[[str], None], end: Call
     return out
 
 
-def design_switch_us(npu: object, T: int = 1024, reps: int = 5) -> float | None:
+def design_switch_us(npu: object) -> float | None:
     """A design switch's cost inside a program (us): two GEMM items of different designs alternated 32 times against
     each repeated 64 times."""
     pf = npu.prefill
-    T = min(s for s in pf.sizes if s >= T)
+    T = min(s for s in pf.sizes if s >= CHUNK)
     items = pf._program(T)
     blocks = pf.lib.load()._asm.blocks
     gemms = [it for it, (op, *_) in zip(items, pf.runlists[T]) if hasattr(op, "fmt") and hasattr(op, "K")]
@@ -238,14 +239,14 @@ def design_switch_us(npu: object, T: int = 1024, reps: int = 5) -> float | None:
     b = next((it for it in gemms if a is not None and blocks[it[0]].design != blocks[a[0]].design), None)
     if a is None or b is None:
         return None
-    ta, tb, tab = (_run_ms(pf, prog, reps) for prog in ([a] * 64, [b] * 64, [a, b] * 32))
+    ta, tb, tab = (_run_ms(pf, prog, SWITCH_REPS) for prog in ([a] * 64, [b] * 64, [a, b] * 32))
     return (tab - (ta + tb) / 2) / 63 * 1e3
 
 
-def paced_kinds(npu: object, T: int = 1024) -> set[str]:
+def paced_kinds(npu: object) -> set[str]:
     """The operator kinds of the chunk that are paced designs."""
     pf = npu.prefill
-    T = min(s for s in pf.sizes if s >= T)
+    T = min(s for s in pf.sizes if s >= CHUNK)
     return {kind_of(pf, op) for op, *_ in pf.runlists[T] if getattr(op, "pace", None) is not None}
 
 

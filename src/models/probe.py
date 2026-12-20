@@ -182,9 +182,9 @@ PAGE_REFERENCES: list[tuple[str, dict[str, str]]] = [
 ]
 
 
-def timed(fn: Callable[[], None], *, seconds: float, warmup: int = 2) -> float:
-    """The median duration (s) of ``fn`` called for ``seconds``, after ``warmup`` calls."""
-    for _ in range(warmup):
+def timed(fn: Callable[[], None], *, seconds: float) -> float:
+    """The median duration (s) of ``fn`` called for ``seconds``, after two calls."""
+    for _ in range(2):
         fn()
     times: list[float] = []
     end = time.perf_counter() + seconds
@@ -246,7 +246,7 @@ def page_rates(op: DmaProbeOperator, *, seconds: float) -> tuple[dict[str, list[
     n = 16 * CHANNEL_BYTES
     dev.alloc_all({"src": n, "dst": n})
     src, dst = dev.address("src"), dev.address("dst")
-    where = npu_addresses(dev, "src")
+    where = npu_addresses(dev)
     out = {}
     for i, case in enumerate([PAGE_CASES[0], *PAGE_CASES]):  # (first: the DPM ramp's warm-up)
         rates = []
@@ -260,11 +260,11 @@ def page_rates(op: DmaProbeOperator, *, seconds: float) -> tuple[dict[str, list[
     return out, where
 
 
-def npu_addresses(dev: OverlayDevice, name: str) -> str:
-    """Whether the NPU reaches buffer ``name`` at its host address: the IOMMU walks the process's page tables (Linux),
+def npu_addresses(dev: OverlayDevice) -> str:
+    """Whether the NPU reaches buffer "src" at its host address: the IOMMU walks the process's page tables (Linux),
     whose page sizes are the NPU's translations; or at a different address, through a mapping the driver or the OS
     builds, whose page size it chooses."""
-    npu, host = dev.address(name) - txn.DDR_AIE_ADDR_OFFSET, dev.view(name).ctypes.data
+    npu, host = dev.address("src") - txn.DDR_AIE_ADDR_OFFSET, dev.view("src").ctypes.data
     if npu == host:
         return "the NPU reaches them at their host addresses"
     return f"the NPU reaches them at different addresses (0x{npu:x} for host 0x{host:x})"

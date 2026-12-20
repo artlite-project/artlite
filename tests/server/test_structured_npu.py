@@ -16,11 +16,11 @@ from fastapi.testclient import TestClient
 from artlite.model_config import gemma_gguf, inkling_gguf, lfm3_gguf, llama_gguf, minicpmv_gguf, spark_gguf
 from models import open_model
 from models.server.api import create_app
-from models.server.engine import Engine
 from models.server.settings import ModelInfo, Options
 from models.server.tools import INKLING, LLAMA3, syntax_of
 
 from ..model_files import require
+from .fakes import engine_of, wait_ready
 
 pytestmark = pytest.mark.slow  # GGUF models on the NPU: run with --run-slow
 
@@ -49,10 +49,10 @@ def served(request: pytest.FixtureRequest) -> Iterator[tuple[TestClient, object]
     require(request.param)
     model = open_model(request.param)
     npu = model.load(capacity=4096)
-    engine = Engine(lambda: (model, npu))
+    engine = engine_of(lambda: (model, npu))
     engine.start()
     with TestClient(create_app(engine, Options(alias="test", n_ctx=4096), ModelInfo.from_gguf(request.param))) as c:
-        assert engine.wait_ready(300)
+        assert wait_ready(engine, 300)
         yield c, model
     engine.stop()
     engine.join(30)

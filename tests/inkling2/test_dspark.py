@@ -24,7 +24,7 @@ from artlite.model_config import InklingDSparkConfig, inkling_dspark_of, inkling
 from models.inkling2.inkling import Inkling, NpuInkling
 from models.sampling import Sampling
 
-from ..common import essay, essays
+from ..common import essay, essays, forced_drafts
 from ..llama_cpp import llama_tokenize
 from ..model_files import require
 from .dspark_ref import Drafter, model_taps
@@ -153,7 +153,7 @@ def test_rounds(run: tuple[NpuInkling, list[int], np.ndarray], name: str) -> Non
         m.reset()
         m.drafted = m.accepted = 0
         logits = m.prompt(toks, logits=True)
-        texts[drafts] = list(m.generate(logits, 96, Sampling(greedy=True), toks, drafts=drafts))
+        texts[drafts] = list(m.generate(logits, 96, Sampling(temp=0.0), toks, drafts=drafts))
         print(f"{name}, drafts {drafts}: {m.drafted} drafted, {m.accepted} accepted")
     assert texts[3] == texts[0] and m.accepted > 0
 
@@ -180,7 +180,7 @@ def test_prefill() -> None:
         m.reset()
         m.drafted = m.accepted = 0
         logits = m.prompt(toks, logits=True)
-        texts[drafts] = list(m.generate(logits, 96, Sampling(greedy=True), toks, drafts=drafts))
+        texts[drafts] = list(m.generate(logits, 96, Sampling(temp=0.0), toks, drafts=drafts))
         print(f"drafts {drafts}: {m.drafted} drafted, {m.accepted} accepted")
     assert texts[3] == texts[0] and m.accepted > 0
 
@@ -234,7 +234,7 @@ def test_capacity_end() -> None:
     path, dpath = _paths()
     m = NpuInkling(GGUFFile(path), capacity=128, dspark=dpath)
     toks = llama_tokenize(path, essay("founders.txt"))[:m.capacity]
-    out = list(m.forced_drafts(toks, m.capacity - 8, prefill=False))
+    out = list(forced_drafts(m, toks, m.capacity - 8, prefill=False))
     assert len(out) == 7 and m.position == m.capacity - 1
 
 
@@ -248,9 +248,9 @@ def test_checkpoint() -> None:
     m.lookup = False
     logits = np.array(m.prompt(toks, logits=True))
     ck = m.checkpoint()
-    first = list(m.generate(logits, 64, Sampling(greedy=True), toks))
+    first = list(m.generate(logits, 64, Sampling(temp=0.0), toks))
     m.restore(ck.position, ck)
     m.drafted = 0
-    again = list(m.generate(logits, 64, Sampling(greedy=True), toks))  # (the prompt's last logits: a copy)
+    again = list(m.generate(logits, 64, Sampling(temp=0.0), toks))  # (the prompt's last logits: a copy)
     print(f"{m.drafted} drafted after the restore")
     assert again == first and m.drafted > 0

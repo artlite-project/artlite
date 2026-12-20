@@ -22,7 +22,7 @@ from models.templating import render_chat
 from models.tokenizer import BpeTokenizer
 
 from ..model_files import require
-from .fakes import QWEN, TEMPLATE, FakeModel, FakeNpu, app_of, chat, make
+from .fakes import QWEN, TEMPLATE, FakeModel, FakeNpu, app_of, chat, make, wait_ready
 
 TURNS = ("<|assistant|>", "<|user|>")  # (the fake template's: the answer's tag, the user's)
 GROUP = 4  # (the fake's cache group: a checkpoint's mark rounded down to it)
@@ -39,7 +39,7 @@ def served(*, template: str = KEEPS, **kw: object) -> Iterator[tuple[FakeModel, 
     """The fake model served (``template``: the chat template the server sees; ``kw``: ``make``'s)."""
     model, npu, engine = make(capacity=4096, **kw)
     with TestClient(app_of(engine, n_ctx=4096, template=template)) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         yield model, npu, engine, client
 
 
@@ -238,12 +238,12 @@ def test_default_ram(monkeypatch: pytest.MonkeyPatch) -> None:
                               (64 << 30, 2, engine_module.CACHE_RAM // 2)]:
         monkeypatch.setattr(engine_module.portable, "available_memory", lambda free=free: free)
         _, _, engine = make(cache={"share": share})
-        assert engine.wait_ready(10) and engine.cache.ram == want, (free, share, engine.cache.ram)
+        assert wait_ready(engine, 10) and engine.cache.ram == want, (free, share, engine.cache.ram)
     model = FakeModel()
     npu = FakeNpu(model)
     npu.causal = False  # (it reads every prompt whole: none)
     _, _, engine = make(load=lambda: (model, npu), cache={"cache_ram": 1 << 30})
-    assert engine.wait_ready(10) and engine.cache.ram == 0
+    assert wait_ready(engine, 10) and engine.cache.ram == 0
 
 
 def test_failure_keeps_saved() -> None:

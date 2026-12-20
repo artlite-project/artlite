@@ -25,7 +25,7 @@ from models.overlay_model import OverlayModel
 from models.sampling import Sampling, argmax
 
 VOCAB, SLOTS, P = 64, 4, 8  # (P: a prompt's tokens)
-GREEDY = Sampling(greedy=True)
+GREEDY = Sampling(temp=0.0)
 
 
 class Overlay:

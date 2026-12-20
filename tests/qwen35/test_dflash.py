@@ -357,13 +357,13 @@ def test_rounds(kind: str) -> None:
     model, path = _files(kind)
     g = GGUFFile(model)
     tk = BpeTokenizer(g)
-    m = NpuQwen(g, capacity=1024, prefill=False, dflash=path)
+    m = Qwen(model, spec_type="draft-dflash", draft_model=path).load(capacity=1024, prefill=False)
     m.lookup = False
     ids = tk.encode("<|im_start|>user\nWrite a Python function that returns the n-th Fibonacci number using memoization, with a docstring "
                     "and two tests.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n")
     logits = m.forward(ids)
     m.prepare(len(ids))
-    out = list(m.generate(logits, 128, Sampling(greedy=True), ids))
+    out = list(m.generate(logits, 128, Sampling(temp=0.0), ids))
     rounds = len(out) - 1 - m.accepted
     assert (len(out) - 1) / rounds > 5, (len(out), rounds)
     m.reset()
@@ -408,9 +408,8 @@ def test_prefill(n: int, kind: str) -> None:
     of others: tokens the layers from 20 on reshape, whose rows part ways between any two graphs, llama.cpp's own too, ' colloquial' 26-29%,
     with the GDN and attention cores within their rounding of the cores' operands there); a chunk's last record's rows open."""
     model, path = _files(kind)
-    g = GGUFFile(model)
     ids = _tokens(model, n)
-    m = NpuQwen(g, capacity=4096, prefill=True, dflash=path)
+    m = Qwen(model, spec_type="draft-dflash", draft_model=path).load(capacity=4096, prefill=True)
     m.lookup = False
     m.forward(ids)
     m._inject()
@@ -446,7 +445,7 @@ def app(request: pytest.FixtureRequest) -> tuple[NpuQwen, BpeTokenizer]:
     ``reset``."""
     model, path = _files(request.param)
     g = GGUFFile(model)
-    m = NpuQwen(g, capacity=8192, prefill=True, dflash=path)
+    m = Qwen(model, spec_type="draft-dflash", draft_model=path).load(capacity=8192, prefill=True)
     m.prepare(1)
     return m, BpeTokenizer(g)
 
@@ -574,7 +573,7 @@ def test_branch(app: tuple[NpuQwen, BpeTokenizer]) -> None:
     ids = _chat(tk, "Tell me about the history of the printing press in a few paragraphs.")
     m.reset()
     s0, w0 = m.siblings, m.flash.siblings_won
-    out = list(m.generate(m.forward(ids), 160, Sampling(greedy=True), ids))
+    out = list(m.generate(m.forward(ids), 160, Sampling(temp=0.0), ids))
     assert m.siblings - s0 >= 6 and m.flash.siblings_won - w0 >= 2, (m.siblings - s0, m.flash.siblings_won - w0)
     m.reset()
     d, DRAFTS, pf = m.dflash, m.DRAFTS, m.prefill
@@ -609,7 +608,7 @@ def test_context_rounds(app: tuple[NpuQwen, BpeTokenizer]) -> None:
     m.prepare(len(ids))
     c0, a0 = m.drafted_ctx, m.accepted
     try:
-        out = list(m.generate(m.forward(ids), 192, Sampling(greedy=True), ids))
+        out = list(m.generate(m.forward(ids), 192, Sampling(temp=0.0), ids))
     finally:
         del plan.choose
     assert m.drafted_ctx > c0, "no context rounds ran"
@@ -632,7 +631,7 @@ def test_second_turn(app: tuple[NpuQwen, BpeTokenizer]) -> None:
     m.lookup = False
     first = _chat(tk, "Name three primes.")
     m.reset()
-    gen = list(m.generate(m.forward(first), 24, Sampling(greedy=True), first))
+    gen = list(m.generate(m.forward(first), 24, Sampling(temp=0.0), first))
     assert m.position == len(first) + len(gen) - 1
     second = tk.encode(f"<|im_end|>\n<|im_start|>user\n{essays()[:2400]}\n\nSummarize it in one sentence.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n")
     second = [gen[-1], *second]
@@ -651,9 +650,9 @@ def test_second_turn(app: tuple[NpuQwen, BpeTokenizer]) -> None:
         _close(a, _by_steps(m, seq), n)
     m.reset()
     lg = m.forward(first)
-    assert list(m.generate(lg, 24, Sampling(greedy=True), first)) == gen
+    assert list(m.generate(lg, 24, Sampling(temp=0.0), first)) == gen
     lg = m.forward(second)
-    out = list(m.generate(lg, 48, Sampling(greedy=True), seq))
+    out = list(m.generate(lg, 48, Sampling(temp=0.0), seq))
     assert m.accepted - a0 >= 8, (len(out), m.accepted - a0)
 
 
@@ -778,7 +777,7 @@ def test_prompt_cache(app: tuple[NpuQwen, BpeTokenizer]) -> None:
     B = tk.encode(essays()[20000:32000])[:1500]
     cont = tk.encode(" The essay argues that progress makes things more addictive.")
     d = m.dflash
-    greedy = Sampling(greedy=True)
+    greedy = Sampling(temp=0.0)
 
     def block() -> tuple[torch.Tensor, np.ndarray]:
         x = np.stack([m._rows([cont[-1]])[0], *[m._mask] * (d.block - 1)])
@@ -794,7 +793,7 @@ def test_prompt_cache(app: tuple[NpuQwen, BpeTokenizer]) -> None:
     want = block()
 
     m.reset()
-    cache = PromptCache(m)
+    cache = PromptCache(m, ram=8192 << 20, checkpoints=32, turn=None, user_turn=None)
     assert cache.prepare(A)[0] == 0
     lg = m.forward(A)
     cache.checkpoint(A, lg)

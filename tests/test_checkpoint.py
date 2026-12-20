@@ -28,7 +28,7 @@ pytestmark = pytest.mark.slow  # GGUF models on the NPU: run with --run-slow
 # (its conv histories)
 CASES = [llama_gguf("Q4_0", "1B"), gemma_gguf("Q4_0"), minicpmv_gguf(), qwen_gguf("Q4_K_M", "35B-A3B"),
          lfm3_gguf("QAD-Q4_0")]
-GREEDY = Sampling(greedy=True)
+GREEDY = Sampling(temp=0.0)
 
 
 @pytest.fixture(scope="module", params=CASES, ids=[os.path.basename(p) for p in CASES])

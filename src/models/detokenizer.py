@@ -53,15 +53,14 @@ class StreamDecoder:
     """Incremental detokenizer: ``feed`` returns the text completed by a token (a multi-byte character split over
     byte tokens appears once its last byte arrives; ``pending``: its bytes so far), with ``marks``: marked (``Marks``)."""
 
-    def __init__(self, tokenizer: Detokenizer, *, special: bool = False, marks: Marks | None = None):
+    def __init__(self, tokenizer: Detokenizer, *, marks: Marks | None = None):
         self.tokenizer = tokenizer
-        self.special = special
         self.marks = marks
         self.pending = b""
         self._tail = ""  # (the marked text's last characters)
 
     def feed(self, token: int) -> str:
-        data = self.pending + self.tokenizer.decode_bytes([token], special=self.special)
+        data = self.pending + self.tokenizer.decode_bytes([token])
         try:
             text = data.decode("utf-8")
             self.pending = b""

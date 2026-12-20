@@ -48,7 +48,7 @@ import numpy as np
 from llguidance.gbnf_to_lark import GbnfToLarkError, any_to_lark
 
 from .detokenizer import Marks
-from .sampling import pack_mask
+from .sampling import Mask, pack_mask
 
 if TYPE_CHECKING:
     from .model import Blocks
@@ -556,7 +556,7 @@ def thought_of(reasoning: tuple[str, str] | None, tokenizer: Any, *, opened: boo
                    marks=marks)
 
 
-class Ban:
+class Ban(Mask):
     """Tokens never sampled (``sampling.Mask``: ``tool_choice`` none, a call's opener)."""
 
     def __init__(self, v: Vocab, ids: Sequence[int]):
@@ -589,7 +589,7 @@ class Thought:
     marks: Marks | None = None
 
 
-class GrammarMask:
+class GrammarMask(Mask):
     """A grammar's tokens (``sampling.Mask``): an llguidance matcher of ``grammar`` over ``v``'s tokens, told each token
     of the answer (``accept``), and the next one's ``bits``. With ``thought`` the mask starts where the thought ends (a
     thought the model may open first: its opener is allowed beside the grammar's tokens). ``digits``: a JSON answer's

@@ -15,7 +15,7 @@ import torch
 
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import QwenConfig
-from models.qwen35.qwen import NpuQwen
+from models.qwen35.qwen import Qwen
 
 from ..common import draft_gate, draft_prompts, essay
 from ..goldens.text import golden
@@ -59,13 +59,9 @@ def test_prefill(size: str) -> None:
         np.asarray(golden(path, tokens, split=P, logits="f32", logits_from=P - 1).logits, np.float32)[:K].copy())
     dec = torch.from_numpy(
         np.asarray(golden(path, tokens, ubatch=1, logits="f32", logits_from=P - 1).logits, np.float32)[:K].copy())
+    model = Qwen(path).load(capacity=4096, sequences=2 if lanes else 1)
     if lanes:
-        from models.qwen35.qwen import Qwen
-
-        model = Qwen(path).load(capacity=4096, sequences=2)
         assert model.overlay.SLOTS == 8 and len(model.lanes) == 2
-    else:
-        model = NpuQwen(GGUFFile(path), capacity=4096)
     got = torch.from_numpy(np.stack([model.forward(tokens[:P])] + [model.step(t) for t in tokens[P:P + K - 1]]))
     kl, kl_llama = kl_rows(split, got), kl_rows(split, dec)
     agree = float((split.argmax(-1) == got.argmax(-1)).float().mean())
@@ -89,7 +85,6 @@ def test_mtp(size: str) -> None:
     bf16 logits takes either); most drafts are accepted (the drafter's cache follows the model's positions; up to 7
     drafts: 40%), over both replies (a reply drafts as its measured step times say: 6 drafts in one, where one more or
     less kept moves its share by 17%), and each reply that drafts keeps some."""
-    from models.qwen35.qwen import Qwen
     from models.sampling import Sampling
 
     path = _path(size)
@@ -98,7 +93,7 @@ def test_mtp(size: str) -> None:
     model = qwen.load(capacity=4096)
     assert model.drafter is not None and model.DRAFTS == model.overlay.SLOTS - 1
     first = qwen.prompt(essay("apple.txt")[:4000] + "\n\nSummarize the essay above in a few paragraphs.")
-    greedy, N = Sampling(temp=0.0, greedy=True), 48
+    greedy, N = Sampling(temp=0.0), 48
     out1 = list(model.generate(model.forward(first), N, greedy))
     stats1 = (model.drafted, model.accepted)
     pos = model.position  # (the reply's last token is not cached)
@@ -136,8 +131,6 @@ def test_mtp_prefill(size: str) -> None:
     Tokens per round 1.825 vs 1.823; a prompt's differ by up to ~2%, their first guesses the argmax by up to ~7% (the
     decode's residual is fp32, its sums of a slot's experts exact, ``decode.design``'s "MoE"; the prefill's residual
     bf16)."""
-    from models.qwen35.qwen import Qwen
-
     path = _path(size)
     _drafter(path)
     qwen = Qwen(path, spec_type="draft-mtp")

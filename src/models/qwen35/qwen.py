@@ -144,21 +144,20 @@ def spine16(gguf: GGUFFile, cfg: QwenConfig, dflash: str | None) -> bool:
     return bool(dflash) and bool(DSpineConfig.of(GGUFFile(dflash))) and not cfg.moe and not getattr(gguf, "paro_bits", 0)
 
 
-def block_drafter(target: QwenOverlay, path: str, sizes: tuple[int, ...] | None = None) -> DFlashOverlay:
+def block_drafter(target: QwenOverlay, path: str) -> DFlashOverlay:
     """The block drafter of a file on the model's overlay: DSpine's (a code bridge in the file) or DFlash2's, its ring
-    sized for the prefill's chunk ``sizes`` (default: the model's, ``QwenPrefill``'s; an MoE model's of up to 4096)."""
+    sized for the prefill's chunks (``QwenPrefill``'s; an MoE model's of up to 4096)."""
     g = GGUFFile(path)
     if DSpineConfig.of(g):
         return DSpineOverlay(target, g)
-    chunks = sizes or (MOE_SIZES if target.cfg.moe else SIZES)
+    chunks = MOE_SIZES if target.cfg.moe else SIZES
     gap = max(b - a for a, b in itertools.pairwise((0, *chunks)))
     return DFlashOverlay(target, g, max_chunk=max(chunks[-1], MAX_CHUNK), max_padding=max(gap, MAX_PADDING))
 
 
 class NpuQwen(OverlayModel):
     """The model on the NPU. ``capacity``: the positions the full-attention layers' caches hold; ``prefill``: prompts
-    in chunks through the prefill ELFs (else as decode steps), of the sizes ``sizes`` (default ``QwenPrefill``'s; Qwen4:
-    ``prefill_hc.HcPrefill``);
+    in chunks through the prefill ELFs (else as decode steps; ``QwenPrefill``, Qwen4: ``prefill_hc.HcPrefill``);
     ``drafter``: the multi-token-prediction drafter's file ("": the model file's own MTP block, else its ``drafter_file``,
     when there is one; None: none, and an image without the block); ``dflash``: a
     DFlash2 drafter's file, in the place of any of those (``dflash.DFlashOverlay``); ``sequences``: the sequences the
@@ -180,34 +179,26 @@ class NpuQwen(OverlayModel):
     _hid: np.ndarray | None = None
     fitted = False  # (an expert pool whose slots the free memory chose: ``Qwen``'s moe_slots None)
 
-    def __init__(self, gguf: GGUFFile, *, capacity: int = 4096, threads: int = 0, prefill: bool = True,
-                 sizes: tuple[int, ...] | None = None, weights: WeightBuffer | None = None, drafter: str | None = "",
-                 dflash: str | None = None, readout: bool = False, sequences: int = 1, pool: int = 0):
-        """weights: the weight image's buffer, allocated ahead (``WeightBuffer``); readout: a readout model
-        (``models.readouts.readout_model``): the prefill's precise variants and packed chunks (``QwenPrefill``'s
-        ``precise``, ``pack``), no text generation (``generates``: its image holds no LM head); pool: an MoE model's
-        experts resident per layer (``artlite.moe.pool``; 0: all of them; a weight buffer's image: its own)."""
+    def __init__(self, gguf: GGUFFile, *, capacity: int = 4096, prefill: bool = True, weights: WeightBuffer,
+                 drafter: str | None = "", dflash: str | None = None, readout: bool = False, sequences: int = 1):
+        """weights: the weight image's buffer, allocated ahead (``WeightBuffer``: its image laid out by ``Qwen``, an
+        MoE model's expert pool its own); readout: a readout model (``models.readouts.readout_model``): the prefill's
+        precise variants and packed chunks (``QwenPrefill``'s ``precise``, ``pack``), no text generation
+        (``generates``: its image holds no LM head)."""
         if sequences > 1 and dflash:
             raise ValueError("several sequences: without a DFlash2 drafter (its records follow one sequence)")
-        pool = weights.image.pool if weights is not None else pool
         self.gguf = gguf
         cfg = QwenConfig.from_gguf(gguf)
         if cfg.hc and sequences > 1:  # (hyper-connections: its MTP block drafts from a buffer of its own, ``drafter_file``)
             raise ValueError(f"{gguf.path}: a model of hyper-connections runs one sequence")
         own = drafter == "" and not dflash  # (the file's own MTP block may draft: the image lays it out)
         taps = dflash_taps(dflash)
-        image = QwenImage(gguf, cfg, mtp=own, dflash=taps, pool=pool) if weights is None else None
-        path = None if dflash else drafter_file(gguf.path, cfg, weights.image if weights else image) if drafter == "" \
-            else drafter
-        # (a DSpine drafter of a dense model of one sequence: the design of 16 slots, ``spine16``; a weight buffer's image
-        # laid out for it, ``Qwen``'s)
-        sixteen = spine16(gguf, cfg, dflash) and sequences == 1 and (weights is None or weights.image.slots_k == 16)
-        if sixteen and weights is None:
-            image = QwenImage(gguf, cfg, mtp=False, dflash=taps, sixteen=True, tails=False)
-        elif image is not None and (path or dflash or image.mtp_layer >= 0) and drafts_eight(gguf, cfg):
-            image = QwenImage(gguf, cfg, mtp=own, dflash=taps, eight=True)  # (a drafter's design of 8 slots: ``Qwen``'s)
+        path = None if dflash else drafter_file(gguf.path, cfg, weights.image) if drafter == "" else drafter
+        # (a DSpine drafter of a dense model of one sequence: the design of 16 slots, ``spine16``; the image laid out
+        # for it, ``Qwen``'s)
+        sixteen = spine16(gguf, cfg, dflash) and sequences == 1 and weights.image.slots_k == 16
         mtp = (gguf if path == gguf.path else GGUFFile(path)) if path else None  # (the model's own file: its mapping)
-        self.overlay = QwenOverlay(gguf, max_positions=capacity, weights=weights, image=image,
+        self.overlay = QwenOverlay(gguf, max_positions=capacity, weights=weights,
                                    formats=draft_formats(mtp) if mtp is not None else (),
                                    gu=draft_gate_up(mtp) if mtp is not None else frozenset(),
                                    drafts=mtp is not None or bool(dflash) or (own and bool(cfg.nextn_layers)),
@@ -234,26 +225,25 @@ class NpuQwen(OverlayModel):
             self.STEP_COST = (1.0, 1.003, 1.006, 1.009, 1.012, 1.015, 1.018, 1.021) + (1.207,) * 8
         else:  # (27B at 1K: the weights stream once)
             self.STEP_COST = (1.0, 1.002, 1.006, 1.008, 1.014, 1.018, 1.02, 1.02)[:self.overlay.SLOTS]
-        self.dflash = block_drafter(self.overlay, dflash, sizes) if dflash else None
+        self.dflash = block_drafter(self.overlay, dflash) if dflash else None
         self.mtp = MtpDrafting(self) if self.drafter is not None else None  # (the drafters' bookkeeping: ``drafting``)
         self.flash = DFlashDrafting(self) if self.dflash is not None else None
-        self.prefill = (None if not prefill else HcPrefill(self.overlay, sizes=sizes, draft=self.drafter, dflash=self.dflash)
-                        if cfg.hc else
-                        QwenPrefill(self.overlay, sizes=sizes, draft=None if self.dflash is not None else self.drafter,
-                                    dflash=self.dflash, precise=readout, pack=readout))
-        self._open(threads=threads)
+        self.prefill = (None if not prefill else HcPrefill(self.overlay, draft=self.drafter, dflash=self.dflash) if cfg.hc
+                        else QwenPrefill(self.overlay, draft=None if self.dflash is not None else self.drafter,
+                                         dflash=self.dflash, precise=readout, pack=readout))
+        self._open()
         gguf.release()
         self._w_out = None if cfg.hc else self.overlay._f32("output_norm.weight")  # (hyper-connections: the head's mixer)
         self.position = 0
         self._open_lanes()
 
-    def _load_drafters(self, threads: int) -> None:
+    def _load_drafters(self) -> None:
         """(a drafter in a separate file gives its pages back once its image is packed)"""
         if self.drafter is not None:
-            self.drafter.load(threads=threads)
+            self.drafter.load()
             self.drafter.gguf.release()
         if self.dflash is not None:
-            self.dflash.load(threads=threads)
+            self.dflash.load()
             self._mask = self._rows([self.dflash.cfg.mask_token])[0]
 
     def _prepare_steps(self) -> None:
@@ -548,13 +538,6 @@ class NpuQwen(OverlayModel):
             if see is not None:
                 see((token,))
             yield token
-
-    def forced_drafts(self, tokens: list[int], first: int, *, turns: abc.Sequence[int] = (), prefill: bool = True
-                      ) -> Iterator[tuple[list[int], np.ndarray]]:
-        """(the drafter's table sees all the tokens first: runs over the same tokens draft from the same rows)"""
-        if self._follows:
-            self._table.see(tokens)
-        return super().forced_drafts(tokens, first, turns=turns, prefill=prefill)
 
     def _mtp(self, token: int, k: int, penalties: Penalties) -> list[int]:
         return self.draft(token, k) if self.flash is None else self.flash.block(token, k)

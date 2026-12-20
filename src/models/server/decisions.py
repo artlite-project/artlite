@@ -83,10 +83,6 @@ class BadRequest(ValueError):
     """A request llama-server answers with 400 (its ``std::invalid_argument``)."""
 
 
-class Unsupported(ValueError):
-    """A request Artlite does not answer (501)."""
-
-
 def decision_type(meta: dict[str, Any], arch: str) -> str | None:
     """A file's ``{arch}.decision.type``, or None: not a decision model."""
     t = meta.get(f"{arch}.decision.type")
@@ -804,5 +800,5 @@ class Decisions:
         return out
 
 
-__all__ = ["D1", "IMAGE_TYPES", "TYPES", "BadRequest", "Decisions", "JointHead", "Prompt", "Question", "Unsupported",
+__all__ = ["D1", "IMAGE_TYPES", "TYPES", "BadRequest", "Decisions", "JointHead", "Prompt", "Question",
            "d1_break", "decision_type", "escape_special", "spoken"]

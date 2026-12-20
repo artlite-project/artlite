@@ -234,7 +234,7 @@ class NpuDit:
     (``pipeline.Transformer``); ``begin(timesteps)`` a run's start (K smoothing from zero, the steps' v tables at
     once)."""
 
-    def __init__(self, path: str, *, npu: DitDevice | None = None, threads: int = 0, depth: int | None = None) -> None:
+    def __init__(self, path: str, *, npu: DitDevice | None = None, depth: int | None = None) -> None:
         sub = os.path.join(path, "transformer")
         self.hf = hf = HfModel(sub if os.path.isdir(sub) else path)
         m, a = hf.meta, "moss_image."
@@ -264,7 +264,7 @@ class NpuDit:
         self._tsl: dict[float, dict] = {}  # (the header slots of the last timesteps that depend on them alone)
         self._run: list[float] = []  # (the run's timesteps: ``begin``)
         self._ctx: tuple[tuple, tuple] | None = None  # (the last call's text rows and their keys: ``texts``)
-        self._load(threads)
+        self._load()
 
     # -- weights
     def vec(self, name: str) -> np.ndarray:
@@ -294,7 +294,7 @@ class NpuDit:
                 "tp2": G.Gemm(M=m, K=2 * TEXT - K1, N=DIM, out="res", f32=True, hdr=True, bias=True, planes=True,
                               part=True, xpitch=HP, ypitch=XP)}
 
-    def _load(self, threads: int) -> None:
+    def _load(self) -> None:
         npu, mat, vec = self.npu, self._mat, self.vec
         sh, tsh, ends = self.gemms(128), self.gemms(128, text=True), self.ends(128)
         self.w: list[dict[str, list[int]]] = []
@@ -304,25 +304,25 @@ class NpuDit:
         npu.alloc_group({f"b{i}.{k}_{r}": g.w_bytes() for i in range(self.depth) for k, g in sh.items()
                          for r in range(ROWS)})
         for i in range(self.depth):
-            self.w.append({k: npu.weights(f"b{i}.{k}", sh[k], x, threads=threads)
+            self.w.append({k: npu.weights(f"b{i}.{k}", sh[k], x)
                            for k, x in self.block_mats(f"blk.{i}").items()})
             for lst, n in ((self.norm1, "norm1"), (self.norm2, "norm2"), (self.qn, "q_norm"), (self.kn, "k_norm")):
                 lst.append(vec(f"blk.{i}.{n}.weight"))
         self.norm1, self.norm2, self.qn, self.kn = (np.stack(x) for x in (self.norm1, self.norm2, self.qn, self.kn))
         em = self.end_mats()
-        self.we = npu.weights("emb", ends["emb"], em["emb"], threads=threads)
+        self.we = npu.weights("emb", ends["emb"], em["emb"])
         npu.headers("emb", ends["emb"], gate=np.ones(DIM, np.float32))
         self.wh_host = mat("final_linear_video.weight").numpy()  # (LATENT, DIM: the head's v on the host)
-        self.wh = npu.weights("head", ends["head"], em["head"], threads=threads)
+        self.wh = npu.weights("head", ends["head"], em["head"])
         self.final = vec("final_norm_video.weight")
         self.wrp: dict[int, list[int]] = {}
         # (the text refiner: its headers are constants)
-        self.wt = {"tp1": npu.weights("tproj1", ends["tp1"], em["tp1"], threads=threads),
-                   "tp2": npu.weights("tproj2", ends["tp2"], em["tp2"], threads=threads)}
+        self.wt = {"tp1": npu.weights("tproj1", ends["tp1"], em["tp1"]),
+                   "tp2": npu.weights("tproj2", ends["tp2"], em["tp2"])}
         self.tblocks: list[dict[str, list[int]]] = []
         nblk = sum(1 for n in self.hf.tensor_info if n.startswith("text_embedder.blocks.") and n.endswith("qkv.weight"))
         for j in range(nblk):
-            self.tblocks.append({k: npu.weights(f"t{j}.{k}", tsh[k], x, threads=threads)
+            self.tblocks.append({k: npu.weights(f"t{j}.{k}", tsh[k], x)
                                  for k, x in self.block_mats(f"text_embedder.blocks.{j}").items()})
         for j in range(nblk):
             p = f"text_embedder.blocks.{j}"

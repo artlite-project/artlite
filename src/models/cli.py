@@ -1,5 +1,5 @@
 """artlite-cli: generate text from a prompt with a GGUF model on the NPU, its architecture read from the file
-(``models.open_model``), or images with a diffusers pipeline (``models.open_pipeline``: MOSS-Image, Stable Diffusion
+(``models.open_model``), or images with a diffusers pipeline (``models.pipeline_class``: MOSS-Image, Stable Diffusion
 1.5). The options follow llama.cpp's ``llama-cli`` where it has an equivalent, the image options stable-diffusion.cpp's
 ``sd-cli`` where it has the same option, else the pipeline's own names (MOSS-Image's official ones).
 
@@ -117,7 +117,7 @@ def arg_parser() -> argparse.ArgumentParser:
                    help="subtract this from the logits of the last --repeat-last-n tokens (default: the model's, 0)")
     p.add_argument("--frequency-penalty", type=float, help="subtract this times their count from the logits of the "
                    "last --repeat-last-n tokens (default: the model's, 0)")
-    p.add_argument("--greedy", action="store_true", help="always the most likely token")
+    p.add_argument("--greedy", action="store_true", help="always the most likely token (--temp 0)")
     structured.add_arguments(p)
     p.add_argument("-s", "--seed", type=int, help=f"sampling seed (default {SEED}); images: the noise's (default: "
                    f"the pipeline's, MOSS-Image 42, SD 1.5 {SEED}; -1: a random one, reported)")
@@ -126,9 +126,9 @@ def arg_parser() -> argparse.ArgumentParser:
                    help="no draft tokens from the context (prompt lookup) in the multi-token steps")
     add_spec_options(p)
     p.add_argument("--kv-k", choices=("single", "hilo"),
-                   help="K precision of the KV cache (Llama, Qwen3, Gemma, LFM3): one bfp16 block per 8 dims (Llama's "
-                        "and LFM3's default), or hi + lo blocks (Qwen3's and Gemma's default; +50%% cache bytes and read "
-                        "time)")
+                   help="K precision of the KV cache (Llama, Qwen3, Gemma, LFM3, Flint, Inkling, MOSS): one bfp16 "
+                        "block per 8 dims (Llama's and LFM3's default), or hi + lo blocks (the others' default; +50%% "
+                        "cache bytes and read time)")
     p.add_argument("--moe-slots", type=int, metavar="N",
                    help="an MoE model's experts per layer in the weight image (Qwen4 35B-A3B, Qwen3.6 35B-A3B; "
                    "default: all where the free memory holds them, else the most it holds; 0: all): the others are "
@@ -482,8 +482,9 @@ def main(argv: list[str] | None = None) -> None:
         given = {"temp": args.temp, "top_k": args.top_k, "top_p": args.top_p, "repeat_penalty": args.repeat_penalty,
                  "repeat_last_n": args.repeat_last_n, "presence_penalty": args.presence_penalty,
                  "frequency_penalty": args.frequency_penalty}
-        sampling = dataclasses.replace(sampling, **{k: v for k, v in given.items() if v is not None},
-                                       greedy=sampling.greedy or args.greedy)
+        sampling = dataclasses.replace(sampling, **{k: v for k, v in given.items() if v is not None})
+        if args.greedy:
+            sampling = dataclasses.replace(sampling, temp=0.0)
         constraint = structured.from_args(args)
         mask = None
         if constraint is not None:  # (the answer's: after the thought; not a raw prompt's)

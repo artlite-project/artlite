@@ -88,6 +88,7 @@ def read_gpu_metrics(path: str) -> GpuMetricsV3 | None:
 
 
 PROCHOT_WARN = 0.05  # (share of a measurement; Strix Halo never asserts it)
+PERIOD = 0.2  # seconds between a ``Sampler``'s samples
 
 
 def prochot_ms() -> int | None:
@@ -170,14 +171,14 @@ def vmstat() -> dict[str, int]:
 
 
 class Sampler:
-    """Samples in a thread every ``period`` s, each tagged with the step that ran (``step``); ``summary`` gives each
+    """Samples in a thread every ``PERIOD`` s, each tagged with the step that ran (``step``); ``summary`` gives each
     step's median / min / max per field, the CPU load of other processes, the throttle residencies' and /proc/vmstat's
     increments."""
 
-    def __init__(self, irq_cpu: int, period: float = 0.2, extra: Callable[[], dict[str, float]] | None = None):
+    def __init__(self, irq_cpu: int, extra: Callable[[], dict[str, float]] | None = None):
         self.path = gpu_metrics_path()
         self.extra = extra  # (more fields per sample: the driver's NPU sensors)
-        self.irq_cpu, self.period = irq_cpu, period
+        self.irq_cpu = irq_cpu
         self.tag = "setup"
         self.samples: dict[str, list[dict[str, float]]] = defaultdict(list)
         self._marks: dict[str, dict[str, object]] = {}
@@ -217,7 +218,7 @@ class Sampler:
             return None
 
     def _run(self) -> None:
-        while not self._stop.wait(self.period):
+        while not self._stop.wait(PERIOD):
             s: dict[str, float] = {}
             m = read_gpu_metrics(self.path) if self.path else None
             if m is not None:

@@ -11,9 +11,8 @@
 import numpy as np
 import pytest
 
-from artlite.gguf_model import GGUFFile
 from artlite.model_config import flint_dflash_of, flint_gguf
-from models.flint.flint import Flint, NpuFlint
+from models.flint.flint import Flint
 from models.sampling import Sampling
 
 from ..model_files import require
@@ -45,7 +44,7 @@ def test_flint_dflash_text() -> None:
         logits = m.forward(ids)
         m.prepare(len(ids))  # (after a dispatch: the drafter's context opens, the model's code pages load again)
         d0, a0 = m.drafted, m.accepted
-        out[spec] = list(m.generate(logits, 200, Sampling(greedy=True), ids))
+        out[spec] = list(m.generate(logits, 200, Sampling(temp=0.0), ids))
         if spec != "none":
             drafted, accepted = m.drafted - d0, m.accepted - a0
             print(f"{drafted} drafts, {accepted} accepted ({accepted / drafted:.2f}), {m.blocks} blocks")
@@ -61,7 +60,7 @@ def test_flint_dflash_prefill() -> None:
     ids = f.chat([{"role": "user", "content": CODE + " Explain each step. " * 60}])[:600]
     rows = {}
     for prefill in (True, False):
-        m = NpuFlint(GGUFFile(path), capacity=2048, dflash=dflash, prefill=prefill)
+        m = Flint(path, spec_type="draft-dflash", draft_model=dflash).load(capacity=2048, prefill=prefill)
         m.reset()
         logits = m.forward(ids)
         token = int(np.argmax(logits))

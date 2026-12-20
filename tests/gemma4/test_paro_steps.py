@@ -20,7 +20,7 @@ from models.gemma4.host import GemmaHost
 from models.gemma4.overlay import GemmaOverlay
 from models.gemma4.tokenizer import GemmaTokenizer
 
-from ..common import cached_ref, essay
+from ..common import cached_ref, essay, forced_logits
 from ..goldens.paro import PseudoGguf
 from ..model_files import require
 from ..numerics import rel, rel_finite
@@ -140,7 +140,7 @@ def test_paro_model() -> None:
     npu = NpuGemma(g, capacity=1024, drafter=None)
     assert npu.prefill is not None and sum(npu.prefill.plan(0, first)) >= first, "the prompt through the prefill"
     for batch in (1, 4):
-        got = torch.from_numpy(npu.forced_logits(seq, first, batch=batch))
+        got = torch.from_numpy(forced_logits(npu, seq, first, batch=batch))
         kl = float(kl_rows(want, got).mean())
         agree = float((want.argmax(-1) == got.argmax(-1)).float().mean())
         print(f"{batch} per dispatch: KL {kl:.5f}, argmax agreement {agree:.3f} over {len(seq) - first} tokens")

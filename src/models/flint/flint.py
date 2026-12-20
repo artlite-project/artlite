@@ -65,7 +65,7 @@ from .prefill import SIZES, FlintPrefill
 
 class NpuFlint(OverlayModel):
     """The model on the NPU. ``capacity``: the positions the KV caches hold; ``kv_k``: their K precision ("hilo",
-    "single"); ``prefill``: prompts in chunks through the prefill (else as decode steps), of the sizes ``sizes``;
+    "single"); ``prefill``: prompts in chunks through the prefill (else as decode steps);
     ``weights``: the weight image's buffer, allocated ahead (``WeightBuffer``; with a drafter: laid out with its head);
     ``dflash``: a DFlash2 drafter's file (module docstring); ``wrap``: the sliding-window caches' ring (``FlintOverlay``);
     ``sequences``: the sequences the device holds, each with KV caches of ``capacity`` positions (``lanes``: the model of
@@ -85,8 +85,8 @@ class NpuFlint(OverlayModel):
         checkpoint, which holds their windows)"""
         return self.overlay.wraps
 
-    def __init__(self, gguf: GGUFFile, *, capacity: int = 4096, kv_k: str = "hilo", threads: int = 0,
-                 prefill: bool = True, sizes: tuple[int, ...] = SIZES, weights: WeightBuffer | None = None,
+    def __init__(self, gguf: GGUFFile, *, capacity: int = 4096, kv_k: str = "hilo",
+                 prefill: bool = True, weights: WeightBuffer,
                  dflash: str | None = None, wrap: int | None = None, sequences: int = 1):
         self.gguf = gguf
         self.overlay = FlintOverlay(gguf, max_positions=capacity, kv_k=kv_k, weights=weights, head=dflash is not None,
@@ -94,11 +94,11 @@ class NpuFlint(OverlayModel):
         self.cfg = self.overlay.cfg
         self.eos_token_ids = self.cfg.eos_token_ids
         # (the drafter's rings hold a chunk's writes past them and its padding rows: the prefill's largest chunk, gap)
-        gap = max(b - a for a, b in itertools.pairwise((0, *sizes)))
-        self.dflash = DFlashOverlay(self.overlay, GGUFFile(dflash), max_chunk=sizes[-1], max_padding=gap) if dflash else None
+        gap = max(b - a for a, b in itertools.pairwise((0, *SIZES)))
+        self.dflash = DFlashOverlay(self.overlay, GGUFFile(dflash), max_chunk=SIZES[-1], max_padding=gap) if dflash else None
         self.flash = DFlashDrafting(self) if self.dflash is not None else None  # (its rounds: ``models.dflash``)
-        self.prefill = FlintPrefill(self.overlay, sizes=sizes, dflash=self.dflash) if prefill else None
-        self._open(threads=threads)
+        self.prefill = FlintPrefill(self.overlay, dflash=self.dflash) if prefill else None
+        self._open()
         self._w_out = gguf.tensor("output_norm.weight").dequantize().reshape(-1)
         gguf.release()
         self.position = 0
@@ -117,9 +117,9 @@ class NpuFlint(OverlayModel):
                 f"{kv if ov.sequences == 1 else f'{ov.sequences} sequences of {kv} each'} ({self.capacity} positions, K "
                 f"{'hi + lo' if ov.kp == 2 else 'single'}){d}")
 
-    def _load_drafters(self, threads: int) -> None:
+    def _load_drafters(self) -> None:
         if self.dflash is not None:
-            self.dflash.load(threads=threads)
+            self.dflash.load()
             self._mask = self._rows([self.dflash.cfg.mask_token])[0]
 
     def _open_lanes(self) -> None:
@@ -275,13 +275,6 @@ class NpuFlint(OverlayModel):
             if see is not None:
                 see((token,))
             yield token
-
-    def forced_drafts(self, tokens: list[int], first: int, *, turns: Seq[int] = (), prefill: bool = True
-                      ) -> Iterator[tuple[list[int], np.ndarray]]:
-        """(the drafter's table sees all the tokens first)"""
-        if self._follows:
-            self._table.see(tokens)
-        return super().forced_drafts(tokens, first, turns=turns, prefill=prefill)
 
     def _mtp(self, token: int, k: int, penalties: Penalties) -> list[int]:
         return self.flash.block(token, k)

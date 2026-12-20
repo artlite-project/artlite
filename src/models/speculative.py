@@ -28,7 +28,7 @@ class SpeculativeMixin:
 
     The host class supplies ``steps`` (a dispatch of up to ``step_slots`` tokens: their bf16 logits), ``_joined`` (a
     round's step: ``steps``, or one that shares its dispatch with other sequences' rounds), ``cap``, ``position``,
-    ``capacity``, ``softcap``, ``eos_token_ids``, and for ``forced_drafts`` ``prompt``, ``reset`` and ``prefill``."""
+    ``capacity``, ``softcap`` and ``eos_token_ids``."""
 
     overlay: Any
     position: int
@@ -238,9 +238,6 @@ class SpeculativeMixin:
         token = choose(logits)
         n = 1
         yield token
-        # (a grammar's mask: its forced tokens serve as drafts, the others are cut where it refuses them, and its masks
-        # are computed while the step runs)
-        forced, valid, ahead = (getattr(mask, k, None) for k in ("forced", "valid_prefix", "prefetch"))
         ctx = self.context(token_ids(prompt)) if self.lookup and most > 0 else None
         if ctx is not None:
             ctx.extend([token])
@@ -258,7 +255,9 @@ class SpeculativeMixin:
                 plan.place(self.position)
                 plan.crossing = self._crossing()
                 t0, w0 = time.perf_counter(), _native.turn_waited()  # (the planner's times: this process's own work)
-                f = forced()[:k] if forced is not None and k > 0 else []
+                # (a grammar's mask: its forced tokens serve as drafts, the others are cut where it refuses them, and
+                # its masks are computed while the step runs)
+                f = mask.forced()[:k] if mask is not None and k > 0 else []
                 more: list[int] = []
                 if f:  # (the forced tokens first, none of the planner's counts; the context's drafts after them)
                     m, agree, mtp = 0, ONE, False
@@ -268,8 +267,8 @@ class SpeculativeMixin:
                         ctx.n -= len(f)
                         j = plan.choose(m, len(more), agree=agree, drafter=False) if more else 0
                         more = more[:j or 0]
-                        if more and valid is not None:
-                            more = more[:valid(f + more) - len(f)]
+                        if more and mask is not None:
+                            more = more[:mask.valid_prefix(f + more) - len(f)]
                     d = f + more
                 else:
                     m, agree, d = ctx.draft(k) if ctx is not None else (0, ONE, [])
@@ -278,12 +277,12 @@ class SpeculativeMixin:
                     j = plan.choose(m, len(d), agree=agree, drafter=kd > 0 and self._drafting)
                     mtp = j is None
                     d = self._mtp(token, kd, penalties) if mtp else d[:j]
-                    if valid is not None and d:
-                        d = d[:valid(d)]
+                    if mask is not None and d:
+                        d = d[:mask.valid_prefix(d)]
                 sib = self._sibling() if mtp else None
                 p = self.position
-                if ahead is not None:
-                    ahead(d)
+                if mask is not None:
+                    mask.prefetch(d)
                 # (a shared step may leave drafts out: the forced ones are kept, the context's as often as their
                 # chain; a drafter's as it says, ``_mtp_offer``)
                 offer = self._offer = None if b is None else self._mtp_offer(len(d)) if mtp else \
@@ -341,29 +340,3 @@ class SpeculativeMixin:
         finally:
             if self._rounds_of is tag:
                 self._abandon()
-
-    def forced_drafts(self, tokens: list[int], first: int, *, turns: Sequence[int] = (), prefill: bool = True
-                      ) -> Iterator[tuple[list[int], np.ndarray]]:
-        """Teacher-forced drafts of the drafter (quality tooling): tokens[:first] from position 0 as prompts that start
-        at 0 and at ``turns`` (a later one after the cached positions, as a chat's next turn; with ``prefill`` False all
-        as decode steps), then per position of tokens[first:-1] the drafter's guesses after its token (``_mtp``, as a
-        generation's round: up to ``DRAFTS``) and the model's step of the token alone (a round that keeps it): the
-        guesses (of the tokens after it) and the model's logits (vocab,) fp32 of the next token."""
-        assert self._drafting, "a drafter"
-        self.reset()
-        pf = self.prefill
-        if not prefill:
-            self.prefill = None
-        try:
-            for a, b in zip((0, *turns), (*turns, first)):
-                self.prompt(tokens[a:b], logits=b == first)
-        finally:
-            self.prefill = pf
-        penalties = Penalties(Sampling(greedy=True))
-        self._begin()
-        for token in tokens[first:-1]:
-            p = self.position
-            d = self._mtp(token, self.DRAFTS, penalties)
-            logits = self.cap(self._verify([token], True)[0])
-            self._kept(p, [token], 1, True)
-            yield d, logits

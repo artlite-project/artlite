@@ -75,10 +75,10 @@ class NpuGemma(OverlayModel):
     # (a drafter: the residual streams (S, hidden) after the last layer of the lane's last step with logits)
     _resid: np.ndarray | None = None
 
-    def __init__(self, gguf: GGUFFile, *, capacity: int = 4096, threads: int = 8, prefill: bool = True,
+    def __init__(self, gguf: GGUFFile, *, capacity: int = 4096, prefill: bool = True,
                  drafter: str | None = "", kv_k: str = "hilo", sequences: int = 1):
         self.gguf = gguf
-        self.host = GemmaHost(gguf, threads=threads)
+        self.host = GemmaHost(gguf)
         # (token -> its per-layer projection, bf16 bits: every lane's; a lane's lookup and another's eviction: the lock)
         self._p: OrderedDict[int, np.ndarray] = OrderedDict()
         self._p_lock = threading.Lock()
@@ -94,14 +94,14 @@ class NpuGemma(OverlayModel):
         self.drafter: GemmaDraft | None = None  # (OverlayModel's)
         if path and (drafter or os.path.exists(path)):
             self.drafter = GemmaDraft(self.overlay, GGUFFile(path))
-        self._open(threads=threads)
+        self._open()
         gguf.release()
         self.position = 0
         self._open_lanes()
 
-    def _open(self, *, threads: int) -> None:
+    def _open(self) -> None:
         """(and the prefill's hardware context before timing, as the decode's)"""
-        super()._open(threads=threads)
+        super()._open()
         if self.prefill is not None:
             self.prefill.lib._kernel()
 
@@ -109,9 +109,9 @@ class NpuGemma(OverlayModel):
         """(and the drafter's buffers)"""
         return super()._also() | (self.drafter.sizes if self.drafter is not None else {})
 
-    def _load_drafters(self, threads: int) -> None:
+    def _load_drafters(self) -> None:
         if self.drafter is not None:
-            self.drafter.load(threads=threads)
+            self.drafter.load()
             self.drafter.gguf.release()
 
     def _prepare_steps(self) -> None:
@@ -228,7 +228,7 @@ class NpuGemma(OverlayModel):
             self._resid = self.overlay.residuals(1)
         return out
 
-    def outputs(self, tokens: list[int], at: Sequence[int] | None = None, *, norm: bool = True,
+    def outputs(self, tokens: list[int], at: Sequence[int] | None = None, *,
                 progress: Callable[[int], None] | None = None, sets: Sequence[int] | None = None) -> np.ndarray:
         """(none: a chunk runs the layers that share a KV cache for its last token alone, ``_chunk_logits``)"""
         raise NotImplementedError("Gemma 4 has no readouts")

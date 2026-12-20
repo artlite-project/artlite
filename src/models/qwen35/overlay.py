@@ -587,9 +587,9 @@ class QwenOverlay(ParoSteps, ModelOverlay):
                 k = b if b < 4 else 5 + 3 * ((b - 4) // 2) + (b - 4) % 2
                 gobj[self.gdn_payload(L, c, k):self.gdn_payload(L, c, k) + XPAY] = pay
 
-    def load(self, *, threads: int = 0, also: Mapping[str, int] | None = None) -> None:
+    def load(self, *, also: Mapping[str, int] | None = None) -> None:
         """(every sequence's GDN objects and zero states; an image of an expert pool: its pool, its steps' cuts)"""
-        super().load(threads=threads, also=also)
+        super().load(also=also)
         if self.image.pool:
             if self.image.pool < self.SLOTS * self.cfg.n_experts_used:  # (a step's experts, each in a slot of its own)
                 raise ValueError(f"an expert pool of {self.SLOTS * self.cfg.n_experts_used} slots at least (a step's "

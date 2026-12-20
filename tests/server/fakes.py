@@ -15,6 +15,7 @@ import time
 import types
 from collections.abc import Iterator
 from typing import ClassVar
+from unittest import mock
 
 import httpx
 import jinja2
@@ -27,7 +28,7 @@ from models.lfm3a.host import asr_system
 from models.model import Blocks, Capabilities, Model
 from models.npu_model import Checkpoint, NpuModel
 from models.readouts import Readouts
-from models.sampling import Mask, Penalties, Probs, Sampling, top_logits
+from models.sampling import LogitsLike, Mask, Penalties, Probs, Sampling, top_logits
 from models.sequence import MEDIA, Sequence
 from models.server.api import create_app
 from models.server.decisions import Decisions
@@ -355,8 +356,8 @@ class FakeNpu(NpuModel):
                 progress(min(i + self.chunk, len(tokens)))
         return None
 
-    def outputs(self, tokens: list[int], at: object = None, *, norm: bool = True, progress: object = None,
-                sets: object = None) -> np.ndarray:
+    def outputs(self, tokens: list[int], at: object = None, *, progress: object = None, sets: object = None
+                ) -> np.ndarray:
         """(a causal model's rows: each a function of the tokens up to it, ``fake_row``; ``sets`` recorded)"""
         self.calls.append(("outputs", len(tokens)) if sets is None else ("outputs", len(tokens), tuple(sets)))
         if self.fail is not None:
@@ -401,13 +402,21 @@ class FakeNpu(NpuModel):
         self._run([token])
         return self._logits(next(self._next, EOS))
 
+    def steps(self, tokens: list[int]) -> np.ndarray:
+        """(an overlay's step of tokens: the logits after each)"""
+        return np.stack([self.step(t) for t in tokens])
+
+    def cap(self, logits: np.ndarray) -> np.ndarray:
+        """(an overlay's soft cap: none)"""
+        return logits
+
     def generate(self, logits: np.ndarray, max_tokens: int, sampling: Sampling, prompt: object = (),
                  mask: Mask | None = None, probs: Probs | None = None, *, drafts: int | None = None) -> Iterator[int]:
-        """(with ``drafts``: as a model's multi-token steps, the token and its drafts run, then they are yielded;
-        ``generated``: each generation's ``drafts`` argument)"""
+        """A step per token (with ``drafts``: as a model's multi-token steps, the token and its drafts run, then they
+        are yielded; ``generated``: each generation's ``drafts`` argument)."""
         self.generated.append(drafts)
         if not self.drafts:
-            yield from super().generate(logits, max_tokens, sampling, prompt, mask, probs, drafts=drafts)
+            yield from self._one_by_one(logits, max_tokens, sampling, prompt, mask, probs)
             return
         token, n = int(logits.argmax()), 1
         yield token
@@ -423,7 +432,50 @@ class FakeNpu(NpuModel):
                 n += 1
                 yield token
 
+    def _one_by_one(self, logits: np.ndarray, max_tokens: int, sampling: Sampling, prompt: object, mask: Mask | None,
+                    probs: Probs | None) -> Iterator[int]:
+        """``generate`` a step per token, sampled as ``SpeculativeMixin.generate`` samples."""
+        if max_tokens == 0:
+            return
+        penalties = Penalties(sampling, prompt, mask)
+
+        def choose(row: LogitsLike) -> int:
+            cand = penalties.top(row, sampling.k)
+            token = sampling.pick(*cand)
+            if probs is not None:
+                probs(row, token, 0.0, cand)
+            penalties.accept(token)
+            return token
+
+        token = choose(logits)
+        n = 1
+        yield token
+        while n != max_tokens and token not in self.eos_token_ids and self.position < self.capacity:
+            if mask is not None:  # (the next mask computed while the step runs)
+                mask.prefetch()
+            if probs is None:
+                token = sampling.pick(*self.top_k(token, sampling.k, penalties))
+                penalties.accept(token)
+            else:  # (the whole row)
+                token = choose(self.step(token))
+            n += 1
+            yield token
+
+
 ENGINES: list[Engine] = []  # (stopped after each test: a worker left running keeps pytest from exiting)
+
+
+def engine_of(load: object, **options: object) -> Engine:
+    """An engine of ``load`` with the server's defaults (a warmup, the prompt cache's RAM by the free memory, one
+    server, 32 checkpoints per sequence) under ``options``."""
+    return Engine(load, **{"warmup": True, "on_ready": None, "on_exit": None, "cache_ram": None, "share": 1,
+                           "checkpoints": 32} | options)
+
+
+def wait_ready(engine: Engine, timeout: float) -> bool:
+    """Whether the engine's model loaded within ``timeout`` seconds (``Engine.ready``)."""
+    return engine._ready.wait(timeout)
+
 
 def make(*, reasoning: tuple[str, str] | None = None, load: object = None, vision: bool = False, audio: bool = False,
          turns: tuple[str, str] | None = None, cache: dict[str, int] | None = None, chars: bool = True,
@@ -436,23 +488,29 @@ def make(*, reasoning: tuple[str, str] | None = None, load: object = None, visio
                                                                             blocks=blocks)
     model.turn, model.user_turn = turns or (None, None)
     npu = FakeNpu(model, **kw)
-    engine = Engine(load or (lambda: (model, npu)), warmup=False, **(cache or {}))
+    engine = engine_of(load or (lambda: (model, npu)), warmup=False, **(cache or {}))
     ENGINES.append(engine)
     engine.start()
     if load is None:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
     return model, npu, engine
 
 
-def app_of(engine: Engine, *, template: str = TEMPLATE, readouts: Readouts | None = None,
-           decisions: Decisions | None = None, **options: object) -> object:
-    """(``decisions``: the model is a decision model of that context)"""
+def app_of(engine: Engine, *, template: str = TEMPLATE, readouts: Readouts | None = None, decision: str | None = None,
+           **options: object) -> object:
+    """(``decision``: the model is a decision model of that type)"""
     opts = {"alias": "fake", "n_ctx": 512, "sse_ping_interval": 0.05} | options
     return create_app(engine, Options(**opts), ModelInfo(path="/models/org/repo/fake.gguf", chat_template=template,
                                                          n_ctx_train=4096, n_vocab=VOCAB,
                                                          readouts=readouts or Readouts(),
-                                                         decision=decisions.type if decisions else None,
-                                                         decisions=decisions))
+                                                         decision=decision))
+
+
+@contextlib.contextmanager
+def decision_client(engine: Engine, d: Decisions) -> Iterator[TestClient]:
+    """A client of the app of a decision model whose context is ``d`` (``Decisions.of`` gives it)."""
+    with mock.patch.object(Decisions, "of", return_value=d), TestClient(app_of(engine, decision=d.type)) as client:
+        yield client
 
 @contextlib.contextmanager
 def client_of(app: dict[str, object] | None = None, /, **make_options: object
@@ -461,7 +519,7 @@ def client_of(app: dict[str, object] | None = None, /, **make_options: object
     ``app_of``'s keywords)."""
     model, npu, engine = make(**make_options)
     with TestClient(app_of(engine, **(app or {}))) as client:
-        assert engine.wait_ready(5)
+        assert wait_ready(engine, 5)
         yield model, npu, engine, client
 
 def events(r: httpx.Response) -> list[object]:

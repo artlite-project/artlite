@@ -88,7 +88,6 @@ class ModelInfo:
     ftype: str = ""
     readouts: Readouts = field(default_factory=Readouts)  # (its pooling, classifier head, rerank prompt)
     decision: str | None = None  # its decision type (``{arch}.decision.type``; None: not a decision model)
-    decisions: decisions.Decisions | None = None  # (its decision context made ahead: else on the first request)
 
     @property
     def generates(self) -> bool:

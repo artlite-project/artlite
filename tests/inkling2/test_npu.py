@@ -27,7 +27,7 @@ from models.inkling2.inkling import Inkling, NpuInkling
 from models.inkling2.overlay import InklingOverlay
 from models.sampling import Sampling
 
-from ..common import essay, essays
+from ..common import essay, essays, forced_logits
 from ..goldens.text import golden
 from ..llama_cpp import llama_tokenize
 from ..model_files import require
@@ -54,7 +54,7 @@ def test_teacher_forced(quant: str) -> None:
     dec = torch.from_numpy(np.asarray(golden(path, tokens, ubatch=1, logits="f32").logits, np.float32).copy())
     pro = torch.from_numpy(np.asarray(golden(path, tokens, ubatch=0, logits="f32").logits, np.float32).copy())
     model = Inkling(path).load(capacity=1024)
-    got = torch.from_numpy(model.forced_logits(tokens))
+    got = torch.from_numpy(forced_logits(model, tokens))
     kl, kl_llama = float(kl_rows(dec, got).mean()), float(kl_rows(dec, pro).mean())
     top2 = torch.topk(dec, 2).values
     sure = top2[:, 0] - top2[:, 1] >= 1
@@ -76,7 +76,7 @@ def test_prefill() -> None:
     for prefill in (True, False):
         model = host.load(capacity=1024, prefill=prefill)
         logits = np.asarray(model.prompt(tokens, logits=True), np.float32).copy()
-        out[prefill] = (logits, list(model.generate(logits, 16, Sampling(greedy=True), tokens)))
+        out[prefill] = (logits, list(model.generate(logits, 16, Sampling(temp=0.0), tokens)))
         del model
     kl = float(kl_rows(torch.from_numpy(out[False][0][None]), torch.from_numpy(out[True][0][None])).mean())
     print(f"KL {kl:.4f}; text {host.tokenizer.decode(out[True][1])!r}")
@@ -100,7 +100,7 @@ def test_prefill_quality(P: int, quant: str) -> None:
 
     dec, pro = ref(ubatch=1), ref(ubatch=512, split=P)
     model = Inkling(path).load(capacity=4096)
-    got = torch.from_numpy(model.forced_logits(tokens, P))
+    got = torch.from_numpy(forced_logits(model, tokens, P))
     kl, kl_llama = float(kl_rows(dec, got).mean()), float(kl_rows(dec, pro).mean())
     top2 = torch.topk(dec, 2).values
     sure = top2[:, 0] - top2[:, 1] >= 1
@@ -135,9 +135,9 @@ def test_steps_of_s() -> None:
     path = _path()
     tokens = llama_tokenize(path, essay("founders.txt"))[:80]
     model = Inkling(path).load(capacity=1024)
-    one = model.forced_logits(tokens, batch=1)
+    one = forced_logits(model, tokens, batch=1)
     for S in (2, 3, 4):
-        got = model.forced_logits(tokens, batch=S)
+        got = forced_logits(model, tokens, batch=S)
         bad = np.flatnonzero((got != one).any(-1))
         assert not bad.size, (S, bad[:8])
 
@@ -150,7 +150,7 @@ def test_rollback() -> None:
     path = _path()
     tokens = llama_tokenize(path, essay("founders.txt"))[:48]
     model = Inkling(path).load(capacity=1024)
-    want = model.forced_logits(tokens, 20, batch=1)
+    want = forced_logits(model, tokens, 20, batch=1)
     model.reset()
     model.prompt(tokens[:20])
     got = []
@@ -178,7 +178,7 @@ def test_ring() -> None:
     rows = []
     for wrap in (18, 0):
         model = NpuInkling(GGUFFile(path), capacity=2048, wrap=wrap)
-        rows.append(model.forced_logits(tokens, len(tokens) - 64, batch=4))
+        rows.append(forced_logits(model, tokens, len(tokens) - 64, batch=4))
         del model
     bad = np.flatnonzero((rows[0] != rows[1]).any(-1))
     assert not bad.size, bad[:8]
@@ -213,8 +213,8 @@ def test_prefill_rings() -> None:
     lin = NpuInkling(g, capacity=4096, wrap=0, prefill=True)
     fits = lin.prefill.fits
     lin.prefill.fits = lambda T, p0: fits(T, p0) and (p0 // 64) % W + -(-T // 64) <= W  # (the ring's chunks)
-    want_a = lin.forced_logits(a + a2, len(a) - Q)
-    want_b = lin.forced_logits(b, len(b) - Q)
+    want_a = forced_logits(lin, a + a2, len(a) - Q)
+    want_b = forced_logits(lin, b, len(b) - Q)
     for what, x, y in (("a", np.concatenate([got_a, got_a2]), want_a), ("b", got_b, want_b)):
         bad = np.flatnonzero((x != y).any(-1))
         assert not bad.size, (what, bad[:8])
@@ -303,7 +303,7 @@ def test_drafts(quant: str) -> None:
         model.reset()
         logits = model.prompt(prompt, logits=True)
         model.lookup = drafts > 0
-        texts.append(list(model.generate(logits, 64, Sampling(greedy=True), prompt, drafts=drafts)))
+        texts.append(list(model.generate(logits, 64, Sampling(temp=0.0), prompt, drafts=drafts)))
     assert texts[0] == texts[1]
     assert model.accepted_ctx > 0.5 * model.drafted_ctx > 0, (model.drafted_ctx, model.accepted_ctx)
 
@@ -341,7 +341,7 @@ def test_text(quant: str) -> None:
     for name, toks in prompts.items():
         model.reset()
         logits = model.prompt(toks, logits=True)
-        out = list(model.generate(logits, 128, Sampling(greedy=True), toks))
+        out = list(model.generate(logits, 128, Sampling(temp=0.0), toks))
         assert len(out) == 128 or out[-1] in host.eos_token_ids, (name, len(out))
         ref = np.asarray(golden(path, toks + out, ubatch=512, split=len(toks), logits="f32",
                                 logits_from=len(toks) - 1).logits, np.float32)

@@ -277,7 +277,7 @@ def test_sampling() -> None:
     choice is always allowed, and the answer parses."""
     rng = np.random.default_rng(0)
     seed(0)
-    for sampling in (Sampling(greedy=True), Sampling(temp=1.0, top_k=40)):
+    for sampling in (Sampling(temp=0.0), Sampling(temp=1.0, top_k=40)):
         m = mask_of(OBJ)
         p = Penalties(sampling, (), m)
         out = []
@@ -286,7 +286,7 @@ def test_sampling() -> None:
             a = allowed(m.bits())
             v, i = p.top(logits, sampling.k)
             assert set(i.tolist()) <= a
-            if sampling.greedy:
+            if sampling.k == 1:
                 assert int(i[0]) == max(a, key=lambda t: (logits[t], -t))
             t = sampling.pick(v, i)
             if t == END:
@@ -395,7 +395,7 @@ def test_forced_drafts() -> None:
     prompt = TOK.encode_plain("Q: ")
     text = prompt + answer + [END]
     P = len(prompt)
-    greedy = Sampling(greedy=True)
+    greedy = Sampling(temp=0.0)
     plain = TextModel.make(text)
     plain.lookup = False
     want = list(plain.generate(plain.first(P), -1, greedy, text[:P]))

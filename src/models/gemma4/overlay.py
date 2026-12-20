@@ -107,6 +107,7 @@ class GemmaOverlay(GemmaParo, AttentionOverlay):
     CONFIG, IMAGE = GemmaConfig, GemmaImage
     CHAIN = AT.QH
     SEQ = ("KV",)
+    PACK_THREADS = 8  # (the image and the drafter's: ``NpuGemma`` packs them at load)
 
     def __init__(self, gguf: GGUFFile, *, layers: list[int] | None = None, vocab: int | None = None,
                  max_positions: int = 4096, kv_k: str = "hilo", weights: WeightBuffer | None = None,

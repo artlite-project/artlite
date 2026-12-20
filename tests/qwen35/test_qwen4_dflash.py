@@ -12,7 +12,7 @@ import pytest
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import DFlashConfig, qwen4_gguf, qwen_dflash_of
 from models.drafts import Planner
-from models.qwen35.qwen import NpuQwen
+from models.qwen35.qwen import Qwen
 from models.sampling import Sampling
 from models.tokenizer import BpeTokenizer
 
@@ -95,18 +95,18 @@ def test_rounds() -> None:
     model, path = _files()
     g = GGUFFile(model)
     tk = BpeTokenizer(g)
-    m = NpuQwen(g, capacity=2048, prefill=True, dflash=path)
+    m = Qwen(model, spec_type="draft-dflash", draft_model=path).load(capacity=2048)
     m.lookup = False
     ids = tk.encode("<|im_start|>user\nWrite a Python function that returns the n-th Fibonacci number using memoization, with a "
                     "docstring and two tests.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n")
     logits = m.forward(ids)
     m.prepare(len(ids))
-    out = list(m.generate(logits, 160, Sampling(greedy=True), ids))
+    out = list(m.generate(logits, 160, Sampling(temp=0.0), ids))
     rounds = len(out) - 1 - m.accepted
     print(f"{len(out)} tokens in {rounds} rounds: {(len(out) - 1) / rounds:.2f} a round")
     m.reset()
     m.DRAFTS = 0
-    plain = list(m.generate(m.forward(ids), 160, Sampling(greedy=True), ids))
+    plain = list(m.generate(m.forward(ids), 160, Sampling(temp=0.0), ids))
     assert out == plain, next(i for i, (a, b) in enumerate(zip(out, plain, strict=True)) if a != b)
     assert m.overlay.SLOTS == 8
     assert (len(out) - 1) / rounds > 4.5, (len(out), rounds)
@@ -126,7 +126,7 @@ def test_rounds_exact(monkeypatch: pytest.MonkeyPatch, P: int) -> None:
     round) give every kept slot the logits of steps of one on the same design, bit for bit."""
     model, path = _files()
     g = GGUFFile(model)
-    m = NpuQwen(g, capacity=P + 160, prefill=True, dflash=path)
+    m = Qwen(model, spec_type="draft-dflash", draft_model=path).load(capacity=P + 160)
     assert m.overlay.SLOTS == 8
     m.lookup = False
     ids = BpeTokenizer(g).encode(essays()[:8 * P])[:P]
@@ -153,13 +153,13 @@ def test_rounds_exact(monkeypatch: pytest.MonkeyPatch, P: int) -> None:
     monkeypatch.setattr(m, "_kept", _kept)
     logits = m.forward(ids)
     m.prepare(len(ids))
-    out = list(m.generate(logits, 96, Sampling(greedy=True), ids))
+    out = list(m.generate(logits, 96, Sampling(temp=0.0), ids))
     drafted, where = dict(rows), dict(slots)
     print(f"steps of S: {np.bincount(widths, minlength=9)[1:].tolist()}")
     rows.clear()
     m.reset()
     m.DRAFTS = 0
-    plain = list(m.generate(m.forward(ids), 96, Sampling(greedy=True), ids))
+    plain = list(m.generate(m.forward(ids), 96, Sampling(temp=0.0), ids))
     same = next((i for i, (a, b) in enumerate(zip(out, plain, strict=False)) if a != b), min(len(out), len(plain)))
     # (position q's row follows the tokens through q: the texts' common start)
     bad = [q for q in sorted(drafted) if q < P + same and drafted[q] != rows[q]]

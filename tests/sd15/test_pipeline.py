@@ -15,7 +15,7 @@ import torch.nn.functional as F
 
 from artlite import parallel_compile
 from artlite.model_config import sd15_dir
-from models import architecture, is_diffusers, open_pipeline
+from models import architecture, is_diffusers, pipeline_class
 from models.cli import main
 from models.sd15.host import resnet_time_biases, time_embedding, timestep_embedding
 from models.sd15.pipeline import StableDiffusion
@@ -51,7 +51,7 @@ def test_diffusers_dir(tmp_path: Path) -> None:
         json.dump({"_class_name": "FluxPipeline"}, f)
     assert is_diffusers(str(tmp_path))
     with pytest.raises(NotImplementedError, match="FluxPipeline"):
-        open_pipeline(str(tmp_path))
+        pipeline_class(str(tmp_path))
     with pytest.raises(ValueError, match="diffusers"):
         architecture(str(tmp_path))
 

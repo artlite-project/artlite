@@ -106,19 +106,20 @@ class OverlayModel(SpeculativeMixin, NpuModel):
     def _pool(self) -> ThreadPoolExecutor:
         return ThreadPoolExecutor(1)  # (a prompt chunk's inputs while the previous chunk runs)
 
-    def _open(self, *, threads: int) -> None:
-        """Load the overlay: its weights pack (``threads``) while the prefill's designs compile, then the drafters' (``_load_
-        drafters``), the steps' transactions (``_prepare_steps``), the prefill's buffers (``bind``: after the overlay's
-        device is loaded) and the wait for the weights' thread (``ready``). Weights that the free memory holds without a
-        cold build beside them (``WeightBuffer.deferred``) wait for the overlay's and the prefill's designs to build."""
+    def _open(self) -> None:
+        """Load the overlay: its weights pack while the prefill's designs compile, then the drafters'
+        (``_load_drafters``), the steps' transactions (``_prepare_steps``), the prefill's buffers (``bind``: after the
+        overlay's device is loaded) and the wait for the weights' thread (``ready``). Weights that the free memory holds
+        without a cold build beside them (``WeightBuffer.deferred``) wait for the overlay's and the prefill's designs to
+        build."""
         weights = self.overlay.weights
         if weights is not None and weights.deferred:
             parallel_compile.compile_all([self.overlay.op, *([self.prefill.lib] if self.prefill is not None else [])])
             weights.start()
         with ThreadPoolExecutor(1) as pool:
             build = pool.submit(self.prefill.compile) if self.prefill is not None else None  # (while the weights are packed)
-            self.overlay.load(threads=threads, also=self._also())
-            self._load_drafters(threads)
+            self.overlay.load(also=self._also())
+            self._load_drafters()
             self._prepare_steps()
             if build is not None:
                 build.result()  # (its error, if any)
@@ -240,7 +241,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
         prefill's."""
         return dict(self.prefill.own) if self.prefill is not None else {}
 
-    def _load_drafters(self, threads: int) -> None:
+    def _load_drafters(self) -> None:
         """The drafters' weights and static objects on the loaded overlay's device."""
 
     def _prepare_steps(self) -> None:
@@ -565,7 +566,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
         """Run the tokens after the cached positions: the logits (vocab,) of the last."""
         return self.prompt(tokens, logits=True, progress=progress)
 
-    def outputs(self, tokens: list[int] | Tokens, at: Sequence[int] | None = None, *, norm: bool = True,
+    def outputs(self, tokens: list[int] | Tokens, at: Sequence[int] | None = None, *,
                 progress: Callable[[int], None] | None = None, sets: Sequence[int] | None = None) -> np.ndarray:
         """(every token a chunk can take in chunks, the last one padded: a chunk's rows need no LM head, which a decode
         step's do; the output norm on the host: ``_w_out``)"""
@@ -575,7 +576,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
             raise IndexError(f"readout rows {idx.tolist()} of {n} tokens")
         readout = Readout(idx % n, self.cfg.hidden_size)
         self.prompt(tokens, progress=progress, readout=readout, sets=sets)
-        return self._normed(readout.rows) if norm else readout.rows
+        return self._normed(readout.rows)
 
     def _normed(self, x: np.ndarray) -> np.ndarray:
         """Output rows (n, hidden) through the output norm (the LM head's input), in place."""
@@ -599,14 +600,14 @@ class OverlayModel(SpeculativeMixin, NpuModel):
         return super().readout_seconds(lengths, position)
 
     @alone
-    def readouts(self, inputs: list[list[int] | Tokens], at: list[np.ndarray], *, norm: bool = True,
-                 lead: list[int] | None = None, sets: list[Sequence[int] | None] | None = None) -> list[np.ndarray]:
+    def readouts(self, inputs: list[list[int] | Tokens], at: list[np.ndarray], *, lead: list[int] | None = None,
+                 sets: list[Sequence[int] | None] | None = None) -> list[np.ndarray]:
         """(the prefill's packed chunks where its plan packs inputs, ``ChunkPrefill.pack``: every one of them continues
         the cached prefix; a recurrent model's after a prefix are tree chunks, which leave its states as the prefix left
         them; inputs alone one after another from the prefix, a checkpoint's where needed; a lead of ``lead_tokens``
         inside the first packed chunk where it has room and no input runs alone, else alone first)"""
         if not self.packs or sets is not None:
-            return super().readouts(inputs, at, norm=norm, lead=lead, sets=sets)
+            return super().readouts(inputs, at, lead=lead, sets=sets)
         self._abandon()
         at = [np.asarray(r, np.int64).reshape(-1) % len(ids) for ids, r in zip(inputs, at, strict=True)]
         lead = list(lead or [])
@@ -636,7 +637,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
             for k, i in enumerate(plan.alone):
                 if k:
                     self.restore(p, cp)
-                out[i] = self.outputs(inputs[i], at[i], norm=norm)
+                out[i] = self.outputs(inputs[i], at[i])
             self.restore(p, cp)  # (back at the prefix, which the packed chunks continue)
 
         if plan.alone and not inside:
@@ -683,7 +684,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
             for i, o in zip(idx, offs, strict=True):
                 r0, r1 = int(at[i].min()), int(at[i].max()) + 1
                 x = self.prefill.hidden(int(o) + r0, r1 - r0)[at[i] - r0]
-                out[i] = self._normed(x) if norm else x
+                out[i] = self._normed(x)
         if bins and self.recurrent and not p:
             self.restore(0)  # (the packed chunks' states: none of a sequence)
         if plan.alone and inside:
@@ -695,13 +696,3 @@ class OverlayModel(SpeculativeMixin, NpuModel):
         positions ``pos``, segment starts ``lo``)."""
         self.prefill.run_packed(*args, self.position, pos, lo, T)
         self.stale()
-
-    def forced_logits(self, tokens: list[int], first: int = 0, *, batch: int = 1) -> np.ndarray:
-        """Teacher-forced logits (len(tokens) - first, vocab) fp32 of tokens[first:], from position 0, ``batch`` tokens
-        per dispatch (quality tooling)."""
-        self._generating()
-        self.reset()
-        self.prompt(tokens[:first])
-        # (a screened head's rows as arrays: every logit exact)
-        return np.concatenate([self.cap(np.asarray(self.steps(tokens[i:i + batch])))
-                               for i in range(first, len(tokens), batch)])

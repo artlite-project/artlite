@@ -71,9 +71,9 @@ class Engine:
     ``on_ready``: called on the worker once the model is loaded (after the warmup); ``on_exit``: when the worker ends
     without being stopped (the load failed)."""
 
-    def __init__(self, load: Callable[[], tuple[Model, NpuModel]], *, warmup: bool = True,
-                 on_ready: Callable[[], None] | None = None, on_exit: Callable[[], None] | None = None,
-                 cache_ram: int | None = None, share: int = 1, checkpoints: int = 32):
+    def __init__(self, load: Callable[[], tuple[Model, NpuModel]], *, warmup: bool,
+                 on_ready: Callable[[], None] | None, on_exit: Callable[[], None] | None, cache_ram: int | None,
+                 share: int, checkpoints: int):
         self.model: Model | None = None
         self.npu: NpuModel | None = None
         self.lanes: list[Lane] = []
@@ -110,9 +110,6 @@ class Engine:
 
     def start(self) -> None:
         self._thread.start()
-
-    def wait_ready(self, timeout: float | None = None) -> bool:
-        return self._ready.wait(timeout)
 
     def submit(self, job: Job | Call) -> None:
         """Queue a job (after the ones waiting)."""
@@ -243,13 +240,13 @@ class Engine:
             return 0
         return p if head + rest < 0.9 * whole else 0
 
-    def answers(self, ids: list[int] | Sequence, texts: list[bytes], *, cache_prompt: bool = True,
-                name: str = "decision") -> concurrent.futures.Future:
+    def answers(self, ids: list[int] | Sequence, texts: list[bytes], *, cache_prompt: bool = True
+                ) -> concurrent.futures.Future:
         """The log-probabilities of a prompt's answers (``texts``: each answer's bytes, ``server.answers.score``), on the
         worker after the queued jobs: the prompt through the prompt cache, the answers scored from its end."""
-        return self.run(lambda: self._answers(ids, texts, cache_prompt, name))
+        return self.run(lambda: self._answers(ids, texts, cache_prompt))
 
-    def _answers(self, ids: list[int] | Sequence, texts: list[bytes], cache_prompt: bool, name: str) -> list[float]:
+    def _answers(self, ids: list[int] | Sequence, texts: list[bytes], cache_prompt: bool) -> list[float]:
         npu, cache = self.npu, self.cache
         t0 = time.perf_counter()
         v = self.vocab()
@@ -270,7 +267,7 @@ class Engine:
         except Exception:  # (the device's state is unknown: the caches start over)
             self.recover()
             raise
-        log.info(f"{name}: {len(texts)} answers after {len(ids)} tokens ({k} cached), {steps} steps, in "
+        log.info(f"decision: {len(texts)} answers after {len(ids)} tokens ({k} cached), {steps} steps, in "
                  f"{time.perf_counter() - t0:.3f} s")
         return out
 

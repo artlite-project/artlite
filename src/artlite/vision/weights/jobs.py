@@ -80,11 +80,11 @@ class Slots:
                                    np.ones(len(idx), np.float32) if p.rscale is None else p.rscale[idx])
                                   for p, r in parts]))
 
-    def pack(self, npu: VisionDevice, *, threads: int = 0) -> None:
+    def pack(self, npu: VisionDevice) -> None:
         """Pack the pending jobs into the device's images."""
         if self.pending:
             jobs, self.pending = self.pending, []
-            pack_arrays(job_arrays(jobs, npu.span), npu.dev.view, threads=threads)
+            pack_arrays(job_arrays(jobs, npu.span), npu.dev.view)
             self.done += jobs
 
     def table(self, npu: VisionDevice) -> dict:
@@ -107,9 +107,9 @@ class Slots:
         return res
 
     @staticmethod
-    def restore(npu: VisionDevice, table: dict, sources: list[Source], *, threads: int = 0) -> None:
+    def restore(npu: VisionDevice, table: dict, sources: list[Source]) -> None:
         """Pack a ``table``'s jobs from its sources (``resolve``) into a device of the table's layout."""
-        pack_arrays(table | {"sources": sources}, npu.dev.view, threads=threads)
+        pack_arrays(table | {"sources": sources}, npu.dev.view)
 
 
 def job_arrays(jobs: list[tuple], place: Callable[[str], tuple[str, int, int]]) -> dict:
@@ -146,7 +146,7 @@ def job_arrays(jobs: list[tuple], place: Callable[[str], tuple[str, int, int]]) 
             "runs": np.concatenate(runs) if runs else np.zeros((0, 4), np.int32)}
 
 
-def pack_arrays(t: dict, view: Callable[[str], np.ndarray], *, threads: int = 0) -> None:
+def pack_arrays(t: dict, view: Callable[[str], np.ndarray]) -> None:
     files: dict[str, int] = {}
     fl, ts = [], []
     for s in t["sources"]:
@@ -159,4 +159,4 @@ def pack_arrays(t: dict, view: Callable[[str], np.ndarray], *, threads: int = 0)
         ts.append((s.kind, s.raw, s.rows, s.cols, f))
     _native.pack_slots([view(b) for b in t["buffers"]], ts, t["jobs"], t["parts"], t["scales"],
                        np.ascontiguousarray(t["rows"], np.int32), np.ascontiguousarray(t["rscales"], np.float32),
-                       np.ascontiguousarray(t["runs"], np.int32), fl, threads=threads)
+                       np.ascontiguousarray(t["runs"], np.int32), fl)

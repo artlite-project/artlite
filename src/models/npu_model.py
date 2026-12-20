@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from .sampling import LogitsLike, Mask, Penalties, Probs, Sampling, top_logits
+from .sampling import Mask, Penalties, Probs, Sampling
 from .sequence import Sequence as Tokens
 
 if TYPE_CHECKING:
@@ -110,12 +110,11 @@ class NpuModel:
         out = self.forward(tokens, progress=progress)
         return out if logits else None
 
-    def outputs(self, tokens: list[int] | Tokens, at: Sequence[int] | None = None, *, norm: bool = True,
+    def outputs(self, tokens: list[int] | Tokens, at: Sequence[int] | None = None, *,
                 progress: Callable[[int], None] | None = None, sets: Sequence[int] | None = None) -> np.ndarray:
         """Run tokens (ids, or a ``sequence.Sequence``: images' rows among them) after the cached positions
         (``prompt``) and return the last layer's outputs (len(at), hidden) fp32 of the tokens at indices ``at``
-        (negative: from the end; None: every token), output-normed (``norm``: the LM head's input; else the residual
-        stream): a readout's rows (embeddings, a classifier's or the LM head's rows on the host: ``models.readouts``).
+        (negative: from the end; None: every token), output-normed (the LM head's input): a readout's rows (embeddings, a classifier's or the LM head's rows on the host: ``models.readouts``).
         ``sets`` (a non-causal model whose prefill reads sets: LFM3's d1): the prompt as a state and questions after it,
         bounds (S, e1, .., en): the state's tokens 0 .. S - 1 see every token on the non-causal layers, question k's
         (e(k-1) .. ek - 1, e0 = S) see the state's and question k's; None: every token sees every token."""
@@ -124,8 +123,8 @@ class NpuModel:
     packs = False  # whether ``readouts`` packs inputs into prefill chunks (a readout model's prefill)
     lead_tokens = 0  # the length of a ``readouts`` lead that may run inside its first packed chunk (0: none)
 
-    def readouts(self, inputs: list[list[int] | Tokens], at: list[np.ndarray], *, norm: bool = True,
-                 lead: list[int] | None = None, sets: list[Sequence[int] | None] | None = None) -> list[np.ndarray]:
+    def readouts(self, inputs: list[list[int] | Tokens], at: list[np.ndarray], *, lead: list[int] | None = None,
+                 sets: list[Sequence[int] | None] | None = None) -> list[np.ndarray]:
         """Several inputs' output rows (each as ``outputs`` returns them): each input's tokens after the cached positions
         (a prefix every one of them continues; ``lead``: tokens of it not cached yet, run first; ``sets``: each one's
         as ``outputs`` takes them); the model is left at the prefix's end. This default runs them one after another
@@ -137,7 +136,7 @@ class NpuModel:
         out = []
         for k, (ids, rows) in enumerate(zip(inputs, at, strict=True)):
             self.restore(p, cp)
-            out.append(self.outputs(ids, rows, norm=norm, **({"sets": sets[k]} if sets is not None else {})))
+            out.append(self.outputs(ids, rows, **({"sets": sets[k]} if sets is not None else {})))
         self.restore(p, cp)
         return out
 
@@ -184,8 +183,7 @@ class NpuModel:
     def top_k(self, token: int, k: int, penalties: Penalties | None = None) -> tuple[np.ndarray, np.ndarray]:
         """Run ``token`` at the next position: the ``k`` largest logits of the next token (fp32, descending) and their
         token ids (``penalties``: of the penalized logits)."""
-        logits = self.step(token)
-        return top_logits(logits, k) if penalties is None else penalties.top(logits, k)
+        raise NotImplementedError
 
     def generate(self, logits: np.ndarray, max_tokens: int, sampling: Sampling, prompt: Sequence[int] = (),
                  mask: Mask | None = None, probs: Probs | None = None, *, drafts: int | None = None) -> Iterator[int]:
@@ -194,29 +192,4 @@ class NpuModel:
         each token as it is sampled); ``probs``: told each choice before its token is yielded (``logprobs``);
         ``drafts``: draft tokens per step at most in this generation, up to ``DRAFTS`` (None: ``DRAFTS``). Ends after
         an end-of-sequence token or when the cache is full."""
-        if max_tokens == 0:
-            return
-        penalties = Penalties(sampling, prompt, mask)
-
-        def choose(row: LogitsLike) -> int:
-            cand = penalties.top(row, sampling.k)
-            token = sampling.pick(*cand)
-            if probs is not None:
-                probs(row, token, 0.0, cand)
-            penalties.accept(token)
-            return token
-
-        token = choose(logits)
-        n = 1
-        yield token
-        ahead = getattr(mask, "prefetch", None)
-        while n != max_tokens and token not in self.eos_token_ids and self.position < self.capacity:
-            if ahead is not None:  # (the next mask computed while the step runs)
-                ahead()
-            if probs is None:
-                token = sampling.pick(*self.top_k(token, sampling.k, penalties))
-                penalties.accept(token)
-            else:  # (the whole row)
-                token = choose(self.step(token))
-            n += 1
-            yield token
+        raise NotImplementedError
