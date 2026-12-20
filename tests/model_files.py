@@ -39,11 +39,11 @@ def size_gguf(size: str) -> str:
     return occamy_gguf() if size == "occamy" else qwen_gguf("Q4_K_M", size)
 
 
-def require(*paths: str) -> None:
-    """Skip the test unless every file exists."""
+def require(*paths: str | None) -> None:
+    """Skip the test unless every file exists (None: one that a helper such as ``inkling_mmproj_of`` did not find)."""
     for path in paths:
-        if not os.path.exists(path):
-            pytest.skip(f"{path} missing")
+        if path is None or not os.path.exists(path):
+            pytest.skip(f"{path or 'a model file'} missing")
 
 
 def llama_path(quant: str, size: str) -> str:
