@@ -53,15 +53,14 @@ def qkv_rows(cfg: FlintConfig) -> dict[str, np.ndarray]:
 
 class FlintImage(MoeImage, NormedImage):
     """The weight image of a Flint GGUF file (layers: the layers to lay out, default all; vocab: LM rows, default the
-    padded vocabulary; tile_bytes: the object size, default BFP16's: the router's planes; head: the LM rows laid out
-    with a DFlash2 drafter's head, ``draft_cols`` rows per column, ``decode.head``: then ``order`` holds each token id's
-    LM row)."""
+    padded vocabulary; head: the LM rows laid out with a DFlash2 drafter's head, ``draft_cols`` rows per column,
+    ``decode.head``: then ``order`` holds each token id's LM row). The object size is BFP16's (the router's planes)."""
 
     order: np.ndarray | None = None
     draft_cols = 0
 
     def __init__(self, gguf: GGUFFile, cfg: FlintConfig | None = None, *, layers: list[int] | None = None,
-                 vocab: int | None = None, tile_bytes: int = 0, head: bool = False, head_size: int = HEAD_SIZE):
+                 vocab: int | None = None, head: bool = False, head_size: int = HEAD_SIZE):
         cfg = cfg or FlintConfig.from_gguf(gguf)
         H, nkv = cfg.hidden_size, cfg.num_key_value_heads
         if vocab is None:
@@ -69,7 +68,7 @@ class FlintImage(MoeImage, NormedImage):
         self._q4_64: dict[str, bool] = {}
         # (the router's BFP16 planes fix the object size: 8 rows)
         super().__init__(gguf, cfg, layers=layers, kc=KC, payload=H,
-                         tile_bytes=tile_bytes or FORMATS["BFP16"].tile_bytes(KC // 256), vocab=vocab)
+                         tile_bytes=FORMATS["BFP16"].tile_bytes(KC // 256), vocab=vocab)
         assert H == 2 * KC and COLS % nkv == 0 and cfg.q_per_kv % (COLS // nkv) == 0, cfg
         assert cfg.head_dim % (COLS // nkv * 64) == 0 and self.vocab % COLS == 0, cfg
         for L in self.layers:

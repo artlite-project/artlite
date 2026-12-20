@@ -124,9 +124,9 @@ class FlintOverlay(AttentionOverlay):
         self.at = at = Attn(hds=(self.hd,), rot=(cfg.rot("swa"), cfg.rot("full")), chain=CHAIN, heads=self.nh,
                             kp=self.kp, qk_norm=True, qk_weights=True, eps=cfg.rms_norm_eps, a_bytes=self.T, sinks=True,
                             moe=True)
+        assert img.gu_rows() <= {16}, "the official file's gate / up tiles: 16 rows (no gate / up windows)"
         self.op = FlintDecodeOperator(hidden=self.H, rows={f: img.R[f] for f in sorted(fmts)}, tile_bytes=self.T,
-                                      eps=cfg.rms_norm_eps, attn=at, experts=cfg.n_experts, used=cfg.n_experts_used,
-                                      gu_win=bool(img.gu_rows() - {16}))
+                                      eps=cfg.rms_norm_eps, attn=at, experts=cfg.n_experts, used=cfg.n_experts_used)
         self.pg = at.pg[self.hd]  # positions per cache group
         self.guard = -(-(cfg.sliding_window - 1) // self.pg)  # (groups before a sliding-window cache's first one)
         full = -(-max_positions // self.pg)
