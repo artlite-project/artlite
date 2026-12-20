@@ -144,6 +144,7 @@ def test_files(tmp_path: Path) -> None:
     vocabulary) is not taken."""
     require(MODEL)
     d, mm = inkling_dspark_of(MODEL), inkling_mmproj_of(MODEL)
+    require(d, mm)
     assert os.path.basename(d) == "dspark-Inkling-2-Mini-Q8_0.gguf" and os.path.basename(mm) == "mmproj-F16.gguf"
     repo = tmp_path / "unsloth" / "Inkling-2-Mini-GGUF"
     (repo / "Mainline_Support").mkdir(parents=True)
