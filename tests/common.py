@@ -310,14 +310,18 @@ def computing() -> None:
         raise parallel_compile.PlanStop("planning: a reference is computed by the test run")
 
 
-def stored(path: str) -> None:
-    """After a reference was stored at ``path`` (``ref_entry``): remove its other versions (the same name and key)."""
+def other_versions(path: str) -> list[str]:
+    """The other versions of a reference at ``path`` (``ref_entry``: the same name and key) in its folder."""
     folder, base = os.path.split(path)
     stem, _, rest = base.rpartition("_")
-    for f in os.listdir(folder):
-        if f != base and len(f) == len(base) and f.startswith(stem + "_") and f.endswith(rest[16:]):
-            old = os.path.join(folder, f)
-            shutil.rmtree(old) if os.path.isdir(old) else os.remove(old)
+    return [os.path.join(folder, f) for f in os.listdir(folder)
+            if f != base and len(f) == len(base) and f.startswith(stem + "_") and f.endswith(rest[16:])]
+
+
+def stored(path: str) -> None:
+    """After a reference was stored at ``path`` (``ref_entry``): remove its other versions."""
+    for old in other_versions(path):
+        shutil.rmtree(old) if os.path.isdir(old) else os.remove(old)
 
 
 def cached_ref(model: str, name: str, key: object, compute: Callable[[], Any], *, sources: Iterable[str] = (),

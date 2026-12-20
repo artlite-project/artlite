@@ -127,4 +127,4 @@ def golden(model: str | PseudoGguf, tokens: np.ndarray | list[int], *, ubatch: i
         run_tool(cmd)
 
     return Golden(cached_golden(model.name if pseudo else model, "golden", key, DUMP_SRC, run,
-                                version=lib_identity(build=build)))
+                                version=lib_identity(build=build), build=build))

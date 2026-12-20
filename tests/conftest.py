@@ -412,4 +412,20 @@ def pytest_configure(config: pytest.Config) -> None:
 
 
 def pytest_runtest_setup(item: pytest.Item) -> None:
+    from .goldens import runner
+
     _dump_state["test"] = item.nodeid
+    runner.USED.clear()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo) -> pytest.TestReport:
+    report = yield
+    if report.failed:  # (a rebuilt llama.cpp recomputes the goldens: the builds and dates of those this test used)
+        from .goldens import runner
+
+        if runner.USED:
+            report.sections.append(("llama.cpp goldens", "\n".join(
+                f"{os.path.relpath(p, os.path.dirname(os.path.dirname(p)))}: "
+                f"{'(this test) ' if new else ''}{runner.provenance(p)}" for p, new in runner.USED)))
+    return report

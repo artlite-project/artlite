@@ -55,7 +55,10 @@ corpus (`python tests/datasets/fetch_datasets.py`); the reference tests need a l
 (`ARTLITE_LLAMA_CPP_DIR`; Inkling 2's: one with `inkling2_loop`, master of 2026-11-22 on; Qwen4's: master of
 2026-12-03 on) and skip without one. Their
 references (llama.cpp's runs, the CPU models' logits) are cached in `tests/refs/` (gitignored), keyed by their inputs;
-a new llama.cpp build or reference source replaces an entry's older version. Model files stay out of it: the tests'
+a new llama.cpp build or reference source replaces an entry's older version. A llama.cpp run's entry records the build
+that computed it and the versions it replaced (`computed.json`), and a failing test's report lists the runs it read
+with those records ("llama.cpp goldens"): a test that fails right after a rebuild of llama.cpp may fail for llama.cpp's
+change, not Artlite's. Model files stay out of it: the tests'
 files are in the models dir, and a model a reference computes on (a PARO checkpoint's pseudo-quantized GGUF) is written
 into a temporary folder only while that reference is computed. An entry no test reads any more stays
 until deleted; a read marks it used, so

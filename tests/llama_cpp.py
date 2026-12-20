@@ -49,6 +49,20 @@ def lib_identity(name: str = "libllama.so", build: str = "build") -> str:
     return f"{lib}:{os.path.getsize(lib)}:{int(os.path.getmtime(lib))}"
 
 
+@functools.cache
+def build_info(build: str = "build") -> str:
+    """The build's commit as a tool of it reports it (``--version``: the commit it was built from, wherever its checkout
+    is now) and its library's date: what a golden records of the build that computed it."""
+    lib = os.path.realpath(llama_cpp_bin("libllama.so", build))
+    tools = [p for t in ("llama-tokenize", "llama-cli", "llama-server")
+             if os.path.exists(p := os.path.join(LLAMA_CPP_DIR, build, "bin", t))]
+    r = subprocess.run([tools[0], "--version"], capture_output=True, text=True, check=False) if tools else None
+    version = next((line for line in (r.stdout + r.stderr).splitlines() if line.startswith("version:")), "version: ?") \
+        if r else "version: ?"
+    return f"{LLAMA_CPP_DIR}/{build} {version[9:]}, {os.path.basename(lib)} of " \
+           f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(os.path.getmtime(lib)))}"
+
+
 def llama_tokenize(model: str, text: str) -> list[int]:
     """llama.cpp's token ids of a text (``llama-tokenize``: special tokens parsed, no BOS)."""
     exe = llama_cpp_bin("llama-tokenize")
