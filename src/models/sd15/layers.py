@@ -31,8 +31,8 @@ def gn_ops(lo: int, hi: int, win: int) -> list[tuple[int, int, tuple[int, ...]]]
 
 
 def gn_apply(bd: Builder, x: Tensor, y: Tensor, gamma: np.ndarray, beta: np.ndarray, *, name: str, eps: float,
-             silu: bool, y_kb0: int = 0, ch0: int = 0, ccat: int = 0, extra: dict | None = None) -> None:
-    """GroupNorm (32 groups, + SiLU) of x into the panels y (from kb y_kb0). x may be the part [ch0, ch0 + x.C) of a
+             silu: bool, ch0: int = 0, ccat: int = 0, extra: dict | None = None) -> None:
+    """GroupNorm (32 groups, + SiLU) of x into the panels y. x may be the part [ch0, ch0 + x.C) of a
     concatenation of ccat channels (its records in that space; gamma, beta: the part's). Ops of every core row, each
     core within one record window (``gn_ops``; extra: col ops merged into the first)."""
     C = ccat or x.C
@@ -41,7 +41,7 @@ def gn_apply(bd: Builder, x: Tensor, y: Tensor, gamma: np.ndarray, beta: np.ndar
         silu_table(bd)
     for k, (a, nblk, rows) in enumerate(gn_ops(ch0, ch0 + x.C, 16 * gs)):
         ap = Apply(m=x.lv.m, nblk=nblk, mode="gnsilu" if silu else "gn", x=x.addr, y=y.addr, ntile=x.lv.ntile,
-                   blk0=(a - ch0) // 80, y_kb0=y_kb0 + (a - ch0) // 8, y_np=y.np, gsize=gs, ch_off=a,
+                   blk0=(a - ch0) // 80, y_kb0=(a - ch0) // 8, y_np=y.np, gsize=gs, ch_off=a,
                    tokens=x.lv.H ** 2, eps=eps, rows=rows)
         bd.apply(ap, gamma, beta, name=f"{name}.{k}", records=x.rec, extra=extra if k == 0 else None)
 

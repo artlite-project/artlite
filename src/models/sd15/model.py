@@ -33,13 +33,13 @@ def unet(bd: Builder, w: dict, lat: PImage, *, biases: dict[str, np.ndarray], ct
     d0, u3 = "down_blocks.0.", "up_blocks.3."
 
     def res(p: str, x: DTensor, st: tuple[int, int] | None) -> DTensor:
-        return resnet64(bd, w, p, x, cout=320, time_bias=biases[p], eps=eps, stats=st, name=p[:-1])
+        return resnet64(bd, w, p, x, time_bias=biases[p], eps=eps, stats=st, name=p[:-1])
 
     def tr(p: str, x: DTensor, st: tuple[int, int] | None) -> DTensor:
         return transformer_bands(bd, w, p, x, kv=kv[64], ctx_kv=ctx_kv[p], nctx=CTX_KEYS, stats=st, name=p[:-1])
 
     def cat(p: str, h: DTensor, s: DTensor, st: tuple[int, int] | None) -> DTensor:
-        return resnet_cat64(bd, w, p, h, s, cout=320, time_bias=biases[p], eps=eps, stats=st, name=p[:-1])
+        return resnet_cat64(bd, w, p, h, s, time_bias=biases[p], eps=eps, stats=st, name=p[:-1])
     x0 = conv_in64(bd, w, lat, stats=(10, 0), name="x0")
     s0 = skip_bands(bd, x0, name="s0", st=(20, 320))
     x = tr(d0 + "attentions.0.", res(d0 + "resnets.0.", x0, (10, 0)), (10, 0))
@@ -72,11 +72,10 @@ class UNet:
         self.tr: Transaction | None = None
 
     @classmethod
-    def build(cls, npu: VisionDevice, w: dict, *, eps: float, runtime: dict | None = None) -> "UNet":
+    def build(cls, npu: VisionDevice, w: dict, *, eps: float, runtime: dict) -> "UNet":
         """The step's program built over the weights ``w`` (by diffusers name: ``weights.safetensors``' or tensors);
-        runtime: the host's (``RUNTIME``, tensors; default w)."""
+        runtime: the host's (``RUNTIME``, tensors)."""
         bd = Builder(npu)
-        rt = w if runtime is None else runtime
         lat = PImage(64, "lat")
         bd.ddr(lat.name, COLS * lat.colbytes)  # (zeros: per step only its first kb written)
         lv32 = ImageLevel(32, 2)
@@ -84,10 +83,10 @@ class UNet:
               32: bd.ddr("kv_self32", Attention(np=lv32.np, q=0, o=0, kv=0, d=80, nbands=lv32.nb).kv_bytes()),
               64: bd.ddr("kv_self64", Attention(np=LV64.np, q=0, o=0, kv=0, d=40, nbands=LV64.nb).kv_bytes())}
         zeros = np.zeros((2, CTX_KEYS, 768), np.float32)
-        ctx_kv = {p: bd.image(p + "ctx", np.zeros(len(cls._ctx(rt, p, zeros)), np.uint8)) for p in cls.PREFIXES}
+        ctx_kv = {p: bd.image(p + "ctx", np.zeros(len(cls._ctx(runtime, p, zeros)), np.uint8)) for p in cls.PREFIXES}
         zero = {p[:-len("time_emb_proj.weight")]: np.zeros(w[p].shape[0], np.float32) for p in w if p.endswith("time_emb_proj.weight")}
         unet(bd, w, lat, biases=zero, ctx_kv=ctx_kv, kv=kv, eps=eps)
-        return cls(npu, rt, program=Program.of(npu, bd), lat=lat, tb_used=bd.tb_used,
+        return cls(npu, runtime, program=Program.of(npu, bd), lat=lat, tb_used=bd.tb_used,
                    tb_hooks=bd.tb_hooks, bd=bd)
 
     # (the host's weights at run time: the time embedding, the resnets' time projections and conv1 biases, the cross
@@ -114,9 +113,10 @@ class UNet:
             buf[tb.offset // 2:tb.offset // 2 + tb.rows.size] = (self.w[tb.resnet + "conv1.bias"] + biases[tb.resnet])[tb.rows]
         self.npu.write(TBIAS, buf)
 
-    def set_context(self, ctx: np.ndarray, pool: Executor | None = None) -> None:
-        """The cross-attentions' K / V^T slots of the text context (2 images, 77, 768) (pool: computed on its threads)."""
-        slots = (pool.map if pool else map)(lambda p: self._ctx(self.w, p, ctx), self.PREFIXES)
+    def set_context(self, ctx: np.ndarray, pool: Executor) -> None:
+        """The cross-attentions' K / V^T slots of the text context (2 images, 77, 768), computed on the pool's
+        threads."""
+        slots = pool.map(lambda p: self._ctx(self.w, p, ctx), self.PREFIXES)
         for p, v in zip(self.PREFIXES, slots, strict=True):
             self.npu.write(p + "ctx", v)
 

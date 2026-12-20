@@ -32,14 +32,15 @@ def time_embedding(weights: dict[str, np.ndarray], t: float) -> np.ndarray:
     return weights["time_embedding.linear_2.weight"] @ silu(e) + weights["time_embedding.linear_2.bias"]
 
 
-def resnet_time_biases(weights: dict[str, np.ndarray], t: float, *, pool: Executor | None = None) -> dict[str, np.ndarray]:
+def resnet_time_biases(weights: dict[str, np.ndarray], t: float, *, pool: Executor) -> dict[str, np.ndarray]:
     """Each UNet resnet's time bias (out channels,) fp32 at a timestep, by the resnet's weight prefix
-    (``"down_blocks.0.resnets.0."``, ..., ``"mid_block.resnets.1."``, ..., ``"up_blocks.3.resnets.2."``). pool: the
-    projections on its threads (memory-bound GEMVs over 103 MB of weights, the GIL released: ~5 ms on one thread)."""
+    (``"down_blocks.0.resnets.0."``, ..., ``"mid_block.resnets.1."``, ..., ``"up_blocks.3.resnets.2."``), the
+    projections on the pool's threads (memory-bound GEMVs over 103 MB of weights, the GIL released: ~5 ms on one
+    thread)."""
     s = silu(time_embedding(weights, t))
     suffix = "time_emb_proj.weight"
     names = [name for name in weights if name.endswith(suffix)]
 
     def proj(name: str) -> np.ndarray:
         return weights[name] @ s + weights[name.removesuffix("weight") + "bias"]
-    return dict(zip((n.removesuffix(suffix) for n in names), (pool.map if pool else map)(proj, names), strict=True))
+    return dict(zip((n.removesuffix(suffix) for n in names), pool.map(proj, names), strict=True))

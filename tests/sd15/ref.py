@@ -19,6 +19,7 @@ encoder (``backend``: the pipeline on them, ~30 s for 20 steps).
 """
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 import torch
 import torch.nn.functional as F
@@ -44,7 +45,8 @@ from ..diffusers_ref import (
 
 def resnet_time_biases(w: Weights, t: float) -> Weights:
     """``host.resnet_time_biases`` of the weights' tensors."""
-    biases = host.resnet_time_biases({k: v.numpy() for k, v in w.items() if "time_emb" in k}, t)
+    with ThreadPoolExecutor(1) as pool:
+        biases = host.resnet_time_biases({k: v.numpy() for k, v in w.items() if "time_emb" in k}, t, pool=pool)
     return {k: torch.from_numpy(v) for k, v in biases.items()}
 
 

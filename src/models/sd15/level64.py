@@ -172,20 +172,20 @@ def norm64(bd: Builder, x: DTensor, wp: str, w: dict, *, name: str, eps: float, 
     return img
 
 
-def resnet64(bd: Builder, w: dict, p: str, x: DTensor, *, cout: int, time_bias: np.ndarray, eps: float,
+def resnet64(bd: Builder, w: dict, p: str, x: DTensor, *, time_bias: np.ndarray, eps: float,
              stats: tuple[int, int] | None, name: str) -> DTensor:
     """``unet.resnet`` on the 64x64 level (x and the output in DDR, 320 channels): GN1 + SiLU into a PImage, conv1 (+
     the time bias) per band with GN2's records, GN2 + SiLU into a PImage, conv2 + x per band -> the output's band
     (records for ``stats``)."""
-    assert x.C == cout == 320
+    assert x.C == 320
     p1 = norm64(bd, x, p + "norm1.", w, name=name + ".p1", eps=eps)
-    h = DTensor(x.lv, cout, name + ".h", rec=[])
+    h = DTensor(x.lv, 320, name + ".h", rec=[])
     for b in range(x.lv.nb):
         hb = conv64(bd, p1, w[p + "conv1.weight"], w[p + "conv1.bias"] + time_bias, name=p + "conv1", band=b,
-                    stats=(cout // 32, 0), tbias=p)
+                    stats=(320 // 32, 0), tbias=p)
         h.store(bd, b, hb)
     p2 = norm64(bd, h, p + "norm2.", w, name=name + ".p2", eps=eps)
-    out = DTensor(x.lv, cout, name)
+    out = DTensor(x.lv, 320, name)
     for b in range(x.lv.nb):
         sc = x.load(bd, b)
         conv64(bd, p2, w[p + "conv2.weight"], w[p + "conv2.bias"], name=p + "conv2", band=b, out=sc, res=sc, stats=stats)
@@ -193,8 +193,8 @@ def resnet64(bd: Builder, w: dict, p: str, x: DTensor, *, cout: int, time_bias: 
     return out
 
 
-def resnet_cat64(bd: Builder, w: dict, p: str, h: DTensor, skip: DTensor, *, cout: int, time_bias: np.ndarray,
-                 eps: float, stats: tuple[int, int] | None, name: str) -> DTensor:
+def resnet_cat64(bd: Builder, w: dict, p: str, h: DTensor, skip: DTensor, *, time_bias: np.ndarray, eps: float,
+                 stats: tuple[int, int] | None, name: str) -> DTensor:
     """``unet.resnet_cat`` on the 64x64 level (h, the skip and the output in DDR; their records in the concatenation's
     group space): GN1 + SiLU per part of 320 channels into PImages, conv1 over the parts per band (the partial sums in
     the band's C tiles; + the time bias, GN2's records in the last), the 1x1 shortcut over the parts per band, GN2 +
@@ -205,18 +205,18 @@ def resnet_cat64(bd: Builder, w: dict, p: str, h: DTensor, skip: DTensor, *, cou
     parts = [(h, c0, c0) for c0 in range(0, h.C, 320)] + [(skip, 0, h.C)]  # (source, its channel, in C)
     imgs = [norm64(bd, src, p + "norm1.", w, name=f"{name}.p1.{k}", eps=eps, c0=c0, n=320, ccat=C, ch0=cc, rec=recs)
             for k, (src, c0, cc) in enumerate(parts)]
-    c1 = DTensor(lv, cout, name + ".c1", rec=[])
+    c1 = DTensor(lv, 320, name + ".c1", rec=[])
     for b in range(lv.nb):
         cb = None
         for k, (_, _, cc) in enumerate(parts):
             first, last = k == 0, k == len(parts) - 1
             cb = conv64(bd, imgs[k], w1[:, cc:cc + 320], w[p + "conv1.bias"] + time_bias if first else None,
                         name=f"{p}conv1.{k}", band=b, out=cb, res=None if first else cb,
-                        stats=(cout // 32, 0) if last else None, tbias=p if first else None)
+                        stats=(320 // 32, 0) if last else None, tbias=p if first else None)
         c1.store(bd, b, cb, defer=b < lv.nb - 1)  # (the last: the shortcut's tensors need its bytes)
-    sc = DTensor(lv, cout, name + ".sc")
+    sc = DTensor(lv, 320, name + ".sc")
     for b in range(lv.nb):
-        sb = alloc(bd, lv, cout)
+        sb = alloc(bd, lv, 320)
         for k, (src, c0, cc) in enumerate(parts):
             xb = src.load(bd, b, c0, 320)
             px = alloc(bd, lv, 320, "pn", top=True)
@@ -227,7 +227,7 @@ def resnet_cat64(bd: Builder, w: dict, p: str, h: DTensor, skip: DTensor, *, cou
             free(bd, px)
         sc.store(bd, b, sb, defer=False)  # (the next band's sum and parts need its bytes)
     p2 = norm64(bd, c1, p + "norm2.", w, name=name + ".p2", eps=eps)
-    out = DTensor(lv, cout, name)
+    out = DTensor(lv, 320, name)
     for b in range(lv.nb):
         sb = sc.load(bd, b)
         conv64(bd, p2, w[p + "conv2.weight"], w[p + "conv2.bias"], name=p + "conv2", band=b, out=sb, res=sb, stats=stats)

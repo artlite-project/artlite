@@ -1,15 +1,20 @@
 """sd15's VAE decoder (``models.sd15.vae``) on the NPU: its resnet blocks, upsamplers and mid attention per level
 vs torch."""
 
+import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
+from ml_dtypes import bfloat16
 
+from artlite.operators.design import COLS
+from artlite.vision import design as D
 from artlite.vision import layout as L
 from artlite.vision.builder import Builder
 from artlite.vision.device import VisionDevice
-from artlite.vision.layers import DTensor
+from artlite.vision.layers import DTensor, alloc, free
 from artlite.vision.levels import ImageLevel
+from artlite.vision.ops import Gemm
 from models.sd15 import vae
 
 from ..numerics import rel_native
@@ -41,11 +46,49 @@ def _rand_resnet(p: str, cin: int, cout: int) -> dict:
     return w
 
 
+def dtensor_bytes(t: DTensor, x: np.ndarray, ch: vae.Chans) -> np.ndarray:
+    """The host's x (1, C, H, H) as t's bands' DDR images ([band][col][80-channel block][tile][``layout.ct_bytes``]: C
+    tiles of the stored channels ``ch``)."""
+    lv, P, ct = t.lv, ch.P, L.ct_bytes(64)
+    xt = ch.pad(np.asarray(vae.tokens(x, lv), np.float32).transpose(2, 0, 1)).transpose(1, 2, 0)  # (COLS, tokens, P)
+    # (band, col, cb80, t, rb, cb, tok, ch)
+    v = xt.reshape(COLS, lv.nb, lv.ntile, 8, 8, P // 80, 10, 8).transpose(1, 0, 5, 2, 3, 6, 4, 7)
+    out = np.zeros((lv.nb, COLS, P // 80, lv.ntile, ct), np.uint8)
+    out[..., :64 * 160] = v.astype(bfloat16).reshape(lv.nb, COLS, P // 80, lv.ntile, -1).view(np.uint8)
+    return out.reshape(lv.nb, -1)
+
+
+def write_dtensor(bd: Builder, t: DTensor, x: np.ndarray, ch: vae.Chans) -> None:
+    for b, v in enumerate(dtensor_bytes(t, x, ch)):
+        bd.image(t.band(b), v)
+
+
+def read_dtensor(npu: VisionDevice, t: DTensor, ch: vae.Chans) -> np.ndarray:
+    """t's real channels as (1, C, H, H)."""
+    lv, P, ct = t.lv, ch.P, L.ct_bytes(64)
+    raw = np.stack([npu.read(t.band(b), COLS * t.nbytes) for b in range(lv.nb)])
+    raw = raw.reshape(lv.nb, COLS, P // 80, lv.ntile, ct)
+    v = np.ascontiguousarray(raw[..., :64 * 160]).view(bfloat16)
+    # (col, band, t, rb, tok, cb80, cb, ch)
+    y = v.reshape(lv.nb, COLS, P // 80, lv.ntile, 8, 10, 8, 8).transpose(1, 0, 3, 4, 6, 2, 5, 7)
+    return vae.from_tokens(y.astype(np.float32).reshape(COLS, -1, P)[..., ch.phys()], lv)
+
+
 def _input(bd: Builder, x: torch.Tensor, lv: ImageLevel, name: str) -> DTensor:
+    """x as a DTensor the host writes, with its GroupNorm records (a copy op per band: K 0, x as the residual)."""
     ch = vae.chans(x.shape[1])
     t = DTensor(lv, ch.P, name)
-    vae.write_dtensor(bd, t, x, ch)
-    vae.with_stats(bd, t, ch, name=name + ".st")
+    write_dtensor(bd, t, x, ch)
+    rec = bd.mem.alloc(4 * D.OCH, top=True)
+    for b in range(lv.nb):
+        xb = vae.load(bd, t, b)
+        y = alloc(bd, lv, ch.P)
+        g = Gemm(m=64, ntile=lv.ntile, K=0, N=ch.P, x=0, y=y.addr, out="bf16", res=xb.addr, stats="gn", rec=rec,
+                 gsize=ch.gsize, ch_step=ch.stride, ch_real=ch.per, tsplit=4 // ch.slices, stf=vae.stf(b, lv.nb))
+        bd.gemm(g, None, None, name=f"{name}.st.{g.stf}")
+        free(bd, y)
+        free(bd, xb)
+    t.rec = vae.records(bd, rec, ch=ch, name=name + ".st.rec")
     return t
 
 
@@ -64,7 +107,7 @@ def test_resnet(npu: VisionDevice, H: int, cin: int, cout: int) -> None:
                      name=p + "y")
     bd.op({}, {})
     npu.run(bd.transaction())
-    err = rel_native(vae.read_dtensor(npu, out, vae.chans(cout)), reference.resnet(w, p, x, eps=1e-6))
+    err = rel_native(read_dtensor(npu, out, vae.chans(cout)), reference.resnet(w, p, x, eps=1e-6))
     print(f"H {H} {cin} -> {cout}: rel err {err:.3e}")
     assert err < 1.5e-2
 
@@ -80,12 +123,12 @@ def test_upsample(npu: VisionDevice, H: int, C: int) -> None:
     bd = Builder(npu)
     ch = vae.chans(C)
     xd = DTensor(lv, ch.P, p + "x")
-    vae.write_dtensor(bd, xd, x, ch)
+    write_dtensor(bd, xd, x, ch)
     y = vae.upsample(bd, w, p, xd, ch=ch, name=p + "y")
     bd.op({}, {})
     npu.run(bd.transaction())
     up = F.interpolate(x.bfloat16().float(), scale_factor=2.0, mode="nearest")
-    err = rel_native(vae.read_dtensor(npu, y, ch), qconv(up, w[p + "conv.weight"], w[p + "conv.bias"]))
+    err = rel_native(read_dtensor(npu, y, ch), qconv(up, w[p + "conv.weight"], w[p + "conv.bias"]))
     print(f"H {H} -> {2 * H}: rel err {err:.3e}")
     assert err < 8e-3
 
@@ -107,6 +150,6 @@ def test_mid_attention(npu: VisionDevice) -> None:
     bd.op({}, {})
     npu.run(bd.transaction())
     ref = reference.VaeDecoder.attention(type("R", (), {"w": w, "EPS": 1e-6})(), p, x)
-    err = rel_native(vae.read_dtensor(npu, out, vae.chans(C)), ref)
+    err = rel_native(read_dtensor(npu, out, vae.chans(C)), ref)
     print(f"rel err {err:.3e}")
     assert err < 1.5e-2

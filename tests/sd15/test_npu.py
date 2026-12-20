@@ -67,9 +67,12 @@ def test_txt2img(model_dir: str, npu_unet: NpuUNet, npu_vae: NpuVae) -> None:
     the same picture."""
     kw = {"steps": 3, "sampler": "euler", "seed": 7}
     prompt = "a photograph of an astronaut riding a horse"
-    cpu = StableDiffusion(model_dir, backend=reference.backend(model_dir))
+    cpu = StableDiffusion(model_dir)
+    cpu.backend = reference.backend(model_dir)
     want = cpu.txt2img(prompt, **kw)
-    npu = StableDiffusion(model_dir, backend=Backend(cpu.backend.text_encoder, npu_unet, npu_vae)).txt2img(prompt, **kw)
+    pipe = StableDiffusion(model_dir)
+    pipe.backend = Backend(cpu.backend.text_encoder, npu_unet, npu_vae)
+    npu = pipe.txt2img(prompt, **kw)
     err = float(np.linalg.norm(npu.latents - want.latents) / np.linalg.norm(want.latents))
     cpu = want
     image = npu.images[0]

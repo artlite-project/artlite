@@ -12,8 +12,8 @@ replace the CPU's one at a time:
   ``prepare(timesteps)`` gets the steps' timesteps before the text encoder runs (per-timestep work started early);
 - ``ImageDecoder``: the sampler's final latents (1, 4, 64, 64) -> the image (1, 3, 512, 512) in about [-1, 1].
 ``load_backend``: the UNet and the VAE decoder on the NPU (``npu``), the text encoder on the host (``text``), loaded by
-``StableDiffusion.load`` or the first ``txt2img``; tests run the pipeline on their fp32 references' backend. The noise
-of a seed: numpy's PCG64 (``np.random.default_rng``).
+``StableDiffusion.load`` or the first ``txt2img``; tests set ``StableDiffusion.backend`` to their fp32 references'.
+The noise of a seed: numpy's PCG64 (``np.random.default_rng``).
 """
 
 import json
@@ -59,13 +59,12 @@ class Backend:
     vae: ImageDecoder
 
 
-def load_backend(path: str, *, prompts: list[list[int]] = ()) -> Backend:
+def load_backend(path: str, *, prompts: list[list[int]]) -> Backend:
     """The networks of a diffusers directory: the UNet and the VAE decoder on the NPU (one design), the text encoder on
     the host (``prompts``: token ids it encodes meanwhile, kept)."""
     from . import npu
     text = ClipText(os.path.join(path, "text_encoder"))
-    if prompts:
-        text.prepare(np.array(prompts, np.int64))
+    text.prepare(np.array(prompts, np.int64))
     unet, vae = npu.load(path)
     return Backend(text_encoder=text, unet=unet, vae=vae)
 
@@ -88,19 +87,19 @@ def pixels(image: np.ndarray) -> np.ndarray:
 
 class StableDiffusion:
     """A diffusers directory of Stable Diffusion 1.5: its tokenizer and schedule read at once, its networks at
-    ``load`` (``backend``: what runs them, default ``load_backend``'s)."""
+    ``load`` (``load_backend``'s)."""
 
     name = "Stable Diffusion 1.5"
+    backend: Backend | None = None  # (what runs the networks: ``load``'s)
 
-    def __init__(self, path: str, *, backend: Backend | None = None):
+    def __init__(self, path: str):
         check_pipeline(path)
         self.path = path
         self.tokenizer = ClipTokenizer(os.path.join(path, "tokenizer"))
         self.schedule = Schedule.from_config(os.path.join(path, "scheduler", "scheduler_config.json"))
-        self.backend = backend
 
     def load(self) -> Backend:
-        """The backend, loaded at the first call (``load_backend``) unless one was given."""
+        """The backend, loaded at the first call (``load_backend``)."""
         if self.backend is None:
             self.backend = load_backend(self.path, prompts=[self.tokenizer.encode("")])  # (the usual negative prompt)
         return self.backend

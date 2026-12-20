@@ -107,13 +107,6 @@ class Chans:
         """C along dim (0: (C, ...); 1: a matrix's columns) -> P: zeros at the pads."""
         return take(v, self.index(), dim)
 
-    def unpad(self, v: np.ndarray) -> np.ndarray:
-        return v[..., self.phys()]
-
-    def kb_runs(self) -> list[tuple[int, int, int]]:
-        """Per slice (its first stored kb, its first real kb, its real kbs)."""
-        return [(s * self.pslice // 8, s * self.per // 8, self.per // 8) for s in range(self.slices)]
-
 
 def chans(C: int) -> Chans:
     """The decoder's layout of C channels: 128 in two slices (each on two core rows, on alternate tiles), else four."""
@@ -366,7 +359,7 @@ def records(bd: Builder, rec: int, *, ch: Chans, name: str) -> list:
 
 
 def conv_layer(bd: Builder, img: VImage, w: np.ndarray, b: np.ndarray | None, *, ch: Chans, name: str,
-               res: DTensor | None = None, stats: bool = True) -> DTensor:
+               res: DTensor | None = None) -> DTensor:
     """A 3x3 conv of every band of img (w, b: the real channels' (N, K, 3, 3), (N,); + res: its band in place) -> a
     DTensor of the stored channels ``ch`` with records for its norm. K in parts where a band's input and output do not
     fit the memtile together (the partial sums in the output's C tiles); a conv's op takes the next one's input rows
@@ -380,7 +373,7 @@ def conv_layer(bd: Builder, img: VImage, w: np.ndarray, b: np.ndarray | None, *,
     wp, bp = ch.pad(w), ch.pad(b) if b is not None else None
     parts = [(c0, wp[:, c0:c0 + kp]) for c0 in range(0, K, kp)]
     out = DTensor(lv, ch.P, name, rec=[])
-    rec = bd.mem.alloc(4 * D.OCH, top=True) if stats else 0
+    rec = bd.mem.alloc(4 * D.OCH, top=True)
     steps = [(band, k) for band in range(lv.nb) for k in range(len(parts))]
 
     def inputs(i: int, out: bool) -> tuple:  # (step i's input rows, their Gemm keywords, where ``out`` its output
@@ -408,49 +401,8 @@ def conv_layer(bd: Builder, img: VImage, w: np.ndarray, b: np.ndarray | None, *,
         free(bd, x)
         if last:
             out.store(bd, band, o)
-    if stats:
-        out.rec = records(bd, rec, ch=ch, name=name + ".rec")
+    out.rec = records(bd, rec, ch=ch, name=name + ".rec")
     return out
-
-
-def dtensor_bytes(t: DTensor, x: np.ndarray, ch: Chans) -> np.ndarray:
-    """The host's x (1, C, H, H) as t's bands' DDR images ([band][col][80-channel block][tile][``layout.ct_bytes``]: C
-    tiles of the stored channels ``ch``)."""
-    lv, P, ct = t.lv, ch.P, L.ct_bytes(64)
-    xt = ch.pad(np.asarray(tokens(x, lv), np.float32).transpose(2, 0, 1)).transpose(1, 2, 0)  # (COLS, tokens, P)
-    v = xt.reshape(COLS, lv.nb, lv.ntile, 8, 8, P // 80, 10, 8).transpose(1, 0, 5, 2, 3, 6, 4, 7)  # band col cb80 t rb cb tok ch
-    out = np.zeros((lv.nb, COLS, P // 80, lv.ntile, ct), np.uint8)
-    out[..., :64 * 160] = v.astype(bfloat16).reshape(lv.nb, COLS, P // 80, lv.ntile, -1).view(np.uint8)
-    return out.reshape(lv.nb, -1)
-
-
-def write_dtensor(bd: Builder, t: DTensor, x: np.ndarray, ch: Chans) -> None:
-    for b, v in enumerate(dtensor_bytes(t, x, ch)):
-        bd.image(t.band(b), v)
-
-
-def read_dtensor(npu: VisionDevice, t: DTensor, ch: Chans) -> np.ndarray:
-    """t's real channels as (1, C, H, H)."""
-    lv, P, ct = t.lv, ch.P, L.ct_bytes(64)
-    raw = np.stack([npu.read(t.band(b), COLS * t.nbytes) for b in range(lv.nb)]).reshape(lv.nb, COLS, P // 80, lv.ntile, ct)
-    v = np.ascontiguousarray(raw[..., :64 * 160]).view(bfloat16)
-    y = v.reshape(lv.nb, COLS, P // 80, lv.ntile, 8, 10, 8, 8).transpose(1, 0, 3, 4, 6, 2, 5, 7)  # col band t rb tok cb80 cb ch
-    return from_tokens(ch.unpad(y.astype(np.float32).reshape(COLS, -1, P)), lv)
-
-
-def with_stats(bd: Builder, x: DTensor, ch: Chans, *, name: str) -> None:
-    """x's GroupNorm records (a copy op per band: K 0, x as the residual), for a DTensor written by the host."""
-    lv = x.lv
-    rec = bd.mem.alloc(4 * D.OCH, top=True)
-    for b in range(lv.nb):
-        xb = load(bd, x, b)
-        y = alloc(bd, lv, ch.P)
-        g = Gemm(m=64, ntile=lv.ntile, K=0, N=ch.P, x=0, y=y.addr, out="bf16", res=xb.addr, stats="gn", rec=rec,
-                 gsize=ch.gsize, ch_step=ch.stride, ch_real=ch.per, tsplit=4 // ch.slices, stf=stf(b, lv.nb))
-        bd.gemm(g, None, None, name=f"{name}.{g.stf}")
-        free(bd, y)
-        free(bd, xb)
-    x.rec = records(bd, rec, ch=ch, name=name + ".rec")
 
 
 def shortcut(bd: Builder, x: DTensor, w: np.ndarray, b: np.ndarray, *, cin: Chans, cout: Chans, name: str) -> DTensor:
@@ -623,7 +575,8 @@ GK = 16  # (keys of a d-512 attention's group: four B slots)
 @dataclass
 class Attention512:
     """Single-head attention of d 512 (the mid block's, role v: ``core``'s attn512) for the queries of a band: per core
-    row ``units`` query panels of the column's (q: panels [d-block 64][np], scaled by log2 e / sqrt d), every core
+    row ``units`` query panels of the column's (q: panels [d-block 64][np] in Chans(512)'s stored layout, 4 slices of
+    20 kbs, 16 real; scaled by log2 e / sqrt d), every core
     against all ``nkeys`` keys of the K / V^T image at DDR kv ([group][K d-blocks 0..31, 32..63, V^T likewise][Q];
     ``kv_drains``); the output panels at o ([d-block 80][np]: d-blocks 64..79 junk, the output chunks' padding)."""
 
@@ -632,7 +585,6 @@ class Attention512:
     o: int
     kv: int
     nkeys: int
-    padded: bool = False  # (q's kbs in Chans(512)'s stored layout: 4 slices of 20, 16 real)
 
     def __post_init__(self) -> None:
         assert self.nkeys % GK == 0 and self.np % 8 == 0
@@ -653,7 +605,7 @@ class Attention512:
         u = self.units
         for r in range(4):
             p0 = r * u
-            dims = [(18, 1), (16, kb), (4, 20 * kb), (0, 18)] if self.padded else [(18, 1), (64, kb), (2, 18)]
+            dims = [(18, 1), (16, kb), (4, 20 * kb), (0, 18)]
             co.sends[r] = [MemTask([{"addr": self.q + 72 * p0, "nwords": D.A_OBJ // 4, "dims": dims,
                                      "iteration": (36, u // 2)}], repeat=u // 2)]
             co.recvs[r] = [MemTask([{"addr": self.o + 72 * p0, "nwords": u * 80 * 18, "dims": [(18, 1), (80, kb), (u, 18)]}])]
@@ -663,17 +615,6 @@ class Attention512:
         """Per row the command, then per unit the K / V^T image (every core takes it: the row's broadcast)."""
         return {r: RowOps(runs=[(cmd, D.Q)] + [(self.kv, self.kv_bytes())] * self.units,
                           b_objects=1 + self.units * 4 * self.ng, parity=False, role="v") for r in range(4)}
-
-
-def kv512_image(k: np.ndarray, v: np.ndarray) -> np.ndarray:
-    """K and V (keys, 512) as Attention512's image ([group][slot 4][Q]: K panels [d-block 32][key panel 2] of d-blocks
-    0..31, of 32..63, then V^T panels likewise; a slot's last 1152 bytes unused) (tests)."""
-    nkp = k.shape[0] // 8
-    kp, vp = L.panels(k).reshape(64, nkp, 72), L.vt_panels(v).reshape(64, nkp, 72)
-    out = np.zeros((nkp // 2, 4, D.Q), np.uint8)
-    for sl, src in enumerate((kp[:32], kp[32:], vp[:32], vp[32:])):
-        out[:, sl, :4608] = src.reshape(32, nkp // 2, 2, 72).transpose(1, 0, 2, 3).reshape(nkp // 2, -1)
-    return out.reshape(-1)
 
 
 def kv_drains(at: Attention512, t: Tensor, slot: int, band: int, col: int) -> ColOps:
@@ -698,7 +639,7 @@ def mid_attention(bd: Builder, w: dict, p: str, x: DTensor, *, eps: float, name:
     (wq, bq), (wk, bk), (wv, bv), (wo, bo) = ((flat(w[p + n + "weight"]), w[p + n + "bias"]) for n in ns)
     c = L.LOG2E / ch.C ** 0.5
     gn = norm(bd, x, w[p + "group_norm.weight"], w[p + "group_norm.bias"], ch=ch, name=name + ".n", eps=eps, silu=False)
-    at0 = Attention512(np=lv.np, q=0, o=0, kv=0, nkeys=lv.H ** 2, padded=True)
+    at0 = Attention512(np=lv.np, q=0, o=0, kv=0, nkeys=lv.H ** 2)
     at0.kv = bd.ddr(name + ".kv", at0.kv_bytes())
     bd.written(name + ".kv")
     qd = DTensor(lv, ch.P, name + ".q", "pn")
@@ -728,7 +669,7 @@ def mid_attention(bd: Builder, w: dict, p: str, x: DTensor, *, eps: float, name:
     for b in range(lv.nb):
         qb = load(bd, qd, b)
         o = alloc(bd, lv, ch.P, "pn")
-        at = Attention512(np=lv.np, q=qb.addr, o=o.addr, kv=at0.kv, nkeys=at0.nkeys, padded=True)
+        at = Attention512(np=lv.np, q=qb.addr, o=o.addr, kv=at0.kv, nkeys=at0.nkeys)
         bd.op({col: at.col_ops() for col in range(COLS)}, at.row_ops(cmd))
         free(bd, qb)
         xb = load(bd, x, b)

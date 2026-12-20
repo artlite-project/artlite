@@ -6,6 +6,7 @@ import json
 import math
 import os
 import struct
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -69,12 +70,15 @@ def test_cli_refuses(args: list[str], message: str) -> None:
 
 @pytest.fixture(scope="module")
 def sd() -> StableDiffusion:
-    return StableDiffusion(_model_dir(), backend=ref.backend(_model_dir()))
+    pipe = StableDiffusion(_model_dir())
+    pipe.backend = ref.backend(_model_dir())
+    return pipe
 
 
 def test_time_biases() -> None:
     w = load_safetensors(f"{_model_dir()}/unet/diffusion_pytorch_model.safetensors", contains=("time_emb", "conv1.weight"))
-    biases = resnet_time_biases(w, 517.37)
+    pool = ThreadPoolExecutor(1)
+    biases = resnet_time_biases(w, 517.37, pool=pool)
     assert len(biases) == 22  # 2 per down block, 2 in the middle, 3 per up block
     assert list(biases)[:2] == ["down_blocks.0.resnets.0.", "down_blocks.0.resnets.1."]
     for p, b in biases.items():
@@ -83,7 +87,7 @@ def test_time_biases() -> None:
     t = {k: torch.from_numpy(w[p + k]) for k in ("time_emb_proj.weight", "time_emb_proj.bias")}
     expect = F.linear(F.silu(torch.from_numpy(time_embedding(w, 517.37))), t["time_emb_proj.weight"], t["time_emb_proj.bias"])
     torch.testing.assert_close(torch.from_numpy(biases[p]), expect)
-    assert not np.allclose(resnet_time_biases(w, 20.0)[p], biases[p])
+    assert not np.allclose(resnet_time_biases(w, 20.0, pool=pool)[p], biases[p])
 
 
 def test_text_encoder() -> None:
