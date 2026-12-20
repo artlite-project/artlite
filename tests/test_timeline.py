@@ -203,6 +203,36 @@ def test_vision_waits() -> None:
     assert all(a != b for a, b in waits)
 
 
+def test_cut_transaction() -> None:
+    """A transaction cut into parts (``Txn.cut``: an MoE step's packs) has a header before each part's operations:
+    the timeline reads the operations of every part (not a part's header as an op) and its pushes wherever they are."""
+    t = txn.Txn()
+    t.shim_bd(2, 3, address=0x8000_0000, nbytes=256)
+    t.shim_push(2, txn.MM2S, 0, 3)
+    t.write32(0x100, 7)
+    t.cut()  # (part 0 ends here; part 1's header sits where an op would be read otherwise)
+    t.shim_bd(2, 4, address=0x8000_1000, nbytes=64)
+    t.shim_push(2, txn.MM2S, 0, 4)
+    t.write32(0x104, 8)
+    t.cut()
+    t.write32(0x108, 9)
+    words = t.words()
+    ps = txn.parts(words)
+    assert len(ps) == 3
+    ops = timeline._ops(words)
+    flat = [(at + p, op) for at, n in ps for p, op in txn.op_offsets(words[at + 4:at + n])]
+    assert ops == flat  # (the body word of each operation, in the words after the first header)
+    assert len(ops) == sum(int(words[at + 2]) for at, _ in ps)
+    pushes = list(timeline._pushes(words))
+    assert [p.op for p in pushes] == [1, 4] and [int(words[p.bds[0][0]]) for p in pushes] == [64, 16]
+    assert {p.op for p in pushes} <= {i for i, _ in enumerate(flat)}
+    # a layout over the cut transaction: its operations per class and its bytes, each part read on its own
+    layout = timeline.Layout(np.array([0, 2], np.int64), frozenset())
+    layout.analyze(words, ("start", "body"))
+    assert layout.ops["start"].get("bd", 0) == 1 and layout.ops["body"].get("bd", 0) == 1
+    assert layout.host_bytes(words) == {"start": [256, 0], "body": [64, 0]}
+
+
 def test_layouts() -> None:
     """Transactions of one kind with other operations (a step's sub-steps) keep their own segments' operations, their
     bytes come from their BDs as a step patches them, and the timeline keeps no transaction's words alive."""

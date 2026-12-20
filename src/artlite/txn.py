@@ -425,13 +425,16 @@ def op_offsets(body: np.ndarray) -> list[tuple[int, int]]:
         op = m[p] & 0xFF
         out.append((p, op))
         if op == OP_BLOCKWRITE:
-            p += m[p + 3] >> 2
+            n = m[p + 3] >> 2
         elif op >= 0x80:
-            p += m[p + 1] >> 2
+            n = m[p + 1] >> 2
         elif op in _OP_WORDS:
-            p += _OP_WORDS[op]
+            n = _OP_WORDS[op]
         else:
             raise ValueError(f"unknown transaction opcode {op:#x} at body word {p}")
+        if n <= 0:  # (a malformed length: without this the walk would never advance)
+            raise ValueError(f"transaction operation {op:#x} at body word {p} has no length")
+        p += n
     if p != len(m):
         raise ValueError(f"the transaction body ends inside an operation ({p} of {len(m)} words)")
     return out

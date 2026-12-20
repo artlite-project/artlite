@@ -221,6 +221,11 @@ def test_decode() -> None:
     for bad in ([0x55, 0, 0, 0], [txn.OP_WRITE, 0]):
         with pytest.raises(ValueError):
             txn.op_offsets(np.array(bad, np.uint32))
+    # an operation whose length word is 0 raises instead of walking forever (a cut part's header word read as an op:
+    # op 0x94, length word 0)
+    for bad in ([0x94, 0, 0, 0, 0, 0, 0, 0], [txn.OP_BLOCKWRITE, 0, 0, 0, 0, 0]):
+        with pytest.raises(ValueError, match="no length"):
+            txn.op_offsets(np.array(bad, np.uint32))
 
 
 def test_hang_notes() -> None:

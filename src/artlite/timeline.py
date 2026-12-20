@@ -503,7 +503,7 @@ class Layout:
     def analyze(self, words: np.ndarray, names: tuple[str, ...]) -> None:
         """Its pushes (their classes, BDs), its operations per class (the timeline's aside), the fills that may carry
         control packets: a fill without a packet header of at most ``CONTROL_BYTES`` (``controls``)."""
-        assert len(txn.op_offsets(words[4:])) >= self.firsts[-1], "the words are not the recorded transaction's"
+        assert len(_ops(words)) >= self.firsts[-1], "the words are not the recorded transaction's"
         self.classes = sorted(set(names))
         index = {n: i for i, n in enumerate(self.classes)}
         pushes = list(_pushes(words))
@@ -517,7 +517,7 @@ class Layout:
                          and 4 * sum(int(words[w[0]]) for w in p.bds) * p.repeat <= CONTROL_BYTES]
         kinds = {txn.OP_WRITE: "write", txn.OP_BLOCKWRITE: "bd", txn.OP_TCT: "tct", txn.OP_MASKPOLL: "poll"}
         ops: dict[str, Counter] = defaultdict(Counter)
-        for i, (_, op) in enumerate(txn.op_offsets(words[4:])):
+        for i, (_, op) in enumerate(_ops(words)):
             if i not in self.marks:
                 ops[names[self.seg_of(i)]][kinds.get(op, "other")] += 1
         self.ops = dict(ops)
@@ -533,11 +533,22 @@ class Layout:
         return {c: [int(rd[i]), int(wr[i])] for i, c in enumerate(self.classes) if rd[i] or wr[i]}
 
 
+def _ops(words: np.ndarray) -> list[tuple[int, int]]:
+    """(body word, opcode) of each operation of a transaction, in the order the array runs them: a transaction cut into
+    parts (``txn.Txn.cut``) has a header before each part's operations, so each part is parsed on its own; the body
+    word is relative to ``words[4:]``."""
+    w = np.ascontiguousarray(words, np.uint32)
+    ps = txn.parts(w)
+    if len(ps) <= 1:
+        return txn.op_offsets(w[4:])
+    return [(at + p, op) for at, n in ps for p, op in txn.op_offsets(w[at + 4:at + n])]
+
+
 def _pushes(words: np.ndarray) -> Iterator[Push]:
     """The shim tasks a transaction pushes, their chains as the words link them."""
     body = np.ascontiguousarray(words[4:], np.uint32).tolist()
     at: dict[tuple[int, int], list[int]] = {}  # ((column, BD) -> its words' indices in the words, -1: not written)
-    for i, (p, op) in enumerate(txn.op_offsets(words[4:])):
+    for i, (p, op) in enumerate(_ops(words)):
         if op != txn.OP_BLOCKWRITE and op != txn.OP_WRITE:
             continue
         addr = body[p + 2]
