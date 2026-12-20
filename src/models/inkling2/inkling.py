@@ -350,6 +350,7 @@ class Inkling(Model):
     NpuVision``; ``image_max_tokens``: an image's merged tokens at most, default 4096, llama.cpp's)."""
 
     name = "Inkling 2"
+    parallel = True
     thinks = True
     blocks = Blocks("<|message_model|>", "<|content_thinking|>", "<|content_text|>", "<|end_message|>",
                     call="<|content_invoke_tool_json|>")
@@ -414,16 +415,10 @@ class Inkling(Model):
         k = int(s["top_k"])
         return Sampling(temp=s["temp"], top_k=k if k > 0 else TOP_K_ALL, top_p=s["top_p"], min_p=s["min_p"])
 
-    def rows(self, tokens: Sequence[int]) -> np.ndarray:
-        """The tokens' embedding rows (n, hidden) fp32, from the mapped file (before ``token_embd_norm``, which a
-        text token's row takes and an image's does not)."""
-        return self.gguf.rows("token_embd.weight", np.asarray(tokens))
-
     def load(self, *, capacity: int, prefill: bool = True, sequences: int = 1) -> NpuInkling:
         """(``sequences``: ``NpuInkling``'s)"""
-        self._npu = NpuInkling(self.gguf, capacity=capacity, kv_k=self.kv_k, sequences=sequences, prefill=prefill,
-                               dspark=self.dspark if sequences == 1 else None)
-        return self._npu
+        return NpuInkling(self.gguf, capacity=capacity, kv_k=self.kv_k, sequences=sequences, prefill=prefill,
+                          dspark=self.dspark if sequences == 1 else None)
 
 
 __all__ = ["Inkling", "NpuInkling"]

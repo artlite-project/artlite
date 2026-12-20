@@ -76,11 +76,10 @@ class DSparkDecodeOperator(AttentionDecodeOperator):
     PAGES = True  # (the attention cores' program: q / k norms, RoPE, the states' skips and the block mask overflow 16 KB)
     STACK = 2304  # (the main core's: ``collect`` over a gate / up group's windows, as Inkling's)
 
-    def __init__(self, *, hidden: int, rows: dict[str, int], tile_bytes: int, eps: float, attn: Attn,
-                 paged: tuple[str, ...] | None = None):
+    def __init__(self, *, hidden: int, rows: dict[str, int], tile_bytes: int, eps: float, attn: Attn):
         assert attn.block and attn.states, attn
         super().__init__(attn=attn, hidden=hidden, rows=rows, tile_bytes=tile_bytes, eps=eps, nsb=4, act="silu",
-                         packed=True, tok=True, max_k=INK_MAX_K, paged=tuple(sorted(rows)) if paged is None else paged,
+                         packed=True, tok=True, max_k=INK_MAX_K, paged=tuple(sorted(rows)),
                          states=True, qtails=True)
 
 

@@ -437,21 +437,6 @@ class DSparkOverlay(AttentionOverlay):
             else:
                 self._logits_out(seq, c, S)
 
-    def _values_to(self, seq: Sequence, c: int, phase: tuple[int, str], *, e0: int, n: int, S: int,
-                   stream: str = "C", whole: bool = False) -> None:
-        """(a phase's outputs e0 .. e0 + n of column c that fall in its input: the others none)"""
-        rg = self.inp[phase][0]
-        a, b = max(e0, 0), min(e0 + n, rg.K)
-        if a < b:
-            sp = packed_slots(S)
-            j = a
-            while j < b:
-                m = min(b - j, 64 * C_LEN)
-                nobj = m // C_LEN
-                seq.drain(stream, c, self.dev.address("ACT", rg.off + rg.x0 + 2 * sp * j), S * 2 * C_LEN,
-                          (4, 8, 4 * sp, 4), nobj, (4 * sp * 8, nobj))
-                j += m
-
     def _o_inputs(self, L: int) -> list[InputRegion]:
         return [self.sink] if L >= INJ else self.inp[(L, "o")]
 

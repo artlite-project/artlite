@@ -31,8 +31,6 @@ tokens where the operator works row by row:
   (XC0), its norm -> XR (hi + lo panels: the router's x), the MoE (``moe.InkMoE``: the router, then a piece from the
   gathered norm on, the host's routing before it) -> DL, the FFN's post conv into cur (history window 1).
 
-``ffn`` False: the visits' attention parts only (the decode overlay's ``ffn=False`` slices: tests).
-
 With a DSpark drafter (``dspark``: ``dspark.DSparkOverlay``) the chunk also writes the drafter's records of its
 positions into the drafter's caches (DKV), from its GEMMs on the drafter's image (DW). Its taps (the visits whose input
 residual feeds it, ``cfg.taps``): the state that holds cur when such a visit starts, copied to the host there (a host
@@ -108,14 +106,12 @@ class InklingPrefill(ChunkPrefill):
     PIECES_KEPT = 128 << 20
     CFG_S = CFG_S
 
-    def __init__(self, overlay: InklingOverlay, *, sizes: tuple[int, ...] = SIZES, ffn: bool = True,
-                 dspark: DSparkOverlay | None = None):
+    def __init__(self, overlay: InklingOverlay, *, sizes: tuple[int, ...] = SIZES, dspark: DSparkOverlay | None = None):
         ov = overlay
-        assert not ffn or ov.ffn, "the overlay's FFNs"
-        assert not dspark or (ffn and ov.layers == list(range(len(overlay.cfg.visits)))), "a drafter: the whole model"
+        assert not dspark or ov.layers == list(range(len(overlay.cfg.visits))), "a drafter: the whole model"
         super().__init__(overlay, tuple(t for t in sizes if t % ov.pg == 0))
         cfg = self.cfg
-        self.ffn, self.ds = ffn, dspark
+        self.ds = dspark
         self.taps = tuple(dspark.cfg.taps[:-1]) if dspark is not None else ()
         self.last_tap: np.ndarray | None = None  # (the last chunk's: module docstring)
         self.layers = list(ov.layers)  # (the visits: ``ChunkPrefill``'s layers)
@@ -133,7 +129,7 @@ class InklingPrefill(ChunkPrefill):
         self._starts: dict[int, list[int]] = {}
         self._marks: dict[int, list[tuple[int, int, str]]] = {}  # (per size: (visit, the item its host step precedes, XF))
         self.moe = InkMoE(self.img, layers=sorted({self.vis[v].layer for v in self.layers}), sizes=self.sizes, sub=SUB,
-                          eps=cfg.rms_norm_eps) if ffn else None
+                          eps=cfg.rms_norm_eps)
         self.sz = {t: self._size_ops(t) for t in sorted({self._t(T) for T in self.sizes})}
         self.kinds = sorted({x.kind for x in self.vis.values()})
         self.attn = {(k, T): self._attn(k, T) for k in self.kinds for T in self.sizes if T <= ATTN_T}
@@ -146,7 +142,7 @@ class InklingPrefill(ChunkPrefill):
                       for T in self.sizes for b in (False, True)}
         # (the FFN's: its delta DL as rows)
         self.fresid = {T: InkResidOperator(T=T, block=False, y_pitch=self.H, y_col=self.H // COLS, hist_rows=HIST_ROWS)
-                       for T in self.sizes} if ffn else {}
+                       for T in self.sizes}
         self._dmarks: dict[int, int] = {}  # (per size: the drafter's first item, its host step's)
         if dspark is not None:
             ds = dspark
@@ -271,7 +267,7 @@ class InklingPrefill(ChunkPrefill):
     @property
     def ctl(self) -> tuple[str, ...]:
         """A loop visit's controlled streams."""
-        return CTL + (("ffn",) if self.ffn else ())
+        return (*CTL, "ffn")
 
     def _loop_layer(self) -> int:
         return next(self.vis[v].layer for v in self.layers if self.vis[v].messages)
@@ -318,8 +314,7 @@ class InklingPrefill(ChunkPrefill):
         dl = next((p.layout for (_, n), p in o.plans.items() if n == "dqa"), None)
         if dl is not None:
             self.rb |= {"GA": 2 * dl.N, "GB": 2 * dl.N}
-        if self.moe is not None:
-            self.rb |= self.moe.rows(t)
+        self.rb |= self.moe.rows(t)
         if self.taps:
             self.rb["XF"] = 2 * H
         if self.ds is not None:  # (FMX: per drafter layer its mix's rows, bf16)
@@ -339,7 +334,7 @@ class InklingPrefill(ChunkPrefill):
     def _pool(self) -> None:
         """The pooled buffers' offsets in TMP (``pool``; module docstring): each group of ``POOLS`` from TMP's start, a
         buffer 4 KB aligned at its largest (a token buffer: the largest chunk and the GEMMs' padding rows)."""
-        size = {name: (self.sizes[-1] + 64) * r for name, r in self.rb.items()} | (self.moe.fixed() if self.moe else {})
+        size = {name: (self.sizes[-1] + 64) * r for name, r in self.rb.items()} | self.moe.fixed()
         if self.ds is not None:
             size |= {"FMX": len(self.ds.layers) * self.fmx_l,
                      "DQS": max(arg_bytes(pr, 2) for d in self.dsz.values() for pr in d.prep.values())}
@@ -447,8 +442,7 @@ class InklingPrefill(ChunkPrefill):
             dst = w.new if x.block else w.cur
             args = [sl("Y", 0, rs, i=0)] + ([] if rs.block else [sl(w.cur, 0, rs, i=1)])
             rl.append((rs, *args, self._tp(L, 0, rs), hist, sl(dst, 0, rs, i=len(args) + 2)))
-            if self.ffn:
-                marks.append(self._ffn(rl, o, S, tok, v, T))
+            marks.append(self._ffn(rl, o, S, tok, v, T))
         if self.taps:  # (the final states' mix: the drafter's last tap, normed on the host)
             mx = o.mixes[len(self.final)]
             rl += [(mx, *(tok(s_, jj, mx, i=i) for i, s_ in enumerate(self.final)), f"QO[0:{4 * self.H}]",
@@ -568,7 +562,7 @@ class InklingPrefill(ChunkPrefill):
         if self.ds is not None:
             nd = len(self.ds.layers)
             own |= {"DNP": nd * 2 * self.H, "DNW": nd * PA.PrepOperator.nw_bytes(self.ds.hd)}
-        for name, b in (self.moe.fixed() if self.moe else {}).items():
+        for name, b in self.moe.fixed().items():
             if name not in self.pool:
                 own[name] = max(own.get(name, 0), b)
         own["TMP"] = max(own.get("TMP", 0), self.pool_bytes)
@@ -637,7 +631,7 @@ class InklingPrefill(ChunkPrefill):
             dev.flush(name)
         # (QS: the INK unit's slot of a query block's fourth row block, zero where nothing writes; DS: the combine's ds
         # rows, zero but the weights the host writes)
-        for name in ("QS", "DS") if self.moe else ("QS",):
+        for name in ("QS", "DS"):
             dev.view(name)[:] = 0
             dev.flush(name)
 
@@ -724,11 +718,11 @@ class InklingPrefill(ChunkPrefill):
         self.ov.dev.fetch(name, 0, 4 * n * self.H)
         self._taps[j] = self.ov.dev.view(name)[:4 * n * self.H].view(np.float32).reshape(n, self.H)
 
-    def _mix_taps(self, n: int, T: int, rows: int = 512) -> None:
+    def _mix_taps(self, n: int, T: int) -> None:
         """(a host step) the drafter layers' mixes of the chunk's taps into FMX (bf16; the rows from n to T zero): the
-        tap visits' states and the final normed state (XF normed by ``output_norm``), in blocks of ``rows`` (in the
+        tap visits' states and the final normed state (XF normed by ``output_norm``), in blocks of 512 rows (in the
         caches); ``last_tap``."""
-        dev, H, ds = self.ov.dev, self.H, self.ds
+        dev, H, ds, rows = self.ov.dev, self.H, self.ds, 512
         dev.fetch("XF", 0, 2 * n * H)
         xf = dev.view("XF")[:2 * n * H].view(bfloat16).reshape(n, H)
         name, o = self._buf("FMX")
@@ -767,11 +761,9 @@ class InklingPrefill(ChunkPrefill):
         x = self.vis[L]
         T = S * SUB
         out = S * (SUB_S + (CTL_S if x.messages else 0)) + self.layer_configs(L) * CFG_S + self._attn_seconds(x.kind, p0, T)
-        if self.moe is not None:
-            E, k = self.cfg.n_experts, self.cfg.n_experts_used
-            chunks = max(E * (1 - (1 - k / E) ** T), 0.62 * E + T * k / CHUNK)
-            out += chunks / COLS * CHUNK_S + T * (MOE_TOK_S + ROUTE_TOK_S) + ROUTE_S
-        return out
+        E, k = self.cfg.n_experts, self.cfg.n_experts_used
+        chunks = max(E * (1 - (1 - k / E) ** T), 0.62 * E + T * k / CHUNK)
+        return out + chunks / COLS * CHUNK_S + T * (MOE_TOK_S + ROUTE_TOK_S) + ROUTE_S
 
     def _attn_seconds(self, kind: str, p0: int, T: float) -> float:
         """A visit's attention over T tokens at p0: per pass of 32 queries its near part's groups (the window and the
@@ -790,7 +782,7 @@ class InklingPrefill(ChunkPrefill):
         return out
 
     def layer_configs(self, L: int) -> int:
-        return 12 + (16 if self.vis[L].messages else 0) + (10 if self.ffn else 0)
+        return 12 + (16 if self.vis[L].messages else 0) + 10
 
 
 __all__ = ["SIZES", "InklingPrefill"]

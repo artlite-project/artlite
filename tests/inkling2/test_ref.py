@@ -90,9 +90,10 @@ def chat() -> Run:
 
 
 def test_rows(chat: Run) -> None:
-    """``Inkling.rows``: llama.cpp's embedding rows."""
+    """The file's embedding rows (before ``token_embd_norm``, which a text token's row takes and an image's does not):
+    llama.cpp's."""
     m = Inkling(MODEL)
-    assert np.array_equal(m.rows(chat.tokens), np.asarray(chat.G["embd"]))
+    assert np.array_equal(m.gguf.rows("token_embd.weight", np.asarray(chat.tokens)), np.asarray(chat.G["embd"]))
 
 
 @pytest.mark.parametrize("v", CHECK)

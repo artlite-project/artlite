@@ -26,7 +26,7 @@ each column's slices of the states (``decode.protocol.F_INK``), the first visit'
 positions base .. base + 6, ``HIST``; read at the step's position - 3 - base, ``_set_parts``; written whole: the 3 rows
 read and the step's), cur (or a new block state) into the state array, the partial sums of the FFN's mix.
 
-The FFN (``ffn``; ``decode.design``'s "MoE" with an expert's units, ``moe.route.render(units=)``): router (F_STATES |
+The FFN (``decode.design``'s "MoE" with an expert's units, ``moe.route.render(units=)``): router (F_STATES |
 F_COEF | F_NORM: the FFN mix; a column's 16 fp32 logits per slot into the route object, the C objects' other halves past
 it), moe (the operator phase: the route object and the routing's round trip, whose tables after the logits ``_load``
 writes, ``unit_table``; the expert object, its templates per unit kind; the partials into PART; the combine of each
@@ -132,7 +132,7 @@ from artlite.moe import route as MR
 from artlite.moe.steps import CP_BYTES, MOE_BLOCKS
 from artlite.operators import cdo
 from artlite.operators.design import COLS
-from artlite.overlay import Sequence, WeightBuffer
+from artlite.overlay import Sequence
 
 from .decode import InklingDecodeOperator
 from .image import EXPERT_UNITS, InklingImage
@@ -218,9 +218,7 @@ def pow2(n: int) -> int:
 
 class InklingOverlay(AttentionOverlay):
     """An Inkling GGUF model's visits on its decode overlay (module docstring). ``visits``: the visits to run (default all;
-    tests run slices), ``max_positions``: the caches' capacity, ``kv_k``: the caches' K precision, ``ffn``: the visits'
-    FFNs (False: their attention and o phases only), ``paged``: the formats whose kernels are pages (default: every
-    format, which the main and helper cores' memory does not hold with the residual stream's work), ``wrap``: the
+    tests run slices), ``max_positions``: the caches' capacity, ``kv_k``: the caches' K precision, ``wrap``: the
     sliding-window caches' ring (groups; 0: linear; default ``WRAP`` past that many groups of capacity); ``taps``: a
     DSpark drafter's visits whose input residual the steps copy out (module docstring)."""
 
@@ -232,42 +230,33 @@ class InklingOverlay(AttentionOverlay):
     LOADS = INK_STATES + 2 * INK_BANKS  # (F_LOADR objects per slot at most: the states, the banks)
 
     def __init__(self, gguf: GGUFFile, *, visits: list[int] | None = None, vocab: int | None = None,
-                 max_positions: int = 4096, kv_k: str = "hilo", weights: WeightBuffer | None = None, ffn: bool = True,
-                 paged: tuple[str, ...] | None = None, wrap: int | None = None, sequences: int = 1,
+                 max_positions: int = 4096, kv_k: str = "hilo", wrap: int | None = None, sequences: int = 1,
                  taps: tuple[int, ...] = ()):
         cfg = InklingConfig.from_gguf(gguf)
         vs = list(range(len(cfg.visits))) if visits is None else list(visits)
         self.vis = {v: cfg.visits[v] for v in vs}
-        self.ffn = ffn
         self.taps = tuple(taps)
-        assert not taps or ffn, "taps: the combines' copies"
         for t in self.taps:  # (the combine of the visit before must not already write a bank)
             assert t - 1 in self.vis and self.bank_of(t - 1, cfg) is None, t
         # (the FFN's combine reads the next visit's queries: its layer's "inkq", the output's after the last visit)
         self.after = vs[-1] + 1
         # (the whole model's last visit: then the output's mix, its norm and the LM head)
-        self.lm_ok = ffn and self.after == len(cfg.visits)
-        layers = {x.layer for x in self.vis.values()} | \
-            ({cfg.visits[self.after].layer} if ffn and not self.lm_ok else set())
-        image = None if weights is not None else InklingImage(gguf, cfg, layers=sorted(layers), vocab=vocab)
-        super().__init__(gguf, layers=vs, vocab=vocab, kv_k=kv_k, weights=weights, image=image, sequences=sequences)
+        self.lm_ok = self.after == len(cfg.visits)
+        layers = {x.layer for x in self.vis.values()} | ({cfg.visits[self.after].layer} if not self.lm_ok else set())
+        image = InklingImage(gguf, cfg, layers=sorted(layers), vocab=vocab)
+        super().__init__(gguf, layers=vs, vocab=vocab, kv_k=kv_k, weights=None, image=image, sequences=sequences)
         img = self.image
-        regions = ("q", "k", "v", "o") + (("router",) if ffn else ())
-        fmts = {b.fmt for L in img.layers for name in regions for b in img.region(L, name).blocks}
-        if ffn:
-            fmts |= {f for r in img.slabs for b in r.blocks for f in b.formats}
+        fmts = {b.fmt for L in img.layers for name in ("q", "k", "v", "o", "router") for b in img.region(L, name).blocks}
+        fmts |= {f for r in img.slabs for b in r.blocks for f in b.formats}
         if self.lm_ok:
             fmts |= set(img.region(-1, "lm").blocks[0].formats)
         if fmts - FORMATS:
             raise NotImplementedError(f"{', '.join(sorted(fmts - FORMATS))} tiles")
         self.hd, self.q_heads = cfg.head_dim, cfg.q_per_kv
-        moe = (cfg.n_experts, cfg.n_experts_used) if ffn else None
         self.at = at = Attn(hds=(self.hd,), rot=(0,), chain=1, heads=self.q_heads, kp=self.kp, v_norm=True,
-                            eps=cfg.rms_norm_eps, a_bytes=self.T, ink=True, moe=ffn,
-                            acc=4 * (SLOTS * self.H + 32) if ffn else 0)
+                            eps=cfg.rms_norm_eps, a_bytes=self.T, ink=True, moe=True, acc=4 * (SLOTS * self.H + 32))
         self.op = InklingDecodeOperator(hidden=self.H, rows={f: img.R[f] for f in sorted(fmts)}, tile_bytes=self.T,
-                                        eps=cfg.rms_norm_eps, attn=at, moe=moe,
-                                        paged=paged,
+                                        eps=cfg.rms_norm_eps, attn=at, moe=(cfg.n_experts, cfg.n_experts_used),
                                         situ=(cfg.situ_beta, cfg.situ_linear_beta))
         # (the experts' gate / up: tail groups of 16-row tiles, of 8-row ones in pairs or of 13-row ones (3 windows), whole
         # [8 gate | 8 up] windows: ``image.unit_gu_rows``)
@@ -314,8 +303,7 @@ class InklingOverlay(AttentionOverlay):
             msg = self.vis[v].messages  # (a loop visit after the first pass: its streams' controllers)
             ctl = [n for c in "qkv" for n in (f"d{c}a", f"d{c}b", f"b{c}")] if msg else []
             out += [(v, n) for n in ctl + list(PHASES)]
-            if self.ffn:
-                out += [(v, n) for n in (["dffna", "dffnb", "bffn"] if msg else []) + list(FFN_PHASES)]
+            out += [(v, n) for n in (["dffna", "dffnb", "bffn"] if msg else []) + list(FFN_PHASES)]
         if lm and self.lm_ok:
             out.append((-1, "lm"))
         return out
@@ -381,7 +369,7 @@ class InklingOverlay(AttentionOverlay):
         # per loop visit after the first pass and stream: its controller's down halves' metadata objects, their g object
         # (and the dumps of their C objects' other strips past it: ``_gemv``), its blend's metadata object
         msg = [v for v in self.layers if self.vis[v].messages]
-        self.meta |= {(v, f"d{c}{h}"): take("ACT", XB) for v in msg for c in (CTL if self.ffn else CTL[:3]) for h in "ab"}
+        self.meta |= {(v, f"d{c}{h}"): take("ACT", XB) for v in msg for c in CTL for h in "ab"}
         self.gobj = {(v, c): take("ACT", XB + 8192) for v in msg for c in CTL}
         self.bmeta = {(v, c): take("ACT", XB) for v in msg for c in CTL}
         self.att_reg = {(v, h): take("ACT", 2 * SLOTS * XB) for v in self.layers for h in range(self.kv_heads)}
@@ -390,13 +378,13 @@ class InklingOverlay(AttentionOverlay):
         self._plan_caches(self.layers, pad=KV_PAD // self.pg * self.G * self.T)  # (the prefill's slices past the last cache)
         self.raw = {v: self._take("KV", self.kv_heads * RING) for v in self.layers}
         self.hist = {(v, i): self._take("KV", COLS * self.HIST) for v in self.layers for i in range(2)}  # (i: 0 attention's)
-        if self.ffn:  # per visit the router's metadata object, its route object (and the router drain's other halves:
-            # ``_gemv``), per column its routing's objects and expert object; the combine's objects (PART)
-            self.meta |= {(v, "router"): take("ACT", XB) for v in self.layers}
-            self.xch = {v: take("ACT", XB + 2048) for v in self.layers}
-            self.cp = {v: take("ACT", COLS * (CP_BYTES + XB)) for v in self.layers}
-            self.comb = {v: take("ACT", COLS * XB) for v in self.layers}  # (per visit its combine's metadata objects)
-            self.part = take("ACT", COLS * self.part_col)
+        # per visit the router's metadata object, its route object (and the router drain's other halves: ``_gemv``), per
+        # column its routing's objects and expert object; the combine's objects (PART)
+        self.meta |= {(v, "router"): take("ACT", XB) for v in self.layers}
+        self.xch = {v: take("ACT", XB + 2048) for v in self.layers}
+        self.cp = {v: take("ACT", COLS * (CP_BYTES + XB)) for v in self.layers}
+        self.comb = {v: take("ACT", COLS * XB) for v in self.layers}  # (per visit its combine's metadata objects)
+        self.part = take("ACT", COLS * self.part_col)
         self.tap_off = take("ACT", len(self.taps) * self.state_bytes(SLOTS)) if self.taps else 0
         self._sizes()
 
@@ -425,12 +413,12 @@ class InklingOverlay(AttentionOverlay):
     # ------------------------------------------------------------------
 
     def _load(self) -> None:
-        if self.ffn:  # (the control route's registers free: ``moe.route.check_route``)
-            MR.check_route(cdo.values(os.path.dirname(self.op._program.insts_path)), range(COLS))
+        # (the control route's registers free: ``moe.route.check_route``)
+        MR.check_route(cdo.values(os.path.dirname(self.op._program.insts_path)), range(COLS))
         super()._load()
         act, g, cfg = self.dev.view("ACT"), self.gguf, self.cfg
         act[self.loadr:self.loadr + COLS * self.LOADS * SLOTS * XB] = 0
-        for v in self.layers if self.ffn else ():  # (the routing's tables after the logits: ``moe.route.render(units=)``)
+        for v in self.layers:  # (the routing's tables after the logits: ``moe.route.render(units=)``)
             b, E = f"blk.{self.layer(v)}.", cfg.n_experts
             bias = self._expert_vec(b + "exp_probs_b.bias").astype(np.float32)
             dsc = self._expert_vec(b + "ffn_down_exps.scale") * cfg.expert_weights_scale
@@ -577,11 +565,11 @@ class InklingOverlay(AttentionOverlay):
             m = gr[0].meta.copy()
             m[M_INKN] = self.nst[v] | int(self.vis[v].block) << 4 | 1 << 12  # (the FFN mix's query: inkfq)
             out.append((rg.off, m.view(np.uint8)))
-        for v in self.layers if self.ffn else ():
-            out += self._ffn_meta(v, S, ranges)
+        for v in self.layers:
+            out += self._ffn_meta(v, S)
         return out
 
-    def _ffn_meta(self, v: int, S: int, ranges: int) -> list[tuple[int, np.ndarray]]:
+    def _ffn_meta(self, v: int, S: int) -> list[tuple[int, np.ndarray]]:
         """Visit v's FFN objects for S slots: the router's metadata (the FFN mix of states 0 .. n1, one query: F_COEF), the
         route object's words, the expert objects' templates (gate / up and down per kind, the units' kinds), the
         combine's metadata objects (F_COMB | F_INK: then the residual stream's step with ``inkc`` and the next mix's
@@ -740,11 +728,10 @@ class InklingOverlay(AttentionOverlay):
 
     def _begin(self, seq: Sequence) -> None:
         """(an FFN's MoE: the control packets' route, the routing's shim locks)"""
-        if self.ffn:
-            for c in range(COLS):
-                MR.control_route(seq.txn, c)
-                for lk in (MR.LOCK_CP, MR.LOCK_DONE):
-                    seq.txn.write32(txn.tile_address(c, 0, txn.SHIM_LOCK0 + 16 * lk), 0)
+        for c in range(COLS):
+            MR.control_route(seq.txn, c)
+            for lk in (MR.LOCK_CP, MR.LOCK_DONE):
+                seq.txn.write32(txn.tile_address(c, 0, txn.SHIM_LOCK0 + 16 * lk), 0)
 
     def _moe(self, seq: Sequence, st: StepPlan, v: int, weights: list[tuple[int, str]]) -> None:
         """Visit v's MoE after its router: the route object (the routing on every column's helper, its control packets'

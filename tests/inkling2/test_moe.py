@@ -146,9 +146,9 @@ def test_moe_block() -> None:
     m.record = {"ffn_in", "ffn_moe_logits", "ffn_moe_topk"}
     with torch.no_grad():
         m.visit(cfg.visits[0], x, [], VisitCache(), 0)
-    ov = InklingOverlay(g, visits=[0], max_positions=1024, ffn=True)
+    ov = InklingOverlay(g, visits=[0], max_positions=1024)
     ov.load()
-    pf = InklingPrefill(ov, sizes=(256,), ffn=True).compile().bind()
+    pf = InklingPrefill(ov, sizes=(256,)).compile().bind()
     ov.reset()
     dev, rows, route = ov.dev, {}, pf.moe.host_route
 
