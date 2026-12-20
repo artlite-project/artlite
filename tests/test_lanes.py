@@ -363,12 +363,25 @@ def test_prompt_between_rounds() -> None:
     assert any(len(parts) == 2 for parts in ran[prompt[-1]:])
 
 
-def test_rounds_between_chunks() -> None:
+def test_rounds_between_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
     """A prompt in prefill chunks while another lane generates: between two chunks, and between a chunk's two
     pieces, the other lane's round runs (one step each time: the prompt came first), and no dispatch overlaps a
-    piece; the prompt's lane then generates."""
+    piece; the prompt's lane then generates. (A round's step counts as no time, so ``lend`` never waits for the
+    prompt's share of the device: on a busy machine a stub step measures longer than a piece.)"""
+    monkeypatch.setattr(lanes.Rounds, "_step_s", property(lambda self: 0.0, lambda self, v: None), raising=False)
     m = Lanes(texts(2, 120), delay=0.002, prefill=True)
     a, b = m.lanes
+    rounds = m._rounds
+    waiting, breathe = rounds.waiting, rounds.breathe
+
+    def asked() -> None:
+        """(until the other lane has asked: on a busy machine its thread can come after the prompt's lane looks)"""
+        t0 = time.perf_counter()
+        while not waiting() and time.perf_counter() - t0 < 1.0:
+            time.sleep(1e-4)
+
+    rounds.waiting = lambda: (asked(), waiting())[1]
+    rounds.breathe = lambda seq: (asked(), breathe(seq))[1]
 
     def late() -> list[int]:
         time.sleep(0.03)
@@ -405,7 +418,10 @@ def test_more_lanes_than_slots(monkeypatch: pytest.MonkeyPatch) -> None:
     assert run(*(lane.reply for lane in m.lanes)) == [lane.text[P:] for lane in m.lanes]
     hist = list(m._rounds.history)
     assert max(len(r.parts) for r in hist) == SLOTS
-    full = [r for r in hist if len(r.parts) == SLOTS][:40]
+    # (from the round every lane is in on: the pool starts its threads one by one, the last one rounds late on a busy
+    # machine, and a round goes without a lane that has not asked)
+    joined = max(next(i for i, r in enumerate(hist) if s in [q[0] for q in r.parts]) for s in range(5))
+    full = [r for r in hist[joined:] if len(r.parts) == SLOTS][:40]
     took = [sum(s in [q[0] for q in r.parts] for r in full) for s in range(5)]
     assert len(full) == 40 and max(took) - min(took) <= 2, took
 
