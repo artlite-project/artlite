@@ -8,9 +8,10 @@ comparable_quants (default: the row's own quant), and left out when no Artlite r
 model under another model's group (same architecture and sizes, other weights); a row's own version (one measured
 with another release than its file's) is a superscript after its runtime's name, spelled out in the legend, and its
 notes are footnotes as Artlite's. A row's mtp (one drafter, or a list of them: Qwen3.8 27B's DFlash2 and its MTP layer)
-is a bar per drafter under the row's own. The image-ttft chart
-draws the rows with image_ttft_s (per vision encoder and image) under artlite.json's image_prompts: a group per image,
-its glyph the image's outline cut into its slices, all glyphs to one scale. Standard library only: the SVGs use the
+is a bar per drafter under the row's own, a comparison's run with the same drafter right under Artlite's.
+artlite.json's image_prompts are sets of image prompts, a chart each (its "chart" name): it draws the rows whose
+image_ttft_s (per vision encoder and image) has the set's encoders, a group per image, its glyph the image's outline
+cut into its slices (where the encoder slices it), all glyphs to one scale. Standard library only: the SVGs use the
 platform's sans-serif font, and text widths are estimated from Helvetica's metrics.
 """
 
@@ -139,7 +140,7 @@ class Data:
     comparisons: list[Row]  # other runtimes' rows that have a partner
     groups: list[str]  # in artlite.json's order
     legend: dict[str, str]  # runtime -> legend label
-    image_prompts: dict  # artlite.json's: the question, the vision encoders and the images of image_ttft_s
+    image_prompts: list[dict]  # artlite.json's: per chart the question, the vision encoders and the images
 
     def color(self, runtime: str) -> int:
         return RUNTIMES.index(runtime) if runtime in RUNTIMES else len(RUNTIMES) - 1
@@ -169,23 +170,28 @@ def load() -> Data:
                     break
             else:
                 print(f"charts: no Artlite row to compare {name} {r['model']} {r['quant']} with", file=sys.stderr)
-    return Data(rows, comparisons, groups, legend, art.get("image_prompts", {}))
+    return Data(rows, comparisons, groups, legend, art.get("image_prompts", []))
 
 
 @dataclass
 class Versions:
     """The comparison rows' own versions: a superscript per version in order of first use, after the runtime's version
-    in the legend."""
+    in the legend where a chart shows a row of it."""
     data: Data
     marks: dict[tuple[str, str], str] = field(default_factory=dict)  # (runtime, version) -> mark
+    plain: set[str] = field(default_factory=set)  # runtimes with a row of the file's version
 
     def mark(self, row: Row) -> str:
         if "version" not in row.raw:
+            self.plain.add(row.runtime)
             return ""
         return self.marks.setdefault((row.runtime, row.raw["version"].split()[0]), VERSION_MARKS[len(self.marks)])
 
     def legend(self, runtime: str) -> str:
-        return ", ".join([self.data.legend[runtime], *(f"{m} {v}" for (r, v), m in self.marks.items() if r == runtime)])
+        own = [f"{m} {v}" for (r, v), m in self.marks.items() if r == runtime]
+        if own and runtime not in self.plain:
+            return f"{runtime} {', '.join(own)}"
+        return ", ".join([self.data.legend[runtime], *own])
 
 
 # ---- SVG
@@ -435,8 +441,21 @@ def bar_chart(data: Data, key: str, title: str, subtitle: list[str], contexts: t
                 mtp = True
                 steps = d.get("tokens_per_step", {})
                 name = d.get("drafter", "MTP")
-                items.append(BarRow(f"{r.quant} + {name}", "ft", values, f"Artlite with its drafter ({name}), {g} {r.quant}",
-                                    suffix={n: f"S={steps[str(n)]}" for n in contexts if str(n) in steps}))
+                bar = BarRow(f"{r.quant} + {name}", "ft", values, f"Artlite with its drafter ({name}), {g} {r.quant}",
+                             suffix={n: f"S={steps[str(n)]}" for n in contexts if str(n) in steps})
+                items.append(bar)
+                for c in data.paired(r):  # (a comparison's run with the same drafter, right under it)
+                    for cd in c.drafters:
+                        cv = {n: cd.get(key, {}).get(str(n)) for n in contexts}
+                        if cd.get("drafter", "MTP") != name or all(v is None for v in cv.values()):
+                            continue
+                        shown.add(c.runtime)
+                        cs = cd.get("tokens_per_step", {})
+                        items.append(BarRow(f"{c.runtime}{versions.mark(c)} {c.quant} + {name}",
+                                            f"f{data.color(c.runtime)}", cv,
+                                            f"{c.runtime} with its drafter ({name}), {c.raw['model']} {c.quant}",
+                                            suffix={n: f"S={cs[str(n)]}" for n in contexts if str(n) in cs},
+                                            partner=bar))
 
     svg = Svg(title, subtitle)
     legend = [("box", f"f{data.color(k)}", versions.legend(k)) for k in data.legend if k in shown]
@@ -451,11 +470,11 @@ def bar_chart(data: Data, key: str, title: str, subtitle: list[str], contexts: t
 # ---- an image prompt's time to first token: a group per image, a panel per vision encoder
 
 
-def image_chart(data: Data) -> Svg:
+def image_chart(data: Data, prompts: dict) -> Svg:
     key = "image_ttft_s"
-    prompts = data.image_prompts
     encoders = list(prompts["encoders"].items())
-    rows = [r for r in data.rows if r.raw.get(key)]
+    rows = [r for r in data.rows if any(e in r.raw.get(key, {}) for e, _ in encoders)]
+    sliced = any("slices" in im for im in prompts["images"].values())
     notes = Notes()
     versions = Versions(data)
     items: list[Heading | BarRow] = []
@@ -468,9 +487,10 @@ def image_chart(data: Data) -> Svg:
         return {e: notes.mark(t) for e, t in row.raw.get("notes", {}).get(key, {}).items()}
 
     for name, im in prompts["images"].items():
-        (w, h), (sr, sc) = im["size"], im["slices"]
+        (w, h), (sr, sc) = im["size"], im.get("slices", (0, 0))
         cut = f" and {sr * sc} slices" if sr * sc else ""
-        items.append(Heading(name, f"{w} × {h}: an overview{cut}", (w, h, max(sr, 1), max(sc, 1))))
+        items.append(Heading(name, f"{w} × {h}: an overview{cut}" if sliced else f"{w} × {h}",
+                             (w, h, max(sr, 1), max(sc, 1))))
         for r in rows:
             main = BarRow("Artlite" if len(rows) == 1 else f"Artlite {r.quant}", f"f{data.color('Artlite')}",
                           values(r, name), f"Artlite, {r.raw['model']} {r.quant}, {name}", marks(r))
@@ -485,11 +505,13 @@ def image_chart(data: Data) -> Svg:
                                         partner=main))
 
     model = " / ".join(dict.fromkeys(f"{r.raw['model']} {r.quant}" for r in rows))
+    then = "then the prefill. From the request to the first streamed token, through each runtime's server."
     svg = Svg("Time to first token with an image, seconds", [
-        (f"{model} with an image and “{prompts['question']}”: the vision encoder on each of the image's "
-         "entries"),
-        ("(an overview and its slices), then the prefill. From the request to the first streamed token, through each "
-         "runtime's server."),
+        f"{model} with an image and “{prompts['question']}”: the vision encoder on each of the image's entries",
+        f"(an overview and its slices), {then}",
+    ] if sliced else [
+        f"{model} with an image at its own size and “{prompts['question']}”: the vision encoder on the whole image,",
+        then,
     ])
     svg.legend([("box", f"f{data.color(k)}", versions.legend(k)) for k in data.legend if k in shown])
     draw_bars(svg, items, [(e, heading) for e, heading in encoders], sig3, lower_better=True, ticks=6)
@@ -690,7 +712,7 @@ def main() -> None:
              pairing],
             (1024, 32768), lambda v: f"{v:.0f}"),
         "ttft": ttft_chart(data),
-        "image-ttft": image_chart(data),
+        **{p["chart"]: image_chart(data, p) for p in data.image_prompts},
     }
     IMAGES.mkdir(exist_ok=True)
     for name, svg in charts.items():

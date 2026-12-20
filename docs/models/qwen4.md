@@ -1,0 +1,185 @@
+# Qwen4 on the NPU
+
+Qwen4-35B-A3B (llama.cpp architecture `qwen4exp`) keeps Qwen3.6-35B-A3B's layers and experts (Gated DeltaNet layers
+with a full-attention layer every fourth, an FFN of 256 experts of which 8 run per token and a shared expert:
+[Qwen3.6 35B-A3B](qwen35.md#mixture-of-experts-qwen36-35b-a3b)) and adds three things:
+
+- hyper-connections: the residual is 4 streams of 2048 channels, and a mixer before each block (attention, GDN or
+  FFN) and before the LM head computes the block's input from the streams and how strongly the block's output is
+  written back into each;
+- n-gram embeddings (Engram) at layer 1: the 2- and 3-grams ending at each token hash to 16 rows of a 160-million-row
+  table, which a key and a value projection and a short causal convolution add to that layer's streams;
+- sparse attention (QSA): past 2051 positions each query attends to the 512 blocks of 4 positions that an indexer
+  selects, and to its own latest block.
+
+The architecture, the tokenizer and the chat template are read from the file's metadata. Running it:
+[artlite-cli](../cli.md), [artlite-server](../server.md); `--think` lets the model think (default: an empty thought);
+default sampling: the file's (`general.sampling.*`).
+
+## Model files
+
+unsloth's files are split in two (`model_config.qwen4_gguf(quant)`):
+
+```
+$ARTLITE_MODELS_DIR/unsloth/Qwen4-35B-A3B-GGUF/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf  (-m names this one)
+$ARTLITE_MODELS_DIR/unsloth/Qwen4-35B-A3B-GGUF/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf  (the n-gram table, 11.5 GB)
+$ARTLITE_MODELS_DIR/unsloth/Qwen4-35B-A3B-GGUF/mmproj-BF16.gguf  (its vision encoder; model_config.qwen4_mmproj())
+$ARTLITE_MODELS_DIR/unsloth/Qwen4-35B-A3B-GGUF/MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf  (its DFlash2 drafter, optional, the default where it is here)
+```
+
+ISTA-DASLab's GSQ-RCO builds run too (`model_config.qwen4_gsq_gguf(quant)`): the IQ builds IQ2_S, Q2_K_XL, IQ3_XXS and
+IQ3_S (IQ1_S .. IQ3_S experts) and the K builds Q3_K_XXS, Q3_K, Q3_K_XL and Q4_K_S (Q2_0 .. Q5_K experts), with BF16
+mixers at the LM head. Their repository holds the n-gram table once, in `ngram/` (BF16 or Q8_0): as for llama.cpp,
+link it next to the build under the build's second file name:
+
+```
+$ARTLITE_MODELS_DIR/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf  (-m names this one)
+$ARTLITE_MODELS_DIR/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00002-of-00002.gguf  (a link to ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf)
+```
+
+They draft with their MTP block (the repository has no DFlash2 drafter). After 1024 tokens of the essays the decode's KL
+from llama.cpp's serial run is 0.022 for IQ3_S (llama.cpp's batched run: 0.027) and 0.026 for Q3_K (0.021); a
+decode step takes 48.8 ms (IQ3_S) and 52.1 ms (Q3_K).
+
+The models directory: [Installation](../install.md#models-directory).
+
+## How the NPU path works
+
+The layers it shares with Qwen3.6-35B-A3B run as that model's ([qwen35](qwen35.md#how-the-npu-path-works)): one
+design runs up to 4 tokens per dispatch through every layer and the screened LM head, the experts routed on the
+cores. On the NPU the residual's streams live in DDR as fp32 state. Each mixer runs three phases: a down projection
+over the 8 columns, an up projection with the mix into the block's input, and after the block the combine that writes
+its output back into the streams (`decode/hc.py`). The n-gram table is never loaded: each token's 16 rows are read from
+the file and decoded on the host (`artlite/engram.py`). The projections and the convolution run in the decode
+step. So does QSA: each attention layer pools its blocks' keys into records in DDR, and past 2051 positions the
+helper cores score every block against the step's index queries and keep each query's top 512; each attention core
+then streams only the cache groups of its range that hold a block one of the step's tokens selected, and masks the
+blocks a query did not select (`decode/qsa.py`, `decode/qsa_gather.py`).
+
+A prompt's chunks (up to 4096 tokens) run the same layers, layer by layer over sub-chunks of 256 tokens
+(`models/qwen35/prefill_hc.py`, `artlite/prefill/hc/`): the streams in bf16, each mixer as a down GEMM summed over the
+columns, an up GEMM over the whole chunk and the mix, the Engram's projections and convolution, and QSA's pooled keys,
+so that the decode steps after the prompt continue from the caches, states and records the chunks leave. Past 2051
+positions a chunk also selects: per attention layer it scores every query against every block before the chunk's end,
+keeps each query's top 512 as bits, and the flash attention skips the cache groups that none of a core's queries
+selected and masks the rest (`artlite/prefill/qsa.py`). A chunk's tokens stay within one window of 4096 positions (its
+masks' unit), so a prompt after a cached prefix may take a short chunk up to the next window.
+
+It runs one sequence (`artlite-server -np N` serves one request at a time). `-c` goes up to the model's 1048576
+positions: each position takes 14.4 KB of buffers (11.6 KB of KV cache, 2 KB of QSA's chunk scores; 15 GB at 1M)
+beside the RAM below. With the DFlash2 drafter, a 295023-token prompt (`-c 300000`) takes 578 s (511 tokens/s) and a
+step after it 64.1 ms, in 30.7 GB of RAM; a 1046023-token prompt (`-c 1048576`) takes 5457 s (192 tokens/s) and a step
+155.5 ms, in 41.8 GB.
+
+## Drafting
+
+Qwen4 drafts with its DFlash2 drafter where unsloth's file is in the models directory
+(`MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf`, 0.24 GB), else (or with `--spec-type draft-mtp`, or with `--mmproj`: the
+drafter's taps have no M-RoPE positions for an image's tokens) with its MTP block; how the drafts are checked and
+kept: [qwen35](qwen35.md#multi-token-prediction-qwen38-27b-qwen36-27b-qwen35-9b-qwen36-35b-a3b-occamy-10).
+
+The MTP block (layer 40 of unsloth's file, Q5_K: 0.59 GB; `qwen35/draft.py`): its eh projection of each of the four
+residual streams, its hyper-connection mixers around an attention layer with its own QSA indexer and around an MoE
+layer, and the head's mixer before the model's head plane. Its row at a position takes that position's token and the
+model's streams before the head's mixer at the position before; a prompt chunk writes its records too
+(`qwen35/prefill_hc.py`). A draft takes 4.2 ms at 1K, 4.5 ms at 32K. Qwen4's steps of several tokens give the numbers
+of steps of one (its mixers sum their columns in a fixed order, QSA's gather reads whole cache groups of each core's
+range), so its greedy text is the same with drafts or without.
+
+The DFlash2 drafter's block is causal, of 8 positions (the round's token and 7 drafts), with 2 KV heads of 8 query
+heads; its cache takes the attention mixers' outputs (the attention blocks' inputs) at layers 20, 24, 28, 32 and 36 of
+the last 2048 positions, from each step and prompt chunk, and its head is the first rows of the model's screened
+head's plane, as Qwen3.8's ([qwen35](qwen35.md#multi-token-prediction-qwen38-27b-qwen36-27b-qwen35-9b-qwen36-35b-a3b-occamy-10)).
+The model then runs its design of 8 slots, whose attention and QSA run each step in sub-steps of up to 4 tokens (so no
+sibling branches, which need a branch slot computed as a step of one): a step of 1 .. 8 tokens takes 55.9 / 66.5 / 73.2
+/ 78.8 / 88.8 / 92.9 / 100.4 / 104.6 ms at 1K (the design of 4's step of one: 47.2), and the block 8.5 - 10 ms, of
+which the two context switches (to the drafter's design and back) take 3.8. A round verifies as many of the 7 drafts
+as pay at those times. On 256 greedy tokens after short prompts it is ahead of the MTP block wherever the text is
+predictable: 61.6 against 42.7 tokens/s on a math question (5.95 tokens a round), 58.6 against 42.0 on a word problem,
+51.8 against 41.1 on JSON from a table; on prose it is behind (an essay's continuation 25.0 against 30.4, a summary of a
+1K essay 27.4 against 31.5) and about even at 32K (26.3 against 25.9). On prose both drafters keep about as many tokens
+a round (the sampler held to the same texts); the 8-slot design's step of one token and the block cost the difference.
+A load builds the step programs of 1 .. 8 tokens for every position pattern of the attention's sub-steps (496 against
+the MTP block's 144): 73 s for 4096 positions. A prompt cache's checkpoints hold its records (a checkpoint of the model
+and the drafter: 118 MB). The greedy text is that of the 8-slot design's steps of one, which can take another token than
+the design of 4 at a near tie (its x as single bfp16 rows, the design of 4's as bfp16 hi + lo).
+
+Either drafter also takes draft tokens from the prompt where the text repeats it, as every qwen35 model does
+([artlite-cli](../cli.md#text)).
+
+## Images
+
+With its mmproj (`--mmproj`, unsloth's `mmproj-BF16.gguf`) Qwen4 takes images through the Qwen3-VL vision encoder
+([qwen35](qwen35.md#images-qwen35--36--38-qwen4)); an image's tokens enter the n-gram hash as its image token, as in
+llama.cpp. An image of more than 4096 tokens is resized under that bound first: through artlite-server a question
+about a 4K frame gets its first token after 6.73 s (resized to 2720 x 1536), and after 19.0 s at its own size (8160
+tokens: `--image-max-tokens 8160` or more); smaller photos: [below](#speed-and-accuracy-strix-halo).
+
+## Less memory
+
+`--moe-slots N` keeps N of each layer's 256 experts in the weights on the NPU and packs the others from the model file
+when a token routes to them ([artlite-cli](../cli.md#text)); without it, the slots fit the free memory where it does
+not hold all the experts. Every routed expert runs, so the text is the one with all experts in memory. FastFlowLM
+serves smaller machines with a separate package of the model (`qwen4-lowmem:35b-a3b`, a 38.4 GB download whose routed
+experts are another quantization, GSQ-RCO IQ3_XXS, run on the CPU; by its figures on Strix Halo, decode 15.1 tokens/s
+at 1K and 14.2 at 32K, prefill 389-414 tokens/s, no drafter). Artlite runs the GGUF files above, with either drafter:
+in a cgroup of 16 GiB (below) it decodes as fast without a drafter and prefills 8K to 64K prompts 2.6-3.4x as fast.
+
+UD-IQ4_XS at 128 of 256 slots: 11.5 GB of weights instead of 20.1; loaded, the process holds 14.5 GB instead of 22.8
+for a 1K prompt and 15.9 instead of 25.4 for a 32K one (a prompt adds the file pages it reads: reclaimable); decode 18.8
+tokens/s at 1K instead of 21.3 and 17.6 at 32K instead of 20.0. A prompt of 8K tokens or more takes about as long as
+with all experts in memory (8K: 5.6 s; 32K: 24.5 s instead of 24.4), shorter ones 1.1-1.25x as long (1K: 1.15 s
+instead of 1.05); the first prompt after loading also fills the slots (1K: 1.4 s). With a drafter: 28.4 tokens/s at 1K
+with the MTP block instead of 31.8 (15.3 GB instead of 24.2), 25.3 with the DFlash2 drafter instead of 27.6 (15.9 GB);
+on chat prompts (math, thinking, CSV) 44-54 tokens/s with DFlash2, 36-38 with MTP.
+
+In a cgroup of 16 GiB with the model file not cached (the slots fitted, essay prompts, 256 greedy tokens):
+
+| drafter | slots at 1K / 32K / 64K | decode tokens/s at 1K / 32K / 64K |
+|---|---|---|
+| DFlash2 (`auto`) | 129 / 119 / 110 | 16.3 / 14.5 / 11.2 |
+| its MTP block (`--spec-type draft-mtp`) | 132 / 124 / 117 | 17.0 / 14.9 / 14.4 |
+| none (`--spec-type none`) | 140 / 133 / 126 | 15.4 / 14.4 / 14.3 |
+
+On chat prompts DFlash2 decodes 22-28 tokens/s there, MTP 18-21. On long prose MTP is the faster one: the misses are
+disk reads, so the memory DFlash2 holds (1.1 GB at 64K, 16 slots) and its design's slower steps of one token cost more
+than its drafts give. A prompt of 8K tokens takes 6.0 s, 32K 26.7 s and 64K 61.0 s without a drafter (1.06-1.1x as long
+as with all experts in memory; with a drafter 27.2-27.5 s and 62.3-62.4 s), 1K 2.1 s (4.3-4.6 s as the first prompt,
+which also fills the slots). The process holds 15.6-16.1 GB loaded. Where the file cache can keep the experts that no
+slot holds (a machine of 32 GB running the pool of a 16 GB one: 28 GB available), a decode step's misses go through it
+and the decode gains as a session goes on (32K: 15.6 tokens/s over a 584-token reply; 64K: 14.95).
+
+## Speed and accuracy (Strix Halo)
+
+Against FastFlowLM 1.0.16 on the same NPU, with its own package of the model (`qwen4:35b-a3b`, with its DFlash2 drafter
+`qwen4-dflash2:35b-a3b`; [methodology](../methodology.md)):
+
+| | Artlite, UD-IQ4_XS | FastFlowLM, q4nx |
+|---|---|---|
+| first token after 1K / 8K / 32K / 64K tokens | 0.86 / 5.12 / 23.8 / 56.4 s | 1.47 / 10.6 / 46.0 / 96.4 s |
+| generation after 1K / 32K tokens, no drafter | 21.3 / 20.3 tokens/s | 14.6 / 13.6 |
+| with the DFlash2 drafter | 27.7 / 27.0 | 24.0 / 22.8 |
+| with the MTP block | 32.2 / 26.4 | (no MTP head) |
+| first token with a 720p / 1080p / 2K / 4K photo at its own size | 1.34 / 2.80 / 5.58 / 19.0 s | 2.90 / 6.24 / 13.0 / 41.9 s |
+
+A drafter's gain depends on the text: each runtime generated its own requests' replies on the same essays (Artlite's a
+summary, FastFlowLM's a recalled code and a summary). By default FastFlowLM resizes an image to a height of 720 first
+(2.9 s for each of the four photos), Artlite only past 4096 tokens ([images](#images)).
+
+Accuracy is measured against llama.cpp's serial run (one token per graph), on the same text:
+
+- after 1024 tokens of the essays, the decode's KL is 0.041, where llama.cpp's own batched run differs from the
+  serial one by 0.033 (the NPU's prompt in steps of one token and in steps of four give the same numbers);
+- teacher-forced through llama.cpp's replies to 5 chat prompts, the KL is 0.031 (llama.cpp's batched-prompt path:
+  0.022), and the NPU's next token is llama.cpp's at 97.5% of the positions whose two best candidates are not a near tie
+  (that path: 98.3%);
+- teacher-forced through llama.cpp's reply to a 2597-token prompt (QSA selects from position 2051 on), the KL from
+  llama.cpp's serial run on its Vulkan backend (the iGPU) is 0.038, where llama.cpp's two CPU paths differ by 0.041;
+  from its CPU serial run it is 0.069, where the Vulkan run is 0.073 from it (the CPU rounds the activations to 8
+  bits, the Vulkan backend and the NPU do not).
+
+The model is chaotic: llama.cpp's own two paths give different greedy texts within the first 11 tokens of every reply,
+so the NPU's greedy text matches llama.cpp's only up to the first near tie.
+
+Design: the module docstrings of `src/artlite/decode/hc.py`, `decode/qsa.py`, `prefill/hc/`, `artlite/engram.py` and
+`src/models/qwen35/`.

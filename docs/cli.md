@@ -50,7 +50,7 @@ generation speeds go to stderr.
 | `-s SEED`, `--seed` | sampling seed (default 1608560892; images: [the pipeline's](#images)) |
 | `--no-prefill` | run the prompt as decode steps |
 | `--no-lookup` | no draft tokens from the prompt, below |
-| `--spec-type auto\|none\|draft-mtp\|draft-dflash\|draft-dspark` | the model's drafter, below (llama-server's names): `auto` (default) the one found by its file name, `none` no drafter (its file is not loaded, Qwen3.8 27B's MTP layer is left out of the weights), `draft-mtp` an MTP drafter, `draft-dflash` a DFlash2 or DSpine block drafter (Qwen3.8 27B: [qwen35](models/qwen35.md#multi-token-prediction-qwen38-27b-qwen36-27b-qwen35-9b-qwen36-35b-a3b-occamy-10-qwen4-35b-a3b); Flint: [flint](models/flint.md#drafting)), `draft-dspark` a DSpark block drafter (Spark-X2.6; Inkling 2: [inkling2](models/inkling2.md#model-files)); one asked for that the model does not have is an error |
+| `--spec-type auto\|none\|draft-mtp\|draft-dflash\|draft-dspark` | the model's drafter, below (llama-server's names): `auto` (default) the one found by its file name, `none` no drafter (its file is not loaded, Qwen3.8 27B's MTP layer is left out of the weights), `draft-mtp` an MTP drafter, `draft-dflash` a DFlash2 or DSpine block drafter (Qwen3.8 27B: [qwen35](models/qwen35.md#multi-token-prediction-qwen38-27b-qwen36-27b-qwen35-9b-qwen36-35b-a3b-occamy-10); Flint: [flint](models/flint.md#drafting)), `draft-dspark` a DSpark block drafter (Spark-X2.6; Inkling 2: [inkling2](models/inkling2.md#model-files)); one asked for that the model does not have is an error |
 | `-md FILE`, `--spec-draft-model` | the drafter's GGUF file in place of the one found by name (an MTP, a DFlash2, a DSpine or a DSpark drafter, by its architecture) |
 | `--spec-draft-n-max N` | draft tokens per step at most, from the prompt or the drafter (default and at most: the step's slots - 1, 3 or Qwen3.8 27B's 7; 0: steps of one token, no drafter loaded) |
 | `--kv-k single`, `--kv-k hilo` | the KV cache's K precision (Llama, Qwen3, Gemma 4, LFM3, Flint, Inkling 2, MOSS), below |
@@ -97,16 +97,10 @@ the decode step's layers. A prompt packs the experts that no slot holds into a r
 computes the layers before (a prompt of fewer than 320 tokens: the ones it uses, as each layer routes; one of more than
 4096 tokens runs its chunks two at a time, layer by layer, so that a layer's experts are packed once for both), and the
 slots then take each layer's most used experts. Every routed expert runs, so the text is the one with all experts in
-memory. Qwen4 35B-A3B UD-IQ4_XS at 128 of 256 slots (Strix Halo): 11.5 GB of weights instead of 20.1; loaded, the
-process holds 14.5 GB instead of 22.8 for a 1K prompt and 15.9 instead of 25.4 for a 32K one (a prompt adds the file
-pages it reads: reclaimable); decode 18.8 tokens/s at 1K instead of 21.3 and 17.6 at 32K instead of 20.0. A prompt of 8K
-tokens or more takes about as long as with all experts in memory (8K: 5.6 s; 32K: 24.5 s instead of 24.4), shorter ones
-1.1-1.25x as long (1K: 1.15 s instead of 1.05); the first prompt after loading also fills the slots (1K: 1.4 s). A miss
-costs ~0.2 ms while the system's file cache holds the model file, ~1.5 ms read from the disk; the summary on stderr
-counts them. It runs one sequence at a time. A drafter's step of several tokens reads the union of their experts, and
-an MTP block's experts take as many slots of their own: Qwen4 35B-A3B at 128 slots decodes 28.4 tokens/s at 1K with
-its MTP block instead of 31.8 (15.3 GB instead of 24.2), 25.3 with the DFlash2 drafter instead of 27.6 (15.9 GB); on
-chat prompts (math, thinking, CSV) 44-54 tokens/s with DFlash2, 36-38 with MTP.
+memory. A miss costs ~0.2 ms while the system's file cache holds the model file, ~1.5 ms read from the disk; the
+summary on stderr counts them. It runs one sequence at a time. A drafter's step of several tokens reads the union of
+their experts, and an MTP block's experts take as many slots of their own. Qwen4 35B-A3B's speeds and memory with a
+pool, also in 16 GiB: [qwen4](models/qwen4.md#less-memory).
 
 Without `--moe-slots`, a model whose weights do not fit the free memory beside the session's other memory (its KV cache,
 the prompt's buffers, the process's own, its drafter's, and 1 GiB to spare, as llama.cpp's `--fit`) takes the most
@@ -114,20 +108,7 @@ slots that fit; the load line says so. Where the file's experts exceed 1.2 times
 could not keep them, so they are read past it (direct I/O, as llama.cpp's MoE cache: `ARTLITE_DIRECT_IO`), which on
 Strix Halo's SSD makes a prompt 2.8x and a step 5% faster than reads through the file cache. Where the file cache can
 keep the experts that no slot holds (a machine of 32 GB running the pool of a 16 GB one), a decode step's misses still
-go through it, which then serves the misses that recur: 2% faster over a 584-token reply after a 32K prompt, more as a
-session goes on. In a cgroup of 16 GiB with the model file not cached, Qwen4 35B-A3B UD-IQ4_XS on essay prompts:
-
-| drafter | slots at 1K / 32K / 64K | decode tokens/s at 1K / 32K / 64K |
-|---|---|---|
-| DFlash2 (`auto`) | 129 / 119 / 110 | 16.3 / 14.5 / 11.2 |
-| its MTP block (`--spec-type draft-mtp`) | 132 / 124 / 117 | 17.0 / 14.9 / 14.4 |
-| none (`--spec-type none`) | 140 / 133 / 126 | 15.4 / 14.4 / 14.3 |
-
-On chat prompts DFlash2 decodes 22-28 tokens/s there, MTP 18-21. On long prose MTP is the faster one: the misses are
-disk reads, so the memory DFlash2 holds (1.1 GB at 64K, 16 slots) and its design's slower steps of one token cost more
-than its drafts give. A prompt of 8K tokens takes 6.0 s, 32K 26.7 s and 64K 61.0 s without a drafter (1.06-1.1x as long
-as with all experts in memory; with a drafter 27.2-27.5 s and 62.3-62.4 s), 1K 2.1 s (4.3-4.6 s as the first prompt,
-which also fills the slots).
+go through it, which then serves the misses that recur, more as a session goes on.
 
 ## Images
 

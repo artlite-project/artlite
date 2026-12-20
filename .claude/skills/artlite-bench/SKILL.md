@@ -114,8 +114,9 @@ encoder alone plus `artlite-bench -p N` at the prompt's length, time each stage 
 wraps their methods): host steps run slower in a process that holds a model's RAM than in a standalone script.
 
 Other runtimes' servers work with the same script: `llama-server -m MODEL.gguf --mmproj MMPROJ.gguf -c 32768 -np 1
--ngl 99` (Vulkan), and `flm serve <tag> --ctx-len <native> --prefill-chunk-len 4096` with the NPU in turbo mode. An
-iGPU's sessions (a server start and its requests) differ by up to 8%, so take the best of 3 after the machine has idled.
+-ngl 99` (Vulkan), and `flm serve <tag> --ctx-len <native> --prefill-chunk-len 4096` with the NPU in turbo mode (its
+`-r` resizes an image first, by default to a height of 720: `-r 0` keeps its size). An iGPU's sessions (a server start
+and its requests) differ by up to 8%, so take the best of 3 after the machine has idled.
 
 ## 6. The entry and the charts
 
@@ -136,8 +137,10 @@ iGPU's sessions (a server start and its requests) differ by up to 8%, so take th
 - Write TTFT with 3 significant digits (0.44, 3.14, 16.7), prefill in whole tok/s, and decode with one decimal.
   Without a drafter, omit `mtp`.
 - Image prompts: `"image_ttft_s": {"16x": {"airplane.jpeg": 0.570, ...}, "4x": {...}}`, with the encoders and images
-  taken from `image_prompts` (a new image there needs its size and slice grid, from
-  `models.minicpmv.host.slice_image`'s `Grid.grid`).
+  taken from `image_prompts`: a list of sets, a chart each (`chart` names its SVG), whose rows are those with its
+  encoders' keys. A MiniCPM-V image there needs its size and slice grid (`models.minicpmv.host.slice_image`'s
+  `Grid.grid`); a set without slices takes every image at its own size (Qwen4's `own size`: the server's
+  `--image-max-tokens 16384`, FastFlowLM's `-r 0`).
 - A run that needs an explanation goes in `notes` (`"notes": {"decode_tps": {"1024": "stopped at an end-of-sequence
   token after 143 of the 256 tokens"}}`), which becomes a footnote on that bar.
 

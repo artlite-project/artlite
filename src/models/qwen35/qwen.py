@@ -13,8 +13,9 @@ or Qwen3-VL's): each cache slot's position (``QwenOverlay.rope``) comes from it,
 
 With a DFlash2 drafter (``dflash``, a separate file, ``model_config.qwen_dflash_of``), a round's drafts come from one
 dispatch of a dedicated design: the drafter runs its block of 8 positions over its cache of the model's last 2048 positions
-and produces up to 7 drafts (an MTP chain: a dispatch per draft). Wherever the drafter's file exists (``Qwen``),
-it replaces the file's MTP block, whose regions the image then leaves out. Its rates by text: docs/models/qwen35.md.
+and produces up to 7 drafts (an MTP chain: a dispatch per draft). Wherever the drafter's file exists (``Qwen``) and no
+mmproj is loaded, it replaces the file's MTP block, whose regions the image then leaves out. Its rates by text:
+docs/models/qwen35.md, docs/models/qwen4.md.
 
 A prompt runs in chunks of up to 2048 tokens through the prefill (``models.qwen35.prefill.QwenPrefill``:
 layer-major, control code assembled per chunk from one library ELF; the GEMMs read the same weight image, the chunk's K /
