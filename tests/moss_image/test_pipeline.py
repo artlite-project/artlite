@@ -1,9 +1,9 @@
 """MOSS-Image's host pipeline (models.moss_image.pipeline) against the official computation in torch (ref.py): the same
-DiT behind both, the final latents equal bit for bit in every option of the official pipeline (CFG with the negative
-branch's skipped blocks and their window, SLG with and without CFG, batches of prompts and images, given latents, the
-scheduler's shift), its refusals, the pixels as diffusers' postprocessing makes them. A tiny random DiT runs the
-options (no NPU, seconds); the checkpoint's DiT at 256² (slow: ~25 s, 10 GB of memory-mapped weights) gives the
-official latents bit for bit, and its VAE's pixels."""
+DiT behind both, the prompts' rows those of the official's prompt embeddings (a backend's text encoder of a table), the
+final latents equal bit for bit in every option the pipeline takes (CFG with the negative branch's skipped blocks and
+their window, SLG with and without CFG, batches of images, the scheduler's shift), its refusals, the pixels as
+diffusers' postprocessing makes them. A tiny random DiT runs the options (no NPU, seconds); the checkpoint's DiT at 256²
+(slow: ~25 s, 10 GB of memory-mapped weights) gives the official latents bit for bit, and its VAE's pixels."""
 
 import json
 import os
@@ -16,7 +16,8 @@ import torch
 
 from artlite.model_config import moss_image_dir
 from models import pipeline_class
-from models.moss_image.pipeline import Branch, MossImage, load_backend, pixels
+from models.moss_image import pipeline as P
+from models.moss_image.pipeline import Branch, MossImage, pixels
 from models.moss_image.sampling import Scheduler, euler, guided, noise, skip_active
 
 from ..model_files import require
@@ -43,32 +44,42 @@ def tiny_dir(tmp: Path, model: torch.nn.Module) -> str:
     return str(tmp)
 
 
+def pipeline(path: str, backend: P.Backend) -> MossImage:
+    """The directory's pipeline on ``backend`` (``load``'s place)."""
+    pipe = MossImage(path)
+    pipe.backend = backend
+    return pipe
+
+
 @pytest.fixture(scope="module")
 def tiny(tmp_path_factory: pytest.TempPathFactory) -> tuple[MossImage, ref.Memo]:
-    """The pipeline of a tiny random DiT (24 blocks of 32 channels), and that DiT."""
+    """The pipeline of a tiny random DiT (24 blocks of 32 channels), and that DiT; its text encoder ``TEXTS``'."""
     model = ref.Memo(ref.tiny_transformer(text_dim=TEXT_DIM))
     path = tiny_dir(tmp_path_factory.mktemp("moss_image"), model.transformer)
-    return MossImage(path, backend=ref.backend(model)), model
+    return pipeline(path, ref.backend(model, texts=TEXTS)), model
 
 
 def rows(seed: int, *lengths: int) -> list[np.ndarray]:
     return ref.bf16_rows(np.random.default_rng(seed), lengths, TEXT_DIM)
 
 
-CASES = {  # (the official __call__'s options; "prompts" / "negatives": the rows' lengths)
-    "cfg": {"prompts": (5,), "negatives": (3,), "steps": 6},
-    "plain_cfg": {"prompts": (5,), "negatives": (3,), "steps": 5, "uncond_skip_layers": ()},
-    "skip_window": {"prompts": (5,), "negatives": (3,), "steps": 8, "uncond_skip_layers": (22, 3), "slg_start": 0.25,
-                    "slg_stop": 0.6},
-    "slg": {"prompts": (6,), "negatives": (4,), "steps": 6, "slg_layers": (5, 7), "slg_scale": 2.0, "slg_start": 0.2,
-            "slg_stop": 0.8},
-    "slg_cfg1": {"prompts": (6,), "steps": 5, "cfg_scale": 1.0, "slg_layers": (9,), "slg_scale": 1.5},
-    "cfg1": {"prompts": (4,), "steps": 4, "cfg_scale": 1.0},
-    "cfg0": {"prompts": (4,), "negatives": (2,), "steps": 3, "cfg_scale": 0.0},
-    "batch": {"prompts": (5, 9), "negatives": (3, 3), "steps": 4, "images": 2, "cfg_scale": 4.5, "width": 32,
+# (prompts of rows of these lengths: "p<n>" / "n<n>" positive / negative)
+TEXTS = {f"p{n}": r for n, r in zip(range(3, 10), rows(1, *range(3, 10)), strict=True)} | \
+    {f"n{n}": r for n, r in zip(range(2, 5), rows(2, *range(2, 5)), strict=True)} | {"": rows(2, 3)[0]}
+CASES = {  # (the options; "prompt" / "negative_prompt": ``TEXTS``')
+    "cfg": {"prompt": "p5", "negative_prompt": "n3", "steps": 6},
+    "plain_cfg": {"prompt": "p5", "negative_prompt": "n3", "steps": 5, "uncond_skip_layers": ()},
+    "skip_window": {"prompt": "p5", "negative_prompt": "n3", "steps": 8, "uncond_skip_layers": (22, 3),
+                    "slg_start": 0.25, "slg_stop": 0.6},
+    "slg": {"prompt": "p6", "negative_prompt": "n4", "steps": 6, "slg_layers": (5, 7), "slg_scale": 2.0,
+            "slg_start": 0.2, "slg_stop": 0.8},
+    "slg_cfg1": {"prompt": "p6", "steps": 5, "cfg_scale": 1.0, "slg_layers": (9,), "slg_scale": 1.5},
+    "cfg1": {"prompt": "p4", "steps": 4, "cfg_scale": 1.0},
+    "cfg0": {"prompt": "p4", "negative_prompt": "n2", "steps": 3, "cfg_scale": 0.0},
+    "batch": {"prompt": "p9", "negative_prompt": "n3", "steps": 4, "images": 2, "cfg_scale": 4.5, "width": 32,
               "height": 80},
-    "shift": {"prompts": (5,), "negatives": (3,), "steps": 7, "shift": 2.5, "cfg_scale": 2.25},
-    "seed": {"prompts": (5,), "negatives": (3,), "steps": 3, "seed": 2**40 + 7},
+    "shift": {"prompt": "p5", "negative_prompt": "n3", "steps": 7, "shift": 2.5, "cfg_scale": 2.25},
+    "seed": {"prompt": "p5", "negative_prompt": "n3", "steps": 3, "seed": 2**40 + 7},
 }
 
 
@@ -77,9 +88,9 @@ def test_official_latents(tiny: tuple[MossImage, ref.Memo], case: str) -> None:
     """The host pipeline's latents are the official loop's, bit for bit, on the same DiT."""
     pipe, model = tiny
     o = {"width": 64, "height": 48, "steps": 50, "cfg_scale": 3.0, "seed": 42, "images": 1, "uncond_skip_layers": (22,),
-         "shift": None, "slg_layers": None, "slg_scale": 0.0, "slg_start": 0.0, "slg_stop": 1.0} | CASES[case]
-    pos = rows(1, *o.pop("prompts"))
-    neg = rows(2, *o.pop("negatives")) if "negatives" in o else None
+         "shift": None, "slg_layers": None, "slg_scale": 0.0, "slg_start": 0.0, "slg_stop": 1.0,
+         "negative_prompt": ""} | CASES[case]
+    pos, neg = [TEXTS[o["prompt"]]], [TEXTS[o["negative_prompt"]]]
     scheduler = ref.Scheduler(shift=o["shift"] or 5.0)
     want = ref.pipeline(model, scheduler, prompt_rows=pos, negative_rows=neg, height=o["height"], width=o["width"],
                         num_inference_steps=o["steps"], guidance_scale=o["cfg_scale"],
@@ -89,24 +100,10 @@ def test_official_latents(tiny: tuple[MossImage, ref.Memo], case: str) -> None:
                         slg_scale=o["slg_scale"], slg_start=o["slg_start"], slg_stop=o["slg_stop"])
     calls = model.calls
     seen = []
-    got = pipe.txt2img(prompt_rows=pos, negative_rows=neg, output="latents", progress=lambda i, n: seen.append((i, n)),
-                       **o)
+    got = pipe.txt2img(progress=lambda i, n: seen.append((i, n)), **o)
     assert got.latents.dtype == np.float32 and np.array_equal(got.latents.view(np.uint32), want.numpy().view(np.uint32))
     assert model.calls == calls  # (every forward the official's, input for input)
-    assert got.steps == len(seen) == seen[-1][1] and got.seed == o["seed"] and not got.images
-
-
-def test_given_latents(tiny: tuple[MossImage, ref.Memo]) -> None:
-    pipe, model = tiny
-    pos, neg = rows(3, 7), rows(4, 2)
-    x0 = torch.randn(1, 128, 3, 4, generator=torch.Generator().manual_seed(5))
-    want = ref.pipeline(model, ref.Scheduler(), prompt_rows=pos, negative_rows=neg, height=48, width=64,
-                        num_inference_steps=4, latents=x0)
-    got = pipe.txt2img(prompt_rows=pos, negative_rows=neg, height=48, width=64, steps=4, latents=x0.numpy(),
-                       output="latents")
-    assert np.array_equal(got.latents, want.numpy())
-    with pytest.raises(ValueError, match="latents must have shape"):
-        pipe.txt2img(prompt_rows=pos, negative_rows=neg, height=64, width=64, steps=4, latents=x0.numpy())
+    assert got.steps == len(seen) == seen[-1][1] and got.seed == o["seed"] and len(got.images) == o["images"]
 
 
 def test_pixels(tiny: tuple[MossImage, ref.Memo]) -> None:
@@ -117,39 +114,29 @@ def test_pixels(tiny: tuple[MossImage, ref.Memo]) -> None:
     want = ref.postprocess(torch.from_numpy(images).clamp(-1, 1))
     got = pixels(np.clip(images, -1, 1))
     assert len(got) == 2 and all(np.array_equal(g, w) for g, w in zip(got, want, strict=True))
-    pipe, model = tiny
-    b = ref.backend(model)
-    b.decoder = lambda z: np.repeat(np.repeat(z[:, :3], 16, 2), 16, 3) * np.float32(0.7)
-    out = MossImage(pipe.path, backend=b).txt2img(prompt_rows=rows(5, 4), negative_rows=rows(6, 2), width=32, height=16,
-                                                  steps=2)
+    pipe, _ = tiny
+    out = pipe.txt2img("p4", negative_prompt="n2", width=32, height=16, steps=2)
     assert len(out.images) == 1 and out.images[0].shape == (16, 32, 3) and out.images[0].dtype == np.uint8
 
 
 def test_prompts(tiny: tuple[MossImage, ref.Memo]) -> None:
-    """Prompts go to the text encoder in one call per run, each distinct one once (the positive ones, then the negative
-    ones not among them; none without guidance), and their rows reach the branches as given rows do."""
+    """The prompt and the negative prompt go to the text encoder in one call per run, each distinct one once (no
+    negative one without guidance), at the official's longest prompt."""
     pipe, model = tiny
-    table = dict(zip(("a", "b", "", "c"), rows(9, 5, 7, 3, 4), strict=True))
     calls = []
 
     def encoder(prompts: list[str], max_length: int) -> list[np.ndarray]:
         calls.append((list(prompts), max_length))
-        return [table[p] for p in prompts]
+        return [TEXTS[p] for p in prompts]
 
     b = ref.backend(model)
     b.text_encoder = encoder
-    pipe2 = MossImage(pipe.path, backend=b)
-    o = {"width": 32, "height": 32, "steps": 3, "output": "latents"}
-    got = pipe2.txt2img(["a", "b", "a"], negative_prompt=["", "c", "b"], max_sequence_length=77, **o)
-    assert calls == [(["a", "b", "", "c"], 77)]
-    want = pipe.txt2img(prompt_rows=[table[p] for p in "aba"], negative_rows=[table[p] for p in ("", "c", "b")], **o)
-    assert np.array_equal(got.latents, want.latents)
-    pipe2.txt2img("c", cfg_scale=1.0, **o)
-    assert calls[-1] == (["c"], 4096)
-    pipe2.txt2img(prompt_rows=[table["a"]], negative_prompt="b", **o)
-    assert calls[-1] == (["b"], 4096)
-    with pytest.raises(ValueError, match="negative_prompt must match"):
-        pipe2.txt2img(["a", "b"], negative_prompt=["c"], **o)
+    pipe2 = pipeline(pipe.path, b)
+    o = {"width": 32, "height": 32, "steps": 3}
+    pipe2.txt2img("p5", negative_prompt="n3", **o)
+    pipe2.txt2img("p5", negative_prompt="p5", **o)
+    pipe2.txt2img("p6", cfg_scale=1.0, **o)
+    assert calls == [(["p5", "n3"], 4096), (["p5"], 4096), (["p6"], 4096)]
 
 
 @pytest.mark.parametrize(("options", "message"), [
@@ -160,36 +147,30 @@ def test_prompts(tiny: tuple[MossImage, ref.Memo]) -> None:
     ({"slg_start": 0.6, "slg_stop": 0.5}, "slg_start"),
     ({"width": 520}, "multiples of 16"),
     ({"height": 0}, "multiples of 16"),
-    ({"output": "pil"}, "output"),
     ({"images": 0}, "image count"),
     ({"cfg_scale": -1.0}, "guidance"),
     ({"cfg_scale": float("nan")}, "guidance"),
-    ({"max_sequence_length": 0}, "max_sequence_length"),
-    ({"max_sequence_length": 4097}, "max_sequence_length"),
-    ({"prompt": "a cat"}, "exactly one of prompt"),
-    ({"negative_rows": []}, "negative_rows must match"),
     ({"steps": 0}, "positive"),
 ])
 def test_refusals(tiny: tuple[MossImage, ref.Memo], options: dict, message: str) -> None:
     """The official pipeline's ValueErrors (and the scheduler's)."""
     pipe, _ = tiny
     with pytest.raises(ValueError, match=message):
-        pipe.txt2img(**({"prompt_rows": rows(7, 3), "negative_rows": rows(8, 2), "width": 32, "height": 32}
-                        | options))
+        pipe.txt2img("p3", **({"negative_prompt": "n2", "width": 32, "height": 32} | options))
 
 
 def test_pipeline_class(tmp_path: Path) -> None:
-    """The checkpoint's directory opens as ``MossImage`` by its model_index.json (a given backend: no NPU), another
-    pipeline's class is refused."""
+    """The checkpoint's directory opens as ``MossImage`` by its model_index.json (its networks not loaded: no NPU),
+    another pipeline's class is refused."""
     path = moss_image_dir()
     require(f"{path}/model_index.json")
-    pipe = pipeline_class(path)(path, backend=ref.backend(torch.nn.Identity()))
+    pipe = pipeline_class(path)(path)
     assert isinstance(pipe, MossImage) and pipe.depth == 42 and pipe.scheduler.shift == 5.0
     shutil.copy(f"{path}/model_index.json", tmp_path / "model_index.json")
     (tmp_path / "transformer").mkdir()
     (tmp_path / "transformer" / "config.json").write_text(json.dumps({"latent_channels": 64}))
     with pytest.raises(NotImplementedError, match="not a MOSS-Image pipeline"):
-        MossImage(str(tmp_path), backend=ref.backend(torch.nn.Identity()))
+        MossImage(str(tmp_path))
 
 
 @pytest.mark.slow
@@ -210,8 +191,8 @@ def test_checkpoint_256() -> None:
                         uncond_skip_layers=o["uncond_skip_layers"], slg_layers=o["slg_layers"],
                         slg_scale=o["slg_scale"], slg_start=o["slg_start"], slg_stop=o["slg_stop"])
     calls = model.calls
-    got = MossImage(path, backend=ref.backend(model, vae)).txt2img(prompt_rows=pos, negative_rows=neg, width=256,
-                                                                   height=256, seed=7, **o)
+    got = pipeline(path, ref.backend(model, vae, texts={"p": pos[0], "n": neg[0]})).txt2img(
+        "p", negative_prompt="n", width=256, height=256, seed=7, **o)
     assert np.array_equal(got.latents.view(np.uint32), want.numpy().view(np.uint32)) and model.calls == calls == 10
     assert np.array_equal(got.images[0], ref.postprocess(vae(want))[0])
 
@@ -262,7 +243,9 @@ def npu_pipe() -> MossImage:
     """The pipeline on the NPU (the text encoder, the DiT, the VAE's decoder)."""
     path = moss_image_dir()
     require(f"{path}/model_index.json", f"{path}/vae/diffusion_pytorch_model.safetensors")
-    return MossImage(path, backend=load_backend(path))
+    pipe = MossImage(path)
+    pipe.load()
+    return pipe
 
 
 @pytest.mark.slow

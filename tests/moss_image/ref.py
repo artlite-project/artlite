@@ -25,7 +25,7 @@ bit for bit.
 import hashlib
 import os
 import warnings
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from types import SimpleNamespace
 from typing import Self
 
@@ -430,8 +430,10 @@ class Memo:
         return SimpleNamespace(sample=self.cache[key])
 
 
-def backend(transformer: nn.Module | Memo, vae: Vae | None = None) -> Backend:
-    """The host pipeline's ``Backend`` on the reference DiT (and VAE): no text encoder (the runs pass prompt rows)."""
+def backend(transformer: nn.Module | Memo, vae: Vae | None = None, texts: Mapping[str, np.ndarray] | None = None
+            ) -> Backend:
+    """The host pipeline's ``Backend`` on the reference DiT (and VAE; without: a stand-in decoder, each latent pixel's
+    first 3 channels x 0.7 over 16 x 16 pixels), its text encoder the rows of ``texts`` (prompt -> rows)."""
 
     def dit(latents: np.ndarray, timestep: np.float32, branches: Sequence[Branch]) -> list[np.ndarray]:
         x, t = torch.from_numpy(latents), torch.tensor(timestep, dtype=torch.float32)
@@ -443,15 +445,15 @@ def backend(transformer: nn.Module | Memo, vae: Vae | None = None) -> Backend:
             out.append(v.numpy())
         return out
 
-    def no_text(prompts: Sequence[str], max_length: int) -> list[np.ndarray]:
-        raise AssertionError("the reference backend encodes no text: pass prompt_rows")
+    def text(prompts: Sequence[str], max_length: int) -> list[np.ndarray]:
+        return [(texts or {})[p] for p in prompts]
 
-    return Backend(text_encoder=no_text, transformer=dit,
-                   decoder=lambda z: (vae or _no_vae)(torch.from_numpy(z)).numpy())
+    def decoder(z: np.ndarray) -> np.ndarray:
+        if vae is None:
+            return np.repeat(np.repeat(z[:, :3], 16, 2), 16, 3) * np.float32(0.7)
+        return vae(torch.from_numpy(z)).numpy()
 
-
-def _no_vae(z: torch.Tensor) -> torch.Tensor:
-    raise AssertionError("no VAE: output='latents'")
+    return Backend(text_encoder=text, transformer=dit, decoder=decoder)
 
 
 def bf16_rows(rng: np.random.Generator, lengths: Sequence[int], width: int) -> list[np.ndarray]:

@@ -46,11 +46,12 @@ def wxh(s: tuple[int, int]) -> str:
 
 @pytest.fixture(scope="module")
 def npu_vae() -> object:
+    from artlite.dit.device import DitDevice
     from models.moss_image.vae import NpuVae
 
     path = moss_image_dir()
     require(f"{path}/vae/diffusion_pytorch_model.safetensors")
-    return NpuVae(path)
+    return NpuVae(path, npu=DitDevice())
 
 
 @pytest.fixture(scope="module")

@@ -234,7 +234,7 @@ class NpuDit:
     (``pipeline.Transformer``); ``begin(timesteps)`` a run's start (K smoothing from zero, the steps' v tables at
     once)."""
 
-    def __init__(self, path: str, *, npu: DitDevice | None = None, depth: int | None = None) -> None:
+    def __init__(self, path: str) -> None:
         sub = os.path.join(path, "transformer")
         self.hf = hf = HfModel(sub if os.path.isdir(sub) else path)
         m, a = hf.meta, "moss_image."
@@ -243,10 +243,10 @@ class NpuDit:
         if dims != (DIM, FFN, HEADS, LATENT, TEXT):
             raise NotImplementedError(f"{path}: a MOSS-Image DiT of (dim, ffn, heads, latent, text) {dims}: the NPU "
                                       f"runs {(DIM, FFN, HEADS, LATENT, TEXT)}")
-        self.depth = min(int(m[a + "block_count"]), depth or 1 << 30)  # (depth: the first blocks only, for tests)
+        self.depth = int(m[a + "block_count"])
         self.base = float(m[a + "rope.freq_base"])
         self.mod = Modulation(hf)
-        self.npu = npu or DitDevice()
+        self.npu = DitDevice()
         self._cmds: dict[str, dict] = {}
         self._acmds: dict[int, dict] = {}
         self._addr: dict[str, int] = {}
@@ -675,11 +675,6 @@ class NpuDit:
             else:
                 npu.write_headers(it[0], ends[it[0]], sl[it[0]])
             self._hdr[it] = self._version(it, t)
-
-    def _headers(self, t: float) -> None:
-        """Every header of timestep t (``_write_items``)."""
-        self._write_items([("emb",), *(("blk", i) for i in range(self.depth)), *(("rp", j) for j in self.wrp),
-                           ("head",)], t)
 
     def _following(self, t: float) -> float | None:
         """The run's timestep after t (``begin``), if its numbers are prepared."""

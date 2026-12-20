@@ -41,7 +41,6 @@ from . import core as K
 from . import design as D
 from .seq import DitSeq, ShimTask, Task
 
-PAN = 144  # (bytes of a k-step's two panels: 16 tokens x 8 channels)
 SLICE = 96  # (a pass's output channels)
 
 

@@ -58,8 +58,7 @@ def tiny(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, list[dic
     def load(self: moss.MossImage) -> moss.Backend:
         if self.backend is None:
             b = ref.backend(model)
-            self.backend = moss.Backend(text_encoder=Text(), transformer=b.transformer,
-                                        decoder=lambda z: np.repeat(np.repeat(z[:, :3], 16, 2), 16, 3) * np.float32(0.7),
+            self.backend = moss.Backend(text_encoder=Text(), transformer=b.transformer, decoder=b.decoder,
                                         load_times={"text encoder": 0.0, "DiT": 0.0, "VAE decoder": 0.0})
         return self.backend
 
@@ -90,7 +89,8 @@ def test_official_defaults() -> None:
     assert (d["width"], d["height"], d["steps"], d["cfg_scale"], d["seed"], d["images"], d["negative_prompt"]) == \
         (1024, 1024, 50, 3.0, 42, 1, "")
     assert (d["shift"], tuple(d["uncond_skip_layers"]), d["slg_layers"], d["slg_scale"], d["slg_start"],
-            d["slg_stop"], d["max_sequence_length"], d["sampler"]) == (None, (22,), None, 0.0, 0.0, 1.0, 4096, "euler")
+            d["slg_stop"], d["sampler"]) == (None, (22,), None, 0.0, 0.0, 1.0, "euler")
+    assert moss.MAX_SEQUENCE_LENGTH == 4096
 
 
 def test_options(tiny: tuple[str, list[dict]], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

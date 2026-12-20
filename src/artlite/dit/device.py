@@ -55,15 +55,9 @@ class DitDevice(ImageStore):
             self.write(name, g.command(key), i * D.Q)
         return {k: self.address(name, i * D.Q) for i, k in enumerate(keys)}
 
-    def attn_commands(self, name: str, a: A.Attn) -> dict[int, int]:
-        """The attention's command slots (role 0, 1: ``attn.Attn.command``) in image ``name``: their device addresses."""
-        self.alloc(name, 2 * D.Q)
-        for role in (0, 1):
-            self.write(name, a.command(role), role * D.Q)
-        return {role: self.address(name, role * D.Q) for role in (0, 1)}
-
-    def vattn_commands(self, name: str, a: A.VAttn) -> dict[int, int]:
-        """The VAE attention's command slots (role 0, 1) in image ``name``: their device addresses."""
+    def attn_commands(self, name: str, a: A.Attn | A.VAttn) -> dict[int, int]:
+        """The attention's command slots (role 0, 1: ``attn.Attn.command``, ``attn.VAttn.command``) in image ``name``:
+        their device addresses."""
         self.alloc(name, 2 * D.Q)
         for role in (0, 1):
             self.write(name, a.command(role), role * D.Q)

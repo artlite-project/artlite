@@ -148,6 +148,13 @@ def dit() -> object:
 invsqrt = test_gemm.invsqrt
 
 
+def rope_panels(x: np.ndarray, sc: np.ndarray) -> np.ndarray:
+    """An Out.QKV GEMM's A operand: the panels of x (tokens, K) with each band's rope k-tiles (``gemm.rope_pieces`` of
+    the tokens' rows sc) after its K."""
+    t = x.shape[0]
+    return np.concatenate([G.panels(x).reshape(t // 16, -1), G.rope_pieces(sc).reshape(t // 16, -1)], 1).reshape(-1)
+
+
 def operands(dit: object, g: G.Gemm, rng: np.random.Generator, vk: int = 0, ypad: int = 0) -> tuple[dict, dict]:
     """Random operands of g on the device (x, W with a realistic C, the norms' weights, rope rows): the GEMM's
     addresses and the host arrays."""
@@ -158,7 +165,7 @@ def operands(dit: object, g: G.Gemm, rng: np.random.Generator, vk: int = 0, ypad
     sc = rope_rows(T, rng)
     vk = g.vt_keys(vk)
     dit.alloc("x", g.x_bytes())
-    dit.write("x", G.rope_panels(x, sc))
+    dit.write("x", rope_panels(x, sc))
     dit.alloc("y", max(g.y_bytes(), ypad))
     dit.write("y", np.zeros(max(g.y_bytes(), ypad), np.uint8))
     dit.alloc("vt", g.vt_bytes(vk))
@@ -204,7 +211,7 @@ def test_qkv_attention(invsqrt: None, dit: object) -> None:
     g = G.Gemm(M=S, K=256, N=3 * Hh * D.PASS, out="qkv", hdr=True)
     a0 = A.Attn(S=S, H=Hh)
     a = A.Attn(S=S, H=Hh, pitch=2 * Hh * D.OCH, vk=g.vt_keys(a0.nk))
-    addrs, h = operands(dit, g, np.random.default_rng(5), vk=a.vk, ypad=a.q_bytes())
+    addrs, h = operands(dit, g, np.random.default_rng(5), vk=a.vk, ypad=a.nq // 16 * a.pitch)
     dit.alloc("o", a.o_bytes())
     d = dit.seq(nr=g.max_nr())
     d.gemm(g, **addrs)

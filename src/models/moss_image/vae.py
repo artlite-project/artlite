@@ -79,10 +79,10 @@ class _Program:
 
 class NpuVae:
     """The VAE decoder of a MOSS-Image directory (its ``vae/``, or the VAE's directory) on the DiT overlay (``npu``: a
-    ``DitDevice``, default a new one): ``self(latents)`` (B, 128, H / 16, W / 16) -> images (B, 3, H, W) fp32 in [-1, 1]
+    ``DitDevice``, the DiT's): ``self(latents)`` (B, 128, H / 16, W / 16) -> images (B, 3, H, W) fp32 in [-1, 1]
     (module docstring)."""
 
-    def __init__(self, path: str, *, npu: DitDevice | None = None) -> None:
+    def __init__(self, path: str, *, npu: DitDevice) -> None:
         sub = os.path.join(path, "vae")
         d = sub if os.path.isdir(sub) else path
         with open(os.path.join(d, "config.json")) as f:
@@ -92,7 +92,7 @@ class NpuVae:
                  cfg.get("mid_block_add_attention"), cfg.get("use_post_quant_conv"))
         if shape != (CH[::-1], LAYERS - 1, LATENT, GROUPS, (2, 2), True, True):
             raise NotImplementedError(f"{d}: a VAE decoder of {shape}: the NPU runs FLUX.2's (MOSS-Image's)")
-        self.npu = npu or DitDevice()
+        self.npu = npu
         self.w = safetensors(os.path.join(d, FILE), ("decoder.", "post_quant_conv.", "bn.running_"), tag="vae")
         self.bn_eps = float(cfg.get("batch_norm_eps", 1e-4))
         self.bn_std = np.sqrt(self.w["bn.running_var"] + self.bn_eps).astype(np.float32)
@@ -323,7 +323,7 @@ class NpuVae:
                 d = _Dispatch()
                 for role in ("x", "a", "b"):
                     buf(d, role, lv, A.VD)
-            load = functools.partial(npu.vattn_commands, f"vae.cmd.vattn{i}", va)
+            load = functools.partial(npu.attn_commands, f"vae.cmd.vattn{i}", va)
             cmd = load()
             d.loads.append(load)
             d.nr = min(d.nr, 2)

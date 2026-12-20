@@ -15,8 +15,10 @@ from ml_dtypes import bfloat16
 from artlite.dit import attn as A
 from artlite.dit import design as D
 from artlite.dit import gemm as G
+from artlite.hf_model import HfModel
 from artlite.model_config import moss_image_dir
 from artlite.operators import bfp16
+from models.moss_image import dit as dit_module
 from models.moss_image.dit import DIM, FFN, HEADS, K1, KE, OP, VK_MAX, XP, Layout, NpuDit, rope_rows
 from models.moss_image.pipeline import Branch
 from models.moss_image.sampling import Scheduler, euler, guided, noise
@@ -56,9 +58,18 @@ def test_rope_rows() -> None:
 
 @pytest.fixture(scope="module")
 def dit() -> NpuDit:
+    """The checkpoint's DiT of its first two blocks (the block count of its metadata cut as ``NpuDit`` reads it)."""
     path = moss_image_dir()
     require(os.path.join(path, "transformer"))
-    return NpuDit(path, depth=2)
+
+    def two(path: str) -> HfModel:
+        hf = HfModel(path)
+        hf.meta = hf.meta | {"moss_image.block_count": 2}
+        return hf
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(dit_module, "HfModel", two)
+        return NpuDit(path)
 
 
 def near(y: np.ndarray, want: np.ndarray, frac: float = 0.999) -> None:
@@ -81,7 +92,8 @@ def test_block(invsqrt: None, dit: NpuDit) -> None:
     b = dit._bufs(lay)
     dit._write_inputs(lay, rows, (lay, keys))
     dit._write_latents(lay, lat)
-    dit._headers(float(t))
+    dit._write_items([("emb",), *(("blk", i) for i in range(dit.depth)), *(("rp", j) for j in dit.wrp), ("head",)],
+                     float(t))
     blk, _, vq, vu = dit._v[float(t)]
     npu, M = dit.npu, lay.M
 

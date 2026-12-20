@@ -83,10 +83,6 @@ class Attn:
             raise HardwareLimitError(f"{self.H} heads: a shim BD iterates over at most 64")
 
     # -- the tensors' bytes
-    def q_bytes(self) -> int:
-        """Q's padded bands."""
-        return self.nq // 16 * self.pitch
-
     def o_bytes(self) -> int:
         return self.nq // 16 * self.opitch
 

@@ -269,7 +269,7 @@ def operands(dit: object, g: G.Gemm, rng: np.random.Generator, tag: str = "") ->
     if g.out == G.Out.RES:
         xr = (4 * rng.standard_normal((T, N))).astype(np.float32)
         gate, fac = rng.standard_normal(N).astype(np.float32), (1 + 0.1 * rng.standard_normal(N)).astype(np.float32)
-        for name, n in (("res", g.y_bytes()), ("yp", g.yp_bytes())):
+        for name, n in (("res", g.y_bytes()), ("yp", g.bands * g.pb)):
             dit.alloc(name + tag, n)
             addrs[name] = dit.address(name + tag)
         dit.write("res" + tag, G.xrows(xr))
@@ -371,7 +371,7 @@ def test_split_k(dit: object) -> None:
     xr = (4 * rng.standard_normal((T, N))).astype(np.float32)
     gate, fac = rng.standard_normal(N).astype(np.float32), (1 + 0.1 * rng.standard_normal(N)).astype(np.float32)
     for name, n in (("x1", g1.x_bytes()), ("x2", g2.x_bytes()), ("r", g2.y_bytes()), ("y", g2.y_bytes()),
-                    ("yp", g2.yp_bytes())):
+                    ("yp", g2.bands * g2.pb)):
         dit.alloc(name, n)
     dit.write("x1", G.panels(x[:, :K1]))
     dit.write("x2", G.panels(x[:, K1:]))

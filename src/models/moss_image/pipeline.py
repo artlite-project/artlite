@@ -1,18 +1,18 @@
 """Text to image with MOSS-Image (``MossImage.txt2img``): the official pipeline (``pipeline_moss_image.py``'s
 ``MOSSImagePipeline.__call__`` and its app's options) on a ``Backend`` that runs the three networks.
 
-The run, as the official's: the prompts (or their given rows) through the text encoder, each alone; per step the DiT's
+The run, as the official's: the prompt and the negative prompt through the text encoder, each alone; per step the DiT's
 velocity of the positive branch, with classifier-free guidance (``cfg_scale`` != 1) the negative branch's, which skips
 ``uncond_skip_layers`` (default block 22) inside the window ``slg_start <= i / steps < slg_stop``, and with skip-layer
 guidance (``slg_layers``, ``slg_scale`` > 0) inside that window a third, the positive branch skipping ``slg_layers``;
 their fp32 combination and the Euler update on the scheduler's snapped grid (``sampling``); the final latents through
-the VAE decoder, clamped to [-1, 1], as 8-bit pixels the way diffusers' ``VaeImageProcessor`` makes them. Several
-prompts and ``images`` images per prompt are one batch: sample k is prompt k // images, its initial noise the k-th of
-one draw of the whole batch's shape (the official's, with one CPU generator).
+the VAE decoder, clamped to [-1, 1], as 8-bit pixels the way diffusers' ``VaeImageProcessor`` makes them. The
+``images`` images are one batch: sample k's initial noise the k-th of one draw of the batch's shape (the official's,
+with one CPU generator).
 
 A ``Backend`` runs the networks (``load_backend``: the text encoder, the DiT and the VAE's decoder on the NPU, loaded by
-``MossImage.load`` or the first ``txt2img``; the tests' backends run the official classes in torch,
-tests/moss_image/ref.py):
+``MossImage.load`` or the first ``txt2img``; the tests set ``MossImage.backend`` to backends that run the official
+classes in torch, tests/moss_image/ref.py):
 - ``text_encoder(prompts, max_length)``: each prompt's rows (L, text_dim) fp32: Qwen3.5-9B's output-normed hidden
   states of the prompt alone in its chat template with thinking enabled, at most ``max_length`` tokens
   (``text_encoder.TextEncoder``: a run's prompts in one call, positive and negative ones together); one with a
@@ -85,23 +85,21 @@ class Backend:
     load_times: dict[str, float] = field(default_factory=dict)  # (seconds per part: ``load_backend``'s)
 
 
-def load_backend(path: str, *, decoder: Decoder | None = None, text_encoder: str | None = None) -> Backend:
+def load_backend(path: str, *, text_encoder: str | None = None) -> Backend:
     """The networks of a MOSS-Image directory on the NPU (the text encoder: ``text_encoder.TextEncoder``, its weights
     from ``text_encoder``, a Qwen3.5-9B GGUF file, if given; the DiT: ``dit.NpuDit``; the VAE's decoder on the DiT's
-    overlay: ``vae.NpuVae``; ``decoder``: another one instead), each part's load time in ``Backend.load_times``."""
+    overlay: ``vae.NpuVae``), each part's load time in ``Backend.load_times``."""
     from .dit import NpuDit  # (dit imports this module)
     from .text_encoder import TextEncoder
+    from .vae import NpuVae
 
     times = {}
     t0 = time.perf_counter()
     dit = NpuDit(path)
     times["DiT"] = time.perf_counter() - t0
-    if decoder is None:
-        from .vae import NpuVae
-
-        t0 = time.perf_counter()
-        decoder = NpuVae(path, npu=dit.npu)
-        times["VAE decoder"] = time.perf_counter() - t0
+    t0 = time.perf_counter()
+    decoder = NpuVae(path, npu=dit.npu)
+    times["VAE decoder"] = time.perf_counter() - t0
     t0 = time.perf_counter()
     text = TextEncoder(path, weights=text_encoder)
     times["text encoder"] = time.perf_counter() - t0
@@ -141,12 +139,13 @@ def pixels(images: np.ndarray) -> list[np.ndarray]:
 
 class MossImage:
     """A diffusers directory of MOSS-Image, SFT or Base: its configurations read at once, its networks at ``load``
-    (``backend``: what runs them, default ``load_backend``'s on the NPU; ``text_encoder``: a Qwen3.5-9B GGUF file whose
-    weights the NPU's text encoder takes, checked at once)."""
+    (``load_backend``'s on the NPU; ``text_encoder``: a Qwen3.5-9B GGUF file whose weights the NPU's text encoder
+    takes, checked at once)."""
 
     name = "MOSS-Image"
+    backend: Backend | None = None  # (what runs the networks: ``load``'s)
 
-    def __init__(self, path: str, *, backend: Backend | None = None, text_encoder: str | None = None):
+    def __init__(self, path: str, *, text_encoder: str | None = None):
         check_pipeline(path)
         self.path = path
         with open(os.path.join(path, "transformer", "config.json")) as f:
@@ -154,30 +153,26 @@ class MossImage:
         self.depth = int(self.config.get("num_layers", 42))
         self.scheduler = Scheduler.from_config(os.path.join(path, "scheduler", "scheduler_config.json"))
         if text_encoder is not None:
-            if backend is not None:
-                raise ValueError("text_encoder: the weights of load_backend's text encoder (no backend given)")
             from .text_encoder import check_weights
 
             check_weights(path, text_encoder)
         self.text_encoder = text_encoder
-        self.backend = backend
 
     def load(self) -> Backend:
-        """The backend, loaded at the first call (``load_backend``) unless one was given."""
+        """The backend, loaded at the first call (``load_backend``)."""
         if self.backend is None:
             self.backend = load_backend(self.path, text_encoder=self.text_encoder)
         return self.backend
 
     def check_request(self, *, width: int = SIZE, height: int = SIZE, steps: int = STEPS, cfg_scale: float = GUIDANCE,
-                      shift: float | None = None, seed: int = SEED, images: int = 1, prompts: int = 1,
-                      sampler: str = SAMPLER, uncond_skip_layers: Sequence[int] | None = UNCOND_SKIP_LAYERS,
+                      shift: float | None = None, seed: int = SEED, images: int = 1, sampler: str = SAMPLER,
+                      uncond_skip_layers: Sequence[int] | None = UNCOND_SKIP_LAYERS,
                       slg_layers: Sequence[int] | None = None, slg_scale: float = 0.0, slg_start: float = 0.0,
-                      slg_stop: float = 1.0, max_sequence_length: int = MAX_SEQUENCE_LENGTH,
-                      output: str = "pixels") -> None:
-        """ValueError for what ``txt2img`` refuses with these options (``prompts``: the prompts' count), before
-        anything runs: the official pipeline's checks (its ``_validate_skip_layers``, the scheduler's), the sampler,
-        the seed's range, and where the NPU will run it (``load_backend``, not loaded yet) the NPU's limits
-        (``dit.check_forward``; the prompts' tokens unknown yet: the forward's image tokens alone)."""
+                      slg_stop: float = 1.0) -> None:
+        """ValueError for what ``txt2img`` refuses with these options, before anything runs: the official pipeline's
+        checks (its ``_validate_skip_layers``, the scheduler's), the sampler, the seed's range, and where the NPU will
+        run it (``load_backend``, not loaded yet) the NPU's limits (``dit.check_forward``; the prompt's tokens unknown
+        yet: the forward's image tokens alone)."""
         uncond = skip_set(uncond_skip_layers, self.depth, "uncond_skip_layers")
         slg = skip_set(slg_layers, self.depth, "slg_layers")
         if not math.isfinite(slg_scale) or slg_scale < 0:
@@ -185,12 +180,8 @@ class MossImage:
         if not 0 <= slg_start <= slg_stop <= 1:
             raise ValueError("require 0 <= slg_start <= slg_stop <= 1")
         check_size(width, height)
-        if output not in ("pixels", "latents"):
-            raise ValueError(f"output {output!r}: pixels or latents")
         if images < 1 or not math.isfinite(cfg_scale) or cfg_scale < 0:
             raise ValueError("invalid image count or guidance scale")
-        if not 1 <= max_sequence_length <= MAX_SEQUENCE_LENGTH:
-            raise ValueError(f"max_sequence_length must be between 1 and {MAX_SEQUENCE_LENGTH}")
         if sampler.lower() != SAMPLER:
             raise ValueError(f"sampler {sampler!r}: {self.name} runs the official Euler sampler only")
         if not -1 <= seed < 2**64:
@@ -202,37 +193,24 @@ class MossImage:
             skips = [frozenset()] + ([uncond] if cfg_scale != 1.0 else [])
             if slg and slg_scale > 0 and any(skip_active(i, n, slg_start, slg_stop) for i in range(n)):
                 skips.append(slg)
-            check_forward(width, height, [[0] * (prompts * images)] * len(skips), skips, self.depth)
+            check_forward(width, height, [[0] * images] * len(skips), skips, self.depth)
 
     def _scheduler(self, shift: float | None) -> Scheduler:
         return self.scheduler if shift is None else Scheduler(shift, self.scheduler.training_shift,
                                                               self.scheduler.train_steps)
 
-    def txt2img(self, prompt: str | Sequence[str] | None = None, *, negative_prompt: str | Sequence[str] = "",
-                width: int = SIZE, height: int = SIZE, steps: int = STEPS, cfg_scale: float = GUIDANCE,
-                shift: float | None = None, seed: int = SEED, images: int = 1, sampler: str = SAMPLER,
-                uncond_skip_layers: Sequence[int] | None = UNCOND_SKIP_LAYERS, slg_layers: Sequence[int] | None = None,
-                slg_scale: float = 0.0, slg_start: float = 0.0, slg_stop: float = 1.0,
-                max_sequence_length: int = MAX_SEQUENCE_LENGTH, output: str = "pixels",
-                latents: np.ndarray | None = None, prompt_rows: Sequence[np.ndarray] | None = None,
-                negative_rows: Sequence[np.ndarray] | None = None,
-                progress: Callable[[int, int], None] | None = None) -> Txt2Img:
-        """The images of ``prompt`` (one, or a batch), ``images`` per prompt: ``steps`` Euler steps (the snapped grid
-        may run fewer; ``sampler``: "euler", the only one) of the scheduler at ``shift`` (None: its config's), guidance
-        ``cfg_scale`` away from ``negative_prompt`` (one, or one per prompt), the noise of ``seed`` (-1: a random one),
-        the official's skip and SLG options (module docstring); ``output`` "pixels" or "latents" (no decoding).
-        ``latents``: the initial latents in place of the noise; ``prompt_rows`` / ``negative_rows``: each prompt's
-        encoded rows in place of the text encoder's; ``progress(step, steps)`` after each step."""
-        if (prompt is None) == (prompt_rows is None):
-            raise ValueError("provide exactly one of prompt and prompt_rows")
-        prompts = [] if prompt is None else [prompt] if isinstance(prompt, str) else list(prompt)
-        batch = len(prompts) if prompt_rows is None else len(prompt_rows)
-        if not batch:
-            raise ValueError("no prompt")
+    def txt2img(self, prompt: str, *, negative_prompt: str = "", width: int = SIZE, height: int = SIZE,
+                steps: int = STEPS, cfg_scale: float = GUIDANCE, shift: float | None = None, seed: int = SEED,
+                images: int = 1, sampler: str = SAMPLER, uncond_skip_layers: Sequence[int] | None = UNCOND_SKIP_LAYERS,
+                slg_layers: Sequence[int] | None = None, slg_scale: float = 0.0, slg_start: float = 0.0,
+                slg_stop: float = 1.0, progress: Callable[[int, int], None] | None = None) -> Txt2Img:
+        """``images`` images of ``prompt``: ``steps`` Euler steps (the snapped grid may run fewer; ``sampler``:
+        "euler", the only one) of the scheduler at ``shift`` (None: its config's), guidance ``cfg_scale`` away from
+        ``negative_prompt``, the noise of ``seed`` (-1: a random one), the official's skip and SLG options (module
+        docstring); ``progress(step, steps)`` after each step."""
         self.check_request(width=width, height=height, steps=steps, cfg_scale=cfg_scale, shift=shift, seed=seed,
-                           images=images, prompts=batch, sampler=sampler, uncond_skip_layers=uncond_skip_layers,
-                           slg_layers=slg_layers, slg_scale=slg_scale, slg_start=slg_start, slg_stop=slg_stop,
-                           max_sequence_length=max_sequence_length, output=output)
+                           images=images, sampler=sampler, uncond_skip_layers=uncond_skip_layers,
+                           slg_layers=slg_layers, slg_scale=slg_scale, slg_start=slg_start, slg_stop=slg_stop)
         uncond = skip_set(uncond_skip_layers, self.depth, "uncond_skip_layers")
         slg = skip_set(slg_layers, self.depth, "slg_layers")
         if seed == -1:
@@ -243,34 +221,16 @@ class MossImage:
         b = self.load()
         t0 = time.perf_counter()
         guidance = cfg_scale != 1.0
-        negatives = [] if not guidance or negative_rows is not None else \
-            [negative_prompt] * batch if isinstance(negative_prompt, str) else list(negative_prompt)
-        if len(negatives) not in (0, batch):
-            raise ValueError("negative_prompt must match the prompts' count")
-        texts = list(dict.fromkeys(prompts + negatives))  # (each prompt once, all in one call)
-        rows = dict(zip(texts, b.text_encoder(texts, max_sequence_length), strict=True)) if texts else {}
-        positive = list(prompt_rows) if prompt_rows is not None else [rows[t] for t in prompts]
-        negative = [] if not guidance else list(negative_rows) if negative_rows is not None else \
-            [rows[t] for t in negatives]
-        if guidance and len(negative) != batch:
-            raise ValueError("negative_rows must match the prompts' count")
+        texts = list(dict.fromkeys([prompt, negative_prompt] if guidance else [prompt]))  # (each once, in one call)
+        rows = dict(zip(texts, b.text_encoder(texts, MAX_SEQUENCE_LENGTH), strict=True))
         length = getattr(b.text_encoder, "length", None)  # (a prompt's tokens before the cut)
-        if prompt_rows is not None or length is None:
-            tokens = [(len(r), len(r)) for r in positive]
-        else:
-            tokens = [(len(r), length(t)) for t, r in zip(prompts, positive, strict=True)]
-        pos = tuple(r for r in positive for _ in range(images))  # (each prompt's images in turn)
-        neg = tuple(r for r in negative for _ in range(images))
+        tokens = [(len(rows[prompt]), len(rows[prompt]) if length is None else length(prompt))]
+        pos = (rows[prompt],) * images
+        neg = (rows[negative_prompt],) * images if guidance else ()
         t1 = time.perf_counter()
-        shape = (batch * images, int(self.config.get("latent_channels", 128)), height // LATENT, width // LATENT)
-        if latents is None:
-            x = noise(seed, shape)
-        elif tuple(latents.shape) != shape:
-            raise ValueError(f"latents must have shape {shape}")
-        else:
-            x = np.asarray(latents, np.float32)
+        x = noise(seed, (images, int(self.config.get("latent_channels", 128)), height // LATENT, width // LATENT))
         n = len(timesteps)
-        if output == "pixels" and (prepare := getattr(b.decoder, "prepare", None)) is not None:
+        if (prepare := getattr(b.decoder, "prepare", None)) is not None:
             prepare(height, width)
         if (begin := getattr(b.transformer, "begin", None)) is not None:
             begin(timesteps)
@@ -291,7 +251,7 @@ class MossImage:
             if progress is not None:
                 progress(i + 1, n)
         t2 = time.perf_counter()
-        out = [] if output == "latents" else pixels(np.clip(b.decoder(x), -1, 1))
+        out = pixels(np.clip(b.decoder(x), -1, 1))
         t3 = time.perf_counter()
         params = {"width": width, "height": height, "steps": steps, "sampler": SAMPLER, "cfg_scale": cfg_scale,
                   "shift": scheduler.shift, "seed": seed, "images": images, "negative_prompt": negative_prompt,

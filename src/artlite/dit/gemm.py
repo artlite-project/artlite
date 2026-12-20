@@ -155,13 +155,6 @@ def rope_pieces(sc: np.ndarray) -> np.ndarray:
     return out.view(np.uint8).reshape(-1)
 
 
-def rope_panels(x: np.ndarray, sc: np.ndarray) -> np.ndarray:
-    """An Out.QKV GEMM's A operand: the panels of x (tokens, K) with each band's rope k-tiles (``rope_pieces`` of the
-    tokens' rows sc) after its K."""
-    t = x.shape[0]
-    return np.concatenate([panels(x).reshape(t // 16, -1), rope_pieces(sc).reshape(t // 16, -1)], 1).reshape(-1)
-
-
 HDR_BYTES = 1280  # (a header slot's bytes the cores read: ``header_slots``)
 
 
@@ -246,7 +239,7 @@ class Gemm:
 
     ``Out.QKV`` (the attention's inputs, ``core``'s O_QKV): N = 3 H 128 (W's rows Q's H heads, K's, V's; H a multiple of
     4, ``heads``), core row r's pass p the head 4 (p % (H / 4)) + r of Q, K, V for p // (H / 4) = 0, 1, 2 (``pass_head``:
-    every core row's pass p of one kind); x's bands carry ``RK`` rope k-tiles after K (``rope_panels``), each pass a
+    every core row's pass p of one kind); x's bands carry ``RK`` rope k-tiles after K (``rope_pieces``), each pass a
     header (``qkv_header``). y: Q's and K's panels, per band [Q's H heads | K's][``OCH``] (a band ``2 H OCH`` bytes,
     ``attn.Attn``'s pitch); vt: V^T, per head [d-band 8][key panel vk / 8][half 2] (``attn``'s layout, vk keys a row:
     at least the tokens, ``vt_keys``)."""
@@ -382,9 +375,6 @@ class Gemm:
         if self.out == Out.QKV:
             return self.tokens * 2 * self.heads * D.PASS // 8 * 9
         return (self.tokens // 8 + 2) * self.rbs
-
-    def yp_bytes(self) -> int:
-        return self.bands * self.pb
 
     def ks_bytes(self) -> int:
         """Out.QKV's K sums: per command, column and K pass the core rows' chunks (``ksums``)."""

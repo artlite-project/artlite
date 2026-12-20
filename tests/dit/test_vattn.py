@@ -124,7 +124,7 @@ def _run(dit: object, parts: list[A.VAttn], q: np.ndarray, k: np.ndarray, v: np.
     dit.alloc("vo", lv.nbytes(A.VD))
     dit.write("vo", np.zeros(lv.nbytes(A.VD), np.uint8))
     for i, part in enumerate(parts):
-        cmd = dit.vattn_commands(f"vcmd{i}", part)
+        cmd = dit.attn_commands(f"vcmd{i}", part)
         d = dit.seq()
         d.vattn(part, q=dit.address("vq"), k=dit.address("vk"), vt=dit.address("vv"), o=dit.address("vo"), cmd=cmd)
         dit.run(d.transaction())
