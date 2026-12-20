@@ -128,6 +128,18 @@ def drafts_eight(gguf: GGUFFile, cfg: QwenConfig) -> bool:
     return slots_of(cfg, QwenImage(gguf, cfg, mtp=False).formats(), True) == 8
 
 
+def wide_tiles(gguf: GGUFFile, cfg: QwenConfig) -> list[str]:
+    """An MoE model's tile formats of more than 16 rows outside its LM head (formats under 4 bits per weight: 20-32 rows),
+    which a design of 8 slots, a DFlash2 drafter's, does not take (``decode.design``'s row groups): it drafts with its MTP
+    block on the design of 4."""
+    if not cfg.moe:
+        return []
+    img = QwenImage(gguf, cfg, mtp=False)
+    big = {f for f in img.formats() if img.R[f] > 16}
+    return sorted({f for r in img.regions + img.slabs if r.name != "lm" for b in r.blocks for f in (b.fmt, b.fmt2)
+                   if f in big})
+
+
 def dflash_taps(path: str | None) -> tuple[int, ...] | None:
     """A block drafter's taps (DFlash2's, DSpine's; None: no drafter): a PARO checkpoint's image and overlay copy those
     layers' inputs plain (``image.QwenImage``'s ``dflash``)."""
@@ -673,8 +685,13 @@ class Qwen(Model):
         if kind == "draft-dflash" and mmproj is not None:
             raise ValueError(f"{mmproj}: images in prompts go without a DFlash2 drafter (its taps have no M-RoPE positions)")
         self.paro = bool(getattr(self.gguf, "paro_bits", 0))  # (a PARO checkpoint, no MTP tensors: a DFlash2 drafter)
+        wide = wide_tiles(self.gguf, self.cfg) if kind == "draft-dflash" or kind == "auto" and qwen_dflash_of(path) \
+            else []
+        if kind == "draft-dflash" and wide:
+            raise ValueError(f"{path}: tiles of more than 16 rows ({', '.join(wide)}), which the DFlash2 drafter's "
+                             "design of 8 slots does not take: --spec-type draft-mtp drafts with its MTP block")
         self.dflash = (draft_model or qwen_dflash_of(path) if kind == "draft-dflash" else
-                       qwen_dflash_of(path) if kind == "auto" and mmproj is None
+                       qwen_dflash_of(path) if kind == "auto" and mmproj is None and not wide
                        and (self.paro or self.cfg.hc or self.cfg.nextn_layers and self._eight()) else None)
         if kind == "draft-dflash" and self.dflash is None:
             raise ValueError(f"{path}: no DFlash2 drafter (a <repository>-DFlash2-GGUF of Q4_K_M, or the model's "

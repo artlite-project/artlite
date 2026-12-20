@@ -27,6 +27,13 @@ $ARTLITE_MODELS_DIR/unsloth/Qwen4-35B-A3B-GGUF/mmproj-BF16.gguf  (its vision enc
 $ARTLITE_MODELS_DIR/unsloth/Qwen4-35B-A3B-GGUF/MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf  (its DFlash2 drafter, optional, the default where it is here)
 ```
 
+unsloth's UD-IQ2_XS runs too (its first file 13.0 GB, the routed experts IQ2_XS, IQ2_S and IQ3_XXS; its second file is
+UD-IQ4_XS's n-gram table byte for byte, so a link to that serves). After 1024 tokens of the essays the decode's KL from
+llama.cpp's serial run is 0.015 (llama.cpp's batched run: 0.022); generation runs 19.6 tokens/s after 1K tokens (a step
+50.8 ms), 27.9 with its MTP block. It drafts with its MTP block, as does any file of experts under 4 bits per weight:
+the DFlash2 drafter's design of 8 slots takes tiles of 16 rows at most, and theirs have more (IQ2_XS and IQ2_S 24,
+IQ3_XXS 23; `--spec-type draft-dflash` is refused).
+
 ISTA-DASLab's GSQ-RCO builds run too (`model_config.qwen4_gsq_gguf(quant)`): the IQ builds IQ2_S, Q2_K_XL, IQ3_XXS and
 IQ3_S (IQ1_S .. IQ3_S experts) and the K builds Q3_K_XXS, Q3_K, Q3_K_XL and Q4_K_S (Q2_0 .. Q5_K experts), with BF16
 mixers at the LM head. Their repository holds the n-gram table once, in `ngram/` (BF16 or Q8_0): as for llama.cpp,
@@ -74,9 +81,9 @@ step after it 64.1 ms, in 30.7 GB of RAM; a 1046023-token prompt (`-c 1048576`) 
 ## Drafting
 
 Qwen4 drafts with its DFlash2 drafter where unsloth's file is in the models directory
-(`MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf`, 0.24 GB), else (or with `--spec-type draft-mtp`, or with `--mmproj`: the
-drafter's taps have no M-RoPE positions for an image's tokens) with its MTP block; how the drafts are checked and
-kept: [qwen35](qwen35.md#multi-token-prediction-qwen38-27b-qwen36-27b-qwen35-9b-qwen36-35b-a3b-occamy-10).
+(`MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf`, 0.24 GB), else (or with `--spec-type draft-mtp`, with `--mmproj`: the
+drafter's taps have no M-RoPE positions for an image's tokens, or for a file of experts under 4 bits per weight:
+[model files](#model-files)) with its MTP block; how the drafts are checked and kept: [qwen35](qwen35.md#multi-token-prediction-qwen38-27b-qwen36-27b-qwen35-9b-qwen36-35b-a3b-occamy-10).
 
 The MTP block (layer 40 of unsloth's file, Q5_K: 0.59 GB; `qwen35/draft.py`): its eh projection of each of the four
 residual streams, its hyper-connection mixers around an attention layer with its own QSA indexer and around an MoE

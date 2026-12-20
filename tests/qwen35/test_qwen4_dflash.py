@@ -10,9 +10,10 @@ import numpy as np
 import pytest
 
 from artlite.gguf_model import GGUFFile
-from artlite.model_config import DFlashConfig, qwen4_gguf, qwen_dflash_of
+from artlite.hf_model import open_weights
+from artlite.model_config import DFlashConfig, QwenConfig, qwen4_gguf, qwen_dflash_of
 from models.drafts import Planner
-from models.qwen35.qwen import Qwen
+from models.qwen35.qwen import Qwen, wide_tiles
 from models.sampling import Sampling
 from models.tokenizer import BpeTokenizer
 
@@ -115,6 +116,19 @@ def test_rounds() -> None:
     assert out == plain, next(i for i, (a, b) in enumerate(zip(out, plain, strict=True)) if a != b)
     assert m.overlay.SLOTS == 8
     assert (len(out) - 1) / rounds > 4.5, (len(out), rounds)
+
+
+def test_wide_tiles() -> None:
+    """A file whose experts' tiles have more than 16 rows (UD-IQ2_XS: IQ2_XS, IQ2_S, IQ3_XXS) drafts with its MTP block,
+    the DFlash2 drafter's design of 8 slots taking tiles of 16 rows at most; asked for, the drafter is refused."""
+    model = qwen4_gguf("UD-IQ2_XS")
+    _files()
+    require(model)
+    tiles = {q: wide_tiles(g, QwenConfig.from_gguf(g)) for q in ("UD-IQ2_XS", "UD-IQ4_XS")
+             for g in [open_weights(qwen4_gguf(q))]}
+    assert tiles == {"UD-IQ2_XS": ["IQ2_S", "IQ2_XS", "IQ3_XXS"], "UD-IQ4_XS": []}, tiles
+    with pytest.raises(ValueError, match="tiles of more than 16 rows"):
+        Qwen(model, spec_type="draft-dflash")
 
 
 def _row_bytes(raw: Any, s: int) -> bytes:
