@@ -17,6 +17,7 @@ import pytest
 from artlite.engram import Engram
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import qwen4_gguf
+from models.detokenizer import DATA
 from models.tokenizer import chat_prompt
 
 from ..common import essays
@@ -47,7 +48,8 @@ def model() -> Qwen4Ref:
 
 @functools.cache
 def chat() -> tuple[np.ndarray, Golden]:
-    tokens = np.asarray(llama_tokenize(MODEL, chat_prompt(GGUFFile(MODEL), CHAT)), np.int32)
+    # (the user's <|endoftext|> as the token, which a Qwen4 message never makes it: ``tokenizer.as_data``'s marks out)
+    tokens = np.asarray(llama_tokenize(MODEL, chat_prompt(GGUFFile(MODEL), CHAT).replace(DATA, "")), np.int32)
     return tokens, golden(MODEL, tokens, layers=(0, 1, 2, 3, 39, "g"), names=NAMES, logits="none")
 
 
