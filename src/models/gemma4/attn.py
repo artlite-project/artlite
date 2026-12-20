@@ -21,19 +21,18 @@ TOKENS = 2 * SLOTS  # token objects: t = SLOTS kind + a, of the sub-step from sl
 
 class GemmaAttn(Attn):
     """The attention cores' sizes for a Gemma model (head dims 256 and 512, 4 query heads per KV head on 8 columns), the
-    cache objects of ``a_bytes`` (one head_dim-512 K record each), K panels per record ``kp`` (2: hi + lo)."""
+    cache objects of 9216 bytes (one head_dim-512 K record each), K panels per record ``kp`` (2: hi + lo)."""
 
-    def __init__(self, cfg: object, *, a_bytes: int = 9216, c_len: int = 64, d_len: int = 128, kp: int = 2):
+    def __init__(self, cfg: object, *, kp: int = 2):
         hds = (cfg.head_dim_swa, cfg.head_dim_full)
         assert hds == (256, 512) and cfg.num_attention_heads == COLS and all(k == KV_HEADS for k in cfg.kv_heads), hds
-        assert a_bytes % (144 * 64) == 0
         # rotated pairs: every pair of a SWA head; the full layers' with a frequency factor of 1 (the others: 1e30)
         f = np.asarray(cfg.rope_freq_factors if cfg.rope_freq_factors is not None else np.ones(256))
         rot = (128, int((f[:256] < 1e10).sum()))
         assert rot[1] % 32 == 0 and np.all(f[:rot[1]] < 1e10) and np.all(f[rot[1]:256] > 1e10)
         super().__init__(hds=hds, rot=rot, chain=QH, heads=QH, kp=kp, qk_norm=True, v_norm=True, eps=cfg.rms_norm_eps,
-                         a_bytes=a_bytes, c_len=c_len)
-        assert self.d_len == d_len, (self.d_len, d_len)
+                         a_bytes=9216, c_len=64)
+        assert self.d_len == 128, self.d_len
         self.cfg = cfg
         self.window = cfg.sliding_window
 

@@ -17,7 +17,7 @@ Per-column rows (layer L, column c, KV head h = c / 4, j = c % 4; hd: the layer'
   32 zeros to elements 64 c ..; its tiles hold ``proj``'s columns 32 c .. at 64 c .. and zero weights between (the
   re-laid-out copy ``_slotted``: GGUF blocks of 32 columns, a zero block after each);
 - "lm": rows vocab / 8 c .. of the LM head (``token_embd``, tied);
-- "ple" (layer -1, before layer 0: the step's first phase), E2B / E4B: the per-layer projection
+- "ple" (layer -1, before layer 0: the step's first phase): the per-layer projection
   (``per_layer_model_proj``, BF16 in the files: a Q8_0 copy, ``_ple``), column c's rows the 32 c .. of each layer's
   per_layer_dim (the per-layer inputs its gate phases take), an even number of layers (a padding one: zero rows); the
   gate phases' first norm-weight object holds the column's 32 per_layer_proj_norm weights / sqrt(2) after [w1 | w_post]
@@ -85,6 +85,9 @@ class GemmaImage(RotatedImage, NormedImage):
         """tails: a PARO checkpoint's regions of the hidden's input as half regions (``PARO_TAILS``; False: padded to
         whole chunks, the tests' reference)."""
         cfg = cfg or GemmaConfig.from_gguf(gguf)
+        if cfg.per_layer_dim != COLS * PLE:  # (12B, 26B-A4B, 31B: none; their heads are not E4B's 8 and 2 KV either)
+            raise NotImplementedError(f"{gguf.path}: per-layer inputs of {cfg.per_layer_dim} dims (Artlite runs Gemma 4 "
+                                      f"E4B: {COLS * PLE})")
         H = cfg.hidden_size
         L0 = 0 if layers is None else layers[0]
         q0 = f"blk.{L0}.attn_q.weight"
@@ -95,9 +98,7 @@ class GemmaImage(RotatedImage, NormedImage):
                          vocab=cfg.vocab_size if vocab is None else vocab, max_rows=gemv.row_splits(kc // 256),
                          tails=PARO_TAILS if self.paro and tails else frozenset())
         assert self.vocab % (COLS * 16) == 0 and H % (COLS * 64) == 0
-        if cfg.per_layer_dim:
-            assert cfg.per_layer_dim == COLS * PLE, "per-layer inputs: 32 per column"
-            self._add(-1, "ple", [("ple", (self._ple(),), self.ple_rows())], H)
+        self._add(-1, "ple", [("ple", (self._ple(),), self.ple_rows())], H)
         for L in self.layers:
             if self.paro:
                 self._paro_layer(L)
@@ -129,7 +130,7 @@ class GemmaImage(RotatedImage, NormedImage):
         """(post norm, output scale) of the update that ends layer L."""
         b = f"blk.{L}."
         scale = b + "layer_output_scale.weight"
-        return (b + ("post_norm.weight" if self.cfg.per_layer_dim else "post_ffw_norm.weight"),
+        return (b + "post_norm.weight",
                 scale if scale in self.gguf else None)
 
     def norms(self, L: int, name: str) -> tuple[str | None, str | None, str | None]:
@@ -231,11 +232,9 @@ class GemmaImage(RotatedImage, NormedImage):
         self._norm(L, "gate_up")
         self._add(L, "gate_up", [("gu", (b + "ffn_gate.weight", b + "ffn_up.weight"), gate_up_rows(I, R))], H)
         self._add(L, "down", [("down", (b + "ffn_down.weight",), column_rows(H))], I)
-        if cfg.per_layer_dim:
-            assert cfg.per_layer_dim == COLS * 32, "per-layer inputs: 32 per column"
-            self._norm(L, "gate")
-            self._add(L, "gate", [("gate", (b + "inp_gate.weight",), column_rows(cfg.per_layer_dim))], H)
-            self._add(L, "proj", [("proj", (self._slotted(b + "proj.weight"),), column_rows(H))], COLS * SLOT)
+        self._norm(L, "gate")
+        self._add(L, "gate", [("gate", (b + "inp_gate.weight",), column_rows(cfg.per_layer_dim))], H)
+        self._add(L, "proj", [("proj", (self._slotted(b + "proj.weight"),), column_rows(H))], COLS * SLOT)
 
     # ------------------------------------------------------------------
     # PARO
@@ -263,15 +262,14 @@ class GemmaImage(RotatedImage, NormedImage):
         wp = (self._vec(post) if post else np.zeros(H, np.float32)).astype(bfloat16).view(np.uint8)
         objs = self._rot_objs[(L, name)]  # (COLS, objects, tile_bytes)
         assert RWS_AT + 2 * h8 <= RPL_AT, h8
-        pl = self._plw() if self.cfg.per_layer_dim else None
+        pl = self._plw()
         for c in range(COLS):
             g0, ng = self.r_groups(c)
             for k in range(-(-ng // 2)):
                 a, b = 2 * ROT * (g0 + 2 * k), 2 * ROT * min(g0 + 2 * k + 2, g0 + ng)
                 objs[c, k, RWP_AT:RWP_AT + b - a] = wp[a:b]
             objs[c, 0, RWS_AT:RWS_AT + 2 * h8] = wp[2 * h8 * c:2 * h8 * (c + 1)]
-            if pl is not None:  # (the pgate phase's per-layer inputs, ``decode.design``'s wpupd)
-                objs[c, 0, RPL_AT:RPL_AT + 4 * PLE] = pl[c]
+            objs[c, 0, RPL_AT:RPL_AT + 4 * PLE] = pl[c]  # (the pgate phase's per-layer inputs, ``decode.design``'s wpupd)
 
     def r_objects(self, c: int) -> int:
         """(PARO) The rotation A objects of column c in an R phase (``_r_data``): its groups'."""
@@ -301,11 +299,11 @@ class GemmaImage(RotatedImage, NormedImage):
         self._add(L, "up", [("up", (b + "ffn_up.weight",), column_rows(I))], H)
         self.rot_data(L, "rot_down", [(b + "ffn_down.weight", None, column_groups(0, I // COLS))])
         self._add(L, "down", [("down", (b + "ffn_down.weight",), column_rows(H))], I)
-        if cfg.per_layer_dim:  # (the per-layer input gate on the residual itself: no norm weight, no 1 / rms)
-            self._r_data(L, "rpgate", b + "inp_gate.weight", None, b + "post_ffw_norm.weight")
-            self._add(L, "pgate", [("pgate", (b + "inp_gate.weight",), column_rows(cfg.per_layer_dim))], H)
-            assert cfg.per_layer_dim == 2 * ROT, "proj's input: two rotation groups"
-            self.rot_data(L, "rot_proj", [(b + "proj.weight", None, [np.array([c % 2]) for c in range(COLS)])])
-            self._add(L, "proj", [("proj", (b + "proj.weight",), group_rows(column_rows(H), 16, self.kc // ROT // 2))],
-                      cfg.per_layer_dim, G=self.kc // ROT // 2)  # (K 256: row groups of 4 a tile row)
+        # (the per-layer input gate on the residual itself: no norm weight, no 1 / rms)
+        self._r_data(L, "rpgate", b + "inp_gate.weight", None, b + "post_ffw_norm.weight")
+        self._add(L, "pgate", [("pgate", (b + "inp_gate.weight",), column_rows(cfg.per_layer_dim))], H)
+        assert cfg.per_layer_dim == 2 * ROT, "proj's input: two rotation groups"
+        self.rot_data(L, "rot_proj", [(b + "proj.weight", None, [np.array([c % 2]) for c in range(COLS)])])
+        self._add(L, "proj", [("proj", (b + "proj.weight",), group_rows(column_rows(H), 16, self.kc // ROT // 2))],
+                  cfg.per_layer_dim, G=self.kc // ROT // 2)  # (K 256: row groups of 4 a tile row)
 

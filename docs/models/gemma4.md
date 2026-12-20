@@ -1,6 +1,7 @@
 # Gemma 4 on the NPU
 
-Gemma 4 E4B from a GGUF file, or z-lab's PARO checkpoint directory. The architecture is read from the file's metadata
+Gemma 4 E4B from a GGUF file, or z-lab's PARO checkpoint directory (the other sizes are refused: E2B's attention has
+one KV head, 12B, 26B-A4B and 31B more heads and no per-layer inputs). The architecture is read from the file's metadata
 (no `config.json`; a checkpoint's from its `config.json`, as llama.cpp's converter reads it), the tokenizer and the chat
 template from the file itself. Running it: [artlite-cli](../cli.md);
 default sampling: the model's (temperature 1.0, top-k 64, top-p 0.95).
@@ -31,9 +32,9 @@ tokens writes them instead; a prefill chunk's projection is a GEMM at its start)
 - Cores per column: the main core and its helper run the projections (Q4_0 / Q8_0 tiles on the
   MMUL), the attention core runs the attention of its KV head's chain and the KV cache.
 - The prompt runs on a prefill (`gemma4/prefill.py`, `GemmaPrefill`): chunks of up to 2016 tokens
-  through the 24 layers that own a KV cache (the others only read those caches), as GEMMs on the
-  same weights (`prefill/gemm.py`), norms, attention and per-layer-input operators,
-  writing the caches the decode continues from. A dispatch from layer 23 on (the layers after the
+  (the PARO checkpoint: 2048) through the 24 layers that own a KV cache (the others only read those
+  caches), as GEMMs on the same weights (`prefill/gemm.py`), norms, attention and per-layer-input
+  operators, writing the caches the decode continues from. A dispatch from layer 23 on (the layers after the
   prefill's, the LM head) finishes the prompt's last token.
 - A PARO checkpoint: its linears as 4-bit tiles of the checkpoint's size, each projection's input rotated as the
   checkpoint prescribes (its channel scales and Givens rounds, the norms' weights folded in): in a dispatch by rotation

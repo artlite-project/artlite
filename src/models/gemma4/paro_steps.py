@@ -103,11 +103,10 @@ class GemmaParo(RotatedOverlay):
         """The step's phases in order, from layer ``start`` on (``lm`` False: up to the last attention that writes a
         cache)."""
         cfg = self.cfg
-        out = [(-1, "ple")] if cfg.per_layer_dim and self.ple else []
+        out = [(-1, "ple")] if self.ple else []
         for L in self.layers[self.layers.index(self.start):]:
             own = cfg.kv_source(L) == L
-            out += [(L, n) for n in LAYER if (own or n not in ("rk", "rv", "k", "v"))
-                    and (cfg.per_layer_dim or n not in ("rpgate", "pgate", "rot_proj", "proj"))]
+            out += [(L, n) for n in LAYER if own or n not in ("rk", "rv", "k", "v")]
         if not lm:
             own = [L for L in self.layers if cfg.kv_source(L) == L]
             return out[:out.index((own[-1], "att")) + 1] if own else []
@@ -155,7 +154,7 @@ class GemmaParo(RotatedOverlay):
         if name == "rq":
             return self.hdr[(L, "gu")]
         if name == "rgate":
-            return self.hdr[(L, "pg")] if self.cfg.per_layer_dim else self.hdr[(self.next_layer(L), "qkv")]
+            return self.hdr[(L, "pg")]
         if name == "rpgate":
             nxt = self.next_layer(L)
             return self.hdr[(nxt, "qkv")] if nxt >= 0 else self.hdr[(-1, "lm")]
@@ -167,7 +166,7 @@ class GemmaParo(RotatedOverlay):
         L, name = phase
         if name == "o":
             return self.hdr[(L, "gu")]
-        if name == "down" and self.cfg.per_layer_dim:
+        if name == "down":
             return self.hdr[(L, "pg")]
         nxt = self.next_layer(L)
         return self.hdr[(nxt, "qkv")] if nxt >= 0 else self.hdr[(-1, "lm")]
@@ -189,23 +188,22 @@ class GemmaParo(RotatedOverlay):
 
     def paro_plan(self: "GemmaOverlay") -> None:
         """The inputs of the phases, the update regions (``hdr``), the R phases' metadata objects (``rmeta``)."""
-        cfg, H = self.cfg, self.H
+        H = self.H
         take = self._take
-        if cfg.per_layer_dim:  # (pgate's inputs gate_pitch apart: the per-layer projection's drains, ``_outputs``)
-            for L in self.layers:
-                self._add_inputs((L, "pgate"))
-            offs = [self.inp[(L, "pgate")][0].off for L in self.layers]
-            self.gate_pitch = rup(region_bytes(self.image.region(self.layers[0], "pgate").K_in))
-            assert offs == [offs[0] + i * self.gate_pitch for i in range(len(offs))]
-            if len(offs) % 2:
-                take("ACT", self.gate_pitch)  # (the padding layer's rows: a sink)
+        for L in self.layers:  # (pgate's inputs gate_pitch apart: the per-layer projection's drains, ``_outputs``)
+            self._add_inputs((L, "pgate"))
+        offs = [self.inp[(L, "pgate")][0].off for L in self.layers]
+        self.gate_pitch = rup(region_bytes(self.image.region(self.layers[0], "pgate").K_in))
+        assert offs == [offs[0] + i * self.gate_pitch for i in range(len(offs))]
+        if len(offs) % 2:
+            take("ACT", self.gate_pitch)  # (the padding layer's rows: a sink)
         self.hdr = {}
         self.rmeta: dict[tuple[int, str], int] = {}
         reads: dict[tuple[int, str], list[tuple[int, str]]] = {}  # (an update region's R phases)
         for L, name in self.phases():
             if name in R_OF:
                 reads.setdefault((L, HDR[name]), []).append((L, name))
-        hdrs = [(L, h) for L in self.layers for h in (("qkv", "gu", "pg") if cfg.per_layer_dim else ("qkv", "gu"))]
+        hdrs = [(L, h) for L in self.layers for h in ("qkv", "gu", "pg")]
         for key in [*hdrs, (-1, "lm")]:  # (its R phases' metadata objects before it: ``r_fills``)
             for phase in reads.get(key, ()):
                 self.rmeta[phase] = take("ACT", COLS * R_META)

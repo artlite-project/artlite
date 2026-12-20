@@ -8,7 +8,7 @@ A chunk of T tokens (``SIZES``: multiples of 288) runs layer-major in S = T / ``
 layer runs over the sub-chunks back to back on buffer slices ``SUB`` tokens apart (consecutive runs of one operator
 share its configuration: a ConfigureOp per layer and operator), the flash attention once over the whole chunk.
 The residual stream x is fp32 (PX, ``prefill.norm.ResidualNormOperator``). The chunk starts with the per-layer
-projection of the embeddings (E2B / E4B: ``ple``, the decode image's Q8_0 copy, the own-cache layers' rows) on x's
+projection of the embeddings (``ple``, the decode image's Q8_0 copy, the own-cache layers' rows) on x's
 panels (PXR: a ``plain`` norm of a zero delta, x unchanged) -> PP. Per layer L (the decode's order):
 
 - qkv GEMM (``prefill.gemm``) of xn (the norm's bfp16 panels) -> G; the attention prep of the layer kind
@@ -107,7 +107,6 @@ class GemmaPrefill(ChunkPrefill):
         if self.paro:
             self._paro_init()
             return
-        assert cfg.per_layer_dim == COLS * 32, "per-layer inputs: 32 per column"
         own = [L for L in ov.layers if cfg.kv_source(L) == L]
         assert own == ov.layers[:len(own)], "the own-cache layers first"
         self.layers = self.kv_layers = own
@@ -293,7 +292,6 @@ class GemmaPrefill(ChunkPrefill):
             for n in NORMS:
                 self.np_off[(L, n)] = k * 16 * H
                 k += 1
-        self.np_bytes = k * 16 * H
         self.prm_off = {L: i * 4096 for i, L in enumerate(self.layers)}
         self.ro_off: dict[tuple[int, str], int] = {}  # (the rotations' objects in RO: a copy's groups after another's)
         k = 0
@@ -407,7 +405,6 @@ class GemmaPrefill(ChunkPrefill):
             for n in NORMS:
                 self.np_off[(L, n)] = k * 16 * H
                 k += 1
-        self.np_bytes = k * 16 * H
         self.prm_off = {L: i * 4096 for i, L in enumerate(self.layers)}  # (the preps' parameter objects)
 
     def _np(self, key: object, op: object) -> str:

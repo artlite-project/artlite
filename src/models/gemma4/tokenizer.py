@@ -144,8 +144,8 @@ class GemmaTokenizer:
                 out += self.tokens[i].replace(SPACE, " ").encode("utf-8")
         return bytes(out)
 
-    def decode(self, ids: list[int], *, special: bool = False) -> str:
-        return self.decode_bytes(ids, special=special).decode("utf-8", errors="replace")
+    def decode(self, ids: list[int]) -> str:
+        return self.decode_bytes(ids).decode("utf-8", errors="replace")
 
 
 def chat_prompt(gguf: GGUFFile, messages: list[dict[str, object]], *, enable_thinking: bool = False,

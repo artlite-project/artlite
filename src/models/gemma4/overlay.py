@@ -3,7 +3,7 @@ slots, the step.
 
 Per step (one dispatch; the weights stream once for all slots) the columns read the token objects (``attn``: per
 layer kind and sub-step its positions and cache ranges, the RoPE tables) and the slots' residual slices (F_LOADR: the
-embeddings, fp32); E2B / E4B then run the per-layer projection of the embeddings ("ple": column c's rows the 32 c .. of
+embeddings, fp32); then they run the per-layer projection of the embeddings ("ple": column c's rows the 32 c .. of
 each layer's 256, ``image``), its rows drained as p into the gate phases' metadata objects [p: slot][256] (one BD per
 column: the gate input regions sit ``gate_pitch`` apart; e, the host's per-layer token rows sqrt(256 / 2), in the
 other half), from which each gate phase completes its column's per-layer inputs (``decode.protocol.F_PLI``; a step
@@ -82,7 +82,7 @@ from artlite.gguf_model import GGUFFile
 from artlite.model_config import GemmaConfig
 from artlite.operators.design import COLS
 from artlite.operators.util import bf16_bits, bf16_value, rup
-from artlite.overlay import Sequence, WeightBuffer
+from artlite.overlay import Sequence
 
 from . import attn as AT
 from .decode import GemmaDecodeOperator
@@ -90,7 +90,7 @@ from .image import PLE, TILE_BYTES, GemmaImage
 from .paro_steps import GemmaParo
 
 PHASES = ("qkv", "att", "o", "gate_up", "down", "gate", "proj")
-PLE_PHASE = (-1, "ple")  # (E2B / E4B: the per-layer projection, the step's first phase)
+PLE_PHASE = (-1, "ple")  # (the per-layer projection, the step's first phase)
 GUARD = 16  # cache groups before a sliding-window cache's first one (the prefill attention reads its window's 16
 # groups before a position from there on, also before position 0: positions it masks)
 KV_PAD = 2048  # positions past the caches (the last layer's): the prefill's sub-chunk slices of a cache
@@ -100,7 +100,7 @@ class GemmaOverlay(GemmaParo, AttentionOverlay):
     """A Gemma 4 GGUF model on its decode overlay. ``layers``: the layers to run (default: all; tests run slices; the
     first one reads x), ``vocab``: LM rows (default: the vocabulary), ``max_positions``: the full-attention caches'
     capacity, ``kv_k``: the caches' K precision ("hilo": bfp16 hi + lo blocks; "single": one block per 8 dims),
-    ``weights``: the image's buffer allocated ahead, ``sequences``: the sequences whose caches the device holds
+    ``sequences``: the sequences whose caches the device holds
     (``ModelOverlay.select``). Two cache kinds (sliding-window: 0, full: 1); a layer without K / V projections reads the
     cache of the last layer of its kind that has them."""
 
@@ -110,9 +110,8 @@ class GemmaOverlay(GemmaParo, AttentionOverlay):
     PACK_THREADS = 8  # (the image and the drafter's: ``NpuGemma`` packs them at load)
 
     def __init__(self, gguf: GGUFFile, *, layers: list[int] | None = None, vocab: int | None = None,
-                 max_positions: int = 4096, kv_k: str = "hilo", weights: WeightBuffer | None = None,
-                 sequences: int = 1):
-        super().__init__(gguf, layers=layers, vocab=vocab, kv_k=kv_k, weights=weights, sequences=sequences)
+                 max_positions: int = 4096, kv_k: str = "hilo", sequences: int = 1):
+        super().__init__(gguf, layers=layers, vocab=vocab, kv_k=kv_k, weights=None, sequences=sequences)
         cfg, img = self.cfg, self.image
         assert self.T == TILE_BYTES
         self.at = at = AT.GemmaAttn(cfg, kp=self.kp)
@@ -150,9 +149,8 @@ class GemmaOverlay(GemmaParo, AttentionOverlay):
         cache)."""
         if self.paro:
             return self.paro_phases(lm)
-        out = [(L, n) for L in self.layers if L >= self.start for n in PHASES
-               if n not in ("gate", "proj") or self.cfg.per_layer_dim]
-        out = [PLE_PHASE, *out] if self.cfg.per_layer_dim and self.ple else out
+        out = [(L, n) for L in self.layers if L >= self.start for n in PHASES]
+        out = [PLE_PHASE, *out] if self.ple else out
         if not lm:
             own = [L for L in self.layers if self.cfg.kv_source(L) == L]
             return out[:out.index((own[-1], "att")) + 1] if own else []
@@ -172,7 +170,7 @@ class GemmaOverlay(GemmaParo, AttentionOverlay):
 
     def prepare(self, S: int, logits: bool = True, start: int | None = None, *, position: int = 0) -> None:
         """(the steps from the first layer: with and without the per-layer projection)"""
-        both = self.cfg.per_layer_dim and start in (None, self.layers[0])
+        both = start in (None, self.layers[0])
         for self.ple in (True, False) if both else (True,):
             super().prepare(S, logits, start, position=position)
         self.ple = True
@@ -190,7 +188,7 @@ class GemmaOverlay(GemmaParo, AttentionOverlay):
         self.loadr = take("ACT", COLS * SLOTS * XB)
         if self.paro:
             self.paro_plan()
-        elif cfg.per_layer_dim:  # (the gate inputs gate_pitch apart: the per-layer projection's drains, ``_outputs``)
+        else:  # (the gate inputs gate_pitch apart: the per-layer projection's drains, ``_outputs``)
             for L in self.layers:
                 self._add_inputs((L, "gate"), post=True)
             offs = [self.inp[(L, "gate")][0].off for L in self.layers]
@@ -353,11 +351,11 @@ class GemmaOverlay(GemmaParo, AttentionOverlay):
     # Run
     # ------------------------------------------------------------------
 
-    def step(self, x: np.ndarray, e: np.ndarray | None, position: int | tuple[Part, ...], *, logits: bool = True,
+    def step(self, x: np.ndarray, e: np.ndarray, position: int | tuple[Part, ...], *, logits: bool = True,
              start: int | None = None, emb: np.ndarray | None = None, p: np.ndarray | None = None
              ) -> np.ndarray | None:
         """One step of S = len(x) <= 4 token slots: x (S, hidden) the scaled embeddings, e (S, layers, per_layer_dim)
-        the model's per-layer token rows times sqrt(per_layer_dim / 2) (``GemmaHost.layer_rows``; E2B / E4B), at positions
+        the model's per-layer token rows times sqrt(per_layer_dim / 2) (``GemmaHost.layer_rows``), at positions
         position .. position + S - 1 of the selected sequence (the positions before are cached), or of several
         sequences' slots: ``position`` their parts (``decode.step.Part``: the rows in the parts' order, each sequence's
         rows at that sequence's next positions; from the first layer). Returns the raw logits (S, vocab) bf16 (before
@@ -380,10 +378,9 @@ class GemmaOverlay(GemmaParo, AttentionOverlay):
         act = dev.view("ACT")
         if start != self.layers[0]:  # (res: what the header scales back to x, with the scale's bf16 bits as M_SCALE)
             x = x / bf16_value(self.r_scale(start, "rq") if self.paro else self._scale(start, "qkv"))
-        xf = x
-        self._write_loadr(xf)
+        self._write_loadr(x)
         sp = packed_slots(S)
-        xi = interleave(xf, sp).view(np.uint8).reshape(-1)
+        xi = interleave(x, sp).view(np.uint8).reshape(-1)
         if self.paro:  # (the first update's region: r = x, v and the partial sums 0)
             h0 = self.hdr[(start, "qkv")] + XB + XPAY
             act[h0 - XPAY:h0] = 0
@@ -398,11 +395,10 @@ class GemmaOverlay(GemmaParo, AttentionOverlay):
         if start != self.layers[0] or self.paro:
             hx[:, 0] = 0
         dev.flush("ACT", h0 - XPAY, XPAY + 4 * sp * H)
-        self.ple = p is None or not self.cfg.per_layer_dim or start != self.layers[0]
-        if self.cfg.per_layer_dim:
-            if self.ple:
-                self._write_input(self.inp[PLE_PHASE][0], interleave(emb, sp).view(np.uint8).reshape(-1))
-            self._write_pe(np.asarray(e, np.float32).reshape(S, -1, self.cfg.per_layer_dim), None if self.ple else p)
+        self.ple = p is None or start != self.layers[0]
+        if self.ple:
+            self._write_input(self.inp[PLE_PHASE][0], interleave(emb, sp).view(np.uint8).reshape(-1))
+        self._write_pe(np.asarray(e, np.float32).reshape(S, -1, self.cfg.per_layer_dim), None if self.ple else p)
         return self._run(S, position, logits)
 
     def _pe_index(self) -> np.ndarray:

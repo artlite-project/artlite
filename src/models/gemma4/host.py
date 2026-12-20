@@ -1,5 +1,5 @@
-"""What the host computes for Gemma 4 on the NPU: the scaled token embeddings and the per-layer token rows (E2B / E4B:
-the per-layer inputs then come from the NPU's projection, ``gemma4.overlay``, ``gemma4.prefill``), from the GGUF
+"""What the host computes for Gemma 4 on the NPU: the scaled token embeddings and the per-layer token rows (the
+per-layer inputs then come from the NPU's projection, ``gemma4.overlay``, ``gemma4.prefill``), from the GGUF
 file's tensors (llama.cpp's ``src/models/gemma4.cpp``).
 
 ``GemmaHost`` reads matrices dequantized to fp32 on first use, embedding rows by a lookup in the mapped file

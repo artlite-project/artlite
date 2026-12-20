@@ -72,7 +72,7 @@ class GemmaNpuRef(GemmaCpu):
         f = np.asarray(cfg.rope_freq_factors) if cfg.rope_freq_factors is not None else np.ones(hds[1] // 2)
         rot = {True: hds[0] // 2, False: int((f[:hds[1] // 2] < 1e10).sum())}
         x = self.embed(tokens)
-        pli = self.npu_pli(tokens, x) if cfg.per_layer_dim else None
+        pli = self.npu_pli(tokens, x)
         r, v = x.clone(), None
         prev: tuple[torch.Tensor, float] | None = None  # (post norm weight, scale) of the update that ends a layer
         self.caches: dict[int, AttentionRef] = {}
@@ -111,13 +111,10 @@ class GemmaNpuRef(GemmaCpu):
             gate, up = self.mv(b + "ffn_gate.weight", xin) * sc, self.mv(b + "ffn_up.weight", xin) * sc
             h = trace.setdefault(f"h.{layer}", bf(gelu(bf(gate)) * up))
             v = trace.setdefault(f"down.{layer}", self.mv(b + "ffn_down.weight", h))
-            if cfg.per_layer_dim:
-                r, xin, _ = self.header(r, v, self.mat(b + "post_ffw_norm.weight"), 1.0, None, False)
-                g = bf(bf(gelu(bf(self.mv(b + "inp_gate.weight", xin)))) * pli[:, layer])
-                v = trace.setdefault(f"proj.{layer}", self.mv(b + "proj.weight", g))
-                prev = (self.mat(b + "post_norm.weight"), scal(b + "layer_output_scale.weight"))
-            else:
-                prev = (self.mat(b + "post_ffw_norm.weight"), scal(b + "layer_output_scale.weight"))
+            r, xin, _ = self.header(r, v, self.mat(b + "post_ffw_norm.weight"), 1.0, None, False)
+            g = bf(bf(gelu(bf(self.mv(b + "inp_gate.weight", xin)))) * pli[:, layer])
+            v = trace.setdefault(f"proj.{layer}", self.mv(b + "proj.weight", g))
+            prev = (self.mat(b + "post_norm.weight"), scal(b + "layer_output_scale.weight"))
         r, xin, sc = self.header(r, v, prev[0], prev[1], self.mat("output_norm.weight"), True)
         trace["r"] = r
         lm = torch.from_numpy(self.gguf.rows("token_embd.weight", list(range(self.vocab))))

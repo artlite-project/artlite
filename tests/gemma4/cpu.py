@@ -99,12 +99,10 @@ class GemmaCpu(GemmaHost):
         """(T, hidden): the token embeddings * sqrt(hidden)."""
         return torch.from_numpy(super().embed(tokens))
 
-    def per_layer_inputs(self, tokens: list[int], x: torch.Tensor) -> torch.Tensor | None:
+    def per_layer_inputs(self, tokens: list[int], x: torch.Tensor) -> torch.Tensor:
         """(T, layers, per_layer_dim): (RMSNorm(per_layer_model_proj @ x / sqrt(hidden)) +
         sqrt(per_layer_dim) * per_layer_token_embd[token]) / sqrt(2)."""
         cfg = self.cfg
-        if not cfg.per_layer_dim:
-            return None
         T, n, d = len(tokens), cfg.num_hidden_layers, cfg.per_layer_dim
         proj = (self.mm("per_layer_model_proj.weight", x) / math.sqrt(cfg.hidden_size)).view(T, n, d)
         proj = self.norm(proj, "per_layer_proj_norm.weight")
@@ -180,7 +178,7 @@ class GemmaCpu(GemmaHost):
         state.keys[layer] = k if p0 == 0 else torch.cat([state.keys[layer][:, :p0], k], 1)
         state.values[layer] = v if p0 == 0 else torch.cat([state.values[layer][:, :p0], v], 1)
 
-    def layer(self, layer: int, x: torch.Tensor, pli: torch.Tensor | None, state: GemmaState, p0: int,
+    def layer(self, layer: int, x: torch.Tensor, pli: torch.Tensor, state: GemmaState, p0: int,
               trace: dict[str, torch.Tensor] | None = None) -> torch.Tensor:
         """One layer on x (T, hidden). trace: every sub-layer output by name (``o.3``: the O
         projection of layer 3 before its norm, ...)."""
@@ -199,9 +197,8 @@ class GemmaCpu(GemmaHost):
         h = keep("h", self.gelu(self.mm(pfx + "ffn_gate.weight", xn)) * self.mm(pfx + "ffn_up.weight", xn))
         d = keep("down", self.mm(pfx + "ffn_down.weight", h))
         x = keep("ffn_out", self.norm(d, pfx + "post_ffw_norm.weight") + x)
-        if pli is not None:
-            g = keep("gate", self.gelu(self.mm(pfx + "inp_gate.weight", x)) * pli[:, layer])
-            x = x + self.norm(keep("proj", self.mm(pfx + "proj.weight", g)), pfx + "post_norm.weight")
+        g = keep("gate", self.gelu(self.mm(pfx + "inp_gate.weight", x)) * pli[:, layer])
+        x = x + self.norm(keep("proj", self.mm(pfx + "proj.weight", g)), pfx + "post_norm.weight")
         if pfx + "layer_output_scale.weight" in self.gguf:
             x = x * self.mat(pfx + "layer_output_scale.weight")
         return keep("l_out", x)

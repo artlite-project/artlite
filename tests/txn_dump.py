@@ -327,10 +327,10 @@ def _gemma(path: str) -> Callable[[Callable[[object], _Log]], None]:
         ov = GemmaOverlay(GGUFFile(path), max_positions=4096 + BATCH)
         log = attach(ov.op)
         rng = np.random.default_rng(1)
-        e_shape = (len(ov.layers), ov.cfg.per_layer_dim) if getattr(ov.cfg, "per_layer_dim", 0) else None
+        e_shape = (len(ov.layers), ov.cfg.per_layer_dim)
 
         def step(x: np.ndarray, p: int, lg: bool) -> None:
-            e = rng.standard_normal((x.shape[0], *e_shape)).astype(np.float32) if e_shape else None
+            e = rng.standard_normal((x.shape[0], *e_shape)).astype(np.float32)
             ov.step(x, e, p, logits=lg)
 
         _run_plain(ov, log, step, lm=False)

@@ -25,13 +25,13 @@ from .image import KC, KC_PARO, PARO_FORMATS, TILE_BYTES
 
 class GemmaDecodeOperator(AttentionDecodeOperator):
     """The Gemma decode overlay design (module docstring): ``hidden``, ``rows``: {format: rows per tile} (Q4_0 32, Q8_0
-    16; ``paro``: P4_128 16, Q4_0 16, Q8_0 8); ``attn``: the attention cores' shapes (None: without)."""
+    16; ``paro``: P4_128 16, Q4_0 16, Q8_0 8); ``attn``: the attention cores' shapes."""
 
     PREFIX = "g4d"
     CHAIN = AT.QH
 
-    def __init__(self, *, hidden: int, rows: dict[str, int], eps: float = 1e-6, attn: AT.GemmaAttn | None = None,
-                 win: str = "", paro: bool = False):
+    def __init__(self, *, hidden: int, rows: dict[str, int], eps: float, attn: AT.GemmaAttn, win: str = "",
+                 paro: bool = False):
         if paro:
             assert set(rows) <= set(PARO_FORMATS), rows
             super().__init__(attn=attn, hidden=hidden, rows=rows, tile_bytes=TILE_BYTES, eps=eps, nsb=KC_PARO // 256,

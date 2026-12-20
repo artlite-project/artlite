@@ -3,7 +3,7 @@
 A decode dispatch runs up to four consecutive tokens on one stream of the weights
 (``models.gemma4.overlay.GemmaOverlay``, the decode overlay): every layer's projections and the LM head on
 the main and helper cores, the attention and the KV cache on the attention cores. A prompt runs in chunks of up to
-2048 tokens through the prefill (``models.gemma4.prefill.GemmaPrefill``: GEMMs on the same weight image,
+2016 tokens (a PARO checkpoint: 2048) through the prefill (``models.gemma4.prefill.GemmaPrefill``: GEMMs on the same weight image,
 its caches the decode's), only the layers that own a KV cache (24 of E4B's 42: the others read the caches of layers
 22 / 23); its last token runs as a decode step (the logits). The host reads what enters them - the tokens' embedding
 rows and per-layer embedding rows (a decode step's per-layer inputs: the NPU projects the embeddings, ``GemmaOverlay``;
@@ -141,11 +141,10 @@ class NpuGemma(OverlayModel):
         if self.drafter is not None:
             self.drafter.reset()
 
-    def inputs(self, tokens: list[int]) -> tuple[np.ndarray, np.ndarray | None]:
+    def inputs(self, tokens: list[int]) -> tuple[np.ndarray, np.ndarray]:
         """What a decode step needs of its tokens: their scaled embeddings (n, hidden) as bf16 values, and their
-        per-layer token rows (n, layers, per_layer_dim; ``GemmaHost.layer_rows``) or None."""
-        e = self.host.layer_rows(tokens) if self.cfg.per_layer_dim else None
-        return self.host.embed(tokens).astype(bfloat16).astype(np.float32), e
+        per-layer token rows (n, layers, per_layer_dim; ``GemmaHost.layer_rows``)."""
+        return self.host.embed(tokens).astype(bfloat16).astype(np.float32), self.host.layer_rows(tokens)
 
     def _step_inputs(self, tokens: list[int]) -> tuple:
         return self.inputs(tokens)
@@ -173,23 +172,23 @@ class NpuGemma(OverlayModel):
         """(a step of tokens whose per-layer projections are kept writes them instead of projecting the embeddings,
         ``GemmaOverlay.step(p=)``: 0.6 ms less; one that projects keeps its tokens'; with a drafter, a step with
         logits keeps its residual streams: ``hidden_state``)"""
-        p = self._kept_p(tokens) if self.cfg.per_layer_dim else None
+        p = self._kept_p(tokens)
         out = super().steps(tokens, logits=logits, **({"p": p} if p is not None else {}), **step)
         t0 = time.perf_counter()
         ov, n = self.overlay, len(tokens)
-        self._took(tokens, (ov.read_p(n) if self.cfg.per_layer_dim and ov.ple else None,
+        self._took(tokens, (ov.read_p(n) if ov.ple else None,
                             ov.residuals(n) if logits and self.drafter is not None else None))
         self.t_host += time.perf_counter() - t0
         return out
 
     def _step_kw(self, tokens: list[int]) -> dict[str, object]:
-        return {"p": self._kept_p(tokens)} if self.cfg.per_layer_dim else {}
+        return {"p": self._kept_p(tokens)}
 
     def _tapped(self, S: int) -> tuple:
         """(the slots' per-layer projections where the step projected them, bf16 bits; with a drafter their residual
         streams after the last layer)"""
         ov = self.overlay
-        return (ov.read_p(S) if self.cfg.per_layer_dim and ov.ple else None,
+        return (ov.read_p(S) if ov.ple else None,
                 ov.residuals(S) if self.drafter is not None else None)
 
     def _took(self, tokens: list[int], taken: tuple) -> None:
@@ -199,21 +198,15 @@ class NpuGemma(OverlayModel):
         if resid is not None:
             self._resid = resid
 
-    def chunk_inputs(self, tokens: list[int]) -> tuple[np.ndarray, np.ndarray | None]:
-        """A prefill chunk's inputs: the scaled embeddings (n, hidden) and the per-layer token rows (n, the prefill's
-        layers, dim; ``GemmaHost.layer_rows``), bf16 values."""
-        return self.host.embed(tokens).astype(bfloat16), self._layer_rows(tokens)
-
-    def _layer_rows(self, tokens: list[int]) -> np.ndarray | None:
-        if not self.cfg.per_layer_dim:
-            return None
+    def _layer_rows(self, tokens: list[int]) -> np.ndarray:
         return self.host.layer_rows(tokens, len(self.prefill.layers)).astype(bfloat16)
 
     def _chunk_inputs(self, tokens: list[int], *, first: bool) -> tuple:
-        """(the first chunk: its per-layer token rows on the worker thread while its first operators run)"""
-        if not first:
-            return self.chunk_inputs(tokens)
-        return self.host.embed(tokens).astype(bfloat16), self._pool.submit(self._layer_rows, tokens)
+        """A prefill chunk's inputs: the scaled embeddings (n, hidden) and the per-layer token rows (n, the prefill's
+        layers, dim; ``GemmaHost.layer_rows``), bf16 values (the first chunk: its rows on the worker thread while its
+        first operators run)."""
+        x = self.host.embed(tokens).astype(bfloat16)
+        return x, self._pool.submit(self._layer_rows, tokens) if first else self._layer_rows(tokens)
 
     def _chunk_logits(self, token: int, n: int) -> np.ndarray:
         """(a step from the prefill's last layer on - the layers that share a KV cache, the LM head: 19 of E4B's 42

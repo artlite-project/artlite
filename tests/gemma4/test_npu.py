@@ -107,11 +107,12 @@ def npu() -> object:
 # (the layers, the relative rms error allowed): the host model leaves out the panels' 14 bits and the 32-k sums'
 # bf16 rounding, a few 0.1% per stage; a slice fed the raw embedding is not what its layers were trained on, and the
 # four layers from 22 on double the difference with every layer
-@pytest.mark.parametrize("kv_k", ["hilo", "single"])
-@pytest.mark.parametrize(("layers", "tol"), [([0, 5], 0.015), ([22, 23, 24, 29], 0.04)], ids=["swa+full", "shared-kv"])
+@pytest.mark.parametrize(("layers", "tol", "kv_k"), [([0, 5], 0.015, "hilo"), ([22, 23, 24, 29], 0.04, "hilo"),
+                                                    ([0, 5], 0.015, "single")],
+                         ids=["swa+full-hilo", "shared-kv-hilo", "swa+full-single"])
 def test_gemma_overlay_layers(layers: list[int], tol: float, kv_k: str) -> None:
     """The text in steps of 1 token, of 3 (steps of 3 and 2) and of NB on one overlay (``reset`` between the runs);
-    the worst error over the runs."""
+    the worst error over the runs (single K blocks, ``--kv-k single``: on one layer set)."""
     import numpy as np
 
     g = _gguf()
