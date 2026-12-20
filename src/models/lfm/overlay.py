@@ -353,13 +353,9 @@ class LfmOverlay(AttentionOverlay):
         self._convs[self.seq if seq is None else seq] = (p, S)
 
     @property
-    def conv_p(self) -> int:
-        """The selected sequence's conv histories: the first position of their last step."""
-        return self._convs[self.seq][0]
-
-    @property
     def conv_s(self) -> int:
-        """The selected sequence's conv histories: the slots of their last step (0: their base is before ``conv_p``)."""
+        """The selected sequence's conv histories: the slots of their last step (0: their base is before that step's
+        first position)."""
         return self._convs[self.seq][1]
 
     def conv_at(self, p: int) -> None:
@@ -418,10 +414,9 @@ class LfmOverlay(AttentionOverlay):
         if self._metas_s != (S, self.start):
             self._metas(S)
         act = self.dev.view("ACT")
-        xf = x
-        self._write_loadr(xf)
+        self._write_loadr(x)
         sp = packed_slots(S)
-        xi = interleave(xf, sp).view(np.uint8).reshape(-1)
+        xi = interleave(x, sp).view(np.uint8).reshape(-1)
         first = self.phases()[0]
         self._write_input(self.inp[first][0], xi)  # (the first layer's input: a plain one)
         h0 = self.inp[self.first_header][0].off + XB + XPAY  # (the first header's r slots: x)
@@ -471,8 +466,8 @@ class LfmOverlay(AttentionOverlay):
             out.append(rows.view(np.uint16).reshape(CV.HIST, CH))
         return np.ascontiguousarray(np.concatenate(out, 1)).view(bfloat16).astype(np.float32)
 
-    def lm_input(self, slot: int = 0) -> tuple[np.ndarray, np.ndarray, float]:
-        """The LM header's input of the last step, of a slot (a step without the LM head too: the last layer's FFN drains
+    def lm_input(self) -> tuple[np.ndarray, np.ndarray, float]:
+        """The LM header's input of the last step, of slot 0 (a step without the LM head too: the last layer's FFN drains
         v and its partial sums there, its header r): v, r (bf16 values as fp32) and v's sum of squares (the columns'
         partial sums, fp32: the header's 1 / rms(v)). Its update r + v / rms(v) w_post, output-normed, is the LM head's
         input (``models.lfm.lfm.NpuLfm.audio_step``)."""
@@ -481,9 +476,9 @@ class LfmOverlay(AttentionOverlay):
         self.dev.fetch("ACT", o, XPAY + 4 * sp * self.H)
         act = self.dev.view("ACT")
         ps = act[o:o + 4 * COLS * SLOTS * 8].view(np.float32).reshape(COLS, SLOTS, 8)  # ([column][slot][8 lanes])
-        x = act[o + XPAY:o + XPAY + 4 * sp * self.H].view(np.uint16).reshape(self.H // 8, 2, sp, 8)[:, :, slot]
+        x = act[o + XPAY:o + XPAY + 4 * sp * self.H].view(np.uint16).reshape(self.H // 8, 2, sp, 8)[:, :, 0]
         v, r = (np.ascontiguousarray(x[:, i]).reshape(-1).view(bfloat16).astype(np.float32) for i in range(2))
-        return v, r, float(ps[:, slot].sum(dtype=np.float32))
+        return v, r, float(ps[:, 0].sum(dtype=np.float32))
 
 
 __all__ = ["KV_PAD", "LfmOverlay"]

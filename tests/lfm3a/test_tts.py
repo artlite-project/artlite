@@ -58,7 +58,7 @@ def test_tts(app: tuple[Lfm, object]) -> None:
     outs = []
     for seed in (1, 2, 1):
         st = S.SpeechStats()
-        y = np.concatenate(list(m.tts(TEXT, seed=seed, stats=st)))
+        y = np.concatenate(list(m.tts(TEXT, voice="female", language="en", seed=seed, max_frames=512, stats=st)))
         assert 2.5 * words <= st.frames <= 8 * words and y.size == st.frames * S.FRAME_SAMPLES
         outs.append(y)
     assert np.array_equal(outs[0], outs[2]) and not np.array_equal(outs[0], outs[1])

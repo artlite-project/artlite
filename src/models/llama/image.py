@@ -52,16 +52,16 @@ from artlite.prefill.gemm import pair_tails
 
 KC = 1024  # K chunk of a tile
 NORMS = {"qkv": "attn_norm", "gate_up": "ffn_norm"}  # a layer's normed phases: their RMSNorm weights
-TAILS = frozenset({"qkv", "gate_up", "lm"})  # (``tails``: the regions of the hidden's input)
+TAILS = frozenset({"qkv", "gate_up", "lm"})  # (``TileImage(tails=)``: the regions of the hidden's input)
 
 
 class LlamaImage(RotatedImage, NormedImage):
     """The weight image of a Llama GGUF file (layers: the layers to lay out, default all; vocab: LM rows, default the
-    padded vocabulary; tile_bytes: the object size, default chosen from the file's formats; tails: the hidden's regions
-    half regions where it is half a chunk short, pairs: their pairs of row tiles, module docstring)."""
+    padded vocabulary; pairs: the half regions' pairs of row tiles, module docstring). The object size is chosen from
+    the file's formats; ``TAILS``: the hidden's regions, half regions where it is half a chunk short."""
 
     def __init__(self, gguf: GGUFFile, cfg: LlamaConfig | None = None, *, layers: list[int] | None = None,
-                 vocab: int | None = None, tile_bytes: int = 0, tails: bool = True, pairs: bool = True):
+                 vocab: int | None = None, pairs: bool = True):
         cfg = cfg or LlamaConfig.from_gguf(gguf)
         H, I = cfg.hidden_size, cfg.intermediate_size
         if vocab is None:
@@ -69,8 +69,7 @@ class LlamaImage(RotatedImage, NormedImage):
         self.paired = pairs
         L0 = (list(range(cfg.num_hidden_layers)) if layers is None else layers)[0]
         self.paro = isinstance(gguf.tensor(f"blk.{L0}.attn_q.weight"), ParoTensor)  # (module docstring)
-        super().__init__(gguf, cfg, layers=layers, kc=KC, payload=MAX_K, tile_bytes=tile_bytes, vocab=vocab,
-                         tails=TAILS if tails else frozenset())
+        super().__init__(gguf, cfg, layers=layers, kc=KC, payload=MAX_K, tile_bytes=0, vocab=vocab, tails=TAILS)
         assert cfg.num_key_value_heads == COLS, f"one KV head per column: {cfg.num_key_value_heads} KV heads"
         assert H % (COLS * 64) == 0 and I % (COLS * 64) == 0 and self.vocab % COLS == 0
         self._rot_init()

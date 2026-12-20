@@ -63,6 +63,7 @@ SAMPLING = {"temp": 0.1, "top_k": 50, "penalty_repeat": 1.1}
 # served at; its mmproj's maximum is LFM3-VL's)
 D1_IMAGE_TOKENS = 1600
 KEEP_VIDEOS = 2  # (videos whose sequences are kept)
+REPLY_FRAMES = 2048  # (a spoken reply's speech frames at most: ``speech.interleave``)
 
 
 class NpuLfm(OverlayModel):
@@ -127,10 +128,10 @@ class NpuLfm(OverlayModel):
         return self.hidden_after(), None if out is None else self.cap(out[0])
 
     @alone
-    def hidden_after(self, slot: int = 0) -> np.ndarray:
-        """The hidden state (hidden,) fp32 after a slot of the last step, with or without the LM head (module
+    def hidden_after(self) -> np.ndarray:
+        """The hidden state (hidden,) fp32 after slot 0 of the last step, with or without the LM head (module
         ``audio_step``)."""
-        v, r, ss = self.overlay.lm_input(slot)
+        v, r, ss = self.overlay.lm_input()
         eps = np.float32(self.cfg.rms_norm_eps)
         u = r + v / np.sqrt(ss / np.float32(self.cfg.hidden_size) + eps) * self._w_post
         return self._normed(u[None])[0]
@@ -220,8 +221,8 @@ class Lfm(Model):
     def encode(self, text: str) -> list[int]:
         return self.tokenizer.encode(text)
 
-    def tts(self, text: str, *, voice: str = "female", language: str = "en", seed: int | None = None,
-            max_frames: int = 512, stats: a_speech.SpeechStats | None = None) -> Iterator[np.ndarray]:
+    def tts(self, text: str, *, voice: str, language: str, seed: int | None, max_frames: int,
+            stats: a_speech.SpeechStats | None) -> Iterator[np.ndarray]:
         """The text spoken (LFM3-Audio's speech generator: its mmproj; the file's ``tts`` chat template, ``voice``
         female or male, ``language`` a code of ``speech.TTS_LANGUAGES`` or a name): 24 kHz float32 samples in chunks as
         they come (every ``speech.CHUNK`` frames of 80 ms), until the end of audio or ``max_frames``; ``seed``: the speech
@@ -240,7 +241,7 @@ class Lfm(Model):
         yield from a_speech.speak(npu, self.audio, h, sampler, max_frames=max_frames, stats=stats)
 
     def voice_reply(self, messages: list[dict[str, object]], *, mode: str = "mixed", seed: int | None = None,
-                    max_tokens: int = 1024, max_frames: int = 2048, reply: a_speech.Reply | None = None,
+                    max_tokens: int = 1024, reply: a_speech.Reply | None = None,
                     stats: a_speech.SpeechStats | None = None) -> Iterator[tuple[str, object]]:
         """A reply to a conversation that may speak (LFM3-Audio: ``speech.interleave``): ``mode`` "mixed" (interleaved
         text and speech: the system prompt ``speech.INTERLEAVED`` unless the conversation has one, the assistant turn
@@ -256,8 +257,7 @@ class Lfm(Model):
         if stats is not None:
             stats.prompt = len(prompt)
         self.npu_model().reset()
-        yield from self.reply(prompt, mode=mode, seed=seed, max_tokens=max_tokens, max_frames=max_frames, reply=reply,
-                              stats=stats)
+        yield from self.reply(prompt, mode=mode, seed=seed, max_tokens=max_tokens, reply=reply, stats=stats)
 
     def opener(self, mode: str) -> list[int]:
         """The token that opens a reply of ``mode`` (``voice_reply``'s): ``<|mixed_start|>``, ``<|audio_start|>``, or
@@ -273,9 +273,9 @@ class Lfm(Model):
             raise ValueError(f"{self.name}: load the model first")
         return self._npu
 
-    def reply(self, tokens: list[int] | Sequence, *, mode: str = "mixed", seed: int | None = None,
-              max_tokens: int = 1024, max_frames: int = 2048, reply: a_speech.Reply | None = None,
-              stats: a_speech.SpeechStats | None = None, mask: Mask | None = None) -> Iterator[tuple[str, object]]:
+    def reply(self, tokens: list[int] | Sequence, *, mode: str, seed: int | None, max_tokens: int,
+              reply: a_speech.Reply | None, stats: a_speech.SpeechStats | None,
+              mask: Mask | None = None) -> Iterator[tuple[str, object]]:
         """``voice_reply``'s generation after the model's positions so far: ``tokens`` the prompt's rest (ending with
         ``opener(mode)``) run first; the positions after it are the reply's (``reply``: its sequence; ``mask``: its text
         tokens', ``speech.interleave``)."""
@@ -288,7 +288,7 @@ class Lfm(Model):
             logits = npu.forward(tokens)
         sampler = a_speech.CodeSampler(self.audio.gen, seed)
         yield from a_speech.interleave(npu, self.audio, toks, logits, sampler, max_tokens=max_tokens,
-                                       max_frames=max_frames, mode={"auto": "text"}.get(mode, mode), h=h,
+                                       max_frames=REPLY_FRAMES, mode={"auto": "text"}.get(mode, mode), h=h,
                                        speech=mode != "text", reply=reply, stats=stats, mask=mask)
 
     def chat_text(self, messages: list[dict[str, object]], *, think: bool = False,

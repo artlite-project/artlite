@@ -106,11 +106,11 @@ class LfmPrefill(ChunkPrefill):
     CFG_S, WEIGHT_S = CFG_S, WEIGHT_S
     MIN_TOKENS = CV.WIDTH - 1
 
-    def __init__(self, overlay: LfmOverlay, *, sizes: tuple[int, ...] = SIZES, precise: bool = True):
-        """``precise``: the attention's P as hi + lo panels (``prefill.attn.Shape.pp``: the P rounding's error gone;
-        N0's largest prefill rounding on chats)."""
+    def __init__(self, overlay: LfmOverlay, *, sizes: tuple[int, ...] = SIZES):
+        """(the attention's P as hi + lo panels, ``prefill.attn.Shape.pp``: the P rounding's error gone, N0's largest
+        prefill rounding on chats)"""
         ov = overlay
-        s = PA.Shape(ov.hd, ov.nh // 2, ov.kp, ov.T, 1, 2 if precise else 1, per=2, gate=True)
+        s = PA.Shape(ov.hd, ov.nh // 2, ov.kp, ov.T, 1, 2, per=2, gate=True)
         super().__init__(overlay, tuple(t for t in sizes if t % ov.pg == 0))
         self.layers = ov.layers
         self.kv_layers = [L for L in self.layers if ov.kind(L) != "conv"]
@@ -221,7 +221,6 @@ class LfmPrefill(ChunkPrefill):
             for n in ("o", "d"):
                 self.np_off[(L, n)] = k * 16 * H
                 k += 1
-        self.np_bytes = k * 16 * H
         self.nw = PA.PrepOperator.nw_bytes(s.hd)
         self.nw_off = {L: i * self.nw for i, L in enumerate(self.kv_layers)}
 

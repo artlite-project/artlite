@@ -324,10 +324,9 @@ class LlamaOverlay(RotatedOverlay, AttentionOverlay):
         assert 1 <= S <= SLOTS
         if self._metas_s != (S, self.start):
             self._metas(S)
-        xf = x
-        self._write_loadr(xf)
+        self._write_loadr(x)
         if not self.paro:  # (PARO: rot_in's copies of the residual)
-            self._write_input(self.inp[(self.layers[0], "qkv")][0], interleave(xf, packed_slots(S)).view(np.uint8).reshape(-1))
+            self._write_input(self.inp[(self.layers[0], "qkv")][0], interleave(x, packed_slots(S)).view(np.uint8).reshape(-1))
         return self._run(S, position, logits)
 
     def hidden(self, L: int = -1, slot: int = 0) -> np.ndarray:

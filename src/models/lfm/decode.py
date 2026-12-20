@@ -27,9 +27,9 @@ from .conv import CONV, CONV_TOKEN
 
 class LfmDecodeOperator(AttentionDecodeOperator):
     """The LFM3 decode overlay design (module docstring): ``hidden``, ``rows``: {format: rows per tile} of tiles of 1024
-    columns (``tile_bytes``); ``attn``: the operator cores' attention (and its conv job: ``Attn.conv``; None: without);
-    ``gu_win``: the gate / up tiles hold other than 16 rows (``DecodeOverlayOperator``); ``paged``: formats whose kernels
-    are code pages; ``split``: gate / up blocks of two formats (``DecodeOverlayOperator``)."""
+    columns (``tile_bytes``); ``attn``: the operator cores' attention (and its conv job: ``Attn.conv``);
+    ``gu_win``: the gate / up tiles hold other than 16 rows (``DecodeOverlayOperator``); ``split``: gate / up blocks of
+    two formats (``DecodeOverlayOperator``)."""
 
     META_KINDS = (ATT, TOKEN_ATT, CONV, CONV_TOKEN)  # (the operator cores': attention and conv)
     PREFIX = "lfd"
@@ -37,9 +37,8 @@ class LfmDecodeOperator(AttentionDecodeOperator):
     ATTN_A_DEPTH = 2  # (the operator cores' cache objects in L1: one arrives while the core works on the other)
     PAGES = True
 
-    def __init__(self, *, hidden: int, rows: dict[str, int], tile_bytes: int, eps: float = 1e-5, attn: Attn | None = None,
-                 gu_win: bool = False, paged: tuple[str, ...] = (), win: str = "", split: bool = False):
+    def __init__(self, *, hidden: int, rows: dict[str, int], tile_bytes: int, eps: float, attn: Attn, gu_win: bool,
+                 split: bool, win: str = ""):
         assert all(gemv.supported(f, 4) for f in rows), rows
         super().__init__(attn=attn, hidden=hidden, rows=rows, tile_bytes=tile_bytes, eps=eps, nsb=4, act="silu",
-                         post=True, packed=True, gu_win=gu_win, paged=paged, win=win,
-                         split=split)
+                         post=True, packed=True, gu_win=gu_win, win=win, split=split)

@@ -12,6 +12,7 @@ from artlite.decode.image import BLOCK_BYTES, COL_SLOT
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import LlamaConfig, llama_gguf, qwen3_gguf
 from artlite.operators.design import COLS
+from models.llama import image as LI
 from models.llama.image import KC, LlamaImage
 
 from ..decode.image_checks import check_tails, check_unpaired, pack_rows
@@ -133,16 +134,17 @@ def test_pack_image() -> None:
 
 @pytest.mark.parametrize("pairs", [False, True])
 @pytest.mark.parametrize("name", ["embedding-4B", "reranker-4B"])
-def test_pack_tails(name: str, pairs: bool) -> None:
+def test_pack_tails(name: str, pairs: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     """Qwen3-Embedding-4B's and -Reranker-4B's hidden 2560 (``llama.image``): qkv, gate_up and the LM head are half
     regions (``TAILS``); with ``pairs`` gate / up's Q4_K blocks and the LM head's (Q6_KH) in pairs of row tiles, the
     other blocks (qkv's Q4_K and Q6_K, down) as in the padded image (``image_checks.check_tails``); without, every tile
-    as the padded image's."""
+    as the padded image's (the image without half regions: ``TAILS`` empty)."""
     path = qwen3_gguf(name)
     require(path)
     g = GGUFFile(path)
     img = LlamaImage(g, layers=[0, 3], vocab=COLS * 64 * 3, pairs=pairs)
-    pad = LlamaImage(g, layers=[0, 3], vocab=COLS * 64 * 3, tails=False)
+    monkeypatch.setattr(LI, "TAILS", frozenset())
+    pad = LlamaImage(g, layers=[0, 3], vocab=COLS * 64 * 3)
     assert {(r.name, b.name) for r in img.regions for b in r.blocks if b.pt} == \
         ({("gate_up", "gu"), ("lm", "lm")} if pairs else set())
     check_tails(img, pad, {"qkv", "gate_up", "lm"})

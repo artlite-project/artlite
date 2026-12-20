@@ -52,13 +52,13 @@ def qkv_rows(cfg: LfmConfig) -> dict[str, np.ndarray]:
 
 class LfmImage(NormedImage):
     """The weight image of an LFM3 GGUF file (layers: the layers to lay out, default all; vocab: LM rows, default the
-    vocabulary; tile_bytes: the object size, default chosen from the file's formats)."""
+    vocabulary); the object size is chosen from the file's formats."""
 
     def __init__(self, gguf: GGUFFile, cfg: LfmConfig | None = None, *, layers: list[int] | None = None,
-                 vocab: int | None = None, tile_bytes: int = 0):
+                 vocab: int | None = None):
         cfg = cfg or LfmConfig.from_gguf(gguf)
         H = cfg.hidden_size
-        super().__init__(gguf, cfg, layers=layers, kc=KC, payload=MAX_K, tile_bytes=tile_bytes,
+        super().__init__(gguf, cfg, layers=layers, kc=KC, payload=MAX_K, tile_bytes=0,
                          vocab=cfg.vocab_size if vocab is None else vocab)
         assert H == COLS * CH and cfg.num_key_value_heads * 2 == COLS and self.vocab % (COLS * 64) == 0, cfg
         assert NX_PER_NORM * POST_K >= H, "a header's [w1 | w_post] in one norm-weight object per 8 input objects"

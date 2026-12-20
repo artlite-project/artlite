@@ -20,7 +20,7 @@ from artlite.decode.attn_operator import AttentionDecodeOperator
 
 class LlamaDecodeOperator(AttentionDecodeOperator):
     """The Llama decode overlay design (module docstring): ``hidden``, ``rows``: {format: rows per tile} of tiles of 1024
-    columns (``tile_bytes``); ``attn``: the attention cores' shapes (None: without); ``gu_win``: the gate / up
+    columns (``tile_bytes``); ``attn``: the attention cores' shapes; ``gu_win``: the gate / up
     tiles hold fewer than 16 rows (Q5_K, Q6_K: ``DecodeOverlayOperator``); ``paged``: formats whose kernels are code
     pages; ``split``: gate / up blocks of two formats; ``tails``, ``tail_pairs``: half regions' inputs and their pairs
     of row tiles; ``rot``: rotated inputs (a PARO checkpoint's: ``DecodeOverlayOperator``)."""
@@ -29,9 +29,8 @@ class LlamaDecodeOperator(AttentionDecodeOperator):
     CHAIN = 1
     ATTN_A_DEPTH = 2  # (the attention cores' cache objects in L1: one arrives while the core works on the other)
 
-    def __init__(self, *, hidden: int, rows: dict[str, int], tile_bytes: int, eps: float = 1e-5, attn: Attn | None = None,
-                 gu_win: bool = False, paged: tuple[str, ...] = (), win: str = "", split: bool = False,
-                 tails: bool = False, tail_pairs: bool = False, rot: bool = False):
+    def __init__(self, *, hidden: int, rows: dict[str, int], tile_bytes: int, eps: float, attn: Attn, gu_win: bool,
+                 paged: tuple[str, ...], split: bool, tails: bool, tail_pairs: bool, win: str = "", rot: bool = False):
         assert all(gemv.supported(f, 4) for f in rows), rows
         super().__init__(attn=attn, hidden=hidden, rows=rows, tile_bytes=tile_bytes, eps=eps, nsb=4, act="silu",
                          packed=True, tok=True, gu_win=gu_win, paged=paged, win=win, split=split, tails=tails,

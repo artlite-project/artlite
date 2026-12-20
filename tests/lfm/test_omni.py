@@ -183,7 +183,8 @@ def question(app: tuple[Lfm, object], tmp_path_factory: pytest.TempPathFactory) 
     m, _ = app
     path = str(tmp_path_factory.mktemp("speech") / "question.wav")
     with open(path, "wb") as f:
-        f.write(S.wav(np.concatenate(list(m.tts(QUESTION, seed=1)))))
+        y = m.tts(QUESTION, voice="female", language="en", seed=1, max_frames=512, stats=None)
+        f.write(S.wav(np.concatenate(list(y))))
     return path
 
 
@@ -307,7 +308,7 @@ def test_tts(app: tuple[Lfm, object]) -> None:
     outs = []
     for seed in (1, 2, 1):
         st = S.SpeechStats()
-        y = np.concatenate(list(m.tts(text, seed=seed, stats=st)))
+        y = np.concatenate(list(m.tts(text, voice="female", language="en", seed=seed, max_frames=512, stats=st)))
         assert 0 < st.frames < 8 * len(text.split()) and y.size == st.frames * S.FRAME_SAMPLES
         outs.append(y)
     assert np.array_equal(outs[0], outs[2]) and not np.array_equal(outs[0], outs[1])

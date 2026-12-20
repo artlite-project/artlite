@@ -483,7 +483,7 @@ def test_prefill_packed(p0: int, lengths: list[int]) -> None:
     x = g.rows("token_embd.weight", ids)
     ov = LlamaOverlay(g, layers=[0, 1, 2, 3], vocab=2048, max_positions=2048, kv_k="hilo")
     ov.load()
-    pf = LlamaPrefill(ov, sizes=(64, T), precise=True, pack=True).compile().bind()
+    pf = LlamaPrefill(ov, sizes=(64, T), readout=True).compile().bind()
     if p0:
         pf.run(x[:p0], 0, 64 if p0 <= 64 else T)
     starts = np.cumsum([0, *lengths])[:-1]

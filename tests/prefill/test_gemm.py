@@ -147,7 +147,13 @@ def _image(model: str, quant: str, size: str, layers: tuple[int, ...]) -> tuple[
         g = open_weights(path)
         layout = {"tails": model != base}
         if base in ("llama", "qwen3", "qwen3-paro"):
-            from models.llama.image import LlamaImage as Image
+            from models.llama import image as LI
+
+            def Image(g: GGUFFile, *, layers: list[int], vocab: int, tails: bool, pairs: bool) -> object:
+                with pytest.MonkeyPatch.context() as mp:
+                    if not tails:  # (the padded image: ``llama.image.TAILS`` empty)
+                        mp.setattr(LI, "TAILS", frozenset())
+                    return LI.LlamaImage(g, layers=layers, vocab=vocab, pairs=pairs)
         elif base in ("qwen35", "qwen4", "occamy", "d3-lite", "swift", "kev", "qwen35-paro5"):
             from models.qwen35.image import QwenImage as Image
         elif base == "lfm":

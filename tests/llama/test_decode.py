@@ -36,6 +36,7 @@ from artlite.gguf_model import GGUFFile
 from artlite.hf_model import HfModel
 from artlite.model_config import checkpoint, llama_gguf
 from artlite.operators.design import COLS
+from models.llama import image as LI
 from models.llama.image import LlamaImage
 from models.llama.overlay import LlamaOverlay
 
@@ -130,10 +131,10 @@ def test_llama_decode_steps(case: str, kv_k: str) -> None:
 @pytest.mark.parametrize("pairs", [False, True], ids=["halves", "pairs"])
 def test_llama_decode_tails(pairs: bool) -> None:
     """Qwen3-Embedding-4B's half regions (``llama.image``: inputs of the hidden size 2560) on the design of 4 slots:
-    without pairs the tiles and every sum's order are the padded image's (its last half chunk's zero super-blocks
-    times the helper's copy of x), so steps of 1 .. 4 slots give its logits and LM-head inputs bit for bit; with pairs
-    (gate / up's and the LM head's row tiles: a pair's second sums its tail first) steps of 1 .. 4 slots give those of
-    steps of one, bit for bit (``test_llama_decode_steps``: within the reference's noise)."""
+    without pairs the tiles and every sum's order are the padded image's (``TAILS`` empty: its last half chunk's zero
+    super-blocks times the helper's copy of x), so steps of 1 .. 4 slots give its logits and LM-head inputs bit for bit;
+    with pairs (gate / up's and the LM head's row tiles: a pair's second sums its tail first) steps of 1 .. 4 slots give
+    those of steps of one, bit for bit (``test_llama_decode_steps``: within the reference's noise)."""
     quant, size, layers = CASES["qwen3_emb4b_Q4_K_M"]
     g = _gguf(quant, size)
     ids = _tokens(136)
@@ -157,7 +158,12 @@ def test_llama_decode_tails(pairs: bool) -> None:
     img = LlamaImage(g, layers=layers, vocab=VOCAB, pairs=pairs)
     assert {(r.name, b.name) for r in img.regions for b in r.blocks if b.pt} == \
         ({("gate_up", "gu"), ("lm", "lm")} if pairs else set())
-    want = run(img, (1,)) if pairs else run(LlamaImage(g, layers=layers, vocab=VOCAB, tails=False), STEPS)
+    if pairs:
+        want = run(img, (1,))
+    else:
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(LI, "TAILS", frozenset())
+            want = run(LlamaImage(g, layers=layers, vocab=VOCAB), STEPS)
     got = run(img, STEPS)
     bad = [p for p in range(len(ids)) if not np.array_equal(want[p], got[p])]
     assert not bad, f"{len(bad)} of {len(ids)} positions differ: {bad[:8]}"

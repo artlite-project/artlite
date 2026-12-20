@@ -36,7 +36,7 @@ in GU (``plan_gate_up_pair``'s ``act``, where its A strip of both copies stays i
 size; else gate and up as GU's bf16 panels, the activation on the way: ``prefill.rotate``'s ``gu``), which down's
 rotation reads into HR. The rotation objects (``paro.TanForm.pair_objects``) are in RO, compiled at bind.
 
-A readout model's prefill also runs packed chunks (``pack``, ``run_packed``): several inputs (segments) back to back in
+A readout model's prefill also runs packed chunks (``readout``, ``run_packed``): several inputs (segments) back to back in
 one chunk of ``PACK_SIZES``, after a history every one of them sees (a shared prefix in the caches, or none). Only the
 attention keeps them apart (``prefill.attn.AttnOperator(window=)``: each row its segment's keys up to itself; segments of
 up to ``PACK_SPAN`` tokens; after a history of up to ``RING_HOLD`` cache groups, chunks from ``RING_MIN`` tokens run its
@@ -138,18 +138,17 @@ class LlamaPrefill(ChunkPrefill):
     SHARED_KV_RANGE = True  # (the attention's P_FO: one range for every size)
     CFG_S, WEIGHT_S = CFG_S, WEIGHT_S
 
-    def __init__(self, overlay: LlamaOverlay, *, sizes: tuple[int, ...] = SIZES, precise: bool = False,
-                 pack: bool = False):
-        """``precise``: the attention's P as hi + lo panels (``prefill.attn.Shape.pp``: P V's error gone, at +1% of the
-        attention at 512 tokens but +20% at 8K: the readout models' prompts are short); ``pack``: packed chunks
-        (``run_packed``) of the sizes of ``PACK_SIZES`` among ``sizes``."""
+    def __init__(self, overlay: LlamaOverlay, *, sizes: tuple[int, ...] = SIZES, readout: bool = False):
+        """``readout``: a readout model's prefill: the attention's P as hi + lo panels (``prefill.attn.Shape.pp``: P V's
+        error gone, at +1% of the attention at 512 tokens but +20% at 8K: the readout models' prompts are short) and
+        packed chunks (``run_packed``) of the sizes of ``PACK_SIZES`` among ``sizes``."""
         ov = overlay
         self.paro = ov.paro
         if self.paro:  # (``prefill.rotate``: items of 32 tokens, a column's 4 cores on one group)
             assert ov.cfg.intermediate_size == PG.input_k(ov.image, ("down",)), "down's rotation: K of whole chunks"
             sizes = tuple(t for t in sizes if t >= 128)
         s = PA.Shape(ov.hd, ov.nh, ov.kp, ov.T, 2 if ov.cfg.qk_norm else 1,  # (Qwen3: Q hi + lo, ``prefill.attn``)
-                     2 if precise else 1)
+                     2 if readout else 1)
         pq = 32 * s.blocks[0]  # (the flash attention's queries per pass: at most 64 passes a chunk, 8B's 2048 tokens)
         super().__init__(overlay, tuple(t for t in sizes if t % ov.pg == 0 and t // pq <= 64))
         self.layers = ov.layers
@@ -174,7 +173,7 @@ class LlamaPrefill(ChunkPrefill):
         self.plans = self.ops[SUB].plans if SUB in self.ops else self.ops[max(self.ops)].plans
         self.attn = {T: PA.AttnOperator(T=T, shape=s, kv_bytes=self.kv_bytes, kv_pad=self.pad, sub=self._pt(T))
                      for T in self.sizes}
-        self.pack_sizes = tuple(T for T in PACK_SIZES if T in self.sizes) if pack else ()
+        self.pack_sizes = tuple(T for T in PACK_SIZES if T in self.sizes) if readout else ()
         win = PACK_SPAN // s.pg + 1
         self.pattn = {T: PA.AttnOperator(T=T, shape=s, kv_bytes=self.kv_bytes, kv_pad=self.pad, sub=self._pt(T),
                                          window=win) for T in self.pack_sizes}
@@ -185,8 +184,8 @@ class LlamaPrefill(ChunkPrefill):
         self.rattn = {T: PA.AttnOperator(T=T, shape=s, kv_bytes=self.kv_bytes, kv_pad=self.pad, sub=self._pt(T),
                                          window=win, ring=hold) for T in self.pack_sizes if T >= RING_MIN} if hold else {}
         self.ring_sizes = tuple(self.rattn)
-        self.span = PACK_SPAN if pack else 0
-        self.lead = s.pg if pack else 0  # (a cache group: ``run_packed``'s lead)
+        self.span = PACK_SPAN if readout else 0
+        self.lead = s.pg if readout else 0  # (a cache group: ``run_packed``'s lead)
         self._rows()
         self._library()
 
@@ -311,7 +310,6 @@ class LlamaPrefill(ChunkPrefill):
             for n in NORMS:
                 self.np_off[(L, n)] = k * 2 * H
                 k += 1
-        self.np_bytes = k * 2 * H
         self.nw = PA.PrepOperator.nw_bytes(s.hd) if cfg.qk_norm else 0  # (a layer's q / k norm weights: NW)
 
     def _np(self, key: object) -> str:

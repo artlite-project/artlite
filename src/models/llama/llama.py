@@ -50,7 +50,7 @@ class NpuLlama(OverlayModel):
     caches hold; ``kv_k``: their K precision ("single", "hilo"); ``prefill``: prompts in chunks through the prefill
     (else as decode steps, ``LlamaPrefill``); ``weights``: the weight image's buffer, allocated ahead
     (``WeightBuffer``); ``readout``: a readout model (``models.readouts.readout_model``): the prefill's precise
-    variants and packed chunks (``LlamaPrefill``'s ``precise``, ``pack``), no text generation (``generates``: its
+    variants and packed chunks (``LlamaPrefill``'s ``readout``), no text generation (``generates``: its
     image holds no LM head); ``sequences``: the sequences the device holds, each with KV caches of ``capacity``
     positions (``lanes``: the model of each; their generations share decode steps)."""
 
@@ -64,7 +64,7 @@ class NpuLlama(OverlayModel):
         self.cfg = self.overlay.cfg
         self.eos_token_ids = self.cfg.eos_token_ids
         self.generates = not readout
-        self.prefill = LlamaPrefill(self.overlay, precise=readout, pack=readout) if prefill else None
+        self.prefill = LlamaPrefill(self.overlay, readout=readout) if prefill else None
         self._open()
         self._w_out = gguf.tensor("output_norm.weight").dequantize().reshape(-1)
         gguf.release()
