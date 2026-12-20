@@ -42,7 +42,7 @@ from artlite.model_config import ClipConfig
 from ..sequence import MEDIA, Sequence, load_image  # noqa: F401 (load_image: this module's API)
 
 # token ids of the markers (the GGUF's vocabulary; the official config's image_start_id .. newline_id)
-IMAGE, IMAGE_END, SLICE, SLICE_END, IMAGE_ID, IMAGE_ID_END, NEWLINE = 248078, 248079, 248088, 248089, 248090, 248091, 198
+IMAGE, IMAGE_END, SLICE, SLICE_END, NEWLINE = 248078, 248079, 248088, 248089, 198
 # the markers' rows in the mmproj's v.tok_embd_sep (the language model's embeddings of them, unquantized)
 SEP_ROWS = {IMAGE_END: 0, SLICE: 1, SLICE_END: 2, NEWLINE: 3}
 

@@ -167,7 +167,7 @@ WINS = ("gnc", "mac", "out", "acqa", "acqb", "apply", "aqk", "apv", "afin", "aex
 _SRC = templating.load("artlite/vision/core.cc.jinja")
 
 
-def group_words(ch0: int, nch: int, gsize: int, g0: int, nreal: int = 0) -> np.ndarray:
+def group_words(ch0: int, nch: int, gsize: int, g0: int, nreal: int) -> np.ndarray:
     """C_GTAB of a GroupNorm apply core (channels [ch0, ch0 + nch) in groups of gsize >= 4, its record window from group
     g0; nreal: only the first that many are real, the rest pads in the last real channel's group): per 16 channels from
     ch0 the window indices of their groups in lane order (up to four: bits 0..4, 5..9, 10..14, 15..19; a third or
@@ -197,7 +197,7 @@ def group_inv(gsize: int) -> int:
 
 
 @functools.cache
-def shift_masks(joined: bool = False) -> bytes:
+def shift_masks(joined: bool) -> bytes:
     """``sd15_shift``'s byte masks (``C_MASKS``): per byte of a 576-byte cycle (8 panels [kb][image 2]) 0xFF where kept
     after a shift down (lane 0 of each panel cleared), then up (lane 7 cleared). joined: the two images are one image's
     halves side by side, a cut lane of image 1 down / image 0 up the pixel across the seam: only image 0's lane 0 (down)

@@ -184,25 +184,23 @@ class StripConv:
                              {"addr": c + self.blocks[r] * ct, "nwords": D.A_OBJ // 8 - n1, "iteration": (320, k)}],
                             repeat=k)] for r in range(ROWS)}
 
-    def fill1(self, stage: int, g: int, channels: int, pstride: int) -> MemTask:
+    def fill1(self, stage: int, g: int, channels: int) -> MemTask:
         """mode 1: the staging's strips from a DDR image of rows [position][channels] bf16: ``g`` the device address of
-        token panel 0's first strip row (ntap - 1 before its first token) at block 0, the panels' first rows ``pstride``
-        rows apart (the interleaved layout: 64); per core row (an execution) its block's strip rows of each panel."""
+        token panel 0's first strip row (ntap - 1 before its first token) at block 0, the panels' first rows 64 rows
+        apart (the interleaved layout); per core row (an execution) its block's strip rows of each panel."""
         rw, bs = channels // 2, self.blocks[1] - self.blocks[0]
         assert all(self.blocks[r + 1] - self.blocks[r] == bs for r in range(ROWS - 1))
         rows, k = self.strip_rows(len(self.off)), self.nrb
         n = k * rows * 40
         return MemTask([{"addr": stage, "nwords": n, "iteration": (n, ROWS)}], repeat=ROWS,
-                       ddr=(g + 160 * self.blocks[0], k * rows * 160, (40, rows, rw, pstride * rw), (40 * bs, ROWS)))
+                       ddr=(g + 160 * self.blocks[0], k * rows * 160, (40, rows, rw, 64 * rw), (40 * bs, ROWS)))
 
     STAGE2 = ROWS * 8 * D.A_OBJ  # (mode 2: the staging of an op's objects, [row][object 8][A_OBJ])
 
-    @staticmethod
-    def taps2(lines: int) -> tuple[int, ...]:
-        """mode 2's tap offsets of a 3 x 3 stride-2 conv (tap 3 a + b: weights [C][3][3] flattened), the strip [3][17][40]
-        of 3 lines of the input across the 8 outputs' axis (a line: 17 positions from 2 o - 1 of the outputs o .. o + 7):
-        the lines are the taps' first index a (``lines`` 0) or their second b (1), the positions the other."""
-        return tuple((a * 680 + b * 40) if lines == 0 else (b * 680 + a * 40) for a in range(3) for b in range(3))
+    # mode 2's tap offsets of a 3 x 3 stride-2 conv (tap 3 a + b: weights [C][3][3] flattened), the strip [3][17][40] of
+    # 3 lines of the input across the 8 outputs' axis (a line: 17 positions from 2 o - 1 of the outputs o .. o + 7): the
+    # lines are the taps' first index a, the positions their second b
+    TAPS2 = tuple(a * 680 + b * 40 for a in range(3) for b in range(3))
 
     def fill2(self, stage: int, src: int, r: int, *, pos: int, line: int, step: int) -> MemTask:
         """mode 2: core row r's 8 objects of the staging from a DDR image of positions of 256 (or more) bf16 channels:

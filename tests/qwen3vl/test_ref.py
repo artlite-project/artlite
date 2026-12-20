@@ -12,11 +12,10 @@ from PIL import Image
 
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import ClipConfig
-from models.images import normalized
 from models.qwen3vl import host as Q
 from models.sequence import load_image
 
-from ..common import ASTRONAUT
+from ..common import ASTRONAUT, normalized
 from ..goldens.media import golden
 from ..model_files import require
 from . import ref as V

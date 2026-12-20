@@ -80,7 +80,7 @@ def test_program_resolve_and_retarget() -> None:
     assert prog.images == {"x", "y"}
     words = prog.resolved(npu, lambda n: {"x": "y"}.get(n, n))  # (an image taken in another's place)
     assert (words[0], words[1], words[4], words[5]) == (64, 2, 8, 2)
-    tr = _Tr(prog.resolved(npu))
+    tr = _Tr(prog.resolved(npu, lambda n: n))
     seen = []
     prog.retarget(npu, tr, lambda tag, base: seen.append((tag, base)) or base + 100)
     assert seen == [("zrow", 0x2_0000_0010)] and (tr.words[2], tr.words[3]) == (0x74, 2)

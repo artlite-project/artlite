@@ -140,8 +140,8 @@ class Wt:
             w = Wt(tuple(p._replace(cols=p.cols[sel]) for p in w.parts), w.shape[:2])
         return w
 
-    def flatten(self, start_dim: int = 1) -> Wt:
-        assert start_dim == 1
+    def flat(self) -> Wt:
+        """The matrix as (rows, the rest): a conv's (N, C, kh, kw) as (N, C kh kw)."""
         return Wt(self.parts, (self.shape[0], math.prod(self.shape[1:])))
 
     def __mul__(self, s: float) -> Wt:
@@ -157,7 +157,7 @@ class Wt:
                   self.shape)
 
     @staticmethod
-    def cat(ws: list[Wt], dim: int = 0) -> Wt:
+    def cat(ws: list[Wt], dim: int) -> Wt:
         """Rows (dim 0) or columns (dim 1, of 2-D matrices) of the matrices in order."""
         if dim == 0:
             n, parts = sum(w.shape[0] for w in ws), []
@@ -267,7 +267,7 @@ def values(x: Wt | np.ndarray) -> np.ndarray:
 
 def flat(x: Wt | np.ndarray) -> Wt | np.ndarray:
     """A matrix as (rows, the rest): a conv's (N, C, kh, kw) as (N, C kh kw)."""
-    return x.flatten(1) if isinstance(x, Wt) else np.asarray(x).reshape(x.shape[0], -1)
+    return x.flat() if isinstance(x, Wt) else np.asarray(x).reshape(x.shape[0], -1)
 
 
 def f32(x: Wt | np.ndarray) -> Wt | np.ndarray:

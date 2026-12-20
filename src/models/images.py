@@ -1,7 +1,8 @@
 """What the image encoders' host sides share (Qwen3-VL's ``models.qwen3vl.host``, LFM3-VL's ``models.lfm3vl.host``): an
-image at its encoder size as uint8 pixels, their normalization, the grid of merged tokens and its sequence, a chat
-prompt's placeholders replaced by images. Each model keeps its ``target_size`` (the two compute the size in float32
-and in float64: llama.cpp's and transformers' calculations) and its tokens' positions."""
+image at its encoder size as uint8 pixels (the encoders fold their normalization into their patch weights), the grid
+of merged tokens and its sequence, a chat prompt's placeholders replaced by images. Each model keeps its
+``target_size`` (the two compute the size in float32 and in float64: llama.cpp's and transformers' calculations) and
+its tokens' positions."""
 
 from __future__ import annotations
 
@@ -20,12 +21,6 @@ def resized(im: Image.Image, size: tuple[int, int]) -> np.ndarray:
     if size != im.size:
         im = im.resize(size, Image.Resampling.BICUBIC)
     return np.asarray(im.convert("RGB"), np.uint8)
-
-
-def normalized(pixels: np.ndarray, mean: tuple[float, ...], std: tuple[float, ...]) -> np.ndarray:
-    """uint8 pixels (H, W, 3) -> the encoder's input (3, H, W) float32: (p / 255 - mean) / std (llama.cpp's)."""
-    x = pixels.transpose(2, 0, 1).astype(np.float32) / np.float32(255)
-    return (x - np.float32(mean)[:, None, None]) / np.float32(std)[:, None, None]
 
 
 @dataclass(frozen=True)

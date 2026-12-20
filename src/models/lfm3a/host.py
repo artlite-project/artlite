@@ -11,16 +11,14 @@ Hz), log10 floored at -12, then (x + 4) / 4: 100 frames a second. The encoder ma
 
 Prompts: offline ASR is a chat with the system turn "Perform ASR in <language>." (``asr_system``: llama.cpp's
 ``common_chat_get_asr_prompt``; "Perform ASR." without a language) and the clip in the user turn (the chat template's
-``<|audio|>``, replaced by the clip's rows: ``audio_prompt``), answered greedily without the audio-out tokens
-(``TEXT_ONLY_BANNED``).
+``AUDIO``, replaced by the clip's rows: ``models.sequence.splice_media``), answered greedily without the audio-out
+tokens (``TEXT_ONLY_BANNED``).
 """
-
-from collections.abc import Callable
 
 import numpy as np
 
 from ..audio import N_FFT, hann, mel_spectrum
-from ..sequence import Sequence, splice
+from ..sequence import Sequence
 
 HOP, N_MEL = 160, 128
 STRIDE = 8  # (mel frames per encoder row)
@@ -55,9 +53,9 @@ def rows(nframes: int) -> int:
     return -(-nframes // STRIDE)
 
 
-def log_mel(samples: np.ndarray, *, dtype: type = np.float32, block: int = 4096) -> np.ndarray:
+def log_mel(samples: np.ndarray, *, dtype: type = np.float32) -> np.ndarray:
     """The clip's log-mel spectrogram (N_MEL, frames) (module docstring), computed in ``dtype`` (float32: the host's;
-    float64: the reference's), ``block`` frames at a time."""
+    float64: the reference's), 4096 frames at a time."""
     x = np.asarray(samples, dtype)
     n = len(x)
     xp = np.zeros(padded_length(n), dtype)
@@ -66,24 +64,15 @@ def log_mel(samples: np.ndarray, *, dtype: type = np.float32, block: int = 4096)
     win = hann().astype(dtype)
     out = np.empty((N_MEL, nf), dtype)
     view = np.lib.stride_tricks.sliding_window_view(xp, N_FFT)[::HOP]
-    for f0 in range(0, nf, block):
-        spec = np.fft.rfft(view[f0:f0 + block] * win, axis=1)
+    for f0 in range(0, nf, 4096):
+        spec = np.fft.rfft(view[f0:f0 + 4096] * win, axis=1)
         power = spec.real * spec.real + spec.imag * spec.imag
         mel = mel_spectrum(power, N_MEL)
-        out[:, f0:f0 + block] = (np.log10(np.maximum(mel, dtype(1e-12))) + 4) / 4
+        out[:, f0:f0 + 4096] = (np.log10(np.maximum(mel, dtype(1e-12))) + 4) / 4
     return out
 
 
 # -- prompts
-
-def audio_prompt(text: str, clips: list[object], encode: Callable[[str], list[int]],
-                 sequence: Callable[[object], Sequence]) -> Sequence:
-    """A chat prompt's text with the template's ``AUDIO`` per clip -> its tokens: each placeholder becomes the clip's
-    rows (``sequence(clip)``: ``clip_sequence``'s)."""
-    if text.count(AUDIO) != len(clips):
-        raise ValueError(f"{len(clips)} audio clip(s) for {text.count(AUDIO)} place(s) in the prompt")
-    return splice(text, AUDIO, [sequence(c) for c in clips], encode)
-
 
 def clip_sequence(embd: np.ndarray) -> Sequence:
     """A clip's tokens: the encoder's rows ``embd`` (rows, hidden), a position each."""

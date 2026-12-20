@@ -52,10 +52,6 @@ class Info:
     start: float
     regular: bool = False
 
-    @property
-    def duration(self) -> float:
-        return self.n_frames / self.fps
-
 
 def _tool(name: str) -> str:
     path = shutil.which(name)
@@ -240,12 +236,6 @@ class Frames:
 
     def __exit__(self, *exc: object) -> None:
         self.close()
-
-
-def frames(data: bytes, info: Info, indices: list[int] | np.ndarray, size: tuple[int, int]) -> np.ndarray:
-    """``Frames``' frames at once: uint8 (frames, height, width, 3)."""
-    with Frames(data, info, indices, size) as fr:
-        return np.stack(list(fr))
 
 
 def soundtrack(data: bytes, info: Info, rate: int = 16000) -> np.ndarray | None:

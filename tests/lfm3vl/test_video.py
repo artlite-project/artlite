@@ -15,7 +15,7 @@ from artlite.model_config import lfm3vl_gguf, lfm3vl_mmproj
 from models import video as VD
 from models.lfm3vl import host as H
 
-from ..common import video_file
+from ..common import normalized, video_file, video_frames
 from ..goldens.media import golden
 from ..model_files import require
 from . import ref as V
@@ -37,10 +37,10 @@ def pair_pixels(path: str, heard: bool = False) -> list[np.ndarray]:
     data = VD.read(path)
     info = VD.probe(data)
     plan = H.VideoPlan.of(info.n_frames, info.fps, info.width, info.height, heard=heard)
-    fr = VD.frames(data, info, plan.indices, (plan.width, plan.height))
+    fr = video_frames(data, info, plan.indices, (plan.width, plan.height))
     out = []
     for p in plan.pairs(len(fr)):
-        x = np.stack([H.normalized(fr[f]) for f in p])
+        x = np.stack([normalized(fr[f]) for f in p])
         out.append(x if len(p) == 2 else x[0])
     return out
 
@@ -81,7 +81,7 @@ def test_npu_pairs(request: pytest.FixtureRequest, mmproj: str) -> None:
         data = VD.read(video_file(name))
         info = VD.probe(data)
         plan = H.VideoPlan.of(info.n_frames, info.fps, info.width, info.height, heard=True)
-        fr = VD.frames(data, info, plan.indices, (plan.width, plan.height))
+        fr = video_frames(data, info, plan.indices, (plan.width, plan.height))
         out = v.pairs(fr)
         assert len(out) == len(plan.pairs()) and all(e.shape[0] == plan.grid.tokens for e in out)
         for e, x in zip(out[:3], pair_pixels(video_file(name), heard=True), strict=False):

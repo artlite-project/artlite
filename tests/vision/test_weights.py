@@ -151,7 +151,7 @@ def test_conv(kw: dict) -> None:
 
 
 def test_wt_ops() -> None:
-    """``Wt``'s maps against torch's operations on the values: rows, channels, spatial positions, flatten, cat, the
+    """``Wt``'s maps against torch's operations on the values: rows, channels, spatial positions, flat, cat, the
     scale, ``take`` on tensors."""
     rng = np.random.default_rng(4)
     x = rng.standard_normal((8, 6, 3, 3)).astype(np.float32)
@@ -159,7 +159,7 @@ def test_wt_ops() -> None:
     torch.testing.assert_close(torch.from_numpy(w[2:5].numpy()), t[2:5], rtol=0, atol=0)
     torch.testing.assert_close(torch.from_numpy(w[:, 1:4].numpy()), t[:, 1:4], rtol=0, atol=0)
     torch.testing.assert_close(torch.from_numpy(w[:, :, 0, 0].numpy()), t[:, :, 0, 0], rtol=0, atol=0)
-    torch.testing.assert_close(torch.from_numpy(w.flatten(1).numpy()), t.flatten(1), rtol=0, atol=0)
+    torch.testing.assert_close(torch.from_numpy(w.flat().numpy()), t.flatten(1), rtol=0, atol=0)
     torch.testing.assert_close(torch.from_numpy((w * 0.3).numpy()), t * 0.3, rtol=0, atol=0)
     rows = torch.tensor([7, 0, 3])
     torch.testing.assert_close(torch.from_numpy(w[rows].numpy()), t[rows], rtol=0, atol=0)

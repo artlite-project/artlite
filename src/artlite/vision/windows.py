@@ -61,6 +61,7 @@ from .vit import ln, vit_level
 WIN = 128  # (windows of a band: 8 columns x 2 halves x 8 lanes)
 GW_MAX = 1024  # (an image's windows per row at most: 4096 merged tokens at transformers' aspect bound of 200)
 MARGIN = GW_MAX + 2  # (windows of the conv input's margins)
+CONV_C = 1280  # (the gated conv input's channels: LFM3-VL's width)
 TOKEN_PX = 32  # (a merged token's pixels per side: patches of 16, merged 2 x 2)
 PIX, ONE, KP = 768, 768, 832  # (a patch's inputs (c, ky, kx) of 3 x 16 x 16; the constant input 1, in a dedicated
 # bfp16 block; the panels' K: whole k-tiles)
@@ -601,26 +602,26 @@ def dw_masks(gh: int, gw: int, nb: int, b: int, two: bool = False) -> np.ndarray
     return out
 
 
-def conv_ddr_bytes(nb: int, channels: int = 1280) -> int:
+def conv_ddr_bytes(nb: int) -> int:
     """Bytes of a level's gated conv input in DDR: [window][class 4][channels] bf16 of nb bands' windows, ``MARGIN``
     windows before and after (window w at ``conv_window(w)``)."""
-    return (nb * WIN + 2 * MARGIN) * 4 * channels * 2
+    return (nb * WIN + 2 * MARGIN) * 4 * CONV_C * 2
 
 
-def conv_window(w: int, channels: int = 1280) -> int:
+def conv_window(w: int) -> int:
     """The byte offset of window w in the conv input's DDR image."""
-    return (MARGIN + w) * 4 * channels * 2
+    return (MARGIN + w) * 4 * CONV_C * 2
 
 
-def conv_strip(nb: int, b: int, c: int, p: int, part: str, k: int, channels: int = 1280) -> int:
+def conv_strip(nb: int, b: int, c: int, p: int, part: str, k: int) -> int:
     """The byte offset in the conv input's DDR image of a strip (``ops.DwConv.strip_fill``'s first window, class and
     block) of band b, column c, half p, at gw = 0: "up" / "down" move by -gw / +gw windows per image (``conv_shift``)."""
     w0 = int(windows_of(nb, b, c, p)[0]) - 1
     q0 = 2 if part == "up" else 0
-    return conv_window(w0, channels) + q0 * channels * 2 + k * 160
+    return conv_window(w0) + q0 * CONV_C * 2 + k * 160
 
 
-def conv_shift(part: str, gw: int, channels: int = 1280) -> int:
+def conv_shift(part: str, gw: int) -> int:
     """The bytes a strip fill of ``part`` moves for an image gw windows wide."""
     assert gw <= GW_MAX, gw
-    return {"mid": 0, "up": -gw, "down": gw}[part] * 4 * channels * 2
+    return {"mid": 0, "up": -gw, "down": gw}[part] * 4 * CONV_C * 2

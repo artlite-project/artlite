@@ -224,7 +224,7 @@ class Lfm(Model):
     def tts(self, text: str, *, voice: str, language: str, seed: int | None, max_frames: int,
             stats: a_speech.SpeechStats | None) -> Iterator[np.ndarray]:
         """The text spoken (LFM3-Audio's speech generator: its mmproj; the file's ``tts`` chat template, ``voice``
-        female or male, ``language`` a code of ``speech.TTS_LANGUAGES`` or a name): 24 kHz float32 samples in chunks as
+        female or male, ``language`` a code of the template's or a name): 24 kHz float32 samples in chunks as
         they come (every ``speech.CHUNK`` frames of 80 ms), until the end of audio or ``max_frames``; ``seed``: the speech
         codes' sampling (None: random). The loaded model's positions are the prompt's and the frames'."""
         if self.audio is None or self.audio.gen is None:

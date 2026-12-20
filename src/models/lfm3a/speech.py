@@ -13,8 +13,8 @@ mmproj's ``clip.gen.audio.sampling.*``, the model card's: temperature 1.0, top-k
 times it), the top k (ties at the k-th kept), the temperature, a draw.
 
 Prompts (``tts_prompt``): the language model file's ``tts`` chat template, ``Perform TTS in <language> using a <voice>
-voice.`` with the text in the user turn and the assistant turn opened by ``<|audio_start|>``; the languages by code
-(``TTS_LANGUAGES``; any other name is used as it is), the voices female (the default) and male.
+voice.`` with the text in the user turn and the assistant turn opened by ``<|audio_start|>``; the languages by the
+template's codes (docs/models/lfm3.md; any other name is used as it is), the voices female (the default) and male.
 
 Voice replies (``interleave``, llama.cpp's ``lfm3a_gen_audio_pipeline`` and transformers' ``generate``): the system
 prompt ``INTERLEAVED`` and the assistant turn opened by ``<|mixed_start|>``; blocks of ``TEXT_BLOCK`` greedy text tokens
@@ -54,10 +54,7 @@ SR = 24000  # (the codec's sample rate)
 CHUNK = 4  # (frames a codec call: 24 positions, whole 8-key blocks; 320 ms of speech)
 N_FFT, HOP, NBINS = 1280, 320, 641  # (the ISTFT: a frame's 6 positions are hops)
 TRIM = (N_FFT - HOP) // 2
-FRAME_SAMPLES = 1920  # (a frame's samples: 80 ms)
 VOICES = ("female", "male")
-TTS_LANGUAGES = ("ar", "da", "de", "el", "en", "en-us", "en-gb", "es", "fi", "fr", "he", "it", "ja", "ko", "nl", "pl",
-                 "pt", "sv", "tr", "zh")
 AUDIO_START, MIXED_START, TEXT_END, IM_END, AUDIO_OUT, AUDIO_IN = (
     "<|audio_start|>", "<|mixed_start|>", "<|text_end|>", "<|im_end|>", "<|audio_out|>", "<|audio|>")
 INTERLEAVED = "Respond with interleaved text and audio."  # (a voice reply's system prompt)

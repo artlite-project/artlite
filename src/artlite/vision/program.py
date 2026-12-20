@@ -52,7 +52,7 @@ class Program:
         """The images whose addresses the program holds."""
         return set(self.refs[1]) | {t[1] for t in self.tags}
 
-    def resolved(self, npu: VisionDevice, rename: Callable[[str], str] = lambda n: n) -> np.ndarray:
+    def resolved(self, npu: VisionDevice, rename: Callable[[str], str]) -> np.ndarray:
         """The words with their shim addresses on ``npu``'s images (``rename`` maps an image to the one taken in its
         place: each of at least its bytes); a copy."""
         words = self.words.copy()

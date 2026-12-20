@@ -64,7 +64,7 @@ DCH, DPAD = 256, 320  # (the downsampler's channels, padded)
 T1, F1, T2, F2, F3 = 4 * ROWS_BAND, 64, 2 * ROWS_BAND, 32, 16  # (a band's times and the frequencies of stages 1, 2, 3)
 LO_KB = F3 * DCH // 8  # (lin_out's K in kb: 512)
 SILU_TABLE = np.tile(kmath.SILU.table_words(), 2).view(np.uint8)
-PROJ_UP, PROJ_DN = 640, 640  # (the projector's GEMMs in output chunks)
+PROJ_DN = 640  # (the projector's down GEMM in output chunks)
 
 
 # -- the layouts of a head's 96 dims in 160 channels
@@ -285,7 +285,7 @@ class Net:
             st = bd.mem.alloc(StripConv.STAGE2)
             for i in range(4):
                 f2, half = 2 * g2 + i // 2, i % 2
-                op = StripConv(mode=2, y=yp.addr, off=StripConv.taps2(0), nobj=8, tp0=8 * i, y_np=32, silu=True)
+                op = StripConv(mode=2, y=yp.addr, off=StripConv.TAPS2, nobj=8, tp0=8 * i, y_np=32, silu=True)
                 cols = {}
                 for c in range(COLS):  # (column c: panels p = 16 c + 8 half + o, times 8 p ..: S1 times 16 p - 1 ..)
                     p0 = 16 * c + 8 * half
@@ -317,7 +317,7 @@ class Net:
         for f3 in range(F3):  # (stage 3: column c's panels j (rows 64 j + 8 c ..) at frequency f3, the 1 x 1 conv + SiLU)
             st = bd.mem.alloc(StripConv.STAGE2)
             d3 = alloc(bd, lv, DPAD, "pn")
-            op = StripConv(mode=2, y=d3.addr, off=StripConv.taps2(0), nobj=8, y_np=8, silu=True)
+            op = StripConv(mode=2, y=d3.addr, off=StripConv.TAPS2, nobj=8, y_np=8, silu=True)
             cols = {}
             for c in range(COLS):  # (panel j = 8 j + c of the band's rows: S2 times 16 (8 j + c) - 1 ..)
                 src = s2 + 16 * c * S2_ROW + 2 * f3 * S2_POS
@@ -401,7 +401,7 @@ class Net:
         ops = [StripConv(mode=1, y=y.addr, off=(0, 80, 160), blocks=tuple(3 * r + k for r in range(ROWS))) for k in range(3)]
 
         def fills(k: int) -> dict[int, ColOps]:  # (panel j's strip: G rows 64 j + 8 c - 2 .. at index 64 j + 8 c)
-            return {col: ColOps(fills=[ops[k].fill1(st + (k % 2) * StripConv.stage1(3), ga + 8 * col * G_ROW, C, 64)])
+            return {col: ColOps(fills=[ops[k].fill1(st + (k % 2) * StripConv.stage1(3), ga + 8 * col * G_ROW, C)])
                     for col in range(COLS)}
         bd.op(fills(0), {})
         for k, op in enumerate(ops):

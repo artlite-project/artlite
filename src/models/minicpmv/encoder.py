@@ -12,8 +12,8 @@ panels and position rows (``inputs``) and the levels' key masks (``level_keys``)
 once (pair, joint) and rewrites those per dispatch.
 
 The patch embedding's operands are the pixels' exact 8-bit integers (``patches``, ``patch_weights``: the normalization
-folded into its weights), and the GEMMs of ``HILO`` (the patch embedding, the final merger's up and down: the most
-sensitive weights for their cost) take hi + lo weights (``ops.Gemm``). Most of the embeddings' error is the
+folded into its weights), and three GEMMs (the patch embedding, the final merger's up and down: the most sensitive
+weights for their cost) take hi + lo weights (``ops.Gemm``). Most of the embeddings' error is the
 activations' panels (the weights' bfp16 about a quarter of it); the largest single rounding is post_ln's panels, the
 identity GEMM's A (``_post``).
 """
@@ -196,7 +196,6 @@ def layer_weights(get: Callable[[str], np.ndarray], il: int) -> dict[str, np.nda
     return w
 
 
-HILO = ("v.patch_embd.weight", "mm.up.weight", "mm.down.weight")  # (the mmproj's weights of the hi + lo GEMMs)
 PIX, ONE = 588, 592  # (a patch's inputs (c, ky, kx) of 3 x 14 x 14; the constant input 1 in a dedicated bfp16 block)
 
 
@@ -386,7 +385,7 @@ def merger(bd: Builder, w: dict[str, np.ndarray], name: str, x: Bands) -> tuple[
         # and its panels for the mean's K (DDR))
         xp = alloc(bd, l16, MERGED, "pn")
         nl = alloc(bd, l16, MERGED, "pn")
-        mc = _merged(bd, [(x2.band(s), 2 * j) for s in range(4)], name)
+        mc = _merged(bd, [(x2.band(s), 2 * j) for s in range(4)])
         rec = bd.mem.alloc(ln_rec(l16))
         for h in range(2):  # (the panels and records in two copies of 8 passes: a command's biases reach 14; one record
             # over both)
@@ -468,7 +467,7 @@ def _post(bd: Builder, w: dict[str, np.ndarray], name: str, x: Tensor, rec: int)
     return y
 
 
-def _merged(bd: Builder, src: list[tuple[str, int]], name: str) -> Tensor:
+def _merged(bd: Builder, src: list[tuple[str, int]]) -> Tensor:
     """A tile of 16 merged tokens (5120 channels: C tiles of m 16) from 4 sources' token panels (DDR images of a band's
     C tiles, ``src``: per source its image and its first of two token panels): block copies."""
     l16, ct, ob = vit_level(1, 16), POST.ct(C), L.ct_bytes(64)
@@ -521,7 +520,7 @@ def final(bd: Builder, w: dict[str, np.ndarray], name: str, x: Tensor, rec: int)
     y = _post(bd, w, name, x, rec)
     bd.op(bd.drain(f"{name}.p", y.nbytes, mem=y.addr, nbytes=y.nbytes), {})
     free(bd, y)
-    e = _final_mlp(bd, w, name, _merged(bd, [(f"{name}.p", 2 * k) for k in range(4)], name))
+    e = _final_mlp(bd, w, name, _merged(bd, [(f"{name}.p", 2 * k) for k in range(4)]))
     l16 = e.lv
     bd.op(bd.drain(out_name(name), l16.ct(C), mem=e.addr, nbytes=l16.ct(C)), {})
     free(bd, e)
@@ -539,7 +538,7 @@ def final_bands(bd: Builder, w: dict[str, np.ndarray], name: str, x: Bands) -> s
         p.store(bd, s, y, defer=False)
     t16 = vit_level(1, 16).ct(C)
     for k in range(4):
-        e = _final_mlp(bd, w, name, _merged(bd, [(p.band(s), 2 * k) for s in range(4)], name))
+        e = _final_mlp(bd, w, name, _merged(bd, [(p.band(s), 2 * k) for s in range(4)]))
         bd.op(bd.drain(out_name(name), 4 * t16, mem=e.addr, nbytes=t16, off=k * t16), {})
         free(bd, e)
     return out_name(name)

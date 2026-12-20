@@ -803,7 +803,7 @@ def test_strip_conv1(npu: VisionDevice, k: int, ntap: int, m: int) -> None:
     s = npu.seq()
     cols = fills(npu, "c", [L.ctiles(cg[order[c]], m) for c in range(COLS)], CT)
     for c in range(COLS):
-        cols[c].fills.append(op.fill1(STAGE, npu.address("g", 8 * c * C * 2), C, 64))
+        cols[c].fills.append(op.fill1(STAGE, npu.address("g", 8 * c * C * 2), C))
     s.op(cols, {})
     npu.alloc("t", ROWS * 2 * D.Q)
     npu.write("t", op.image(taps.numpy(), None))
@@ -846,7 +846,7 @@ def test_win_attention(npu: VisionDevice, start: bool) -> None:
     npu.write("kv", np.zeros(img, np.uint8))
     at = WinAttention(q=QA, o=OA, mask=MA, kv=npu.address("kv"), image_units=8)
     st = L.kv_slots(torch.cat([k[None, :32], torch.zeros(1, 32, 8 - KVH, d)], 2).reshape(1, 32, -1).repeat(2, 1, 1),
-                    torch.cat([v[None, :32], torch.zeros(1, 32, 8 - KVH, d)], 2).reshape(1, 32, -1).repeat(2, 1, 1))
+                    torch.cat([v[None, :32], torch.zeros(1, 32, 8 - KVH, d)], 2).reshape(1, 32, -1).repeat(2, 1, 1), d)
     st = st.reshape(2, 8, 2 * D.Q)[0]
     for h in range(KVH):  # (the previous dispatch's last group: unit 0, slot 1)
         npu.write("kv", st[h], h * img // ROWS + 2 * D.Q)
@@ -907,7 +907,9 @@ def test_strip_conv2(npu: VisionDevice, lead: str) -> None:
         src = [npu.address("s", 4 * (2 * c * line)) for c in range(COLS)]
         kw = None
     STAGE, Y = 0, StripConv.STAGE2
-    op = StripConv(mode=2, y=Y, off=StripConv.taps2(1 if lead == "t" else 0), nobj=8, silu=True)  # (taps [dy][dx]: dy the time)
+    # (taps [dy][dx]: dy the time; time leading, the lines are the taps' second index dx)
+    off = tuple(b * 680 + a * 40 for a in range(3) for b in range(3)) if lead == "t" else StripConv.TAPS2
+    op = StripConv(mode=2, y=Y, off=off, nobj=8, silu=True)
     s = npu.seq()
     s.op({}, table_rows(npu, "tab", np.tile(kmath.SILU.table_words(), 2).view(np.uint8)))
     cols = {}
@@ -1090,7 +1092,7 @@ def test_win_attention_gated(npu: VisionDevice, start: bool) -> None:
     npu.write("kv", np.zeros(img, np.uint8))
     at = WinAttention(q=QA, o=OA, mask=MA, kv=npu.address("kv"), units=2, np=2, gate=GA, image_units=2)
     st = L.kv_slots(torch.cat([k[None, :32], torch.zeros(1, 32, 8 - KVH, d)], 2).reshape(1, 32, -1).repeat(2, 1, 1),
-                    torch.cat([v[None, :32], torch.zeros(1, 32, 8 - KVH, d)], 2).reshape(1, 32, -1).repeat(2, 1, 1))
+                    torch.cat([v[None, :32], torch.zeros(1, 32, 8 - KVH, d)], 2).reshape(1, 32, -1).repeat(2, 1, 1), d)
     st = st.reshape(2, 8, 2 * D.Q)[0]
     for h in range(KVH):  # (the previous dispatch's last group: unit 0, slot 1)
         npu.write("kv", st[h], h * img // ROWS + 2 * D.Q)

@@ -15,7 +15,7 @@ from artlite.model_config import lfm3omni_gguf, lfm3omni_mmproj, lfm3vl_gguf, lf
 from models import video as VD
 from models.lfm3vl import host as H
 
-from .common import video_file
+from .common import video_file, video_frames
 from .goldens.media import video_items
 from .model_files import require
 
@@ -25,7 +25,7 @@ def _ours(path: str, heard: bool) -> list[dict]:
     data = VD.read(path)
     info = VD.probe(data)
     plan = H.VideoPlan.of(info.n_frames, info.fps, info.width, info.height, heard=heard)
-    fr = VD.frames(data, info, plan.indices, (plan.width, plan.height))
+    fr = video_frames(data, info, plan.indices, (plan.width, plan.height))
     assert len(fr) == len(plan.indices)
     st = VD.soundtrack(data, info) if heard else None
     sl = plan.slices(len(st)) if st is not None else None
@@ -115,8 +115,9 @@ def test_regular() -> None:
             assert info.regular == (name not in ("ntsc-start", "vfr", "cut")), name
             plan = H.VideoPlan.of(info.n_frames, info.fps, info.width, info.height, heard=True)
             size = (plan.width, plan.height)
-            fast = VD.frames(data, info, plan.indices, size)
-            assert np.array_equal(fast, VD.frames(data, dataclasses.replace(info, regular=False), plan.indices, size))
+            fast = video_frames(data, info, plan.indices, size)
+            slow = video_frames(data, dataclasses.replace(info, regular=False), plan.indices, size)
+            assert np.array_equal(fast, slow)
 
 
 def test_frames_errors(monkeypatch: pytest.MonkeyPatch) -> None:

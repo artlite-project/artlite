@@ -17,9 +17,11 @@ import torch
 
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import ClipConfig
-from models.minicpmv import encoder as vision
 
 from ..numerics import bf16_like, gelu_tanh
+
+# (the mmproj's weights of the encoder's hi + lo GEMMs: ``models.minicpmv.encoder``'s module docstring)
+HILO = ("v.patch_embd.weight", "mm.up.weight", "mm.down.weight")
 
 # the separator rows of v.tok_embd_sep after an entry by its place (clip-impl.h clip_suffix_rows): 0 </image>,
 # 1 <slice>, 2 </slice>, 3 "\n"
@@ -171,7 +173,7 @@ def _bfp(x: torch.Tensor) -> torch.Tensor:
 class NpuEncoder(Encoder):
     """The encoder at the rounding points of the vision overlay (``models.minicpmv.encoder``; float64 between
     them): a GEMM's A as bfp16 panels (the patch embedding's: the pixels' integers, exact) and its weights bfp16 (hi +
-    lo those of ``encoder.HILO``), C over the whole K from the bf16 bias plus a bf16 residual, rounded once (bf16 C
+    lo those of ``HILO``), C over the whole K from the bf16 bias plus a bf16 residual, rounded once (bf16 C
     tiles: the residual stream, a LayerNorm's input; bfp16 panels: a GEMM's or the attention's input, V^T blocked over
     8 tokens); LayerNorm statistics S1, S2 of the bf16 values in fp32, var = max(S2 / n - mean^2, 0); GELU of bf16
     values to bf16 (kmath's table); attention with q (x log2 e / sqrt d) and k single bfp16, P = 2^(s - max) in bf16 as bfp16
@@ -184,9 +186,9 @@ class NpuEncoder(Encoder):
     @staticmethod
     def _round(w: torch.Tensor, name: str) -> torch.Tensor:
         """The weights w (N, K) of the mmproj's tensor ``name`` as the NPU takes them: bfp16 blocks along K (hi + lo:
-        ``encoder.HILO``)."""
+        ``HILO``)."""
         hi = _bfp(w)
-        return hi + _bfp(w - hi) if name in vision.HILO else hi
+        return hi + _bfp(w - hi) if name in HILO else hi
 
     def wq(self, name: str) -> torch.Tensor:
         if name not in self._wq:

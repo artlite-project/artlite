@@ -1,7 +1,7 @@
 """Qwen3-VL's images in the qwen35 / qwen35moe language models (their mmproj, projector ``qwen3vl_merger``): an image's
 size and pixels, its tokens and their M-RoPE positions.
 
-Size (``target_size``): the whole image at its aspect, no slices: each side rounded to a multiple of ``align`` (the
+Size (``target_size``): the whole image at its aspect, no slices: each side rounded to a multiple of ``TOKEN_PX`` (the
 patch 16 times the 2 x 2 merge: 32 pixels), then scaled into [min_tokens, max_tokens] merged tokens (llama.cpp's
 ``calc_size_preserved_ratio`` in float32 with Python's round, as transformers' ``smart_resize``; llama.cpp's
 default bounds 8 and 4096 tokens: ``MIN_TOKENS``, ``MAX_TOKENS``), taken from the original by Pillow's bicubic filter
@@ -30,12 +30,12 @@ MIN_TOKENS, MAX_TOKENS = 8, 4096  # (an image's merged tokens: llama.cpp's bound
 IMAGE_PAD = "<|image_pad|>"  # (the chat template's place of an image, between <|vision_start|> and <|vision_end|>)
 
 
-def target_size(width: int, height: int, *, align: int = TOKEN_PX, min_tokens: int = MIN_TOKENS,
-                max_tokens: int = MAX_TOKENS) -> tuple[int, int]:
-    """(width, height) of an image's encoder input: multiples of ``align`` (a merged token's pixels per side) of
+def target_size(width: int, height: int, *, min_tokens: int = MIN_TOKENS, max_tokens: int = MAX_TOKENS
+                ) -> tuple[int, int]:
+    """(width, height) of an image's encoder input: multiples of ``TOKEN_PX`` (a merged token's pixels per side) of
     between min_tokens and max_tokens tokens at about the image's aspect (module docstring)."""
     f32 = np.float32
-    f, area = align, align * align
+    f, area = TOKEN_PX, TOKEN_PX * TOKEN_PX
     min_px, max_px = min_tokens * area, max_tokens * area
     rnd = lambda x: int(np.rint(f32(x) / f32(f))) * f  # (np.rint: ties to even, as Python's round)
     ceil = lambda x: int(np.ceil(f32(x) / f32(f))) * f
@@ -50,10 +50,9 @@ def target_size(width: int, height: int, *, align: int = TOKEN_PX, min_tokens: i
     return w, h
 
 
-def image_pixels(im: Image.Image, *, align: int = TOKEN_PX, min_tokens: int = MIN_TOKENS,
-                 max_tokens: int = MAX_TOKENS) -> np.ndarray:
+def image_pixels(im: Image.Image, *, min_tokens: int = MIN_TOKENS, max_tokens: int = MAX_TOKENS) -> np.ndarray:
     """An RGB image at its encoder size (``target_size``): uint8 (H, W, 3)."""
-    return resized(im, target_size(*im.size, align=align, min_tokens=min_tokens, max_tokens=max_tokens))
+    return resized(im, target_size(*im.size, min_tokens=min_tokens, max_tokens=max_tokens))
 
 
 @dataclass(frozen=True)

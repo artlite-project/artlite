@@ -32,8 +32,9 @@ from models.lfm3vl import host as Q
 from models.sequence import MEDIA, Sequence, load_image
 from models.tokenizer import BpeTokenizer, chat_prompt
 
-from ..common import ASTRONAUT, SPEECH_CLIP, video_file
+from ..common import ASTRONAUT, SPEECH_CLIP, normalized, video_file
 from ..goldens.media import golden
+from ..lfm3a import gen_ref as GR
 from ..lfm3a import ref as AR
 from ..lfm3vl import ref as VR
 from ..llama_cpp import llama_tokenize
@@ -262,7 +263,7 @@ def _video_float64(path: str) -> np.ndarray:
         split = plan.rows(plan.slices(len(track)), len(rows))
     enc, out = VR.Encoder(MMPROJ), []
     for g, p in enumerate(plan.pairs()):
-        x = np.stack([Q.normalized(fr[f]) for f in p])
+        x = np.stack([normalized(fr[f]) for f in p])
         out.append(enc.forward(x if len(p) == 2 else x[0]).numpy())
         if split is not None and split[g][1] > split[g][0]:
             out.append(rows[split[g][0]:split[g][1]])
@@ -309,7 +310,7 @@ def test_tts(app: tuple[Lfm, object]) -> None:
     for seed in (1, 2, 1):
         st = S.SpeechStats()
         y = np.concatenate(list(m.tts(text, voice="female", language="en", seed=seed, max_frames=512, stats=st)))
-        assert 0 < st.frames < 8 * len(text.split()) and y.size == st.frames * S.FRAME_SAMPLES
+        assert 0 < st.frames < 8 * len(text.split()) and y.size == st.frames * GR.FRAME_SAMPLES
         outs.append(y)
     assert np.array_equal(outs[0], outs[2]) and not np.array_equal(outs[0], outs[1])
     norm = lambda t: re.sub(r"[^a-z ]", "", t.lower()).split()

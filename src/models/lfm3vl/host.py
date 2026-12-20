@@ -1,7 +1,7 @@
 """LFM3-VL's images in the lfm3 language models (their mmproj, projector ``lfm3vl``: LFM3-VL-2B's, d1-2B's): an image's
 size and pixels, its tokens.
 
-Size (``target_size``): the whole image at its aspect, no tiles: each side rounded to a multiple of ``align`` (the
+Size (``target_size``): the whole image at its aspect, no tiles: each side rounded to a multiple of ``TOKEN_PX`` (the
 patch 16 times the 2 x 2 merge: 32 pixels), then scaled into [min_tokens, max_tokens] merged tokens (transformers'
 ``smart_resize`` of Qwen2-VL in float64, round half to even, as llama.cpp's ``mtmd_image_preprocessor_lfm3vl``; the
 bounds: the mmproj's ``image_min_pixels`` / 1024 = 64 tokens and llama.cpp's cap of 4096: ``MIN_TOKENS``,
@@ -35,7 +35,6 @@ from PIL import Image
 
 from artlite.vision.windows import TOKEN_PX
 
-from .. import images
 from ..images import Grid, resized
 from ..sequence import Sequence
 
@@ -46,7 +45,6 @@ VISION_START, VISION_END = "<|vision_start|>", "<|vision_end|>"
 FPS = 2.0  # (a video's frames sampled a second)
 FRAMES, FRAMES_HEARD = (4, 768), 384  # (a video's frames at least, at most; at most with its soundtrack)
 VIDEO_PIXELS = (4096, 25165824)  # (all of a video's frames' pixels: at least, at most)
-HALF = (0.5, 0.5, 0.5)  # (the mean and std of the encoder's pixels)
 ROW_SAMPLES = 1280  # (the soundtrack's samples a row of the speech encoder: 8 mel frames of 160)
 
 
@@ -57,11 +55,11 @@ def token_bounds(min_pixels: int, max_pixels: int, min_tokens: int | None = None
     return min_tokens or max(1, min_pixels // 1024), max_tokens or min(MAX_TOKENS, max_pixels // 1024)
 
 
-def target_size(width: int, height: int, *, align: int = TOKEN_PX, min_tokens: int = MIN_TOKENS,
-                max_tokens: int = MAX_TOKENS) -> tuple[int, int]:
-    """(width, height) of an image's encoder input: multiples of ``align`` (a merged token's pixels per side) of
+def target_size(width: int, height: int, *, min_tokens: int = MIN_TOKENS, max_tokens: int = MAX_TOKENS
+                ) -> tuple[int, int]:
+    """(width, height) of an image's encoder input: multiples of ``TOKEN_PX`` (a merged token's pixels per side) of
     between min_tokens and max_tokens tokens at about the image's aspect (module docstring)."""
-    f, h, w = align, float(height), float(width)
+    f, h, w = TOKEN_PX, float(height), float(width)
     min_px, max_px = min_tokens * f * f, max_tokens * f * f
     hb, wb = round(h / f) * f, round(w / f) * f  # (Python's round: half to even, as C's nearbyint)
     if hb * wb > max_px:
@@ -73,22 +71,16 @@ def target_size(width: int, height: int, *, align: int = TOKEN_PX, min_tokens: i
     return max(f, wb), max(f, hb)
 
 
-def image_pixels(im: Image.Image, *, align: int = TOKEN_PX, min_tokens: int = MIN_TOKENS,
-                 max_tokens: int = MAX_TOKENS) -> np.ndarray:
+def image_pixels(im: Image.Image, *, min_tokens: int = MIN_TOKENS, max_tokens: int = MAX_TOKENS) -> np.ndarray:
     """An RGB image at its encoder size (``target_size``): uint8 (H, W, 3)."""
-    return resized(im, target_size(*im.size, align=align, min_tokens=min_tokens, max_tokens=max_tokens))
+    return resized(im, target_size(*im.size, min_tokens=min_tokens, max_tokens=max_tokens))
 
 
-def normalized(pixels: np.ndarray) -> np.ndarray:
-    """uint8 pixels (H, W, 3) -> the encoder's input (3, H, W) float32: (p / 255 - 0.5) / 0.5 (llama.cpp's)."""
-    return images.normalized(pixels, HALF, HALF)
-
-
-def video_size(width: int, height: int, n: int, *, align: int = TOKEN_PX) -> tuple[int, int]:
+def video_size(width: int, height: int, n: int) -> tuple[int, int]:
     """(width, height) of a video's frames for n of them (Qwen3-VL's video ``smart_resize`` in float64, as llama.cpp's:
-    sides below ``align`` scaled up first; the pixels of t_bar = 2 round(n / 2) frames bounded by ``VIDEO_PIXELS``, the
-    scale computed over n frames)."""
-    f, h, w = align, float(height), float(width)
+    sides below ``TOKEN_PX`` scaled up first; the pixels of t_bar = 2 round(n / 2) frames bounded by ``VIDEO_PIXELS``,
+    the scale computed over n frames)."""
+    f, h, w = TOKEN_PX, float(height), float(width)
     if h < f or w < f:
         s = max(f / h, f / w)
         h, w = float(int(h * s)), float(int(w * s))

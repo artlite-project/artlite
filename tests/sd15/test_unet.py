@@ -111,7 +111,7 @@ def test_transformer(npu: VisionDevice, H: int) -> None:
     bd.op(bd.load("x_in", xt.addr, lv.ct(C)), {})
     xt.rec = copy_stats(bd, xt, name="x.st", st=(C // 32, 0))
     kv = bd.ddr("kv_self", 16 * lv.np * 2 * D.Q)
-    cks = L.kv_slots(ctx @ w[q + "to_k.weight"].T, ctx @ w[q + "to_v.weight"].T)
+    cks = L.kv_slots(ctx @ w[q + "to_k.weight"].T, ctx @ w[q + "to_v.weight"].T, 160)
     ckv = bd.image("kv_ctx", cks)
     out = transformer(bd, w, p, xt, kv=kv, ctx_kv=ckv, nctx=77, stats=None, spill=H == 16)
     bd.op(bd.spill("y_out", out.addr, lv.ct(C)), {})

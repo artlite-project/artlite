@@ -59,7 +59,7 @@ def test_tts(app: tuple[Lfm, object]) -> None:
     for seed in (1, 2, 1):
         st = S.SpeechStats()
         y = np.concatenate(list(m.tts(TEXT, voice="female", language="en", seed=seed, max_frames=512, stats=st)))
-        assert 2.5 * words <= st.frames <= 8 * words and y.size == st.frames * S.FRAME_SAMPLES
+        assert 2.5 * words <= st.frames <= 8 * words and y.size == st.frames * R.FRAME_SAMPLES
         outs.append(y)
     assert np.array_equal(outs[0], outs[2]) and not np.array_equal(outs[0], outs[1])
     norm = lambda t: re.sub(r"[^a-z ]", "", t.lower()).split()
@@ -91,7 +91,7 @@ def test_voice_reply(app: tuple[Lfm, object]) -> None:
     said = m.tokenizer.decode(text)
     y = np.concatenate(audio)
     print(f"reply: {said!r}; {st.frames} frames, {len(y) / S.SR:.2f} s")
-    assert "paris" in said.lower() and 0 < st.frames < 2048 and y.size >= st.frames * S.FRAME_SAMPLES - S.FRAME_SAMPLES
+    assert "paris" in said.lower() and 0 < st.frames < 2048 and y.size >= st.frames * R.FRAME_SAMPLES - R.FRAME_SAMPLES
     assert rp.ids.count(m.encode("<|audio_out|>")[0]) == len(rp.rows) == st.frames + 1  # (and the end of audio's)
     norm = lambda t: set(re.sub(r"[^a-z ]", "", t.lower()).split())
     msgs = [{"role": "system", "content": A.asr_system("en")}, {"role": "user", "content": [{"type": "audio", "audio": _to16k(y)}]}]

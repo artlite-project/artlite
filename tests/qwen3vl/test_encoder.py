@@ -18,12 +18,11 @@ from artlite.vision.builder import Builder
 from artlite.vision.device import VisionDevice
 from artlite.vision.layers import alloc
 from artlite.vision.vit import VIT, Bands, C, H, Keys, kv_bytes, ln_records, vit_level
-from models.images import normalized
 from models.qwen3vl import encoder as E
 from models.qwen3vl import host as Q
 from models.sequence import load_image
 
-from ..common import ASTRONAUT
+from ..common import ASTRONAUT, normalized
 from ..model_files import require
 from ..numerics import rel, rel_rows
 from . import ref as V

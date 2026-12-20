@@ -16,7 +16,7 @@ from artlite.model_config import ClipConfig
 from models.lfm3vl import host as Q
 from models.sequence import load_image
 
-from ..common import ASTRONAUT
+from ..common import ASTRONAUT, normalized
 from ..goldens.media import golden
 from ..model_files import require
 from . import ref as V
@@ -63,7 +63,7 @@ def test_pixels(case: str, tmp_path: str) -> None:
     require(MODEL, MMPROJ)
     path = _image(case, str(tmp_path))
     g = golden(MODEL, MMPROJ, path, PROMPT)
-    px = Q.normalized(Q.image_pixels(load_image(path)))
+    px = normalized(Q.image_pixels(load_image(path)))
     ll = g.tensor("inp_raw", 0)
     # the resize's weights: ~0.6% of the values a level apart, a few in a million two (noise); a JPEG's decoded pixels
     # within 3 more (libjpeg-turbo vs stb_image)

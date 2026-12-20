@@ -39,6 +39,14 @@ def as_torch(x: torch.Tensor | np.ndarray) -> torch.Tensor:
     return to_torch(x) if isinstance(x, np.ndarray) else x
 
 
+def normalized(pixels: np.ndarray, mean: Sequence[float] = (0.5,) * 3, std: Sequence[float] = (0.5,) * 3
+               ) -> np.ndarray:
+    """uint8 pixels (H, W, 3) -> an image encoder's input (3, H, W) float32: (p / 255 - mean) / std (llama.cpp's; the
+    NPU encoders fold it into their patch weights)."""
+    x = pixels.transpose(2, 0, 1).astype(np.float32) / np.float32(255)
+    return (x - np.float32(mean)[:, None, None]) / np.float32(std)[:, None, None]
+
+
 def essay(name: str) -> str:
     """The text of one essay of the long-prompt corpus, or skip the test if the corpus was not fetched."""
     path = os.path.join(ESSAYS_DIR, name)
@@ -108,6 +116,14 @@ def video_file(name: str) -> str:
         if f.startswith(name + "-") and len(f) == len(os.path.basename(path)) and f != os.path.basename(path):
             os.remove(os.path.join(VIDEOS_DIR, f))
     return path
+
+
+def video_frames(data: bytes, info: Any, indices: list[int] | np.ndarray, size: tuple[int, int]) -> np.ndarray:
+    """``models.video.Frames``' frames at once (``info``: its ``Info``): uint8 (frames, height, width, 3)."""
+    from models import video
+
+    with video.Frames(data, info, indices, size) as fr:
+        return np.stack(list(fr))
 
 
 def check_param_ranges(pf: Any) -> int:

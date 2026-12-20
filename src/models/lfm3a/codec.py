@@ -248,7 +248,8 @@ class Net:
         stage = StripConv.stage1(NTAP, 2)
 
         def fills(k: int) -> dict[int, ColOps]:  # (panel j's strip: G rows 64 j + 8 c .. (6 before its first token))
-            return {col: ColOps(fills=[ops[k].fill1(st + (k % 2) * stage, ga + 8 * col * G_ROW, C, 64)]) for col in range(COLS)}
+            return {col: ColOps(fills=[ops[k].fill1(st + (k % 2) * stage, ga + 8 * col * G_ROW, C)])
+                    for col in range(COLS)}
         bd.op(fills(0), {})
         ct = L.ct_bytes(TM)
         for k, op in enumerate(ops):

@@ -84,7 +84,7 @@ def from_ctiles(b: np.ndarray, tokens: int, c: int, m: int) -> np.ndarray:
     return np.ascontiguousarray(v.reshape(c // 80, nt, m // 8, 10, 8, 8).transpose(1, 2, 4, 0, 3, 5)).reshape(tokens, c)
 
 
-def kv_slots(k: np.ndarray, v: np.ndarray, d: int = 160) -> np.ndarray:
+def kv_slots(k: np.ndarray, v: np.ndarray, d: int) -> np.ndarray:
     """An attention's K / V^T slots of 8 heads of d 160 (groups of 32 keys), 80 or 40 (groups of 64): k, v (2 images,
     keys, 8 d) -> [image][head][group][K [key block][d-block][2] | V^T [d-block pair][key panel][2]] (d 40: V^T's
     d-block 4 as [key panel] after the pairs', K and V^T one slot; keys padded to whole groups with zeros:

@@ -22,7 +22,7 @@ from models.lfm3vl import encoder as E
 from models.lfm3vl import host as Q
 from models.sequence import load_image
 
-from ..common import ASTRONAUT
+from ..common import ASTRONAUT, normalized
 from ..model_files import require
 from ..numerics import rel
 from . import ref as V
@@ -75,7 +75,7 @@ def test_layer(npu: VisionDevice, encoder: E.Encoder, il: int, size: tuple[int, 
     lay = W.Layout(px.shape[0] // 32, px.shape[1] // 32)
     ph, pw, nb = 2 * lay.gh, 2 * lay.gw, lay.nb
     ref = V.Encoder(MMPROJ)
-    x = ref.embed(Q.normalized(px))
+    x = ref.embed(normalized(px))
     ang = torch.from_numpy(V.rope_angles(ph, pw, E.HD))
     for i in range(il):
         x = ref._layer(x, i, ang, ph, pw)
@@ -144,7 +144,7 @@ def test_encoder(mm: tuple, encoder: E.Encoder, size: tuple[int, int]) -> None:
     LayerNorm, ``encoder``'s docstring); the same embeddings again."""
     px = _pixels(*size)
     got = encoder(px)
-    want = V.Encoder(MMPROJ).forward(Q.normalized(px)).numpy()
+    want = V.Encoder(MMPROJ).forward(normalized(px)).numpy()
     e = _token_errors(got, want)
     print(f"{size}: per merged token median {np.median(e):.4f}, p90 {np.quantile(e, 0.9):.4f}, max {e.max():.3f}; "
           f"total {rel(got, want):.4f}")

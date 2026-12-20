@@ -47,6 +47,7 @@ N_CB, N_CODES = 12, 2017  # (codebooks, codes a codebook: 2016 FSQ codes and the
 EOA = N_CODES - 1
 LEVELS = (8, 7, 6, 6)
 FRAME_STACK, N_FFT, HOP = 6, 1280, 320
+FRAME_SAMPLES = FRAME_STACK * HOP  # (a frame's samples: 80 ms)
 WINDOW = 30  # (the codec's attention: positions t - 29 .. t)
 N_BINS = N_FFT // 2 + 1
 TRIM = (N_FFT - HOP) // 2
