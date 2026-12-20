@@ -114,10 +114,11 @@ def test_ending(name: str) -> None:
 def test_not_analysed(grammar: str) -> None:
     """What does not translate, or is over the limits, counts as going on (the input free text), in well under a
     second: the analysis's own CPU time (its thread's: not a loaded machine's wall clock nor other threads' work), at
-    most 2 s (the longest, "optionals", ~0.4 s on an idle machine, ~1.1 s on a fully loaded one)."""
+    most 5 s (the longest, "optionals", ~0.4 s on an idle machine, ~1.1 s on a fully loaded one, 3.5 s beside a
+    ``--dump-designs`` run's 83 processes on 32 threads)."""
     t0 = time.thread_time()
     assert ending(grammar, QWEN).over is not None
-    assert time.thread_time() - t0 < 2.0
+    assert time.thread_time() - t0 < 5.0
 
 
 def test_large_repeats() -> None:
