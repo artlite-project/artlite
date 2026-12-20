@@ -133,8 +133,8 @@ def gemm_op(kw: dict[str, object], T: int, which: str, ops: dict[tuple, GemmQOpe
     if is_planar and mac_rows == 3 and T >= 256:
         op = planar_gemm(kw, T)
     else:
-        op = GemmQdOperator(mac_rows=mac_rows, **kw) if mac_rows else \
-            GemmQOperator(nrows=2 if T <= 64 else 4, **kw)
+        op = GemmQdOperator(mac_rows=mac_rows, periodic=True, **kw) if mac_rows else \
+            GemmQOperator(nrows=2 if T <= 64 else 4, periodic=True, **kw)
     if ops is not None:
         ops[key] = op
     return op
@@ -147,7 +147,8 @@ def gemm_qd_op(kw: dict[str, object], *, mac_rows: int, m: int, ops: dict[tuple,
     key = (GemmSpec(**kw), mac_rows, m, pingpong)
     if ops is not None and key in ops:
         return ops[key]
-    op = GemmQdOperator(mac_rows=mac_rows, m=m, **kw, **({} if pingpong is None else {"pingpong": pingpong}))
+    op = GemmQdOperator(mac_rows=mac_rows, m=m, periodic=True, **kw,
+                        **({} if pingpong is None else {"pingpong": pingpong}))
     if ops is not None:
         ops[key] = op
     return op

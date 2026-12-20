@@ -416,7 +416,8 @@ class HcPrefill(QwenPrefill):
                                                    t_param=CHUNK_T)
             if kind not in o.attn:
                 o.attn[kind] = AP.PrefillAttnOperator(T=T, cfg=self.cfg, head_bytes=self.hb, qsa=kind,
-                                                      windows=self.windows, kv_pad=self.kv_pad, t_param=CHUNK_T)
+                                                      windows=self.windows, kv_pad=self.kv_pad, t_param=CHUNK_T,
+                                                      periodic=True)
             self._qs[(T, key)] = SimpleNamespace(prep=o.prep, score=o.score, select=o.select[long], attn=o.attn[kind])
         return self._qs[(T, key)]
 

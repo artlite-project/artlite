@@ -60,7 +60,7 @@ Q4_0 / Q4_1 tiles of other than 16 rows or of 512 columns; ``tiles`` per pass, `
 Pacing (``pace``: the GEMM's class, ``pacing.PACE_CLASSES``): ``pacing``.
 """
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 
 import numpy as np
 from aie.ir import Module
@@ -74,6 +74,7 @@ from ..operators import kmath, templating
 from ..operators.base import ArgSpec, ArtcOperator
 from ..operators.chain import chained_fill
 from ..operators.design import COLS, ROWS, SHIM_QUEUE, TILE_BDS, ceildiv_i32, range32, times_i32
+from ..operators.fused import repeat
 from ..operators.kernel_source import kernel_prefix
 from ..operators.l1_layout import REGION, align64
 from . import design_parts as DP
@@ -156,6 +157,7 @@ class GemmQOperator(ArtcOperator):
         a_split: int = 0,
         c_u8: bool = False,
         w_res: bool = False,
+        periodic: bool = False,
     ):
         """``tiles``: decode tiles per pass (default 64 rows' worth; planar tiles: any count, MMUL-padded
         to a multiple of 16 rows; with ``silu`` whole SiLU groups, ``formats.gu_tiles``, or half groups of
@@ -206,7 +208,8 @@ class GemmQOperator(ArtcOperator):
         packed C object into its sigmoids' bytes in place, in its first half, which the memtile drains. ``w_res``
         (GemmQd): passes outer, token chunks inner: each column's memtile holds a pass's weights and sends them once
         per chunk, A comes per pass and chunk in K chunks (the weights once per GEMM where the token chunks would
-        stream them each: an output projection whose A strip is not resident over a whole prompt chunk).
+        stream them each: an output projection whose A strip is not resident over a whole prompt chunk). ``periodic``
+        (a library's GEMM): the token-chunk loops' middles as periodic regions of the runtime sequence (``_chunks``).
 
         Experiment switches (timing only, wrong results): ``ablate`` "dq" / "mm" compile the
         kernel bodies out ("hdr": GemmQd's Q4_K header expansion; "act": the gate/up epilogue), "ev_dq" / "ev_mm" /
@@ -219,7 +222,7 @@ class GemmQOperator(ArtcOperator):
             blocks=blocks, a_cols=a_cols, k_rep=k_rep, c_pairs=c_pairs, groups=groups, slots=slots,
             mc_param=mc_param, mc_unit=mc_unit, lines=lines, pace=pace, pass_step=pass_step, ptail=ptail, ptail_part=ptail_part,
             c_panels=c_panels, run=run, dual=dual, qt=qt, a_split=a_split, c_u8=c_u8, w_res=w_res)
-        self.situ_lb = situ_lb
+        self.situ_lb, self.periodic = situ_lb, periodic
         self.geo, self.plan = self._size(*Geometry.variants(spec, dq_core=self.DQ_CORE), m=m)
         self.flow = Dataflow.make(self.geo)
         super().__init__()
@@ -445,6 +448,15 @@ class GemmQOperator(ArtcOperator):
                                   c_pairs=self.c_pairs, macf=f"{MACF}<{self.m}, {self.n}>", slots=1, dual=bool(self.dual),
                                   c_u8=False, **self._pace_vars())
 
+    def _chunks(self) -> Iterable[int]:
+        """The token chunks of a runtime-sequence loop over them (a pass's, with ``w_res``); with ``periodic``, their
+        middle a periodic region (``fused.repeat.periodic``) after the 4 chunks in which aiecc's queue model of the
+        RunOp may not yet be steady (it starts from the unawaited pushes of the library's entries before it: 2 chunks
+        settle it after most entries, 3 not after all)."""
+        if not self.periodic:
+            return range(self.mc)
+        return repeat.periodic(self.mc, head=4, tail=0)
+
     def _sequence(self, a_prods: list, b_prods: list, c_conses: list, ROWS: int) -> object:
         """The runtime sequence (A, W, C): weight fills (``b_taps``), A strips (``a_tap``) of the
         ``ROWS`` token rows and C drains (``c_taps``)."""
@@ -467,7 +479,7 @@ class GemmQOperator(ArtcOperator):
                 # group), then per token chunk its A strips and the pass's C drains
                 fills = [flow.w_fills(c) for c in range(COLS)]
                 for p in range(self.passes):
-                    for ch in range(self.mc):
+                    for ch in self._chunks():
                         tg = TaskGroup()
                         if ch == 0:
                             for c in range(COLS):
@@ -483,7 +495,7 @@ class GemmQOperator(ArtcOperator):
                 for tg in inflight:
                     tg.finish()
                 return
-            for ch in range(self.mc):
+            for ch in self._chunks():
                 tg = TaskGroup()
                 for c in range(COLS):
                     if chains[c] is not None:

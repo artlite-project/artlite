@@ -46,6 +46,7 @@ the softmax 308, P V 354.
 """
 
 import math
+from collections.abc import Iterable
 
 import numpy as np
 from aie.dialects import arith
@@ -524,7 +525,7 @@ class PrefillAttnOperator(ArtcOperator):
     def __init__(self, *, T: int, cfg: AttnConfig, head_bytes: int, ablate: tuple[str, ...] = (), causal: bool = True,
                  pp: int = 1, pack: bool = False, window: int = 0, ring: int = 0, spec: AT.AttnSpec = AT.QWEN,
                  stage: int = 0, qsa: int = 0, windows: int = 0, band: int = QSA_BAND, kv_pad: int = 0,
-                 t_param: str = ""):
+                 t_param: str = "", periodic: bool = False):
         """``ablate`` (timing experiments): kernel bodies compiled out ("qk", "soft", "pv", packed: "mask": wrong
         results); "ev_qk", "ev_soft", "ev_pv": an event window around each call of the kernel, the cores' counters
         programmed (``npu_regs.window_counter_writes``; two streams only). ``pp``: P as single bfp16 panels (1) or
@@ -533,7 +534,8 @@ class PrefillAttnOperator(ArtcOperator):
         1 a chunk in window 0, 2 one in a later window (``qsa_kind``), its full windows in bands of ``band`` (at most
         ``QSA_BAND``); ``windows``: BM's (bound: the most a library's chunks reach). ``t_param``: the scratchpad
         parameter of the chunk's T (``prefill.chunks.CHUNK_T``), which the cores' pass loop reads: one device for every
-        T (``item_params``)."""
+        T (``item_params``). ``periodic`` (a library's attention): the pass loop's middle as a periodic region of the
+        runtime sequence (``_passes``)."""
         self.kvh = cfg.num_key_value_heads
         assert cfg.head_dim == HD and COLS % self.kvh == 0
         assert T % 32 == 0
@@ -562,9 +564,18 @@ class PrefillAttnOperator(ArtcOperator):
         self.nw = window // 32 + self.qg  # (a sliding-window layer: groups every pass streams)
         assert not ring or self.nw <= ring
         self.qsa, self.windows, self.band, self.t_param = qsa, windows, band, t_param
+        self.periodic = periodic
         assert not qsa or (self.two and self.qg == 1 and causal and not pack and not window and pp == 1
                            and 1 <= qsa <= qsa_kind(windows - 1) and 1 <= band <= QSA_BAND), (qsa, windows, T)
         super().__init__()
+
+    def _passes(self, n: int) -> Iterable[int]:
+        """The passes of the runtime sequence's pass loop; with ``periodic``, their middle a periodic region
+        (``fused.repeat.periodic``) after the ``PASSES_IN_FLIGHT`` passes in which aiecc's queue model of the RunOp is
+        not yet steady, and before QSA's last 2 passes in a later window (the last has no next pass's Q slots)."""
+        if not self.periodic:
+            return range(n)
+        return repeat.periodic(n, head=PASSES_IN_FLIGHT, tail=2 if self.qsa == 2 else 0)
 
     def workspace(self) -> dict[str, int]:
         R = self.R
@@ -823,7 +834,7 @@ class PrefillAttnOperator(ArtcOperator):
             if self.window:  # (the window's history into the staging's head first)
                 self._copy(KV, S, cph, coh, into_stage=True)
             inflight = []  # (a pass: one task of up to four BDs per part, ``PASSES_IN_FLIGHT`` passes in flight)
-            for b in range(n_pass):
+            for b in self._passes(n_pass):
                 tp = TaskGroup()
                 more = qg * b + qg - 1 if causal else 0  # (the chunk's groups after its first through the pass's)
                 for (h, i), f in zip(((h, i) for h in range(n_kvh) for i in range(2)), kvh, strict=True):
@@ -1032,7 +1043,7 @@ class PrefillAttnOperator(ArtcOperator):
             if self.window:  # (the window's history into the staging's head first)
                 self._copy(KV, S, cph, coh, into_stage=True)
             inflight = []  # (a pass: one task of up to four BDs per stream, ``PASSES_IN_FLIGHT`` passes in flight)
-            for b in range(n_pass):
+            for b in self._passes(n_pass):
                 tp = TaskGroup()
                 if self.qsa:
                     self._qsa_pass(b, QS, KV, BM, kvh, tp, streams=streams, blk=blk, ts=ts, p_n=p_n, p_off=p_off,

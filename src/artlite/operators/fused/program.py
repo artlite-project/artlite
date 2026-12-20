@@ -97,7 +97,7 @@ def _cut(code: np.ndarray, bds: Sequence[ShimBd], slots: Sequence[Slot]
     BDs, ``slots``: where the ELF placed each entry's arguments. Its DDR patches go, and the no-ops XRT's form puts in
     their place (``txn.without_ddr_patches``): aiebu made each patch a relocation of the BD before it, which the host
     resolves and the firmware skips (0.018 us each, as 12 no-ops on XRT 0.35 us). The RunOps' parameter syncs into the
-    cores become host writes (``bdelide.host_params``)."""
+    cores become host writes (``bdelide.host_params``), and their periodic regions are written out (``repeat.unroll``)."""
     keep = np.ones(len(code), bool)
     for p, op in txn.op_offsets(code[4:]):
         if op in (txn.OP_DDR_PATCH, txn.OP_NOOP):
@@ -151,6 +151,7 @@ def _cut(code: np.ndarray, bds: Sequence[ShimBd], slots: Sequence[Slot]
         config = np.concatenate([code[lo:lo + 4], rest])
         run = host_params(Run(code[mid:hi].copy(), b - r, bd_at[sel] - mid))
         bd_arg, bd_rel = np.array([slots[i][3] for i in k], np.int64), bd_start[sel] - slot_starts[k]
+        run, bd_arg, bd_rel = repeat.unroll(run, bd_arg, bd_rel)
         if (regions := repeat.find(run, bd_arg, bd_rel)) is not None:
             run, bd_arg, bd_rel = repeat.expand(regions, 0, np.zeros(1 + int(bd_arg.max(initial=0)), np.int64))
         blocks.append(Block(config, 1 + len(txn.op_offsets(rest)), run, bd_arg, bd_rel,

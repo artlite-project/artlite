@@ -217,13 +217,14 @@ class QwenPrefill(ChunkPrefill):
         pad = self.kv_pad
         self.attn = {T: SPA.SplitAttnOperator(T=T, cfg=cfg, head_bytes=hb, kv_pad=pad) if self._split(T) else
                      AP.PrefillAttnOperator(T=T, cfg=cfg, head_bytes=hb, causal=cfg.causal, pp=2 if precise else 1,
-                                            kv_pad=pad, t_param=CHUNK_T)
+                                            kv_pad=pad, t_param=CHUNK_T, periodic=True)
                      for T in self.sizes} if self.att else {}
         pack = pack and not cfg.moe and draft is None and dflash is None  # (a dense model's prefill alone)
         self.pack_sizes = self.sizes if pack else ()
         self.span = self.sizes[-1] if pack else 0  # (the attention streams a packed chunk whole: any input that fits)
         self.pattn = {T: AP.PrefillAttnOperator(T=T, cfg=cfg, head_bytes=hb, causal=cfg.causal,
-                                                pp=2 if precise else 1, pack=True, kv_pad=pad, t_param=CHUNK_T)
+                                                pp=2 if precise else 1, pack=True, kv_pad=pad, t_param=CHUNK_T,
+                                                periodic=True)
                       for T in self.pack_sizes} if self.att else {}
         # (tree chunks: a causal model's segments after a prefix; GdnOut's conv state the prefix's, from CVL)
         self.tree_sizes = self.pack_sizes if cfg.causal and self.gdn else ()

@@ -95,6 +95,7 @@ class ArtcOperator:
     # (calls the stack check cannot see in the object: (pattern of a caller's linked name, template of its callees'
     # names expanded with the caller's match), ``checks.stack_usage``)
     INDIRECT_CALLS: tuple[tuple[str, str], ...] = ()
+    periodic = False  # (its runtime sequence has periodic regions, which only a ``Library`` writes out: ``fused.repeat``)
 
     def __new__(cls, *args: object, **kwargs: object) -> Self:
         self = super().__new__(cls)
@@ -138,7 +139,7 @@ class ArtcOperator:
 
     def kernel_detail(self) -> str:
         """What tells the operator's sections in a fused ELF's translation unit apart: its scalar constructor
-        arguments."""
+        arguments, ``periodic`` left out (it shapes the runtime sequence, never the kernels)."""
         def plain(v: object) -> str | None:
             if v is None or isinstance(v, bool | int):
                 return repr(v)
@@ -147,7 +148,8 @@ class ArtcOperator:
             return repr(v) if isinstance(v, str) and len(v) <= 24 else None
         args, kwargs = self.__dict__.get("_ctor", ((), {}))
         shown = [t for t in map(plain, args) if t is not None]
-        return ", ".join(shown + [f"{k}={t}" for k, v in kwargs.items() if (t := plain(v)) is not None])
+        return ", ".join(shown + [f"{k}={t}" for k, v in kwargs.items()
+                                  if k != "periodic" and (t := plain(v)) is not None])
 
     def mlir_text(self) -> str:
         """The design's MLIR, its kernel names resolved (rendered once per operator object)."""
@@ -183,6 +185,8 @@ class ArtcOperator:
 
     def build_spec(self) -> BuildSpec:
         """Render the operator: its kernel source and MLIR design (``compile`` = this + ``build``)."""
+        if self.periodic:
+            raise ValueError(f"{type(self).__name__}: a runtime sequence with periodic regions runs in a Library")
         profiling_cfg = profiling.get_config()
         if profiling_cfg is not None and profiling_cfg.mode == "trace":
             profiling.install_iron_hook()

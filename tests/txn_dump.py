@@ -1,14 +1,16 @@
 """The apps' host-built transactions, dumped and compared: the refactoring check of the overlays' host side (``pytest
 --dump-designs`` + ``design_diff.py`` check the designs): the language models' decode overlays and the media encoders on
-the vision overlay.
+the vision overlay, and the prefill libraries' programs.
 
     python tests/txn_dump.py DIR [--only REGEX]    # per app present: its overlay on a fake device, a scripted run
                                                     # (decode steps; images, a video, clips); per dispatch the
                                                     # transaction's words and digests of the host buffers the NPU reads
+    python tests/txn_dump.py DIR --libraries [--only REGEX]  # per library app of ``apps.py`` (its skeleton): its
+                                                    # library's blocks and every runlist key's program
     python tests/txn_dump.py --restore [--only REGEX]  # the media apps' state caches: a run that builds and saves, then
                                                     # the same run restored: identical dispatches
     python tests/txn_dump.py --diff BEFORE AFTER   # per app the first dispatch that differs, with its first differing
-                                                    # operations decoded
+                                                    # operations decoded; per library its differing blocks and pieces
 
 The fake device runs the real ``OverlayDevice``, ``Transaction`` and ``Sequence`` on numpy buffers with fixed device
 addresses (in allocation order); a dispatch is recorded instead of run; the design is not compiled (its program a
@@ -17,18 +19,29 @@ device is opened. A buffer of more than ``DIGEST_MAX`` bytes (the weight image, 
 only: the host writes into it only at load (the image) or not at all in these runs (the caches). The vision overlay's
 design compiles for real (cached builds; its role pages link from it), only its program is a stand-in, and the media
 models' weights are packed as usual (their digests cover them); their state caches are bypassed.
+
+A library (``--libraries``) is built as its app builds it (cached builds; aiecc where none is) and loaded on a fake
+device (``Library.load``: its control program cut into blocks, ``fused.program``). Recorded: per entry digests of its
+block (the configuration, its RunOp as cut, BDs, parameters, repeat regions), and per runlist key of the prefill its
+program assembled in pieces (``Assembler.bounds`` at the key's splits) on fixed buffer addresses, at position 0 and at a
+later one (other splits), there with two copies of each repeat region: per piece its words' digest with its cores'
+parameter words (their scratchpad slots; the values are the chunk's). Equal blocks give equal programs; a change of how
+blocks are cut (their configurations) keeps the programs.
 """
 
 import argparse
 import contextlib
 import hashlib
 import importlib
+import itertools
 import json
 import os
 import re
 import sys
 import tempfile
-from collections.abc import Callable, Iterator
+import time
+from collections.abc import Callable, Iterable, Iterator
+from types import ModuleType, SimpleNamespace
 from unittest import mock
 
 import numpy as np
@@ -74,6 +87,9 @@ class _Buffer:
 
     def map(self) -> np.ndarray:
         return self._a
+
+    def write(self, data: np.ndarray) -> None:
+        self._a[:data.size] = data
 
     def paddr_in(self, context: object) -> int:
         return self.paddr
@@ -800,6 +816,127 @@ def restore_check(only: str | None) -> int:
     return 1 if bad else 0
 
 
+# ----------------------------------------------------------------------------------------------------------------
+# The prefill libraries (``--libraries``): per library app of ``apps.py`` its blocks and programs (module docstring)
+# ----------------------------------------------------------------------------------------------------------------
+
+LATER = 16384  # the later position of a key's second program (the last a chunk of its size starts at, if fewer)
+
+
+def _apps() -> tuple[ModuleType, ModuleType]:
+    """``apps`` and ``skeletons`` (this script's directory comes first on sys.path; as ``tests.txn_dump``: its package)."""
+    pkg = f"{__package__}." if __package__ else ""
+    return importlib.import_module(f"{pkg}apps"), importlib.import_module(f"{pkg}skeletons")
+
+
+def _digest(*parts: object) -> str:
+    h = hashlib.sha256()
+    for p in parts:
+        h.update(np.ascontiguousarray(p).tobytes() if isinstance(p, np.ndarray) else repr(p).encode())
+    return h.hexdigest()[:16]
+
+
+def _block(blk: object) -> dict[str, object]:
+    """A library block's parts (``program.Block``), each as a digest."""
+    run, reg, q = blk.run, blk.regions, blk.quiet
+    return {"load": _digest(blk.config[:4]), "config": _digest(blk.config[4:], blk.n_config),
+            "run": _digest(run.words, run.n_ops), "bd_words": _digest(run.bd_words), "params": _digest(run.params),
+            "bd_arg": _digest(blk.bd_arg), "bd_rel": _digest(blk.bd_rel), "design": blk.design,
+            "packets": _digest(*(x for w, p in blk.packets for x in (w, p))), "ports": _digest(sorted(
+                (t, sorted(r.items())) for t, r in blk.ports.items())),
+            "quiet": None if q is None else _digest(q.config, *(x for w, p in q.packets for x in (w, p))),
+            "regions": None if reg is None else _digest(reg.run.words, reg.run.n_ops, reg.run.bd_words, reg.run.params,
+                                                        reg.bd_arg, reg.bd_rel, reg.spans, reg.ops)}
+
+
+def _fake_buffers(runlists: Iterable[list[tuple]]) -> dict[str, SimpleNamespace]:
+    """A buffer per name the runlists address, as large as its largest reference, at fixed addresses (in the order of
+    first reference, 1 MB apart)."""
+    from artlite.operators.fused.layout import parse_name
+
+    need: dict[str, int] = {}
+    for rl in runlists:
+        for op, *names in rl:
+            for spec, name in zip(op.get_arg_spec(), names, strict=True):
+                base, start, end = parse_name(name)
+                need[base] = max(need.get(base, 0), start + spec.nbytes if end is None else end)
+    out, at = {}, BASE
+    for name, n in need.items():
+        out[name] = SimpleNamespace(size=n, paddr=at)
+        at += (-(-n >> 20) + 1) << 20
+    return out
+
+
+def _pieces(asm: object, items: list, cuts: Iterable[int]) -> list[list]:
+    """A program's pieces as ``Library.run`` dispatches them (from parity 1, a fresh assembler's): per piece its items'
+    bounds, words and the digest of its words and its cores' parameter words."""
+    from artlite.operators.fused.program import PIECE_BYTES
+
+    bounds = asm.bounds(items, set(cuts), PIECE_BYTES)
+    asm.parity, out = 1, []
+    for a, b in itertools.pairwise(bounds):
+        words = asm.assemble(items[a:b])
+        out.append([a, b, int(words.size), _digest(words, asm.params)])
+    return out
+
+
+def _programs(pf: object, lib: object) -> list[dict[str, object]]:
+    """Every runlist key's program at position 0 and at a later one (with two copies of each repeat region)."""
+    from artlite.prefill.chunks import PIECE_BUDGET_S
+
+    asm, bufs, out = lib._asm, _fake_buffers(pf.runlists.values()), []
+    for key, rl in pf.runlists.items():
+        T = key if isinstance(key, int) else key[1]
+        entries = [e for e, _ in lib.items(rl, bufs)]
+        reps = {rl[i][0]: 2 for i, e in enumerate(entries) if asm.blocks[e].regions is not None}
+        later = min(LATER, pf.ov.max_positions - T) // pf.group * pf.group
+        for p0, repeats in ((0, None), *(((later, reps or None),) if later > 0 else ())):
+            cuts = pf._cuts(T, p0, None if isinstance(key, int) else key, PIECE_BUDGET_S)
+            out.append({"key": repr(key), "p0": p0, "repeats": 2 if repeats else 0,
+                        "pieces": _pieces(asm, lib.items(rl, bufs, repeats=repeats), cuts)})
+    return out
+
+
+def _library(app: str) -> dict[str, object] | None:
+    """An app's library (None: the app has none): built (``apps.py``'s builder from its skeleton, the library alone
+    compiled), loaded on a fake device, its blocks and programs."""
+    from artlite import parallel_compile
+
+    apps, skeletons = _apps()
+    path, builder = apps.APPS[app]
+    with mock.patch.object(apps, "_built", lambda designs, prefill, overlay: apps.AppBuild(designs, prefill, overlay,
+                                                                                         [])):
+        pf = builder(skeletons.path(path)).prefill if path else None
+    if pf is None:
+        return None
+    parallel_compile.compile_all([pf.lib])
+    with mock.patch("artlite.Device", _Device):
+        lib = pf.lib.load()
+    blocks = [{"class": type(op).__name__, **_block(lib._asm.blocks[e])} for e, (op, *_) in enumerate(lib.runlist)]
+    return {"blocks": blocks, "programs": _programs(pf, lib)}
+
+
+def dump_libraries(out: str, only: str | None) -> None:
+    os.makedirs(out, exist_ok=True)
+    apps, _ = _apps()
+    for app in apps.APPS:
+        if only and not re.search(only, app):
+            continue
+        t0 = time.perf_counter()
+        try:
+            got = _library(app)
+        except AssertionError as e:  # (a cut the assembler refuses: ``fused.repeat.unroll``'s copies)
+            print(f"{app}: FAILED: {e}", flush=True)
+            continue
+        if got is None:
+            continue
+        with open(os.path.join(out, f"lib-{app}.json"), "w") as f:
+            json.dump(got, f, indent=0)
+        pieces = sum(len(p["pieces"]) for p in got["programs"])
+        print(f"{app}: {len(got['blocks'])} blocks, {len(got['programs'])} programs ({pieces} pieces), "
+              f"{time.perf_counter() - t0:.1f} s", flush=True)
+
+
 def dump(out: str, only: str | None) -> None:
     os.makedirs(out, exist_ok=True)
     runs = [(app, path, lambda p, m=make: _record(p, m)) for app, (path, make) in APPS.items()]
@@ -834,6 +971,36 @@ def _first_ops(a: np.ndarray, b: np.ndarray, n: int = 3) -> str:
     return f"operation counts {len(oa)} vs {len(ob)}"
 
 
+def _diff_library(app: str, a: dict, b: dict) -> int:
+    """A library's blocks and programs before / after: what differs (1) or that all are identical (0)."""
+    msgs = []
+    if len(a["blocks"]) != len(b["blocks"]):
+        msgs.append(f"{len(a['blocks'])} vs {len(b['blocks'])} blocks")
+    blocks = [(e, x["class"], [k for k in x if x[k] != y.get(k)])
+              for e, (x, y) in enumerate(zip(a["blocks"], b["blocks"], strict=False)) if x != y]
+    if blocks:
+        msgs.append(f"{len(blocks)} of {len(a['blocks'])} blocks differ (" + "; ".join(
+            f"entry {e} {c}: {', '.join(k)}" for e, c, k in blocks[:4]) + (", ..." if len(blocks) > 4 else "") + ")")
+    pa, pb = a["programs"], b["programs"]
+    if [(p["key"], p["p0"]) for p in pa] != [(p["key"], p["p0"]) for p in pb]:
+        msgs.append("other runlist keys")
+    else:
+        progs = [(x, y) for x, y in zip(pa, pb, strict=True) if x != y]
+        if progs:
+            x, y = progs[0]
+            i = next((i for i, (u, v) in enumerate(zip(x["pieces"], y["pieces"], strict=False)) if u != v),
+                     min(len(x["pieces"]), len(y["pieces"])))
+            at = x["pieces"][i] if i < len(x["pieces"]) else None
+            msgs.append(f"{len(progs)} of {len(pa)} programs differ (first: key {x['key']} at {x['p0']}, piece {i} of "
+                        f"{len(x['pieces'])} / {len(y['pieces'])}" + (f": items {at[0]}..{at[1]})" if at else ")"))
+    if msgs:
+        print(f"{app}: " + "; ".join(msgs))
+        return 1
+    print(f"{app}: {len(a['blocks'])} blocks, {len(pa)} programs ({sum(len(p['pieces']) for p in pa)} pieces) "
+          "identical")
+    return 0
+
+
 def diff(before: str, after: str) -> int:
     bad = 0
     for name in sorted(f for f in os.listdir(before) if f.endswith(".json")):
@@ -841,6 +1008,10 @@ def diff(before: str, after: str) -> int:
         if not os.path.exists(os.path.join(after, name)):
             print(f"{app}: only before")
             bad += 1
+            continue
+        if name.startswith("lib-"):
+            with open(os.path.join(before, name)) as fa, open(os.path.join(after, name)) as fb:
+                bad += _diff_library(app, json.load(fa), json.load(fb))
             continue
         ea, eb = _entries(before, name), _entries(after, name)
         if len(ea) != len(eb):
@@ -873,13 +1044,14 @@ def main() -> None:
     ap.add_argument("dirs", nargs="*")
     ap.add_argument("--diff", action="store_true", help="compare two dumps")
     ap.add_argument("--restore", action="store_true", help="the media apps built, saved, restored: runs compared")
+    ap.add_argument("--libraries", action="store_true", help="the prefill libraries' blocks and programs")
     ap.add_argument("--only", help="the apps whose names match (a regular expression)")
     a = ap.parse_args()
     if a.diff:
         sys.exit(diff(*a.dirs))
     if a.restore:
         sys.exit(restore_check(a.only))
-    dump(a.dirs[0], a.only)
+    (dump_libraries if a.libraries else dump)(a.dirs[0], a.only)
 
 
 if __name__ == "__main__":

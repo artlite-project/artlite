@@ -256,7 +256,9 @@ shims' channel stalls (`--shim`). Production code carries none of it.
 - Host-side refactoring check (the overlays' step building and patching, metadata and command writes, weight
   packing): `python tests/txn_dump.py DIR` before and after, then `python tests/txn_dump.py --diff BEFORE AFTER` (every
   app's decode overlay and media encoder on a fake device, no NPU: per dispatch the transaction's words and the host
-  buffers' digests must be identical).
+  buffers' digests must be identical). The prefill libraries' side (the cut of a library's control program, the
+  assembler): `--libraries` (each library app's skeleton, its library from the build cache: every entry's block, and
+  per chunk size a program at two positions, piece by piece).
 - Data layouts (shim taps, memtile walks, joins) are tested on the host with `tests/dma_model.py`
   (`tests/gemm/test_dma.py` is the pattern).
 

@@ -120,7 +120,7 @@ def planar_gemm(kw: dict[str, object], T: int) -> GemmQdOperator:
     cand_kw = {k: v for k, v in kw.items() if k not in ("mc_param", "mc_unit")} if kw.get("w_res") else kw
     for m in (96, 80, 64):
         try:
-            cand = GemmQdOperator(mac_rows=3, m=m, **cand_kw)
+            cand = GemmQdOperator(mac_rows=3, m=m, periodic=True, **cand_kw)
         except (L1Error, MemtileError):
             continue
         sweeps = -(-T // (3 * m))

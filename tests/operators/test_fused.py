@@ -761,3 +761,51 @@ def test_skip_known_bds():
     for _ in range(2):
         out = r3.emit(state)
         assert len(out.words) == len(r3.words) and out.n_ops == 3
+
+
+def test_periodic_unroll(monkeypatch):
+    """A periodic region (``repeat.periodic``: a loop's head, two periods between the markers, its tail) and its unroll
+    (``repeat.unroll``): copy j = copy 0 + j (copy 1 - copy 0) in its words and its BDs' offsets, the BD and parameter
+    words after it moved, its operations counted; a RunOp without one unchanged; copies whose operations differ
+    refused."""
+    from aie.dialects import aiex
+
+    from artlite import txn
+    from artlite.operators.fused import repeat
+    from artlite.operators.fused.bdelide import Run
+
+    log: list = []
+    monkeypatch.setattr(aiex, "npu_write32", lambda reg, value, column, row: log.append((reg, value, column, row)))
+    for i in repeat.periodic(13, head=2, tail=0):  # (a middle of 11: the tail one more, 5 copies)
+        log += [i]  # (in turn with the markers)
+    assert log == [0, 1, (repeat.SPARE, repeat.PERIODIC | 5 << 16, 1, 0), 2, 3, 4, 5,
+                   (repeat.SPARE, repeat.PERIODIC_END, 1, 0), 12]
+    assert repeat.periodic(6, head=2, tail=0) == range(6)  # (two copies: nothing to unroll)
+
+    def w32(reg: int, value: int) -> list[int]:
+        return [txn.OP_WRITE, 0, reg, 0, value, 24]
+
+    core = txn.tile_address(2, 3, 0x400)  # (a core's parameter word)
+    bd = txn.tile_address(0, 0, txn.SHIM_BD0)
+
+    def copy(j: int, reg: int = txn.tile_address(0, 0, 0x1D214)) -> list[int]:  # (a value that grows by 8 a copy)
+        return w32(reg, 100 + 8 * j) + w32(bd + 4, 0) + w32(core, 0)
+
+    # (words 0 .. 5 a write, 6 .. 11 the begin marker, the copies from 12 and 30 (their BD words 22 and 40, parameter
+    # words 28 and 46), 48 .. 53 the end marker, then a write with a BD word at 58)
+    words = np.array(w32(bd, 1) + w32(repeat.PERIODIC_MARK, repeat.PERIODIC | 5 << 16) + copy(0) + copy(1)
+                     + w32(repeat.PERIODIC_MARK, repeat.PERIODIC_END) + w32(bd + 8, 0), np.uint32)
+    run = Run(words, 10, np.array([22, 40, 58]), np.array([[28, 3], [46, 3]]))
+    arg, rel = np.array([1, 1, 0]), np.array([64, 64 + 4096, 16])
+    out, out_arg, out_rel = repeat.unroll(run, arg, rel)
+    assert out.n_ops == 17 and np.array_equal(out.words, np.array(
+        w32(bd, 1) + [x for j in range(5) for x in copy(j)] + w32(bd + 8, 0), np.uint32))
+    assert np.array_equal(out.bd_words, [6 + 18 * j + 10 for j in range(5)] + [100])
+    assert np.array_equal(out_arg, [1] * 5 + [0]) and np.array_equal(out_rel, [64 + 4096 * j for j in range(5)] + [16])
+    assert np.array_equal(out.params, [[6 + 18 * j + 16, 3] for j in range(5)])
+    plain = Run(words[:6], 1, np.zeros(0, np.int64))
+    assert repeat.unroll(plain, arg[:0], rel[:0])[0] is plain
+    bad = words.copy()
+    bad[32] += 4  # (copy 1's first write: another register)
+    with pytest.raises(AssertionError, match="copies"):
+        repeat.unroll(Run(bad, 10, run.bd_words, run.params), arg, rel)

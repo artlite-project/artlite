@@ -91,6 +91,18 @@ movement, **aie-kernel-perf-optimization**.
   the value (`bdelide.host_params`). Where BD counts or memtile walks change with T (a `repeatCount`, a pool size),
   give the sizes separate T-groups, not a parameter. A device per T took Qwen4 + DFlash2's library to 418 devices
   (121 MB of MLIR, a 312 s cold build) against 126 (79 MB, 127 s) at the same speed.
+- **Long runtime-sequence loops are periodic regions** (`fused.repeat.periodic`; `periodic=True` where a library builds
+  the operator): aiecc lowers the loop's head, two periods and its tail, and the library's cut writes out the copies
+  between (`repeat.unroll`: copy j = copy 0 + j times the difference of copies 1 and 0, in the words and the BDs'
+  offsets), so the RunOps the NPU runs stay word for word. The attention's pass loop and the GEMMs' token-chunk loops
+  (one region per pass with `w_res`) took Qwen4 + DFlash2's library from 79 to 36 MB of MLIR and its cold build from
+  77 to 45 s. The head must hold the iterations in which aiecc's queue model of the RunOp is not yet steady: the model
+  carries the unawaited pushes of the library's earlier entries (the GEMMs' A and B fills are never awaited), so its
+  queue-room polls and held BD ids settle after a number of iterations that depends on the entries before, not on the
+  operator's form. The attention settles after `PASSES_IN_FLIGHT` passes; a GEMM head of 2 was enough in Qwen4's
+  library but not in 12 other apps' (the same form passed in one library and failed in another), 3 still not in four,
+  4 in all. The cut asserts that the two copies are one period apart, so a head too short fails at the library's
+  load, never on the NPU: check a new head or loop with `tests/txn_dump.py --libraries` over every library app.
 - **Caches in the decode's layout**: a prep operator writes the chunk's K / V records where the decode would, and the
   flash attention reads the chunk's history from the same cache, so the decode continues with no host work. Linear
   caches (also used for sliding windows, after a guard of one window) keep the window reads at one BD per pass.

@@ -105,8 +105,9 @@ class FusedOperator(FusedElf):
             [max(n, 2) for n in (sizes["input"], sizes["output"], scratch)])
         code, self._bds = self._control_program(
             elf, lambda bd: txn.device_address(*self._bo_at(bd.space, bd.start), self._ctx))
-        if any(op == txn.OP_WRITE and code[4 + p + 2] == repeat.MARK for p, op in txn.op_offsets(code[4:])):
-            raise ValueError(f"{self.name}: an operator with repeat regions runs in a Library (``repeat``)")
+        if any(op == txn.OP_WRITE and code[4 + p + 2] in (repeat.MARK, repeat.PERIODIC_MARK)
+               for p, op in txn.op_offsets(code[4:])):
+            raise ValueError(f"{self.name}: an operator with repeat or periodic regions runs in a Library (``repeat``)")
         self._insts_bo = dev.alloc_insts_buffer(code.nbytes)
         np.copyto(self._insts_bo.map(), code.view(np.uint8))
         self._insts_bo.sync_to_device()

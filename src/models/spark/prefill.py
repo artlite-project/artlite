@@ -109,7 +109,7 @@ class SparkPrefill(ChunkPrefill):
         self.attn = {(k, T): AP.PrefillAttnOperator(
             T=T, cfg=cfg, spec=ov.ash.spec, window=self.window if k == "swa" else 0, ring=ov.nr if k == "swa" else 0,
             head_bytes=ov.nr * AP.GROUP if k == "swa" else self.hb, stage=self.stage if k == "swa" else 0,
-            kv_pad=0 if k == "swa" else self.kv_pad)
+            kv_pad=0 if k == "swa" else self.kv_pad, periodic=True)
             for k in ("full", "swa") for T in self.sizes}
         self.cs_rows, self.cs_bound = ov.max_positions + MAX_T, bound + MAX_T  # (the table's rows, the operators')
         self._starts: dict[int, list[int]] = {}  # (per chunk size: its layers' first items)
