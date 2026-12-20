@@ -293,8 +293,8 @@ cycles per element.
   positions share an exponent and small weights lose precision) doubled Gemma prefill's cache error at the last
   own-cache layer (K: 5.4% vs 3.7%, V: 8.0% vs 5.2% against fp32) and raised its KL (0.00068 vs 0.00046). With hi + lo
   P, attention error drops down to the bfp16 rounding error of the output itself (single P inflates error by 1.13-1.39x
-  on the Llama path and 1.5-3x on qwen35: `prefill.attn.Shape.pp`, `attn_prefill`'s `pp`). In DMA-bound attention, the
-  extra MMUL per record adds negligible overhead (Qwen3 0.6B at 512 tokens: +1.3%); when compute-bound, it does
+  on the Llama path and 1.5-3x on qwen35: `prefill.attn.Shape.pp`, `prefill.attn256`'s `pp`). In DMA-bound attention,
+  the extra MMUL per record adds negligible overhead (Qwen3 0.6B at 512 tokens: +1.3%); when compute-bound, it does
   (Llama 3B's 2048-token chunk at p0 8K goes from 14.5 to 17.6 ms/layer, adding 50% more MMULs per record). Use a
   separate accumulator chain for the lo products when sharing one would serialize (`QB = 1`). Using single 8-row panels
   for Q and P during decode works without accuracy loss when hi + lo won't fit (e.g., qwen35's 8-slot designs:

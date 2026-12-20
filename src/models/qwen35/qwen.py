@@ -13,7 +13,7 @@ or Qwen3-VL's): each cache slot's position (``QwenOverlay.rope``) comes from it,
 
 With a DFlash2 drafter (``dflash``, a separate file, ``model_config.qwen_dflash_of``), a round's drafts come from one
 dispatch of a dedicated design: the drafter runs its block of 8 positions over its cache of the model's last 2048 positions
-and produces up to 7 drafts in ~30 ms, vs. 11 ms per draft for an MTP chain. Wherever the drafter's file exists (``Qwen``),
+and produces up to 7 drafts (an MTP chain: a dispatch per draft). Wherever the drafter's file exists (``Qwen``),
 it replaces the file's MTP block, whose regions the image then leaves out. Its rates by text: docs/models/qwen35.md.
 
 A prompt runs in chunks of up to 2048 tokens through the prefill (``models.qwen35.prefill.QwenPrefill``:
@@ -25,12 +25,12 @@ decode steps of up to 4 tokens. An MoE model's chunk routes its tokens on the ho
 (``artlite.moe.prefill``).
 
 Multi-token steps (``OverlayModel.generate``): the sampled token's step takes up to SLOTS - 1 draft tokens along - the
-context's (``models.drafts``), or with an MTP drafter (``models.qwen35.draft.QwenDraft``: a Qwen3.8 file's own block, the
-MTP file of a qwen35moe model or of a dense file without a block, ``model_config.qwen_mtp_of``: ggml-org's for the
-35B-A3B and Qwen3.6-27B) its guesses of what follows, a dispatch of the same design each (2.4-3.4 ms on the 35B-A3B), while their chain's probability pays for the step's slot and the drafter's step
-(``OverlayModel._worth``) - and a draft is kept where the token sampled from the model's logits at its position is that
-draft. A step of drafts leaves the GDN states uncommitted: the next one
-replays the accepted tokens.
+context's (``models.drafts``), or with an MTP drafter (``models.qwen35.draft.QwenDraft``: a Qwen3.8 file's own block,
+the MTP file of a qwen35moe model or of a dense file without a block, ``model_config.qwen_mtp_of``: ggml-org's for the
+35B-A3B and Qwen3.6-27B) its guesses of what follows, a dispatch of the same design each, while their chain's
+probability pays for the step's slot and the drafter's step (``OverlayModel._worth``) - and a draft is kept where the
+token sampled from the model's logits at its position is that draft. A step of drafts leaves the GDN states uncommitted:
+the next one replays the accepted tokens.
 
 Several sequences (``NpuQwen(sequences=N)``; a dense model whose formats run on the design of 8 slots,
 ``overlay.runs_eight``: MiniCPM-V's, the 9B, the 27B models; the first two's own design is of 4, ``overlay.slots_of``): the
@@ -42,10 +42,9 @@ block drafts for every lane (``drafting.MtpDrafting``: a cache of each sequence,
 lanes' joint step, for that lane's share of the step's slots); a DFlash2 drafter's records follow one sequence: none
 then.
 
-Memory: the weights the NPU streams (the layers and the LM head: 15.95 GB of the 27B's 16.5 GB file) are
-re-laid-out into a device buffer at load, at their quantization's size; nothing is written to disk. Load (27B, the
-file in the page cache: 1.1 s): the buffer allocated and the image packed (C++) in a thread while the tokenizer,
-the designs (found through the render manifest) and the overlay's other buffers load.
+Memory: the weights the NPU streams (the layers and the LM head) are re-laid-out into a device buffer at load, at
+their quantization's size; nothing is written to disk. The load allocates the buffer and packs the image (C++) in a
+thread while the tokenizer, the designs (found through the render manifest) and the overlay's other buffers load.
 """
 
 import functools
@@ -83,7 +82,7 @@ from ..sampling import Mask, Penalties, Probs, Sampling
 from ..sequence import MEDIA, Sequence, embedding_rows, token_ids
 from ..spec_options import drafter_type
 from ..tokenizer import BpeTokenizer, chat_prompt
-from .draft import DraftImage, HeadTable, QwenDraft, draft_formats, draft_gate_up, mtp_config
+from .draft import HeadTable, QwenDraft, draft_formats, draft_gate_up, draft_image
 from .drafting import MtpDrafting
 from .image import QwenImage
 from .overlay import QwenOverlay, runs_eight, slots_of
@@ -424,16 +423,14 @@ class NpuQwen(OverlayModel):
                 self.mtp.follow(n, self._x)
         return out
 
-    def _engram(self, tokens: list[int] | Sequence, before: tuple[int, ...] | None = None
-                ) -> tuple[np.ndarray | None, dict[str, np.ndarray]]:
+    def _engram(self, tokens: list[int] | Sequence) -> tuple[np.ndarray | None, dict[str, np.ndarray]]:
         """The tokens' ids for the Engram's window (an image position: its image token) and the step's keyword of the
-        Engram (its gathered n-gram rows after the window ``before``, default the sequence's last tokens, ``_etail``),
-        or (None, {}) without it."""
+        Engram (its gathered n-gram rows after the sequence's last tokens, ``_etail``), or (None, {}) without it."""
         if self.engram is None:
             return None, {}
         t0 = time.perf_counter()
         ids = self._engram_ids(tokens)
-        rows = self.engram.embed(ids, self._etail if before is None else before)
+        rows = self.engram.embed(ids, self._etail)
         self.t_host += time.perf_counter() - t0
         return ids, {"engram": rows}
 
@@ -689,7 +686,7 @@ class Qwen(Model):
 
         def lay_out(eight: bool, pool: int = moe_slots) -> QwenImage:
             if sixteen:
-                return QwenImage(self.gguf, self.cfg, mtp=False, dflash=dflash_taps(self.dflash), sixteen=True, tails=False)
+                return QwenImage(self.gguf, self.cfg, mtp=False, dflash=dflash_taps(self.dflash), sixteen=True)
             return QwenImage(self.gguf, self.cfg, mtp=self.mtp == "", vocab=None if self.generates else READOUT_VOCAB,
                              pairs=self.generates, dflash=dflash_taps(self.dflash), eight=eight, pool=pool)
 
@@ -791,9 +788,7 @@ class Qwen(Model):
         path = None if self.mtp is None else self.mtp or drafter_file(self.gguf.path, self.cfg, None)
         if path is None:
             return None
-        g = self.gguf if path == self.gguf.path else GGUFFile(path)
-        cfg = mtp_config(g)
-        return DraftImage(g, cfg, layers=[cfg.num_hidden_layers - 1])
+        return draft_image(self.gguf if path == self.gguf.path else GGUFFile(path))
 
     def _fit_weights(self, capacity: int) -> None:
         """The weight image of a model whose resident image did not fit at ``FIT_CONTEXT`` (``_fit``): all experts where

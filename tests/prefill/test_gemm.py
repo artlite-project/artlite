@@ -12,6 +12,8 @@ twins: their outputs bit-identical. GEMMs whose token chunks come from the chunk
 across T and match their twins of each T bit for bit."""
 
 
+from collections.abc import Callable
+
 import numpy as np
 import pytest
 import torch
@@ -88,7 +90,7 @@ CASES = [("llama", "Q4_K_M", "1B", (0, 3), 3, "qkv", 64), ("llama", "Q4_K_M", "1
          ("spark", "Q4_K_M", "4B", (0, 3), 0, "attn_in", 256), ("spark", "Q4_K_M", "4B", (0, 3), 0, "gate_up", 256),
          ("spark", "Q4_K_M", "4B", (0, 3), 0, "down", 256), ("spark", "Q4_K_M", "1.7B", (0, 3), 3, "down", 1024),
          ("spark", "Q8_0", "4B", (0,), 0, "gate_up", 256), ("spark-bartowski", "Q4_0", "4B", (0,), 0, "gate_up", 256),
-         # (the image's regions of half a chunk short, ``SparkImage(tails=True)``: their tail tiles' halves; gate / up's
+         # (the image's regions of half a chunk short, ``SparkImage``'s: their tail tiles' halves; gate / up's
          # Q4_K and Q4_0 blocks in pairs of row tiles: pass pairs)
          ("spark-tails", "Q4_K_M", "4B", (0, 4), 0, "gate_up", 256), ("spark-tails", "Q8_0", "4B", (0,), 0, "gate_up", 256),
          ("spark-bartowski-tails", "Q4_0", "4B", (0,), 0, "gate_up", 256),
@@ -146,20 +148,27 @@ def _image(model: str, quant: str, size: str, layers: tuple[int, ...]) -> tuple[
         _images.clear()
         g = open_weights(path)
         layout = {"tails": model != base}
+
+        def padded(module: object, cls: type) -> Callable[..., object]:
+            """(the image of ``cls``; without half regions unless the case has them: the module's ``TAILS`` empty)"""
+            def Image(g: GGUFFile, *, layers: list[int], vocab: int, tails: bool, **kw: bool) -> object:
+                with pytest.MonkeyPatch.context() as mp:
+                    if not tails:
+                        mp.setattr(module, "TAILS", frozenset())
+                    return cls(g, layers=layers, vocab=vocab, **kw)
+            return Image
+
         if base in ("llama", "qwen3", "qwen3-paro"):
             from models.llama import image as LI
-
-            def Image(g: GGUFFile, *, layers: list[int], vocab: int, tails: bool, pairs: bool) -> object:
-                with pytest.MonkeyPatch.context() as mp:
-                    if not tails:  # (the padded image: ``llama.image.TAILS`` empty)
-                        mp.setattr(LI, "TAILS", frozenset())
-                    return LI.LlamaImage(g, layers=layers, vocab=vocab, pairs=pairs)
+            Image = padded(LI, LI.LlamaImage)
         elif base in ("qwen35", "qwen4", "occamy", "d3-lite", "swift", "kev", "qwen35-paro5"):
-            from models.qwen35.image import QwenImage as Image
+            from models.qwen35 import image as QI
+            Image = padded(QI, QI.QwenImage)
         elif base == "lfm":
             from models.lfm.image import LfmImage as Image
         elif base.startswith("spark"):
-            from models.spark.image import SparkImage as Image
+            from models.spark import image as SI
+            Image = padded(SI, SI.SparkImage)
         elif base == "flint":
             from models.flint.image import FlintImage as Image
         elif base == "inkling":

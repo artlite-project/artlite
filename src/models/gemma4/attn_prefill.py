@@ -19,7 +19,7 @@ groups from p0 on (scratchpad parameters ``params``). cos / sin of the positions
 pass and streams the KV head's cache (broadcast to the 16 cores of the head's 4 columns; head_dim 512: two streams, one
 per input channel of each core, each with half of every cache object: ``GemmaAttnOperator._full_artifact``): per K
 record the scores on the MMUL (Q hi + lo against K hi + lo: three products), per group the softmax with a running maximum
-(qwen35's ``attn_prefill``: raised only by 2^16; masked scores far below a floor, so a row without keys in a group
+(``prefill.attn256``'s: raised only by 2^16; masked scores far below a floor, so a row without keys in a group
 adds nothing), P = 2^(s - m) as bfp16 hi + lo panels (single ones cost 2x the cache error by layer 23), o += P V; at the pass's end o / l as the O GEMM's A panels.
 Sliding-window passes read 17 groups of 32 positions (the window's 16 before the pass and the pass's own: one BD
 iterated per pass); groups before position 0 (the guard) are skipped, the window's first and the pass's own masked

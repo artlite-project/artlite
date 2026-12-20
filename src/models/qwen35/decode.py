@@ -60,8 +60,8 @@ def _emit(d_f: ObjectFifo, ws: Buffer, k: Kernel) -> None:
 
 class QwenDecodeOperator(Attn256DecodeOperator):
     """The qwen35 decode overlay design (module docstring): ``rows``: {tile format: rows per tile} of tiles of 1024
-    columns (``tile_bytes`` 9280; formats the decode GEMV reads, ``gemv.supported``); ``gdn``, ``attn``: the shapes of the GDN and attention cores
-    (None: without)."""
+    columns (``attn256.OBJ_BYTES``; formats the decode GEMV reads, ``gemv.supported``); ``gdn``, ``attn``: the shapes of
+    the GDN and attention cores (None: without)."""
 
     PREFIX = "q35m"
     META_KINDS = (FLAGS, GDN_IN, AT.FLAGS, AT.ATT)  # (the GDN and attention cores')
@@ -69,7 +69,7 @@ class QwenDecodeOperator(Attn256DecodeOperator):
     GWS8_AT = GD.GWS_AT  # (chunkwise) the GDN workspace
     GDN_ROW = 2
 
-    def __init__(self, *, hidden: int, rows: dict[str, int], tile_bytes: int = AT.OBJ_BYTES, eps: float = 1e-6,
+    def __init__(self, *, hidden: int, rows: dict[str, int], eps: float,
                  gdn: GD.GdnShape | None = None, attn: AT.AttnShape | None = None, moe: tuple[int, int] | None = None,
                  max_k: int = MAX_K, paged: tuple[str, ...] = (), win: str = "", slots: int = SLOTS,
                  bcast: bool = False, gu_win: bool = False, pairs: bool = False, split: bool = False,
@@ -86,7 +86,7 @@ class QwenDecodeOperator(Attn256DecodeOperator):
         hyper-connections residual (Qwen4's, ``decode.hc``); qsa: the dims of QSA's pooled index keys (``decode.qsa``);
         tall: (moe) the screened head plane's format of more than 16 rows; experts: (moe) the experts' formats and roles,
         downs: (moe) every format of their downs; hcu: (hc) the formats of the hcu phases' tiles (``decode.design``)."""
-        assert all(gemv.supported(f, 4, min(slots, 8)) for f in rows) and tile_bytes == AT.OBJ_BYTES, rows
+        assert all(gemv.supported(f, 4, min(slots, 8)) for f in rows), rows
         # (a design of 16 slots: the GDN core of 8, a chain per part of a step: ``overlay``)
         assert gdn is None or (gdn.c_len == C_LEN and gdn.xpay == XPAY and gdn.meta == META and gdn.slots == min(slots, 8))
         self.gdn = gdn
@@ -95,11 +95,12 @@ class QwenDecodeOperator(Attn256DecodeOperator):
         self._gws: dict[int, Buffer] = {}
         self._tabs: list[Buffer] = []
         self.msg = gdn is not None and slots == 4
-        super().__init__(attn=attn, hidden=hidden, rows=rows, tile_bytes=tile_bytes, eps=eps, nsb=4, moe=moe, max_k=max_k,
-                         paged=paged, win=win, slots=slots, packed=slots >= 8, bcast=bcast, gu_win=gu_win, pairs=pairs,
-                         split=split, tails=tails, tail_pairs=tail_pairs, rows_bytes=rows_bytes, hc=hc, qsa=qsa, tall=tall,
-                         experts=experts, downs=downs, hcu=hcu, norm_objs=not (rot or hc), **({"rot": True} if rot else {}))  # (rot: ``paro_steps``, the LM
-        # head's copy too; hc: no norms)
+        # (rot: ``paro_steps``, the LM head's copy too; hc: no norms)
+        super().__init__(attn=attn, hidden=hidden, rows=rows, tile_bytes=AT.OBJ_BYTES, eps=eps, nsb=4, moe=moe,
+                         max_k=max_k, paged=paged, win=win, slots=slots, packed=slots >= 8, bcast=bcast, gu_win=gu_win,
+                         pairs=pairs, split=split, tails=tails, tail_pairs=tail_pairs, rows_bytes=rows_bytes, hc=hc,
+                         qsa=qsa, tall=tall, experts=experts, downs=downs, hcu=hcu, norm_objs=not (rot or hc),
+                         **({"rot": True} if rot else {}))
 
     @property
     def ACC8_AT(self) -> int:

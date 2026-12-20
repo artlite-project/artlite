@@ -34,7 +34,7 @@ its own Q units). A unit is 144 ND bytes: a hi + lo K record (two single ones), 
   stores); each tile's epilogue writes the softmax's terms v = max(bf16(A), 129), f = bf16(A - v) (bf16, ``vf``: the
   exp's range reduction where the vector slot is idle) and a flag for the softmax when some v reaches 208;
 - the softmax (``soft``, from the chunk's first ``pv``) with a running maximum per row, raised (o, l rescaled) only when
-  the chunk's maximum exceeds it by 2^16 (qwen35's ``attn_prefill``: m is only the reference of 2^(s - m)); masks only
+  the chunk's maximum exceeds it by 2^16 (``prefill.attn256``'s: m is only the reference of 2^(s - m)); masks only
   on a diagonal chunk; P = 2^(s - m) times 2^64 (o / l cancels it) as 2^(v - 128) 2^f (km.exp2's steps), clamped at
   2^-63 of that (masked lanes v 129, f -1/2), as single bfp16 panels (half the P V MMULs of hi + lo), or hi + lo
   (``Shape.pp`` 2: the output's error then equals its own bfp16 rounding, vs. 1.13-1.39x of it with single P; used by

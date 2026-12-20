@@ -19,6 +19,7 @@ from artlite.operators import kmath
 from artlite.operators.design import COLS
 from artlite.overlay import OverlayDevice, Sequence, Transaction
 from models.qwen35 import decode as MD
+from models.qwen35 import image as QI
 from models.qwen35 import words as W
 from models.qwen35.image import QwenImage
 
@@ -62,8 +63,8 @@ class _Phases:
                                             eps=cfg.rms_norm_eps, slots=16, max_k=PR.max_k_of(16), packed=True,
                                             paged=paged_formats(self.g, fmts, slots=16), rows_bytes=MDS.rows_bytes(img))
         else:
-            self.op = MD.QwenDecodeOperator(hidden=self.H, rows={f: img.R[f] for f in fmts}, tile_bytes=img.tile_bytes,
-                                             eps=cfg.rms_norm_eps, slots=slots, paged=paged_formats(self.g, fmts, slots=slots))
+            self.op = MD.QwenDecodeOperator(hidden=self.H, rows={f: img.R[f] for f in fmts}, eps=cfg.rms_norm_eps,
+                                             slots=slots, paged=paged_formats(self.g, fmts, slots=slots))
         self.dev = dev = OverlayDevice(self.op)
         if (store := self.op.page_store()) is not None:  # (paged formats: a screened head's, ``ModelOverlay.load``)
             dev.set_prologue(self.op.page_prologue(store))
@@ -282,9 +283,9 @@ def test_phase(setup: tuple, phase: str) -> None:
     check.done(0.3 if phase == "lm" and img.screen else 5e-2)
 
 
-@pytest.fixture(scope="module", params=["1B", "9B"])
-def setup16(request: pytest.FixtureRequest) -> tuple[_Phases, int, int]:
-    path = qwen_gguf("Q4_K_M", request.param)
+@pytest.fixture(scope="module")
+def setup16() -> tuple[_Phases, int, int]:
+    path = qwen_gguf("Q4_K_M", "9B")
     require(path)
     cfg = QwenConfig.from_gguf(GGUFFile(path))
     Lg, La = cfg.gdn_layers[0], cfg.attention_layers[0]
@@ -292,21 +293,17 @@ def setup16(request: pytest.FixtureRequest) -> tuple[_Phases, int, int]:
 
 
 @pytest.mark.parametrize("S", [16, 9, 8, 3])
-@pytest.mark.parametrize("phase", ["gdn_in", "attn_in", "gate_up", "lm", "gdn_out", "attn_out", "down"])
+@pytest.mark.parametrize("phase", ["gdn_in", "attn_in", "gate_up", "gdn_out", "attn_out", "down"])
 def test_phase16(setup16: tuple, phase: str, S: int) -> None:
-    """A design of 16 slots (two lanes of 8: ``decode.design``'s "Designs of 16 slots"), random inputs, against the cores'
-    numerics (each lane as a design of 8 slots): the 1B's phases (one K group), the 9B's (K 4096: two groups, their row
-    windows in the memtile; not its LM head: the wide plane's partial rows go through DDR); the residual phases on the
-    residual in the memtile (F_LOADR objects, its windows in place: the 9B's down of 6 K groups and tiles of 11 rows)."""
+    """A design of 16 slots (two lanes of 8: ``decode.design``'s "Designs of 16 slots"), random inputs, against the
+    cores' numerics (each lane as a design of 8 slots): the 9B's phases (K 4096: two groups, their row windows in the
+    memtile, as the 27B's three of the DSpine model, the one that runs the design); the residual phases on the residual
+    in the memtile (F_LOADR objects, its windows in place: the 9B's down of 6 K groups and tiles of 11 rows)."""
     P, Lg, La = setup16
-    if phase == "lm" and P.H > PR.max_k_of(16):
-        pytest.skip("an LM head of several K groups: its partial rows through DDR (not built)")
     rng = np.random.default_rng(1)
-    L = {"gdn_in": Lg, "attn_in": La, "gate_up": Lg, "lm": -1, "gdn_out": Lg, "attn_out": La, "down": Lg}[phase]
+    L = La if phase.startswith("attn") else Lg
     r = P.img.region(L, phase)
     if phase in ("gdn_out", "attn_out", "down"):  # (the residual in the memtile: its windows in place, F_EMITR staged)
-        if r.half:
-            pytest.skip("a K of half a chunk more (the 1B's down): not on the design of 16 slots")
         h8 = P.H // COLS
         x = bf16_round(rng.standard_normal((S, r.n_kc * 1024)).astype(np.float32))
         resid = (4 * rng.standard_normal((S, P.H))).astype(np.float32)
@@ -317,8 +314,7 @@ def test_phase16(setup16: tuple, phase: str, S: int) -> None:
             assert rel_max(got, kern) < 4e-3, (c, rel_max(got, kern))
         return
     x = bf16_round(rng.standard_normal((S, r.n_kc * 1024)).astype(np.float32))
-    norm = ("output_norm.weight" if L < 0 else f"blk.{L}.post_attention_norm.weight" if phase == "gate_up"
-            else f"blk.{L}.attn_norm.weight")
+    norm = f"blk.{L}.post_attention_norm.weight" if phase == "gate_up" else f"blk.{L}.attn_norm.weight"
     xn, inv = mmv.norm_input(x, P.norm_w(norm), P.cfg.rms_norm_eps)
     if phase == "gate_up":
         out = P.run(r, x, PR.F_NORM | PR.F_GU, norm=norm)
@@ -423,7 +419,7 @@ class _Gdn:
         self.sh = sh = GD.GdnShape(cfg, chunk=chunk_of(cfg))
         self.op = op = MD.QwenDecodeOperator(hidden=self.H, rows={f: img.R[f] for f in {b.fmt for r in img.regions
                                                                                         for b in r.blocks}},
-                                              tile_bytes=img.tile_bytes, eps=cfg.rms_norm_eps, gdn=sh)
+                                              eps=cfg.rms_norm_eps, gdn=sh)
         self.dev = dev = OverlayDevice(op)
         img.pack(dev.alloc("W", img.nbytes))
         self.r = r = img.region(layer, "gdn_in")
@@ -826,7 +822,7 @@ def test_overlay_sequences(size: str) -> None:
     ov.dev = None
 
 
-_OVERLAY_SLICES = [(mode, size) for mode in ("s1",) for size in ("9B", "1B", "35B-A3B", "occamy", "3.8-27B", "kev")] + [
+_OVERLAY_SLICES = [(mode, size) for mode in ("s1",) for size in ("9B", "1B", "35B-A3B", "3.8-27B", "kev")] + [
     ("s3", "9B"), ("lazy", "35B-A3B"), ("split", "1B"), ("split", "9B"), ("s7", "swift"), ("lazy8", "3.8-27B")]
 
 
@@ -834,18 +830,17 @@ _OVERLAY_SLICES = [(mode, size) for mode in ("s1",) for size in ("9B", "1B", "35
 def test_overlay_slice(mode: str, size: str) -> None:
     """The first layers up to the first full-attention layer over 34 positions (a second cache group), by steps of one
     token (s1), three committed tokens (s3), or four tokens of which two are accepted (lazy: the next step replays
-    them); over 104 positions by steps of two (split: from 96 positions on, the attention's chains divide their
-    caches: 9B pairs, 1B chains of 4): the residual stream after every layer and accepted token within llama.cpp's noise
-    (its Q8_K activations) of its decode. The 1B's noise is ~3x the 9B's: its layer 0 against float64 math on the same
+    them); over 104 positions by steps of two (split: from 96 positions on, the attention's chains divide their caches:
+    9B pairs, 1B chains of 4): the residual stream after every layer and accepted token within llama.cpp's noise (its
+    Q8_K activations) of its decode. The 1B's noise is ~3x the 9B's: its layer 0 against float64 math on the same
     weights is off by 1.9% on average (6% at most; the NPU's: 0.8%). 35B-A3B (every layer an MoE): where a token's
     routing differs from llama.cpp's (a near tie of its 8th and 9th logits) its layer output moves by 10-40%; none here
-    (0.5-0.9% on average, 3.4% at most). Occamy (its Q3_K experts in these layers) within the 35B-A3B's bounds: its
-    routing flips move a layer's output by up to ~2% (``test_moe_slice``). Qwen3.8-27B on its design of 8 slots (x as
-    single bfp16 rows, ``decode.gemv``) by eight tokens of which three are accepted (lazy8), Swift 1.5 (the same
-    design) by steps of seven committed tokens (s7); the other modes' steps are bit-identical to the steps of one
-    (``test_drafts_exact``). Kev-4B (its hidden 2560: half regions, gate / up's and the LM head's row tiles in pairs on
-    its design of 4 slots) within the 9B's bounds (the padded image's at s1: 3.0% at most, 0.85% on average per layer; the
-    pairs' 3.0%, 0.83%)."""
+    (0.5-0.9% on average, 3.4% at most); Occamy's same layers (its Q3_K experts): ``test_moe_slice``. Qwen3.8-27B on its
+    design of 8 slots (x as single bfp16 rows, ``decode.gemv``) by eight tokens of which three are accepted (lazy8),
+    Swift 1.5 (the same design) by steps of seven committed tokens (s7); the other modes' steps are bit-identical to the
+    steps of one (``test_drafts_exact``). Kev-4B (its hidden 2560: half regions, gate / up's and the LM head's row tiles
+    in pairs on its design of 4 slots) within the 9B's bounds (the padded image's at s1: 3.0% at most, 0.85% on average
+    per layer; the pairs' 3.0%, 0.83%)."""
     from models.qwen35.overlay import QwenOverlay
 
     path = size_gguf(size)
@@ -873,7 +868,7 @@ def test_overlay_slice(mode: str, size: str) -> None:
         ov.accept(acc)
         t += acc
     assert any(split for key in ov._steps for _, _, split in key[3]) == (mode.startswith("split") and not ov.ash.one)
-    top, mean = {"9B": (4e-2, 1.5e-2), "1B": (1.2e-1, 4e-2), "35B-A3B": (5e-2, 1.5e-2), "occamy": (5e-2, 1.5e-2),
+    top, mean = {"9B": (4e-2, 1.5e-2), "1B": (1.2e-1, 4e-2), "35B-A3B": (5e-2, 1.5e-2),
                  "3.8-27B": (5.6e-2, 2.1e-2), "swift": (5.6e-2, 2.1e-2), "kev": (4e-2, 1.5e-2)}[size]
     assert errs.max() < top and errs.mean(0).max() < mean, (errs.max(), errs.mean(0))
 
@@ -1040,7 +1035,7 @@ def test_drafts_exact(size: str, slots: int | None) -> None:
 
 @pytest.mark.parametrize(("size", "pairs"), [("kev", False), ("kev", True), ("1B", False)],
                          ids=["kev-halves", "kev-pairs", "1B-halves"])
-def test_overlay_tails(size: str, pairs: bool) -> None:
+def test_overlay_tails(size: str, pairs: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     """Kev-4B's half regions (``qwen35.image``: gdn_in, attn_in, gate_up, the LM head with inputs of the hidden size
     2560) on its design of 4 slots: without pairs the tiles and every sum's order are the padded image's (its last half
     chunk's zero super-blocks times the helper's copy of x), so steps of 1 .. 4 committed slots over the layers up to
@@ -1079,7 +1074,8 @@ def test_overlay_tails(size: str, pairs: bool) -> None:
         return bits, hs
 
     img = QwenImage(g, cfg, layers=layers, vocab=COLS * 64, pairs=pairs)
-    pad = QwenImage(g, cfg, layers=layers, vocab=COLS * 64, tails=False)
+    monkeypatch.setattr(QI, "TAILS", frozenset())  # (the padded image: no half regions)
+    pad = QwenImage(g, cfg, layers=layers, vocab=COLS * 64)
     assert any(r.half for r in img.regions)
     assert {(r.name, b.name) for r in img.regions for b in r.blocks if b.pt} == \
         ({("gate_up", "gu"), ("lm", "lm")} if pairs else set())

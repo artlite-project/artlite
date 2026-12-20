@@ -19,7 +19,7 @@ The 4B's hidden 2560 (attn_in, gate_up, lm: ``TAILS``) is half a chunk short of 
 ``decode.image.Region.half`` regions (``tails``), gate / up's 16-row Q4_K / Q4_0 blocks (the prefill's GEMMs read them in
 pass pairs) and the LM head's (the prefill reads none) holding their row tiles in pairs that share the tile of the last
 512 columns (``pairs``), attn_in's tiles padded with zero super-blocks (its outputs, of 11 or 16 rows a tile, would leave
-the prefill's GEMMs in strided runs); ``tails=False``: all padded. The 1.7B's ffn 6656 (down) is padded to whole chunks
+the prefill's GEMMs in strided runs). The 1.7B's ffn 6656 (down) is padded to whole chunks
 with zero super-blocks (``decode.image``). Column-major (each normed phase's norm-weight objects, data region
 "<name>_norm", before its tiles) when every region's decode K groups are whole chunk groups of the image (the 4B), else
 region-major (the 1.7B: its down's 7 chunks run as 5 + 2)."""
@@ -60,20 +60,19 @@ def contiguous(image: TileImage) -> bool:
 
 class SparkImage(TileImage):
     """The weight image of a spark2_5 GGUF file (layers: the layers to lay out, default all; vocab: LM rows, default the
-    vocabulary; head: the LM rows laid out with a drafter's head, ``draft_cols`` rows per column; tails: the hidden's
-    regions half regions, module docstring)."""
+    vocabulary; head: the LM rows laid out with a drafter's head, ``draft_cols`` rows per column; the hidden's regions
+    half regions: module docstring)."""
 
     order: np.ndarray | None = None  # (the LM row of each token id when they are not in id order)
     draft_cols = 0
 
-    def __init__(self, gguf: GGUFFile, cfg: SparkConfig | None = None, *, layers: list[int] | None = None,
-                 vocab: int | None = None, head: bool = False, tails: bool = True):
-        self.cfg = cfg = cfg or SparkConfig.from_gguf(gguf)
+    def __init__(self, gguf: GGUFFile, *, layers: list[int] | None = None, vocab: int | None = None,
+                 head: bool = False):
+        self.cfg = cfg = SparkConfig.from_gguf(gguf)
         self.layers = list(range(cfg.num_hidden_layers)) if layers is None else list(layers)
         H = cfg.hidden_size
         self.n_ids = cfg.vocab_size if vocab is None else vocab  # (the token ids of the LM rows: 0 .. ids - 1)
-        super().__init__(gguf, kc=KC, payload=MAX_K, tile_bytes=OBJ_BYTES, vocab=self.n_ids,
-                         tails=TAILS if tails else frozenset())
+        super().__init__(gguf, kc=KC, payload=MAX_K, tile_bytes=OBJ_BYTES, vocab=self.n_ids, tails=TAILS)
         assert cfg.num_attention_heads % COLS == 0 and cfg.num_key_value_heads * cfg.head_dim % (COLS * 64) == 0, cfg
         assert H % (64 * COLS) == 0 and self.vocab % (COLS * 64) == 0, cfg
         for L in self.layers:

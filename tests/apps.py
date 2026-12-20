@@ -159,7 +159,7 @@ def _qwen_drafts(path: str, dflash: bool, spine: bool = False) -> AppBuild:
     if (file := (qwen_dspine_of if spine else qwen_dflash_of)(path)) is None:
         pytest.skip(f"no {'DSpine' if spine else 'DFlash2'} drafter of {path}")
     if spine:  # (the model on the design of 16 slots, the drafter too: ``NpuQwen``'s)
-        image = QwenImage(gguf, cfg, mtp=False, dflash=dflash_taps(file), sixteen=True, tails=False)
+        image = QwenImage(gguf, cfg, mtp=False, dflash=dflash_taps(file), sixteen=True)
         ov = QwenOverlay(gguf, max_positions=4096, image=image, drafts=True, slots=16)
     else:
         image = QwenImage(gguf, cfg, mtp=False, dflash=dflash_taps(file), eight=drafts_eight(gguf, cfg))

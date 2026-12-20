@@ -36,7 +36,6 @@ import numpy as np
 
 from artlite import _native
 from artlite.decode import phases as mp
-from artlite.decode.attn256 import OBJ_BYTES
 from artlite.decode.head import HEAD_ROWS, TABLE_ROWS, HeadTable, head_tokens
 from artlite.decode.image import column_rows
 from artlite.decode.protocol import B_F32, F_RESID, XPAY, interleave, norm_objects
@@ -64,23 +63,23 @@ def mtp_config(gguf: GGUFFile) -> QwenConfig:
 class DraftImage(QwenImage):
     """The drafter's weights: per its layer "eh" (``nextn.eh_proj``, rows hidden / 8 c .. over K 2 hidden), then the
     layer's regions (an attention layer and its MoE: ``QwenImage``'s), the head normed by ``nextn.shared_head_norm``:
-    ``vocab`` rows (default ``HEAD_ROWS`` + ``TABLE_ROWS``), per column its share of the fixed tokens (``head_tokens``)
+    ``HEAD_ROWS`` + ``TABLE_ROWS`` rows, per column its share of the fixed tokens (``head_tokens``)
     then of the table's; tiles of the model image's 9280 bytes (16 rows of Q4_0)."""
 
     SCREEN = False  # (a draft's logits: its head's rows as they are)
     ROT_IN = False  # (rotated: its layer's copies come from its eh phase)
     STAGING = False  # (an expert pool's: no staging area, as the prompt's records need no experts, ``draft_prefill``)
 
-    def __init__(self, gguf: GGUFFile, cfg: QwenConfig, *, layers: list[int], vocab: int | None = None,
-                 rotated: bool = False, plane: bool = False, pool: int = 0):
+    def __init__(self, gguf: GGUFFile, cfg: QwenConfig, *, layers: list[int], rotated: bool = False,
+                 plane: bool = False, pool: int = 0):
         """rotated: the drafter of a PARO checkpoint (its design's phases: ``QwenImage``'s ``rotated``, the eh phase's
         copies of the residual for the layer's q, k, v, "eh_rot"); plane: the head's rows as their plane
         (``decode.screen``: a Q6_K head's 39%; the logits estimates, ``QwenDraft.pick`` chooses exactly); pool: its MoE
         layer's expert slots (``QwenImage``'s; 0: every expert resident)."""
         self.head_plane = plane
         self.hc_head = f"blk.{layers[0]}.nextn.hc_head"  # (hyper-connections: the head's mixer, ``decode.hc``)
-        self.fixed, self.table = head_tokens(gguf, (vocab or HEAD_ROWS + TABLE_ROWS) - TABLE_ROWS)
-        super().__init__(gguf, cfg, layers=layers, vocab=len(self.fixed) + len(self.table), tile_bytes=OBJ_BYTES,
+        self.fixed, self.table = head_tokens(gguf, HEAD_ROWS)
+        super().__init__(gguf, cfg, layers=layers, vocab=len(self.fixed) + len(self.table),
                          rotated=rotated, pool=pool)
 
     def head_rows(self) -> np.ndarray:
@@ -109,19 +108,20 @@ class DraftImage(QwenImage):
         return norm_objects(w.reshape(-1), self.tile_bytes).view(np.uint8)
 
 
-def _draft_image(gguf: GGUFFile) -> DraftImage:
+def draft_image(gguf: GGUFFile) -> DraftImage:
+    """A drafter file's image as its own buffer holds it (every expert resident, its head's rows)."""
     cfg = mtp_config(gguf)
     return DraftImage(gguf, cfg, layers=[cfg.num_hidden_layers - 1])
 
 
 def draft_formats(gguf: GGUFFile) -> tuple[str, ...]:
     """The tile formats of a drafter file's image: its model's design runs them (``QwenOverlay(formats=)``)."""
-    return tuple(sorted(_draft_image(gguf).formats()))
+    return tuple(sorted(draft_image(gguf).formats()))
 
 
 def draft_gate_up(gguf: GGUFFile) -> frozenset[int]:
     """The rows per tile of a drafter file's gate / up tiles: its model's design takes them (``QwenOverlay(gu=)``)."""
-    return frozenset(_draft_image(gguf).gu_rows())
+    return frozenset(draft_image(gguf).gu_rows())
 
 
 class _DraftConfig:

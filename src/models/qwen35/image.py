@@ -53,18 +53,18 @@ PARO image is region-major. With a DFlash2 drafter (``dflash``: its taps) its he
 screened head's plane (``draft_cols``: the drafter's logits from the plane's rows), and a tap layer's input copies one
 more, the identity (``taps``: the residual itself, ``paro_steps``).
 
-An input half a chunk short of whole chunks in one K group (``decode.image.Region.half`` regions, ``tails``; a dense
-model's) is the hidden size where it is so (Kev-4B's 2560: gdn_in, attn_in, gate_up, the LM head) and down's ffn
-(MiniCPM-V's and d3-lite's 3584 in 4 chunks): those phases' inputs are of that K, the prefill's GEMMs read 2.5 of 3 (3.5
-of 4) of a row tile's tiles; a model that decodes (``pairs``) holds gate / up's 16-row Q4_K / Q4_0 blocks (the prefill
-reads them in pass pairs: ``prefill.gemm.pair_tails``) and the LM head's (no prefill reads it) in pairs of row tiles
-that share the tile of the last 512 columns, a readout model's (its prompts only) and the other blocks' tiles keep that
-tile's second half as zero super-blocks. A down of another K of part of a chunk is padded to whole K chunks with zero
-super-blocks (``decode.image``). The activation objects' payload (``payload``: the K groups) is the hidden state rounded
-up to whole 4 KB state panels of the GDN cores, at least 4096 elements (27B 6144, 9B and MiniCPM-V 4096): down takes its
-K chunks in groups (27B 1 of 17, 9B 4 of 12, MiniCPM-V 4 of 4); an MoE model's is the hidden state's (Qwen3.6-35B-A3B
-2048: gdn_out and attn_out in groups of 2 chunks), so that the helper cores' x panels have room for the MoE's side chunk
-next to its experts' partials (``decode.design``'s "MoE").
+An input half a chunk short of whole chunks in one K group (``decode.image.Region.half`` regions, ``TAILS``; a dense
+model's but on the design of 16 slots) is the hidden size where it is so (Kev-4B's 2560: gdn_in, attn_in, gate_up, the
+LM head) and down's ffn (MiniCPM-V's and d3-lite's 3584 in 4 chunks): those phases' inputs are of that K, the prefill's
+GEMMs read 2.5 of 3 (3.5 of 4) of a row tile's tiles; a model that decodes (``pairs``) holds gate / up's 16-row Q4_K /
+Q4_0 blocks (the prefill reads them in pass pairs: ``prefill.gemm.pair_tails``) and the LM head's (no prefill reads it)
+in pairs of row tiles that share the tile of the last 512 columns, a readout model's (its prompts only) and the other
+blocks' tiles keep that tile's second half as zero super-blocks. A down of another K of part of a chunk is padded to
+whole K chunks with zero super-blocks (``decode.image``). The activation objects' payload (``payload``: the K groups) is
+the hidden state rounded up to whole 4 KB state panels of the GDN cores, at least 4096 elements (27B 6144, 9B and
+MiniCPM-V 4096): down takes its K chunks in groups (27B 1 of 17, 9B 4 of 12, MiniCPM-V 4 of 4); an MoE model's is the
+hidden state's (Qwen3.6-35B-A3B 2048: gdn_out and attn_out in groups of 2 chunks), so that the helper cores' x panels
+have room for the MoE's side chunk next to its experts' partials (``decode.design``'s "MoE").
 """
 
 import numpy as np
@@ -132,21 +132,20 @@ class QwenImage(HcImage, RotatedImage, MoeImage, TileImage):
     identity = False
 
     def __init__(self, gguf: GGUFFile, cfg: QwenConfig | None = None, *, layers: list[int] | None = None,
-                 vocab: int | None = None, tile_bytes: int = 0, mtp: bool = True, tails: bool = True,
-                 pairs: bool = True, dflash: tuple[int, ...] | None = None, rotated: bool = False, eight: bool = False,
-                 sixteen: bool = False, pool: int = 0):
+                 vocab: int | None = None, mtp: bool = True, pairs: bool = True, dflash: tuple[int, ...] | None = None,
+                 rotated: bool = False, eight: bool = False, sixteen: bool = False, pool: int = 0):
         """layers: the layers to lay out (default: all); vocab: LM rows (default: the padded vocabulary; tests take
-        fewer: the ids below it, ``n_ids``, and with an MTP block the drafter's table besides); mtp: the MTP block's regions
-        (False: the drafter head's rows alone, a DFlash2 drafter reads them and not the block); tails: a dense model's
-        regions of the hidden's input half regions where it is half a chunk short, pairs: their pairs of row tiles
-        (module docstring); dflash: a DFlash2 drafter's taps (its head's rows without an MTP block, on the screened head's
-        plane; a PARO checkpoint's tap layers' inputs a plain copy more each: ``taps``); rotated: plain linears laid
-        out as a PARO checkpoint's, every rotation the identity (the norms' weights in the copies: a PARO checkpoint's
-        MTP drafter, ``draft.DraftImage``); eight: its design runs steps of 8 slots (``overlay.slots_of``), whose code
-        pages every format past two: the head screened whatever its file's count of formats (``decode.screen.screened``;
-        unsloth's Qwen3.5-9B: its F32 GDN alpha and beta a fourth, BFP16); sixteen: its design runs steps of 16 slots
-        (K groups of ``max_k_of(16)``); pool: an MoE layer's expert slots (``decode.image``'s ``pool``: ``moe.pool``;
-        0: every expert resident)."""
+        fewer: the ids below it, ``n_ids``, and with an MTP block the drafter's table besides); mtp: the MTP block's
+        regions (False: the drafter head's rows alone, a DFlash2 drafter reads them and not the block); pairs: a dense
+        model's half regions' pairs of row tiles (its regions of the hidden's input half regions where it is half a
+        chunk short, ``TAILS``, but on the design of 16 slots: module docstring); dflash: a DFlash2 drafter's taps (its
+        head's rows without an MTP block, on the screened head's plane; a PARO checkpoint's tap layers' inputs a plain
+        copy more each: ``taps``); rotated: plain linears laid out as a PARO checkpoint's, every rotation the identity
+        (the norms' weights in the copies: a PARO checkpoint's MTP drafter, ``draft.DraftImage``); eight: its design
+        runs steps of 8 slots (``overlay.slots_of``), whose code pages every format past two: the head screened whatever
+        its file's count of formats (``decode.screen.screened``; unsloth's Qwen3.5-9B: its F32 GDN alpha and beta a
+        fourth, BFP16); sixteen: its design runs steps of 16 slots (K groups of ``max_k_of(16)``); pool: an MoE layer's
+        expert slots (``decode.image``'s ``pool``: ``moe.pool``; 0: every expert resident)."""
         self.cfg = cfg = cfg or QwenConfig.from_gguf(gguf)
         self.layers = list(range(cfg.num_hidden_layers)) if layers is None else list(layers)
         H, I = cfg.hidden_size, cfg.intermediate_size
@@ -166,8 +165,8 @@ class QwenImage(HcImage, RotatedImage, MoeImage, TileImage):
         # (the overlay's objects: ``OBJ_BYTES`` whatever the file's formats; a file of Q8_0 alone would choose 9792)
         self.slots_k = 16 if sixteen else SLOTS  # (the design whose K groups the chunk groups follow: ``contiguous``)
         super().__init__(gguf, kc=KC, payload=payload(H, cfg.moe),
-                         tile_bytes=tile_bytes or OBJ_BYTES, vocab=vocab,
-                         tails=TAILS if tails and not cfg.moe else frozenset(), pool=pool)
+                         tile_bytes=OBJ_BYTES, vocab=vocab,
+                         tails=TAILS if not (sixteen or cfg.moe) else frozenset(), pool=pool)
         assert H % (64 * COLS) == 0 and I % (64 * COLS) == 0
         assert cfg.ssm_k_heads % COLS == 0 and cfg.num_attention_heads % COLS == 0
         assert cfg.num_key_value_heads * cfg.head_dim % (COLS * 64) == 0

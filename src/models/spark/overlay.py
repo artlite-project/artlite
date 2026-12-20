@@ -427,14 +427,7 @@ class SparkOverlay(ModelOverlay):
                     kv[o:o + gb] = a[i, h, j]
                     self.dev.flush("KV", o, gb)
 
-    def tap_x(self, L: int) -> int:
-        """ACT offset of the x of layer L's first phase (L = -1: the LM head): the residual stream that layer read, as
-        [hidden / 8][slot][8] bf16 for the slots ``_sp`` of its step."""
-        return self.inp[self._input(L)][0].off + XB
-
     def hidden(self, L: int = -1, slot: int = 0) -> np.ndarray:
         """The residual stream that layer L (-1: the LM head) read in the last step, of a slot (bf16 values, fp32)."""
-        off, sp = self.tap_x(L), self._sp(self._last_s, self._input(L))
-        self.dev.fetch("ACT", off, 2 * sp * self.H)
-        v = self.dev.view("ACT")[off:off + 2 * sp * self.H].view(np.uint16).reshape(-1, sp, 8)[:, slot].reshape(-1)
-        return v.view(bfloat16).astype(np.float32)
+        v = self.phase_rows(self._tap(L), self._sp(self._last_s, self._input(L)), [slot])[0, :self.H]
+        return np.ascontiguousarray(v).view(bfloat16).astype(np.float32)

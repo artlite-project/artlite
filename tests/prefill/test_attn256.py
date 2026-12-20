@@ -469,7 +469,7 @@ class _Spark:
         self.cfg = cfg = SparkConfig.from_gguf(g)
         self.kind, self.T = kind, T
         self.L = L = cfg.layers(kind)[0]
-        img = SparkImage(g, cfg, layers=[L], vocab=COLS * 64)
+        img = SparkImage(g, layers=[L], vocab=COLS * 64)
         self.lay = PG.plan_phase(img, img.region(L, "attn_in"), T, pitch=PG.phase_pitch(img, "attn_in", T)).layout
         self.spec = attn_spec(cfg)
         self.ring = ring if kind == "swa" else 0

@@ -136,7 +136,7 @@ class GdnTransfers:
         if wide and ov.paro:  # (gin_q's and gin_z's rows drained by their phases: ``rows_wide``)
             seq.sync()
         elif wide:
-            self._rows_wide(seq, L, S, pay)
+            self._rows_wide(seq, S, pay)
         last = hc - 1  # (the last v head the core runs: k head 1's last)
         kh_span, v_span = (gdn.KH_SPAN, gdn.V_SPAN) if wide else (gdn.KH_SPAN4, gdn.V_SPAN4)
 
@@ -216,7 +216,7 @@ class GdnTransfers:
             seq.drain("C", c, v0 + 2048, hc * 2 * S * 2 * C_LEN, (S * C_LEN // 2, 2, hb, gdn.V_SPAN * X))
             seq.drain("C", c, pay(gdn.H_SLOT) + gdn.H_AB, 2 * S * C_LEN)
 
-    def _rows_wide(self, seq: Sequence, L: int, S: int, pay: Callable[[int, int], int]) -> None:
+    def _rows_wide(self, seq: Sequence, S: int, pay: Callable[[int, int], int]) -> None:
         """An 8-slot core's rows of gdn_in: per slot into the q blocks' second objects, the k heads' K objects and the v
         heads' R objects (v, then z), ab into the header, then a sync."""
         sh, hc = self.ov.gsh, self.ov.gsh.hc

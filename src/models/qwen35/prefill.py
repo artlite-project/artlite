@@ -45,13 +45,13 @@ rows, which the next sub-chunk's GEMM writes afterwards (the last's in the buffe
 writes [part 0 | part 1 | ..] per sub-chunk, in slots of the largest part's C (the norm's d_stride). Every buffer of
 the chunk (the prefill's own and the overlay's) lives on the overlay's device.
 
-Chunks start at multiples of 32 positions (whole cache groups) with at least 3 valid tokens (the conv states: the
-last three); the padding tokens after the valid ones leave the GDN states alone and write cache records that later
-tokens overwrite. A non-causal model's prompt (``QwenConfig.causal``: vllm-d3) is one chunk at position 0, its
-attention over all of its tokens (``attn_prefill.PrefillAttnOperator``'s non-causal design); a chunk of up to SUB tokens
-runs the packed GDN operators with one segment from its first token (``fresh_sizes``: the scan starts from zero states
-itself, so the model's reset zeroes none, ``QwenOverlay.reset``; the states it leaves are no sequence's), a larger one
-zeroes the states first.
+Chunks start at multiples of 32 positions (whole cache groups) with at least 3 valid tokens (the conv states: the last
+three); the padding tokens after the valid ones leave the GDN states alone and write cache records that later tokens
+overwrite. A non-causal model's prompt (``QwenConfig.causal``: vllm-d3) is one chunk at position 0, its attention over
+all of its tokens (``prefill.attn256.PrefillAttnOperator``'s non-causal design); a chunk of up to SUB tokens runs the
+packed GDN operators with one segment from its first token (``fresh_sizes``: the scan starts from zero states itself, so
+the model's reset zeroes none, ``QwenOverlay.reset``; the states it leaves are no sequence's), a larger one zeroes the
+states first.
 
 A PARO checkpoint (``image``'s "PARO": a region per projection, each reading its input rotated) runs chunks from 128
 tokens (a rotation's items: 32 tokens a core), a chat model's: its norms' weights are ones, each folded into its
@@ -159,7 +159,7 @@ class QwenPrefill(ChunkPrefill):
     def __init__(self, overlay: QwenOverlay, *, sizes: tuple[int, ...] | None = None, draft: object = None,
                  dflash: object = None, precise: bool = False, pack: bool = False):
         """draft, dflash: an MTP drafter, a DFlash2 drafter whose records a chunk writes; precise: the attention's P as
-        hi + lo panels (``attn_prefill.PrefillAttnOperator``'s ``pp``; d3-lite's attention error 9e-3 -> 4e-3, the
+        hi + lo panels (``prefill.attn256.PrefillAttnOperator``'s ``pp``; d3-lite's attention error 9e-3 -> 4e-3, the
         output's own rounding: the readout models); pack: packed chunks of every size (``run_packed``)."""
         default = MOE_SIZES if overlay.cfg.moe else SIZES
         # (the split attention's chunks where it applies: a chat model's prefill alone)

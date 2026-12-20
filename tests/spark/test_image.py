@@ -9,6 +9,7 @@ from ml_dtypes import bfloat16
 
 from artlite.gguf_model import GGUFFile
 from artlite.operators.design import COLS
+from models.spark import image as SI
 from models.spark.image import KC, NORMS, SparkImage
 
 from ..decode.image_checks import check_tails, pack_rows
@@ -20,10 +21,16 @@ FORMATS = {"4B": {"BFP16", "Q4_K", "Q6_K", "Q8_0"}, "1.7B": {"BFP16", "Q4_K", "Q
            "bartowski-4B": {"BFP16", "Q4_K", "Q5_K", "Q6_K"}, "bartowski-4B-Q4_0": {"Q4_0", "Q4_1", "Q6_K"}}
 
 
+@pytest.fixture
+def padded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The image without half regions (``TAILS`` empty): every input padded to whole K chunks."""
+    monkeypatch.setattr(SI, "TAILS", frozenset())
+
+
 @pytest.mark.parametrize("name", FILES)
-def test_layout(name: str) -> None:
+def test_layout(name: str, padded: None) -> None:
     g = ref.gguf(*FILES[name])
-    img = SparkImage(g, tails=False)
+    img = SparkImage(g)
     cfg = img.cfg
     four = cfg.num_hidden_layers == 36
     assert img.kc == KC and img.tile_bytes == 9280 and img.formats() == FORMATS[name] and img.column_major == four
@@ -65,13 +72,13 @@ def test_layout(name: str) -> None:
 
 
 @pytest.mark.parametrize("name", ["4B", "bartowski-4B"])
-def test_pack_image(name: str) -> None:
+def test_pack_image(name: str, padded: None) -> None:
     """SparkImage.pack of a sliding-window and a full layer and a slice of the LM head: sampled tiles of every block at
     their places as pack_rows packs their rows (the padded K: zero past 2560 columns; bartowski's F32 gate: as its BF16
     copy; its gate / up of two formats: a split block's parts), the norm-weight objects in every column; bartowski's
     whole image packs."""
     g = ref.gguf(*FILES[name])
-    img = SparkImage(g, layers=[2, 3], vocab=COLS * 64, tails=False)
+    img = SparkImage(g, layers=[2, 3], vocab=COLS * 64)
     T = img.tile_bytes
     out = np.zeros(img.nbytes, np.uint8)
     img.pack(out)
@@ -98,27 +105,28 @@ def test_pack_image(name: str) -> None:
         assert gate.qtype == "BF16" and np.array_equal(gate.dequantize(), g.tensor("blk.3.attn_gate.weight").dequantize()
                                                        .astype(bfloat16).astype(np.float32))
     if name == "bartowski-4B":
-        full = SparkImage(g, tails=False)
+        full = SparkImage(g)
         full.pack(np.zeros(full.nbytes, np.uint8))
 
 
 @pytest.mark.parametrize("name", ["4B", "bartowski-4B", "bartowski-4B-Q4_0", "4B-Q8_0"])
-def test_pack_tails(name: str) -> None:
-    """SparkImage(tails=True): the hidden's regions (attn_in, gate_up, lm) are half regions, the LM head's block and
+def test_pack_tails(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """SparkImage: the hidden's regions (attn_in, gate_up, lm) are half regions, the LM head's block and
     gate / up's of the formats the prefill reads in pairs (``prefill.gemm.pair_tails``) in pairs of row tiles (5 tiles
     each: 2 p's chunks 0, 1, the tail tile, 2 p + 1's chunks 0, 1), the other blocks (attn_in's; bartowski's gate / up
     of two formats: a split block's parts) as in the padded image (``image_checks.check_tails``)."""
     g = ref.gguf(*FILES[name])
-    img = SparkImage(g, layers=[1, 3], vocab=COLS * 64 * 3, tails=True)
-    pad = SparkImage(g, layers=[1, 3], vocab=COLS * 64 * 3, tails=False)
+    img = SparkImage(g, layers=[1, 3], vocab=COLS * 64 * 3)
+    monkeypatch.setattr(SI, "TAILS", frozenset())
+    pad = SparkImage(g, layers=[1, 3], vocab=COLS * 64 * 3)
     check_tails(img, pad, {"attn_in", "gate_up", "lm"})
 
 
-def test_padded_k_is_zero() -> None:
+def test_padded_k_is_zero(padded: None) -> None:
     """The 4B's hidden 2560 in 3 chunks: a tile's last 512 columns of a 2560-column matrix are zero super-blocks (the
     row tile's values match the file's dequantized rows over the first 2560 columns)."""
     g: GGUFFile = ref.gguf("4B")
-    img = SparkImage(g, layers=[0], vocab=COLS * 64, tails=False)
+    img = SparkImage(g, layers=[0], vocab=COLS * 64)
     r = img.region(0, "gate_up")
     b = r.blocks[0]
     tiles = pack_rows([g.tensor(n) for n in b.tensors], b.rows[0, :b.R], b.fmt, b.R, img.tile_bytes, r.n_kc)

@@ -17,6 +17,7 @@ from artlite.gguf_model import GGUFFile, QTensor
 from artlite.model_config import QwenConfig, decision_gguf, qwen_gguf, qwen_mtp_gguf
 from artlite.operators import bfp16
 from artlite.operators.design import COLS
+from models.qwen35 import image as QI
 from models.qwen35.image import KC, NORMS, QwenImage, gdn_v_heads
 
 from ..decode.image_checks import check_tails, check_unpaired, pack_rows
@@ -289,10 +290,11 @@ TAIL_CASES = [("kev", False), ("kev", True), ("1B", True), ("d3-lite", True)]
 
 
 @pytest.mark.parametrize(("size", "pairs"), TAIL_CASES, ids=[f"{s}-{'pairs' if p else 'halves'}" for s, p in TAIL_CASES])
-def test_pack_tails(size: str, pairs: bool) -> None:
+def test_pack_tails(size: str, pairs: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     """Kev-4B's hidden 2560 (``qwen35.image``): gdn_in, attn_in, gate_up and the LM head are half regions (``TAILS``);
     with ``pairs`` gate / up's Q4_K blocks and the LM head's in pairs of row tiles, the other blocks (gdn_in's and
-    attn_in's Q8_0) as in the padded image (``image_checks.check_tails``); without, every tile as the padded image's.
+    attn_in's Q8_0) as in the padded image (``image_checks.check_tails``; the image without half regions: ``TAILS``
+    empty); without, every tile as the padded image's.
     MiniCPM-V 1B's and d3-lite's ffn 3584: down a half region, unpaired (every tile as the padded image's)."""
     path = size_gguf(size)
     require(path)
@@ -300,7 +302,8 @@ def test_pack_tails(size: str, pairs: bool) -> None:
     cfg = QwenConfig.from_gguf(g)
     layers = [cfg.gdn_layers[0], cfg.attention.index(True)]
     img = QwenImage(g, cfg, layers=layers, vocab=COLS * 64 * 3, pairs=pairs)
-    pad = QwenImage(g, cfg, layers=layers, vocab=COLS * 64 * 3, tails=False)
+    monkeypatch.setattr(QI, "TAILS", frozenset())
+    pad = QwenImage(g, cfg, layers=layers, vocab=COLS * 64 * 3)
     kev = size == "kev"
     assert {(r.name, b.name) for r in img.regions for b in r.blocks if b.pt} == \
         ({("gate_up", "gu"), ("lm", "lm")} if pairs and kev else set())

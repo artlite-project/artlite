@@ -2,20 +2,22 @@
 token slots, the step.
 
 ``QwenOverlay`` lays out the weight image (``image.QwenImage``, packed at ``load``), the norm-weight objects (NORM),
-every phase's input (ACT: per K group [metadata object | x slot-interleaved], ``decode.protocol.region_bytes``; a producer
-drains its outputs straight into its consumer's x), the residual-slice objects (F_LOADR), the GDN layers' objects (GOBJ:
-per column [header | conv q / k | K | per pair of v heads: conv v, deltas], a chunkwise core's groups: ``gdn``) and states (GSTATE: per column its
-panels, as the prefill reads them), the attention layers' objects (per column an F_ATT object per sub-step, then per
-column its q objects; the raw K / V objects) and KV caches (KV, ``decode.kv``'s d-block-major layout, and per KV head a
-ring of the open V records' values: ``decode.vring``), and the logits ([slot][vocab] bf16).
+every phase's input (ACT: per K group [metadata object | x slot-interleaved], ``decode.protocol.region_bytes``; a
+producer drains its outputs straight into its consumer's x), the residual-slice objects (F_LOADR), the GDN layers'
+objects (GOBJ: per column [header | conv q / k | K | per pair of v heads: conv v, deltas], a chunkwise core's groups:
+``gdn``) and states (GSTATE: per column its panels, as the prefill reads them), the attention layers' objects (per
+column an F_ATT object per sub-step, then per column its q objects; the raw K / V objects) and KV caches (KV,
+``decode.kv``'s d-block-major layout, and per KV head a ring of the open V records' values: ``decode.vring``), and the
+logits ([slot][vocab] bf16).
 
 A step is one dispatch of the transaction of its slot count and the attention's sub-steps (``subs``; built on first
 use), patched per step with the positions (the KV cache and ring reads, the record drains, the F_ATT objects) and the
-GDN layers' lazy-commit words (``gdn``). The overlay owns the layout, the generic phases and the step; the transfers of a
-layer kind and what the position patches into them are a part each: ``gdn_steps`` (GDN layers), ``attn_steps`` (attention
-layers), ``moe.steps`` (MoE FFNs), ``decode.hc`` (hyper-connections, the Engram) and ``decode.qsa`` (QSA's pooled index
-keys) over ``steps``' records; the lazy commit's and chunkwise blocks' host state is
-``cursor.GdnCursor`` (``cur``), the conv states' copies between the decode and the prefill ``conv_state.ConvHandoff`` (``conv``).
+GDN layers' lazy-commit words (``gdn``). The overlay owns the layout, the generic phases and the step; the transfers of
+a layer kind and what the position patches into them are a part each: ``gdn_steps`` (GDN layers),
+``decode.attn256_steps`` (attention layers), ``moe.steps`` (MoE FFNs), ``decode.hc`` (hyper-connections, the Engram) and
+``decode.qsa`` (QSA's pooled index keys) over ``steps``' records; the lazy commit's and chunkwise blocks' host state is
+``cursor.GdnCursor`` (``cur``), the conv states' copies between the decode and the prefill ``conv_state.ConvHandoff``
+(``conv``).
 
 The prefill (``qwen35/prefill.py``) runs on these buffers: the GDN states (GSTATE: per column its panels), the KV
 caches, the norm weights (NORM: contiguous bf16; the decode reads them as overlapping A objects), and the conv states
@@ -26,7 +28,7 @@ the columns load the slots' residual slices (F_LOADR), then per layer
 
 - GDN layer: gdn_in (normed; F_MSG: its rows to the GDN cores) | the GDN step (``gdn``) | gdn_out;
 - attention layer: attn_in (normed; q + gate to the F_ATT regions, the column's parts of K / V to the raw objects) | the
-  attention (the cache through A; o and the records relayed through C, ``attn``'s chains) | attn_out;
+  attention (the cache through A; o and the records relayed through C, ``decode.attn256``'s chains) | attn_out;
 - gate_up | down (its K groups); an MoE layer (``QwenConfig.moe``) instead: moe_in (normed: the shared expert's gate /
   up, the router's logits, the shared gate's logit) | the route object (XCH: the logits of every column; the helper
   core's routing: ``moe.route``; its control packets out to CP, streamed back into the shim's TileControl: the
@@ -49,13 +51,6 @@ attention runs a pass per sequence (``decode.attn256_steps``' "Several sequences
 (``gdn_steps``' "Several sequences": its words in its header object, its rows drained into its objects, its outputs
 into its slots of gdn_out's staged x; a PARO checkpoint's: rot_g's, and the attention's passes write rot_o's), and every
 slot's numbers are those of a step of its sequence alone.
-
-Map: ``_plan`` (the buffers' layout), ``_load`` / ``_load_attention`` / ``_load_gdn`` (the static objects), ``_groups``
-/ ``_sp`` / ``_meta_writes`` (the phases' metadata objects: M_SP per phase, the MoE templates, hc's and QSA's; a PARO
-checkpoint's: ``paro_steps``), ``_build`` / ``_build_hc`` (a step's transaction per slot count and sub-steps),
-``_phase`` (a phase's weights, inputs and outputs), ``_set_position`` / ``_set_parts`` / ``_set_branch`` (a step's
-patches), ``step`` / ``accept`` (the GDN layers' lazy commit), ``_lm_phase`` / ``logits_of``, ``snapshot`` /
-``restore``.
 """
 
 import dataclasses
@@ -172,14 +167,13 @@ def _text_rope(n: int) -> np.ndarray:
 
 class QwenOverlay(ParoSteps, ModelOverlay):
     """A qwen35 GGUF model on the multi-slot decode overlay. ``layers``: the layers to run (default: all; tests run
-    slices), ``vocab``: LM rows (default: the vocabulary), ``max_positions``: the KV caches' capacity, ``weights``: the
-    image's buffer allocated ahead (its image's layers and vocabulary), ``formats``: tile formats the design runs
-    besides the image's (a drafter's: ``draft``; past three formats, all but the model's largest as code pages),
-    ``gu``: the rows per tile of a drafter's gate / up tiles besides the image's (``draft.draft_gate_up``: gate / up
-    tiles of other than 16 rows take ``decode.design``'s windows), ``image``: an image laid out already
+    slices), ``vocab``: LM rows (default: the vocabulary; tests take fewer), ``max_positions``: the KV caches' capacity,
+    ``weights``: the image's buffer allocated ahead (its image's layers and vocabulary), ``formats``: tile formats the
+    design runs besides the image's (a drafter's: ``draft``; past three formats, all but the model's largest as code
+    pages), ``gu``: the rows per tile of a drafter's gate / up tiles besides the image's (``draft.draft_gate_up``: gate
+    / up tiles of other than 16 rows take ``decode.design``'s windows), ``image``: an image laid out already
     (``ModelOverlay``'s: a drafter's view of its model's), ``sequences``: the sequences whose caches and GDN states the
     device holds (module docstring; more than one: the design of 8 slots, a dense model's).
-
     ``rope`` (max_positions, 3): the M-RoPE position (T, H, W) of each cache slot of the selected sequence, which the
     step's and the prefill's rotations take; the slot's index (text from position 0) until a model writes others (an
     image's tokens, the text after it: ``models.qwen35``), again after ``reset``."""
@@ -206,9 +200,6 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         """slots: a step's token slots at most (default ``slots_of``, ``drafts``: whether a drafter's steps of several
         tokens run, default: whether the file has its own MTP layer); taps: a DFlash2 drafter's (a PARO checkpoint's: the
         layers whose input goes out as a plain copy too, ``paro_steps``; the image's ``taps``)."""
-        if slots == 16 and image is None and weights is None:  # (its K groups of 2048: every row tile's chunks
-            # consecutive, inputs of half a chunk padded: ``QwenImage``'s sixteen)
-            image = QwenImage(gguf, layers=layers, vocab=vocab, sixteen=True, tails=False)
         super().__init__(gguf, layers=layers, vocab=vocab, weights=weights, image=image, sequences=sequences)
         cfg, img = self.cfg, self.image
         self.paro = img.paro  # (a PARO checkpoint's rotated inputs: ``paro_steps``)
@@ -216,6 +207,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         assert set(self.taps) <= set(img.taps), (self.taps, img.taps)
         if slots == 16 and (cfg.moe or self.paro or not runs_eight(cfg, img.formats() | set(formats))):
             raise ValueError("a design of 16 slots: a dense model whose formats run on the design of 8 slots")
+        assert slots != 16 or img.slots_k == 16, "a design of 16 slots: an image laid out for it (QwenImage's sixteen)"
         if self.paro and (slots not in (None, 4, 8) or (slots == 8 and cfg.moe)):
             raise ValueError("a PARO checkpoint: a design of 4 slots (a dense model's: 8)")
         fmts = img.formats() | set(formats)
@@ -278,7 +270,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         if cfg.hc and not paged:  # (hyper-connections: the helper's work in pages, ``decode.design``; a design of few
             # formats, an MTP block's Q4_K and BFP16 with a Q5_K head, pages them all)
             paged = tuple(sorted(fmts))
-        self.op = QwenDecodeOperator(hidden=self.H, rows={f: img.R[f] for f in sorted(fmts)}, tile_bytes=img.tile_bytes,
+        self.op = QwenDecodeOperator(hidden=self.H, rows={f: img.R[f] for f in sorted(fmts)},
                                       **({"rot": True} if self.paro else {}),
                                       eps=cfg.rms_norm_eps, gdn=self.gsh, attn=self.ash,
                                       moe=(cfg.n_experts, cfg.n_experts_used) if cfg.moe else None,
@@ -624,11 +616,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
                 dev.view("GOBJ2")[:] = gobj
                 dev.flush("GOBJ2")
         self.cur.reset()
-        self.reset_rope()
-
-    def reset_rope(self) -> None:
-        """The M-RoPE positions of text from position 0."""
-        self.rope[:] = _text_rope(self.max_positions)
+        self.rope[:] = _text_rope(self.max_positions)  # (the M-RoPE positions of text from position 0)
 
     def forget_branch(self) -> None:
         """The next step writes its step words again (``_set_branch``)."""
