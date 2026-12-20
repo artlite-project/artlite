@@ -3,6 +3,7 @@ the readers (``hf_model.open_weights``) see the same model in the file and in it
 metadata, the vocabulary's length, the tensors' types and shapes in order, a checkpoint's PARO linears and computed
 tensors, ``VALUED``'s values (the vocabulary's strings, the merges and the chat templates aside). No NPU."""
 
+import json
 import os
 
 import numpy as np
@@ -21,13 +22,22 @@ def _meta(g: object) -> dict:
             if not k.startswith("tokenizer.chat_template") and not (k.startswith("tokenizer.") and np.ndim(v))}
 
 
+def _ids(skel: dict) -> dict:
+    """A skeleton with its GGUF tensor types as ggml's ids: one written before the reader named a type (the id)
+    describes the same file as one written after (the name)."""
+    if "tensors" in skel:
+        skel["tensors"] = [[t[0], sk._TENSOR_IDS.get(t[1], t[1]), *t[2:]] for t in skel["tensors"]]
+    return skel
+
+
 @pytest.mark.parametrize("rel", [rel for _, rel in sk.skeletons()])
 def test_skeleton(rel: str) -> None:
     real = os.path.join(MODELS_DIR, rel)
     if not os.path.exists(real):
         pytest.skip(f"{real} missing")
     with open(sk.file_of(rel), encoding="utf-8") as f:
-        assert f.read() == sk.dumps(sk.capture(rel)), f"{rel} changed: python -m tests.skeletons add {rel}"
+        assert _ids(json.load(f)) == _ids(json.loads(sk.dumps(sk.capture(rel)))), \
+            f"{rel} changed: python -m tests.skeletons add {rel}"
     split = _SPLIT_NAME.match(os.path.basename(real))
     if split and int(split.group(2)) != 1:  # (a later file of a split model: read with its first)
         return
