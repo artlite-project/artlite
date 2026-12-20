@@ -196,7 +196,8 @@ class OverlayPages:
         return -(-(3 * PG_ROOM // 2 + 64) // 64) * 64
 
     def pg_halves(self) -> tuple[tuple[int, int, int, int], ...]:
-        """Per page store (``pg_split``: per core half) (channel, first BD, store address, bytes)."""
+        """Per page store (``pg_split``: per core half, the bytes halved: ``page_store`` splits them by the streams)
+        (channel, first BD, store address, bytes)."""
         bd0, base, size = self.pg_store
         if not self.pg_split:
             return ((self.pg_channels[0], bd0, base, size),)
@@ -294,6 +295,12 @@ class OverlayPages:
             pagers.append(dataclasses.replace(pg, data=data) if data else pg)
         halves = self.pg_halves()
         groups = [tuple(pagers)] if len(halves) == 1 else [(pg,) for pg in pagers]
+        if len(halves) == 2:  # (the halves' bytes as their streams take them, the main cores' first: the helpers' pages
+            # past the formats' outgrow ``pg_halves``' even share where small formats' pages leave the main half room,
+            # Qwen4 UD-IQ2_XS's eight beside its three gather tables; the BDs and the store's bytes are the design's)
+            (c0, b0, base, size0), (c1, b1, _, size1) = halves
+            main = 4 * sum(pagers[0].stream(n).size for n in pagers[0].pages)
+            halves = ((c0, b0, base, main), (c1, b1, base + main, size0 + size1 - main))
         stores = tuple(paging.Store(base=base, size=size, channel=ch, bd0=bd0, pagers=g)
                        for (ch, bd0, base, size), g in zip(halves, groups))
         for store in stores:
