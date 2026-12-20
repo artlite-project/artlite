@@ -9,8 +9,8 @@
   bicubic (B 0, C 0.5: the closest to Pillow's) with accurate rounding and full chroma interpolation when the size is
   not the video's, as ffmpeg decodes them (a thread drains its output, so that it decodes ahead while the frames are
   used: a video's pairs encode on the NPU meanwhile); ``frames``: all of them at once. llama.cpp's command converts
-  every frame up to the last index (ffmpeg's constant-rate output: a frame per slot of the rate, a stream that strays
-  from it duplicated or dropped to fit) and keeps the indices'. A regular stream's slots are its frames, so ffmpeg
+  every decoded frame up to the last index (``-fps_mode passthrough``: none duplicated or dropped; ffmpeg's default
+  output mode differs between its versions) and keeps the indices'. A regular stream's slots are its frames, so ffmpeg
   picks the indices' frames before converting them (the same pixels; a 3-minute 720p video's 5400 frames decoded, 360
   converted); any other goes the whole way.
 - ``soundtrack``: the first audio stream as mono float32 samples at a rate (ffmpeg's resampler), over the video stream's
@@ -148,8 +148,8 @@ class Frames:
         # a separate slot: the constant-rate output passes each once)
         if (w, h) != (info.width, info.height):
             vf.append(f"format=rgb24,scale={w}:{h}:flags=bicubic+accurate_rnd+full_chroma_int:param0=0:param1=0.5")
-        cmd = [_tool("ffmpeg"), "-nostdin", *INPUT, *(["-vf", ",".join(vf)] if vf else []), "-frames:v",
-               str(len(self.keep)), "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1", "-loglevel", "error"]
+        cmd = [_tool("ffmpeg"), "-nostdin", *INPUT, *(["-vf", ",".join(vf)] if vf else []), "-fps_mode", "passthrough",
+               "-frames:v", str(len(self.keep)), "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1", "-loglevel", "error"]
         self.nbytes = w * h * 3
         self.q: queue.Queue = queue.Queue(ahead)
         self.stop = threading.Event()
