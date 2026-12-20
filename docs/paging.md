@@ -180,7 +180,8 @@ Artlite's cores always load their own pages.
 A page on the wire is a stream of control packets of at most 6 words: a stream header (the packet id of its route), a
 control header (a write, 1-4 words, an address) and the words. In order, the packets write the code into the slot (4
 words of code per packet: 1.5 bytes on the wire per byte of code), the page's tables into data memory if it has any,
-the state words, and last the core's **wake lock**, which tells the core that its page is in.
+the state words, the core's loop end register (the hazards below say why), and last the core's **wake lock**, which
+tells the core that its page is in.
 
 ## Transport 1: the page in the core's input stream
 
@@ -333,6 +334,7 @@ The link runs once per design and its result is cached next to the design.
 |---|---|---|
 | Program memory written while the core fetches | The fetch wins and the write fails (SLVERR, AM027) | The core sleeps on its wake lock from just after the trigger until the page's last packet |
 | An acquire in a jump's delay slots | The core fetches the jump's target before the acquire completes, so it runs stale code | The wake lock is acquired only in the pager, which has no jumps (`check_pager`); page code is entered after the pager returns |
+| A loop end of another page | A zero-overhead loop's setup may write its count before its end; until the new end is in force, the fetch loops back at the end of the last loop the core ran. In one program no loop ends there, but the previous page's loops end anywhere in the slot: page code runs twice, giving wrong values and no hang | Each page writes the core's loop end register with its reset value, no instruction's address, before the wake lock |
 | Code overwritten while it runs | A page replaces a function still on the stack | Pages lie above the resident code, only resident code requests a page, and no page reaches the pager (`link`'s call graph) |
 | Writes past 16 KB | They land in the tile's other registers and break the core | `link` refuses a page that does not fit |
 | Page data | Data memory holds only the resident ELF's data | `link` refuses a page that needs separate data. A table a page reads stays resident, kept alive by a read in resident code (`gemv`'s `_keep`), or the page writes it into a buffer the design placed for it (`Pager.data`: the IQ formats' gather tables) |

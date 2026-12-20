@@ -220,6 +220,8 @@ def test_core_state(h: Header) -> None:
     assert h.reg("CORE_MODULE_CORE_STATUS") == npu_regs.CORE_STATUS
     assert (h.reg("CORE_MODULE_CORE_PC"), h.reg("CORE_MODULE_CORE_SP"), h.reg("CORE_MODULE_CORE_LR")) == \
         (npu_regs.CORE_PC, npu_regs.CORE_SP, npu_regs.CORE_LR)
+    assert (h.reg("CORE_MODULE_CORE_LE"), h.reg("CORE_MODULE_CORE_LE_REGISTER_VALUE_DEFVAL")) == \
+        (npu_regs.CORE_LE, npu_regs.CORE_LE_RESET)
     bits = {h.lsb(k[:-4]): k[len("CORE_MODULE_CORE_STATUS_"):-4] for k in h.defs
             if k.startswith("CORE_MODULE_CORE_STATUS_") and k.endswith("_LSB")}
     norm = lambda s: s.upper().replace(" ", "_").replace("CORE_", "")

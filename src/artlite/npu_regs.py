@@ -180,6 +180,9 @@ SHIM_TILE = TileMap(
 # map has them 0x100 lower, where nothing answers)
 CORE_STATUS = 0x32004
 CORE_PC, CORE_SP, CORE_LR = 0x30F00, 0x30F20, 0x30F30
+# its zero-overhead loops' end address and the register's reset value (no instruction's: each code page writes it,
+# ``operators.paging``)
+CORE_LE, CORE_LE_RESET = 0x30F50, 0xFFFFF
 CORE_STATUS_BITS = {0: "enable", 1: "reset", 2: "memory stall S", 3: "memory stall W", 4: "memory stall N",
                     5: "memory stall E", 6: "lock stall S", 7: "lock stall W", 8: "lock stall N", 9: "lock stall E",
                     10: "stream stall SS0", 12: "stream stall MS0", 14: "cascade stall SCD", 15: "cascade stall MCD",

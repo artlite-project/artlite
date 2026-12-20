@@ -8,9 +8,10 @@ that the resident code and data come out as aiecc's, byte for byte, on every cor
 (the crt's startup function, run once before the core's main) is linked last: the slot starts at it.
 
 A page is control packets to the core's own TileControl (``Pager.stream``): its code at the slot, the pager's state
-words in data memory (``STATE_WORDS``: the page's id, its entries), then the core's wake lock. The core triggers the
-delivery and sleeps on the wake lock in one resident noinline function (``source``: ``pg_self``, ``pg_request``), and
-calls page code only through the entry words, from resident code. Hazards and their guards:
+words in data memory (``STATE_WORDS``: the page's id, its entries), the core's loop end register, then the core's wake
+lock. The core triggers the delivery and sleeps on the wake lock in one resident noinline function (``source``:
+``pg_self``, ``pg_request``), and calls page code only through the entry words, from resident code. Hazards and their
+guards:
 
 - program memory written while the core fetches from its bank fails (AM027: the fetch has priority, the other access
   gets SLVERR): the trigger is followed at once by the acquire of the wake lock, so the core is stalled when the
@@ -25,6 +26,13 @@ calls page code only through the entry words, from resident code. Hazards and th
 - page data: the core's data memory is the resident ELF's: ``link`` refuses a page whose functions need data the
   resident code does not have (constant or jump tables); a page may write its own words into data memory (``Pager.data``:
   a table in a buffer the design placed for it, which the page's code reads);
+- a loop end of another page: a zero-overhead loop's setup writes its count, start and end in the order the scheduler
+  chose, and the fetch unit loops back at the old loop end (the last loop's that the core ran) from when the new
+  count is in force until the new end is (the setup's 112 B before the loop end cover only the new end). In one
+  program no other loop ends there; on a paged core the previous page's loops end anywhere in the slot, and a fetch
+  that reaches one of those ends jumps back and runs page code twice: wrong values, no hang (a resident loop run in
+  between hides it). Each page writes the loop end register with its reset value, no instruction's address, before
+  the wake lock (``CORE_LE``);
 - the stack: the deepest call of the core, page entries called from their resident callers, fits its stack_size;
 - a stale page: a configuration (a PDI load) rewrites the slot's start with the startup code and leaves the state
   words: after one, the state is cleared (the memtile transport's reload) or a dispatch's first page is always sent
@@ -61,7 +69,7 @@ from aie.iron.device import Tile
 
 from .. import txn
 from ..elf_parser import SHF_ALLOC, SHF_EXECINSTR, ObjectFile, read_object
-from ..npu_regs import CORE_TILE
+from ..npu_regs import CORE_LE, CORE_LE_RESET, CORE_TILE
 from . import cdo, objdump, templating, toolchain
 from .checks import CORE_FRAME, MAIN_INIT_FRAME, core_frames, stack_usage
 from .fused.ctrlpkt import packets, parity
@@ -147,9 +155,11 @@ class Pager:
         return np.array([self.page_id(name), *e, *[0] * (0 if self.check else STATE_WORDS - 1 - len(e))], np.uint32)
 
     def stream(self, name: str) -> np.ndarray:
-        """Page ``name`` as control packets: its code at the slot, its data, the state words, the wake lock (last)."""
+        """Page ``name`` as control packets: its code at the slot, its data, the state words, the core's loop end
+        register (no loop's), the wake lock (last)."""
         return packets(self.stream_id, [(PM + self.slot, self.pages[name].code), *self.data.get(name, ()),
                                         (self.state, self._state(name)),
+                                        (CORE_LE, np.array([CORE_LE_RESET], np.uint32)),
                                         (CORE_LOCK0 + 16 * self.wake, np.array([1], np.uint32))])
 
     def slots(self, name: str, *, words: int, n: int) -> np.ndarray:
