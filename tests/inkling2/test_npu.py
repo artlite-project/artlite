@@ -1,10 +1,9 @@
 """Inkling 2 on the NPU (``models.inkling2.inkling.NpuInkling``), the whole model (UD-Q4_K_XL; the quality tests and the
 drafts also UD-Q4_K_M):
 
-- teacher-forced decode steps over an essay against llama.cpp's runs of the same GGUF file (logits,
-  ``tests/goldens/text.py``): KL of the next-token distributions and argmax agreement against its decode (ubatch 1),
-  next to llama.cpp's prompt run against that decode (the graphs differ: Q8_0 activations, and the routing of
-  near-tied experts);
+- teacher-forced decode steps over an essay against the fp32 model (``ref.Model``): KL of the next-token
+  distributions and argmax agreement, next to llama.cpp's decode (ubatch 1) and prompt runs of the same GGUF file
+  (logits, ``tests/goldens/text.py``) against it;
 - a checkpoint: the steps after a restore give the logits they gave before it, bit for bit (the convs' state and the
   sliding-window caches back with it);
 - steps of S tokens against steps of one, a rollback of rejected drafts, greedy text with the context's drafts: bit for
@@ -27,11 +26,12 @@ from models.inkling2.inkling import Inkling, NpuInkling
 from models.inkling2.overlay import InklingOverlay
 from models.sampling import Sampling
 
-from ..common import essay, essays, forced_logits
+from ..common import cached_ref, essay, essays, forced_logits, model_key
 from ..goldens.text import golden
 from ..llama_cpp import llama_tokenize
 from ..model_files import require
 from ..numerics import kl_rows
+from . import ref
 
 pytestmark = pytest.mark.slow  # whole GGUF models: run with --run-slow
 
@@ -47,21 +47,28 @@ def _path(quant: str = "UD-Q4_K_XL") -> str:
 
 @pytest.mark.parametrize("quant", QUANTS)
 def test_teacher_forced(quant: str) -> None:
-    """(the agreement over the tokens whose top two llama.cpp's decode has at least 1 apart, as Flint's: a mixture of
-    experts flips near-tied experts on either side's rounding)"""
+    """The NPU's next-token distributions as close to the fp32 model's (``ref.Model`` without llama.cpp's activation
+    rounding) as llama.cpp's decode and prompt runs are: KL(ref || NPU) within 1.5x their mean KL(ref || llama.cpp),
+    the argmax agreement with the reference over the tokens whose top two it has at least 1 apart (a mixture of experts
+    flips near-tied experts on either side's rounding). Measured (UD-Q4_K_XL): 0.0021 against 0.0016 for two llama.cpp
+    builds whose decode runs are 0.0027 apart. Each build's decode and prompt runs share its rounding (0.0019 .. 0.0022
+    apart), so their distance is no yardstick for another implementation's: against one build's decode the NPU's same
+    logits measured 0.0018 or 0.0037."""
     path = _path(quant)
     tokens = llama_tokenize(path, essay("founders.txt"))[:128]
-    dec = torch.from_numpy(np.asarray(golden(path, tokens, ubatch=1, logits="f32").logits, np.float32).copy())
-    pro = torch.from_numpy(np.asarray(golden(path, tokens, ubatch=0, logits="f32").logits, np.float32).copy())
+    want = cached_ref(path, "fp32_logits", (model_key(path), tokens),
+                      lambda: ref.Model(GGUFFile(path), q8=False).forward(tokens), sources=[ref.__file__])
+    runs = [torch.from_numpy(np.asarray(golden(path, tokens, ubatch=u, logits="f32").logits, np.float32).copy())
+            for u in (1, 0)]
     model = Inkling(path).load(capacity=1024)
     got = torch.from_numpy(forced_logits(model, tokens))
-    kl, kl_llama = float(kl_rows(dec, got).mean()), float(kl_rows(dec, pro).mean())
-    top2 = torch.topk(dec, 2).values
+    kl, kl_llama = float(kl_rows(want, got).mean()), float(np.mean([kl_rows(want, r).mean() for r in runs]))
+    top2 = torch.topk(want, 2).values
     sure = top2[:, 0] - top2[:, 1] >= 1
-    agree = float((dec.argmax(-1) == got.argmax(-1))[sure].float().mean())
-    agree_llama = float((dec.argmax(-1) == pro.argmax(-1))[sure].float().mean())
-    print(f"KL {kl:.4f} (llama.cpp prompt vs decode {kl_llama:.4f}), argmax agreement {agree:.3f} ({agree_llama:.3f}) "
-          f"over {int(sure.sum())} of {len(tokens)} tokens")
+    agree = float((want.argmax(-1) == got.argmax(-1))[sure].float().mean())
+    agree_llama = min(float((want.argmax(-1) == r.argmax(-1))[sure].float().mean()) for r in runs)
+    print(f"KL {kl:.4f} (llama.cpp {kl_llama:.4f}), argmax agreement {agree:.3f} ({agree_llama:.3f}) over "
+          f"{int(sure.sum())} of {len(tokens)} tokens")
     assert kl < 1.5 * kl_llama and agree > agree_llama - 0.05
 
 
