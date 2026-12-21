@@ -121,7 +121,7 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
   in the first section that uses it, a later one lists what it shares). `compile_all(ops)` builds many in
   parallel: use it wherever several designs are compiled before anything runs (`parallel_map` for other compile
   work). `ARTLITE_COMPILE_JOBS` bounds the builds and the processes that render at once (the tests' planning,
-  `--dump-designs`, the ledger's apps); `python -m artlite.parallel_compile CMD ...` fills the cache for any command.
+  `--dump-designs`, the ledger's apps); `python -m artlite.precompile CMD ...` fills the cache for any command.
 - Every compile runs `operators/checks.py`: each core's deepest kernel call against its Worker `stack_size`, kernel
   signatures against the design, rounding kernels that do not set the rounding mode, runtime-library arithmetic
   (`ARTLITE_SKIP_CHECKS=1` skips them).
@@ -223,7 +223,7 @@ python -m tests.build_memory                                # aiecc's peak memor
 python -m tests.skeletons add ORG/REPO/FILE.gguf | ORG/REPO   # a model file's skeleton (tests/skeletons/)
 
 # build everything a script compiles, ARTLITE_COMPILE_JOBS at a time, then run it
-python -m artlite.parallel_compile python script.py
+python -m artlite.precompile python script.py
 ```
 
 `tests/test_app_designs.py` checks each app's ledger: a change to kernel code or a toolchain update refreshes the
@@ -290,7 +290,7 @@ table is the registry's (`tests/test_settings.py` compares it).
 | `ARTLITE_MEASURE_II` | print the per-loop schedule report of every kernel compiled (measure-ii skill). | off; `1` turns it on |
 | `ARTLITE_SKIP_CHECKS` | skip the build-time design checks (stack depth, kernel signatures, rounding mode). | off; `1` turns it on |
 | `ARTLITE_DEBUG_CLANG` | an assertions build of llvm-aie's `clang++`, for `variant_search`'s post-pipeliner traces. | llvm-aie's build directory next to the checkout |
-| `ARTLITE_PLANNING` | a planning process: `compile()` hands its spec to the precompiler instead of building (set by `python -m artlite.parallel_compile`). | off; `1` turns it on |
+| `ARTLITE_PLANNING` | a planning process: `compile()` hands its spec to the precompiler instead of building (set by `python -m artlite.precompile`). | off; `1` turns it on |
 | `ARTLITE_PLAN_SINK` | `<key>:<address>` of the precompiler's listener that planning processes send to (set with `ARTLITE_PLANNING`). | none |
 | `ARTLITE_PLAN_PARENT` | the pid of the process that started this planning process, which ends when that process has (set with `ARTLITE_PLANNING`; each planning process sets its own for its subprocesses). | none |
 | `ARTLITE_VERIFY_TXN` | check every host-built transaction where it is built or loaded (`txn.verify`: AxQoS 0, valid BDs, token controllers, the shim channels' queues; the tests turn it on). | off; `1` turns it on |

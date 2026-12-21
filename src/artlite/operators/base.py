@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Self
 
 import numpy as np
 
-from .. import profiling
+from .. import planning, profiling
 from ..argspec import ArgDirection, ArgSpec  # noqa: F401 (an operator declares its arguments with both)
 from ..runtime import Program
 from .build import BuildKind, BuildSpec, profile_key
@@ -175,10 +175,8 @@ class ArtcOperator:
         return self
 
     def _mark_planned(self) -> ArtcOperator:
-        """Planning mode (``parallel_compile.Precompiler``): nothing built, any use of the program raises."""
-        from .. import parallel_compile
-
-        self._program = parallel_compile.PLANNED
+        """Planning mode (``planning``): nothing built, any use of the program raises."""
+        self._program = planning.PLANNED
         return self
 
     def _attach(self, work_dir: str, device: Device | None = None) -> ArtcOperator:

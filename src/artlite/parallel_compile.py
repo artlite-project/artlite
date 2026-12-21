@@ -20,21 +20,15 @@ aiecc core compiles and the render processes take the machine's CPUs, which ever
   not rendered (``operators.render_cache``).
 - ``parallel_map(fn, items)``: other compile-like work (kernel-only compiles, variant builds).
 - ``render_mlir(operators)``: render many operators' MLIR at once in processes (a library's designs).
-- ``BuildQueue``: background builds that wait behind the foreground ones (the tests' precompilation).
-- ``Precompiler(cmds)``: run commands (tests, an app, a script) in planning mode in subprocesses
-  (``ARTLITE_PLANNING=1``: every ``compile()`` hands its spec to this process instead of building, the
-  first access to a device raises ``PlanStop``; their subprocesses inherit it and plan too) and build the designs
-  they render in the background, so that the real run finds them in the cache. Rendering runs on one thread per
-  process (aie.iron), so several commands (a test session's shards) render at once.
-  The test session does this for the selected tests (``tests/conftest.py``). From a shell:
-  ``python -m artlite.parallel_compile CMD ...`` builds everything CMD would compile, then exits.
+
+Background builds and building ahead of a run: ``precompile``. In planning mode (``planning``) ``compile_all`` hands
+its specs over instead of building.
 
 A task already running on the pool runs a nested ``parallel_map`` / ``compile_all`` inline.
 """
 
 from __future__ import annotations
 
-import contextlib
 import gc
 import heapq
 import itertools
@@ -43,16 +37,14 @@ import pickle
 import subprocess
 import sys
 import threading
-import time
 from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import Future
-from multiprocessing import AuthenticationError
-from multiprocessing.connection import Client, Connection, Listener
 from typing import TYPE_CHECKING, Any
 
 from . import portable, settings
 from .admission import MEMORY_LEFT, RENDER_PROCESS, cpus
-from .operators.build import BuildSpec, build, buildable
+from .operators.build import build
+from .planning import no_device, planned, planning_active  # noqa: F401 (no_device: for ``fused/elf.py``)
 
 if TYPE_CHECKING:
     from . import Device
@@ -122,7 +114,7 @@ _pool: _Pool | None = None
 _pool_lock = threading.Lock()
 
 
-def _get_pool() -> _Pool:
+def get_pool() -> _Pool:
     global _pool
     with _pool_lock:
         if _pool is None:
@@ -138,7 +130,7 @@ def parallel_map[T, R](fn: Callable[[T], R], items: Iterable[T], *, limit: int |
     width = min(limit or jobs(), jobs(), len(items))
     if width <= 1 or getattr(_local, "in_pool", False):
         return [fn(item) for item in items]
-    pool = _get_pool()
+    pool = get_pool()
     slots = threading.BoundedSemaphore(width)
     futs = []
     for item in items:
@@ -263,247 +255,3 @@ def compile_all(operators: Sequence[ArtcOperator | FusedElf], *, device: Device 
         dirs[i] = work_dir
     for op, work_dir in zip(ops, dirs):
         op._attach(work_dir, device)
-
-
-class BuildQueue:
-    """Background builds of specs, in submission order, after any foreground work on the pool (each
-    spec once). A failed build is only counted: the operator's own ``compile()`` reports it.
-    ``close()`` before the process exits."""
-
-    def __init__(self) -> None:
-        self._seen: set[BuildSpec] = set()
-        self._futs: list[Future] = []
-        self._lock = threading.Lock()
-        self.failed = 0
-
-    def submit(self, spec: BuildSpec) -> None:
-        """(a spec this process does not build as rendered is left to the process that rendered it: ``buildable``)"""
-        if not buildable(spec):
-            return
-        with self._lock:
-            if spec in self._seen:
-                return
-            self._seen.add(spec)
-        pool = _get_pool()
-
-        def run() -> None:
-            try:  # (no ARTLITE_MEASURE_II report: the operator's own compile prints it)
-                build(spec, aiecc_jobs=aiecc_jobs(pool.workers), measure=False)
-            except Exception:  # noqa: BLE001 (counted: the operator's own compile reports it)
-                with self._lock:
-                    self.failed += 1
-
-        fut = pool.submit(run, priority=BACKGROUND)
-        with self._lock:
-            self._futs.append(fut)
-
-    @property
-    def submitted(self) -> int:
-        return len(self._seen)
-
-    def wait(self) -> None:
-        """Wait until every submitted build has finished."""
-        with self._lock:
-            futs = list(self._futs)
-        for fut in futs:
-            fut.exception()
-
-    def close(self) -> None:
-        """Cancel the builds that have not started and wait for the running ones (a killed build
-        could leave a partial cache entry)."""
-        with self._lock:
-            futs = list(self._futs)
-        for fut in futs:
-            fut.cancel()
-        for fut in futs:
-            if not fut.cancelled():
-                fut.exception()
-
-
-# -- Planning mode ------------------------------------------------------------------------------------------------
-
-class PlanStop(BaseException):
-    """Raised in planning mode where the code would need a built design or the NPU (a BaseException:
-    ``except Exception`` blocks let it through)."""
-
-
-class _Planned:
-    """The program of an operator compiled in planning mode: any use raises PlanStop."""
-
-    def __getattr__(self, name: str) -> Any:
-        raise PlanStop(f"planning: {name} needs a built design")
-
-
-PLANNED: Any = _Planned()
-
-
-def _exit_with_parent() -> None:
-    """End this planning process once the process that started it has ended (a pytest killed before its
-    ``Precompiler.close``, which runs in a process group of its own): an orphan would go on running its tests' code,
-    one that never returns included (POSIX: an orphan's parent changes; planning holds no NPU context). The starter
-    passes its pid (``ARTLITE_PLAN_PARENT``; this process passes its own to its subprocesses): one that ended while this
-    process was still importing has already handed it to another parent, so it ends at once (another parent with the
-    starter alive: a wrapper between them, such as a shell)."""
-    parent, starter = os.getppid(), settings.PLAN_PARENT.get()
-    if os.name == "posix" and starter not in (None, parent) and not _alive(starter):
-        os._exit(1)
-    os.environ[settings.PLAN_PARENT.name] = str(os.getpid())
-
-    def watch() -> None:
-        while os.getppid() == parent:
-            time.sleep(1.0)
-        os._exit(1)
-
-    threading.Thread(target=watch, name="artlite-plan-parent", daemon=True).start()
-
-
-def _alive(pid: int) -> bool:
-    """Whether process ``pid`` exists (POSIX: signal 0 checks without sending)."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:  # (another user's)
-        pass
-    return True
-
-
-def _sink_from_env() -> Callable[[BuildSpec], None] | None:
-    """A process started in planning mode (or a subprocess of one): the specs go to its Precompiler's listener (an
-    authenticated connection, opened at the first), else nowhere."""
-    if not settings.PLANNING.get():
-        return None
-    _exit_with_parent()
-    key, _, address = settings.PLAN_SINK.get().partition(":")
-    if not address:
-        return lambda spec: None
-    lock = threading.Lock()
-    conn: Connection | None = None
-
-    def sink(spec: BuildSpec) -> None:
-        nonlocal conn
-        with lock, contextlib.suppress(OSError, EOFError, AuthenticationError):  # (the Precompiler stopped listening)
-            if conn is None:
-                conn = Client(address, authkey=bytes.fromhex(key))
-            conn.send(spec)
-
-    return sink
-
-
-_plan_sink: Callable[[BuildSpec], None] | None = _sink_from_env()
-
-
-def planning_active() -> bool:
-    return _plan_sink is not None
-
-
-def planned(spec: BuildSpec) -> bool:
-    """In planning mode: hand ``spec`` to the sink and return True (``compile()`` then builds nothing)."""
-    sink = _plan_sink
-    if sink is None:
-        return False
-    sink(spec)
-    return True
-
-
-def no_device() -> None:
-    """Called before opening the NPU: raises PlanStop in planning mode."""
-    if _plan_sink is not None:
-        raise PlanStop("planning: the NPU is not used")
-
-
-class Precompiler:
-    """Run each of ``cmds`` in planning mode in a subprocess, all at once (they build nothing and never open the
-    NPU), and build every design they render in the background (``BuildQueue``: each once), while this process goes
-    on. The specs come over a listener (a Unix socket, on Windows a named pipe) that the planning processes connect
-    to with the key in their environment. ``close()`` stops the planning processes (safe to kill: they hold no
-    NPU context) and the builds that have not started; ``wait()`` lets both finish."""
-
-    def __init__(self, cmds: Sequence[Sequence[str]], *, cwd: str | None = None):
-        key = self._key = os.urandom(32)
-        self._listener = Listener(authkey=key)
-        self._stopping = False
-        self._readers: list[threading.Thread] = []
-        env = {**os.environ, settings.PLANNING.name: "1", settings.PLAN_PARENT.name: str(os.getpid()),
-               settings.PLAN_SINK.name: f"{key.hex()}:{self._listener.address}"}
-        self._procs = [subprocess.Popen(list(cmd), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                        **portable.group_options()) for cmd in cmds]
-        self.queue = BuildQueue()
-        self._accepter = threading.Thread(target=self._accept, name="artlite-plan", daemon=True)
-        self._accepter.start()
-
-    def _accept(self) -> None:
-        """A reader per planning process that connects, until ``_stop`` (which connects once to end the wait)."""
-        while True:
-            try:
-                conn = self._listener.accept()
-            except (OSError, EOFError, AuthenticationError):
-                if self._stopping:
-                    return
-                continue
-            if self._stopping:
-                conn.close()
-                return
-            reader = threading.Thread(target=self._read, args=(conn,), name="artlite-plan-read", daemon=True)
-            reader.start()
-            self._readers.append(reader)
-
-    def _read(self, conn: Connection) -> None:
-        with conn:
-            while True:
-                try:
-                    spec = conn.recv()
-                except (OSError, EOFError):
-                    return
-                self.queue.submit(spec)
-
-    def _stop(self) -> None:
-        """Stop accepting connections (this method connects once to end the listener's wait), then wait for the readers
-        (their processes have ended)."""
-        if self._stopping:
-            return
-        self._stopping = True
-        with contextlib.suppress(OSError, EOFError, AuthenticationError):
-            Client(self._listener.address, authkey=self._key).close()
-        self._accepter.join()
-        self._listener.close()
-        for reader in self._readers:
-            reader.join()
-
-    def wait(self) -> None:
-        """Wait for the planning processes to end and every design they rendered to be built."""
-        for proc in self._procs:
-            proc.wait()
-        self._stop()
-        self.queue.wait()
-
-    def close(self) -> None:
-        """Stop planning (the process group: its subprocesses plan too), cancel the builds not started, wait for the
-        running ones."""
-        for proc in self._procs:
-            portable.kill_group(proc)
-        self._stop()
-        self.queue.close()
-
-
-def main() -> None:
-    """python -m artlite.parallel_compile CMD [ARGS...]: build every design CMD would compile (CMD runs
-    in planning mode: no NPU, nothing else built), ARTLITE_COMPILE_JOBS at a time; then run CMD
-    normally, it finds them in the cache. E.g. ``python -m artlite.parallel_compile python app.py``."""
-    cmd = sys.argv[1:]
-    if not cmd or cmd[0] in ("-h", "--help"):
-        print(main.__doc__)
-        sys.exit(0 if cmd else 2)
-    pre = Precompiler([cmd])
-    try:
-        pre.wait()
-    finally:
-        pre.close()
-    print(f"artlite.parallel_compile: {pre.queue.submitted} design(s), {pre.queue.failed} failed "
-          f"(their compile() reports why), {jobs()} at a time", file=sys.stderr)
-    sys.exit(1 if pre.queue.failed else 0)
-
-
-if __name__ == "__main__":
-    main()

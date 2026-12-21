@@ -36,7 +36,7 @@ from typing import Any, ClassVar, Protocol
 
 import numpy as np
 
-from . import _native, admission, backend, coredump, parallel_compile, portable, txn
+from . import _native, admission, backend, coredump, planning, portable, txn
 from ._native import Buffer, Device, DispatchError, HeapFullError
 
 SPIN_MARGIN_US = 1000  # a transaction's spin starts this long before its shortest recent duration
@@ -816,7 +816,7 @@ class WeightBuffer:
 
     def _run(self, threads: int) -> None:
         try:
-            parallel_compile.no_device()  # (planning mode: PlanStop, raised by buffer() and wait())
+            planning.no_device()  # (planning mode: PlanStop, raised by buffer() and wait())
             dev = Device()
             buf = dev.alloc_user_buffer(self.image.nbytes)
             self._out = [dev, buf]

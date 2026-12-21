@@ -15,7 +15,7 @@ from unittest import mock
 import numpy as np
 import pytest
 
-from artlite import parallel_compile, portable
+from artlite import planning, portable
 
 from .. import apps, skeletons
 from ..apps import APPS
@@ -23,7 +23,7 @@ from ..txn_dump import fake_npu
 from .protocol_model import checked
 
 # host only: nothing for the background compilation's planning run to see (it would run the steps again)
-pytestmark = pytest.mark.skipif(parallel_compile.planning_active(), reason="host only")
+pytestmark = pytest.mark.skipif(planning.planning_active(), reason="host only")
 
 DECODE = [app for app, (path, _) in APPS.items() if path]
 

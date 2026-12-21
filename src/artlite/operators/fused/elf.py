@@ -128,7 +128,7 @@ class FusedElf:
         return design.Arg(2 + k, s.offset - self.segments[k][0], s.nbytes)
 
     def _mark_planned(self) -> Self:
-        """Planning mode (``parallel_compile.Precompiler``): nothing built (``load`` raises)."""
+        """Planning mode (``precompile.Precompiler``): nothing built (``load`` raises)."""
         return self
 
     def _attach(self, work_dir: str, device: object = None) -> Self:

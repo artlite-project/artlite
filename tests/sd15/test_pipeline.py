@@ -14,7 +14,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from artlite import parallel_compile
+from artlite import planning
 from artlite.model_config import sd15_dir
 from models import architecture, is_diffusers, pipeline_class
 from models.cli import main
@@ -27,7 +27,7 @@ from models.sd15.weights import load_safetensors
 from . import ref
 
 # host only: nothing for the background compilation's planning run to see (it would run the CPU pipeline again)
-pytestmark = pytest.mark.skipif(parallel_compile.planning_active(), reason="host only")
+pytestmark = pytest.mark.skipif(planning.planning_active(), reason="host only")
 
 
 def _model_dir() -> str:

@@ -13,7 +13,7 @@ import ml_dtypes
 import numpy as np
 from numpy.typing import DTypeLike
 
-from . import profiling, txn
+from . import planning, profiling, txn
 from .argspec import ArgDirection, ArgSpec
 from .backend import _native
 
@@ -154,9 +154,7 @@ class Program:
         """The Device and the instruction buffer (no hardware context yet, see ``_kernel``)."""
         if self._insts_buf is not None:
             return
-        from . import parallel_compile
-
-        parallel_compile.no_device()
+        planning.no_device()
         if self._device is None:
             self._device = Device()
         dev = self._device

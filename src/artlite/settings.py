@@ -217,7 +217,7 @@ DEBUG_CLANG = _declare(
     "an assertions build of llvm-aie's ``clang++``, for ``variant_search``'s post-pipeliner traces", _text_or(""))
 PLANNING = _declare(
     "PLANNING", "flag", OFF, "a planning process: ``compile()`` hands its spec to the precompiler instead of building "
-    "(set by ``python -m artlite.parallel_compile``)", _on_when_one)
+    "(set by ``python -m artlite.precompile``)", _on_when_one)
 PLAN_SINK = _declare(
     "PLAN_SINK", "string", "", "``<key>:<address>`` of the precompiler's listener that planning processes send to "
     "(set with ``ARTLITE_PLANNING``)", _text(""))

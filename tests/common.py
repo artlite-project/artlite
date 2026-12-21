@@ -299,13 +299,13 @@ def hit(path: str) -> bool:
 
 
 def computing() -> None:
-    """Before computing a missing reference: in the tests' planning process (``artlite.parallel_compile``: it runs
+    """Before computing a missing reference: in the tests' planning process (``artlite.planning``: it runs
     the selected tests to find their designs) stop the test there, as at its first device access; the test run
     computes it."""
-    from artlite import parallel_compile
+    from artlite import planning
 
-    if parallel_compile.planning_active():
-        raise parallel_compile.PlanStop("planning: a reference is computed by the test run")
+    if planning.planning_active():
+        raise planning.PlanStop("planning: a reference is computed by the test run")
 
 
 def other_versions(path: str) -> list[str]:

@@ -82,7 +82,7 @@ from typing import Any
 
 import pytest
 
-from artlite import cache, parallel_compile, portable
+from artlite import cache, parallel_compile, planning, portable
 from artlite.elf_parser import SHF_EXECINSTR, read_object
 from artlite.measure_ii import call_cycles, count_slots, measure
 from artlite.measure_ii.demangle import demangle, demangle_short
@@ -368,7 +368,7 @@ def _units(b: AppBuild) -> tuple[list[_Unit], list[tuple[str, str, str]], dict[K
         pagers = {core: pg for pg in b.pagers[k] for core in pg.cores}
         if isinstance(design, FusedElf):
             if design.elf_path is None:  # (planning mode: nothing built)
-                raise parallel_compile.PlanStop(f"{design.name} is not built")
+                raise planning.PlanStop(f"{design.name} is not built")
             work_dir = os.path.dirname(design.elf_path)
             flags = {tuple(op.clang_flags) for op in design.operators}
             ops = [op for op, *_ in design.runlist]

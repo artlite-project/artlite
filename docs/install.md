@@ -140,7 +140,7 @@ Remove-Item Env:XILINX_XRT
   ahead of the dispatch (~1 ms each on Krackan Point); on Linux it runs only after another context or an idle gap.
 - Not available: the profiler's register reads (counters; traces work) and `Device.clocks()`, `busy_ns()`
   (they return 0).
-- The planning step of the tests and `python -m artlite.parallel_compile` work as on Linux.
+- The planning step of the tests and `python -m artlite.precompile` work as on Linux.
 
 ### The XRT backend on Linux
 

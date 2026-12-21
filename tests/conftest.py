@@ -15,7 +15,7 @@ import pytest
 # already set stays): spinning, torch's pool keeps ~1.2 CPUs busy while the NPU works (Llama 1B prefill: 1.16 vs 0.11
 # CPUs)
 os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
-from artlite import parallel_compile, settings
+from artlite import parallel_compile, planning, precompile, settings
 
 # every host-built transaction is verified where it is built or loaded (``txn.verify``)
 os.environ.setdefault(settings.VERIFY_TXN.name, "1")
@@ -173,10 +173,10 @@ _stale_smoke: list[str] = []
 # Parallel compilation ---------------------------------------------------------------------------
 # Planning subprocesses run the selected tests (nothing built, no NPU; ARTLITE_COMPILE_JOBS processes, each a
 # contiguous chunk of the tests of about equal time: rendering runs on one thread per process) and stream their designs to a background
-# build queue (artlite.parallel_compile, ARTLITE_COMPILE_JOBS at a time) while the tests run here: their compile()
+# build queue (artlite.precompile, ARTLITE_COMPILE_JOBS at a time) while the tests run here: their compile()
 # finds the cache, or waits for the build of the same design in progress.
 
-_precompiler: list[parallel_compile.Precompiler] = []
+_precompiler: list[precompile.Precompiler] = []
 
 
 def _chunks(ids: list[str], n: int, seconds: dict[str, float] | None = None) -> list[list[str]]:
@@ -220,7 +220,7 @@ def _pytest_cmd(ids: list[str], *args: str) -> list[str]:
 
 def pytest_collection_finish(session: pytest.Session) -> None:
     config = session.config
-    if config.option.collectonly or parallel_compile.planning_active():
+    if config.option.collectonly or planning.planning_active():
         return
     if (out := config.getoption("--dump-designs")) and not config.getoption("--dump-shard"):
         if parallel_compile.jobs() > 1:
@@ -233,7 +233,7 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     ids = [item.nodeid for item in session.items if not evaluate_skip_marks(item)]
     if ids:
         chunks = _chunks(ids, parallel_compile.jobs(), _test_record("seconds"))
-        _precompiler.append(parallel_compile.Precompiler([_pytest_cmd(c) for c in chunks], cwd=str(config.rootpath)))
+        _precompiler.append(precompile.Precompiler([_pytest_cmd(c) for c in chunks], cwd=str(config.rootpath)))
 
 
 def pytest_sessionfinish(session: pytest.Session) -> None:
@@ -267,7 +267,7 @@ def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
         terminalreporter.write_line(f"SMOKE entries naming no collected test: {', '.join(_stale_smoke)}", red=True)
     for pre in _precompiler:
         terminalreporter.write_line(
-            f"artlite.parallel_compile: {pre.queue.submitted} design(s) of the selected tests compiled in the "
+            f"artlite.precompile: {pre.queue.submitted} design(s) of the selected tests compiled in the "
             f"background ({settings.COMPILE_JOBS.name}={parallel_compile.jobs()}; {pre.queue.failed} failed)")
     for out in _dump_failed:
         terminalreporter.write_line(f"--dump-designs: a process failed:\n{out}", red=True)
