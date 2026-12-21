@@ -455,8 +455,14 @@ PLANNED: Any = _Planned()
 def _exit_with_parent() -> None:
     """End this planning process once the process that started it has ended (a pytest killed before its
     ``Precompiler.close``, which runs in a process group of its own): an orphan would go on running its tests' code,
-    one that never returns included (POSIX: an orphan's parent changes; planning holds no NPU context)."""
-    parent = os.getppid()
+    one that never returns included (POSIX: an orphan's parent changes; planning holds no NPU context). The starter
+    passes its pid (``ARTLITE_PLAN_PARENT``; this process passes its own to its subprocesses): one that ended while this
+    process was still importing has already handed it to another parent, so it ends at once (another parent with the
+    starter alive: a wrapper between them, such as a shell)."""
+    parent, starter = os.getppid(), settings.PLAN_PARENT.get()
+    if os.name == "posix" and starter not in (None, parent) and not _alive(starter):
+        os._exit(1)
+    os.environ[settings.PLAN_PARENT.name] = str(os.getpid())
 
     def watch() -> None:
         while os.getppid() == parent:
@@ -464,6 +470,17 @@ def _exit_with_parent() -> None:
         os._exit(1)
 
     threading.Thread(target=watch, name="artlite-plan-parent", daemon=True).start()
+
+
+def _alive(pid: int) -> bool:
+    """Whether process ``pid`` exists (POSIX: signal 0 checks without sending)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:  # (another user's)
+        pass
+    return True
 
 
 def _sink_from_env() -> Callable[[BuildSpec], None] | None:
@@ -522,7 +539,7 @@ class Precompiler:
         self._listener = Listener(authkey=key)
         self._stopping = False
         self._readers: list[threading.Thread] = []
-        env = {**os.environ, settings.PLANNING.name: "1",
+        env = {**os.environ, settings.PLANNING.name: "1", settings.PLAN_PARENT.name: str(os.getpid()),
                settings.PLAN_SINK.name: f"{key.hex()}:{self._listener.address}"}
         self._procs = [subprocess.Popen(list(cmd), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

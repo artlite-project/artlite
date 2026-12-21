@@ -221,6 +221,10 @@ PLANNING = _declare(
 PLAN_SINK = _declare(
     "PLAN_SINK", "string", "", "``<key>:<address>`` of the precompiler's listener that planning processes send to "
     "(set with ``ARTLITE_PLANNING``)", _text(""))
+PLAN_PARENT = _declare(
+    "PLAN_PARENT", "int", "none", "the pid of the process that started this planning process, which ends when that "
+    "process has (set with ``ARTLITE_PLANNING``; each planning process sets its own for its subprocesses)",
+    _positive("ARTLITE_PLAN_PARENT"))
 
 # Runtime
 VERIFY_TXN = _declare(
