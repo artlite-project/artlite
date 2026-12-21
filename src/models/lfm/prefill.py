@@ -98,20 +98,21 @@ class _Ops:
 
 
 class LfmPrefill(ChunkPrefill):
-    """The prefill of an overlay (its layers) in chunks of the sizes ``sizes`` (those within the overlay's caches); ``run``
+    """The prefill of an overlay (its layers) in chunks of the sizes ``CHUNKS`` (those within the overlay's caches); ``run``
     runs one."""
 
     SUB, SMALL, MAX_T, NAME, KV_PAD = SUB, SMALL, MAX_T, "lfm_prefill", KV_PAD
     SHARED_KV_RANGE = True  # (the attention's P_FO: one range for every size)
     CFG_S, WEIGHT_S = CFG_S, WEIGHT_S
     MIN_TOKENS = CV.WIDTH - 1
+    CHUNKS = SIZES
 
-    def __init__(self, overlay: LfmOverlay, *, sizes: tuple[int, ...] = SIZES):
+    def __init__(self, overlay: LfmOverlay):
         """(the attention's P as hi + lo panels, ``prefill.attn.Shape.pp``: the P rounding's error gone, N0's largest
         prefill rounding on chats)"""
         ov = overlay
         s = PA.Shape(ov.hd, ov.nh // 2, ov.kp, ov.T, 1, 2, per=2, gate=True)
-        super().__init__(overlay, tuple(t for t in sizes if t % ov.pg == 0))
+        super().__init__(overlay, tuple(t for t in self.CHUNKS if t % ov.pg == 0))
         self.layers = ov.layers
         self.kv_layers = [L for L in self.layers if ov.kind(L) != "conv"]
         self.shape = s

@@ -26,35 +26,33 @@ class AttnMode:
     """``window``: the packed variant's window of cache groups (``Kind.PACKED``, ``RING``); ``ring``: the history's
     groups held in the memory tiles (``RING``); ``swa``: the sliding window's positions, whole cache groups or one
     position more (Flint's 513: keys p - 512 .. p), and ``kv0``: the bytes of a KV head's cache before its group 0
-    (``SWA``); ``bcast``: two columns per KV head (``Shape.per``) share its streams, read once by column 2 h's shim and
-    broadcast by its memtile."""
+    (``SWA``). Two columns per KV head (``Shape.per``) share its streams, read once by column 2 h's shim and broadcast
+    by its memtile."""
 
     kind: Kind
     window: int = 0
     ring: int = 0
     swa: int = 0
     kv0: int = 0
-    bcast: bool = False
 
     @staticmethod
     def make(shape: Shape, *, T: int, m: int, window: int = 0, ring: int = 0, swa: int = 0, kv0: int = 0,
-             bcast: bool = True, causal: bool = True) -> "AttnMode":
+             causal: bool = True) -> "AttnMode":
         """The mode of the options of a chunk of T tokens (``m``: passes per cache group), refused where they do not
         combine: the non-causal design is alone (full layers, int16 keys), the broadcast is the causal and sliding-window
         designs', a sliding window is whole cache groups (or one position more) with its guard (``swa_groups``), the ring
         is hi + lo K with a pass per group."""
         s = shape
         assert window >= 0
-        bc = s.per == 2 and bcast
         assert causal or (not window and not ring and not swa and T < 32768), "non-causal: full layers, int16 keys"
-        assert not bc or (not window and not ring), "the broadcast: the causal and sliding-window designs"
+        assert s.per == 1 or (not window and not ring), "the broadcast: the causal and sliding-window designs"
         assert not swa or (swa % 8 in (0, 1) and (swa - swa % 8) % s.pg == 0 and not window and not ring
                            and kv0 >= swa_groups(swa, s.pg) * s.group), swa
         if ring:
             assert window and m == 1 and s.kp == 2 and s.used % (2 * s.unit) == 0, "the ring: hi + lo K, a pass a group"
         kind = (Kind.NONCAUSAL if not causal else Kind.SWA if swa else Kind.RING if ring else
                 Kind.PACKED if window else Kind.CAUSAL)
-        return AttnMode(kind, window, ring, swa, kv0, bc)
+        return AttnMode(kind, window, ring, swa, kv0)
 
     @property
     def has_seg(self) -> bool:

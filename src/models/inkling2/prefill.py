@@ -92,7 +92,7 @@ CHUNK_S, MOE_TOK_S, ROUTE_TOK_S, ROUTE_S = 1.29e-3, 2.6e-6, 0.7e-6, 1.5e-3
 
 
 class InklingPrefill(ChunkPrefill):
-    """The prefill of an overlay's visits in chunks of the sizes ``sizes`` (module docstring); ``run`` runs one.
+    """The prefill of an overlay's visits in chunks of the sizes ``CHUNKS`` (module docstring); ``run`` runs one.
     ``dspark``: the drafter whose records the chunks write (its local layers' ring: ``ring``'s, its caches
     ``DRAFTER_PAD`` positions of padding)."""
 
@@ -105,11 +105,12 @@ class InklingPrefill(ChunkPrefill):
     # 41.8 s, a 1K prompt 2.29 s with the cache emptied before it)
     PIECES_KEPT = 128 << 20
     CFG_S = CFG_S
+    CHUNKS = SIZES
 
-    def __init__(self, overlay: InklingOverlay, *, sizes: tuple[int, ...] = SIZES, dspark: DSparkOverlay | None = None):
+    def __init__(self, overlay: InklingOverlay, *, dspark: DSparkOverlay | None = None):
         ov = overlay
         assert not dspark or ov.layers == list(range(len(overlay.cfg.visits))), "a drafter: the whole model"
-        super().__init__(overlay, tuple(t for t in sizes if t % ov.pg == 0))
+        super().__init__(overlay, tuple(t for t in self.CHUNKS if t % ov.pg == 0))
         cfg = self.cfg
         self.ds = dspark
         self.taps = tuple(dspark.cfg.taps[:-1]) if dspark is not None else ()

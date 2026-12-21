@@ -59,9 +59,9 @@ updates its row.
   host-built transactions (`artlite/decode/`: the models' shared host side `model.py`, the KV record format `kv.py`,
   the attention core of Gemma, Llama, Qwen3 and LFM3 `attn.py`).
 - Prefill: layer-major chunk programs (`artlite/prefill/chunks.py`) of GEMMs on the decode's weight image
-  (`artlite/prefill/gemm.py`, paced where a machine throttles them: `pace.py`), the residual norms (`norm.py`: bf16
-  for Qwen and Llama, fp32 for Gemma) and Llama's and Qwen3's attention (`attn.py`), writing the caches the decode
-  continues from (the `npu-prefill` skill).
+  (`artlite/prefill/gemm.py`, paced where a machine throttles them: `pace.py`), the residual norms (`norm/`) and the
+  attentions (`attn/`, `attn256.py`), writing the caches the decode continues from (the `npu-prefill` skill; the
+  modules: the `src/artlite/prefill/` row).
 - Image networks (Stable Diffusion's UNet and VAE decoder, MiniCPM-V's, Qwen3-VL's, LFM3-VL's and Inkling 2's vision
   encoders), LFM3-Audio's speech encoder and MOSS-Transcribe-Diarize's audio tower run on the vision overlay
   (`artlite/vision/`), a dispatch per network (larger images: a dispatch per few layers; speech: per band of 41 s, per

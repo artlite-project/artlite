@@ -35,7 +35,7 @@ from models.qwen35.overlay import QwenOverlay
 from models.qwen35.prefill_hc import HcPrefill
 
 from .. import np_ops
-from ..common import essay, essays
+from ..common import essay, essays, sized
 from ..decode.kv_ref import kv_groups
 from ..goldens.text import golden
 from ..llama_cpp import QWEN4, llama_tokenize, require_name
@@ -197,7 +197,7 @@ def test_draft_prefill() -> None:
     target = QwenOverlay(g, layers=[0, 3], vocab=4096, max_positions=4096, formats=draft_formats(g),
                          gu=draft_gate_up(g), drafts=True)
     draft = QwenDraft(target, g)
-    pf = HcPrefill(target, sizes=(T,), draft=draft).compile()
+    pf = sized(HcPrefill, (T,))(target, draft=draft).compile()
     target.load()
     draft.load()
     pf.bind()

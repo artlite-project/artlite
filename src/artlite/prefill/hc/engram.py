@@ -47,6 +47,7 @@ from ...operators.kmath import SILU
 _SUMS = templating.load("artlite/prefill/hc/engram_sums.cc.jinja")
 _COMB = templating.load("artlite/prefill/hc/engram.cc.jinja")
 CH = 256  # a column's channels of a stream (H / 8)
+HC = 4  # the hyper-connections' streams
 TAPS, HIST = 4, 9  # the conv's taps, its history positions
 GQ_ELEMS = 3 * 8 * CH  # bf16 elements of a core's gamma object (the sums' input object: 3 runs of 8 tokens)
 W_BYTES = 4 * (TAPS + 1) * CH  # a slot's W: taps, gamma_c (fp32)
@@ -56,9 +57,9 @@ SLOT = OBJ + 3 * 4096  # bytes of an EWH slot: [W | EN | pad] (an object), then 
 assert OBJ == HIST * 4 * CH and W_BYTES + 64 <= OBJ
 
 
-def pair_shift(buf: str, T: int, H: int = 2048, hc: int = 4, e_pitch: int = 0) -> int:
+def pair_shift(buf: str, T: int, H: int = 2048) -> int:
     """Bytes a stream pair's item shifts its slice of ``buf`` (HX, the sums' ES, the slots' EWH, the sums' GQ; EKV's
-    keys: ``e_pitch`` unused) by: 2 streams."""
+    keys) by: 2 streams."""
     return {"HX": 2 * 2 * 8 * H, "ES": 2 * 4 * 4 * T, "EWH": 2 * SLOT, "GQ": 2 * 2 * GQ_ELEMS,
             "EK": 2 * 2 * CH}[buf]
 
@@ -255,21 +256,21 @@ class EngramCombineOperator(ArtcOperator):
 # Host layouts
 # ----------------------------------------------------------------------
 
-def gq_objects(gq: np.ndarray, hc: int = 4) -> np.ndarray:
+def gq_objects(gq: np.ndarray) -> np.ndarray:
     """(COLS hc GQ_ELEMS) bf16 elements as uint8 bytes: per column and stream its gamma object (gamma_q gamma_k: hc H
     fp32, the column's channels of the stream; then zeros)."""
-    g = np.asarray(gq, np.float32).reshape(hc, COLS, CH).transpose(1, 0, 2)
-    out = np.zeros((COLS, hc, 2 * GQ_ELEMS), np.uint8)
+    g = np.asarray(gq, np.float32).reshape(HC, COLS, CH).transpose(1, 0, 2)
+    out = np.zeros((COLS, HC, 2 * GQ_ELEMS), np.uint8)
     out[..., :4 * CH] = np.ascontiguousarray(g).view(np.uint8)
     return out.reshape(-1)
 
 
-def slot_weights(taps: np.ndarray, gc: np.ndarray, hc: int = 4) -> np.ndarray:
+def slot_weights(taps: np.ndarray, gc: np.ndarray) -> np.ndarray:
     """(COLS, hc, W_BYTES) uint8: each slot's W, the conv's taps (hc H, TAPS: llama.cpp's conv1d) and gamma_c (hc H) of
     the column's channels of the stream, fp32 [tap][CH] then [CH]."""
-    t = np.asarray(taps, np.float32).reshape(hc, COLS, CH, TAPS).transpose(1, 0, 3, 2)
-    g = np.asarray(gc, np.float32).reshape(hc, COLS, 1, CH).transpose(1, 0, 2, 3)
-    return np.ascontiguousarray(np.concatenate([t, g], 2)).view(np.uint8).reshape(COLS, hc, W_BYTES)
+    t = np.asarray(taps, np.float32).reshape(HC, COLS, CH, TAPS).transpose(1, 0, 3, 2)
+    g = np.asarray(gc, np.float32).reshape(HC, COLS, 1, CH).transpose(1, 0, 2, 3)
+    return np.ascontiguousarray(np.concatenate([t, g], 2)).view(np.uint8).reshape(COLS, HC, W_BYTES)
 
 
 def ring_rows(ring: np.ndarray, p: int, R: int) -> np.ndarray:

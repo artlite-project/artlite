@@ -19,7 +19,7 @@ from artlite.gguf_model import GGUFFile
 from models.spark.overlay import SparkOverlay
 from models.spark.prefill import SparkPrefill
 
-from ..common import check_param_ranges, to_torch
+from ..common import check_param_ranges, sized, to_torch
 from ..numerics import kl_rows, rel_finite
 from . import cpu, ref
 
@@ -93,7 +93,7 @@ def test_spark_prefill_layers(first: int, steps: tuple[int, ...], n: int, sizes:
         p += S
     want = {L: _records(ov, L, len(ids)) for L in SLICE}
     ov.reset()
-    pf = SparkPrefill(ov, sizes=sizes).compile().bind()
+    pf = sized(SparkPrefill, sizes)(ov).compile().bind()
     assert check_param_ranges(pf)
     if first:
         _prompt(ov, pf, x[:first], 0)
@@ -118,7 +118,7 @@ def test_spark_prefill_teacher_forced() -> None:
     g = GGUFFile(ref.path(*spec))
     ov = SparkOverlay(g, max_positions=1100)
     ov.load()
-    pf = SparkPrefill(ov, sizes=SIZES).compile().bind()
+    pf = sized(SparkPrefill, SIZES)(ov).compile().bind()
     emb = cpu.SparkCpu(g, layers=[]).emb
     chat = ref.chat_ids(size)
     for ids, P, S in ((chat, len(chat) - 16, 1), (ref.essay_ids(1024, size), 768, 8)):

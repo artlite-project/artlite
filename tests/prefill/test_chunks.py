@@ -48,8 +48,7 @@ def _check(pf: _Fake, lengths: list[int], plan: Packing, p0: int = 0) -> None:
         assert max(lengths[i] for i in b) <= pf.span
     parts = sum(pf.packed_seconds(T, p0) for T, _ in plan.bins) + sum(pf.alone_seconds(lengths[i], p0) for i in plan.alone)
     assert plan.seconds == pytest.approx(parts)
-    assert plan.sequential == pytest.approx(sum(pf.alone_seconds(n, p0) for n in lengths))
-    assert plan.seconds <= plan.sequential + 1e-12
+    assert plan.seconds <= sum(pf.alone_seconds(n, p0) for n in lengths) + 1e-12
 
 
 @pytest.mark.parametrize("sq", [0.0, 1e-5, 1e-4])

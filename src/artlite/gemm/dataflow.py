@@ -48,7 +48,7 @@ class Dataflow:
     a_repeat: int
     c_l1: int
     c_dims: TensorAccessPattern | None
-    b_repeat: int = 1  # (``w_res``: the pass's weight object sent once per token chunk)
+    b_repeat: int  # (``w_res``: the pass's weight object sent once per token chunk)
 
     @classmethod
     def make(cls, geo: Geometry) -> "Dataflow":

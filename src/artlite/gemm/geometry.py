@@ -42,7 +42,7 @@ class PackPlan:
     halves: bool
 
 
-def pack_plan(n: int, n_out: int, n_c: int, tiles: int, R: int, slots: int = 2) -> PackPlan:
+def pack_plan(n: int, n_out: int, n_c: int, tiles: int, R: int, slots: int) -> PackPlan:
     """The items of a C row of ``n_c`` columns: per tile t [slot 0's R rows | slot 1's | ..], value t R + r of a slot's
     MAC row (n columns); the columns past n_out repeat the last item's segment."""
     assert n_out == slots * tiles * R and n_c % 8 == 0 and n <= 64
@@ -259,11 +259,11 @@ class Geometry:
     carry: tuple[tuple[int, int], ...] | None
     win: int
     c_parts: int
-    c_panels: int = 0  # (C as bf16 MMUL panels [M / 8][N / 8][c_panels]: the GEMM's 64 values first in each slot)
-    a_split: int = 0  # (> 0: column c's A from column a_k0 + c a_split: a split-K projection, ``GemmSpec.a_split``)
+    c_panels: int  # (C as bf16 MMUL panels [M / 8][N / 8][c_panels]: the GEMM's 64 values first in each slot)
+    a_split: int  # (> 0: column c's A from column a_k0 + c a_split: a split-K projection, ``GemmSpec.a_split``)
+    c_u8: bool  # (C rows of bytes, round(255 sigmoid): ``GemmSpec.c_u8``)
+    w_res: bool  # (passes outer, each pass's weights resident in the memtile: ``GemmSpec.w_res``)
     m: int = 0
-    c_u8: bool = False  # (C rows of bytes, round(255 sigmoid): ``GemmSpec.c_u8``)
-    w_res: bool = False  # (passes outer, each pass's weights resident in the memtile: ``GemmSpec.w_res``)
 
     @property
     def mc(self) -> int:

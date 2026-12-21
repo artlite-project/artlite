@@ -175,7 +175,7 @@ def test_attn_packed(hd: int, qh: int, kp: int, norm: bool, T: int, p0: int, win
     fused = FusedOperator(name=f"pa_packed{hd}_{qh}_{kp}_{T}_{win}{'_n' if norm else ''}{f'_r{ring}' if ring else ''}",
                           runlist=[(prep, "G", "CS", "QS", "KV", *nw_arg), (attn, "QS", "KV", "A", "SEG")],
                           input_args=["G", "CS", "SEG", *nw_arg], output_args=["A"]).compile()
-    segs = [(a, n) for a, n in segs if n <= attn.max_segment]  # (the rest padding)
+    segs = [(a, n) for a, n in segs if n <= (win - 1) * shape.pg + 1]  # (the rest padding: past the window's span)
     gen = torch.Generator().manual_seed(p0 + hd + kp + T)
     inv = 500000.0 ** (-np.arange(0, hd, 2) / hd)
     pos = np.arange(p0, p0 + T)  # (rotary positions; padding: its cache position)
@@ -474,7 +474,7 @@ def test_prefill_packed(p0: int, lengths: list[int]) -> None:
     from models.llama.prefill import LlamaPrefill
     from models.tokenizer import BpeTokenizer
 
-    from ..common import essay
+    from ..common import essay, sized
 
     path = qwen3_gguf("embedding-0.6B")
     require(path)
@@ -484,7 +484,7 @@ def test_prefill_packed(p0: int, lengths: list[int]) -> None:
     x = g.rows("token_embd.weight", ids)
     ov = LlamaOverlay(g, layers=[0, 1, 2, 3], vocab=2048, max_positions=2048, kv_k="hilo")
     ov.load()
-    pf = LlamaPrefill(ov, sizes=(64, T), readout=True).compile().bind()
+    pf = sized(LlamaPrefill, (64, T))(ov, readout=True).compile().bind()
     if p0:
         pf.run(x[:p0], 0, 64 if p0 <= 64 else T)
     starts = np.cumsum([0, *lengths])[:-1]

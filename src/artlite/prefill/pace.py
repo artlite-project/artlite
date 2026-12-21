@@ -171,10 +171,10 @@ def search(classes: list[int], measure: Callable[[list[int] | None, int], float]
     return levels, table
 
 
-def activations(n: int, seed: int = 0) -> np.ndarray:
+def activations(n: int) -> np.ndarray:
     """n bytes of activation panels (bfp16ebs8 blocks [E, m0..m7], ``operators.bfp16``) of N(0, 1) values: a pattern
     of 64 K blocks, repeated."""
-    rng = np.random.default_rng(seed)
+    rng = np.random.default_rng(0)
     x = rng.standard_normal((min(1 << 16, -(-n // 9)), 8), np.float32)
     e = np.floor(np.log2(np.abs(x).max(1))).astype(np.int32)
     blocks = np.empty((len(x), 9), np.uint8)

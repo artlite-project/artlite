@@ -2,7 +2,7 @@
 panels of 8 tokens x 8 columns, [T / 8][E / 8][72 B] (the layout GemmQOperator reads: half the bytes of bf16 through the
 GEMM's A port).
 
-``ResidualNormOperator`` (Gemma): the residual x (T, E) fp32, modes
+``ResidualNormOperator`` (Gemma, LFM3, Spark-X): the residual x (T, E) fp32, modes
 
 - ``in`` (the first layer's input): xn = x / rms(x) w1;
 - ``post`` (Gemma after the O projection and after a layer's per-layer projection): x' = (x + d / rms(d) w_post) s,
@@ -63,6 +63,6 @@ The package: ``prefill_norm`` (``PrefillNormOperator``: its three designs ``plai
 """
 
 from .prefill_norm import Design, PrefillNormOperator
-from .residual import MODES, RCH, ResidualNormOperator, residual_params
+from .residual import ResidualNormOperator, residual_params
 
-__all__ = ["MODES", "RCH", "Design", "PrefillNormOperator", "ResidualNormOperator", "residual_params"]
+__all__ = ["Design", "PrefillNormOperator", "ResidualNormOperator", "residual_params"]

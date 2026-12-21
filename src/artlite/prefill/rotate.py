@@ -70,7 +70,8 @@ class PrefillRotOperator(ArtcOperator):
         panels of bfp16(x') and of bfp16(x' - bfp16(x')), two copies' places (an MoE router's input, its logits exact);
         act: ``gu``'s activation, "silu" or a GELU form (Gemma's: ``kmath.act`` of its table, two copies in each core);
         narrow: items of 16 tokens anyway (a K of few groups: a PARO Gemma's proj, 2 groups);
-        gu_split: GU as [T / 8][gate K / 8 | up K / 8][64] (``prefill.gemm.gate_up_split``: row tile pairs' GEMMs)."""
+        gu_split: GU as [T / 8][gate K / 8 | up K / 8][64] (``prefill.gemm.plan_gate_up_pair`` of blocks of row tile
+        pairs)."""
         G = K // GROUP
         self.tok = row_floats(gu or hilo or rows_out or narrow)
         assert K % GROUP == 0 and T % (self.tok * ROWS) == 0 and (G * T // self.tok) % (COLS * ROWS) == 0, (T, K)

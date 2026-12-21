@@ -51,8 +51,9 @@ class AttnOperator(ArtcOperator):
     and its segment's keys up to itself, from its segment's first key lo (the SEG argument: ``seg``, an object per pass
     on stream B ahead of the V objects). Pass b streams the history and the chunk's groups max(1, D - W + 1) .. D (D:
     its queries' group; a window fixed by the design: no runtime parameters), so a segment spans at most
-    ``max_segment`` positions; key chunks below every one of a core's rows' segments are skipped, those below some
-    masked (-1e30). It reads at the DDR port's rate (each pass the history and its window again).
+    (W - 1) pg + 1 positions (the window holds its keys wherever in a cache group it starts); key chunks below every one
+    of a core's rows' segments are skipped, those below some masked (-1e30). It reads at the DDR port's rate (each pass
+    the history and its window again).
 
     The ring variant (``ring`` H > 0: hi + lo K, a pass per cache group, a history of at most H groups) reads each group
     once: per column the memory tile holds H groups from position 0 (the history's, the rest skipped) and a ring of W + 1
@@ -78,16 +79,16 @@ class AttnOperator(ArtcOperator):
 
     def __init__(self, *, T: int, shape: Shape, kv_bytes: int, kv_pad: int = 0, sub: int = 0,
                  ablate: tuple[str, ...] = (), window: int = 0, ring: int = 0, swa: int = 0, kv0: int = 0,
-                 bcast: bool = True, causal: bool = True, part: int = 0, wrap: int = 0, ink: bool = False):
+                 causal: bool = True, part: int = 0, wrap: int = 0, ink: bool = False):
         """``ablate`` (timing experiments): kernel bodies compiled out ("qk", "soft", "pv": wrong results); "ev_<region>"
         (qk, soft, pv, raise, chunk: grp to the second pv) marks a region with event0 / event1 and the sequence programs the
         cores' performance counters (``CTRL``; "memstall": memory instead of lock stalls in counter 1). ``window``: the
         packed variant's window of cache groups; ``ring``: its history's groups held in the memory tiles (class
         docstring); ``swa``: a sliding window of that many positions (whole cache groups: each pass streams the window's
-        groups before its own groups, then its own groups, from ``kv0`` bytes of a KV head's cache, its guard, before group 0); ``bcast``
-        (two columns per KV head, ``Shape.per``): the KV head's streams read once, by column 2 h's shim, and broadcast by
-        its memtile to the cores of both columns (each taking its column's Q units and gates of both), else each column
-        reads them (twice the cache's bytes: a reference); ``causal`` False: the non-causal design (class docstring);
+        groups before its own groups, then its own groups, from ``kv0`` bytes of a KV head's cache, its guard, before
+        group 0). Two columns per KV head (``Shape.per``): the KV head's streams read once, by column 2 h's shim, and
+        broadcast by its memtile to the cores of both columns (each taking its column's Q units and gates of both).
+        ``causal`` False: the non-causal design (class docstring);
         ``part``: the item's place in a larger chunk whose attention runs as items of T tokens, each at its own position
         (its cores read the chunk's P_P8 and P_FQ plus the part's offsets, its fills' parameters are named with the suffix
         ``_<part>``, Inkling's but its far part's counts the chunk's with the part's offsets in the taps: a library's
@@ -111,7 +112,7 @@ class AttnOperator(ArtcOperator):
         self.part, self.wrap = part, wrap
         assert not wrap or swa, "a ring: a sliding window's cache"
         self.n_pass = T // self.pq
-        self.mode = AttnMode.make(s, T=T, m=self.m, window=window, ring=ring, swa=swa, kv0=kv0, bcast=bcast,
+        self.mode = AttnMode.make(s, T=T, m=self.m, window=window, ring=ring, swa=swa, kv0=kv0,
                                   causal=causal)
         assert not (s.sink and (ring or self.mode.kind is Kind.NONCAUSAL)), "sinks: the causal and window designs"
         assert not part or self.mode.kind in (Kind.CAUSAL, Kind.SWA), "parts: the causal and sliding-window designs"
@@ -163,11 +164,6 @@ class AttnOperator(ArtcOperator):
         return self.mode.kv0
 
     @property
-    def bc(self) -> bool:
-        """One stream per KV head, broadcast to its columns' cores (``AttnMode.bcast``)."""
-        return self.mode.bcast
-
-    @property
     def nc(self) -> bool:
         return self.mode.kind is Kind.NONCAUSAL
 
@@ -195,11 +191,6 @@ class AttnOperator(ArtcOperator):
     def wg(self) -> int:
         """(sliding window) The cache groups a pass streams before its own (``mode.swa_groups``)."""
         return swa_groups(self.swa, self.shape.pg) if self.swa else 0
-
-    @property
-    def max_segment(self) -> int:
-        """The packed variant's longest segment: its window holds its keys wherever in a cache group it starts."""
-        return (self.win - 1) * self.shape.pg + 1 if self.win else self.T
 
     def get_kernel_src(self) -> str:
         p = self.pfx
@@ -385,7 +376,7 @@ class AttnOperator(ArtcOperator):
                                pad=[(0, 0)] * 3)
         else:  # (a unit's two records interleaved per d-block)
             ka_ty, walk = u_ty, ilv
-        scols = list(range(0, COLS, s.per)) if self.bc else list(range(COLS))  # (the columns whose shims stream)
+        scols = list(range(0, COLS, s.per))  # (the columns whose shims stream)
         a3 = {c: ObjectFifo(ka_ty, name=f"la_ka{c}", depth=2) for c in scols}
         # (single K: a core takes a chunk's two K units at once, its two L1 objects; the memtile's end one deeper, so
         # the cores' depth is the stated 2, not the acquire's 3)
@@ -539,7 +530,7 @@ class AttnOperator(ArtcOperator):
                 for bg in range_(min(npg, win + 1) if win else npg):
                     for bb in range(m):  # (the pass's units to every core: each keeps its own)
                         turn(a_h, b_h, o_h, init, qsel, qk, pv, fin, ws, wo, pp, q, p8, fq, me, row, bg, bb,
-                             2 * rb * s.qp * (s.per if self.bc else 1), *seg, gsel=gs)
+                             2 * rb * s.qp * s.per, *seg, gsel=gs)
                 if win and npg > win + 1:
                     for bg in range_(win + 1, npg):
                         for bb in range(m):
@@ -547,10 +538,10 @@ class AttnOperator(ArtcOperator):
                                  2 * rb * s.qp, *seg, full=True)
 
         def src(c: int) -> int:  # (the column whose streams column c's cores take)
-            return c - c % s.per if self.bc else c
+            return c - c % s.per
 
         def jb(c: int) -> int:  # (column c's place among a broadcast's columns)
-            return c % s.per if self.bc else 0
+            return c % s.per
 
         workers = [Worker(core, [a1[src(c)].cons(depth=2), b1[src(c)].cons(), o1[c][r].prod(), k_init, k_qsel, k_qk, k_pv,
                                  k_fin, Buffer(ws_ty, name=f"la_ws{c}_{r}"),
@@ -630,7 +621,7 @@ class AttnOperator(ArtcOperator):
                         if nw:
                             parts.append(kv_part(k0 + (j0 - 1) * g2, nw, sizes=k_tap[0], strides=k_tap[1]))
                     chained_fill(ah[i], KV, parts, tp, wait=True)
-                    qc, nc = q0 + c * sg * tw, s.per if self.bc else 1  # (the stream's columns: their Q units, gates)
+                    qc, nc = q0 + c * sg * tw, s.per  # (the stream's columns: their Q units, gates)
                     if s.gate:  # (the pass's Q units, then its GATE object: its token groups' gates, padding to 2 units)
                         parts = [ChainPart(QS, TensorAccessPattern((n_qs,), qc, [1, nc, 4 * qb, qh * uw],
                                                                    [0, sg * tw, tw, 1])),

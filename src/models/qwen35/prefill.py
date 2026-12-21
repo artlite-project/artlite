@@ -147,7 +147,7 @@ ATTN_CYC_SPLIT = 1770  # (the split attention: cycles per 32-key group of a 96-q
 
 
 class QwenPrefill(ChunkPrefill):
-    """The prefill of an overlay (its layers) in chunks of the sizes ``sizes`` (default ``SIZES``, an MoE model's
+    """The prefill of an overlay (its layers) in chunks of the sizes ``CHUNKS`` (empty: ``SIZES``, an MoE model's
     ``MOE_SIZES``; those within the overlay's caches: a larger chunk's transfers leave them, and aiecc rejects the
     design); ``run`` runs one."""
 
@@ -155,9 +155,10 @@ class QwenPrefill(ChunkPrefill):
     SHARED_KV_RANGE = True  # (the attention's QA_KV, QA_OFF: one range for every size)
     CARRIED = ("PX", "PXN")  # (the residual, the next layer's input norm's panels)
     TAP_X = "PX"  # (the rows of a DFlash2 drafter's tap layer's input: the residual at the layer's start)
+    CHUNKS: tuple[int, ...] = ()
 
-    def __init__(self, overlay: QwenOverlay, *, sizes: tuple[int, ...] | None = None, draft: object = None,
-                 dflash: object = None, precise: bool = False, pack: bool = False):
+    def __init__(self, overlay: QwenOverlay, *, draft: object = None, dflash: object = None, precise: bool = False,
+                 pack: bool = False):
         """draft, dflash: an MTP drafter, a DFlash2 drafter whose records a chunk writes; precise: the attention's P as
         hi + lo panels (``prefill.attn256.PrefillAttnOperator``'s ``pp``; d3-lite's attention error 9e-3 -> 4e-3, the
         output's own rounding: the readout models); pack: packed chunks of every size (``run_packed``)."""
@@ -173,7 +174,7 @@ class QwenPrefill(ChunkPrefill):
         if self.paro:  # (``prefill.rotate``: a sub-chunk's items over 32 cores from 128 tokens on)
             assert not pack, "a chat model's"
             default = tuple(t for t in default if t >= 128)
-        super().__init__(overlay, tuple(t for t in sizes or default if t >= 128 or not self.paro))
+        super().__init__(overlay, tuple(t for t in self.CHUNKS or default if t >= 128 or not self.paro))
         self.max_t = default[-1]  # (the model's largest chunk: GdnOut's conv-state rows of G)
         cfg, img = self.cfg, self.img
         self.layers = overlay.layers

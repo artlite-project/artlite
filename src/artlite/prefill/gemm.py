@@ -468,12 +468,6 @@ def _gate_up_pairs(image: TileImage, gate: Region, up: Region, T: int, ops: dict
     return PhasePlan(gemms, None)
 
 
-def gate_up_split(gate: Region, up: Region) -> bool:
-    """Whether ``plan_gate_up_pair`` writes GU as [gate | up] halves (blocks of row tile pairs), not [gate 64 | up 64]
-    slots."""
-    return gate.blocks[0].pt or up.blocks[0].pt
-
-
 def gate_up_paired(gate: Region, up: Region) -> bool:
     """Whether ``plan_gate_up_pair`` takes a PARO checkpoint's gate and up: tile-major tiles of 16 rows (passes of 64
     outputs); else ``plan_gate_up_rows``."""

@@ -15,7 +15,7 @@ import pytest
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import QwenConfig
 
-from ..common import check_param_ranges, essay
+from ..common import check_param_ranges, essay, sized
 from ..goldens.text import golden
 from ..llama_cpp import llama_tokenize
 from ..model_files import require, size_gguf
@@ -44,7 +44,7 @@ def test_prefill_group() -> None:
     for together in (False, True):
         ov = QwenOverlay(g, layers=layers, vocab=512, max_positions=2560,
                          image=QwenImage(g, cfg, layers=layers, vocab=512, pool=64))
-        pf = QwenPrefill(ov, sizes=(512,)).compile()
+        pf = sized(QwenPrefill, (512,))(ov).compile()
         assert pf.together == 2
         ov.load()
         pf.bind()
@@ -96,7 +96,7 @@ def test_prefill_slice(size: str, La: int) -> None:
     # (the caches end one 64-token chunk past the 512 one: the later chunks start where a 512 chunk would overrun them,
     # the attentions' and preps' shared offsets within their arguments' padding, ``kv_pad``)
     ov = QwenOverlay(g, layers=layers, vocab=512, max_positions=576)
-    pf = QwenPrefill(ov, sizes=(64, 128, 512)).compile()
+    pf = sized(QwenPrefill, (64, 128, 512))(ov).compile()
     assert check_param_ranges(pf)
     ov.load()
     pf.bind()
@@ -180,7 +180,7 @@ def test_prefill_paro(case: str) -> None:
     want = np.asarray(golden(ref, tokens, layers=("g", La), names="l_out", logits="none")["l_out", La], np.float32)
     emb = g.rows("token_embd.weight", tokens)
     ov = QwenOverlay(g, layers=list(range(La + 1)), vocab=512, max_positions=1024)
-    pf = QwenPrefill(ov, sizes=(128, 512)).compile()
+    pf = sized(QwenPrefill, (128, 512))(ov).compile()
     ov.load()
     pf.bind()
     err = []

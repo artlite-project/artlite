@@ -24,7 +24,7 @@ from models.flint.overlay import FlintOverlay
 from models.flint.prefill import FlintPrefill
 from models.tokenizer import BpeTokenizer
 
-from ..common import essays
+from ..common import essays, sized
 from ..model_files import require
 from ..numerics import rel
 from . import ref
@@ -106,7 +106,7 @@ def test_flint_prefill_layers(flint: tuple[GGUFFile, FlintConfig], first: int, s
     pos = range(x.shape[0])
     want = {L: ov.read_kv(L, pos) for L in LAYERS}
     ov.reset()
-    pf = FlintPrefill(ov, sizes=sizes).compile().bind()
+    pf = sized(FlintPrefill, sizes)(ov).compile().bind()
     if first:
         _prompt(ov, pf, x[:first], 0)
     got_l = _prompt(ov, pf, x, _steps(ov, x, first, steps))
@@ -133,7 +133,7 @@ def test_flint_prefill_ref(flint: tuple[GGUFFile, FlintConfig]) -> None:
         h = ref.layer(g, cfg, L, h, pos, q8=False)["l_out"]
     ov = FlintOverlay(g, layers=LAYERS, vocab=VOCAB, max_positions=BIG_POSITIONS)
     ov.load()
-    pf = FlintPrefill(ov, sizes=BIG).compile().bind()
+    pf = sized(FlintPrefill, BIG)(ov).compile().bind()
     p = 0
     rows = []
     for T in pf.plan(0, n, steps=False):

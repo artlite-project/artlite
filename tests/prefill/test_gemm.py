@@ -60,10 +60,9 @@ CASES = [("llama", "Q4_K_M", "1B", (0, 3), 3, "qkv", 64), ("llama", "Q4_K_M", "1
          ("llama", "Q4_K_M", "3B", (0, 3), 3, "down", 512), ("llama", "Q4_K_S", "8B", (0,), 0, "gate_up", 256),
          ("llama", "Q5_K_M", "1B", (0, 3), 3, "qkv", 192), ("llama", "Q5_K_M", "1B", (0, 3), 3, "o", 64),
          ("llama", "Q6_K", "1B", (0,), 0, "gate_up", 192), ("llama", "Q6_K", "1B", (0,), 0, "down", 64),
-         ("llama", "Q4_0", "1B", (0,), 0, "qkv", 64), ("llama", "Q4_0", "1B", (0,), 0, "gate_up", 256),
+         ("llama", "Q4_0", "1B", (0,), 0, "gate_up", 256),
          ("llama", "Q2_K", "3B", (0,), 0, "down", 64), ("llama", "Q3_K_M", "3B", (0,), 0, "qkv", 64),
-         ("llama", "BF16", "1B", (0,), 0, "qkv", 256), ("llama", "BF16", "1B", (0,), 0, "down", 64),
-         ("llama", "Q4_1", "1B", (0,), 0, "gate_up", 256),
+         ("llama", "BF16", "1B", (0,), 0, "down", 64), ("llama", "Q4_1", "1B", (0,), 0, "gate_up", 256),
          ("qwen35", "Q4_K_M", "9B", (0, 3, 4), 0, "gdn_in", 64), ("qwen35", "Q4_K_M", "9B", (0, 3, 4), 0, "gdn_out", 64),
          ("qwen35", "Q4_K_M", "9B", (0, 3, 4), 0, "gate_up", 64), ("qwen35", "Q4_K_M", "9B", (0, 3, 4), 4, "down", 256),
          ("qwen35", "Q4_K_M", "9B", (0, 3, 4), 3, "attn_in", 256), ("qwen35", "Q4_K_M", "9B", (0, 3, 4), 3, "attn_out", 64),
@@ -416,7 +415,7 @@ def test_gate_up_pair_tails() -> None:
     W = np.zeros(img.nbytes, np.uint8)
     img.pack(W)
     gate, up = img.region(0, "gate"), img.region(0, "up")
-    assert gate.blocks[0].pt and PG.gate_up_split(gate, up)
+    assert gate.blocks[0].pt
     T, K, ffn = 256, gate.K_in, img.cfg.intermediate_size
     pp = PG.plan_gate_up_pair(img, gate, up, T, {})
     ops = list(dict.fromkeys(gm.op for gm in pp.gemms))

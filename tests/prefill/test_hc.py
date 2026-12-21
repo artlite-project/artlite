@@ -41,7 +41,7 @@ def test_down(T: int, m: str) -> None:
     H, hc = img.cfg.hidden_size, img.cfg.hc
     region = img.region(0, f"hcd_{m}")
     pitch = HG.down_pitch(region, T)
-    gm = HG.down(img, region, T, pitch=pitch)
+    gm = HG.down(region, T, pitch=pitch)
     lib = Library("t_hc_down", [gm.op, _twin(gm.op)]).compile().load()
     A = (torch.randn(gm.op.M, COLS * region.K, generator=torch.Generator().manual_seed(T)) * 0.5).bfloat16()
     Aq = to_torch(bfp16.from_panels(bfp16.to_panels(to_numpy(A)), gm.op.M, COLS * region.K))
@@ -76,7 +76,7 @@ def test_up(T: int) -> None:
     H, hc, rank = img.cfg.hidden_size, img.cfg.hc, img.cfg.hc_rank
     region = img.region(0, "hcu_a")
     pitch = HG.up_pitch(region)
-    g8 = HG.up(img, region, T, pitch=pitch)
+    g8 = HG.up(region, T, pitch=pitch)
     gm = row_group_gemm(region, T, pitch=pitch, mac_rows=min(3, -(-T // HG.UP_M[0])), m=HG.UP_M[0], tiles=HG.UP_TILES,
                         slots=row_group_block(region)[0].G)  # (``up`` in bf16: the bytes' reference)
     lib = Library("t_hc_up", [gm.op, _twin(gm.op), g8.op, _twin(g8.op)]).compile().load()

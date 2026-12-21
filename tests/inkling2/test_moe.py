@@ -13,7 +13,7 @@ from artlite.model_config import InklingConfig, inkling_gguf
 from artlite.operators import bfp16
 from artlite.operators.design import COLS
 
-from ..common import to_numpy
+from ..common import sized, to_numpy
 from ..model_files import require
 from ..numerics import rel, rel_max
 
@@ -148,7 +148,7 @@ def test_moe_block() -> None:
         m.visit(cfg.visits[0], x, [], VisitCache(), 0)
     ov = InklingOverlay(g, visits=[0], max_positions=1024)
     ov.load()
-    pf = InklingPrefill(ov, sizes=(256,)).compile().bind()
+    pf = sized(InklingPrefill, (256,))(ov).compile().bind()
     ov.reset()
     dev, rows, route = ov.dev, {}, pf.moe.host_route
 

@@ -119,14 +119,13 @@ def qsa_rings(q: object, gdev: object, raw: dict[int, tuple[object, str, int]], 
 
 
 class HcPrefill(QwenPrefill):
-    """The prefill of a Qwen4 overlay (module docstring); ``QwenPrefill``'s ``sizes``, ``draft`` (its MTP block's
+    """The prefill of a Qwen4 overlay (module docstring); ``QwenPrefill``'s ``CHUNKS``, ``draft`` (its MTP block's
     records: ``HcDraftPrefill``) and ``dflash`` (a DFlash2 drafter's)."""
 
     TAP_X = "PXR"  # (a DFlash2 drafter's taps: the attention mixer's output rows)
     CARRIED = ("PX", "HX", "XN")  # (the embeddings, the residual, the next mixer's norms)
 
-    def __init__(self, overlay: QwenOverlay, *, sizes: tuple[int, ...] | None = None, draft: QwenDraft | None = None,
-                 dflash: object = None):
+    def __init__(self, overlay: QwenOverlay, *, draft: QwenDraft | None = None, dflash: object = None):
         cfg, img = overlay.cfg, overlay.image
         assert cfg.hc and cfg.moe, "a Qwen4 overlay"
         e = cfg.engram
@@ -136,7 +135,7 @@ class HcPrefill(QwenPrefill):
         self.mixers = [(L, m) for L in overlay.layers for m in ("a", "f")] + [(-1, "h")]
         down = [img.region(L, f"hcd_{m}") for L, m in self.mixers]
         up = [img.region(L, f"hcu_{m}") for L, m in self.mixers]
-        ts = {min(T, SUB) for T in (sizes or (SUB,))} | {SUB}
+        ts = {min(T, SUB) for T in (self.CHUNKS or (SUB,))} | {SUB}
         dm = [draft.image.region(draft.L, f"hc{k}_a") for k in "du"] if draft is not None else []  # (its attention's)
         self.pd = max(HG.down_pitch(r, t) for r in down + dm[:1] for t in ts)  # (CD's columns per column: the downs' C)
         self.pu = max(HG.up_pitch(r) for r in up + dm[1:])  # (HG's: the ups' C)
@@ -149,7 +148,7 @@ class HcPrefill(QwenPrefill):
         self.qsa_sizes: tuple[int, ...] = ()  # (sizes with QSA chunks past ``dense``: ``_more_runlists``)
         self.windows = 0  # (the masks' windows: the positions' of QSA_POS, the library's)
         self.taps = frozenset(dflash.cfg.taps) if dflash is not None else frozenset()  # (``_size_ops``' mixers)
-        super().__init__(overlay, sizes=sizes, draft=draft, dflash=dflash)
+        super().__init__(overlay, draft=draft, dflash=dflash)
         assert self.kh == self.H and not self.paro, "the mixers' panels: the blocks' K"
 
     # ------------------------------------------------------------------
@@ -181,17 +180,17 @@ class HcPrefill(QwenPrefill):
                      **({"tap": mix("a", rows=True)} if self.taps else {})})  # (a DFlash2 drafter's tap layer's)
 
         big = t == SUB and any(T >= HC_ROWS for T in self.sizes)
-        down = {(L, m): HG.down(img, img.region(L, f"hcd_{m}"), t, pitch=self.pd, ops=self._gemms)
+        down = {(L, m): HG.down(img.region(L, f"hcd_{m}"), t, pitch=self.pd, ops=self._gemms)
                 for L, m in self.mixers}
         o.hc = SimpleNamespace(
             rows={n: rows(n) for n in ((t, HC_ROWS) if big else (t,))},
             down=down,
             # (the downs of a chunk of several sub-chunks as one item over it where its plan at T keeps the columns)
             down_T={T: {(L, m): d for L, m in self.mixers
-                        if (d := HG.down(img, img.region(L, f"hcd_{m}"), T, pitch=self.pd, ops=self._gemms,
+                        if (d := HG.down(img.region(L, f"hcd_{m}"), T, pitch=self.pd, ops=self._gemms,
                                          mc_param=CHUNK_T, mc_unit=1)).op.out_cols == down[(L, m)].op.out_cols}
                     for T in self.sizes if self._t(T) == t and T > t},
-            up={T: {(L, m): HG.up(img, img.region(L, f"hcu_{m}"), T, pitch=self.pu, ops=self._gemms,
+            up={T: {(L, m): HG.up(img.region(L, f"hcu_{m}"), T, pitch=self.pu, ops=self._gemms,
                                   mc_param=CHUNK_T, mc_unit=1)
                     for L, m in self.mixers} for T in self.sizes if self._t(T) == t})
         if self.ov.qsa is not None:  # (QSA chunks: the index queries' GEMM after each attention layer's attn_in)
@@ -332,7 +331,7 @@ class HcPrefill(QwenPrefill):
         sl, t = self._sl, self._t(T)
         S, h = T // t, self.sz[t].hc
         es, ec = h.es, h.ec
-        ps = lambda b: EG.pair_shift(b, t, self.H, self.hc)
+        ps = lambda b: EG.pair_shift(b, t, self.H)
 
         def tok(buf: str, j: int, op: object, *, i: int, extra: int = 0) -> str:
             return sl(buf, j * t * self.rb[buf] + extra, op, i=i)
@@ -731,8 +730,8 @@ class HcDraftPrefill(DraftPrefill):
                                    **({"t_param": SUB_T} if n == t else {})) for n in pf.sz[t].hc.rows},
             mix={n: HcMixOperator(T=n, g_pitch=pf.pu, H=H, hc=hc, g_blk=g_blk, **({"t_param": SUB_T} if n == t else {}))
                  for n in pf.sz[t].hc.rows},
-            down=HG.down(img, img.region(L, "hcd_a"), t, pitch=pf.pd, ops=pf._gemms),
-            up={T: HG.up(img, up, T, pitch=pf.pu, ops=pf._gemms, mc_param=CHUNK_T, mc_unit=1)
+            down=HG.down(img.region(L, "hcd_a"), t, pitch=pf.pd, ops=pf._gemms),
+            up={T: HG.up(up, T, pitch=pf.pu, ops=pf._gemms, mc_param=CHUNK_T, mc_unit=1)
                 for T in pf.sizes if pf._t(T) == t})
 
     def rows(self) -> dict[str, int]:

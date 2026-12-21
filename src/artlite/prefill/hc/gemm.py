@@ -12,7 +12,7 @@
   half the gates' bf16 bytes through DDR, written and read by ``HcMixOperator``, which then computes no sigmoid).
 """
 
-from ...decode.image import Region, TileImage
+from ...decode.image import Region
 from ...gemm.geometry import L1Error, planar
 from ...moe.gemm import row_group_block, row_group_gemm
 from ...operators.design import COLS
@@ -24,7 +24,7 @@ def down_pitch(region: Region, T: int) -> int:
     return -(-PG._extents(region, [0], T, region.K_in, False)[0] // 32) * 32
 
 
-def down(image: TileImage, region: Region, T: int, *, pitch: int, ops: dict | None = None,
+def down(region: Region, T: int, *, pitch: int, ops: dict | None = None,
          mc_param: str = "", mc_unit: int = 0) -> PG.Gemm:
     """The down GEMM of T tokens (module docstring), C rows of COLS ``pitch`` (>= ``down_pitch``)."""
     (b,) = region.blocks
@@ -51,7 +51,7 @@ def up_pitch(region: Region) -> int:
     return -(-(-(-nt // UP_TILES) * UP_TILES * b.G * b.R) // 32) * 32
 
 
-def up(image: TileImage, region: Region, T: int, *, pitch: int, ops: dict | None = None,
+def up(region: Region, T: int, *, pitch: int, ops: dict | None = None,
        mc_param: str = "", mc_unit: int = 0) -> PG.Gemm:
     """The up GEMM of T tokens (module docstring), C rows of COLS ``pitch`` bytes (>= ``up_pitch``): a pass's G slots in
     one C object (``slots``: a token's pass outputs drain as one run), ``UP_M`` tokens per MAC row."""

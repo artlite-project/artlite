@@ -21,7 +21,7 @@ from artlite.gguf_model import GGUFFile
 from models.lfm.overlay import LfmOverlay
 from models.lfm.prefill import LfmPrefill
 
-from ..common import to_torch
+from ..common import sized, to_torch
 from ..numerics import kl_rows, rel_finite
 from . import ref
 
@@ -81,7 +81,7 @@ def test_lfm_prefill_layers(first: int, steps: tuple[int, ...], n: int, kv_k: st
     want = {L: ov.read_kv(L, range(len(ids))) for L in att}
     want_c = {L: ov.read_conv(L)[ov.conv_s:ov.conv_s + 6] for L in layers if ov.kind(L) == "conv"}
     ov.reset()
-    pf = LfmPrefill(ov, sizes=sizes).compile().bind()
+    pf = sized(LfmPrefill, sizes)(ov).compile().bind()
     if first:
         _prompt(ov, pf, x[:first], 0)
     got_l = _prompt(ov, pf, x, _steps(ov, x, first, steps))
@@ -107,7 +107,7 @@ def test_lfm_prefill_teacher_forced(quant: str) -> None:
     cpu = ref.cpu.LfmCpu(g)
     ov = LfmOverlay(g, max_positions=1024)
     ov.load()
-    pf = LfmPrefill(ov, sizes=SIZES).compile().bind()
+    pf = sized(LfmPrefill, SIZES)(ov).compile().bind()
     chat = ref.chat_ids(quant)
     for ids, P, S in ((chat, len(chat) - 32, 1), (ref.essay_ids(1024, quant), 768, 4)):
         want = ref.cpu_logits(quant, ids, from_row=P - 1, model=cpu)
@@ -145,7 +145,7 @@ def test_lfm_prefill_set(n: int, sets: tuple[int, ...]) -> None:
     ov = LfmOverlay(g, layers=layers, vocab=VOCAB, max_positions=2048)
     ov.load()
     sizes = BIG if n > 512 else SIZES
-    pf = LfmPrefill(ov, sizes=sizes).compile().bind()
+    pf = sized(LfmPrefill, sizes)(ov).compile().bind()
     assert pf.nc and not pf.attn[("swa", sizes[0])].nc
     ov.reset()
     pf.run(cpu_m.emb[torch.tensor(ids)], 0, sets=sets)

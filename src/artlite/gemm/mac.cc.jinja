@@ -72,10 +72,6 @@ static inline __attribute__((always_inline)) void {{ name }}(
 {% endif %}
   for (int it = 0; it < NBR * NB; it++) {
 {% endif %}
-{% if zero %}
-    MMUL acc0(aie::zeros<accfloat, {{ r * t }}>()), acc1(aie::zeros<accfloat, {{ r * t }}>()),
-        acc2(aie::zeros<accfloat, {{ r * t }}>()), acc3(aie::zeros<accfloat, {{ r * t }}>());
-{% else %}
     MMUL acc0((aie::accum<accfloat, {{ r * t }}>(aie::load_v<{{ r * t }}>(pCld))));
     MMUL acc1((aie::accum<accfloat, {{ r * t }}>(aie::load_v<{{ r * t }}>(pCld + {{ r * t }}))));
 {% if c2_bank %}
@@ -84,7 +80,6 @@ static inline __attribute__((always_inline)) void {{ name }}(
 {% else %}
     MMUL acc2((aie::accum<accfloat, {{ r * t }}>(aie::load_v<{{ r * t }}>(pCld + {{ crow }}))));
     MMUL acc3((aie::accum<accfloat, {{ r * t }}>(aie::load_v<{{ r * t }}>(pCld + {{ r * t }} + {{ crow }}))));
-{% endif %}
 {% endif %}
 {% for step in range(ks) %}
     {{ kstep(step % 4 == 0) }}

@@ -17,9 +17,8 @@ def test_attn_mode_kinds() -> None:
     assert packed.kind is Kind.PACKED and packed.has_seg and packed.window == 2
     assert AttnMode.make(LLAMA, T=512, m=1, swa=LLAMA.pg * 4, kv0=LLAMA.group * 4).kind is Kind.SWA
     nc = AttnMode.make(LFM, T=512, m=1, causal=False)
-    assert nc.kind is Kind.NONCAUSAL and nc.has_seg and nc.bcast and not AttnMode.make(LFM, T=512, m=1, bcast=False,
-                                                                                        causal=False).bcast
-    assert not AttnMode.make(LLAMA, T=512, m=1).has_seg and not AttnMode.make(LLAMA, T=512, m=1, bcast=True).bcast
+    assert nc.kind is Kind.NONCAUSAL and nc.has_seg
+    assert not AttnMode.make(LLAMA, T=512, m=1).has_seg
 
 
 def test_attn_mode_refuses_combinations() -> None:
@@ -33,7 +32,8 @@ def test_attn_mode_refuses_combinations() -> None:
         AttnMode.make(HILO, T=512, m=1, ring=3)
     assert AttnMode.make(HILO, T=512, m=1, window=2, ring=3).kind is Kind.RING
     flint = Shape(hd=128, qh=4, kp=2, a_bytes=9216, per=2, sink=True)  # (the broadcast without gates, a window of 513)
-    assert AttnMode.make(flint, T=512, m=2).bcast
+    with pytest.raises(AssertionError):  # (the broadcast: the causal and sliding-window designs)
+        AttnMode.make(flint, T=512, m=2, window=2)
     assert AttnMode.make(flint, T=512, m=2, swa=513, kv0=8 * flint.group).kind is Kind.SWA
     with pytest.raises(AssertionError):  # (one position past whole records at most)
         AttnMode.make(flint, T=512, m=2, swa=514, kv0=8 * flint.group)

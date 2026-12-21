@@ -23,7 +23,7 @@ from models.qwen35.prefill import QwenPrefill
 from models.qwen35.qwen import drafts_eight
 
 from .. import np_ops
-from ..common import essay
+from ..common import essay, sized
 from ..goldens.text import golden
 from ..llama_cpp import llama_tokenize
 from ..model_files import require, size_gguf
@@ -301,7 +301,7 @@ def test_draft_prefill(size: str) -> None:
     target, draft = _slice(model, mtp, 4096)
     rec, carry = (PREFILL_TOL8 if target.SLOTS == 8 else PREFILL_TOL).get(size, (1e-2, 2e-2))
     g = target.gguf
-    pf = QwenPrefill(target, sizes=(T,), draft=draft)
+    pf = sized(QwenPrefill, (T,))(target, draft=draft)
     pf.compile()
     target.load()
     draft.load()

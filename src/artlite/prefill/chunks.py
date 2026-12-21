@@ -102,12 +102,11 @@ def norm_blocks(T: int, t: int, sizes: Sequence[int]) -> list[tuple[int, int]]:
 @dataclass
 class Packing:
     """A request's inputs as packed chunks (``bins``: per chunk its size and the inputs' indices) and inputs run alone
-    (``alone``); ``seconds`` its estimate, ``sequential`` every input's alone."""
+    (``alone``); ``seconds`` its estimate."""
 
     bins: list[tuple[int, list[int]]] = field(default_factory=list)
     alone: list[int] = field(default_factory=list)
     seconds: float = 0.0
-    sequential: float = 0.0
 
 
 class ChunkPrefill:
@@ -503,7 +502,7 @@ class ChunkPrefill:
     def _pack(self, lengths: Sequence[int], p0: int) -> Packing:
         alone = [self.alone_seconds(n, p0) for n in lengths]
         if p0 % self.group or not self.packed_sizes(p0):
-            return Packing(alone=list(range(len(lengths))), seconds=sum(alone), sequential=sum(alone))
+            return Packing(alone=list(range(len(lengths))), seconds=sum(alone))
         sizes = tuple(T for T in self.packed_sizes(p0) if self.fits(T, p0))
         u = self.seg_unit(p0)
         lengths = [-(-n // u) * u for n in lengths]  # (each segment's tokens and the padding to the next one's start)
@@ -543,8 +542,7 @@ class ChunkPrefill:
         t, bins = best(packable, sizes)
         packed = {i for _, b in bins for i in b}
         rest = [i for i in range(len(lengths)) if i not in packed]
-        return Packing(bins=bins, alone=rest, seconds=t + sum(alone[i] for i in rest if i not in packable),
-                       sequential=sum(alone))
+        return Packing(bins=bins, alone=rest, seconds=t + sum(alone[i] for i in rest if i not in packable))
 
     def _size(self, n: int, p0: int, T: int) -> int:
         """The size of a chunk of n tokens at p0 (T, or the smallest that holds them)."""

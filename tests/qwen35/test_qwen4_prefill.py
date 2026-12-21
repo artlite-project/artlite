@@ -31,7 +31,7 @@ from artlite.engram import Engram
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import qwen4_gguf
 
-from ..common import check_param_ranges, essay, essays
+from ..common import check_param_ranges, essay, essays, sized
 from ..llama_cpp import QWEN4, llama_tokenize, require_name
 from ..model_files import require
 
@@ -68,7 +68,7 @@ def _paths(tokens: np.ndarray, chunks: list[tuple[int, int, int]], *, sizes: tup
     x = g.rows("token_embd.weight", tokens)
     ov = QwenOverlay(g, layers=LAYERS, vocab=512, max_positions=max_positions)
     emb = Engram(g, ov.cfg.engram).embed(tokens)
-    pf = HcPrefill(ov, sizes=sizes).compile()
+    pf = sized(HcPrefill, sizes)(ov).compile()
     assert check_param_ranges(pf)
     ov.load()
     pf.bind()
@@ -167,7 +167,7 @@ def test_prefill_pool() -> None:
         ov = QwenOverlay(g, layers=LAYERS, vocab=512, max_positions=1024,
                          image=QwenImage(g, layers=LAYERS, vocab=512, pool=pool))
         emb = Engram(g, ov.cfg.engram).embed(tokens)
-        pf = HcPrefill(ov, sizes=(64, 256, 512)).compile()
+        pf = sized(HcPrefill, (64, 256, 512))(ov).compile()
         ov.load()
         pf.bind()
         ov.reset()
@@ -209,7 +209,7 @@ def test_prefill_group() -> None:
         ov = QwenOverlay(g, layers=LAYERS, vocab=512, max_positions=8192,
                          image=QwenImage(g, layers=LAYERS, vocab=512, pool=64))
         emb = Engram(g, ov.cfg.engram).embed(tokens)
-        pf = HcPrefill(ov, sizes=(512, 1024)).compile()
+        pf = sized(HcPrefill, (512, 1024))(ov).compile()
         assert pf.together == 2
         ov.load()
         pf.bind()

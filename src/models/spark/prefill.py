@@ -66,25 +66,26 @@ def plan_gemm(img: object, region: object, T: int, *, pitch: int = 0, ops: dict[
     k = 0
     if region.name in PG.OUT:
         cache = {} if k_parts is None else k_parts
-        key = (region.name, region.K_in, region.kc_group, tuple(b.fmt for b in region.blocks), T, pitch, k)
+        key = (region.name, region.K_in, region.kc_group, tuple(b.fmt for b in region.blocks), T, pitch)
         if key not in cache:
-            cache[key] = PG.resident_k_part(img, region, T, pitch=pitch, k_part=k)
+            cache[key] = PG.resident_k_part(img, region, T, pitch=pitch, k_part=0)
         k = cache[key]
     return PG.plan_phase(img, region, T, pitch=pitch, ops=ops, act="gelu_erf", k_part=k)
 
 
 class SparkPrefill(ChunkPrefill):
-    """The prefill of an overlay (its layers) in chunks of the sizes ``sizes`` (those within the overlay's caches);
+    """The prefill of an overlay (its layers) in chunks of the sizes ``CHUNKS`` (those within the overlay's caches);
     ``run`` runs one."""
 
     SUB, SMALL, MAX_T, NAME = SUB, SMALL, MAX_T, "spark_prefill"
     KV_PAD = CHUNK  # (the overlay's padding past its last cache: a full layer's prep slices a sub-chunk's groups on)
     SHARED_KV_RANGE = True  # (the attention's QA_KV, QA_OFF: one range for every size)
     CFG_S, WEIGHT_S = CFG_S, WEIGHT_S
+    CHUNKS = SIZES
 
-    def __init__(self, overlay: SparkOverlay, *, sizes: tuple[int, ...] = SIZES, dspark: object = None):
+    def __init__(self, overlay: SparkOverlay, *, dspark: object = None):
         ov = overlay
-        super().__init__(overlay, sizes)
+        super().__init__(overlay, self.CHUNKS)
         self.layers = ov.layers
         self.kv_layers = list(ov.layers)
         self.ds = dspark

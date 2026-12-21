@@ -46,14 +46,13 @@ _MAC_TPL = templating.load("artlite/gemm/mac.cc.jinja")
 
 
 def render_mac(*, name: str = MAC, k: int, split: bool = False, f32: bool = False, nbr_arg: bool = False,
-               zero: bool = False, pats: bool = False, c2_bank: str = "", c_row: int = 0) -> str:
+               pats: bool = False, c2_bank: str = "", c_row: int = 0) -> str:
     """C++ of the MAC helper ``name<M, N>(pA, pB, pCld, pCst)`` for an M x N stripe (a template: every stripe shape of
     a translation unit is one definition) and a k-tile of k
     (``split``: ``name<M, N>(pA, pB, pB1, pCld, pCst, h)``, B in halves, the module docstring; ``f32``: an fp32 C stripe,
     II 47 per 16x16 block at k 64 instead of 33; ``nbr_arg``: the stripe's 16-row bands a runtime argument ``nbr``
-    (M: their maximum), the same schedule; ``zero``: C := A B^T, pCld unread; ``pats``: the walks of the 16-row
-    bands' A (``seek_byte`` after each block: rewind by the block's 2 k / 8 panels, at a band's end the move to the next
-    band's first panel, wherever it is), of B (``seek_byte`` after each block: to the next block's panels) and of C
+    (M: their maximum), the same schedule; ``pats``: the walks of the 16-row bands' A (``seek_byte`` after each block:
+    rewind by the block's 2 k / 8 panels, at a band's end the move to the next band's first panel, wherever it is), of B (``seek_byte`` after each block: to the next block's panels) and of C
     (``add_3d_ptr``; one iterator per pointer) are the caller's ``patA``, ``patB``, ``patL``, ``patS``: blocks in any
     order, bands from several buffers); ``c2_bank``: the bank the second 8-row band's C loads are annotated with
     (the scheduler's memory model only; the fp32 C at M = 64 with "b": II 41 instead of 43, the same code otherwise);
@@ -62,5 +61,5 @@ def render_mac(*, name: str = MAC, k: int, split: bool = False, f32: bool = Fals
     # (every block pops a multiple of 8 panels per stream)
     assert k % 32 == 0
     assert not (nbr_arg and split) and not (pats and split) and not (c_row and not pats)
-    return _MAC_TPL.render(name=name, k=k, split=split, f32=f32, nbr_arg=nbr_arg, zero=zero, pats=pats,
+    return _MAC_TPL.render(name=name, k=k, split=split, f32=f32, nbr_arg=nbr_arg, pats=pats,
                            c2_bank=c2_bank, c_row=c_row)

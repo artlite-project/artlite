@@ -149,17 +149,15 @@ def check_param_ranges(pf: Any) -> int:
     return checked
 
 
+def sized(base: type, sizes: tuple[int, ...]) -> type:
+    """A model's prefill class ``base`` of chunks of ``sizes`` alone (its ``CHUNKS``): a test's prompt in the chunks it
+    asks for, fewer designs to compile."""
+    return type(base.__name__, (base,), {"CHUNKS": sizes, "__qualname__": base.__qualname__})
+
+
 def chunk_sizes(monkeypatch: pytest.MonkeyPatch, module: ModuleType, name: str, sizes: tuple[int, ...]) -> None:
-    """A model's prefill class (``module.name``, as the model constructs it) of chunks of ``sizes`` alone: a test's
-    prompt in the chunks it asks for."""
-    base = getattr(module, name)
-
-    class Sized(base):
-        def __init__(self, overlay: Any, **kw: Any) -> None:
-            super().__init__(overlay, sizes=sizes, **kw)
-
-    Sized.__name__ = Sized.__qualname__ = base.__name__
-    monkeypatch.setattr(module, name, Sized)
+    """``sized`` for the prefill class ``module.name`` as the model constructs it."""
+    monkeypatch.setattr(module, name, sized(getattr(module, name), sizes))
 
 
 def forced_logits(npu: Any, tokens: list[int], first: int = 0, *, batch: int = 1) -> np.ndarray:

@@ -31,7 +31,7 @@ from .shape import P_CS, P_KV, P_KVR, Shape
 _PREP = templating.load("artlite/prefill/attn/prep.cc.jinja")
 
 
-def _cores(n_tg: int, n_grp: int, rg: int) -> tuple:
+def _cores(n_grp: int, rg: int) -> tuple:
     """The prm / K / V core bodies both designs share: (the norm's weights from the B stream's first object, K's group
     objects, V's) over ``n_grp`` cache groups of ``rg`` records."""
 
@@ -188,7 +188,7 @@ class PrepOperator(ArtcOperator):
                     b_h.release(1)
                     a_h.release(1)
 
-        prm, core_k, core_v = _cores(n_tg, n_grp, rg)
+        prm, core_k, core_v = _cores(n_grp, rg)
         workers = []
         for c in range(COLS):
             for i, fn in enumerate((k_q, k_q1)):
@@ -303,7 +303,7 @@ class PrepOperator(ArtcOperator):
                     b_h.release(1)
                     a_h.release(1)
 
-        prm, core_k, core_v = _cores(n_tg, n_grp, rg)
+        prm, core_k, core_v = _cores(n_grp, rg)
 
         def core_g(a_h, o_h, fn):
             for _ in forever_():

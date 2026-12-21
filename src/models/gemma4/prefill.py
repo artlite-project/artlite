@@ -92,16 +92,17 @@ def plan_gemm(img: object, region: object, T: int, *, pitch: int = 0, ops: dict[
 
 
 class GemmaPrefill(ChunkPrefill):
-    """The prefill of an overlay's own-cache layers in chunks of the sizes ``sizes`` (those within the overlay's
+    """The prefill of an overlay's own-cache layers in chunks of the sizes ``SIZES`` (those within the overlay's
     caches); ``run`` runs one."""
 
     SUB, MAX_T, NAME, KV_PAD = SUB, MAX_T, "gemma_prefill", KV_PAD
 
-    def __init__(self, overlay: GemmaOverlay, *, sizes: tuple[int, ...] = SIZES):
+    def __init__(self, overlay: GemmaOverlay):
         self.paro = overlay.paro
+        sizes = SIZES
         if self.paro:  # (module docstring's "PARO")
             self.SUB, self.MAX_T = PARO_SUB, PARO_SIZES[-1]
-            sizes = tuple(t for t in (PARO_SIZES if sizes == SIZES else sizes) if t % PARO_SUB == 0)
+            sizes = tuple(t for t in PARO_SIZES if t % PARO_SUB == 0)
         super().__init__(overlay, sizes)
         ov, cfg, img, H = overlay, self.cfg, self.img, self.H
         if self.paro:

@@ -58,15 +58,12 @@ The package: ``shape`` (``Shape``, the scratchpad parameters, the cos / sin tabl
 ``ring`` (the ring variant's memory tiles).
 """
 
+from . import mode
 from .attention import AttnOperator
-from .layout import STACK, core_bytes, l1_layout, workspace_regions
 from .mode import AttnMode, Kind
 from .prep import PrepOperator
-from .ring import MT_BYTES, mt_bytes, ring_groups
-from .shape import P_CS, P_FG, P_FH, P_FO, P_FQ, P_G0, P_HK, P_KV, P_P8, P_SW, Shape, cs_rows, cs_table
+from .ring import ring_groups
+from .shape import P_CS, Shape, cs_rows, cs_table
 
-__all__ = [
-    "MT_BYTES", "P_CS", "P_FG", "P_FH", "P_FO", "P_FQ", "P_G0", "P_HK", "P_KV", "P_P8", "P_SW", "STACK", "AttnMode",
-    "AttnOperator", "Kind", "PrepOperator", "Shape", "core_bytes", "cs_rows", "cs_table", "l1_layout", "mt_bytes",
-    "ring_groups", "workspace_regions",
-]
+__all__ = ["P_CS", "AttnMode", "AttnOperator", "Kind", "PrepOperator", "Shape", "cs_rows", "cs_table", "mode",
+           "ring_groups"]

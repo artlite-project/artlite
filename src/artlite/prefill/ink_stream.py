@@ -54,6 +54,8 @@ from .attn.ink import P_N
 _SRC = templating.load("artlite/prefill/ink_stream.cc.jinja")
 
 CH = 288  # channels of a chunk (fp32: 576 bf16 elements, a shim BD row)
+HIDDEN = COLS * CH  # Inkling's hidden size
+HEADS, HD, RANK = 3, 128, 64  # a column's attention heads, their dim; a controller's rank
 P_HA = "is_ha"  # bf16 offset of the conv history's first row in a column's window (the decode's window rows a .. a + 2)
 TB = 4  # tokens of a resid block (L1: its inputs and cur' in pairs)
 
@@ -166,7 +168,8 @@ class InkResidOperator(ArtcOperator):
     STACK = 1024
     p = kernel_prefix("irs")
 
-    def __init__(self, *, T: int, block: bool, y_pitch: int, y_col: int, H: int = 2304, hist_rows: int = 8):
+    def __init__(self, *, T: int, block: bool, y_pitch: int, y_col: int, hist_rows: int = 8):
+        H = HIDDEN
         self.C = H // COLS
         assert T % TB == 0 and T >= 8 and self.C % 32 == 0 and y_col >= self.C and y_pitch >= COLS * y_col - (y_col - self.C)
         self.T, self.block, self.y_pitch, self.y_col, self.H, self.hist_rows = T, block, y_pitch, y_col, H, hist_rows
@@ -297,10 +300,10 @@ class InkGateOperator(ArtcOperator):
     STACK = 2048  # (kmath's sigmoid of 64 lanes)
     p = kernel_prefix("igt")
 
-    def __init__(self, *, T: int, lq_pitch: int, gate_off: int, heads: int = 3, hd: int = 128):
-        assert T % 32 == 0 and heads * hd % 8 == 0
-        self.T, self.lq_pitch, self.gate_off, self.heads, self.hd = T, lq_pitch, gate_off, heads, hd
-        self.np_ = heads * hd // 8  # (a column's panels of a token group)
+    def __init__(self, *, T: int, lq_pitch: int, gate_off: int):
+        assert T % 32 == 0
+        self.T, self.lq_pitch, self.gate_off, self.heads, self.hd = T, lq_pitch, gate_off, HEADS, HD
+        self.np_ = HEADS * HD // 8  # (a column's panels of a token group)
         super().__init__()
 
     def get_kernel_src(self) -> str:
@@ -371,10 +374,10 @@ class InkBlendOperator(ArtcOperator):
     STACK = 4096  # (the run's frame: kmath's fp32 sigmoid of 64 lanes, twice)
     p = kernel_prefix("ibl")
 
-    def __init__(self, *, T: int, d_pitch: int, w_stride: int, H: int = 2304, rank: int = 64):
-        self.C = H // COLS
-        assert T % 8 == 0 and self.C == 4 * 72 and rank == 64 and w_stride >= 2 * self.C * rank
-        self.T, self.d_pitch, self.w_stride, self.H = T, d_pitch, w_stride, H
+    def __init__(self, *, T: int, d_pitch: int, w_stride: int):
+        self.C = CH
+        assert T % 8 == 0 and w_stride >= 2 * self.C * RANK
+        self.T, self.d_pitch, self.w_stride, self.H = T, d_pitch, w_stride, HIDDEN
         super().__init__()
 
     def workspace(self) -> dict[str, int]:

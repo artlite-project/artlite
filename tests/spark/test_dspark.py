@@ -21,7 +21,7 @@ from models.spark.overlay import SparkOverlay
 from models.spark.prefill import SparkPrefill
 from models.spark.spark import NpuSpark, Spark
 
-from ..common import forced_drafts
+from ..common import forced_drafts, sized
 from ..model_files import require
 from ..numerics import rel_finite
 from . import cpu, ref
@@ -141,7 +141,7 @@ def test_dspark_prefill(size: str, n: int) -> None:
     want_l, want = block()
     tgt.reset()
     d.reset()
-    pf = SparkPrefill(tgt, sizes=PREFILL_SIZES, dspark=d).compile().bind()
+    pf = sized(SparkPrefill, PREFILL_SIZES)(tgt, dspark=d).compile().bind()
     p = 0
     for T in pf.plan(0, n):
         m = min(T, n - p)
@@ -166,7 +166,7 @@ def test_dspark_prefill_rows(size: str, p0: int, T: int) -> None:
     1.9% (bfp16 g panels and GEMM outputs: the injections' own error, ``test_dspark_rounds``)."""
     tgt, d = _slice(size)
     x = cpu.SparkCpu(ref.gguf(size), layers=[]).emb[torch.tensor(ref.corpus_ids(p0 + T, size))].numpy()
-    pf = SparkPrefill(tgt, sizes=PREFILL_SIZES, dspark=d).compile().bind()
+    pf = sized(SparkPrefill, PREFILL_SIZES)(tgt, dspark=d).compile().bind()
     if p0:
         pf.run(x[:p0], 0, p0)
     pf.run(x[p0:], p0, T)

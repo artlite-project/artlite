@@ -95,15 +95,15 @@ DOWN_CHUNKS = 4  # K chunks per down part (1B / 3B: 2 parts of 4; each part's A 
 
 
 def plan_gemm(img: object, region: object, T: int, *, pitch: int = 0, ops: dict[str, object] | None = None,
-              down_chunks: int = DOWN_CHUNKS, k_parts: dict[tuple, int] | None = None) -> PG.PhasePlan:
+              k_parts: dict[tuple, int] | None = None) -> PG.PhasePlan:
     """A GEMM phase of the prefill (``prefill.gemm.plan_phase``): gate / up with the SiLU epilogue; down in K parts of
-    ``down_chunks`` chunks where its chunk groups divide into them (1B, 3B: 2 x 4; its C tile's bf16 sums over fewer
+    ``DOWN_CHUNKS`` chunks where its chunk groups divide into them (1B, 3B: 2 x 4; its C tile's bf16 sums over fewer
     k-tiles: 3B KL(same) 0.00071 -> 0.00031 on a chat prompt); an output projection whose A strips would still be
     refetched per pass in the parts whose strips stay in the memtile, where they cost less
     (``prefill.gemm.resident_k_part``: 8B's Q4_K down in 4, 3B's Q6_K down at 1024 tokens in 4). ``k_parts``: the
     choices per region shape, kept across calls."""
-    k = down_chunks if region.name == "down" and region.kc_group % down_chunks == 0 and \
-        region.n_kc // down_chunks in (2, 4) else 0
+    k = DOWN_CHUNKS if region.name == "down" and region.kc_group % DOWN_CHUNKS == 0 and \
+        region.n_kc // DOWN_CHUNKS in (2, 4) else 0
     if region.name in PG.OUT:
         cache = {} if k_parts is None else k_parts
         key = (region.name, region.K_in, region.kc_group, tuple(b.fmt for b in region.blocks), T, pitch, k)
@@ -131,19 +131,21 @@ class _Ops:
 
 
 class LlamaPrefill(ChunkPrefill):
-    """The prefill of an overlay (its layers) in chunks of the sizes ``sizes`` (those within the overlay's caches and
+    """The prefill of an overlay (its layers) in chunks of the sizes ``CHUNKS`` (those within the overlay's caches and
     of whole cache groups); ``run`` runs one."""
 
     SUB, SMALL, MAX_T, NAME, KV_PAD = SUB, SMALL, MAX_T, "llama_prefill", KV_PAD
     SHARED_KV_RANGE = True  # (the attention's P_FO: one range for every size)
     CFG_S, WEIGHT_S = CFG_S, WEIGHT_S
+    CHUNKS = SIZES
 
-    def __init__(self, overlay: LlamaOverlay, *, sizes: tuple[int, ...] = SIZES, readout: bool = False):
+    def __init__(self, overlay: LlamaOverlay, *, readout: bool = False):
         """``readout``: a readout model's prefill: the attention's P as hi + lo panels (``prefill.attn.Shape.pp``: P V's
         error gone, at +1% of the attention at 512 tokens but +20% at 8K: the readout models' prompts are short) and
-        packed chunks (``run_packed``) of the sizes of ``PACK_SIZES`` among ``sizes``."""
+        packed chunks (``run_packed``) of the sizes of ``PACK_SIZES`` among ``CHUNKS``."""
         ov = overlay
         self.paro = ov.paro
+        sizes = self.CHUNKS
         if self.paro:  # (``prefill.rotate``: items of 32 tokens, a column's 4 cores on one group)
             assert ov.cfg.intermediate_size == PG.input_k(ov.image, ("down",)), "down's rotation: K of whole chunks"
             sizes = tuple(t for t in sizes if t >= 128)
