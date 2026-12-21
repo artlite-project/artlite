@@ -54,7 +54,6 @@ state array, the F_LOADR objects, the partial sums of its mixes); the later visi
 before (S3's next pieces: the whole step with the output's mix and the LM head).
 """
 
-import math
 import os
 from types import SimpleNamespace
 from typing import Self
@@ -75,7 +74,6 @@ from artlite.decode.attn import (
     M_AFULL,
     Attn,
     ink_rel,
-    score_bits,
 )
 from artlite.decode.attn_overlay import AttentionOverlay, CacheKind, CacheUse
 from artlite.decode.design import BLEND_OBJECTS
@@ -498,9 +496,6 @@ class InklingOverlay(AttentionOverlay):
             gu, dn = img.region(L, f"exp_gu{u}"), img.region(L, f"exp_dn{u}")
             out.append((off[u], n // 128, gu.n_t + dn.n_t, UNIT_KINDS.index(n)))
         return np.array(out, np.int32)
-
-    def _attention_scale(self, L: int) -> tuple[int, int]:
-        return score_bits(1 / math.sqrt(self.hd))
 
     def _load_attention(self, L: int) -> None:
         """(and Inkling's: the F_ATT objects' words of the layer's kind and extent, the clip scales after their payload,

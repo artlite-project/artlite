@@ -42,7 +42,6 @@ and the top 64 of them plus ``head . b_ho`` (a static bias per token, ``static_b
 mainline form: ``Screen.exact`` of h_i plus the candidate's ``markov_w2`` row times the latent and its bias); S5's
 measurement: the same drafts as the whole vocabulary's (2.18 vs 2.20 accepted of 7)."""
 
-import math
 import time
 from collections.abc import Callable
 
@@ -52,7 +51,7 @@ from ml_dtypes import bfloat16
 from artlite import _native
 from artlite.decode import kv
 from artlite.decode import phases as mp
-from artlite.decode.attn import Attn, rope_tables, score_bits
+from artlite.decode.attn import Attn, rope_tables
 from artlite.decode.attn_overlay import AttentionOverlay, CacheKind, CacheUse
 from artlite.decode.model import InputRegion
 from artlite.decode.protocol import (
@@ -262,9 +261,6 @@ class DSparkOverlay(AttentionOverlay):
         super()._load()
         for L in self.layers:
             self._load_attention(L + INJ)
-
-    def _attention_scale(self, L: int) -> tuple[int, int]:
-        return score_bits(1 / math.sqrt(self.hd))
 
     def _qk_weights(self, L: int) -> dict[str, np.ndarray]:
         """(a block's q_norm, k_norm; an injection's k: attn_k_ctx_norm)"""

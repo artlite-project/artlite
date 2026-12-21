@@ -29,12 +29,14 @@ over each sequence's caches.
 
 What a model supplies: its ``phases`` and their flags (``_flags``), the layout of its buffers (``_plan``: with
 ``_plan_caches`` and, for post-norm models, ``_plan_headers``), its GEMV outputs (``_outputs``), what the attention
-objects hold (``_attention_scale``, ``_qk_weights``, ``_load_layer`` for other layers), the sub-steps (``subs``,
-``_kind_subs``), the RoPE tables of a kind (``_rope``) and the overlay's own words in the token objects
-(``_token_words``).
+objects hold (``_qk_weights``, ``_load_layer`` for other layers), the RoPE tables of a kind (``_rope``) and the
+overlay's own words in the token objects (``_token_words``). Defaults that a model of another shape overrides: the
+score scale (``_attention_scale``), the sub-steps (``subs``, ``_kind_subs``: one head dim), the phase that reads a
+layer's input (``_input``), a step's x from the host (``step``, ``_write_step``) and ``hidden``.
 """
 
 import itertools
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import ClassVar
@@ -42,7 +44,7 @@ from typing import ClassVar
 import numpy as np
 from ml_dtypes import bfloat16
 
-from ..gguf_model import GGUFFile
+from ..gguf_model import GGUFFile, tensor_f32
 from ..operators.design import COLS
 from ..overlay import Sequence, Transaction, WeightBuffer
 from . import kv
@@ -63,6 +65,7 @@ from .attn import (
     M_TOK_NA,
     Attn,
     U,
+    score_bits,
 )
 from .model import CacheRows, InputRegion, ModelOverlay, Snapshot
 from .protocol import (
@@ -80,6 +83,7 @@ from .protocol import (
     SLOTS,
     XB,
     XPAY,
+    interleave,
     packed_slots,
 )
 from .step import (
@@ -163,6 +167,7 @@ class AttentionOverlay(ModelOverlay):
         super().__init__(gguf, layers=layers, vocab=vocab, weights=weights, image=image, sequences=sequences)
         self.G = self.kp + 1  # (cache objects per group)
         self.at: Attn
+        self.hd: int
         self.kinds: tuple[CacheKind, ...]
         self.uses: dict[int, CacheUse]
         self.q_heads: int
@@ -190,6 +195,10 @@ class AttentionOverlay(ModelOverlay):
     def phases(self, lm: bool = True) -> list[tuple[int, str]]:
         """The step's phases in order (``lm`` False: without the LM head)."""
         raise NotImplementedError
+
+    def _input(self, L: int) -> tuple[int, str]:
+        """The phase that reads layer L's input (L = -1: the LM head)."""
+        return (-1, "lm") if L < 0 else (L, "qkv")
 
     def _plan_caches(self, own: list[int], *, pad: int) -> None:
         """The caches of the own-cache layers ``own`` in KV, their rings after them, then ``pad`` bytes (the prefill's slices
@@ -277,12 +286,16 @@ class AttentionOverlay(ModelOverlay):
 
     def _attention_scale(self, L: int) -> tuple[int, int]:
         """The score constant of layer L's attention (bf16 hi, lo bits: ``decode.attn.score_bits``)."""
-        raise NotImplementedError
+        return score_bits(1 / math.sqrt(self.hd))
 
     def _qk_weights(self, L: int) -> dict[str, np.ndarray]:
         """The q / k norms' weights of layer L (hd fp32 as bytes, "q" and "k"), after the payloads the qkv drains write:
         q_norm after a q object's heads, k_norm after a K / V object's [K | V]; none: {}."""
         return {}
+
+    def _qk_norms(self, L: int) -> dict[str, np.ndarray]:
+        """``_qk_weights`` of norms with a weight per dim (``attn_q_norm``, ``attn_k_norm``)."""
+        return {n: tensor_f32(self.gguf, f"blk.{L}.attn_{n}_norm.weight").view(np.uint8) for n in ("q", "k")}
 
     def _sinks(self, L: int, h: int) -> np.ndarray | None:
         """(``Attn.sinks``) The sinks of KV head h's query heads in layer L times log2 e (fp32), after a q object's heads
@@ -476,6 +489,10 @@ class AttentionOverlay(ModelOverlay):
         assert len(out) <= U, (p, S)
         return out
 
+    def subs(self, p: int, S: int) -> tuple:
+        """The sub-steps of a step of S slots at p (``_substeps``: every cache kind has head dim ``hd``)."""
+        return self._substeps(p, S, self.hd)
+
     def _join(self, parts: tuple[Part, ...]) -> tuple:
         """(a model whose ``subs`` are every kind's: each part's from its first slot on, a sequence per sub-step)"""
         out, a0 = [], 0
@@ -667,6 +684,37 @@ class AttentionOverlay(ModelOverlay):
             at = np.concatenate([t.fills.at, t.parts.at, t.tails.at, t.recs.at, self._more_bds(st)]).astype(np.int64)
             st.lines = np.unique((4 * (at[:, None] + np.arange(3))) & ~63)
         return st.lines
+
+    # ------------------------------------------------------------------
+    # Run
+    # ------------------------------------------------------------------
+
+    def step(self, x: np.ndarray, position: int | tuple[Part, ...], *, logits: bool = True) -> np.ndarray | None:
+        """One step of S = len(x) <= 4 token slots: x (S, hidden) the embeddings at positions position .. position + S
+        - 1 of the selected sequence (the positions before are cached), or of several sequences' slots: ``position``
+        their parts (``decode.step.Part``: x's rows in the parts' order, each sequence's rows at that sequence's next
+        positions). Returns the logits (S, vocab) bf16 (a view of the NPU's buffer, valid until the next step), or
+        without ``logits`` None (only the model's states are updated)."""
+        x = np.asarray(x, np.float32).reshape(-1, self.H)
+        S = x.shape[0]
+        assert 1 <= S <= SLOTS
+        if self._metas_s != (S, self.start):
+            self._metas(S)
+        self._write_step(x, S)
+        return self._run(S, position, logits)
+
+    def _write_step(self, x: np.ndarray, S: int) -> np.ndarray | None:
+        """A step's x from the host: the slots' residual slices (``_write_loadr``) and the first phase's input, returned
+        as written (``protocol.interleave``, as bytes)."""
+        self._write_loadr(x)
+        xi = interleave(x, packed_slots(S)).view(np.uint8).reshape(-1)
+        self._write_input(self.inp[self.phases()[0]][0], xi)
+        return xi
+
+    def hidden(self, L: int = -1, slot: int = 0) -> np.ndarray:
+        """The residual stream that layer L's qkv phase (-1: the LM head) read in the last step, of a slot (its bf16
+        copy, as fp32)."""
+        return self._read_input(self.inp[self._input(L)][0], slot, self.H)
 
     # ------------------------------------------------------------------
     # Readbacks

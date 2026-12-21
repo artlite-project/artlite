@@ -49,13 +49,12 @@ the tokens per second. At 16K positions they take 35.1 / 110.7 ms vs. 17.7 / 51.
 sequence makes a separate pass over its caches.
 """
 
-import math
 
 import numpy as np
 
 from artlite.decode import gemv
 from artlite.decode import phases as mp
-from artlite.decode.attn import Attn, rope_tables, score_bits
+from artlite.decode.attn import Attn, rope_tables
 from artlite.decode.attn_overlay import AttentionOverlay, CacheKind, CacheUse
 from artlite.decode.design import ROT_GROUP
 from artlite.decode.model import InputRegion, paged_formats
@@ -72,12 +71,11 @@ from artlite.decode.protocol import (
     META,
     SLOTS,
     XB,
-    interleave,
     packed_slots,
 )
 from artlite.decode.rotated import RotatedOverlay
 from artlite.decode.screen import Screen
-from artlite.decode.step import Part, StepPlan
+from artlite.decode.step import StepPlan
 from artlite.decode.vring import PAIR
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import LlamaConfig
@@ -262,15 +260,9 @@ class LlamaOverlay(RotatedOverlay, AttentionOverlay):
     # Load
     # ------------------------------------------------------------------
 
-    def _attention_scale(self, L: int) -> tuple[int, int]:
-        return score_bits(1 / math.sqrt(self.hd))
-
     def _qk_weights(self, L: int) -> dict[str, np.ndarray]:
         """(Qwen3's q / k norms: per dim weights)"""
-        if not self.cfg.qk_norm:
-            return {}
-        return {n: np.asarray(self.gguf.tensor(f"blk.{L}.attn_{n}_norm.weight").dequantize(), np.float32).reshape(-1)
-                .view(np.uint8) for n in ("q", "k")}
+        return self._qk_norms(L) if self.cfg.qk_norm else {}
 
     # ------------------------------------------------------------------
     # The transaction of a step
@@ -303,9 +295,6 @@ class LlamaOverlay(RotatedOverlay, AttentionOverlay):
     # The per-step words
     # ------------------------------------------------------------------
 
-    def subs(self, p: int, S: int) -> tuple[tuple[int, int], ...]:
-        return self._substeps(p, S, self.hd)
-
     def _rope(self, kind: int, positions: list[int]) -> np.ndarray:
         return rope_tables(self.inv_freq, positions, self.hd // 2)
 
@@ -313,31 +302,12 @@ class LlamaOverlay(RotatedOverlay, AttentionOverlay):
     # Run
     # ------------------------------------------------------------------
 
-    def step(self, x: np.ndarray, position: int | tuple[Part, ...], *, logits: bool = True) -> np.ndarray | None:
-        """One step of S = len(x) <= 4 token slots: x (S, hidden) the embeddings at positions position .. position + S
-        - 1 of the selected sequence (the positions before are cached), or of several sequences' slots: ``position``
-        their parts (``decode.step.Part``: x's rows in the parts' order, each sequence's rows at that sequence's next
-        positions). Returns the logits (S, vocab) bf16 (a view of the NPU's buffer, valid until the next step), or
-        without ``logits`` None (only the caches are updated)."""
-        x = np.asarray(x, np.float32).reshape(-1, self.H)
-        S = x.shape[0]
-        assert 1 <= S <= SLOTS
-        if self._metas_s != (S, self.start):
-            self._metas(S)
+    def _write_step(self, x: np.ndarray, S: int) -> np.ndarray | None:
+        """(PARO: the first phase's inputs are rot_in's copies of the residual, so the slices only)"""
+        if not self.paro:
+            return super()._write_step(x, S)
         self._write_loadr(x)
-        if not self.paro:  # (PARO: rot_in's copies of the residual)
-            self._write_input(self.inp[(self.layers[0], "qkv")][0], interleave(x, packed_slots(S)).view(np.uint8).reshape(-1))
-        return self._run(S, position, logits)
-
-    def hidden(self, L: int = -1, slot: int = 0) -> np.ndarray:
-        """The residual stream that layer L's qkv phase (-1: the LM head) read in the last step, of a slot (its bf16
-        copy, as fp32)."""
-        return self._read_input(self.inp[(L, "lm" if L < 0 else "qkv")][0], slot, self.H)
-
-    def attn_out(self, L: int, slot: int = 0) -> np.ndarray:
-        """The attention's output o (heads hd) of layer L in the last step, of a slot (bf16 values, fp32)."""
-        rg = self._o_inputs(L)[0]
-        return self._read_input(rg, slot, rg.K)
+        return None
 
 
 __all__ = ["KV_PAD", "LlamaOverlay", "check_formats"]

@@ -46,7 +46,7 @@ import numpy as np
 
 from artlite.decode import gemv
 from artlite.decode import phases as mp
-from artlite.decode.attn import Attn, rope_tables, score_bits
+from artlite.decode.attn import Attn, rope_tables
 from artlite.decode.attn_overlay import AttentionOverlay, CacheKind, CacheUse
 from artlite.decode.head import HeadView
 from artlite.decode.model import InputRegion
@@ -61,10 +61,8 @@ from artlite.decode.protocol import (
     SLOTS,
     XB,
     XPAY,
-    interleave,
-    packed_slots,
 )
-from artlite.decode.step import Part, StepPlan
+from artlite.decode.step import StepPlan
 from artlite.decode.vring import PAIR
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import FlintConfig
@@ -154,10 +152,6 @@ class FlintOverlay(AttentionOverlay):
     def _flags(self, L: int, name: str) -> int:
         return FLAGS[name]
 
-    def _input(self, L: int) -> tuple[int, str]:
-        """The phase that reads layer L's input (L = -1: the LM head)."""
-        return (-1, "lm") if L < 0 else (L, "qkv")
-
     def _next(self, L: int) -> tuple[int, str]:
         """The phase that reads layer L's output."""
         i = self.layers.index(L)
@@ -200,17 +194,13 @@ class FlintOverlay(AttentionOverlay):
         MR.check_route(cdo.values(os.path.dirname(self.op.program.insts_path)), range(COLS))
         super()._load()
 
-    def _attention_scale(self, L: int) -> tuple[int, int]:
-        return score_bits(1 / math.sqrt(self.hd))
-
     def drafter_view(self) -> HeadView | None:
         """(a DFlash2 drafter's head: the first ``draft_cols`` rows of each column of the LM region)"""
         return HeadView(self.image, self.image.draft_cols) if self.image.draft_cols else None
 
     def _qk_weights(self, L: int) -> dict[str, np.ndarray]:
         """(the q / k norms' weights per dim)"""
-        return {n: np.asarray(self.gguf.tensor(f"blk.{L}.attn_{n}_norm.weight").dequantize(), np.float32).reshape(-1)
-                .view(np.uint8) for n in ("q", "k")}
+        return self._qk_norms(L)
 
     def _sinks(self, L: int, h: int) -> np.ndarray:
         """(KV head h's query heads 8 h .. 8 h + 7: their sinks times log2 e)"""
@@ -278,45 +268,17 @@ class FlintOverlay(AttentionOverlay):
     # The per-step words
     # ------------------------------------------------------------------
 
-    def subs(self, p: int, S: int) -> tuple[tuple[int, int], ...]:
-        """(both kinds: one head dim)"""
-        return self._substeps(p, S, self.hd)
-
     def _rope(self, kind: int, positions: list[int]) -> np.ndarray:
         kn = KINDS[kind]
         return rope_tables(self.inv_freq[kn], positions, self.cfg.rot(kn))
 
     # ------------------------------------------------------------------
-    # Run
+    # Readbacks
     # ------------------------------------------------------------------
-
-    def step(self, x: np.ndarray, position: int | tuple[Part, ...], *, logits: bool = True) -> np.ndarray | None:
-        """One step of S = len(x) <= 4 token slots: x (S, hidden) the embeddings at positions position .. position + S
-        - 1 of the selected sequence (the positions before are cached), or of several sequences' slots: ``position``
-        their parts (``decode.step.Part``: x's rows in the parts' order, each sequence's rows at that sequence's next
-        positions). Returns the logits (S, vocab) bf16 (a view of the NPU's buffer, valid until the next step), or
-        without ``logits`` None (only the caches are updated)."""
-        x = np.asarray(x, np.float32).reshape(-1, self.H)
-        S = x.shape[0]
-        assert 1 <= S <= SLOTS
-        if self._metas_s != (S, self.start):
-            self._metas(S)
-        self._write_loadr(x)
-        self._write_input(self.inp[(self.layers[0], "qkv")][0], interleave(x, packed_slots(S)).view(np.uint8).reshape(-1))
-        return self._run(S, position, logits)
-
-    def hidden(self, L: int = -1, slot: int = 0) -> np.ndarray:
-        """The residual stream that layer L's qkv phase (-1: the LM head) read in the last step, of a slot (its bf16
-        copy, as fp32)."""
-        return self._read_input(self.inp[self._input(L)][0], slot, self.H)
 
     def ffn_in(self, L: int, slot: int = 0) -> np.ndarray:
         """The residual stream after layer L's attention (its FFN's input, bf16 as fp32) in the last step, of a slot."""
         return self._read_input(self.inp[(L, "moe_in" if self.cfg.moe_layer(L) else "gate_up")][0], slot, self.H)
-
-    def attn_out(self, L: int, slot: int = 0) -> np.ndarray:
-        """The attention's output o (heads hd) of layer L in the last step, of a slot (bf16 values, fp32)."""
-        return np.concatenate([self._read_input(rg, slot, rg.K) for rg in self.inp[(L, "o")]])
 
 
 __all__ = ["KV_PAD", "WRAP", "FlintOverlay"]

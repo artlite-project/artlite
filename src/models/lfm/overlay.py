@@ -50,7 +50,7 @@ of one of its sequence, bit for bit.
 import numpy as np
 from ml_dtypes import bfloat16
 
-from artlite.decode.attn import Attn, rope_tables, score_bits
+from artlite.decode.attn import Attn, rope_tables
 from artlite.decode.attn_overlay import AttentionOverlay, CacheKind, CacheUse
 from artlite.decode.model import InputRegion, Snapshot
 from artlite.decode.protocol import (
@@ -185,13 +185,9 @@ class LfmOverlay(AttentionOverlay):
         else:
             self._load_attention(L)
 
-    def _attention_scale(self, L: int) -> tuple[int, int]:
-        return score_bits(1 / np.sqrt(self.hd))
-
     def _qk_weights(self, L: int) -> dict[str, np.ndarray]:
         """(the q / k norms' weights per dim)"""
-        return {n: np.asarray(self.gguf.tensor(f"blk.{L}.attn_{n}_norm.weight").dequantize(), np.float32).reshape(-1)
-                .view(np.uint8) for n in ("q", "k")}
+        return self._qk_norms(L)
 
     def _load_conv(self, L: int) -> None:
         """A conv layer's regions of every sequence: the first object's metadata (F_CONV: the other cores skip the pass),
@@ -402,28 +398,15 @@ class LfmOverlay(AttentionOverlay):
                     kv[a:a + n] = 0
                     self.dev.flush("KV", a, n)
 
-    def step(self, x: np.ndarray, position: int | tuple[Part, ...], *, logits: bool = True) -> np.ndarray | None:
-        """One step of S = len(x) <= 4 token slots: x (S, hidden) the embeddings at positions position .. position + S
-        - 1 of the selected sequence (the positions before are cached), or of several sequences' slots: ``position``
-        their parts (``decode.step.Part``: x's rows in the parts' order, each sequence's rows at that sequence's next
-        positions). Returns the logits (S, vocab) bf16 (a view of the NPU's buffer, valid until the next step), or
-        without ``logits`` None (only the caches and histories are updated)."""
-        x = np.asarray(x, np.float32).reshape(-1, self.H)
-        S = x.shape[0]
-        assert 1 <= S <= SLOTS
-        if self._metas_s != (S, self.start):
-            self._metas(S)
-        act = self.dev.view("ACT")
-        self._write_loadr(x)
+    def _write_step(self, x: np.ndarray, S: int) -> np.ndarray | None:
+        """(and x in the first header's r slots)"""
+        xi = super()._write_step(x, S)
         sp = packed_slots(S)
-        xi = interleave(x, sp).view(np.uint8).reshape(-1)
-        first = self.phases()[0]
-        self._write_input(self.inp[first][0], xi)  # (the first layer's input: a plain one)
-        h0 = self.inp[self.first_header][0].off + XB + XPAY  # (the first header's r slots: x)
-        hx = act[h0:h0 + 4 * sp * self.H].reshape(self.H // 8, 2, 16 * sp)
+        h0 = self.inp[self.first_header][0].off + XB + XPAY
+        hx = self.dev.view("ACT")[h0:h0 + 4 * sp * self.H].reshape(self.H // 8, 2, 16 * sp)
         hx[:, 1] = xi.reshape(self.H // 8, 16 * sp)
         self.dev.flush("ACT", h0, 4 * sp * self.H)
-        return self._run(S, position, logits)
+        return xi
 
     def snapshot(self, position: int) -> Snapshot:
         """(and the conv histories: each region's rows, the last step's position and slots, ``conv_at``)"""
