@@ -56,6 +56,7 @@ dev = [
     "scikit-build-core>=0.11",  # the rebuild without build isolation (docs/install.md)
     "nanobind==3.1.0",  # the same as [build-system]'s
     "torch>=2.11.0",  # the tests' CPU references (production code runs on numpy and ml_dtypes)
+    "psutil>=7.0",  # the design dump's memory per test (tests/conftest.py)
 ]
 
 [tool.scikit-build]

@@ -1,10 +1,12 @@
 import contextlib
 import hashlib
+import itertools
 import json
 import os
 import shutil
 import sys
 import threading
+import time
 from typing import TYPE_CHECKING
 
 import pytest
@@ -27,6 +29,8 @@ if shadows := [p for p in ("artlite", "models") if os.path.exists(os.path.join(_
     raise RuntimeError(f"tests/ has a module named like a src package: {shadows}")
 
 if TYPE_CHECKING:
+    import psutil
+
     from artlite.vision.device import VisionDevice
 
 
@@ -41,7 +45,8 @@ def pytest_addoption(parser: pytest.Parser) -> None:
                           "check that a refactoring leaves the designs unchanged. The tests run in "
                           "ARTLITE_COMPILE_JOBS processes.")
     parser.addoption("--dump-shard", metavar="PATH", default=None,
-                     help="(internal) one process of a --dump-designs run: its tests' seconds into PATH")
+                     help="(internal) one process of a --dump-designs run: its tests' seconds and peak memory into "
+                          "PATH")
 
 
 @pytest.fixture(scope="module")
@@ -197,12 +202,13 @@ def _chunks(ids: list[str], n: int, seconds: dict[str, float] | None = None) -> 
     return sorted(chunks, key=lambda c: -sum(cost[i] for i in c))
 
 
-def _test_seconds() -> dict[str, float]:
-    """The tests' seconds in the last --dump-designs runs (``dump_seconds.json`` in the cache's common directory: a
-    test's rendering, what its planning takes too)."""
+def _test_record(name: str) -> dict[str, float]:
+    """A record of the tests in the last --dump-designs runs (``dump_<name>.json`` in the cache's common directory):
+    ``seconds`` (a test's rendering, what its planning takes too) or ``memory`` (its process's peak while it ran,
+    ``_held``)."""
     from artlite import cache
 
-    with contextlib.suppress(OSError, ValueError), open(cache.common("dump_seconds.json")) as f:
+    with contextlib.suppress(OSError, ValueError), open(cache.common(f"dump_{name}.json")) as f:
         return json.load(f)
     return {}
 
@@ -226,8 +232,8 @@ def pytest_collection_finish(session: pytest.Session) -> None:
 
     ids = [item.nodeid for item in session.items if not evaluate_skip_marks(item)]
     if ids:
-        _precompiler.append(parallel_compile.Precompiler(
-            [_pytest_cmd(c) for c in _chunks(ids, parallel_compile.jobs(), _test_seconds())], cwd=str(config.rootpath)))
+        chunks = _chunks(ids, parallel_compile.jobs(), _test_record("seconds"))
+        _precompiler.append(parallel_compile.Precompiler([_pytest_cmd(c) for c in chunks], cwd=str(config.rootpath)))
 
 
 def pytest_sessionfinish(session: pytest.Session) -> None:
@@ -235,13 +241,25 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
         pre.close()
     if _dump_failed:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
-    if path := session.config.getoption("--dump-shard"):
-        with open(path, "w") as f:
-            json.dump(_shard_seconds, f)
+    if _shard.path:
+        _shard.sample()
+        _shard.write()
+
+
+def pytest_runtest_logstart(nodeid: str, location: tuple[str, int | None, str]) -> None:
+    _shard.test = nodeid
+    _shard.sample()
+
+
+def pytest_runtest_logfinish(nodeid: str, location: tuple[str, int | None, str]) -> None:
+    _shard.sample()
+    _shard.test = ""
 
 
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
-    _shard_seconds[report.nodeid] = _shard_seconds.get(report.nodeid, 0.0) + report.duration
+    with _shard.lock:
+        seconds = _shard.record["seconds"]
+        seconds[report.nodeid] = seconds.get(report.nodeid, 0.0) + report.duration
 
 
 def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
@@ -266,63 +284,122 @@ _dump_state: dict[str, object] = {"test": "", "lock": threading.Lock()}
 _dump_failed: list[str] = []  # (the processes of a --dump-designs run that failed: their output's end)
 _dump_runs: list[int] = []  # (tests, processes)
 _dump_slow: list[tuple[float, str, str, int]] = []  # (seconds, first test, last test, tests) of its slowest processes
-_shard_seconds: dict[str, float] = {}  # (a process of a --dump-designs run: its tests' seconds)
+
+# (--dump-designs) the memory the processes leave free at their estimated peaks, the memory below which every one is
+# stopped, and a test's peak where no earlier run measured it (bytes)
+_DUMP_LEFT, _DUMP_MIN_FREE, _DUMP_TEST_MEMORY = 8 << 30, 4 << 30, 1 << 30
 
 
-# (--dump-designs) the memory a process starts with at least, and below which every one is stopped (bytes)
-_DUMP_START_FREE, _DUMP_MIN_FREE = 8 << 30, 4 << 30
+def _held(proc: "psutil.Process") -> int:
+    """The memory a process and its descendants (render processes, tools) hold that the system cannot drop: their
+    anonymous pages (Linux: the resident set less the pages it shares with files), private bytes (Windows), or their
+    resident set (elsewhere)."""
+    import psutil
+
+    total = 0
+    for p in [proc, *proc.children(recursive=True)]:
+        with contextlib.suppress(psutil.Error):
+            m = p.memory_info()
+            total += m.rss - m.shared if sys.platform == "linux" else m.private if sys.platform == "win32" else m.rss
+    return total
 
 
-def _mem_available() -> int:
-    """MemAvailable (bytes; where /proc/meminfo is missing: unbounded)."""
-    with contextlib.suppress(OSError, ValueError), open("/proc/meminfo") as f:
-        for line in f:
-            if line.startswith("MemAvailable:"):
-                return int(line.split()[1]) << 10
-    return 1 << 62
+class _Shard:
+    """(A process of a --dump-designs run) its tests' seconds and peak memory (``_held``, sampled four times a second and
+    at each test's start and end), written to its ``--dump-shard`` file every 2 s and at its end: a process stopped on
+    low memory leaves the record of its tests so far, the running one's peak too."""
+
+    def __init__(self) -> None:
+        self.path: str | None = None
+        self.proc: psutil.Process | None = None
+        self.test = ""
+        self.record: dict[str, dict[str, float]] = {"seconds": {}, "memory": {}}
+        self.lock = threading.Lock()
+
+    def start(self, path: str) -> None:
+        import psutil
+
+        def run() -> None:
+            for k in itertools.count(1):
+                time.sleep(0.25)
+                self.sample()
+                if k % 8 == 0:
+                    self.write()
+
+        self.path, self.proc = path, psutil.Process()
+        threading.Thread(target=run, name="dump-shard", daemon=True).start()
+
+    def sample(self) -> None:
+        if self.proc is None:
+            return
+        held = _held(self.proc)
+        with self.lock:
+            if test := self.test:
+                memory = self.record["memory"]
+                memory[test] = max(memory.get(test, 0), held)
+
+    def write(self) -> None:
+        assert self.path is not None
+        with self.lock:
+            with open(self.path + ".tmp", "w") as f:
+                json.dump(self.record, f)
+            os.replace(self.path + ".tmp", self.path)
+
+
+_shard = _Shard()
 
 
 def _dump_in_processes(session: pytest.Session, out: str) -> None:
     """--dump-designs in ARTLITE_COMPILE_JOBS processes at a time (rendering runs on one thread per process: aie.iron is
     not thread-safe), each a contiguous chunk of the selected tests, all dumping into ``out``; the tests here are then
-    skipped. The chunks take about equal time by the tests' seconds in the last runs (``_test_seconds``:
-    ``test_app_designs`` builds a whole app per test), the longest first. Each chunk's test ids stay in
+    skipped. The chunks take about equal time by the tests' seconds in the last runs (``_test_record``:
+    ``test_app_designs`` builds a whole app per test), the longest first. A chunk starts once its peak (its tests'
+    largest in the last runs, ``_Shard``) and the running chunks' fit in the memory free at the start less
+    ``_DUMP_LEFT``; one always runs. Each chunk's test ids stay in
     ``out/shards/<k>.txt`` until its process passes: a chunk that failed, or a run that a crash or a reboot stopped,
     leaves the ids to rerun (pytest's ``@FILE`` arguments), on the disk with the dump."""
     import subprocess
     import tempfile
-    import time
 
     from _pytest.skipping import evaluate_skip_marks
 
-    from artlite import cache
+    from artlite import cache, portable
 
-    seconds = _test_seconds()
+    seconds, memory = _test_record("seconds"), _test_record("memory")
     ids = [item.nodeid for item in session.items if not evaluate_skip_marks(item)]
     chunks = _chunks(ids, 3 * parallel_compile.jobs(), seconds)  # (more chunks than processes: estimates miss)
+    peak = [max(memory.get(i, _DUMP_TEST_MEMORY) for i in chunk) for chunk in chunks]
     shards = os.path.join(out, "shards")
     shutil.rmtree(shards, ignore_errors=True)
     os.makedirs(shards)
     for k, chunk in enumerate(chunks):  # (every chunk listed before any starts: a stopped run leaves them all)
         with open(os.path.join(shards, f"{k}.txt"), "w") as f:
             f.write("\n".join(chunk) + "\n")
-    procs: set[subprocess.Popen] = set()
+    free = portable.available_memory()
+    budget = float("inf") if free is None else free - _DUMP_LEFT
+    procs: dict[int, subprocess.Popen | None] = {}  # (the running chunks' processes; None until it starts)
+    admit = threading.Condition()  # (guards procs)
     low = threading.Event()  # (memory ran short: the processes stopped, the run failed)
 
     def run(k: int) -> tuple[float, str, str, int]:
-        chunk, t0 = chunks[k], time.monotonic()
-        while not low.is_set() and _mem_available() < _DUMP_START_FREE:  # (a process starts with room for it)
-            time.sleep(1)
-        if low.is_set():
-            return 0.0, chunk[0], chunk[-1], 0
-        ids_path = os.path.join(shards, f"{k}.txt")
+        chunk = chunks[k]
+        with admit:
+            while not low.is_set() and procs and sum(peak[j] for j in procs) + peak[k] > budget:
+                admit.wait(1.0)
+            if low.is_set():
+                return 0.0, chunk[0], chunk[-1], 0
+            procs[k] = None
+        t0, ids_path = time.monotonic(), os.path.join(shards, f"{k}.txt")
         with tempfile.TemporaryFile("w+") as log:  # (a file, not a pipe: no reader thread per process)
             p = subprocess.Popen(_pytest_cmd(chunk, "--dump-designs", out, "--dump-shard", os.path.join(shards, f"{k}.json")),
                                  cwd=str(session.config.rootpath), stdin=subprocess.DEVNULL, stdout=log,
                                  stderr=subprocess.STDOUT, text=True)
-            procs.add(p)
+            with admit:
+                procs[k] = p
             code = p.wait()
-            procs.discard(p)
+            with admit:
+                del procs[k]
+                admit.notify_all()
             log.seek(0)
             text = log.read()
         if code in (pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED):
@@ -334,10 +411,12 @@ def _dump_in_processes(session: pytest.Session, out: str) -> None:
     def watch() -> None:  # (the processes render only, no NPU context: stopped where memory runs short, before the
         # machine thrashes: no swap, and the dump may be on a tmpfs)
         while not done.is_set():
-            if _mem_available() < _DUMP_MIN_FREE:
+            if (free := portable.available_memory()) is not None and free < _DUMP_MIN_FREE:
                 low.set()
-                for p in list(procs):
-                    p.kill()
+                with admit:
+                    for p in procs.values():
+                        if p is not None:
+                            p.kill()
                 _dump_failed.append(f"memory below {_DUMP_MIN_FREE >> 30} GB available: the processes were stopped; "
                                     f"rerun with fewer of them ({settings.COMPILE_JOBS.name}) or fewer tests")
                 return
@@ -350,15 +429,18 @@ def _dump_in_processes(session: pytest.Session, out: str) -> None:
     done.set()
     for name in [n for n in os.listdir(shards) if n.endswith(".json")]:
         with contextlib.suppress(OSError, ValueError), open(os.path.join(shards, name)) as f:
-            seconds |= json.load(f)
+            record = json.load(f)
+            seconds |= record["seconds"]
+            memory |= record["memory"]
         os.remove(os.path.join(shards, name))
     with contextlib.suppress(OSError):
         os.rmdir(shards)  # (empty: every chunk passed)
-    path = cache.common("dump_seconds.json")
-    with contextlib.suppress(OSError):
-        with open(path + ".tmp", "w") as f:
-            json.dump(seconds, f)
-        os.replace(path + ".tmp", path)
+    for name, values in (("seconds", seconds), ("memory", memory)):
+        path = cache.common(f"dump_{name}.json")
+        with contextlib.suppress(OSError):
+            with open(path + ".tmp", "w") as f:
+                json.dump(values, f)
+            os.replace(path + ".tmp", path)
     _dump_runs[:] = [len(ids), len(chunks)]
     skip = pytest.mark.skip(reason="--dump-designs: dumped by its processes")
     for item in session.items:
@@ -406,6 +488,8 @@ def pytest_configure(config: pytest.Config) -> None:
     out = config.getoption("--dump-designs")
     if not out:
         return
+    if path := config.getoption("--dump-shard"):
+        _shard.start(path)
     from artlite.operators.base import ArtcOperator
     from artlite.operators.fused.elf import FusedElf
 
