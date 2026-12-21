@@ -1,6 +1,6 @@
-"""What the media encoders' loaders share (``MediaEncoder``: Qwen3-VL's, LFM3-VL's, MiniCPM-V's and LFM3-Audio's
-``NpuVision`` / ``NpuAudio``): the configuration checks of an mmproj, the load of its networks on a vision device, the
-cache of an input's embeddings, and the shared device of several encoders.
+"""What the media encoders' loaders share (``MediaEncoder``: Qwen3-VL's, LFM3-VL's, Inkling 2's, MiniCPM-V's and
+LFM3-Audio's ``NpuVision`` / ``NpuAudio``): the configuration checks of an mmproj, the load of its networks on a vision
+device, the cache of an input's embeddings, and the shared device of several encoders.
 
 An encoder is the mmproj's networks split as ``weights`` (views of the file's tensors), ``accept`` (whether a cached
 state has what this load needs), ``build`` (the networks on a device, restored from a cached state or built; their programs'

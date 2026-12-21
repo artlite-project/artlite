@@ -181,14 +181,6 @@ class Net:
     def keys(self, nb: int) -> Keys:
         return Keys(self.nm.attn(nb), joint=True, dense=True, kv_heads=KVH)
 
-    def rope(self, bd: Builder, lv: TokenLevel, band: int) -> Tensor:
-        """Band b's cos | sin tile (``windows.rope_table``) in the memtile."""
-        t = alloc(bd, lv, HP)
-        rt = lv.ct(HP)
-        bd.ddr(f"{self.nm.p}.rope.{band}", COLS * rt)
-        bd.op(bd.load(f"{self.nm.p}.rope.{band}", t.addr, rt), {})
-        return t
-
     def patch(self, bd: Builder, nb: int, pair: bool = False) -> None:
         """Per band the patch GEMM of the host's integer panels (<p>.pix.b; ``pair``: a video pair's, <p>.pixp.b), RMSNorm
         into panels, the identity GEMM back to C tiles: the residual's bands before layer 0 and their records."""
@@ -305,7 +297,7 @@ class Net:
             n = alloc(bd, lv, C, "pn")
             rms(bd, xb, n, w["ln1"], name=name + ".ln1", rec=rec)
             free(bd, xb)
-            rt = self.rope(bd, lv, b)
+            rt = W.rope_tile(bd, self.nm, lv, HP, b)
             kt, vt = alloc(bd, lv, KVH * HP, "pn"), alloc(bd, lv, KVH * HP, "pn")
             bd.gemm(Gemm(m=64, ntile=1, K=H, N=KVH * HP, x=n.addr, y=kt.addr, out="rope", res=rt.addr, qkn=w["kn"], qkn_n=HD,
                          qkn_eps=EPS, x_np=n.np, y_np=kt.np), w["k"], None, name=name + ".k")
@@ -323,7 +315,7 @@ class Net:
             n = alloc(bd, lv, C, "pn")
             rms(bd, xb, n, w["ln1"], name=name + ".ln1", rec=rec)
             qt = alloc(bd, lv, C, "pn")
-            rt = self.rope(bd, lv, b)
+            rt = W.rope_tile(bd, self.nm, lv, HP, b)
             bd.gemm(Gemm(m=64, ntile=1, K=H, N=C, x=n.addr, y=qt.addr, out="rope", res=rt.addr, qkn=w["qn"], qkn_n=HD,
                          qkn_eps=EPS, x_np=n.np, y_np=qt.np), w["q"], None, name=name + ".q")
             free(bd, n)

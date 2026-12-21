@@ -14,6 +14,7 @@ from artlite.gguf_model import GGUFFile
 from artlite.model_config import ClipConfig, decision_mmproj
 from artlite.operators.design import COLS
 from artlite.vision import layout as L
+from artlite.vision import windows as W
 from artlite.vision.builder import Builder
 from artlite.vision.device import VisionDevice
 from artlite.vision.layers import alloc
@@ -102,7 +103,7 @@ def test_layer(npu: VisionDevice, mm: tuple, size: tuple[int, int], il: int) -> 
         bd.op(bd.load(f"{nm.p}.in.{b}", t.addr, t.nbytes), {})
         x0.store(bd, b, t, ln_records(bd, t, name=f"{nm.p}.in.rec"))
     bd.op({}, {})
-    E.layers(bd, {il: E.layer_weights(get, il)}, nm, nb, range(il, il + 1), kv)
+    W.vit_layers(bd, {il: E.layer_weights(get, il)}, nm, nb, range(il, il + 1), kv, VIT)
     bd.op({}, {})
     host = E.Encoder.__new__(E.Encoder)  # (the image's RoPE tables and key masks: ``Encoder.inputs``)
     host.nm, host.pos, host._inputs, host.vt = nm, get("v.position_embd.weight").numpy(), OrderedDict(), VIT

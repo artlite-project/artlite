@@ -147,7 +147,7 @@ def test_layer(npu: VisionDevice, mm: tuple, size: tuple[int, int], il: int) -> 
     sp = lay.slot_patches().reshape(nb, COLS, 64)
     cb, cc, ct = lay.cls_slot()
     bd = Builder(npu)
-    kv = bd.ddr(f"{nm.p}.kv", kv_bytes(lv, E.keys_of("", vt)))
+    kv = bd.ddr(f"{nm.p}.kv", kv_bytes(lv, W.keys_of("", vt)))
     xr = np.zeros((1 + ph * pw, vt.C), np.float32)
     xr[:, :vt.H] = xin.numpy()
     x0 = Bands(lv, nm.x(il), vt.C)
@@ -160,7 +160,7 @@ def test_layer(npu: VisionDevice, mm: tuple, size: tuple[int, int], il: int) -> 
         bd.op(bd.load(f"{nm.p}.in.{b}", t.addr, t.nbytes), {})
         x0.store(bd, b, t, ln_records(bd, t, name=f"{nm.p}.in.rec", C=vt.C))
     bd.op({}, {})
-    E.layers(bd, {il: w[il]}, nm, nb, range(il, il + 1), kv, vt)
+    W.vit_layers(bd, {il: w[il]}, nm, nb, range(il, il + 1), kv, vt)
     bd.op({}, {})
     for n, d in _host(mm, nm).inputs(lay, px).items():
         if n.startswith((f"{nm.p}.rope", f"{nm.p}.attn")):

@@ -52,18 +52,16 @@ from artlite.operators.design import COLS
 from artlite.vision import windows as W
 from artlite.vision.builder import Builder
 from artlite.vision.device import VisionDevice
-from artlite.vision.layers import Tensor, alloc, free, gemm, ln_rec
+from artlite.vision.layers import alloc, free, gemm, ln_rec
 from artlite.vision.ops import Apply
 from artlite.vision.program import ProgramStore
 from artlite.vision.seq import ColOps, MemTask
 from artlite.vision.vit import (
     Bands,
-    Keys,
     Vit,
     blocks4,
     folded_patch,
     kv_bytes,
-    layer_bands,
     ln_records,
     pad,
     pad_heads,
@@ -77,7 +75,6 @@ from .host import PATCH, TOKEN_PX
 PIX, ONE, KP = 3 * PATCH * PATCH, 3 * PATCH * PATCH, 1216  # (a patch's inputs (c, ky, kx); the constant input 1 in a
 # dedicated bfp16 block; the panels' K: whole k-tiles)
 FOLD_A = 1 / 127.5  # (the pixels' scale in the folded patch weights: ``vit.folded_patch``)
-UPC, DNC = 960, 640  # (the MLP's output chunks: mm.1's (3 passes a row), mm.2's (2))
 PIECE_COST = (1.6, 0.15)  # (a layer ~1.6 nb + 0.15 nb^2 ms: ``windows.piece_layers``)
 THETA = 10000.0
 
@@ -85,13 +82,6 @@ THETA = 10000.0
 def tower(hidden: int, heads: int, ffn: int, eps: float) -> Vit:
     """The widths of an Inkling 2 tower (NotImplementedError: one the overlay does not run)."""
     return Vit.of(hidden, heads, ffn, eps, gelu="gelu_erf")
-
-
-def merger(vt: Vit) -> W.Merger:
-    """The final merger of a tower: mm.1's 4 x H outputs in chunks of UPC (and the rest: whole passes), no norm."""
-    fup = -(-4 * vt.H // 320) * 320
-    return W.Merger(H=vt.H, C=vt.C, eps=vt.EPS, up=(UPC,) * (fup // UPC) + ((fup % UPC,) if fup % UPC else ()), dn=DNC,
-                    norm=False)
 
 
 def rope_index(heads: range, hd: int, hp: int) -> np.ndarray:
@@ -202,7 +192,7 @@ def weights(get: Callable[[str], Wt | np.ndarray], layers: int, proj: int, vt: V
     (zero) biases; "pos" (the 32 x 32 position embedding, float32), "cls" (the class token's row, C), "sums"
     (``patch_sums``); "layers", "proj", "vit" (the widths). Matrices as ``get`` gives them (``weights.Wt``: views of
     the file), never materialized."""
-    md, C = merger(vt), vt.C
+    md, C = W.vit_merger(vt, norm=False), vt.C
     vec = lambda n: values(get(n)).reshape(-1)
     wp = values(get("v.patch_embd.weight")).astype(np.float64).reshape(vt.H, 3, PATCH, PATCH)
     w: dict = {"patch": computed("inkling2v.patch", folded_patch([wp.reshape(vt.H, PIX)], c=C, kp=KP, one=ONE)),
@@ -220,11 +210,6 @@ def weights(get: Callable[[str], Wt | np.ndarray], layers: int, proj: int, vt: V
 def layers_per_piece(nb: int, layers: int = 23) -> int:
     """Layers of a dispatch at nb bands (``windows.piece_layers``)."""
     return W.piece_layers(nb, layers, PIECE_COST)
-
-
-def keys_of(name: str, vt: Vit, **kw: object) -> Keys:
-    """A level's attention keys (one dense joint sequence) of the tower's heads."""
-    return Keys(name, joint=True, dense=True, heads=vt.HEADS, **kw)
 
 
 def patch_embed(bd: Builder, w: dict, nm: Names, nb: int, vt: Vit) -> None:
@@ -252,22 +237,6 @@ def patch_embed(bd: Builder, w: dict, nm: Names, nb: int, vt: Vit) -> None:
         out.store(bd, b, x, ln_records(bd, x, name=f"{nm.p}.x0", C=C))
 
 
-def layers(bd: Builder, w: dict, nm: Names, nb: int, il: range, kv: int, vt: Vit) -> None:
-    """Layers ``il`` on nb bands (the residual from image x(il[0]) to x(il[-1] + 1))."""
-    lv = level(nb)
-    keys = keys_of(nm.attn(nb), vt)
-    rt = lv.ct(vt.HP)
-
-    def rope(b_: Builder, band: int) -> Tensor:
-        t = alloc(b_, lv, vt.HP)
-        b_.ddr(f"{nm.p}.rope.{band}", COLS * rt)
-        b_.op(b_.load(f"{nm.p}.rope.{band}", t.addr, rt), {})
-        return t
-    for i in il:
-        layer_bands(bd, w[i], nm.layer(i), Bands(lv, nm.x(i), vt.C), Bands(lv, nm.x(i + 1), vt.C), kv_ddr=kv, keys=keys,
-                    park=lambda b: f"{nm.p}.park", rope=rope, vt=vt)
-
-
 class Encoder(W.WindowEncoder):
     """The encoder (module docstring) as dispatches on a VisionDevice (``windows.WindowEncoder``)."""
 
@@ -281,7 +250,7 @@ class Encoder(W.WindowEncoder):
         (``WindowEncoder``)."""
         self.vt = w["vit"]
         super().__init__(npu, w, max_bands=max_bands, name=name, state=state, store=store,
-                         kv_bytes=kv_bytes(level(max_bands), keys_of("", self.vt)))
+                         kv_bytes=kv_bytes(level(max_bands), W.keys_of("", self.vt)))
 
     def layout(self, px: np.ndarray, two: bool = False) -> Layout:
         """(an image's pixels of any size: padded to whole merged tokens, a class token)"""
@@ -292,10 +261,10 @@ class Encoder(W.WindowEncoder):
         patch_embed(bd, self.w, self.nm, nb, self.vt)
 
     def layers(self, bd: Builder, nb: int, il: range) -> None:
-        layers(bd, self.w, self.nm, nb, il, self.kv, self.vt)
+        W.vit_layers(bd, self.w, self.nm, nb, il, self.kv, self.vt)
 
     def final(self, bd: Builder, nb: int) -> None:
-        W.merger(bd, self.w, self.nm, nb, self.nl, merger(self.vt))
+        W.merger(bd, self.w, self.nm, nb, self.nl, W.vit_merger(self.vt, norm=False))
 
     def layers_per_piece(self, nb: int) -> int:
         return layers_per_piece(nb, self.nl)
@@ -314,7 +283,7 @@ class Encoder(W.WindowEncoder):
         pr = np.zeros((ph * pw, vt.C), np.float32)
         pr[:, :vt.H] = pos_rows(self.w["pos"], ph, pw) + pad_rows(self.w["sums"], *size)
         ok = lay.keys()
-        att = keys_of(nm.attn(nb), vt, valid=(ok, ok)).attention(level(nb)).command()
+        att = W.keys_of(nm.attn(nb), vt, valid=(ok, ok)).attention(level(nb)).command()
         rope, rope_cls = rope_rows(ph, pw, vt)
         return ({nm.attn(nb): att} | W.band_rows(lay, pr, f"{nm.p}.pos", self.w["cls"]) |
                 W.band_rows(lay, rope, f"{nm.p}.rope", rope_cls))

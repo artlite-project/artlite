@@ -26,6 +26,9 @@ A piece of layers is built once from a layer s and run at layer at (its layers' 
 rewriting its shim addresses for layer at's images (``VisionDevice.refs`` / ``resolve``, ``Names.rename``: the
 residual's ping-pong images swapped at an odd distance). Shim addresses a piece's fills take per image size (tagged:
 ``seq.MemTask``) are set before each dispatch (``WindowEncoder.shifts``).
+
+The ViTs on this layout (Qwen3-VL's, Inkling 2's) share their attention's keys, RoPE tiles, layers and merger widths
+(``keys_of``, ``rope_tile``, ``vit_layers``, ``vit_merger``).
 """
 
 import re
@@ -44,14 +47,16 @@ from . import layout as L
 from .builder import Builder
 from .device import VisionDevice
 from .layers import Tensor, alloc, free, gelu_table, gemm, ln_rec
+from .levels import TokenLevel
 from .ops import Gemm, dims
 from .program import Program, ProgramStore
-from .vit import ln, vit_level
+from .vit import Bands, Keys, Vit, layer_bands, ln, vit_level
 
 WIN = 128  # (windows of a band: 8 columns x 2 halves x 8 lanes)
 TOKEN_PX = 32  # (a merged token's pixels per side: patches of 16, merged 2 x 2)
 PIX, ONE, KP = 768, 768, 832  # (a patch's inputs (c, ky, kx) of 3 x 16 x 16; the constant input 1, in a dedicated
 # bfp16 block; the panels' K: whole k-tiles)
+UPC, DNC = 960, 640  # (a ViT merger's output chunks: its first GEMM's (3 passes a row), its second's (2))
 PIECE_BAND_LAYERS = 16  # (a piece's band-layers at most: its build time)
 PIECE_MS = 500.0  # (a dispatch's estimated time at most)
 
@@ -214,12 +219,19 @@ def out_width(proj: int) -> int:
     return -(-proj // 320) * 320
 
 
+def vit_merger(vt: Vit, *, norm: bool = True) -> Merger:
+    """A ViT tower's final merger: its first GEMM's 4 x H outputs in chunks of UPC (and the rest: whole passes);
+    ``norm``: ``Merger``'s."""
+    fup = -(-4 * vt.H // 320) * 320
+    return Merger(H=vt.H, C=vt.C, eps=vt.EPS, up=(UPC,) * (fup // UPC) + ((fup % UPC,) if fup % UPC else ()), dn=DNC,
+                  norm=norm)
+
+
 def merged_panels(bd: Builder, w: dict, nm: Names, nb: int, nl: int, md: Merger) -> None:
     """The residual after nl layers as the merged tokens' panels in DDR: per band its final LayerNorm (``md.norm``:
     w's "post_g", "post_b"; else the residual's bfp16 panels: a copy op) -> panels drained in the merged layout of its
     quad (<p>.mg.q: [column][kb 4 C / 8][token panel 8][72 B]; band b's patch s, image p at kb C / 8 s + kb, token
     panel 2 (b % 4) + p): a quad's tile of 64 merged tokens a column, each its 4 patches' channels."""
-    from .vit import Bands  # (the ViT's banded residual)
     C, MERGED = md.C, md.merged
     lv = vit_level(nb)
     x = Bands(lv, nm.x(nl), C)
@@ -279,6 +291,31 @@ def merger(bd: Builder, w: dict, nm: Names, nb: int, nl: int, md: Merger) -> Non
         free(bd, y)
         bd.mem.release(spare, D.A_OBJ)
         free(bd, h)
+
+
+def keys_of(name: str, vt: Vit, **kw: object) -> Keys:
+    """A level's attention keys (one dense joint sequence) of a ViT tower's heads."""
+    return Keys(name, joint=True, dense=True, heads=vt.HEADS, **kw)
+
+
+def rope_tile(bd: Builder, nm: Names, lv: TokenLevel, hp: int, band: int) -> Tensor:
+    """Band ``band``'s cos | sin tile (``rope_table``'s rows of ``hp`` channels, DDR image <p>.rope.band) in the
+    memtile."""
+    t = alloc(bd, lv, hp)
+    rt = lv.ct(hp)
+    bd.ddr(f"{nm.p}.rope.{band}", COLS * rt)
+    bd.op(bd.load(f"{nm.p}.rope.{band}", t.addr, rt), {})
+    return t
+
+
+def vit_layers(bd: Builder, w: dict, nm: Names, nb: int, il: range, kv: int, vt: Vit) -> None:
+    """A ViT tower's layers ``il`` (w[i]: ``vit.layer_bands``') with a 2-D RoPE on nb bands: the residual from image
+    x(il[0]) to x(il[-1] + 1); kv: the K / V^T slots' DDR."""
+    lv = vit_level(nb)
+    keys = keys_of(nm.attn(nb), vt)
+    for i in il:
+        layer_bands(bd, w[i], nm.layer(i), Bands(lv, nm.x(i), vt.C), Bands(lv, nm.x(i + 1), vt.C), kv_ddr=kv, keys=keys,
+                    park=lambda b: f"{nm.p}.park", rope=lambda b_, band: rope_tile(b_, nm, lv, vt.HP, band), vt=vt)
 
 
 @dataclass
