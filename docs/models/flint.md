@@ -2,9 +2,8 @@
 
 Recursive's Flint (GGUF `flint`): 40B parameters in 49 layers, a mixture of 256 experts of which 6 run per token (~2.5B
 active) beside a shared expert, sliding-window attention layers of 513 keys and full ones without positional encoding,
-learned attention sinks. The architecture, the tokenizer and the chat template come from the file's metadata. Running
-it: [artlite-cli](../cli.md), [artlite-server](../server.md); default sampling: the file's (temperature 1, top-p 0.95,
-top-k 20).
+learned attention sinks. Running it: [artlite-cli](../cli.md), [artlite-server](../server.md); default sampling: the
+file's (temperature 1, top-p 0.95, top-k 20).
 
 ## Model files
 

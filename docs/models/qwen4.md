@@ -12,9 +12,8 @@ with a full-attention layer every fourth, an FFN of 256 experts of which 8 run p
 - sparse attention (QSA): past 2051 positions each query attends to the 512 blocks of 4 positions that an indexer
   selects, and to its own latest block.
 
-The architecture, the tokenizer and the chat template are read from the file's metadata. Running it:
-[artlite-cli](../cli.md), [artlite-server](../server.md); `--think` lets the model think (default: an empty thought);
-default sampling: the file's (`general.sampling.*`).
+Running it: [artlite-cli](../cli.md), [artlite-server](../server.md); `--think` lets the model think (default: an empty
+thought); default sampling: the file's (`general.sampling.*`).
 
 ## Model files
 

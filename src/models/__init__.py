@@ -8,22 +8,10 @@ directory: the GGUF architecture it opens as, ``artlite.hf_model``) and opens it
 ``pipeline_class`` is the pipeline class of a diffusers directory (its ``model_index.json``), which opens it.
 A pipeline reads its configurations when it opens and its networks at ``load()`` (or its first run); its
 ``check_request(**options)`` refuses a request that ``txt2img(prompt, **options)`` would refuse before anything
-loads, and ``txt2img`` returns a ``Txt2Img``:
+loads, and ``txt2img`` returns a ``Txt2Img``.
 
-| architecture / pipeline | package | models |
-|---|---|---|
-| ``llama`` | ``llama`` | Llama 3.2 1B / 3B, Llama 3.1 8B |
-| ``qwen3``, ``vllm-decision2`` | ``llama`` | Qwen3 0.6B, Qwen3-Embedding, Qwen3-Reranker; Decision-2.0-Kai (Qwen3 and a decision head) |
-| ``gemma4`` | ``gemma4`` | Gemma 4 E4B |
-| ``qwen35`` | ``qwen35`` | Qwen3.5 / Qwen3.6 / Qwen3.8 (Gated DeltaNet and full-attention layers; images: their Qwen3-VL mmproj), MiniCPM-V 4.7 (images: its mmproj) |
-| ``lfm3`` | ``lfm`` | LFM3-1.7B (short-convolution, sliding-window and full-attention layers), LFM3-VL-2B (images: its mmproj), d1-2B |
-| ``qwen35moe`` | ``qwen35`` | Qwen3.6-35B-A3B (the same layers, a mixture of experts as the FFN; images: its mmproj) |
-| ``spark2_5`` | ``spark`` | Spark-X2.5 / X2.6 4B, 1.7B (sliding-window and full attention, head_dim 256) |
-| ``flint`` | ``flint`` | Recursive's Flint (40B: 256 experts of which 6 per token; sliding-window and full attention with sinks) |
-| ``inkling2_loop``, ``inkling2`` | ``inkling2`` | Thinking Machines' Inkling 2 Mini (26B: 128 experts of which 8 per token, 12 of 24 layers looped 3 times; decode on the NPU, prompts in prefill chunks, its DSpark drafter) |
-| ``moss`` | ``moss`` | MOSS-Transcribe-Diarize 0.9B (a Qwen3-0.6B language model on Llama's path behind a Whisper encoder on the vision overlay: recordings in prompts, transcripts with times and speakers) |
-| ``StableDiffusionPipeline`` | ``sd15`` | Stable Diffusion 1.5, text to image (the UNet and the VAE decoder on the NPU) |
-| ``MOSSImagePipeline`` | ``moss_image`` | MOSS-Image SFT / Base, text to image (the text encoder, the DiT and the VAE decoder on the NPU) |
+Which architecture opens which package: ``ARCHITECTURES`` and ``PIPELINES`` below; the tested files:
+``docs/models/README.md``.
 """
 
 from __future__ import annotations

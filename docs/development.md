@@ -324,21 +324,7 @@ only the tests' CPU references load, sleep instead of spinning ~1.2 CPUs while t
 ## Skills
 
 [`.claude/skills/`](../.claude/skills/) holds the AIE2P knowledge Artlite's coding agents work from, in plain
-Markdown that people can read too:
-
-| skill | |
-|---|---|
-| [aie2p-coding](../.claude/skills/aie2p-coding/SKILL.md) | AIE2P facts and limits for writing kernels and designs: tiles, memory, vector and MMUL shapes, DMA, toolchain traps |
-| [aie-kernel-loops](../.claude/skills/aie-kernel-loops/SKILL.md) | writing kernel loops that pipeline: the source rules, a loop's bound, the pipeliners, loop hints, compiler feedback |
-| [npu-overlay](../.claude/skills/npu-overlay/SKILL.md) | host-built transactions and new overlay ops: checks before the first run, push order, fences, BD reuse, the op of a hung dispatch |
-| [npu-debugging](../.claude/skills/npu-debugging/SKILL.md) | a hang or wrong output on the NPU: what is safe to read, the hang report, the ladder down to a core's instruction, miscompile signatures, debug builds |
-| [aie-kernel-perf-optimization](../.claude/skills/aie-kernel-perf-optimization/SKILL.md) | making operators and designs fast: where the time goes, proven restructurings, bank conflicts, data movement, program memory, numerics, rejected ideas |
-| [measure-ii](../.claude/skills/measure-ii/SKILL.md) | `artlite.measure_ii` and `artlite.variant_search` |
-| [profiling](../.claude/skills/profiling/SKILL.md) | hardware counters and event traces on the NPU, the overlays' timeline |
-| [npu-prefill](../.claude/skills/npu-prefill/SKILL.md) | a model's prefill on top of its decode overlay |
-| [iron-porting](../.claude/skills/iron-porting/SKILL.md) | porting an IRON operator to an Artlite operator |
-| [artlite-bench](../.claude/skills/artlite-bench/SKILL.md) | measuring a model for the README's charts |
-| [update-deps](../.claude/skills/update-deps/SKILL.md) | upgrading the pinned mlir-aie and Peano wheels |
+Markdown that people can read too; each skill's description says when to load it.
 
 ## References
 

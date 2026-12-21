@@ -9,12 +9,9 @@ What the AIE2P array is and what breaks on it. Each point names its source: AMD 
 architecture, AM029: its register reference), mlir-aie / llvm-aie paths relative to their checkouts
 (`docs/development.md` "References"), papers by title, or "measured" (on this machine).
 
-Related skills: **aie-kernel-loops** (the source rules every kernel loop follows: widths, compile-time shapes and
-lanes, `__restrict` parameters, bank qualifiers, and no division, branches or calls in loop bodies; its
-`reference/compiler-feedback.md` covers reading schedules, spills and assembly), **npu-overlay** (host-built
-transactions: push order, fences, BD reuse, the checks before a new op), **npu-debugging** (a hang or wrong output on
-the NPU), **aie-kernel-perf-optimization** (speed),
-**measure-ii** (loop schedules), **profiling** (counters).
+Related skills: **aie-kernel-loops** (every kernel loop's source rules), **npu-overlay** (host-built transactions),
+**npu-debugging** (a hang or wrong output), **aie-kernel-perf-optimization** (making operators fast), **measure-ii**
+(loop schedules), **profiling** (counters).
 
 The two GEMM papers cited: [ATB] "Can Asymmetric Tile Buffering Be Beneficial?" (BFP16 GEMM on XDNA2: microkernel and
 tiling model) and [GEMM-gen] "Striking the Balance: GEMM Performance Optimization Across Generations of Ryzen AI

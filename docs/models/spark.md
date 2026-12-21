@@ -1,8 +1,8 @@
 # Spark-X on the NPU
 
 XHToken's Spark-X2.6 4B and 1.7B (and Spark-X2.5, the same architecture: GGUF `spark2_5`) from a GGUF file, with their
-DSpark drafters. The architecture, the tokenizer and the chat template come from the file's metadata. Running it:
-[artlite-cli](../cli.md), [artlite-server](../server.md); default sampling: the file's (temperature 1, top-p 0.95).
+DSpark drafters. Running it: [artlite-cli](../cli.md), [artlite-server](../server.md); default sampling: the file's
+(temperature 1, top-p 0.95).
 
 ## Model files
 
