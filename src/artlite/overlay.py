@@ -81,7 +81,7 @@ class OverlayOperator(Protocol):
 
     ENDPOINTS: ClassVar[dict[str, tuple[int, int]]]
     BD_BASE: ClassVar[dict[str, int]]
-    BD_COUNT: ClassVar[dict[str, int]]  # (both empty unless a design sets them: the module docstring)
+    BD_COUNT: ClassVar[dict[str, int]]  # (``Sequence``'s, as ``BD_BASE``; empty unless a design sets them, with PACKET)
     PACKET: ClassVar[dict[str, int]]
 
     def compile(self, device: object = None) -> object: ...
