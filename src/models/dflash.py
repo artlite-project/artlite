@@ -7,11 +7,7 @@ round with its block of drafts, of which the round's step verifies those that pa
 chain probabilities, calibrated by the rounds: ``SpeculativeMixin._width``; an MoE's slots route to more experts, so it
 takes fewer); a block may carry a sibling branch (a model whose overlay ``can_branch``: steps of 8).
 
-The model supplies: ``dflash`` (the drafter), ``overlay``, ``position``, ``capacity``, ``carry``, ``rounds``,
-``eos_token_ids``, ``_drafting``, ``_dispatch``, ``stale``, ``_embed`` (tokens' embedding rows), ``_mask`` (the mask token's
-row), the counters ``t_draft``, ``drafted``, ``blocks``, ``_keep`` and ``_chains`` (``SpeculativeMixin``), and
-``_dflash_ahead(S, p)``: the model's step of S slots at p patched while the drafter's dispatch runs
-(``ModelOverlay.patch_ahead``, and what the model's positions need first).
+What the rounds need of the model: ``DraftingHost``.
 
 A model of several lanes (``OverlayModel.lanes``: a ``DFlashDrafting`` each, one drafter): a block is one dispatch
 whatever number of its drafts find a slot, so it pays for a lane that runs alone (``OverlayModel._block_pays``), and
@@ -25,9 +21,53 @@ its records again. No sibling branches there, and no step patched ahead (a lane'
 
 import dataclasses
 import time
-from typing import Any
+from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
+from typing import Any, Protocol, TypeVar
 
 import numpy as np
+
+from artlite.decode.dflash.overlay import DFlashOverlay
+from artlite.decode.model import ModelOverlay
+
+from .lanes import Rounds
+
+R = TypeVar("R")
+
+
+class DraftingHost(Protocol):
+    """A model with a block drafter (``NpuQwen``, ``NpuFlint``; each of its lanes), as ``DFlashDrafting`` drives it."""
+
+    dflash: DFlashOverlay
+    overlay: ModelOverlay
+    position: int
+    capacity: int
+    eos_token_ids: tuple[int, ...] | set[int]
+    carry: tuple[int, ...]  # (``SpeculativeMixin``'s: this, ``rounds``, ``_chains`` and the counters)
+    rounds: bool
+    _chains: tuple[float, ...]
+    t_draft: float
+    drafted: int
+    blocks: int
+    _rounds: Rounds | None  # (several lanes: what joins their rounds)
+    _drafting: bool
+    _mask: np.ndarray  # the drafter's mask token's embedding row
+
+    def stale(self) -> None: ...
+
+    def _embed(self, tokens: list[int]) -> np.ndarray: ...
+
+    def _dispatch(self, run: Callable[[], R]) -> R: ...
+
+    def _before(self) -> AbstractContextManager[bool]: ...
+
+    def _width(self, chains: Sequence[float]) -> int: ...
+
+    def _row_time(self, seconds: float) -> None: ...
+
+    def _dflash_ahead(self, S: int, p: int) -> None:
+        """The model's step of S slots at p patched while the drafter's dispatch runs (``ModelOverlay.patch_ahead``,
+        and what the model's positions need first)."""
 
 
 @dataclasses.dataclass
@@ -48,7 +88,7 @@ class DFlashDrafting:
     BRANCH = 2  # the tokens of a sibling branch that rounds may run (``block``; 0: none)
     LIMIT = 256  # (several lanes) a lane's rows that wait for the drafter at most: 64 injections to catch up
 
-    def __init__(self, model: Any):
+    def __init__(self, model: DraftingHost):
         self.model = model
         self.inj: Injection | None = None
         self.sibling: list[int] | None = None  # (the round's sibling branch: ``block``)
@@ -247,4 +287,4 @@ class DFlashDrafting:
         self.inj = Injection(S, len(src), p + c, src if c or won else None) if m._drafting else None
 
 
-__all__ = ["DFlashDrafting", "Injection"]
+__all__ = ["DFlashDrafting", "DraftingHost", "Injection"]
