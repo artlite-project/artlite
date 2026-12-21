@@ -156,6 +156,7 @@ class QwenPrefill(ChunkPrefill):
     CARRIED = ("PX", "PXN")  # (the residual, the next layer's input norm's panels)
     TAP_X = "PX"  # (the rows of a DFlash2 drafter's tap layer's input: the residual at the layer's start)
     CHUNKS: tuple[int, ...] = ()
+    gu_dual: set[bool] | None = None  # (a PARO checkpoint's: whether its gate / up GEMMs are dual, for every size's)
 
     def __init__(self, overlay: QwenOverlay, *, draft: object = None, dflash: object = None, precise: bool = False,
                  pack: bool = False):
@@ -319,7 +320,7 @@ class QwenPrefill(ChunkPrefill):
                 lay = plans[(self.layers[0], "gate_up")].layout
                 assert self.gu_paired or all(plans[(L, "gate_up")].layout == lay for L in self.layers), "one GJ layout"
                 dual = {bool(plans[(L, "gate_up")].gemms[0].op.dual) for L in self.layers}
-                assert len(dual) == 1 and getattr(self, "gu_dual", dual) == dual, "one down rotation (its RO objects)"
+                assert len(dual) == 1 and self.gu_dual in (None, dual), "one down rotation (its RO objects)"
                 self.gu_dual = dual
                 rots["down"] = rot(K=cfg.intermediate_size, bf16=True, narrow=True) if True in dual else \
                     rot(K=cfg.intermediate_size, gu=True, rows=None if self.gu_paired else (lay.pitch, lay.off["up"]))

@@ -294,6 +294,7 @@ class TileImage:
     fills a buffer of nbytes. A model's subclass adds its regions (``_add``, ``_add_slab``) and calls ``_place``."""
 
     STAGING = True  # (an expert pool's staging area: module docstring)
+    order: np.ndarray | None = None  # (the LM row of each token id when they are not in id order)
 
     def __init__(self, gguf: GGUFFile, *, kc: int, payload: int, tile_bytes: int, vocab: int,
                  max_rows: dict[str, int] | None = None, column_major: bool = False, tails: frozenset[str] = frozenset(),

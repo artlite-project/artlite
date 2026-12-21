@@ -58,7 +58,7 @@ def file_info(path: str, *, gguf: GGUFFile | None = None) -> tuple[dict[str, obj
     f = gguf or open_weights(path)
     params = sum(math.prod(dims) for dims, _, _, _ in f.tensor_info.values())
     ftype = f.meta.get("general.file_type")
-    bits = getattr(f, "paro_bits", 0)  # (a checkpoint directory: no file type; a PARO checkpoint's bits)
+    bits = f.paro_bits  # (a checkpoint directory: no file type; a PARO checkpoint's bits)
     quant = file_type_name(ftype) if ftype is not None else f"PARO int{bits}" if bits else "unknown"
     info = {"model_filename": path,
             "model_type": f"{f.arch} {f.meta.get('general.size_label', f'{params / 1e9:.1f}B')} {quant}",

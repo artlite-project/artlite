@@ -63,7 +63,6 @@ class SparkImage(TileImage):
     vocabulary; head: the LM rows laid out with a drafter's head, ``draft_cols`` rows per column; the hidden's regions
     half regions: module docstring)."""
 
-    order: np.ndarray | None = None  # (the LM row of each token id when they are not in id order)
     draft_cols = 0
 
     def __init__(self, gguf: GGUFFile, *, layers: list[int] | None = None, vocab: int | None = None,

@@ -218,7 +218,7 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         # (several sequences, an image laid out for it (``QwenImage``'s ``eight``): the design of 8 slots of a dense model)
         # (a PARO checkpoint: as a model with drafts, its design of 8 slots no slower at S 1: the 27B int5's 3.52 tok/s
         # against 3.47 on 4)
-        slots = slots or (8 if (sequences > 1 or getattr(img, "eight", False)) and runs_eight(cfg) else
+        slots = slots or (8 if (sequences > 1 or img.eight) and runs_eight(cfg) else
                           slots_of(cfg, fmts, self.paro or (bool(cfg.nextn_layers) if drafts is None else drafts)))
         if sequences > 1 and (slots not in (8, 16) or cfg.moe):  # (a GDN chain per sequence: the core whose rows come through DDR)
             raise ValueError(f"{sequences} sequences: a dense model without hyper-connections (the design of 8 slots)")

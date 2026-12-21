@@ -28,7 +28,6 @@ transaction ``_transaction`` (``_build`` per ``StepKey``) and its patches ``_set
 ``bd_words``; the LM head of a design of 16 slots in row ranges ``_lm_ranges``, ``_lm_meta_writes``, ``_lm_ranged``.
 """
 
-import inspect
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -227,7 +226,7 @@ class ModelOverlay:
     IMAGE: ClassVar[type[TileImage]]  # its image class: (gguf, cfg, layers=, vocab=)
     # (the next step's position patched into a second transaction while a step runs: ``_run``. The model's ``_set_position``
     # takes ``ahead`` and returns False when it did not patch the step, its ``_build`` the buffer ``b`` of the two
-    # transactions: checked at construction)
+    # transactions)
     AHEAD: ClassVar[bool] = False
     AHEAD_PREPARED: ClassVar[bool] = True  # (``prepare`` builds both buffers' transactions; else the second at its first use)
     # the phases whose input the helper norms (a hidden size of part of a K chunk: their inputs' padding k kept zero,
@@ -243,8 +242,6 @@ class ModelOverlay:
 
     def __init__(self, gguf: GGUFFile, *, layers: list[int] | None, vocab: int | None, weights: WeightBuffer | None,
                  image: TileImage | None = None, sequences: int = 1):
-        if self.AHEAD and "ahead" not in inspect.signature(self._set_position).parameters:
-            raise TypeError(f"{type(self).__name__}.AHEAD: its _set_position takes no `ahead`")
         if sequences < 1 or (sequences > 1 and not self.SEQ):
             raise ValueError(f"{sequences} sequences: {type(self).__name__} holds one")
         self.gguf = gguf
@@ -843,7 +840,7 @@ class ModelOverlay:
         head's table rows left out)."""
         self.dev.fetch("LOGITS", 0, 2 * S * self.vocab)
         x = self.dev.view("LOGITS")[:2 * S * self.vocab].view(bfloat16).reshape(S, self.vocab)
-        if (order := getattr(self.image, "order", None)) is not None:
+        if (order := self.image.order) is not None:
             if self._lm_order is None:
                 self._lm_order = LogitsOrder(order, self.SLOTS)
             return self._lm_order(x.view(np.uint16)).view(bfloat16)

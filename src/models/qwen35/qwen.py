@@ -153,7 +153,7 @@ def spine16(gguf: GGUFFile, cfg: QwenConfig, dflash: str | None) -> bool:
     """Whether a model with the block drafter of file ``dflash`` runs the design of 16 slots: a DSpine drafter of a dense
     model (rounds of up to 15 drafts, the drafter on that design too: ``DSpineOverlay``; with a PARO checkpoint, of a
     design of 4 slots, an MoE model or several sequences it refuses the model)."""
-    return bool(dflash) and bool(DSpineConfig.of(GGUFFile(dflash))) and not cfg.moe and not getattr(gguf, "paro_bits", 0)
+    return bool(dflash) and bool(DSpineConfig.of(GGUFFile(dflash))) and not cfg.moe and not gguf.paro_bits
 
 
 def app_image(gguf: GGUFFile, cfg: QwenConfig, *, mtp: bool, dflash: str | None, eight: bool, pool: int = 0,
@@ -675,7 +675,7 @@ class Qwen(Model):
         if kind == "draft-dflash" and self.cfg.moe and not self.cfg.hc:
             raise ValueError(f"{path}: a DFlash2 drafter drafts for a dense model or Qwen4, not for this MoE model "
                              "(its image has no drafter head): --spec-type draft-mtp drafts with its MTP drafter")
-        self.paro = bool(getattr(self.gguf, "paro_bits", 0))  # (a PARO checkpoint: no MTP tensors)
+        self.paro = bool(self.gguf.paro_bits)  # (a PARO checkpoint: no MTP tensors)
         wide = wide_tiles(self.gguf, self.cfg) if kind == "draft-dflash" or kind == "auto" and qwen_dflash_of(path) \
             else []
         if kind == "draft-dflash" and wide:

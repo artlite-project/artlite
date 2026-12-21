@@ -76,6 +76,7 @@ from artlite.decode.protocol import (
     staged_fill,
     staged_region_bytes,
 )
+from artlite.decode.screen import Screen
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import DFlashConfig, DSpineConfig
 from artlite.operators.design import COLS
@@ -176,6 +177,7 @@ class DFlashTarget(Protocol):
     SLOTS: int
     KV_PAD: int
     sequences: int
+    screen: Screen | None  # (its screened LM head's host side)
 
     def tap_regions(self, L: int) -> list[tuple[int, int]]: ...
 
@@ -218,7 +220,7 @@ class DFlashOverlay(ModelOverlay):
         self.n_norm = -(-cfg.hidden // (NX_PER_NORM * OBJ_K))
         self.selector = self._selector(gguf)
         # (a head of the target's screened plane: its exact top_k on the host, ``tops``; bounds of 3 sigma, ``Z_TOPS``)
-        screen = getattr(target, "screen", None) if self.SCREEN_TOPS else None
+        screen = target.screen if self.SCREEN_TOPS else None
         self.screen = None if screen is None else screen.view(self.table.ids, self.f32("output_norm.weight"),
                                                                cfg.rms_norm_eps, self.table.rows, z=Z_TOPS)
         # (a target of several sequences: whose sequence's records it holds, a ``models.dflash.DFlashDrafting``)

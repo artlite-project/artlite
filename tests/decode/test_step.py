@@ -1,5 +1,5 @@
 """The decode overlays' host-side step machinery (``decode/model.py``, ``decode/step.py``, ``decode/vring.py``): the
-transaction cache's key, the patch-ahead state, snapshots, the AHEAD contract. No NPU."""
+transaction cache's key, the patch-ahead state, snapshots. No NPU."""
 
 import itertools
 
@@ -90,16 +90,3 @@ def test_ring_check_raises() -> None:
     ring.check(3, 11, 12)
     with pytest.raises(RingStateError):
         ring.check(3, 12, 20)  # (a step that skipped positions 12 .. 15: not in the ring)
-
-
-def test_ahead_contract() -> None:
-    """A model with AHEAD patches the next step while one runs: its ``_set_position`` must take ``ahead``."""
-
-    class Bad(ModelOverlay):
-        AHEAD = True
-
-        def _set_position(self, st: object, p: int) -> bool:
-            return True
-
-    with pytest.raises(TypeError, match="ahead"):
-        Bad(None, layers=None, vocab=None, weights=None)

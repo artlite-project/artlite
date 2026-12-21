@@ -138,6 +138,7 @@ class LlamaPrefill(ChunkPrefill):
     SHARED_KV_RANGE = True  # (the attention's P_FO: one range for every size)
     CFG_S, WEIGHT_S = CFG_S, WEIGHT_S
     CHUNKS = SIZES
+    gu_dual: set[bool] | None = None  # (a PARO checkpoint's: whether its gate / up GEMMs are dual, for every size's)
 
     def __init__(self, overlay: LlamaOverlay, *, readout: bool = False):
         """``readout``: a readout model's prefill: the attention's P as hi + lo panels (``prefill.attn.Shape.pp``: P V's
@@ -221,10 +222,11 @@ class LlamaPrefill(ChunkPrefill):
             # ``act``), or of GU, the activation on the way)
             (ko,) = {img.region(L, "o").K_in for L in self.layers}
             dual = {bool(plans[(L, "gate_up")].gemms[0].op.dual) for L in self.layers}
-            assert len(dual) == 1 and getattr(self, "gu_dual", dual) == dual, "one down rotation (its RO objects)"
+            assert len(dual) == 1 and self.gu_dual in (None, dual), "one down rotation (its RO objects)"
             self.gu_dual = dual
-            down = {"K": cfg.intermediate_size, "gu": True}  # (16-token items: a short chunk's groups over the cores)
-            down = {"K": cfg.intermediate_size, "bf16": True, "narrow": True} if True in dual else down
+            # (16-token items: a short chunk's groups over the cores)
+            down = ({"K": cfg.intermediate_size, "bf16": True, "narrow": True} if True in dual else
+                    {"K": cfg.intermediate_size, "gu": True})
             for name, kw in (("qkv", {"K": self.kh, "copies": 3, "bf16": True}),
                              ("gate_up", {"K": self.kh, "copies": 2, "bf16": True}),
                              ("o", {"K": ko}), ("down", down)):

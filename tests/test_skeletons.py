@@ -54,7 +54,7 @@ def test_skeleton(rel: str) -> None:
         [(n, d, t, nb) for n, (d, t, _, nb) in b.tensor_info.items()]
     assert [(a.is_paro(n), a.computed(n)) for n in a.tensor_info] == \
         [(b.is_paro(n), b.computed(n)) for n in b.tensor_info]
-    assert getattr(a, "paro_bits", 0) == getattr(b, "paro_bits", 0)
+    assert a.paro_bits == b.paro_bits
     for n in sk.VALUED:
         if n in a.tensor_info:
             assert np.array_equal(a.tensor(n).raw, b.tensor(n).raw), n

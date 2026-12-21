@@ -123,7 +123,6 @@ class QwenImage(HcImage, RotatedImage, MoeImage, TileImage):
     """The weight image of a qwen35 GGUF file. ``draft_cols``: its MTP block's drafter's head rows per column (0: no
     block laid out; module docstring)."""
 
-    order: np.ndarray | None = None  # (the LM row of each token id when they are not in id order)
     draft_cols = 0
     mtp_layer = -1
     SCREEN = True  # (the model's own LM head may be screened: ``screen``)
@@ -472,6 +471,7 @@ class MtpView:
     "lm" region (its fixed tokens, then its table's: ``head_rows``); in the model's buffer (``draft.QwenDraft``)."""
 
     order = None
+    eight = False  # (QwenImage's: the drafter's design takes its target's slots)
     column_major = False
     screen = False  # (the drafter reads its head's rows as they are: a PARO checkpoint's DFlash2 drafter its plane's)
     paro = False  # (a PARO checkpoint's drafters are separate GGUF files)
