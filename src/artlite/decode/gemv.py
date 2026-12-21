@@ -44,7 +44,7 @@ does not depend on x once (Q4_K: the scales' table; Q6_K: the codes' transpositi
 Output: y [g 2][slot][r 8] fp32 (rows 8 g ..), accumulated.
 """
 
-from ..formats import FORMATS, kernel_template, slot
+from ..formats import FORMATS, SOURCES, kernel_template, slot
 from ..formats import SLOTS as FORMAT_SLOTS
 from ..formats.common import MMV_SLOTS
 from ..operators import paging, templating
@@ -129,6 +129,13 @@ _SRC = templating.source("artlite/decode/gemv.cc.jinja")
 _TEMPLATE = kernel_template(_SRC)
 
 
+def tables(fmt: str, nsb: int) -> frozenset[str]:
+    """The inline tables of kernel_lib (``al::eye``, ``al::neg_eye``: constant data, which a code page cannot bring) that a
+    format's decode GEMV kernels read."""
+    text = "".join(SOURCES[x] for x in slot(fmt).mmv_parts(fmt, nsb))
+    return frozenset(t for t in ("al::eye()", "al::neg_eye()") if t in text)
+
+
 def page_name(page: tuple[str, ...]) -> str:
     """A code page's name: its formats'."""
     return "+".join(page)
@@ -180,14 +187,16 @@ def render(p: str, fmts: list[str], *, tile_bytes: int = 9280, nsb: int = 4, pag
     if tab is not None:
         var["TAB"] = tab
     pager = paging.source(p, wake=pg.wake, request=True, check=pg.state if pg.check else None) if paged else ""
-    # (keep: every format paged, the inline tables of kernel_lib its pages read kept by resident code, or a screened
-    # head's pages: with Q6_KH every format but the largest pages whatever their number (``decode.model.paged_formats``),
-    # and a page may read a table that the resident format's kernels do not (Q4_1's al::neg_eye next to Q4_0);
-    # keep_nz: a paged format reads the -z e_i panels and no resident one does: a page writes no data itself)
+    # (keep: the inline tables of kernel_lib that the pages read kept by resident code: every format paged, a screened
+    # head's pages (with Q6_KH every format but the largest pages whatever their number: ``decode.model.paged_formats``),
+    # or a page reads a table that no resident format's kernels do (Q4_1's al::neg_eye next to Q4_0, Q5_K's al::eye next
+    # to IQ4_NL); keep_nz: a paged format reads the -z e_i panels and no resident one does: a page writes no data itself)
+    paged_only = set().union(*(tables(f, nsb) for f in paged)) - \
+        set().union(*(tables(f, nsb) for f in fmts if f not in paged))
     nz = [f for f in fmts if f in NZ_FORMATS]
     return _TEMPLATE.render(p=p, fmts=sorted(fmts), paged=list(paged), pages=[list(g) for g in pages], pg=pg,
                             shared=any(len(g) > 1 for g in pages), pager=pager, parts=parts,
-                            keep=bool(paged) and (set(paged) == set(fmts) or "Q6_KH" in paged),
+                            keep=bool(paged) and (set(paged) == set(fmts) or "Q6_KH" in paged or bool(paged_only)),
                             keep_nz=bool(nz) and set(nz) <= set(paged),
                             rg=rg, rg_all=rg_all, compact=list(compact),
                             rg_fmts=(RG_FORMATS + (RG_ALL if rg_all else ())) if rg else (), B_G4=B_G4, B_G8=B_G8, yb=yb,
