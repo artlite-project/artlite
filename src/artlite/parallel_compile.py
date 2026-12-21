@@ -11,7 +11,8 @@ Compiling an operator has two parts:
 
 This module runs the builds on one process-wide pool of ``jobs()`` threads (``ARTLITE_COMPILE_JOBS``,
 default: the CPU count, a build admitted once the free memory holds it: ``admit``, ``build_memory``; 1 builds
-serially):
+serially). The builds' aiecc core compiles and the render processes take the machine's CPUs, which every Artlite
+process shares (``cpus``):
 
 - ``compile_all(operators)``: compile ArtcOperators and fused ELFs (``FusedOperator``, ``Library``), the
   builds in parallel (their ``compile()`` runs it for one). Use it wherever several designs are compiled
@@ -39,9 +40,11 @@ import heapq
 import itertools
 import os
 import pickle
+import random
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import Future
 from multiprocessing import AuthenticationError
@@ -137,16 +140,52 @@ _memory = _Memory()
 LOAD_BUILDS = build_memory(LARGEST_DESIGN, 1) + MEMORY_LEFT
 
 
+def cpu_slots() -> list[str]:
+    """The machine's CPUs as lock files, one per CPU in the cache's common directory (``cpus``)."""
+    from . import cache  # (which imports operators, which import this module)
+
+    paths = [cache.common("cpus", str(k)) for k in range(os.cpu_count() or 1)]
+    os.makedirs(os.path.dirname(paths[0]), exist_ok=True)
+    return paths
+
+
 @contextlib.contextmanager
-def admit(mlir_bytes: int, threads: int | None) -> Iterator[int | None]:
-    """A build of a design.mlir of ``mlir_bytes`` whose aiecc would run ``threads`` core compiles (None: aiecc's
-    default, the CPU count): once the free memory holds it, with the aiecc threads it gets (``_Memory``);
-    ``ARTLITE_COMPILE_JOBS`` given: at once, with ``threads``."""
+def cpus(want: int) -> Iterator[int]:
+    """Up to ``want`` of the machine's CPUs, at least one (waiting while none is free), held meanwhile: how many. Every
+    Artlite process takes them from the same lock files (``cpu_slots``): a build's aiecc core compiles (``admit``) and
+    a fused ELF's render processes (``render_mlir``). Processes that compile at once (a test session's shards, a tool
+    run as a process per app) so share the CPUs instead of each sizing its work to all of them (32 such processes would
+    run 32 core compiles each on 32 CPUs). A process that ends releases its CPUs with its descriptors."""
+    paths = cpu_slots()
+    start = random.randrange(len(paths))  # (concurrent takers start apart)
+    with contextlib.ExitStack() as held:
+        got = 0
+        while True:
+            for k in range(len(paths)):
+                if got == want:
+                    break
+                with contextlib.ExitStack() as one:
+                    if one.enter_context(portable.file_lock(paths[(start + k) % len(paths)], wait=False)):
+                        held.enter_context(one.pop_all())
+                        got += 1
+            if got:
+                break
+            time.sleep(0.25)
+        yield got
+
+
+@contextlib.contextmanager
+def admit(mlir_bytes: int, threads: int | None) -> Iterator[int]:
+    """A build of a design.mlir of ``mlir_bytes`` whose aiecc would run ``threads`` core compiles (None: the CPU
+    count): once the free memory holds it (``_Memory``; ``ARTLITE_COMPILE_JOBS`` given: at once), with the aiecc
+    threads it gets, at most the machine's free CPUs (``cpus``)."""
+    want = threads or os.cpu_count() or 1
     if settings.COMPILE_JOBS.get():
-        yield threads
+        with cpus(want) as j:
+            yield j
         return
-    with _memory.admit(mlir_bytes, threads or os.cpu_count() or 1) as j:
-        yield j
+    with _memory.admit(mlir_bytes, want) as j, cpus(j) as got:
+        yield got
 
 
 def render_processes(n: int) -> int:
@@ -274,11 +313,12 @@ def render_mlir(operators: Sequence[ArtcOperator]) -> None:
             finally:
                 proc.stdin.close()
 
-    threads = [threading.Thread(target=serve, name=f"artlite-render-{i}") for i in range(width)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
+    with cpus(width) as width:  # (the processes the machine's free CPUs hold)
+        threads = [threading.Thread(target=serve, name=f"artlite-render-{i}") for i in range(width)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
     if errors:
         raise errors[0]
     for op, cached in zip(todo, rendered, strict=True):
