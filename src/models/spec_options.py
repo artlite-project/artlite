@@ -1,5 +1,5 @@
 """The drafter options of the tools (llama-server's names: ``--spec-type``, ``-md``, ``--spec-draft-n-max``) and the
-drafter a model loads from them."""
+drafter a model loads from them; ``model_options``: a tool's command line as ``open_model``'s options."""
 
 import argparse
 
@@ -60,3 +60,13 @@ def spec_options(args: argparse.Namespace) -> dict[str, object]:
         return {"spec_type": "none"}
     return {k: v for k, v in (("spec_type", args.spec_type), ("draft_model", args.spec_draft_model))
             if v not in ("auto", None)}
+
+
+# ``open_model``'s options that the tools' command lines give under their names
+OPEN_OPTIONS = ("kv_k", "mmproj", "max_slices", "image_min_tokens", "image_max_tokens", "moe_slots")
+
+
+def model_options(args: argparse.Namespace) -> dict[str, object]:
+    """``open_model``'s options of a tool's command line (a tool without one of them does not give it)."""
+    given = {k: getattr(args, k, None) for k in OPEN_OPTIONS} | spec_options(args)
+    return {k: v for k, v in given.items() if v is not None}

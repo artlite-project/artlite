@@ -8,6 +8,7 @@ from typing import Any
 
 from artlite.gguf_model import GGUFFile
 
+from . import structured
 from .detokenizer import Marks, Tokenizer
 from .npu_model import NpuModel
 from .sampling import Sampling
@@ -97,7 +98,7 @@ class Model:
     transcript_tokens = (64, 8)  # a transcription's tokens at most by default: this many, and these per second of audio
     media: tuple[str, ...] = ()  # what the file takes with no mmproj (a built-in tower: "audio"), for a server's listing
     gguf: GGUFFile  # the model file
-    cfg: Any  # its configuration (``artlite.model_config``)
+    cfg: Any = None  # its configuration (``artlite.model_config``)
     tokenizer: Tokenizer
     eos_token_ids: tuple[int, ...] | set[int]
     _npu: NpuModel | None = None  # (the model on the NPU, once ``load``ed)
@@ -106,6 +107,14 @@ class Model:
     def marks(self) -> Marks:
         """``markers`` as the parsers of the generated text take them (``detokenizer.Marks``)."""
         return Marks(self.tokenizer, self.markers)
+
+    def vocab(self) -> structured.Vocab:
+        """The model's tokens for structured output (``structured.vocab``: built on the first call). ValueError: a
+        tokenizer without them."""
+        if not hasattr(self.tokenizer, "vocabulary"):
+            raise ValueError("structured output is not supported by this model's tokenizer")
+        return structured.vocab(self.tokenizer, int(getattr(self.cfg, "vocab_size", 0)), sorted(self.eos_token_ids),
+                                markers=list(self.marks.ids))
 
     @property
     def capabilities(self) -> Capabilities:

@@ -27,8 +27,8 @@ from ..hostenv import memory_note, performance_mode, stale_install
 from ..model import Model
 from ..npu_model import NpuModel
 from ..sampling import Sampling
-from ..spec_options import spec_options
-from ..templating import TEMPLATE_RESERVED, check_chat_template, template_option
+from ..spec_options import model_options
+from ..templating import check_chat_template, template_option, template_variables
 from .api import create_app
 from .cli_options import MODELS, api_keys, arg_parser, capacity, given, web_ui
 from .engine import Engine
@@ -73,8 +73,7 @@ def serve_model(args: argparse.Namespace, report: Report | None) -> None:
         info = ModelInfo.from_gguf(args.model)
         if template is not None:
             info = dataclasses.replace(info, chat_template=template)
-        variables = {k: v for k, v in args.chat_template_kwargs.items() if k not in TEMPLATE_RESERVED} | \
-            ({"reasoning_effort": effort} if effort else {})
+        variables = template_variables(args.chat_template_kwargs, effort)
         if info.chat_template and (template is not None or variables):  # (the file's own, alone: as it is)
             check_chat_template(info.chat_template, **variables)
         if args.reasoning_budget < -1:
@@ -102,10 +101,7 @@ def serve_model(args: argparse.Namespace, report: Report | None) -> None:
 
     def load() -> tuple[Model, NpuModel]:
         t0 = time.perf_counter()
-        opts = {"kv_k": args.kv_k, "mmproj": args.mmproj, "max_slices": args.max_slices,
-                "image_min_tokens": args.image_min_tokens, "image_max_tokens": args.image_max_tokens,
-                "moe_slots": args.moe_slots, **spec_options(args)}
-        model = open_model(args.model, chat_template=template, **{k: v for k, v in opts.items() if v is not None})
+        model = open_model(args.model, chat_template=template, **model_options(args))
         if args.reasoning == "on" and not model.thinks:
             log.warning("%s has no thinking mode: --reasoning on has no effect", model.name)
         if args.parallel > 1 and not model.parallel:
@@ -113,10 +109,7 @@ def serve_model(args: argparse.Namespace, report: Report | None) -> None:
                         args.parallel)
         several = {"sequences": args.parallel} if args.parallel > 1 and model.parallel else {}
         npu = model.load(capacity=n_ctx, prefill=not args.no_prefill, **several)
-        for lane in npu.lanes:
-            lane.lookup = args.lookup
-            if args.spec_draft_n_max is not None:
-                lane.DRAFTS = min(lane.DRAFTS, args.spec_draft_n_max)
+        npu.configure(lookup=args.lookup, drafts=args.spec_draft_n_max)
         log.info("%s (%s): loaded in %.1f s: %s%s", name, model.name, time.perf_counter() - t0, npu.describe(),
                  memory_note())
         return model, npu

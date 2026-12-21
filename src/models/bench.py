@@ -41,7 +41,7 @@ from .benchmark import Test, environment, file_info, measure, token_source
 from .diagnose import telemetry
 from .hostenv import memory_note, stale_install
 from .npu_model import auto_capacity
-from .spec_options import add_spec_options, spec_options
+from .spec_options import add_spec_options, model_options
 
 # a result's fields (llama-bench's that apply, plus n_ctx); json and jsonl add samples_ns and samples_ts
 FIELDS = ("build_commit", "build_number", "cpu_info", "gpu_info", "backends", "model_filename", "model_type",
@@ -226,8 +226,7 @@ def main(argv: list[str] | None = None) -> None:
         capacity = auto_capacity(max(t.n_depth + t.n_prompt + t.n_gen for t in group))
         try:
             info, n_vocab = file_info(path)
-            model = open_model(path, **spec_options(args),
-                               **({"moe_slots": args.moe_slots} if args.moe_slots is not None else {}))
+            model = open_model(path, **model_options(args))
             npu = model.load(capacity=capacity)
         except (OSError, ValueError, NotImplementedError) as e:
             sys.exit(f"artlite-bench: {name}: {e}")

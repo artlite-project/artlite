@@ -91,6 +91,15 @@ TEMPLATE_RESERVED = frozenset({"messages", "tools", "add_generation_prompt", "co
 EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")  # (reasoning_effort levels clients send, lowest first)
 
 
+def template_variables(kwargs: dict[str, object], effort: str | None) -> dict[str, object]:
+    """A command line's template variables: ``--chat-template-kwargs`` without what the conversation gives
+    (``TEMPLATE_RESERVED``), and ``--reasoning-effort``'s level (None, "" or "default": none)."""
+    variables = {k: v for k, v in kwargs.items() if k not in TEMPLATE_RESERVED}
+    if effort and effort != "default":
+        variables["reasoning_effort"] = effort
+    return variables
+
+
 def effort_levels(template: str) -> list[str]:
     """The ``reasoning_effort`` levels a chat template renders distinctly (``none`` too, before ``EFFORTS``), lowest
     first, as llama.cpp finds them (its ``chat_template_caps.reasoning_effort_levels``: the web UI's reasoning menu): a

@@ -32,7 +32,7 @@ from models.drafts import (
 )
 from models.overlay_model import OverlayModel
 from models.sampling import Penalties, Sampling
-from models.spec_options import add_spec_options, drafter_type, spec_options
+from models.spec_options import add_spec_options, drafter_type, model_options, spec_options
 
 from .common import essay
 from .model_files import require
@@ -241,6 +241,16 @@ def test_generate_drafts() -> None:
     assert list(pen.generate(pen.first(P), -1, s, text[:P])) == out
     short = Text(text)
     assert list(short.generate(short.first(P), 7, GREEDY, text[:P])) == out[:7] and short.position <= P + 6
+
+
+def test_model_options() -> None:
+    """A tool's command line as ``open_model``'s options: what it gives, and nothing for the options it has not."""
+    bench = argparse.Namespace(moe_slots=0, spec_type="auto", spec_draft_model=None)
+    assert model_options(bench) == {"moe_slots": 0}
+    tool = argparse.Namespace(kv_k="single", mmproj="m.gguf", max_slices=None, image_min_tokens=None,
+                              image_max_tokens=None, moe_slots=None, spec_type="none", spec_draft_model=None,
+                              spec_draft_n_max=None)
+    assert model_options(tool) == {"kv_k": "single", "mmproj": "m.gguf", "spec_type": "none"}
 
 
 def test_spec_options(tmp_path: object, monkeypatch: pytest.MonkeyPatch) -> None:

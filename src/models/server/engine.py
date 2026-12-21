@@ -272,14 +272,9 @@ class Engine:
         return out
 
     def vocab(self) -> structured.Vocab:
-        """The model's tokens for structured output (``structured.vocab``: built once, in the background after the
-        load; a request that comes first waits for it). ValueError: a tokenizer without them."""
-        tokenizer = self.model.tokenizer
-        if not hasattr(tokenizer, "vocabulary"):
-            raise ValueError("structured output is not supported by this model's tokenizer")
-        cfg = getattr(self.npu, "cfg", None)
-        return structured.vocab(tokenizer, int(getattr(cfg, "vocab_size", 0)), sorted(self.model.eos_token_ids),
-                                markers=list(self.model.marks.ids))
+        """The model's tokens for structured output (``Model.vocab``: built once, in the background after the load; a
+        request that comes first waits for it). ValueError: a tokenizer without them."""
+        return self.model.vocab()
 
     def waiting(self) -> int:
         """Jobs in the queue (not running)."""

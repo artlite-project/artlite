@@ -312,7 +312,8 @@ class Gemma(Model):
         self.drafter = None if kind == "none" else draft_model or ""  # (``NpuGemma``'s)
         self.gguf = open_weights(path)
         self.tokenizer = GemmaTokenizer(self.gguf)
-        self.eos_token_ids = GemmaConfig.from_gguf(self.gguf).eos_token_ids
+        self.cfg = GemmaConfig.from_gguf(self.gguf)
+        self.eos_token_ids = self.cfg.eos_token_ids
 
     def encode(self, text: str) -> list[int]:
         return self.tokenizer.encode(text, add_bos=True)

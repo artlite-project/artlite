@@ -48,8 +48,8 @@ from .png import write_png
 from .sampling import seed
 from .sd15.sampling import SAMPLERS
 from .sequence import token_ids
-from .spec_options import add_spec_options, spec_options
-from .templating import TEMPLATE_RESERVED, template_option
+from .spec_options import add_spec_options, model_options
+from .templating import template_option, template_variables
 
 SEED = 1608560892  # (text's default seed)
 # (an image option's name in the pipelines' ``txt2img`` -> its option here)
@@ -439,12 +439,8 @@ def main(argv: list[str] | None = None) -> None:
     seed(args.seed)
     name = os.path.basename(args.model)
     t0 = time.perf_counter()
-    options = {"kv_k": args.kv_k, "mmproj": args.mmproj, "max_slices": args.max_slices,
-               "image_min_tokens": args.image_min_tokens, "image_max_tokens": args.image_max_tokens,
-               "moe_slots": args.moe_slots, **spec_options(args)}
-    options = {k: v for k, v in options.items() if v is not None}  # (``open_model``'s)
-    variables = {k: v for k, v in args.chat_template_kwargs.items() if k not in TEMPLATE_RESERVED} | \
-        ({} if args.reasoning_effort == "default" else {"reasoning_effort": args.reasoning_effort})
+    options = model_options(args)
+    variables = template_variables(args.chat_template_kwargs, args.reasoning_effort)
     if args.live:
         live(args, options)
         return
@@ -488,8 +484,7 @@ def main(argv: list[str] | None = None) -> None:
         constraint = structured.from_args(args)
         mask = None
         if constraint is not None:  # (the answer's: after the thought; not a raw prompt's)
-            v = structured.vocab(model.tokenizer, int(getattr(getattr(model, "cfg", None), "vocab_size", 0)),
-                                 sorted(model.eos_token_ids), markers=list(model.marks.ids))
+            v = model.vocab()
             opened = not args.raw and model.reasoning is not None and \
                 structured.ends_inside(model.tokenizer, token_ids(ids), model.reasoning[0])
             # (a model of blocks: the grammar holds its whole turn, its thoughts too)
@@ -517,9 +512,7 @@ def main(argv: list[str] | None = None) -> None:
         npu = model.load(capacity=capacity, prefill=not args.no_prefill)
     except NotImplementedError as e:
         fail(f"{name}: not supported yet: {e}")
-    npu.lookup = not args.no_lookup
-    if args.spec_draft_n_max is not None:
-        npu.DRAFTS = min(npu.DRAFTS, args.spec_draft_n_max)
+    npu.configure(lookup=not args.no_lookup, drafts=args.spec_draft_n_max)
     npu.prepare(longest)
     loaded(args, model, npu, t0, " + ".join(str(len(p)) for p in prompts) + " prompt tokens")
     for k, ids in enumerate(prompts):  # (a transcription's conversations one after another, each from an empty cache)

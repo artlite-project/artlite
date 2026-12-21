@@ -64,6 +64,13 @@ class NpuModel:
         """The model per sequence it holds: itself, and with several sequences each other one's."""
         return (self,)
 
+    def configure(self, *, lookup: bool, drafts: int | None) -> None:
+        """A tool's drafting options on every lane: prompt lookup, and at most ``drafts`` draft tokens a step."""
+        for lane in self.lanes:
+            lane.lookup = lookup
+            if drafts is not None:
+                lane.DRAFTS = min(lane.DRAFTS, drafts)
+
     def device(self) -> contextlib.AbstractContextManager[None]:
         """The NPU to the caller alone (a context): no dispatch of the model's other lanes runs inside (what runs
         another hardware context on the device, an encoder, takes it)."""
