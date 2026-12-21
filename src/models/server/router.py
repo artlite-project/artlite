@@ -4,9 +4,11 @@ router starts, proxies to and stops. The web UI shows them in its model picker (
 
 Why a process per model: the router never opens the NPU, and a model's process leaving gives its memory, buffers and
 hardware contexts back whatever its state; a model that crashes ends its own process only. A model's server stops
-when its stdin ends, at its running request's next token or prompt chunk, as on SIGTERM; when the router ends, its
-models' servers see their stdin end too. One server process is kept started ahead of the next load, its interpreter and imports done (the
-spare: ~1.5 s of a load); it starts once no model is loading (its imports would slow the load).
+when its stdin ends, at its running request's next token or prompt chunk (a load first ends), as on SIGTERM, and is
+killed with the processes it started when it still runs ``STOP_GRACE_S`` later (a cancelled load still compiling, a
+stuck server); when the router ends, its models' servers see their stdin end too, and a second signal kills them. One
+server process is kept started ahead of the next load, its interpreter and imports done (the spare: ~1.5 s of a
+load); it starts once no model is loading (its imports would slow the load).
 
 Loading (``Router.ensure``): a request for a model that is not loaded loads it (``--models-autoload``; a request's
 ``?autoload=false`` does not) and waits; at most ``--models-max`` models run (loading, loaded or stopping), so a load
@@ -67,7 +69,7 @@ from .app_base import NO_CACHE, CancellingResponse, add_ui, add_unsupported, key
 from .catalog import Catalog, Entry, read_preset
 from .errors import ApiError, bad_request
 from .listing import architecture, model_entries, model_meta
-from .process import Server, listen
+from .process import Server, end_now, listen
 
 log = logging.getLogger("artlite.server")
 
@@ -80,6 +82,8 @@ POSTED = ["/v1/chat/completions", "/chat/completions", "/v1/chat/completions/con
 FORMS = ("multipart/form-data", "application/x-www-form-urlencoded")
 CONVERSATIONS = 1024  # conversations whose model the router remembers (the UI's Stop)
 PROGRESS_S = 0.5  # seconds between a load's progress events
+STOP_GRACE_S = 30.0  # seconds a model's server has to stop before it is killed (a request stops at its next token or
+# prompt chunk: a 27B model's 4096-token chunk takes ~15 s; a load does not stop before it ends)
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer",
        "transfer-encoding", "upgrade"}
 REQUEST_DROP = HOP | {"host", "content-length", "authorization", "x-api-key", "accept-encoding"}
@@ -98,14 +102,19 @@ class LoadError(Exception):
 
 class Child:
     """A model server's process (``python -m models.server.child``, in a separate process group: a terminal's
-    signals go to the router alone): ``start`` gives it its command line, ``stop`` closes its stdin. Threads read its
-    messages (``on_message``, on the event loop), its log (into the router's, under ``name``) and its exit
-    (``on_exit``, on the event loop); ``key``: its API key."""
+    signals go to the router alone): ``start`` gives it its command line, ``stop`` closes its stdin and kills it
+    ``grace`` seconds later if it still runs (``killed``). Threads read its messages (``on_message``, on the event
+    loop), its log (into the router's, under ``name``) and its exit (``on_exit``, on the event loop); ``key``: its API
+    key."""
 
-    def __init__(self, command: list[str], env: dict[str, str], loop: asyncio.AbstractEventLoop):
+    def __init__(self, command: list[str], env: dict[str, str], loop: asyncio.AbstractEventLoop, *,
+                 grace: float = STOP_GRACE_S):
         self.key = secrets.token_urlsafe(24)
         self.name = "spare"
         self.loop = loop
+        self.grace = grace
+        self.killed = False
+        self._timer: threading.Timer | None = None
         self.on_message: Callable[[dict[str, Any]], None] | None = None
         self.on_exit: Callable[[int], None] | None = None
         self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -153,6 +162,22 @@ class Child:
     def stop(self) -> None:
         with contextlib.suppress(OSError):
             self.proc.stdin.close()
+        if self._timer is None and self.alive:
+            self._timer = threading.Timer(self.grace, self._overdue)
+            self._timer.daemon = True
+            self._timer.start()
+
+    def _overdue(self) -> None:
+        if self.alive:
+            log.warning("[%s] its server did not stop within %g s: killing it (pid %d)", self.name, self.grace,
+                        self.proc.pid)
+            self.kill()
+
+    def kill(self) -> None:
+        """Kill it now, with the processes it started."""
+        if self.alive:
+            self.killed = True
+            portable.kill_group(self.proc)
 
 
 @dataclass(eq=False)
@@ -187,12 +212,13 @@ class Router:
     """The models of ``catalog`` and their servers (module docstring). ``models_max``: models running at a time (0:
     any number); ``autoload``: a request loads its model; ``defaults``: the command line's values (a model's context:
     ``-c``); ``command``: a model server's process (default: ``python -m models.server.child``); ``spare``: keep one
-    started ahead."""
+    started ahead; ``stop_grace``: seconds a model's server has to stop before it is killed."""
 
     def __init__(self, catalog: Catalog, *, models_max: int, autoload: bool, defaults: argparse.Namespace,
-                 command: list[str] | None = None, spare: bool = True):
+                 command: list[str] | None = None, spare: bool = True, stop_grace: float = STOP_GRACE_S):
         self.catalog = catalog
         self.models_max, self.autoload, self.spare_on = models_max, autoload, spare
+        self.stop_grace = stop_grace
         self.defaults = defaults
         self.command = command or [sys.executable, "-m", "models.server.child"]
         hidden = cli_options.ROUTER | cli_options.MODEL  # (the children's env: none of the router's own, nor a model's)
@@ -288,15 +314,17 @@ class Router:
         self._change()
 
     def wait(self) -> None:
-        """(after the event loop) Until every model's server has ended: they are never killed."""
+        """(after the event loop) Until every model's server has ended (``Child.stop``: killed after ``stop_grace``
+        seconds)."""
         for child in self.children:
             child.stop()
-            while True:
-                try:
-                    child.proc.wait(10)
-                    break
-                except subprocess.TimeoutExpired:
-                    log.warning("waiting for %s's server to end (pid %d)", child.name, child.proc.pid)
+        for child in self.children:
+            child.proc.wait()
+
+    def kill(self) -> None:
+        """(a second signal) Kill every model's server now."""
+        for child in self.children:
+            child.kill()
 
     # ------------------------------------------------------------------
     # Status
@@ -435,7 +463,7 @@ class Router:
 
     def _child(self) -> Child:
         self.children = [c for c in self.children if c.alive]
-        child = Child(self.command, self.env, self.loop)
+        child = Child(self.command, self.env, self.loop, grace=self.stop_grace)
         self.children.append(child)
         return child
 
@@ -503,7 +531,7 @@ class Router:
         inst.state = "exited"
         if self.instances.get(inst.entry.id) is inst:
             del self.instances[inst.entry.id]
-        failed = code != 0 or not (inst.loaded or stopped)
+        failed = (code != 0 and not inst.child.killed) or not (inst.loaded or stopped)
         extra: dict[str, Any] = {}
         if failed:
             error = inst.error or f"its server ended with exit code {code}"
@@ -881,14 +909,14 @@ def serve(p: argparse.ArgumentParser, args: argparse.Namespace, given: set[str])
                             no_ui=no_ui or RouterOptions.no_ui, build_info=cli_options.build_info())
     config = uvicorn.Config(create_router_app(router, options), host=args.host, port=args.port, log_config=None,
                             access_log=args.verbose, timeout_keep_alive=int(args.timeout), lifespan="on")
-    srv = Server(config, router.close)
+    srv = Server(config, router.close, now=router.kill)
     sock = listen(config)
     log.info("router mode: the models of %s (at most %s at a time); %s, the API at /v1", catalog.models_dir,
              args.models_max or "any number", "the web UI at /" if ui else "no web UI")
     try:
         srv.run(sockets=[sock])
     finally:
-        for s in (signal.SIGINT, signal.SIGTERM):
-            signal.signal(s, lambda *_: log.warning("stopping: waiting for the models' servers to end"))
+        for s in (signal.SIGINT, signal.SIGTERM):  # (while the models' servers end: a signal kills them)
+            signal.signal(s, lambda sig, _: end_now(sig, router.kill))
         router.close()
         router.wait()

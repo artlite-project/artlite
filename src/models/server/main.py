@@ -32,7 +32,7 @@ from ..templating import TEMPLATE_RESERVED, check_chat_template, template_option
 from .api import create_app
 from .cli_options import MODELS, api_keys, arg_parser, capacity, given, web_ui
 from .engine import Engine
-from .process import Server, listen, setup_logging
+from .process import Server, end_now, listen, setup_logging
 from .router import serve
 from .settings import PENALTIES, ModelInfo, Options
 
@@ -156,8 +156,8 @@ def serve_model(args: argparse.Namespace, report: Report | None) -> None:
     try:
         server.run(sockets=[sock])
     finally:
-        for s in (signal.SIGINT, signal.SIGTERM):  # (while the worker ends)
-            signal.signal(s, lambda *_: log.warning("stopping: waiting for the NPU's dispatch to finish"))
+        for s in (signal.SIGINT, signal.SIGTERM):  # (while the worker ends: a signal ends the process at once)
+            signal.signal(s, lambda sig, _: end_now(sig))
         engine.stop()
         engine.join()
     if engine.error:

@@ -1,7 +1,7 @@
 """artlite-server's router mode on the host (no NPU): the catalog of a directory of small GGUF files (ids, skipped
 files, vision encoders, the header cache, presets), and the router under uvicorn with model servers that run
 ``models.server.child`` with the fake model of ``fakes`` (it replies with its file's name; a file named ``fail-*`` fails
-to load, ``waitload-*`` loads slowly, ``slow-*`` replies slowly and long). Each model server is a process (~2 s to
+to load, ``waitload-*`` loads slowly, ``stuckload-*`` never ends its load, ``slow-*`` replies slowly and long). Each model server is a process (~2 s to
 start). Serving the fake models with the web UI, for a manual check of its model picker in a browser:
 
     python tests/server/test_router.py [--port 8080]
@@ -12,6 +12,8 @@ import base64
 import contextlib
 import json
 import os
+import signal
+import subprocess
 import sys
 import threading
 import time
@@ -482,6 +484,60 @@ def test_router_failure(models_dir: str, tmp_path: object) -> None:
         assert reply(ask(url, "org/a-GGUF:Q4_0")) == "a-Q4_0" and router.spare is None
 
 
+def test_router_stuck(models_dir: str, tmp_path: object) -> None:
+    """A model's server that does not stop (its load never ends) is killed ``stop_grace`` seconds after it was asked
+    to, and reported unloaded, not failed: at an unload, and at the router's end."""
+    write_gguf(f"{models_dir}/org/k-GGUF/stuckload-Q4_0.gguf")
+    K = "org/k-GGUF:Q4_0"
+    with live_router(models_dir, tmp_path, spare=False, stop_grace=1.0) as (url, router):
+        out: dict[str, httpx.Response] = {}
+        t = threading.Thread(target=lambda: out.setdefault("r", ask(url, K)))
+        t.start()
+        while K not in router.instances:
+            time.sleep(0.01)
+        t0 = time.monotonic()
+        assert httpx.post(f"{url}/models/unload", json={"model": K}).json() == {"success": True}
+        t.join(30)
+        assert "its load was cancelled (unload)" in out["r"].json()["error"]["message"], out["r"].text
+        while K in router.instances:
+            assert time.monotonic() - t0 < 15
+            time.sleep(0.05)
+        assert status(url, K) == {"value": "unloaded", "args": status(url, K)["args"]}
+        assert reply(ask(url, "org/a-GGUF:Q4_0")) == "a-Q4_0"
+        t = threading.Thread(target=lambda: ask(url, K), daemon=True)  # (the router's end kills it)
+        t.start()
+        while K not in router.instances:
+            time.sleep(0.01)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_server_second_signal(models_dir: str) -> None:
+    """A model's server stops at a first Ctrl+C once its running work ends (here never: its load does not end) and at
+    once at a second (exit code 130)."""
+    write_gguf(f"{models_dir}/org/k-GGUF/stuckload-Q4_0.gguf")
+    proc = subprocess.Popen(CHILD, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            text=True)
+    try:
+        proc.stdin.write(json.dumps(["-m", f"{models_dir}/org/k-GGUF/stuckload-Q4_0.gguf", "--host", "127.0.0.1",
+                                     "--port", "0", "--no-ui"]) + "\n")
+        proc.stdin.flush()
+        port = json.loads(proc.stdout.readline())["port"]
+        while True:  # (uvicorn listens: its signal handlers are in place)
+            with contextlib.suppress(httpx.HTTPError):
+                httpx.get(f"http://127.0.0.1:{port}/health", timeout=5)
+                break
+            time.sleep(0.05)
+        proc.send_signal(signal.SIGINT)
+        with pytest.raises(subprocess.TimeoutExpired):
+            proc.wait(1.5)
+        proc.send_signal(signal.SIGINT)
+        assert proc.wait(10) == 130
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
 def test_router_busy(models_dir: str, tmp_path: object) -> None:
     """A model is not stopped under a request: the next model's load waits for it; the UI's Stop and a client that
     goes away reach the model's server."""
@@ -643,8 +699,8 @@ def test_router_reload(models_dir: str, tmp_path: object) -> None:
 
 def fake_child() -> None:
     """``models.server.child`` with the fake model of ``fakes``: it replies with its file's name (and " mmproj" with a
-    vision encoder); ``fail-*`` fails to load, ``waitload-*`` takes 3 s, ``slow-*`` replies with 2000 more words, 5 ms
-    each."""
+    vision encoder); ``fail-*`` fails to load, ``waitload-*`` takes 3 s, ``stuckload-*`` never ends (its server stops
+    only when killed), ``slow-*`` replies with 2000 more words, 5 ms each."""
     from fakes import FakeAudio, FakeModel, FakeNpu
 
     from models.server import child, main
@@ -672,6 +728,8 @@ def fake_child() -> None:
             raise NotImplementedError(f"{os.path.basename(path)}: no kernels for it")
         if os.path.basename(path).startswith("waitload"):
             time.sleep(3)
+        if os.path.basename(path).startswith("stuckload"):
+            threading.Event().wait()
         return (AudioModel if os.path.basename(path).startswith("audio") else FileModel)(path, options)
 
     main.open_model = open_model

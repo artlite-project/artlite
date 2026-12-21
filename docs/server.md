@@ -467,7 +467,8 @@ With `-m`, the model loads after the server starts and runs one token (`--warmup
 `Loading model`, which the UI retries, and the log's `ready: the API at http://...` line marks the end. A model's
 requests run one at a time, in arrival order (several at a time with `-np`: [below](#several-requests-at-a-time)); a
 waiting stream gets pings. A client that goes away, the UI's Stop button and the shutdown stop a request at its next
-token or prompt chunk.
+token or prompt chunk. Ctrl+C (or SIGTERM) shuts the server down that way, once the running request or load has
+stopped; a second Ctrl+C ends it at once.
 
 A chat's next turn continues from the KV cache: the server keeps the prefix a prompt shares with the cached tokens,
 rounded down to where a prefill chunk can start, and runs the rest. Other conversations stay in host RAM, as in
@@ -587,7 +588,8 @@ artlite-server --models-dir DIR --models-max 2   # another directory, two models
   loaded at a time: a load first unloads the least recently used model that has no request running, or waits for
   one, so a model is never unloaded under a request. Each model runs in a separate server process, with the
   command line's model options (`-c`, `-rea`, `--temp`, `--kv-k`, ...); unloading ends that process, which gives all
-  its memory back. One process is kept started ahead, so a load does not wait for Python to start (~1.5 s). Loaded
+  its memory back (a process that has not ended 30 s later, such as a cancelled load still compiling, is killed). One
+  process is kept started ahead, so a load does not wait for Python to start (~1.5 s). Loaded
   models take turns on the NPU: one process's dispatches run while no other's do (a side model beside a chat model:
   below).
 - **API.** `GET /v1/models` lists every model with its status: `unloaded` (`failed` and the reason when its last load
