@@ -39,6 +39,11 @@ def demangle_all(names: Iterable[str]) -> None:
             _demangle_cache[name] = line.strip() or name
 
 
+def cached_name(mangled: str) -> str | None:
+    """A name's demangled form if it was demangled already (no llvm-cxxfilt run)."""
+    return _demangle_cache.get(mangled)
+
+
 def demangle(mangled: str) -> str:
     if mangled in _demangle_cache:
         return _demangle_cache[mangled]

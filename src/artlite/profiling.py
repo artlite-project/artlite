@@ -181,7 +181,7 @@ class ProfileConfig:
             return None
         counter_specs = [CounterSpec("core", s, e) for s, e in _DEFAULT_COUNTER_PAIRS]
         if spec := settings.PROFILE_COUNTERS.get(environ):
-            counter_specs = _parse_counter_specs(spec)
+            counter_specs = parse_counter_specs(spec)
         trace_events = _parse_events(spec) if (spec := settings.PROFILE_EVENTS.get(environ)) else None
         return cls(
             mode=raw if raw in ("counters", "trace") else "counters",
@@ -247,7 +247,7 @@ _MOD_PREFIXES = {
 }
 
 
-def _parse_counter_specs(text: str) -> list[CounterSpec]:
+def parse_counter_specs(text: str) -> list[CounterSpec]:
     """Parse "33:34,m:77:77,mt:21:29,sh:14:22" into counter specs; module prefixes select the tile module: none =
     core module, m: = core-tile memory module, mt: = memory tile (row 1), sh: = shim/PL tile (row 0). Event names
     are accepted."""

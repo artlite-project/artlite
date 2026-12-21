@@ -160,7 +160,7 @@ def configured(work_dir: str) -> tuple[str, ...]:
 
 
 @functools.lru_cache(maxsize=8)
-def _devices(prj: str) -> dict[tuple[int, int], tuple[str, ...]]:
+def core_devices(prj: str) -> dict[tuple[int, int], tuple[str, ...]]:
     """Per core tile, the devices of the directory with an ELF for it."""
     out: dict[tuple[int, int], list[str]] = {}
     for name in sorted(os.listdir(prj)) if os.path.isdir(prj) else ():
@@ -189,7 +189,7 @@ class Image:
         """``function+0x..`` of a code address (None: no function holds it)."""
         for start, end, name in self.functions:
             if start <= addr < end:
-                return f"{_short(name)}+{addr - start:#x}" if addr != start else _short(name)
+                return f"{short_name(name)}+{addr - start:#x}" if addr != start else short_name(name)
         return None
 
     def buffer(self, addr: int) -> str | None:
@@ -200,7 +200,7 @@ class Image:
 
 
 @functools.lru_cache(maxsize=64)
-def _image(path: str, *, section: str = ".text") -> Image | None:
+def read_image(path: str, *, section: str = ".text") -> Image | None:
     from .elf_parser import read_object
 
     if not os.path.exists(path):
@@ -227,17 +227,17 @@ def _image(path: str, *, section: str = ".text") -> Image | None:
     return img
 
 
-def _core_elf(prj: str, device: str, col: int, row: int) -> str:
+def core_elf(prj: str, device: str, col: int, row: int) -> str:
     t = f"{device}_core_{col}_{row}"
     return os.path.join(prj, f"elfs_{t}", f"elfs_{t}.elf")
 
 
-def _page_image(design: Design, pages: Pages, name: str) -> Image | None:
+def page_image(design: Design, pages: Pages, name: str) -> Image | None:
     c, r = pages.cores[0]
-    img = _image(os.path.join(design.prj, f"page_{c}_{r}_{name}.elf"), section=".ptxt")
+    img = read_image(os.path.join(design.prj, f"page_{c}_{r}_{name}.elf"), section=".ptxt")
     if img is not None and img.stack is None:  # (a page's link is the core's: its stack and buffers)
-        core = next((i for d in _devices(design.prj).get((c, r), ()) if (i := _image(_core_elf(design.prj, d, c, r)))),
-                    None)
+        devs = core_devices(design.prj).get((c, r), ())
+        core = next((i for d in devs if (i := read_image(core_elf(design.prj, d, c, r)))), None)
         if core is not None:
             img.stack, img.buffers = core.stack, core.buffers
     return img
@@ -250,11 +250,11 @@ def _demangle(names: Iterable[str]) -> None:
         demangle_all(names)
 
 
-def _short(name: str) -> str:
+def short_name(name: str) -> str:
     try:
-        from .measure_ii.demangle import _demangle_cache, function_name
+        from .measure_ii.demangle import cached_name, function_name
 
-        full = _demangle_cache.get(name)
+        full = cached_name(name)
         return (function_name(full) or name) if full else name
     except Exception:  # noqa: BLE001
         return name
@@ -382,7 +382,7 @@ def _resolve(state: State, design: Design, core: Core) -> bool:
     else one PC and LR per candidate), the code page it runs, its program memory against the ELF. Whether the design
     has an ELF for the core."""
     col, row = core.col, core.row
-    have = _devices(design.prj).get((col, row), ())
+    have = core_devices(design.prj).get((col, row), ())
     devs = [d for d in design.devices if d in have] or list(have)
     if not devs:
         return False
@@ -391,7 +391,7 @@ def _resolve(state: State, design: Design, core: Core) -> bool:
         return True
     pages = design.pages_of(col, row)
     end = pages.slot if pages is not None else None
-    images = [(d, img) for d in devs if (img := _image(_core_elf(design.prj, d, col, row))) is not None]
+    images = [(d, img) for d in devs if (img := read_image(core_elf(design.prj, d, col, row))) is not None]
     if not images:
         return False
     if len(images) > 1 and state.dense:
@@ -439,13 +439,13 @@ def _page(state: State, design: Design, pages: Pages, core: Core) -> None:
         name = pages.names[w - 1] if 0 < w <= len(pages.names) else None
         core.where.append(f"page {name}" if name else "no page" if w == 0 else f"page state {w:#x}: NOT a page")
     if state.dense:
-        held = [n for n in pages.names if (img := _page_image(design, pages, n)) is not None
+        held = [n for n in pages.names if (img := page_image(design, pages, n)) is not None
                 and not _differs(state, core.col, core.row, img, None)[0]]
         if name is not None and name not in held:
             core.notes.append(f"the slot holds {f'page {held[0]}' if held else 'none of the pages'}, not page {name}")
             name = held[0] if held else None
     core.page = name
-    if name is not None and (img := _page_image(design, pages, name)) is not None:
+    if name is not None and (img := page_image(design, pages, name)) is not None:
         core.image = img  # (its link holds the resident code too)
 
 

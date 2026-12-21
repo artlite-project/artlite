@@ -149,12 +149,12 @@ op.run(np.random.default_rng(0).standard_normal(16 * 1024, np.float32).astype(bf
 
 def test_counter_limits():
     """Each tile module takes at most its AIE2P counters: core 4, memory module 2, memtile 4, shim 2."""
-    from artlite.profiling import _parse_counter_specs
+    from artlite.profiling import parse_counter_specs
 
     for prefix, n in (("", 4), ("m:", 2), ("mt:", 4), ("sh:", 2)):
-        _parse_counter_specs(",".join([f"{prefix}1:1"] * n))
+        parse_counter_specs(",".join([f"{prefix}1:1"] * n))
         with pytest.raises(ValueError, match="at most"):
-            _parse_counter_specs(",".join([f"{prefix}1:1"] * (n + 1)))
+            parse_counter_specs(",".join([f"{prefix}1:1"] * (n + 1)))
 
 
 def test_counter_registers():

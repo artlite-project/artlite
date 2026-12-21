@@ -151,7 +151,7 @@ class CoreCounters:
 
 def _core_modes(args: argparse.Namespace) -> dict[int, CoreCounters]:
     """The core rows' counters the options ask for."""
-    from .profiling import _parse_counter_specs
+    from .profiling import parse_counter_specs
 
     lock, stream, mem, true = (npu_regs.EVENT_LOCK_STALL, npu_regs.EVENT_STREAM_STALL, npu_regs.EVENT_MEMORY_STALL,
                                npu_regs.EVENT_TRUE)
@@ -182,7 +182,7 @@ def _core_modes(args: argparse.Namespace) -> dict[int, CoreCounters]:
                                    [f"calls {n}" for n in names], names))
     for spec in args.counters:
         row, _, what = spec.partition(":")
-        specs = _parse_counter_specs(what)
+        specs = parse_counter_specs(what)
         if any(s.module not in ("core", "mem") for s in specs):
             raise ValueError(f"--counters {spec}: a core tile's modules only (core, m:)")
         pairs: dict[str, list[tuple[int, int]]] = {}
@@ -201,8 +201,8 @@ def _core_modes(args: argparse.Namespace) -> dict[int, CoreCounters]:
 def _match(functions: list[tuple[int, int, str, str | None]], name: str) -> list[tuple[int, int, str, str | None]]:
     """The functions (start, end, name, code page) a name means: its short (demangled) name or mangled name exactly,
     else the ones whose short name contains it."""
-    exact = [f for f in functions if name in (f[2], coredump._short(f[2]))]
-    return exact or [f for f in functions if name in coredump._short(f[2])]
+    exact = [f for f in functions if name in (f[2], coredump.short_name(f[2]))]
+    return exact or [f for f in functions if name in coredump.short_name(f[2])]
 
 
 def resolve(design: coredump.Design, col: int, row: int, spec: str) -> tuple[int, int, str]:
@@ -212,17 +212,17 @@ def resolve(design: coredump.Design, col: int, row: int, spec: str) -> tuple[int
         a, _, b = spec.partition("-")
         return int(a, 16), int(b, 16), spec
     images: list[tuple[str | None, coredump.Image]] = []
-    for dev in coredump._devices(design.prj).get((col, row), ()):
-        if (img := coredump._image(coredump._core_elf(design.prj, dev, col, row))) is not None:
+    for dev in coredump.core_devices(design.prj).get((col, row), ()):
+        if (img := coredump.read_image(coredump.core_elf(design.prj, dev, col, row))) is not None:
             images.append((None, img))
     pages = design.pages_of(col, row)
-    page_imgs = {n: img for n in (pages.names if pages else ()) if (img := coredump._page_image(design, pages, n))}
+    page_imgs = {n: img for n in (pages.names if pages else ()) if (img := coredump.page_image(design, pages, n))}
     images += list(page_imgs.items())
     functions = [(s, e, n, page) for page, img in images for s, e, n in img.functions  # (a page's ELF lists the
                  if page is None or img.code_at <= s < img.code_at + len(img.code)]  # resident code's functions too)
     found = set(_match(functions, spec))
     if len(found) != 1:
-        names = ", ".join(sorted(coredump._short(f[2]) for f in found))
+        names = ", ".join(sorted(coredump.short_name(f[2]) for f in found))
         what = "no function" if not found else f"{len(found)} functions ({names[:200]})"
         raise ValueError(f"{spec!r}: {what} of core ({col}, {row}) in {os.path.basename(design.work_dir)}")
     start, end, name, page = found.pop()
@@ -234,7 +234,7 @@ def resolve(design: coredump.Design, col: int, row: int, spec: str) -> tuple[int
                              f"{', '.join(shared)} of core ({col}, {row}) share: the counters would count those too. "
                              "Count it in a build whose other pages' entries are emptied (their code ends before it), or "
                              "give a hex range past their code")
-    return start, end, coredump._short(name)
+    return start, end, coredump.short_name(name)
 
 
 # --- segments ---------------------------------------------------------------------------------------------------------
@@ -630,6 +630,8 @@ class Timeline:
         self.devices: weakref.WeakSet[overlay.OverlayDevice] = weakref.WeakSet()
         self._last_dev: Callable[[], overlay.OverlayDevice | None] = lambda: None
         self._recorders: weakref.WeakKeyDictionary[txn.Txn, Recorder] = weakref.WeakKeyDictionary()
+        # (an overlay transaction built from registered words: their kind and layout)
+        self._links: weakref.WeakKeyDictionary[object, tuple[Shape, Layout]] = weakref.WeakKeyDictionary()
         self.shim_pairs: list[tuple[int, int]] = []
         self.errors: dict[str, str] = {}  # (design -> why its cores are not counted)
         self._saved: list[tuple[object, str, object]] = []
@@ -654,12 +656,12 @@ class Timeline:
         def seq_init(orig: Callable) -> Callable:
             def init(self: Any, op: Any, **kw: Any) -> None:
                 orig(self, op, **kw)
-                self._tl = Recorder(tl, self.txn, design=lambda: tl._design_of(op), label=_label(_site()[0]))
+                Recorder(tl, self.txn, design=lambda: tl._design_of(op), label=_label(_site()[0]))
             return init
 
         def seq_sync(orig: Callable) -> Callable:
             def sync(self: Any, fills: bool = False) -> None:
-                rec = getattr(self, "_tl", None)
+                rec = tl._recorders.get(self.txn)
                 if rec is None:
                     return orig(self, fills)
                 rec.mark_issued()
@@ -693,12 +695,12 @@ class Timeline:
                     orig(self, *a, **kw)
                     s, dev = seq_of(self), _device_near()
                     design = _designs_of(dev) if dev is not None else tl._last_design
-                    s._tl = Recorder(tl, s.t, design=design, label=_label(_site()[0]))
+                    Recorder(tl, s.t, design=design, label=_label(_site()[0]))
                 return f
 
             def op(orig: Callable, kind: str) -> Callable:
                 def f(self: Any, *a: Any, **kw: Any) -> Any:
-                    rec = getattr(seq_of(self), "_tl", None)
+                    rec = tl._recorders.get(seq_of(self).t)
                     if rec is not None and not rec.finished:
                         rec.op_start(*rec.op_site(kind, a[0] if a else None))
                     out = orig(self, *a, **kw)
@@ -722,7 +724,7 @@ class Timeline:
 
         def complete(orig: Callable) -> Callable:
             def f(self: Any, u: int) -> None:
-                rec = getattr(self, "_tl", None)
+                rec = tl._recorders.get(self.t)
                 if rec is None or rec.finished or u < self.frontier:
                     return orig(self, u)
                 rec.poll(rec.indices.get(u), lambda: orig(self, u))
@@ -733,7 +735,7 @@ class Timeline:
         def pushed(orig: Callable) -> Callable:
             def f(self: Any, key: tuple) -> tuple:
                 out = orig(self, key)
-                rec = getattr(self, "_tl", None)
+                rec = tl._recorders.get(self.t)
                 if rec is not None:
                     rec.pushes[key].append(rec.op or ("start", ""))
                 return out
@@ -741,7 +743,7 @@ class Timeline:
 
         def poll(orig: Callable) -> Callable:
             def f(self: Any, key: tuple, mask: int) -> None:
-                rec = getattr(self, "_tl", None)
+                rec = tl._recorders.get(self.t)
                 if rec is None or rec.finished:
                     return orig(self, key, mask)
                 q, ops = self._q[key], rec.pushes[key]
@@ -775,7 +777,7 @@ class Timeline:
                 orig(self, *a, **kw)
                 hit = tl._words.get(id(words))
                 if hit is not None and hit[0]() is words:
-                    self._timeline = hit[1:]
+                    tl._links[self] = hit[1:]
                     tl._register(self.words, *hit[1:])
             return f
 
@@ -931,7 +933,7 @@ class Timeline:
     # -- dispatches
     def _collect(self, dev: overlay.OverlayDevice, transaction: Any) -> None:
         """Read the counters of a dispatch that ended (one of a known kind)."""
-        link: tuple[Shape, Layout] | None = getattr(transaction, "_timeline", None)
+        link = self._links.get(transaction)
         if link is None:
             return
         shape, layout = link

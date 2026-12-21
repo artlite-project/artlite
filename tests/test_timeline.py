@@ -106,7 +106,7 @@ def test_segments() -> None:
     with tl:
         words = _step(_Op(), 1)
         again = _step(_Op(), 1)  # (the same kind again)
-    assert overlay.Sequence.sync is not None and "_tl" not in vars(overlay.Sequence)
+    assert not tl._saved  # (uninstalled)
     (shape,) = tl.shapes.values()
     assert shape.label == "_step(S=1)"
     assert shape.names == ("start", *(("_mixer(a)#0", "_mixer(a)#1", "_phase(gate)#0", "_phase(down)#0") * 2))
@@ -154,7 +154,7 @@ def test_polls() -> None:
     tl = _timeline()
     with tl:
         s = DitSeq()
-        rec = s._tl = timeline.Recorder(tl, s.t, design=lambda: None, label="x")
+        rec = timeline.Recorder(tl, s.t, design=lambda: None, label="x")
         key = (0, 0, txn.S2MM, 0)
         rec.op_start("a", "")
         for _ in range(6):
@@ -200,7 +200,7 @@ def test_vision_waits() -> None:
         for i in range(6):
             (_odd if i % 2 else _even)(s, i)
         s.finish()
-    rec = s._tl
+    rec = tl._recorders[s.t]
     ops = [g.name for g in rec.segs if not g.extra]
     assert ops == ["start", *(["_even:op", "_odd:op"] * 3), "test_vision_waits:finish"]
     waits = [(rec.segs[i - 1].name, g.name) for i, g in enumerate(rec.segs) if g.extra and g.issued == g.op + 1]
@@ -319,10 +319,10 @@ def test_resolve_pages(monkeypatch: pytest.MonkeyPatch) -> None:
     pages = {"Q4_K": page([(0x800, 0x900, "pg_q4k"), (0x900, 0xA00, "mm_q4k")], 0xA00),
              "Q6_K": page([(0x800, 0x880, "pg_q6k"), (0x880, 0xC00, "mm_q6k_tail")], 0xC00),
              "Q8_0": page([(0x800, 0x810, "pg_q8")], 0x810)}
-    monkeypatch.setattr(coredump, "_devices", lambda prj: {(4, 4): ("main",)})
-    monkeypatch.setattr(coredump, "_core_elf", lambda prj, dev, c, r: "main.elf")
-    monkeypatch.setattr(coredump, "_image", lambda path: coredump.Image(path, resident, bytes(0x800), 0))
-    monkeypatch.setattr(coredump, "_page_image", lambda design, pg, name: pages[name])
+    monkeypatch.setattr(coredump, "core_devices", lambda prj: {(4, 4): ("main",)})
+    monkeypatch.setattr(coredump, "core_elf", lambda prj, dev, c, r: "main.elf")
+    monkeypatch.setattr(coredump, "read_image", lambda path: coredump.Image(path, resident, bytes(0x800), 0))
+    monkeypatch.setattr(coredump, "page_image", lambda design, pg, name: pages[name])
     design = coredump.Design("/nonexistent", pages=(coredump.Pages(0x800, 0, ((4, 4),), tuple(pages)),))
     assert timeline.resolve(design, 4, 4, "mm_q6k") == (0x400, 0x800, "mm_q6k")
     with pytest.raises(ValueError, match="pages Q6_K of core"):
