@@ -1,12 +1,12 @@
 """The host side every model's decode overlay shares (``ModelOverlay``; the attention models' skeleton:
-``decode.attn_overlay``; the head_dim-256 gated attention's,
-qwen35's and Spark-X's: ``decode.attn256_overlay``): the weight image's buffer (a ``WeightBuffer``'s adopted, or packed at ``load``), the buffers'
-layout (``take``), the residual-slice objects (F_LOADR), the phases' K-group input regions (``InputRegion``) and their
-metadata objects, a K group's input fills, the drains of a column's outputs into a phase's x and of the LM head's into
-LOGITS, a column-major image's weight runs, the transaction of a step per slot count, first layer and pattern of
-sub-steps (``StepKey``; built at its first use or ahead: ``prepare``) and its vectorized BD patches (``bd_words``), a
-step's x and logits, the LM head alone (``logits_of``); a sequence's state as host copies (a prompt cache's:
-``read_records`` / ``write_records``, the KV caches' records of positions; ``snapshot`` / ``restore``, the rest).
+``decode.attn_overlay``; the head_dim-256 gated attention's, qwen35's and Spark-X's: ``decode.attn256_overlay``): the
+weight image's buffer (a ``WeightBuffer``'s adopted, or packed at ``load``), the buffers' layout (``take``), the
+residual-slice objects (F_LOADR), the phases' K-group input regions (``InputRegion``) and their metadata objects, a K
+group's input fills, the drains of a column's outputs into a phase's x and of the LM head's into LOGITS, a column-major
+image's weight runs, the transaction of a step per slot count, first layer and pattern of sub-steps (``StepKey``; built
+at its first use or ahead: ``prepare``) and its vectorized BD patches (``bd_words``), a step's x and logits, the LM head
+alone (``logits_of``); a sequence's state as host copies (a prompt cache's: ``read_records`` / ``write_records``, the KV
+caches' records of positions; ``snapshot`` / ``restore``, the rest).
 
 Several sequences on the device (``sequences``): each has its own buffers of ``SEQ`` (its caches) and its ``VRing``;
 ``select`` makes one the overlay's (its buffers under their plain names: what a step of one sequence, a prompt and the

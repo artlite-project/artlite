@@ -1,8 +1,8 @@
 """A Spark-X model on the decode overlay of 8 slots (``spark/decode.py``): buffers, the transaction of a step of S <= 8
 token slots, the step.
 
-``SparkOverlay`` (over ``decode.attn256_overlay``, shared with qwen35's) lays out the weight image (``image.SparkImage``, packed at ``load``), the norm weights (NORM:
-contiguous bf16; a region-major image's phases read them as overlapping A objects, a column-major one's phases read them
+``SparkOverlay`` (over ``decode.attn256_overlay``, shared with qwen35's) lays out the weight image
+(``image.SparkImage``, packed at ``load``), the norm weights (NORM: contiguous bf16; a region-major image's phases read them as overlapping A objects, a column-major one's phases read them
 from separate data regions), every phase's input (ACT: per K group [metadata object | x slot-interleaved],
 ``decode.protocol``; a producer drains its outputs straight into its consumer's x), the residual-slice objects
 (F_LOADR), the attention layers' objects (per column its F_ATT object, then per column its q objects; the raw K / V

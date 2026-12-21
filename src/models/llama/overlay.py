@@ -49,7 +49,6 @@ the tokens per second. At 16K positions they take 35.1 / 110.7 ms vs. 17.7 / 51.
 sequence makes a separate pass over its caches.
 """
 
-
 import numpy as np
 
 from artlite.decode import gemv
