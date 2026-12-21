@@ -171,9 +171,15 @@ class ActTable:
 
     def table_words(self, coefficients: np.ndarray | None = None) -> np.ndarray:
         """One table copy as uint32 words: entries [c2 | c1 (high half), c0], groups of 4 entries stored twice (the
-        gather's odd lanes read 32 bytes further); of ``coefficients`` (default: the table's)."""
-        coef = self.coefficients if coefficients is None else coefficients
+        gather's odd lanes read 32 bytes further); of ``coefficients`` (default: the table's, packed once: the
+        operators' L1 sizing asks for them per candidate geometry)."""
+        return self._words.copy() if coefficients is None else self._pack(coefficients)
 
+    @functools.cached_property
+    def _words(self) -> np.ndarray:
+        return self._pack(self.coefficients)
+
+    def _pack(self, coef: np.ndarray) -> np.ndarray:
         def bits(c: np.ndarray) -> np.ndarray:
             return _bf16(_f32(c)).view(np.uint32) >> 16
 
