@@ -10,7 +10,6 @@ from ml_dtypes import bfloat16
 
 import artlite
 from artlite.decode.hc import MIXERS
-from artlite.moe.gemm import row_group_block, row_group_gemm
 from artlite.operators import bfp16
 from artlite.operators.design import COLS
 from artlite.operators.fused import Library
@@ -21,6 +20,7 @@ from artlite.prefill.hc.lo import HcLoOperator
 from artlite.prefill.hc.mix import HcMixOperator
 from artlite.prefill.hc.norm import G_PAD, W_PAD, HcNormOperator
 from artlite.prefill.hc.rows import HcRowsOperator
+from artlite.prefill.row_group import row_group_block, row_group_gemm
 
 from ..common import to_numpy, to_torch
 from ..numerics import rel, rel_native, to_panels

@@ -24,6 +24,7 @@ from artlite.operators.design import COLS
 from artlite.operators.fused.design import without_sequences
 from artlite.prefill.chunks import CHUNK_T, SUB_T
 from artlite.prefill.norm import PrefillNormOperator
+from artlite.prefill.row_group import row_group_gemm
 
 from ..common import to_numpy
 from ..model_files import require
@@ -193,8 +194,8 @@ def test_shared_gate_up(model: str, L: int, T: int) -> None:
 
 @pytest.mark.parametrize(("model", "L", "T"), SHARED)
 def test_shared_down(model: str, L: int, T: int) -> None:
-    """The shared expert's down (``moe.gemm.row_group_gemm``: row groups of 2, GemmQd; Q6_K / Q4_K in the 35B's layers
-    3 / 5, Occamy's Q5_K of 13 rows, the MTP block's Q8_0) on random bfp16 panels of the shared width: every column's
+    """The shared expert's down (``prefill.row_group``: row groups of 2, GemmQd; Q6_K / Q4_K in the 35B's layers 3 / 5,
+    Occamy's Q5_K of 13 rows, the MTP block's Q8_0) on random bfp16 panels of the shared width: every column's
     outputs at its pitch within 1.7e-2 of the exact product on the panels' values (the largest error over the largest
     value: ~0.9e-2 for Q6_K, 1.0e-2 for Q8_0, 1.4-1.5e-2 for Q4_K)."""
     g, img, W = _image(model)
@@ -202,7 +203,7 @@ def test_shared_down(model: str, L: int, T: int) -> None:
     H, F = cfg.hidden_size, cfg.shared_ffn
     region = img.region(L, "sdown")
     pitch = MG.shared_pitch(img, [L])
-    gm = MG.row_group_gemm(region, T, pitch=pitch)
+    gm = row_group_gemm(region, T, pitch=pitch)
     op = _unpaced(gm.op).compile()
     dev = op.device
     A = (torch.randn(T, F, generator=torch.Generator().manual_seed(L)) * 0.5).bfloat16()
@@ -317,7 +318,7 @@ def test_moe_block(model: str, L: int) -> None:
     pitch = MG.shared_pitch(img, [L])
     norm_lo = PrefillNormOperator(T=T, E=H, eps=eps, lo=True, t_param=SUB_T)  # (as MoEPrefill's: the sizes' device)
     router, sgu = MG.router(mi, T, whole=True), MG.shared_gate_up(mi, T, width=Fs, whole=True)
-    sdown = MG.row_group_gemm(sd, T, pitch=pitch, row=ds_row(pitch), whole=True)
+    sdown = row_group_gemm(sd, T, pitch=pitch, row=ds_row(pitch), mc_param=MG.CHUNK_PARAM, mc_unit=MG.CHUNK_UNIT)
     gnorm = GatherNormOperator(E=H, eps=eps, cap=cap)
     gu = ExpertGemmOperator.of("gu", img.region(L, "exp_gu"), cap=cap, out=F)
     dn = ExpertGemmOperator.of("down", img.region(L, "exp_down"), cap=cap, out=H)

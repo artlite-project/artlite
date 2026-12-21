@@ -32,7 +32,6 @@ BACK_EDGES = {
     ("artlite.decode.design", "artlite.moe.route"),
     ("artlite.decode.protocol", "artlite.moe.route"),
     ("artlite.decode.qsa_gather", "artlite.moe.route"),
-    ("artlite.prefill.hc.gemm", "artlite.moe.gemm"),
 }
 
 

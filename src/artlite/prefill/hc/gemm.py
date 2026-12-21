@@ -7,16 +7,16 @@
   consumer sums the 8 columns' parts. Planar tiles run planned passes (``prefill.planar``), tile-major ones (BFP16 of
   a BF16 mixer, Q4_K: ``gemm.geometry.tile_major``) passes of 64 rows.
 - ``up``: the gates of the streams: GemmQd on the row-group tiles (K = the rank, a block per stream of the column's
-  channels, ``moe.gemm.row_group_gemm``), column c's at c ``pitch``: [stream][the block's rows] (each block's valid
+  channels, ``prefill.row_group``), column c's at c ``pitch``: [stream][the block's rows] (each block's valid
   rows first, then its tile padding), as their sigmoids' bytes round(255 sigmoid(g)) (``GemmQOperator``'s ``c_u8``:
   half the gates' bf16 bytes through DDR, written and read by ``HcMixOperator``, which then computes no sigmoid).
 """
 
 from ...decode.image import Region
 from ...gemm.geometry import L1Error, planar
-from ...moe.gemm import row_group_block, row_group_gemm
 from ...operators.design import COLS
 from .. import gemm as PG
+from ..row_group import row_group_block, row_group_gemm
 
 
 def down_pitch(region: Region, T: int) -> int:

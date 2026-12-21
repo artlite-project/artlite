@@ -51,7 +51,6 @@ from concurrent.futures import Future
 import numpy as np
 from ml_dtypes import bfloat16
 
-from artlite.moe import gemm as MG
 from artlite.operators.design import COLS
 from artlite.operators.util import arg_bytes
 from artlite.prefill import gemm as PG
@@ -59,6 +58,7 @@ from artlite.prefill.chunks import CONFIG_S, ChunkPrefill, heads_ref, positions_
 from artlite.prefill.norm import ResidualNormOperator, residual_params
 from artlite.prefill.rotate import OBJ as ROT_OBJ
 from artlite.prefill.rotate import PrefillRotOperator
+from artlite.prefill.row_group import row_group_gemm
 
 from . import attn_prefill as AP
 from .overlay import GUARD, KV_PAD, GemmaOverlay
@@ -243,7 +243,7 @@ class GemmaPrefill(ChunkPrefill):
             pg.gemms = [dataclasses.replace(g, a="XR10") for g in pg.gemms]
             plans[(L, "pgate")] = pg
             proj = img.region(L, "proj")  # (a column's tiles in one pass, a weight pass per 256 tokens)
-            plans[(L, "proj")] = PG.PhasePlan([MG.row_group_gemm(proj, u, pitch=self.d_pitch, ops=gemms, mac_rows=2,
+            plans[(L, "proj")] = PG.PhasePlan([row_group_gemm(proj, u, pitch=self.d_pitch, ops=gemms, mac_rows=2,
                                                                  m=128, tiles=proj.blocks[0].tiles)], None)
         return plans
 
