@@ -226,6 +226,9 @@ class InklingOverlay(AttentionOverlay):
     SEQ = ("KV",)  # (a sequence's caches, raw rings, history windows and open records)
     OPS = ("att", "moe")
     LOADS = INK_STATES + 2 * INK_BANKS  # (F_LOADR objects per slot at most: the states, the banks)
+    # (of the transaction being built: what its GEMV phases since the last sync write, ``_sync``'s names; None: unknown,
+    # the next phase syncs)
+    _written: set[str] | None = None
 
     def __init__(self, gguf: GGUFFile, *, visits: list[int] | None = None, vocab: int | None = None,
                  max_positions: int = 4096, kv_k: str = "hilo", wrap: int | None = None, sequences: int = 1,
@@ -707,22 +710,22 @@ class InklingOverlay(AttentionOverlay):
             self._moe(seq, st, L, weights)
         else:
             super()._operator(seq, st, L, name, weights)
-        seq.ink_dirty = None  # (its outputs: the next phase syncs)
+        self._written = None  # (its outputs: the next phase syncs)
 
-    @staticmethod
-    def _sync(seq: Sequence, reads: set[str], writes: set[str]) -> None:
+    def _sync(self, seq: Sequence, reads: set[str], writes: set[str]) -> None:
         """Before a GEMV phase's transfers: a sync only when it reads what a phase since the last one writes (``reads``,
         ``writes``: the state array's slots "sa<i>", partial sums objects "ps<key>", g objects "g<stream>", ...; after an
         operator phase, which syncs itself, all of them). Its fills queue behind the phase before, whose outputs drain
         first on C: the cores take the phases in order."""
-        dirty = getattr(seq, "ink_dirty", None)
-        if dirty is None or dirty & reads:
+        written = self._written
+        if written is None or written & reads:
             seq.sync()
-            dirty = set()
-        seq.ink_dirty = dirty | writes
+            written = set()
+        self._written = written | writes
 
     def _begin(self, seq: Sequence) -> None:
         """(an FFN's MoE: the control packets' route, the routing's shim locks)"""
+        self._written = None
         for c in range(COLS):
             MR.control_route(seq.txn, c)
             for lk in (MR.LOCK_CP, MR.LOCK_DONE):
