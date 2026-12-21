@@ -49,6 +49,7 @@ def _run_profiled(tmp_path: Path, profile_args: dict[str, str], script: str) -> 
     return env["ARTLITE_PROFILE_DIR"]
 
 
+@pytest.mark.npu_subprocess
 def test_profiling_counters(tmp_path):
     """Counters mode reads back event0/event1 windows per dispatch: core counters (4), a memory-module counter (m:,
     DM bank conflicts) and shim counters (sh:, the shim DMA's tasks), in one run."""
@@ -110,6 +111,7 @@ def test_profiling_counters(tmp_path):
     assert all(v > 0 for vs in shim.values() for v in vs), shim
 
 
+@pytest.mark.npu_subprocess
 def test_profiling_trace(tmp_path):
     """Trace mode streams events to DDR and converts to Chromium JSON."""
     out_dir = _run_profiled(
@@ -244,6 +246,7 @@ def test_instrumented_tiles():
     assert instrumented_tiles_of(mlir, specs[1:]) == {"mt": [(0, 1)], "sh": [(0, 0)]}
 
 
+@pytest.mark.npu_subprocess
 def test_profiling_counters_multi_column(tmp_path):
     """Counters mode instruments every core of a design on the whole array."""
     out_dir = _run_profiled(tmp_path, {"ARTLITE_PROFILE": "counters"}, ARRAY_SCRIPT)

@@ -250,9 +250,10 @@ shims' channel stalls (`--shim`). Production code carries none of it.
 
 - Refactoring check: `pytest tests --dump-designs DIR` before and after, then
   `python tests/design_diff.py BEFORE AFTER --asm` (identical MLIR; changed kernel sources compile to the same
-  asm). The apps' full designs are dumped too (`test_app_designs.py`); the slow tests are not. A change of shared
-  kernel code (`kmath/`, `include/kernel_lib.h`) re-renders only the tests it touches: `--affected REGEX --compile` on
-  BEFORE before the change, `--partial --asm` after (`design_diff.py`'s docstring); on the NPU then only the tests of
+  asm). The apps' full designs are dumped too (`test_app_designs.py`); the slow tests are not (`--run-slow`: they
+  are), and the tests marked `npu_subprocess` (the NPU in a subprocess, no design in the test's process) never are. A
+  change of shared kernel code (`kmath/`, `include/kernel_lib.h`) re-renders only the tests it touches: `--affected
+  REGEX --compile` on BEFORE before the change, `--partial --asm` after (`design_diff.py`'s docstring); on the NPU then only the tests of
   the designs whose code changed. A dump renders in `ARTLITE_COMPILE_JOBS` processes (default: one per CPU) of up to a
   few GB each: put DIR on a disk, not a tmpfs, and lower the jobs on a machine with less memory; where available memory
   falls below 4 GB the processes are stopped and the run fails. A process's tests stay listed in `DIR/shards/<k>.txt`

@@ -208,6 +208,7 @@ def test_sd15(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.Ca
 
 
 @pytest.mark.slow
+@pytest.mark.npu_subprocess
 def test_npu(tmp_path: Path) -> None:
     """artlite-cli in a subprocess on poster512's inputs (its defaults but the size): the committed image within
     ``test_image``'s bound, the report on stderr."""

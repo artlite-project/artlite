@@ -61,6 +61,7 @@ def hashes(slots: int, spec: str) -> dict[str, list[str | int]]:
     return out
 
 
+@pytest.mark.npu_subprocess
 @pytest.mark.parametrize("spec", ["none", "draft-mtp", "draft-dflash"])
 def test_pool(spec: str) -> None:
     require(goldens.MODEL)

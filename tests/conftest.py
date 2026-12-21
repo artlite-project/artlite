@@ -128,7 +128,9 @@ SMOKE = (
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """Tests marked slow run on demand: with --run-slow, or when the -m expression selects them by their markers
     (``-m slow``, ``-m smoke``; not ``-m "not smoke"``, which selects unmarked tests too). A smoke entry that names no
-    test of a collected file (a renamed parameter) is reported (``pytest_terminal_summary``)."""
+    test of a collected file (a renamed parameter) is reported (``pytest_terminal_summary``). A --dump-designs run
+    skips the tests marked npu_subprocess: their subprocesses would load models and run the NPU beside the dump's
+    processes, and they build nothing in the test's process to dump."""
     hit: set[str] = set()
     for item in items:
         name = item.nodeid.removeprefix("tests/")
@@ -138,6 +140,11 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
                 hit.add(s)
     files = {item.nodeid.removeprefix("tests/").split("::")[0] for item in items}
     _stale_smoke[:] = [s for s in SMOKE if s not in hit and s.split("::")[0] in files]
+    if config.getoption("--dump-designs"):
+        sub = pytest.mark.skip(reason="--dump-designs: the NPU in a subprocess")
+        for item in items:
+            if "npu_subprocess" in item.keywords:
+                item.add_marker(sub)
     if config.getoption("--run-slow"):
         return
     chosen = None
