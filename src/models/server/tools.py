@@ -214,7 +214,7 @@ def resolve(root: dict[str, Any], schema: object) -> object:
     return schema
 
 
-def _types(schema: object) -> set[str]:
+def schema_types(schema: object) -> set[str]:
     """The JSON types a schema allows (empty: any)."""
     if not isinstance(schema, dict):
         return set()
@@ -226,7 +226,7 @@ def _types(schema: object) -> set[str]:
     out: set[str] = set()
     for key in ("anyOf", "oneOf"):
         for sub in schema.get(key) or []:
-            s = _types(sub)
+            s = schema_types(sub)
             if not s:
                 return set()
             out |= s
@@ -246,7 +246,7 @@ def _allows(value: object, types: set[str]) -> bool:
 def typed(value: object, schema: object) -> object:
     """A value the model wrote as a string where its schema allows none (Llama 3 quotes numbers, booleans and lists):
     the value the string encodes when it is of an allowed type (JSON, else a Python literal), else the string."""
-    return _typed(value, _types(schema))
+    return _typed(value, schema_types(schema))
 
 
 def _typed(value: object, types: set[str]) -> object:
@@ -347,25 +347,21 @@ class Parser:
         return json.dumps({k: typed(v, resolve(root, props.get(k))) for k, v in args.items()}, ensure_ascii=False)
 
 
-class QwenParser(Parser):
-    OPEN, CLOSE = "<tool_call>", "</tool_call>"
-    FUNCTION = re.compile(r"\s*<function=([^>\n]+)>")
-    PARAMETER = re.compile(r"\s*<parameter=([^>\n]+)>")
-    PARAM_HEAD, END, FUNCTION_END = "<parameter=", "</parameter>", "</function>"
-    NAME_HEAD, NAME_END = "\n<function=", ">"  # (the template's: one newline after <tool_call>)
+class ArgsParser(Parser):
+    """Calls whose arguments come one by one: each typed by the function's schema as it ends, a string-only one streamed.
+    Subclasses parse the syntax in ``_step``."""
 
     def __init__(self, functions: list[dict[str, Any]], *, parallel: bool = True):
         super().__init__(functions, parallel=parallel)
-        self.state = "text"  # text, function (after <tool_call>), args, value, end (after </function>)
+        self.state = "text"  # where the parse is (a subclass's states)
         self.name = ""
         self.n_args = 0
         self.key = ""
         self.value = ""  # a parameter's text so far (a non-string's, or a string's not sent)
-        self.lead = True  # (a value's first newline not yet seen)
 
     def _param_types(self, key: str) -> set[str]:
         root = (self.functions.get(self.name) or {}).get("parameters") or {}
-        return _types(resolve(root, (root.get("properties") or {}).get(key)))
+        return schema_types(resolve(root, (root.get("properties") or {}).get(key)))
 
     def _arg(self, out: list[Part], text: str) -> None:
         out.append(("tool_call", ToolCall(self.started - 1, arguments=text)))
@@ -379,6 +375,42 @@ class QwenParser(Parser):
 
     def _step(self, out: list[Part], *, final: bool = False) -> bool:
         """One step of the parse; False: it waits for more text."""
+        raise NotImplementedError
+
+    def _value(self, text: str) -> object:
+        types = self._param_types(self.key)
+        if types == {"string"}:
+            return text
+        try:
+            v = json.loads(text)
+        except ValueError:
+            return _typed(text, types)  # (Qwen writes True and False as Python does)
+        if isinstance(v, str) or (types and "string" in types and not _allows(v, types)):
+            return text
+        return v
+
+    def _flush(self) -> list[Part]:
+        out: list[Part] = []
+        while self._step(out, final=True):
+            pass
+        return out
+
+
+class QwenParser(ArgsParser):
+    """Qwen's XML calls: ``<tool_call><function=NAME><parameter=K>V</parameter>..</function></tool_call>``. States: text,
+    function (after ``<tool_call>``), args, value, end (after ``</function>``)."""
+
+    OPEN, CLOSE = "<tool_call>", "</tool_call>"
+    FUNCTION = re.compile(r"\s*<function=([^>\n]+)>")
+    PARAMETER = re.compile(r"\s*<parameter=([^>\n]+)>")
+    PARAM_HEAD, END, FUNCTION_END = "<parameter=", "</parameter>", "</function>"
+    NAME_HEAD, NAME_END = "\n<function=", ">"  # (the template's: one newline after <tool_call>)
+
+    def __init__(self, functions: list[dict[str, Any]], *, parallel: bool = True):
+        super().__init__(functions, parallel=parallel)
+        self.lead = True  # (a value's first newline not yet seen)
+
+    def _step(self, out: list[Part], *, final: bool = False) -> bool:
         b = self.buf
         if self.state == "text":
             if self.done:  # (the generation ends here)
@@ -463,50 +495,17 @@ class QwenParser(Parser):
         self.state = "text"
         return True
 
-    def _value(self, text: str) -> object:
-        types = self._param_types(self.key)
-        if types == {"string"}:
-            return text
-        try:
-            v = json.loads(text)
-        except ValueError:
-            return _typed(text, types)  # (Qwen writes True and False as Python does)
-        if isinstance(v, str) or (types and "string" in types and not _allows(v, types)):
-            return text
-        return v
 
-    def _flush(self) -> list[Part]:
-        out: list[Part] = []
-        while self._step(out, final=True):
-            pass
-        return out
-
-
-class Glm45Parser(Parser):
+class Glm45Parser(ArgsParser):
     """GLM-4.5's calls (``Glm45``): ``<tool_call>NAME<arg_key>K</arg_key><arg_value>V</arg_value>..</tool_call>``, white
-    space between the elements allowed; a value typed as a Qwen parameter's (``QwenParser._value``), a string-only
-    one streamed."""
+    space between the elements allowed; a value typed as a Qwen parameter's (``ArgsParser._value``), a string-only
+    one streamed. States: text, name (after ``<tool_call>``), args, key, open (before ``<arg_value>``), value."""
 
     OPEN, CLOSE = "<tool_call>", "</tool_call>"
     KEY, KEY_END, VALUE, VALUE_END = "<arg_key>", "</arg_key>", "<arg_value>", "</arg_value>"
     NAME_HEAD, NAME_END = "", "<"  # (the name, then a tag)
 
-    def __init__(self, functions: list[dict[str, Any]], *, parallel: bool = True):
-        super().__init__(functions, parallel=parallel)
-        self.state = "text"  # text, name (after <tool_call>), args, key, open (before <arg_value>), value
-        self.name = ""
-        self.n_args = 0
-        self.key = ""
-        self.value = ""
-
-    _param_types = QwenParser._param_types
-    _arg = QwenParser._arg
-    _value = QwenParser._value
-    _feed = QwenParser._feed
-    _flush = QwenParser._flush
-
     def _step(self, out: list[Part], *, final: bool = False) -> bool:
-        """One step of the parse; False: it waits for more text."""
         b = self.buf
         if self.state == "text":
             if self.done:
@@ -600,7 +599,7 @@ class Glm45Parser(Parser):
         return False
 
 
-class _GemmaValue:
+class GemmaValue:
     """Gemma 4's value syntax (its template's ``format_argument``): strings between ``<|"|>``, numbers, true / false /
     null, ``{key:value,...}`` with bare keys, ``[value,...]``."""
 
@@ -697,7 +696,7 @@ class GemmaParser(Parser):
 
     def _close(self) -> int:
         """Where the call's end marker is in the buffer, outside a string (``<|"|>`` pairs), or -1."""
-        q, at, inside = _GemmaValue.Q, 0, False
+        q, at, inside = GemmaValue.Q, 0, False
         while True:
             i, j = self.buf.find(self.CLOSE, at), self.buf.find(q, at)
             if j >= 0 and (i < 0 or j < i):
@@ -715,7 +714,7 @@ class GemmaParser(Parser):
         try:
             if not m:
                 raise ValueError("no call:NAME{")
-            v = _GemmaValue(body)
+            v = GemmaValue(body)
             v.i = m.end()
             args = v.dict()
             if body[v.i:].strip():

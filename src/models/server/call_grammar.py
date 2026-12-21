@@ -53,7 +53,7 @@ import llguidance
 
 from ..structured import Constraint, ConstraintError, Vocab, closed_objects
 from .lexemes import ending
-from .tools import Calls, Custom, GemmaParser, Glm45Parser, InklingParser, QwenParser, _GemmaValue, _types, resolve
+from .tools import Calls, Custom, GemmaParser, GemmaValue, Glm45Parser, InklingParser, QwenParser, resolve, schema_types
 
 if TYPE_CHECKING:
     from ..model import Blocks
@@ -184,7 +184,7 @@ class Tool:
         """The regex of a raw string value (the text between its tags), or None: the schema allows more
         than strings (its JSON)."""
         s = _ref(self.root, schema)
-        types = _types(s)
+        types = schema_types(s)
         if not types or ("string" in types and types != {"string"}):  # (any text: the parser types it, a string as is)
             self.unheld(s, set(), "a parameter of strings and other types")
             return ANY
@@ -263,7 +263,7 @@ def _qwen_value(t: Tool, k: str, schema: dict[str, Any]) -> str:
         v = g.rule(f"/{raw}{_QWEN_END}/", "v", attrs="[lazy]")
         return f'{v} "\\n"'
     alt = t.json_value(schema)
-    types = _types(_ref(t.root, schema))
+    types = schema_types(_ref(t.root, schema))
     python = [w for k, ws in (("boolean", ('"True"', '"False"')), ("null", ('"None"',))) if k in types for w in ws]
     if python:  # (Qwen's template writes Python's literals; the parser maps them)
         alt = f"({alt} | {' | '.join(python)})"
@@ -358,12 +358,12 @@ def _inkling(g: Grammar, calls: Calls, bodies: list[str], response: Constraint |
 
 
 class _Gemma:
-    """Gemma 4's value syntax of a schema (``tools._GemmaValue``: the template's ``format_argument``): rules per
+    """Gemma 4's value syntax of a schema (``tools.GemmaValue``: the template's ``format_argument``): rules per
     subschema, local references as separate rules (for recursion)."""
 
     def __init__(self, t: Tool):
         self.t, self.g = t, t.g
-        self.q = self.g.token(_GemmaValue.Q)
+        self.q = self.g.token(GemmaValue.Q)
         self.refs: dict[str, str] = {}
         self._any: str | None = None
 
@@ -381,7 +381,7 @@ class _Gemma:
     def string(self, raw: str | None = None) -> str:
         """A string between ``<|"|>`` (``raw``: its pattern; the text up to the closing one, which it cannot
         contain)."""
-        q = _GemmaValue.Q
+        q = GemmaValue.Q
         if self.g.special(q) is not None:
             body = r"/(.|\n)+/" if raw in (None, ANY) else self.g.rule(f"/{raw}/", "s")
             return f"{self.q} {body}? {self.q}"
@@ -507,7 +507,7 @@ def answer(calls: Calls, v: Vocab, response: Constraint | None = None, *, blocks
         raise ConstraintError("no function to call")
     llama = syntax.parser_class.__name__ == "LlamaParser"
     end = {"QwenParser": "\n" + QwenParser.END, "Glm45Parser": Glm45Parser.VALUE_END,
-           "GemmaParser": _GemmaValue.Q}.get(syntax.parser_class.__name__)  # (a string value's closing text)
+           "GemmaParser": GemmaValue.Q}.get(syntax.parser_class.__name__)  # (a string value's closing text)
     bodies = []
     for fn in fns:
         t = Tool(g, fn, fn["name"] in calls.strict, calls.custom.get(fn["name"]), end=end)
