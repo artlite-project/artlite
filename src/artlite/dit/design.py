@@ -1,7 +1,7 @@
 """The DiT overlay's static design: compiled once, run by host-built transactions (``seq``) for every GEMM of a
 diffusion transformer whose activations live in DDR (MOSS-Image's: 8320 tokens x 3072 channels at 1024² with CFG).
 
-The flows are the vision overlay's (``vision.design``): column c's memtile holds a strip of tokens, core (c, r) computes
+The flows are the vision overlay's (``vision.array``): column c's memtile holds a strip of tokens, core (c, r) computes
 core row r's output channels for them, row r's B stream (shim ``B_SHIM[r]`` MM2S 1, broadcast to the row's 8 cores)
 carries the commands and the row's weights, A objects come from memtile c's MM2S r, a core's outputs go to memtile c's
 S2MM r, DDR <-> memtile through shim c's MM2S 0 / S2MM 0 and memtile channels 4, and memtile channel 5 loops back to
@@ -29,32 +29,13 @@ output chunk ``OCH`` bytes: a band's bfp16 panels of a pass (16 tokens x 128 cha
 tile (8 tokens x 128 channels, two 64-channel halves of 1024 B, each then 128 B of padding).
 """
 
-from typing import ClassVar
-
-import numpy as np
 from aie.dialects._aie_enum_gen import DMAChannelDir
 from aie.helpers.taplib import TensorAccessPattern as TAP
-from aie.iron import (
-    Acquire,
-    Bd,
-    Buffer,
-    DmaChannel,
-    Flow,
-    Kernel,
-    Lock,
-    Program,
-    Release,
-    Runtime,
-    TileDma,
-    Worker,
-)
-from aie.iron.device import NPU2, Tile
-from ml_dtypes import bfloat16
+from aie.iron import Acquire, Bd, Buffer, DmaChannel, Flow, Lock, Release, TileDma
+from aie.iron.device import Tile
 
-from .. import txn
-from ..operators import paging
-from ..operators.base import ArgDirection, ArgSpec, ArtcOperator
-from ..operators.design import COLS, ROWS
+from ..operators.design import ROWS
+from ..vision.array import B_SHIM, STACK, ArrayDesign  # noqa: F401 (B_SHIM: the host side's too)
 from . import core
 
 KT = 64  # k of a k-tile
@@ -68,10 +49,8 @@ NO = 2  # output slots
 M_BF16 = 96  # the C tile's most tokens (bf16 x 128 channels, fp32 x 64)
 C_BYTES = M_BF16 * PASS * 2  # 24576 B
 C_HALF = C_BYTES // 2  # (the halves' distance)
-STACK = 1280  # (the group norm's prologue, ``core``'s K_GNA, needs ~1.2 KB)
 WS = 1792  # the command workspace (``core.CMD_WORDS`` words, then the pass's vectors)
 REC = 4 * M_BF16  # the record (fp32 per token: the residual epilogue's sums of x'^2, a norm GEMM's 1 / rms)
-B_SHIM = (0, 2, 4, 6)
 L_SEND, L_DONE, L_WAKE = 8, 9, 10  # (core locks of the pages: ``paging``)
 # pinned L1 offsets: region 0 the stack, output slot 0, the record, the pager's state words (ext), C's first half (its
 # end); region 1 C's second half, output slot 1, the workspace; regions 2 and 3 the A / B slots (``AB``)
@@ -125,110 +104,38 @@ POOLS = {0: tuple(range(1, 7)), 2: tuple(range(8, 14)), 4: tuple(range(18, 24)),
 GATE_LAND = 47
 
 
-class DitDesign(ArtcOperator):
-    """The static design. Its runtime sequence is a probe (never run: the transactions are built on the host) whose
-    tasks make aiecc route the memtiles' task-complete tokens; ``check_endpoints`` checks the shim channels."""
+class DitDesign(ArrayDesign):
+    """The static design (``vision.array.ArrayDesign``)."""
 
-    ENDPOINTS: ClassVar[dict[str, tuple[int, int]]] = {"D": (txn.MM2S, 0), "B": (txn.MM2S, 1), "O": (txn.S2MM, 0)}
+    CORE = core
+    PREFIX = "dit"
+    HEAP = GATE
+    GATE_WORDS, GATE_BD = 1, GATE_LAND
+    PROBE_A = True
+    L1_BUFS = (("ab", 0x8000, L1["r2"]), ("o0", OCH, L1["o0"]), ("o1", OCH, L1["o1"]), ("c", C_BYTES, L1["c"]),
+               ("ws", WS, L1["ws"]), ("rec", REC, L1["rec"]), ("ext", 16, L1["ext"]))
 
-    def __init__(self, *, win: str = "") -> None:
-        """win: a region of the core program between event0 / event1 (counter windows: ``core.WINS``)."""
-        super().__init__()
-        self.win = win
+    def core_dma(self, c: int, r: int, t: Tile, bufs: dict[str, Buffer], a: Flow, b: Flow, o: Flow) -> TileDma:
+        ab = bufs["ab"]
 
-    def get_kernel_src(self) -> str:
-        return core.source(win=self.win)
-
-    def get_arg_spec(self) -> list[ArgSpec]:
-        return [ArgSpec(ArgDirection.IN, (4096,), bfloat16), ArgSpec(ArgDirection.OUT, (4096,), bfloat16)]
-
-    def get_mlir_artifact(self):
-        i32 = np.dtype[np.int32]
-
-        def ty(n: int) -> type[np.ndarray]:
-            return np.ndarray[(n // 4,), i32]
-        bufs_l1 = (("ab", 0x8000), ("o0", OCH), ("o1", OCH), ("c", C_BYTES), ("ws", WS), ("rec", REC), ("ext", 16))
-        k_main = Kernel(f"{core.P}_main", "kernel.o", [ty(n) for _, n in bufs_l1])
-        mems = [Tile(c, 1) for c in range(COLS)]
-        shims = [Tile(c, 0) for c in range(COLS)]
-        cores = [[Tile(c, r + 2) for r in range(ROWS)] for c in range(COLS)]
-        heap = [Buffer(type=ty(GATE), tile=mems[c], name=f"dit_heap_{c}", address=0) for c in range(COLS)]
-        d_in = [Flow(shims[c], mems[c], src_channel=0, dst_channel=4, name=f"dit_din{c}") for c in range(COLS)]
-        d_out = [Flow(mems[c], shims[c], src_channel=4, dst_channel=0, name=f"dit_dout{c}") for c in range(COLS)]
-        b = [Flow(shims[B_SHIM[r]], [cores[c][r] for c in range(COLS)], src_channel=1, name=f"dit_b{r}")
-             for r in range(ROWS)]
-        a = {(c, r): Flow(mems[c], cores[c][r], src_channel=r, dst_channel=0, name=f"dit_a{c}_{r}")
-             for c in range(COLS) for r in range(ROWS)}
-        o = {(c, r): Flow(cores[c][r], mems[c], src_channel=0, dst_channel=r, name=f"dit_o{c}_{r}")
-             for c in range(COLS) for r in range(ROWS)}
-        gate = [Flow(mems[c], mems[c], src_channel=5, dst_channel=5, name=f"dit_gate{c}") for c in range(COLS)]
-        loops = [paging.loop_flow(cores[c][r]) for c in range(COLS) for r in range(ROWS)]
-        flows = d_in + d_out + b + list(a.values()) + list(o.values()) + gate + loops
-        dmas, workers = [], []
-        for c in range(COLS):  # (the gate's words land in a scratch word: a static chain, no locks)
-            gs = Buffer(type=ty(64), tile=mems[c], name=f"dit_gs_{c}", address=GATE)
-            dmas.append(TileDma(mems[c], [DmaChannel(DMAChannelDir.S2MM, 5, [Bd(gs, tap=TAP((16,), 0, [1], [1]),
-                                                                                bd_id=GATE_LAND)])]))
-        for c in range(COLS):
-            for r in range(ROWS):
-                t = cores[c][r]
-                at = {"ab": L1["r2"], **{n: L1[n] for n, _ in bufs_l1[1:]}}
-                bufs = {n: Buffer(type=ty(sz), tile=t, name=f"dit_{n}_{c}_{r}", address=at[n]) for n, sz in bufs_l1}
-                ab = bufs["ab"]
-
-                def part(off: int, n: int) -> TAP:  # (n bytes at byte off of the A / B regions)
-                    return TAP((0x2000,), (off - L1["r2"]) // 4, [n // 4], [1])
-                # (locks 6, 7: the attention's pair handover, ``core``: no BD takes them; 8 - 10 the pages')
-                inits = (("af", 2), ("aa", 0), ("bf", 4), ("bb", 0), ("of", NO), ("oo", 0), ("rd", 0), ("dn", 0),
-                         ("ps", 0), ("pd", 0), ("pw", 0))
-                af, aa, bf, bb, of, oo, _, _, ps, pd, _ = (Lock(t, lock_id=i, init=v, name=f"dit_{n}_{c}_{r}")
-                                                           for i, (n, v) in enumerate(inits))
-                dmas.append(TileDma(t, [
-                    DmaChannel(DMAChannelDir.S2MM, a[c, r].endpoint(t),
-                               [Bd(ab, tap=part(AB[n], A_OBJ), acquires=[Acquire(af)], releases=[Release(aa)])
-                                for n in ("a0", "a1")]),
-                    DmaChannel(DMAChannelDir.S2MM, b[r].endpoint(t),
-                               [Bd(ab, tap=part(AB[n] + h * Q // 2, Q // 2), acquires=[Acquire(bf)],
-                                   releases=[Release(bb)]) for n in ("b0", "b1") for h in (0, 1)]),
-                    DmaChannel(DMAChannelDir.MM2S, o[c, r].endpoint(t),
-                               [Bd(bufs[n], tap=TAP((OCH // 4,), 0, [OCH // 4], [1]), acquires=[Acquire(oo)],
-                                   releases=[Release(of)]) for n in ("o0", "o1")]),
-                    DmaChannel(DMAChannelDir.MM2S, 1,  # (a page's B slots, held by the core: ``paging.loop_flow``)
-                               [Bd(ab, tap=part(AB[n] + h * Q // 2, Q // 2), acquires=[Acquire(ps)],
-                                   releases=[Release(pd)]) for n in ("b0", "b1") for h in (0, 1)]),
-                ]))
-
-                def core_fn(ab_, o0, o1, cb, w, rec, ext, km):
-                    km(ab_, o0, o1, cb, w, rec, ext)
-                workers.append(Worker(core_fn, [*(bufs[n] for n, _ in bufs_l1), k_main], tile=t, stack_size=STACK,
-                                      while_true=False))
-        ty_arg = np.ndarray[(4096,), np.dtype[bfloat16]]
-
-        def seq(X, Y):  # (the probe: awaited tasks on the memtile channels the transactions await; never run)
-            tasks = []
-            for c in range(COLS):
-                eps = [d_in[c].endpoint(mems[c]), d_out[c].endpoint(mems[c])] + \
-                    [o[c, r].endpoint(mems[c]) for r in range(ROWS)] + [a[c, r].endpoint(mems[c]) for r in range(ROWS)]
-                for ep in eps:
-                    t = ep.task(Bd(heap[c], tap=TAP((GATE // 4,), 0, [256], [1])), wait=True)
-                    t.start()
-                    tasks.append(t)
-                d_in[c].fill(X, tap=TAP((4096,), 0, [1, 1, 1, 512], [0, 0, 0, 1]))
-                d_out[c].drain(Y, tap=TAP((4096,), 0, [1, 1, 1, 512], [0, 0, 0, 1]), wait=True)
-            for r in range(ROWS):
-                b[r].fill(X, tap=TAP((4096,), 0, [1, 1, 1, 512], [0, 0, 0, 1]))
-            for t in tasks:
-                t.await_()
-                t.free()
-        rt = Runtime(seq, [ty_arg, ty_arg])
-        for f in flows:
-            rt.add_flow(f)
-        for d in dmas:
-            rt.add_tile_dma(d)
-        return Program(NPU2(), rt, workers=workers).resolve_program()
-
-    def check_endpoints(self, insts: np.ndarray) -> None:
-        """The probe's memtile token controllers are ``txn.MEM_CONTROLLER_ID`` (the transactions assume it)."""
-        for name, f in txn.decode(insts):
-            if name == "maskwrite32" and f["mask"] in (0x1F00, 0xFF00) and (f["addr"] >> 20) & 31 == 1:
-                assert (f["value"] >> 8) & 0xFF == txn.MEM_CONTROLLER_ID, f
+        def part(off: int, n: int) -> TAP:  # (n bytes at byte off of the A / B regions)
+            return TAP((0x2000,), (off - L1["r2"]) // 4, [n // 4], [1])
+        # (locks 6, 7: the attention's pair handover, ``core``: no BD takes them; 8 - 10 the pages')
+        inits = (("af", 2), ("aa", 0), ("bf", 4), ("bb", 0), ("of", NO), ("oo", 0), ("rd", 0), ("dn", 0), ("ps", 0),
+                 ("pd", 0), ("pw", 0))
+        af, aa, bf, bb, of, oo, _, _, ps, pd, _ = (Lock(t, lock_id=i, init=v, name=f"dit_{n}_{c}_{r}")
+                                                   for i, (n, v) in enumerate(inits))
+        return TileDma(t, [
+            DmaChannel(DMAChannelDir.S2MM, a.endpoint(t),
+                       [Bd(ab, tap=part(AB[n], A_OBJ), acquires=[Acquire(af)], releases=[Release(aa)])
+                        for n in ("a0", "a1")]),
+            DmaChannel(DMAChannelDir.S2MM, b.endpoint(t),
+                       [Bd(ab, tap=part(AB[n] + h * Q // 2, Q // 2), acquires=[Acquire(bf)], releases=[Release(bb)])
+                        for n in ("b0", "b1") for h in (0, 1)]),
+            DmaChannel(DMAChannelDir.MM2S, o.endpoint(t),
+                       [Bd(bufs[n], tap=TAP((OCH // 4,), 0, [OCH // 4], [1]), acquires=[Acquire(oo)],
+                           releases=[Release(of)]) for n in ("o0", "o1")]),
+            DmaChannel(DMAChannelDir.MM2S, 1,  # (a page's B slots, held by the core: ``paging.loop_flow``)
+                       [Bd(ab, tap=part(AB[n] + h * Q // 2, Q // 2), acquires=[Acquire(ps)], releases=[Release(pd)])
+                        for n in ("b0", "b1") for h in (0, 1)]),
+        ])

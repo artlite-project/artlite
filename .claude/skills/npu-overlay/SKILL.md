@@ -107,7 +107,7 @@ Related: `aie2p-coding` `reference/dma.md` (BD fields, walks and limits), aie-ke
   still queued would run with its words.
 - **Tokens versus polls**: a memtile channel's task-complete tokens reach the firmware only if the design's (never
   run) runtime sequence awaits a task on that channel (`wait=True`): aiecc routes them for those alone, and a sync on
-  another channel's token waits forever (`vision.design`, `decode.design`'s window probe). Wait for a channel by
+  another channel's token waits forever (`vision.array`, `decode.design`'s window probe). Wait for a channel by
   polling its status register rather than by a token: the hangs that killed the firmware waited on tokens, while TDRs
   inside polls have recovered. A task carries a token only where a wait uses it (one wait on a channel's last task
   covers the others; `Txn.set_token` patches the push). A wait takes the channel's next token, whichever task issued
