@@ -1,66 +1,26 @@
-"""The operator base class and its argument specs: an operator renders its kernel source and its array design
+"""The operator base class: an operator renders its kernel source and its array design
 (``build_spec``); ``build`` builds them."""
 
 from __future__ import annotations
 
-import math
 import os
 import sys
-from enum import StrEnum
-from typing import TYPE_CHECKING, NamedTuple, Self
+from typing import TYPE_CHECKING, Self
 
 import numpy as np
 
 from .. import profiling
+from ..argspec import ArgDirection, ArgSpec  # noqa: F401 (an operator declares its arguments with both)
+from ..runtime import Program
 from .build import BuildKind, BuildSpec, profile_key
 from .kernel_source import KernelSource, translation_unit
 from .toolchain import PACKAGE_DIR
 
 if TYPE_CHECKING:
     from aie.ir import Module
-    from numpy.typing import DTypeLike
 
-    from .. import Device, Program
+    from .. import Device
     from .._native import Buffer
-
-
-class ArgDirection(StrEnum):
-    IN = "in"
-    OUT = "out"
-
-
-class _ArgSpec(NamedTuple):
-    direction: ArgDirection
-    shape: tuple[int, ...]
-    dtype: np.dtype
-    heads: int
-    pitch: int
-    bound: bool
-
-
-class ArgSpec(_ArgSpec):
-    """Describes one buffer argument for an RTC operator.
-
-    The ``shape`` is the *logical* shape used for allocation sizing.
-    At dispatch time only the total element count (``math.prod(shape)``)
-    and ``dtype`` (any numpy dtype-like, kept as ``np.dtype``) are validated —
-    callers may pass arrays with any shape as long as size and dtype match.
-
-    A library's run may pass a smaller buffer or another layout where the argument says so (``fused.Library.items``):
-    ``bound``, it is sized for the most positions a library supports (a prefill's ``positions_bound``), and a run passes
-    the positions its parameters reach; ``heads`` > 1, it holds that many blocks ``pitch`` bytes apart (the KV heads of
-    a cache sized for those positions), which a run places at the pitch of its buffer.
-    """
-
-    __slots__ = ()
-
-    def __new__(cls, direction: ArgDirection | str, shape: tuple[int, ...], dtype: DTypeLike, *, heads: int = 1,
-                pitch: int = 0, bound: bool = False) -> Self:
-        return super().__new__(cls, direction, shape, np.dtype(dtype), heads, pitch, bound)
-
-    @property
-    def nbytes(self) -> int:
-        return math.prod(self.shape) * self.dtype.itemsize
 
 
 class ArtcOperator:
@@ -223,11 +183,9 @@ class ArtcOperator:
 
     def _attach(self, work_dir: str, device: Device | None = None) -> ArtcOperator:
         """Bind the built artifacts in ``work_dir`` (``build``) for dispatch."""
-        import artlite
-
         pdi_path = os.path.join(work_dir, "main.pdi")
         insts_path = os.path.join(work_dir, "insts.bin")
-        self._program = artlite.Program(
+        self._program = Program(
             pdi_path=pdi_path,
             insts_path=insts_path,
             arg_specs=self.get_arg_spec(),
