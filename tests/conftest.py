@@ -279,7 +279,9 @@ def _dump_in_processes(session: pytest.Session, out: str) -> None:
     """--dump-designs in ARTLITE_COMPILE_JOBS processes at a time (rendering runs on one thread per process: aie.iron is
     not thread-safe), each a contiguous chunk of the selected tests, all dumping into ``out``; the tests here are then
     skipped. The chunks take about equal time by the tests' seconds in the last runs (``_test_seconds``:
-    ``test_app_designs`` builds a whole app per test), the longest first."""
+    ``test_app_designs`` builds a whole app per test), the longest first. Each chunk's test ids stay in
+    ``out/shards/<k>.txt`` until its process passes: a chunk that failed, or a run that a crash or a reboot stopped,
+    leaves the ids to rerun (pytest's ``@FILE`` arguments), on the disk with the dump."""
     import subprocess
     import tempfile
     import time
@@ -291,7 +293,9 @@ def _dump_in_processes(session: pytest.Session, out: str) -> None:
     seconds = _test_seconds()
     ids = [item.nodeid for item in session.items if not evaluate_skip_marks(item)]
     chunks = _chunks(ids, 3 * parallel_compile.jobs(), seconds)  # (more chunks than processes: estimates miss)
-    tmp = tempfile.mkdtemp(prefix="dump_seconds.")
+    shards = os.path.join(out, "shards")
+    shutil.rmtree(shards, ignore_errors=True)
+    os.makedirs(shards)
     procs: set[subprocess.Popen] = set()
     low = threading.Event()  # (memory ran short: the processes stopped, the run failed)
 
@@ -301,8 +305,11 @@ def _dump_in_processes(session: pytest.Session, out: str) -> None:
             time.sleep(1)
         if low.is_set():
             return 0.0, chunk[0], chunk[-1], 0
+        ids_path = os.path.join(shards, f"{k}.txt")
+        with open(ids_path, "w") as f:
+            f.write("\n".join(chunk) + "\n")
         with tempfile.TemporaryFile("w+") as log:  # (a file, not a pipe: no reader thread per process)
-            p = subprocess.Popen(_pytest_cmd(chunk, "--dump-designs", out, "--dump-shard", os.path.join(tmp, f"{k}.json")),
+            p = subprocess.Popen(_pytest_cmd(chunk, "--dump-designs", out, "--dump-shard", os.path.join(shards, f"{k}.json")),
                                  cwd=str(session.config.rootpath), stdin=subprocess.DEVNULL, stdout=log,
                                  stderr=subprocess.STDOUT, text=True)
             procs.add(p)
@@ -310,8 +317,10 @@ def _dump_in_processes(session: pytest.Session, out: str) -> None:
             procs.discard(p)
             log.seek(0)
             text = log.read()
-        if code not in (pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED) and not low.is_set():
-            _dump_failed.append(text[-6000:].strip())
+        if code in (pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED):
+            os.remove(ids_path)
+        elif not low.is_set():
+            _dump_failed.append(f"{text[-6000:].strip()}\n(its tests: @{ids_path})")
         return time.monotonic() - t0, chunk[0], chunk[-1], len(chunk)
 
     def watch() -> None:  # (the processes render only, no NPU context: stopped where memory runs short, before the
@@ -331,10 +340,12 @@ def _dump_in_processes(session: pytest.Session, out: str) -> None:
     if chunks:
         _dump_slow[:] = sorted(parallel_compile.parallel_map(run, range(len(chunks))), reverse=True)[:3]
     done.set()
-    for name in os.listdir(tmp):
-        with contextlib.suppress(OSError, ValueError), open(os.path.join(tmp, name)) as f:
+    for name in [n for n in os.listdir(shards) if n.endswith(".json")]:
+        with contextlib.suppress(OSError, ValueError), open(os.path.join(shards, name)) as f:
             seconds |= json.load(f)
-    shutil.rmtree(tmp, ignore_errors=True)
+        os.remove(os.path.join(shards, name))
+    with contextlib.suppress(OSError):
+        os.rmdir(shards)  # (empty: every chunk passed)
     path = cache.common("dump_seconds.json")
     with contextlib.suppress(OSError):
         with open(path + ".tmp", "w") as f:

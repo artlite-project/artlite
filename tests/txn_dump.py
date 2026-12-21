@@ -12,6 +12,8 @@ the vision overlay, and the prefill libraries' programs.
     python tests/txn_dump.py --diff BEFORE AFTER   # per app the first dispatch that differs, with its first differing
                                                     # operations decoded; per library its differing blocks and pieces
 
+Each app is dumped by a process of its own, ``ARTLITE_COMPILE_JOBS`` at a time (``dump_apps``).
+
 The fake device runs the real ``OverlayDevice``, ``Transaction`` and ``Sequence`` on numpy buffers with fixed device
 addresses (in allocation order); a dispatch is recorded instead of run; the design is not compiled (its program a
 stand-in, its code pages left out) and the weight image is not packed (no transaction depends on its bytes). No NPU
@@ -37,6 +39,7 @@ import itertools
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -1039,6 +1042,34 @@ def diff(before: str, after: str) -> int:
     return 1 if bad else 0
 
 
+def dump_apps(out: str, *, libraries: bool, only: str | None) -> int:
+    """``dump`` / ``dump_libraries`` of each selected app in a process of its own (``--app``), ``ARTLITE_COMPILE_JOBS``
+    at a time (default: one per CPU), numpy's BLAS on one thread in each: a process's BLAS starts a thread per CPU,
+    and the processes' threads together stall each other (a PARO image's inverses: 47 s alone, 47 min among 32 such
+    processes). Their builds share the machine's CPUs (``parallel_compile.cpus``). Returns the failed processes'
+    count."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    from artlite import parallel_compile
+
+    names = list(_apps()[0].APPS) if libraries else [*APPS, *MEDIA_APPS]
+    names = [n for n in names if not only or re.search(only, n)]
+    env = dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
+    cmd = [sys.executable, os.path.abspath(__file__), out, *(["--libraries"] if libraries else [])]
+    failed = 0
+    with ThreadPoolExecutor(max(1, min(parallel_compile.jobs(), len(names)))) as pool:
+        runs = {pool.submit(subprocess.run, [*cmd, "--app", n], env=env, capture_output=True, text=True): n
+                for n in names}
+        for done in as_completed(runs):
+            r = done.result()
+            if r.stdout.strip():
+                print(r.stdout.strip(), flush=True)
+            if r.returncode:
+                failed += 1
+                print(f"{runs[done]}: FAILED (exit {r.returncode}):\n{r.stderr[-3000:]}", flush=True)
+    return failed
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("dirs", nargs="*")
@@ -1046,12 +1077,17 @@ def main() -> None:
     ap.add_argument("--restore", action="store_true", help="the media apps built, saved, restored: runs compared")
     ap.add_argument("--libraries", action="store_true", help="the prefill libraries' blocks and programs")
     ap.add_argument("--only", help="the apps whose names match (a regular expression)")
+    ap.add_argument("--app", help="(internal) dump this app alone, in this process")
     a = ap.parse_args()
     if a.diff:
         sys.exit(diff(*a.dirs))
     if a.restore:
         sys.exit(restore_check(a.only))
-    (dump_libraries if a.libraries else dump)(a.dirs[0], a.only)
+    if a.app:
+        (dump_libraries if a.libraries else dump)(a.dirs[0], f"^{re.escape(a.app)}$")
+        return
+    os.makedirs(a.dirs[0], exist_ok=True)
+    sys.exit(1 if dump_apps(a.dirs[0], libraries=a.libraries, only=a.only) else 0)
 
 
 if __name__ == "__main__":

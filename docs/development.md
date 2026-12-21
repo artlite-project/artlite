@@ -255,13 +255,16 @@ shims' channel stalls (`--shim`). Production code carries none of it.
   BEFORE before the change, `--partial --asm` after (`design_diff.py`'s docstring); on the NPU then only the tests of
   the designs whose code changed. A dump renders in `ARTLITE_COMPILE_JOBS` processes (default: one per CPU) of up to a
   few GB each: put DIR on a disk, not a tmpfs, and lower the jobs on a machine with less memory; where available memory
-  falls below 4 GB the processes are stopped and the run fails.
+  falls below 4 GB the processes are stopped and the run fails. A process's tests stay listed in `DIR/shards/<k>.txt`
+  until it passes: after a failure, a crash or a reboot, `pytest --dump-designs DIR @DIR/shards/<k>.txt ...` (with the
+  first run's options) dumps just the rest into the same DIR.
 - Host-side refactoring check (the overlays' step building and patching, metadata and command writes, weight
   packing): `python tests/txn_dump.py DIR` before and after, then `python tests/txn_dump.py --diff BEFORE AFTER` (every
   app's decode overlay and media encoder on a fake device, no NPU: per dispatch the transaction's words and the host
   buffers' digests must be identical). The prefill libraries' side (the cut of a library's control program, the
   assembler): `--libraries` (each library app's skeleton, its library from the build cache: every entry's block, and
-  per chunk size a program at two positions, piece by piece).
+  per chunk size a program at two positions, piece by piece). Each app runs in a process of its own,
+  `ARTLITE_COMPILE_JOBS` at a time, with numpy's BLAS on one thread each.
 - Data layouts (shim taps, memtile walks, joins) are tested on the host with `tests/dma_model.py`
   (`tests/gemm/test_dma.py` is the pattern).
 
