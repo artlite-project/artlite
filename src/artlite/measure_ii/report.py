@@ -200,10 +200,6 @@ class KernelReport:
     parse_error: str | None = None
     trip_count: int = 32  # fallback trip count for loops with unknown lc
 
-    @property
-    def pipelined_loops(self) -> list[LoopReport]:
-        return [loop for loop in self.loops if loop.sched != "none"]
-
 
 def fmt_int(value: int | None) -> str:
     return "-" if value is None else str(value)

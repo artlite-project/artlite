@@ -140,7 +140,6 @@ def measure(
     reloaded *registers* for the loop, including inner loops.
   - `loop.loop_calls` (names) / `loop.callees` (symbols): calls per iteration.
 - `report.unattributed_loops`: pre-RA loops that match no final loop.
-- `report.pipelined_loops`: the loops with a schedule.
 - `report.blocks`: bundle / byte sizes per IR block name; `report.layout`: the same per function, per block in layout
   order (the printout folds the sizes into per-function `code N bundles / M B` totals). A scheduled loop's header block
   carries its `schedule` (II, NS), which attaches the final remark to it.
