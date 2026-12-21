@@ -1,16 +1,16 @@
 """The cores' program of the vision overlay (``design``): a C++ main reading commands from the row's B stream. The main
-loop (``sd15_run``), GEMMs and convs are resident code; the other kinds are a role's code (``roles.Role``: "a" attention of
-d 80, "s" of d 160, "c" of d 40, "v" the VAE decoder's single-head attention of d 512, "gn" the GroupNorm applies,
+loop (``vision_run``), GEMMs and convs are resident code; the other kinds are a role's code (``roles.Role``: "a"
+attention of d 80, "s" of d 160, "c" of d 40, "v" the VAE decoder's single-head attention of d 512, "gn" the GroupNorm applies,
 "ln" the LayerNorm / RMSNorm apply and the GEGLU / GELU epilogues of the feed-forward GEMMs that follow it, "w" MiniCPM-V's
 window attention, "r" the RoPE epilogue of the vision encoders' Q and K GEMMs (with LFM3-VL's per-head RMSNorm,
 LFM3-Audio's two-pass heads) and a SiLU epilogue at GELU's place, "d" LFM3-VL's depthwise 3 x 3 conv, the strip convs and
 the SwiGLU / gated-product epilogues at GEGLU's and GELU's places, "e" the epilogues of LFM3-Audio's speech generator at
 RoPE's place (C_EPI: heads of 40, fp32 tiles, the attention gate's factors), "g" the d-160 attention with per-query
-masks and LFM3's output gate (its codec's window attention); together they do not fit 16 KB of program memory), each a page (``paging``) whose entry (``sd15_ext_x``) the main loop calls through the
-pager's state words (the ext buffer: page id, entry; "ln": the GEMM's GEGLU second, its GELU third; "d": SwiGLU second,
+masks and LFM3's output gate (its codec's window attention); together they do not fit 16 KB of program memory), each a
+page (``paging``) whose entry (``vision_ext_x``) the main loop calls through the pager's state words (the ext buffer: page id, entry; "ln": the GEMM's GEGLU second, its GELU third; "d": SwiGLU second,
 the product third: a GEMM's command picks the code by the page its op loads). A page arrives in the B stream
 (``device.VisionDevice``: two B slots of control packets, the first in slot 0, its first word ``paging.header()``): the
-core holds both slots, its MM2S 1 streams them into the core's program memory while it sleeps in ``sd15_pg_self``,
+core holds both slots, its MM2S 1 streams them into the core's program memory while it sleeps in ``vision_pg_self``,
 then it gives them back.
 
 A command is one B slot: the header words ``C_*`` and, from word ``C_BIAS``, the op's biases (bf16 [pass][80]); the
@@ -22,8 +22,8 @@ core copies it into its workspace and releases the slot. Kinds:
   (m = C_M tokens, 64 or 16: an fp32 C tile, rounded to bf16 once after the residual); a conv (C_CONV, the tile = the
   column's tokens: C_R rows of groups, x = g + groups lane): per chunk of 64 input channels (C_NCH) an A object of its
   input band rows (the halo rows included) and per tap a B slot, in the host's tap order: the taps' A are the object's
-  groups or lane-shifted copies (``sd15_shift``) of its edge groups, their MAC calls, walks and shift phases host-built
-  (``ops.ConvSpec.words``, ``sd15_conv``); then C_NRES A objects of a residual tile (bf16, the C-tile layout) added to
+  groups or lane-shifted copies (``vision_shift``) of its edge groups, their MAC calls, walks and shift phases
+  host-built (``ops.ConvSpec.words``, ``vision_conv``); then C_NRES A objects of a residual tile (bf16, the C-tile layout) added to
   C; statistics of the result (C_STATS: GroupNorm group sums of the
   op (C_STF: carried over from / to the next op), LayerNorm per-token sums of a tile, each emitted as one output
   chunk after the tile / the op); the output (C_OUT): the bf16 C tile (m x 160 B; O_DS: its groups 0 and 2, a
@@ -34,8 +34,8 @@ core copies it into its workspace and releases the slot. Kinds:
   (k, 40 + k); the residual objects its tokens' cos | sin, a C tile [rb][cb][64] of cos (cb < 5) and sin; each pair
   turned, then bfp16 panels [rb][cb]; C_ROPE2 (m 16): a head of two passes, normed over both, both turned at its
   second pass) or, with role r's page, SiLU (bfp16 panels [rb][10]) in ``OCH`` chunks (the last one padded);
-- ``K_DW`` (role d): a depthwise 3 x 3 conv of one 80-channel block of the column's tile (``sd15_ext_d``);
-- ``K_DW1`` (role d): a depthwise conv of strips (``sd15_dw1``): per row block its inputs' strip in an A object half,
+- ``K_DW`` (role d): a depthwise 3 x 3 conv of one 80-channel block of the column's tile (``vision_ext_d``);
+- ``K_DW1`` (role d): a depthwise conv of strips (``vision_dw1``): per row block its inputs' strip in an A object half,
   the taps' offsets in the command (C_TOFF), 8 tokens 80 elements apart; mode 1 times a C row block (a causal 1-D
   conv), mode 2 + a bias, SiLU of the strip first where C_DWS (a stride-2 3 x 3 conv);
 - ``K_APPLY`` (roles gn / ln): GroupNorm (+ SiLU) / LayerNorm / RMSNorm of C_NBLK 80-channel blocks of a bf16 C tile (the A
@@ -85,11 +85,11 @@ _H = CMD.common
  C_QKN, C_QMASK, C_ROPE2, C_EPI, C_GINV, C_NOBJ, C_DWM, C_NTAP, C_DWS, C_NPAIR, C_GATE, C_DWC, C_APC) = _H.words(
     "C_KIND C_M C_NTILE C_NPASS C_NKT C_NRES C_OUT C_STATS C_GSIZE C_CH0 C_G0 C_NBLK C_MODE C_NREC C_INVN C_EPS C_NUNIT C_NQP "
     "C_NG C_NK C_CONV C_NCH C_R C_ROT C_STF C_ND C_NKP C_TPAR C_JOIN "
-    "C_RAISE "  # (attention: later key groups may raise the reference max: ``sd15_attn_raise``)
+    "C_RAISE "  # (attention: later key groups may raise the reference max: ``vision_attn_raise``)
     "C_DENSE C_NLIVE "  # (attention: the dense key masks, the live groups: the module docstring)
     "C_QKN "  # (a RoPE GEMM: each head RMS-normed first, C_INVN, C_EPS its 1 / n and eps, its weights at C_QKW)
     "C_QMASK "  # (attention of d 160: per-query key masks from each unit's query object: the module docstring)
-    "C_ROPE2 "  # (a RoPE GEMM of m 16: heads of two passes, ``sd15_ext_r``; the word toggles 1 / 2 per pass)
+    "C_ROPE2 "  # (a RoPE GEMM of m 16: heads of two passes, ``vision_ext_r``; the word toggles 1 / 2 per pass)
     "C_EPI "  # (role e's epilogue at O_ROPE: E_ROPE40 two heads of 40 a pass, E_F32 fp32 out, E_GATE 1 + 2^y as bf16)
     "C_GINV "  # (GroupNorm: ``group_inv(C_GSIZE)``, the group of channel c being c C_GINV >> 20)
     "C_NOBJ C_DWM C_NTAP C_DWS "  # (K_DW1: A objects, mode, taps, SiLU of the strips: ``ops.StripConv``)
@@ -129,7 +129,7 @@ ROPE.word("C_BIAS", at=64)
 C_QKW = ROPE.block("C_QKW", 80, at=_PATS_AT - CALL * NCALL)  # (with C_QKN: its heads' norm weights, 80 bf16 (m 16: 160))
 # a conv (K_GEMM with C_CONV: the tile = the column's tokens: C_R rows of groups): the lane shifts' byte masks (1152 B: after
 # the biases of at most 4 passes), the taps' MAC calls (``ops.ConvSpec.words``), per tap (the order of its calls and shift
-# phase) a word, the shift phases (per output row a sd15_shift's offsets); the walks of B and C
+# phase) a word, the shift phases (per output row a vision_shift's offsets); the walks of B and C
 CONV = CMD.kind("conv", extends=(PATS,))
 CONV.word("C_BIAS", at=64)
 C_MASKS = CONV.block("C_MASKS", MASK_BYTES // 4, at=256)
@@ -161,7 +161,7 @@ def consts() -> dict[str, int]:
                "REC_GN": REC_GN, "REC_SLOT": REC_SLOT})
 
 
-P = kernel_prefix("sd15")  # (the kernels' names: ``kernel_source``)
+P = kernel_prefix("vision")  # (the kernels' names: ``kernel_source``)
 WINS = ("gnc", "mac", "out", "acqa", "acqb", "apply", "aqk", "apv", "afin", "aexp", "aexp2", "nomac", "a40qk")  # (nomac: no GEMM / conv MAC, an ablation)
 
 _SRC = templating.load("artlite/vision/core.cc.jinja")
@@ -198,8 +198,8 @@ def group_inv(gsize: int) -> int:
 
 @functools.cache
 def shift_masks(joined: bool) -> bytes:
-    """``sd15_shift``'s byte masks (``C_MASKS``): per byte of a 576-byte cycle (8 panels [kb][image 2]) 0xFF where kept
-    after a shift down (lane 0 of each panel cleared), then up (lane 7 cleared). joined: the two images are one image's
+    """``vision_shift``'s byte masks (``C_MASKS``): per byte of a 576-byte cycle (8 panels [kb][image 2]) 0xFF where
+    kept after a shift down (lane 0 of each panel cleared), then up (lane 7 cleared). joined: the two images are one image's
     halves side by side, a cut lane of image 1 down / image 0 up the pixel across the seam: only image 0's lane 0 (down)
     and image 1's lane 7 (up) cleared."""
     def cut(d: int, i: int) -> bool:

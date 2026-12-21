@@ -20,9 +20,9 @@ from .seq import Seq
 
 
 def role_pages(work_dir: str) -> paging.Pager:
-    """The roles' pages (``roles.SPECS``: entries ``sd15_ext_<role>``, then the role's ``more``, called from the main loop
-    ``sd15_run``; the GEMM calls the epilogues named by ``RoleSpec.gemm_calls``) of the compiled design in ``work_dir``,
-    the same on every core."""
+    """The roles' pages (``roles.SPECS``: entries ``vision_ext_<role>``, then the role's ``more``, called from the main
+    loop ``vision_run``; the GEMM calls the epilogues named by ``RoleSpec.gemm_calls``) of the compiled design in
+    ``work_dir``, the same on every core."""
     p = K.P
     pages = {r: (f"{p}_ext_{r}", *(f"{p}_{e}" for e in SPECS[r].more)) for r in ROLES}
     gemm_calls = dict.fromkeys(f"{p}_{e}" for r in ROLES for e in SPECS[r].gemm_calls)

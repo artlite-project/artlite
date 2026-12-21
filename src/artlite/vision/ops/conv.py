@@ -1,6 +1,6 @@
 """The 3x3 convs of the vision overlay's GEMM (``Gemm.conv``): the geometry of a conv's tile and input rows, the command's
-tap tables (``ConvSpec.words``: the taps' MAC calls, walks and shift phases of ``core``'s ``sd15_conv``) and the memtile
-tasks that bring a tile's A objects.
+tap tables (``ConvSpec.words``: the taps' MAC calls, walks and shift phases of ``core``'s ``vision_conv``) and the
+memtile tasks that bring a tile's A objects.
 
 A conv's tile is the column's tokens, x = g + groups lane: ``R`` rows of ``Lg`` groups of 8 lanes (m = 16 R Lg tokens),
 the input's rows ``R`` stride of ``Lg`` stride groups; the halo rows come from the neighbour columns' memtiles (``zero``: a
@@ -154,8 +154,8 @@ class ConvSpec:
 
     # -- the command's words
     def words(self, nch: int) -> np.ndarray:
-        """The conv's command words from ``core.C_CALLS`` (``core``'s sd15_conv): per tap (dy, dx) of the order its MAC
-        calls (the bands (g, r), g-major, each group's source: object row r conv + dy's group conv g + dx - 1 (its byte
+        """The conv's command words from ``core.C_CALLS`` (``core``'s vision_conv): per tap (dy, dx) of the order its
+        MAC calls (the bands (g, r), g-major, each group's source: object row r conv + dy's group conv g + dx - 1 (its byte
         offset: ``design.a_byte``), or a lane-shifted copy in cbuf (the phase's: a row's last group one lane down, its
         group 0 one lane up); a call per group where the two sources' row strides differ), the B and C walks, the taps'
         words, the shift phases. nch: chunks of 64 input channels."""

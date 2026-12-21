@@ -85,7 +85,7 @@ class VisionDesign(ArrayDesign):
     """The static design (``array.ArrayDesign``)."""
 
     CORE = core
-    PREFIX = "sd15"
+    PREFIX = "vision"
     HEAP = HEAP
     GATE_WORDS, GATE_BD = 4, 40
     PROBE_A = False
@@ -97,22 +97,25 @@ class VisionDesign(ArrayDesign):
 
         def part(off: int, n: int) -> TAP:
             return TAP((0x2000,), off // 4, [n // 4], [1])
-        af, aa = Lock(t, lock_id=0, init=2, name=f"sd15_af_{c}_{r}"), Lock(t, lock_id=1, init=0, name=f"sd15_aa_{c}_{r}")
-        bf, bb = Lock(t, lock_id=2, init=2, name=f"sd15_bf_{c}_{r}"), Lock(t, lock_id=3, init=0, name=f"sd15_bb_{c}_{r}")
-        of, oo = Lock(t, lock_id=4, init=NO, name=f"sd15_of_{c}_{r}"), Lock(t, lock_id=5, init=0, name=f"sd15_oo_{c}_{r}")
-        ah = Lock(t, lock_id=6, init=0, name=f"sd15_ah_{c}_{r}")  # (an A slot's first half written)
-        ps = Lock(t, lock_id=L_SEND, init=0, name=f"sd15_ps_{c}_{r}")
-        pd = Lock(t, lock_id=L_DONE, init=0, name=f"sd15_pd_{c}_{r}")
-        Lock(t, lock_id=L_WAKE, init=0, name=f"sd15_pw_{c}_{r}")
+
+        def lock(n: str, i: int, init: int) -> Lock:
+            return Lock(t, lock_id=i, init=init, name=f"vision_{n}_{c}_{r}")
+        af, aa, bf, bb = lock("af", 0, 2), lock("aa", 1, 0), lock("bf", 2, 2), lock("bb", 3, 0)
+        of, oo = lock("of", 4, NO), lock("oo", 5, 0)
+        ah = lock("ah", 6, 0)  # (an A slot's first half written)
+        ps, pd = lock("ps", L_SEND, 0), lock("pd", L_DONE, 0)
+        lock("pw", L_WAKE, 0)
         return TileDma(t, [
             DmaChannel(DMAChannelDir.S2MM, a.endpoint(t),
                        [Bd(r23, tap=part(R23[n] + h * 0x4000, A_OBJ // 2), acquires=[Acquire(ah if h else af)],
                            releases=[Release(aa if h else ah)]) for n in ("a0", "a1") for h in range(2)]),
             DmaChannel(DMAChannelDir.S2MM, b.endpoint(t),
-                       [Bd(r23, tap=part(R23[n], Q), acquires=[Acquire(bf)], releases=[Release(bb)]) for n in ("b0", "b1")]),
+                       [Bd(r23, tap=part(R23[n], Q), acquires=[Acquire(bf)], releases=[Release(bb)])
+                        for n in ("b0", "b1")]),
             DmaChannel(DMAChannelDir.MM2S, o.endpoint(t),
                        [Bd(bufs["out"], tap=TAP((NO * OSL // 4,), k * OSL // 4, [OCH // 4], [1]), acquires=[Acquire(oo)],
                            releases=[Release(of)]) for k in range(NO)]),
             DmaChannel(DMAChannelDir.MM2S, 1,  # (a page's slots, held by the core: ``paging.loop_flow``)
-                       [Bd(r23, tap=part(R23[n], Q), acquires=[Acquire(ps)], releases=[Release(pd)]) for n in ("b0", "b1")]),
+                       [Bd(r23, tap=part(R23[n], Q), acquires=[Acquire(ps)], releases=[Release(pd)])
+                        for n in ("b0", "b1")]),
         ])
