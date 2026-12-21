@@ -19,8 +19,8 @@ from artlite.hf_model import HfModel
 from artlite.model_config import moss_image_dir
 from artlite.operators import bfp16
 from models.moss_image import dit as dit_module
+from models.moss_image.branch import Branch
 from models.moss_image.dit import DIM, FFN, HEADS, K1, KE, OP, VK_MAX, XP, Layout, NpuDit, rope_rows
-from models.moss_image.pipeline import Branch
 from models.moss_image.sampling import Scheduler, euler, guided, noise
 
 from ..common import cached_ref

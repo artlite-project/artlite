@@ -8,9 +8,10 @@ replace the CPU's one at a time:
 - ``NoisePredictor``: latents (2, 4, 64, 64) fp32 already scaled by 1 / sqrt(sigma^2 + 1), a fractional timestep
   (``host.resnet_time_biases`` turns it into each resnet's time bias) and the context (2, 77, 768) -> the predicted
   noise (2, 4, 64, 64). The batch is [uncond, cond]. The context is the same tensor for every step of an image:
-  what depends only on it (each cross-attention's K and V) can be computed once per image; one with a
-  ``prepare(timesteps)`` gets the steps' timesteps before the text encoder runs (per-timestep work started early);
+  what depends only on it (each cross-attention's K and V) can be computed once per image;
 - ``ImageDecoder``: the sampler's final latents (1, 4, 64, 64) -> the image (1, 3, 512, 512) in about [-1, 1].
+Its ``prepare(timesteps)`` gets the steps' timesteps before the text encoder runs (the NPU's UNet starts its
+per-timestep work early).
 ``load_backend``: the UNet and the VAE decoder on the NPU (``npu``), the text encoder on the host (``text``), loaded by
 ``StableDiffusion.load`` or the first ``txt2img``; tests set ``StableDiffusion.backend`` to their fp32 references'.
 The noise of a seed: numpy's PCG64 (``np.random.default_rng``).
@@ -22,7 +23,7 @@ import os
 import secrets
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 import numpy as np
@@ -57,6 +58,8 @@ class Backend:
     text_encoder: TextEncoder
     unet: NoisePredictor
     vae: ImageDecoder
+    load_times: dict[str, float] = field(default_factory=dict)  # (seconds per part: none measured)
+    prepare: Callable[[list[float]], None] = lambda timesteps: None  # (module docstring)
 
 
 def load_backend(path: str, *, prompts: list[list[int]]) -> Backend:
@@ -66,7 +69,7 @@ def load_backend(path: str, *, prompts: list[list[int]]) -> Backend:
     text = ClipText(os.path.join(path, "text_encoder"))
     text.prepare(np.array(prompts, np.int64))
     unet, vae = npu.load(path)
-    return Backend(text_encoder=text, unet=unet, vae=vae)
+    return Backend(text_encoder=text, unet=unet, vae=vae, prepare=unet.prepare)
 
 
 def check_pipeline(path: str) -> None:
@@ -130,8 +133,7 @@ class StableDiffusion:
         b = self.load()
         t0 = time.perf_counter()
         sigmas = self.schedule.sigmas(steps, sampler)
-        if hasattr(b.unet, "prepare"):
-            b.unet.prepare([self.schedule.timestep(s) for s in sigmas[:-1]])
+        b.prepare([self.schedule.timestep(s) for s in sigmas[:-1]])
         ids = np.array([self.tokenizer.encode(negative_prompt), self.tokenizer.encode(prompt)], np.int64)
         context = b.text_encoder(ids)
         t1 = time.perf_counter()

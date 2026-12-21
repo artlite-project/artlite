@@ -17,7 +17,8 @@ import torch
 from artlite.model_config import moss_image_dir
 from models import pipeline_class
 from models.moss_image import pipeline as P
-from models.moss_image.pipeline import Branch, MossImage, pixels
+from models.moss_image.branch import Branch
+from models.moss_image.pipeline import MossImage, pixels
 from models.moss_image.sampling import Scheduler, euler, guided, noise, skip_active
 
 from ..model_files import require

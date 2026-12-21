@@ -57,8 +57,8 @@ from artlite.operators.design import ROWS
 from artlite.overlay import Streamed, Transaction, Transactions, streamed
 from artlite.vision.weights import Wt, cat, computed, gguf_matrix, memory, pad_index
 
+from .branch import Branch
 from .modulation import Modulation, bf16
-from .pipeline import Branch
 from .sizes import LATENT as LATENT_PX
 from .sizes import PIXELS, RATIOS, fit_size
 

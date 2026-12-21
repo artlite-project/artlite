@@ -15,16 +15,19 @@ A ``Backend`` runs the networks (``load_backend``: the text encoder, the DiT and
 classes in torch, tests/moss_image/ref.py):
 - ``text_encoder(prompts, max_length)``: each prompt's rows (L, text_dim) fp32: Qwen3.5-9B's output-normed hidden
   states of the prompt alone in its chat template with thinking enabled, at most ``max_length`` tokens
-  (``text_encoder.TextEncoder``: a run's prompts in one call, positive and negative ones together); one with a
-  ``length(prompt)`` method gives a prompt's tokens before the cut (``Txt2Img.tokens``);
+  (``text_encoder.TextEncoder``: a run's prompts in one call, positive and negative ones together);
 - ``transformer(latents, timestep, branches)``: the DiT's velocity (B, 128, H / 16, W / 16) fp32 per ``Branch`` (its
-  samples' text rows and the blocks it skips), all from the same latents (B, 128, H / 16, W / 16) fp32; one with a
-  ``begin(timesteps)`` method gets each run's timesteps before its first step (the NPU's ``dit.NpuDit``: its state
-  across steps reset, the steps' modulation prepared);
+  samples' text rows and the blocks it skips), all from the same latents (B, 128, H / 16, W / 16) fp32;
 - ``decoder(latents)``: images (B, 3, H, W) fp32 in about [-1, 1] (the VAE's BatchNorm statistics undone, the 2 x 2
-  patches unpacked, FLUX.2's decoder: ``vae.NpuVae``); one with a ``prepare(height, width)`` method gets the image
-  size before the first step (the NPU's: the size's program built, its tensors' share of the device's shared buffer
-  asked before the DiT's, whose programs a move of that buffer builds again).
+  patches unpacked, FLUX.2's decoder: ``vae.NpuVae``).
+
+Its optional hooks (the NPU's parts give them):
+- ``length(prompt)``: a prompt's tokens before the cut (``Txt2Img.tokens``);
+- ``prepare(height, width)``: the image size before the first step (the NPU's decoder: the size's program built, its
+  tensors' share of the device's shared buffer asked before the DiT's, whose programs a move of that buffer builds
+  again);
+- ``begin(timesteps)``: each run's timesteps before its first step (the NPU's ``dit.NpuDit``: its state across steps
+  reset, the steps' modulation prepared).
 
 ``MossImage.check_request`` refuses a request before the load: the official pipeline's checks, and where the NPU runs
 it (``load_backend``) the NPU's limits (``dit.check_forward``: the largest preset's pixels, a forward's tokens).
@@ -42,6 +45,7 @@ from typing import Protocol
 import numpy as np
 
 from .. import Txt2Img
+from .branch import Branch
 from .sampling import Scheduler, euler, guided, noise, skip_active
 from .sizes import LATENT, check_size
 
@@ -52,15 +56,6 @@ MAX_SEQUENCE_LENGTH = 4096
 SIZE = 1024
 SEED = 42  # (the official app's)
 SAMPLER = "euler"  # (the official's only one: Euler on the snapped grid)
-
-
-@dataclass(frozen=True)
-class Branch:
-    """One forward of a step: the text rows of each sample of the batch, (L_k, text_dim) fp32 each, and the blocks
-    the DiT skips."""
-
-    contexts: tuple[np.ndarray, ...]
-    skip: frozenset[int] = frozenset()
 
 
 class TextEncoder(Protocol):
@@ -83,13 +78,16 @@ class Backend:
     transformer: Transformer
     decoder: Decoder
     load_times: dict[str, float] = field(default_factory=dict)  # (seconds per part: ``load_backend``'s)
+    length: Callable[[str], int] | None = None  # (the hooks: module docstring)
+    prepare: Callable[[int, int], None] = lambda height, width: None
+    begin: Callable[[np.ndarray], None] = lambda timesteps: None
 
 
 def load_backend(path: str, *, text_encoder: str | None = None) -> Backend:
     """The networks of a MOSS-Image directory on the NPU (the text encoder: ``text_encoder.TextEncoder``, its weights
     from ``text_encoder``, a Qwen3.5-9B GGUF file, if given; the DiT: ``dit.NpuDit``; the VAE's decoder on the DiT's
     overlay: ``vae.NpuVae``), each part's load time in ``Backend.load_times``."""
-    from .dit import NpuDit  # (dit imports this module)
+    from .dit import NpuDit
     from .text_encoder import TextEncoder
     from .vae import NpuVae
 
@@ -103,7 +101,8 @@ def load_backend(path: str, *, text_encoder: str | None = None) -> Backend:
     t0 = time.perf_counter()
     text = TextEncoder(path, weights=text_encoder)
     times["text encoder"] = time.perf_counter() - t0
-    return Backend(text_encoder=text, transformer=dit, decoder=decoder, load_times=times)
+    return Backend(text_encoder=text, transformer=dit, decoder=decoder, load_times=times, length=text.length,
+                   prepare=decoder.prepare, begin=dit.begin)
 
 
 def check_pipeline(path: str) -> None:
@@ -188,7 +187,7 @@ class MossImage:
             raise ValueError(f"seed {seed}: 0 .. 2^64 - 1, or -1 for a random one")
         n = len(self._scheduler(shift).sigmas(steps)) - 1
         if self.backend is None:
-            from .dit import check_forward  # (dit imports this module)
+            from .dit import check_forward
 
             skips = [frozenset()] + ([uncond] if cfg_scale != 1.0 else [])
             if slg and slg_scale > 0 and any(skip_active(i, n, slg_start, slg_stop) for i in range(n)):
@@ -223,17 +222,14 @@ class MossImage:
         guidance = cfg_scale != 1.0
         texts = list(dict.fromkeys([prompt, negative_prompt] if guidance else [prompt]))  # (each once, in one call)
         rows = dict(zip(texts, b.text_encoder(texts, MAX_SEQUENCE_LENGTH), strict=True))
-        length = getattr(b.text_encoder, "length", None)  # (a prompt's tokens before the cut)
-        tokens = [(len(rows[prompt]), len(rows[prompt]) if length is None else length(prompt))]
+        tokens = [(len(rows[prompt]), len(rows[prompt]) if b.length is None else b.length(prompt))]
         pos = (rows[prompt],) * images
         neg = (rows[negative_prompt],) * images if guidance else ()
         t1 = time.perf_counter()
         x = noise(seed, (images, int(self.config.get("latent_channels", 128)), height // LATENT, width // LATENT))
         n = len(timesteps)
-        if (prepare := getattr(b.decoder, "prepare", None)) is not None:
-            prepare(height, width)
-        if (begin := getattr(b.transformer, "begin", None)) is not None:
-            begin(timesteps)
+        b.prepare(height, width)
+        b.begin(timesteps)
         t_first = 0.0
         for i, t in enumerate(timesteps):
             active = skip_active(i, n, slg_start, slg_stop)

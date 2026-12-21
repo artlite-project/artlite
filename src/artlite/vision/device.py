@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import os
 import threading
 from collections.abc import Callable
 from concurrent.futures import Future
@@ -45,7 +44,7 @@ class VisionDevice(ImageStore):
         if layout is not None:
             self.restore(layout)
         self._packing: Future[None] | None = None  # (``pack_behind``)
-        self.pager = role_pages(os.path.dirname(self.dev._prog.insts_path))
+        self.pager = role_pages(self.dev.work_dir)
         self.dev.watch_pages([self.pager])
         nop = np.zeros(D.Q // 4, np.int32)
         nop[K.C_KIND] = K.K_NOP

@@ -265,7 +265,7 @@ def generate_image(args: argparse.Namespace) -> None:
         fail(e)
     except KeyboardInterrupt:
         fail("interrupted")
-    parts = getattr(backend, "load_times", {})
+    parts = backend.load_times
     sys.stderr.write(f"{name} ({pipe.name}): loaded in {time.perf_counter() - t0:.1f} s"
                      + (f" ({', '.join(f'{k} {v:.1f} s' for k, v in parts.items())})" if parts else "")
                      + f"{memory_note()}\n")

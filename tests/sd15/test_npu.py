@@ -71,7 +71,7 @@ def test_txt2img(model_dir: str, npu_unet: NpuUNet, npu_vae: NpuVae) -> None:
     cpu.backend = reference.backend(model_dir)
     want = cpu.txt2img(prompt, **kw)
     pipe = StableDiffusion(model_dir)
-    pipe.backend = Backend(cpu.backend.text_encoder, npu_unet, npu_vae)
+    pipe.backend = Backend(cpu.backend.text_encoder, npu_unet, npu_vae, prepare=npu_unet.prepare)
     npu = pipe.txt2img(prompt, **kw)
     err = float(np.linalg.norm(npu.latents - want.latents) / np.linalg.norm(want.latents))
     cpu = want

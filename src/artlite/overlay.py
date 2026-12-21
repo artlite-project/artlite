@@ -350,6 +350,11 @@ class OverlayDevice:
     def stale(self, value: bool) -> None:
         self._prog.overlay_stale = value
 
+    @property
+    def work_dir(self) -> str:
+        """The compiled design's build directory."""
+        return os.path.dirname(self._prog.insts_path)
+
     def set_prologue(self, words: np.ndarray) -> None:
         """A transaction run before the next dispatch whenever the array may have lost the state the design keeps on it
         beyond its configuration (code pages' stores: ``paging.Store``): another hardware context ran on the device, of
@@ -369,7 +374,7 @@ class OverlayDevice:
 
     def designs(self) -> list[coredump.Design]:
         """What a hang's report names addresses by (``coredump.annotate``)."""
-        return [coredump.Design(os.path.dirname(self._prog.insts_path), pages=self.pages)]
+        return [coredump.Design(self.work_dir, pages=self.pages)]
 
     def open(self) -> Any:
         """The hardware context's Kernel, the context created now if it is not yet (else at the first dispatch): before a

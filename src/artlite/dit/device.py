@@ -4,8 +4,6 @@ commands, the weight images, and dispatches of ``seq.DitSeq`` programs (``Dispat
 
 from __future__ import annotations
 
-import os
-
 import numpy as np
 
 from ..operators import paging
@@ -37,7 +35,7 @@ class DitDevice(ImageStore):
     def __init__(self, design: D.DitDesign | None = None) -> None:
         self.design = design or D.DitDesign()
         super().__init__(OverlayDevice(self.design))
-        self.pager = pages(os.path.dirname(self.dev._prog.insts_path))
+        self.pager = pages(self.dev.work_dir)
         self.dev.watch_pages([self.pager])
         self.pages = {}
         for name in K.PAGES.values():

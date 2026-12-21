@@ -57,9 +57,9 @@ def tiny(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, list[dic
 
     def load(self: moss.MossImage) -> moss.Backend:
         if self.backend is None:
-            b = ref.backend(model)
-            self.backend = moss.Backend(text_encoder=Text(), transformer=b.transformer, decoder=b.decoder,
-                                        load_times={"text encoder": 0.0, "DiT": 0.0, "VAE decoder": 0.0})
+            b, text = ref.backend(model), Text()
+            self.backend = moss.Backend(text_encoder=text, length=text.length, transformer=b.transformer,
+                                        decoder=b.decoder, load_times={"text encoder": 0.0, "DiT": 0.0, "VAE decoder": 0.0})
         return self.backend
 
     @functools.wraps(txt2img)
