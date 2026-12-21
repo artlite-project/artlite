@@ -38,8 +38,9 @@ mismatch, import failure). Report its output to the user; do not retry blindly.
   suite unless asked.
 - Refit the build memory model, which admits builds by the free memory when `ARTLITE_COMPILE_JOBS` is unset: run
   `python -m tests.build_memory` (aiecc on cached designs of several sizes, at `-j 1` and at the CPU count) and raise
-  `parallel_compile`'s `AIECC_BASE`, `AIECC_PER_MLIR_BYTE`, `CORE_COMPILE` and `CORE_PER_MLIR_BYTE` wherever a measured
-  peak exceeds the model's estimate (the -j 1 peaks fit aiecc's terms, the growth to the CPU count the core compiles').
+  `artlite/admission.py`'s `AIECC_BASE`, `AIECC_PER_MLIR_BYTE`, `CORE_COMPILE` and `CORE_PER_MLIR_BYTE` wherever a
+  measured peak exceeds the model's estimate (the -j 1 peaks fit aiecc's terms, the growth to the CPU count the core
+  compiles').
 - Regenerate the issue-slot and shared-port tables of `variant_search` and the `ARTLITE_MEASURE_II` report from the
   new llvm-aie commit: `python -m artlite.gen_isa_tables`. It reads the `.td` files of the wheel's commit from the
   `../llvm-aie` checkout (run `git -C ../llvm-aie fetch` when the checkout lacks that commit) and uses its

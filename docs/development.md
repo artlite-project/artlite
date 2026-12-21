@@ -219,7 +219,7 @@ python -m tests.schedule_ledger rank APP                    # a prefill chunk's 
 python -m tests.schedule_ledger measure FILE.cc --fn RE     # one rendered source's functions (a --dump-designs file)
                                                             # beside --variant 'OLD=>NEW' rewrites or --include DIR
 python -m tests.program_memory APP [--row R]                # its cores' program memory: resident code, pages, room
-python -m tests.build_memory                                # aiecc's peak memory against parallel_compile's model
+python -m tests.build_memory                                # aiecc's peak memory against admission.py's model
 python -m tests.skeletons add ORG/REPO/FILE.gguf | ORG/REPO   # a model file's skeleton (tests/skeletons/)
 
 # build everything a script compiles, ARTLITE_COMPILE_JOBS at a time, then run it
@@ -283,7 +283,7 @@ table is the registry's (`tests/test_settings.py` compares it).
 | `ARTLITE_CACHE_DIR` | the build cache. Read at import. | ~/.cache/artlite |
 | `ARTLITE_CACHE_GC` | the build cache's automatic cleaning, after a process that built something, once a day: `auto` (`superseded=1d,unused=30d,pack=1d`), `off`, or rules that replace some of these (`superseded=4h,pack=off,size=30G`; also `legacy`, `interval`); `artlite-cache clean` applies them too. | auto |
 | `ARTLITE_BACKEND` | the NPU backend: `xdna` (the amdxdna driver) or `xrt` (XRT). Read at import. | the platform's own (xdna on Linux, xrt on Windows) |
-| `ARTLITE_COMPILE_JOBS` | concurrent design builds and rendering processes (1: serial; unset: each build waits until the free memory holds its estimate, `parallel_compile.build_memory`, and its aiecc gets the core compiles that fit); either way the core compiles and render processes of every Artlite process share the machine's CPUs, `parallel_compile.cpus`. | auto: the CPU count, as many as the free memory holds |
+| `ARTLITE_COMPILE_JOBS` | concurrent design builds and rendering processes (1: serial; unset: each build waits until the free memory holds its estimate, `admission.build_memory`, and its aiecc gets the core compiles that fit); either way the core compiles and render processes of every Artlite process share the machine's CPUs, `admission.cpus`. | auto: the CPU count, as many as the free memory holds |
 | `ARTLITE_IGNORE_CACHE` | rebuild every design instead of loading it from the cache. | off; `1` turns it on |
 | `ARTLITE_LOG_COMMANDS` | print every Peano and aiecc command line. | off; `1` turns it on |
 | `ARTLITE_GENERATE_ASM` | also write each built kernel's assembly (`kernel.cc.s` in its cache directory). | off; `1` turns it on |

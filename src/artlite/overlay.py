@@ -36,7 +36,7 @@ from typing import Any, ClassVar, Protocol
 
 import numpy as np
 
-from . import _native, backend, coredump, parallel_compile, portable, txn
+from . import _native, admission, backend, coredump, parallel_compile, portable, txn
 from ._native import Buffer, Device, DispatchError, HeapFullError
 
 SPIN_MARGIN_US = 1000  # a transaction's spin starts this long before its shortest recent duration
@@ -791,14 +791,14 @@ class WeightBuffer:
     slow down by ~0.1 s.
 
     ``deferred``: the free memory holds the image but not the image and a model's cold builds beside it
-    (``parallel_compile.LOAD_BUILDS``): the thread starts at ``start`` (or ``buffer``, ``wait``), which the model calls
+    (``admission.LOAD_BUILDS``): the thread starts at ``start`` (or ``buffer``, ``wait``), which the model calls
     once its designs are built (``models.overlay_model``'s ``_open``)."""
 
     def __init__(self, image: object):
         self.image = image
         threads = max(1, (os.cpu_count() or 2) * 3 // 8)
         free = portable.available_memory()
-        self.deferred = free is not None and free < image.nbytes + parallel_compile.LOAD_BUILDS
+        self.deferred = free is not None and free < image.nbytes + admission.LOAD_BUILDS
         self._allocated = threading.Event()
         self._out: list = []
         self._thread = threading.Thread(target=self._run, args=(threads,), name="weights", daemon=True)

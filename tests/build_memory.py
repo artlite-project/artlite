@@ -1,4 +1,4 @@
-"""The build memory model's calibration (``artlite.parallel_compile.build_memory``): aiecc on designs of the build
+"""The build memory model's calibration (``artlite.admission.build_memory``): aiecc on designs of the build
 cache of several sizes, each in a scratch copy of its directory (its design.mlir and kernel.o), at ``-j`` 1 and at
 the CPU count, the peak memory of aiecc's process tree (its RSS summed, sampled every 50 ms), and the model's
 estimate beside it. Run it after a toolchain bump (the update-deps skill) on a quiet machine and refit the constants
@@ -16,9 +16,9 @@ import threading
 import time
 
 from artlite import cache
+from artlite.admission import build_memory
 from artlite.operators import toolchain
 from artlite.operators.build import CORE_LLC_FLAGS
-from artlite.parallel_compile import build_memory
 
 
 def tree_rss(pid: int) -> int:

@@ -1110,7 +1110,7 @@ def dump_apps(out: str, *, libraries: bool, only: str | None) -> int:
     """``dump`` / ``dump_libraries`` of each selected app in a process of its own (``--app``), ``ARTLITE_COMPILE_JOBS``
     at a time (default: one per CPU), numpy's BLAS on one thread in each: a process's BLAS starts a thread per CPU,
     and the processes' threads together stall each other (a PARO image's inverses: 47 s alone, 47 min among 32 such
-    processes). Their builds share the machine's CPUs (``parallel_compile.cpus``). Returns the failed processes'
+    processes). Their builds share the machine's CPUs (``admission.cpus``). Returns the failed processes'
     count."""
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
