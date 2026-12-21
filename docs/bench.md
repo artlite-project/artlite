@@ -47,6 +47,11 @@ largest test (`n_ctx` in the results). `backends` is `NPU` and `gpu_info` is the
 | `--no-warmup` | skip the warmup run before each test |
 | `--spec-type TYPE`, `-md FILE` | the model's drafter, as [artlite-cli](cli.md)'s (a qwen35 model's prompt chunks also write its drafter's caches) |
 | `--moe-slots N` | an MoE model's experts per layer in the weights on the NPU, as [artlite-cli](cli.md#text)'s (default: all of them where the free memory holds them, else the most it holds) |
+| `--moe-sidecar MANIFEST` | with an expert pool: packed expert sidecar manifest, as [artlite-cli](cli.md#text)'s |
+| `--moe-direct` | with `--moe-sidecar`: O_DIRECT sidecar reads, as [artlite-cli](cli.md#text)'s |
+| `--moe-sidecar-drop` | with `--moe-sidecar`: drop pages after buffered reads, as [artlite-cli](cli.md#text)'s |
+| `--moe-sidecar-nocrc` | with `--moe-sidecar`: skip per-entry CRC32 (offline-verified), as [artlite-cli](cli.md#text)'s |
+| `--moe-les` | with an expert pool: two-pass MoE decode, as [artlite-cli](cli.md#text)'s |
 
 `-p`, `-n` and `-d` take llama-bench's value lists: comma-separated values or ranges `first-last`, `first-last+step`,
 `first-last*mult` (`-p 512-8192*2`). `-n 0` or `-p 0` leaves those tests out.

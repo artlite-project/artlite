@@ -710,6 +710,11 @@ Generation:
 | `--spec-type auto\|none\|draft-mtp\|draft-dflash\|draft-dspark`, `-md FILE`, `--spec-draft-model` | the model's drafter, as [artlite-cli](cli.md)'s (default `auto`: the one found by its file name) |
 | `--spec-draft-n-max N` | draft tokens per step at most, as [artlite-cli](cli.md)'s; a request's `speculative.n_max` lowers it for its generation |
 | `--moe-slots N` | an MoE model's experts per layer in the weights on the NPU, as [artlite-cli](cli.md#text)'s (default: all of them where the free memory holds them, else the most it holds) |
+| `--moe-sidecar MANIFEST` | with an expert pool: packed expert sidecar manifest, as [artlite-cli](cli.md#text)'s |
+| `--moe-direct` | with `--moe-sidecar`: O_DIRECT sidecar reads, as [artlite-cli](cli.md#text)'s |
+| `--moe-sidecar-drop` | with `--moe-sidecar`: drop pages after buffered reads, as [artlite-cli](cli.md#text)'s |
+| `--moe-sidecar-nocrc` | with `--moe-sidecar`: skip per-entry CRC32 (offline-verified), as [artlite-cli](cli.md#text)'s |
+| `--moe-les` | with an expert pool: two-pass MoE decode, as [artlite-cli](cli.md#text)'s |
 | `--temp`, `--top-k`, `--top-p`, `--min-p`, `--repeat-penalty`, `--repeat-last-n`, `--presence-penalty`, `--frequency-penalty` | sampling defaults (default: the model's), as [artlite-cli](cli.md)'s |
 | `-s SEED`, `--seed` | sampling seed (default -1: random per request) |
 | `-rea on\|off\|auto`, `--reasoning` | let a model with a thinking mode think first (auto: when it has one; default off); a request's `chat_template_kwargs.enable_thinking` and the UI's toggle override it |
