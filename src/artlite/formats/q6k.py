@@ -8,16 +8,11 @@ Prefill: GemmQd's planar gather (``_hcp``, ``_hdr_d`` once per K chunk, ``_hdr_s
 
 from typing import ClassVar
 
-import numpy as np
-
 from ..operators import templating
 from .common import (
     DqKernels,
     Slot,
     TileFormat,
-    _bf16_bytes,
-    _nibbles,
-    _word_order,
     collected_header,
     dq_kernel,
 )
@@ -34,19 +29,6 @@ class Q6KSlot(Slot):
     formats = (TileFormat("Q6_K", 2, 210, 16, 1, 192, 16, planes=6, plane_major=True, header_pad32=True,
                           ws_planes=2, dq_row_cycles=12.5, mmv="q6k"),)
     sources: ClassVar[dict[str, str]] = {"gemm/Q6_K": _GEMM, "mmv/Q6_K": _MMV}
-
-    def pack(self, fmt: str, f: dict[str, np.ndarray], R: int, nsb: int) -> list[np.ndarray]:
-        hs = 2 * nsb  # half super-blocks
-        p = f["q"][:, _word_order(nsb)].reshape(R, nsb, 4, 64)  # [row][sb][s][lane]
-        ql = _nibbles((p & 15).reshape(R, -1)).reshape(R, hs, 2, 32)  # [row][hs][step 2h, 2h + 1][lanes]
-        c = p >> 4
-        qh = _nibbles((c[:, :, 0::2] + 4 * c[:, :, 1::2]).reshape(R, -1)).reshape(R, hs, 1, 32)  # [row][hs][lanes]
-        sc = f["sc"].reshape(R, nsb, 8, 2).transpose(0, 1, 3, 2)  # [row][sb][h][i] = sc[2 i + h]
-        d = np.zeros(-(-2 * nsb * R // 32) * 32, np.uint8)
-        d[:2 * nsb * R] = _bf16_bytes(f["d"]).reshape(-1)
-        planes = np.ascontiguousarray(sc).view(np.uint8).reshape(R, nsb // 2, 32).transpose(1, 0, 2)  # [pair][row][32]
-        halves = np.concatenate([ql, qh], axis=2).transpose(1, 2, 0, 3)  # [hs][ql 2h, ql 2h + 1, qh][row][32 B]
-        return [d, planes, halves]
 
     def qd_scratch(self, op: object) -> dict[str, tuple[int, int]]:
         # ws: the super-block's scales [kt][h][ii][g] bf16, then d [sb][g] fp32
@@ -69,9 +51,6 @@ class Q6KSlot(Slot):
 
     def mmv_supports(self, fmt: str, nsb: int) -> bool:
         return nsb == 4  # (two super-blocks per core)
-
-    def mmv_slots(self, fmt: str) -> tuple[int, ...]:
-        return (4, 8)
 
     def mmv_parts(self, fmt: str, nsb: int) -> tuple[str, ...]:
         return (f"mmv/{fmt}",)

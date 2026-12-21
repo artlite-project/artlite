@@ -86,7 +86,7 @@ class QwenDecodeOperator(Attn256DecodeOperator):
         hyper-connections residual (Qwen4's, ``decode.hc``); qsa: the dims of QSA's pooled index keys (``decode.qsa``);
         tall: (moe) the screened head plane's format of more than 16 rows; experts: (moe) the experts' formats and roles,
         downs: (moe) every format of their downs; hcu: (hc) the formats of the hcu phases' tiles (``decode.design``)."""
-        assert all(gemv.supported(f, 4, min(slots, 8)) for f in rows), rows
+        assert all(gemv.supported(f, 4) for f in rows), rows
         # (a design of 16 slots: the GDN core of 8, a chain per part of a step: ``overlay``)
         assert gdn is None or (gdn.c_len == C_LEN and gdn.xpay == XPAY and gdn.meta == META and gdn.slots == min(slots, 8))
         self.gdn = gdn

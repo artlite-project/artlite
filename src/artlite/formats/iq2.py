@@ -34,15 +34,13 @@ KB per copy (lanes 0, 1 of a gather from one copy, 2, 3 from the other). The pre
 from typing import ClassVar
 
 import numpy as np
-from ml_dtypes import bfloat16
 
 from ..operators import templating
-from .common import TAB, TAB_BYTES, DqKernels, Slot, TileFormat, _bf16_bytes, dq_kernel, i32, table_copies
+from .common import TAB, TAB_BYTES, DqKernels, Slot, TileFormat, dq_kernel, i32, table_copies
 
 FORMATS = (("IQ2_XXS", 14, 66), ("IQ2_XS", 15, 74), ("IQ2_S", 16, 82))  # (name, fid, GGUF bytes per 256)
 UNIT = 2304  # bytes of a super-block's unit
 ROWS = 24  # rows of a tile (3 row groups)
-LO, SG, SC, HB, D = 0, 768, 1792, 2048, 2240  # the unit's parts (module docstring)
 
 
 def grid_words(fmt: str) -> np.ndarray:
@@ -70,19 +68,6 @@ def value_words() -> np.ndarray:
     return np.ascontiguousarray(np.concatenate([g, g], 2)).reshape(2, 2048).view(np.uint32)
 
 
-def prefix_xor7(f: np.ndarray) -> np.ndarray:
-    """7-bit sign fields -> their prefix XOR c (uint8, bit j = f_0 ^ .. ^ f_j)."""
-    c = f.astype(np.uint8)
-    for k in (1, 2, 4):
-        c ^= c << k
-    return c & 0x7F
-
-
-def panel_order(a: np.ndarray, nsb: int) -> np.ndarray:
-    """(24, nsb, 8 i, 4 l) per-row values of the 8-k blocks -> (nsb, 96 panels x 8 rows) in panel order."""
-    return a.reshape(3, 8, nsb, 8, 4).transpose(2, 3, 4, 0, 1).reshape(nsb, 768)
-
-
 # the decode GEMV (``decode.gemv``; the scaling by D: ``mmv/k23``, the signs of IQ2_XXS and IQ2_XS: ``mmv/iq3signs``)
 _MMV = templating.source("artlite/formats/iq2.mmv.cc.jinja")
 
@@ -94,34 +79,6 @@ class Iq2Slot(Slot):
     formats = tuple(TileFormat(name, fid, nb, ROWS, 1, nb, 0, planes=2, unit_fixed=UNIT, dq_row_cycles=11.0,
                                mmv=name.lower().replace("_", "")) for name, fid, nb in FORMATS)
     sources: ClassVar[dict[str, str]] = {"mmv/iq2": _MMV, **{f"gemm/{name}": _GEMM for name, _, _ in FORMATS}}
-
-    def pack(self, fmt: str, f: dict[str, np.ndarray], R: int, nsb: int) -> list[np.ndarray]:
-        assert R <= ROWS, R
-        idx = np.zeros((ROWS, nsb, 8, 4), np.uint16)
-        idx[:R] = f["idx"].reshape(R, nsb, 8, 4)
-        units = np.zeros((nsb, UNIT), np.uint8)
-        units[:, LO:LO + 768] = panel_order(idx & 0xFF, nsb)
-        sg = np.zeros((32, nsb, 8, 4), np.uint8)  # [row][sb][i][l]
-        sg[:R] = f["signs"].reshape(R, nsb, 8, 4)
-        if fmt != "IQ2_S":
-            sg = prefix_xor7(sg)
-        if fmt == "IQ2_XXS":
-            ls = np.zeros((32, nsb, 8), np.uint8)
-            ls[:R] = f["ls"].reshape(R, nsb, 8)
-            sg |= ((ls[..., None] >> np.arange(4, dtype=np.uint8)) & 1) << 7
-        units[:, SG:SG + 1024] = sg.transpose(1, 2, 0, 3).reshape(nsb, 1024)
-        if fmt != "IQ2_XXS":
-            sc = np.zeros((32, nsb, 8, 2), np.uint8)
-            sc[:R] = f["sc"].reshape(R, nsb, 8, 2)
-            units[:, SC:SC + 256] = (sc[..., 0] | sc[..., 1] << 4).transpose(1, 2, 0).reshape(nsb, 256)
-            hb = np.stack([panel_order((idx >> (8 + b)) & 1, nsb) for b in range(2)], 1)  # (nsb, b, 768)
-            words = (hb.reshape(nsb, 2, 2, 12, 32).astype(np.uint32) << np.arange(32, dtype=np.uint32)).sum(-1, dtype=np.uint32)
-            units[:, HB:HB + 192] = np.ascontiguousarray(words.transpose(0, 2, 1, 3)).view(np.uint8).reshape(nsb, 192)
-        d = np.zeros((ROWS, nsb), np.float32)
-        d[:R] = f["d"]
-        d = d.astype(bfloat16).astype(np.float32) / (2 if fmt == "IQ2_XXS" else 8)  # (exact)
-        units[:, D:D + 48] = _bf16_bytes(np.ascontiguousarray(d.T)[..., None]).reshape(nsb, 48)
-        return [units.reshape(-1)]
 
     # GemmQd (prefill): super-block units
 
@@ -170,9 +127,6 @@ class Iq2Slot(Slot):
         return {"UP": op.unit_pitch, "F2": [f for f, _, _ in FORMATS].index(op.fmt), "hsrc": hsrc, **self._ws(op)}
 
     # the decode GEMV
-
-    def mmv_slots(self, fmt: str) -> tuple[int, ...]:
-        return (4, 8)
 
     def mmv_supports(self, fmt: str, nsb: int) -> bool:
         return nsb == 4  # (two super-blocks per core)

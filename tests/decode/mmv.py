@@ -32,7 +32,7 @@ from artlite.decode.gemv import (
 from artlite.decode.image import Region, TileImage
 from artlite.decode.phases import valid_rows
 from artlite.decode.protocol import B_G4, B_G8, C_LEN, F_EMITR, F_GU, F_MSG
-from artlite.formats import FORMATS, TAB, q6h, q8h, slice_fields, slot
+from artlite.formats import FORMATS, TAB, slot
 from artlite.formats.common import table_copies
 from artlite.gguf_model import IQ4_VALUES, MXFP4_VALUES
 from artlite.operators import bfp16
@@ -40,6 +40,7 @@ from artlite.operators.base import ArgSpec, ArtcOperator
 from artlite.operators.bfp16 import blocks
 from artlite.operators.design import COLS
 
+from ..formats.pack_ref import q6h_fields, q8h_fields, slice_fields
 from ..numerics import bf16_round
 
 # ----------------------------------------------------------------------
@@ -217,7 +218,7 @@ def _q4(fmt: str, f: dict[str, np.ndarray], x: MmvX) -> np.ndarray:
 def _q8h(fmt: str, f: dict[str, np.ndarray], x: MmvX) -> np.ndarray:
     # (Q8_0's high plane, ``formats.q8h``: Q4_0's arithmetic on the codes c = (q >> 4) + 8 with d' = 16 d, centered at 7.5
     # by the 32-k sum panels' rows: sum c X_a - 7.5 XS_a)
-    f = q8h.fields(f)
+    f = q8h_fields(f)
     q = f["q"].astype(np.float64)
     R, K = q.shape
     C = np.einsum("ask,rsk->asr", x.X.reshape(8, K // 32, 32), q.reshape(R, K // 32, 32)) - 7.5 * x.xs32[..., None]
@@ -312,7 +313,7 @@ def _q6h(fmt: str, f: dict[str, np.ndarray], x: MmvX) -> np.ndarray:
     # (Q6_K's high plane, ``formats.q6h``: w = d' sc (c - 1.5) of the Q6_K fields' d' = 16 d and c = q >> 4. Per
     # super-block hilo(sum c sc + XS16 sc / 2) d', the codes centered at 2 against the panels' rows: Q2_K's arithmetic
     # without its minima; 8 slots: per half super-block, the offsets with the first)
-    f = q6h.fields(f)
+    f = q6h_fields(f)
     q = f["q"].astype(np.float64)
     R, K = q.shape
     nsb = K // 256

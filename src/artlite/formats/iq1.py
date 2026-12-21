@@ -50,12 +50,12 @@ from typing import ClassVar
 import numpy as np
 
 from ..operators import templating
-from .common import TAB, TAB_BYTES, DqKernels, Slot, TileFormat, _bf16_bytes, dq_kernel, i32
+from .common import TAB, TAB_BYTES, DqKernels, Slot, TileFormat, dq_kernel, i32
 
 FORMATS = (("IQ1_S", 17, 50), ("IQ1_M", 18, 56))  # (name, fid, GGUF bytes per 256)
 ROWS = 32  # rows of a tile (4 row groups)
 UNITS = {"IQ1_S": 2240, "IQ1_M": 1856}  # bytes of a super-block's unit
-MK, LO, HB = 0, 0, 1024  # the units' first parts (module docstring: IQ1_S MK, IQ1_M LO and HB)
+MK = 0  # the IQ1_S units' first part (module docstring)
 SC = {"IQ1_S": 2048, "IQ1_M": 1536}
 D = {"IQ1_S": 2176, "IQ1_M": 1792}
 PLANES = 4  # IQ1_M's HB bit planes
@@ -86,18 +86,6 @@ def grid_words() -> np.ndarray:
     return out.view(np.uint32)
 
 
-def entries(a: np.ndarray, nsb: int) -> np.ndarray:
-    """(32, nsb, 8 i, 4 l) per-row values of the 8-k blocks -> (nsb, 1024) in panel order."""
-    return a.reshape(4, 8, nsb, 8, 4).transpose(2, 3, 4, 0, 1).reshape(nsb, 1024)
-
-
-def planes(bits: np.ndarray) -> np.ndarray:
-    """(nsb, B, 1024) bits in panel order -> (nsb, 2 q, B, 16 m) uint32 words (HB)."""
-    nsb, B = bits.shape[:2]
-    w = (bits.reshape(nsb, B, 2, 16, 32).astype(np.uint32) << np.arange(32, dtype=np.uint32)).sum(-1, dtype=np.uint32)
-    return np.ascontiguousarray(w.transpose(0, 2, 1, 3))
-
-
 # the decode GEMV (``decode.gemv``; the scaling of 8 slots: ``mmv/k23``)
 _MMV = templating.source("artlite/formats/iq1.mmv.cc.jinja")
 
@@ -109,35 +97,6 @@ class Iq1Slot(Slot):
     formats = tuple(TileFormat(name, fid, nb, ROWS, 1, nb, 0, planes=1, unit_fixed=UNITS[name], dq_row_cycles=24.0,
                                mmv=name.lower().replace("_", "")) for name, fid, nb in FORMATS)
     sources: ClassVar[dict[str, str]] = {"mmv/iq1": _MMV, **{f"gemm/{name}": _GEMM for name, _, _ in FORMATS}}
-
-    def pack(self, fmt: str, f: dict[str, np.ndarray], R: int, nsb: int) -> list[np.ndarray]:
-        assert R <= ROWS, R
-        m = fmt == "IQ1_M"
-        idx = np.zeros((ROWS, nsb, 8, 4), np.uint16)
-        idx[:R] = f["idx"].reshape(R, nsb, 8, 4)
-        e = entries(idx, nsb)
-        units = np.zeros((nsb, UNITS[fmt]), np.uint8)
-        if m:
-            units[:, LO:LO + 1024] = e & 0xFF
-            dn = np.zeros((ROWS, nsb, 8, 4), np.uint16)
-            dn[:R] = f["dneg"].reshape(R, nsb, 8, 4)
-            bits = [(e >> b) & 1 for b in (8, 9, 10)] + [entries(dn, nsb)]
-            units[:, HB:HB + 128 * PLANES] = planes(np.stack(bits, 1)).view(np.uint8).reshape(nsb, -1)
-            sc = np.zeros((ROWS, nsb, 8, 2), np.uint8)  # ([g][r][i] bytes: s0 | s1 << 4)
-            sc[:R] = f["sc"].reshape(R, nsb, 8, 2)
-            b = sc[..., 0] | sc[..., 1] << 4  # (row, sb, i)
-            units[:, SC[fmt]:SC[fmt] + 256] = b.transpose(1, 0, 2).reshape(nsb, 256)
-        else:  # (MK [e // 16][A 16 | B 16]; SC [g][r][i'] bytes: the nibbles s | dneg << 3 of groups 2 i', 2 i' + 1)
-            live = entries(np.broadcast_to((np.arange(ROWS) < R)[:, None, None, None], (ROWS, nsb, 8, 4)), nsb)
-            k = np.where(live, grid_masks()[e], 0).reshape(nsb, 64, 1, 16)  # (rows past R: zero masks)
-            units[:, MK:MK + 2048] = np.concatenate([k & 0xFF, k >> 8], 2).astype(np.uint8).reshape(nsb, 2048)
-            n = np.zeros((ROWS, nsb, 4, 2), np.uint8)
-            n[:R] = (f["sc"] | f["dneg"] << 3).reshape(R, nsb, 4, 2)
-            units[:, SC[fmt]:SC[fmt] + 128] = (n[..., 0] | n[..., 1] << 4).transpose(1, 0, 2).reshape(nsb, 128)
-        d = np.zeros((ROWS, nsb), np.float32)
-        d[:R] = f["d"]
-        units[:, D[fmt]:D[fmt] + 64] = _bf16_bytes(np.ascontiguousarray(d.T)[..., None]).reshape(nsb, 64)
-        return [units.reshape(-1)]
 
     # GemmQd (prefill): super-block units
 
@@ -184,9 +143,6 @@ class Iq1Slot(Slot):
                 "SCO": SC[op.fmt], "DO": D[op.fmt], **self._ws(op)}
 
     # the decode GEMV
-
-    def mmv_slots(self, fmt: str) -> tuple[int, ...]:
-        return (4, 8)
 
     def mmv_supports(self, fmt: str, nsb: int) -> bool:
         return nsb == 4  # (two super-blocks per core)

@@ -13,10 +13,8 @@ rounded once into bfp16 (bfp16(bf16(d) q))."""
 
 from typing import ClassVar
 
-import numpy as np
-
 from ..operators import templating
-from .common import DqKernels, Slot, TileFormat, _bf16_bytes, dq_kernel, i32
+from .common import DqKernels, Slot, TileFormat, dq_kernel, i32
 
 # the decode GEMV (``decode.gemv``; the scale tables: ``mmv/dtab``)
 _MMV = templating.source("artlite/formats/q8.mmv.cc.jinja")
@@ -29,13 +27,6 @@ _GEMM = templating.source("artlite/formats/q8.gemm.cc.jinja")
 class Q8Slot(Slot):
     formats = (TileFormat("Q8_0", 9, 272, 16, 8, 256, 16, planes=8, dq_row_cycles=4.0, mmv="q80"),)
     sources: ClassVar[dict[str, str]] = {"mmv/Q8_0": _MMV, "gemm/Q8_0": _GEMM}
-
-    def pack(self, fmt: str, f: dict[str, np.ndarray], R: int, nsb: int) -> list[np.ndarray]:
-        assert R % 8 == 0, R
-        q = np.asarray(f["q"], np.int8).reshape(R // 8, 8, nsb, 8, 4, 8)  # [g][r][sb][i][s][8]
-        codes = q.transpose(2, 0, 3, 4, 1, 5).view(np.uint8).reshape(nsb, R // 8, 2048)  # [sb][g][i][s][r][8]
-        d = _bf16_bytes(f["d"]).reshape(R // 8, 8, nsb, 16).transpose(2, 0, 1, 3).reshape(nsb, R // 8, 128)  # [sb][g][r][i]
-        return [np.concatenate([codes, d], 2).reshape(nsb, -1)]
 
     def planar(self, fmt: str, rows: int, kc: int) -> bool:
         return True
@@ -61,9 +52,6 @@ class Q8Slot(Slot):
         # (a tile's unit: its sub-units back to back, 2176 B each)
         assert op.unit_pitch == 272 * op.R, op.unit_pitch
         return {"UP": 2176, "T8": op.TR // 8}
-
-    def mmv_slots(self, fmt: str) -> tuple[int, ...]:
-        return (4, 8)
 
     def mmv_supports(self, fmt: str, nsb: int) -> bool:
         return True

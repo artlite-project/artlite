@@ -6,10 +6,10 @@ BFP16 (of a BF16 tensor), ``q2k``, ``q20`` (Q2_0: Q2_K's codes), ``q3k``, ``q8``
 Q8_0's high planes: a screened LM head's), ``iq1`` (IQ1_S, IQ1_M), ``iq2`` (IQ2_XXS, IQ2_XS, IQ2_S), ``iq3`` (IQ3_XXS), ``iq3s`` (IQ3_S), ``iq4`` (IQ4_NL,
 IQ4_XS), ``nvfp4`` (NVFP4: IQ4_NL's tiles and kernels with 16-k UE4M3 scales), ``awq`` (P4_128, P5_128: a ParoQuant
 checkpoint's linears); ``k23``: their shared parts, a slot without formats) holds for its formats the ``TileFormat``
-records (tile geometry), the host-side packing (a lossless re-layout of the GGUF fields; only fp16 -> bf16 scales change
-(NVFP4's UE4M3 scales: recoded, ``nvfp4``), BFP16 rounds bf16 weights once), the kernel-source fragments of the prefill
-GEMMs (``gemm/<fmt>``: ``gemm_q``, ``gemm_qd``) and of the decode GEMV (``mmv/<fmt>``: ``decode.gemv``, which dispatches
-on ``TileFormat.fid``), and the hooks of both.
+records (tile geometry; the C++ packer ``_native.pack_tiles`` lays the GGUF fields out in the tiles losslessly: only
+fp16 -> bf16 scales change (NVFP4's UE4M3 scales: recoded, ``nvfp4``), BFP16 rounds bf16 weights once), the
+kernel-source fragments of the prefill GEMMs (``gemm/<fmt>``: ``gemm_q``, ``gemm_qd``) and of the decode GEMV
+(``mmv/<fmt>``: ``decode.gemv``, which dispatches on ``TileFormat.fid``), and the hooks of both.
 
 Tile: R rows x one K chunk of ``nsb`` super-blocks (256 columns each; the image's chunk: 1024 columns = 4
 super-blocks for Llama and Qwen, 512 for Gemma). Every format stores its integer codes as 32-bit words of 8
@@ -23,20 +23,18 @@ rows), so a GEMM fetches one super-block of several tiles as long DDR runs (the 
 docstrings give each format's bytes per row and super-block). A MMUL panel is 8 rows x 8 k, a word of each of 8 rows:
 a word-major tile (``TileFormat.word_major``: [word][row][4 B]; Q4_K, Q2_K, Q3_K, the IQ formats' panels) holds the
 panels as its readers load them, a row-major one ([row][its words]; Q4_0, Q4_1, Q5_K, Q6_K) has the decode GEMV
-transpose 8 rows' words first (a third of a Q4_K half tile's cycles before it was word-major) and the prefill GEMMs'
-memtiles walk them into place.
+transpose 8 rows' words first and the prefill GEMMs' memtiles walk them into place.
 """
 
 import math
 
-import numpy as np
 from jinja2 import ChoiceLoader, FunctionLoader, Template
 
 from . import awq, bf16, common, iq1, iq2, iq3, iq3s, iq4, k23, nvfp4, q2k, q3k, q4, q4k, q5k, q6h, q6k, q8, q8h, q20
-from .common import KC, KT, SB, TAB, TAB_BYTES, DqKernels, Slot, TileFormat
+from .common import KT, SB, TAB, TAB_BYTES, DqKernels, Slot, TileFormat
 
-__all__ = ["DERIVED", "FORMATS", "KC", "KT", "SB", "SLOTS", "TAB", "TAB_BYTES", "DqKernels", "Slot", "TileFormat", "choose_tile_bytes", "gu_tiles",
-           "has_tile_format", "kernel_template", "pack_tile", "packs_from", "slice_fields", "slot", "tile_format"]
+__all__ = ["DERIVED", "FORMATS", "KT", "SB", "SLOTS", "TAB", "TAB_BYTES", "DqKernels", "Slot", "TileFormat", "choose_tile_bytes", "gu_tiles",
+           "has_tile_format", "kernel_template", "packs_from", "slot", "tile_format"]
 
 # the slots
 SLOTS: tuple[Slot, ...] = (q4.SLOT, bf16.SLOT, q4k.SLOT, q5k.SLOT, q6k.SLOT, k23.SLOT, q2k.SLOT, q3k.SLOT, q8.SLOT,
@@ -84,19 +82,6 @@ def has_tile_format(qtype: str) -> bool:
     return qtype in ("BF16", "F16") or qtype in FORMATS
 
 
-def pack_tile(fmt: str, f: dict[str, np.ndarray], tile_bytes: int) -> np.ndarray:
-    """One tile from the fields of R rows x one K chunk (QTensor.fields sliced; the chunk's
-    super-blocks nsb = columns / 256)."""
-    s = slot(fmt)
-    q = f[s.field]
-    R, nsb = q.shape[0], q.shape[1] // SB
-    out = np.zeros(tile_bytes, np.uint8)
-    data = np.concatenate([x.reshape(-1) for x in s.pack(fmt, f, R, nsb)])
-    assert data.size == FORMATS[fmt].used_bytes(R, nsb) <= tile_bytes
-    out[:data.size] = data
-    return out
-
-
 def _load(name: str) -> str | None:
     # (one newline more: Jinja drops a template's last one, an included fragment keeps its lines whole; None: not a
     # fragment, a template file of the packages)
@@ -124,20 +109,19 @@ def gu_tiles(r_gu: int) -> int:
     return -(-128 // r_gu)
 
 
-def choose_tile_bytes(formats: dict[str, int], nsb: int = 8, gu: dict[str, int] | None = None) -> int:
+def choose_tile_bytes(formats: dict[str, int], nsb: int, gu: dict[str, int]) -> int:
     """Object size minimizing the streamed bytes; formats: {fmt: rows streamed} (rows counted
     per K chunk of nsb super-blocks); gu: {fmt: gate/up SiLU groups streamed (per K chunk)}, each
     ``gu_tiles`` tiles. A format with a fixed tile size (BFP16: 8 rows) imposes it. The candidates: per format
     and row count it can have (``row_step``) the size that holds them, at least the floor (Q8_0's 8 rows: 9216
     at 4 super-blocks)."""
-    gu = gu or {}
     formats = {**{f: 0 for f in gu}, **formats}
     fixed = {FORMATS[f].tile_bytes(nsb) for f in formats} - {None}
     if fixed:
         assert len(fixed) == 1, f"formats with different fixed tile sizes: {formats}"
         return fixed.pop()
     best = None
-    lo, hi = 2304 * nsb, 2568 * nsb  # 18432 .. 20544 for 2048-column tiles
+    lo, hi = 2304 * nsb, 2568 * nsb  # 9216 .. 10272 for 1024-column tiles
     for fmt in formats:
         for r in range(8, FORMATS[fmt].max_rows + 1, FORMATS[fmt].row_step):
             s = max(lo, -(-FORMATS[fmt].used_bytes(r, nsb) // 64) * 64)
@@ -153,13 +137,3 @@ def choose_tile_bytes(formats: dict[str, int], nsb: int = 8, gu: dict[str, int] 
     return best[1]
 
 
-def slice_fields(f: dict[str, np.ndarray], rows: np.ndarray, *, k0: int, cols: int, kc: int) -> dict[str, np.ndarray]:
-    """Rows and the kc-column chunk at k0 of QTensor.fields() arrays (columns past ``cols``: zero fields, a K padded
-    to whole chunks as the packer pads it)."""
-    out = {}
-    for k, v in f.items():
-        per = 1 if k in ("q", "w") else cols // v.shape[1] if v.ndim == 2 else 256  # (columns per entry along K)
-        x = v[rows, k0 // per:(k0 + kc) // per]
-        n = kc // per - x.shape[1]
-        out[k] = np.concatenate([x, np.zeros((x.shape[0], n, *x.shape[2:]), x.dtype)], axis=1) if n else x
-    return out

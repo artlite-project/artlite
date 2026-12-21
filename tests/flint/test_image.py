@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 import torch
 
-from artlite.formats.common import _word_order
 from artlite.gguf_model import GGUFFile, QTensor
 from artlite.model_config import FlintConfig, flint_gguf
 from artlite.operators import bfp16
@@ -16,6 +15,7 @@ from artlite.operators.design import COLS
 from models.flint.image import KC, FlintImage
 
 from ..decode.image_checks import pack_rows
+from ..formats.pack_ref import word_order
 from ..model_files import require
 
 S = 9216
@@ -87,7 +87,7 @@ def _q4_1_64_weights(tile: np.ndarray, R: int, nsb: int) -> np.ndarray:
     codes = tile[16 * nsb * R:16 * nsb * R + 128 * nsb * R].reshape(nsb, R, 128).transpose(1, 0, 2).reshape(R, -1)
     q = np.stack([codes & 15, codes >> 4], -1).reshape(R, -1)  # (the word order's nibbles)
     w = np.empty((R, 256 * nsb), np.float32)
-    w[:, _word_order(nsb)] = q
+    w[:, word_order(nsb)] = q
     return d * w + m
 
 

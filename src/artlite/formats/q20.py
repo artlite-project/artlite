@@ -9,8 +9,6 @@ their block's d (``mmv/Q2_0``)."""
 
 from typing import ClassVar
 
-import numpy as np
-
 from ..operators import templating
 from . import k23
 from .common import Slot, TileFormat
@@ -31,12 +29,6 @@ class Q20Slot(k23.PlanarK23, Slot):
 
     def mmv_parts(self, fmt: str, nsb: int) -> tuple[str, ...]:
         return ("mmv/k23", "mmv/q2mm", f"mmv/{fmt}")
-
-    def pack(self, fmt: str, f: dict[str, np.ndarray], R: int, nsb: int) -> list[np.ndarray]:
-        d = k23.bf16_u16(f["d"].reshape(R, nsb, 2, 2))  # [sb][word][low | high]
-        hw = (d[..., 0] | (d[..., 1] << 16)).reshape(R, header_words(nsb))
-        c = f["q"].reshape(R, nsb, 16, 2, 8)  # [j][a][b]
-        return k23.tile_parts(hw, k23.words(c[..., 0, :] + 4 * c[..., 1, :]), R, nsb)
 
     def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, int]:
         R = self.format(fmt).rows(tile_bytes, nsb)

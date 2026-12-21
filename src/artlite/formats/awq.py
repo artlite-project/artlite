@@ -24,12 +24,11 @@ B planes (w = A q + B) and dequantizes as Q5_K.
 from typing import ClassVar
 
 import numpy as np
-from ml_dtypes import bfloat16
 
 from ..operators import templating
-from .common import TileFormat, _bf16_bytes, _nibbles, _word_order
+from .common import TileFormat
 from .q4k import Q4KSlot
-from .q5k import Q5KSlot, q5k_codes
+from .q5k import Q5KSlot
 
 # GemmQ / GemmQd: the header unit's expansion into A and B, then Q4_K's tile-major dequant
 _GEMM = templating.source("artlite/formats/awq.gemm.cc.jinja")
@@ -43,24 +42,9 @@ _GEMM5 = templating.source("artlite/formats/awq5.gemm.cc.jinja")
 _MMV5 = templating.source("artlite/formats/awq5.mmv.cc.jinja")
 
 
-def header(s: np.ndarray, z: np.ndarray, center: int = 8) -> np.ndarray:
-    """A row's header bytes (R, 16 nsb) of scales s (fp32 of fp16) and zeros z (R, 2 nsb groups): [s | B | V hi | V lo]
-    bf16, V = s (center - z) (int4: 8, int5: 16)."""
-    sb = np.asarray(s, np.float32).astype(bfloat16).astype(np.float32)
-    v = sb * (center - z.astype(np.float32))  # (exact: 8 bits times 5)
-    vh = v.astype(bfloat16).astype(np.float32)
-    return np.concatenate([_bf16_bytes(sb), _bf16_bytes(-sb * z.astype(np.float32)), _bf16_bytes(vh),
-                           _bf16_bytes(v - vh)], axis=1)
-
-
 class AwqSlot(Q4KSlot):
     formats = (TileFormat("P4_128", 21, 144, 16, 8, 128, 16, planes=4, ws_planes=2, word_major=True, mmv="p4"),)
     sources: ClassVar[dict[str, str]] = {"gemm/P4_128": _GEMM, "mmv/P4_128": _MMV}
-
-    def pack(self, fmt: str, f: dict[str, np.ndarray], R: int, nsb: int) -> list[np.ndarray]:
-        per_row = header(f["s"].reshape(R, 2 * nsb), f["z"].reshape(R, 2 * nsb))
-        codes = _nibbles(f["q"][:, _word_order(nsb)]).reshape(R, nsb, 4, 8, 4)  # [row][sb][s][i][4 B]
-        return [per_row.reshape(R, 4 * nsb, 4).transpose(1, 0, 2), codes.transpose(1, 3, 2, 0, 4)]
 
     def tile_major(self, fmt: str, rows: int, kc: int) -> bool:
         return rows == 16 and kc == 1024
@@ -77,11 +61,6 @@ class Awq5Slot(Q5KSlot):
     formats = (TileFormat("P5_128", 22, 176, 16, 1, 160, 16, planes=5, plane_major=True, ws_planes=2,
                           dq_row_cycles=10.5, mmv="p5"),)
     sources: ClassVar[dict[str, str]] = {"gemm/P5_128": _GEMM5, "mmv/P5_128": _MMV5}
-
-    def pack(self, fmt: str, f: dict[str, np.ndarray], R: int, nsb: int) -> list[np.ndarray]:
-        h = header(f["s"].reshape(R, 2 * nsb), f["z"].reshape(R, 2 * nsb), 16).reshape(R, 4, nsb // 2, 2, 4)
-        rec = h.transpose(2, 0, 1, 3, 4).reshape(nsb // 2, R, 32)  # ([pair][row][word: s 2 | B 2 | V hi 2 | V lo 2])
-        return [rec, q5k_codes(f["q"], R, nsb)]
 
     def mmv_parts(self, fmt: str, nsb: int) -> tuple[str, ...]:
         return ("mmv/Q5_K", f"mmv/{fmt}")

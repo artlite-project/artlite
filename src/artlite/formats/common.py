@@ -1,16 +1,14 @@
 """Shared pieces of the tile-format slots: the ``TileFormat`` record, the ``Slot`` interface (the hooks the
-operators call), host packing helpers and the kernel-source fragments several slots include."""
+operators call) and the kernel-source fragments several slots include."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import ClassVar
 
 import numpy as np
-from ml_dtypes import bfloat16
 
 from ..operators import templating
 
-KC = 2048  # a K chunk of 8 super-blocks (the GEMM operators' default; the images' tiles: 1024 or 512)
 SB = 256  # super-block (8 groups of 32)
 KT = 64  # the prefill GEMMs' k-tile (a super-block: 4 k-tiles of 2 groups)
 
@@ -31,10 +29,10 @@ class TileFormat:
     (IQ3_S: 17 .. 20 rows in 3 row groups, the last group's spare bytes holding other fields); ws_planes: GemmQ's expanded
     scale planes (tile-major formats); dq_row_cycles: GemmQd's planar dequant, cycles per row (MMUL
     column) and k-tile on the dequantizing core (measured; ``gemm_qd.k_tile_cycles``). Methods take
-    ``nsb``, the super-blocks of a tile (8: 2048 columns); word_major: the tile is stored [word][row][4 B] (header words, then each
+    ``nsb``, the super-blocks of a tile (4: 1024 columns, 2: 512); word_major: the tile is stored [word][row][4 B] (header words, then each
     super-block's code words: a row group's word is one contiguous load), else [row][...] parts; the prefill GEMM's
     memtile gathers a k-tile's words into [word][row]; mmv: the name of the decode GEMV's kernel (``decode.gemv``:
-    ``{p}_<mmv><H>`` from the slot's ``mmv/<fmt>`` source; "": the decode does not read these tiles)."""
+    ``{p}_<mmv><H>`` from the slot's ``mmv/<fmt>`` source)."""
 
     name: str
     fid: int
@@ -43,6 +41,7 @@ class TileFormat:
     row_step: int
     slice_row: int
     header_sb: int
+    mmv: str
     planes: int = 0
     plane_major: bool = False
     fixed_rows: int | None = None
@@ -53,21 +52,20 @@ class TileFormat:
     ws_planes: int = 0
     dq_row_cycles: float | None = None
     word_major: bool = False
-    mmv: str = ""
 
     @property
     def dequant(self) -> bool:
         """Integer codes the GEMMs dequantize (BFP16 tiles already hold MMUL operands)."""
         return self.planes > 0
 
-    def row_bytes(self, nsb: int = 8) -> int:
+    def row_bytes(self, nsb: int) -> int:
         return self.sb_bytes * nsb
 
-    def tile_bytes(self, nsb: int = 8) -> int | None:
+    def tile_bytes(self, nsb: int) -> int | None:
         """Fixed overlay object size (None: chosen from the model's formats)."""
         return self.fixed_rows * self.row_bytes(nsb) if self.fixed_rows else None
 
-    def header_bytes(self, rows: int, nsb: int = 8) -> int:
+    def header_bytes(self, rows: int, nsb: int) -> int:
         """Bytes of the per-row scale planes at the start of a tile."""
         pad = -(-2 * nsb * rows // 32) * 32 if self.header_pad32 else 0
         return pad + self.header_sb * nsb * rows
@@ -83,10 +81,10 @@ class TileFormat:
         n = self.slice_bytes(rows) + self.pad8_row * (-rows % 8)
         return -(-n // self.unit_align) * self.unit_align if self.unit_align else n
 
-    def used_bytes(self, rows: int, nsb: int = 8) -> int:
+    def used_bytes(self, rows: int, nsb: int) -> int:
         return self.header_bytes(rows, nsb) + nsb * self.unit_bytes(rows)
 
-    def rows(self, tile_bytes: int, nsb: int = 8, max_rows: int = 0) -> int:
+    def rows(self, tile_bytes: int, nsb: int, max_rows: int = 0) -> int:
         """Rows per tile of ``tile_bytes`` (0: does not fit), at most ``max_rows`` (default: the format's)."""
         r = min(max_rows or self.max_rows, tile_bytes // self.row_bytes(nsb))
         r -= r % self.row_step
@@ -128,23 +126,16 @@ class DqKernels:
 
 
 class Slot:
-    """One family of tile formats: its ``TileFormat`` records, host packing, kernel-source fragments (``sources``:
+    """One family of tile formats: its ``TileFormat`` records, kernel-source fragments (``sources``:
     Jinja sources by include name; ``"gemm/<fmt>"``: the prefill GEMM's dequant kernels; ``"mmv/<fmt>"``: the decode
     GEMV's kernels) and the hooks the GEMM operators and the decode GEMV call. The defaults are those of a format without the hook's feature. A slot must not import the
     operators (they import the slots)."""
 
     formats: tuple[TileFormat, ...] = ()
-    field = "q"  # the GGUF field (``QTensor.fields``) whose shape gives the rows and columns
     sources: ClassVar[dict[str, str]] = {}
 
     def format(self, fmt: str) -> TileFormat:
         return next(f for f in self.formats if f.name == fmt)
-
-    # host side
-
-    def pack(self, fmt: str, f: dict[str, np.ndarray], R: int, nsb: int) -> list[np.ndarray]:
-        """The parts of a tile (``pack_tile``) from the fields of R rows x nsb super-blocks."""
-        raise NotImplementedError(fmt)
 
     # prefill GEMM paths (``gemm_q``)
 
@@ -213,10 +204,6 @@ class Slot:
         """The decode GEMV's kernels take tiles of nsb super-blocks."""
         return False
 
-    def mmv_slots(self, fmt: str) -> tuple[int, ...]:
-        """The designs' token slots the decode GEMV's kernels take (``decode.gemv``: 8, x as single bfp16 rows)."""
-        return (4,)
-
     def mmv_split(self, fmt: str, nsb: int) -> int:
         """Rows of a row-split tile (core H takes rows R / 2 H .. of every super-block), or 0: the super-block split
         (core H takes super-blocks nsb / 2 H .. of every row)."""
@@ -279,32 +266,6 @@ MMV_SLOTS = 4  # token slots of the decode GEMV's x panels (``decode.gemv``)
 # (``Slot.mmv_table``)
 TAB: tuple[tuple[int, int], tuple[int, int]] = ((0x7B400, 0x7F780), (0x70800, 0x7F780))
 TAB_BYTES = 2048
-
-
-# ----------------------------------------------------------------------
-# Host-side packing (lossless re-layout of GGUF fields)
-# ----------------------------------------------------------------------
-
-
-def _word_order(nsb: int) -> np.ndarray:
-    """k of each position of one packed row of nsb super-blocks (nibble granular)."""
-    sb, s, i, j = np.meshgrid(np.arange(nsb), np.arange(4), np.arange(8), np.arange(8), indexing="ij")
-    return (256 * sb + 32 * i + 8 * s + j).reshape(-1)
-
-
-def _nibbles(u: np.ndarray) -> np.ndarray:
-    """(R, n) codes in [0, 15] -> (R, n / 2) bytes, low nibble first."""
-    return (u[:, 0::2] | (u[:, 1::2] << 4)).astype(np.uint8)
-
-
-def _bf16_bytes(x: np.ndarray) -> np.ndarray:
-    """float array (..., n) -> (..., 2n) uint8 of the bf16 values (round to nearest even)."""
-    return np.ascontiguousarray(x, dtype=np.float32).astype(bfloat16).view(np.uint8).reshape(*x.shape[:-1], -1)
-
-
-def sb_major(b: np.ndarray, R: int, n: int) -> np.ndarray:
-    """(R, n * m) row bytes -> n slices of (R, m)."""
-    return b.reshape(R, n, -1).transpose(1, 0, 2)
 
 
 # ----------------------------------------------------------------------

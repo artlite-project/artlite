@@ -17,8 +17,8 @@ def pack_rows(tensors: list[QTensor], rows: np.ndarray, fmt: str, R: int, S: int
               G: int = 1) -> np.ndarray:
     """Tiles (n / (R G), nch, S) of ``rows`` (-1: zero rows; n a multiple of R G; F32 tensors: BFP16 planes,
     ``Block``) of the stacked tensors over nch K chunks of kc (``_native.pack_tiles``; columns past the tensors' as
-    zero super-blocks): tile (t, k) = ``pack_tile(fmt, fields of rows t R .. of chunk k, S)``; G > 1 (one chunk):
-    tile row v = rows v G .. v G + G - 1 along K."""
+    zero super-blocks): tile (t, k) = ``pack_ref.pack_tile(fmt, fields of rows t R .. of chunk k, S)``; G > 1 (one
+    chunk): tile row v = rows v G .. v G + G - 1 along K."""
     t = tensors[0]
     assert packs_from(fmt, t.qtype) and t.cols * G <= nch * kc
     assert rows.size % (R * G) == 0

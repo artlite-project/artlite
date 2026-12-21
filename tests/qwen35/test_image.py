@@ -12,7 +12,6 @@ import torch
 
 from artlite.decode.image import BLOCK_BYTES
 from artlite.decode.protocol import norm_objects
-from artlite.formats import pack_tile, slice_fields
 from artlite.gguf_model import GGUFFile, QTensor
 from artlite.model_config import QwenConfig, decision_gguf, qwen_gguf, qwen_mtp_gguf
 from artlite.operators import bfp16
@@ -21,6 +20,7 @@ from models.qwen35 import image as QI
 from models.qwen35.image import KC, NORMS, QwenImage, gdn_v_heads
 
 from ..decode.image_checks import check_tails, check_unpaired, pack_rows
+from ..formats.pack_ref import pack_tile, slice_fields
 from ..model_files import require, size_gguf
 from ..moe.ref import experts
 

@@ -1,19 +1,13 @@
-// Q4_K: the header unit holds the per-row scale records (formats.pack_tile: per row sc lo nibbles, mn lo nibbles,
+// Q4_K: the header unit holds the per-row scale records (formats.q4k: per row sc lo nibbles, mn lo nibbles,
 // sc hi crumbs, mn hi crumbs, d, -dmin) word-major, as the codes: [word][row 16][4 B]. ws plane 0 <- A = bf16(d sc),
 // plane 1 <- B = bf16(-dmin mn) (the decode's values), in the layout dq reads.
-{% if nsb == 8 %}
-// 2048-column tiles: record words w 0-7 sc lo, 8-15 mn lo, 16-19 sc hi, 20-23 mn hi, 24-27 d, 28-31 -dmin (32 per row:
-// the unit's four k-tile slots of {{ 128 * tq }} words in hb hold words 8 kt .. of the {{ tq }} tiles).
-{% set outs = [0, 16, 128 * tq, 128 * tq + 16, 256 * tq, 256 * tq + 16, 384 * tq, 384 * tq + 16] %}
-{% else %}
 // 1024-column tiles: record words w 0-3 sc lo, 4-7 mn lo, 8-9 sc hi, 10-11 mn hi, 12-13 d, 14-15 -dmin (16 per row).
 // The header (16 words x 16 rows) is the upper half of a slice-sized unit read from 1 KB before the tile: the unit's
 // k-tile slots 2, 3 (of {{ 128 * tq }} words in hb) hold words 0 .. 7, 8 .. 15 of the {{ tq }} tiles.
 {% set outs = [0, 16, 32 * tq, 32 * tq + 16, 64 * tq, 64 * tq + 16, 96 * tq, 96 * tq + 16] %}
-{% endif %}
 // the 16 rows' word w of tile t (64 B) in hb, bytes
 #define {{ p }}_HW(t, w) (4 * ((({{ 4 - nsb // 2 }} + ((w) >> 3)) * {{ tq }} + (t)) * 128 + ((w) & 7) * 16))
-{% if nsb != 8 and not dqb %}
+{% if not dqb %}
 // _hdr_q4k's parts. The bytes are transposed before the arithmetic (one 8x8 shuffle per 64 values; the bf16
 // results took 12 per 128) and each crumb word serves its two super-blocks.
 // 16 rows' words at p (8 nibbles each) -> bytes [nibble n 8][row 16]
@@ -53,24 +47,16 @@
 // super-block span all four slots, so _hdr_q4k expands them once the header is complete
 void {{ p }}_hcp(const bfloat16 *__restrict b, bfloat16 *__restrict hb, int32_t kt)
 {
-{% if nsb != 8 %}
     if (kt < 2)  // (the unit's first half: the tile before's bytes)
         return;
-{% endif %}
     al::copy<{{ 256 * tq }}, 32>(hb + {{ 256 * tq }} * kt, b);
 }
 
 {% macro hdr_body() %}
-{% if nsb == 8 %}
-            unsigned hsh = (sb >> 2) << 1, ssh = (sb & 1) << 4;
-            bfloat16 *__restrict o = ws + (((2 * sb) & 3) * 8 + (sb >> 1)) * {{ 32 * tq }} + t * 32;
-            const int wl = sb, wc = 16 + (sb & 3), wd = 24 + (sb >> 1), nm = 8, nc = 4, nd = 4;
-{% else %}
             // groups 8 sb .. 8 sb + 7 -> ws [group / 2][tile][group % 2][row 16]
             unsigned hsh = (sb >> 1) << 1, ssh = (sb & 1) << 4;
             bfloat16 *__restrict o = ws + sb * {{ 128 * tq }} + t * 32;
             const int wl = sb, wc = 8 + (sb & 1), wd = 12 + (sb >> 1), nm = 4, nc = 2, nd = 2;
-{% endif %}
             {{ p }}_plane8(aie::load_v<128>((const uint4 *)(b + {{ p }}_HW(t, wl))).unpack(),
                            aie::load_v<128>((const uint4 *)(b + {{ p }}_HW(t, wc))).unpack(),
                            aie::load_v<16>((const uint32 *)(b + {{ p }}_HW(t, wd))), hsh, ssh, o);
@@ -96,13 +82,6 @@ void {{ p }}_hdr_sb(const uint8_t *__restrict b, bfloat16 *__restrict ws, int32_
 void {{ p }}_hdr_q4k(const uint8_t *__restrict b, bfloat16 *__restrict ws)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-{% if nsb == 8 %}
-    for (int t = 0; t < {{ tq }}; t++)
-        AIE_LOOP_NO_UNROLL
-        for (int sb = 0; sb < {{ nsb }}; sb++) {
-{{ hdr_body() }}
-        }
-{% else %}
     // per plane (A: sc, d; B: mn, -dmin) and tile: super-blocks (0, 2) on crumb word 8 (& 3, & 12), (1, 3) on word 9;
     // d of sb in half sb % 2 of word 12 + sb / 2 (plane B: the lo words + 4, the crumb and d words + 2).
     AIE_LOOP_NO_UNROLL
@@ -132,7 +111,6 @@ void {{ p }}_hdr_q4k(const uint8_t *__restrict b, bfloat16 *__restrict ws)
             o += 32;
         }
     }
-{% endif %}
 }
 {% endif %}
 

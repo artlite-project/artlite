@@ -1,5 +1,5 @@
 """Q4_K tiles (144 B per row and super-block), word-major: the header words [word][row][4 B] of the per-row scale
-records (``pack``), then per super-block the code words [i 8][s 4][row][4 B] (a row's word (s, i): 8 consecutive k).
+records, then per super-block the code words [i 8][s 4][row][4 B] (a row's word (s, i): 8 consecutive k).
 A word's bytes of 8 consecutive rows are a MMUL panel: the decode GEMV loads them as they lie, and they lie as the
 prefill GEMMs' memtiles hold a slice ([i][s][row 16]: no walk on the way in).
 
@@ -16,9 +16,6 @@ from .common import (
     DqKernels,
     Slot,
     TileFormat,
-    _bf16_bytes,
-    _nibbles,
-    _word_order,
     collected_header,
     dq_kernel,
 )
@@ -36,21 +33,6 @@ _MM = templating.source("artlite/formats/q4k.mm.cc.jinja")
 class Q4KSlot(Slot):
     formats = (TileFormat("Q4_K", 3, 144, 16, 8, 128, 16, planes=4, ws_planes=2, word_major=True, mmv="q4k"),)
     sources: ClassVar[dict[str, str]] = {"gemm/Q4_K": _GEMM, "mmv/q4kmm": _MM, "mmv/Q4_K": _MMV}
-
-    def pack(self, fmt: str, f: dict[str, np.ndarray], R: int, nsb: int) -> list[np.ndarray]:
-        g = 8 * nsb  # groups of the chunk (g = 8 sb + i)
-
-        def six(v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-            v = v.reshape(R, g)
-            c = v >> 4
-            return _nibbles(v & 15), _nibbles(c[:, :g // 2] + 4 * c[:, g // 2:])
-
-        (sl, sh), (ml, mh) = six(f["sc"]), six(f["mn"])
-        # a row's record (4 nsb words: every vector load naturally aligned, the nibbles first, then the smaller parts)
-        # and its code words ([sb][s][i]), each word-major: [word][row]
-        per_row = np.concatenate([sl, ml, sh, mh, _bf16_bytes(f["d"]), _bf16_bytes(-f["dmin"])], axis=1)
-        codes = _nibbles(f["q"][:, _word_order(nsb)]).reshape(R, nsb, 4, 8, 4)  # [row][sb][s][i][4 B]
-        return [per_row.reshape(R, 4 * nsb, 4).transpose(1, 0, 2), codes.transpose(1, 3, 2, 0, 4)]
 
     def planar(self, fmt: str, rows: int, kc: int) -> bool:
         return False  # (word-major, read tile-major: ``tile_major_dims``)
@@ -78,9 +60,6 @@ class Q4KSlot(Slot):
 
     def mmv_supports(self, fmt: str, nsb: int) -> bool:
         return nsb == 4  # (two super-blocks per core)
-
-    def mmv_slots(self, fmt: str) -> tuple[int, ...]:
-        return (4, 8)
 
     def mmv_parts(self, fmt: str, nsb: int) -> tuple[str, ...]:
         return ("mmv/q4kmm", f"mmv/{fmt}")

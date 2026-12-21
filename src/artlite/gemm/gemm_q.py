@@ -1,7 +1,7 @@
 """Prefill GEMM on the decode overlay's GGUF tiles: C = A @ W^T.
 
 A: (M, K) bf16 activations (M = prompt tokens). W: tiles of the decode
-overlay (``formats.pack_tile``: per-row scale planes, then the codes
+overlay (``formats``: per-row scale planes, then the codes
 of the super-blocks), read in place, so prefill and decode share one weight
 file. C: (M, N) bf16. What a GEMM's shape makes of its passes, tiles and C objects is ``geometry``, its shim taps and
 memtile walks ``dataflow``, its pacing ``pacing``, the streams both designs share ``design_parts``; this module holds
@@ -69,7 +69,7 @@ from aie.iron.controlflow import range_
 from aie.iron.device import Tile
 from ml_dtypes import bfloat16
 
-from ..formats import KC, KT, kernel_template, slot
+from ..formats import KT, kernel_template, slot
 from ..operators import kmath, templating
 from ..operators.base import ArgSpec, ArtcOperator
 from ..operators.chain import chained_fill
@@ -91,7 +91,7 @@ KERNEL_TEMPLATE = kernel_template(templating.source("artlite/gemm/gemm_q.cc.jinj
 
 class GemmQOperator(ArtcOperator):
     """C (M, N) = A (M, K) @ W^T for W in decode-overlay GGUF tiles: GemmQ reads the tiles of the tile-major
-    permutation (``tile_major``: 16-row Q4_0 / Q4_1 tiles of 2048 or 1024 columns, Q4_K, BFP16); the planar
+    permutation (``tile_major``: 16-row Q4_0 / Q4_1 tiles of 1024 columns, Q4_K, BFP16); the planar
     path (``planar``: every other dequantized tile) is GemmQdOperator's.
 
     W is passed as the byte region of the decode weight buffer that holds the
@@ -99,7 +99,7 @@ class GemmQOperator(ArtcOperator):
     tiles start at ``c * col_bytes``. ``out_cols[c][p]`` is the first output
     column of pass p of column c (4 row tiles = 4 R output columns, or 2 R
     with ``silu``: tiles of 8 gate + 8 up rows, output silu(gate) * up).
-    ``kc``: the K columns of a tile (default 2048; the images' 1024, Gemma's 512).
+    ``kc``: the K columns of a tile (the images' 1024, Gemma's 512).
     A row tile's K chunks are consecutive tiles in groups of ``kc_group`` (default: all of them), group G of row
     tile j at ``(G n_rt + j) kc_group`` (n_rt: row tiles of the column, ``region_rt``; ``rt_stride`` instead of
     kc_group: the first kc_group chunks of groups of rt_stride, a K part of the image's groups; the passes
@@ -129,7 +129,7 @@ class GemmQOperator(ArtcOperator):
         nrows: int = ROWS,
         c_bfp16: bool = False,
         ablate: tuple[str, ...] = (),
-        kc: int = KC,
+        kc: int,
         kc_group: int = 0,
         rt_stride: int = 0,
         tiles: int = 0,

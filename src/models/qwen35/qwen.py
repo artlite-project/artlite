@@ -33,7 +33,7 @@ probability pays for the step's slot and the drafter's step (``OverlayModel._wor
 token sampled from the model's logits at its position is that draft. A step of drafts leaves the GDN states uncommitted:
 the next one replays the accepted tokens.
 
-Several sequences (``NpuQwen(sequences=N)``; a dense model whose formats run on the design of 8 slots,
+Several sequences (``NpuQwen(sequences=N)``; a dense model without hyper-connections on the design of 8 slots,
 ``overlay.runs_eight``: MiniCPM-V's, the 9B, the 27B models; the first two's own design is of 4, ``overlay.slots_of``): the
 device holds the KV caches and the GDN states, objects and conv states of each, and the model has a lane for each
 (``OverlayModel.lanes``); the lanes that generate share their decode steps, a step's 8 slots dealt to them
@@ -791,11 +791,8 @@ class Qwen(Model):
 
     @property
     def parallel(self) -> bool:  # type: ignore[override]
-        """(a dense chat model whose tile formats, a screened LM head's plane among them, run on the design of 8 slots:
-        ``overlay.runs_eight``)"""
-        if not (self.generates and self.cfg.causal):
-            return False
-        return runs_eight(self.cfg, QwenImage(self.gguf, self.cfg, mtp=self._own()).formats())
+        """(a dense chat model without hyper-connections: ``overlay.runs_eight``)"""
+        return self.generates and self.cfg.causal and runs_eight(self.cfg)
 
     def _need(self, capacity: int) -> int:
         """Bytes a session of ``capacity`` positions holds besides the weight image (``FIT_*``), its drafter's among

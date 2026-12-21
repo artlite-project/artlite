@@ -11,10 +11,10 @@ from ml_dtypes import bfloat16
 
 from artlite import _native
 from artlite.decode import screen as SC
-from artlite.formats import q6h, q8h
 from artlite.gguf_model import QTensor
 from models.sampling import Mask, Penalties, Sampling, argmax, pack_mask, top_logits
 
+from ..formats.pack_ref import q6h_fields, q8h_fields
 from ..tensors import random_tensor
 
 V, H = 8192, 1024
@@ -57,7 +57,7 @@ def head(request: pytest.FixtureRequest) -> tuple[SC.Screen, np.ndarray, np.ndar
     if request.param == "Q8_0":
         t = random_tensor("Q8_0", V, H, 7)
         f = t.fields()
-        hf = q8h.fields(f)
+        hf = q8h_fields(f)
         w = np.repeat(f["d"].astype(np.float64), 32, 1) * f["q"]
         plane = np.repeat(hf["d"].astype(np.float64), 32, 1) * (hf["q"] - 7.5)
         norm = np.random.default_rng(1).uniform(0.5, 2.0, H).astype(np.float32)
@@ -66,7 +66,7 @@ def head(request: pytest.FixtureRequest) -> tuple[SC.Screen, np.ndarray, np.ndar
     f = t.fields()
     a = np.repeat((f["d"][..., None] * f["sc"].astype(np.float64)).reshape(V, -1), 16, 1)
     w = a * (f["q"].astype(np.float64) - 32)
-    hf = q6h.fields(f)
+    hf = q6h_fields(f)
     plane = np.repeat((hf["d"][..., None] * hf["sc"].astype(np.float64)).reshape(V, -1), 16, 1) * (hf["q"] - 1.5)
     norm = np.random.default_rng(1).uniform(0.5, 2.0, H).astype(np.float32)
     return SC.Screen(_File(t), "output.weight", norm, 1e-6, V), w, plane, f
@@ -332,7 +332,7 @@ def test_inkling_head() -> None:
     V = ll.shape[1]  # (the vocabulary's rows: 200058 of the head's 201024)
     sc = SC.Screen(g, "output.weight", np.ones(t.cols, np.float32), 1e-6, V)
     f = t.fields()
-    hf = q8h.fields(f)
+    hf = q8h_fields(f)
     W = torch.from_numpy(np.repeat(f["d"], 32, 1) * f["q"].astype(np.float32))[:V]
     P = torch.from_numpy(np.repeat(hf["d"], 32, 1) * (hf["q"].astype(np.float32) - 7.5))[:V]
     for c0 in range(0, len(xs), 128):

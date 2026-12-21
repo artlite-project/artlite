@@ -27,7 +27,6 @@ from typing import ClassVar
 import numpy as np
 
 from ..operators import templating
-from . import k23
 from .common import TAB, TAB_BYTES, DqKernels, Slot, TileFormat, dq_kernel, i32, unit_windows
 
 
@@ -38,17 +37,6 @@ def grid_words() -> np.ndarray:
 
     g = np.ascontiguousarray(iq3xxs_grid()).view(np.uint32).reshape(32, 8)
     return np.concatenate([g, g], 1).reshape(-1)
-
-
-def ss_words(signs: np.ndarray, ls: np.ndarray) -> np.ndarray:
-    """(R, n groups x 4) 7-bit sign fields, (R, n) scales -> (R, n) uint32 words: byte l = the prefix XOR of field l |
-    bit l of ls << 7."""
-    s = signs.reshape(*ls.shape, 4).astype(np.uint32)
-    for k in (1, 2, 4):
-        s ^= s << k
-    s &= 0x7F
-    bits = (ls[..., None].astype(np.uint32) >> np.arange(4, dtype=np.uint32)) & 1
-    return ((s | bits << 7) << (8 * np.arange(4, dtype=np.uint32))).sum(-1, dtype=np.uint32)
 
 
 # the decode GEMV (``decode.gemv``; the header's realignment and the scaling by d: ``mmv/k23``)
@@ -79,25 +67,6 @@ class Iq3Slot(Slot):
         """(unit, indices, sign / scale words, d) bytes of a super-block's unit of R rows (module docstring)."""
         I, S, D = 512 * -(-R // 8), 32 * R, 2 * R
         return -(-(I + S + D) // 16) * 16, I, S, D
-
-    def pack(self, fmt: str, f: dict[str, np.ndarray], R: int, nsb: int) -> list[np.ndarray]:
-        assert nsb % 2 == 0, nsb
-        U, I, S, D = self.unit(R)
-        d = k23.bf16_u16(f["d"]).astype(np.uint16)  # (R, nsb)
-        G = -(-R // 8)
-        idx = np.zeros((8 * G, nsb, 8, 4, 2), np.uint8)  # [row][sb][i][l][2]
-        idx[:R] = f["idx"].reshape(R, nsb, 8, 4, 2)
-        ix = idx.reshape(G, 8, nsb, 8, 2, 2, 2).transpose(2, 3, 4, 5, 0, 1, 6).reshape(nsb, I)  # [sb][i][h][l'][g][r][2]
-        ss = ss_words(f["signs"], f["ls"]).reshape(R, nsb, 8).transpose(1, 2, 0)  # [sb][i][row]
-        units = np.zeros((nsb, U), np.uint8)
-        for sb in range(nsb):
-            parts = [ix[sb], np.ascontiguousarray(ss[sb]).view(np.uint8).reshape(-1),
-                     np.ascontiguousarray(d[:, sb]).view(np.uint8)]
-            if sb % 2:  # (odd: [d | ss | ix], ix at the unit's end)
-                units[sb, :D], units[sb, U - I - S:U - I], units[sb, U - I:] = parts[2], parts[1], parts[0]
-            else:
-                units[sb, :I], units[sb, I:I + S], units[sb, I + S:I + S + D] = parts
-        return [units.reshape(-1)]
 
     # GemmQd (prefill): super-block units
 
@@ -143,9 +112,6 @@ class Iq3Slot(Slot):
         ws = self._ws(op)
         return {"UP": op.unit_pitch, "U3": U, "I3": I, "S3": S, "LS": self.list_bytes(op.n), **ws,
                 **unit_windows(op.R, op.tiles)}
-
-    def mmv_slots(self, fmt: str) -> tuple[int, ...]:
-        return (4, 8)
 
     def mmv_supports(self, fmt: str, nsb: int) -> bool:
         return nsb == 4  # (two super-blocks per core)

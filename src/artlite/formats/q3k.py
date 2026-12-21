@@ -45,19 +45,6 @@ class Q3KSlot(k23.PlanarK23, Slot):
         return DqKernels(hdr=hdr, sb=sb, dq=dq_kernel(op, kernel, B_l1_ty, ws_ty, D_ty, [cb_ty]), collect=True, unit=True,
                          ex_ty=cb_ty)
 
-    def pack(self, fmt: str, f: dict[str, np.ndarray], R: int, nsb: int) -> list[np.ndarray]:
-        hw = np.zeros((R, header_words(nsb)), np.uint32)
-        u = (f["sc"].astype(np.int16) + 32).astype(np.uint8).reshape(R, nsb, 16)
-        hw[:, :2 * nsb] = k23.words((u & 15).reshape(R, nsb, 2, 8)).reshape(R, 2 * nsb)
-        cr = u >> 4
-        hw[:, 2 * nsb:3 * nsb] = k23.words(cr[..., :8] + 4 * cr[..., 8:])
-        d = k23.bf16_u16(f["d"])  # (R, nsb)
-        hw[:, 3 * nsb:3 * nsb + nsb // 2] = d[:, 0::2] | (d[:, 1::2] << 16)
-        c = f["q"].reshape(R, nsb, 8, 4, 8)  # [p][t][b]
-        q3 = c[..., 3, :]
-        nib = np.stack([c[..., t, :] + 8 * ((q3 >> t) & 1) for t in range(3)], axis=3)  # (R, nsb, p, t, b)
-        return k23.tile_parts(hw, k23.words(nib), R, nsb)
-
     def mmv_vars(self, fmt: str, tile_bytes: int, nsb: int) -> dict[str, int]:
         v = super().mmv_vars(fmt, tile_bytes, nsb)
         assert 16 < v["R3"] <= 24, v  # (3 row groups: the kernels' layout)

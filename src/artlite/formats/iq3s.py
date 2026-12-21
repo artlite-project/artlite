@@ -32,7 +32,6 @@ from typing import ClassVar
 import numpy as np
 
 from ..operators import templating
-from . import k23
 from .common import TAB, TAB_BYTES, DqKernels, Slot, TileFormat, dq_kernel, i32, unit_windows
 from .iq3 import Iq3Slot
 
@@ -58,32 +57,6 @@ _GEMM = templating.source("artlite/formats/iq3s.gemm.cc.jinja")
 
 class Iq3sSlot(Slot):
     formats = (TileFormat("IQ3_S", 13, 110, 20, 1, 110, 0, planes=3, unit_fixed=UNIT, dq_row_cycles=12.0, mmv="iq3s"),)
-
-    def pack(self, fmt: str, f: dict[str, np.ndarray], R: int, nsb: int) -> list[np.ndarray]:
-        assert 16 < R <= 20, R
-        r2 = R - 16
-        idx = np.zeros((24, nsb, 8, 2, 2, 2), np.uint16)  # [row][sb][i][h][l'][j]
-        idx[:R] = f["idx"].reshape(R, nsb, 8, 2, 2, 2)
-        a = np.zeros((nsb, 8, 2, 2, 48), np.uint8)
-        low = (idx & 0xFF).astype(np.uint8).reshape(3, 8, nsb, 8, 2, 2, 2).transpose(2, 3, 4, 5, 0, 1, 6)  # [..][g][r][j]
-        a[..., :32] = low[:, :, :, :, :2].reshape(nsb, 8, 2, 2, 32)
-        a[..., 32:32 + 2 * r2] = low[:, :, :, :, 2, :r2].reshape(nsb, 8, 2, 2, -1)
-        hi = (idx >> 8).astype(np.uint16).reshape(3, 8, nsb, 8, 2, 2, 2).transpose(2, 3, 4, 5, 0, 1, 6)
-        mask = (hi.reshape(nsb, 8, 2, 2, 3, 16) << np.arange(16, dtype=np.uint16)).sum(-1, dtype=np.uint16)
-        a[..., 40:46] = mask.view(np.uint8).reshape(nsb, 8, 2, 2, 6)
-        sg = np.zeros((24, nsb, 8, 4), np.uint8)  # [row][sb][i][l]
-        sg[:R] = f["signs"].reshape(R, nsb, 8, 4)
-        b = np.zeros((nsb, 32, 24), np.uint8)
-        s = sg.transpose(1, 2, 3, 0).reshape(nsb, 32, 24)  # [sb][i l][row]
-        b[..., :16 + r2] = s[..., :16 + r2]
-        c = np.zeros((nsb, 32, 4), np.uint8)
-        sc = f["sc"].reshape(R, nsb, 4, 2)
-        c[:, :R] = (sc[..., 0] | sc[..., 1] << 4).transpose(1, 0, 2)
-        d = np.zeros((2 * -(-R // 2), nsb), np.uint16)
-        d[:R] = k23.bf16_u16(f["d"]).astype(np.uint16)
-        c[:, R:R + d.shape[0] // 2] = np.ascontiguousarray(d.T).view(np.uint8).reshape(nsb, -1, 4)
-        b[..., 20:] = c
-        return [np.concatenate([a.reshape(nsb, -1), b.reshape(nsb, -1)], 1).reshape(-1)]
 
     def unit_bytes(self, fmt: str, rows: int, nsb: int) -> int:
         return UNIT
@@ -133,9 +106,6 @@ class Iq3sSlot(Slot):
 
     def qd_template_vars(self, op: object) -> dict[str, object]:
         return {"UP": op.unit_pitch, **unit_windows(op.R, op.tiles), **self._ws(op)}
-
-    def mmv_slots(self, fmt: str) -> tuple[int, ...]:
-        return (4, 8)
 
     def mmv_supports(self, fmt: str, nsb: int) -> bool:
         return nsb == 4  # (two super-blocks per core)

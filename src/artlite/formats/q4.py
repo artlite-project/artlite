@@ -8,11 +8,10 @@ quantization, Flint's official file) stored as GGUF's Q4_1 of 32; one (d, m) per
 Q4_0's size. The packer checks every pair (``_native.pack_tiles`` throws on the first that differs); ``pairs64``
 checks a tensor's first blocks to choose the format.
 
-Prefill: tiles of 16 rows x 2048 or 1024 columns take the tile-major permutation (GemmQ, GemmQd; ``_hdr`` expands the
-scale header: 1024 columns read it as a slice-sized unit, Q4_0's and Q4_1_64's from 1 KB before the tile, Q4_1_64's pairs
-into both groups of a pair), any other (14 or 32
-rows, or 512 columns) GemmQd's planar gather (the nibbles as 4 planes
-[row][step][32 B]; Gemma's 512-column Q4_0 tiles of 32 rows: one header unit per 4 K chunks, ``GemmQOperator.hg``)."""
+Prefill: tiles of 16 rows x 1024 columns take the tile-major permutation (GemmQ, GemmQd; ``_hdr`` expands the scale
+header, read as a slice-sized unit: Q4_0's and Q4_1_64's from 1 KB before the tile, Q4_1_64's pairs into both groups of a
+pair), any other (14 or 32 rows, or 512 columns) GemmQd's planar gather (the nibbles as 4 planes [row][step][32 B];
+Gemma's 512-column Q4_0 tiles of 32 rows: one header unit per 4 K chunks, ``GemmQOperator.hg``)."""
 
 from typing import ClassVar
 
@@ -20,16 +19,11 @@ import numpy as np
 
 from ..operators import templating
 from .common import (
-    KC,
     DqKernels,
     Slot,
     TileFormat,
-    _bf16_bytes,
-    _nibbles,
-    _word_order,
     collected_header,
     dq_kernel,
-    sb_major,
 )
 
 # GemmQ / GemmQd: the scale header's de-interleave and the tile-major dequant, or the planar kernels
@@ -50,12 +44,13 @@ _MMV41 = templating.source("artlite/formats/q4.mmv41.cc.jinja")
 _MMV41H = templating.source("artlite/formats/q4.mmv41h.cc.jinja")
 
 SOURCE_64 = "Q4_1"  # the GGUF type Q4_1_64 tiles are packed from
+PAIR_BLOCKS = 4096  # a tensor's first blocks that ``pairs64`` checks
 
 
-def pairs64(raw: np.ndarray, blocks: int = 1 << 16) -> bool:
-    """Whether a Q4_1 tensor's first blocks (raw: its rows of 20-byte blocks) come in pairs (2 i, 2 i + 1) of equal
-    (d, m), every d and m exact in bf16 (Q4_1_64's condition; the packer checks all of them)."""
-    b = np.ascontiguousarray(raw).view(np.uint8).reshape(-1, 20)[:blocks - blocks % 2]
+def pairs64(raw: np.ndarray) -> bool:
+    """Whether a Q4_1 tensor's first ``PAIR_BLOCKS`` blocks (raw: its rows of 20-byte blocks) come in pairs (2 i,
+    2 i + 1) of equal (d, m), every d and m exact in bf16 (Q4_1_64's condition; the packer checks all of them)."""
+    b = np.ascontiguousarray(raw).view(np.uint8).reshape(-1, 20)[:PAIR_BLOCKS]
     dm = b[:, :4].copy().view(np.float16).reshape(-1, 2, 2)
     f = dm.astype(np.float32)
     return bool(np.array_equal(dm[:, 0].view(np.uint16), dm[:, 1].view(np.uint16))
@@ -69,27 +64,12 @@ class Q4Slot(Slot):
         TileFormat("Q4_1_64", 20, 144, 16, 2, 128, 16, planes=4, ws_planes=2, dq_row_cycles=6.0, mmv="q41h"),
     )
 
-    def pack(self, fmt: str, f: dict[str, np.ndarray], R: int, nsb: int) -> list[np.ndarray]:
-        if fmt == "Q4_1_64":
-            d, m = f["d"].reshape(R, nsb, 4, 2), f["m"].reshape(R, nsb, 4, 2)
-            assert np.array_equal(d[..., 0], d[..., 1]) and np.array_equal(m[..., 0], m[..., 1]), "Q4_1 not in pairs"
-            hdr = np.concatenate([d[..., 0], m[..., 0]], axis=2).reshape(R, 8 * nsb)
-            return [_bf16_bytes(hdr), sb_major(_nibbles(f["q"][:, _word_order(nsb)]), R, nsb)]
-        parts = [_bf16_bytes(f["d"])]
-        if fmt == "Q4_1":
-            parts.append(_bf16_bytes(f["m"]))
-        parts.append(sb_major(_nibbles(f["q"][:, _word_order(nsb)]), R, nsb))
-        return parts
-
     def planar(self, fmt: str, rows: int, kc: int) -> bool:
         assert fmt != "Q4_1_64" or self.tile_major(fmt, rows, kc), (fmt, rows, kc)  # (its compact header: tile-major only)
         return not self.tile_major(fmt, rows, kc)
 
     def tile_major(self, fmt: str, rows: int, kc: int) -> bool:
-        return rows == 16 and kc in (KC, KC // 2)
-
-    def hdr_direct(self, fmt: str, nsb: int) -> bool:
-        return nsb == 8  # (headers of 2048 columns; a half-slice header's row pairs are not)
+        return rows == 16 and kc == 1024
 
     def qd_scratch(self, op: object) -> dict[str, tuple[int, int]]:
         if not op.planar:
@@ -113,9 +93,6 @@ class Q4Slot(Slot):
 
     sources: ClassVar[dict[str, str]] = {"gemm/Q4_0": _GEMM, "gemm/Q4_1": _GEMM, "gemm/Q4_1_64": _GEMM, "mmv/q4mm": _MM,
                                          "mmv/q4s": _Q4S, "mmv/Q4_0": _MMV, "mmv/Q4_1": _MMV41, "mmv/Q4_1_64": _MMV41H}
-
-    def mmv_slots(self, fmt: str) -> tuple[int, ...]:
-        return (4, 8)
 
     def mmv_supports(self, fmt: str, nsb: int) -> bool:
         return nsb == 4 or (fmt == "Q4_0" and nsb == 2)

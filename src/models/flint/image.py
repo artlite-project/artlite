@@ -94,7 +94,7 @@ class FlintImage(MoeImage, NormedImage):
         if f != "Q4_1":
             return f
         if name not in self._q4_64:
-            self._q4_64[name] = q4.pairs64(self.tensor(name).raw, 4096)
+            self._q4_64[name] = q4.pairs64(self.tensor(name).raw)
         if not self._q4_64[name]:
             raise NotImplementedError(f"{self.gguf.path}: {name}'s Q4_1 blocks are not in pairs of equal (d, m) (the "
                                       "official int4 file's group-64 INT4): no Q4_1_64 tiles")

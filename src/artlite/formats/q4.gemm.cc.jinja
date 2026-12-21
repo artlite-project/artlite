@@ -1,27 +1,4 @@
-{% if not planar and nsb == 8 %}
-// k-tile slot kt (0..3) of a scale-header plane (one {{ tq // 2 }} KB L1 object):
-// [tile {{ tq }}][il 2][s 4][row 16] words of two bf16 (group pair h = 0, 1) ->
-// ws [kt][il][s][tile][h][row] (de-interleaved; groups 16 s + 4 kt + 2 il + h
-// of the tile row's 64 scales).
-void {{ p }}_hdr(const bfloat16 *__restrict b, bfloat16 *__restrict ws, int32_t plane, int32_t kt)
-{
-    ws += {{ 1024 * tq }} * plane + {{ 256 * tq }} * kt;
-    for (int tl = 0; tl < {{ tq }}; tl++) {
-        bfloat16 *__restrict w = ws + tl * 32;
-        const bfloat16 *__restrict src = b + tl * 8 * 32;
-        AIE_LOOP_NO_UNROLL
-        for (int is = 0; is < 8; is++) {  // (walked pointers: indexed src + 32 is, w + 128 is ran at II 7)
-            aie::vector<bfloat16, 32> v = aie::load_v<32>(src);
-            auto [e, o] = aie::interleave_unzip(v, v, 1);
-            aie::store_v(w, aie::concat(e.template extract<16>(0), o.template extract<16>(0)));
-            src += 32;
-            w += {{ 32 * tq }};
-        }
-    }
-}
-
-{% include "gemm/dq_tile_major" %}
-{% elif not planar and fmt == "Q4_1_64" %}
+{% if not planar and fmt == "Q4_1_64" %}
 // k-tile slot kt of the header unit of 1024-column tiles (a {{ tq // 2 }} KB L1 object; the upper half of a slice-sized
 // unit read from 1 KB before the tile, Q4_0's place and permutation): a row's header word w (sb = w / 4, p = w % 4) is
 // the bf16 pair (d_2p, d_2p+1) of super-block sb's 4 group pairs (p = 0, 1), or (m_2p-4, m_2p-3) (p = 2, 3). Slot kt
@@ -101,29 +78,7 @@ union {{ p }}_gw {
     uint32_t w[{{ 8 * n }}];
 };
 
-{% if nsb == 8 %}
-// the header of 2048 columns: tile row r's 128 B per part are gathered row r: group pair j of super-block sb is
-// word (sb % 2) 4 + j of step sb / 2, i.e. slot 4 part + 2 (sb % 2) + j / 2, word ii j % 2
-void {{ p }}_hdr_sb(const uint32_t *__restrict hb, {{ p }}_gw *__restrict ws, int32_t sb)
-{
-    const uint32_t *__restrict src = hb + (sb & 1) * {{ 16 * n }} + (sb >> 1) * {{ 2 * n }};
-    bfloat16 *__restrict dst = ws->h;
-    AIE_LOOP_NO_UNROLL
-    for (int g = 0; g < {{ n }}; g += 16) {
-{% for part in range(parts) %}
-{% for j in range(4) %}
-        {
-            const aie::vector<bfloat16, 32> v = aie::load_v<16>(src + {{ (4 * part + j // 2) * 8 * n + (j % 2) * n }}).template cast_to<bfloat16>();
-            aie::store_v(dst + {{ 2 * j * 2 * n + part * n }}, aie::filter_even(v, 1));
-            aie::store_v(dst + {{ (2 * j + 1) * 2 * n + part * n }}, aie::filter_odd(v, 1));
-        }
-{% endfor %}
-{% endfor %}
-        src += 16;
-        dst += 16;
-    }
-}
-{% elif nsb == 2 %}
+{% if nsb == 2 %}
 {% set Rs = R // us %}
 {% if hg > 1 %}
 // the header of 512 columns: the unit holds the headers of up to {{ hg }} K chunks ([chunk q][tile row r][32 B]): tile row

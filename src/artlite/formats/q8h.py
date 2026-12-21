@@ -14,38 +14,22 @@ sum c X: the -7.5 e_i panels in registers). Decode only: no prefill GEMM reads t
 
 from typing import ClassVar
 
-import numpy as np
-
 from ..operators import templating
-from . import q4
 from .common import Slot, TileFormat
 
-SOURCE = "Q8_0"  # the GGUF type whose tensors these tiles are packed from (``pack``'s fields)
+SOURCE = "Q8_0"  # the GGUF type whose tensors these tiles are packed from
 
 # the decode GEMV (``decode.gemv``; Q4_0's parts: the scale tables ``mmv/dtab``, the codes' transposition ``mmv/q4s``,
 # their MMUL ``mmv/q4mm``)
 _MMV = templating.source("artlite/formats/q8h.mmv.cc.jinja")
 
 
-def fields(f: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
-    """The plane's own fields of a Q8_0 tensor's (``QTensor.fields``), as Q4_0's: d' = 16 d, codes c = (q >> 4) + 8;
-    w ~ d' (c - 7.5)."""
-    return {"d": 16 * np.asarray(f["d"], np.float32), "q": (np.asarray(f["q"], np.int8) >> 4).astype(np.uint8) + 8}
-
-
 class Q8HSlot(Slot):
     formats = (TileFormat("Q8_0H", 24, 144, 16, 2, 128, 16, planes=4, mmv="q80h"),)
     sources: ClassVar[dict[str, str]] = {"mmv/Q8_0H": _MMV}
 
-    def pack(self, fmt: str, f: dict[str, np.ndarray], R: int, nsb: int) -> list[np.ndarray]:
-        """(f: the Q8_0 tensor's fields)"""
-        return q4.SLOT.pack("Q4_0", fields(f), R, nsb)
-
     def mmv_supports(self, fmt: str, nsb: int) -> bool:
         return nsb == 4  # (two super-blocks per core)
-
-    def mmv_slots(self, fmt: str) -> tuple[int, ...]:
-        return (4, 8)
 
     def mmv_parts(self, fmt: str, nsb: int) -> tuple[str, ...]:
         return ("mmv/dtab", "mmv/q4mm", "mmv/q4s", f"mmv/{fmt}")

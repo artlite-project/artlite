@@ -12,7 +12,7 @@ import dataclasses
 import operator
 from dataclasses import dataclass, replace
 
-from ..formats import FORMATS, KC, KT, gu_tiles, slot
+from ..formats import FORMATS, KT, gu_tiles, slot
 from ..operators.design import COLS, MAX_INNER_WORDS
 from .pacing import PACE_CLASSES
 
@@ -139,7 +139,7 @@ class GemmSpec:
     nrows: int = 4
     c_bfp16: bool = False
     ablate: tuple[str, ...] = ()
-    kc: int = KC
+    kc: int
     kc_group: int = 0
     rt_stride: int = 0
     tiles: int = 0
@@ -281,8 +281,8 @@ class Geometry:
 
     @property
     def hdr_direct(self) -> bool:
-        """Planar tiles whose gathered rows hold tile row r's header at row r too (Q5_K's scale planes,
-        Q4_0 / Q4_1 headers of 2048 columns; not Q6_K's d chunks or a half-slice Q4 header row pair); tiles of units
+        """Planar tiles whose gathered rows hold tile row r's header at row r too (Q5_K's scale planes; not Q6_K's d
+        chunks or a half-slice Q4 header row pair); tiles of units
         (the dequant takes the rows it converts from the unit)."""
         return bool(self.units) or slot(self.fmt).hdr_direct(self.fmt, self.nsb)
 
@@ -378,7 +378,7 @@ class Geometry:
         assert not is_planar or dq_core, f"{fmt} tiles of {rows} rows x {kc}: GemmQdOperator"
         assert spec.pace is None or 0 <= spec.pace < len(PACE_CLASSES), spec.pace
         assert M % (nrows * 16) == 0 and K % 256 == 0 and kc % 256 == 0 and spec.tile_bytes % 4 == 0
-        assert kc in (KC, 1024, 512)
+        assert kc in (1024, 512)
         nsb = kc // 256
         # (a K of part of the last chunk, ``decode.image.Region.half``'s: its first tail super-blocks read)
         tail = K % kc // 256

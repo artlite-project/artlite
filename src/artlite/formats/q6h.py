@@ -13,42 +13,22 @@ Header words per row (20 B per super-block): [sb][4 words: the int8 sc of sub-bl
 
 from typing import ClassVar
 
-import numpy as np
-
 from ..operators import templating
-from . import k23, q2k
+from . import q2k
 from .common import Slot, TileFormat
 
-SOURCE = "Q6_K"  # the GGUF type whose tensors these tiles are packed from (``pack``'s fields)
+SOURCE = "Q6_K"  # the GGUF type whose tensors these tiles are packed from
 
 # the decode GEMV (``decode.gemv``; the realignment and the scaling: ``mmv/k23``, the sub-block sums: ``mmv/q2mm``)
 _MMV = templating.source("artlite/formats/q6h.mmv.cc.jinja")
-
-
-def fields(f: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
-    """The plane's own fields of a Q6_K tensor's (``QTensor.fields``): d' = 16 d, sc, c = q >> 4; w ~ d' sc (c - 1.5)."""
-    return {"d": 16 * f["d"], "sc": f["sc"], "q": f["q"] >> 4}
 
 
 class Q6HSlot(Slot):
     formats = (TileFormat("Q6_KH", 19, 84, 32, 1, 64, 20, planes=2, word_major=True, mmv="q6h"),)
     sources: ClassVar[dict[str, str]] = {"mmv/Q6_KH": _MMV}
 
-    def pack(self, fmt: str, f: dict[str, np.ndarray], R: int, nsb: int) -> list[np.ndarray]:
-        """(f: the Q6_K tensor's fields)"""
-        f = fields(f)
-        hw = np.zeros((R, q2k.header_words(nsb)), np.uint32)
-        sc = np.ascontiguousarray(f["sc"].reshape(R, nsb, 4, 4)).view(np.uint8)  # [sb][word][byte]
-        hw[:, :4 * nsb] = (sc.astype(np.uint32) << (8 * np.arange(4, dtype=np.uint32))).sum(-1, dtype=np.uint32).reshape(R, 4 * nsb)
-        hw[:, 4 * nsb:5 * nsb] = k23.bf16_u16(f["d"])
-        c = f["q"].reshape(R, nsb, 16, 2, 8)  # [j][a][b]
-        return k23.tile_parts(hw, k23.words(c[..., 0, :] + 4 * c[..., 1, :]), R, nsb)
-
     def mmv_supports(self, fmt: str, nsb: int) -> bool:
         return nsb == 4  # (two super-blocks per core)
-
-    def mmv_slots(self, fmt: str) -> tuple[int, ...]:
-        return (4, 8)
 
     def mmv_parts(self, fmt: str, nsb: int) -> tuple[str, ...]:
         return ("mmv/k23", "mmv/q2mm", f"mmv/{fmt}")

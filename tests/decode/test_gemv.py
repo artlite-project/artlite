@@ -1,5 +1,5 @@
 """The decode overlay's multi-slot GEMV (decode/gemv.py and the slots' ``mmv/<fmt>`` kernels) on every tile
-format it reads: the C++ tile packer against the slots' ``pack_tile``, and the two cores' rows of real tiles
+format it reads: the C++ tile packer against the numpy packers (``pack_ref``), and the two cores' rows of real tiles
 (``mmv.MmvOperator``) against the kernels' arithmetic (``mmv.ref_tile``) and the exact product (the tiles' bf16
 scales)."""
 
@@ -12,13 +12,14 @@ import torch
 
 from artlite import _native
 from artlite.decode import gemv
-from artlite.formats import DERIVED, FORMATS, pack_tile, q4, q6h, q8h, slice_fields, tile_format
+from artlite.formats import DERIVED, FORMATS, q4, tile_format
 from artlite.gguf_model import IQ4_VALUES, MXFP4_VALUES, QTensor
 from artlite.hf_model import open_weights
 from artlite.model_config import checkpoint, flint_gguf, gemma_gguf, inkling_gguf, llama_gguf, occamy_gguf, swift_gguf
 from artlite.operators import bfp16
 from artlite.paro import ParoTensor
 
+from ..formats.pack_ref import pack_tile, q6h_fields, q8h_fields, slice_fields
 from ..model_files import require
 from ..numerics import bf16_round
 from ..tensors import random_tensor
@@ -38,8 +39,8 @@ PACK = [("Q4_0", 9216, 2), ("Q8_0", 9216, 2), ("Q4_K", 9280, 4), ("Q5_K", 9280, 
 
 @pytest.mark.parametrize(("qtype", "S_BYTES", "NSB"), PACK, ids=[f"{f}-{s}-nsb{n}" for f, s, n in PACK])
 def test_pack_native(qtype: str, S_BYTES: int, NSB: int) -> None:
-    """The C++ packer (pack_rows) is bit-identical to the slot's pack_tile: two stacked tensors, rows in a random order
-    with padding rows, 3 K chunks (Q6_KH: tiles of Q6_K tensors, ``formats.q6h``)."""
+    """The C++ packer (pack_rows) is bit-identical to the numpy packer's pack_tile: two stacked tensors, rows in a random
+    order with padding rows, 3 K chunks (Q6_KH: tiles of Q6_K tensors, ``formats.q6h``)."""
     fmt, qtype = (qtype, DERIVED[qtype]) if qtype in DERIVED else (tile_format(qtype), qtype)
     KC = 256 * NSB
     R = FORMATS[fmt].rows(S_BYTES, NSB, gemv.row_split(fmt, NSB) if gemv.supported(fmt, NSB) else 0)
@@ -69,7 +70,8 @@ GROUPS = [("Q4_K", 9280, 4), ("Q6_K", 9280, 4), ("Q4_K", 9280, 2), ("Q6_K", 9280
 @pytest.mark.parametrize(("qtype", "S_BYTES", "G"), GROUPS, ids=[f"{f}-G{g}" for f, _, g in GROUPS])
 def test_pack_native_groups(qtype: str, S_BYTES: int, G: int) -> None:
     """Row-group tiles (pack_rows G): a tile row of G rows of 1024 / G columns, one after the other along K, as the
-    slot's pack_tile packs those rows' fields side by side; two stacked tensors, padding rows, a partial last tile."""
+    numpy packer's pack_tile packs those rows' fields side by side; two stacked tensors, padding rows, a partial last
+    tile."""
     fmt, K = (qtype if qtype in DERIVED else tile_format(qtype)), 1024 // G
     R = FORMATS[fmt].rows(S_BYTES, 4)
     a, b = random_tensor(qtype, 30, K, 4), random_tensor(qtype, 11, K, 5)
@@ -127,8 +129,8 @@ def test_stream_copy() -> None:
 
 
 def test_pack_native_planes() -> None:
-    """BFP16 tiles of F32 rows (an MoE router's): index 2 i + p is plane p of row i, as the slot's pack_tile packs w
-    (hi = bfp16(w): its blocks, not hi's own, which a mantissa of -128 coarsens) and w - hi (lo); hi + lo within 3e-5
+    """BFP16 tiles of F32 rows (an MoE router's): index 2 i + p is plane p of row i, as the numpy packer's pack_tile packs
+    w (hi = bfp16(w): its blocks, not hi's own, which a mantissa of -128 coarsens) and w - hi (lo); hi + lo within 3e-5
     of w (relative RMS per row); values over many octaves, an all-zero block, padding rows."""
     rng = np.random.default_rng(7)
     w = (rng.standard_normal((9, 2048)) * np.exp2(rng.integers(-20, 4, (9, 1)))).astype(np.float32)
@@ -185,10 +187,10 @@ def _weights(fmt: str, f: dict[str, np.ndarray]) -> np.ndarray:
     if fmt in ("P4_128", "P5_128"):
         return per(f["s"], 128) * (q - np.repeat(f["z"].astype(np.float64), 128, 1))
     if fmt == "Q8_0H":  # (Q8_0's fields: its high plane's weights, ``formats.q8h``)
-        h = q8h.fields(f)
+        h = q8h_fields(f)
         return per(h["d"], 32) * (h["q"].astype(np.float64) - 7.5)
     if fmt == "Q6_KH":  # (Q6_K's fields: its high plane's weights, ``formats.q6h``)
-        h = q6h.fields(f)
+        h = q6h_fields(f)
         return per(h["d"], 256) * np.repeat(h["sc"].astype(np.float64).reshape(q.shape[0], -1), 16, 1) * ((f["q"] >> 4) - 1.5)
     sub = 32 if fmt in ("Q4_K", "Q5_K") else 16
     sc = np.repeat(f["sc"].astype(np.float64).reshape(q.shape[0], -1), sub, 1)

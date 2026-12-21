@@ -63,9 +63,9 @@ import numpy as np
 from ml_dtypes import bfloat16
 
 from artlite.decode import attn256 as attn
-from artlite.decode import gemv, qsa_gather
 from artlite.decode import phases as mp
 from artlite.decode import qsa as qsa_module
+from artlite.decode import qsa_gather
 from artlite.decode.attn256 import F_ATT, M_ALANE, M_AMASK, M_BRANCH
 from artlite.decode.attn256_steps import AttentionSteps, pass_subs
 from artlite.decode.design import rows_bytes
@@ -128,22 +128,20 @@ PREP_PAD = 384  # (and past those) positions an attention prep's KV argument ext
 
 
 def slots_of(cfg: QwenConfig, fmts: set[str], drafts: bool) -> int:
-    """A step's token slots at most: 8 for a dense model of a KV head per 2 columns whose formats the decode GEMV runs at
-    8 slots (``decode.gemv``), either Q4_K and Q6_K only (no slower at S 1, S 4 3% faster) or with ``drafts`` (a drafter's
-    steps of several tokens) or of more formats than a design of 4 slots pages (``decode.pages.PG_ONE_CHANNEL``: unsloth's
-    dynamic quantizations, 12): other formats' designs of 8 slots are slower at S 1 (the 9B's Q5_K +1.4%; Swift 1.5's IQ
-    formats, their tables' layout with one X object, +2%), which only the drafts pay for (Swift 1.5's MTP layer at 1K:
-    +10% on prose). Else 4: an MoE design has no broadcast input, a KV head per 4 columns makes the one-pass attention
-    slower at S 1."""
-    return 8 if (runs_eight(cfg, fmts) and COLS // cfg.num_key_value_heads == 2
+    """A step's token slots at most: 8 for a dense model (``runs_eight``) of a KV head per 2 columns, either Q4_K and
+    Q6_K only (no slower at S 1, S 4 3% faster) or with ``drafts`` (a drafter's steps of several tokens) or of more
+    formats than a design of 4 slots pages (``decode.pages.PG_ONE_CHANNEL``: unsloth's dynamic quantizations, 12): other
+    formats' designs of 8 slots are slower at S 1 (the 9B's Q5_K +1.4%; Swift 1.5's IQ formats, their tables' layout
+    with one X object, +2%), which only the drafts pay for (Swift 1.5's MTP layer at 1K: +10% on prose). Else 4: an MoE
+    design has no broadcast input, a KV head per 4 columns makes the one-pass attention slower at S 1."""
+    return 8 if (runs_eight(cfg) and COLS // cfg.num_key_value_heads == 2
                  and (fmts <= {"Q4_K", "Q6_K"} or drafts or len(fmts) > PG_ONE_CHANNEL)) else 4
 
 
-def runs_eight(cfg: QwenConfig, fmts: set[str]) -> bool:
-    """Whether a model's formats run on the design of 8 slots: a dense model without hyper-connections whose formats'
-    GEMV does (what a model of several sequences takes, whatever ``slots_of`` prefers for one: a GDN chain per sequence
-    is that design's)."""
-    return not cfg.moe and not cfg.hc and all(gemv.supported(f, 4, 8) for f in fmts)
+def runs_eight(cfg: QwenConfig) -> bool:
+    """Whether a model runs on the design of 8 slots: a dense model without hyper-connections (what a model of several
+    sequences takes, whatever ``slots_of`` prefers for one: a GDN chain per sequence is that design's)."""
+    return not cfg.moe and not cfg.hc
 
 
 # (a design of 16 slots: the attention core's regions in the main core's memory, its workspace past the residual's place
@@ -205,8 +203,8 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         self.paro = img.paro  # (a PARO checkpoint's rotated inputs: ``paro_steps``)
         self.taps = tuple(L for L in taps if L in self.layers) if self.paro else ()
         assert set(self.taps) <= set(img.taps), (self.taps, img.taps)
-        if slots == 16 and (cfg.moe or self.paro or not runs_eight(cfg, img.formats() | set(formats))):
-            raise ValueError("a design of 16 slots: a dense model whose formats run on the design of 8 slots")
+        if slots == 16 and (self.paro or not runs_eight(cfg)):
+            raise ValueError("a design of 16 slots: a dense model without hyper-connections")
         assert slots != 16 or img.slots_k == 16, "a design of 16 slots: an image laid out for it (QwenImage's sixteen)"
         if self.paro and (slots not in (None, 4, 8) or (slots == 8 and cfg.moe)):
             raise ValueError("a PARO checkpoint: a design of 4 slots (a dense model's: 8)")
@@ -214,15 +212,13 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         gu_rows = img.gu_rows() | gu  # (``decode.design``'s gate / up windows: tiles of gate / up phases of other rows; a
         # PARO checkpoint has none, since its gate and up run as separate phases)
         gu_win = bool(gu_rows) and gu_rows != {16} or img.split
-        # (several sequences, an image laid out for it (``QwenImage``'s ``eight``): the design of 8 slots where the file's
-        # formats run on one)
+        # (several sequences, an image laid out for it (``QwenImage``'s ``eight``): the design of 8 slots of a dense model)
         # (a PARO checkpoint: as a model with drafts, its design of 8 slots no slower at S 1: the 27B int5's 3.52 tok/s
         # against 3.47 on 4)
-        slots = slots or (8 if (sequences > 1 or getattr(img, "eight", False)) and runs_eight(cfg, fmts) else
+        slots = slots or (8 if (sequences > 1 or getattr(img, "eight", False)) and runs_eight(cfg) else
                           slots_of(cfg, fmts, self.paro or (bool(cfg.nextn_layers) if drafts is None else drafts)))
         if sequences > 1 and (slots not in (8, 16) or cfg.moe):  # (a GDN chain per sequence: the core whose rows come through DDR)
-            raise ValueError(f"{sequences} sequences: a dense model whose formats run on the design of 8 slots "
-                             f"(``runs_eight``: its tile formats, a screened LM head's plane among them)")
+            raise ValueError(f"{sequences} sequences: a dense model without hyper-connections (the design of 8 slots)")
         if sequences > 8:
             raise ValueError(f"{sequences} sequences: a step has 8 slots, a sequence each at most")
         att = [cfg.attention[L] for L in self.layers]

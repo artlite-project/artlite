@@ -81,10 +81,9 @@ LANE_FORMATS = ("Q4_K", "Q6_K")  # (``render(lanes=)``) the formats whose kernel
 NZ_FORMATS = ("Q4_0", "Q4_1", "Q4_1_64", "Q4_K", "Q5_K", "P4_128", "P5_128")  # the formats whose kernels read the -z e_i panels (``_nz``)
 
 
-def supported(fmt: str, nsb: int, slots: int = SLOTS) -> bool:
-    """The decode GEMV reads tiles of this format over nsb super-blocks for designs of ``slots`` slots (its slot's
-    kernels)."""
-    return bool(FORMATS[fmt].mmv) and slot(fmt).mmv_supports(fmt, nsb) and slots in slot(fmt).mmv_slots(fmt)
+def supported(fmt: str, nsb: int) -> bool:
+    """The decode GEMV reads tiles of this format over nsb super-blocks (its slot's kernels)."""
+    return slot(fmt).mmv_supports(fmt, nsb)
 
 
 def row_split(fmt: str, nsb: int) -> int:
@@ -169,7 +168,7 @@ def render(p: str, fmts: list[str], *, tile_bytes: int = 9280, nsb: int = 4, pag
     ``LANE_FORMATS`` takes them in one call, the others' kernels run once per lane. ``small_stack``: the cores have
     ``design.STACK8``'s stacks (8 slots with gather tables): kernels whose frames would not fit take slower forms with
     smaller frames (Q5_K's tables a call per super-block)."""
-    assert all(supported(f, nsb, slots) for f in fmts), (fmts, nsb, slots)
+    assert all(supported(f, nsb) for f in fmts), (fmts, nsb)
     assert lanes is None or (slots == 8 and lanes[0] >= 2), (lanes, slots)
     assert not small_stack or slots == 8, (small_stack, slots)
     assert all(f in fmts and not row_split(f, nsb) for f in paged) and (pg is not None or not paged), (paged, fmts)

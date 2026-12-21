@@ -28,20 +28,7 @@ from typing import ClassVar
 import numpy as np
 
 from ..operators import templating
-from . import k23
 from .common import TAB, DqKernels, Slot, TileFormat, dq_kernel, i32
-
-
-def _pairs(nib: np.ndarray) -> np.ndarray:
-    """(..., 2 n) nibbles -> (..., n) bytes, the first of a pair low."""
-    return (nib[..., 0::2] | nib[..., 1::2] << 4).astype(np.uint8)
-
-
-def codes(q: np.ndarray, R: int, nsb: int) -> np.ndarray:
-    """(R, 256 nsb) codes -> (nsb, 128 R) bytes [sb][i][s][g][r][4 B] (module docstring)."""
-    G = R // 8
-    b = _pairs(q.reshape(R, nsb, 8, 4, 8))  # [row][sb][i][s][4 B]
-    return np.ascontiguousarray(b.reshape(G, 8, nsb, 8, 4, 4).transpose(2, 3, 4, 0, 1, 5)).reshape(nsb, -1)
 
 
 def pair_words(values: np.ndarray | None = None) -> np.ndarray:
@@ -85,21 +72,6 @@ class Iq4Slot(Slot):
                TileFormat("IQ4_XS", 12, 136, 16, 8, 136, 0, planes=4, unit_align=64, dq_row_cycles=9.0,
                           mmv="iq4xs"))
 
-    def pack(self, fmt: str, f: dict[str, np.ndarray], R: int, nsb: int) -> list[np.ndarray]:
-        assert R % 8 == 0, R
-        parts = [codes(f["q"], R, nsb)]
-        if fmt == "IQ4_NL":
-            d = k23.bf16_u16(f["d"]).astype(np.uint16).reshape(R, nsb, 8).transpose(1, 2, 0)  # [sb][i][row]
-            parts.append(np.ascontiguousarray(d).view(np.uint8).reshape(nsb, -1))
-        else:
-            ls = f["ls"].reshape(R, nsb, 8).transpose(1, 2, 0)  # [sb][i][row]
-            hi = ls >> 4
-            parts += [_pairs((ls & 15).reshape(nsb, -1)), _pairs((hi[:, :4] | hi[:, 4:] << 2).reshape(nsb, -1)),
-                      np.ascontiguousarray(k23.bf16_u16(f["d"]).astype(np.uint16).T).view(np.uint8)]
-        units = np.concatenate(parts, axis=1)
-        assert units.shape[1] == self.format(fmt).unit_bytes(R), (fmt, R, units.shape)
-        return [units.reshape(-1)]
-
     def unit_bytes(self, fmt: str, rows: int, nsb: int) -> int:
         return self.format(fmt).unit_bytes(rows)
 
@@ -130,9 +102,6 @@ class Iq4Slot(Slot):
 
     def qd_template_vars(self, op: object) -> dict[str, object]:
         return {"UP": op.unit_pitch}
-
-    def mmv_slots(self, fmt: str) -> tuple[int, ...]:
-        return (4, 8)
 
     def mmv_supports(self, fmt: str, nsb: int) -> bool:
         return nsb == 4  # (two super-blocks per core)

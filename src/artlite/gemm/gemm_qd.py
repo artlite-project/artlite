@@ -38,7 +38,7 @@ from aie.iron.controlflow import range_
 from aie.iron.device import Tile
 from ml_dtypes import bfloat16
 
-from ..formats import FORMATS, KC, KT, slot
+from ..formats import FORMATS, KT, slot
 from ..formats.common import table_copies
 from ..operators import kmath
 from ..operators.design import COLS
@@ -86,7 +86,7 @@ class GemmQdOperator(GemmQOperator):
         assert 1 <= mac_rows <= 3 and "nrows" not in kw and m > 0 and m % 16 == 0
         # (planar SiLU passes of a whole group: two C tiles of its halves, no pingpong)
         rows = kw.get("rows", 16)
-        self._want_pingpong = bool(kw.get("silu")) and (not planar(kw.get("fmt", "Q4_0"), rows, kw.get("kc", KC))
+        self._want_pingpong = bool(kw.get("silu")) and (not planar(kw.get("fmt", "Q4_0"), rows, kw["kc"])
                                                         or kw.get("tiles", 0) * rows == 64) if pingpong is None else pingpong
         self.T = kw.pop("M")
         step = mac_rows * m

@@ -486,7 +486,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         assert not units or (moe and qtails), "units: an MoE design's of qtails (Inkling's)"
         self.units, self.situ = units, situ
         assert all(gemv.tile_rows_of(f, tile_bytes, nsb) == r for f, r in rows.items()), rows
-        assert all(gemv.supported(f, nsb, self.ls) for f in rows), (rows, slots)  # (16 slots: lanes of 8)
+        assert all(gemv.supported(f, nsb) for f in rows), (rows, nsb)
         assert act in ("silu", "gelu", "gelu_erf", "situ") and (not pli or act == "gelu") and (act != "situ" or (qtails and moe))
         assert not post or packed, "post: packed designs"
         self.hidden, self.rows, self.tile_bytes, self.eps = hidden, dict(sorted(rows.items())), tile_bytes, eps

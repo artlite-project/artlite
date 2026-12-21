@@ -12,27 +12,8 @@ w = S (128 + q) + C, rounded once to bfp16 (Q2_K 9, Q3_K 10 cycles per row and k
 
 from typing import ClassVar
 
-import numpy as np
-
 from ..operators import templating
-from .common import DqKernels, Slot, _bf16_bytes, collected_header, dq_kernel
-
-
-def words(nib: np.ndarray) -> np.ndarray:
-    """(..., 8) nibbles -> (...) uint32 words, nibble j at bits 4 j."""
-    return (nib.astype(np.uint32) << (4 * np.arange(8, dtype=np.uint32))).sum(-1, dtype=np.uint32)
-
-
-def bf16_u16(x: np.ndarray) -> np.ndarray:
-    """fp32 -> the bits of its bf16 (as uint32)."""
-    return _bf16_bytes(x[..., None]).view(np.uint16)[..., 0].astype(np.uint32)
-
-
-def tile_parts(hw: np.ndarray, w: np.ndarray, R: int, nsb: int) -> list[np.ndarray]:
-    """The parts of a tile: the header words (R, nw) and the code words (R, nsb, words), word-major."""
-    codes = np.ascontiguousarray(w.reshape(R, nsb, -1).transpose(1, 2, 0))  # [sb][word][row]
-    return [np.ascontiguousarray(hw.T).view(np.uint8), codes.view(np.uint8)]
-
+from .common import DqKernels, Slot, collected_header, dq_kernel
 
 # GemmQd (prefill): the planar kernels both formats share (``gemm/Q2_K``, ``gemm/Q3_K`` include them)
 _GEMM = templating.source("artlite/formats/k23.gemm.cc.jinja")
@@ -59,9 +40,6 @@ class PlanarK23:
 
     def mmv_supports(self, fmt: str, nsb: int) -> bool:
         return nsb == 4  # (two super-blocks per core)
-
-    def mmv_slots(self, fmt: str) -> tuple[int, ...]:
-        return (4, 8)
 
     def mmv_parts(self, fmt: str, nsb: int) -> tuple[str, ...]:
         return ("mmv/k23", f"mmv/{fmt}")
