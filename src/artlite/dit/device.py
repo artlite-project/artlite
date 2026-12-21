@@ -9,6 +9,7 @@ import numpy as np
 from ..operators import paging
 from ..operators.design import COLS, ROWS
 from ..overlay import OverlayDevice, Streamed, Transaction
+from ..vision.array import link_pages
 from ..vision.images import ImageStore
 from ..vision.weights.jobs import job_arrays, pack_arrays
 from . import attn as A
@@ -23,25 +24,17 @@ def pages(work_dir: str) -> paging.Pager:
     """The pages (``core.PAGES``: each enters ``dit_ext_<name>``, which the main loop ``dit_run`` calls) of the compiled
     design in ``work_dir``, the same on every core."""
     p, names = K.P, tuple(K.PAGES.values())
-    return paging.link(work_dir, pages={n: (f"{p}_ext_{n}",) for n in names}, pager=f"{p}_pg_self",
-                       calls={f"{p}_run": tuple(f"{p}_ext_{n}" for n in names)}, roots=(f"{p}_main",),
-                       stack=D.STACK, cores=[(c, r + 2) for c in range(COLS) for r in range(ROWS)],
-                       state=D.L1["ext"], wake=D.L_WAKE)
+    return link_pages(work_dir, prefix=p, pages={n: (f"{p}_ext_{n}",) for n in names}, state=D.L1["ext"], wake=D.L_WAKE)
 
 
 class DitDevice(ImageStore):
     """The compiled design, its DDR images by name, the pages' images (``pages``: their device addresses by name)."""
 
-    def __init__(self, design: D.DitDesign | None = None) -> None:
-        self.design = design or D.DitDesign()
+    def __init__(self) -> None:
+        self.design = D.DitDesign()
         super().__init__(OverlayDevice(self.design))
         self.pager = pages(self.dev.work_dir)
-        self.dev.watch_pages([self.pager])
-        self.pages = {}
-        for name in K.PAGES.values():
-            self.alloc(f"_page_{name}", 2 * D.Q)
-            self.write(f"_page_{name}", self.pager.slots(name, words=D.Q // 8, n=4))
-            self.pages[name] = self.address(f"_page_{name}")
+        self.pages = self.load_pages(self.pager, K.PAGES.values(), words=D.Q // 8, n=4)
         for junk in (0, 1):
             self.alloc(f"_nop{junk}", D.Q)
             self.write(f"_nop{junk}", G.nop(junk))

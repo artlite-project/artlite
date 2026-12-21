@@ -9,9 +9,11 @@
 - the runtime sequence, a probe (never run: the transactions are built on the host) whose awaited tasks make aiecc route
   the memtiles' task-complete tokens; ``check_endpoints`` checks the shim channels.
 
-A design gives its core program, its pinned buffers and each core's locks and DMA chains (``core_dma``)."""
+A design gives its core program, its pinned buffers and each core's locks and DMA chains (``core_dma``); its device
+links the code pages with ``link_pages``."""
 
 from abc import abstractmethod
+from collections.abc import Mapping
 from types import ModuleType
 from typing import ClassVar
 
@@ -29,6 +31,17 @@ from ..operators.design import COLS, ROWS
 
 STACK = 1280  # (a core's stack; the DiT core's group-norm prologue, K_GNA, needs ~1.2 KB)
 B_SHIM = (0, 2, 4, 6)  # (the shim columns of the rows' B streams)
+
+
+def link_pages(work_dir: str, *, prefix: str, pages: Mapping[object, tuple[str, ...]],
+               calls: Mapping[str, tuple[str, ...]] | None = None, state: int, wake: int) -> paging.Pager:
+    """The code pages (``pages``: name -> entry points, the first called from the main loop ``<prefix>_run``; ``calls``:
+    other callers' callees) of the compiled design in ``work_dir``, the same on every core; state: the L1 address of
+    the pager's state words, wake: its core lock."""
+    return paging.link(work_dir, pages=pages, pager=f"{prefix}_pg_self",
+                       calls={f"{prefix}_run": tuple(e[0] for e in pages.values())} | dict(calls or {}),
+                       roots=(f"{prefix}_main",), stack=STACK,
+                       cores=[(c, r + 2) for c in range(COLS) for r in range(ROWS)], state=state, wake=wake)
 
 
 class ArrayDesign(ArtcOperator):

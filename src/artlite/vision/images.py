@@ -1,12 +1,13 @@
 """The vision overlay's DDR images by name (``ImageStore``): sub-allocated from a few large host buffers of an overlay's
-device, written and read by name, laid out the same on another device (``layout`` / ``restore``), and their addresses in
-a transaction's shim BDs found by image and rewritten for other images (``refs`` / ``resolve``: another layer's of the
-same layout)."""
+device, written and read by name (the code pages too: ``load_pages``), laid out the same on another device (``layout``
+/ ``restore``), and their addresses in a transaction's shim BDs found by image and rewritten for other images (``refs``
+/ ``resolve``: another layer's of the same layout)."""
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 
 import numpy as np
 
+from ..operators import paging
 from ..overlay import OverlayDevice
 
 
@@ -36,6 +37,18 @@ class ImageStore:
     def span(self, name: str) -> tuple[str, int, int]:
         """An image's host buffer, its offset in it and its bytes."""
         return self._images[name]
+
+    def load_pages(self, pager: paging.Pager, names: Iterable[str], *, words: int, n: int) -> dict[str, int]:
+        """The code pages ``names`` of ``pager`` as images "_page_<name>" (``paging.Pager.slots``: n B slots of
+        ``words`` words each): their device addresses by name; a hang's report names the cores' pages."""
+        self.dev.watch_pages([pager])
+        out = {}
+        for name in names:
+            pg = pager.slots(name, words=words, n=n)
+            self.alloc(f"_page_{name}", pg.nbytes)
+            self.write(f"_page_{name}", pg)
+            out[name] = self.address(f"_page_{name}")
+        return out
 
     def has(self, name: str) -> bool:
         return name in self._images
