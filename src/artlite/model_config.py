@@ -62,14 +62,14 @@ def gemma_gguf(quant: str = "Q4_0", size: str = "E4B") -> str:
 
 def qwen_gguf(quant: str = "Q4_K_M", size: str = "27B", org: str = "") -> str:
     """The GGUF file of a qwen35-architecture model: Qwen3.6-27B (``size="27B"``), its MTP variant
-    Qwen3.8-27B (``"3.8-27B"``), Qwen3.5-9B (``"9B"``), Qwen3.5-0.8B (``"0.8B"``: ggml-org's BF16), the language model
-    of MiniCPM-V 4.7 1B (``"1B"``, openbmb's: ``minicpmv_gguf``); the MoE Qwen3.6-35B-A3B (``"35B-A3B"``, GGUF
-    architecture ``qwen35moe``). Default lmstudio-community's; ``org``: another organization's file of the same name
-    (ggml-org's Qwen3.6-35B-A3B Q4_K_M: its shared experts in Q8_0)."""
+    Qwen3.8-27B (``"3.8-27B"``), Qwen3.5-9B (``"9B"``), Qwen3.5-4B (``"4B"``), Qwen3.5-0.8B (``"0.8B"``: ggml-org's
+    BF16), the language model of MiniCPM-V 4.7 1B (``"1B"``, openbmb's: ``minicpmv_gguf``); the MoE Qwen3.6-35B-A3B
+    (``"35B-A3B"``, GGUF architecture ``qwen35moe``). Default lmstudio-community's; ``org``: another organization's file
+    of the same name (ggml-org's Qwen3.6-35B-A3B Q4_K_M: its shared experts in Q8_0; unsloth's Qwen3.5-0.8B IQ4_NL)."""
     if size == "1B":
         return minicpmv_gguf(quant)
-    name = {"27B": "Qwen3.6-27B", "3.8-27B": "Qwen3.8-27B", "9B": "Qwen3.5-9B", "0.8B": "Qwen3.5-0.8B",
-            "35B-A3B": "Qwen3.6-35B-A3B"}[size]
+    name = {"27B": "Qwen3.6-27B", "3.8-27B": "Qwen3.8-27B", "9B": "Qwen3.5-9B", "4B": "Qwen3.5-4B",
+            "0.8B": "Qwen3.5-0.8B", "35B-A3B": "Qwen3.6-35B-A3B"}[size]
     org = org or ("ggml-org" if size == "0.8B" else "lmstudio-community")
     return os.path.join(MODELS_DIR, org, f"{name}-GGUF", f"{name}-{quant}.gguf")
 

@@ -4,10 +4,14 @@ designs and returns what it built (``AppBuild``): the decode overlays and prefil
 Qwen3.8-27B-PARO's (int4: gate and up as two GEMMs; int5) and Gemma 4 E4B PARO's checkpoint directories: their rotated
 inputs, the 27B's also with its base model's DFlash2 drafter; Qwen3.6-35B-A3B (and its PARO checkpoint) also with its
 MTP drafter file, the app's default: the design runs the drafter's formats too; Qwen3.8 27B on its design of 8 slots
-with its MTP block and with its DFlash2 drafter; the dense Qwen3.5 / 3.6 files' models of several sequences (-np8);
-Qwen4's decode overlay (hyper-connections, the Engram) with its MTP block; LFM3's QAD-Q4_0 and Q4_K_M images;
-Spark-X2.6-4B with its DSpark drafter; Inkling 2's whole step: UD-Q4_K_XL, UD-Q4_K_M), the vision overlay (the Stable
-Diffusion UNet's and the media encoders' design), the DiT overlay (MOSS-Image's; these two read no model file: path "").
+with its MTP block and with its DFlash2 drafter (also unsloth's UD-IQ4_XS: gate and up in two formats); the dense
+Qwen3.5 / 3.6 files' models of several sequences (-np8); Qwen4's decode overlay (hyper-connections, the Engram) with its
+MTP block, and without a drafter; Qwen3.5-4B's half regions in pairs; an IQ4_NL file; LFM3's QAD-Q4_0 and Q4_K_M
+images; the readout models' (no LM head, the prefill's packed chunks): Qwen3-Embedding-4B, MOSS-Image's text encoder
+(Qwen3.5-9B's checkpoint), the decision models d3-lite (non-causal), Kev-4B and d1-2B (LFM3, non-causal);
+Spark-X2.6-4B with its DSpark drafter; Flint with its DFlash2 drafter; Inkling 2's whole step: UD-Q4_K_XL, UD-Q4_K_M,
+and of 8 sequences without its drafter), the vision overlay (the Stable Diffusion UNet's and the media encoders'
+design), the DiT overlay (MOSS-Image's; these two read no model file: path "").
 ``test_app_designs.py`` builds them, ``schedule_ledger.py`` reads their builds: from the model files' skeletons
 (``skeletons.path``), or from the files."""
 
@@ -23,12 +27,15 @@ from artlite.hf_model import open_weights
 from artlite.model_config import (
     InklingDSparkConfig,
     checkpoint,
+    decision_gguf,
+    flint_dflash_of,
     flint_gguf,
     gemma_gguf,
     inkling_dspark_of,
     inkling_gguf,
     lfm3_gguf,
     llama_gguf,
+    moss_image_dir,
     occamy_gguf,
     qwen3_gguf,
     qwen4_gguf,
@@ -40,6 +47,7 @@ from artlite.model_config import (
     spark_dspark_of,
     spark_gguf,
     swift_gguf,
+    unsloth_qwen_gguf,
 )
 from artlite.operators import paging
 from artlite.operators.base import ArtcOperator
@@ -63,13 +71,18 @@ def _built(designs: list[ArtcOperator | FusedElf], prefill: Any, overlay: Any) -
     return AppBuild(designs, prefill, overlay, [[pg for store in s for pg in store.pagers] for s in stores])
 
 
-def _llama(path: str, kv_k: str) -> tuple[str, Callable[[str], AppBuild]]:
+def _llama(path: str, kv_k: str, *, readout: bool = False) -> tuple[str, Callable[[str], AppBuild]]:
+    """readout: a readout model (Qwen3-Embedding, Qwen3-Reranker: ``models.readouts.readout_model``) as ``Qwen3`` loads
+    it: no LM head on the NPU, its half regions unpaired, the prefill's precise variants and packed chunks."""
     def build(path: str) -> AppBuild:
+        from models.llama.image import LlamaImage
         from models.llama.overlay import LlamaOverlay
         from models.llama.prefill import LlamaPrefill
+        from models.readouts import READOUT_VOCAB
 
-        ov = LlamaOverlay(open_weights(path), kv_k=kv_k)
-        pf = LlamaPrefill(ov)
+        g = open_weights(path)
+        ov = LlamaOverlay(g, kv_k=kv_k, image=LlamaImage(g, vocab=READOUT_VOCAB, pairs=False) if readout else None)
+        pf = LlamaPrefill(ov, readout=readout)
         return _built([ov.op, pf.lib], pf, ov)
 
     return path, build
@@ -102,14 +115,37 @@ def _qwen(path: str, mtp: bool = False) -> AppBuild:
     return _built([ov.op, pf.lib], pf, ov)
 
 
-def _qwen4(path: str) -> AppBuild:
+def _qwen_readout(path: str) -> AppBuild:
+    """A qwen35 readout model (``models.readouts.readout_model``: the decision models, causal or not; MOSS-Image's text
+    encoder, a chat model's checkpoint opened with ``readout``) as ``Qwen`` loads it: no LM head on the NPU, its half
+    regions unpaired, no drafter; the prefill's precise variants and packed chunks (a causal model's tree chunks, a
+    non-causal one's fresh chunks)."""
+    from models.qwen35.image import QwenImage
+    from models.qwen35.overlay import QwenOverlay
+    from models.qwen35.prefill import QwenPrefill
+    from models.readouts import READOUT_VOCAB
+
+    g = open_weights(path)
+    ov = QwenOverlay(g, max_positions=4096, image=QwenImage(g, mtp=False, vocab=READOUT_VOCAB, pairs=False),
+                     drafts=False)
+    pf = QwenPrefill(ov, precise=True, pack=True)
+    return _built([ov.op, pf.lib], pf, ov)
+
+
+def _qwen4(path: str, mtp: bool = True) -> AppBuild:
     """Qwen4 (hyper-connections, the Engram, QSA) as ``NpuQwen`` builds it: its decode overlay, which runs its MTP
-    block's formats too, and its prefill (``prefill_hc``) with the block's records."""
+    block's formats too, and its prefill (``prefill_hc``) with the block's records; without ``mtp`` (``--spec-type
+    none``): no drafter, the image without the block."""
     from models.qwen35.draft import QwenDraft, draft_formats, draft_gate_up
+    from models.qwen35.image import QwenImage
     from models.qwen35.overlay import QwenOverlay
     from models.qwen35.prefill_hc import HcPrefill
 
     g = open_weights(path)
+    if not mtp:
+        ov = QwenOverlay(g, max_positions=4096, image=QwenImage(g, mtp=False), drafts=False)
+        pf = HcPrefill(ov)
+        return _built([ov.op, pf.lib], pf, ov)
     ov = QwenOverlay(g, max_positions=4096, formats=draft_formats(g), gu=draft_gate_up(g), drafts=True)
     pf = HcPrefill(ov, draft=QwenDraft(ov, g))
     return _built([ov.op, pf.lib], pf, ov)
@@ -199,22 +235,37 @@ def _qwen_paro_dflash(path: str) -> AppBuild:
     return _built([ov.op, drafter.op, pf.lib], pf, ov)
 
 
-def _lfm(path: str) -> AppBuild:
+def _lfm(path: str, readout: bool = False) -> AppBuild:
+    """readout: a readout model (d1's decision models, non-causal: ``models.readouts.readout_model``) as ``Lfm`` loads
+    it: no LM head on the NPU."""
     from models.lfm.overlay import LfmOverlay
     from models.lfm.prefill import LfmPrefill
+    from models.readouts import READOUT_VOCAB
 
-    ov = LfmOverlay(GGUFFile(path))
+    ov = LfmOverlay(GGUFFile(path), vocab=READOUT_VOCAB if readout else None)
     pf = LfmPrefill(ov)
     return _built([ov.op, pf.lib], pf, ov)
 
 
-def _flint(path: str) -> AppBuild:
-    from models.flint.overlay import FlintOverlay
-    from models.flint.prefill import FlintPrefill
+def _flint(path: str, dflash: bool = False) -> AppBuild:
+    """dflash: with its DFlash2 drafter (``flint_dflash_of``: the app's default where its file is) as ``NpuFlint``
+    builds it: the image with the drafter's head, the drafter's design beside the model's, the prefill with the
+    drafter's records."""
+    import itertools
 
-    ov = FlintOverlay(GGUFFile(path), max_positions=32768)
-    pf = FlintPrefill(ov)
-    return _built([ov.op, pf.lib], pf, ov)
+    from artlite.decode.dflash.overlay import DFlashOverlay
+    from models.flint.overlay import FlintOverlay
+    from models.flint.prefill import SIZES, FlintPrefill
+
+    drafter = None
+    if dflash and (file := flint_dflash_of(path)) is None:
+        pytest.skip(f"no DFlash2 drafter of {path}")
+    ov = FlintOverlay(GGUFFile(path), max_positions=32768, head=dflash)
+    if dflash:
+        gap = max(b - a for a, b in itertools.pairwise((0, *SIZES)))
+        drafter = DFlashOverlay(ov, GGUFFile(file), max_chunk=SIZES[-1], max_padding=gap)
+    pf = FlintPrefill(ov, dflash=drafter)
+    return _built([ov.op, *([drafter.op] if drafter is not None else []), pf.lib], pf, ov)
 
 
 def _spark(path: str) -> AppBuild:
@@ -232,18 +283,18 @@ def _spark(path: str) -> AppBuild:
     return _built([ov.op, pf.lib], pf, ov)
 
 
-def _inkling(path: str) -> AppBuild:
+def _inkling(path: str, sequences: int = 1) -> AppBuild:
     """Inkling 2's whole step and its prefill (the sliding-window caches linear: ``NpuInkling(prefill=True)``), with its
     DSpark drafter (``inkling_dspark_of``: the app's default) where its file is: the steps' taps, the chunks' drafter
-    records, the drafter's design."""
+    records, the drafter's design; ``sequences``: several, as ``artlite-server -np`` loads it (no drafter)."""
     from models.inkling2.dspark import DSparkOverlay
     from models.inkling2.overlay import InklingOverlay
     from models.inkling2.prefill import InklingPrefill
 
-    file = inkling_dspark_of(path)
+    file = inkling_dspark_of(path) if sequences == 1 else None
     dg = GGUFFile(file) if file is not None else None
     taps = InklingDSparkConfig.from_gguf(dg).taps[:-1] if dg is not None else ()
-    ov = InklingOverlay(GGUFFile(path), max_positions=4096, wrap=0, taps=taps)
+    ov = InklingOverlay(GGUFFile(path), max_positions=4096, wrap=0, taps=taps, sequences=sequences)
     ds = DSparkOverlay(ov, dg, wrap=0, pad=InklingPrefill.DRAFTER_PAD) if dg is not None else None
     pf = InklingPrefill(ov, dspark=ds)
     return _built([ov.op, pf.lib, *([ds.op] if ds is not None else [])], pf, ov)
@@ -274,7 +325,9 @@ APPS: dict[str, tuple[str, Callable[[str], AppBuild]]] = {
     "llama-3B-Q4_K_M": _llama(llama_gguf("Q4_K_M", "3B"), "single"),
     "llama-8B-Q4_K_S": _llama(llama_gguf("Q4_K_S", "8B"), "single"),
     "qwen3-0.6B-Q4_1": _llama(qwen3_gguf("0.6B"), "hilo"),
+    # a generative model of Qwen3-Embedding-4B's shapes (Qwen3-4B's), and the readout model
     "qwen3-embedding-4B-Q4_K_M": _llama(qwen3_gguf("embedding-4B"), "hilo"),
+    "qwen3-embedding-4B-Q4_K_M-readout": _llama(qwen3_gguf("embedding-4B"), "hilo", readout=True),
     "qwen3-0.6B-PARO": _llama(checkpoint("qwen3-0.6B-paro"), "hilo"),
     "qwen3.5-0.8B-PARO": (checkpoint("qwen3.5-0.8B-paro"), _qwen),
     "qwen3.6-35B-A3B-PARO": (checkpoint("qwen3.6-35B-A3B-paro"), _qwen),
@@ -287,25 +340,35 @@ APPS: dict[str, tuple[str, Callable[[str], AppBuild]]] = {
     "gemma-E4B-PARO": (checkpoint("gemma-4-E4B-paro"), _gemma),
     "qwen-9B-Q4_K_M": (qwen_gguf("Q4_K_M", "9B"), _qwen),
     "qwen-9B-Q4_K_M-np8": (qwen_gguf("Q4_K_M", "9B"), _qwen_lanes),
+    "moss-image-text-encoder": (os.path.join(moss_image_dir(), "text_encoder"), _qwen_readout),
+    "qwen-4B-Q4_K_M": (qwen_gguf("Q4_K_M", "4B"), _qwen),
+    "qwen-0.8B-IQ4_NL": (qwen_gguf("IQ4_NL", "0.8B", org="unsloth"), _qwen),
+    "d3-lite-Q8_0": (decision_gguf("d3-lite"), _qwen_readout),
+    "kev-4B-Q4_K_M": (decision_gguf("kev"), _qwen_readout),
     "qwen-27B-Q4_K_M": (qwen_gguf("Q4_K_M", "27B"), _qwen),
     "qwen-27B-Q4_K_M-np8": (qwen_gguf("Q4_K_M", "27B"), _qwen_lanes),
     "qwen-3.8-27B-Q4_K_M-mtp": (qwen_gguf("Q4_K_M", "3.8-27B"), lambda path: _qwen_drafts(path, dflash=False)),
     "qwen-3.8-27B-Q4_K_M-dflash": (qwen_gguf("Q4_K_M", "3.8-27B"), lambda path: _qwen_drafts(path, dflash=True)),
     "qwen-3.8-27B-Q4_K_M-dspine": (qwen_gguf("Q4_K_M", "3.8-27B"), lambda path: _qwen_drafts(path, dflash=True, spine=True)),
+    "qwen-3.8-27B-UD-IQ4_XS-dflash": (unsloth_qwen_gguf("UD-IQ4_XS"), lambda path: _qwen_drafts(path, dflash=True)),
     "qwen-1B-Q4_K_M": (qwen_gguf("Q4_K_M", "1B"), _qwen),
     "qwen-1B-Q4_K_M-np8": (qwen_gguf("Q4_K_M", "1B"), _qwen_lanes),
     "qwen-35B-A3B-Q4_K_M": (qwen_gguf("Q4_K_M", "35B-A3B"), _qwen),
     "qwen-35B-A3B-Q4_K_M-mtp": (qwen_gguf("Q4_K_M", "35B-A3B"), lambda path: _qwen(path, mtp=True)),
     "qwen4-35B-A3B-UD-IQ4_XS": (qwen4_gguf(), _qwen4),
+    "qwen4-35B-A3B-UD-IQ4_XS-none": (qwen4_gguf(), lambda path: _qwen4(path, mtp=False)),
     "qwen4-35B-A3B-UD-IQ4_XS-dflash": (qwen4_gguf(), _qwen4_dflash),
     **{f"qwen4-35B-A3B-GSQ-{q}": (qwen4_gsq_gguf(q), _qwen4) for q in ("IQ2_S", "IQ3_S", "Q3_K_XXS", "Q3_K")},
     "occamy-1.0-APEX": (occamy_gguf(), _qwen),
     "swift-1.5-APEX": (swift_gguf(), _qwen),
     "lfm3-QAD-Q4_0": (lfm3_gguf("QAD-Q4_0"), _lfm),
     "lfm3-Q4_K_M": (lfm3_gguf("Q4_K_M"), _lfm),
+    "d1-2B-Q4_0": (decision_gguf("d1-2b"), lambda path: _lfm(path, readout=True)),
     "spark-4B-Q4_K_M": (spark_gguf("4B", "Q4_K_M"), _spark),
     "flint-int4": (flint_gguf(), _flint),
+    "flint-int4-dflash": (flint_gguf(), lambda path: _flint(path, dflash=True)),
     "inkling2-UD-Q4_K_XL": (inkling_gguf(), _inkling),
+    "inkling2-UD-Q4_K_XL-np8": (inkling_gguf(), lambda path: _inkling(path, sequences=8)),
     "inkling2-UD-Q4_K_M": (inkling_gguf("UD-Q4_K_M"), _inkling),
     "sd15": ("", _sd15),
     "moss-image": ("", _moss_image),

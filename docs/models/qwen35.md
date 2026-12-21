@@ -26,6 +26,8 @@ $ARTLITE_MODELS_DIR/z-lab/Qwen3.8-27B-DFlash2-GGUF/Qwen3.8-27B-DFlash2-Q4_K_M.gg
 $ARTLITE_MODELS_DIR/aj9o9/Qwen3.8-27B-DSpine-b16-GGUF/Qwen3.8-27B-DSpine-b16-Q4_K_M.gguf  (its DSpine drafter, optional: -md)
 $ARTLITE_MODELS_DIR/lmstudio-community/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf     (the development model)
 $ARTLITE_MODELS_DIR/unsloth/Qwen3.5-9B-MTP-GGUF/Qwen3.5-9B-Q4_K_M.gguf            (with its MTP layer)
+$ARTLITE_MODELS_DIR/lmstudio-community/Qwen3.5-4B-GGUF/Qwen3.5-4B-Q4_K_M.gguf     (a hidden size of 2560)
+$ARTLITE_MODELS_DIR/unsloth/Qwen3.5-0.8B-GGUF/Qwen3.5-0.8B-IQ4_NL.gguf            (IQ4_NL tensors)
 $ARTLITE_MODELS_DIR/lmstudio-community/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-Q4_K_M.gguf
 $ARTLITE_MODELS_DIR/lmstudio-community/Qwen3.6-35B-A3B-GGUF/mmproj-Qwen3.6-35B-A3B-BF16.gguf  (its vision encoder; the 27B models' likewise)
 $ARTLITE_MODELS_DIR/ggml-org/Qwen3.6-35B-A3B-GGUF/mtp-Qwen3.6-35B-A3B-Q4_0.gguf          (its MTP drafter)
@@ -43,8 +45,9 @@ $ARTLITE_MODELS_DIR/ggml-org/Kev-4B-GGUF/Kev-4B-Q4_K_M.gguf
 ```
 
 The models directory: [Installation](../install.md#models-directory). `model_config.qwen_gguf(quant, size)` names
-the files (`size` "1B": MiniCPM-V's, also `model_config.minicpmv_gguf(quant)`; "35B-A3B"; Occamy's:
-`model_config.occamy_gguf()`; Swift 1.5's: `model_config.swift_gguf()`; unsloth's: `model_config.unsloth_qwen_gguf(quant)`).
+the files (`size` "1B": MiniCPM-V's, also `model_config.minicpmv_gguf(quant)`; "35B-A3B"; "4B"; "0.8B", unsloth's
+with `org="unsloth"`; Occamy's: `model_config.occamy_gguf()`; Swift 1.5's: `model_config.swift_gguf()`; unsloth's
+Qwen3.8-27B: `model_config.unsloth_qwen_gguf(quant)`).
 The NPU path reads Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, Q8_0, IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS and
 IQ4_NL tensors, Q4_0 and Q4_1 ones and F32 ones (an MoE router's, a GDN alpha), in any role, and a dense layer's FFN
 gate and up in two of them (unsloth's dynamic quantizations: below). A dense model with a KV head per 2 columns decodes

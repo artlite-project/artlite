@@ -1,7 +1,8 @@
 """The model files' skeletons (``skeletons.py``), for each file present: the committed skeleton is the file's own, and
-the readers (``hf_model.open_weights``) see the same model in the file and in its stand-in of the skeletons' tree: the
-metadata, the vocabulary's length, the tensors' types and shapes in order, a checkpoint's PARO linears and computed
-tensors, ``VALUED``'s values (the vocabulary's strings, the merges and the chat templates aside). No NPU."""
+the readers (``hf_model.open_weights``) see the same model in the file and in its stand-in of the skeletons' tree (a
+directory of JSON files alone, a pipeline's: its files only): the metadata, the vocabulary's length, the tensors' types
+and shapes in order, a checkpoint's PARO linears and computed tensors, ``VALUED``'s values (the vocabulary's strings,
+the merges and the chat templates aside). No NPU."""
 
 import json
 import os
@@ -10,7 +11,7 @@ import numpy as np
 import pytest
 
 from artlite.gguf_model import _SPLIT_NAME
-from artlite.hf_model import open_weights
+from artlite.hf_model import is_checkpoint, open_weights
 from artlite.model_config import MODELS_DIR
 
 from . import skeletons as sk
@@ -41,6 +42,8 @@ def test_skeleton(rel: str) -> None:
     split = _SPLIT_NAME.match(os.path.basename(real))
     if split and int(split.group(2)) != 1:  # (a later file of a split model: read with its first)
         return
+    if os.path.isdir(real) and not is_checkpoint(real):  # (JSON files alone, which a checkpoint beside them reads: a
+        return  # pipeline's model_index.json, its tokenizer's)
     a, b = open_weights(real), open_weights(sk.path(real))
     assert (a.arch, a.string_count("tokenizer.ggml.tokens")) == (b.arch, b.string_count("tokenizer.ggml.tokens"))
     ma, mb = _meta(a), _meta(b)

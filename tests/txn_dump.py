@@ -55,6 +55,7 @@ from artlite.gguf_model import GGUFFile
 from artlite.hf_model import open_weights
 from artlite.model_config import (
     QwenConfig,
+    assistant_of,
     checkpoint,
     decision_gguf,
     decision_mmproj,
@@ -65,6 +66,7 @@ from artlite.model_config import (
     lfm3vl_mmproj,
     llama_gguf,
     minicpmv_mmproj,
+    moss_image_dir,
     occamy_gguf,
     qwen3_gguf,
     qwen_dflash_of,
@@ -74,6 +76,7 @@ from artlite.model_config import (
     sd15_dir,
     spark_gguf,
     swift_gguf,
+    unsloth_qwen_gguf,
 )
 from artlite.moe import route as moe_route
 from artlite.operators import cdo
@@ -251,11 +254,15 @@ def _run_plain(ov: object, log: _Log, step: Callable[[np.ndarray, int, bool], ob
         ov.logits_of(_x(rng, 1, ov.H)[0])
 
 
-def _llama(path: str, kv_k: str) -> Callable[[Callable[[object], _Log]], None]:
+def _llama(path: str, kv_k: str, *, readout: bool = False) -> Callable[[Callable[[object], _Log]], None]:
+    """``readout``: a readout model's image (no LM head, its half regions unpaired: ``Qwen3`` of a readout model)."""
     def run(attach: Callable[[object], _Log]) -> None:
+        from models.llama.image import LlamaImage
         from models.llama.overlay import LlamaOverlay
+        from models.readouts import READOUT_VOCAB
 
-        ov = LlamaOverlay(open_weights(path), kv_k=kv_k)
+        g = open_weights(path)
+        ov = LlamaOverlay(g, kv_k=kv_k, image=LlamaImage(g, vocab=READOUT_VOCAB, pairs=False) if readout else None)
         log = attach(ov.op)
         _run_plain(ov, log, lambda x, p, lg: ov.step(x, p, logits=lg), lm=False)
 
@@ -337,6 +344,35 @@ def _gemma(path: str) -> Callable[[Callable[[object], _Log]], None]:
             ov.step(x, e, p, logits=lg)
 
         _run_plain(ov, log, step, lm=False)
+
+    return run
+
+
+def _gemma_mtp(path: str) -> Callable[[Callable[[object], _Log]], None]:
+    """Gemma with its MTP drafter (``assistant_of``: the app's default where its file is): after each model step with
+    logits a draft of 3 steps at the next position (the first from the model's hidden state), the model's steps past
+    the sliding window's first wrap; a reset, then again."""
+    def run(attach: Callable[[object], _Log]) -> None:
+        from models.gemma4.draft import GemmaDraft
+        from models.gemma4.gemma import BATCH
+        from models.gemma4.overlay import GemmaOverlay
+
+        ov = GemmaOverlay(GGUFFile(path), max_positions=4096 + BATCH)
+        drafter = GemmaDraft(ov, GGUFFile(assistant_of(path)))
+        log = attach(ov.op)
+        rng = np.random.default_rng(1)
+        e_shape = (len(ov.layers), ov.cfg.per_layer_dim)
+        ov.load(also=drafter.sizes)
+        drafter.load()
+        for rnd, long in enumerate((600, 40)):
+            for S, p, lg in _steps(long):
+                log.label = f"round {rnd} S={S} p={p} logits={lg}"
+                ov.step(_x(rng, S, ov.H), rng.standard_normal((S, *e_shape)).astype(np.float32), p, logits=lg)
+                for d in range(3) if lg else ():
+                    log.label = f"draft round {rnd} p={p + S} step {d}"
+                    drafter.step(_x(rng, 1, ov.H)[0], _x(rng, 1, ov.H)[0] if d == 0 else None, p + S)
+            ov.reset()
+            drafter.reset()
 
     return run
 
@@ -520,6 +556,24 @@ def _qwen_steps(ov: object, log: _Log, rng: np.random.Generator) -> None:
             ov.accept(n)
             p += n
         ov.reset()
+
+
+def _qwen_readout(path: str) -> Callable[[Callable[[object], _Log]], None]:
+    """A causal qwen35 readout model's steps (a prompt's tokens no chunk takes) on its image: no LM head, its half
+    regions unpaired, no drafter (``Qwen`` of a readout model)."""
+    def run(attach: Callable[[object], _Log]) -> None:
+        from models.qwen35.image import QwenImage
+        from models.qwen35.overlay import QwenOverlay
+        from models.readouts import READOUT_VOCAB
+
+        g = open_weights(path)
+        ov = QwenOverlay(g, max_positions=4096, image=QwenImage(g, mtp=False, vocab=READOUT_VOCAB, pairs=False),
+                         drafts=False)
+        log = attach(ov.op)
+        ov.load()
+        _qwen_steps(ov, log, np.random.default_rng(2))
+
+    return run
 
 
 def _qwen(path: str, *, draft: str | None = None, dflash: str | None = None, spine: bool = False
@@ -748,10 +802,16 @@ APPS: dict[str, tuple[str, Callable[[str], Callable[[Callable[[object], _Log]], 
     "qwen3-0.6B-Q4_1": (qwen3_gguf("0.6B"), lambda p: _llama(p, "hilo")),
     "qwen3-0.6B-PARO": (checkpoint("qwen3-0.6B-paro"), lambda p: _llama(p, "hilo")),  # (a checkpoint directory)
     "qwen3-embedding-4B-Q4_K_M": (qwen3_gguf("embedding-4B"), lambda p: _llama(p, "hilo")),  # (half regions in pairs)
+    "qwen3-embedding-4B-Q4_K_M-readout": (qwen3_gguf("embedding-4B"), lambda p: _llama(p, "hilo", readout=True)),
     "gemma-E4B-Q4_0": (gemma_gguf("Q4_0"), _gemma),
     "gemma-E4B-Q4_0-sequences": (gemma_gguf("Q4_0"), _gemma_sequences),
+    "gemma-E4B-Q4_0-mtp": (gemma_gguf("Q4_0"), _gemma_mtp),
     "qwen-1B-Q4_K_M": (qwen_gguf("Q4_K_M", "1B"), _qwen),
     "kev-4B": (decision_gguf("kev"), _qwen),  # (half regions in pairs, a design of 4 slots)
+    "kev-4B-Q4_K_M": (decision_gguf("kev"), _qwen_readout),
+    "moss-image-text-encoder": (os.path.join(moss_image_dir(), "text_encoder"), _qwen_readout),
+    "qwen-4B-Q4_K_M": (qwen_gguf("Q4_K_M", "4B"), _qwen),
+    "qwen-0.8B-IQ4_NL": (qwen_gguf("IQ4_NL", "0.8B", org="unsloth"), _qwen),
     "qwen-9B-Q4_K_M": (qwen_gguf("Q4_K_M", "9B"), _qwen),
     "qwen3.5-0.8B-PARO": (checkpoint("qwen3.5-0.8B-paro"), _qwen),  # (a checkpoint directory: its inputs rotated)
     "qwen-27B-Q4_K_M": (qwen_gguf("Q4_K_M", "27B"), _qwen),
@@ -763,6 +823,7 @@ APPS: dict[str, tuple[str, Callable[[str], Callable[[Callable[[object], _Log]], 
     "swift-1.5-APEX-mtp": (swift_gguf(), lambda p: _qwen(p, draft="")),
     "qwen-3.8-27B-dflash": (qwen_gguf("Q4_K_M", "3.8-27B"), lambda p: _qwen(p, dflash=qwen_dflash_of(p))),
     "qwen-3.8-27B-dspine": (qwen_gguf("Q4_K_M", "3.8-27B"), lambda p: _qwen(p, dflash=qwen_dspine_of(p), spine=True)),
+    "qwen-3.8-27B-UD-IQ4_XS-dflash": (unsloth_qwen_gguf("UD-IQ4_XS"), lambda p: _qwen(p, dflash=qwen_dflash_of(p))),
     "lfm3-QAD-Q4_0": (lfm3_gguf("QAD-Q4_0"), _lfm),
     "lfm3-Q4_K_M": (lfm3_gguf("Q4_K_M"), _lfm),
     "lfm3-QAD-Q4_0-sequences": (lfm3_gguf("QAD-Q4_0"), _lfm_sequences),
