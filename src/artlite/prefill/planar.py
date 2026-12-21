@@ -3,6 +3,7 @@ pass, blocks of passes, the C columns of each), which GEMM operator a chunk of T
 GemmQd on 1 .. 3 MAC rows) and with how many tokens per MAC row (``planar_gemm``), by estimates of their time
 (``planar_seconds``). The operators themselves: ``gemm.gemm_q`` and ``gemm.gemm_qd``."""
 
+import functools
 import itertools
 from dataclasses import dataclass
 
@@ -91,10 +92,18 @@ def choose_planar_plan(block_rows: list[int], R: int, *, few_passes: bool, T: in
                        tile_bytes: int, kc: int) -> PlanarPlan:
     """``plan_planar`` of a projection of T tokens on K inputs: from T = 256 on the passes have at most 80 rows (96
     tokens per MAC row fit L1: the dequant costs more per weight than the MAC, more tokens per weight pass), or up to
-    128 rows when ``planar_seconds`` estimates them 15% faster."""
+    128 rows when ``planar_seconds`` estimates them 15% faster. Cached: a model's layers ask for the same projections,
+    and each estimate builds operators."""
+    return _choose_planar_plan(tuple(block_rows), R, few_passes=few_passes, T=T, fmt=fmt, K=K, kc_group=kc_group,
+                               tile_bytes=tile_bytes, kc=kc)
+
+
+@functools.cache
+def _choose_planar_plan(block_rows: tuple[int, ...], R: int, *, few_passes: bool, T: int, fmt: str, K: int,
+                        kc_group: int, tile_bytes: int, kc: int) -> PlanarPlan:
     if T < 256:
-        return plan_planar(block_rows, R, few_passes=few_passes, fmt=fmt)
-    plans = [plan_planar(block_rows, R, few_passes=few_passes, n_max=n, fmt=fmt) for n in (80, 128)]
+        return plan_planar(list(block_rows), R, few_passes=few_passes, fmt=fmt)
+    plans = [plan_planar(list(block_rows), R, few_passes=few_passes, n_max=n, fmt=fmt) for n in (80, 128)]
     if plans[1] == plans[0]:
         return plans[0]
 
