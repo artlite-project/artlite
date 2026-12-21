@@ -303,6 +303,9 @@ def _dump_in_processes(session: pytest.Session, out: str) -> None:
     shards = os.path.join(out, "shards")
     shutil.rmtree(shards, ignore_errors=True)
     os.makedirs(shards)
+    for k, chunk in enumerate(chunks):  # (every chunk listed before any starts: a stopped run leaves them all)
+        with open(os.path.join(shards, f"{k}.txt"), "w") as f:
+            f.write("\n".join(chunk) + "\n")
     procs: set[subprocess.Popen] = set()
     low = threading.Event()  # (memory ran short: the processes stopped, the run failed)
 
@@ -313,8 +316,6 @@ def _dump_in_processes(session: pytest.Session, out: str) -> None:
         if low.is_set():
             return 0.0, chunk[0], chunk[-1], 0
         ids_path = os.path.join(shards, f"{k}.txt")
-        with open(ids_path, "w") as f:
-            f.write("\n".join(chunk) + "\n")
         with tempfile.TemporaryFile("w+") as log:  # (a file, not a pipe: no reader thread per process)
             p = subprocess.Popen(_pytest_cmd(chunk, "--dump-designs", out, "--dump-shard", os.path.join(shards, f"{k}.json")),
                                  cwd=str(session.config.rootpath), stdin=subprocess.DEVNULL, stdout=log,
