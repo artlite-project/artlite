@@ -136,6 +136,24 @@ void bind_gguf(nb::module_& m) {
           "and out's address at at multiples of 4096; a file's last read may end past it, those bytes left as they "
           "are).")
       .def(
+          "read_sync",
+          [](artlite::FileReads& self, Array<uint8_t> out, Array<const int64_t, 2> reads) {
+            if (reads.shape(1) != 4) throw artlite::Error("FileReads.read_sync: reads are rows of (file, offset, bytes, at)");
+            std::vector<artlite::FileReads::Read> rs(reads.shape(0));
+            for (size_t i = 0; i < rs.size(); i++) {
+              const int64_t* r = reads.data() + 4 * i;
+              if (r[0] < 0 || r[1] < 0 || r[2] < 0 || r[3] < 0 || size_t(r[3]) > out.shape(0) ||
+                  size_t(r[2]) > out.shape(0) - size_t(r[3]))
+                throw artlite::Error("FileReads.read_sync: a read outside out");
+              rs[i] = {uint32_t(r[0]), uint64_t(r[1]), size_t(r[2]), out.data() + r[3]};
+            }
+            nb::gil_scoped_release release;
+            self.read_sync(rs);
+          },
+          "out"_a.noconvert(), "reads"_a,
+          "The reads of read on the calling thread alone (no worker threads: a small batch's reads, where the hand-over "
+          "costs more than the reads). Same reads, requirements and errors as read.")
+      .def(
           "read_rows",
           [](artlite::FileReads& self, uint32_t file, uint64_t base, uint64_t stride, Array<const int32_t> rows,
              Array<uint8_t, 2> out) {

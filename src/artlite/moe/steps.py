@@ -86,6 +86,7 @@ class MoeOverlay(Protocol):
     part_col: int
     inp: dict
     expert_pool: Any
+    les: dict[int, int] | None  # (LES: per MoE layer its column 0's LES region in ACT; XB bytes a column; None: off)
 
     def _weights(self, seq: Sequence, phase: tuple[int, str], gi: int) -> None: ...
 
@@ -146,6 +147,9 @@ class MoeTransfers:
             tpl = np.concatenate([mg, mp.groups(dn, 0, S, slots=ov.SLOTS)[0].meta]).view(np.uint8)
             for c in range(COLS):  # (the expert object's payload: the gate / up and down templates)
                 out.append((ov.cp[L] + c * (cpb + XB) + cpb, tpl))
+            if getattr(ov, "les", None) is not None:  # (LES: the missing pass's object its own region)
+                for c in range(COLS):
+                    out.append((ov.les[L] + c * XB + 4 * MR.tpl_at(ov.SLOTS), tpl))
             if rot is not None:
                 out += [(rot[L] + c * XB, ov.comb_meta(L, S).view(np.uint8)) for c in range(COLS)]
         if rot is None:
@@ -217,6 +221,10 @@ class MoeTransfers:
                 cp = ov.cp[L] + c * (cpb + XB)
                 seq.fill("X", c, dev.address("ACT", cp), 4 * MR.PACKET_WORDS, packet=False, acquire=(MR.LOCK_CP, 1))
                 seq.device_task("A", c)
+        les = cut and getattr(ov, "les", None) is not None  # (LES: the routing cut split the layer's experts into the
+        # resident and the missing pass; two parts: the resident pass (sdown, the resident object, its marker object
+        # drained: the sync waits for the resident experts), then the missing pass (the host packs the misses meanwhile),
+        # the partials and the combine)
         ov._weights(seq, (L, "sdown"), 0)
         rg = ov.inp[(L, "sdown")][0]
         if 2 * ov.cfg.shared_ffn == ov.image.kc:  # (its x [h | h]: h's input objects twice)
@@ -236,10 +244,39 @@ class MoeTransfers:
         for c in range(COLS):  # (the expert object; 8 slots: then the second control task, after the first chain)
             cp = ov.cp[L] + c * (cpb + XB)
             seq.fill("X", c, dev.address("ACT", cp + 4 * MR.rbuf_meta(ov.SLOTS)), XB)
-            if s8:
+            if s8 and not les:
                 seq.fill("X", c, dev.address("ACT", cp + 4 * MR.TASK2_AT), 4 * MR.PACKET_WORDS, packet=False,
                          acquire=(MR.LOCK_CH, 1))
                 seq.device_task("A", c)
+            if les and s8:  # (LES: the resident pass's packets: its chain 0's task the cut block's; chain 1's here)
+                seq.fill("X", c, dev.address("ACT", cp + 4 * MR.TASK2_AT), 4 * MR.PACKET_WORDS, packet=False,
+                         acquire=(MR.LOCK_CH, 1))
+                seq.device_task("A", c)
+        if les:  # (the resident pass's marker: one C object a column, drained into the layer's LES region's marker: the
+            # sync waits for it, the resident experts are through; then the pack cut)
+            for c in range(COLS):
+                seq.drain("C", c, dev.address("ACT", ov.les[L] + c * XB + MR.les_mark(ov.SLOTS)), 128)
+            seq.sync()
+            for c in range(COLS):
+                seq.device_done("A", c)
+            seq.cut()  # (the pack cut: ``Cuts.pack_les``, the misses' packs)
+            for c in range(COLS):
+                MR.control_route(seq.txn, c)
+                seq.txn.write32(txn.tile_address(c, 0, txn.SHIM_LOCK0 + 16 * MR.LOCK_CP), 1)
+                seq.txn.write32(txn.tile_address(c, 0, txn.SHIM_LOCK0 + 16 * MR.LOCK_DONE), 0)
+                seq.txn.write32(txn.tile_address(c, 0, txn.SHIM_LOCK0 + 16 * MR.LOCK_CH), 0)
+            for c in range(COLS):  # (the missing pass: its packets (the LES region's, the host's at the routing cut; the
+                # fill acquires LOCK_CP: the cut's lock) and metadata object, the array's tasks on A; 8 slots: its second
+                # chain's task acquires LOCK_CH)
+                lesc = ov.les[L] + c * XB
+                seq.fill("X", c, dev.address("ACT", lesc + 4 * MR.les_pk_word(ov.SLOTS)), 4 * MR.PACKET_WORDS,
+                         packet=False, acquire=(MR.LOCK_CP, 1))
+                seq.device_task("A", c)
+                seq.fill("X", c, dev.address("ACT", lesc), XB)
+                if s8:
+                    seq.fill("X", c, dev.address("ACT", lesc + 4 * (MR.les_pk_word(ov.SLOTS) + MR.TASK2_AT)),
+                             4 * MR.PACKET_WORDS, packet=False, acquire=(MR.LOCK_CH, 1))
+                    seq.device_task("A", c)
         for c in range(COLS):  # (the array's packets are through: later host pushes on A keep their order)
             lock = txn.tile_address(c, 0, txn.SHIM_LOCK0 + 16 * MR.LOCK_DONE)
             seq.txn.maskpoll32(lock, 1, 0x3F)

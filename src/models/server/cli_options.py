@@ -91,6 +91,11 @@ def arg_parser(*, env: bool = True) -> argparse.ArgumentParser:
                      "default: all where the free memory holds them, else the most it holds; 0: all): the others are "
                      "packed from the model file when a token routes to them, with less memory and slower prompts and "
                      "steps (no drafter, one sequence)")
+    gen.add_argument("--moe-sidecar", metavar="MANIFEST", help="with an expert pool: a packed expert sidecar's JSON manifest")
+    gen.add_argument("--moe-direct", action="store_true", help="with --moe-sidecar: read entries with O_DIRECT")
+    gen.add_argument("--moe-sidecar-drop", action="store_true", help="with --moe-sidecar: DONTNEED each buffered entry's pages")
+    gen.add_argument("--moe-sidecar-nocrc", action="store_true", help="with --moe-sidecar: skip the per-entry CRC32")
+    gen.add_argument("--moe-les", action="store_true", help="with an expert pool: lookahead expert scheduling (two passes)")
     gen.add_argument("--temp", type=float, help="sampling temperature (default: the model's; 0: greedy)")
     gen.add_argument("--top-k", type=int, help="sample among the k most likely tokens (default: the model's)")
     gen.add_argument("--top-p", type=float, help="nucleus sampling threshold (default: the model's)")

@@ -87,6 +87,48 @@ def plan_layout(units: int, slots: int = 4) -> tuple[int, int, int]:
     return subs, subs + 32, subs + 32 + 64
 
 
+# (LES) The expert object's metadata word M_LES (``protocol.M_LES``: at word 63) is the pass: 0 the whole layer's
+# experts (the single-pass path), 1 the resident pass, 2 the missing pass (``moe.steps``: the host splits the routing's
+# items into the two passes and writes each pass's metadata and packets into its own region, ``moe.pool``). The two
+# passes' metadata objects are the same layout as the routing's expert object: metadata (64 words), items (96 words, a
+# design of 8 slots: 25 of a design of 4, inside the metadata), templates (2 META words). The missing pass's object is
+# its own region (``moe.steps``' ``les``: XB bytes a column), its metadata at its start and its packets past its
+# templates.
+LES_OFF = 63  # (M_LES's word in an expert object's metadata)
+META_WORDS = 64  # (protocol.META)
+
+
+def item_at(slots: int) -> int:
+    """The items' first word in an expert object's metadata: the payload's first for a design of 8 slots, M_ITEM
+    (25) inside the metadata for one of 4."""
+    return META_WORDS if slots == 8 else 25
+
+
+def tpl_at(slots: int) -> int:
+    """The gate / up and down templates' first word: after the items (a design of 8 slots), else after the metadata."""
+    return META_WORDS + 96 if slots == 8 else META_WORDS
+
+
+def les_meta_words(slots: int) -> int:
+    """A LES pass's metadata and items: the words from an expert object's start up to its templates."""
+    return tpl_at(slots)
+
+
+def les_pk_word(slots: int) -> int:
+    """The missing pass's packets' first word in its column's LES region: past the metadata, items and templates."""
+    return tpl_at(slots) + 2 * META_WORDS
+
+
+def les_pk_len(slots: int) -> int:
+    """A pass's packets' words (``packet_words``): a design of 8 slots' two tasks, else one."""
+    return TASK2_AT + PACKET_WORDS if slots == 8 else PACKET_WORDS
+
+
+def les_mark(slots: int) -> int:
+    """The resident pass's marker drain's byte offset in a column's LES region: past its packets."""
+    return -(-(4 * (les_pk_word(slots) + les_pk_len(slots) + 8)) // 64) * 64
+
+
 # the control packets' route on a shim's MM2S1 (stream-switch slave South 7; aiecc: slot 0, the X objects' id -> a low
 # arbiter -> North, the packet flows through the shim's switch on arbiters from 0 up, msels from 0 up; its control-packet
 # overlay: arbiter 5): slot 1 (CID) -> arbiter 4, msel 3 -> master Tile_Ctrl, packet mode, the header kept (AM029 PL_MODULE
@@ -228,6 +270,60 @@ def packet_words(items: list[tuple[int, int, int]], *, base: int, stride: int, a
         task += [sh, _ctl(txn.SHIM_LOCK0 + 16 * LOCK_DONE, 1), 1] if push and done else [sh, _ctl(lk, 1), 0]
         assert len(task) == PACKET_WORDS
         out += task + [0] * ((TASK2_AT - PACKET_WORDS) if k + 1 < chains else 0)
+    return np.array(out, np.uint32)
+
+
+def les_templates(slots: int) -> tuple[np.ndarray, np.ndarray]:
+    """(the static template of a pass's packets (``les_pk_len`` words: the headers, the BDs' constant words, the
+    chains' links zero; ``moe.pool``'s native cut patches the dynamic words), the empty pass's packets (``les_empty``))."""
+    return _les_pos(slots)[2], les_empty(slots)
+
+
+_LES_POS: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+
+
+def _les_pos(slots: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(the positions of the BDs' dynamic words w0, w1, w2, w7 and of w4, w5 (per item index), the tail's positions, the
+    template) of a pass's packets: (mi,), ... and (chains, 4) for the tails)."""
+    if slots not in _LES_POS:
+        chains, mi = (2 if slots == 8 else 1), max_items(slots)
+        t = np.zeros(les_pk_len(slots), np.uint32)
+        sh = parity(CID)
+        pos = np.array([12 * (i % MAX_ITEMS) + ((i // MAX_ITEMS) * TASK2_AT if chains == 2 else 0)
+                        for i in range(mi)], np.int64)  # (mi,): the BD blocks' first words
+        for i in range(mi):
+            b = int(pos[i])
+            reg = txn.SHIM_BD0 + txn.BD_BYTES * EXPERT_BDS[i % MAX_ITEMS]
+            t[b], t[b + 1], t[b + 5] = sh, _ctl(reg, 4), 0
+            t[b + 6], t[b + 7] = sh, _ctl(reg + 16, 4)
+            t[b + 10] = 0
+        tails = np.array([[((k * TASK2_AT) if chains == 2 else 0) + 12 * MAX_ITEMS for k in range(chains)]], np.int64).reshape(-1)
+        for tt in tails:
+            t[tt], t[tt + 3] = sh, sh
+        _LES_POS[slots] = (pos, tails, t)
+    return _LES_POS[slots]
+
+
+def les_empty(slots: int) -> np.ndarray:
+    """A LES pass's packets of no items: the tasks that pass the shim locks on (a design of 8 slots: the first task
+    writes LOCK_CH and LOCK_DONE (1), the second's fill acquires LOCK_CH), writing LOCK_CP (0) in place of the pushes:
+    no BD is written and none pushed (``packet_words``' words of such a task: the LOCK_CP, 0 pairs)."""
+    sh = parity(CID)
+    w = [sh, _ctl(txn.SHIM_LOCK0 + 16 * LOCK_CP, 1), 0]
+    lkcp = list(w)
+
+    def ctl(lock: int) -> list[int]:
+        return [sh, _ctl(txn.SHIM_LOCK0 + 16 * lock, 1), 1]
+
+    out: list[int] = []
+    if slots == 8:
+        out += ctl(LOCK_CH) + ctl(LOCK_DONE)
+        out += lkcp * (22 - 2)  # (a task's 66 words: 22 3-word writes)
+        out += [0] * (TASK2_AT - PACKET_WORDS)
+        out += lkcp * 22
+    else:
+        out += ctl(LOCK_DONE) + lkcp * 21
+    assert len(out) == les_pk_len(slots)
     return np.array(out, np.uint32)
 
 

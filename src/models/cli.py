@@ -134,6 +134,21 @@ def arg_parser() -> argparse.ArgumentParser:
                    "default: all where the free memory holds them, else the most it holds; 0: all): the others are "
                    "packed from the model file when a token routes to them, with less memory and slower prompts and "
                    "steps (one sequence)")
+    p.add_argument("--moe-sidecar", metavar="MANIFEST",
+                   help="with an expert pool: a packed expert sidecar's JSON manifest (`models.moe_sidecar build`): "
+                   "the experts it holds are read from its binary (slot runs) instead of the model file; checked "
+                   "against the image and the model's files at load")
+    p.add_argument("--moe-direct", action="store_true",
+                   help="with --moe-sidecar: read the sidecar's entries with O_DIRECT (4096-byte aligned staging "
+                   "buffer; falls back to buffered pread and latches if the filesystem refuses it); default: off")
+    p.add_argument("--moe-sidecar-drop", action="store_true",
+                   help="with --moe-sidecar (buffered pread): POSIX_FADV_DONTNEED each entry's pages after reading "
+                   "it, so a large sidecar does not fill the page cache")
+    p.add_argument("--moe-sidecar-nocrc", action="store_true",
+                   help="with --moe-sidecar: skip the per-entry CRC32 (trust a sidecar verified offline; faster)")
+    p.add_argument("--moe-les", action="store_true",
+                   help="with an expert pool: lookahead expert scheduling (two passes: the resident experts on the NPU "
+                        "while the misses pack; a design of 8 slots)")
     vis = p.add_argument_group("images in the prompt (Qwen3.5 / 3.6 / 3.8, MiniCPM-V 4.7, LFM3-VL)")
     vis.add_argument("--mmproj", type=model_path, help="the vision or speech encoder's GGUF file (mmproj-*.gguf), or a checkpoint directory (its vision tower)")
     vis.add_argument("--image", action="append", default=[],
@@ -441,7 +456,9 @@ def main(argv: list[str] | None = None) -> None:
     t0 = time.perf_counter()
     options = {"kv_k": args.kv_k, "mmproj": args.mmproj, "max_slices": args.max_slices,
                "image_min_tokens": args.image_min_tokens, "image_max_tokens": args.image_max_tokens,
-               "moe_slots": args.moe_slots, **spec_options(args)}
+               "moe_slots": args.moe_slots, "moe_sidecar": args.moe_sidecar, "moe_direct": args.moe_direct,
+               "moe_sidecar_drop": args.moe_sidecar_drop, "moe_sidecar_nocrc": args.moe_sidecar_nocrc,
+               "moe_les": args.moe_les, **spec_options(args)}
     options = {k: v for k, v in options.items() if v is not None}  # (``open_model``'s)
     variables = {k: v for k, v in args.chat_template_kwargs.items() if k not in TEMPLATE_RESERVED} | \
         ({} if args.reasoning_effort == "default" else {"reasoning_effort": args.reasoning_effort})

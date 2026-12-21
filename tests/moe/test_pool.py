@@ -33,8 +33,10 @@ class Recorded(P.ExpertPool):
         slabs = [SimpleNamespace(layer=L, cols=2 * E, offset=i * 2 * C * STRIDE, col_stride=STRIDE,
                                  blocks=[SimpleNamespace(tensors=(f"blk.{L}.ffn_gate_up_exps.weight",))])
                  for i, L in enumerate(layers)]
+        regions = {("exp_gu", L): SimpleNamespace(n_rt=3, n_kc=1) for L in layers} \
+            | {("exp_down", L): SimpleNamespace(n_rt=2, n_kc=1) for L in layers}
         image = SimpleNamespace(pool=C, slabs=slabs, staging=2 * (E - C), staging_at=len(layers) * 2 * C * STRIDE,
-                                run_bytes=2 * STRIDE)
+                                run_bytes=2 * STRIDE, _index={}, region=lambda L, name: regions[(name, L)])
         super().__init__(image, GGUFFile.__new__(GGUFFile), np.zeros(0, np.uint8), BASE, direct=False)
         self.done: list[tuple[int, list[tuple[int, int]]]] = []
         self.copied: list[list[tuple[int, int, int]]] = []
@@ -350,3 +352,241 @@ def test_direct_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     for mode, want in (("1", (True, True)), ("0", (False, False))):
         monkeypatch.setenv("ARTLITE_DIRECT_IO", mode)
         assert P.direct_reads(pooled, g) == want
+
+
+@pytest.mark.parametrize("slots", [4, 8])
+def test_cuts_les(slots: int) -> None:
+    """LES's cuts: the routing cut serves the layer's experts and splits the routing's items into the resident and the
+    missing pass (each pass's metadata: its items in the routing's order, M_NT / M_NTH, M_LES 1 and 2; the resident
+    pass's packets in the routing's objects, the missing pass's in the layer's LES region; every BD's address the
+    expert's slot's run); the pack cut packs the misses into their slots. A pass of no items is its sentinel."""
+    from artlite.decode import protocol as M
+    from artlite.moe import steps
+
+    E, C = 64, 24
+    pool = Recorded(C=C, E=E, layers=(0, 3))
+    pitch = steps.cp_bytes(slots) + 4352  # (a column's routing objects and expert object: the overlay's pitch)
+    base_at = 4096
+    cp = {L: base_at + i * (COLS * pitch + COLS * 4352 + 1024) for i, L in enumerate(pool.layers)}
+    les = {L: cp[L] + COLS * pitch for L in pool.layers}
+    size = cp[3] + COLS * pitch + COLS * 4352 + 1024
+    act = np.zeros(size, np.uint8)
+    dev = SimpleNamespace(act=act)
+    dev.view = lambda name: act
+    dev.flush_lines = lambda name, offs: None
+    dev.fetch = lambda name, *a: None
+    cuts = P.Cuts(pool, dev, cp, pitch, slots, les=les, a_chain=4 if slots == 8 else 1, a_packet=3)
+    words = act.view(np.uint32)
+    U = [40, 3, 17, 60, 8, 21, 33, 50, 12]
+    items = [[(U[c], 0, 1)] for c in range(COLS)]
+    items[0].append((U[-1], 0, 0))
+    items[1].append((U[-1], 1, 1))
+    if slots == 8:
+        items[2] += [(e, 0, 1) for e in (1, 2, 4, 5, 6)]
+    used = sorted({e for c in items for e, _, _ in c})
+    pbm, mw = steps.MR.rbuf_meta(slots), steps.MR.les_meta_words(slots)
+    ia, iw, ta = steps.MR.item_at(slots), steps.MR.item_words(slots), steps.MR.tpl_at(slots)
+
+    mw = steps.MR.les_meta_words(slots)
+
+    def em_of(c: int, L: int) -> np.ndarray:
+        m = np.zeros(mw, np.int32)
+        m[0], m[1], m[24] = 1 << 5 | 1 << 21, C, len(items[c])  # (F_MAIN | F_EXPERT, M_NS, M_NITEM)
+        m[M.M_RTGU], m[M.M_RTDN] = 3, 2  # (per = 5 A objects an item's half)
+        for i, (e, h0, h1) in enumerate(items[c]):
+            m[ia + iw * i] = e | h0 << 8 | h1 << 9
+            for s in range(min(4, slots)):
+                m[ia + iw * i + 1 + s] = np.float32(0.5).view(np.int32)
+        m[M.M_NT] = sum((h1 - h0 + 1) * 5 for _, h0, h1 in items[c])
+        m[M.M_NTH] = 0
+        return m
+
+    # (the place of the expert object's metadata in a column's routing objects: cp + XB + 4 * rbuf_meta)
+    def em_at(L: int, c: int) -> int:
+        return (cut_at(L, c) + 4 * pbm) // 4
+
+    def cut_at(L: int, c: int) -> int:
+        return cp[L] + c * pitch
+
+    # (the routing's metadata, written where the NPU's drain put it; the LES region's templates: the host's)
+    for L in pool.layers:
+        for c in range(COLS):
+            a = (cut_at(L, c) + 4 * pbm) // 4
+            words[a:a + mw] = em_of(c, L)
+            la = (les[L] + c * 4352) // 4
+            words[la:la + mw] = 0
+            words[la + ta:la + ta + 2 * steps.META] = 7  # (the host's template words: kept)
+    L = 3
+    base = BASE + pool.first[L].offset
+    items_all = [a for a in items]
+    # (the pool before the cut: the first used[-2] experts resident (their slots, id order), the last two missing)
+    slot = {e: s for s, e in enumerate(used)}
+    resident = set(used[:-2])
+    for e in resident:
+        pool.slot[L][e] = slot[e]
+        pool.expert[L][slot[e]] = e
+        pool.last[L][slot[e]] = 1
+    pool.clock = 1
+    cuts.begin()  # (the probe words zeroed, as before a step)
+    for c in range(COLS):
+        pk = MR.packet_words(items_all[c], base=base, stride=STRIDE, a_packet=3, slots=slots)
+        at = cut_at(L, c) // 4
+        words[at:at + pk.size] = pk
+    cuts.cut(2)  # (cut 2 k = the routing cut of layer k, cut 2 k + 1 its pack cut: layers [0, 3])
+    assert cuts._les_events == [("routing", L)]
+    assert pool.done == [] and pool.misses == len(used) - len(resident) and pool.uses == len(used)
+    assert all(pool.slot[L][e] == slot[e] for e in used)
+    per = 5
+    for c in range(COLS):
+        a = em_at(L, c)
+        res = words[a:a + mw].astype(np.int32)
+        la = (les[L] + c * 4352) // 4
+        mis = words[la:la + mw].astype(np.int32)
+        ritems = [it for it in items_all[c] if it[0] in resident]
+        mitems = [it for it in items_all[c] if it[0] not in resident]
+        assert res[M.M_LES] == 1 and mis[M.M_LES] == (2 if ritems else 0), c
+        assert res[M.M_NITEM] == len(ritems) and mis[M.M_NITEM] == len(mitems), c
+        assert res[M.M_NT] == sum((h1 - h0 + 1) * per for _, h0, h1 in ritems)
+        assert mis[M.M_NT] == sum((h1 - h0 + 1) * per for _, h0, h1 in mitems)
+        assert words[la + ta:la + ta + 2 * steps.META].view(np.int32).tolist() == [7] * (2 * steps.META)
+        for k, (e, h0, h1) in enumerate(ritems):
+            assert res[ia + iw * k] == e | h0 << 8 | h1 << 9
+            assert res[ia + iw * k + 1:ia + iw * k + 1 + min(4, slots)].view(np.float32).tolist() == [0.5] * min(4, slots)
+        for k, (e, h0, h1) in enumerate(mitems):
+            assert mis[ia + iw * k] & 255 == e
+        # (the packets: the resident pass's in the routing region, the missing pass's in the LES region)
+        want_r = MR.packet_words([(slot[e], h0, h1) for e, h0, h1 in ritems], base=base, stride=STRIDE, a_packet=3,
+                                 slots=slots) if ritems else MR.les_empty(slots)
+        want_m = MR.packet_words([(slot[e], h0, h1) for e, h0, h1 in mitems], base=base, stride=STRIDE, a_packet=3,
+                                 slots=slots) if mitems else MR.les_empty(slots)
+        pk = (cut_at(L, c)) // 4
+        assert np.array_equal(words[pk:pk + want_r.size], want_r), c
+        pklen = steps.MR.les_pk_len(slots)
+        assert np.array_equal(words[la + steps.MR.les_pk_word(slots):la + steps.MR.les_pk_word(slots) + pklen],
+                              want_m[:pklen]), c
+    assert pool.done == []
+    cuts.cut(3)  # (the pack cut of layer 3: the misses packed into their slots)
+    assert cuts._les_events[-1] == ("pack", L)
+    assert pool.done == [(L, [(e, pool.slot_at(L, slot[e])) for e in used if e not in resident])]  # (the misses in id order)
+
+
+def test_cuts_les_all_resident() -> None:
+    """LES's routing cut with every expert resident and one with none: the passes' sentinels."""
+    E, C = 16, 16
+    pool = Recorded(C=C, E=E, layers=(0,))
+    slots = 4
+    from artlite.decode import protocol as M
+    from artlite.moe import steps
+
+    pitch = steps.cp_bytes(slots) + 4352
+    cp = {0: 4096}
+    les = {0: cp[0] + COLS * pitch}
+    act = np.zeros(les[0] + COLS * 4352 + 1024, np.uint8)
+    dev = SimpleNamespace(act=act)
+    dev.view = lambda name: act
+    dev.flush_lines = lambda name, offs: None
+    dev.fetch = lambda name, *a: None
+    cuts = P.Cuts(pool, dev, cp, pitch, slots, les=les)
+    # (every expert resident: prewarm the slots with the experts the routing uses)
+    ids = list(range(8))
+    pool.slot[0][:] = -1
+    pool.expert[0][:] = -1
+    pool.slot[0][ids] = np.arange(len(ids))
+    pool.expert[0][np.arange(len(ids))] = ids
+    words = act.view(np.uint32)
+    pbm, ia = steps.MR.rbuf_meta(slots), steps.MR.item_at(slots)
+    mw = steps.MR.les_meta_words(slots)
+    items = [[(ids[c], 0, 1)] for c in range(COLS)]
+    cuts.begin()
+    for c in range(COLS):
+        a = (cp[0] + c * pitch + 4 * pbm) // 4
+        m = np.zeros(mw, np.int32)
+        m[0], m[1], m[24] = 1 << 5 | 1 << 21, C, 1
+        m[M.M_RTGU], m[M.M_RTDN] = 3, 2
+        m[ia] = ids[c] | 1 << 9
+        m[M.M_NT] = 2 * 5
+        words[a:a + mw] = m
+        pk = MR.packet_words(items[c], base=BASE, stride=STRIDE, a_packet=3, slots=slots)
+        words[(cp[0] + c * pitch) // 4:(cp[0] + c * pitch) // 4 + pk.size] = pk
+    cuts.cut(0)  # (the routing cut: every item resident)
+    la = (les[0] + 0) // 4
+    assert words[la + M.M_LES] == 2 and words[la + M.M_NITEM] == 0
+    assert np.array_equal(words[la + steps.MR.les_pk_word(slots):la + steps.MR.les_pk_word(slots) + steps.MR.les_pk_len(slots)],
+                          MR.les_empty(slots))
+    a = (cp[0] + 0 * pitch + 4 * pbm) // 4
+    assert words[a + M.M_LES] == 1 and words[a + M.M_NITEM] == 1
+    assert sorted(pool.done) == [] and pool.misses == 0
+    cuts.cut(1)
+    assert pool.done == []
+
+
+def test_cuts_les_async_pack_waits() -> None:
+    """LES async: the routing cut submits the misses' pack (the shared buffer copied: the next cut's serve overwrites
+    it), the pack cut waits for it (the missing pass is dispatched after: the run's output is then deterministic). A
+    fake executor runs the job only at the future's ``result()``: nothing is packed at the routing cut, everything at
+    the pack cut."""
+    E, C = 16, 16
+    pool = Recorded(C=C, E=E, layers=(0,))
+    slots = 4
+    from artlite.decode import protocol as M
+    from artlite.moe import steps
+
+    pitch = steps.cp_bytes(slots) + 4352
+    cp = {0: 4096}
+    les = {0: cp[0] + COLS * pitch}
+    act = np.zeros(les[0] + COLS * 4352 + 1024, np.uint8)
+    dev = SimpleNamespace(act=act)
+    dev.view = lambda name: act
+    dev.flush_lines = lambda name, offs: None
+    dev.fetch = lambda name, *a: None
+    cuts = P.Cuts(pool, dev, cp, pitch, slots, les=les)
+    cuts._les_async = True  # (the sidecar path's: forced here; the fake executor below is the worker)
+
+    from collections.abc import Callable
+
+    class Fut:
+        def __init__(self, fn: Callable[[], object]) -> None:
+            self.fn, self.ran, self.val = fn, False, None
+
+        def result(self):
+            if not self.ran:
+                self.val = self.fn()
+                self.ran = True
+            return self.val
+
+    class Deferred:
+        """An executor whose job runs in ``result()`` (never at ``submit``)."""
+
+        def __init__(self) -> None:
+            self.jobs = []
+
+        def submit(self, fn: Callable[[], object]) -> Fut:
+            fut = Fut(fn)
+            self.jobs.append(fut)
+            return fut
+
+    cuts._pack_exec = Deferred()
+    words = act.view(np.uint32)
+    pbm, ia = steps.MR.rbuf_meta(slots), steps.MR.item_at(slots)
+    mw = steps.MR.les_meta_words(slots)
+    items = [[(0, 0, 1)] for _ in range(COLS)]  # (expert 0: the miss; serve puts it into a slot)
+    cuts.begin()
+    for c in range(COLS):
+        a = (cp[0] + c * pitch + 4 * pbm) // 4
+        m = np.zeros(mw, np.int32)
+        m[0], m[1], m[24] = 1 << 5 | 1 << 21, C, 1
+        m[M.M_RTGU], m[M.M_RTDN] = 3, 2
+        m[ia] = 0 | 1 << 9
+        m[M.M_NT] = 2 * 5
+        words[a:a + mw] = m
+        pk = MR.packet_words(items[c], base=BASE, stride=STRIDE, a_packet=3, slots=slots)
+        words[(cp[0] + c * pitch) // 4:(cp[0] + c * pitch) // 4 + pk.size] = pk
+    cuts.cut(0)  # (the routing cut: the miss submitted, not packed)
+    assert pool.done == [] and len(cuts._pack_exec.jobs) == 1 and cuts._pack_fut is not None
+    assert cuts.les_m[0] == 1
+    pool.missed[:] = -1  # (the next likely cut's serve would overwrite the shared buffer; ours was copied)
+    cuts.cut(1)  # (the pack cut: the job run and waited for before returning)
+    assert cuts._pack_fut is None and cuts._pack_exec.jobs[0].ran
+    slot = int(pool.slot[0][0])
+    assert pool.done == [(0, [(0, pool.slot_at(0, slot))])]
+    assert pool.misses == 1 and pool.uses == 1

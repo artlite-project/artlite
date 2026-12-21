@@ -115,6 +115,11 @@ def arg_parser() -> argparse.ArgumentParser:
                    "default: all where the free memory holds them, else the most it holds; 0: all): the others are "
                    "packed from the model file when a token routes to them, with less memory and slower prompts and "
                    "steps (one sequence)")
+    p.add_argument("--moe-sidecar", metavar="MANIFEST", help="with an expert pool: a packed expert sidecar's JSON manifest")
+    p.add_argument("--moe-direct", action="store_true", help="with --moe-sidecar: read entries with O_DIRECT")
+    p.add_argument("--moe-sidecar-drop", action="store_true", help="with --moe-sidecar: DONTNEED each buffered entry's pages")
+    p.add_argument("--moe-sidecar-nocrc", action="store_true", help="with --moe-sidecar: skip the per-entry CRC32")
+    p.add_argument("--moe-les", action="store_true", help="with an expert pool: lookahead expert scheduling (two passes)")
     return p
 
 

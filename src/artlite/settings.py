@@ -222,6 +222,22 @@ PLAN_SINK = _declare(
     "(set with ``ARTLITE_PLANNING``)", _text(""))
 
 # Runtime
+LES_TRACE = _declare(
+    "LES_TRACE", "path", "", "the LES decode's phase trace: a JSONL file (one event a line: t perf_counter, e the event: "
+    "step_begin, cut_begin/cut_end, routing (poll_s/work_s of the native split), pack_submit/pack_done, pack_wait, "
+    "dispatch, final_wait_begin/end); empty: no trace", _text(""))
+LES_SERIAL = _declare(
+    "LES_SERIAL", "flag", OFF, "diagnosis only: the LES decode's parts waited for one by one (``dispatch_wait`` after "
+    "each: the trace's ``part_wait`` events name each part's own NPU time; not for timing)", _on_when_one)
+MOE_NATIVE_BATCH = _declare(
+    "MOE_NATIVE_BATCH", "flag", ON, "the MoE sidecar's direct-to-slot reads go as one native ``_native.FileReads`` "
+    "batch per pack (O_DIRECT straight into the aligned slot BO, one sfence); off: the Python thread pool of "
+    "``SidecarReader.read_into_direct``", _off_when_zero)
+MOE_NATIVE_SYNC_MB = _declare(
+    "MOE_NATIVE_SYNC_MB", "int", "0", "the largest native direct batch (MB) the MoE sidecar reads on the calling "
+    "thread (``FileReads.read_sync``: no worker wake-up); 0 (the default): every batch over the threads "
+    "(``FileReads.read``). Measured on the Qwen4 sidecar: the sync path is 50-70% slower on decode packs (the "
+    "threads overlap an expert's 1 MB pieces), kept for experiments", _integer("ARTLITE_MOE_NATIVE_SYNC_MB", 0))
 VERIFY_TXN = _declare(
     "VERIFY_TXN", "flag", OFF, "check every host-built transaction where it is built or loaded (``txn.verify``: "
     "AxQoS 0, valid BDs, token controllers, the shim channels' queues; the tests turn it on)", _on_when_one)

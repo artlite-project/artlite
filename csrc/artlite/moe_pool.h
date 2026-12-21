@@ -31,4 +31,25 @@ std::pair<int64_t, int64_t> pool_cut(uint32_t* words, const int64_t* probe, size
                                      size_t n_bd, uint64_t base, int64_t stride, const PoolSlots& s, int64_t clock,
                                      int64_t* miss, double timeout_s);
 
+/// A decode step's LES routing cut (``moe.pool.Cuts.cut_les``): the routing's packets awaited (the probe words of
+/// ``words``; at most ``timeout_s``), the routed experts served (``pool_serve``: the misses in ``miss``), the column's
+/// items split into the resident and the missing pass (each pass's metadata: the resident over the routing's at
+/// ``em_at``, the missing into the layer's LES region at ``les_at``; the pass's packets from ``tpl`` (``pk_len`` words)
+/// with each item's BD words patched; a pass of no items ``empty_tpl``); ``counts[0]`` the routed experts' count.
+/// Returns the misses. ``meta_w``: the metadata's words from the object's start to the templates (``tpl_at``); the
+/// items at ``items_at``, ``item_words`` words each; ``m_flags``, ``m_nitem``, ``m_nt``, ``m_nth``, ``les_word`` and
+/// ``les_flag``: the metadata's words; the shim BD words' constants: ``bd_first`` (the first BD's index), ``bd_step``
+/// (its increment), ``bd_use_next``, ``bd_valid``, ``bd_w4``, ``bd_w5``, ``rel_ch``; the control words ``ctl_push``,
+/// ``ctl_done``, ``ctl_lkcp``; ``max_items`` (a chain's items) and ``task2_at`` (the second chain's first word; 0: one);
+/// ``a_chain``, ``per`` (a half's A objects): the passes' M_NTH.
+int64_t pool_cut_les(uint32_t* words, const int64_t* probe, size_t n_probe, const int64_t* em_at, const int64_t* les_at,
+                     const int64_t* pk_at, size_t n_cols, uint64_t base, int64_t stride, PoolSlots s, int64_t clock,
+                     int64_t* miss, int64_t* counts, int64_t meta_w, int64_t items_at, int64_t item_words,
+                     int64_t n_items, int64_t m_flags, int64_t m_nitem, int64_t m_nt, int64_t m_nth, int64_t les_word,
+                     int64_t les_flag, int64_t tpl_at, int64_t pk_len, int64_t les_pk_word, const uint32_t* tpl,
+                     const uint32_t* empty_tpl, int64_t max_items, int64_t task2_at, int64_t a_chain, int64_t per,
+                     int64_t a_packet_bits, const int64_t* bd_ids, int64_t n_bd, int64_t bd_use_next, int64_t bd_valid,
+                     int64_t bd_w4, int64_t bd_w5, uint32_t rel_ch, uint32_t ctl_push, uint32_t ctl_done,
+                     uint32_t ctl_lkcp, double timeout_s, double* times);
+
 }  // namespace artlite

@@ -41,6 +41,12 @@ class FileReads {
   /// of its file but for the last bytes of its last page).
   void read(std::span<const Read> reads);
 
+  /// The same reads on the calling thread alone: no worker wake-up, no notification, no wait (a decode step's small
+  /// batch of an expert pool: a few experts, where the threads' hand-over costs more than the reads). The caller's
+  /// thread does every piece in turn. Same requirements and errors as read(); safe beside other calls to read (the
+  /// run lock waits for a running batch), but not for concurrent read_sync calls.
+  void read_sync(std::span<const Read> reads);
+
   /// Rows `rows[0 .. n)` of `row_bytes` each, at file offset base + row * stride of file `file`, into out (n x
   /// row_bytes), buffered reads only (a direct read per row would read a page for a few bytes): Qwen4's n-gram rows,
   /// from the file cache or the disk without a mapping. Throws Error for a failed or short read.

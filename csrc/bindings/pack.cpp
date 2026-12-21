@@ -131,6 +131,8 @@ void bind_pack(nb::module_& m) {
       "Copy pieces (offset, bytes: uint8) into out at their offsets, straight into DRAM (artlite::memory::stream_copy), "
       "then an sfence: a device reads them with no flush.");
 
+  m.def("sfence", []() { _mm_sfence(); }, "Store fence: host writes to DRAM (as a direct O_DIRECT preadv into a slot) "
+      "are visible to the device when it reads them.");
   m.def(
       "dit_panels",
       [](Array<const float, 2> x, Array<uint8_t> out, size_t pitch, bool lo, bool channels_first, bool bf16) {

@@ -196,12 +196,19 @@ class QwenOverlay(ParoSteps, ModelOverlay):
     def __init__(self, gguf: GGUFFile, *, layers: list[int] | None = None, vocab: int | None = None,
                  max_positions: int = 4096, weights: WeightBuffer | None = None, formats: tuple[str, ...] = (),
                  image: QwenImage | None = None, slots: int | None = None, gu: frozenset[int] = frozenset(),
-                 drafts: bool | None = None, sequences: int = 1, taps: tuple[int, ...] = ()):
+                 drafts: bool | None = None, sequences: int = 1, taps: tuple[int, ...] = (),
+                 sidecar: str | None = None, direct: bool = False, sidecar_drop: bool = False,
+                 sidecar_nocrc: bool = False, les: bool = False):
         """slots: a step's token slots at most (default ``slots_of``, ``drafts``: whether a drafter's steps of several
         tokens run, default: whether the file has its own MTP layer); taps: a DFlash2 drafter's (a PARO checkpoint's: the
         layers whose input goes out as a plain copy too, ``paro_steps``; the image's ``taps``)."""
         super().__init__(gguf, layers=layers, vocab=vocab, weights=weights, image=image, sequences=sequences)
         cfg, img = self.cfg, self.image
+        self.sidecar = sidecar  # (a packed expert sidecar's manifest: ``moe.pool``)
+        self.direct = direct  # (the sidecar's entries read with O_DIRECT)
+        self.sidecar_drop = sidecar_drop  # (buffered sidecar entries' pages dropped after the read)
+        self.sidecar_nocrc = sidecar_nocrc  # (skip the per-entry CRC32)
+        self.les_on = les  # (LES: the expert pool's two-pass decode, ``moe.pool``)
         self.paro = img.paro  # (a PARO checkpoint's rotated inputs: ``paro_steps``)
         self.taps = tuple(L for L in taps if L in self.layers) if self.paro else ()
         assert set(self.taps) <= set(img.taps), (self.taps, img.taps)
@@ -446,11 +453,15 @@ class QwenOverlay(ParoSteps, ModelOverlay):
                 take("GSTATE", self.ghalf)
                 for cur in self._curs:
                     cur.nh = 3
-        self.xch, self.cp = {}, {}
+        self.xch, self.cp, self.les = {}, {}, None
         if self.moe:  # (per MoE layer its route object, per column its routing's objects and expert object; PART)
+            if self.les_on:
+                self.les = {}
             for L in self.layers:
                 self.xch[L] = take("ACT", XB * (2 if self.SLOTS == 8 else 1))  # (8 slots: a route object per 4 slots)
                 self.cp[L] = take("ACT", COLS * (cp_bytes(self.SLOTS) + XB))
+                if self.les is not None:  # (LES: the missing pass's metadata and packets: XB bytes a column)
+                    self.les[L] = take("ACT", COLS * XB)
             self.part = take("ACT", COLS * self.part_col)
             if self.paro:  # (per layer its combine's metadata objects: the next layer's copies, ``paro_steps.comb_meta``)
                 self.comb = {L: take("ACT", COLS * XB) for L in self.layers}
@@ -586,8 +597,12 @@ class QwenOverlay(ParoSteps, ModelOverlay):
             if self.image.pool < self.SLOTS * self.cfg.n_experts_used:  # (a step's experts, each in a slot of its own)
                 raise ValueError(f"an expert pool of {self.SLOTS * self.cfg.n_experts_used} slots at least (a step's "
                                  f"{self.SLOTS} tokens' experts), not {self.image.pool}")
-            self.expert_pool = ExpertPool(self.image, self.gguf, self.dev.view("W"), self.dev.address("W"))
-            self.dev.cuts = Cuts(self.expert_pool, self.dev, self.cp, cp_bytes(self.SLOTS) + XB, self.SLOTS)
+            self.expert_pool = ExpertPool(self.image, self.gguf, self.dev.view("W"), self.dev.address("W"),
+                                          sidecar=self.sidecar, sidecar_direct=self.direct,
+                                          sidecar_drop=self.sidecar_drop, sidecar_verify=not self.sidecar_nocrc)
+            self.dev.cuts = Cuts(self.expert_pool, self.dev, self.cp, cp_bytes(self.SLOTS) + XB, self.SLOTS,
+                                 les=self.les if self.les_on else None, a_chain=self.op.a_chain,
+                                 a_packet=self.op.PACKET.get("A"))
         for s in range(1, self.sequences):
             self.select(s)
             self.reset()

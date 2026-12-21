@@ -136,6 +136,50 @@ void bind_moe(nb::module_& m) {
       "last"_a.noconvert(), "clock"_a, "miss"_a.noconvert(), "timeout_s"_a,
       "A decode step's cut (artlite::pool_cut): the layer's control packets awaited in words (the probe words), their "
       "experts served at clock and their addresses rewritten to the slots. Returns (misses, distinct experts).");
+  m.def(
+      "moe_pool_cut_les",
+      [slots](Array<uint32_t> words, Array<const int64_t> probe, Array<const int64_t> em_at, Array<const int64_t> les_at,
+              Array<const int64_t> pk_at, uint64_t base, int64_t stride, Array<int64_t> slot, Array<int64_t> expert,
+              Array<int64_t> last, int64_t clock, Array<int64_t, 2> miss, int64_t meta_w, int64_t items_at,
+              int64_t item_words, int64_t n_items, int64_t m_flags, int64_t m_nitem, int64_t m_nt, int64_t m_nth,
+              int64_t les_word, int64_t les_flag, int64_t tpl_at, Array<const uint32_t> tpl, Array<const uint32_t> empty_tpl,
+              int64_t les_pk_word, int64_t max_items, int64_t task2_at, int64_t a_chain, int64_t per,
+              int64_t a_packet_bits, Array<const int64_t> bd_ids, int64_t bd_use_next, int64_t bd_valid,
+              int64_t bd_w4, int64_t bd_w5, uint32_t rel_ch, uint32_t ctl_push, uint32_t ctl_done, uint32_t ctl_lkcp,
+              double timeout_s, Array<double> times) {
+        const artlite::PoolSlots s = slots(slot, expert, last, miss);
+        const int64_t n = int64_t(words.shape(0));
+        const int64_t ncol = em_at.shape(0);
+        const auto outside = [n](const auto& a, int64_t past) {
+          return std::any_of(a.data(), a.data() + a.shape(0), [&](int64_t i) { return i < 0 || i + past >= n; });
+        };
+        const bool timed = times.shape(0) >= 2;
+        if (stride <= 0 || les_at.shape(0) != ncol || pk_at.shape(0) != ncol || outside(probe, 0) ||
+            outside(em_at, meta_w) || outside(les_at, les_pk_word) || outside(pk_at, 0) || tpl.shape(0) < 66 ||
+            empty_tpl.shape(0) < 66 || bd_ids.shape(0) < 5)
+          throw artlite::Error("moe_pool_cut_les: arrays outside the buffer");
+        int64_t counts[1] = {0};
+        nb::gil_scoped_release release;
+        const int64_t m = artlite::pool_cut_les(words.data(), probe.data(), probe.shape(0), em_at.data(), les_at.data(),
+                                                pk_at.data(), size_t(ncol), base, stride, s, clock, miss.data(), counts,
+                                                meta_w, items_at, item_words, n_items, m_flags, m_nitem, m_nt, m_nth,
+                                                les_word, les_flag, tpl_at, tpl.shape(0), les_pk_word, tpl.data(),
+                                                empty_tpl.data(), max_items, task2_at, a_chain, per, a_packet_bits,
+                                                bd_ids.data(), int64_t(bd_ids.shape(0)), bd_use_next, bd_valid, bd_w4,
+                                                bd_w5, rel_ch, ctl_push, ctl_done, ctl_lkcp, timeout_s,
+                                                timed ? times.data() : nullptr);
+        return std::make_pair(m, counts[0]);
+      },
+      "words"_a.noconvert(), "probe"_a, "em_at"_a, "les_at"_a, "pk_at"_a, "base"_a, "stride"_a, "slot"_a.noconvert(),
+      "expert"_a.noconvert(), "last"_a.noconvert(), "clock"_a, "miss"_a.noconvert(), "meta_w"_a, "items_at"_a,
+      "item_words"_a, "n_items"_a, "m_flags"_a, "m_nitem"_a, "m_nt"_a, "m_nth"_a, "les_word"_a, "les_flag"_a,
+      "tpl_at"_a, "tpl"_a, "empty_tpl"_a, "les_pk_word"_a, "max_items"_a, "task2_at"_a, "a_chain"_a, "per"_a,
+      "a_packet_bits"_a, "bd_ids"_a, "bd_use_next"_a, "bd_valid"_a, "bd_w4"_a, "bd_w5"_a, "rel_ch"_a,
+      "ctl_push"_a, "ctl_done"_a, "ctl_lkcp"_a, "timeout_s"_a, "times"_a,
+      "A decode step's LES routing cut (artlite::pool_cut_les): the routing's packets awaited in words, the routed "
+      "experts served at clock, the items split into the resident (over the routing's metadata) and the missing pass "
+      "(its own region: les_at, its packets les_pk_word words on) with their packets from the templates. Returns "
+      "(misses, distinct experts).");
 }
 
 }  // namespace artlite::bindings

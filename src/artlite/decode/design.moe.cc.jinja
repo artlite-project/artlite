@@ -371,7 +371,12 @@ __attribute__((noinline, minsize)) void {{ p }}_hexpert(const int32_t *__restric
     int32_t *__restrict pl = {{ p }}_plan(ws);
 {% set ub, sh = (4, 5) if units else (1, 4) %}{# (an item's units u: its word's first and last of 4 bits; else its halves) #}
     {{ p }}_cv(pl, m, {{ PLAN_SUBS // 16 if units else (TPL_AT + 2 * META) // 16 }});  // (its metadata, {{ "its items, " if SLOTS == 8 else "" }}the templates per kind{{ ", the units' kinds" if units else "" }})
-    int ns = 0, first = 2;
+    // (LES: the pass of the layer's experts: 0 the whole layer's, 1 the resident pass (its first down stores acc, its
+    // last emits one marker object, no slots 4 .. 7's rounds), 2 the missing pass (its first down adds into acc, its
+    // last emits the partials); a pass of no items is a sentinel: -1 the resident pass's marker, -2 the missing pass's
+    // emit of acc: ``hsub``)
+    const int les = m[{{ M_LES }}];
+    int ns = 0, first = les == 2 ? 0 : 2;
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < m[{{ M_NITEM }}]; i++) {
         const int w = m[{{ ITEM_AT }} + {{ ITEM_WORDS }} * i];
@@ -382,11 +387,16 @@ __attribute__((noinline, minsize)) void {{ p }}_hexpert(const int32_t *__restric
             first = 0;
         }
     }
-    pl[{{ PLAN_SUBS }} + ns - 1] |= 4;
+    if (ns)
+        pl[{{ PLAN_SUBS }} + ns - 1] |= 4;
+    else if (les)
+        pl[{{ PLAN_SUBS }} + ns++] = -les;  // (a pass of no items: the resident pass's marker (-1), the missing pass's emit (-2))
 {% if SLOTS == 8 %}
-    AIE_LOOP_NO_UNROLL
-    for (int s = 4; s < m[{{ M_NS }}]; s += 2)  // (F_EMITA's rounds of slots 4 .. 7: -s, ``hsub``)
-        pl[{{ PLAN_SUBS }} + ns++] = -s;
+    if (les != 1) {
+        AIE_LOOP_NO_UNROLL
+        for (int s = 4; s < m[{{ M_NS }}]; s += 2)  // (F_EMITA's rounds of slots 4 .. 7: -s, ``hsub``)
+            pl[{{ PLAN_SUBS }} + ns++] = -s;
+    }
 {% endif %}
 {% if qtails %}
     {{ p }}_zv(ws->hold.h, {{ 2 * SLOTS * OBJ_K // 64 }});  // (the slots an expert's item skips: zeros, ``hqgu``)
@@ -522,6 +532,19 @@ __attribute__((noinline, minsize)) void {{ p }}_hsub({{ p }}_mw *__restrict ws{{
     const int j = st->sub;
     st->sub = j + 1;
     const int w = pl[{{ PLAN_SUBS }} + j], down = w & 1;
+    if (w == -1 || w == -2) {  // (LES: a pass of no items: -1 the resident pass's marker (one object of acc, out), -2 the
+        // missing pass's emit of acc (slots 0 .. {{ (3 if SLOTS == 8 else SLOTS - 1) }}'s objects{{ ", the rounds of slots 4 .. 7 follow" if SLOTS == 8 else "" }}): no strips, no
+        // inputs, no tiles)
+        st->esrc = {{ E_ACC }};
+        st->ej = 0;
+        st->eslot = 0;
+        st->ne = w == -1 ? 1 : {{ "(st->ns < 4 ? st->ns : 4) * %d" % (H // 32) if SLOTS == 8 else "st->ns * %d" % (H // 32) }};
+        st->nm = 0;
+        st->nls = 0;
+        st->nin = 0;
+        st->nt = 0;
+        return;
+    }
 {% if SLOTS == 8 %}
     if (w < 0) {  // (F_EMITA's round after the last down: slots -w, -w + 1 (those of the step) of our acc staged in our x
         // panels, out as E_XACC objects: no strips, no inputs, no tiles)
@@ -543,11 +566,13 @@ __attribute__((noinline, minsize)) void {{ p }}_hsub({{ p }}_mw *__restrict ws{{
     // (the unit's templates: its kind's; gate / up: F_WS, its wsc 1 / rms times the item's gscale)
     const int item = w >> 5, kind = pl[{{ PLAN_SUBS - 16 }} + ((w >> 3) & 3)];
     {{ p }}_cv(sm, pl + {{ TPL_AT }} + {{ META }} * (2 * kind + down), {{ META // 16 }});
-    sm[{{ M_FLAGS }}] = down ? {{ F_MAIN + F_WS + F_ACCUM }} | ((w & 2) ? {{ F_ACC0 }} : 0) | ((w & 4) ? {{ F_EMITA }} : 0)
+    sm[{{ M_FLAGS }}] = down ? {{ F_MAIN + F_WS + F_ACCUM }} | ((w & 2) ? {{ F_ACC0 }} : 0)
+        | ((w & 4) ? ({{ F_EMITA }} | (pl[{{ M_LES }}] == 1 ? {{ F_LESK }} : 0)) : 0)
                              : {{ F_MAIN + F_WS + F_GU + F_HOUT }};
 {% else %}
     {{ p }}_cv(sm, pl + {{ TPL_AT }} + {{ META }} * down, {{ META // 16 }});
-    sm[{{ M_FLAGS }}] = down ? {{ F_MAIN + F_WS + F_ACCUM }} | ((w & 2) ? {{ F_ACC0 }} : 0) | ((w & 4) ? {{ F_EMITA }} : 0)
+    sm[{{ M_FLAGS }}] = down ? {{ F_MAIN + F_WS + F_ACCUM }} | ((w & 2) ? {{ F_ACC0 }} : 0)
+        | ((w & 4) ? ({{ F_EMITA }} | (pl[{{ M_LES }}] == 1 ? {{ F_LESK }} : 0)) : 0)
                              : {{ F_MAIN + (0 if hc else F_NORM) + F_GU + F_HOUT }};  // (hc: moe_in's input not normed)
 {% endif %}
     sm[{{ M_NS }}] = pl[{{ M_NS }}];

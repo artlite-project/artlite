@@ -49,6 +49,7 @@ through the page cache, which then keeps the experts the steps miss (``_Reads.st
 pool of 16 GB, the misses through the cache make the decode 2% faster over a 584-token reply after a 32K prompt, and
 more as the session goes on; a prompt's staging through the cache took 1.35x as long cold, so it stays direct."""
 
+import json
 import os
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -57,11 +58,13 @@ from typing import Any
 
 import numpy as np
 
-from .. import _native, portable, settings
+from .. import _native, portable, settings, txn
 from ..decode.image import _pack_tiles
+from ..decode.protocol import M_FLAGS, M_LES, M_NITEM, M_NT, M_NTH, XB
 from ..gguf_model import GGUFFile
 from ..operators.design import COLS
 from . import route as MR
+from .sidecar import Sidecar, SidecarReader, load_sidecar
 
 # a miss's pack: one expert's tiles (1.78 MB of UD-IQ4_XS) in items of 64 rows on up to 12 threads, one a core
 # (Strix Halo: ~0.17 ms from the page cache; 8 threads of 128 rows ~0.22)
@@ -142,11 +145,30 @@ class ExpertPool:
     address): which expert each slot holds, an LRU clock per slot, the packs."""
 
     def __init__(self, image: Any, gguf: GGUFFile, out: np.ndarray, base: int, *, threads: int = 0,
-                 direct: bool | None = None):
+                 direct: bool | None = None, sidecar: str | Sidecar | None = None, sidecar_direct: bool = False,
+                 sidecar_drop: bool = False, sidecar_merge: int = 4, sidecar_verify: bool = True):
         """(``direct``: the experts read past the page cache, ``_Reads``, a decode step's misses too; None:
-        ``direct_reads``)"""
+        ``direct_reads``; ``sidecar``: an offline-packed sidecar's manifest (``models.moe_sidecar``) whose entries serve
+        the experts it holds, the rest packed from the GGUF; ``sidecar_direct``: its entries read with O_DIRECT,
+        ``sidecar_drop``: buffered entries' pages dropped after the read, ``sidecar_merge``: adjacent buffered entries
+        merged into one preadv at most, ``sidecar_verify``: check each entry's CRC32 once)"""
         assert image.pool > 0 and image.slabs, "an image of an expert pool"
         self.img, self.gguf, self.out, self.base = image, gguf, out, base
+        self.sidecar: Sidecar | None = None
+        self.sidecar_reader: SidecarReader | None = None
+        self.sidecar_direct = bool(sidecar_direct)
+        self.sidecar_merge = int(sidecar_merge)
+        self._sidecar_pool: ThreadPoolExecutor | None = None
+        if sidecar is not None:
+            if isinstance(sidecar, Sidecar):  # (a manifest loaded for another image: checked against this one)
+                sidecar.check_image(image)
+                self.sidecar = sidecar
+            else:
+                self.sidecar = load_sidecar(sidecar, image=image, gguf=gguf)
+            self.sidecar_reader = self.sidecar.reader(direct=sidecar_direct, drop=sidecar_drop, verify=sidecar_verify)
+        self.sidecar_s = 0.0
+        self.sidecar_hits = self.sidecar_fallback = 0
+        self.fallback_s = 0.0
         self.C, self.E = image.pool, image.slabs[0].cols // 2
         self.layers = list(dict.fromkeys(r.layer for r in image.slabs))
         self.first = {L: next(r for r in image.slabs if r.layer == L) for L in self.layers}  # (a layer's slab base)
@@ -201,17 +223,55 @@ class ExpertPool:
         if not experts:
             return 0.0
         t0 = time.perf_counter()
-        if L not in self._blocks:
-            self._blocks[L] = self.img.expert_blocks(L)
-        kw = {"threads": self.threads, "item_rows": PACK_ROWS} if few else {}
-        if self.reads is not None:
-            self.reads.pack(L, experts, ahead, step=step, **kw)
-            return time.perf_counter() - t0
-        _pack_tiles(self.out, self.img.place(self._blocks[L], experts), **kw)
-        self._mapped.add(L)
+        rest: list[tuple[int, int]] = experts
+        if self.sidecar_reader is not None:
+            hit = [(e, at) for e, at in experts if (L, e) in self.sidecar.entries]
+            rest = [(e, at) for e, at in experts if (L, e) not in self.sidecar.entries]
+            if hit:  # (the sidecar's entries: buffered pread or O_DIRECT into an aligned staging buffer, then a copy)
+                t1 = time.perf_counter()
+                items = [(self.sidecar.entries[(L, e)], self.out[at:at + self.sidecar.entries[(L, e)].nbytes])
+                         for e, at in hit]
+                r = self.sidecar_reader
+                if (len(items) > 1 and getattr(r, "direct", False) and (r._direct_slot_ok is not False)):
+                    # (direct-to-slot: one native FileReads batch straight into the slots, then one sfence; the Python
+                    # IO pool only when the batch cannot take the slots, e.g. unaligned runs)
+                    batch = getattr(r, "read_batch", None) if settings.MOE_NATIVE_BATCH.get() else None
+                    if not (batch is not None and batch(items, self.out)):
+                        if self._sidecar_pool is None:
+                            self._sidecar_pool = ThreadPoolExecutor(max_workers=max(1, min(8, self.threads)))
+                        futs = [self._sidecar_pool.submit(r.read_into_direct, en, dst) for en, dst in items]
+                        for f in futs:
+                            f.result()
+                elif hasattr(r, "read_many"):
+                    r.read_many(items, merge=self.sidecar_merge)
+                else:
+                    for en, dst in items:
+                        r.read_into(en, dst)
+                self.sidecar_s += time.perf_counter() - t1
+            self.sidecar_hits += len(hit)
+            self.sidecar_fallback += len(experts) - len(hit)
+        if rest:  # (the experts the sidecar does not hold: the original path, from the GGUF mapping)
+            t1 = time.perf_counter()
+            if L not in self._blocks:
+                self._blocks[L] = self.img.expert_blocks(L)
+            kw = {"threads": self.threads, "item_rows": PACK_ROWS} if few else {}
+            if self.reads is not None:
+                self.reads.pack(L, rest, ahead, step=step, **kw)
+            else:
+                _pack_tiles(self.out, self.img.place(self._blocks[L], rest), **kw)
+                self._mapped.add(L)
+            self.fallback_s += time.perf_counter() - t1
         if release:
             self.release()
         return time.perf_counter() - t0
+
+    def close(self) -> None:
+        """Close the sidecar reader's descriptors (and its Python IO pool, if any)."""
+        if self._sidecar_pool is not None:
+            self._sidecar_pool.shutdown(wait=False)
+            self._sidecar_pool = None
+        if self.sidecar_reader is not None:
+            self.sidecar_reader.close()
 
     def release(self) -> None:
         """Give the file's pages that packs read back (whole tensors: the page faults map the pages around an
@@ -235,15 +295,29 @@ class ExpertPool:
         self.served(L, len(experts), m)
         return self.slot[L][experts]
 
+    def count(self, L: int, n: int, m: int) -> None:
+        """A step's n experts of layer L served, m of them missed (``missed``' first m (expert, slot) pairs): their
+        counters (``served``' without the packs: the LES decode's cut that splits a layer's experts packs its misses
+        in the next cut, ``Cuts``.cut)."""
+        self.uses += n
+        if m:
+            self.misses += m
+
     def served(self, L: int, n: int, m: int) -> None:
         """A step's n experts of layer L served, m of them missed (``missed``' first m (expert, slot) pairs): their
         packs in ``threads`` threads, the file's pages given back at the next ``release`` (``Cuts``': while the NPU
         runs)."""
-        self.uses += n
+        self.count(L, n, m)
         if m:
-            self.misses += m
             self.decode_s += self.pack(L, [(int(e), self.slot_at(L, int(f))) for e, f in self.missed[:m]],
                                        release=False, step=True)
+
+    def demand_pack(self, L: int, misses: np.ndarray) -> None:
+        """Pack the (expert, slot) pairs of a LES layer's misses (``Cuts``' cut after the resident pass, while the NPU
+        computes the resident experts), the file's pages given back at the next ``release``."""
+        if not len(misses):
+            return
+        self.decode_s += self.pack(L, [(int(e), self.slot_at(L, int(f))) for e, f in misses], release=False)
 
     # ------------------------------------------------------------------
     # The prefill: a chunk's experts through the ring
@@ -400,8 +474,33 @@ class ExpertPool:
             " (direct reads, a step's misses through the file cache)"
         out = (f"experts in {self.C} slots of {self.E}{how}: decode {hit:.1%} of {self.uses} uses resident, "
                f"{self.misses} packed in {self.decode_s:.2f} s")
-        return out + (f"; prefill {self.staged} staged and {self.slotted} into slots in {self.prefill_s:.2f} s, waited "
-                      f"for {self.wait_s:.2f} s" if prefill else "")
+        out += (f"; prefill {self.staged} staged and {self.slotted} into slots in {self.prefill_s:.2f} s, waited "
+                f"for {self.wait_s:.2f} s" if prefill else "")
+        if self.sidecar_reader is not None:
+            r = self.sidecar_reader
+            if self.sidecar is not None and getattr(self.sidecar, "warnings", None):
+                out += f"; sidecar provenance warnings: {len(self.sidecar.warnings)} (model file moved/copied?)"
+            out += (f"; sidecar {self.sidecar_hits} of {self.sidecar_hits + self.sidecar_fallback} packs: "
+                    f"{r.bytes / 1e6:.1f} MB in {self.sidecar_s:.2f} s "
+                    f"({r.bytes / 1e6 / max(self.sidecar_s, 1e-9):.0f} MB/s), fallback {self.sidecar_fallback} "
+                    f"packs in {self.fallback_s:.2f} s, {r.crc_checked} CRC checked"
+                    + ("" if r.verify else " (CRC off)"))
+            if getattr(r, "merged_runs", 0):
+                out += f", {r.merged_runs} merged reads"
+            if r.want_direct:
+                if r.direct:
+                    out += (f"; O_DIRECT {r.dio_reads} reads ({r.dio_bytes / 1e6:.1f} MB), buffered "
+                            f"{r.buffered_reads} ({r.buffered_bytes / 1e6:.1f} MB)")
+                    if getattr(r, "direct_to_slot", 0):
+                        out += f", direct-to-slot {r.direct_to_slot}"
+                    if getattr(r, "native_batches", 0):
+                        out += (f" (native batches {r.native_batches}, {r.native_bytes / 1e6:.1f} MB, "
+                                f"sync {r.native_sync_batches})")
+                else:
+                    out += f"; O_DIRECT fallback to buffered ({r.direct_reason})"
+            if r.drop or r.dropped:
+                out += f"; page cache dropped {r.dropped}"
+        return out
 
 
 class _Reads:
@@ -554,8 +653,22 @@ class Cuts:
     per layer the ACT buffer's offset of column 0's routing objects (a column's ``pitch`` bytes apart); ``slots``: the
     design's."""
 
-    def __init__(self, pool: ExpertPool, dev: Any, cp: dict[int, int], pitch: int, slots: int):
+    def __init__(self, pool: ExpertPool, dev: Any, cp: dict[int, int], pitch: int, slots: int, *,
+                 les: dict[int, int] | None = None, a_chain: int = 1, a_packet: int | None = None):
         self.pool, self.dev = pool, dev
+        self._slots = slots
+        self.les = les  # (LES: per MoE layer its column 0's LES region in ACT, XB bytes a column; None: off)
+        # (LES async: the sidecar path packs the missing pass on its own thread, submitted at the routing cut and waited
+        # for at the next cut (before the missing pass is dispatched); the GGUF mapping path packs synchronously)
+        self._les_async = les is not None and getattr(pool, "sidecar_reader", None) is not None
+        self._pack_exec: ThreadPoolExecutor | None = None
+        self._pack_fut: Future | None = None  # (the routing cut's job: waited at the pack cut)
+        self._les_trace = settings.LES_TRACE.get()
+        self._les_diag = bool(self._les_trace)
+        self._les_file: Any = None  # (the trace's open file: opened at the first event)
+        self._a_chain = a_chain  # (the columns whose chains take the first column's A stream: the design's a_chain)
+        self._a_packet = a_packet  # (the A stream's packet id where packet-switched: the design's PACKET.get("A"))
+        self._les_events: list[tuple[str, int]] = []
         self.layers = [L for L in cp if L in pool.first]
         self.words = dev.view("ACT").view(np.uint32)
         chains = 2 if slots == 8 else 1
@@ -571,6 +684,23 @@ class Cuts:
         self.len_w = {L: (self.at[L] + bd + 2).ravel() for L in self.layers}  # (each column's BDs' length words)
         self.zero = np.concatenate([self.probe[L] for L in self.layers])
         self.base = {L: pool.base + pool.first[L].offset for L in self.layers}  # (device address of slot 0)
+        # (LES: the routing objects' metadata's first word: per layer the expert object's metadata in the column's
+        # routing objects (cp + c * pitch + 4 * rbuf_meta), the items at item_at, the templates at tpl_at; the missing
+        # pass's region: the column's les at c * XB)
+        self.les_at: dict[int, np.ndarray] = {}
+        self.les_pk: dict[int, np.ndarray] = {}
+        self.les_miss: dict[int, int] = {}  # (the LES layer whose cut packs its misses next: the routing cut set it)
+        self.les_m: dict[int, int] = {}  # (its misses' count: ``pool.missed``' first m pairs)
+        # (LES: the per-half A objects of a layer's expert: the gate / up and down tiles a half has)
+        self.les_per: dict[int, int] = {}
+        if les is not None:
+            colb = np.arange(COLS, dtype=np.int64)
+            for L in self.layers:
+                gu, dn = pool.img.region(L, "exp_gu"), pool.img.region(L, "exp_down")
+                hr = int((L, "exp_rot") in pool.img._index)
+                self.les_per[L] = gu.n_rt * gu.n_kc + hr + dn.n_rt * dn.n_kc
+                self.les_at[L] = (cp[L] + colb * pitch + 4 * MR.rbuf_meta(slots)) // 4  # (word of metadata block 0)
+                self.les_pk[L] = (les[L] + colb * XB) // 4  # (word of the column's LES region)
 
     def begin(self) -> None:
         """Before a step: the prefill's last jobs done (``ExpertPool.settle``), every layer's probe words zeroed in
@@ -581,7 +711,15 @@ class Cuts:
 
     def cut(self, k: int) -> None:
         """At cut k: layer ``layers[k]``'s packets once in DDR (polled), their experts resident, their addresses
-        rewritten (and flushed)."""
+        rewritten (and flushed). LES: cuts come in pairs per layer: the routing cut (``cut_les(L)``) and then the pack
+        cut (``pack_les(L)``, the layer's misses packed while the NPU runs the resident pass)."""
+        if self.les is not None:
+            layer, kind = divmod(k, 2)
+            if kind == 0:
+                self.cut_les(self.layers[layer], k)
+            else:
+                self.pack_les(self.layers[layer])
+            return
         L, pool = self.layers[k], self.pool
         pool.release()  # (the last cut's packs: the NPU runs the layer meanwhile)
         pool.clock += 1
@@ -591,6 +729,105 @@ class Cuts:
         except _native.Error as e:  # (never pushed: an address outside the image would fault or hang the dispatch)
             raise RuntimeError(f"layer {L}: {e}") from None
         pool.served(L, n, m)
+
+    def cut_les(self, L: int, k: int) -> None:
+        """The LES routing cut of layer L (cut 2 k): the routing's control packets and metadata awaited in DDR (the
+        probe words; ``_native.moe_pool_cut_les``): the routed experts served (the misses' slots allocated, nothing
+        packed yet), the items split into the resident and the missing pass, both passes' metadata and control packets
+        written (the resident pass's over the routing's objects, the missing pass's into the layer's LES region), the
+        lines flushed. The misses are packed at the next cut (``pack_les``: while the NPU runs the resident pass)."""
+        pool, S = self.pool, self._slots
+        assert self.les is not None, "LES: the LES regions"
+        self._les_events.append(("routing", L))
+        pool.release()  # (the last layer's packs: the NPU runs the layer meanwhile)
+        pool.clock += 1
+        clock = pool.clock
+        mi, item_w, meta_w = MR.max_items(S), MR.item_words(S), MR.les_meta_words(S)
+        tpl, empty = MR.les_templates(S)
+        em_at = (self.at[L] + MR.rbuf_meta(S)).ravel().astype(np.int64)
+        les_at = self.les_pk[L].ravel().astype(np.int64)  # (word of the column's LES region)
+        pk_at = self.at[L].ravel().astype(np.int64)  # (word of the column's packets)
+        a_pkt = self._a_packet
+        times = np.zeros(2, np.float64)
+        try:
+            mctr, nexp = _native.moe_pool_cut_les(self.words, self.probe[L], em_at, les_at, pk_at, self.base[L],
+                                            pool.stride(L), pool.slot[L], pool.expert[L], pool.last[L], clock,
+                                            pool.missed, meta_w, MR.item_at(S), item_w, mi, M_FLAGS, M_NITEM, M_NT,
+                                            M_NTH, M_LES, 0, MR.tpl_at(S), tpl, empty, MR.les_pk_word(S), mi,
+                                            MR.TASK2_AT if S == 8 else 0, self._a_chain, self.les_per[L],
+                                            0 if a_pkt is None else txn.bd_packet_bits(a_pkt),
+                                            np.asarray(MR.EXPERT_BDS, np.int64),
+                                            txn.BD_USE_NEXT, txn.BD_VALID, txn.BD_BURST_512B, txn.BD_AXCACHE,
+                                            txn.shim_lock_bits(release=(MR.LOCK_CH, 1)),
+                                            MR._ctl(txn.QUEUE[txn.MM2S][0], 1), MR._ctl(txn.SHIM_LOCK0 + 16 * MR.LOCK_DONE, 1),
+                                            MR._ctl(txn.SHIM_LOCK0 + 16 * MR.LOCK_CP, 1), POLL_S, times)
+        except _native.Error as e:  # (never pushed: an address outside the image would fault or hang the dispatch)
+            raise RuntimeError(f"layer {L}: {e}") from None
+        pool.count(L, int(nexp), int(mctr))
+        self.les_miss[L] = self.les_m[L] = int(mctr)
+        # (the changed lines: the metadata (both passes), the packets (both passes))
+        lines = []
+        pk_word = MR.les_pk_word(S)
+        for c in range(COLS):
+            a, la = int(em_at[c]), int(les_at[c])
+            pa = int(pk_at[c])
+            lines += [np.arange(x * 4, (x + nn) * 4, 64) for x, nn in
+                      ((a, meta_w), (la, MR.tpl_at(S)), (pa, tpl.size), (la + pk_word, tpl.size))]
+        self.dev.flush_lines("ACT", np.concatenate(lines))
+        self._les_event("routing", layer=L, poll_s=float(times[0]), work_s=float(times[1]), m=int(mctr), n=int(nexp))
+        if mctr and self._les_async:
+            # (the missing pass's packs from the routing cut on: the misses copied, the next cut's serve overwrites the
+            # shared buffer; on the pack executor)
+            if self._pack_exec is None:
+                self._pack_exec = ThreadPoolExecutor(1, thread_name_prefix="les-pack")
+            misses = pool.missed[:int(mctr)].copy()
+
+            def job(L: int = L, misses: np.ndarray = misses) -> None:
+                t0 = time.perf_counter()
+                self.pool.demand_pack(L, misses)
+                self._les_event("pack_done", layer=L, s=time.perf_counter() - t0)
+
+            self._pack_fut = self._pack_exec.submit(job)
+            self._les_event("pack_submit", layer=L, m=int(mctr))
+
+    def pack_les(self, L: int) -> None:
+        """The LES pack cut of layer L: its misses (the ``pool.missed``' first m pairs of the routing cut) packed into
+        their slots while the NPU runs the resident pass; the file's pages given back at the next cut; the step's
+        counters (``pool.served``' without the slots' changes)."""
+        self._les_events.append(("pack", L))
+        fut, self._pack_fut = self._pack_fut, None
+        m = self.les_m.pop(L, 0)
+        if fut is not None:  # (the async job of the routing cut: waited for before the missing pass is dispatched)
+            t0 = time.perf_counter()
+            fut.result()
+            self._les_event("pack_wait", layer=L, s=time.perf_counter() - t0)
+            return
+        if m:
+            t0 = time.perf_counter()
+            self.pool.demand_pack(L, self.pool.missed[:m])
+            self._les_event("pack_sync", layer=L, s=time.perf_counter() - t0, m=int(m))
+
+    def _les_event(self, event: str, **fields: Any) -> None:
+        """One line of the LES phase trace (``ARTLITE_LES_TRACE``: a JSONL file; t = perf_counter)."""
+        if not self._les_diag:
+            return
+        rec = {"t": time.perf_counter(), "e": event}
+        rec.update(fields)
+        if self._les_file is None:
+            self._les_file = open(self._les_trace, "a", encoding="utf-8", buffering=65536)  # noqa: SIM115 (kept open)
+        self._les_file.write(json.dumps(rec, default=float) + "\n")
+
+    def close(self) -> None:
+        """The LES pack executor and the trace file given back (the overlay's close)."""
+        if self._pack_fut is not None:
+            self._pack_fut.result()
+            self._pack_fut = None
+        if self._pack_exec is not None:
+            self._pack_exec.shutdown(wait=True)
+            self._pack_exec = None
+        if self._les_file is not None:
+            self._les_file.close()
+            self._les_file = None
 
 
 # the header words of a control task's writes (``route.packet_words``: per BD two writes of a stream header and a

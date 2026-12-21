@@ -36,7 +36,7 @@ from typing import Any, ClassVar, Protocol
 
 import numpy as np
 
-from . import _native, backend, coredump, parallel_compile, portable, txn
+from . import _native, backend, coredump, parallel_compile, portable, settings, txn
 from ._native import Buffer, Device, DispatchError, HeapFullError
 
 SPIN_MARGIN_US = 1000  # a transaction's spin starts this long before its shortest recent duration
@@ -549,10 +549,25 @@ class OverlayDevice:
                 spin = 0
                 kernel, bufs = self._prog._kernel(), list(self.buffers.values())
                 try:
+                    ev = None
+                    if getattr(self.cuts, "_les_diag", False):
+                        ev = self.cuts._les_event
+                        ev("step_begin", parts=len(rest) + 1)
+                    serial = settings.LES_SERIAL.get()
                     for k, (at, n) in enumerate(rest):
+                        if ev is not None:
+                            ev("cut_begin", k=k)
                         self.cuts.cut(k)
+                        if ev is not None:
+                            ev("cut_end", k=k)
                         queued |= self._fresh(kernel, bufs)  # (Windows' other contexts: the prologue before each part)
                         kernel.dispatch_async(buffer, bufs, instr_bytes=n, instr_offset=at)
+                        if ev is not None:
+                            ev("dispatch", k=k, n=n)
+                        if serial:  # (diagnosis: each part's own NPU time, serialized)
+                            t0 = time.perf_counter()
+                            kernel.dispatch_wait(5000)
+                            ev("part_wait", k=k, s=time.perf_counter() - t0)
                 except BaseException:  # (a step left halfway: its dispatched parts end, the array's state is unknown)
                     self.stale = True
                     with contextlib.suppress(DispatchError):
@@ -560,7 +575,12 @@ class OverlayDevice:
                     raise
                 finally:
                     _native.turn_leave()
+            if getattr(self.cuts, "_les_diag", False):
+                self.cuts._les_event("final_wait_begin")
+            t_fw = time.perf_counter()
             self._prog._kernel().dispatch_wait(spin_after_us=spin, spin_cpu=irq_cpu())
+            if getattr(self.cuts, "_les_diag", False):
+                self.cuts._les_event("final_wait_end", s=time.perf_counter() - t_fw)
             transaction.durations.append(time.perf_counter() - t0)
         except DispatchError as e:
             self._failed(e, transaction, queued)

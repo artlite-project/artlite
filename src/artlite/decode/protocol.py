@@ -275,8 +275,14 @@ M_RHALF = MOE.word("M_RHALF", at=61)  # (8 slots) a route object's slots: 0 .. 3
 # of the expert object of its column's chain head: what a core that takes the head's A stream skips (a one-pass
 # attention core: ``decode.attn256``)
 M_NTH = MOE.word("M_NTH", at=62)
+# (LES: an expert object of a design of 8 slots, the host splits a layer's routed experts into two passes) the pass: 0
+# the whole layer's experts (the single-pass path); 1 the resident pass (its first down stores acc, its last emits one
+# marker object and no slots 4 .. 7's rounds); 2 the missing pass (its first down adds into acc, its last emits the
+# partials). ``F_LESK``: a sub-phase whose F_EMITA emits the one marker object (``design.moe``'s ``hsub``).
+M_LES = MOE.word("M_LES", at=63)
 F_ROUTE = MOE.flag("F_ROUTE", 20)  # the route object: the router's logits as its payload -> the routing (control packets, expert object)
 F_EXPERT = MOE.flag("F_EXPERT", 21)  # the expert object: the column's items, M_NT their A objects (the main core's sub-phases)
+F_LESK = PHASE.flag("F_LESK", 31)  # (LES) the sub-phase's F_EMITA emits the resident pass's one marker object
 
 # ----------------------------------------------------------------------
 # State words of the main core

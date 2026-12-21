@@ -441,14 +441,15 @@ __attribute__((noinline, minsize)) void {{ p }}_fin({{ p }}_st *__restrict st)
     }
 {% endif %}
 {% if moe %}
-    if (flags & {{ F_EMITA }}) {  // (the last down: acc out, objects of 32 rows: ``emit``)
+    if (flags & {{ F_EMITA }}) {  // (the last down: acc out, objects of 32 rows: ``emit``; LES: the resident pass's one
+        // marker object)
         st->esrc = {{ E_ACC }};
         st->ej = 0;
         st->eslot = 0;
 {% if SLOTS == 8 %}
-        st->ne = (S < 4 ? S : 4) * {{ H // 32 }};  // (slots 0 .. 3; then 4 .. 7 in rounds of two, ``hsub``)
+        st->ne = (flags & {{ F_LESK }}) ? 1 : (S < 4 ? S : 4) * {{ H // 32 }};  // (slots 0 .. 3; then 4 .. 7 in rounds of two, ``hsub``)
 {% else %}
-        st->ne = S * {{ H // 32 }};
+        st->ne = (flags & {{ F_LESK }}) ? 1 : S * {{ H // 32 }};
 {% endif %}
         return;
     }
