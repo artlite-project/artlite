@@ -54,7 +54,7 @@ import logging
 import os
 import time
 from collections import abc
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from concurrent.futures import Future
 
 import numpy as np
@@ -79,7 +79,7 @@ from ..overlay_model import OverlayModel, Readout
 from ..qwen3vl import host as qwen3vl_host
 from ..qwen3vl import npu as qwen3vl_npu
 from ..readouts import READOUT_VOCAB, readout_model
-from ..sampling import Mask, Penalties, Probs, Sampling
+from ..sampling import Penalties, Sampling
 from ..sequence import MEDIA, Sequence, token_ids
 from ..spec_options import drafter_type
 from ..tokenizer import BpeTokenizer, chat_prompt
@@ -522,17 +522,6 @@ class NpuQwen(OverlayModel):
     def draft(self, token: int, n: int) -> list[int]:
         """The MTP drafter's guesses of up to n tokens after ``token`` (``MtpDrafting.draft``)."""
         return self.mtp.draft(token, n)
-
-    def generate(self, logits: np.ndarray, max_tokens: int, sampling: Sampling, prompt: abc.Sequence[int] = (),
-                 mask: Mask | None = None, probs: Probs | None = None, *, drafts: int | None = None) -> Iterator[int]:
-        """(the drafter's table follows the prompt and each token: ``HeadTable.see``)"""
-        see = self._table.see if self._follows else None
-        if see is not None:
-            see(token_ids(prompt))
-        for token in super().generate(logits, max_tokens, sampling, prompt, mask, probs, drafts=drafts):
-            if see is not None:
-                see((token,))
-            yield token
 
     def _mtp(self, token: int, k: int, penalties: Penalties) -> list[int]:
         return self.draft(token, k) if self.flash is None else self.flash.block(token, k)

@@ -8,22 +8,23 @@ import copy
 import dataclasses
 import functools
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, ClassVar, TypeVar
 
 import numpy as np
 
 from artlite import parallel_compile
+from artlite.decode.head import HeadTable
 from artlite.decode.model import HostRecords, nbytes_of
 from artlite.decode.screen import Screened, ScreenedRow
 from artlite.gguf_model import GGUFFile
 
 from .lanes import Request, Rounds, alone, kept
 from .npu_model import Checkpoint, NpuModel
-from .sampling import Penalties, top_logits
+from .sampling import Mask, Penalties, Probs, Sampling, top_logits
 from .sequence import Sequence as Tokens
-from .sequence import embedding_rows
+from .sequence import embedding_rows, token_ids
 from .speculative import SpeculativeMixin
 
 R = TypeVar("R")
@@ -82,6 +83,8 @@ class OverlayModel(SpeculativeMixin, NpuModel):
     # Spark-X with two lanes and a block every round, where the two are about equal (1.0 - 1.2): -1.5% (1.7B) to +7%
     # (4B) against no block; with four lanes (0.3 - 0.5): -30%. None: a drafter whose cost follows its drafts
     BLOCK_MARGIN: ClassVar[float | None] = None
+    _follows = False  # (a drafter's records follow the model's steps: a model with one overrides it)
+    _table: HeadTable  # (the drafter's head, where ``_follows``)
     _lanes: "tuple[OverlayModel, ...] | None" = None  # (``lanes``; None: the model alone)
     _rounds: Rounds | None = None  # several lanes: what joins their rounds and gives one the device (``lanes.Rounds``)
     _round: Request | None = None  # (the lane's last round, where it asked ``_rounds`` for it: ``_overhead``)
@@ -367,6 +370,17 @@ class OverlayModel(SpeculativeMixin, NpuModel):
         if r is None:
             return super()._overhead(wall)
         return wall - r.seconds if r.parts == 1 else None
+
+    def generate(self, logits: np.ndarray, max_tokens: int, sampling: Sampling, prompt: Sequence[int] = (),
+                 mask: Mask | None = None, probs: Probs | None = None, *, drafts: int | None = None) -> Iterator[int]:
+        """(a drafter's head table follows the prompt and each token: ``HeadTable.see``)"""
+        see = self._table.see if self._follows else None
+        if see is not None:
+            see(token_ids(prompt))
+        for token in super().generate(logits, max_tokens, sampling, prompt, mask, probs, drafts=drafts):
+            if see is not None:
+                see((token,))
+            yield token
 
     def _generating(self) -> None:
         """NotImplementedError for a readout model (``generates``)."""

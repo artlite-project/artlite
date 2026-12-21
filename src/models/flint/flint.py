@@ -36,7 +36,6 @@ but +0.013 nats a token in teacher-forced text, worse on every one of six essays
 
 import itertools
 import os
-from collections.abc import Iterator
 from collections.abc import Sequence as Seq
 
 import numpy as np
@@ -54,8 +53,7 @@ from ..lanes import alone
 from ..model import QWEN_MARKERS, Model
 from ..npu_model import Checkpoint
 from ..overlay_model import OverlayModel
-from ..sampling import TOP_K_ALL, Mask, Penalties, Probs, Sampling
-from ..sequence import token_ids
+from ..sampling import TOP_K_ALL, Penalties, Sampling
 from ..spec_options import drafter_type
 from ..templating import drop_reasoning
 from ..tokenizer import BpeTokenizer, chat_prompt
@@ -249,17 +247,6 @@ class NpuFlint(OverlayModel):
         super()._prefill_run(args, T, n, sets)
         if fd is not None:
             fd.found()
-
-    def generate(self, logits: np.ndarray, max_tokens: int, sampling: Sampling, prompt: Seq[int] = (),
-                 mask: Mask | None = None, probs: Probs | None = None, *, drafts: int | None = None) -> Iterator[int]:
-        """(the drafter's table follows the prompt and each token: ``HeadTable.see``)"""
-        see = self._table.see if self._follows else None
-        if see is not None:
-            see(token_ids(prompt))
-        for token in super().generate(logits, max_tokens, sampling, prompt, mask, probs, drafts=drafts):
-            if see is not None:
-                see((token,))
-            yield token
 
     def _mtp(self, token: int, k: int, penalties: Penalties) -> list[int]:
         return self.flash.block(token, k)

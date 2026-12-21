@@ -17,7 +17,7 @@ drafts for every lane: its rings per sequence, a lane's rows of the model's step
 next round injects them with its block, ahead of the lanes' joint step (``NpuSpark._rows_at``)."""
 
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 
 import numpy as np
 
@@ -30,8 +30,7 @@ from ..lanes import alone
 from ..model import QWEN_MARKERS, Model
 from ..npu_model import Checkpoint
 from ..overlay_model import OverlayModel
-from ..sampling import TOP_K_ALL, Mask, Penalties, Probs, Sampling
-from ..sequence import token_ids
+from ..sampling import TOP_K_ALL, Penalties, Sampling
 from ..spec_options import drafter_type
 from ..templating import drop_reasoning
 from ..tokenizer import BpeTokenizer, chat_prompt
@@ -212,17 +211,6 @@ class NpuSpark(OverlayModel):
     # ------------------------------------------------------------------
     # Drafts
     # ------------------------------------------------------------------
-
-    def generate(self, logits: np.ndarray, max_tokens: int, sampling: Sampling, prompt: Sequence[int] = (),
-                 mask: Mask | None = None, probs: Probs | None = None, *, drafts: int | None = None) -> Iterator[int]:
-        """(the drafter's head table follows the prompt and each token: ``HeadTable.see``)"""
-        see = self._table.see if self._follows else None
-        if see is not None:
-            see(token_ids(prompt))
-        for token in super().generate(logits, max_tokens, sampling, prompt, mask, probs, drafts=drafts):
-            if see is not None:
-                see((token,))
-            yield token
 
     def _mtp(self, token: int, k: int, penalties: Penalties) -> list[int]:
         """A round's drafts after ``token`` (the next position's): the last step's rows injected and the block at the

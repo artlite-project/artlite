@@ -189,7 +189,7 @@ def forced_drafts(npu: Any, tokens: list[int], first: int, *, turns: Sequence[in
     it): the guesses (of the tokens after it) and the model's logits (vocab,) fp32 of the next token. A drafter with a
     head table (``_table``) sees all the tokens first: runs over the same tokens draft from the same rows."""
     assert npu._drafting, "a drafter"
-    if getattr(npu, "_follows", False):
+    if npu._follows:
         npu._table.see(tokens)
     npu.reset()
     pf = npu.prefill
