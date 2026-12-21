@@ -71,7 +71,7 @@ class QwenDecodeOperator(Attn256DecodeOperator):
 
     def __init__(self, *, hidden: int, rows: dict[str, int], eps: float,
                  gdn: GD.GdnShape | None = None, attn: AT.AttnShape | None = None, moe: tuple[int, int] | None = None,
-                 max_k: int = MAX_K, paged: tuple[str, ...] = (), win: str = "", slots: int = SLOTS,
+                 max_k: int = MAX_K, paged: tuple[str, ...] = (), slots: int = SLOTS,
                  bcast: bool = False, gu_win: bool = False, pairs: bool = False, split: bool = False,
                  tails: bool = False, tail_pairs: bool = False, rot: bool = False, rows_bytes: int = 0, hc: int = 0,
                  qsa: int = 0, tall: tuple[str, ...] = (), experts: tuple[tuple[str, int], ...] = (),
@@ -97,7 +97,7 @@ class QwenDecodeOperator(Attn256DecodeOperator):
         self.msg = gdn is not None and slots == 4
         # (rot: ``paro_steps``, the LM head's copy too; hc: no norms)
         super().__init__(attn=attn, hidden=hidden, rows=rows, tile_bytes=AT.OBJ_BYTES, eps=eps, nsb=4, moe=moe,
-                         max_k=max_k, paged=paged, win=win, slots=slots, packed=slots >= 8, bcast=bcast, gu_win=gu_win,
+                         max_k=max_k, paged=paged, slots=slots, packed=slots >= 8, bcast=bcast, gu_win=gu_win,
                          pairs=pairs, split=split, tails=tails, tail_pairs=tail_pairs, rows_bytes=rows_bytes, hc=hc,
                          qsa=qsa, tall=tall, experts=experts, downs=downs, hcu=hcu, norm_objs=not (rot or hc),
                          **({"rot": True} if rot else {}))

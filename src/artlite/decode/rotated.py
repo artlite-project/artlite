@@ -274,12 +274,12 @@ class RotatedOverlay:
             self.x_to(seq, c, ph, e0=h8 * c, n=h8, S=S)
 
 
-def column_groups(k0: int, n: int, g: int = ROT_GROUP) -> list[np.ndarray]:
-    """Per column the rotation groups of a slice of n channels a column from k0 on."""
-    return [np.arange((k0 + n * c) // g, (k0 + n * (c + 1)) // g) for c in range(COLS)]
+def column_groups(n: int) -> list[np.ndarray]:
+    """Per column the rotation groups of a slice of n channels a column."""
+    return [np.arange(n * c // ROT_GROUP, n * (c + 1) // ROT_GROUP) for c in range(COLS)]
 
 
-def copy_inverse(rot: Rotation, gamma: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+def copy_inverse(rot: Rotation, gamma: np.ndarray | None) -> tuple[np.ndarray, np.ndarray]:
     """The inverse of a rotated copy x' = R (w' x) (``rot``'s unit tan form, gamma folded in; the rounds R and w' as the
     NPU runs them, T and w' in bf16) against gamma x, for ``folded``: (gamma / w' (K,), 0 where w' is; R^-1 per group
     transposed (G, g, g)) in fp64."""
@@ -327,7 +327,7 @@ class RotatedImage:
         self._rot_objs[(L, name)] = np.stack(per)
         self._add_data(L, name, per[0].size)
 
-    def _rot_tan(self, tensor: str, gamma: np.ndarray | None, groups: int = 0) -> np.ndarray:
+    def _rot_tan(self, tensor: str, gamma: np.ndarray | None, groups: int) -> np.ndarray:
         """(G, bytes) the groups' rotation objects of a tensor's tan form (``paro.TanForm.objects``; tensor "": the
         identity of gamma's channels, or of ``groups`` groups: a plain linear's copy of a normed input, or of its input),
         cached."""
@@ -339,13 +339,13 @@ class RotatedImage:
             cache[key] = rot.tan_form(gamma, unit=True).objects()
         return cache[key]
 
-    def rot_slab(self, L: int, name: str, tensor: str, halves: int) -> None:
-        """A data slab region (``image.TileImage.slabs``) of rotation objects: per expert half (``halves`` of them, half
+    def rot_slab(self, L: int, tensor: str, halves: int) -> None:
+        """The data slab region "exp_rot" (``image.TileImage.slabs``) of rotation objects: per expert half (``halves`` of them, half
         h of an expert: its K's groups 2 h, 2 h + 1, one A object) the groups of the tensor's rotation (no norm weight)."""
         o = self._rot_tan(tensor, None, 4)
         assert o.shape[0] == 4, f"{tensor}: an expert's K of 4 groups"
-        self._rot_objs[(L, name)] = np.stack([pack_rot_objects(o[2 * h:2 * h + 2], self.tile_bytes) for h in (0, 1)])
-        self.slabs.append(Region(L, name, [], 1, 1, self.tile_bytes, self.kc, data=self.tile_bytes, cols=halves))
+        self._rot_objs[(L, "exp_rot")] = np.stack([pack_rot_objects(o[2 * h:2 * h + 2], self.tile_bytes) for h in (0, 1)])
+        self.slabs.append(Region(L, "exp_rot", [], 1, 1, self.tile_bytes, self.kc, data=self.tile_bytes, cols=halves))
 
     def rot_region(self, layer: int, name: str) -> bool:
         """Whether (layer, name) is a data region of rotation objects."""

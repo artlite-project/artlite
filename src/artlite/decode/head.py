@@ -25,7 +25,7 @@ DFLASH_HEAD_ROWS = 80000  # a DFlash2 drafter's: one pass a round, so 1.3 ms for
 # drafts (code, JSON)
 
 
-def head_tokens(gguf: GGUFFile, rows: int = HEAD_ROWS, table: int = TABLE_ROWS) -> tuple[np.ndarray, np.ndarray]:
+def head_tokens(gguf: GGUFFile, rows: int, table: int = TABLE_ROWS) -> tuple[np.ndarray, np.ndarray]:
     """A drafter head's fixed tokens (rows,) and its table's before any sequence (table,), ascending: the control and
     user-defined tokens (GGUF token types 3, 4), the first other ids to fill the rows, then the next ones (never the
     unused ids, type 5)."""

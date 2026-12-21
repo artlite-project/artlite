@@ -140,7 +140,7 @@ ARTLITE_PROFILE=trace ARTLITE_PROFILE_TRACE_SIZE=262144 \
 
 Kernel side: put `event0();` / `event1();` around the code of interest. The GELU / SiLU harnesses in
 `tests/operators/elementwise.py` already have them, and operators put them behind switches (the prefill attention
-under `ablate=("ev_...",)`, the decode overlay under `win=`). In an operator with several kernel calls per step, put
+under `ablate=("ev_...",)`, the vision and DiT cores under `win=`). In an operator with several kernel calls per step, put
 `event0()` at the start of one kernel and `event1()` at the end of another to time the whole step (GemmQ:
 `GemmQOperator(ablate=("ev_kt",))`, also `"ev_dq"` / `"ev_mm"`); the per-window average is then 33:34 / 33:33.
 Counter labels in the JSON come from `aie.utils.trace.events.CoreEvent` names for known ids.

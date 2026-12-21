@@ -20,6 +20,7 @@ from artlite.operators.design import COLS
 from artlite.prefill import attn as PA
 from artlite.prefill.gemm import Layout
 
+from ..decode import kv_ref
 from ..model_files import llama_path, require
 from ..numerics import rel
 
@@ -79,7 +80,7 @@ def test_attn(hd: int, qh: int, kp: int, T: int, p0: int, norm: bool) -> None:
         k_c = torch.randn(p0, hd, generator=gen).numpy() * 2
         v_c = torch.randn(p0, hd, generator=gen).numpy()
         if p0:
-            kv[c, :p0 // shape.pg] = KV.kv_groups(k_c, v_c, A_BYTES, kp)
+            kv[c, :p0 // shape.pg] = kv_ref.kv_groups(k_c, v_c, A_BYTES, kp)
     q = torch.randn(T, COLS, qh, hd, generator=gen) * 2
     k = torch.randn(T, COLS, hd, generator=gen) * 2
     v = torch.randn(T, COLS, hd, generator=gen)
@@ -199,7 +200,7 @@ def test_attn_packed(hd: int, qh: int, kp: int, norm: bool, T: int, p0: int, win
             for _ in range(COLS)]
     for c in range(COLS):
         if p0:
-            kv[c, :p0 // shape.pg] = KV.kv_groups(*hist[c], A_BYTES, kp)
+            kv[c, :p0 // shape.pg] = kv_ref.kv_groups(*hist[c], A_BYTES, kp)
     q = torch.randn(T, COLS, qh, hd, generator=gen) * 2
     k = torch.randn(T, COLS, hd, generator=gen) * 2
     v = torch.randn(T, COLS, hd, generator=gen)
@@ -264,7 +265,7 @@ def test_attn_packed(hd: int, qh: int, kp: int, norm: bool, T: int, p0: int, win
         kv1[:] = 0
         for c in range(COLS):
             if p0:
-                kv1[c, :p0 // shape.pg] = KV.kv_groups(*hist[c], A_BYTES, kp)
+                kv1[c, :p0 // shape.pg] = kv_ref.kv_groups(*hist[c], A_BYTES, kp)
         alone.get_buffer("G")[:] = g_rows(np.arange(a, a + n), Ts).astype(bfloat16)
         alone.sync_inputs()
         alone.set_params(prep1.params(p0) | attn1.params(p0))

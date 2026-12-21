@@ -25,6 +25,7 @@ from models.qwen35.image import QwenImage
 
 from .. import skeletons
 from ..common import essay
+from ..decode import kv_ref
 from ..goldens.text import golden
 from ..llama_cpp import llama_tokenize
 from ..model_files import require
@@ -608,7 +609,7 @@ def test_spark_attention(size: str, kind: str, T: int, p0: int) -> None:
         g0 = max(0, p0 // 32 - (s.ring - 1)) if swa else 0
         k_rot = s.rope(s.k[:p0], np.arange(p0)).astype(np.float32)
         for h in range(kvh):
-            grp = KV.kv_groups(k_rot[32 * g0:, h], s.v[32 * g0:p0, h], 9280, 1, dmajor=True)
+            grp = kv_ref.kv_groups(k_rot[32 * g0:, h], s.v[32 * g0:p0, h], 9280, 1, dmajor=True)
             for i in range(grp.shape[0]):
                 kv[h, (g0 + i) % s.ring if swa else g0 + i] = grp[i].reshape(AT.OBJS, 9280)
     _run(fused, prep.params(p0) | attn.params(p0), s.G(p0))
@@ -674,7 +675,7 @@ def test_attn_qsa(T: int, p0: int, band: int, shared: bool) -> None:
     kv = bufs["KV"].reshape(kvh, -1, AT.OBJS, AT.OBJ_BYTES)
     for h in range(kvh):  # (the history: random K, V in the decode's layout)
         k = rng.standard_normal((p0, hd)) * kn[None]
-        kv[h, :p0 // 32] = KV.kv_groups(k, rng.standard_normal((p0, hd)), AT.OBJ_BYTES, 1, dmajor=True)
+        kv[h, :p0 // 32] = kv_ref.kv_groups(k, rng.standard_normal((p0, hd)), AT.OBJ_BYTES, 1, dmajor=True)
     # (the selection: per token group and cache group none, all or random bytes; each query's own block; token group 0's
     # first 10 groups none)
     kind = rng.choice(3, size=(windows * W, T // 8), p=[0.3, 0.2, 0.5])

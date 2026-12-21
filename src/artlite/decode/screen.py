@@ -95,10 +95,10 @@ def half_rows(t: object) -> np.ndarray:
     return np.asarray(t.raw).view(np.uint16).reshape(t.rows, t.cols)
 
 
-def plane_rows(t: object, threads: int = 0) -> np.ndarray:
+def plane_rows(t: object) -> np.ndarray:
     """A half-precision head's Q4_0 plane as GGUF rows (rows, cols / 32 * 18) uint8 (``_native.q4_0_rows``)."""
     out = np.empty((t.rows, t.cols // 32 * 18), np.uint8)
-    _native.q4_0_rows(half_rows(t), t.qtype == "BF16", t.cols, out, threads)
+    _native.q4_0_rows(half_rows(t), t.qtype == "BF16", t.cols, out)
     return out
 
 
@@ -182,7 +182,7 @@ class Screen:
             return _native.screen_exact_q8(self.raw, np.ascontiguousarray(ids, np.int32), g)
         return _native.screen_exact(self.raw, np.ascontiguousarray(ids, np.int32), g)
 
-    def _above(self, bits: np.ndarray, gnorm: float, thr: float, mask: np.ndarray | None = None) -> np.ndarray:
+    def _above(self, bits: np.ndarray, gnorm: float, thr: float, mask: np.ndarray | None) -> np.ndarray:
         """The rows whose upper bound reaches thr (``mask``: of the allowed ones), ascending (int32; a copy)."""
         ids = np.empty(IDS, np.int32)  # (the call's own buffer: several sequences' choices run on separate threads)
         n = _native.screen_above(bits, self.scale, self.bound, gnorm, thr, ids, mask)

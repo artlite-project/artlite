@@ -1,5 +1,5 @@
 """The KV caches of the decode overlays' attention cores, host side: the record format (``Records``), a KV head's cache
-as groups of cache objects (``kv_groups``, ``kv_from_groups``), a chain's ranges of the groups and their A fills
+as groups of cache objects (``kv_from_groups``: the host's reading of what the NPU writes), a chain's ranges of the groups and their A fills
 (``ranges``, ``fill``), the records a chain's end emits in a step (``emit_order``).
 
 A KV head's cache is linear in the positions: groups of kp + 1 objects of ``a_bytes`` (the A stream's objects: the
@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ..operators.bfp16 import block_bytes, block_values
+from ..operators.bfp16 import block_values
 from .vring import tails
 
 KV_K = {"single": 1, "hilo": 2}  # K precision of the caches (``kv_k``): K panels per record
@@ -68,34 +68,9 @@ class Records:
         return 8 * self.rg(a_bytes)
 
 
-def kv_groups(k: np.ndarray, v: np.ndarray, a_bytes: int, kp: int = 2, *, dmajor: bool = False) -> np.ndarray:
-    """K, V (P, hd) of a KV head (P whole groups) -> its cache (groups, kp + 1, a_bytes) uint8 (module docstring). dmajor:
-    d-block major: a K record [d-block][hi | lo], or with kp = 1 a K object of pairs of records [d-block][record 2], and a
-    V object of pairs of records [d-block][record 2]."""
-    P, hd = k.shape
-    rec = Records(hd, kp)
-    nd, kper, rg = rec.nd, rec.kper(a_bytes), rec.rg(a_bytes)
-    n = P // (8 * rg)
-    kr = np.asarray(k, np.float32).reshape(n, rg, 8, nd, 8)  # [g][record][position][db][i]
-    parts = [block_bytes(kr)]
-    if kp == 2:
-        parts.append(block_bytes(kr - block_values(parts[0])))
-    kb = np.stack(parts, 2).transpose(0, 1, 2, 4, 3, 5)  # [g][r][hi / lo][db][position][9]
-    vr = np.asarray(v, np.float32).reshape(n, rg, 8, nd, 8)
-    vp = block_bytes(vr.transpose(0, 1, 3, 4, 2))  # [g][r][db][i][9]: a block over the positions
-    if dmajor:
-        assert rg % 2 == 0
-        kb = (kb.transpose(0, 1, 3, 2, 4, 5) if kp == 2 else  # [g][r][db][hi / lo][position][9]
-              kb.reshape(n, rg // 2, 2, nd, 8, 9).transpose(0, 1, 3, 2, 4, 5))  # [g][pair][db][record of 2][position][9]
-        vp = vp.reshape(n, rg // 2, 2, nd, 8, 9).transpose(0, 1, 3, 2, 4, 5)  # [g][pair][db][record of 2][i][9]
-    out = np.zeros((n, kp + 1, a_bytes), np.uint8)
-    out[:, :kp, :kper * rec.k_bytes] = kb.reshape(n, kp, kper * rec.k_bytes)
-    out[:, kp, :rg * rec.v_bytes] = vp.reshape(n, rg * rec.v_bytes)
-    return out
-
-
 def kv_from_groups(groups: np.ndarray, hd: int, *, dmajor: bool = False) -> tuple[np.ndarray, np.ndarray]:
-    """Inverse of ``kv_groups`` (kp: the groups' objects - 1): K, V (P, hd) float32 as stored."""
+    """A KV head's cache (groups, kp + 1, a_bytes) uint8 (module docstring; kp: the groups' objects - 1; dmajor: as
+    ``attn256``'s d-block major records) -> K, V (P, hd) float32 as stored."""
     n, no, a_bytes = groups.shape
     rec = Records(hd, no - 1)
     nd, kper, rg, kp = rec.nd, rec.kper(a_bytes), rec.rg(a_bytes), rec.kp

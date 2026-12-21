@@ -12,10 +12,10 @@ from artlite.decode.vring import PAIR, RingStateError, VRing, substeps
 
 
 def test_step_key_and_ahead_state() -> None:
-    key = StepKey(3, True, (0,), ((0, 3),))
+    key = StepKey(3, True, (0,), ((0, 3),), 0)
     assert key.b == 0 and key._replace(b=1) != key
     ahead = AheadStep(key, 40, (frozenset(), ()), object(), 1)
-    assert ahead.matches(StepKey(3, True, (0,), ((0, 3),)), 40, (frozenset(), ()))
+    assert ahead.matches(StepKey(3, True, (0,), ((0, 3),), 0), 40, (frozenset(), ()))
     assert not ahead.matches(key, 41, (frozenset(), ()))  # another position
     assert not ahead.matches(key._replace(logits=False), 40, (frozenset(), ()))  # another step
     assert not ahead.matches(key, 40, (frozenset({0}), ()))  # another ring state: patched again

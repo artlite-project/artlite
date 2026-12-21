@@ -106,10 +106,9 @@ These have no MLIR runtime sequence, so the profiling hook does not apply:
    #define CLK(k) Win<(k)> win_   // at the top of a region's scope
    ```
 
-   Example: `DecodeOverlayOperator(win="tile")` windows the main core's tile; the regions are listed in
-   `decode.protocol.WINS`, and those of the attention cores (Gemma, Llama) in `decode.attn.WINS`. Spans across kernel
-   calls use explicit `event0()` / `event1()` at their two ends, e.g., `"gap"` spans from a phase's last tile to the
-   next X object.
+   Example: the vision and DiT cores' `win=` (their regions: `vision.core.WINS`, `dit.core.WINS`). Spans across
+   kernel calls use explicit `event0()` / `event1()` at their two ends. The decode overlay has no such build: the
+   timeline's `--pc ROW:FUNCTION` counts a function's cycles in the build as it runs.
 2. **Count them with the timeline** (below): `python -m artlite.timeline --counters 4:33:34,26:26 -- artlite-cli ...`
    programs those pairs on row 4 of `--cols` in every transaction and reads them after each dispatch, with
    `--gate CLASS` only during that class's segments.

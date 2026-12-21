@@ -18,6 +18,7 @@ from artlite.operators.design import COLS
 from artlite.prefill import attn as PA
 from artlite.prefill.gemm import Layout
 
+from ..decode import kv_ref
 from ..numerics import rel
 
 A_BYTES = 9216
@@ -71,7 +72,7 @@ def test_flint_attn(T: int, p0: int, win: int, planes: tuple[int, int, int]) -> 
         if p0:
             k_h = torch.randn(p0, HD, generator=gen).numpy() * 2
             v_h = torch.randn(p0, HD, generator=gen).numpy()
-            kv[h, guard:guard + p0 // shape.pg] = KV.kv_groups(k_h, v_h, A_BYTES, kp)
+            kv[h, guard:guard + p0 // shape.pg] = kv_ref.kv_groups(k_h, v_h, A_BYTES, kp)
     q = torch.randn(T, COLS * QH, HD, generator=gen) * 2  # (head 4 c + i: column c's)
     k = torch.randn(T, KVH, HD, generator=gen) * 2
     v = torch.randn(T, KVH, HD, generator=gen)

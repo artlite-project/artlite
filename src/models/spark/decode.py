@@ -22,5 +22,6 @@ class SparkDecodeOperator(Attn256DecodeOperator):
     def __init__(self, *, hidden: int, rows: dict[str, int], attn: AT.AttnShape, eps: float, paged: tuple[str, ...],
                  gu_win: bool, split: bool, tails: bool, tail_pairs: bool):
         assert attn.one and attn.spec.window, attn.spec
-        super().__init__(attn=attn, hidden=hidden, rows=rows, eps=eps, nsb=4, act="gelu_erf", paged=paged, slots=8,
-                         packed=True, bcast=True, gu_win=gu_win, split=split, tails=tails, tail_pairs=tail_pairs)
+        super().__init__(attn=attn, hidden=hidden, rows=rows, tile_bytes=AT.OBJ_BYTES, eps=eps, nsb=4, act="gelu_erf",
+                         paged=paged, slots=8, packed=True, bcast=True, gu_win=gu_win, split=split, tails=tails,
+                         tail_pairs=tail_pairs)

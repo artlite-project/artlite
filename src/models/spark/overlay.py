@@ -185,7 +185,7 @@ class SparkOverlay(ModelOverlay):
         record r ([d-block][position 8][8] bf16: ``decode.vring``)."""
         return self.ring_off[L] + 2 * h * self.T
 
-    def fatt_object(self, L: int, c: int, u: int, b: int = 0) -> int:
+    def fatt_object(self, L: int, c: int, u: int, b: int) -> int:
         """ACT offset of column c's F_ATT object of sub-step u of layer L (b: of the second transaction buffer)."""
         return (self.fatt2 if b else self.fatt)[L] + (c * self.ash.u + u) * XB
 

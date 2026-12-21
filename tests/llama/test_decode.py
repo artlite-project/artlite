@@ -27,7 +27,6 @@ import pytest
 import torch
 
 from artlite import overlay
-from artlite.decode import kv
 from artlite.decode.kv import KV_K
 from artlite.decode.protocol import SLOTS
 from artlite.decode.step import Part
@@ -41,6 +40,7 @@ from models.llama.image import LlamaImage
 from models.llama.overlay import LlamaOverlay
 
 from ..common import as_torch, essay, to_torch
+from ..decode import kv_ref
 from ..model_files import llama_path, require
 from ..numerics import rel_finite
 from . import ref
@@ -324,7 +324,7 @@ def test_llama_decode_deep(case: str, kv_k: str) -> None:
         V = torch.randn(nkv, P0, hd, generator=gen).bfloat16().float()
         pad = (0, -P0 % ov.pg)  # (whole groups; the steps write the positions from P0 on)
         for c in range(nkv):
-            grp = kv.kv_groups(np.pad(K[c].numpy(), (pad, (0, 0))), np.pad(V[c].numpy(), (pad, (0, 0))), ov.T, ov.kp)
+            grp = kv_ref.kv_groups(np.pad(K[c].numpy(), (pad, (0, 0))), np.pad(V[c].numpy(), (pad, (0, 0))), ov.T, ov.kp)
             kvb[ov.kv_base(L, c):][:grp.size] = grp.reshape(-1)
     ov.dev.flush("KV")
     for L in layers:  # (the reference attends to the cache as stored)

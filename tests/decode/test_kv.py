@@ -8,6 +8,8 @@ from artlite.decode import kv
 from artlite.decode.attn_overlay import CacheKind
 from artlite.decode.vring import tails
 
+from . import kv_ref
+
 CHAIN = 4  # (Gemma's: the columns of a KV head)
 
 
@@ -19,7 +21,7 @@ def test_kv_groups_roundtrip(hd: int) -> None:
     assert pg == 16 * (9216 // (144 * hd // 8))  # positions per group
     k = gen.standard_normal((3 * pg, hd)).astype(np.float32)
     v = gen.standard_normal((3 * pg, hd)).astype(np.float32)
-    g = kv.kv_groups(k, v, 9216)
+    g = kv_ref.kv_groups(k, v, 9216)
     assert g.shape == (3, 3, 9216)
     k2, v2 = kv.kv_from_groups(g, hd)
     kmax = np.abs(k.reshape(-1, 8)).max(-1).repeat(8).reshape(k.shape)  # per 8 dims of a position
@@ -33,7 +35,7 @@ def test_kv_groups_layout() -> None:
     rng = np.random.default_rng(0)
     k = rng.standard_normal((64, 256)).astype(np.float32)
     v = rng.standard_normal((64, 256)).astype(np.float32)
-    g = kv.kv_groups(k, v, 9280)
+    g = kv_ref.kv_groups(k, v, 9280)
     assert g.shape == (2, 3, 9280)
     k2, v2 = kv.kv_from_groups(g, 256)
     assert np.abs(k2 - k).max() < 2 ** -13 * np.abs(k).max() and np.abs(v2 - v).max() < 2 ** -6 * np.abs(v).max()
@@ -51,7 +53,7 @@ def test_kv_groups_dmajor() -> None:
     rng = np.random.default_rng(1)
     k = rng.standard_normal((64, 256)).astype(np.float32)
     v = rng.standard_normal((64, 256)).astype(np.float32)
-    g, gd = kv.kv_groups(k, v, 9280), kv.kv_groups(k, v, 9280, dmajor=True)
+    g, gd = kv_ref.kv_groups(k, v, 9280), kv_ref.kv_groups(k, v, 9280, dmajor=True)
     for a, b in zip(kv.kv_from_groups(g, 256), kv.kv_from_groups(gd, 256, dmajor=True), strict=True):
         assert np.array_equal(a, b)
     rk, rv = kv.Records(256).k_bytes, kv.Records(256).v_bytes
@@ -122,11 +124,11 @@ def test_kv_groups_pairs() -> None:
     rng = np.random.default_rng(2)
     k = rng.standard_normal((64, 256)).astype(np.float32)
     v = rng.standard_normal((64, 256)).astype(np.float32)
-    g = kv.kv_groups(k, v, 9280, 1, dmajor=True)
+    g = kv_ref.kv_groups(k, v, 9280, 1, dmajor=True)
     assert g.shape == (2, 2, 9280)
     k2, v2 = kv.kv_from_groups(g, 256, dmajor=True)
     assert np.abs(k2 - k).max() < 2 ** -6 * np.abs(k).max()
-    assert np.array_equal(v2, kv.kv_from_groups(kv.kv_groups(k, v, 9280, dmajor=True), 256, dmajor=True)[1])
+    assert np.array_equal(v2, kv.kv_from_groups(kv_ref.kv_groups(k, v, 9280, dmajor=True), 256, dmajor=True)[1])
     r = kv.Records(256, 1).k_bytes
     # record 7 (group 1's last: its second pair's second), d-block 5, position 2
     blk = g[1, 0, 2 * r + 144 * 5 + 72 + 9 * 2:][:9]

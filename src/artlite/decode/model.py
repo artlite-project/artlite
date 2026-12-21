@@ -199,7 +199,7 @@ class StepKey(NamedTuple):
     logits: bool
     variant: tuple
     subs: tuple
-    b: int = 0
+    b: int
 
 
 @dataclass(frozen=True)
@@ -295,7 +295,7 @@ class ModelOverlay:
     @property
     def n_loadr(self) -> int:
         """A column's F_LOADR objects of a step: one a slot (a design of 16 slots: its residual slice [slot 16][H / 8]
-        fp32 in payloads, ``phases.loadr16``)."""
+        fp32 in payloads, ``_write_loadr``)."""
         return 16 * 4 * (self.H // COLS) // XPAY if self.SLOTS == 16 else self.SLOTS
 
     def _tap(self, L: int) -> tuple[int, str]:
@@ -314,14 +314,13 @@ class ModelOverlay:
         slots has K groups of 2048, each region its metadata object before its x)."""
         return [(rg.off + rg.x0, rg.K) for rg in self.inp[self._tap(L)]]
 
-    def phase_bits(self, phase: tuple[int, str], sp: int, *, fetch: bool = True) -> list[np.ndarray]:
+    def phase_bits(self, phase: tuple[int, str], sp: int) -> list[np.ndarray]:
         """A phase's plain input x of sp slots a k block, per K group's region (a design of 16 slots has a region per
-        group of 2048): views [k block][slot sp][8] of bf16 bits into ACT (``fetch``: the NPU's writes read first)."""
+        group of 2048): views [k block][slot sp][8] of bf16 bits into ACT (the NPU's writes read first)."""
         out = []
         for rg in self.inp[phase]:
             off, n = rg.off + rg.x0, 2 * sp * rg.K
-            if fetch:
-                self.dev.fetch("ACT", off, n)
+            self.dev.fetch("ACT", off, n)
             out.append(self.dev.view("ACT")[off:off + n].view(np.uint16).reshape(-1, sp, 8))
         return out
 
@@ -543,7 +542,7 @@ class ModelOverlay:
                 seq.fill("X", c, self.dev.address("ACT", off), nbytes, dims)
 
     def _values_to(self, seq: Sequence, c: int, phase: tuple[int, str], *, e0: int, n: int, S: int,
-                   stream: str = "C", whole: bool = False) -> None:
+                   whole: bool = False) -> None:
         """n output values per slot of column c (objects (j, slot) of C_LEN values) -> the input elements e0 .. e0 + n
         of a phase's plain x ([k block][slot sp][8]). whole: the outputs as x lies (a residual of a design of 8 slots)."""
         sp = self._sp(S, phase)
@@ -551,14 +550,14 @@ class ModelOverlay:
             a, b = max(e0, rg.k0), min(e0 + n, rg.k0 + rg.K)
             if whole:
                 if a < b:
-                    seq.drain(stream, c, self.dev.address("ACT", rg.off + rg.x0 + 2 * sp * (a - rg.k0)), 2 * sp * (b - a))
+                    seq.drain("C", c, self.dev.address("ACT", rg.off + rg.x0 + 2 * sp * (a - rg.k0)), 2 * sp * (b - a))
                 continue
             j = a
             while j < b:  # (repeated BDs: at most 64 iterations)
                 m = min(b - j, 64 * C_LEN)
                 assert (j - rg.k0) % C_LEN == 0 and m % C_LEN == 0, (j, rg.k0, m)
                 nobj = m // C_LEN
-                seq.drain(stream, c, self.dev.address("ACT", rg.off + rg.x0 + 2 * sp * (j - rg.k0)), S * 2 * C_LEN,
+                seq.drain("C", c, self.dev.address("ACT", rg.off + rg.x0 + 2 * sp * (j - rg.k0)), S * 2 * C_LEN,
                           (4, 8, 4 * sp, 4), nobj, (4 * sp * 8, nobj))
                 j += m
 
@@ -599,7 +598,7 @@ class ModelOverlay:
                 out.append((self.lm_meta + (j * len(self.inp[(-1, "lm")]) + g) * XB, gr.meta.view(np.uint8)))
         return out
 
-    def _group_fills(self, seq: Sequence, c: int, region: Region, gr: mp.Group, *, norm: int | None = None,
+    def _group_fills(self, seq: Sequence, c: int, region: Region, gr: mp.Group, *, norm: int | None,
                      buf: str = "W") -> None:
         """(16 slots) Column c's A fills of a K group: its row windows' memtile tasks (``M_WIN``: before its tiles), its k
         range's norm-weight objects (a normed phase's: its weights at NORM offset ``norm``; every group normed), its tiles
@@ -752,7 +751,7 @@ class ModelOverlay:
         ``periods(position)``, those that fit the caches."""
         return [a + p for a in self.periods(position) for p in range(self.period) if a + p + S <= self.max_positions]
 
-    def periods(self, position: int = 0) -> tuple[int, ...]:
+    def periods(self, position: int) -> tuple[int, ...]:
         """The first positions of the periods whose steps' sub-steps (``subs``) are every step's from ``position`` on."""
         return (position,)
 

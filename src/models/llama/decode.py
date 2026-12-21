@@ -30,8 +30,8 @@ class LlamaDecodeOperator(AttentionDecodeOperator):
     ATTN_A_DEPTH = 2  # (the attention cores' cache objects in L1: one arrives while the core works on the other)
 
     def __init__(self, *, hidden: int, rows: dict[str, int], tile_bytes: int, eps: float, attn: Attn, gu_win: bool,
-                 paged: tuple[str, ...], split: bool, tails: bool, tail_pairs: bool, win: str = "", rot: bool = False):
+                 paged: tuple[str, ...], split: bool, tails: bool, tail_pairs: bool, rot: bool = False):
         assert all(gemv.supported(f, 4) for f in rows), rows
         super().__init__(attn=attn, hidden=hidden, rows=rows, tile_bytes=tile_bytes, eps=eps, nsb=4, act="silu",
-                         packed=True, tok=True, gu_win=gu_win, paged=paged, win=win, split=split, tails=tails,
+                         packed=True, tok=True, gu_win=gu_win, paged=paged, split=split, tails=tails,
                          tail_pairs=tail_pairs, rot=rot)

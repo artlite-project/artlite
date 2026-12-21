@@ -128,7 +128,6 @@ K_PSTRIP input strips, K_INPUT sum panels and 1 / rms, K_BEGIN ``hbegin``, the f
 {% endif %}
 {% if states %}
     if (kind == {{ K_SSTRIP }}) {  // an fp32 state object (``hsstrip``)
-        {{ p }}_Win<4> w_;
 {% if LS == 8 %}
         // (an hcd's or an hcu's: the HCD and HCU pages, ``hcs_page``; the scratch takes the pager's data reads before
         // the phase's first 16-k sums)
@@ -154,7 +153,6 @@ K_PSTRIP input strips, K_INPUT sum panels and 1 / rms, K_BEGIN ``hbegin``, the f
         cmd[{{ C_HC }}] = al::addr<{{ p }}_mw>(cmd[{{ C_HM }}])->st->hq & ~31;  // (an hcu's rows collected before this
         // tile, down to a 32-row block: ``hpost`` mixes them after our answer)
 {% endif %}
-        {{ p }}_Win<2> w_;
 {% if SLOTS == 16 %}
         // (a row tile's partial rows over its chunks in its accumulator, the row tile's parity's (C_SP): the main core
         // adds it at the row tile's end, ``collect``, while we run the next tile)
@@ -172,7 +170,6 @@ K_PSTRIP input strips, K_INPUT sum panels and 1 / rms, K_BEGIN ``hbegin``, the f
         return;
     }
     if (kind == {{ K_STRIP }}) {  // input object d
-        {{ p }}_Win<4> w_;
 {% if "strip" in ablate %}
         return;
 {% endif %}
@@ -223,7 +220,6 @@ K_PSTRIP input strips, K_INPUT sum panels and 1 / rms, K_BEGIN ``hbegin``, the f
     }
 {% if hdr %}
     if (kind == {{ K_PSTRIP }}) {  // a header's input object d
-        {{ p }}_Win<4> w_;
 {% if "strip" in ablate %}
         return;
 {% endif %}

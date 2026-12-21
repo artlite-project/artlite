@@ -57,7 +57,6 @@ from artlite.decode import qsa as qsa_module
 from artlite.decode import qsa_gather as QG
 from artlite.decode.attn256_steps import F_ATT_AT, att_words
 from artlite.decode.hc import HcTransfers
-from artlite.decode.kv import kv_groups
 from artlite.engram import Engram
 from artlite.formats import tile_format
 from artlite.gguf_model import GGUFFile
@@ -67,6 +66,7 @@ from artlite.operators.design import COLS
 from models.qwen35.overlay import QwenOverlay
 
 from ..decode import qsa_gather_ref as QR
+from ..decode.kv_ref import kv_groups
 from ..decode.mmv import ref_tile
 from ..llama_cpp import QWEN4, require_name
 from ..model_files import require

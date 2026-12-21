@@ -590,7 +590,7 @@ def step_words(p: int, S: int, branch: tuple[int, int] | None = None, *, block: 
     return word, w, sum((pos[s] % 8) << (3 * s) for s in range(8))
 
 
-def window_words(p: int, window: int, *, block: bool = False) -> tuple[int, int, np.ndarray, np.ndarray]:
+def window_words(p: int, window: int, *, block: bool) -> tuple[int, int, np.ndarray, np.ndarray]:
     """(a windowed spec) A sliding-window layer's F_ATT words of a step at p (row s: slot s at p + s, its keys
     p + s - window + 1 .. p + s; ``block``: every row's from p - window, a drafter's block of rows that see the window
     before its first and the block): the cache's first group streamed (``M_G0``: the group of the first slot's window

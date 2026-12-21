@@ -20,8 +20,7 @@ MAX_K = 3072  # (a phase's K group: the hidden 2304's chunks, its tail's repeate
 class InklingDecodeOperator(AttentionDecodeOperator):
     """The Inkling decode overlay design (module docstring): ``hidden``, ``rows``: {format: rows per tile} of tiles of
     1024 columns (``tile_bytes``); ``attn``: the attention cores (``Attn(ink=True)``); every format's kernels are code
-    pages (the cores' memory holds the residual stream's work only beside pages); ``win``: a stats build's event window;
-    ``moe``: (experts, used) of the FFN's MoE
+    pages (the cores' memory holds the residual stream's work only beside pages); ``moe``: (experts, used) of the FFN's MoE
     (``decode.design``'s "MoE": the routing's units, sigmoid + bias, the situ activation of ``situ``'s betas). The inputs
     of the hidden are ``Region.qt`` regions (``qtails``): an expert's gate / up rows come in whole [8 gate | 8 up] windows
     of a tail group's row tiles (a file's Q8_0 experts' 8-row tiles in pairs), no gate / up windows."""
@@ -39,9 +38,9 @@ class InklingDecodeOperator(AttentionDecodeOperator):
     PAGE_GROUPS = (("BFP16", "Q8_0"),)
 
     def __init__(self, *, hidden: int, rows: dict[str, int], tile_bytes: int, eps: float, attn: Attn,
-                 moe: tuple[int, int], situ: tuple[float, float], win: str = ""):
+                 moe: tuple[int, int], situ: tuple[float, float]):
         assert all(gemv.supported(f, 4) for f in rows), rows
         assert attn.ink, attn
         super().__init__(attn=attn, hidden=hidden, rows=rows, tile_bytes=tile_bytes, eps=eps, nsb=4, act="situ",
-                         packed=True, tok=True, max_k=MAX_K, paged=tuple(sorted(rows)), win=win, pairs=True,
+                         packed=True, tok=True, max_k=MAX_K, paged=tuple(sorted(rows)), pairs=True,
                          states=True, moe=moe, gating="sigmoid", shared_gate=False, units=3, situ=situ, qtails=True)

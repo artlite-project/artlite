@@ -1,14 +1,7 @@
-{# The anonymous namespace's shared helpers of the main and helper cores: the stats build's event windows, vector
-copies, a bf16 window store, a row tile's block, the row tables, the one-hot panels, an input k block's loads.
+{# The anonymous namespace's shared helpers of the main and helper cores: vector copies, a bf16 window store, a row
+tile's block, the row tables, the one-hot panels, an input k block's loads.
 Part of ``design.cc.jinja``. #}
 namespace {
-
-// The event window of a stats build (DecodeOverlayOperator(win=)): event0 / event1 around region K
-template <int K>
-struct {{ p }}_Win {
-    [[clang::always_inline]] {{ p }}_Win() { if constexpr (K == {{ WIN }}) event0(); }
-    [[clang::always_inline]] ~{{ p }}_Win() { if constexpr (K == {{ WIN }}) event1(); }
-};
 
 alignas(64) static const int16_t {{ p }}_iota[64] = { {% for i in range(64) %}{{ i }}, {% endfor %}};
 

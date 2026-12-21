@@ -55,10 +55,10 @@ class DFlashImage(TileImage):
                                  offset=r.offset + rt * r.n_kc * r.tile_bytes, col_stride=r.col_stride)
 
 
-def rank_rows(rank: int, parts: int = 3) -> list[np.ndarray]:
-    """The pack phase's rows of each of its ``parts`` matrices (G_q, G_p, A: rank rows each): (COLS, rank / COLS) column c's
+def rank_rows(rank: int) -> list[np.ndarray]:
+    """The pack phase's rows of each of its three matrices (G_q, G_p, A: rank rows each): (COLS, rank / COLS) column c's
     rank dims rank / COLS c .. of each, so that a column's outputs are [q | s | v] of its own dims."""
-    return [column_rows(rank) for _ in range(parts)]
+    return [column_rows(rank) for _ in range(3)]
 
 
 class DSpineImage(TileImage):

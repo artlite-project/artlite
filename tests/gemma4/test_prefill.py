@@ -67,6 +67,8 @@ def test_attn_prefill(hd: int, t0: int, T: int, kp: int) -> None:
     from models.gemma4 import attn_prefill as AP
     from models.gemma4.overlay import GUARD
 
+    from ..decode import kv_ref
+
     _, img, _ = _img()
     cfg = img.cfg
     L = 0 if hd == 256 else 5
@@ -91,7 +93,7 @@ def test_attn_prefill(hd: int, t0: int, T: int, kp: int) -> None:
         k_h = torch.nn.functional.normalize(torch.randn(t0, hd, generator=gen), dim=-1).numpy() * hd ** 0.5
         v_h = torch.randn(t0, hd, generator=gen).numpy()
         if t0:
-            kv[h, guard:guard + hist] = KV.kv_groups(k_h, v_h, AP.OBJ, kp)
+            kv[h, guard:guard + hist] = kv_ref.kv_groups(k_h, v_h, AP.OBJ, kp)
     q = torch.randn(T, COLS, hd, generator=gen) * 3
     k = torch.randn(T, COLS // 4, hd, generator=gen) * 2
     v = torch.randn(T, COLS // 4, hd, generator=gen)

@@ -739,14 +739,10 @@ def _raw_bytes(t: QTensor) -> np.ndarray:
     return t.raw if t.raw.dtype == np.uint8 else t.raw.view(np.uint8)
 
 
-def f32_planes(rows: np.ndarray, planes: int) -> np.ndarray:
-    """F32 tensors' rows (-1: a padding row) as indices of their BFP16 planes (``Block``): 2 planes, [2 i, 2 i + 1] per
-    row (hi and lo: the pairs' sums the rows to ~2^-16, B_PAIR; an MoE router's: fp32 logits); 1 plane, 2 i (hi: bfp16 of
-    the values, as a BF16 tensor's tiles; a tensor of bf16 values, ``gguf_model.bf16_exact``: half the bytes)."""
+def f32_planes(rows: np.ndarray) -> np.ndarray:
+    """F32 tensors' rows (-1: a padding row) as indices of their two BFP16 planes (``Block``): [2 i, 2 i + 1] per row (hi
+    and lo: the pairs' sums the rows to ~2^-16, B_PAIR; an MoE router's: fp32 logits)."""
     rows = np.asarray(rows, np.int64)
-    if planes == 1:
-        return np.where(rows >= 0, 2 * rows, -1)
-    assert planes == 2, planes
     out = np.stack([2 * rows, 2 * rows + 1], -1)
     return np.where(rows[..., None] >= 0, out, -1).reshape(*rows.shape[:-1], -1)
 

@@ -287,7 +287,7 @@ class MainCore:
                                                              op.states, op.hc, op.ink, op.moe)
         ls8 = slots >= 8
         nx = int(m[P.M_NX])
-        lp = counts.input_lper(packed=packed, slots=slots, moe=moe)({"m": m}) if packed else 0
+        lp = counts.input_lper(packed=packed, slots=slots, moe=moe, sp=counts.input_sp(slots))({"m": m}) if packed else 0
         nxs = 1 << lp
         if rot and f & c["F_PSQ"]:
             nx -= nxs

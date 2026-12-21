@@ -30,14 +30,14 @@ class GemmaDecodeOperator(AttentionDecodeOperator):
     PREFIX = "g4d"
     CHAIN = AT.QH
 
-    def __init__(self, *, hidden: int, rows: dict[str, int], eps: float, attn: AT.GemmaAttn, win: str = "",
+    def __init__(self, *, hidden: int, rows: dict[str, int], eps: float, attn: AT.GemmaAttn,
                  paro: bool = False):
         if paro:
             assert set(rows) <= set(PARO_FORMATS), rows
             super().__init__(attn=attn, hidden=hidden, rows=rows, tile_bytes=TILE_BYTES, eps=eps, nsb=KC_PARO // 256,
-                             act="gelu", post=True, pli=True, packed=True, win=win, tails=True, tail_pairs=True,
+                             act="gelu", post=True, pli=True, packed=True, tails=True, tail_pairs=True,
                              rot=True, norm_objs=False, rg=True)
             return
         assert set(rows) <= {"Q4_0", "Q8_0"}, rows
         super().__init__(attn=attn, hidden=hidden, rows=rows, tile_bytes=TILE_BYTES, eps=eps, nsb=KC // 256,
-                         act="gelu", post=True, pli=True, packed=True, win=win)
+                         act="gelu", post=True, pli=True, packed=True)

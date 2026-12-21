@@ -140,13 +140,13 @@ class InklingImage(NormedImage):
         self._norm(L, "q")
         self._add(L, "q", [("q", (b + "attn_q.weight",), q_rows), ("gate", (b + "attn_gate.weight",), q_rows),
                            ("r", (b + "attn_rel.weight",), rl * nq * cols + np.arange(rl * nq)[None]),
-                           ("sink", (self._f32(b + "attn_sink_proj.weight"),), f32_planes(heads, 2))], H)
+                           ("sink", (self._f32(b + "attn_sink_proj.weight"),), f32_planes(heads))], H)
         for s in "kv":
             parts = [(s, (b + f"attn_{s}.weight",), hd * cols + np.arange(hd)[None])]
             if not swa:  # (the taps' per-token deltas: conv_taps per KV head)
                 taps = cfg.conv_taps
                 parts.append((s + "d", (self._f32(b + f"attn_{s}_conv_proj.weight"),),
-                              f32_planes(taps * cols + np.arange(taps)[None], 2)))
+                              f32_planes(taps * cols + np.arange(taps)[None])))
             self._norm(L, s)
             self._add(L, s, parts, H)
         self._add(L, "o", [("o", (b + "attn_output.weight",), column_rows(H))], cfg.num_attention_heads * hd)
@@ -157,7 +157,7 @@ class InklingImage(NormedImage):
         E = cfg.n_experts
         mine = E // COLS * cols + np.arange(E // COLS)[None]  # (the column's experts)
         self._norm(L, "router")
-        self._add(L, "router", [("router", (b + "ffn_gate_inp.weight",), f32_planes(mine, 2))], H)
+        self._add(L, "router", [("router", (b + "ffn_gate_inp.weight",), f32_planes(mine))], H)
         self._ink(L, "inkc", 1)
 
     def _ctl(self, L: int, s: str) -> None:
@@ -165,7 +165,7 @@ class InklingImage(NormedImage):
         rows CTL_RANK / 8 c .. as planes, normed without weights), then its blend's rows."""
         r, H = CTL_RANK // COLS, self.cfg.hidden_size
         name = self.cfg.ctrl_tensor(L, s, "down")
-        rows = f32_planes(r * np.arange(COLS)[:, None] + np.arange(r)[None], 2)
+        rows = f32_planes(r * np.arange(COLS)[:, None] + np.arange(r)[None])
         for h, part in enumerate("ab"):
             self._norm(L, f"d{s}{part}")
             self._add(L, f"d{s}{part}", [(f"d{s}{part}", (self._f32_cols(name, H * h, H),), rows)], H)

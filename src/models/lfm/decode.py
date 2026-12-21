@@ -38,7 +38,7 @@ class LfmDecodeOperator(AttentionDecodeOperator):
     PAGES = True
 
     def __init__(self, *, hidden: int, rows: dict[str, int], tile_bytes: int, eps: float, attn: Attn, gu_win: bool,
-                 split: bool, win: str = ""):
+                 split: bool):
         assert all(gemv.supported(f, 4) for f in rows), rows
         super().__init__(attn=attn, hidden=hidden, rows=rows, tile_bytes=tile_bytes, eps=eps, nsb=4, act="silu",
-                         post=True, packed=True, gu_win=gu_win, win=win, split=split)
+                         post=True, packed=True, gu_win=gu_win, split=split)

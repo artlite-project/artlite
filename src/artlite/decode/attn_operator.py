@@ -29,7 +29,7 @@ from . import counts
 from .attn import ATT, TOKEN_ATT, Attn, page_calls, page_entries
 from .design import DecodeOverlayOperator, _Streams
 from .pages import PG_ROOM
-from .protocol import C_LEN, PG_BD, PG_CH, PG_STATE, PG_STORE, PG_STORE_BYTES, PG_WAKE, SLOTS
+from .protocol import PG_BD, PG_CH, PG_STATE, PG_STORE, PG_STORE_BYTES, PG_WAKE, SLOTS
 
 OP_PAGE_ID, OP_REQ_ID = 5, 6  # the attention cores' pages' and requests' stream ids (``PAGES``)
 
@@ -46,7 +46,7 @@ class AttentionDecodeOperator(DecodeOverlayOperator):
     PAGES: ClassVar[bool] = False  # (the attention cores' program as code pages: module docstring)
 
     def __init__(self, *, attn: Attn | None, tile_bytes: int, **design: object):
-        assert attn is None or (attn.c_len == C_LEN and attn.a_bytes == tile_bytes and attn.chain == self.CHAIN)
+        assert attn is None or (attn.a_bytes == tile_bytes and attn.chain == self.CHAIN)
         self.attn = attn
         if attn is not None and self.PAGES:
             hdr, ctl = paging.request(stream_id=OP_REQ_ID, channel=PG_CH)
@@ -129,7 +129,7 @@ class AttentionDecodeOperator(DecodeOverlayOperator):
     def _extra_src(self, p: str) -> str:
         if self.attn is None:
             return ""
-        return self.attn.render(p, self.win, skip=self.attn_skip)
+        return self.attn.render(p, skip=self.attn_skip)
 
     def _x_payloads(self, p: str) -> tuple[str, tuple[str, ...]]:
         types, members = super()._x_payloads(p)

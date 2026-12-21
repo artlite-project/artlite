@@ -27,7 +27,6 @@ import pytest
 
 from artlite.decode import attn256 as A1
 from artlite.decode import qsa as qsa_module
-from artlite.decode.kv import kv_groups
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import QwenConfig, qwen4_gguf
 from artlite.operators.bfp16 import block_bytes
@@ -37,6 +36,7 @@ from models.qwen35.prefill_hc import HcPrefill
 
 from .. import np_ops
 from ..common import essay, essays
+from ..decode.kv_ref import kv_groups
 from ..goldens.text import golden
 from ..llama_cpp import QWEN4, llama_tokenize, require_name
 from ..model_files import require

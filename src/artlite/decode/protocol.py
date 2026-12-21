@@ -305,7 +305,6 @@ S_GN, S_GK = _S.words("S_GN S_GK")
 PT_STATE = STATE.kind("tail pairs")
 S_PT = PT_STATE.word("S_PT", at=31)
 S_B = _S.block("S_B", 3 * NBLK, at=32)  # the block table, 3 words per block
-S_TEND = _S.word("S_TEND", at=S_WORDS - 1)  # (tile) the window's end
 # (``post`` designs) the partial sums object (a trip count), the scale (bf16 bits), the column, the phase's residual
 # slice and 1 / norm length (M_H8, M_IH)
 POST_STATE = STATE.kind("post")
@@ -452,13 +451,9 @@ AID, AB_ID, A_MT = 6, 10, 0  # (a_bcast) the A stream's packet id, its first bro
 PG_CH, PG_BD, PG_STORE, PG_STORE_BYTES = 5, 40, 0x78000, 0x8000
 PG_STATE, PG_WAKE = 0xFFE0, 15  # (32-byte aligned: aiecc)
 PG_PAGE_ID, PG_REQ_ID = (1, 2), (3, 4)
-# the event windows of a stats build (DecodeOverlayOperator(win=)): main's half tile, the helper's, main's row
-# epilogue (collect), the helper's input objects; gap: a phase's last tile to the next X object, gapm: to the next phase's;
-# pre: a phase's begin to its first tile
-WINS = {"tile": 1, "htile": 2, "collect": 3, "hstrip": 4, "pre": 5, "prehdr": 6, "preplain": 7, "gap": 8, "gapm": 9}
 
 
-def x_object(name: str, extra: tuple[str, ...] = ()) -> str:
+def x_object(name: str, extra: tuple[str, ...]) -> str:
     """The C++ type ``name`` of an X object, which every core of a decode design reads (``DecodeOverlayOperator``
     defines it first): ``META`` metadata words m, then its payload as bf16 values h, fp32 values f or words w, or as
     the ``extra`` members (payloads of a layout of their own: ``DecodeOverlayOperator._x_payloads``)."""
@@ -519,7 +514,7 @@ def max_k_of(slots: int) -> int:
     return 2048 if slots == 16 else MAX_K
 
 
-def n_inputs(K: int, slots: int = SLOTS) -> int:
+def n_inputs(K: int, slots: int) -> int:
     """Input objects of a phase of K elements per slot (after its metadata object) of a design of ``slots``."""
     k = XPAY // (2 * slots)
     assert K % k == 0, K
@@ -531,19 +526,19 @@ def region_bytes(K: int, slots: int = SLOTS) -> int:
     return XB + 2 * slots * K
 
 
-def input_fill(K: int, sp: int = SLOTS, slots: int = SLOTS) -> tuple[int, tuple[int, int, int, int]]:
+def input_fill(K: int, sp: int, slots: int = SLOTS) -> tuple[int, tuple[int, int, int, int]]:
     """(bytes, shim BD dims) of the X fill of a phase's input from the start of its region: the metadata object, then
     object i = the XB bytes that end with x's i-th XPAY bytes (strides of XPAY, extents of XB); x of sp slots per k
     block (``packed_slots``) of a design of ``slots``."""
     return (1 + input_objects(n_inputs(K, slots), sp, slots)) * XB, DIMS_OBJ
 
 
-def staged_cell(slots: int = SLOTS) -> int:
+def staged_cell(slots: int) -> int:
     """Bytes of a staged x's cell: twice a k block's [slot ``slots``][8] bf16 (``staged_region_bytes``)."""
     return 2 * 2 * slots * 8
 
 
-def staged_region_bytes(K: int, slots: int = SLOTS) -> int:
+def staged_region_bytes(K: int, slots: int) -> int:
     """Bytes of a phase's input in DDR whose x is staged: [metadata object | STAGE_PAD bytes | x: [k block K / 8]
     [cell]], a cell [slot ``slots``][8] bf16 and as many bytes past it. Several producers each write whole k blocks'
     [slot][8] into the cells from their own first slot on (the attention's passes of a step of several sequences,
@@ -553,7 +548,7 @@ def staged_region_bytes(K: int, slots: int = SLOTS) -> int:
     return STAGED_X + staged_cell(slots) * (K // 8)
 
 
-def staged_fill(K: int, slots: int = SLOTS) -> tuple[int, tuple[int, int, int, int]]:
+def staged_fill(K: int, slots: int) -> tuple[int, tuple[int, int, int, int]]:
     """(bytes, shim BD dims) of the X fill of a staged x's input objects, from XB bytes into its region on (after the
     metadata object, which has a separate fill): object i the XB bytes that end with x's i-th XPAY bytes, read as strips
     of a k block's bytes a cell apart (its first strips, the header: whatever the cells before hold, STAGE_PAD bytes of
@@ -569,19 +564,19 @@ def post_region_bytes(K: int) -> int:
     return XB + XPAY + 4 * SLOTS * K
 
 
-def post_input_fill(K: int, sp: int = SLOTS) -> tuple[int, tuple[int, int, int, int]]:
+def post_input_fill(K: int, sp: int) -> tuple[int, tuple[int, int, int, int]]:
     """(bytes, shim BD dims) of the X fill of a header phase's input (as ``input_fill``: the metadata object, the
     partial sums object, then the input objects: K / POST_K strips, SLOTS / sp per object)."""
     return (2 + input_objects(K // POST_K, sp)) * XB, (XB // 8, 2, XB // 8, XPAY // 4)
 
 
-def rot_region_bytes(K: int, sp: int = SLOTS) -> int:
+def rot_region_bytes(K: int, sp: int) -> int:
     """(rot) Bytes of an F_PSQ phase's input in DDR: [metadata object | the partial sums object's payload (the 8 columns'
     C objects at 128 c) | x: [k block K / 8][slot sp][8] bf16] (as ``post_region_bytes``)."""
     return XB + XPAY + 2 * sp * K
 
 
-def rot_input_fill(K: int, sp: int = SLOTS, slots: int = SLOTS) -> tuple[int, tuple[int, int, int, int]]:
+def rot_input_fill(K: int, sp: int, slots: int) -> tuple[int, tuple[int, int, int, int]]:
     """(bytes, shim BD dims) of the X fill of an F_PSQ phase's input (``input_fill`` with the partial sums object after
     the metadata object)."""
     return (2 + input_objects(n_inputs(K, slots), sp, slots)) * XB, DIMS_OBJ

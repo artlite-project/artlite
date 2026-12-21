@@ -106,7 +106,7 @@ def down_rows(n: int, hc: int, hidden: int) -> np.ndarray:
     return rows.reshape(COLS, -1)
 
 
-def up_rows(hc: int, hidden: int, s: int) -> np.ndarray:
+def up_rows(hidden: int, s: int) -> np.ndarray:
     """(COLS, H / 8) the rows of a mixer's up of stream s that column c computes: s H + H / 8 c .."""
     return s * hidden + column_rows(hidden)
 
@@ -149,7 +149,7 @@ class HcImage:
         self._add(layer, f"hcd_{m}", [("down", (down,), rows)], self.kc, G=G, cat=True)
         up = f"{p}_up.weight"
         R, Gu = self.R[self.fmt(up)], self.kc // cfg.hc_rank
-        self._add(layer, f"hcu_{m}", [(f"s{s}", (up,), group_rows(up_rows(hc, H, s), R, Gu)) for s in range(hc)],
+        self._add(layer, f"hcu_{m}", [(f"s{s}", (up,), group_rows(up_rows(H, s), R, Gu)) for s in range(hc)],
                   cfg.hc_rank, G=Gu)
 
     def hc_engram(self, layer: int) -> None:
@@ -157,7 +157,7 @@ class HcImage:
         gathered rows, ``engram_rows``) and the data region "hce" (its A objects, ``engram_objects``)."""
         p, H, hc = f"blk.{layer}.ple_", self.cfg.hidden_size, self.cfg.hc
         K = self.gguf.tensor_info[p + "key.weight"][0][0]
-        key = np.concatenate([up_rows(hc, H, s) for s in range(hc)], 1)
+        key = np.concatenate([up_rows(H, s) for s in range(hc)], 1)
         self._add(layer, "ekv", [("key", (p + "key.weight",), key), ("value", (p + "value.weight",), column_rows(H))], K)
         self._add_data(layer, "hce", hc * self.tile_bytes)
 
@@ -476,8 +476,8 @@ class HcTransfers:
         for c in range(COLS):
             ov._values_to(seq, c, to, e0=h8 * c, n=h8, S=S, whole=nh > 1)
 
-    def engram(self, seq: Sequence, S: int, *, again: Callable[[], None] | None = None,
-               rest: Callable[[], None] | None = None) -> np.ndarray:
+    def engram(self, seq: Sequence, S: int, *, again: Callable[[], None] | None,
+               rest: Callable[[], None] | None) -> np.ndarray:
         """The Engram after the combine before its layer's attention mixer: "ekv" (the step's gathered rows by the key and
         value projections, fp32 into EKV: [column][slot][key 0 .. hc - 1 | value] x H / 8), then per slot s a pass of its
         sums (the combine's partial sums of x^2, the keys, the value, x gamma (the query's and the key's norm weights

@@ -12,16 +12,9 @@ __attribute__((minsize)) void {{ p }}_begin(const {{ p }}_xo *__restrict x, {{ p
 {% if paged %}
     col -= {{ COLS }};  // (paged designs pass COLS + the column: ``decode``)
 {% endif %}
-{% if WIN == 8 %}
-    event1();
-{% endif %}
     const int32_t *__restrict m = x->m;
     {{ p }}_st *__restrict st = ws->st;
     const int flags = m[{{ M_FLAGS }}];
-{% if WIN == 9 %}
-    if ((flags & {{ F_MAIN }}) && !(flags & {{ F_LOADR }}))
-        event1();
-{% endif %}
     st->flags = flags;
     AIE_LOOP_UNROLL_FULL
     for (int i = 0; i < {{ S_FLAGS }}; i++)
@@ -102,18 +95,6 @@ __attribute__((minsize)) void {{ p }}_begin(const {{ p }}_xo *__restrict x, {{ p
 {% endif %}
     if (flags & {{ F_LOADR }})  // (a slot's residual slice: hbegin copies it)
         return;
-{% if WIN in (5, 6, 7) %}
-{% if WIN == 6 %}
-    if (flags & {{ F_POST }}) {
-{% elif WIN == 7 %}
-    if (!(flags & {{ F_POST }})) {
-{% else %}
-    {
-{% endif %}
-        st->tend = 1;  // (tile: the window's end)
-        event0();
-    }
-{% endif %}
 }
 
 {% if post %}
@@ -398,13 +379,6 @@ void {{ p }}_tile({{ "" if SLOTS == 16 else "uint8_t *__restrict a, " }}{{ p }}_
     if (st->flags & {{ F_BLEND }})  // (a blend's object: the helper's, ``hblend``)
         return;
 {% endif %}
-{% if WIN in (5, 6, 7) %}
-    if (st->tend) {
-        event1();
-        st->tend = 0;
-    }
-{% endif %}
-    {{ p }}_Win<1> w_;
     {{ mp }}_mmv<0>(a, al::step<{{ gv.XPHC if xh else gv.XP_CHUNK }}>(xp, kc), al::step<{{ gv.XS_CHUNK }}>(xs, kc), ws->yt{{ " + st->qy" if qtails else "" }},
                     ws->scr.g, st->fmt{{ two() }});
 }
@@ -413,9 +387,6 @@ void {{ p }}_tile({{ "" if SLOTS == 16 else "uint8_t *__restrict a, " }}{{ p }}_
 // staging past them is zero)
 __attribute__((noinline, minsize)) void {{ p }}_fin({{ p }}_st *__restrict st)
 {
-{% if WIN in (8, 9) %}
-    event0();
-{% endif %}
     const int flags = st->flags, S = st->ns;
 {% if rot %}
     if (flags & {{ F_ROTE }})  // (the rotated copies: ``rote``, per rotation object)

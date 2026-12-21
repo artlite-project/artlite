@@ -52,8 +52,8 @@ class MoeImage:
         R = self.R[self.fmt(b + "ffn_gate_shexp.weight")]
         self._add(layer, "moe_in", [("sgu", (b + "ffn_gate_shexp.weight", b + "ffn_up_shexp.weight"),
                                      gate_up_rows(Fs, R)),
-                                    ("router", planes, f32_planes(mine, 2)),
-                                    *([("sgate", planes, f32_planes(np.full((COLS, 1), E), 2))] if gated else [])], H)
+                                    ("router", planes, f32_planes(mine)),
+                                    *([("sgate", planes, f32_planes(np.full((COLS, 1), E)))] if gated else [])], H)
         R = self.R[self.fmt(b + "ffn_down_shexp.weight")]
         self._add(layer, "sdown", [("sdown", (b + "ffn_down_shexp.weight",), group_rows(column_rows(H), R, KC // Fs))],
                   Fs, G=KC // Fs)
@@ -61,7 +61,7 @@ class MoeImage:
         self._add_slab(layer, "exp_gu", [("gu", gu, self._slab_rows("gu", self.R[self.fmt(gu[0])]))], H)
         if self.__dict__.get("paro"):  # (PARO experts: a half's groups of the downs' rotation before its down tiles; a
             # rotated image's plain experts: the identity, ``qwen35.image``'s ``rotated``)
-            self.rot_slab(layer, "exp_rot", "" if self.__dict__.get("identity") else down, 2 * E)
+            self.rot_slab(layer, "" if self.__dict__.get("identity") else down, 2 * E)
         self.view(down, F // 512)  # (a row of the view: a half's K)
         self._add_slab(layer, "exp_down", [("down", (down,), self._slab_rows("down", self.R[self.fmt(down)]))], F // 2,
                        G=2 * KC // F)

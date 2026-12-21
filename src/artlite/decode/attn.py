@@ -44,7 +44,7 @@ ring slot and o is a whole number of them).
 
 LFM3's gate (``Attn(gate=)``): per head a sigmoid of the q object's gate logit times o, folded into l (l (1 + 2^(-g
 log2 e)), the softmax's exp2). Its operator cores also run the conv layers' step between attention layers (``Attn(conv=)``,
-``models.lfm.conv``), and their program is code pages (``Attn(pages=)``, ``page_entries``: the worker's kernels resident
+``models.lfm.conv``), and their program is code pages (``Attn.pages``, ``page_entries``: the worker's kernels resident
 stubs of three pages, the memtile transport of ``operators.paging``).
 
 With one head dim (Llama) the softmax and P V run per octet (two sets' 8 rows): P of a group's records by kmath's
@@ -80,7 +80,6 @@ from ..operators.words import Kind, WordMap
 from . import counts
 from .kv import Records
 from .protocol import INK, M_MODEL, META, PHASE, SLOTS, TOKEN, XMETA
-from .protocol import WINS as DESIGN_WINS
 
 U = 3  # sub-steps of a layer kind per step at most (``substeps``: slots of 2 at head_dim 512)
 
@@ -175,13 +174,6 @@ INK_ED0 = 1151  # (ink) E_rev[r][j] = E[r][INK_ED0 - j] (zero past E's distances
 INK_EL = 1280  # (ink) E_rev's row length
 INK_EG = 17  # (ink) the E objects of a sub-step: its range's last groups, at most this many (all of a window's)
 
-# the event windows of a stats build (the decode operator's win=): the attention core's kernels
-WINS = {"abegin": 11, "aq": 12, "aqpan": 13, "akv": 14, "kobj": 15, "vobj": 16, "arec": 17, "aend": 18, "aemit": 19,
-        "put_k": 20, "tobj": 21, "scores": 22, "pv": 23, "aebias": 24,
-        # (spans: an attention step from its region's first object to its end; the first cache object's wait from
-        # there; the merge's wait for the west neighbour from the last cache object)
-        "aspan": 40, "afirst": 41, "achain": 42}
-assert not set(WINS.values()) & set(DESIGN_WINS.values()), "event windows of the design and of the attention core collide"
 
 
 def consts(ink: bool = False, states: bool = False) -> dict[str, int]:
@@ -241,8 +233,9 @@ class Attn:
     the q objects, ``goff``; the chain's end emits o = y sigmoid(g) / l), the cache objects of ``a_bytes`` (the A
     stream's). ``conv``: a second job of the cores between attention layers (LFM3's short convolution,
     ``models.lfm.conv.ConvJob``: its kernels, its state words past A_WORDS, its workspace over the attention's scratch,
-    its X objects from one with its ``flag``, its outputs on D). ``pages``: the cores' code as pages (a program beyond 16
-    KB: ``PAGES``), the memtile transport's words (``paging.PageSpec``: one core half). ``sinks``: a learned sink per query
+    its X objects from one with its ``flag``, its outputs on D). ``pages`` (an attribute the operator sets): the cores'
+    code as pages (a program beyond 16 KB: ``PAGES``), the memtile transport's words (``paging.PageSpec``: one core
+    half). ``sinks``: a learned sink per query
     head (module docstring); ``moe``: the design's MoE layers pass (their combine's objects are skipped whole, not as an
     input's strips); ``acc``: (moe) the bytes from y on in which the design's main core holds its acc
     (``AttentionDecodeOperator.ACC_AT``: the workspace is at least that long; what persists over a step lies before y).
@@ -253,7 +246,7 @@ class Attn:
 
     def __init__(self, *, hds: tuple[int, ...], rot: tuple[int, ...], chain: int, heads: int, a_bytes: int, kp: int = 2,
                  qk_norm: bool = False, qk_weights: bool = False, v_norm: bool = False, eps: float = 1e-6,
-                 c_len: int = 64, gate: bool = False, conv: AttnJob | None = None, pages: paging.PageSpec | None = None,
+                 gate: bool = False, conv: AttnJob | None = None,
                  sinks: bool = False, moe: bool = False, ink: bool = False, acc: int = 0, states: bool = False,
                  block: bool = False):
         assert 1 <= len(hds) <= len(rot) <= 2 and all(hd % 64 == 0 and hd <= 512 for hd in hds), (hds, rot)
@@ -268,8 +261,9 @@ class Attn:
         assert not block or (len(hds) == 1 and not ink), "block: one head dim, not Inkling's"
         self.ink, self.states, self.block = ink, states or ink, block
         self.hds, self.rot, self.chain, self.heads, self.kp = tuple(hds), tuple(rot), chain, heads, kp
-        self.qk_norm, self.v_norm, self.eps, self.a_bytes, self.c_len = qk_norm, v_norm, eps, a_bytes, c_len
-        self.qk_weights, self.gate, self.conv, self.pages, self.sinks, self.moe = qk_weights, gate, conv, pages, sinks, moe
+        self.qk_norm, self.v_norm, self.eps, self.a_bytes = qk_norm, v_norm, eps, a_bytes
+        self.qk_weights, self.gate, self.conv, self.sinks, self.moe = qk_weights, gate, conv, sinks, moe
+        self.pages: paging.PageSpec | None = None  # (set by an operator whose attention cores page: ``PAGES``)
         self.acc = acc
         self.kv_heads = COLS // chain
         self.d_len = min(256, min(hds)) // 2  # (bf16 of a D object: every record, ring slot and o in whole objects)
@@ -364,7 +358,7 @@ class Attn:
         on: the mantissas' vector stores)."""
         return rup(9 * self.kp * max(self.hds) // 8)
 
-    def render(self, p: str, win: str = "", *, skip: counts.PhaseSkip) -> str:
+    def render(self, p: str, *, skip: counts.PhaseSkip) -> str:
         """skip: how the core takes the main core's phases (``DecodeOverlayOperator.phase_skip``)."""
         assert skip.states == self.states, (skip, self.states)
         nd_min = min(32, min(self.hds) // 8)
@@ -383,8 +377,8 @@ class Attn:
         return _SRC.render(p=p, a=Attr(ws), ST=STATE.struct(f"{p}_ast", *self.state_kinds, words=self.st_words, prefix="A_"),
                            SKIP_BEGIN=counts.c(skip.begin(), " " * 12), SKIP_ANB=counts.c(skip.anb(), " " * 4),
                            eps=repr(self.eps), SMAX=SLOTS, ROT=self.rot, HDS=hds,
-                           WINS=WINS, KPER=self.kper, RG=self.rg, RG_MAX=max(self.rg.values()), D_LEN=self.d_len,
-                           D_SHIFT=int(math.log2(2 * self.d_len)), WIN=WINS.get(win, 0), Y_FLOATS=self.y_floats(),
+                           KPER=self.kper, RG=self.rg, RG_MAX=max(self.rg.values()), D_LEN=self.d_len,
+                           D_SHIFT=int(math.log2(2 * self.d_len)), Y_FLOATS=self.y_floats(),
                            KB_SLOT=self.kb_slot, KP=self.kp, DB=nd_min, ND_MIN=nd_min, ONE_HD=len(hds) == 1,
                            NO=max(self.rows(hd) for hd in hds) // 8, PPO=self.ppo,
                            ND=hds[0] // 8,
@@ -404,14 +398,13 @@ class Attn:
                            INK_ED0=INK_ED0, INK_EG=INK_EG, STATES=self.states, BLOCK=self.block,
                            META=META, COLS=COLS, **consts(self.ink, self.states))
 
-    def workers(self, s: object, *, prefix: str, row: int, stack: int, a_depth: int = 1,
-                extra: dict[int, list] | None = None,
-                aws: list[Buffer] | None = None) -> tuple[list[Worker], list[tuple[int, ObjectFifo]]]:
+    def workers(self, s: object, *, prefix: str, row: int, stack: int, a_depth: int, extra: dict[int, list] | None,
+                aws: list[Buffer] | None) -> tuple[list[Worker], list[tuple[int, ObjectFifo]]]:
         """The attention cores' workers on row ``row`` and their D streams (column, ObjectFifo) on the decode design's
         shared streams ``s`` (``decode.design._Streams``; kernel prefix s.p, object names from ``prefix``); ``a_depth``:
         their A objects in L1 (2: the next cache object arrives while the core works on one); ``extra``: per column
         buffers of the core that its kernels reach through their addresses (the pager's state words); ``aws``: the
-        columns' workspaces (default: separate buffers; an MoE design's main cores hold acc in them)."""
+        columns' workspaces (None: separate buffers; an MoE design's main cores hold acc in them)."""
         p, P, chain = s.p, prefix, self.chain
         bf, i32 = np.dtype[bfloat16], np.dtype[np.int32]
         x_ty, a_ty = s.x_ty, s.a_ty

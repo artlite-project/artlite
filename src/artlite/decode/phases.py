@@ -55,7 +55,6 @@ from .protocol import (
     W_IN,
     W_OUT,
     W_RES,
-    XB,
     XPAY,
     max_k_of,
     n_inputs,
@@ -211,13 +210,3 @@ def loadr_meta(slot: int) -> np.ndarray:
     m = np.zeros(META, np.int32)
     m[M_FLAGS], m[M_SLOT] = F_LOADR | F_MAIN, slot
     return m
-
-
-def loadr16(res: np.ndarray) -> np.ndarray:
-    """(16 slots) A column's F_LOADR objects (n, XB) bytes: its residual slice [slot 16][H / 8] fp32 in payloads of XPAY
-    bytes, which the main core writes into the memtile's residual (``design.DecodeOverlayOperator.loadr_task``)."""
-    pay = np.ascontiguousarray(res, np.float32).reshape(-1, XPAY // 4)
-    out = np.zeros((len(pay), XB), np.uint8)
-    out[:, :4 * META] = loadr_meta(0).view(np.uint8)
-    out[:, 4 * META:] = pay.view(np.uint8)
-    return out

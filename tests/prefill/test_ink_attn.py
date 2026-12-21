@@ -16,6 +16,7 @@ from artlite.prefill import attn as PA
 from artlite.prefill.attn.ink import HEADS, INK_ROWS, QS_UNITS, RING_BYTES, InkPrepOperator, ink_shape
 from artlite.prefill.gemm import Layout
 
+from ..decode import kv_ref
 from ..numerics import rel
 
 A_BYTES = 9216
@@ -220,7 +221,7 @@ def test_ink_attention(T: int, p0: int, full: bool) -> None:
             k_h = torch.randn(p0, HD, generator=gen).numpy()
             k_h *= np.minimum(1.0, 512 ** 0.5 / np.sqrt((k_h * k_h).sum(-1, keepdims=True)))
             v_h = torch.randn(p0, HD, generator=gen).numpy()
-            kv[c, guard:guard + p0 // s.pg] = KV.kv_groups(k_h, v_h, A_BYTES, 2)
+            kv[c, guard:guard + p0 // s.pg] = kv_ref.kv_groups(k_h, v_h, A_BYTES, 2)
     fused.get_buffer("QS").view(np.uint8)[:] = 0
     fused.sync_inputs()
     fused.set_params({k: v for pp in preps for k, v in pp.params(p0, T).items()} | attn.params(p0))

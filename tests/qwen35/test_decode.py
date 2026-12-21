@@ -34,6 +34,17 @@ from ..numerics import bf16_round, from_bf16_bits, rel_max
 from ..operators import kmath_sim
 from . import ref
 
+
+def loadr16(res: np.ndarray) -> np.ndarray:
+    """(16 slots) A column's F_LOADR objects (n, XB) bytes: its residual slice [slot 16][H / 8] fp32 in payloads of XPAY
+    bytes, as ``decode.model.ModelOverlay._write_loadr`` writes them."""
+    pay = np.ascontiguousarray(res, np.float32).reshape(-1, PR.XPAY // 4)
+    out = np.zeros((len(pay), PR.XB), np.uint8)
+    out[:, :4 * PR.META] = mp.loadr_meta(0).view(np.uint8)
+    out[:, 4 * PR.META:] = pay.view(np.uint8)
+    return out
+
+
 T = 6  # tokens of the golden decode run; slot s takes token T - S + s
 NAMES = ("attn_norm|linear_attn_qkv_mixed|z|alpha|beta|final_output|attn_residual|ffn_swiglu|l_out|Qcur_full|Kcur|"
          "Vcur|attn_gated|model.input_embed")
@@ -60,7 +71,7 @@ class _Phases:
         if slots == 16:  # (the shared overlay alone: a GEMV phase runs on the main and helper cores; the row windows of
             # the phases of several K groups in its memtile)
             self.op = DecodeOverlayOperator(hidden=self.H, rows={f: img.R[f] for f in fmts}, tile_bytes=img.tile_bytes,
-                                            eps=cfg.rms_norm_eps, slots=16, max_k=PR.max_k_of(16), packed=True,
+                                            eps=cfg.rms_norm_eps, nsb=4, slots=16, max_k=PR.max_k_of(16), packed=True,
                                             paged=paged_formats(self.g, fmts, slots=16), rows_bytes=MDS.rows_bytes(img))
         else:
             self.op = MD.QwenDecodeOperator(hidden=self.H, rows={f: img.R[f] for f in fmts}, eps=cfg.rms_norm_eps,
@@ -101,7 +112,7 @@ class _Phases:
             res16 = np.zeros((COLS, 16, h8), np.float32)
             res16[:, :S] = np.asarray(resid, np.float32).reshape(S, COLS, h8).transpose(1, 0, 2)
             for c in range(COLS):
-                objs = mp.loadr16(res16[c])
+                objs = loadr16(res16[c])
                 act[loadr + c * objs.nbytes:loadr + (c + 1) * objs.nbytes] = objs.reshape(-1)
         elif resid is not None:  # per column and slot an F_LOADR object
             for c in range(COLS):
@@ -524,7 +535,7 @@ class _Gdn:
         # (in rounds over the columns, each round's drains before the next round's fills: a fifth task on a channel
         # waits for its oldest, which must not need a later round)
         for c in range(COLS):
-            nbytes, dims = PR.input_fill(self.H)
+            nbytes, dims = PR.input_fill(self.H, PR.SLOTS)
             seq.fill("X", c, dev.address("ACT"), nbytes, dims)
             if msg and not self.sh.chunk:
                 seq.fill("X", c, dev.address("GOBJ", c * self.gcol), 5 * PR.XB, dims4)

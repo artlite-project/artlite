@@ -290,14 +290,14 @@ class GemmaImage(RotatedImage, NormedImage):
         if own:
             self._add(L, "k", [("k", (b + "attn_k.weight",), kv_quarters(hd))], H)
             self._add(L, "v", [("v", (b + "attn_v.weight",), kv_quarters(hd))], H)
-        self.rot_data(L, "rot_o", [(b + "attn_output.weight", None, column_groups(0, hd))])
+        self.rot_data(L, "rot_o", [(b + "attn_output.weight", None, column_groups(hd))])
         self._add(L, "o", [("o", (b + "attn_output.weight",), column_rows(H))], COLS * hd)
         g = self._vec(b + "ffn_norm.weight")
         for n in ("gate", "up"):
             self._r_data(L, "r" + n, f"{b}ffn_{n}.weight", g, b + "post_attention_norm.weight")
         self._add(L, "gate", [("gate", (b + "ffn_gate.weight",), column_rows(I))], H)
         self._add(L, "up", [("up", (b + "ffn_up.weight",), column_rows(I))], H)
-        self.rot_data(L, "rot_down", [(b + "ffn_down.weight", None, column_groups(0, I // COLS))])
+        self.rot_data(L, "rot_down", [(b + "ffn_down.weight", None, column_groups(I // COLS))])
         self._add(L, "down", [("down", (b + "ffn_down.weight",), column_rows(H))], I)
         # (the per-layer input gate on the residual itself: no norm weight, no 1 / rms)
         self._r_data(L, "rpgate", b + "inp_gate.weight", None, b + "post_ffw_norm.weight")

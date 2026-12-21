@@ -113,13 +113,13 @@ class LlamaImage(RotatedImage, NormedImage):
         self._add(L, "q", [("q", (b + "attn_q.weight",), q)], H)
         self._add(L, "k", [("k", (b + "attn_k.weight",), k)], H)
         self._add(L, "v", [("v", (b + "attn_v.weight",), column_rows(COLS * hd))], H)
-        self.rot_data(L, "rot_o", [(b + "attn_output.weight", None, column_groups(0, cfg.q_per_kv * hd))])
+        self.rot_data(L, "rot_o", [(b + "attn_output.weight", None, column_groups(cfg.q_per_kv * hd))])
         self._add(L, "o", [("o", (b + "attn_output.weight",), column_rows(H))], nh * hd)
         g = self._vec(f"{b}ffn_norm.weight")
-        self.rot_data(L, "o_rot", [(b + "ffn_gate.weight", g, column_groups(0, h8)), (b + "ffn_up.weight", g, column_groups(0, h8))])
+        self.rot_data(L, "o_rot", [(b + "ffn_gate.weight", g, column_groups(h8)), (b + "ffn_up.weight", g, column_groups(h8))])
         self._add(L, "gate", [("gate", (b + "ffn_gate.weight",), column_rows(I))], H)
         self._add(L, "up", [("up", (b + "ffn_up.weight",), column_rows(I))], H)
-        self.rot_data(L, "rot_down", [(b + "ffn_down.weight", None, column_groups(0, I // COLS))])
+        self.rot_data(L, "rot_down", [(b + "ffn_down.weight", None, column_groups(I // COLS))])
         self._add(L, "down", [("down", (b + "ffn_down.weight",), column_rows(H))], I)
         i = self.layers.index(L)
         if i + 1 < len(self.layers):
@@ -133,7 +133,7 @@ class LlamaImage(RotatedImage, NormedImage):
     def _qkv_rot(self, L: int) -> list[tuple[str, np.ndarray, list[np.ndarray]]]:
         """Layer L's q, k, v copies of the residual (their rotations, the input norm's weight folded in)."""
         g, h8 = self._vec(f"blk.{L}.attn_norm.weight"), self.cfg.hidden_size // COLS
-        return [(f"blk.{L}.attn_{n}.weight", g, column_groups(0, h8)) for n in "qkv"]
+        return [(f"blk.{L}.attn_{n}.weight", g, column_groups(h8)) for n in "qkv"]
 
     def _layer(self, L: int) -> None:
         cfg, b = self.cfg, f"blk.{L}."

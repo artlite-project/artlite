@@ -99,7 +99,7 @@ its south neighbour's): the helper runs no code for them. The host's memtile tas
 scaling at the last one.
 
 The residual (16 slots) stays in the memtile across a step, [slot 16][H / 8] fp32 (``res_at``): the step's F_LOADR objects
-carry it in (``phases.loadr16``: the helper copies each one's 4 windows into the main core's window-out buffers, the
+carry it in (``model.ModelOverlay._write_loadr``: the helper copies each one's 4 windows into the main core's window-out buffers, the
 memtile's ``loadr_task`` writes them), and a residual phase's windows are the residual's own rows, read and written back
 in place by every group (a row tile's 16 rows from R t on: overlapping windows rewrite in order what they read); its
 last group then stages the updated rows as F_EMITR's outputs (bf16 per slot).
@@ -256,7 +256,6 @@ from .protocol import (
     W_OUT,
     W_RES,
     WIN_STATE,
-    WINS,
     X_CH,
     XB,
     XC_ID,
@@ -374,10 +373,10 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
     # loads between them)
     PAGE_GROUPS: ClassVar[tuple[tuple[str, ...], ...]] = ()
 
-    def __init__(self, *, hidden: int, rows: dict[str, int], tile_bytes: int = 9280, eps: float = 1e-6, nsb: int = 4,
+    def __init__(self, *, hidden: int, rows: dict[str, int], tile_bytes: int, eps: float, nsb: int,
                  act: str = "silu", post: bool = False, pli: bool = False, packed: bool = False, tok: bool = False,
                  gu_win: bool = False, paged: tuple[str, ...] = (), moe: tuple[int, int] | None = None,
-                 max_k: int = MAX_K, win: str = "", slots: int = SLOTS, bcast: bool = False, rows_bytes: int = 0,
+                 max_k: int = MAX_K, slots: int = SLOTS, bcast: bool = False, rows_bytes: int = 0,
                  a_bcast: tuple[tuple[int, int], ...] = (), pairs: bool = False, split: bool = False,
                  tails: bool = False, tail_pairs: bool = False, gating: str = "softmax", shared_gate: bool = True,
                  rot: bool = False, norm_objs: bool = True, rg: bool = False, states: bool = False, units: int = 0,
@@ -556,7 +555,6 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
             self.PACKET, self.AIECC_FLAGS = getattr(self, "PACKET", {}) | {"A": AID}, ("--allow-deadlock-prone-routing",)
         if self.a_walk:
             self.A_DEPTH = self.a_depth()
-        self.win = win  # (a stats build: the event window of a region, WINS)
         self.ablate: tuple[str, ...] = ()  # (a timing build: work compiled out, results wrong; "strip": the input strips,
         # "rot": the rotations' rounds)
         self.h8 = hidden // COLS
@@ -785,7 +783,6 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         return src + _SRC.render(p=p, mp=f"{p}m", w_=Attr(self.workspace()), HS=self.hs_bytes, H=self.hidden, H8=self.h8, SHM=self.SHM,
                                  ACC_AT=self.ACC_AT, ACC8_AT=self.ACC8_AT,
                                  PLAN_AT=0x70000 + self.l1_8()["h_plan"] if self.plan_h else 0, SIG8=self.sig8_addresses(),
-                                 WIN=WINS.get(self.win, 0),
                                  RES_PITCH=self.res_pitch, eps=repr(self.eps), ple_eps=repr(self.eps * self.hidden),
                                  META=META, C_LEN=C_LEN, NBLK=NBLK,
                                  SLOTS=self.slots, LANES=L, LS=self.ls, T_LANE=self.max_k // 128 * 64 if L > 1 else 0,
@@ -1189,7 +1186,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
                          txn.mem_bd_words(addr=at, nwords=nw, dims=dims, release=res if win & W_RES else done))
 
     def loadr_task(self, seq: object, col: int) -> None:
-        """(16 slots) The memtile task that writes the residual from the main core's F_LOADR objects (``phases.loadr16``)
+        """(16 slots) The memtile task that writes the residual from the main core's F_LOADR objects (``model.ModelOverlay._write_loadr``)
         into ``res_at``, after the last writer of the previous step's (ML_RES)."""
         res = (txn.mem_lock(ML_RES), 1)
         seq.mem_task(col, txn.S2MM, WIN_MT_IN, self.WIN_BDS[WIN_MT_IN],

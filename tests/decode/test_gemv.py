@@ -9,11 +9,9 @@ import dataclasses
 import numpy as np
 import pytest
 import torch
-from ml_dtypes import bfloat16
 
 from artlite import _native
 from artlite.decode import gemv
-from artlite.decode.image import f32_planes
 from artlite.formats import DERIVED, FORMATS, pack_tile, q4, q6h, q8h, slice_fields, tile_format
 from artlite.gguf_model import IQ4_VALUES, MXFP4_VALUES, QTensor
 from artlite.hf_model import open_weights
@@ -147,18 +145,6 @@ def test_pack_native_planes() -> None:
             assert np.array_equal(tiles[g, k], pack_tile("BFP16", f, 9280)), (g, k)
     err = np.sqrt(((hi + bfp16.values(w - hi) - w) ** 2).mean(1) / (w ** 2).mean(1))
     assert err.max() < 3e-5, err
-
-
-def test_pack_native_one_plane() -> None:
-    """An F32 tensor of bf16 values as one plane (``f32_planes(rows, 1)``: plane 0 of each row, padding rows): the tiles
-    of the same values as a BF16 tensor."""
-    rng = np.random.default_rng(8)
-    w = (rng.standard_normal((9, 2048)) * np.exp2(rng.integers(-12, 4, (9, 1)))).astype(bfloat16)
-    t = QTensor(name="r", qtype="F32", rows=9, cols=2048, raw=w.astype(np.float32))
-    tb = QTensor(name="r", qtype="BF16", rows=9, cols=2048, raw=w.view(np.uint16))
-    rows = np.concatenate([np.random.default_rng(9).permutation(9), [-1] * 7])
-    assert np.array_equal(pack_rows([t], f32_planes(rows[None], 1)[0], "BFP16", 8, 9216, 2),
-                          pack_rows([tb], rows, "BFP16", 8, 9216, 2))
 
 
 def _weights(fmt: str, f: dict[str, np.ndarray]) -> np.ndarray:

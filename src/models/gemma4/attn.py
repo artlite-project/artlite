@@ -31,7 +31,7 @@ class GemmaAttn(Attn):
         rot = (128, int((f[:256] < 1e10).sum()))
         assert rot[1] % 32 == 0 and np.all(f[:rot[1]] < 1e10) and np.all(f[rot[1]:256] > 1e10)
         super().__init__(hds=hds, rot=rot, chain=QH, heads=QH, kp=kp, qk_norm=True, v_norm=True, eps=cfg.rms_norm_eps,
-                         a_bytes=9216, c_len=64)
+                         a_bytes=9216)
         assert self.d_len == 128, self.d_len
         self.cfg = cfg
         self.window = cfg.sliding_window

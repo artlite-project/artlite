@@ -470,10 +470,10 @@ class DFlashOverlay(ModelOverlay):
             seq.drain("D", c, self.dev.address("ACT", rg.off + XB + 2 * self.SLOTS * self.shape.h8 * c),
                       2 * self.SLOTS * self.shape.h8)
 
-    def _x_drains(self, seq: Sequence, c: int, phase: tuple[int, str], S: int) -> None:
-        """Column c's residual out of the main core (F_EMITR) -> a phase's x."""
+    def _x_drains(self, seq: Sequence, c: int, S: int) -> None:
+        """Column c's residual out of the main core (F_EMITR) -> the injection's x (phase ikv)."""
         h8 = self.shape.h8
-        self._values_to(seq, c, phase, e0=h8 * c, n=h8, S=S, whole=True)
+        self._values_to(seq, c, (0, "ikv"), e0=h8 * c, n=h8, S=S, whole=True)
 
     def _inject(self, seq: Sequence, st: Step, staged: bool = False) -> None:
         """fc over the rows' taps, g normed, per layer K and V, the attention core's records. ``staged``: the taps' x
@@ -493,7 +493,7 @@ class DFlashOverlay(ModelOverlay):
                 else:
                     self._tap_fills(seq, c, cfg.taps[gi], sp)
         for c in range(COLS):
-            self._x_drains(seq, c, (0, "ikv"), S)
+            self._x_drains(seq, c, S)
         g0 = self.inp[(0, "ikv")][0]
         for L in range(cfg.layers):
             self._weights(seq, (L, "ikv"), 0, "enc")
@@ -524,14 +524,14 @@ class DFlashOverlay(ModelOverlay):
         (x, K), = self.target.tap_regions(L)  # (a model's design of 8 slots: a K group)
         seq.fill("X", c, self.dev.address("MACT", x - 4 * META), -(-K * sp * 2 // XPAY) * XB, DIMS_OBJ)
 
-    def _conv_in(self, seq: Sequence, L: int, b: int, to: tuple[int, str]) -> None:
-        """After a phase's rows: the conv core's objects; its x -> ``to``."""
+    def _conv_in(self, seq: Sequence, L: int, to: tuple[int, str]) -> None:
+        """After attn_in's rows: the conv core's objects (the attention's conv-in, ``_cvin`` b 0); its x -> ``to``."""
         seq.sync()
         for c in range(COLS):
-            seq.fill("X", c, self.dev.address("ACT", self._cvin(L, b, c)), 2 * XB)
+            seq.fill("X", c, self.dev.address("ACT", self._cvin(L, 0, c)), 2 * XB)
         self._d_to(seq, to)
 
-    def _rows_to(self, seq: Sequence, phase: tuple[int, str], L: int, b: int) -> None:
+    def _rows_to(self, seq: Sequence, L: int, b: int) -> None:
         """A normed phase's rows (dyn) -> its conv object."""
         for c in range(COLS):
             dr = self.shape.dyn_rows
@@ -564,8 +564,8 @@ class DFlashOverlay(ModelOverlay):
         self._d_to(seq, (0, "ain"))
         for L in range(cfg.layers):
             self._phase_in(seq, (L, "ain"), (L, "attn"))
-            self._rows_to(seq, (L, "ain"), L, 0)
-            self._conv_in(seq, L, 0, (L, "aqkv"))
+            self._rows_to(seq, L, 0)
+            self._conv_in(seq, L, (L, "aqkv"))
             self._phase_in(seq, (L, "aqkv"))
             qc, gqa = self.shape.qc, self.shape.group > 1
             for c in range(COLS):  # ([q | K | V] per slot, or the q objects and the column's share of the head's K / V objects)
@@ -591,7 +591,7 @@ class DFlashOverlay(ModelOverlay):
             self._y_drains(seq, L, 0)
             self._conv_out(seq, L, 0, (L, "fin"))
             self._phase_in(seq, (L, "fin"), (L, "ffn"))
-            self._rows_to(seq, (L, "fin"), L, 1)
+            self._rows_to(seq, L, 1)
             seq.sync()
             for c in range(COLS):  # (down's sum: zero first; the conv objects' drains cover these fills)
                 seq.fill("X", c, dev.address("ACT", self.loadr + c * S * XB), S * XB)

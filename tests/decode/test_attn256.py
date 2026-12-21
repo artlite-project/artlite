@@ -26,6 +26,7 @@ from models.qwen35 import decode as MD
 from ..model_files import require, size_gguf
 from ..numerics import bf16_round, from_bf16_bits, rel_max
 from ..qwen35 import ref
+from . import kv_ref
 from . import qsa_gather_ref as QR
 
 
@@ -148,7 +149,7 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
     vc = bf16_round(rng.standard_normal((kvh, P, HD)).astype(np.float32))
     kc[:, p:] = vc[:, p:] = 0
     kc[:, 32:] *= far
-    groups = [KV.kv_groups(kc[h], vc[h], T, 1, dmajor=True) for h in range(kvh)]
+    groups = [kv_ref.kv_groups(kc[h], vc[h], T, 1, dmajor=True) for h in range(kvh)]
     kc_s = [KV.kv_from_groups(gr, HD, dmajor=True)[0] for gr in groups]  # (as stored)
     vc_s = [KV.kv_from_groups(gr, HD, dmajor=True)[1] for gr in groups]
     hb = groups[0].nbytes
@@ -465,8 +466,8 @@ def _spark(size: str, kind: str, p: int, S: int, *, ring: int = 0, seed: int = 5
     G = (p + S - 1) // 32 + 1
     P = 32 * G
     ash = A1.AttnShape(cfg, P, slots=8, spec=SPARK)
-    op = _SparkDesign(attn=ash, hidden=cfg.hidden_size, rows={"Q4_K": 16}, eps=cfg.rms_norm_eps, slots=8, packed=True,
-                      bcast=True)
+    op = _SparkDesign(attn=ash, hidden=cfg.hidden_size, rows={"Q4_K": 16}, tile_bytes=A1.OBJ_BYTES, eps=cfg.rms_norm_eps,
+                      nsb=4, slots=8, packed=True, bcast=True)
     dev = OverlayDevice(op)
     rng = np.random.default_rng(seed)
     qc, HD, T, nph, kvh = ash.qc, A1.HD, op.tile_bytes, ash.nph, cfg.num_key_value_heads
@@ -478,7 +479,7 @@ def _spark(size: str, kind: str, p: int, S: int, *, ring: int = 0, seed: int = 5
     kc = rng.standard_normal((kvh, P8, HD)).astype(np.float32)[:, :P]
     vc = bf16_round(rng.standard_normal((kvh, P8, HD)).astype(np.float32))[:, :P]
     kc[:, p:] = vc[:, p:] = 0
-    groups = [KV.kv_groups(kc[h], vc[h], T, 1, dmajor=True) for h in range(kvh)]  # (G, 2, T) each
+    groups = [kv_ref.kv_groups(kc[h], vc[h], T, 1, dmajor=True) for h in range(kvh)]  # (G, 2, T) each
     kc_s = [KV.kv_from_groups(gr, HD, dmajor=True)[0] for gr in groups]
     vc_s = [KV.kv_from_groups(gr, HD, dmajor=True)[1] for gr in groups]
     NR = ring or G  # (groups of a head's cache: group g at g % NR)

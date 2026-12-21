@@ -50,7 +50,7 @@ column, or one 9280-B tile every ~1700 cycles; all 16 channels reach 97.8 GB/s).
 decode step takes max(bytes / 80.1 GB/s, main-core busy time) plus about 1 ms of phase boundaries (Llama 1B Q4_K_M with
 row-major Q4_K tiles: 10.9 ms measured on Krackan vs. 9.2 ms of main-core work counted on Halo). Count main-core time on
 Halo, both from per-core cycles minus lock stalls over a step (with the cores' counters programmed in the step's
-transaction, measuring.md) and from the tile windows (`DecodeOverlayOperator(win=)`). Llama 1B's main core is busy 6.7
+transaction, measuring.md) and from the cycles in the tile kernels (`timeline --pc`). Llama 1B's main core is busy 6.7
 of 11.9 ms on Q4_0, 7.6 of 12.6 ms on Q4_K_M (word-major Q4_K tiles: 1086 cycles per half tile in the file's mix, plus
 285 cycles per tile for the row epilogues), 12.8 of 15.0 ms on Q5_K_M, and 13.7 of 17.0 ms on Q6_K (row-major, where the
 transposes take a quarter of a half tile). If a format's main-core time exceeds its transfer time at 80 GB/s, it is

@@ -7,8 +7,8 @@ the BDs of ``AttnStep.fills`` and ``AttnStep.tails``) and the record drains (``p
 positions; four make a group (a K and a V object) of the cache, a ring of two slots holds the open records' V rows
 (``decode.vring``). Each record is written where the transfer is queued and read where the position patches it, by name.
 
-A windowed spec (``attn256.AttnSpec.window``: Spark-X's) has two layer kinds (``WindowOverlay.layer_kind``): a full
-layer's caches are linear, a sliding-window layer's a ring of NR groups (``WindowOverlay.ring_groups``: group g at slot
+A windowed spec (``attn256.AttnSpec.window``: Spark-X's) has two layer kinds (the overlay's ``layer_kind``): a full
+layer's caches are linear, a sliding-window layer's a ring of NR groups (the overlay's ``ring_groups``: group g at slot
 g % NR), whose window's groups (from ``attn256.window_words``' first group) a step reads in two fills, "ra" and "rb":
 split where they wrap the ring, else before the last object (the transaction's tasks are the same at every position).
 Each kind's F_ATT objects take their words (a sliding-window layer's window and masks) and their angles (``cs`` per kind)
@@ -157,20 +157,11 @@ class AttnOverlay(Protocol):
 
     def ring(self, L: int, h: int) -> int: ...
 
-    def fatt_object(self, L: int, c: int, u: int, b: int = 0) -> int: ...
+    def fatt_object(self, L: int, c: int, u: int, b: int) -> int: ...
 
     def q_object(self, L: int, c: int, s: int) -> int: ...
 
     def subs(self, p: int, S: int) -> tuple[tuple[int, int, int], ...]: ...
-
-
-class WindowOverlay(AttnOverlay, Protocol):
-    """(a windowed spec, ``attn256.AttnSpec.window``) What ``AttentionSteps`` also takes of the overlay: a layer's kind
-    ("full", "swa") and the groups of its caches' ring (0: linear, ``ash.head_bytes`` per KV head)."""
-
-    def layer_kind(self, L: int) -> str: ...
-
-    def ring_groups(self, L: int) -> int: ...
 
 
 F_WORDS = {"pos": M_POS, "ns": M_NS, "sa": M_SA, "skip": M_SKIP, "split": M_SPLIT, "nrel": M_NREL, "ntail": M_NTAIL,
@@ -236,7 +227,8 @@ class AttentionSteps:
     def __init__(self, ov: AttnOverlay):
         self.ov = ov
         self.qsa: Any = None
-        # (a windowed spec: ``WindowOverlay``'s kinds and rings; an overlay without attention layers has no shape)
+        # (a windowed spec: the overlay's ``layer_kind`` ("full", "swa") and ``ring_groups`` (0: linear); an overlay
+        # without attention layers has no shape)
         self.window = ov.ash.spec.window if ov.ash is not None else 0
 
     def kind(self, L: int) -> str:
@@ -312,7 +304,7 @@ class AttentionSteps:
                   (C_LEN // 2, S, XB // 4, C_LEN // 2))
 
     def _sub_steps(self, seq: Sequence, st: AttnStep, L: int, S: int, run: list[tuple[int, str]] | None,
-                   out: str, sel: bool = False) -> None:
+                   out: str, sel: bool) -> None:
         """The attention's sub-steps (``build``; ``sel``: QSA's scores and selection before the first one's inputs)."""
         ov = self.ov
         ash, nph = ov.ash, ov.ash.nph

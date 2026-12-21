@@ -286,7 +286,7 @@ class QwenImage(HcImage, RotatedImage, MoeImage, TileImage):
             self._add(layer, "attn_q", [("q", (b + "attn_q.weight",), q)], H)
             self._add(layer, "attn_k", [("k", (b + "attn_k.weight",), kv)], H)
             self._add(layer, "attn_v", [("v", (b + "attn_v.weight",), kv)], H)
-            self.rot_data(layer, "rot_o", [(self._rn(b + "attn_output.weight"), None, column_groups(0, qh * hd))])
+            self.rot_data(layer, "rot_o", [(self._rn(b + "attn_output.weight"), None, column_groups(qh * hd))])
             self._add(layer, "attn_out", [("out", (b + "attn_output.weight",), column_rows(H))],
                       cfg.num_attention_heads * hd)
             out = "attn_out"
@@ -304,22 +304,22 @@ class QwenImage(HcImage, RotatedImage, MoeImage, TileImage):
             out = "gdn_out"
         g = self._vec(b + "post_attention_norm.weight")
         if cfg.moe:  # (moe_in's copy: the experts' gate / up rotation; moe_in's other blocks read it, ``moe_folded``)
-            self.rot_data(layer, out + "_rot", [(self._rn(b + "ffn_gate_exps.weight"), g, column_groups(0, h8))])
+            self.rot_data(layer, out + "_rot", [(self._rn(b + "ffn_gate_exps.weight"), g, column_groups(h8))])
             self._moe(layer, gated=True)
         else:
-            self.rot_data(layer, out + "_rot", [(self._rn(b + "ffn_gate.weight"), g, column_groups(0, h8)),
-                                                (self._rn(b + "ffn_up.weight"), g, column_groups(0, h8))])
+            self.rot_data(layer, out + "_rot", [(self._rn(b + "ffn_gate.weight"), g, column_groups(h8)),
+                                                (self._rn(b + "ffn_up.weight"), g, column_groups(h8))])
             self._add(layer, "gate", [("gate", (b + "ffn_gate.weight",), column_rows(I))], H)
             self._add(layer, "up", [("up", (b + "ffn_up.weight",), column_rows(I))], H)
             n = self.down_slice(cfg)  # (a column's slice of down's input: whole groups, the last ones padding past the ffn)
             self.rot_data(layer, "rot_down", [(self._rn(b + "ffn_down.weight"), None,
-                                               [np.where(gs < I // ROT, gs, -1) for gs in column_groups(0, n)])])
+                                               [np.where(gs < I // ROT, gs, -1) for gs in column_groups(n)])])
             self._add(layer, "down", [("down", (b + "ffn_down.weight",), column_rows(H))], I)
         i = self.layers.index(layer)
         if i + 1 < len(self.layers):
             self.rot_data(layer, "down_rot", self._in_rot(self.layers[i + 1]))
         else:  # (the LM head's copy: the output norm's weights, no rotation)
-            self.rot_data(layer, "down_rot", [("", self._vec("output_norm.weight"), column_groups(0, h8))])
+            self.rot_data(layer, "down_rot", [("", self._vec("output_norm.weight"), column_groups(h8))])
 
     @staticmethod
     def down_slice(cfg: QwenConfig) -> int:
@@ -331,7 +331,7 @@ class QwenImage(HcImage, RotatedImage, MoeImage, TileImage):
         GDN layer's for gin_q and gin_z, an attention layer's for attn_q, attn_k, attn_v; a DFlash2 drafter's tap layer's
         a plain one after them (``taps``)."""
         b = f"blk.{layer}."
-        g, cg = self._vec(b + "attn_norm.weight"), column_groups(0, self.cfg.hidden_size // COLS)
+        g, cg = self._vec(b + "attn_norm.weight"), column_groups(self.cfg.hidden_size // COLS)
         names = ("attn_q", "attn_k", "attn_v") if self.cfg.attention[layer] else ("attn_qkv", "attn_gate")
         tap = [("", np.ones(self.cfg.hidden_size, np.float32), cg)] if layer in self.taps else []  # (the residual itself)
         return [(self._rn(f"{b}{n}.weight"), g, cg) for n in names] + tap

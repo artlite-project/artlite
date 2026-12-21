@@ -215,13 +215,13 @@ def input_sp(slots: int) -> Expr:
     return sel(eq(S, 1), 1, sel(eq(S, 2), 2, 4))
 
 
-def input_lper(*, packed: bool, slots: int, moe: bool = False, sp: Expr | None = None) -> Expr:
+def input_lper(*, packed: bool, slots: int, moe: bool, sp: Expr) -> Expr:
     """log2 of a phase's input objects' strips: lper of the input's slots per k block (``sp``: an expression of it,
-    default ``input_sp``) in a packed design, else 0 (an object a strip); ``moe``: an MoE design's combine (F_COMB)
+    ``input_sp``'s or a core's local) in a packed design, else 0 (an object a strip); ``moe``: an MoE design's combine (F_COMB)
     takes whole objects, a slot's half's partials each."""
     if not packed:
         return lift(0)
-    lp = lper(input_sp(slots) if sp is None else sp, slots)
+    lp = lper(sp, slots)
     return sel(flag(F_COMB), 0, lp) if moe else lp
 
 

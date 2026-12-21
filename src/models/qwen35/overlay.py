@@ -489,7 +489,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         values of record r ([d-block][position 8][8] bf16: ``decode.vring``)."""
         return self.ring_off[L] + self.vring.n * h * self.T
 
-    def fatt_object(self, L: int, c: int, u: int, b: int = 0) -> int:
+    def fatt_object(self, L: int, c: int, u: int, b: int) -> int:
         """ACT offset of column c's F_ATT object of sub-step u of layer L (b: of the second transaction buffer, ``AHEAD``)."""
         return (self.fatt2 if b else self.fatt)[L] + (c * self.ash.u + u) * XB
 
@@ -841,7 +841,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         finally:
             self.ends, self.pools, self.longsel = ends, pools, longsel
 
-    def periods(self, position: int = 0) -> tuple[int, ...]:
+    def periods(self, position: int) -> tuple[int, ...]:
         """(and one past QSA's dense positions where it follows ``position``: every step there selects, ``decode.qsa``:
         its sub-steps' flag)"""
         if self.qsa is None or not self.qsa.selects(self.max_positions - 1, 1):
