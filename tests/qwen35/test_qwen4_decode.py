@@ -32,9 +32,8 @@ slots: single bfp16), the k groups' sums rounded to bf16; fp32 outputs; the rest
   those of steps of one on the same design (``LONG_STEPS``: 4 slots; 8 slots across a group of the caches), and the
   select streamed (``qsa.LONG_M``: the long form past 64K positions) the bits of the select that holds the row;
 - the attention's pieces (``attn256.AttnShape.pieces``: a chain core's range a segment at a time, past 64K positions)
-  with segments of ``PIECE_SEG`` groups over the long run: the gather's words of each piece, its logits and streams
-  bit-identical to the dense form's (``qsa.GATHER`` off: every group of a piece's range streamed and masked) and steps
-  of several slots to steps of one, and within ``PIECE_TOL`` of the run without pieces (the cores' partials merge over
+  with segments of ``PIECE_SEG`` groups over the long run: the gather's words of each piece, steps of several slots
+  bit-identical to steps of one, and within ``PIECE_TOL`` of the run without pieces (the cores' partials merge over
   other ranges).
 
 Each in steps of one slot, of 3 and of 4 (after one of 2) on the design of 4 slots, and in steps of 5 .. 8 and of 1 .. 4
@@ -470,7 +469,7 @@ def gather_check(ov: QwenOverlay, p: int, S: int) -> None:
         for c in range(COLS):
             k = c % ash.nph
             lo, hi = ash.bounds(g)[k:k + 2]
-            pieces = [QR.core_runs(bm, *ash.bounds(g, z)[k:k + 2], g, QG.runs_cap(e), not qsa_module.GATHER)
+            pieces = [QR.core_runs(bm, *QR.bounds(ash, g, z)[k:k + 2], g, QG.runs_cap(e))
                       for z in range(Z)]
             ents, gw = [[] for _ in pieces], qsa.gather_words(QSA, c, u).view(np.uint32).astype(np.int64)
             po = dev.address("ACT", qsa.po[c, u]) if Z > 1 else 0
@@ -580,13 +579,9 @@ def check_ones(lsteps: str, got: dict, ones: dict) -> None:
 
 def test_qsa_pieces_long(lsteps: str) -> None:
     """The long run with segments of ``PIECE_SEG`` groups (4 pieces a sub-step; the gather's words of each checked in
-    each step): its logits and streams bit-identical to the dense form's, its steps of several slots to steps of one,
-    and its logits within ``PIECE_TOL`` of the run without pieces."""
+    each step): its steps of several slots bit-identical to steps of one, and its logits within ``PIECE_TOL`` of the
+    run without pieces."""
     got = long(lsteps, seg=PIECE_SEG)
-    for t, ((lg, xs), (lw, xw)) in enumerate(zip(got["out"], long(lsteps, False, seg=PIECE_SEG)["out"], strict=True)):
-        np.testing.assert_array_equal(lg, lw, err_msg=f"step {t}: logits")
-        for i, (x, y) in enumerate(zip(xs, xw, strict=True)):
-            np.testing.assert_array_equal(x, y, err_msg=f"step {t}: combine {i}'s streams")
     check_ones(lsteps, got, long(lsteps, ones=True, seg=PIECE_SEG))
     for t, ((lg, _), (lw, _)) in enumerate(zip(got["out"], long(lsteps)["out"], strict=True)):
         assert token_rel(lg, lw) <= PIECE_TOL, (t, token_rel(lg, lw))

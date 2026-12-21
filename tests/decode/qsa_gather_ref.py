@@ -15,6 +15,14 @@ from artlite.operators.fused.ctrlpkt import parity
 Entry = tuple[int, int, int]  # (device address, bytes, word 2's packet bits)
 
 
+def bounds(ash: A1.AttnShape, g: int, z: int) -> list[int]:
+    """``AttnShape.bounds`` of piece z of a split sub-step in group g: a piece before the last spans its whole segment
+    (seg groups)."""
+    nz, seg = ash.pieces(g), ash.seg
+    s0 = z * seg
+    return [s0 + b for b in A1.chain_bounds(seg if s0 < (nz - 1) * seg else g + 1 - s0, ash.nph)]
+
+
 def runs(units: list[int]) -> list[tuple[int, int]]:
     """Sorted groups -> their runs (first, count) of consecutive groups."""
     out: list[tuple[int, int]] = []
@@ -26,12 +34,9 @@ def runs(units: list[int]) -> list[tuple[int, int]]:
     return out
 
 
-def units(sel: np.ndarray, lo: int, hi: int, g: int, cap: int = 1 << 20, dense: bool = False) -> list[int]:
+def units(sel: np.ndarray, lo: int, hi: int, g: int, cap: int = 1 << 20) -> list[int]:
     """A chain core's units in its range lo .. hi - 1 read as whole groups (module docstring of ``qsa_gather``): sel
-    (S, groups) uint8, per slot a byte a group (its blocks' bits); at most ``cap`` runs (the smallest gaps merged);
-    ``dense``: every group of the range."""
-    if dense:
-        return list(range(lo, hi))
+    (S, groups) uint8, per slot a byte a group (its blocks' bits); at most ``cap`` runs (the smallest gaps merged)."""
     u = [x for x in range(lo, hi) if sel[:, x].any()]
     if lo <= g < hi and (not u or u[-1] != g):
         u.append(g)
@@ -48,10 +53,9 @@ def units(sel: np.ndarray, lo: int, hi: int, g: int, cap: int = 1 << 20, dense: 
     return [x for x0, n in rs for x in range(x0, x0 + n)]
 
 
-def core_runs(sel: np.ndarray, lo: int, hi: int, g: int, cap: int = 1 << 20, dense: bool = False
-              ) -> list[tuple[int, int]]:
+def core_runs(sel: np.ndarray, lo: int, hi: int, g: int, cap: int = 1 << 20) -> list[tuple[int, int]]:
     """A chain core's runs of units (first, count) as ``hgth`` reads them (``units``)."""
-    return runs(units(sel, lo, hi, g, cap, dense))
+    return runs(units(sel, lo, hi, g, cap))
 
 
 def vgroups(rs: list[tuple[int, int]]) -> tuple[int, int]:

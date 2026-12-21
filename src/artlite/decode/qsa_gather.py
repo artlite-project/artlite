@@ -54,8 +54,7 @@ M_PE piece 0's A objects); a piece past the first its object's words (M_PE its A
 M_GATT, M_GJ) into its object PO (``GW_PO`` + (z - 1) T, the attention's ``aobj`` reads it on A); its rows, piece 0's
 into CM, the others' into their objects from ``attn256.PIECE_ROWS`` on; its stream's blocks from ``block_at(1, z)``. One
 stream runs the sub-step's pieces in order: a piece's last block pushes the next piece's first, a piece's entries end
-with the next piece's object, and only the last piece's last entry releases LOCK_DONE. ``GW_DENSE`` (the tests' masked
-form of a sub-step of pieces, ``qsa.GATHER`` off): every group of a core's range a unit."""
+with the next piece's object, and only the last piece's last entry releases LOCK_DONE."""
 
 from .. import txn
 from ..moe import route as MR
@@ -77,10 +76,10 @@ STREAM_BYTES = 4 * BLOCK_WORDS * BLOCKS  # (the builder's: whole C objects)
 HDR_WORDS = 32
 GW = 3072  # (bytes of F_ATT's payload: the gather's words, past the norms' weights and the slots' rotations)
 # the gather's words (int32: 2 per address; packets: of a chain, of a round; the chain's KV head; pieces: the sub-step's
-# pieces' objects, the chain core's range in a segment ``BL`` .. ``BH``; the dense flag), then the stream's constant
+# pieces' objects, the chain core's range in a segment ``BL`` .. ``BH``), then the stream's constant
 # words (``const_words``: per data BD an entry's words, the second's where a last block has none, a block's end: its
 # next block on B0, on B1)
-GW_HEAD, GW_RING, GW_CTL, GW_PKT, GW_KH, GW_PO, GW_BL, GW_BH, GW_DENSE = 0, 4, 8, 10, 12, 13, 15, 16, 17
+GW_HEAD, GW_RING, GW_CTL, GW_PKT, GW_KH, GW_PO, GW_BL, GW_BH = 0, 4, 8, 10, 12, 13, 15, 16
 GW_ENTRY = 18
 GW_NULL = GW_ENTRY + PER_BLOCK * ENTRY_WORDS
 GW_NEXT = GW_NULL + ENTRY_WORDS
@@ -147,7 +146,7 @@ def kernel_consts() -> dict[str, object]:
     places."""
     return {"BLOCK0": BLOCK0_WORDS, "BLOCK": BLOCK_WORDS, "BLOCKS": BLOCKS, "ENTRIES": ENTRIES, "HDR": HDR_WORDS,
             "GW": GW // 4, "GW_UNITS": -(-GW_WORDS // 16), "HEAD": GW_HEAD, "RING": GW_RING, "CTL": GW_CTL,
-            "PKT": GW_PKT, "KH": GW_KH, "PO": GW_PO, "BL": GW_BL, "BH": GW_BH, "DENSE": GW_DENSE, "ENTRY": GW_ENTRY,
+            "PKT": GW_PKT, "KH": GW_KH, "PO": GW_PO, "BL": GW_BL, "BH": GW_BH, "ENTRY": GW_ENTRY,
             "NULL": GW_NULL, "NEXT": GW_NEXT, "EW": ENTRY_WORDS, "REL": REL_DONE, "ONE": ONE}
 
 

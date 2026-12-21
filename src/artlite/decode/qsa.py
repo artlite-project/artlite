@@ -57,7 +57,7 @@ gather's outputs and its units are five pages of the helper (``design``'s ``pgr_
 ``pgr_gth``, ``pgr_gun``: their K_HEPS commands in ranges of ``E_RANGE``). Past ``attn256.SEG`` + NPH - 1 groups (64K
 positions) a sub-step's chain core reads its range in pieces, a segment of SEG groups each (``AttnShape.pieces``): the
 gather phase takes and puts out each piece's objects in turn, and the attention's cores go on from piece to piece
-(``qsa_gather``'s module docstring); the tests' masked form of such a step is the gather's dense one (``GATHER``).
+(``qsa_gather``'s module docstring).
 
 Numerics (the other engines': bf16 queries and keys, fp32 scores, the query's own complete block among the others,
 ties in any order): bfp16 queries and keys, fp32 accumulation, 1 / sqrt(dim) left out (the order of the scores is
@@ -118,7 +118,7 @@ TOP = 0  # (tests: the selection's top blocks instead of ``indexer_top`` / ``qsa
 LONG_M = 0  # (tests: the K16 objects past which the select streams its row, ``long_m``; 0: what the helper holds)
 PASSES = 5  # (the long form's passes over a slot's K16 row: 4 of the threshold's bits, then the bits out)
 GATHER = True  # (tests, False: the attention reads every group, its unselected blocks masked: the gather's reference;
-# a step of pieces: the gather's dense form, ``qsa_gather.GW_DENSE``)
+# a step of pieces gathers in any case)
 # the CSW object's words (int32 after the q norm's weights and the slots' rotations): the step's slots, first position,
 # pooled block, top blocks, chunks j of the score phase, K16 objects m of the select phase, its long form (``Shape``)
 W_S, W_P, W_B, W_TOP, W_J, W_M, W_L = range(7)
@@ -335,8 +335,7 @@ class QsaTransfers:
     def gather_words(self, L: int, c: int, u: int) -> np.ndarray:
         """Layer L's column c's F_ATT object u's gather words (``qsa_gather``'s GW_*): its KV heads' caches and rings,
         its sub-step's control stream, the A packet headers of a chain and of a round, its chain's KV head, its
-        sub-step's pieces' objects and its core's range in a segment, the dense flag (``GATHER`` off), the stream's
-        constant words."""
+        sub-step's pieces' objects and its core's range in a segment, the stream's constant words."""
         ov = self.ov
         dev, ash = ov.dev, ov.ash
         assert ash.kvh == 2 and ash.rounds, "the gather: 2 KV heads, sub-steps of 3 and 4 slots in rounds"
@@ -353,7 +352,6 @@ class QsaTransfers:
         if self.po:
             w[QG.GW_PO:QG.GW_PO + 2] = _split(dev.address("ACT", self.po[c, u]))
         w[QG.GW_BL:QG.GW_BH + 1] = attn.chain_bounds(ash.seg, ash.nph)[k:k + 2]
-        w[QG.GW_DENSE] = not GATHER
         w[QG.GW_ENTRY:] = QG.const_words()
         return w.astype(np.uint32).view(np.int32)
 
@@ -491,7 +489,7 @@ class QsaTransfers:
     def gathers(subs: tuple[tuple[int, int, int], ...]) -> bool:
         """Whether a selecting step of sub-steps ``subs`` reads only the selected groups (``decode.qsa_gather``;
         ``GATHER``): where each splits along the chains (the model's: from 2052 positions on; the tests' small tops
-        select before). A step of pieces (``attn256.AttnShape.pieces``) gathers in any case: GATHER off, densely."""
+        select before). A step of pieces (``attn256.AttnShape.pieces``) gathers in any case."""
         return all(split & 3 for *_, split in subs) and (GATHER or any(attn.AttnShape.pz(sp) for *_, sp in subs))
 
     @staticmethod

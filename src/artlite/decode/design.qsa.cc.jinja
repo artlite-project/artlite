@@ -363,8 +363,8 @@ inline __attribute__((always_inline)) int {{ p }}_pc(uint32_t b)
 // on: the gather's units' page, ``pgr_gun``; xp, scr: its x panels and scratch): its F_ATT objects (their first words
 // and the gather's words kept), then per piece its QSA objects (BM's rows of 2 slots from the piece's segment's first
 // group s0 each, into the stash) -> the bits of the groups with a selected block, the chain core's runs of them in its
-// range (the last piece's from the F_ATT words, the others' from the gather's words: ``qsa_gather``; dense: every
-// group); then the piece's next object runs ``hgth`` (its command moved to the gather's page)
+// range (the last piece's from the F_ATT words, the others' from the gather's words: ``qsa_gather``); then the
+// piece's next object runs ``hgth`` (its command moved to the gather's page)
 __attribute__((noinline, minsize)) void {{ p }}_hgun(const int32_t *__restrict x, {{ p }}_mw *__restrict ws, int i,
                                                     uint8_t *__restrict xp, uint8_t *__restrict scr)
 {
@@ -422,7 +422,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hgun(const int32_t *__restrict x
     int16_t *__restrict rs = reinterpret_cast<int16_t *>(scr + {{ QSA.GS_RUNS }});
     int nr = 0, ls = lo, last = -2;
     AIE_LOOP_NO_UNROLL
-    for (int xg = gw[{{ QSA.G.DENSE }}] ? hi : lo; xg < hi; xg++) {  // (from bit to bit)
+    for (int xg = lo; xg < hi; xg++) {  // (from bit to bit)
         const uint32_t b = sel[(xg - s0) >> 5] >> (xg & 31);
         if (!b) {
             xg |= 31;
@@ -440,10 +440,10 @@ __attribute__((noinline, minsize)) void {{ p }}_hgun(const int32_t *__restrict x
         }
         ls = last = xg;
     }
-    if (!nr) {  // (none, or dense: the whole range)
+    if (!nr) {  // (none: the range's first group)
         rs[0] = lo;
-        rs[1] = gw[{{ QSA.G.DENSE }}] ? hi - lo : 1;
-        ls = lo + rs[1] - 1;
+        rs[1] = 1;
+        ls = lo;
         nr = 1;
     }
     gs[4] = nr;

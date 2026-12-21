@@ -190,7 +190,7 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
     cap = QG.runs_cap(2 if rounds else 1) if ctl else 1 << 20
     ents_k = [QR.core_runs(sel[:S], *((b[k], b[k + 1]) if split else (0, G)), g, cap) if gather else None
               for k in range(nph)]
-    pcs_k = [[QR.core_runs(sel[:S], *ash.bounds(g, z)[k:k + 2], g, cap) for z in range(Z - 1)] + [ents_k[k]]
+    pcs_k = [[QR.core_runs(sel[:S], *QR.bounds(ash, g, z)[k:k + 2], g, cap) for z in range(Z - 1)] + [ents_k[k]]
              for k in range(nph)]  # (seg: per chain core its pieces' runs)
 
     def fatt(c: int, u: int) -> int:

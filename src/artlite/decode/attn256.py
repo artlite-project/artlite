@@ -519,13 +519,12 @@ class AttnShape:
         """Column c's M_SPLIT of a sub-step's split: a round's no-records bit where c's chain is not the KV head's."""
         return split | (SPLIT_NOREC if split & 3 == SPLIT_ROUND and c // self.nph != (split & SPLIT_KV) >> 2 else 0)
 
-    def bounds(self, g: int, z: int = -1) -> list[int]:
-        """A split sub-step in group g: the groups of a chain's cores in its piece z (``pieces``; -1: the last, the only
-        one below seg + NPH groups), core k's from bounds[k] to bounds[k + 1] (``chain_bounds`` over the piece's
-        segment: seg groups, the last one's up to g). A function of g alone, as the runs a slot's row sees."""
-        nz = self.pieces(g)
-        s0, seg = (nz - 1 if z < 0 else z) * self.seg, self.seg
-        return [s0 + b for b in chain_bounds(seg if s0 < (nz - 1) * seg else g + 1 - s0, self.nph)]
+    def bounds(self, g: int) -> list[int]:
+        """A split sub-step in group g: the groups of a chain's cores in its last piece (``pieces``; the only one below
+        seg + NPH groups), core k's from bounds[k] to bounds[k + 1] (``chain_bounds`` over the piece's groups from its
+        segment's start up to g). A function of g alone, as the runs a slot's row sees."""
+        s0 = (self.pieces(g) - 1) * self.seg
+        return [s0 + b for b in chain_bounds(g + 1 - s0, self.nph)]
 
     @property
     def state_kinds(self) -> tuple[Kind, ...]:
