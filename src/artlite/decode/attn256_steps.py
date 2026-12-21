@@ -46,7 +46,7 @@ from .vring import VRing
 FILLS = ("all", "new", "run", "ra", "rb")
 
 
-class Fill(NamedTuple):
+class CacheFill(NamedTuple):
     """A cache fill: its BD word index, the layer, the column, the sub-step and which groups (``FILLS``)."""
 
     at: int
@@ -56,7 +56,7 @@ class Fill(NamedTuple):
     kind: str
 
 
-class Tail(NamedTuple):
+class TailFill(NamedTuple):
     """A tail fill (a ring's open record): its BD word index, the layer, the column, the sub-step, the tail object."""
 
     at: int
@@ -116,8 +116,8 @@ class AttnStep:
     mode: str = "step"  # (a windowed spec's sliding-window layers: ``MODES``)
     fatt: list[tuple[int, int, int, int]] = dataclasses.field(default_factory=list)
     fatt_hdr: list[tuple[int, int, int, int]] = dataclasses.field(default_factory=list)
-    fills: list[Fill] = dataclasses.field(default_factory=list)
-    tails: list[Tail] = dataclasses.field(default_factory=list)
+    fills: list[CacheFill] = dataclasses.field(default_factory=list)
+    tails: list[TailFill] = dataclasses.field(default_factory=list)
     drains: list[Drain] = dataclasses.field(default_factory=list)
     spans: list[Span] = dataclasses.field(default_factory=list)
     patch: dict[str, np.ndarray] | None = None  # (``AttentionSteps.patch_tables``)
@@ -377,12 +377,12 @@ class AttentionSteps:
             kinds = (("ra", "rb") if self.ring_groups(L) else ("all",)) if not split else \
                 ("run", "new") if c % nph == 0 else ("run",)
             for kind in kinds:  # (split: the chain's first column its run, then the new positions' group's K and V objects)
-                st.fills.append(Fill(seq.fill("A", c, head, attn.OBJS * T, **pk), L, cc, u, kind))
+                st.fills.append(CacheFill(seq.fill("A", c, head, attn.OBJS * T, **pk), L, cc, u, kind))
             if not split or ash.role(c) == attn.ROLE_V:  # (a column that attends to the newest group: the tails)
-                st.tails += [Tail(seq.fill("A", c, dev.address("KV", ov.ring(L, cc // nph)), T, **pk), L, cc, u, t)
+                st.tails += [TailFill(seq.fill("A", c, dev.address("KV", ov.ring(L, cc // nph)), T, **pk), L, cc, u, t)
                              for t in range(ash.records(n))]
             if not ash.one and not split and c % nph == 0:  # (then the new positions' group again, for their records)
-                st.fills.append(Fill(seq.fill("A", c, head, attn.OBJS * T), L, c, u, "new"))
+                st.fills.append(CacheFill(seq.fill("A", c, head, attn.OBJS * T), L, c, u, "new"))
 
     def _inputs(self, seq: Sequence, st: AttnStep, L: int, u: int) -> None:
         """The F_ATT object (QSA: then the QSA object), the q objects, the slots' raw K, V objects."""

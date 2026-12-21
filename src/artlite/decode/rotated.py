@@ -54,7 +54,7 @@ from .protocol import rot_objects as pack_rot_objects
 from .step import StepPlan
 
 
-class Fill(NamedTuple):
+class XFill(NamedTuple):
     """A fill task of ``fills_and_drains``: nbytes from an offset (ACT; an A fill's: W), ``Sequence.fill``'s dims,
     repeat and iteration."""
 
@@ -165,14 +165,14 @@ class RotatedOverlay:
                 g.meta[M_NT] += nrot
         return groups
 
-    def fills_and_drains(self, seq: Sequence, st: StepPlan, phase: tuple[int, str], fills: list[list[int | Fill]],
-                         a_fills: dict[tuple[int, int], int | list[Fill]] | None = None) -> None:
-        """A phase's X fills (``fills``: per column, in order; an ACT offset: XB bytes, a ``Fill``: a separate task) and
+    def fills_and_drains(self, seq: Sequence, st: StepPlan, phase: tuple[int, str], fills: list[list[int | XFill]],
+                         a_fills: dict[tuple[int, int], int | list[XFill]] | None = None) -> None:
+        """A phase's X fills (``fills``: per column, in order; an ACT offset: XB bytes, an ``XFill``: a separate task) and
         its outputs: the fills in rounds of one a column (a column's tasks in a row put the last column's first ~2 us
         behind), up to the 4 a column's queue holds (empty after the phase's sync), then the drains, then the rest (past
         4 queued fills a column's next fill waits for its oldest, whose room the cores make only while their outputs
         drain): the cores start on their first objects before the drains are written. ``a_fills``: {(column, X fill
-        index): W offset}: an A object (one tile) filled before that X fill (``Fill`` tasks: ``rot_single``)."""
+        index): W offset}: an A object (one tile) filled before that X fill (``XFill`` tasks: ``rot_single``)."""
         n = max(len(f) for f in fills)
         for r in range(n):
             if r == txn.QUEUE_DEPTH:
@@ -180,11 +180,11 @@ class RotatedOverlay:
             for c in range(COLS):
                 af = (a_fills or {}).get((c, r))
                 for f in af if isinstance(af, list) else [] if af is None else [af]:
-                    f = f if isinstance(f, Fill) else Fill(f, self.image.tile_bytes)
+                    f = f if isinstance(f, XFill) else XFill(f, self.image.tile_bytes)
                     seq.fill("A", c, self.dev.address("W", f.off), f.nbytes, f.dims, f.repeat, f.iteration)
                 if r < len(fills[c]):
                     f = fills[c][r]
-                    f = f if isinstance(f, Fill) else Fill(f)
+                    f = f if isinstance(f, XFill) else XFill(f)
                     seq.fill("X", c, self.dev.address("ACT", f.off), f.nbytes, f.dims, f.repeat, f.iteration)
         if n <= txn.QUEUE_DEPTH:
             self._outputs(seq, st, phase)
@@ -209,7 +209,7 @@ class RotatedOverlay:
                 self._inputs(seq, rg, st.S, phase)
         return False
 
-    def _rotx_fills(self, phase: tuple[int, str], S: int) -> tuple[list[list[Fill]], dict[tuple[int, int], list[Fill]]]:
+    def _rotx_fills(self, phase: tuple[int, str], S: int) -> tuple[list[list[XFill]], dict[tuple[int, int], list[XFill]]]:
         """A rotation phase's fills per column: one task of its sub-phases' [metadata object | X object] pairs (the
         metadata objects XPAY apart as the X objects are: the X object of sub-phase i XPAY of x after sub-phase i - 1's,
         a pair a repetition of the BD), and with single-group sub-phases (``rot_single``) their groups' A objects before
@@ -218,27 +218,27 @@ class RotatedOverlay:
         regs, subs = self.inp[phase], self.rot_subs(*phase, S)
         rg, sp, mul = regs[0], self._sp(S, phase), self.rot_slice(*phase)[1]
         x = rg.off + rg.x0
-        fills: list[list[Fill]] = [[] for _ in range(COLS)]
-        a_fills: dict[tuple[int, int], list[Fill]] = {}
+        fills: list[list[XFill]] = [[] for _ in range(COLS)]
+        a_fills: dict[tuple[int, int], list[XFill]] = {}
         if self.rot_single(*phase, S):  # (its group's A object, the group first)
             r, G, T = self.rot_data_region(*phase), len(subs), self.image.tile_bytes
             n0 = next(T // 4 // k for k in range(1, 64) if T // 4 % k == 0 and T // 4 // k < 1024)
             for c in range(COLS):
                 a0 = r.offset + c * r.col_stride
-                pair = Fill(a0, 2 * T, (n0, T // 4 // n0, n0, ROT_OBJ // 4), G // 2, (T // 4, G // 2))
-                a_fills[(c, 0)] = [pair] * (G >= 2) + [Fill(a0 + G // 2 * T, T)] * (G % 2)
+                pair = XFill(a0, 2 * T, (n0, T // 4 // n0, n0, ROT_OBJ // 4), G // 2, (T // 4, G // 2))
+                a_fills[(c, 0)] = [pair] * (G >= 2) + [XFill(a0 + G // 2 * T, T)] * (G % 2)
         if rg.staged:  # (the X object's strips a cell apart, its header's from the cells before)
             assert sp == self.SLOTS, (phase, sp)
             cell, dims = staged_cell(self.SLOTS), staged_fill(XPAY // (2 * sp), self.SLOTS)[1]
             for i, (g0, _) in enumerate(subs):
                 for c in range(COLS):
                     e = self.rot_start(*phase, c) + ROT_GROUP * g0
-                    fills[c] += [Fill(regs[i].off), Fill(x + cell * (e // 8) - 2 * (XB - XPAY), XB, dims)]
+                    fills[c] += [XFill(regs[i].off), XFill(x + cell * (e // 8) - 2 * (XB - XPAY), XB, dims)]
             return fills, a_fills
         assert all(2 * mul * sp * ROT_GROUP * (g1 - g0) == XPAY for (g0, _), (g1, _) in itertools.pairwise(subs)), subs
         for c in range(COLS):
             d = x + 2 * mul * sp * (self.rot_start(*phase, c) + ROT_GROUP * subs[0][0]) - (XB - XPAY) - rg.off
-            fills[c].append(Fill(rg.off, 2 * XB, (XB // 8, 2, XB // 8, d // 4), len(subs), (XPAY // 4, len(subs))))
+            fills[c].append(XFill(rg.off, 2 * XB, (XB // 8, 2, XB // 8, d // 4), len(subs), (XPAY // 4, len(subs))))
         return fills, a_fills
 
     def x_to(self, seq: Sequence, c: int, phase: tuple[int, str], *, e0: int, n: int, S: int, mul: int = 1,
