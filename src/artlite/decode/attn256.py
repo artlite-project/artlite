@@ -22,7 +22,7 @@ reaches every core of a KV head's chain. Per step a core gets
 The slots' K rows (normed, rotated) wait as one panel per d-block by position & 7, a step's at most 8 positions apart
 there (``kr``, ``kn``); each open record takes its rows as its K object passes (``kmerge``: lanes of the popped panels,
 in the core's copy, the last core's and the first's own), and a K object scores both pairs of records against the
-octets, each K panel popped once (``qk1``). For each row, positions past the row's own position are masked (the host's
+octets, each K panel popped once (``qkn``). For each row, positions past the row's own position are masked (the host's
 masks of the step's first two records, ``M_AMASK``). A branching step (``M_BRANCH``, ``QwenOverlay.step``'s branch: its
 last slots follow an earlier slot c, inside the 8 positions of c's record) scores that record again with the branch's K
 at its positions' lanes for the branch rows

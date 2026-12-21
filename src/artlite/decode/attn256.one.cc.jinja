@@ -66,58 +66,10 @@ __attribute__((noinline, minsize)) void {{ p }}_rope(const bfloat16 *__restrict 
 }
 {% endif %}
 
-// Scores of a pair of K records ([d-block][record 2]) against NO octets (their rows' Q panels, [d-block][octet NO]), from
-// the rows' baselines mb ([octet][set 2][b 32 | 1 / l 32]): so[256 o + 64 r + j] = A = s + b (log2 units, row j of record r),
-// every K panel popped once for the octets (II 4 for 4 MMULs)
-template <int NO>
-[[clang::always_inline]] inline void {{ p }}_qk1(const al::panel *__restrict k, const al::panel *__restrict qa, const float *__restrict mb,
-                                       float *__restrict so)
-{
-    al::MM8 a[NO], b[NO];
-    AIE_LOOP_UNROLL_FULL
-    for (int o = 0; o < NO; o++) {
-        const aie::accum<accfloat, 64> c(aie::concat(aie::load_v<32>(mb + 128 * o), aie::load_v<32>(mb + 128 * o + 64)));
-        a[o] = al::MM8(c);
-        b[o] = al::MM8(c);
-    }
-    al::BInR<aie_dm_resource::b> ks(k);
-    al::BInR<aie_dm_resource::a> qs(qa);
-    AIE_PREPARE_FOR_POSTPIPELINING
-    for (int d = 0; d < {{ ND }}; d++) {
-        const al::BV K0 = ks.pop(), K1 = ks.pop();
-        AIE_LOOP_UNROLL_FULL
-        for (int o = 0; o < NO; o++) {
-            const al::BV Q = qs.pop();
-            a[o].mac(Q, aie::op_transpose(K0));
-            b[o].mac(Q, aie::op_transpose(K1));
-        }
-    }
-    AIE_LOOP_UNROLL_FULL
-    for (int o = 0; o < NO; o++) {
-        const aie::vector<float, 64> x = a[o].to_accum().template to_vector<float>(), z = b[o].to_accum().template to_vector<float>();
-        aie::store_v(so + 256 * o, x.template extract<32>(0));
-        aie::store_v(so + 256 * o + 128, x.template extract<32>(1));
-        aie::store_v(so + 256 * o + 32, z.template extract<32>(0));
-        aie::store_v(so + 256 * o + 160, z.template extract<32>(1));
-    }
-}
-
 {# P's 2^x in two steps (bias 192; masked scores -16384) #}
 {% set e192 = km.exp2(32, bias=192, below="bounded", above="clamp") %}
 {% set p1, p2 = km.p_pass1(e192, layout="inplace"), km.p_pass2(e192, layout="inplace", lsum=32 * (ND + 1), rounding=True) %}
-{{ p1.src }}
-{{ p2.src }}
-
-{% include "artlite/decode/attn256.pv4.cc.jinja" %}
-// P V (``pv4``) of the pairs of records v, vb for the octets: two at once, then a third alone
-__attribute__((noinline)) void {{ p }}_pvs(const al::panel *v, const al::panel *vb, const al::panel *__restrict pp, float *__restrict y)
-{
-    {{ p }}_pv4<{{ QC if QC < 2 else 2 }}>(v, vb, pp, al::bank<aie_dm_resource::c>(y), al::bank<aie_dm_resource::d>(y));
-{% if QC > 2 %}
-    {{ p }}_pv4<1>(v, vb, pp + 8, al::bank<aie_dm_resource::c>(y + {{ 128 * (ND + 1) }}),
-                   al::bank<aie_dm_resource::d>(y + {{ 128 * (ND + 1) }}));
-{% endif %}
-}
+{% include "artlite/decode/attn256.octets.cc.jinja" %}
 
 // The P panel of a record (k: its index in the group's 4) for octet o's rows
 __attribute__((noinline, minsize)) void {{ p }}_psoft({{ p }}_ws *__restrict ws, int k, int o, al::panel *__restrict pp)
@@ -238,12 +190,12 @@ __attribute__((noinline, minsize)) void {{ p }}_tobj({{ p }}_obj *__restrict a, 
     {{ p }}_venc(rows, e, last + 1, 0);
 }
 
-// The scores of a pair of K records rec (``qk1``) into so (sc's layout)
+// The scores of a pair of K records rec (``qkn``) into so (sc's layout)
 __attribute__((noinline)) void {{ p }}_qkp(const al::panel *rec, {{ p }}_ws *__restrict ws, float *so)
 {
-    {{ p }}_qk1<{{ QC if QC < 2 else 2 }}>(rec, al::addr<const al::panel>(ws->st->qa[0]), ws->ml, so);
+    {{ p }}_qkn<{{ QC if QC < 2 else 2 }}>(rec, al::addr<const al::panel>(ws->st->qa[0]), ws->ml, so, 0);
 {% if QC > 2 %}
-    {{ p }}_qk1<1>(rec, al::addr<const al::panel>(ws->st->qa[1]), ws->ml + 256, so + 512);
+    {{ p }}_qkn<1>(rec, al::addr<const al::panel>(ws->st->qa[1]), ws->ml + 256, so + 512, 0);
 {% endif %}
 }
 

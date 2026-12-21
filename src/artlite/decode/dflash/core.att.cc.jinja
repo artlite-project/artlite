@@ -31,56 +31,15 @@ __attribute__((noinline)) void {{ p }}_norm_rope(const bfloat16 *__restrict x, c
     {{ rope }}(out, cs);
 }
 
-// Scores of a pair of K records ([d-block][record 2]) against two octets (their rows' Q panels, [d-block][octet 2]), from the rows'
-// baselines mb ([octet][set 2][b 32 | 1 / l 32]): so[256 o + 128 h + 32 r + j] = s + b (log2 units; set h, record r of the pair
-// at ``at``), every K panel popped once for the octets
-__attribute__((noinline)) void {{ p }}_qk1(const al::panel *__restrict k, const al::panel *__restrict qa, const float *__restrict mb,
-                                           float *__restrict so, int at)
-{
-    al::MM8 a[2], b[2];
-    AIE_LOOP_UNROLL_FULL
-    for (int o = 0; o < 2; o++) {
-        const aie::accum<accfloat, 64> c(aie::concat(aie::load_v<32>(mb + 128 * o), aie::load_v<32>(mb + 128 * o + 64)));
-        a[o] = al::MM8(c);
-        b[o] = al::MM8(c);
-    }
-    al::BInR<aie_dm_resource::b> ks(k);
-    al::BInR<aie_dm_resource::a> qs(qa);
-    AIE_PREPARE_FOR_POSTPIPELINING
-    for (int d = 0; d < {{ ND }}; d++) {
-        const al::BV K0 = ks.pop(), K1 = ks.pop();
-        AIE_LOOP_UNROLL_FULL
-        for (int o = 0; o < 2; o++) {
-            const al::BV Q = qs.pop();
-            a[o].mac(Q, aie::op_transpose(K0));
-            b[o].mac(Q, aie::op_transpose(K1));
-        }
-    }
-    AIE_LOOP_UNROLL_FULL
-    for (int o = 0; o < 2; o++) {
-        const aie::vector<float, 64> x = a[o].to_accum().template to_vector<float>(), z = b[o].to_accum().template to_vector<float>();
-        aie::store_v(so + 256 * o + at, x.template extract<32>(0));
-        aie::store_v(so + 256 * o + 128 + at, x.template extract<32>(1));
-        aie::store_v(so + 256 * o + at + 32, z.template extract<32>(0));
-        aie::store_v(so + 256 * o + 160 + at, z.template extract<32>(1));
-    }
-}
-
 {# P's 2^x in two steps (bias 192; masked scores -16384) #}
 {% set e192 = km.exp2(32, bias=192, below="bounded", above="clamp") %}
 {% set p1, p2 = km.p_pass1(e192, layout="inplace"), km.p_pass2(e192, layout="inplace", lsum=32 * (ND + 1), rounding=True) %}
-{{ p1.src }}
-{{ p2.src }}
-
-{% include "artlite/decode/attn256.pv4.cc.jinja" %}
-// y += P V of the {{ QC }} octets (calls of two) of pairs v, vb and their P panels (pp: [octet {{ QC }}][P 4])
-__attribute__((noinline)) void {{ p }}_pvs(const al::panel *v, const al::panel *vb, const al::panel *__restrict pp, float *__restrict y)
+{% include "artlite/decode/attn256.octets.cc.jinja" %}
+// ``qkn`` of the two octets, out of line
+__attribute__((noinline)) void {{ p }}_qk1(const al::panel *__restrict k, const al::panel *__restrict qa, const float *__restrict mb,
+                                           float *__restrict so, int at)
 {
-    {{ p }}_pv4<2>(v, vb, pp, al::bank<aie_dm_resource::c>(y), al::bank<aie_dm_resource::d>(y));
-{% if QC == 4 %}
-    {{ p }}_pv4<2>(v, vb, pp + 8, al::bank<aie_dm_resource::c>(y + {{ 128 * (ND + 1) }}),
-                   al::bank<aie_dm_resource::d>(y + {{ 128 * (ND + 1) }}));
-{% endif %}
+    {{ p }}_qkn<2>(k, qa, mb, so, at);
 }
 
 __attribute__((noinline, minsize)) void {{ p }}_soft4({{ p }}_ws *__restrict ws, al::panel *__restrict pp)

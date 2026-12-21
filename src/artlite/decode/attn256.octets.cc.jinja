@@ -1,0 +1,49 @@
+// Scores of a pair of K records ([d-block][record 2]) against NO octets (their rows' Q panels, [d-block][octet NO]), from
+// the rows' baselines mb ([octet][set 2][b 32 | 1 / l 32]): so[at + 256 o + 128 h + 32 r + j] = s + b (log2 units; set h,
+// record r of the pair), every K panel popped once for the octets (II 4 for 4 MMULs)
+template <int NO>
+[[clang::always_inline]] inline void {{ p }}_qkn(const al::panel *__restrict k, const al::panel *__restrict qa, const float *__restrict mb,
+                                       float *__restrict so, int at)
+{
+    al::MM8 a[NO], b[NO];
+    AIE_LOOP_UNROLL_FULL
+    for (int o = 0; o < NO; o++) {
+        const aie::accum<accfloat, 64> c(aie::concat(aie::load_v<32>(mb + 128 * o), aie::load_v<32>(mb + 128 * o + 64)));
+        a[o] = al::MM8(c);
+        b[o] = al::MM8(c);
+    }
+    al::BInR<aie_dm_resource::b> ks(k);
+    al::BInR<aie_dm_resource::a> qs(qa);
+    AIE_PREPARE_FOR_POSTPIPELINING
+    for (int d = 0; d < {{ ND }}; d++) {
+        const al::BV K0 = ks.pop(), K1 = ks.pop();
+        AIE_LOOP_UNROLL_FULL
+        for (int o = 0; o < NO; o++) {
+            const al::BV Q = qs.pop();
+            a[o].mac(Q, aie::op_transpose(K0));
+            b[o].mac(Q, aie::op_transpose(K1));
+        }
+    }
+    AIE_LOOP_UNROLL_FULL
+    for (int o = 0; o < NO; o++) {
+        const aie::vector<float, 64> x = a[o].to_accum().template to_vector<float>(), z = b[o].to_accum().template to_vector<float>();
+        aie::store_v(so + 256 * o + at, x.template extract<32>(0));
+        aie::store_v(so + 256 * o + 128 + at, x.template extract<32>(1));
+        aie::store_v(so + 256 * o + at + 32, z.template extract<32>(0));
+        aie::store_v(so + 256 * o + 160 + at, z.template extract<32>(1));
+    }
+}
+
+{{ p1.src }}
+{{ p2.src }}
+
+{% include "artlite/decode/attn256.pv4.cc.jinja" %}
+// y += P V of the octets of pairs v, vb (pv4, calls of two octets at most; pp: [octet][P 4])
+__attribute__((noinline)) void {{ p }}_pvs(const al::panel *v, const al::panel *vb, const al::panel *__restrict pp, float *__restrict y)
+{
+    {{ p }}_pv4<{{ QC if QC < 2 else 2 }}>(v, vb, pp, al::bank<aie_dm_resource::c>(y), al::bank<aie_dm_resource::d>(y));
+{% if QC > 2 %}
+    {{ p }}_pv4<{{ QC - 2 }}>(v, vb, pp + 8, al::bank<aie_dm_resource::c>(y + {{ 128 * (ND + 1) }}),
+                   al::bank<aie_dm_resource::d>(y + {{ 128 * (ND + 1) }}));
+{% endif %}
+}
