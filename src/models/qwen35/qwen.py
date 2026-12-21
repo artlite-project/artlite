@@ -688,6 +688,8 @@ class Qwen(Model):
                              if E else f"{path}: --moe-slots is an MoE model's (no experts)")
         if moe_prefetch and not moe_slots:
             raise ValueError("--moe-prefetch runs with an expert pool (--moe-slots)")
+        if moe_prefetch and not self.cfg.hc:
+            raise ValueError("--moe-prefetch runs Qwen4's MoE layers (its router weights on the step's input x)")
         if moe_prefetch and fit:
             raise ValueError("--moe-prefetch runs with an explicit --moe-slots (the fitted pool has no prefetch slots)")
         if moe_prefetch and moe_slots + moe_prefetch >= E:
