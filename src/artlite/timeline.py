@@ -248,9 +248,9 @@ class Seg:
     name: str
     site: str
     op: int
+    extra: bool
     issued: int = -1
     end: int = -1
-    extra: bool = False
 
 
 def _args(f: types.FrameType) -> list[tuple[str, Any]]:
@@ -298,11 +298,11 @@ def _shape(op: object) -> str:
     return ""
 
 
-def _device_near(depth: int = 8) -> overlay.OverlayDevice | None:
+def _device_near() -> overlay.OverlayDevice | None:
     """The overlay device of the code that creates a sequencer (``VisionDevice.seq``, ``DitDevice.seq``): the first
-    argument on the stack that is one or holds one as ``dev``."""
+    argument on the stack, within 8 frames, that is one or holds one as ``dev``."""
     f = sys._getframe(2)
-    for _ in range(depth):
+    for _ in range(8):
         if f is None:
             break
         code = f.f_code
@@ -376,7 +376,7 @@ class Recorder:
             self._ops(lambda: slot.setup(self.t))
             self.ready.add(slot)
         self._ops(lambda: slot.mark(self.t, START))
-        self.segs.append(Seg(name, site, self.t.n_ops, extra=extra))
+        self.segs.append(Seg(name, site, self.t.n_ops, extra))
 
     def mark_issued(self) -> None:
         seg = self.segs[-1]
@@ -421,7 +421,7 @@ class Recorder:
         self.calls[id(f)] = (f, k + 1)
         return f"{_name(f)}#{k}", f"{os.path.basename(f.f_code.co_filename)}:{f.f_lineno}"
 
-    def op_site(self, kind: str, op: object = None) -> tuple[str, str]:
+    def op_site(self, kind: str, op: object | None) -> tuple[str, str]:
         """The class of an op (vision, DiT: its caller, its kind, a DiT op's shape) and its code."""
         f, kind = _site(kind)
         shape = _shape(op)
@@ -566,13 +566,13 @@ def _pushes(words: np.ndarray) -> Iterator[Push]:
                 at.setdefault((col, bd), [-1] * 8)[k // 4] = p + 4 + j
 
 
-def _chain(bds: dict[tuple[int, int], list[int]], col: int, push: int) -> int:
-    """A push's bytes (its chain's lengths times its repeats), from the BDs' words."""
+def _chain(bds: dict[tuple[int, int], list[int]], push: int) -> int:
+    """A push's bytes (its chain's lengths times its repeats), from column 0's BDs' words."""
     bd, repeat = push & 0xF, ((push >> 16) & 0xFF) + 1
     nbytes, seen = 0, set()
     while bd is not None and bd not in seen:
         seen.add(bd)
-        w = bds.get((col, bd), [0] * 8)
+        w = bds.get((0, bd), [0] * 8)
         nbytes += 4 * w[0]
         bd = (w[7] >> 27) & 0xF if w[7] & txn.BD_USE_NEXT else None
     return nbytes * repeat
@@ -599,7 +599,7 @@ def control_pushes(words: Sequence[int]) -> list[tuple[int, int, int]] | None:
                 bd, w = divmod(r - txn.SHIM_BD0, txn.BD_BYTES)
                 bds.setdefault((0, bd), [0] * 8)[w // 4] = v
             elif r in _SHIM_QUEUES:
-                out.append((*_SHIM_QUEUES[r], _chain(bds, 0, v)))
+                out.append((*_SHIM_QUEUES[r], _chain(bds, v)))
         i += 2 + k
     return out
 
@@ -1051,10 +1051,9 @@ class Timeline:
             out += [f"{n} [{a:#x}, {b:#x})" for a, b, n in sorted(hits)]
         return out
 
-    def report(self, out: Any = None) -> None:
+    def report(self, out: Any) -> None:
         """Print the summary's busiest kinds (``--top``; one builder's kinds numbered in the order they were built, with
-        their segments), and write it as JSON (``--json``)."""
-        out = out or sys.stdout
+        their segments) to ``out``, and write it as JSON (``--json``)."""
         mhz = self.args.mhz
         summary = self.summary()
         if self.args.json:

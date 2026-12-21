@@ -159,7 +159,6 @@ class SourceLoop:
     search_ii: int | None = None  # "Schedule found with Initiation Interval"
     search_block: str = ""  # IR name of the block that schedule is for
     mii_note: str | None = None
-    pipelined: bool = False  # "Pipelined succesfully!"
     regalloc: tuple[int, int] | None = None  # (spills, reloads) of registers, inner loops included
 
     @property
@@ -204,19 +203,6 @@ class KernelReport:
     @property
     def pipelined_loops(self) -> list[LoopReport]:
         return [loop for loop in self.loops if loop.sched != "none"]
-
-    @property
-    def best_ii(self) -> int | None:
-        return min((loop.ii for loop in self.pipelined_loops if loop.ii is not None), default=None)
-
-    @property
-    def best_post_ra_ii(self) -> int | None:
-        values = [
-            loop.ii
-            for loop in self.pipelined_loops
-            if loop.sched == "post-RA" and loop.ii is not None
-        ]
-        return min(values, default=None)
 
 
 def fmt_int(value: int | None) -> str:

@@ -85,10 +85,6 @@ def _arg_values(args: Mapping[str, Any], key: str) -> list[Any]:
     return value if isinstance(value, list) else [value]
 
 
-def _arg_text(args: Mapping[str, Any], key: str) -> str:
-    return " ".join(str(value) for value in _arg_values(args, key))
-
-
 def _first_text(args: Mapping[str, Any], *keys: str) -> str:
     for key in keys:
         for value in _arg_values(args, key):
@@ -248,7 +244,7 @@ def _note_pipeliner_remark(
         report.source_loops.setdefault(function, []).append(loop)
         open_loops[key] = loop
     tag = str(doc.get("_tag", ""))
-    text = _arg_text(args, "String").strip()
+    text = " ".join(str(value) for value in _arg_values(args, "String")).strip()
     done = False
     if str(doc.get("Name", "")) == "canPipelineLoop":
         if tag == "!Missed":  # "Failed to pipeline loop"
@@ -270,7 +266,6 @@ def _note_pipeliner_remark(
         )
         done = True
     elif tag == "!Passed":  # "Pipelined succesfully!"
-        loop.pipelined = True
         done = True
     else:  # no schedule found, or one not worth applying
         reason = text or "pipeline schedule failed"

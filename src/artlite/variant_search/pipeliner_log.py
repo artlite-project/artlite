@@ -275,8 +275,11 @@ def parse_postpipeliner_log(lines: Iterable[str]) -> dict[tuple[str, int], Pipel
     return traces
 
 
+TRACE_TIMEOUT = 1800  # seconds of a debug build's compile
+
+
 def trace_postpipeliner(
-    source: Path, clang_cmd: Sequence[str], *, compiler: str, timeout: float = 1800
+    source: Path, clang_cmd: Sequence[str], *, compiler: str
 ) -> tuple[dict[tuple[str, int], PipelinerTrace], str | None]:
     """Compile with the debug build and parse its post-pipeliner trace (streamed: the log has millions of
     lines). Returns the traces and an error (None when the compile worked)."""
@@ -291,7 +294,7 @@ def trace_postpipeliner(
         "-debug-only=postpipeliner,postpipeliner-summary,sched-blocks",
     ]
     process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace")
-    timer = threading.Timer(timeout, process.kill)  # (compile only: no NPU context to protect)
+    timer = threading.Timer(TRACE_TIMEOUT, process.kill)  # (compile only: no NPU context to protect)
     timer.start()
     tail: list[str] = []
 

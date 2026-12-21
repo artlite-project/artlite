@@ -318,7 +318,7 @@ def test_resolve_pages(monkeypatch: pytest.MonkeyPatch) -> None:
              "Q8_0": page([(0x800, 0x810, "pg_q8")], 0x810)}
     monkeypatch.setattr(coredump, "_devices", lambda prj: {(4, 4): ("main",)})
     monkeypatch.setattr(coredump, "_core_elf", lambda prj, dev, c, r: "main.elf")
-    monkeypatch.setattr(coredump, "_image", lambda path: coredump.Image(path, resident, bytes(0x800)))
+    monkeypatch.setattr(coredump, "_image", lambda path: coredump.Image(path, resident, bytes(0x800), 0))
     monkeypatch.setattr(coredump, "_page_image", lambda design, pg, name: pages[name])
     design = coredump.Design("/nonexistent", pages=(coredump.Pages(0x800, 0, ((4, 4),), tuple(pages)),))
     assert timeline.resolve(design, 4, 4, "mm_q6k") == (0x400, 0x800, "mm_q6k")

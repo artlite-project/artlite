@@ -16,10 +16,8 @@ _REMARK_PASSES = (
 class _Compilation:
     clean_command: list[str]
     annotated_command: list[str] | None
-    clean_stdout: str
     clean_stderr: str
     clean_returncode: int
-    annotated_stdout: str = ""
     annotated_stderr: str = ""
     annotated_returncode: int = 0
 
@@ -70,11 +68,10 @@ def compile_kernel(
         path.unlink(missing_ok=True)
 
     clean_command = [*clang_cmd, "-S", str(source), "-o", str(clean_path)]
-    clean_stdout, clean_stderr, clean_returncode = _run_compiler(clean_command)
+    _, clean_stderr, clean_returncode = _run_compiler(clean_command)
     compilation = _Compilation(
         clean_command=clean_command,
         annotated_command=None,
-        clean_stdout=clean_stdout,
         clean_stderr=clean_stderr,
         clean_returncode=clean_returncode,
     )
@@ -96,11 +93,8 @@ def compile_kernel(
         "-o",
         str(annotated_path),
     ]
-    annotated_stdout, annotated_stderr, annotated_returncode = _run_compiler(
-        annotated_command
-    )
+    _, annotated_stderr, annotated_returncode = _run_compiler(annotated_command)
     compilation.annotated_command = annotated_command
-    compilation.annotated_stdout = annotated_stdout
     compilation.annotated_stderr = annotated_stderr
     compilation.annotated_returncode = annotated_returncode
     return compilation

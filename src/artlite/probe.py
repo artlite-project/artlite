@@ -177,7 +177,7 @@ class Rows(NamedTuple):
 
 
 def dma_transaction(*, reads: list[tuple[int, int]], writes: list[tuple[int, int]], src: int, dst: int,
-                    nbytes: int, repeat: int, rows: Rows | None = None, region: int = 0, skew: int = 0,
+                    nbytes: int, repeat: int, rows: Rows | None, region: int = 0, skew: int = 0,
                     iteration: tuple[int, int] | None = None) -> tuple[np.ndarray, int]:
     """A transaction in which each (column, channel) of ``reads`` (MM2S) and ``writes`` (S2MM) moves ``nbytes`` from
     / to a separate region of the buffers at device addresses ``src`` / ``dst``, ``repeat`` times (over 256: up to

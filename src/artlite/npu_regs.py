@@ -103,8 +103,8 @@ class TileMap:
     tile_ctrl_master: int  # its master TileControl
     north0_master: int  # its master North 0
     lock_word: _LockWord | None
+    dma_status: tuple[int, int]  # the first S2MM and the first MM2S channel's status register, 4 B apart
     iteration_mask: int = 0
-    dma_status: tuple[int, int] | None = None  # the first S2MM and the first MM2S channel's status register, 4 B apart
 
     @property
     def status_registers(self) -> tuple[int, ...]:

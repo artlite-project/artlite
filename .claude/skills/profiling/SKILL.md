@@ -220,8 +220,6 @@ get `window_class = "zero/init (short)" / "compute (long)"`.
 
 Analysis helpers (`import artlite.profile_analysis`):
 - `synthesize_kernel_slices(events, kernel_names_by_tile(mlir))`
-- `summarize_counters(events)` / `print_counter_summary(events)` — per-tile totals, per-dispatch means and cross-tile
-  imbalance.
 
 `parse_trace` timestamps are in **AIE cycles** (not us); the cores run at 1.81 GHz in turbo (the reported `h_clock`
 is a lagging average).

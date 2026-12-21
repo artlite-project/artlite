@@ -181,7 +181,7 @@ class Image:
     path: str
     functions: list[tuple[int, int, str]]
     code: bytes
-    code_at: int = 0
+    code_at: int
     stack: tuple[int, int] | None = None
     buffers: list[tuple[int, int, str]] = field(default_factory=list)
 

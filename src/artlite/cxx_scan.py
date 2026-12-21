@@ -132,8 +132,8 @@ class Statement:
     line: int  # of its keyword
     column: int
     end_line: int
-    exits: bool = False  # a break, return or goto leaves it before its condition does
-    scope: tuple[int, int] | None = None  # lines of the function body around it
+    exits: bool  # a break, return or goto leaves it before its condition does
+    scope: tuple[int, int] | None  # lines of the function body around it
 
 
 _CONTROL = {"if", "for", "while", "switch", "catch", "constexpr"}  # (a brace after their condition is no function)

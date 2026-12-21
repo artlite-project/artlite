@@ -118,20 +118,21 @@ def _worker_env(build: _Build) -> dict[str, str]:
     return env
 
 
+COUNTER_REPS = 6  # dispatches of a region's counter build
+COMPILE_TIMEOUT = 1800  # seconds of a build's compile
+
+
 def run_npu(
     result: SearchResult,
     *,
     reps: int = 30,
-    counter_reps: int = 6,
     regions: Mapping[str, Sequence[tuple[str, int]]] | None = None,
-    win_param: str = "win",
     jobs: int | None = None,
-    compile_timeout: float = 1800,
 ) -> None:
-    """Time each variant on the NPU and read its event-window counters per region (the operator's win_param set
-    to the region name), filling VariantResult.npu. Every build compiles first in a separate process (in parallel,
-    with a timeout: no NPU context yet), then runs in a separate process, one at a time, without a timeout (a
-    process that holds an NPU context must not be killed)."""
+    """Time each variant on the NPU and read its event-window counters per region (the operator's ``win`` set to the
+    region name), filling VariantResult.npu. Every build compiles first in a separate process (in parallel, with a
+    timeout: no NPU context yet), then runs in a separate process, one at a time, without a timeout (a process that
+    holds an NPU context must not be killed)."""
     path = _importable(result.factory)
     if isinstance(result.factory(**result.kwargs), str):
         raise TypeError("the NPU runs need an operator, not a function returning kernel source")
@@ -152,7 +153,7 @@ def run_npu(
             variant = item.variant
             if region is not None:
                 variant = Variant(variant.name, variant.pragma, variant.subs, variant.defines,
-                                  {**variant.params, win_param: region}, variant.loops)
+                                  {**variant.params, "win": region}, variant.loops)
             try:
                 rendered = render_variant(result.factory, result.kwargs, variant, functions=result.functions)
             except (ValueError, TypeError) as exc:
@@ -164,7 +165,7 @@ def run_npu(
                 "factory": path,
                 "kwargs": repr({**result.kwargs, **variant.params}),
                 "source": str(directory / "kernel_src.cc"),
-                "reps": reps if region is None else counter_reps,
+                "reps": reps if region is None else COUNTER_REPS,
             }))
 
     def compile_one(build: _Build) -> None:
@@ -173,10 +174,10 @@ def run_npu(
         try:
             process = subprocess.run(
                 [sys.executable, "-m", "artlite.variant_search", "--worker", str(build.spec), "--compile-only"],
-                env=_worker_env(build), capture_output=True, text=True, timeout=compile_timeout, check=False,
+                env=_worker_env(build), capture_output=True, text=True, timeout=COMPILE_TIMEOUT, check=False,
             )
         except subprocess.TimeoutExpired:
-            build.error = f"compile timed out after {compile_timeout:.0f} s"
+            build.error = f"compile timed out after {COMPILE_TIMEOUT} s"
             return
         if process.returncode:
             build.error = "compile failed: " + (process.stderr.strip().splitlines() or ["?"])[-1]

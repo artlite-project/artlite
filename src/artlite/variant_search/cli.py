@@ -112,7 +112,6 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--reps", type=int, default=30, help="timed dispatches per variant")
     parser.add_argument("--region", action="append", default=[], metavar="NAME[=FN[*N]+...]",
                         help="counter windows of the operator's win=NAME build, static cycles from N calls of FN")
-    parser.add_argument("--win-param", default="win", help="the operator parameter that selects an event window")
     parser.add_argument("--worker", help=argparse.SUPPRESS)
     parser.add_argument("--compile-only", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -125,6 +124,5 @@ def main(argv: Sequence[str] | None = None) -> None:
     result = search(factory, kwargs, functions=args.fn, variants=cli_variants(args), totals=args.total,
                     jobs=args.jobs, out_dir=args.out, why=args.why)
     if args.npu:
-        run_npu(result, reps=args.reps, regions=parse_regions(args.region), win_param=args.win_param,
-                jobs=args.jobs)
+        run_npu(result, reps=args.reps, regions=parse_regions(args.region), jobs=args.jobs)
     print_report(result)

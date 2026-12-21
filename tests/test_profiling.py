@@ -184,6 +184,8 @@ def test_counter_registers():
 
 def test_profile_config_from_env():
     """The configuration is built from the environment once; a malformed value names its variable."""
+    import dataclasses
+
     from artlite.profiling import CounterSpec, ProfileConfig, TileSelection
 
     assert ProfileConfig.from_env({}) is None
@@ -204,7 +206,7 @@ def test_profile_config_from_env():
         with pytest.raises(ValueError, match=f"ARTLITE_PROFILE_{name}|bad counter pair"):
             ProfileConfig.from_env({"ARTLITE_PROFILE": "1", f"ARTLITE_PROFILE_{name}": value})
     with pytest.raises(ValueError, match="at most"):
-        ProfileConfig(mode="counters", out_dir="x", counter_specs=[CounterSpec("mem", 1, 1)] * 3)
+        dataclasses.replace(config, counter_specs=[CounterSpec("mem", 1, 1)] * 3)
 
 
 def test_profile_cache_key():
@@ -213,13 +215,14 @@ def test_profile_cache_key():
 
     from artlite.profiling import CounterSpec, ProfileConfig, TileSelection
 
-    base = ProfileConfig(mode="trace", out_dir="x")
+    runtime = {"out_dir", "convert", "sample_every"}  # (the fields that never change a design: cache_key's docstring)
+    base = ProfileConfig.from_env({"ARTLITE_PROFILE": "trace"})
     changes = {
         "mode": "counters", "counter_specs": [CounterSpec("core", 1, 2)], "trace_size": 1, "trace_events": [1],
         "trace_tiles": TileSelection.parse("first:1"), "trace_lateral": True, "trace_distribute": True,
     }
     for field in dataclasses.fields(ProfileConfig):
-        if field.name in ProfileConfig.RUNTIME_FIELDS:
+        if field.name in runtime:
             continue
         assert field.name in changes, f"{field.name}: add it to this test"
         other = dataclasses.replace(base, **{field.name: changes[field.name]})
