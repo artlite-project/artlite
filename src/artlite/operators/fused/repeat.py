@@ -90,14 +90,15 @@ def find(run: Run, bd_arg: np.ndarray, bd_rel: np.ndarray) -> Regions | None:
         keep[p:p + 6] = False
     at = np.cumsum(keep) - keep  # (each kept word's index in the words without the markers)
     words = run.words[keep]
-    starts = [p for p, _ in run.ops]
+    starts = np.array([p for p, _ in run.ops], np.int64)
+    memtile = np.array([op in (txn.OP_WRITE, txn.OP_BLOCKWRITE) and txn.address_row(int(run.words[p + 2])) == 1
+                        for p, op in run.ops], bool)  # (each operation: a memory-tile write)
     spans, ops = [], []
     for (b, _), (e, _) in zip(marks[::2], marks[1::2], strict=True):
+        lo, hi = np.searchsorted(starts, [b + 6, e])  # (the region's operations)
         spans.append((int(at[b + 6]), int(at[e])))
-        ops.append(sum(1 for p in starts if b + 6 <= p < e))
-        for p, op in run.ops:
-            reg = int(run.words[p + 2]) if op in (txn.OP_WRITE, txn.OP_BLOCKWRITE) else 0
-            assert not (b < p < e and txn.address_row(reg) == 1), "a memory-tile write in a repeat region"
+        ops.append(int(hi - lo))
+        assert not memtile[lo:hi].any(), "a memory-tile write in a repeat region"
     params = np.stack([at[run.params[:, 0]], run.params[:, 1]], axis=1)
     return Regions(Run(words, run.n_ops - len(marks), at[run.bd_words], params), bd_arg, bd_rel, tuple(spans),
                    tuple(ops))

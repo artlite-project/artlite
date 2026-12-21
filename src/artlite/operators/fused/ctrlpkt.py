@@ -34,6 +34,10 @@ range (no port the previous design enabled fans the packets out), and the slots 
 packet mode are zeroed.
 """
 
+from __future__ import annotations
+
+import copy
+import functools
 from collections import defaultdict
 from dataclasses import dataclass, field
 
@@ -120,25 +124,25 @@ def _parity_v(words: np.ndarray) -> np.ndarray:
 def packets(stream_id: int, writes: list[tuple[int, np.ndarray]]) -> np.ndarray:
     """A tile's writes ((tile-local address, words)) as control packets: per packet the stream header (``stream_id``:
     the route's packet id), the control header (write, words - 1, address), up to 4 words (mlir-aie's encoding) in one
-    16-byte line (words past its end wrap to its start)."""
-    head = parity(stream_id)
-    out = []
-    for addr, data in writes:
-        d = np.asarray(data, np.uint32)
-        if k := min(d.size, -addr // 4 % 4):  # (the words up to the next line)
-            out.append(np.array([head, parity(((k - 1) << 20) | (addr & 0xFFFFF)), *d[:k].tolist()], np.uint32))
-            addr, d = addr + 4 * k, d[k:]
-        q, r = divmod(d.size, 4)
-        if q:  # (whole packets of 4 words)
-            blk = np.empty((q, 6), np.uint32)
-            blk[:, 0] = head
-            blk[:, 1] = _parity_v(3 << 20 | (addr + 16 * np.arange(q, dtype=np.int64)) & 0xFFFFF)
-            blk[:, 2:] = d[:4 * q].reshape(q, 4)
-            out.append(blk.reshape(-1))
-        if r:
-            out.append(np.array([head, parity(((r - 1) << 20) | ((addr + 16 * q) & 0xFFFFF)), *d[4 * q:].tolist()],
-                                np.uint32))
-    return np.concatenate(out) if out else np.zeros(0, np.uint32)
+    16-byte line (words past its end wrap to its start). A write's packets: its words up to the next line, then a
+    packet per line."""
+    writes = [(a, d) for a, d in writes if len(d)]
+    if not writes:
+        return np.zeros(0, np.uint32)
+    lens = np.array([len(d) for _, d in writes], np.int64)
+    data = np.concatenate([d for _, d in writes]).astype(np.uint32, copy=False)
+    first = np.cumsum(lens) - lens  # (each write's first word)
+    word = np.arange(len(data), dtype=np.int64)
+    addr = np.repeat(np.array([a for a, _ in writes], np.int64) - 4 * first, lens) + 4 * word
+    start = addr % 16 == 0
+    start[first] = True
+    at = np.flatnonzero(start)  # (each packet's first word)
+    out = np.empty(len(data) + 2 * len(at), np.uint32)
+    out[word + 2 * np.cumsum(start)] = data
+    head = at + 2 * np.arange(len(at))
+    out[head] = parity(stream_id)
+    out[head + 1] = _parity_v((np.diff(at, append=len(data)) - 1) << 20 | addr[at] & 0xFFFFF)
+    return out
 
 
 def split(cfg: np.ndarray) -> tuple[np.ndarray, Writes]:
@@ -216,8 +220,14 @@ class Loader:
                 if r == rows[-1]:  # (the column's last: its marker)
                     w = [*w, (MARK[min(r, 2)], np.array([MARK_VALUE], np.uint32))]
                 self.streams[(c, r)] = packets(ROW_ID[r], w)
-        self.quiesce = {(c, r): packets(ROW_ID[r], _quiesce(r)) for c, rows in self.columns.items() for r in rows
-                        if self.reused}
+        self.quiesce = {(c, r): _quiesce_packets(r) for c, rows in self.columns.items() for r in rows if self.reused}
+
+    def reuse(self) -> Loader:
+        """This loader's ``reused`` form: the same packets, each tile's quiescing packets before them."""
+        out = copy.copy(self)
+        out.reused = True
+        out.quiesce = {(c, r): _quiesce_packets(r) for c, rows in self.columns.items() for r in rows}
+        return out
 
     def routes(self) -> list[tuple[int, list[int], str]]:
         """The loader's writes (absolute address, words, kind: "mux", "ports", "slots"): per column the shim mux and
@@ -319,6 +329,14 @@ def _quiesce(row: int) -> list[tuple[int, np.ndarray]]:
     one = lambda v: np.array([v], np.uint32)
     return ([(_CORE_CONTROL, one(CORE_CONTROL_RESET))] if k == 2 else []) + [(r, one(2)) for r in dma_ctrl] + \
         [(base + 16 * i, one(v)) for v in (LOCK_FLUSH, 0) for i in range(n)] + [(r, one(0)) for r in dma_ctrl]
+
+
+@functools.cache
+def _quiesce_packets(row: int) -> np.ndarray:
+    """``_quiesce(row)`` as the packets of a tile of ``row`` (read-only: every reused loader shares them)."""
+    out = packets(ROW_ID[row], _quiesce(row))
+    out.flags.writeable = False
+    return out
 
 
 def _runs(regs: list[int]) -> list[tuple[int, int]]:

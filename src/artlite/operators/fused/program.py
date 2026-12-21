@@ -137,11 +137,11 @@ def _cut(code: np.ndarray, bds: Sequence[ShimBd], slots: Sequence[Slot]
         k = order[np.searchsorted(slot_starts[order], bd_start[sel], side="right") - 1] if sel.any() else order[:0]
         assert (bd_start[sel] >= slot_starts[k]).all() and (bd_start[sel] < [slots[i][1] for i in k]).all(), \
             f"block {e}: BD arguments"
-        cfg, loader, pm = code[lo + 4:mid], None, None
+        cfg, loader, moved = code[lo + 4:mid], None, None  # (moved: the loader of the writes packets can take)
         if ctrlpkt.enabled():
             without, pm = ctrlpkt.split(cfg)
-            if pm and ctrlpkt.worth(candidate := ctrlpkt.Loader(pm)):
-                cfg, loader = without, candidate
+            if pm and ctrlpkt.worth(moved := ctrlpkt.Loader(pm)):
+                cfg, loader = without, moved
         rest, left = prune(cfg, loader.ports() if loader is not None else ())
         packets = []
         if loader is not None:
@@ -156,8 +156,9 @@ def _cut(code: np.ndarray, bds: Sequence[ShimBd], slots: Sequence[Slot]
             run, bd_arg, bd_rel = repeat.expand(regions, 0, np.zeros(1 + int(bd_arg.max(initial=0)), np.int64))
         blocks.append(Block(config, 1 + len(txn.op_offsets(rest)), run, bd_arg, bd_rel,
                             designs.setdefault(b"".join([config[4:].tobytes(), *(p.tobytes() for _, p in packets)]), e),
-                            packets, quiet.ports(rest), quiet.quiet(code[lo:lo + 4], without, pm, run) if pm else None,
-                            e, regions))
+                            packets, quiet.ports(rest),
+                            quiet.quiet(code[lo:lo + 4], without, moved, run) if moved is not None else None, e,
+                            regions))
     loadpdi = {tuple(int(v) for v in blk.config[:4]) for blk in blocks}
     assert len(loadpdi) == 2, f"configurations alternate between two PDI loads: {len(loadpdi)}"
     return code[:4].copy(), code[4:starts[loads[0]]].copy(), blocks, [np.array(v, np.uint32) for v in sorted(loadpdi)]

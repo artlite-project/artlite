@@ -44,22 +44,23 @@ def ports(words: np.ndarray) -> dict[int, dict[int, int]]:
         reg = int(words[p + 2])
         tile, off = reg & ~0xFFFFF, reg & 0xFFFFF
         n = int(words[p + 3]) // 4 - 4 if op == txn.OP_BLOCKWRITE else 1
-        for i, v in enumerate(words[p + 4:p + 4 + n]):
-            if any(a <= off + 4 * i < b for a, b in tile_map(txn.address_row(reg)).ports):
+        for a, b in tile_map(txn.address_row(reg)).ports:  # (ascending: the words in their order)
+            for i in range(max(0, -((off - a) // 4)), min(n, -((off - b) // 4))):  # (its words in [a, b))
                 regs = out.setdefault(tile, {})
+                v = int(words[p + 4 + i])
                 if op == txn.OP_MASKWRITE:
                     m = int(words[p + 5])
-                    v = (regs.get(off, 0) & ~m) | (int(v) & m)
-                regs[off + 4 * i] = int(v)
+                    v = (regs.get(off, 0) & ~m) | (v & m)
+                regs[off + 4 * i] = v
     return out
 
 
-def values(writes: list[tuple[int, np.ndarray]]) -> dict[int, int]:
-    """The register values a tile's moved writes (``ctrlpkt.split``'s) leave: tile-local address -> value (its BDs,
-    channels and locks: not memory)."""
-    out = {}
+def values(writes: list[tuple[int, np.ndarray]], row: int) -> dict[int, int]:
+    """The register values that the moved writes (``ctrlpkt.split``'s) of a tile of ``row`` leave: tile-local address
+    -> value (its BDs, channels, locks and core control: not its program or data memory)."""
+    t, out = tile_map(row), {}
     for addr, words in writes:
-        if addr >= CORE_TILE.bds[0]:
+        if addr >= t.bds[0] and not (t.program is not None and t.program[0] <= addr < t.program[1]):
             out.update((addr + 4 * i, int(w)) for i, w in enumerate(words))
     return out
 
@@ -117,13 +118,14 @@ def dma_locks(vals: dict[tuple[int, int], dict[int, int]]) -> dict[tuple[int, in
     return out
 
 
-def quiet(load: np.ndarray, without: np.ndarray, pm: ctrlpkt.Writes, run: Run) -> Quiet:
-    """An entry's ``Quiet`` (``without``, ``pm``: ``ctrlpkt.split`` of its configuration)."""
-    loader = ctrlpkt.Loader(pm, reused=True)
+def quiet(load: np.ndarray, without: np.ndarray, moved: ctrlpkt.Loader, run: Run) -> Quiet:
+    """An entry's ``Quiet`` (``without``: ``ctrlpkt.split`` of its configuration, ``moved``: the loader of the writes
+    it moved)."""
+    loader, pm = moved.reuse(), moved.writes
     rest, left = prune(without, loader.ports())
     pre, _, at = loader.prelude(left + loader.slots(rest))
     rest = np.concatenate([pre, rest])
-    vals = {t: values(w) for t, w in pm.items()}
+    vals = {t: values(w, t[1]) for t, w in pm.items()}
     return Quiet(np.concatenate([load, rest]), 1 + len(txn.op_offsets(rest)), [(4 + w, p) for w, p in at],
                  frozenset(pm), frozenset(t for t in pm if t[1] >= 2), ports(rest), early(vals), far(vals, run),
                  dma_locks(vals))
