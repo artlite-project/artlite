@@ -587,16 +587,14 @@ def _qwen(path: str, *, draft: str | None = None, dflash: str | None = None, spi
     the model's)."""
     def run(attach: Callable[[object], _Log]) -> None:
         from models.qwen35.draft import QwenDraft, draft_formats, draft_gate_up
-        from models.qwen35.image import QwenImage
         from models.qwen35.overlay import QwenOverlay
-        from models.qwen35.qwen import block_drafter, dflash_taps, drafts_eight
+        from models.qwen35.qwen import app_image, block_drafter, drafts_eight
 
         gguf = open_weights(path)
         mtp = GGUFFile(draft) if draft else None
         if dflash:  # (the image ``NpuQwen`` lays out: the drafter's head rows; DSpine's model on the design of 16 slots)
             cfg = QwenConfig.from_gguf(gguf)
-            image = QwenImage(gguf, cfg, mtp=False, dflash=dflash_taps(dflash), **(
-                {"sixteen": True} if spine else {"eight": drafts_eight(gguf, cfg)}))
+            image = app_image(gguf, cfg, mtp=False, dflash=dflash, eight=drafts_eight(gguf, cfg))
             ov = QwenOverlay(gguf, max_positions=4096, image=image, drafts=True, slots=16 if spine else None)
         elif draft is not None:
             ov = QwenOverlay(gguf, max_positions=4096, drafts=True, formats=draft_formats(mtp) if mtp else (),

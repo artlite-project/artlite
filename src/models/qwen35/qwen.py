@@ -156,6 +156,18 @@ def spine16(gguf: GGUFFile, cfg: QwenConfig, dflash: str | None) -> bool:
     return bool(dflash) and bool(DSpineConfig.of(GGUFFile(dflash))) and not cfg.moe and not getattr(gguf, "paro_bits", 0)
 
 
+def app_image(gguf: GGUFFile, cfg: QwenConfig, *, mtp: bool, dflash: str | None, eight: bool, pool: int = 0,
+              generates: bool = True) -> QwenImage:
+    """The weight image the app lays out for the model with the block drafter of file ``dflash`` (None: none): under a
+    DSpine drafter (``spine16``) that of the design of 16 slots, which takes none of the other options; else
+    ``QwenImage``'s with ``mtp``, ``eight`` and ``pool``, a readout model's (``generates`` False) without an LM head."""
+    taps = dflash_taps(dflash)
+    if spine16(gguf, cfg, dflash):
+        return QwenImage(gguf, cfg, mtp=False, dflash=taps, sixteen=True)
+    return QwenImage(gguf, cfg, mtp=mtp, vocab=None if generates else READOUT_VOCAB, pairs=generates, dflash=taps,
+                     eight=eight, pool=pool)
+
+
 def block_drafter(target: QwenOverlay, path: str) -> DFlashOverlay:
     """The block drafter of a file on the model's overlay: DSpine's (a code bridge in the file) or DFlash2's, its ring
     sized for the prefill's chunks (``QwenPrefill``'s; an MoE model's of up to 4096)."""
@@ -680,13 +692,10 @@ class Qwen(Model):
         self.mtp = None if self.dflash is not None or kind == "none" else draft_model or ""
         # (a readout model's image: no LM head, its half regions unpaired; ``qwen35.image``; a drafter's design of 8
         # slots pages every format, the head screened whatever the file's count of them: ``eight``)
-        sixteen = spine16(self.gguf, self.cfg, self.dflash)  # (the design of 16 slots: ``NpuQwen``'s)
 
         def lay_out(eight: bool, pool: int = moe_slots) -> QwenImage:
-            if sixteen:
-                return QwenImage(self.gguf, self.cfg, mtp=False, dflash=dflash_taps(self.dflash), sixteen=True)
-            return QwenImage(self.gguf, self.cfg, mtp=self.mtp == "", vocab=None if self.generates else READOUT_VOCAB,
-                             pairs=self.generates, dflash=dflash_taps(self.dflash), eight=eight, pool=pool)
+            return app_image(self.gguf, self.cfg, mtp=self.mtp == "", dflash=self.dflash, eight=eight, pool=pool,
+                             generates=self.generates)
 
         eight = (self.mtp is not None or self.dflash is not None) and self._eight()
         image = lay_out(eight)

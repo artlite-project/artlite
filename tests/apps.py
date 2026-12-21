@@ -179,7 +179,7 @@ def _qwen_drafts(path: str, dflash: bool, spine: bool = False) -> AppBuild:
     from models.qwen35.image import QwenImage
     from models.qwen35.overlay import QwenOverlay
     from models.qwen35.prefill import QwenPrefill
-    from models.qwen35.qwen import block_drafter, dflash_taps, drafter_file, drafts_eight
+    from models.qwen35.qwen import app_image, block_drafter, drafter_file, drafts_eight
 
     gguf = GGUFFile(path)
     cfg = QwenConfig.from_gguf(gguf)  # (the image ``NpuQwen`` lays out: the drafter's head rows, a design of 8 slots)
@@ -194,12 +194,8 @@ def _qwen_drafts(path: str, dflash: bool, spine: bool = False) -> AppBuild:
         return _built([ov.op, pf.lib], pf, ov)
     if (file := (qwen_dspine_of if spine else qwen_dflash_of)(path)) is None:
         pytest.skip(f"no {'DSpine' if spine else 'DFlash2'} drafter of {path}")
-    if spine:  # (the model on the design of 16 slots, the drafter too: ``NpuQwen``'s)
-        image = QwenImage(gguf, cfg, mtp=False, dflash=dflash_taps(file), sixteen=True)
-        ov = QwenOverlay(gguf, max_positions=4096, image=image, drafts=True, slots=16)
-    else:
-        image = QwenImage(gguf, cfg, mtp=False, dflash=dflash_taps(file), eight=drafts_eight(gguf, cfg))
-        ov = QwenOverlay(gguf, max_positions=4096, image=image, drafts=True)
+    image = app_image(gguf, cfg, mtp=False, dflash=file, eight=drafts_eight(gguf, cfg))
+    ov = QwenOverlay(gguf, max_positions=4096, image=image, drafts=True, slots=16 if spine else None)
     drafter = block_drafter(ov, file)
     pf = QwenPrefill(ov, draft=None, dflash=drafter)
     return _built([ov.op, drafter.op, pf.lib], pf, ov)
