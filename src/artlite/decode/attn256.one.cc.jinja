@@ -183,12 +183,6 @@ __attribute__((noinline, minsize)) void {{ p }}_kpan(const bfloat16 *__restrict 
         po.push(aie::accum<accfloat, 64>(aie::load_v<64>(kr + 64 * db)).template to_vector<bfp16ebs8>());
 }
 
-// A position's V (src: 256 bf16) into its row of a record's rows (dst: the row's first 8 values)
-__attribute__((noinline)) void {{ p }}_rowput(bfloat16 *__restrict dst, const bfloat16 *__restrict src)
-{
-    al::v_put(dst, src, {{ ND }});
-}
-
 {% set VENC_ATTRS = "noinline, minsize" %}
 {% include "artlite/decode/attn256.venc.cc.jinja" %}
 
