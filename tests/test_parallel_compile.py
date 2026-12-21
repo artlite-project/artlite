@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from artlite import parallel_compile as PC
-from artlite import portable
+from artlite import portable, settings
 
 
 @pytest.fixture
@@ -60,3 +60,33 @@ def test_cpus_of_a_process_that_ends(slots: list[str]) -> None:
         p.wait()
     with PC.cpus(4) as n:
         assert n == 4
+
+
+@pytest.mark.skipif(portable.WINDOWS, reason="POSIX: an orphan's parent changes")
+def test_planning_ends_with_its_parent() -> None:
+    """A planning process (its own process group, as ``Precompiler`` starts it) whose parent is killed before closing
+    it ends too, even inside code that never returns."""
+    child = ("import subprocess, sys, time\n"
+             "p = subprocess.Popen([sys.executable, '-c', 'import artlite.parallel_compile\\nwhile True: pass'], "
+             f"env={{**__import__('os').environ, {settings.PLANNING.name!r}: '1', {settings.PLAN_SINK.name!r}: ''}}, "
+             "start_new_session=True)\n"
+             "print(p.pid, flush=True)\ntime.sleep(60)")
+    with subprocess.Popen([sys.executable, "-c", child], stdout=subprocess.PIPE, text=True) as p:
+        assert p.stdout is not None
+        planner = int(p.stdout.readline())
+        time.sleep(1.0)  # (the planner imported Artlite: its watch runs)
+        p.kill()
+        p.wait()
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < 10 and _alive(planner):
+        time.sleep(0.1)
+    assert not _alive(planner)
+
+
+def _alive(pid: int) -> bool:
+    """Whether process ``pid`` runs (a zombie has ended)."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rpartition(")")[2].split()[0] != "Z"
+    except FileNotFoundError:
+        return False

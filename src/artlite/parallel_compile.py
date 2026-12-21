@@ -454,11 +454,26 @@ class _Planned:
 PLANNED: Any = _Planned()
 
 
+def _exit_with_parent() -> None:
+    """End this planning process once the process that started it has ended (a pytest killed before its
+    ``Precompiler.close``, which runs in a process group of its own): an orphan would go on running its tests' code,
+    one that never returns included (POSIX: an orphan's parent changes; planning holds no NPU context)."""
+    parent = os.getppid()
+
+    def watch() -> None:
+        while os.getppid() == parent:
+            time.sleep(1.0)
+        os._exit(1)
+
+    threading.Thread(target=watch, name="artlite-plan-parent", daemon=True).start()
+
+
 def _sink_from_env() -> Callable[[BuildSpec], None] | None:
     """A process started in planning mode (or a subprocess of one): the specs go to its Precompiler's listener (an
     authenticated connection, opened at the first), else nowhere."""
     if not settings.PLANNING.get():
         return None
+    _exit_with_parent()
     key, _, address = settings.PLAN_SINK.get().partition(":")
     if not address:
         return lambda spec: None
