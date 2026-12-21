@@ -46,6 +46,7 @@ class VisionDevice(ImageStore):
             self.restore(layout)
         self._packing: Future[None] | None = None  # (``pack_behind``)
         self.pager = role_pages(os.path.dirname(self.dev._prog.insts_path))
+        self.dev.watch_pages([self.pager])
         nop = np.zeros(D.Q // 4, np.int32)
         nop[K.C_KIND] = K.K_NOP
         self.alloc("_nop", D.Q)

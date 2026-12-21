@@ -38,6 +38,7 @@ class DitDevice(ImageStore):
         self.design = design or D.DitDesign()
         super().__init__(OverlayDevice(self.design))
         self.pager = pages(os.path.dirname(self.dev._prog.insts_path))
+        self.dev.watch_pages([self.pager])
         self.pages = {}
         for name in K.PAGES.values():
             self.alloc(f"_page_{name}", 2 * D.Q)

@@ -164,6 +164,9 @@ class _Program:
     def _kernel(self) -> _Kernel:
         return self._k
 
+    def watch(self, words: Iterable[tuple[int, int, int]]) -> None:  # (a hang's report: none here)
+        pass
+
 
 @contextlib.contextmanager
 def fake_npu(*, digests: bool = True) -> Iterator[Callable[[object], _Log]]:
