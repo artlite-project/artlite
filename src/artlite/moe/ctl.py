@@ -1,6 +1,7 @@
 """Control streams of the MoE prefill's work-list operators (``expert_gemm``, ``gather``): a column's shim streams
-control packets from DDR into its own TileControl (the decode's mechanism, ``route``; ``aie2p-coding`` section 8),
-here host-written per layer, so that one static operator runs any number of chunks, each at data-dependent addresses.
+control packets from DDR into its own TileControl (the decode's mechanism, ``route``; the ``aie2p-coding`` skill's
+``reference/dma.md``), here host-written per layer, so that one static operator runs any number of chunks, each at
+data-dependent addresses.
 
 A column's packet-switched MM2S channel carries its control blocks (stream id ``CID``, routed to the shim's TileControl:
 ``control_route``) between its data (id ``XID``). Block 0 is the runtime sequence's own fill of the control argument:

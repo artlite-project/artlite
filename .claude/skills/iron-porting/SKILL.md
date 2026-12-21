@@ -101,8 +101,9 @@ _KERNEL = load("artlite/<subsystem>/my_op.cc.jinja")  # StrictUndefined: a missp
   `Program(...).resolve_program()` without a placer.
 - Worker loops: use IRON's `range_()` (`aie.iron.controlflow`; an i32 loop on the core, with a constant bound or one
   read from a buffer), `design.range32()` for a body that computes with the i32 induction variable, and `forever_()`
-  with `Worker(while_true=False)` for a core's infinite loop (aie-kernel-perf-optimization section 5). Shared design
-  pieces (`COLS`, `ROWS`, `range32`, `linear_tap`, `stream_walk`) live in `operators/design.py`.
+  with `Worker(while_true=False)` for a core's infinite loop (aie-kernel-perf-optimization
+  `reference/program-memory.md`). Shared design pieces
+  (`COLS`, `ROWS`, `range32`, `linear_tap`, `stream_walk`) live in `operators/design.py`.
 - All kernel functions compile into one `kernel.o`, which every `Kernel` names.
 
 ```python

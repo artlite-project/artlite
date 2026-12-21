@@ -17,7 +17,7 @@ memtile BDs, the task pushes and the waits. Three sequencers build them:
 Every rule below was broken by a new op at least once, and most of the failures appear only at some sizes or behind
 another op. A first test that passes proves little; the checks in sections 1 and 3 catch what it misses.
 
-Related: aie2p-coding section 8 (BD fields, walks and limits), aie-kernel-perf-optimization
+Related: `aie2p-coding` `reference/dma.md` (BD fields, walks and limits), aie-kernel-perf-optimization
 `reference/data-movement.md` "Task queues and transactions" (what tasks, waits and boundaries cost), `docs/paging.md`
 (code pages), `docs/design.md` "Driver behaviour" (device heap, contexts, suspend).
 
@@ -120,12 +120,12 @@ Related: aie2p-coding section 8 (BD fields, walks and limits), aie-kernel-perf-o
   (`[(288, 1), (6, 288)]` with an iteration, `[(288, 1), (6, 288), (4, 1728)]`) hung the DMA and left the NPU's
   firmware dead (`smu cmd 4 failed`, `Access power failed` in dmesg: only a reboot recovers); as linear BDs they run.
 - **BD reuse and iteration state**: a memtile BD's `Iteration_Current` advances each time the BD loads, and only a
-  write resets it (aie2p-coding section 8). A BD reused because its words match starts at the step where its last
-  task stopped. A sequencer that reuses BDs tracks each BD's step and rewrites one whose step differs
+  write resets it (aie2p-coding `reference/dma.md`). A BD reused because its words match starts at the step where its
+  last task stopped. A sequencer that reuses BDs tracks each BD's step and rewrites one whose step differs
   (`DitSeq._mem_bds`; the library assembler rewrites every BD with an iteration). The output is wrong only at sizes
   where a BD is reused at another step (of the VAE's test sizes, 832x1248 alone).
 - **Addresses**: shim BDs carry final addresses (paddr + 0x80000000), and a patch of a BD's address keeps its packet
-  bits (aie2p-coding section 8). AxQoS stays 0 (AGENTS.md).
+  bits (aie2p-coding `reference/dma.md`). AxQoS stays 0 (AGENTS.md).
 - **Coherence**: host writes reach the NPU through a clflush before the dispatch (`OverlayDevice.flush`) or
   `memory::stream_copy`; NPU writes are fetched before the host reads them (`docs/development.md` "NPU pitfalls").
 - **State across dispatches**: the cores' positions in their streams persist across dispatches (`vision.seq`'s NOP

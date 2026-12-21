@@ -151,7 +151,7 @@ The loop orders of a GEMM unit (y in L1, other nests, an L1 dequant staging) are
 | A chain of 4 on one stream (the one-pass form on MiniCPM-V), or on two streams at every S | vs. one stream per KV head: S 1 at 32K 15.6 -> 20.3 ms (1B); two streams at S 1, 2 on the 35B-A3B: +1.7 ms at 32K. Sub-steps with more rows than a chain holds run in two rounds of its quarters, one KV head each, on 4 shared streams (qwen35 `attn.py`) |
 | An MTP drafter's attention over a window of its cache (the last 2K / 8K positions at 32K) | a draft takes 10.8 / 11.3 ms instead of 13.9 ms, but accepted drafts drop from 196 / 120 / 66 to 167 / 76 / 30 and 169 / 80 / 32 at depths 1-3: the block uses the far context |
 | Split a DMA-bound attention block's query rows over a 4th core row (Llama 3B prefill: 96 rows as 4 x 24) | not built: 12.09 vs. 12.16 ms with the compute compiled out; 64-query blocks (half the KV reads) gave -25% |
-| Two shim channels per KV head joined in one memtile (Gemma prefill attention) | 7 memtile inputs do not build (aie2p-coding section 8); two streams through two memtiles work, each fed from two shims once Q rides the KV stream (qwen35: `data-movement.md`) |
+| Two shim channels per KV head joined in one memtile (Gemma prefill attention) | 7 memtile inputs do not build (aie2p-coding `reference/dma.md`); two streams through two memtiles work, each fed from two shims once Q rides the KV stream (qwen35: `data-movement.md`) |
 | A second o copy for the qwen35 27B's attention (three row panels per core) | no L1 left (61 of 64 KB used): its P V stays in place, with ~2.8 ms of memory stall per layer at 16K |
 
 ## Numerics

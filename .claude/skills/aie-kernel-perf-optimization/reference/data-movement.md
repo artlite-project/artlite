@@ -108,12 +108,12 @@ The NPU path has no system cache: reuse distance is irrelevant, and every re-rea
   the attention was compute-bound.
 - **A sliding window from the memory tile** (`prefill.attn.AttnOperator(ring=)`): the Llama path's packed attention
   re-read its window of 9 cache groups from DDR on every pass, at the port rate. When each column's memory tile holds
-  the history and a ring of the last W + 1 groups, sent whole on every pass (runtime memtile tasks: aie2p-coding section
-  8), each group is read once, and the cores skip the slots outside their window. The attention then becomes core-bound
-  rather than byte-bound (Qwen3-Reranker-0.6B, 4096 tokens: 3.25 -> 2.45 ms per layer on random data vs. ~1.9 ms by
-  bytes): a key chunk that the cores skip still crosses their input channel at 8 B/cycle and, through two-deep FIFOs,
-  does not overlap their compute. Send as few skipped objects as the static program allows (putting the chunk's first
-  group in the ring rather than in the always-sent history saves 0.1 ms per layer).
+  the history and a ring of the last W + 1 groups, sent whole on every pass (runtime memtile tasks: aie2p-coding
+  `reference/dma.md`), each group is read once, and the cores skip the slots outside their window. The attention then
+  becomes core-bound rather than byte-bound (Qwen3-Reranker-0.6B, 4096 tokens: 3.25 -> 2.45 ms per layer on random data
+  vs. ~1.9 ms by bytes): a key chunk that the cores skip still crosses their input channel at 8 B/cycle and, through
+  two-deep FIFOs, does not overlap their compute. Send as few skipped objects as the static program allows (putting the
+  chunk's first group in the ring rather than in the always-sent history saves 0.1 ms per layer).
 - **Every column reads every input** (the decode overlays): a phase's input goes to all 8 columns, each through a
   separate shim, which means 8 copies through the single port and 8 fill tasks at every phase boundary. A phase's input
   is on the critical path (its tiles wait for it), so read only the step's slots (`decode.protocol.packed_slots`; the
@@ -190,7 +190,8 @@ The NPU path has no system cache: reuse distance is irrelevant, and every re-rea
   chunks have a few dozen valid rows) moved its padding rows through DDR along with the valid ones. At 1024 tokens, rows
   made up 44% of the expert GEMMs' DDR bytes, ~80% of them padding, and the down projection's Q4_K chunks ran at the
   combined read + write ceiling (~76 GB/s). Per 64-row strip, the control stream sends either the strip or a marker
-  panel (finish-on-TLAST, aie2p-coding section 8); the cores skip the marker strips' outputs, row 0's outputs go
+  panel (finish-on-TLAST, aie2p-coding `reference/dma.md`); the cores skip the marker strips' outputs,
+  row 0's outputs go
   straight to the shim, and rows 1 and 2's are joined. Chunks of 1024 / 2048 tokens: -14% / -7%, bit-identical.
 - **Read each byte of a tile once.** A gather of fixed-size units wastes the rest of a unit when a part is smaller:
   Gemma's 512-column Q4_0 tiles have a 1 KB header, read as a 4 KB slice-sized unit per K chunk (1.33x the tile bytes).
@@ -221,7 +222,7 @@ The NPU path has no system cache: reuse distance is irrelevant, and every re-rea
 ## Streams, FIFOs and BDs
 
 For what builds and what hangs (walks, links, pool sizes, BD counts and fields, shim BD iteration, runtime lengths and
-offsets), see aie2p-coding section 8. For speed:
+offsets), see aie2p-coding `reference/dma.md`. For speed:
 
 - **Broadcast consumers run in lockstep**: an object is released only when all consumers have released it. The slowest
   core paces the row, so balance the work per core. A path that one core takes rarely still stalls the cores that share
@@ -347,13 +348,13 @@ tokens, coherence) is in the **npu-overlay** skill. What it costs:
 - **A ConfigureOp's single writes cost as much as its program memory.** aiecc's expansion writes, per core, every lock
   value (0 after the reset), the DMA channels' and the core's reset pulses, and each stream switch port individually:
   ~2500 operations for a 32-core design. `fused.prune.prune` drops what the PDI load's array reset
-  already holds and writes a tile's ports as one blockwrite per range (Llama 3B chunk of 1024 tokens: 512K -> 222K configuration operations,
-  362 -> 341 ms, bit-identical). `fused.ctrlpkt` sends each core's program and data memory, and each core's and
-  memtile's BDs, locks and DMA channels (including start queues, in order), as control packets. Per column, the shim
-  DMA streams them up a route set up after the reset (a packet is split at each tile: its id goes to TileControl, the
-  rest North), a marker word is polled, and the route's ports are then overwritten with the design's ports (a 24-core
-  GEMM: 854 -> 306 operations; Llama 1B chunk of 128 tokens: 43 -> 31 ms; Gemma / Qwen chat TTFT: -20%). A slave port
-  has 4 slots: match the ids above by a differing bit rather than one slot each. Firmware PDI loads
+  already holds and writes a tile's ports as one blockwrite per range (Llama 3B chunk of 1024 tokens: 512K -> 222K
+  configuration operations, 362 -> 341 ms, bit-identical). `fused.ctrlpkt` sends each core's program and data memory,
+  and each core's and memtile's BDs, locks and DMA channels (including start queues, in order), as control packets. Per
+  column, the shim DMA streams them up a route set up after the reset (a packet is split at each tile: its id goes to
+  TileControl, the rest North), a marker word is polled, and the route's ports are then overwritten with the design's
+  ports (a 24-core GEMM: 854 -> 306 operations; Llama 1B chunk of 128 tokens: 43 -> 31 ms; Gemma / Qwen chat TTFT:
+  -20%). A slave port has 4 slots: match the ids above by a differing bit rather than one slot each. Firmware PDI loads
   (`expand_load_pdis=False`) are slower: +1.1 ms per switch.
 - **Write only what changes a register: the host knows the array's state.** Consecutive designs leave most stream
   switch ports, slots, the shim's mux and the loader's BDs as the next one writes them, so the assembler drops the writes
