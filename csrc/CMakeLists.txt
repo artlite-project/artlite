@@ -40,15 +40,15 @@ else()
   set_source_files_properties(artlite/torch_randn.cpp PROPERTIES COMPILE_OPTIONS "-march=znver5;-ffp-contract=off")
 endif()
 
-# A backend: its shim, the Kernel on it and the code over its contexts (the profiler, the NPU's turn between processes)
-set(ARTLITE_ON_SHIM artlite/profiler.cpp artlite/turn.cpp $<TARGET_OBJECTS:artlite_core>)
+# A backend: its shim, the Kernel on it (kernel.cpp over the backend's part, kernel_backend.h) and the code over its contexts (the profiler, the NPU's turn between processes)
+set(ARTLITE_ON_SHIM artlite/kernel.cpp artlite/profiler.cpp artlite/turn.cpp $<TARGET_OBJECTS:artlite_core>)
 
 if(NOT WIN32)  # the amdxdna driver's ioctls
   add_library(artlite_xdna STATIC
     shim_xdna/device.cpp
     shim_xdna/bo.cpp
     shim_xdna/hwctx.cpp
-    artlite/kernel.cpp
+    artlite/kernel_xdna.cpp
     ${ARTLITE_ON_SHIM}
   )
   target_include_directories(artlite_xdna PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shim_xdna)

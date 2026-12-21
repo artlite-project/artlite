@@ -9,9 +9,8 @@
 #include <vector>
 
 #include "artlite/error.h"
-#include "artlite/kernel.h"
+#include "artlite/kernel_backend.h"
 #include "artlite/shim.h"
-#include "artlite/spin.h"
 #include "artlite/turn.h"
 #include "shim_xrt/abi.h"
 #include "xrt/xrt_bo.h"
@@ -32,19 +31,16 @@ constexpr uint64_t kFirmwareOpcode = 3;
 
 uint32_t state_of(const xrt::run& r) { return static_cast<uint32_t>(r.state()); }
 
-}  // namespace
-
-struct Kernel::Impl {
+struct XrtBackend final : KernelBackend {
   hw_ctx& ctx;
   // (runs and their buffer count: a run is reused only for as many buffers, so that it holds no earlier one)
   std::vector<std::pair<xrt::run, size_t>> idle;
   std::deque<std::pair<xrt::run, size_t>> pending;  // submitted, in order
-  std::chrono::steady_clock::time_point t_submit;
   uint64_t regions_gone = device::regions_gone();  // (when `idle`'s runs last ran: they hold those commands' buffers)
 
-  explicit Impl(hw_ctx& c) : ctx(c) {}
+  explicit XrtBackend(hw_ctx& c) : ctx(c) {}
 
-  ~Impl() {
+  ~XrtBackend() override {
     for (auto& [r, n] : pending) {
       try {
         r.wait();
@@ -62,13 +58,7 @@ struct Kernel::Impl {
   // every turn of the contexts (its decode steps and its drafter's: Qwen3.8 27B with its DFlash2 drafter and a KV cache
   // of 4.6 GB, 131072 positions, on Krackan Point: steps of ~365 ms, 264 once each context listed the other's large
   // buffers; a drafter's context of 5 buffers listed only its own).
-  // instr_bytes: the transaction's length (0: the whole BO).
-  void submit_cu(bo& ctrl_code, std::span<const std::reference_wrapper<bo>> data_bufs, size_t instr_bytes = 0,
-                 bool resolved = false, size_t instr_offset = 0) {
-    if (instr_offset % sizeof(uint32_t) || instr_offset > ctrl_code.size() ||
-        instr_bytes > ctrl_code.size() - instr_offset)
-      throw DispatchError(std::format("{} bytes of control code at {} in a BO of {}", instr_bytes, instr_offset,
-                                      ctrl_code.size()));
+  void submit(bo& ctrl_code, Buffers data_bufs, size_t instr_bytes, size_t instr_offset, bool resolved) {
     const bool patched = !resolved && ctrl_code.ddr_patched();
     const bool regions = !patched || data_bufs.size() > kMaxBuffers;
     if (regions && patched)
@@ -110,8 +100,7 @@ struct Kernel::Impl {
       run.set_arg(kArgOpcode, kFirmwareOpcode);
       run.set_arg(kArgInstr, instr_offset ? ctrl_code.xrt_part(ctx, kArgInstr, instr_offset)
                                           : ctrl_code.xrt_for(ctx, kArgInstr));
-      run.set_arg(kArgWords, static_cast<uint32_t>((instr_bytes ? instr_bytes : ctrl_code.size() - instr_offset) /
-                                                   sizeof(uint32_t)));
+      run.set_arg(kArgWords, static_cast<uint32_t>(instr_bytes / sizeof(uint32_t)));
       for (size_t i = 0; i < args.size(); i++) run.set_arg(kArgFirstBuffer + static_cast<unsigned>(i), *args[i]);
       turn::enter();  // (turn.h: held until the run is retired)
       t_submit = std::chrono::steady_clock::now();
@@ -131,8 +120,10 @@ struct Kernel::Impl {
 
   // A full ELF's control program: a transaction with every address resolved (BDs, PDI loads, scratchpad). Its
   // instruction buffers (PDIs, scratchpad) are the context's.
-  void submit_elf(bo& instr, std::span<const std::reference_wrapper<bo>> bufs, size_t instr_bytes) {
-    submit_cu(instr, bufs, instr_bytes, true);
+  void submit_elf(bo& instr, Buffers bufs, size_t instr_bytes) override { submit(instr, bufs, instr_bytes, 0, true); }
+
+  void submit_cu(bo& ctrl_code, Buffers data_bufs, size_t instr_bytes, size_t instr_offset) override {
+    submit(ctrl_code, data_bufs, instr_bytes, instr_offset, false);
   }
 
   // XRT's account of a failed run (on a timeout: the firmware's report), as its exception says it.
@@ -155,12 +146,8 @@ struct Kernel::Impl {
   // Retire the first n runs (all: n = pending's size), finished after a completed wait; throws the first failure.
   void reap(size_t n) {
     std::optional<DispatchError> first;
-    size_t retired = 0;
-    struct Leave {
-      size_t& n;
-      ~Leave() { turn::leave(n); }
-    } leave{retired};
-    for (; n && !pending.empty(); n--, retired++) {
+    Retired retired;
+    for (; n && !pending.empty(); n--, retired.n++) {
       xrt::run& r = pending.front().first;
       uint32_t state = state_of(r);
       if (state != shim_xdna::ERT_CMD_STATE_COMPLETED && !first) first = failure(r, state);
@@ -170,8 +157,7 @@ struct Kernel::Impl {
     if (first) throw *first;
   }
 
-  // Wait until at most `keep` runs are pending (the last submitted ones), retiring the others.
-  void wait_all(size_t keep = 0) {
+  void wait_all(size_t keep) override {
     if (pending.size() <= keep) return;
     const size_t count = pending.size() - keep;
     for (size_t i = 0; i < count; i++) {
@@ -188,59 +174,17 @@ struct Kernel::Impl {
     reap(count);
   }
 
-  // Whether every pending run but the last `keep` has finished.
-  bool done(size_t keep = 0) const {
-    return std::all_of(pending.begin(), pending.end() - static_cast<ptrdiff_t>(std::min(keep, pending.size())),
-                       [](const auto& p) { return shim_xdna::ert_cmd_state_is_terminal(state_of(p.first)); });
+  bool done(size_t keep) const override {
+    return all_but(pending, keep, [](const auto& p) { return shim_xdna::ert_cmd_state_is_terminal(state_of(p.first)); });
   }
+
+  void watch(std::vector<uint32_t>) override {}  // (XRT reads no tiles: a hang's DispatchError has no array state)
 };
 
-Kernel::Kernel(device&, hw_ctx& ctx) : impl_(std::make_unique<Impl>(ctx)) {}
+}  // namespace
 
-Kernel::~Kernel() = default;
-Kernel::Kernel(Kernel&&) noexcept = default;
-Kernel& Kernel::operator=(Kernel&&) noexcept = default;
-
-void Kernel::dispatch(bo& ctrl_code, std::span<const std::reference_wrapper<bo>> data_bufs,
-                      int64_t spin_after_us, int spin_cpu, size_t instr_bytes) {
-  impl_->submit_cu(ctrl_code, data_bufs, instr_bytes);
-  if (spin_after_us >= 0) spin_on_cpu(impl_->t_submit, spin_after_us, spin_cpu, [this] { return impl_->done(); });
-  impl_->wait_all();
+std::unique_ptr<KernelBackend> KernelBackend::open(device&, hw_ctx& ctx) {
+  return std::make_unique<XrtBackend>(ctx);
 }
-
-void Kernel::dispatch_elf(bo& instr_bo, std::span<const std::reference_wrapper<bo>> data_bufs,
-                          size_t instr_bytes) {
-  impl_->submit_elf(instr_bo, data_bufs, instr_bytes);
-  impl_->wait_all();
-}
-
-void Kernel::dispatch_elf_async(bo& instr_bo, std::span<const std::reference_wrapper<bo>> data_bufs,
-                                size_t instr_bytes) {
-  impl_->submit_elf(instr_bo, data_bufs, instr_bytes);
-}
-
-void Kernel::dispatch_async(bo& ctrl_code, std::span<const std::reference_wrapper<bo>> data_bufs,
-                            size_t instr_bytes, size_t instr_offset) {
-  impl_->submit_cu(ctrl_code, data_bufs, instr_bytes, false, instr_offset);
-}
-
-void Kernel::dispatch_wait(int64_t spin_after_us, int spin_cpu, size_t keep) {
-  if (spin_after_us >= 0)
-    spin_on_cpu(impl_->t_submit, spin_after_us, spin_cpu, [this, keep] { return impl_->done(keep); });
-  impl_->wait_all(keep);
-}
-
-bool Kernel::dispatch_poll() const { return impl_->done(); }
-
-void Kernel::watch(std::vector<uint32_t>) {}
-
-// (XRT reads no tiles: a hang's DispatchError carries no array state)
-namespace {
-HangProbe g_hang_probe;
-}
-
-void set_hang_probe(HangProbe probe) { g_hang_probe = std::move(probe); }
-
-const HangProbe& hang_probe() { return g_hang_probe; }
 
 }  // namespace artlite

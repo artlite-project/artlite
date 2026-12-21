@@ -14,7 +14,9 @@ struct hw_ctx;
 
 namespace artlite {
 
-/// Submits commands to a hardware context: on the amdxdna shim (kernel.cpp) the firmware's command packets in
+struct KernelBackend;  // (kernel_backend.h)
+
+/// Submits commands to a hardware context: on the amdxdna shim (kernel_xdna.cpp) the firmware's command packets in
 /// pooled exec-buffer BOs, so a dispatch costs one submit ioctl plus the wait; on XRT (kernel_xrt.cpp) runs of the
 /// context's kernel. Any number of asynchronous dispatches may be pending (the driver runs at most 4 per context; a
 /// 5th submit blocks until one completes). Failures throw DispatchError with the command state (and the firmware's
@@ -75,8 +77,7 @@ class Kernel {
   void watch(std::vector<uint32_t> words);
 
  private:
-  struct Impl;
-  std::unique_ptr<Impl> impl_;
+  std::unique_ptr<KernelBackend> backend_;
 };
 
 }  // namespace artlite

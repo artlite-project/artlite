@@ -1,8 +1,7 @@
 #pragma once
 
-// The end of a dispatch on the CPU that takes the NPU's completion interrupts (both Kernels: kernel.cpp,
-// kernel_xrt.cpp). A CPU in its deepest C-state, 350 us exit latency on Strix, delays each completion by 0.3 - 0.8 ms:
-// a dispatch of ~1 ms after the host idled took 1.9 instead of 1.2.
+// The end of a dispatch on the CPU that takes the NPU's completion interrupts (kernel.cpp). A CPU in its
+// deepest C-state, 350 us exit latency on Strix, delays each completion by 0.3 - 0.8 ms: a dispatch of ~1 ms after the host idled took 1.9 instead of 1.2.
 #include <chrono>
 #include <cstdint>
 #include <thread>
