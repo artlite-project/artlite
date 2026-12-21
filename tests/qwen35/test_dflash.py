@@ -29,7 +29,7 @@ from artlite.decode.dflash.overlay import DFlashOverlay, DSpineOverlay
 from artlite.decode.kv import kv_from_groups
 from artlite.decode.protocol import META, XB, interleave
 from artlite.gguf_model import GGUFFile
-from artlite.model_config import qwen4_gguf, qwen_dflash_of, qwen_dspine_of
+from artlite.model_config import qwen4_gguf, qwen_dflash_of, qwen_dspine_of, qwen_gguf
 from artlite.operators.bfp16 import block_bytes, block_values
 from artlite.operators.design import COLS
 from models.qwen35.image import QwenImage
@@ -144,6 +144,19 @@ def test_options(monkeypatch: pytest.MonkeyPatch) -> None:
         Qwen(model, spec_type="draft-dflash")
     if os.path.exists(q4):
         assert Qwen(q4).dflash is None and Qwen(q4).mtp == ""
+
+
+def test_moe_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An MoE model other than Qwen4 (its image has no drafter head) never drafts with a DFlash2 file, though one is
+    found for it (another account's Qwen3.6-35B-A3B-DFlash2-GGUF): by default its MTP drafter, asked for one: says so."""
+    moe = qwen_gguf("Q4_K_M", "35B-A3B")
+    require(moe)
+    monkeypatch.setattr("models.qwen35.qwen.WeightBuffer", lambda image: SimpleNamespace(image=image))  # (no packing)
+    monkeypatch.setattr("models.qwen35.qwen.qwen_dflash_of", lambda _: "Qwen3.6-35B-A3B-DFlash2-Q4_K_M.gguf")
+    q = Qwen(moe)
+    assert (q.dflash, q.mtp) == (None, "")
+    with pytest.raises(ValueError, match="not for this MoE model"):
+        Qwen(moe, spec_type="draft-dflash")
 
 
 class _Npu:

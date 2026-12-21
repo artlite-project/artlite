@@ -51,14 +51,14 @@ gate and up in two of them (unsloth's dynamic quantizations: below). A dense mod
 up to 8 tokens per dispatch where its file holds Q4_K and Q6_K tensors only, a drafter runs or the file has more than
 ten formats; else up to 4 (`overlay.slots_of`). Qwen3.8's drafter is its DFlash2 file (`model_config.qwen_dflash_of`:
 the Q4_K_M file of a `<repository>-DFlash2-GGUF` of any account; a PARO checkpoint's: its base model's) where the
-design runs 8 tokens and the file has its MTP layer (the DFlash2 drafter's head), or the model is a PARO checkpoint (no MTP
-tensors), else its file's own MTP layer (unsloth's UD-IQ1_M has none: no drafter; unsloth's `<model>-MTP-GGUF`
-files have one where their `<model>-GGUF` files and lmstudio's do not: Qwen3.5-9B, Qwen3.6-27B); a qwen35moe model's,
-and a dense model's whose file has no MTP layer (`model_config.qwen_mtp_of`): an `mtp-*.gguf` (or an uploader's
-`<name>-mtp-*.gguf`) next to the model, else in another account's repository of the same name (ggml-org publishes its
-drafters separately from the models: Qwen3.6-35B-A3B's, Qwen3.6-27B's; a PARO checkpoint's: in its base model's
-`<base>-GGUF` repositories); of several, Q4_0, then Q4_K_M, then Q8_0. `--spec-draft-model FILE` takes another file,
-`--spec-type none` none ([artlite-cli](../cli.md)).
+design runs 8 tokens and the file has its MTP layer (the DFlash2 drafter's head), or the model is a dense model's PARO
+checkpoint (no MTP tensors), else its file's own MTP layer (unsloth's UD-IQ1_M has none: no drafter; unsloth's
+`<model>-MTP-GGUF` files have one where their `<model>-GGUF` files and lmstudio's do not: Qwen3.5-9B, Qwen3.6-27B); a
+qwen35moe model's, and a dense model's whose file has no MTP layer (`model_config.qwen_mtp_of`): an `mtp-*.gguf` (or an
+uploader's `<name>-mtp-*.gguf`) next to the model, else in another account's repository of the same name (ggml-org
+publishes its drafters separately from the models: Qwen3.6-35B-A3B's, Qwen3.6-27B's; a PARO checkpoint's: in its base
+model's `<base>-GGUF` repositories); of several, Q4_0, then Q4_K_M, then Q8_0. `--spec-draft-model FILE` takes another
+file, `--spec-type none` none ([artlite-cli](../cli.md)).
 
 ## How the NPU path works
 

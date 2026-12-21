@@ -634,12 +634,13 @@ class Qwen(Model):
     ``image_min_tokens`` / ``image_max_tokens``: an image's merged tokens, default 8 .. 4096), MiniCPM-V's for its
     language model (``models.minicpmv.npu.NpuVision``; ``max_slices``: an image's slices at most, default the file's);
     ``spec_type``, ``draft_model``: the drafter (``spec_options.drafter_type``): auto, the model's DFlash2 drafter
-    (``model_config.qwen_dflash_of``; not with images) where its file exists, the model's has an MTP block (the drafter's
-    head) and its design runs steps of 8 tokens (every tile format's GEMV at 8 slots: ``overlay.slots_of``) or it is
-    Qwen4 (its design of 8 slots for the drafter's block: ``NpuQwen``; on prose its MTP block is faster), or it is a PARO
-    checkpoint (its design of 4 slots, the drafter's head on the screened head's plane, its taps as plain copies:
-    ``image.QwenImage``'s ``dflash``), else its MTP block, else its MTP file (``drafter_file``); none (the image leaves the
-    MTP block out); draft-mtp, draft-dflash: that one, which must exist; ``draft_model``: that file. ``readout``: open
+    (``model_config.qwen_dflash_of``; not with images) where its file exists, a dense model's has an MTP block (the
+    drafter's head) and its design runs steps of 8 tokens (every tile format's GEMV at 8 slots: ``overlay.slots_of``) or
+    it is Qwen4 (its design of 8 slots for the drafter's block: ``NpuQwen``; on prose its MTP block is faster), or it is
+    a dense model's PARO checkpoint (its design of 4 slots, the drafter's head on the screened head's plane, its taps as
+    plain copies: ``image.QwenImage``'s ``dflash``), else its MTP block, else its MTP file (``drafter_file``); none (the
+    image leaves the MTP block out); draft-mtp, draft-dflash: that one, which must exist (DFlash2: a dense model's or
+    Qwen4's, the other MoE models' images have no drafter head); ``draft_model``: that file. ``readout``: open
     any file as a readout model (``readouts.readout_model``: its prompts' rows alone, no LM head on the NPU; MOSS-Image's
     text encoder from a chat model's file). ``moe_slots``: an MoE model's experts per layer in the weight image
     (``artlite.moe.pool``; 0 or the layers' count: all), the others packed from the file when a token routes to them;
@@ -684,7 +685,10 @@ class Qwen(Model):
                 else "none")
         if kind == "draft-dflash" and mmproj is not None:
             raise ValueError(f"{mmproj}: images in prompts go without a DFlash2 drafter (its taps have no M-RoPE positions)")
-        self.paro = bool(getattr(self.gguf, "paro_bits", 0))  # (a PARO checkpoint, no MTP tensors: a DFlash2 drafter)
+        if kind == "draft-dflash" and self.cfg.moe and not self.cfg.hc:
+            raise ValueError(f"{path}: a DFlash2 drafter drafts for a dense model or Qwen4, not for this MoE model "
+                             "(its image has no drafter head): --spec-type draft-mtp drafts with its MTP drafter")
+        self.paro = bool(getattr(self.gguf, "paro_bits", 0))  # (a PARO checkpoint: no MTP tensors)
         wide = wide_tiles(self.gguf, self.cfg) if kind == "draft-dflash" or kind == "auto" and qwen_dflash_of(path) \
             else []
         if kind == "draft-dflash" and wide:
@@ -692,7 +696,8 @@ class Qwen(Model):
                              "design of 8 slots does not take: --spec-type draft-mtp drafts with its MTP block")
         self.dflash = (draft_model or qwen_dflash_of(path) if kind == "draft-dflash" else
                        qwen_dflash_of(path) if kind == "auto" and mmproj is None and not wide
-                       and (self.paro or self.cfg.hc or self.cfg.nextn_layers and self._eight()) else None)
+                       and (self.cfg.hc or not self.cfg.moe and (self.paro or self.cfg.nextn_layers and self._eight()))
+                       else None)
         if kind == "draft-dflash" and self.dflash is None:
             raise ValueError(f"{path}: no DFlash2 drafter (a <repository>-DFlash2-GGUF of Q4_K_M, or the model's "
                              "MTP/dflash-*-Q4_K_M.gguf) in the models directory")
