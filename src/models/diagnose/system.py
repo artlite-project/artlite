@@ -18,9 +18,9 @@ from ..hostenv import git, read_text, stale_install
 from .telemetry import soc_gpu
 
 
-def _run(*cmd: str, timeout: float = 20) -> str | None:
+def _run(*cmd: str) -> str | None:
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return r.stdout if r.returncode == 0 else None
