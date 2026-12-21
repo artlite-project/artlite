@@ -13,7 +13,7 @@ import numpy as np
 
 from artlite.gguf_model import GGUFFile
 
-from .sampling import Mask, top_logits
+from ..sampling import Mask, top_logits
 
 TOP_K = 32
 

@@ -26,7 +26,6 @@ from artlite.gguf_model import GGUFFile
 from artlite.hf_model import open_weights
 from artlite.model_config import SparkConfig, spark_dspark_of
 
-from ..dspark import MarkovChain
 from ..lanes import alone
 from ..model import QWEN_MARKERS, Model
 from ..npu_model import Checkpoint
@@ -36,6 +35,7 @@ from ..sequence import token_ids
 from ..spec_options import drafter_type
 from ..tokenizer import BpeTokenizer, chat_prompt
 from .dspark import DSparkOverlay, needs
+from .markov import MarkovChain
 from .overlay import SparkOverlay
 from .prefill import SparkPrefill
 
@@ -43,7 +43,7 @@ from .prefill import SparkPrefill
 class NpuSpark(OverlayModel):
     """The model on the NPU. ``capacity``: the positions the full layers' caches hold; ``prefill``: prompts in chunks
     (else as decode steps); ``dspark``: a DSpark drafter's file: a generation's rounds of its
-    drafts (``dspark.DSparkOverlay``, the Markov chain on the host: ``models.dspark``); ``sequences``: the sequences
+    drafts (``dspark.DSparkOverlay``, the Markov chain on the host: ``markov``); ``sequences``: the sequences
     the device holds, each with caches of ``capacity`` positions (``lanes``: the model of each; their generations share
     decode steps).
 

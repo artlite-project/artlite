@@ -44,7 +44,7 @@ decode overlay of 8 token slots (`artlite.decode`) with the head_dim-256 attenti
   weights as BFP16 tiles in a separate buffer, its head the first 64K rows (and 512 rows of the conversation's own
   tokens) of each column of the model's LM head, read in place. One dispatch a round takes the rows the model's last
   step kept (their layers' inputs read in place from the model's buffers) into the drafter's caches and runs the block
-  of 7 rows that guesses the next 7 tokens; the host walks the block's Markov chain (`src/models/dspark.py`). One
+  of 7 rows that guesses the next 7 tokens; the host walks the block's Markov chain (`src/models/spark/markov.py`). One
   model step of 8 slots verifies the token and the 7 drafts; a draft is kept only where the model's own choice at its
   position is that draft, so greedy text is the same with and without the drafter. A prompt's chunks write the
   drafter's rows of its last window too.
