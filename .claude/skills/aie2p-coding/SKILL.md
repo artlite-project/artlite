@@ -441,11 +441,10 @@ Address spaces and layout:
 
 ## 11. Quantization formats
 
-- The GGUF-derived tile formats (Q4_0, Q4_1, Q4_K, Q5_K, Q6_K, Q2_K, Q3_K, BF16, BFP16) each have a slot in
-  `src/artlite/formats/` that holds their geometry, lossless packing, reference numerics and kernel fragments. The
-  decode GEMV kernels and the prefill GEMM (`gemm/gemm_q.py`) document their dequant arithmetic (unsigned codes zipped
-  with 0x43 into bf16 `128 + q`, offsets folded into the accumulator). bfp16ebs8 host helpers live in
-  `src/artlite/operators/bfp16.py`.
+- Each tile format has a slot in `src/artlite/formats/` (its geometry, lossless packing and kernel fragments;
+  `docs/code-map.md`). The decode GEMV kernels and the prefill GEMM (`gemm/gemm_q.py`) document their dequant
+  arithmetic (unsigned codes zipped with 0x43 into bf16 `128 + q`, offsets folded into the accumulator). bfp16ebs8 host
+  helpers live in `src/artlite/operators/bfp16.py`.
 
 ## 12. A design to copy
 

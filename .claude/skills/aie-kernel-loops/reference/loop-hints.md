@@ -64,8 +64,7 @@ of every Artlite kernel (1358 loops), it made 23 faster, 50 slower, and left the
 
 - wins: a post-RA pipelined loop that the default rewrite left above its slot bound (the Q3_K dequant's code-byte loop:
   II 34 -> 28, the mv bound) and a pre-RA pipelined transpose loop (the decode GEMV's `_dtab`: II 13 -> 11);
-- losses when applied to a whole file: up to 39% slower per kernel (the GemmQ SiLU and SD 1.5 row epilogues,
-  `silu_lut`).
+- losses when applied to a whole file: up to 39% slower per kernel (the GemmQ SiLU and SD 1.5 row epilogues).
 
 `AIE_LOOP_REG_REWRITE_LATENCYAWARE` matched it on the Q3_K loop only. The default rewrite's choices shift between
 llvm-aie builds: when a toolchain update moves a loop's II, try this hint first.

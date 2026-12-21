@@ -50,7 +50,7 @@ Cycles per core and half tile, measured in NPU event windows (`tests.decode.mmv.
 | idea | result |
 |---|---|
 | Inline (`always_inline`) a format's helpers into its tile kernel (each helper has that single caller) | Q8_0 -10%, Q4_K -1%, Q5_K +1%, Q6_K +4%, NVFP4 +5% (`iq4_w` stays a call). The calls that remain keep the caller's values in callee-saved registers, and the inlined loops lose II (NVFP4's `nv_x`: 14 -> 20) or spill (Q5_K: 21 registers) |
-| ... and inline the shared helpers too (`_sc`, `_sc1`, `iq4_w`, so the tile kernel calls nothing) | Q8_0 -14%, Q4_K -5%, Q6_K -2%, NVFP4 -2.4% at 4 slots but +5% at 8 (`nv_sc` merges into `nv_x`'s exit block: 226 cycles), Q5_K 0% and "ran out of registers" with `_trq` also inlined. The formats that gain most are DMA-bound in decode, and copying a shared helper into each format costs program memory on full cores |
+| ... and inline the shared helpers too (`_sc`, `_sc1`, `iq4_w`, so the tile kernel calls nothing) | Q8_0 -14%, Q4_K -5%, Q6_K -2%, NVFP4 -2.4% at 4 slots but +5% at 8 (`nv_sc` merges into `nv_x`'s exit block: 226 cycles), Q5_K 0% and "ran out of registers" with one more helper inlined. The formats that gain most are DMA-bound in decode, and copying a shared helper into each format costs program memory on full cores |
 
 ## Program memory (decode overlay main core)
 
@@ -59,7 +59,7 @@ Cycles per core and half tile, measured in NPU event windows (`tests.decode.mmv.
 | Roll or pipeline the Q3_K header group loop (any loop hint) | saves 160-240 B, but raises cycles per super-block from 95 to 176-318 (the tile is already at its DMA time) |
 | The header's halves as a rolled loop around one group body | clang crashes with most hints; with the outer loop unrolled: 191 cycles, +656 B |
 | Move SiLU's Newton steps or `mulff` out of line (noinline helper, rolled loop) | -96..+368 B at 1.0-1.4x the cycles; a single 64-lane pass won instead (352 cycles, +384 B) |
-| `minsize` on the per-tile wrappers (`mv_qkv` / `mv_acc` / `mv_gu`, `qkv_in`, `resid`, ...) | 0 B saved, and `mv_qkv` grows by 96 B |
+| `minsize` on a decode main core's per-tile wrappers and `resid` | 0 B saved, and one wrapper grows by 96 B |
 | The tile dispatch as one noinline function per format, tail-called | +0..+16 B |
 | Cold helpers moved out of line, taking 64-lane vectors or accumulators by value (`mulff<64>`, a panel push) | +1.5 KB on the GDN core: the call sites cost more than the inlined bodies |
 | Roll a 4-token solve's identity and substitution | +320 B vs. unrolled (from `x[t]`'s scalar stores and the loop itself) |
@@ -132,7 +132,7 @@ The loop orders of a GEMM unit (y in L1, other nests, an L1 dequant staging) are
 | Unroll gather loops to 8 panels per iteration (any target II) | not pipelined, spills |
 | IQ3_XXS / IQ4 decode panel loops at target IIs | II 39 / 21 unchanged (their QEY_RS bounds are 30 / 18) |
 | IQ1 decode: store the panels' vsel8 / vaddsub8 masks in the gather loop and load them as scalars (no `vextract.64`) | each mask needs a `mov` into the mask registers: II 13 vs. 9 per two panels |
-| Do the 8-slot GEMV's scaling inside the MMUL loop (two row groups' sums in accumulators, c = bf16(C) in registers: `_iq1_xs`) | II 16 per n, bound by the qwa port (the conversions can no longer use the store slot's `vst.conv`): 376-406 cycles per half super-block vs. 98 + 220 in two loops |
+| Do the 8-slot GEMV's scaling inside the MMUL loop (two row groups' sums in accumulators, c = bf16(C) in registers) | II 16 per n, bound by the qwa port (the conversions can no longer use the store slot's `vst.conv`): 376-406 cycles per half super-block vs. 98 + 220 in two loops |
 
 ## Data movement
 

@@ -339,8 +339,8 @@ tokens, coherence) is in the **npu-overlay** skill. What it costs:
   device, so pin the static design's memtile BD ids (`Bd(bd_id=)`): variants of a design must configure identically.
 - **A ConfigureOp's single writes cost as much as its program memory.** aiecc's expansion writes, per core, every lock
   value (0 after the reset), the DMA channels' and the core's reset pulses, and each stream switch port individually:
-  ~2500 operations for a 32-core design. `program._prune` drops what the PDI load's array reset already holds and writes
-  a tile's ports as one blockwrite per range (Llama 3B chunk of 1024 tokens: 512K -> 222K configuration operations,
+  ~2500 operations for a 32-core design. `fused.prune.prune` drops what the PDI load's array reset
+  already holds and writes a tile's ports as one blockwrite per range (Llama 3B chunk of 1024 tokens: 512K -> 222K configuration operations,
   362 -> 341 ms, bit-identical). `fused.ctrlpkt` sends each core's program and data memory, and each core's and
   memtile's BDs, locks and DMA channels (including start queues, in order), as control packets. Per column, the shim
   DMA streams them up a route set up after the reset (a packet is split at each tile: its id goes to TileControl, the

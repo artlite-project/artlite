@@ -128,7 +128,7 @@ binds them per basic block:
 Loads into accumulator registers (`vlda` into `bm` / `cm`, `vlda.conv`) issue on slot A only, regardless of their
 bank annotation, so all of an fp32 C tile's loads sit on slot A. A bf16 value added to an accumulator
 (`aie::add(acc, load)`) fuses into a `vlda.conv`; used as a MAC operand with ones instead (`aie::mac(acc, load, ones)`,
-the same exact sum), it becomes a plain load that slot B can take (the vision overlay's `sd15_res_f2b`: slot A ops
+the same exact sum), it becomes a plain load that slot B can take (`res_f2b` of `vision/core.cc.jinja`: slot A ops
 3 -> 2, II 4 -> 2).
 
 Consequences:
