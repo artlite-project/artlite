@@ -67,7 +67,7 @@ def npu() -> "VisionDevice":
 SMOKE = (
     # host
     "decode/test_kv.py", "decode/test_protocol_model.py", "test_overlay.py", "test_gguf_model.py",
-    "operators/test_render_cache.py", "test_sampling.py",
+    "operators/test_render_cache.py", "test_sampling.py", "test_layers.py",
     "prefill/test_pace.py", "minicpmv/test_host.py", "moe/test_route.py", "moe/test_plan.py", "moe/test_pool.py",
     "spark/test_host.py",
     "moss/test_host.py",

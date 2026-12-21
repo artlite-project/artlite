@@ -27,6 +27,8 @@ artlite-cache [list | clean -n]                  # the build cache: sizes, clean
   `artlite.Device` in a module that `import artlite` loads), or a module the class body rebinds (a dataclass field
   `np: int = 8` before `-> np.ndarray`). ruff refuses a torch import outside `tests/`, and `tests/test_no_torch.py`
   imports every module without it.
+- **Layers** (AGENTS.md): `tests/test_layers.py` reads the imports of `src/` and fails on one against the layers'
+  order, its few exceptions named in it.
 - **Weights**: every load converts them from the model's files on the fly with the native AVX-512 packers
   (`csrc/artlite/tile_pack.cpp`: the GGUF tile formats; `slot_pack.cpp`: the vision and DiT overlays' B slots; both
   on `pack_run.h`'s threads and read-ahead, `memory.h`'s non-temporal stores). Preprocessing them (padding,
