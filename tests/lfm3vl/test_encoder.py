@@ -20,6 +20,7 @@ from artlite.vision.vit import Bands, kinds_of, ln_records
 from artlite.vision.weights import gguf_getter
 from models.lfm3vl import encoder as E
 from models.lfm3vl import host as Q
+from models.lfm3vl.conv import dw_masks, windows_of
 from models.sequence import load_image
 
 from ..common import ASTRONAUT, normalized
@@ -45,11 +46,11 @@ def test_masks() -> None:
     """The conv's edge masks against the patch grid: a tap is valid where its neighbour patch is in the image (real
     windows only), its window's lanes all set."""
     gh, gw, nb = 3, 50, 2
-    m = W.dw_masks(gh, gw, nb, 1)
+    m = dw_masks(gh, gw, nb, 1)
     assert m.shape == (COLS, 4, 2, 4, 9, 2) and (m == m[:, :1]).all()
     for c in range(COLS):
         for p in range(2):
-            for j, w in enumerate(W.windows_of(nb, 1, c, p)):
+            for j, w in enumerate(windows_of(nb, 1, c, p)):
                 wy, wx = divmod(int(w), gw)
                 for q in range(4):
                     for t in range(9):

@@ -625,21 +625,21 @@ def test_dwconv(npu: VisionDevice, gh: int, gw: int, nb: int, b: int) -> None:
     on the bf16 inputs (the bfp16 output's rounding), the tokens of real windows."""
     from ml_dtypes import bfloat16
 
-    from artlite.vision import windows as Wn
     from artlite.vision.ops import DwConv
+    from models.lfm3vl import conv as Cv
     torch.manual_seed(24)
     C, W = 1280, nb * 128
     g = torch.randn(W, 4, C).bfloat16().float()
     cg = torch.randn(nb, COLS, 64, C).bfloat16().float()  # (the band's tiles' C: token 8 (2 q + p) + j)
     taps = torch.randn(C, 3, 3) / 3
-    gd = np.zeros((W + 2 * Wn.MARGIN, 4, C), bfloat16)
-    gd[Wn.MARGIN:Wn.MARGIN + W] = g.numpy().astype(bfloat16)
-    npu.alloc("g", Wn.conv_ddr_bytes(nb))
+    gd = np.zeros((W + 2 * Cv.MARGIN, 4, C), bfloat16)
+    gd[Cv.MARGIN:Cv.MARGIN + W] = g.numpy().astype(bfloat16)
+    npu.alloc("g", Cv.conv_ddr_bytes(nb))
     npu.write("g", gd.view(np.uint8))
     ct = L.ct_bytes(64)
     npu.alloc("c", COLS * 16 * ct)
     npu.write("c", np.concatenate([L.ctiles(cg[b, c], 64) for c in range(COLS)]))
-    masks = Wn.dw_masks(gh, gw, nb, b)
+    masks = Cv.dw_masks(gh, gw, nb, b)
     npu.alloc("m", COLS * DwConv.MASK_BYTES)
     npu.write("m", masks.view(np.uint8))
     STAGE, Y = 0, DwConv.STAGE_BYTES
@@ -651,7 +651,7 @@ def test_dwconv(npu: VisionDevice, gh: int, gw: int, nb: int, b: int) -> None:
             fl = []
             for p in range(2):
                 for part in ("mid", "up", "down"):
-                    off = Wn.conv_strip(nb, b, c, p, part, k) + Wn.conv_shift(part, gw)
+                    off = Cv.conv_strip(nb, b, c, p, part, k) + Cv.conv_shift(part, gw)
                     fl.append(op.strip_fill(p, part, npu.address("g", off)))
             fl.append(MemTask([op.c_fill()], ddr=op.c_ddr(npu.address("c", c * 16 * ct), k)))
             fl.append(MemTask([op.mask_fill()], ddr=(npu.address("m", c * DwConv.MASK_BYTES), DwConv.MASK_BYTES, None)))
@@ -670,7 +670,7 @@ def test_dwconv(npu: VisionDevice, gh: int, gw: int, nb: int, b: int) -> None:
     ref, sel = torch.zeros_like(got), torch.zeros(COLS, 64, dtype=torch.bool)
     for c in range(COLS):
         for p in range(2):
-            for j, w in enumerate(Wn.windows_of(nb, b, c, p)):
+            for j, w in enumerate(Cv.windows_of(nb, b, c, p)):
                 if w >= gh * gw:
                     continue
                 wy, wx = divmod(int(w), gw)

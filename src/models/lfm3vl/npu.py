@@ -32,10 +32,11 @@ from artlite.vision.shell import (
 )
 from artlite.vision.vit import kinds_of
 from artlite.vision.weights import gguf_getter
-from artlite.vision.windows import GW_MAX, TOKEN_PX, WIN
+from artlite.vision.windows import TOKEN_PX, WIN
 
 from ..sequence import Sequence, load_image
 from . import encoder as V
+from .conv import GW_MAX
 from .host import MAX_TOKENS, Grid, image_pixels, token_bounds
 
 PROJECTORS = ("lfm3vl",)  # the mmproj projector types (``clip.projector_type``) of the encoder

@@ -111,7 +111,7 @@ pixels at its aspect, between `--image-min-tokens` and `--image-max-tokens` toke
 
 The encoder (`lfm3vl/encoder.py`) runs on the vision overlay (in a separate hardware context): 14 layers over the
 image's 16 x 16 patches, 8 of them a gated depthwise 3 x 3 convolution over the patch grid (a dedicated op on the cores:
-each patch's 8 neighbours read in strips of their 2 x 2 windows, `vision/windows.py`) and 6 attention over all of
+each patch's 8 neighbours read in strips of their 2 x 2 windows, `models/lfm3vl/conv.py`) and 6 attention over all of
 the image's patches (16 query heads sharing 8 key / value heads, a 2-D RoPE), each with a SwiGLU feed-forward; then
 each 2 x 2 window merged into one token by an MLP.
 

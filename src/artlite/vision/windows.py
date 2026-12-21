@@ -1,6 +1,5 @@
 """Vision encoders over an image's grid of 2 x 2 windows of patches on the vision overlay (Qwen3-VL's, LFM3-VL's, Inkling
-2's): the layout of a band's tiles, the encoder's programs and dispatches, the final merger, the depthwise 3 x 3 conv's
-inputs.
+2's): the layout of a band's tiles, the encoder's programs and dispatches, the final merger.
 
 Layout (``Layout``): an image of gh x gw windows (2 x 2 patches each: the merged tokens) on a level of ``nb`` bands of
 ``WIN`` = 128 windows; window w (raster order) is at (p, band, column, lane) = w's digits in (2, nb, 8, 8) (p the
@@ -22,25 +21,16 @@ a separate patch embedding; its other pieces are the image program's for that nb
 where that takes fewer bands (``Layout.two``: each pair takes a half, nb bands of 64 windows each; the attention uses
 per-image key masks over the joint sequence instead of its dense form, so at most 4 bands; the conv's edge masks are
 each pair's own): the same program with other inputs, and each pair's embeddings match its separate run bit for bit
-(a long video's pairs of up to 64 tokens: a band for two). ``stream`` runs a sequence of images or pairs with the
-host's part of each (its inputs, the last one's embeddings) on a thread while the NPU runs the one before.
+(a long video's pairs of up to 64 tokens: a band for two).
 A piece of layers is built once from a layer s and run at layer at (its layers' kinds those from s: ``kinds``) by
 rewriting its shim addresses for layer at's images (``VisionDevice.refs`` / ``resolve``, ``Names.rename``: the
 residual's ping-pong images swapped at an odd distance). Shim addresses a piece's fills take per image size (tagged:
 ``seq.MemTask``) are set before each dispatch (``WindowEncoder.shifts``).
-
-The depthwise conv (``ops.DwConv``): a patch's neighbour (dy, dx) is patch (py + dy, px + dx) of its window's
-neighbour (cy, cx) = ((py + dy) >> 1, (px + dx) >> 1), class ((py + dy) & 1, (px + dx) & 1): a half's taps read per
-class a strip of 10 windows from the half's first - 1 (cy 0), and classes 2, 3 the strip one window row above, 0, 1
-the one below (gw windows away: those fills' shim addresses are set per image size, ``conv_shift``). A gated input g
-lives in DDR as [window][class 4][channels] bf16 (``conv_ddr_bytes``: ``MARGIN`` windows before the first and after
-the last, which the strips of an image up to ``GW_MAX`` windows wide read past its rows: masked); its edge masks per
-(band, column, half, class, tap) are the image's (``dw_masks``).
 """
 
 import re
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -59,9 +49,6 @@ from .program import Program, ProgramStore
 from .vit import ln, vit_level
 
 WIN = 128  # (windows of a band: 8 columns x 2 halves x 8 lanes)
-GW_MAX = 1024  # (an image's windows per row at most: 4096 merged tokens at transformers' aspect bound of 200)
-MARGIN = GW_MAX + 2  # (windows of the conv input's margins)
-CONV_C = 1280  # (the gated conv input's channels: LFM3-VL's width)
 TOKEN_PX = 32  # (a merged token's pixels per side: patches of 16, merged 2 x 2)
 PIX, ONE, KP = 768, 768, 832  # (a patch's inputs (c, ky, kx) of 3 x 16 x 16; the constant input 1, in a dedicated
 # bfp16 block; the panels' K: whole k-tiles)
@@ -484,15 +471,10 @@ class WindowEncoder:
         assert lay.gh * TOKEN_PX == px.shape[-3] and lay.gw * TOKEN_PX == px.shape[-2], px.shape
         return lay
 
-    def packs(self, gh: int, gw: int) -> bool:
-        """Whether two images (a video's pairs) of gh x gw tokens run as one (``Layout.two``): a subclass's network that
-        takes it, where it is fewer bands than two dispatches."""
-        return False
-
     def __call__(self, px: np.ndarray, two: bool = False) -> np.ndarray:
         """An image's pixels (uint8 (H, W, 3), multiples of ``TOKEN_PX``: ``layout``) or a video's pair of frames ((2,
         H, W, 3)) -> its embeddings (H / TOKEN_PX W / TOKEN_PX, proj) in raster order; ``two``: two of them of one size
-        (px stacked; ``packs``) in one run -> (2, H / TOKEN_PX W / TOKEN_PX, proj)."""
+        (px stacked) in one run -> (2, H / TOKEN_PX W / TOKEN_PX, proj)."""
         pair = px.ndim == 4 + two
         lay = self.layout(px, two)
         with ThreadPoolExecutor(1) as pool:  # (the inputs while the program builds, on first use)
@@ -503,36 +485,6 @@ class WindowEncoder:
         for i, at in plan:
             self.npu.run(self._transaction(lay.nb, i, at, lay, pair))
         return self.embeddings(lay)
-
-    def stream(self, items: Iterable[tuple[np.ndarray, bool]]) -> Iterator[np.ndarray]:
-        """``__call__`` of each (px, two) of ``items`` in turn (a generator's too: a video's pairs as its frames are
-        decoded), on a thread while the NPU runs one: the next one's inputs taken and computed, the last one's outputs
-        read into embeddings."""
-        def prep(it: Iterator[tuple[np.ndarray, bool]]) -> tuple | None:
-            x = next(it, None)
-            if x is None:
-                return None
-            px, two = x
-            lay = self.layout(px, two)
-            return px.ndim == 4 + two, lay, self.inputs(lay, px)
-        it = iter(items)
-        done = None
-        with ThreadPoolExecutor(1) as pool:
-            job = pool.submit(prep, it)
-            while (got := job.result()) is not None:
-                pair, lay, inputs = got
-                job = pool.submit(prep, it)
-                plan = self.schedule(lay.nb, pair)
-                for n, data in inputs.items():
-                    self.npu.write(n, data)
-                for i, at in plan:
-                    self.npu.run(self._transaction(lay.nb, i, at, lay, pair))
-                if done is not None:
-                    yield done.result()
-                done = pool.submit(self._merge, lay, self._outputs(lay))
-            if done is not None:
-                yield done.result()
-
 
 def patch_panels(lay: Layout, px: np.ndarray, name: str, *, kp: int, one: int, patch: int = 16,
                  tag: str = "pix") -> dict[str, np.ndarray]:
@@ -572,56 +524,3 @@ def band_rows(lay: Layout, rows: np.ndarray, name: str, cls: np.ndarray | None =
             x[c, t] = cls
         out[f"{name}.{b}"] = np.concatenate([L.ctiles(x[c], 64) for c in range(COLS)])
     return out
-
-
-def windows_of(nb: int, b: int, c: int, p: int) -> np.ndarray:
-    """The windows of band b, column c, half p (8, raster order)."""
-    return ((p * nb + b) * COLS + c) * 8 + np.arange(8)
-
-
-def dw_masks(gh: int, gw: int, nb: int, b: int, two: bool = False) -> np.ndarray:
-    """Band b's depthwise conv masks: per column [row 4][half 2][class 4][tap 9][2] uint32 (the 4 core rows' copies;
-    per tap of class q = (py, px) the lanes 8 j + c of its half's windows j whose neighbour patch is inside the image:
-    bits 0..31 windows 0..3, the second word 4..7). two: each image takes a half (``Layout.two``), with the masks of
-    its own windows."""
-    out = np.zeros((COLS, 4, 2, 4, 9, 2), np.uint32)
-    ph, pw = 2 * gh, 2 * gw
-    for c in range(COLS):
-        for p in range(2):
-            w = (b * COLS + c) * 8 + np.arange(8) if two else windows_of(nb, b, c, p)
-            wy, wx = np.divmod(w, gw)
-            real = w < gh * gw
-            for q in range(4):
-                py, px = divmod(q, 2)
-                for t in range(9):
-                    dy, dx = t // 3 - 1, t % 3 - 1
-                    y, x = 2 * wy + py + dy, 2 * wx + px + dx
-                    ok = real & (y >= 0) & (y < ph) & (x >= 0) & (x < pw)
-                    bits = [sum(0xFF << (8 * (j % 4)) for j in range(4 * h, 4 * h + 4) if ok[j]) for h in range(2)]
-                    out[c, :, p, q, t] = bits
-    return out
-
-
-def conv_ddr_bytes(nb: int) -> int:
-    """Bytes of a level's gated conv input in DDR: [window][class 4][channels] bf16 of nb bands' windows, ``MARGIN``
-    windows before and after (window w at ``conv_window(w)``)."""
-    return (nb * WIN + 2 * MARGIN) * 4 * CONV_C * 2
-
-
-def conv_window(w: int) -> int:
-    """The byte offset of window w in the conv input's DDR image."""
-    return (MARGIN + w) * 4 * CONV_C * 2
-
-
-def conv_strip(nb: int, b: int, c: int, p: int, part: str, k: int) -> int:
-    """The byte offset in the conv input's DDR image of a strip (``ops.DwConv.strip_fill``'s first window, class and
-    block) of band b, column c, half p, at gw = 0: "up" / "down" move by -gw / +gw windows per image (``conv_shift``)."""
-    w0 = int(windows_of(nb, b, c, p)[0]) - 1
-    q0 = 2 if part == "up" else 0
-    return conv_window(w0) + q0 * CONV_C * 2 + k * 160
-
-
-def conv_shift(part: str, gw: int) -> int:
-    """The bytes a strip fill of ``part`` moves for an image gw windows wide."""
-    assert gw <= GW_MAX, gw
-    return {"mid": 0, "up": -gw, "down": gw}[part] * 4 * CONV_C * 2

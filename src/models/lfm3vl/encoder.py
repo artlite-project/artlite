@@ -38,7 +38,8 @@ embeddings 0.0005: ``tests/lfm3vl``).
 """
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -70,6 +71,8 @@ from artlite.vision.vit import (
 )
 from artlite.vision.weights import Wt, cat, computed, eye, f32, take, values
 from artlite.vision.windows import KP, ONE, PIX
+
+from .conv import conv_ddr_bytes, conv_shift, conv_strip, conv_window, dw_masks, windows_of
 
 H, C, HD, HP, HEADS, KVH, FFN = 1024, 1280, 64, 80, 16, 8, 2560
 EPS = 1e-5
@@ -254,7 +257,7 @@ class Net:
             bd.written(gname)
             bd.defer({col: ColOps(drains=[MemTask([{"addr": g + 640 * p, "nwords": 5120,
                                                    "dims": [(4, 1), (5, 32), (32, 1440), (0, 4)], "iteration": (320, 4)}],
-                                                 repeat=4, ddr=(ga + W.conv_window(int(W.windows_of(nb, b, col, p)[0])),
+                                                 repeat=4, ddr=(ga + conv_window(int(windows_of(nb, b, col, p)[0])),
                                                                 20480, (640, 8, 2560, 1), (640, 4)))
                                          for p in range(2)]) for col in range(COLS)}, release=[(g, gbytes)])
             free(bd, n)
@@ -273,7 +276,7 @@ class Net:
             def fills(k: int, b: int = b, ca: int = ca, ma: int = ma, ops: list[DwConv] = ops) -> dict[int, ColOps]:
                 op, cols = ops[k], {}
                 for col in range(COLS):
-                    fl = [op.strip_fill(p, part, ga + W.conv_strip(nb, b, col, p, part, k), None if part == "mid" else part)
+                    fl = [op.strip_fill(p, part, ga + conv_strip(nb, b, col, p, part, k), None if part == "mid" else part)
                           for p in range(2) for part in ("mid", "up", "down")]
                     fl.append(MemTask([op.c_fill()], ddr=op.c_ddr(ca + col * 16 * L.ct_bytes(64), k)))
                     fl.append(MemTask([op.mask_fill()], ddr=(ma + col * DwConv.MASK_BYTES, DwConv.MASK_BYTES, None)))
@@ -341,7 +344,7 @@ class Encoder(W.WindowEncoder):
         """w: ``weights``; max_bands: the largest level; state: a restored device's, store: where the later programs are
         kept (``WindowEncoder``)."""
         self.kinds = w["kinds"]
-        self.gmax = W.conv_ddr_bytes(max_bands)
+        self.gmax = conv_ddr_bytes(max_bands)
         npu.alloc(f"{name}.g", self.gmax)  # (the conv input of the largest level, before any program)
         kvb = kv_bytes(level(max_bands), Keys("", joint=True, dense=True, kv_heads=KVH))
         self.net = Net(w, W.Names(name), 0)
@@ -393,7 +396,7 @@ class Encoder(W.WindowEncoder):
         rope = W.rope_table(ph, pw, HD, THETA, HP)
         out = {nm.attn(nb): att} | W.band_rows(lay, np.concatenate([rope] * (1 + lay.two)), f"{nm.p}.rope")
         for b in range(nb):
-            out[f"{nm.p}.cm.{b}"] = W.dw_masks(lay.gh, lay.gw, nb, b, lay.two).view(np.uint8).reshape(-1)
+            out[f"{nm.p}.cm.{b}"] = dw_masks(lay.gh, lay.gw, nb, b, lay.two).view(np.uint8).reshape(-1)
         return out
 
     def _keys(self, lay: W.Layout) -> Keys:
@@ -407,5 +410,34 @@ class Encoder(W.WindowEncoder):
         one, two = W.Layout(gh, gw), W.Layout(gh, gw, True)
         return two.nb < 2 * one.nb and two.nb <= self.max_bands and self._keys(two).attention(level(two.nb)).ng <= 32
 
+    def stream(self, items: Iterable[tuple[np.ndarray, bool]]) -> Iterator[np.ndarray]:
+        """``__call__`` of each (px, two) of ``items`` in turn (a generator's too: a video's pairs as its frames are
+        decoded), on a thread while the NPU runs one: the next one's inputs taken and computed, the last one's outputs
+        read into embeddings."""
+        def prep(it: Iterator[tuple[np.ndarray, bool]]) -> tuple | None:
+            x = next(it, None)
+            if x is None:
+                return None
+            px, two = x
+            lay = self.layout(px, two)
+            return px.ndim == 4 + two, lay, self.inputs(lay, px)
+        it = iter(items)
+        done = None
+        with ThreadPoolExecutor(1) as pool:
+            job = pool.submit(prep, it)
+            while (got := job.result()) is not None:
+                pair, lay, inputs = got
+                job = pool.submit(prep, it)
+                plan = self.schedule(lay.nb, pair)
+                for n, data in inputs.items():
+                    self.npu.write(n, data)
+                for i, at in plan:
+                    self.npu.run(self._transaction(lay.nb, i, at, lay, pair))
+                if done is not None:
+                    yield done.result()
+                done = pool.submit(self._merge, lay, self._outputs(lay))
+            if done is not None:
+                yield done.result()
+
     def shift(self, tag: object, lay: W.Layout) -> int:
-        return W.conv_shift(str(tag), lay.gw)
+        return conv_shift(str(tag), lay.gw)
