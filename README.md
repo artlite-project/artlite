@@ -89,8 +89,8 @@ All pages: [docs/](docs/README.md).
 | [MOSS-Image](docs/models/moss-image.md) | image generation, text in images |
 | [Stable Diffusion 1.5](docs/models/sd15.md) | image generation |
 
-Artlite loads GGUF files, Hugging Face checkpoints and ParoQuant checkpoints. The tested files of each model and the
-planned models are listed in [Models](docs/models/README.md).
+Artlite loads GGUF files, Hugging Face checkpoints and ParoQuant checkpoints. The tested files of each model are listed
+in [Models](docs/models/README.md).
 
 ## Performance
 

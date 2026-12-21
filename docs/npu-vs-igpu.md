@@ -1,7 +1,7 @@
 # Where the NPU fits
 
 In a Ryzen AI processor the CPU, the iGPU and the NPU share one memory bus and one power budget. Which work should
-run on the NPU rather than the iGPU is an open question; this page gives what is measured and what is left to try.
+run on the NPU rather than the iGPU is what this page measures.
 The measurements are on a Ryzen AI Max+ 395 (Strix Halo: 256-bit LPDDR5X-8000, 256 GB/s; Radeon 8060S iGPU), NPU
 power mode `default`.
 
@@ -155,19 +155,3 @@ A transcription is mostly decode (the language model writing the text), so the i
 1.0 s against 2.2 s) while the NPU takes two thirds of its energy (21 J against 32 J above idle) and a third of the
 CPU's. Live transcription is the NPU's case: each 0.96 s of audio keeps it busy ~170 ms (17% of the time) with 4% of
 a CPU core, the iGPU and the CPU left free ([LFM3-Audio](models/lfm3.md#lfm3-audio-2b-speech)).
-
-## Candidates to explore
-
-So the NPU can win where compute rather than DRAM bandwidth bounds the work, or where watts or a free GPU matter more
-than speed. Not tried yet, ranked by expected value per effort:
-
-| | candidate | why the NPU could win |
-|---|---|---|
-| 1 | Prefill on the NPU, decode on the iGPU | each device on its strength, overlapped in a server |
-| 2 | Multimodal encoders beyond the vision and speech encoders that run (Whisper, video) | ViT and conformer encoders are compute-bound |
-| 3 | Image generation (UNet, DiT) | many compute-bound steps |
-| 4 | Diffusion LLMs (parallel block decoding) | a block of tokens per weight pass turns decode into prefill |
-| 5 | Batched decode, parallel sampling | the NPU's spare compute in decode |
-| 6 | Extremely compressed models (1-bit, ternary) | few bytes per token; the iGPU may become bound by unpacking them |
-| 7 | Power-capped and smaller platforms | a 128-bit bus narrows the iGPU's decode lead to 1.25-1.44x (Krackan Point) |
-| 8 | An always-on second model beside the iGPU's | the GPU stays free; the two share only DRAM |

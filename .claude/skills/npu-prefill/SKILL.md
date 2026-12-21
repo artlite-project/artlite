@@ -256,16 +256,12 @@ movement, **aie-kernel-perf-optimization**.
   A layer whose V and down projections are Q6_K costs ~2.2 ms more than a Q4_K layer (planar GemmQd: one dequantizing
   core per column leaves 66 of 80 MAC columns, and 1024 tokens run as 1152), which is ~9% of the chunk.
 - Other chips: Krackan Point and Strix Point have the same array at the same clock, also with all 32 cores busy, and
-  Krackan has a faster DRAM path in every streaming and gather pattern (`artlite-probe`). However, on Krackan a write
-  of part of a 64-byte line (an LPDDR5 masked write, i.e. a read-modify-write in the DRAM) costs 4.7x as much as a
-  whole line (132 B rows: 15.6 GB/s, 128 B rows: 73.2 GB/s; on Halo 41.4 / 57.2 GB/s). The prefill writes whole lines:
-  planar packed passes write in whole-line windows (`lines`, with the previous pass's last columns carried in the C
-  object), gate/up writes its 32-output parts two per C object (576 B rows), and output projections write at `d_pitch`
-  in whole lines; a layout leaves room for the last window (`PlanarPlan.line_pitches`). Count partial lines from the
-  dispatched shim BDs' row starts and ends: per 1024-token chunk, the 1B and 8B write none, Gemma writes none, and the
-  27B writes 8.2 M (its gdn_in's 96-column windows do not fit in L1). Windows maps the NPU's memory in 4 KB pages, so
-  every DMA row on a separate page costs a translation (~50 M rows/s in total). The prefill's short rows (128-576 B at
-  strides of several KB) pay this cost; longer contiguous rows would avoid it.
+  Krackan has a faster DRAM path in every streaming and gather pattern (`artlite-probe`). Two costs that Halo hides are
+  writes of parts of 64-byte lines (Krackan) and rows on separate 4 KB pages (Windows): aie-kernel-perf-optimization
+  `reference/data-movement.md`, "DDR writes of partial lines" and "a row per page". The prefill writes whole lines, and
+  a layout leaves room for the last window (`PlanarPlan.line_pitches`). Count partial lines from the dispatched shim
+  BDs' row starts and ends: per 1024-token chunk, the 1B and 8B write none, Gemma writes none, and the 27B writes 8.2 M
+  (its gdn_in's 96-column windows do not fit in L1).
 - Platform throttles: a Krackan Point laptop asserts PROCHOT (the whole SoC drops to its lowest clocks) within about a
   millisecond of each GEMM that runs its MMULs at 35-51% of their peak while it streams weights (the Q4_K GEMMs become
   2.3x slower), on any power source. MMULs alone at that duty, DMA alone at 97 GB/s, the Q6_K GEMMs (29-33%), the

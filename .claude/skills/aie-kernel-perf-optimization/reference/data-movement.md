@@ -29,6 +29,13 @@ II.
 | a row per page | the NPU translates every page a DMA row touches. Rows on separate pages (stride >= 4 KB) run at ~45-60 M rows/s in total on Windows, which maps system memory for the NPU in 4 KB pages: the skewed 256 B gather reaches 14-16 GB/s, and 128 B write rows 5-6 GB/s (Halo with transparent huge pages off: 95-170 M rows/s, 29.3 / 12.2 GB/s). Linux host buffers of 2 MB and larger use 2 MB pages (`Device.alloc_host_buffer`); a streaming read over 4 KB pages loses little (Windows Krackan: 81 vs. 97 GB/s read). Rows sharing a page are free once its translation is cached (one cache shared by all channels: 512-1024 pages on Halo), but back-to-back row writes to an uncached page each pay a translation miss (8 rows of 128 B per page: 406 M rows/s read, 251 M rows/s written; revisiting 8 pages per channel: 433 / 434 M rows/s; `artlite-probe --pages`) |
 | BD fields | 64 B bursts lose 16%, bursts >= 128 B run at the full rate; AxCACHE 0 halves the rate (Artlite uses 512 B bursts and AxCACHE 2) |
 
+Pages beyond that row: rows 64 KB apart (each row's page-table entry on another line of the page table) cost more than
+rows 4 KB apart (95 vs. 146 M 128-byte write rows/s on Halo with 4 KB pages). A 1024-token Llama 3.2 1B Q4_K_M prefill
+chunk visits 7.5 M pages: GEMM outputs 3.1 M, weights 1.9 M, the norms' and attention preps' reads 1.1 M, GEMM inputs
+0.6 M, gate/up and the other outputs 0.7 M. The prefill's short rows (128-576 B at strides of several KB) pay this
+cost, most of its gap on Windows; longer contiguous rows would avoid it. 2 MB pages from the Windows driver are
+requested in amd/xdna-driver#1817.
+
 On Strix Halo, all shims' DDR traffic goes through a single port to the Infinity Fabric at 32 B per array cycle (31.7 B
 measured at 800, 1267 and 1810 MHz). The limit is not the fabric or memory clocks, not address translation (a stream
 runs at the same rate on 4 KB and 2 MB pages; for rows on separate pages, see above), and not latency. Gathers of rows
