@@ -66,7 +66,7 @@ class MtpDrafting:
         hidden), ``QwenDraft.h_width``)."""
         m = self.model
         if m.cfg.hc:
-            return m.overlay.hc.streams(m.overlay._last_s)[:n].reshape(n, -1)
+            return m.overlay.hc.streams(m.overlay.last_s)[:n].reshape(n, -1)
         if m._rounds is not None:
             return m._normed(m._hid[:n].copy())
         return m._normed(np.stack([m.overlay.hidden(-1, s) for s in range(n)]))

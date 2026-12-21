@@ -243,7 +243,7 @@ class NpuQwen(OverlayModel):
                                          dflash=self.dflash, precise=readout, pack=readout))
         self._open()
         gguf.release()
-        self._w_out = None if cfg.hc else self.overlay._f32("output_norm.weight")  # (hyper-connections: the head's mixer)
+        self._w_out = None if cfg.hc else self.overlay.f32("output_norm.weight")  # (hyper-connections: in head_mix)
         self.position = 0
         self._open_lanes()
 
@@ -551,7 +551,7 @@ class NpuQwen(OverlayModel):
         M-RoPE rows first (text from ``rope_next``); it commits no GDN state (``_kept`` accepts its kept tokens)."""
         p, n = self.position, len(tokens)
         if p + n <= self.capacity:
-            self.overlay._ropes[self.seq][p:p + n] = self.rope_next + np.arange(n)[:, None]
+            self.overlay.ropes[self.seq][p:p + n] = self.rope_next + np.arange(n)[:, None]
         out = self._joined(tokens)
         self.rope_next += self._round.n
         return out

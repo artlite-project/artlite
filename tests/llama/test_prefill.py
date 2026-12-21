@@ -396,7 +396,7 @@ def test_prefill_sequences() -> None:
 
     prompt(0, 0)
     prompt(1, 1)
-    assert all(0 in ov._vrings[s].from_prefill for s in range(2)), "both sequences' caches as their prefills left them"
+    assert all(0 in ov.vrings[s].from_prefill for s in range(2)), "both sequences' caches as their prefills left them"
     pos = list(NP)
     ov.select(0)
     for _ in range(3):  # (sequence 0 alone: its rings hold its open record from here on)

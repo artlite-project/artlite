@@ -120,7 +120,7 @@ take the same objects, so one shim (``BC_COL``) reads them once for all (a fill 
 every column's X consumers, on the channels the X objects of a column (residual slices, a model core's objects) reach from their
 memtile, packet-switched past it too. Their flows share receivers, which the router refuses (arbiters held across
 switchboxes): they never overlap here, each broadcast comes after a sync on the drains of what ran before. Only a step's first
-phase comes after local objects with no drains in between: its inputs stay per column (``ModelOverlay._inputs``).
+phase comes after local objects with no drains in between: its inputs stay per column (``ModelOverlay.input_fills``).
 
 Rotated inputs (``rot``: a PARO checkpoint's linears, ``artlite.paro``): a linear's input x is rotated per group of 128
 channels (``paro.TanForm``: its storage order is the tiles' K order) before the GEMV, and each column rotates only what

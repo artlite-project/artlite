@@ -74,7 +74,7 @@ def kc_group(n_kc: int, xp: int, kc: int) -> int:
 
 
 
-def _pack_tiles(out: np.ndarray, blocks: list[tuple], **kw: Any) -> None:
+def pack_tiles(out: np.ndarray, blocks: list[tuple], **kw: Any) -> None:
     """``_native.pack_tiles`` with the IQ1_S grid's masks where a block is of IQ1_S tiles (``formats.iq1``'s MK)."""
     masks = iq1.grid_masks() if any(b[0] == "IQ1_S" for b in blocks) else None
     _native.pack_tiles(out, blocks, iq1_masks=masks, **kw)
@@ -523,6 +523,9 @@ class TileImage:
     def region(self, layer: int, name: str) -> Region:
         return self._index[(layer, name)]
 
+    def has_region(self, layer: int, name: str) -> bool:
+        return (layer, name) in self._index
+
     def formats(self) -> set[str]:
         """The tile formats of the image's blocks (a split block's both)."""
         return {f for r in self.regions + self.slabs for b in r.blocks for f in b.formats}
@@ -579,10 +582,10 @@ class TileImage:
         rest = [x for x in blocks if not _member(x, own) and not _member(x, paro)]
         made = [x for x in rest if any(self._computed(t) for t in x[1].tensors)]
         mapped = [x for x in rest if not _member(x, made)]
-        _pack_tiles(out, [x for r, b in mapped for x in self._native_blocks(r, b)], threads=threads,
+        pack_tiles(out, [x for r, b in mapped for x in self._native_blocks(r, b)], threads=threads,
                     files=self.gguf.files)
         if own:
-            _pack_tiles(out, [x for r, b in own for x in self._native_blocks(r, b)], threads=threads)
+            pack_tiles(out, [x for r, b in own for x in self._native_blocks(r, b)], threads=threads)
         i = 0
         while i < len(made):  # (a batch: blocks until their computed tensors reach COMPUTED_BYTES)
             names: list[str] = []
@@ -592,7 +595,7 @@ class TileImage:
                 j += 1
             self._own.update({t: self.gguf.tensor(t) for t in names})
             try:
-                _pack_tiles(out, [x for r, b in made[i:j] for x in self._native_blocks(r, b)], threads=threads,
+                pack_tiles(out, [x for r, b in made[i:j] for x in self._native_blocks(r, b)], threads=threads,
                             files=self.gguf.files)
             finally:
                 for t in names:
@@ -604,7 +607,7 @@ class TileImage:
             # file's pages they were read from given back)
             names = [t for t in b.tensors if t not in self._own]
             self._own.update({t: self.paro_rows(t) for t in names})
-            _pack_tiles(out, self._native_blocks(r, b), threads=threads)
+            pack_tiles(out, self._native_blocks(r, b), threads=threads)
             for t in names:
                 del self._own[t]
                 self.gguf.release(t)
@@ -670,7 +673,7 @@ class TileImage:
         blk[11] = rows.reshape(1, -1)
         if r.half:
             blk[14] = r.tile(r.rt0[b.name] + lo, 0)
-        _pack_tiles(out, [tuple(blk)], threads=1)
+        pack_tiles(out, [tuple(blk)], threads=1)
 
 
 # ----------------------------------------------------------------------

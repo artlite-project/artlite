@@ -492,6 +492,7 @@ class MtpView:
     def region(self, layer: int, name: str) -> Region:
         return self._index[(layer, name)]
 
+    has_region = TileImage.has_region
     gu_rows = TileImage.gu_rows
     formats = TileImage.formats
     split = TileImage.split

@@ -118,4 +118,4 @@ class ConvHandoff:
                         gobj[a:a + 64 * (p % 8)] = 0
         dev.flush(ov.gobj_buf())
         cur.conv_in_ghdr = False
-        ov._once(t0)
+        ov.note_once(t0)

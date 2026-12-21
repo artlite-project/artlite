@@ -286,9 +286,9 @@ class DFlashPrefill(DrafterPrefill):
         fnr = dev.view("FNR")
         fnr[:n] = np.ones(self.H, bfloat16).view(np.uint8)
         for L in range(d.cfg.layers):
-            w = d._f32(f"blk.{L}.attn_k_norm.weight")
+            w = d.f32(f"blk.{L}.attn_k_norm.weight")
             fnr[n + L * 8 * 4 * HD:][:w.nbytes] = w.view(np.uint8)
-        w = d._f32("enc.output_norm.weight").astype(bfloat16).view(np.uint8)
+        w = d.f32("enc.output_norm.weight").astype(bfloat16).view(np.uint8)
         fnr[n + d.cfg.layers * 8 * 4 * HD:][:w.size] = w
         dev.flush("FNR")
 

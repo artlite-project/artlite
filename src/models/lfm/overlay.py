@@ -156,7 +156,7 @@ class LfmOverlay(AttentionOverlay):
         """Byte offsets in ACT and KV; the headers' chain (each one's v and r sources)."""
         H = self.H
         self._layout = dict.fromkeys(("ACT", "KV"), 0)
-        take = self._take
+        take = self.take
         self.toks = (take("ACT", len(KINDS) * SLOTS * XB),)
         self.loadr = take("ACT", COLS * SLOTS * XB)
         for L, name in self.phases():
@@ -253,7 +253,7 @@ class LfmOverlay(AttentionOverlay):
                 self._vout(seq, st, phase, c)
             elif name == "gate_up":
                 ffn = self.cfg.intermediate_size // COLS
-                self._values_to(seq, c, (L, "down"), e0=ffn * c, n=ffn, S=S)
+                self.values_to(seq, c, (L, "down"), e0=ffn * c, n=ffn, S=S)
             elif name == "lm":
                 self._logits_out(seq, c, S)
 
@@ -270,7 +270,7 @@ class LfmOverlay(AttentionOverlay):
         The weights of the GEMV phases after it go first (A streams them while the operator cores run the conv)."""
         dev, S = self.dev, st.S
         if weights:
-            self._weight_run(seq, weights)
+            self.weight_run(seq, weights)
         seq.sync()  # (the in phase's rows in the rows objects)
         out, sp, rb = self.inp[(L, "out")][0], packed_slots(S), CV.region_bytes()
         for u, (a, n) in enumerate(st.subs[1]):
@@ -471,7 +471,7 @@ class LfmOverlay(AttentionOverlay):
         v and its partial sums there, its header r): v, r (bf16 values as fp32) and v's sum of squares (the columns'
         partial sums, fp32: the header's 1 / rms(v)). Its update r + v / rms(v) w_post, output-normed, is the LM head's
         input (``models.lfm.lfm.NpuLfm.audio_step``)."""
-        rg, sp = self.inp[(-1, "lm")][0], packed_slots(self._last_s)
+        rg, sp = self.inp[(-1, "lm")][0], packed_slots(self.last_s)
         o = rg.off + XB
         self.dev.fetch("ACT", o, XPAY + 4 * sp * self.H)
         act = self.dev.view("ACT")

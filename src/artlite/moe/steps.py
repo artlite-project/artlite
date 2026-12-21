@@ -70,10 +70,10 @@ class MoeOverlay(Protocol):
     """What the transfers take of a model's decode overlay (``decode.model.ModelOverlay``): its device, hidden size,
     config (``n_experts``, ``shared_ffn``), image, its design's slots, the buffers per MoE layer (``xch``: its route
     objects, by layer: the MoE layers; ``cp``: per column its routing's objects and expert object; ``part``: the
-    combine's objects, ``part_col`` bytes per column), the phases' input regions (``inp``) and its fills (``_weights``: a
-    region-major image's A fills of a phase, ``_inputs``, ``_values_to``, ``_weight_run``; ``_sp``: a phase's slots per
-    input k block); ``expert_pool``: its expert pool (``moe.pool``; None: every expert resident), whose steps are cut
-    after each MoE layer's routing."""
+    combine's objects, ``part_col`` bytes per column), the phases' input regions (``inp``) and its fills
+    (``phase_weights``: a region-major image's A fills of a phase, ``input_fills``, ``values_to``, ``weight_run``;
+    ``sp``: a phase's slots per input k block); ``expert_pool``: its expert pool (``moe.pool``; None: every expert
+    resident), whose steps are cut after each MoE layer's routing."""
 
     dev: Any
     H: int
@@ -87,16 +87,16 @@ class MoeOverlay(Protocol):
     inp: dict
     expert_pool: Any
 
-    def _weights(self, seq: Sequence, phase: tuple[int, str], gi: int) -> None: ...
+    def phase_weights(self, seq: Sequence, phase: tuple[int, str], gi: int) -> None: ...
 
-    def _inputs(self, seq: Sequence, rg: Any, S: int, phase: tuple[int, str] | None = None) -> None: ...
+    def input_fills(self, seq: Sequence, rg: Any, S: int, phase: tuple[int, str] | None = None) -> None: ...
 
-    def _values_to(self, seq: Sequence, c: int, phase: tuple[int, str], *, e0: int, n: int, S: int,
+    def values_to(self, seq: Sequence, c: int, phase: tuple[int, str], *, e0: int, n: int, S: int,
                    whole: bool = False) -> None: ...
 
-    def _sp(self, S: int, phase: tuple[int, str] | None = None) -> int: ...
+    def sp(self, S: int, phase: tuple[int, str] | None = None) -> int: ...
 
-    def _weight_run(self, seq: Sequence, phases: list[tuple[int, str]]) -> None: ...
+    def weight_run(self, seq: Sequence, phases: list[tuple[int, str]]) -> None: ...
 
 
 class MoeRot(Protocol):
@@ -121,15 +121,14 @@ class MoeTransfers:
     def __init__(self, ov: MoeOverlay):
         self.ov = ov
 
-    def meta_writes(self, S: int) -> list[tuple[int, np.ndarray]]:
-        """Per layer its route object's and expert objects' templates, the combine's."""
+    def meta_writes(self, S: int, *, rot: MoeRot | None = None) -> list[tuple[int, np.ndarray]]:
+        """Per layer its route object's and expert objects' templates, the combine's (``rot``: rotated experts')."""
         ov = self.ov
         out = []
-        rot = getattr(ov, "comb", None)  # (rotated experts: per layer its combine's metadata, ``MoeRot``)
         cpb = cp_bytes(ov.SLOTS)
         for L in ov.xch:  # (the MoE layers)
             gu, dn = ov.image.region(L, "exp_gu"), ov.image.region(L, "exp_down")
-            hr = int((L, "exp_rot") in ov.image._index)  # (a half's rotation object after its gate / up tiles)
+            hr = int(ov.image.has_region(L, "exp_rot"))  # (a half's rotation object after its gate / up tiles)
             m = np.zeros(META, np.int32)
             m[M_FLAGS], m[M_NS] = F_MAIN | F_ROUTE, S
             a = ov.dev.address("W", gu.offset)
@@ -147,7 +146,7 @@ class MoeTransfers:
             for c in range(COLS):  # (the expert object's payload: the gate / up and down templates)
                 out.append((ov.cp[L] + c * (cpb + XB) + cpb, tpl))
             if rot is not None:
-                out += [(rot[L] + c * XB, ov.comb_meta(L, S).view(np.uint8)) for c in range(COLS)]
+                out += [(rot.comb[L] + c * XB, rot.comb_meta(L, S).view(np.uint8)) for c in range(COLS)]
         if rot is None:
             m = np.zeros(META, np.int32)
             m[M_FLAGS], m[M_NS], m[M_NX] = F_MAIN | F_COMB, S, 2 * S
@@ -178,15 +177,15 @@ class MoeTransfers:
         dev, h8, hs = ov.dev, ov.H // COLS, ov.cfg.shared_ffn // COLS  # (hs: the shared expert's h of a column)
         assert ov.image.kc in (ov.cfg.shared_ffn, 2 * ov.cfg.shared_ffn), ov.cfg.shared_ffn
         cpb, s8, nr = cp_bytes(ov.SLOTS), ov.SLOTS == 8, self.route_objects(S)
-        ov._weights(seq, (L, "moe_in"), 0)
+        ov.phase_weights(seq, (L, "moe_in"), 0)
         seq.sync()
         if rot is not None:
             rot.moe_in_fill(seq, st, L)
         else:
-            ov._inputs(seq, ov.inp[(L, "moe_in")][0], S)
+            ov.input_fills(seq, ov.inp[(L, "moe_in")][0], S)
         for c in range(COLS):  # (per slot: the shared expert's h, then the router's 32 logits (fp32); a route object per 4
             # slots)
-            ov._values_to(seq, c, (L, "sdown"), e0=hs * c, n=hs, S=S)
+            ov.values_to(seq, c, (L, "sdown"), e0=hs * c, n=hs, S=S)
             for h in range(nr):
                 n = min(S - 4 * h, 4) if s8 else S
                 seq.drain("C", c, dev.address("ACT", ov.xch[L] + h * XB + 4 * META + 128 * c), n * 128, (32, n, 256, 32))
@@ -212,15 +211,15 @@ class MoeTransfers:
                 MR.control_route(seq.txn, c)
                 seq.txn.write32(txn.tile_address(c, 0, txn.SHIM_LOCK0 + 16 * MR.LOCK_CP), 1)
                 seq.txn.write32(txn.tile_address(c, 0, txn.SHIM_LOCK0 + 16 * MR.LOCK_DONE), 0)
-            ov._weight_run(seq, [(L, "sdown")])
+            ov.weight_run(seq, [(L, "sdown")])
             for c in range(COLS):
                 cp = ov.cp[L] + c * (cpb + XB)
                 seq.fill("X", c, dev.address("ACT", cp), 4 * MR.PACKET_WORDS, packet=False, acquire=(MR.LOCK_CP, 1))
                 seq.device_task(c)
-        ov._weights(seq, (L, "sdown"), 0)
+        ov.phase_weights(seq, (L, "sdown"), 0)
         rg = ov.inp[(L, "sdown")][0]
         if 2 * ov.cfg.shared_ffn == ov.image.kc:  # (its x [h | h]: h's input objects twice)
-            nh = 2 * ov._sp(S, (L, "sdown")) * ov.cfg.shared_ffn  # (h's bytes)
+            nh = 2 * ov.sp(S, (L, "sdown")) * ov.cfg.shared_ffn  # (h's bytes)
             for c in range(COLS):
                 if nh % XPAY == 0:  # (the metadata object and h's objects, then h's objects again)
                     seq.fill("X", c, dev.address("ACT", rg.off), XB + nh // XPAY * XB, DIMS_OBJ)
@@ -231,7 +230,7 @@ class MoeTransfers:
                 seq.fill("X", c, dev.address("ACT", rg.off), 2 * XB - XPAY)
                 seq.fill("X", c, dev.address("ACT", rg.off + XB), nh, repeat=XPAY // nh)
         else:
-            ov._inputs(seq, rg, S, (L, "sdown"))
+            ov.input_fills(seq, rg, S, (L, "sdown"))
         seq.sync()
         for c in range(COLS):  # (the expert object; 8 slots: then the second control task, after the first chain)
             cp = ov.cp[L] + c * (cpb + XB)
@@ -247,7 +246,7 @@ class MoeTransfers:
         if rot is not None:
             rot.comb_rotations(seq, L)
         if run:
-            ov._weight_run(seq, run)
+            ov.weight_run(seq, run)
             # (its tasks queued behind the experts' without a wait: a wait for one of them would hold the transaction
             # until a later phase consumed it, before the drains and the combine's fills that phase waits for)
             if any(seq.array_tasks(c) < 1 + s8 for c in range(COLS)):
@@ -271,5 +270,5 @@ class MoeTransfers:
         for c in range(COLS):
             if rot is not None:
                 rot.comb_out(seq, c, L, S)
-            elif to is not None:  # (8 slots: the residual as x lies, ``_values_to``'s whole)
-                ov._values_to(seq, c, to, e0=h8 * c, n=h8, S=S, whole=s8)
+            elif to is not None:  # (8 slots: the residual as x lies, ``values_to``'s whole)
+                ov.values_to(seq, c, to, e0=h8 * c, n=h8, S=S, whole=s8)

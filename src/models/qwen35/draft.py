@@ -164,7 +164,7 @@ class QwenDraft(QwenOverlay):
         self.head_screen: Screen | None = None
         if planed:
             same = gguf is target.gguf and target.image.lm == lm and target.screen.n >= cfg.vocab_size
-            norm = None if cfg.hc else self._f32(f"blk.{self.L}.nextn.shared_head_norm.weight")
+            norm = None if cfg.hc else self.f32(f"blk.{self.L}.nextn.shared_head_norm.weight")
             self.head_screen = target.screen if same else Screen(
                 gguf, lm, norm, cfg.rms_norm_eps, cfg.vocab_size)  # (hyper-connections: the head's mixer is its norm)
         target.followers.append(self)  # (its cache of each of the model's sequences: selected with the model's)
@@ -187,7 +187,7 @@ class QwenDraft(QwenOverlay):
         return (L, "eh") if L == self.L and not self.cfg.hc else super()._input(L)
 
     def _head(self, seq: Sequence, S: int) -> None:
-        self._phase(seq, (self.L, "eh"), S, (self.L, "attn_in"))
+        self.gemv_phase(seq, (self.L, "eh"), S, (self.L, "attn_in"))
 
     def _eh(self, r: int) -> tuple[int, str]:
         """(hyper-connections) The input of row r's hnorm half (``_plan``)."""
@@ -237,26 +237,26 @@ class QwenDraft(QwenOverlay):
         for r in range(S):
             tiles(h)
             for rg in self.inp[self._eh(r)]:
-                self._inputs(seq, rg, hc.hc, self._eh(r))
+                self.input_fills(seq, rg, hc.hc, self._eh(r))
             for c in range(COLS):  # (C objects (j, stream t) of 32 rows: rows 32 j .. of stream t, k blocks 4 j ..)
                 x = dev.address("ACT", hc.hcx[hc.nc % len(hc.hcx)] + c * hc.col)
                 if S == 1:
                     seq.drain("C", c, x, 512, (8, 4, 32, 8), 8, (128, 8))
                 else:
                     seq.drain("C", c, x + 32 * r, 512, (8, 4, 32, 2 * XPAY // 4), 8, (128, 8))
-        self._weight_run(seq, run[1:2])
+        self.weight_run(seq, run[1:2])
         seq.sync()
         hc.combine(seq, S, first=True)
         tiles(e)
         for rg in self.inp[(L, "eh")]:
-            self._inputs(seq, rg, S, (L, "eh"))
-        self._weight_run(seq, run[1:2])
+            self.input_fills(seq, rg, S, (L, "eh"))
+        self.weight_run(seq, run[1:2])
         seq.sync()
         hc.combine(seq, S, inj=hc.inj0)
-        self._weight_run(seq, run[2:])
+        self.weight_run(seq, run[2:])
 
-    def _f32(self, name: str) -> np.ndarray:
-        return super()._f32(f"blk.{self.L}.nextn.shared_head_norm.weight" if name == "output_norm.weight" else name)
+    def f32(self, name: str) -> np.ndarray:
+        return super().f32(f"blk.{self.L}.nextn.shared_head_norm.weight" if name == "output_norm.weight" else name)
 
     @property
     def h_width(self) -> int:
@@ -272,7 +272,7 @@ class QwenDraft(QwenOverlay):
         def norm(x: np.ndarray, w: str) -> np.ndarray:
             x = np.asarray(x, np.float32)
             r = 1 / np.sqrt((x * x).mean(-1, keepdims=True, dtype=np.float32) + np.float32(eps))
-            return x * r * self._f32(b + w)
+            return x * r * self.f32(b + w)
 
         e, hn = norm(emb, "enorm.weight"), norm(h, "hnorm.weight")
         if self.cfg.hc:
@@ -299,18 +299,19 @@ class QwenDraft(QwenOverlay):
             return self._run(S, position, logits)
         self._write_loadr(np.zeros((S, self.H), np.float32))
         for rg in self.inp[(self.L, "eh")]:
-            self._write_input(rg, interleave(x[:, rg.k0:rg.k0 + rg.K], self._sp(S, (self.L, "eh"))).view(np.uint8).reshape(-1))
+            xs = interleave(x[:, rg.k0:rg.k0 + rg.K], self.sp(S, (self.L, "eh")))
+            self._write_input(rg, xs.view(np.uint8).reshape(-1))
         return self._run(S, position, logits)
 
     def hidden_state(self, slot: int = 0) -> np.ndarray:
         """The next draft's h of a slot of the last step (``h_width``,) fp32: its residual before the head, normed by
         shared_head_norm (hyper-connections: the residual's streams after the step's last combine)."""
         if self.cfg.hc:
-            return self.hc.streams(self._last_s)[slot].reshape(-1)
+            return self.hc.streams(self.last_s)[slot].reshape(-1)
         x = self.hidden(-1, slot)
         eps = np.float32(self.cfg.rms_norm_eps)
         r = 1 / np.sqrt((x * x).mean(dtype=np.float32) + eps)
-        return x * r * self._f32(f"blk.{self.L}.nextn.shared_head_norm.weight")
+        return x * r * self.f32(f"blk.{self.L}.nextn.shared_head_norm.weight")
 
     def head_input(self, slot: int = 0) -> np.ndarray:
         """The head's input of a slot of the last step (hidden,) fp32: ``hidden_state`` (hyper-connections: its head

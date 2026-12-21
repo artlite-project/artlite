@@ -441,7 +441,7 @@ class Rounds:
         """A dispatch failed: the rings of the sequences it ran claim rows that may not exist; every waiting request
         fails with it, and every lane's later calls until it starts over (``recover``)."""
         for s in seqs:
-            self.overlay._vrings[s].clear()
+            self.overlay.vrings[s].clear()
         self._failure, self._down = error, set(range(self.overlay.sequences))
         self._failures += 1
         for r in self._pending.values():

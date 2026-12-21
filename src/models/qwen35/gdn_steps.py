@@ -89,10 +89,10 @@ class GdnTransfers:
                 ov.paro_phase(seq, st, (L, name))
             return
         for gi, rg in enumerate(ov.inp[(L, "gdn_in")]):  # (16 slots: K groups of 2048)
-            ov._weights(seq, (L, "gdn_in"), gi)
+            ov.phase_weights(seq, (L, "gdn_in"), gi)
             if gi == 0:
                 seq.sync()
-            ov._inputs(seq, rg, S, (L, "gdn_in"))
+            ov.input_fills(seq, rg, S, (L, "gdn_in"))
 
     def _token(self, seq: Sequence, L: int, S: int, st: Step | None = None) -> None:
         """The token-by-token core: its objects whole, the conv q / k and K objects, then per pair of v heads."""
@@ -353,15 +353,15 @@ class GdnTransfers:
         the second reads and writes back."""
         ov = self.ov
         two = ov.sequences == 1 and len(parts) == 2
-        gb = [ov._curs[q.seq].gb for q in parts]
-        key = (two, tuple((q.seq, q.n, ov._curs[q.seq].half(q.position), g) for q, g in zip(parts, gb, strict=True)))
+        gb = [ov.cursors[q.seq].gb for q in parts]
+        key = (two, tuple((q.seq, q.n, ov.cursors[q.seq].half(q.position), g) for q, g in zip(parts, gb, strict=True)))
         if st.chained == key or not st.chains:
             return
         (t, lines), dev = self.chain_table(st), ov.dev
         at, u, kind, off = t.T
         n = np.array([q.n for q in parts], np.int64)
         a = np.cumsum(n) - n
-        curs = [ov._curs[q.seq] for q in parts]
+        curs = [ov.cursors[q.seq] for q in parts]
         half = np.array([c.half(q.position) for c, q in zip(curs, parts, strict=True)], np.int64)
         nxt = np.array([(h + 1) % c.nh for h, c in zip(half, curs, strict=True)], np.int64)
 
@@ -381,7 +381,7 @@ class GdnTransfers:
              wr[u] + off],
             rd[u] + off)
         nbytes = np.where(kind == ChainBD.ROWS, n[u] * 2 * C_LEN, st.tr.words[at].astype(np.int64) * 4)
-        ov._bd_words(st.tr.words, at, addr, nbytes)
+        ov.bd_words(st.tr.words, at, addr, nbytes)
         st.tr.flush_lines(lines)
         st.chained = key
 
@@ -406,7 +406,7 @@ class GdnTransfers:
         hdr = np.array([(ov.gobj[L] + c * ov.gcol) // 4 for L in ov.gobj for c in range(COLS)], np.int64)
         two = ov.sequences == 1 and len(parts) == 2  # (16 slots: the second part continues the first, ``patch_chains``)
         for u, q in enumerate(parts):
-            cur = ov._curs[q.seq]
+            cur = ov.cursors[q.seq]
             name = ov.gobj_buf(cur.gb if u == 0 else 1 - cur.gb) if ov.sequences == 1 else ov.seq_name("GOBJ", q.seq)
             g32 = ov.dev.view(name, own=True).view(np.int32)
             ns = q.n if len(parts) == 1 else max(q.n, 8 - q.position % 8)
@@ -425,7 +425,7 @@ class GdnTransfers:
         if st.table is None:
             st.table = PanelTable.of(st.panels)
         t = st.table
-        ov._bd_words(st.tr.words, t.at, ov.dev.address("GSTATE") + t.offset + np.where(t.drain, 1 - h, h) * ov.ghalf,
+        ov.bd_words(st.tr.words, t.at, ov.dev.address("GSTATE") + t.offset + np.where(t.drain, 1 - h, h) * ov.ghalf,
                      t.nbytes)
         st.tr.flush_lines(t.lines)
         st.half = h

@@ -166,7 +166,7 @@ class FlintOverlay(AttentionOverlay):
     def _plan(self) -> None:
         """Byte offsets in ACT and KV."""
         self._layout = dict.fromkeys(("ACT", "KV"), 0)
-        take = self._take
+        take = self.take
         self.toks = (take("ACT", len(KINDS) * SLOTS * XB),)
         self.loadr = take("ACT", COLS * SLOTS * XB)
         for L, name in self.phases():
@@ -234,7 +234,7 @@ class FlintOverlay(AttentionOverlay):
         """(and per MoE layer its route object's and expert objects' templates, the combine's)"""
         return super()._meta_writes(S) + self.moe_steps.meta_writes(S)
 
-    def _weights(self, seq: Sequence, phase: tuple[int, str], gi: int) -> None:
+    def phase_weights(self, seq: Sequence, phase: tuple[int, str], gi: int) -> None:
         """(``moe.steps``: a column-major image's tiles come with the runs)"""
 
     def _begin(self, seq: Sequence) -> None:
@@ -266,11 +266,11 @@ class FlintOverlay(AttentionOverlay):
                 seq.drain("C", c, dev.address("ACT", reg + SLOTS * XB + 2 * half * j), S * 2 * 2 * C_LEN,
                           (C_LEN // 2, S, XB // 4, self.hd // 2))
             elif name == "o":
-                self._values_to(seq, c, (L, "moe_in" if self.cfg.moe_layer(L) else "gate_up"), e0=h8 * c, n=h8, S=S)
+                self.values_to(seq, c, (L, "moe_in" if self.cfg.moe_layer(L) else "gate_up"), e0=h8 * c, n=h8, S=S)
             elif name == "gate_up":
-                self._values_to(seq, c, (L, "down"), e0=ffn * c, n=ffn, S=S)
+                self.values_to(seq, c, (L, "down"), e0=ffn * c, n=ffn, S=S)
             elif name == "down":
-                self._values_to(seq, c, self._next(L), e0=h8 * c, n=h8, S=S)
+                self.values_to(seq, c, self._next(L), e0=h8 * c, n=h8, S=S)
             else:
                 self._logits_out(seq, c, S)
 

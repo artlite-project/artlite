@@ -178,7 +178,7 @@ class LlamaOverlay(RotatedOverlay, AttentionOverlay):
     def _plan(self) -> None:
         """Byte offsets in ACT and KV."""
         self._layout = dict.fromkeys(("ACT", "KV"), 0)
-        take = self._take
+        take = self.take
         # (token t: of the sub-step from slot t on; two copies, one per transaction buffer: ``AHEAD``)
         self.toks = (take("ACT", SLOTS * XB), take("ACT", SLOTS * XB))
         self.loadr = take("ACT", COLS * SLOTS * XB)
@@ -251,7 +251,7 @@ class LlamaOverlay(RotatedOverlay, AttentionOverlay):
             elif name == "down" and nxt is not None:
                 self.emit_copies(seq, c, S, [(nxt, n) for n in "qkv"])
             elif name == "down":
-                self._values_to(seq, c, (-1, "lm"), e0=self.H // COLS * c, n=self.H // COLS, S=S)
+                self.values_to(seq, c, (-1, "lm"), e0=self.H // COLS * c, n=self.H // COLS, S=S)
             else:
                 self._logits_out(seq, c, S)
 
@@ -289,13 +289,13 @@ class LlamaOverlay(RotatedOverlay, AttentionOverlay):
                 seq.drain("C", c, dev.address("ACT", reg + SLOTS * XB + 4 * META), S * 4 * self.hd,
                           (C_LEN // 2, S, XB // 4, C_LEN // 2))
             elif name == "o":
-                self._values_to(seq, c, (L, "gate_up"), e0=h8 * c, n=h8, S=S)
+                self.values_to(seq, c, (L, "gate_up"), e0=h8 * c, n=h8, S=S)
             elif name == "gate_up":
-                self._values_to(seq, c, (L, "down"), e0=ffn * c, n=ffn, S=S)
+                self.values_to(seq, c, (L, "down"), e0=ffn * c, n=ffn, S=S)
             elif name == "down":
                 i = self.layers.index(L)
                 nxt = (self.layers[i + 1], "qkv") if i + 1 < len(self.layers) else (-1, "lm")
-                self._values_to(seq, c, nxt, e0=h8 * c, n=h8, S=S)
+                self.values_to(seq, c, nxt, e0=h8 * c, n=h8, S=S)
             else:
                 self._logits_out(seq, c, S)
 

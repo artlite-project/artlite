@@ -145,7 +145,7 @@ class DSparkOverlay(SparkOverlay):
             return F_NORM | F_RESID | (F_EMITR if L == len(self.cfg.taps) - 1 else 0)
         return FLAGS[name]
 
-    def _sp(self, S: int, phase: tuple[int, str] | None = None) -> int:
+    def sp(self, S: int, phase: tuple[int, str] | None = None) -> int:
         """(o's: the attention's rows of whole octets)"""
         return self.SLOTS if phase is not None and phase[1] in ("attn_out", "sink") else packed_slots(S)
 
@@ -153,13 +153,13 @@ class DSparkOverlay(SparkOverlay):
         """A phase that reads another's x (one K group): its metadata object only."""
         r = self.image.region(*phase)
         (k0, g), = mp.group_chunks(r)
-        self.inp[phase] = [InputRegion(self._take("ACT", XB), k0 * r.kc, mp.group_K(r, k0, g))]
+        self.inp[phase] = [InputRegion(self.take("ACT", XB), k0 * r.kc, mp.group_K(r, k0, g))]
 
     def _plan(self) -> None:
         """Byte offsets in ACT, NORM, KV."""
         cfg, T = self.cfg, self.T
         self._layout = dict.fromkeys(("ACT", "NORM", "KV"), 0)
-        take = self._take
+        take = self.take
         self.loadr = take("ACT", COLS * self.SLOTS * XB)  # (the block's residual slices: [column][slot])
         self.zero = take("ACT", COLS * self.SLOTS * XB)  # (the injection's: zero)
         self.stage: list[int] = []  # (several sequences: per tap the x of an injection's rows, an object before it)
@@ -223,7 +223,7 @@ class DSparkOverlay(SparkOverlay):
         self._load()
         dev.flush("ACT")
         self.op.load_pages(dev)
-        self._w_out = self._f32("output_norm.weight")
+        self._w_out = self.f32("output_norm.weight")
         self.gguf.release()
         for s in reversed(range(self.sequences)):  # (every sequence starts over; the selected one: the model's)
             ModelOverlay.select(self, s)
@@ -233,14 +233,14 @@ class DSparkOverlay(SparkOverlay):
     def _load(self) -> None:
         """The norm weights (NORM), the F_ATT objects (sliding-window layers)."""
         norm, cfg = self.dev.view("NORM"), self.cfg
-        fc_norm = self._f32("fc_norm.weight").reshape(len(cfg.taps), self.H)
+        fc_norm = self.f32("fc_norm.weight").reshape(len(cfg.taps), self.H)
         for key, off in self.norm_off.items():
             if isinstance(key, tuple) and key[0] == "fc":
                 w = fc_norm[key[1]]
             elif isinstance(key, tuple):
-                w = self._f32(f"blk.{key[0]}.{key[1]}.weight")
+                w = self.f32(f"blk.{key[0]}.{key[1]}.weight")
             else:
-                w = self._f32({"enc": "enc.output_norm.weight", "output": "output_norm.weight"}[key])
+                w = self.f32({"enc": "enc.output_norm.weight", "output": "output_norm.weight"}[key])
             norm[off:off + 2 * self.H] = w.astype(bfloat16).view(np.uint8)
         self.dev.flush("NORM")
         act = self.dev.view("ACT")
@@ -266,7 +266,7 @@ class DSparkOverlay(SparkOverlay):
             out += [(rg.off, gr.meta.view(np.uint8)) for rg, gr in zip(regs, self._groups(L, name, s), strict=True)]
         return out
 
-    def _weights(self, seq: Sequence, phase: tuple[int, str], gi: int) -> None:
+    def phase_weights(self, seq: Sequence, phase: tuple[int, str], gi: int) -> None:
         """The A fills of a phase's K group gi: its norm-weight objects (the first group of a normed phase), its tiles
         (the head's: the model's buffer)."""
         dev, (L, name) = self.dev, phase
@@ -280,27 +280,27 @@ class DSparkOverlay(SparkOverlay):
             for o, n, dims, rep, it in mp.a_reads(region, c, gr):
                 seq.fill("A", c, dev.address(buf, o), n, dims, rep, it)
 
-    def _inputs(self, seq: Sequence, rg: InputRegion, S: int, phase: tuple[int, str] | None = None) -> None:
+    def input_fills(self, seq: Sequence, rg: InputRegion, S: int, phase: tuple[int, str] | None = None) -> None:
         """(a later layer's ikv: its metadata object, then layer 0's x)"""
         if phase is not None and phase[1] == "ikv" and phase[0] != self.layers[0]:
-            nbytes, dims = input_fill(rg.K, self._sp(S, phase), self.SLOTS)
+            nbytes, dims = input_fill(rg.K, self.sp(S, phase), self.SLOTS)
             x = self.inp[(self.layers[0], "ikv")][0].off
             seq.fill("X", BC_COL, self.dev.address("ACT", rg.off), XB, packet=BC_ID)
             seq.fill("X", BC_COL, self.dev.address("ACT", x + XB - 4 * META), nbytes - XB, dims, packet=BC_ID)
             return
-        super()._inputs(seq, rg, S, phase)
+        super().input_fills(seq, rg, S, phase)
 
     def _inject(self, seq: Sequence, st: AttnStep, staged: bool) -> None:
         """fc over the S rows' taps (a phase per tap, normed; into the zero residual), g -> ikv, per layer K, V and the
         records. ``staged``: the taps' x from ``stage`` (``run``'s ``rows``), else the model's ACT in place."""
         dev, S, cfg = self.dev, st.S, self.cfg
-        sp = self._sp(S)
+        sp = self.sp(S)
         for c in range(COLS):
             seq.fill("X", c, dev.address("ACT", self.zero + c * self.SLOTS * XB), S * XB)
         for i, tap in enumerate(cfg.taps):
             phase = (i, "fc")
             rg = self.inp[phase][0]
-            self._weights(seq, phase, 0)
+            self.phase_weights(seq, phase, 0)
             nbytes, dims = input_fill(rg.K, sp, self.SLOTS)
             x = dev.address("ACT", self.stage[i] - 4 * META) if staged else \
                 dev.address("MACT", self.target.tap_x(tap) - 4 * META)
@@ -309,7 +309,7 @@ class DSparkOverlay(SparkOverlay):
                 seq.fill("X", c, x, nbytes - XB, dims)
         h8 = self.H // COLS
         for c in range(COLS):
-            self._values_to(seq, c, (self.layers[0], "ikv"), e0=h8 * c, n=h8, S=S, whole=True)
+            self.values_to(seq, c, (self.layers[0], "ikv"), e0=h8 * c, n=h8, S=S, whole=True)
         for L in self.layers:
             self.attn_steps.build(seq, st, L, S, phase="ikv", out="sink")
 
@@ -320,11 +320,11 @@ class DSparkOverlay(SparkOverlay):
             seq.fill("X", c, dev.address("ACT", self.loadr + c * self.SLOTS * XB), B * XB)
         for i, L in enumerate(self.layers):
             self.attn_steps.build(seq, st, L, B)
-            self._phase(seq, (L, "attn_out"), B, (L, "gate_up"))
-            self._phase(seq, (L, "gate_up"), B, (L, "down"))
+            self.gemv_phase(seq, (L, "attn_out"), B, (L, "gate_up"))
+            self.gemv_phase(seq, (L, "gate_up"), B, (L, "down"))
             nxt = (self.layers[i + 1], "attn_in") if i + 1 < len(self.layers) else (-1, "lm")
-            self._phase(seq, (L, "down"), B, nxt)
-        self._phase(seq, (-1, "lm"), B, "LOGITS")
+            self.gemv_phase(seq, (L, "down"), B, nxt)
+        self.gemv_phase(seq, (-1, "lm"), B, "LOGITS")
 
     def _round(self, S: int, block: bool, staged: bool = False) -> Round:
         """The transaction of a round (built at its first use); ``staged``: its injection's taps from ``stage``."""
@@ -370,9 +370,9 @@ class DSparkOverlay(SparkOverlay):
         if self._metas_s != (s, self.start):
             self._metas(s)
         if S:
-            self._clear_pads(self._sp(S))
+            self._clear_pads(self.sp(S))
         if rows is not None:
-            act, sp = self.dev.view("ACT"), self._sp(S)
+            act, sp = self.dev.view("ACT"), self.sp(S)
             for i, off in enumerate(self.stage):
                 v = np.zeros((rows.shape[2] // 8, sp, 8), np.uint16)
                 v[:, :S] = rows[:, i].reshape(S, -1, 8).transpose(1, 0, 2)
@@ -382,7 +382,7 @@ class DSparkOverlay(SparkOverlay):
             x = np.asarray(x, np.float32).reshape(self.B, self.H)
             self._write_loadr(x)
             first = (self.layers[0], "attn_in")
-            self._write_input(self.inp[first][0], interleave(x, self._sp(self.B, first)).view(np.uint8).reshape(-1))
+            self._write_input(self.inp[first][0], interleave(x, self.sp(self.B, first)).view(np.uint8).reshape(-1))
         if rnd.inj is not None:
             self.attn_steps.set_position(rnd.inj, q, self._angles(q, S))
             for L in self.layers:
@@ -407,6 +407,3 @@ class DSparkOverlay(SparkOverlay):
         x = self._lm_x(self.B)
         r = 1 / np.sqrt((x * x).mean(-1, keepdims=True, dtype=np.float32) + np.float32(self.cfg.rms_norm_eps))
         return x * r * self._w_out
-
-    def _f32(self, name: str) -> np.ndarray:
-        return np.asarray(self.gguf.tensor(name).dequantize(), np.float32).reshape(-1)

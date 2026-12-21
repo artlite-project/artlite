@@ -25,7 +25,7 @@ load the slots' residual slices (F_LOADR), then per layer
 - gate_up (normed: ``ffn_norm``; gelu(gate) up) | down (into the residual);
 
 and the LM head (normed: ``output_norm``) -> LOGITS. A column-major image (the 4B) streams a column's weights between two
-attentions as one run (``ModelOverlay._weight_run``), a region-major one (the 1.7B) per phase and K group.
+attentions as one run (``ModelOverlay.weight_run``), a region-major one (the 1.7B) per phase and K group.
 
 Several sequences (``sequences``: each one's caches and rings in a separate KV buffer, ``ModelOverlay.select``): a
 step's slots may be several sequences' (``decode.step.Part``): each attention then runs a pass per sequence over that
@@ -133,12 +133,12 @@ class SparkOverlay(Attn256Overlay):
     def _groups(self, L: int, name: str, S: int) -> list[mp.Group]:
         out = super()._groups(L, name, S)
         for g in out:  # (the input's slots per k block, the host's per phase)
-            g.meta[M_SP] = self._sp(S, (L, name))
+            g.meta[M_SP] = self.sp(S, (L, name))
         return out
 
-    def _sp(self, S: int, phase: tuple[int, str] | None = None) -> int:
+    def sp(self, S: int, phase: tuple[int, str] | None = None) -> int:
         """(attn_out's input: the attention's rows of whole octets)"""
-        return self.SLOTS if phase is not None and phase[1] == "attn_out" else super()._sp(S, phase)
+        return self.SLOTS if phase is not None and phase[1] == "attn_out" else super().sp(S, phase)
 
     def _phases(self) -> list[tuple[int, str]]:
         return [(L, n) for L in self.layers for n in ("attn_in", "attn_out", "gate_up", "down")] + [(-1, "lm")]
@@ -150,7 +150,7 @@ class SparkOverlay(Attn256Overlay):
     def _plan(self) -> None:
         """Byte offsets in ACT, NORM, KV."""
         self._layout = dict.fromkeys(("ACT", "NORM", "KV"), 0)
-        take, ash, T = self._take, self.ash, self.T
+        take, ash, T = self.take, self.ash, self.T
         self.loadr = take("ACT", COLS * self.SLOTS * XB)  # [column][slot]
         for phase in self._phases():  # (several sequences: attn_out's x staged, the attention's passes write it)
             self._add_inputs(phase, staged=phase[1] == "attn_out" and ash.u > 1)
@@ -173,14 +173,11 @@ class SparkOverlay(Attn256Overlay):
     # Load
     # ------------------------------------------------------------------
 
-    def _f32(self, name: str) -> np.ndarray:
-        return np.asarray(self.gguf.tensor(name).dequantize(), np.float32).reshape(-1)
-
     def _load(self) -> None:
         """The norm weights (NORM), the attention layers' F_ATT objects (their kind; a full layer's: no window)."""
         norm = self.dev.view("NORM")
         for (L, name), off in self.norm_off.items():
-            w = self._f32("output_norm.weight" if L < 0 else f"blk.{L}.{name}.weight").astype(bfloat16)
+            w = self.f32("output_norm.weight" if L < 0 else f"blk.{L}.{name}.weight").astype(bfloat16)
             norm[off:off + 2 * self.H] = w.view(np.uint8)
         self.dev.flush("NORM")
         act = self.dev.view("ACT")
@@ -206,16 +203,16 @@ class SparkOverlay(Attn256Overlay):
             seq.fill("X", c, dev.address("ACT", self.loadr + c * self.SLOTS * XB), S * XB)
         runs = self._runs(lm) if self.image.column_major else []
         if runs:
-            self._weight_run(seq, runs[0])
+            self.weight_run(seq, runs[0])
         for i, L in enumerate(self.layers):
             run = next((r for r in runs if r[0] == (L, "attn_out")), None)
             self.attn_steps.build(seq, st, L, S, run)
-            self._phase(seq, (L, "attn_out"), S, (L, "gate_up"))
+            self.gemv_phase(seq, (L, "attn_out"), S, (L, "gate_up"))
             nxt = self._input(self.layers[i + 1]) if i + 1 < len(self.layers) else (-1, "lm")
-            self._phase(seq, (L, "gate_up"), S, (L, "down"))
-            self._phase(seq, (L, "down"), S, nxt)
+            self.gemv_phase(seq, (L, "gate_up"), S, (L, "down"))
+            self.gemv_phase(seq, (L, "down"), S, nxt)
         if lm:
-            self._phase(seq, (-1, "lm"), S, "LOGITS")
+            self.gemv_phase(seq, (-1, "lm"), S, "LOGITS")
         seq.sync(fills=True)
         st.tr = Transaction(dev, seq.words())
         st.patch = self.attn_steps.patch_tables(st)
@@ -239,7 +236,7 @@ class SparkOverlay(Attn256Overlay):
     def _set_parts(self, st: AttnStep, parts: tuple[Part, ...], ahead: bool = False) -> bool:
         """``_set_position`` of a step of several sequences' slots: a pass per part, by its sequence and position
         (``AttentionSteps.set_parts``)."""
-        if ahead and any(self._vrings[q.seq].from_prefill & set(self.fatt) for q in parts):
+        if ahead and any(self.vrings[q.seq].from_prefill & set(self.fatt) for q in parts):
             return False
         pos = np.concatenate([np.arange(q.position, q.position + q.n) for q in parts])
         self.attn_steps.set_parts(st, parts, self._cs(pos))
@@ -262,7 +259,7 @@ class SparkOverlay(Attn256Overlay):
             self._metas(S)
         self._write_loadr(x)
         first = self._input(self.layers[0])
-        self._write_input(self.inp[first][0], interleave(x, self._sp(S, first)).view(np.uint8).reshape(-1))
+        self._write_input(self.inp[first][0], interleave(x, self.sp(S, first)).view(np.uint8).reshape(-1))
         return self._run(S, position, logits)
 
     # ------------------------------------------------------------------

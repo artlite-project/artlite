@@ -209,7 +209,7 @@ def _slice_run(sizes: str) -> dict:
         out["xg"].append([hc.streams(S, i, gamma=True) for i in range(nc)])
         out["inj"].append([hc.inject(S, m) for m in range(len(mixers) - 1)])
         out["lo"].append([hc.rank(S, m) for m in range(len(mixers))])
-        rows = [ov.phase_rows(p, ov._sp(S, p), slice(0, S))[:, :ov.H] for p in inputs]
+        rows = [ov.phase_rows(p, ov.sp(S, p), slice(0, S))[:, :ov.H] for p in inputs]
         out["blk"].append([np.ascontiguousarray(r).view(bfloat16).astype(np.float32) for r in rows])
         t += S
     out = {k: [np.concatenate(v) for v in zip(*rows, strict=True)] for k, rows in out.items()}

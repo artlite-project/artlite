@@ -106,22 +106,22 @@ class RotatedOverlay:
         L, name = phase
         kind = self.rot_kind(name)
         if kind == "in":
-            regs = [InputRegion(self._take("ACT", XB), 0, 0)]
+            regs = [InputRegion(self.take("ACT", XB), 0, 0)]
         elif kind == "rotx":  # (a metadata object per sub-phase, XPAY apart: ``rot_subs``, ``_rotx_fills``; then x)
             n, mul = self.rot_slice(L, name)
             K, subs = n * COLS, len(self.rot_subs(L, name, self.SLOTS))
             assert not staged or mul == 1, name
             x = (subs - 1) * XPAY + (staged_region_bytes(K, self.SLOTS) if staged else region_bytes(K, mul * self.SLOTS))
-            off = self._take("ACT", x + extra * K)
+            off = self.take("ACT", x + extra * K)
             pad = STAGED_X - XB if staged else 0
             regs = [InputRegion(off + i * XPAY, 0, K, staged=staged, x0=(subs - 1 - i) * XPAY + XB + pad)
                     for i in range(subs)]
         elif name == "tap":  # (a block drafter's tap: a plain copy of the layer's input, an F_PSQ input's layout)
-            regs = [InputRegion(self._take("ACT", rot_region_bytes(self.H, self.SLOTS)), 0, self.H, x0=XB + XPAY)]
+            regs = [InputRegion(self.take("ACT", rot_region_bytes(self.H, self.SLOTS)), 0, self.H, x0=XB + XPAY)]
         else:
             r = self.image.region(L, name)
             assert len(mp.group_chunks(r)) == 1, f"{name}: one K group"
-            regs = [InputRegion(self._take("ACT", rot_region_bytes(r.K_in, self.SLOTS)), 0, r.K_in, x0=XB + XPAY)]
+            regs = [InputRegion(self.take("ACT", rot_region_bytes(r.K_in, self.SLOTS)), 0, r.K_in, x0=XB + XPAY)]
         self.inp[phase] = regs
 
     def rot_subs(self, L: int, name: str, S: int) -> list[tuple[int, int]]:
@@ -130,14 +130,14 @@ class RotatedOverlay:
         the next X object, the attention cores (on the same broadcast streams) skip a phase's X objects before its A
         objects, and each stream stalls on the consumer whose L1 objects are full."""
         n, mul = self.rot_slice(L, name)
-        per = XPAY // (2 * mul * self._sp(S, (L, name)) * ROT_GROUP)  # (groups of an X object)
+        per = XPAY // (2 * mul * self.sp(S, (L, name)) * ROT_GROUP)  # (groups of an X object)
         G = n // ROT_GROUP
         return [(g, min(per, G - g)) for g in range(0, G, per)]
 
     def _rot_groups(self, L: int, name: str, S: int, flags: int, groups: list[mp.Group]) -> list[mp.Group]:
         """A rotated phase's groups: "in" and "rotx" phases' own; an F_PSQ / F_ROTE phase's from the plain ones
         (``groups``: the phase's as any other's)."""
-        per = self.SLOTS // self._sp(S, (L, name))  # (strips of an input object)
+        per = self.SLOTS // self.sp(S, (L, name))  # (strips of an input object)
         nrot = self.rot_objects(L, name)
         kind = self.rot_kind(name)
         if kind == "in":  # (no tiles: the rotation objects only)
@@ -193,7 +193,7 @@ class RotatedOverlay:
         """A rotated phase's input fills (its weights out before); True: its outputs drained too (a "rotx" phase's:
         ``fills_and_drains``)."""
         name = phase[1]
-        kind, sp = self.rot_kind(name), self._sp(st.S, phase)
+        kind, sp = self.rot_kind(name), self.sp(st.S, phase)
         for rg in self.inp[phase]:
             if kind == "in":  # (the metadata object: the copies come from the residual)
                 for c in range(COLS):
@@ -206,7 +206,7 @@ class RotatedOverlay:
                 for c in range(COLS):
                     seq.fill("X", c, self.dev.address("ACT", rg.off), *rot_input_fill(rg.K, sp, self.SLOTS))
             else:
-                self._inputs(seq, rg, st.S, phase)
+                self.input_fills(seq, rg, st.S, phase)
         return False
 
     def _rotx_fills(self, phase: tuple[int, str], S: int) -> tuple[list[list[XFill]], dict[tuple[int, int], list[XFill]]]:
@@ -216,7 +216,7 @@ class RotatedOverlay:
         it (each the group's first: two a repetition, the A objects' tiles one after another). A staged x (several
         sequences) per sub-phase its metadata object and its X object, strips a cell apart (``staged_fill``)."""
         regs, subs = self.inp[phase], self.rot_subs(*phase, S)
-        rg, sp, mul = regs[0], self._sp(S, phase), self.rot_slice(*phase)[1]
+        rg, sp, mul = regs[0], self.sp(S, phase), self.rot_slice(*phase)[1]
         x = rg.off + rg.x0
         fills: list[list[XFill]] = [[] for _ in range(COLS)]
         a_fills: dict[tuple[int, int], list[XFill]] = {}
@@ -245,7 +245,7 @@ class RotatedOverlay:
              so: int = 0) -> None:
         """n output values per slot of column c (objects (j, slot) of C_LEN values) -> the elements e0 .. e0 + n of a
         phase's x ([k block][slot mul sp][8]: an F_RACT phase's [gate | up]; ``so``: from slot so on), per K group."""
-        sp = self._sp(S, phase)
+        sp = self.sp(S, phase)
         regions = self.inp[phase]
         for rg in regions[:1] if self.rot_kind(phase[1]) == "rotx" else regions:  # (sub-phases: one x)
             a, b = max(e0, rg.k0), min(e0 + n, rg.k0 + rg.K)

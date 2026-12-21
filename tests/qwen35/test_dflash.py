@@ -179,7 +179,7 @@ class _Npu:
         act = tgt.dev.view("ACT")
         for i, L in enumerate(self.d.cfg.taps):
             rg = tgt.inp[tgt._input(L)][0]
-            x = interleave(rows[:, i], tgt._sp(S)).view(np.uint8).reshape(-1)
+            x = interleave(rows[:, i], tgt.sp(S)).view(np.uint8).reshape(-1)
             act[rg.off + rg.x0:rg.off + rg.x0 + x.size] = x
             tgt.dev.flush("ACT", rg.off + rg.x0, x.size)
 

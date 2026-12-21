@@ -314,7 +314,7 @@ def test_draft_prefill(size: str) -> None:
         pf.run(emb[c * T:(c + 1) * T], c * T, T)
         xs.append(pf.hidden(0, T))
     x = np.concatenate(xs)
-    h = x / np.sqrt((x * x).mean(-1, keepdims=True) + target.cfg.rms_norm_eps) * target._f32("output_norm.weight")
+    h = x / np.sqrt((x * x).mean(-1, keepdims=True) + target.cfg.rms_norm_eps) * target.f32("output_norm.weight")
     hp = np.concatenate([np.zeros((1, draft.H), np.float32), h])  # (row q: the model's h of q - 1)
     dev_carry = pf.dp.carry.view(bfloat16).astype(np.float32)
     pf.dp.carry_of(h[n - 1])  # (the host's, after decode steps)

@@ -49,7 +49,7 @@ Map of the counts (what a core takes after an X object; a host that pushes other
 ``tests/decode/protocol_model.py`` checks every app's steps on a fake device):
 
 - a phase's words: ``phases.groups`` (M_FLAGS, M_NS, M_NX, M_K, M_NT, M_G, M_NRT, M_NB, M_B, M_WIN); M_SP, a design of
-  8 or 16 slots': the overlays' ``_sp`` per phase (``ModelOverlay._sp``, written by qwen35's ``_groups`` and
+  8 or 16 slots': the overlays' ``sp`` per phase (``ModelOverlay.sp``, written by qwen35's ``_groups`` and
   ``paro_groups``, Spark's, the block drafters'); a rotated phase's: ``rotated._rot_groups`` (M_RGN, M_NRA, M_NRC, an
   F_PSQ phase's partial sums object in M_NX); an MoE combine's (F_COMB): ``moe.steps`` (a PARO checkpoint's and
   Inkling 2's: their overlays'); an hc combine's (M_HCOMB ..): ``hc``, ``qsa``; an expert object's: the route kernel

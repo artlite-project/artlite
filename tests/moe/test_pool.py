@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from artlite import _native
-from artlite.decode.image import _pack_tiles
+from artlite.decode.image import pack_tiles
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import QwenConfig, qwen4_gguf
 from artlite.moe import pool as P
@@ -299,7 +299,7 @@ def test_place(reads: str, monkeypatch: pytest.MonkeyPatch) -> None:
         blocks = [(*x[:8], x[8] - lo, *x[9:]) for r in full.slabs if r.layer == L for b in r.blocks
                   for x in full._native_blocks(r, b)]
         resident = np.zeros(hi - lo, np.uint8)
-        _pack_tiles(resident, blocks)
+        pack_tiles(resident, blocks)
         n = 2 * first.col_stride
         staging = pooled.staging_at + 5 * pooled.run_bytes
         places = [(17, pool.slot_at(L, 3)), (200, pool.slot_at(L, C - 1)), (9, staging)]

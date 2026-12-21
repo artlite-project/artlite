@@ -7,7 +7,7 @@ from collections.abc import Callable
 
 import numpy as np
 
-from artlite.decode.image import TileImage, _native_format, _pack_tiles, _raw_bytes, group_rows
+from artlite.decode.image import TileImage, _native_format, _raw_bytes, group_rows, pack_tiles
 from artlite.formats import packs_from, slot
 from artlite.gguf_model import QTensor
 from artlite.operators.design import COLS
@@ -28,7 +28,7 @@ def pack_rows(tensors: list[QTensor], rows: np.ndarray, fmt: str, R: int, S: int
            [_raw_bytes(x) for x in tensors], np.ascontiguousarray(rows, np.int64).reshape(1, -1), -(-t.cols // 256), G)
     if t.cols % 256:  # (rows of part of a super-block: half ones of G 8 row groups, a K slice of the whole row)
         blk += (-1, 0, 0, 0, _raw_bytes(t).shape[1])
-    _pack_tiles(out, [blk], threads=1)
+    pack_tiles(out, [blk], threads=1)
     return out.reshape(n, nch, S)
 
 

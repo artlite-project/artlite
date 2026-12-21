@@ -9,7 +9,7 @@ model's head plane (Q8_0H: its LM region, read in place in the model's weight bu
 ``DSparkImage`` (``decode.image.NormedImage``; K chunks of 1024, the model's tile size: an input of the hidden 2304 is a
 ``Region.qt`` region), column-major; column c holds KV head c (query heads 3 c .. 3 c + 2) and the residual's channels
 288 c ... A block's regions first (the phases between two attentions one run of the image each: one A task, ``decode
-.attn_overlay``'s ``_weight_run``), then an injection's. Per layer L:
+.attn_overlay``'s ``weight_run``), then an injection's. Per layer L:
 
 - "qkv" (``attn_norm``): blocks "q" (``attn_q`` rows 384 c ..), "k", "v" (``attn_k`` / ``attn_v`` rows 128 c ..);
 - "o" (``attn_output`` rows 288 c .., K 3072), then "inko", "inkoq": the F_INK step's taps and queries objects (zero:

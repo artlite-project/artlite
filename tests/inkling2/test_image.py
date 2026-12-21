@@ -54,8 +54,8 @@ def test_layout(ink: tuple[GGUFFile, InklingConfig]) -> None:
             assert np.array_equal(img.region(L, "o").blocks[0].rows[c][:288], 288 * c + np.arange(288))
         assert ("kd" in [b.name for b in img.region(L, "k").blocks]) == (cfg.kinds[L] == "full"), L
         loop = cfg.core_start <= L < cfg.core_end
-        assert all(((L, f"d{s}a") in img._index) == loop and ((L, f"d{s}b") in img._index) == loop
-                   and ((L, f"ctl_{s}") in img._index) == loop for s in ("q", "k", "v", "ffn")), L
+        assert all(img.has_region(L, f"d{s}a") == loop and img.has_region(L, f"d{s}b") == loop
+                   and img.has_region(L, f"ctl_{s}") == loop for s in ("q", "k", "v", "ffn")), L
     # the experts: per expert its units' gate / up and down back to back, a unit's gate / up its h's rows
     for L in (0, 23):
         offs = img.unit_offsets(L)

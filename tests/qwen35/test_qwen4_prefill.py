@@ -51,7 +51,7 @@ def token_rel(got: np.ndarray, want: np.ndarray) -> np.ndarray:
 
 def _head_rows(ov: object, S: int) -> np.ndarray:
     """The step's LM head inputs (S, hidden) fp32 (the head mixer's output, bf16)."""
-    rows = ov.phase_rows((-1, "lm"), ov._sp(S, (-1, "lm")), slice(0, S))[:, :ov.H]
+    rows = ov.phase_rows((-1, "lm"), ov.sp(S, (-1, "lm")), slice(0, S))[:, :ov.H]
     return np.ascontiguousarray(rows).view(bfloat16).astype(np.float32)
 
 

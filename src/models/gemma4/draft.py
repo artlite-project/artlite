@@ -401,7 +401,7 @@ class GemmaDraft:
                 self._tails += [(seq.fill("A", c, dev.address("KV", self.ov.ring_off[self.src[L]]), self.T), L, c)
                                 for _ in range(tails(1))]
         if weights:
-            self.ov._weight_run(seq, weights, image=self.image, buf="DW")
+            self.ov.weight_run(seq, weights, image=self.image, buf="DW")
         seq.sync()  # (the q objects in DDR)
         o = self.inp[(L, "o")]
         for c in range(COLS):
@@ -427,7 +427,7 @@ class GemmaDraft:
                 self._attention(seq, L, run(i + 1))
                 continue
             if i == 0:
-                self.ov._weight_run(seq, run(0), image=self.image, buf="DW")
+                self.ov.weight_run(seq, run(0), image=self.image, buf="DW")
             p = self.inp[(L, name)]
             seq.sync()  # (its inputs' producers)
             nbytes, dims = post_input_fill(p.K, p.S) if p.S == 2 else input_fill(p.K, p.S)
@@ -463,7 +463,7 @@ class GemmaDraft:
         kv0 = dev.address("KV")
         f = np.array([(at, *fills[(0 if self.image.swa[L] else 1, c)], ov.kv_base(self.src[L], c // AT.QH))
                       for at, L, c in self._fills], np.int64)
-        ov._bd_words(self._tr.words, f[:, 0], kv0 + f[:, 3] + f[:, 1] * T, f[:, 2] * T)
+        ov.bd_words(self._tr.words, f[:, 0], kv0 + f[:, 3] + f[:, 1] * T, f[:, 2] * T)
         self._pos = (ov.seq, pos)
 
     def _tail_fills(self, pos: int) -> bool:
@@ -482,7 +482,7 @@ class GemmaDraft:
             src, h = self.src[L], c // AT.QH
             a = ov.kv_base(src, h) + ov.v_offset(0 if self.image.swa[L] else 1, pos - 1) if rec[src] else \
                 ov.ring(src, h) + ((pos - 1) >> 3 & 1) * T
-            ov._bd_words(self._tr.words, np.array([at]), np.array([kv0 + a]), np.array([T]))
+            ov.bd_words(self._tr.words, np.array([at]), np.array([kv0 + a]), np.array([T]))
         words = np.array([off // 4 + M_ATREC for off in self.att.values()], np.int64)
         act.view(np.int32)[words] = [int(rec[self.src[L]]) for L, _ in self.att]
         dev.flush_lines("DACT", 4 * words)

@@ -147,7 +147,7 @@ class ParoSteps(RotatedOverlay):
         out = self._rot_groups(L, name, S, flags, plain)
         if self.op.packed and self.SLOTS == 8:  # (the input's slots per k block, the host's per phase)
             for g in out:
-                g.meta[M_SP] = self._sp(S, (L, name))
+                g.meta[M_SP] = self.sp(S, (L, name))
         if name in ("gin_q", "gin_z") and self.SLOTS == 4:  # (the GDN core's message in two parts: gin_q's qkv rows,
             # then gin_z's z and ab)
             # (the qkv rows the main core emits: the block's valid ones, not the padding of its last row tile)
@@ -200,7 +200,7 @@ class ParoSteps(RotatedOverlay):
             self.paro_weights(seq, phase, gi, gi + 1 == len(regs))
             if gi == 0:
                 seq.sync()
-            self._inputs(seq, rg, st.S, phase)
+            self.input_fills(seq, rg, st.S, phase)
         self._outputs(seq, st, phase)
 
     def _outputs(self: "QwenOverlay", seq: Sequence, st: Step, phase: tuple[int, str]) -> None:
@@ -236,7 +236,7 @@ class ParoSteps(RotatedOverlay):
                 self.emit_copies(seq, c, S, [(L, "moe_in")] if self.moe else [(L, "gate"), (L, "up")])
             elif name in ("gate", "up"):
                 self.x_to(seq, c, (L, "rot_down"), e0=ffn * c, n=ffn, S=S, mul=2,
-                          so=self._sp(S) if name == "up" else 0)
+                          so=self.sp(S) if name == "up" else 0)
             elif name == "rot_down":  # (past down's K, the padding groups' outputs: into the sink)
                 last = self.inp[(L, "down")][-1]
                 n, K = self.rot_slice(L, name)[0], last.k0 + last.K  # (down's whole K: its K groups')
@@ -315,8 +315,8 @@ class ParoSteps(RotatedOverlay):
         x = np.asarray(x, np.float32).reshape(-1)
         q = np.zeros(XPAY // 4, np.float32)
         q[0] = np.sum(x.astype(np.float64) ** 2)
-        w = self._f32("output_norm.weight").astype(bfloat16).astype(np.float32)
-        xi = interleave((x * w).reshape(1, -1), self._sp(1)).view(np.uint8).reshape(-1)
+        w = self.f32("output_norm.weight").astype(bfloat16).astype(np.float32)
+        xi = interleave((x * w).reshape(1, -1), self.sp(1)).view(np.uint8).reshape(-1)
         act = self.dev.view("ACT")
         act[rg.off + XB:rg.off + XB + XPAY] = q.view(np.uint8)
         act[rg.off + rg.x0:rg.off + rg.x0 + xi.size] = xi

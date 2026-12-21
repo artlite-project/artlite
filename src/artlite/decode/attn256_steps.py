@@ -26,8 +26,7 @@ there is one transaction per number of passes (``pass_subs``).
 
 import dataclasses
 import time
-from collections.abc import Callable
-from typing import Any, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 from ml_dtypes import bfloat16
@@ -40,6 +39,9 @@ from .attn256 import M_ANA, M_G0, M_GATT, M_GJ, M_NTAIL, M_PE, M_POS, M_PZ, M_SA
 from .protocol import AB_ID, C_LEN, M_NASKIP, M_NREL, M_NS, M_SKIP, META, XB
 from .step import Part
 from .vring import VRing
+
+if TYPE_CHECKING:
+    from .attn256_overlay import Attn256Overlay
 
 # a step's cache fills: the whole cache, the sub-step's group, a split column's run; a ring's (a windowed spec's
 # sliding-window layers: the window's groups in two fills, split where they wrap the ring, else before the last object)
@@ -123,47 +125,6 @@ class AttnStep:
     patch: dict[str, np.ndarray] | None = None  # (``AttentionSteps.patch_tables``)
 
 
-class AttnOverlay(Protocol):
-    """What ``AttentionSteps`` takes of its decode overlay (``decode.model.ModelOverlay`` with the attention's layout:
-    qwen35's ``QwenOverlay``): per attention layer L its F_ATT objects (``fatt``: L -> ACT offset, ``fatt_object``,
-    ``fobj``: their first words [buffer][layer][column][sub-step]), q objects (``q_object``), the slots' raw K, V objects
-    (``rawkv``), KV caches (``kv_off``, ``ash.head_bytes`` per KV head) and rings (``ring``)."""
-
-    dev: Any
-    ash: attn.AttnShape
-    T: int
-    SLOTS: int
-    max_positions: int
-    a_bds: int
-    inp: dict
-    fatt: dict[int, int]
-    rawkv: dict[int, int]
-    kv_off: dict[int, int]
-    fobj: np.ndarray
-    vring: VRing
-    _vrings: list[VRing]
-    seq: int
-    seq_name: Callable[[str, int], str]
-    _weights: Callable[..., None]
-    _inputs: Callable[..., None]
-    _weight_run: Callable[..., None]
-    _sp: Callable[..., int]
-    _bd_words: Callable[..., None]
-    _once: Callable[[float], None]
-
-    def x_slot(self, phase: tuple[int, str], e: int, S: int) -> tuple[int, int, int]: ...
-
-    def staged(self, phase: tuple[int, str]) -> bool: ...
-
-    def ring(self, L: int, h: int) -> int: ...
-
-    def fatt_object(self, L: int, c: int, u: int, b: int) -> int: ...
-
-    def q_object(self, L: int, c: int, s: int) -> int: ...
-
-    def subs(self, p: int, S: int) -> tuple[tuple[int, int, int], ...]: ...
-
-
 F_WORDS = {"pos": M_POS, "ns": M_NS, "sa": M_SA, "skip": M_SKIP, "split": M_SPLIT, "nrel": M_NREL, "ntail": M_NTAIL,
            "naskip": M_NASKIP, "g0": M_G0, "gatt": M_GATT, "gj": M_GJ, "ana": M_ANA, "pe": M_PE,
            "pz": M_PZ}  # (an F_ATT object's words, by name)
@@ -224,7 +185,7 @@ class AttentionSteps:
     sub-steps select (``attn256.SPLIT_QSA``) the index queries after attn_in, the scores and the selection before the
     first sub-step's inputs, a QSA object after each F_ATT object."""
 
-    def __init__(self, ov: AttnOverlay):
+    def __init__(self, ov: "Attn256Overlay"):
         self.ov = ov
         self.qsa: Any = None
         # (a windowed spec: the overlay's ``layer_kind`` ("full", "swa") and ``ring_groups`` (0: linear); an overlay
@@ -270,10 +231,10 @@ class AttentionSteps:
         qkv = phase == "attn_in"
         gh = ash.spec.gate == "head" and qkv  # (the heads' gate logits after K and V: one C object, its first QC values)
         for gi, rg in enumerate(ov.inp[(L, phase)]):  # (a design of 16 slots: K groups of 2048)
-            ov._weights(seq, (L, phase), gi)
+            ov.phase_weights(seq, (L, phase), gi)
             if gi == 0:
                 seq.sync()
-            ov._inputs(seq, rg, S, (L, phase))
+            ov.input_fills(seq, rg, S, (L, phase))
         for c in range(COLS):  # [q + gate | K part | V part (| gates)] per slot -> its q object, the slot's raw K, V object
             q0 = ov.q_object(L, c, 0) + 4 * META
             if qkv:
@@ -328,7 +289,7 @@ class AttentionSteps:
                     self._outputs(seq, st, L, S, u + 1, out)
                 self.qsa.chain_done(seq, st, u)
                 if u + rnd == len(st.subs) - 1 and run:
-                    ov._weight_run(seq, run)
+                    ov.weight_run(seq, run)
                 continue
             if gather:
                 continue
@@ -338,8 +299,8 @@ class AttentionSteps:
                 if (u and (not ash.one or ov.sequences == 1)) or rnd:
                     seq.sync()  # (sub-step u - 1's records in DDR; a shared stream: every column's objects before it through)
                 self._cache(seq, st, L, u)
-                if last and not rnd and ov.a_bds > nf + attn.TAILS:  # (a later block's after the X objects: ``_weight_run``)
-                    ov._weight_run(seq, run, blocks=slice(1))
+                if last and not rnd and ov.a_bds > nf + attn.TAILS:  # (a later block's after the X: ``weight_run``)
+                    ov.weight_run(seq, run, blocks=slice(1))
                 if u == 0 and not rnd:
                     seq.sync()  # (attn_in's q, K, V in DDR)
                 if u == 0 and sel:  # (the cache's fills queued: they stream while the helpers score and select)
@@ -350,14 +311,14 @@ class AttentionSteps:
                     self._inputs(seq, st, L, u + 1)
                     self._cache(seq, st, L, u + 1)
                 if last and not rnd:
-                    ov._weight_run(seq, run, blocks=slice(1 if ov.a_bds > nf + attn.TAILS else 0, None))
+                    ov.weight_run(seq, run, blocks=slice(1 if ov.a_bds > nf + attn.TAILS else 0, None))
                 self._outputs(seq, st, L, S, u, out)
                 if rnd:
                     self._outputs(seq, st, L, S, u + 1, out)
             if rnd and u == len(st.subs) - 1:  # (then the columns' own objects: they keep no order with a shared stream's)
                 seq.wait_fills(tuple(range(nph)))
                 if run:
-                    ov._weight_run(seq, run)
+                    ov.weight_run(seq, run)
 
     def _cache(self, seq: Sequence, st: AttnStep, L: int, u: int) -> None:
         """The cache of the column's KV head (address, length: ``set_position``), its ring (one pass: the chain's first
@@ -425,7 +386,7 @@ class AttentionSteps:
             if not split or c % nph == nph - 1:
                 h0, nh = (((kh * nph + 2 * (c // nph)) * qc, 2 * qc) if rnd else
                           (qc * (c - nph + 1), nph * qc) if split else (qc * c, qc))
-                sp = ov._sp(S, (L, out))
+                sp = ov.sp(S, (L, out))
                 # (words of an x k block: [slot sp][8] bf16; the slots out: one pass, an octet's rows)
                 sw, m = 4 * sp, ash.sub1 if ash.one else n
                 while nh:  # (the heads of each K group of the phase's input: a design of 16 slots' groups of 8 heads)
@@ -505,7 +466,7 @@ class AttentionSteps:
         for q in parts:
             assert 0 <= q.position and q.position + q.n <= ov.max_positions, parts
             self._rings_from_prefill(q.position, q.seq)
-            v = rings.setdefault(q.seq, ov._vrings[q.seq].copy())
+            v = rings.setdefault(q.seq, ov.vrings[q.seq].copy())
             for L in ov.fatt:
                 v.check(L, q.position, q.position)
                 v.ran(L, q.position, q.n)
@@ -516,7 +477,7 @@ class AttentionSteps:
         s = st.patch["s"]  # (the transfers that follow each pass's slots: its first slot, its slots)
         n = np.array([q.n for q in parts], np.int64)
         a = np.cumsum(n) - n
-        ov._bd_words(st.tr.words, s[:, 0], ov.dev.address("ACT") + s[:, 2] + a[s[:, 1]] * s[:, 3],
+        ov.bd_words(st.tr.words, s[:, 0], ov.dev.address("ACT") + s[:, 2] + a[s[:, 1]] * s[:, 3],
                      np.where(s[:, 4] == 1, st.tr.words[s[:, 0]].astype(np.int64) * 4, n[s[:, 1]] * s[:, 3]))
         self._patch(st, gr, su, kv0)
 
@@ -644,13 +605,13 @@ class AttentionSteps:
             wrap, ra, rb = b <= a, f[:, ARG] == FILLS.index("ra"), f[:, ARG] == FILLS.index("rb")
             start = np.select([ra, rb & ~wrap, rb], [O * a, O * b - 1, 0], start)
             n = np.select([ra & ~wrap, ra, rb & ~wrap, rb], [O * (b - a) - 1, O * (m - a), 1, O * b], n)
-        self.ov._bd_words(words, f[:, AT], kv0 + f[:, BASE] + start * T, n * T)
+        self.ov.bd_words(words, f[:, AT], kv0 + f[:, BASE] + start * T, n * T)
 
     def patch_tails(self, words: np.ndarray, t: np.ndarray, su: np.ndarray, kv0: int) -> None:
         """The ring slots of the sub-step's first and last records."""
         T = self.ov.T
         r = (su[t[:, SUB], 0] + np.where(t[:, ARG], su[t[:, SUB], 1] - 1, 0)) >> 3
-        self.ov._bd_words(words, t[:, AT], kv0 + t[:, RING] + (r % self.ov.vring.n) * T, np.full(len(r), T, np.int64))
+        self.ov.bd_words(words, t[:, AT], kv0 + t[:, RING] + (r % self.ov.vring.n) * T, np.full(len(r), T, np.int64))
 
     def patch_drains(self, words: np.ndarray, d: np.ndarray, su: np.ndarray, kv0: int, t: dict[str, np.ndarray]) -> None:
         """The record drains: the first column's K records, the last's V panels (into their pairs) and rows, of record 0, 1
@@ -665,7 +626,7 @@ class AttentionSteps:
         off = np.choose(kind, [head + pair + (j % 2 * RECORD_STRIDE if ash.one else 0),
                                head + T + pair + j % 2 * RECORD_STRIDE, d[:, RING] + (r % ov.vring.n) * T])
         nk = attn.REC_K if ash.one else 2 * attn.REC_K
-        ov._bd_words(words, d[:, AT], kv0 + off, np.array([nk, attn.REC_V, attn.ROWS_B])[kind])
+        ov.bd_words(words, d[:, AT], kv0 + off, np.array([nk, attn.REC_V, attn.ROWS_B])[kind])
 
     def _slot(self, g: np.ndarray, layer: np.ndarray, t: dict[str, np.ndarray]) -> np.ndarray:
         """The slots of groups g of the attention layers of index ``layer`` (a ring's: g % NR)."""
@@ -680,7 +641,7 @@ class AttentionSteps:
         panels in the cache (their values are bf16 values: exact), so that a step reads every open record from the
         ring."""
         ov = self.ov
-        vring = ov.vring if seq is None else ov._vrings[seq]
+        vring = ov.vring if seq is None else ov.vrings[seq]
         layers = [L for L in ov.fatt if L in vring.from_prefill]
         if not layers:
             return
@@ -703,4 +664,4 @@ class AttentionSteps:
         for L in layers:
             vring.slots.setdefault(L, {})[r % vring.n] = (r, p)
             vring.from_prefill.discard(L)
-        ov._once(t0)
+        ov.note_once(t0)

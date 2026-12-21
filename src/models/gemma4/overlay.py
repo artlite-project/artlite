@@ -183,7 +183,7 @@ class GemmaOverlay(GemmaParo, AttentionOverlay):
         """Byte offsets in ACT, NORM, KV; the headers' chain (each one's v and r sources)."""
         cfg, H = self.cfg, self.H
         self._layout = dict.fromkeys(("ACT", "KV"), 0)
-        take = self._take
+        take = self.take
         self.toks = (take("ACT", AT.TOKENS * XB),)
         self.loadr = take("ACT", COLS * SLOTS * XB)
         if self.paro:
@@ -280,9 +280,9 @@ class GemmaOverlay(GemmaParo, AttentionOverlay):
                 self._vout(seq, st, phase, c)
             elif name == "gate_up":
                 ffn = cfg.intermediate_size // COLS
-                self._values_to(seq, c, (L, "down"), e0=ffn * c, n=ffn, S=S)
+                self.values_to(seq, c, (L, "down"), e0=ffn * c, n=ffn, S=S)
             elif name == "gate":
-                self._values_to(seq, c, (L, "proj"), e0=64 * c, n=C_LEN, S=S)
+                self.values_to(seq, c, (L, "proj"), e0=64 * c, n=C_LEN, S=S)
             elif name == "ple":
                 self.ple_out(seq, c, S)
             elif name == "lm":
@@ -304,9 +304,9 @@ class GemmaOverlay(GemmaParo, AttentionOverlay):
     def _weights_first(self, seq: Sequence, ph: list[tuple[int, str]], i: int,
                        run: Callable[[int], list[tuple[int, str]]]) -> None:
         if ph[i] == PLE_PHASE:  # (a separate run: a step that starts at a later layer skips the layers in between)
-            self._weight_run(seq, [PLE_PHASE])
+            self.weight_run(seq, [PLE_PHASE])
         elif i == 0 or ph[i - 1] == PLE_PHASE:
-            self._weight_run(seq, run(i))
+            self.weight_run(seq, run(i))
 
     def _lm_x(self, S: int) -> np.ndarray:
         """(PARO: the LM head's copy over the output norm's weights)"""

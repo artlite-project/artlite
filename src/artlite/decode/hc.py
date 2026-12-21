@@ -264,9 +264,9 @@ class HcTransfers:
             self._x(seq, c, base - 256, self.hc * hs * XB, dims_apart(2 * XPAY * (self.nh if hs == 1 else 1)))
 
     def plan(self) -> None:
-        """The buffers' and metadata objects' offsets in ACT (the overlay's ``_take``)."""
+        """The buffers' and metadata objects' offsets in ACT (the overlay's ``take``)."""
         ov = self.ov
-        take = ov._take
+        take = ov.take
         e = ov.cfg.engram
         self.eng = e.layer if e is not None and e.layer in ov.layers else None  # (the Engram's layer in the slice)
         nc, nm = (1 + 2 * len(ov.layers) + (self.eng is not None), 1 + 2 * len(ov.layers)) if self.KEEP else (1, 1)
@@ -474,7 +474,7 @@ class HcTransfers:
         for c in range(COLS):
             self._x(seq, c, lo - 256, COLS * nh * XB, DIMS_OBJ)
         for c in range(COLS):
-            ov._values_to(seq, c, to, e0=h8 * c, n=h8, S=S, whole=nh > 1)
+            ov.values_to(seq, c, to, e0=h8 * c, n=h8, S=S, whole=nh > 1)
 
     def engram(self, seq: Sequence, S: int, *, again: Callable[[], None] | None,
                rest: Callable[[], None] | None) -> np.ndarray:
@@ -499,7 +499,7 @@ class HcTransfers:
         row and its mirror, slot) for ``patch``."""
         ov = self.ov
         dev, L, n = ov.dev, self.eng, len(self.hcx)
-        ov._phase(seq, (L, "ekv"), S, None)
+        ov.gemv_phase(seq, (L, "ekv"), S, None)
         for c in range(COLS):  # (its C objects (j, slot) of 32 fp32 -> the slots' areas)
             seq.drain("C", c, dev.address("ACT", self.ekv + self.ecol * c), S * self.eslot,
                       None if S == 1 else (32, S, self.eslot // 4, 32))
@@ -558,5 +558,5 @@ class HcTransfers:
         q = u // 3 % R
         base = self.ov.dev.address("GOBJ", self.ring) + c * self.rcol + (t * 3 + u % 3) * 2 * R * self.row
         addr = base + np.select([kind == 0, kind == 1], [(q + R - 3) * self.row - 256, q * self.row], (q + R) * self.row)
-        self.ov._bd_words(words, at, addr, np.where(kind == 0, XB, self.row))
+        self.ov.bd_words(words, at, addr, np.where(kind == 0, XB, self.row))
         return np.concatenate([4 * at, 4 * at + 8])

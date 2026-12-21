@@ -268,8 +268,8 @@ class QsaTransfers:
     # ------------------------------------------------------------------
 
     def plan(self) -> None:
-        """The buffers' offsets (the overlay's ``_take``)."""
-        take, mp = self.ov._take, self.ov.max_positions
+        """The buffers' offsets (the overlay's ``take``)."""
+        take, mp = self.ov.take, self.ov.max_positions
         self.jmax, self.mmax = Shape.of(mp - 1, 1).j, Shape.of(mp - 1, 1).m
         assert 1 + self.nqi_of(self.slots) + CHUNK * self.jmax <= E_RANGE and 1 + PASSES * self.mmax < 1 << SEL_SHIFT, \
             f"QSA: {mp} positions, past the commands of a phase"
@@ -307,7 +307,7 @@ class QsaTransfers:
         dev, ov = self.ov.dev, self.ov
         v = dev.view("GOBJ")
         for L in self.layers:
-            w = ov._f32(f"blk.{L}.indexer.k_norm.weight").view(np.uint8)
+            w = ov.f32(f"blk.{L}.indexer.k_norm.weight").view(np.uint8)
             for h in range(self.nring):
                 o = self.idx[L, h]
                 v[o - 256:o + self.junk + self.ring] = 0
@@ -319,7 +319,7 @@ class QsaTransfers:
         a = dev.view("ACT")
         for (L, _), o in self.csw.items():
             a[o:o + XPAY] = 0
-            a[o:o + 4 * self.dim] = ov._f32(f"blk.{L}.indexer.q_norm.weight").view(np.uint8)
+            a[o:o + 4 * self.dim] = ov.f32(f"blk.{L}.indexer.q_norm.weight").view(np.uint8)
             dev.flush("ACT", o, XPAY)
         for o in self.ctl.values():  # (the streams' block 0, ``qsa_gather.block0``)
             a[o:o + 4 * QG.BLOCK0_LEN] = np.array(QG.block0(dev.address("ACT", o)), np.uint32).view(np.uint8)
@@ -404,7 +404,7 @@ class QsaTransfers:
         ov = self.ov
         dev = ov.dev
         (iq,), (xin,) = ov.inp[(L, "attn_iq")], ov.inp[(L, "attn_in")]
-        nbytes, dims = input_fill(xin.K, ov._sp(S, (L, "attn_in")), ov.SLOTS)
+        nbytes, dims = input_fill(xin.K, ov.sp(S, (L, "attn_in")), ov.SLOTS)
         assert dims == DIMS_OBJ and not xin.staged
         for c in range(COLS):
             seq.fill("X", c, dev.address("ACT", iq.off), XB)
@@ -662,7 +662,7 @@ class QsaTransfers:
                        kind == SEL_OUT],
                       [2 * C_LEN, self.rec * self.slots // 4, CHUNK * j * XB, S * 384 * j, m * XB,
                        2 * 2 * C_LEN * m], XB)
-        self.ov._bd_words(words, at, addr, n)
+        self.ov.bd_words(words, at, addr, n)
         return np.concatenate([4 * at, 4 * at + 8])
 
     def rotation(self, b: int, cs: np.ndarray) -> None:

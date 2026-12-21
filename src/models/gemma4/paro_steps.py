@@ -189,7 +189,7 @@ class GemmaParo(RotatedOverlay):
     def paro_plan(self: "GemmaOverlay") -> None:
         """The inputs of the phases, the update regions (``hdr``), the R phases' metadata objects (``rmeta``)."""
         H = self.H
-        take = self._take
+        take = self.take
         for L in self.layers:  # (pgate's inputs gate_pitch apart: the per-layer projection's drains, ``_outputs``)
             self._add_inputs((L, "pgate"))
         offs = [self.inp[(L, "pgate")][0].off for L in self.layers]
@@ -267,7 +267,7 @@ class GemmaParo(RotatedOverlay):
     # ------------------------------------------------------------------
 
     def paro_gemv(self: "GemmaOverlay", seq: Sequence, st: StepPlan, phase: tuple[int, str]) -> None:
-        """A phase's transfers (its weights are the column's run, ``_weight_run``): after a sync (not ``NOSYNC``'s), an R
+        """A phase's transfers (its weights are the column's run, ``weight_run``): after a sync (not ``NOSYNC``'s), an R
         or rotx phase's drains, then its fills; a phase of tiles' fills, then its drains."""
         name = phase[1]
         if name not in NOSYNC:
@@ -284,7 +284,7 @@ class GemmaParo(RotatedOverlay):
                 self._outputs(seq, st, phase)
         else:
             for rg in self.inp[phase]:
-                self._inputs(seq, rg, st.S, phase)
+                self.input_fills(seq, rg, st.S, phase)
             self._outputs(seq, st, phase)
 
     def r_meta_at(self: "GemmaOverlay", phase: tuple[int, str], c: int, i: int) -> int:
@@ -356,7 +356,7 @@ class GemmaParo(RotatedOverlay):
             elif name == "pgate":  # (its 32 rows and 32 zeros: column c's slot of 64)
                 self.x_to(seq, c, (L, "rot_proj"), e0=64 * c, n=C_LEN, S=S)
             elif name == "rot_proj":  # (group c % 2 of copy c // 2 of proj's x)
-                self._values_to(seq, c, (L, "proj"), e0=ROT_GROUP * c, n=ROT_GROUP, S=S)
+                self.values_to(seq, c, (L, "proj"), e0=ROT_GROUP * c, n=ROT_GROUP, S=S)
             elif name == "ple":
                 self.ple_out(seq, c, S)
             elif name == "lm":

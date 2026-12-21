@@ -81,7 +81,7 @@ class NpuSpark(OverlayModel):
         self.DRAFTS = self.overlay.SLOTS - 1
         self.prefill = SparkPrefill(self.overlay, dspark=self.dspark) if prefill else None
         self._open()
-        self._w_out = self.overlay._f32("output_norm.weight")
+        self._w_out = self.overlay.f32("output_norm.weight")
         gguf.release()
         self.position = 0
         self._open_lanes()

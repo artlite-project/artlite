@@ -706,7 +706,7 @@ class QwenPrefill(ChunkPrefill):
             qn = dev.view("PQN")
             for L in self.att:
                 o = self.qn_off[L]
-                w = np.concatenate([ov._f32(f"blk.{L}.attn_q_norm.weight"), ov._f32(f"blk.{L}.attn_k_norm.weight")])
+                w = np.concatenate([ov.f32(f"blk.{L}.attn_q_norm.weight"), ov.f32(f"blk.{L}.attn_k_norm.weight")])
                 qn[o:o + w.nbytes] = w.view(np.uint8)
             dev.flush("PQN")
         if "PCS" in own:
@@ -720,7 +720,7 @@ class QwenPrefill(ChunkPrefill):
             for (L, kind), off in self.ro_off.items():
                 objs = []
                 for name, norm in self._rot_tensors(L, kind):
-                    gamma = ov._f32(f"blk.{L}.{norm}.weight") if norm else None
+                    gamma = ov.f32(f"blk.{L}.{norm}.weight") if norm else None
                     row = row_floats(kind in ("down", "moe"))  # (16-token items: down's (any chunk size's), the MoE copy's)
                     objs.append(g.tensor(name).rot().tan_form(gamma, unit=True).pair_objects(row))
                 obj = np.concatenate(objs).reshape(-1)

@@ -95,7 +95,7 @@ from artlite.decode.protocol import (
 from artlite.decode.qsa import RING, QsaTransfers
 from artlite.decode.screen import Screen, Screened
 from artlite.decode.step import Part
-from artlite.gguf_model import GGUFFile, tensor_f32
+from artlite.gguf_model import GGUFFile
 from artlite.model_config import QwenConfig
 from artlite.moe import route as MR
 from artlite.moe.pool import Cuts, ExpertPool
@@ -243,7 +243,7 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         self._rope_used = (0, 0, b"")
         self._round = False  # (``patch_ahead`` patched the next step: ``_run``)
         self._kept_rows: np.ndarray | None = None  # (the last step's rows of its caller's, where not its first: ``hiddens``)
-        self._ropes = [_text_rope(self.max_positions) for _ in range(sequences)]  # (per sequence: ``rope``)
+        self.ropes = [_text_rope(self.max_positions) for _ in range(sequences)]  # (per sequence: ``rope``)
         self.period = 4 * attn.POS_PER_GROUP  # (the steps' sub-steps repeat from group 3 on: ``subs``)
         self.moe = cfg.moe
         tiles = {f: sum(len(b.rows[0]) for r in img.regions for b in r.blocks if b.fmt == f) for f in fmts}
@@ -291,7 +291,7 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         self.flags = (FLAGS_HC if cfg.hc else FLAGS) | ({"gdn_in": (0 if cfg.hc else F_NORM) | F_GIN} if self.g8 else {})
         assert not cfg.hc or (cfg.moe and slots in (4, 8) and not self.paro), "hyper-connections: an MoE design of 4 or 8 slots"
         self.hc = HcTransfers(self) if cfg.hc else None  # (``decode.hc``)
-        self._curs = [GdnCursor() for _ in range(sequences)]  # (the GDN layers' lazy commit and blocks, per sequence: ``cur``)
+        self.cursors = [GdnCursor() for _ in range(sequences)]  # (per sequence, the GDN layers' state: ``cur``)
         # (chunkwise) whether the step's chain ends its block: its state panels drain (``_variant``); a step of several
         # sequences: every chain does (``_step_parts``)
         self.ends = True
@@ -307,19 +307,19 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         self.attn_steps.qsa = self.qsa
         self.conv = ConvHandoff(self)  # (the conv states between the decode and the prefill)
         if img.screen:
-            self.screen = Screen(gguf, img.lm, None if cfg.hc else self._f32("output_norm.weight"), cfg.rms_norm_eps,
+            self.screen = Screen(gguf, img.lm, None if cfg.hc else self.f32("output_norm.weight"), cfg.rms_norm_eps,
                                  min(self.vocab, cfg.vocab_size))
         self._plan()
 
     @property
     def rope(self) -> np.ndarray:
         """The selected sequence's M-RoPE positions (class docstring)."""
-        return self._ropes[self.seq]
+        return self.ropes[self.seq]
 
     @property
     def cur(self) -> GdnCursor:
         """The selected sequence's lazy commit and blocks (``cursor.GdnCursor``)."""
-        return self._curs[self.seq]
+        return self.cursors[self.seq]
 
     # ------------------------------------------------------------------
     # Layout
@@ -337,17 +337,17 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
                         f32_ab=name == "gdn_in" and self.g8, slots=self.SLOTS)
         if self.op.packed and self.SLOTS >= 8:  # (the input's slots per k block, the host's per phase)
             for g in out:
-                g.meta[M_SP] = self._sp(S, (L, name))
+                g.meta[M_SP] = self.sp(S, (L, name))
         return out
 
-    def _sp(self, S: int, phase: tuple[int, str] | None = None) -> int:
+    def sp(self, S: int, phase: tuple[int, str] | None = None) -> int:
         """(a design of 8 slots: gdn_out's input of 8, the GDN cores' outputs whole heads of 8 slots; attn_out's, one pass:
         an octet's rows)"""
         # (a PARO checkpoint's: rot_g's, rot_o's, which the cores' outputs feed)
         name = phase[1] if phase is not None else ""
         whole = name == ("rot_g" if self.paro else "gdn_out") or (
             name == ("rot_o" if self.paro else "attn_out") and self.ash is not None and self.ash.one)
-        return self.SLOTS if whole else super()._sp(S, phase)
+        return self.SLOTS if whole else super().sp(S, phase)
 
     def _meta(self, L: int, name: str, rg: object, m: np.ndarray) -> np.ndarray:
         if name == "sdown":  # (its panels in the side chunk: the expert's gate / up reads moe_in's)
@@ -359,7 +359,8 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         head's ranges', ``_lm_ranges``)"""
         out = super()._meta_writes(S) + self._lm_meta_writes(S) + (self.hc.meta_writes(S) if self.hc else [])
         out += self.qsa.meta_writes(S) if self.qsa else []
-        return out + self.moe_steps.meta_writes(S) if self.moe else out
+        rot = self if self.paro else None
+        return out + self.moe_steps.meta_writes(S, rot=rot) if self.moe else out
 
     def _phases(self) -> list[tuple[int, str]]:
         if self.paro:
@@ -385,7 +386,7 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         """Byte offsets in ACT, NORM, GOBJ, GSTATE, KV."""
         cfg = self.cfg
         self._layout = dict.fromkeys(("ACT", "NORM", "GOBJ", "GSTATE", "KV", "GHDR"), 0)
-        take = self._take
+        take = self.take
         self.loadr = take("ACT", COLS * self.n_loadr * XB)  # [column][slot] (16 slots: [column][object], ``n_loadr``)
         if self.paro:  # (rot_down's padding groups' outputs: ``decode.rotated.sink_out``)
             self.rot_sink = take("ACT", 2 * self.SLOTS * QwenImage.down_slice(self.cfg))
@@ -439,7 +440,7 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
             self.ghalf = take("GSTATE", self._layout["GSTATE"] - 256) - 256
             if self.SLOTS == 16:
                 take("GSTATE", self.ghalf)
-                for cur in self._curs:
+                for cur in self.cursors:
                     cur.nh = 3
         self.xch, self.cp = {}, {}
         if self.moe:  # (per MoE layer its route object, per column its routing's objects and expert object; PART)
@@ -455,7 +456,7 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
                              for n in (("gin_q", "gin_z") if self.paro else ("gdn_in",))], np.int64)
         self._branch: tuple | None = None  # (the step words as the metadata objects hold them: ``_set_branch``; None: unknown)
         nring = 3 if self.SLOTS == 16 else 2  # (16 slots: a step's records span three)
-        for v in self._vrings:
+        for v in self.vrings:
             v.n = nring
         self._take_rings(nring)
         if self.ash is not None:  # (the prefill's slices past the end; a step's second record; a tail fill's T bytes)
@@ -502,7 +503,7 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
                 # read ones)
                 w = np.ones(self.H, bfloat16)
             else:
-                w = self._f32("output_norm.weight" if L < 0 else f"blk.{L}.{name}.weight").astype(bfloat16)
+                w = self.f32("output_norm.weight" if L < 0 else f"blk.{L}.{name}.weight").astype(bfloat16)
             norm[off:off + 2 * self.H] = w.view(np.uint8)
         self.dev.flush("NORM")
         if self.hc:
@@ -512,13 +513,10 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         for L in self.fatt:
             self._load_attention(L)
 
-    def _f32(self, name: str) -> np.ndarray:
-        return tensor_f32(self.gguf, name)
-
     def _load_attention(self, L: int) -> None:
         act = self.dev.view("ACT")
-        qn = self._f32(f"blk.{L}.attn_q_norm.weight") * np.float32(math.log2(math.e) / 16)
-        norms = np.concatenate([qn, self._f32(f"blk.{L}.attn_k_norm.weight")])
+        qn = self.f32(f"blk.{L}.attn_q_norm.weight") * np.float32(math.log2(math.e) / 16)
+        norms = np.concatenate([qn, self.f32(f"blk.{L}.attn_k_norm.weight")])
         for b, c, u in itertools.product(range(len(self.fobj)), range(COLS), range(self.ash.u)):
             o = self.fatt_object(L, c, u, b)
             m = np.zeros(META, np.int32)
@@ -532,8 +530,8 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         gobj = self.dev.view("GOBJ")
         rows_qkv = gdn_in_rows(self.image, L)
         cw = np.asarray(self.gguf.tensor(f"blk.{L}.ssm_conv1d.weight").raw, np.float32)
-        dt, A = self._f32(f"blk.{L}.ssm_dt.bias"), self._f32(f"blk.{L}.ssm_a")
-        norm = self._f32(f"blk.{L}.ssm_norm.weight")
+        dt, A = self.f32(f"blk.{L}.ssm_dt.bias"), self.f32(f"blk.{L}.ssm_a")
+        norm = self.f32(f"blk.{L}.ssm_norm.weight")
         m = np.zeros(META, np.int32)
         # (several sequences: the header also gives the core its chain's words, ``GdnTransfers.set_words``)
         m[M_FLAGS], m[M_SKIP] = F_GDN | (F_GIN if self.sequences > 1 or self.SLOTS == 16 else 0), sh.n_objects - 1
@@ -608,10 +606,10 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
     # The transaction of a step
     # ------------------------------------------------------------------
 
-    def _weights(self, seq: Sequence, phase: tuple[int, str], gi: int) -> None:
+    def phase_weights(self, seq: Sequence, phase: tuple[int, str], gi: int) -> None:
         if self.paro:  # (``paro_steps``: an MoE layer's moe_in and sdown)
             return self.paro_weights(seq, phase, gi, True)
-        super()._weights(seq, phase, gi)
+        super().phase_weights(seq, phase, gi)
 
 
     def _build(self, S: int, lm: bool, subs: tuple[tuple[int, int, int], ...], b: int) -> Step:
@@ -633,23 +631,23 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
             seq.fill("X", c, dev.address("ACT", self.loadr + c * self.n_loadr * XB), n * XB)
         runs = self._runs(lm) if self.image.column_major else []
         if runs:
-            self._weight_run(seq, runs[0])
+            self.weight_run(seq, runs[0])
         self._head(seq, S)
         ffn = "moe_in" if self.moe else "gate_up"
         for i, L in enumerate(self.layers):
             if cfg.attention[L]:
                 run = next((r for r in runs if r[0] == (L, "attn_out")), None)
                 self.attn_steps.build(seq, st, L, S, run)
-                self._phase(seq, (L, "attn_out"), S, (L, ffn))
+                self.gemv_phase(seq, (L, "attn_out"), S, (L, ffn))
             else:
                 self.gdn_steps.build(seq, st, L, S)
-                self._phase(seq, (L, "gdn_out"), S, (L, ffn))
+                self.gemv_phase(seq, (L, "gdn_out"), S, (L, ffn))
             nxt = self._input(self.layers[i + 1]) if i + 1 < len(self.layers) else (-1, "lm")
             if self.moe:
                 self.moe_steps.build(seq, L, S, nxt, next((r for r in runs if r[0] == nxt), None))
                 continue
-            self._phase(seq, (L, "gate_up"), S, (L, "down"))
-            self._phase(seq, (L, "down"), S, nxt)
+            self.gemv_phase(seq, (L, "gate_up"), S, (L, "down"))
+            self.gemv_phase(seq, (L, "down"), S, nxt)
         if lm:
             self._lm_out(seq, S)
         seq.sync(fills=True)
@@ -685,25 +683,25 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         self._streams_in(seq, S, runs[0])
         for L in self.layers:
             if L == hc.eng:  # (the history transfers, patched per position: ``_set_position``)
-                st.ring = hc.engram(seq, S, again=lambda L=L: self._weight_run(seq, [(L, "hce")]),
-                                    rest=(lambda: self._weight_run(seq, rest)) if rest else None)
+                st.ring = hc.engram(seq, S, again=lambda L=L: self.weight_run(seq, [(L, "hce")]),
+                                    rest=(lambda: self.weight_run(seq, rest)) if rest else None)
             hc.mixer(seq, L, "a", S, self._input(L))
             if cfg.attention[L]:
                 self.attn_steps.build(seq, st, L, S, next((r for r in runs if r[0] == (L, "attn_out")), None))
                 if self.qsa and not sel and self.pools:  # (the layer's pooled index key; a step that selects:
                     # before its scores)
                     self.qsa.pool(seq, L, S)
-                self._phase(seq, (L, "attn_out"), S, None)
+                self.gemv_phase(seq, (L, "attn_out"), S, None)
             else:
                 self.gdn_steps.build(seq, st, L, S)
-                self._phase(seq, (L, "gdn_out"), S, None)
+                self.gemv_phase(seq, (L, "gdn_out"), S, None)
             hc.combine(seq, S)
             hc.mixer(seq, L, "f", S, (L, "moe_in"))
             self.moe_steps.build(seq, L, S, None, next((r for r in runs if r[0] == (L, "hcc_f")), None))
             hc.combine(seq, S)
         if lm:
             hc.mixer(seq, -1, "h", S, (-1, "lm"))
-            self._phase(seq, (-1, "lm"), S, "LOGITS")
+            self.gemv_phase(seq, (-1, "lm"), S, "LOGITS")
         seq.sync(fills=True)
         st.tr = Transaction(dev, seq.words())
         if self.qsa:
@@ -720,7 +718,7 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
     def _streams_in(self, seq: Sequence, S: int, run: list[tuple[int, str]]) -> None:
         """(hyper-connections) The step's first weight run and its first combine, of the input streams (``hc``'s
         ``write_input``; a drafter's from its eh phases, ``draft``)."""
-        self._weight_run(seq, run)
+        self.weight_run(seq, run)
         self.hc.combine(seq, S, first=True)
 
     def _variant(self) -> tuple:
@@ -846,7 +844,7 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         if self.gobj:
             self.gdn_steps.patch_chains(st, parts)
         if self.ash is not None:
-            rope = np.concatenate([self._ropes[q.seq][q.position:q.position + q.n] for q in parts])
+            rope = np.concatenate([self.ropes[q.seq][q.position:q.position + q.n] for q in parts])
             self.attn_steps.set_parts(st, parts, np.concatenate(attn.rope_cs(self.cfg, rope), 1))
         self._branch = None  # (the F_ATT objects' step words are the passes': ``_set_branch`` rewrites the branch's)
         return True
@@ -993,7 +991,7 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
             x = np.concatenate([x[:e], np.repeat(x[e - 1:e], pad, 0), x[e:]])
             keep = np.concatenate([np.arange(e), np.arange(e + pad, S + pad)])
             S += pad
-        curs = [self._curs[q.seq] for q in parts]
+        curs = [self.cursors[q.seq] for q in parts]
         assert all(c.committed or c.accepted for c in curs), "accept() the previous lazy step's tokens first"
         first = {q.seq: i for i, q in reversed(list(enumerate(parts)))}  # (a sequence's first part: its cursor's)
         before = self.seq
@@ -1044,8 +1042,8 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         ``rope`` rows the last position patch took)"""
         a, b, _ = self._rope_used
         s = self.seq if seq is None else seq
-        cur = self._curs[s]
-        return (*super()._ring_state(seq), cur.conv_in_ghdr, cur.gh, cur.gp, self._ropes[s][a:b].tobytes())
+        cur = self.cursors[s]
+        return (*super()._ring_state(seq), cur.conv_in_ghdr, cur.gh, cur.gp, self.ropes[s][a:b].tobytes())
 
     def _ahead_state(self) -> tuple:
         """(the ``rope`` rows the patch took in place of those ``rope`` holds now)"""
@@ -1075,7 +1073,7 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
             self._lm_phase(seq)
             seq.sync(fills=True)
             self._tr_lm = Transaction(self.dev, seq.words())
-        self._clear_pads(self._sp(1))
+        self._clear_pads(self.sp(1))
         self.paro_logits_input(x)
         self.ready()
         self.dev.dispatch(self._tr_lm)
@@ -1086,10 +1084,10 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         step's positions start after them): its GDN layers replay them (unless it committed: then n must be all of
         them) and shift their conv histories (a chunkwise core: the next step recomputes its block's lanes from the
         histories, ``GdnCursor.advance``)."""
-        cur = self.cur if seq is None else self._curs[seq]
-        assert 0 <= n <= self._last_s and not cur.accepted
+        cur = self.cur if seq is None else self.cursors[seq]
+        assert 0 <= n <= self.last_s and not cur.accepted
         if cur.committed:
-            assert n == self._last_s, "a committing step's tokens are all accepted"
+            assert n == self.last_s, "a committing step's tokens are all accepted"
         elif self.blocks:
             cur.advance(n)
         else:
@@ -1137,7 +1135,7 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         """``hidden(-1, .)`` of the first n rows the last step's caller gave it (n, hidden) fp32: copies (a step of
         several sequences' slots: the rows in the caller's order, whatever slots ran them)."""
         rows = np.arange(n) if self._kept_rows is None else self._kept_rows[:n]
-        v = self.phase_rows(self._tap(-1), self._sp(self._last_s, self._input(-1)), rows)[:, :self.H]
+        v = self.phase_rows(self._tap(-1), self.sp(self.last_s, self._input(-1)), rows)[:, :self.H]
         h = np.ascontiguousarray(v).view(bfloat16).astype(np.float32)
         return h / self._lm_w() if self.paro else h
 
@@ -1155,6 +1153,6 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
 
     def _lm_w(self) -> np.ndarray:
         """(PARO) The output norm's weights as the LM head's copy carries them (bf16; zeros as ones: a dead channel)."""
-        w = self._f32("output_norm.weight").astype(bfloat16).astype(np.float32)
+        w = self.f32("output_norm.weight").astype(bfloat16).astype(np.float32)
         return np.where(w != 0, w, 1)
 

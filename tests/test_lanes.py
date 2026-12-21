@@ -41,7 +41,7 @@ class Overlay:
 
     def __init__(self, texts: list[list[int]], delay: float = 0.0):
         self.texts, self.sequences, self.seq, self.delay = texts, len(texts), 0, delay
-        self._vrings = [VRing() for _ in texts]
+        self.vrings = [VRing() for _ in texts]
         self.ran: list[tuple[Part, ...]] = []
         self.marks: list[list[int] | None] = []
         self.last: list[tuple[int, int]] = []
@@ -58,7 +58,7 @@ class Overlay:
         return 1
 
     def reset(self) -> None:
-        self._vrings[self.seq].clear()
+        self.vrings[self.seq].clear()
 
     def draft(self, seq: int, position: int) -> None:
         """A drafter's dispatch for sequence ``seq`` (the selected one) at ``position``."""

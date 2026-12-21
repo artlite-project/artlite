@@ -94,7 +94,7 @@ class _Npu:
         for i, L in enumerate(self.d.cfg.taps):
             k0 = 0
             for off, K in tgt.tap_regions(L):
-                x = interleave(rows[:, i, k0:k0 + K], tgt._sp(S)).view(np.uint8).reshape(-1)
+                x = interleave(rows[:, i, k0:k0 + K], tgt.sp(S)).view(np.uint8).reshape(-1)
                 act[off:off + x.size] = x
                 tgt.dev.flush("ACT", off, x.size)
                 k0 += K

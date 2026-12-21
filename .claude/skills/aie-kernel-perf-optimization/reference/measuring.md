@@ -121,7 +121,7 @@ step without its syncs, and conflicts on two banks (memory-module counters).
 `python -m artlite.timeline [options] -- COMMAND [ARGS]` runs a command (`artlite-cli`, `artlite-bench`, a script)
 with the overlays' sequencers instrumented and prints, per kind of dispatch (the function that built its transaction:
 `QwenOverlay._build_hc(S=4, lm=True, b=0)`), a row per class of segments. A segment is the work between two syncs of
-`overlay.Sequence` (a vision or DiT op), named by the code that started it (`Attn256Overlay._phase(gdn_out)#0`,
+`overlay.Sequence` (a vision or DiT op), named by the code that started it (`Attn256Overlay.gemv_phase(gdn_out)#0`,
 `MoeTransfers.build#2`; a DiT op also by its shape, `_program:gemm 3072x9216`). Its transaction writes a user event
 into a tile's `Event_Generate` at each segment's start, after its operations are issued and at its end, and one tile's
 counters per class count those cycles; the module's docstring has the method. Per class it prints the time, the
@@ -134,7 +134,7 @@ encoder's networks are built in the process, as at a cold load (their cached tra
 
 - The classes' sum falls short of the dispatch by the firmware's start and end; "implies >= N MHz" bounds the clock
   (a dispatch's cycles over its wall time).
-- **Bytes are priced at the segment that pushes them.** A column-major weight run (`ModelOverlay._weight_run`: a
+- **Bytes are priced at the segment that pushes them.** A column-major weight run (`ModelOverlay.weight_run`: a
   column's task covers several phases), a phase's weights queued before its sync, and the array's pushes go into an
   earlier segment than the one whose cores read them, so a pushing segment runs far under its bytes ("over" < 0) and
   its readers over theirs. Compare "over" across the classes of a layer together, and the dispatch's total.

@@ -50,7 +50,7 @@ def _model_step(ov: object, rng: np.random.Generator) -> Callable[[int, int], No
         def step(S: int, p: int) -> None:
             e = rng.standard_normal((S, width)).astype(np.float32) if eng is not None else None
             ov.step(x(S), p, logits=True, commit=True, engram=e)
-            ov.accept(ov._last_s)  # (a committing step's slots, all of them: S > 8 of 16 run as 16)
+            ov.accept(ov.last_s)  # (a committing step's slots, all of them: S > 8 of 16 run as 16)
 
         return step
     return lambda S, p: ov.step(x(S), p, logits=True)

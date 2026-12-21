@@ -483,15 +483,15 @@ class HcPrefill(QwenPrefill):
         v = dev.view("HGAM")
         for (L, m), a in self.gam_off.items():
             w = np.zeros(self.gam_bytes // 2, bfloat16)
-            w[:self.hc * self.H] = ov._f32(f"{hc_name(L, m)}_norm.weight")
+            w[:self.hc * self.H] = ov.f32(f"{hc_name(L, m)}_norm.weight")
             v[a:a + self.gam_bytes] = w.view(np.uint8)
         dev.flush("HGAM")
         if self.eng is not None:  # (the Engram's gamma_q gamma_k objects; its slots' W parts: the conv's taps, gamma_c)
             p = f"blk.{self.eng}.ple_"
-            gq = EG.gq_objects(ov._f32(p + "norm_query.weight") * ov._f32(p + "norm_key.weight"))
+            gq = EG.gq_objects(ov.f32(p + "norm_query.weight") * ov.f32(p + "norm_key.weight"))
             dev.view("GQ")[:gq.size] = gq
             dev.flush("GQ")
-            w = EG.slot_weights(ov._f32(p + "conv1d.weight"), ov._f32(p + "norm_conv.weight")).reshape(-1, EG.W_BYTES)
+            w = EG.slot_weights(ov.f32(p + "conv1d.weight"), ov.f32(p + "norm_conv.weight")).reshape(-1, EG.W_BYTES)
             v = dev.view("EWH")
             for j in range(self.own["EWH"] // self.eslots):
                 v[j * self.eslots:(j + 1) * self.eslots].reshape(-1, EG.SLOT)[:, :EG.W_BYTES] = w
@@ -500,7 +500,7 @@ class HcPrefill(QwenPrefill):
         if "QKN" in self.own:  # (the indexer's key and query norms, fp32 [layer][k | q][dim])
             v = dev.view("QKN")
             for a, L in enumerate(self.att):
-                w = np.concatenate([ov._f32(f"blk.{L}.indexer.{n}_norm.weight") for n in "kq"]).view(np.uint8)
+                w = np.concatenate([ov.f32(f"blk.{L}.indexer.{n}_norm.weight") for n in "kq"]).view(np.uint8)
                 v[a * w.size:(a + 1) * w.size] = w
             dev.flush("QKN")
 
@@ -804,9 +804,9 @@ class HcDraftPrefill(DraftPrefill):
     def static(self, dev: object, ov: object) -> None:
         """DNW, DGAM, DHW1 (hi 1, lo 0), its q / k norms in PQN and its indexer's norms in QKN."""
         d, b, H, hc = self.d, f"blk.{self.L}.", self.H, self.hc
-        nw = np.concatenate([d._f32(b + "nextn.enorm.weight"), d._f32(b + "nextn.hnorm.weight")]).astype(bfloat16)
+        nw = np.concatenate([d.f32(b + "nextn.enorm.weight"), d.f32(b + "nextn.hnorm.weight")]).astype(bfloat16)
         gam = np.zeros(hc * H + G_PAD, bfloat16)
-        gam[:hc * H] = d._f32(b + "hc_attn_norm.weight")
+        gam[:hc * H] = d.f32(b + "hc_attn_norm.weight")
         for name, v in (("DNW", nw.view(np.uint8)), ("DGAM", gam.view(np.uint8))):
             dev.view(name)[:v.size] = v
             dev.flush(name)
@@ -814,11 +814,11 @@ class HcDraftPrefill(DraftPrefill):
         w[0::2], w[1::2] = np.array(1, bfloat16).view(np.uint16), 0
         dev.flush("DHW1")
         o = self.pf.qn_off[self.L]
-        qn = np.concatenate([d._f32(b + "attn_q_norm.weight"), d._f32(b + "attn_k_norm.weight")])
+        qn = np.concatenate([d.f32(b + "attn_q_norm.weight"), d.f32(b + "attn_k_norm.weight")])
         dev.view("PQN")[o:o + qn.nbytes] = qn.view(np.uint8)
         dev.flush("PQN")
         if d.qsa is not None:
-            w = np.concatenate([d._f32(f"{b}indexer.{n}_norm.weight") for n in "kq"]).view(np.uint8)
+            w = np.concatenate([d.f32(f"{b}indexer.{n}_norm.weight") for n in "kq"]).view(np.uint8)
             dev.view("QKN")[self.qkn:self.qkn + w.size] = w
             dev.flush("QKN")
 

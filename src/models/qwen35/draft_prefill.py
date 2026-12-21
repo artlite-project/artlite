@@ -146,13 +146,13 @@ class DraftPrefill(DrafterPrefill):
     def static(self, dev: object, ov: object) -> None:
         """PDN's weights and the drafter's q / k norms in PQN (``QwenPrefill._bind``)."""
         d, b = self.d, f"blk.{self.L}."
-        w = [d._f32(b + "nextn.enorm.weight"), ov._f32("output_norm.weight"), d._f32(b + "nextn.hnorm.weight"),
-             d._f32(b + "attn_norm.weight")]
+        w = [d.f32(b + "nextn.enorm.weight"), ov.f32("output_norm.weight"), d.f32(b + "nextn.hnorm.weight"),
+             d.f32(b + "attn_norm.weight")]
         pdn = np.concatenate(w).astype(bfloat16).view(np.uint8)
         dev.view("PDN")[:pdn.size] = pdn
         dev.flush("PDN")
         o = self.pf.qn_off[self.L]
-        qn = np.concatenate([d._f32(b + "attn_q_norm.weight"), d._f32(b + "attn_k_norm.weight")])
+        qn = np.concatenate([d.f32(b + "attn_q_norm.weight"), d.f32(b + "attn_k_norm.weight")])
         dev.view("PQN")[o:o + qn.nbytes] = qn.view(np.uint8)
         dev.flush("PQN")
 
@@ -172,7 +172,7 @@ class DraftPrefill(DrafterPrefill):
             w = g.tensor(f"blk.{self.L}.nextn.eh_proj.weight").dequantize().reshape(self.H, 2 * self.H)
             self._w_h = np.ascontiguousarray(w[:, self.H:])
         x = np.asarray(h, np.float32)
-        x = x / np.sqrt((x * x).mean(dtype=np.float32) + np.float32(self.eps)) * self.d._f32(
+        x = x / np.sqrt((x * x).mean(dtype=np.float32) + np.float32(self.eps)) * self.d.f32(
             f"blk.{self.L}.nextn.hnorm.weight")
         c = np.zeros((COLS, self.d_pitch), bfloat16)  # (the column slices at eh's pitch)
         c[:, :self.H // COLS] = (self._w_h @ x).astype(bfloat16).reshape(COLS, -1)

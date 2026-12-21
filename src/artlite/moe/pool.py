@@ -58,7 +58,7 @@ from typing import Any
 import numpy as np
 
 from .. import _native, portable, settings
-from ..decode.image import _pack_tiles
+from ..decode.image import pack_tiles
 from ..gguf_model import GGUFFile
 from ..operators.design import COLS
 from . import route as MR
@@ -208,7 +208,7 @@ class ExpertPool:
         if self.reads is not None:
             self.reads.pack(L, experts, ahead, step=step, **kw)
             return time.perf_counter() - t0
-        _pack_tiles(self.out, self.img.place(self._blocks[L], experts), **kw)
+        pack_tiles(self.out, self.img.place(self._blocks[L], experts), **kw)
         self._mapped.add(L)
         if release:
             self.release()
@@ -533,7 +533,7 @@ class _Reads:
                     rows = np.where(rows >= 0, off + local[i], -1)
                     tensors = [got[t[0], e].reshape(t[2], t[3]) for t in ts]
                     blocks.append((*x[:8], at + rel, x[9], tensors, np.ascontiguousarray(rows), *x[12:]))
-            _pack_tiles(pool.out, blocks, **kw)
+            pack_tiles(pool.out, blocks, **kw)
 
 
 _DONE: Future = Future()

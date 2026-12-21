@@ -98,7 +98,7 @@ def test_bd_words_packet() -> None:
     """A step's patches of a BD (address, length) keep its packet header's bits."""
     words = np.zeros(8, np.uint32)
     words[2] = 1 << 30 | 6 << 19 | 0x12
-    ModelOverlay._bd_words(words, np.array([0]), np.array([0x34_5678_9ABC], np.int64), np.array([64], np.int64))
+    ModelOverlay.bd_words(words, np.array([0]), np.array([0x34_5678_9ABC], np.int64), np.array([64], np.int64))
     assert words[:3].tolist() == [16, 0x5678_9ABC, 1 << 30 | 6 << 19 | 0x34]
 
 

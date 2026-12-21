@@ -32,7 +32,7 @@ it), moe (the operator phase: the route object and the routing's round trip, who
 writes, ``unit_table``; the expert object, its templates per unit kind; the partials into PART; the combine of each
 visit's metadata, then its residual step over the FFN's history window with ``inkc`` and the next visit's ``inkq``:
 cur's slice, the partial sums of the next visit's attention mix). A visit's phases read their regions as runs of
-adjacent ones (``PHASE_REGIONS``, ``_weight_run``).
+adjacent ones (``PHASE_REGIONS``, ``weight_run``).
 
 The loop's passes after the first (``Visit.messages``): per stream (q, k, v, ffn) the controller's down in two halves
 (d<s>a: the stream's mix of states 0 .. n, d<s>b: the message, the mix of the bank the pass reads; each normed without
@@ -351,7 +351,7 @@ class InklingOverlay(AttentionOverlay):
     def _plan(self) -> None:
         """Byte offsets in ACT and KV."""
         self._layout = dict.fromkeys(("ACT", "KV"), 0)
-        take = self._take
+        take = self.take
         self.toks = tuple(take("ACT", len(KINDS) * SLOTS * XB) for _ in range(2))  # (a set per buffer: AHEAD)
         self.loadr = take("ACT", COLS * self.LOADS * SLOTS * XB)  # ([column][state b][slot s] F_LOADR objects)
         # the state array ([state][k block][slot sp][8] fp32, after the XB - XPAY bytes its objects' fill reads before
@@ -376,8 +376,8 @@ class InklingOverlay(AttentionOverlay):
         self.inp = {(v, "o"): [InputRegion(take("ACT", region_bytes(3 * 1024)), 0, 3 * 1024)] for v in self.layers}
         self.rel = {L: take("ACT", E_ROWS * 2 * 1280) for L in self.image.layers}  # (E_rev per layer, ``ink_rel``)
         self._plan_caches(self.layers, pad=KV_PAD // self.pg * self.G * self.T)  # (the prefill's slices past the last cache)
-        self.raw = {v: self._take("KV", self.kv_heads * RING) for v in self.layers}
-        self.hist = {(v, i): self._take("KV", COLS * self.HIST) for v in self.layers for i in range(2)}  # (i: 0 attention's)
+        self.raw = {v: self.take("KV", self.kv_heads * RING) for v in self.layers}
+        self.hist = {(v, i): self.take("KV", COLS * self.HIST) for v in self.layers for i in range(2)}  # (i: 0 attn's)
         # per visit the router's metadata object, its route object (and the router drain's other halves: ``_gemv``), per
         # column its routing's objects and expert object; the combine's objects (PART)
         self.meta |= {(v, "router"): take("ACT", XB) for v in self.layers}
@@ -600,7 +600,7 @@ class InklingOverlay(AttentionOverlay):
         out += [(self.comb[v] + c * XB, m.view(np.uint8)) for c in range(COLS)]
         return out
 
-    def _weight_run(self, seq: Sequence, phases: list[tuple[int, str]], *, lead: tuple[tuple[int, str], ...] = (),
+    def weight_run(self, seq: Sequence, phases: list[tuple[int, str]], *, lead: tuple[tuple[int, str], ...] = (),
                     blocks: slice = slice(None), **kw: object) -> None:
         """(a visit's phases read its physical layer's regions, ``PHASE_REGIONS``, after ``lead``'s: (layer, region) the
         combine reads first, its taps and the next mix's queries; each stretch of adjacent regions one run of the
@@ -684,7 +684,7 @@ class InklingOverlay(AttentionOverlay):
         dev, S, sp = self.dev, st.S, packed_slots(st.S)
         n1 = self.nst[v] + int(self.vis[v].block)
         self._sync(seq, {"o"}, {f"sa{n1}", f"ps{(v, 'f')}", "hist"})
-        self._inputs(seq, self.inp[(v, "o")][0], S)
+        self.input_fills(seq, self.inp[(v, "o")][0], S)
         self._windows(seq, st, v, 0)
         row = 4 * self.h8
         for c in range(COLS):
@@ -756,7 +756,7 @@ class InklingOverlay(AttentionOverlay):
             seq.txn.maskpoll32(lock, 1, 0x3F)
             seq.txn.write32(lock, 0)
         la, _ = self.queries_after(v)
-        self._weight_run(seq, weights, lead=((L, "inkc"), (la, "inkq")))
+        self.weight_run(seq, weights, lead=((L, "inkc"), (la, "inkq")))
         pc = self.part_col
         for c in range(COLS):  # (acc's objects per destination column, slot, third, 3 of 32 rows -> PART)
             seq.drain("C", c, dev.address("ACT", self.part + XB + 384 * c), S * 3 * 384,
@@ -872,7 +872,7 @@ class InklingOverlay(AttentionOverlay):
                 at = dev.address("ACT", o.off + o.x0 + 2 * sp * nq * c + 16 * a)
                 seq.drain("D", c, at, 2 * n * nq, None if n == sp else (4 * n, nq // 8, 4 * sp, 4 * sp * nq // 8))
             if u == len(subs) - 1 and weights:
-                self._weight_run(seq, weights)
+                self.weight_run(seq, weights)
 
     def _set_parts(self, st: StepPlan, parts: tuple[Part, ...], ahead: bool = False) -> bool:
         """(and the E objects: per visit and sub-step those of its range's last INK_EG groups, ``decode.attn``'s
@@ -934,7 +934,7 @@ class InklingOverlay(AttentionOverlay):
                 a = q.position - 3 - self._hbase[q.seq]
                 assert 0 <= a <= HIST_ROWS - 4, (q, self._hbase[q.seq])
                 row[j] = self.dev.address(self.seq_name("KV", q.seq), own=True) + a * 4 * self.h8
-            self._bd_words(st.tr.words, f.h_at, row[f.h_part] + f.h_off, np.full(f.h_at.size, XB, np.int64))
+            self.bd_words(st.tr.words, f.h_at, row[f.h_part] + f.h_off, np.full(f.h_at.size, XB, np.int64))
         if f.e_at.size:
             j0, ne = np.zeros((2, len(self.kinds), SLOTS), np.int64)
             for k in range(len(self.kinds)):
@@ -943,7 +943,7 @@ class InklingOverlay(AttentionOverlay):
                     # (the first group with an E object; its window's first entry of E_rev: even, word-aligned)
                     j0[k, u] = (INK_ED0 - (pos[a] + n - 1 - self.pg * (g0 + ng - e))) & ~1
                     ne[k, u] = e
-            self._bd_words(st.tr.words, f.e_at, f.e_rel + 2 * j0[f.e_kind, f.e_sub], XB * ne[f.e_kind, f.e_sub])
+            self.bd_words(st.tr.words, f.e_at, f.e_rel + 2 * j0[f.e_kind, f.e_sub], XB * ne[f.e_kind, f.e_sub])
 
     def _token_words(self, st: StepPlan, parts: tuple[Part, ...]) -> None:
         """(the A objects the main cores skip after a sub-step's last raw K / V object: its raw ring and its range's groups

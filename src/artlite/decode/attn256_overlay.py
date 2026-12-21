@@ -52,7 +52,7 @@ class Attn256Overlay(ModelOverlay):
     def _take_attention(self, L: int, *, second: bool) -> None:
         """Attention layer L's objects in ACT ([column][F_ATT per sub-step], then [column][q objects SLOTS]; ``second``:
         the second transaction buffer's F_ATT objects; the raw K / V objects) and its caches in KV."""
-        take, ash = self._take, self.ash
+        take, ash = self.take, self.ash
         self.fatt[L] = take("ACT", COLS * (ash.u + self.SLOTS) * XB)
         if second:
             self.fatt2[L] = take("ACT", COLS * ash.u * XB)
@@ -63,7 +63,7 @@ class Attn256Overlay(ModelOverlay):
         """The rings in KV (``rings``): per attention layer and KV head n slots (``ring``)."""
         r0 = self._layout["KV"]
         for L in self.kv_off:
-            self.ring_off[L] = self._take("KV", self.ash.kvh * n * self.T)
+            self.ring_off[L] = self.take("KV", self.ash.kvh * n * self.T)
         self.rings = (r0, self._layout["KV"] - r0)
 
     def _fatt_words(self, buffers: int) -> np.ndarray:
@@ -88,7 +88,7 @@ class Attn256Overlay(ModelOverlay):
     # The phases
     # ------------------------------------------------------------------
 
-    def _weights(self, seq: Sequence, phase: tuple[int, str], gi: int) -> None:
+    def phase_weights(self, seq: Sequence, phase: tuple[int, str], gi: int) -> None:
         """The A fills of a phase's K group gi: its norm-weight objects (the first group of a normed phase), its tiles
         (a column-major image: none, ``_runs``)."""
         if self.image.column_major:
@@ -108,25 +108,25 @@ class Attn256Overlay(ModelOverlay):
             for o, n, dims, rep, it in mp.a_reads(region, c, gr):
                 seq.fill("A", c, dev.address("W", o), n, dims, rep, it)
 
-    def _phase(self, seq: Sequence, phase: tuple[int, str], S: int, to: tuple[int, str] | str | None) -> None:
+    def gemv_phase(self, seq: Sequence, phase: tuple[int, str], S: int, to: tuple[int, str] | str | None) -> None:
         """A phase of the step: per K group its weights and inputs (after the drains so far: its producers'); its
         outputs (the last group's) -> ``to``."""
         name = phase[1]
         h8, ffn = self.H // COLS, self.cfg.intermediate_size // COLS
         for gi, rg in enumerate(self.inp[phase]):
-            self._weights(seq, phase, gi)
+            self.phase_weights(seq, phase, gi)
             if gi == 0:
                 seq.sync()
-            self._inputs(seq, rg, S, phase)
+            self.input_fills(seq, rg, S, phase)
         if to is None:
             return
         for c in range(COLS):
             if name == "gate_up":
-                self._values_to(seq, c, to, e0=ffn * c, n=ffn, S=S)
+                self.values_to(seq, c, to, e0=ffn * c, n=ffn, S=S)
             elif name == "lm":
                 self._logits_out(seq, c, S)
             else:  # the residual
-                self._values_to(seq, c, to, e0=h8 * c, n=h8, S=S, whole=self.SLOTS == 8)
+                self.values_to(seq, c, to, e0=h8 * c, n=h8, S=S, whole=self.SLOTS == 8)
 
     def _runs(self, lm: bool, iq: bool = False) -> list[list[tuple[int, str]]]:
         """A column-major step's weight runs: its phases up to the first attention's attn_in, then from each
@@ -150,11 +150,11 @@ class Attn256Overlay(ModelOverlay):
 
     def _lm_out(self, seq: Sequence, S: int) -> None:
         """The LM head's phase, its logits into LOGITS."""
-        self._phase(seq, (-1, "lm"), S, "LOGITS")
+        self.gemv_phase(seq, (-1, "lm"), S, "LOGITS")
 
     def _lm_phase(self, seq: Sequence) -> None:
         if self.image.column_major:
-            self._weight_run(seq, [(-1, "lm")])
+            self.weight_run(seq, [(-1, "lm")])
         self._lm_out(seq, 1)
 
     # ------------------------------------------------------------------
@@ -192,12 +192,12 @@ class Attn256Overlay(ModelOverlay):
             if bds:
                 at = np.array([f[0] for f in bds])
                 objs = np.array([self.fatt_object(L, c, u, 1) for _, L, c, u in bds])
-                self._bd_words(words, at, self.dev.address("ACT") + objs, np.full(len(at), n, np.int64))
+                self.bd_words(words, at, self.dev.address("ACT") + objs, np.full(len(at), n, np.int64))
         self._steps[key] = dataclasses.replace(st, tr=Transaction(self.dev, words), b=1)
         return self._steps[key]
 
     def _ran(self, p: int, S: int, seq: int | None = None) -> None:
-        vring = self.vring if seq is None else self._vrings[seq]
+        vring = self.vring if seq is None else self.vrings[seq]
         for L in self.fatt:
             vring.ran(L, p, S)
 
@@ -214,5 +214,5 @@ class Attn256Overlay(ModelOverlay):
 
     def hidden(self, L: int = -1, slot: int = 0) -> np.ndarray:
         """The residual stream that layer L (-1: the LM head) read in the last step, of a slot (bf16 values, fp32)."""
-        v = self.phase_rows(self._tap(L), self._sp(self._last_s, self._input(L)), [slot])[0, :self.H]
+        v = self.phase_rows(self._tap(L), self.sp(self.last_s, self._input(L)), [slot])[0, :self.H]
         return np.ascontiguousarray(v).view(bfloat16).astype(np.float32)
