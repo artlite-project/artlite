@@ -90,11 +90,12 @@ def _f32(g: GGUFFile, name: str) -> np.ndarray:
 
 
 def _unpaced(op: object) -> object:
-    """A paced prefill GEMM's unpaced twin (its constructor's arguments, pace None): the paced design reads its level
-    from a library's scratchpad, which a standalone program has none of (its outputs are the twin's at every level:
-    tests/prefill/test_gemm.py)."""
+    """A paced prefill GEMM's standalone twin (its constructor's arguments, pace None, periodic False): the paced design
+    reads its level from a library's scratchpad, which a standalone program has none of (its outputs are the twin's at
+    every level: tests/prefill/test_gemm.py), and only a library writes out a runtime sequence's periodic regions (the
+    same kernels: ``GemmQOperator``'s ``periodic``)."""
     args, kwargs = op._ctor
-    return type(op)(*args, **{**kwargs, "pace": None})
+    return type(op)(*args, **{**kwargs, "pace": None, "periodic": False})
 
 
 @pytest.mark.parametrize(("model", "L"), ROUTER)
@@ -202,14 +203,14 @@ def test_shared_down(model: str, L: int, T: int) -> None:
     region = img.region(L, "sdown")
     pitch = MG.shared_pitch(img, [L])
     gm = MG.row_group_gemm(region, T, pitch=pitch)
-    gm.op.compile()
-    dev = gm.op.device
+    op = _unpaced(gm.op).compile()
+    dev = op.device
     A = (torch.randn(T, F, generator=torch.Generator().manual_seed(L)) * 0.5).bfloat16()
     pan = bfp16.to_panels(to_numpy(A))
     Aq = bfp16.from_panels(pan, T, F).astype(np.float64)
-    C = artlite.from_numpy(np.zeros((gm.op.M, gm.op.N), bfloat16), dev)
-    gm.op.dispatch(artlite.from_numpy(np.concatenate([pan, np.zeros(gm.op.M * F * 9 // 16 - pan.size, bfloat16)]), dev),
-                   _w_arg(gm.op, W, gm.w_off, dev), C)
+    C = artlite.from_numpy(np.zeros((op.M, op.N), bfloat16), dev)
+    op.dispatch(artlite.from_numpy(np.concatenate([pan, np.zeros(op.M * F * 9 // 16 - pan.size, bfloat16)]), dev),
+                _w_arg(op, W, gm.w_off, dev), C)
     C.sync_from_device()
     c = C.numpy().astype(np.float32)[:T].reshape(T, COLS, pitch)[:, :, :H // COLS].reshape(T, H)
     want = Aq @ _f32(g, f"blk.{L}.ffn_down_shexp.weight").T
