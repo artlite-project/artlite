@@ -5,12 +5,12 @@ K (llama.cpp's ``build_moe_ffn``: the tests' ``moe/ref.py``) by the model's gati
 
 Per slot the core takes the K largest logits (fp32, compared as ordered integer keys of their bits: ties go to the
 lower id; sigmoid is monotonic, so the K are the same) and their weights w = e^(l - l_max) / sum over the K, or
-sigmoid(l) / sum over the K (fp32 to ~2^-16: ``kmath.exp2``, ``kmath.recip``). The union U of the slots' experts (by id) is dealt over the COLS columns (``deal``): U[i] whole to
+sigmoid(l) / sum over the K (fp32 to ~2^-16: ``kmath.exp2``, ``kmath.recip``). The union U of the slots' experts (by id) is dealt over the COLS columns: U[i] whole to
 column i % COLS for i < COLS nw (nw = |U| // COLS), the remaining r experts' 2 r halves j = 2 t + h to column j % COLS;
 so every column gets ceil(2 |U| / COLS) halves at most, in at most nw + 2 runs (items: ``max_items``), the same deal on
 every core. An item's weight in a slot: its expert's weight in the slot's top K, else 0.
 
-Column c's items become control packets (``packet_words``): each writes a whole shim BD (``EXPERT_BDS`` in turn: the
+Column c's items become control packets: each writes a whole shim BD (``EXPERT_BDS`` in turn: the
 item's halves as one run of the image, half k at M_RBASE + k M_RSTR, chained to the next item's BD), then one push on
 MM2S0 (the A stream) and a last write of shim lock ``LOCK_DONE`` (the transaction waits for it before its own later A
 pushes, which would otherwise overtake the array's). Only the length and address words are computed; the other words
@@ -114,41 +114,6 @@ def check_route(values: dict[int, int], cols: range) -> None:
                 f"column {c}: {reg:#x} = {v:#x} on the control route's arbiter and msel"
 
 
-def top_k(logits: np.ndarray, k: int, gating: str = "softmax") -> tuple[np.ndarray, np.ndarray]:
-    """The cores' top k of each slot's fp32 logits (S, E): (ids (S, k) in decreasing logit order, ties to the lower id;
-    weights (S, k), float64: the softmax over the k, or (gating "sigmoid") their sigmoids over their sum, at least 2^-14)."""
-    lg = np.asarray(logits, np.float32)
-    order = np.argsort(-lg.astype(np.float64), axis=1, kind="stable")[:, :k]
-    top = np.take_along_axis(lg, order, 1).astype(np.float64)
-    if gating == "sigmoid":
-        sg = 1 / (1 + np.exp(-top))
-        return order, sg / np.maximum(sg.sum(1, keepdims=True), 2.0 ** -14)
-    assert gating == "softmax", gating
-    e = np.exp(top - top[:, :1])
-    return order, e / e.sum(1, keepdims=True)
-
-
-def deal(union: list[int], cols: int, items: int = MAX_ITEMS) -> list[list[tuple[int, int, int]]]:
-    """The columns' items (expert, first half, last half) of the union's experts (increasing ids), ``items`` a column at
-    most: module docstring."""
-    nw, r = divmod(len(union), cols)
-    out: list[list[tuple[int, int, int]]] = [[] for _ in range(cols)]
-    for i in range(cols * nw):
-        out[i % cols].append((union[i], 0, 1))
-    for j in range(2 * r):
-        out[j % cols].append((union[cols * nw + j // 2], j % 2, j % 2))
-    assert all(len(col) <= items for col in out)
-    return out
-
-
-def route(logits: np.ndarray, k: int, cols: int, gating: str = "softmax", slots: int = 4
-          ) -> tuple[np.ndarray, np.ndarray, list[list[tuple[int, int, int]]]]:
-    """The routing of S slots' logits (S, E): (ids, weights: ``top_k``; the columns' items: ``deal`` of the union, in a
-    design of ``slots``)."""
-    ids, w = top_k(logits, k, gating)
-    return ids, w, deal(sorted({int(e) for e in ids.reshape(-1)}), cols, max_items(slots))
-
-
 def top_k_bias(logits: np.ndarray, k: int, bias: np.ndarray, dscale: np.ndarray, *, lo: np.ndarray | None = None,
                E: int = 0, per_col: int = 0, pitch: int = 0, col0: int = 0) -> tuple[np.ndarray, np.ndarray]:
     """``render(units=)``'s top k of each token's fp32 logits: (T, E), or rows of the router GEMM's layout (expert e at
@@ -166,69 +131,9 @@ def top_k_bias(logits: np.ndarray, k: int, bias: np.ndarray, dscale: np.ndarray,
     return ids, w
 
 
-def deal_units(union: list[int], cols: int, work: list[int]) -> list[list[tuple[int, int, int]]]:
-    """``render(units=)``'s deal: the columns' items (expert, first unit, last unit) of the union's experts (increasing
-    ids): whole experts U[i] to column i % cols for i < cols nw, then the rest's units by decreasing work (each unit,
-    a stable order of ``work``, over the rest's experts in order) to the least loaded column (ties: the lower one) that
-    has an item left (a unit after the last unit of the column's last item, of its expert, extends that item)."""
-    nw = len(union) // cols
-    out: list[list[tuple[int, int, int]]] = [[] for _ in range(cols)]
-    for i in range(cols * nw):
-        out[i % cols].append((union[i], 0, len(work) - 1))
-    load = [nw * sum(work)] * cols
-    for u in sorted(range(len(work)), key=lambda x: -work[x]):
-        for e in union[cols * nw:]:
-            ext = [len(col) > nw and col[-1][0] == e and col[-1][2] == u - 1 for col in out]  # (extends the last item)
-            c = min((c for c in range(cols) if ext[c] or len(out[c]) < MAX_ITEMS), key=lambda c: (load[c], c))
-            out[c][-1:] = [(e, out[c][-1][1], u)] if ext[c] else [*out[c][-1:], (e, u, u)]
-            load[c] += work[u]
-    assert all(len(items) <= MAX_ITEMS for items in out)
-    return out
-
-
-def item_weights(ids: np.ndarray, w: np.ndarray, e: int) -> np.ndarray:
-    """An item's weights per slot (S,): expert e's weight in each slot's top k, else 0."""
-    hit = ids == e
-    return np.where(hit.any(1), (w * hit).sum(1), 0.0)
-
-
 def _ctl(addr: int, n: int) -> int:
     """The control header of a write of n words at a shim's register addr (odd parity)."""
     return parity(((n - 1) << 20) | (addr & 0xFFFFF))
-
-
-def packet_words(items: list[tuple[int, int, int]], *, base: int, stride: int, a_packet: int | None = None,
-                 slots: int = 4) -> np.ndarray:
-    """The control packets of a column's items (uint32, as the core writes them: ``PACKET_WORDS``; a design of 8 slots:
-    its two tasks, the second at ``TASK2_AT``, ``TASK2_AT + PACKET_WORDS`` words): the halves of item i (k = 2 e + h0 ..
-    2 e + h1) at base + k stride, in BD EXPERT_BDS[i % MAX_ITEMS] chained to the next item's of its chain; the unused
-    BDs' words zero (never pushed). a_packet: the A stream's packet id, where it is packet-switched."""
-    sh = parity(CID)
-    n, chains = len(items), (2 if slots == 8 else 1)
-    assert 1 <= n <= max_items(slots)
-    out: list[int] = []
-    for k in range(chains):
-        task = []
-        part = items[MAX_ITEMS * k:MAX_ITEMS * (k + 1)]
-        for i, bd in enumerate(EXPERT_BDS):
-            w = [0] * 8
-            if i < len(part):
-                e, h0, h1 = part[i]
-                a = base + (2 * e + h0) * stride
-                w2 = 0 if a_packet is None else txn.bd_packet_bits(a_packet)
-                last = i + 1 == len(part)
-                w = [(h1 - h0 + 1) * stride // 4, a & 0xFFFFFFFF, (a >> 32) & 0xFFFF | w2, 0, txn.BD_BURST_512B,
-                     txn.BD_AXCACHE, 0, txn.BD_VALID | (txn.BD_USE_NEXT | EXPERT_BDS[i + 1] << 27 if not last else 0)
-                     | (txn.shim_lock_bits(release=(LOCK_CH, 1)) if chains == 2 and k == 0 and last else 0)]
-            reg = txn.SHIM_BD0 + txn.BD_BYTES * bd
-            task += [sh, _ctl(reg, 4), *w[:4], sh, _ctl(reg + 16, 4), *w[4:]]
-        lk = txn.SHIM_LOCK0 + 16 * LOCK_CP  # (a packet the column does not need: LOCK_CP, 0 then)
-        push, done = bool(part), k + 1 == chains or n <= MAX_ITEMS * (k + 1)
-        task += [sh, _ctl(txn.QUEUE[txn.MM2S][0], 1), EXPERT_BDS[0]] if push else [sh, _ctl(lk, 1), 0]
-        task += [sh, _ctl(txn.SHIM_LOCK0 + 16 * LOCK_DONE, 1), 1] if push and done else [sh, _ctl(lk, 1), 0]
-        assert len(task) == PACKET_WORDS
-        out += task + [0] * ((TASK2_AT - PACKET_WORDS) if k + 1 < chains else 0)
-    return np.array(out, np.uint32)
 
 
 _SRC = templating.load("artlite/moe/route.cc.jinja")
@@ -248,9 +153,9 @@ def render(p: str, consts: dict[str, object], *, experts: int, top: int, cols: i
     """The routing kernel ``{p}_route`` (in the helper's anonymous namespace; the X object ``{p}_xo``, the main core's
     workspace ``{p}_mw``, the routing's types (``types``) and ``{p}_zv`` from the overlay's kernel source; ``consts``:
     its M_ / F_ / S_ words, META, SLOTS; a_packet: the A stream's packet id where it is packet-switched: the items' BDs
-    carry its header; gating: the K's weights, "softmax" or "sigmoid" (``top_k``); shared_gate: the shared expert's
-    sigmoid gate of S_SG into wsc; units: an expert's units (Inkling's: its h in parts of unequal sizes,
-    ``route_units``) instead of halves: the route object's payload adds per expert its key's bias and its scales, and
+    carry its header; gating: the K's weights, "softmax" or "sigmoid" (module docstring); shared_gate: the shared expert's
+    sigmoid gate of S_SG into wsc; units: an expert's units (Inkling's: its h in parts of unequal sizes)
+    instead of halves: the route object's payload adds per expert its key's bias and its scales, and
     the units' table (``{p}_rp``), the K chosen by sigmoid(l) + bias, weighted sigmoid(l) / (sum + 1e-20) times
     dscale; the items units u0 .. u1 of an expert, the expert object's M_IGS the items' gscale); shared_exp: e^x and
     sigmoid(x) through kmath's out-of-line fp32 functions of 32 lanes, which the core holds resident

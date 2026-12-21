@@ -1,9 +1,9 @@
 """The host side of an MoE layer's prefill: the routing of a chunk's tokens (the router GEMM's logits -> the top k of
 every token and their weights: ``route``) and the experts' chunks dealt to the columns (``Plan``), for the columns'
-control streams of the work-list operators (``expert_gemm``, ``gather``: their ``stream``).
+control streams of the work-list operators (``expert_gemm``, ``gather``: their ``streams``).
 
 The routing is llama.cpp's (``build_moe_ffn``: the top k, the weights renormalized): the k largest logits (ties to the
-lower id: the decode's ``route.top_k``), w = e^(l - l_max) over the k (softmax gating, qwen35moe) or sigmoid(l) (flint),
+lower id, as the decode cores' routing: ``route``), w = e^(l - l_max) over the k (softmax gating, qwen35moe) or sigmoid(l) (flint),
 normalized; a gated shared expert's gate sigmoid(l_s).
 
 A chunk is up to ``CHUNK`` of one expert's (token, slot) pairs, in token order; an expert of r pairs takes ceil(r /

@@ -19,6 +19,8 @@ from artlite.vision import design as VD
 from artlite.vision import seq as vseq
 from artlite.vision import shell as vshell
 
+from .moe import route_ref
+
 
 class _Op:
     """A design's streams: weights A and inputs X (MM2S), outputs C (S2MM)."""
@@ -287,11 +289,11 @@ def test_pushes() -> None:
 
 @pytest.mark.parametrize("slots", [4, 8])
 def test_control_pushes(slots: int) -> None:
-    """The MoE routing's control packets (``route.packet_words``): the chains they push, each item's halves at the
+    """The MoE routing's control packets (``route_ref.packet_words``): the chains they push, each item's halves at the
     stride; a run that is not control packets: None."""
     stride = 0x1_0000
     items = [(7, 0, 1), (200, 1, 1), (3, 0, 0), (9, 0, 1), (11, 0, 1), (12, 0, 1), (40, 1, 1)][:7 if slots == 8 else 4]
-    w = MR.packet_words(items, base=0x8001_0000_0000, stride=stride, slots=slots)
+    w = route_ref.packet_words(items, base=0x8001_0000_0000, stride=stride, slots=slots)
     chains = [items[:MR.MAX_ITEMS], items[MR.MAX_ITEMS:]] if slots == 8 else [items]
     got = timeline.control_pushes(w[:MR.PACKET_WORDS])
     assert got == [(txn.MM2S, 0, sum((h1 - h0 + 1) * stride for _, h0, h1 in chains[0]))]

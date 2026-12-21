@@ -30,6 +30,7 @@ CID, XID = 9, 3  # stream ids: control packets, the channel's data (as the decod
 SW_SOUTH7_SLOT1, SW_MASTER_TILE_CTRL, CTL_ARB = 0x3F294, SHIM_TILE.tile_ctrl_master, 1
 ROUTE = ((SW_SOUTH7_SLOT1, slot(CID, CTL_ARB)), (SW_MASTER_TILE_CTRL, 1 << 31 | 1 << 30 | 1 << 3 | CTL_ARB))
 NEXT_WORDS = 15  # (a block's tail: the next block's BD, whole, and its push)
+CHANNEL = 1  # the packet-switched MM2S channel (the control route's: MM2S1)
 
 
 def ctl(addr: int, data: list[int]) -> list[int]:
@@ -101,9 +102,9 @@ def _ctl_header(addr: int, n: int) -> int:
 
 
 @functools.lru_cache(maxsize=16)
-def _tails(bds: tuple[int, int], channel: int) -> np.ndarray:
+def _tails(bds: tuple[int, int]) -> np.ndarray:
     """The two tails (2 x NEXT_WORDS words): writing a next block's BD bds[i] whole (its length, address and lock bits
-    zero: ``_native.ctl_assemble`` fills them) and pushing it on MM2S ``channel``."""
+    zero: ``_native.ctl_assemble`` fills them) and pushing it on MM2S ``CHANNEL``."""
     out = np.zeros((2, NEXT_WORDS), np.uint32)
     for i, bd in enumerate(bds):
         reg = (txn.SHIM_BD0 + txn.BD_BYTES * bd) & 0xFFFFF
@@ -111,18 +112,17 @@ def _tails(bds: tuple[int, int], channel: int) -> np.ndarray:
         out[i, 1] = parity((3 << 20) | reg)
         out[i, 7] = parity((3 << 20) | (reg + 16))
         out[i, 8], out[i, 9], out[i, 11] = txn.BD_BURST_512B, txn.BD_AXCACHE, txn.BD_VALID
-        out[i, 13] = _ctl_header(txn.QUEUE[txn.MM2S][channel], 1)
+        out[i, 13] = _ctl_header(txn.QUEUE[txn.MM2S][CHANNEL], 1)
         out[i, 14] = bd
     return out.reshape(-1)
 
 
 @functools.lru_cache(maxsize=256)
-def _block0(b1: int, size1: int, b0_words: int, bd: int, channel: int,
-            acquire: tuple[int, int] | None = None) -> np.ndarray:
+def _block0(b1: int, size1: int, b0_words: int, bd: int, acquire: tuple[int, int] | None) -> np.ndarray:
     """Block 0 (b0_words, its first stream header the fill's): block 1's BD (at b1, size1 words) and its push, padded
     (the same per column stream address and block 1's size: cached)."""
     w = bd_words(b1, TensorAccessPattern((1, 2 * size1), 0, [1, 1, 1, 2 * size1], [0, 0, 0, 1]), acquire=acquire)
-    tail = bd_packets(bd, w) + push(txn.MM2S, channel, bd)
+    tail = bd_packets(bd, w) + push(txn.MM2S, CHANNEL, bd)
     b = tail[:-3] + padding(txn.SHIM_BD0 + txn.BD_BYTES * bd, w, b0_words + 1 - len(tail)) + tail[-3:]
     return np.array(b[1:], np.uint32)
 
@@ -143,8 +143,7 @@ def template(words: list[int] | np.ndarray, slots: list[tuple[int, int, int, int
 
 
 def assemble(out: np.ndarray, templates: list[Template], blocks: np.ndarray, bases: np.ndarray, *, base: int,
-             b0_words: int, bds: tuple[int, int], channel: int = 1,
-             acquire: tuple[np.ndarray, np.ndarray] | None = None) -> int:
+             b0_words: int, bds: tuple[int, int], acquire: tuple[np.ndarray, np.ndarray] | None = None) -> int:
     """A stream from device address ``base`` into out (uint32): block 0, then blocks 1 .. of templates[blocks[i]],
     patched from bases[i] (uint64, (n, B)), each with its tail that writes and pushes the next (module docstring;
     ``_native.ctl_assemble``). ``acquire``: (locks, values) per block 1 .. (int arrays; value 0: none), the lock its
@@ -158,6 +157,6 @@ def assemble(out: np.ndarray, templates: list[Template], blocks: np.ndarray, bas
         lk, v = (np.asarray(x, np.int64) for x in acquire)
         bits = np.where(v > 0, 1 << 12 | ((-v) & 0x7F) << 5 | lk, 0).astype(np.uint32)
         a0 = (int(lk[0]), int(v[0])) if v[0] else None
-    b0 = _block0(base + 4 * b0_words, first, b0_words, bds[1], channel, a0)
+    b0 = _block0(base + 4 * b0_words, first, b0_words, bds[1], a0)
     return _native.ctl_assemble(out, base, b0, templates, blocks, np.ascontiguousarray(bases, np.uint64),
-                                _tails(tuple(bds), channel), bits)
+                                _tails(tuple(bds)), bits)

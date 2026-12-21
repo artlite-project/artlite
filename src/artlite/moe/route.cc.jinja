@@ -215,7 +215,7 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
     // column col's items (e | u0 << 8 | u1 << 12): whole experts un[col + COLS q], then the rest's units by decreasing
     // work (each unit, in a stable order of the units' table, over the rest's experts in order) to the least loaded
     // column (ties: the lower one) with an item left (a unit after the last unit of that column's last item, of its
-    // expert, extends the item): every core deals the same, each keeps its column's items (``route.deal_units``)
+    // expert, extends the item): every core deals the same, each keeps its column's items
     const int nw = u >> {{ (COLS - 1).bit_length() }}, rest = u - {{ COLS }} * nw;
     int n = 0, we = 0;
     AIE_LOOP_NO_UNROLL
@@ -320,7 +320,7 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
 {% if CHAINS == 2 %}
     // (chains of {{ CHAIN }} items, a control task each, {{ TASK_AT }} words apart: the first chain's last BD releases LOCK_CH;
     // the push where the chain has items, LOCK_DONE with the last chain's push; the packets a column does not need
-    // write LOCK_CP, 0 then: ``route.packet_words``)
+    // write LOCK_CP, 0 then)
     AIE_LOOP_NO_UNROLL
     for (int k = 0; k < 2; k++, pk += {{ TASK_AT }}) {
         AIE_LOOP_NO_UNROLL

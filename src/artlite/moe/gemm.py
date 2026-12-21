@@ -62,7 +62,7 @@ CHUNK_PARAM, CHUNK_UNIT = "moe_t", 256  # a whole-chunk GEMM's token chunks (``G
 # tokens / CHUNK_UNIT, the cores' own chunks of fewer tokens scaled from it
 
 
-def router(image: object, region: object, T: int, *, ops: dict | None = None, whole: bool = False) -> PG.Gemm:
+def router(region: object, T: int, *, ops: dict | None = None, whole: bool = False) -> PG.Gemm:
     """The router GEMM of T tokens (module docstring); C in bf16 units: per token COLS router_pitch fp32 values.
     ``whole``: the token chunks' count a scratchpad parameter (``chunk_param``: one design for any T)."""
     b = region.block("router")
@@ -79,8 +79,7 @@ def router(image: object, region: object, T: int, *, ops: dict | None = None, wh
     return PG.Gemm(op, region.offset - op.hdr_skip)
 
 
-def shared_gate_up(image: object, region: object, T: int, *, width: int, ops: dict | None = None,
-                   whole: bool = False) -> PG.Gemm:
+def shared_gate_up(region: object, T: int, *, width: int, ops: dict | None = None, whole: bool = False) -> PG.Gemm:
     """The shared expert's gate / up GEMM of T tokens on x's hi panels (A of 2 hidden columns: [hi | lo]):
     silu(gate) up as bfp16 panels of ``width`` (the shared expert's) columns, column c's from width / COLS c on.
     ``whole``: as ``router``'s."""

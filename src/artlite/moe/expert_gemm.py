@@ -118,8 +118,8 @@ class ExpertGemmOperator(GemmQdOperator):
     # memory modules' counters (``MEM.address(0 / 1)``) count those events (pulses) or their cycles (levels)
     mac_stack = 2048  # (the MAC cores' stack: GemmQdOperator's)
 
-    def __init__(self, *, kind: str, fmt: str, R: int, row_tiles: int, G: int = 1, K: int, tile_bytes: int, kc: int,
-                 kc_group: int = 1, cap: int, out: int, expert_halves: int = 2, qt: int = 0, act: str = "silu",
+    def __init__(self, *, kind: str, fmt: str, R: int, row_tiles: int, G: int, K: int, tile_bytes: int, kc: int,
+                 kc_group: int, cap: int, out: int, expert_halves: int = 2, qt: int = 0, act: str = "silu",
                  situ_lb: float = 25.0, a_pitch: int = 0, ablate: tuple[str, ...] = ()):
         """expert_halves: the expert's parts this operator streams (1, 2); qt: a gate / up's ``Region.qt`` tail
         (super-blocks); act: the gate / up's activation ("silu", "situ" of linear beta ``situ_lb``); a_pitch: (down) the
@@ -342,24 +342,17 @@ class ExpertGemmOperator(GemmQdOperator):
         self._templates[key] = ctl.template(out, slots)
         return self._templates[key]
 
-    def stream(self, experts: np.ndarray, active: np.ndarray, *, cb: int, slab: int, slab_stride: int,
-               c_address: int, a_address: int, out: np.ndarray | None = None) -> np.ndarray:
-        """A column's control stream (uint32 words at device address ``cb``; into ``out``, else a new array) for its
-        chunks of ``experts`` (chunk k: expert experts[k], its slab region's first half at slab + 2 e slab_stride;
-        its C slot at c_address + k slot, its A slot at a_address + k slot; ``active`` (n): rows 1 and 2 hold valid
-        rows): the chunks' templates (``chunk_template``) as the blocks of ``ctl.assemble`` (chunk k's drains in set
-        k % 2, block k's BD acquiring its set's lock for chunk k - 2's drains); the marker panel at the end."""
-        out = np.empty(self.cb_words, np.uint32) if out is None else out
-        return self.streams([experts], [active], cb=[cb], slab=slab, slab_stride=slab_stride, c_address=[c_address],
-                            a_address=[a_address], out=[out])[0]
-
     def streams(self, experts: list[np.ndarray], active: list[np.ndarray], *, cb: list[int], slab: int,
                 slab_stride: int, c_address: list[int], a_address: list[int], out: list[np.ndarray],
                 expert_stride: int = 0, col0: int = 0, runs: np.ndarray | None = None) -> list[np.ndarray]:
-        """``stream`` of several columns (their blocks computed together): per column its experts, active flags,
-        addresses and output array (the column's whole control buffer: the marker panel at its end); returns each
-        column's words. ``expert_stride``: bytes from an expert's slab to the next's (default 2 ``slab_stride``: its
-        two halves; Inkling's: the units' run); ``col0``: a gate / up's first column of H (``drain_taps``); ``runs``:
+        """The columns' control streams (uint32 words; their blocks computed together): per column its chunks of
+        ``experts`` (chunk k: expert experts[k], its slab region's first half at slab + 2 e slab_stride; its C slot at
+        c_address + k slot, its A slot at a_address + k slot; ``active`` (n): rows 1 and 2 hold valid rows), the
+        stream's device address ``cb`` and its output array (the column's whole control buffer): the chunks'
+        templates (``chunk_template``) as the blocks of ``ctl.assemble`` (chunk k's drains in set k % 2, block k's BD
+        acquiring its set's lock for chunk k - 2's drains), the marker panel at the end; returns each column's words.
+        ``expert_stride``: bytes from an expert's slab to the next's (default 2 ``slab_stride``: its two halves;
+        Inkling's: the units' run); ``col0``: a gate / up's first column of H (``drain_taps``); ``runs``:
         per expert its slab's bytes from ``slab`` instead (an image of an expert pool: its slot's or staging run,
         ``moe.pool``)."""
         n = np.array([len(e) for e in experts])

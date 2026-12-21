@@ -49,6 +49,7 @@ from .expert_gemm import CHUNK, N_ITEMS, N_PARAM
 
 TOK = row_floats(False)  # tokens of an item (4 token groups: the rotation kernel's full width)
 GROUPS = 4  # rotation groups of h (K 512), a core each
+ROUNDS = 8  # the rotation's rounds (PARO's ``krot``)
 BLOCK_BDS, FILL_BD = (5, 14), 6
 DRAIN_BDS, LOCKS = (4, 8), (2, 3)  # (per chunk: its drain, two sets, a shim lock each)
 
@@ -63,15 +64,15 @@ class SlotRotOperator(ArtcOperator):
     p = kernel_prefix("msr")
     STACK = 1024
 
-    def __init__(self, *, K: int, cap: int, rounds: int = 8):
-        assert K == GROUPS * GROUP and 512 * rounds + 4 * GROUP == OBJ, (K, rounds)
-        self.K, self.cap, self.rounds = K, cap, rounds
+    def __init__(self, *, K: int, cap: int):
+        assert K == GROUPS * GROUP and 512 * ROUNDS + 4 * GROUP == OBJ, K
+        self.K, self.cap = K, cap
         assert self.item == GROUPS * OBJ and CHUNK % TOK == 0, "the rotation objects: one item-sized object"
         super().__init__()
 
     def get_kernel_src(self) -> str:
         p = self.p
-        return _SRC.render(p=p, R=self.rounds, TOK=TOK, gu=False, xb=False, gurows=False, rows_out=False, hilo=False) + f"""
+        return _SRC.render(p=p, R=ROUNDS, TOK=TOK, gu=False, xb=False, gurows=False, rows_out=False, hilo=False) + f"""
 extern "C" {{
 // the core's rotation object (the first object's part) kept
 void {p}_ro(const int32_t *__restrict x, int32_t *__restrict ro)

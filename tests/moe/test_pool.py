@@ -1,7 +1,7 @@
 """The expert pool's host side (``artlite.moe.pool``), without the NPU: the LRU of the decode's misses
 (``ExpertPool.serve``), a prefill chunk's experts through the ring and the slots after it (``chunk``, ``route``,
 ``finish``), the cuts' reading and rewriting of the routing's control packets (``Cuts``: the packets
-``route.packet_words`` builds, as the helper core writes them) and, with Qwen4's file, an expert packed into a slot and
+``route_ref.packet_words`` builds, as the helper core writes them) and, with Qwen4's file, an expert packed into a slot and
 into the ring byte for byte the resident image's run."""
 
 import threading
@@ -15,14 +15,21 @@ from artlite.decode.image import _pack_tiles
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import QwenConfig, qwen4_gguf
 from artlite.moe import pool as P
-from artlite.moe import route as MR
 from artlite.operators.design import COLS
 from models.qwen35.image import QwenImage
 
 from ..model_files import require
+from . import route_ref
 
 STRIDE = 4096  # (a half's bytes)
 BASE = 0x1_2340_0000  # (the image's device address: above 4 GB, the BDs' high words used)
+
+
+@pytest.fixture(autouse=True)
+def _mapped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The pools read their experts through the file's mapping (``ARTLITE_DIRECT_IO`` 0; the stand-in file has no
+    tensors for ``direct_reads``' auto rule)."""
+    monkeypatch.setenv("ARTLITE_DIRECT_IO", "0")
 
 
 class Recorded(P.ExpertPool):
@@ -35,7 +42,7 @@ class Recorded(P.ExpertPool):
                  for i, L in enumerate(layers)]
         image = SimpleNamespace(pool=C, slabs=slabs, staging=2 * (E - C), staging_at=len(layers) * 2 * C * STRIDE,
                                 run_bytes=2 * STRIDE)
-        super().__init__(image, GGUFFile.__new__(GGUFFile), np.zeros(0, np.uint8), BASE, direct=False)
+        super().__init__(image, GGUFFile.__new__(GGUFFile), np.zeros(0, np.uint8), BASE)
         self.done: list[tuple[int, list[tuple[int, int]]]] = []
         self.copied: list[list[tuple[int, int, int]]] = []
 
@@ -200,7 +207,7 @@ def test_ring_short() -> None:
 
 def packets(items: list[list[tuple[int, int, int]]], *, base: int, slots: int) -> np.ndarray:
     """Every column's control packets (uint32, ``packet_words``; a stream's packet bits in the address words)."""
-    return [MR.packet_words(c, base=base, stride=STRIDE, a_packet=3, slots=slots) for c in items]
+    return [route_ref.packet_words(c, base=base, stride=STRIDE, a_packet=3, slots=slots) for c in items]
 
 
 @pytest.mark.parametrize("slots", [4, 8])
@@ -264,7 +271,7 @@ def test_cuts(slots: int, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize("reads", ["mapped", "direct", "steps"])
-def test_place(reads: str) -> None:
+def test_place(reads: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Qwen4's experts packed into slots and into the ring of a pooled image (``ExpertPool.pack``) are the resident
     image's runs of them, byte for byte, and touch nothing around, read through the file's mapping or past the page
     cache (``_Reads``: a batch of more than ``BATCH`` experts, adjacent ones in one read, the next batch's read ahead;
@@ -280,7 +287,8 @@ def test_place(reads: str) -> None:
     assert pooled.run_bytes == max(runs) and pooled.staging == 2 * (E - C)
     assert full.nbytes - pooled.nbytes == (E - C) * sum(runs) - 2 * (E - C) * pooled.run_bytes
     out = np.zeros(pooled.nbytes, np.uint8)  # (lazily allocated: the packs touch a few MB)
-    pool = P.ExpertPool(pooled, g, out, 0, direct=reads != "mapped")
+    monkeypatch.setenv("ARTLITE_DIRECT_IO", "0" if reads == "mapped" else "1")
+    pool = P.ExpertPool(pooled, g, out, 0)
     assert (pool.reads is not None) == (reads != "mapped")
     if reads == "steps":
         pool.reads.steps = _native.FileReads([p for p, _ in g.files], False, P.READ_THREADS)

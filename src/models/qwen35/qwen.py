@@ -228,8 +228,6 @@ class NpuQwen(OverlayModel):
             self.STEP_COST = (1.0, 1.19, 1.31, 1.41, 1.59, 1.66, 1.80, 1.87)
         elif cfg.hc:
             self.STEP_COST = (1.0, 1.28, 1.51, 1.71)  # (Qwen4 at 1K: 47.9 ms for one slot)
-        elif cfg.moe and self.overlay.SLOTS == 8:  # (35B-A3B's transactions at 1K on the design of 8 slots)
-            self.STEP_COST = (1.0, 1.24, 1.50, 1.76, 2.0, 2.18, 2.37, 2.49)
         elif cfg.moe:
             self.STEP_COST = (1.0, 1.33, 1.60, 1.86)  # (35B-A3B at 1K: the slots route to different experts)
         elif self.overlay.SLOTS == 16:  # (27B's design of 16 slots: past 8 its GEMVs run both lanes, its GDN and attention

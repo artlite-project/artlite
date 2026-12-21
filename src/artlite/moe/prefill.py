@@ -90,10 +90,10 @@ class MoEPrefill:
         item each over the whole chunk (their token chunks a scratchpad parameter: ``params``)."""
         mi = self.img.region(L, "moe_in")
         whole = T >= self.sub
-        return SimpleNamespace(router=MG.router(self.img, mi, T, ops=self._gemms, whole=whole),
-                               sgu=MG.shared_gate_up(self.img, mi, T, width=self.Fs, ops=self._gemms, whole=whole),
+        return SimpleNamespace(router=MG.router(mi, T, ops=self._gemms, whole=whole),
+                               sgu=MG.shared_gate_up(mi, T, width=self.Fs, ops=self._gemms, whole=whole),
                                sdown=MG.row_group_gemm(self.img.region(L, "sdown"), T, pitch=self.pitch,
-                                                       row=ds_row(self.H, self.pitch), ops=self._gemms, whole=whole))
+                                                       row=ds_row(self.pitch), ops=self._gemms, whole=whole))
 
     def params(self, T: int) -> dict[str, int]:
         """The scratchpad parameters of a chunk of T tokens: the whole-chunk GEMMs' token chunks (``gemms``; the
@@ -112,7 +112,7 @@ class MoEPrefill:
         x = {"XR": self.paro} if self.paro else {"PXM": 2 * self.H * 9 // 8}  # (the A, the rows)
         if self.plain:
             x["PXR"] = 2 * self.H
-        return x | {"LG": 2 * g.router.op.N, "HS": self.Fs * 9 // 8, "DS": 2 * ds_row(self.H, self.pitch),
+        return x | {"LG": 2 * g.router.op.N, "HS": self.Fs * 9 // 8, "DS": 2 * ds_row(self.pitch),
                     "DL": 2 * self.H}
 
     def fixed(self) -> dict[str, int]:

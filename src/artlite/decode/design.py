@@ -58,7 +58,7 @@ stop at ``max_k`` (2048), and the x / sum panels have one chunk more, the side c
   before it adds them into the residual, so that a slot's FFN output does not depend on how the union of the step's
   experts is dealt to the columns (``moe.route``), nor on the other slots of the step.
 
-Designs of 8 slots (``slots=8``: a dense model whose formats run at 8 slots, ``gemv``): x per k block one panel of the
+Designs of 8 slots (``slots=8``: a dense model, or Qwen4's MoE with hyper-connections): x per k block one panel of the
 8 slots' single bfp16 rows (``gemv``'s "Designs of 8 slots"; the sum panels a hi and a lo panel each), an input object
 of ``obj_k`` 256 k ([k block][slot 8][8] bf16; a strip of the helper's is a super-block), a norm-weight object over 16 of
 them, a row tile's outputs [g][slot 8][r 8]. The residual goes out as the next input's x lies ([k block][slot SP][8]: a column's
@@ -427,6 +427,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         hcu phases' tiles (``decode.hc``'s "hcu_<m>" regions: their pages mix such tiles' rows, ``pgm_pages``; none
         given: every format)."""
         assert slots in (4, 8, 16) and (slots == 4 or not (post or pli or tok)) and (slots <= 8 or not moe), slots
+        assert not (moe and slots == 8) or hc, "MoE designs of 8 slots: hyper-connections (Qwen4's)"
         assert slots != 16 or not (rot or states or split or pairs or tails or qtails or rg or units), \
             "designs of 16 slots: dense, plain features (``decode.design``'s \"Designs of 16 slots\")"
         assert not rot or (post or hidden // COLS % ROT_GROUP == 0), \

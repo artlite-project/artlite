@@ -1,5 +1,5 @@
-"""The MoE routing's host side (``artlite.moe.route``, no NPU): the top k against the oracle, the deal of a
-union over the columns, the control packets of a column's items."""
+"""The MoE routing's host side (``artlite.moe.route``, no NPU): the deal of a union over the columns and the control
+packets of a column's items (the kernel's host models, ``route_ref``), the units routing's top k."""
 
 import numpy as np
 import pytest
@@ -10,20 +10,7 @@ from artlite.moe import route as MR
 from artlite.operators.design import COLS
 from artlite.operators.fused.ctrlpkt import slot
 
-from . import ref
-
-
-def test_top_k() -> None:
-    """The cores' top 8 (ties to the lower id) and weights against ``moe.ref.moe_route``, ties included."""
-    rng = np.random.default_rng(0)
-    lg = rng.standard_normal((64, 256)).astype(np.float32) * 2
-    lg[0, [3, 9, 200]] = lg[0].max() + 1  # (a three-way tie at the top)
-    lg[1, :] = 0.5  # (all tied: the lowest ids)
-    ids, w = MR.top_k(lg, 8)
-    rids, rw = ref.moe_route(lg, 8)
-    assert np.array_equal(ids, rids)
-    assert np.abs(w - rw).max() < 2e-6
-    assert ids[0, :3].tolist() == [3, 9, 200] and ids[1].tolist() == list(range(8))
+from . import route_ref as RR
 
 
 @pytest.mark.parametrize("u", [8, 13, 17, 21, 31, 32])
@@ -31,7 +18,7 @@ def test_deal(u: int) -> None:
     """A union of u experts over the columns: every half once, whole experts first, at most MAX_ITEMS items and
     ceil(2 u / 8) halves per column (the busiest column of an ideal deal of halves)."""
     union = sorted(np.random.default_rng(u).choice(256, u, replace=False).tolist())
-    items = MR.deal(union, COLS)
+    items = RR.deal(union, COLS)
     halves = [(e, h) for col in items for e, h0, h1 in col for h in range(h0, h1 + 1)]
     assert sorted(halves) == sorted((e, h) for e in union for h in (0, 1))
     assert max(len(col) for col in items) <= MR.MAX_ITEMS
@@ -39,21 +26,6 @@ def test_deal(u: int) -> None:
     for col in items:  # (whole experts, then halves)
         whole = [h1 - h0 == 1 for _, h0, h1 in col]
         assert whole == sorted(whole, reverse=True)
-
-
-@pytest.mark.parametrize("u", list(range(1, 33)))
-def test_deal_units(u: int) -> None:
-    """``route.render(units=)``'s deal (Inkling's units of 512, 512, 128 channels: work 4, 4, 1) of a union of u
-    experts: every unit once, whole experts first, at most MAX_ITEMS items a column, a column's work within its largest
-    unit's of the even share."""
-    work = [4, 4, 1]
-    union = sorted(np.random.default_rng(u).choice(128, u, replace=False).tolist())
-    items = MR.deal_units(union, COLS, work)
-    units = [(e, x) for col in items for e, u0, u1 in col for x in range(u0, u1 + 1)]
-    assert sorted(units) == sorted((e, x) for e in union for x in range(3))
-    assert max(len(col) for col in items) <= MR.MAX_ITEMS
-    loads = [sum(work[x] for _, u0, u1 in col for x in range(u0, u1 + 1)) for col in items]
-    assert max(loads) - u * sum(work) / COLS <= max(work), loads
 
 
 def _top_k_bias(logits: np.ndarray, k: int, bias: np.ndarray, dscale: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -133,7 +105,7 @@ def test_bd_words_packet() -> None:
 def test_packet_words_header() -> None:
     """On a packet-switched A stream the items' BDs enable its header (word 2), nothing else differs."""
     items = [(7, 0, 1), (200, 1, 1)]
-    a, b = (MR.packet_words(items, base=0x8000_0001_2340_0000, stride=0x10_0000, a_packet=p) for p in (None, 6))
+    a, b = (RR.packet_words(items, base=0x8000_0001_2340_0000, stride=0x10_0000, a_packet=p) for p in (None, 6))
     d = np.flatnonzero(a != b)
     assert len(d) == len(items) and all(b[i] ^ a[i] == 1 << 30 | 6 << 19 for i in d)
 
@@ -149,7 +121,7 @@ def test_packet_words() -> None:
 def _check_packet_words(a_packet: int | None) -> None:
     base, stride = 0x8001_2340_0000, 0x10_0000
     items = [(7, 0, 1), (200, 1, 1)]
-    w = MR.packet_words(items, base=base, stride=stride, a_packet=a_packet).tolist()
+    w = RR.packet_words(items, base=base, stride=stride, a_packet=a_packet).tolist()
     assert len(w) == MR.PACKET_WORDS
     bds = {}
     i = 0

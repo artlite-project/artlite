@@ -58,10 +58,9 @@ __attribute__((noinline)) void {{ p }}_qacc({{ p }}_mw *__restrict ws, int G, in
 {{ kav.src }}
 
 // (8 slots) A gate / up row tile's rows (yt: gate [slot 8][r 8], then up) -> {{ act }}(bf16(gate)) up as bf16 into h
-// [slot 8][r 8]{{ " (both times the slots' 1 / rms first, F_NORM)" if not hc else "" }}, yt zeroed: ``rows``' F_GU
+// [slot 8][r 8], yt zeroed: ``rows``' F_GU
 // with its table pass in registers (``kmath.act_vec``: the same values)
-__attribute__((noinline)) void {{ p }}_gu8(float *__restrict yt, bfloat16 *__restrict h
-                                           {{- ", const float *__restrict inv" if not hc else "" }})
+__attribute__((noinline)) void {{ p }}_gu8(float *__restrict yt, bfloat16 *__restrict h)
 {
     // (the helper's copies of the tables: the gathers' operands need pointers)
     volatile int32_t ta[2] = {{ "{%d, %d}" % (ACT8[0], ACT8[1]) }};
@@ -69,11 +68,6 @@ __attribute__((noinline)) void {{ p }}_gu8(float *__restrict yt, bfloat16 *__res
     AIE_LOOP_UNROLL_FULL
     for (int i = 0; i < 64; i += 32) {
         aie::vector<float, 32> g = aie::load_v<32>(yt + i), u = aie::load_v<32>(yt + 64 + i);
-{% if not hc %}
-        const aie::vector<float, 32> iv = aie::load_v<32>(inv + i);
-        g = al::mulff<32>(g, iv);
-        u = al::mulff<32>(u, iv);
-{% endif %}
         const aie::vector<bfloat16, 32> gb = aie::accum<accfloat, 32>(g).template to_vector<bfloat16>();
         const aie::vector<bfloat16, 32> s = {{ kav }}(gb, tab_ab, tab_cd);
         aie::store_v(h + i, al::mulc<32>(u, s).template to_vector<bfloat16>());
@@ -92,7 +86,7 @@ __attribute__((noinline)) void {{ p }}_xgu({{ p }}_mw *__restrict ws)
     {{ p }}_xnext(st, G, nv);
     const int n = st->stg;
     st->stg = n + 8;
-    {{ p }}_gu8(ws->yt, ws->hold.h + 64 * (n >> 3){{ ", ws->inv" if not hc else "" }});
+    {{ p }}_gu8(ws->yt, ws->hold.h + 64 * (n >> 3));
 }
 
 {% set rin = xacc and RES8 %}{# (both cores' xacc read the helper's blocks in its RES object) #}
@@ -309,7 +303,7 @@ __attribute__((noinline)) void {{ p }}_att_need(void *ws)
 
 {% endif %}
 // (8 slots) A down tile's acc of slots 4 .. 7: the helper's command (``hacc8``; none in a step of 4 slots at most), then
-// ours of 0 .. 3 (``acc4``){{ "; hc: an hcu's rows complete, the helper's mix (``htmix``; acc4's then none)" if hc else "" }}
+// ours of 0 .. 3 (``acc4``); hc: an hcu's rows complete, the helper's mix (``htmix``; acc4's then none)
 __attribute__((minsize)) void {{ p }}_hacc8c({{ p }}_mw *__restrict ws, int32_t *__restrict cmd)
 {
     {{ p }}_st *__restrict st = ws->st;
@@ -317,15 +311,11 @@ __attribute__((minsize)) void {{ p }}_hacc8c({{ p }}_mw *__restrict ws, int32_t 
     cmd[1] = st->aq;
     cmd[2] = st->aw;
     cmd[3] = st->ns;
-{% if hc %}
     const int m = st->nhm;  // (the helper's mix reads word 0 alone)
     st->nhm = 0;
     if (m)
         st->aw = 0;
     cmd[{{ C_KIND }}] = m ? {{ K_HTMIX }} : st->ns > 4 ? {{ K_HACC8 }} : {{ K_NOP }};
-{% else %}
-    cmd[{{ C_KIND }}] = st->ns > 4 ? {{ K_HACC8 }} : {{ K_NOP }};
-{% endif %}
 }
 
 __attribute__((minsize)) void {{ p }}_acc4({{ p }}_mw *__restrict ws, float *__restrict aw)

@@ -130,7 +130,7 @@ class InkMoE:
         """Bytes per token of the per-token buffers (LG: the router's rows at sub-chunks of t; DS: the combine's
         zero ds rows and the weights; DL: the delta)."""
         lg = 2 * self.router(self.layers[0], t).layout.N
-        return {"XR": 2 * self.H * 9 // 8, "LG": lg, "LG2": lg, "DS": 2 * ds_row(self.H, self.ds_pitch),
+        return {"XR": 2 * self.H * 9 // 8, "LG": lg, "LG2": lg, "DS": 2 * ds_row(self.ds_pitch),
                 "DL": 2 * self.H}
 
     def fixed(self) -> dict[str, int]:
@@ -233,7 +233,7 @@ class InkMoE:
         for c in range(COLS):
             x = cb.stream(rows[c * tpc:(c + 1) * tpc], cb=addr("CBC", 4 * c * w), out=v[c * w:(c + 1) * w])
             dirty.append(("CBC", 4 * c * w, 4 * len(x)))
-        rb = 2 * ds_row(self.H, self.ds_pitch)
+        rb = 2 * ds_row(self.ds_pitch)
         wt = dev.view("DS")[:T * rb].view(np.float32).reshape(T, -1)[:, COLS * self.ds_pitch // 2:]
         wt[:] = 0
         wt[:n, :self.K] = wts

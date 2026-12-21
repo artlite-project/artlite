@@ -145,10 +145,8 @@ class ExpertPool:
     """The slots of a pooled image (``image.pool`` C per MoE layer) in its buffer ``out`` (uint8; ``base``: its device
     address): which expert each slot holds, an LRU clock per slot, the packs."""
 
-    def __init__(self, image: Any, gguf: GGUFFile, out: np.ndarray, base: int, *, threads: int = 0,
-                 direct: bool | None = None):
-        """(``direct``: the experts read past the page cache, ``_Reads``, a decode step's misses too; None:
-        ``direct_reads``)"""
+    def __init__(self, image: Any, gguf: GGUFFile, out: np.ndarray, base: int):
+        """(the experts read past the page cache, ``_Reads``, or through it: ``direct_reads``)"""
         assert image.pool > 0 and image.slabs, "an image of an expert pool"
         self.img, self.gguf, self.out, self.base = image, gguf, out, base
         self.C, self.E = image.pool, image.slabs[0].cols // 2
@@ -159,7 +157,6 @@ class ExpertPool:
         self.last = {L: np.zeros(self.C, np.int64) for L in self.layers}  # (each slot's last use: ``clock``)
         self.clock = 0
         self.missed = np.empty((self.C, 2), np.int64)  # (a step's misses: expert, slot)
-        self.threads = threads or PACK_THREADS
         self._blocks: dict[int, list] = {}
         self._mapped: set[int] = set()  # (layers whose packs left the file's pages mapped: ``release``)
         self._tensors = {L: sorted({t for r in image.slabs if r.layer == L for b in r.blocks for t in b.tensors})
@@ -177,7 +174,7 @@ class ExpertPool:
         self._pending: dict[int, _Visit] = {}
         self._worker: ThreadPoolExecutor | None = None
         self._last: Future | None = None
-        prompt, steps = direct_reads(image, gguf) if direct is None else (direct, direct)
+        prompt, steps = direct_reads(image, gguf)
         self.reads = _Reads(self, steps=steps) if prompt else None
         if self.reads is not None and not self.reads.files.direct:  # (a file system without direct reads: the mapping)
             self.reads = None
@@ -197,8 +194,8 @@ class ExpertPool:
 
     def pack(self, L: int, experts: list[tuple[int, int]], *, few: bool = True, release: bool = True,
              ahead: tuple[int, list[int]] | None = None, step: bool = False) -> float:
-        """Pack layer L's experts (e, at) into the runs at byte ``at`` of the image (``few``: in ``threads`` threads and
-        items of ``PACK_ROWS``, else one thread a core), then give the file's pages they were read from back (module
+        """Pack layer L's experts (e, at) into the runs at byte ``at`` of the image (``few``: in ``PACK_THREADS``
+        threads and items of ``PACK_ROWS``, else one thread a core), then give the file's pages they were read from back (module
         docstring; ``release`` False: at the next ``release``). Read past the page cache (``reads``): ``ahead``, a
         layer's experts packed next, whose reads start while these pack; ``step``, a decode step's misses (``_Reads``'
         ``steps``). Returns its seconds."""
@@ -207,7 +204,7 @@ class ExpertPool:
         t0 = time.perf_counter()
         if L not in self._blocks:
             self._blocks[L] = self.img.expert_blocks(L)
-        kw = {"threads": self.threads, "item_rows": PACK_ROWS} if few else {}
+        kw = {"threads": PACK_THREADS, "item_rows": PACK_ROWS} if few else {}
         if self.reads is not None:
             self.reads.pack(L, experts, ahead, step=step, **kw)
             return time.perf_counter() - t0
@@ -241,7 +238,7 @@ class ExpertPool:
 
     def served(self, L: int, n: int, m: int) -> None:
         """A step's n experts of layer L served, m of them missed (``missed``' first m (expert, slot) pairs): their
-        packs in ``threads`` threads, the file's pages given back at the next ``release`` (``Cuts``': while the NPU
+        packs in ``PACK_THREADS`` threads, the file's pages given back at the next ``release`` (``Cuts``': while the NPU
         runs)."""
         self.uses += n
         if m:
@@ -604,7 +601,7 @@ class Cuts:
         pool.served(L, n, m)
 
 
-# the header words of a control task's writes (``route.packet_words``: per BD two writes of a stream header and a
+# the header words of a control task's writes (the routing kernel's packets, ``route``: per BD two writes of a stream header and a
 # control header, then the push's and the lock's)
 _HEADERS = tuple(sorted({12 * i + j for i in range(MR.MAX_ITEMS) for j in (0, 1, 6, 7)} | {60, 61, 63, 64}))
 assert max(_HEADERS) < MR.PACKET_WORDS

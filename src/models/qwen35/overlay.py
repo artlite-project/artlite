@@ -206,8 +206,10 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         if slots == 16 and (self.paro or not runs_eight(cfg)):
             raise ValueError("a design of 16 slots: a dense model without hyper-connections")
         assert slots != 16 or img.slots_k == 16, "a design of 16 slots: an image laid out for it (QwenImage's sixteen)"
-        if self.paro and (slots not in (None, 4, 8) or (slots == 8 and cfg.moe)):
+        if self.paro and slots not in (None, 4, 8):
             raise ValueError("a PARO checkpoint: a design of 4 slots (a dense model's: 8)")
+        if slots == 8 and cfg.moe and not cfg.hc:
+            raise ValueError("an MoE model without hyper-connections: a design of 4 slots")
         fmts = img.formats() | set(formats)
         gu_rows = img.gu_rows() | gu  # (``decode.design``'s gate / up windows: tiles of gate / up phases of other rows; a
         # PARO checkpoint has none, since its gate and up run as separate phases)

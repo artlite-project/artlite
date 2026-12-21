@@ -112,7 +112,7 @@ class _Gathered(ArtcOperator):
         slots = []
         for j in range(CHAIN):
             slots.append((len(first) + 3, len(first) + 4, j, 0))
-            first += ctl.bd_packets(ROW_BDS[j], self.row_bd_words(0, j))
+            first += ctl.bd_packets(ROW_BDS[j], self.row_bd_words(j))
         first += ctl.push(txn.MM2S, 1, ROW_BDS[0])
         later: list[int] = []
         pk = txn.bd_packet_bits(ctl.XID)
@@ -125,9 +125,10 @@ class _Gathered(ArtcOperator):
         """A gathered row from its address: one run."""
         return TensorAccessPattern((1, self.E), 0, [1, 1, 1, self.E], [0, 0, 0, 1])
 
-    def row_bd_words(self, address: int, j: int) -> list[int]:
-        """A row BD's words: one row at ``address``, chained to the next row BD of its chain (the last: none)."""
-        return ctl.bd_words(address, self.row_tap(), packet=ctl.XID, next_bd=ROW_BDS[j + 1] if j + 1 < CHAIN else None)
+    def row_bd_words(self, j: int) -> list[int]:
+        """A row BD's words: one row (its address 0: the stream's blocks write it), chained to the next row BD of its
+        chain (the last: none)."""
+        return ctl.bd_words(0, self.row_tap(), packet=ctl.XID, next_bd=ROW_BDS[j + 1] if j + 1 < CHAIN else None)
 
     def stream(self, rows: np.ndarray, *, cb: int, out: np.ndarray | None = None) -> np.ndarray:
         """The control stream (uint32 words, at device address ``cb``; into ``out``, else a new array) gathering the
@@ -208,19 +209,13 @@ class GatherNormOperator(_Gathered):
                     out[first, parity, last] = ctl.template(words, slots)
         return out
 
-    def stream(self, rows: np.ndarray, sizes: np.ndarray, *, cb: int, xp: int,
-               out: np.ndarray | None = None) -> np.ndarray:
-        """The control stream (uint32 words at device address ``cb``; into ``out``, else a new array) of a column's
-        chunks: rows (n, CHUNK) the device addresses of their rows (padding: the chunk's first), sizes (n) their valid
-        rows, the column's XP slots from device address xp: per chunk its groups of valid rows (``ctl.assemble``; its
-        first block also pushes its drain)."""
-        out = np.empty(self.cb_words, np.uint32) if out is None else out
-        return self.streams([rows], [sizes], cb=[cb], xp=[xp], out=[out])[0]
-
     def streams(self, rows: list[np.ndarray], sizes: list[np.ndarray], *, cb: list[int], xp: list[int],
                 out: list[np.ndarray]) -> list[np.ndarray]:
-        """``stream`` of several columns (their blocks computed together): per column its rows, sizes, addresses and
-        output array; returns each column's words."""
+        """The columns' control streams (uint32 words; their blocks computed together): per column its chunks' rows
+        (n, CHUNK) (the device addresses of their rows; padding: the chunk's first), their valid rows ``sizes`` (n),
+        the stream's device address ``cb``, the column's XP slots from device address ``xp`` and its output array: per
+        chunk its groups of valid rows (``ctl.assemble``; its first block also pushes its drain); returns each column's
+        words."""
         n = np.array([len(s) for s in sizes])
         assert ((1 <= n) & (n <= self.cap)).all()
         g = -(-np.concatenate(sizes).astype(np.int64) // CHAIN)  # (groups per chunk)
@@ -329,7 +324,7 @@ class GatherNormOperator(_Gathered):
         return Program(NPU2(), rt, workers=workers).resolve_program()
 
 
-def ds_row(E: int, ds_pitch: int) -> int:
+def ds_row(ds_pitch: int) -> int:
     """bf16 per token of the shared down's output rows: COLS blocks of ds_pitch, then the weights (``WT_ROW`` fp32)."""
     return COLS * ds_pitch + 2 * WT_ROW
 
@@ -342,7 +337,7 @@ class CombineOperator(_Gathered):
     ``SHARED_W``). ``t_param``: a scratchpad parameter of the chunk's tokens in ``t_unit``s (default COLS; MoE's
     ``moe.gemm.CHUNK_PARAM``), which the cores' token loop reads: one device for every T (``item_params``)."""
 
-    def __init__(self, *, E: int, T: int, ds_pitch: int, y_layout: tuple[int, int, int, int, int], K: int = 8,
+    def __init__(self, *, E: int, T: int, ds_pitch: int, y_layout: tuple[int, int, int, int, int], K: int,
                  y2: tuple[int, int, int, int, int] | None = None, t_param: str = "", t_unit: int = 0):
         assert T % COLS == 0 and ds_pitch % 32 == 0 and 1 <= K <= SHARED_W
         self.T, self.y_layout, self.K = T, tuple(y_layout), K
@@ -413,14 +408,14 @@ class CombineOperator(_Gathered):
 
     def get_arg_spec(self) -> list[ArgSpec]:
         return [ArgSpec("in", (COLS * self.cb_words * 2,), bfloat16),
-                ArgSpec("in", (self.T * ds_row(self.E, self.ds_pitch),), bfloat16),
+                ArgSpec("in", (self.T * ds_row(self.ds_pitch),), bfloat16),
                 ArgSpec("out", (self.T * self.E,), bfloat16)]
 
     def get_mlir_artifact(self) -> Module:
         E, p, T, dp = self.E, self.p, self.T, self.ds_pitch
         bf = np.dtype[bfloat16]
         row_ty = np.ndarray[(self.row_n,), bf]
-        dr = ds_row(E, dp)
+        dr = ds_row(dp)
         obj_ty = np.ndarray[(dr,), bf]  # (a token's ds row and weights)
         acc_ty = np.ndarray[(E,), np.dtype[np.float32]]
         k_cs = Kernel(f"{p}_cs", "kernel.o", [obj_ty, acc_ty])

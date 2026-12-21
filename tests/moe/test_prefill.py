@@ -109,7 +109,7 @@ def test_router(model: str, L: int) -> None:
     cfg = img.cfg
     T, H, E = 256, cfg.hidden_size, cfg.n_experts
     region = img.region(L, "moe_in")
-    gm = MG.router(img, region, T)
+    gm = MG.router(region, T)
     op = _unpaced(gm.op)
     norm = PrefillNormOperator(T=T, E=H, eps=cfg.rms_norm_eps, lo=True)
     norm.compile(), op.compile()
@@ -174,7 +174,7 @@ def test_shared_gate_up(model: str, L: int, T: int) -> None:
     g, img, W = _image(model)
     cfg = img.cfg
     H, F = cfg.hidden_size, cfg.shared_ffn
-    gm = MG.shared_gate_up(img, img.region(L, "moe_in"), T, width=F)
+    gm = MG.shared_gate_up(img.region(L, "moe_in"), T, width=F)
     op = _unpaced(gm.op).compile()
     dev, xn, _, _ = _normed(model, L, T)
     out = artlite.empty((T * F * 9 // 16,), dtype=bfloat16, device=dev)
@@ -258,13 +258,12 @@ def test_expert_gemms(model: str, L: int) -> None:
     cbs = {}
     for op, name, region, a_in, out in ((gu, "gu", gu_r, XP, Hb), (dn, "dn", dn_r, Hb, Yb)):
         cb = artlite.from_numpy(np.zeros(COLS * op.cb_words * 2, bfloat16), dev)
-        cbv = cb._raw.map().view(np.uint32)
-        for c in range(COLS):
-            op.stream(ex[c], act[c], cb=device_address(cb, 4 * c * op.cb_words, lib._ctx),
-                      slab=device_address(Wd, region.offset, lib._ctx), slab_stride=region.col_stride,
-                      c_address=device_address(out, 2 * c * cap * op.c_slot, lib._ctx),
-                      a_address=device_address(a_in, 2 * c * cap * op.a_slot, lib._ctx),
-                      out=cbv[c * op.cb_words:(c + 1) * op.cb_words])
+        cbv, cw = cb._raw.map().view(np.uint32), op.cb_words
+        op.streams(list(ex), list(act), cb=[device_address(cb, 4 * c * cw, lib._ctx) for c in range(COLS)],
+                   slab=device_address(Wd, region.offset, lib._ctx), slab_stride=region.col_stride,
+                   c_address=[device_address(out, 2 * c * cap * op.c_slot, lib._ctx) for c in range(COLS)],
+                   a_address=[device_address(a_in, 2 * c * cap * op.a_slot, lib._ctx) for c in range(COLS)],
+                   out=[cbv[c * cw:(c + 1) * cw] for c in range(COLS)])
         cb._raw.sync_to_device()
         cbs[name] = cb
     lib.set_params({f"{N_PARAM}{c}": int(ns[c]) for c in range(COLS)})
@@ -317,8 +316,8 @@ def test_moe_block(model: str, L: int) -> None:
     mi, sd = img.region(L, "moe_in"), img.region(L, "sdown")
     pitch = MG.shared_pitch(img, [L])
     norm_lo = PrefillNormOperator(T=T, E=H, eps=eps, lo=True, t_param=SUB_T)  # (as MoEPrefill's: the sizes' device)
-    router, sgu = MG.router(img, mi, T, whole=True), MG.shared_gate_up(img, mi, T, width=Fs, whole=True)
-    sdown = MG.row_group_gemm(sd, T, pitch=pitch, row=ds_row(H, pitch), whole=True)
+    router, sgu = MG.router(mi, T, whole=True), MG.shared_gate_up(mi, T, width=Fs, whole=True)
+    sdown = MG.row_group_gemm(sd, T, pitch=pitch, row=ds_row(pitch), whole=True)
     gnorm = GatherNormOperator(E=H, eps=eps, cap=cap)
     gu = ExpertGemmOperator.of("gu", img.region(L, "exp_gu"), cap=cap, out=F)
     dn = ExpertGemmOperator.of("down", img.region(L, "exp_down"), cap=cap, out=H)
@@ -370,18 +369,17 @@ def test_moe_block(model: str, L: int) -> None:
     # the control streams, the weights, the counts
     px_rows = a["PX"] + 2 * H * np.arange(T)
     for name, op, region in (("CBU", gu, img.region(L, "exp_gu")), ("CBD", dn, img.region(L, "exp_down"))):
-        v = bufs[name]._raw.map().view(np.uint32)
+        v, cw = bufs[name]._raw.map().view(np.uint32), op.cb_words
         a_in, out = (a["XP"], a["H"]) if name == "CBU" else (a["H"], a["Y"])
-        for c in range(COLS):
-            op.stream(plan.experts[c], plan.sizes[c] > M, cb=a[name] + 4 * c * op.cb_words,
-                      slab=a["W"] + region.offset, slab_stride=region.col_stride,
-                      c_address=out + 2 * c * cap * op.c_slot, a_address=a_in + 2 * c * cap * op.a_slot,
-                      out=v[c * op.cb_words:(c + 1) * op.cb_words])
-    v = bufs["CBG"]._raw.map().view(np.uint32)
-    for c in range(COLS):
-        words = gnorm.stream(px_rows[plan.rows[c]], plan.sizes[c], cb=a["CBG"] + 4 * c * gnorm.cb_words,
-                             xp=a["XP"] + 2 * c * cap * gnorm.slot)
-        v[c * gnorm.cb_words:c * gnorm.cb_words + words.size] = words
+        op.streams(plan.experts, [s > M for s in plan.sizes], cb=[a[name] + 4 * c * cw for c in range(COLS)],
+                   slab=a["W"] + region.offset, slab_stride=region.col_stride,
+                   c_address=[out + 2 * c * cap * op.c_slot for c in range(COLS)],
+                   a_address=[a_in + 2 * c * cap * op.a_slot for c in range(COLS)],
+                   out=[v[c * cw:(c + 1) * cw] for c in range(COLS)])
+    v, cw = bufs["CBG"]._raw.map().view(np.uint32), gnorm.cb_words
+    gnorm.streams([px_rows[r] for r in plan.rows], plan.sizes, cb=[a["CBG"] + 4 * c * cw for c in range(COLS)],
+                  xp=[a["XP"] + 2 * c * cap * gnorm.slot for c in range(COLS)],
+                  out=[v[c * cw:(c + 1) * cw] for c in range(COLS)])
     v = bufs["CBC"]._raw.map().view(np.uint32)
     y_rows = a["Y"] + 2 * dn.y_offset(plan.pos)
     tpc = T // COLS
@@ -424,11 +422,11 @@ def test_combine_shared_device() -> None:
     """With ``t_param``, the combine's chunk sizes share one device (the designs differ in their runtime sequences
     alone), each item reading its tokens (``MoEPrefill``'s: ``CHUNK_T``) or its token chunks."""
     sizes = (64, 128, 256, 512, 1536)
-    ops = [CombineOperator(E=2048, T=T, ds_pitch=256, y_layout=(16, 1, 8, 16, 128), t_param=CHUNK_T, t_unit=1)
+    ops = [CombineOperator(E=2048, T=T, ds_pitch=256, y_layout=(16, 1, 8, 16, 128), K=8, t_param=CHUNK_T, t_unit=1)
            for T in sizes]
     assert len({without_sequences(op.mlir_text()) for op in ops}) == 1
     assert [op.item_params() for op in ops] == [{CHUNK_T: T} for T in sizes]
-    ops = [CombineOperator(E=2048, T=T, ds_pitch=256, y_layout=(16, 1, 8, 16, 128), t_param=MG.CHUNK_PARAM,
+    ops = [CombineOperator(E=2048, T=T, ds_pitch=256, y_layout=(16, 1, 8, 16, 128), K=8, t_param=MG.CHUNK_PARAM,
                            t_unit=MG.CHUNK_UNIT) for T in sizes[2:]]
     assert len({without_sequences(op.mlir_text()) for op in ops}) == 1
     assert [op.item_params() for op in ops] == [{MG.CHUNK_PARAM: T // MG.CHUNK_UNIT} for T in sizes[2:]]
