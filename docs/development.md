@@ -66,6 +66,13 @@ into a temporary folder only while that reference is computed. An entry no test 
 until deleted; a read marks it used, so
 `find tests/refs -mindepth 2 -maxdepth 2 -mtime +30 -exec rm -rf {} +` removes those unused for 30 days.
 
+Production (the apps, the documented tools and the designs they build) decides what a test covers. A test covers a
+design or a path that production runs; code that only tests run lives in `tests/` (CPU references, layout inverses,
+harnesses), and code that nothing runs goes with its tests. A test goes in the same commit as the code it covers. A test
+of a live path is deleted only as an exact repeat, when a kept test covers the same production design and path.
+Production signatures take no parameter for a test alone: a test monkeypatches a module constant or takes the production
+path (the `ablate` switches of the skills' timing method stay).
+
 The C++ runtime's tests (gtest: `tests/csrc/npu_test.cpp` on the NPU, the other files host-only) build in a separate
 tree, with the venv active (`build/` belongs to the editable install):
 
