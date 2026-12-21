@@ -654,6 +654,7 @@ class Qwen(Model):
     markers = QWEN_MARKERS  # (Qwen3.5 / 3.6 / 3.8's user-defined tokens, Qwen4's control tokens: the text keeps them)
     turn, user_turn = "<|im_start|>", "<|im_start|>user"
     projectors = minicpmv_npu.PROJECTORS + qwen3vl_npu.PROJECTORS
+    _image_prompt: Callable[..., Sequence] | None = None  # (``vision``'s: how its images go into a prompt)
 
     def _eight(self) -> bool:
         """Whether the model's design runs steps of 8 tokens with a drafter (``drafts_eight``)."""
@@ -761,20 +762,14 @@ class Qwen(Model):
     def encode(self, text: str) -> list[int]:
         return self.tokenizer.encode(text)
 
-    def chat(self, messages: list[dict[str, object]], *, think: bool = False,
-             tools: list[dict[str, object]] | None = None, preserve: bool = False,
-             variables: dict[str, object] | None = None) -> list[int] | Sequence:
-        text = chat_prompt(self.gguf, messages, enable_thinking=think, tools=tools, preserve_thinking=preserve,
+    def chat_text(self, messages: list[dict[str, object]], *, think: bool = False,
+                  tools: list[dict[str, object]] | None = None, preserve: bool = False,
+                  variables: dict[str, object] | None = None) -> str:
+        return chat_prompt(self.gguf, messages, enable_thinking=think, tools=tools, preserve_thinking=preserve,
                            template=self.chat_template, **(variables or {}))
-        images = [p["image"] for m in messages if isinstance(m.get("content"), list) for p in m["content"]
-                  if isinstance(p, dict) and p.get("type") == "image"]
-        if not images:
-            return self.tokenizer.encode(text)
-        if self.vision is None:
-            raise ValueError(f"{self.name}: images need its vision encoder (an mmproj file)")
-        seq = self._image_prompt(text, images, self.tokenizer.encode, self.vision.sequence)
-        self.vision_ran()
-        return seq
+
+    def chat_ids(self, text: str, messages: list[dict[str, object]]) -> list[int] | Sequence:
+        return self.image_ids(text, messages, self._image_prompt)
 
     def sampling(self, *, think: bool = False) -> Sampling:
         """The file's sampling (general.sampling.*), else the model card's."""

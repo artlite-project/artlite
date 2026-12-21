@@ -45,6 +45,7 @@ from ..overlay_model import OverlayModel
 from ..sampling import TOP_K_ALL, Penalties, Sampling
 from ..sequence import Sequence as Tokens
 from ..spec_options import drafter_type
+from ..templating import drop_reasoning
 from ..tokenizer import BpeTokenizer, chat_prompt
 from .dspark import DSparkOverlay, MarkovChain
 from .overlay import InklingOverlay
@@ -389,25 +390,14 @@ class Inkling(Model):
         ``reasoning_effort`` or its default; else "none", unless ``variables`` give one; ``preserve``: the earlier
         replies keep their ``reasoning_content``)."""
         if not preserve:
-            messages = [{k: v for k, v in m.items() if k != "reasoning_content"} for m in messages]
+            messages = drop_reasoning(messages)
         variables = dict(variables or {})
         if not think:
             variables.setdefault("reasoning_effort", "none")
         return chat_prompt(self.gguf, messages, tools=tools, template=self.chat_template, **variables)
 
-    def chat(self, messages: list[dict[str, object]], *, think: bool = False,
-             tools: list[dict[str, object]] | None = None, preserve: bool = False,
-             variables: dict[str, object] | None = None) -> list[int] | Tokens:
-        text = self.chat_text(messages, think=think, tools=tools, preserve=preserve, variables=variables)
-        images = [p["image"] for m in messages if isinstance(m.get("content"), list) for p in m["content"]
-                  if isinstance(p, dict) and p.get("type") == "image"]
-        if not images:
-            return self.tokenizer.encode(text)
-        if self.vision is None:
-            raise ValueError(f"{self.name}: images need its vision encoder (an mmproj file)")
-        seq = vision_host.image_prompt(text, images, self.tokenizer.encode, self.vision.sequence)
-        self.vision_ran()
-        return seq
+    def chat_ids(self, text: str, messages: list[dict[str, object]]) -> list[int] | Tokens:
+        return self.image_ids(text, messages, vision_host.image_prompt)
 
     def sampling(self, *, think: bool = False) -> Sampling:
         """The file's sampling (general.sampling.*: temperature 1, top-k 0 (all), top-p 1, min-p 0)."""

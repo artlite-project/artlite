@@ -46,7 +46,7 @@ from ..lfm3a import npu as a_npu
 from ..lfm3a import speech as a_speech
 from ..lfm3vl import host as vl_host
 from ..lfm3vl import npu as vl_npu
-from ..model import QWEN_MARKERS, Capabilities, Model, check_tower
+from ..model import QWEN_MARKERS, Capabilities, Model, check_tower, message_parts
 from ..overlay_model import OverlayModel
 from ..readouts import READOUT_VOCAB, readout_model
 from ..sampling import Mask, Sampling
@@ -331,11 +331,8 @@ class Lfm(Model):
         from ..lfm3a import live
         return live.Stream(self.audio.encoder, ran=self.vision_ran)
 
-    def chat(self, messages: list[dict[str, object]], *, think: bool = False,
-             tools: list[dict[str, object]] | None = None, preserve: bool = False,
-             variables: dict[str, object] | None = None) -> list[int] | Sequence:
-        text = self.chat_text(messages, think=think, tools=tools, preserve=preserve, variables=variables)
-        parts = [p for m in messages if isinstance(m.get("content"), list) for p in m["content"] if isinstance(p, dict)]
+    def chat_ids(self, text: str, messages: list[dict[str, object]]) -> list[int] | Sequence:
+        parts = message_parts(messages)
         images = [p["image"] for p in parts if p.get("type") == "image"]
         clips = [part_audio(p) for p in parts if p.get("type") in AUDIO_PARTS]
         videos = [p["video"] for p in parts if p.get("type") == "video"]

@@ -122,11 +122,10 @@ class Llama(Model):
     def encode(self, text: str) -> list[int]:
         return [self.tokenizer.special[BOS]] + self.tokenizer.encode(text)
 
-    def chat(self, messages: list[dict[str, object]], *, think: bool = False,
-             tools: list[dict[str, object]] | None = None, preserve: bool = False,
-             variables: dict[str, object] | None = None) -> list[int]:
-        return self.tokenizer.encode(chat_prompt(self.gguf, messages, tools=tools, template=self.chat_template,
-                                                 **(variables or {})))
+    def chat_text(self, messages: list[dict[str, object]], *, think: bool = False,
+                  tools: list[dict[str, object]] | None = None, preserve: bool = False,
+                  variables: dict[str, object] | None = None) -> str:
+        return chat_prompt(self.gguf, messages, tools=tools, template=self.chat_template, **(variables or {}))
 
     def sampling(self, *, think: bool = False) -> Sampling:
         return Sampling(temp=0.7, top_k=50)

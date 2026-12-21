@@ -33,6 +33,7 @@ from ..overlay_model import OverlayModel
 from ..sampling import TOP_K_ALL, Mask, Penalties, Probs, Sampling
 from ..sequence import token_ids
 from ..spec_options import drafter_type
+from ..templating import drop_reasoning
 from ..tokenizer import BpeTokenizer, chat_prompt
 from .dspark import DSparkOverlay, needs
 from .markov import MarkovChain
@@ -304,15 +305,9 @@ class Spark(Model):
         """The chat template's text of a conversation up to the assistant's turn (``preserve``: the earlier replies keep
         their ``reasoning_content``)."""
         if not preserve:
-            messages = [{k: v for k, v in m.items() if k != "reasoning_content"} for m in messages]
+            messages = drop_reasoning(messages)
         return chat_prompt(self.gguf, messages, enable_thinking=think, tools=tools, template=self.chat_template,
                            **(variables or {}))
-
-    def chat(self, messages: list[dict[str, object]], *, think: bool = False,
-             tools: list[dict[str, object]] | None = None, preserve: bool = False,
-             variables: dict[str, object] | None = None) -> list[int]:
-        return self.tokenizer.encode(self.chat_text(messages, think=think, tools=tools, preserve=preserve,
-                                                    variables=variables))
 
     def sampling(self, *, think: bool = False) -> Sampling:
         """The file's sampling (general.sampling.*: temperature 1, top-p 0.95, top-k off)."""

@@ -91,6 +91,12 @@ TEMPLATE_RESERVED = frozenset({"messages", "tools", "add_generation_prompt", "co
 EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")  # (reasoning_effort levels clients send, lowest first)
 
 
+def drop_reasoning(messages: list[dict[str, object]]) -> list[dict[str, object]]:
+    """The messages without their ``reasoning_content``: what a template renders that writes a thought wherever a message
+    has one, when the earlier answers do not keep theirs."""
+    return [{k: v for k, v in m.items() if k != "reasoning_content"} for m in messages]
+
+
 def template_variables(kwargs: dict[str, object], effort: str | None) -> dict[str, object]:
     """A command line's template variables: ``--chat-template-kwargs`` without what the conversation gives
     (``TEMPLATE_RESERVED``), and ``--reasoning-effort``'s level (None, "" or "default": none)."""

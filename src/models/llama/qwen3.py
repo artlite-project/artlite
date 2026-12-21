@@ -56,12 +56,11 @@ class Qwen3(Model):
     def encode(self, text: str) -> list[int]:
         return self.tokenizer.encode(text)
 
-    def chat(self, messages: list[dict[str, object]], *, think: bool = False,
-             tools: list[dict[str, object]] | None = None, preserve: bool = False,
-             variables: dict[str, object] | None = None) -> list[int]:
-        return self.tokenizer.encode(chat_prompt(self.gguf, messages, enable_thinking=think, tools=tools,
-                                                 preserve_thinking=preserve, template=self.chat_template,
-                                                 **(variables or {})))
+    def chat_text(self, messages: list[dict[str, object]], *, think: bool = False,
+                  tools: list[dict[str, object]] | None = None, preserve: bool = False,
+                  variables: dict[str, object] | None = None) -> str:
+        return chat_prompt(self.gguf, messages, enable_thinking=think, tools=tools, preserve_thinking=preserve,
+                           template=self.chat_template, **(variables or {}))
 
     def sampling(self, *, think: bool = False) -> Sampling:
         return THINK_SAMPLING if think else PLAIN_SAMPLING
