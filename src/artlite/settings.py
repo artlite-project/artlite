@@ -90,9 +90,9 @@ def _off_when_zero(raw: str | None) -> bool:
     return raw != "0"
 
 
-def _on_unless(default: bool) -> Callable[[str | None], bool]:
-    """A flag whose value is ``default`` when unset and whether it is ``1`` otherwise."""
-    return lambda raw: default if raw is None else raw == "1"
+def _on_unless_other(raw: str | None) -> bool:
+    """A flag that is on unless it is set to something other than ``1``."""
+    return raw is None or raw == "1"
 
 
 def _text(default: str) -> Callable[[str | None], str]:
@@ -226,9 +226,6 @@ PLAN_SINK = _declare(
 VERIFY_TXN = _declare(
     "VERIFY_TXN", "flag", OFF, "check every host-built transaction where it is built or loaded (``txn.verify``: "
     "AxQoS 0, valid BDs, token controllers, the shim channels' queues; the tests turn it on)", _on_when_one)
-PM_PACKETS = _declare(
-    "PM_PACKETS", "flag", ON, "a library configuration's tile writes go as control packets where that is cheaper "
-    "(off: all in the transaction, and no configuration without the array reset)", _off_when_zero)
 PAGE_CHECK = _declare(
     "PAGE_CHECK", "flag", OFF, "the decode overlays' main and helper cores check each call of a code page's entry: a "
     "call of an entry the loaded page lacks is skipped and recorded, and the host raises after the dispatch "
@@ -241,9 +238,6 @@ HANG_DUMP = _declare(
     "coredump on (``sudo scripts/npu-coredump on``) the error carries the whole array's memory instead",
     _integer("ARTLITE_HANG_DUMP", 1000), read="import", why="the C++ dispatch reads it: set once when artlite loads",
     native=True)
-PDI_RESET = _declare(
-    "PDI_RESET", "flag", OFF, "every library configuration with the array reset (none without it after another of "
-    "the same piece)", _on_when_one)
 PACE = _declare(
     "PACE", "string", "auto", "the prefill GEMMs' pace levels: ``auto`` (calibrated per machine and cached), ``off``, "
     "``recalibrate``, or levels (``gu=3,qkv=2``, or one level for every class)", _text("auto"))
@@ -302,7 +296,7 @@ PROFILE_DISTRIBUTE = _profile(
     "DISTRIBUTE", "flag", OFF, "trace mode: pre-lower with distributed channels (two S2MM)", _on_when_one)
 PROFILE_CONVERT = _profile(
     "CONVERT", "flag", "on; any value but `1` turns it off", "convert the ``.ttbin`` dumps to JSON at exit",
-    _on_unless(True))
+    _on_unless_other)
 PROFILE_SAMPLE_EVERY = _profile(
     "SAMPLE_EVERY", "int", "1", "counters mode: sample every Nth dispatch (at least 1)",
     _integer(PREFIX + "PROFILE_SAMPLE_EVERY", 1))
@@ -359,13 +353,13 @@ def arg_flag(value: str) -> bool:
 _warned = False
 
 
-def unknown(environ: Mapping[str, str] | None = None) -> dict[str, str | None]:
+def unknown() -> dict[str, str | None]:
     """The ``ARTLITE_*`` variables of the environment that no switch or open family declares, each with the closest
     declared name (None: nothing close)."""
     declared = {s.name for s in SWITCHES}
     open_prefixes = tuple(f.prefix for f in FAMILIES if f.open)
     out: dict[str, str | None] = {}
-    for key in sorted(os.environ if environ is None else environ):
+    for key in sorted(os.environ):
         if is_artlite(key) and key not in declared and not key.startswith(open_prefixes):
             close = difflib.get_close_matches(key, sorted(declared), n=1, cutoff=0.6)
             out[key] = close[0] if close else None

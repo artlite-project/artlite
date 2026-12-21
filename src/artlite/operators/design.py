@@ -79,9 +79,9 @@ def div_i32(value: object, d: int) -> object:
     return arith.shrui(value, arith.constant(T.i32(), shift))
 
 
-def ceildiv_i32(value: object, d: int, *, max_value: int = 65536) -> object:
-    """ceil(value / d) of a non-negative i32 value up to ``max_value`` and the positive constant d, in a core's program
-    (a shift by d's power of two, then a multiply by a magic constant: exact up to ``max_value``)."""
+def ceildiv_i32(value: object, d: int) -> object:
+    """ceil(value / d) of a non-negative i32 value up to 65536 and the positive constant d, in a core's program (a shift
+    by d's power of two, then a multiply by a magic constant: exact up to 65536)."""
     assert d > 0, d
     if d == 1:
         return value
@@ -94,8 +94,8 @@ def ceildiv_i32(value: object, d: int, *, max_value: int = 65536) -> object:
         return q
     shift = 16
     magic = -(-(1 << shift) // odd)
-    q_max = (max_value + d - 1) // g
-    assert q_max * magic < (1 << 31) and q_max * (magic * odd - (1 << shift)) < (1 << shift), (d, max_value)
+    q_max = (65536 + d - 1) // g
+    assert q_max * magic < (1 << 31) and q_max * (magic * odd - (1 << shift)) < (1 << shift), d
     return arith.shrui(times_i32(q, magic), arith.constant(T.i32(), shift))
 
 

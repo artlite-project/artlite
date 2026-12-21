@@ -14,6 +14,7 @@ from artlite.operators.design import COLS
 from artlite.paro import Rotation
 from artlite.prefill.rotate import PrefillRotOperator, row_floats
 
+from ..numerics import to_panels
 from ..operators import kmath_sim as ks
 from .test_gate_up import vtanh  # noqa: F401 (the fixture)
 
@@ -114,12 +115,12 @@ def test_prefill_rotate(T: int, K: int, gu: bool | str, copies: int) -> None:
         x = (rng.standard_normal((T, K)) * np.exp(rng.standard_normal((T, 1)))).astype(bfloat16).astype(np.float32)
         xp = x.reshape(T // 8, 8, K // 8, 8).transpose(0, 2, 1, 3).reshape(-1).astype(bfloat16)
     else:
-        xp = bfp16.to_panels(rng.standard_normal((T, K)).astype(np.float32) * np.exp(rng.standard_normal((T, 1))))
+        xp = to_panels(rng.standard_normal((T, K)).astype(np.float32) * np.exp(rng.standard_normal((T, 1))))
         x = bfp16.from_panels(xp, T, K)  # (the panels' values)
     op = PrefillRotOperator(T=T, K=K, gu=gu, copies=copies, bf16=xb, rows=geo if rows else None, rows_out=rows_out,
                             hilo=hilo, act=act, gu_split=split)
     ro = np.concatenate([tf.pair_objects(row_floats(gu or hilo or rows_out)).reshape(-1) for tf in tfs])
-    out = np.asarray(op.compile().run(xp, ro.view(bfp16.bfloat16)))
+    out = np.asarray(op.compile().run(xp, ro.view(bfloat16)))
     if rows_out:
         got, want = out.astype(np.float32).reshape(T, K), model(x, tfs[0], rows_out=True)
         bad = np.argwhere(got != want)
@@ -129,11 +130,11 @@ def test_prefill_rotate(T: int, K: int, gu: bool | str, copies: int) -> None:
         # the norm's lo panels' too): a few values one unit of their lo block off, 2^-15 of the block's maximum)
         out = out.reshape(T // 8, 2, -1)
         want = model(x, tfs[0])
-        hi = bfp16.from_panels(bfp16.to_panels(want), T, K)
+        hi = bfp16.from_panels(to_panels(want), T, K)
         got = [bfp16.from_panels(out[:, c].reshape(-1), T, K) for c in range(2)]
         bad = np.argwhere(got[0] != hi)
         assert not len(bad), f"hi: {len(bad)} values differ, first {bad[:4].tolist()}"
-        d = np.abs(got[1] - bfp16.from_panels(bfp16.to_panels(want - hi), T, K))
+        d = np.abs(got[1] - bfp16.from_panels(to_panels(want - hi), T, K))
         top = np.repeat(np.abs(want).reshape(T, K // 8, 8).max(-1), 8, axis=1)
         assert np.mean(d > 0) < 1e-4 and (d <= top * 2.0 ** -14).all(), (np.mean(d > 0), (d / top).max())
         return
@@ -141,7 +142,7 @@ def test_prefill_rotate(T: int, K: int, gu: bool | str, copies: int) -> None:
     for c, tf in enumerate(tfs):
         want = model(x, tf)
         got = bfp16.from_panels(out[:, c].reshape(-1), T, K)
-        exp = bfp16.from_panels(bfp16.to_panels(want), T, K)  # (the output panels' rounding of the model's x')
+        exp = bfp16.from_panels(to_panels(want), T, K)  # (the output panels' rounding of the model's x')
         bad = np.argwhere(got != exp)
         assert not len(bad), f"copy {c}: {len(bad)} of {got.size} values differ, first {bad[:4].tolist()}"
     exact = tfs[-1].apply(x.astype(np.float64))  # (fp64: storage order)
@@ -149,5 +150,5 @@ def test_prefill_rotate(T: int, K: int, gu: bool | str, copies: int) -> None:
     def rel(v: np.ndarray) -> float:
         return float(np.sqrt(((v - exact) ** 2).mean() / (exact ** 2).mean()))
 
-    floor = rel(bfp16.from_panels(bfp16.to_panels(exact), T, K))  # (the output panels' rounding of the exact x')
+    floor = rel(bfp16.from_panels(to_panels(exact), T, K))  # (the output panels' rounding of the exact x')
     assert rel(got) < 1.2 * floor, (rel(got), floor)  # (the rounds: the partners in bf16)

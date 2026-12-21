@@ -747,7 +747,7 @@ class InklingOverlay(AttentionOverlay):
             seq.fill("X", c, dev.address("ACT", self.xch[v]), XB)
             seq.drain("C", c, dev.address("ACT", cp), CP_BYTES, release=(MR.LOCK_CP, 1))
             seq.fill("X", c, dev.address("ACT", cp), 4 * MR.PACKET_WORDS, packet=False, acquire=(MR.LOCK_CP, 1))
-            seq.device_task("A", c)
+            seq.device_task(c)
         seq.sync()
         for c in range(COLS):
             seq.fill("X", c, dev.address("ACT", self.cp[v] + c * (CP_BYTES + XB) + CP_BYTES - 4 * META), XB)
@@ -763,7 +763,7 @@ class InklingOverlay(AttentionOverlay):
                       (96, 3, XPAY // 4, 3 * XPAY // 4), COLS, (pc // 4, COLS))
         seq.sync()
         for c in range(COLS):  # (the partials are in DDR: the experts' tasks are complete)
-            seq.device_done("A", c)
+            seq.device_done(c)
             seq.fill("X", c, dev.address("ACT", self.comb[v] + c * XB), XB)  # (the visit's metadata, the partials)
             seq.fill("X", c, dev.address("ACT", self.part + c * pc + XPAY), 3 * S * XB, DIMS_OBJ)
         self._windows(seq, st, v, 1, drains=False)

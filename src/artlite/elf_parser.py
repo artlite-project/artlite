@@ -35,10 +35,10 @@ class ElfSection:
     size: int
     addr: int
     data: bytes
-    flags: int = 0
-    type: int = 0
-    link: int = 0  # (sh_link: a symbol table's string table, a relocation section's symbol table)
-    info: int = 0  # (sh_info: a relocation section's target section)
+    flags: int
+    type: int
+    link: int  # (sh_link: a symbol table's string table, a relocation section's symbol table)
+    info: int  # (sh_info: a relocation section's target section)
     name_offset: int = 0  # (the file offset of the section's name)
 
 

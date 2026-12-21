@@ -96,18 +96,15 @@ void bind_gguf(nb::module_& m) {
       "a negative id where the sequence has none): artlite::engram_rows (model_config.EngramConfig's hash).");
   m.def(
       "engram_gather",
-      [](std::string qtype, Array<const uint8_t, 2> table, Array<const int32_t> rows, nb::ndarray<nb::ndim<2>,
-         nb::c_contig, nb::device::cpu> out, unsigned threads) {
-        const bool bf16 = out.dtype() == nb::dtype<uint16_t>();
-        if (!bf16 && out.dtype() != nb::dtype<float>()) throw artlite::Error("engram_gather: out is uint16 or float32");
+      [](std::string qtype, Array<const uint8_t, 2> table, Array<const int32_t> rows, Array<uint16_t, 2> out) {
         if (out.shape(0) != rows.shape(0)) throw artlite::Error("engram_gather: out's rows are not rows'");
         nb::gil_scoped_release release;  // (a prompt's rows: the thread that gathers a chunk ahead)
         artlite::engram_gather(qtype, table.data(), table.shape(0), table.shape(1), out.shape(1), rows.data(),
-                               rows.shape(0), out.data(), bf16, threads);
+                               rows.shape(0), out.data());
       },
-      "qtype"_a, "table"_a.noconvert(), "rows"_a, "out"_a.noconvert(), "threads"_a = 0,
-      "Rows of a table (table: (rows, row bytes) of a GGUF type, a type of dequant_supported) decoded into out (n, cols): "
-      "uint16 out as bf16 bits rounded to nearest even, float32 out as fp32: artlite::engram_gather.");
+      "qtype"_a, "table"_a.noconvert(), "rows"_a, "out"_a.noconvert(),
+      "Rows of a table (table: (rows, row bytes) of a GGUF type, a type of dequant_supported) decoded into out (n, cols) "
+      "as bf16 bits rounded to nearest even: artlite::engram_gather.");
 
   nb::class_<artlite::FileReads>(m, "FileReads")
       .def(nb::init<const std::vector<std::string>&, bool, unsigned>(), "paths"_a, "direct"_a, "threads"_a = 8,

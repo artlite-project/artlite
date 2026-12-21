@@ -12,7 +12,6 @@ each panel = 8 rows x 8 columns, one block per row.
 """
 
 import numpy as np
-from ml_dtypes import bfloat16
 
 from .. import _native
 
@@ -60,18 +59,10 @@ def values(w: np.ndarray) -> np.ndarray:
     return (m * np.ldexp(np.float32(1.0), e.astype(np.int32) - 133)[..., None]).reshape(w.shape)
 
 
-def to_panels(x: np.ndarray) -> np.ndarray:
-    """(rows, cols) -> activation panels [rows / 8][cols / 8][8 x 9 B] (round to nearest even)
-    as a bf16-typed byte buffer."""
-    r, c = x.shape
-    b = block_bytes(np.asarray(x, np.float32).reshape(r // 8, 8, c // 8, 8).transpose(0, 2, 1, 3))
-    return np.ascontiguousarray(b).reshape(-1).view(bfloat16)
-
-
-def pack_panels(x: np.ndarray, out: np.ndarray, *, bf16: bool = False) -> None:
-    """``to_panels`` of x (rows, cols; cols a multiple of 16) into out (bytes) in C++ (AVX-512, bit for bit), only x's
-    rows' blocks written (a last group's other rows keep theirs); ``bf16``: x's values rounded to bf16 first."""
-    _native.row_panels(np.ascontiguousarray(x, np.float32), out, bf16)
+def pack_panels(x: np.ndarray, out: np.ndarray) -> None:
+    """x (rows, cols; cols a multiple of 16) as activation panels [rows / 8][cols / 8][8 x 9 B] (round to nearest
+    even) into out (bytes) in C++ (AVX-512), only x's rows' blocks written (a last group's other rows keep theirs)."""
+    _native.row_panels(np.ascontiguousarray(x, np.float32), out)
 
 
 def from_panels(b: np.ndarray, rows: int, cols: int) -> np.ndarray:

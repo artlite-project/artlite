@@ -176,7 +176,7 @@ def setup(request: pytest.FixtureRequest) -> tuple[_Phases, Golden, int, int]:
     path = qwen_gguf("Q4_K_M", request.param)
     require(path)
     cfg = QwenConfig.from_gguf(GGUFFile(path))
-    Lg, La = cfg.gdn_layers[0], cfg.attention_layers[0]
+    Lg, La = cfg.attention.index(False), cfg.attention.index(True)
     tokens = llama_tokenize(path, essay("apple.txt"))[:T]
     G = golden(path, tokens, ubatch=1, layers=("g", Lg, La - 1, La, cfg.num_hidden_layers - 1), names=NAMES,
                    logits="f32")
@@ -300,7 +300,7 @@ def setup16() -> tuple[_Phases, int, int]:
     path = qwen_gguf("Q4_K_M", "9B")
     require(path)
     cfg = QwenConfig.from_gguf(GGUFFile(path))
-    Lg, La = cfg.gdn_layers[0], cfg.attention_layers[0]
+    Lg, La = cfg.attention.index(False), cfg.attention.index(True)
     return _Phases(path, [Lg, La], 16), Lg, La
 
 
@@ -362,7 +362,7 @@ def setup27(request: pytest.FixtureRequest) -> tuple[_Phases, int, int]:
     path = qwen_gguf("Q4_K_M", "27B")
     require(path)
     cfg = QwenConfig.from_gguf(GGUFFile(path))
-    Lg, La = cfg.gdn_layers[0], cfg.attention_layers[0]
+    Lg, La = cfg.attention.index(False), cfg.attention.index(True)
     return _Phases(path, [Lg, La], request.param), Lg, La
 
 
@@ -720,7 +720,7 @@ def test_gdn_steps_a3b() -> None:
     rng = np.random.default_rng(3)
     x = bf16_round(rng.standard_normal((20, cfg.hidden_size)).astype(np.float32) * 0.02)
     junk = bf16_round(rng.standard_normal((12, cfg.hidden_size)).astype(np.float32) * 0.02)
-    _gdn_blocks(path, cfg.gdn_layers[0], x, junk)
+    _gdn_blocks(path, cfg.attention.index(False), x, junk)
 
 
 def test_gdn_steps_27b() -> None:
@@ -729,7 +729,7 @@ def test_gdn_steps_27b() -> None:
     require(path)
     cfg = QwenConfig.from_gguf(GGUFFile(path))
     x = bf16_round(np.random.default_rng(2).standard_normal((5, cfg.hidden_size)).astype(np.float32) * 0.02)
-    _gdn_steps(path, cfg.gdn_layers[0], x, None)
+    _gdn_steps(path, cfg.attention.index(False), x, None)
 
 
 # ----------------------------------------------------------------------
@@ -756,7 +756,7 @@ def test_overlay_sequences(size: str) -> None:
     path = checkpoint(paro) if paro else size_gguf(size)
     require(path)
     g = HfModel(path) if paro else GGUFFile(path)
-    layers = list(range(QwenConfig.from_gguf(g).attention_layers[0] + 1))
+    layers = list(range(QwenConfig.from_gguf(g).attention.index(True) + 1))
     lengths = (90, 60, 44)
     nseq = len(lengths)
     rng = np.random.default_rng(7)
@@ -857,7 +857,7 @@ def test_overlay_slice(mode: str, size: str) -> None:
 
     path = size_gguf(size)
     require(path)
-    La = QwenConfig.from_gguf(GGUFFile(path)).attention_layers[0]
+    La = QwenConfig.from_gguf(GGUFFile(path)).attention.index(True)
     n, layers = 104 if mode.startswith("split") else 34, list(range(La + 1))
     tokens = llama_tokenize(path, essay("apple.txt"))[:n]
     G_ = golden(path, tokens, ubatch=1, layers=("g", *layers), names="l_out|model.input_embed", logits="none")
@@ -899,7 +899,7 @@ def test_overlay_pool() -> None:
     require(path)
     g = GGUFFile(path)
     cfg = QwenConfig.from_gguf(g)
-    layers = list(range(cfg.attention_layers[0] + 1))
+    layers = list(range(cfg.attention.index(True) + 1))
     sizes = [1] * 24 + [slots] * 4
     x = g.rows("token_embd.weight", [int(t) for t in np.random.default_rng(3).integers(0, 50000, sum(sizes))])
     runs = []
@@ -951,7 +951,7 @@ def test_overlay_paro(case: str, S: int, slots: int) -> None:
     path = checkpoint(case)
     require(path)
     g = HfModel(path)
-    La = QwenConfig.from_gguf(g).attention_layers[0]
+    La = QwenConfig.from_gguf(g).attention.index(True)
     # (a slice one layer past the compared one: llama.cpp keeps a last layer's output rows of the logits only)
     ref = PseudoGguf(path) if case == "qwen3.5-0.8B-paro" else PseudoGguf(path, f16=True, layers=La + 2)
     n, layers = 34, list(range(La + 1))
@@ -985,7 +985,7 @@ def test_overlay_paro_taps() -> None:
     require(path)
     g = HfModel(path)
     cfg = QwenConfig.from_gguf(g)
-    La, tap = cfg.attention_layers[0], 2
+    La, tap = cfg.attention.index(True), 2
     layers = list(range(La + 1))
     ref = PseudoGguf(path, f16=True, layers=La + 2)
     tokens = ref.tokenize(essay("apple.txt"))[:12]
@@ -1015,7 +1015,7 @@ def test_drafts_exact(size: str) -> None:
     path = size_gguf(size)
     require(path)
     g = GGUFFile(path)
-    layers = list(range(QwenConfig.from_gguf(g).attention_layers[0] + 1))
+    layers = list(range(QwenConfig.from_gguf(g).attention.index(True) + 1))
     P = 120
     rng = np.random.default_rng(5)
     tokens = [int(t) for t in rng.integers(0, 50000, P)]
@@ -1060,7 +1060,7 @@ def test_overlay_tails(size: str, pairs: bool, monkeypatch: pytest.MonkeyPatch) 
     require(path)
     g = GGUFFile(path)
     cfg = QwenConfig.from_gguf(g)
-    layers = list(range(cfg.attention_layers[0] + 1))
+    layers = list(range(cfg.attention.index(True) + 1))
     P, steps = 72, (1, 4, 3, 2, 4, 1, 3)
     tokens = [int(t) for t in np.random.default_rng(7).integers(0, 50000, P)]
 

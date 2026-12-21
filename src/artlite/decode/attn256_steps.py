@@ -355,7 +355,7 @@ class AttentionSteps:
                 if rnd:
                     self._outputs(seq, st, L, S, u + 1, out)
             if rnd and u == len(st.subs) - 1:  # (then the columns' own objects: they keep no order with a shared stream's)
-                seq.wait_fills("A", tuple(range(nph)))
+                seq.wait_fills(tuple(range(nph)))
                 if run:
                     ov._weight_run(seq, run)
 

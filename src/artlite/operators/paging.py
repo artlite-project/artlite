@@ -222,10 +222,10 @@ class _PageFlow(PacketFlow):
         return []
 
 
-def loop_flow(tile: Tile, *, channel: int = 1, stream_id: int = LOOP_ID) -> PacketFlow:
-    """The self-DMA route of a core: its MM2S ``channel`` into its own TileControl (the design gives that channel a
-    static chain over the slots the pages arrive in)."""
-    return _PageFlow(stream_id, tile, tile, src_port=WireBundle.DMA, src_channel=channel,
+def loop_flow(tile: Tile) -> PacketFlow:
+    """The self-DMA route of a core: its MM2S channel 1 into its own TileControl, stream ``LOOP_ID`` (the design gives
+    that channel a static chain over the slots the pages arrive in)."""
+    return _PageFlow(LOOP_ID, tile, tile, src_port=WireBundle.DMA, src_channel=1,
                      dst_port=WireBundle.TileControl, keep_pkt_header=True, name=f"pg_loop{tile.col}_{tile.row}")
 
 

@@ -26,7 +26,7 @@ from ..common import essay, to_numpy
 from ..goldens.text import golden
 from ..llama_cpp import llama_tokenize
 from ..model_files import require, size_gguf
-from ..numerics import bf16_round, rel_max
+from ..numerics import bf16_round, rel_max, to_panels
 from . import ref
 
 HSLOT, CS_OFF = 16384, 896  # (header slots as the overlay's: the conv state 4 META + 640 bytes in)
@@ -48,7 +48,7 @@ def test_gdn_scan(T: int, size: str) -> None:
     require(path)
     g = GGUFFile(path)
     cfg = QwenConfig.from_gguf(g)
-    L = cfg.gdn_layers[0]
+    L = cfg.attention.index(False)
     img = QwenImage(g, cfg, layers=[L], vocab=COLS * 64)
     region = img.region(L, "gdn_in")
     lay = PG.plan_phase(img, region, T, pitch=PG.phase_pitch(img, "gdn_in", T)).layout
@@ -145,7 +145,7 @@ def test_shared_devices() -> None:
     sub-chunk sizes."""
     g = GGUFFile(skeletons.path(size_gguf("9B")))
     cfg = QwenConfig.from_gguf(g)
-    L = cfg.gdn_layers[0]
+    L = cfg.attention.index(False)
     img = QwenImage(g, cfg, layers=[L], vocab=COLS * 64)
     lay = PG.plan_phase(img, img.region(L, "gdn_in"), 256, pitch=PG.phase_pitch(img, "gdn_in", 256)).layout
     sub = (64, 128, 256)
@@ -169,7 +169,7 @@ def test_gdn_out(size: str) -> None:
     require(path)
     g = GGUFFile(path)
     cfg = QwenConfig.from_gguf(g)
-    L, T, n = cfg.gdn_layers[0], 64, 50
+    L, T, n = cfg.attention.index(False), 64, 50
     img = QwenImage(g, cfg, layers=[L], vocab=COLS * 64)
     region = img.region(L, "gdn_in")
     lay = PG.plan_phase(img, region, T, pitch=PG.phase_pitch(img, "gdn_in", T)).layout
@@ -196,7 +196,7 @@ def test_gdn_out(size: str) -> None:
         vh = gdn_v_heads(cfg, c)
         z = G[:, c * lay.pitch + lay.off["z"]:][:, :len(vh) * 128].float().numpy().reshape(T, -1, 128)
         want = ref.core_gdn_out(O.float().numpy().reshape(T, hv, 128)[:, vh], z, norm, cfg.rms_norm_eps).reshape(T, -1)
-        want = bfp16.from_panels(bfp16.to_panels(want), T, want.shape[1])  # (its blocks)
+        want = bfp16.from_panels(to_panels(want), T, want.shape[1])  # (its blocks)
         assert rel_max(A[:, vh].reshape(T, -1), want) < 1.2e-2, c  # (rel_max: max-based; a flip of the
         # 7-bit mantissa in the block of the largest values is ~1 / 100)
         gh = fused.get_buffer("GH").view(np.int16)
@@ -217,7 +217,7 @@ def test_gdn_scan_packed(size: str) -> None:
     require(path)
     g = GGUFFile(path)
     cfg = QwenConfig.from_gguf(g)
-    L, T = cfg.gdn_layers[0], 128
+    L, T = cfg.attention.index(False), 128
     img = QwenImage(g, cfg, layers=[L], vocab=COLS * 64)
     region = img.region(L, "gdn_in")
     lay = PG.plan_phase(img, region, T, pitch=PG.phase_pitch(img, "gdn_in", T)).layout
@@ -305,7 +305,7 @@ def test_gdn_scan_tree(size: str) -> None:
     require(path)
     g = GGUFFile(path)
     cfg = QwenConfig.from_gguf(g)
-    L, T, t, pre = cfg.gdn_layers[0], 192, 96, 100
+    L, T, t, pre = cfg.attention.index(False), 192, 96, 100
     img = QwenImage(g, cfg, layers=[L], vocab=COLS * 64)
     region = img.region(L, "gdn_in")
     lay = PG.plan_phase(img, region, T, pitch=PG.phase_pitch(img, "gdn_in", T)).layout

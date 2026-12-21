@@ -15,7 +15,7 @@ from artlite.operators.design import COLS
 
 from ..common import sized, to_numpy
 from ..model_files import require
-from ..numerics import rel, rel_max
+from ..numerics import rel, rel_max, to_panels
 
 _state: dict[str, object] = {}
 
@@ -77,8 +77,8 @@ def test_expert_gemms(quant: str, L: int) -> None:
         for k in range(int(ns[c])):
             A[c, k] *= float(gsc[ex[c][k]])
     A = A.bfloat16()
-    pan = np.stack([np.stack([bfp16.to_panels(to_numpy(A[c, k])) for k in range(cap)] +
-                             [np.zeros_like(bfp16.to_panels(to_numpy(A[c, 0])))] * (moe.cap - cap)) for c in range(COLS)])
+    pan = np.stack([np.stack([to_panels(to_numpy(A[c, k])) for k in range(cap)] +
+                             [np.zeros_like(to_panels(to_numpy(A[c, 0])))] * (moe.cap - cap)) for c in range(COLS)])
     XP = artlite.from_numpy(pan.reshape(-1), dev)
     UNSET = 0x7FC1
     buf = {"XP": XP}

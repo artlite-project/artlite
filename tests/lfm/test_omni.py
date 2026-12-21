@@ -32,7 +32,7 @@ from models.lfm3vl import host as Q
 from models.sequence import MEDIA, Sequence, load_image
 from models.tokenizer import BpeTokenizer, chat_prompt
 
-from ..common import ASTRONAUT, SPEECH_CLIP, normalized, video_file
+from ..common import ASTRONAUT, SPEECH_CLIP, normalized, video_file, video_frames
 from ..goldens.media import golden
 from ..lfm3a import gen_ref as GR
 from ..lfm3a import ref as AR
@@ -255,7 +255,7 @@ def _video_float64(path: str) -> np.ndarray:
     data = VD.read(path)
     info = VD.probe(data)
     plan = Q.VideoPlan.of(info.n_frames, info.fps, info.width, info.height, heard=True)
-    fr = VD.frames(data, info, plan.indices, (plan.width, plan.height))
+    fr = video_frames(data, info, plan.indices, (plan.width, plan.height))
     track = VD.soundtrack(data, info)
     rows, split = None, None
     if track is not None:

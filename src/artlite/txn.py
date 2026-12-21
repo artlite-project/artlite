@@ -115,8 +115,9 @@ class Txn:
     array: a list per operation, flattened into the words at the end, made Qwen4's load build its 496 decode steps in
     150 s instead of 53."""
 
-    def __init__(self, *, dev_gen: int = 4, rows: int = 6, cols: int = 8, mem_rows: int = 1):
-        self._header = ((rows << 24) | (dev_gen << 16) | (1 << 8), (mem_rows << 8) | cols)
+    def __init__(self):
+        # (the header: device generation 4, 6 rows, 8 columns, 1 memory-tile row)
+        self._header = ((6 << 24) | (4 << 16) | (1 << 8), (1 << 8) | 8)
         self._body = array("I")  # (the operations' words)
         self._starts: list[int] = []  # (each operation's first word in ``_body``)
         self.addrs: list[tuple[int, int]] = []  # (the word index of each shim BD's address low word, the address)
@@ -153,10 +154,10 @@ class Txn:
         """Wait until the register's bits ``mask`` hold ``value``."""
         return self._add([OP_MASKPOLL, 0, addr, 0, value, mask, 28])
 
-    def sync(self, *, col: int, direction: int, channel: int, ncol: int = 1, row: int = 0, nrow: int = 1) -> None:
+    def sync(self, *, col: int, direction: int, channel: int, ncol: int = 1, row: int = 0) -> None:
         """Wait for the task-complete tokens of ``channel`` (``direction`` S2MM / MM2S) of the
-        tiles in columns col .. col + ncol - 1, rows row .. row + nrow - 1."""
-        self._add([OP_TCT, 16, direction | (row << 8) | (col << 16), (nrow << 8) | (ncol << 16) | (channel << 24)])
+        tiles of row ``row`` in columns col .. col + ncol - 1."""
+        self._add([OP_TCT, 16, direction | (row << 8) | (col << 16), (1 << 8) | (ncol << 16) | (channel << 24)])
 
     # ------------------------------------------------------------------
     # Shim DMA
@@ -229,12 +230,11 @@ class Txn:
         self._body[i + 4] |= 1 << 31
 
     def shim_task(self, col: int, direction: int, channel: int, bd: int, *, address: int, nbytes: int,
-                  token: bool = False, dims: tuple[int, int, int, int] | None = None, repeat: int = 1,
-                  iteration: tuple[int, int] | None = None) -> int:
-        """BD + push: read (MM2S) or write (S2MM) ``nbytes`` at ``address`` through the channel,
-        ``repeat`` times. Returns the BD's word index (see ``shim_bd``)."""
-        at = self.shim_bd(col, bd, address=address, nbytes=nbytes, dims=dims, iteration=iteration)
-        self.shim_push(col, direction, channel, bd, token=token, repeat=repeat)
+                  token: bool = False) -> int:
+        """BD + push: read (MM2S) or write (S2MM) ``nbytes`` contiguous bytes at ``address`` through the channel
+        once. Returns the BD's word index (see ``shim_bd``)."""
+        at = self.shim_bd(col, bd, address=address, nbytes=nbytes)
+        self.shim_push(col, direction, channel, bd, token=token)
         return at
 
     # ------------------------------------------------------------------
@@ -377,17 +377,6 @@ def bd_packet_bits(packet: int) -> int:
     if not 0 <= packet < PACKET_IDS:
         raise HardwareLimitError(f"packet id {packet}: 0 .. {PACKET_IDS - 1}")
     return BD_PACKET | packet << 19
-
-
-def bd_offsets(nbytes: int, dims: tuple[int, int, int, int] | None = None) -> np.ndarray:
-    """Host model of a shim BD (``Txn.shim_bd``): the byte offsets from its address of the 32-bit
-    words of its stream, in stream order (layout tests: numbered data through a gather or a
-    scatter)."""
-    i = np.arange(nbytes // 4)
-    if dims is None:
-        return 4 * i
-    n0, n1, s1, s2 = dims
-    return 4 * (i % n0 + i // n0 % n1 * s1 + i // (n0 * n1) * s2)
 
 
 def device_address(buffer: object, offset: int = 0, context: object = None) -> int:

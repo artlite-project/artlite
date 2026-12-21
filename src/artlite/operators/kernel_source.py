@@ -447,11 +447,11 @@ def _section(label: str, detail: str, body: Sequence[tuple[str, str]], shared: S
     return out
 
 
-def _wrap(first: str, words: Sequence[str], width: int = 120, sep: str = ",") -> list[str]:
+def _wrap(first: str, words: Sequence[str], sep: str = ",") -> list[str]:
     lines, cur = [], first
     for i, w in enumerate(words):
         piece = w + (sep if i + 1 < len(words) else "")
-        if len(cur) + len(piece) + 1 > width and cur.strip() != first.strip():
+        if len(cur) + len(piece) + 1 > 120 and cur.strip() != first.strip():
             lines.append(cur.rstrip())
             cur = "//     "
         cur += piece + " "

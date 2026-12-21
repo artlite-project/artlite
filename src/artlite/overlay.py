@@ -97,6 +97,9 @@ class CutHost(Protocol):
     def cut(self, k: int) -> None: ...
 
 
+ARRAY = "A"  # (the stream whose tasks the array pushes too, ``Sequence.device_task``: the decode designs' "A")
+
+
 class Sequence:
     """The transaction of one dispatch, built from stream transfers.
 
@@ -197,11 +200,10 @@ class Sequence:
             del queued[:i + 1]
             self.txn.sync(col=col, direction=direction, channel=channel)
 
-    def mem_task(self, col: int, direction: int, channel: int, bds: tuple[int, ...], words: list[int],
-                 repeat: int = 1) -> int:
+    def mem_task(self, col: int, direction: int, channel: int, bds: tuple[int, ...], words: list[int]) -> int:
         """A memtile task: its BD's words (``txn.mem_bd_words``) written at the next BD of ``bds`` (a pool the design
         leaves the channel: a BD is rewritten once the task that last ran it completed, so a channel queues at most as
-        many tasks as its pool has BDs), pushed on the channel ``repeat`` times. Returns the push's operation number."""
+        many tasks as its pool has BDs), pushed on the channel. Returns the push's operation number."""
         key = (col, direction, channel)
         if key not in self._mem_ctl:
             self.txn.mem_token_controller(col, direction, channel)
@@ -214,7 +216,7 @@ class Sequence:
         self._mem_next[key] = k + 1
         bd = bds[k % len(bds)]
         self.txn.mem_bd(col, bd, words)
-        push = self.txn.mem_push(col, direction, channel, bd, repeat=repeat)
+        push = self.txn.mem_push(col, direction, channel, bd)
         q.append(push)
         return push
 
@@ -231,22 +233,22 @@ class Sequence:
         for col, direction, channel in list(self._mem_queued):
             self.mem_sync(col, direction, channel)
 
-    def device_task(self, stream: str, col: int) -> None:
-        """A task of the stream that the array pushes (into the column's queue, without a token) after the transfers
-        issued so far; the queue keeps a slot for it."""
-        self._room(stream, col, lambda q: len(q) < txn.QUEUE_DEPTH)
-        self._queued.setdefault((col, stream), []).append(None)
+    def device_task(self, col: int) -> None:
+        """A task of stream ``ARRAY`` that the array pushes (into the column's queue, without a token) after the
+        transfers issued so far; the queue keeps a slot for it."""
+        self._room(ARRAY, col, lambda q: len(q) < txn.QUEUE_DEPTH)
+        self._queued.setdefault((col, ARRAY), []).append(None)
         self._array_tasks = True
 
-    def array_tasks(self, stream: str, col: int) -> int:
-        """The array's tasks of a column's stream not known complete (``device_task``, ``device_done``): a wait for a
-        later host task retires them."""
-        return self._queued.get((col, stream), []).count(None)
+    def array_tasks(self, col: int) -> int:
+        """The array's tasks of a column's stream ``ARRAY`` not known complete (``device_task``, ``device_done``): a
+        wait for a later host task retires them."""
+        return self._queued.get((col, ARRAY), []).count(None)
 
-    def device_done(self, stream: str, col: int) -> None:
-        """The array's tasks of the column's stream are complete (a sync waited for outputs that consumed them), and so
-        are the tasks queued before them: no wait for those."""
-        q = self._queued.get((col, stream), [])
+    def device_done(self, col: int) -> None:
+        """The array's tasks of the column's stream ``ARRAY`` are complete (a sync waited for outputs that consumed
+        them), and so are the tasks queued before them: no wait for those."""
+        q = self._queued.get((col, ARRAY), [])
         if None in q:
             del q[:len(q) - q[::-1].index(None)]
 
@@ -267,10 +269,10 @@ class Sequence:
                     self.txn.sync(col=cols[start], direction=direction, channel=channel, ncol=i - start)
                     start = i
 
-    def wait_fills(self, stream: str, cols: tuple[int, ...]) -> None:
-        """Wait for the columns' fills of a stream (a fill of another column may follow them into its memtile:
+    def wait_fills(self, cols: tuple[int, ...]) -> None:
+        """Wait for the columns' fills of stream ``ARRAY`` (a fill of another column may follow them into its memtile:
         a packet-switched stream's sources keep no order between them)."""
-        self._retire([stream], cols)
+        self._retire([ARRAY], cols)
 
     def sync(self, fills: bool = False) -> None:
         """Wait for the drains issued so far (a channel's last drain carries the token), and with ``fills`` for the
@@ -785,16 +787,16 @@ class WeightBuffer:
     construction on: an app starts it first and hands it to its overlay (``weights=``); its tokenizer, prompt, designs
     and the overlay's other buffers meanwhile (the allocation and the C++ packer release the GIL). ``image``: an
     ``decode.image.TileImage``.
-    ``threads``: the packer's (default: 3/4 of the physical cores: the 27B's pack still ends before the app's main
-    thread, which all 16 slow down by ~0.1 s).
+    The packer runs on 3/4 of the physical cores: the 27B's pack still ends before the app's main thread, which all 16
+    slow down by ~0.1 s.
 
     ``deferred``: the free memory holds the image but not the image and a model's cold builds beside it
     (``parallel_compile.LOAD_BUILDS``): the thread starts at ``start`` (or ``buffer``, ``wait``), which the model calls
     once its designs are built (``models.overlay_model``'s ``_open``)."""
 
-    def __init__(self, image: object, *, threads: int = 0):
+    def __init__(self, image: object):
         self.image = image
-        threads = threads or max(1, (os.cpu_count() or 2) * 3 // 8)
+        threads = max(1, (os.cpu_count() or 2) * 3 // 8)
         free = portable.available_memory()
         self.deferred = free is not None and free < image.nbytes + parallel_compile.LOAD_BUILDS
         self._allocated = threading.Event()

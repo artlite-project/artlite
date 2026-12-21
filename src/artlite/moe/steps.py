@@ -199,7 +199,7 @@ class MoeTransfers:
             seq.drain("C", c, dev.address("ACT", cp), cpb, release=(MR.LOCK_CP, 1))
             if not cut:
                 seq.fill("X", c, dev.address("ACT", cp), 4 * MR.PACKET_WORDS, packet=False, acquire=(MR.LOCK_CP, 1))
-                seq.device_task("A", c)
+                seq.device_task(c)
         if cut:  # (the cut once the routing's objects are in DDR, nothing in flight: a part that ended with sdown's
             # weights on their way to the cores, its inputs too or not, changed some of the step's values by an ulp in
             # every power mode, turbo too, where its order in one dispatch is exact; in the clock-gated modes words on
@@ -216,7 +216,7 @@ class MoeTransfers:
             for c in range(COLS):
                 cp = ov.cp[L] + c * (cpb + XB)
                 seq.fill("X", c, dev.address("ACT", cp), 4 * MR.PACKET_WORDS, packet=False, acquire=(MR.LOCK_CP, 1))
-                seq.device_task("A", c)
+                seq.device_task(c)
         ov._weights(seq, (L, "sdown"), 0)
         rg = ov.inp[(L, "sdown")][0]
         if 2 * ov.cfg.shared_ffn == ov.image.kc:  # (its x [h | h]: h's input objects twice)
@@ -239,7 +239,7 @@ class MoeTransfers:
             if s8:
                 seq.fill("X", c, dev.address("ACT", cp + 4 * MR.TASK2_AT), 4 * MR.PACKET_WORDS, packet=False,
                          acquire=(MR.LOCK_CH, 1))
-                seq.device_task("A", c)
+                seq.device_task(c)
         for c in range(COLS):  # (the array's packets are through: later host pushes on A keep their order)
             lock = txn.tile_address(c, 0, txn.SHIM_LOCK0 + 16 * MR.LOCK_DONE)
             seq.txn.maskpoll32(lock, 1, 0x3F)
@@ -250,7 +250,7 @@ class MoeTransfers:
             ov._weight_run(seq, run)
             # (its tasks queued behind the experts' without a wait: a wait for one of them would hold the transaction
             # until a later phase consumed it, before the drains and the combine's fills that phase waits for)
-            if any(seq.array_tasks("A", c) < 1 + s8 for c in range(COLS)):
+            if any(seq.array_tasks(c) < 1 + s8 for c in range(COLS)):
                 raise txn.HardwareLimitError(f"layer {L}: the weight run after the experts outgrows the A queue")
         pc = ov.part_col
         # (acc's objects, per 128 rows k, slot, 4 of 32 rows -> PART[k / 2][slot][k % 2][c] ..; 8 slots: slots 0 .. 3,
@@ -262,7 +262,7 @@ class MoeTransfers:
                           (h8 // 2, n, XPAY // 2, XPAY // 4), COLS, (pc // 4, COLS))
         seq.sync()
         for c in range(COLS):  # (the partials are in DDR: the experts' tasks are complete)
-            seq.device_done("A", c)
+            seq.device_done(c)
             if rot is not None:  # (the layer's metadata object, then the partials: objects XPAY apart, ``DIMS_OBJ``)
                 seq.fill("X", c, dev.address("ACT", ov.comb[L] + c * XB), XB, DIMS_OBJ)
                 seq.fill("X", c, dev.address("ACT", ov.part + c * pc + XPAY), 2 * S * XB, DIMS_OBJ)

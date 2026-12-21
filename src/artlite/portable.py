@@ -28,7 +28,7 @@ FOREIGN_CONTEXTS = WINDOWS
 if WINDOWS:
     import msvcrt
 
-    def _lock(fd: int, wait: bool = True) -> bool:
+    def _lock(fd: int, wait: bool) -> bool:
         while True:  # (LK_LOCK would retry once a second and give up after 10)
             try:
                 msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
@@ -44,7 +44,7 @@ if WINDOWS:
 else:
     import fcntl
 
-    def _lock(fd: int, wait: bool = True) -> bool:
+    def _lock(fd: int, wait: bool) -> bool:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

@@ -68,33 +68,32 @@ def test_hash(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("qtype", ["IQ4_NL", "Q8_0"])
 def test_gather(tmp_path: Path, qtype: str) -> None:
-    """Gathered rows (IQ4_NL: the AVX-512 decode; Q8_0: the row dequantization) are the table's values bit for bit in
-    fp32 and those rounded to nearest even in bf16, on one thread and on several; a row outside the table refuses."""
+    """Gathered rows (IQ4_NL: the AVX-512 decode; Q8_0: the row dequantization) are the table's values rounded to
+    nearest even in bf16, on one thread (300 rows) and on several (3000); a row outside the table refuses."""
     e, w = _engram(tmp_path / "t.gguf", qtype)
     if qtype == "IQ4_NL":
         assert np.array_equal(w, IQ4_NL.dequantize_rows(np.ascontiguousarray(e.table)).reshape(w.shape))
-    rows = np.random.default_rng(1).integers(0, len(w), 3000).astype(np.int32)
-    for threads in (1, 0, 5):
-        got = e.gather(rows, f32=True, threads=threads)
-        assert np.array_equal(got.view(np.uint32), w[rows].view(np.uint32))
-        assert np.array_equal(e.gather(rows, threads=threads).astype(np.float32), bf16_round(w[rows]))
+    for n in (300, 3000):
+        rows = np.random.default_rng(n).integers(0, len(w), n).astype(np.int32)
+        assert np.array_equal(e.gather(rows).astype(np.float32), bf16_round(w[rows]))
     tokens = [3, 4, EOS, 5, 6]
-    assert np.array_equal(e.embed(tokens, f32=True), w[e.rows(tokens).reshape(-1)].reshape(len(tokens), -1))
+    want = bf16_round(w[e.rows(tokens).reshape(-1)].reshape(len(tokens), -1))
+    assert np.array_equal(e.embed(tokens).astype(np.float32), want)
     bad = np.array([0, len(w)], np.int32)
     with pytest.raises(Error, match=f"row {len(w)} of a table of {len(w)}"):  # (the read's range check, then the
         # gather's)
         e.gather(bad)
     with pytest.raises(Error, match="row 414 of a table of 414"):
-        _native.engram_gather(e.qtype, e.table, bad, np.empty((2, CFG.dim), np.float32), 1)
+        _native.engram_gather(e.qtype, e.table, bad, np.empty((2, CFG.dim), np.uint16))
 
 
 def test_model_table() -> None:
     """Qwen4's table (the second of its files): its configuration's rows within it, a prompt's rows decoded as the
-    file's row dequantization."""
+    file's row dequantization rounded to bf16."""
     path = qwen4_gguf()
     require(path)
     g = GGUFFile(path)
     e = Engram(g, QwenConfig.from_gguf(g).engram)
     tokens = np.random.default_rng(2).integers(0, 248000, 300)
     rows = e.rows(tokens).reshape(-1)
-    assert np.array_equal(e.embed(tokens, f32=True).reshape(-1, e.cfg.dim), g.rows(TABLE, rows))
+    assert np.array_equal(e.embed(tokens).reshape(-1, e.cfg.dim).astype(np.float32), bf16_round(g.rows(TABLE, rows)))

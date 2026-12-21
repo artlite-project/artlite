@@ -88,9 +88,9 @@ def test_verify_array_tasks() -> None:
     seq = Sequence(OP, inputs=("X",))
     for i in range(4):
         seq.fill("A", 0, 0x8000_0000 + 4096 * i, 4096)
-    seq.device_task("A", 0)
+    seq.device_task(0)
     seq.drain("C", 0, 0xA000_0000, 512)
-    seq.device_done("A", 0)
+    seq.device_done(0)
     seq.fill("A", 0, 0x8000_0000, 4096)
     seq.sync(fills=True)
     txn.verify(seq.words(), queues=False)

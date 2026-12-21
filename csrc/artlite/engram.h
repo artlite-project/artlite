@@ -1,7 +1,7 @@
 #pragma once
 
 // Qwen4's n-gram embeddings (Engram; llama.cpp's PLE) on the host: the table rows of a window of tokens' hashes and
-// their gather from the mapped table, decoded to bf16 (what the model's projections read) or fp32.
+// their gather from the mapped table, decoded to bf16 (what the model's projections read).
 
 #include <cstddef>
 #include <cstdint>
@@ -30,11 +30,11 @@ struct EngramHash {
 void engram_rows(const EngramHash& h, const int32_t* window, size_t n, int32_t* rows);
 
 /// Rows of a table (``table_rows`` rows of ``row_bytes``, GGUF type ``qtype``: a type of ``dequant_supported``)
-/// decoded into out (n x cols, the rows' first cols values): ``bf16`` out as bf16 bits rounded to nearest even
-/// (uint16_t), else fp32 (float). IQ4_NL rows (AVX-512) give d IQ4[q] exactly, the other types ``dequant_rows``'s values.
-/// ``threads``: 0, one per 512 rows up to the hardware's threads (a row fault waits on the disk: a prompt's rows from a
-/// cold file want many). Throws Error for a row outside the table.
+/// decoded into out (n x cols, the rows' first cols values) as bf16 bits rounded to nearest even: IQ4_NL rows (AVX-512)
+/// of d IQ4[q] (exact in fp32), the other types of ``dequant_rows``'s values. One thread per 512 rows up to the
+/// hardware's threads (a row fault waits on the disk: a prompt's rows from a cold file want many). Throws Error for a
+/// row outside the table.
 void engram_gather(std::string_view qtype, const uint8_t* table, size_t table_rows, size_t row_bytes, size_t cols,
-                   const int32_t* rows, size_t n, void* out, bool bf16, unsigned threads);
+                   const int32_t* rows, size_t n, uint16_t* out);
 
 }  // namespace artlite

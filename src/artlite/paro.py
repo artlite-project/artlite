@@ -50,9 +50,10 @@ class Rotation:
     group: int
 
     @classmethod
-    def identity(cls, K: int, group: int = 128, rounds: int = 8) -> Rotation:
-        """The transform x' = x of K channels (zero angles; a copy's rounds that only scale: ``tan_form``'s gamma)."""
-        return cls(np.zeros((rounds, K // 2)), np.tile(np.arange(K) % group, (rounds, 1)), np.ones(K), group)
+    def identity(cls, K: int) -> Rotation:
+        """The transform x' = x of K channels in groups of 128, 8 rounds (zero angles; a copy's rounds that only scale:
+        ``tan_form``'s gamma)."""
+        return cls(np.zeros((8, K // 2)), np.tile(np.arange(K) % 128, (8, 1)), np.ones(K), 128)
 
     @property
     def K(self) -> int:
@@ -110,42 +111,20 @@ class Rotation:
         out.w = np.where(dead, 0.0, d0 / d1).reshape(-1) if dead is not None else (d0 / d1).reshape(-1)
         return out
 
-    def _rounds(self, d0: np.ndarray, *, native: bool = True) -> tuple[TanForm, np.ndarray]:
+    def _rounds(self, d0: np.ndarray) -> tuple[TanForm, np.ndarray]:
         """The tan form from the initial scales d0 (G, g): and per final storage position the channel whose initial scale
-        flows into its final one (G, g). ``native``: the rounds in C++ (``_native.paro_rounds``: the numpy expressions
-        below term by term, the angles' cosines and sines numpy's: the same bits; 9 ms -> 0.1 ms a linear of K 5120)."""
+        flows into its final one (G, g). The rounds run in C++ (``_native.paro_rounds``; their numpy mirror, the same
+        bits: tests/test_paro.py)."""
         G, g, R = self.K // self.group, self.group, self.rounds
         d = np.ascontiguousarray(d0, np.float64).copy()
         th = np.asarray(self.theta, np.float64).reshape(R, G, g // 2)
-        if native:
-            partner8 = np.empty((R, G, g), np.uint8)
-            coef = np.empty((R, G, g), np.float64)
-            pos, origin = np.empty((G, g), np.int64), np.empty((G, g), np.int64)
-            _native.paro_rounds(np.ascontiguousarray(np.asarray(self.pairs, np.int64).reshape(R, G, g)),
-                                np.ascontiguousarray(np.cos(th)), np.ascontiguousarray(np.sin(th)), d, partner8, coef,
-                                pos, origin)
-            return self._form(partner8, coef, d, pos, origin)
-        origin = np.tile(np.arange(g), (G, 1))  # (per channel: whose initial scale its scale carries)
-        pos = np.tile(np.arange(g), (G, 1))  # pos[G, c]: the storage position of channel c
-        p = np.asarray(self.pairs, np.int64).reshape(R, G, g // 2, 2)
-        gi = np.arange(G)[:, None]
-        partner = np.empty((R, G, g), np.int64)
+        partner8 = np.empty((R, G, g), np.uint8)
         coef = np.empty((R, G, g), np.float64)
-        for r in range(R):
-            i, j = p[r, ..., 0], p[r, ..., 1]
-            c, s = np.cos(th[r]), np.sin(th[r])
-            P, Q = pos[gi, i], pos[gi, j]
-            di, dj = d[gi, i], d[gi, j]
-            oi, oj = origin[gi, i], origin[gi, j]
-            cf = np.abs(c) >= np.abs(s)  # (else the outputs swap storage: the tangent stays at most 1)
-            t = np.where(cf, s / np.where(cf, c, 1), c / np.where(cf, 1, s))
-            partner[r, gi, P], partner[r, gi, Q] = Q, P
-            coef[r, gi, P] = np.where(cf, t * dj / di, -t * dj / di)
-            coef[r, gi, Q] = np.where(cf, -t * di / dj, t * di / dj)
-            d[gi, i], d[gi, j] = np.where(cf, c * di, s * dj), np.where(cf, c * dj, -s * di)
-            origin[gi, i], origin[gi, j] = np.where(cf, oi, oj), np.where(cf, oj, oi)
-            pos[gi, i], pos[gi, j] = np.where(cf, P, Q), np.where(cf, Q, P)
-        return self._form(partner.astype(np.uint8), coef, d, pos, origin)
+        pos, origin = np.empty((G, g), np.int64), np.empty((G, g), np.int64)
+        _native.paro_rounds(np.ascontiguousarray(np.asarray(self.pairs, np.int64).reshape(R, G, g)),
+                            np.ascontiguousarray(np.cos(th)), np.ascontiguousarray(np.sin(th)), d, partner8, coef, pos,
+                            origin)
+        return self._form(partner8, coef, d, pos, origin)
 
     def _form(self, partner: np.ndarray, coef: np.ndarray, d: np.ndarray, pos: np.ndarray, origin: np.ndarray
               ) -> tuple[TanForm, np.ndarray]:
@@ -235,11 +214,6 @@ class TanForm:
             part = self.partner[r].reshape(K // g, g).astype(np.int64)
             u = u + self.T[r].reshape(1, K // g, g) * u[:, gi, part]
         return (u.reshape(n, K) * self.D)
-
-    def chan_index(self) -> np.ndarray:
-        """The global K index of each storage position (K,)."""
-        g = self.group
-        return (np.arange(self.chan.size) // g * g + self.chan).astype(np.int64)
 
 
 @dataclass

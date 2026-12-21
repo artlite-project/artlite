@@ -22,8 +22,8 @@ prelude); its slots stay, inert unless the design puts that slave port in packet
 holds nothing of the design before its configuration: the marker costs none.
 
 A configuration takes the loader where its estimated cost (``worth``: the measured costs of a transaction's
-operations) is below the transaction's for the same writes. ``ARTLITE_PM_PACKETS=0`` keeps every write in the
-transaction.
+operations) is below the transaction's for the same writes. ``PACKETS`` False keeps every write in the transaction (the
+tests' A/B of the loader).
 
 On an array the previous design leaves running (``reused``: a configuration without the reset, ``program``), each
 column's packets go as two tasks: first every tile of the column quiesced (``_quiesce``: its core held in reset, its
@@ -43,7 +43,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from ... import settings, txn
+from ... import txn
 from ...npu_regs import (
     CORE_CONTROL_RESET,
     CORE_TILE,
@@ -80,10 +80,8 @@ LOCKS = {2: (CORE_TILE.locks[0], 16), 1: (MEM_TILE.locks[0], 64)}  # (lock value
 LOCK_FLUSH = 63  # (a lock value that grants any pending acquire)
 
 
-def enabled() -> bool:
-    """Whether a library configuration's writes may go as control packets (``ARTLITE_PM_PACKETS=0``: none), read at each
-    assembly."""
-    return settings.PM_PACKETS.get()
+PACKETS = True  # (a library configuration's writes may go as control packets; False: none, and no configuration
+# without the array reset, ``program.Assembler``: the tests' A/B, read at each assembly)
 
 
 Writes = dict[tuple[int, int], list[tuple[int, np.ndarray]]]  # ((col, row) -> [(tile-local address, words)])

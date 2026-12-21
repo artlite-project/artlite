@@ -35,7 +35,9 @@ def test_txn_encoding() -> None:
     assert d[3] == 576 << 20 and d[4] & 0x3FFFFFFF == (4 << 20) | 2303 and d[5] == (2 << 24) | 575
     assert (d[5] >> 20) & 0xF == 0  # AxQoS stays 0
     # the stream of that BD: strips of 576 words from 4 regions 2304 words apart, then the next strips
-    off = txn.bd_offsets(4 * 576 * 4 * 3, (576, 4, 2304, 576)) // 4
+    i = np.arange(576 * 4 * 3)  # (the stream's words in order: their word offsets from the BD's address)
+    n0, n1, s1, s2 = 576, 4, 2304, 576
+    off = i % n0 + i // n0 % n1 * s1 + i // (n0 * n1) * s2
     assert off[0] == 0 and off[575] == 575 and off[576] == 2304 and off[4 * 576] == 576 and off[-1] == 3 * 2304 + 3 * 576 - 1
 
 

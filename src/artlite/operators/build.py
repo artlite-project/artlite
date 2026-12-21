@@ -166,7 +166,6 @@ def compile_kernel(
     work_dir: str,
     source_code: str,
     clang_cmd: list[str],
-    ignore_cache: bool = False,
     measure: bool = True,
 ) -> None:
     """Compile kernel source to kernel.o in *work_dir*, with its kernel.su (per-function stack frames: the stack check,
@@ -183,7 +182,7 @@ def compile_kernel(
         measure_ii.measure(src_path, clang_cmd=clang_cmd, verbose=True)
 
     obj_path = os.path.join(work_dir, "kernel.o")
-    if not ignore_cache and os.path.exists(obj_path):
+    if not settings.IGNORE_CACHE.get() and os.path.exists(obj_path):
         return
 
     # kernel.su is named after the object: both under one temporary name, the .su first (kernel.o is what makes the
@@ -207,11 +206,11 @@ def compile_kernel(
         toolchain.run([*clang_cmd, "-S", src_path, "-o", asm_path])
 
 
-def _kernel_and_checks(spec: BuildSpec, *, work_dir: str, pch_path: str, ignore_cache: bool, measure: bool) -> None:
+def _kernel_and_checks(spec: BuildSpec, *, work_dir: str, pch_path: str, measure: bool) -> None:
     """kernel.o of ``spec`` in ``work_dir`` (when it has kernels), then the checks of ``operators/checks.py``."""
     if spec.source:
         compile_kernel(operators_pch_path=pch_path, clang_cmd=spec.clang_cmd, work_dir=work_dir,
-                       source_code=spec.source, ignore_cache=ignore_cache, measure=measure)
+                       source_code=spec.source, measure=measure)
     checks.check(source=spec.source, mlir_text=spec.mlir, label=spec.label,
                  obj_path=os.path.join(work_dir, "kernel.o") if spec.source else None, indirect=spec.indirect_calls)
 
@@ -275,7 +274,6 @@ def build(spec: BuildSpec, *, aiecc_jobs: int | None = None, measure: bool = Tru
     aiecc_jobs: aiecc's compile threads (default: the CPU count; fewer where the free memory holds fewer core
     compiles, ``parallel_compile.admit``);
     measure: print the ARTLITE_MEASURE_II report."""
-    ignore_cache = settings.IGNORE_CACHE.get()
     clang_cmd = spec.clang_cmd
     pch_path = compile_pch(clang_cmd=clang_cmd)
     if not buildable(spec):
@@ -290,7 +288,7 @@ def build(spec: BuildSpec, *, aiecc_jobs: int | None = None, measure: bool = Tru
     # it: a cleaning removes directories under their locks.)
     with cache.lock(name):
         os.makedirs(work_dir, exist_ok=True)
-        redo = (ignore_cache or os.path.exists(os.path.join(work_dir, IN_PROGRESS))
+        redo = (settings.IGNORE_CACHE.get() or os.path.exists(os.path.join(work_dir, IN_PROGRESS))
                 or not all(os.path.exists(os.path.join(work_dir, f)) for f in spec.outputs))
         if redo:
             with contextlib.suppress(FileNotFoundError):  # (a packed earlier build's intermediates)
@@ -301,7 +299,7 @@ def build(spec: BuildSpec, *, aiecc_jobs: int | None = None, measure: bool = Tru
                 with admit(os.path.getsize(mlir_path), aiecc_jobs) as jobs:  # (once the free memory holds it)
                     cmd = _aiecc_cmd(spec, aiecc_jobs=jobs, work_dir=work_dir, mlir_path=mlir_path)
                     toolchain.run_aiecc(cmd, cwd=work_dir, link_files=lambda: _kernel_and_checks(
-                        spec, work_dir=work_dir, pch_path=pch_path, ignore_cache=ignore_cache, measure=measure))
+                        spec, work_dir=work_dir, pch_path=pch_path, measure=measure))
                 _drop_copies(spec, work_dir)
             cache.write_entry(work_dir, spec.kind.value, spec.label)
             cache.note_build()
@@ -311,5 +309,5 @@ def build(spec: BuildSpec, *, aiecc_jobs: int | None = None, measure: bool = Tru
                 _write_design(spec, mlir_path, work_dir)
             if spec.source:
                 compile_kernel(operators_pch_path=pch_path, clang_cmd=clang_cmd, work_dir=work_dir,
-                               source_code=spec.source, ignore_cache=ignore_cache, measure=measure)
+                               source_code=spec.source, measure=measure)
     return work_dir

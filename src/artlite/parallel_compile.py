@@ -350,8 +350,7 @@ def _render_worker() -> None:
         answers.flush()
 
 
-def compile_all(operators: Sequence[ArtcOperator | FusedElf], *, device: Device | None = None,
-                limit: int | None = None) -> None:
+def compile_all(operators: Sequence[ArtcOperator | FusedElf], *, device: Device | None = None) -> None:
     """Compile ArtcOperators and fused ELFs: render each (in this thread) unless the render manifest knows its
     build (``operators.render_cache``), build them in parallel, then attach the artifacts. ``device`` goes to the
     ArtcOperators."""
@@ -372,9 +371,8 @@ def compile_all(operators: Sequence[ArtcOperator | FusedElf], *, device: Device 
         # functions are closures over it) until the cycle collector runs; meanwhile a dropped operator keeps its
         # hardware context, and the device has 16 for all processes (CREATE_HWCTX fails with EINVAL)
         gc.collect()
-    width = min(limit or jobs(), jobs(), len(specs))
-    built = parallel_map(lambda spec: build(spec, aiecc_jobs=aiecc_jobs(width) if width > 1 else None), specs,
-                         limit=limit)
+    width = min(jobs(), len(specs))
+    built = parallel_map(lambda spec: build(spec, aiecc_jobs=aiecc_jobs(width) if width > 1 else None), specs)
     for i, work_dir in zip(todo, built):
         render_cache.store(ops[i], work_dir)
         dirs[i] = work_dir
@@ -587,11 +585,11 @@ class Precompiler:
         self.queue.close()
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def main() -> None:
     """python -m artlite.parallel_compile CMD [ARGS...]: build every design CMD would compile (CMD runs
     in planning mode: no NPU, nothing else built), ARTLITE_COMPILE_JOBS at a time; then run CMD
     normally, it finds them in the cache. E.g. ``python -m artlite.parallel_compile python app.py``."""
-    cmd = list(sys.argv[1:] if argv is None else argv)
+    cmd = sys.argv[1:]
     if not cmd or cmd[0] in ("-h", "--help"):
         print(main.__doc__)
         sys.exit(0 if cmd else 2)

@@ -1,7 +1,7 @@
 """The comparators and roundings the tests share: relative errors (each tolerance is calibrated against one of
 them, so each is a separate function), KL divergences of logits, bf16 rounding and bf16 bits, llama.cpp's CPU
-roundings of a matmul's activations (``ggml_act``), the GELUs of the CPU references, and the elementwise tolerance
-check of the stream operators.
+roundings of a matmul's activations (``ggml_act``), bfp16 activation panels (``to_panels``), the GELUs of the CPU
+references, and the elementwise tolerance check of the stream operators.
 
 Arguments are numpy arrays (``ml_dtypes.bfloat16`` too) or torch tensors, in any mix."""
 
@@ -11,6 +11,9 @@ from collections.abc import Callable
 import numpy as np
 import pytest
 import torch
+from ml_dtypes import bfloat16
+
+from artlite.operators.bfp16 import block_bytes
 
 from .common import as_torch, to_torch
 
@@ -96,6 +99,14 @@ def from_bf16_bits(u: np.ndarray) -> np.ndarray:
     """Raw bf16 bits (uint16) -> float32 values."""
     return (np.asarray(u, np.uint16).astype(np.uint32) << 16).view(np.float32)
 
+
+
+def to_panels(x: np.ndarray) -> np.ndarray:
+    """(rows, cols) -> bfp16 activation panels [rows / 8][cols / 8][8 x 9 B] (round to nearest even) as a bf16-typed
+    byte buffer: the numpy mirror of ``bfp16.pack_panels``."""
+    r, c = x.shape
+    b = block_bytes(np.asarray(x, np.float32).reshape(r // 8, 8, c // 8, 8).transpose(0, 2, 1, 3))
+    return np.ascontiguousarray(b).reshape(-1).view(bfloat16)
 
 def _as_input(x: object, f: Callable[[torch.Tensor], torch.Tensor]) -> np.ndarray | torch.Tensor:
     """f of x's values as fp32: a tensor for a tensor, else a numpy array."""

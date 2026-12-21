@@ -9,7 +9,7 @@ from ml_dtypes import bfloat16
 from artlite.operators import FusedOperator
 from artlite.prefill.ink_stream import InkMixOperator
 
-from ..numerics import rel
+from ..numerics import rel, to_panels
 
 H = 2304
 MIX = [(256, 1), (256, 2), (128, 5), (64, 3)]
@@ -111,7 +111,7 @@ def test_ink_gate(T: int) -> None:
     gen = torch.Generator().manual_seed(T)
     o = torch.randn(T, COLS * 384, generator=gen).numpy().astype(np.float32)
     g = (torch.randn(T, COLS * 384, generator=gen) * 3).bfloat16().double().numpy()
-    fused.get_buffer("A")[:] = bfp16.to_panels(o)
+    fused.get_buffer("A")[:] = to_panels(o)
     G = np.zeros((T, COLS * 896), np.float32)
     for c in range(COLS):
         G[:, c * 896 + 384:c * 896 + 768] = g[:, 384 * c:384 * (c + 1)]

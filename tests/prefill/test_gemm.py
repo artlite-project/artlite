@@ -51,7 +51,7 @@ from artlite.prefill.chunks import CHUNK_T
 from ..common import to_numpy, to_torch
 from ..decode.image_checks import pack_rows
 from ..model_files import require
-from ..numerics import rel_native
+from ..numerics import rel_native, to_panels
 
 LEVEL = 3  # (a paced level: the paced copy of each worker body)
 
@@ -239,7 +239,7 @@ def _run(lib: Library, op: object, A: torch.Tensor, W: np.ndarray, w_off: int, a
     w[a - w_off:b - w_off] = W[a:b]
     init = to_numpy(C) if C is not None else np.zeros((op.M * op.N * 9 // 16,) if op.silu else (op.M, op.N), bfloat16)
     out = artlite.from_numpy(init, dev)
-    pan = bfp16.to_panels(to_numpy(A))
+    pan = to_panels(to_numpy(A))
     bufs = [artlite.from_numpy(np.concatenate([pan[a_off:], np.zeros(a_off, bfloat16)]), dev),
             artlite.from_numpy(w.view(bfloat16), dev), out]
     lib.run(lib.items([(op, "A", "W", "C")], dict(zip("AWC", (x._raw for x in bufs)))), bufs=[x._raw for x in bufs])
@@ -267,7 +267,7 @@ def test_prefill_gemm(model: str, quant: str, size: str, layers: tuple[int, ...]
     lib = Library("t_prefill_gemm", [*ops, *twins.values()]).compile().load()
     M, K = max(gm.op.M for gm in pp.gemms), region.K_in  # (GemmQd pads the tokens to whole passes)
     A = (torch.randn(M, K, generator=torch.Generator().manual_seed(T + K)) * 0.5).bfloat16()
-    Aq = to_torch(bfp16.from_panels(bfp16.to_panels(to_numpy(A)), M, K))  # (the GEMM's operand values)
+    Aq = to_torch(bfp16.from_panels(to_panels(to_numpy(A)), M, K))  # (the GEMM's operand values)
 
     def outputs(level: int | None) -> tuple[torch.Tensor, torch.Tensor | None]:
         """C (T rows, fp32) and an input projection's whole bf16 output Cb: paced at ``level`` (None: the twins)."""
@@ -392,7 +392,7 @@ def test_unit_gemm(fmt: str, tiles: int) -> None:
     ops = [gemm(3), gemm(2)]  # (a library holds two designs at least)
     lib = Library("t_unit_gemm", ops).compile().load()
     A = (torch.randn(max(op.M for op in ops), K, generator=torch.Generator().manual_seed(1)) * 0.5).bfloat16()  # (padded M)
-    Aq = to_torch(bfp16.from_panels(bfp16.to_panels(to_numpy(A)), A.shape[0], K))
+    Aq = to_torch(bfp16.from_panels(to_panels(to_numpy(A)), A.shape[0], K))
     want = Aq[:T] @ torch.from_numpy(t.dequantize()).T
     for op in ops:
         C = _run(lib, op, A, W, -op.hdr_skip)[:T].float()
@@ -422,14 +422,14 @@ def test_gate_up_pair_tails() -> None:
     assert len(pp.gemms) == 4
     lib = Library("t_gate_up_pairs", ops).compile().load()
     A = (torch.randn(T, K, generator=torch.Generator().manual_seed(5)) * 0.5).bfloat16()
-    Aq = to_torch(bfp16.from_panels(bfp16.to_panels(to_numpy(A)), T, K))
+    Aq = to_torch(bfp16.from_panels(to_panels(to_numpy(A)), T, K))
     GU = torch.zeros((T * 2 * ffn,), dtype=torch.bfloat16)
     for gm in pp.gemms:
         dev = artlite.Device()
         w = np.zeros(gm.op.w_bytes, np.uint8)
         a, b = max(gm.w_off, 0), min(gm.w_off + gm.op.w_bytes, W.size)
         w[a - gm.w_off:b - gm.w_off] = W[a:b]
-        bufs = [artlite.from_numpy(bfp16.to_panels(to_numpy(A)), dev), artlite.from_numpy(w.view(bfloat16), dev),
+        bufs = [artlite.from_numpy(to_panels(to_numpy(A)), dev), artlite.from_numpy(w.view(bfloat16), dev),
                 artlite.from_numpy(to_numpy(GU), dev)]
         lib.run(lib.items([(gm.op, "A", "W", "C")], dict(zip("AWC", (x._raw for x in bufs)))), bufs=[x._raw for x in bufs])
         bufs[2].sync_from_device()
@@ -460,14 +460,14 @@ def test_gate_up_dual() -> None:
     assert len(pp.gemms) == 2
     lib = Library("t_gate_up_dual", [gm.op for gm in pp.gemms]).compile().load()
     A = (torch.randn(T, 2 * K, generator=torch.Generator().manual_seed(6)) * 0.5).bfloat16()
-    Aq = to_torch(bfp16.from_panels(bfp16.to_panels(to_numpy(A)), T, 2 * K))
+    Aq = to_torch(bfp16.from_panels(to_panels(to_numpy(A)), T, 2 * K))
     H = torch.zeros((T * ffn,), dtype=torch.bfloat16)
     for gm in pp.gemms:
         dev = artlite.Device()
         w = np.zeros(gm.op.w_bytes, np.uint8)
         a, b = max(gm.w_off, 0), min(gm.w_off + gm.op.w_bytes, W.size)
         w[a - gm.w_off:b - gm.w_off] = W[a:b]
-        bufs = [artlite.from_numpy(bfp16.to_panels(to_numpy(A)), dev), artlite.from_numpy(w.view(bfloat16), dev),
+        bufs = [artlite.from_numpy(to_panels(to_numpy(A)), dev), artlite.from_numpy(w.view(bfloat16), dev),
                 artlite.from_numpy(to_numpy(H), dev)]
         lib.run(lib.items([(gm.op, "A", "W", "C")], dict(zip("AWC", (x._raw for x in bufs)))), bufs=[x._raw for x in bufs])
         bufs[2].sync_from_device()
@@ -535,7 +535,7 @@ def test_chunk_t_gemm() -> None:
     kw = _chunk_t_kw(K, rows)
     rng = np.random.default_rng(7)
     w = (rng.standard_normal((kw["N"], K)) * 0.2).astype(np.float32)
-    W = np.concatenate([bfp16.to_panels(t).view(np.uint8).reshape(-1) for t in w.reshape(-1, rows, K)])
+    W = np.concatenate([to_panels(t).view(np.uint8).reshape(-1) for t in w.reshape(-1, rows, K)])
     ops = {(T, shared): GemmQdOperator(M=T, mac_rows=3, m=64, **kw, **({"mc_param": CHUNK_T, "mc_unit": 1} if shared
                                                                          else {}))
            for T in (256, 512) for shared in (False, True)}

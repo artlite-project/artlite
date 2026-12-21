@@ -174,9 +174,6 @@ def qwen3_gguf(name: str = "0.6B") -> str:
     return os.path.join(MODELS_DIR, QWEN3_FILES[name])
 
 
-LFM3_QUANTS = ("QAD-Q4_0", "Q4_K_M", "Q8_0", "BF16")
-
-
 def lfm3_gguf(quant: str = "QAD-Q4_0") -> str:
     """A file of LiquidAI's LFM3-1.7B GGUF repository: ``QAD-Q4_0`` (Liquid's quantization-aware-distilled Q4_0 layers,
     a Q6_K embedding), ``Q4_K_M``, ``Q8_0``, ``BF16``."""
@@ -507,8 +504,8 @@ class LlamaConfig:
     rope_freq_factors: tuple[float, ...] | None
     max_position_embeddings: int
     eos_token_ids: tuple[int, ...]
-    neox: bool = False
-    qk_norm: bool = False
+    neox: bool
+    qk_norm: bool
 
     ARCHS: ClassVar[tuple[str, ...]] = ("llama", "qwen3", "vllm-decision2", "moss")
     # (llama.cpp's end-of-generation tokens: Llama 3's, Qwen3's)
@@ -684,7 +681,7 @@ class LfmConfig:
     max_position_embeddings: int
     eos_token_ids: tuple[int, ...]
     sampling: dict[str, float]
-    causal: bool = True
+    causal: bool
 
     ARCHS: ClassVar[tuple[str, ...]] = ("lfm3",)
 
@@ -787,7 +784,6 @@ class SparkConfig:
     rope_dims_swa: int
     tied: bool
     max_position_embeddings: int
-    bos_token_id: int
     eos_token_ids: tuple[int, ...]
     sampling: dict[str, float]
 
@@ -821,7 +817,6 @@ class SparkConfig:
             rope_dims_swa=int(m("rope.dimension_count_swa", hd)),
             tied="output.weight" not in gguf,
             max_position_embeddings=int(m("context_length")),
-            bos_token_id=int(gguf.meta["tokenizer.ggml.bos_token_id"]),
             eos_token_ids=(int(gguf.meta["tokenizer.ggml.eos_token_id"]),),
             sampling={k: float(gguf.meta[f"general.sampling.{k}"])
                       for k in ("top_k", "top_p", "temp", "penalty_repeat", "penalty_last_n")
@@ -865,7 +860,7 @@ class FlintConfig:
     (keys p - ``sliding_window`` + 1 .. p; NeoX RoPE on every dim, base ``rope_base``) and "full" (all positions, no
     positional encoding). FFN: the first ``n_dense`` layers a SwiGLU of ``intermediate_size``; the others an MoE of
     ``n_experts`` SwiGLU experts of ``expert_ffn``, the ``n_experts_used`` largest of sigmoid(router logits) per token
-    weighted by their sigmoids over the sum of the chosen ones (``weights_norm``), plus an ungated shared expert of
+    weighted by their sigmoids over the sum of the chosen ones, plus an ungated shared expert of
     ``shared_ffn`` (the model's two shared experts merged). The LM head is ``output``."""
 
     vocab_size: int
@@ -887,7 +882,6 @@ class FlintConfig:
     n_experts_used: int
     expert_ffn: int
     shared_ffn: int
-    weights_norm: bool = True
 
     ARCHS: ClassVar[tuple[str, ...]] = ("flint",)
     # (llama.cpp's end-of-generation tokens of Flint: the end of text, the turns that follow an assistant's)
@@ -915,6 +909,8 @@ class FlintConfig:
         eos = [int(gguf.meta["tokenizer.ggml.eos_token_id"])]
         eos += [i for i, t in enumerate(gguf.strings("tokenizer.ggml.tokens", tail), tail) if t in cls.EOG]
         eos += [int(x) for x in gguf.meta.get("tokenizer.ggml.eog_token_ids", ())]
+        if not bool(m("expert_weights_norm", True)):
+            raise NotImplementedError(f"{gguf.path}: unnormalized expert weights (the MoE normalizes them)")
         return cls(
             vocab_size=vocab,
             hidden_size=int(m("embedding_length")),
@@ -937,7 +933,6 @@ class FlintConfig:
             n_experts_used=int(m("expert_used_count")),
             expert_ffn=int(m("expert_feed_forward_length")),
             shared_ffn=int(m("expert_shared_feed_forward_length")),
-            weights_norm=bool(m("expert_weights_norm", True)),
         )
 
     def layers(self, kind: str) -> list[int]:
@@ -1090,6 +1085,9 @@ class InklingConfig:
         tail = max(0, vocab - 512)
         eos = [int(gguf.meta["tokenizer.ggml.eos_token_id"])]
         eos += [i for i, t in enumerate(gguf.strings("tokenizer.ggml.tokens", tail), tail) if t in cls.EOG]
+        clips = float(m("attention.qk_clip")), float(m("attention.relative_clip"))
+        if clips != (float(np.float32(512 ** 0.5)), 8.0):
+            raise NotImplementedError(f"{gguf.path}: clip thresholds {clips} (the attention kernels: 512 ** 0.5, 8)")
         return cls(
             vocab_size=vocab,
             vocab_padded=int(m("vocab_size", vocab)),
@@ -1115,8 +1113,8 @@ class InklingConfig:
             conv_taps=int(m("shortconv.l_cache")),
             rel_length=int(m("attention.relative_length")),
             rel_extent=int(m("attention.relative_extent")),
-            qk_clip=float(m("attention.qk_clip")),
-            rel_clip=float(m("attention.relative_clip")),
+            qk_clip=clips[0],
+            rel_clip=clips[1],
             log_scale_floor=int(m("attention.log_scale_floor")),
             log_scale_alpha=float(m("attention.log_scale_alpha")),
             softcap=float(m("final_logit_softcapping", 0.0)),
@@ -1227,7 +1225,7 @@ class QwenConfig:
 
     Hybrid layers: Gated DeltaNet (GDN, "linear attention") layers and full-attention layers (``attention[l]``:
     every ``full_attention_interval``-th). GDN: ``ssm_k_heads`` q / k heads and ``ssm_v_heads`` v heads of
-    ``ssm_state`` dims (v head j reads q / k head j % ssm_k_heads), a causal depthwise conv of ``ssm_conv``
+    ``ssm_state`` dims (v head j reads q / k head j % ssm_k_heads), a causal depthwise conv of 4
     taps over [q | k | v]. Full attention: ``num_attention_heads`` query heads (each with a sigmoid output
     gate) over ``num_key_value_heads`` KV heads of ``head_dim``; q / k RMS-normed per head, RoPE (NeoX
     pairs) on the first ``rope_dims`` dims only, in ``rope_sections`` of pairs whose positions differ for image
@@ -1256,7 +1254,6 @@ class QwenConfig:
     num_key_value_heads: int
     head_dim: int
     attention: tuple[bool, ...]
-    ssm_conv: int
     ssm_state: int
     ssm_k_heads: int
     ssm_v_heads: int
@@ -1269,11 +1266,11 @@ class QwenConfig:
     max_position_embeddings: int
     eos_token_ids: tuple[int, ...]
     sampling: dict[str, float]
-    n_experts: int = 0
-    n_experts_used: int = 0
-    expert_ffn: int = 0
-    shared_ffn: int = 0
-    causal: bool = True
+    n_experts: int
+    n_experts_used: int
+    expert_ffn: int
+    shared_ffn: int
+    causal: bool
     hc: int = 0
     hc_rank: int = 0
     indexer_heads: int = 0
@@ -1307,6 +1304,8 @@ class QwenConfig:
         vocab = gguf.string_count("tokenizer.ggml.tokens")
         last = gguf.strings("tokenizer.ggml.tokens", vocab - 512)
         eos += [i for i, t in enumerate(last, vocab - 512) if t in ("<|im_end|>", "<|endoftext|>")]
+        if (taps := int(m("ssm.conv_kernel"))) != 4:
+            raise NotImplementedError(f"{gguf.path}: a GDN conv of {taps} taps (the kernels take 4)")
         return cls(
             vocab_size=vocab,
             hidden_size=int(m("embedding_length")),
@@ -1316,7 +1315,6 @@ class QwenConfig:
             num_key_value_heads=int(m("attention.head_count_kv")),
             head_dim=int(m("attention.key_length")),
             attention=attention,
-            ssm_conv=int(m("ssm.conv_kernel")),
             ssm_state=ssm_state,
             ssm_k_heads=int(m("ssm.group_count")),
             ssm_v_heads=v_heads,
@@ -1354,14 +1352,6 @@ class QwenConfig:
     @property
     def moe(self) -> bool:
         return self.n_experts > 0
-
-    @property
-    def gdn_layers(self) -> list[int]:
-        return [i for i, a in enumerate(self.attention) if not a]
-
-    @property
-    def attention_layers(self) -> list[int]:
-        return [i for i, a in enumerate(self.attention) if a]
 
     @property
     def q_per_kv(self) -> int:
@@ -1412,7 +1402,7 @@ class DFlashConfig:
     mask_token: int
     rms_norm_eps: float
     rope_base: float
-    causal: bool = False  # (the block's rows attend to the block's rows up to their own: RadixArk's Qwen4 drafter)
+    causal: bool  # (the block's rows attend to the block's rows up to their own: RadixArk's Qwen4 drafter)
 
     @property
     def hidden_size(self) -> int:
@@ -1660,11 +1650,11 @@ class ClipConfig:
     merge: int
     max_slices: int
     merger_layer: int
-    deepstack: tuple[int, ...] = ()
-    kv_heads: int = 0
-    min_pixels: int = 0
-    max_pixels: int = 0
-    resize: str = ""
+    deepstack: tuple[int, ...]
+    kv_heads: int
+    min_pixels: int
+    max_pixels: int
+    resize: str
 
     @classmethod
     def from_gguf(cls, gguf: Any) -> ClipConfig:

@@ -23,7 +23,7 @@ from artlite.prefill.hc.norm import G_PAD, W_PAD, HcNormOperator
 from artlite.prefill.hc.rows import HcRowsOperator
 
 from ..common import to_numpy, to_torch
-from ..numerics import rel, rel_native
+from ..numerics import rel, rel_native, to_panels
 from .test_gemm import _image, _run, _tol, _twin
 
 LAYERS = (0,)
@@ -44,7 +44,7 @@ def test_down(T: int, m: str) -> None:
     gm = HG.down(region, T, pitch=pitch)
     lib = Library("t_hc_down", [gm.op, _twin(gm.op)]).compile().load()
     A = (torch.randn(gm.op.M, COLS * region.K, generator=torch.Generator().manual_seed(T)) * 0.5).bfloat16()
-    Aq = to_torch(bfp16.from_panels(bfp16.to_panels(to_numpy(A)), gm.op.M, COLS * region.K))
+    Aq = to_torch(bfp16.from_panels(to_panels(to_numpy(A)), gm.op.M, COLS * region.K))
     C = _run(lib, gm.op, A, W, gm.w_off)[:T].float()
     D = _f32(g, f"blk.0.hc_{MIXERS[m]}_down_inject.weight")
     n = D.shape[0]
@@ -63,7 +63,7 @@ def _run_u8(lib: Library, op: object, A: torch.Tensor, W: np.ndarray, w_off: int
     a, b = max(w_off, 0), min(w_off + op.w_bytes, W.size)
     w[a - w_off:b - w_off] = W[a:b]
     out = artlite.from_numpy(np.zeros(op.c_elems, bfloat16), dev)
-    bufs = [artlite.from_numpy(bfp16.to_panels(to_numpy(A)), dev), artlite.from_numpy(w.view(bfloat16), dev), out]
+    bufs = [artlite.from_numpy(to_panels(to_numpy(A)), dev), artlite.from_numpy(w.view(bfloat16), dev), out]
     lib.run(lib.items([(op, "A", "W", "C")], dict(zip("AWC", (x._raw for x in bufs)))), bufs=[x._raw for x in bufs])
     out.sync_from_device()
     return out.numpy().view(np.uint8).reshape(op.M, op.N).copy()
@@ -81,7 +81,7 @@ def test_up(T: int) -> None:
                         slots=row_group_block(region)[0].G)  # (``up`` in bf16: the bytes' reference)
     lib = Library("t_hc_up", [gm.op, _twin(gm.op), g8.op, _twin(g8.op)]).compile().load()
     A = (torch.randn(gm.op.M, rank, generator=torch.Generator().manual_seed(T)) * 0.5).bfloat16()
-    Aq = to_torch(bfp16.from_panels(bfp16.to_panels(to_numpy(A)), gm.op.M, rank))
+    Aq = to_torch(bfp16.from_panels(to_panels(to_numpy(A)), gm.op.M, rank))
     C = _run(lib, gm.op, A, W, gm.w_off)[:T].float()
     C8 = torch.from_numpy(_run_u8(lib, g8.op, A, W, g8.w_off)[:T].astype(np.float32))
     U = _f32(g, "blk.0.hc_attn_up.weight")
@@ -200,7 +200,7 @@ def test_lo(T: int, inject: bool) -> None:
     lb.sync_from_device()
     L = to_torch(bfp16.from_panels(lb.numpy(), T, rank))
     exact = _silu(s[:, :rank].double())
-    floor = rel(to_torch(bfp16.from_panels(bfp16.to_panels(exact.float().numpy()), T, rank)), exact)
+    floor = rel(to_torch(bfp16.from_panels(to_panels(exact.float().numpy()), T, rank)), exact)
     assert rel(L, exact) < 1.1 * floor, (rel(L, exact), floor)
     if inject:
         wb.sync_from_device()
@@ -221,7 +221,7 @@ def test_mix(T: int, out: str, gb: int) -> None:
     g = torch.Generator().manual_seed(T + panels)
     xs = torch.randn(T, hc, H, generator=g) * (torch.rand(T, hc, 1, generator=g) + 0.5)
     xk = xs.view(T, hc, COLS, h8).transpose(1, 2).reshape(T, hc * H)  # (the down's K order)
-    xnb = bfp16.to_panels(to_numpy(xk))
+    xnb = to_panels(to_numpy(xk))
     xq = to_torch(bfp16.from_panels(xnb, T, hc * H)).view(T, COLS, hc, h8).transpose(1, 2).reshape(T, hc, H)
     # (the sigmoids' bytes, [token][column][stream][block]: its padding anything)
     sb = torch.randint(0, 256, (T, hc, H), generator=g)
@@ -242,7 +242,7 @@ def test_mix(T: int, out: str, gb: int) -> None:
         b.sync_from_device()
     if panels == 1:
         px = to_torch(bfp16.from_panels(bufs[0].numpy(), T, H))
-        pfloor = rel(to_torch(bfp16.from_panels(bfp16.to_panels(exact.float().numpy()), T, H)), exact)
+        pfloor = rel(to_torch(bfp16.from_panels(to_panels(exact.float().numpy()), T, H)), exact)
         got.append(("px", rel(px, exact), 1.1 * (pfloor + floor)))
     else:
         p2 = to_torch(bfp16.from_panels(bufs[0].numpy(), T, 2 * H))

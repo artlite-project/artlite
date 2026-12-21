@@ -36,7 +36,7 @@ def test_prefill_group() -> None:
     require(path)
     g = GGUFFile(path)
     cfg = QwenConfig.from_gguf(g)
-    layers = list(range(cfg.attention_layers[0] + 1))
+    layers = list(range(cfg.attention.index(True) + 1))
     plan = [[(0, 512, 512), (512, 512, 512)], (1024, 32), [(1056, 512, 512), (1568, 416, 512)], (1984, 4)]
     P = 1988
     x = g.rows("token_embd.weight", [int(t) for t in np.random.default_rng(5).integers(0, 50000, P)])
@@ -83,7 +83,7 @@ def test_prefill_slice(size: str, La: int) -> None:
     require(path)
     g = GGUFFile(path)
     cfg = QwenConfig.from_gguf(g)
-    La = La or cfg.attention_layers[len(cfg.attention_layers) // 2]
+    La = La or [i for i, a in enumerate(cfg.attention) if a][cfg.attention.count(True) // 2]
     layers = list(range(La - 3, La + 1))
     n1, n2, n3, K = 288, 32, 45, 6  # (the chunks' valid tokens: n1 of 512, n2 of 64, n3 of 128; then K decode steps)
     P = n1 + n2 + n3
@@ -172,7 +172,7 @@ def test_prefill_paro(case: str) -> None:
     path = checkpoint(case)
     require(path)
     g = HfModel(path)
-    La = QwenConfig.from_gguf(g).attention_layers[0]
+    La = QwenConfig.from_gguf(g).attention.index(True)
     ref = PseudoGguf(path) if "0.8B" in case else PseudoGguf(path, f16=True, layers=La + 2)
     n1, n2, K = 288, 100, 16
     P = n1 + n2

@@ -27,7 +27,7 @@ from artlite.prefill.norm import PrefillNormOperator
 
 from ..common import to_numpy
 from ..model_files import require
-from ..numerics import rel_max
+from ..numerics import rel_max, to_panels
 from . import ref
 
 # (model, layer): the layers each image holds
@@ -206,7 +206,7 @@ def test_shared_down(model: str, L: int, T: int) -> None:
     op = _unpaced(gm.op).compile()
     dev = op.device
     A = (torch.randn(T, F, generator=torch.Generator().manual_seed(L)) * 0.5).bfloat16()
-    pan = bfp16.to_panels(to_numpy(A))
+    pan = to_panels(to_numpy(A))
     Aq = bfp16.from_panels(pan, T, F).astype(np.float64)
     C = artlite.from_numpy(np.zeros((op.M, op.N), bfloat16), dev)
     op.dispatch(artlite.from_numpy(np.concatenate([pan, np.zeros(op.M * F * 9 // 16 - pan.size, bfloat16)]), dev),
@@ -250,7 +250,7 @@ def test_expert_gemms(model: str, L: int) -> None:
     Wd._raw.map()[:] = W
     Wd._raw.sync_to_device()
     A = (torch.randn(COLS, cap, CHUNK, H, generator=torch.Generator().manual_seed(L)) * 0.5).bfloat16()
-    pan = np.stack([np.stack([bfp16.to_panels(to_numpy(A[c, k])) for k in range(cap)]) for c in range(COLS)])
+    pan = np.stack([np.stack([to_panels(to_numpy(A[c, k])) for k in range(cap)]) for c in range(COLS)])
     XP = artlite.from_numpy(pan.reshape(-1), dev)
     UNSET = 0x7FC1  # (what no drain writes)
     Hb = artlite.from_numpy(np.full(COLS * cap * gu.c_slot, UNSET, np.int16).view(bfloat16), dev)

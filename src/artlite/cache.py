@@ -427,9 +427,9 @@ def _walk(base: str, kind: Kind, scan: Scan, *, dev: int, parts: tuple[str, ...]
             scan.entries.append(Entry(kind, e.path, base, used if used is not None else st.st_mtime))
 
 
-def scan(root: str | None = None) -> Scan:
-    """The owned directories and entries of the cache at ``root`` (default: ``ROOT``), links never followed."""
-    root = ROOT if root is None else root
+def scan() -> Scan:
+    """The owned directories and entries of the cache at ``ROOT``, links never followed."""
+    root = ROOT
     out = Scan(root)
     try:
         dev = os.lstat(root).st_dev

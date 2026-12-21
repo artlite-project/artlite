@@ -43,7 +43,6 @@ void bind_device(nb::module_& m) {
       "set_user_bo_bytes", [](size_t nbytes) { user_bo_bytes = nbytes; }, "nbytes"_a,
       "Device.alloc_host_buffer's buffers from this size on are user BOs (2 MB pages; 2 MB by default), smaller ones "
       "the driver's (4 KB pages): artlite-probe --diagnose measures both.");
-  m.def("user_bo_bytes", [] { return size_t(user_bo_bytes); }, "set_user_bo_bytes' size.");
   m.def(
       "large_pages",
       []() -> std::optional<IntDict> {
@@ -310,9 +309,6 @@ void bind_device(nb::module_& m) {
           "The driver's GET_INFO answer for param (DRM_AMDXDNA_QUERY_*) in a buffer of query's size that starts as "
           "query (the input of queries that take one: telemetry's type), cut to the size the driver reports "
           "(artlite-probe --diagnose: sensors, firmware telemetry). NotImplementedError on XRT.")
-      .def("auto_coredump", &shim_xdna::device::auto_coredump,
-           "Whether the driver keeps the dump of a context its hang detection stops (scripts/npu-coredump; False on "
-           "a driver without it).")
       .def("power_mode", &shim_xdna::device::power_mode,
            "The NPU's power mode: 0 default, 1 low, 2 medium, 3 high, 4 turbo (-1 on XRT: xrt-smi reports it).")
       .def("heap_free", &shim_xdna::device::heap_free,

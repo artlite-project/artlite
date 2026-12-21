@@ -17,7 +17,8 @@ from models.minicpmv import host as M
 from ..model_files import require
 
 CLIP = ClipConfig(projector="minicpmv4_7", image_size=448, patch_size=14, hidden=1152, ffn=4304, layers=27, heads=16,
-                  eps=1e-6, mean=(0.5,) * 3, std=(0.5,) * 3, projection_dim=1024, merge=4, max_slices=9, merger_layer=6)
+                  eps=1e-6, mean=(0.5,) * 3, std=(0.5,) * 3, projection_dim=1024, merge=4, max_slices=9, merger_layer=6,
+                  deepstack=(), kv_heads=0, min_pixels=0, max_pixels=0, resize="")
 
 # (h, w) of an image, max slices -> the official grid (rows, cols), overview (h, w) and refined image (h, w) in pixels
 SLICING = [

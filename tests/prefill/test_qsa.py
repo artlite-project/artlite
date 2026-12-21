@@ -36,7 +36,7 @@ from artlite.prefill.qsa import (
 )
 
 from ..model_files import require
-from ..numerics import rel
+from ..numerics import rel, to_panels
 
 MAX_POS = 2048
 
@@ -153,9 +153,9 @@ def test_score(T: int, p0: int, shared: bool) -> None:
                           output_args=["K16"]).compile()
     rng = np.random.default_rng(T + p0)
     keys = (rng.standard_normal((8 * records, 128)) * np.exp2(rng.integers(-2, 3, (8 * records, 1)))).astype(np.float32)
-    fused.get_buffer("KEYS").view(np.uint8)[:] = bfp16.to_panels(keys).view(np.uint8)  # ([record][d-block][key 8])
+    fused.get_buffer("KEYS").view(np.uint8)[:] = to_panels(keys).view(np.uint8)  # ([record][d-block][key 8])
     rows = rng.standard_normal((T // 4, 16, 128)).astype(np.float32)
-    qp = np.stack([bfp16.to_panels(r).view(np.uint8).reshape(2, 16, 72).transpose(1, 0, 2) for r in rows])
+    qp = np.stack([to_panels(r).view(np.uint8).reshape(2, 16, 72).transpose(1, 0, 2) for r in rows])
     fused.get_buffer("QP").view(np.uint8)[:] = qp.reshape(-1)
     fused.get_buffer("K16").view(np.int16)[:] = unset
     fused.sync_inputs()

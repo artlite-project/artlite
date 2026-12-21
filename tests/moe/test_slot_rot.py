@@ -3,6 +3,7 @@ items (32 tokens) over its valid rows by the downs' rotation (Qwen3.6-35B-A3B-PA
 against ``prefill.rotate``'s host model; the slots' rows past the items untouched."""
 
 import numpy as np
+from ml_dtypes import bfloat16
 
 from artlite.moe.expert_gemm import CHUNK, N_ITEMS, N_PARAM
 from artlite.moe.slot_rot import TOK, SlotRotOperator
@@ -11,6 +12,7 @@ from artlite.operators.design import COLS
 from artlite.paro import Rotation
 from artlite.prefill.norm import PrefillNormOperator
 
+from ..numerics import to_panels
 from ..prefill.test_rotate import model
 
 
@@ -38,10 +40,10 @@ def test_slot_rot() -> None:
     dev = lib.device
     sizes = [rng.integers(1, CHUNK + 1, rng.integers(1, cap + 1)) for _ in range(COLS)]  # (a column's chunks' rows)
     x = (rng.standard_normal((COLS, cap, CHUNK, K)) * np.exp(rng.standard_normal((COLS, cap, CHUNK, 1)))).astype(np.float32)
-    hp = np.stack([np.stack([bfp16.to_panels(x[c, k]) for k in range(cap)]) for c in range(COLS)])  # ([c][k][panels])
+    hp = np.stack([np.stack([to_panels(x[c, k]) for k in range(cap)]) for c in range(COLS)])  # ([c][k][panels])
     h = artlite.from_numpy(hp.reshape(-1).copy(), dev)
-    cb = artlite.from_numpy(np.zeros(COLS * op.cb_words * 2, bfp16.bfloat16), dev)
-    ro = artlite.from_numpy(tf.pair_objects(TOK).reshape(-1).view(bfp16.bfloat16), dev)
+    cb = artlite.from_numpy(np.zeros(COLS * op.cb_words * 2, bfloat16), dev)
+    ro = artlite.from_numpy(tf.pair_objects(TOK).reshape(-1).view(bfloat16), dev)
     a = {n: device_address(b, 0, lib._ctx) for n, b in (("H", h), ("CB", cb), ("RO", ro))}
     v = cb._raw.map().view(np.uint32)
     op.streams(sizes, cb=[a["CB"] + 4 * c * op.cb_words for c in range(COLS)],
@@ -60,6 +62,6 @@ def test_slot_rot() -> None:
             want = vals.copy()
             if g:
                 rows = TOK * g
-                want[:rows] = bfp16.from_panels(bfp16.to_panels(model(vals[:rows], tf)), rows, K)
+                want[:rows] = bfp16.from_panels(to_panels(model(vals[:rows], tf)), rows, K)
             bad += int((bfp16.from_panels(got[c, k], CHUNK, K) != want).sum())
     assert bad == 0, f"{bad} values differ"

@@ -2,7 +2,6 @@
 ``bdelide``, ``trim``) and the pieces a library keeps (``PieceCache``), on hand-built transactions (no NPU)."""
 
 import numpy as np
-import pytest
 
 from artlite import txn
 from artlite.npu_regs import CORE_TILE, MEM_TILE, SHIM_TILE
@@ -114,17 +113,6 @@ def test_quiet_dma_locks() -> None:
     got = quiet.dma_locks({(0, 2): {CORE_TILE.bd_register(1, 5): w, CORE_TILE.bd_register(2, 5): w & ~(1 << 25) | 7},
                            (0, 1): {}})
     assert got == {(0, 2): {9, 4}}
-
-
-def test_flags(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("ARTLITE_PDI_RESET", raising=False)
-    monkeypatch.delenv("ARTLITE_PM_PACKETS", raising=False)
-    assert ctrlpkt.enabled() and program.quiet_enabled()
-    monkeypatch.setenv("ARTLITE_PM_PACKETS", "0")
-    assert not ctrlpkt.enabled() and not program.quiet_enabled()
-    monkeypatch.setenv("ARTLITE_PM_PACKETS", "1")
-    monkeypatch.setenv("ARTLITE_PDI_RESET", "1")
-    assert ctrlpkt.enabled() and not program.quiet_enabled()
 
 
 def test_piece_cache() -> None:

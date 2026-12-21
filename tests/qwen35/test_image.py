@@ -64,7 +64,7 @@ def test_layout(size: str) -> None:
     for c in range(COLS):
         vh = gdn_v_heads(cfg, c)
         assert len(vh) == cfg.ssm_v_heads // COLS and all(j % cfg.ssm_k_heads // 2 == c for j in vh)
-    L = cfg.gdn_layers[0]
+    L = cfg.attention.index(False)
     qkv = img.region(L, "gdn_in").block("qkv").rows
     d = cfg.ssm_state
     assert qkv[1, 0] == 2 * d and qkv[1, 2 * d] == cfg.ssm_k_heads * d + 2 * d
@@ -95,7 +95,7 @@ def test_pack_image(size: str) -> None:
     require(path)
     g = GGUFFile(path)
     cfg = QwenConfig.from_gguf(g)
-    img = QwenImage(g, cfg, layers=[cfg.gdn_layers[0], cfg.attention.index(True)], vocab=COLS * 64)
+    img = QwenImage(g, cfg, layers=[cfg.attention.index(False), cfg.attention.index(True)], vocab=COLS * 64)
     out = np.zeros(img.nbytes, np.uint8)
     img.pack(out)
     assert not out[:img.regions[0].offset].any()
@@ -139,7 +139,8 @@ def test_layout_moe() -> None:
     _, cfg, img = _moe_image()
     E, F, H = cfg.n_experts, cfg.expert_ffn, cfg.hidden_size
     assert (cfg.moe, E, cfg.n_experts_used, F, cfg.shared_ffn, cfg.intermediate_size) == (True, 256, 8, 512, 512, 0)
-    assert (cfg.num_hidden_layers, H, cfg.num_key_value_heads, cfg.attention_layers[:2]) == (40, 2048, 2, [3, 7])
+    assert (cfg.num_hidden_layers, H, cfg.num_key_value_heads) == (40, 2048, 2)
+    assert [i for i, a in enumerate(cfg.attention) if a][:2] == [3, 7]
     assert img.tile_bytes == S and img.column_major and len(img._blocks()) == 1
     assert {r.name for r in img.regions} == {"gdn_in_norm", "gdn_in", "gdn_out", "attn_in_norm", "attn_in", "attn_out",
                                              "moe_in_norm", "moe_in", "sdown", "lm_norm", "lm"}
@@ -300,7 +301,7 @@ def test_pack_tails(size: str, pairs: bool, monkeypatch: pytest.MonkeyPatch) -> 
     require(path)
     g = GGUFFile(path)
     cfg = QwenConfig.from_gguf(g)
-    layers = [cfg.gdn_layers[0], cfg.attention.index(True)]
+    layers = [cfg.attention.index(False), cfg.attention.index(True)]
     img = QwenImage(g, cfg, layers=layers, vocab=COLS * 64 * 3, pairs=pairs)
     monkeypatch.setattr(QI, "TAILS", frozenset())
     pad = QwenImage(g, cfg, layers=layers, vocab=COLS * 64 * 3)

@@ -566,8 +566,8 @@ class QsaTransfers:
         rnd = st.subs[u][2] & 3 == attn.SPLIT_ROUND
         for c in range(self.ov.ash.nph if rnd else COLS):
             seq.fill("A", c, self.ov.dev.address("ACT", self.ctl[c, u]), 4 * QG.BLOCK0_LEN, packet=False)
-            seq.device_task("A", c)
-            seq.device_task("A", c)
+            seq.device_task(c)
+            seq.device_task(c)
 
     def chain_done(self, seq: Sequence, st: Any, u: int) -> None:
         """Wait for sub-step u's control streams' last reads (their LOCK_DONE, then 0 again): later host pushes on A
@@ -577,7 +577,7 @@ class QsaTransfers:
             lock = txn.tile_address(c, 0, txn.SHIM_LOCK0 + 16 * QG.LOCK_DONE)
             seq.txn.maskpoll32(lock, QG.DONE, 0x3F)
             seq.txn.write32(lock, 0)
-            seq.device_done("A", c)
+            seq.device_done(c)
 
     def cm_object(self, seq: Sequence, c: int, u: int) -> None:
         """The attention's QSA object of column c's sub-step u (its first entry's): the gather's compacted rows."""

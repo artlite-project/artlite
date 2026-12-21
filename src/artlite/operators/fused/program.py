@@ -26,8 +26,8 @@ configuration only where the previous item is of another design:
   flushed (``locks``), each tile of the design quiesced by its packets (``ctrlpkt.Loader(reused=True)``). The reset
   stays where a design could still disturb the next one (``Assembler._quiet``: a stale stream switch master on a slave
   the next design uses, a memory tile DMA of the previous one on a neighbour's locks, a channel of the next one that
-  sends before any lock release), at a piece's first configuration (another context may have run before it), and
-  everywhere with ``ARTLITE_PDI_RESET=1``.
+  sends before any lock release) and at a piece's first configuration (another context may have run before it). It
+  is built on the control packets: none without them (``ctrlpkt.PACKETS``).
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from ... import settings, txn
+from ... import txn
 from ...npu_regs import CORE_CONTROL_RESET, CORE_TILE, MEM_TILE, tile_map
 from . import ctrlpkt, quiet, repeat, trim
 from .bdelide import Run, host_params
@@ -54,12 +54,6 @@ if TYPE_CHECKING:
 # Bytes of a program's piece (a dispatch: ``Library.run``) at most: the process's two piece BOs share its device heap
 # with the PDIs (smaller on a heap that cannot grow: ``library.Pieces``)
 PIECE_BYTES = 24 << 20
-
-
-def quiet_enabled() -> bool:
-    """Whether a configuration may go without the array reset (``Quiet``): not with ``ARTLITE_PDI_RESET=1``; read at
-    each use. It also needs the control packets (``ctrlpkt.enabled``): the quiet configuration is built on them."""
-    return not settings.PDI_RESET.get() and ctrlpkt.enabled()
 
 
 Item = tuple[int, Sequence[int]]  # (entry, the device addresses of its arguments)
@@ -138,7 +132,7 @@ def _cut(code: np.ndarray, bds: Sequence[ShimBd], slots: Sequence[Slot]
         assert (bd_start[sel] >= slot_starts[k]).all() and (bd_start[sel] < [slots[i][1] for i in k]).all(), \
             f"block {e}: BD arguments"
         cfg, loader, moved = code[lo + 4:mid], None, None  # (moved: the loader of the writes packets can take)
-        if ctrlpkt.enabled():
+        if ctrlpkt.PACKETS:
             without, pm = ctrlpkt.split(cfg)
             if pm and ctrlpkt.worth(moved := ctrlpkt.Loader(pm)):
                 cfg, loader = without, moved
@@ -176,7 +170,7 @@ class Assembler:
         self.parity = 1
         self.item_ops: list[int] = []  # (the last ``assemble``'s operation count through the end of each of its items)
         self.params = np.zeros((0, 2), np.int64)  # (the last ``assemble``'s core parameter words: ``assemble``)
-        self.reuse = quiet_enabled() and census is not None  # (configurations without the array reset: ``Quiet``)
+        self.reuse = ctrlpkt.PACKETS and census is not None  # (configurations without the array reset: ``Quiet``)
         # (per entry: its cores that acquire a neighbour's lock, and those (tile, lock))
         self._neighbours = {e: (frozenset(t for t, _, _ in v), frozenset((lt, k) for _, lt, k in v))
                             for e, v in (census or {}).items()}

@@ -24,7 +24,7 @@ from ..common import essays
 from ..goldens.text import Golden, golden
 from ..llama_cpp import QWEN4, llama_tokenize, require_name
 from ..model_files import require
-from ..numerics import rel
+from ..numerics import bf16_round, rel
 from .qwen4_ref import Qwen4Ref, gated_norm_sigmoid, heap_select
 
 MODEL = qwen4_gguf()
@@ -75,14 +75,14 @@ def check(got: np.ndarray, want: np.ndarray, what: str) -> None:
 
 
 def test_engram_rows(model: Qwen4Ref) -> None:
-    """The n-gram rows of both prompts are llama.cpp's (the chat's end-of-text token cuts the windows after it); a
-    prompt split in two (``before``) gives the same rows."""
+    """The n-gram rows of both prompts are llama.cpp's, decoded to bf16 (the chat's end-of-text token cuts the windows
+    after it); a prompt split in two (``before``) gives the same rows."""
     tokens, G = chat()
     assert model.cfg.engram.eos in tokens.tolist()
     e = Engram(model.g, model.cfg.engram)
     for toks, g in (chat(), essay()):
-        assert np.array_equal(e.embed(toks, f32=True), g["ple_embd"])
-    assert np.array_equal(e.embed(tokens[17:], tokens[:17], f32=True), G["ple_embd"][17:])
+        assert np.array_equal(e.embed(toks).astype(np.float32), bf16_round(g["ple_embd"]))
+    assert np.array_equal(e.embed(tokens[17:], tokens[:17]).astype(np.float32), bf16_round(G["ple_embd"][17:]))
 
 
 def test_hc(model: Qwen4Ref) -> None:
@@ -92,7 +92,7 @@ def test_hc(model: Qwen4Ref) -> None:
         res = G["hc_init"] if layer == 0 else G["l_last", layer - 1]
         if layer == model.cfg.engram.layer:
             res = model.engram(G["ple_embd"], res)["out"]
-        out = G["linear_attn_out" if layer in model.cfg.gdn_layers else "attn_output", layer]
+        out = G["attn_output" if model.cfg.attention[layer] else "linear_attn_out", layer]
         for prefix, suffix, x, y in ((f"blk.{layer}.hc_attn", "", res, out),
                                      (f"blk.{layer}.hc_ffn", ".1", G["hc_combine", layer], G["ffn_out", layer])):
             m = model.hc_mix(np.asarray(x), prefix, G["hc_norm" + suffix, layer])

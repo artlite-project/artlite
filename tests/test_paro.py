@@ -9,13 +9,48 @@ import pytest
 
 from artlite.hf_model import HfModel
 from artlite.model_config import checkpoint
-from artlite.paro import ParoExperts, ParoTensor, Rotation, awq_unpack, bitplane_unpack, check_config
+from artlite.paro import ParoExperts, ParoTensor, Rotation, TanForm, awq_unpack, bitplane_unpack, check_config
 
 from .decode.image_checks import pack_rows
 from .formats.pack_ref import pack_tile, slice_fields
 from .model_files import require
 
 ORDER = [0, 4, 1, 5, 2, 6, 3, 7]  # (AWQ: logical column j of a word in nibble ORDER[j])
+
+
+def chan_index(tf: TanForm) -> np.ndarray:
+    """The global K index of each storage position of a tan form (K,)."""
+    g = tf.group
+    return (np.arange(tf.chan.size) // g * g + tf.chan).astype(np.int64)
+
+
+def numpy_rounds(r: Rotation, d0: np.ndarray) -> tuple[TanForm, np.ndarray]:
+    """``Rotation._rounds`` in numpy (the C++ ``_native.paro_rounds`` computes these expressions term by term, with
+    numpy's cosines and sines: the same bits)."""
+    G, g, R = r.K // r.group, r.group, r.rounds
+    d = np.ascontiguousarray(d0, np.float64).copy()
+    th = np.asarray(r.theta, np.float64).reshape(R, G, g // 2)
+    origin = np.tile(np.arange(g), (G, 1))  # (per channel: whose initial scale its scale carries)
+    pos = np.tile(np.arange(g), (G, 1))  # pos[G, c]: the storage position of channel c
+    p = np.asarray(r.pairs, np.int64).reshape(R, G, g // 2, 2)
+    gi = np.arange(G)[:, None]
+    partner = np.empty((R, G, g), np.int64)
+    coef = np.empty((R, G, g), np.float64)
+    for k in range(R):
+        i, j = p[k, ..., 0], p[k, ..., 1]
+        c, s = np.cos(th[k]), np.sin(th[k])
+        P, Q = pos[gi, i], pos[gi, j]
+        di, dj = d[gi, i], d[gi, j]
+        oi, oj = origin[gi, i], origin[gi, j]
+        cf = np.abs(c) >= np.abs(s)  # (else the outputs swap storage: the tangent stays at most 1)
+        t = np.where(cf, s / np.where(cf, c, 1), c / np.where(cf, 1, s))
+        partner[k, gi, P], partner[k, gi, Q] = Q, P
+        coef[k, gi, P] = np.where(cf, t * dj / di, -t * dj / di)
+        coef[k, gi, Q] = np.where(cf, -t * di / dj, t * di / dj)
+        d[gi, i], d[gi, j] = np.where(cf, c * di, s * dj), np.where(cf, c * dj, -s * di)
+        origin[gi, i], origin[gi, j] = np.where(cf, oi, oj), np.where(cf, oj, oi)
+        pos[gi, i], pos[gi, j] = np.where(cf, P, Q), np.where(cf, Q, P)
+    return r._form(partner.astype(np.uint8), coef, d, pos, origin)
 
 
 def awq_pack(codes: np.ndarray) -> np.ndarray:
@@ -91,7 +126,7 @@ def test_checkpoint_linears(case: str) -> None:
         gamma = rng.uniform(0.5, 2.0, t.cols)
         for gm in (None, gamma):
             tf = t.rot().tan_form(gm)
-            want = (t.rot().apply(x * gm) if gm is not None else xr)[:, tf.chan_index()]
+            want = (t.rot().apply(x * gm) if gm is not None else xr)[:, chan_index(tf)]
             got = tf.apply(x)
             assert np.abs(got - want).max() <= 1e-12 * np.abs(want).max(), n
             assert tf.partner.dtype == np.uint8 and tf.partner.max() < 128
@@ -162,7 +197,7 @@ def test_tan_dead_channel() -> None:
     tf = r.tan_form(gamma, unit=True)
     x = np.random.default_rng(6).standard_normal((3, 512))
     assert np.isfinite(tf.T).all() and np.isfinite(tf.w).all()
-    want = r.apply(x * gamma)[:, tf.chan_index()]
+    want = r.apply(x * gamma)[:, chan_index(tf)]
     assert np.abs(tf.apply(x) - want).max() < 1e-12 * np.abs(want).max()
 
 
@@ -173,6 +208,6 @@ def test_rounds_native() -> None:
     r = t.rot()
     G, g = r.K // r.group, r.group
     for d0 in (np.ones((G, g)), np.random.default_rng(3).uniform(0.25, 4.0, (G, g))):
-        (a, oa), (b, ob) = r._rounds(d0), r._rounds(d0, native=False)
+        (a, oa), (b, ob) = r._rounds(d0), numpy_rounds(r, d0)
         for x, y in ((a.partner, b.partner), (a.T, b.T), (a.D, b.D), (a.chan, b.chan), (oa, ob)):
             assert np.array_equal(x, y)

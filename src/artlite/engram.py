@@ -62,22 +62,19 @@ class Engram:
         _native.engram_rows(window, c.ngram, c.heads_per_ngram, c.eos, *self._hash, out)
         return out
 
-    def embed(self, tokens: Sequence[int] | np.ndarray, before: Sequence[int] = (), *, f32: bool = False,
-              threads: int = 0) -> np.ndarray:
-        """(n, heads x dim): the positions' rows (``rows``) decoded, head after head, as bf16 (``f32``: fp32, the
-        table's values)."""
+    def embed(self, tokens: Sequence[int] | np.ndarray, before: Sequence[int] = ()) -> np.ndarray:
+        """(n, heads x dim): the positions' rows (``rows``) decoded, head after head, as bf16."""
         rows = self.rows(tokens, before).reshape(-1)
-        return self.gather(rows, f32=f32, threads=threads).reshape(-1, self.width)
+        return self.gather(rows).reshape(-1, self.width)
 
-    def gather(self, rows: np.ndarray, *, f32: bool = False, threads: int = 0) -> np.ndarray:
-        """(len(rows), dim): table rows read from the file and decoded (bf16, or fp32)."""
+    def gather(self, rows: np.ndarray) -> np.ndarray:
+        """(len(rows), dim): table rows read from the file and decoded to bf16."""
         rows = np.ascontiguousarray(rows, np.int32)
         n, width = self.table.shape
         if len(rows) and (rows.min() < 0 or rows.max() >= n):
             raise Error(f"{TABLE}: row {int(rows.max()) if rows.max() >= n else int(rows.min())} of a table of {n}")
         raw = np.empty((len(rows), width), np.uint8)
         self._reads.read_rows(self._at[0], self._at[1], width, rows, raw)
-        out = np.empty((len(rows), self.cfg.dim), np.float32 if f32 else bfloat16)
-        _native.engram_gather(self.qtype, raw, np.arange(len(rows), dtype=np.int32), out if f32 else out.view(np.uint16),
-                              threads)
+        out = np.empty((len(rows), self.cfg.dim), bfloat16)
+        _native.engram_gather(self.qtype, raw, np.arange(len(rows), dtype=np.int32), out.view(np.uint16))
         return out

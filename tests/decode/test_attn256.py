@@ -340,8 +340,8 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
             inputs(u)
         for c in range(nph if rounds else COLS):
             seq.fill("A", c, dev.address("CTL", c * QG.ctl_bytes(1)), 4 * QG.BLOCK0_LEN, packet=False)
-            seq.device_task("A", c)
-            seq.device_task("A", c)
+            seq.device_task(c)
+            seq.device_task(c)
     elif gather:
         for u in range(len(rnds)):
             inputs(u)
@@ -359,7 +359,7 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
         for c in range(nph if rounds else COLS):
             seq.txn.maskpoll32(lock[c], QG.DONE, 0x3F)
             seq.txn.write32(lock[c], 0)
-            seq.device_done("A", c)
+            seq.device_done(c)
     seq.sync(fills=True)
     dev.dispatch(Transaction(dev, seq.words()))
     dev.fetch("OUT")

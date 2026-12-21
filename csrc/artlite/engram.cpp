@@ -47,9 +47,9 @@ namespace {
 constexpr size_t IQ4_NL_BYTES = 18;  // (a block of 32: d fp16, 16 bytes of codes, the low nibbles values 0 .. 15)
 alignas(16) constexpr int8_t IQ4[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
 
-// An IQ4_NL row's first cols values (cols / 32 blocks): d IQ4[q] (exact in fp32: an fp16 times an int8)
-template <bool BF16>
-void iq4_nl_row(const uint8_t* row, size_t cols, void* out) {
+// An IQ4_NL row's first cols values (cols / 32 blocks) as bf16 bits: d IQ4[q] (exact in fp32: an fp16 times an int8)
+// rounded to nearest even
+void iq4_nl_row(const uint8_t* row, size_t cols, uint16_t* out) {
   const __m128i table = _mm_load_si128(reinterpret_cast<const __m128i*>(IQ4)), low = _mm_set1_epi8(0x0F);
   for (size_t b = 0; b < cols / 32; b++) {
     const uint8_t* p = row + b * IQ4_NL_BYTES;
@@ -61,15 +61,9 @@ void iq4_nl_row(const uint8_t* row, size_t cols, void* out) {
     const __m128i v1 = _mm_shuffle_epi8(table, _mm_and_si128(_mm_srli_epi16(q, 4), low));
     const __m512 f0 = _mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(v0)), d);
     const __m512 f1 = _mm512_mul_ps(_mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(v1)), d);
-    if constexpr (BF16) {
-      uint16_t* o = static_cast<uint16_t*>(out) + b * 32;
-      _mm256_storeu_si256(reinterpret_cast<__m256i*>(o), std::bit_cast<__m256i>(_mm512_cvtneps_pbh(f0)));
-      _mm256_storeu_si256(reinterpret_cast<__m256i*>(o + 16), std::bit_cast<__m256i>(_mm512_cvtneps_pbh(f1)));
-    } else {
-      float* o = static_cast<float*>(out) + b * 32;
-      _mm512_storeu_ps(o, f0);
-      _mm512_storeu_ps(o + 16, f1);
-    }
+    uint16_t* o = out + b * 32;
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(o), std::bit_cast<__m256i>(_mm512_cvtneps_pbh(f0)));
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(o + 16), std::bit_cast<__m256i>(_mm512_cvtneps_pbh(f1)));
   }
 }
 
@@ -83,30 +77,29 @@ void to_bf16(const float* x, size_t cols, uint16_t* out) {
 }  // namespace
 
 void engram_gather(std::string_view qtype, const uint8_t* table, size_t table_rows, size_t row_bytes, size_t cols,
-                   const int32_t* rows, size_t n, void* out, bool bf16, unsigned threads) {
+                   const int32_t* rows, size_t n, uint16_t* out) {
   const bool iq4 = qtype == "IQ4_NL";
   if (iq4 ? cols % 32 || cols / 32 * IQ4_NL_BYTES > row_bytes : !dequant_supported(qtype))
     throw Error("engram_gather: " + std::to_string(cols) + " values of " + std::string(qtype) + " rows of " +
                 std::to_string(row_bytes) + " B");
-  if (bf16 && cols % 16) throw Error("engram_gather: bf16 rows of " + std::to_string(cols) + " values (16 n)");
+  if (cols % 16) throw Error("engram_gather: rows of " + std::to_string(cols) + " values (16 n)");
   for (size_t i = 0; i < n; i++)
     if (rows[i] < 0 || size_t(rows[i]) >= table_rows)
       throw Error("engram_gather: row " + std::to_string(rows[i]) + " of a table of " + std::to_string(table_rows));
-  const size_t osize = bf16 ? 2 : 4;
   auto run = [&](size_t r0, size_t r1) {
     std::vector<float> f(iq4 ? 0 : cols);
     for (size_t r = r0; r < r1; r++) {
       const uint8_t* src = table + size_t(rows[r]) * row_bytes;
-      uint8_t* dst = static_cast<uint8_t*>(out) + r * cols * osize;
+      uint16_t* dst = out + r * cols;
       if (iq4) {
-        bf16 ? iq4_nl_row<true>(src, cols, dst) : iq4_nl_row<false>(src, cols, dst);
+        iq4_nl_row(src, cols, dst);
         continue;
       }
-      dequant_rows(qtype, src, 1, row_bytes, cols, bf16 ? f.data() : reinterpret_cast<float*>(dst));
-      if (bf16) to_bf16(f.data(), cols, reinterpret_cast<uint16_t*>(dst));
+      dequant_rows(qtype, src, 1, row_bytes, cols, f.data());
+      to_bf16(f.data(), cols, dst);
     }
   };
-  const size_t nt = std::min<size_t>(threads ? threads : (n + 511) / 512, std::max(1u, std::thread::hardware_concurrency()));
+  const size_t nt = std::min<size_t>((n + 511) / 512, std::max(1u, std::thread::hardware_concurrency()));
   if (nt <= 1) {
     run(0, n);
     return;

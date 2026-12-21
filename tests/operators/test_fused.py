@@ -185,7 +185,7 @@ def test_library_program_packets(monkeypatch):
     x = torch.randn(2 * n).bfloat16()
     outs = []
     for packets in (False, True):
-        monkeypatch.setenv("ARTLITE_PM_PACKETS", "1" if packets else "0")
+        monkeypatch.setattr(ctrlpkt, "PACKETS", packets)
         monkeypatch.setattr(ctrlpkt, "worth", lambda loader: True)
         lib = Library("t_library", [shift, add]).compile()
         lib.load()
@@ -217,7 +217,7 @@ def test_library_data_packets(monkeypatch):
     x = torch.randn(n).bfloat16()
     outs = []
     for packets in (False, True):
-        monkeypatch.setenv("ARTLITE_PM_PACKETS", "1" if packets else "0")
+        monkeypatch.setattr(ctrlpkt, "PACKETS", packets)
         monkeypatch.setattr(ctrlpkt, "worth", lambda loader: True)
         lib = Library("t_library_dm", [silu, add]).compile()
         lib.load()
@@ -696,9 +696,10 @@ def test_patch_rejects_unknown_relocations():
         patch_control_code,
     )
 
-    text = ElfSection(name=".ctrltext.0", index=1, offset=0, size=16, addr=0, data=bytes(16))
+    text = ElfSection(name=".ctrltext.0", index=1, offset=0, size=16, addr=0, data=bytes(16), flags=0, type=0, link=0,
+                      info=0)
     elf = ParsedElf(groups={0: ElfGroup(0, text)}, section_to_group={1: 0},
-                    sections=[ElfSection("", 0, 0, 0, 0, b""), text],
+                    sections=[ElfSection("", 0, 0, 0, 0, b"", 0, 0, 0, 0), text],
                     symbols=[ElfSymbol("", 0, 0, 0), ElfSymbol("0", 0, 16, 1)],
                     relocations=[ElfRelocation(offset=0, sym_index=1, rela_type=5, addend=4)])
     data, bds = patch_control_code(elf, address=lambda bd: 0x8000_1000 + bd.start, pdis={}, scratchpad=None)

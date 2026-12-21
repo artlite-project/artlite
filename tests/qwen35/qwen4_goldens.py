@@ -154,7 +154,7 @@ def selection_tokens(what: str) -> tuple[int, ...]:
 def selection(what: str) -> Golden:
     """The indexer's queries ("indexer_q"), raw keys ("indexer_k_raw") and chosen blocks ("indexer_top_k") at every
     attention layer of a long prompt (``selection_tokens``), in ubatches of 2048."""
-    layers = tuple(QwenConfig.from_gguf(_gguf()).attention_layers)
+    layers = tuple(i for i, a in enumerate(QwenConfig.from_gguf(_gguf()).attention) if a)
     return golden(MODEL, selection_tokens(what), ubatch=2048, layers=layers, names="indexer_(q|k_raw|top_k)",
                   logits="none")
 
