@@ -274,6 +274,17 @@ class OverlayModel(SpeculativeMixin, NpuModel):
         """The positions the KV caches hold."""
         return self.overlay.max_positions
 
+    def _kv_phrase(self, what: str = "KV cache") -> str:
+        """The KV caches' size in ``describe``, of one sequence or of each."""
+        kv = f"{self.overlay.sizes['KV'] / 1e6:.0f} MB of {what}"
+        n = self.overlay.sequences
+        return kv if n == 1 else f"{n} sequences of {kv} each"
+
+    def describe(self) -> str:
+        ov = self.overlay
+        return (f"{ov.image.streamed_bytes() / 1e9:.2f} GB of weights, {self._kv_phrase()} "
+                f"({self.capacity} positions, K {'hi + lo' if ov.kp == 2 else 'single'})")
+
     def _embed(self, tokens: list[int] | Tokens) -> np.ndarray:
         """The tokens' embedding rows (n, hidden) fp32 (``sequence.embedding_rows``)."""
         return embedding_rows(self.gguf, tokens, self.cfg.hidden_size)

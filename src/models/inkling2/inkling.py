@@ -135,9 +135,8 @@ class NpuInkling(OverlayModel):
 
     def describe(self) -> str:
         ov, d = self.overlay, self.dspark
-        kv = f"{ov.sizes['KV'] / 1e6:.0f} MB of KV cache and conv state"
         out = (f"{ov.image.nbytes / 1e9:.2f} GB of weights ({ov.image.streamed_bytes() / 1e9:.2f} GB dense), "
-               f"{kv if ov.sequences == 1 else f'{ov.sequences} sequences of {kv} each'} ({self.capacity} positions, K "
+               f"{self._kv_phrase('KV cache and conv state')} ({self.capacity} positions, K "
                f"{'hi + lo' if ov.kp == 2 else 'single'})")
         if d is not None:
             out += f", DSpark drafter ({d.image.nbytes / 1e9:.2f} GB, {d.sizes['KV'] / 1e6:.0f} MB of records)"

@@ -109,10 +109,8 @@ class NpuFlint(OverlayModel):
         ov, f = self.overlay, self.dflash
         d = "" if f is None else (f", DFlash2 drafter {os.path.basename(f.gguf.path)} ({f.image.nbytes / 1e9:.2f} GB, "
                                   f"{f.sizes['KV'] / 1e6:.0f} MB of records)")
-        kv = f"{ov.sizes['KV'] / 1e6:.0f} MB of KV cache"
         return (f"{ov.image.nbytes / 1e9:.2f} GB of weights ({ov.image.streamed_bytes() / 1e9:.2f} GB dense), "
-                f"{kv if ov.sequences == 1 else f'{ov.sequences} sequences of {kv} each'} ({self.capacity} positions, K "
-                f"{'hi + lo' if ov.kp == 2 else 'single'}){d}")
+                f"{self._kv_phrase()} ({self.capacity} positions, K {'hi + lo' if ov.kp == 2 else 'single'}){d}")
 
     def _load_drafters(self) -> None:
         if self.dflash is not None:

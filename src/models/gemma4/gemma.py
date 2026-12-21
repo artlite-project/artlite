@@ -126,9 +126,7 @@ class NpuGemma(OverlayModel):
     def describe(self) -> str:
         ov = self.overlay
         d = f", drafter {os.path.basename(self.drafter.gguf.path)}" if self.drafter is not None else ""
-        kv = f"{ov.sizes['KV'] / 1e6:.0f} MB of KV cache"
-        return (f"{ov.image.streamed_bytes() / 1e9:.2f} GB of weights, "
-                f"{kv if ov.sequences == 1 else f'{ov.sequences} sequences of {kv} each'} "
+        return (f"{ov.image.streamed_bytes() / 1e9:.2f} GB of weights, {self._kv_phrase()} "
                 f"({self.capacity} positions){d}")
 
     def reset(self) -> None:

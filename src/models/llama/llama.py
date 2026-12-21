@@ -68,13 +68,6 @@ class NpuLlama(OverlayModel):
         self.position = 0
         self._open_lanes()
 
-    def describe(self) -> str:
-        ov = self.overlay
-        kv = f"{ov.sizes['KV'] / 1e6:.0f} MB of KV cache"
-        return (f"{ov.image.streamed_bytes() / 1e9:.2f} GB of weights, "
-                f"{kv if ov.sequences == 1 else f'{ov.sequences} sequences of {kv} each'} "
-                f"({self.capacity} positions, K {'hi + lo' if ov.kp == 2 else 'single'})")
-
     @alone
     def reset(self) -> None:
         """Forget the cached positions."""
