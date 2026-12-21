@@ -8,8 +8,6 @@
   everything CMD would compile, then exits.
 """
 
-from __future__ import annotations
-
 import contextlib
 import os
 import subprocess

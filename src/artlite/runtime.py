@@ -1,8 +1,6 @@
 """The runtime's Python side: tensors on the device and the programs that are dispatched on them (``artlite`` exports
 them)."""
 
-from __future__ import annotations
-
 import gc
 import math
 import os

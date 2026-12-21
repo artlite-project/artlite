@@ -1,8 +1,6 @@
 """What a build takes of the machine: the memory it needs (the build memory model, ``build_memory``) and the CPUs its
 core compiles run on, which every Artlite process shares (``cpus``). ``admit`` is what a build waits in."""
 
-from __future__ import annotations
-
 import contextlib
 import os
 import random
