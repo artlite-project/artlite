@@ -115,6 +115,17 @@ def arg_parser() -> argparse.ArgumentParser:
                    "default: all where the free memory holds them, else the most it holds; 0: all): the others are "
                    "packed from the model file when a token routes to them, with less memory and slower prompts and "
                    "steps (one sequence)")
+    p.add_argument("--moe-prefetch", type=int, metavar="K",
+                   help="with --moe-slots: K extra slots per layer for the experts predicted for the next MoE layer "
+                   "(packed while the NPU runs the previous ones; default: 0, off)")
+    p.add_argument("--moe-willneed", action="store_true",
+                   help="with --moe-prefetch: MADV_WILLNEED the predicted experts' rows into the file pages before packing")
+    p.add_argument("--moe-prewarm", metavar="FILE",
+                   help="with --moe-slots: a JSON {layer: [expert ids]} (hot experts first)")
+    p.add_argument("--moe-route-trace", metavar="FILE",
+                   help="with --moe-slots: append the decode routing ({layer, experts}) of every cut to FILE as JSONL")
+    p.add_argument("--moe-io-threads", type=int, metavar="N",
+                   help="with --moe-slots: worker pack threads (default 0: the machine's half, at most 12)")
     return p
 
 
@@ -351,7 +362,10 @@ def main(argv: list[str] | None = None) -> None:
         try:
             info, n_vocab = file_info(path)
             model = open_model(path, **spec_options(args),
-                               **({"moe_slots": args.moe_slots} if args.moe_slots is not None else {}))
+                               **({"moe_slots": args.moe_slots, "moe_prefetch": args.moe_prefetch,
+                                   "moe_io_threads": args.moe_io_threads, "moe_prewarm": args.moe_prewarm,
+                                   "moe_route_trace": args.moe_route_trace, "moe_willneed": args.moe_willneed}
+                                  if args.moe_slots is not None else {}))
             npu = model.load(capacity=capacity)
         except (OSError, ValueError, NotImplementedError) as e:
             sys.exit(f"artlite-bench: {name}: {e}")

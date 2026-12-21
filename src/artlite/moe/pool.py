@@ -49,17 +49,21 @@ through the page cache, which then keeps the experts the steps miss (``_Reads.st
 pool of 16 GB, the misses through the cache make the decode 2% faster over a 584-token reply after a 32K prompt, and
 more as the session goes on; a prompt's staging through the cache took 1.35x as long cold, so it stays direct."""
 
+import json
 import os
+import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+from ml_dtypes import bfloat16
 
 from .. import _native, portable, settings
 from ..decode.image import _pack_tiles
-from ..gguf_model import GGUFFile
+from ..decode.protocol import packed_slots
+from ..gguf_model import GGUFFile, _hint
 from ..operators.design import COLS
 from . import route as MR
 
@@ -142,12 +146,16 @@ class ExpertPool:
     address): which expert each slot holds, an LRU clock per slot, the packs."""
 
     def __init__(self, image: Any, gguf: GGUFFile, out: np.ndarray, base: int, *, threads: int = 0,
-                 direct: bool | None = None):
+                 direct: bool | None = None, prefetch: int = 0):
         """(``direct``: the experts read past the page cache, ``_Reads``, a decode step's misses too; None:
-        ``direct_reads``)"""
+        ``direct_reads``; ``prefetch``: K extra slots of each layer the lookahead prefetch owns: the last K of the
+        layer's C slots, never demand's to evict (``Cuts``)"""
         assert image.pool > 0 and image.slabs, "an image of an expert pool"
         self.img, self.gguf, self.out, self.base = image, gguf, out, base
         self.C, self.E = image.pool, image.slabs[0].cols // 2
+        self.prefetch_slots = max(0, int(prefetch))  # (the last K slots of each layer: the lookahead's, never demand's)
+        self.demand_C = self.C - self.prefetch_slots  # (the demand's slots: C - K at least one)
+        assert self.demand_C >= 1, (self.C, self.prefetch_slots)
         self.layers = list(dict.fromkeys(r.layer for r in image.slabs))
         self.first = {L: next(r for r in image.slabs if r.layer == L) for L in self.layers}  # (a layer's slab base)
         self.expert = {L: np.full(self.C, -1, np.int64) for L in self.layers}  # (each slot's expert, -1: empty)
@@ -158,12 +166,39 @@ class ExpertPool:
         self.threads = threads or PACK_THREADS
         self._blocks: dict[int, list] = {}
         self._mapped: set[int] = set()  # (layers whose packs left the file's pages mapped: ``release``)
+        self._pages_lock = threading.Lock()
         self._tensors = {L: sorted({t for r in image.slabs if r.layer == L for b in r.blocks for t in b.tensors})
                          for L in self.layers}
         # (the decode's expert uses, those missed, its packs' seconds; the prefill's experts packed into the ring, into
         # slots, the worker's seconds, the host's waits for it)
         self.uses = self.misses = self.staged = self.slotted = 0
         self.decode_s = self.prefill_s = self.wait_s = 0.0
+        self.prefetched = self.prefetch_misses = 0  # (the decode's lookahead: experts predicted, misses packed)
+        self.prefetch_s = 0.0
+        self.prefetch_reused = 0  # (predicted experts that a demand found resident)
+        self.prefetch_hits = 0  # (predicted experts actually packed by prefetch and later used by demand)
+        self.prefetch_skipped = 0  # (``MOE_PREFETCH_DECOUPLE``: a not-yet-packing prefetch job dropped at a cut)
+        self._pf_packed: dict[int, set[int]] = {}
+        self.momentum_applied = 0  # (lookahead predictions with a logit-residual momentum term)
+        self.wn_experts = self.wn_ranges = self.wn_bytes = 0  # (the lookahead's MADV_WILLNEED hints)
+        self.wn_s = 0.0
+        self.prewarmed = 0
+        self.prewarm_pinned: set[int] = set()  # (layers whose prewarmed hot set stays pinned through prefill settle)
+        self.cut_wait_pf_s = 0.0  # (``Cuts._wait``: seconds and counts, the prediction / prefetch-job futures waited for)
+        self.cut_wait_pf_n = 0
+        self.cut_wait_job_s = 0.0
+        self.cut_wait_job_n = 0
+        self.cut_pred_n = 0  # (prediction jobs submitted)
+        self.cut_pred_work_s = 0.0  # (their worker time)
+        self.cut_pred_queue_s = 0.0  # (the worker's start after the submit)
+        self.cut_xread_s = 0.0  # (the router input read on the cut thread)
+        self.demand_wait_s = 0.0  # (a prefetch job's wait for the demand's pack: ``_demand_active``)
+        self._demand_cond = threading.Condition()
+        self._demand_active = 0
+        self._demand_waits = 0
+        self._pf_state: dict[int, str] = {}  # (a prefetch job's phase per layer: packing; the cancel/start handshake)
+        self._pf_state_lock = threading.Lock()
+        self._parts_cache: dict[int, list] = {}
         # (the prefill: the chunk's visits (layers), the next one to route, whether they are packed ahead, the visits
         # packed and not settled; the worker thread, its last job)
         self._visits: list[int] = []
@@ -208,7 +243,8 @@ class ExpertPool:
             self.reads.pack(L, experts, ahead, step=step, **kw)
             return time.perf_counter() - t0
         _pack_tiles(self.out, self.img.place(self._blocks[L], experts), **kw)
-        self._mapped.add(L)
+        with self._pages_lock:
+            self._mapped.add(L)
         if release:
             self.release()
         return time.perf_counter() - t0
@@ -216,10 +252,179 @@ class ExpertPool:
     def release(self) -> None:
         """Give the file's pages that packs read back (whole tensors: the page faults map the pages around an
         expert's too)."""
-        for L in self._mapped:
+        with self._pages_lock:
+            mapped, self._mapped = self._mapped, set()
+        for L in mapped:
             for name in self._tensors[L]:
                 self.gguf.release(name)
-        self._mapped.clear()
+
+    # ------------------------------------------------------------------
+    # The decode's lookahead prefetch (the host side, ``Cuts``)
+    # ------------------------------------------------------------------
+
+    def _hint_parts(self, L: int, blocks: list[tuple]) -> list[tuple[tuple[str, ...], list[np.ndarray], np.ndarray]]:
+        """``expert_blocks``' parts for the hint: per part its tensor names, the packer's raw rows (``x[10]``) and its
+        ``x[11]`` rows (2 E, n: the halves' rows in the part's tensor stack, -1 padding)."""
+        if L not in self._parts_cache:
+            out, xs = [], iter(blocks)
+            for r in self.img.slabs:
+                if r.layer != L:
+                    continue
+                for b in r.blocks:
+                    ps = (b.parts(self.img.tensor(b.tensors[0]).rows) if hasattr(b, "parts")
+                          else [(None, 0, 0, b.tensors, None)])
+                    for _fmt, _R, _rt, names, _rows in ps:
+                        _, x = next(xs)
+                        assert len(names) == len(x[10]), (r.name, names, len(x[10]))
+                        out.append((tuple(names), x[10], np.asarray(x[11], np.int64)))
+            self._parts_cache[L] = out
+        return self._parts_cache[L]
+
+    def willneed(self, L: int, experts: np.ndarray) -> float:
+        """Ask the kernel to read into the file cache, now, the pages of layer L's ``experts`` rows (MADV_WILLNEED: per
+        tensor, the experts' rows coalesced into contiguous runs); returns its seconds. The hint only reads ahead: the
+        pack's reads, the slots and the counters are as without it."""
+        ids = np.unique(np.asarray(experts, np.int64))
+        if ids.size == 0:
+            return 0.0
+        t0 = time.perf_counter()
+        if L not in self._blocks:
+            self._blocks[L] = self.img.expert_blocks(L)
+        runs: list[tuple[np.ndarray, int, int]] = []  # (file mapping, file offset, bytes); adjacent ranges merged
+        ix = (2 * ids[:, None] + np.arange(2)).ravel()
+        for names, raws, rows in self._hint_parts(L, self._blocks[L]):
+            sel = rows[ix]
+            sel = sel[sel >= 0]
+            if sel.size == 0:
+                continue
+            if len(names) > 1:
+                cuts = np.cumsum([0, *(raw.shape[0] for raw in raws)])
+                parts = [(n, raw, int(k0), int(k1)) for n, raw, k0, k1 in zip(names, raws, cuts[:-1], cuts[1:])]
+            else:
+                parts = [(names[0], raws[0], 0, int(raws[0].shape[0]))]
+            for name, raw, k0, k1 in parts:
+                rsel = sel[(sel >= k0) & (sel < k1)]
+                if rsel.size == 0:
+                    continue
+                rsel = np.sort(rsel) - k0
+                rsel = rsel[np.r_[True, rsel[1:] != rsel[:-1]]] if rsel.size > 1 else rsel
+                m = self.gguf._mapped(name)
+                if m is None:
+                    continue
+                data, off, size = m
+                stride, width = int(raw.strides[0]), int(raw.shape[1])
+                d = np.flatnonzero(np.diff(rsel) != 1)
+                starts, ends = rsel[np.r_[0, d + 1]], rsel[np.r_[d, rsel.size - 1]] + 1
+                a = starts * stride + off
+                b = (ends - 1) * stride + width + off
+                ok = b <= off + size
+                for lo, hi in zip(a[ok].tolist(), b[ok].tolist(), strict=True):
+                    n = hi - lo
+                    if runs and runs[-1][0] is data and runs[-1][1] + runs[-1][2] == lo:
+                        runs[-1] = (data, runs[-1][1], runs[-1][2] + n)
+                    else:
+                        runs.append((data, lo, n))
+        for data, lo, nbytes in runs:
+            _hint(data, "willneed", lo, nbytes)
+        self.wn_experts += len(ids)
+        self.wn_ranges += len(runs)
+        self.wn_bytes += sum(n for _, _, n in runs)
+        self.wn_s += time.perf_counter() - t0
+        return self.wn_s
+
+    def prefetch(self, L: int, experts: np.ndarray, cancel: Any = None) -> float:
+        """Pack layer L's predicted experts (distinct ids) into its slots, as ``serve`` does for the demand but without
+        counting as a use; a later demand that finds them resident does not pack them again. With ``prefetch_slots``
+        K > 0 the predicted experts go only into the layer's K extra slots (C-K .. C-1), so a lookahead never evicts a
+        demand expert; the demand's ``serve`` sees them as residents. ``cancel`` (``MOE_PREFETCH_DECOUPLE``): a
+        ``threading.Event``; a job still waiting for the demand's pack can be dropped before it changes the slot table."""
+        if len(experts) == 0 or (cancel is not None and cancel.is_set()):
+            return 0.0
+        if self._demand_active:  # (MobiInfer demand priority: background prefetch waits for the demand's pack)
+            t_w = time.perf_counter()
+            with self._demand_cond:
+                self._demand_waits += 1
+                while self._demand_active and not (cancel is not None and cancel.is_set()):
+                    self._demand_cond.wait()
+                if cancel is not None and cancel.is_set():
+                    return 0.0
+            self.demand_wait_s += time.perf_counter() - t_w
+        if cancel is not None:
+            with self._pf_state_lock:
+                if cancel.is_set():
+                    return 0.0
+                self._pf_state[L] = "packing"
+        experts = np.sort(np.asarray(experts, np.int64))  # (ascending: a layer's rows of a tensor read in file order)
+        t0 = time.perf_counter()
+        self.clock += 1
+        if self.prefetch_slots > 0:
+            slot, expert, last = self.slot[L], self.expert[L], self.last[L]
+            C = self.demand_C
+            K = self.C - C
+            ids = np.unique(experts)
+            ids = ids[(ids >= 0) & (ids < self.E)]
+            miss: list[tuple[int, int]] = []
+            for e in ids:
+                e = int(e)
+                if slot[e] >= 0:
+                    continue
+                rel = np.arange(C, C + K, dtype=np.int64)
+                empty = rel[expert[rel] < 0]
+                if empty.size:
+                    j = int(empty[0])
+                else:
+                    j = int(rel[np.argmin(last[rel])])
+                old = int(expert[j])
+                if old >= 0:
+                    slot[old] = -1
+                slot[e], expert[j], last[j] = j, e, self.clock
+                miss.append((e, j))
+            self.prefetched += len(ids)
+            if miss:
+                self.prefetch_misses += len(miss)
+                self._pf_packed.setdefault(L, set()).update(int(e) for e, _ in miss)
+                self.prefetch_s += self.pack(L, [(e, self.slot_at(L, s)) for e, s in miss], release=False)
+            return time.perf_counter() - t0
+        miss = np.empty((self.C, 2), np.int64)  # (a local buffer: ``serve``'s is the demand's)
+        m = _native.moe_pool_serve(np.ascontiguousarray(experts, np.int64), self.slot[L], self.expert[L], self.last[L],
+                                   self.clock, miss)
+        self.prefetched += len(experts)
+        if m:
+            self.prefetch_misses += m
+            self._pf_packed.setdefault(L, set()).update(int(e) for e, _ in miss[:m])
+            self.prefetch_s += self.pack(L, [(int(e), self.slot_at(L, int(s))) for e, s in miss[:m]], release=False)
+        return time.perf_counter() - t0
+
+    def submit_prefetch(self, L: int, experts: np.ndarray, cancel: Any = None) -> Future:
+        """A prefetch job on the pool's worker (``settle`` waits for it)."""
+        return self._submit(self.prefetch, L, experts, cancel)
+
+    def prewarm(self, orders: dict[int, list[int]]) -> None:
+        """Fill layer L's slots with its hot experts (a ranked list: ``--moe-prewarm``), packing them at load; the
+        earlier an expert, the more recent its slot's LRU clock."""
+        t0 = time.perf_counter()
+        for L, ids in orders.items():
+            if L not in self.first:
+                continue
+            seen: list[int] = []
+            for e in ids:
+                e = int(e)
+                if 0 <= e < self.E and e not in seen:
+                    seen.append(e)
+            if not seen:
+                continue
+            n = min(len(seen), self.demand_C)
+            self.slot[L][:] = -1
+            self.expert[L][:] = -1
+            self.expert[L][:n] = seen[:n]
+            self.slot[L][seen[:n]] = np.arange(n, dtype=np.int64)
+            self.clock += n
+            self.last[L][:n] = self.clock - np.arange(n, dtype=np.int64)
+            self.last[L][n:] = 0
+            self.pack(L, [(e, self.slot_at(L, s)) for s, e in enumerate(seen[:n])], release=False)
+            self.prewarmed += n
+            self.prewarm_pinned.add(L)
+        self.prefill_s += time.perf_counter() - t0
 
     # ------------------------------------------------------------------
     # The decode: experts made resident for a step
@@ -242,8 +447,16 @@ class ExpertPool:
         self.uses += n
         if m:
             self.misses += m
-            self.decode_s += self.pack(L, [(int(e), self.slot_at(L, int(f))) for e, f in self.missed[:m]],
-                                       release=False, step=True)
+            with self._demand_cond:
+                self._demand_active += 1
+                self._demand_cond.notify_all()
+            try:
+                self.decode_s += self.pack(L, [(int(e), self.slot_at(L, int(f))) for e, f in self.missed[:m]],
+                                           release=False, step=True)
+            finally:
+                with self._demand_cond:
+                    self._demand_active -= 1
+                    self._demand_cond.notify_all()
 
     # ------------------------------------------------------------------
     # The prefill: a chunk's experts through the ring
@@ -358,11 +571,16 @@ class ExpertPool:
         then the least recently used); the slots' clocks follow the counts (the most used, the most recent)."""
         v = self._pending.pop(k)
         L, at, counts = v.L, v.at, v.counts
+        if L in self.prewarm_pinned:  # (a prewarmed hot set stays pinned through prefill; the ring serves the misses)
+            return
         slot, expert, last = self.slot[L], self.expert[L], self.last[L]
         used = np.flatnonzero(counts > 0)
-        want = used[np.lexsort((slot[used] < 0, -counts[used]))][:self.C]  # (stable: equal keys keep the id order)
+        C = self.demand_C if self.prefetch_slots > 0 else len(expert)
+        want = used[np.lexsort((slot[used] < 0, -counts[used]))][:C]  # (stable: equal keys keep the id order)
         new = want[slot[want] < 0]
-        cand = np.flatnonzero(~np.isin(expert, want))  # (slots of no wanted expert: empty, then least recent)
+        cand = np.flatnonzero(~np.isin(expert[:C], want))  # (demand slots of no wanted expert: empty, then least recent)
+        if len(cand) < len(new):
+            cand = np.concatenate([cand, np.arange(C, len(expert), dtype=np.int64)])
         free = cand[np.argsort(np.where(expert[cand] >= 0, last[cand], -1), kind="stable")][:len(new)]
         old = expert[free]
         slot[old[old >= 0]] = -1
@@ -400,8 +618,32 @@ class ExpertPool:
             " (direct reads, a step's misses through the file cache)"
         out = (f"experts in {self.C} slots of {self.E}{how}: decode {hit:.1%} of {self.uses} uses resident, "
                f"{self.misses} packed in {self.decode_s:.2f} s")
-        return out + (f"; prefill {self.staged} staged and {self.slotted} into slots in {self.prefill_s:.2f} s, waited "
-                      f"for {self.wait_s:.2f} s" if prefill else "")
+        out += (f"; prefill {self.staged} staged and {self.slotted} into slots in {self.prefill_s:.2f} s, waited "
+                f"for {self.wait_s:.2f} s" if prefill else "")
+        if self.prefetched:
+            out += (f"; lookahead {self.prefetched} predicted, {self.prefetch_misses} packed, "
+                    f"{self.prefetch_reused} reused by demand, {self.prefetch_hits} packed hits in "
+                    f"{self.prefetch_s:.2f} s")
+        if self.momentum_applied:
+            out += f"; momentum {self.momentum_applied} lookahead residuals"
+        if self._demand_waits:
+            out += f"; demand-priority waits {self._demand_waits}"
+        if self.cut_wait_pf_n or self.cut_wait_job_n:
+            out += (f"; cut waits: prediction {self.cut_wait_pf_n} x "
+                    f"{self.cut_wait_pf_s / max(1, self.cut_wait_pf_n) * 1e3:.3f} ms ({self.cut_wait_pf_s:.2f} s), "
+                    f"prefetch job {self.cut_wait_job_n} x {self.cut_wait_job_s / max(1, self.cut_wait_job_n) * 1e3:.3f} ms "
+                    f"({self.cut_wait_job_s:.2f} s)")
+        if self.cut_pred_n:
+            out += (f", pred jobs {self.cut_pred_n}: worker {self.cut_pred_work_s:.2f} s, queue "
+                    f"{self.cut_pred_queue_s:.2f} s, xread {self.cut_xread_s:.2f} s")
+        if self.demand_wait_s:
+            out += f", prefetch demand-wait {self.demand_wait_s:.2f} s"
+        if self.wn_experts:
+            out += (f"; willneed {self.wn_experts} experts in {self.wn_ranges} ranges "
+                    f"({self.wn_bytes / 1e6:.1f} MB) in {self.wn_s:.2f} s")
+        if self.prefetch_skipped:
+            out += f"; prefetch skipped {self.prefetch_skipped}"
+        return out
 
 
 class _Reads:
@@ -554,8 +796,44 @@ class Cuts:
     per layer the ACT buffer's offset of column 0's routing objects (a column's ``pitch`` bytes apart); ``slots``: the
     design's."""
 
-    def __init__(self, pool: ExpertPool, dev: Any, cp: dict[int, int], pitch: int, slots: int):
+    def __init__(self, pool: ExpertPool, dev: Any, cp: dict[int, int], pitch: int, slots: int, *,
+                 moe_in: dict[int, tuple[int, int]] | None = None, packed: bool = False, prefetch: int = 0,
+                 horizon: int = 1, trace: str | None = None, willneed: bool = False):
         self.pool, self.dev = pool, dev
+        self._slots = slots
+        self.moe_in = moe_in or {}
+        self.packed = packed
+        self.prefetch = prefetch
+        self.horizon = horizon
+        self.willneed = willneed  # (MADV_WILLNEED the predicted experts' rows into the file cache before the pack)
+        self._pf_ema_hit = 0.5  # (adaptive lookahead: per-layer demand hit-rate EMA; prefetch only on low hit/early steps)
+        self._pf_steps = 0
+        self._pf_paused = False
+        self._pf_off_full_sidecar = False
+        self.S = 1
+        self._trace_path = trace
+        self._predicted_ids: dict[int, np.ndarray] = {}
+        self._pred_z: dict[int, np.ndarray] = {}  # (raw predicted router logits of the last lookahead per layer)
+        self.tokens: list[int] = []  # (the step's tokens: the L0 LUT key)
+        self._l0_lut: dict[int, tuple[int, np.ndarray]] = {}  # (direct-mapped 4096-entry token->L0 top8 LUT)
+        self._l0_layer: int | None = None
+        self._residual: dict[int, np.ndarray] = {}  # (z_true - z_pred of the previous step; MobiInfer momentum)
+        self._jobs: dict[int, Future] = {}
+        self._pf_exec: ThreadPoolExecutor | None = None  # (lookahead prediction/read on its own thread)
+        self._pf_fut: dict[int, Future] = {}
+        self._pf_cancel: dict[int, Any] = {}  # (the per-target cancellation events of the decoupled prefetch)
+        self._router_w: dict[int, np.ndarray] = {}
+        self._prefetch_error: str | None = None
+        self._les_diag = False
+        self._events: list[tuple[str, int]] = []
+        self._pred_begin_s = 0.0
+        self._pred_submit_s = 0.0
+        self._pred_read_s = 0.0
+        self._pred_work_s = 0.0
+        self._wait_pf_s = 0.0
+        self._wait_np = 0
+        self._wait_job_s = 0.0
+        self._wait_nj = 0
         self.layers = [L for L in cp if L in pool.first]
         self.words = dev.view("ACT").view(np.uint32)
         chains = 2 if slots == 8 else 1
@@ -573,16 +851,33 @@ class Cuts:
         self.base = {L: pool.base + pool.first[L].offset for L in self.layers}  # (device address of slot 0)
 
     def begin(self) -> None:
-        """Before a step: the prefill's last jobs done (``ExpertPool.settle``), every layer's probe words zeroed in
-        DDR."""
+        """Before a step: the prefill's last jobs done (``ExpertPool.settle``), the lookahead's drained, every
+        layer's probe words zeroed in DDR; the L0 LUT prefetches the step's tokens' layer 0 experts."""
+        self._drain()
         self.pool.settle()
-        self.words[self.zero] = 0
-        self.dev.flush_lines("ACT", self.zero * 4)
+        if self.words is not None:
+            self.words[self.zero] = 0
+            self.dev.flush_lines("ACT", self.zero * 4)
+        if self.prefetch > 0 and self.tokens and self.layers and self._l0_lut:
+            L0 = self.layers[0]
+            hits = []
+            for t in self.tokens:
+                e = self._l0_lut.get(((int(t) * 2654435761) & 0xFFFFFFFF) >> 20 & 4095)
+                if e is not None and e[0] == int(t):
+                    hits.append(e[1])
+            ids = np.unique(np.concatenate(hits)) if hits else np.empty(0, np.int64)
+            if ids.size:
+                self._predicted_ids[L0] = ids.astype(np.int64)
+                if L0 not in self._jobs:
+                    self._jobs[L0] = self.pool.submit_prefetch(L0, ids.astype(np.int64))
 
     def cut(self, k: int) -> None:
         """At cut k: layer ``layers[k]``'s packets once in DDR (polled), their experts resident, their addresses
-        rewritten (and flushed)."""
+        rewritten (and flushed); then the lookahead prediction of the next layer starts while the demand's misses
+        pack."""
+        self._events.append(("cut", self.layers[k]))
         L, pool = self.layers[k], self.pool
+        self._wait(L)
         pool.release()  # (the last cut's packs: the NPU runs the layer meanwhile)
         pool.clock += 1
         try:
@@ -590,7 +885,241 @@ class Cuts:
                                         pool.slot[L], pool.expert[L], pool.last[L], pool.clock, pool.missed, POLL_S)
         except _native.Error as e:  # (never pushed: an address outside the image would fault or hang the dispatch)
             raise RuntimeError(f"layer {L}: {e}") from None
+        self._schedule_prefetch(k)  # (start the prediction while the demand's misses pack)
         pool.served(L, n, m)
+        # (adaptive lookahead: stop prefetching when the slots already hold the step's experts; resume on misses)
+        hit = 1.0 - m / max(n, 1)
+        self._pf_ema_hit = 0.8 * self._pf_ema_hit + 0.2 * hit
+        self._pf_steps += 1
+        if self._pf_steps >= 3:
+            if self._pf_ema_hit >= 0.90:
+                self._pf_paused = True
+            elif self._pf_ema_hit < 0.80:
+                self._pf_paused = False
+        used = pool.expert[L][pool.last[L] == pool.clock]  # (the experts this cut served: the slots at its clock)
+        if self.layers and L == self.layers[0] and self.tokens:
+            # (MobiInfer L0 LUT: token -> the token's L0 top-8 experts from its router logits, not the union of slots)
+            l0 = None
+            try:
+                w0, x0 = self._weight(L), self._read_x(L)
+                if w0 is not None and x0 is not None and x0.shape[0] == len(self.tokens):
+                    k0 = min(8, w0.shape[0])
+                    part = np.argpartition(-(x0 @ w0.T), k0 - 1, axis=1)[:, :k0]
+                    l0 = part
+            except (AttributeError, KeyError, ValueError, TypeError):
+                l0 = None
+            for i, tok in enumerate(self.tokens):
+                idx = ((int(tok) * 2654435761) & 0xFFFFFFFF) >> 20 & 4095
+                self._l0_lut[idx] = (int(tok), np.asarray(l0[i], np.int64).copy() if l0 is not None
+                                     else np.asarray(used, np.int64).copy())
+        if (packed := pool._pf_packed.pop(L, None)) is not None and packed:
+            pool.prefetch_hits += len(packed & {int(e) for e in used})
+        if (pred := self._predicted_ids.pop(L, None)) is not None and pred.size:
+            pool.prefetch_reused += int(np.isin(used, pred).sum())
+        if self._trace_path:
+            # (an append per cut, closed at once: the trace is small and the file's descriptor stays clean)
+            with open(self._trace_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"layer": L, "experts": [used.tolist()]}) + "\n")
+
+    def _wait(self, L: int) -> None:
+        """Wait for the prefetch job of layer L (another layer's runs on meanwhile)."""
+        pf = self._pf_fut.pop(L, None)
+        if pf is not None:  # (its prediction submits the prefetch job, so wait it first)
+            t0 = time.perf_counter()
+            try:
+                pf.result()
+            except (OSError, RuntimeError, ValueError, _native.Error) as e:  # (prediction is a hint)
+                self._prefetch_error = f"{type(e).__name__}: {e}"
+            dt = time.perf_counter() - t0
+            self._wait_pf_s += dt
+            self._wait_np += 1
+            self.pool.cut_wait_pf_s += dt
+            self.pool.cut_wait_pf_n += 1
+        fut = self._jobs.pop(L, None)
+        if fut is not None:
+            t0 = time.perf_counter()
+            skipped = False
+            ev = self._pf_cancel.pop(L, None)
+            if settings.MOE_PREFETCH_DECOUPLE.get() and not fut.done():
+                # (a job still waiting for the demand's pack has not touched the slot table: drop it; one that is
+                # already packing must be waited for. The state lock orders this cancel with ``prefetch``'s check.)
+                with self.pool._pf_state_lock:
+                    packing = self.pool._pf_state.get(L) == "packing"
+                    if not packing and ev is not None:
+                        ev.set()
+                        fut.cancel()
+                        skipped = True
+                        self.pool._pf_state.pop(L, None)
+            if skipped:
+                with self.pool._pf_state_lock:
+                    self.pool._pf_state.pop(L, None)
+                self.pool.prefetch_skipped += 1
+            else:
+                try:
+                    fut.result()
+                except (OSError, RuntimeError, ValueError, _native.Error) as e:  # (prefetch is a hint: demand serves again)
+                    self._prefetch_error = f"{type(e).__name__}: {e}"
+                with self.pool._pf_state_lock:
+                    self.pool._pf_state.pop(L, None)
+            dt = time.perf_counter() - t0
+            self._wait_job_s += dt
+            self._wait_nj += 1
+            self.pool.cut_wait_job_s += dt
+            self.pool.cut_wait_job_n += 1
+
+    def _drain(self) -> None:
+        for L in tuple(self._pf_fut):
+            self._wait(L)
+        for L in tuple(self._jobs):
+            self._wait(L)
+
+    def _read_x(self, L: int) -> np.ndarray | None:
+        """The layer's router input x (S, K) in fp32 from its ``moe_in`` input region, or None (no prefetch data)."""
+        if L not in self.moe_in:
+            return None
+        off, K = self.moe_in[L]
+        S = max(1, min(self.S, self._slots))
+        sp = packed_slots(S) if self.packed else self._slots
+        nbytes = 2 * sp * K
+        self.dev.fetch("ACT", off, nbytes)
+        raw = self.dev.view("ACT")[off:off + nbytes].view(np.uint16).reshape(K // 8, sp, 8)[:, :S, :]
+        rows = np.ascontiguousarray(raw.transpose(1, 0, 2)).reshape(S, K).view(bfloat16).astype(np.float32)
+        return rows
+
+    def _weight(self, L: int) -> np.ndarray | None:
+        """The layer's router weights (E, H) fp32, raw for hyper-connections (the router's planes as the file's) or
+        scaled by the FFN norm's ratio for the other MoE models (``moe.image``'s ``scaled_planes``)."""
+        if L in self._router_w:
+            return self._router_w[L]
+        g = self.pool.gguf
+        try:
+            t = g.tensor(f"blk.{L}.ffn_gate_inp.weight")
+        except KeyError:
+            return None
+        w = np.asarray(t.dequantize(), np.float32).reshape(t.rows, t.cols)
+        cfg = getattr(self.pool.img, "cfg", None)
+        if cfg is not None and not getattr(cfg, "hc", False):
+            n = np.asarray(g.tensor(f"blk.{L}.post_attention_norm.weight").dequantize(), np.float32).reshape(-1)
+            nb = n.astype(bfloat16).astype(np.float32)
+            w = w * np.where(nb != 0, n / np.where(nb != 0, nb, 1), 1).astype(np.float32)[None, :]
+        self._router_w[L] = w
+        return w
+
+    @staticmethod
+    def _predicted(logits: np.ndarray, depth: int) -> list[int]:
+        """Top-depth experts (by votes over the slots, then their best logit) of predicted logits (S, E)."""
+        k = min(depth, logits.shape[1])
+        if k <= 0:
+            return []
+        part = np.argpartition(-logits, k - 1, axis=1)[:, :k]
+        vals = np.take_along_axis(logits, part, axis=1)
+        flat, fvals = part.ravel(), vals.ravel()
+        uniq, inv = np.unique(flat, return_inverse=True)
+        votes = np.bincount(inv).astype(np.float32)
+        best = np.full(len(uniq), -np.inf, np.float32)
+        np.maximum.at(best, inv, fvals)
+        order = np.lexsort((-best, -votes))
+        return uniq[order][:k].tolist()
+
+    def _schedule_prefetch(self, k: int) -> None:
+        """Queue the lookahead prediction on its own thread. Read the layer's router input x here (the NPU's next part
+        may overwrite the ACT region; the x copy is safe for the worker), then let the worker do the matmul/prediction
+        and submit the prefetch job; the next cut waits in ``_wait``."""
+        if self.prefetch <= 0 or not self.moe_in or self._pf_paused or self._pf_off_full_sidecar:
+            return
+        if not self.layers:
+            return
+        i = k % len(self.layers)
+        L_next = self.layers[(i + 1) % len(self.layers)]
+        if L_next in self._pf_fut:
+            return
+        t0 = time.perf_counter()
+        x = self._read_x(self.layers[i])
+        if x is None:
+            return
+        rd = time.perf_counter() - t0
+        self._pred_read_s += rd
+        self.pool.cut_xread_s += rd
+        if self._pf_exec is None:
+            self._pf_exec = ThreadPoolExecutor(1, thread_name_prefix="moe-prefetch-pred", initializer=portable.start_cpus)
+        self._pred_submit_s = time.perf_counter()
+        self.pool.cut_pred_n += 1
+        self._pf_fut[L_next] = self._pf_exec.submit(self._start_prefetch, i, x)
+
+    def _start_prefetch(self, k: int, x: np.ndarray | None = None) -> None:
+        """Predict the next MoE layer's experts from this layer's router input x and the next layer's router weights,
+        and pack them on the pool's worker while the NPU runs the next part."""
+        if self.prefetch <= 0 or not self.moe_in or self._pf_paused or self._pf_off_full_sidecar:
+            return
+        L = self.layers[k]
+        i = self.layers.index(L)
+        targets = self.layers[i + 1:i + 1 + self.horizon]
+        self._pred_begin_s = time.perf_counter()
+        self.pool.cut_pred_queue_s += self._pred_begin_s - self._pred_submit_s
+        if not targets:
+            return
+        if x is None:
+            x = self._read_x(L)
+        if x is None:
+            return
+        # (logit-residual momentum, MobiInfer's lookahead: z_adj = z_pred + gamma * (z_true(t-1) - z_pred(t-1));
+        # here z_true is the current layer's router logits computed from its MoE input x and router weights)
+        try:
+            wl = self._weight(L)  # (cached after the first step; never a pack, only the router weight)
+        except (AttributeError, KeyError, ValueError, TypeError):
+            wl = None
+        if wl is not None:
+            z_true = x @ wl.T
+            zp = self._pred_z.get(L)
+            if zp is not None and zp.shape == z_true.shape:
+                self._residual[L] = (z_true - zp).astype(np.float32)
+        for t in targets:
+            if t in self._jobs:
+                continue
+            w = self._weight(t)
+            if w is None:
+                continue
+            raw = x @ w.T
+            self._pred_z[t] = raw
+            logits = raw
+            res = self._residual.get(t)
+            if res is not None and res.shape == raw.shape:
+                logits = raw + 0.5 * res  # (gamma: half, between GDN 0.5 and full-attn 0.75)
+                self.pool.momentum_applied += 1
+            ids = self._predicted(logits, self.prefetch)
+            if not ids:
+                continue
+            arr = np.asarray(ids, np.int64)
+            self._predicted_ids[t] = arr
+            if self.willneed:  # (the hint first: the pack's page faults then find the rows cached or in flight; sync)
+                try:
+                    self.pool.willneed(t, arr)
+                except (OSError, RuntimeError, ValueError, _native.Error):
+                    pass  # (a hint: a failure does not stop the demand, as ``_wait``'s)
+            ev = threading.Event() if settings.MOE_PREFETCH_DECOUPLE.get() else None
+            self._jobs[t] = self.pool.submit_prefetch(t, arr, ev)
+            if ev is not None:
+                self._pf_cancel[t] = ev
+        wk = time.perf_counter() - self._pred_begin_s
+        self._pred_work_s += wk
+        self.pool.cut_pred_work_s += wk
+
+    def warm_router(self) -> None:
+        """Dequantise every MoE layer's router weights now (the load/prefill, not the first decode step's cut): the
+        first lookahead prediction would otherwise pay the GGUF dequant in its worker (~2 ms a layer)."""
+        if self.prefetch <= 0:
+            return
+        for L in self.layers:
+            try:
+                self._weight(L)
+            except (KeyError, AttributeError, ValueError, TypeError):
+                pass
+
+    def close(self) -> None:
+        """The lookahead prediction executor given back."""
+        if self._pf_exec is not None:
+            self._pf_exec.shutdown(wait=True)
+            self._pf_exec = None
 
 
 # the header words of a control task's writes (``route.packet_words``: per BD two writes of a stream header and a

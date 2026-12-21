@@ -91,6 +91,17 @@ def arg_parser(*, env: bool = True) -> argparse.ArgumentParser:
                      "default: all where the free memory holds them, else the most it holds; 0: all): the others are "
                      "packed from the model file when a token routes to them, with less memory and slower prompts and "
                      "steps (no drafter, one sequence)")
+    gen.add_argument("--moe-prefetch", type=int, metavar="K",
+                     help="with --moe-slots: K extra slots per layer for the experts predicted for the next MoE layer "
+                     "(packed while the NPU runs the previous ones; default: 0, off)")
+    gen.add_argument("--moe-willneed", action="store_true",
+                     help="with --moe-prefetch: MADV_WILLNEED the predicted experts' rows into the file pages before packing")
+    gen.add_argument("--moe-prewarm", metavar="FILE",
+                     help="with --moe-slots: a JSON {layer: [expert ids]} (hot experts first)")
+    gen.add_argument("--moe-route-trace", metavar="FILE",
+                     help="with --moe-slots: append the decode routing ({layer, experts}) of every cut to FILE as JSONL")
+    gen.add_argument("--moe-io-threads", type=int, metavar="N",
+                     help="with --moe-slots: worker pack threads (default 0: the machine's half, at most 12)")
     gen.add_argument("--temp", type=float, help="sampling temperature (default: the model's; 0: greedy)")
     gen.add_argument("--top-k", type=int, help="sample among the k most likely tokens (default: the model's)")
     gen.add_argument("--top-p", type=float, help="nucleus sampling threshold (default: the model's)")

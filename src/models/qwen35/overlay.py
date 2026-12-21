@@ -196,11 +196,21 @@ class QwenOverlay(ParoSteps, ModelOverlay):
     def __init__(self, gguf: GGUFFile, *, layers: list[int] | None = None, vocab: int | None = None,
                  max_positions: int = 4096, weights: WeightBuffer | None = None, formats: tuple[str, ...] = (),
                  image: QwenImage | None = None, slots: int | None = None, gu: frozenset[int] = frozenset(),
-                 drafts: bool | None = None, sequences: int = 1, taps: tuple[int, ...] = ()):
+                 drafts: bool | None = None, sequences: int = 1, taps: tuple[int, ...] = (),
+                 prefetch: int = 0, io_threads: int = 0, prewarm: str | None = None, route_trace: str | None = None,
+                 willneed: bool = False):
         """slots: a step's token slots at most (default ``slots_of``, ``drafts``: whether a drafter's steps of several
         tokens run, default: whether the file has its own MTP layer); taps: a DFlash2 drafter's (a PARO checkpoint's: the
-        layers whose input goes out as a plain copy too, ``paro_steps``; the image's ``taps``)."""
+        layers whose input goes out as a plain copy too, ``paro_steps``; the image's ``taps``); prefetch: K extra slots
+        per layer of the decode's lookahead prefetch (``moe.pool.Cuts``; needs an expert pool); io_threads: the pool's
+        pack threads; prewarm: a JSON ``{layer: [expert ids]}``; route_trace: a JSONL file for the decode routing;
+        willneed: MADV_WILLNEED the predicted experts' rows."""
         super().__init__(gguf, layers=layers, vocab=vocab, weights=weights, image=image, sequences=sequences)
+        self.prefetch = prefetch
+        self.io_threads = io_threads
+        self.prewarm = prewarm
+        self.route_trace = route_trace
+        self.willneed = willneed
         cfg, img = self.cfg, self.image
         self.paro = img.paro  # (a PARO checkpoint's rotated inputs: ``paro_steps``)
         self.taps = tuple(L for L in taps if L in self.layers) if self.paro else ()
@@ -583,11 +593,29 @@ class QwenOverlay(ParoSteps, ModelOverlay):
         """(every sequence's GDN objects and zero states; an image of an expert pool: its pool, its steps' cuts)"""
         super().load(also=also)
         if self.image.pool:
-            if self.image.pool < self.SLOTS * self.cfg.n_experts_used:  # (a step's experts, each in a slot of its own)
+            if self.image.pool - self.prefetch < self.SLOTS * self.cfg.n_experts_used:  # (a step's experts, each in a slot of its own)
                 raise ValueError(f"an expert pool of {self.SLOTS * self.cfg.n_experts_used} slots at least (a step's "
-                                 f"{self.SLOTS} tokens' experts), not {self.image.pool}")
-            self.expert_pool = ExpertPool(self.image, self.gguf, self.dev.view("W"), self.dev.address("W"))
-            self.dev.cuts = Cuts(self.expert_pool, self.dev, self.cp, cp_bytes(self.SLOTS) + XB, self.SLOTS)
+                                 f"{self.SLOTS} tokens' experts), not {self.image.pool - self.prefetch}")
+            self.expert_pool = ExpertPool(self.image, self.gguf, self.dev.view("W"), self.dev.address("W"),
+                                          threads=self.io_threads, prefetch=self.prefetch)
+            if self.prewarm:
+                import json
+                try:
+                    with open(self.prewarm, encoding="utf-8") as f:
+                        orders = json.load(f)
+                    orders = {int(L): [int(e) for e in ids] for L, ids in orders.items()}
+                except (OSError, ValueError, TypeError, AttributeError) as e:
+                    raise ValueError(f"{self.prewarm}: --moe-prewarm (JSON {{layer: [expert ids]}}): {e}") from None
+                self.expert_pool.prewarm(orders)
+            moe_in: dict[int, tuple[int, int]] = {}
+            for L in self.xch:
+                regs = self.inp.get((L, "moe_in"), ())
+                if len(regs) == 1 and not regs[0].staged and not regs[0].post:
+                    moe_in[L] = (regs[0].off + regs[0].x0, regs[0].K)
+            self.dev.cuts = Cuts(self.expert_pool, self.dev, self.cp, cp_bytes(self.SLOTS) + XB, self.SLOTS,
+                                 moe_in=moe_in, packed=self.op.packed, prefetch=self.prefetch,
+                                 trace=self.route_trace, willneed=self.willneed)
+            self.dev.cuts.warm_router()
         for s in range(1, self.sequences):
             self.select(s)
             self.reset()

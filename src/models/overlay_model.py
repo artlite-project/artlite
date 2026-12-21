@@ -306,6 +306,9 @@ class OverlayModel(SpeculativeMixin, NpuModel):
         bf16 after each of them (a view of the NPU's buffer, valid until the next dispatch; a model of several lanes:
         copies), or None (``logits=False``: prompt tokens); ``step``: the overlay step's other keywords."""
         args = self._step_inputs_of(tokens)
+        # (a MoE expert pool's L0 token-ID LUT: the step's tokens before the dispatch; MobiInfer's L0 LUT)
+        if (cuts := getattr(self.overlay.dev, "cuts", None)) is not None:
+            cuts.tokens = list(tokens)
         out = self._dispatch(lambda: self.overlay.step(*args, self.position, logits=logits, **step))
         self.position += len(tokens)
         if logits:

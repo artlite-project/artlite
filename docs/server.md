@@ -710,6 +710,11 @@ Generation:
 | `--spec-type auto\|none\|draft-mtp\|draft-dflash\|draft-dspark`, `-md FILE`, `--spec-draft-model` | the model's drafter, as [artlite-cli](cli.md)'s (default `auto`: the one found by its file name) |
 | `--spec-draft-n-max N` | draft tokens per step at most, as [artlite-cli](cli.md)'s; a request's `speculative.n_max` lowers it for its generation |
 | `--moe-slots N` | an MoE model's experts per layer in the weights on the NPU, as [artlite-cli](cli.md#text)'s (default: all of them where the free memory holds them, else the most it holds) |
+| `--moe-prefetch K` | with `--moe-slots`: K extra slots per layer for the experts predicted for the next MoE layer, as [artlite-cli](cli.md#text)'s |
+| `--moe-willneed` | with `--moe-prefetch`: MADV_WILLNEED the predicted experts' rows before packing |
+| `--moe-prewarm FILE` | with `--moe-slots`: a JSON `{layer: [expert ids]}` (hot experts first) |
+| `--moe-route-trace FILE` | with `--moe-slots`: append the decode routing to FILE as JSONL |
+| `--moe-io-threads N` | with `--moe-slots`: worker pack threads (default 0: half the CPUs, at most 12) |
 | `--temp`, `--top-k`, `--top-p`, `--min-p`, `--repeat-penalty`, `--repeat-last-n`, `--presence-penalty`, `--frequency-penalty` | sampling defaults (default: the model's), as [artlite-cli](cli.md)'s |
 | `-s SEED`, `--seed` | sampling seed (default -1: random per request) |
 | `-rea on\|off\|auto`, `--reasoning` | let a model with a thinking mode think first (auto: when it has one; default off); a request's `chat_template_kwargs.enable_thinking` and the UI's toggle override it |

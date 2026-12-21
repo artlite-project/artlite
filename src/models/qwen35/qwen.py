@@ -192,7 +192,9 @@ class NpuQwen(OverlayModel):
     fitted = False  # (an expert pool whose slots the free memory chose: ``Qwen``'s moe_slots None)
 
     def __init__(self, gguf: GGUFFile, *, capacity: int = 4096, prefill: bool = True, weights: WeightBuffer,
-                 drafter: str | None = "", dflash: str | None = None, readout: bool = False, sequences: int = 1):
+                 drafter: str | None = "", dflash: str | None = None, readout: bool = False, sequences: int = 1,
+                 prefetch: int = 0, io_threads: int = 0, prewarm: str | None = None, route_trace: str | None = None,
+                 willneed: bool = False):
         """weights: the weight image's buffer, allocated ahead (``WeightBuffer``: its image laid out by ``Qwen``, an
         MoE model's expert pool its own); readout: a readout model (``models.readouts.readout_model``): the prefill's
         precise variants and packed chunks (``QwenPrefill``'s ``precise``, ``pack``), no text generation
@@ -215,7 +217,9 @@ class NpuQwen(OverlayModel):
                                    gu=draft_gate_up(mtp) if mtp is not None else frozenset(),
                                    drafts=mtp is not None or bool(dflash) or (own and bool(cfg.nextn_layers)),
                                    sequences=sequences, taps=taps or (),
-                                   slots=16 if sixteen else 8 if dflash and cfg.moe else None)
+                                   slots=16 if sixteen else 8 if dflash and cfg.moe else None,
+                                   prefetch=prefetch, io_threads=io_threads, prewarm=prewarm,
+                                   route_trace=route_trace, willneed=willneed)
         self.cfg = self.overlay.cfg
         self.engram = Engram(gguf, cfg.engram) if cfg.engram is not None else None
         self.causal = self.cfg.causal
@@ -666,7 +670,9 @@ class Qwen(Model):
 
     def __init__(self, path: str, *, mmproj: str | None = None, max_slices: int | None = None,
                  image_min_tokens: int | None = None, image_max_tokens: int | None = None, spec_type: str = "auto",
-                 draft_model: str | None = None, readout: bool = False, moe_slots: int | None = None):
+                 draft_model: str | None = None, readout: bool = False, moe_slots: int | None = None,
+                 moe_prefetch: int = 0, moe_io_threads: int = 0, moe_prewarm: str | None = None,
+                 moe_route_trace: str | None = None, moe_willneed: bool = False):
         self.gguf = open_weights(path)
         self.cfg = QwenConfig.from_gguf(self.gguf)
         self.generates = not (readout or readout_model(self.gguf.meta, self.gguf.arch))
@@ -680,6 +686,24 @@ class Qwen(Model):
         if moe_slots and not 0 < moe_slots < E:
             raise ValueError(f"{path}: --moe-slots of 1 .. {E} (its MoE layers' experts)"
                              if E else f"{path}: --moe-slots is an MoE model's (no experts)")
+        if moe_prefetch and not moe_slots:
+            raise ValueError("--moe-prefetch runs with an expert pool (--moe-slots)")
+        if moe_prefetch and fit:
+            raise ValueError("--moe-prefetch runs with an explicit --moe-slots (the fitted pool has no prefetch slots)")
+        if moe_prefetch and moe_slots + moe_prefetch >= E:
+            raise ValueError(f"{path}: --moe-slots {moe_slots} + --moe-prefetch {moe_prefetch} must stay below "
+                             f"the {E} experts")
+        if moe_prewarm and not moe_slots:
+            raise ValueError("--moe-prewarm runs with an expert pool (--moe-slots)")
+        if moe_route_trace and not moe_slots:
+            raise ValueError("--moe-route-trace runs with an expert pool (--moe-slots)")
+        if moe_willneed and not moe_prefetch:
+            raise ValueError("--moe-willneed runs with --moe-prefetch (the predicted experts)")
+        self.moe_prefetch = moe_prefetch
+        self.moe_io_threads = moe_io_threads
+        self.moe_prewarm = moe_prewarm
+        self.moe_route_trace = moe_route_trace
+        self.moe_willneed = moe_willneed
         kind = (drafter_type(spec_type, draft_model, ("draft-mtp", "draft-dflash"), self.name) if self.generates
                 else "none")
         if kind == "draft-dflash" and mmproj is not None:
@@ -702,7 +726,7 @@ class Qwen(Model):
         # slots pages every format, the head screened whatever the file's count of them: ``eight``)
         sixteen = spine16(self.gguf, self.cfg, self.dflash)  # (the design of 16 slots: ``NpuQwen``'s)
 
-        def lay_out(eight: bool, pool: int = moe_slots) -> QwenImage:
+        def lay_out(eight: bool, pool: int = moe_slots + moe_prefetch if moe_slots else 0) -> QwenImage:
             if sixteen:
                 return QwenImage(self.gguf, self.cfg, mtp=False, dflash=dflash_taps(self.dflash), sixteen=True)
             return QwenImage(self.gguf, self.cfg, mtp=self.mtp == "", vocab=None if self.generates else READOUT_VOCAB,
@@ -835,7 +859,9 @@ class Qwen(Model):
             self._fit_weights(capacity)
         if sequences == 1:
             self._npu = NpuQwen(self.gguf, capacity=capacity, prefill=prefill, weights=self.weights, drafter=self.mtp,
-                                dflash=self.dflash, readout=not self.generates)
+                                dflash=self.dflash, readout=not self.generates, prefetch=self.moe_prefetch,
+                                io_threads=self.moe_io_threads, prewarm=self.moe_prewarm,
+                                route_trace=self.moe_route_trace, willneed=self.moe_willneed)
             self._npu.fitted = self.fitted
             return self._npu
         if self.weights.image.pool:

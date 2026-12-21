@@ -55,6 +55,11 @@ generation speeds go to stderr.
 | `--spec-draft-n-max N` | draft tokens per step at most, from the prompt or the drafter (default and at most: the step's slots - 1, 3 or Qwen3.8 27B's 7; 0: steps of one token, no drafter loaded) |
 | `--kv-k single`, `--kv-k hilo` | the KV cache's K precision (Llama, Qwen3, Gemma 4, LFM3, Flint, Inkling 2, MOSS), below |
 | `--moe-slots N` | an MoE model's experts per layer in the weights on the NPU (Qwen4 35B-A3B, Qwen3.6 35B-A3B; default: all of them where the free memory holds them, else the most it holds; 0: all), the others packed from the model file when a token routes to them: less memory, below |
+| `--moe-prefetch K` | with an explicit `--moe-slots`: K extra slots per layer for the experts the next MoE layer is predicted to route to (its router weights on this layer's router input), packed while the NPU runs the layer before; default 0: off, below |
+| `--moe-willneed` | with `--moe-prefetch`: MADV_WILLNEED the predicted experts' rows into the file cache before the pool's worker packs them; default off |
+| `--moe-prewarm FILE` | with `--moe-slots`: a JSON `{layer: [expert ids]}` (hot experts first): the pool's slots start filled with them and packed at load |
+| `--moe-route-trace FILE` | with `--moe-slots`: append the decode routing (`{layer, experts}`) of every cut to FILE as JSONL |
+| `--moe-io-threads N` | with `--moe-slots`: worker pack threads (default 0: half the CPUs, at most 12) |
 | `--mmproj FILE` | the vision or speech encoder's file (Qwen3.5 / 3.6 / 3.8: `mmproj-<model>-BF16.gguf`, or a checkpoint directory: its vision tower; MiniCPM-V 4.7: `mmproj-model-f16.gguf`; LFM3-VL-2B: `mmproj-LFM3-VL-2B-BF16.gguf`; LFM3-Audio-2B: `mmproj-LFM3-Audio-2B-Q8_0.gguf`; LFM3-Omni-2B: `mmproj-LFM3-Omni-2B-Q8_0.gguf`; Inkling 2 Mini: `mmproj-F16.gguf`): images, videos or audio in the prompt |
 | `--image FILE` | an image (repeatable), where the prompt has `<__media__>` (llama.cpp's marker), else before it ([Qwen](models/qwen35.md#images-qwen35--36--38-qwen4), [MiniCPM-V 4.7](models/qwen35.md#images-minicpm-v-47), [LFM3-VL-2B](models/lfm3.md#lfm3-vl-2b-images), [Inkling 2](models/inkling2.md#images)) |
 | `--video FILE` | a video (repeatable; [LFM3-VL-2B, LFM3-Omni-2B](models/lfm3.md#videos); FFmpeg's `ffmpeg` and `ffprobe` on PATH), where the prompt has `<__media__>`, else before it, after the images; LFM3-Omni hears its soundtrack |
@@ -101,6 +106,23 @@ memory. A miss costs ~0.2 ms while the system's file cache holds the model file,
 summary on stderr counts them. It runs one sequence at a time. A drafter's step of several tokens reads the union of
 their experts, and an MTP block's experts take as many slots of their own. Qwen4 35B-A3B's speeds and memory with a
 pool, also in 16 GiB: [qwen4](models/qwen4.md#less-memory).
+
+`--moe-prefetch K` (with an explicit `--moe-slots N`; the image holds N + K experts per layer) reserves K extra slots per
+layer for the experts the next MoE layer is predicted to route to: the prediction is `x @ W_next.T` on the current
+layer's router input `x` and the next layer's router weights, the top-K experts by votes over the step's slots then
+their best logit. The lookahead only ever packs into the K extra slots, so it never evicts a demand expert; a later
+demand that finds a predicted expert resident does not pack it again. The prediction runs on its own thread while the
+NPU runs the current layer and the demand's misses pack, and the next cut waits for it; a layer-0 token-ID LUT (a
+direct-mapped 4096-entry table of each token's top-8 layer-0 experts from its router logits), a logit-residual momentum
+term (`z_pred + 0.5 * (z_true - z_pred)` of the previous step), an adaptive gate (the prefetch pauses when the demand
+hit rate's EMA is at least 0.90 and resumes below 0.80) and a demand-priority gate (a prefetch job waits while a
+demand pack runs) follow MobiInfer. `--moe-willneed` hints the predicted experts' rows into the file cache before the
+pack. `--moe-prewarm FILE` fills the slots at load from a ranked JSON `{layer: [expert ids]}` and keeps that hot set
+pinned through the prefill's settle. `--moe-route-trace FILE` appends each cut's `{layer, experts}` as JSONL, and
+`--moe-io-threads N` sets the pool's pack threads. The summary on stderr reports the lookahead's predictions, packs,
+reuse and packed hits, the momentum count, the demand-priority waits and the cut waits (prediction vs prefetch job).
+`--moe-prefetch` needs an explicit `--moe-slots`: a pool fitted to the free memory (`--moe-slots` not given) runs
+without it (the flag is refused).
 
 Without `--moe-slots`, a model whose weights do not fit the free memory beside the session's other memory (its KV cache,
 the prompt's buffers, the process's own, its drafter's, and 1 GiB to spare, as llama.cpp's `--fit`) takes the most

@@ -29,13 +29,14 @@ class Recorded(P.ExpertPool):
     """A pool of a stand-in image (``layers`` of E experts, C slots each, the ring of two layers' E - C runs after them)
     whose packs and copies are recorded, not made."""
 
-    def __init__(self, *, C: int, E: int, layers: tuple[int, ...] = (0, 3)):
+    def __init__(self, *, C: int, E: int, layers: tuple[int, ...] = (0, 3), prefetch: int = 0):
         slabs = [SimpleNamespace(layer=L, cols=2 * E, offset=i * 2 * C * STRIDE, col_stride=STRIDE,
                                  blocks=[SimpleNamespace(tensors=(f"blk.{L}.ffn_gate_up_exps.weight",))])
                  for i, L in enumerate(layers)]
         image = SimpleNamespace(pool=C, slabs=slabs, staging=2 * (E - C), staging_at=len(layers) * 2 * C * STRIDE,
                                 run_bytes=2 * STRIDE)
-        super().__init__(image, GGUFFile.__new__(GGUFFile), np.zeros(0, np.uint8), BASE, direct=False)
+        super().__init__(image, GGUFFile.__new__(GGUFFile), np.zeros(0, np.uint8), BASE, direct=False,
+                         prefetch=prefetch)
         self.done: list[tuple[int, list[tuple[int, int]]]] = []
         self.copied: list[list[tuple[int, int, int]]] = []
 
@@ -350,3 +351,167 @@ def test_direct_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     for mode, want in (("1", (True, True)), ("0", (False, False))):
         monkeypatch.setenv("ARTLITE_DIRECT_IO", mode)
         assert P.direct_reads(pooled, g) == want
+
+
+def test_prefetch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cut predicts the next MoE layer's experts from its router input x and the next layer's router weights and
+    packs them on the pool's worker while the NPU runs the next part; a demand that finds them resident packs nothing."""
+    E, C = 16, 8
+    pool = Recorded(C=C, E=E, layers=(0, 3), prefetch=2)
+    pool.img.cfg = None
+    pitch = 320
+    cp = {0: 1024, 3: 1024 + 2 * COLS * pitch}
+    off, K = 64, 16
+    dev = SimpleNamespace(act=np.zeros(off + 2 * 4 * K + 4 * COLS * pitch + 2048, np.uint8))
+    dev.view = lambda name: dev.act
+    dev.flush_lines = lambda name, offsets: None
+    dev.fetch = lambda name, o, n: None
+    cuts = P.Cuts(pool, dev, cp, pitch, 4, moe_in={0: (off, K), 3: (off, K)}, prefetch=2)
+    x = np.zeros((1, K), np.float32); x[0, 0] = 1.0
+    from artlite.decode.protocol import interleave
+    dev.act[off:off + 2 * 4 * K] = interleave(x, 4).view(np.uint8).reshape(-1)
+    w = np.zeros((E, K), np.float32); w[2, 0] = 5; w[5, 0] = 4; w[7, 0] = 1
+    cuts._router_w[3] = w
+    cuts.S = 1
+    cuts._start_prefetch(0)
+    fut = cuts._jobs.pop(3, None)
+    assert fut is not None
+    fut.result()
+    assert pool.slot[3][2] >= 0 and pool.slot[3][5] >= 0
+    pool.done.clear()
+    pool.serve(3, np.array([2, 5]))
+    assert pool.done == []
+
+
+def test_prefetch_slots_never_evict_demand() -> None:
+    """With prefetch_slots K > 0, prefetch() puts predicted experts only in the K extra slots (C-K .. C-1); the
+    demand experts already in slots 0 .. C-K-1 are never evicted by a lookahead."""
+    pool = Recorded(C=6, E=16, layers=(0,), prefetch=2)
+    assert pool.demand_C == 4
+    pool.serve(0, np.array([1, 2, 3]))  # (demand slots 0..2)
+    before = pool.expert[0][:4].copy()
+    pool.prefetch(0, np.array([10, 11, 12, 13], np.int64))
+    assert np.array_equal(pool.expert[0][:4], before)  # demand slots untouched
+    assert pool.slot[0][13] >= 4  # (the 2-slot prefetch ring kept the newest; no demand slot was touched)
+
+
+def test_prefetch_reserved_slots() -> None:
+    """With prefetch K the demand uses the first C-K slots (``demand_C``): a prefetch's eviction stays out of them."""
+    pool = Recorded(C=6, E=16, layers=(0,), prefetch=2)
+    pool.serve(0, np.array([1, 2, 3, 4]))  # (all four demand slots)
+    assert pool.demand_C == 4
+    assert pool.slot[0][1] < 4 and pool.slot[0][2] < 4 and pool.slot[0][3] < 4 and pool.slot[0][4] < 4
+    before = pool.expert[0][:4].copy()
+    pool.prefetch(0, np.array([10, 11, 12, 13, 14], np.int64))
+    assert np.array_equal(pool.expert[0][:4], before)
+
+
+def test_prefetch_is_a_hint() -> None:
+    """A prefetch work failure doesn't stop the demand: ``_wait`` records the error and ``cut`` continues."""
+    E, C = 8, 8
+    pool = Recorded(C=C, E=E, layers=(0, 3))
+    pitch = 320
+    cp = {0: 1024, 3: 1024 + 2 * COLS * pitch}
+    dev = SimpleNamespace(act=np.zeros(4 * COLS * pitch + 1024, np.uint8))
+    dev.view = lambda name: dev.act
+    dev.flush_lines = lambda name, offsets: None
+    cuts = P.Cuts(pool, dev, cp, pitch, 4)
+    from concurrent.futures import Future
+    f: Future = Future()
+    f.set_exception(OSError("disk gone"))
+    cuts._jobs[3] = f
+    cuts._wait(3)
+    assert cuts._prefetch_error and "disk gone" in cuts._prefetch_error and 3 not in cuts._jobs
+
+
+def test_prefetch_read_x() -> None:
+    """The router input x is read from the layer's ``moe_in`` region in the layout of a packed design's S slots
+    (``packed_slots(S)``): S = 1 and 8 slots of a design of 8."""
+    from artlite.decode.protocol import interleave, packed_slots
+
+    E, C, K, off = 16, 8, 16, 128
+    pool = Recorded(C=C, E=E, layers=(0, 3))
+    dev = SimpleNamespace(act=np.zeros(off + 2 * 8 * K + 1024, np.uint8))
+    dev.view = lambda name: dev.act
+    dev.fetch = lambda name, o, n: None
+    cuts = P.Cuts(pool, dev, {0: 1024, 3: 2048}, 320, 8, moe_in={0: (off, K)}, packed=True, prefetch=2)
+    x = np.arange(8 * K, dtype=np.float32).reshape(8, K) * 0.01
+    for S in (1, 8):
+        sp = packed_slots(S)
+        dev.act[off:off + 2 * 8 * K] = 0
+        dev.act[off:off + 2 * sp * K] = interleave(x[:S], sp).view(np.uint8).reshape(-1)
+        cuts.S = S
+        got = cuts._read_x(0)
+        assert got.shape == (S, K) and np.allclose(got, x[:S].astype(np.float32), atol=0.02)  # (bf16's rounding)
+
+
+def test_prefetch_willneed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cut's lookahead hints the predicted experts' rows before it submits their pack to the pool's worker; a hint
+    failure leaves the prefetch job in place."""
+    E, C = 16, 8
+    pool = Recorded(C=C, E=E, layers=(0, 3), prefetch=2)
+    pool.img.cfg = None
+    pitch = 320
+    cp = {0: 1024, 3: 1024 + 2 * COLS * pitch}
+    off, K = 64, 16
+    dev = SimpleNamespace(act=np.zeros(off + 2 * 4 * K + 4 * COLS * pitch + 2048, np.uint8))
+    dev.view = lambda name: dev.act
+    dev.flush_lines = lambda name, offsets: None
+    dev.fetch = lambda name, o, n: None
+    seen: list[tuple[int, list[int]]] = []
+    monkeypatch.setattr(pool, "willneed", lambda L, ids: seen.append((L, np.asarray(ids).tolist())) or 0.0)
+    cuts = P.Cuts(pool, dev, cp, pitch, 4, moe_in={0: (off, K), 3: (off, K)}, prefetch=2, willneed=True)
+    x = np.zeros((1, K), np.float32); x[0, 0] = 1.0
+    from artlite.decode.protocol import interleave
+    dev.act[off:off + 2 * 4 * K] = interleave(x, 4).view(np.uint8).reshape(-1)
+    w = np.zeros((E, K), np.float32); w[2, 0] = 5; w[5, 0] = 4; w[7, 0] = 1
+    cuts._router_w[3] = w
+    cuts.S = 1
+    cuts._start_prefetch(0)
+    assert seen == [(3, [2, 5])]
+    fut = cuts._jobs.pop(3, None)
+    assert fut is not None
+    fut.result()
+
+
+def test_prewarm() -> None:
+    """Hot experts (a ranked list) fill the layer's slots at load in that order, earlier ones more recent, and are
+    packed once; other layers and unknown ids are ignored."""
+    E, C = 16, 4
+    pool = Recorded(C=C, E=E, layers=(0, 3))
+    pool.prewarm({0: [5, 3, 5, 99, 7], 3: [1]})
+    assert list(pool.expert[0]) == [5, 3, 7, -1]
+    assert [pool.slot[0][e] for e in (5, 3, 7)] == [0, 1, 2]
+    assert pool.last[0][0] > pool.last[0][1] > pool.last[0][2] and pool.last[0][3] == 0
+    assert pool.done[0][0] == 0 and [e for e, _ in pool.done[0][1]] == [5, 3, 7]
+    assert list(pool.expert[3])[:1] == [1] and pool.slot[3][1] == 0
+    assert pool.prewarmed == 4
+    pool.done.clear()
+    pool.serve(0, np.array([5, 3, 7]))
+    assert pool.done == []  # (all hot: no pack)
+
+
+def test_trace_file(tmp_path: object) -> None:
+    """A cut appends the layer's served experts to the route trace (JSONL of {layer, experts})."""
+    import json
+    E, C = 8, 8
+    pool = Recorded(C=C, E=E, layers=(0, 3))
+    pitch = 320
+    cp = {0: 1024, 3: 1024 + 2 * COLS * pitch}
+    dev = SimpleNamespace(act=np.zeros(4 * COLS * pitch + 1024, np.uint8))
+    dev.view = lambda name: dev.act
+    dev.flush_lines = lambda name, offsets: None
+    trace = str(tmp_path) + "/routes.jsonl"
+    cuts = P.Cuts(pool, dev, cp, pitch, 4, trace=trace)
+    words = dev.act.view(np.uint32)
+    U = [3, 1, 2, 6, 4, 5, 7, 0, 1]
+    items = [[(U[c], 0, 1)] for c in range(COLS)]
+    pk = packets(items, base=BASE + pool.first[3].offset, slots=4)
+    cuts.begin()
+    for c, items_c in enumerate(pk):
+        at = (cp[3] + c * pitch) // 4
+        words[at:at + len(items_c)] = items_c
+    cuts.cut(1)
+    with open(trace, encoding="utf-8") as f:
+        recs = [json.loads(line) for line in f]
+    assert len(recs) == 1 and recs[0]["layer"] == 3 and sorted(recs[0]["experts"][0]) == sorted(set(U))

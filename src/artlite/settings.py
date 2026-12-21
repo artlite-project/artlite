@@ -222,6 +222,10 @@ PLAN_SINK = _declare(
     "(set with ``ARTLITE_PLANNING``)", _text(""))
 
 # Runtime
+MOE_PREFETCH_DECOUPLE = _declare(
+    "MOE_PREFETCH_DECOUPLE", "flag", OFF, "the MoE decode's lookahead prefetch is best effort: a prefetch job that"
+    " has not started at the layer's cut is cancelled (not waited for); demand serves the layer (the prefetch hint"
+    " may be lost, never correctness)", _on_when_one)
 VERIFY_TXN = _declare(
     "VERIFY_TXN", "flag", OFF, "check every host-built transaction where it is built or loaded (``txn.verify``: "
     "AxQoS 0, valid BDs, token controllers, the shim channels' queues; the tests turn it on)", _on_when_one)

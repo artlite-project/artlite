@@ -915,6 +915,8 @@ class ModelOverlay:
         self._once_t = 0.0
         self._ran_keys.add(key)
         self.ready()
+        if (cuts := getattr(self.dev, "cuts", None)) is not None:
+            cuts.S = S  # (an expert pool's lookahead: the slots its inputs' x holds this step)
         self.dev.submit(st.tr)
         try:
             if parts is None:

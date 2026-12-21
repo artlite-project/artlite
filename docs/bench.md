@@ -47,6 +47,11 @@ largest test (`n_ctx` in the results). `backends` is `NPU` and `gpu_info` is the
 | `--no-warmup` | skip the warmup run before each test |
 | `--spec-type TYPE`, `-md FILE` | the model's drafter, as [artlite-cli](cli.md)'s (a qwen35 model's prompt chunks also write its drafter's caches) |
 | `--moe-slots N` | an MoE model's experts per layer in the weights on the NPU, as [artlite-cli](cli.md#text)'s (default: all of them where the free memory holds them, else the most it holds) |
+| `--moe-prefetch K` | with `--moe-slots`: K extra slots per layer for the experts predicted for the next MoE layer, as [artlite-cli](cli.md#text)'s |
+| `--moe-willneed` | with `--moe-prefetch`: MADV_WILLNEED the predicted experts' rows before packing |
+| `--moe-prewarm FILE` | with `--moe-slots`: a JSON `{layer: [expert ids]}` (hot experts first) |
+| `--moe-route-trace FILE` | with `--moe-slots`: append the decode routing to FILE as JSONL |
+| `--moe-io-threads N` | with `--moe-slots`: worker pack threads (default 0: half the CPUs, at most 12) |
 
 `-p`, `-n` and `-d` take llama-bench's value lists: comma-separated values or ranges `first-last`, `first-last+step`,
 `first-last*mult` (`-p 512-8192*2`). `-n 0` or `-p 0` leaves those tests out.
