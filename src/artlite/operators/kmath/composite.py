@@ -212,15 +212,14 @@ def situ_table(linear_beta: float) -> np.ndarray:
     return (((v + 0x7FFF + ((v >> 16) & 1)) >> 16) << 16).astype(np.uint32).view(np.float32)
 
 
-def situ(lanes: int = 16, *, beta: float, linear_beta: float, unroll: bool = False, inline: bool = False,
-         prec: str = "fp32") -> Fn:
+def situ(lanes: int = 16, *, beta: float, linear_beta: float, prec: str = "fp32") -> Fn:
     """situ(g, u) = b tanh(g / b) sigmoid(g) lb tanh(u / lb) (b = ``beta``, lb = ``linear_beta``: Inkling's experts'
     activation) of n fp32 values (an array function: g in place, u, n a multiple of 16), within 3e-4 of
     max(|situ|, 1) (its output rounds to bf16 in a GEMV's hold buffer: 2e-3): with s = tanh(g / 4) the gate term is
     2 s (1 + s)^2 / (1 + s^2) (sigmoid(g) = (1 + tanh(g / 2)) / 2 in the half angle: 1 + tanh(g / 2) itself cancels
     for g below -8, 1e-3 off with fp32 products of 2^-16), so b is 4; two rationals (``SITU_TANH``) and one reciprocal
-    (2 Newton steps), 30 fp32 products per 16 values; ``unroll``: the Horner steps unrolled. (Both terms as one 32-lane
-    chain: 15% more code and 2.2 KB of stack under a decode main core's collect.) ``prec`` "bf16": the same form in bf16
+    (2 Newton steps), 30 fp32 products per 16 values, out of line. (Both terms as one 32-lane chain: 15% more code and
+    2.2 KB of stack under a decode main core's collect.) ``prec`` "bf16": the same form in bf16
     arithmetic on two bf16 vectors of 32 (a vector function of g and u: ``arg`` "bfpair"; the prefill's gate / up
     epilogue, where fp32's ~33 cycles a value took 2/3 of a pass; not inlined there: the coefficients' broadcasts held
     across the pass's loop spill), within SITU_BF16 of max(|situ|, 1). ``lanes`` 64 with "bf16": as accurate in two
@@ -231,8 +230,6 @@ def situ(lanes: int = 16, *, beta: float, linear_beta: float, unroll: bool = Fal
     tag = f"{linear_beta:g}".replace(".", "p")
     c = situ_coefficients(linear_beta)
     if prec == "bf16" and lanes == 64:
-        check("unroll", unroll, (False,))
-        check("inline", inline, (False,))
         return make(f"situ64_{tag}", "composite.situ_nd.cc.jinja", inline=True, lanes=lanes, arg="bfpair",
                     ret="accum", func="situ", params={"beta": beta, "linear_beta": linear_beta, "prec": prec},
                     domain=(-1e4, 1e4), valid=(-3e38, 3e38), rel=SITU_BF16, floor=1.0,
@@ -240,8 +237,7 @@ def situ(lanes: int = 16, *, beta: float, linear_beta: float, unroll: bool = Fal
                                "c": [f"{v:.9e}f" for v in situ_table(linear_beta)], "bound": bound(None, SITU_BF16)})
     if prec == "bf16":
         check("lanes", lanes, (32,))
-        check("unroll", unroll, (False,))
-        return make(f"situ_bf16_{tag}" + ("_i" if inline else ""), "composite.situ_bf16.cc.jinja", inline=inline,
+        return make(f"situ_bf16_{tag}", "composite.situ_bf16.cc.jinja", inline=False,
                     lanes=lanes, arg="bfpair", ret="bfloat16", func="situ",
                     params={"beta": beta, "linear_beta": linear_beta, "prec": prec}, domain=(-1e4, 1e4),
                     valid=(-3e38, 3e38), rel=SITU_BF16, floor=1.0,
@@ -250,9 +246,9 @@ def situ(lanes: int = 16, *, beta: float, linear_beta: float, unroll: bool = Fal
     check("lanes", lanes, (16,))
     r = recip(lanes, domain="normal", steps=2)
     rel = 3e-4
-    return make(f"situ_{lanes}_{tag}" + ("_u" if unroll else "") + ("_i" if inline else ""), "composite.situ.cc.jinja",
-                inline=inline, deps=(r,), lanes=lanes, arg="pair", ret="float", func="situ",
-                params={"beta": beta, "linear_beta": linear_beta, "unroll": unroll}, domain=(-1e4, 1e4),
+    return make(f"situ_{lanes}_{tag}", "composite.situ.cc.jinja",
+                inline=False, deps=(r,), lanes=lanes, arg="pair", ret="float", func="situ",
+                params={"beta": beta, "linear_beta": linear_beta}, domain=(-1e4, 1e4),
                 valid=(-3e38, 3e38), rel=rel, floor=1.0,
-                variables={"N": lanes, "lb": f"{linear_beta:g}", "recip": r.name, "unroll": unroll,
+                variables={"N": lanes, "lb": f"{linear_beta:g}", "recip": r.name,
                            "c": [f"{v:.9e}f" for v in c.reshape(-1)], "bound": bound(None, rel)})

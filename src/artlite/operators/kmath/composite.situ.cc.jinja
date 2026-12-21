@@ -3,18 +3,11 @@
             const aie::vector<float, 16> x = al::fclamp(aie::load_v<16>({{ src }} + e), k[0]);
             const aie::vector<float, 16> z = al::mulff<16>(x, x);
             aie::vector<float, 16> P = aie::broadcast<float, 16>(k[4]), d = aie::broadcast<float, 16>(k[7]);
-{% if unroll %}
-{% for i in (3, 2, 1) %}
-            P = aie::add(al::mulff<16>(P, z), aie::broadcast<float, 16>(k[{{ i }}]));
-            d = aie::add(al::mulff<16>(d, z), aie::broadcast<float, 16>({{ "k[%d]" % (i + 3) if i > 1 else "1.0f" }}));
-{% endfor %}
-{% else %}
             AIE_LOOP_NO_UNROLL
             for (int i = 3; i > 0; i--) {  // (Horner: P's k[3] .. k[1], Q's k[6], k[5], then 1)
                 P = aie::add(al::mulff<16>(P, z), aie::broadcast<float, 16>(k[i]));
                 d = aie::add(al::mulff<16>(d, z), aie::broadcast<float, 16>(i > 1 ? k[i + 3] : 1.0f));
             }
-{% endif %}
             const aie::vector<float, 16> n = al::mulff<16>(x, P);
 {% endmacro %}
 // situ(g, u) = 4 tanh(g / 4) sigmoid(g) lb tanh(u / lb) (lb = {{ lb }}: Inkling's experts' activation, kmath.situ) of n fp32

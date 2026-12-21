@@ -36,59 +36,55 @@ _BELOW_ACC = {
     ("clamp", "clamp"): "x below -64.5 (masked lanes too, finite): v = 128, f in [-1/2, 1/2] (~2^-64).",
     ("bounded", "none"): "x below -64.5 down to A = -2^15 (masked lanes as -16384): v = 128, f the residual (|2^x| < "
                          "2^-49, its sign not kept).",
-    ("none", "none"): "A below 128.5 is the caller's to prevent.",
 }
 
 
-def exp2_chord(lanes: int, *, prec: str, below: str, above: str, shift: int, inline: bool) -> Fn:
+def exp2_chord(lanes: int, *, prec: str, below: str, above: str, inline: bool) -> Fn:
     """The bias-0 form: x an fp32 accumulator, through vexp2 (``exp2``'s arguments)."""
     check("prec", prec, ("chord", "chord2"))
     check("below", below, ("clamp",))
     check("above", above, ("none",))
-    check("shift", shift, (0,))
     two = prec == "chord2"
     rel = 1.2e-2 if two else 6.2e-2
     wider = "2.0% for |x| <= 4, 3.6% for |x| <= 8" if two else "7.9% for |x| <= 8"
     local = f"exp2_{prec}_{lanes}" + ("_i" if inline else "")
     return make(local, "exponent.chord.cc.jinja", inline=inline, lanes=lanes, arg="accum",
                 ret="accum" if two else "bfloat16", func="exp2",
-                params={"bias": 0, "prec": prec, "below": below, "above": above, "shift": shift}, domain=(-2.0, 2.0),
+                params={"bias": 0, "prec": prec, "below": below, "above": above}, domain=(-2.0, 2.0),
                 valid=(-120.0, 120.0), rel=rel,
                 variables={"N": lanes, "two": two, "c": CHORD2_C, "scale": CHORD2_SCALE if two else 1,
                            "bound": bound(None, rel), "wider": wider})
 
 
-def exp2_f32(lanes: int, *, prec: str, below: str, above: str, shift: int, inline: bool) -> Fn:
+def exp2_f32(lanes: int, *, prec: str, below: str, above: str, inline: bool) -> Fn:
     """The bias-None form: x an fp32 vector (``exp2``'s arguments)."""
     check("prec", prec, ("bf16", "fp32"))
     check("below", below, ("clamp", "zero", "int") if prec == "bf16" else ("clamp",))
     check("above", above, ("none",))
-    check("shift", shift, (0,))
     fp32 = prec == "fp32"
     ulp, rel = (None, 6.6e-6) if fp32 else (0.4, None)
     local = f"exp2_v{lanes}" + ("_fp32" if fp32 else "") + ("" if below == "clamp" else f"_{below}")
     local += "_i" if inline else ""
     return make(local, "exponent.f32.cc.jinja", inline=inline, lanes=lanes, arg="float", ret="float", func="exp2",
-                params={"bias": None, "prec": prec, "below": below, "above": above, "shift": shift},
+                params={"bias": None, "prec": prec, "below": below, "above": above},
                 domain=(-126.0, 127.5), valid=(-2.0 ** 22 if below == "int" else -np.inf, 127.5), ulp=ulp, rel=rel,
                 variables={"N": lanes, "fp32": fp32, "below": below, "below_doc": _BELOW_F32[below],
                            "bound": bound(ulp, rel), "poly": [repr(float(c)) for c in EXP2_P5], "cubic": CUBIC})
 
 
-def exp2_acc(lanes: int, *, prec: str, below: str, above: str, shift: int, inline: bool) -> Fn:
+def exp2_acc(lanes: int, *, prec: str, below: str, above: str, inline: bool) -> Fn:
     """The bias-192 form: A = x + 192 an fp32 accumulator (``exp2``'s arguments); ``parts``: ``reduce``, ``poly``."""
     check("prec", prec, ("bf16", "quad"))
-    check("below", below, ("clamp", "bounded", "none"))
+    check("below", below, ("clamp", "bounded"))
     check("above", above, ("none", "clamp"))
-    check("shift", shift, (0, 64))
     quad = prec == "quad"
-    local = f"exp2_a{lanes}" + {"clamp": "", "bounded": "_bounded", "none": "_unclamped"}[below]
-    local += ("_sat" if above == "clamp" else "") + (f"_s{shift}" if shift else "") + ("_q" if quad else "")
-    variables = {"N": lanes, "below": below, "above": above, "shift": shift, "c": ACC_Q if quad else ACC_C, "quad": quad}
+    local = f"exp2_a{lanes}" + {"clamp": "", "bounded": "_bounded"}[below]
+    local += ("_sat" if above == "clamp" else "") + ("_q" if quad else "")
+    variables = {"N": lanes, "below": below, "above": above, "c": ACC_Q if quad else ACC_C, "quad": quad}
     below_doc = _BELOW_ACC.get((below, above)) or _BELOW_ACC[below, "none"].replace("-inf included", "finite")
     # (arguments the result is defined for: the residual forms make a NaN of an infinite one)
-    lo = {"clamp": -np.inf if above == "none" else -2.0 ** 100, "bounded": -2.0 ** 15, "none": 128.5}[below]
-    poly = f"exp2_a{lanes}_poly" + (f"_s{shift}" if shift else "") + ("_q" if quad else "")
+    lo = {"clamp": -np.inf if above == "none" else -2.0 ** 100, "bounded": -2.0 ** 15}[below]
+    poly = f"exp2_a{lanes}_poly" + ("_q" if quad else "")
     parts = {  # (the same for the inlined whole)
         "reduce": make(local + "_reduce", "exponent.acc_reduce.cc.jinja", variables={**variables, "whole": local},
                        inline=True, lanes=lanes, arg="accum", ret=""),
@@ -98,14 +94,14 @@ def exp2_acc(lanes: int, *, prec: str, below: str, above: str, shift: int, inlin
     }
     return make(local + ("_i" if inline else ""), "exponent.acc.cc.jinja", inline=inline, lanes=lanes, arg="accum",
                 ret="accum", func="exp2",
-                params={"bias": 192, "prec": prec, "below": below, "above": above, "shift": shift},
+                params={"bias": 192, "prec": prec, "below": below, "above": above},
                 domain=(128.5, 255.5), valid=(lo, 2.0 ** 100 if above == "clamp" else 255.5), ulp=0.6 if quad else 0.26,
                 parts=parts, variables={**variables, "bound": bound(0.6 if quad else 0.26, None), "below_doc": below_doc,
                            "above_doc": " x from 63.5 on: v = 255, f = 1/2 (~2^63)." if above == "clamp" else ""})
 
 
 def exp2(lanes: int, *, bias: int | None = None, prec: str = "bf16", below: str = "clamp", above: str = "none",
-         shift: int = 0, inline: bool = False) -> Fn:
+         inline: bool = False) -> Fn:
     """2^x of ``lanes`` lanes.
 
     ``bias=0``: x an fp32 accumulator, through vexp2 (the LUT: x truncated to bf16), coarse: ``prec`` "chord" (one
@@ -119,12 +115,11 @@ def exp2(lanes: int, *, bias: int | None = None, prec: str = "bf16", below: str 
     ``bias=192``: A = x + 192 an fp32 accumulator -> an fp32 accumulator, bf16-level, x in [-63.5, 63.5) (vexp2 builds
     2^round(x): no fp32 vector arithmetic, pipelines); ``prec`` "bf16" (a cubic of the fraction: 0.26 bf16 ULP) or
     "quad" (a quadratic: 0.53 ULP, two vector products and a rounding fewer: a softmax's P, rounded to bfp16 after);
-    ``below``: "clamp" (x below -63.5, masked lanes too: ~2^-63),
-    "bounded" (A >= -2^15, masked lanes as -16384: |2^x| < 2^-49 below, its sign not kept; one bf16 max less) or
-    "none" (the caller keeps A >= 128.5); ``above``: "none" (the caller keeps A < 255.5) or "clamp" (saturates at
-    ~2^63); ``shift`` 64: 2^(x + 64) (a softmax's scale cancels; one constant register less). Its ``parts``:
+    ``below``: "clamp" (x below -63.5, masked lanes too: ~2^-63) or
+    "bounded" (A >= -2^15, masked lanes as -16384: |2^x| < 2^-49 below, its sign not kept; one bf16 max less);
+    ``above``: "none" (the caller keeps A < 255.5) or "clamp" (saturates at ~2^63). Its ``parts``:
     ``reduce`` (A -> P, f) and ``poly`` (P, f -> 2^x), for a caller that stores P and f between two loops."""
     check("lanes", lanes, LANES)
     check("bias", bias, (None, 0, 192))
     variant = {0: exp2_chord, None: exp2_f32, 192: exp2_acc}[bias]
-    return variant(lanes, prec=prec, below=below, above=above, shift=shift, inline=inline)
+    return variant(lanes, prec=prec, below=below, above=above, inline=inline)

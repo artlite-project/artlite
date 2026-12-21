@@ -133,27 +133,26 @@ def _exp2_acc_reduce(a: np.ndarray, below: str, above: str) -> tuple[np.ndarray,
         f = bf16(mac(a, v, -1.0))
         if above == "clamp":
             f = np.clip(f, np.float32(-0.5), np.float32(0.5))
-        if below != "none":
-            v = np.maximum(v, np.float32(128))
+        v = np.maximum(v, np.float32(128))
         if above == "clamp":
             v = np.minimum(v, np.float32(255))
     return _f32(np.exp2(v.astype(np.float64) - 128)), f  # (a non-negative integer power: vexp2 exact)
 
 
-def _exp2_acc_poly(p: np.ndarray, f: np.ndarray, shift: int, prec: str) -> np.ndarray:
-    """Its second step (``poly``): P, f -> 2^y (2^(y + 64) for ``shift`` 64), an fp32 accumulator's value."""
-    k1, k2, k3 = (np.float64(bf16(np.float32(c * 2.0 ** (shift - 64)))) for c in (*kmath.ACC_Q, 0.0)) if prec == "quad" \
-        else (np.float64(bf16(np.float32(c * 2.0 ** (shift - 64)))) for c in kmath.ACC_C)
+def _exp2_acc_poly(p: np.ndarray, f: np.ndarray, prec: str) -> np.ndarray:
+    """Its second step (``poly``): P, f -> 2^y, an fp32 accumulator's value."""
+    k1, k2, k3 = (np.float64(bf16(np.float32(c * 2.0 ** -64))) for c in (*kmath.ACC_Q, 0.0)) if prec == "quad" \
+        else (np.float64(bf16(np.float32(c * 2.0 ** -64))) for c in kmath.ACC_C)
     pf = bf16(mul(p, f))
     pf2 = bf16(mul(pf, f))
     if prec == "quad":
-        return mac(mac(mul(p, 2.0 ** (shift - 64)), pf, k1), pf2, k2)
+        return mac(mac(mul(p, 2.0 ** -64), pf, k1), pf2, k2)
     hi = bf16(mac(mul(f, k3), k2, 1.0))
-    return mac(mac(mul(p, 2.0 ** (shift - 64)), pf, k1), pf2, hi)
+    return mac(mac(mul(p, 2.0 ** -64), pf, k1), pf2, hi)
 
 
-def _exp2_acc(a: np.ndarray, below: str, above: str, shift: int, prec: str = "bf16") -> np.ndarray:
-    return _exp2_acc_poly(*_exp2_acc_reduce(a, below, above), shift, prec)
+def _exp2_acc(a: np.ndarray, below: str, above: str, prec: str = "bf16") -> np.ndarray:
+    return _exp2_acc_poly(*_exp2_acc_reduce(a, below, above), prec)
 
 
 def softmax_passes(e192: kmath.Fn, a: np.ndarray, *, lsum: bool = False, lo: bool = False) -> dict[str, np.ndarray]:
@@ -163,7 +162,7 @@ def softmax_passes(e192: kmath.Fn, a: np.ndarray, *, lsum: bool = False, lo: boo
     hi is exact), ``l`` (``lsum``) the sums of each record's P over the steps [2, 32] (the accumulators' adder, in step
     order), ``below209``: every bf16(A) < 209 (pass 1's ``track``)."""
     p = e192.params
-    r = _exp2_acc_poly(*_exp2_acc_reduce(a, p["below"], p["above"]), p["shift"], p["prec"])
+    r = _exp2_acc_poly(*_exp2_acc_reduce(a, p["below"], p["above"]), p["prec"])
     t = r.shape[0]
     x = r.reshape(t, 8, 8)
     hi = bfp16.block_bytes(x)
@@ -530,7 +529,7 @@ def emulate(fn: kmath.Fn, x: np.ndarray) -> np.ndarray:
             if p["prec"] == "chord":
                 return vexp2(a)
             return mac(mul(vexp2(a), kmath.CHORD2_C[0]), vexp2(add(a, 0.5)), kmath.CHORD2_C[1])
-        return _exp2_acc(x, p["below"], p["above"], p["shift"], p["prec"])
+        return _exp2_acc(x, p["below"], p["above"], p["prec"])
     if fn.func == "recip":
         return _recip(x, p["domain"], p["steps"])
     if fn.func == "exp":
@@ -569,22 +568,21 @@ def exact(fn: kmath.Fn, x: np.ndarray) -> np.ndarray:
     if fn.func == "exp2":
         p = fn.params
         scale = kmath.CHORD2_SCALE if p["prec"] == "chord2" else 1.0
-        return scale * np.exp2(x - (p["bias"] or 0) + p["shift"])
+        return scale * np.exp2(x - (p["bias"] or 0))
     if fn.func in funcs:
         return funcs[fn.func]()
     raise ValueError(f"{fn.name}: no exact function")
 
 
-def rotate(x: np.ndarray, w: np.ndarray, T: np.ndarray, partner: np.ndarray, *, f32: bool = True) -> np.ndarray:
+def rotate(x: np.ndarray, w: np.ndarray, T: np.ndarray, partner: np.ndarray) -> np.ndarray:
     """``kmath.rotate`` on groups (G, 128, 4) of x (bf16 values) times w' (G, 128; bf16): u = x w' exactly, its bf16
-    copy, then per round u[c] = mac(u[c], T[r][c], copy[partner[r][c]]) (``f32``; else the copy itself is the state:
-    mac(copy[c], ...)) and the copy re-rounded; T (G, rounds, 128) bf16 values, partner (G, rounds, 128). Returns u
-    (fp32), or the last copy."""
+    copy, then per round u[c] = mac(u[c], T[r][c], copy[partner[r][c]]) and the copy re-rounded; T (G, rounds, 128)
+    bf16 values, partner (G, rounds, 128). Returns u (fp32)."""
     u = mul(x, np.asarray(w)[..., None])
     b = bf16(u)
     gi = np.arange(x.shape[0])[:, None]
     for r in range(T.shape[1]):
         p = b[gi, partner[:, r]]
-        u = mac(u if f32 else b, T[:, r, :, None], p)
+        u = mac(u, T[:, r, :, None], p)
         b = bf16(u)
-    return u if f32 else b
+    return u

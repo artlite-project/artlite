@@ -7,7 +7,7 @@ MAC, the copy of the round's result written into the other of two bf16 buffers (
 [4] bf16 twice in 64 bytes, 2 KB a group).
 
 The coefficients of a group as the NPU reads them (``coefs``): per round [T: 128 bf16 | partner: 128 u8] (384 B), 8
-rounds 3 KB; the caller initializes u = x w' (fp32) and its bf16 copy in b0 (``copy_layout``), and reads u after the call
+rounds 3 KB; the caller initializes u = x w' (fp32) and its bf16 copy in b0, and reads u after the call
 (the rounds' storage order: ``TanForm.chan``).
 
 Schedule (measure_ii, a round of one group): II 17 per 16 channels, 179 cycles a round, ~1550 per group of 8 rounds
@@ -29,23 +29,17 @@ from .fn import Fn, make
 
 GROUP = 128  # channels of a rotation group
 ROUND_BYTES = 3 * GROUP  # a round's coefficients: T bf16, then the partners u8
-LANES4 = 4  # lanes per channel
 
 
-def rotate(rounds: int = 8, *, groups: int = 1, f32: bool = True, cstride: int = 0, inline: bool = False) -> Fn:
-    """The ``rounds`` rounds of ``groups`` groups at once (module docstring): a function ``([u,] ga0, gb0, ga1, gb1, b0,
-    b1, coef)``: ``f32``: u fp32 [group][128][4] the state (b0, b1 its bf16 copies), else the state is the bf16 copy
-    itself (b0 at entry; KL 6.1e-4 against 1.6e-4: paro's research); ga0 = gb0 = b0 and ga1 = gb1 = b1 the copies
-    again (each copy's gather bases: llvm-aie's memory operands, the template's comment); the coefficients of group g at
-    coef + ``cstride`` g (default: rounds x 384 B, the groups' back to back). The result: u (f32), or the last round's
-    copy (b0 for an even count of rounds, else b1)."""
-    if rounds < 1 or groups < 1:
-        raise ValueError(f"kmath: rotate rounds = {rounds}, groups = {groups}")
-    cs = cstride or rounds * ROUND_BYTES
-    return make(f"rot_r{rounds}_g{groups}_{'f32' if f32 else 'bf16'}_c{cs}" + ("_i" if inline else ""),
-                "rotate.rounds.cc.jinja", inline=inline, lanes=32, arg="ptr", ret="ptr", func="rotate",
-                params={"rounds": rounds, "groups": groups, "f32": f32, "cstride": cs},
-                variables={"rounds": rounds, "RB": ROUND_BYTES, "groups": groups, "f32": f32, "cstride": cs})
+def rotate(rounds: int) -> Fn:
+    """The ``rounds`` rounds of a group (module docstring), out of line: a function ``(u, ga0, gb0, ga1, gb1, b0, b1,
+    coef)``: u fp32 [128][4] the state (b0, b1 its bf16 copies); ga0 = gb0 = b0 and ga1 = gb1 = b1 the copies again
+    (each copy's gather bases: llvm-aie's memory operands, the template's comment); the coefficients ``coefs``. The
+    result in u."""
+    if rounds < 1:
+        raise ValueError(f"kmath: rotate rounds = {rounds}")
+    return make(f"rot_r{rounds}", "rotate.rounds.cc.jinja", inline=False, lanes=32, arg="ptr", ret="ptr",
+                func="rotate", params={"rounds": rounds}, variables={"rounds": rounds, "RB": ROUND_BYTES})
 
 
 def coefs(T: np.ndarray, partner: np.ndarray) -> np.ndarray:
@@ -56,8 +50,3 @@ def coefs(T: np.ndarray, partner: np.ndarray) -> np.ndarray:
     out[:, 2 * GROUP:] = np.asarray(partner, np.uint8)
     return out.reshape(-1)
 
-
-def copy_layout(u: np.ndarray) -> np.ndarray:
-    """A group's values (128, 4) -> its copy as the kernel's buffers hold it (32 groups of 4 channels, each twice)."""
-    v = np.asarray(u).reshape(GROUP // 4, 1, 16)
-    return np.concatenate([v, v], axis=1).reshape(-1)

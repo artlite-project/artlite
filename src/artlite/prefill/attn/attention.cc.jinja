@@ -54,8 +54,8 @@ namespace {
 }
 
 // 2^(v - 128) 2^f of 32 lanes (``vf``): P = vexp2(v - 128) = 2^(v - 128) exactly (vexp2 is exact at non-negative
-// integers), 2^f = 1 + c1 f + f^2 (c2 + c3 f) in bf16 products, one rounding at the end (km.exp2(bias=192, shift=64)'s
-// steps from its reduction on: 0.26 bf16 ULP)
+// integers), 2^f = 1 + c1 f + f^2 (c2 + c3 f) in bf16 products, one rounding at the end (km.exp2(bias=192)'s steps
+// from its reduction on without its 2^-64: 0.26 bf16 ULP)
 [[clang::always_inline]] inline aie::accum<accfloat, 32> {{ p }}_e2(aie::vector<bfloat16, 32> v, aie::vector<bfloat16, 32> f)
 {
     const aie::vector<bfloat16, 32> one = aie::broadcast<bfloat16, 32>(1.0f);

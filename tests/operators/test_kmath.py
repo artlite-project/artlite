@@ -21,16 +21,13 @@ CASES = {  # id: the function and its arguments
     "exp2-int": ("exp2", {"lanes": 32, "below": "int"}),
     "exp2-fp32": ("exp2", {"lanes": 16, "prec": "fp32"}),
     "exp2-b192": ("exp2", {"lanes": 32, "bias": 192}),
-    "exp2-b192-unclamped": ("exp2", {"lanes": 32, "bias": 192, "below": "none"}),
     "exp2-b192-sat": ("exp2", {"lanes": 32, "bias": 192, "above": "clamp"}),
     "exp2-b192-bounded": ("exp2", {"lanes": 32, "bias": 192, "below": "bounded"}),
-    "exp2-b192-s64": ("exp2", {"lanes": 32, "bias": 192, "shift": 64}),
     "exp2-b192-quad": ("exp2", {"lanes": 32, "bias": 192, "below": "bounded", "prec": "quad"}),
     "exp2-chord": ("exp2", {"lanes": 32, "bias": 0, "prec": "chord"}),
     "exp2-chord2": ("exp2", {"lanes": 32, "bias": 0, "prec": "chord2"}),
     "recip-n2": ("recip", {"lanes": 32, "unroll": True}),
-    "recip-n3": ("recip", {"lanes": 16, "steps": 3, "inline": False}),
-    "recip-normal": ("recip", {"lanes": 16, "domain": "normal", "steps": 3, "inline": False}),
+    "recip-normal": ("recip", {"lanes": 16, "domain": "normal"}),
     "recip-inv": ("recip", {"lanes": 16, "steps": 0, "inline": False}),
     "expneg": ("expneg", {"lanes": 16}),
     "expm1": ("expm1", {"lanes": 16}),
@@ -51,7 +48,6 @@ CASES = {  # id: the function and its arguments
     "act-gelu_erf": ("act", {"table": "gelu_erf"}),
     "silu_tanh": ("silu_tanh", {}),
     "situ": ("situ", {"lanes": 16, "beta": 4.0, "linear_beta": 25.0}),
-    "situ-u": ("situ", {"lanes": 16, "beta": 4.0, "linear_beta": 25.0, "unroll": True}),
     "situ-bf16": ("situ", {"lanes": 32, "beta": 4.0, "linear_beta": 25.0, "prec": "bf16"}),
     "situ-bf16-64": ("situ", {"lanes": 64, "beta": 4.0, "linear_beta": 25.0, "prec": "bf16"}),
 }
@@ -88,8 +84,8 @@ def _contracts() -> list[kmath.Fn]:
         fns += [kmath.exp2(lanes, prec="bf16", below=b, inline=inline) for b in ("clamp", "zero", "int")]
         fns += [kmath.exp2(lanes, prec="fp32", inline=inline), kmath.silu(lanes, inline=inline)]
         fns += [kmath.exp2(lanes, bias=0, prec=p, inline=inline) for p in ("chord", "chord2")]
-        fns += [kmath.recip(lanes, domain=d, steps=n, unroll=u, inline=inline)
-                for d, n, u in itertools.product(("unit", "normal"), (2, 3), (False, True))]
+        fns += [kmath.recip(lanes, domain=d, unroll=u, inline=inline)
+                for d, u in itertools.product(("unit", "normal"), (False, True))]
         fns += [kmath.recip(lanes, steps=0, inline=inline)]
         fns += [f(lanes, inline=inline) for f in (kmath.expneg, kmath.expm1, kmath.softplus, kmath.sigmoid, kmath.exp,
                                                   kmath.tanh)]
@@ -99,16 +95,15 @@ def _contracts() -> list[kmath.Fn]:
         fns += [kmath.sigmoid(lanes, recip_fn=kmath.recip(lanes), inline=inline),
                 kmath.silu(lanes, exp_fn=kmath.exp2(lanes, below="zero"), inline=inline),
                 kmath.expm1(lanes, exp_fn=kmath.exp2(lanes, inline=True), inline=inline)]
-        fns += [kmath.exp2(lanes, bias=192, below=b, above=a, shift=s, inline=inline)
-                for b, a, s in itertools.product(("clamp", "bounded", "none"), ("none", "clamp"), (0, 64))]
+        fns += [kmath.exp2(lanes, bias=192, below=b, above=a, inline=inline)
+                for b, a in itertools.product(("clamp", "bounded"), ("none", "clamp"))]
     for t in kmath.TABLES.values():
         fns += [kmath.act(t), kmath.act(t, f32=True)] + [kmath.table_pass(t, table_arg=a, walk=w)
                                                           for a, w in itertools.product((False, True), ((1, 32), (1, 64), (2, 128)))]
         fns += [kmath.act(t, table_arg=True, walk=(2, 128))]
     fns += [kmath.act_vec(t, table_arg=a, inline=i)
             for t, a, i in itertools.product((kmath.SIGMOID, kmath.SILU), (False, True), (False, True))]
-    fns += [kmath.situ(beta=4.0, linear_beta=25.0, unroll=u, inline=i) for u, i in itertools.product((False, True), (False, True))]
-    fns += [kmath.situ(32, beta=4.0, linear_beta=25.0, prec="bf16", inline=i) for i in (False, True)]
+    fns += [kmath.situ(beta=4.0, linear_beta=25.0), kmath.situ(32, beta=4.0, linear_beta=25.0, prec="bf16")]
     fns += [kmath.situ(64, beta=4.0, linear_beta=25.0, prec="bf16")]
     return fns + [kmath.table_pass(kmath.SILU, table_arg=True, n=640), kmath.silu_tanh(walk=(2, 128)),
                   kmath.act(kmath.SILU, table_arg=True, n=640, scale=2, clamp=16.0, walk=(10, 640))]
@@ -124,7 +119,8 @@ def test_kmath_sources() -> None:
             assert f.name in ks.names, f.name
             assert names.setdefault(f.name, f.src) == f.src, f"{f.name}: two definitions"
     for bad in ({"lanes": 8}, {"lanes": 32, "prec": "fp32", "below": "zero"}, {"lanes": 32, "bias": 128},
-                {"lanes": 32, "shift": 64}, {"lanes": 32, "bias": 192, "prec": "fp32"}, {"lanes": 32, "above": "clamp"},
+                {"lanes": 32, "bias": 192, "below": "none"}, {"lanes": 32, "bias": 192, "prec": "fp32"},
+                {"lanes": 32, "above": "clamp"},
                 {"lanes": 32, "bias": 0}, {"lanes": 32, "bias": 0, "prec": "chord", "below": "zero"}):
         with pytest.raises(ValueError):
             kmath.exp2(**bad)
@@ -304,7 +300,6 @@ SOFTMAX = {  # id: the exp2 of bias 192's arguments, the passes' (SoftmaxOperato
     "split-track-lo": ({"below": "bounded"}, {"track": True, "lsum": True, "lo": True}),
     "split-quad": ({"below": "bounded", "prec": "quad"}, {}),
     "split-clamp-lsum": ({}, {"lsum": True}),
-    "inplace-unclamped": ({"below": "none"}, {"layout": "inplace", "lsum": True}),
 }
 
 
@@ -320,12 +315,11 @@ def test_kmath_softmax(case: str) -> None:
     n, steps = 1024, 1024 // 64
     op = SoftmaxOperator(size=n, e192=e192, **kw).compile()
     rng = np.random.default_rng(3)
-    floor = -63.0 if e_kw.get("below") == "none" else -64.0  # ("none": A >= 128.5 is the caller's)
-    masked = {"bounded": -16384.0, "none": None}.get(e_kw.get("below"), -1e30)
+    masked = -16384.0 if e_kw.get("below") == "bounded" else -1e30
     for run in range(3):
-        y = rng.uniform(floor, 0.0, (steps, 2, 32)).astype(np.float32)
+        y = rng.uniform(-64.0, 0.0, (steps, 2, 32)).astype(np.float32)
         y[rng.random(y.shape) < 0.05] = 0.0
-        if masked is not None and run >= 1:
+        if run >= 1:
             y[rng.random(y.shape) < 0.1] = masked
         if run == 2:
             y[0, 0, :4] = rng.uniform(18.0, 20.0, 4)
@@ -357,8 +351,7 @@ def test_kmath_softmax(case: str) -> None:
             assert rel.max() <= 2.0 ** -7, f"run {run}: l error {rel.max():.3g}"
 
 
-@pytest.mark.parametrize("f32", [True, False], ids=["f32", "bf16"])
-def test_kmath_rotate(f32: bool) -> None:
+def test_kmath_rotate() -> None:
     """``kmath.rotate`` on the NPU against its model (``kmath_sim.rotate``) bit for bit, on the tan form of Qwen3-0.6B-PARO's
     rotations (random rotations without the checkpoint), and the model against the exact transform (fp64)."""
     from artlite.model_config import checkpoint
@@ -366,7 +359,7 @@ def test_kmath_rotate(f32: bool) -> None:
     from artlite.paro import Rotation
 
     rng = np.random.default_rng(0)
-    G, calls = 4, 2
+    calls = 8
     try:
         from artlite.hf_model import HfModel
 
@@ -375,23 +368,22 @@ def test_kmath_rotate(f32: bool) -> None:
         pairs = np.stack([np.concatenate([rng.permutation(128) for _ in range(24)]) for _ in range(8)])
         rot = Rotation(rng.uniform(-3, 3, (8, 3072 // 2)), pairs, rng.uniform(-2, 2, 3072), 128)
     tf = rot.tan_form()
-    n = G * calls
+    n = calls
     T = tf.T.reshape(8, -1, 128)[:, :n].transpose(1, 0, 2)  # (groups, rounds, 128)
     part = tf.partner.reshape(8, -1, 128)[:, :n].transpose(1, 0, 2)
     x = kmath_sim.bf16(rng.standard_normal((n, 128, 4)) * np.exp(rng.standard_normal((n, 1, 4))))
     w = kmath_sim.bf16(rng.uniform(0.5, 2.0, (n, 128)))
     Tb = kmath_sim.bf16(T)
-    op = RotOperator(groups=G, calls=calls, f32=f32)
+    op = RotOperator(calls=calls)
     inp = np.zeros((calls, op.group_ints), np.int32)
     for c in range(calls):
-        g = slice(G * c, G * (c + 1))
-        parts = [x[g].astype(bfloat16).view(np.uint8).reshape(-1), w[g].astype(bfloat16).view(np.uint8).reshape(-1),
-                 np.concatenate([coefs(T[i], part[i]) for i in range(G * c, G * (c + 1))])]
+        parts = [x[c].astype(bfloat16).view(np.uint8).reshape(-1), w[c].astype(bfloat16).view(np.uint8).reshape(-1),
+                 coefs(T[c], part[c])]
         b = np.concatenate(parts)
         inp[c].view(np.uint8)[:b.size] = b
     out = op.compile().run(inp.reshape(-1)).reshape(calls, op.group_ints)
-    got = out[:, :G * 512].view(np.float32).reshape(n, 128, 4)
-    want = kmath_sim.rotate(x, w, Tb, part, f32=f32)
+    got = out[:, :512].view(np.float32).reshape(n, 128, 4)
+    want = kmath_sim.rotate(x, w, Tb, part)
     assert np.array_equal(got.view(np.uint32), np.asarray(want, np.float32).view(np.uint32)), np.argwhere(got != want)[:4]
     # (against the exact rounds of the same inputs: fp64 on x w')
     exact = x.astype(np.float64) * w[..., None]
@@ -399,4 +391,4 @@ def test_kmath_rotate(f32: bool) -> None:
     for r in range(8):
         exact = exact + T[:, r, :, None] * exact[gi, part[:, r]]
     err = np.sqrt(((got - exact) ** 2).mean() / (exact ** 2).mean())
-    assert err < (2e-3 if f32 else 6e-3), err
+    assert err < 2e-3, err
