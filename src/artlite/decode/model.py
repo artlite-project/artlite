@@ -1,5 +1,6 @@
 """The host side every model's decode overlay shares (``ModelOverlay``; the attention models' skeleton:
-``decode.attn_overlay``; qwen35's: ``qwen35.overlay``): the weight image's buffer (a ``WeightBuffer``'s adopted, or packed at ``load``), the buffers'
+``decode.attn_overlay``; the head_dim-256 gated attention's,
+qwen35's and Spark-X's: ``decode.attn256_overlay``): the weight image's buffer (a ``WeightBuffer``'s adopted, or packed at ``load``), the buffers'
 layout (``_take``), the residual-slice objects (F_LOADR), the phases' K-group input regions (``InputRegion``) and their
 metadata objects, a K group's input fills, the drains of a column's outputs into a phase's x and of the LM head's into
 LOGITS, a column-major image's weight runs, the transaction of a step per slot count, first layer and pattern of

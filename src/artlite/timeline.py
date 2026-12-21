@@ -15,7 +15,7 @@ at every ``sync``, for the vision overlay after every op (``Seq.op``), for the D
 ``Dispatch`` (``gemm`` / ``attn`` / ``vattn`` / ``conv``). A segment is named by the code that starts it, found on the
 stack: the innermost caller outside the sequencer's own modules, with its first argument that is a string or a
 (layer, name) phase, and for a decode sync the count of syncs so far in that call (``MoeTransfers.build#2``,
-``QwenOverlay._phase(gdn_out)#0``); for an op, that caller (a lambda's: the function that made it) with its string
+``Attn256Overlay._phase(gdn_out)#0``); for an op, that caller (a lambda's: the function that made it) with its string
 argument and the op kind (``gemm(l.l2.v):gemm``), and a DiT op's shape, as one loop may issue all of a step's ops
 (``_program:gemm 3072x9216``: a GEMM's K x N; a convolution's channels, kernel and level). A decode phase's sync waits
 for its producers before its own inputs and outputs are issued, so a segment named after a phase holds that phase's

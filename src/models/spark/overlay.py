@@ -1,7 +1,7 @@
 """A Spark-X model on the decode overlay of 8 slots (``spark/decode.py``): buffers, the transaction of a step of S <= 8
 token slots, the step.
 
-``SparkOverlay`` lays out the weight image (``image.SparkImage``, packed at ``load``), the norm weights (NORM:
+``SparkOverlay`` (over ``decode.attn256_overlay``, shared with qwen35's) lays out the weight image (``image.SparkImage``, packed at ``load``), the norm weights (NORM:
 contiguous bf16; a region-major image's phases read them as overlapping A objects, a column-major one's phases read them
 from separate data regions), every phase's input (ACT: per K group [metadata object | x slot-interleaved],
 ``decode.protocol``; a producer drains its outputs straight into its consumer's x), the residual-slice objects
@@ -33,17 +33,15 @@ sequence's cache, its rows drained into the sequence's slots of attn_out's stage
 sequences"), and every slot's logits are those of a step of one of its sequence, bit for bit.
 """
 
-import dataclasses
-
 import numpy as np
 from ml_dtypes import bfloat16
 
-from artlite import txn
 from artlite.decode import attn256 as attn
 from artlite.decode import phases as mp
 from artlite.decode.attn256 import F_ATT, KIND_FULL, KIND_SWA, M_KIND, M_WREC
-from artlite.decode.attn256_steps import AttentionSteps, AttnStep, pass_subs
-from artlite.decode.model import CacheRows, ModelOverlay, Snapshot, StepKey, paged_formats
+from artlite.decode.attn256_overlay import Attn256Overlay
+from artlite.decode.attn256_steps import AttentionSteps, AttnStep
+from artlite.decode.model import Snapshot, paged_formats
 from artlite.decode.protocol import (
     F_EMITR,
     F_GU,
@@ -78,7 +76,7 @@ def ring_groups(window: int) -> int:
     return (window + CHUNK) // attn.POS_PER_GROUP + 2
 
 
-class SparkOverlay(ModelOverlay):
+class SparkOverlay(Attn256Overlay):
     """A Spark-X GGUF model on the decode overlay of 8 slots. ``layers``: the layers to run (default: all; tests run
     slices), ``vocab``: LM rows (default: the vocabulary), ``max_positions``: the full layers' caches' capacity,
     ``weights``: the image's buffer allocated ahead (its image's layers and vocabulary), ``formats``, ``gu``: tile
@@ -87,7 +85,7 @@ class SparkOverlay(ModelOverlay):
     (``ModelOverlay``'s), ``sequences``: the sequences whose caches the device holds (``ModelOverlay.select``)."""
 
     CONFIG, IMAGE = SparkConfig, SparkImage
-    NORMED = frozenset(NORMS)
+    NORMS, NORMED = NORMS, frozenset(NORMS)
     AHEAD, AHEAD_PREPARED = True, False
     SEQ = ("KV",)
 
@@ -164,39 +162,12 @@ class SparkOverlay(ModelOverlay):
                 self.norm_off[(L, name)] = take("NORM", nw)
         self.norm_off[(-1, "output_norm")] = take("NORM", nw)
         self.fatt, self.fatt2, self.rawkv, self.kv_off, self.ring_off = {}, {}, {}, {}, {}
-        for L in self.layers:  # ([column][F_ATT], then [column][q objects SLOTS]; the second buffer's F_ATT; the raw K / V
-            # objects; the caches)
-            self.fatt[L] = take("ACT", COLS * (ash.u + self.SLOTS) * XB)
-            self.fatt2[L] = take("ACT", COLS * ash.u * XB)
-            self.rawkv[L] = take("ACT", self.SLOTS * XB)
-            self.kv_off[L] = take("KV", ash.kvh * self.attn_steps.head_bytes(L))
-        # (the F_ATT objects' first words: [transaction buffer][layer][column][sub-step])
-        self.fobj = np.array([[[[self.fatt_object(L, c, u, b) // 4 for u in range(ash.u)] for c in range(COLS)]
-                               for L in self.fatt] for b in range(2)], np.int64)
-        r0 = self._layout["KV"]
-        for L in self.layers:  # (per KV head two slots: ``ring``)
-            self.ring_off[L] = take("KV", ash.kvh * 2 * T)
-        self.rings = (r0, self._layout["KV"] - r0)
+        for L in self.layers:
+            self._take_attention(L, second=True)
+        self.fobj = self._fatt_words(2)
+        self._take_rings(2)
         take("KV", (CHUNK // attn.POS_PER_GROUP + 1) * attn.OBJS * T)  # (reads past the last cache's end)
         self._sizes()
-
-    def ring(self, L: int, h: int) -> int:
-        """Byte offset in KV of KV head h's ring of attention layer L: 2 slots of T bytes, slot r & 1 the V values of
-        record r ([d-block][position 8][8] bf16: ``decode.vring``)."""
-        return self.ring_off[L] + 2 * h * self.T
-
-    def fatt_object(self, L: int, c: int, u: int, b: int) -> int:
-        """ACT offset of column c's F_ATT object of sub-step u of layer L (b: of the second transaction buffer)."""
-        return (self.fatt2 if b else self.fatt)[L] + (c * self.ash.u + u) * XB
-
-    def q_object(self, L: int, c: int, s: int) -> int:
-        """ACT offset of column c's q object of slot s of layer L."""
-        return self.fatt[L] + (COLS * self.ash.u + c * self.SLOTS + s) * XB
-
-    @property
-    def a_bds(self) -> int:
-        """The host's BDs on A."""
-        return self.op.BD_COUNT.get("A", txn.QUEUE_DEPTH)
 
     # ------------------------------------------------------------------
     # Load
@@ -226,54 +197,6 @@ class SparkOverlay(ModelOverlay):
     # The transaction of a step
     # ------------------------------------------------------------------
 
-    def _weights(self, seq: Sequence, phase: tuple[int, str], gi: int) -> None:
-        """The A fills of a phase's K group gi: its norm-weight objects (the first group of a normed phase), its tiles
-        (a column-major image: none, ``_runs``)."""
-        if self.image.column_major:
-            return
-        dev, (L, name) = self.dev, phase
-        region = self.image.region(L, name)
-        gr = mp.groups(region, FLAGS[name], 1)[gi]
-        for c in range(COLS):
-            if gi == 0 and FLAGS[name] & F_NORM:  # (object n: T bytes from weight 4096 n on)
-                key = (-1, "output_norm") if L < 0 else (L, NORMS[name])
-                seq.fill("A", c, dev.address("NORM", self.norm_off[key]), self.n_norm * self.T,
-                         (self.T // 16, 4, self.T // 16, NX_PER_NORM * OBJ_K // 2))
-            for o, n, dims, rep, it in mp.a_reads(region, c, gr):
-                seq.fill("A", c, dev.address("W", o), n, dims, rep, it)
-
-    def _phase(self, seq: Sequence, phase: tuple[int, str], S: int, to: tuple[int, str] | str | None) -> None:
-        """A phase of the step: per K group its weights and inputs (after the drains so far: its producers'); its
-        outputs (the last group's) -> ``to``."""
-        name = phase[1]
-        h8, ffn = self.H // COLS, self.cfg.intermediate_size // COLS
-        for gi, rg in enumerate(self.inp[phase]):
-            self._weights(seq, phase, gi)
-            if gi == 0:
-                seq.sync()
-            self._inputs(seq, rg, S, phase)
-        if to is None:
-            return
-        for c in range(COLS):
-            if name == "gate_up":
-                self._values_to(seq, c, to, e0=ffn * c, n=ffn, S=S)
-            elif name == "lm":
-                self._logits_out(seq, c, S)
-            else:  # the residual
-                self._values_to(seq, c, to, e0=h8 * c, n=h8, S=S, whole=True)
-
-    def _runs(self, lm: bool) -> list[list[tuple[int, str]]]:
-        """A column-major step's weight runs: its phases up to the first attention's attn_in, then from each attention's
-        attn_out up to the next one's attn_in (or the end)."""
-        out: list[list[tuple[int, str]]] = [[]]
-        for phase in self._phases():
-            if phase[1] == "lm" and not lm:
-                break
-            if phase[1] == "attn_out":
-                out.append([])
-            out[-1].append(phase)
-        return [r for r in out if r]
-
     def _build(self, S: int, lm: bool, subs: tuple[tuple[int, int, int], ...], b: int) -> AttnStep:
         """The transaction of a step of S slots (``lm``: with the LM head; ``subs``: the attention's one pass)."""
         dev = self.dev
@@ -297,30 +220,6 @@ class SparkOverlay(ModelOverlay):
         st.tr = Transaction(dev, seq.words())
         st.patch = self.attn_steps.patch_tables(st)
         return st
-
-    def subs(self, p: int, S: int) -> tuple[tuple[int, int, int], ...]:
-        """The attention's one pass: (first slot, slots, no split)."""
-        return ((0, S, 0),)
-
-    def _join(self, parts: tuple[Part, ...]) -> tuple[tuple[int, int, int], ...]:
-        """(a pass per part: one transaction for every way to deal the step's slots, ``attn256_steps.pass_subs``; a
-        step of one part: that sequence's)"""
-        return self.subs(parts[0].position, parts[0].n) if len(parts) == 1 else pass_subs(len(parts))
-
-    def _joint_subs(self, S: int) -> set[tuple]:
-        """(a pattern per number of sequences in the step)"""
-        return {pass_subs(k) for k in range(2, min(S, self.sequences) + 1)}
-
-    def _transaction(self, key: StepKey) -> AttnStep:
-        """(the second buffer's: a copy of the first's whose F_ATT fills read that buffer's objects)"""
-        if key.b and key not in self._steps:
-            st = self._transaction(key._replace(b=0))
-            words = np.array(st.tr.words)
-            at = np.array([f[0] for f in st.fatt])
-            objs = np.array([self.fatt_object(L, c, u, 1) for _, L, c, u in st.fatt])
-            self._bd_words(words, at, self.dev.address("ACT") + objs, np.full(len(at), XB, np.int64))
-            self._steps[key] = dataclasses.replace(st, tr=Transaction(self.dev, words), b=1)
-        return super()._transaction(key)
 
     def _set_position(self, st: AttnStep, p: int, ahead: bool = False) -> bool:
         """The attention's F_ATT objects and cache, ring and record transfers of a step at p (``AttentionSteps``), with
@@ -346,11 +245,6 @@ class SparkOverlay(ModelOverlay):
         self.attn_steps.set_parts(st, parts, self._cs(pos))
         return True
 
-    def _lm_phase(self, seq: Sequence) -> None:
-        if self.image.column_major:
-            self._weight_run(seq, [(-1, "lm")])
-        self._phase(seq, (-1, "lm"), 1, "LOGITS")
-
     # ------------------------------------------------------------------
     # Run
     # ------------------------------------------------------------------
@@ -371,21 +265,9 @@ class SparkOverlay(ModelOverlay):
         self._write_input(self.inp[first][0], interleave(x, self._sp(S, first)).view(np.uint8).reshape(-1))
         return self._run(S, position, logits)
 
-    def _ran(self, p: int, S: int, seq: int | None = None) -> None:
-        vring = self.vring if seq is None else self._vrings[seq]
-        for L in self.fatt:
-            vring.ran(L, p, S)
-
     # ------------------------------------------------------------------
     # A sequence's state
     # ------------------------------------------------------------------
-
-    def cache_rows(self) -> list[CacheRows]:
-        """(the full layers' caches, per layer and KV head: groups of 32 positions, 2 objects each; the rings:
-        ``snapshot``)"""
-        rows = [self.kv_off[L] + h * self.ash.head_bytes for L in self.kv_off if not self.ring_groups(L)
-                for h in range(self.ash.kvh)]
-        return [CacheRows(np.array(rows, np.int64), attn.OBJS * self.T, attn.POS_PER_GROUP)] if rows else []
 
     @property
     def window(self) -> int:
@@ -427,7 +309,3 @@ class SparkOverlay(ModelOverlay):
                     kv[o:o + gb] = a[i, h, j]
                     self.dev.flush("KV", o, gb)
 
-    def hidden(self, L: int = -1, slot: int = 0) -> np.ndarray:
-        """The residual stream that layer L (-1: the LM head) read in the last step, of a slot (bf16 values, fp32)."""
-        v = self.phase_rows(self._tap(L), self._sp(self._last_s, self._input(L)), [slot])[0, :self.H]
-        return np.ascontiguousarray(v).view(bfloat16).astype(np.float32)

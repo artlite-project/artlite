@@ -157,7 +157,7 @@ class DSparkOverlay(SparkOverlay):
 
     def _plan(self) -> None:
         """Byte offsets in ACT, NORM, KV."""
-        cfg, ash, T = self.cfg, self.ash, self.T
+        cfg, T = self.cfg, self.T
         self._layout = dict.fromkeys(("ACT", "NORM", "KV"), 0)
         take = self._take
         self.loadr = take("ACT", COLS * self.SLOTS * XB)  # (the block's residual slices: [column][slot])
@@ -186,17 +186,10 @@ class DSparkOverlay(SparkOverlay):
         keys += [(L, n) for L in self.layers for n in ("attn_norm", "ffn_norm")]
         self.norm_off = {k: take("NORM", nw) for k in keys}
         self.fatt, self.fatt2, self.rawkv, self.kv_off, self.ring_off = {}, {}, {}, {}, {}
-        for L in self.layers:  # (as the model's: [column][F_ATT] of the injection, [column][q objects]; the block's F_ATT)
-            self.fatt[L] = take("ACT", COLS * (ash.u + self.SLOTS) * XB)
-            self.fatt2[L] = take("ACT", COLS * ash.u * XB)
-            self.rawkv[L] = take("ACT", self.SLOTS * XB)
-            self.kv_off[L] = take("KV", ash.kvh * self.attn_steps.head_bytes(L))
-        self.fobj = np.array([[[[self.fatt_object(L, c, u, b) // 4 for u in range(ash.u)] for c in range(COLS)]
-                               for L in self.fatt] for b in range(2)], np.int64)
-        r0 = self._layout["KV"]
-        for L in self.layers:
-            self.ring_off[L] = take("KV", ash.kvh * 2 * T)
-        self.rings = (r0, self._layout["KV"] - r0)
+        for L in self.layers:  # (as the model's: the injection's F_ATT and the block's, both buffers)
+            self._take_attention(L, second=True)
+        self.fobj = self._fatt_words(2)
+        self._take_rings(2)
         take("KV", attn.OBJS * T)
         self._sizes()
         rg = self.inp[(self.layers[0], "ikv")][0]  # (``_clear_pads``: g's x alone, the later layers' ikv read it)
