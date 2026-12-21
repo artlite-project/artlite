@@ -36,10 +36,11 @@ from ..lanes import alone
 from ..model import Model
 from ..overlay_model import OverlayModel
 from ..sampling import Sampling
+from ..tokenizer import BpeTokenizer
 from .image import LlamaImage
 from .overlay import LlamaOverlay, check_formats
 from .prefill import LlamaPrefill
-from .tokenizer import BOS, chat_prompt, load_tokenizer
+from .tokenizer import chat_prompt
 
 
 class NpuLlama(OverlayModel):
@@ -90,12 +91,14 @@ class Llama(Model):
         image = LlamaImage(self.gguf, self.cfg)
         check_formats(image)
         self.weights = WeightBuffer(image)
-        self.tokenizer = load_tokenizer(path)
+        # (Llama 3's split whatever the file's tokenizer.ggml.pre says: llama-bpe, llama3, smaug-bpe or none)
+        self.tokenizer = BpeTokenizer(self.gguf, pre="llama-bpe")
         self.eos_token_ids = self.cfg.eos_token_ids
+        self.bos = int(self.gguf.meta["tokenizer.ggml.bos_token_id"])
         self.kv_k = kv_k
 
     def encode(self, text: str) -> list[int]:
-        return [self.tokenizer.special[BOS]] + self.tokenizer.encode(text)
+        return [self.bos] + self.tokenizer.encode(text)
 
     def chat_text(self, messages: list[dict[str, object]], *, think: bool = False,
                   tools: list[dict[str, object]] | None = None, preserve: bool = False,

@@ -283,7 +283,7 @@ def _close(schema: dict[str, Any], every: bool, member: bool, extended: set[str]
 
 
 class GrammarTokenizer(Protocol):
-    """What a model's tokenizer gives llguidance (the GGUF tokenizers: ``models.tokenizer.BpeTokenizer``, Llama's,
+    """What a model's tokenizer gives llguidance (the GGUF tokenizers: ``models.tokenizer.BpeTokenizer``,
     Gemma's)."""
 
     def vocabulary(self) -> tuple[list[bytes], list[int]]:

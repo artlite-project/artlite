@@ -11,7 +11,7 @@ import gigatoken
 import numpy as np
 import pytest
 
-from artlite.gguf_model import GGUFFile, bpe_tokenizer_json, unpermute_rows
+from artlite.gguf_model import GGUFFile, unpermute_rows
 from artlite.hf_model import HfModel, has_vision_tower, is_checkpoint, open_mmproj, open_weights
 from artlite.model_config import (
     AudioConfig,
@@ -25,7 +25,6 @@ from artlite.model_config import (
     qwen_gguf,
 )
 from models import architecture, open_model
-from models.llama.tokenizer import LLAMA3_PATTERN
 from models.templating import render_chat
 from models.tokenizer import BpeTokenizer
 
@@ -96,10 +95,7 @@ def test_tokenizer(case: str) -> None:
     hf, gg = _files(case)
     with open(f"{checkpoint(case)}/tokenizer.json", "rb") as f:
         ref = gigatoken.Tokenizer.from_json(f.read())
-    if hf.arch == "llama":
-        mine = gigatoken.Tokenizer.from_json(bpe_tokenizer_json(hf, LLAMA3_PATTERN, ignore_merges=True))
-        encode = lambda s: mine.encode(s).tolist()
-    elif hf.arch == "gemma4":  # (its own tokenizer on the metadata: against the converted file's)
+    if hf.arch == "gemma4":  # (its own tokenizer on the metadata: against the converted file's)
         from models.gemma4.tokenizer import GemmaTokenizer
 
         encode, theirs = GemmaTokenizer(hf).encode, GemmaTokenizer(gg).encode

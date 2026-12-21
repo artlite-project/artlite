@@ -1,12 +1,14 @@
-"""The llama tokenizer (models.llama.tokenizer, gigatoken) from a GGUF file's
-vocabulary against llama.cpp's llama-tokenize and against the model's tokenizer.json (no NPU)."""
+"""Llama 3's vocabulary under ``BpeTokenizer`` against llama.cpp's llama-tokenize and against the model's
+tokenizer.json (no NPU)."""
 
 import os
 
+import gigatoken
 import pytest
 
+from artlite.gguf_model import GGUFFile
 from artlite.model_config import llama_gguf, llama_safetensors
-from models.llama.tokenizer import load_tokenizer
+from models.tokenizer import BpeTokenizer
 
 from ..common import ESSAYS_DIR, essay
 from ..llama_cpp import llama_tokenize
@@ -31,18 +33,22 @@ def _texts() -> list[str]:
 
 
 @pytest.fixture(scope="module")
-def tok() -> tuple[str, object, object | None]:
+def tok() -> tuple[str, BpeTokenizer, gigatoken.Tokenizer | None]:
     path = llama_gguf("Q4_K_M", "1B")
     require(path)
     hf = os.path.join(os.path.dirname(llama_safetensors("1B")), "tokenizer.json")
-    return path, load_tokenizer(path), load_tokenizer(path, hf) if os.path.exists(hf) else None
+    ref = None
+    if os.path.exists(hf):
+        with open(hf, "rb") as f:
+            ref = gigatoken.Tokenizer.from_json(f.read())
+    return path, BpeTokenizer(GGUFFile(path)), ref
 
 
 @pytest.mark.parametrize("i", range(len(_texts())))
-def test_encode(tok: tuple[str, object, object | None], i: int) -> None:
+def test_encode(tok: tuple[str, BpeTokenizer, gigatoken.Tokenizer | None], i: int) -> None:
     path, t, hf = tok
     text = _texts()[i]
     ids = t.encode(text)
     assert ids == llama_tokenize(path, text)
-    assert hf is None or hf.encode(text) == ids
-    assert t.decode(ids) == text
+    assert hf is None or hf.encode(text).tolist() == ids
+    assert t.decode(ids, special=True) == text

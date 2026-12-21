@@ -1,21 +1,21 @@
 """The GPT-2 BPE tokenizer and the chat template of a GGUF file, from the file's metadata: the qwen35 architecture's
-files (Qwen3.5 on), the llama package's qwen3 ones (Qwen3, its embedding, reranker and decision models), LFM3's,
-Spark-X's, Flint's and Inkling 2's.
+files (Qwen3.5 on), the llama package's (Llama 3, whose chat template call is its own: ``llama.tokenizer``; Qwen3, its
+embedding, reranker and decision models), LFM3's, Spark-X's, Flint's and Inkling 2's.
 
 ``tokenizer.ggml.model == "gpt2"``: GPT-2 byte-level BPE, run by gigatoken (its native API) from a tokenizer.json built
 from the file's vocabulary and merges (``gguf_model.bpe_tokenizer_json``). The split regex is the tokenizer.json form of
 llama.cpp's for the file's pre-tokenizer (``src/llama-vocab.cpp``, ``LLAMA_VOCAB_PRE_TYPE_QWEN2`` / ``_QWEN35``: Qwen3.5
 also keeps marks with the letters; ``qwen4``: Qwen3.5's split, a word in the vocabulary one token whatever the merges
-say; ``lfm2``: Llama 3's split, ``ignore_merges`` too); control and user-defined tokens (``<|im_start|>``, ``<think>``, ...) written in a text become their ids, as
-llama.cpp's ``parse_special``, but in a message's text where the file's chat protocol has it as data (Qwen4's:
-``as_data``). A pre-tokenizer gigatoken has no scanner for (``SPLITS``: ``spark2_5``, four regexes
-in sequence, a CJK run split before the main one; ``flint``: three, the last o200k's as llama.cpp runs it, the letter
-cases one class; ``inkling2``: GPT-4o's one regex as llama.cpp runs it, only the ASCII letters with a case, and
-``ignore_merges``) encodes natively: the special tokens cut out, the rest split as llama.cpp's regexes split it
-(``_native.pretokenize_spark2_5`` / ``_flint`` / ``_gpt4o`` over the text's codepoints and their classes,
-``unicode_classes``: the categories the regexes collapse a codepoint to) and each piece merged
-(``_native.BpeEncoder``: gigatoken always splits with a different scheme); gigatoken still decodes. No BOS (the chat
-templates write it). Checked against ``llama-tokenize`` (tests/test_tokenizer.py).
+say; ``llama-bpe`` and ``lfm2``: Llama 3's split, ``ignore_merges`` too); control and user-defined tokens
+(``<|im_start|>``, ``<think>``, ...) written in a text become their ids, as llama.cpp's ``parse_special``, but in a
+message's text where the file's chat protocol has it as data (Qwen4's: ``as_data``). A pre-tokenizer gigatoken has no
+scanner for (``SPLITS``: ``spark2_5``, four regexes in sequence, a CJK run split before the main one; ``flint``: three,
+the last o200k's as llama.cpp runs it, the letter cases one class; ``inkling2``: GPT-4o's one regex as llama.cpp runs
+it, only the ASCII letters with a case, and ``ignore_merges``) encodes natively: the special tokens cut out, the rest
+split as llama.cpp's regexes split it (``_native.pretokenize_spark2_5`` / ``_flint`` / ``_gpt4o`` over the text's
+codepoints and their classes, ``unicode_classes``: the categories the regexes collapse a codepoint to) and each piece
+merged (``_native.BpeEncoder``: gigatoken always splits with a different scheme); gigatoken still decodes. No BOS (the
+chat templates write it). Checked against ``llama-tokenize`` (tests/test_tokenizer.py).
 """
 
 import functools
@@ -57,7 +57,9 @@ PATTERNS = {"qwen35": (r"(?i:'s|'t|'re|'ve|'m|'ll|'d)"
                      r"|\s+(?!\S)"
                      r"|\s+")}
 PATTERNS["qwen4"] = PATTERNS["qwen35"]
-IGNORE_MERGES = {"lfm2", "inkling2", "qwen4"}  # (llama.cpp's ``ignore_merges``: a word in the vocabulary is one token)
+PATTERNS["llama-bpe"] = PATTERNS["lfm2"]  # (Llama 3's split, which LFM3's files take over)
+# (llama.cpp's ``ignore_merges``: a word in the vocabulary is one token)
+IGNORE_MERGES = {"llama-bpe", "lfm2", "inkling2", "qwen4"}
 # the pre-tokenizers of the files whose chat protocol has a message's text as data, which holds no control token (Qwen4's
 # encoder: its data segments, tokenize_segment(allow_special=False)); ``as_data`` marks a control token's text in it
 # after its first character (``DATA``; a message's own U+FDD0 is dropped)
@@ -119,8 +121,8 @@ class BpeTokenizer:
     Qwen4's thoughts and tool calls, Inkling's blocks), decoded as text where they are control tokens, as the
     user-defined ones are."""
 
-    def __init__(self, gguf: GGUFFile, *, preserved: Sequence[str] = ()):
-        pre = gguf.meta.get("tokenizer.ggml.pre")
+    def __init__(self, gguf: GGUFFile, *, preserved: Sequence[str] = (), pre: str | None = None):
+        pre = pre or gguf.meta.get("tokenizer.ggml.pre")  # (``pre``: the model's, whatever its files name it)
         if pre not in PATTERNS and pre not in SPLITS:
             raise NotImplementedError(f"{gguf.path}: pre-tokenizer {pre!r} (supported: {', '.join([*PATTERNS, *SPLITS])})")
         self.tokenizer = gigatoken.Tokenizer.from_json(bpe_tokenizer_json(gguf, PATTERNS.get(str(pre)),

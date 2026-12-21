@@ -213,9 +213,6 @@ def tokenizer_of(syntax: Syntax, path: str) -> object:
     if syntax is GEMMA4:
         from models.gemma4.tokenizer import GemmaTokenizer
         return GemmaTokenizer(GGUFFile(path))
-    if syntax is LLAMA3:
-        from models.llama.tokenizer import load_tokenizer
-        return load_tokenizer(path)
     from models.tokenizer import BpeTokenizer
     return BpeTokenizer(GGUFFile(path))
 

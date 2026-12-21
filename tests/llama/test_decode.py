@@ -70,9 +70,9 @@ def _gguf(quant: str, size: str) -> GGUFFile | HfModel:
 
 
 def _tokens(n: int) -> list[int]:
-    from models.llama.tokenizer import load_tokenizer
+    from models.tokenizer import BpeTokenizer
 
-    return load_tokenizer(llama_gguf("Q4_K_M", "1B")).encode(essay("addiction.txt"))[:n]
+    return BpeTokenizer(GGUFFile(llama_gguf("Q4_K_M", "1B"))).encode(essay("addiction.txt"))[:n]
 
 
 # (Qwen3: hi + lo K only; with single K blocks the roundings of its K, whose dims span ~1e5 within a block, follow the

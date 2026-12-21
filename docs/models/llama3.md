@@ -27,8 +27,7 @@ uvx --from huggingface_hub hf download unsloth/Llama-3.2-1B-Instruct-GGUF Llama-
     --local-dir ~/.artlite/models/lmstudio-community/Llama-3.2-1B-Instruct-GGUF
 ```
 
-The tokenizer (gigatoken) is the GGUF file's own vocabulary, or the `tokenizer.json` next to
-the weights; both give the same token ids for Llama 3. The chat template is the GGUF file's.
+The tokenizer (gigatoken) is the GGUF file's own vocabulary, and the chat template is the GGUF file's.
 
 ## On the NPU
 
