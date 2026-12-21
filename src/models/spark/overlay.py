@@ -196,7 +196,7 @@ class SparkOverlay(ModelOverlay):
     @property
     def a_bds(self) -> int:
         """The host's BDs on A."""
-        return getattr(self.op, "BD_COUNT", {}).get("A", txn.QUEUE_DEPTH)
+        return self.op.BD_COUNT.get("A", txn.QUEUE_DEPTH)
 
     # ------------------------------------------------------------------
     # Load

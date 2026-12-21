@@ -14,7 +14,7 @@ from artlite.overlay import OverlayDevice, Sequence
 from artlite.txn import HardwareLimitError
 
 OP = types.SimpleNamespace(ENDPOINTS={"A": (txn.MM2S, 0), "X": (txn.MM2S, 1), "C": (txn.S2MM, 0)},
-                           BD_BASE={"A": 0, "X": 4, "C": 8})
+                           BD_BASE={"A": 0, "X": 4, "C": 8}, BD_COUNT={}, PACKET={})
 
 
 def test_field_limits() -> None:
@@ -286,7 +286,7 @@ def _transaction_words(n: int) -> np.ndarray:
 def _fake_transaction(words: np.ndarray) -> object:
     """A Transaction with a stand-in instruction buffer (none: released, ``_staged`` copies its words into the device's
     stream buffer): its words, no spin."""
-    return types.SimpleNamespace(buffer=object(), words=words, durations=[], spin_after_us=lambda: -1)
+    return types.SimpleNamespace(buffer=object(), words=words, durations=[], spin_after_us=lambda: -1, parts=())
 
 
 def _hang(idx: int) -> _native.DispatchError:

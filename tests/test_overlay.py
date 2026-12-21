@@ -59,7 +59,7 @@ def test_sequence() -> None:
     a task carries a token only where a wait takes it (a wait covers its channel's earlier tasks: in-order
     completion), every token is taken, and sync(fills=True) leaves no task uncovered."""
     op = types.SimpleNamespace(ENDPOINTS={"A": (txn.MM2S, 0), "X0": (txn.MM2S, 1), "C": (txn.S2MM, 0)},
-                               BD_BASE={"A": 0, "X0": 4, "C": 8})
+                               BD_BASE={"A": 0, "X0": 4, "C": 8}, BD_COUNT={}, PACKET={})
     seq = Sequence(op)
     for i in range(11):
         seq.fill("A", i % 2, 0x8000_0000 + 4096 * i, 4096)
@@ -105,7 +105,7 @@ def test_sequence_inputs() -> None:
     """Sequence(inputs=("X",)): a sync first waits for the X fills (one wait per run of columns), so the
     next phase's X fills follow the drain wait without separate waits; the queue and token rules still hold."""
     op = types.SimpleNamespace(ENDPOINTS={"A": (txn.MM2S, 0), "X": (txn.MM2S, 1), "C": (txn.S2MM, 0)},
-                               BD_BASE={"A": 0, "X": 4, "C": 8})
+                               BD_BASE={"A": 0, "X": 4, "C": 8}, BD_COUNT={}, PACKET={})
     seq = Sequence(op, inputs=("X",))
     for c in range(COLS):
         seq.fill("A", c, 0x8000_0000 + 0x10000 * c, 1 << 20)
@@ -154,7 +154,8 @@ def test_overlay_idle_prologue(monkeypatch: pytest.MonkeyPatch) -> None:
     dev._prologue = types.SimpleNamespace(buffer="prologue", words=np.zeros(4, np.uint32))
     dev._submitted, dev._rest = None, (None, ())
     dev.stale, dev._turns, dev._last = True, 0, now[0]
-    step = types.SimpleNamespace(buffer="step", durations=[], spin_after_us=lambda: -1, words=np.zeros(4, np.uint32))
+    step = types.SimpleNamespace(buffer="step", durations=[], spin_after_us=lambda: -1, words=np.zeros(4, np.uint32),
+                                 parts=())
     monkeypatch.setattr(overlay.portable, "FOREIGN_CONTEXTS", False)
     monkeypatch.setattr(overlay.portable, "uptime", lambda: now[0])
     monkeypatch.setattr(overlay._native, "turn_foreign", lambda: turns[0])

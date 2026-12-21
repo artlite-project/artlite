@@ -27,6 +27,8 @@ class _Op:
 
     ENDPOINTS: ClassVar[dict[str, tuple[int, int]]] = {"A": (txn.MM2S, 0), "X": (txn.MM2S, 1), "C": (txn.S2MM, 0)}
     BD_BASE: ClassVar[dict[str, int]] = {"A": 0, "X": 4, "C": 8}
+    BD_COUNT: ClassVar[dict[str, int]] = {}
+    PACKET: ClassVar[dict[str, int]] = {}
     program = None  # (no design to name a report's addresses by)
 
 

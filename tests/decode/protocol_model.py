@@ -180,7 +180,7 @@ class Streams:
         tasks = stream_tasks(words)
         x_tasks: list[list[Task]] = [[] for _ in range(COLS)]
         a_tasks: list[list[Task]] = [[] for _ in range(COLS)]
-        packet = getattr(op, "PACKET", {})
+        packet = op.PACKET
         for t in tasks:
             for name, per in (("X", x_tasks), ("A", a_tasks)):
                 if (t.direction, t.channel) == op.ENDPOINTS[name]:

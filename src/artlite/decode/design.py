@@ -352,6 +352,8 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
     ENDPOINTS: ClassVar[dict[str, tuple[int, int]]] = {"A": (txn.MM2S, 0), "X": (txn.MM2S, 1), "C": (txn.S2MM, 0),
                                                        "D": (txn.S2MM, 1)}
     BD_BASE: ClassVar[dict[str, int]] = {"A": 0, "X": 4, "C": 8, "D": 12}
+    BD_COUNT: ClassVar[dict[str, int]] = {}  # (``overlay.Sequence``'s; an instance sets its own)
+    PACKET: ClassVar[dict[str, int]] = {}
     msg = relay = False
     # gate: a model's attention whose gates the main core applies (its source: ``{p}_gbegin`` for begin, ``{p}_mgate`` on
     # each skipped X object, ``{p}_mrelay`` for the R objects, R_LEN bf16 elements each: o as fp32, records as bf16)
@@ -553,7 +555,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
             self.PACKET, self.BD_COUNT = {"X": XID}, {"A": 3}  # (shim BD 3: the experts' tasks, ``moe``)
         self.a_bcast = a_bcast
         if a_bcast:
-            self.PACKET, self.AIECC_FLAGS = getattr(self, "PACKET", {}) | {"A": AID}, ("--allow-deadlock-prone-routing",)
+            self.PACKET, self.AIECC_FLAGS = self.PACKET | {"A": AID}, ("--allow-deadlock-prone-routing",)
         if self.a_walk:
             self.A_DEPTH = self.a_depth()
         self.ablate: tuple[str, ...] = ()  # (a timing build: work compiled out, results wrong; "strip": the input strips,

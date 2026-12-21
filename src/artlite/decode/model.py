@@ -505,7 +505,7 @@ class ModelOverlay:
     @property
     def a_bds(self) -> int:
         """The host's BDs on A (an MoE design's 3: BD 3 is the experts', ``moe.route``)."""
-        return getattr(self.op, "BD_COUNT", {}).get("A", txn.QUEUE_DEPTH)
+        return self.op.BD_COUNT.get("A", txn.QUEUE_DEPTH)
 
     def _weight_run(self, seq: Sequence, phases: list[tuple[int, str]], *, image: TileImage | None = None,
                     buf: str = "W", blocks: slice = slice(None)) -> None:

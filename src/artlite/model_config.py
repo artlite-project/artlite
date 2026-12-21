@@ -539,7 +539,7 @@ class LlamaConfig:
             rope_freq_factors=None if freqs is None else tuple(float(x) for x in freqs),
             max_position_embeddings=int(m("context_length")),
             eos_token_ids=tuple(dict.fromkeys(eos)),
-            neox=gguf.arch != "llama" or getattr(gguf, "unpermuted", False),
+            neox=gguf.arch != "llama" or gguf.unpermuted,
             qk_norm="blk.0.attn_q_norm.weight" in gguf,
         )
 

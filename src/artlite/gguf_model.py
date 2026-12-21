@@ -517,6 +517,8 @@ class GGUFFile:
     the mapped data (nothing is read until it is used), in GGUF naming. A split model (module docstring) opens from its
     first file: ``shards`` its files and their mappings, ``tensor_info``'s offsets in the file of each tensor."""
 
+    unpermuted = False  # (a Llama's Q / K rows are as llama.cpp's converter permutes them: ``hf_model.HfModel``)
+
     def __init__(self, path: str):
         self.path = path
         h = _read_header(path)

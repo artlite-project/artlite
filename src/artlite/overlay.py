@@ -81,6 +81,8 @@ class OverlayOperator(Protocol):
 
     ENDPOINTS: ClassVar[dict[str, tuple[int, int]]]
     BD_BASE: ClassVar[dict[str, int]]
+    BD_COUNT: ClassVar[dict[str, int]]  # (both empty unless a design sets them: the module docstring)
+    PACKET: ClassVar[dict[str, int]]
 
     def compile(self, device: object = None) -> object: ...
 
@@ -122,8 +124,8 @@ class Sequence:
         self.op = op
         self.txn = txn.Txn()
         self.inputs = inputs
-        self._bd_count: dict[str, int] = getattr(op, "BD_COUNT", {})
-        self._packet: dict[str, int] = getattr(op, "PACKET", {})
+        self._bd_count = op.BD_COUNT
+        self._packet = op.PACKET
         self._next_bd: dict[tuple[int, str], int] = {}
         self._controlled: set[tuple[int, int, int]] = set()
         # per channel the push ops not waited for (None: a task the array pushed)
@@ -463,7 +465,7 @@ class OverlayDevice:
     def dispatch(self, transaction: Transaction) -> None:
         """Run a transaction; blocking. The DispatchError of a transaction the driver's hang detection stopped names
         the operations where the firmware was."""
-        if getattr(transaction, "parts", ()):  # (its parts: ``submit``, ``wait``)
+        if transaction.parts:  # (its parts: ``submit``, ``wait``)
             self.submit(transaction)
             self.wait()
             return
@@ -492,7 +494,7 @@ class OverlayDevice:
             queued = self._fresh(kernel, bufs)
             buffer, nbytes = self._staged(transaction)
             t0 = time.perf_counter()
-            parts = getattr(transaction, "parts", ())
+            parts = transaction.parts
             if not parts:
                 kernel.dispatch_async(buffer, bufs, instr_bytes=nbytes)
             else:  # (``cuts``: the first part, the rest in ``wait``, each after the host's work at its cut, this
