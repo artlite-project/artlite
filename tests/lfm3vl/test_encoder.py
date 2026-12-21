@@ -76,7 +76,7 @@ def test_layer(npu: VisionDevice, encoder: E.Encoder, il: int, size: tuple[int, 
     ph, pw, nb = 2 * lay.gh, 2 * lay.gw, lay.nb
     ref = V.Encoder(MMPROJ)
     x = ref.embed(normalized(px))
-    ang = torch.from_numpy(V.rope_angles(ph, pw, E.HD))
+    ang = torch.from_numpy(V.rope_angles(ph, pw, E.HD, V.THETA))
     for i in range(il):
         x = ref._layer(x, i, ang, ph, pw)
     xin = x.to(torch.bfloat16).double()

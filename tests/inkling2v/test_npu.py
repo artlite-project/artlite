@@ -13,7 +13,7 @@ from models.inkling2.inkling import Inkling
 from models.inkling2v import host as H
 from models.sequence import MEDIA, load_image
 
-from ..common import ASTRONAUT, essay
+from ..common import ASTRONAUT, image_messages
 from ..model_files import require
 from ..numerics import kl_report
 from . import ref
@@ -28,14 +28,6 @@ ANSWER = ("<|message_model|><|content_text|>The image shows an astronaut in a wh
 IMAGE = "<|content_image|><|unused_200054|>"  # (the chat template's image; llama.cpp's mtmd adds <|content_image|>)
 
 
-def _messages(image: str | None) -> list[dict[str, object]]:
-    """The prompt: an essay paragraph, the image (its file: the app's image part), more essay and the question."""
-    words = essay("founders.txt").split()
-    before, after = " ".join(words[:90]), " ".join(words[90:300]) + "\n\nDescribe the image."
-    img = {"type": "image"} | ({"image": image} if image else {})
-    return [{"role": "user", "content": [{"type": "text", "text": before}, img, {"type": "text", "text": after}]}]
-
-
 @pytest.fixture(scope="module")
 def app() -> Inkling:
     mmproj = inkling_mmproj_of(MODEL)
@@ -45,7 +37,7 @@ def app() -> Inkling:
 
 @pytest.fixture(scope="module")
 def case(app: Inkling) -> tuple:
-    text = app.chat_text(_messages(None))
+    text = app.chat_text(image_messages(None))
     answer = app.encode(ANSWER)
     gold = ref.golden(MODEL, app.vision.path, ASTRONAUT, text.replace(IMAGE, "<__media__>"), answer=answer)
     head, tail = text.split(H.IMAGE)
@@ -65,7 +57,7 @@ def test_image_prompt(app: Inkling, case: tuple) -> None:
     model = app.load(capacity=2048)
     got = torch.from_numpy(np.stack([model.forward(seq)] + [model.step(t) for t in answer[:-1]]))
     kl_lm, agree_lm = kl_report("llama.cpp's image rows, NPU prefill", want, got)
-    prompt = app.chat(_messages(ASTRONAUT))
+    prompt = app.chat(image_messages(ASTRONAUT))
     assert np.array_equal(prompt.ids, seq.ids) and np.array_equal(prompt.given, seq.given)
     model.reset()
     got = torch.from_numpy(np.stack([model.forward(prompt)] + [model.step(t) for t in answer[:-1]]))

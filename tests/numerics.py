@@ -13,7 +13,7 @@ import pytest
 import torch
 from ml_dtypes import bfloat16
 
-from artlite.operators.bfp16 import block_bytes
+from artlite.operators.bfp16 import block_bytes, values
 
 from .common import as_torch, to_torch
 
@@ -107,6 +107,14 @@ def to_panels(x: np.ndarray) -> np.ndarray:
     r, c = x.shape
     b = block_bytes(np.asarray(x, np.float32).reshape(r // 8, 8, c // 8, 8).transpose(0, 2, 1, 3))
     return np.ascontiguousarray(b).reshape(-1).view(bfloat16)
+
+
+def bfp16_round(x: torch.Tensor) -> torch.Tensor:
+    """x rounded to bfp16ebs8 blocks of 8 along the last axis (RNE), in x's dtype."""
+    n = x.shape[-1]
+    xp = torch.nn.functional.pad(x, (0, -n % 8)) if n % 8 else x
+    return torch.from_numpy(values(xp.to(torch.float32).numpy())).to(x.dtype)[..., :n]
+
 
 def _as_input(x: object, f: Callable[[torch.Tensor], torch.Tensor]) -> np.ndarray | torch.Tensor:
     """f of x's values as fp32: a tensor for a tensor, else a numpy array."""

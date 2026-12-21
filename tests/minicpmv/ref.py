@@ -18,7 +18,7 @@ import torch
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import ClipConfig
 
-from ..numerics import bf16_like, gelu_tanh
+from ..numerics import bf16_like, bfp16_round, gelu_tanh
 
 # (the mmproj's weights of the encoder's hi + lo GEMMs: ``models.minicpmv.encoder``'s module docstring)
 HILO = ("v.patch_embd.weight", "mm.up.weight", "mm.down.weight")
@@ -162,14 +162,6 @@ class Encoder:
         return x
 
 
-def _bfp(x: torch.Tensor) -> torch.Tensor:
-    """bfp16ebs8 blocks of 8 along the last axis (RNE)."""
-    from artlite.operators import bfp16
-    n = x.shape[-1]
-    xp = torch.nn.functional.pad(x, (0, -n % 8)) if n % 8 else x
-    return torch.from_numpy(bfp16.values(xp.to(torch.float32).numpy())).to(x.dtype)[..., :n]
-
-
 class NpuEncoder(Encoder):
     """The encoder at the rounding points of the vision overlay (``models.minicpmv.encoder``; float64 between
     them): a GEMM's A as bfp16 panels (the patch embedding's: the pixels' integers, exact) and its weights bfp16 (hi +
@@ -187,8 +179,8 @@ class NpuEncoder(Encoder):
     def _round(w: torch.Tensor, name: str) -> torch.Tensor:
         """The weights w (N, K) of the mmproj's tensor ``name`` as the NPU takes them: bfp16 blocks along K (hi + lo:
         ``HILO``)."""
-        hi = _bfp(w)
-        return hi + _bfp(w - hi) if name in HILO else hi
+        hi = bfp16_round(w)
+        return hi + bfp16_round(w - hi) if name in HILO else hi
 
     def wq(self, name: str) -> torch.Tensor:
         if name not in self._wq:
@@ -211,10 +203,10 @@ class NpuEncoder(Encoder):
         rstd = 1 / torch.sqrt(var + self.eps)
         y = (x - mean.to(x.dtype)) * rstd.to(x.dtype) * self.w(prefix + ".weight").reshape(-1) \
             + self.w(prefix + ".bias").reshape(-1)
-        return _bfp(y)
+        return bfp16_round(y)
 
     def gelu_panels(self, c: torch.Tensor) -> torch.Tensor:
-        return _bfp(bf16_like(gelu_tanh(bf16_like(c))))
+        return bfp16_round(bf16_like(gelu_tanh(bf16_like(c))))
 
     def attention(self, a: torch.Tensor, p: str) -> torch.Tensor:
         """a: the LayerNorm's panels (n, hidden) -> o / l panels (n, hidden)."""
@@ -222,13 +214,13 @@ class NpuEncoder(Encoder):
         q = self.gemm(a, p + "attn_q.weight", p + "attn_q.bias") * (math.log2(math.e) / math.sqrt(d))
         k = self.gemm(a, p + "attn_k.weight", p + "attn_k.bias")
         v = self.gemm(a, p + "attn_v.weight", p + "attn_v.bias")
-        q = _bfp(q.reshape(n, H, d).transpose(0, 1))
-        k = _bfp(k.reshape(n, H, d).transpose(0, 1))
-        v = _bfp(v.reshape(n, H, d).permute(1, 2, 0)).transpose(1, 2)  # (V^T panels: blocks over 8 tokens)
+        q = bfp16_round(q.reshape(n, H, d).transpose(0, 1))
+        k = bfp16_round(k.reshape(n, H, d).transpose(0, 1))
+        v = bfp16_round(v.reshape(n, H, d).permute(1, 2, 0)).transpose(1, 2)  # (V^T panels: blocks over 8 tokens)
         s = q @ k.transpose(1, 2)  # (log2 units)
-        pr = _bfp(bf16_like(torch.exp2(s - s.amax(-1, keepdim=True))))
+        pr = bfp16_round(bf16_like(torch.exp2(s - s.amax(-1, keepdim=True))))
         o = (pr @ v) / pr.sum(-1, keepdim=True)
-        return _bfp(o.transpose(0, 1).reshape(n, self.hidden))
+        return bfp16_round(o.transpose(0, 1).reshape(n, self.hidden))
 
     def layer(self, x: torch.Tensor, il: int) -> torch.Tensor:
         """Layer il on the residual x (bf16 values)."""
@@ -244,17 +236,17 @@ class NpuEncoder(Encoder):
         bf16)."""
         n, H, d = a.shape[0], self.heads, self.hd
         q = self.gemm(a, p + "attn_q.weight", p + "attn_q.bias") * (math.log2(math.e) / math.sqrt(d))
-        q = _bfp(q.reshape(n // 4, 4, H, d))
-        k = _bfp(self.gemm(a, p + "attn_k.weight", p + "attn_k.bias").reshape(n // 4, 4, H, d))
+        q = bfp16_round(q.reshape(n // 4, 4, H, d))
+        k = bfp16_round(self.gemm(a, p + "attn_k.weight", p + "attn_k.bias").reshape(n // 4, 4, H, d))
         v = self.gemm(a, p + "attn_v.weight", p + "attn_v.bias").reshape(n // 4, 4, H, d)
         nw = n // 4
         vp = torch.nn.functional.pad(v, (0, 0, 0, 0, 0, 0, 0, -nw % 8)).permute(1, 2, 3, 0)  # (s, h, d, window)
-        v = _bfp(vp)[..., :nw].permute(3, 0, 1, 2)
+        v = bfp16_round(vp)[..., :nw].permute(3, 0, 1, 2)
         s = torch.einsum("wihd,wjhd->whij", q, k)
         pr = torch.exp2(s - s.amax(-1, keepdim=True))
         pr = bf16_like(pr / pr.sum(-1, keepdim=True))
         o = torch.einsum("whij,wjhd->wihd", pr, v)
-        return _bfp(o.reshape(n, self.hidden))
+        return bfp16_round(o.reshape(n, self.hidden))
 
     def vit_merger(self, x: torch.Tensor, h: int, w: int, tr: dict | None = None, *,
                    mean_panels: bool = True) -> torch.Tensor:
@@ -269,7 +261,7 @@ class NpuEncoder(Encoder):
         cat = xw.reshape(-1, 4 * H)
         g = self.gelu_panels(self.gemm(self.ln(cat, "v.vit_merger.ds_ln"), "v.vit_merger.ds_ffn_up.weight",
                                        "v.vit_merger.ds_ffn_up.bias"))
-        mean4 = _bfp(xw).reshape(-1, 4, H).sum(1) / 4 if mean_panels else bf16_like(xw.reshape(-1, 4, H).mean(1))
+        mean4 = bfp16_round(xw).reshape(-1, 4, H).sum(1) / 4 if mean_panels else bf16_like(xw.reshape(-1, 4, H).mean(1))
         x = bf16_like(self.gemm(g, "v.vit_merger.ds_ffn_down.weight", "v.vit_merger.ds_ffn_down.bias", mean4))
         tr["vit_merger_ds_out"] = x
         return x
@@ -309,7 +301,7 @@ class NpuEncoder(Encoder):
         cat = y[torch.from_numpy(idx)].reshape(-1, 4 * H)
         up = self.gemm(self.ln(cat, "mm.input_norm"), "mm.up.weight", "mm.up.bias")
         z = bf16_like(up)
-        g = _bfp(bf16_like(0.5 * z * (1 + torch.erf(z / math.sqrt(2)))))
+        g = bfp16_round(bf16_like(0.5 * z * (1 + torch.erf(z / math.sqrt(2)))))
         out = bf16_like(self.gemm(g, "mm.down.weight", "mm.down.bias"))
         tr["merger_out"] = out
         if suffix is not None:

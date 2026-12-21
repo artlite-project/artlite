@@ -21,7 +21,7 @@ from models.qwen35 import qwen
 from models.qwen35.qwen import NpuQwen, Qwen
 from models.tokenizer import BpeTokenizer, chat_prompt
 
-from ..common import ASTRONAUT, chunk_sizes, essay
+from ..common import ASTRONAUT, chunk_sizes, image_messages
 from ..goldens.media import golden, seq_golden
 from ..model_files import require
 from ..numerics import kl_report
@@ -45,7 +45,7 @@ def case() -> tuple:
     chunk = gold.embd(0)  # (llama.cpp's image chunk: the tokens after <image>, through the last marker)
     embd = chunk[np.asarray(grid.layout(newline_after=False)[1:]) == M.MEDIA]
     img = grid.sequence(embd, GGUFFile(MMPROJ).rows("v.tok_embd_sep", [0, 1, 2, 3]))
-    text = chat_prompt(g, _messages(None), enable_thinking=False)
+    text = chat_prompt(g, image_messages(None), enable_thinking=False)
     head, tail = text.split("<|image_pad|>")
     seq = tok.encode(head + "<image_id>0</image_id>") + img + tok.encode(tail.removeprefix("\n"))
     answer = tok.encode(ANSWER)
@@ -56,14 +56,6 @@ def case() -> tuple:
     rows[seq.given] = seq.rows
     want = torch.from_numpy(np.asarray(seq_golden(path, rows, seq.pos, K - 1).logits, np.float32)[:-1].copy())
     return path, seq, K, want
-
-
-def _messages(image: str | None) -> list[dict[str, object]]:
-    """The prompt: an essay paragraph, the image (its file: the app's image part), more essay and the question."""
-    words = essay("founders.txt").split()
-    before, after = " ".join(words[:90]), " ".join(words[90:300]) + "\n\nDescribe the image."
-    img = {"type": "image"} | ({"image": image} if image else {})
-    return [{"role": "user", "content": [{"type": "text", "text": before}, img, {"type": "text", "text": after}]}]
 
 
 def _k_cache(model: NpuQwen, n: int) -> np.ndarray:
@@ -118,7 +110,7 @@ def test_app_image_prompt(case: tuple) -> None:
     app = Qwen(path, mmproj=MMPROJ)
     im = M.load_image(ASTRONAUT)
     first, _ = app.vision.embeddings(im)
-    prompt = app.chat(_messages(ASTRONAUT))
+    prompt = app.chat(image_messages(ASTRONAUT))
     assert np.array_equal(prompt.ids, seq.ids[:K]) and np.array_equal(prompt.pos, seq.pos[:K])
     assert np.array_equal(prompt.given, seq.given[:K])
     model = app.load(capacity=4096)  # (a capacity that has the chunk of 2304 tokens: its prep's table too)

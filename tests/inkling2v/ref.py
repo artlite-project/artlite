@@ -24,7 +24,7 @@ from artlite.model_config import ClipConfig
 from models.inkling2v.host import PAD, TOKEN_PX
 
 from ..goldens.media import VisionGolden, golden
-from ..numerics import bf16_like
+from ..numerics import bf16_like, bfp16_round
 
 __all__ = ["Encoder", "NpuEncoder", "VisionGolden", "golden", "pixels", "pos_rows", "rope_angles"]
 
@@ -158,17 +158,9 @@ class Encoder:
         return self._mm(self._gelu(self._mm(m, "mm.1.weight")), "mm.2.weight")
 
 
-def _bfp(x: torch.Tensor) -> torch.Tensor:
-    """bfp16ebs8 blocks of 8 along the last axis (RNE)."""
-    from artlite.operators import bfp16
-    n = x.shape[-1]
-    xp = torch.nn.functional.pad(x, (0, -n % 8)) if n % 8 else x
-    return torch.from_numpy(bfp16.values(xp.to(torch.float32).numpy())).to(x.dtype)[..., :n]
-
-
 def _hilo(w: torch.Tensor) -> torch.Tensor:
-    hi = _bfp(w)
-    return hi + _bfp(w - hi)
+    hi = bfp16_round(w)
+    return hi + bfp16_round(w - hi)
 
 
 class NpuEncoder(Encoder):
@@ -191,7 +183,7 @@ class NpuEncoder(Encoder):
         """bfp16 weights of ``name`` times ``scale`` per row."""
         if name not in self._wq:
             s = scale if isinstance(scale, float) else scale[:, None]
-            self._wq[name] = _bfp(self.w(name) * s)
+            self._wq[name] = bfp16_round(self.w(name) * s)
         return self._wq[name]
 
     def ln(self, x: torch.Tensor, prefix: str) -> torch.Tensor:
@@ -212,7 +204,7 @@ class NpuEncoder(Encoder):
         a, b = x[..., 0], x[..., 1]
         out = torch.stack([bf16_like(a * cs - b * sn), bf16_like(b * cs + a * sn)], 2)  # (heads, n, 2, d / 2)
         out = torch.nn.functional.pad(out, (0, 40 - h))  # (the epilogue's blocks: d / 2 + zeros to 40 per half)
-        out = _bfp(out).reshape(self.heads, n, 2, 40)[..., :h]
+        out = bfp16_round(out).reshape(self.heads, n, 2, 40)[..., :h]
         return out.transpose(2, 3).reshape(self.heads, n, self.hd)
 
     def attention(self, a: torch.Tensor, p: str, ang: torch.Tensor, vblocks: np.ndarray) -> torch.Tensor:
@@ -224,13 +216,13 @@ class NpuEncoder(Encoder):
         v = g("v").reshape(n, self.heads, d).permute(1, 2, 0)  # (h, d, n)
         ko = torch.from_numpy(vblocks.reshape(-1))  # (the keys in the NPU's blocks of 8; padding: -1)
         ok = ko >= 0
-        vq = _bfp(torch.cat([v, torch.zeros_like(v[..., :1])], -1)[..., ko])  # (h, d, slots)
+        vq = bfp16_round(torch.cat([v, torch.zeros_like(v[..., :1])], -1)[..., ko])  # (h, d, slots)
         s = q @ k[:, ko[ok]].transpose(1, 2)  # (log2 units)
         e = torch.zeros(self.heads, n, len(ko), dtype=s.dtype)
         e[..., ok] = torch.exp2(s - s.amax(-1, keepdim=True))
-        pr = _bfp(bf16_like(e))
+        pr = bfp16_round(bf16_like(e))
         o = (pr @ vq.transpose(1, 2)) / pr.sum(-1, keepdim=True)
-        return _bfp(o.transpose(0, 1).reshape(n, H))
+        return bfp16_round(o.transpose(0, 1).reshape(n, H))
 
     def gemm(self, a: torch.Tensor, name: str, bias: str, res: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
         return a @ self.wq(name, scale).T + bf16_like(self.vec(bias) * scale) + res
@@ -238,10 +230,10 @@ class NpuEncoder(Encoder):
     def layer(self, x: torch.Tensor, il: int, ang: torch.Tensor, vblocks: np.ndarray) -> torch.Tensor:
         """Layer il on the residual x (bf16 values)."""
         p = f"v.blk.{il}."
-        o = self.attention(_bfp(self.ln(x, p + "ln1")), p, ang, vblocks)
+        o = self.attention(bfp16_round(self.ln(x, p + "ln1")), p, ang, vblocks)
         x = bf16_like(self.gemm(o, p + "attn_out.weight", p + "attn_out.bias", x, self.vec(p + "ls1.weight")))
-        h = _bfp(self.ln(x, p + "ln2")) @ self.wq(p + "ffn_up.weight").T + bf16_like(self.vec(p + "ffn_up.bias"))
-        h = _bfp(bf16_like(self._gelu(bf16_like(h))))
+        h = bfp16_round(self.ln(x, p + "ln2")) @ self.wq(p + "ffn_up.weight").T + bf16_like(self.vec(p + "ffn_up.bias"))
+        h = bfp16_round(bf16_like(self._gelu(bf16_like(h))))
         return bf16_like(self.gemm(h, p + "ffn_down.weight", p + "ffn_down.bias", x, self.vec(p + "ls2.weight")))
 
     def forward(self, pixels: np.ndarray | torch.Tensor, vblocks: np.ndarray,  # type: ignore[override]
@@ -260,7 +252,7 @@ class NpuEncoder(Encoder):
         x = bf16_like(torch.cat([bf16_like(cls)[None], e.reshape(H, -1).T + bf16_like(pos)]))
         x = self.ln(x, "v.pre_ln")
         if self.x0 == "bfp16":
-            x = _bfp(x)
+            x = bfp16_round(x)
         tr["pre_ln"] = x
         for il in range(self.layers if layers is None else layers):
             x = self.layer(x, il, ang, vblocks)
@@ -270,7 +262,7 @@ class NpuEncoder(Encoder):
                     del cache[k]
         if layers is not None:
             return x
-        m = _bfp(x[1:])[torch.from_numpy(self.windows(ph, pw))].reshape(-1, 4 * H)
+        m = bfp16_round(x[1:])[torch.from_numpy(self.windows(ph, pw))].reshape(-1, 4 * H)
         h = bf16_like(m @ _hilo(self.w("mm.1.weight")).T)
-        h = _bfp(bf16_like(self._gelu(h)))
+        h = bfp16_round(bf16_like(self._gelu(h)))
         return bf16_like(h @ _hilo(self.w("mm.2.weight")).T)

@@ -56,6 +56,15 @@ def essay(name: str) -> str:
         return f.read()
 
 
+def image_messages(image: str | None) -> list[dict[str, object]]:
+    """The media tests' chat prompt: an essay paragraph, the image (``image``: its file, as the app's image part; None:
+    the template's part alone), more essay and the question."""
+    words = essay("founders.txt").split()
+    before, after = " ".join(words[:90]), " ".join(words[90:300]) + "\n\nDescribe the image."
+    img = {"type": "image"} | ({"image": image} if image else {})
+    return [{"role": "user", "content": [{"type": "text", "text": before}, img, {"type": "text", "text": after}]}]
+
+
 def essays() -> str:
     """The whole corpus: the essays concatenated sorted by file name."""
     names = sorted(n for n in os.listdir(ESSAYS_DIR) if n.endswith(".txt")) if os.path.isdir(ESSAYS_DIR) else []

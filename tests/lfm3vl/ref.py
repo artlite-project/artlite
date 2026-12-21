@@ -24,19 +24,11 @@ from artlite.gguf_model import GGUFFile
 from artlite.model_config import ClipConfig
 
 from ..goldens.media import VisionGolden, golden
+from ..qwen3vl.ref import rope_angles
 
 __all__ = ["Encoder", "VisionGolden", "golden", "rope_angles"]
 
 THETA = 1e6  # (the vision RoPE's base: llama.cpp's vision_rope_theta for lfm3vl)
-
-
-def rope_angles(ph: int, pw: int, head_dim: int = 64, base: float = THETA) -> np.ndarray:
-    """The axial RoPE's angles (ph pw patches in raster order, head_dim / 2) float64: pair i (dims i, i + head_dim / 2)
-    turns by y base^(-4 i / head_dim) for i < head_dim / 4, by x base^(-4 (i - head_dim / 4) / head_dim) above."""
-    q = head_dim // 4
-    f = base ** (-np.arange(q, dtype=np.float64) / q)
-    y, x = np.divmod(np.arange(ph * pw), pw)
-    return np.concatenate([y[:, None] * f, x[:, None] * f], 1)
 
 
 def windows(ph: int, pw: int) -> np.ndarray:
@@ -141,7 +133,7 @@ class Encoder:
         tr = trace if trace is not None else {}
         x = self.embed(pixels)
         tr["embedding_norm"] = x
-        ang = torch.from_numpy(rope_angles(ph, pw, self.hd))
+        ang = torch.from_numpy(rope_angles(ph, pw, self.hd, THETA))
         for il in range(self.layers):
             x = self._layer(x, il, ang, ph, pw)
             tr[f"layer_out-{il}"] = x
