@@ -205,11 +205,7 @@ class Lfm(Model):
         female or male, ``language`` a code of the template's or a name): 24 kHz float32 samples in chunks as
         they come (every ``speech.CHUNK`` frames of 80 ms), until the end of audio or ``max_frames``; ``seed``: the speech
         codes' sampling (None: random). The loaded model's positions are the prompt's and the frames'."""
-        if self.audio is None or self.audio.gen is None:
-            raise ValueError(f"{self.name}: speech output needs LFM3-Audio's mmproj (its speech generator)")
-        if self._npu is None:
-            raise ValueError(f"{self.name}: load the model first")
-        npu = self._npu
+        npu = self.npu_model()
         ids = self.encode(a_speech.tts_prompt(self.gguf, text, language=language, voice=voice))
         if stats is not None:
             stats.prompt = len(ids)
