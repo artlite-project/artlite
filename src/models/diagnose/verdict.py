@@ -65,7 +65,7 @@ def prochot_shares(tel: dict[str, dict[str, object]]) -> dict[str, float]:
             if (e.get("throttle") or {}).get("prochot") is not None and e.get("seconds")}
 
 
-def _power_state(ident: dict[str, object]) -> str:
+def power_state(ident: dict[str, object]) -> str:
     """Plugged in or on battery and through what (a USB-C source's PD contract), the system battery's state (not a
     mouse's), Lenovo's conservation mode."""
     sup = ident.get("power_supplies", {})
@@ -106,7 +106,7 @@ def prochot(data: dict[str, object]) -> dict[str, str]:
               f"PROCHOT held for {held:.0%} of the prompts (thermal limits {thermal} ms meanwhile, SoC up to "
               f"{soc if soc is None else round(soc)} °C: the platform's input, not the chip's temperature); kinds run "
               f"alone: held during {trips or 'none'}, not during {calm or 'none'}; power: "
-              f"{_power_state(data['identity'])}")
+              f"{power_state(data['identity'])}")
 
 
 def pacing(data: dict[str, object]) -> dict[str, str]:

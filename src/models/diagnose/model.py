@@ -29,7 +29,7 @@ from artlite.prefill import gemm as prefill_gemm
 from artlite.prefill import pace as pacing
 
 from .. import open_model
-from ..bench import Test, file_info, measure, token_source
+from ..benchmark import Test, file_info, loop_ms, measure, token_source
 
 MB = 1 << 20
 CHUNK = 1024  # the prefill chunk the kinds are timed in (the prefill's smallest size of at least it)
@@ -158,20 +158,6 @@ def _run_ms(pf: object, prog: list, reps: int) -> float:
     return statistics.median(t[1:]) * 1e3
 
 
-def _loop_ms(pf: object, prog: list, seconds: float) -> float:
-    """The median ms of a library program run for ``seconds`` (after one run), in pieces of at most 400 items."""
-    bufs = list(pf.ov.dev.buffers.values())
-    splits = list(range(400, len(prog), 400))
-    pf.lib.run(prog, splits=splits, bufs=bufs)
-    t = []
-    end = time.perf_counter() + seconds
-    while time.perf_counter() < end or len(t) < 3:
-        t0 = time.perf_counter()
-        pf.lib.run(prog, splits=splits, bufs=bufs)
-        t.append(time.perf_counter() - t0)
-    return statistics.median(t) * 1e3
-
-
 def kinds(npu: object, *, step: Callable[[str], None], end: Callable[[str], None], tag: str) -> dict[str, object]:
     """The chunk program's ms as a whole and per operator kind, with the items and configurations of each. Each
     kind's items run as a separate program (with wrong results and a configuration per design change) for KIND_SECONDS
@@ -196,7 +182,7 @@ def kinds(npu: object, *, step: Callable[[str], None], end: Callable[[str], None
     for k, prog in progs.items():
         time.sleep(IDLE_SECONDS)
         step(f"{tag}: kinds: {k}")
-        ms = _loop_ms(pf, prog, KIND_SECONDS)
+        ms = loop_ms(pf, prog, KIND_SECONDS)
         end(f"{tag}: kinds: {k}")
         if k == "whole program":
             out["whole_ms"] = ms
@@ -220,7 +206,7 @@ def pace_sweep(npu: object, kind: str, *, step: Callable[[str], None], end: Call
         pf.lib.set_params({PACE: pace_word({cls: level})})
         time.sleep(IDLE_SECONDS)
         step(f"{tag}: pace {level}")
-        ms = _loop_ms(pf, [it for it, _ in pairs], KIND_SECONDS)
+        ms = loop_ms(pf, [it for it, _ in pairs], KIND_SECONDS)
         end(f"{tag}: pace {level}")
         out["levels"][str(level)] = {"ms": ms, "duty": 16 / (16 + PACE_IDLE[level])}
     pf.lib.set_params({PACE: 0})

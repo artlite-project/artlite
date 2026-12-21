@@ -32,9 +32,9 @@ from artlite.overlay import OverlayDevice, Transaction, irq_cpu
 from artlite.parallel_compile import compile_all
 from artlite.probe import ClockProbeOperator, DmaProbeOperator, Rows, dma_transaction
 
-from .bench import _git, _read, file_info, token_source
+from .benchmark import environment, file_info, loop_ms, token_source
 from .diagnose import telemetry
-from .hostenv import stale_install, windows_power_mode, xrt_smi
+from .hostenv import cpu_name, read_text, stale_install, windows_power_mode, xrt_smi
 
 MB = 1 << 20
 GB = 1 << 30
@@ -278,14 +278,14 @@ def _driver(dev: artlite.Device) -> str:
     """The amdxdna driver: xdna-driver's module (it has a version file) or Linux's own, and the DRM version."""
     if not os.path.isdir("/sys/module/amdxdna"):
         return "amdxdna not loaded"
-    kind = "xdna-driver" if _read("/sys/module/amdxdna/version") else "Linux's own"
+    kind = "xdna-driver" if read_text("/sys/module/amdxdna/version") else "Linux's own"
     return f"{dev.driver_version() or 'amdxdna'} ({kind})"
 
 
 def _power() -> str:
-    profiles = sorted({_read(p) for p in glob.glob("/sys/class/platform-profile/*/profile")} - {""})
-    legacy = _read("/sys/firmware/acpi/platform_profile")
-    ac = [_read(p) for p in glob.glob("/sys/class/power_supply/*/online")]
+    profiles = sorted({read_text(p) for p in glob.glob("/sys/class/platform-profile/*/profile")} - {""})
+    legacy = read_text("/sys/firmware/acpi/platform_profile")
+    ac = [read_text(p) for p in glob.glob("/sys/class/power_supply/*/online")]
     adapter = "plugged in" if "1" in ac else "on battery" if ac else "adapter unknown"
     return f"platform profile {legacy or '-'} ({', '.join(profiles) or '-'}), {adapter}"
 
@@ -295,7 +295,7 @@ def host_pages() -> str:
     with 4 KB pages 128-byte rows write at a fifth of the rate, ``docs/probe.md``)."""
     if platform.system() == "Windows":
         return _large_pages()
-    thp = _read("/sys/kernel/mm/transparent_hugepage/enabled")
+    thp = read_text("/sys/kernel/mm/transparent_hugepage/enabled")
     if "[never]" in thp:
         return "4 KB pages (transparent huge pages are off: /sys/kernel/mm/transparent_hugepage/enabled)"
     return "2 MB pages" if thp else "? pages"
@@ -317,25 +317,13 @@ def _large_pages() -> str:
     return text + " (ARTLITE_LARGE_PAGES=1)"
 
 
-def _cpu_name() -> str:
-    if portable.WINDOWS:
-        import winreg
-
-        try:
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
-                return str(winreg.QueryValueEx(key, "ProcessorNameString")[0]).strip()
-        except OSError:
-            pass
-    return _read("/proc/cpuinfo", "model name") or platform.processor()
-
-
 def system() -> list[str]:
     """Lines describing the machine, OS, driver, firmware and power settings (Linux; on Windows what the OS and
     ``xrt-smi`` tell)."""
-    dmi = " ".join(x for x in (_read("/sys/class/dmi/id/sys_vendor"), _read("/sys/class/dmi/id/product_name"),
-                               _read("/sys/class/dmi/id/product_version")) if x)
-    mem = _read("/proc/meminfo", "MemTotal").removesuffix(" kB")
-    machine = f"machine: {dmi or platform.node()}; {_cpu_name()}, {os.cpu_count()} CPUs" + (
+    dmi = " ".join(x for x in (read_text("/sys/class/dmi/id/sys_vendor"), read_text("/sys/class/dmi/id/product_name"),
+                               read_text("/sys/class/dmi/id/product_version")) if x)
+    mem = read_text("/proc/meminfo", "MemTotal").removesuffix(" kB")
+    machine = f"machine: {dmi or platform.node()}; {cpu_name()}, {os.cpu_count()} CPUs" + (
         f"; {int(mem) / (1 << 20):.1f} GB of memory" if mem.isdigit() else "")
     if platform.system() != "Linux":
         smi = xrt_smi("examine") or ""
@@ -346,14 +334,14 @@ def system() -> list[str]:
     dev = artlite.Device()
     # (a heap BO more: refused by a driver that gives a process one, silently on Linux 7.0 / 7.1)
     heap = "grows" if dev.grow_heap() else "one 64 MB heap BO per process" if dev.heap_fixed else "at its maximum"
-    fw = _read("/sys/class/accel/accel0/device/fw_version") or "?"
+    fw = read_text("/sys/class/accel/accel0/device/fw_version") or "?"
     try:
         code = dev.power_mode()
     except (NotImplementedError, artlite.Error):
         code = -1
     mode = POWER_MODES[code] if 0 <= code < len(POWER_MODES) else "?"
     cpu = irq_cpu()
-    cpu_mhz = _read(f"/sys/devices/system/cpu/cpu{cpu}/cpufreq/cpuinfo_max_freq") if cpu >= 0 else ""
+    cpu_mhz = read_text(f"/sys/devices/system/cpu/cpu{cpu}/cpufreq/cpuinfo_max_freq") if cpu >= 0 else ""
     irq = f"CPU {cpu}" + (f" (max {int(cpu_mhz) // 1000} MHz)" if cpu_mhz else "") if cpu >= 0 else "a CPU not known yet"
     return [machine, f"OS: Linux {platform.release()}; {_driver(dev)}, firmware {fw}", f"power: {_power()}",
             (f"NPU{' (through XRT)' if backend.XRT else ''}: power mode {mode}; interrupts on {irq}; device heap: {heap}; "
@@ -390,7 +378,6 @@ def kinds(path: str, *, tokens: int, seconds: float) -> tuple[list[str], list[tu
     from artlite.prefill import pace as pacing
 
     from . import open_model
-    from .diagnose import model as dm
 
     model = open_model(path, spec_type="none")
     npu = model.load(capacity=max(4096, 2 * tokens))
@@ -427,7 +414,7 @@ def kinds(path: str, *, tokens: int, seconds: float) -> tuple[list[str], list[tu
             pf.lib.set_params({PACE: pace})
         time.sleep(seconds)
         p0, t0 = telemetry.prochot_ms(), time.perf_counter()
-        ms = dm._loop_ms(pf, prog, seconds)
+        ms = loop_ms(pf, prog, seconds)
         return ms, telemetry.prochot_share(p0, time.perf_counter() - t0)
 
     def cell(ms: float, share: float | None) -> tuple[str, str]:
@@ -458,6 +445,11 @@ def kinds(path: str, *, tokens: int, seconds: float) -> tuple[list[str], list[tu
             "kind alone configures its designs once per run of its items)")
     lines = [head, note]
     return lines, rows
+
+
+def _print_build() -> None:
+    env = environment()
+    print(f"\nbuild: {env['build_commit']} ({env['build_number']})")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -503,8 +495,7 @@ def main(argv: list[str] | None = None) -> None:
         print("\n| operator kind | items | ms | PROCHOT | unpaced |\n|---|---:|---:|---:|---:|")
         for row in rows:
             print("| " + " | ".join(str(v) for v in row) + " |")
-        commit, number = _git("rev-parse", "--short=9", "HEAD") or "unknown", _git("rev-list", "--count", "HEAD") or "0"
-        print(f"\nbuild: {commit} ({number})")
+        _print_build()
         return
     p0, t0 = telemetry.prochot_ms(), time.perf_counter()
     if args.pages:
@@ -531,8 +522,7 @@ def main(argv: list[str] | None = None) -> None:
     print("|---|---:|" + "---:|" * len(references))
     for name, value in rows:
         print(f"| {name} | {value} | " + " | ".join(ref[name] for _, ref in references) + " |")
-    commit, number = _git("rev-parse", "--short=9", "HEAD") or "unknown", _git("rev-list", "--count", "HEAD") or "0"
-    print(f"\nbuild: {commit} ({number})")
+    _print_build()
 
 
 if __name__ == "__main__":

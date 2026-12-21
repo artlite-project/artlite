@@ -11,6 +11,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
+from ..benchmark import file_info, file_type_name
 from ..readouts import Readouts
 from ..structured import Constraint
 from . import cli_options, decisions
@@ -98,8 +99,6 @@ class ModelInfo:
     @classmethod
     def from_gguf(cls, path: str) -> ModelInfo:
         from artlite.hf_model import open_weights
-
-        from ..bench import file_info, file_type_name
 
         g = open_weights(path)
         meta, arch = g.meta, str(g.arch)

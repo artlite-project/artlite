@@ -6,7 +6,7 @@ from __future__ import annotations
 import statistics
 
 from . import reference
-from .verdict import _power_state, prochot_shares
+from .verdict import power_state, prochot_shares
 
 
 def _f(x: object, digits: int = 1) -> str:
@@ -42,7 +42,7 @@ def markdown(data: dict[str, object], path: str) -> str:
                f"{npu.get('firmware')}, PCI rev {ident['npu'].get('revision')}, power mode {npu.get('power_mode')}, "
                f"interrupts on CPU {data.get('irq_cpu')}"),
               (f"- power: platform profile {sorted(set(ident['platform_profile'].values()) - {''})}; "
-               f"{_power_state(ident)}; firmware attributes "
+               f"{power_state(ident)}; firmware attributes "
                f"{ident.get('power_path', {}).get('firmware_attributes') or 'none'}"),
               (f"- Artlite {code['commit']} ({code['describe']}); not upstream: {len(code['local_commits'])} "
                f"commits; changed files: {len(code['changed_files'])}; "

@@ -22,31 +22,25 @@ import csv
 import gc
 import itertools
 import json
-import math
 import os
 import re
 import statistics
-import subprocess
 import sys
 import textwrap
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
 from typing import TextIO
 
-import gguf
 import numpy as np
 
 from artlite import settings
-from artlite.gguf_model import GGUFFile
-from artlite.hf_model import open_weights
 from artlite.model_config import MODELS_DIR, model_path
 from artlite.prefill import pace
 
 from . import open_model
+from .benchmark import Test, environment, file_info, measure, token_source
 from .diagnose import telemetry
 from .hostenv import memory_note, stale_install
-from .npu_model import NpuModel, auto_capacity
+from .npu_model import auto_capacity
 from .spec_options import add_spec_options, spec_options
 
 # a result's fields (llama-bench's that apply, plus n_ctx); json and jsonl add samples_ns and samples_ts
@@ -118,130 +112,12 @@ def arg_parser() -> argparse.ArgumentParser:
     return p
 
 
-@dataclass(frozen=True)
-class Test:
-    model: str  # GGUF file
-    n_prompt: int
-    n_gen: int
-    n_depth: int
-
-    @property
-    def name(self) -> str:
-        """llama-bench's: pp512, tg128, pp512+tg128, tg128 @ d4096."""
-        name = "+".join(f"{kind}{n}" for kind, n in (("pp", self.n_prompt), ("tg", self.n_gen)) if n)
-        return name + (f" @ d{self.n_depth}" if self.n_depth else "")
-
-
 def plan(args: argparse.Namespace) -> list[Test]:
     """The tests in llama-bench's order: per model and depth, the prompts, the generations, then the pairs."""
     n_prompt, n_gen, depths = args.n_prompt or [512], args.n_gen or [128], args.n_depth or [0]
     return [t for m in args.model for d in depths
             for t in ([Test(m, p, 0, d) for p in n_prompt if p] + [Test(m, 0, n, d) for n in n_gen if n]
                       + [Test(m, p, n, d) for p, n in args.pg or [] if p or n])]
-
-
-def _git(*args: str) -> str:
-    try:
-        r = subprocess.run(["git", "-C", os.path.dirname(os.path.abspath(__file__)), *args], capture_output=True,
-                           text=True, timeout=10, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return r.stdout.strip() if r.returncode == 0 else ""
-
-
-def _read(path: str, prefix: str = "") -> str:
-    """A system file's first line starting with ``prefix`` (its value after a colon, if any), or ""."""
-    try:
-        with open(path) as f:
-            line = next((s for s in f if s.startswith(prefix)), "")
-    except OSError:
-        return ""
-    return (line.split(":", 1)[1] if prefix else line).strip()
-
-
-def environment() -> dict[str, object]:
-    """The fields that describe the build and the machine."""
-    return {"build_commit": _git("rev-parse", "--short=9", "HEAD") or "unknown",
-            "build_number": int(_git("rev-list", "--count", "HEAD") or 0),
-            "cpu_info": _read("/proc/cpuinfo", "model name"),
-            "gpu_info": _read("/sys/class/accel/accel0/device/vbnv"),  # (the device the runtime opens)
-            "backends": "NPU"}
-
-
-def file_type_name(ftype: object) -> str:
-    """llama.cpp's name of a GGUF ``general.file_type``: Q4_0, Q4_K - Medium, BF16, ..."""
-    try:
-        name = gguf.LlamaFileType(int(ftype)).name.removeprefix("MOSTLY_")
-    except (TypeError, ValueError):
-        return "unknown"
-    return re.sub(r"_K_([SML])$", lambda m: "_K - " + {"S": "Small", "M": "Medium", "L": "Large"}[m[1]], name)
-
-
-def file_info(path: str, *, gguf: GGUFFile | None = None) -> tuple[dict[str, object], int]:
-    """A GGUF file's fields (llama.cpp's model_type, size and parameters) and its vocabulary size; ``gguf``: the file
-    already open."""
-    f = gguf or open_weights(path)
-    params = sum(math.prod(dims) for dims, _, _, _ in f.tensor_info.values())
-    ftype = f.meta.get("general.file_type")
-    bits = getattr(f, "paro_bits", 0)  # (a checkpoint directory: no file type; a PARO checkpoint's bits)
-    quant = file_type_name(ftype) if ftype is not None else f"PARO int{bits}" if bits else "unknown"
-    info = {"model_filename": path,
-            "model_type": f"{f.arch} {f.meta.get('general.size_label', f'{params / 1e9:.1f}B')} {quant}",
-            "model_size": sum(nbytes or 0 for _, _, _, nbytes in f.tensor_info.values()),
-            "model_n_params": params}
-    return info, f.string_count("tokenizer.ggml.tokens")
-
-
-def token_source(n_vocab: int, bos: list[int], rng: np.random.Generator) -> Callable[[int, int], list[int]]:
-    """Random input tokens: ``(n, position)`` -> n tokens from a position, the first ``bos`` at position 0."""
-
-    def tokens(n: int, position: int) -> list[int]:
-        ids = rng.integers(n_vocab, size=n).tolist()
-        return bos + ids[len(bos):] if ids and position == 0 else ids
-
-    return tokens
-
-
-def measure(npu: NpuModel, test: Test, tokens: Callable[[int, int], list[int]], *, reps: int, warmup: bool,
-            progress: str | None) -> list[int]:
-    """The test's samples (ns): each a prompt and / or generated tokens after the depth's prompt (not timed);
-    ``tokens``: ``token_source``'s; ``progress``: the prefix of progress lines to stderr (None: none)."""
-
-    def say(what: str) -> None:
-        if progress is not None:
-            sys.stderr.write(f"{progress}{what}\n")
-
-    if test.n_gen and not npu.generates:
-        raise NotImplementedError("an embedding, rerank or decision model generates no tokens: prompts only (-n 0)")
-    run = npu.forward if npu.generates else lambda t: npu.outputs(t, [-1])
-
-    for n in (test.n_depth, test.n_prompt):
-        npu.prepare(n)  # (compiles before anything is timed)
-    if warmup:
-        npu.reset()
-        if test.n_prompt:
-            say("warmup prompt run")
-            run(tokens(test.n_prompt, 0))
-        if test.n_gen:
-            say("warmup generation run")
-            npu.top_k(tokens(1, npu.position)[0], 1)
-    samples = []
-    for r in range(1, reps + 1):
-        npu.reset()
-        if test.n_depth:
-            say(f"depth run {r}/{reps}")
-            run(tokens(test.n_depth, 0))
-        prompt, gen = tokens(test.n_prompt, test.n_depth), tokens(test.n_gen, test.n_depth + test.n_prompt)
-        t0 = time.perf_counter_ns()
-        if prompt:
-            say(f"prompt run {r}/{reps}")
-            run(prompt)
-        if gen:
-            say(f"generation run {r}/{reps}")
-        for token in gen:
-            npu.top_k(token, 1)
-        samples.append(time.perf_counter_ns() - t0)
-    return samples
 
 
 def result(test: Test, samples: list[int], **fields: object) -> dict[str, object]:

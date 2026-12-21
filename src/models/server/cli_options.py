@@ -15,6 +15,7 @@ from artlite import settings
 from artlite.model_config import MODELS_DIR, model_path
 
 from .. import structured
+from ..benchmark import environment
 from ..readouts import POOLING
 from ..spec_options import add_spec_options
 from . import ui
@@ -225,8 +226,6 @@ def parse_cors(origins: str) -> list[str]:
 
 
 def build_info() -> str:
-    from ..bench import environment
-
     env = environment()
     return f"Artlite b{env['build_number']}-{env['build_commit']}"
 

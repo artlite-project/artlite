@@ -1,8 +1,10 @@
 """The host environment the tools check at start: whether the install is the checkout's (``stale_install``) and, on
-Windows, the NPU's power mode (``xrt-smi``); the process's memory for their line of a loaded model (``memory_note``)."""
+Windows, the NPU's power mode (``xrt-smi``); the process's memory for their line of a loaded model (``memory_note``); and
+what their reports read of the host: a system file (``read_text``), the checkout (``git``), the CPU (``cpu_name``)."""
 
 import importlib.metadata
 import os
+import platform
 import re
 import subprocess
 import threading
@@ -17,6 +19,42 @@ def memory_note() -> str:
     most": a load that needed much more than the model keeps shows here); '' when the system does not tell."""
     held = portable.process_memory()
     return f"; {held[0] / 1e9:.1f} GB of RAM, {held[1] / 1e9:.1f} at most" if held else ""
+
+
+def read_text(path: str, prefix: str = "") -> str:
+    """A system file's text, or with ``prefix`` the value after a colon of its first line that starts with it; "" where
+    the file cannot be read or has no such line."""
+    try:
+        with open(path, errors="replace") as f:
+            if not prefix:
+                return f.read().strip()
+            line = next((s for s in f if s.startswith(prefix)), "")
+    except OSError:
+        return ""
+    return line.split(":", 1)[1].strip() if line else ""
+
+
+def git(*args: str) -> str:
+    """git's output in the checkout Artlite runs from, or "" when it fails."""
+    try:
+        r = subprocess.run(["git", "-C", os.path.dirname(os.path.abspath(__file__)), *args], capture_output=True,
+                           text=True, timeout=20, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def cpu_name() -> str:
+    """The CPU's model name."""
+    if portable.WINDOWS:
+        import winreg
+
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
+                return str(winreg.QueryValueEx(key, "ProcessorNameString")[0]).strip()
+        except OSError:
+            pass
+    return read_text("/proc/cpuinfo", "model name") or platform.processor()
 
 
 def stale_toolchain() -> str | None:

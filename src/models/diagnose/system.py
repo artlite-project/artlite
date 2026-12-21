@@ -14,15 +14,8 @@ import struct
 import subprocess
 from importlib import metadata
 
+from ..hostenv import git, read_text, stale_install
 from .telemetry import soc_gpu
-
-
-def _read(path: str, default: str = "") -> str:
-    try:
-        with open(path, errors="replace") as f:
-            return f.read().strip()
-    except OSError:
-        return default
 
 
 def _run(*cmd: str, timeout: float = 20) -> str | None:
@@ -40,7 +33,7 @@ def _run(*cmd: str, timeout: float = 20) -> str | None:
 def npu_pci() -> str | None:
     """The NPU's PCI address (AMD 1022:1502 Phoenix / 17f0 Strix, Krackan, Halo)."""
     for dev in sorted(glob.glob("/sys/bus/pci/devices/*")):
-        if _read(f"{dev}/vendor") == "0x1022" and _read(f"{dev}/device") in ("0x1502", "0x17f0"):
+        if read_text(f"{dev}/vendor") == "0x1022" and read_text(f"{dev}/device") in ("0x1502", "0x17f0"):
             return os.path.basename(dev)
     return None
 
@@ -117,7 +110,7 @@ def pci_caps(bdf: str) -> dict[str, object]:
 
 
 def _lockdown() -> str:
-    m = re.search(r"\[(\w+)\]", _read("/sys/kernel/security/lockdown"))
+    m = re.search(r"\[(\w+)\]", read_text("/sys/kernel/security/lockdown"))
     return m[1] if m else "unknown"
 
 
@@ -177,14 +170,14 @@ def debugfs() -> dict[str, str]:
     out = {}
     gpu = soc_gpu()
     for name in glob.glob("/sys/kernel/debug/dri/*/name") if gpu else ():
-        if f"dev={os.path.basename(gpu)}" in _read(name):
+        if f"dev={os.path.basename(gpu)}" in read_text(name):
             d = os.path.dirname(name)
-            out["amdgpu_pm_info"] = _read(f"{d}/amdgpu_pm_info")
-            if m := re.search(r"^SMC .*\((.*)\)$", _read(f"{d}/amdgpu_firmware_info"), re.MULTILINE):
+            out["amdgpu_pm_info"] = read_text(f"{d}/amdgpu_pm_info")
+            if m := re.search(r"^SMC .*\((.*)\)$", read_text(f"{d}/amdgpu_firmware_info"), re.MULTILINE):
                 out["pmfw"] = m[1]
             break
     for path in ("/sys/kernel/debug/amd_pmf/current_power_limits",):
-        if (v := _read(path)):
+        if (v := read_text(path)):
             out[os.path.basename(path)] = v
     return out
 
@@ -206,7 +199,7 @@ def npu_users() -> list[str]:
             if os.readlink(fd).startswith("/dev/accel/accel"):
                 pid = fd.split("/")[2]
                 if int(pid) != os.getpid():
-                    out.append(f"{pid} {_read(f'/proc/{pid}/comm')}")
+                    out.append(f"{pid} {read_text(f'/proc/{pid}/comm')}")
         except (OSError, ValueError):
             pass
     return sorted(set(out))
@@ -227,7 +220,7 @@ def invoking_environment() -> dict[str, str]:
     for _ in range(8):
         if pid <= 1 or uid is None:
             break
-        status = _read(f"/proc/{pid}/status")
+        status = read_text(f"/proc/{pid}/status")
         m = re.search(r"^Uid:\s*(\d+)", status, re.MULTILINE)
         if m and m[1] == uid:
             try:
@@ -265,29 +258,22 @@ def drop_privileges() -> str | None:
 # As the user
 # ---------------------------------------------------------------------------
 
-def _git(*args: str) -> str:
-    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-    return (_run("git", "-C", root, *args) or "").strip()
-
-
 def code_state() -> dict[str, object]:
     """The checkout: its commit, the commits not upstream, uncommitted changes, the native build's state, the
     toolchain and the Python packages that matter."""
-    from ..hostenv import stale_install
-
-    upstream = _git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}") or "origin/main"
-    local = _git("log", "--oneline", f"{upstream}..HEAD")
-    status = _git("status", "--porcelain", "--untracked-files=no")
+    upstream = git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}") or "origin/main"
+    local = git("log", "--oneline", f"{upstream}..HEAD")
+    status = git("status", "--porcelain", "--untracked-files=no")
     versions = {}
     for pkg in ("mlir_aie", "llvm_aie", "numpy", "ml_dtypes", "nanobind"):
         try:
             versions[pkg] = metadata.version(pkg)
         except metadata.PackageNotFoundError:
             pass
-    return {"commit": _git("rev-parse", "--short=9", "HEAD"), "describe": _git("describe", "--always", "--dirty"),
-            "upstream": upstream, "upstream_commit": _git("rev-parse", "--short=9", upstream),
+    return {"commit": git("rev-parse", "--short=9", "HEAD"), "describe": git("describe", "--always", "--dirty"),
+            "upstream": upstream, "upstream_commit": git("rev-parse", "--short=9", upstream),
             "local_commits": local.splitlines(), "changed_files": status.splitlines(),
-            "diff_stat": _git("diff", "--shortstat", "HEAD"), "stale_install": stale_install() or "",
+            "diff_stat": git("diff", "--shortstat", "HEAD"), "stale_install": stale_install() or "",
             "python": platform.python_version(), "packages": versions}
 
 
@@ -296,10 +282,10 @@ def _cpus() -> dict[str, object]:
     groups: dict[str, list[int]] = {}
     for d in sorted(glob.glob("/sys/devices/system/cpu/cpu[0-9]*"), key=lambda p: int(p.rsplit("cpu", 1)[1])):
         n = int(d.rsplit("cpu", 1)[1])
-        key = " ".join(x for x in (_read(f"{d}/cpufreq/cpuinfo_max_freq"), _read(f"{d}/cpufreq/scaling_governor"),
-                                   _read(f"{d}/cpufreq/energy_performance_preference")) if x)
+        key = " ".join(x for x in (read_text(f"{d}/cpufreq/cpuinfo_max_freq"), read_text(f"{d}/cpufreq/scaling_governor"),
+                                   read_text(f"{d}/cpufreq/energy_performance_preference")) if x)
         groups.setdefault(key, []).append(n)
-    info = _read("/proc/cpuinfo")
+    info = read_text("/proc/cpuinfo")
 
     def field(name: str) -> str:
         m = re.search(rf"^{name}\s*:\s*(.*)$", info, re.MULTILINE)
@@ -307,14 +293,14 @@ def _cpus() -> dict[str, object]:
 
     return {"model": field("model name"), "family": field("cpu family"), "model_id": field("model"),
             "stepping": field("stepping"), "microcode": field("microcode"), "count": os.cpu_count(),
-            "amd_pstate": _read("/sys/devices/system/cpu/amd_pstate/status"),
-            "boost": _read("/sys/devices/system/cpu/cpufreq/boost"),
+            "amd_pstate": read_text("/sys/devices/system/cpu/amd_pstate/status"),
+            "boost": read_text("/sys/devices/system/cpu/cpufreq/boost"),
             "groups (max kHz, governor, EPP: CPUs)": {k: v for k, v in groups.items()}}
 
 
 def _meminfo() -> dict[str, int]:
     out = {}
-    for line in _read("/proc/meminfo").splitlines():
+    for line in read_text("/proc/meminfo").splitlines():
         k, _, v = line.partition(":")
         if k in ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree", "AnonHugePages", "ShmemHugePages", "Cached",
                  "Mlocked"):
@@ -325,7 +311,7 @@ def _meminfo() -> dict[str, int]:
 def _free_2mb_blocks() -> int:
     """Free blocks of 2 MB and more (buddyinfo orders 9 and 10, in 2 MB units)."""
     n = 0
-    for line in _read("/proc/buddyinfo").splitlines():
+    for line in read_text("/proc/buddyinfo").splitlines():
         counts = [int(x) for x in line.split()[4:]]
         n += sum(c << (o - 9) for o, c in enumerate(counts) if o >= 9)
     return n
@@ -338,7 +324,7 @@ def _ip_versions() -> dict[str, str]:
     for d in sorted(glob.glob(f"{gpu}/ip_discovery/die/0/*/0"))[:64] if gpu else ():
         name = d.split("/")[-2]
         if name in ("MP1", "UMC", "DF", "GC", "NBIO", "SMUIO", "MP0", "VCN"):
-            out[name] = ".".join(_read(f"{d}/{k}") for k in ("major", "minor", "revision"))
+            out[name] = ".".join(read_text(f"{d}/{k}") for k in ("major", "minor", "revision"))
     return out
 
 
@@ -351,12 +337,12 @@ def power_path() -> dict[str, object]:
     """What a laptop's firmware throttles the SoC for besides heat: Lenovo's battery conservation mode
     (``ideapad_acpi``), the platform profiles on offer, the vendor's firmware attributes (power limits; Lenovo's
     ``lenovo-wmi-other``, ...)."""
-    out: dict[str, object] = {"platform_profile_choices": _read("/sys/firmware/acpi/platform_profile_choices")}
+    out: dict[str, object] = {"platform_profile_choices": read_text("/sys/firmware/acpi/platform_profile_choices")}
     for p in glob.glob("/sys/bus/platform/devices/VPC2004:*/conservation_mode"):
-        out["conservation_mode"] = _read(p)
+        out["conservation_mode"] = read_text(p)
     attrs = {}
     for p in sorted(glob.glob("/sys/class/firmware-attributes/*/attributes/*/current_value"))[:60]:
-        attrs[os.path.relpath(os.path.dirname(p), "/sys/class/firmware-attributes")] = _read(p)
+        attrs[os.path.relpath(os.path.dirname(p), "/sys/class/firmware-attributes")] = read_text(p)
     if attrs:
         out["firmware_attributes"] = attrs
     return out
@@ -364,44 +350,44 @@ def power_path() -> dict[str, object]:
 
 def identity() -> dict[str, object]:
     """The machine, its firmware, the kernel and its settings, the NPU, power."""
-    dmi = {k: _read(f"/sys/class/dmi/id/{k}") for k in ("sys_vendor", "product_name", "product_version",
+    dmi = {k: read_text(f"/sys/class/dmi/id/{k}") for k in ("sys_vendor", "product_name", "product_version",
                                                          "board_vendor", "board_name", "bios_vendor",
                                                          "bios_version", "bios_date")}
-    thp = {k: _read(f"/sys/kernel/mm/transparent_hugepage/{k}") for k in ("enabled", "defrag", "shmem_enabled")}
-    thp["khugepaged/defrag"] = _read("/sys/kernel/mm/transparent_hugepage/khugepaged/defrag")
+    thp = {k: read_text(f"/sys/kernel/mm/transparent_hugepage/{k}") for k in ("enabled", "defrag", "shmem_enabled")}
+    thp["khugepaged/defrag"] = read_text("/sys/kernel/mm/transparent_hugepage/khugepaged/defrag")
     bdf = npu_pci()
     npu: dict[str, object] = {}
     if bdf:
         d = f"/sys/bus/pci/devices/{bdf}"
-        npu = {"pci": bdf, "revision": _read(f"{d}/revision"), "vbnv": _read(f"{d}/vbnv"),
-               "fw_version": _read(f"{d}/fw_version"),
-               "iommu_group_type": _read(f"{d}/iommu_group/type"),
-               "module": _read("/sys/module/amdxdna/version") or "Linux's own",
-               "module_srcversion": _read("/sys/module/amdxdna/srcversion"),
-               "module_params": {os.path.basename(p): _read(p)
+        npu = {"pci": bdf, "revision": read_text(f"{d}/revision"), "vbnv": read_text(f"{d}/vbnv"),
+               "fw_version": read_text(f"{d}/fw_version"),
+               "iommu_group_type": read_text(f"{d}/iommu_group/type"),
+               "module": read_text("/sys/module/amdxdna/version") or "Linux's own",
+               "module_srcversion": read_text("/sys/module/amdxdna/srcversion"),
+               "module_params": {os.path.basename(p): read_text(p)
                                  for p in glob.glob("/sys/module/amdxdna/parameters/*")}}
-        npu["runtime_pm"] = {k: _read(f"{d}/power/{k}") for k in ("control", "runtime_status",
+        npu["runtime_pm"] = {k: read_text(f"{d}/power/{k}") for k in ("control", "runtime_status",
                                                                     "autosuspend_delay_ms")}
-    cpuidle = {"governor": _read("/sys/devices/system/cpu/cpuidle/current_governor")
-               or _read("/sys/devices/system/cpu/cpuidle/current_governor_ro"),
-               "states (name: disabled)": {_read(f"{st}/name"): _read(f"{st}/disable")
+    cpuidle = {"governor": read_text("/sys/devices/system/cpu/cpuidle/current_governor")
+               or read_text("/sys/devices/system/cpu/cpuidle/current_governor_ro"),
+               "states (name: disabled)": {read_text(f"{st}/name"): read_text(f"{st}/disable")
                                            for st in sorted(glob.glob("/sys/devices/system/cpu/cpu0/cpuidle/state*"))}}
     irqs = [line.split(":")[0].strip() + ": " + " ".join(line.split()[-2:])
-            for line in _read("/proc/interrupts").splitlines() if "amdxdna" in line or "xdna" in line]
-    iommu = {os.path.basename(os.path.dirname(os.path.dirname(p))): _read(p)
+            for line in read_text("/proc/interrupts").splitlines() if "amdxdna" in line or "xdna" in line]
+    iommu = {os.path.basename(os.path.dirname(os.path.dirname(p))): read_text(p)
              for p in glob.glob("/sys/class/iommu/*/amd-iommu/features")}
-    supplies = {os.path.basename(p): {k: v for k in SUPPLY if (v := _read(f"{p}/{k}"))}
+    supplies = {os.path.basename(p): {k: v for k in SUPPLY if (v := read_text(f"{p}/{k}"))}
                 for p in glob.glob("/sys/class/power_supply/*")}
     return {"dmi": dmi, "kernel": platform.release(), "kernel_version": platform.version(),
-            "cmdline": _read("/proc/cmdline"), "cpus": _cpus(), "memory": _meminfo(),
+            "cmdline": read_text("/proc/cmdline"), "cpus": _cpus(), "memory": _meminfo(),
             "free_2mb_blocks": _free_2mb_blocks(), "thp": thp, "ip_versions": _ip_versions(), "npu": npu,
             "cpuidle": cpuidle, "npu_interrupts": irqs,
             "iommu_features": iommu,
-            "platform_profile": {os.path.basename(os.path.dirname(p)): _read(p)
+            "platform_profile": {os.path.basename(os.path.dirname(p)): read_text(p)
                                  for p in glob.glob("/sys/class/platform-profile/*/profile")}
-            | {"legacy": _read("/sys/firmware/acpi/platform_profile")},
+            | {"legacy": read_text("/sys/firmware/acpi/platform_profile")},
             "power_supplies": supplies, "power_path": power_path(),
-            "amdgpu_perf_level": _read(f"{gpu}/power_dpm_force_performance_level") if (gpu := soc_gpu()) else ""}
+            "amdgpu_perf_level": read_text(f"{gpu}/power_dpm_force_performance_level") if (gpu := soc_gpu()) else ""}
 
 
 QUERY_SENSORS, QUERY_FIRMWARE_VERSION = 4, 8  # (DRM_AMDXDNA_QUERY_*)

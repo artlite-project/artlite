@@ -47,6 +47,7 @@ from artlite.formats import has_tile_format
 from artlite.hf_model import has_vision_tower, is_checkpoint, open_weights
 
 from .. import ARCHITECTURES, is_diffusers, model_class
+from ..benchmark import file_type_name
 from .cli_options import FILES, MODEL, ROUTER, env_name
 
 log = logging.getLogger("artlite.server")
@@ -99,8 +100,6 @@ def header(path: str) -> dict[str, Any]:
     and whether it holds a speech generator; a model's
     context, sizes and file type, its decision type (``{arch}.decision.type``, or None) and the types of its matrices
     that have no tile format (``unsupported``)."""
-    from ..bench import file_type_name
-
     g = open_weights(path)
     meta, arch = g.meta, g.arch
     if arch == "clip":
