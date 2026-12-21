@@ -20,6 +20,7 @@ import importlib
 import os
 import shutil
 import sys
+from typing import TYPE_CHECKING
 
 from . import npu_regs, settings
 
@@ -40,7 +41,10 @@ def _select() -> object:
     return module
 
 
-_native = _select()
+if TYPE_CHECKING:  # (a type checker reads the bindings' signatures: _native.pyi)
+    import artlite._native as _native  # noqa: PLR0402 (from artlite: a cycle)
+else:
+    _native = _select()
 _native.set_hang_probe(settings.HANG_DUMP.get(), *npu_regs.hang_registers())
 NAME: str = _native.BACKEND
 XRT = NAME == "xrt"
