@@ -188,7 +188,7 @@ class NpuQwen(OverlayModel):
     device holds (module docstring: no DFlash2 drafter then; ``lanes``: the model of each)."""
 
     recurrent = True  # (the GDN layers' states hold the whole sequence)
-    LANE_SHARED = (*OverlayModel.LANE_SHARED, "gguf", "causal", "STEP_COST", "dflash", "flash")
+    LANE_SHARED = (*OverlayModel.LANE_SHARED, "gguf", "causal", "STEP_COST", "engram", "dflash", "flash", "_mask")
     LANE_OWN = (*OverlayModel.LANE_OWN, "rope_next", "_prompting", "_x", "mtp", "_hid", "_etail", "_etail_ahead",
                 "_etail_step")
     rope_next = 0  # (the M-RoPE position of the next text token)

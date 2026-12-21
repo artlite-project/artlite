@@ -5,7 +5,12 @@ slots); a reader that stops, a lane that is always late, rows read late; a promp
 between a prompt's chunks; more lanes than slots; failed dispatches; lanes with a drafter (its dispatches before a
 round's step, a step's per-slot keyword, what else a lane reads of a step). No NPU."""
 
+import ast
+import importlib
+import inspect
 import itertools
+import pkgutil
+import textwrap
 import threading
 import time
 from collections.abc import Callable
@@ -17,6 +22,7 @@ import pytest
 from ml_dtypes import bfloat16
 
 import artlite
+import models
 from artlite.decode.step import Part
 from artlite.decode.vring import VRing
 from models import lanes
@@ -265,6 +271,28 @@ def test_lanes() -> None:
 
     with pytest.raises(TypeError, match="cache neither shared"):
         Odd()
+
+
+def test_attributes_listed() -> None:
+    """Every attribute the methods of a language model's NPU class set is on one of its lists: ``_open_lanes`` refuses
+    another one only when a model loads with several sequences."""
+    for m in pkgutil.walk_packages(models.__path__, "models."):
+        if not m.name.endswith("__main__"):
+            importlib.import_module(m.name)
+    found = [OverlayModel]
+    for c in found:
+        found += [s for s in c.__subclasses__() if s.__module__.startswith("models.")]
+    assert len(found) > 5
+    for c in found:
+        for k in c.__mro__:
+            if not k.__module__.startswith("models."):
+                continue
+            stores = {n.attr for n in ast.walk(ast.parse(textwrap.dedent(inspect.getsource(k))))
+                      if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store)
+                      and isinstance(n.value, ast.Name) and n.value.id == "self"}
+            unknown = {n for n in stores - {*c.LANE_SHARED, *c.LANE_OWN}
+                       if not isinstance(inspect.getattr_static(c, n, None), property)}
+            assert not unknown, f"{c.__name__}: {sorted(unknown)}, set by {k.__name__}, on neither list"
 
 
 @pytest.mark.parametrize(("n", "lookup"), [(2, False), (2, True), (3, False), (4, True)])
