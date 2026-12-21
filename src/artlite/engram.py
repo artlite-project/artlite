@@ -14,7 +14,7 @@ around each row).
 A position's window is the ``ngram - 1`` tokens before it in its sequence (``before``: fewer at the sequence's start;
 an image position's token is ``EngramConfig.image``)."""
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 
 import numpy as np
 from ml_dtypes import bfloat16
@@ -49,6 +49,11 @@ class Engram:
     def width(self) -> int:
         """A position's values: heads x dim."""
         return self.cfg.heads * self.cfg.dim
+
+    def window(self, before: Sequence[int], ids: Iterable[int]) -> tuple[int, ...]:
+        """The window after ``ids`` follow ``before``: the last ``ngram - 1`` of them, () where ngram is 1."""
+        k = self.cfg.ngram - 1
+        return (*before, *map(int, ids))[-k:] if k else ()
 
     def rows(self, tokens: Sequence[int] | np.ndarray, before: Sequence[int] = ()) -> np.ndarray:
         """(n, heads) int32: the table rows of the positions of ``tokens``, after ``before`` (the sequence's tokens

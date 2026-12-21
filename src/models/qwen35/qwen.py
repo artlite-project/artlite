@@ -386,8 +386,7 @@ class NpuQwen(OverlayModel):
             return super()._chunk_inputs(tokens, first=first)
         before = self._etail if first else self._etail_ahead
         ids = self._engram_ids(tokens)
-        k = self.engram.cfg.ngram - 1
-        self._etail_ahead = (*before, *map(int, ids))[-k:] if k else ()
+        self._etail_ahead = self.engram.window(before, ids)
         rows = self._pool.submit(self.engram.embed, ids, before) if first else self.engram.embed(ids, before)
         return self._embed(tokens), rows, ids
 
@@ -426,9 +425,8 @@ class NpuQwen(OverlayModel):
             out = super().steps(tokens, logits=logits, commit=commit, branch=branch, **eng)
             self.rope_next += n
         if eng:  # (the window after the step's tokens; a round's step: after its kept ones, ``_kept``)
-            k = self.engram.cfg.ngram - 1
             self._etail_step = self._etail
-            self._etail = (*self._etail, *map(int, ids))[-k:] if k else ()
+            self._etail = self.engram.window(self._etail, ids)
         if self._rounds is not None and self.mtp is not None:  # (while the device is the lane's)
             self._hid = self.overlay.hiddens(n)
         if commit and self._follows:
@@ -494,8 +492,7 @@ class NpuQwen(OverlayModel):
             x, rows, ids = args
             self.prefill.run(x, self.position, T, engram=rows)
             self.stale()
-            k = self.engram.cfg.ngram - 1
-            self._etail = (*self._etail, *map(int, ids))[-k:] if k else ()
+            self._etail = self.engram.window(self._etail, ids)
         else:
             super()._prefill_run(args, T, n, sets)
         if mtp is not None:
@@ -526,10 +523,9 @@ class NpuQwen(OverlayModel):
         if mtp is not None:
             mtp.after_prefill(group[-1][1], sum(n for _, n in group))
         if self.engram is not None:
-            k = self.engram.cfg.ngram - 1
             for a in args:
                 ids = (a.result() if isinstance(a, Future) else a)[2]
-                self._etail = (*self._etail, *map(int, ids))[-k:] if k else ()
+                self._etail = self.engram.window(self._etail, ids)
 
     def draft(self, token: int, n: int) -> list[int]:
         """The MTP drafter's guesses of up to n tokens after ``token`` (``MtpDrafting.draft``)."""
@@ -601,8 +597,7 @@ class NpuQwen(OverlayModel):
         self.position = p + m
         self.rope_next -= S - m
         if self.engram is not None:  # (the Engram's window after the kept tokens)
-            k = self.engram.cfg.ngram - 1
-            self._etail = (*self._etail_step, *tokens[:m])[-k:] if k else ()
+            self._etail = self.engram.window(self._etail_step, tokens[:m])
         if fd is not None:
             fd.kept(p, m, won, S, L)
         elif mtp:
