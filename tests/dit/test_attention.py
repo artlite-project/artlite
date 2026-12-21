@@ -116,7 +116,7 @@ def test_between_gemms(dit: object) -> None:
     """A GEMM, an attention and a GEMM in one dispatch (the pages' changes, the NOPs that keep the B slots even for a
     page), then a dispatch of the attention again (a dispatch sends its first page whatever the cores hold)."""
     rng = np.random.default_rng(11)
-    g0, g1 = test_gemm.gemm("bfp16"), test_gemm.gemm("bf16-fp32")
+    g0, g1 = test_gemm.gemm("bias"), test_gemm.gemm("bf16-fp32")
     a = A.Attn(**CASES["two-passes"])
     (ag0, check0), (aa, checka), (ag1, check1) = (test_gemm.operands(dit, g0, rng, "g0"), operands(dit, a, rng, "a"),
                                                    test_gemm.operands(dit, g1, rng, "g1"))

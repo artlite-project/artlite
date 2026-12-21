@@ -27,22 +27,21 @@ A command is one B slot: the header words ``C_*`` (the core copies the first ``C
   - ``O_BF16``: the C tile as bf16 row blocks, one output chunk each (two halves of 1152 B: [block 4][cb 2][token 8]
     [ch 8], the pass's channel 64 half + 16 block + 8 cb + ch, then 128 B of padding; C_F32: a band a chunk, its two
     row blocks of 64 channels the halves);
-  - ``O_BFP16``: its bfp16 panels, a band an output chunk ([k-step 16][half 2]: the next GEMM's A layout; C_F32: two
-    bands a chunk, [k-step 8][half 2] each);
   - ``O_RES``: the residual update x' = bf16(x + bf16(C) gate) with x the pass's residual (``gemm.Gemm.nres`` A objects
     after the k-tiles: three row blocks an object, each as an ``O_BF16`` chunk; C_F32: six row blocks of 64 channels,
     with C_PART three, each followed by its partial P, the other K part's bf16 C: x' = bf16(x + bf16(C + P) gate)), as
     ``O_BF16`` chunks, each row block's sums of x'^2 so far (over the core's passes of the tile: the record) in its
     chunk's last 128 B of padding (fp32 [8]; the last pass's are the core row's sums, which a C_NORM GEMM reads); then
-    the bfp16 panels of bf16(x' times the next norm's factors) (``O_BFP16`` chunks: the two roundings of the official
-    forward's bf16 norm output and of the GEMM operand);
+    the bfp16 panels of bf16(x' times the next norm's factors) (the two roundings of the official forward's bf16 norm
+    output and of the GEMM operand), a band an output chunk ([k-step 16][half 2]: the next GEMM's A layout; C_F32: two
+    bands a chunk, [k-step 8][half 2] each);
   - ``O_QKV`` (the attention's Q, K and V^T, ``gemm.Out.QKV``): per the pass's kind (its header's word ``H_KIND``) Q
     (``QKV_Q``) or K (``QKV_K``): each token's RMS norm over the pass's 128 channels (a head) in place, n =
     bf16(bf16(c r) w) with w the header's first vector and r = 1 / sqrt(mean c^2 + ``EPS``) times the pass's scale
     (``H_SCALE``: Q's log2(e) / sqrt(128), the scores in log2 units), then the rotation of the pairs (i, i + 64) by the
     tokens' cos and sin (bf16 tables in C_NKR A objects after the k-tiles: ``gemm.rope_pieces``) less the header's
     third vector (K's mean key c: K smoothing, exact for any c; Q's zeros) as bf16; K's sums per channel (fp32 [128])
-    as an output chunk; then ``O_BFP16`` chunks; or V (``QKV_V``): the C_NKR objects given back, the 8 x 8
+    as an output chunk; then bfp16 panels as ``O_RES``'s; or V (``QKV_V``): the C_NKR objects given back, the 8 x 8
     sub-blocks' transposes as bfp16 chunks, a band a chunk [d-band 8][key panel 2][half 2] (blocks of 8 tokens a
     channel: ``attn``'s V^T panels);
   - ``O_SITU`` (the gate / up projection): the pass's 128 channels 64 hidden channels' up (the C tile's even 16-channel
@@ -106,7 +105,7 @@ GEMM = CMD.kind("gemm")
 (C_NBR, C_KPO, C_NPASS, C_NKT, C_OUT, C_F32, C_JUNK0, C_JUNK, C_HDR, C_NORM, C_BIAS, C_NBW, C_NKB, C_PART,
  C_NBRLO, C_NKR, C_INVN) = GEMM.words("C_NBR C_KPO C_NPASS C_NKT C_OUT C_F32 C_JUNK0 C_JUNK C_HDR C_NORM C_BIAS C_NBW "
                                       "C_NKB C_PART C_NBRLO C_NKR C_INVN", at=1)
-O_BF16, O_BFP16, O_RES, O_QKV, O_SITU = GEMM.values("O_BF16 O_BFP16 O_RES O_QKV O_SITU", of="out")
+O_BF16, O_RES, O_QKV, O_SITU = GEMM.values("O_BF16 O_RES O_QKV O_SITU", of="out")
 H_KIND, H_SCALE = 64, 65  # (O_QKV: words of the pass's vectors, in the second: the pass's kind, its scale (fp32))
 QKV_Q, QKV_V, QKV_K = 1, 2, 3
 EPS = 1e-6  # (the RMS norms': MOSS-Image's, the heads' q_norm / k_norm and the blocks')

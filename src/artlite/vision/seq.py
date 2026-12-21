@@ -37,7 +37,7 @@ from .roles import Role
 
 R_LOCKS = 6  # rotating gate locks G (> ops in flight)
 LOCK_X, LOCK_G0 = 0, 1  # memtile lock ids
-SHIM_BD_BASE = {(txn.MM2S, 0): 0, (txn.S2MM, 0): 8}  # (4 BDs each; the B streams' MM2S 1: B_BDS)
+SHIM_BD_BASE = {txn.MM2S: 0, txn.S2MM: 8}  # (channel 0's, 4 BDs each; the B streams' MM2S 1: B_BDS)
 B_BDS = (4, 5, 6, 7, 12, 13, 14, 15)  # (MM2S 1: a pool for the B runs' chains, S2MM 1 unused)
 
 
@@ -280,16 +280,16 @@ class Seq:
             self.t.shim_push(col, txn.MM2S, 1, ids[0], repeat=it[1] if it else 1)
             self._pushed(key, n)
 
-    def _shim(self, col: int, d: int, ch: int, op: int, address: int, nbytes: int, dims: tuple | None,
+    def _shim(self, col: int, d: int, op: int, address: int, nbytes: int, dims: tuple | None,
               iteration: tuple[int, int] | None = None, tag: object = None, *, repeat: int = 1) -> int:
-        key = (0, col, d, ch)
+        key = (0, col, d, 0)
         k = self._slot(key, op) % txn.QUEUE_DEPTH
-        bd = SHIM_BD_BASE[(d, ch)] + k
+        bd = SHIM_BD_BASE[d] + k
         at = self.t.shim_bd(col, bd, address=address, nbytes=nbytes, dims=dims, iteration=iteration)
         if tag is not None:
             self.tags.append((at + 1, tag))
         n = self.t.n_ops
-        self.t.shim_push(col, d, ch, bd, repeat=repeat)
+        self.t.shim_push(col, d, 0, bd, repeat=repeat)
         self._pushed(key, n)
         return n
 
@@ -372,11 +372,11 @@ class Seq:
             elif kind == "fill":
                 self._task(c, txn.S2MM, 4, n, *chain(t, True, True), t.repeat)
                 self._prod[c] += t.repeat
-                self._shim(c, txn.MM2S, 0, n, *t.ddr, repeat=t.repeat)
+                self._shim(c, txn.MM2S, n, *t.ddr, repeat=t.repeat)
             else:
                 self._task(c, txn.MM2S, 4, n, *chain(t, True, True), t.repeat)
                 self._prod[c] += t.repeat
-                self._drains[c] = self._shim(c, txn.S2MM, 0, n, *t.ddr, repeat=t.repeat)
+                self._drains[c] = self._shim(c, txn.S2MM, n, *t.ddr, repeat=t.repeat)
         if sync:
             self.ddr_sync()
         if not deep:

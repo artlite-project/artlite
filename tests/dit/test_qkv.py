@@ -155,7 +155,7 @@ def rope_panels(x: np.ndarray, sc: np.ndarray) -> np.ndarray:
     return np.concatenate([G.panels(x).reshape(t // 16, -1), G.rope_pieces(sc).reshape(t // 16, -1)], 1).reshape(-1)
 
 
-def operands(dit: object, g: G.Gemm, rng: np.random.Generator, vk: int = 0, ypad: int = 0) -> tuple[dict, dict]:
+def operands(dit: object, g: G.Gemm, rng: np.random.Generator, ypad: int = 0) -> tuple[dict, dict]:
     """Random operands of g on the device (x, W with a realistic C, the norms' weights, rope rows): the GEMM's
     addresses and the host arrays."""
     T = g.tokens
@@ -163,7 +163,7 @@ def operands(dit: object, g: G.Gemm, rng: np.random.Generator, vk: int = 0, ypad
     w = (2 * rng.standard_normal((g.N, g.K)) / np.sqrt(g.K)).astype(np.float32)
     qn, kn = (1 + 0.2 * rng.standard_normal((2, D.PASS))).astype(np.float32)
     sc = rope_rows(T, rng)
-    vk = g.vt_keys(vk)
+    vk = g.vt_keys()
     dit.alloc("x", g.x_bytes())
     dit.write("x", rope_panels(x, sc))
     dit.alloc("y", max(g.y_bytes(), ypad))
@@ -181,7 +181,7 @@ def operands(dit: object, g: G.Gemm, rng: np.random.Generator, vk: int = 0, ypad
         addrs.update(st=dit.address("st"), st_rbs=g.K // D.PASS * D.OCH)
         h.update(r=test_gemm.rstd(sums, g.K), v=(0.5 * rng.standard_normal(g.N)).astype(np.float32),
                  cm=(0.3 * rng.standard_normal((g.heads, D.PASS))).astype(np.float32))
-    dit.qkv_headers("w", g, q_norm=qn, k_norm=kn, c=h.get("cm"), v=h.get("v"))
+    dit.write_headers("w", g, G.qkv_slots(g, q_norm=qn, k_norm=kn, c=h.get("cm"), v=h.get("v")))
     return addrs, h
 
 
@@ -209,9 +209,8 @@ def test_qkv_attention(invsqrt: None, dit: object) -> None:
     emulation on the reference's operands."""
     S, Hh = 700, 4
     g = G.Gemm(M=S, K=256, N=3 * Hh * D.PASS, out="qkv", hdr=True)
-    a0 = A.Attn(S=S, H=Hh)
-    a = A.Attn(S=S, H=Hh, pitch=2 * Hh * D.OCH, vk=g.vt_keys(a0.nk))
-    addrs, h = operands(dit, g, np.random.default_rng(5), vk=a.vk, ypad=a.nq // 16 * a.pitch)
+    a = A.Attn(S=S, H=Hh, pitch=2 * Hh * D.OCH, vk=g.vt_keys())
+    addrs, h = operands(dit, g, np.random.default_rng(5), ypad=a.nq // 16 * a.pitch)
     dit.alloc("o", a.o_bytes())
     d = dit.seq(nr=g.max_nr())
     d.gemm(g, **addrs)

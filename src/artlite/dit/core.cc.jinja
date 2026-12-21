@@ -325,8 +325,8 @@ __attribute__((noinline)) void {{ p }}_out_bf16({{ p }}_st &s, bfloat16 *__restr
   }
 }
 
-// O_BFP16: the C tile's bfp16 panels, a band a chunk [k-step 16][half 2]; k-step 4 j + i is block j of half i / 2, its
-// cb i % 2 (z: each band zeroed once its chunk is given)
+// the C tile's bfp16 panels (O_RES's, O_QKV's), a band a chunk [k-step 16][half 2]; k-step 4 j + i is block j of half
+// i / 2, its cb i % 2 (z: each band zeroed once its chunk is given)
 __attribute__((noinline)) void {{ p }}_out_bfp16({{ p }}_st &s, bfloat16 *__restrict c, int nbr, int z) {
   aie::set_rounding(aie::rounding_mode::conv_even);
   for (int b = 0; b < nbr; b++) {
@@ -373,7 +373,8 @@ __attribute__((noinline)) void {{ p }}_out_bf16n({{ p }}_st &s, float *c, int nb
   }
 }
 
-// O_BFP16 of a 64-channel pass: two bands a chunk, each [k-step 8][half 2]; k-step i is block i / 2, its cb i % 2
+// the bfp16 panels of a 64-channel pass (O_RES's): two bands a chunk, each [k-step 8][half 2]; k-step i is block i / 2,
+// its cb i % 2
 template <typename CT>
 __attribute__((noinline)) void {{ p }}_out_bfp16n({{ p }}_st &s, CT *c, int nbr, int z) {
   aie::set_rounding(aie::rounding_mode::conv_even);
@@ -405,7 +406,7 @@ __attribute__((noinline)) void {{ p }}_out_bfp16n({{ p }}_st &s, CT *c, int nbr,
 // C's other K part: bf16 (C + P)), from the A objects (six pieces each), x' = bf16(x + bf16(C) gate) into a chunk (a
 // band's two row blocks), the sums of x'^2 into rec and the piece's padding, bf16(x' times the factors) into the C
 // tile's bf16 layout in place (a half's row block u at 1 KB u: below its fp32 values, each sub-block's read before its
-// store); then those as O_BFP16 chunks
+// store); then those as bfp16 panels (``_out_bfp16n``)
 template <int PART>
 __attribute__((noinline)) void {{ p }}_out_resn({{ p }}_st &s, {{ p }}_cbuf *cb, int nbr, const bfloat16 *__restrict gate,
                                            const bfloat16 *__restrict fac, float *__restrict rec) {
@@ -840,16 +841,12 @@ __attribute__((noinline, minsize)) void {{ p }}_gemm({{ p }}_st &s, {{ p }}_cbuf
     } else if (f32) {
       if (om == {{ O_BF16 }})
         {{ p }}_out_bf16n(s, cf, nbr, z);
-      else if (om == {{ O_BFP16 }})
-        {{ p }}_out_bfp16n<float>(s, cf, nbr, z);
       else if (part)
         {{ p }}_out_resn<1>(s, cb, nbr, vec + 128, vec + 256, rec);
       else
         {{ p }}_out_resn<0>(s, cb, nbr, vec + 128, vec + 256, rec);
     } else if (om == {{ O_BF16 }}) {
       {{ p }}_out_bf16(s, cbf, 2 * nbr, z);
-    } else if (om == {{ O_BFP16 }}) {
-      {{ p }}_out_bfp16(s, cbf, nbr, z);
     } else {
       {{ p }}_out_res(s, cbf, nbr, vec + 128, vec + 256, rec, z);
     }

@@ -8,9 +8,10 @@ bands (m 96; fp32 C: an even count); the M tokens' bands spread evenly over the 
 its own pass of a strip's command (``Gemm.phase``), so that the columns' A strips fill one after another.
 
 DDR layouts (``panels`` / ``xrows`` and their inverses: the tests', the host's boundaries):
-- panels (a GEMM's A, an ``O_BFP16`` output): bfp16 [band][k-step C / 8][half 2][8 tokens][9 B], a band ``xpitch`` /
-  ``ypitch`` bytes apart where they are not C / 8 x 144 (one buffer of several GEMMs' operands: the down projection's
-  two K parts read one ``Out.SITU`` output, the qkv GEMM's rope k-tiles after each band of the residual's panels);
+- panels (a GEMM's A, an ``Out.SITU`` output, an ``Out.RES``'s second): bfp16 [band][k-step C / 8][half 2][8 tokens]
+  [9 B], a band ``xpitch`` / ``ypitch`` bytes apart where they are not C / 8 x 144 (one buffer of several GEMMs'
+  operands: the down projection's two K parts read one ``Out.SITU`` output, the qkv GEMM's rope k-tiles after each band
+  of the residual's panels);
 - rows (bf16: the residual stream, an ``O_BF16`` output): [row block (8 tokens)][pass C / 128][``OCH``]: a chunk is
   two halves of 1152 B, each [block 4][cb 2][token 8][ch 8] (the pass's channel 64 half + 16 block + 8 cb + ch: 64
   channels' 1 KB in a row), then 128 B of padding; ``planes``: [row block][plane 2][pass][``OCH``], plane 1 a K
@@ -25,7 +26,6 @@ DDR layouts (``panels`` / ``xrows`` and their inverses: the tests', the host's b
 A 64-channel pass writes and reads 1152-byte pieces (a row block's channel half of rows, a band's of panels): its rows
 and panels chunks are two pieces (a band's two row blocks, two bands), the drain sends them a piece at a time
 (``seq.DitSeq.drain``) and its residual comes as pieces (six an A object).
-A LoRA's extra rank columns are K columns like the others (x's panels and W's columns: the main GEMM's K + rank).
 
 Split K (a K too long for the memtile with fp32 C: down): the first part's bf16 C into the residual stream's partial
 plane (``Out.BF16`` at y = the rows + one plane), the second's epilogue adds it (``part``: its residual pieces come in
@@ -59,13 +59,12 @@ WALK = 8 * 36  # (words of a band's k-tile: 8 k-steps x 2 panels)
 
 class Out(StrEnum):
     BF16 = "bf16"
-    BFP16 = "bfp16"
     RES = "res"
     QKV = "qkv"
     SITU = "situ"
 
 
-OUT_CODE = {Out.BF16: K.O_BF16, Out.BFP16: K.O_BFP16, Out.RES: K.O_RES, Out.QKV: K.O_QKV, Out.SITU: K.O_SITU}
+OUT_CODE = {Out.BF16: K.O_BF16, Out.RES: K.O_RES, Out.QKV: K.O_QKV, Out.SITU: K.O_SITU}
 RK = 4  # (Out.QKV: the A operand's rope k-tiles a band, after K's: ``rope_pieces``)
 
 
@@ -224,14 +223,13 @@ def walks(f32: bool, nbr: int) -> np.ndarray:
 
 @dataclass
 class Gemm:
-    """y = x W^T over M tokens: K (a multiple of 64; a LoRA's rank columns included), N output channels (a multiple of
-    4 x 128), ``out`` the epilogue (``core``), f32: an fp32 C tile (passes of 64 channels), hdr: a header slot per pass
-    (bias, gate, factors, v), bias: C starts from it, norm: C := r C + v, r the tokens' 1 / rms over the K channels of
-    the residual stream whose panels x is (the statistics: ``issue``'s st), planes: rows (y's, the residual's) in
-    planes, part: the residual's partial plane added to C (split K), xpitch / ypitch: the A operand's / the output
-    panels' band pitch in bytes (0: their k-steps' bytes). DDR: x the panels of the A operand, w per core row its weight
-    image, y the output (rows, or panels: ``Out.BFP16``, ``Out.SITU``; ``Out.RES``: rows y and panels yp), res the
-    residual's rows.
+    """y = x W^T over M tokens: K (a multiple of 64), N output channels (a multiple of 4 x 128), ``out`` the epilogue
+    (``core``), f32: an fp32 C tile (passes of 64 channels), hdr: a header slot per pass (bias, gate, factors, v), bias:
+    C starts from it, norm: C := r C + v, r the tokens' 1 / rms over the K channels of the residual stream whose panels x
+    is (the statistics: ``issue``'s st), planes: rows (y's, the residual's) in planes, part: the residual's partial
+    plane added to C (split K), xpitch / ypitch: the A operand's / the output panels' band pitch in bytes (0: their
+    k-steps' bytes). DDR: x the panels of the A operand, w per core row its weight image, y the output (rows, or panels:
+    ``Out.SITU``; ``Out.RES``: rows y and panels yp), res the residual's rows.
 
     ``Out.SITU`` (the gate / up projection, ``core``'s O_SITU): W's rows N / 2 up projections, then N / 2 gates; core
     row r's pass p the hidden channels 64 (r npass + p) .. (``weight_rows``), y the down projection's panels (N / 2
@@ -352,8 +350,8 @@ class Gemm:
     def chunks(self, nbr: int) -> int:
         """Output chunks of a pass of a core (Out.QKV's K sums not included: ``pass_chunks``)."""
         if self.f32:
-            return {Out.BF16: nbr, Out.BFP16: nbr // 2, Out.RES: nbr + nbr // 2}[self.out]
-        return {Out.BF16: 2 * nbr, Out.BFP16: nbr, Out.RES: 3 * nbr, Out.QKV: nbr, Out.SITU: nbr // 2}[self.out]
+            return {Out.BF16: nbr, Out.RES: nbr + nbr // 2}[self.out]
+        return {Out.BF16: 2 * nbr, Out.RES: 3 * nbr, Out.QKV: nbr, Out.SITU: nbr // 2}[self.out]
 
     def pass_chunks(self, nbr: int, p: int) -> int:
         """Output chunks of pass p of a core (Out.QKV's K passes: the sums' chunk first)."""
@@ -369,8 +367,8 @@ class Gemm:
         return self.npass * (int(self.hdr) + self.nbs) * D.Q
 
     def y_bytes(self) -> int:
-        """The output's rows (or panels: Out.BFP16; Out.QKV: Q's and K's)."""
-        if self.out in (Out.BFP16, Out.SITU):
+        """The output's rows (or panels: Out.SITU; Out.QKV: Q's and K's)."""
+        if self.out == Out.SITU:
             return self.bands * self.pb
         if self.out == Out.QKV:
             return self.tokens * 2 * self.heads * D.PASS // 8 * 9
@@ -389,9 +387,9 @@ class Gemm:
         v = np.asarray(b, np.uint8)[:self.ks_bytes()].reshape(-1, self.heads // ROWS, ROWS, D.OCH)[..., :512]
         return np.ascontiguousarray(v).view(np.float32).sum(0, dtype=np.float64).reshape(self.heads, D.PASS)
 
-    def vt_keys(self, keys: int = 0) -> int:
-        """Out.QKV: V^T's keys a d-band row (at least ``keys`` and the tokens, whole blocks of 64)."""
-        return -(-max(keys, self.tokens) // 64) * 64
+    def vt_keys(self) -> int:
+        """Out.QKV: V^T's keys a d-band row (the tokens in whole blocks of 64: the attention's padded keys)."""
+        return -(-self.tokens // 64) * 64
 
     def vt_bytes(self, vk: int) -> int:
         return self.heads * vk * D.PASS * 9 // 8
@@ -652,7 +650,7 @@ class Gemm:
         64-channel half r npass + p), then panels (band q -> band b0 + q, k-steps 8 (r npass + p) ..); Out.SITU's
         panels the same. Out.QKV: ``_drains_qkv``."""
         if self.out == Out.QKV:
-            self._drains_qkv(s, c, b0, nbr, passes=passes, y=y, vt=vt, vk=vk, ks=ks, late=late)
+            self._drains_qkv(c, b0, nbr, passes=passes, y=y, vt=vt, vk=vk, ks=ks, late=late)
             return
         och = D.OCH // 4
         u = och // 2 if self.halves else och  # (a round's piece, its words)
@@ -662,10 +660,10 @@ class Gemm:
         pb = self.pb
         pan = {"address": (yp if self.out == Out.RES else y) + b0 * pb + 4 * u * p0, "nbytes": nbr * ROWS * 4 * u,
                "dims": (u, ROWS, self.npass * u, pb // 4), "iteration": (u, np_)}
-        chain = {Out.BF16: [rows], Out.BFP16: [pan], Out.SITU: [pan], Out.RES: [rows, pan]}[self.out]
+        chain = {Out.BF16: [rows], Out.SITU: [pan], Out.RES: [rows, pan]}[self.out]
         s.shim(c, 0, 0, ShimTask(chain, repeat=np_))
 
-    def _drains_qkv(self, s: DitSeq, c: int, b0: int, nbr: int, *, passes: tuple[int, int], y: int, vt: int,
+    def _drains_qkv(self, c: int, b0: int, nbr: int, *, passes: tuple[int, int], y: int, vt: int,
                     vk: int, ks: int, late: list[tuple[int, int, ShimTask]]) -> None:
         """``_drains`` of an Out.QKV into ``late`` as (start pass, column, task), which ``issue`` pushes before the
         first round of sends at or after the start pass, so that a push waiting for a queue entry or a BD waits only for

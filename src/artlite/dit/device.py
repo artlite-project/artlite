@@ -98,9 +98,9 @@ class DitDevice(ImageStore):
         self.write_headers(name, g, G.header_slots(g, bias=bias, gate=gate, fac=fac, v=v))
 
     def qkv_headers(self, name: str, g: G.Gemm, *, q_norm: np.ndarray, k_norm: np.ndarray,
-                    c: np.ndarray | None = None, v: np.ndarray | None = None) -> None:
-        """An Out.QKV GEMM's pass headers (``gemm.qkv_slots``)."""
-        self.write_headers(name, g, G.qkv_slots(g, q_norm=q_norm, k_norm=k_norm, c=c, v=v))
+                    v: np.ndarray | None = None) -> None:
+        """An Out.QKV GEMM's pass headers (``gemm.qkv_slots``), with no K smoothing."""
+        self.write_headers(name, g, G.qkv_slots(g, q_norm=q_norm, k_norm=k_norm, v=v))
 
     def write_headers(self, name: str, g: G.Gemm, block: np.ndarray) -> None:
         """The header slots ``block`` (``gemm.header_slots``: (ROWS, passes, ``gemm.HDR_BYTES``)) into the weight images

@@ -20,7 +20,7 @@ from artlite.vision.weights.jobs import job_arrays, pack_arrays
 from ..operators import kmath_sim as ks
 
 # (the DiT's GEMMs at 1024² with CFG, M = 8320: o, up_gate (situ), down's two K parts (A: one situ output, a band 128
-# k-tiles), the head (the final norm, fp32 C); with a LoRA's 128 rank columns; small strips)
+# k-tiles), the head (the final norm, fp32 C); small strips)
 SHAPES = {
     "o": {"M": 8320, "K": 3072, "N": 3072, "out": "res", "hdr": True},
     "up_gate": {"M": 8320, "K": 3072, "N": 16384, "out": "situ", "hdr": True, "norm": True},
@@ -28,7 +28,6 @@ SHAPES = {
     "down-k2": {"M": 8320, "K": 3584, "N": 3072, "out": "res", "f32": True, "hdr": True, "planes": True, "part": True,
                 "xpitch": 128 * 1152},
     "head": {"M": 8320, "K": 3072, "N": 512, "f32": True, "hdr": True, "norm": True},
-    "lora": {"M": 8320, "K": 3200, "N": 9216, "out": "bfp16"},
     "one-band": {"M": 100, "K": 128, "N": 512, "f32": True}, "one-k-tile": {"M": 256, "K": 64, "N": 512},
 }
 SITU = kmath.situ(64, beta=4.0, linear_beta=K.SITU_LB, prec="bf16")
@@ -236,15 +235,13 @@ CASES = {  # (strips of 6, 5 and 3 bands: one and two k-tiles an A object, junk 
     # strip of 72 k-tiles, over a residual GEMM's areas in ``test_two_gemms``; C from a bias, every pass, instead of the
     # C tile the epilogues zero)
     "bf16-strips": {"M": 2000, "K": 3072, "N": 1024}, "bf16-fp32": {"M": 1000, "K": 512, "N": 2048, "f32": True},
-    "bfp16": {"M": 1500, "K": 256, "N": 1536, "out": "bfp16"},
-    "bfp16-fp32": {"M": 1500, "K": 320, "N": 1024, "out": "bfp16", "f32": True},
-    "bfp16-one-k-tile": {"M": 256, "K": 64, "N": 512, "out": "bfp16"},
     "res-bf16": {"M": 2000, "K": 3072, "N": 1024, "out": "res"},
     "res-fp32": {"M": 700, "K": 1024, "N": 512, "out": "res", "f32": True},
     "res-3-bands": {"M": 384, "K": 1024, "N": 1024, "out": "res"},
+    "res-one-k-tile": {"M": 256, "K": 64, "N": 512, "out": "res"},
     "fp32-long-k": {"M": 700, "K": 4608, "N": 512, "f32": True},
     "bias": {"M": 1000, "K": 512, "N": 1024, "bias": True},
-    "bias-fp32": {"M": 700, "K": 320, "N": 512, "out": "bfp16", "f32": True, "bias": True},
+    "bias-fp32": {"M": 700, "K": 320, "N": 512, "out": "res", "f32": True, "bias": True},
     # (the norm's prologue: fp32 C in strips of 6, 6, 4 bands (the statistics at pass 0 and the columns' phases); situ:
     # bands in pairs, two a chunk, with the prologue, the A operand's and the output's bands apart)
     "norm-fp32": {"M": 2000, "K": 1024, "N": 512, "f32": True, "norm": True},
@@ -299,11 +296,9 @@ def operands(dit: object, g: G.Gemm, rng: np.random.Generator, tag: str = "") ->
                 return
             np.testing.assert_array_equal(y, ref)
             return
-        if g.out in (G.Out.BFP16, G.Out.SITU):
-            n = N // 2 if g.out == G.Out.SITU else N
-            y = unpitched(dit.read("y" + tag, g.y_bytes()), g.bands, g.pb, n // 8 * 144)
-            np.testing.assert_array_equal(G.from_panels(y, T, n),
-                                          bfp16.values(situ_ref(ref) if g.out == G.Out.SITU else ref))
+        if g.out == G.Out.SITU:
+            y = unpitched(dit.read("y" + tag, g.y_bytes()), g.bands, g.pb, N // 2 // 8 * 144)
+            np.testing.assert_array_equal(G.from_panels(y, T, N // 2), bfp16.values(situ_ref(ref)))
             return
         xp = bf(bf(xr) + ref * bf(gate))
         y = dit.read("y" + tag, g.y_bytes())
