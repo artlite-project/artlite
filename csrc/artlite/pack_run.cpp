@@ -7,10 +7,10 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <exception>
 #include <memory>
 #include <mutex>
+#include <semaphore>
 #include <system_error>
 #include <thread>
 
@@ -26,9 +26,11 @@ constexpr size_t kReadPiece = size_t(8) << 20;
 constexpr unsigned kReadThreads = 16;
 
 /// Threads kept for packings that read no file (an expert pool's refills: one expert in ~0.2 ms, where starting
-/// threads took ~50 us of it). ``try_run(n, f)`` runs f on n - 1 of them (woken one by one: the pool's others sleep
-/// on) and on the caller, returning once all have returned; one packing at a time (false while another runs, whose
-/// caller then starts threads).
+/// threads took ~50 us of it): ``run_kept``. ``try_run(n, f)`` runs f on the pool's first n - 1 threads (each woken by a
+/// semaphore of its own: the pool's others sleep on) and on the caller, returning once all have returned; one run at a
+/// time (false while another runs, whose caller then starts threads). A wake-up names its thread: on one condition
+/// variable with a predicate per thread, a thread that had already run its part could take a later notify_one, and
+/// the run's last part was never taken.
 class Workers {
  public:
   static Workers& get() {
@@ -39,49 +41,34 @@ class Workers {
   bool try_run(unsigned n, const std::function<void()>& f) {
     std::unique_lock busy(busy_, std::try_to_lock);
     if (!busy) return false;
-    {
-      std::lock_guard lock(m_);
-      while (threads_.size() + 1 < n) threads_.emplace_back([this] {
-        platform::start_cpus();
-        loop();
-      });
-      job_ = &f;
-      want_ = n - 1;
-      done_ = 0;
-      gen_++;
-    }
-    for (unsigned i = 1; i < n; i++) cv_.notify_one();
+    while (threads_.size() + 1 < n) threads_.push_back(std::make_unique<Thread>(*this));
+    job_ = &f;
+    for (unsigned i = 0; i + 1 < n; i++) threads_[i]->go.release();
     f();
-    std::unique_lock lock(m_);
-    done_cv_.wait(lock, [&] { return done_ == want_; });
+    for (unsigned i = 0; i + 1 < n; i++) done_.acquire();
     job_ = nullptr;
     return true;
   }
 
  private:
-  void loop() {
-    uint64_t seen = 0;
-    std::unique_lock lock(m_);
-    for (;;) {
-      cv_.wait(lock, [&] { return gen_ != seen; });
-      seen = gen_;
-      if (taken_of_ != seen) taken_of_ = seen, taken_ = 0;
-      if (taken_ >= want_) continue;  // (a run of fewer threads than the pool's)
-      taken_++;
-      const std::function<void()>* f = job_;
-      lock.unlock();
-      (*f)();
-      lock.lock();
-      if (++done_ == want_) done_cv_.notify_one();
-    }
-  }
+  struct Thread {
+    std::binary_semaphore go{0};
+    std::thread thread;
+    explicit Thread(Workers& w)
+        : thread([this, &w] {
+            platform::start_cpus();
+            for (;;) {
+              go.acquire();  // (the run's job_ is set before its release)
+              (*w.job_)();
+              w.done_.release();
+            }
+          }) {}
+  };
 
-  std::mutex busy_, m_;
-  std::condition_variable cv_, done_cv_;
-  std::vector<std::thread> threads_;
+  std::mutex busy_;  // (held by the run in progress)
+  std::vector<std::unique_ptr<Thread>> threads_;
   const std::function<void()>* job_ = nullptr;
-  uint64_t gen_ = 0, taken_of_ = 0;
-  unsigned want_ = 0, taken_ = 0, done_ = 0;
+  std::counting_semaphore<> done_{0};  // (one release per thread's part of the run)
 };
 
 /// The whole pages around [p, p + n).
@@ -92,6 +79,8 @@ std::pair<uintptr_t, size_t> pages(const uint8_t* p, size_t n) {
 }
 
 }  // namespace
+
+bool run_kept(unsigned n, const std::function<void()>& f) { return Workers::get().try_run(n, f); }
 
 Views::Views(Items& items, const std::vector<MappedFile>& files) : views_(items.tensors.size()), files_(files.size()) {
   const uint64_t unit = platform::view_granularity();
@@ -229,7 +218,7 @@ void run_items(const Items& items, Views& views, unsigned threads,
   std::vector<std::thread> pool, readers;
   const std::function<void()> work = worker;
   // (reading a file: threads of its own)
-  if (!pieces.empty() || threads == 1 || !Workers::get().try_run(threads, work)) {
+  if (!pieces.empty() || threads == 1 || !run_kept(threads, work)) {
     for (unsigned i = 0; !pieces.empty() && i < kReadThreads; i++) readers.emplace_back(platform::unpinned(reader));
     for (unsigned i = 1; i < threads; i++) pool.emplace_back(platform::unpinned(worker));
     worker();

@@ -2,13 +2,19 @@
 // packers' bit-exactness against the Python references is tests/test_gguf_model.py and tests/vision/test_weights.py.
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "artlite/error.h"
+#include "artlite/pack_run.h"
 #include "artlite/platform.h"
 #include "artlite/slot_pack.h"
 #include "artlite/tile_pack.h"
@@ -150,6 +156,34 @@ TEST(TilePack, RefusesInconsistentGeometry) {
   b = t.block();
   b.row_sb = 2;  // (more super-blocks than the chunks hold)
   EXPECT_THROW(pack(b), artlite::Error);
+}
+
+TEST(PackRun, KeptThreadsFromSeveralCallers) {
+  // Runs on the kept threads from callers of other thread counts at once, as an expert pool's refills and read-aheads:
+  // one run at a time takes them (the others are refused and start threads of their own), runs its n parts and returns.
+  constexpr auto kFor = std::chrono::seconds(4);
+  std::atomic<int> finished{0};
+  std::atomic<long> kept{0}, wrong{0};
+  std::vector<std::thread> callers;
+  for (unsigned n : {12u, 8u, 5u, 4u, 3u})
+    callers.emplace_back([&, n] {
+      for (const auto t0 = std::chrono::steady_clock::now(); std::chrono::steady_clock::now() - t0 < kFor;) {
+        std::atomic<unsigned> parts{0};
+        if (artlite::pack::run_kept(n, [&] { parts++; })) kept++, wrong += parts != n;
+      }
+      finished++;
+    });
+  const auto until = std::chrono::steady_clock::now() + kFor + std::chrono::minutes(1);
+  while (finished < int(callers.size()) && std::chrono::steady_clock::now() < until)
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  if (finished < int(callers.size())) {  // (a run waits forever for a part no thread took: no join, no return)
+    std::fprintf(stderr, "PackRun.KeptThreadsFromSeveralCallers: %d of %zu callers returned\n", finished.load(),
+                 callers.size());
+    std::_Exit(1);
+  }
+  for (auto& c : callers) c.join();
+  EXPECT_GT(kept, 0);
+  EXPECT_EQ(wrong, 0);
 }
 
 TEST(SlotPack, GeometryAndSourceTypes) {

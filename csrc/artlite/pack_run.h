@@ -87,4 +87,8 @@ class Views {
 void run_items(const Items& items, Views& views, unsigned threads,
                const std::function<std::function<void(size_t)>()>& make);
 
+/// ``f`` on n - 1 of the threads kept for packings that read no file and on the caller, once all have returned; false,
+/// without running it, while another caller's run holds them (``run_items`` then starts threads of its own).
+bool run_kept(unsigned n, const std::function<void()>& f);
+
 }  // namespace artlite::pack
