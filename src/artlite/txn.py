@@ -416,22 +416,26 @@ def without_ddr_patches(words: np.ndarray) -> np.ndarray:
 
 
 def op_offsets(body: np.ndarray) -> list[tuple[int, int]]:
-    """(word offset, opcode) of each operation of a transaction body (its words after the header); the one parser of
-    the operations' lengths (``decode``, ``verify`` and the control-program tools walk it). A ValueError names an
-    unknown opcode or a body that ends inside an operation."""
+    """(word offset, opcode) of each operation of a transaction body (its words after the header; of a transaction in
+    parts, one part's: ``op_words``); the one parser of the operations' lengths (``decode``, ``verify`` and the
+    control-program tools walk it). A ValueError names an unknown opcode, an operation of length 0 or a body that ends
+    inside an operation."""
     m = memoryview(np.ascontiguousarray(body, np.uint32)).cast("B").cast("I")
     out, p = [], 0
     while p < len(m):
         op = m[p] & 0xFF
         out.append((p, op))
         if op == OP_BLOCKWRITE:
-            p += m[p + 3] >> 2
+            n = m[p + 3] >> 2
         elif op >= 0x80:
-            p += m[p + 1] >> 2
+            n = m[p + 1] >> 2
         elif op in _OP_WORDS:
-            p += _OP_WORDS[op]
+            n = _OP_WORDS[op]
         else:
             raise ValueError(f"unknown transaction opcode {op:#x} at body word {p}")
+        if n == 0:
+            raise ValueError(f"transaction opcode {op:#x} at body word {p} with a length of 0")
+        p += n
     if p != len(m):
         raise ValueError(f"the transaction body ends inside an operation ({p} of {len(m)} words)")
     return out
@@ -449,6 +453,13 @@ def parts(words: np.ndarray) -> list[tuple[int, int]]:
         out.append((at, n))
         at = -(-(at + n) // PART_ALIGN) * PART_ALIGN
     return out
+
+
+def op_words(words: np.ndarray) -> list[tuple[int, int]]:
+    """(word index in ``words``, opcode) of each operation of a transaction (header included), in the order the array
+    runs them: a transaction in parts (``parts``) has each part's operations behind the part's own header."""
+    w = np.ascontiguousarray(words, np.uint32)
+    return [(at + 4 + p, op) for at, n in parts(w) for p, op in op_offsets(w[at + 4:at + n])]
 
 
 def decode(words: np.ndarray) -> list[tuple[str, dict[str, int]]]:

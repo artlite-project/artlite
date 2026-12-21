@@ -218,9 +218,26 @@ def test_decode() -> None:
     words = np.array([*t.words()[:2], 4, 4 * (4 + len(body)), *body], np.uint32)
     assert [n for n, _ in txn.decode(words)] == ["write32", "noop", "load_pdi", "create_scratchpad"]
     assert [p for p, _ in txn.op_offsets(words[4:])] == [0, 6, 7, 11]
-    for bad in ([0x55, 0, 0, 0], [txn.OP_WRITE, 0]):
-        with pytest.raises(ValueError):
+    for bad in ([0x55, 0, 0, 0], [txn.OP_WRITE, 0], [0x94, 0, 0, 0], [txn.OP_BLOCKWRITE, 0, 0, 0]):
+        with pytest.raises(ValueError):  # (an operation of length 0 too: the walk would never advance)
             txn.op_offsets(np.array(bad, np.uint32))
+
+
+def test_parts() -> None:
+    """A transaction cut into parts (``Txn.cut``): each part with its own header (``parts``), on a line of its own;
+    ``op_words`` and ``decode`` read the parts' operations in turn (a single walk would read a header as an
+    operation)."""
+    t = txn.Txn()
+    t.write32(0x100, 7)
+    t.write32(0x104, 8)
+    t.cut()
+    t.write32(0x108, 9)
+    words = t.words()
+    ps = txn.parts(words)
+    assert len(ps) == 2 and ps[1][0] % txn.PART_ALIGN == 0 and [int(words[at + 2]) for at, _ in ps] == [2, 1]
+    assert [(op, int(words[p + 4])) for p, op in txn.op_words(words)] == [(txn.OP_WRITE, v) for v in (7, 8, 9)]
+    assert [f["value"] for _, f in txn.decode(words)] == [7, 8, 9]
+    assert txn.op_words(t.words()[:ps[0][1]]) == txn.op_words(words)[:2]  # (the first part alone: its header's)
 
 
 def test_hang_notes() -> None:

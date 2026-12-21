@@ -203,6 +203,28 @@ def test_vision_waits() -> None:
     assert all(a != b for a, b in waits)
 
 
+def test_cut_transaction() -> None:
+    """A transaction cut into parts (``txn.Txn.cut``: an MoE step's, at each layer's routing): the timeline reads every
+    part's operations and pushes, each part's header skipped."""
+    t = txn.Txn()
+    t.shim_bd(2, 3, address=0x8000_0000, nbytes=256)
+    t.shim_push(2, txn.MM2S, 0, 3)
+    t.write32(0x100, 7)
+    t.cut()
+    t.shim_bd(2, 4, address=0x8000_1000, nbytes=64)
+    t.shim_push(2, txn.MM2S, 0, 4)
+    t.cut()
+    t.write32(0x108, 9)
+    words = t.words()
+    assert len(txn.parts(words)) == 3
+    pushes = list(timeline._pushes(words))
+    assert [p.op for p in pushes] == [1, 4] and [int(words[p.bds[0][0]]) for p in pushes] == [64, 16]
+    layout = timeline.Layout(np.array([0, 3], np.int64), frozenset())
+    layout.analyze(words, ("start", "body"))
+    assert layout.ops == {"start": {"bd": 1, "write": 2}, "body": {"bd": 1, "write": 2}}
+    assert layout.host_bytes(words) == {"start": [256, 0], "body": [64, 0]}
+
+
 def test_layouts() -> None:
     """Transactions of one kind with other operations (a step's sub-steps) keep their own segments' operations, their
     bytes come from their BDs as a step patches them, and the timeline keeps no transaction's words alive."""

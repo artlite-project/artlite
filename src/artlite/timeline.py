@@ -503,7 +503,8 @@ class Layout:
     def analyze(self, words: np.ndarray, names: tuple[str, ...]) -> None:
         """Its pushes (their classes, BDs), its operations per class (the timeline's aside), the fills that may carry
         control packets: a fill without a packet header of at most ``CONTROL_BYTES`` (``controls``)."""
-        assert len(txn.op_offsets(words[4:])) >= self.firsts[-1], "the words are not the recorded transaction's"
+        all_ops = txn.op_words(words)
+        assert len(all_ops) >= self.firsts[-1], "the words are not the recorded transaction's"
         self.classes = sorted(set(names))
         index = {n: i for i, n in enumerate(self.classes)}
         pushes = list(_pushes(words))
@@ -517,7 +518,7 @@ class Layout:
                          and 4 * sum(int(words[w[0]]) for w in p.bds) * p.repeat <= CONTROL_BYTES]
         kinds = {txn.OP_WRITE: "write", txn.OP_BLOCKWRITE: "bd", txn.OP_TCT: "tct", txn.OP_MASKPOLL: "poll"}
         ops: dict[str, Counter] = defaultdict(Counter)
-        for i, (_, op) in enumerate(txn.op_offsets(words[4:])):
+        for i, (_, op) in enumerate(all_ops):
             if i not in self.marks:
                 ops[names[self.seg_of(i)]][kinds.get(op, "other")] += 1
         self.ops = dict(ops)
@@ -534,35 +535,35 @@ class Layout:
 
 
 def _pushes(words: np.ndarray) -> Iterator[Push]:
-    """The shim tasks a transaction pushes, their chains as the words link them."""
-    body = np.ascontiguousarray(words[4:], np.uint32).tolist()
+    """The shim tasks a transaction pushes (every part's: ``txn.parts``), their chains as the words link them."""
+    w = np.ascontiguousarray(words, np.uint32).tolist()
     at: dict[tuple[int, int], list[int]] = {}  # ((column, BD) -> its words' indices in the words, -1: not written)
-    for i, (p, op) in enumerate(txn.op_offsets(words[4:])):
+    for i, (p, op) in enumerate(txn.op_words(words)):
         if op != txn.OP_BLOCKWRITE and op != txn.OP_WRITE:
             continue
-        addr = body[p + 2]
+        addr = w[p + 2]
         col, row, reg = addr >> 25, (addr >> 20) & 0x1F, addr & 0xFFFFF
         if row != 0:
             continue
         if op == txn.OP_WRITE and reg in _SHIM_QUEUES:
             d, ch = _SHIM_QUEUES[reg]
-            push = body[p + 4]
+            push = w[p + 4]
             bd, bds, seen = push & 0xF, [], set()
             while bd is not None and (col, bd) in at and bd not in seen:
                 seen.add(bd)
-                w = list(at[(col, bd)])  # (a copy: a later write of the BD moves its words)
-                bds.append(w)
-                w7 = body[w[7] - 4] if w[7] >= 0 else 0
+                b = list(at[(col, bd)])  # (a copy: a later write of the BD moves its words)
+                bds.append(b)
+                w7 = w[b[7]] if b[7] >= 0 else 0
                 bd = (w7 >> 27) & 0xF if w7 & txn.BD_USE_NEXT else None
-            if bds and all(w[0] >= 0 and w[1] >= 0 and w[2] >= 0 for w in bds):
+            if bds and all(b[0] >= 0 and b[1] >= 0 and b[2] >= 0 for b in bds):
                 yield Push(i, col, d, ch, ((push >> 16) & 0xFF) + 1, bds)
             continue
-        n = (body[p + 3] >> 2) - 4 if op == txn.OP_BLOCKWRITE else 1
+        n = (w[p + 3] >> 2) - 4 if op == txn.OP_BLOCKWRITE else 1
         for j in range(n):
             r = reg + 4 * j
             if txn.SHIM_BD0 <= r < _SHIM_BD_END:
                 bd, k = divmod(r - txn.SHIM_BD0, txn.BD_BYTES)
-                at.setdefault((col, bd), [-1] * 8)[k // 4] = 4 + p + 4 + j
+                at.setdefault((col, bd), [-1] * 8)[k // 4] = p + 4 + j
 
 
 def _chain(bds: dict[tuple[int, int], list[int]], col: int, push: int) -> int:
