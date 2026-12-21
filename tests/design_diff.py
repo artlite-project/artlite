@@ -74,9 +74,10 @@ def pairs(a: Dump, b: Dump) -> set[tuple[str, str]]:
     for test in set(a.tests) & set(b.tests):
         ca, cb = collections.Counter(a.tests[test]), collections.Counter(b.tests[test])
         left = sorted((cb - ca).elements())
+        ka, kb = {x: a.key(x) for x in ca - cb}, {y: b.key(y) for y in cb - ca}  # (each design's file read once)
         rest = []
         for x in sorted((ca - cb).elements()):
-            match = next((y for y in left if a.key(x) == b.key(y)), None)
+            match = next((y for y in left if ka[x] == kb[y]), None)
             if match is None:
                 rest.append(x)
             else:
