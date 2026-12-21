@@ -1,6 +1,6 @@
 ---
 name: artlite-bench
-description: "Measure a model's numbers for the README's performance charts (docs/data/artlite.json) the same way every time: TTFT at 1k / 8k / 32k / 64k and prefill speed with artlite-bench, decode speed at 1k / 32k with artlite-cli on essay prompts, for a model with a drafter (MTP) the best tokens per dispatch S at each length, and for a model with a vision encoder an image prompt's TTFT through artlite-server (and other runtimes' servers). Use when asked to benchmark a model, add or refresh a model's chart numbers, or compare prefill / decode / MTP / image-prompt speeds across days, models or runtimes."
+description: "Measure a model's numbers for the README's charts (docs/data/artlite.json): TTFT, prefill, decode, MTP tokens per dispatch, image-prompt TTFT. Use to benchmark a model, add or refresh chart numbers, or compare speeds across days, models or runtimes."
 ---
 
 # Benchmarking a model for the README charts

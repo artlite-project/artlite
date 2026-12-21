@@ -1,6 +1,6 @@
 ---
 name: aie-kernel-perf-optimization
-description: Make AIE2P (NPU2) operators, designs and models' programs fast in Artlite once they work. Use before optimizing an operator or a model's program, when an operator is slower than its bound or its schedule, or when a core's program memory overflows. Covers finding where the time goes on the NPU (ablations inside the real design, per-core event windows and stall counters, the schedule ledger's ranking, timing hygiene), proven restructurings for a loop at its bound (accumulators in registers, independent MMUL chains, loop fission, LUT math, arithmetic on the MMUL, dequantization on the vector unit, flash attention, neighbour cores sharing work), memory stalls and L1 bank placement, data-movement levers and rates (DDR, ports, broadcasts, task and design-switch costs), program memory and code pages, numerics recipes (fp32 via bf16, exp2 / SiLU / GELU, bfp16 precision) and rejected ideas. The source rules and pipelining of a kernel loop are in aie-kernel-loops; host-built transactions are in npu-overlay.
+description: "Make AIE2P operators, designs and models' programs fast once they work: where the time goes on the NPU, restructurings, bank conflicts, data movement, program memory, numerics, rejected ideas. Use before optimizing, when an operator is slower than its bound or schedule, or when program memory overflows."
 ---
 
 # AIE2P kernel performance (Peano)

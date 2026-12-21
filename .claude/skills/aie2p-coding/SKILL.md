@@ -1,6 +1,6 @@
 ---
 name: aie2p-coding
-description: AIE2P (NPU2 / XDNA2) facts and constraints for writing Artlite kernels and array designs - tile, memtile and register-file architecture, clocks and bandwidth, vector widths and MMUL shapes, L1 budget and GEMM tiling, DMA / BD / ObjectFifo limits (what builds, what hangs), Peano and aie_api traps (crashes, miscompiles, silent garbage), stack sizing, numerical verification, the build checklist and performance reference points. Use when writing or debugging a new kernel or design, choosing tile sizes or data layouts, checking a hardware limit, or when a compile crashes or a kernel returns wrong values. Use aie-kernel-loops to write a kernel's loops, npu-overlay for host-built transactions, npu-debugging for a hang or wrong output on the NPU, and aie-kernel-perf-optimization to make an operator fast.
+description: "AIE2P (NPU2) facts and limits for writing Artlite kernels and array designs: tiles, memory, vector and MMUL shapes, DMA / BD / ObjectFifo limits, Peano and aie_api traps, stack. Use when writing or debugging a kernel or design, choosing tile sizes or layouts, or when a compile crashes or a kernel returns wrong values."
 ---
 
 # AIE2P coding reference

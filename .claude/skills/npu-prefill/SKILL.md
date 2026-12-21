@@ -1,6 +1,6 @@
 ---
 name: npu-prefill
-description: Build, extend or speed up a model's prompt prefill on the NPU on top of its decode overlay (the qwen35 / gemma4 / llama pattern) - GEMMs on the decode weight image through GemmQ / GemmQd (prefill.gemm), layer-major chunk programs from a library ELF, the KV caches and states the decode continues from, the app's prompt path, accuracy gates and where a chunk's time goes. Use when porting a prefill to a new model or architecture (MoE, drafter), changing a prefill's operators or chunk program, or chasing its speed or accuracy.
+description: Build, extend or speed up a model's prompt prefill on the NPU on top of its decode overlay (GemmQ / GemmQd, chunk programs, caches, accuracy gates). Use when porting a prefill (also MoE or drafter), changing its operators or chunk program, or chasing its speed or accuracy.
 ---
 
 # Prefill on the decode image

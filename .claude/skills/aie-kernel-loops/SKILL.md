@@ -1,6 +1,6 @@
 ---
 name: aie-kernel-loops
-description: Write AIE2P (NPU2) kernel loops that pipeline (Peano / llvm-aie). Load it before writing or changing any kernel loop in Artlite (a new operator, an epilogue, a dequantization, a prologue), not only when optimizing, and when a loop spills, is not pipelined, or runs above its bound. Covers the source rules every hot loop follows, bounding a loop by slots, ports and registers, the measure_ii / variant_search iteration, the two pipeliners, loop pragmas and per-loop hints, and reading compiler feedback.
+description: "Write AIE2P kernel loops that pipeline (Peano): source rules, bounds, pipeliners, pragmas, compiler feedback. Load before writing or changing any kernel loop, not only when optimizing, and when a loop spills, is not pipelined or runs above its bound."
 ---
 
 # AIE2P kernel loops (Peano)

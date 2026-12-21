@@ -1,6 +1,6 @@
 ---
 name: measure-ii
-description: "How to use artlite.measure_ii to compile an AIE C++ kernel file and extract the final per-loop schedule (II, NS, ZOL, trip counts, cycle cost, spills, resource bound) plus compiler optimization remarks; and artlite.variant_search, which ranks variants of an operator's functions (pragmas, rewrites, parameters) per loop with slot and port counts, post-pipeliner failure reasons and optional NPU timing. Use when reading an ARTLITE_MEASURE_II report, measuring a loop's II, comparing pragma or source variants, or when measure_ii's output disagrees with the assembly."
+description: "artlite.measure_ii (a kernel's per-loop schedule: II, stages, trips, cycles, spills, bound) and artlite.variant_search (ranks variants of an operator's functions). Use when reading an ARTLITE_MEASURE_II report, measuring a loop's II, comparing variants, or when it disagrees with the assembly."
 ---
 
 # Using `artlite.measure_ii` with an arbitrary C++ file

@@ -1,6 +1,6 @@
 ---
 name: npu-debugging
-description: Find why an NPU dispatch hangs (TDR, DispatchError TIMEOUT state 8) or returns wrong output in Artlite, from the error's notes down to a core's instruction. Load it when a dispatch hangs or times out, a core seems stuck or runs stale code, output is wrong, stale or changes between runs, dmesg shows amdxdna errors, and before writing a debug build, a probe transaction or a cut dispatch. Covers what is safe to read on the NPU, the hang report (artlite.coredump - every core's status, PC, stack and code page, every DMA channel's lock wait, from registers or the driver's auto coredump), reading it, the ladder from the transaction operation to the core's code, miscompile signatures (stack-pointer drift, the indirect tail-call clobber), localizing wrong output, and the traps of debug builds and probes.
+description: Find why an NPU dispatch hangs (TDR, DispatchError TIMEOUT state 8) or returns wrong, stale or varying output, down to a core's instruction. Load on a hang, a stuck core or amdxdna errors in dmesg, and before writing a debug build, a probe transaction or a cut dispatch.
 ---
 
 # Debugging hangs and wrong output on the NPU

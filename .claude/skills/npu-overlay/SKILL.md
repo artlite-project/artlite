@@ -1,6 +1,6 @@
 ---
 name: npu-overlay
-description: Host-built transactions of Artlite's overlays, the static designs that the host drives with a transaction per dispatch (the decode overlays' overlay.Sequence, the vision overlay's vision.seq, the DiT overlay's dit.seq.DitSeq), and new ops or command kinds on them. Load it before adding an op, a command kind or a dispatch layout to an overlay, before sizing an overlay model's programs, caches and buffers, and when a dispatch hangs (TDR, TIMEOUT state 8), deadlocks only at some sizes, returns partly stale or wrong output, or fails on XRT or on a small device heap. Covers the checks to run on paper and on the host before the first NPU run (L1, memtile, page room, BD counts and fields, iteration steps, tasks per queue, dispatch time, the device heap, XRT's 5 buffers, the whole shape range), push order and queue deadlocks, fences between dependent ops, BD reuse and Iteration_Current, size-1 walks that kill the firmware, tokens versus status polls, coherence, the tests that catch these failures, and finding the op of a hung or wrong dispatch (the npu-debugging skill has the general method).
+description: Host-built transactions of Artlite's overlays (decode, vision, DiT) and new ops or command kinds on them. Load before adding an op or dispatch layout or sizing an overlay model's programs and buffers, and when a dispatch hangs, deadlocks at some sizes, returns stale or wrong output, or fails on XRT.
 ---
 
 # Overlays: host-built transactions
