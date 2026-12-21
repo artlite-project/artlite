@@ -141,8 +141,7 @@ struct device {
     return out;
   }
 
-  std::unique_ptr<hw_ctx> create_hw_context(std::span<const uint8_t> pdi,
-                                            std::string_view cu_name);
+  std::unique_ptr<hw_ctx> create_hw_context(std::span<const uint8_t> pdi);
 
   clocks query_clocks() const;
   // The NPU's power mode (enum amdxdna_power_mode_type).
@@ -163,9 +162,6 @@ struct device {
   size_t heap_free() const { return m_pdev->heap_free(); }
   bool heap_fixed() const { return m_pdev->heap_fixed(); }
   bool grow_heap() const { return m_pdev->grow_heap(); }
-  // The most recent asynchronous AIE error the firmware reported (device-wide), if any. Uses
-  // the management mailbox: only after a clean failure, never while a job may be hung.
-  std::optional<amdxdna_async_error> last_async_error() const;
 };
 
 }  // namespace shim_xdna

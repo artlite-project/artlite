@@ -1,4 +1,4 @@
-// Reads of a model's files at scattered offsets (file_reads.h).
+// Reads of a model's files at scattered offsets and a mapping's page hints (file_reads.h).
 
 #include "artlite/file_reads.h"
 
@@ -248,6 +248,27 @@ void FileReads::read_rows(uint32_t file, uint64_t base, uint64_t stride, size_t 
                                 at, f.size));
     }
   });
+}
+
+void page_hint(const uint8_t* map, size_t size, PageHint hint, std::span<const int64_t> offsets, size_t nbytes) {
+  for (int64_t at : offsets)
+    if (at < 0 || static_cast<size_t>(at) > size || nbytes > size - static_cast<size_t>(at))
+      throw Error("page_hint: a range outside the mapping");
+  const uintptr_t ps = platform::page_size(), base = reinterpret_cast<uintptr_t>(map);
+  const bool inside = hint == PageHint::dont_need;  // (a neighbour's bytes stay; else the pages around the range)
+  for (int64_t at : offsets) {
+    uintptr_t a = base + static_cast<uintptr_t>(at), b = a + nbytes;
+    a = inside ? (a + ps - 1) / ps * ps : a / ps * ps;
+    b = inside ? b / ps * ps : (b + ps - 1) / ps * ps;
+    if (b <= a) continue;
+    void* p = reinterpret_cast<void*>(a);
+    if (hint == PageHint::dont_need)
+      platform::drop_pages(p, b - a);
+    else if (hint == PageHint::will_need)
+      platform::will_need(p, b - a);
+    else
+      platform::populate(p, b - a);
+  }
 }
 
 }  // namespace artlite

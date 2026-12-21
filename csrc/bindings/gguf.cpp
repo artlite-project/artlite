@@ -13,7 +13,6 @@
 #include "artlite/dequant.h"
 #include "artlite/engram.h"
 #include "artlite/error.h"
-#include "artlite/file_io.h"
 #include "artlite/file_reads.h"
 #include "artlite/gguf_json.h"
 #include "bindings/bindings.h"

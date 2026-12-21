@@ -291,9 +291,8 @@ device::~device() = default;
 
 const pdev& device::get_pdev() const { return *m_pdev; }
 
-std::unique_ptr<hw_ctx> device::create_hw_context(std::span<const uint8_t> pdi,
-                                                  std::string_view cu_name) {
-  return std::make_unique<hw_ctx>(*this, pdi, cu_name, n_rows, n_cols);
+std::unique_ptr<hw_ctx> device::create_hw_context(std::span<const uint8_t> pdi) {
+  return std::make_unique<hw_ctx>(*this, pdi, n_rows, n_cols);
 }
 
 std::unique_ptr<bo> device::alloc_bo(size_t size, uint32_t flags) {
@@ -351,18 +350,6 @@ uint64_t device::busy_ns() const {
     total += ns;
   }
   return total;
-}
-
-std::optional<amdxdna_async_error> device::last_async_error() const {
-  amdxdna_async_error err = {};
-  amdxdna_drm_get_array ga = {};
-  ga.param = DRM_AMDXDNA_HW_LAST_ASYNC_ERR;
-  ga.element_size = sizeof(err);
-  ga.num_element = 1;
-  ga.buffer = reinterpret_cast<uintptr_t>(&err);
-  m_pdev->ioctl(DRM_IOCTL_AMDXDNA_GET_ARRAY, &ga);
-  if (!err.err_code && !err.ts_us) return std::nullopt;
-  return err;
 }
 
 }  // namespace shim_xdna

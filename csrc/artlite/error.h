@@ -35,8 +35,7 @@ struct DispatchError : Error {
       : Error(what), state(state), health(health) {}
 
   /// ert_cmd_state of the failed command (TIMEOUT 8 = in flight when the driver detected a
-  /// stall, ABORT 6 = cancelled by a stall recovery, ERROR 5), or its pending state when a
-  /// wait timed out; 0 when no command state applies.
+  /// stall, ABORT 6 = cancelled by a stall recovery, ERROR 5); 0 when no command state applies.
   uint32_t state = 0;
   std::optional<CommandHealth> health;
   /// A hung command's array state (artlite.coredump decodes both): the driver's dump of the context's tiles at its

@@ -304,13 +304,6 @@ class File {
 #endif
   }
 
-  // Hint that [offset, offset + n) is read front to back (Linux; Windows opens the file with the same hint).
-  void advise_sequential([[maybe_unused]] uint64_t offset, [[maybe_unused]] uint64_t n) const {
-#ifndef _WIN32
-    ::posix_fadvise(fd_, static_cast<off_t>(offset), static_cast<off_t>(n), POSIX_FADV_SEQUENTIAL);
-#endif
-  }
-
   // Up to n bytes at `offset` (fewer at the end of the file; 0 past it). Throws std::system_error.
   size_t read_at(void* buf, size_t n, uint64_t offset) const {
 #ifdef _WIN32

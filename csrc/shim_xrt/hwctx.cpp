@@ -1,6 +1,7 @@
 #include "shim_xrt/hwctx.h"
 
 #include <cerrno>
+#include <string>
 #include <system_error>
 #include <vector>
 
@@ -18,8 +19,7 @@ namespace {
 }
 }  // namespace
 
-hw_ctx::hw_ctx(device& dev, std::span<const uint8_t> pdi, std::string_view kernel_name)
-    : m_device(dev), m_kernel_name(kernel_name) {
+hw_ctx::hw_ctx(device& dev, std::span<const uint8_t> pdi) : m_device(dev) {
   xrt::device& xdev = dev.xrt_device();
   const xrt::uuid uuid = xdev.register_xclbin(xrt::xclbin(pdi_xclbin(pdi)));
   m_ctx = std::make_unique<xrt::hw_context>(xdev, uuid);

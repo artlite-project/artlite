@@ -25,7 +25,7 @@ void bind_errors(nb::module_& m) {
   auto exc_error = nb::exception<artlite::Error>(m, "Error");
   nb::exception<artlite::ExecutableError>(m, "ExecutableError", exc_error);
   auto exc_dispatch = nb::exception<artlite::DispatchError>(m, "DispatchError", exc_error);
-  // DispatchError carries .state (ert_cmd_state), .state_name, .health (the firmware's report
+  // DispatchError carries .state (ert_cmd_state), .health (the firmware's report
   // on a TIMEOUT as a dict, else None), .dump / .registers (a hang's array state, artlite.coredump;
   // else None) and .dump_note (where it comes from, or why there is none).
   nb::register_exception_translator(
@@ -36,7 +36,6 @@ void bind_errors(nb::module_& m) {
           nb::handle t(static_cast<PyObject*>(type));
           nb::object exc = t(e.what());
           exc.attr("state") = e.state;
-          exc.attr("state_name") = std::string(shim_xdna::ert_cmd_state_name(e.state));
           if (e.health) {
             const auto& h = *e.health;
             nb::dict d;

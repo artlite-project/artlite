@@ -42,10 +42,7 @@ struct Kernel::Impl {
   std::chrono::steady_clock::time_point t_submit;
   uint64_t regions_gone = device::regions_gone();  // (when `idle`'s runs last ran: they hold those commands' buffers)
 
-  Impl(hw_ctx& c, std::string_view name) : ctx(c) {
-    if (!name.empty() && name != c.m_kernel_name)
-      throw Error(std::format("the context has no kernel '{}' (its kernel: '{}')", name, c.m_kernel_name));
-  }
+  explicit Impl(hw_ctx& c) : ctx(c) {}
 
   ~Impl() {
     for (auto& [r, n] : pending) {
@@ -173,32 +170,20 @@ struct Kernel::Impl {
     if (first) throw *first;
   }
 
-  // Wait until at most `keep` runs are pending (the last submitted ones), retiring the others: one deadline for all
-  // the runs (timeout_ms 0: none). XRT's wait returns TIMEOUT for an expired wait and may return late (the Windows
-  // timer's 15.6 ms), so each run's own state decides.
-  void wait_all(uint32_t timeout_ms, size_t keep = 0) {
+  // Wait until at most `keep` runs are pending (the last submitted ones), retiring the others.
+  void wait_all(size_t keep = 0) {
     if (pending.size() <= keep) return;
     const size_t count = pending.size() - keep;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     for (size_t i = 0; i < count; i++) {
       xrt::run& r = pending[i].first;
-      uint32_t state = state_of(r);
-      const auto left =
-          std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+      if (shim_xdna::ert_cmd_state_is_terminal(state_of(r))) continue;
       try {
-        if (!shim_xdna::ert_cmd_state_is_terminal(state) && (timeout_ms == 0 || left.count() > 0))
-          r.wait(timeout_ms == 0 ? std::chrono::milliseconds(0) : left);  // (XRT: 0 ms blocks)
+        r.wait(std::chrono::milliseconds(0));  // (XRT: 0 ms blocks)
       } catch (const std::exception& e) {
-        state = state_of(r);
+        const uint32_t state = state_of(r);
         if (shim_xdna::ert_cmd_state_is_terminal(state)) continue;  // (reap reports it)
         throw DispatchError(std::format("waiting for an NPU transaction failed: {}", e.what()), state, std::nullopt);
       }
-      state = state_of(r);
-      if (!shim_xdna::ert_cmd_state_is_terminal(state))
-        throw DispatchError(std::format("NPU command did not finish within {} ms (state {}); it keeps running and "
-                                        "cannot be cancelled",
-                                        timeout_ms, shim_xdna::ert_cmd_state_name(state)),
-                            state, std::nullopt);
     }
     reap(count);
   }
@@ -210,35 +195,23 @@ struct Kernel::Impl {
   }
 };
 
-Kernel::Kernel(device&, hw_ctx& ctx) : impl_(std::make_unique<Impl>(ctx, std::string_view{})) {}
-
-Kernel::Kernel(device&, hw_ctx& ctx, std::string_view kernel_name) : impl_(std::make_unique<Impl>(ctx, kernel_name)) {}
+Kernel::Kernel(device&, hw_ctx& ctx) : impl_(std::make_unique<Impl>(ctx)) {}
 
 Kernel::~Kernel() = default;
 Kernel::Kernel(Kernel&&) noexcept = default;
 Kernel& Kernel::operator=(Kernel&&) noexcept = default;
 
-void Kernel::dispatch(bo& ctrl_code, std::initializer_list<std::reference_wrapper<bo>> data_bufs,
-                      uint32_t timeout_ms) {
-  dispatch(ctrl_code, std::span<const std::reference_wrapper<bo>>(data_bufs.begin(), data_bufs.size()), timeout_ms);
-}
-
-void Kernel::dispatch(bo& ctrl_code, std::span<const std::reference_wrapper<bo>> data_bufs, uint32_t timeout_ms) {
-  impl_->submit_cu(ctrl_code, data_bufs);
-  impl_->wait_all(timeout_ms);
-}
-
-void Kernel::dispatch(bo& ctrl_code, std::span<const std::reference_wrapper<bo>> data_bufs, uint32_t timeout_ms,
+void Kernel::dispatch(bo& ctrl_code, std::span<const std::reference_wrapper<bo>> data_bufs,
                       int64_t spin_after_us, int spin_cpu, size_t instr_bytes) {
   impl_->submit_cu(ctrl_code, data_bufs, instr_bytes);
   if (spin_after_us >= 0) spin_on_cpu(impl_->t_submit, spin_after_us, spin_cpu, [this] { return impl_->done(); });
-  impl_->wait_all(timeout_ms);
+  impl_->wait_all();
 }
 
-void Kernel::dispatch_elf(bo& instr_bo, std::span<const std::reference_wrapper<bo>> data_bufs, uint32_t timeout_ms,
+void Kernel::dispatch_elf(bo& instr_bo, std::span<const std::reference_wrapper<bo>> data_bufs,
                           size_t instr_bytes) {
   impl_->submit_elf(instr_bo, data_bufs, instr_bytes);
-  impl_->wait_all(timeout_ms);
+  impl_->wait_all();
 }
 
 void Kernel::dispatch_elf_async(bo& instr_bo, std::span<const std::reference_wrapper<bo>> data_bufs,
@@ -251,12 +224,10 @@ void Kernel::dispatch_async(bo& ctrl_code, std::span<const std::reference_wrappe
   impl_->submit_cu(ctrl_code, data_bufs, instr_bytes, false, instr_offset);
 }
 
-void Kernel::dispatch_wait(uint32_t timeout_ms) { impl_->wait_all(timeout_ms); }
-
-void Kernel::dispatch_wait(uint32_t timeout_ms, int64_t spin_after_us, int spin_cpu, size_t keep) {
+void Kernel::dispatch_wait(int64_t spin_after_us, int spin_cpu, size_t keep) {
   if (spin_after_us >= 0)
     spin_on_cpu(impl_->t_submit, spin_after_us, spin_cpu, [this, keep] { return impl_->done(keep); });
-  impl_->wait_all(timeout_ms, keep);
+  impl_->wait_all(keep);
 }
 
 bool Kernel::dispatch_poll() const { return impl_->done(); }

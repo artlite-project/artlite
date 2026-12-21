@@ -351,7 +351,7 @@ class Library(FusedElf):
             est = self._cache.end(piece.items, piece.first, piece.end)
             after = int((start + est - submit) * 1e6) - self.SPIN_US if est is not None else 1 << 30  # (from submit)
             try:
-                kern.dispatch_wait(0, max(0, after) if cpu >= 0 else -1, max(cpu, 0), keep)
+                kern.dispatch_wait(max(0, after) if cpu >= 0 else -1, max(cpu, 0), keep)
             except _native.DispatchError as e:
                 entry = self._note(e, piece)
                 coredump.annotate(e, lambda: self.designs(entry))

@@ -34,10 +34,6 @@ struct clocks {
   uint32_t h_mhz;
 };
 
-struct amdxdna_async_error {
-  uint64_t err_code, ts_us, ex_err_code;
-};
-
 struct device {
   explicit device(uint32_t device_index = 0);
   ~device();
@@ -52,7 +48,7 @@ struct device {
   std::vector<std::unique_ptr<bo>> alloc_bos(std::span<const size_t> sizes, size_t user_from);
 
   // A context configured by a PDI (opened from an xclbin of it: pdi_xclbin).
-  std::unique_ptr<hw_ctx> create_hw_context(std::span<const uint8_t> pdi, std::string_view kernel_name);
+  std::unique_ptr<hw_ctx> create_hw_context(std::span<const uint8_t> pdi);
 
   clocks query_clocks() const;
   int power_mode() const { return -1; }  // (xrt-smi reports it)
@@ -66,7 +62,6 @@ struct device {
   size_t heap_free() const { return SIZE_MAX; }
   bool heap_fixed() const { return false; }
   bool grow_heap() const { return true; }
-  std::optional<amdxdna_async_error> last_async_error() const;
 
   xrt::device& xrt_device() const { return *m_dev; }
 

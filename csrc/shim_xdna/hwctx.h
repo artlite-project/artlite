@@ -11,8 +11,6 @@
 #include <cstdint>
 #include <memory>
 #include <span>
-#include <string>
-#include <string_view>
 #include <vector>
 
 #include "amdxdna_accel.h"
@@ -23,31 +21,21 @@ namespace shim_xdna {
 struct bo;
 struct device;
 
-struct cu_info {
-  std::string m_name;
-  size_t m_func;
-  std::vector<uint8_t> m_pdi;
-};
-
 // A hardware context: one timeline of commands (at most 4 in flight in the driver; a 5th submit
 // blocks until one completes). Its CU is configured from one PDI (CONFIG_CU).
 struct hw_ctx {
   device& m_device;
   uint32_t m_handle = AMDXDNA_INVALID_CTX_HANDLE;
   uint32_t m_syncobj = AMDXDNA_INVALID_FENCE_HANDLE;
-  std::vector<cu_info> m_cu_info;
   uint32_t m_num_rows;
   uint32_t m_num_cols;
-  std::vector<std::unique_ptr<bo>> m_pdi_bos;
+  std::unique_ptr<bo> m_pdi_bo;
 
-  hw_ctx(device& dev, std::span<const uint8_t> pdi, std::string_view cu_name, uint32_t n_rows,
-         uint32_t n_cols);
+  hw_ctx(device& dev, std::span<const uint8_t> pdi, uint32_t n_rows, uint32_t n_cols);
   ~hw_ctx();
   // no copying
   hw_ctx(const hw_ctx&) = delete;
   hw_ctx& operator=(const hw_ctx&) = delete;
-
-  uint32_t cu_index(std::string_view cu_name) const;
 
   // Submit an exec-buffer command; returns its point on the context's timeline. arg_handles:
   // BOs the command uses, each once (Linux's driver pins and locks them for the job; xdna-driver's
@@ -84,7 +72,7 @@ struct hw_ctx {
 
  private:
   void create_ctx_on_device();
-  void configure_cus();
+  void configure_cu(std::span<const uint8_t> pdi);
   void destroy() noexcept;
   mutable int m_partition_start_col = -1;
 };

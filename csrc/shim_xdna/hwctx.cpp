@@ -10,6 +10,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <cstddef>
 #include <cstring>
 #include <limits>
 #include <string_view>
@@ -40,47 +41,35 @@ void get_array_xdna_driver(const shim_xdna::pdev& p, amdxdna_drm_get_array& ga, 
 
 namespace shim_xdna {
 
-hw_ctx::hw_ctx(device& dev, std::span<const uint8_t> pdi, std::string_view cu_name,
-               uint32_t n_rows, uint32_t n_cols)
+hw_ctx::hw_ctx(device& dev, std::span<const uint8_t> pdi, uint32_t n_rows, uint32_t n_cols)
     : m_device(dev), m_num_rows(n_rows), m_num_cols(n_cols) {
-  m_cu_info.push_back({
-    .m_name = std::string(cu_name),
-    .m_func = /*functional*/ 0,
-    .m_pdi = {pdi.begin(), pdi.end()}
-  });
   create_ctx_on_device();
   try {
-    configure_cus();
+    configure_cu(pdi);
   } catch (...) {
     destroy();
     throw;
   }
 }
 
-void hw_ctx::configure_cus() {
-  size_t num_cus = m_cu_info.size();
-  size_t buf_size =
-      offsetof(amdxdna_hwctx_param_config_cu, cu_configs) + num_cus * sizeof(amdxdna_cu_config);
-  std::vector<char> cu_conf_param_buf(buf_size);
-  auto cu_conf_param = reinterpret_cast<amdxdna_hwctx_param_config_cu*>(cu_conf_param_buf.data());
+void hw_ctx::configure_cu(std::span<const uint8_t> pdi) {
+  m_pdi_bo = m_device.alloc_bo(pdi.size(), XRT_BO_FLAGS_CACHEABLE);
+  std::memcpy(m_pdi_bo->map(), pdi.data(), pdi.size());
+  m_pdi_bo->sync(direction::host2device);
 
-  cu_conf_param->num_cus = static_cast<uint16_t>(num_cus);
-  for (size_t i = 0; i < num_cus; i++) {
-    cu_info& ci = m_cu_info[i];
-    m_pdi_bos.push_back(m_device.alloc_bo(ci.m_pdi.size(), XRT_BO_FLAGS_CACHEABLE));
-    std::unique_ptr<bo>& pdi_bo = m_pdi_bos[i];
-    std::memcpy(pdi_bo->map(), ci.m_pdi.data(), ci.m_pdi.size());
-    pdi_bo->sync(direction::host2device);
-    amdxdna_cu_config& cf = cu_conf_param->cu_configs[i];
-    cf.cu_bo = pdi_bo->get_drm_bo_handle();
-    cf.cu_func = ci.m_func;
-  }
+  // (cu_configs is a flexible array member)
+  alignas(amdxdna_hwctx_param_config_cu)
+      std::byte param[offsetof(amdxdna_hwctx_param_config_cu, cu_configs) + sizeof(amdxdna_cu_config)] = {};
+  auto* conf = reinterpret_cast<amdxdna_hwctx_param_config_cu*>(param);
+  conf->num_cus = 1;
+  conf->cu_configs[0].cu_bo = m_pdi_bo->get_drm_bo_handle();
+  conf->cu_configs[0].cu_func = 0;  // (functional)
 
   amdxdna_drm_config_hwctx arg = {};
   arg.handle = m_handle;
   arg.param_type = DRM_AMDXDNA_HWCTX_CONFIG_CU;
-  arg.param_val = reinterpret_cast<uintptr_t>(cu_conf_param);
-  arg.param_val_size = cu_conf_param_buf.size();
+  arg.param_val = reinterpret_cast<uintptr_t>(conf);
+  arg.param_val_size = sizeof(param);
   m_device.get_pdev().ioctl(DRM_IOCTL_AMDXDNA_CONFIG_HWCTX, &arg);
 }
 
@@ -100,12 +89,6 @@ void hw_ctx::destroy() noexcept {
     p.try_ioctl(DRM_IOCTL_SYNCOBJ_DESTROY, &dsobj);
     m_syncobj = AMDXDNA_INVALID_FENCE_HANDLE;
   }
-}
-
-uint32_t hw_ctx::cu_index(std::string_view cu_name) const {
-  for (uint32_t i = 0; i < m_cu_info.size(); i++)
-    if (m_cu_info[i].m_name == cu_name) return i;
-  shim_err(ENOENT, "CU name ({}) not found", cu_name);
 }
 
 void hw_ctx::create_ctx_on_device() {

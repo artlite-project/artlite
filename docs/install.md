@@ -138,8 +138,8 @@ Remove-Item Env:XILINX_XRT
   `xrt-smi examine -r aie-partitions`) and run between Artlite's dispatches, which loses the state an overlay keeps on
   the array (its code pages). Its prologue therefore reloads that state before each of its dispatches, queued right
   ahead of the dispatch (~1 ms each on Krackan Point); on Linux it runs only after another context or an idle gap.
-- Not available: the profiler's register reads (counters; traces work) and `Device.clocks()`, `busy_ns()`,
-  `last_async_error()` (they return 0 or nothing).
+- Not available: the profiler's register reads (counters; traces work) and `Device.clocks()`, `busy_ns()`
+  (they return 0).
 - The planning step of the tests and `python -m artlite.parallel_compile` work as on Linux.
 
 ### The XRT backend on Linux

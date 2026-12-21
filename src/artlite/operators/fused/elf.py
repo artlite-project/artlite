@@ -229,7 +229,7 @@ class FusedElf:
                 if self._kern is None:
                     if self._ctx is None:
                         self._open_context()
-                    self._kern = artlite.Kernel(self._device, self._ctx, "main")
+                    self._kern = artlite.Kernel(self._device, self._ctx)
         return self._kern
 
     def _open_context(self) -> None:
@@ -237,7 +237,7 @@ class FusedElf:
         the cycle collector runs (its operators' design objects are reference cycles): a refused one is retried after a
         collection, as ``artlite.Program``'s."""
         try:
-            self._ctx = self._device.create_context(self._first_pdi, "main")
+            self._ctx = self._device.create_context(self._first_pdi)
         except RuntimeError:
             gc.collect()
-            self._ctx = self._device.create_context(self._first_pdi, "main")
+            self._ctx = self._device.create_context(self._first_pdi)

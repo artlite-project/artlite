@@ -44,7 +44,6 @@ struct Kernel::Impl {
 
   device& dev;
   hw_ctx& ctx;
-  uint32_t cu_mask;
   std::vector<std::unique_ptr<bo>> idle;  // exec buffers to reuse
   std::deque<Command> pending;            // submitted, in timeline order
   std::vector<uint32_t> arg_handles;
@@ -56,8 +55,7 @@ struct Kernel::Impl {
   uint64_t watched_seq = 0;
   std::vector<uint32_t> words;  // (Kernel::watch)
 
-  Impl(device& d, hw_ctx& c, std::string_view name)
-      : dev(d), ctx(c), cu_mask(1u << c.cu_index(name.empty() ? c.m_cu_info[0].m_name : name)) {}
+  Impl(device& d, hw_ctx& c) : dev(d), ctx(c) {}
 
   // Waits for what is still running: xdna-driver's module does not keep a job's buffers alive.
   ~Impl() {
@@ -84,7 +82,7 @@ struct Kernel::Impl {
       idle.pop_back();
     }
     auto* w = static_cast<uint32_t*>(cmd->map());
-    w[1] = cu_mask;
+    w[1] = 1;  // (the CU mask: a context has one)
     std::copy(payload.begin(), payload.end(), w + 2);
     // NEW before the submit: the driver resets the state itself only when the job starts
     w[0] = ert_header(ERT_CMD_STATE_NEW, static_cast<uint32_t>(payload.size() + 1), opcode, ERT_CU);
@@ -111,16 +109,13 @@ struct Kernel::Impl {
 
   // ctx.wait for command c, with the array's registers read (watched) once it runs past hang_probe().ms: they say
   // where a hang waits, and the hang detection resets them.
-  bool wait_seq(const Command& c, uint32_t timeout_ms) {
+  void wait_seq(const Command& c) {
     const HangProbe& probe = hang_probe();
-    if (!probe.ms || (timeout_ms && timeout_ms <= probe.ms)) return ctx.wait(c.seq, timeout_ms);
-    if (ctx.wait(c.seq, probe.ms)) return true;
-    const auto t0 = std::chrono::steady_clock::now();
-    read_registers(probe, c);
-    if (!timeout_ms) return ctx.wait(c.seq, 0);
-    const auto spent = probe.ms + std::chrono::duration_cast<std::chrono::milliseconds>(
-                                      std::chrono::steady_clock::now() - t0).count();
-    return spent < timeout_ms && ctx.wait(c.seq, static_cast<uint32_t>(timeout_ms - spent));
+    if (probe.ms) {
+      if (ctx.wait(c.seq, probe.ms)) return;
+      read_registers(probe, c);
+    }
+    ctx.wait(c.seq, 0);
   }
 
   // The registers of every tile (watched), unless command c finishes first (a tile's reads take a few ms: a long
@@ -234,21 +229,11 @@ struct Kernel::Impl {
   }
 
   // Wait until at most `keep` commands are pending (the last submitted ones), retiring the others.
-  void wait_all(uint32_t timeout_ms, size_t keep = 0) {
+  void wait_all(size_t keep = 0) {
     if (pending.size() <= keep) return;
     const size_t n = pending.size() - keep;
     const Command& last = pending[n - 1];
-    uint32_t state = state_of(*last.cmd);
-    if (!ert_cmd_state_is_terminal(state) && !wait_seq(last, timeout_ms)) {
-      state = state_of(*last.cmd);
-      DispatchError e(std::format("NPU command did not finish within {} ms (state {}); it keeps running and cannot "
-                                  "be cancelled",
-                                  timeout_ms, ert_cmd_state_name(state)),
-                      state, std::nullopt);
-      e.registers = watched;
-      e.dump_note = watched_note;
-      throw e;
-    }
+    if (!ert_cmd_state_is_terminal(state_of(*last.cmd))) wait_seq(last);
     reap(n);
   }
 
@@ -299,36 +284,23 @@ struct Kernel::Impl {
   }
 };
 
-Kernel::Kernel(device& dev, hw_ctx& ctx) : impl_(std::make_unique<Impl>(dev, ctx, std::string_view{})) {}
-
-Kernel::Kernel(device& dev, hw_ctx& ctx, std::string_view kernel_name)
-    : impl_(std::make_unique<Impl>(dev, ctx, kernel_name)) {}
+Kernel::Kernel(device& dev, hw_ctx& ctx) : impl_(std::make_unique<Impl>(dev, ctx)) {}
 
 Kernel::~Kernel() = default;
 Kernel::Kernel(Kernel&&) noexcept = default;
 Kernel& Kernel::operator=(Kernel&&) noexcept = default;
 
-void Kernel::dispatch(bo& ctrl_code, std::initializer_list<std::reference_wrapper<bo>> data_bufs,
-                      uint32_t timeout_ms) {
-  dispatch(ctrl_code, std::span<const std::reference_wrapper<bo>>(data_bufs.begin(), data_bufs.size()), timeout_ms);
-}
-
-void Kernel::dispatch(bo& ctrl_code, std::span<const std::reference_wrapper<bo>> data_bufs, uint32_t timeout_ms) {
-  impl_->submit_cu(ctrl_code, data_bufs);
-  impl_->wait_all(timeout_ms);
-}
-
-void Kernel::dispatch(bo& ctrl_code, std::span<const std::reference_wrapper<bo>> data_bufs, uint32_t timeout_ms,
+void Kernel::dispatch(bo& ctrl_code, std::span<const std::reference_wrapper<bo>> data_bufs,
                       int64_t spin_after_us, int spin_cpu, size_t instr_bytes) {
   impl_->submit_cu(ctrl_code, data_bufs, instr_bytes);
   if (spin_after_us >= 0) spin_on_cpu(impl_->t_submit, spin_after_us, spin_cpu, [this] { return impl_->done(); });
-  impl_->wait_all(timeout_ms);
+  impl_->wait_all();
 }
 
-void Kernel::dispatch_elf(bo& instr_bo, std::span<const std::reference_wrapper<bo>> data_bufs, uint32_t timeout_ms,
+void Kernel::dispatch_elf(bo& instr_bo, std::span<const std::reference_wrapper<bo>> data_bufs,
                           size_t instr_bytes) {
   impl_->submit_elf(instr_bo, data_bufs, instr_bytes);
-  impl_->wait_all(timeout_ms);
+  impl_->wait_all();
 }
 
 void Kernel::dispatch_elf_async(bo& instr_bo, std::span<const std::reference_wrapper<bo>> data_bufs,
@@ -341,12 +313,10 @@ void Kernel::dispatch_async(bo& ctrl_code, std::span<const std::reference_wrappe
   impl_->submit_cu(ctrl_code, data_bufs, instr_bytes, instr_offset);
 }
 
-void Kernel::dispatch_wait(uint32_t timeout_ms) { impl_->wait_all(timeout_ms); }
-
-void Kernel::dispatch_wait(uint32_t timeout_ms, int64_t spin_after_us, int spin_cpu, size_t keep) {
+void Kernel::dispatch_wait(int64_t spin_after_us, int spin_cpu, size_t keep) {
   if (spin_after_us >= 0)
     spin_on_cpu(impl_->t_submit, spin_after_us, spin_cpu, [this, keep] { return impl_->done(keep); });
-  impl_->wait_all(timeout_ms, keep);
+  impl_->wait_all(keep);
 }
 
 bool Kernel::dispatch_poll() const { return impl_->done(); }

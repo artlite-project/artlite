@@ -1,10 +1,8 @@
 #include <nanobind/nanobind.h>
-#include <nanobind/stl/string_view.h>
 #include <nanobind/stl/vector.h>
 
 #include <cstdint>
 #include <functional>
-#include <string_view>
 #include <vector>
 
 #include "artlite/kernel.h"
@@ -26,7 +24,6 @@ struct PyKernel {
   artlite::Kernel k;
 
   PyKernel(shim_xdna::device& dev, shim_xdna::hw_ctx& ctx) : k(dev, ctx) {}
-  PyKernel(shim_xdna::device& dev, shim_xdna::hw_ctx& ctx, std::string_view kernel_name) : k(dev, ctx, kernel_name) {}
 };
 
 std::vector<std::reference_wrapper<shim_xdna::bo>> buffer_refs(const Buffers& data_bufs) {
@@ -42,7 +39,7 @@ void keep_inflight(PyKernel& self, const BufferArg& first, Buffers data_bufs) {
 }
 
 // Run a blocking dispatch or wait without the GIL; afterwards drop the buffer references of the
-// async dispatches it retired (all of them unless a wait timed out or kept some pending).
+// async dispatches it retired (all of them unless a wait kept some pending).
 template <typename F>
 void retire(PyKernel& self, F&& f) {
   auto drop = [&] {
@@ -67,28 +64,24 @@ void bind_dispatch(nb::module_& m) {
   nb::class_<PyKernel>(m, "Kernel")
       .def(nb::init<shim_xdna::device&, shim_xdna::hw_ctx&>(), "dev"_a, "ctx"_a,
            nb::keep_alive<1, 2>(), nb::keep_alive<1, 3>())
-      .def(nb::init<shim_xdna::device&, shim_xdna::hw_ctx&, std::string_view>(), "dev"_a, "ctx"_a,
-           "kernel_name"_a, nb::keep_alive<1, 2>(), nb::keep_alive<1, 3>())
       .def(
           "dispatch",
-          [](PyKernel& self, shim_xdna::bo& ctrl_code, const Buffers& data_bufs, uint32_t timeout_ms,
-             int64_t spin_after_us, int spin_cpu, size_t instr_bytes) {
+          [](PyKernel& self, shim_xdna::bo& ctrl_code, const Buffers& data_bufs, int64_t spin_after_us, int spin_cpu,
+             size_t instr_bytes) {
             auto refs = buffer_refs(data_bufs);
-            retire(self, [&] { self.k.dispatch(ctrl_code, refs, timeout_ms, spin_after_us, spin_cpu, instr_bytes); });
+            retire(self, [&] { self.k.dispatch(ctrl_code, refs, spin_after_us, spin_cpu, instr_bytes); });
           },
-          "ctrl_code"_a, "data_bufs"_a, "timeout_ms"_a = 0, "spin_after_us"_a = -1, "spin_cpu"_a = 0,
-          "instr_bytes"_a = 0,
+          "ctrl_code"_a, "data_bufs"_a, "spin_after_us"_a = -1, "spin_cpu"_a = 0, "instr_bytes"_a = 0,
           "Run a transaction and wait for it. spin_after_us >= 0: sleep that long after the submit, then poll for "
           "the end on CPU spin_cpu (the one taking the NPU's interrupts: awake when the completion comes); "
           "instr_bytes: its length from the BO's start (0: the whole BO).")
       .def(
           "dispatch_elf",
-          [](PyKernel& self, shim_xdna::bo& instr_bo, const Buffers& data_bufs, uint32_t timeout_ms,
-             size_t instr_bytes) {
+          [](PyKernel& self, shim_xdna::bo& instr_bo, const Buffers& data_bufs, size_t instr_bytes) {
             auto refs = buffer_refs(data_bufs);
-            retire(self, [&] { self.k.dispatch_elf(instr_bo, refs, timeout_ms, instr_bytes); });
+            retire(self, [&] { self.k.dispatch_elf(instr_bo, refs, instr_bytes); });
           },
-          "instr_bo"_a, "data_bufs"_a, "timeout_ms"_a = 0, "instr_bytes"_a = 0)
+          "instr_bo"_a, "data_bufs"_a, "instr_bytes"_a = 0)
       // --- Async dispatch ---
       .def(
           "dispatch_elf_async",
@@ -115,12 +108,12 @@ void bind_dispatch(nb::module_& m) {
           "Submit a transaction and return (dispatch_wait waits for it); instr_bytes as dispatch's.")
       .def(
           "dispatch_wait",
-          [](PyKernel& self, uint32_t timeout_ms, int64_t spin_after_us, int spin_cpu, size_t keep) {
-            retire(self, [&] { self.k.dispatch_wait(timeout_ms, spin_after_us, spin_cpu, keep); });
+          [](PyKernel& self, int64_t spin_after_us, int spin_cpu, size_t keep) {
+            retire(self, [&] { self.k.dispatch_wait(spin_after_us, spin_cpu, keep); });
           },
-          "timeout_ms"_a = 0, "spin_after_us"_a = -1, "spin_cpu"_a = 0, "keep"_a = 0,
+          "spin_after_us"_a = -1, "spin_cpu"_a = 0, "keep"_a = 0,
           "Wait for every pending dispatch but the last ``keep`` (they run on, in order); raises DispatchError on a "
-          "failure or when the timeout expires (0: none). spin_after_us >= 0: sleep until that long after the last "
+          "failure. spin_after_us >= 0: sleep until that long after the last "
           "asynchronous dispatch's submit, then poll on CPU spin_cpu (as dispatch does).")
       .def(
           "dispatch_poll", [](const PyKernel& self) { return self.k.dispatch_poll(); },

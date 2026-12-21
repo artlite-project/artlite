@@ -70,10 +70,10 @@ shim_xdna::device dev(/*device_index=*/0);
 
 // 2. Load PDI and NPU instructions
 auto exe = artlite::Executable::from_files("main.pdi", "insts.bin");
-const artlite::KernelEntry& entry = exe.entry("MLIR_AIE");
+const artlite::KernelEntry& entry = exe.entry();
 
 // 3. Create hardware context
-std::unique_ptr<shim_xdna::hw_ctx> ctx = dev.create_hw_context(entry.pdi, "MLIR_AIE");
+std::unique_ptr<shim_xdna::hw_ctx> ctx = dev.create_hw_context(entry.pdi);
 
 // 4. Allocate buffers (alloc_bo returns std::unique_ptr<shim_xdna::bo>)
 auto buf_in  = dev.alloc_bo(size, static_cast<uint32_t>(XCL_BO_FLAGS_HOST_ONLY));
@@ -93,7 +93,8 @@ ctrl->sync(shim_xdna::direction::host2device);
 
 // 6. Dispatch (waits for completion)
 artlite::Kernel kern(dev, *ctx);
-kern.dispatch(*ctrl, {std::ref(*buf_in), std::ref(*buf_out)});
+const std::reference_wrapper<shim_xdna::bo> bufs[] = {*buf_in, *buf_out};
+kern.dispatch(*ctrl, bufs, /*spin_after_us=*/-1, /*spin_cpu=*/0, /*instr_bytes=*/0);
 
 // 7. Read results
 buf_out->sync(shim_xdna::direction::device2host);
@@ -113,18 +114,15 @@ auto* out_span = static_cast<int32_t*>(buf_out->map());
   flushed by several threads, then pinned by the driver (a userptr BO); 16 GB in ~0.3 s, where the driver
   allocates a SHMEM BO's pages in one thread (1.7 s). Python's `Device.alloc_host_buffer` uses it from 2 MB on: a
   SHMEM BO has 4 KB pages, and the NPU translates each page a DMA row touches (rows on separate pages are written at a
-  fifth of the rate, `docs/probe.md`). `artlite::read_file` (Python
-  `Buffer.read_file`) loads a file range into a BO: parallel preads through cache-resident
-  bounce buffers and MOVDIR64B direct stores into DRAM, no sync needed (a page-cached 2 GB weight
-  image: ~33 ms, `read()` 124 ms). The weight packers store the same way (`memory::stream_copy`: the
-  tiles, the slots, and a decode image's data regions through `_native.stream_copy`), so a packed
-  image needs no sync either (a whole-buffer one of 4.2 GB: 34 ms).
+  fifth of the rate, `docs/probe.md`). The weight packers write into a BO with MOVDIR64B direct stores
+  (`memory::stream_copy`: the tiles, the slots, and a decode image's data regions through `_native.stream_copy`), so a
+  packed image needs no sync (a whole-buffer one of 4.2 GB: 34 ms).
 - **`hw_ctx` (hardware context)** - Bound to one PDI configuration.
   Created via `device::create_hw_context()`.
 
 **artlite namespace (high-level wrappers):**
 
-- **`Executable`** - Loads a PDI and an instruction file as one entry (`MLIR_AIE`): the PDI
+- **`Executable`** - Loads a PDI and an instruction file as one entry: the PDI
   binary and the NPU instruction stream.
 - **`Kernel`** - Dispatches commands: writes the ERT command packet into a pooled
   exec buffer, submits it (one EXEC_CMD ioctl) and waits for completion.
@@ -278,9 +276,9 @@ The map of the code: [Code map](code-map.md).
 All errors are C++ exceptions inheriting from `artlite::Error` (`std::runtime_error`):
 
 - `artlite::ExecutableError` - PDI/insts file load failures
-- `artlite::DispatchError` - command failures and wait timeouts: `state` (the ert command
+- `artlite::DispatchError` - command failures: `state` (the ert command
   state: ERROR 5, ABORT 6 = cancelled by a stall recovery, TIMEOUT 8 = stopped by the driver's
-  hang detection, or the pending state when a wait timed out) and on TIMEOUT `health`, the
+  hang detection) and on TIMEOUT `health`, the
   firmware's report (`txn_op_idx`: the last control-code operation it ran, `ctx_pc`, fatal
   error fields)
 
@@ -288,13 +286,13 @@ Low-level DRM errors from the `shim_xdna` layer are thrown as `std::system_error
 errno) with descriptive messages.
 
 In Python, these map to `artlite.Error`, `artlite.ExecutableError`, and `artlite.DispatchError`
-(attributes `state`, `state_name`, `health`: a dict or None; a hang's array state: `dump`, the driver's dump of every
+(attributes `state`, `health`: a dict or None; a hang's array state: `dump`, the driver's dump of every
 tile as uint32 words, or `registers`, rows of column, row, address and value, and `dump_note`, where it comes from or
 why there is none). The runtimes of the overlays, fused ELFs and libraries add a note: the transaction's operations at
 `txn_op_idx` and the last sync before them (a library: the item and operator that hold it; the code pages' prologue
 gets a separate note); `0xFFFFFFFF` means the firmware reports no operation. Every runtime (`Program` too) adds the
-array state's report (`artlite.coredump`; [Development: hangs](development.md#hangs-and-wrong-output)). `HwContext.status()` and
-`Device.last_async_error()` query the firmware through the management mailbox: use them after
+array state's report (`artlite.coredump`; [Development: hangs](development.md#hangs-and-wrong-output)). `HwContext.status()`
+queries the firmware through the management mailbox: use it after
 a clean failure, never while a job may be hung (a mailbox timeout destroys the channel).
 
 ---

@@ -4,8 +4,6 @@
 #include <cstdint>
 #include <memory>
 #include <span>
-#include <string>
-#include <string_view>
 #include <vector>
 
 namespace xrt {
@@ -27,11 +25,10 @@ struct amdxdna_drm_hwctx_entry {
 // A hardware context: an xclbin of one PDI loaded on the NPU (pdi_xclbin), and its kernel.
 struct hw_ctx {
   device& m_device;
-  std::string m_kernel_name;  // (the caller's name for the context's kernel)
   std::unique_ptr<xrt::hw_context> m_ctx;
   std::unique_ptr<xrt::kernel> m_kernel;
 
-  hw_ctx(device& dev, std::span<const uint8_t> pdi, std::string_view kernel_name);
+  hw_ctx(device& dev, std::span<const uint8_t> pdi);
   ~hw_ctx();
   hw_ctx(const hw_ctx&) = delete;
   hw_ctx& operator=(const hw_ctx&) = delete;

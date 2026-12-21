@@ -2,7 +2,8 @@
 
 // Reads of a model's files at scattered offsets from a few threads at once (file_reads.cpp): an expert pool's experts
 // (decode misses, a prefill's staging), past the system's file cache when the experts do not fit in it, and Qwen4's
-// n-gram rows through it, so that no mapping of the file holds their pages in the process.
+// n-gram rows through it, so that no mapping of the file holds their pages in the process. And the hints for the pages of
+// the mappings it does have (page_hint).
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -51,5 +52,16 @@ class FileReads {
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };
+
+/// What the system should do with pages of a file mapping (page_hint): read them ahead into the file cache at once
+/// (reads of scattered rows would fault them in from the disk one at a time), give the whole pages inside a range back
+/// (they leave the process, stay in the file cache and come back on the next access), map cached ones into the process
+/// ahead of its reads (Linux).
+enum class PageHint { will_need, dont_need, populate };
+
+/// The hint for the ranges [offset, offset + nbytes) of the mapping [map, map + size): Linux's madvise; on Windows
+/// PrefetchVirtualMemory and, for dont_need, VirtualUnlock (which takes unlocked pages out of the working set).
+/// Throws Error for a range outside the mapping.
+void page_hint(const uint8_t* map, size_t size, PageHint hint, std::span<const int64_t> offsets, size_t nbytes);
 
 }  // namespace artlite

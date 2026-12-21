@@ -480,10 +480,8 @@ class TestFusedLifecycle:
             _add_chain("t_rbw_x", uninitialized=["nope"])
 
     def test_async_dispatches(self):
-        """Several dispatches in flight; a wait whose timeout expires leaves them pending. Each dispatch is compute
-        bound and long (SiLU 48 times over each tile on one core: ~22 ms) against what bounds the work still queued at
-        the wait: a 1 ms wait returns 4-8 ms late (the driver's tick) and a submit blocks once a few dispatches are
-        queued (~1 ms each)."""
+        """Several dispatches in flight (each ~22 ms: SiLU 48 times over each tile on one core); a wait that keeps one
+        leaves the last pending."""
         SIZE = 1 << 20
         fused = FusedOperator(name="test_async_silu", runlist=[(SiluOperator(size=SIZE, repeat=48), "in", "out")],
                               input_args=["in"], output_args=["out"]).compile()
@@ -492,12 +490,12 @@ class TestFusedLifecycle:
         fused.get_buffer("in")[:] = to_numpy(inp)
         fused.sync_inputs()
         kern = fused._kernel()
+        kern.dispatch_elf(fused._insts_bo, fused._dispatch_bufs)  # (XRT: a context's first wait may return late)
         for _ in range(3):
             kern.dispatch_elf_async(fused._insts_bo, fused._dispatch_bufs)
         assert not kern.dispatch_poll()
-        with pytest.raises(artlite.DispatchError, match="did not finish within 1 ms") as e:
-            kern.dispatch_wait(timeout_ms=1)
-        assert e.value.state_name in ("NEW", "QUEUED", "RUNNING") and e.value.health is None
+        kern.dispatch_wait(keep=1)
+        assert not kern.dispatch_poll()
         kern.dispatch_wait()
         assert kern.dispatch_poll()
         fused.sync_outputs()
