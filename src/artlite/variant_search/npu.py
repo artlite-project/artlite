@@ -131,8 +131,8 @@ def run_npu(
 ) -> None:
     """Time each variant on the NPU and read its event-window counters per region (the operator's ``win`` set to the
     region name), filling VariantResult.npu. Every build compiles first in a separate process (in parallel, with a
-    timeout: no NPU context yet), then runs in a separate process, one at a time, without a timeout (a process that
-    holds an NPU context must not be killed)."""
+    timeout: no NPU context yet), then runs in a separate process, one at a time, without a timeout (the driver's hang
+    detection fails a hung dispatch)."""
     path = _importable(result.factory)
     if isinstance(result.factory(**result.kwargs), str):
         raise TypeError("the NPU runs need an operator, not a function returning kernel source")
@@ -194,7 +194,7 @@ def run_npu(
                     old.unlink()
             print(f"  npu: {build.result.variant.name}{f' [{build.region}]' if build.region else ''} ...",
                   file=sys.stderr, flush=True)
-            process = subprocess.run(  # no timeout: never kill a process that holds an NPU context
+            process = subprocess.run(
                 [sys.executable, "-m", "artlite.variant_search", "--worker", str(build.spec)],
                 env=_worker_env(build), capture_output=True, text=True, check=False,
             )

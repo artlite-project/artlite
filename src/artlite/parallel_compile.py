@@ -594,8 +594,8 @@ class Precompiler:
         self.queue.wait()
 
     def close(self) -> None:
-        """Stop planning (the process group: its subprocesses plan too, none holds an NPU context),
-        cancel the builds not started, wait for the running ones."""
+        """Stop planning (the process group: its subprocesses plan too), cancel the builds not started, wait for the
+        running ones."""
         for proc in self._procs:
             portable.kill_group(proc)
         self._stop()

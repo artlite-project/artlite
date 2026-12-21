@@ -11,8 +11,16 @@ of a dispatch), **aie2p-coding** (section 9: toolchain traps and miscompiles, se
 
 ## 1. Safety
 
-- Never kill a process that holds an NPU context, and never write a nonzero shim BD AxQoS (AGENTS.md).
-- `smu cmd 4 failed` or `Access power failed` in dmesg: the firmware is dead. Stop NPU work; only a reboot recovers.
+- Never write a nonzero shim BD AxQoS (AGENTS.md).
+- `smu cmd 4 failed` or `Access power failed` in dmesg: the firmware is dead. Stop NPU work; only a reboot recovers (a
+  driver reload or a PCI remove and rescan reruns the probe, whose first SMU command, the NPU's power-off, keeps
+  failing).
+- Ending a process that holds a context (Ctrl+C, `timeout`, SIGKILL, a crash), mid-dispatch included, is harmless: on
+  the file's close the driver gives its jobs 2 s, then destroys its contexts. The exception: out-of-tree xdna-driver
+  builds older than PR #1780 wedge the NPU until a reboot when a process ends without destroying its contexts (a kill,
+  a crash, `os._exit`; Artlite's normal exit destroys them) while the device is runtime-suspended (power/control
+  `auto`, idle 5 s) and another process holds a context. Linux's in-tree driver and newer xdna-driver builds are
+  immune.
 - `Failed to alloc dev bo memory, ret -28` in dmesg is no failure: a hole that the runtime's map of the device heap
   showed free held a context's command buffers (or a finished job's last reference), and the runtime gave up kept
   programs and tried again (`shim_xdna/device.h`, `allocate`). A `HeapFullError` after it is one.

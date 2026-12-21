@@ -25,9 +25,8 @@ def listen(config: uvicorn.Config) -> socket.socket:
 
 class Server(uvicorn.Server):
     """uvicorn, whose shutdown (SIGINT, SIGTERM) first calls ``stop`` - the engine's: the running job stops at its next
-    token or prompt chunk; the router's: its models' servers stop - and never ends the process during a dispatch
-    (AGENTS.md: a process holding an NPU context is never killed): a second signal only stops waiting for the
-    connections."""
+    token or prompt chunk; the router's: its models' servers stop - and never ends the process during a dispatch: a
+    second signal only stops waiting for the connections."""
 
     def __init__(self, config: uvicorn.Config, stop: Callable[[], None]):
         super().__init__(config)

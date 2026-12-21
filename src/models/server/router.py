@@ -3,10 +3,9 @@ once a request or the web UI asks for it, by a separate server process (``main``
 router starts, proxies to and stops. The web UI shows them in its model picker (``/props`` says ``role: router``).
 
 Why a process per model: the router never opens the NPU, and a model's process leaving gives its memory, buffers and
-hardware contexts back whatever its state; a model that crashes ends its own process only. A model's server is never
-killed (AGENTS.md: a process holding an NPU context is not): its stdin's end asks it to stop, which it does at its
-running request's next token or prompt chunk, as on SIGTERM; when the router ends, its models' servers see their
-stdin end too. One server process is kept started ahead of the next load, its interpreter and imports done (the
+hardware contexts back whatever its state; a model that crashes ends its own process only. A model's server stops
+when its stdin ends, at its running request's next token or prompt chunk, as on SIGTERM; when the router ends, its
+models' servers see their stdin end too. One server process is kept started ahead of the next load, its interpreter and imports done (the
 spare: ~1.5 s of a load); it starts once no model is loading (its imports would slow the load).
 
 Loading (``Router.ensure``): a request for a model that is not loaded loads it (``--models-autoload``; a request's

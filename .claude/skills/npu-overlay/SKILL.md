@@ -118,8 +118,7 @@ Related: aie2p-coding section 8 (BD fields, walks and limits), aie-kernel-perf-o
 - **Memtile walks**: give a contiguous walk as a linear BD and drop dimensions of size 1 (`vision.ops.common.dims`,
   `dit.gemm.mdims`; `dit.seq.check_mem_bd` refuses them). The same contiguous transfers as dims
   (`[(288, 1), (6, 288)]` with an iteration, `[(288, 1), (6, 288), (4, 1728)]`) hung the DMA and left the NPU's
-  firmware dead (`smu cmd 4 failed`, `Access power failed` in dmesg: a reboot; a PCI remove and rescan of the device
-  may recover it); as linear BDs they run.
+  firmware dead (`smu cmd 4 failed`, `Access power failed` in dmesg: only a reboot recovers); as linear BDs they run.
 - **BD reuse and iteration state**: a memtile BD's `Iteration_Current` advances each time the BD loads, and only a
   write resets it (aie2p-coding section 8). A BD reused because its words match starts at the step where its last
   task stopped. A sequencer that reuses BDs tracks each BD's step and rewrites one whose step differs

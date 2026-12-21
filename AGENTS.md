@@ -11,8 +11,6 @@ directly (no xclbin), or through XRT on Windows (`ARTLITE_BACKEND=xrt` on Linux:
 ## Rules
 
 - **Never write a nonzero shim BD AxQoS.** 1 and 15 hung the NPU until a reboot; 8 changes nothing.
-- **Never kill a process that holds an NPU context**: let it finish or time out (a killed one has wedged the NPU
-  beyond a driver reload). Give compile-only scripts, which open no context, short timeouts instead.
 - **Kernel names**: every namespace-scope name of a kernel source (entry points, helpers, tables, types, macros) is
   `{{ p }}_<name>` with `p = kernel_prefix(stem)`, and the design declares its kernels under the same names. A name
   written out in full collides as soon as two configurations meet in one fused program (`operators/kernel_source.py`).
