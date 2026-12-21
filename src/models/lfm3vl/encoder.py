@@ -18,7 +18,7 @@ query head h reads KV head h mod 8 (``ops.Attention`` kv_heads: each KV head's s
 
 A layer on nb bands (``layer``), two passes over the bands (its operator needs every band's keys / neighbours first):
 - conv: per band LN1, in_proj as C (bf16 C tiles, spilled per band) and the gated product g = B x (``ops.Gemm(
-  out="prod")`` of the [B | x] rows), drained to DDR as [window][class][1280] (``windows``' conv input); then per band
+  out="prod")`` of the [B | x] rows), drained to DDR as [window][class][1280] (``conv``'s input); then per band
   4 depthwise conv ops (``ops.DwConv``: step k a block of 80 channels per core row; their staging double-buffered:
   step k + 1's fills with step k's op; the strips one window row up / down by per-size shim addresses), y = C conv(g)
   as panels, out_proj + x, the feed-forward.
