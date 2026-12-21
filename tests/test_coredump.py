@@ -128,7 +128,7 @@ def test_resolve(probe: tuple) -> None:
     """The paging probe's cores (compile only): a PC in a function of the page the state word names, the stack, the
     loaded page; a dump's program memory against the ELF."""
     op, pg = probe
-    wd = os.path.dirname(op._program.insts_path)
+    wd = os.path.dirname(op.program.insts_path)
     design = coredump.Design(wd, pages=(coredump.Pages.of(pg),))
     elf = read_object(os.path.join(wd, "design.mlir.prj", "page_0_2_b.elf"))
     entry = next(s for s in elf.symbols if s.is_function and s.value == pg.pages["b"].entries[0])

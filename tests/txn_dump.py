@@ -155,13 +155,14 @@ class _Kernel:
 
 class _Program:
     def __init__(self, device: _Device, log: _Log, insts_path: str):
-        self._device, self._ctx, self.insts_path = device, None, insts_path
+        self.device, self.context, self.insts_path = device, None, insts_path
+        self.overlay_stale = False
         self._k = _Kernel(log)
 
-    def _ensure_loaded(self) -> None:
+    def ensure_loaded(self) -> None:
         pass
 
-    def _kernel(self) -> _Kernel:
+    def kernel(self) -> _Kernel:
         return self._k
 
     def watch(self, words: Iterable[tuple[int, int, int]]) -> None:  # (a hang's report: none here)
@@ -183,7 +184,7 @@ def fake_npu(*, digests: bool = True) -> Iterator[Callable[[object], _Log]]:
         dev, log = _Device(), _Log(digests)
 
         def attach(op: object) -> _Log:
-            op._program = _Program(dev, log, empty.name)
+            op.program = _Program(dev, log, empty.name)
             op.check_endpoints = lambda insts: None  # (the compiled design's: none here)
             op.page_store = lambda: None  # (code pages: linked from the compiled design)
             return log
@@ -204,9 +205,9 @@ def fake_vision(cache: str | None = None) -> Iterator[_Log]:
     dev, log = _Device(), _Log()
 
     def overlay_device(op: object, **kw: object) -> object:
-        if not isinstance(op._program, _Program):
+        if not isinstance(op.program, _Program):
             op.compile()
-            op._program = _Program(dev, log, op._program.insts_path)
+            op.program = _Program(dev, log, op.program.insts_path)
         return real(op, **kw)
 
     with contextlib.ExitStack() as stack:

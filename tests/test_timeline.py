@@ -27,6 +27,7 @@ class _Op:
 
     ENDPOINTS: ClassVar[dict[str, tuple[int, int]]] = {"A": (txn.MM2S, 0), "X": (txn.MM2S, 1), "C": (txn.S2MM, 0)}
     BD_BASE: ClassVar[dict[str, int]] = {"A": 0, "X": 4, "C": 8}
+    program = None  # (no design to name a report's addresses by)
 
 
 def _phase(seq: overlay.Sequence, phase: tuple[int, str], n: int) -> None:

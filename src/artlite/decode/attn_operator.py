@@ -166,7 +166,7 @@ class AttentionDecodeOperator(DecodeOverlayOperator):
         if self.attn is None or not self.PAGES:
             return super().page_store()
         formats = super().page_store() or ()  # (paged formats beside them: channel 4's store)
-        wd = os.path.dirname(self._program.insts_path)
+        wd = os.path.dirname(self.program.insts_path)
         p, conv = self.pfx, self.attn.conv is not None
         ink = self.attn.ink
         stubs = tuple(page_calls(p, conv, ink))

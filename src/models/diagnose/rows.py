@@ -131,7 +131,7 @@ def control_rates(op: DmaProbeOperator, clock: ClockProbeOperator, *, seconds: f
             out[f"{kind} (ns per byte)"] = dt / (res[4096][1] - res[64][1]) * 1e9
     tr = Transaction(dev, _control_words("noop", 1, src))
     out["NOP dispatch, blocking (us)"] = timed(lambda: dev.dispatch(tr), seconds=seconds) * 1e6
-    kern, bufs = dev._prog._kernel(), list(dev.buffers.values())
+    kern, bufs = dev.open(), list(dev.buffers.values())
     for depth in (1, 3):
         n = max(200, int(seconds * 40000))
         t0 = time.perf_counter()

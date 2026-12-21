@@ -88,7 +88,7 @@ def rows(b: AppBuild) -> list[Row]:
         if isinstance(design, FusedElf):
             work_dir, ops, name = os.path.dirname(design.elf_path), [op for op, *_ in design.runlist], design.name
         else:
-            work_dir, ops, name = os.path.dirname(design._program.insts_path), [design], type(design).__name__
+            work_dir, ops, name = os.path.dirname(design.program.insts_path), [design], type(design).__name__
         prj = os.path.join(work_dir, "design.mlir.prj")
         # (an entry's operator configuration and row -> (end, column, ELF directory): a library's entries of one
         # configuration share their code, as the ledger's core rows do)

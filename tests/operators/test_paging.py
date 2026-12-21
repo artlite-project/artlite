@@ -249,7 +249,7 @@ class PagingProbe(ArtcOperator):
 
 
 def _work_dir(op: ArtcOperator) -> str:
-    return os.path.dirname(op._program.insts_path)
+    return os.path.dirname(op.program.insts_path)
 
 
 def _link(op: PagingProbe) -> paging.Pager:
@@ -338,7 +338,7 @@ class _Bench:
 
     def reg(self, c: int, r: int, addr: int) -> int:
         try:
-            return self.op._program._ctx.read_aie_reg(c, r, addr) & 0xFFFFFFFF
+            return self.op.program.context.read_aie_reg(c, r, addr) & 0xFFFFFFFF
         except NotImplementedError as e:  # (a driver that reads no AIE tiles: Linux's own)
             pytest.skip(str(e))
 

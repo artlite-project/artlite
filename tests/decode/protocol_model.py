@@ -528,7 +528,7 @@ def check(op: object, words: np.ndarray, mem: Memory, *, cores: list[ModelCore] 
 def checked(op: object, log: list[Exception] | None = None) -> Iterator[None]:
     """Within: every dispatch of ``op``'s fake program (``txn_dump.fake_npu``'s, attached) checked (``check``) on its
     buffers; an error raised at the dispatch, or (``log``) collected."""
-    k = op._program._kernel()
+    k = op.program.kernel()
     real = k.dispatch
     state: dict[int, tuple[MainCore, list[ModelCore]]] = {}
 

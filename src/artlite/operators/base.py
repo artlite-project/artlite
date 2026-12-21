@@ -64,15 +64,15 @@ class ArtcOperator:
 
     def __init__(self, *, clang_flags: list[str] | None = None):
         self.clang_flags = list(clang_flags or [])
-        self._program: Program | None = None
+        self.program: Program | None = None
 
     @property
     def device(self) -> Device:
         """The Device backing this operator (available after compile)."""
-        if self._program is None:
+        if self.program is None:
             raise RuntimeError("operator not compiled yet; call compile() first")
-        self._program._ensure_loaded()
-        return self._program._device
+        self.program.ensure_loaded()
+        return self.program.device
 
     def get_kernel_src(self) -> str | None:
         """Return C++ source code for the kernel.
@@ -176,14 +176,14 @@ class ArtcOperator:
 
     def _mark_planned(self) -> ArtcOperator:
         """Planning mode (``planning``): nothing built, any use of the program raises."""
-        self._program = planning.PLANNED
+        self.program = planning.PLANNED
         return self
 
     def _attach(self, work_dir: str, device: Device | None = None) -> ArtcOperator:
         """Bind the built artifacts in ``work_dir`` (``build``) for dispatch."""
         pdi_path = os.path.join(work_dir, "main.pdi")
         insts_path = os.path.join(work_dir, "insts.bin")
-        self._program = Program(
+        self.program = Program(
             pdi_path=pdi_path,
             insts_path=insts_path,
             arg_specs=self.get_arg_spec(),
@@ -196,7 +196,7 @@ class ArtcOperator:
             tiles_by_class = profiling.instrumented_tiles_of(
                 final_text, profiling_cfg.counter_specs
             )
-            self._program.profiling_attach(
+            self.program.profiling_attach(
                 profiling_cfg,
                 name=f"{type(self).__name__}_{os.path.basename(work_dir)[len('rtc_'):][:8]}",
                 tiles_by_class=tiles_by_class,
@@ -213,9 +213,9 @@ class ArtcOperator:
         Args:
             *buffers: artlite.Buffer instances in MLIR sequence order.
         """
-        if self._program is None:
+        if self.program is None:
             self.compile()
-        self._program.dispatch(*buffers)
+        self.program.dispatch(*buffers)
 
     def run(self, *inputs: np.ndarray) -> np.ndarray | tuple[np.ndarray, ...]:
         """Compile (if needed), dispatch, and return output arrays.
@@ -230,6 +230,6 @@ class ArtcOperator:
         Returns:
             Single output array, or tuple of arrays if multiple outputs.
         """
-        if self._program is None:
+        if self.program is None:
             self.compile()
-        return self._program.run(*inputs)
+        return self.program.run(*inputs)

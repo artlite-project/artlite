@@ -149,8 +149,7 @@ def test_overlay_idle_prologue(monkeypatch: pytest.MonkeyPatch) -> None:
     kernel = types.SimpleNamespace(dispatch=dispatch, dispatch_async=lambda buf, bufs, **n: ran.append(("queue", buf)),
                                    dispatch_wait=lambda **spin: ran.append(("wait", "")))
     dev = object.__new__(OverlayDevice)
-    dev._shared = {"stale": False}  # (its hardware context's)
-    dev._prog = types.SimpleNamespace(_kernel=lambda: kernel)
+    dev._prog = types.SimpleNamespace(kernel=lambda: kernel, overlay_stale=False)  # (its hardware context's)
     dev.buffers = {"W": object()}
     dev._prologue = types.SimpleNamespace(buffer="prologue", words=np.zeros(4, np.uint32))
     dev._submitted, dev._rest = None, (None, ())
@@ -179,7 +178,7 @@ def test_overlay_idle_prologue(monkeypatch: pytest.MonkeyPatch) -> None:
         assert go(IDLE_S) == [("run", "prologue")] * (wake - 1) + pro + run  # (idle)
         assert go(0.1) == run
     other = object.__new__(OverlayDevice)  # (another device of the hardware context, a drafter's: stale with it)
-    other._shared = dev._shared
+    other._prog = dev._prog
     other.stale = True
     assert go(0.1) == pro + run and not other.stale
     monkeypatch.setattr(overlay.portable, "FOREIGN_CONTEXTS", True)  # (Windows)

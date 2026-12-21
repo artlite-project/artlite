@@ -317,14 +317,14 @@ class OverlayDevice:
         another OverlayDevice attached keeps its program: the devices' dispatches share its hardware context (a
         second context of the same design would make every switch between them a reconfiguration)."""
         self.op = op
-        if op._program is None or device is not None and getattr(op._program, "_device", None) is not device:
+        if op.program is None or device is not None and op.program.device is not device:
             op.compile(device=device)
-        prog = op._program
-        prog._ensure_loaded()
+        prog = op.program
+        prog.ensure_loaded()
         op.check_endpoints(np.fromfile(prog.insts_path, np.uint32))
-        self.device, self._prog = prog._device, prog
+        self.device, self._prog = prog.device, prog
         if backend.ADDRESSES_NEED_CONTEXT:
-            prog._kernel()
+            prog.kernel()
         self.buffers: dict[str, object] = {}
         # (names that stand for other buffers: a model's selected sequence's, ``decode.model.ModelOverlay.select``)
         self.alias: dict[str, str] = {}
@@ -333,8 +333,6 @@ class OverlayDevice:
         self._rest: tuple[Buffer | None, tuple[tuple[int, int], ...]] = (None, ())  # (``cuts``: the parts left)
         self._prologue: Transaction | None = None
         self._stream: Buffer | None = None  # (the instruction buffer ``Streamed`` transactions run from: ``_staged``)
-        # (what the devices of one hardware context share: ``stale``)
-        self._shared: dict[str, bool] = vars(prog).setdefault("_overlay_shared", {"stale": False})
         self._turns = -1  # (``turn_foreign`` at the last dispatch)
         self._last = -IDLE_S  # (``portable.uptime`` at the last dispatch's end)
         self.pages: tuple[coredump.Pages, ...] = ()  # (``watch_pages``)
@@ -344,11 +342,11 @@ class OverlayDevice:
         """Whether the array may have lost the design's state since its prologue last ran (``set_prologue``): of the
         hardware context, so of every device on it (a model's overlay and its drafter's: either one's prologue brings
         the state back for both, and whoever ran another context marks one of them)."""
-        return self._shared["stale"]
+        return self._prog.overlay_stale
 
     @stale.setter
     def stale(self, value: bool) -> None:
-        self._shared["stale"] = value
+        self._prog.overlay_stale = value
 
     def set_prologue(self, words: np.ndarray) -> None:
         """A transaction run before the next dispatch whenever the array may have lost the state the design keeps on it
@@ -371,10 +369,10 @@ class OverlayDevice:
         """What a hang's report names addresses by (``coredump.annotate``)."""
         return [coredump.Design(os.path.dirname(self._prog.insts_path), pages=self.pages)]
 
-    def open(self) -> None:
-        """The hardware context now (else at the first dispatch): before a timed dispatch, as the first context of a
-        process wakes the NPU (~40 ms)."""
-        self._prog._kernel()
+    def open(self) -> Any:
+        """The hardware context's Kernel, the context created now if it is not yet (else at the first dispatch): before a
+        timed dispatch, as the first context of a process wakes the NPU (~40 ms)."""
+        return self._prog.kernel()
 
     def _fresh(self, kernel: Any, bufs: list[object]) -> bool:
         """Queue the prologue (in the NPU's turn, before a dispatch) when the array may have lost the design's state
@@ -460,7 +458,7 @@ class OverlayDevice:
     def address(self, name: str, offset: int = 0, *, own: bool = False) -> int:
         """Device address of a byte of a buffer (for ``Sequence.fill`` / ``drain``); ``own``: of the buffer of that
         name itself, whatever the name stands for (``alias``)."""
-        return txn.device_address(self.buffers[name] if own else self.named(name), offset, self._prog._ctx)
+        return txn.device_address(self.buffers[name] if own else self.named(name), offset, self._prog.context)
 
     def dispatch(self, transaction: Transaction) -> None:
         """Run a transaction; blocking. The DispatchError of a transaction the driver's hang detection stopped names
@@ -470,7 +468,7 @@ class OverlayDevice:
             self.wait()
             return
         with npu_turn():
-            kernel, bufs = self._prog._kernel(), list(self.buffers.values())
+            kernel, bufs = self._prog.kernel(), list(self.buffers.values())
             queued = self._fresh(kernel, bufs)
             buffer, nbytes = self._staged(transaction)
             try:
@@ -490,7 +488,7 @@ class OverlayDevice:
         """Start a transaction and return: ``wait`` waits for it (the host prepares the next one meanwhile)."""
         assert self._submitted is None, "a transaction is running"
         with npu_turn():
-            kernel, bufs = self._prog._kernel(), list(self.buffers.values())
+            kernel, bufs = self._prog.kernel(), list(self.buffers.values())
             queued = self._fresh(kernel, bufs)
             buffer, nbytes = self._staged(transaction)
             t0 = time.perf_counter()
@@ -549,7 +547,7 @@ class OverlayDevice:
             self._rest = (None, ())
             if rest:  # (``cuts``: part k + 1 queued behind the running part k once the host's work at cut k is done)
                 spin = 0
-                kernel, bufs = self._prog._kernel(), list(self.buffers.values())
+                kernel, bufs = self._prog.kernel(), list(self.buffers.values())
                 try:
                     for k, (at, n) in enumerate(rest):
                         self.cuts.cut(k)
@@ -562,7 +560,7 @@ class OverlayDevice:
                     raise
                 finally:
                     _native.turn_leave()
-            self._prog._kernel().dispatch_wait(spin_after_us=spin, spin_cpu=irq_cpu())
+            self._prog.kernel().dispatch_wait(spin_after_us=spin, spin_cpu=irq_cpu())
             transaction.durations.append(time.perf_counter() - t0)
         except DispatchError as e:
             self._failed(e, transaction, queued)
@@ -575,7 +573,7 @@ class OverlayDevice:
     def read_word(self, col: int, row: int, address: int) -> int:
         """A word of a tile's memory or registers (``address`` in the tile's space: a core's data at 0 to 0xFFFF), read
         by the driver: Linux's ``amdxdna`` out of tree only (else NotImplementedError)."""
-        return self._prog._ctx.read_aie_reg(col, row, address) & 0xFFFFFFFF
+        return self._prog.context.read_aie_reg(col, row, address) & 0xFFFFFFFF
 
     def _failed(self, e: DispatchError, transaction: Transaction, queued: bool) -> None:
         """A dispatch failed: the array's state is unknown from here on (``stale``), and e's notes say where the

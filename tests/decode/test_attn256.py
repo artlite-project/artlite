@@ -256,7 +256,7 @@ def _attention(size: str, p: int, S: int, split: int, rec: bool, far: float = 1.
     dev.alloc("REC", COLS * nr)
     if ctl:  # (the shim BDs of the streams: A's host transfers on BDs 0 .. 2)
         op.BD_COUNT = {"A": 3}
-        QG.check_route(cdo.values(os.path.dirname(op._program.insts_path)), range(COLS))
+        QG.check_route(cdo.values(os.path.dirname(op.program.insts_path)), range(COLS))
         dev.alloc("CTL", COLS * QG.ctl_bytes(1))
         cv = dev.view("CTL").view(np.uint32)
         for c in range(nph if rounds else COLS):

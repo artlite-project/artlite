@@ -899,7 +899,7 @@ class Timeline:
         dev = next((d for d in self.devices if d.op is op), None)
         if dev is not None:
             return dev.designs()[0]
-        prog = getattr(op, "_program", None)
+        prog = op.program
         return coredump.Design(os.path.dirname(prog.insts_path)) if prog is not None else None
 
     def _last_design(self) -> coredump.Design | None:

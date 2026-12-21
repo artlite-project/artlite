@@ -112,12 +112,14 @@ class Program:
         self.insts_path = insts_path
         self.arg_specs = arg_specs
         self._arg_bytes = [math.prod(s.shape) * np.dtype(s.dtype).itemsize for s in arg_specs]
-        self._device = device
+        self.device = device
         self._exe = None
         self._kern = None
-        self._ctx = None
+        self.context = None
         self._insts_buf = None
         self._watched: list[tuple[int, int, int]] = []  # (``watch``)
+        # (``overlay.OverlayDevice.stale``: the context\'s, so every device on it shares it)
+        self.overlay_stale = False
         # Profiling state (set by profiling_attach when ARTLITE_PROFILE on)
         self._prof_cfg = None
         self._prof_name = None
@@ -150,14 +152,14 @@ class Program:
     def __repr__(self) -> str:
         return f"Program(pdi_path={self.pdi_path}, insts_path={self.insts_path}, arg_specs={self.arg_specs})"
 
-    def _ensure_loaded(self) -> None:
-        """The Device and the instruction buffer (no hardware context yet, see ``_kernel``)."""
+    def ensure_loaded(self) -> None:
+        """The Device and the instruction buffer (no hardware context yet, see ``kernel``)."""
         if self._insts_buf is not None:
             return
         planning.no_device()
-        if self._device is None:
-            self._device = Device()
-        dev = self._device
+        if self.device is None:
+            self.device = Device()
+        dev = self.device
 
         self._exe = _native.Executable.from_files(self.pdi_path, self.insts_path)
         insts = self._exe.entry().asm_instr_runlist[0]
@@ -168,22 +170,22 @@ class Program:
         self._insts_buf.map()[:] = insts.view(np.uint8)
         self._insts_buf.sync_to_device()
 
-    def _kernel(self) -> Kernel:
+    def kernel(self) -> Kernel:
         """The hardware context and its Kernel, created at the first dispatch: until then
         nothing in the firmware depends on this program (runtime resumes re-create every open
         context)."""
         if self._kern is not None:
             return self._kern
-        self._ensure_loaded()
-        dev = self._device
+        self.ensure_loaded()
+        dev = self.device
         try:
-            self._ctx = dev.create_context(self._exe)
+            self.context = dev.create_context(self._exe)
         except RuntimeError:
             # (the device has 16 hardware contexts for all processes, and a dropped program keeps its context until
             # the cycle collector runs, because its operator's design objects are reference cycles)
             gc.collect()
-            self._ctx = dev.create_context(self._exe)
-        self._kern = _native.Kernel(dev, self._ctx)
+            self.context = dev.create_context(self._exe)
+        self._kern = _native.Kernel(dev, self.context)
         if self._watched:
             self._kern.watch([v for w in self._watched for v in w])
 
@@ -204,7 +206,7 @@ class Program:
                         cfg.out_dir, f"{self._prof_name}{suffix}_counters.json"
                     )
                     prof = _native.Profiler(
-                        self._ctx,
+                        self.context,
                         [(int(c), int(r)) for c, r in tiles],
                         readout,
                         out,
@@ -242,7 +244,7 @@ class Program:
             raise
 
     def _dispatch(self, buffers: Sequence[Tensor]) -> None:
-        kern = self._kernel()
+        kern = self.kernel()
         raw_bufs = [b._raw for b in buffers]
         if self._prof_cfg is not None and self._prof_cfg.mode == "trace":
             raw_bufs.append(self._trace_raw)
@@ -251,16 +253,16 @@ class Program:
         else:
             # host tracks: wall time, the driver's busy time (mailbox send to response; reading
             # fdinfo stays outside the timed region) and the H clock the driver reports
-            busy0 = self._device.busy_ns()
+            busy0 = self.device.busy_ns()
             t0 = time.perf_counter()
             kern.dispatch(self._insts_buf, raw_bufs)
             wall = time.perf_counter() - t0
-            busy = self._device.busy_ns() - busy0
+            busy = self.device.busy_ns() - busy0
             self._prof_dispatches += 1
             if self._prof_dispatches % self._prof_cfg.sample_every == 0:
                 self._profilers[0].record("dispatch wall us", wall * 1e6)
                 self._profilers[0].record("device busy us", busy / 1e3)
-                self._profilers[0].record("H clock MHz", self._device.clocks()[1])
+                self._profilers[0].record("H clock MHz", self.device.clocks()[1])
                 for prof in self._profilers:
                     prof.sample()
         if self._prof_cfg is not None and self._prof_cfg.mode == "trace":
@@ -316,8 +318,8 @@ class Program:
                     f"expected {expected_numel} elements (shape {expected_shape}), "
                     f"got {actual_numel} elements (shape {tuple(buf.shape)})"
                 )
-        self._ensure_loaded()
-        dev = self._device
+        self.ensure_loaded()
+        dev = self.device
 
         in_bufs = [from_numpy(t, dev) for t in inputs]
         out_bufs = [

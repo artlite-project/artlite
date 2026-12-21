@@ -414,7 +414,7 @@ class InklingOverlay(AttentionOverlay):
 
     def _load(self) -> None:
         # (the control route's registers free: ``moe.route.check_route``)
-        MR.check_route(cdo.values(os.path.dirname(self.op._program.insts_path)), range(COLS))
+        MR.check_route(cdo.values(os.path.dirname(self.op.program.insts_path)), range(COLS))
         super()._load()
         act, g, cfg = self.dev.view("ACT"), self.gguf, self.cfg
         act[self.loadr:self.loadr + COLS * self.LOADS * SLOTS * XB] = 0

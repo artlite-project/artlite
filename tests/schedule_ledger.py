@@ -374,7 +374,7 @@ def _units(b: AppBuild) -> tuple[list[_Unit], list[tuple[str, str, str]], dict[K
             ops = [op for op, *_ in design.runlist]
             name = design.name
         else:
-            work_dir = os.path.dirname(design._program.insts_path)
+            work_dir = os.path.dirname(design.program.insts_path)
             flags = {tuple(design.clang_flags)}
             ops = [design]
             name = ""

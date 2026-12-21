@@ -512,7 +512,7 @@ class QwenOverlay(ParoSteps, ModelOverlay):
     def _load(self) -> None:
         """The norm weights (NORM), the attention layers' F_ATT objects; (MoE) the control route's registers free."""
         if self.moe or self.qsa:
-            values = cdo.values(os.path.dirname(self.op._program.insts_path))
+            values = cdo.values(os.path.dirname(self.op.program.insts_path))
             if self.moe:
                 MR.check_route(values, range(COLS))
             if self.qsa:

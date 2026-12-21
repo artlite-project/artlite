@@ -268,9 +268,8 @@ def _fake_device(monkeypatch: pytest.MonkeyPatch, kernel: object, *, prologue: b
     monkeypatch.setattr(overlay, "npu_turn", nullcontext)
     monkeypatch.setattr(_native, "turn_foreign", lambda: 0, raising=False)
     dev = object.__new__(OverlayDevice)
-    dev._prog = types.SimpleNamespace(_kernel=lambda: kernel)
+    dev._prog = types.SimpleNamespace(kernel=lambda: kernel, overlay_stale=False)  # (its hardware context's)
     dev.buffers, dev._turns, dev._submitted = {}, 0, None
-    dev._shared = {"stale": False}  # (its hardware context's)
     dev._prologue = types.SimpleNamespace(buffer=None, words=_transaction_words(3)) if prologue else None
     dev.stale = prologue
     dev._last = portable.uptime()  # (a dispatch just ended: the NPU is awake, the prologue runs when stale)

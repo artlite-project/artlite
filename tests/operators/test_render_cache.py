@@ -60,6 +60,6 @@ def test_hit() -> None:
     again.build_spec = f2.build_spec = no_render
     again.compile()
     f2.compile()
-    assert again._program.pdi_path == first._program.pdi_path
+    assert again.program.pdi_path == first.program.pdi_path
     assert f2.elf_path == f1.elf_path
     assert all(os.path.exists(os.path.join(os.path.dirname(f2.elf_path), n)) for n in f2.artifacts)

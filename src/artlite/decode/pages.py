@@ -223,7 +223,7 @@ class OverlayPages:
         a store per core half), checked against the design's configuration; None without paged formats."""
         if not self.paged:
             return None
-        wd = os.path.dirname(self._program.insts_path)
+        wd = os.path.dirname(self.program.insts_path)
         fp = f"{self.pfx}m"
 
         def pager(h: int, row: int, stack: int) -> paging.Pager:
