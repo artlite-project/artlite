@@ -70,6 +70,7 @@ class NpuGemma(OverlayModel):
     STEP_COST = (1.0, 1.03, 1.07, 1.09)  # (E4B Q4_0 at 1K)
     P_CACHE = 1024  # tokens whose per-layer projections are kept (21 KB each: ``steps``)
     LANE_SHARED = (*OverlayModel.LANE_SHARED, "gguf", "host", "capacity", "_p", "_p_lock")
+    capacity = 0  # (the requested positions: the overlay's caches round them up)
     LANE_OWN = (*OverlayModel.LANE_OWN, "_h", "_resid")
     _h: np.ndarray | None = None  # the hidden state a draft continues from (``hidden_state``)
     # (a drafter: the residual streams (S, hidden) after the last layer of the lane's last step with logits)

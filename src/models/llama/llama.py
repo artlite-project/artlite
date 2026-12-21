@@ -26,8 +26,6 @@ Memory: the weights the NPU streams are re-laid-out into a device buffer at load
 while the tokenizer and the designs load), at their quantization's size; nothing is written to disk.
 """
 
-import numpy as np
-
 from artlite.decode.kv import kv_precision
 from artlite.gguf_model import GGUFFile
 from artlite.hf_model import open_weights
@@ -38,7 +36,6 @@ from ..lanes import alone
 from ..model import Model
 from ..overlay_model import OverlayModel
 from ..sampling import Sampling
-from ..sequence import Sequence, embedding_rows
 from .image import LlamaImage
 from .overlay import LlamaOverlay, check_formats
 from .prefill import LlamaPrefill
@@ -71,10 +68,6 @@ class NpuLlama(OverlayModel):
         self.position = 0
         self._open_lanes()
 
-    @property
-    def capacity(self) -> int:
-        return self.overlay.max_positions
-
     def describe(self) -> str:
         ov = self.overlay
         kv = f"{ov.sizes['KV'] / 1e6:.0f} MB of KV cache"
@@ -87,17 +80,6 @@ class NpuLlama(OverlayModel):
         """Forget the cached positions."""
         self.overlay.reset()
         self.position = 0
-
-    def _step_inputs(self, tokens: list[int] | Sequence) -> tuple:
-        return (embedding_rows(self.gguf, tokens, self.cfg.hidden_size),)
-
-    def _chunk_inputs(self, tokens: list[int] | Sequence, *, first: bool) -> tuple:
-        return (embedding_rows(self.gguf, tokens, self.cfg.hidden_size),)
-
-    def _chunk_logits(self, token: int, n: int) -> np.ndarray:
-        """(the LM head alone on the chunk's last output row)"""
-        x = self.prefill.hidden(n - 1)
-        return self._dispatch(lambda: self.overlay.logits_of(x))
 
 
 class Llama(Model):

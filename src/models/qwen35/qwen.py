@@ -80,7 +80,7 @@ from ..qwen3vl import host as qwen3vl_host
 from ..qwen3vl import npu as qwen3vl_npu
 from ..readouts import READOUT_VOCAB, readout_model
 from ..sampling import Mask, Penalties, Probs, Sampling
-from ..sequence import MEDIA, Sequence, embedding_rows, token_ids
+from ..sequence import MEDIA, Sequence, token_ids
 from ..spec_options import drafter_type
 from ..tokenizer import BpeTokenizer, chat_prompt
 from .draft import HeadTable, QwenDraft, draft_formats, draft_gate_up, draft_image
@@ -254,7 +254,7 @@ class NpuQwen(OverlayModel):
             self.drafter.gguf.release()
         if self.dflash is not None:
             self.dflash.load()
-            self._mask = self._rows([self.dflash.cfg.mask_token])[0]
+            self._mask = self._embed([self.dflash.cfg.mask_token])[0]
 
     def _prepare_steps(self) -> None:
         """(``prepare`` builds the steps' transactions; several sequences: their shared steps' now)"""
@@ -266,10 +266,6 @@ class NpuQwen(OverlayModel):
         super()._open_lanes()
         for lane in self.lanes[1:]:
             lane.mtp = MtpDrafting(lane) if self.mtp is not None else None
-
-    @property
-    def capacity(self) -> int:
-        return self.overlay.max_positions
 
     @property
     def _follows(self) -> bool:
@@ -370,22 +366,18 @@ class NpuQwen(OverlayModel):
         if self.mtp is not None:
             self.mtp.set_state(state)
 
-    def _rows(self, tokens: list[int] | Sequence) -> np.ndarray:
-        """The tokens' embeddings (n, hidden) fp32 (``sequence.embedding_rows``)."""
-        return embedding_rows(self.gguf, tokens, self.cfg.hidden_size)
-
     def _chunk_inputs(self, tokens: list[int] | Sequence, *, first: bool) -> tuple:
         """(and the Engram's: the chunk's rows and ids (``_engram``), after the sequence's window or, ``first`` False,
         the one after the chunk prepared before it; a first chunk's rows a Future: gathered while its first layer
         runs, ``HcPrefill.run``)"""
         if self.engram is None:
-            return (self._rows(tokens),)
+            return super()._chunk_inputs(tokens, first=first)
         before = self._etail if first else self._etail_ahead
         ids = self._engram_ids(tokens)
         k = self.engram.cfg.ngram - 1
         self._etail_ahead = (*before, *map(int, ids))[-k:] if k else ()
         rows = self._pool.submit(self.engram.embed, ids, before) if first else self.engram.embed(ids, before)
-        return self._rows(tokens), rows, ids
+        return self._embed(tokens), rows, ids
 
     @alone
     def prompt(self, tokens: list[int] | Sequence, *, logits: bool = False,
@@ -471,17 +463,12 @@ class NpuQwen(OverlayModel):
             return 0
         return super()._chunk(left, position, steps=steps)
 
-    def _chunk_logits(self, token: int, n: int) -> np.ndarray:
-        """(the LM head alone on the chunk's last output row)"""
-        x = self.prefill.hidden(n - 1)
-        return self._dispatch(lambda: self.overlay.logits_of(x))
-
     # ------------------------------------------------------------------
     # Drafts (``drafting``)
     # ------------------------------------------------------------------
 
     def _step_inputs(self, tokens: list[int] | Sequence) -> tuple:
-        self._x = self._rows(tokens)
+        self._x = self._embed(tokens)
         return (self._x,)
 
     def _prefill_run(self, args: tuple, T: int, n: int, sets: abc.Sequence[int] | None = None) -> None:

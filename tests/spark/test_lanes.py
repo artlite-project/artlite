@@ -43,7 +43,7 @@ def test_lanes_greedy(monkeypatch: pytest.MonkeyPatch) -> None:
     def probe(lane: NpuModel, token: int) -> np.ndarray:
         """The drafter's block after the token (the next position's), its rows that wait injected: its logits' bits."""
         with lane.device():
-            lane._inject(npu.dspark.block_rows(lane._rows([token])[0], lane._mask))
+            lane._inject(npu.dspark.block_rows(lane._embed([token])[0], lane._mask))
             return npu.dspark.logits().view(np.uint16).copy()
 
     def counters() -> tuple[int, int, int]:

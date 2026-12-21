@@ -560,7 +560,7 @@ def test_branch(app: tuple[NpuQwen, BpeTokenizer]) -> None:
 
     def step(ids: list[int], p: int, branch: tuple[int, int] | None = None) -> np.ndarray:
         ov.rope[p:p + len(ids)] = np.arange(p, p + len(ids))[:, None]
-        out = np.asarray(ov.step(m._rows(ids), p, commit=False, branch=branch))
+        out = np.asarray(ov.step(m._embed(ids), p, commit=False, branch=branch))
         assert np.isfinite(out.astype(np.float32)).all(), (p, branch)
         ov.accept(0)
         return out.view(np.uint16).copy()
@@ -746,7 +746,7 @@ def test_record_edges(app: tuple[NpuQwen, BpeTokenizer], n: int) -> None:
         def block() -> tuple[np.ndarray, np.ndarray]:
             m._inject()
             assert d.next == n
-            d.step(0, 0, n, np.stack([m._rows([ids[n]])[0], *[m._mask] * (d.block - 1)]), n, anchor=ids[n])
+            d.step(0, 0, n, np.stack([m._embed([ids[n]])[0], *[m._mask] * (d.block - 1)]), n, anchor=ids[n])
             return d.logits().astype(np.float32), d.gates()
 
         m.reset()
@@ -793,7 +793,7 @@ def test_prompt_cache(app: tuple[NpuQwen, BpeTokenizer]) -> None:
     greedy = Sampling(temp=0.0)
 
     def block() -> tuple[torch.Tensor, np.ndarray]:
-        x = np.stack([m._rows([cont[-1]])[0], *[m._mask] * (d.block - 1)])
+        x = np.stack([m._embed([cont[-1]])[0], *[m._mask] * (d.block - 1)])
         m._inject()
         d.step(0, 0, m.position, x, m.position, anchor=cont[-1])
         fixed = np.setdiff1d(np.arange(d.vocab), d.table.rows)

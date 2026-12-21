@@ -105,10 +105,6 @@ class NpuFlint(OverlayModel):
         self.position = 0
         self._open_lanes()
 
-    @property
-    def capacity(self) -> int:
-        return self.overlay.max_positions
-
     def describe(self) -> str:
         ov, f = self.overlay, self.dflash
         d = "" if f is None else (f", DFlash2 drafter {os.path.basename(f.gguf.path)} ({f.image.nbytes / 1e9:.2f} GB, "
@@ -121,7 +117,7 @@ class NpuFlint(OverlayModel):
     def _load_drafters(self) -> None:
         if self.dflash is not None:
             self.dflash.load()
-            self._mask = self._rows([self.dflash.cfg.mask_token])[0]
+            self._mask = self._embed([self.dflash.cfg.mask_token])[0]
 
     def _open_lanes(self) -> None:
         """(the drafter's rounds: a lane's own)"""
@@ -210,16 +206,6 @@ class NpuFlint(OverlayModel):
         if self.flash is not None and self._rounds is not None:
             self.flash.lost = bool(state.get("lost"))
 
-    def _rows(self, tokens: list[int]) -> np.ndarray:
-        """The tokens' embedding rows (n, hidden) fp32."""
-        return self.gguf.rows("token_embd.weight", tokens)
-
-    def _step_inputs(self, tokens: list[int]) -> tuple:
-        return (self._rows(tokens),)
-
-    def _chunk_inputs(self, tokens: list[int], *, first: bool) -> tuple:
-        return (self._rows(tokens),)
-
     # ------------------------------------------------------------------
     # The drafter's rounds (``models.dflash``)
     # ------------------------------------------------------------------
@@ -303,11 +289,6 @@ class NpuFlint(OverlayModel):
         self.position = p + m
         if self.flash is not None:
             self.flash.kept(p, m, 0, len(tokens), 0)
-
-    def _chunk_logits(self, token: int, n: int) -> np.ndarray:
-        """(the LM head alone on the chunk's last output row)"""
-        x = self.prefill.hidden(n - 1)
-        return self._dispatch(lambda: self.overlay.logits_of(x))
 
 
 class Flint(Model):

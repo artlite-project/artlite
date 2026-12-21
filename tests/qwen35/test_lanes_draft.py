@@ -49,7 +49,7 @@ def test_lanes_drafter(size: str) -> None:
         """The drafter's logits of the token's row (the next position's, with the rows that wait), bf16 bits."""
         with lane.device():
             lane.mtp._flush()
-            rows = [*lane.mtp.pend, (lane._rows([token])[0], lane.mtp.h)]
+            rows = [*lane.mtp.pend, (lane._embed([token])[0], lane.mtp.h)]
             return np.asarray(lane.mtp.step(rows, logits=True)[-1]).view(np.uint16).copy()
 
     def counters() -> tuple[int, int]:

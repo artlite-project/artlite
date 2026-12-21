@@ -133,10 +133,6 @@ class NpuInkling(OverlayModel):
         if self.dspark is not None:
             self.dspark.dev.open()
 
-    @property
-    def capacity(self) -> int:
-        return self.overlay.max_positions
-
     def describe(self) -> str:
         ov, d = self.overlay, self.dspark
         kv = f"{ov.sizes['KV'] / 1e6:.0f} MB of KV cache and conv state"
@@ -309,7 +305,7 @@ class NpuInkling(OverlayModel):
             self._pend, self._shadow, self._hist = {}, [], {}
         super().restore(position, checkpoint)
 
-    def _inputs(self, tokens: list[int] | Tokens) -> np.ndarray:
+    def _embed(self, tokens: list[int] | Tokens) -> np.ndarray:
         """The first visit's inputs (n, hidden) fp32: a text token's embedding row RMS-normed with ``token_embd_norm``,
         a sequence's given row (an image's) as it is (llama.cpp's)."""
         seq = tokens if isinstance(tokens, Tokens) else Tokens.text(tokens)
@@ -323,11 +319,6 @@ class NpuInkling(OverlayModel):
             x[seq.given] = seq.rows
         return x
 
-    def _step_inputs(self, tokens: list[int] | Tokens) -> tuple:
-        """(the first visit's inputs (n, hidden), its one state, the slots first: ``_inputs``; a joint step of several
-        sequences joins the lanes' slots)"""
-        return (self._inputs(tokens),)
-
     def _prefill_run(self, args: tuple, T: int, n: int, sets: Sequence[int] | None = None) -> None:
         """(the drafter's waiting rows before the chunk injected; the chunk writes its records of the chunk's positions,
         its last position's taps wait for the next round's f_rnn)"""
@@ -339,10 +330,6 @@ class NpuInkling(OverlayModel):
             if d.next == p0:  # (the drafter follows the sequence)
                 d.next = p0 + n
             self._pend = {p0 + n - 1: self.prefill.last_tap}
-
-    def _chunk_inputs(self, tokens: list[int] | Tokens, *, first: bool) -> tuple:
-        """(the chunk's first visit's inputs (n, hidden): ``_inputs``)"""
-        return (self._inputs(tokens),)
 
 
 class Inkling(Model):

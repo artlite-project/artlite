@@ -8,7 +8,7 @@ chain probabilities, calibrated by the rounds: ``SpeculativeMixin._width``; an M
 takes fewer); a block may carry a sibling branch (a model whose overlay ``can_branch``: steps of 8).
 
 The model supplies: ``dflash`` (the drafter), ``overlay``, ``position``, ``capacity``, ``carry``, ``rounds``,
-``eos_token_ids``, ``_drafting``, ``_dispatch``, ``stale``, ``_rows`` (tokens' embedding rows), ``_mask`` (the mask token's
+``eos_token_ids``, ``_drafting``, ``_dispatch``, ``stale``, ``_embed`` (tokens' embedding rows), ``_mask`` (the mask token's
 row), the counters ``t_draft``, ``drafted``, ``blocks``, ``_keep`` and ``_chains`` (``SpeculativeMixin``), and
 ``_dflash_ahead(S, p)``: the model's step of S slots at p patched while the drafter's dispatch runs
 (``ModelOverlay.patch_ahead``, and what the model's positions need first).
@@ -144,7 +144,7 @@ class DFlashDrafting:
             if not free or self.lost:
                 return out
             self.own()
-            x = np.stack([m._rows([token])[0], *[m._mask] * (d.block - 1)])
+            x = np.stack([m._embed([token])[0], *[m._mask] * (d.block - 1)])
             n = min(k, d.block - 1)
             self._run(x, m.position, token)
             out = d.selector.walk(d.tops(n), d.gates(), token, n, set(m.eos_token_ids), sibling=0)
@@ -207,7 +207,7 @@ class DFlashDrafting:
         t0 = time.perf_counter()
         d = m.dflash
         c = len(m.carry)
-        x = np.stack([m._rows([token])[0], *[m._mask] * (d.block - 1)])
+        x = np.stack([m._embed([token])[0], *[m._mask] * (d.block - 1)])
         if self.inj is not None:
             self.move_taps()
         inj = self.inj or Injection(0, 0, 0)

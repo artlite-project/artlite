@@ -51,7 +51,7 @@ def test_lanes_greedy(monkeypatch: pytest.MonkeyPatch) -> None:
             fd, d = lane.flash, npu.dflash
             assert not fd.lost
             fd.own()
-            fd._run(np.stack([lane._rows([token])[0], *[lane._mask] * (d.cfg.block - 1)]), lane.position)
+            fd._run(np.stack([lane._embed([token])[0], *[lane._mask] * (d.cfg.block - 1)]), lane.position)
             return d.logits().view(np.uint16).copy()
 
     def counters() -> tuple[int, int, int]:

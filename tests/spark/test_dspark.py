@@ -309,7 +309,7 @@ def test_dspark_model() -> None:
     m.reset()
     pre: list[np.ndarray] = []
     for p in range(0, len(ids), 8):
-        m.overlay.step(m._rows(ids[p:p + 8]), p, logits=False)
+        m.overlay.step(m._embed(ids[p:p + 8]), p, logits=False)
         S = min(8, len(ids) - p)
         pre += [np.stack([m.overlay.hidden(L, s) for L in m.dspark.cfg.taps]) for s in range(S)]
     allt = torch.from_numpy(np.stack(pre + taps[:-1]))

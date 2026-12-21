@@ -142,7 +142,7 @@ class MtpDrafting:
             t0 = time.perf_counter()  # (the guesses' time, without the wait for the device)
             if free:
                 self._flush()
-                rows = [*self.pend, (m._rows([token])[0], self.h)]
+                rows = [*self.pend, (m._embed([token])[0], self.h)]
                 assert self.dpos + len(rows) == m.position + 1 and len(rows) <= m.overlay.SLOTS
                 self.pend = []
                 raw = self.step(rows, logits=n > 0)
@@ -158,7 +158,7 @@ class MtpDrafting:
                         break
                     h = m.drafter.hidden_state(slot)
                     t = time.perf_counter()
-                    raw, slot = self.step([(m._rows(out[-1:])[0], h)], logits=True), 0
+                    raw, slot = self.step([(m._embed(out[-1:])[0], h)], logits=True), 0
                     m._row_time(time.perf_counter() - t)
         m.t_draft += time.perf_counter() - t0
         m.drafted += len(out)
@@ -169,7 +169,7 @@ class MtpDrafting:
         """A drafter's round after its step: the kept drafts' rows pending (the token's ran with the drafts)."""
         m = self.model
         hs = self.hidden(accepted)
-        self.pend = [(m._rows([t])[0], hs[i]) for i, t in enumerate(tokens[1:accepted])]
+        self.pend = [(m._embed([t])[0], hs[i]) for i, t in enumerate(tokens[1:accepted])]
         self.dpos, self.h = p + 1, hs[accepted - 1]
 
 

@@ -50,7 +50,7 @@ from ..model import QWEN_MARKERS, Capabilities, Model, check_tower, message_part
 from ..overlay_model import OverlayModel
 from ..readouts import READOUT_VOCAB, readout_model
 from ..sampling import Mask, Sampling
-from ..sequence import Sequence, embedding_rows, splice_media
+from ..sequence import Sequence, splice_media
 from ..templating import TEMPLATE_KEY, file_template, render_template
 from ..tokenizer import BpeTokenizer, chat_prompt
 from .image import LfmImage
@@ -95,10 +95,6 @@ class NpuLfm(OverlayModel):
         self.position = 0
         self._open_lanes()
 
-    @property
-    def capacity(self) -> int:
-        return self.overlay.max_positions
-
     def describe(self) -> str:
         ov = self.overlay
         kv = f"{ov.sizes['KV'] / 1e6:.0f} MB of KV cache"
@@ -135,17 +131,6 @@ class NpuLfm(OverlayModel):
         eps = np.float32(self.cfg.rms_norm_eps)
         u = r + v / np.sqrt(ss / np.float32(self.cfg.hidden_size) + eps) * self._w_post
         return self._normed(u[None])[0]
-
-    def _step_inputs(self, tokens: list[int] | Sequence) -> tuple:
-        return (embedding_rows(self.gguf, tokens, self.cfg.hidden_size),)
-
-    def _chunk_inputs(self, tokens: list[int] | Sequence, *, first: bool) -> tuple:
-        return (embedding_rows(self.gguf, tokens, self.cfg.hidden_size),)
-
-    def _chunk_logits(self, token: int, n: int) -> np.ndarray:
-        """(the LM head alone on the chunk's last output row)"""
-        x = self.prefill.hidden(n - 1)
-        return self._dispatch(lambda: self.overlay.logits_of(x))
 
 
 class Lfm(Model):

@@ -91,7 +91,7 @@ class NpuSpark(OverlayModel):
         if self.dspark is not None:
             self.dspark.load()
             self.chain.resident()
-            self._mask = self._rows([self.dspark.cfg.mask_token])[0]
+            self._mask = self._embed([self.dspark.cfg.mask_token])[0]
 
     def _prepare_steps(self) -> None:
         """(several lanes: the drafter's rounds' transactions too, 0.2 s: a first block's build would count as its
@@ -103,10 +103,6 @@ class NpuSpark(OverlayModel):
                 for block in (False, True):
                     if S or block:
                         d._round(S, block, True)
-
-    @property
-    def capacity(self) -> int:
-        return self.overlay.max_positions
 
     def describe(self) -> str:
         ov, d = self.overlay, self.dspark
@@ -136,21 +132,6 @@ class NpuSpark(OverlayModel):
             self.dspark.reset()
         self._inj, self._rows_at = None, ()
         self.position = 0
-
-    def _rows(self, tokens: list[int]) -> np.ndarray:
-        """The tokens' embeddings (n, hidden) fp32."""
-        return self.gguf.rows("token_embd.weight", tokens)
-
-    def _step_inputs(self, tokens: list[int]) -> tuple:
-        return (self._rows(tokens),)
-
-    def _chunk_inputs(self, tokens: list[int], *, first: bool) -> tuple:
-        return (self._rows(tokens),)
-
-    def _chunk_logits(self, token: int, n: int) -> np.ndarray:
-        """(the LM head alone on the chunk's last output row)"""
-        x = self.prefill.hidden(n - 1)
-        return self._dispatch(lambda: self.overlay.logits_of(x))
 
     @alone
     def steps(self, tokens: list[int], *, logits: bool = True, **step: object) -> np.ndarray | None:
@@ -255,7 +236,7 @@ class NpuSpark(OverlayModel):
             if not free:
                 self._chains = ()
                 return []
-            self._inject(d.block_rows(self._rows([token])[0], self._mask))
+            self._inject(d.block_rows(self._embed([token])[0], self._mask))
             fork = getattr(penalties.mask, "fork", None)  # (a grammar's: the chain's drafts follow it)
             out, conf = self.chain.walk(d.logits(), d.table.ids, d.h(), token, min(k, d.B), set(self.eos_token_ids),
                                         fork() if fork is not None else None)
