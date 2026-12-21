@@ -22,14 +22,8 @@ namespace {
 {% set nrm, rope = km.rms_norm(HD, eps=eps | float, weight=True), km.rope(HD // 2) %}
 {{ nrm.src }}
 {{ rope.src }}
-// x ({{ HD }} bf16) -> fp32 out = x / rms(x) w, rotated by cs [cos {{ HD // 2 }} | sin {{ HD // 2 }}] (NeoX pairs i, i + {{ HD // 2 }})
-__attribute__((noinline)) void {{ p }}_norm_rope(const bfloat16 *__restrict x, const float *__restrict w,
-                                                 const float *__restrict cs, float *__restrict out)
-{
-    aie::set_rounding(aie::rounding_mode::conv_even);
-    {{ nrm }}(x, w, out);
-    {{ rope }}(out, cs);
-}
+{% set NR_ATTRS = "noinline" %}
+{% include "artlite/decode/attn256.norm_rope.cc.jinja" %}
 
 {# P's 2^x in two steps (bias 192; masked scores -16384) #}
 {% set e192 = km.exp2(32, bias=192, below="bounded", above="clamp") %}
