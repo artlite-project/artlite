@@ -14,6 +14,8 @@
 #include <vector>
 
 #include "artlite/error.h"
+#include "artlite/platform.h"
+#include "artlite/spin.h"
 
 namespace artlite {
 
@@ -46,22 +48,39 @@ int64_t pool_serve(const int64_t* ids, size_t n, const PoolSlots& s, int64_t clo
   return m;
 }
 
-std::pair<int64_t, int64_t> pool_cut(uint32_t* words, const int64_t* probe, size_t n_probe, const int64_t* len_w,
-                                     size_t n_bd, uint64_t base, int64_t stride, const PoolSlots& s, int64_t clock,
-                                     int64_t* miss, double timeout_s) {
+PoolCut pool_cut(uint32_t* words, const int64_t* probe, size_t n_probe, const int64_t* len_w, size_t n_bd,
+                 uint64_t base, int64_t stride, const PoolSlots& s, int64_t clock, int64_t* miss, double timeout_s,
+                 int64_t nap_us) {
   const volatile uint32_t* in = words;  // (the NPU writes them: every read from memory)
-  const auto t0 = std::chrono::steady_clock::now();
-  for (;;) {  // (each line dropped from the caches, then read from DDR)
+  auto unwritten = [&]() -> size_t {  // (the first probe word still zero, n_probe: none; each line dropped from the
+                                      // caches, then read from DDR)
     _mm_mfence();
     for (size_t i = 0; i < n_probe; i++) _mm_clflush(words + probe[i]);
     _mm_mfence();
     size_t i = 0;
     while (i < n_probe && in[probe[i]]) i++;
-    if (i == n_probe) break;
-    if (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() > timeout_s)
+    return i;
+  };
+  using Clock = std::chrono::steady_clock;
+  const auto t0 = Clock::now(), until = t0 + std::chrono::microseconds(nap_us);
+  const auto nap = std::chrono::microseconds(kNapUs);
+  size_t i = unwritten();
+  while (i < n_probe && Clock::now() + nap < until) {
+    platform::nap(nap);
+    i = unwritten();
+  }
+  if (i < n_probe) {
+    platform::nap(std::chrono::duration_cast<std::chrono::microseconds>(until - Clock::now()));
+    i = unwritten();
+  }
+  for (uint32_t spins = 1; i < n_probe; spins++) {
+    _mm_pause();
+    if (spins % 1024 == 0 && std::chrono::duration<double>(Clock::now() - t0).count() > timeout_s)
       throw Error(std::format("its control packets not written after {} s (probe word {} still zero)", timeout_s,
                               probe[i]));
+    i = unwritten();
   }
+  const int64_t waited = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - t0).count();
   std::atomic_signal_fence(std::memory_order_seq_cst);
   struct Run {
     int64_t at, k;
@@ -98,7 +117,7 @@ std::pair<int64_t, int64_t> pool_cut(uint32_t* words, const int64_t* probe, size
     _mm_clflush(words + r.at + 2);  // (its own line for some BDs)
   }
   _mm_mfence();
-  return {m, int64_t(ids.size())};
+  return {m, int64_t(ids.size()), waited};
 }
 
 }  // namespace artlite

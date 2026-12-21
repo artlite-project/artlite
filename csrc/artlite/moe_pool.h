@@ -21,14 +21,20 @@ struct PoolSlots {
 /// pairs to miss (2 m words) and returns m. Throws where n > C or an id is not an expert.
 int64_t pool_serve(const int64_t* ids, size_t n, const PoolSlots& s, int64_t clock, int64_t* miss);
 
+/// A cut's outcome (``pool_cut``): the misses, the distinct experts, the microseconds it waited for the packets.
+struct PoolCut {
+  int64_t misses, experts, waited_us;
+};
+
 /// A decode step's cut (``moe.pool.Cuts``): waits until the layer's control packets are in DDR (each probe word of
-/// ``words`` nonzero, its line flushed before every read; at most ``timeout_s``), takes each pushed BD's run of expert
-/// halves k = 2 e + h (len_w: the BDs' length words, a BD pushed where it is nonzero, its address words after it;
-/// addresses base + k stride, a run within one expert's two halves), serves the BDs' experts (``pool_serve``) and
-/// rewrites their addresses to base + (2 slot + h) stride (the high word's packet bits kept), the lines flushed.
-/// Returns (misses, distinct experts), the misses' pairs in miss. Throws on the timeout or a run of other halves.
-std::pair<int64_t, int64_t> pool_cut(uint32_t* words, const int64_t* probe, size_t n_probe, const int64_t* len_w,
-                                     size_t n_bd, uint64_t base, int64_t stride, const PoolSlots& s, int64_t clock,
-                                     int64_t* miss, double timeout_s);
+/// ``words`` nonzero, its line flushed before every read; naps of ``kNapUs`` until ``nap_us`` after the call, then
+/// polls; at most ``timeout_s``), takes each pushed BD's run of expert halves k = 2 e + h (len_w: the BDs' length
+/// words, a BD pushed where it is nonzero, its address words after it; addresses base + k stride, a run within one
+/// expert's two halves), serves the BDs' experts (``pool_serve``) and rewrites their addresses to base + (2 slot + h)
+/// stride (the high word's packet bits kept), the lines flushed. The misses' pairs in miss. Throws on the timeout or a
+/// run of other halves.
+PoolCut pool_cut(uint32_t* words, const int64_t* probe, size_t n_probe, const int64_t* len_w, size_t n_bd,
+                 uint64_t base, int64_t stride, const PoolSlots& s, int64_t clock, int64_t* miss, double timeout_s,
+                 int64_t nap_us);
 
 }  // namespace artlite

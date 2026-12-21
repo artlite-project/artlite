@@ -1,12 +1,14 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/pair.h>
+#include <nanobind/stl/tuple.h>
 #include <nanobind/stl/vector.h>
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -120,7 +122,7 @@ void bind_moe(nb::module_& m) {
       "moe_pool_cut",
       [slots](Array<uint32_t> words, Array<const int64_t> probe, Array<const int64_t> len_w, uint64_t base,
               int64_t stride, Array<int64_t> slot, Array<int64_t> expert, Array<int64_t> last, int64_t clock,
-              Array<int64_t, 2> miss, double timeout_s) {
+              Array<int64_t, 2> miss, double timeout_s, int64_t nap_us) {
         const artlite::PoolSlots s = slots(slot, expert, last, miss);
         const int64_t n = int64_t(words.shape(0));
         const auto outside = [n](const auto& a, int64_t past) {
@@ -129,13 +131,16 @@ void bind_moe(nb::module_& m) {
         if (stride <= 0 || outside(probe, 0) || outside(len_w, 2))
           throw artlite::Error("moe_pool_cut: words outside the buffer");
         nb::gil_scoped_release release;
-        return artlite::pool_cut(words.data(), probe.data(), probe.shape(0), len_w.data(), len_w.shape(0), base,
-                                 stride, s, clock, miss.data(), timeout_s);
+        const artlite::PoolCut c = artlite::pool_cut(words.data(), probe.data(), probe.shape(0), len_w.data(),
+                                                     len_w.shape(0), base, stride, s, clock, miss.data(), timeout_s,
+                                                     nap_us);
+        return std::tuple(c.misses, c.experts, c.waited_us);
       },
       "words"_a.noconvert(), "probe"_a, "len_w"_a, "base"_a, "stride"_a, "slot"_a.noconvert(), "expert"_a.noconvert(),
-      "last"_a.noconvert(), "clock"_a, "miss"_a.noconvert(), "timeout_s"_a,
-      "A decode step's cut (artlite::pool_cut): the layer's control packets awaited in words (the probe words), their "
-      "experts served at clock and their addresses rewritten to the slots. Returns (misses, distinct experts).");
+      "last"_a.noconvert(), "clock"_a, "miss"_a.noconvert(), "timeout_s"_a, "nap_us"_a = 0,
+      "A decode step's cut (artlite::pool_cut): the layer's control packets awaited in words (the probe words; naps "
+      "until nap_us after the call, then polls), their experts served at clock and their addresses rewritten to the "
+      "slots. Returns (misses, distinct experts, microseconds waited for the packets).");
 }
 
 }  // namespace artlite::bindings

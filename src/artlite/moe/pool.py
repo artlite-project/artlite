@@ -70,6 +70,10 @@ STAGE_BATCH = 16  # (a prefill visit's packs ahead in batches of 16 experts, 28 
 AHEAD_TOKENS = 320  # (a chunk of fewer valid tokens packs a visit's experts at its routing, only those it uses:
 # faster below ~320 tokens on Strix Halo, as a short chunk uses few experts that the slots do not hold)
 POLL_S = 2.0  # (a cut's wait for its packets at most: the driver's hang detection)
+CUT_WAITS, CUT_MARGIN_US = 8, 250  # (a cut naps through all but CUT_MARGIN_US of its shortest wait in the last
+# CUT_WAITS steps, then polls: a poll through the whole wait kept a core busy for the whole decode; Qwen4's waits,
+# ~1.1 ms a layer, move by up to ~0.4 ms between steps, and 150 us of margin let ~1 cut a step see its packets late.
+# With every other core idle too, the SoC's idle states slow Qwen4's steps by ~0.8% against that poll)
 READ_THREADS = 8  # (direct reads: Strix Halo's SSD reads as fast with 8 threads as with 16 or 32)
 GROUP_CHUNKS = 2  # (a prompt's chunks of ``AHEAD_TOKENS`` at least run layer-major in groups of this many: each
 # visit's experts packed once per group, ``chunk``'s ``routings``; Qwen4 in 16 GiB, its file read past the file cache: a
@@ -571,6 +575,8 @@ class Cuts:
         self.len_w = {L: (self.at[L] + bd + 2).ravel() for L in self.layers}  # (each column's BDs' length words)
         self.zero = np.concatenate([self.probe[L] for L in self.layers])
         self.base = {L: pool.base + pool.first[L].offset for L in self.layers}  # (device address of slot 0)
+        self.waits = np.zeros((len(self.layers), CUT_WAITS), np.int64)  # (each cut's last waits, us: ``cut``)
+        self.steps = 0
 
     def begin(self) -> None:
         """Before a step: the prefill's last jobs done (``ExpertPool.settle``), every layer's probe words zeroed in
@@ -578,18 +584,23 @@ class Cuts:
         self.pool.settle()
         self.words[self.zero] = 0
         self.dev.flush_lines("ACT", self.zero * 4)
+        self.steps += 1
 
     def cut(self, k: int) -> None:
-        """At cut k: layer ``layers[k]``'s packets once in DDR (polled), their experts resident, their addresses
-        rewritten (and flushed)."""
+        """At cut k: layer ``layers[k]``'s packets once in DDR (polled after naps through all but ``CUT_MARGIN_US`` of
+        the cut's shortest wait in the last ``CUT_WAITS`` steps), their experts resident, their addresses rewritten
+        (and flushed)."""
         L, pool = self.layers[k], self.pool
         pool.release()  # (the last cut's packs: the NPU runs the layer meanwhile)
         pool.clock += 1
+        nap = max(0, int(self.waits[k].min()) - CUT_MARGIN_US)
         try:
-            m, n = _native.moe_pool_cut(self.words, self.probe[L], self.len_w[L], self.base[L], pool.stride(L),
-                                        pool.slot[L], pool.expert[L], pool.last[L], pool.clock, pool.missed, POLL_S)
+            m, n, waited = _native.moe_pool_cut(self.words, self.probe[L], self.len_w[L], self.base[L], pool.stride(L),
+                                                pool.slot[L], pool.expert[L], pool.last[L], pool.clock, pool.missed,
+                                                POLL_S, nap)
         except _native.Error as e:  # (never pushed: an address outside the image would fault or hang the dispatch)
             raise RuntimeError(f"layer {L}: {e}") from None
+        self.waits[k, self.steps % CUT_WAITS] = waited
         pool.served(L, n, m)
 
 
