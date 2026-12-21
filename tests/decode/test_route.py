@@ -1,12 +1,12 @@
-"""The MoE routing's host side (``artlite.moe.route``, no NPU): the deal of a union over the columns and the control
+"""The MoE routing's host side (``artlite.decode.route``, no NPU): the deal of a union over the columns and the control
 packets of a column's items (the kernel's host models, ``route_ref``), the units routing's top k."""
 
 import numpy as np
 import pytest
 
 from artlite import _native, txn
+from artlite.decode import route as MR
 from artlite.decode.model import ModelOverlay
-from artlite.moe import route as MR
 from artlite.operators.design import COLS
 from artlite.operators.fused.ctrlpkt import slot
 

@@ -46,6 +46,7 @@ import numpy as np
 
 from artlite.decode import gemv
 from artlite.decode import phases as mp
+from artlite.decode import route as MR
 from artlite.decode.attn import Attn, rope_tables
 from artlite.decode.attn_overlay import AttentionOverlay, CacheKind, CacheUse
 from artlite.decode.head import HeadView
@@ -66,7 +67,6 @@ from artlite.decode.step import StepPlan
 from artlite.decode.vring import PAIR
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import FlintConfig
-from artlite.moe import route as MR
 from artlite.moe.steps import CP_BYTES, MOE_BLOCKS, MoeTransfers
 from artlite.operators import cdo
 from artlite.operators.design import COLS
@@ -190,7 +190,7 @@ class FlintOverlay(AttentionOverlay):
     # ------------------------------------------------------------------
 
     def _load(self) -> None:
-        """(the control route's registers free: ``moe.route.check_route``)"""
+        """(the control route's registers free: ``decode.route.check_route``)"""
         MR.check_route(cdo.values(os.path.dirname(self.op.program.insts_path)), range(COLS))
         super()._load()
 

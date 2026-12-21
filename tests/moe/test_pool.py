@@ -18,8 +18,8 @@ from artlite.moe import pool as P
 from artlite.operators.design import COLS
 from models.qwen35.image import QwenImage
 
+from ..decode import route_ref
 from ..model_files import require
-from . import route_ref
 
 STRIDE = 4096  # (a half's bytes)
 BASE = 0x1_2340_0000  # (the image's device address: above 4 GB, the BDs' high words used)

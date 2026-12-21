@@ -12,14 +12,14 @@ import numpy as np
 import pytest
 
 from artlite import coredump, npu_regs, overlay, timeline, txn
+from artlite.decode import route as MR
 from artlite.dit.seq import IDLE, ROOM, DitSeq
-from artlite.moe import route as MR
 from artlite.operators.design import COLS, ROWS
 from artlite.vision import design as VD
 from artlite.vision import seq as vseq
 from artlite.vision import shell as vshell
 
-from .moe import route_ref
+from .decode import route_ref
 
 
 class _Op:

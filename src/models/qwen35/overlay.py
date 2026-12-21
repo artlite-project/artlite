@@ -32,7 +32,7 @@ the columns load the slots' residual slices (F_LOADR), then per layer
   attention (the cache through A; o and the records relayed through C, ``decode.attn256``'s chains) | attn_out;
 - gate_up | down (its K groups); an MoE layer (``QwenConfig.moe``) instead: moe_in (normed: the shared expert's gate /
   up, the router's logits, the shared gate's logit) | the route object (XCH: the logits of every column; the helper
-  core's routing: ``moe.route``; its control packets out to CP, streamed back into the shim's TileControl: the
+  core's routing: ``decode.route``; its control packets out to CP, streamed back into the shim's TileControl: the
   expert slab's BDs pushed by the array) | sdown (the shared expert's down x its gate, into the residual) | the expert
   object (CP, after the routing's drain: the column's items; its sub-phases on the main core: gate / up, down into acc)
   | the combine (PART: the columns' partials of the slice, into the residual, then out) (``decode.design``'s "MoE");
@@ -66,6 +66,7 @@ from artlite.decode import attn256 as attn
 from artlite.decode import phases as mp
 from artlite.decode import qsa as qsa_module
 from artlite.decode import qsa_gather
+from artlite.decode import route as MR
 from artlite.decode.attn256 import F_ATT, M_ALANE, M_AMASK, M_BRANCH
 from artlite.decode.attn256_overlay import Attn256Overlay
 from artlite.decode.attn256_steps import AttentionSteps, pass_subs
@@ -97,7 +98,6 @@ from artlite.decode.screen import Screen, Screened
 from artlite.decode.step import Part
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import QwenConfig
-from artlite.moe import route as MR
 from artlite.moe.pool import Cuts, ExpertPool
 from artlite.moe.steps import MOE_BLOCKS, MoeTransfers, cp_bytes
 from artlite.operators import cdo

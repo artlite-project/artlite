@@ -53,7 +53,7 @@ Map of the counts (what a core takes after an X object; a host that pushes other
   ``paro_groups``, Spark's, the block drafters'); a rotated phase's: ``rotated._rot_groups`` (M_RGN, M_NRA, M_NRC, an
   F_PSQ phase's partial sums object in M_NX); an MoE combine's (F_COMB): ``moe.steps`` (a PARO checkpoint's and
   Inkling 2's: their overlays'); an hc combine's (M_HCOMB ..): ``hc``, ``qsa``; an expert object's: the route kernel
-  (``moe.route``: M_NT, M_NTH);
+  (``decode.route``: M_NT, M_NTH);
 - another core's object (M_SKIP, M_NASKIP, M_NREL; ``EGRP``): the attention steps (``attn_overlay``,
   ``attn256_steps``), the GDN steps (qwen35's), LFM's conv, Inkling 2's (``_set_parts``), the block drafters'
   (``dflash.overlay``);
@@ -66,9 +66,9 @@ import numpy as np
 from ml_dtypes import bfloat16
 
 from ..formats.common import MMV_SLOTS
-from ..moe.route import MAX_ITEMS
 from ..operators.design import COLS
 from ..operators.words import WordMap
+from .route import MAX_ITEMS
 
 SLOTS = MMV_SLOTS  # token slots of a design (4; ``DecodeOverlayOperator(slots=8)``: 8)
 META = 64  # int32 metadata words at the start of an X object
@@ -91,7 +91,7 @@ S_WORDS_MOE8 = 96  # (an MoE design of 8 slots: MOE8_STATE's words past S_WORDS_
 N_TOK = 8  # token objects (``tok`` designs: the cache objects per token object, TOK_STATE's S_NAS)
 POST_K = 256  # (post designs) k of a header phase's input object: [k block 32][v | r][slot 4][8] bf16
 ITEM_WORDS = 1 + SLOTS  # (MoE designs, of 4 slots) the expert object's item: e | h0 << 8 | h1 << 9, its weight in each slot
-# (8 slots: ``moe.route.item_words``, the items in the expert object's payload)
+# (8 slots: ``decode.route.item_words``, the items in the expert object's payload)
 
 # ----------------------------------------------------------------------
 # X metadata
@@ -263,7 +263,7 @@ F_TOK = TOKEN.flag("F_TOK", 16)  # (another core's object) a token object: the m
 
 # (moe) the route object's words (the layer's expert halves at M_RBASE (device address lo, hi) + k M_RSTR, M_RTGU + M_RTDN A
 # objects each) and the expert object's (its items: M_NITEM, then per item e | h0 << 8 | h1 << 9, its weight per slot,
-# fp32 bits): the routing writes both (``moe.route``)
+# fp32 bits): the routing writes both (``decode.route``)
 MOE = XMETA.kind("moe")
 M_NITEM = MOE.word("M_NITEM", at=M_MODEL)
 M_ITEM = MOE.block("M_ITEM", ITEM_WORDS * MAX_ITEMS)
@@ -271,7 +271,7 @@ M_RBASE = MOE.block("M_RBASE", 2, at=50)
 M_RSTR, M_RTGU, M_RTDN = MOE.words("M_RSTR M_RTGU M_RTDN")
 M_IGS = MOE.block("M_IGS", MAX_ITEMS, at=56)  # (``units`` routings) the expert object's items' gate / up scales (fp32 bits)
 M_RHALF = MOE.word("M_RHALF", at=61)  # (8 slots) a route object's slots: 0 .. 3, or 4 .. 7 (1)
-# (the expert object, a design whose chains of columns share an A stream: ``moe.route.render``'s a_chain) the A objects
+# (the expert object, a design whose chains of columns share an A stream: ``decode.route.render``'s a_chain) the A objects
 # of the expert object of its column's chain head: what a core that takes the head's A stream skips (a one-pass
 # attention core: ``decode.attn256``)
 M_NTH = MOE.word("M_NTH", at=62)
@@ -442,7 +442,7 @@ C_HRES = CMD.common.alias("C_HRES", C_CSET)  # (8 slots: the helper's hres, whic
 # Streams, packets and pages
 # ----------------------------------------------------------------------
 
-XID = 3  # (moe, bcast) the X stream's packet id (moe: its channel also carries the routing's control packets: ``moe.route.CID``)
+XID = 3  # (moe, bcast) the X stream's packet id (moe: its channel also carries the routing's control packets: ``decode.route.CID``)
 XC_ID, BC_ID, BC_COL, X_CH = 4, 5, 3, 1  # (bcast) the X objects' packet id past the memtile, the broadcast's, its shim, the cores' X channel
 AID, AB_ID, A_MT = 6, 10, 0  # (a_bcast) the A stream's packet id, its first broadcast's, the memtiles' A channel
 # paged formats (``decode.design``'s "Paged formats"): the memtile's page channel, its first page BD (none of aiecc's:

@@ -31,13 +31,13 @@ core's object (the main core's: ``design.main.cc.jinja``; the model cores': thei
 the main core's phases from ``phase_skip``, ``counts.PhaseSkip``).
 
 MoE (``moe``: an MoE model's FFN; its transaction: ``qwen35.overlay``): the X stream is packet-switched (``XID``),
-its shim channel also carrying control packets into the shim's own TileControl (``moe.route``); the decode's K groups
+its shim channel also carrying control packets into the shim's own TileControl (``decode.route``); the decode's K groups
 stop at ``max_k`` (2048), and the x / sum panels have one chunk more, the side chunk. Per layer:
 
 - the input phase (F_NORM) has dedicated block kinds (the block word's B_*): the shared expert's gate / up (B_GU),
   the router's [hi, lo] rows (B_PAIR: their sums go out, fp32), the shared expert's gate (B_PAIR, B_KEEP: its logit
   stays in the state, S_SG);
-- the route object (F_ROUTE: the 8 columns' logits as its payload): the helper routes (``moe.route``), the main core
+- the route object (F_ROUTE: the 8 columns' logits as its payload): the helper routes (``decode.route``), the main core
   emits the control packets and the expert object's metadata (rbuf);
 - the shared expert's down (G 2 row groups; F_WS: times the gate's sigmoid; its panels in the side chunk, M_XC0);
 - the expert object (F_EXPERT, written by the column itself: its items, M_NT their A objects for the other cores): the
@@ -56,7 +56,7 @@ stop at ``max_k`` (2048), and the x / sum panels have one chunk more, the side c
   A slot's partials are exact sums: every expert half's rows go onto the slot's grid (2^-14 of its rms' binade, from the
   input phase's 1 / rms, the same on every column) before they add into acc, and the combine sums the columns' (fp32)
   before it adds them into the residual, so that a slot's FFN output does not depend on how the union of the step's
-  experts is dealt to the columns (``moe.route``), nor on the other slots of the step.
+  experts is dealt to the columns (``decode.route``), nor on the other slots of the step.
 
 Designs of 8 slots (``slots=8``: a dense model, or Qwen4's MoE with hyper-connections): x per k block one panel of the
 8 slots' single bfp16 rows (``gemv``'s "Designs of 8 slots"; the sum panels a hi and a lo panel each), an input object
@@ -112,7 +112,7 @@ the memtile's A channel pinned (``A_MT``); past the memtiles nothing changes, an
 columns' objects before it fed, the columns' next fills wait for it (``Sequence.wait_fills``): the flows never meet,
 which the router cannot see (it refuses flows that share receivers: ``--allow-deadlock-prone-routing``). On a shim's
 switch the packet flows through it take arbiters and msels from 0 up (5 arbiters where several pass), so the MoE control
-route's msel stays above them (``moe.route.check_route`` refuses a configuration where a stream uses its arbiter and
+route's msel stays above them (``decode.route.check_route`` refuses a configuration where a stream uses its arbiter and
 msel: that stream's words would reach the shim's TileControl).
 
 Broadcast inputs (``bcast``): a phase's [metadata object | x] are the same bytes for every column, and the cores of a column
@@ -197,7 +197,6 @@ from ml_dtypes import bfloat16
 from .. import txn
 from ..formats import FORMATS, TAB, TAB_BYTES, slot
 from ..formats.common import table_copies
-from ..moe import route as moe_k
 from ..operators import kmath, templating
 from ..operators.base import ArgSpec, ArtcOperator
 from ..operators.design import COLS, linear_tap, packet_flow
@@ -206,6 +205,7 @@ from ..operators.l1_layout import pin_l1_buffers, walk_pools
 from ..operators.util import Attr, regions
 from ..operators.words import Kind
 from . import counts, gemv, protocol
+from . import route as moe_k
 from .cores import OverlayCores
 from .image import SPLIT_ROWS, TileImage
 from .pages import HELPER_BDS, OverlayPages
@@ -393,7 +393,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         than 16 rows (their [8 gate | 8 up] groups cross tiles: a window per slot); paged: formats whose kernels are
         code pages (module docstring); moe: (experts, experts used per token) of the MoE layers' phases (module
         docstring "MoE": the X stream packet-switched, the router's blocks, row-group tiles, the expert's sub-phases, the
-        combine; gating: the routing's weights, "softmax" or "sigmoid", ``moe.route``; shared_gate: the shared expert's
+        combine; gating: the routing's weights, "softmax" or "sigmoid", ``decode.route``; shared_gate: the shared expert's
         sigmoid gate, S_SG); max_k: the K of a phase's group at most (its x panels in the helper's memory; moe: one more chunk,
         the side chunk); slots: the token slots of a step (``gemv``'s x panels; 8: module docstring "Designs of 8
         slots"); bcast: phase inputs on one broadcast stream (module docstring "Broadcast inputs"); a_bcast: pairs of columns
@@ -412,7 +412,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         has them); states: phases whose input is fp32 states (``protocol.F_STATES``: Inkling's; the helper mixes a k
         range's states into the main core's res, ``hsacc``, then builds its panels, ``hspan``; packed designs of 4 slots,
         inputs of at most one norm-weight object); units: (moe) an expert's units of the routing instead of halves
-        (``moe.route.render(units=)``: Inkling's; the gate / up sub-phases scaled by the item's gscale, F_WS); qtails:
+        (``decode.route.render(units=)``: Inkling's; the gate / up sub-phases scaled by the item's gscale, F_WS); qtails:
         phases of ``decode.image.Region.qt`` regions (B_QT blocks: row tiles in tail-last groups sharing a tail tile, run
         as row groups; their input's last chunk the tail's super-blocks repeated, ``hinput``; a states design's, row-group
         tiles of every format); hc: the streams of a hyper-connections residual (``decode.hc``: its phases on fp32 states, a
@@ -827,14 +827,14 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
 
     def _x_payloads(self, p: str) -> tuple[str, tuple[str, ...]]:
         """The X object's payloads of a layout of their own: their types' source, then the X object's members (moe: a
-        route object's, ``moe.route``)."""
+        route object's, ``decode.route``)."""
         if not self.moe:
             return "", ()
         types = moe_k.types(p, experts=self.experts, top=self.top, slots=self.slots, units=self.units, xpay=XPAY)
         return types + "\n", (f"{p}_rp route",)
 
     def _moe_vars(self, p: str, consts: dict[str, int]) -> dict[str, object]:
-        """(moe) The template variables of the MoE paths: the routing's source (``moe.route``; its types:
+        """(moe) The template variables of the MoE paths: the routing's source (``decode.route``; its types:
         ``_x_payloads``), the side chunk, the plan's layout."""
         if not self.moe:
             return {}
@@ -854,7 +854,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
 
     @property
     def a_chain(self) -> int:
-        """(moe) The columns of a chain whose model cores take its first column's A stream (``moe.route.render``: the
+        """(moe) The columns of a chain whose model cores take its first column's A stream (``decode.route.render``: the
         expert object's M_NTH); 1: every core takes its own column's."""
         return 1
 

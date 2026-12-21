@@ -13,7 +13,7 @@ namespace artlite {
 void moe_route(const float* logits, int64_t n, int64_t row, int per_col, int64_t pitch, int E, int k, bool sigmoid,
                int32_t* ids, float* weights);
 
-/// The routing of n tokens by biased keys (``moe.route.top_k_bias``: Inkling's): per token t its E <= 512 logits (as
+/// The routing of n tokens by biased keys (``decode.route.top_k_bias``: Inkling's): per token t its E <= 512 logits (as
 /// ``moe_route``'s, per_col a multiple of 16; with ``lo``, plus lo's at the same offsets: Inkling's router against x hi
 /// and x lo), the k <= 16 largest keys float(sigmoid(l)) + bias[e] (sigmoid in double), largest first, ties to the lower
 /// id, into ids (n x k), and weights (n x k, double): sigmoid(l) / (their sum + 1e-20) times dscale[e]. Throws on a NaN

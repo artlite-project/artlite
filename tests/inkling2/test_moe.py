@@ -131,7 +131,7 @@ def test_moe_block() -> None:
     (the depth mix after the attention) against the CPU model's, the router's logits, the top 8 the host takes from them
     against the model's sets (near ties flip: the MoE's chaos), and the combine's output (DL) against an fp64 MoE on the
     NPU's routing (the gathered norm with the experts' gate / up scales, the units' GEMMs, the combine of both downs)."""
-    from artlite.moe.route import top_k_bias
+    from artlite.decode.route import top_k_bias
     from models.inkling2.overlay import InklingOverlay
     from models.inkling2.prefill import InklingPrefill
 

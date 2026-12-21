@@ -91,4 +91,4 @@ An MoE model's routing turns tiny rounding differences into another expert set f
 and decode graphs choose another top 6 in 21-24% of the tokens' layers), so its KL against any other implementation stays
 near llama.cpp's own.
 
-Design: the module docstrings of `src/models/flint/`, `src/artlite/decode/attn.py` and `src/artlite/moe/`.
+Design: the module docstrings of `src/models/flint/`, `src/artlite/decode/{attn,route}.py` and `src/artlite/moe/`.

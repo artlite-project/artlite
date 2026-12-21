@@ -9,7 +9,7 @@ GEMV phases on the image's tiles, ``flint.image``) with the attention cores and 
   norms with weights, the heads' sinks; o and the KV records out on D (shim S2MM 1); their program as code pages
   (``AttentionDecodeOperator.PAGES``);
 - the MoE layers (``decode.design``'s "MoE", ``moe.steps``): the routing's top 6 of 256 with sigmoid weights
-  renormalized over them (``moe.route``), an ungated shared expert (sdown without F_WS), acc in the attention workspace
+  renormalized over them (``decode.route``), an ungated shared expert (sdown without F_WS), acc in the attention workspace
   (``AttentionDecodeOperator.ACC_AT``), K groups of 2048 (the side chunk next to them).
 
 Phases and buffers: ``flint/overlay.py``.

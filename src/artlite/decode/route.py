@@ -136,8 +136,8 @@ def _ctl(addr: int, n: int) -> int:
     return parity(((n - 1) << 20) | (addr & 0xFFFFF))
 
 
-_SRC = templating.load("artlite/moe/route.cc.jinja")
-_TYPES = templating.load("artlite/moe/route.types.cc.jinja")
+_SRC = templating.load("artlite/decode/route.cc.jinja")
+_TYPES = templating.load("artlite/decode/route.types.cc.jinja")
 
 
 def types(p: str, *, experts: int, top: int, slots: int, units: int = 0, xpay: int) -> str:

@@ -4,19 +4,20 @@ templates, the combine's).
 
 An MoE layer (``decode.design``'s "MoE") after its residual's drains into moe_in's x: moe_in (normed: the shared expert's gate
 / up, the router's logits, a gated shared expert's gate logit) | the route object (XCH: the logits of every column; the
-helper core's routing: ``moe.route``; its control packets out to CP, streamed back into the shim's TileControl: the expert
-slab's BDs pushed by the array) | sdown (the shared expert's down, times its gate where it has one, into the residual) |
-the expert object (CP, after the routing's drain: the column's items; its sub-phases on the main core: gate / up, down into
-acc) | the combine (PART: the columns' partials of the slice, into the residual, then out).
+helper core's routing: ``decode.route``; its control packets out to CP, streamed back into the shim's TileControl: the
+expert slab's BDs pushed by the array) | sdown (the shared expert's down, times its gate where it has one, into the
+residual) | the expert object (CP, after the routing's drain: the column's items; its sub-phases on the main core: gate /
+up, down into acc) | the combine (PART: the columns' partials of the slice, into the residual, then out).
 
 sdown's input is the shared expert's h (Fs = ``shared_ffn``: Fs / 8 values of each column) in the side chunk: at Fs = kc
 its one chunk; at Fs = kc / 2 (the 35B-A3B's 512, row groups of 2) [h | h]: h's input objects twice (a packed step's h
 of less than an object: h through one object's payload, the k past the chunk's unread).
 
-A design of 8 slots (``moe.route``'s): the route object is two (slots 0 .. 3, 4 .. 7: ``M_RHALF``; a step of 4 slots at
-most fills the first), the routing's objects ``cp_bytes``, the expert object at their metadata (``route.rbuf_meta``), the
-second control task after it (``route.TASK2_AT``: it waits for shim lock ``LOCK_CH``, the first chain's last item read),
-and acc's objects come as slots 0 .. 3 (from the attention cores), then rounds of two slots (the helpers' x panels).
+A design of 8 slots (``decode.route``'s): the route object is two (slots 0 .. 3, 4 .. 7: ``M_RHALF``; a step of 4 slots
+at most fills the first), the routing's objects ``cp_bytes``, the expert object at their metadata (``decode.route``'s
+``rbuf_meta``), the second control task after it (its ``TASK2_AT``: it waits for shim lock ``LOCK_CH``, the first
+chain's last item read), and acc's objects come as slots 0 .. 3 (from the attention cores), then rounds of two slots
+(the helpers' x panels).
 """
 
 from typing import Any, Protocol
@@ -25,6 +26,7 @@ import numpy as np
 
 from .. import txn
 from ..decode import phases as mp
+from ..decode import route as MR
 from ..decode.protocol import (
     B_F32,
     B_GU,
@@ -51,12 +53,11 @@ from ..decode.protocol import (
 )
 from ..operators.design import COLS
 from ..overlay import Sequence
-from . import route as MR
 
 
 def cp_bytes(slots: int) -> int:
     """A column's routing objects in CP (a design of ``slots``; the expert object starts at their metadata,
-    ``route.rbuf_meta``, and ends past them: its templates)."""
+    ``decode.route.rbuf_meta``, and ends past them: its templates)."""
     return 128 * MR.rbuf_objects(slots)
 
 

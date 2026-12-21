@@ -152,7 +152,7 @@ template <unsigned N>
 // every column) - (v + M) - M, M = 1.5 2^23 g: a multiple of g for any v - into pa's lanes lo .. hi - 1 (fp32; st0: stored,
 // else added; the other lanes written back as they were). Sums of the grid's values are exact below 2^24 g (~2^10 of the
 // rms): a slot's partials of its experts' rows and the combine's sum of the columns' do not depend on how a step's experts
-// are dealt to the columns (``moe.route``)
+// are dealt to the columns (``decode.route``)
 [[clang::always_inline]] inline void {{ p }}_gacc({{ p }}_mw *__restrict ws, int s, float *__restrict pa, aie::vector<float, 32> v,
                                           bool st0, int lo, int hi)
 {

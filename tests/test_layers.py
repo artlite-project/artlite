@@ -27,12 +27,8 @@ MODEL_IMPORTS = {
     ("qwen35", "qwen3vl"): "runs its vision encoder",
 }
 
-# the imports against the order formats, gemm < decode < prefill < moe
-BACK_EDGES = {
-    ("artlite.decode.design", "artlite.moe.route"),
-    ("artlite.decode.protocol", "artlite.moe.route"),
-    ("artlite.decode.qsa_gather", "artlite.moe.route"),
-}
+# the order formats, gemm < decode < prefill < moe: a subsystem imports none of a higher rank
+RANK = {"formats": 0, "gemm": 0, "decode": 1, "prefill": 2, "moe": 3}
 
 
 class Import(NamedTuple):
@@ -121,11 +117,14 @@ def test_root_without_framework() -> None:
     assert not sorted(m for m in seen if any(_within(m, f) for f in FRAMEWORK))
 
 
+def test_subsystem_order() -> None:
+    assert not [i for i in imports()
+                if (a := _subsystem(i.source)) in RANK and (b := _subsystem(i.target)) in RANK and RANK[b] > RANK[a]]
+
+
 def test_no_cycle_between_subsystems() -> None:
-    edges = {(i.source, i.target) for i in imports()}
-    assert not BACK_EDGES - edges, "stale exceptions"
     graph: dict[str, set[str]] = {s: set() for s in SUBSYSTEMS}
-    for source, target in edges - BACK_EDGES:
-        if (a := _subsystem(source)) and (b := _subsystem(target)) and a != b:
+    for i in imports():
+        if (a := _subsystem(i.source)) and (b := _subsystem(i.target)) and a != b:
             graph[a].add(b)
     graphlib.TopologicalSorter(graph).prepare()  # (CycleError names a cycle's packages)

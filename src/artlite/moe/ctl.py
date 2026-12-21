@@ -1,5 +1,5 @@
 """Control streams of the MoE prefill's work-list operators (``expert_gemm``, ``gather``): a column's shim streams
-control packets from DDR into its own TileControl (the decode's mechanism, ``route``; the ``aie2p-coding`` skill's
+control packets from DDR into its own TileControl (the decode's mechanism, ``decode.route``; the ``aie2p-coding`` skill's
 ``reference/dma.md``), here host-written per layer, so that one static operator runs any number of chunks, each at
 data-dependent addresses.
 
@@ -24,7 +24,7 @@ from .. import _native, txn
 from ..npu_regs import SHIM_TILE
 from ..operators.fused.ctrlpkt import parity, slot
 
-CID, XID = 9, 3  # stream ids: control packets, the channel's data (as the decode overlay's: ``route``)
+CID, XID = 9, 3  # stream ids: control packets, the channel's data (as the decode overlay's: ``decode.route``)
 # the control route on a shim's MM2S1 (stream-switch slave South 7; the configuration's: slot 0, the data's id -> arbiter
 # 0 -> North; its control-packet overlay: arbiter 5): slot 1 (CID) -> arbiter 1 -> master Tile_Ctrl, packet mode, the
 # header kept (AM029 PL_MODULE Stream_Switch_*)

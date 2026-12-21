@@ -3,8 +3,8 @@ every token and their weights: ``route``) and the experts' chunks dealt to the c
 control streams of the work-list operators (``expert_gemm``, ``gather``: their ``streams``).
 
 The routing is llama.cpp's (``build_moe_ffn``: the top k, the weights renormalized): the k largest logits (ties to the
-lower id, as the decode cores' routing: ``route``), w = e^(l - l_max) over the k (softmax gating, qwen35moe) or sigmoid(l) (flint),
-normalized; a gated shared expert's gate sigmoid(l_s).
+lower id, as the decode cores' routing: ``decode.route``), w = e^(l - l_max) over the k (softmax gating, qwen35moe) or
+sigmoid(l) (flint), normalized; a gated shared expert's gate sigmoid(l_s).
 
 A chunk is up to ``CHUNK`` of one expert's (token, slot) pairs, in token order; an expert of r pairs takes ceil(r /
 CHUNK) chunks (its last one partial: the padding rows repeat its first token, their outputs never read). The chunks

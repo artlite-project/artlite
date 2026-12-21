@@ -6,7 +6,7 @@ built into the x panels (``design.states.cc.jinja``'s ``hsacc``, ``hspan``).
 
 The FFN (``moe``) runs on the shared MoE path with an expert's three units (512, 512, 128 channels of h:
 ``inkling2.image``), routed by sigmoid(l) + bias, weighted by the down's scales, the gate / up rows times the expert's
-scale before situ (``moe.route.render(units=)``).
+scale before situ (``decode.route.render(units=)``).
 
 Phases and buffers: ``inkling2/overlay.py``."""
 

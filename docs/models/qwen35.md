@@ -169,7 +169,7 @@ state 265 ms (the iGPU: 46 / 145 / 744 ms, 1379 ms), at 4-12x less energy above 
 Each layer's FFN is 256 experts (8 per token) and a shared expert. A decode step computes the router's logits in fp32
 on every column, then each column's cores pick every token's top 8 themselves and point the column's weight stream at
 the experts they take (control packets the column writes and its shim reads back); each column computes whole experts
-or halves of them, and the next phase adds the columns' results into the residual stream (`moe/route.py`,
+or halves of them, and the next phase adds the columns' results into the residual stream (`decode/route.py`,
 `decode/design.py`). A step streams 1.72 GB of the image at one token (8 of the 256 experts in every layer and the
 screened head's part; Occamy's file, its head whole, 1.83 GB).
 A prompt's chunk routes its tokens on the host: each MoE layer's dispatch ends after the router, the host reads the

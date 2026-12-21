@@ -25,12 +25,11 @@ from models.qwen35.image import QwenImage
 
 from .. import np_ops
 from ..common import essay
-from ..decode import mmv
+from ..decode import mmv, route_ref
 from ..goldens.text import Golden, golden
 from ..llama_cpp import llama_tokenize
 from ..model_files import require, size_gguf
 from ..moe import ref as moe_ref
-from ..moe import route_ref
 from ..numerics import bf16_round, from_bf16_bits, rel_max
 from ..operators import kmath_sim
 from . import ref
@@ -1279,7 +1278,7 @@ def test_moe_layer(size: str, L: int) -> None:
     cores' fp32 to ~2^-16); each slot's layer output within 1% of the oracle's (``moe_ffn`` + ``shared_expert`` on
     x; Occamy's layer 10: 1.5%, its shared expert's output 2.6x the routed experts' and x small: 1.1% from the
     oracle, 0.8% from one with the cores' bf16 gate and h = silu(gate) up)."""
-    from artlite.moe import route as MR
+    from artlite.decode import route as MR
     from artlite.moe.steps import cp_bytes
     from models.qwen35.overlay import QwenOverlay
 

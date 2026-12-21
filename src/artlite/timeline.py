@@ -42,7 +42,7 @@ token, its outputs' DDR sync) stays in its issue.
 **Bytes.** Each segment's bytes are the shim tasks it pushes, read from the transaction's words after each dispatch (each
 push's chain of BDs as the step patched them, its repeats), and the tasks the array pushes itself: a fill without a
 packet header of at most ``CONTROL_BYTES`` whose bytes in DRAM, read after the dispatch, decode as control packets to
-the column's shim (the MoE routing's expert slabs, ``moe.route``) adds the tasks those packets push. A segment's port
+the column's shim (the MoE routing's expert slabs, ``decode.route``) adds the tasks those packets push. A segment's port
 time is its read bytes at ``--rate``; its time over that is what the bytes do not explain. Bytes are priced where they
 are pushed, which is often before the segment whose cores read them: a column-major weight run (one task a column for
 several phases), a phase's weights queued before its sync, the expert slabs pushed with the routing. The dispatch's

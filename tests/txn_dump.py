@@ -50,6 +50,7 @@ from unittest import mock
 import numpy as np
 
 from artlite import _native, txn
+from artlite.decode import route as moe_route
 from artlite.decode.image import TileImage
 from artlite.gguf_model import GGUFFile
 from artlite.hf_model import open_weights
@@ -80,7 +81,6 @@ from artlite.model_config import (
     swift_gguf,
     unsloth_qwen_gguf,
 )
-from artlite.moe import route as moe_route
 from artlite.operators import cdo
 
 BASE = 1 << 40  # the first buffer's device address (then STRIDE apart: every buffer fits, addresses stay < 2^48)

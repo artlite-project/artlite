@@ -36,7 +36,7 @@ nothing), then, not the last, writes the next block's BD's first 3 words and pus
 queued while it runs. The channel's queue runs each block after the tasks the one before it queued, so a BD is
 rewritten only after its task; the host polls LOCK_DONE (``DONE``) before its own later A pushes. Each control packet
 carries its stream header (``CID``), routed from the shim's South 3 slot ``CTL_SLOT`` to its TileControl
-(``control_route``: the MoE route's arbiter and msel, ``moe.route``).
+(``control_route``: the MoE route's arbiter and msel, ``decode.route``).
 
 A round's entries: its runs' (head + 2 T x0, 2 T n bytes: the groups' K and V objects), then (k = 0) group g's objects,
 then (the chain's last core) its tails (the ring's records of the sub-step's first and last positions); one chain over
@@ -57,8 +57,8 @@ stream runs the sub-step's pieces in order: a piece's last block pushes the next
 with the next piece's object, and only the last piece's last entry releases LOCK_DONE."""
 
 from .. import txn
-from ..moe import route as MR
 from ..operators.fused.ctrlpkt import parity, slot
+from . import route as MR
 
 D_BDS, B_BDS = (3, 12), (14, 15)  # the shim BDs of the data and of the blocks (idle in an attention layer)
 LOCK_DONE = MR.LOCK_DONE  # shim lock: the chain's last entry is read (by ``DONE``)
@@ -170,7 +170,7 @@ def block0(base: int) -> list[int]:
 
 
 def control_route(t: txn.Txn, col: int) -> None:
-    """Route column col's control packets on its shim's MM2S0 (A) to its TileControl (``moe.route.control_route``'s
+    """Route column col's control packets on its shim's MM2S0 (A) to its TileControl (``decode.route.control_route``'s
     arbiter and msel; that function's master write is the same)."""
     t.write32(txn.tile_address(col, 0, SW_SOUTH3_SLOT0 + 4 * CTL_SLOT), slot(CID, MR.CTL_ARB) | MR.CTL_MSEL << 4)
     t.write32(txn.tile_address(col, 0, MR.SW_MASTER_TILE_CTRL), 1 << 31 | 1 << 30 | 1 << (3 + MR.CTL_MSEL) | MR.CTL_ARB)

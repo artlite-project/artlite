@@ -7,9 +7,9 @@ panels of rms(x) ffn_norm; XF: the FFN's input x as bf16 rows):
    router takes x hi + lo too; single panels changed 2% of the top-8 sets a visit and 2.6x the prefill's KL to decode
    steps) — a piece of the program ends there;
 2. the host's routing (``host_route``): the top 8 of sigmoid(l) + exp_probs_b (ties: the lower id), the weights
-   sigmoid(l) / (their sum + 1e-20) times ``expert_weights_scale`` and the expert's down scale (``moe.route.top_k_bias``,
-   the decode's); the chunks (``moe.plan.Plan``); the control streams of the gathered norm (CBG; its row groups' gate /
-   up scales, GS: the experts' NVFP4 tensor scales, which the decode applies in its GEMVs), of the units' GEMMs (CBU0,
+   sigmoid(l) / (their sum + 1e-20) times ``expert_weights_scale`` and the expert's down scale
+   (``decode.route.top_k_bias``, the decode's); the chunks (``moe.plan.Plan``); the control streams of the gathered
+   norm (CBG; its row groups' gate / up scales, GS: the experts' NVFP4 tensor scales, which the decode applies in its GEMVs), of the units' GEMMs (CBU0,
    CBU1, CBU2, CBD01, CBD2) and of the combine (CBC), the weights (DS), the columns' chunk counts;
 3. the gathered norm (XP: rms(x) ffn_norm times the expert's gate / up scale), the units' gate / up (H01: units 0 and 1,
    one design, into columns 0 and 512, a unit of Q8_0's 8-row tiles in two parts of 256 columns: a chunk's drains within
@@ -27,10 +27,10 @@ from collections.abc import Callable
 import numpy as np
 
 from artlite import txn
+from artlite.decode.route import top_k_bias
 from artlite.moe import plan as MP
 from artlite.moe.expert_gemm import CHUNK, MARKER, MAX_REPEAT, N_GROUPS, N_PARAM, ExpertGemmOperator, M
 from artlite.moe.gather import CHAIN, CombineOperator, GatherNormOperator, ds_row
-from artlite.moe.route import top_k_bias
 from artlite.operators.design import COLS
 from artlite.prefill import gemm as PG
 
@@ -172,7 +172,7 @@ class InkMoE:
 
     def _router_rows(self, L: int, *, n: int, t: int, dev: object) -> tuple[list[np.ndarray], dict[str, int]]:
         """The n valid tokens' router rows (n, row) fp32 of x hi (LG) and x lo (LG2), and where their logits lie
-        (``moe.route.top_k_bias``' layout: the router's layout at sub-chunks of t)."""
+        (``decode.route.top_k_bias``' layout: the router's layout at sub-chunks of t)."""
         lay = self.router(L, t).layout
         rb = 2 * lay.N
         rows = []

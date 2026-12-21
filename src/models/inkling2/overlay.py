@@ -26,7 +26,7 @@ each column's slices of the states (``decode.protocol.F_INK``), the first visit'
 positions base .. base + 6, ``HIST``; read at the step's position - 3 - base, ``_set_parts``; written whole: the 3 rows
 read and the step's), cur (or a new block state) into the state array, the partial sums of the FFN's mix.
 
-The FFN (``decode.design``'s "MoE" with an expert's units, ``moe.route.render(units=)``): router (F_STATES |
+The FFN (``decode.design``'s "MoE" with an expert's units, ``decode.route.render(units=)``): router (F_STATES |
 F_COEF | F_NORM: the FFN mix; a column's 16 fp32 logits per slot into the route object, the C objects' other halves past
 it), moe (the operator phase: the route object and the routing's round trip, whose tables after the logits ``_load``
 writes, ``unit_table``; the expert object, its templates per unit kind; the partials into PART; the combine of each
@@ -64,6 +64,7 @@ from ml_dtypes import bfloat16
 from artlite import txn
 from artlite.decode import kv
 from artlite.decode import phases as mp
+from artlite.decode import route as MR
 from artlite.decode.attn import (
     INK_ED0,
     INK_EG,
@@ -126,7 +127,6 @@ from artlite.decode.step import Fill, Part, PartBD, Rec, StepPlan, Tail
 from artlite.decode.vring import PAIR, tails
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import InklingConfig
-from artlite.moe import route as MR
 from artlite.moe.steps import CP_BYTES, MOE_BLOCKS
 from artlite.operators import cdo
 from artlite.operators.design import COLS
@@ -155,7 +155,7 @@ PHASE_REGIONS = {"q": ("q_norm", "q"), "k": ("k_norm", "k"), "v": ("v_norm", "v"
 BLENDED = {"q": 5, "k": 6, "v": 7, "ffn": 5}  # (the state array's slots of a loop visit's blended inputs)
 BANK0 = 8  # (the state array's first bank slot: bank w's states 8 + 2 w, 9 + 2 w)
 SA_SLOTS = BANK0 + 2 * INK_BANKS  # (the state array's slots)
-UNIT_KINDS = (512, 128)  # (the expert units' shapes, their templates' kinds: ``moe.route.UNIT_KINDS``)
+UNIT_KINDS = (512, 128)  # (the expert units' shapes, their templates' kinds: ``decode.route.UNIT_KINDS``)
 
 
 def cur_states(cfg: InklingConfig) -> list[int]:
@@ -414,12 +414,12 @@ class InklingOverlay(AttentionOverlay):
     # ------------------------------------------------------------------
 
     def _load(self) -> None:
-        # (the control route's registers free: ``moe.route.check_route``)
+        # (the control route's registers free: ``decode.route.check_route``)
         MR.check_route(cdo.values(os.path.dirname(self.op.program.insts_path)), range(COLS))
         super()._load()
         act, g, cfg = self.dev.view("ACT"), self.gguf, self.cfg
         act[self.loadr:self.loadr + COLS * self.LOADS * SLOTS * XB] = 0
-        for v in self.layers:  # (the routing's tables after the logits: ``moe.route.render(units=)``)
+        for v in self.layers:  # (the routing's tables after the logits: ``decode.route.render(units=)``)
             b, E = f"blk.{self.layer(v)}.", cfg.n_experts
             bias = self._expert_vec(b + "exp_probs_b.bias").astype(np.float32)
             dsc = self._expert_vec(b + "ffn_down_exps.scale") * cfg.expert_weights_scale

@@ -1,10 +1,10 @@
-"""Host models of the decode cores' MoE routing (``artlite.moe.route``'s kernel): the deal of a union of experts over
+"""Host models of the decode cores' MoE routing (``artlite.decode.route``'s kernel): the deal of a union of experts over
 the columns, an item's weights per slot, the control packets of a column's items, as the helper core writes them."""
 
 import numpy as np
 
 from artlite import txn
-from artlite.moe.route import (
+from artlite.decode.route import (
     CID,
     EXPERT_BDS,
     LOCK_CH,
@@ -21,7 +21,7 @@ from artlite.operators.fused.ctrlpkt import parity
 
 def deal(union: list[int], cols: int, items: int = MAX_ITEMS) -> list[list[tuple[int, int, int]]]:
     """The columns' items (expert, first half, last half) of the union's experts (increasing ids), ``items`` a column at
-    most: ``artlite.moe.route``'s module docstring."""
+    most: ``artlite.decode.route``'s module docstring."""
     nw, r = divmod(len(union), cols)
     out: list[list[tuple[int, int, int]]] = [[] for _ in range(cols)]
     for i in range(cols * nw):

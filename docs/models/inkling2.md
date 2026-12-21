@@ -159,4 +159,4 @@ Accuracy against llama.cpp's CPU runs of the same file:
 | a prompt through the prefill (1024, 2560 essay tokens), then 64 teacher-forced steps | KL 0.0017, 0.0025 (llama.cpp's own prompt graph against its decode: 0.0015), argmax the same on every clear token |
 | greedy text, 128 tokens after a chat, code, math, a long instruction, an essay (prompts through the prefill) | 630 of 640 tokens llama.cpp's top one, the 10 others within 1 logit of it |
 
-Design: the module docstrings of `src/models/inkling2/`, `src/artlite/decode/attn.py` and `src/artlite/moe/`.
+Design: the module docstrings of `src/models/inkling2/`, `src/artlite/decode/{attn,route}.py` and `src/artlite/moe/`.

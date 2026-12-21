@@ -58,10 +58,10 @@ from typing import Any
 import numpy as np
 
 from .. import _native, portable, settings
+from ..decode import route as MR
 from ..decode.image import pack_tiles
 from ..gguf_model import GGUFFile
 from ..operators.design import COLS
-from . import route as MR
 
 # a miss's pack: one expert's tiles (1.78 MB of UD-IQ4_XS) in items of 64 rows on up to 12 threads, one a core
 # (Strix Halo: ~0.17 ms from the page cache; 8 threads of 128 rows ~0.22)
@@ -601,7 +601,7 @@ class Cuts:
         pool.served(L, n, m)
 
 
-# the header words of a control task's writes (the routing kernel's packets, ``route``: per BD two writes of a stream header and a
-# control header, then the push's and the lock's)
+# the header words of a control task's writes (the routing kernel's packets, ``decode.route``: per BD two writes of a
+# stream header and a control header, then the push's and the lock's)
 _HEADERS = tuple(sorted({12 * i + j for i in range(MR.MAX_ITEMS) for j in (0, 1, 6, 7)} | {60, 61, 63, 64}))
 assert max(_HEADERS) < MR.PACKET_WORDS

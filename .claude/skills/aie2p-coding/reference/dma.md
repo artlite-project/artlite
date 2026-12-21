@@ -126,7 +126,7 @@ Transfers the array chooses (control packets into a shim) [measured]:
   an msel that no flow uses, and master Tile_Ctrl (0x3F000) in packet mode enabling that msel, with the header kept.
   aiecc numbers the packet flows through a shim's switch upward from arbiter 0 and msel 0 (5 arbiters where several
   flows pass). A stream on the control route's arbiter and msel feeds its words to TileControl as control packets,
-  whereas one on the same arbiter with another msel does not (`moe.route.check_route` reads the configuration and
+  whereas one on the same arbiter with another msel does not (`decode.route.check_route` reads the configuration and
   refuses the first case). A packet-switched ObjectFifo (`transport=Transport.dma(Packet(id))`) shares the channel at
   no measurable cost. Its fills' BDs carry Enable_Packet and the packet id (word 2, bits 30 and 23:19, above the
   address's high bits); a host patch of a BD's address must keep them, or the first data word routes as a header and
