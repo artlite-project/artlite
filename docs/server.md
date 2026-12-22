@@ -529,8 +529,10 @@ as HTTP Basic authentication: on the `/sdapi/` routes it is accepted as the cred
 - A size or option that the pipeline does not run is a 400 before the request is queued. Requests answer 503 while
   the model loads.
 - An image model's server takes `-m`, `-a`, `--host`, `--port`, the API keys, `--cors-origins`, `-to`, `--no-ui`
-  (without effect: it has no web UI), `-s`, `-v`, `--log-file` and `--text-encoder` ([options](#options)), and refuses
-  the others.
+  (without effect: it has no web UI), `-s`, `-v`, `--log-file`, `--text-encoder` and `--lora` ([options](#options)),
+  and refuses the others.
+- LoRAs are the server's (`--lora`), not a request's: an AUTOMATIC1111 `<lora:name:1>` tag in a prompt is read as
+  text.
 - [Router mode](#image-models) serves image models beside the others.
 
 ## Requests
@@ -722,15 +724,22 @@ and ~5 GB for Stable Diffusion 1.5. With `--models-max 1` (the default), a chat 
 image request the chat model, and each change loads again (MOSS-Image: ~8 s with its files in the page cache, and its
 first image of each size builds that size's programs again). `--models-max 2` keeps both, if the RAM holds both.
 
-A preset's section of an image model takes `seed`, `text-encoder` (a Qwen3.5-9B GGUF file, found as `model` is),
-`verbose`, `alias` and `load-on-startup`. Another option in it makes its load fail; the command line's and `[*]`'s other
-options are for the other models only.
+A preset's section of an image model takes `seed`, `text-encoder` and `lora` (files, found as `model` is), `verbose`,
+`alias` and `load-on-startup`. Another option in it makes its load fail; the command line's and `[*]`'s other options
+are for the other models only. A section of its own gives the model with LoRAs a name of its own:
 
 ```ini
 [OpenMOSS-Team/MOSS-Image-SFT]
 alias = moss
 text-encoder = lmstudio-community/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf
+
+[moss-4-steps]
+model = OpenMOSS-Team/MOSS-Image-SFT
+lora = akhaliq/MOSS-Image-SFT-4-steps/moss_image_sft_4step_v2.0.safetensors
 ```
+
+The steps and the guidance are each request's: with this step-distilled LoRA a request also sends `"steps": 4` and
+`"cfg_scale": 1`.
 
 ### A side model beside a chat model
 
@@ -865,6 +874,7 @@ Image generation ([above](#images)):
 | option | |
 |---|---|
 | `--text-encoder FILE` | a Qwen3.5-9B GGUF file as MOSS-Image's text encoder (default: its `text_encoder/`), as [artlite-cli](cli.md#images)'s |
+| `--lora FILE[:SCALE],...`, `--lora-scaled` | LoRA files merged into MOSS-Image's DiT at the load ([LoRAs](models/moss-image.md#loras)) |
 
 Logging:
 

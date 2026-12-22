@@ -7,12 +7,15 @@ reader takes the last line as the pairs). The keys are A1111's where it has one.
 ``Shift``; with classifier-free guidance ``Uncond skip layers`` ("none": the negative branch skips no block); with
 skip-layer guidance ``SLG layers`` and ``SLG scale``; where a branch skips blocks in part of the run only,
 ``SLG start`` and ``SLG stop``; and ``CFG reuse`` where the negative branch does not run in every step. ``TE``
-(stable-diffusion.cpp's key) names a text encoder's file given in place of the pipeline's own. The images of a batch
-share the seed (one noise draw), so each names its place: ``Batch size`` and ``Batch pos`` (from 0).
+(stable-diffusion.cpp's key) names a text encoder's file given in place of the pipeline's own, ``LoRA`` the files
+merged into the DiT with their strengths. The images of a batch share the seed (one noise draw), so each names its
+place: ``Batch size`` and ``Batch pos`` (from 0).
 """
 
 import json
 import os
+
+from artlite.lora import parse
 
 from . import Txt2Img
 
@@ -29,9 +32,10 @@ def quote(value: str) -> str:
     return json.dumps(value, ensure_ascii=False) if any(c in value for c in ",:\n") else value
 
 
-def infotext(out: Txt2Img, *, prompt: str, model: str, index: int, text_encoder: str | None = None) -> str:
+def infotext(out: Txt2Img, *, prompt: str, model: str, index: int, text_encoder: str | None = None,
+             lora: str | None = None) -> str:
     """The infotext of image ``index`` of a run (``out.images``; its ``prompt``, the pipeline directory's name
-    ``model``, the ``text_encoder`` file if one was given)."""
+    ``model``, the ``text_encoder`` file if one was given, ``--lora``'s files)."""
     o = out.params
     values = {"Steps": str(o["steps"]), "Sampler": SAMPLER_NAMES[o["sampler"]], "CFG scale": number(o["cfg_scale"]),
               "Seed": str(out.seed), "Size": f"{o['width']}x{o['height']}", "Model": model}
@@ -51,6 +55,9 @@ def infotext(out: Txt2Img, *, prompt: str, model: str, index: int, text_encoder:
             values["CFG reuse"] = str(o["cfg_reuse"])
     if text_encoder is not None:
         values["TE"] = os.path.basename(text_encoder)
+    if lora:
+        values["LoRA"] = ", ".join(f"{os.path.splitext(os.path.basename(path))[0]}: {number(strength)}"
+                                   for path, strength in parse(lora))
     if len(out.images) > 1:
         values["Batch size"] = str(len(out.images))
         values["Batch pos"] = str(index)

@@ -3,8 +3,7 @@ values, and the native packer (``Slots`` -> ``_native.pack_slots``) bit for bit 
 slots (``slot_ref``) for every source type, row and column maps, scales (per row too), GEGLU's rows, hi + lo planes, the convs' tap
 orders, several parts, the identity, and the model files' sources (GGUF, safetensors)."""
 
-import json
-import struct
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -16,6 +15,7 @@ from artlite.vision import design as D
 from artlite.vision import weights as W
 from artlite.vision.ops import ConvSpec, Gemm
 
+from ..model_files import write_safetensors
 from .ops_ref import pack_to
 
 ROWS = 4
@@ -172,22 +172,14 @@ def test_wt_ops() -> None:
     assert w[1:3].key == w[1:3].key and w[1:3].key != w[1:4].key
 
 
-def test_files(tmp_path: object) -> None:
+def test_files(tmp_path: Path) -> None:
     """A safetensors file's matrices (F32, F16, BF16) as sources of its mapping, its vectors as tensors; a GGUF file's
     tensors packed from its mapping."""
     rng = np.random.default_rng(5)
     arrays = {"a": rng.standard_normal((320, 64, 3, 3)).astype(np.float32),
               "b": rng.standard_normal((320, 128)).astype(np.float16),
               "c": rng.standard_normal(320).astype(np.float32)}
-    header, blob = {}, b""
-    for n, a in arrays.items():
-        header[n] = {"dtype": {"float32": "F32", "float16": "F16"}[a.dtype.name], "shape": list(a.shape),
-                     "data_offsets": [len(blob), len(blob) + a.nbytes]}
-        blob += a.tobytes()
-    h = json.dumps(header).encode()
-    path = f"{tmp_path}/w.safetensors"
-    with open(path, "wb") as f:
-        f.write(struct.pack("<Q", len(h)) + h + blob)
+    path = write_safetensors(tmp_path / "w.safetensors", arrays)
     st = W.safetensors(path)
     assert isinstance(st["c"], np.ndarray) and np.array_equal(st["c"], arrays["c"])
     assert np.array_equal(st["a"].numpy(), arrays["a"]) and np.array_equal(st["b"].numpy(), arrays["b"].astype(np.float32))

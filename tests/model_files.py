@@ -1,7 +1,12 @@
-"""The model files the tests run: a size's file, and the tests' skip when it is missing."""
+"""The model files the tests run: a size's file, and the tests' skip when it is missing; safetensors files they write."""
 
+import json
 import os
+import struct
+from pathlib import Path
 
+import ml_dtypes
+import numpy as np
 import pytest
 
 from artlite.model_config import (
@@ -52,3 +57,17 @@ def llama_path(quant: str, size: str) -> str:
     path = qwen3_gguf(size.removeprefix("qwen3:")) if size.startswith("qwen3:") else llama_gguf(quant, size)
     require(path)
     return path
+
+
+def write_safetensors(path: Path, tensors: dict[str, np.ndarray], meta: dict[str, str] | None = None) -> str:
+    """A safetensors file (uint16: BF16) with the metadata ``meta``; its path."""
+    kinds = {np.dtype(np.float64): "F64", np.dtype(np.float32): "F32", np.dtype(np.float16): "F16",
+             np.dtype(np.uint16): "BF16", np.dtype(np.int32): "I32", np.dtype(np.int64): "I64",
+             np.dtype(ml_dtypes.float8_e4m3fn): "F8_E4M3"}
+    header, at = {"__metadata__": meta} if meta else {}, 0
+    for name, a in tensors.items():
+        header[name] = {"dtype": kinds[a.dtype], "shape": list(a.shape), "data_offsets": [at, at + a.nbytes]}
+        at += a.nbytes
+    text = json.dumps(header).encode()
+    path.write_bytes(struct.pack("<Q", len(text)) + text + b"".join(a.tobytes() for a in tensors.values()))
+    return str(path)

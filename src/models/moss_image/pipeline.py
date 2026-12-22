@@ -48,6 +48,8 @@ from typing import Protocol
 
 import numpy as np
 
+from artlite.lora import parse
+
 from .. import Txt2Img
 from .branch import Branch
 from .sampling import Scheduler, euler, guided, noise, skip_active
@@ -88,17 +90,18 @@ class Backend:
     check: Callable[[int, int, list, list, int], None] | None = None
 
 
-def load_backend(path: str, *, text_encoder: str | None = None) -> Backend:
+def load_backend(path: str, *, text_encoder: str | None = None, loras: Sequence[tuple[str, float]] = ()) -> Backend:
     """The networks of a MOSS-Image directory on the NPU (the text encoder: ``text_encoder.TextEncoder``, its weights
-    from ``text_encoder``, a Qwen3.5-9B GGUF file, if given; the DiT: ``dit.NpuDit``; the VAE's decoder on the DiT's
-    overlay: ``vae.NpuVae``), each part's load time in ``Backend.load_times``."""
+    from ``text_encoder``, a Qwen3.5-9B GGUF file, if given; the DiT: ``dit.NpuDit``, with ``loras``' files (path,
+    strength) merged; the VAE's decoder on the DiT's overlay: ``vae.NpuVae``), each part's load time in
+    ``Backend.load_times``."""
     from .dit import NpuDit, check_forward
     from .text_encoder import TextEncoder
     from .vae import NpuVae
 
     times = {}
     t0 = time.perf_counter()
-    dit = NpuDit(path)
+    dit = NpuDit(path, loras=loras)
     times["DiT"] = time.perf_counter() - t0
     t0 = time.perf_counter()
     decoder = NpuVae(path, npu=dit.npu)
@@ -144,13 +147,14 @@ def pixels(images: np.ndarray) -> list[np.ndarray]:
 class MossImage:
     """A diffusers directory of MOSS-Image, SFT or Base: its configurations read at once, its networks at ``load``
     (``load_backend``'s on the NPU; ``text_encoder``: a Qwen3.5-9B GGUF file whose weights the NPU's text encoder
-    takes, checked at once)."""
+    takes, ``lora``: LoRA files for the DiT with their strengths (``artlite.lora.parse``'s text), both checked at
+    once)."""
 
     name = "MOSS-Image"
     samplers = (SAMPLER,)
     backend: Backend | None = None  # (what runs the networks: ``load``'s)
 
-    def __init__(self, path: str, *, text_encoder: str | None = None):
+    def __init__(self, path: str, *, text_encoder: str | None = None, lora: str | None = None):
         check_pipeline(path)
         self.path = path
         with open(os.path.join(path, "transformer", "config.json")) as f:
@@ -162,11 +166,18 @@ class MossImage:
 
             check_weights(path, text_encoder)
         self.text_encoder = text_encoder
+        self.loras = parse(lora or "")
+        if self.loras:
+            from artlite.hf_model import HfModel
+
+            from .lora import changes
+
+            changes(HfModel(os.path.join(path, "transformer")), self.loras)
 
     def load(self) -> Backend:
         """The backend, loaded at the first call (``load_backend``)."""
         if self.backend is None:
-            self.backend = load_backend(self.path, text_encoder=self.text_encoder)
+            self.backend = load_backend(self.path, text_encoder=self.text_encoder, loras=self.loras)
         return self.backend
 
     def check_request(self, *, width: int = SIZE, height: int = SIZE, steps: int = STEPS, cfg_scale: float = GUIDANCE,

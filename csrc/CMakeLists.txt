@@ -9,6 +9,7 @@ add_library(artlite_core OBJECT
   artlite/executable.cpp
   artlite/file_reads.cpp
   artlite/gguf_json.cpp
+  artlite/lora.cpp
   artlite/memory.cpp
   artlite/moe_host.cpp
   artlite/moe_pool.cpp
@@ -25,6 +26,7 @@ target_include_directories(artlite_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 if(MSVC)
   set_source_files_properties(artlite/tile_pack.cpp artlite/slot_pack.cpp artlite/pack_run.cpp artlite/moe_host.cpp
                               artlite/sampling.cpp artlite/panels.cpp artlite/engram.cpp
+                              artlite/lora.cpp
                               PROPERTIES COMPILE_OPTIONS /arch:AVX512)
   # (the embedding rows' fp32 operations as gguf_model's QTensor.dequantize orders them: no fused multiply-adds)
   set_source_files_properties(artlite/dequant.cpp artlite/paro_rounds.cpp PROPERTIES COMPILE_OPTIONS /fp:precise)
@@ -35,6 +37,7 @@ else()
   # (Artlite runs on Zen 5 only)
   set_source_files_properties(artlite/tile_pack.cpp artlite/slot_pack.cpp artlite/pack_run.cpp artlite/moe_host.cpp
                               artlite/sampling.cpp artlite/panels.cpp artlite/engram.cpp
+                              artlite/lora.cpp
                               PROPERTIES COMPILE_OPTIONS -march=znver5)
   set_source_files_properties(artlite/dequant.cpp artlite/paro_rounds.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
   set_source_files_properties(artlite/torch_randn.cpp PROPERTIES COMPILE_OPTIONS "-march=znver5;-ffp-contract=off")

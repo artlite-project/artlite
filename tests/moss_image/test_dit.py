@@ -6,6 +6,7 @@ in its own order, the attention as tests/dit/test_qkv.py's; the text refiner aga
 against the official bf16 forward."""
 
 import os
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -28,7 +29,7 @@ from models.moss_image.sampling import Scheduler, euler, guided, noise
 
 from ..common import cached_ref
 from ..dit import attn_ref, test_gemm, test_qkv
-from ..model_files import require
+from ..model_files import require, write_safetensors
 from ..numerics import rel
 from ..vision.test_images import FakeDevice
 from . import make_goldens, ref
@@ -406,6 +407,81 @@ def test_branches() -> None:
                 e = rel(got[b][k], want[0])
                 print(f"{len(branches)} branches: branch {b} sample {k}: {e:.4f}")
                 assert e < 0.04, (b, k, e)
+
+
+def lora_file(path: Path, hf: HfModel) -> dict[str, torch.Tensor]:
+    """A LoRA file that changes every linear of the DiT by 0.3 of its norm (rank 4 pairs; block 1's q, k and v by one
+    LoKr of the fused matrix, block 2's o by a DoRA that also scales its rows), a norm's weights and a bias: written to
+    ``path``; the changed tensors (bf16)."""
+    rng = np.random.default_rng(5)
+    raw = {n: hf.hf_array(n) for n in hf.hf_names() if n.endswith((".weight", ".bias"))}
+    file, out = {}, {}
+
+    def weights(name: str) -> torch.Tensor:
+        return torch.from_numpy(np.array(raw[name])).view(torch.bfloat16).float()
+
+    def normal(*shape: int) -> torch.Tensor:
+        return torch.from_numpy(rng.standard_normal(shape).astype(np.float32))
+
+    def change(module: str, w: torch.Tensor, up: torch.Tensor, down: torch.Tensor) -> torch.Tensor:
+        """The module's pair in the file (up scaled so that the change has 0.3 of w's norm)."""
+        up = up * 0.3 * w.norm() / (up @ down).norm()
+        file[f"diffusion_model.{module}.lora_up.weight"], file[f"diffusion_model.{module}.lora_down.weight"] = up, down
+        return up @ down
+
+    for name in (n for n in raw if raw[n].ndim == 2 and not n.startswith("layers.1.proj.")):
+        w = weights(name)
+        d = change(name.removesuffix(".weight"), w, normal(w.shape[0], 4), normal(4, w.shape[1]))
+        if name == "layers.2.proj.o.weight":
+            m = w.norm(dim=1, keepdim=True) * (1 + 0.1 * normal(len(w), 1))
+            file["diffusion_model.layers.2.proj.o.dora_scale"] = m
+            d = m / w.norm(dim=1, keepdim=True) * (w + d) - w
+        out[name] = (w + d).to(torch.bfloat16)
+    qkv = [f"layers.1.proj.{x}.weight" for x in "qkv"]
+    w = torch.cat([weights(n) for n in qkv])
+    a, b = normal(16, 16), normal(576, 192)
+    a *= 0.3 * w.norm() / torch.kron(a, b).norm()
+    file["lora_unet_layers_1_proj_qkv.lokr_w1"], file["lora_unet_layers_1_proj_qkv.lokr_w2"] = a, b
+    out |= {n: x.to(torch.bfloat16) for n, x in zip(qkv, (w + torch.kron(a, b)).chunk(3), strict=True)}
+    for name, key in (("layers.0.norm1.weight", "diff"), ("shared_block_modulation.bias", "diff_b")):
+        w = weights(name)
+        d = file[f"diffusion_model.{name.rsplit('.', 1)[0]}.{key}"] = 0.1 * w.abs().mean() * normal(*w.shape)
+        out[name] = (w + d).to(torch.bfloat16)
+    write_safetensors(path, {n: t.numpy() for n, t in file.items()})
+    return out
+
+
+@pytest.mark.slow
+def test_lora(tmp_path: Path) -> None:
+    """LoRA files merged at the load: a 256² forward (the first step's noise and timestep) against the official bf16
+    forward with the changed weights, which the changes move by 0.35: within 0.08 (measured 0.066; the changed weights
+    as a checkpoint on the NPU 0.062, the base model's 0.018), and the velocity's change kept (0.966; 0.994)."""
+    path = moss_image_dir()
+    sub = os.path.join(path, "transformer")
+    require(sub)
+    file = tmp_path / "lora.safetensors"
+    changed = lora_file(file, HfModel(sub))
+    lat, rows = noise(7, (1, 128, 16, 16)), text_rows(PROMPTS["fridge"])
+    t = Scheduler.from_config(os.path.join(path, "scheduler", "scheduler_config.json")).sigmas(50)[0] * 1000
+
+    def compute() -> list[torch.Tensor]:
+        model = ref.load_transformer(sub)
+        out = []
+        for state in ({}, changed):
+            model.load_state_dict(state, strict=False, assign=True)
+            v, = ref.backend(model).transformer(lat, t, [Branch((rows,))])
+            out.append(torch.from_numpy(np.asarray(v)))
+        return out
+
+    base, want = (v.numpy() for v in cached_ref(path, "velocity_lora", (7, 256, 5), compute,
+                                                sources=[ref.__file__, make_goldens.__file__, __file__]))
+    dit = NpuDit(path, loras=[(str(file), 1.0)])
+    dit.begin([t])
+    got, = dit(lat, t, [Branch((rows,))])
+    d = (want - base).ravel()
+    kept = float((got - base).ravel() @ d / (d @ d))
+    print(f"with the LoRA {rel(got, want):.4f}, the base model's velocity {rel(base, want):.4f}, kept {kept:.4f}")
+    assert rel(got, want) < 0.08 and rel(base, want) > 0.3 and abs(kept - 1) < 0.05
 
 
 @pytest.mark.slow

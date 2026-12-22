@@ -4,6 +4,7 @@ given the official's input, equal to torch's bf16 result in all but a few values
 bf16 rounding step apart where a sum lies near a rounding boundary); the whole chain from the timesteps (no NPU)."""
 
 import os
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -11,6 +12,7 @@ import torch
 import torch.nn.functional as F
 
 from artlite.hf_model import HfModel
+from artlite.lora import Diff, Dora, Pair
 from artlite.model_config import moss_image_dir
 from models.moss_image.modulation import Modulation, bf16, embedding
 from models.moss_image.sampling import Scheduler
@@ -69,6 +71,25 @@ def test_linears(checkpoint: tuple[Modulation, HfModel]) -> None:
     for name, inp, want in steps:
         got, want = mod.linear(inp.float().numpy(), name), want.float().numpy()
         assert (got == want).mean() >= 0.999 and rel(got, want) <= 1e-4, (name, (got == want).mean(), rel(got, want))
+
+
+def test_changes(checkpoint: tuple[Modulation, HfModel]) -> None:
+    """LoRAs' changes of a Linear's weights (a pair, a DoRA after it) and bias: the Linear of the changed weights."""
+    _, hf = checkpoint
+    name, rng = "video_head_modulation", np.random.default_rng(0)
+    w = np.asarray(hf.tensor(f"{name}.weight").dequantize(), np.float32)
+    bias = hf.tensor(f"{name}.bias").dequantize().reshape(-1)
+    pair = Pair((1e-3 * rng.standard_normal((len(w), 4))).astype(np.float32),
+                rng.standard_normal((4, w.shape[1])).astype(np.float32), 0.5)
+    norm = np.linalg.norm(w, axis=1, keepdims=True).astype(np.float32)
+    dora = Dora(replace(pair, scale=-1.0), 1.1 * norm, 1.0)
+    diff = Diff(0.1 * bias, 2.0)
+    changes = {f"{name}.weight": [pair, dora], f"{name}.bias": [diff], "blk.0.norm1.weight": [diff]}
+    x = bf16(rng.standard_normal((3, w.shape[1])).astype(np.float32))
+    got = Modulation(hf, changes).linear(x, name)
+    first = w + 0.5 * pair.up @ pair.down
+    second = 1.1 * norm / np.linalg.norm(first, axis=1, keepdims=True) * (first - pair.up @ pair.down)
+    assert rel(got, x @ second.T + 1.2 * bias) < 2e-3  # (bf16's rounding)
 
 
 def test_modulation(checkpoint: tuple[Modulation, HfModel]) -> None:

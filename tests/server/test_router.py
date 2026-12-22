@@ -271,7 +271,8 @@ def test_catalog_diffusers(tmp_path: object, caplog: pytest.LogCaptureFixture) -
 
 def test_catalog_image_options(models_dir: str, tmp_path: object) -> None:
     """An image model's server takes its own options only: the command line's and [*]'s others are left out (a chat
-    model's), its section's are passed on; [*]'s text-encoder goes to no chat model."""
+    model's), its section's are passed on (a LoRA list's files found as models are); [*]'s text-encoder goes to no chat
+    model."""
     img = write_pipeline(f"{models_dir}/org/img")
     other = write_pipeline(str(tmp_path / "elsewhere" / "img2"))
     preset = tmp_path / "models.ini"
@@ -288,6 +289,7 @@ load-on-startup = true
 [mine]
 model = {other}
 text-encoder =
+lora = org/a-GGUF/a-Q4_0.gguf:0.5,{encoder}
 """)
     c = catalog_of(models_dir, tmp_path, preset=str(preset), options={"temp": 0.5, "verbose": True})
     entries = c.scan()
@@ -296,8 +298,10 @@ text-encoder =
     assert e.load_on_startup and c.argv(e) == ["-m", img, "-a", "org/img", "--seed", "3", "--text-encoder", encoder,
                                                "--verbose"]
     assert entries["mine"].image and entries["mine"].source == "preset"
-    assert entries["mine"].options == {"seed": 3, "text_encoder": None, "verbose": True}
-    assert "--text-encoder" not in c.argv(entries["mine"])
+    loras = f"{models_dir}/org/a-GGUF/a-Q4_0.gguf:0.5,{encoder}"
+    assert entries["mine"].options == {"seed": 3, "text_encoder": None, "verbose": True, "lora": loras}
+    argv = c.argv(entries["mine"])
+    assert "--text-encoder" not in argv and argv[argv.index("--lora-scaled") + 1] == loras
     assert a.options == {"ctx_size": 8192, "seed": 3, "temp": 0.5, "verbose": True}
 
 
@@ -384,7 +388,8 @@ cache-prompt = false
     for text, error in [("[*]\nport = 9000\n", "the router's option"), ("[*]\nctx = 1\n", "no such option"),
                         ("[*]\nkv-k = big\n", "one of single, hilo"), ("[*]\nc = many\n", "invalid literal"),
                         ("[*]\nspec-type = mtp\n", "one of auto, none"), ("[*]\nspec-draft-n-max = -1\n", "0 or more"),
-                        ("x = 1\n[*]\n", "keys before the first section"), ("[*]\nwarmup = maybe\n", "true or false")]:
+                        ("x = 1\n[*]\n", "keys before the first section"), ("[*]\nwarmup = maybe\n", "true or false"),
+                        ("[a]\nlora = x.safetensors:nan\n", r"\[a\] lora: LoRA 'x.safetensors:nan'")]:
         preset.write_text(text)
         with pytest.raises(ValueError, match=error):
             read_preset(str(preset), p)

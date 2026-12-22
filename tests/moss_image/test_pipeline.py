@@ -201,7 +201,7 @@ def test_load_backend_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     """``load_backend``'s backend checks a request against the NPU's limits (``Backend.check``), which
     ``check_request`` asks once the networks are loaded."""
     part = types.SimpleNamespace(npu=None, begin=None, prepare=None, length=None)
-    monkeypatch.setattr(dit_module, "NpuDit", lambda path: part)
+    monkeypatch.setattr(dit_module, "NpuDit", lambda path, loras: part)
     monkeypatch.setattr(vae_module, "NpuVae", lambda path, npu: part)
     monkeypatch.setattr(text_module, "TextEncoder", lambda path, weights: part)
     assert P.load_backend("moss").check is dit_module.check_forward

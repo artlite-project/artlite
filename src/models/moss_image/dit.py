@@ -55,12 +55,14 @@ from artlite.dit import design as D
 from artlite.dit import gemm as G
 from artlite.dit.device import DitDevice
 from artlite.hf_model import HfModel
+from artlite.lora import apply, merge
 from artlite.operators import bfp16
 from artlite.operators.design import ROWS
 from artlite.overlay import Streamed, Transaction, Transactions, streamed
-from artlite.vision.weights import Wt, cat, computed, gguf_matrix, memory, pad_index
+from artlite.vision.weights import Source, Wt, cat, computed, gguf_matrix, memory, pad_index
 
 from .branch import Branch
+from .lora import changes
 from .modulation import Modulation, bf16
 from .sizes import LATENT as LATENT_PX
 from .sizes import PIXELS, RATIOS, fit_size
@@ -237,9 +239,9 @@ class NpuDit:
     """MOSS-Image's DiT (a ``transformer/`` directory, or the pipeline's directory) on the NPU's DiT overlay
     (``npu``: a ``DitDevice``, default a new one): ``self(latents, timestep, branches)`` the velocities
     (``pipeline.Transformer``); ``begin(timesteps)`` a run's start (K smoothing from zero, the steps' v tables at
-    once)."""
+    once). ``loras``: LoRA files with their strengths, merged into the weights (``artlite.lora``)."""
 
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str, *, loras: Sequence[tuple[str, float]] = ()) -> None:
         sub = os.path.join(path, "transformer")
         self.hf = hf = HfModel(sub if os.path.isdir(sub) else path)
         m, a = hf.meta, "moss_image."
@@ -250,7 +252,8 @@ class NpuDit:
                                       f"runs {(DIM, FFN, HEADS, LATENT, TEXT)}")
         self.depth = int(m[a + "block_count"])
         self.base = float(m[a + "rope.freq_base"])
-        self.mod = Modulation(hf)
+        self._loras = changes(hf, loras)
+        self.mod = Modulation(hf, self._loras)
         self.npu = DitDevice()
         self._cmds: dict[str, dict] = {}
         self._acmds: dict[int, dict] = {}
@@ -273,11 +276,23 @@ class NpuDit:
         self._load()
 
     # -- weights
+    def _host(self, name: str) -> np.ndarray:
+        """A tensor's fp32 values, the LoRAs' changes included."""
+        w = self.hf.tensor(name).dequantize().astype(np.float32)
+        return apply(w, self._loras[name]) if name in self._loras else w
+
     def vec(self, name: str) -> np.ndarray:
-        return self.hf.tensor(name).dequantize().reshape(-1).astype(np.float32)
+        return self._host(name).reshape(-1)
 
     def _mat(self, name: str) -> Wt:
-        return gguf_matrix(self.hf, name)
+        if name not in self._loras:
+            return gguf_matrix(self.hf, name)
+        t = self.hf.tensor(name)
+        if t.qtype != "BF16":
+            raise NotImplementedError(f"{name}: a LoRA on {t.qtype} weights (BF16 ones only)")
+        w = merge(t.raw, self._loras[name], name)
+        self.hf.release(name)
+        return Wt.of(Source(f"lora:{name}", "BF16", *w.shape, w.view(np.uint8)))
 
     @staticmethod
     def gemms(m: int, *, text: bool = False) -> dict[str, G.Gemm]:
@@ -301,7 +316,7 @@ class NpuDit:
                               part=True, xpitch=HP, ypitch=XP)}
 
     def _load(self) -> None:
-        npu, mat, vec = self.npu, self._mat, self.vec
+        npu, vec = self.npu, self.vec
         sh, tsh, ends = self.gemms(128), self.gemms(128, text=True), self.ends(128)
         self.w: list[dict[str, list[int]]] = []
         self.norm1, self.norm2, self.qn, self.kn = [], [], [], []
@@ -310,6 +325,9 @@ class NpuDit:
         npu.alloc_group({f"b{i}.{k}_{r}": g.w_bytes() for i in range(self.depth) for k, g in sh.items()
                          for r in range(ROWS)})
         for i in range(self.depth):
+            for name in self._loras:  # (read ahead: the merge reads through the mapping)
+                if name.startswith(f"blk.{i + 1}."):
+                    self.hf.willneed(name)
             self.w.append({k: npu.weights(f"b{i}.{k}", sh[k], x)
                            for k, x in self.block_mats(f"blk.{i}").items()})
             for lst, n in ((self.norm1, "norm1"), (self.norm2, "norm2"), (self.qn, "q_norm"), (self.kn, "k_norm")):
@@ -318,7 +336,7 @@ class NpuDit:
         em = self.end_mats()
         self.we = npu.weights("emb", ends["emb"], em["emb"])
         npu.headers("emb", ends["emb"], gate=np.ones(DIM, np.float32))
-        self.wh_host = mat("final_linear_video.weight").numpy()  # (LATENT, DIM: the head's v on the host)
+        self.wh_host = self._host("final_linear_video.weight")  # (LATENT, DIM: the head's v on the host)
         self.wh = npu.weights("head", ends["head"], em["head"])
         self.final = vec("final_norm_video.weight")
         self.wrp: dict[int, list[int]] = {}
@@ -341,6 +359,7 @@ class NpuDit:
             npu.headers(f"t{j}.d2", tsh["d2"], bias=vec(f"{p}.ffn_down.bias"), gate=ones, fac=nxt)
         npu.headers("tproj2", ends["tp2"], bias=vec("text_embedder.proj.bias"), gate=np.ones(DIM, np.float32),
                     fac=vec("text_embedder.blocks.0.norm1.weight"))
+        self._loras = {}  # (merged; the time conditioning keeps its own)
 
     def block_mats(self, p: str) -> dict[str, Wt]:
         """A block's GEMMs' weights (``gemms``: W's rows their output channels) of its tensors ``p``.* (``blk.<i>``,

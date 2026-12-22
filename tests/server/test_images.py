@@ -497,10 +497,11 @@ def test_main_refusals(tiny: tuple[str, list[dict]], args: list[str], message: s
     assert message in str(e.value.code)
 
 
-def test_main_text_encoder_needs_images(tmp_path: Path) -> None:
+@pytest.mark.parametrize("option", ["--text-encoder", "--lora"])
+def test_main_image_options_need_images(tmp_path: Path, option: str) -> None:
     with pytest.raises(SystemExit) as e:
-        main(["-m", str(tmp_path / "m.gguf"), "--text-encoder", "x.gguf"], report=lambda m: None)
-    assert "--text-encoder is an image model's option" in str(e.value.code)
+        main(["-m", str(tmp_path / "m.gguf"), option, "x.gguf"], report=lambda m: None)
+    assert f"{option} is an image model's option" in str(e.value.code)
 
 
 def test_main(tiny: tuple[str, list[dict]], monkeypatch: pytest.MonkeyPatch) -> None:

@@ -17,6 +17,7 @@ from artlite.model_config import MODELS_DIR, model_path
 
 from .. import structured
 from ..benchmark import environment
+from ..image_options import add_load_options
 from ..readouts import POOLING
 from ..spec_options import add_spec_options
 from . import ui
@@ -29,11 +30,12 @@ ROUTER = frozenset({"host", "port", "api_key", "api_key_file", "cors_origins", "
                     "models_dir", "models_preset", "models_max", "models_autoload"})
 MODELS = frozenset({"models_dir", "models_preset", "models_max", "models_autoload"})  # (router mode's)
 # one model's (in router mode: the router's, a preset's), of them its files (``FILES``: a preset's found as ``model``)
-MODEL = frozenset({"model", "alias", "mmproj", "spec_draft_model", "text_encoder"})
-FILES = frozenset({"mmproj", "spec_draft_model", "text_encoder"})
+MODEL = frozenset({"model", "alias", "mmproj", "spec_draft_model", "text_encoder", "lora"})
+FILES = frozenset({"mmproj", "spec_draft_model", "text_encoder", "lora"})
 # the options of an image model's server (a diffusers directory as -m): the others are a chat model's
 IMAGE = frozenset({"model", "alias", "host", "port", "api_key", "api_key_file", "cors_origins", "no_ui", "timeout",
-                   "log_file", "verbose", "seed", "text_encoder"})
+                   "log_file", "verbose", "seed", "text_encoder", "lora"})
+IMAGE_ONLY = frozenset({"text_encoder", "lora"})  # (of them the ones no chat model's server has)
 
 
 def arg_parser(*, env: bool = True) -> argparse.ArgumentParser:
@@ -154,8 +156,7 @@ def arg_parser(*, env: bool = True) -> argparse.ArgumentParser:
                      help="an image's tokens at most (Qwen3-VL's, LFM3-VL's, Inkling 2's mmproj; default 4096, llama.cpp's)")
     img = p.add_argument_group("image models (-m: a diffusers directory; MOSS-Image, Stable Diffusion 1.5): they also "
                                "take the address, API key, CORS, timeout and logging options, -a and -s, no others")
-    img.add_argument("--text-encoder", type=model_path, metavar="FILE",
-                     help="a Qwen3.5-9B GGUF file as the text encoder (MOSS-Image; default: text_encoder/)")
+    add_load_options(img)
     emb = p.add_argument_group("embeddings and rerank")
     emb.add_argument("--embedding", "--embeddings", action="store_true",
                      help="the embedding routes (/v1/embeddings, /embeddings), as llama-server's: --pooling's, else the "

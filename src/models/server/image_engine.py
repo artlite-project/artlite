@@ -73,13 +73,14 @@ class Progress:
 
 
 class ImageEngine:
-    """The worker thread of the image server's pipeline ``pipe`` (module docstring). ``name`` and ``text_encoder`` (a
-    file given for it) go into the images' parameters; ``on_ready``: called on the worker once the pipeline is loaded;
-    ``on_exit``: when the load failed (``error``: why)."""
+    """The worker thread of the image server's pipeline ``pipe`` (module docstring). ``name``, ``text_encoder`` (a
+    file given for it) and ``lora`` (``--lora``'s files) go into the images' parameters; ``on_ready``: called on the
+    worker once the pipeline is loaded; ``on_exit``: when the load failed (``error``: why)."""
 
     def __init__(self, pipe: StableDiffusion | MossImage, *, name: str, text_encoder: str | None = None,
-                 on_ready: Callable[[], None] | None = None, on_exit: Callable[[], None] | None = None):
-        self.pipe, self.name, self.text_encoder = pipe, name, text_encoder
+                 lora: str | None = None, on_ready: Callable[[], None] | None = None,
+                 on_exit: Callable[[], None] | None = None):
+        self.pipe, self.name, self.text_encoder, self.lora = pipe, name, text_encoder, lora
         self.error: str | None = None
         self.progress = Progress()  # (replaced as a whole: readers on other threads see one state)
         self._on_ready, self._on_exit = on_ready, on_exit
@@ -183,5 +184,5 @@ class ImageEngine:
         if total > used:
             log.warning("the prompt has %d tokens: the text encoder reads its first %d", total, used)
         encoder = None if self.text_encoder is None else os.path.basename(self.text_encoder)
-        text = infotext(out, prompt=prompt, model=self.name, index=0, text_encoder=encoder)
+        text = infotext(out, prompt=prompt, model=self.name, index=0, text_encoder=encoder, lora=self.lora)
         return Picture(encode_png(out.images[0], text={"parameters": text}), text, out.seed, out.params)

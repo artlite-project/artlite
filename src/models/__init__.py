@@ -120,13 +120,15 @@ def pipeline_class(path: str) -> type[StableDiffusion | MossImage]:
     return getattr(importlib.import_module(module), cls)
 
 
-def open_pipeline(path: str, *, text_encoder: str | None = None) -> StableDiffusion | MossImage:
+def open_pipeline(path: str, *, text_encoder: str | None = None,
+                  lora: str | None = None) -> StableDiffusion | MossImage:
     """The pipeline of a diffusers directory (``pipeline_class``), with ``text_encoder`` as its text encoder's file
-    (``--text-encoder``; ValueError: the pipeline takes none)."""
+    (``--text-encoder``) and ``lora``'s files merged into its denoiser (``--lora``; ValueError: the pipeline takes no
+    such option)."""
     cls = pipeline_class(path)
-    load = {"text_encoder": text_encoder} if text_encoder else {}
-    if load and "text_encoder" not in inspect.signature(cls).parameters:
-        raise ValueError(f"{cls.name} has no option --text-encoder")
+    load = {k: v for k, v in (("text_encoder", text_encoder), ("lora", lora)) if v}
+    if unknown := load.keys() - inspect.signature(cls).parameters.keys():
+        raise ValueError(f"{cls.name} has no option {', '.join('--' + k.replace('_', '-') for k in sorted(unknown))}")
     return cls(path, **load)
 
 

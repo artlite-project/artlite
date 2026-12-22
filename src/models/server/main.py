@@ -33,7 +33,18 @@ from ..sampling import Sampling
 from ..spec_options import model_options
 from ..templating import check_chat_template, template_option, template_variables
 from .api import create_app
-from .cli_options import IMAGE, MODELS, api_keys, arg_parser, build_info, capacity, given, parse_cors, web_ui
+from .cli_options import (
+    IMAGE,
+    IMAGE_ONLY,
+    MODELS,
+    api_keys,
+    arg_parser,
+    build_info,
+    capacity,
+    given,
+    parse_cors,
+    web_ui,
+)
 from .engine import Engine
 from .image_api import create_image_app
 from .image_engine import ImageEngine
@@ -69,8 +80,8 @@ def main(argv: list[str] | None = None, *, report: Report | None = None) -> None
     if is_diffusers(args.model):
         serve_images(args, report, explicit)
         return
-    if "text_encoder" in explicit:
-        refuse(report, "--text-encoder is an image model's option (a diffusers directory as -m)")
+    if image := sorted(explicit & IMAGE_ONLY):
+        refuse(report, f"--{image[0].replace('_', '-')} is an image model's option (a diffusers directory as -m)")
     serve_model(args, report)
 
 
@@ -152,7 +163,7 @@ def serve_images(args: argparse.Namespace, report: Report | None, explicit: set[
         if args.seed < -1:
             raise ValueError("--seed: -1 (random) or a seed")
         keys = api_keys(args)
-        pipe = open_pipeline(args.model, text_encoder=args.text_encoder)
+        pipe = open_pipeline(args.model, text_encoder=args.text_encoder, lora=args.lora)
     except (OSError, ValueError, NotImplementedError) as e:
         refuse(report, str(e), e)
     alias = args.alias or name
@@ -160,7 +171,8 @@ def serve_images(args: argparse.Namespace, report: Report | None, explicit: set[
                            seed=args.seed, build_info=build_info())
 
     def create(on_ready: Callable[[], None], on_exit: Callable[[], None]) -> Served:
-        engine = ImageEngine(pipe, name=alias, text_encoder=args.text_encoder, on_ready=on_ready, on_exit=on_exit)
+        engine = ImageEngine(pipe, name=alias, text_encoder=args.text_encoder, lora=args.lora, on_ready=on_ready,
+                             on_exit=on_exit)
         return Served(engine, create_image_app(engine, options),
                       lambda: {"name": pipe.name, "n_ctx": 0, "describe": "image model"})
 

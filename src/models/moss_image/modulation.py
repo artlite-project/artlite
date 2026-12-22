@@ -13,12 +13,16 @@ The block modulation's six rows are ``shift_a, scale_a, gate_a, shift_f, scale_f
 feed-forward's), the head's ``shift, scale``.
 """
 
+from collections.abc import Mapping, Sequence
+
 import ml_dtypes
 import numpy as np
 
+from artlite import lora
 from artlite.gguf_model import GGUFFile, QTensor
 
 FREQ_BASE = 10000.0
+NAMES = ("time_embedding.", "shared_block_modulation.", "video_head_modulation.")  # (its tensors)
 ROWS = 2048  # (a Linear's output rows per chunk: its weights converted to fp32 a chunk at a time)
 
 
@@ -37,19 +41,24 @@ def embedding(timesteps: np.ndarray, width: int = 256) -> np.ndarray:
 
 class Modulation:
     """The DiT's time conditioning from its checkpoint (the ``moss_image`` virtual GGUF of ``transformer/``):
-    ``self(timesteps)`` -> the blocks' modulation (S, 6, dim) and the head's (S, 2, dim), fp32 (bf16 values)."""
+    ``self(timesteps)`` -> the blocks' modulation (S, 6, dim) and the head's (S, 2, dim), fp32 (bf16 values).
+    ``changes``: LoRAs' changes of its tensors (``artlite.lora``; in fp32)."""
 
-    def __init__(self, gguf: GGUFFile):
+    def __init__(self, gguf: GGUFFile, changes: Mapping[str, Sequence[lora.Change]] | None = None):
         self.gguf = gguf
+        self.changes = {n: c for n, c in (changes or {}).items() if n.startswith(NAMES)}
         self.width = int(gguf.meta["moss_image.time_embedding_length"])
 
     def linear(self, x: np.ndarray, name: str) -> np.ndarray:
         """``name``'s Linear of bf16 operands x (S, K) fp32, the output rounded to bf16."""
         w = self.gguf.tensor(f"{name}.weight")
         bias = self.gguf.tensor(f"{name}.bias").dequantize().reshape(-1)
+        bias = lora.apply(bias, self.changes.get(f"{name}.bias", ()))
+        changes = self.changes.get(f"{name}.weight", ())
         out = np.empty((x.shape[0], w.rows), np.float32)
         for r in range(0, w.rows, ROWS):
-            out[:, r:r + ROWS] = x @ _rows(w, r, r + ROWS).T
+            rows = lora.apply(_rows(w, r, r + ROWS), [c.rows(r, min(r + ROWS, w.rows)) for c in changes])
+            out[:, r:r + ROWS] = x @ rows.T
         return bf16(out + bias)
 
     def time(self, timesteps: np.ndarray) -> np.ndarray:

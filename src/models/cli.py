@@ -40,6 +40,7 @@ from . import check_options, is_diffusers, open_model, open_pipeline, structured
 from .audio import N_FFT, SR, load_audio
 from .detokenizer import StreamDecoder
 from .hostenv import memory_note, performance_mode, stale_install
+from .image_options import add_load_options
 from .infotext import infotext
 from .model import MEDIA_MARKER, Model, media_parts
 from .moss_image.sizes import fit_size
@@ -193,8 +194,7 @@ def arg_parser() -> argparse.ArgumentParser:
     img.add_argument("--cfg-reuse", type=int, metavar="N", help="run the negative branch in every N-th step only, its "
                      "guidance reused between (MOSS-Image; 2: a quarter less time, details can differ; default 1: "
                      "every step, the official pipeline's)")
-    img.add_argument("--text-encoder", type=model_path, metavar="FILE",
-                     help="a Qwen3.5-9B GGUF file as the text encoder (MOSS-Image; default: text_encoder/)")
+    add_load_options(img)
     img.add_argument("-o", "--output", help="the PNG file to write (default: output.png; several images: "
                      "<stem>_1.png, <stem>_2.png, ...); --tts: the WAV file (default: output.wav)")
     return p
@@ -254,7 +254,7 @@ def generate_image(args: argparse.Namespace) -> None:
     try:
         options = image_options(args)
         text = prompt_text(args)
-        pipe = open_pipeline(args.model, text_encoder=args.text_encoder)
+        pipe = open_pipeline(args.model, text_encoder=args.text_encoder, lora=args.lora)
         check_options(pipe, options, names=IMAGE_OPTIONS)
         t0 = time.perf_counter()
         backend = pipe.load()
@@ -282,7 +282,8 @@ def generate_image(args: argparse.Namespace) -> None:
     paths = output_paths(args.output or "output.png", len(out.images))
     try:
         for k, (path, image) in enumerate(zip(paths, out.images, strict=True)):
-            parameters = infotext(out, prompt=text, model=name, index=k, text_encoder=args.text_encoder)
+            parameters = infotext(out, prompt=text, model=name, index=k, text_encoder=args.text_encoder,
+                                  lora=args.lora)
             write_png(path, image, text={"parameters": parameters})
     except OSError as e:
         fail(e)
@@ -435,6 +436,8 @@ def main(argv: list[str] | None = None) -> None:
     if is_diffusers(args.model):
         generate_image(args)
         return
+    if args.lora:
+        fail("--lora is an image model's option (a diffusers directory as -m)")
     args.seed = SEED if args.seed is None else args.seed
     seed(args.seed)
     name = os.path.basename(args.model)

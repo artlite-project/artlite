@@ -85,13 +85,15 @@ def test_cfg_reuse() -> None:
 
 def test_quoting_and_lines() -> None:
     """A value with a comma, a colon or a newline is a JSON string (A1111's quote); prompts keep their lines; a
-    text encoder's file is named."""
+    text encoder's file and the LoRAs are named."""
     text = infotext(run(MOSS | {"negative_prompt": "low\nquality"}), prompt='{"summary": {"caption": "招牌"}}\n第二行',
-                    model='the "best": 招牌, v2', index=0, text_encoder="/models/Qwen3.5-9B-Q4_K_M.gguf")
+                    model='the "best": 招牌, v2', index=0, text_encoder="/models/Qwen3.5-9B-Q4_K_M.gguf",
+                    lora="/loras/four steps.safetensors,/loras/b.safetensors:0.5")
     assert text.startswith('{"summary": {"caption": "招牌"}}\n第二行\nNegative prompt: low\nquality\nSteps: 50, ')
     assert 'Model: "the \\"best\\": 招牌, v2"' in text
     o = pairs(text)
     assert o["Model"] == 'the "best": 招牌, v2' and o["TE"] == "Qwen3.5-9B-Q4_K_M.gguf"
+    assert o["LoRA"] == "four steps: 1, b: 0.5"
 
 
 def test_batch() -> None:

@@ -17,12 +17,13 @@ import pytest
 from PIL import Image
 
 from artlite.model_config import moss_image_dir, sd15_dir
-from models import is_diffusers
+from models import cli, is_diffusers
 from models.cli import image_size, main, output_paths
 from models.moss_image import pipeline as moss
 from models.moss_image.dit import MAX_PIXELS, T_MAX
 from models.moss_image.sizes import fit_size
 from models.sd15 import pipeline as sd
+from models.server import cli_options
 
 from .model_files import require
 from .moss_image import make_goldens, ref
@@ -169,6 +170,19 @@ def test_refusals(tiny: tuple[str, list[dict]], monkeypatch: pytest.MonkeyPatch,
     with pytest.raises(SystemExit) as e:
         main(["-m", path, "-p", "a cat", *args])
     assert message in str(e.value.code) and not calls
+
+
+def test_lora_option(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``--lora`` and ``--lora-scaled`` repeated add up (the server's: over its environment default); a chat model
+    refuses them before its load."""
+    twice = ["--lora", "a.safetensors", "--lora-scaled", "b.safetensors:0.5,c.safetensors"]
+    want = "a.safetensors,b.safetensors:0.5,c.safetensors"
+    assert cli.arg_parser().parse_args(["-m", "x", *twice]).lora == want
+    monkeypatch.setenv("ARTLITE_ARG_LORA", "d.safetensors")
+    assert cli_options.arg_parser(env=True).parse_args([]).lora == "d.safetensors"
+    assert cli_options.arg_parser(env=True).parse_args(twice).lora == want
+    with pytest.raises(SystemExit, match="--lora is an image model's option"):
+        main(["-m", "x.gguf", "-p", "hi", "--lora", "a.safetensors"])
 
 
 def test_size_forms() -> None:

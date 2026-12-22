@@ -70,6 +70,7 @@ others use the official pipeline's names.
 | `--slg-start X`, `--slg-stop X` | the window in which both skips apply, as fractions of the steps (default 0 and 1) |
 | `-s N`, `--seed` | the noise's seed (default 42; -1 draws one, and stderr reports it) |
 | `-b N`, `--batch-count` | images of the prompt in one run, the official `num_images_per_prompt` (default 1) |
+| `--lora FILE[:SCALE],...`, `--lora-scaled` | LoRA files merged into the DiT's weights at the load, each with a strength (default 1): [LoRAs](#loras) |
 | `--cfg-reuse N` | the negative branch runs in every N-th step only and its guidance is kept between (default 1: every step, as the official pipeline): [Fewer steps and branches](#fewer-steps-and-branches) |
 | `--text-encoder FILE` | a Qwen3.5-9B GGUF file as the text encoder (default: `text_encoder/`) |
 | `-o FILE` | the PNG file (default `output.png`; several images: `<stem>_1.png`, `<stem>_2.png`, ...) |
@@ -97,9 +98,41 @@ Each PNG holds these settings as text ([artlite-cli](../cli.md#images)).
 - A prompt is read up to 4096 tokens (the official `max_sequence_length`), its chat template included; stderr prints
   the prompt's tokens and warns when the rest is cut.
 
+## LoRAs
+
+`--lora` takes the safetensors files that ComfyUI, the common trainers (kohya's scripts, ai-toolkit, SimpleTuner,
+musubi-tuner, LyCORIS), diffusers and PEFT write for MOSS-Image, as a path or a file of the models directory:
+
+```bash
+artlite-cli -m OpenMOSS-Team/MOSS-Image-SFT --lora style.safetensors:0.8,character.safetensors -p '...'
+```
+
+- Taken: LoRA, LoKr, LoHa and DoRA changes of any of the DiT's matrices, and differences of weights, norms and biases
+  (`diff`, `diff_b`). Of 1825 different MOSS-Image LoRA files published on Hugging Face, 1795 load.
+- The strengths add up as in ComfyUI. A strength of 1 is the trainer's scale: `alpha / rank` where the file or its
+  PEFT configuration has an alpha, else 1.
+- Refused, with the tensor's name: files that carry more than such changes (control adapters with inputs of their own,
+  a replaced timestep embedder, custom adapters), and LoRAs of other models.
+- They are merged at the load, before the weights are packed for the NPU: a step takes the time it takes without
+  them, and the load ~2 s more (LoKr ~4 s). Changing a strength means loading again.
+- The NPU's weights have 7-bit mantissas in blocks of 8, a coarser grid than most LoRAs' changes, so a change is
+  rounded up or down at random, in proportion, which keeps its effect; the same files give the same weights each time.
+
 ## Fewer steps and branches
 
-At 1024 x 1024:
+A step-distilled LoRA makes an image in a few steps without guidance. With
+[MOSS-Image-SFT-4-steps](https://huggingface.co/akhaliq/MOSS-Image-SFT-4-steps) (a 4-step file and a 3-step file) a
+1024 x 1024 image takes 6 s instead of 130 s (8 s for the first one of a process; 19 s from the command to the PNG):
+
+```bash
+artlite-cli -m OpenMOSS-Team/MOSS-Image-SFT --steps 4 --cfg-scale 1 -p '...' \
+    --lora akhaliq/MOSS-Image-SFT-4-steps/moss_image_sft_4step_v2.0.safetensors
+```
+
+The options are the model card's: `--cfg-scale 1`, 4 steps (3 for the 3-step file), 6 to 8 above 1024 x 1024. A seed's
+image is composed differently than with 50 steps.
+
+Without a LoRA, at 1024 x 1024:
 
 | options | time of an image | LPIPS to the 50-step image, six prompts |
 |---|---|---|
@@ -109,8 +142,8 @@ At 1024 x 1024:
 
 `--cfg-reuse N` runs the negative branch in every N-th step and keeps the guidance (the difference of the two branches)
 for the steps between, which run the positive branch alone, in about half the time. Both keep the composition of most
-images and change details. On the six test prompts (posters, signs, a handwritten note, an infographic) both rendered
-every quoted text exactly.
+images and change details. On the six test prompts (posters, signs, a handwritten note, an infographic) both, and the
+4-step LoRA, rendered every quoted text exactly but for one punctuation mark.
 
 ## How it runs
 

@@ -49,13 +49,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from artlite import cache as cache_dir
-from artlite import settings
+from artlite import lora, settings
 from artlite.formats import has_tile_format
 from artlite.hf_model import has_vision_tower, is_checkpoint, open_weights
 
 from .. import ARCHITECTURES, is_diffusers, model_class, pipeline_class
 from ..benchmark import file_type_name
-from .cli_options import FILES, IMAGE, MODEL, ROUTER, env_name
+from .cli_options import FILES, IMAGE, IMAGE_ONLY, MODEL, ROUTER, env_name
 
 log = logging.getLogger("artlite.server")
 
@@ -66,8 +66,6 @@ TAG = re.compile(r"[-.]([A-Za-z0-9_]+)$")
 QUANT = re.compile(r"[IPT]?Q\d|B?F(16|32|64)|MXFP\d|NVFP\d", re.IGNORECASE)  # (a quantization's name)
 PRESET_KEYS = ("model", "alias", "load-on-startup")  # a preset's keys that are no options of a model's server
 TRUE, FALSE = ("1", "true", "on", "yes", "enabled"), ("0", "false", "off", "no", "disabled")
-# of the options every model may take (the command line's, [*]'s): the ones only an image model's server has
-IMAGE_ONLY = frozenset({"text_encoder"})
 # what reading a model's header raises for one Artlite cannot run
 HEADER_ERRORS = (OSError, ValueError, AssertionError, KeyError, TypeError, AttributeError, NotImplementedError)
 
@@ -238,6 +236,8 @@ def read_preset(path: str, parser: argparse.ArgumentParser) -> dict[str, dict[st
                     value: Any = boolean(text) != negated
                 elif action.dest in FILES:
                     value = text.strip() or None  # (a path as ``model``'s; empty: none, no vision encoder)
+                    if action.dest == "lora" and value:
+                        lora.parse(value, str)  # (its strengths; ``Catalog.scan`` finds the files)
                 else:
                     value = action.type(text) if action.type is not None else text
                     if action.choices is not None and value not in action.choices:
@@ -410,7 +410,7 @@ class Catalog:
         for opts in sections.values():
             for f in FILES & opts.keys():
                 if opts[f]:
-                    opts[f] = self.path(opts[f])
+                    opts[f] = lora.spell(lora.parse(opts[f], self.path)) if f == "lora" else self.path(opts[f])
         common = sections.pop("*", {})
         for name, opts in sections.items():
             if "model" in opts:
