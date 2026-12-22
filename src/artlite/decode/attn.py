@@ -251,9 +251,10 @@ class Attn:
     F_INK steps; ``ink`` implies it). ``block``: every step is a block (a DSpark drafter's): each row sees all of the
     step's positions and the window's (``M_AWIN``) positions before the step's first one, rather than a causal window
     per row (one head dim). ``pairs``: P V runs per pair of the sub-step's octets, not once over the octets a column can
-    hold (more than two): the same values, no passes over octets without a slot, no spills. ``wide``: scores of any size
+    hold (more than two): the same values, no passes over octets without a slot, no spills. ``wide``: larger scores
     (log2 units; without it below 2^14, where bf16's steps reach P's range): the rows' running maxima are fp32
-    (``rise``), for a model that norms neither q nor k (one head dim)."""
+    (``rise``), for a model that norms neither q nor k (one head dim). The maxima start at -2^20: a row whose visible
+    scores are all below it has l = 0 and NaN outputs."""
 
     def __init__(self, *, hds: tuple[int, ...], rot: tuple[int, ...], chain: int, heads: int, a_bytes: int, kp: int = 2,
                  qk_norm: bool = False, qk_weights: bool = False, v_norm: bool = False, eps: float = 1e-6,
@@ -366,6 +367,14 @@ class Attn:
         return max([A_WORDS] + [s + n for k in self.state_kinds for s, n in k.spans().values()])
 
     @property
+    def split(self) -> bool:
+        """(one head dim) The softmax in two pipelined loops, not one that spills (``psoft``: 432 cycles for 842 per
+        octet of a group of 8 records, the same bits; ~370 B more code): the cores whose program holds it. With K as hi
+        + lo panels (~540 B more code) that takes pages, and not Inkling's main page nor one beside a conv job's."""
+        room = self.kp == 1 or (self.pages is not None and self.conv is None and not self.ink)
+        return room and len(self.hds) == 1 and max(self.rg.values()) >= 8  # (``tobj``'s two closed records' place)
+
+    @property
     def ppo(self) -> int:
         """(one head dim) Bytes of an octet's P panels in pp: per record of a group [P hi | P lo] of its 8 rows."""
         return 144 * max(self.rg.values())
@@ -392,6 +401,8 @@ class Attn:
                 return str(vals[hds[0]])
             return f"{var} == {key(hds[0])} ? {vals[hds[0]]} : {vals[hds[1]]}"
 
+        # (MASKED of ``wide`` lies below the arguments kmath's "bounded" exp2 is specified for, -2^15 on: what it gives there is
+        # finite, and ``psoft`` keeps no lane 63.5 below the maximum)
         return _SRC.render(p=p, a=Attr(ws), ST=STATE.struct(f"{p}_ast", *self.state_kinds, words=self.st_words, prefix="A_"),
                            SKIP_BEGIN=counts.c(skip.begin(), " " * 12), SKIP_ANB=counts.c(skip.anb(), " " * 4),
                            eps=repr(self.eps), SMAX=SLOTS, ROT=self.rot, HDS=hds,
@@ -408,7 +419,7 @@ class Attn:
                            CONV=conv is not None, CONV_SRC=conv_src, CONV_FLAG=conv.flag if conv else 0, X=X, PAGED=pg is not None, PG=pg,
                            PAGER=paging.source(p, wake=pg.wake, request=True) if pg is not None else "",
                            CONV_BEGIN=conv.begin_src(p) if conv else "", CONV_TOK=conv.token_src() if conv else "",
-                           NH_POW2=self.heads in (1, 2, 4, 8, 16), OGATE=self.ogate, PAIRS=self.pairs,
+                           NH_POW2=self.heads in (1, 2, 4, 8, 16), OGATE=self.ogate, PAIRS=self.pairs, SPLIT=self.split,
                            WIDE=self.wide, FLOOR="-1048576.0f" if self.wide else "-8192.0f",
                            MASKED="-2097152.0f" if self.wide else "-16384.0f",
                            lnh=lambda nh: {8: f"{nh} == 8 ? 3 : ({nh} == 4 ? 2 : 1)", 16: f"31 - __builtin_clz({nh})"}.get(

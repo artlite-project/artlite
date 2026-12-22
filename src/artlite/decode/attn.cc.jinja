@@ -488,13 +488,15 @@ __attribute__((noinline)) void {{ p }}_ppan(aie::vector<float, 64> e, al::panel 
 // The running maxima m of a set's rows after a group's scores (n records from ss; rises: the lanes raised), fp32: from
 // 2^14 on a bf16 score's steps are wider than P's range, so the values compared in bf16 are the scores less m. A rise is
 // rounded down (a maximum above every score would leave l = 0); from 2^9 on what the rounding left of it is added too.
-// Rises up to 4 raise nothing: P <= 2^4 (no more: a rescale to 0 leaves 2^-17 of the old y and l, ``al::merge``)
+// Rises up to 4 raise nothing: P <= 2^4 (no more: a rescale to 0 leaves 2^-17 of the old y and l, ``al::merge``). A pass
+// leaves under 2^-7 of a rise: 20 cover every finite score, and the bound ends the loop on one that is not
 __attribute__((noinline)) aie::vector<float, 32> {{ p }}_rise(const float *__restrict ss, aie::vector<float, 32> m, int n,
                                                               uint32_t &rises)
 {
     aie::set_rounding(aie::rounding_mode::floor);
     const aie::vector<bfloat16, 32> th = aie::broadcast<bfloat16, 32>(4.0f);
     uint32_t up = 0, far;
+    int left = 20;
     AIE_LOOP_NO_UNROLL
     do {
         aie::vector<bfloat16, 32> d = th;
@@ -515,7 +517,7 @@ __attribute__((noinline)) aie::vector<float, 32> {{ p }}_rise(const float *__res
         m = aie::add(m, aie::accum<accfloat, 32>(aie::select(aie::zeros<bfloat16, 32>(), d, g)).template to_vector<float>());
         up |= g.to_uint32();
         far = aie::ge(d, aie::broadcast<bfloat16, 32>(512.0f)).to_uint32();
-    } while (far);
+    } while (far && --left);
     aie::set_rounding(aie::rounding_mode::conv_even);
     rises = up;
     return m;
@@ -536,13 +538,74 @@ __attribute__((noinline)) aie::vector<bfloat16, 32> {{ p }}_gmax(const float __a
 {% endif %}
 
 {% set e192 = km.exp2(64, bias=192, below="bounded", inline=True) %}
+{% if SPLIT %}
+{% set e192r, e192p = e192.parts["reduce"], e192.parts["poly"] %}
+{{ e192r.src }}
+{{ e192p.src }}
+{% else %}
 {{ e192.src }}
+{% endif %}
 
 // The P panels of a group's records 0 .. nc - 1 for octet o's rows (sets 2 o, 2 o + 1; s, m, l: set 2 o's scores of
 // record 0, maxima, sums, the next set's {{ 32 * RG_MAX }}, 32, {{ 32 * (ND + 1) }} floats on; r0, r1: the two sets' lanes to keep), and an odd
 // count's partner 0: P = 2^(s - m) (the bias-192 exp2), 0 below m - 63.5 (the masked scores, {{ MASKED }}, included), l += P
 // record by record (as the tail objects add theirs), pp: per record [P hi | P lo] (bfp16 of the 8 rows' P, of its
 // residual)
+{% if SPLIT %}
+// In two loops (one spills): the exp2's P and f of every record, then its polynomial, l and the panels. Between them they
+// lie at t, laid out as the scores (P in set 2 o's place, f in the next set's; both 0 in the lanes to drop: the
+// polynomial of them is 0), in place (t = s) where the scores are done with: the partner's, an open record's, are put
+// back. nc >= 1 (two iterations at least: two stages)
+__attribute__((noinline)) void {{ p }}_psoft(const float *__restrict s, const float *__restrict m, float *__restrict l,
+                                             float *__restrict t, al::panel *__restrict pp, uint32_t r0, uint32_t r1, int nc)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    const int n = (nc + 1) & ~1;
+    float *last = t + 32 * (n - 1);
+    const aie::vector<float, 32> k0 = aie::load_v<32>(last), k1 = aie::load_v<32>(last + {{ 32 * RG_MAX }});
+    {
+        const aie::vector<float, 64> c = aie::sub(aie::broadcast<float, 64>(192.0f), aie::concat(aie::load_v<32>(m), aie::load_v<32>(m + 32)));
+        const uint64_t rows = (uint64_t)r1 << 32 | r0;
+        const float *__restrict s1 = s + {{ 32 * RG_MAX }};
+        bfloat16 *tp = (bfloat16 *)t, *tf = tp + {{ 64 * RG_MAX }};
+        AIE_PREPARE_FOR_POSTPIPELINING
+        AIE_LOOP_MIN_ITERATION_COUNT(2)
+        for (int r = 0; r < n; r++) {
+            const aie::accum<accfloat, 64> A = aie::add(aie::accum<accfloat, 64>(aie::concat(aie::load_v<32>(s), aie::load_v<32>(s1))), c);
+            const aie::mask<64> keep = aie::mask<64>::from_uint64(r < nc ? rows : 0ull) &
+                                       aie::ge(A.template to_vector<bfloat16>(), aie::broadcast<bfloat16, 64>(129.0f));
+            aie::vector<bfloat16, 64> P, f;
+            {{ e192r }}(A, P, f);
+            aie::store_v(tp, aie::select(aie::zeros<bfloat16, 64>(), P, keep));
+            aie::store_v(tf, aie::select(aie::zeros<bfloat16, 64>(), f, keep));
+            s += 32;
+            s1 += 32;
+            tp += 64;
+            tf += 64;
+        }
+    }
+    aie::vector<float, 64> lv = aie::concat(aie::load_v<32>(l), aie::load_v<32>(l + {{ 32 * (ND + 1) }}));
+    const al::BV nI = al::neg_eye();
+    al::BOut<> po(pp);
+    const bfloat16 *tp = (const bfloat16 *)t, *tf = tp + {{ 64 * RG_MAX }};
+    AIE_PREPARE_FOR_POSTPIPELINING
+    AIE_LOOP_MIN_ITERATION_COUNT(2)
+    for (int r = 0; r < n; r++) {
+        const aie::vector<float, 64> P = {{ e192p }}(aie::load_v<64>(tp), aie::load_v<64>(tf)).template to_vector<float>();
+        lv = aie::add(lv, P);
+        al::BV hi, lo;
+        al::split_hilo(aie::accum<accfloat, 64>(P), nI, hi, lo);
+        po.push(hi);
+        po.push(lo);
+        tp += 64;
+        tf += 64;
+    }
+    aie::store_v(last, k0);
+    aie::store_v(last + {{ 32 * RG_MAX }}, k1);
+    aie::store_v(l, lv.template extract<32>(0));
+    aie::store_v(l + {{ 32 * (ND + 1) }}, lv.template extract<32>(1));
+}
+{% else %}
 __attribute__((noinline, minsize)) void {{ p }}_psoft(const float *__restrict s, const float *__restrict m, float *__restrict l,
                                              al::panel *__restrict pp, uint32_t r0, uint32_t r1, int nc)
 {
@@ -570,6 +633,7 @@ __attribute__((noinline, minsize)) void {{ p }}_psoft(const float *__restrict s,
     aie::store_v(l, lv.template extract<32>(0));
     aie::store_v(l + {{ 32 * (ND + 1) }}, lv.template extract<32>(1));
 }
+{% endif %}
 
 // y += P V of records v0, v1 (their first V panels: a lone record's partner P 0) for the first NO octets' 8 rows each: per record
 // two MMULs (P hi, P lo) into one accumulator [y_2o | y_2o+1] (each set's [db][32] of y); pp: octet o's panels [P0 hi
@@ -648,8 +712,11 @@ __attribute__((noinline, minsize)) void {{ p }}_vobj(al::panel *__restrict a, {{
     float *__restrict y = ws->y;
     const int nq = st->nh * S, nob = (nq + 7) >> 3;  // (the sub-step's query rows, their octets: P 0 past them)
     AIE_LOOP_NO_UNROLL
-    for (int o = 0; o < nob; o++)  // the records' P panels per octet
+    for (int o = 0; {{ "nc && " if SPLIT }}o < nob; o++)  // the records' P panels per octet
         {{ p }}_psoft(sc + {{ 64 * RG_MAX }} * o, ws->m + 64 * o, y + {{ 64 * (ND + 1) }} * o + {{ 32 * ND }},
+{% if SPLIT %}
+                      sc + {{ 64 * RG_MAX }} * o,  // (in place)
+{% endif %}
                       pp + {{ PPO // 72 }} * o, al::row8_mask(8 * o, 0, nq), al::row8_mask(8 * o + 4, 0, nq), nc);
     AIE_LOOP_NO_UNROLL
     for (int r = 0; r < nc; r += 2) {  // y += P V, two records at a time (an odd count's partner: the next record, P 0)
@@ -795,7 +862,12 @@ __attribute__((noinline, minsize)) void {{ p }}_tobj(al::panel *__restrict a, {{
             AIE_LOOP_NO_UNROLL
             for (int o = {{ "o0" if PAIRS else 0 }}; o < no; o++)
                 {{ p }}_psoft(ws->sc + {{ 64 * RG_MAX }} * o + 32 * ri, ws->m + 64 * o,
-                              y + {{ 64 * (ND + 1) }} * o + {{ 32 * ND }}, pp + {{ PPO // 72 }} * o,
+                              y + {{ 64 * (ND + 1) }} * o + {{ 32 * ND }},
+{% if SPLIT %}
+                              // (two closed records' place: the next slots read the open ones' scores)
+                              ws->sc + {{ 64 * RG_MAX }} * o + 32 * ((ri ^ 4) & ~1),
+{% endif %}
+                              pp + {{ PPO // 72 }} * o,
                               al::row8_mask(8 * o, q0, q1), al::row8_mask(8 * o + 4, q0, q1), 1);
 {% if PAIRS %}
             AIE_LOOP_NO_UNROLL
@@ -848,13 +920,14 @@ __attribute__((noinline, minsize)) void {{ p }}_pack(const float *__restrict y, 
 {% if OGATE %}
 {% set osig = km.sigmoid(64, prec="bf16", exp_fn=exp2, inline=True) %}
 {{ osig.src }}
-// n gate logits -> their sigmoids, in place
+// n gate logits -> their sigmoids, in place (the logits from -88 on: the exp2 of e^-x has no upper bound, and past 2^128
+// a gate would come out open)
 __attribute__((noinline)) void {{ p }}_ogsig(bfloat16 *__restrict g, int n)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < n; i += 64)
-        aie::store_v(g + i, {{ osig }}(aie::load_v<64>(g + i)));
+        aie::store_v(g + i, {{ osig }}(aie::max(aie::load_v<64>(g + i), aie::broadcast<bfloat16, 64>(-88.0f))));
 }
 
 {% endif %}

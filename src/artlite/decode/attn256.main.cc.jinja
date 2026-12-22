@@ -40,7 +40,9 @@ __attribute__((minsize)) void {{ p }}_mgate(const {{ p }}_xo *__restrict x, {{ p
         bfloat16 *__restrict g = gt + {{ HD }} * (QR * s + h0 + h);
         AIE_LOOP_NO_UNROLL
         for (int i = 0; i < {{ HD }}; i += 32)
-            aie::store_v(g + i, {{ gate }}(aie::load_v<32>(pay + {{ 2 * HD }} * h + {{ HD }} + i)));
+            // (from -88 on: the exp2 of e^-x has no upper bound, and past 2^128 a gate would come out open)
+            aie::store_v(g + i, {{ gate }}(aie::max(aie::load_v<32>(pay + {{ 2 * HD }} * h + {{ HD }} + i),
+                                                    aie::broadcast<bfloat16, 32>(-88.0f))));
     }
 }
 

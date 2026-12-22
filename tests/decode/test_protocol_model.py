@@ -3,7 +3,10 @@ files' skeletons: no model files, no compile, no NPU) runs steps of S = 1 .. SLO
 (``txn_dump.fake_npu``), each followed by its drafter's (an MTP block's rows, a block drafter's injection and block, a
 DSpark drafter's round), and every dispatch's transaction is checked: per column the X and A objects the host pushes against
 the counts of the main core and of each model core, as the designs render them (``decode.counts``). The MoE models' designs
-also on an expert pool (``POOLED``: the steps whose routings wait for the host, ``artlite.moe.mailbox``)."""
+also on an expert pool (``POOLED``: the steps whose routings wait for the host, ``artlite.moe.mailbox``).
+
+``test_attention_steps``: the attention core's own steps (which ``model_cores`` leave out), at positions around the bounds
+of the records and groups: what it takes of the caches and emits, against the host's ranges and D tasks."""
 
 import contextlib
 import multiprocessing
@@ -17,11 +20,18 @@ import numpy as np
 import pytest
 
 from artlite import planning, portable
+from artlite.decode import attn, vring
+from artlite.decode import protocol as P
+from artlite.decode.kv import Records
+from artlite.decode.step import Part
+from artlite.gguf_model import GGUFFile
+from artlite.model_config import minicpm5_gguf
+from models.minicpm5.overlay import MiniCPM5Overlay
 
 from .. import apps, skeletons
 from ..apps import APPS
 from ..txn_dump import fake_npu
-from .protocol_model import checked
+from .protocol_model import Memory, Streams, check, checked, stream_tasks
 
 # host only: nothing for the background compilation's planning run to see (it would run the steps again)
 pytestmark = pytest.mark.skipif(planning.planning_active(), reason="host only")
@@ -165,3 +175,78 @@ def test_protocol(app: str, reports: dict[str, str]) -> None:
         return
     log = _check(app)
     assert not log, "\n".join(str(e) for e in log[:10])
+
+
+def _attention_step(at: attn.Attn, tok: np.ndarray, col: int) -> tuple[int, int, set[int], list[int]]:
+    """A sub-step as the attention core of a column runs it (``attn.cc.jinja``; one head dim, own caches) by its token
+    object: its first position, slots, the closed records whose P V it adds, the bytes of its D records in order."""
+    hd, kp = at.hds[0], at.kp
+    rec, kper, rg = Records(hd, kp), at.kper[hd], at.rg[hd]
+    p, S, na = int(tok[attn.M_POS]), int(tok[P.M_NS]), int(tok[attn.M_TOK_NA + col])
+    end = col % at.chain == at.chain - 1
+    tails = min(S, 2) if end else 0
+    ends = [p >> 3, (p + S - 1) >> 3]
+    closed: set[int] = set()
+    out = []
+    for o in range((na >> 16) - tails):
+        if o >= na & 0xFFFF:  # (past the attended objects: skipped)
+            continue
+        g, ph = divmod(o, kp + 1)
+        r0 = (int(tok[attn.M_TOK_G0 + col]) >> 3) + rg * g
+        if ph == kp:
+            closed |= set(range(r0, min(r0 + rg, ends[0])))
+        elif end:
+            ks = [r for r in range(r0 + kper * ph, r0 + kper * (ph + 1)) if r in ends]
+            out += [rec.k_bytes] * len(ks) * (2 if S > 1 and ends[0] == ends[1] else 1)
+    out += [rec.v_bytes, rec.rows_bytes] * tails
+    return p, S, closed, out + [2 * at.heads * hd * S] * end
+
+
+def test_attention_steps() -> None:
+    """MiniCPM5's steps of 1 and 2 slots, of one sequence and of two: every sub-step's columns cover each closed record
+    once, and the chain's end emits as many bytes per record as the host's D tasks take."""
+    with fake_npu(digests=False) as attach, mock.patch.object(vring.VRing, "check", lambda *a: None):  # (any position)
+        ov = MiniCPM5Overlay(GGUFFile(skeletons.path(minicpm5_gguf())), max_positions=1024, sequences=2,
+                             layers=[0, 1, 2])  # (dense, MoE)
+        attach(ov.op)
+        ov.load()
+        at, consts, kernel = ov.op.attn, attn.consts(), ov.op.program.kernel()
+        real, seen = kernel.dispatch, 0
+
+        def dispatch(insts: object, buffers: list[object], **kw: object) -> None:
+            nonlocal seen
+            w = insts.map().view(np.uint32)
+            words, mem = w[:int(w[3]) // 4].copy(), Memory(buffers)
+            covered: dict[tuple[int, int], list[int]] = {}
+            first: dict[tuple[int, int], int] = {}
+            tasks = stream_tasks(words)
+            for walk, x in zip(check(ov.op, words, mem), Streams.of(ov.op, words, mem).x, strict=True):
+                c, toks, emitted, n = walk.col, {}, [], 0
+                for m in (x[i] for i, _ in walk.groups):
+                    f = int(m[P.M_FLAGS])
+                    if f & consts["F_MAIN"]:
+                        continue
+                    if f & consts["F_TOK"]:
+                        toks[int(m[P.M_TOK_KIND])] = m
+                    elif f & consts["F_ATT"]:
+                        p, S, closed, out = _attention_step(at, toks[int(m[attn.M_ATOK])], c)
+                        if S:  # (0: the second sub-step of a step of one sequence)
+                            covered.setdefault((c // at.chain, n), []).extend(closed)
+                            first[c // at.chain, n] = p
+                            emitted += out
+                        n += 1
+                assert emitted == [4 * t.words for t in tasks if t.col == c and
+                                   (t.direction, t.channel) == ov.op.ENDPOINTS["D"]], f"column {c}: its D objects"
+            for k, records in covered.items():
+                assert sorted(records) == list(range(first[k] >> 3)), f"chain {k[0]}, sub-step {k[1]} at {first[k]}"
+            seen += len(covered)
+            real(insts, buffers, **kw)
+
+        kernel.dispatch = kernel.dispatch_async = dispatch
+        top = ov.max_positions
+        for S in (1, 2):
+            for p in (0, 1, 6, 7, 8, 15, 62, 63, 64, 65, 127, 191, 255, 256, 511, top - 2):
+                ov.step(np.zeros((S, ov.H), np.float32), p, logits=True)
+        for p, q in ((0, 63), (7, 8), (64, 511), (top - 1, 5)):  # (two sequences: a sub-step each)
+            ov.step(np.zeros((2, ov.H), np.float32), (Part(0, p, 1), Part(1, q, 1)), logits=True)
+        assert seen
