@@ -44,6 +44,7 @@ from ..decode.protocol import (
     M_NX,
     M_RBASE,
     M_RHALF,
+    M_RSTEP,
     M_RSTR,
     M_RTDN,
     M_RTGU,
@@ -73,8 +74,8 @@ class MoeOverlay(Protocol):
     objects, by layer: the MoE layers; ``cp``: per column its routing's objects and expert object; ``part``: the
     combine's objects, ``part_col`` bytes per column), the phases' input regions (``inp``) and its fills
     (``phase_weights``: a region-major image's A fills of a phase, ``input_fills``, ``values_to``, ``weight_run``;
-    ``sp``: a phase's slots per input k block); ``expert_pool``: its expert pool (``moe.pool``; None: every expert
-    resident), whose steps are cut after each MoE layer's routing."""
+    ``sp``: a phase's slots per input k block); ``mailbox``: on an expert pool (``moe.pool``) its steps' waits for the
+    host, one after each MoE layer's routing (``moe.mailbox.Mailbox``; None: every expert resident)."""
 
     dev: Any
     H: int
@@ -86,7 +87,7 @@ class MoeOverlay(Protocol):
     part: int
     part_col: int
     inp: dict
-    expert_pool: Any
+    mailbox: Any
 
     def phase_weights(self, seq: Sequence, phase: tuple[int, str], gi: int) -> None: ...
 
@@ -135,6 +136,7 @@ class MoeTransfers:
             a = ov.dev.address("W", gu.offset)
             m[M_RBASE:M_RBASE + 2] = np.array([a & 0xFFFFFFFF, a >> 32], np.uint32).view(np.int32)
             m[M_RSTR], m[M_RTGU], m[M_RTDN] = gu.col_stride, gu.n_rt * gu.n_kc + hr, dn.n_rt * dn.n_kc
+            m[M_RSTEP] = 0 if ov.image.pool else 2 * gu.col_stride
             assert gu.col_stride % 4 == 0 and 2 * ov.cfg.n_experts * gu.col_stride < 1 << 32
             for h in range(2 if ov.SLOTS == 8 else 1):  # (8 slots: a route object per 4 slots, M_RHALF; the second's
                 # written at every S, as every other phase's: unread in steps of 4 slots at most)
@@ -159,21 +161,25 @@ class MoeTransfers:
         return 2 if self.ov.SLOTS == 8 and S > 4 else 1
 
     def route(self, seq: Sequence) -> None:
-        """A step's start: the control packets' route and the routing's shim locks."""
+        """A step's start: the control packets' route, the routing's shim locks and, on an expert pool, its mailbox."""
         locks = (MR.LOCK_CP, MR.LOCK_DONE) + ((MR.LOCK_CH,) if self.ov.SLOTS == 8 else ())
         for c in range(COLS):
             MR.control_route(seq.txn, c)
             for lk in locks:
                 seq.txn.write32(txn.tile_address(c, 0, txn.SHIM_LOCK0 + 16 * lk), 0)
+        if self.ov.mailbox is not None:
+            self.ov.mailbox.start(seq)
 
     def build(self, seq: Sequence, L: int, S: int, to: tuple[int, str] | None, run: list[tuple[int, str]] | None, *,
               rot: "MoeRot | None" = None, st: Any = None) -> None:
         """An MoE layer after its residual's drains into moe_in's x: moe_in, the route object (the control packets' round
         trip: the drain releases LOCK_CP, the control task acquires it; the array's A task), sdown, the expert object (after
         the routing's drain), then ``run``'s weights (after the array's last packet: LOCK_DONE), the partials into PART, the
-        combine; its residual -> ``to`` (None: it stays in res, a hyper-connections combine's, ``decode.hc``). ``rot``: rotated inputs (``MoeRot``; st the step's plan): moe_in's input its
-        copy, the combine's rotation objects after the experts' A objects, its metadata the layer's, its outputs the next
-        layer's copies."""
+        combine; its residual -> ``to`` (None: it stays in res, a hyper-connections combine's, ``decode.hc``). On an expert
+        pool the packets come after the expert object, once the host said go (``mailbox``), and the object's fill acquires
+        LOCK_CP: the transaction itself waits for nothing between the routing and them. ``rot``: rotated inputs
+        (``MoeRot``; st the step's plan): moe_in's input its copy, the combine's rotation objects after the experts' A
+        objects, its metadata the layer's, its outputs the next layer's copies."""
         ov = self.ov
         dev, h8, hs = ov.dev, ov.H // COLS, ov.cfg.shared_ffn // COLS  # (hs: the shared expert's h of a column)
         assert ov.image.kc in (ov.cfg.shared_ffn, 2 * ov.cfg.shared_ffn), ov.cfg.shared_ffn
@@ -191,32 +197,19 @@ class MoeTransfers:
                 n = min(S - 4 * h, 4) if s8 else S
                 seq.drain("C", c, dev.address("ACT", ov.xch[L] + h * XB + 4 * META + 128 * c), n * 128, (32, n, 256, 32))
         seq.sync()
-        cut = ov.expert_pool is not None  # (an expert pool: the step cut after the routing, ``moe.pool``)
+        mail = ov.mailbox
+        if mail is not None:
+            seq.restart("X", "C")
         for c in range(COLS):
             cp = ov.cp[L] + c * (cpb + XB)
             for h in range(nr):
                 seq.fill("X", c, dev.address("ACT", ov.xch[L] + h * XB), XB)
             seq.drain("C", c, dev.address("ACT", cp), cpb, release=(MR.LOCK_CP, 1))
-            if not cut:
+            if mail is None:
                 seq.fill("X", c, dev.address("ACT", cp), 4 * MR.PACKET_WORDS, packet=False, acquire=(MR.LOCK_CP, 1))
                 seq.device_task(c)
-        if cut:  # (the cut once the routing's objects are in DDR, nothing in flight: a part that ended with sdown's
-            # weights on their way to the cores, its inputs too or not, changed some of the step's values by an ulp in
-            # every power mode, turbo too, where its order in one dispatch is exact; in the clock-gated modes words on
-            # their way from a shim are lost or repeated besides (the aie2p-coding skill). The host reads the packets,
-            # rewrites their addresses and queues the next part: sdown's weights (not in the run before: ``ModelOverlay``
-            # runs), then the packets into the shims' TileControl again, whose A tasks follow them)
-            seq.sync()
-            seq.cut()
-            for c in range(COLS):
-                MR.control_route(seq.txn, c)
-                seq.txn.write32(txn.tile_address(c, 0, txn.SHIM_LOCK0 + 16 * MR.LOCK_CP), 1)
-                seq.txn.write32(txn.tile_address(c, 0, txn.SHIM_LOCK0 + 16 * MR.LOCK_DONE), 0)
-            ov.weight_run(seq, [(L, "sdown")])
-            for c in range(COLS):
-                cp = ov.cp[L] + c * (cpb + XB)
-                seq.fill("X", c, dev.address("ACT", cp), 4 * MR.PACKET_WORDS, packet=False, acquire=(MR.LOCK_CP, 1))
-                seq.device_task(c)
+        if mail is not None:
+            mail.arm(seq, L)
         ov.phase_weights(seq, (L, "sdown"), 0)
         rg = ov.inp[(L, "sdown")][0]
         if 2 * ov.cfg.shared_ffn == ov.image.kc:  # (its x [h | h]: h's input objects twice)
@@ -232,11 +225,16 @@ class MoeTransfers:
                 seq.fill("X", c, dev.address("ACT", rg.off + XB), nh, repeat=XPAY // nh)
         else:
             ov.input_fills(seq, rg, S, (L, "sdown"))
-        seq.sync()
-        for c in range(COLS):  # (the expert object; 8 slots: then the second control task, after the first chain)
+        if mail is None:
+            seq.sync()
+        for c in range(COLS):  # (the expert object; 8 slots: then the second control task, after the first chain; on a
+            # pool all the packets)
             cp = ov.cp[L] + c * (cpb + XB)
-            seq.fill("X", c, dev.address("ACT", cp + 4 * MR.rbuf_meta(ov.SLOTS)), XB)
-            if s8:
+            seq.fill("X", c, dev.address("ACT", cp + 4 * MR.rbuf_meta(ov.SLOTS)), XB,
+                     acquire=None if mail is None else (MR.LOCK_CP, 1))
+            if mail is not None:
+                mail.hold(seq, c, dev.address("ACT", cp))
+            elif s8:
                 seq.fill("X", c, dev.address("ACT", cp + 4 * MR.TASK2_AT), 4 * MR.PACKET_WORDS, packet=False,
                          acquire=(MR.LOCK_CH, 1))
                 seq.device_task(c)
@@ -244,6 +242,9 @@ class MoeTransfers:
             lock = txn.tile_address(c, 0, txn.SHIM_LOCK0 + 16 * MR.LOCK_DONE)
             seq.txn.maskpoll32(lock, 1, 0x3F)
             seq.txn.write32(lock, 0)
+        if mail is not None:  # (8 slots, one chain: the second control task may still wait for its reads; no X fill
+            # comes before the sync on acc's drains, whose data those reads bring)
+            seq.restart("X", "C", done=True)
         if rot is not None:
             rot.comb_rotations(seq, L)
         if run:

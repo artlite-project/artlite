@@ -105,6 +105,16 @@ Related: `aie2p-coding` `reference/dma.md` (BD fields, walks and limits), aie-ke
   is two phases, `decode.hc`'s Engram combine).
 - **A dispatch ends with every task it queued complete**: the next one rewrites the BDs from its start, and a task
   still queued would run with its words.
+- **A step that needs the host midway** (a routing that names experts no slot holds) waits inside its dispatch
+  (`moe.mailbox`): each shim streams a line of DDR into its own TileControl, and the line's words push the channel's
+  next task, another read or, once the host has changed one word, the tasks held back. A dispatch per answer costs more
+  and on Windows loads the code pages again each time. Three rules:
+  - the wait ends by itself (a list in DDR whose last entry goes on), well inside the hang detection, and what the
+    array then reads is valid memory;
+  - the host sums the time the array may have waited; past its own, shorter bound the step does not count and runs
+    again, so its state is double-buffered or put back;
+  - until its last answer the host makes no call that waits for the running dispatch: another submit, or an unmap of
+    memory the NPU reads (the driver waits for every running job).
 - **Tokens versus polls**: a memtile channel's task-complete tokens reach the firmware only if the design's (never
   run) runtime sequence awaits a task on that channel (`wait=True`): aiecc routes them for those alone, and a sync on
   another channel's token waits forever (`vision.array`, `decode.design`'s window probe). Wait for a channel by

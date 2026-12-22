@@ -146,12 +146,12 @@ at 1K and 14.2 at 32K, prefill 389-414 tokens/s, no drafter). Artlite runs the G
 in a cgroup of 16 GiB (below) it decodes as fast without a drafter and prefills 8K to 64K prompts 2.6-3.4x as fast.
 
 UD-IQ4_XS at 128 of 256 slots: 11.5 GB of weights instead of 20.1; loaded, the process holds 14.5 GB instead of 22.8
-for a 1K prompt and 15.9 instead of 25.4 for a 32K one (a prompt adds the file pages it reads: reclaimable); decode 18.8
-tokens/s at 1K instead of 21.3 and 17.6 at 32K instead of 20.0. A prompt of 8K tokens or more takes about as long as
+for a 1K prompt and 15.9 instead of 25.4 for a 32K one (a prompt adds the file pages it reads: reclaimable); decode 20.3
+tokens/s at 1K instead of 21.2 and 19.3 at 32K instead of 19.9. A prompt of 8K tokens or more takes about as long as
 with all experts in memory (8K: 5.6 s; 32K: 24.5 s instead of 24.4), shorter ones 1.1-1.25x as long (1K: 1.15 s
-instead of 1.05); the first prompt after loading also fills the slots (1K: 1.4 s). With a drafter: 28.4 tokens/s at 1K
-with the MTP block instead of 31.8 (15.3 GB instead of 24.2), 25.3 with the DFlash2 drafter instead of 27.6 (15.9 GB);
-on chat prompts (math, thinking, CSV) 44-54 tokens/s with DFlash2, 36-38 with MTP.
+instead of 1.05); the first prompt after loading also fills the slots (1K: 1.4 s). With a drafter: 29.9 tokens/s at 1K
+with the MTP block instead of 31.9 (15.3 GB instead of 24.2), 26.5 with the DFlash2 drafter instead of 27.5 (15.9 GB);
+on chat prompts (math, thinking, CSV) 44-54 tokens/s with DFlash2, 37-39 with MTP.
 
 In a cgroup of 16 GiB with the model file not cached (the slots fitted, essay prompts, 256 greedy tokens):
 

@@ -29,8 +29,9 @@ slots: single bfp16), the k groups' sums rounded to bf16; fp32 outputs; the rest
   cursor jumped there, the attention layer's block keys drawn from ``POOL`` random ones) with the model's top of 512
   blocks: the select's keys past its x panels' in the helper's scratch, the threshold's ties across both; there QSA's
   gather (``decode.qsa_gather``) gives the masked form's logits and streams bit for bit, and steps of several slots
-  those of steps of one on the same design (``LONG_STEPS``: 4 slots; 8 slots across a group of the caches), and the
-  select streamed (``qsa.LONG_M``: the long form past 64K positions) the bits of the select that holds the row;
+  those of steps of one on the same design (``LONG_STEPS``: 4 slots; 8 slots across a group of the caches), the
+  select streamed (``qsa.LONG_M``: the long form past 64K positions) the bits of the select that holds the row, and an
+  expert pool (``moe.mailbox``: its waits push tasks on the gather's channel) the resident image's;
 - the attention's pieces (``attn256.AttnShape.pieces``: a chain core's range a segment at a time, past 64K positions)
   with segments of ``PIECE_SEG`` groups over the long run: the gather's words of each piece, steps of several slots
   bit-identical to steps of one, and within ``PIECE_TOL`` of the run without pieces (the cores' partials merge over
@@ -60,9 +61,10 @@ from artlite.decode.hc import HcTransfers
 from artlite.engram import Engram
 from artlite.formats import tile_format
 from artlite.gguf_model import GGUFFile
-from artlite.model_config import qwen4_gguf
+from artlite.model_config import QwenConfig, qwen4_gguf
 from artlite.operators.bfp16 import block_bytes, values
 from artlite.operators.design import COLS
+from models.qwen35.image import QwenImage
 from models.qwen35.overlay import QwenOverlay
 
 from ..decode import qsa_gather_ref as QR
@@ -70,6 +72,7 @@ from ..decode.kv_ref import kv_groups
 from ..decode.mmv import ref_tile
 from ..llama_cpp import QWEN4, require_name
 from ..model_files import require
+from ..moe.late import Late
 from ..np_ops import f32, rms_norm, sigmoid, silu
 from .qwen4_ref import Qwen4Ref
 from .ref import rope_partial
@@ -392,20 +395,21 @@ def lsteps(request: pytest.FixtureRequest) -> str:
 
 
 @functools.cache
-def long_run(gather: bool, steps: tuple[int, ...], slots: int, streamed: bool = False, seg: int = 0
+def long_run(gather: bool, steps: tuple[int, ...], slots: int, streamed: bool = False, seg: int = 0, pool: int = 0
              ) -> dict | Exception:
     try:
-        return _long_run(gather, steps, slots, streamed, seg)
+        return _long_run(gather, steps, slots, streamed, seg, pool)
     except Exception as e:  # noqa: BLE001
         return e
 
 
-def _long_run(gather: bool, steps: tuple[int, ...], slots: int, streamed: bool, seg: int) -> dict:
+def _long_run(gather: bool, steps: tuple[int, ...], slots: int, streamed: bool, seg: int, pool: int) -> dict:
     """The slice's steps of ``steps`` slots from position ``LONG`` on, on the design of ``slots`` slots (the cursor
     jumped there; the attention layer's block keys drawn from ``POOL`` random ones, the model's top; its caches' history
     random), QSA's gather on or off (``qsa.GATHER``), the select streamed or not (``qsa.LONG_M``), segments of ``seg``
-    groups (``attn256.SEG``, 0: the design's): per step its queries, block keys and bits, its logits and streams (out),
-    the gather's words against the host's model (``gather_check``)."""
+    groups (``attn256.SEG``, 0: the design's), on an expert pool of ``pool`` slots a layer, its host late once in every
+    step (``Late``: each runs again; 0: every expert resident): per step its queries, block keys and bits, its logits and
+    streams (out), the gather's words against the host's model (``gather_check``)."""
     require(MODEL)
     require_name(QWEN4)
     tokens, G = chat()
@@ -417,7 +421,10 @@ def _long_run(gather: bool, steps: tuple[int, ...], slots: int, streamed: bool, 
             mp.setattr(qsa_module, "LONG_M", 1)
         if seg:
             mp.setattr(A1, "SEG", seg)
-        ov = QwenOverlay(g, layers=LAYERS, vocab=4096, max_positions=LONG + 64, slots=slots)
+        if pool:
+            Late.shorten(mp)
+        img = QwenImage(g, QwenConfig.from_gguf(g), layers=LAYERS, vocab=4096, pool=pool)
+        ov = QwenOverlay(g, layers=LAYERS, vocab=4096, max_positions=LONG + 64, slots=slots, image=img)
         emb = Engram(g, ov.cfg.engram).embed(tokens[:sum(steps)])
         ov.load()
         qsa, hc, nc = ov.qsa, ov.hc, order()[0][-1][1] + 1
@@ -435,9 +442,12 @@ def _long_run(gather: bool, steps: tuple[int, ...], slots: int, streamed: bool, 
         ov.dev.flush("KV")
         cur = ov.cur  # (the GDN cursor: the same place in a block of 8)
         cur.gpos, cur.gnext = cur.gpos + LONG, cur.gnext + LONG
+        late = Late(ov) if pool else None
         sel, out, t = [], [], 0
         for S in steps:
             p = LONG + t
+            if late is not None:
+                late.arm()
             lg = ov.step(np.asarray(G["hc_init"][t:t + S], np.float32).reshape(S, ov.cfg.hc, -1), p,
                          engram=emb[t:t + S])
             n = (p + S) // 4
@@ -446,6 +456,7 @@ def _long_run(gather: bool, steps: tuple[int, ...], slots: int, streamed: bool, 
             if gather or seg:
                 gather_check(ov, p, S)
             t += S
+        assert late is None or ov.expert_pool.void >= late.late == len(steps)
     return {"sel": sel, "out": out, "keys": qsa.keys(QSA, (LONG + t) // 4), "top": qsa.top}
 
 
@@ -512,11 +523,12 @@ def gather_check(ov: QwenOverlay, p: int, S: int) -> None:
             assert data == flat and rd == QR.reads(flat) and lock == QG.DONE and most <= 3, (p, u, c, lock, most)
 
 
-def long(lsteps: str, gather: bool = True, ones: bool = False, streamed: bool = False, seg: int = 0) -> dict:
-    """``long_run``'s of ``LONG_STEPS[lsteps]`` (``ones``: as many steps of one slot on the same design), its failure
-    raised again."""
+def long(lsteps: str, gather: bool = True, ones: bool = False, streamed: bool = False, seg: int = 0,
+         pool: bool = False) -> dict:
+    """``long_run``'s of ``LONG_STEPS[lsteps]`` (``ones``: as many steps of one slot on the same design; ``pool``: on the
+    smallest expert pool), its failure raised again."""
     steps, slots = LONG_STEPS[lsteps]
-    r = long_run(gather, (1,) * sum(steps) if ones else steps, slots, streamed, seg)
+    r = long_run(gather, (1,) * sum(steps) if ones else steps, slots, streamed, seg, 8 * slots if pool else 0)
     if isinstance(r, Exception):
         raise r
     return r
@@ -541,6 +553,11 @@ def test_qsa_select_streamed(lsteps: str) -> None:
     got, want = long(lsteps, streamed=True), long(lsteps)
     for (p, S, *_, bg), (*_, bw) in zip(got["sel"], want["sel"], strict=True):
         np.testing.assert_array_equal(bg, bw, err_msg=f"p {p} S {S}: bits")
+    check_same(got, want)
+
+
+def check_same(got: dict, want: dict) -> None:
+    """Two long runs of the same steps: every step's logits and streams bit for bit."""
     for t, ((lg, xs), (lw, xw)) in enumerate(zip(got["out"], want["out"], strict=True)):
         np.testing.assert_array_equal(lg, lw, err_msg=f"step {t}: logits")
         for i, (x, y) in enumerate(zip(xs, xw, strict=True)):
@@ -551,11 +568,14 @@ def test_qsa_gather_long(lsteps: str) -> None:
     """QSA's gather over the long run (its words checked in each step, ``gather_check``): every step's logits and streams
     bit-identical to the masked form's (every group of a core's range streamed, its unselected blocks masked: a masked
     group adds exactly nothing)."""
-    got, want = long(lsteps), long(lsteps, False)
-    for t, ((lg, xs), (lw, xw)) in enumerate(zip(got["out"], want["out"], strict=True)):
-        np.testing.assert_array_equal(lg, lw, err_msg=f"step {t}: logits")
-        for i, (x, y) in enumerate(zip(xs, xw, strict=True)):
-            np.testing.assert_array_equal(x, y, err_msg=f"step {t}: combine {i}'s streams")
+    check_same(long(lsteps), long(lsteps, False))
+
+
+def test_pool_long(lsteps: str) -> None:
+    """The long run on an expert pool, the host late once in every step: the bits of the resident run. The waits of its
+    MoE layers (``moe.mailbox``) and the gather of its attention layer push their tasks by the same control packets, and a
+    step that runs again reads the words that the gather wrote over its attention objects', as the host wrote them."""
+    check_same(long(lsteps, pool=True), long(lsteps))
 
 
 def test_qsa_steps_long(lsteps: str) -> None:

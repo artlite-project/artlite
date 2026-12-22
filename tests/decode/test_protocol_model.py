@@ -2,13 +2,14 @@
 files' skeletons: no model files, no compile, no NPU) runs steps of S = 1 .. SLOTS slots on the fake device
 (``txn_dump.fake_npu``), each followed by its drafter's (an MTP block's rows, a block drafter's injection and block, a
 DSpark drafter's round), and every dispatch's transaction is checked: per column the X and A objects the host pushes against
-the counts of the main core and of each model core, as the designs render them (``decode.counts``)."""
+the counts of the main core and of each model core, as the designs render them (``decode.counts``). The MoE models' designs
+also on an expert pool (``POOLED``: the steps whose routings wait for the host, ``artlite.moe.mailbox``)."""
 
 import contextlib
 import multiprocessing
 import os
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ProcessPoolExecutor
 from unittest import mock
 
@@ -25,7 +26,21 @@ from .protocol_model import checked
 # host only: nothing for the background compilation's planning run to see (it would run the steps again)
 pytestmark = pytest.mark.skipif(planning.planning_active(), reason="host only")
 
-DECODE = [app for app, (path, _) in APPS.items() if path]
+# (apps also on an expert pool of 128 slots a layer, "-pool": the designs of 4 and 8 slots, an MTP block's steps)
+POOLED = ["qwen-35B-A3B-Q4_K_M-mtp", "qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash"]
+DECODE = [app for app, (path, _) in APPS.items() if path] + [f"{app}-pool" for app in POOLED]
+
+
+@contextlib.contextmanager
+def _pooled() -> Iterator[None]:
+    """Within: every ``QwenImage`` holds an expert pool, and its steps are submitted without the host's answers."""
+    from artlite.moe.mailbox import Mailbox
+    from models.qwen35.image import QwenImage
+
+    init = QwenImage.__init__
+    with mock.patch.object(QwenImage, "__init__", lambda self, *a, **kw: init(self, *a, **kw | {"pool": 128})), \
+            mock.patch.object(Mailbox, "_run", lambda self, tr: self.dev.submit(tr) or True):
+        yield
 
 
 def _unbuilt(designs: list[object], prefill: object, overlay: object) -> apps.AppBuild:
@@ -89,13 +104,15 @@ def _drafter(b: apps.AppBuild, attach: Callable[[object], object]) -> tuple[Call
 
 def _check(app: str) -> list[Exception]:
     """The app's steps checked: the errors."""
-    path, build = APPS[app]
+    path, build = APPS[app.removesuffix("-pool")]
     log: list[Exception] = []
-    with fake_npu(digests=False) as attach, mock.patch.object(apps, "_built", _unbuilt):
+    with fake_npu(digests=False) as attach, mock.patch.object(apps, "_built", _unbuilt), \
+            _pooled() if app.endswith("-pool") else contextlib.nullcontext():
         b = build(skeletons.path(path))
         ov = b.overlay
         attach(ov.op)
         ov.load()
+        assert (ov.mailbox is not None) == app.endswith("-pool")
         step = _model_step(ov, np.random.default_rng(0))
         draft, dop = _drafter(b, attach)
         with contextlib.ExitStack() as stack:
@@ -120,7 +137,7 @@ def _report(app: str) -> str:
 
 def _size(app: str) -> int:
     """The app's model files' size (their skeletons' sparse files): the largest check first."""
-    p = skeletons.path(APPS[app][0])
+    p = skeletons.path(APPS[app.removesuffix("-pool")][0])
     if os.path.isdir(p):
         return sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(p) for f in fs)
     return os.path.getsize(p)

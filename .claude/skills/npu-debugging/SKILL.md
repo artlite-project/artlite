@@ -20,7 +20,8 @@ of a dispatch), **aie2p-coding** (section 9: toolchain traps and miscompiles, se
   builds older than PR #1780 wedge the NPU until a reboot when a process ends without destroying its contexts (a kill,
   a crash, `os._exit`; Artlite's normal exit destroys them) while the device is runtime-suspended (power/control
   `auto`, idle 5 s) and another process holds a context. Linux's in-tree driver and newer xdna-driver builds are
-  immune.
+  immune. A second exception, on every driver: a kill during a dispatch that never ends by itself (its tasks wait for
+  the host without a bound) often fails the next process's first dispatch.
 - `Failed to alloc dev bo memory, ret -28` in dmesg is no failure: a hole that the runtime's map of the device heap
   showed free held a context's command buffers (or a finished job's last reference), and the runtime gave up kept
   programs and tried again (`shim_xdna/device.h`, `allocate`). A `HeapFullError` after it is one.
@@ -113,9 +114,9 @@ across dispatches is written again by `OverlayDevice.set_prologue`; test with an
   step, a BD's iteration state; one 64-byte line of old data, a missed flush (`docs/development.md` "NPU pitfalls").
 - Output that changes between runs: a broken `__restrict` promise (aie-kernel-loops), a host write not flushed, or a
   missing fence.
-- Output that changes when a dispatch boundary moves (a transaction cut into parts): rerun in `turbo` and read the
-  error's size. Words that a gated dispatch end loses or repeats (aie2p-coding section 2) give garbage or a consumer
-  that waits forever, and vanish in `turbo`; an ulp that stays in `turbo` is arithmetic, not lost data.
+- Output that changes when a dispatch boundary moves (the same work in more or fewer dispatches): rerun in `turbo` and
+  read the error's size. Words that a gated dispatch end loses or repeats (aie2p-coding section 2) give garbage or a
+  consumer that waits forever, and vanish in `turbo`; an ulp that stays in `turbo` is arithmetic, not lost data.
 - `IO_PAGE_FAULT` from amdxdna in the kernel log: a DMA address outside the process's buffers (a wrong address or
   layout). With a numpy or CPython crash after it (`flags=0x0027`, a write): the NPU wrote past a host buffer
   (`Program.dispatch` refuses a buffer smaller than its ArgSpec; transactions are sized by their builders and not

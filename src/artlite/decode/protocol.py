@@ -261,9 +261,9 @@ M_TOK_NG = TOKEN.block("M_TOK_NG", COLS, at=48)
 M_TOK_PARTS = TOKEN.word("M_TOK_PARTS", at=42)
 F_TOK = TOKEN.flag("F_TOK", 16)  # (another core's object) a token object: the main core keeps M_TOK_NG + col (its cache A objects)
 
-# (moe) the route object's words (the layer's expert halves at M_RBASE (device address lo, hi) + k M_RSTR, M_RTGU + M_RTDN A
-# objects each) and the expert object's (its items: M_NITEM, then per item e | h0 << 8 | h1 << 9, its weight per slot,
-# fp32 bits): the routing writes both (``decode.route``)
+# (moe) the route object's words (expert e's half h at M_RBASE (device address lo, hi) + e M_RSTEP + h M_RSTR, M_RTGU +
+# M_RTDN A objects each half) and the expert object's (its items: M_NITEM, then per item e | h0 << 8 | h1 << 9, its weight
+# per slot, fp32 bits): the routing writes both (``decode.route``)
 MOE = XMETA.kind("moe")
 M_NITEM = MOE.word("M_NITEM", at=M_MODEL)
 M_ITEM = MOE.block("M_ITEM", ITEM_WORDS * MAX_ITEMS)
@@ -275,6 +275,9 @@ M_RHALF = MOE.word("M_RHALF", at=61)  # (8 slots) a route object's slots: 0 .. 3
 # of the expert object of its column's chain head: what a core that takes the head's A stream skips (a one-pass
 # attention core: ``decode.attn256``)
 M_NTH = MOE.word("M_NTH", at=62)
+# (halves' routings) the route object's bytes from an expert to the next: 2 M_RSTR; 0 on an expert pool, whose slots the host
+# writes into the packets (``moe.mailbox``): slot 0's addresses until then
+M_RSTEP = MOE.word("M_RSTEP", at=63)
 F_ROUTE = MOE.flag("F_ROUTE", 20)  # the route object: the router's logits as its payload -> the routing (control packets, expert object)
 F_EXPERT = MOE.flag("F_EXPERT", 21)  # the expert object: the column's items, M_NT their A objects (the main core's sub-phases)
 

@@ -3,15 +3,11 @@ and packs the others from the model file when a token routes to them. Every rout
 outputs are the resident image's bit for bit; the image takes C / E of the experts' memory (Qwen4-35B-A3B UD-IQ4_XS at
 128 of 256 slots: 11.24 GB instead of 20.13).
 
-The decode (``Cuts``): a step's transaction is cut after each MoE layer's routing (``moe.steps``: the part ends once the
-routing's objects are in DDR, with nothing in flight; the next one pushes the shared expert's down, then the routing's
-control packets). While the part ends, the host reads the layer's control packets in DDR (each column's: ``probes``, a
-header word of each of their 64-byte lines, zeroed before the step, all nonzero once the drain wrote them), takes the
-experts from their addresses (the helper core computes expert e's half h at the layer's slab base + (2 e + h) stride
-as if every expert were resident), makes them resident (``ExpertPool.serve``: a per-layer LRU over the slots, a missing
-expert packed from the file into the least recently used slot that the step does not use), rewrites the addresses to
-their slots, and queues the next part (``_native.moe_pool_cut``: ~2 us without a miss). The NPU waits for it: a layer
-whose experts are all resident costs ~80 us on Strix Halo, a miss its pack besides (~0.21 ms from the page cache).
+The decode (``moe.mailbox``): after each MoE layer's routing the array waits, inside the step's one dispatch. The host
+reads the routing's items in DDR (each column's experts), makes the experts resident (a per-layer LRU over the slots, a
+missing expert packed from the file into the least recently used slot that the step does not use), writes their slots'
+addresses into the layer's control packets and lets the array go on (``_native.PoolMailbox``). A layer whose experts are
+all resident costs ~2 us on Strix Halo, a miss its pack besides (~0.16 ms from the page cache).
 
 The prefill (``moe.prefill``): a chunk's MoE layers are visited in its program's order, and the experts that the slots
 do not hold pass through a ring of two layers' runs (the image's staging area). A worker thread packs visit k's E - C
@@ -30,16 +26,16 @@ group of chunks that the prefill runs layer-major (``GROUP_CHUNKS``, ``qwen35.pr
 once per chunk (``chunk``'s ``routings``): its experts packed once for all of them, its slots settled to the most used
 of their counts' sum.
 
-A drafter's verify step of S tokens routes all of them before its cut, which serves the union of their experts (the
-design of 8 slots: two control tasks a column, ``Cuts``). An MTP block (``qwen35.draft``) holds its MoE layer's experts
-in a pool of its own with the same C and no staging area (``decode.image``'s ``STAGING``: its prompt's records run no
-experts), its draft steps cut after their routing as the model's steps are. Qwen4 35B-A3B UD-IQ4_XS at 128 slots
-decodes a 1K prompt's reply 0.89x as fast as the resident image with its MTP block and 0.92x with its DFlash2 drafter.
+A drafter's verify step of S tokens routes all of them before its wait: the union of their experts is served (the design
+of 8 slots: two control tasks a column). An MTP block (``qwen35.draft``) holds its MoE layer's experts in a pool of its
+own with the same C and no staging area (``decode.image``'s ``STAGING``: its prompt's records run no experts), its draft
+steps wait after their routing as the model's steps do. Qwen4 35B-A3B UD-IQ4_XS at 128 slots decodes a 1K prompt's reply
+at 96% of the resident image's speed, 94% with its MTP block and 96% with its DFlash2 drafter.
 
 A pack reads the tensors' rows through the file's mapping (from the page cache, else the disk) and gives the layer's
 tensors' pages back after (``GGUFFile.release``: whole tensors, as a page fault maps the pages around the expert's too):
 the process's RSS does not grow with the experts it read. From the page cache an expert packs in ~0.12 ms in a chunk's
-batch and ~0.21 ms alone in a decode step. Where the file's experts exceed 1.2 times the available memory (llama.cpp's
+batch and ~0.16 ms alone in a decode step. Where the file's experts exceed 1.2 times the available memory (llama.cpp's
 MoE cache's rule: the page cache could not keep them; ``settings.DIRECT_IO``), the experts are read past the page cache
 instead (``_Reads``: ``_native.FileReads``' direct reads of the experts' rows into a staging buffer, the adjacent
 experts of a tensor in one read, then packed from there; a decode miss ~1.1 ms on Strix Halo's SSD, the pages faulted
@@ -58,10 +54,8 @@ from typing import Any
 import numpy as np
 
 from .. import _native, portable, settings
-from ..decode import route as MR
 from ..decode.image import pack_tiles
 from ..gguf_model import GGUFFile
-from ..operators.design import COLS
 
 # a miss's pack: one expert's tiles (1.78 MB of UD-IQ4_XS) in items of 64 rows on up to 12 threads, one a core
 # (Strix Halo: ~0.17 ms from the page cache; 8 threads of 128 rows ~0.22)
@@ -69,11 +63,6 @@ PACK_THREADS, PACK_ROWS = max(1, min(12, (os.cpu_count() or 2) // 2)), 64
 STAGE_BATCH = 16  # (a prefill visit's packs ahead in batches of 16 experts, 28 MB of UD-IQ4_XS: ~2 ms on Strix Halo)
 AHEAD_TOKENS = 320  # (a chunk of fewer valid tokens packs a visit's experts at its routing, only those it uses:
 # faster below ~320 tokens on Strix Halo, as a short chunk uses few experts that the slots do not hold)
-POLL_S = 2.0  # (a cut's wait for its packets at most: the driver's hang detection)
-CUT_WAITS, CUT_MARGIN_US = 8, 250  # (a cut naps through all but CUT_MARGIN_US of its shortest wait in the last
-# CUT_WAITS steps, then polls: a poll through the whole wait kept a core busy for the whole decode; Qwen4's waits,
-# ~1.1 ms a layer, move by up to ~0.4 ms between steps, and 150 us of margin let ~1 cut a step see its packets late.
-# With every other core idle too, the SoC's idle states slow Qwen4's steps by ~0.8% against that poll)
 READ_THREADS = 8  # (direct reads: Strix Halo's SSD reads as fast with 8 threads as with 16 or 32)
 GROUP_CHUNKS = 2  # (a prompt's chunks of ``AHEAD_TOKENS`` at least run layer-major in groups of this many: each
 # visit's experts packed once per group, ``chunk``'s ``routings``; Qwen4 in 16 GiB, its file read past the file cache: a
@@ -164,6 +153,7 @@ class ExpertPool:
         # (the decode's expert uses, those missed, its packs' seconds; the prefill's experts packed into the ring, into
         # slots, the worker's seconds, the host's waits for it)
         self.uses = self.misses = self.staged = self.slotted = 0
+        self.void = 0  # (the decode's runs of a step that did not count, ``moe.mailbox``)
         self.decode_s = self.prefill_s = self.wait_s = 0.0
         # (the prefill: the chunk's visits (layers), the next one to route, whether they are packed ahead, the visits
         # packed and not settled; the worker thread, its last job)
@@ -195,8 +185,8 @@ class ExpertPool:
     def pack(self, L: int, experts: list[tuple[int, int]], *, few: bool = True, release: bool = True,
              ahead: tuple[int, list[int]] | None = None, step: bool = False) -> float:
         """Pack layer L's experts (e, at) into the runs at byte ``at`` of the image (``few``: in ``PACK_THREADS``
-        threads and items of ``PACK_ROWS``, else one thread a core), then give the file's pages they were read from back (module
-        docstring; ``release`` False: at the next ``release``). Read past the page cache (``reads``): ``ahead``, a
+        threads and items of ``PACK_ROWS``, else one thread a core), then give the file's pages they were read from back
+        (module docstring; ``release`` False: at the next ``release``). Read past the page cache (``reads``): ``ahead``, a
         layer's experts packed next, whose reads start while these pack; ``step``, a decode step's misses (``_Reads``'
         ``steps``). Returns its seconds."""
         if not experts:
@@ -226,25 +216,21 @@ class ExpertPool:
     # The decode: experts made resident for a step
     # ------------------------------------------------------------------
 
-    def serve(self, L: int, experts: np.ndarray) -> np.ndarray:
-        """The slots of layer L's ``experts`` (distinct ids) for a step (``_native.moe_pool_serve``: the resident ones',
-        the others packed into the least recently used slots that hold none of them; ``Cuts``' native cut serves its
-        experts so). Their slots' clocks advance."""
-        self.clock += 1
-        m = _native.moe_pool_serve(np.ascontiguousarray(experts, np.int64), self.slot[L], self.expert[L], self.last[L],
-                                   self.clock, self.missed)
-        self.served(L, len(experts), m)
-        return self.slot[L][experts]
-
     def served(self, L: int, n: int, m: int) -> None:
-        """A step's n experts of layer L served, m of them missed (``missed``' first m (expert, slot) pairs): their
-        packs in ``PACK_THREADS`` threads, the file's pages given back at the next ``release`` (``Cuts``': while the NPU
-        runs)."""
+        """A step's n experts of layer L have slots (``moe.mailbox``), m of them missed: those (``missed``' first m pairs:
+        expert, slot) packed, the file's pages given back at the next ``release``."""
         self.uses += n
         if m:
             self.misses += m
             self.decode_s += self.pack(L, [(int(e), self.slot_at(L, int(f))) for e, f in self.missed[:m]],
                                        release=False, step=True)
+
+    def forget(self, L: int) -> None:
+        """The slots that layer L's experts took last are empty: a step given up meanwhile may not have packed them."""
+        at = np.flatnonzero(self.last[L] == self.clock)
+        e = self.expert[L][at]
+        self.slot[L][e[e >= 0]] = -1
+        self.expert[L][at], self.last[L][at] = -1, 0
 
     # ------------------------------------------------------------------
     # The prefill: a chunk's experts through the ring
@@ -401,6 +387,7 @@ class ExpertPool:
             " (direct reads, a step's misses through the file cache)"
         out = (f"experts in {self.C} slots of {self.E}{how}: decode {hit:.1%} of {self.uses} uses resident, "
                f"{self.misses} packed in {self.decode_s:.2f} s")
+        out += f", {self.void} runs of a step too long for the array's waits and repeated" if self.void else ""
         return out + (f"; prefill {self.staged} staged and {self.slotted} into slots in {self.prefill_s:.2f} s, waited "
                       f"for {self.wait_s:.2f} s" if prefill else "")
 
@@ -546,62 +533,3 @@ def _aligned(n: int) -> np.ndarray:
     b = np.empty(n + A, np.uint8)
     a = -b.ctypes.data % A
     return b[a:a + n]
-
-
-class Cuts:
-    """The decode step's host side at its cuts (``overlay.OverlayDevice.cuts``): before the step the probe words of
-    every MoE layer's control packets zeroed (``begin``), at cut k layer ``layers[k]``'s packets read, its experts made
-    resident and the packets' addresses rewritten (``cut``: ``_native.moe_pool_cut``, then the misses' packs). ``cp``:
-    per layer the ACT buffer's offset of column 0's routing objects (a column's ``pitch`` bytes apart); ``slots``: the
-    design's."""
-
-    def __init__(self, pool: ExpertPool, dev: Any, cp: dict[int, int], pitch: int, slots: int):
-        self.pool, self.dev = pool, dev
-        self.layers = [L for L in cp if L in pool.first]
-        self.words = dev.view("ACT").view(np.uint32)
-        chains = 2 if slots == 8 else 1
-        task = [k * MR.TASK2_AT for k in range(chains)]
-        n = task[-1] + MR.PACKET_WORDS
-        heads = sorted({b + i for b in task for i in _HEADERS})  # (every write's header words: nonzero)
-        probe = sorted({next(h for h in heads if h // 16 == ln) for ln in {h // 16 for h in heads}})
-        assert all(cp[L] % 64 == 0 for L in cp) and pitch % 64 == 0 and len(probe) == -(-n // 16), probe
-        col = np.arange(COLS, dtype=np.int64) * pitch
-        self.at = {L: (cp[L] + col)[:, None] // 4 for L in self.layers}  # (word index of each column's first word)
-        self.probe = {L: (self.at[L] + np.array(probe)).ravel() for L in self.layers}
-        bd = np.array([b + 12 * i for b in task for i in range(MR.MAX_ITEMS)], np.int64)  # (each BD's first word)
-        self.len_w = {L: (self.at[L] + bd + 2).ravel() for L in self.layers}  # (each column's BDs' length words)
-        self.zero = np.concatenate([self.probe[L] for L in self.layers])
-        self.base = {L: pool.base + pool.first[L].offset for L in self.layers}  # (device address of slot 0)
-        self.waits = np.zeros((len(self.layers), CUT_WAITS), np.int64)  # (each cut's last waits, us: ``cut``)
-        self.steps = 0
-
-    def begin(self) -> None:
-        """Before a step: the prefill's last jobs done (``ExpertPool.settle``), every layer's probe words zeroed in
-        DDR."""
-        self.pool.settle()
-        self.words[self.zero] = 0
-        self.dev.flush_lines("ACT", self.zero * 4)
-        self.steps += 1
-
-    def cut(self, k: int) -> None:
-        """At cut k: layer ``layers[k]``'s packets once in DDR (polled after naps through all but ``CUT_MARGIN_US`` of
-        the cut's shortest wait in the last ``CUT_WAITS`` steps), their experts resident, their addresses rewritten
-        (and flushed)."""
-        L, pool = self.layers[k], self.pool
-        pool.release()  # (the last cut's packs: the NPU runs the layer meanwhile)
-        pool.clock += 1
-        nap = max(0, int(self.waits[k].min()) - CUT_MARGIN_US)
-        try:
-            m, n, waited = _native.moe_pool_cut(self.words, self.probe[L], self.len_w[L], self.base[L], pool.stride(L),
-                                                pool.slot[L], pool.expert[L], pool.last[L], pool.clock, pool.missed,
-                                                POLL_S, nap)
-        except _native.Error as e:  # (never pushed: an address outside the image would fault or hang the dispatch)
-            raise RuntimeError(f"layer {L}: {e}") from None
-        self.waits[k, self.steps % CUT_WAITS] = waited
-        pool.served(L, n, m)
-
-
-# the header words of a control task's writes (the routing kernel's packets, ``decode.route``: per BD two writes of a
-# stream header and a control header, then the push's and the lock's)
-_HEADERS = tuple(sorted({12 * i + j for i in range(MR.MAX_ITEMS) for j in (0, 1, 6, 7)} | {60, 61, 63, 64}))
-assert max(_HEADERS) < MR.PACKET_WORDS

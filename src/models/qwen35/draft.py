@@ -20,8 +20,8 @@ output-normed hidden state of q - 1) writes its cache record at q and predicts t
 residual normed by shared_head_norm (``hidden_state``).
 
 On a model's expert pool (``artlite.moe.pool``: its image's ``pool`` C) the block's MoE layer holds C of its experts
-in a pool of its own: a draft step is cut after its routing, as the model's steps after each MoE layer's, and packs the
-experts it misses from the file (no staging area: the prompt's records need none of its experts).
+in a pool of its own: a draft step waits after its routing, as the model's steps after each MoE layer's, while the host
+packs the experts it misses from the file (no staging area: the prompt's records need none of its experts).
 
 Per step of S slots (``step``): the host writes the eh phase's input [enorm(emb) | hnorm(h)] (K 2 hidden: two K
 groups) and zero residual slices; the eh phase (F_RESID | F_EMITR) adds eh_proj's rows into them and sends the

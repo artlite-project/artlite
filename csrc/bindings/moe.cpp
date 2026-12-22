@@ -100,47 +100,51 @@ void bind_moe(nb::module_& m) {
       "slots (S, 4): lo, hi (-1: lo alone), base index, offset) patched from bases[i], each with the tail that writes "
       "and pushes the next. Returns its words.");
 
-  // --- An expert pool's decode (artlite/moe/pool.py) ---
-  auto slots = [](Array<int64_t>& slot, Array<int64_t>& expert, Array<int64_t>& last, Array<int64_t, 2>& miss) {
-    const size_t C = expert.shape(0);
-    if (last.shape(0) != C || miss.shape(0) < C || miss.shape(1) != 2)
-      throw artlite::Error("moe_pool: a slot table, its clocks and the misses' pairs of C entries");
-    return artlite::PoolSlots{slot.data(), expert.data(), last.data(), int64_t(slot.shape(0)), int64_t(C)};
-  };
-  m.def(
-      "moe_pool_serve",
-      [slots](Array<const int64_t> ids, Array<int64_t> slot, Array<int64_t> expert, Array<int64_t> last, int64_t clock,
-              Array<int64_t, 2> miss) {
-        const artlite::PoolSlots s = slots(slot, expert, last, miss);
-        nb::gil_scoped_release release;
-        return artlite::pool_serve(ids.data(), ids.shape(0), s, clock, miss.data());
-      },
-      "ids"_a, "slot"_a.noconvert(), "expert"_a.noconvert(), "last"_a.noconvert(), "clock"_a, "miss"_a.noconvert(),
-      "The slots of a step's distinct experts ids at clock (artlite::pool_serve): slot (E), expert and last (C) "
-      "updated, the misses' (expert, slot) in miss (C x 2). Returns the misses.");
-  m.def(
-      "moe_pool_cut",
-      [slots](Array<uint32_t> words, Array<const int64_t> probe, Array<const int64_t> len_w, uint64_t base,
-              int64_t stride, Array<int64_t> slot, Array<int64_t> expert, Array<int64_t> last, int64_t clock,
-              Array<int64_t, 2> miss, double timeout_s, int64_t nap_us) {
-        const artlite::PoolSlots s = slots(slot, expert, last, miss);
-        const int64_t n = int64_t(words.shape(0));
-        const auto outside = [n](const auto& a, int64_t past) {
-          return std::any_of(a.data(), a.data() + a.shape(0), [&](int64_t i) { return i < 0 || i + past >= n; });
-        };
-        if (stride <= 0 || outside(probe, 0) || outside(len_w, 2))
-          throw artlite::Error("moe_pool_cut: words outside the buffer");
-        nb::gil_scoped_release release;
-        const artlite::PoolCut c = artlite::pool_cut(words.data(), probe.data(), probe.shape(0), len_w.data(),
-                                                     len_w.shape(0), base, stride, s, clock, miss.data(), timeout_s,
-                                                     nap_us);
-        return std::tuple(c.misses, c.experts, c.waited_us);
-      },
-      "words"_a.noconvert(), "probe"_a, "len_w"_a, "base"_a, "stride"_a, "slot"_a.noconvert(), "expert"_a.noconvert(),
-      "last"_a.noconvert(), "clock"_a, "miss"_a.noconvert(), "timeout_s"_a, "nap_us"_a = 0,
-      "A decode step's cut (artlite::pool_cut): the layer's control packets awaited in words (the probe words; naps "
-      "until nap_us after the call, then polls), their experts served at clock and their addresses rewritten to the "
-      "slots. Returns (misses, distinct experts, microseconds waited for the packets).");
+  // --- An expert pool's decode (artlite/moe/mailbox.py) ---
+  using Mailbox = artlite::PoolMailbox;
+  nb::class_<Mailbox>(m, "PoolMailbox",
+                      "The host's side of a pooled decode step's waits (artlite::PoolMailbox; artlite.moe.mailbox): "
+                      "begin before the step's dispatch, then serve for each MoE layer, and go once its misses are "
+                      "packed.")
+      .def(
+          "__init__",
+          [](Mailbox* self, Array<uint32_t> words, int64_t cols, int64_t pitch, int64_t count,
+             std::vector<int64_t> items, std::vector<int64_t> addrs,
+             const std::vector<std::tuple<int64_t, int64_t, uint64_t, int64_t>>& layers, uint32_t wait, uint32_t go,
+             int64_t bound_us, int64_t timeout_us) {
+            std::vector<Mailbox::Layer> ls;
+            for (const auto& [objects, line, base, stride] : layers) ls.push_back({objects, line, base, stride});
+            new (self) Mailbox(words.data(), words.shape(0),
+                               {cols, pitch, count, std::move(items), std::move(addrs)}, std::move(ls), wait, go,
+                               bound_us, timeout_us);
+          },
+          "words"_a.noconvert(), nb::kw_only(), "cols"_a, "pitch"_a, "count"_a, "items"_a, "addrs"_a, "layers"_a,
+          "wait"_a, "go"_a, "bound_us"_a, "timeout_us"_a, nb::keep_alive<1, 2>(),
+          "words: the buffer as uint32; a column's routing objects (cols of them, pitch words apart): the words of its "
+          "item count, its items and their BDs' addresses (low, then high); layers: (column 0's objects, the line's "
+          "word, slot 0's device address, an expert half's bytes) each; wait, go: what a line says; bound_us: the "
+          "waits of a step that counts, at most; timeout_us: a routing that has not come by then does not come.")
+      .def("begin", &Mailbox::begin, "Before a step's dispatch: every routing unwritten, every line says wait.")
+      .def(
+          "serve",
+          [](Mailbox& self, size_t k, Array<int64_t> slot, Array<int64_t> expert, Array<int64_t> last, int64_t clock,
+             Array<int64_t, 2> miss) -> std::optional<std::pair<int64_t, int64_t>> {
+            const size_t E = slot.shape(0), C = expert.shape(0);
+            if (last.shape(0) != C || miss.shape(0) < C || miss.shape(1) != 2)
+              throw artlite::Error("PoolMailbox.serve: the slots' experts, clocks and the misses' pairs: C entries");
+            nb::gil_scoped_release release;
+            const auto got = self.serve(k, {slot.data(), expert.data(), last.data(), int64_t(E), int64_t(C)}, clock,
+                                        miss.data());
+            if (!got) return std::nullopt;
+            return std::pair(got->experts, got->misses);
+          },
+          "k"_a, "slot"_a.noconvert(), "expert"_a.noconvert(), "last"_a.noconvert(), "clock"_a,
+          "miss"_a.noconvert(),
+          "Layer k's experts in slots once its routing came: slot (E), expert and last (C) updated at clock, the "
+          "misses' (expert, slot) in miss (C x 2). Returns (experts, misses), the go given where nothing missed; None: "
+          "too late, the step does not count.")
+      .def("go", &Mailbox::go, "k"_a, "Layer k's go, its misses packed; False: too late, the step does not count.")
+      .def("release", &Mailbox::release, "Every layer's go: a step given up runs to its end.");
 }
 
 }  // namespace artlite::bindings

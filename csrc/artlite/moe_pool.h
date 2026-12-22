@@ -1,8 +1,10 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
-#include <utility>
+#include <optional>
+#include <vector>
 
 namespace artlite {
 
@@ -15,26 +17,68 @@ struct PoolSlots {
   int64_t E, C;
 };
 
-/// The slots of a step's n distinct experts ``ids`` at clock ``clock`` (larger than every clock in ``last``): a resident
-/// expert keeps its slot, the others take, in the order of ids, the least recently used slots that hold none of them
-/// (empty ones first, ties to the lower slot); every one's last use becomes clock. Writes the m misses' (expert, slot)
-/// pairs to miss (2 m words) and returns m. Throws where n > C or an id is not an expert.
-int64_t pool_serve(const int64_t* ids, size_t n, const PoolSlots& s, int64_t clock, int64_t* miss);
+/// The host's side of a pooled decode step's waits (``moe.mailbox``: the protocol). After each MoE layer's routing the
+/// shims read the layer's line until it says go; the host waits for the routing in ``words`` (memory that the NPU reads
+/// and writes past the CPU's caches), makes the experts named there resident, writes their slots' addresses into the
+/// layer's control packets, then the go. Positions are indices of 32-bit words.
+///
+/// The shims stop waiting after a number of reads a step, and layers they ran without an answer computed with other
+/// experts. So the time they may have waited is summed over the step, from the last poll that found no column's routing
+/// to the go in memory (the time the system slept included): past ``bound_us`` the step does not count, and its caller
+/// runs it again.
+class PoolMailbox {
+ public:
+  /// A column's routing objects (``cols`` of them, ``pitch`` words apart): its number of items, its items (expert e |
+  /// first half h0 << 8 | last half << 9), the first of the two address words of each item's BD in the control packets.
+  struct Layout {
+    int64_t cols, pitch, count;
+    std::vector<int64_t> items, addrs;
+  };
+  /// A layer: column 0's routing objects, its line's word that says ``wait`` or ``go``, the device address of slot 0,
+  /// the bytes of an expert's half (slot s's half h: at base + (2 s + h) stride).
+  struct Layer {
+    int64_t objects, line;
+    uint64_t base;
+    int64_t stride;
+  };
+  struct Served {
+    int64_t experts, misses;
+  };
 
-/// A cut's outcome (``pool_cut``): the misses, the distinct experts, the microseconds it waited for the packets.
-struct PoolCut {
-  int64_t misses, experts, waited_us;
+  /// ``timeout_us``: a layer's routing has not come by then (the dispatch failed or hangs: its own wait says which).
+  PoolMailbox(uint32_t* words, size_t n_words, Layout layout, std::vector<Layer> layers, uint32_t wait, uint32_t go,
+              int64_t bound_us, int64_t timeout_us);
+
+  /// Before a step is dispatched, with none running: every layer's routing unwritten, every line says wait.
+  void begin();
+  /// Layer k's experts (the layers in turn) in slots, once its routing is in memory: naps until shortly before it came
+  /// in the last steps, then polls. A resident expert keeps its slot; the others take, in the order of their ids, the
+  /// least recently used slots that hold none of the layer's (empty ones first, ties to the lower slot); every one's
+  /// last use becomes ``clock`` (larger than every clock in ``s.last``). Without a miss the go follows at once; else the
+  /// caller packs the missed experts (``miss``: (expert, slot) pairs, 2 C words) and calls ``go``. Nothing: the step
+  /// does not count (nor where no routing came in time). Throws where the words are no routing's, or it names more than
+  /// C experts.
+  std::optional<Served> serve(size_t k, const PoolSlots& s, int64_t clock, int64_t* miss);
+  /// Layer k's experts are in their slots. False: the step does not count.
+  bool go(size_t k);
+  /// Every line says go: a step given up runs to its end.
+  void release();
+
+ private:
+  void say(size_t k, uint32_t what);
+  void reset(size_t k);
+
+  uint32_t* words_;
+  Layout layout_;
+  std::vector<Layer> layers_;
+  uint32_t wait_, go_;
+  int64_t bound_, timeout_;  // (ns, as the times below)
+  // of a layer's routing objects: the columns' counts, all words the host reads or rewrites, their lines (byte offsets)
+  std::vector<int64_t> counts_, marks_, lines_;
+  std::vector<std::array<int64_t, 8>> came_;  // (per layer, in the last steps: from the go before it to its routing)
+  size_t steps_ = 0;
+  int64_t went_ = 0, unwritten_ = 0, waited_ = 0;  // (the last go; the last poll before a layer's routing; the sum)
+  bool clean_ = false;  // (every layer but the last one is reset: ``go``)
 };
-
-/// A decode step's cut (``moe.pool.Cuts``): waits until the layer's control packets are in DDR (each probe word of
-/// ``words`` nonzero, its line flushed before every read; naps of ``kNapUs`` until ``nap_us`` after the call, then
-/// polls; at most ``timeout_s``), takes each pushed BD's run of expert halves k = 2 e + h (len_w: the BDs' length
-/// words, a BD pushed where it is nonzero, its address words after it; addresses base + k stride, a run within one
-/// expert's two halves), serves the BDs' experts (``pool_serve``) and rewrites their addresses to base + (2 slot + h)
-/// stride (the high word's packet bits kept), the lines flushed. The misses' pairs in miss. Throws on the timeout or a
-/// run of other halves.
-PoolCut pool_cut(uint32_t* words, const int64_t* probe, size_t n_probe, const int64_t* len_w, size_t n_bd,
-                 uint64_t base, int64_t stride, const PoolSlots& s, int64_t clock, int64_t* miss, double timeout_s,
-                 int64_t nap_us);
 
 }  // namespace artlite

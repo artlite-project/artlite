@@ -238,7 +238,10 @@ class ModelOverlay:
     # the packer's threads where ``load`` packs the image (no ``weights``; 0: one per physical core)
     PACK_THREADS: ClassVar[int] = 0
     rings = (0, 0)  # (byte offset, bytes) in KV of the attention layers' rings (``vring``), set by ``_plan``
-    expert_pool: Any = None  # (an MoE model's image of an expert pool: its ``moe.pool.ExpertPool``, set at ``load``)
+    # (an MoE model's image of an expert pool: its ``moe.pool.ExpertPool`` and its steps' ``moe.mailbox.Mailbox``, set at
+    # ``load``)
+    expert_pool: Any = None
+    mailbox: Any = None
 
     def __init__(self, gguf: GGUFFile, *, layers: list[int] | None, vocab: int | None, weights: WeightBuffer | None,
                  image: TileImage | None = None, sequences: int = 1):
@@ -874,12 +877,14 @@ class ModelOverlay:
         self._once_t += time.perf_counter() - t0
 
     def _run(self, S: int, position: int | tuple[Part, ...], logits: bool, *,
-             meanwhile: Callable[[], None] | None = None) -> np.ndarray | None:
+             meanwhile: Callable[[], None] | None = None, again: Callable[[], None] | None = None) -> np.ndarray | None:
         """Dispatch the step of S slots at ``position`` (its inputs written; several sequences' slots: its parts, the
         slots in their order): its transaction (built at its first use), patched (or patched ahead, while the previous
         step ran: ``AHEAD``); then, while it runs, the next step's (S slots at position + S, each part's after its
         own, the same logits: a decode's next step) into the other buffer, and ``meanwhile`` (host work: a drafter's
-        dispatch patches its model's next step, ``patch_ahead``); the logits (``_logits``) or None."""
+        dispatch patches its model's next step, ``patch_ahead``); the logits (``_logits``) or None. On an expert pool a
+        step may run again (``mailbox``): from what it reads as it was before the run, ``again``'s part (the model's
+        inputs and state) and the position's words, some of which a run rewrites in place (QSA's gather)."""
         parts = tuple(position) if isinstance(position, (tuple, list)) else None
         if parts is not None:
             if not self.SEQ:
@@ -917,7 +922,15 @@ class ModelOverlay:
         self._once_t = 0.0
         self._ran_keys.add(key)
         self.ready()
-        self.dev.submit(st.tr)
+        if self.mailbox is None:
+            self.dev.submit(st.tr)
+        else:  # (returns once the last experts are in their slots)
+            def rerun() -> None:
+                if again is not None:
+                    again()
+                patch(st, position)
+
+            self.mailbox.run(st.tr, rerun)
         try:
             if parts is None:
                 self._ran(position, S)

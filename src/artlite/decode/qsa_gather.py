@@ -21,7 +21,7 @@ into the core's runs, then a last object (``hgth``, the gather's page: its comma
 and back for the next sub-step), and puts out per sub-step, in this order:
 
 - the F_ATT objects' first 32 words (``HDR_WORDS``) with M_NASKIP += 2 (n - (hi - lo)), M_G0 = G0, and (k = 0) M_GATT =
-  G0 + n, drained over them in place (the host rewrites the words that change at every step);
+  G0 + n, drained over them in place (the host writes them again before every run);
 - the compacted QSA rows: row s's byte (G0 & 3) + i is unit i's, ``ROW_BYTES`` a row of the sub-step's slots, drained
   into the attention's QSA object CM (rows ``attn256.QSA_ROW`` apart);
 - the A control stream's blocks 1 .. (``STREAM_BYTES``) of the column's cache reads, into CTL past block 0.

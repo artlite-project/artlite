@@ -14,7 +14,9 @@ steps of S rows from position 0 (``STEPS``):
 - the prompt's records from the prefill (``prefill_hc.HcDraftPrefill``, ``test_draft_prefill``) against those of
   drafter steps;
 - steps of 4 rows across 64K positions give the selections, h, head inputs and logits of steps of one, bit for bit
-  (``test_draft_past_64k``): the select's long form against the select that holds the row, the attention's pieces.
+  (``test_draft_past_64k``): the select's long form against the select that holds the row, the attention's pieces;
+- an expert pool gives the resident drafter's, bit for bit (``test_draft_pool``; past 64K positions with every step run
+  again, ``test_draft_pool_past_64k``).
 
 The block's mixers are Q5_K (the model's Q8_0 and Q6_K), whose decode tiles hold d and dmin as bf16: the decode's
 arithmetic (``test_qwen4_decode.Emulation``, which the drafter's mixers meet within 5e-4) puts the attention's input 3.1%
@@ -31,6 +33,7 @@ from artlite.gguf_model import GGUFFile
 from artlite.model_config import QwenConfig, qwen4_gguf
 from artlite.operators.bfp16 import block_bytes
 from models.qwen35.draft import QwenDraft, draft_formats, draft_gate_up
+from models.qwen35.image import QwenImage
 from models.qwen35.overlay import QwenOverlay
 from models.qwen35.prefill_hc import HcPrefill
 
@@ -40,6 +43,7 @@ from ..decode.kv_ref import kv_groups
 from ..goldens.text import golden
 from ..llama_cpp import QWEN4, llama_tokenize, require_name
 from ..model_files import require
+from ..moe.late import Late
 from . import ref
 
 MODEL = qwen4_gguf()
@@ -136,11 +140,9 @@ def test_draft_steps(setup: tuple, S: int) -> None:
 
 def test_draft_pool(setup: tuple) -> None:
     """The slice and its drafter on images of an expert pool of 32 slots a layer (``artlite.moe.pool``: the drafter's
-    MoE layer a pool of its own, each draft step cut after its routing, its misses packed from the file): steps of S
+    MoE layer a pool of its own, its misses packed from the file while each draft step waits after its routing): steps of S
     rows give the h, head inputs and logits of the resident drafter's steps of one, bit for bit, most of the first
     steps' experts missed."""
-    from models.qwen35.image import QwenImage
-
     _, _, runs = setup
     g = GGUFFile(MODEL)
     cfg = QwenConfig.from_gguf(g)
@@ -233,20 +235,21 @@ def test_draft_prefill() -> None:
     assert keys.mean() < PREFILL_KEY_TOL[0] and keys.max() < PREFILL_KEY_TOL[1]
 
 
-def test_draft_past_64k() -> None:
-    """The drafter's steps of ``EDGE_STEPS`` from ``EDGE`` on (its attention layer's history random, the block keys
-    before EDGE drawn from ``EDGE_POOL`` random ones) against steps of one at the same positions: each slot's selection
-    of its complete blocks, its h, head input and logits bit for bit. The step across 65536 selects in the long form
-    (``decode.qsa``'s ``hlong``, the overlay's ``longsel``) where the steps of one before 65536 hold the row; past group
-    2050 the attention comes in pieces (``attn256.AttnShape.pieces``)."""
+def edge_runs(runs: tuple[tuple[int, ...], ...], *, pool: int = 0) -> list[list[tuple]]:
+    """The drafter's steps of each of ``runs`` from ``EDGE`` on (its attention layer's history random, the block keys
+    before EDGE drawn from ``EDGE_POOL`` random ones), on an expert pool of ``pool`` slots a layer whose host is late in
+    every step (``Late``; 0: every expert resident): per slot its position, its selection of its complete blocks, its
+    logits, h and head input."""
     require(MODEL)
     g = GGUFFile(MODEL)
     n = sum(EDGE_STEPS)
     target = QwenOverlay(g, layers=[0, 3], vocab=4096, max_positions=EDGE + 160, formats=draft_formats(g),
-                         gu=draft_gate_up(g), drafts=True)
+                         gu=draft_gate_up(g), drafts=True,
+                         image=QwenImage(g, QwenConfig.from_gguf(g), layers=[0, 3], vocab=4096, pool=pool))
     draft = QwenDraft(target, g)
     target.load()
     draft.load()
+    late = Late(draft) if pool else None
     q, L, dev, ash = draft.qsa, draft.L, draft.dev, draft.ash
     p = EDGE + sum(EDGE_STEPS[:8])
     assert qsa_module.Shape.of(p, 4).long and not qsa_module.Shape.of(65535, 1).long
@@ -275,6 +278,8 @@ def test_draft_past_64k() -> None:
         out, t = [], 0
         for S in steps:
             p = EDGE + t
+            if late is not None:
+                late.arm()
             lg = draft.step(emb[t:t + S], h[t:t + S], p)
             bits = q.selection(S, (p + S) // qsa_module.RING)
             out += [(p + s, bits[s, :(p + s + 1) // qsa_module.RING], lg[s].view(np.uint16).copy(),
@@ -282,6 +287,30 @@ def test_draft_past_64k() -> None:
             t += S
         return out
 
-    for (p, *got), (_, *want) in zip(run(EDGE_STEPS), run((1,) * n), strict=True):
-        for what, a, b in zip(("selection", "logits", "h", "head input"), got, want, strict=True):
-            np.testing.assert_array_equal(a, b, err_msg=f"position {p}: {what}")
+    out = [run(steps) for steps in runs]
+    assert late is None or draft.expert_pool.void >= late.late == sum(map(len, runs))
+    return out
+
+
+def check_edge(got: list[tuple], want: list[tuple]) -> None:
+    for (p, *a), (_, *b) in zip(got, want, strict=True):
+        for what, x, y in zip(("selection", "logits", "h", "head input"), a, b, strict=True):
+            np.testing.assert_array_equal(x, y, err_msg=f"position {p}: {what}")
+
+
+def test_draft_past_64k() -> None:
+    """The drafter's steps of ``EDGE_STEPS`` across 64K positions (``edge_runs``) against steps of one at the same
+    positions, bit for bit. The step across 65536 selects in the long form (``decode.qsa``'s ``hlong``, the overlay's
+    ``longsel``) where the steps of one before 65536 hold the row; past group 2050 the attention comes in pieces
+    (``attn256.AttnShape.pieces``)."""
+    check_edge(*edge_runs((EDGE_STEPS, (1,) * sum(EDGE_STEPS))))
+
+
+def test_draft_pool_past_64k(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same steps on an expert pool, each run again (its host late): the resident drafter's bits. A step that runs
+    again reads the words that the gather wrote over its attention's objects as the host wrote them (the drafter's steps
+    change nothing else of what they read)."""
+    want, = edge_runs((EDGE_STEPS,))
+    Late.shorten(monkeypatch)
+    got, = edge_runs((EDGE_STEPS,), pool=32)
+    check_edge(got, want)

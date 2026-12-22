@@ -24,6 +24,7 @@
 #include <fcntl.h>
 #include <sched.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -159,6 +160,17 @@ inline void nap(std::chrono::microseconds d) {
   }
 #endif
   std::this_thread::sleep_for(d);
+}
+
+// Nanoseconds since the system started, the time it slept included (Linux's steady_clock leaves that out).
+inline int64_t uptime_ns() {
+#ifdef _WIN32
+  return std::chrono::nanoseconds(std::chrono::steady_clock::now().time_since_epoch()).count();
+#else
+  timespec t;
+  ::clock_gettime(CLOCK_BOOTTIME, &t);
+  return t.tv_sec * INT64_C(1'000'000'000) + t.tv_nsec;
+#endif
 }
 
 // The calling thread runs on CPU `cpu` while this lives, if its affinity allows that CPU (`pinned()`; else nothing

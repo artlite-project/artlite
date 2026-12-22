@@ -42,7 +42,7 @@ void bind_gguf(nb::module_& m);
 void bind_sampling(nb::module_& m);
 /// The weight packers: pack_tiles, pack_slots.
 void bind_pack(nb::module_& m);
-/// The MoE prefill's host step: moe_route, moe_plan, ctl_assemble; an expert pool's: moe_pool_serve, moe_pool_cut.
+/// The MoE prefill's host step: moe_route, moe_plan, ctl_assemble; an expert pool's decode: PoolMailbox.
 void bind_moe(nb::module_& m);
 /// Text: pretokenize_spark2_5, pretokenize_flint, BpeEncoder.
 void bind_text(nb::module_& m);

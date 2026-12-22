@@ -10,8 +10,8 @@ column i % COLS for i < COLS nw (nw = |U| // COLS), the remaining r experts' 2 r
 so every column gets ceil(2 |U| / COLS) halves at most, in at most nw + 2 runs (items: ``max_items``), the same deal on
 every core. An item's weight in a slot: its expert's weight in the slot's top K, else 0.
 
-Column c's items become control packets: each writes a whole shim BD (``EXPERT_BDS`` in turn: the
-item's halves as one run of the image, half k at M_RBASE + k M_RSTR, chained to the next item's BD), then one push on
+Column c's items become control packets: each writes a whole shim BD (``EXPERT_BDS`` in turn: the item's halves as
+one run of the image, expert e's half h at M_RBASE + e M_RSTEP + h M_RSTR, chained to the next item's BD), then one push on
 MM2S0 (the A stream) and a last write of shim lock ``LOCK_DONE`` (the transaction waits for it before its own later A
 pushes, which would otherwise overtake the array's). Only the length and address words are computed; the other words
 are constants of this source. The core emits the packets, then the expert object's metadata (``decode.design``
@@ -67,6 +67,11 @@ def rbuf_objects(slots: int) -> int:
 def rbuf_meta(slots: int) -> int:
     """The expert object's first word in the routing's objects (the packets' end)."""
     return 160 if slots == 8 else RBUF_META
+
+
+def address_word(item: int) -> int:
+    """The low address word of an item's BD in the packets, the high one after it: an item's two writes are 12 words."""
+    return TASK2_AT * (item // MAX_ITEMS) + 12 * (item % MAX_ITEMS) + 3
 
 
 def item_words(slots: int) -> int:

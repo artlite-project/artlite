@@ -131,8 +131,7 @@ class Attn256Overlay(ModelOverlay):
     def _runs(self, lm: bool, iq: bool = False) -> list[list[tuple[int, str]]]:
         """A column-major step's weight runs: its phases up to the first attention's attn_in, then from each
         attention's attn_out up to the next one's attn_in (or the end); an MoE layer's run ends with its sdown (the
-        array pushes its experts' slabs next; an expert pool's: before its sdown, which ``moe.steps`` pushes after its
-        cut). ``iq``: QSA's attn_iq after each attn_in (a step that selects)."""
+        array pushes its experts' slabs next). ``iq``: QSA's attn_iq after each attn_in (a step that selects)."""
         out: list[list[tuple[int, str]]] = [[]]
         for phase in self._phases():
             if phase[0] < 0 and not lm:  # (the LM head's phases: an HC head's mixer too)
@@ -143,8 +142,6 @@ class Attn256Overlay(ModelOverlay):
             if phase[1] == "attn_in" and iq:
                 out[-1].append((phase[0], "attn_iq"))
             if phase[1] == "sdown":
-                if self.expert_pool is not None:
-                    out[-1].pop()
                 out.append([])
         return [r for r in out if r]
 

@@ -57,7 +57,7 @@ slot's numbers are those of a step of its sequence alone.
 import itertools
 import math
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 import numpy as np
 from ml_dtypes import bfloat16
@@ -98,7 +98,8 @@ from artlite.decode.screen import Screen, Screened
 from artlite.decode.step import Part
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import QwenConfig
-from artlite.moe.pool import Cuts, ExpertPool
+from artlite.moe import mailbox
+from artlite.moe.pool import ExpertPool
 from artlite.moe.steps import MOE_BLOCKS, MoeTransfers, cp_bytes
 from artlite.operators import cdo
 from artlite.operators.design import COLS
@@ -448,6 +449,8 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
                 self.xch[L] = take("ACT", XB * (2 if self.SLOTS == 8 else 1))  # (8 slots: a route object per 4 slots)
                 self.cp[L] = take("ACT", COLS * (cp_bytes(self.SLOTS) + XB))
             self.part = take("ACT", COLS * self.part_col)
+            if self.image.pool:  # (an expert pool's waits, ``moe.mailbox``)
+                self.mail = take("ACT", mailbox.nbytes(len(self.layers)))
             if self.paro:  # (per layer its combine's metadata objects: the next layer's copies, ``paro_steps.comb_meta``)
                 self.comb = {L: take("ACT", COLS * XB) for L in self.layers}
         self.fobj = self._fatt_words(2 if self.AHEAD else 1)
@@ -555,14 +558,15 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
                 gobj[self.gdn_payload(L, c, k):self.gdn_payload(L, c, k) + XPAY] = pay
 
     def load(self, *, also: Mapping[str, int] | None = None) -> None:
-        """(every sequence's GDN objects and zero states; an image of an expert pool: its pool, its steps' cuts)"""
+        """(every sequence's GDN objects and zero states; an image of an expert pool: its pool, its steps' mailbox)"""
         super().load(also=also)
         if self.image.pool:
             if self.image.pool < self.SLOTS * self.cfg.n_experts_used:  # (a step's experts, each in a slot of its own)
                 raise ValueError(f"an expert pool of {self.SLOTS * self.cfg.n_experts_used} slots at least (a step's "
                                  f"{self.SLOTS} tokens' experts), not {self.image.pool}")
             self.expert_pool = ExpertPool(self.image, self.gguf, self.dev.view("W"), self.dev.address("W"))
-            self.dev.cuts = Cuts(self.expert_pool, self.dev, self.cp, cp_bytes(self.SLOTS) + XB, self.SLOTS)
+            self.mailbox = mailbox.Mailbox(self.expert_pool, self.dev, self.cp, pitch=cp_bytes(self.SLOTS) + XB,
+                                           slots=self.SLOTS, at=self.mail)
         for s in range(1, self.sequences):
             self.select(s)
             self.reset()
@@ -960,7 +964,14 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         if not self.paro and not self.hc:  # (PARO: rot_in's copies of the residual)
             first = self._input(self.layers[0])
             self._write_phase_input(first, x, S)
-        out = self._run(S, position, logits)
+
+        def again() -> None:  # (none of the step's tokens accepted; the input streams, which the step updates in place)
+            cur.advance(0)
+            self.gdn_steps.set_words(nrep=position % 8, cshift=cur.cshift, commit=False)
+            if self.hc:
+                self.hc.write_input(x)
+
+        out = self._run(S, position, logits, again=again)
         cur.accepted = False
         if commit:  # (all S accepted)
             if self.blocks:
@@ -1020,7 +1031,8 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         sel = slice(0, len(keep)) if keep[-1] == len(keep) - 1 else keep  # (the caller's rows: a view, else a copy)
         return out.rows(sel) if isinstance(out, Screened) else out[sel]
 
-    def _run(self, S: int, position: int | tuple[Part, ...], logits: bool) -> np.ndarray | None:
+    def _run(self, S: int, position: int | tuple[Part, ...], logits: bool, *,
+             again: Callable[[], None] | None = None) -> np.ndarray | None:
         """(QSA's variant from the step's positions, ``pools`` and ``longsel``, whichever ``step`` runs it, a drafter's
         too; a step of parts pools in any case. A step that ``patch_ahead`` patched patches none ahead itself:
         ``STEPS_AHEAD``)"""
@@ -1031,7 +1043,7 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         ahead, self.AHEAD = self.AHEAD, self.AHEAD and not self._round
         self._round = False
         try:
-            return super()._run(S, position, logits)
+            return super()._run(S, position, logits, again=again)
         finally:
             self.AHEAD = ahead
 

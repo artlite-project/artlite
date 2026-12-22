@@ -149,8 +149,8 @@ def test_draft_steps(setup: tuple, request: pytest.FixtureRequest) -> None:
 
 def test_draft_pool() -> None:
     """The 35B-A3B's drafter (ggml-org's Q4_0 MTP file) on images of an expert pool of 32 slots a layer
-    (``artlite.moe.pool``: the drafter's MoE layer a pool of its own, packed from the MTP file, each draft step cut after
-    its routing): steps of S rows (``STEPS``) give the resident drafter's h and logits bit for bit, most of the first
+    (``artlite.moe.pool``: the drafter's MoE layer a pool of its own, packed from the MTP file while each draft step waits
+    after its routing): steps of S rows (``STEPS``) give the resident drafter's h and logits bit for bit, most of the first
     steps' experts missed."""
     model, mtp = _files("35B-A3B")
     g = GGUFFile(model)

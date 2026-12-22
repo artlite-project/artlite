@@ -10,6 +10,7 @@ import pytest
 from ml_dtypes import bfloat16
 
 import artlite
+from artlite.decode.hc import RING_ROWS
 from artlite.operators.design import COLS
 from artlite.operators.fused import Library
 from artlite.operators.fused.design import without_sequences
@@ -145,7 +146,7 @@ def test_engram(T: int, n: int, history: bool, shared: bool) -> None:
         assert np.array_equal(rb[j], rb[last]), j
 
 
-@pytest.mark.parametrize("R", [4, 8])
+@pytest.mark.parametrize("R", RING_ROWS.values())
 def test_ring_layout(R: int) -> None:
     """``to_ring`` then ``ring_rows`` at p (R rows per class: the designs of 4 and 8 slots): the rows back (positions
     before 0 left out), each row's mirror R on."""

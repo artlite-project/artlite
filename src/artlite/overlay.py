@@ -89,16 +89,6 @@ class OverlayOperator(Protocol):
     def check_endpoints(self, insts: np.ndarray) -> None: ...
 
 
-class CutHost(Protocol):
-    """The host's work at the cuts of a transaction in parts (``txn.Txn.cut``; ``OverlayDevice.cuts``): ``begin``
-    before its first part is dispatched, ``cut(k)`` before part k + 1 is (part k runs meanwhile: a part queued behind
-    it once ``cut`` returns; ``moe.pool.Cuts``)."""
-
-    def begin(self) -> None: ...
-
-    def cut(self, k: int) -> None: ...
-
-
 ARRAY = "A"  # (the stream whose tasks the array pushes too, ``Sequence.device_task``: the decode designs' "A")
 
 
@@ -286,16 +276,27 @@ class Sequence:
         if fills:
             self._retire_mem()
 
-    def cut(self) -> None:
-        """End a part of the transaction (``txn.Txn.cut``): every task queued so far waited for (``sync(fills=True)``);
-        the next part runs as a dispatch of its own, so it writes its token controllers again. Cut where nothing is on
-        its way to the cores (after a sync on the drains of what the fills fed): in the clock-gated power modes a
-        dispatch's end loses or repeats words still on their way from a shim (the aie2p-coding skill), and an MoE step
-        cut while sdown's data was on its way rounded some values differently in every mode (``moe.steps``)."""
-        self.sync(fills=True)
-        self.txn.cut()
-        self._controlled.clear()
-        self._mem_ctl.clear()
+    def reserve(self, stream: str) -> None:
+        """The stream's last BD is the caller's from here on (``txn``'s ``shim_bd``): its transfers take the others."""
+        self._bd_count = self._bd_count | {stream: self._bd_count.get(stream, txn.QUEUE_DEPTH) - 1}
+
+    def restart(self, *streams: str, done: bool = False) -> None:
+        """The streams' next transfers take their first BDs again, in every column: all their tasks are complete, as the
+        waits so far show, or (``done``) the caller answers for them: a wait of its own, and no further transfer of the
+        streams before a wait that covers a task still queued."""
+        for key, queued in self._queued.items():
+            if key[1] in streams:
+                if done:
+                    queued.clear()
+                assert not queued, key
+                self._next_bd[key] = 0
+
+    def complete(self, stream: str, col: int, *, keep: int) -> tuple[int, ...]:
+        """Wait until all but the newest ``keep`` (2 at most) of a column's tasks of a stream are complete; those ones'
+        BDs."""
+        self._room(stream, col, lambda q: len(q) <= keep)
+        n, k = self._bd_count.get(stream, txn.QUEUE_DEPTH), self._next_bd.get((col, stream), 0)
+        return tuple(self.op.BD_BASE[stream] + (k - 1 - i) % n for i in range(min(keep, k)))
 
     def words(self) -> np.ndarray:
         assert not any(self._queued.values()) and not any(self._mem_queued.values()), \
@@ -311,8 +312,6 @@ class OverlayDevice:
 
     _last_prog: ClassVar[object] = None  # (the hardware context of this process's last overlay dispatch: ``set_prologue``)
     after: Callable[[], None] | None = None  # (run after each dispatch that ended: ``decode.pages``' ARTLITE_PAGE_CHECK)
-    # (the host's work at a transaction's cuts, ``txn.Txn.cut``: ``CutHost``; None: every part queued at ``submit``)
-    cuts: CutHost | None = None
 
     def __init__(self, op: OverlayOperator, *, device: object = None):
         """device: an ``artlite.Device`` to share (buffers of both designs, one per hardware context). An op that
@@ -332,7 +331,6 @@ class OverlayDevice:
         self.alias: dict[str, str] = {}
         # (``submit``: the running one, its start, whether the prologue was queued ahead of it)
         self._submitted: tuple[Transaction | Streamed, float, bool] | None = None
-        self._rest: tuple[Buffer | None, tuple[tuple[int, int], ...]] = (None, ())  # (``cuts``: the parts left)
         self._prologue: Transaction | None = None
         self._stream: Buffer | None = None  # (the instruction buffer ``Streamed`` transactions run from: ``_staged``)
         self._turns = -1  # (``turn_foreign`` at the last dispatch)
@@ -470,10 +468,6 @@ class OverlayDevice:
     def dispatch(self, transaction: Transaction) -> None:
         """Run a transaction; blocking. The DispatchError of a transaction the driver's hang detection stopped names
         the operations where the firmware was."""
-        if transaction.parts:  # (its parts: ``submit``, ``wait``)
-            self.submit(transaction)
-            self.wait()
-            return
         with npu_turn():
             kernel, bufs = self._prog.kernel(), list(self.buffers.values())
             queued = self._fresh(kernel, bufs)
@@ -499,19 +493,7 @@ class OverlayDevice:
             queued = self._fresh(kernel, bufs)
             buffer, nbytes = self._staged(transaction)
             t0 = time.perf_counter()
-            parts = transaction.parts
-            if not parts:
-                kernel.dispatch_async(buffer, bufs, instr_bytes=nbytes)
-            else:  # (``cuts``: the first part, the rest in ``wait``, each after the host's work at its cut, this
-                # process's turn held until the last one is queued: no other process's dispatch between them)
-                first = 1 if self.cuts is not None else len(parts)
-                if first < len(parts):
-                    self.cuts.begin()
-                for at, n in parts[:first]:
-                    kernel.dispatch_async(buffer, bufs, instr_bytes=n, instr_offset=at)
-                if first < len(parts):
-                    _native.turn_enter()  # (given back in ``wait``)
-                self._rest = (buffer, parts[first:])
+            kernel.dispatch_async(buffer, bufs, instr_bytes=nbytes)
             self._submitted = (transaction, t0, queued)
 
     def transaction(self, words: np.ndarray) -> Transaction | Streamed:
@@ -549,25 +531,7 @@ class OverlayDevice:
         transaction, t0, queued = self._submitted
         self._submitted = None
         try:
-            spin = transaction.spin_after_us()
-            buffer, rest = self._rest
-            self._rest = (None, ())
-            if rest:  # (``cuts``: part k + 1 queued behind the running part k once the host's work at cut k is done)
-                spin = 0
-                kernel, bufs = self._prog.kernel(), list(self.buffers.values())
-                try:
-                    for k, (at, n) in enumerate(rest):
-                        self.cuts.cut(k)
-                        queued |= self._fresh(kernel, bufs)  # (Windows' other contexts: the prologue before each part)
-                        kernel.dispatch_async(buffer, bufs, instr_bytes=n, instr_offset=at)
-                except BaseException:  # (a step left halfway: its dispatched parts end, the array's state is unknown)
-                    self.stale = True
-                    with contextlib.suppress(DispatchError):
-                        kernel.dispatch_wait()
-                    raise
-                finally:
-                    _native.turn_leave()
-            self._prog.kernel().dispatch_wait(spin_after_us=spin, spin_cpu=irq_cpu())
+            self._prog.kernel().dispatch_wait(spin_after_us=transaction.spin_after_us(), spin_cpu=irq_cpu())
             transaction.durations.append(time.perf_counter() - t0)
         except DispatchError as e:
             self._failed(e, transaction, queued)
@@ -712,15 +676,6 @@ class Transactions:
         self._kept.clear()
 
 
-def _parts(words: np.ndarray) -> tuple[tuple[int, int], ...]:
-    """(byte offset, bytes) of each part of a transaction in parts (``txn.Txn.cut``); () for one never cut."""
-    try:
-        ps = txn.parts(words)
-    except (ValueError, IndexError):  # (a control program that is no host-built transaction: one dispatch)
-        return ()
-    return tuple((4 * at, 4 * n) for at, n in ps) if len(ps) > 1 else ()
-
-
 class Transaction:
     """A transaction in a dedicated instruction buffer: ``words`` is the buffer's uint32 view
     (rewrite BD words there, then ``flush``); ``durations``: its last dispatches' (s). Released (``release``: for room
@@ -729,7 +684,6 @@ class Transaction:
 
     def __init__(self, dev: OverlayDevice, words: np.ndarray):
         txn.verify_if_enabled(words, queues=False)
-        self.parts = _parts(words)
         self.dev = dev
         self.buffer: Buffer | None = dev.device.alloc_insts_buffer(words.nbytes)
         self.words = self.buffer.map().view(np.uint32)[:words.size]
@@ -773,7 +727,6 @@ class Streamed:
     def __init__(self, words: np.ndarray):
         txn.verify_if_enabled(words, queues=False)
         self.words = np.array(words, np.uint32)  # (a copy: words may be a view of a buffer about to be freed)
-        self.parts = _parts(self.words)
         self.durations: collections.deque[float] = collections.deque(maxlen=8)
 
     spin_after_us = Transaction.spin_after_us

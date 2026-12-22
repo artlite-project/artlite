@@ -1,12 +1,12 @@
 """Qwen4 35B-A3B on an expert pool (``--moe-slots``: ``artlite.moe.pool``, 128 of each layer's 256 experts in the image)
 against the resident image: the chat prompts and an essay of 32K tokens through the prefill (the experts the slots do
 not hold through the ring, the slots settled to each chunk's most used), then greedy decode steps of one token (the
-misses packed between the step's parts); every prompt's logits and every step's bit for bit the resident run's, as
-every routed expert runs whole from a slot or the ring. With a drafter (its MTP block, its experts in a pool of their
-own, or DFlash2 on the design of 8 slots, whose steps read the union of their tokens' experts) the greedy tokens of
-its rounds, the same as the resident run's, whose rounds' widths differ (the planner times the steps). Each run in a
-process of its own (``python -m tests.qwen35.test_qwen4_pool SLOTS SPEC``: the hashes as JSON), one after the
-other."""
+misses packed while the step waits after a layer's routing); every prompt's logits and every step's bit for bit the
+resident run's, as every routed expert runs whole from a slot or the ring. With a drafter (its MTP block, its experts in
+a pool of their own, or DFlash2 on the design of 8 slots, whose steps read the union of their tokens' experts) the
+greedy tokens of its rounds, the same as the resident run's, whose rounds' widths differ (the planner times the steps).
+Each run in a process of its own (``python -m tests.qwen35.test_qwen4_pool SLOTS SPEC``: the hashes as JSON), one after
+the other."""
 
 import hashlib
 import json

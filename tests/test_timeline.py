@@ -208,26 +208,24 @@ def test_vision_waits() -> None:
     assert all(a != b for a, b in waits)
 
 
-def test_cut_transaction() -> None:
-    """A transaction cut into parts (``txn.Txn.cut``: an MoE step's, at each layer's routing): the timeline reads every
-    part's operations and pushes, each part's header skipped."""
+def test_controls() -> None:
+    """The fills that may carry control packets: those the transaction pushes, and the BDs it only writes, for the array
+    to push (an expert pool's packets, ``moe.mailbox``), each in the segment of its write; no fill with a packet header,
+    none longer than ``CONTROL_BYTES``."""
     t = txn.Txn()
     t.shim_bd(2, 3, address=0x8000_0000, nbytes=256)
-    t.shim_push(2, txn.MM2S, 0, 3)
+    t.shim_push(2, txn.MM2S, 1, 3)
     t.write32(0x100, 7)
-    t.cut()
-    t.shim_bd(2, 4, address=0x8000_1000, nbytes=64)
-    t.shim_push(2, txn.MM2S, 0, 4)
-    t.cut()
-    t.write32(0x108, 9)
+    t.shim_bd(2, 5, address=0x8000_1000, nbytes=96, next_bd=6)
+    t.shim_bd(2, 6, address=0x8000_2000, nbytes=64)
+    t.shim_bd(2, 7, address=0x8000_3000, nbytes=64, packet=3)
+    t.shim_bd(2, 4, address=0x8000_4000, nbytes=timeline.CONTROL_BYTES + 4)
     words = t.words()
-    assert len(txn.parts(words)) == 3
-    pushes = list(timeline._pushes(words))
-    assert [p.op for p in pushes] == [1, 4] and [int(words[p.bds[0][0]]) for p in pushes] == [64, 16]
     layout = timeline.Layout(np.array([0, 3], np.int64), frozenset())
     layout.analyze(words, ("start", "body"))
-    assert layout.ops == {"start": {"bd": 1, "write": 2}, "body": {"bd": 1, "write": 2}}
-    assert layout.host_bytes(words) == {"start": [256, 0], "body": [64, 0]}
+    assert [(name, col, 4 * int(words[bd[0]]), int(words[bd[1]])) for name, col, bd in layout.controls] == [
+        ("start", 2, 256, 0x8000_0000), ("body", 2, 96, 0x8000_1000), ("body", 2, 64, 0x8000_2000)]
+    assert layout.host_bytes(words) == {"start": [256, 0]}  # (the pushes' alone)
 
 
 def test_layouts() -> None:

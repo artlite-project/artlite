@@ -42,11 +42,12 @@ token, its outputs' DDR sync) stays in its issue.
 **Bytes.** Each segment's bytes are the shim tasks it pushes, read from the transaction's words after each dispatch (each
 push's chain of BDs as the step patched them, its repeats), and the tasks the array pushes itself: a fill without a
 packet header of at most ``CONTROL_BYTES`` whose bytes in DRAM, read after the dispatch, decode as control packets to
-the column's shim (the MoE routing's expert slabs, ``decode.route``) adds the tasks those packets push. A segment's port
-time is its read bytes at ``--rate``; its time over that is what the bytes do not explain. Bytes are priced where they
-are pushed, which is often before the segment whose cores read them: a column-major weight run (one task a column for
-several phases), a phase's weights queued before its sync, the expert slabs pushed with the routing. The dispatch's
-total is exact; a class's "over" is read beside the classes around it.
+the column's shim (the MoE routing's expert slabs, ``decode.route``; on an expert pool the array pushes that fill too,
+``moe.mailbox``) adds the tasks those packets push. A segment's port time is its read bytes at ``--rate``; its time over
+that is what the bytes do not explain. Bytes are priced where they are pushed, which is often before the segment whose
+cores read them: a column-major weight run (one task a column for several phases), a phase's weights queued before its
+sync, the expert slabs pushed with the routing. The dispatch's total is exact; a class's "over" is read beside the
+classes around it.
 
 **The cores** (``--cores`` / ``--pc`` / ``--calls`` / ``--counters``, each on the core rows it names, in the columns
 ``--cols``): their core modules count lock, stream and memory stalls and all cycles, cycles in PC ranges, calls of
@@ -502,8 +503,9 @@ class Layout:
 
     def analyze(self, words: np.ndarray, names: tuple[str, ...]) -> None:
         """Its pushes (their classes, BDs), its operations per class (the timeline's aside), the fills that may carry
-        control packets: a fill without a packet header of at most ``CONTROL_BYTES`` (``controls``)."""
-        all_ops = txn.op_words(words)
+        control packets: a fill without a packet header of at most ``CONTROL_BYTES``, pushed here or written only
+        (``controls``)."""
+        all_ops = txn.op_offsets(words[4:])
         assert len(all_ops) >= self.firsts[-1], "the words are not the recorded transaction's"
         self.classes = sorted(set(names))
         index = {n: i for i, n in enumerate(self.classes)}
@@ -516,6 +518,10 @@ class Layout:
         self.controls = [(names[self.seg_of(p.op)], p.col, p.bds[0]) for p in pushes
                          if p.d == txn.MM2S and not words[p.bds[0][2]] & txn.BD_PACKET
                          and 4 * sum(int(words[w[0]]) for w in p.bds) * p.repeat <= CONTROL_BYTES]
+        pushed = set(self.bd_word.tolist())
+        self.controls += [(names[self.seg_of(op)], col, bd) for op, col, bd in _bd_writes(words)
+                          if bd[0] not in pushed and not words[bd[2]] & txn.BD_PACKET
+                          and 4 * int(words[bd[0]]) <= CONTROL_BYTES]
         kinds = {txn.OP_WRITE: "write", txn.OP_BLOCKWRITE: "bd", txn.OP_TCT: "tct", txn.OP_MASKPOLL: "poll"}
         ops: dict[str, Counter] = defaultdict(Counter)
         for i, (_, op) in enumerate(all_ops):
@@ -535,10 +541,11 @@ class Layout:
 
 
 def _pushes(words: np.ndarray) -> Iterator[Push]:
-    """The shim tasks a transaction pushes (every part's: ``txn.parts``), their chains as the words link them."""
+    """The shim tasks a transaction pushes, their chains as the words link them."""
     w = np.ascontiguousarray(words, np.uint32).tolist()
     at: dict[tuple[int, int], list[int]] = {}  # ((column, BD) -> its words' indices in the words, -1: not written)
-    for i, (p, op) in enumerate(txn.op_words(words)):
+    for i, (p, op) in enumerate(txn.op_offsets(words[4:])):
+        p += 4
         if op != txn.OP_BLOCKWRITE and op != txn.OP_WRITE:
             continue
         addr = w[p + 2]
@@ -564,6 +571,16 @@ def _pushes(words: np.ndarray) -> Iterator[Push]:
             if txn.SHIM_BD0 <= r < _SHIM_BD_END:
                 bd, k = divmod(r - txn.SHIM_BD0, txn.BD_BYTES)
                 at.setdefault((col, bd), [-1] * 8)[k // 4] = p + 4 + j
+
+
+def _bd_writes(words: np.ndarray) -> Iterator[tuple[int, int, list[int]]]:
+    """The shim BDs a transaction writes whole: (operation, column, their 8 words' indices)."""
+    for i, (p, op) in enumerate(txn.op_offsets(words[4:])):
+        if op == txn.OP_BLOCKWRITE:
+            addr = int(words[p + 6])
+            bd, at = divmod((addr & 0xFFFFF) - txn.SHIM_BD0, txn.BD_BYTES)
+            if (addr >> 20) & 0x1F == 0 and 0 <= bd < txn.SHIM_BDS and at == 0 and words[p + 7] >> 2 >= 12:
+                yield i, addr >> 25, list(range(p + 8, p + 16))
 
 
 def _chain(bds: dict[tuple[int, int], list[int]], push: int) -> int:

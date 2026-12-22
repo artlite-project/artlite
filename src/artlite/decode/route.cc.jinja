@@ -317,6 +317,9 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
     // the control packets: per item a whole BD (its halves' run, chained to the next item's), the push, the lock
     uint32_t *__restrict pk = ws->rbuf.u;
     const uint32_t blo = (uint32_t)m[{{ M_RBASE }}], bhi = (uint32_t)m[{{ M_RBASE + 1 }}], str = (uint32_t)m[{{ M_RSTR }}];
+{% if not units %}
+    const uint32_t step = (uint32_t)m[{{ M_RSTEP }}];
+{% endif %}
 {% if CHAINS == 2 %}
     // (chains of {{ CHAIN }} items, a control task each, {{ TASK_AT }} words apart: the first chain's last BD releases LOCK_CH;
     // the push where the chain has items, LOCK_DONE with the last chain's push; the packets a column does not need
@@ -329,7 +332,7 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
             uint32_t w0 = 0, w1 = 0, w2 = 0, w4 = 0, w5 = 0, w7 = 0;
             if (i < n) {
                 const int h0 = (rs->it[i] >> 8) & 1, h1 = (rs->it[i] >> 9) & 1;
-                const uint32_t off = (uint32_t)(2 * (rs->it[i] & 255) + h0) * str;
+                const uint32_t off = (uint32_t)(rs->it[i] & 255) * step + (uint32_t)h0 * str;
                 w0 = (uint32_t)(h1 - h0 + 1) * (str >> 2);
                 w1 = blo + off;
                 w2 = ((bhi + (w1 < off ? 1u : 0u)) & 0xFFFFu) | {{ bd_w2 }}u;
@@ -374,7 +377,7 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
             w0 = (end - (uint32_t)ro.unit[u0].off) >> 2;
 {% else %}
             const int h0 = (rs->it[i] >> 8) & 1, h1 = (rs->it[i] >> 9) & 1;
-            const uint32_t off = (uint32_t)(2 * (rs->it[i] & 255) + h0) * str;
+            const uint32_t off = (uint32_t)(rs->it[i] & 255) * step + (uint32_t)h0 * str;
             w0 = (uint32_t)(h1 - h0 + 1) * (str >> 2);
 {% endif %}
             w1 = blo + off;

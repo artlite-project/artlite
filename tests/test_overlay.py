@@ -152,10 +152,9 @@ def test_overlay_idle_prologue(monkeypatch: pytest.MonkeyPatch) -> None:
     dev._prog = types.SimpleNamespace(kernel=lambda: kernel, overlay_stale=False)  # (its hardware context's)
     dev.buffers = {"W": object()}
     dev._prologue = types.SimpleNamespace(buffer="prologue", words=np.zeros(4, np.uint32))
-    dev._submitted, dev._rest = None, (None, ())
+    dev._submitted = None
     dev.stale, dev._turns, dev._last = True, 0, now[0]
-    step = types.SimpleNamespace(buffer="step", durations=[], spin_after_us=lambda: -1, words=np.zeros(4, np.uint32),
-                                 parts=())
+    step = types.SimpleNamespace(buffer="step", durations=[], spin_after_us=lambda: -1, words=np.zeros(4, np.uint32))
     monkeypatch.setattr(overlay.portable, "FOREIGN_CONTEXTS", False)
     monkeypatch.setattr(overlay.portable, "uptime", lambda: now[0])
     monkeypatch.setattr(overlay._native, "turn_foreign", lambda: turns[0])

@@ -79,7 +79,7 @@ from .protocol import (
 MIXERS = {"a": "attn", "f": "ffn"}  # (a layer's mixers: before its attention / GDN block, before its FFN)
 # (the Engram's history rows per stream and position class by the design's slots, each with its mirror after them:
 # ``HcTransfers.patch``)
-RING_ROWS = {4: 4, 8: 8}
+RING_ROWS = {4: 5, 8: 8}
 DIMS_ONE = (XB // 8, 2, XB // 8, 8)  # (of a step of one slot: the streams' objects, 32 bytes apart)
 
 
@@ -549,10 +549,11 @@ class HcTransfers:
     def patch(self, words: np.ndarray, bds: np.ndarray, p: int) -> np.ndarray:
         """The history transfers ``bds`` (``engram``) of a step at position p in its transaction's words: per slot s
         (its position u = p + s), stream and column the class u mod 3's rows of positions u - 9, u - 6, u - 3 (rows
-        q + R - 3 .. q + R - 1 of its 2 R, q = u / 3 mod R, R = ``rrows``, a row the mirror of the one R before it) in, the position's normed row out into rows q and q + R (over position u - 3 R's). A step's rows past its
-        accepted ones, a rejected draft's, overwrite none that the next step reads: the next step's slots read back to
-        position p + 1 - 9, a rejected draft of the step's slots at most p + S - 1 overwrites position p + S - 1 - 3 R's
-        (R 4 for steps of up to 4 slots, 8 for 8). Returns the words' byte offsets (to flush)."""
+        q + R - 3 .. q + R - 1 of its 2 R, q = u / 3 mod R, R = ``rrows``, a row the mirror of the one R before it) in,
+        the position's normed row out into rows q and q + R (over position u - 3 R's). A step's rows past its accepted
+        ones, a rejected draft's (or all of them: a run that does not count, ``moe.mailbox``), overwrite none that the
+        next step reads: that one reads back to position p - 9, a step of S slots overwrites up to position p + S - 1 -
+        3 R's (R 5 for S up to 4, 8 for 8). Returns the words' byte offsets (to flush)."""
         at, c, t, kind, s = bds.T
         u, R = p + s, self.rrows
         q = u // 3 % R

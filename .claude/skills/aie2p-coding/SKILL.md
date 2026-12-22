@@ -74,7 +74,7 @@ Related skills: **aie-kernel-loops** (every kernel loop's source rules), **npu-o
   repeated some. Between the memory tile and cores of one column (core ports, DMA, N -> S cascades) a transfer pauses
   and resumes exactly. The same binaries fail in `performance` and are exact in `turbo`, at the same clock: the
   firmware's gating causes it, not the compilers. End a dispatch only after every transfer through a shim or between
-  columns has arrived: after a sync on the drains of what its fills fed (`overlay.Sequence.cut`).
+  columns has arrived: after a sync on the drains of what its fills fed (`overlay.Sequence.sync(fills=True)`).
 - DMA channels per tile: compute and shim tiles have 2 S2MM + 2 MM2S; memory tiles have 6 S2MM + 6 MM2S. [AM027,
   GEMM-gen]
 - A core reads and writes its own data memory and the data memories of its north, south and west neighbours (shared
