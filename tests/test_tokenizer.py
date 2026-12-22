@@ -279,9 +279,13 @@ def test_lfm3_template() -> None:
 
 
 class _Metadata:
-    """What a ``Model.chat_text`` reads of its file when the template is given: a byte-split vocabulary's metadata."""
+    """What a ``Model.chat_text`` reads of its file when the template is given: a byte-split vocabulary's metadata, its
+    BOS token."""
 
-    meta: ClassVar[dict[str, object]] = {"tokenizer.ggml.pre": "qwen35"}
+    meta: ClassVar[dict[str, object]] = {"tokenizer.ggml.pre": "qwen35", "tokenizer.ggml.bos_token_id": 0}
+
+    def strings(self, key: str, ids: int | None = None) -> list[str]:
+        return ["<s>"]
 
 
 # the switches the template sees: whether the model thinks, whether earlier answers keep their thoughts, the thought
@@ -293,12 +297,18 @@ TURNS = [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "A",
 
 
 @pytest.mark.parametrize("module,name,drops", [("models.qwen35.qwen", "Qwen", False),
-                                               ("models.minicpm5.minicpm5", "MiniCPM5", True)])
+                                               ("models.minicpm5.minicpm5", "MiniCPM5", True),
+                                               ("models.gemma4.gemma", "Gemma", False),
+                                               ("models.llama.qwen3", "Qwen3", False),
+                                               ("models.lfm.lfm", "Lfm", False),
+                                               ("models.spark.spark", "Spark", True),
+                                               ("models.flint.flint", "Flint", True),
+                                               ("models.inkling2.inkling", "Inkling", True)])
 def test_switch_variables(module: str, name: str, drops: bool) -> None:
     """A template variable that names a switch of ``chat_text``'s arguments wins over the argument (``drops``: the model
     leaves the thoughts out of the messages itself when they are not kept)."""
     model = object.__new__(getattr(importlib.import_module(module), name))
-    model.gguf, model.chat_template, model.bos_token = _Metadata(), PROBE, "<s>"
+    model.gguf, model.chat_template, model.bos_token, model.bos = _Metadata(), PROBE, "<s>", 0
 
     def said(*, think: bool = False, preserve: bool = False, **variables: object) -> str:
         return model.chat_text(TURNS, think=think, preserve=preserve, variables=variables)
@@ -310,6 +320,21 @@ def test_switch_variables(module: str, name: str, drops: bool) -> None:
     assert said(preserve_thinking=True) == "False True 1  " == said(preserve_reasoning=True)
     assert said(preserve=True, preserve_thinking=False) == f"False False {kept}  "
     assert said(preserve_reasoning=False, preserve_thinking=True) == "False True 1  "
+
+
+def test_switch_variables_effort() -> None:
+    """Inkling's template takes an effort for the thinking switch: "none" where the model does not think, by the
+    argument or the variable that names it."""
+    from models.inkling2.inkling import Inkling
+    model = object.__new__(Inkling)
+    model.gguf, model.chat_template = _Metadata(), "{{ reasoning_effort }}"
+
+    def said(*, think: bool, **variables: object) -> str:
+        return model.chat_text(TURNS, think=think, variables=variables)
+
+    assert said(think=False) == "none" and said(think=True) == ""
+    assert said(think=True, enable_thinking=False) == "none" and said(think=False, enable_thinking=True) == ""
+    assert said(think=False, reasoning_effort="high") == "high"
 
 
 def test_reserved_variables() -> None:

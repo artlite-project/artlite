@@ -50,6 +50,7 @@ from ..npu_model import Checkpoint
 from ..overlay_model import OverlayModel
 from ..sampling import Penalties, Sampling
 from ..spec_options import drafter_type
+from ..templating import switches
 from .draft import GemmaDraft, output_norm
 from .host import GemmaHost
 from .overlay import GemmaOverlay
@@ -316,8 +317,9 @@ class Gemma(Model):
     def chat_text(self, messages: list[dict[str, object]], *, think: bool = False,
                   tools: list[dict[str, object]] | None = None, preserve: bool = False,
                   variables: dict[str, object] | None = None) -> str:
+        think, preserve, variables = switches(variables, think=think, preserve=preserve)
         return chat_prompt(self.gguf, messages, enable_thinking=think, tools=tools, preserve_thinking=preserve,
-                           template=self.chat_template, **(variables or {}))
+                           template=self.chat_template, **variables)
 
     def sampling(self, *, think: bool = False) -> Sampling:
         return Sampling(temp=1.0, top_k=64, top_p=0.95)  # (the model card's)

@@ -130,7 +130,7 @@ def arguments(block: Block) -> dict[str, Any]:
     """A complete call's arguments (its JSON text, an object)."""
     try:
         args = json.loads(block.text) if block.text.strip() else {}
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
     return args if isinstance(args, dict) else {}
 

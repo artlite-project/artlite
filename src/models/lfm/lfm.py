@@ -51,7 +51,7 @@ from ..overlay_model import OverlayModel
 from ..readouts import READOUT_VOCAB, readout_model
 from ..sampling import Mask, Sampling
 from ..sequence import Sequence, splice_media
-from ..templating import TEMPLATE_KEY, file_template, render_template
+from ..templating import TEMPLATE_KEY, file_template, render_template, switches
 from ..tokenizer import BpeTokenizer, chat_prompt
 from .image import LfmImage
 from .overlay import LfmOverlay
@@ -264,14 +264,15 @@ class Lfm(Model):
                   variables: dict[str, object] | None = None, generation: bool = True) -> str:
         """The chat template's text of a conversation (``generation``: up to the assistant's turn; its media parts as
         the template writes them), the file's BOS as its ``bos_token``."""
+        think, preserve, variables = switches(variables, think=think, preserve=preserve)
         bos = self.gguf.strings("tokenizer.ggml.tokens", self.bos)[0]
         if generation:
             return chat_prompt(self.gguf, messages, enable_thinking=think, tools=tools, preserve_thinking=preserve,
-                               template=self.chat_template, **{"bos_token": bos, **(variables or {})})
+                               template=self.chat_template, **{"bos_token": bos, **variables})
         return render_template(file_template(self.gguf, self.chat_template), messages=messages,
                                add_generation_prompt=False, tools=tools or None, **{
                                    "enable_thinking": think, "preserve_thinking": preserve, "bos_token": bos,
-                                   **(variables or {})})
+                                   **variables})
 
     def media_tokens(self, data: bytes, kind: str) -> list[int] | Sequence:
         """A media file as a decision prompt reads it where its text has ``MEDIA_MARKER`` (llama.cpp's mtmd): an image

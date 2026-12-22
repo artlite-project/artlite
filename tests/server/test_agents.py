@@ -11,7 +11,7 @@ import openai
 import pytest
 from fastapi.testclient import TestClient
 
-from models.server.agents import Blocks, Store, anthropic_chat, billing
+from models.server.agents import Block, Blocks, Store, anthropic_chat, arguments, billing
 from models.server.tools import ToolCall
 
 from .fakes import (
@@ -67,6 +67,12 @@ def messages(client: TestClient, content: str | list[dict], **body: object) -> h
 
 def responses(client: TestClient, inputs: str | list[dict], **body: object) -> httpx.Response:
     return client.post("/v1/responses", json={"model": "m", "input": inputs, **body})
+
+
+def test_arguments_too_deep() -> None:
+    """A call's JSON text nested past Python's recursion limit gives no arguments."""
+    assert arguments(Block("call", 0, '{"a":' * 100_000)) == {}
+    assert arguments(Block("call", 0, '{"a": 1}')) == {"a": 1}
 
 
 def test_blocks() -> None:

@@ -45,7 +45,7 @@ from ..overlay_model import OverlayModel
 from ..sampling import TOP_K_ALL, Penalties, Sampling
 from ..sequence import Sequence as Tokens
 from ..spec_options import drafter_type
-from ..templating import drop_reasoning
+from ..templating import drop_reasoning, switches
 from ..tokenizer import BpeTokenizer, chat_prompt
 from .dspark import DSparkOverlay, MarkovChain
 from .overlay import InklingOverlay
@@ -375,12 +375,13 @@ class Inkling(Model):
         """The chat template's text of a conversation (``think``: the template's reasoning effort, the given
         ``reasoning_effort`` or its default; else "none", unless ``variables`` give one; ``preserve``: the earlier
         replies keep their ``reasoning_content``)."""
+        think, preserve, variables = switches(variables, think=think, preserve=preserve)
         if not preserve:
             messages = drop_reasoning(messages)
-        variables = dict(variables or {})
         if not think:
             variables.setdefault("reasoning_effort", "none")
-        return chat_prompt(self.gguf, messages, tools=tools, template=self.chat_template, **variables)
+        return chat_prompt(self.gguf, messages, enable_thinking=think, tools=tools, preserve_thinking=preserve,
+                           template=self.chat_template, **variables)
 
     def chat_ids(self, text: str, messages: list[dict[str, object]]) -> list[int] | Tokens:
         return self.image_ids(text, messages, vision_host.image_prompt)

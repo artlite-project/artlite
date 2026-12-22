@@ -80,7 +80,9 @@ def arg_parser(*, env: bool = True) -> argparse.ArgumentParser:
                           "token or a full KV cache)")
     gen.add_argument("-np", "--parallel", type=int, default=1,
                      help="sequences at a time (default: 1): requests that meet generate together, each with KV "
-                          "caches of -c positions (Llama 3.x and Qwen3; another model serves one at a time)")
+                          "caches of -c positions (Llama 3.x, Qwen3, Gemma 4, LFM3, Spark-X, Flint, Inkling 2, "
+                          "MiniCPM5, MiniCPM-V and the dense Qwen3.5 / 3.6 / 3.8; another model, an MoE Qwen3.6 or "
+                          "Qwen4 among them, serves one at a time)")
     gen.add_argument("--cache-prompt", action=argparse.BooleanOptionalAction, default=True,
                      help="continue from the prefix a prompt shares with the cached tokens (default: on)")
     gen.add_argument("-cram", "--cache-ram", type=int,
@@ -120,8 +122,9 @@ def arg_parser(*, env: bool = True) -> argparse.ArgumentParser:
     gen.add_argument("--reasoning-format", choices=("auto", "deepseek", "none"), default="auto",
                      help="thoughts in reasoning_content (auto, deepseek) or in content (none) (default: auto)")
     gen.add_argument("--reasoning-preserve", action=argparse.BooleanOptionalAction, default=True,
-                     help="earlier answers keep their thoughts in the prompt where the chat template can (Qwen3.6, "
-                          "Gemma 4): every turn extends the cached tokens (default: on); a request's "
+                     help="earlier answers keep their thoughts in the prompt where the model can (Qwen3.6 / 3.8, "
+                          "Qwen4, LFM3, Spark-X, Flint, Inkling 2, MiniCPM5, Gemma 4's answers with tool calls): "
+                          "every turn extends the cached tokens (default: on); a request's "
                           "chat_template_kwargs.preserve_reasoning overrides it")
     gen.add_argument("--reasoning-effort", metavar="LEVEL", default="default",
                      help="the chat template's reasoning_effort (Qwen3.8's: xhigh, medium, low; default: default, the "

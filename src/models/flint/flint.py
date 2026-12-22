@@ -55,7 +55,7 @@ from ..npu_model import Checkpoint
 from ..overlay_model import OverlayModel
 from ..sampling import TOP_K_ALL, Penalties, Sampling
 from ..spec_options import drafter_type
-from ..templating import drop_reasoning
+from ..templating import drop_reasoning, switches
 from ..tokenizer import BpeTokenizer, chat_prompt
 from .image import FlintImage
 from .overlay import FlintOverlay
@@ -311,9 +311,11 @@ class Flint(Model):
                   variables: dict[str, object] | None = None) -> str:
         """The chat template's text of a conversation up to the assistant's turn (``preserve``: the earlier replies keep
         their ``reasoning_content``; the template has no thinking switch: the model thinks when it opens ``<think>``)."""
+        think, preserve, variables = switches(variables, think=think, preserve=preserve)
         if not preserve:
             messages = drop_reasoning(messages)
-        return chat_prompt(self.gguf, messages, tools=tools, template=self.chat_template, **(variables or {}))
+        return chat_prompt(self.gguf, messages, enable_thinking=think, tools=tools, preserve_thinking=preserve,
+                           template=self.chat_template, **variables)
 
     def sampling(self, *, think: bool = False) -> Sampling:
         """The file's sampling (general.sampling.*: temperature 1, top-p 0.95, top-k 20)."""

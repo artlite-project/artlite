@@ -17,6 +17,7 @@ from artlite.overlay import WeightBuffer
 from ..model import QWEN_MARKERS, Model
 from ..readouts import READOUT_VOCAB, readout_model
 from ..sampling import Sampling
+from ..templating import switches
 from ..tokenizer import BpeTokenizer, chat_prompt
 from .image import LlamaImage
 from .llama import NpuLlama
@@ -59,8 +60,9 @@ class Qwen3(Model):
     def chat_text(self, messages: list[dict[str, object]], *, think: bool = False,
                   tools: list[dict[str, object]] | None = None, preserve: bool = False,
                   variables: dict[str, object] | None = None) -> str:
+        think, preserve, variables = switches(variables, think=think, preserve=preserve)
         return chat_prompt(self.gguf, messages, enable_thinking=think, tools=tools, preserve_thinking=preserve,
-                           template=self.chat_template, **(variables or {}))
+                           template=self.chat_template, **variables)
 
     def sampling(self, *, think: bool = False) -> Sampling:
         return THINK_SAMPLING if think else PLAIN_SAMPLING
