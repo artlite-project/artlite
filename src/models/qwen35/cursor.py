@@ -35,10 +35,10 @@ class GdnCursor:
     parts: int = 1  # (the last step's parts: 2, a step of 16 slots' first chain wrote into the other conv objects)
 
     def reset(self) -> None:
-        """A new sequence: nothing to replay, the blocks from position 0 (the last step's commit state and the halves
-        stay)."""
+        """A new sequence: nothing to replay or to accept (a step that failed left its tokens pending), the blocks from
+        position 0 (the number of halves stays)."""
         for f in dataclasses.fields(self):
-            if f.name not in ("committed", "accepted", "nh"):
+            if f.name != "nh":
                 setattr(self, f.name, f.default)
 
     def half(self, p: int) -> int:
