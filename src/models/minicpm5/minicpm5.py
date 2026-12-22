@@ -5,8 +5,10 @@ official file: ``model_config.minicpm5_gguf()``.
 A decode dispatch runs 1 or 2 consecutive tokens through every layer and the LM head on one stream of the weights
 (``minicpm5.overlay.MiniCPM5Overlay``): the projections and the experts on the main cores and their helpers, the routing
 on the helpers (the experts' tiles pushed by the columns themselves: ``decode.route``), the attention, its output gate
-and its KV caches on the attention cores. Prompts run as decode steps. The host reads the tokens' embedding rows from
-the mapped file and samples from the logits.
+and its KV caches on the attention cores. Prompts run in chunks of up to 4096 tokens through the prefill
+(``minicpm5.prefill.MiniCPM5Prefill``: layer-major from one library ELF on the same weight image, the host routing each
+MoE layer's tokens between its pieces), which leaves the caches the decode continues from. The host reads the tokens'
+embedding rows from the mapped file and samples from the logits.
 
 Without a drafter, rounds of drafts come from the context alone (a step's second slot: ``speculative``). A device may
 hold several sequences, each with KV caches of its own, and be a model per sequence (``OverlayModel.lanes``): the lanes
@@ -40,27 +42,29 @@ from ..templating import drop_reasoning, switches
 from ..tokenizer import BpeTokenizer, chat_prompt
 from .image import MiniCPM5Image
 from .overlay import MiniCPM5Overlay
+from .prefill import MiniCPM5Prefill
 
 _INLINE_THOUGHT = re.compile(r"\A\s*<think>.*?</think>\n*", re.DOTALL)
 
 
 class NpuMiniCPM5(OverlayModel):
     """The model on the NPU. ``capacity``: the positions the KV caches hold; ``kv_k``: their K precision ("hilo",
-    "single"); ``weights``: the weight image's buffer, allocated ahead (``WeightBuffer``); ``sequences``: the sequences
-    the device holds, each with KV caches of ``capacity`` positions (``lanes``: the model of each; their generations
-    share decode steps)."""
+    "single": prompts then run as decode steps); ``prefill``: prompts in chunks through the prefill (else as decode
+    steps); ``weights``: the weight image's buffer, allocated ahead (``WeightBuffer``); ``sequences``: the sequences the
+    device holds, each with KV caches of ``capacity`` positions (``lanes``: the model of each; their generations share
+    decode steps)."""
 
     STEP_COST = (1.0, 1.4)  # (a step of 2 slots: each slot's own experts)
     LANE_SHARED = (*OverlayModel.LANE_SHARED, "gguf")
 
-    def __init__(self, gguf: GGUFFile, *, capacity: int = 4096, kv_k: str = "hilo", weights: WeightBuffer,
-                 sequences: int = 1):
+    def __init__(self, gguf: GGUFFile, *, capacity: int = 4096, kv_k: str = "hilo", prefill: bool = True,
+                 weights: WeightBuffer, sequences: int = 1):
         self.gguf = gguf
         self.overlay = MiniCPM5Overlay(gguf, max_positions=capacity, kv_k=kv_k, weights=weights, sequences=sequences)
         self.DRAFTS = self.overlay.step_slots - 1
         self.cfg = self.overlay.cfg
         self.eos_token_ids = self.cfg.eos_token_ids
-        self.prefill = None
+        self.prefill = MiniCPM5Prefill(self.overlay) if prefill and self.overlay.kp == 2 else None
         self._open()
         self._w_out = gguf.tensor("output_norm.weight").dequantize().reshape(-1)
         gguf.release()
@@ -170,8 +174,8 @@ class MiniCPM5(Model):
                         repeat_penalty=s.get("penalty_repeat", 1.0), repeat_last_n=int(s.get("penalty_last_n", 64)))
 
     def load(self, *, capacity: int, prefill: bool = True, sequences: int = 1) -> NpuMiniCPM5:
-        """(``sequences``: ``NpuMiniCPM5``'s; ``prefill``: none here, prompts run as decode steps)"""
-        return NpuMiniCPM5(self.gguf, capacity=capacity, kv_k=self.kv_k, weights=self.weights, sequences=sequences)
+        return NpuMiniCPM5(self.gguf, capacity=capacity, kv_k=self.kv_k, prefill=prefill, weights=self.weights,
+                           sequences=sequences)
 
 
 __all__ = ["MiniCPM5", "NpuMiniCPM5", "json_arguments"]

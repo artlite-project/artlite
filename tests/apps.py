@@ -298,9 +298,11 @@ def _inkling(path: str, sequences: int = 1) -> AppBuild:
 
 def _minicpm5(path: str) -> AppBuild:
     from models.minicpm5.overlay import MiniCPM5Overlay
+    from models.minicpm5.prefill import MiniCPM5Prefill
 
     ov = MiniCPM5Overlay(GGUFFile(path), max_positions=4096)
-    return _built([ov.op], None, ov)
+    pf = MiniCPM5Prefill(ov)
+    return _built([ov.op, pf.lib], pf, ov)
 
 
 def _sd15(path: str) -> AppBuild:

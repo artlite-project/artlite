@@ -126,6 +126,7 @@ SMOKE = (
     "qwen35/test_prefill.py::test_prefill_slice[9B]", "qwen35/test_gdn_prefill.py::test_gdn_scan[9B-64]",
     "moe/test_mailbox.py::test_steps[35B-A3B]", "moe/test_prefill.py::test_moe_block[35B-A3B-5]",
     "spark/test_overlay.py::test_spark_overlay_steps", "flint/test_decode.py::test_flint_overlay_steps",
+    "minicpm5/test_decode.py::test_minicpm5_overlay_steps",
     "vision/test_ops.py::test_gemm[16-2-640-640-True-bf16]", "vision/test_ops.py::test_conv[16-1-640-640-True]",
     "vision/test_ops.py::test_norm[gnsilu-64-640-2-4]", "vision/test_ops.py::test_attention[16-80-2-2-False-8-False]",
     "vision/test_ops.py::test_gemm_rope", "vision/test_ops.py::test_attention_dense[5-0.83-16-0]",
