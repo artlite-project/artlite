@@ -42,6 +42,10 @@ positions as the K objects come, then per open record its V panels and its ring 
 before o; the next sub-step reads them from DDR. D objects: ``d_len`` bf16 (min(256, head_dim) bytes: every record,
 ring slot and o is a whole number of them).
 
+MiniCPM5's gate (``Attn(ogate=)``) is per value: o = y sigmoid(g) / l with a logit per head and dim, as many as q's
+values. The chain's end takes them on X after the cache's objects, a gate object per slot ([metadata | head][hd] bf16; the
+main core drops it as another core's object), turns them into the gates in place and packs the slot's o (``agate``).
+
 LFM3's gate (``Attn(gate=)``): per head a sigmoid of the q object's gate logit times o, folded into l (l (1 + 2^(-g
 log2 e)), the softmax's exp2). Its operator cores also run the conv layers' step between attention layers (``Attn(conv=)``,
 ``models.lfm.conv``), and their program is code pages (``Attn.pages``, ``page_entries``: the worker's kernels resident
@@ -137,6 +141,10 @@ A_NXSKIP2, A_NASKIP2 = STATES_STATE.words("A_NXSKIP2 A_NASKIP2", at=A_WORDS + 8)
 # ``state``: a kind that extends this one)
 JOB_STATE = STATE.kind("job", exclusive_with=(INK_STATE, STATES_STATE))
 A_NJOB, A_NJX = JOB_STATE.words("A_NJOB A_NJX", at=A_WORDS)
+# (``ogate``) state words past A_WORDS: an attention step's gate objects (abegin: the chain's end's, one per slot), the
+# next one's slot
+OGATE_STATE = STATE.kind("ogate", exclusive_with=(INK_STATE, STATES_STATE, JOB_STATE))
+A_NOG, A_OGS = OGATE_STATE.words("A_NOG A_OGS", at=A_WORDS)
 # (ink) an F_ATT object's words: the layer is a full one (M_AFULL), the relative extent (M_AEXT)
 ATT_INK = XMETA.kind("ink attention", extends=(ATT,))
 M_AFULL, M_AEXT = ATT_INK.words("M_AFULL M_AEXT", at=34)
@@ -230,28 +238,31 @@ class Attn:
     panels per record (2: hi + lo, 1: single), RMS norms of q / k (``qk_norm``: the weight folded into the score
     constant; ``qk_weights``: a weight per dim, Qwen3's, hd fp32 after the q heads of every q object and after [K | V] of
     every raw K / V object, one head dim) and of v (``v_norm``), a sigmoid output gate per head (``gate``: its logits in
-    the q objects, ``goff``; the chain's end emits o = y sigmoid(g) / l), the cache objects of ``a_bytes`` (the A
-    stream's). ``conv``: a second job of the cores between attention layers (LFM3's short convolution,
-    ``models.lfm.conv.ConvJob``: its kernels, its state words past A_WORDS, its workspace over the attention's scratch,
-    its X objects from one with its ``flag``, its outputs on D). ``pages`` (an attribute the operator sets): the cores'
-    code as pages (a program beyond 16 KB: ``PAGES``), the memtile transport's words (``paging.PageSpec``: one core
-    half). ``sinks``: a learned sink per query
-    head (module docstring); ``moe``: the design's MoE layers pass (their combine's objects are skipped whole, not as an
-    input's strips); ``acc``: (moe) the bytes from y on in which the design's main core holds its acc
-    (``AttentionDecodeOperator.ACC_AT``: the workspace is at least that long; what persists over a step lies before y).
+    the q objects, ``goff``; the chain's end emits o = y sigmoid(g) / l) or per value (``ogate``: module docstring), the
+    cache objects of ``a_bytes`` (the A stream's). ``conv``: a second job of the cores between attention layers (LFM3's
+    short convolution, ``models.lfm.conv.ConvJob``: its kernels, its state words past A_WORDS, its workspace over the
+    attention's scratch, its X objects from one with its ``flag``, its outputs on D). ``pages`` (an attribute the operator
+    sets): the cores' code as pages (a program beyond 16 KB: ``PAGES``), the memtile transport's words
+    (``paging.PageSpec``: one core half). ``sinks``: a learned sink per query head (module docstring); ``moe``: the
+    design's MoE layers pass (their combine's objects are skipped whole, not as an input's strips); ``acc``: (moe) the
+    bytes from y on in which the design's main core holds its acc (``AttentionDecodeOperator.ACC_AT``: the workspace is at
+    least that long; what persists over a step lies before y).
     ``states``: the cores of a states design (``decode.design``'s ``states``: they skip its phases' fp32 state objects and
     F_INK steps; ``ink`` implies it). ``block``: every step is a block (a DSpark drafter's): each row sees all of the
     step's positions and the window's (``M_AWIN``) positions before the step's first one, rather than a causal window
-    per row (one head dim)."""
+    per row (one head dim). ``pairs``: P V runs per pair of the sub-step's octets, not once over the octets a column can
+    hold (more than two): the same values, no passes over octets without a slot, no spills. ``wide``: scores of any size
+    (log2 units; without it below 2^14, where bf16's steps reach P's range): the rows' running maxima are fp32
+    (``rise``), for a model that norms neither q nor k (one head dim)."""
 
     def __init__(self, *, hds: tuple[int, ...], rot: tuple[int, ...], chain: int, heads: int, a_bytes: int, kp: int = 2,
                  qk_norm: bool = False, qk_weights: bool = False, v_norm: bool = False, eps: float = 1e-6,
                  gate: bool = False, conv: AttnJob | None = None,
                  sinks: bool = False, moe: bool = False, ink: bool = False, acc: int = 0, states: bool = False,
-                 block: bool = False):
+                 block: bool = False, ogate: bool = False, pairs: bool = False, wide: bool = False):
         assert 1 <= len(hds) <= len(rot) <= 2 and all(hd % 64 == 0 and hd <= 512 for hd in hds), (hds, rot)
         assert all(r % 32 == 0 and r <= hds[min(i, len(hds) - 1)] // 2 for i, r in enumerate(rot)) and kp in (1, 2)
-        assert chain in (1, 2, 4) and (1 <= heads <= 4 or (heads == 8 and max(hds) <= 128)), (chain, heads, hds)
+        assert chain in (1, 2, 4) and (1 <= heads <= 4 or (heads in (8, 16) and max(hds) <= 128)), (chain, heads, hds)
         assert not qk_weights or (qk_norm and not v_norm and len(hds) == 1), "per-dim weights: q / k norms, one head dim"
         assert not gate or (len(hds) == 1 and heads % chain == 0), "gates: one head dim, a chain column's heads alike"
         assert not sinks or (len(hds) == 1 and qk_weights and not gate), "sinks: one head dim, per-dim weights, no gate"
@@ -259,7 +270,12 @@ class Attn:
         assert not ink or (hds == (128,) and rot == (0,) and chain == 1 and heads == 3 and v_norm and not
                            (qk_norm or gate or sinks or conv)), "ink: Inkling's attention (module docstring)"
         assert not block or (len(hds) == 1 and not ink), "block: one head dim, not Inkling's"
-        self.ink, self.states, self.block = ink, states or ink, block
+        assert not ogate or (hds == (128,) and heads % 4 == 0 and not (gate or sinks or states or ink or conv or block)), \
+            "ogate: head dim 128, whole sets of rows per slot"
+        assert not pairs or (len(hds) == 1 and heads > 4), "pairs: one head dim, more than two octets"
+        assert not wide or (len(hds) == 1 and not (sinks or ink)), "wide: one head dim, no sinks (a term beside the scores)"
+        self.ink, self.states, self.block, self.ogate, self.pairs = ink, states or ink, block, ogate, pairs
+        self.wide = wide
         self.hds, self.rot, self.chain, self.heads, self.kp = tuple(hds), tuple(rot), chain, heads, kp
         self.qk_norm, self.v_norm, self.eps, self.a_bytes = qk_norm, v_norm, eps, a_bytes
         self.qk_weights, self.gate, self.conv, self.sinks, self.moe = qk_weights, gate, conv, sinks, moe
@@ -279,8 +295,8 @@ class Attn:
         return self.heads * self.hds[0] + (2 * self.hds[0] if self.qk_weights else 0)
 
     def rows(self, hd: int) -> int:
-        """Query rows a column holds per sub-step (L1): 16 up to head_dim 256, 8 at 512; 32 for 8 query heads per KV head
-        (head_dim 128 at most: a step of 4 slots in one sub-step, its cache read once)."""
+        """Query rows a column holds per sub-step (L1): 16 up to head_dim 256, 8 at 512; 32 for 8 or 16 query heads per KV
+        head (head_dim 128 at most: 4 or 2 slots in one sub-step, its cache read once)."""
         return 32 if self.heads > 4 else (16 if hd <= 256 else 8)
 
     def slots(self, hd: int) -> int:
@@ -335,8 +351,10 @@ class Attn:
 
     @property
     def state_kinds(self) -> tuple[Kind, ...]:
-        """The kinds of the state words past A_WORDS (``STATE``) the cores use: Inkling's, a states design's, or the job's
-        (``AttnJob.state``)."""
+        """The kinds of the state words past A_WORDS (``STATE``) the cores use: Inkling's, a states design's, the job's
+        (``AttnJob.state``), or the gate objects'."""
+        if self.ogate:
+            return (OGATE_STATE,)
         if self.conv is not None:
             assert not self.states, "states: no conv job (both take the words past A_WORDS)"
             return (JOB_STATE, self.conv.state)
@@ -390,8 +408,11 @@ class Attn:
                            CONV=conv is not None, CONV_SRC=conv_src, CONV_FLAG=conv.flag if conv else 0, X=X, PAGED=pg is not None, PG=pg,
                            PAGER=paging.source(p, wake=pg.wake, request=True) if pg is not None else "",
                            CONV_BEGIN=conv.begin_src(p) if conv else "", CONV_TOK=conv.token_src() if conv else "",
-                           NH_POW2=self.heads in (1, 2, 4, 8),
-                           lnh=lambda nh: f"{nh} == 8 ? 3 : ({nh} == 4 ? 2 : 1)" if self.heads == 8 else f"{nh} == 4 ? 2 : 1",
+                           NH_POW2=self.heads in (1, 2, 4, 8, 16), OGATE=self.ogate, PAIRS=self.pairs,
+                           WIDE=self.wide, FLOOR="-1048576.0f" if self.wide else "-8192.0f",
+                           MASKED="-2097152.0f" if self.wide else "-16384.0f",
+                           lnh=lambda nh: {8: f"{nh} == 8 ? 3 : ({nh} == 4 ? 2 : 1)", 16: f"31 - __builtin_clz({nh})"}.get(
+                               self.heads, f"{nh} == 4 ? 2 : 1"),
                            SINKS=self.sinks, MOE=self.moe, HEADS=self.heads, ROWS=max(self.rows(hd) for hd in hds),
                            by_hd=lambda vals: by("hd", vals), by_nd=lambda vals: by("nd", vals, lambda hd: hd // 8),
                            INK=self.ink, INK_QC=INK_QC, INK_EW=INK_EW,
@@ -426,6 +447,7 @@ class Attn:
         k_ink = [Kernel(f"{p}_akvr", "kernel.o", [x_ty, aws_ty, a_ty]), Kernel(f"{p}_aring", "kernel.o", [a_ty, aws_ty, d_ty]),
                  Kernel(f"{p}_aebias", "kernel.o", [x_ty, aws_ty])] if self.ink else []
         k_aemit = Kernel(f"{p}_aemit", "kernel.o", [aws_ty, d_ty])
+        k_agate = [Kernel(f"{p}_agate", "kernel.o", [x_ty, aws_ty])] if self.ogate else []
         conv = self.conv
         k_conv = [Kernel(f"{p}_cobj", "kernel.o", [x_ty, aws_ty]), Kernel(f"{p}_cemit", "kernel.o", [aws_ty, d_ty])] \
             if conv is not None else []
@@ -444,6 +466,7 @@ class Attn:
             tr = rest.pop(0) if j < chain - 1 else None
             cobj, cemit = (rest.pop(10), rest.pop(10)) if conv is not None else (None, None)
             akvr, aring, aebias = (rest.pop(10), rest.pop(10), rest.pop(10)) if self.ink else (None, None, None)
+            agate = rest.pop(10) if self.ogate else None
             abegin, anb, aq, aq0, aqpan, akv, aobj, arec, aend, aemit, ws, pw = rest
             for _ in forever_():
                 x = x_f.acquire(1)
@@ -517,6 +540,11 @@ class Attn:
                         tl.release(1)
                     if tr is not None:
                         tr.release(1)
+                    if agate is not None:
+                        for _ in range_(ws[i_a + A_NOG]):  # (a slot's gate object: its o)
+                            x = x_f.acquire(1)
+                            agate(x, ws)
+                            x_f.release(1)
                     for _ in range_(ws[i_a + A_NE]):  # (o)
                         d = d_f.acquire(1)
                         aemit(ws, d)
@@ -543,7 +571,7 @@ class Attn:
             links = ([toks[c - 1].cons()] if j > 0 else []) + ([toks[c].prod()] if j < chain - 1 else [])
             workers.append(Worker(attn_fn, [s.a_l1[c].cons(depth=a_depth), s.x_l1[c].cons(depth=1), d.prod(), *links,
                                             k_abegin, k_anb, k_aq, k_aq0, k_aqpan, k_akv, k_aobj, k_arec, k_aend, k_aemit,
-                                            *k_conv, *k_ink, aws[c], aws[c - 1] if j > 0 else aws[c],
+                                            *k_conv, *k_ink, *k_agate, aws[c], aws[c - 1] if j > 0 else aws[c],
                                             *(extra or {}).get(c, []), c],
                                   tile=Tile(c, row), stack_size=stack, dynamic_objfifo_lowering=True, while_true=False))
         return workers, d_fifos
@@ -555,12 +583,13 @@ def page_entries(p: str, conv: bool) -> dict[str, tuple[str, ...]]:
     return {"prep": (f"{p}_pgprep",), "main": (f"{p}_pgmain",), **({"conv": (f"{p}_pgconv",)} if conv else {})}
 
 
-def page_calls(p: str, conv: bool, ink: bool = False) -> dict[str, tuple[str, ...]]:
+def page_calls(p: str, conv: bool, ink: bool = False, ogate: bool = False) -> dict[str, tuple[str, ...]]:
     """The resident stubs' calls of the pages' entries (``paging.link``'s ``calls``): the chain's end (aend, aemit) in the
     page the core needs next, the main page's with a conv job, else the next layer's preparation's; ``ink``: the raw
-    ring's kernels in the preparation's, the E objects' in the main page."""
+    ring's kernels in the preparation's, the E objects' in the main page; ``ogate``: the gate objects' in the
+    preparation's (they come after the chain's end)."""
     out = {f"{p}_{k}": (f"{p}_pgprep",) for k in ("aq0", "aq", "aqpan", "akv", *(() if conv else ("aend", "aemit")),
-                                                   *(("akvr", "aring") if ink else ()))}
+                                                   *(("akvr", "aring") if ink else ()), *(("agate",) if ogate else ()))}
     out |= {f"{p}_{k}": (f"{p}_pgmain",) for k in ("aobj", "arec", *(("aend", "aemit") if conv else ()),
                                                     *(("aebias",) if ink else ()))}
     return out | ({f"{p}_{k}": (f"{p}_pgconv",) for k in ("cobj", "cemit")} if conv else {})

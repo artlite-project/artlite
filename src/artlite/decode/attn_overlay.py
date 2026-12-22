@@ -189,6 +189,12 @@ class AttentionOverlay(ModelOverlay):
         return COLS // self.CHAIN
 
     @property
+    def att_objects(self) -> int:
+        """X objects per slot of a layer and KV head in ``att_reg``, each kind SLOTS of them: q, K / V, with a gate per
+        value (``Attn.ogate``) its logits."""
+        return 3 if self.at.ogate else 2
+
+    @property
     def _tok_bytes(self) -> int:
         return len(self.kinds) * SLOTS * XB
 
@@ -334,6 +340,9 @@ class AttentionOverlay(ModelOverlay):
                     act[o:o + 4 * META] = k.view(np.uint8)
                     if w:
                         act[o + 4 * META + 4 * kind.hd:][:w["k"].size] = w["k"]
+                if self.at.ogate:  # (a slot's gate object: another core's for the main core, nothing after it)
+                    assert own, "gate objects: after a layer's own K / V objects"
+                    act[self.att_reg[(L, h)] + (2 * SLOTS + a) * XB:][:4 * META] = 0
 
     # ------------------------------------------------------------------
     # The transaction of a step
@@ -409,8 +418,10 @@ class AttentionOverlay(ModelOverlay):
                 seq.sync()  # (the q and K / V objects in DDR)
             for c in range(COLS):
                 reg = self.att_reg[(L, c // chain)] + a * XB
-                if own:  # (its q objects, then its K / V objects: half objects, the second strip SLOTS XB on)
-                    seq.fill("X", c, dev.address("ACT", reg), 2 * n * XB, (XB // 8, 2 * n, XB // 8, SLOTS * XB // 4))
+                if own:  # (its q objects, then its K / V objects, a chain's end then its gate objects (``Attn.ogate``):
+                    # half objects, the next strip SLOTS XB on)
+                    strips = 3 if self.at.ogate and c % chain == chain - 1 else 2
+                    seq.fill("X", c, dev.address("ACT", reg), strips * n * XB, (XB // 8, 2 * n, XB // 8, SLOTS * XB // 4))
                 else:
                     seq.fill("X", c, dev.address("ACT", reg), n * XB)
             if last:
