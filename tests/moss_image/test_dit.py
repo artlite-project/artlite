@@ -1,9 +1,9 @@
-"""MOSS-Image's DiT on the NPU (models.moss_image.dit): its token layouts and RoPE rows (no NPU); on the NPU with the
-checkpoint's weights, a block's ops one dispatch each against numpy's emulation of the cores' arithmetic (tests/dit's
-references) on the NPU's own inputs: bit for bit where the emulation's order is the cores' (the bf16 C GEMMs with their
-norms and epilogues), within the fp32 sums' last bits where the MMUL sums an fp32 C in its own order, the attention as
-tests/dit/test_qkv.py's; the text refiner against the official one; (slow) a forward against the official bf16
-forward."""
+"""MOSS-Image's DiT on the NPU (models.moss_image.dit): its token layouts, RoPE rows, V^T images and kept modulations
+(no NPU); on the NPU with the checkpoint's weights, a block's ops one dispatch each against numpy's emulation of the
+cores' arithmetic (tests/dit's references) on the NPU's own inputs: bit for bit where the emulation's order is the
+cores' (the bf16 C GEMMs with their norms and epilogues), within the fp32 sums' last bits where the MMUL sums an fp32 C
+in its own order, the attention as tests/dit/test_qkv.py's; the text refiner against the official one; (slow) a forward
+against the official bf16 forward."""
 
 import os
 
@@ -15,9 +15,12 @@ from ml_dtypes import bfloat16
 from artlite.dit import attn as A
 from artlite.dit import design as D
 from artlite.dit import gemm as G
+from artlite.dit.device import DitDevice
 from artlite.hf_model import HfModel
 from artlite.model_config import moss_image_dir
 from artlite.operators import bfp16
+from artlite.overlay import Transactions
+from artlite.vision.images import ImageStore
 from models.moss_image import dit as dit_module
 from models.moss_image.branch import Branch
 from models.moss_image.dit import DIM, FFN, HEADS, K1, KE, OP, VK_MAX, XP, Layout, NpuDit, rope_rows
@@ -27,6 +30,7 @@ from ..common import cached_ref
 from ..dit import attn_ref, test_gemm, test_qkv
 from ..model_files import require
 from ..numerics import rel
+from ..vision.test_images import FakeDevice
 from . import make_goldens, ref
 from .make_goldens import PROMPTS, text_rows
 
@@ -54,6 +58,58 @@ def test_rope_rows() -> None:
     official = ref._RoPE(128, 10000.0)(12, 20, 37, "cpu")[0].to(torch.bfloat16).float().numpy()
     ours = rope_rows(12, 20, 37)
     assert ours.shape == official.shape and np.mean(ours == official) > 0.9999
+
+
+class HostStore(ImageStore):
+    """``DitDevice``'s images and command slots on the host (no design, no pages)."""
+
+    commands = DitDevice.commands
+    attn_commands = DitDevice.attn_commands
+
+
+def test_vt_images() -> None:
+    """Every op of a layout's program addresses V^T where its image still is, the image as large as the op needs: the
+    first block's qkv GEMM on fewer tokens than a later one's (skip-layer guidance skipping block 0), in one range and
+    in several (``VK_MAX``); other layouts add no images."""
+    dit = NpuDit.__new__(NpuDit)
+    dit.depth, dit.npu = 3, HostStore(FakeDevice())
+    dit._cmds, dit._acmds, dit._addr, dit._vprogs, dit._shared, dit._progs = {}, {}, {}, {}, set(), Transactions()
+    w = {k: [0] * 4 for k in ("qkv", "o", "ug", "d1", "d2")}
+
+    def check(lay: Layout, p: str, layers: range) -> int:
+        """The qkv GEMMs of the layout's blocks, after checking their V^T."""
+        b = dit._bufs(lay, p)
+        ops = [op for i in layers for op in dit._block_ops(lay, b, w, layer=i, text=bool(p))]
+        spans = {dit.npu.address(n): dit.npu.span(n)[2] for n in dit.npu.names() if n.startswith(f"{p}vt")}
+        qkv = [(g, kw) for kind, g, kw in ops if kind == "gemm" and g.out == G.Out.QKV]
+        for g, kw in qkv:
+            assert spans.get(kw["vt"], 0) >= g.vt_bytes(kw["vk"])
+        for kind, _, kw in ops:
+            if kind == "attn":
+                assert any(a <= kw["vt"] < a + n for a, n in spans.items())
+        return len(qkv)
+
+    for side, negative, qkvs in ((64, 10, 3), (64, 300, 3), (128, 10, 8), (64, 90, 3)):
+        lay = Layout.make(side, side, [[60], [negative], [60]], [frozenset(), frozenset(), frozenset({0})], dit.depth)
+        assert check(lay, "", range(dit.depth)) == qkvs
+    assert check(Layout.text_layout([60, 10]), "t", range(1)) == 1
+    assert [n for n in dit.npu.names() if "vt" in n] == ["vt0", "vt1", "vt2", "tvt0"]
+
+
+def test_modulations_kept() -> None:
+    """``begin`` keeps the numbers of its run's timesteps alone (~4 MB each) and prepares only those it lacks."""
+    dit = NpuDit.__new__(NpuDit)
+    dit.c, dit._cver, dit._v = np.zeros(1, np.float32), np.zeros(1, np.int64), {}
+    prepared: list[list[float]] = []
+
+    def prepare(ts: list[np.float32]) -> None:
+        prepared.append([float(t) for t in ts])
+        dit._v.update({float(t): () for t in ts})
+
+    dit._prepare = prepare
+    dit.begin([900.0, 500.0])
+    dit.begin([500.0, 100.0])
+    assert prepared == [[900.0, 500.0], [100.0]] and set(dit._v) == {500.0, 100.0}
 
 
 @pytest.fixture(scope="module")

@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import collections
 import hashlib
+import itertools
 import math
 import os
 from collections.abc import Sequence
@@ -391,7 +392,8 @@ class NpuDit:
     def _bufs(self, lay: Layout, p: str = "") -> dict[str, int]:
         """A layout's activations (``p``: the text refiner's prefix): in the device's shared buffer (the VAE decoder's
         tensors use it between runs: ``ImageStore.shared``, ``__call__``'s claim), but for the zeros, asked for at once
-        (a buffer that grows moves them all)."""
+        (a buffer that grows moves them all), and V^T: the k-th qkv GEMM of a block writes image ``vt<k>``, of its own,
+        as large as any block's k-th needs (all taken here, before an op addresses one: an image that grows moves)."""
         T = lay.tokens()
         rbs = DIM // D.PASS * D.OCH * 2
         tail = D.BANDS * 1152
@@ -406,6 +408,13 @@ class NpuDit:
         out = {k: self._buf(names[k], n, shared=True) for k, n in sizes.items()}
         if not p:
             out["zero"] = self._buf("zero", T // 16 * 1152 + tail)
+        vt: list[int] = []  # (V^T's bytes by the GEMM's place in its block)
+        for runs in {((0, lay.M),)} if p else {tuple(lay.runs(i)) for i in range(self.depth)}:
+            gemms = [self.gemms(s1 - s0)["qkv"] for t0, t1 in runs for s0, s1 in lay.segments(t0, t1)]
+            vt = [max(a, b) for a, b in itertools.zip_longest(vt, [g.vt_bytes(g.vt_keys()) for g in gemms],
+                                                              fillvalue=0)]
+        for k, n in enumerate(vt):
+            out[f"vt{k}"] = self._buf(f"{p}vt{k}", n)
         return out
 
     def _cmd(self, g: G.Gemm) -> dict:
@@ -422,14 +431,15 @@ class NpuDit:
     # -- programs
     def _block_ops(self, lay: Layout, b: dict[str, int], w: dict[str, list[int]], *, layer: int = 0,
                    text: bool = False) -> list[tuple]:
-        """Block ``layer``'s ops on the layout's runs (``text``: the refiner's, on all tokens): (kind, GEMM or
-        attention, addresses; the qkv GEMMs' K sums ``ks`` None: the program assigns them)."""
+        """Block ``layer``'s ops on the layout's runs (``text``: the refiner's, on all tokens; ``b``: ``_bufs``'):
+        (kind, GEMM or attention, addresses; the qkv GEMMs' K sums ``ks`` None: the program assigns them)."""
         rbs = DIM // D.PASS * D.OCH * 2
         ops = []
+        k = 0  # (the block's qkv GEMMs so far)
         for t0, t1 in (lay.runs(layer) if not text else [(0, lay.M)]):
             for s0, s1 in lay.segments(t0, t1):
                 g = self.gemms(s1 - s0, text=text)["qkv"]
-                vt = self._buf(("t" if text else "") + f"vt{s0}", g.vt_bytes(g.vt_keys()))
+                vt, k = b[f"vt{k}"], k + 1
                 ops.append(self._op(g, x=b["p1"] + s0 // 16 * XP, w=w["qkv"], y=b["qk"] + s0 // 16 * PQ, vt=vt,
                                     vk=g.vt_keys(), ks=None, st=b["xr"] + s0 // 8 * rbs, st_rbs=rbs, fence=True))
                 for s in lay.seqs:
@@ -580,10 +590,11 @@ class NpuDit:
     # -- the step's numbers
     def begin(self, timesteps: Sequence[float]) -> None:
         """A run's start: K smoothing from c = 0 (each forward then moves c to its keys' mean) and the timesteps'
-        numbers prepared."""
+        numbers prepared; other runs' timesteps given up (~4 MB each)."""
         self.c[:] = 0
         self._cver += 1
         self._run = [float(np.float32(t)) for t in timesteps]
+        self._v = {t: self._v[t] for t in self._run if t in self._v}
         self.prepare(timesteps)
 
     def prepare(self, timesteps: Sequence[float]) -> None:
@@ -629,8 +640,8 @@ class NpuDit:
                 y = G.from_xrows(self.npu.read(name, g.tokens // 8 * g.rbs), g.tokens, g.N)
                 v = y[:n] + y[n:2 * n]
                 (vq if kind == "qkv" else vu)[:, layer, perm[kind]] = v
-        for k, t in enumerate(ts):
-            self._v[float(t)] = (blocks[k], head[k], vq[k], vu[k])
+        for k, t in enumerate(ts):  # (copies: a view would keep the whole batch's arrays)
+            self._v[float(t)] = (blocks[k].copy(), head[k].copy(), vq[k].copy(), vu[k].copy())
 
     def _tslots(self, t: float) -> dict:
         """The header slots of timestep t that depend on it alone (every block's at once; the last two kept)."""

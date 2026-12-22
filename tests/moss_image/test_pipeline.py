@@ -8,6 +8,7 @@ diffusers' postprocessing makes them. A tiny random DiT runs the options (no NPU
 import json
 import os
 import shutil
+import types
 from pathlib import Path
 
 import numpy as np
@@ -16,7 +17,10 @@ import torch
 
 from artlite.model_config import moss_image_dir
 from models import pipeline_class
+from models.moss_image import dit as dit_module
 from models.moss_image import pipeline as P
+from models.moss_image import text_encoder as text_module
+from models.moss_image import vae as vae_module
 from models.moss_image.branch import Branch
 from models.moss_image.pipeline import MossImage, pixels
 from models.moss_image.sampling import Scheduler, euler, guided, noise, skip_active
@@ -158,6 +162,16 @@ def test_refusals(tiny: tuple[MossImage, ref.Memo], options: dict, message: str)
     pipe, _ = tiny
     with pytest.raises(ValueError, match=message):
         pipe.txt2img("p3", **({"negative_prompt": "n2", "width": 32, "height": 32} | options))
+
+
+def test_load_backend_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``load_backend``'s backend checks a request against the NPU's limits (``Backend.check``), which
+    ``check_request`` asks once the networks are loaded."""
+    part = types.SimpleNamespace(npu=None, begin=None, prepare=None, length=None)
+    monkeypatch.setattr(dit_module, "NpuDit", lambda path: part)
+    monkeypatch.setattr(vae_module, "NpuVae", lambda path, npu: part)
+    monkeypatch.setattr(text_module, "TextEncoder", lambda path, weights: part)
+    assert P.load_backend("moss").check is dit_module.check_forward
 
 
 def test_pipeline_class(tmp_path: Path) -> None:
