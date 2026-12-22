@@ -237,7 +237,7 @@ struct XdnaBackend final : KernelBackend {
   //   regmap[2-3]: instruction buffer BO (device address, 64-bit)
   //   regmap[4]:   instruction count (uint32, number of uint32s)
   //   regmap[5..]: data buffer BOs (device address, 64-bit each)
-  void submit_cu(bo& ctrl_code, Buffers data_bufs, size_t instr_bytes, size_t instr_offset) override {
+  void submit_cu(bo& ctrl_code, Buffers data_bufs, size_t instr_bytes) override {
     static constexpr uint32_t kFirmwareOpcode = 3;
     uint32_t payload[kCmdBoSize / sizeof(uint32_t)];
     size_t n = 0;
@@ -248,7 +248,7 @@ struct XdnaBackend final : KernelBackend {
     if (5 + 2 * data_bufs.size() > std::size(payload) - 2)
       throw DispatchError(std::format("{} data buffers do not fit the exec buffer", data_bufs.size()));
     put64(kFirmwareOpcode);
-    put64(ctrl_code.get_paddr() + instr_offset);
+    put64(ctrl_code.get_paddr());
     payload[n++] = static_cast<uint32_t>(instr_bytes / sizeof(uint32_t));
     for (auto& b : data_bufs) put64(b.get().get_paddr());
     submit(ERT_START_CU, {payload, n}, ctrl_code, data_bufs);

@@ -69,7 +69,6 @@ QUEUE_STATUS = {S2MM: (0x1D220, 0x1D224), MM2S: (0x1D228, 0x1D22C)}
 SHIM_LOCK0 = 0x14000  # shim lock n's value at SHIM_LOCK0 + 16 n (16 locks)
 SHIM_BDS = 16
 QUEUE_DEPTH = 4  # tasks a channel queues (behind the one it runs)
-PART_ALIGN = 16  # (words: a transaction's later parts start on a 64-byte line, ``Txn.cut``)
 QUEUE_POLL = (0x780000, 0x700000, 0x600000)  # (status bits a poll waits to read as zero so that all but the newest
 # k = 0, 1, 2 tasks pushed are complete: not running and none queued, none queued, at most one queued)
 CONTROLLER_ID = 15  # the firmware's task-complete-token controller (as aiecc sets it)
@@ -121,8 +120,6 @@ class Txn:
         self._body = array("I")  # (the operations' words)
         self._starts = array("q")  # (each operation's first word in ``_body``)
         self.addrs: list[tuple[int, int]] = []  # (the word index of each shim BD's address low word, the address)
-        self._cuts: list[tuple[int, int, int]] = []  # (``cut``: per later part the operations before it, the previous
-        # part's end word, its header's word)
 
     @property
     def n_ops(self) -> int:
@@ -269,8 +266,8 @@ class Txn:
         self.write32(tile_address(col, row, (MEM_LOCK0 if row == 1 else CORE_LOCK0) + 16 * lock), value)
 
     def take(self, op: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Remove the operations from number ``op`` on (none of an earlier part: ``cut``) and return them for ``put``:
-        their words, each one's first word, their shim BDs' address low words (indices in those words) and addresses."""
+        """Remove the operations from number ``op`` on and return them for ``put``: their words, each one's first word,
+        their shim BDs' address low words (indices in those words) and addresses."""
         at = self._starts[op] if op < self.n_ops else len(self._body)
         words, starts = np.array(self._body[at:], np.uint32), np.array(self._starts[op:], np.int64) - at
         k = next((k for k in range(len(self.addrs), 0, -1) if self.addrs[k - 1][0] < at + 4), 0)
@@ -285,25 +282,10 @@ class Txn:
         self._starts.frombytes((starts + at).tobytes())
         self.addrs.extend(zip((addr_at + at + 4).tolist(), addresses.tolist(), strict=True))
 
-    def cut(self) -> None:
-        """End a part: the operations so far form one transaction, those added next another, with its own header
-        ``PART_ALIGN`` words aligned behind it (``parts``); a dispatch of each part from the one buffer runs them in
-        turn. Nothing may be queued across the cut (a part ends as a transaction does: ``overlay.Sequence.cut``)."""
-        end = self.n_words
-        start = -(-end // PART_ALIGN) * PART_ALIGN
-        self._body.extend([0] * (start - end + 4))
-        self._cuts.append((self.n_ops, end, start))
-
     def words(self) -> np.ndarray:
-        """The transaction with its header; of one cut into parts (``cut``), each part with its header at its index
-        (zeros between the parts)."""
-        out = np.concatenate([np.zeros(4, np.uint32), np.frombuffer(self._body, np.uint32)])
-        heads = [(0, 0), *((at, n) for n, _, at in self._cuts)]  # (header word, first operation)
-        ends = [*(e for _, e, _ in self._cuts), self.n_words]
-        nxt = [*(n for n, _, _ in self._cuts), self.n_ops]
-        for (at, op0), end, op1 in zip(heads, ends, nxt, strict=True):
-            out[at:at + 4] = [*self._header, op1 - op0, 4 * (end - at)]
-        return out
+        """The transaction with its header."""
+        return np.concatenate([np.array([*self._header, self.n_ops, 4 * self.n_words], np.uint32),
+                               np.frombuffer(self._body, np.uint32)])
 
 
 def mem_lock(lock: int, base: int = MEM_OWN) -> int:
@@ -422,10 +404,9 @@ def without_ddr_patches(words: np.ndarray) -> np.ndarray:
 
 
 def op_offsets(body: np.ndarray) -> list[tuple[int, int]]:
-    """(word offset, opcode) of each operation of a transaction body (its words after the header; of a transaction in
-    parts, one part's: ``op_words``); the one parser of the operations' lengths (``decode``, ``verify`` and the
-    control-program tools walk it). A ValueError names an unknown opcode, an operation of length 0 or a body that ends
-    inside an operation."""
+    """(word offset, opcode) of each operation of a transaction body (its words after the header); the one parser of
+    the operations' lengths (``decode``, ``verify`` and the control-program tools walk it). A ValueError names an
+    unknown opcode, an operation of length 0 or a body that ends inside an operation."""
     m = memoryview(np.ascontiguousarray(body, np.uint32)).cast("B").cast("I")
     out, p = [], 0
     while p < len(m):
@@ -447,38 +428,10 @@ def op_offsets(body: np.ndarray) -> list[tuple[int, int]]:
     return out
 
 
-def parts(words: np.ndarray) -> list[tuple[int, int]]:
-    """(first word, words) of each part of a transaction (``Txn.cut``: each part's header gives its length, the next
-    part starts on the next ``PART_ALIGN`` words); one part, the whole, for a transaction never cut."""
-    w = np.asarray(words, np.uint32)
-    out, at = [], 0
-    while at < w.size:
-        n = int(w[at + 3]) // 4
-        if n < 4 or at + n > w.size:
-            raise ValueError(f"transaction header at word {at}: {4 * n} bytes, {4 * (w.size - at)} left in the buffer")
-        out.append((at, n))
-        at = -(-(at + n) // PART_ALIGN) * PART_ALIGN
-    return out
-
-
-def op_words(words: np.ndarray) -> list[tuple[int, int]]:
-    """(word index in ``words``, opcode) of each operation of a transaction (header included), in the order the array
-    runs them: a transaction in parts (``parts``) has each part's operations behind the part's own header."""
-    w = np.ascontiguousarray(words, np.uint32)
-    return [(at + 4 + p, op) for at, n in parts(w) for p, op in op_offsets(w[at + 4:at + n])]
-
-
 def decode(words: np.ndarray) -> list[tuple[str, dict[str, int]]]:
     """The operations of a transaction (``insts.bin`` words), for inspection and tests: (name, fields) each; the
-    operations without fields of interest (no-ops, PDI loads) by name only, the others as ``op<opcode>``. A transaction
-    in parts (``parts``): their operations in turn."""
+    operations without fields of interest (no-ops, PDI loads) by name only, the others as ``op<opcode>``."""
     w = np.asarray(words, np.uint32)
-    try:
-        ps = parts(w)
-    except (ValueError, IndexError):
-        ps = []
-    if len(ps) > 1:
-        return [op for at, n in ps for op in decode(w[at:at + n])]
     n_ops, size = int(w[2]), int(w[3])
     if size != 4 * w.size:
         raise ValueError(f"transaction header: {size} bytes, {4 * w.size} in the buffer")
@@ -524,12 +477,8 @@ def no_op_note(health: Mapping[str, int] | None, n_ops: int) -> str:
 def hang_note(words: np.ndarray, health: Mapping[str, int] | None, *, what: str) -> str:
     """A DispatchError note for ``what`` ran as the transaction ``words``: its size and the operations around the one
     the firmware reports, the last sync at or before it (a hang usually sits at a wait) with its tile and channel.
-    Never raises: a transaction ``decode`` cannot read gets a plain note. A transaction in parts (``parts``): a note
-    per part (the dispatch of any may have failed)."""
+    Never raises: a transaction ``decode`` cannot read gets a plain note."""
     try:
-        if len(ps := parts(words)) > 1:
-            return "; ".join(hang_note(words[at:at + n], health, what=f"{what}, part {k} of {len(ps)}")
-                             for k, (at, n) in enumerate(ps))
         ops = decode(words)
     except (ValueError, IndexError):
         return f"{what}: {np.asarray(words).size} words, not decodable as a transaction"
@@ -585,10 +534,6 @@ def verify(words: np.ndarray, *, queues: bool = True) -> None:
       waits the words do not show (``vision.seq``: the handover locks retire its tasks) verifies with ``queues=False``.
     """
     w = np.ascontiguousarray(words, np.uint32)
-    if len(ps := parts(w)) > 1:  # (each part as a transaction of its own: nothing is queued across a cut)
-        for at, n in ps:
-            verify(w[at:at + n], queues=queues)
-        return
     ops = op_offsets(w[4:])
     body = w[4:].tolist()
     problems: list[str] = []

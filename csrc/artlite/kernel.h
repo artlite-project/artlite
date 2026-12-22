@@ -62,7 +62,7 @@ class Kernel {
   // Asynchronous dispatch of a transaction: submit the command and return immediately (its submit time is the one
   // dispatch_wait's spin counts from); instr_bytes as dispatch's.
   void dispatch_async(shim_xdna::bo& ctrl_code, std::span<const std::reference_wrapper<shim_xdna::bo>> data_bufs,
-                      size_t instr_bytes, size_t instr_offset);
+                      size_t instr_bytes);
 
   // Wait until at most `keep` dispatches are pending (the last ones submitted: they run on after the wait, in order);
   // throws DispatchError if one that ended failed (the first failure). spin_after_us >= 0: first sleep until that long

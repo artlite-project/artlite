@@ -16,11 +16,11 @@ namespace {
 
 HangProbe g_hang_probe;  // (set once at import, before any dispatch)
 
-/// The length of the control code at `offset` of a BO: `bytes`, 0 the rest of the BO.
-size_t code_bytes(bo& code, size_t bytes, size_t offset = 0) {
-  if (offset % sizeof(uint32_t) || offset > code.size() || bytes > code.size() - offset)
-    throw DispatchError(std::format("{} bytes of control code at {} in a BO of {}", bytes, offset, code.size()));
-  return bytes ? bytes : code.size() - offset;
+/// The length of a BO's control code: `bytes`, 0 the whole BO.
+size_t code_bytes(bo& code, size_t bytes) {
+  if (bytes > code.size())
+    throw DispatchError(std::format("{} bytes of control code in a BO of {}", bytes, code.size()));
+  return bytes ? bytes : code.size();
 }
 
 }  // namespace
@@ -32,7 +32,7 @@ Kernel::Kernel(Kernel&&) noexcept = default;
 Kernel& Kernel::operator=(Kernel&&) noexcept = default;
 
 void Kernel::dispatch(bo& ctrl_code, Buffers data_bufs, int64_t spin_after_us, int spin_cpu, size_t instr_bytes) {
-  dispatch_async(ctrl_code, data_bufs, instr_bytes, 0);
+  dispatch_async(ctrl_code, data_bufs, instr_bytes);
   dispatch_wait(spin_after_us, spin_cpu, 0);
 }
 
@@ -45,8 +45,8 @@ void Kernel::dispatch_elf_async(bo& instr_bo, Buffers data_bufs, size_t instr_by
   backend_->submit_elf(instr_bo, data_bufs, code_bytes(instr_bo, instr_bytes));
 }
 
-void Kernel::dispatch_async(bo& ctrl_code, Buffers data_bufs, size_t instr_bytes, size_t instr_offset) {
-  backend_->submit_cu(ctrl_code, data_bufs, code_bytes(ctrl_code, instr_bytes, instr_offset), instr_offset);
+void Kernel::dispatch_async(bo& ctrl_code, Buffers data_bufs, size_t instr_bytes) {
+  backend_->submit_cu(ctrl_code, data_bufs, code_bytes(ctrl_code, instr_bytes));
 }
 
 void Kernel::dispatch_wait(int64_t spin_after_us, int spin_cpu, size_t keep) {

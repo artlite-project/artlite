@@ -58,7 +58,7 @@ struct XrtBackend final : KernelBackend {
   // every turn of the contexts (its decode steps and its drafter's: Qwen3.8 27B with its DFlash2 drafter and a KV cache
   // of 4.6 GB, 131072 positions, on Krackan Point: steps of ~365 ms, 264 once each context listed the other's large
   // buffers; a drafter's context of 5 buffers listed only its own).
-  void submit(bo& ctrl_code, Buffers data_bufs, size_t instr_bytes, size_t instr_offset, bool resolved) {
+  void submit(bo& ctrl_code, Buffers data_bufs, size_t instr_bytes, bool resolved) {
     const bool patched = !resolved && ctrl_code.ddr_patched();
     const bool regions = !patched || data_bufs.size() > kMaxBuffers;
     if (regions && patched)
@@ -98,8 +98,7 @@ struct XrtBackend final : KernelBackend {
         idle.erase(same);
       }
       run.set_arg(kArgOpcode, kFirmwareOpcode);
-      run.set_arg(kArgInstr, instr_offset ? ctrl_code.xrt_part(ctx, kArgInstr, instr_offset)
-                                          : ctrl_code.xrt_for(ctx, kArgInstr));
+      run.set_arg(kArgInstr, ctrl_code.xrt_for(ctx, kArgInstr));
       run.set_arg(kArgWords, static_cast<uint32_t>(instr_bytes / sizeof(uint32_t)));
       for (size_t i = 0; i < args.size(); i++) run.set_arg(kArgFirstBuffer + static_cast<unsigned>(i), *args[i]);
       turn::enter();  // (turn.h: held until the run is retired)
@@ -120,10 +119,10 @@ struct XrtBackend final : KernelBackend {
 
   // A full ELF's control program: a transaction with every address resolved (BDs, PDI loads, scratchpad). Its
   // instruction buffers (PDIs, scratchpad) are the context's.
-  void submit_elf(bo& instr, Buffers bufs, size_t instr_bytes) override { submit(instr, bufs, instr_bytes, 0, true); }
+  void submit_elf(bo& instr, Buffers bufs, size_t instr_bytes) override { submit(instr, bufs, instr_bytes, true); }
 
-  void submit_cu(bo& ctrl_code, Buffers data_bufs, size_t instr_bytes, size_t instr_offset) override {
-    submit(ctrl_code, data_bufs, instr_bytes, instr_offset, false);
+  void submit_cu(bo& ctrl_code, Buffers data_bufs, size_t instr_bytes) override {
+    submit(ctrl_code, data_bufs, instr_bytes, false);
   }
 
   // XRT's account of a failed run (on a timeout: the firmware's report), as its exception says it.

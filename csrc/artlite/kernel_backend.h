@@ -28,9 +28,9 @@ struct KernelBackend {
   /// Waits for the pending commands.
   virtual ~KernelBackend() = default;
 
-  /// Submit a transaction / a full ELF's control program: instr_bytes of `code` (at instr_offset), a range inside it.
+  /// Submit a transaction / a full ELF's control program: the first instr_bytes of `code`, at most its size.
   /// The NPU's turn (turn.h) is held from the submit until the command is retired.
-  virtual void submit_cu(shim_xdna::bo& code, Buffers data_bufs, size_t instr_bytes, size_t instr_offset) = 0;
+  virtual void submit_cu(shim_xdna::bo& code, Buffers data_bufs, size_t instr_bytes) = 0;
   virtual void submit_elf(shim_xdna::bo& code, Buffers data_bufs, size_t instr_bytes) = 0;
   /// Wait until at most `keep` commands are pending (the last submitted ones), retiring the others; throws the first
   /// failure.

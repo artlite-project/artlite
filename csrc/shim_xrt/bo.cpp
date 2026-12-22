@@ -177,7 +177,6 @@ bo::bo(device& dev, size_t size, std::shared_ptr<region> r, size_t offset)
       m_region(std::move(r)), m_offset(offset) {}
 
 bo::~bo() {
-  m_parts.clear();
   m_sub.reset();
   m_xrt.reset();
   m_hold.reset();
@@ -258,16 +257,7 @@ xrt::bo& bo::xrt_for(const hw_ctx& ctx, unsigned arg) {
   return *m_xrt;
 }
 
-xrt::bo& bo::xrt_part(const hw_ctx& ctx, unsigned arg, size_t offset) {
-  xrt::bo& whole = xrt_for(ctx, arg);
-  std::lock_guard guard(m_lock);
-  auto& part = m_parts[offset];
-  if (!part) part = std::make_unique<xrt::bo>(whole, whole.size() - offset, offset);
-  return *part;
-}
-
 void bo::place(const hw_ctx& ctx, uint32_t group, bool reclaim) {
-  m_parts.clear();
   m_xrt.reset();
   m_hold.reset();
   for (;;) {

@@ -223,23 +223,6 @@ def test_decode() -> None:
             txn.op_offsets(np.array(bad, np.uint32))
 
 
-def test_parts() -> None:
-    """A transaction cut into parts (``Txn.cut``): each part with its own header (``parts``), on a line of its own;
-    ``op_words`` and ``decode`` read the parts' operations in turn (a single walk would read a header as an
-    operation)."""
-    t = txn.Txn()
-    t.write32(0x100, 7)
-    t.write32(0x104, 8)
-    t.cut()
-    t.write32(0x108, 9)
-    words = t.words()
-    ps = txn.parts(words)
-    assert len(ps) == 2 and ps[1][0] % txn.PART_ALIGN == 0 and [int(words[at + 2]) for at, _ in ps] == [2, 1]
-    assert [(op, int(words[p + 4])) for p, op in txn.op_words(words)] == [(txn.OP_WRITE, v) for v in (7, 8, 9)]
-    assert [f["value"] for _, f in txn.decode(words)] == [7, 8, 9]
-    assert txn.op_words(t.words()[:ps[0][1]]) == txn.op_words(words)[:2]  # (the first part alone: its header's)
-
-
 def test_hang_notes() -> None:
     """A DispatchError note names the operations around the reported one and the last sync; the firmware's sentinel,
     an index past the end, and a transaction that does not decode give plain notes; the note never raises."""
@@ -286,7 +269,7 @@ def _transaction_words(n: int) -> np.ndarray:
 def _fake_transaction(words: np.ndarray) -> object:
     """A Transaction with a stand-in instruction buffer (none: released, ``_staged`` copies its words into the device's
     stream buffer): its words, no spin."""
-    return types.SimpleNamespace(buffer=object(), words=words, durations=[], spin_after_us=lambda: -1, parts=())
+    return types.SimpleNamespace(buffer=object(), words=words, durations=[], spin_after_us=lambda: -1)
 
 
 def _hang(idx: int) -> _native.DispatchError:
