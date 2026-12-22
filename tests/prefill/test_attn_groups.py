@@ -1,6 +1,7 @@
 """``GroupAttnOperator`` and ``PrepOperator`` with four columns per KV head and a gate per value (artlite/prefill/attn/:
-MiniCPM5's shapes) on the NPU, on random operands, against their fp64 models: the attention on a cache the host filled
-(its Q units and gates as operands), the prep's Q units, gates and K / V records. Both also in a library as
+MiniCPM5's shapes, K hi + lo and single) on the NPU, on random operands, against their fp64 models: the attention on a
+cache the host filled (its Q units and gates as operands), the prep's Q units, gates and K / V records. Both also in a
+library as
 ``prefill.flash_moe`` builds them (``t_param``, the attention ``periodic``: sizes of T on one device, a second part
 directly after the first), bit for bit as the standalone operators; on the host, that sizes of T share a device and
 which shapes are refused."""
@@ -21,13 +22,15 @@ from artlite.prefill.gemm import Layout
 from ..decode import kv_ref
 from ..numerics import rel, to_panels
 
-SHAPE = PA.Shape(hd=128, qh=4, kp=2, a_bytes=9216, per=4, gp=1)
+SHAPES = {k: PA.Shape(hd=128, qh=4, kp=kp, a_bytes=9216, per=4, gp=1) for k, kp in (("hilo", 2), ("single", 1))}
+SHAPE = SHAPES["hilo"]  # (its score constant, its V: both shapes')
 HD, HEADS, KVH = 128, 32, 2  # (query heads of both KV heads: 16 each, 4 a column)
 LAYOUT = Layout(1152, {"q": 0, "g": 512, "k": 1024, "v": 1088})  # (a column's: its 32 dims of a KV head's K and V)
 # (kind of scores, T, p0, bound on the output's error; the exact output rounded to bfp16: ~7.1e-3)
 CASES = [("rand", 256, 0, 1.3e-2), ("rand", 256, 512, 1.3e-2), ("rand", 64, 7936, 1.35e-2),
          ("rand16", 256, 512, 8.5e-3), ("bos", 256, 512, 8.5e-3), ("neg", 256, 512, 8.5e-3),
          ("ramp", 256, 512, 1.2e-2)]
+both_k = pytest.mark.parametrize("k", list(SHAPES))
 
 
 def _operands(kind: str, T: int, p0: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -107,20 +110,20 @@ def _from_qs(qs: np.ndarray, T: int) -> np.ndarray:
     return v.transpose(2, 0, 4, 7, 1, 3, 5, 6, 8).reshape(2, T, HEADS, HD)
 
 
-def _attn(T: int, cap: int, **options: object) -> PA.GroupAttnOperator:
-    return PA.GroupAttnOperator(T=T, shape=SHAPE, kv_bytes=cap // 64 * SHAPE.group, **options)
+def _attn(k: str, T: int, cap: int, **options: object) -> PA.GroupAttnOperator:
+    return PA.GroupAttnOperator(T=T, shape=SHAPES[k], kv_bytes=cap // 64 * SHAPES[k].group, **options)
 
 
-def _prep(T: int, cap: int, **options: object) -> PA.PrepOperator:
-    return PA.PrepOperator(T=T, shape=SHAPE, layout=LAYOUT, kv_bytes=cap // 64 * SHAPE.group, cs_positions=cap,
+def _prep(k: str, T: int, cap: int, **options: object) -> PA.PrepOperator:
+    return PA.PrepOperator(T=T, shape=SHAPES[k], layout=LAYOUT, kv_bytes=cap // 64 * SHAPES[k].group, cs_positions=cap,
                            **options)
 
 
-def _cache(k: np.ndarray, v: np.ndarray, cap: int) -> np.ndarray:
-    """The KV argument's bytes (2, cap / 64 groups, 3, 9216) holding k, v (whole groups), zeros behind them."""
-    kv = np.zeros((KVH, cap // 64, SHAPE.objects, SHAPE.a_bytes), np.uint8)
+def _cache(s: PA.Shape, k: np.ndarray, v: np.ndarray, cap: int) -> np.ndarray:
+    """The KV argument's bytes (2, cap / 64 groups, kp + 1, 9216) holding k, v (whole groups), zeros behind them."""
+    kv = np.zeros((KVH, cap // 64, s.objects, s.a_bytes), np.uint8)
     for h in range(KVH):
-        kv[h, :len(k) // 64] = kv_ref.kv_groups(k[:, h], v[:, h], SHAPE.a_bytes, 2)
+        kv[h, :len(k) // 64] = kv_ref.kv_groups(k[:, h], v[:, h], s.a_bytes, s.kp)
     return kv
 
 
@@ -140,13 +143,14 @@ def _attn_fused(op: PA.GroupAttnOperator) -> FusedOperator:
                          runlist=[(op, "QS", "KV", "A")]).compile()
 
 
+@both_k
 @pytest.mark.parametrize(("kind", "T", "p0", "bound"), CASES, ids=[f"{a}-T{b}-p{c}" for a, b, c, _ in CASES])
-def test_attn(kind: str, T: int, p0: int, bound: float) -> None:
+def test_attn(kind: str, T: int, p0: int, bound: float, k: str) -> None:
     cap = max(1024, p0 + T)
-    op = _attn(T, cap)
+    op = _attn(k, T, cap)
     fused = _attn_fused(op)
-    q, g, k, v = _operands(kind, T, p0)
-    kv = _cache(k, v, cap)
+    q, g, K, V = _operands(kind, T, p0)
+    kv = _cache(SHAPES[k], K, V, cap)
     A = _attend(fused, op, p0, qs=_qs(q, g), kv=kv)
     K, V = (np.stack(x, 1) for x in zip(*(KV.kv_from_groups(kv[h, :(p0 + T) // 64], HD) for h in range(KVH))))
     want = attention_ref(bfp16.values(q), bfp16.values(g), K, V, p0=p0)
@@ -158,32 +162,33 @@ def test_attn(kind: str, T: int, p0: int, bound: float) -> None:
     assert err < bound and rows.max() < 0.1, (err, rows.max())
 
 
+@both_k
 @pytest.mark.parametrize(("T", "p0"), [(64, 0), (64, 448), (256, 0), (256, 512)])
-def test_prep(T: int, p0: int) -> None:
+def test_prep(T: int, p0: int, k: str) -> None:
     cap = 1024
-    op = _prep(T, cap)
+    op = _prep(k, T, cap)
     fused = FusedOperator(name="t_group_prep", input_args=["G", "CS"], output_args=["QS"],
                           runlist=[(op, "G", "CS", "QS", "KV")]).compile()  # (KV: scratch, flushed with the inputs)
     G = (np.random.default_rng(T + p0).standard_normal((T, LAYOUT.N), np.float32) * 2).astype(bfloat16)
     cs = PA.cs_table(5e6 ** (-np.arange(0, HD, 2) / HD), cap)
     fused.get_buffer("G")[:] = G.reshape(-1)
     fused.get_buffer("CS").view(np.uint8)[:] = cs.view(np.uint8).reshape(-1)
-    kv = fused.get_buffer("KV").view(np.uint8)[:KVH * op.kv_bytes].reshape(KVH, cap // 64, SHAPE.objects, SHAPE.a_bytes)
+    kv = fused.get_buffer("KV").view(np.uint8)[:KVH * op.kv_bytes].reshape(KVH, cap // 64, op.shape.objects, 9216)
     kv[:] = 0
     fused.sync_inputs()
     fused.set_params(op.params(p0))
     fused()
     fused.sync_outputs()
     fused.sync_scratch_from_device()
-    q, g, k, v = prep_ref(G.astype(np.float32), cs[p0:p0 + T])
+    q, g, k_, v = prep_ref(G.astype(np.float32), cs[p0:p0 + T])
     got_q, got_g = _from_qs(np.ascontiguousarray(fused.get_buffer("QS").view(np.uint8)[:2 * op.n_qs]), T)
     errs = {"Q": rel(got_q, q), "gates": rel(got_g, g)}
     n = (p0 + T) // 64
     for h in range(KVH):
         K, V = KV.kv_from_groups(kv[h, :n], HD)
-        errs[f"K{h}"], errs[f"V{h}"] = rel(K[p0:], k[:, h]), rel(V[p0:], v[:, h])
+        errs[f"K{h}"], errs[f"V{h}"] = rel(K[p0:], k_[:, h]), rel(V[p0:], v[:, h])
     print(f"T {T} p0 {p0}: " + ", ".join(f"{a} {b:.2e}" for a, b in errs.items()))
-    bounds = {"Q": 8e-3, "gates": 6.5e-3, "K": 1e-4, "V": 9e-3}
+    bounds = {"Q": 8e-3, "gates": 6.5e-3, "K": 1e-4 if k == "hilo" else 8e-3, "V": 9e-3}
     assert all(e < bounds[a.rstrip("01")] for a, e in errs.items()), errs
     assert not kv[:, :p0 // 64].any() and not kv[:, n:].any(), "records outside the chunk's groups"
 
@@ -206,18 +211,19 @@ def _at(name: str, start: int, nbytes: int) -> str:
     return f"{name}[{start}:{start + nbytes}]"
 
 
-def test_library_attn() -> None:
+@both_k
+def test_library_attn(k: str) -> None:
     """A chunk of 128 tokens, then one of 512 in two parts of 256, on one library's designs."""
     cap, p0, t = 1024, 192, "pa_t"
-    small = _attn(128, cap, t_param=t, periodic=True)
-    parts = [_attn(256, cap, part=j, t_param=t, periodic=True) for j in range(2)]
+    small = _attn(k, 128, cap, t_param=t, periodic=True)
+    parts = [_attn(k, 256, cap, part=j, t_param=t, periodic=True) for j in range(2)]
     lib = Library("t_group_attn_lib", [small, *parts]).compile().load()
     for ops in ([small], parts):
         T = ops[0].T
-        alone = _attn(T, cap)
+        alone = _attn(k, T, cap)
         fused = _attn_fused(alone)
-        q, g, k, v = _operands("rand16", len(ops) * T, p0)
-        qs, kv = _qs(q, g), _cache(k, v, cap)
+        q, g, K, V = _operands("rand16", len(ops) * T, p0)
+        qs, kv = _qs(q, g), _cache(SHAPES[k], K, V, cap)
         nq, na = 2 * alone.n_qs, 2 * alone.n_a
         out = _program(lib, [(op, _at("QS", j * nq, nq), "KV", _at("A", j * na, na)) for j, op in enumerate(ops)],
                        {"QS": qs, "KV": kv, "A": np.zeros(len(ops) * na, np.uint8)},
@@ -231,7 +237,7 @@ def test_library_attn() -> None:
 def test_library_prep() -> None:
     """Two blocks of 64 tokens in one program, then one of 256, on one library's design."""
     cap, p0 = 1024, 192
-    ops = {T: _prep(T, cap, t_param="pp_t") for T in (64, 256)}
+    ops = {T: _prep("single", T, cap, t_param="pp_t") for T in (64, 256)}
     lib = Library("t_group_prep_lib", list(ops.values())).compile().load()
     cs = PA.cs_table(5e6 ** (-np.arange(0, HD, 2) / HD), cap).view(np.uint8)
     rb_g, rb_cs, pitch = 2 * LAYOUT.N, 4 * HD, ops[64].kv_bytes  # (bytes per token; per KV head)
@@ -243,9 +249,9 @@ def test_library_prep() -> None:
                 "KV": np.zeros(KVH * pitch, np.uint8)}
         out = _program(lib, [(op, _at("G", b * T * rb_g, T * rb_g), f"CS[{b * T * rb_cs}:{cs.size}]",
                               _at("QS", b * T * rb_qs, T * rb_qs),
-                              heads_ref("KV", b * T // 64 * SHAPE.group, heads=KVH, pitch=pitch))
+                              heads_ref("KV", b * T // 64 * op.shape.group, heads=KVH, pitch=pitch))
                              for b in range(blocks)], bufs, op.params(p0) | op.item_params())
-        alone = _prep(T, cap)
+        alone = _prep("single", T, cap)
         fused = FusedOperator(name="t_group_prep", input_args=["G", "CS"], output_args=["QS"],
                               runlist=[(alone, "G", "CS", "QS", "KV")]).compile()
         fused.get_buffer("CS").view(np.uint8)[:] = cs.reshape(-1)
@@ -263,26 +269,27 @@ def test_library_prep() -> None:
         assert np.array_equal(out["KV"], kv), T
 
 
-def test_shared_devices() -> None:
+@both_k
+def test_shared_devices(k: str) -> None:
     """With ``t_param``, the sizes of T share one device (the designs differ in their runtime sequences alone)."""
-    for ops in ([_attn(T, 4096, t_param="pa_t", periodic=True) for T in (64, 256, 2048)],
-                [_attn(T, 4096, part=1, t_param="pa_t", periodic=True) for T in (256, 2048)],
-                [_prep(T, 4096, t_param="pp_t") for T in (64, 256, 1024)]):
+    for ops in ([_attn(k, T, 4096, t_param="pa_t", periodic=True) for T in (64, 256, 2048)],
+                [_attn(k, T, 4096, part=1, t_param="pa_t", periodic=True) for T in (256, 2048)],
+                [_prep(k, T, 4096, t_param="pp_t") for T in (64, 256, 1024)]):
         assert len({without_sequences(op.mlir_text()) for op in ops}) == 1, ops[0]._ctor
 
 
 def test_refused_shapes() -> None:
     for T in (96, 2112):  # (not whole cache groups; more than 64 passes)
         with pytest.raises(AssertionError):
-            _attn(T, 4096)
-    for change in ({"per": 2}, {"kp": 1}, {"gp": 0, "gate": True}):
+            _attn("hilo", T, 4096)
+    for change in ({"per": 2}, {"qp": 2}, {"gp": 0, "gate": True}):
         shape = PA.Shape(**{"hd": 128, "qh": 4, "kp": 2, "a_bytes": 9216, "per": 4, "gp": 1} | change)
         with pytest.raises(AssertionError):
             PA.GroupAttnOperator(T=64, shape=shape, kv_bytes=64 * SHAPE.group)
     with pytest.raises(AssertionError):
-        _attn(64, 4096).params(32)  # (not a group's start)
+        _attn("hilo", 64, 4096).params(32)  # (not a group's start)
     with pytest.raises(AssertionError):
-        _prep(96, 4096)
+        _prep("hilo", 96, 4096)
     with pytest.raises(AssertionError):
         PA.PrepOperator(T=64, shape=PA.Shape(hd=128, qh=2, kp=2, a_bytes=9216, per=4, gp=1), layout=LAYOUT,
                         kv_bytes=64 * SHAPE.group, cs_positions=4096)  # (a gate per value: 4 heads a column)

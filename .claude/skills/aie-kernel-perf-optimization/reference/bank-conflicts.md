@@ -20,6 +20,9 @@ annotations drive.
 - The `__aie_dm_resource_a/b/c/d` qualifiers do not move anything. They tell the scheduler which accesses may share a
   cycle and bind loads to slots (aie-kernel-loops `machine-model.md` "Load-slot binding"). A wrong qualifier costs schedule quality, not
   correctness; the buffers' actual addresses decide the conflicts.
+- The schedulers keep loads of one bank apart, not a store from a load. Only the first strategy that the post-pipeliner
+  tries at an II also counts stores (un-annotated ones as every bank), and it fails where a loop is tight: then stores
+  land anywhere, whatever their annotation. Count the bundles of the loop that load and store one region in the assembly.
 - Causes, most expensive first: two streamed loads from the same region in one bundle; read-modify-write of an L1
   accumulator buffer, or spills / reloads (in the stack's region), next to streamed loads; gathers whose table copies
   share a region; DMA writes into a region the loop streams from; occasional loads and stores against a stream.
@@ -138,6 +141,13 @@ Tools:
 - **Move a stream to the other load port when accumulator loads fill one**: the fp32-C MAC's 16 C loads can only use
   slot A; with A's pops on slot A too it is bound at 34 there, with both panel streams on slot B
   (`BInR<aie_dm_resource::b>`) the ports carry 16 and 36 and the loop schedules 1-8 cycles shorter (SD 1.5's UNet -7%).
+- **The DMAs' region apart from the loops'** (the group attention, `prefill/attn/groups.py` `l1_layout`): two streams of
+  two objects each, a group's K in the first ones and its V in the second ones. With a region per stream each loop read
+  the object beside the one the DMA was filling (a channel writes 32 B every 4 cycles: a quarter of the loads waited).
+  With both streams' first objects in one region and their second ones in another, the V arrive while the K are read and
+  the next K during P V. Its o tile (16 KB, loaded and stored by the P V loop) is one buffer across a region boundary,
+  each half walked by a pointer pair of its own, so that the loop's stores of one half meet loads of the other: memory
+  stalls 173 -> 50 cycles a group, 2070 -> 1990 in all.
 - **Two cores reading one block** (a neighbour's slot read directly: the DiT attention's partners) stall each other
   when they read it in the same cycles: its region serves one access a cycle. Keep them apart by the hand-over: the
   owner releases the block after its own first pass over it, and starts the next block only after the reader has given

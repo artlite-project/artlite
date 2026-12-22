@@ -1,25 +1,27 @@
 """``GroupAttnOperator``: the causal attention of a chunk of a model with two KV heads (``Shape.per`` 4: a KV head's 16
-query heads on four columns), hi + lo K and 128 dims a head, a cache group at a time.
+query heads on four columns) and 128 dims a head, a cache group at a time.
 
 Four row blocks (the column's 4 query heads, a token group of 8 queries each) stay on a core through a pass of 32
 queries; every pass streams the cache groups from position 0 up to the pass's, 64 keys each. A KV head's groups come on
-two streams, each broadcast to its 16 cores (a core's two input channels): a group's 27,648 B are six blocks [K0 K1 K2
-K3 V0 V1] of 4608 B (a K block two records' hi and lo planes, a V block four records), the even ones on stream A, the
-odd ones on stream B, so both carry the same bytes (K alone on one stream would bound a group by its 18,432 B). The
-pass's Q units go ahead of its groups and its output gates behind them, split over the two streams as well. One memtile
-walk serves every block: [plane or record or head 4][d-block 16] -> [d-block pair 8][4][d-block 2].
+two streams, each broadcast to its 16 cores (a core's two input channels): a group is blocks (L1 objects) of 4608 B, the
+even ones on stream A, the odd ones on stream B, so both carry the same bytes (K alone on one stream would bound a group
+by its bytes). With hi + lo K (``Shape.kp`` 2) they are [K0 K1 K2 K3 V0 V1], a K block two records' hi and lo planes, a
+V block four records; with single K [K0 K1 V0 V1], a K block four records too. The pass's Q units go ahead of its groups
+and its output gates behind them, split over the two streams as well. One memtile walk serves every block: [plane or
+record or head 4][d-block 16] -> [d-block pair 8][4][d-block 2].
 
 Per group (``groups.cc.jinja``; cycles: the loops' schedules):
 
-- four times the scores of a K object (340 cycles for 4 x 8 queries x 16 keys): four accumulator chains from the rows'
-  bias on, whose epilogue stores the softmax's terms, v = bf16(A) and g = A - v + h, where the vector slot is idle;
-- P = 2^(v - 144) (g^2 + s^2) of the group's 32 tiles as bfp16 panels (166 cycles): 2^f of f = A - v in [-1/2, 1/2] is a
+- the scores of each K block (hi + lo: 356 cycles for 4 x 8 queries x 16 keys, single: 449 for 32 keys): four
+  accumulator chains at a time from the rows' bias on, whose epilogue stores the softmax's terms, v = bf16(A) and
+  g = A - v + h, where the vector slot is idle;
+- P = 2^(v - 144) (g^2 + s^2) of the group's 32 tiles as bfp16 panels (166): 2^f of f = A - v in [-1/2, 1/2] is a
   square plus a constant up to a factor that o / l cancels (0.19% at most, 0.25% rms with the bf16 roundings), so that
   64 lanes keep two constants in registers; the row sums on the MMUL (64);
-- o += P V over the group's two V objects in one loop (619): o is read and written once per 64 keys.
+- o += P V over the group's two V blocks in one loop (609): o is read and written once per 64 keys.
 
-A row's reference is its largest score of the pass's first K object, at A = 160; a score 80 or more above it (log2
-units) moves it (``refer``: o, l and the group's earlier tiles rescaled, the K object computed again), so a row's P stay
+A row's reference is its largest score of the pass's first K block, at A = 160; a score 80 or more above it (log2
+units) moves it (``refer``: o, l and the group's earlier tiles rescaled, the K block computed again), so a row's P stay
 within fp32 and its terms down to 2^-126 below 2^16 times its largest count. Scores of any size: a reference far away
 (the sinks of MiniCPM5's last layers, up to 10^5) is found in two or three rounds. The keys after a query are masked in
 the pass's last group only.
@@ -68,15 +70,11 @@ _ATTN = templating.load("artlite/prefill/attn/groups.cc.jinja")
 QUERIES = 32  # a pass's queries: a token group of 8 per core row
 PASS_GROUPS = QUERIES // 8  # its token groups
 BLOCK = 4608  # bytes of a stream object: a block of a cache group, a core's Q units or gates of a pass
-STREAM_BLOCKS = 3  # a cache group's blocks on a stream
 STACK = 2048
 TOP, RAISE, BASE = 160, 240, 144  # A of a row's reference, of a score that moves it; the exponent base of P
 H, S = 1.4765625, 1.421875  # 2^f ~ c ((f + H)^2 + S^2) on [-1/2, 1/2] (bf16 values; the least largest error)
-STREAM_B = 2 * REGION + 64  # bytes from stream A's L1 objects to stream B's: 57 x 8 panels (``pvg`` seeks from the
-# first V object to the second by whole 64-byte steps), a region apart from o
 PASSES_IN_FLIGHT = 2  # passes whose fills are queued at a time (4 BDs each on a stream's shim)
 TILES = 4096  # bytes of the tiles of a group's even (odd) K objects
-assert STREAM_B % 576 == 0
 
 
 class GroupAttnOperator(ArtcOperator):
@@ -96,8 +94,8 @@ class GroupAttnOperator(ArtcOperator):
         "ev_group": an event window around each call or group, the cores' counters programmed ("memstall": memory
         instead of lock stalls in counter 1)."""
         s = shape
-        assert (s.hd, s.qh, s.kp, s.a_bytes, s.per, s.qp, s.pp) == (128, 4, 2, 2 * BLOCK, 4, 1, 1), s
-        assert not (s.gate or s.sink) and s.gp in (0, 1) and s.group == 2 * STREAM_BLOCKS * BLOCK, s
+        assert (s.hd, s.qh, s.a_bytes, s.per, s.qp, s.pp) == (128, 4, 2 * BLOCK, 4, 1, 1) and s.kp in (1, 2), s
+        assert not (s.gate or s.sink) and s.gp in (0, 1) and s.group == 2 * (s.kp + 1) * BLOCK, s
         assert T % s.pg == 0 and T <= 64 * QUERIES and s.pg == 2 * QUERIES
         self.T, self.shape, self.kv_bytes, self.kv_pad = T, s, kv_bytes, kv_pad
         self.part, self.t_param, self.periodic, self.ablate = part, t_param, periodic, tuple(ablate)
@@ -123,9 +121,9 @@ class GroupAttnOperator(ArtcOperator):
 
     def get_kernel_src(self) -> str:
         s = self.shape
-        return _ATTN.render(p=self.pfx, w=Attr(self.workspace()), ND=s.nd, TOP=TOP, RAISE=RAISE, BASE=BASE, H=H, S=S,
-                            RAISE_BITS=int(np.array(RAISE, bfloat16).view(np.uint16)), GATE=s.gp > 0,
-                            DT=-STREAM_B // 2, DV=STREAM_B // 72 - s.nd // 2,
+        return _ATTN.render(p=self.pfx, w=Attr(self.workspace()), ND=s.nd, KP=s.kp, TOP=TOP, RAISE=RAISE, BASE=BASE,
+                            H=H, S=S, RAISE_BITS=int(np.array(RAISE, bfloat16).view(np.uint16)), GATE=s.gp > 0,
+                            DT=TILES // 2, DV=BLOCK // 72 - s.nd // 2,
                             tri=f"{mask64(lambda q, k: k > q):016X}", ablate=self.ablate)
 
     @property
@@ -147,14 +145,16 @@ class GroupAttnOperator(ArtcOperator):
                 ArgSpec("out", (self.n_a,), bfloat16)]
 
     def l1_layout(self) -> dict[str, list[int]]:
-        """Core byte addresses by 16 KB region, every hot loop's streams in distinct ones: the stack, Q (the gates), P,
-        the output and the workspace; stream A's objects and the odd K objects' tiles (which stream B brings); o; stream
-        B's objects, ``STREAM_B`` past A's, and the even K objects' tiles."""
-        q, out = STACK, STACK + BLOCK + BLOCK // 2
-        lay = {"ga_q": [q], "ga_pp": [q + BLOCK], "ga_or": [out], "ga_ws": [out + BLOCK],
-               "ga_a": [REGION, REGION + BLOCK], "ga_tb": [REGION + 2 * BLOCK], "ga_wo": [2 * REGION],
-               "ga_b": [REGION + STREAM_B, REGION + STREAM_B + BLOCK], "ga_ta": [REGION + STREAM_B + 2 * BLOCK]}
-        assert out + BLOCK + self.workspace()["size"] <= REGION and 2 * BLOCK + TILES <= REGION - 64
+        """Core byte addresses by 16 KB region: the stack, the streams' first objects and the output; their second
+        objects, P and the workspace; Q (the gates) and o of the pairs' first row blocks; o of the second ones and the
+        tiles. So no hot loop reads and writes one region at a time, nor (with single K, where a stream's first object
+        always holds a group's K, its second one V) one that the streams fill: a group's V arrive during its scores, the
+        next one's K during P V (all in all 80 of a group's 2070 cycles against a region per stream)."""
+        k, v, q, o = STACK, REGION, 2 * REGION, 3 * REGION - REGION // 2  # (o: 8 KB on either side of a boundary)
+        lay = {"ga_a": [k, v], "ga_b": [k + BLOCK, v + BLOCK], "ga_or": [k + 2 * BLOCK], "ga_pp": [v + 2 * BLOCK],
+               "ga_ws": [v + 2 * BLOCK + BLOCK // 2], "ga_q": [q], "ga_wo": [o], "ga_ta": [o + REGION],
+               "ga_tb": [o + REGION + TILES]}
+        assert lay["ga_ws"][0] + self.workspace()["size"] <= q and lay["ga_or"][0] + BLOCK <= v and q + BLOCK <= o
         return lay
 
     def _passes(self) -> Iterable[int]:
@@ -212,7 +212,7 @@ class GroupAttnOperator(ArtcOperator):
                     last = plus_i32(n, -1)
                     for g in range32(n):
                         left = arith.subi(last, g)
-                        for i in range(2):
+                        for i in range(s.kp):
                             for j, (f, t) in enumerate(((a_h, ta), (b_h, tb))):
                                 k = f.acquire(1)
                                 qk(q, k, ws, t, 2 * i + j, g, left)
@@ -247,7 +247,7 @@ class GroupAttnOperator(ArtcOperator):
         def groups(h: int, x: int, n: int) -> TensorAccessPattern:
             """The blocks of n cache groups on stream x of KV head h."""
             return TensorAccessPattern((n_kv,), h * self.kv_bytes // 2 + x * BLOCK // 2,
-                                       [1, STREAM_BLOCKS * n, 2, BLOCK // 4], [0, BLOCK, BLOCK // 4, 1])
+                                       [1, (s.kp + 1) * n, 2, BLOCK // 4], [0, BLOCK, BLOCK // 4, 1])
 
         def seq(QS, KV, A, lh, oh):
             sync_parameters()

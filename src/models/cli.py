@@ -127,9 +127,9 @@ def arg_parser() -> argparse.ArgumentParser:
                    help="no draft tokens from the context (prompt lookup) in the multi-token steps")
     add_spec_options(p)
     p.add_argument("--kv-k", choices=("single", "hilo"),
-                   help="K precision of the KV cache (Llama, Qwen3, Gemma, LFM3, Flint, Inkling, MOSS): one bfp16 "
-                        "block per 8 dims (Llama's and LFM3's default), or hi + lo blocks (the others' default; +50%% "
-                        "cache bytes and read time)")
+                   help="K precision of the KV cache (Llama, Qwen3, Gemma, LFM3, Flint, Inkling, MiniCPM5, MOSS): one "
+                        "bfp16 block per 8 dims (the default of Llama, LFM3 and MiniCPM5), or hi + lo blocks (the "
+                        "others' default; +50%% cache bytes and read time)")
     p.add_argument("--moe-slots", type=int, metavar="N",
                    help="an MoE model's experts per layer in the weight image (Qwen4 35B-A3B, Qwen3.6 35B-A3B; "
                    "default: all where the free memory holds them, else the most it holds; 0: all): the others are "

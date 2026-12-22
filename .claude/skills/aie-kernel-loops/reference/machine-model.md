@@ -107,7 +107,7 @@ way:
 | `vmul.f` (bf16 x bf16) | dst @6, sources read @1 -> a dependent SRS / mul can issue 5 cycles later |
 | `vconv.bf16.fp32` (SRS, store slot) | dst @2, source read @1 |
 | `vtanh` / `vexp2` (mv slot, 16 fp32 lanes -> 16 bf16) | dst @2, source read @1 |
-| `vlda.pop.576` / `vldb.pop.576` | dst @8; FIFO state @7 -> one pop per cycle per stream, plus its `vlda.fill.512`s on the same slot. A 576-bit pop takes 1.125 fills of 512 bits, and the schedule carries one fill per pop at any unroll (the qwen35 decode's qk<2> unrolled 2 / 4 / 8 has 16 fills for 16 pops per iteration), so a stream delivers one panel per 2 cycles on its slot |
+| `vlda.pop.576` / `vldb.pop.576` | dst @8; FIFO state @7 -> one pop per cycle per stream, plus its `vlda.fill.512`s on the same slot. A 576-bit pop takes 1.125 fills of 512 bits, one of them its own: 8 pops need one `fill` more where the compiler knows how many came before each (an iteration of 8 k pops, or a stream that a `seek` starts again in every iteration: 4 fills for 32 pops, `prefill/attn`'s P V), and a `fill` per pop where it does not (a stream that runs on through iterations of 4 or 12 pops, a pop count that varies): a panel per 2 cycles on its slot |
 
 Consequences:
 - One MMUL accumulator chain issues at most every 3 cycles: three independent chains fill the vector slot, and k MMULs

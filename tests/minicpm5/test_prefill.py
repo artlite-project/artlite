@@ -35,7 +35,7 @@ BIG = (64, 2048, 4096)
 CASES = [(0, (), 300, SIZES), (0, (2,) * 31 + (1, 1), 700, SIZES), (128, (1,) + (2,) * 31 + (1,), 6200, BIG)]
 assert all((f + sum(s)) % 64 == 0 for f, s, *_ in CASES)
 CACHE = {"K": (0.025, 0.03), "V": (0.06, 0.08)}  # the caches' errors per position to the decode's: median, 95th percentile
-# (1.3-1.8% and 2.1%, 2.3-4.8% and 6.1%)
+# (1.5-2.0% and 2.3%, 2.3-4.9% and 6.3%)
 # The output rows' errors against those of llama.cpp's activations, by percentile (test_decode.py's ``OF_Q8``)
 OF_Q8 = {"slice": {50: 0.9, 95: 0.9}, "large scores": {50: 1.5, 95: 1.2}}
 
@@ -89,7 +89,7 @@ def _rows(got: np.ndarray, want: np.ndarray) -> np.ndarray:
 def test_minicpm5_prefill_layers(minicpm5: tuple[GGUFFile, MiniCPM5Config], first: int, steps: tuple[int, ...], n: int,
                                  sizes: tuple[int, ...]) -> None:
     """The caches the prefill leaves against the decode path's for the same essay tokens (``CACHE``), the last token's
-    logits within 10% (3.5-6.5%)."""
+    logits within 12% (4.3-9.0%)."""
     g, _ = minicpm5
     p0 = first + sum(steps)
     x = _x(g, p0 + n)
@@ -115,7 +115,7 @@ def test_minicpm5_prefill_layers(minicpm5: tuple[GGUFFile, MiniCPM5Config], firs
             e = _rows(a, b)
             worst[f"{name}.{L}"] = (float(np.median(e)), float(np.percentile(e, 95)))
     print({k: tuple(round(x, 4) for x in v) for k, v in worst.items()})
-    assert worst.pop("logits")[0] < 0.1, worst
+    assert worst.pop("logits")[0] < 0.12, worst
     assert all(e < t for k, v in worst.items() for e, t in zip(v, CACHE[k[0]], strict=True)), worst
 
 

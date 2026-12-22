@@ -10,7 +10,7 @@ packets hold 5 runs of them, enough for 32 different experts, not for 48 (``deco
 
 The KV caches (KV): per layer and KV head linear groups of kp + 1 objects of the tile size T (``decode.kv``: 64
 positions per group), then per layer and KV head a ring of two slots of T bytes with the exact V values of the open
-records (``decode.vring``): 24.2 KB a position with hi + lo K.
+records (``decode.vring``): 16.1 KB a position with single K, 24.2 with hi + lo K.
 
 Several sequences (``sequences``: each one's caches and rings in a separate KV buffer, ``ModelOverlay.select``): a
 step's slots may belong to several of them (``step``'s parts), with each sequence's slots in a separate sub-step.
@@ -48,7 +48,8 @@ class MiniCPM5Overlay(AttentionMoeOverlay):
     CHAIN = CHAIN
 
     def __init__(self, gguf: GGUFFile, *, layers: list[int] | None = None, vocab: int | None = None,
-                 max_positions: int = 4096, kv_k: str = "hilo", weights: WeightBuffer | None = None, sequences: int = 1):
+                 max_positions: int = 4096, kv_k: str = "single", weights: WeightBuffer | None = None,
+                 sequences: int = 1):
         super().__init__(gguf, layers=layers, vocab=vocab, kv_k=kv_k, weights=weights, sequences=sequences)
         cfg, img = self.cfg, self.image
         assert cfg.num_key_value_heads * CHAIN == COLS

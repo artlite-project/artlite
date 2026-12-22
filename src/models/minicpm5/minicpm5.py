@@ -14,7 +14,8 @@ Without a drafter, rounds of drafts come from the context alone (a step's second
 hold several sequences, each with KV caches of its own, and be a model per sequence (``OverlayModel.lanes``): the lanes
 that generate share their decode steps, a slot each.
 
-The KV caches hold K as hi + lo bfp16 blocks by default (``kv_k``; "single": one block per 8 dims, a third fewer bytes).
+The KV caches hold K as one bfp16 block per 8 dims by default (``kv_k``; "hilo": hi + lo blocks, half as many bytes
+more): on 32 texts of 512 tokens the next tokens' likelihood is the same with either.
 
 The chat template (the file's): ChatML turns ``<|im_start|>`` role .. ``<|im_end|>`` after the file's BOS (the template
 writes it); a reply begins ``<think>`` (thinking) or with an empty thought; every earlier reply keeps its thought, from
@@ -48,23 +49,22 @@ _INLINE_THOUGHT = re.compile(r"\A\s*<think>.*?</think>\n*", re.DOTALL)
 
 
 class NpuMiniCPM5(OverlayModel):
-    """The model on the NPU. ``capacity``: the positions the KV caches hold; ``kv_k``: their K precision ("hilo",
-    "single": prompts then run as decode steps); ``prefill``: prompts in chunks through the prefill (else as decode
-    steps); ``weights``: the weight image's buffer, allocated ahead (``WeightBuffer``); ``sequences``: the sequences the
-    device holds, each with KV caches of ``capacity`` positions (``lanes``: the model of each; their generations share
-    decode steps)."""
+    """The model on the NPU. ``capacity``: the positions the KV caches hold; ``kv_k``: their K precision ("single",
+    "hilo"); ``prefill``: prompts in chunks through the prefill (else as decode steps); ``weights``: the weight image's
+    buffer, allocated ahead (``WeightBuffer``); ``sequences``: the sequences the device holds, each with KV caches of
+    ``capacity`` positions (``lanes``: the model of each; their generations share decode steps)."""
 
     STEP_COST = (1.0, 1.4)  # (a step of 2 slots: each slot's own experts)
     LANE_SHARED = (*OverlayModel.LANE_SHARED, "gguf")
 
-    def __init__(self, gguf: GGUFFile, *, capacity: int = 4096, kv_k: str = "hilo", prefill: bool = True,
+    def __init__(self, gguf: GGUFFile, *, capacity: int = 4096, kv_k: str = "single", prefill: bool = True,
                  weights: WeightBuffer, sequences: int = 1):
         self.gguf = gguf
         self.overlay = MiniCPM5Overlay(gguf, max_positions=capacity, kv_k=kv_k, weights=weights, sequences=sequences)
         self.DRAFTS = self.overlay.step_slots - 1
         self.cfg = self.overlay.cfg
         self.eos_token_ids = self.cfg.eos_token_ids
-        self.prefill = MiniCPM5Prefill(self.overlay) if prefill and self.overlay.kp == 2 else None
+        self.prefill = MiniCPM5Prefill(self.overlay) if prefill else None
         self._open()
         self._w_out = gguf.tensor("output_norm.weight").dequantize().reshape(-1)
         gguf.release()
@@ -124,7 +124,7 @@ def json_arguments(messages: list[dict[str, object]]) -> list[dict[str, object]]
 class MiniCPM5(Model):
     """A minicpm5_moe GGUF file: the architecture, tokenizer and chat template from its metadata (module docstring).
     Opening the file allocates the weight image's buffer and packs it in a thread (``WeightBuffer``) while the tokenizer
-    and the designs load. ``kv_k``: the KV caches' K precision ("hilo", the default; "single")."""
+    and the designs load. ``kv_k``: the KV caches' K precision ("single", the default; "hilo")."""
 
     name = "MiniCPM5"
     parallel = True
@@ -133,7 +133,7 @@ class MiniCPM5(Model):
     thought_first = True
     markers = ("<think>", "</think>", "<function", "</function>", "<param", "</param>")
 
-    def __init__(self, path: str, *, kv_k: str = "hilo"):
+    def __init__(self, path: str, *, kv_k: str = "single"):
         kv_precision(kv_k)  # (a K precision the overlays take, before the file opens)
         self.gguf = open_weights(path)
         self.cfg = MiniCPM5Config.from_gguf(self.gguf)

@@ -72,8 +72,8 @@ def _run(ov: MiniCPM5Overlay, x: np.ndarray, steps: tuple[int, ...]) -> np.ndarr
     return out
 
 
-@pytest.mark.parametrize(("layers", "n", "kv_k"), [([0], 40, "hilo"), ([1], 40, "single"), ([0, 1, 3], 600, "hilo")],
-                         ids=["dense", "moe-single", "three"])
+@pytest.mark.parametrize(("layers", "n", "kv_k"), [([0], 40, "single"), ([1], 40, "hilo"), ([0, 1, 3], 600, "single")],
+                         ids=["dense", "moe-hilo", "three"])
 def test_minicpm5_overlay_layers(minicpm5: tuple[GGUFFile, MiniCPM5Config], layers: list[int], n: int, kv_k: str) -> None:
     g, cfg = minicpm5
     x = _embeddings(g, n)
