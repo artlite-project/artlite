@@ -1,6 +1,6 @@
 """Model architectures from the metadata of a GGUF file (:class:`LlamaConfig`, :class:`GemmaConfig`,
-:class:`QwenConfig`, :class:`LfmConfig`, :class:`SparkConfig`, :class:`FlintConfig`, :class:`InklingConfig`), and where
-model files live.
+:class:`QwenConfig`, :class:`LfmConfig`, :class:`SparkConfig`, :class:`FlintConfig`, :class:`MiniCPM5Config`,
+:class:`InklingConfig`), and where model files live.
 
 Model directories live under :data:`MODELS_DIR` (``ARTLITE_MODELS_DIR``) as ``<org>/<repository>/`` (the Hugging Face
 repository a file comes from):
@@ -391,6 +391,12 @@ def flint_gguf(quant: str = "int4") -> str:
     """A Flint file: ``quant`` "int4" (Recursive's official file: the model's trained INT4 codes, MLX's groups of 64
     stored as Q4_1 block pairs), or a community quantization ("UD-Q4_K_XL": unsloth's, "Q4_K_M": lmstudio's)."""
     return os.path.join(MODELS_DIR, FLINT_FILES[quant])
+
+
+def minicpm5_gguf(quant: str = "Q4_K_M") -> str:
+    """The MiniCPM5-15B-A2.5B file of a quantization in openbmb's repository."""
+    name = "MiniCPM5-15B-A2.5B"
+    return os.path.join(MODELS_DIR, "openbmb", f"{name}-GGUF", f"{name}-{quant}.gguf")
 
 
 # (unsloth's repository: its root and ``Mainline_Support/`` files the ``inkling2_loop`` layout, ``Old_Support/``'s
@@ -966,6 +972,102 @@ class FlintConfig:
             out[:, i] = th
             th = (th * scale).astype(np.float32)
         return out
+
+
+@dataclass(frozen=True)
+class MiniCPM5Config:
+    """Architecture of MiniCPM5's MoE models (GGUF ``minicpm5_moe``: MiniCPM5-15B-A2.5B), from the metadata of its GGUF
+    file (llama.cpp's ``src/models/minicpm5-moe.cpp``).
+
+    A pre-norm transformer: per layer ``h = x + o(attn(norm1(x)))``, ``x' = h + ffn(norm2(h))``, RMSNorm. Attention over
+    all positions in every layer: ``num_attention_heads`` query heads over ``num_key_value_heads`` KV heads of
+    ``head_dim``, NeoX RoPE on every dim, scores q k / sqrt(head_dim), and an output gate per value: o times sigmoid(g),
+    g = ``attn_gate`` x of the attention's own normed input, before the o projection. FFN: the first ``n_dense`` layers a
+    SwiGLU of ``intermediate_size``; the others an MoE of ``n_experts`` SwiGLU experts of ``expert_ffn`` plus an ungated
+    shared expert of ``shared_ffn``: with p = sigmoid(router logits), the ``n_experts_used`` largest of p + the layer's
+    bias per expert (``exp_probs_b``), weighted by their p over the sum of the chosen ones times ``expert_scale``. The LM
+    head is ``output``."""
+
+    vocab_size: int
+    hidden_size: int
+    intermediate_size: int
+    num_hidden_layers: int
+    num_attention_heads: int
+    num_key_value_heads: int
+    head_dim: int
+    rms_norm_eps: float
+    rope_base: float
+    max_position_embeddings: int
+    eos_token_ids: tuple[int, ...]
+    sampling: dict[str, float]
+    n_dense: int
+    n_experts: int
+    n_experts_used: int
+    expert_ffn: int
+    shared_ffn: int
+    expert_scale: float
+
+    ARCHS: ClassVar[tuple[str, ...]] = ("minicpm5_moe",)
+    # (llama.cpp's end-of-generation tokens of MiniCPM5: the end of text, the end of a turn)
+    EOG: ClassVar[tuple[str, ...]] = ("</s>", "<|im_end|>")
+    moe: ClassVar[bool] = True
+    causal: ClassVar[bool] = True
+
+    @classmethod
+    def from_gguf(cls, gguf: Any) -> MiniCPM5Config:
+        """From an ``artlite.gguf_model.GGUFFile``. Files without ``expert_gating_func`` are sigmoid-gated, as every one
+        that has it; the shared expert's size is the experts' times ``expert_shared_count``."""
+        assert gguf.arch in cls.ARCHS, f"{gguf.path}: architecture {gguf.arch!r}, expected one of {cls.ARCHS}"
+        m = gguf.arch_meta
+        if m("rope.scaling.type", "none") != "none":
+            raise NotImplementedError(f"{gguf.path}: RoPE scaling {m('rope.scaling.type')!r}")
+        hd = int(m("attention.key_length"))
+        assert int(m("attention.value_length", hd)) == hd and int(m("rope.dimension_count", hd)) == hd
+        gating = int(m("expert_gating_func", 2))
+        if gating != 2 or not bool(m("expert_weights_norm", True)):
+            raise NotImplementedError(f"{gguf.path}: expert gating {gating}, normalized weights "
+                                      f"{m('expert_weights_norm', True)}: sigmoid gating with normalized weights only")
+        vocab = gguf.string_count("tokenizer.ggml.tokens")
+        eos = [int(gguf.meta["tokenizer.ggml.eos_token_id"])]
+        eos += [i for i, t in enumerate(gguf.strings("tokenizer.ggml.tokens", 0)) if t in cls.EOG]
+        ffn = int(m("expert_feed_forward_length"))
+        return cls(
+            vocab_size=vocab,
+            hidden_size=int(m("embedding_length")),
+            intermediate_size=int(m("feed_forward_length")),
+            num_hidden_layers=int(m("block_count")),
+            num_attention_heads=int(m("attention.head_count")),
+            num_key_value_heads=int(m("attention.head_count_kv")),
+            head_dim=hd,
+            rms_norm_eps=float(m("attention.layer_norm_rms_epsilon")),
+            rope_base=float(m("rope.freq_base")),
+            max_position_embeddings=int(m("context_length")),
+            eos_token_ids=tuple(dict.fromkeys(eos)),
+            sampling={k: float(gguf.meta[f"general.sampling.{k}"])
+                      for k in ("top_k", "top_p", "temp", "penalty_repeat", "penalty_last_n")
+                      if f"general.sampling.{k}" in gguf.meta},
+            n_dense=int(m("leading_dense_block_count")),
+            n_experts=int(m("expert_count")),
+            n_experts_used=int(m("expert_used_count")),
+            expert_ffn=ffn,
+            shared_ffn=ffn * int(m("expert_shared_count")),
+            expert_scale=float(m("expert_weights_scale", 1.0)),
+        )
+
+    def layers(self, kind: str) -> list[int]:
+        """The layers of an FFN kind ("moe", "dense")."""
+        return [i for i in range(self.num_hidden_layers) if self.moe_layer(i) == (kind == "moe")]
+
+    def moe_layer(self, layer: int) -> bool:
+        return layer >= self.n_dense
+
+    @property
+    def q_per_kv(self) -> int:
+        return self.num_attention_heads // self.num_key_value_heads
+
+    def rope_inv_freq(self) -> np.ndarray:
+        """RoPE frequencies (head_dim / 2,) float64: base^(-2 i / head_dim)."""
+        return self.rope_base ** (-np.arange(0, self.head_dim, 2, dtype=np.float64) / self.head_dim)
 
 
 @dataclass(frozen=True)

@@ -18,7 +18,8 @@ The fake device runs the real ``OverlayDevice``, ``Transaction`` and ``Sequence`
 addresses (in allocation order); a dispatch is recorded instead of run; the design is not compiled (its program a
 stand-in, its code pages left out) and the weight image is not packed (no transaction depends on its bytes). No NPU
 device is opened. A buffer of more than ``DIGEST_MAX`` bytes (the weight image, large KV caches) is recorded by size
-only: the host writes into it only at load (the image) or not at all in these runs (the caches). The vision overlay's
+only: the host writes into it only at load (the image) or not at all in these runs (the caches). A language model whose
+file is missing runs from its skeleton (``skeletons.py``: its weights read as zeros). The vision overlay's
 design compiles for real (cached builds; its role pages link from it), only its program is a stand-in, and the media
 models' weights are packed as usual (their digests cover them); their state caches are bypassed.
 
@@ -68,6 +69,7 @@ from artlite.model_config import (
     lfm3a_mmproj,
     lfm3vl_mmproj,
     llama_gguf,
+    minicpm5_gguf,
     minicpmv_mmproj,
     moss_image_dir,
     occamy_gguf,
@@ -229,17 +231,17 @@ def fake_vision(cache: str | None = None) -> Iterator[_Log]:
 # logits, a reset); x: fixed random embeddings
 # ----------------------------------------------------------------------------------------------------------------
 
-def _steps(long: int) -> list[tuple[int, int, bool]]:
-    """(S, position, logits) of a contiguous run: slot counts 1 .. 4 across record (8) and group (32) boundaries, steps
-    without logits, then steps of 4 up to ``long`` (logits every 16th)."""
+def _steps(long: int, most: int = 4) -> list[tuple[int, int, bool]]:
+    """(S, position, logits) of a contiguous run: slot counts 1 .. 4 (``most``, if fewer) across record (8) and group (32)
+    boundaries, steps without logits, then steps of the most up to ``long`` (logits every 16th)."""
     out, p = [], 0
     for S, lg in ((1, True), (4, True), (3, False), (2, True), (4, True), (4, True), (1, True), (4, True), (4, True),
                   (4, True), (2, True), (3, True), (1, False), (4, True), (3, True), (4, True), (2, True), (4, True)):
-        out.append((S, p, lg))
-        p += S
-    while p + 4 <= long:
-        out.append((4, p, len(out) % 16 == 0))
-        p += 4
+        out.append((min(S, most), p, lg))
+        p += min(S, most)
+    while p + most <= long:
+        out.append((most, p, len(out) % 16 == 0))
+        p += most
     return out
 
 
@@ -251,7 +253,7 @@ def _run_plain(ov: object, log: _Log, step: Callable[[np.ndarray, int, bool], ob
     rng = np.random.default_rng(0)
     ov.load()
     for rnd, long in enumerate((600, 40)):
-        for S, p, logits in _steps(long):
+        for S, p, logits in _steps(long, min(4, ov.step_slots)):
             log.label = f"round {rnd} S={S} p={p} logits={logits}"
             step(_x(rng, S, ov.H), p, logits)
         ov.reset()
@@ -282,17 +284,18 @@ def _run_sequences(ov: object, log: _Log, step: Callable[..., object]) -> None:
 
     rng = np.random.default_rng(0)
     ov.load()
-    pos = [0, 0, 0]
+    pos, most = [0, 0, 0], min(4, ov.step_slots)
     for i, S in enumerate((1, 4, 3, 2, 4, 1, 2, 3, 4, 4, 1, 3)):
-        s = i % 3
+        s, S = i % 3, min(S, most)
         log.label = f"sequence {s} S={S} p={pos[s]}"
         ov.select(s)
         step(_x(rng, S, ov.H), pos[s], i % 4 != 2)
         pos[s] += S
     for i in range(48):
-        take = [(s, 1 + (i + s) % 2) for s in ((0, 1, 2), (2, 0), (1,), (1, 2, 0), (0, 2))[i % 5]][:4]
-        while sum(n for _, n in take) > 4:
-            take[-1] = (take[-1][0], take[-1][1] - 1)
+        take = [(s, 1 + (i + s) % 2) for s in ((0, 1, 2), (2, 0), (1,), (1, 2, 0), (0, 2))[i % 5]]
+        while sum(n for _, n in take) > most:
+            s, n = take.pop()
+            take += [(s, n - 1)] if n > 1 else []
         parts = tuple(Part(s, pos[s], n) for s, n in take)
         log.label = f"joint {i}: {parts}"
         step(_x(rng, sum(n for _, n in take), ov.H), parts, i % 5 != 3)
@@ -446,6 +449,17 @@ def _flint(path: str, wrap: int) -> Callable[[Callable[[object], _Log]], None]:
     return run
 
 
+def _minicpm5(path: str, *, kv_k: str = "hilo", sequences: int = 1) -> Callable[[Callable[[object], _Log]], None]:
+    """MiniCPM5: steps of 1 and 2 slots."""
+    def run(attach: Callable[[object], _Log]) -> None:
+        from models.minicpm5.overlay import MiniCPM5Overlay
+
+        ov = MiniCPM5Overlay(GGUFFile(path), max_positions=1024, kv_k=kv_k, sequences=sequences)
+        (_run_plain if sequences == 1 else _run_sequences)(ov, attach(ov.op), lambda x, p, lg: ov.step(x, p, logits=lg))
+
+    return run
+
+
 def _spark_sequences(path: str) -> Callable[[Callable[[object], _Log]], None]:
     def run(attach: Callable[[object], _Log]) -> None:
         from models.spark.overlay import SparkOverlay
@@ -496,14 +510,14 @@ def _qwen_steps(ov: object, log: _Log, rng: np.random.Generator) -> None:
         # (S, commit, accepted): committing steps, lazy steps accepting some of their tokens
         for S, commit, n in ((1, True, 1), (4, True, 4), (4, False, 2), (3, False, 3), (2, False, 1), (4, True, 4),
                              (1, False, 1), (4, False, 4), (4, False, 0), (4, True, 4), (3, False, 2)):
-            S = min(S, ov.SLOTS)
+            S = min(S, ov.step_slots)
             n = min(n, S)
             log.label = f"round {rnd} S={S} p={p} commit={commit} accept={n}"
             ov.step(_x(rng, S, ov.H), p, logits=True, commit=commit)
             ov.accept(S if commit else n)
             p += S if commit else n
         while rnd == 0 and p + 4 <= 600:  # (then committing steps of 4, logits every 16th)
-            S = min(4, ov.SLOTS)
+            S = min(4, ov.step_slots)
             log.label = f"round {rnd} S={S} p={p} commit=True accept={S}"
             ov.step(_x(rng, S, ov.H), p, logits=p % 64 == 0, commit=True)
             ov.accept(S)
@@ -521,7 +535,7 @@ def _qwen_steps(ov: object, log: _Log, rng: np.random.Generator) -> None:
         ov.vring.from_prefill.update(ov.fatt)
         p = p0
         for i, (S, commit, n) in enumerate(((3, False, 2), (4, True, 4), (2, False, 2), (4, False, 1), (1, True, 1))):
-            S = min(S, ov.SLOTS)
+            S = min(S, ov.step_slots)
             n = min(n, S)
             log.label = f"prompt {p0} S={S} p={p} commit={commit} accept={n}"
             ov.step(_x(rng, S, ov.H), p, logits=True, commit=commit)
@@ -536,7 +550,7 @@ def _qwen_steps(ov: object, log: _Log, rng: np.random.Generator) -> None:
         ov.restore(snap)
         p = snap_at
         for S, commit, n in ((4, True, 4), (4, False, 3)):
-            S = min(S, ov.SLOTS)
+            S = min(S, ov.step_slots)
             n = min(n, S)
             log.label = f"restored {digest.hexdigest()[:8]} S={S} p={p} commit={commit} accept={n}"
             ov.step(_x(rng, S, ov.H), p, logits=True, commit=commit)
@@ -548,8 +562,8 @@ def _qwen_steps(ov: object, log: _Log, rng: np.random.Generator) -> None:
             p += 1
         ov.conv.for_prefill()
         log.label = f"after a prompt chunk p={p}"
-        ov.step(_x(rng, min(4, ov.SLOTS), ov.H), p, logits=True, commit=True)
-        ov.accept(min(4, ov.SLOTS))
+        ov.step(_x(rng, min(4, ov.step_slots), ov.H), p, logits=True, commit=True)
+        ov.accept(min(4, ov.step_slots))
         ov.reset()
     if getattr(ov, "can_branch", False):  # (steps of 8: chains and trees of two branches inside the slots' 8 positions)
         p, cands = 0, ((0, 1), (1, 2), (3, 2), (5, 2), (0, 2), (2, 1), (4, 1), (6, 1))
@@ -626,15 +640,15 @@ def _qwen_mtp(ov: object, drafter: object, log: _Log, rng: np.random.Generator) 
     step of every slot count, with and without logits, then the main steps."""
     for rnd in range(2):
         p = 0
-        for S, lg in ((1, True), (2, False), (4, True), (3, True), (ov.SLOTS, True), (1, False), (ov.SLOTS, False),
+        for S, lg in ((1, True), (2, False), (4, True), (3, True), (ov.step_slots, True), (1, False), (ov.step_slots, False),
                       (2, True), (1, True), (4, False)):
-            S = min(S, ov.SLOTS)
+            S = min(S, ov.step_slots)
             log.label = f"draft round {rnd} S={S} p={p} logits={lg}"
             drafter.step(_x(rng, S, ov.H), _x(rng, S, ov.H), p, logits=lg)
             p += S
         p = 0
-        for S, n in ((1, 1), (4, 3), (ov.SLOTS, 5), (2, 2), (4, 1)):
-            S, n = min(S, ov.SLOTS), min(n, S)
+        for S, n in ((1, 1), (4, 3), (ov.step_slots, 5), (2, 2), (4, 1)):
+            S, n = min(S, ov.step_slots), min(n, S)
             log.label = f"model round {rnd} S={S} p={p}"
             ov.step(_x(rng, S, ov.H), p, logits=True, commit=S == 1)
             ov.accept(S if S == 1 else n)
@@ -842,6 +856,9 @@ APPS: dict[str, tuple[str, Callable[[str], Callable[[Callable[[object], _Log]], 
     "flint-int4": (flint_gguf(), lambda p: _flint(p, 0)),
     "flint-int4-ring": (flint_gguf(), lambda p: _flint(p, 16)),
     "flint-int4-sequences": (flint_gguf(), _flint_sequences),
+    "minicpm5-Q4_K_M": (minicpm5_gguf(), _minicpm5),
+    "minicpm5-Q4_K_M-single": (minicpm5_gguf(), lambda p: _minicpm5(p, kv_k="single")),
+    "minicpm5-Q4_K_M-sequences": (minicpm5_gguf(), lambda p: _minicpm5(p, sequences=3)),
 }
 
 
@@ -1016,6 +1033,9 @@ def dump(out: str, only: str | None) -> None:
     for app, path, record in runs:
         if only and not re.search(only, app):
             continue
+        if not os.path.exists(path) and app in APPS:
+            with contextlib.suppress(FileNotFoundError):
+                path = _apps()[1].path(path)
         if not os.path.exists(path):
             print(f"{app}: {path} missing, skipped")
             continue

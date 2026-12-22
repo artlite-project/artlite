@@ -8,14 +8,17 @@ import numpy as np
 from ..np_ops import f32, sigmoid, silu, softmax
 
 
-def moe_route(logits: np.ndarray, k: int, gating: str = "softmax") -> tuple[np.ndarray, np.ndarray]:
-    """The router's choice (``build_moe_ffn``: ``gating`` "softmax" or "sigmoid", the weights renormalized, no scale, no
-    groups, no selection bias): logits (T, E) -> the experts of the k largest probabilities (T, k), largest first (a tie:
-    the lower id), and their weights p_e / their sum."""
+def moe_route(logits: np.ndarray, k: int, gating: str = "softmax", *, bias: np.ndarray | None = None,
+              scale: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
+    """The router's choice (``build_moe_ffn``: ``gating`` "softmax" or "sigmoid", the weights renormalized, no groups):
+    logits (T, E) -> the experts of the k largest probabilities (T, k), largest first (a tie: the lower id), and their
+    weights p_e / their sum, times ``scale``. With a selection bias ``bias`` (E,) the k largest of p + bias (fp32) are
+    chosen, in that order; the weights are of p alone."""
     p = softmax(logits) if gating == "softmax" else sigmoid(logits)
-    ids = np.argsort(-p, axis=-1, kind="stable")[:, :k]
+    ids = np.argsort(-(p if bias is None else p + f32(bias)), axis=-1, kind="stable")[:, :k]
     w = np.take_along_axis(p, ids, -1)
-    return ids, (w / np.maximum(w.sum(-1, keepdims=True), np.float32(6.103515625e-5))).astype(np.float32)
+    w = (w / np.maximum(w.sum(-1, keepdims=True), np.float32(6.103515625e-5))).astype(np.float32)
+    return ids, w * np.float32(scale)
 
 
 def swiglu(x: np.ndarray, gate: np.ndarray, up: np.ndarray, down: np.ndarray) -> np.ndarray:

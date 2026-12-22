@@ -10,8 +10,8 @@ MTP block, and without a drafter; Qwen3.5-4B's half regions in pairs; an IQ4_NL 
 images; the readout models' (no LM head, the prefill's packed chunks): Qwen3-Embedding-4B, MOSS-Image's text encoder
 (Qwen3.5-9B's checkpoint), the decision models d3-lite (non-causal), Kev-4B and d1-2B (LFM3, non-causal);
 Spark-X2.6-4B with its DSpark drafter; Flint with its DFlash2 drafter; Inkling 2's whole step: UD-Q4_K_XL, UD-Q4_K_M,
-and of 8 sequences without its drafter), the vision overlay (the Stable Diffusion UNet's and the media encoders'
-design), the DiT overlay (MOSS-Image's; these two read no model file: path "").
+and of 8 sequences without its drafter; MiniCPM5's decode overlay), the vision overlay (the Stable Diffusion UNet's and
+the media encoders' design), the DiT overlay (MOSS-Image's; these two read no model file: path "").
 ``test_app_designs.py`` builds them, ``schedule_ledger.py`` reads their builds: from the model files' skeletons
 (``skeletons.path``), or from the files."""
 
@@ -35,6 +35,7 @@ from artlite.model_config import (
     inkling_gguf,
     lfm3_gguf,
     llama_gguf,
+    minicpm5_gguf,
     moss_image_dir,
     occamy_gguf,
     qwen3_gguf,
@@ -170,8 +171,8 @@ def _qwen4_dflash(path: str) -> AppBuild:
 
 
 def _qwen_drafts(path: str, dflash: bool, spine: bool = False) -> AppBuild:
-    """A dense qwen35 file with an MTP block (Qwen3.8 27B: a design of 8 slots, the one-pass attention) as its app
-    builds it: the file's own block as the drafter, or (``dflash``) its DFlash2 drafter's file
+    """A dense qwen35 file with an MTP block (Qwen3.8 27B, Swift 1.5: a design of 8 slots, the one-pass attention) as its
+    app builds it: the file's own block as the drafter, or (``dflash``) its DFlash2 drafter's file
     (``model_config.qwen_dflash_of``, the app's default where there is one; ``spine``: its DSpine drafter's,
     ``model_config.qwen_dspine_of``: both on the design of 16 slots) on a separate design beside the model's."""
     from artlite.model_config import QwenConfig
@@ -184,9 +185,8 @@ def _qwen_drafts(path: str, dflash: bool, spine: bool = False) -> AppBuild:
     gguf = GGUFFile(path)
     cfg = QwenConfig.from_gguf(gguf)  # (the image ``NpuQwen`` lays out: the drafter's head rows, a design of 8 slots)
     if not dflash:  # (the block in the image, or, past a screened head, from its own buffer: ``qwen.drafter_file``)
-        image = QwenImage(gguf, cfg, mtp=True)
-        own = drafter_file(path, cfg, image)
         image = QwenImage(gguf, cfg, mtp=True, eight=drafts_eight(gguf, cfg))
+        own = drafter_file(path, cfg, image)
         mtp = gguf if own == path else GGUFFile(own) if own else None
         ov = QwenOverlay(gguf, max_positions=4096, image=image, drafts=True,
                          formats=draft_formats(mtp) if mtp else (), gu=draft_gate_up(mtp) if mtp else frozenset())
@@ -296,6 +296,13 @@ def _inkling(path: str, sequences: int = 1) -> AppBuild:
     return _built([ov.op, pf.lib, *([ds.op] if ds is not None else [])], pf, ov)
 
 
+def _minicpm5(path: str) -> AppBuild:
+    from models.minicpm5.overlay import MiniCPM5Overlay
+
+    ov = MiniCPM5Overlay(GGUFFile(path), max_positions=4096)
+    return _built([ov.op], None, ov)
+
+
 def _sd15(path: str) -> AppBuild:
     from artlite.vision.design import VisionDesign
     from artlite.vision.device import role_pages
@@ -357,6 +364,7 @@ APPS: dict[str, tuple[str, Callable[[str], AppBuild]]] = {
     **{f"qwen4-35B-A3B-GSQ-{q}": (qwen4_gsq_gguf(q), _qwen4) for q in ("IQ2_S", "IQ3_S", "Q3_K_XXS", "Q3_K")},
     "occamy-1.0-APEX": (occamy_gguf(), _qwen),
     "swift-1.5-APEX": (swift_gguf(), _qwen),
+    "swift-1.5-APEX-mtp": (swift_gguf(), lambda path: _qwen_drafts(path, dflash=False)),
     "lfm3-QAD-Q4_0": (lfm3_gguf("QAD-Q4_0"), _lfm),
     "lfm3-Q4_K_M": (lfm3_gguf("Q4_K_M"), _lfm),
     "d1-2B-Q4_0": (decision_gguf("d1-2b"), lambda path: _lfm(path, readout=True)),
@@ -366,6 +374,7 @@ APPS: dict[str, tuple[str, Callable[[str], AppBuild]]] = {
     "inkling2-UD-Q4_K_XL": (inkling_gguf(), _inkling),
     "inkling2-UD-Q4_K_XL-np8": (inkling_gguf(), lambda path: _inkling(path, sequences=8)),
     "inkling2-UD-Q4_K_M": (inkling_gguf("UD-Q4_K_M"), _inkling),
+    "minicpm5-Q4_K_M": (minicpm5_gguf(), _minicpm5),
     "sd15": ("", _sd15),
     "moss-image": ("", _moss_image),
 }

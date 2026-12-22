@@ -53,6 +53,7 @@ ARCHITECTURES = {
     "inkling2_loop": ("models.inkling2.inkling", "Inkling"),
     "inkling2": ("models.inkling2.inkling", "Inkling"),
     "moss": ("models.moss.moss", "Moss"),
+    "minicpm5_moe": ("models.minicpm5.minicpm5", "MiniCPM5"),
 }
 # diffusers pipeline class (``_class_name`` of model_index.json) -> (module, class), imported on use
 PIPELINES = {
