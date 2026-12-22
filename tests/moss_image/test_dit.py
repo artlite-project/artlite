@@ -97,9 +97,11 @@ def test_vt_images() -> None:
 
 
 def test_modulations_kept() -> None:
-    """``begin`` keeps the numbers of its run's timesteps alone (~4 MB each) and prepares only those it lacks."""
+    """``begin`` prepares a run's timesteps in one batch, whatever another run left (a timestep's last bits depend on
+    its batch), and keeps no other run's (~4 MB each); the same run again finds its own."""
     dit = NpuDit.__new__(NpuDit)
-    dit.c, dit._cver, dit._v = np.zeros(1, np.float32), np.zeros(1, np.int64), {}
+    dit.c, dit._cver, dit._run = np.zeros(1, np.float32), np.zeros(1, np.int64), []
+    dit._v, dit._tsl, dit._hdr = {}, {}, {}
     prepared: list[list[float]] = []
 
     def prepare(ts: list[np.float32]) -> None:
@@ -108,8 +110,12 @@ def test_modulations_kept() -> None:
 
     dit._prepare = prepare
     dit.begin([900.0, 500.0])
+    dit._tsl[500.0] = dit._hdr["head",] = ()
     dit.begin([500.0, 100.0])
-    assert prepared == [[900.0, 500.0], [100.0]] and set(dit._v) == {500.0, 100.0}
+    assert prepared == [[900.0, 500.0], [500.0, 100.0]] and set(dit._v) == {500.0, 100.0}
+    assert not dit._tsl and not dit._hdr
+    dit.begin([500.0, 100.0])
+    assert len(prepared) == 2
 
 
 @pytest.fixture(scope="module")

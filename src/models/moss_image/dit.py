@@ -590,11 +590,16 @@ class NpuDit:
     # -- the step's numbers
     def begin(self, timesteps: Sequence[float]) -> None:
         """A run's start: K smoothing from c = 0 (each forward then moves c to its keys' mean) and the timesteps'
-        numbers prepared; other runs' timesteps given up (~4 MB each)."""
+        numbers prepared. The numbers of a run with other timesteps are given up whole (~4 MB each), not only its other
+        timesteps': the host's matrix products round a timestep's last bits by the batch it is in, and a run's image
+        depends on its options alone."""
         self.c[:] = 0
         self._cver += 1
-        self._run = [float(np.float32(t)) for t in timesteps]
-        self._v = {t: self._v[t] for t in self._run if t in self._v}
+        run = [float(np.float32(t)) for t in timesteps]
+        if run != self._run:
+            for held in (self._v, self._tsl, self._hdr):
+                held.clear()
+        self._run = run
         self.prepare(timesteps)
 
     def prepare(self, timesteps: Sequence[float]) -> None:
