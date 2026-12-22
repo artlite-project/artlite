@@ -236,6 +236,13 @@ class OverlayModel(SpeculativeMixin, NpuModel):
         super()._abandon()
         self.idle()
 
+    @alone
+    def reset(self) -> None:
+        """Forget the cached positions (and what else the overlay keeps of the sequence: ``ModelOverlay.reset``)."""
+        self._abandon()
+        self.overlay.reset()
+        self.position = 0
+
     def recover(self) -> None:
         """(a lane recovers only its sequence, and its calls run again; the other lanes' calls run again once they
         recover)"""

@@ -129,10 +129,6 @@ class NpuGemma(OverlayModel):
         return (f"{ov.image.streamed_bytes() / 1e9:.2f} GB of weights, {self._kv_phrase()} "
                 f"({self.capacity} positions){d}")
 
-    def reset(self) -> None:
-        """Forget the cached positions."""
-        self.position = 0
-
     @alone
     def restore(self, position: int, checkpoint: Checkpoint | None = None) -> None:
         """(the drafter's steps patch their caches' fills again)"""

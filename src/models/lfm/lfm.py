@@ -96,12 +96,6 @@ class NpuLfm(OverlayModel):
         self._open_lanes()
 
     @alone
-    def reset(self) -> None:
-        """Forget the cached positions (the conv histories zero)."""
-        self.overlay.reset()
-        self.position = 0
-
-    @alone
     def audio_step(self, row: np.ndarray, *, logits: bool = False) -> tuple[np.ndarray, np.ndarray | None]:
         """An embedding row (hidden,) at the next position (a speech frame's feedback: ``models.lfm3a.speech``), in a
         step without the LM head unless ``logits`` (a text token follows): the hidden state after it (the LM head's

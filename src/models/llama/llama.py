@@ -32,7 +32,6 @@ from artlite.hf_model import open_weights
 from artlite.model_config import LlamaConfig
 from artlite.overlay import WeightBuffer
 
-from ..lanes import alone
 from ..model import Model
 from ..overlay_model import OverlayModel
 from ..sampling import Sampling
@@ -68,12 +67,6 @@ class NpuLlama(OverlayModel):
         gguf.release()
         self.position = 0
         self._open_lanes()
-
-    @alone
-    def reset(self) -> None:
-        """Forget the cached positions."""
-        self.overlay.reset()
-        self.position = 0
 
 
 class Llama(Model):
