@@ -91,7 +91,7 @@ S_WORDS_MOE8 = 96  # (an MoE design of 8 slots: MOE8_STATE's words past S_WORDS_
 N_TOK = 8  # token objects (``tok`` designs: the cache objects per token object, TOK_STATE's S_NAS)
 POST_K = 256  # (post designs) k of a header phase's input object: [k block 32][v | r][slot 4][8] bf16
 ITEM_WORDS = 1 + SLOTS  # (MoE designs, of 4 slots) the expert object's item: e | h0 << 8 | h1 << 9, its weight in each slot
-# (8 slots: ``decode.route.item_words``, the items in the expert object's payload)
+# (8 slots: ``decode.route.item_words``; two chains of items: ``items_at``)
 
 # ----------------------------------------------------------------------
 # X metadata
@@ -266,7 +266,7 @@ F_TOK = TOKEN.flag("F_TOK", 16)  # (another core's object) a token object: the m
 # per slot, fp32 bits): the routing writes both (``decode.route``)
 MOE = XMETA.kind("moe")
 M_NITEM = MOE.word("M_NITEM", at=M_MODEL)
-M_ITEM = MOE.block("M_ITEM", ITEM_WORDS * MAX_ITEMS)
+M_ITEM = MOE.block("M_ITEM", ITEM_WORDS * MAX_ITEMS)  # (one chain of items: ``items_at``)
 M_RBASE = MOE.block("M_RBASE", 2, at=50)
 M_RSTR, M_RTGU, M_RTDN = MOE.words("M_RSTR M_RTGU M_RTDN")
 M_IGS = MOE.block("M_IGS", MAX_ITEMS, at=56)  # (``units`` routings) the expert object's items' gate / up scales (fp32 bits)
@@ -280,6 +280,12 @@ M_NTH = MOE.word("M_NTH", at=62)
 M_RSTEP = MOE.word("M_RSTEP", at=63)
 F_ROUTE = MOE.flag("F_ROUTE", 20)  # the route object: the router's logits as its payload -> the routing (control packets, expert object)
 F_EXPERT = MOE.flag("F_EXPERT", 21)  # the expert object: the column's items, M_NT their A objects (the main core's sub-phases)
+
+
+def items_at(chains: int) -> int:
+    """The expert object's word of its first item: in its metadata, two chains of items (``decode.route``) past it."""
+    return META if chains == 2 else M_ITEM
+
 
 # ----------------------------------------------------------------------
 # State words of the main core

@@ -13,15 +13,16 @@ from artlite.operators.fused.ctrlpkt import slot
 from . import route_ref as RR
 
 
-@pytest.mark.parametrize("u", [8, 13, 17, 21, 31, 32])
+@pytest.mark.parametrize("u", [8, 13, 17, 21, 31, 32, 33, 48, 63, 64])
 def test_deal(u: int) -> None:
-    """A union of u experts over the columns: every half once, whole experts first, at most MAX_ITEMS items and
-    ceil(2 u / 8) halves per column (the busiest column of an ideal deal of halves)."""
+    """A union of u experts over the columns: every half once, whole experts first, at most MAX_ITEMS items a chain (one
+    for 32 experts) and ceil(2 u / 8) halves per column (the busiest column of an ideal deal of halves)."""
     union = sorted(np.random.default_rng(u).choice(256, u, replace=False).tolist())
-    items = RR.deal(union, COLS)
+    top = MR.max_items(MR.chains(1, u))
+    items = RR.deal(union, COLS, items=top)
     halves = [(e, h) for col in items for e, h0, h1 in col for h in range(h0, h1 + 1)]
     assert sorted(halves) == sorted((e, h) for e in union for h in (0, 1))
-    assert max(len(col) for col in items) <= MR.MAX_ITEMS
+    assert max(len(col) for col in items) <= top
     assert max(sum(h1 - h0 + 1 for _, h0, h1 in col) for col in items) == -(-2 * u // COLS)
     for col in items:  # (whole experts, then halves)
         whole = [h1 - h0 == 1 for _, h0, h1 in col]
@@ -30,13 +31,16 @@ def test_deal(u: int) -> None:
 
 @pytest.mark.parametrize("experts,top", [(256, 8), (128, 8), (160, 16)])
 def test_step_items(experts: int, top: int) -> None:
-    """``step_items``: the busiest column's items over the deals of every union that S slots can have (of 16 experts a slot:
-    two slots fit the 5 items of a design of 4 slots, three do not)."""
+    """``step_items``: the busiest column's items over the deals of every union that S slots can have, at most those of
+    the step's chains, which are at most those of a design of S slots (or more)."""
     for S in range(1, 5):
         unions = range(top, min(experts, top * S) + 1)
         items = max(len(col) for u in unions for col in RR.deal(list(range(u)), COLS, items=experts))
         assert MR.step_items(experts, top, S) == items
-        assert (items <= MR.max_items(4)) == (top == 8 or S <= 2)
+        nc = MR.step_chains(experts, top, S)
+        assert items <= MR.max_items(nc) and nc <= MR.chains(S, top) <= MR.chains(4, top)
+    assert MR.chains(4, top) == (1 if top == 8 else 2)
+    assert [MR.step_chains(experts, top, S) for S in range(1, 9)] == [1 if top * S <= 32 else 2 for S in range(1, 9)]
 
 
 @pytest.mark.parametrize("experts", [160, 256])

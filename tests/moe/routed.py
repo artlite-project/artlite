@@ -9,7 +9,7 @@ from unittest import mock
 import numpy as np
 
 from artlite.decode import route as MR
-from artlite.decode.protocol import M_ITEM, M_NITEM, META, XB
+from artlite.decode.protocol import M_NITEM, XB, items_at
 from artlite.gguf_model import GGUFFile
 from artlite.moe import mailbox
 from artlite.moe.pool import ExpertPool
@@ -52,11 +52,12 @@ class Recorded(ExpertPool):
 
 
 class Routed:
-    """``pool``'s mailbox for a design of ``slots`` on a stand-in device: ``dev.submit`` writes every layer's routing
-    (``step``: per layer its items) at once, as an array that ran ahead."""
+    """``pool``'s mailbox for a design of ``slots`` (8: two chains) on a stand-in device: ``dev.submit`` writes every
+    layer's routing (``step``: per layer its items) at once, as an array that ran ahead."""
 
     def __init__(self, pool: ExpertPool, *, slots: int = 4):
-        self.pool, self.slots, self.pitch = pool, slots, cp_bytes(slots) + XB
+        self.chains = 2 if slots == 8 else 1
+        self.pool, self.slots, self.pitch = pool, slots, cp_bytes(self.chains) + XB
         n = len(pool.layers)
         self.cp = {L: k * COLS * self.pitch for k, L in enumerate(pool.layers)}
         self.at = n * COLS * self.pitch
@@ -67,7 +68,8 @@ class Routed:
             op=SimpleNamespace(BD_BASE={"X": 4, "C": 8}), stale=False, view=lambda name: self.act,
             address=lambda name, offset: ACT + offset, flush=lambda name, offset, nbytes: None,
             submit=self._submit, wait=self._wait)
-        self.mailbox = mailbox.Mailbox(pool, self.dev, self.cp, pitch=self.pitch, slots=slots, at=self.at)
+        self.mailbox = mailbox.Mailbox(pool, self.dev, self.cp, pitch=self.pitch, slots=slots, chains=self.chains,
+                                       at=self.at)
 
     def _submit(self, transaction: object) -> None:
         self.runs += 1
@@ -90,16 +92,16 @@ class Routed:
         """The columns' control packets (``route_ref.packet_words``) for layer L's items at the runs of the slots that
         stand in their place of the experts."""
         base = self.pool.base + self.pool.slot_at(L, 0)
-        return [route_ref.packet_words(c, base=base, stride=self.pool.stride(L), a_packet=3, slots=self.slots)
+        return [route_ref.packet_words(c, base=base, stride=self.pool.stride(L), a_packet=3, chains=self.chains)
                 for c in items]
 
     def write(self, L: int, items: Items) -> None:
         """Layer L's routing in ACT: the packets (every address slot 0's: ``M_RSTEP`` 0), then each column's items."""
-        meta = MR.rbuf_meta(self.slots)
-        first = meta + (META if self.slots == 8 else M_ITEM)
+        meta = MR.rbuf_meta(self.chains)
+        first = meta + items_at(self.chains)
         for c, p in enumerate(self.packets(L, [[(0, h0, h1) for _, h0, h1 in col] for col in items])):
             w = self.words(L, c)
-            w[:cp_bytes(self.slots) // 4] = 0  # (whole objects)
+            w[:cp_bytes(self.chains) // 4] = 0  # (whole objects)
             w[:len(p)] = p
             for i, (e, h0, h1) in enumerate(items[c]):
                 w[first + MR.item_words(self.slots) * i] = e | h0 << 8 | h1 << 9

@@ -37,7 +37,7 @@ from ..decode.step import StepPlan
 from ..operators import cdo
 from ..operators.design import COLS
 from ..overlay import Sequence
-from .steps import CP_BYTES, MOE_BLOCKS, MoeTransfers
+from .steps import MOE_BLOCKS, MoeTransfers
 
 PHASES = {"dense": ("qkv", "att", "o", "gate_up", "down"), "moe": ("qkv", "att", "o", "moe_in", "sdown", "moe")}
 FLAGS = {"qkv": F_NORM, "o": F_RESID | F_EMITR, "gate_up": F_NORM | F_GU, "down": F_RESID | F_EMITR, "lm": F_NORM,
@@ -88,16 +88,11 @@ class AttentionMoeOverlay(AttentionOverlay):
         self.att_reg = {(L, h): take("ACT", self.att_objects * SLOTS * XB) for L in self.layers for h in range(self.kv_heads)}
         # (per MoE layer its route object, per column its routing's objects and expert object; PART)
         moe = [L for L in self.layers if self.cfg.moe_layer(L)]
-        self.xch = {L: take("ACT", XB) for L in moe}
-        self.cp = {L: take("ACT", COLS * (CP_BYTES + XB)) for L in moe}
+        self.xch = {L: take("ACT", self.moe_steps.route_bytes) for L in moe}
+        self.cp = {L: take("ACT", COLS * (self.moe_steps.cpb + XB)) for L in moe}
         self.part = take("ACT", COLS * self.part_col)
         self._plan_caches(self.layers, pad=self.KV_PAD // self.pg * self.G * self.T)
         self._sizes()
-
-    @property
-    def step_slots(self) -> int:
-        """(the experts of a step's slots fit a column's runs: ``MoeTransfers.step_slots``)"""
-        return self.moe_steps.step_slots
 
     @property
     def part_col(self) -> int:

@@ -65,7 +65,7 @@ def test_answer(slots: int) -> None:
             assert np.array_equal(r.words(L, c)[:len(want)], want), (L, c)
         assert pool.done[k] == (L, [(e, pool.slot_at(L, slot[e])) for e in used(items)])
         assert r.says(L) == MB.P
-    assert r.says(0) == MB.T and all(r.words(0, c)[MR.rbuf_meta(slots) + M_NITEM] == 0xFFFFFFFF for c in range(COLS))
+    assert r.says(0) == MB.T and all(r.words(0, c)[MR.rbuf_meta(r.chains) + M_NITEM] == 0xFFFFFFFF for c in range(COLS))
 
 
 @pytest.mark.parametrize(("at", "word", "match"), [("count", 6, "items"), ("item", 64, "item"), ("item", 1 << 10, "item")])
@@ -74,7 +74,7 @@ def test_bad_routing(at: str, word: int, match: str) -> None:
     r = Routed(Recorded(C=C, E=E))
     r.mailbox.box.begin()
     r.write(0, routing(4))
-    r.words(0, 5)[MR.rbuf_meta(4) + (M_NITEM if at == "count" else M_ITEM)] = word
+    r.words(0, 5)[MR.rbuf_meta(1) + (M_NITEM if at == "count" else M_ITEM)] = word
     with pytest.raises(_native.Error, match=match):
         r.mailbox._answer(0, 0)
 
@@ -202,8 +202,9 @@ class _Op:
     PACKET: ClassVar[dict[str, int]] = {"X": 3}
 
 
-def _step(r: Routed) -> np.ndarray:
-    """A step's transaction, its MoE layers alone: each one's transfers around its wait, as ``moe.steps`` orders them."""
+def _step(r: Routed, tasks: int) -> np.ndarray:
+    """A step's transaction, its MoE layers alone: each one's transfers around its wait (its packets ``tasks`` control
+    tasks), as ``moe.steps`` orders them."""
     mb, seq = r.mailbox, overlay.Sequence(_Op(), inputs=("X",))
     mb.start(seq)
     for L in r.pool.layers:
@@ -216,7 +217,7 @@ def _step(r: Routed) -> np.ndarray:
             seq.fill("X", c, 0x3000_0000, 2 * XB)
             seq.fill("X", c, 0x3000_1000, XB)
             seq.fill("X", c, 0x4000_0000, XB, acquire=(MR.LOCK_CP, 1))
-            mb.hold(seq, c, ACT + r.cp[L] + c * r.pitch)
+            mb.hold(seq, c, ACT + r.cp[L] + c * r.pitch, tasks)
         seq.restart("X", "C", done=True)
         for c in range(COLS):
             seq.device_done(c)
@@ -287,15 +288,15 @@ def _walk(r: Routed, words: np.ndarray, *, col: int, read: Callable[[_Shim, int]
     return sh
 
 
-@pytest.mark.parametrize("slots", [4, 8])
-def test_waits(slots: int, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every layer's wait reads its line until the go, then runs the layer's packets (8 slots: both control tasks), in
-    every column; without a go the step's waits end by themselves after ``INNER`` x ``OUTER`` reads at most (and
-    ``INNER`` more a layer), the packets run all the same; the next step's waits start over."""
+@pytest.mark.parametrize(("slots", "tasks"), [(4, 1), (8, 1), (8, 2)])
+def test_waits(slots: int, tasks: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every layer's wait reads its line until the go, then runs the layer's packets (8 slots: both control tasks in a
+    step of more than 4), in every column; without a go the step's waits end by themselves after ``INNER`` x ``OUTER``
+    reads at most (and ``INNER`` more a layer), the packets run all the same; the next step's waits start over."""
     monkeypatch.setattr(MB, "OUTER", 8)
     r = Routed(Recorded(C=C, E=E, layers=(0, 1, 2, 5)), slots=slots)
-    words = _step(r)
-    want = [[ACT + r.cp[L] + 4 * at for at in ((0, MR.TASK2_AT) if slots == 8 else (0,))] for L in r.pool.layers]
+    words = _step(r, tasks)
+    want = [[ACT + r.cp[L] + 4 * at for at in (0, MR.TASK2_AT)[:tasks]] for L in r.pool.layers]
     for reads in ((1, 1, 1, 1), (5, 64, 65, 200), (1, 300, 3, 1)):  # (the read that finds the go)
         for col in range(COLS):
             r.mailbox.box.begin()

@@ -7,7 +7,7 @@ from models.overlay_model import OverlayModel
 
 
 class _Overlay:
-    SLOTS = step_slots = 2
+    SLOTS = 2
     weights = None  # (the image packs in ``load``)
 
     def __init__(self, log: list[str]):

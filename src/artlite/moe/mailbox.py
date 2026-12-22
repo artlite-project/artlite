@@ -14,7 +14,7 @@ channel, and those words push the channel's next task. Four BDs take part:
 - ``T`` reads the next entry of the inner list (its BD iterates over the ``INNER`` of them), a push of ``M``; the last
   entry pushes ``U``;
 - ``U`` reads its entry of the outer list, which moves ``U``'s own address on to the next one and pushes ``M``;
-- ``P`` (``P2`` its second task, 8 slots) is the control packets.
+- ``P`` (``P2`` its second task, two chains) is the control packets.
 
 A turn (``M``, ``T``) takes ~0.7 us, and neither the cores nor the firmware take part in it.
 
@@ -41,7 +41,7 @@ import numpy as np
 
 from .. import _native, txn
 from ..decode import route as MR
-from ..decode.protocol import M_ITEM, M_NITEM, META
+from ..decode.protocol import M_NITEM, items_at
 from ..operators.design import COLS
 from ..overlay import OverlayDevice, Sequence, Streamed, Transaction
 from .ctl import ctl, push
@@ -78,14 +78,15 @@ def _words(layers: int, address: int) -> np.ndarray:
 class Mailbox:
     """The waits of an overlay's steps on ``pool``: their words in ACT at byte ``at`` (``nbytes``), their part of a step's
     transaction, and the host's answers (``run``). ``cp``: per MoE layer the ACT offset of column 0's routing objects, a
-    column's ``pitch`` bytes apart; ``slots``: the design's."""
+    column's ``pitch`` bytes apart; ``slots``, ``chains``: the design's."""
 
-    def __init__(self, pool: ExpertPool, dev: OverlayDevice, cp: dict[int, int], *, pitch: int, slots: int, at: int):
+    def __init__(self, pool: ExpertPool, dev: OverlayDevice, cp: dict[int, int], *, pitch: int, slots: int, chains: int,
+                 at: int):
         base = dev.op.BD_BASE
         assert (base["X"], base["C"]) == (P - 1, M - 1), base
         self.pool, self.dev = pool, dev
         self.layers = list(cp)
-        self.chains = 2 if slots == 8 else 1
+        self.chains = chains
         self.lines = {L: dev.address("ACT", at + LINE * k) for k, L in enumerate(self.layers)}
         self.inner = dev.address("ACT", at + LINE * len(cp))
         self.outer = self.inner + PUSH * INNER
@@ -94,9 +95,9 @@ class Mailbox:
         act = dev.view("ACT")
         act[at:at + words.nbytes] = words.view(np.uint8)
         dev.flush("ACT", at, words.nbytes)
-        meta = MR.rbuf_meta(slots)
-        first = meta + (META if slots == 8 else M_ITEM)  # (8 slots: the items past the expert object's metadata)
-        items = range(MR.max_items(slots))
+        meta = MR.rbuf_meta(self.chains)
+        first = meta + items_at(self.chains)
+        items = range(MR.max_items(self.chains))
         self.box = _native.PoolMailbox(
             act.view(np.uint32), cols=COLS, pitch=pitch // 4, count=meta + M_NITEM,
             items=[first + MR.item_words(slots) * i for i in items],
@@ -121,15 +122,16 @@ class Mailbox:
             seq.txn.shim_bd(c, T, address=self.inner, nbytes=PUSH, iteration=(PUSH // 4, INNER))
             seq.txn.shim_bd(c, M, address=self.lines[L], nbytes=PUSH)
 
-    def hold(self, seq: Sequence, c: int, packets: int) -> None:
-        """Column c's wait, then its control packets (at device address ``packets``) and the array's A tasks: after the
-        expert object's fill, which waits for the routing's drain."""
-        busy, two = seq.complete("X", c, keep=1), self.chains == 2
+    def hold(self, seq: Sequence, c: int, packets: int, tasks: int) -> None:
+        """Column c's wait, then its control packets (at device address ``packets``: ``tasks`` control tasks,
+        ``decode.route.step_chains``) and the array's A tasks: after the expert object's fill, which waits for the
+        routing's drain."""
+        busy, two = seq.complete("X", c, keep=1), tasks == 2
         assert not {P, P2 if two else P} & set(busy), busy
         seq.txn.shim_bd(c, P, address=packets, nbytes=4 * MR.PACKET_WORDS, next_bd=P2 if two else None)
         if two:
             seq.txn.shim_bd(c, P2, address=packets + 4 * MR.TASK2_AT, nbytes=4 * MR.PACKET_WORDS, acquire=(MR.LOCK_CH, 1))
-        for _ in range(self.chains):
+        for _ in range(tasks):
             seq.device_task(c)
         seq.txn.shim_push(c, txn.MM2S, 1, M)
 

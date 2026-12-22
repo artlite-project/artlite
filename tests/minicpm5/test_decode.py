@@ -1,13 +1,13 @@
 """The MiniCPM5 decode overlay (models/minicpm5: ``MiniCPM5Overlay``) on the NPU:
 
 - slices of layers with a truncated vocabulary against the numpy reference (``ref.layer``, fp32 weights) in steps of 1
-  and 2 tokens: layer 0 (dense), 1 and 3 (MoE, the experts' downs Q6_K and Q4_K) over 600 positions with K cached as hi
+  .. 4 tokens: layer 0 (dense), 1 and 3 (MoE, the experts' downs Q6_K and Q4_K) over 600 positions with K cached as hi
   + lo blocks, and an MoE layer with single K blocks: the logits, the residual after the last layer's attention;
 - a layer whose attention scores pass 2^14 (log2 units), over all columns of the chain: the residual after the
   attention;
-- an MoE layer's routing in steps of 1 and 2 tokens: the router's logits, the experts and weights the cores choose,
+- an MoE layer's routing in steps of 1 .. 4 tokens: the router's logits, the experts and weights the cores choose,
   their control packets, the layer's output;
-- steps of two slots give each slot the logits of a step of one, bit for bit, also where a step continues from fewer
+- steps of several slots give each slot the logits of a step of one, bit for bit, also where a step continues from fewer
   slots than the last one ran (rejected drafts);
 - several sequences on one device, alternated and in joint steps: every slot the logits of its sequence alone, bit for
   bit.
@@ -19,11 +19,10 @@ import numpy as np
 import pytest
 
 from artlite.decode import route as MR
-from artlite.decode.protocol import ITEM_WORDS, M_ITEM, M_NITEM, M_NT, META, XB, XPAY
+from artlite.decode.protocol import ITEM_WORDS, M_NITEM, M_NT, META, XB, XPAY, items_at
 from artlite.decode.step import Part
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import MiniCPM5Config, minicpm5_gguf
-from artlite.moe.steps import CP_BYTES
 from artlite.operators.design import COLS
 from models.minicpm5.overlay import MiniCPM5Overlay
 from models.tokenizer import BpeTokenizer
@@ -37,14 +36,14 @@ from ..numerics import rel
 from . import ref
 
 VOCAB = 1024
-STEPS = (1, 2, 2, 1, 1, 2, 2, 2)  # (step sizes, repeated: every alignment to the records and their pairs)
+STEPS = (1, 2, 4, 3, 1, 4, 4, 2, 3)  # (step sizes, repeated: every alignment to the records and their pairs)
 TOL = 0.015  # (a layer's relative rms error: bfp16 x panels, bf16 sums, the caches' blocks)
 # The logits' errors after MoE layers against those of llama.cpp's activations (``ref``'s ``q8``: Q8_K blocks), both to
 # the fp32 reference: a small error of a router's input swaps experts of near-equal rank (the 16th and 17th), each of ~1
 # / 16 of the weight, so an absolute bound says little (200 positions: medians 0.020 here, 0.070 for llama.cpp's; the
 # same experts in both MoE layers in 57% and 26% of them)
 OF_Q8 = {50: 0.6, 95: 0.8}  # (by percentile; the tail is the swapped experts, whose size both share)
-ROUTER = 4e-6  # (a router logit's error over |w| |x|: the hi + lo bfp16 planes of both, 2.5e-6 of themselves)
+ROUTER = 5e-6  # (a router logit's error over |w| |x|: the hi + lo bfp16 planes of each are within 2.5e-6 of it)
 
 
 @pytest.fixture(scope="module")
@@ -80,7 +79,7 @@ def test_minicpm5_overlay_layers(minicpm5: tuple[GGUFFile, MiniCPM5Config], laye
     want, ffn_in = _reference(g, cfg, layers, x, q8=False)
     ov = MiniCPM5Overlay(g, layers=layers, vocab=VOCAB, max_positions=1024, kv_k=kv_k)
     ov.load()
-    assert ov.step_slots == 2
+    assert ov.SLOTS == 4
     got = _run(ov, x, STEPS)
     errs = _errors(got, want)
     agree = float(np.mean(got.argmax(1) == want.argmax(1)))
@@ -137,20 +136,34 @@ def _errors(got: np.ndarray, want: np.ndarray) -> np.ndarray:
     return np.array([rel(a, b) for a, b in zip(got, want, strict=True)])
 
 
+def _routed(router: np.ndarray, n: int, k: int = 16) -> np.ndarray:
+    """n (a multiple of 4) normed inputs of a router (E, H), long enough that an attention's output does not turn them:
+    the same positive logit for k random experts, its negative for the others; four in a row share no expert."""
+    rng = np.random.default_rng(0)
+    logits = np.full((n, len(router)), -1, np.float32)
+    for i in range(0, n, 4):
+        logits[np.repeat(np.arange(i, i + 4), k), rng.permutation(len(router))[:4 * k]] = 1
+    return 1000 * logits @ np.linalg.pinv(router).T
+
+
 @pytest.mark.parametrize("L", [1, 3], ids=["Q6_K", "Q4_K"])
 def test_minicpm5_routing(minicpm5: tuple[GGUFFile, MiniCPM5Config], L: int) -> None:
     """An MoE layer (its experts' downs Q6_K, Q4_K) after a step's attention: the logits in the route object (its quads
     of experts in id order), the items of every column with their weights and control packets as the host's routing of
-    these logits deals them, the layer's output against the fp32 reference's from the same input."""
+    these logits deals them, the layer's output against the fp32 reference's from the same input. An essay's tokens,
+    then inputs that route to 16 random experts each, no two of four in a row to the same (up to 64 in a step)."""
     g, cfg = minicpm5
     b = f"blk.{L}."
     ov = MiniCPM5Overlay(g, layers=[L], vocab=VOCAB, max_positions=512)
     ov.load()
     bias, scale = MR.centred_bias(ref.router_bias(g, L)), np.full(cfg.n_experts, cfg.expert_scale)
-    wn = np.linalg.norm(ref.weight(g, b + "ffn_gate_inp.weight").w, axis=1)
-    x, p, unions, outs = _embeddings(g, 60), 0, set(), []
+    norm = ref.vector(g, b + "ffn_norm.weight")
+    router = ref.weight(g, b + "ffn_gate_inp.weight").w
+    wn = np.linalg.norm(router, axis=1)
+    x, p, unions, outs = np.concatenate([_embeddings(g, 40), _routed(router, 40) / norm]), 0, set(), []
     gu, dn = ov.image.region(L, "exp_gu"), ov.image.region(L, "exp_down")
-    base, per = ov.dev.address("W", gu.offset), gu.n_rt * gu.n_kc + dn.n_rt * dn.n_kc
+    base, per, cpb = ov.dev.address("W", gu.offset), gu.n_rt * gu.n_kc + dn.n_rt * dn.n_kc, ov.moe_steps.cpb
+    assert ov.moe_steps.chains == 2
     for S in itertools.cycle(STEPS):
         S = min(S, len(x) - p)
         if not S:
@@ -159,7 +172,7 @@ def test_minicpm5_routing(minicpm5: tuple[GGUFFile, MiniCPM5Config], L: int) -> 
         ov.dev.fetch("ACT")
         act = ov.dev.view("ACT")
         xin = np.stack([ov.ffn_in(L, s) for s in range(S)])
-        xn = np_ops.rms_norm(xin, ref.vector(g, b + "ffn_norm.weight"), cfg.rms_norm_eps)
+        xn = np_ops.rms_norm(xin, norm, cfg.rms_norm_eps)
         pay = act[ov.xch[L] + 4 * META:][:XPAY].view(np.float32)
         assert np.array_equal(pay[:cfg.n_experts], bias)
         lg = pay[cfg.n_experts:][:cfg.n_experts * S].reshape(-1, S, 32).swapaxes(0, 1).reshape(S, -1)
@@ -168,14 +181,15 @@ def test_minicpm5_routing(minicpm5: tuple[GGUFFile, MiniCPM5Config], L: int) -> 
         ids, w = MR.top_k_bias(lg, cfg.n_experts_used, bias, scale)
         union = sorted({int(e) for e in ids.reshape(-1)})
         unions.add(len(union))
-        for c, items in enumerate(route_ref.deal(union, COLS)):
-            cp = act[ov.cp[L] + c * (CP_BYTES + XB):][:CP_BYTES + XB].view(np.uint32)
-            words = route_ref.packet_words(items, base=base, stride=gu.col_stride)
-            assert np.array_equal(cp[:MR.PACKET_WORDS], words), (p, c)
-            em = cp[MR.RBUF_META:].view(np.int32)  # (the expert object: its metadata)
+        for c, items in enumerate(route_ref.deal(union, COLS, items=MR.max_items(2))):
+            cp = act[ov.cp[L] + c * (cpb + XB):][:cpb + XB].view(np.uint32)
+            words = route_ref.packet_words(items, base=base, stride=gu.col_stride,
+                                           chains=MR.step_chains(cfg.n_experts, cfg.n_experts_used, S))
+            assert np.array_equal(cp[:len(words)], words), (p, c)
+            em = cp[MR.rbuf_meta(2):].view(np.int32)  # (the expert object: its metadata, its items)
             assert (em[M_NITEM], em[M_NT]) == (len(items), per * sum(h1 - h0 + 1 for _, h0, h1 in items)), (p, c)
             for i, (e, h0, h1) in enumerate(items):
-                it = em[M_ITEM + ITEM_WORDS * i:][:ITEM_WORDS]
+                it = em[items_at(2) + ITEM_WORDS * i:][:ITEM_WORDS]
                 assert it[0] == e | h0 << 8 | h1 << 9, (p, c, i)
                 assert np.abs(it[1:1 + S].view(np.float32) - route_ref.item_weights(ids, w, e)).max() < 1e-5, (p, c, i)
         moe = moe_ref.moe_ffn(xn, ids, w, ref.experts(g, L), lambda v, *m: ref.ffn(v, *m, q8=False))
@@ -183,12 +197,12 @@ def test_minicpm5_routing(minicpm5: tuple[GGUFFile, MiniCPM5Config], L: int) -> 
         outs += [rel(ov.hidden(-1, slot=s), out[s]) for s in range(S)]
         p += S
     print(f"unions {sorted(unions)}, outputs median {np.median(outs):.4f}, max {np.max(outs):.4f}")
-    assert 16 in unions and max(unions) > 24 and np.max(outs) < TOL, (unions, outs)
+    assert 16 in unions and max(unions) > 56 and np.max(outs) < TOL, (unions, outs)
 
 
 def test_minicpm5_overlay_steps(minicpm5: tuple[GGUFFile, MiniCPM5Config]) -> None:
-    """Steps of 2 slots give the logits of steps of one, bit for bit (a dense and an MoE layer); so do steps that
-    continue from one slot after a step of two (a generation's rejected draft: the second slot held another token), and
+    """Steps of 2 .. 4 slots give the logits of steps of one, bit for bit (a dense and an MoE layer); so do steps that
+    continue from fewer slots than the last one ran (a generation's rejected drafts: the others held other tokens), and
     steps after a hardware context was created (the array has lost the code pages: ``csrc/artlite/turn.h``)."""
     g, cfg = minicpm5
     x = _embeddings(g, 80)
@@ -201,7 +215,7 @@ def test_minicpm5_overlay_steps(minicpm5: tuple[GGUFFile, MiniCPM5Config]) -> No
     rng = np.random.default_rng(0)
     p = 0
     while p < len(x):
-        n = min(int(rng.integers(1, 3)), len(x) - p)
+        n = min(int(rng.integers(1, 5)), len(x) - p)
         acc = int(rng.integers(1, n + 1))
         xs = x[p:p + n].copy()
         xs[acc:] = ref.embeddings(g, rng.integers(0, cfg.vocab_size, n - acc))
@@ -217,11 +231,11 @@ def test_minicpm5_overlay_steps(minicpm5: tuple[GGUFFile, MiniCPM5Config]) -> No
 
 
 def test_minicpm5_overlay_sequences(minicpm5: tuple[GGUFFile, MiniCPM5Config]) -> None:
-    """Three sequences on one device (separate texts at separate positions) give, slot by slot, the logits of each
-    sequence alone in steps of one, bit for bit: alternated (``select``) and in joint steps of two sequences' slots
-    (``step``'s parts; an MoE layer runs the union of the slots' experts)."""
+    """Four sequences on one device (separate texts at separate positions) give, slot by slot, the logits of each
+    sequence alone in steps of one, bit for bit: alternated (``select``) and in joint steps of 2 .. 4 of the sequences,
+    a slot each (``step``'s parts; an MoE layer runs the union of the slots' experts)."""
     g, _ = minicpm5
-    nseq, n = 3, 72
+    nseq, n = 4, 72
     xs = _embeddings(g, nseq * n).reshape(nseq, n, -1)
     ov = MiniCPM5Overlay(g, layers=[0, 1], vocab=VOCAB, max_positions=512, sequences=nseq)
     ov.load()
@@ -253,12 +267,12 @@ def test_minicpm5_overlay_sequences(minicpm5: tuple[GGUFFile, MiniCPM5Config]) -
             check(ov.step(xs[s][pos[s]:pos[s] + m], pos[s]), [(s, pos[s] + k) for k in range(m)], "alternated")
             pos[s] += m
 
-    fresh()  # joint steps: two of the sequences, a slot each
+    fresh()  # joint steps: a slot of each
     rng = np.random.default_rng(0)
     pos = [0] * nseq
     while min(pos) < n:
         left = [s for s in range(nseq) if pos[s] < n]
-        take = sorted(rng.choice(left, min(2, len(left)), replace=False).tolist())
+        take = sorted(rng.choice(left, min(int(rng.integers(2, 5)), len(left)), replace=False).tolist())
         got = ov.step(np.concatenate([xs[s][pos[s]:pos[s] + 1] for s in take]), tuple(Part(s, pos[s], 1) for s in take))
         check(got, [(s, pos[s]) for s in take], "joint")
         for s in take:

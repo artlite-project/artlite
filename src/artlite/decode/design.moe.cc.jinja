@@ -360,7 +360,7 @@ __attribute__((noinline, minsize)) void {{ p }}_hexpert(const int32_t *__restric
     {{ p }}_st *__restrict st = ws->st;
     int32_t *__restrict pl = {{ p }}_plan(ws);
 {% set ub, sh = (4, 5) if units else (1, 4) %}{# (an item's units u: its word's first and last of 4 bits; else its halves) #}
-    {{ p }}_cv(pl, m, {{ PLAN_SUBS // 16 if units else (TPL_AT + 2 * META) // 16 }});  // (its metadata, {{ "its items, " if SLOTS == 8 else "" }}the templates per kind{{ ", the units' kinds" if units else "" }})
+    {{ p }}_cv(pl, m, {{ PLAN_SUBS // 16 if units else (TPL_AT + 2 * META) // 16 }});  // (its metadata, {{ "its items, " if TPL_AT > META else "" }}the templates per kind{{ ", the units' kinds" if units else "" }})
     int ns = 0, first = 2;
     AIE_LOOP_NO_UNROLL
     for (int i = 0; i < m[{{ M_NITEM }}]; i++) {

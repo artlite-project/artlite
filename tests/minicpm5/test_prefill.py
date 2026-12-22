@@ -72,7 +72,7 @@ def _prompt(ov: MiniCPM5Overlay, pf: MiniCPM5Prefill, x: np.ndarray, p: int) -> 
     if p == n:
         return np.asarray(ov.logits_of(pf.hidden(m - 1)), np.float32)
     while p < n:
-        S = min(ov.step_slots, n - p)
+        S = min(ov.SLOTS, n - p)
         out = np.asarray(ov.step(x[p:p + S], p), np.float32)
         p += S
     return out[-1]
@@ -97,7 +97,7 @@ def test_minicpm5_prefill_layers(minicpm5: tuple[GGUFFile, MiniCPM5Config], firs
     ov.load()
     p = 0
     while p < x.shape[0]:
-        S = min(ov.step_slots, x.shape[0] - p)
+        S = min(ov.SLOTS, x.shape[0] - p)
         want_l = np.asarray(ov.step(x[p:p + S], p), np.float32)[-1]
         p += S
     pos = range(x.shape[0])

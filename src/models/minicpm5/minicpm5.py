@@ -2,7 +2,7 @@
 output gate, a dense first FFN, then a mixture of 160 experts of which 16 run per token and a shared expert. The
 official file: ``model_config.minicpm5_gguf()``.
 
-A decode dispatch runs 1 or 2 consecutive tokens through every layer and the LM head on one stream of the weights
+A decode dispatch runs 1 .. 4 consecutive tokens through every layer and the LM head on one stream of the weights
 (``minicpm5.overlay.MiniCPM5Overlay``): the projections and the experts on the main cores and their helpers, the routing
 on the helpers (the experts' tiles pushed by the columns themselves: ``decode.route``), the attention, its output gate
 and its KV caches on the attention cores. Prompts run in chunks of up to 4096 tokens through the prefill
@@ -10,7 +10,7 @@ and its KV caches on the attention cores. Prompts run in chunks of up to 4096 to
 MoE layer's tokens between its pieces), which leaves the caches the decode continues from. The host reads the tokens'
 embedding rows from the mapped file and samples from the logits.
 
-Without a drafter, rounds of drafts come from the context alone (a step's second slot: ``speculative``). A device may
+Without a drafter, rounds of drafts come from the context alone (a step's other slots: ``speculative``). A device may
 hold several sequences, each with KV caches of its own, and be a model per sequence (``OverlayModel.lanes``): the lanes
 that generate share their decode steps, a slot each.
 
@@ -54,14 +54,13 @@ class NpuMiniCPM5(OverlayModel):
     buffer, allocated ahead (``WeightBuffer``); ``sequences``: the sequences the device holds, each with KV caches of
     ``capacity`` positions (``lanes``: the model of each; their generations share decode steps)."""
 
-    STEP_COST = (1.0, 1.4)  # (a step of 2 slots: each slot's own experts)
+    STEP_COST = (1.0, 1.36, 1.72, 2.01)  # (steps of 1 .. 4 slots at 1K: 27.5 ms for one; each slot's own experts)
     LANE_SHARED = (*OverlayModel.LANE_SHARED, "gguf")
 
     def __init__(self, gguf: GGUFFile, *, capacity: int = 4096, kv_k: str = "single", prefill: bool = True,
                  weights: WeightBuffer, sequences: int = 1):
         self.gguf = gguf
         self.overlay = MiniCPM5Overlay(gguf, max_positions=capacity, kv_k=kv_k, weights=weights, sequences=sequences)
-        self.DRAFTS = self.overlay.step_slots - 1
         self.cfg = self.overlay.cfg
         self.eos_token_ids = self.cfg.eos_token_ids
         self.prefill = MiniCPM5Prefill(self.overlay) if prefill else None

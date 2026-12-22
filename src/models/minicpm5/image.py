@@ -34,7 +34,8 @@ def qkv_rows(cfg: MiniCPM5Config) -> dict[str, np.ndarray]:
     hd, per = cfg.head_dim, COLS // cfg.num_key_value_heads  # (per: columns per KV head)
     h, j = np.arange(COLS) // per, np.arange(COLS) % per
     nq, nkv = hd * cfg.q_per_kv // per, hd // per  # (a column's rows)
-    return {"q": (hd * cfg.q_per_kv * h + nq * j)[:, None] + np.arange(nq), "kv": (hd * h + nkv * j)[:, None] + np.arange(nkv)}
+    return {"q": (hd * cfg.q_per_kv * h + nq * j)[:, None] + np.arange(nq),
+            "kv": (hd * h + nkv * j)[:, None] + np.arange(nkv)}
 
 
 def check_file(gguf: GGUFFile, cfg: MiniCPM5Config, layers: list[int]) -> None:

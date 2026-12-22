@@ -277,7 +277,7 @@ class OverlayModel(SpeculativeMixin, NpuModel):
     @property
     def step_slots(self) -> int:
         """The most tokens a step takes: the overlay's slots (fewer where the model's steps are narrower)."""
-        return self.overlay.step_slots
+        return self.overlay.SLOTS
 
     @property
     def capacity(self) -> int:

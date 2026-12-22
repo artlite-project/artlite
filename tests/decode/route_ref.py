@@ -39,14 +39,14 @@ def item_weights(ids: np.ndarray, w: np.ndarray, e: int) -> np.ndarray:
 
 
 def packet_words(items: list[tuple[int, int, int]], *, base: int, stride: int, a_packet: int | None = None,
-                 slots: int = 4) -> np.ndarray:
-    """The control packets of a column's items (uint32, as the core writes them: ``PACKET_WORDS``; a design of 8 slots:
+                 chains: int = 1) -> np.ndarray:
+    """The control packets of a column's items (uint32, as the core writes them: ``PACKET_WORDS``; a step of two chains:
     its two tasks, the second at ``TASK2_AT``, ``TASK2_AT + PACKET_WORDS`` words): the halves of item i (k = 2 e + h0 ..
     2 e + h1) at base + k stride, in BD EXPERT_BDS[i % MAX_ITEMS] chained to the next item's of its chain; the unused
     BDs' words zero (never pushed). a_packet: the A stream's packet id, where it is packet-switched."""
     sh = parity(CID)
-    n, chains = len(items), (2 if slots == 8 else 1)
-    assert 1 <= n <= max_items(slots)
+    n = len(items)
+    assert 1 <= n <= max_items(chains)
     out: list[int] = []
     for k in range(chains):
         task = []

@@ -1,12 +1,13 @@
-"""A MiniCPM5 model on its decode overlay (``minicpm5/decode.py``): buffers, the transaction of a step of up to 2 token
+"""A MiniCPM5 model on its decode overlay (``minicpm5/decode.py``): buffers, the transaction of a step of up to 4 token
 slots, the step.
 
 The phases and their transfers are ``artlite.moe.overlay``'s; here: the attention's a chain of 4 columns per KV head
 with its 16 query heads, four at a column, a quarter of K_h and V_h each, and the gate objects, which the chains' ends
 take after the caches' objects (``decode.attn``'s ``ogate``); layer 0 dense; the experts' biases in the route objects.
 
-A design of 4 slots runs steps of at most 2 (``step_slots``): each slot routes to 16 experts, and a column's control
-packets hold 5 runs of them, enough for 32 different experts, not for 48 (``decode.route.step_items``).
+Each slot routes to 16 experts, so a step of more than 2 may need more than the 32 that a column's chain of weight
+reads serves: its experts come in two chains (``decode.route``). The attention cores take 2 slots a pass over the
+caches: a step of 3 or 4 is two passes.
 
 The KV caches (KV): per layer and KV head linear groups of kp + 1 objects of the tile size T (``decode.kv``: 64
 positions per group), then per layer and KV head a ring of two slots of T bytes with the exact V values of the open

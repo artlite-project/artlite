@@ -159,7 +159,7 @@ class DFlashDrafting:
         """The sequence's rows that wait, injected (as many as a step's slots a dispatch); with ``x`` the block's rows
         (``token`` its anchor's): the block at p in the last dispatch."""
         m = self.model
-        d, S = m.dflash, m.overlay.step_slots
+        d, S = m.dflash, m.overlay.SLOTS
         q = self.rows_from
         rows, self.rows = self.rows[:max(m.position - q, 0)], ()
         assert not rows or q == d.next, (q, d.next)
@@ -260,7 +260,7 @@ class DFlashDrafting:
 
         m._dispatch(lambda: d.step(inj.S, inj.keep, inj.q, x, p + c, meanwhile=ahead, anchor=token))
         m.stale()
-        L = self.BRANCH if (m.rounds and n > self.BRANCH and c + n + 1 == m.overlay.step_slots
+        L = self.BRANCH if (m.rounds and n > self.BRANCH and c + n + 1 == m.overlay.SLOTS
                             and getattr(m.overlay, "can_branch", False)
                             and p % 8 + c + self.BRANCH <= 7) else 0  # (a branch inside its parent's 8 positions: ``QwenOverlay.step``)
         out = d.selector.walk(d.tops(n), d.gates(), token, n, set(m.eos_token_ids), sibling=L)

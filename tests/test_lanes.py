@@ -42,7 +42,7 @@ class Overlay:
     (sequence, position) per slot; ``drafts``: a drafter's dispatches (``draft``: the selected sequence, a position)
     as their index in ``ran``."""
 
-    SLOTS = step_slots = SLOTS
+    SLOTS = SLOTS
     once_s = 0.0
 
     def __init__(self, texts: list[list[int]], delay: float = 0.0):

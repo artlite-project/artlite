@@ -294,11 +294,6 @@ class ModelOverlay:
         return self.op.slots
 
     @property
-    def step_slots(self) -> int:
-        """Token slots of a step at most: the design's, or fewer (an MoE model's: ``moe.overlay``)."""
-        return self.SLOTS
-
-    @property
     def n_loadr(self) -> int:
         """A column's F_LOADR objects of a step: one a slot (a design of 16 slots: its residual slice [slot 16][H / 8]
         fp32 in payloads, ``_write_loadr``)."""

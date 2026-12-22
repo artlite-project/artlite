@@ -21,14 +21,17 @@ a_chain), as ``RBUF_OBJECTS`` C objects: the transaction drains them (the drain 
 packets back into the shim's own TileControl (the control task acquires ``LOCK_CP``) and later the expert object from
 DDR into the X stream.
 
+Two chains (``chains``: a design whose steps may route to more than 32 experts, 8 slots of 8 or 4 slots of MiniCPM5's
+16): a column has up to ``max_items`` 10 items (|U| <= 64: nw <= 8 whole experts and 2 halves), the items past the
+expert object's metadata (the payload's first words, then the templates). They run as two chains on the same BDs, items
+0 .. 4 and 5 .. 9: two control tasks (``TASK2_AT``), the first after the routing's drain, the second after the expert
+object. The first chain's last BD releases shim lock ``LOCK_CH``, which the second task acquires: it rewrites the BDs
+once the first chain has read its last item. ``LOCK_DONE`` goes with the last push (the first task's where the column
+has one chain); the packets that a column of one chain does not need write ``LOCK_CP`` (0 then: its task took it). Steps
+of few slots have one chain whatever they route to (``step_chains``): no second task, no ``LOCK_CH``.
+
 A design of 8 slots: the slots' logits come as two route objects (slots 0 .. 3, then 4 .. 7: ``M_RHALF``; the second
-one, or a step's only one, routes) and a column has up to ``max_items`` 10 items (|U| <= 64: nw <= 8 whole experts and
-2 halves), the items past the expert object's metadata (the payload's first words, then the templates). They run as two
-chains on the same BDs, items 0 .. 4 and 5 .. 9: two control tasks (``TASK2_AT``), the first after the routing's drain,
-the second after the expert object. The first chain's last BD releases shim lock ``LOCK_CH``, which the second task
-acquires: it rewrites the BDs once the first chain has read its last item. ``LOCK_DONE`` goes with the last push (the
-first task's where the column has one chain); the packets that a column of one chain does not need write ``LOCK_CP`` (0
-then: its task took it).
+one, or a step's only one, routes).
 """
 
 import numpy as np
@@ -40,14 +43,14 @@ from ..operators.fused.ctrlpkt import parity, slot
 
 EXPERT_BDS = (3, 12, 13, 14, 15)  # the shim BDs of a column's items (A: 0 .. 2, the GDN cores' D stream: 12 .. 15, idle
 # during the FFN)
-MAX_ITEMS = len(EXPERT_BDS)  # a chain's items (a design of 4 slots: a column's)
-# shim locks: the packets are in DDR; the array's last packet is through; (8 slots) the first chain is read
+MAX_ITEMS = len(EXPERT_BDS)  # a chain's items
+# shim locks: the packets are in DDR; the array's last packet is through; (two chains) the first one is read
 LOCK_CP, LOCK_DONE, LOCK_CH = 0, 1, 2
 CID = 9  # the control packets' stream id (on the X stream's packet-switched channel, routed to the shim's TileControl)
 PACKET_WORDS = 12 * MAX_ITEMS + 3 + 3  # a control task (per BD two 4-word writes, the push, the lock write; each with 2
 # header words)
-TASK2_AT = 80  # (8 slots) the second control task's first word
-RBUF_OBJECTS = 5  # C objects of the routing: the packets (3 of 32 words), the expert object's metadata (2)
+TASK2_AT = 80  # (two chains) the second control task's first word
+RBUF_OBJECTS = 5  # C objects of the routing (one chain): the packets (3 of 32 words), the expert object's metadata (2)
 RBUF_META = 96  # the metadata's first word in them
 # the expert object's plan (the main core's workspace): its metadata, the gate / up and down templates, the
 # sub-phases, a sub-phase's metadata
@@ -85,20 +88,32 @@ def step_items(experts: int, top: int, S: int) -> int:
     return max(u // COLS + -(-2 * (u % COLS) // COLS) for u in range(top, min(experts, top * S) + 1))
 
 
-def max_items(slots: int) -> int:
-    """A column's items at most in a design of ``slots`` (module docstring)."""
-    return 2 * MAX_ITEMS if slots == 8 else MAX_ITEMS
+def chains(slots: int, top: int) -> int:
+    """The chains of a column's items (module docstring) in a design of ``slots`` that route to ``top`` experts each:
+    one where they are 32 at most (a column's 4 whole experts, or 3 and 2 halves), else two."""
+    return 1 if slots * top <= 4 * COLS else 2
 
 
-def rbuf_objects(slots: int) -> int:
-    """The routing's C objects: the packets (8 slots: two control tasks, 5 objects), the expert object's metadata (8
-    slots: and its items, 5 objects)."""
-    return 2 * RBUF_OBJECTS if slots == 8 else RBUF_OBJECTS
+def step_chains(experts: int, top: int, S: int) -> int:
+    """The chains, so the control tasks, of a step of S slots in a design of two: one where its items fit one whatever
+    the slots route to (a control task costs a layer ~2 us of the transaction's time, needed or not)."""
+    return 1 if step_items(experts, top, S) <= MAX_ITEMS else 2
 
 
-def rbuf_meta(slots: int) -> int:
+def max_items(nc: int) -> int:
+    """A column's items at most in ``nc`` chains."""
+    return nc * MAX_ITEMS
+
+
+def rbuf_objects(nc: int) -> int:
+    """The routing's C objects: the packets (two chains: two control tasks, 5 objects), the expert object's metadata
+    (two chains: and its items, 5 objects)."""
+    return nc * RBUF_OBJECTS
+
+
+def rbuf_meta(nc: int) -> int:
     """The expert object's first word in the routing's objects (the packets' end)."""
-    return 160 if slots == 8 else RBUF_META
+    return 160 if nc == 2 else RBUF_META
 
 
 def address_word(item: int) -> int:
@@ -111,11 +126,11 @@ def item_words(slots: int) -> int:
     return 1 + slots
 
 
-def plan_layout(units: int, slots: int = 4) -> tuple[int, int, int]:
+def plan_layout(units: int, nc: int) -> tuple[int, int, int]:
     """(PLAN_SUBS, PLAN_META, PLAN_WORDS) of an expert object's plan: halves (units 0), or units (``render``): its
-    metadata, a gate / up and a down template per kind, the units' kinds (16 words), then up to 32 sub-phases; a design
-    of 8 slots: its metadata, its items (96 words), the templates, up to 48 sub-phases."""
-    if slots == 8:
+    metadata, a gate / up and a down template per kind, the units' kinds (16 words), then up to 32 sub-phases; two
+    chains: its metadata, its items (96 words), the templates, up to 48 sub-phases."""
+    if nc == 2:
         assert not units
         return 288, 336, 400
     if not units:
@@ -190,8 +205,8 @@ def types(p: str, *, experts: int, top: int, slots: int, units: int = 0, bias: b
     """The types ``render``'s kernel works on: a route object's payload ``{p}_rp`` and the routing's scratch ``{p}_rs``.
     The overlay's kernel source declares them before its X object (whose payload holds a ``{p}_rp``: ``x->route``)
     and the main core's workspace (whose hold region holds a ``{p}_rs``: ``ws->hold.route``)."""
-    return _TYPES.render(p=p, E=experts, K=top, SLOTS=slots, MAX_ITEMS=max_items(slots), units=units, bias=bias,
-                         KL=_lanes(top), XPAY=xpay)
+    return _TYPES.render(p=p, E=experts, K=top, SLOTS=slots, MAX_ITEMS=max_items(chains(slots, top)), units=units,
+                         bias=bias, KL=_lanes(top), XPAY=xpay)
 
 
 def render(p: str, consts: dict[str, object], *, experts: int, top: int, cols: int, a_packet: int | None = None,
@@ -220,18 +235,20 @@ def render(p: str, consts: dict[str, object], *, experts: int, top: int, cols: i
     assert bias or scale == 1.0, scale
     assert not bias or (gating == "sigmoid" and not units and consts["SLOTS"] == 4), (gating, units, consts["SLOTS"])
     S = consts["SLOTS"]
-    item_at = consts["META"] if S == 8 else consts["M_ITEM"]  # (8 slots: the items past the metadata)
-    assert not units or S == 4, (units, S)
-    assert rbuf_meta(S) + item_at + consts["ITEM_WORDS"] * max_items(S) <= 32 * rbuf_objects(S)
-    assert (TASK2_AT if S == 8 else 0) + PACKET_WORDS <= rbuf_meta(S) and consts["ITEM_WORDS"] == item_words(S)
+    nc = chains(S, top)
+    item_at = consts["META"] if nc == 2 else consts["M_ITEM"]  # (two chains: the items past the metadata)
+    assert not units or (S == 4 and nc == 1), (units, S, nc)
+    assert rbuf_meta(nc) + item_at + consts["ITEM_WORDS"] * max_items(nc) <= 32 * rbuf_objects(nc)
+    assert (TASK2_AT if nc == 2 else 0) + PACKET_WORDS <= rbuf_meta(nc) and consts["ITEM_WORDS"] == item_words(S)
+    two_from = min((s for s in range(1, S + 1) if step_chains(experts, top, s) == 2), default=S + 1)
     regs = [txn.SHIM_BD0 + txn.BD_BYTES * bd for bd in EXPERT_BDS]
     ch = [h for r in regs for h in (_ctl(r, 4), _ctl(r + 16, 4))]
-    return _SRC.render(p=p, E=experts, K=top, COLS=cols, MAX_ITEMS=max_items(S), CHAIN=MAX_ITEMS,
-                       CHAINS=2 if S == 8 else 1, TASK_AT=TASK2_AT, ITEM_AT=item_at, bds=EXPERT_BDS, ch=ch,
+    return _SRC.render(p=p, E=experts, K=top, COLS=cols, MAX_ITEMS=max_items(nc), CHAIN=MAX_ITEMS,
+                       CHAINS=nc, TWO_FROM=two_from, TASK_AT=TASK2_AT, ITEM_AT=item_at, bds=EXPERT_BDS, ch=ch,
                        sh=parity(CID), ch_push=_ctl(txn.QUEUE[txn.MM2S][0], 1),
                        ch_lock=_ctl(txn.SHIM_LOCK0 + 16 * LOCK_DONE, 1), ch_lkcp=_ctl(txn.SHIM_LOCK0 + 16 * LOCK_CP, 1),
-                       rel_ch=txn.shim_lock_bits(release=(LOCK_CH, 1)), RBUF_OBJECTS=rbuf_objects(S),
-                       RBUF_META=rbuf_meta(S), BD_W4=txn.BD_BURST_512B, BD_W5=txn.BD_AXCACHE, BD_VALID=txn.BD_VALID,
+                       rel_ch=txn.shim_lock_bits(release=(LOCK_CH, 1)), RBUF_OBJECTS=rbuf_objects(nc),
+                       RBUF_META=rbuf_meta(nc), BD_W4=txn.BD_BURST_512B, BD_W5=txn.BD_AXCACHE, BD_VALID=txn.BD_VALID,
                        BD_USE_NEXT=txn.BD_USE_NEXT, bd_w2=0 if a_packet is None else txn.bd_packet_bits(a_packet),
                        sigmoid=gating == "sigmoid", shared_gate=shared_gate, units=units, shared_exp=shared_exp,
                        A_CHAIN=a_chain, bias=bias, scale=scale, keyed=bool(units or bias), KL=_lanes(top), **consts)

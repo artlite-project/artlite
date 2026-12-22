@@ -289,7 +289,7 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
     for (int j = col; j < 2 * rest; j += {{ COLS }})
         rs->it[n++] = rs->un[{{ COLS }} * nw + (j >> 1)] | (j & 1) << 8 | (j & 1) << 9;
 {% endif %}
-    // the expert object's metadata: its items with their weights per slot{{ " (past its metadata)" if SLOTS == 8 else "" }}, its A objects
+    // the expert object's metadata: its items with their weights per slot{{ " (past its metadata)" if CHAINS == 2 else "" }}, its A objects
     int32_t *__restrict em = ws->rbuf.w + {{ RBUF_META }};
     {{ p }}_zv(em, {{ (ITEM_AT + ITEM_WORDS * MAX_ITEMS + 15) // 16 }});
     em[{{ M_FLAGS }}] = {{ F_MAIN + F_EXPERT }};
@@ -337,11 +337,12 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
     const uint32_t step = (uint32_t)m[{{ M_RSTEP }}];
 {% endif %}
 {% if CHAINS == 2 %}
-    // (chains of {{ CHAIN }} items, a control task each, {{ TASK_AT }} words apart: the first chain's last BD releases LOCK_CH;
-    // the push where the chain has items, LOCK_DONE with the last chain's push; the packets a column does not need
-    // write LOCK_CP, 0 then)
+    // (chains of {{ CHAIN }} items, a control task each, {{ TASK_AT }} words apart, the second in steps of {{ TWO_FROM }} slots or more: the
+    // first one's last BD then releases LOCK_CH; the push where the chain has items, LOCK_DONE with the last chain's
+    // push; the packets a column does not need write LOCK_CP, 0 then)
+    const int nk = S < {{ TWO_FROM }} ? 1 : 2;
     AIE_LOOP_NO_UNROLL
-    for (int k = 0; k < 2; k++, pk += {{ TASK_AT }}) {
+    for (int k = 0; k < nk; k++, pk += {{ TASK_AT }}) {
         AIE_LOOP_NO_UNROLL
         for (int j = 0; j < {{ CHAIN }}; j++) {
             const int i = {{ CHAIN }} * k + j;
@@ -355,7 +356,7 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
                 w4 = {{ BD_W4 }}u;
                 w5 = {{ BD_W5 }}u;
                 const bool last = i + 1 == n || j == {{ CHAIN - 1 }};
-                w7 = {{ BD_VALID }}u | (last ? (k ? 0u : {{ rel_ch }}u) : {{ BD_USE_NEXT }}u | (uint32_t){{ p }}_ebd[j + 1] << 27);
+                w7 = {{ BD_VALID }}u | (last ? (k + 1 < nk ? {{ rel_ch }}u : 0u) : {{ BD_USE_NEXT }}u | (uint32_t){{ p }}_ebd[j + 1] << 27);
             }
             uint32_t *__restrict q = pk + 12 * j;
             q[0] = {{ sh }}u;

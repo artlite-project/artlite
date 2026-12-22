@@ -226,7 +226,6 @@ from .protocol import (
     INK_STATE,
     INK_STATES,
     M_FLAGS,
-    M_ITEM,
     M_WIN,
     MAX_K,
     META,
@@ -262,6 +261,7 @@ from .protocol import (
     XID,
     XMETA,
     XPAY,
+    items_at,
     max_k_of,
 )
 from .qsa import kernel_consts as qsa_kernel_consts
@@ -479,6 +479,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         self.rg = rg or self.moe or qtails  # (row-group tiles; qtails: a group's tail tile, its yt blocks)
         self.pairs = pairs
         self.experts, self.top = moe or (0, 0)
+        self.chains = moe_k.chains(slots, self.top)  # (of a column's items: ``decode.route``)
         assert max_k % self.chunk.k == 0 and max_k <= max_k_of(slots), (max_k, slots)
         self.max_k = max_k
         self.max_g = max_k // self.chunk.k + int(self.moe)  # K chunks of a phase's group (moe: and the side chunk)
@@ -607,7 +608,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
     @property
     def plan_bytes(self) -> int:
         """(moe) The expert object's plan (``moe_k.plan_layout``)."""
-        return 4 * moe_k.plan_layout(self.units, self.slots)[2]
+        return 4 * moe_k.plan_layout(self.units, self.chains)[2]
 
     @property
     def x_l1_depth(self) -> int:
@@ -730,7 +731,8 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         if self.moe:  # (the slots' scales of F_WS ([slot][8] fp32), the hold buffer ([h | h] of a half: [k block][slot][8]
             # bf16; 8 slots: [h]), the routing's C objects (control packets, the expert object's metadata and items), the
             # expert object's plan, unless the helper keeps it: ``plan_h``)
-            sizes += [("wsc", 4 * 8 * S), ("hold", 2 * S * self.obj_k), ("rbuf", 2 * C_LEN * moe_k.rbuf_objects(S))]
+            sizes += [("wsc", 4 * 8 * S), ("hold", 2 * S * self.obj_k),
+                      ("rbuf", 2 * C_LEN * moe_k.rbuf_objects(self.chains))]
             sizes += [] if self.plan_h else [("plan", self.plan_bytes)]
         out = regions(sizes)
         assert self.slots >= 8 or MAX_K + 2048 <= self.hs_bytes  # (the 16-k sums of a K group, fp32, and hpstrip's nb
@@ -839,18 +841,18 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         ``_x_payloads``), the side chunk, the plan's layout."""
         if not self.moe:
             return {}
-        S = self.slots
+        S, nc = self.slots, self.chains
         iw = moe_k.item_words(S)
-        assert S == 4 or iw * moe_k.max_items(S) <= 96 and META + 96 + 2 * META <= moe_k.plan_layout(self.units, S)[0]
+        assert nc == 1 or iw * moe_k.max_items(nc) <= 96 and META + 96 + 2 * META <= moe_k.plan_layout(self.units, nc)[0]
         route = moe_k.render(p, consts | {"META": META, "SLOTS": S, "ITEM_WORDS": iw},
                              experts=self.experts, top=self.top, cols=COLS,
                              a_packet=AID if self.a_bcast else None, gating=self.gating, shared_gate=self.shared_gate,
                              units=self.units, shared_exp=bool(self.hc), a_chain=self.a_chain,
                              bias=self.bias, scale=self.scale)
-        subs, meta, _ = moe_k.plan_layout(self.units, S)
-        # (the items' first word in an expert object and its plan: its metadata's M_ITEM, 8 slots: its payload's first;
-        # the templates after its metadata, 8 slots: after the items)
-        item_at, tpl_at = (M_ITEM, META) if S == 4 else (META, META + 96)
+        subs, meta, _ = moe_k.plan_layout(self.units, nc)
+        # (the items' first word in an expert object and its plan, the templates' after its metadata, two chains: after
+        # the items)
+        item_at, tpl_at = items_at(nc), META if nc == 1 else META + 96
         return {"route": route, "SIDE": self.max_g - 1, "PLAN_SUBS": subs, "ITEM_AT": item_at, "TPL_AT": tpl_at,
                 "PLAN_META": meta, "ITEM_WORDS": iw, "route_page": self.helper_page("ROUTE")}
 

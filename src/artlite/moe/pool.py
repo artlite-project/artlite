@@ -26,8 +26,8 @@ group of chunks that the prefill runs layer-major (``GROUP_CHUNKS``, ``qwen35.pr
 once per chunk (``chunk``'s ``routings``): its experts packed once for all of them, its slots settled to the most used
 of their counts' sum.
 
-A drafter's verify step of S tokens routes all of them before its wait: the union of their experts is served (the design
-of 8 slots: two control tasks a column). An MTP block (``qwen35.draft``) holds its MoE layer's experts in a pool of its
+A drafter's verify step of S tokens routes all of them before its wait: the union of their experts is served (more than
+4 tokens: two control tasks a column). An MTP block (``qwen35.draft``) holds its MoE layer's experts in a pool of its
 own with the same C and no staging area (``decode.image``'s ``STAGING``: its prompt's records run no experts), its draft
 steps wait after their routing as the model's steps do. Qwen4 35B-A3B UD-IQ4_XS at 128 slots decodes a 1K prompt's reply
 at 96% of the resident image's speed, 94% with its MTP block and 96% with its DFlash2 drafter.

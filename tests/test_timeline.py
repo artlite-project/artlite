@@ -288,17 +288,17 @@ def test_pushes() -> None:
     assert int(words[a.bds[1][1]]) == 0x8000_1000 and int(words[a.bds[0][2]]) & 0xFFFF == 0
 
 
-@pytest.mark.parametrize("slots", [4, 8])
-def test_control_pushes(slots: int) -> None:
+@pytest.mark.parametrize("nc", [1, 2])
+def test_control_pushes(nc: int) -> None:
     """The MoE routing's control packets (``route_ref.packet_words``): the chains they push, each item's halves at the
     stride; a run that is not control packets: None."""
     stride = 0x1_0000
-    items = [(7, 0, 1), (200, 1, 1), (3, 0, 0), (9, 0, 1), (11, 0, 1), (12, 0, 1), (40, 1, 1)][:7 if slots == 8 else 4]
-    w = route_ref.packet_words(items, base=0x8001_0000_0000, stride=stride, slots=slots)
-    chains = [items[:MR.MAX_ITEMS], items[MR.MAX_ITEMS:]] if slots == 8 else [items]
+    items = [(7, 0, 1), (200, 1, 1), (3, 0, 0), (9, 0, 1), (11, 0, 1), (12, 0, 1), (40, 1, 1)][:7 if nc == 2 else 4]
+    w = route_ref.packet_words(items, base=0x8001_0000_0000, stride=stride, chains=nc)
+    chains = [items[:MR.MAX_ITEMS], items[MR.MAX_ITEMS:]] if nc == 2 else [items]
     got = timeline.control_pushes(w[:MR.PACKET_WORDS])
     assert got == [(txn.MM2S, 0, sum((h1 - h0 + 1) * stride for _, h0, h1 in chains[0]))]
-    if slots == 8:
+    if nc == 2:
         assert timeline.control_pushes(w[MR.TASK2_AT:]) == [(txn.MM2S, 0, sum((h1 - h0 + 1) * stride
                                                                               for _, h0, h1 in chains[1]))]
     assert timeline.control_pushes(np.arange(1, 40, dtype=np.uint32)) is None

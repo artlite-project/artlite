@@ -13,11 +13,14 @@ sdown's input is the shared expert's h (Fs = ``shared_ffn``: Fs / 8 values of ea
 its one chunk; at Fs = kc / 2 (the 35B-A3B's 512, row groups of 2) [h | h]: h's input objects twice (a packed step's h
 of less than an object: h through one object's payload, the k past the chunk's unread).
 
-A design of 8 slots (``decode.route``'s): the route object is two (slots 0 .. 3, 4 .. 7: ``M_RHALF``; a step of 4 slots
-at most fills the first), the routing's objects ``cp_bytes``, the expert object at their metadata (``decode.route``'s
-``rbuf_meta``), the second control task after it (its ``TASK2_AT``: it waits for shim lock ``LOCK_CH``, the first
-chain's last item read), and acc's objects come as slots 0 .. 3 (from the attention cores), then rounds of two slots
-(the helpers' x panels).
+Two chains of items (``decode.route``'s ``chains``: more than 32 experts in a step): the routing's objects are
+``cp_bytes``, the expert object lies at their metadata (``decode.route``'s ``rbuf_meta``), in steps that may need it
+(``step_chains``) the second control task goes after it (its ``TASK2_AT``: it waits for shim lock ``LOCK_CH``, the first
+chain's last item read).
+
+A design of 8 slots: the route object is two (slots 0 .. 3, 4 .. 7: ``M_RHALF``; a step of 4 slots at most fills the
+first), and acc's objects come as slots 0 .. 3 (from the attention cores), then rounds of two slots (the helpers' x
+panels).
 
 A routing with a bias (``decode.route.render``'s ``bias``): the route object's payload starts with the experts' biases
 (``bias_write``, once at load), and a column's logits are quads of experts, which its drain puts in id order.
@@ -59,13 +62,13 @@ from ..operators.design import COLS
 from ..overlay import Sequence
 
 
-def cp_bytes(slots: int) -> int:
-    """A column's routing objects in CP (a design of ``slots``; the expert object starts at their metadata,
+def cp_bytes(chains: int) -> int:
+    """A column's routing objects in CP (their items in ``chains``; the expert object starts at their metadata,
     ``decode.route.rbuf_meta``, and ends past them: its templates)."""
-    return 128 * MR.rbuf_objects(slots)
+    return 128 * MR.rbuf_objects(chains)
 
 
-CP_BYTES = cp_bytes(4)  # (a design of 4 slots)
+CP_BYTES = cp_bytes(1)
 # moe_in's blocks' B_* bits (``decode.design``'s "MoE"; ``phases.groups``' block_flags): the shared expert's gate / up, the
 # router's planes (their fp32 sums out), a gated shared expert's gate row (its logit kept)
 MOE_BLOCKS = {"sgu": B_GU, "router": B_PAIR | B_F32, "sgate": B_PAIR | B_KEEP}
@@ -125,14 +128,27 @@ class MoeTransfers:
 
     def __init__(self, ov: MoeOverlay):
         self.ov = ov
+        self.chains = MR.chains(ov.SLOTS, ov.cfg.n_experts_used)
+        self.cpb = cp_bytes(self.chains)
+        self.quads = MR.quads(ov.cfg.n_experts)
+        # (the logits' first byte in a route object: after the biases where the experts come in quads)
+        self.lg = 4 * (META + (ov.cfg.n_experts if self.quads else 0))
+
+    @property
+    def route_bytes(self) -> int:
+        """The bytes of a layer's route objects in XCH: one, a design of 8 slots' two (``M_RHALF``), or where the experts
+        come in quads the room of what the columns drain (32 logits of each slot a column, zeros past the experts': the
+        object's fill reads its XB bytes alone)."""
+        slots = self.ov.SLOTS
+        return max(XB, self.lg + 4 * 32 * COLS * slots) if self.quads else XB * (2 if slots == 8 else 1)
 
     def meta_writes(self, S: int, *, rot: MoeRot | None = None) -> list[tuple[int, np.ndarray]]:
         """Per layer its route object's and expert objects' templates, the combine's (``rot``: rotated experts')."""
         ov = self.ov
         out = []
-        cpb = cp_bytes(ov.SLOTS)
+        cpb = self.cpb
         items = MR.step_items(ov.cfg.n_experts, ov.cfg.n_experts_used, S)
-        assert items <= MR.max_items(ov.SLOTS), f"{S} slots: up to {items} runs of experts a column"
+        assert items <= MR.max_items(self.chains), f"{S} slots: up to {items} runs of experts a column"
         for L in ov.xch:  # (the MoE layers)
             gu, dn = ov.image.region(L, "exp_gu"), ov.image.region(L, "exp_down")
             hr = int(ov.image.has_region(L, "exp_rot"))  # (a half's rotation object after its gate / up tiles)
@@ -167,21 +183,13 @@ class MoeTransfers:
         assert b.size == self.ov.cfg.n_experts, b.shape
         return self.ov.xch[L] + 4 * META, b.view(np.uint8)
 
-    @property
-    def step_slots(self) -> int:
-        """The slots of a step at most: those whose experts, were they all different, fit a column's items
-        (``decode.route.step_items``: 2 of MiniCPM5's 16 experts a slot in a design of 4 slots)."""
-        cfg = self.ov.cfg
-        return max(S for S in range(1, self.ov.SLOTS + 1)
-                   if MR.step_items(cfg.n_experts, cfg.n_experts_used, S) <= MR.max_items(self.ov.SLOTS))
-
     def route_objects(self, S: int) -> int:
         """A step's route objects per MoE layer: a design of 8 slots' one per 4 slots (``M_RHALF``), else one."""
         return 2 if self.ov.SLOTS == 8 and S > 4 else 1
 
     def route(self, seq: Sequence) -> None:
         """A step's start: the control packets' route, the routing's shim locks and, on an expert pool, its mailbox."""
-        locks = (MR.LOCK_CP, MR.LOCK_DONE) + ((MR.LOCK_CH,) if self.ov.SLOTS == 8 else ())
+        locks = (MR.LOCK_CP, MR.LOCK_DONE) + ((MR.LOCK_CH,) if self.chains == 2 else ())
         for c in range(COLS):
             MR.control_route(seq.txn, c)
             for lk in locks:
@@ -202,12 +210,9 @@ class MoeTransfers:
         ov = self.ov
         dev, h8, hs = ov.dev, ov.H // COLS, ov.cfg.shared_ffn // COLS  # (hs: the shared expert's h of a column)
         assert ov.image.kc in (ov.cfg.shared_ffn, 2 * ov.cfg.shared_ffn), ov.cfg.shared_ffn
-        cpb, s8, nr = cp_bytes(ov.SLOTS), ov.SLOTS == 8, self.route_objects(S)
-        lg = 4 * META  # (the logits in a route object, a column's: 32 of each slot, or quads after the biases)
-        quads = MR.quads(ov.cfg.n_experts)
-        if quads:
-            lg += 4 * ov.cfg.n_experts
-            assert lg + 1024 * S <= XB, "the drained logits (zeros past the experts') end in the route object"
+        cpb, s8, nr = self.cpb, ov.SLOTS == 8, self.route_objects(S)
+        tasks = MR.step_chains(ov.cfg.n_experts, ov.cfg.n_experts_used, S)
+        lg, quads = self.lg, self.quads  # (a column's logits in a route object: 32 of each slot, or quads)
         ov.phase_weights(seq, (L, "moe_in"), 0)
         seq.sync()
         if rot is not None:
@@ -252,14 +257,14 @@ class MoeTransfers:
             ov.input_fills(seq, rg, S, (L, "sdown"))
         if mail is None:
             seq.sync()
-        for c in range(COLS):  # (the expert object; 8 slots: then the second control task, after the first chain; on a
-            # pool all the packets)
+        for c in range(COLS):  # (the expert object, then the second control task where the step has two, after the
+            # first chain; on a pool all the packets)
             cp = ov.cp[L] + c * (cpb + XB)
-            seq.fill("X", c, dev.address("ACT", cp + 4 * MR.rbuf_meta(ov.SLOTS)), XB,
+            seq.fill("X", c, dev.address("ACT", cp + 4 * MR.rbuf_meta(self.chains)), XB,
                      acquire=None if mail is None else (MR.LOCK_CP, 1))
             if mail is not None:
-                mail.hold(seq, c, dev.address("ACT", cp))
-            elif s8:
+                mail.hold(seq, c, dev.address("ACT", cp), tasks)
+            elif tasks == 2:
                 seq.fill("X", c, dev.address("ACT", cp + 4 * MR.TASK2_AT), 4 * MR.PACKET_WORDS, packet=False,
                          acquire=(MR.LOCK_CH, 1))
                 seq.device_task(c)
@@ -267,7 +272,7 @@ class MoeTransfers:
             lock = txn.tile_address(c, 0, txn.SHIM_LOCK0 + 16 * MR.LOCK_DONE)
             seq.txn.maskpoll32(lock, 1, 0x3F)
             seq.txn.write32(lock, 0)
-        if mail is not None:  # (8 slots, one chain: the second control task may still wait for its reads; no X fill
+        if mail is not None:  # (two chains: the second control task may still wait for the first one's reads; no X fill
             # comes before the sync on acc's drains, whose data those reads bring)
             seq.restart("X", "C", done=True)
         if rot is not None:
@@ -276,7 +281,7 @@ class MoeTransfers:
             ov.weight_run(seq, run)
             # (its tasks queued behind the experts' without a wait: a wait for one of them would hold the transaction
             # until a later phase consumed it, before the drains and the combine's fills that phase waits for)
-            if any(seq.array_tasks(c) < 1 + s8 for c in range(COLS)):
+            if any(seq.array_tasks(c) < tasks for c in range(COLS)):
                 raise txn.HardwareLimitError(f"layer {L}: the weight run after the experts outgrows the A queue")
         pc = ov.part_col
         # (acc's objects, per 128 rows k, slot, 4 of 32 rows -> PART[k / 2][slot][k % 2][c] ..; 8 slots: slots 0 .. 3,

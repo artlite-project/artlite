@@ -101,7 +101,7 @@ from artlite.model_config import QwenConfig
 from artlite.moe import mailbox
 from artlite.moe.image import expert_formats, tall_formats
 from artlite.moe.pool import ExpertPool
-from artlite.moe.steps import MOE_BLOCKS, MoeTransfers, cp_bytes
+from artlite.moe.steps import MOE_BLOCKS, MoeTransfers
 from artlite.operators import cdo
 from artlite.operators.design import COLS
 from artlite.overlay import Sequence, Transaction, WeightBuffer
@@ -436,8 +436,8 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         self.xch, self.cp = {}, {}
         if self.moe:  # (per MoE layer its route object, per column its routing's objects and expert object; PART)
             for L in self.layers:
-                self.xch[L] = take("ACT", XB * (2 if self.SLOTS == 8 else 1))  # (8 slots: a route object per 4 slots)
-                self.cp[L] = take("ACT", COLS * (cp_bytes(self.SLOTS) + XB))
+                self.xch[L] = take("ACT", self.moe_steps.route_bytes)
+                self.cp[L] = take("ACT", COLS * (self.moe_steps.cpb + XB))
             self.part = take("ACT", COLS * self.part_col)
             if self.image.pool:  # (an expert pool's waits, ``moe.mailbox``)
                 self.mail = take("ACT", mailbox.nbytes(len(self.layers)))
@@ -555,8 +555,8 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
                 raise ValueError(f"an expert pool of {self.SLOTS * self.cfg.n_experts_used} slots at least (a step's "
                                  f"{self.SLOTS} tokens' experts), not {self.image.pool}")
             self.expert_pool = ExpertPool(self.image, self.gguf, self.dev.view("W"), self.dev.address("W"))
-            self.mailbox = mailbox.Mailbox(self.expert_pool, self.dev, self.cp, pitch=cp_bytes(self.SLOTS) + XB,
-                                           slots=self.SLOTS, at=self.mail)
+            self.mailbox = mailbox.Mailbox(self.expert_pool, self.dev, self.cp, pitch=self.moe_steps.cpb + XB,
+                                           slots=self.SLOTS, chains=self.moe_steps.chains, at=self.mail)
         for s in range(1, self.sequences):
             self.select(s)
             self.reset()

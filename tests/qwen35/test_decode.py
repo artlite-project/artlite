@@ -1253,7 +1253,7 @@ def test_moe_layer(size: str, L: int) -> None:
     assert slots == 4 and ov.op.a_chain == 1
     tokens = llama_tokenize(path, essay("apple.txt"))[:slots]
     ex = moe_ref.experts(g, L)
-    cpb, rm = cp_bytes(slots), MR.rbuf_meta(slots)
+    cpb, rm = cp_bytes(1), MR.rbuf_meta(1)
     for S in range(1, slots + 1):
         ov.reset()
         x = g.rows("token_embd.weight", tokens[:S])

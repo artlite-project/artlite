@@ -36,10 +36,10 @@ class Late:
     def count(self, L: int) -> int:
         """Column 0's item count of layer L's routing (0xFFFFFFFF before it is written), checked: every packet's address
         slot 0's (``M_RSTEP`` 0)."""
-        ov, at = self.ov, self.ov.cp[L]
-        ov.dev.fetch("ACT", at, 4 * (MR.rbuf_meta(ov.SLOTS) + 64))
+        ov, at, meta = self.ov, self.ov.cp[L], MR.rbuf_meta(self.ov.moe_steps.chains)
+        ov.dev.fetch("ACT", at, 4 * (meta + 64))
         w = ov.dev.view("ACT")[at:].view("u4")
-        n = int(w[MR.rbuf_meta(ov.SLOTS) + M_NITEM])
+        n = int(w[meta + M_NITEM])
         if n <= MR.MAX_ITEMS:
             base = ov.expert_pool.base + ov.expert_pool.slot_at(L, 0)
             addr = [int(w[a]) | (int(w[a + 1]) & 0xFFFF) << 32 for a in map(MR.address_word, range(n))]
