@@ -11,9 +11,9 @@
 
 - **An operator**: run `ARTLITE_MEASURE_II=1 python -c "from artlite.operators import X; X(...).compile()"`, or the
   operator's pytest with the variable set; `ARTLITE_IGNORE_CACHE=1` forces a rebuild. The report gives, per function,
-  stack and code size; per loop, the scheduler, II, NS, ZOL, iterations, cost with calls, resource bound, and spills;
-  and the paths of the `.cc`, `.s`, annotated `.s`, and remarks YAML in `rtc_<hash>/` of the cache
-  (`artlite-cache path`).
+  stack and code size; per loop, the scheduler, II, NS, resource bound, trip count, cost with calls, and spills, or why
+  it is not pipelined; and at the end the loops with the most cycles above their bounds. The `.s`, annotated `.s` and
+  remarks YAML lie beside the `.cc` in `rtc_<hash>/` of the cache (`artlite-cache path`).
 - **A standalone `.cc`** starting with `#include "operators.h"`: call `artlite.measure_ii.measure(path)` (pass
   `clang_cmd` when the operator adds flags).
 - The fields, the printed lines, and which II numbers are real are described in the **measure-ii** skill. In short:
@@ -63,7 +63,6 @@ runs one).
   (`extract<8>(j)`). Unroll the loop.
 - **Size**: run `llvm-nm --print-size --size-sort` on `kernel.o` or the core ELF. Sudden growth means spills, an
   unexpected full unroll, or a soft-float library pulled in (program memory: aie-kernel-perf-optimization section 5).
-- **ZOL**: measure_ii's "not a zero-overhead loop" can be wrong; check the `.s` for the `ls` / `le` setup.
 
 ## Symptom -> cause -> fix
 
@@ -78,10 +77,11 @@ runs one).
 | "Minimal Initiation Interval too large" / RecMII = the whole chain | loads and stores through pointers into one buffer (no noalias scopes) | move the loop into a separate function with distinct `__restrict` parameters (`SKILL.md` section 2) |
 | gathers (`vldb.4x64`) in a loop that does not pipeline: RecMII runs through the next iteration's loads | the gathers carry no memory operand, so each one is ordered against every load and store; llvm-aie gives them one only when each base in the address vector is a separate global or pointer parameter (not one pointer plus an offset, not one pointer used twice) | use static tables, or pass each table copy as a parameter (`km.table_pass(table_arg=True)`: II 49 -> 22) |
 | not pipelined, "Not a single basic block" | a branch, a switch (runtime lane index), or a call in the body | use a select instead of an if; unroll lane loops; hoist the branch; split the loop (fission) |
-| not pipelined, "The loop structure is not supported" | a runtime trip count or a call-like construct | use a constant trip count (Jinja) and mask the tail |
+| not pipelined, or `NS=1` above the bound: "no minimum trip count known" (the pre-RA remark: "The loop structure is not supported") | a runtime trip count: both pipeliners assume a single iteration | `AIE_LOOP_MIN_ITERATION_COUNT(n)`, or a constant trip count (Jinja) and a masked tail |
+| not pipelined, a lock instruction or a call in the body | neither pipeliner takes such a loop | move it out of the loop, or inline the callee |
 | a long elementwise chain with II = its latency | fp32-emulated steps in one dependence chain | use a LUT or algebraic identity rewrite, or split the loop (`restructurings.md` R3) |
 | II jumps after adding a stream | a third bank shares a load slot with the heaviest stream, or a third panel stream was added | reorder the first loads or change bank annotations (`machine-model.md`); keep two panel streams per loop (`pipelining.md`) |
-| ZOL false | several exits or an unknown trip count | use a constant trip count |
+| "not a zero-overhead loop" | several exits, or a count that is not known before the loop | use a counted loop |
 | large prologue + epilogue vs. `iters * II` | high NS on a short trip count | use fewer stages or a longer trip (merge loops), or accept it |
 | good schedule, but 20-30% more cycles per window on the NPU than static cycles | bank conflicts, read-modify-write of L1 accumulators, spills next to streams | keep accumulators in registers; `pin_l1_buffers` (aie-kernel-perf-optimization `bank-conflicts.md`) |
 | a compiler crash, or wrong results only in some variants | a Peano / aie_api trap | `aie2p-coding` section 9 |
