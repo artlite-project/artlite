@@ -73,6 +73,8 @@ model card recommends 1M to 2M pixels.
 `-b N` draws the noise of all N images at once, as the official pipeline does, and image k takes the k-th slice of it.
 sd-cli's `-b` instead runs N images with the seeds seed, seed + 1, ...; so does a loop over `-s`.
 
+Each PNG holds these settings as text ([artlite-cli](../cli.md#images)).
+
 ## Prompts
 
 - Natural language, tag lists (`best quality, 1girl, silver hair, ...`), or a layout: a JSON object with

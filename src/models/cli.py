@@ -15,10 +15,10 @@ message for ``--language``, MOSS-Transcribe-Diarize's instruction and a transcri
 until an end-of-sequence token, ``-n`` tokens or a full KV cache. The text streams to stdout, the load and speed
 report to stderr. Images: the image options default to the pipeline's (``txt2img``'s), an option the pipeline lacks
 is an error, and a request it refuses fails before the load (``check_request``); the PNGs go to ``-o`` (several:
-``<stem>_1.png``, ``<stem>_2.png``, ... as sd-cli names them), the load times, the prompt's tokens, each phase's time
-and the seed to stderr. Speech (``--tts``:
-LFM3-Audio's or LFM3-Omni's model with its mmproj, as llama.cpp's ``llama-tts``): the WAV goes to ``-o`` (default
-output.wav), the frames, the speech's length and the times to stderr.
+``<stem>_1.png``, ``<stem>_2.png``, ... as sd-cli names them), each with its generation parameters as text
+(``infotext``), and the load times, the prompt's tokens, each phase's time and the seed go to stderr. Speech
+(``--tts``: LFM3-Audio's or LFM3-Omni's model with its mmproj, as llama.cpp's ``llama-tts``): the WAV goes to ``-o``
+(default output.wav), the frames, the speech's length and the times to stderr.
 """
 
 import argparse
@@ -41,6 +41,7 @@ from . import is_diffusers, open_model, pipeline_class, structured
 from .audio import N_FFT, SR, load_audio
 from .detokenizer import StreamDecoder
 from .hostenv import memory_note, performance_mode, stale_install
+from .infotext import infotext
 from .model import MEDIA_MARKER, Model, media_parts
 from .moss_image.sizes import fit_size
 from .npu_model import NpuModel, auto_capacity
@@ -243,8 +244,9 @@ def output_paths(output: str, n: int) -> list[str]:
 
 
 def generate_image(args: argparse.Namespace) -> None:
-    """Text to images with a diffusers pipeline: the request checked before the load, the PNGs to ``-o``, the load
-    times, the prompt's tokens, each phase's time and the seed to stderr."""
+    """Text to images with a diffusers pipeline: the request checked before the load, the PNGs to ``-o`` (with their
+    parameters as text: ``infotext``), the load times, the prompt's tokens, each phase's time and the seed to
+    stderr."""
     name = os.path.basename(os.path.normpath(args.model))
     try:
         options = image_options(args)
@@ -284,8 +286,9 @@ def generate_image(args: argparse.Namespace) -> None:
         fail("interrupted")
     paths = output_paths(args.output or "output.png", len(out.images))
     try:
-        for path, image in zip(paths, out.images, strict=True):
-            write_png(path, image)
+        for k, (path, image) in enumerate(zip(paths, out.images, strict=True)):
+            parameters = infotext(out, prompt=text, model=name, index=k, text_encoder=args.text_encoder)
+            write_png(path, image, text={"parameters": parameters})
     except OSError as e:
         fail(e)
     o = out.params

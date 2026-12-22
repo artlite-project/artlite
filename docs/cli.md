@@ -132,3 +132,18 @@ the prompt's tokens, each phase's time and the seed go to stderr.
 | `--uncond-skip-layers LIST`, `--slg-layers LIST`, `--slg-scale X`, `--slg-start X`, `--slg-stop X` | the official skip and skip-layer guidance options ([MOSS-Image](models/moss-image.md#options)) | |
 | `--text-encoder FILE` | a Qwen3.5-9B GGUF file as the text encoder | |
 | `-o FILE`, `--output` | the PNG file (default `output.png`; several: `<stem>_1.png`, `<stem>_2.png`, ...) | the same |
+
+Each PNG holds its generation parameters in a `parameters` text chunk, in the form of AUTOMATIC1111's web UI, which
+image viewers and front ends read (`Model` is the pipeline directory's name):
+
+```
+a red fox in the snow
+Negative prompt: blurry
+Steps: 50, Sampler: Euler, CFG scale: 3, Seed: 42, Size: 1024x1024, Model: MOSS-Image-SFT, Shift: 5, Uncond skip layers: 22
+```
+
+MOSS-Image adds `Shift` and, where they apply, `Uncond skip layers` (`none` when the negative branch skips no block),
+`SLG layers` and `SLG scale`, and `SLG start` and `SLG stop` (a window other than the whole run). `TE` names a
+`--text-encoder` file. The images of a `-b` batch share the seed (one noise draw), so each also has
+`Batch size` and `Batch pos` (its place in the batch, from 0). A value with a comma, a colon or a newline is quoted
+as a JSON string.
