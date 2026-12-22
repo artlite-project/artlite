@@ -1,6 +1,11 @@
 // A route object's payload (``route``)
 struct {{ p }}_rp {
+{% if bias %}
+    float bias[{{ E }}];  // per expert: its key's bias (at least 0)
+    float lg[{{ E * SLOTS }}];  // the slots' router logits: of the step's S slots, slot s's experts 32 q .. 32 q + 31 at 32 (S q + s)
+{% else %}
     float lg[4][{{ E }}];  // the slots' router logits{{ " (8 slots: of its half, M_RHALF)" if SLOTS == 8 else "" }}
+{% endif %}
 {% if units %}
     float bias[{{ E }}], dsc[{{ E }}], gsc[{{ E }}];  // per expert: its key's bias, the scales of its weight, its gate / up
     struct {
@@ -12,7 +17,7 @@ static_assert(sizeof({{ p }}_rp) <= {{ XPAY }} && {{ SLOTS }} <= 8);
 
 // The routing's scratch (``route``): the main core's hold buffer, idle until the expert's first gate / up
 struct {{ p }}_rs {
-    alignas(64) int32_t ids[{{ SLOTS }}][8];  // the slots' top K experts, by decreasing key (lanes K .. 7 unused)
+    alignas(64) int32_t ids[{{ SLOTS }}][{{ KL }}];  // the slots' top K experts, by decreasing key (lanes K .. {{ KL - 1 }} unused)
     alignas(64) float wt[{{ SLOTS }}][16];  // their weights (lanes past K: 0, or -1e30 into the softmax)
     alignas(64) float v[16], t[16], r[16];  // a vector of 16 lanes in the making; scratch of rsig / rsoft
     alignas(64) int32_t key[{{ E }}];  // a slot's keys (``rtopk``)
@@ -22,7 +27,7 @@ struct {{ p }}_rs {
 {% if SLOTS == 8 %}
     uint32_t used[{{ E // 32 }}];  // the experts of the slots so far (the second route object's: the first one's too)
 {% endif %}
-{% if units %}
+{% if units or bias %}
     alignas(64) float sg[{{ E }}];  // a slot's sigmoids of its E logits
 {% endif %}
 };

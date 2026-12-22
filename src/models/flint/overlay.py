@@ -1,22 +1,9 @@
 """A Flint model on its decode overlay (``flint/decode.py``): buffers, the transaction of a step of S <= 4 token slots,
 the step.
 
-Per step (one dispatch; the weights stream once for all slots) the columns read the token objects (per layer kind and
-sub-step its positions and cache ranges, the RoPE tables of the sliding-window layers) and the slots' residual slices
-(F_LOADR: the embeddings, fp32), then per layer L (column c, KV head h = c / 2, j = c % 2):
-
-- qkv (normed: ``attn_norm``) -> the KV head's attention region [q objects SLOTS | raw K / V objects SLOTS]: the column's
-  four query heads at heads 4 j .. 4 j + 3 of each q object, its halves of K_h and V_h (dims 64 j ..) in the raw K / V
-  objects; att (the operator cores, a chain of 2 per KV head, one sub-step of up to 4 slots: ``Attn`` of 32 query rows)
-  -> o into o's input (its two K groups of 2048: KV heads 0, 1 and 2, 3), the new positions' records (column 2 h + 1) into
-  the cache; o (F_RESID, F_EMITR) -> the FFN's input;
-- the dense layers (0, 1): gate_up (normed: ``ffn_norm``), silu(gate) up -> down's input (3 K groups); down (F_RESID,
-  F_EMITR) -> the next layer's qkv;
-- the MoE layers: moe_in (normed: ``ffn_norm``; the shared expert's gate / up, the router's logits) | the route object |
-  sdown (the shared expert's down, ungated, into the residual) | the expert object | the combine -> the next layer's qkv
-  (``moe.steps``, ``decode.design``'s "MoE": the operator phase "moe");
-
-and the LM head (normed: ``output_norm``) -> LOGITS [slot][vocab] bf16.
+The phases and their transfers are ``artlite.moe.overlay``'s; here: the attention's a chain of 2 columns per KV head with its
+8 query heads (one sub-step of up to 4 slots: ``Attn`` of 32 query rows), four at a column, a half of K_h and V_h each;
+layers 0, 1 dense; the RoPE tables of the sliding-window layers only.
 
 The KV caches (KV): per layer and KV head linear groups of kp + 1 objects of the tile size T (``decode.kv``: 64 positions per
 group at head_dim 128), a sliding-window layer's after a guard of the window's groups (8: keys p - 512 .. p are in the 8
@@ -26,13 +13,6 @@ groups of capacity a sliding-window layer's cache is a ring of ``WRAP`` groups (
 two fills, the prefill's chunks never across its wrap, its guard a copy of the ring's last groups when a chunk's window
 reaches back over the wrap): 1.0 GB for any context instead of 15.8 GB at 256K.
 
-The step's transaction is built once per S and pattern of sub-steps (and LM head or not) and patched per step: each
-column's range of each layer's cache per sub-step (A: address, length), a chain end's tail objects (A: the ring slots of
-the sub-step's open records, or after a prefill the V panels of the first) and the record drains of column 2 h + 1 (D:
-address, length). A column's weights between two operator phases are one run of the (column-major) image: one A task;
-an MoE layer's run ends with its sdown (the array pushes its experts' slabs next), the next one goes after the array's
-last packet.
-
 Several sequences (``sequences``: each one's caches and rings in a separate KV buffer, ``ModelOverlay.select``): a
 step's slots may belong to several of them (``step``'s parts), with each sequence's slots in a separate sub-step.
 Every slot's logits are those of a step of one of its sequence, bit for bit; an MoE layer runs the union of the slots'
@@ -40,44 +20,23 @@ experts, whoever's they are.
 """
 
 import math
-import os
 
 import numpy as np
 
 from artlite.decode import gemv
-from artlite.decode import phases as mp
-from artlite.decode import route as MR
 from artlite.decode.attn import Attn, rope_tables
-from artlite.decode.attn_overlay import AttentionOverlay, CacheKind, CacheUse
+from artlite.decode.attn_overlay import CacheKind, CacheUse
 from artlite.decode.head import HeadView
-from artlite.decode.model import InputRegion
-from artlite.decode.protocol import (
-    C_LEN,
-    F_EMITR,
-    F_GU,
-    F_NORM,
-    F_RESID,
-    M_XC0,
-    META,
-    SLOTS,
-    XB,
-    XPAY,
-)
-from artlite.decode.step import StepPlan
 from artlite.decode.vring import PAIR
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import FlintConfig
-from artlite.moe.steps import CP_BYTES, MOE_BLOCKS, MoeTransfers
-from artlite.operators import cdo
+from artlite.moe.overlay import AttentionMoeOverlay
 from artlite.operators.design import COLS
-from artlite.overlay import Sequence, WeightBuffer
+from artlite.overlay import WeightBuffer
 
 from .decode import FlintDecodeOperator
 from .image import FlintImage
 
-PHASES = {"dense": ("qkv", "att", "o", "gate_up", "down"), "moe": ("qkv", "att", "o", "moe_in", "sdown", "moe")}
-FLAGS = {"qkv": F_NORM, "o": F_RESID | F_EMITR, "gate_up": F_NORM | F_GU, "down": F_RESID | F_EMITR, "lm": F_NORM,
-         "moe_in": F_NORM, "sdown": F_RESID}
 CHAIN = 2  # columns per KV head
 KV_PAD = 8192  # positions past the caches (the last layer's): the prefill's slices of a cache
 WRAP = 256  # groups of a sliding-window cache's ring (16384 positions: two of the prefill's largest chunks, so a prompt from
@@ -86,7 +45,7 @@ KINDS = ("swa", "full")  # the cache kinds: token object t = SLOTS kind + a, of 
 FORMATS = frozenset({"Q4_1_64", "BFP16"})  # the tile formats the overlay runs (the official file's and its router's)
 
 
-class FlintOverlay(AttentionOverlay):
+class FlintOverlay(AttentionMoeOverlay):
     """A Flint GGUF model on its decode overlay. ``layers``: the layers to run (default: all; tests run slices; the first
     one reads x), ``vocab``: LM rows (default: the padded vocabulary), ``max_positions``: the caches' capacity, ``kv_k``:
     the caches' K precision ("single": one bfp16 block per 8 dims, "hilo": hi + lo blocks), ``weights``: the image's
@@ -97,9 +56,6 @@ class FlintOverlay(AttentionOverlay):
     CONFIG, IMAGE = FlintConfig, FlintImage
     KV_PAD = KV_PAD
     CHAIN = CHAIN
-    SEQ = ("KV",)
-    OPS = ("att", "moe")  # (the operator cores' phases; "moe": the MoE transfers after moe_in and sdown)
-    NORMED = frozenset({"qkv", "gate_up", "moe_in", "lm"})
 
     def __init__(self, gguf: GGUFFile, *, layers: list[int] | None = None, vocab: int | None = None,
                  max_positions: int = 4096, kv_k: str = "hilo", weights: WeightBuffer | None = None, head: bool = False,
@@ -137,62 +93,11 @@ class FlintOverlay(AttentionOverlay):
         self.uses = {L: CacheUse(kind=KINDS.index(cfg.kinds[L]), source=L, ring=L) for L in self.layers}
         self.period = PAIR
         self.inv_freq = {k: cfg.rope_inv_freq(k) for k in KINDS}
-        self.moe_steps = MoeTransfers(self)
         self._plan()
-
-    # ------------------------------------------------------------------
-    # Layout
-    # ------------------------------------------------------------------
-
-    def phases(self, lm: bool = True) -> list[tuple[int, str]]:
-        """The step's phases in order (``lm`` False: without the LM head)."""
-        out = [(L, n) for L in self.layers for n in PHASES["moe" if self.cfg.moe_layer(L) else "dense"]]
-        return out + ([(-1, "lm")] if lm else [])
-
-    def _flags(self, L: int, name: str) -> int:
-        return FLAGS[name]
-
-    def _next(self, L: int) -> tuple[int, str]:
-        """The phase that reads layer L's output."""
-        i = self.layers.index(L)
-        return self._input(self.layers[i + 1] if i + 1 < len(self.layers) else -1)
-
-    def _plan(self) -> None:
-        """Byte offsets in ACT and KV."""
-        self._layout = dict.fromkeys(("ACT", "KV"), 0)
-        take = self.take
-        self.toks = (take("ACT", len(KINDS) * SLOTS * XB),)
-        self.loadr = take("ACT", COLS * SLOTS * XB)
-        for L, name in self.phases():
-            if name not in self.OPS:
-                self._add_inputs((L, name))
-        # per layer and KV head [q objects SLOTS | raw K / V objects SLOTS]; q object a's metadata words: the F_ATT
-        # object of the sub-step from slot a on (its token SLOTS kind + a)
-        self.att_reg = {(L, h): take("ACT", 2 * SLOTS * XB) for L in self.layers for h in range(self.kv_heads)}
-        # (per MoE layer its route object, per column its routing's objects and expert object; PART)
-        moe = [L for L in self.layers if self.cfg.moe_layer(L)]
-        self.xch = {L: take("ACT", XB) for L in moe}
-        self.cp = {L: take("ACT", COLS * (CP_BYTES + XB)) for L in moe}
-        self.part = take("ACT", COLS * self.part_col)
-        self._plan_caches(self.layers, pad=KV_PAD // self.pg * self.G * self.T)
-        self._sizes()
-
-    @property
-    def part_col(self) -> int:
-        """PART's bytes per column: the combine's metadata object, then per slot and half of the column's slice the 8
-        columns' partials of it ([slot][half][column][hidden / 16] fp32 on the slot's grid: one object's payload each,
-        ``decode.design``'s "MoE")."""
-        assert self.H * 2 == XPAY, "a half of a slot's slice of the 8 columns in one X object's payload"
-        return XB + 2 * SLOTS * XPAY
 
     # ------------------------------------------------------------------
     # Load
     # ------------------------------------------------------------------
-
-    def _load(self) -> None:
-        """(the control route's registers free: ``decode.route.check_route``)"""
-        MR.check_route(cdo.values(os.path.dirname(self.op.program.insts_path)), range(COLS))
-        super()._load()
 
     def drafter_view(self) -> HeadView | None:
         """(a DFlash2 drafter's head: the first ``draft_cols`` rows of each column of the LM region)"""
@@ -208,77 +113,12 @@ class FlintOverlay(AttentionOverlay):
         return (sk[self.nh * h:self.nh * (h + 1)] / math.log(2)).astype(np.float32)
 
     # ------------------------------------------------------------------
-    # The transaction of a step
-    # ------------------------------------------------------------------
-
-    def _groups(self, L: int, name: str, S: int) -> list[mp.Group]:
-        return mp.groups(self.image.region(L, name), FLAGS[name], S, block_flags=MOE_BLOCKS if name == "moe_in" else None,
-                         slots=self.SLOTS)
-
-    def _meta(self, L: int, name: str, rg: InputRegion, m: np.ndarray) -> np.ndarray:
-        if name == "sdown":  # (its panels in the side chunk: the experts' gate / up read moe_in's)
-            m[M_XC0] = self.op.max_g - 1
-        return m
-
-    def _meta_writes(self, S: int) -> list[tuple[int, np.ndarray]]:
-        """(and per MoE layer its route object's and expert objects' templates, the combine's)"""
-        return super()._meta_writes(S) + self.moe_steps.meta_writes(S)
-
-    def phase_weights(self, seq: Sequence, phase: tuple[int, str], gi: int) -> None:
-        """(``moe.steps``: a column-major image's tiles come with the runs)"""
-
-    def _begin(self, seq: Sequence) -> None:
-        self.moe_steps.route(seq)  # (the control packets' route; the routing's shim locks)
-
-    def _gemv(self, seq: Sequence, st: StepPlan, phase: tuple[int, str]) -> None:
-        if phase[1] in ("moe_in", "sdown"):  # (their inputs and outputs: the MoE operator phase's, ``moe.steps``)
-            return
-        super()._gemv(seq, st, phase)
-
-    def _operator(self, seq: Sequence, st: StepPlan, L: int, name: str, weights: list[tuple[int, str]]) -> None:
-        if name == "moe":
-            self.moe_steps.build(seq, L, st.S, self._next(L), weights or None)
-        else:
-            super()._operator(seq, st, L, name, weights)
-
-    def _outputs(self, seq: Sequence, st: StepPlan, phase: tuple[int, str]) -> None:
-        """The C drains of a GEMV phase (after its last group)."""
-        L, name = phase
-        S, dev, h8, ffn = st.S, self.dev, self.H // COLS, self.cfg.intermediate_size // COLS
-        for c in range(COLS):
-            if name == "qkv":  # (per slot: q of heads 4 j .. 4 j + 3, then the K and V halves)
-                h, j = divmod(c, CHAIN)
-                reg = self.att_reg[(L, h)] + 4 * META
-                qh = self.nh // CHAIN
-                seq.drain("C", c, dev.address("ACT", reg + 2 * self.hd * qh * j), S * 2 * qh * self.hd,
-                          (C_LEN // 2, S, XB // 4, C_LEN // 2))
-                half = self.hd // CHAIN
-                seq.drain("C", c, dev.address("ACT", reg + SLOTS * XB + 2 * half * j), S * 2 * 2 * C_LEN,
-                          (C_LEN // 2, S, XB // 4, self.hd // 2))
-            elif name == "o":
-                self.values_to(seq, c, (L, "moe_in" if self.cfg.moe_layer(L) else "gate_up"), e0=h8 * c, n=h8, S=S)
-            elif name == "gate_up":
-                self.values_to(seq, c, (L, "down"), e0=ffn * c, n=ffn, S=S)
-            elif name == "down":
-                self.values_to(seq, c, self._next(L), e0=h8 * c, n=h8, S=S)
-            else:
-                self._logits_out(seq, c, S)
-
-    # ------------------------------------------------------------------
     # The per-step words
     # ------------------------------------------------------------------
 
     def _rope(self, kind: int, positions: list[int]) -> np.ndarray:
         kn = KINDS[kind]
         return rope_tables(self.inv_freq[kn], positions, self.cfg.rot(kn))
-
-    # ------------------------------------------------------------------
-    # Readbacks
-    # ------------------------------------------------------------------
-
-    def ffn_in(self, L: int, slot: int = 0) -> np.ndarray:
-        """The residual stream after layer L's attention (its FFN's input, bf16 as fp32) in the last step, of a slot."""
-        return self._read_input(self.inp[(L, "moe_in" if self.cfg.moe_layer(L) else "gate_up")][0], slot, self.H)
 
 
 __all__ = ["KV_PAD", "WRAP", "FlintOverlay"]

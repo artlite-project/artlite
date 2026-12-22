@@ -1,13 +1,15 @@
-"""An MoE layer's regions in a weight image (``decode.image.TileImage``; the qwen35moe and flint models'), as a mixin
-of the model's image class (``MoeImage``). Per MoE layer:
+"""An MoE layer's regions in a weight image (``decode.image.TileImage``), as a mixin of the model's image class
+(``MoeImage``), and the image of an attention model with such layers (``AttentionMoeImage``: Flint, MiniCPM5). Per MoE
+layer:
 
 - "moe_in" (normed by the layer's FFN norm): "sgu", the shared expert's gate / up rows (``decode.image.gate_up_rows``);
-  "router", the router's rows of the column's experts E / 8 c .. (the F32 or BF16 ``ffn_gate_inp`` as BFP16 planes,
-  ``decode.image.Block``: per expert its hi and lo rows, whose outputs the decode adds: the logits' order of llama.cpp's
-  fp32 up to ~3e-5 of a weight); with a gated shared expert "sgate", its gate row (``ffn_gate_inp_shexp``: its hi and lo
-  planes) in every column. The router's tensors are packed times w / bf16(w), w the FFN norm's weights
-  (``scaled_planes``): the decode's norm multiplies x by bf16 weights (``decode.protocol.norm_objects``), the logits need
-  w's fp32 (with the bf16 weights alone they are 8e-4 of their largest off, against 1.3e-5);
+  "router", the router's rows of the column's experts (``decode.route.column_experts``; the F32 or BF16 ``ffn_gate_inp``
+  as BFP16 planes, ``decode.image.Block``: per expert its hi and lo rows, whose outputs the decode adds: the logits'
+  order of llama.cpp's fp32 up to ~3e-5 of a weight); with a gated shared expert "sgate", its gate row
+  (``ffn_gate_inp_shexp``: its hi and lo planes) in every column. The router's tensors are packed times w / bf16(w), w
+  the FFN norm's weights (``scaled_planes``): the decode's norm multiplies x by bf16 weights
+  (``decode.protocol.norm_objects``), the logits need w's fp32 (with the bf16 weights alone they are 8e-4 of their
+  largest off, against 1.3e-5);
 - "sdown": the shared expert's down, rows hidden / 8 c .., its K (Fs) as row groups of kc / Fs per tile row
   (``decode.image.group_rows``; one chunk at Fs = kc: plain tiles);
 - the experts as slab regions (``TileImage.slabs``; half k = 2 e + h of expert e: its outputs h F / 2 .. of the expert's
@@ -25,7 +27,9 @@ from typing import Any
 import numpy as np
 from ml_dtypes import bfloat16
 
-from ..decode.image import column_rows, f32_planes, gate_up_rows, group_rows
+from ..decode import phases as mp
+from ..decode.image import NormedImage, TileImage, column_rows, f32_planes, gate_up_rows, group_rows
+from ..decode.route import column_experts
 from ..gguf_model import QTensor
 from ..operators.design import COLS
 
@@ -46,13 +50,12 @@ class MoeImage:
         cfg, b = self.cfg, f"blk.{layer}."
         H, E, F, Fs, KC = cfg.hidden_size, cfg.n_experts, cfg.expert_ffn, cfg.shared_ffn, self.kc
         assert E % COLS == 0 and Fs % (64 * COLS) == 0 and KC % Fs == 0 and KC % (F // 2) == 0 and F % 128 == 0, cfg
-        mine = E // COLS * np.arange(COLS)[:, None] + np.arange(E // COLS)[None]  # (the column's experts)
         planes = (b + "ffn_gate_inp.weight", *((b + "ffn_gate_inp_shexp.weight",) if gated else ()))  # (rows 0 .. E)
         self.__dict__.setdefault("_planes", set()).update(planes)
         R = self.R[self.fmt(b + "ffn_gate_shexp.weight")]
         self._add(layer, "moe_in", [("sgu", (b + "ffn_gate_shexp.weight", b + "ffn_up_shexp.weight"),
                                      gate_up_rows(Fs, R)),
-                                    ("router", planes, f32_planes(mine)),
+                                    ("router", planes, f32_planes(column_experts(E))),
                                     *([("sgate", planes, f32_planes(np.full((COLS, 1), E)))] if gated else [])], H)
         R = self.R[self.fmt(b + "ffn_down_shexp.weight")]
         self._add(layer, "sdown", [("sdown", (b + "ffn_down_shexp.weight",), group_rows(column_rows(H), R, KC // Fs))],
@@ -96,3 +99,74 @@ class MoeImage:
             raw = (np.asarray(t.dequantize(), np.float32).reshape(t.rows, t.cols) * ratio).astype(np.float32)
             self._own[name] = QTensor(name=name, qtype="F32", rows=t.rows, cols=t.cols, raw=raw)
         return list(tensors)
+
+
+NORMS = {"qkv": "attn_norm", "gate_up": "ffn_norm", "moe_in": "ffn_norm"}  # a layer's normed phases: their RMSNorm
+
+
+class AttentionMoeImage(MoeImage, NormedImage):
+    """The column-major image of a pre-norm attention model with MoE layers, its regions in the order of a decode step
+    (``moe.overlay``): per layer "qkv" (its blocks: ``qkv_blocks``, the model's), "o" (rows hidden / 8 c .. of
+    ``attn_output``), then a dense layer's "gate_up" and "down", or an MoE layer's "moe_in" and "sdown" (its shared expert
+    ungated: ``MoeImage``); the experts' slabs after them. A normed phase's norm-weight objects (data region "<name>_norm")
+    before its tiles: a decode step streams a column's weights between two attentions as one run. The model's
+    ``__init__`` lays out the layers (``_layer``) and the LM head."""
+
+    def qkv_blocks(self, L: int) -> list[tuple]:
+        """The blocks of layer L's qkv phase (``TileImage._add``'s parts)."""
+        raise NotImplementedError
+
+    def norms(self, L: int, name: str) -> tuple[str, None]:
+        """(w1, None) tensor names of a normed phase: plain inputs (pre-norm residual updates)."""
+        return "output_norm.weight" if L < 0 else f"blk.{L}.{NORMS[name]}.weight", None
+
+    def _layer(self, L: int) -> None:
+        cfg, b = self.cfg, f"blk.{L}."
+        H, I = cfg.hidden_size, cfg.intermediate_size
+        self._norm(L, "qkv")
+        self._add(L, "qkv", self.qkv_blocks(L), H)
+        self._add(L, "o", [("o", (b + "attn_output.weight",), column_rows(H))], cfg.num_attention_heads * cfg.head_dim)
+        if cfg.moe_layer(L):
+            self._norm(L, "moe_in")
+            self._moe(L, gated=False)
+            return
+        R = self.R[self.fmt(b + "ffn_gate.weight")]
+        self._norm(L, "gate_up")
+        self._add(L, "gate_up", [("gu", (b + "ffn_gate.weight", b + "ffn_up.weight"), gate_up_rows(I, R))], H)
+        self._add(L, "down", [("down", (b + "ffn_down.weight",), column_rows(H))], I)
+
+    def pack(self, out: np.ndarray, *, threads: int = 0) -> None:
+        """(the router's tensors as their copies times w / bf16(w), ``scaled_planes``; dropped after)"""
+        names = []
+        for L in self.layers:
+            if self.cfg.moe_layer(L):
+                names += self.scaled_planes(f"blk.{L}.ffn_norm.weight", self.router_planes(L))
+        try:
+            super().pack(out, threads=threads)
+        finally:
+            for name in names:
+                del self._own[name]
+
+
+def tall_formats(img: TileImage) -> tuple[str, ...]:
+    """The formats of more than 16 rows a tile that only an MoE image's LM head takes (a screened head's plane): the narrow
+    frame reads such tiles as two blocks (``decode.design``'s ``tall``); (): another region has one, or none is there."""
+    big = {f for f in img.formats() if img.R[f] > 16}
+    rest = {f for r in img.regions + img.slabs if r.name != "lm" for b in r.blocks for f in b.formats}
+    return () if big & rest else tuple(sorted(big))
+
+
+def expert_formats(img: TileImage) -> tuple[tuple[tuple[str, int], ...], tuple[str, ...]]:
+    """(``decode.design``'s ``experts``, its ``downs``) of an image's experts: the formats whose sub-phases' templates hold
+    one block (a gate / up's of one row group, a down's of rows in multiples of 16) with their roles (1 gate / up, 2 down);
+    every format of the downs."""
+    experts: dict[str, int] = {}
+    xr = [r for r in img.regions + img.slabs if r.name in ("exp_gu", "exp_down")]
+    odd = {b.fmt for r in xr for b, nv in zip(r.blocks, mp.valid_rows(r))
+           if len(r.blocks) > 1 or b.fmt2 or b.pairs or (b.G > 1 if r.name == "exp_gu" else nv % 16)}
+    for r in xr:
+        for b in r.blocks:
+            if b.fmt not in odd:
+                experts[b.fmt] = experts.get(b.fmt, 0) | (1 if r.name == "exp_gu" else 2)
+    downs = {f for r in xr if r.name == "exp_down" for b in r.blocks for f in b.formats}
+    return tuple(sorted(experts.items())), tuple(sorted(downs))

@@ -4,7 +4,7 @@
 {% if shared_gate %}
 // the shared expert's gate per slot (sigmoid of S_SG) in wsc;
 {% endif %}
-// the K's weights: {{ "sigmoid(l) / (sum + 1e-20) over the K times the expert's dscale, the K chosen by sigmoid(l) + bias" if units else ("sigmoid(l) / max(sum, 2^-14) over the K" if sigmoid else "the softmax over the K") }}
+// the K's weights: {{ "sigmoid(l) / (sum + 1e-20) over the K times the expert's dscale, the K chosen by sigmoid(l) + bias" if units else ("sigmoid(l) / max(sum, 2^-14) over the K" ~ (" times %g, the K chosen by sigmoid(l) + bias" % scale if bias else "") if sigmoid else "the softmax over the K") }}
 alignas(64) static const uint32_t {{ p }}_ech[{{ 2 * CHAIN }}] = { {% for h in ch %}{{ h }}u, {% endfor %}};  // (the BDs' control headers)
 alignas(64) static const int32_t {{ p }}_ebd[{{ CHAIN + 1 }}] = { {% for b in bds %}{{ b }}, {% endfor %}0 };
 
@@ -63,7 +63,7 @@ __attribute__((noinline, minsize)) void {{ p }}_rsig(float *__restrict v, float 
     aie::store_v(v, aie::select(rv, al::mulff<16>(aie::load_v<16>(t), rv), al::flt(aie::load_v<16>(v), 0.0f)));
 }
 {% endif %}
-{% if sigmoid and not units %}
+{% if sigmoid and not keyed %}
 
 // v (16 fp32, in place) -> sigmoid(v) / max(sum of them, 2^-14) (llama.cpp's normalized sigmoid gating; t, r: 16 fp32
 // of scratch each)
@@ -76,8 +76,8 @@ __attribute__((noinline, minsize)) void {{ p }}_rsigw(float *__restrict v, float
 }
 {% endif %}
 
-// A slot's top K by key (k: E int32, the order of keys as int32 order; {{ "the caller's" if units else "the logits l's fp32 order: b ^ ((b >> 31) &
-// 0x7FFFFFFF) of their bits b" }}), by decreasing key, ties to the lower id -> ti, their bits into used{{ "" if units else ", their logits into w (16 fp32: -1e30 past the K, weights below 2^-126 of the sum)" }}; the
+// A slot's top K by key (k: E int32, the order of keys as int32 order; {{ "the caller's" if keyed else "the logits l's fp32 order: b ^ ((b >> 31) &
+// 0x7FFFFFFF) of their bits b" }}), by decreasing key, ties to the lower id -> ti, their bits into used{{ "" if keyed else ", their logits into w (16 fp32: -1e30 past the K, weights below 2^-126 of the sum)" }}; the
 // chosen keys become INT32_MIN; cm: 16 int32 of scratch, the 16-key chunks' maxima. A pick takes the first chunk of the
 // largest maximum, its first lane of that key, then that chunk's maximum again: ~45 cycles (an insertion into a sorted
 // list over the E keys: ~25 a key)
@@ -85,12 +85,12 @@ __attribute__((noinline)) void {{ p }}_rtopk(const float *__restrict l, int32_t 
                                             int32_t *__restrict ti, float *__restrict w, uint32_t *__restrict used)
 {
     aie::store_v(cm, aie::broadcast<int32_t, 16>((int32_t)0x80000000));
-{% if not units %}
+{% if not keyed %}
     aie::store_v(w, aie::broadcast<float, 16>(-1e30f));
 {% endif %}
     AIE_LOOP_NO_UNROLL
     for (int c = 0; c < {{ E // 16 }}; c++) {
-{% if units %}
+{% if keyed %}
         const aie::vector<int32_t, 16> v = aie::load_v<16>(k + 16 * c);
 {% else %}
         const aie::vector<int32_t, 16> b = aie::vector_cast<int32_t>(aie::load_v<16>(l + 16 * c));
@@ -108,7 +108,7 @@ __attribute__((noinline)) void {{ p }}_rtopk(const float *__restrict l, int32_t 
         int32_t *kc = k + 16 * c;
         const int e = __builtin_ctz(aie::eq(aie::load_v<16>(kc), mx).to_uint32()), id = 16 * c + e;
         ti[j] = id;
-{% if not units %}
+{% if not keyed %}
         w[j] = l[id];
 {% endif %}
         used[id >> 5] |= 1u << (id & 31);
@@ -123,7 +123,7 @@ __attribute__((noinline, minsize)) void {{ p }}_rwt(const {{ p }}_rs *__restrict
 {
     AIE_LOOP_NO_UNROLL
     for (int s = 0; s < S; s++) {
-        const uint32_t m = aie::eq(aie::load_v<8>(rs->ids[s]), e).to_uint32() & {{ 2 ** K - 1 }}u;
+        const uint32_t m = aie::eq(aie::load_v<{{ KL }}>(rs->ids[s]), e).to_uint32() & {{ 2 ** K - 1 }}u;
         if (m)
             ei[1 + s] = __builtin_bit_cast(int32_t, rs->wt[s][__builtin_ctz(m)]);
     }
@@ -157,7 +157,7 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
     for (int s = 0; s < S; s++) {  // the slot's top K
 {% endif %}
         int32_t *__restrict ti = rs->ids[s];
-        const float *__restrict kf = ro.lg[{{ "s - s0" if SLOTS == 8 else "s" }}];
+        const float *__restrict kf = ro.lg{{ " + 32 * s" if bias else ("[s - s0]" if SLOTS == 8 else "[s]") }};
 {% if units %}
         AIE_LOOP_NO_UNROLL
         for (int e = 0; e < {{ E }}; e += 16) {  // (the keys: sigmoid(l) + bias)
@@ -168,6 +168,14 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
         for (int e = 0; e < {{ E }}; e++) {  // (their fp32 order as int32 order: ``rtopk``'s keys)
             const int32_t b = __builtin_bit_cast(int32_t, rs->sg[e] + ro.bias[e]);
             rs->key[e] = b ^ ((b >> 31) & 0x7FFFFFFF);
+        }
+{% elif bias %}
+        AIE_LOOP_NO_UNROLL
+        for (int e = 0; e < {{ E }}; e += 16) {  // (the keys: sigmoid(l) + bias, at least 0: their fp32 order is int32 order)
+            float *__restrict g = rs->sg + e;
+            aie::store_v(g, aie::load_v<16>(kf + 32 * S * (e >> 5) + (e & 16)));
+            {{ p }}_rsig(g, rs->t, rs->r);
+            aie::store_v(rs->key + e, aie::vector_cast<int32_t>(aie::add(aie::load_v<16>(g), aie::load_v<16>(ro.bias + e))));
         }
 {% endif %}
         float *__restrict w = rs->wt[s];  // ({{ "the K sigmoids / (their sum + 1e-20), times the experts' dscale" if units else "their weights" }})
@@ -183,6 +191,14 @@ __attribute__((noinline, minsize)) void {{ p }}_route(const {{ p }}_xo *__restri
             rs->t[j] = j < {{ K }} ? ro.dsc[ti[j]] : 0.0f;
         aie::store_v(w, al::mulff<16>(al::mulff<16>(aie::load_v<16>(w), aie::load_v<16>(rs->v)),
                                       aie::load_v<16>(rs->t)));
+{% elif bias %}
+        AIE_LOOP_NO_UNROLL
+        for (int j = 0; j < 16; j++)
+            w[j] = {{ "j < %d ? rs->sg[ti[j]] : 0.0f" % K if K < 16 else "rs->sg[ti[j]]" }};
+        aie::store_v(rs->v, al::fmax(aie::broadcast<float, 16>(aie::reduce_add(aie::load_v<16>(w))), 6.103515625e-5f));
+        {{ p }}_rrcp(rs->v);
+        aie::store_v(w, al::mulff<16>(al::mulff<16>(aie::load_v<16>(w), aie::load_v<16>(rs->v)),
+                                      aie::broadcast<float, 16>({{ scale }}f)));
 {% elif sigmoid %}
         {{ p }}_rsigw(w, rs->t, rs->r);
 {% else %}

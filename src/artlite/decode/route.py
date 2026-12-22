@@ -1,7 +1,8 @@
 """An MoE layer's routing on the decode overlay's cores (``decode.design``'s "MoE": the helper core of every column runs
 it on the route object), model-independent: E experts, the top K of each token slot, their weights renormalized over the
 K (llama.cpp's ``build_moe_ffn``: the tests' ``moe/ref.py``) by the model's gating: softmax (qwen35moe), or sigmoid
-(flint: llama.cpp's ``expert_gating_func`` 2, the weights' sum clamped at 2^-14).
+(flint: llama.cpp's ``expert_gating_func`` 2, the weights' sum clamped at 2^-14; minicpm5_moe: the K chosen by sigmoid(l) +
+a bias per expert, the weights times a scale: ``render``'s ``bias``).
 
 Per slot the core takes the K largest logits (fp32, compared as ordered integer keys of their bits: ties go to the
 lower id; sigmoid is monotonic, so the K are the same) and their weights w = e^(l - l_max) / sum over the K, or
@@ -34,6 +35,7 @@ import numpy as np
 
 from .. import _native, txn
 from ..operators import templating
+from ..operators.design import COLS
 from ..operators.fused.ctrlpkt import parity, slot
 
 EXPERT_BDS = (3, 12, 13, 14, 15)  # the shim BDs of a column's items (A: 0 .. 2, the GDN cores' D stream: 12 .. 15, idle
@@ -51,6 +53,36 @@ RBUF_META = 96  # the metadata's first word in them
 # sub-phases, a sub-phase's metadata
 PLAN_SUBS, PLAN_META, PLAN_WORDS = 192, 208, 272
 UNIT_KINDS = 2  # (``units``) the templates' kinds (an expert's units of two shapes: Inkling's 512 and 128 channels)
+
+
+def quads(experts: int) -> bool:
+    """Whether a column's router rows are fewer than a C object's 32 (E < 256, the routing with a bias; Inkling's ``units``
+    have rows and drains of their own): they are quads of experts then (``column_experts``), which the drains put in id
+    order (``moe.steps``)."""
+    return experts % (32 * COLS) != 0
+
+
+def column_experts(experts: int) -> np.ndarray:
+    """(COLS, E / COLS) the experts of each column's router rows, in the rows' order: runs of E / COLS, or experts 32 q +
+    4 c .. + 3 of column c (``quads``)."""
+    ids = np.arange(experts)
+    return ids.reshape(-1, COLS, 4).swapaxes(0, 1).reshape(COLS, -1) if quads(experts) else ids.reshape(COLS, -1)
+
+
+def centred_bias(bias: np.ndarray) -> np.ndarray:
+    """The experts' biases (fp32) less their smallest, exact: the order of sigmoid(l) + bias on a grid fine enough for the
+    sigmoids (MiniCPM5's biases, 168 .. 280, leave a sum of them 1.5e-5 .. 3e-5: ties among the K), and keys of at least 0
+    (``render``)."""
+    b = np.asarray(bias, np.float32).reshape(-1)
+    out = b - b.min()
+    exact = b.astype(np.float64) - np.float64(b.min())
+    assert np.array_equal(out.astype(np.float64), exact), "biases of a wide range: b - min(b) rounds"
+    return out
+
+
+def step_items(experts: int, top: int, S: int) -> int:
+    """A column's items at most in a step of S slots (module docstring's deal of the slots' union, halves)."""
+    return max(u // COLS + -(-2 * (u % COLS) // COLS) for u in range(top, min(experts, top * S) + 1))
 
 
 def max_items(slots: int) -> int:
@@ -136,6 +168,11 @@ def top_k_bias(logits: np.ndarray, k: int, bias: np.ndarray, dscale: np.ndarray,
     return ids, w
 
 
+def _lanes(top: int) -> int:
+    """The lanes of a slot's top K ids (a vector)."""
+    return 8 if top <= 8 else 16
+
+
 def _ctl(addr: int, n: int) -> int:
     """The control header of a write of n words at a shim's register addr (odd parity)."""
     return parity(((n - 1) << 20) | (addr & 0xFFFFF))
@@ -145,16 +182,17 @@ _SRC = templating.load("artlite/decode/route.cc.jinja")
 _TYPES = templating.load("artlite/decode/route.types.cc.jinja")
 
 
-def types(p: str, *, experts: int, top: int, slots: int, units: int = 0, xpay: int) -> str:
+def types(p: str, *, experts: int, top: int, slots: int, units: int = 0, bias: bool = False, xpay: int) -> str:
     """The types ``render``'s kernel works on: a route object's payload ``{p}_rp`` and the routing's scratch ``{p}_rs``.
     The overlay's kernel source declares them before its X object (whose payload holds a ``{p}_rp``: ``x->route``)
     and the main core's workspace (whose hold region holds a ``{p}_rs``: ``ws->hold.route``)."""
-    return _TYPES.render(p=p, E=experts, K=top, SLOTS=slots, MAX_ITEMS=max_items(slots), units=units, XPAY=xpay)
+    return _TYPES.render(p=p, E=experts, K=top, SLOTS=slots, MAX_ITEMS=max_items(slots), units=units, bias=bias,
+                         KL=_lanes(top), XPAY=xpay)
 
 
 def render(p: str, consts: dict[str, object], *, experts: int, top: int, cols: int, a_packet: int | None = None,
            gating: str = "softmax", shared_gate: bool = True, units: int = 0, shared_exp: bool = False,
-           a_chain: int = 1) -> str:
+           a_chain: int = 1, bias: bool = False, scale: float = 1.0) -> str:
     """The routing kernel ``{p}_route`` (in the helper's anonymous namespace; the X object ``{p}_xo``, the main core's
     workspace ``{p}_mw``, the routing's types (``types``) and ``{p}_zv`` from the overlay's kernel source; ``consts``:
     its M_ / F_ / S_ words, META, SLOTS; a_packet: the A stream's packet id where it is packet-switched: the items' BDs
@@ -166,11 +204,17 @@ def render(p: str, consts: dict[str, object], *, experts: int, top: int, cols: i
     sigmoid(x) through kmath's out-of-line fp32 functions of 32 lanes, which the core holds resident
     (``kmath.sigmoid(32)`` and its exp2: an hc design's helper), instead of the routing page's own; a_chain: the
     columns of a chain whose cores take its first column's A stream (a one-pass attention's: ``decode.attn256``; 1: none,
-    M_NTH not written), whose expert object's A objects the expert object's M_NTH counts."""
+    M_NTH not written), whose expert object's A objects the expert object's M_NTH counts; bias: the K chosen by sigmoid(l) +
+    the bias per expert of the route object's payload (``centred_bias``), their weights, of l alone, times ``scale``; the
+    payload's logits as a column's quads of router rows leave them (``quads``, ``{p}_rp``). A step whose slots' union needs
+    more than ``max_items`` items a column is the caller's to refuse (``step_items``)."""
     assert gating in ("softmax", "sigmoid"), gating
     assert a_chain in (1, 2, 4, 8) and (a_chain == 1 or not units), (a_chain, units)
     assert not units or (gating == "sigmoid" and 4 * (7 * experts + 4 * units) <= 4096), (units, gating)
-    assert experts % 32 == 0 and experts <= 256 and top <= 8 and cols == 8
+    assert experts % 32 == 0 and experts <= 256 and top <= (16 if bias else 8) and cols == COLS
+    assert units or bias == quads(experts), (experts, bias)
+    assert bias or scale == 1.0, scale
+    assert not bias or (gating == "sigmoid" and not units and consts["SLOTS"] == 4), (gating, units, consts["SLOTS"])
     S = consts["SLOTS"]
     item_at = consts["META"] if S == 8 else consts["M_ITEM"]  # (8 slots: the items past the metadata)
     assert not units or S == 4, (units, S)
@@ -186,4 +230,4 @@ def render(p: str, consts: dict[str, object], *, experts: int, top: int, cols: i
                        RBUF_META=rbuf_meta(S), BD_W4=txn.BD_BURST_512B, BD_W5=txn.BD_AXCACHE, BD_VALID=txn.BD_VALID,
                        BD_USE_NEXT=txn.BD_USE_NEXT, bd_w2=0 if a_packet is None else txn.bd_packet_bits(a_packet),
                        sigmoid=gating == "sigmoid", shared_gate=shared_gate, units=units, shared_exp=shared_exp,
-                       A_CHAIN=a_chain, **consts)
+                       A_CHAIN=a_chain, bias=bias, scale=scale, keyed=bool(units or bias), KL=_lanes(top), **consts)

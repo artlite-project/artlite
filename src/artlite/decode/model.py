@@ -290,8 +290,13 @@ class ModelOverlay:
 
     @property
     def SLOTS(self) -> int:
-        """Token slots of a step at most (the design's)."""
+        """Token slots of the design."""
         return self.op.slots
+
+    @property
+    def step_slots(self) -> int:
+        """Token slots of a step at most: the design's, or fewer (an MoE model's: ``moe.overlay``)."""
+        return self.SLOTS
 
     @property
     def n_loadr(self) -> int:

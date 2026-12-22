@@ -187,7 +187,7 @@ class Rounds:
         """The slots lane ``seq``'s next round can get at most: a step's less one for each other lane that asks for
         rounds, 1 at least."""
         with self._cv:
-            return max(self.overlay.SLOTS - len(self._asking() - {seq}), 1)
+            return max(self.overlay.step_slots - len(self._asking() - {seq}), 1)
 
     def share(self, seq: int) -> int:
         """The slots lane ``seq``'s next round gets where the lanes that ask take as many each: a step's over them,
@@ -195,7 +195,7 @@ class Rounds:
         no slot costs its dispatch)."""
         with self._cv:
             asking = sorted(self._asking() | {seq})
-            each, left = divmod(self.overlay.SLOTS, len(asking))
+            each, left = divmod(self.overlay.step_slots, len(asking))
             return each + ((asking.index(seq) - self.rounds) % len(asking) < left)
 
     def _asking(self) -> set[int]:
@@ -475,7 +475,7 @@ class Rounds:
         left out first, then those passed over longest ago, while the slots they need fit; then the spare slots, one
         at a time, to the request whose next one is worth most (equal ones: the request of fewer slots, then the lane
         that got a spare slot longest ago)."""
-        take, left = [], self.overlay.SLOTS
+        take, left = [], self.overlay.step_slots
         for r in sorted(self._pending.values(), key=lambda r: (not r.waited, -self._passed[r.seq], r.seq)):
             if r.need <= left:
                 take.append(r)

@@ -384,7 +384,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
                  rot: bool = False, norm_objs: bool = True, rg: bool = False, states: bool = False, units: int = 0,
                  situ: tuple[float, float] = (4.0, 25.0), qtails: bool = False, hc: int = 0, qsa: int = 0,
                  tall: tuple[str, ...] = (), experts: tuple[tuple[str, int], ...] = (), downs: tuple[str, ...] = (),
-                 hcu: tuple[str, ...] = ()):
+                 hcu: tuple[str, ...] = (), bias: bool = False, scale: float = 1.0):
         """act: the gate/up activation ("silu", "gelu": its tanh form, "gelu_erf"; "situ": Inkling's experts' b tanh(g / b)
         sigmoid(g) lb tanh(u / lb), (b, lb) = ``situ``: ``kmath.situ``); post: post-norm residual updates (F_POST, F_VOUT); pli: the
         F_PLI epilogue (gelu(y) times per-layer inputs); packed: the phases' inputs hold the step's slots only
@@ -393,10 +393,10 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         than 16 rows (their [8 gate | 8 up] groups cross tiles: a window per slot); paged: formats whose kernels are
         code pages (module docstring); moe: (experts, experts used per token) of the MoE layers' phases (module
         docstring "MoE": the X stream packet-switched, the router's blocks, row-group tiles, the expert's sub-phases, the
-        combine; gating: the routing's weights, "softmax" or "sigmoid", ``decode.route``; shared_gate: the shared expert's
-        sigmoid gate, S_SG); max_k: the K of a phase's group at most (its x panels in the helper's memory; moe: one more chunk,
-        the side chunk); slots: the token slots of a step (``gemv``'s x panels; 8: module docstring "Designs of 8
-        slots"); bcast: phase inputs on one broadcast stream (module docstring "Broadcast inputs"); a_bcast: pairs of columns
+        combine; gating: the routing's weights, "softmax" or "sigmoid", ``decode.route``, bias, scale: its experts chosen
+        with a bias, their weights times a scale; shared_gate: the shared expert's sigmoid gate, S_SG); max_k: the K of a
+        phase's group at most (its x panels in the helper's memory; moe: one more chunk, the side chunk); slots: the token
+        slots of a step (``gemv``'s x panels; 8: module docstring "Designs of 8 slots"); bcast: phase inputs on one broadcast stream (module docstring "Broadcast inputs"); a_bcast: pairs of columns
         (c, d): a fill of column c's A stream with the packet id AB_ID + i (i: the pair's index) reaches both columns'
         memtiles, the same objects in both columns (module docstring "Shared A objects"); pairs: a dense design's blocks
         of plane pairs (B_PAIR: an F32 matrix's [hi, lo] rows, their sums out as fp32; an MoE design has them anyway);
@@ -485,7 +485,7 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         # (a column's residual slice in whole C objects: bf16, or fp32 in a states design, ``protocol.F_STATES``)
         assert hidden % (COLS * C_LEN // (2 if states else 1)) == 0 and (hidden <= max_k or slots == 16)
         assert not moe or not (post or pli) and act in ("silu", "situ") and nsb == 4
-        self.gating, self.shared_gate = gating, shared_gate
+        self.gating, self.shared_gate, self.bias, self.scale = gating, shared_gate, bias, scale
         assert not units or (moe and qtails), "units: an MoE design's of qtails (Inkling's)"
         self.units, self.situ = units, situ
         assert all(gemv.tile_rows_of(f, tile_bytes, nsb) == r for f, r in rows.items()), rows
@@ -830,7 +830,8 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         route object's, ``decode.route``)."""
         if not self.moe:
             return "", ()
-        types = moe_k.types(p, experts=self.experts, top=self.top, slots=self.slots, units=self.units, xpay=XPAY)
+        types = moe_k.types(p, experts=self.experts, top=self.top, slots=self.slots, units=self.units, bias=self.bias,
+                            xpay=XPAY)
         return types + "\n", (f"{p}_rp route",)
 
     def _moe_vars(self, p: str, consts: dict[str, int]) -> dict[str, object]:
@@ -844,7 +845,8 @@ class DecodeOverlayOperator(OverlayPages, OverlayCores, ArtcOperator):
         route = moe_k.render(p, consts | {"META": META, "SLOTS": S, "ITEM_WORDS": iw},
                              experts=self.experts, top=self.top, cols=COLS,
                              a_packet=AID if self.a_bcast else None, gating=self.gating, shared_gate=self.shared_gate,
-                             units=self.units, shared_exp=bool(self.hc), a_chain=self.a_chain)
+                             units=self.units, shared_exp=bool(self.hc), a_chain=self.a_chain,
+                             bias=self.bias, scale=self.scale)
         subs, meta, _ = moe_k.plan_layout(self.units, S)
         # (the items' first word in an expert object and its plan: its metadata's M_ITEM, 8 slots: its payload's first;
         # the templates after its metadata, 8 slots: after the items)

@@ -13,7 +13,7 @@ in pieces of whole layers (dispatches of one HW context), each well within the d
 
 Chunks start at multiples of ``group`` positions (whole cache groups: ``GROUP``, or a model's own, Llama's 64 / 128);
 ``plan`` covers a prompt with full chunks of the largest size that fits, then the tail with the sizes of the least
-estimated time, but a prompt's last few tokens (a decode step's SLOTS at most) for one decode step. The padding tokens
+estimated time, but a prompt's last few tokens (a decode step's slots at most) for one decode step. The padding tokens
 after a chunk's valid ones write cache records that later tokens overwrite (masked until then).
 
 Packed chunks (a readout model's: several inputs, segments, in one chunk; ``pack_sizes``) run their own programs,
@@ -437,11 +437,11 @@ class ChunkPrefill:
     def plan(self, p0: int, n: int, *, steps: bool = True) -> list[int]:
         """The chunk sizes (in order) that run the first tokens of n from position p0 (each its ``take``): full chunks
         of the largest size that fits, then the tail as the sizes of the least estimated time; tokens left (the
-        overlay's SLOTS at most: one decode step, which streams the weights once as a chunk does, without its
+        overlay's ``step_slots`` at most: one decode step, which streams the weights once as a chunk does, without its
         ConfigureOps and the LM head's dispatch, unless ``steps`` is False: a readout, which needs no LM head; fewer
         than ``MIN_TOKENS``; or no size fits) are for decode steps."""
         out: list[int] = []
-        while n >= (max(self.MIN_TOKENS, self.ov.SLOTS + 1) if steps else self.MIN_TOKENS):
+        while n >= (max(self.MIN_TOKENS, self.ov.step_slots + 1) if steps else self.MIN_TOKENS):
             first = next((T for T in self.sizes if self.fits(T, p0)), 0)
             if not first:
                 break

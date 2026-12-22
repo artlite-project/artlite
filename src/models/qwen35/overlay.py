@@ -99,6 +99,7 @@ from artlite.decode.step import Part
 from artlite.gguf_model import GGUFFile
 from artlite.model_config import QwenConfig
 from artlite.moe import mailbox
+from artlite.moe.image import expert_formats, tall_formats
 from artlite.moe.pool import ExpertPool
 from artlite.moe.steps import MOE_BLOCKS, MoeTransfers, cp_bytes
 from artlite.operators import cdo
@@ -250,20 +251,9 @@ class QwenOverlay(ParoSteps, Attn256Overlay):
         tiles = {f: sum(len(b.rows[0]) for r in img.regions for b in r.blocks if b.fmt == f) for f in fmts}
         # (an MoE design's formats of more than 16 rows that only the LM head's plain row tiles take: read as two blocks in
         # the narrow frame, ``decode.design``'s ``tall``; any other makes the design wide)
-        big = {f for f in fmts if img.R[f] > 16}
-        tall = tuple(sorted(big)) if cfg.moe and big and not big & set(formats) and not any(
-            b.fmt in big or b.fmt2 in big for r in img.regions + img.slabs if r.name != "lm" for b in r.blocks) else ()
-        experts: dict[str, int] = {}  # (the experts' formats: 1 gate / up, 2 down; ``decode.design``'s ``experts``:
-        # those whose sub-phases' templates hold one block: a gate / up's of one row group, a down's of rows in multiples of 16)
-        xr = [r for r in img.regions + img.slabs if r.name in ("exp_gu", "exp_down")]
-        odd = {b.fmt for r in xr for b, nv in zip(r.blocks, mp.valid_rows(r))
-               if len(r.blocks) > 1 or b.fmt2 or b.pairs or (b.G > 1 if r.name == "exp_gu" else nv % 16)}
-        for r in xr:
-            for b in r.blocks:
-                if b.fmt not in odd:
-                    experts[b.fmt] = experts.get(b.fmt, 0) | (1 if r.name == "exp_gu" else 2)
-        experts = tuple(sorted(experts.items()))
-        downs = tuple(sorted({f for r in xr if r.name == "exp_down" for b in r.blocks for f in (b.fmt, b.fmt2) if f}))
+        # (``formats``: a drafter's tiles, of more than 16 rows: not of an LM head's plain rows alone)
+        tall = tall_formats(img) if cfg.moe and not any(img.R[f] > 16 for f in formats) else ()
+        experts, downs = expert_formats(img)
         paged = paged_formats(gguf, fmts, wide=cfg.moe and max(img.R[f] for f in fmts) > 16, rot=self.paro,
                               nbytes=tiles if self.paro else None, slots=slots)  # (PARO: its image's rows, not the
         # file's F16 tensors)

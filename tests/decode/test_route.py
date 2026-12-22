@@ -28,6 +28,44 @@ def test_deal(u: int) -> None:
         assert whole == sorted(whole, reverse=True)
 
 
+@pytest.mark.parametrize("experts,top", [(256, 8), (128, 8), (160, 16)])
+def test_step_items(experts: int, top: int) -> None:
+    """``step_items``: the busiest column's items over the deals of every union that S slots can have (of 16 experts a slot:
+    two slots fit the 5 items of a design of 4 slots, three do not)."""
+    for S in range(1, 5):
+        unions = range(top, min(experts, top * S) + 1)
+        items = max(len(col) for u in unions for col in RR.deal(list(range(u)), COLS, items=experts))
+        assert MR.step_items(experts, top, S) == items
+        assert (items <= MR.max_items(4)) == (top == 8 or S <= 2)
+
+
+@pytest.mark.parametrize("experts", [160, 256])
+def test_column_experts(experts: int) -> None:
+    """The experts of the columns' router rows: each once, E / 8 a column; runs, or (E < 256: ``quads``) quads whose lines of
+    4 logits a drain puts in id order: line q of column c holds experts 32 q + 4 c .. + 3."""
+    rows = MR.column_experts(experts)
+    assert rows.shape == (COLS, experts // COLS) and sorted(rows.reshape(-1).tolist()) == list(range(experts))
+    if MR.quads(experts):
+        lines = rows.reshape(COLS, -1, 4)
+        assert np.array_equal(lines.swapaxes(0, 1).reshape(-1), np.arange(experts))
+    else:
+        assert np.array_equal(rows.reshape(-1), np.arange(experts))
+
+
+def test_centred_bias() -> None:
+    """The biases less their smallest: exact, at least 0, the order of the keys kept where the sums' own grid ties them; a range
+    whose differences round is refused."""
+    rng = np.random.default_rng(3)
+    bias = (168 + 112 * rng.random(160)).astype(np.float32)
+    c = MR.centred_bias(bias)
+    assert c.min() == 0 and np.array_equal(c.astype(np.float64) + np.float64(bias.min()), bias.astype(np.float64))
+    e = int(np.argmin(np.where(c > 1, c, np.inf)))  # (the finest grid of an expert past 1)
+    a, b = np.float32(0.5), np.nextafter(np.float32(0.5), np.float32(1)) + np.float32(2e-6)
+    assert a + bias[e] == b + bias[e] and a + c[e] < b + c[e]
+    with pytest.raises(AssertionError, match="rounds"):
+        MR.centred_bias(np.array([1e-3, 1e6], np.float32))
+
+
 def _top_k_bias(logits: np.ndarray, k: int, bias: np.ndarray, dscale: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """``top_k_bias``'s numpy model: the k largest by composite keys (a key's ordered bits, then ~id)."""
     sg = 1 / (1 + np.exp(-np.asarray(logits, np.float64)))

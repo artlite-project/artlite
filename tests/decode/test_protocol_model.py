@@ -119,7 +119,7 @@ def _check(app: str) -> list[Exception]:
             for op in {id(o): o for o in (ov.op, dop)}.values():
                 stack.enter_context(checked(op, log))
             p = 0
-            for S in range(1, ov.SLOTS + 1):  # (the model's steps, each with the drafter's after it)
+            for S in range(1, ov.step_slots + 1):  # (the model's steps, each with the drafter's after it)
                 step(S, p)
                 if draft is not None:
                     draft(S, p)

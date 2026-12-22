@@ -18,6 +18,9 @@ at most fills the first), the routing's objects ``cp_bytes``, the expert object 
 ``rbuf_meta``), the second control task after it (its ``TASK2_AT``: it waits for shim lock ``LOCK_CH``, the first
 chain's last item read), and acc's objects come as slots 0 .. 3 (from the attention cores), then rounds of two slots
 (the helpers' x panels).
+
+A routing with a bias (``decode.route.render``'s ``bias``): the route object's payload starts with the experts' biases
+(``bias_write``, once at load), and a column's logits are quads of experts, which its drain puts in id order.
 """
 
 from typing import Any, Protocol
@@ -128,6 +131,8 @@ class MoeTransfers:
         ov = self.ov
         out = []
         cpb = cp_bytes(ov.SLOTS)
+        items = MR.step_items(ov.cfg.n_experts, ov.cfg.n_experts_used, S)
+        assert items <= MR.max_items(ov.SLOTS), f"{S} slots: up to {items} runs of experts a column"
         for L in ov.xch:  # (the MoE layers)
             gu, dn = ov.image.region(L, "exp_gu"), ov.image.region(L, "exp_down")
             hr = int(ov.image.has_region(L, "exp_rot"))  # (a half's rotation object after its gate / up tiles)
@@ -155,6 +160,20 @@ class MoeTransfers:
             m[M_FLAGS], m[M_NS], m[M_NX] = F_MAIN | F_COMB, S, 2 * S
             out += [(ov.part + c * ov.part_col, m.view(np.uint8)) for c in range(COLS)]
         return out
+
+    def bias_write(self, L: int, bias: np.ndarray) -> tuple[int, np.ndarray]:
+        """MoE layer L's route object's biases (``decode.route.centred_bias``): (their ACT offset, bytes)."""
+        b = MR.centred_bias(bias)
+        assert b.size == self.ov.cfg.n_experts, b.shape
+        return self.ov.xch[L] + 4 * META, b.view(np.uint8)
+
+    @property
+    def step_slots(self) -> int:
+        """The slots of a step at most: those whose experts, were they all different, fit a column's items
+        (``decode.route.step_items``: 2 of MiniCPM5's 16 experts a slot in a design of 4 slots)."""
+        cfg = self.ov.cfg
+        return max(S for S in range(1, self.ov.SLOTS + 1)
+                   if MR.step_items(cfg.n_experts, cfg.n_experts_used, S) <= MR.max_items(self.ov.SLOTS))
 
     def route_objects(self, S: int) -> int:
         """A step's route objects per MoE layer: a design of 8 slots' one per 4 slots (``M_RHALF``), else one."""
@@ -184,6 +203,11 @@ class MoeTransfers:
         dev, h8, hs = ov.dev, ov.H // COLS, ov.cfg.shared_ffn // COLS  # (hs: the shared expert's h of a column)
         assert ov.image.kc in (ov.cfg.shared_ffn, 2 * ov.cfg.shared_ffn), ov.cfg.shared_ffn
         cpb, s8, nr = cp_bytes(ov.SLOTS), ov.SLOTS == 8, self.route_objects(S)
+        lg = 4 * META  # (the logits in a route object, a column's: 32 of each slot, or quads after the biases)
+        quads = MR.quads(ov.cfg.n_experts)
+        if quads:
+            lg += 4 * ov.cfg.n_experts
+            assert lg + 1024 * S <= XB, "the drained logits (zeros past the experts') end in the route object"
         ov.phase_weights(seq, (L, "moe_in"), 0)
         seq.sync()
         if rot is not None:
@@ -195,7 +219,8 @@ class MoeTransfers:
             ov.values_to(seq, c, (L, "sdown"), e0=hs * c, n=hs, S=S)
             for h in range(nr):
                 n = min(S - 4 * h, 4) if s8 else S
-                seq.drain("C", c, dev.address("ACT", ov.xch[L] + h * XB + 4 * META + 128 * c), n * 128, (32, n, 256, 32))
+                seq.drain("C", c, dev.address("ACT", ov.xch[L] + h * XB + lg + (16 if quads else 128) * c), n * 128,
+                          (4, 8, 32 * n, 32) if quads else (32, n, 256, 32))
         seq.sync()
         mail = ov.mailbox
         if mail is not None:
