@@ -99,13 +99,17 @@ inline void drop_pages(void* addr, size_t n) {
 }
 
 // Ask for the pages of [addr, addr + n) of a file mapping at once, read ahead into the file cache (MADV_WILLNEED;
-// Windows: PrefetchVirtualMemory): reads of scattered rows would fault them in from the disk one at a time.
+// Windows: PrefetchVirtualMemory): reads of scattered rows would fault them in from the disk one at a time. Linux reads
+// at most a read-ahead window per call (the larger of the disk's read_ahead_kb and max_sectors_kb, 128 KB by default)
+// and drops the rest of the range: a call per 128 KB.
 inline void will_need(void* addr, size_t n) {
 #ifdef _WIN32
   WIN32_MEMORY_RANGE_ENTRY range{addr, n};
   ::PrefetchVirtualMemory(::GetCurrentProcess(), 1, &range, 0);
 #else
-  ::madvise(addr, n, MADV_WILLNEED);
+  constexpr size_t kWindow = 128 << 10;
+  for (size_t at = 0; at < n; at += kWindow)
+    ::madvise(static_cast<char*>(addr) + at, std::min(kWindow, n - at), MADV_WILLNEED);
 #endif
 }
 
