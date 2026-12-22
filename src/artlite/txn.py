@@ -119,7 +119,7 @@ class Txn:
         # (the header: device generation 4, 6 rows, 8 columns, 1 memory-tile row)
         self._header = ((6 << 24) | (4 << 16) | (1 << 8), (1 << 8) | 8)
         self._body = array("I")  # (the operations' words)
-        self._starts: list[int] = []  # (each operation's first word in ``_body``)
+        self._starts = array("q")  # (each operation's first word in ``_body``)
         self.addrs: list[tuple[int, int]] = []  # (the word index of each shim BD's address low word, the address)
         self._cuts: list[tuple[int, int, int]] = []  # (``cut``: per later part the operations before it, the previous
         # part's end word, its header's word)
@@ -267,6 +267,23 @@ class Txn:
     def lock_set(self, col: int, row: int, lock: int, value: int) -> None:
         """Set a lock's value (row 1: a memory tile's lock 0-63; rows 2-5: a core tile's 0-15)."""
         self.write32(tile_address(col, row, (MEM_LOCK0 if row == 1 else CORE_LOCK0) + 16 * lock), value)
+
+    def take(self, op: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Remove the operations from number ``op`` on (none of an earlier part: ``cut``) and return them for ``put``:
+        their words, each one's first word, their shim BDs' address low words (indices in those words) and addresses."""
+        at = self._starts[op] if op < self.n_ops else len(self._body)
+        words, starts = np.array(self._body[at:], np.uint32), np.array(self._starts[op:], np.int64) - at
+        k = next((k for k in range(len(self.addrs), 0, -1) if self.addrs[k - 1][0] < at + 4), 0)
+        addrs = np.array(self.addrs[k:], np.int64).reshape(-1, 2)
+        del self._body[at:], self._starts[op:], self.addrs[k:]
+        return words, starts, addrs[:, 0] - at - 4, addrs[:, 1]
+
+    def put(self, words: np.ndarray, starts: np.ndarray, addr_at: np.ndarray, addresses: np.ndarray) -> None:
+        """Append operations as ``take`` returns them (their address words written)."""
+        at = len(self._body)
+        self._body.frombytes(words.tobytes())
+        self._starts.frombytes((starts + at).tobytes())
+        self.addrs.extend(zip((addr_at + at + 4).tolist(), addresses.tolist(), strict=True))
 
     def cut(self) -> None:
         """End a part: the operations so far form one transaction, those added next another, with its own header

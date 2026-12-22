@@ -4,6 +4,9 @@ commands, the weight images, and dispatches of ``seq.DitSeq`` programs (``Dispat
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import fields
+
 import numpy as np
 
 from ..operators import paging
@@ -17,7 +20,10 @@ from . import conv as C
 from . import core as K
 from . import design as D
 from . import gemm as G
+from .pieces import Pieces, replay, symbols
 from .seq import DitSeq, ShimTask, Task
+
+VALUES = {"vk", "st_rbs", "fence", "fence_res"}  # (the ops' ``issue`` keywords that are no addresses)
 
 
 def pages(work_dir: str) -> paging.Pager:
@@ -38,6 +44,7 @@ class DitDevice(ImageStore):
         for junk in (0, 1):
             self.alloc(f"_nop{junk}", D.Q)
             self.write(f"_nop{junk}", G.nop(junk))
+        self.pieces = Pieces()
 
     def commands(self, name: str, g: G.Gemm) -> dict[tuple[int, int, int], int]:
         """The GEMM's command slots (``gemm.Gemm.cmd_keys``) in image ``name``: their device addresses."""
@@ -105,6 +112,8 @@ class DitDevice(ImageStore):
 
     def seq(self, *, nr: int = 2) -> Dispatch:
         """A dispatch (nr: its output rings' chunks: ``gemm.Gemm.max_nr`` of its GEMMs)."""
+        if self.pieces.nbytes > Pieces.LIMIT:
+            self.pieces = Pieces()
         return Dispatch(self, nr=nr)
 
     def run(self, tr: Transaction | Streamed) -> None:
@@ -129,11 +138,21 @@ class Dispatch:
     kind's page where the cores hold another one (B slots 0 and 1: a NOP first where the B slots so far are odd; a
     dispatch starts knowing no page: another hardware context may have run since the last one), the cores' A / B parity
     across them; NOP commands at the end so that the cores' A objects and B slots are even: every dispatch starts at
-    slot 0 of both, also after a configuration (another context's run) restarts the cores and their chains."""
+    slot 0 of both, also after a configuration (another context's run) restarts the cores and their chains.
+
+    An op's words are built once per state of the dispatch and replayed (``pieces``; ``REPLAY`` False: each op issued,
+    the timeline's, which follows the pushes): after a replay ``s`` counts its flows and locks, the rest of it is loaded
+    from the state's number when an op has to be issued."""
+
+    REPLAY = True
 
     def __init__(self, npu: DitDevice, *, nr: int = 2) -> None:
         self.npu, self.s, self.par = npu, DitSeq(nr=nr), [0]
         self.page: str | None = None
+        self.pieces = npu.pieces
+        self._at: tuple[int, np.ndarray] | None = None  # (the state's number and the BDs by name; None: not taken yet)
+        self._loaded = True  # (whether ``s`` is in that state)
+        self._symbolic: dict[str, int] | None = None  # (while an op is issued for its piece: the images' addresses)
 
     def _slots(self) -> tuple[int, int]:
         """The cores' A objects and B slots so far, mod 2."""
@@ -144,9 +163,15 @@ class Dispatch:
         for r in range(ROWS):
             self.s.shim(D.B_SHIM[r], 1, 1, ShimTask([{"address": address, "nbytes": nbytes}]))
 
+    def _address(self, name: str) -> int:
+        """A NOP's or a page's device address (symbolic while its op's piece is made)."""
+        if self._symbolic is not None:
+            return self._symbolic[name]
+        return self.npu.pages[name] if name in self.npu.pages else self.npu.address(name)
+
     def _nop(self, junk: int) -> None:
         """A NOP command (``junk``: an A object taken and given back)."""
-        self._b(self.npu.address(f"_nop{junk}"), D.Q)
+        self._b(self._address(f"_nop{junk}"), D.Q)
         for c in range(COLS):
             for r in range(ROWS):
                 self.s.core(c, r, a=junk, b=1)
@@ -160,36 +185,93 @@ class Dispatch:
             return
         if self._slots()[1]:
             self._nop(0)
-        self._b(self.npu.pages[name], 2 * D.Q)
+        self._b(self._address(name), 2 * D.Q)
         for c in range(COLS):
             for r in range(ROWS):
                 self.s.core(c, r, b=2)
         self.page = name
 
+    def _op(self, kind: int, op: G.Gemm | A.Attn | A.VAttn | C.Conv, addrs: dict[str, object],
+            issue: Callable[[dict[str, object]], None]) -> None:
+        """An op of the command ``kind`` at ``addrs`` (its ``issue``'s keywords): its page, then its tasks."""
+        if not self.REPLAY:
+            self._page(kind)
+            issue(addrs)
+            return
+        images = ("_nop0", "_nop1", *self.npu.pages)
+        bases, places = [self._address(n) for n in images], []
+        for name, v in addrs.items():
+            if name in VALUES:
+                places.append((name, v))
+                continue
+            many = tuple(v) if isinstance(v, dict) else len(v) if isinstance(v, list) else None
+            bases += v.values() if isinstance(v, dict) else v if isinstance(v, list) else [v]
+            places.append((name, many))
+        pieces = self.pieces
+        if self._at is None:
+            self._at = self._state()
+        key = (type(op), *(getattr(op, f.name) for f in fields(op)), *places)
+        at, bds = self._at
+        p = pieces.get(at, key)
+        if p is None:
+            self._load()
+            n, s = self.s.t.n_ops, self.s
+            flows, locks = dict(s.flows), dict(s.locks)
+            sym = iter(symbols(len(bases)))
+            self._symbolic = {n: next(sym) for n in images}
+            try:
+                self._page(kind)
+                issue({name: v if name in VALUES else {k: next(sym) for k in v} if isinstance(v, dict) else
+                       [next(sym) for _ in v] if isinstance(v, list) else next(sym) for name, v in addrs.items()})
+            finally:
+                self._symbolic = None
+            after, names = self._state()
+            p = pieces.keep(at, key, s.t.take(n), before=bds, after=after, names=names,
+                            flows=[(k, d) for k, v in s.flows.items() if (d := v - flows.get(k, 0))],
+                            locks=[(k, d) for k, v in s.locks.items() if (d := v - locks.get(k, 0))])
+        else:
+            for k, d in p.flows:
+                self.s.flows[k] += d
+            for k, d in p.locks:
+                self.s.locks[k] += d
+            self._loaded = False
+        self._at = p.after, replay(self.s.t, p, bases=bases, bds=bds)
+        _, self.page, self.par[0] = pieces.state(p.after)
+
+    def _state(self) -> tuple[int, np.ndarray]:
+        """The dispatch's state: its number (``pieces.Pieces.number``) and the BDs by name."""
+        state, bds = self.s.state()
+        return self.pieces.number((state, self.page, self.par[0])), bds
+
+    def _load(self) -> None:
+        """``s`` in the state of the ops so far."""
+        if not self._loaded:
+            self.s.load(self.pieces.state(self._at[0])[0], self._at[1])
+            self._loaded = True
+
     def gemm(self, g: G.Gemm, **addrs: object) -> None:
-        self._page(g.kind)
-        g.issue(self.s, par=self.par, **addrs)
+        self._op(g.kind, g, addrs, lambda at: g.issue(self.s, par=self.par, **at))
 
     def attn(self, a: A.Attn, **addrs: object) -> None:
-        self._page(K.K_ATTN)
-        a.issue(self.s, par=self.par, **addrs)
+        self._op(K.K_ATTN, a, addrs, lambda at: a.issue(self.s, par=self.par, **at))
 
     def vattn(self, a: A.VAttn, **addrs: object) -> None:
         """The VAE decoder's attention (``attn.VAttn.issue``)."""
-        self._page(K.K_VATT)
-        a.issue(self.s, **addrs)
-        na, nb = a.ab()
-        self.par[0] = (self.par[0] + na - nb) % 2
+        self._op(K.K_VATT, a, addrs, lambda at: self._counted(a, at))
 
     def conv(self, c: C.Conv, **addrs: object) -> None:
         """A convolution or a group norm (``conv.Conv.issue``)."""
-        self._page(c.kind)
-        c.issue(self.s, **addrs)
-        na, nb = c.ab()
+        self._op(c.kind, c, addrs, lambda at: self._counted(c, at))
+
+    def _counted(self, op: A.VAttn | C.Conv, addrs: dict[str, object]) -> None:
+        """An op whose ``issue`` leaves the cores' A / B parity to its counts (``ab``)."""
+        op.issue(self.s, **addrs)
+        na, nb = op.ab()
         self.par[0] = (self.par[0] + na - nb) % 2
 
     def words(self) -> np.ndarray:
         """The transaction's words (``seq.DitSeq.finish``), after the closing NOPs."""
+        self._load()
         a, b = self._slots()
         assert (a - b) % 2 == self.par[0]
         for junk in ([a] if b else [1, 0] if a else []):

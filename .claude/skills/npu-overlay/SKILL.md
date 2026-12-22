@@ -145,6 +145,11 @@ Related: `aie2p-coding` `reference/dma.md` (BD fields, walks and limits), aie-ke
 - Balance checks cannot see a push-order deadlock. Replay the transaction's pushes, waits and lock handovers against
   queues of 4 and cores that consume their objects in order: a wait that no earlier task can satisfy is a deadlock.
   Replay at the size with the most tasks per channel, not at the test shapes.
+- A DiT dispatch issues an op once per state of the sequencer and replays its words elsewhere (`dit.pieces`: a 1024²
+  step's program in 0.3 s instead of 4). So an op's `issue` takes everything from the op's fields, its keywords and
+  `DitSeq`'s state, its addresses go to shim BDs only (as base + offset), a keyword that is no address is in
+  `device.VALUES`, and a new field of `DitSeq` that changes later words belongs in `DitSeq.state` and `load`.
+  `tests/dit/test_pieces.py` compares replayed and issued words: add a new op to its sequences.
 - Never run a new pattern of host-built memtile BDs on the NPU before these checks: a hung memtile DMA can need a
   reboot.
 

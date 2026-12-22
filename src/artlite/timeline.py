@@ -721,6 +721,7 @@ class Timeline:
         from .vision import shell as vshell
         ops_seq(vseq.Seq, ("op",), lambda s: s)
         ops_seq(ddev.Dispatch, ("gemm", "attn", "vattn", "conv"), lambda d: d.s)
+        self._patch(ddev.Dispatch, "REPLAY", lambda orig: False)  # (each op's own pushes and polls)
 
         def complete(orig: Callable) -> Callable:
             def f(self: Any, u: int) -> None:

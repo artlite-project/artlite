@@ -37,6 +37,7 @@ from ..txn import HardwareLimitError
 from . import core as K
 from . import design as D
 
+BD_NAMES = txn.MEM_BDS + txn.SHIM_BDS  # (a column's BDs in ``DitSeq.state``: the memtile's, then the shim's)
 SHIM_BDS = {(txn.MM2S, 0): (0, 1, 2, 3), (txn.MM2S, 1): (4, 5, 6, 7), (txn.S2MM, 0): tuple(range(8, 16))}
 
 
@@ -372,6 +373,80 @@ class DitSeq:
             key = (0, c, txn.S2MM, 0)
             if self._q[key].n > self._q[key].done:
                 self._poll(key, IDLE)
+
+    # -- the state (``pieces``)
+    def state(self) -> tuple[tuple, np.ndarray]:
+        """What the words of the ops to come depend on (hashable; the pushes counted back from each channel's last, a
+        complete one None), and the BDs by the names it gives them (``BD_NAMES`` a column): a pool's BDs share its
+        numbers from the least recently used on, a shim channel's from the next one on. Two dispatches in equal states
+        give an op the same words but for the numbers of the BDs with the same names."""
+        bds = np.arange(COLS * BD_NAMES).reshape(COLS, BD_NAMES)
+        for c in range(COLS):
+            for pool in D.POOLS.values():
+                bds[c, list(pool)] = c * BD_NAMES + np.array(sorted(pool, key=self._lru[c].__getitem__))
+            for (d, ch), pool in SHIM_BDS.items():
+                k = self._shim_turn[0, c, d, ch] % len(pool)
+                bds[c, [txn.MEM_BDS + b for b in pool]] = c * BD_NAMES + txn.MEM_BDS + np.array(pool[k:] + pool[:k])
+        name = np.empty(bds.size, np.int64)
+        name[bds.ravel()] = np.arange(bds.size)
+        name = name.reshape(bds.shape) % BD_NAMES
+
+        def back(ref: tuple | None) -> tuple | None:
+            if ref is None or ref[1] < self._q[ref[0]].done:
+                return None
+            return ref[0], self._q[ref[0]].n - ref[1]
+
+        def held(c: int, b: int) -> tuple:
+            w = self._mem_held[c][b]
+            if w is not None and w[1] >> 19 & 1:  # (its next BD by name)
+                w = [w[0], w[1] & ~(0x3F << 20) | int(name[c, w[1] >> 20 & 0x3F]) << 20, *w[2:]]
+            return (None if w is None else tuple(w), back(self._mem_user[c][b]), self._mem_phase[c][b],
+                    self._lru[c][b] >= 0)
+
+        pools = [b for pool in D.POOLS.values() for b in pool]
+        mem = tuple(tuple(held(c, b % BD_NAMES) for b in bds[c, pools].tolist()) for c in range(COLS))
+        shim = tuple(tuple(back(self._shim_user.get((c, b % BD_NAMES - txn.MEM_BDS)))
+                           for b in bds[c, txn.MEM_BDS:].tolist()) for c in range(COLS))
+        queues = tuple((key, q.n - q.done) for key, q in self._q.items())
+        iters = frozenset((it, v % it[2]) for it, v in self._iters.items() if v % it[2])
+        locks = frozenset((k, v) for k, v in self.locks.items() if v)
+        return (queues, mem, shim, iters, self.seg, tuple(self._mode), tuple(self.floor), locks, self.nr), bds.ravel()
+
+    def load(self, state: tuple, bds: np.ndarray) -> None:
+        """This dispatch in ``state`` on the BDs ``bds`` (``state()``'s) after operations put into it as words; its flows
+        and locks counted by whoever put them."""
+        queues, mem, shim, iters, self.seg, mode, floor, _, _ = state
+        self._mode, self.floor = list(mode), list(floor)
+        self._q.clear()
+        for key, pending in queues:
+            self._q[key] = _Queue(n=0, done=-pending)
+
+        def ref(back: tuple | None) -> tuple | None:
+            return None if back is None else (back[0], -back[1])
+
+        bds = bds.reshape(COLS, BD_NAMES) % BD_NAMES
+        pools = [b for pool in D.POOLS.values() for b in pool]
+        for c in range(COLS):
+            real = bds[c].tolist()
+            for tick, (name, (w, user, phase, used)) in enumerate(zip(pools, mem[c], strict=True)):
+                b = real[name]
+                if w is not None:
+                    w = list(w)
+                    if w[1] >> 19 & 1:
+                        w[1] = w[1] & ~(0x3F << 20) | real[w[1] >> 20 & 0x3F] << 20
+                self._mem_held[c][b], self._mem_user[c][b], self._mem_phase[c][b] = w, ref(user), phase
+                self._lru[c][b] = tick if used else -1  # (their order in a pool is all that counts)
+            for (d, ch), pool in SHIM_BDS.items():
+                self._shim_turn[0, c, d, ch] = pool.index(real[txn.MEM_BDS + pool[0]] - txn.MEM_BDS)
+            for name, back in enumerate(shim[c]):
+                b = real[txn.MEM_BDS + name] - txn.MEM_BDS
+                if back is None:
+                    self._shim_user.pop((c, b), None)
+                else:
+                    self._shim_user[c, b] = ref(back)
+        self._tick = txn.MEM_BDS
+        self._iters.clear()
+        self._iters.update(dict(iters))
 
     def check(self) -> None:
         """Every flow's bytes in = its bytes out, every memtile lock back to its start (HardwareLimitError)."""
