@@ -119,6 +119,41 @@ def test_top_k_bias_rows(n: int) -> None:
         MR.top_k_bias(hi.reshape(n, -1), 8, bias, dsc, **rows | {"lo": lo.reshape(n, -1)})
 
 
+@pytest.mark.parametrize("n", [1, 5000])
+def test_top_k_bias_offsets(n: int) -> None:
+    """The routing of rows that give each expert's place (``offsets``: quads of experts, MiniCPM5's router rows) = that
+    of the same logits as (n, E), bit for bit, and the numpy model's; ``clamp``: the weights sigmoid over their sum, at
+    least 2^-14, times dscale. A negative offset or a table of another size raises."""
+    rng = np.random.default_rng(4)
+    E, K, pitch, col0 = 160, 16, 24, 8
+    lg = (rng.standard_normal((n, E)) * 3).astype(np.float32)
+    lg[:, 7] = lg[:, 3]  # (equal keys: the lower id first)
+    bias = (rng.random(E) * 0.3).astype(np.float32)
+    bias[7] = bias[3] = 0.6
+    lg[n - 1] = -40  # (the chosen sigmoids' sum under 2^-14)
+    rows_of = MR.column_experts(E)
+    at = np.empty(E, np.int32)
+    at[rows_of] = pitch * np.arange(COLS)[:, None] + np.arange(E // COLS)
+    rows = np.full((n, col0 + COLS * pitch), np.nan, np.float32)
+    rows[:, col0 + at] = lg
+    dsc = np.full(E, 3.66)
+    for clamp in (False, True):
+        want = MR.top_k_bias(lg, K, bias, dsc, clamp=clamp)
+        got = MR.top_k_bias(rows, K, bias, dsc, offsets=at, col0=col0, clamp=clamp)
+        assert np.array_equal(got[0], want[0]) and np.array_equal(got[1], want[1])
+    ids = _top_k_bias(lg, K, bias, dsc)[0]
+    assert np.array_equal(want[0], ids)
+    sg = 1 / (1 + np.exp(-lg.astype(np.float64)))
+    top = np.take_along_axis(sg, ids, 1)
+    s = top.sum(1, keepdims=True)
+    assert s[n - 1] < 2.0 ** -14
+    assert np.allclose(want[1], top / np.maximum(s, 2.0 ** -14) * 3.66, rtol=1e-13, atol=0)
+    for bad in (at - 1, at[:-16]):
+        with pytest.raises(_native.Error, match="moe_route_bias"):
+            _native.moe_route_bias(rows.reshape(-1), None, n, rows.shape[1], E, 0, E, bias, dsc,
+                                   np.empty((n, K), np.int32), np.empty((n, K)), bad)
+
+
 def test_check_route() -> None:
     """The configuration may leave the control route's arbiter and msel unused only: a stream on them would feed
     TileControl (one on the arbiter with another msel does not), a written route register would be overwritten."""

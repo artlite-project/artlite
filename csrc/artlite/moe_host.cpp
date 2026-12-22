@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstring>
 #include <format>
+#include <limits>
 #include <thread>
 #include <vector>
 
@@ -177,12 +178,17 @@ void route_rows_avx512(const float* logits, int64_t t0, int64_t t1, int64_t row,
 
 // moe_route_bias's tokens t0 .. t1 (false: one has a NaN logit): per token its E logits (16 a vector, lo's added),
 // sigmoid(l) in double (e = e^-|l| by exp_nonpos: 1 / (1 + e) or e / (1 + e)), the keys float(sigmoid) + bias, their k
-// largest as route_rows_avx512's (the k-th largest lane maximum bounds them, the keys >= it compressed in id order, an
-// insertion sort: ties to the lower id)
+// largest as route_rows_avx512's (the k-th largest lane maximum bounds them, the keys >= it compressed in id order and
+// inserted in that order: ties to the lower id). kAt: expert e's logit at offsets[e] of a token's row (gathers: a
+// vector is 16 experts of consecutive ids), else in runs of per_col experts, pitch apart
+template <bool kAt>
 bool route_bias_rows(const float* logits, const float* lo, int64_t t0, int64_t t1, int64_t row, int per_col,
-                     int64_t pitch, int E, int k, const float* bias, const double* dscale, int32_t* ids,
-                     double* weights) {
+                     int64_t pitch, const int32_t* offsets, int E, int k, const float* bias, const double* dscale,
+                     bool clamp, int32_t* ids, double* weights) {
   const int nv = E / 16, vpc = per_col / 16;
+  int64_t span = 0;  // (kAt: a row's floats up to its last logit)
+  if constexpr (kAt)
+    for (int x = 0; x < E; x++) span = std::max<int64_t>(span, offsets[x] + 1);
   const __m512i lane = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
   const __m512d one = _mm512_set1_pd(1.0), zero = _mm512_setzero_pd();
   alignas(64) double sg[512];
@@ -193,16 +199,27 @@ bool route_bias_rows(const float* logits, const float* lo, int64_t t0, int64_t t
   for (int64_t t = t0; t < t1; t++) {
     const float* p = logits + t * row;
     const float* q = lo ? lo + t * row : nullptr;
-    if (t + kAhead < t1)
-      for (int j = 0; j < nv; j++) {
-        const int64_t o = kAhead * row + (j / vpc) * pitch + (j % vpc) * 16;
+    if (t + kAhead < t1) {
+      const auto ahead = [&](int64_t o) {
         _mm_prefetch(reinterpret_cast<const char*>(p + o), _MM_HINT_T0);
         if (q) _mm_prefetch(reinterpret_cast<const char*>(q + o), _MM_HINT_T0);
-      }
+      };
+      if constexpr (kAt)
+        for (int64_t o = 0; o < span; o += 16) ahead(kAhead * row + o);
+      else
+        for (int j = 0; j < nv; j++) ahead(kAhead * row + (j / vpc) * pitch + (j % vpc) * 16);
+    }
     __mmask16 nan = 0;
     for (int j = 0; j < nv; j++) {
-      const int64_t o = (j / vpc) * pitch + (j % vpc) * 16;
-      const __m512 l = q ? _mm512_add_ps(_mm512_loadu_ps(p + o), _mm512_loadu_ps(q + o)) : _mm512_loadu_ps(p + o);
+      __m512 l;
+      if constexpr (kAt) {
+        const __m512i at = _mm512_loadu_si512(offsets + 16 * j);
+        l = _mm512_i32gather_ps(at, p, 4);
+        if (q) l = _mm512_add_ps(l, _mm512_i32gather_ps(at, q, 4));
+      } else {
+        const int64_t o = (j / vpc) * pitch + (j % vpc) * 16;
+        l = q ? _mm512_add_ps(_mm512_loadu_ps(p + o), _mm512_loadu_ps(q + o)) : _mm512_loadu_ps(p + o);
+      }
       nan |= _mm512_cmp_ps_mask(l, l, _CMP_UNORD_Q);
       for (int h = 0; h < 2; h++) {  // (8 logits a step: sigmoid in double)
         const __m512d d = _mm512_cvtps_pd(h ? _mm512_extractf32x8_ps(l, 1) : _mm512_castps512_ps256(l));
@@ -240,19 +257,36 @@ bool route_bias_rows(const float* logits, const float* lo, int64_t t0, int64_t t
       _mm512_storeu_si512(ci + n, _mm512_maskz_compress_epi32(ge, _mm512_add_epi32(lane, _mm512_set1_epi32(16 * j))));
       n += std::popcount(unsigned(ge));
     }
-    float tv[16];
-    int32_t ti[16];
-    int nt = 0;
-    for (int i = 0; i < n; i++) {
-      const float x = cv[i];
-      if (nt == k && !(x > tv[k - 1])) continue;
-      int j = nt < k ? nt++ : k - 1;
-      for (; j > 0 && tv[j - 1] < x; j--) tv[j] = tv[j - 1], ti[j] = ti[j - 1];
-      tv[j] = x, ti[j] = ci[i];
+    // the k largest of the candidates, descending, into ti: x goes behind the keys >= it (a later equal key behind the
+    // earlier: ties to the lower id)
+    alignas(64) int32_t ti[16];
+    if (k <= 8) {  // (~10 candidates: an insertion sort)
+      float tv[16];
+      int nt = 0;
+      for (int i = 0; i < n; i++) {
+        const float x = cv[i];
+        if (nt == k && !(x > tv[k - 1])) continue;
+        int j = nt < k ? nt++ : k - 1;
+        for (; j > 0 && tv[j - 1] < x; j--) tv[j] = tv[j - 1], ti[j] = ti[j - 1];
+        tv[j] = x, ti[j] = ci[i];
+      }
+    } else {  // (~45 candidates of 160 for k 16, most of a token's time as a sort: the 16 largest held as two vectors
+              // and no branch, the smaller keys moving up a lane)
+      __m512 tk = _mm512_set1_ps(-std::numeric_limits<float>::infinity());
+      __m512i tx = _mm512_setzero_si512();
+      for (int i = 0; i < n; i++) {
+        const __m512 x = _mm512_set1_ps(cv[i]);
+        const uint32_t ge = _mm512_cmp_ps_mask(tk, x, _CMP_GE_OQ);  // (the lanes before x's)
+        const __mmask16 rest = __mmask16(~((ge + 1) & ~ge));        // (all but x's lane; 16 keys >= x: all)
+        tk = _mm512_mask_expand_ps(x, rest, tk);
+        tx = _mm512_mask_expand_epi32(_mm512_set1_epi32(ci[i]), rest, tx);
+      }
+      _mm512_store_si512(ti, tx);
     }
     double e[16];
     for (int j = 0; j < k; j++) e[j] = sg[ti[j]];
-    const double s = row_sum(e, k) + 1e-20;
+    const double sum = row_sum(e, k);
+    const double s = clamp ? std::max(sum, kMinWeightSum) : sum + 1e-20;
     for (int j = 0; j < k; j++) {
       ids[t * k + j] = ti[j];
       weights[t * k + j] = e[j] / s * dscale[ti[j]];
@@ -290,15 +324,17 @@ void moe_route(const float* logits, int64_t n, int64_t row, int per_col, int64_t
   });
 }
 
-void moe_route_bias(const float* logits, const float* lo, int64_t n, int64_t row, int per_col, int64_t pitch, int E,
-                    int k, const float* bias, const double* dscale, int32_t* ids, double* weights) {
-  if (k < 1 || k > 16 || k > E || E > 512 || per_col < 16 || per_col % 16 || E % per_col)
+void moe_route_bias(const float* logits, const float* lo, int64_t n, int64_t row, int per_col, int64_t pitch,
+                    const int32_t* offsets, int E, int k, const float* bias, const double* dscale, bool clamp,
+                    int32_t* ids, double* weights) {
+  if (k < 1 || k > 16 || k > E || E > 512 || E % 16 || (!offsets && (per_col < 16 || per_col % 16 || E % per_col)))
     throw Error(std::format("moe_route_bias: k {} of E {} ({} per column)", k, E, per_col));
+  const auto rows = offsets ? route_bias_rows<true> : route_bias_rows<false>;
   std::atomic<bool> nan = false;
   // (threads of 1024 tokens at least: ~0.3 us a token whose logits come from DRAM; the threads overlap those reads:
   // 8192 tokens took 2.6 ms in one thread, 0.6 ms in 8)
   in_threads(n, 1024, [&](int64_t t0, int64_t t1) {
-    if (!route_bias_rows(logits, lo, t0, t1, row, per_col, pitch, E, k, bias, dscale, ids, weights)) nan = true;
+    if (!rows(logits, lo, t0, t1, row, per_col, pitch, offsets, E, k, bias, dscale, clamp, ids, weights)) nan = true;
   });
   if (nan) throw Error("moe_route_bias: a NaN logit");
 }

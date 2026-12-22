@@ -143,7 +143,7 @@ void {{ p }}_b(const bfloat16 *__restrict g, {{ ("const " ~ p ~ "_wt *__restrict
 void {{ p }}_cs(const {{ p }}_cobj *__restrict obj, float *__restrict acc)
 {
     aie::set_rounding(aie::rounding_mode::conv_even);
-    const float w = obj->w[8];
+    const float w = obj->w[{{ SW }}];
     const bfloat16 wh = (bfloat16)w;
     const bfloat16 wl = (bfloat16)(w - (float)wh);
     const aie::vector<bfloat16, 32> h = aie::broadcast<bfloat16, 32>(wh), l = aie::broadcast<bfloat16, 32>(wl);

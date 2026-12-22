@@ -11,16 +11,17 @@ straight into the column's core, one 4 KB row an object).
   expert's gate / up scale (``group_scales``: per column a table after the norm weight in the weight object, which the
   core holds; 1 / rms times the scale before its hi + lo split). Chunk k's first block pushes its drain (BD set k % 2, released lock ``LOCKS`` k % 2;
   its block waits for chunk k - 2's drain by that lock), the last one with a token the sequence waits for.
-- ``CombineOperator`` (the experts' outputs): per token t of the chunk (column c: tokens c T / COLS ..) the delta
-  w_s ds_t + sum_i w_i y_(pos[t, i]) as bf16 (the routed experts' rows of Y, gathered, and the shared expert's down
-  ds; the weights fp32, as bf16 hi + lo products into an fp32 sum, rounded once), for the residual norm that adds it.
-  A row of Y is read as the runs of its chunk slot's pass-major layout (``expert_gemm.ExpertGemmOperator.y_layout``),
-  through the column's memtile, which sends it on in output order. ``y2``: a second down's outputs per slot (Inkling's
-  unit 2, which has a separate Y and layout with the same row length), summed with the same weight: per token a block of the first
-  Y's rows, then one of the second's (each block rewriting its row BDs whole); the first layout in output order as it
-  arrives, the second's runs (pass, C object, tile; of 32 or 16 values) added at their output offsets by the core.
-  A token's ds row ends in its weights (``WT_ROW`` fp32 [w_0 .. w_k-1, 0 .., w_s at ``SHARED_W``, 0 ..]: 64 bytes, a dedicated cache line
-  past the GEMM's outputs, which the host writes per layer): a column's input is one strided transfer.
+- ``CombineOperator`` (the experts' outputs): per token t of the chunk (column c: tokens c T / COLS ..) the delta w_s
+  ds_t + sum_i w_i y_(pos[t, i]) as bf16 (the routed experts' rows of Y, gathered, and the shared expert's down ds; the
+  weights fp32, as bf16 hi + lo products into an fp32 sum, rounded once), for the residual norm that adds it. A row of Y
+  is read as the runs of its chunk slot's pass-major layout (``expert_gemm.ExpertGemmOperator.y_layout``), through the
+  column's memtile, which sends it on in output order. ``y2``: a second down's outputs per slot (Inkling's unit 2, which
+  has a separate Y and layout with the same row length), summed with the same weight: per token a block of the first Y's
+  rows, then one of the second's (each block rewriting its row BDs whole); the first layout in output order as it
+  arrives, the second's runs (pass, C object, tile; of 32 or 16 values) added at their output offsets by the core. A
+  token's ds row ends in its weights (``wt_row(K)`` fp32 [w_0 .. w_K-1, 0 .., w_s at ``shared_w(K)``, 0 ..]: 64 bytes
+  for up to 8 experts, 128 for up to 16, dedicated cache lines past the GEMM's outputs, which the host writes per
+  layer): a column's input is one strided transfer.
 
 Both read their per-layer lists from the host (``plan``): the gather norm the column's row groups (bits 8 .. of the
 scratchpad parameter ``expert_gemm.N_PARAM`` c), the combine the weights.
@@ -65,11 +66,21 @@ ROW_BDS = (6, 7, 9, 10, 11, 12, 13, 15)  # a chain's row BDs (the sequences' own
 BLOCK_BDS = (5, 14)
 DRAIN_BDS, LOCKS = (4, 8), (2, 3)  # (the gather norm's per-chunk drains: two sets, a shim lock each)
 DRAIN_WORDS = 2 * 6 + 3  # (a chunk's drain BD and push)
-WT_ROW = 16  # fp32 per token of the combine's weights
-SHARED_W = 8  # (the shared expert's weight's index in them: after 8 experts' at most)
 
 _SRC = templating.load("artlite/moe/gather.cc.jinja")
 _Y2 = templating.load("artlite/moe/combine_y2.cc.jinja")
+
+
+def shared_w(K: int) -> int:
+    """The index of the shared expert's weight in a token's weights of the combine, after the K routed experts' (8 for K
+    up to 8, 16 up to 16)."""
+    assert 1 <= K <= 16, K
+    return 8 if K <= 8 else 16
+
+
+def wt_row(K: int) -> int:
+    """fp32 per token of the combine's weights for K routed experts: whole cache lines up to past ``shared_w``."""
+    return 2 * shared_w(K)
 
 
 class _Gathered(ArtcOperator):
@@ -82,13 +93,17 @@ class _Gathered(ArtcOperator):
     scales = False  # (GatherNormOperator's: per row group a scale)
     n_groups = 0
 
+    K = 8  # (the combine's experts per token: its weights' layout; the gather norm's source holds the combine's
+    # kernels too, as for up to 8)
+
     def __init__(self, *, E: int, eps: float = 1e-6, ds_pitch: int = 0):
         self.E, self.eps, self.ds_pitch = E, eps, ds_pitch
         super().__init__()
 
     def get_kernel_src(self) -> str:
-        return _SRC.render(p=self.p, E=self.E, C=256, eps=repr(self.eps), WT=WT_ROW, COLS=COLS,
-                           DP=self.ds_pitch or self.E // COLS, plain=self.plain, scales=self.scales, NG=self.n_groups)
+        return _SRC.render(p=self.p, E=self.E, C=256, eps=repr(self.eps), WT=wt_row(self.K), SW=shared_w(self.K),
+                           COLS=COLS, DP=self.ds_pitch or self.E // COLS, plain=self.plain, scales=self.scales,
+                           NG=self.n_groups)
 
     @property
     def row_n(self) -> int:
@@ -324,22 +339,24 @@ class GatherNormOperator(_Gathered):
         return Program(NPU2(), rt, workers=workers).resolve_program()
 
 
-def ds_row(ds_pitch: int) -> int:
-    """bf16 per token of the shared down's output rows: COLS blocks of ds_pitch, then the weights (``WT_ROW`` fp32)."""
-    return COLS * ds_pitch + 2 * WT_ROW
+def ds_row(ds_pitch: int, K: int) -> int:
+    """bf16 per token of the shared down's output rows: COLS blocks of ds_pitch, then the weights of K routed experts
+    (``wt_row`` fp32)."""
+    return COLS * ds_pitch + 2 * wt_row(K)
 
 
 class CombineOperator(_Gathered):
-    """The delta of an MoE layer's T tokens (module docstring): arguments the control streams (per column
-    ``cb_words``), DS (per token its shared-down row and weights: ``ds_row``), the output (T rows of E bf16). Column c
-    takes tokens c T / COLS .. ; ``ds_pitch``: the shared down's column pitch; ``y_layout``: Y's chunk slots
-    (``ExpertGemmOperator.y_layout``); K: the experts per token (their weights the first K, the shared expert's at
-    ``SHARED_W``). ``t_param``: a scratchpad parameter of the chunk's tokens in ``t_unit``s (default COLS; MoE's
-    ``moe.gemm.CHUNK_PARAM``), which the cores' token loop reads: one device for every T (``item_params``)."""
+    """The delta of an MoE layer's T tokens (module docstring): arguments the control streams (per column ``cb_words``),
+    DS (per token its shared-down row and weights: ``ds_row``), the output (T rows of E bf16). Column c takes tokens c T
+    / COLS .. ; ``ds_pitch``: the shared down's column pitch; ``y_layout``: Y's chunk slots
+    (``ExpertGemmOperator.y_layout``); K: the experts per token, at most 16 (their weights the first K, the shared
+    expert's at ``shared_w(K)``). ``t_param``: a scratchpad parameter of the chunk's tokens in ``t_unit``s (default
+    COLS; MoE's ``moe.gemm.CHUNK_PARAM``), which the cores' token loop reads: one device for every T
+    (``item_params``)."""
 
     def __init__(self, *, E: int, T: int, ds_pitch: int, y_layout: tuple[int, int, int, int, int], K: int,
                  y2: tuple[int, int, int, int, int] | None = None, t_param: str = "", t_unit: int = 0):
-        assert T % COLS == 0 and ds_pitch % 32 == 0 and 1 <= K <= SHARED_W
+        assert T % COLS == 0 and ds_pitch % 32 == 0 and 1 <= K <= 16
         self.T, self.y_layout, self.K = T, tuple(y_layout), K
         self.y2 = tuple(y2) if y2 is not None else None
         self.t_param, self.t_unit = t_param, t_unit
@@ -408,14 +425,14 @@ class CombineOperator(_Gathered):
 
     def get_arg_spec(self) -> list[ArgSpec]:
         return [ArgSpec("in", (COLS * self.cb_words * 2,), bfloat16),
-                ArgSpec("in", (self.T * ds_row(self.ds_pitch),), bfloat16),
+                ArgSpec("in", (self.T * ds_row(self.ds_pitch, self.K),), bfloat16),
                 ArgSpec("out", (self.T * self.E,), bfloat16)]
 
     def get_mlir_artifact(self) -> Module:
         E, p, T, dp = self.E, self.p, self.T, self.ds_pitch
         bf = np.dtype[bfloat16]
         row_ty = np.ndarray[(self.row_n,), bf]
-        dr = ds_row(dp)
+        dr = ds_row(dp, self.K)
         obj_ty = np.ndarray[(dr,), bf]  # (a token's ds row and weights)
         acc_ty = np.ndarray[(E,), np.dtype[np.float32]]
         k_cs = Kernel(f"{p}_cs", "kernel.o", [obj_ty, acc_ty])

@@ -1,12 +1,14 @@
-"""An MoE layer's prefill operators (artlite/moe: the router, the shared expert, the experts' work lists, the
-combine) on the decode images (``qwen35.image.QwenImage``, ``flint.image.FlintImage``: layers packed in host memory, each
-GEMM's W argument copied to the device) of Qwen3.6-35B-A3B Q4_K_M (layers 3, 5: Q6_K / Q4_K downs), Occamy 1.0 APEX
-(layers 3, 13: Q3_K / IQ3_XXS experts, a Q5_K shared expert), Flint's official file (layer 2: Q4_1_64 tiles, the
-top 6 by sigmoid, an ungated shared expert of 1024) and ggml-org's Q8_0 MTP file of Qwen3.6-35B-A3B (its block, layer 40:
-Q8_0 experts and shared expert, gate / up passes of half a SiLU group), the experts of ISTA-DASLab's Qwen4-35B-A3B
-GSQ-RCO IQ3_S, Q3_K and IQ2_S (IQ1_S .. IQ3_S, Q2_0, Q2_K and Q5_K tiles, many of 20 .. 32 rows; Q2_K downs of two
-header units), against fp64 models on the operators' own inputs. The combine's sizes with ``t_param`` (its token loop
-from ``CHUNK_T``, MoEPrefill's, or from MoE's ``CHUNK_PARAM``) share one device (host only)."""
+"""An MoE layer's prefill operators (artlite/moe: the router, the shared expert, the experts' work lists, the combine)
+on the decode images (``qwen35.image.QwenImage``, ``flint.image.FlintImage``, ``minicpm5.image.MiniCPM5Image``: layers
+packed in host memory, each GEMM's W argument copied to the device) of Qwen3.6-35B-A3B Q4_K_M (layers 3, 5: Q6_K / Q4_K
+downs), Occamy 1.0 APEX (layers 3, 13: Q3_K / IQ3_XXS experts, a Q5_K shared expert), Flint's official file (layer 2:
+Q4_1_64 tiles, the top 6 by sigmoid, an ungated shared expert of 1024) and ggml-org's Q8_0 MTP file of Qwen3.6-35B-A3B
+(its block, layer 40: Q8_0 experts and shared expert, gate / up passes of half a SiLU group), the experts of
+ISTA-DASLab's Qwen4-35B-A3B GSQ-RCO IQ3_S, Q3_K and IQ2_S (IQ1_S .. IQ3_S, Q2_0, Q2_K and Q5_K tiles, many of 20 .. 32
+rows; Q2_K downs of two header units), and MiniCPM5-15B-A2.5B Q4_K_M (layers 3, 5: Q4_K / Q6_K downs; 160 experts, the
+top 16 by sigmoid + a bias per expert, an ungated shared expert of 512), against fp64 models on the operators' own
+inputs. The combine's sizes with ``t_param`` (its token loop from ``CHUNK_T``, MoEPrefill's, or from MoE's
+``CHUNK_PARAM``) share one device (host only)."""
 
 
 import numpy as np
@@ -15,10 +17,18 @@ import torch
 from ml_dtypes import bfloat16
 
 import artlite
+from artlite.decode.route import centred_bias, column_experts
 from artlite.gguf_model import GGUFFile
-from artlite.model_config import flint_gguf, occamy_gguf, qwen4_gsq_gguf, qwen_gguf, qwen_mtp_gguf
+from artlite.model_config import (
+    flint_gguf,
+    minicpm5_gguf,
+    occamy_gguf,
+    qwen4_gsq_gguf,
+    qwen_gguf,
+    qwen_mtp_gguf,
+)
 from artlite.moe import gemm as MG
-from artlite.moe.gather import SHARED_W, CombineOperator
+from artlite.moe.gather import CombineOperator, shared_w
 from artlite.operators import bfp16
 from artlite.operators.design import COLS
 from artlite.operators.fused.design import without_sequences
@@ -28,21 +38,24 @@ from artlite.prefill.row_group import row_group_gemm
 
 from ..common import to_numpy
 from ..model_files import require
+from ..np_ops import sigmoid
 from ..numerics import rel_max, to_panels
 from . import ref
 
 # (model, layer): the layers each image holds
 MODELS = {"35B-A3B": (lambda: qwen_gguf("Q4_K_M", "35B-A3B"), (3, 5)), "occamy": (occamy_gguf, (3, 13)),
           "flint": (flint_gguf, (2,)), "mtp8": (lambda: qwen_mtp_gguf("Q8_0"), (40,)),
+          "minicpm5": (minicpm5_gguf, (3, 5)),
           **{f"gsq-{q}": (lambda q=q: qwen4_gsq_gguf(q), L) for q, L in (("IQ3_S", (1, 2, 3, 4, 5)), ("Q3_K", (1, 37)),
                                                                         ("IQ2_S", (0, 1)))}}
 FLINT = "flint"  # (its block's norm: ffn_norm; sigmoid gating; no shared gate)
+MINICPM = "minicpm5"  # (as Flint, with a bias per expert and the weights times a scale: ``_routing``)
 MTP = "mtp8"  # (an MTP file: its block's image, ``qwen35.draft.DraftImage``)
-ROUTER = [("35B-A3B", 3), ("occamy", 3), ("flint", 2)]  # (the router's design is a model's; a layer changes data)
+ROUTER = [("35B-A3B", 3), ("occamy", 3), ("flint", 2), ("minicpm5", 3)]  # (the router's design is a model's)
 EXPERTS = [("35B-A3B", 3), ("35B-A3B", 5), ("occamy", 3), ("occamy", 13), ("flint", 2),
            ("mtp8", 40), *(("gsq-IQ3_S", L) for L in (1, 2, 3, 4, 5)), ("gsq-Q3_K", 1), ("gsq-Q3_K", 37),
-           ("gsq-IQ2_S", 0), ("gsq-IQ2_S", 1)]  # (every expert format once)
-BLOCK = [("35B-A3B", 5), ("occamy", 13), ("flint", 2), ("mtp8", 40)]
+           ("gsq-IQ2_S", 0), ("gsq-IQ2_S", 1), ("minicpm5", 3), ("minicpm5", 5)]  # (every expert format once)
+BLOCK = [("35B-A3B", 5), ("occamy", 13), ("flint", 2), ("mtp8", 40), ("minicpm5", 3), ("minicpm5", 5)]
 _state: dict[str, object] = {}
 
 
@@ -55,6 +68,9 @@ def _image(model: str = "35B-A3B") -> tuple[GGUFFile, object, np.ndarray]:
         if model == FLINT:
             from models.flint.image import FlintImage
             img = FlintImage(g, layers=list(layers), vocab=COLS * 64)
+        elif model == MINICPM:
+            from models.minicpm5.image import MiniCPM5Image
+            img = MiniCPM5Image(g, layers=list(layers), vocab=COLS * 64)
         elif model == MTP:
             from models.qwen35.draft import DraftImage, mtp_config
             img = DraftImage(g, mtp_config(g), layers=list(layers))
@@ -77,12 +93,33 @@ def _w_arg(op: object, W: np.ndarray, w_off: int, dev: object) -> object:
 
 def _wn(model: str, g: GGUFFile, L: int) -> np.ndarray:
     """The MoE block's norm weight (fp64)."""
-    name = "ffn_norm" if model == FLINT else "post_attention_norm"
+    name = "ffn_norm" if model in (FLINT, MINICPM) else "post_attention_norm"
     return np.asarray(g.tensor(f"blk.{L}.{name}.weight").dequantize(), np.float64).reshape(-1)
 
 
-def _gating(model: str) -> str:
-    return "sigmoid" if model == FLINT else "softmax"
+def _routing(model: str, g: GGUFFile, L: int, cfg: object) -> dict[str, object]:
+    """The routing of a model's layer, ``moe.ref.moe_route``'s and ``plan.route``'s arguments (minicpm5: the layer's
+    biases less their smallest, as the prefill and the decode hold them, and the weights' scale)."""
+    if model != MINICPM:
+        return {"gating": "sigmoid" if model == FLINT else "softmax"}
+    bias = centred_bias(np.asarray(g.tensor(f"blk.{L}.exp_probs_b.bias").dequantize(), np.float32).reshape(-1))
+    return {"gating": "sigmoid", "bias": bias, "scale": cfg.expert_scale}
+
+
+def _logits(c: np.ndarray, E: int) -> np.ndarray:
+    """(T, E) the experts' logits of the router's output (T, COLS, pitch): column i's rows in ``column_experts``'
+    order."""
+    out = np.empty((len(c), E), c.dtype)
+    out[:, column_experts(E).reshape(-1)] = c[:, :, :E // COLS].reshape(len(c), E)
+    return out
+
+
+def _clear(logits: np.ndarray, k: int, routing: dict[str, object]) -> np.ndarray:
+    """(T,) whether the k-th and the (k + 1)-th largest of what the routing orders by (the logits; with a bias, sigmoid
+    + bias) are more than 1e-3 apart."""
+    key = logits if routing.get("bias") is None else sigmoid(logits) + routing["bias"]
+    srt = np.sort(key, 1)[:, ::-1]
+    return srt[:, k - 1] - srt[:, k] > 1e-3
 
 
 def _f32(g: GGUFFile, name: str) -> np.ndarray:
@@ -126,7 +163,7 @@ def test_router(model: str, L: int) -> None:
     op.dispatch(xn, _w_arg(op, W, gm.w_off, dev), C)
     C.sync_from_device()
     c = C.numpy().view(np.float32).reshape(T, COLS, MG.router_pitch(region))
-    got = c[:, :, :E // COLS].reshape(T, E)
+    got = _logits(c, E)
     xd = x.astype(np.float64)
     xr = xd / np.sqrt((xd ** 2).mean(-1, keepdims=True) + cfg.rms_norm_eps) * wn
     want = xr @ _f32(g, f"blk.{L}.ffn_gate_inp.weight").T
@@ -136,10 +173,10 @@ def test_router(model: str, L: int) -> None:
         err_sg = rel_max(c[:, :, MG.router_gate(region)], np.repeat(want_sg[:, None], COLS, 1))
     print(f"layer {L}: logits rel-rms {err:.2e}, shared gate {err_sg:.2e}")
     assert err < 5e-5 and err_sg < 8e-5
-    ids, _ = ref.moe_route(got.astype(np.float32), cfg.n_experts_used, _gating(model))
-    rids, _ = ref.moe_route(want.astype(np.float32), cfg.n_experts_used, _gating(model))
-    srt = np.sort(want, 1)[:, ::-1]
-    clear = srt[:, cfg.n_experts_used - 1] - srt[:, cfg.n_experts_used] > 1e-3
+    routing = _routing(model, g, L, cfg)
+    ids, _ = ref.moe_route(got.astype(np.float32), cfg.n_experts_used, **routing)
+    rids, _ = ref.moe_route(want.astype(np.float32), cfg.n_experts_used, **routing)
+    clear = _clear(want.astype(np.float32), cfg.n_experts_used, routing)
     assert (np.sort(ids, 1) == np.sort(rids, 1)).all(1)[clear].all()
 
 
@@ -163,7 +200,7 @@ def _normed(model: str, L: int, T: int) -> tuple[object, object, np.ndarray, np.
 
 
 SHARED = [("35B-A3B", 3, 256), ("35B-A3B", 5, 64), ("occamy", 3, 128), ("occamy", 13, 64), ("flint", 2, 256),
-          ("mtp8", 40, 128), ("mtp8", 40, 64)]
+          ("mtp8", 40, 128), ("mtp8", 40, 64), ("minicpm5", 3, 256), ("minicpm5", 5, 64)]
 
 
 @pytest.mark.parametrize(("model", "L", "T"), SHARED)
@@ -318,7 +355,7 @@ def test_moe_block(model: str, L: int) -> None:
     pitch = MG.shared_pitch(img, [L])
     norm_lo = PrefillNormOperator(T=T, E=H, eps=eps, lo=True, t_param=SUB_T)  # (as MoEPrefill's: the sizes' device)
     router, sgu = MG.router(mi, T, whole=True), MG.shared_gate_up(mi, T, width=Fs, whole=True)
-    sdown = row_group_gemm(sd, T, pitch=pitch, row=ds_row(pitch), mc_param=MG.CHUNK_PARAM, mc_unit=MG.CHUNK_UNIT)
+    sdown = row_group_gemm(sd, T, pitch=pitch, row=ds_row(pitch, K), mc_param=MG.CHUNK_PARAM, mc_unit=MG.CHUNK_UNIT)
     gnorm = GatherNormOperator(E=H, eps=eps, cap=cap)
     gu = ExpertGemmOperator.of("gu", img.region(L, "exp_gu"), cap=cap, out=F)
     dn = ExpertGemmOperator.of("down", img.region(L, "exp_down"), cap=cap, out=H)
@@ -363,8 +400,9 @@ def test_moe_block(model: str, L: int) -> None:
     for k in ("LG", "PX"):
         bufs[k].sync_from_device()
     lg = bufs["LG"].numpy().view(np.float32).reshape(T, COLS, MG.router_pitch(mi))
-    logits, sg = lg[:, :, :E // COLS].reshape(T, E), lg[:, 0, MG.router_gate(mi)] if MG.gated(mi) else None
-    ids, w = MP.route(logits, K, gating=_gating(model))
+    logits, sg = _logits(lg, E), lg[:, 0, MG.router_gate(mi)] if MG.gated(mi) else None
+    routing = _routing(model, g, L, cfg)
+    ids, w = MP.route(logits, K, **routing)
     plan = MP.Plan.of(ids, cap=cap, E=E)
     counts = plan.counts
     # the control streams, the weights, the counts
@@ -389,7 +427,7 @@ def test_moe_block(model: str, L: int) -> None:
         v[c * comb.cb_words:c * comb.cb_words + words.size] = words
     wt = bufs["DS"]._raw.map().view(np.float32).reshape(sdown.op.M, -1)[:T, COLS * pitch // 2:]  # (a row's weights)
     wt[:, :K] = w
-    wt[:, SHARED_W] = 1 / (1 + np.exp(-sg.astype(np.float64))) if MG.gated(mi) else 1.0
+    wt[:, shared_w(K)] = 1 / (1 + np.exp(-sg.astype(np.float64))) if MG.gated(mi) else 1.0
     for k in ("CBG", "CBU", "CBD", "CBC", "DS"):
         bufs[k]._raw.sync_to_device()
     groups = [int((-(-plan.sizes[c] // CHAIN)).sum()) for c in range(COLS)]
@@ -403,9 +441,8 @@ def test_moe_block(model: str, L: int) -> None:
     xd = x.astype(np.float64)
     xr = xd / np.sqrt((xd ** 2).mean(-1, keepdims=True) + eps) * wn
     want_lg = xr @ _f32(g, f"blk.{L}.ffn_gate_inp.weight").T
-    rids, _ = ref.moe_route(want_lg.astype(np.float32), K, _gating(model))
-    srt = np.sort(want_lg, 1)[:, ::-1]
-    clear = srt[:, K - 1] - srt[:, K] > 1e-3
+    rids, _ = ref.moe_route(want_lg.astype(np.float32), K, **routing)
+    clear = _clear(want_lg.astype(np.float32), K, routing)
     assert (np.sort(ids, 1) == np.sort(rids, 1)).all(1)[clear].all()
     b = f"blk.{L}."
     shared = ref.shared_expert(xr, *(g.tensor(b + t).dequantize() for t in
@@ -419,15 +456,16 @@ def test_moe_block(model: str, L: int) -> None:
                           (x.astype(np.float32) + got.astype(np.float32)).astype(bfloat16).view(np.uint16))
 
 
-def test_combine_shared_device() -> None:
+@pytest.mark.parametrize("K", [8, 16])
+def test_combine_shared_device(K: int) -> None:
     """With ``t_param``, the combine's chunk sizes share one device (the designs differ in their runtime sequences
     alone), each item reading its tokens (``MoEPrefill``'s: ``CHUNK_T``) or its token chunks."""
     sizes = (64, 128, 256, 512, 1536)
-    ops = [CombineOperator(E=2048, T=T, ds_pitch=256, y_layout=(16, 1, 8, 16, 128), K=8, t_param=CHUNK_T, t_unit=1)
+    ops = [CombineOperator(E=2048, T=T, ds_pitch=256, y_layout=(16, 1, 8, 16, 128), K=K, t_param=CHUNK_T, t_unit=1)
            for T in sizes]
     assert len({without_sequences(op.mlir_text()) for op in ops}) == 1
     assert [op.item_params() for op in ops] == [{CHUNK_T: T} for T in sizes]
-    ops = [CombineOperator(E=2048, T=T, ds_pitch=256, y_layout=(16, 1, 8, 16, 128), K=8, t_param=MG.CHUNK_PARAM,
+    ops = [CombineOperator(E=2048, T=T, ds_pitch=256, y_layout=(16, 1, 8, 16, 128), K=K, t_param=MG.CHUNK_PARAM,
                            t_unit=MG.CHUNK_UNIT) for T in sizes[2:]]
     assert len({without_sequences(op.mlir_text()) for op in ops}) == 1
     assert [op.item_params() for op in ops] == [{MG.CHUNK_PARAM: T // MG.CHUNK_UNIT} for T in sizes[2:]]
