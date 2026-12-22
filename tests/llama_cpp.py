@@ -14,6 +14,7 @@ import urllib.request
 
 import pytest
 
+from artlite import planning
 from artlite.model_config import LLAMA_CPP_DIR
 
 
@@ -77,9 +78,17 @@ def llama_tokenize(model: str, text: str) -> list[int]:
     return json.loads(out.strip().splitlines()[-1])
 
 
+def loads_weights() -> None:
+    """Before llama.cpp loads a model's weights: the tests' planning processes (``artlite.planning``: one per CPU, each
+    running tests at the same time) stop the test here, since a model in each of them does not fit the memory."""
+    if planning.planning_active():
+        raise planning.PlanStop("planning: llama.cpp runs a model in the test run")
+
+
 def llama_embeddings(model: str, texts: list[str], pooling: str) -> list[list[float]]:
     """llama.cpp's embeddings of texts on the CPU (``llama-embedding``: tokens with the vocabulary's BOS / EOS, the
     pooling's rows of the output-normed hidden states, not normalized), one per text."""
+    loads_weights()
     exe = llama_cpp_bin("llama-embedding")
     sep = "<#artlite#>"
     out = subprocess.run([exe, "-m", model, "-ngl", "0", "--pooling", pooling, "--embd-normalize", "-1",
@@ -98,6 +107,7 @@ def llama_server_decisions(model: str, mmproj: str, bodies: list[dict], args: tu
 def llama_server_requests(model: str, route: str, bodies: list[dict], args: tuple[str, ...] = ()) -> list[dict]:
     """llama-server's responses of ``route`` to request bodies on the CPU (``-ngl 0``, one slot); ``args``: more
     options (``--rerank``, a vision encoder's ``--mmproj``)."""
+    loads_weights()
     exe = llama_cpp_bin("llama-server")
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))

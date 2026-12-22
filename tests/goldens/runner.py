@@ -21,7 +21,7 @@ from artlite import cache
 from artlite.model_config import LLAMA_CPP_DIR
 
 from .. import common
-from ..llama_cpp import build_info, lib_identity, llama_cpp_bin
+from ..llama_cpp import build_info, lib_identity, llama_cpp_bin, loads_weights
 
 PROVENANCE = "computed.json"  # (a golden's: the llama.cpp build that computed it, when, what it replaced)
 USED: list[tuple[str, bool]] = []  # (the goldens the running test used: their folders, whether it computed them)
@@ -54,6 +54,7 @@ def build_tool(name: str, src: str, *, mtmd: bool = False, build: str = "build")
 
 def run_tool(cmd: list[str]) -> None:
     """Run a dump tool; a failure raises with its command and the end of its stderr."""
+    loads_weights()
     r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", check=False)
     if r.returncode:
         raise RuntimeError(f"{' '.join(cmd)}: exit {r.returncode}\n{r.stderr[-4000:]}")
