@@ -1,14 +1,17 @@
 """artlite-server: the command line, the engine and uvicorn, the shutdown. The options follow llama.cpp's
 ``llama-server`` where it has an equivalent; each also reads ``ARTLITE_ARG_<NAME>`` (the long option's name in upper
 case, dashes as underscores: ``ARTLITE_ARG_CTX_SIZE``), which the command line overrides. With ``-m`` the server
-serves that model; without, the models of a directory, each in a separate server (``router``):
+serves that model - a diffusers directory: an image model (``image_engine``, ``image_api``), which takes the options
+of ``cli_options.IMAGE`` only; without, the models of a directory, each in a separate server (``router``):
 
     artlite-server -m lmstudio-community/Llama-3.2-1B-Instruct-GGUF/Llama-3.2-1B-Instruct-Q4_0.gguf
+    artlite-server -m OpenMOSS-Team/MOSS-Image-SFT
     artlite-server --models-dir ~/models
 """
 
 import argparse
 import dataclasses
+import inspect
 import logging
 import os
 import signal
@@ -16,13 +19,14 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import Any, NoReturn
 
 import uvicorn
+from fastapi import FastAPI
 
 from artlite import settings
 
-from .. import open_model, structured
+from .. import is_diffusers, open_model, pipeline_class, structured
 from ..hostenv import memory_note, performance_mode, stale_install
 from ..model import Model
 from ..npu_model import NpuModel
@@ -30,11 +34,13 @@ from ..sampling import Sampling
 from ..spec_options import model_options
 from ..templating import check_chat_template, template_option, template_variables
 from .api import create_app
-from .cli_options import MODELS, api_keys, arg_parser, capacity, given, web_ui
+from .cli_options import IMAGE, MODELS, api_keys, arg_parser, build_info, capacity, given, parse_cors, web_ui
 from .engine import Engine
+from .image_api import create_image_app
+from .image_engine import ImageEngine
 from .process import Server, end_now, listen, setup_logging
 from .router import serve
-from .settings import PENALTIES, ModelInfo, Options
+from .settings import PENALTIES, ImageOptions, ModelInfo, Options
 
 log = logging.getLogger("artlite.server")
 
@@ -61,7 +67,19 @@ def main(argv: list[str] | None = None, *, report: Report | None = None) -> None
     if explicit & MODELS:
         p.error(f"{', '.join(sorted('--' + d.replace('_', '-') for d in explicit & MODELS))}: router mode's options "
                 f"(without -m)")
+    if is_diffusers(args.model):
+        serve_images(args, report, explicit)
+        return
+    if "text_encoder" in explicit:
+        refuse(report, "--text-encoder is an image model's option (a diffusers directory as -m)")
     serve_model(args, report)
+
+
+def refuse(report: Report | None, message: str, error: Exception | None = None) -> NoReturn:
+    """Exit before the server starts (a router's child also reports why)."""
+    if report is not None:
+        report({"error": message if error is None else f"{type(error).__name__}: {error}"})
+    sys.exit(f"artlite-server: {message}")
 
 
 def serve_model(args: argparse.Namespace, report: Report | None) -> None:
@@ -87,9 +105,7 @@ def serve_model(args: argparse.Namespace, report: Report | None) -> None:
                              f"(cls.output)")
         constraint = structured.from_args(args)  # (compiled against the model's tokens by the first request)
     except (OSError, ValueError, NotImplementedError) as e:
-        if report is not None:
-            report({"error": f"{type(e).__name__}: {e}"})
-        sys.exit(f"artlite-server: {e}")
+        refuse(report, str(e), e)
     n_ctx = capacity(args.ctx_size, info.n_ctx_train)
     if info.n_ctx_train and n_ctx > info.n_ctx_train:
         log.warning("-c %d is above the %d positions the model was trained for", n_ctx, info.n_ctx_train)
@@ -114,6 +130,63 @@ def serve_model(args: argparse.Namespace, report: Report | None) -> None:
                  memory_note())
         return model, npu
 
+    def create(on_ready: Callable[[], None], on_exit: Callable[[], None]) -> Served:
+        engine = Engine(load, warmup=args.warmup, on_ready=on_ready, on_exit=on_exit,
+                        cache_ram=None if args.cache_ram is None else
+                        args.cache_ram << 20 if args.cache_ram >= 0 else -1,
+                        share=settings.ROUTER_MODELS.get(), checkpoints=args.ctx_checkpoints)
+        return Served(engine, create_app(engine, options, info), lambda: {
+            "name": engine.model.name, "n_ctx": engine.npu.capacity, "describe": engine.npu.describe()})
+
+    run_server(args, report, create, name=name,
+               loading=f"loading {name} with {n_ctx} KV cache positions ("
+                       f"{'the web UI at /' if options.ui else 'no web UI'}; the API at /v1)")
+
+
+def serve_images(args: argparse.Namespace, report: Report | None, explicit: set[str]) -> None:
+    """An image model's server (``-m`` with a diffusers directory)."""
+    name = os.path.basename(os.path.normpath(args.model))
+    if others := sorted(explicit - IMAGE):
+        refuse(report, f"{', '.join('--' + d.replace('_', '-') for d in others)}: not options of an image model's "
+                       f"server ({name} is a diffusers directory)")
+    try:
+        if args.seed < -1:
+            raise ValueError("--seed: -1 (random) or a seed")
+        keys = api_keys(args)
+        cls = pipeline_class(args.model)
+        load = {"text_encoder": args.text_encoder} if args.text_encoder else {}
+        if load and "text_encoder" not in inspect.signature(cls).parameters:
+            raise ValueError(f"{cls.name} has no option --text-encoder")
+        pipe = cls(args.model, **load)
+    except (OSError, ValueError, NotImplementedError) as e:
+        refuse(report, str(e), e)
+    alias = args.alias or name
+    options = ImageOptions(alias=alias, path=args.model, api_keys=keys, cors_origins=parse_cors(args.cors_origins),
+                           seed=args.seed, build_info=build_info())
+
+    def create(on_ready: Callable[[], None], on_exit: Callable[[], None]) -> Served:
+        engine = ImageEngine(pipe, name=alias, text_encoder=args.text_encoder, on_ready=on_ready, on_exit=on_exit)
+        return Served(engine, create_image_app(engine, options),
+                      lambda: {"name": pipe.name, "n_ctx": 0, "describe": "image model"})
+
+    run_server(args, report, create, name=name,
+               loading=f"loading {name} ({pipe.name}; the API at /v1/images/generations and /sdapi/v1)")
+
+
+@dataclasses.dataclass
+class Served:
+    """A model's server: its engine, its app, and what a router's child reports of it once it is loaded."""
+
+    engine: Engine | ImageEngine
+    app: FastAPI
+    ready: Callable[[], dict[str, Any]]
+
+
+def run_server(args: argparse.Namespace, report: Report | None,
+               create: Callable[[Callable[[], None], Callable[[], None]], Served], *, name: str, loading: str) -> None:
+    """Listen, load the model on its engine's worker and serve it until a signal (or a router's child: stdin's end)
+    stops it; ``create(on_ready, on_exit)`` makes the engine and the app; ``name``: the model's, for errors;
+    ``loading``: the line logged as the load starts."""
     server: Server | None = None
 
     def failed() -> None:
@@ -126,12 +199,11 @@ def serve_model(args: argparse.Namespace, report: Report | None) -> None:
         if report is None:  # (a client may wait for this line: the API answers 503 until then)
             log.info("ready: the API at http://%s:%d/v1", args.host, sock.getsockname()[1])
             return
-        report({"ready": {"name": engine.model.name, "n_ctx": engine.npu.capacity, "describe": engine.npu.describe()}})
+        report({"ready": served.ready()})
 
-    engine = Engine(load, warmup=args.warmup, on_ready=ready, on_exit=failed,
-                    cache_ram=None if args.cache_ram is None else args.cache_ram << 20 if args.cache_ram >= 0 else -1,
-                    share=settings.ROUTER_MODELS.get(), checkpoints=args.ctx_checkpoints)
-    config = uvicorn.Config(create_app(engine, options, info), host=args.host, port=args.port, log_config=None,
+    served = create(ready, failed)
+    engine = served.engine
+    config = uvicorn.Config(served.app, host=args.host, port=args.port, log_config=None,
                             access_log=args.verbose, timeout_keep_alive=int(args.timeout), lifespan="off")
     server = Server(config, engine.stop)
     sock = listen(config)
@@ -143,8 +215,7 @@ def serve_model(args: argparse.Namespace, report: Report | None) -> None:
             server.handle_exit(signal.SIGTERM, None)
 
         threading.Thread(target=watch, name="router", daemon=True).start()
-    log.info("loading %s with %d KV cache positions (%s; the API at /v1)", name, n_ctx,
-             "the web UI at /" if options.ui else "no web UI")
+    log.info("%s", loading)
     engine.start()
     try:
         server.run(sockets=[sock])

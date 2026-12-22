@@ -3,7 +3,8 @@
 Serves GGUF models as llama.cpp's `llama-server` does: an OpenAI-compatible API with llama-server's own routes and
 fields, so that clients written for either work unchanged, and a web chat at `/`. With `-m` it serves that model;
 without, every model of the models directory, loaded when the web chat's model picker or a request asks for it
-([router mode](#several-models-router-mode)).
+([router mode](#several-models-router-mode)). With `-m` an image model's directory, it generates [images](#images)
+instead.
 
 ```bash
 artlite-server -m ggml-org/gemma-4-E4B-it-GGUF/gemma-4-E4B-it-Q4_0.gguf -rea on    # then open http://127.0.0.1:8080
@@ -38,6 +39,7 @@ curl http://127.0.0.1:8080/v1/chat/completions -H "Content-Type: application/jso
 | `/v1/audio/transcriptions`, `/audio/transcriptions` | a transcription of an audio file (LFM3-Audio, MOSS-Transcribe-Diarize: [below](#speech)) |
 | `/v1/realtime` | live transcription (`?intent=transcription`) and voice conversations over a websocket (OpenAI's realtime API, as llama-server: [below](#speech)) |
 | `/tts`, `/v1/audio/speech`, `/audio/speech` | text to speech (llama-server's and OpenAI's; LFM3-Audio: [below](#speech)) |
+| `/v1/images/generations`, `/sdapi/v1/txt2img` | image generation (OpenAI's and AUTOMATIC1111's; an image model's server: [below](#images)) |
 
 Sampling has the repetition, presence and frequency penalties, the temperature, top-k, top-p and min-p. The other
 sampler fields (DRY, XTC, typical-p, mirostat, ...) are accepted and ignored, and logged when not neutral: the web UI's
@@ -461,6 +463,72 @@ curl http://127.0.0.1:8080/v1/audio/transcriptions -F file=@speech.wav -F langua
 curl http://127.0.0.1:8080/tts -H "Content-Type: application/json" -d '{"input": "Hello there."}' -o hello.wav
 ```
 
+## Images
+
+With an image model's diffusers directory as `-m`, [MOSS-Image](models/moss-image.md) or [Stable Diffusion
+1.5](models/sd15.md), the server generates images through OpenAI's images API and AUTOMATIC1111's web API (the parts
+of it that generate from text), so that clients of either work. It has no web UI: `/` names the endpoints.
+
+```bash
+artlite-server -m OpenMOSS-Team/MOSS-Image-SFT
+```
+
+OpenAI's `POST /v1/images/generations` takes `prompt`, `n` (1 to 10), `size` (`WIDTHxHEIGHT`, or `auto`) and, as
+extra fields, the pipeline's options below. The images come as base64 PNG in `data[].b64_json` (`response_format`
+`url` is refused: the server hosts no files, and so is `stream`). `quality`, `style`, `user` and other fields are
+ignored.
+
+```bash
+curl http://127.0.0.1:8080/v1/images/generations -H "Content-Type: application/json" \
+    -d '{"prompt": "a red fox in the snow", "size": "1024x1024", "seed": 42}' \
+    | python3 -c 'import base64, json, sys
+open("fox.png", "wb").write(base64.b64decode(json.load(sys.stdin)["data"][0]["b64_json"]))'
+```
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="none")
+image = client.images.generate(prompt="a red fox in the snow", size="1024x1024", extra_body={"steps": 30})
+```
+
+AUTOMATIC1111's `POST /sdapi/v1/txt2img` takes `prompt`, `negative_prompt`, `width`, `height`, `steps`, `cfg_scale`,
+`seed`, `batch_size` and `n_iter` (together 100 images at most), `sampler_name` and the pipeline's options below. It
+answers `images` (base64 PNG), `parameters` (the request) and `info` (a JSON string, with `all_seeds` and
+`infotexts`). What would change the image and Artlite does not have is refused: `enable_hr`, scripts, `tiling`,
+`restore_faces`, variation seeds and a `scheduler` other than `Automatic`.
+
+```bash
+curl http://127.0.0.1:8080/sdapi/v1/txt2img -H "Content-Type: application/json" \
+    -d '{"prompt": "a red fox in the snow", "negative_prompt": "blurry", "width": 512, "height": 512, "seed": 42}' \
+    | python3 -c 'import base64, json, sys
+open("fox.png", "wb").write(base64.b64decode(json.load(sys.stdin)["images"][0]))'
+```
+
+The other routes of the API: `GET /sdapi/v1/progress` (the running request's step and estimated time left, without a
+preview image), `/sdapi/v1/sd-models`, `/sdapi/v1/samplers`, and `GET` and `POST /sdapi/v1/options` (a POST is
+accepted when `sd_model_checkpoint` names the loaded model). `/v1/models`, `/health`, `/props` and API keys work as
+on a chat model's server; its chat routes answer 501.
+
+| option (a field of either request) | |
+|---|---|
+| `negative_prompt`, `steps`, `cfg_scale` | as [artlite-cli](cli.md#images)'s, with the pipeline's defaults (`steps` 1000 at most) |
+| `seed` | the first image's noise seed (default: the server's `--seed`, else random, as -1 is) |
+| `sampler` (OpenAI), `sampler_name` (txt2img) | Stable Diffusion 1.5: `Euler a`, `Euler`, `DDIM`; MOSS-Image: `Euler` only |
+| `shift`, `uncond_skip_layers`, `slg_layers`, `slg_scale`, `slg_start`, `slg_stop` | MOSS-Image's ([options](models/moss-image.md#options)); the block lists are JSON lists |
+
+- Requests run one at a time, in arrival order, and a response comes once all its images are made: a MOSS-Image
+  image of 1024 x 1024 takes minutes ([speed](models/moss-image.md#speed-and-memory-strix-halo)), so give the client a
+  long enough timeout. A client that goes away cancels its request at the next step.
+- The images of a request are made one after another, image k with `seed + k`, as AUTOMATIC1111 numbers them: each
+  can be made again alone. ([artlite-cli](cli.md#images)'s `-b` instead draws one noise for its whole batch.)
+- Each PNG holds its generation parameters as text ([artlite-cli](cli.md#images)).
+- A size or option that the pipeline does not run is a 400 before the request is queued. Requests answer 503 while
+  the model loads.
+- An image model's server takes `-m`, `-a`, `--host`, `--port`, the API keys, `--cors-origins`, `-to`, `--no-ui`,
+  `-s`, `-v`, `--log-file` and `--text-encoder` ([options](#options)), and refuses the others.
+  [Router mode](#several-models-router-mode) does not serve image models.
+
 ## Requests
 
 With `-m`, the model loads after the server starts and runs one token (`--warmup`); until then the API answers 503
@@ -674,8 +742,8 @@ Each option also reads `ARTLITE_ARG_<NAME>`, the long option's name in upper cas
 
 | option | |
 |---|---|
-| `-m FILE`, `--model` | the GGUF file or Hugging Face checkpoint directory (as [artlite-cli](cli.md)'s `-m`); without: router mode |
-| `-a NAME`, `--alias` | the model's id in the API (default: the file name) |
+| `-m FILE`, `--model` | the GGUF file or Hugging Face checkpoint directory (as [artlite-cli](cli.md)'s `-m`), or an image model's diffusers directory ([Images](#images)); without: router mode |
+| `-a NAME`, `--alias` | the model's id in the API (default: the file or directory name) |
 
 Router mode (without `-m`):
 
@@ -751,6 +819,12 @@ Images:
 | `--mmproj FILE` | the vision or speech encoder's file (Qwen3.5 / 3.6 / 3.8: `mmproj-<model>-BF16.gguf`; Qwen4: `mmproj-BF16.gguf`; MiniCPM-V 4.7: `mmproj-model-f16.gguf`; LFM3-VL-2B: `mmproj-LFM3-VL-2B-BF16.gguf`; Inkling 2 Mini: `mmproj-F16.gguf`; d3: `mmproj-vllm-d3-lite-Q8_0.gguf`; d1-2B: `mmproj-d1-2B-Q8_0.gguf`; LFM3-Audio-2B: `mmproj-LFM3-Audio-2B-Q8_0.gguf`): images in chat messages ([models](models/qwen35.md#images-qwen35--36--38-qwen4)), pictures in decision requests ([Decisions](#decisions)), audio ([Speech](#speech)) |
 | `--image-min-tokens N`, `--image-max-tokens N` | an image's tokens of 32 x 32 pixels at least / at most (Qwen3-VL's and LFM3-VL's mmproj; default the mmproj's limits where it has them, d3's 64 / 1600, else 8 / 4096 for Qwen3-VL, 64 / 4096 for LFM3-VL, llama.cpp's; d1-2B 64 / 1600: its runner's); Inkling 2's mmproj: tokens of 40 x 40 pixels at most, default 4096 (a larger image resized) |
 | `--max-slices N` | an image's slices at most (MiniCPM-V; default: the mmproj's, 9; the model card uses 36) |
+
+Image generation ([above](#images)):
+
+| option | |
+|---|---|
+| `--text-encoder FILE` | a Qwen3.5-9B GGUF file as MOSS-Image's text encoder (default: its `text_encoder/`), as [artlite-cli](cli.md#images)'s |
 
 Logging:
 

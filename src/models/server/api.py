@@ -5,7 +5,7 @@ tokenizer takes a while), checks that it fits the KV cache, queues a job and tur
 (``streaming``). ``create_app`` makes the context the routes share (``context.ApiContext``) and registers the route
 groups: ``routes_status``, ``routes_chat``, ``routes_audio``, ``routes_agents`` (Anthropic's Messages and OpenAI's
 Responses: chat requests converted by ``agents``), ``routes_completion``, ``routes_utility``, ``routes_readouts``,
-``routes_decisions``, ``speech``, ``realtime``."""
+``routes_decisions``, ``speech``, ``realtime``. An image model's server has another app (``image_api``)."""
 
 from fastapi import APIRouter, Depends, FastAPI
 
@@ -24,6 +24,7 @@ from .app_base import add_ui, add_unsupported, key_check, key_valid, new_app
 from .context import ApiContext
 from .engine import Engine
 from .errors import unavailable
+from .image_api import add_no_images
 from .settings import ModelInfo, Options
 from .speech import add_speech
 
@@ -55,6 +56,7 @@ def create_app(engine: Engine, options: Options, info: ModelInfo) -> FastAPI:
                        transcribe=lambda x, language: routes_audio.transcribe(ctx, x, language))
     add_speech(api, engine)
     add_unsupported(listed)
+    add_no_images(listed)
     app.include_router(public)
     app.include_router(listed)
     app.include_router(api)

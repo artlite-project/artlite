@@ -216,7 +216,7 @@ def test_catalog_diffusers(tmp_path: object, caplog: pytest.LogCaptureFixture) -
     cat = catalog_of(str(d), tmp_path)
     assert list(cat.scan()) == list(cat.scan()) == ["org/a-GGUF:Q4_0"]
     logged = [r.getMessage() for r in caplog.records if r.getMessage().startswith("not served")]
-    assert logged == ["not served: OpenMOSS-Team/MOSS-Image-SFT (an image pipeline: run it with artlite-cli)"]
+    assert logged == ["not served: OpenMOSS-Team/MOSS-Image-SFT (an image pipeline: serve it with -m, or run it with artlite-cli)"]
 
 
 def test_catalog(models_dir: str, tmp_path: object, monkeypatch: pytest.MonkeyPatch,

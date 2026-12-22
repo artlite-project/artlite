@@ -31,7 +31,7 @@ timesteps GEMM per block on the NPU, a run's timesteps at once: ``prepare``), th
 forward's dispatches run while the host writes the headers the next one reads, and (the run's next timestep known)
 the next step's headers of the dispatch before it, whose K sums it has read: only a single dispatch's headers wait.
 
-The limits (``check_layout``; ``check_forward`` before the load): images of at most the largest preset's pixels
+The limits (``check_layout``; ``check_forward`` before a request runs): images of at most the largest preset's pixels
 (``MAX_PIXELS``, 1680 x 2512: no larger image has run), forwards of at most ``T_MAX`` tokens (the largest that has run).
 The official pipeline has neither; a forward split into several would lift the second.
 """

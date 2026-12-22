@@ -1,5 +1,6 @@
-"""The request bodies of the routes that take chat or completion requests (the generation fields every one shares,
-the others accepted: clients send many)."""
+"""The request bodies of the routes that generate: chat and completion requests (the generation fields every one
+shares) and an image model's (OpenAI's image generations, AUTOMATIC1111's txt2img; their shared options are the
+pipelines' ``txt2img`` options). Other fields are accepted: clients send many."""
 
 from __future__ import annotations
 
@@ -112,3 +113,51 @@ def chat_request(body: dict[str, Any]) -> ChatRequest:
         return ChatRequest.model_validate(body)
     except ValidationError as e:
         raise bad_request(validation_message(e.errors(), skip=0)) from None
+
+
+class ImageRequest(BaseModel):
+    """The pipelines' ``txt2img`` options that both image APIs take, under its names (None: not given)."""
+
+    model_config = ConfigDict(extra="allow", allow_inf_nan=False)
+    negative_prompt: str | None = None
+    steps: int | None = None
+    cfg_scale: float | None = None
+    seed: int | None = None
+    shift: float | None = None
+    uncond_skip_layers: list[int] | None = None
+    slg_layers: list[int] | None = None
+    slg_scale: float | None = None
+    slg_start: float | None = None
+    slg_stop: float | None = None
+
+
+class ImagesRequest(ImageRequest):
+    """OpenAI's ``/v1/images/generations`` (``sampler``: an Artlite field)."""
+
+    prompt: str = Field(min_length=1)
+    model: str | None = None
+    n: int | None = Field(None, ge=1, le=10)  # (OpenAI's range)
+    size: str | None = None
+    response_format: str | None = None
+    output_format: str | None = None
+    stream: bool | None = None
+    sampler: str | None = None
+
+
+class Txt2ImgRequest(ImageRequest):
+    """AUTOMATIC1111's ``/sdapi/v1/txt2img``."""
+
+    prompt: str = ""
+    width: int | None = None
+    height: int | None = None
+    batch_size: int = Field(1, ge=1, le=100)
+    n_iter: int = Field(1, ge=1, le=100)
+    sampler_name: str | None = None
+    sampler_index: str | None = None  # (A1111's old name of sampler_name)
+    scheduler: str | None = None
+    override_settings: dict[str, Any] | None = None
+    enable_hr: bool | None = None
+    restore_faces: bool | None = None
+    tiling: bool | None = None
+    subseed_strength: float | None = None
+    script_name: str | None = None

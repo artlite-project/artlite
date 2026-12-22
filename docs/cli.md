@@ -115,7 +115,8 @@ go through it, which then serves the misses that recur, more as a session goes o
 A diffusers directory as `-m` generates images: [MOSS-Image](models/moss-image.md) (SFT, Base) or [Stable Diffusion
 1.5](models/sd15.md). The options default to the pipeline's own defaults, an option the pipeline does not have is an
 error, and a request the pipeline cannot run fails before the load. The PNGs go to `-o`; the load time of each part,
-the prompt's tokens, each phase's time and the seed go to stderr.
+the prompt's tokens, each phase's time and the seed go to stderr. [artlite-server](server.md#images) serves the same
+pipelines through OpenAI's and AUTOMATIC1111's image APIs.
 
 | option | MOSS-Image | Stable Diffusion 1.5 |
 |---|---|---|

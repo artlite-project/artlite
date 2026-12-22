@@ -10,8 +10,8 @@ and its file name (when no other file has it) resolve to it too.
 
 A file is served when Artlite has its architecture (``models.ARCHITECTURES``) and a tile format for the type of each
 of its matrices (``formats.has_tile_format``); a file Artlite cannot run is skipped with a log line that says why. A
-diffusers directory (``model_index.json``: an image pipeline, which artlite-cli runs) is skipped whole, its components
-(a checkpoint's ``text_encoder/`` among them) too.
+diffusers directory (``model_index.json``: an image pipeline, which ``artlite-server -m`` and artlite-cli run) is
+skipped whole, its components (a checkpoint's ``text_encoder/`` among them) too.
 Drafters (``mtp-``, ``dspark-``, ``dflash-``, ``eagle3-``: their models find them themselves) and vision or speech
 encoders (architecture ``clip``) are not separate models; split files are not read. An encoder goes with a model of
 its directory whose class takes its projector type (``Model.projectors``) and its width; of several, the one of the
@@ -308,7 +308,7 @@ class Catalog:
                 continue
             seen.add(real)
             if root != self.models_dir and is_diffusers(root):
-                self._skip(self.rel(root), "an image pipeline: run it with artlite-cli")
+                self._skip(self.rel(root), "an image pipeline: serve it with -m, or run it with artlite-cli")
                 dirs[:] = []
                 continue
             dirs.sort()

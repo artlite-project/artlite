@@ -5,7 +5,12 @@ renders text in them (English and Chinese). A 42-block diffusion transformer (Di
 patches of FLUX.2's latents, conditioned by the hidden states of Qwen3.5-9B's text model, and FLUX.2's small VAE
 decoder turns them into pixels. MOSS-Image-SFT, the fine-tuned model, is the one to use; MOSS-Image-Base is its
 pretrained base. Artlite runs the official pipeline (`pipeline_moss_image.py` and its app's options) with all three
-networks on the NPU. Running it: [artlite-cli](../cli.md#images).
+networks on the NPU. Running it: [artlite-cli](../cli.md#images), or [artlite-server](../server.md#images) with
+OpenAI's and AUTOMATIC1111's image APIs:
+
+```bash
+artlite-server -m OpenMOSS-Team/MOSS-Image-SFT
+```
 
 ```bash
 artlite-cli -m OpenMOSS-Team/MOSS-Image-SFT -o note.png -p 'A wide view of a refrigerator beside a kitchen counter with a fruit bowl. A small sticky note on the refrigerator door is handwritten in Chinese:“

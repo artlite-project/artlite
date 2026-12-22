@@ -1,14 +1,15 @@
 """Artlite's models: a package per GGUF architecture (the model on the NPU and its host side: tokenizer, chat
 template, the inputs the host computes) or diffusers pipeline, what they share (``model``, ``npu_model``,
 ``overlay_model``, ``speculative``, ``sampling``, ``templating``, ...) and the command lines (``cli``: ``artlite-cli``;
-``bench``: ``artlite-bench``; ``server``: ``artlite-server``, an OpenAI-compatible server with a web chat).
+``bench``: ``artlite-bench``; ``server``: ``artlite-server``, an OpenAI-compatible server with a web chat, or an
+image pipeline's server).
 
 ``open_model`` reads a GGUF file's architecture from its metadata (``general.architecture``; a Hugging Face checkpoint
 directory: the GGUF architecture it opens as, ``artlite.hf_model``) and opens it with the ``Model`` of its package;
 ``pipeline_class`` is the pipeline class of a diffusers directory (its ``model_index.json``), which opens it.
 A pipeline reads its configurations when it opens and its networks at ``load()`` (or its first run); its
 ``check_request(**options)`` refuses a request that ``txt2img(prompt, **options)`` would refuse before anything
-loads, and ``txt2img`` returns a ``Txt2Img``.
+runs, ``txt2img`` returns a ``Txt2Img``, and ``samplers`` names its samplers.
 
 Which architecture opens which package: ``ARCHITECTURES`` and ``PIPELINES`` below; the tested files:
 ``docs/models/README.md``.

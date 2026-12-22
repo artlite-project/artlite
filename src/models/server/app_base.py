@@ -1,5 +1,5 @@
 """What the model's server and the router's app share: the FastAPI app whose errors all answer in the API's shape
-(OpenAI's, Anthropic's on its routes), the API keys, the routes of llama-server's features that Artlite does not have,
+(OpenAI's, Anthropic's and AUTOMATIC1111's on their routes), the API keys, the routes of llama-server's features that Artlite does not have,
 the web UI's page, server-sent events and the streaming response that stops its work when its client goes away."""
 
 import inspect
@@ -22,6 +22,7 @@ from .errors import ApiError, bad_request, not_supported
 log = logging.getLogger("artlite.server")
 
 ANTHROPIC = "/v1/messages"  # (the routes under it answer errors in Anthropic's shape)
+SDAPI = "/sdapi/"  # (the routes under it answer errors in AUTOMATIC1111's shape)
 NOT_SUPPORTED = ["/infill", "/lora-adapters", "/metrics"]
 NO_CACHE = {"Cache-Control": "no-cache"}
 
@@ -56,9 +57,12 @@ def validation_message(errors: list[dict[str, Any]], *, skip: int = 1) -> str:
 
 
 def error_response(request: Request, e: ApiError) -> JSONResponse:
-    """An error in the shape of the request's API: Anthropic's on its routes, else OpenAI's."""
+    """An error in the shape of the request's API: Anthropic's and AUTOMATIC1111's on their routes, else OpenAI's."""
     if request.url.path.startswith(ANTHROPIC):
         return JSONResponse(agents.anthropic_error(e.status, e.message), status_code=e.status)
+    if request.url.path.startswith(SDAPI):
+        return JSONResponse({"error": "HTTPException", "detail": e.message, "body": "", "errors": e.message},
+                            status_code=e.status)
     return JSONResponse(e.body(), status_code=e.status)
 
 

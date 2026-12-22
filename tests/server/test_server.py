@@ -8,6 +8,9 @@ browser:
 import argparse
 import base64
 import json
+import os
+import signal
+import sys
 import threading
 import time
 import types
@@ -23,9 +26,11 @@ from fastapi.testclient import TestClient
 from models.model import MEDIA_MARKER
 from models.sampling import Sampling
 from models.sequence import MEDIA
+from models.server import main as server_main
 from models.server import ui
 from models.server.engine import Engine
 from models.server.jobs import Job
+from models.server.settings import ModelInfo
 from models.templating import chat_template
 
 from .fakes import (
@@ -1363,6 +1368,43 @@ def test_disconnect(stream: bool) -> None:
         assert engine.current is None and npu.position < 500  # (cancelled long before the reply's end)
         assert httpx.post(f"{url}/v1/chat/completions", json={**body, "stream": False}).json()["choices"][0][
             "message"]["content"] == "next"
+
+
+def test_main(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``main`` loads and serves a model: a router's child reports its port and readiness and ends with its stdin."""
+    model = FakeModel()
+    npu = FakeNpu(model)
+    model.load = lambda **options: npu
+    monkeypatch.setattr(server_main, "open_model", lambda path, **options: model)
+    monkeypatch.setattr(ModelInfo, "from_gguf", lambda path: ModelInfo(path=path, n_ctx_train=4096, n_vocab=VOCAB))
+    read, write = os.pipe()
+    monkeypatch.setattr(sys, "stdin", os.fdopen(read))
+    reports: list[dict] = []
+    replies: list[str] = []
+    client: list[threading.Thread] = []
+
+    def request() -> None:
+        try:
+            r = httpx.post(f"http://127.0.0.1:{reports[0]['port']}/v1/chat/completions", timeout=30,
+                           json={"messages": [{"role": "user", "content": "go"}]})
+            replies.append(r.json()["choices"][0]["message"]["content"])
+        finally:
+            os.close(write)
+
+    def report(message: dict) -> None:
+        reports.append(message)
+        if "ready" in message:
+            client.append(threading.Thread(target=request))
+            client[0].start()
+
+    handlers = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        server_main.main(["-m", "fake.gguf", "--port", "0", "--no-ui", "-c", "512", "--no-warmup"], report=report)
+    finally:
+        for s, handler in handlers.items():
+            signal.signal(s, handler)
+    client[0].join(10)
+    assert reports[1] == {"ready": {"name": "Fake", "n_ctx": 512, "describe": "fake"}} and replies == ["ok"]
 
 
 if __name__ == "__main__":

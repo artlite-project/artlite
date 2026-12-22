@@ -27,10 +27,13 @@ Its optional hooks (the NPU's parts give them):
   tensors' share of the device's shared buffer asked before the DiT's, whose programs a move of that buffer builds
   again);
 - ``begin(timesteps)``: each run's timesteps before its first step (the NPU's ``dit.NpuDit``: its state across steps
-  reset, the steps' modulation prepared).
+  reset, the steps' modulation prepared);
+- ``check(width, height, lengths, skips, depth)``: ValueError for a forward the networks do not run (the NPU's:
+  ``dit.check_forward``).
 
-``MossImage.check_request`` refuses a request before the load: the official pipeline's checks, and where the NPU runs
-it (``load_backend``) the NPU's limits (``dit.check_forward``: the largest preset's pixels, a forward's tokens).
+``MossImage.check_request`` refuses a request before it runs: the official pipeline's checks, and where the NPU runs
+it (``load_backend``'s backend, or none loaded yet) the NPU's limits (``dit.check_forward``: the largest preset's
+pixels, a forward's tokens).
 """
 
 import json
@@ -81,13 +84,14 @@ class Backend:
     length: Callable[[str], int] | None = None  # (the hooks: module docstring)
     prepare: Callable[[int, int], None] = lambda height, width: None
     begin: Callable[[np.ndarray], None] = lambda timesteps: None
+    check: Callable[[int, int, list, list, int], None] | None = None
 
 
 def load_backend(path: str, *, text_encoder: str | None = None) -> Backend:
     """The networks of a MOSS-Image directory on the NPU (the text encoder: ``text_encoder.TextEncoder``, its weights
     from ``text_encoder``, a Qwen3.5-9B GGUF file, if given; the DiT: ``dit.NpuDit``; the VAE's decoder on the DiT's
     overlay: ``vae.NpuVae``), each part's load time in ``Backend.load_times``."""
-    from .dit import NpuDit
+    from .dit import NpuDit, check_forward
     from .text_encoder import TextEncoder
     from .vae import NpuVae
 
@@ -102,7 +106,7 @@ def load_backend(path: str, *, text_encoder: str | None = None) -> Backend:
     text = TextEncoder(path, weights=text_encoder)
     times["text encoder"] = time.perf_counter() - t0
     return Backend(text_encoder=text, transformer=dit, decoder=decoder, load_times=times, length=text.length,
-                   prepare=decoder.prepare, begin=dit.begin)
+                   prepare=decoder.prepare, begin=dit.begin, check=check_forward)
 
 
 def check_pipeline(path: str) -> None:
@@ -142,6 +146,7 @@ class MossImage:
     takes, checked at once)."""
 
     name = "MOSS-Image"
+    samplers = (SAMPLER,)
     backend: Backend | None = None  # (what runs the networks: ``load``'s)
 
     def __init__(self, path: str, *, text_encoder: str | None = None):
@@ -169,9 +174,9 @@ class MossImage:
                       slg_layers: Sequence[int] | None = None, slg_scale: float = 0.0, slg_start: float = 0.0,
                       slg_stop: float = 1.0) -> None:
         """ValueError for what ``txt2img`` refuses with these options, before anything runs: the official pipeline's
-        checks (its ``_validate_skip_layers``, the scheduler's), the sampler, the seed's range, and where the NPU will
-        run it (``load_backend``, not loaded yet) the NPU's limits (``dit.check_forward``; the prompt's tokens unknown
-        yet: the forward's image tokens alone)."""
+        checks (its ``_validate_skip_layers``, the scheduler's), the sampler, the seed's range, and where the NPU runs
+        it (``Backend.check``; not loaded yet: ``load_backend``'s) the NPU's limits (the prompt's tokens unknown here:
+        the forward's image tokens alone)."""
         uncond = skip_set(uncond_skip_layers, self.depth, "uncond_skip_layers")
         slg = skip_set(slg_layers, self.depth, "slg_layers")
         if not math.isfinite(slg_scale) or slg_scale < 0:
@@ -187,12 +192,14 @@ class MossImage:
             raise ValueError(f"seed {seed}: 0 .. 2^64 - 1, or -1 for a random one")
         n = len(self._scheduler(shift).sigmas(steps)) - 1
         if self.backend is None:
-            from .dit import check_forward
-
+            from .dit import check_forward as check
+        else:
+            check = self.backend.check
+        if check is not None:
             skips = [frozenset()] + ([uncond] if cfg_scale != 1.0 else [])
             if slg and slg_scale > 0 and any(skip_active(i, n, slg_start, slg_stop) for i in range(n)):
                 skips.append(slg)
-            check_forward(width, height, [[0] * images] * len(skips), skips, self.depth)
+            check(width, height, [[0] * images] * len(skips), skips, self.depth)
 
     def _scheduler(self, shift: float | None) -> Scheduler:
         return self.scheduler if shift is None else Scheduler(shift, self.scheduler.training_shift,

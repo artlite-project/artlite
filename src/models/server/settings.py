@@ -1,5 +1,5 @@
-"""The model server's settings: the command line's (``Options``) and what the API reports of the model file
-(``ModelInfo``)."""
+"""The model server's settings: the command line's (``Options``; an image model's server: ``ImageOptions``) and what
+the API reports of the model file (``ModelInfo``)."""
 
 from __future__ import annotations
 
@@ -71,6 +71,19 @@ class Options:
                    embedding=args.embedding or args.rerank, pooling=pooling, embd_normalize=args.embd_normalize,
                    sse_ping_interval=args.sse_ping_interval, slots=args.slots,
                    cors_origins=cli_options.parse_cors(args.cors_origins), build_info=cli_options.build_info())
+
+
+@dataclass(frozen=True)
+class ImageOptions:
+    """An image model's server's settings (the command line, ``main``)."""
+
+    alias: str  # the model's id in the API
+    path: str  # the diffusers directory
+    api_keys: frozenset[str] = frozenset()  # none: no key needed
+    cors_origins: list[str] = field(default_factory=lambda: ["*"])
+    seed: int = -1  # a request's default seed (-1: random)
+    build_info: str = "Artlite"
+
 
 @dataclass(frozen=True)
 class ModelInfo:

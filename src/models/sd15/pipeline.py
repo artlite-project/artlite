@@ -93,6 +93,7 @@ class StableDiffusion:
     ``load`` (``load_backend``'s)."""
 
     name = "Stable Diffusion 1.5"
+    samplers = SAMPLERS
     backend: Backend | None = None  # (what runs the networks: ``load``'s)
 
     def __init__(self, path: str):
