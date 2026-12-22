@@ -66,8 +66,8 @@ SHARED_MNEMONICS = {
     "vmov": "lda st mv",
 }
 
-# Register-file and memory ports that ops of several slots share (short name: llvm-aie FuncUnit): a loop's
-# II is at least the cycles its ops occupy each. A mnemonic*N occupies the port N cycles.
+# Register-file and memory ports that bound a loop beyond its slots (short name: llvm-aie FuncUnit): a loop's
+# II is at least the cycles its ops occupy each.
 PORT_UNITS = {
     "rm": "L_RM_PORT",
     "wm": "L_WM_PORT",
@@ -75,22 +75,25 @@ PORT_UNITS = {
     "qwb": "QEY_WB_L0_PORT",
     "qrs": "QEY_RS_L0_PORT",
     "dwm": "DM_WM_L0_PORT",
+    "drm": "DM_RM_L0_PORT",
     "ada": "DM_ADA",
+    "pws": "PART_WORD_STORE",
     "lck": "LCKREQ",
 }
+# The mnemonics that occupy a port whatever their operands; mnemonic*N: for N cycles, mnemonic/slot: the forms
+# of a SHARED_MNEMONICS mnemonic in that slot.
 PORT_MNEMONICS = {
     "rm": (
-        "acq.cond add.nc divs mov.d1 mov.d2 mov.d3 mov.d4 mov.d5 mov.d6 rel.cond sel.eqz sel.nez vaddsub.16 "
-        "vaddsub.32 vaddsub.8 vbcst.16 vbcst.32 vbcst.64 vbcst.8 vbcstshfl.16 vbcstshfl.32 vbcstshfl.64 vbcstshfl.8 "
-        "vextbcstshfl.128 vextbcstshfl.16 vextbcstshfl.32 vextbcstshfl.64 vinsert.16 vinsert.32 vinsert.64 vinsert.8 "
-        "vpush.hi.16 vpush.hi.32 vpush.hi.64 vpush.hi.8 vpush.lo.16 vpush.lo.32 vpush.lo.64 vpush.lo.8 vsel.16 "
-        "vsel.32 vsel.8 vshift vshift.align vshuffle vst.flush.512 vst.flush.512.2d vst.flush.512.3d "
-        "vst.flush.512.conv vst.flush.512.conv.2d vst.flush.512.conv.3d vst.push.512 vst.push.544 "
-        "vst.push.544.conv.bfp16ebs16.ebs8 vst.push.544.conv.bfp16ebs16.fp32 vst.push.576 "
-        "vst.push.576.conv.bfp16ebs8.fp32"
+        "acq.cond add.nc divs rel.cond sel.eqz sel.nez vaddsub.16 vaddsub.32 vaddsub.8 vbcst.16 vbcst.32 vbcst.64 "
+        "vbcst.8 vbcstshfl.16 vbcstshfl.32 vbcstshfl.64 vbcstshfl.8 vextbcstshfl.128 vextbcstshfl.16 vextbcstshfl.32 "
+        "vextbcstshfl.64 vinsert.16 vinsert.32 vinsert.64 vinsert.8 vpush.hi.16 vpush.hi.32 vpush.hi.64 vpush.hi.8 "
+        "vpush.lo.16 vpush.lo.32 vpush.lo.64 vpush.lo.8 vsel.16 vsel.32 vsel.8 vshift vshift.align vshuffle "
+        "vst.flush.512 vst.flush.512.2d vst.flush.512.3d vst.flush.512.conv vst.flush.512.conv.2d "
+        "vst.flush.512.conv.3d vst.push.512 vst.push.544 vst.push.544.conv.bfp16ebs16.ebs8 "
+        "vst.push.544.conv.bfp16ebs16.fp32 vst.push.576 vst.push.576.conv.bfp16ebs8.fp32"
     ),
     "wm": (
-        "add.nc divs mov.d1 mov.d2 mov.d3 mov.d4 mov.d5 mov.d6 movxm vabs_gtz.16 vabs_gtz.32 vabs_gtz.8 vbneg_ltz.s16 "
+        "divs mov.d1 mov.d2 mov.d3 mov.d4 mov.d5 mov.d6 vabs_gtz.16 vabs_gtz.32 vabs_gtz.8 vbneg_ltz.s16 "
         "vbneg_ltz.s32 vbneg_ltz.s8 veqz.16 veqz.32 veqz.8 vextract.16 vextract.32 vextract.64 vextract.8 vge.16 "
         "vge.32 vge.8 vge.bf16 vlt.16 vlt.32 vlt.8 vlt.bf16 vmax_lt.16 vmax_lt.32 vmax_lt.8 vmax_lt.bf16 "
         "vmaxdiff_lt.16 vmaxdiff_lt.32 vmaxdiff_lt.8 vmin_ge.16 vmin_ge.32 vmin_ge.8 vmin_ge.bf16 vneg_gtz.16 "
@@ -100,10 +103,10 @@ PORT_MNEMONICS = {
         "vsub_ge.8 vsub_lt.16 vsub_lt.32 vsub_lt.8"
     ),
     "qwa": (
-        "lda lda.2d lda.3d vconv.bf16.fp32 vconv.bfp16ebs16.ebs8 vconv.bfp16ebs16.fp32 vconv.bfp16ebs8.fp32 "
-        "vfloor.s32.bf16 vlda.128 vlda.2d.128 vlda.3d.128 vlda.pop.512 vlda.pop.512.2d vlda.pop.512.3d vlda.pop.544 "
-        "vlda.pop.544.2d vlda.pop.544.3d vlda.pop.576 vlda.pop.576.2d vlda.pop.576.3d vlda.pop.640 vlda.pop.640.2d "
-        "vlda.pop.640.3d vlda.pop.704 vlda.pop.704.2d vlda.pop.704.3d vpack vsrs.2x vsrs.4x"
+        "vconv.bf16.fp32 vconv.bfp16ebs16.ebs8 vconv.bfp16ebs16.fp32 vconv.bfp16ebs8.fp32 vfloor.s32.bf16 vlda.128 "
+        "vlda.2d.128 vlda.3d.128 vlda.pop.512 vlda.pop.512.2d vlda.pop.512.3d vlda.pop.544 vlda.pop.544.2d "
+        "vlda.pop.544.3d vlda.pop.576 vlda.pop.576.2d vlda.pop.576.3d vlda.pop.640 vlda.pop.640.2d vlda.pop.640.3d "
+        "vlda.pop.704 vlda.pop.704.2d vlda.pop.704.3d vpack vsrs.2x vsrs.4x"
     ),
     "qwb": (
         "vldb vldb.128 vldb.2d vldb.2d.128 vldb.2d.unpack vldb.3d vldb.3d.128 vldb.3d.unpack vldb.4x16.hi "
@@ -113,13 +116,16 @@ PORT_MNEMONICS = {
         "vldb.unpack vunpack"
     ),
     "qrs": (
-        "st st.2d st.3d vconv.bfp16ebs16.ebs8 vldb.4x16.hi vldb.4x16.lo vldb.4x32.hi vldb.4x32.lo vldb.4x64.hi "
-        "vldb.4x64.lo vpack vst.128 vst.2d.128 vst.2d.pack vst.3d.128 vst.3d.pack vst.pack vst.push.512 vst.push.544 "
+        "vconv.bfp16ebs16.ebs8 vldb.4x16.hi vldb.4x16.lo vldb.4x32.hi vldb.4x32.lo vldb.4x64.hi vldb.4x64.lo vpack "
+        "vst.128 vst.2d.128 vst.2d.pack vst.3d.128 vst.3d.pack vst.pack vst.push.512 vst.push.544 "
         "vst.push.544.conv.bfp16ebs16.ebs8 vst.push.576 vunpack"
     ),
     "dwm": (
         "vconv.fp32.bf16 vlda.2d.conv.fp32.bf16 vlda.2d.ups.2x vlda.2d.ups.4x vlda.3d.conv.fp32.bf16 vlda.3d.ups.2x "
         "vlda.3d.ups.4x vlda.conv.fp32.bf16 vlda.ups.2x vlda.ups.4x vmov.0 vmov.1 vmov.2 vmov.3 vups.2x vups.4x"
+    ),
+    "drm": (
+        "vexp2 vtanh"
     ),
     "ada": (
         "lda lda.2d lda.2d.s16 lda.2d.s8 lda.2d.u16 lda.2d.u8 lda.3d lda.3d.s16 lda.3d.s8 lda.3d.u16 lda.3d.u8 "
@@ -130,18 +136,78 @@ PORT_MNEMONICS = {
         "vlda.pop.576.3d vlda.pop.640 vlda.pop.640.2d vlda.pop.640.3d vlda.pop.704 vlda.pop.704.2d vlda.pop.704.3d "
         "vlda.ups.2x vlda.ups.4x vldb.4x16.hi vldb.4x16.lo vldb.4x32.hi vldb.4x32.lo vldb.4x64.hi vldb.4x64.lo"
     ),
+    "pws": (
+        "st.2d.s16*7 st.2d.s8*7 st.3d.s16*7 st.3d.s8*7 st.s16*7 st.s8*7"
+    ),
     "lck": (
         "acq*4 acq.cond*4 rel*4 rel.cond*4"
     ),
 }
-# Mnemonics whose ports depend on their first operand's register kind (x, w(l/h), y, bm, cm, dm, ex, ey): the
-# ports of each kind that differ from PORT_MNEMONICS' (port: cycles).
-PORT_KINDS = {
-    "vlda": {"BM": {"ada": 1, "dwm": 1}, "W": {"ada": 1, "qwa": 1}, "X": {"ada": 1, "qwa": 1}},
-    "vlda.2d": {"BM": {"ada": 1, "dwm": 1}, "W": {"ada": 1, "qwa": 1}, "X": {"ada": 1, "qwa": 1}},
-    "vlda.3d": {"BM": {"ada": 1, "dwm": 1}, "W": {"ada": 1, "qwa": 1}, "X": {"ada": 1, "qwa": 1}},
-    "vmov": {"BM": {"dwm": 1}, "CM": {"dwm": 1}, "X": {"qwa": 1}},
-    "vst": {"W": {"qrs": 1}, "X": {"qrs": 1}},
-    "vst.2d": {"W": {"qrs": 1}, "X": {"qrs": 1}},
-    "vst.3d": {"W": {"qrs": 1}, "X": {"qrs": 1}},
-}
+# The mnemonics that occupy a port when an operand is a register of a kind (the letters its name starts with):
+# (port, operand index, kinds, mnemonics).
+PORT_OPERANDS = (
+    ("rm", 1, "r", (
+        "mov.d1 mov.d2 mov.d3 mov.d4 mov.d5 mov.d6 mov/mv"
+    )),
+    ("rm", 2, "r", (
+        "mov.nb/st mov/st vextbcst.128 vextbcst.16 vextbcst.32 vextbcst.64 vextbcst.8 vextract.16 vextract.32 "
+        "vextract.64 vextract.8 vmov/lda"
+    )),
+    ("rm", 2, "scd[r31++] scd[r31]", (
+        "vadd vadd.f vaddmac vaddmac.f vaddmsc vaddmsc.f vsub vsub.f"
+    )),
+    ("rm", 3, "r", (
+        "mov.ph mov.ph.nb"
+    )),
+    ("rm", 5, "r", (
+        "mov.cph mov.cph.nb"
+    )),
+    ("wm", 0, "r", (
+        "add.nc mov/mv movxm"
+    )),
+    ("wm", 2, "scd[r31++]", (
+        "vadd vadd.f vaddmac vaddmac.f vaddmsc vaddmsc.f vsub vsub.f"
+    )),
+    ("wm", 2, "r31++", (
+        "vmov/lda"
+    )),
+    ("qwa", 0, "eh el q", (
+        "lda lda.2d lda.3d"
+    )),
+    ("qwa", 0, "wh wl x", (
+        "vlda vlda.2d vlda.3d"
+    )),
+    ("qwa", 0, "x", (
+        "vmov/lda"
+    )),
+    ("qrs", 0, "eh el q", (
+        "st st.2d st.3d"
+    )),
+    ("qrs", 0, "wh wl x", (
+        "vst vst.2d vst.3d"
+    )),
+    ("qrs", 1, "wh wl", (
+        "vfloor.s32.bf16"
+    )),
+    ("qrs", 1, "x", (
+        "vmov/st"
+    )),
+    ("dwm", 0, "bmhh bmhl bmlh bmll", (
+        "vbcstshfl.16 vbcstshfl.32 vbcstshfl.64 vbcstshfl.8 vlda vlda.2d vlda.3d vshuffle"
+    )),
+    ("dwm", 0, "bmhh bmhl bmlh bmll dm", (
+        "vmov/lda"
+    )),
+    ("dwm", 0, "bmhh bmhl bmlh bmll cmh cml", (
+        "vmov/mv"
+    )),
+    ("drm", 0, "cmh cml", (
+        "vmov/mv"
+    )),
+    ("drm", 1, "bmhh bmhl bmlh bmll", (
+        "vmov/mv"
+    )),
+    ("drm", 2, "dm", (
+        "vadd vadd.f vaddmac vaddmac.f vaddmsc vaddmsc.f vsub vsub.f"
+    )),
+)

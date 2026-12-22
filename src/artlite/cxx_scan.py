@@ -133,7 +133,7 @@ class Statement:
     column: int
     end_line: int
     exits: bool  # a break, return or goto leaves it before its condition does
-    scope: tuple[int, int] | None  # lines of the function body around it
+    min_count: bool = False  # a pragma in front of it gives its minimum iteration count
 
 
 _CONTROL = {"if", "for", "while", "switch", "catch", "constexpr"}  # (a brace after their condition is no function)
@@ -201,6 +201,19 @@ def function_definitions(tokens: list[Token], name: str) -> list[Definition]:
     return found
 
 
+# AIE_LOOP_MIN_ITERATION_COUNT(n), AIE_LOOP_RANGE(n, ..), _Pragma("clang loop min_iteration_count(n)")
+_MIN_COUNT = re.compile(r"MIN_ITERATION_COUNT|AIE_LOOP_RANGE|min_iteration_count")
+
+
+def _has_min_count(tokens: list[Token], index: int) -> bool:
+    """A minimum iteration count among the pragmas in front of the loop statement at tokens[index]."""
+    while index > 0 and tokens[index - 1].text not in {";", "{", "}"}:
+        index -= 1
+        if _MIN_COUNT.search(tokens[index].text):
+            return True
+    return False
+
+
 def loop_statements(tokens: list[Token]) -> list[Statement]:
     """The loop statements of a file."""
     spans = []  # token ranges of the loops and switches: a break leaves the innermost one
@@ -223,17 +236,9 @@ def loop_statements(tokens: list[Token]) -> list[Statement]:
                 exits.add(max(around)[0])
         elif token.text in {"return", "goto"}:
             exits.update(start for start, end in spans if start < index <= end)
-    bodies = function_bodies(tokens)
-
-    def scope(start: int) -> tuple[int, int] | None:
-        around = [body for body in bodies if body[0] < start <= body[1]]
-        if not around:
-            return None
-        first, last = max(around)  # (the innermost: a lambda in a function)
-        return tokens[first].line, tokens[last].line
-
     return [
-        Statement(tokens[start].line, tokens[start].column, tokens[end].line, start in exits, scope(start))
+        Statement(tokens[start].line, tokens[start].column, tokens[end].line, start in exits,
+                  _has_min_count(tokens, start))
         for start, end in spans
         if tokens[start].text != "switch"
     ]

@@ -388,6 +388,26 @@ class CostModel:
             span = sum((self.function(callee) or _Span.of(None) for callee in callees), span)
         return span if span.high is not None else None
 
+    def unknown(self, name: str) -> str:
+        """Why a call of a function has no cost ("" when it has one), down to the callee that has none by itself."""
+        root, seen = name, {name}
+        while self.function(root) is None:
+            where = "" if root == name else f" in {demangle_short(root)}"
+            if root.startswith("*"):
+                return "indirect call"
+            if root not in self.report.outside_loops:
+                return "not in this kernel" if root == name else f"{demangle_short(root)} is not in this kernel"
+            loops = [loop for loop in self.report.loops if loop.function == root]
+            if any(loop.effective_iters() is None for loop in loops):
+                return f"runtime trip count{where}"
+            callees = [*self.report.outside_loops[root][1], *(callee for loop in loops for callee in loop.callees)]
+            callee = next((callee for callee in callees if self.function(callee) is None), None)
+            if callee is None or callee in seen:
+                return f"recursion{where}" if callee is not None else f"unknown{where}"
+            root = callee
+            seen.add(root)
+        return ""
+
     def call(self, name: str) -> Cycles | None:
         span = self.function(name)
         return None if span is None else span.cycles()

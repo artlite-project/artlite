@@ -18,28 +18,37 @@ from .. import aie2p_isa
 SLOTS = tuple(aie2p_isa.SLOT_MNEMONICS)  # lda ldb st vec mv alu lng
 _SLOT_OF = {mnemonic: slot for slot, text in aie2p_isa.SLOT_MNEMONICS.items() for mnemonic in text.split()}
 PORTS = tuple(aie2p_isa.PORT_UNITS)
-_PORTS_OF: dict[str, list[tuple[str, int]]] = {}  # mnemonic -> [(port, cycles)]
+_PORTS_OF: dict[str, list[tuple[str, int]]] = {}  # mnemonic (or mnemonic/slot) -> [(port, cycles)]
 for _port, _text in aie2p_isa.PORT_MNEMONICS.items():
     for _word in _text.split():
         _mnemonic, _, _cycles = _word.partition("*")
         _PORTS_OF.setdefault(_mnemonic, []).append((_port, int(_cycles or 1)))
-# (mnemonics whose ports follow their first operand's register kind: vst of a vector register reads QEY_RS, of an
-# accumulator not)
-_PORT_KINDS = {mnemonic: {kind: list(busy.items()) for kind, busy in by.items()}
-               for mnemonic, by in aie2p_isa.PORT_KINDS.items()}
-_REGISTER_KIND = re.compile(r"(bm|cm|dm|ex|ey|wl|wh|x|y)[lh]{0,2}\d")
-_KIND = {"bm": "BM", "cm": "CM", "dm": "DM", "ex": "EX", "ey": "EY", "wl": "W", "wh": "W", "x": "X", "y": "Y"}
+# the ports an operand's register kind adds: mnemonic (or mnemonic/slot) -> [(port, operand index, kinds)]
+_PORTS_BY_OPERAND: dict[str, list[tuple[str, int, frozenset[str]]]] = {}
+for _port, _index, _kinds, _text in aie2p_isa.PORT_OPERANDS:
+    for _mnemonic in _text.split():
+        _PORTS_BY_OPERAND.setdefault(_mnemonic, []).append((_port, _index, frozenset(_kinds.split())))
+
+
+def _operand_kind(operand: str) -> str:
+    """An operand's register kind: the letters of its name (``bmll3``: bmll, the pair ``r1:r0``: r), else its text
+    (``scd[r31++]``, ``#4``)."""
+    text = operand.replace(" ", "")
+    register = re.fullmatch(r"([a-z]+)\d*(?::\w+)?", text)
+    return register.group(1) if register else text
 
 
 def ports_of(instruction: str) -> list[tuple[str, int]]:
     """The shared ports (and cycles) of an assembly instruction."""
     mnemonic, *rest = instruction.split(None, 1)
-    by = _PORT_KINDS.get(mnemonic)
-    if by is not None and rest:
-        found = _REGISTER_KIND.match(rest[0].strip())
-        if found and _KIND[found.group(1)] in by:
-            return by[_KIND[found.group(1)]]
-    return _PORTS_OF.get(mnemonic, [])
+    if mnemonic in aie2p_isa.SHARED_MNEMONICS:
+        mnemonic = f"{mnemonic}/{slot_of(instruction)}"
+    ports = _PORTS_OF.get(mnemonic, [])
+    by_operand = _PORTS_BY_OPERAND.get(mnemonic)
+    if by_operand is None or not rest:
+        return ports
+    kinds = [_operand_kind(operand) for operand in re.split(r",(?![^\[]*\])", rest[0])]
+    return ports + [(port, 1) for port, index, of in by_operand if index < len(kinds) and kinds[index] in of]
 
 
 def slot_of(instruction: str) -> str | None:
@@ -72,6 +81,7 @@ class SlotCounts:
     ops: dict[str, Counter[str]]  # slot -> mnemonic -> count ("?": unknown mnemonics)
     bundles: int = 0
     port_ops: dict[str, Counter[str]] = field(default_factory=dict)  # port -> mnemonic -> cycles
+    longest: int = 0  # the most cycles one op holds a port
 
     def count(self, slot: str) -> int:
         if slot in PORTS:
@@ -89,6 +99,12 @@ class SlotCounts:
     def bound(self) -> int:
         """The resource bound of the II: the busiest slot or port."""
         return max(self.pressure.values(), default=0)
+
+    @property
+    def search_start(self) -> int:
+        """The first II the post-RA pipeliner tries (its ResMII: the busiest slot, or an op that holds a port longer);
+        it does not count the ports."""
+        return max([count for name, count in self.pressure.items() if name in SLOTS] + [self.longest])
 
     @property
     def binding(self) -> list[str]:
@@ -119,4 +135,5 @@ def count_slots(bundles: Sequence[Sequence[str]]) -> SlotCounts:
                 counts.ops.setdefault(slot, Counter())[mnemonic] += 1
                 for port, cycles in ports_of(instruction):
                     counts.port_ops.setdefault(port, Counter())[mnemonic] += cycles
+                    counts.longest = max(counts.longest, cycles)
     return counts

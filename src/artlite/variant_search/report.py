@@ -4,8 +4,9 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
-from ..measure_ii import SLOTS, Cycles, KernelReport, LoopReport, SlotCounts, call_cycles, count_slots, loop_cycles
+from ..measure_ii import SLOTS, Cycles, KernelReport, LoopReport, SlotCounts, call_cycles, loop_cycles
 from ..measure_ii.demangle import demangle_short
+from ..measure_ii.diagnosis import unpipelined_reason
 from ..measure_ii.report import loop_where
 from .npu import COUNTERS
 from .patch import POST
@@ -44,10 +45,10 @@ def _pragma_name(pragma: str | None) -> str:
     return "+".join(names) or "none"
 
 
-def _loop_row(result: VariantResult, loop: LoopReport) -> tuple[list[str], SlotCounts]:
+def _loop_row(result: VariantResult, loop: LoopReport) -> list[str]:
     report = result.report
     assert report is not None
-    slots = count_slots(loop.asm_body)
+    slots = loop.slots
     binding = set(slots.binding)
     sched = loop.sched if loop.num_blocks == 1 else f"none/{loop.num_blocks}bb"
     if loop.hw_iters is not None:
@@ -72,7 +73,7 @@ def _loop_row(result: VariantResult, loop: LoopReport) -> tuple[list[str], SlotC
         *[f"{slots.count(slot)}{'*' if slot in binding else ''}" for slot in SLOTS],
         _port_text(slots, binding),
         f"{slots.bound} {'/'.join(sorted(binding))}" if binding else "-",
-    ], slots
+    ]
 
 
 def _port_text(slots: SlotCounts, binding: set[str]) -> str:
@@ -144,8 +145,9 @@ def _row_name(item: VariantResult) -> str:
     return item.variant.name + (f" (= {item.same_as})" if item.same_as else "")
 
 
-def _loop_notes(item: VariantResult, loop: LoopReport, slots: SlotCounts) -> list[str]:
+def _loop_notes(item: VariantResult, loop: LoopReport) -> list[str]:
     """Detail lines of a variant's loop: the binding slot's ops, the post-pipeliner trace, calls."""
+    slots = loop.slots
     notes = [f"{slot} {slots.pressure[slot]}: {slots.describe(slot)}" for slot in slots.binding]
     if slots.ops.get("?"):
         notes.append(f"unknown mnemonics: {', '.join(slots.ops['?'])}")
@@ -155,13 +157,13 @@ def _loop_notes(item: VariantResult, loop: LoopReport, slots: SlotCounts) -> lis
         notes += [f"post-pipeliner (debug llvm-aie): {described[0]}", *described[1:]]
         if trace.final is not None and loop.sched == "none":
             notes.append(f"  ⚠ the debug build pipelines it at II {trace.final.ii}: it differs from the wheel")
-    elif item.trace_error and loop.sched == "none" and loop.num_blocks == 1:
-        notes.append(f"post-pipeliner: {item.trace_error}")
-    elif loop.sched == "none" and loop.num_blocks > 1:
-        reasons = "; ".join(loop.prereject_reasons) or "branches"
-        notes.append(f"{loop.num_blocks} blocks: never pipelined ({reasons})")
-    if loop.loop_calls:
-        notes.append(f"calls per iteration: {', '.join(loop.loop_calls)}")
+    elif loop.sched == "none" and loop.num_blocks == 1:
+        notes.append(f"not pipelined: {unpipelined_reason(loop) or 'calls'}"
+                     + (f"; no trace: {item.trace_error}" if item.trace_error else ""))
+    elif loop.sched == "none":
+        notes.append(f"{loop.num_blocks} blocks: never pipelined")
+    if loop.callees:
+        notes.append(f"calls per iteration: {', '.join(map(demangle_short, loop.callees))}")
     return notes
 
 
@@ -170,7 +172,7 @@ def _print_loop_table(
 ) -> None:
     entries = [(item, report, loops[index]) for item, report, loops in loops_of if index < len(loops)]
     item0, _, first = entries[0]
-    where = loop_where(entries[0][1], first) if first.kernel_line or first.source_ref else ""
+    where = loop_where(first) if first.source_ref else ""
     print(
         f"\n{demangle_short(symbol)} loop {index + 1}/{count}: {first.block}{where}, depth {first.depth} "
         f"(in {item0.variant.name}); ranked by cycles per entry"
@@ -180,10 +182,9 @@ def _print_loop_table(
               "res bound"]
     rows, details = [], []
     for item, _, loop in entries:
-        row, slots = _loop_row(item, loop)
-        rows.append(row)
+        rows.append(_loop_row(item, loop))
         if item.same_as is None:
-            details.append((item.variant.name, _loop_notes(item, loop, slots)))
+            details.append((item.variant.name, _loop_notes(item, loop)))
     for line in _table(header, rows):
         print(line)
     for name, notes in details:

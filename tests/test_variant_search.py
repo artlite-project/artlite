@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from artlite import aie2p_isa, gen_isa_tables
-from artlite.measure_ii import SLOTS, count_slots, slot_of
+from artlite.measure_ii import SLOTS, count_slots, ports_of, slot_of
 from artlite.operators.toolchain import clangpp
 from artlite.variant_search import search
 from artlite.variant_search.cli import cli_variants, parse_operator
@@ -130,7 +130,7 @@ def test_count_slots() -> None:
     assert slots.pressure["mv"] == 4 and slots.pressure["alu"] == 1
     assert slots.bound == 4 and slots.binding == ["mv"]
     assert slots.describe("mv") == "mov 1, vband 1, vshuffle 1, movxm 1"
-    assert slots.count("rm") == 1 and slots.count("qwb") == 1 and slots.count("qwa") == 1 and slots.count("ada") == 1
+    assert slots.count("rm") == 2 and slots.count("qwb") == 1 and slots.count("qwa") == 1 and slots.count("ada") == 1
 
 
 def test_count_ports() -> None:
@@ -155,6 +155,16 @@ def test_ports_by_register_kind() -> None:
     slots = count_slots(body)
     assert slots.describe("qrs") == "vldb.4x16.lo 1, vst 1, vunpack 1"
     assert slots.count("qwa") == 1 and slots.count("ada") == 2  # (vlda of x: QEY_WA, of an accumulator: DM_WM)
+    # each operand's registers decide: a scalar register, a pair, a pointer, a vector or an accumulator
+    ports = {
+        "st\tr1, [p0], #4": {}, "vst\tx1, [p0], #64": {"qrs": 1}, "lda\tr1, [p0], #4": {"ada": 1},
+        "movxm\tp0, #4": {}, "movxm\tr0, #4": {"wm": 1}, "mov\tr1, p0": {"wm": 1}, "mov\tp0, r1": {"rm": 1},
+        "mov\tr1:r0, cntr": {"wm": 1}, "vmov\tx1, x2": {}, "vmov\tbmll0, bmll1": {"dwm": 1, "drm": 1},
+        "vshuffle\tx0, x1, x2, r0": {"rm": 1}, "vshuffle\tbmll0, x1, x2, r0": {"rm": 1, "dwm": 1},
+        "add.nc\tlc, r1, #-1": {"rm": 1}, "add.nc\tr2, r1, #-1": {"rm": 1, "wm": 1},
+        "st.s8\tr1, [p0], #1": {"ada": 1, "pws": 7},  # (a read-modify-write of its word)
+    }
+    assert {text: dict(ports_of(text)) for text in ports} == ports
 
 
 def test_lock_port() -> None:

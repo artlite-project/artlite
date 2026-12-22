@@ -1,33 +1,18 @@
-"""The two compiles of a kernel (clean, and with optimization remarks) and the compiler's stderr."""
+"""The compile of a kernel with the compiler's remarks, its assembly as a plain compile writes it, and its stderr."""
 
 import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
-_REMARK_PASSES = (
-    "pipeliner|postpipeliner|aie-hardware-loops|aie-asm-printer|"
-    "aie-multi-slot-pseudo|asm-printer|regalloc|prologepilog|loop-vectorize"
-)
+_REMARK_PASSES = "pipeliner|postpipeliner|aie-hardware-loops|aie-asm-printer|aie-multi-slot-pseudo|prologepilog"
 
 
 @dataclass
-class _Compilation:
-    clean_command: list[str]
-    annotated_command: list[str] | None
-    clean_stderr: str
-    clean_returncode: int
-    annotated_stderr: str = ""
-    annotated_returncode: int = 0
-
-    @property
-    def stderr(self) -> str:
-        return self.clean_stderr + self.annotated_stderr
-
-    @property
-    def returncode(self) -> int:
-        return self.clean_returncode or self.annotated_returncode
+class Compilation:
+    command: list[str]
+    stderr: str
+    returncode: int
 
 
 # the compiler's branch probabilities, per edge of the CFG, in the assembly: the basic-block address map (its
@@ -56,36 +41,40 @@ def _run_compiler(command: list[str]) -> tuple[str, str, int]:
     return result.stdout or "", result.stderr or "", result.returncode
 
 
-def compile_kernel(
-    source: Path,
-    *,
-    clang_cmd: list[str],
-    yaml_path: Path,
-) -> _Compilation:
-    clean_path = source.with_suffix(source.suffix + ".s")
+# what the remarks add to the assembly: sections of debug information and of the address map, with their labels
+_EXTRA_SECTION = re.compile(r"\.section\s+\.(?:debug|llvm_bb_addr_map)")
+_SECTION = re.compile(r"\.(?:section|text|data|bss)\b")
+_EXTRA_LINE = re.compile(r"(?:\.(?:file\s+\d|loc\s|cfi_sections)|\.L(?:tmp|BB_END|debug|func_begin)\w*:)")
+
+
+def plain_assembly(annotated: str) -> str:
+    """The assembly of the remarks compile without its line tables, debug information and address map: the text a
+    compile without remarks writes."""
+    out, section, extra = [], "", False  # (section: of the last line kept)
+    for line in annotated.splitlines(keepends=True):
+        text = line.lstrip()
+        if _SECTION.match(text):
+            back = extra and text == section  # (to the code after an extra section)
+            extra = _EXTRA_SECTION.match(text) is not None
+            if back:
+                continue
+            section = section if extra else text
+        if not extra and not _EXTRA_LINE.match(text):
+            out.append(line)
+    return "".join(out)
+
+
+def compile_kernel(source: Path, *, clang_cmd: list[str], yaml_path: Path) -> Compilation:
+    """Compile a kernel to its assembly with the optimization record (yaml_path): ``<source>.annotated.s`` with the
+    source lines and the branch probabilities, ``<source>.s`` for reading. The remarks change no instruction."""
+    plain_path = source.with_suffix(source.suffix + ".s")
     annotated_path = source.with_suffix(source.suffix + ".annotated.s")
-    for path in (clean_path, annotated_path, yaml_path):
+    for path in (plain_path, annotated_path, yaml_path):
         path.unlink(missing_ok=True)
-
-    clean_command = [*clang_cmd, "-S", str(source), "-o", str(clean_path)]
-    _, clean_stderr, clean_returncode = _run_compiler(clean_command)
-    compilation = _Compilation(
-        clean_command=clean_command,
-        annotated_command=None,
-        clean_stderr=clean_stderr,
-        clean_returncode=clean_returncode,
-    )
-    if clean_returncode:
-        return compilation
-
-    annotated_command = [
+    command = [
         *clang_cmd,
         "-S",
         str(source),
-        "-Wpass-failed",
-        "-Rpass=pipeliner|postpipeliner",
-        "-Rpass-missed=pipeliner|postpipeliner|aie-multi-slot-pseudo",
-        "-Rpass-analysis=pipeliner|aie-hardware-loops|aie-asm-printer",
         "-fsave-optimization-record=yaml",
         f"-foptimization-record-file={yaml_path}",
         f"-foptimization-record-passes={_REMARK_PASSES}",
@@ -93,35 +82,19 @@ def compile_kernel(
         "-o",
         str(annotated_path),
     ]
-    _, annotated_stderr, annotated_returncode = _run_compiler(annotated_command)
-    compilation.annotated_command = annotated_command
-    compilation.annotated_stderr = annotated_stderr
-    compilation.annotated_returncode = annotated_returncode
-    return compilation
+    _, stderr, returncode = _run_compiler(command)
+    if not returncode:
+        plain_path.write_text(plain_assembly(annotated_path.read_text(errors="replace")))
+    return Compilation(command, stderr, returncode)
 
 
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
-def parse_stderr(stderr: str) -> dict[str, Any]:
-    """Parse compiler warnings and remark diagnostics not represented in YAML."""
-    clean = _ANSI_ESCAPE.sub("", stderr)
-    lines = [line.strip() for line in clean.splitlines() if line.strip()]
-    warnings = [line for line in lines if re.search(r"\bwarning:", line)]
-    diagnostics = [
-        line for line in lines if re.search(r"\b(?:remark|warning|error):", line)
-    ]
-    pass_failed_warnings = [
-        line
-        for line in warnings
-        if "pass-failed" in line or "transformation might be disabled" in line
-    ]
-    return {
-        "missing_bank_annotations": len(re.findall(r"No memory bank assigned", clean)),
-        "warnings": warnings,
-        "pass_failed_warnings": pass_failed_warnings,
-        "diagnostics": diagnostics,
-    }
+def diagnostics(stderr: str) -> list[str]:
+    """The compiler's warnings and errors, one line each."""
+    lines = [line.strip() for line in _ANSI_ESCAPE.sub("", stderr).splitlines()]
+    return [line for line in lines if re.search(r"\b(?:warning|error):|timed out after", line)]
 
 
 def resolve_clang_cmd(clang_cmd: list[str] | None) -> list[str]:

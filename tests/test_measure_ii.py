@@ -3,6 +3,7 @@
 import contextlib
 import io
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -10,11 +11,21 @@ import yaml
 
 from artlite.cxx_scan import loop_statements, tokenize
 from artlite.measure_ii import Cycles, KernelReport, LoopReport, SourceLoop, call_cycles, loop_cycles, measure
-from artlite.measure_ii.asm import asm_loops, inlining_chain, parse_assembly, successors, zol_iterations
+from artlite.measure_ii.asm import (
+    asm_loops,
+    inlining_chain,
+    parse_assembly,
+    pipeliner_order,
+    successors,
+    zol_iterations,
+)
+from artlite.measure_ii.compilation import resolve_clang_cmd
 from artlite.measure_ii.costs import CostModel
 from artlite.measure_ii.demangle import demangle_short, function_name
-from artlite.measure_ii.remarks import LLVMLoader, parse_yaml_remarks
-from artlite.measure_ii.statements import read_statements
+from artlite.measure_ii.diagnosis import ranked_slack, schedule_notes, unpipelined_reason
+from artlite.measure_ii.match import _match_source_loops
+from artlite.measure_ii.remarks import LLVMLoader, read_remarks
+from artlite.measure_ii.statements import Sources, enclosing_statement, read_statements
 from artlite.measure_ii.trips import parse_source_trip, template_arguments
 
 KERNEL = """#include "operators.h"
@@ -171,6 +182,28 @@ __attribute__((noinline)) void pick(const float *__restrict x, float *__restrict
     sink(y);
 }
 
+// a loop of run-time length: with a minimum trip count its stages overlap
+template <int MIN>
+__attribute__((noinline)) void length(const float *__restrict x, float *__restrict y, int n)
+{
+    if constexpr (MIN > 1) {
+        AIE_LOOP_MIN_ITERATION_COUNT(4)
+        for (int i = 0; i < n; i++)  // loop hint
+            aie::store_v(y + 16 * i, aie::add(aie::load_v<16>(x + 16 * i), aie::load_v<16>(y + 16 * i)));
+    } else {
+        for (int i = 0; i < n; i++)  // loop no hint
+            aie::store_v(y + 16 * i, aie::add(aie::load_v<16>(x + 16 * i), aie::load_v<16>(y + 16 * i)));
+    }
+}
+
+// a call through a pointer
+__attribute__((noinline)) void through(void (*f)(int), int n)
+{
+    AIE_LOOP_NO_UNROLL
+    for (int i = 0; i < n; i++)  // loop through
+        f(i);
+}
+
 }  // namespace
 
 extern "C" {
@@ -180,7 +213,8 @@ void straight(float *__restrict y)
     aie::store_v(y, aie::zeros<float, 16>());
 }
 
-void entry(const float *__restrict x, float *__restrict y, const int *__restrict m, int n, int32_t *__restrict ws)
+void entry(const float *__restrict x, float *__restrict y, const int *__restrict m, int n, int32_t *__restrict ws,
+           void (*f)(int))
 {
     scale<4>(x, y);
     scale<8>(x, y);
@@ -193,6 +227,9 @@ void entry(const float *__restrict x, float *__restrict y, const int *__restrict
     two(x, y, y + 256);
     rare(m, x, y);
     pick(x, y, n);
+    length<1>(x, y, n);
+    length<4>(x, y, n);
+    through(f, n);
     AIE_LOOP_NO_UNROLL
     for (int k = 0; k < 32; k += 2)  // loop k
         aie::store_v(y + 16 * k, aie::load_v<16>(x + 16 * k));
@@ -237,12 +274,12 @@ def _printed_loop(printed: str, head: str) -> list[str]:
 def test_function_names(measured: tuple[KernelReport, str]) -> None:
     """Anonymous-namespace functions are demangled; template arguments tell instantiations apart."""
     _, printed = measured
-    lines = printed.splitlines()
-    headers = {line.split(", stack")[0].strip(): index for index, line in enumerate(lines) if ", stack" in line}
-    assert set(headers) == {"sink", "scale<4>", "scale<8>", "masked", "until", "inv", "tiles<6>", "caller", "init",
-                            "two", "rare", "pick", "entry", "straight"}, headers
-    for name in ("sink", "straight"):
-        assert lines[headers[name] + 1] == "    (no loops; straight-line code)"
+    headers = {line.split(", stack")[0].strip() for line in printed.splitlines() if ", stack" in line}
+    assert headers == {"scale<4>", "scale<8>", "masked", "until", "inv", "tiles<6>", "caller", "init",
+                       "two", "rare", "length<1>", "length<4>", "through", "entry"}, headers
+    paragraph = printed[printed.index("  No loops: ") :].split("\n\n")[0]
+    names = re.findall(r"([\w<>]+) (?:\d+ cy|<= )", paragraph)
+    assert set(names) == {"sink", "pick", "straight"}, paragraph
 
 
 def test_nested_loops(measured: tuple[KernelReport, str]) -> None:
@@ -268,9 +305,9 @@ def test_multi_block_loop(measured: tuple[KernelReport, str]) -> None:
     (loop,) = _loops(report, "masked")
     assert loop.kernel_line == _line("loop i")
     assert loop.num_blocks > 1 and loop.sched == "none" and loop.zol is False and loop.branches
-    assert loop.loop_calls == ["sink"]
+    assert [demangle_short(callee) for callee in loop.callees] == ["sink"]
     lines = _printed_loop(printed, f"@kernel.cc:{_line('loop i')}:")
-    assert re.fullmatch(r"⚠ calls per iteration \(not in the bundle count\): sink \(\d+ cy\)", lines[-1]), lines
+    assert re.fullmatch(r"calls: sink \(\d+ cy\)", lines[-1]), lines
 
 
 def test_early_exit_and_calls(measured: tuple[KernelReport, str]) -> None:
@@ -278,9 +315,9 @@ def test_early_exit_and_calls(measured: tuple[KernelReport, str]) -> None:
     report, printed = measured
     (loop,) = _loops(report, "until")
     assert loop.kernel_line == _line("loop u") and loop.early_exit and loop.source_trip == 6
-    _, cost, calls = _printed_loop(printed, f"@kernel.cc:{_line('loop u')}:")
-    assert cost.startswith("cost <= 6*(") and "with calls" in cost and "may exit early" in cost, cost
-    assert calls.startswith("⚠ calls per iteration") and "sink (" in calls
+    head, cost, calls = _printed_loop(printed, f"@kernel.cc:{_line('loop u')}:")
+    assert head.endswith("trip <= 6") and cost.startswith("cost <= 6*(") and "without its calls" not in cost, (head, cost)
+    assert calls.startswith("calls: sink (")
 
 
 def test_merged_location(measured: tuple[KernelReport, str]) -> None:
@@ -290,20 +327,21 @@ def test_merged_location(measured: tuple[KernelReport, str]) -> None:
     outer, inner = loops[_line("loop sg")], loops[_line("loop j")]
     assert outer.source_trip == 4 and inner.source_trip == 8
     assert inner.parent == outer.header and outer.num_blocks > inner.num_blocks > 1
-    assert "unattributed" not in printed and "@?" not in printed
+    assert "matches no loop" not in printed and "@?" not in printed
 
 
 def test_plain_loop(measured: tuple[KernelReport, str]) -> None:
     """A loop of the entry function; a one-block loop's resource bound (the busiest slot or shared port) is
-    printed under its cost."""
+    printed beside its II, the slots with its cost."""
     report, printed = measured
     (loop,) = _loops(report, "entry")
     assert loop.kernel_line == _line("loop k") and loop.trip_count == 16
     assert f"@kernel.cc:{_line('loop k')}: " in printed
     assert not report.unattributed_loops and "@?" not in printed
     assert all(loop.kernel_line is not None or loop.call_site for loop in report.loops)
-    lines = _printed_loop(printed, f"@kernel.cc:{_line('loop k')}: ")
-    assert re.fullmatch(r"res bound \d+ \(\w+: .+\); slots .+", lines[2]), lines
+    head, cost, *_ = _printed_loop(printed, f"@kernel.cc:{_line('loop k')}: ")
+    assert re.search(rf": \S+ II={loop.ii} NS={loop.ns}, bound {loop.slots.bound} \(.+\), trip 16", head), head
+    assert re.search(rf" = \d+ cy; {loop.body_bytes} B; slots \w+ \d+, ", cost), cost
 
 
 def test_inlined_header_loops(measured: tuple[KernelReport, str]) -> None:
@@ -328,14 +366,14 @@ def test_shared_block(measured: tuple[KernelReport, str]) -> None:
     assert first.sched != "none" and second.sched != "none"
     assert second.prologue_block == first.epilogue_block and second.prologue_bundles == first.epilogue_bundles
     assert second.prologue_of == f"{first.block} @kernel.cc:{_line('loop first')}"
-    assert first.epilogue_of == f"{second.block} @kernel.cc:{_line('loop second')}"
     assert second.prologue_cycles == 0 and first.prologue_cycles == first.prologue_bundles
     iters = second.effective_iters()
     assert iters is not None and second.ii is not None
     cycles = iters * second.ii + (second.epilogue_bundles or 0)
     assert loop_cycles(report, second) == Cycles(cycles, False, cycles, cycles)
     lines = _printed_loop(printed, f"@kernel.cc:{_line('loop second')}: ")
-    assert lines[1].startswith(f"cost ({second.prologue_bundles}) + ") and "prologue shared: counted in" in lines[1]
+    assert lines[1].startswith(f"cost ({second.prologue_bundles}) + ")
+    assert f"[({second.prologue_bundles}): the epilogue of {second.prologue_of}]" in lines[1]
 
 
 def test_paths(measured: tuple[KernelReport, str]) -> None:
@@ -354,23 +392,21 @@ def test_paths(measured: tuple[KernelReport, str]) -> None:
     assert cycles is not None and not cycles.bound and cycles.likely
     assert cycles.value == cycles.min and cycles.max is not None
     assert cycles.max - cycles.value >= 8 * scale8.value  # (the rare call, every iteration)
-    cost, paths, *_ = _printed_loop(printed, f"@kernel.cc:{_line('loop rare')}:")[1:]
-    assert cost.startswith("cost 8*(") and cost.endswith("cy [iters from src; with calls; likely path]"), cost
-    assert paths == (f"paths: shortest 8*{cycles.min // 8} = {cycles.min} cy, "
-                     f"longest 8*{cycles.max // 8} = {cycles.max} cy")
+    cost = _printed_loop(printed, f"@kernel.cc:{_line('loop rare')}:")[1]
+    assert cost.startswith("cost 8*(") and cost.endswith(f" = {cycles.value} cy [likely path; {cycles.min}..{cycles.max} cy]")
 
     cycles = loop_cycles(report, often)
     assert cycles is not None and cycles.bound and not cycles.likely and cycles.min is not None
     assert abs(cycles.value - cycles.min - 8 * (scale8.value - scale4.value)) < 8 * 16  # (and the sides' bundles)
     assert cycles.value < 8 * (often.body_bundles + scale4.value + scale8.value)  # (every block, both calls)
     cost = _printed_loop(printed, f"@kernel.cc:{_line('loop often')}:")[1]
-    assert cost.startswith("cost <= 8*(") and cost.endswith("[iters from src; with calls; longest path]"), cost
+    assert cost.startswith("cost <= 8*(") and cost.endswith(f"[longest path; shortest {cycles.min} cy]"), cost
 
     pick = call_cycles(report, "pick")
     assert pick == call_cycles(report, "_ZN12_GLOBAL__N_14pickEPKfPfi") and pick is not None
     assert not pick.bound and pick.likely and pick.max is not None and pick.max - pick.value >= scale8.value
     assert call_cycles(report, "scale<8>") == scale8 and call_cycles(report, "scale") is None
-    assert "pick, stack" in printed and f", call {pick.value} cy likely (paths {pick.min}..{pick.max})" in printed
+    assert f"pick {pick.value} cy likely (paths {pick.min}..{pick.max}) / " in " ".join(printed.split())
 
 
 def _instructions(path: Path) -> list[str]:
@@ -385,13 +421,56 @@ def _instructions(path: Path) -> list[str]:
     return out
 
 
-def test_address_map_same_code(measured: tuple[KernelReport, str]) -> None:
-    """The remarks compile's basic-block address map (the branch probabilities) is metadata: its instructions are the
-    clean compile's."""
+def test_same_code(measured: tuple[KernelReport, str], tmp_path: Path) -> None:
+    """The remarks, line tables and address map change no instruction: the measured assembly and the one written for
+    reading have a plain compile's."""
     report, _ = measured
     assert report.clean_assembly is not None and report.annotated_assembly is not None
     assert ".llvm_bb_addr_map" in report.annotated_assembly.read_text()
-    assert _instructions(report.clean_assembly) == _instructions(report.annotated_assembly)
+    text = report.clean_assembly.read_text()
+    assert not re.search(r"\.llvm_bb_addr_map|\.debug_|\.loc\s|\.Ltmp", text)
+    plain = tmp_path / "plain.s"
+    subprocess.run([*resolve_clang_cmd(None), "-S", str(report.source), "-o", str(plain)], check=True)
+    assert _instructions(plain) == _instructions(report.clean_assembly) == _instructions(report.annotated_assembly)
+
+
+def test_minimum_trip_count(measured: tuple[KernelReport, str]) -> None:
+    """A loop of run-time length has no overlapping stages without a minimum trip count, and the report says so."""
+    report, printed = measured
+    (without,), (hint,) = _loops(report, "length<1>"), _loops(report, "length<4>")
+    assert without.zol and hint.zol and without.trip_count is None and hint.trip_count is None
+    assert not without.min_count and hint.min_count
+    assert hint.sched != "none" and hint.ns > 1 and (without.sched == "none" or without.ns == 1)
+    text = "no minimum trip count known (AIE_LOOP_MIN_ITERATION_COUNT)"
+    assert any(text in line for line in _printed_loop(printed, f"@kernel.cc:{_line('loop no hint')}: "))
+    assert not any(text in line for line in _printed_loop(printed, f"@kernel.cc:{_line('loop hint')}: "))
+
+
+def test_indirect_call(measured: tuple[KernelReport, str]) -> None:
+    """A call through a pointer register names no function: its cost is unknown, and so is its caller's."""
+    report, printed = measured
+    (loop,) = _loops(report, "through")
+    assert len(loop.callees) == 1 and re.fullmatch(r"\*p\d", loop.callees[0]), loop.callees
+    lines = _printed_loop(printed, f"@kernel.cc:{_line('loop through')}: ")
+    assert f"calls: {loop.callees[0]} (indirect call)" in lines and "[without its calls]" in lines[1], lines
+
+
+def test_slack_ranking(measured: tuple[KernelReport, str]) -> None:
+    """The loops above their resource bound, by the cycles it costs in one call of their function: the trip counts of
+    the loop and of the loops around it, an unknown one taken as the report's trip_count."""
+    report, printed = measured
+    ranked = ranked_slack(report)
+    assert [slack.cycles for slack in ranked] == sorted((slack.cycles for slack in ranked), reverse=True)
+    by_loop = {id(slack.loop): slack for slack in ranked}
+    for loop in _loops(report, "scale<8>"):
+        if loop.num_blocks == 1 and loop.slack:
+            slack = by_loop[id(loop)]
+            assert (slack.entries, slack.assumed) == (2, False)
+            assert slack.cycles == 2 * loop.slack * (loop.effective_iters() or 0)
+    for loop in _loops(report, "length<1>"):
+        assert loop.slack and by_loop[id(loop)].assumed
+        assert by_loop[id(loop)].cycles == loop.slack * report.trip_count
+    assert "Cycles above the resource bound" in printed
 
 
 def test_schedules_on_headers(measured: tuple[KernelReport, str]) -> None:
@@ -402,12 +481,6 @@ def test_schedules_on_headers(measured: tuple[KernelReport, str]) -> None:
     placed = sorted((loop.function, loop.block, (loop.ii, loop.ns)) for loop in report.loops
                     if loop.sched_block is not None)
     assert scheduled and placed == scheduled
-
-
-def test_hardware_loop_ids(measured: tuple[KernelReport, str]) -> None:
-    """Nested hardware-loop IDs stay strings (YAML 1.1 reads 0_0 as the integer 0)."""
-    report, _ = measured
-    assert "0_0" in {hw.loop_id for hw in report.hardware_loops}
 
 
 def test_template_and_inlined_loops(measured: tuple[KernelReport, str]) -> None:
@@ -449,29 +522,103 @@ def test_names_and_trips_offline(tmp_path: Path) -> None:
 
 
 def test_statements_offline(tmp_path: Path) -> None:
-    """Early exits of loop statements; the loop with more blocks at a shared location is the enclosing one."""
+    """Early exits and iteration count pragmas of loop statements; an outer loop reported at the location of a loop in
+    it gets the statement around that one which its own bundles are in."""
     text = (
         "for (int i = 0; i < 5; i++) {\n    if (x) break;\n    for (int j = 0; j < 3; j++) { if (y) break; }\n}\n"
-        "for (int k = 0; k < 2; k++) { switch (k) { case 0: break; } }\n"
+        "AIE_LOOP_MIN_ITERATION_COUNT(4)\nfor (int k = 0; k < 2; k++) { switch (k) { case 0: break; } }\n"
+        "AIE_LOOP_NO_UNROLL\nfor (int k = 0; k < 2; k++) g(k);\n"
     )
-    assert {statement.line: statement.exits for statement in loop_statements(tokenize(text))} == {
-        1: True,
-        3: True,
-        5: False,
-    }
+    statements = {statement.line: statement for statement in loop_statements(tokenize(text))}
+    assert {line: statement.exits for line, statement in statements.items()} == {1: True, 3: True, 6: False, 8: False}
+    assert [line for line, statement in statements.items() if statement.min_count] == [6]
     source = tmp_path / "k.cc"
-    source.write_text("void f() {\n    for (int sg = 0; sg < 4; sg++) {\n        for (int j = 0; j < 8; j++)\n"
-                      "            g(j);\n    }\n}\n")
-    inner = SourceLoop(function="f", path="k.cc", line=3, column=9, num_blocks=4)
-    outer = SourceLoop(function="f", path="k.cc", line=3, column=9, num_blocks=9)
-    read_statements([inner, outer], source=source)
-    assert (inner.line, inner.end_line, inner.trip) == (3, 4, 8)
-    assert (outer.line, outer.end_line, outer.trip) == (2, 5, 4)
+    source.write_text("void f() {\n    for (int s = 0; s < 2; s++)\n    for (int sg = 0; sg < 4; sg++) {\n"
+                      "        for (int j = 0; j < 8; j++)\n            g(j);\n        h(sg);\n    }\n}\n")
+    sources = Sources(source)
+    inner = SourceLoop(function="f", path="k.cc", line=4, column=9)
+    read_statements([inner], sources=sources)
+    assert (inner.line, inner.end_line, inner.trip) == (4, 5, 8)
+    found = enclosing_statement([(("k.cc", 6),), (("k.cc", 6),)], [(inner, [(("k.cc", 5),)])], sources=sources)
+    assert found is not None and (found[1].line, found[1].end_line) == (3, 7)
+    assert enclosing_statement([(("k.cc", 1),)], [(inner, [(("k.cc", 5),)])], sources=sources) is None
+
+
+NESTED = """f:                                      // @f
+// %bb.0:                               // %entry
+\tnop
+.LBB0_1:                                // %outer
+                                        // =>This Loop Header: Depth=1
+                                        //     Child Loop BB0_2 Depth 2
+                                        //     Child Loop BB0_3 Depth 2
+\tnop
+.LBB0_2:                                // %first
+                                        //   Parent Loop BB0_1 Depth=1
+                                        // =>  This Inner Loop Header: Depth=2
+\tjnz\tr0, #.LBB0_2
+.LBB0_3:                                // %second
+                                        //   Parent Loop BB0_1 Depth=1
+                                        // =>  This Inner Loop Header: Depth=2
+\tjnz\tr0, #.LBB0_3
+// %bb.4:                               // %latch
+                                        //   in Loop: Header=BB0_1 Depth=1
+\tjnz\tr0, #.LBB0_1
+.LBB0_5:                                // %last
+                                        // =>This Inner Loop Header: Depth=1
+\tjnz\tr0, #.LBB0_5
+// %bb.6:                               // %exit
+\tret\tlr
+.Lfunc_end0:
+"""
+
+
+def test_pipeliner_order_offline() -> None:
+    """The pre-RA pipeliner's remarks come in the order of LLVM's loop tree (top-level loops from the last, inner loops
+    from the first, before their outer one): the k-th remark is the k-th loop's, whatever its line. With a remark
+    missing, the alignment that keeps both orders and agrees with the blocks decides."""
+    (function,) = parse_assembly(NESTED).values()
+    loops = asm_loops(function)
+    assert pipeliner_order(function, loops) == [5, 2, 3, 1]
+
+    def remark(line: int, num_blocks: int | None = None, block: str = "") -> SourceLoop:
+        return SourceLoop(function="f", path="k.cc", line=line, num_blocks=num_blocks, search_block=block)
+
+    remarks = [remark(9), remark(3), remark(3), remark(3, num_blocks=4)]
+    assert _match_source_loops(function, loops, remarks) == dict(zip([5, 2, 3, 1], remarks))
+    remarks = [remark(9, block="last"), remark(6, block="second"), remark(2, num_blocks=4)]
+    assert _match_source_loops(function, loops, remarks) == {5: remarks[0], 3: remarks[1], 1: remarks[2]}
+
+
+def test_diagnosis_offline() -> None:
+    """Why a loop stayed unpipelined: lock instructions, no zero-overhead loop, more ops in a slot than the largest II
+    tried, else the IIs the post-RA pipeliner tried, from the busiest slot's count (not a port's) up; with the pre-RA
+    pipeliner's reasons."""
+
+    def loop(body: list[list[str]], *, zol: bool = True, reasons: tuple[str, ...] = (), iters: int | None = 8) -> LoopReport:
+        return LoopReport(asm_body=body, zol=zol, prereject_reasons=list(reasons), hw_iters=iters, ii=len(body))
+
+    stores = [["vst\t bmll0, [p1, #0]"]] * 3
+    assert unpipelined_reason(loop([["acq\t#53, r1"], *stores])) == "lock instructions"
+    assert unpipelined_reason(loop(stores, zol=False)) == "post-RA: not a zero-overhead loop"
+    assert unpipelined_reason(loop(stores * 21)) == "post-RA: slot count 63 > 60, the largest II tried"
+    assert unpipelined_reason(loop(stores * 15)) == "post-RA: no schedule at II 45..60"
+    disabled = loop(stores, reasons=("Disabled by Pragma.",))
+    assert unpipelined_reason(disabled) == "pre-RA: disabled by pragma; post-RA: no schedule at II 3..22"
+    unknown = loop(stores, reasons=("The loop structure is not supported",), iters=None)
+    text = "no minimum trip count known (AIE_LOOP_MIN_ITERATION_COUNT)"
+    assert unpipelined_reason(unknown) == f"{text}; post-RA: no schedule at II 3..22"
+    # a port above every slot raises the bound, not the first II tried
+    ports = loop([["vldb\t x1, [p0], #64", "vlda\t x0, [p1], #64"]] * 4 + [["vshuffle\tx8, x9, x2, r0"]])
+    assert ports.slots.search_start <= ports.slots.bound
+    # a pipelined loop: the pre-RA plan and the stages that could not overlap
+    planned = LoopReport(asm_body=stores * 2, sched="pre-RA", ii=6, ns=2, search_ii=4, zol=True, hw_iters=7)
+    assert schedule_notes(planned) == ["the pre-RA plan had II=4; code generation and register allocation added 2"]
+    single = LoopReport(asm_body=[*stores, ["nop"]], sched="post-RA", ii=4, ns=1, zol=True)
+    assert schedule_notes(single) == [f"no overlap (NS=1): {text}"] and single.slack == 1
 
 
 def test_spill_counts_offline(tmp_path: Path) -> None:
-    """Spill code in the assembly counts instructions (the comments of a bundle run together); the
-    register allocator counts registers, its last run is complete."""
+    """Spill code in the assembly counts instructions (the comments of a bundle run together)."""
     asm = (
         "f:                                      // @f\n"
         ".LBB0_1:                                // %for.body\n"
@@ -485,26 +632,32 @@ def test_spill_counts_offline(tmp_path: Path) -> None:
     assert (block.spills, block.spill_bytes, block.reloads, block.reload_bytes) == (2, 68, 1, 64)
     assert block.header and block.jumps == [".LBB0_1"]
 
-    def remark(tag: str, pass_name: str, name: str, line: int, args: str) -> str:
+
+def test_remarks_offline(tmp_path: Path) -> None:
+    """The pre-RA pipeliner's remarks of a loop end with a terminal one: those after it at the same location are another
+    loop's. A load without a memory bank counts for its function."""
+
+    def remark(tag: str, pass_name: str, name: str, args: str) -> str:
         return (
-            f"--- !{tag}\nPass: {pass_name}\nName: {name}\nDebugLoc: {{ File: k.cc, Line: {line}, Column: 5 }}\n"
+            f"--- !{tag}\nPass: {pass_name}\nName: {name}\nDebugLoc: {{ File: k.cc, Line: 3, Column: 5 }}\n"
             f"Function: f\nArgs:\n{args}...\n"
         )
 
     records = tmp_path / "k.cc.yaml"
     records.write_text(
-        remark("Analysis", "pipeliner", "canPipelineLoop", 3, "  - String: 'Not a single basic block: '\n"
+        remark("Analysis", "pipeliner", "canPipelineLoop", "  - String: 'Not a single basic block: '\n"
                "  - NumBlocks: '3'\n")
-        + remark("Missed", "pipeliner", "canPipelineLoop", 3, "  - String: Failed to pipeline loop\n")
-        + remark("Missed", "regalloc", "LoopSpillReloadCopies", 3, "  - NumVRCopies: '2'\n")
-        + remark("Missed", "regalloc", "SpillReloadCopies", 1, "  - NumVRCopies: '2'\n")
-        + remark("Missed", "regalloc", "LoopSpillReloadCopies", 3, "  - NumSpills: '1'\n  - NumReloads: '2'\n")
-        + remark("Missed", "regalloc", "SpillReloadCopies", 1, "  - NumSpills: '3'\n  - NumReloads: '4'\n")
+        + remark("Missed", "pipeliner", "canPipelineLoop", "  - String: Failed to pipeline loop\n")
+        + remark("Analysis", "pipeliner", "schedule", "  - String: 'Minimal Initiation Interval too large: '\n"
+                 "  - MII: '44'\n  - SwpMaxMii: '27'\n")
+        + remark("Missed", "aie-multi-slot-pseudo", "missing-memory-bank", "  - Instruction: VLDA\n")
     )
-    report = parse_yaml_remarks(records)
-    (loop,) = report.source_loops["f"]
-    assert loop.num_blocks == 3 and loop.regalloc == (1, 2)
-    assert report.regalloc_spill_notes == ["f (function @k.cc:1): the register allocator spilled 3, reloaded 4 register(s)"]
+    report = KernelReport(source=records)
+    read_remarks(report, records)
+    several, large = report.source_loops["f"]
+    assert several.num_blocks == 3 and several.reasons == ["Not a single basic block: 3"]
+    assert large.num_blocks is None and large.reasons == ["MII 44 above its limit 27"]
+    assert report.bankless_loads == {"f": 1}
 
 
 def test_inlining_chain_offline() -> None:
@@ -597,14 +750,16 @@ def test_address_map_offline() -> None:
 
 
 def test_tail_calls_offline() -> None:
-    """A tail call (an unconditional `j` to a function symbol) is a call; a jump to a local label is not."""
+    """A tail call (an unconditional `j` to a function symbol) is a call, one through a register an indirect one; a jump
+    to a local label is not."""
     asm = (
         "f:                                      // @f\n"
         "// %bb.0:                               // %entry\n"
         "\tnopa\t;\t\tjl\t#g\n"
         "\tnopa\t;\t\tj\t#_ZN12_GLOBAL__N_11hEv;\t\tnopv\t\n"
+        "\tjl\tp4\n"
         "\tj\t#.LBB0_2\n"
         ".Lfunc_end0:\n"
     )
     (block,) = parse_assembly(asm)["f"].blocks
-    assert block.calls == ["g", "_ZN12_GLOBAL__N_11hEv"]
+    assert block.calls == ["g", "_ZN12_GLOBAL__N_11hEv", "*p4"]

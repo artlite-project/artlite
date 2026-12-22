@@ -8,8 +8,9 @@ from pathlib import Path
 from .remarks import normalise_block
 
 _FUNCTION_START = re.compile(r"^([\w.$]+):.*// @(.+?)\s*$")
-# calls: `jl`, and tail calls (an unconditional `j` to a function symbol, not a local `.L` label)
-_CALL = re.compile(r"\b(?:jl\s+#?([\w.$]+)|j\s+#([A-Za-z_][\w$]*))")
+# calls: `jl` to a symbol or through a pointer register, and tail calls (an unconditional `j` to a function symbol, not
+# a local `.L` label)
+_CALL = re.compile(r"\b(?:jl\s+#([\w.$]+)|j\s+#([A-Za-z_][\w$]*)|jl\s+(p\d))")
 _ASM_FILE = re.compile(r'^\s*\.file\s+(\d+)\s+"([^"]*)"(?:\s+"([^"]*)")?')
 _ASM_LOC = re.compile(r"^\.loc\s+(\d+)\s+(\d+)(?:\s+(\d+))?")
 _ASM_FRAME = re.compile(r"(\S+?):(\d+):\d+")  # a frame of the inlining chain in a .loc's comment
@@ -45,7 +46,7 @@ class _AsmBlock:
     reloads: int = 0
     spill_bytes: int = 0
     reload_bytes: int = 0
-    calls: list[str] = field(default_factory=list)  # callee symbols
+    calls: list[str] = field(default_factory=list)  # callee symbols ("*p4": an indirect call)
     jumps: list[str] = field(default_factory=list)  # targets of its conditional jumps
     gotos: list[str] = field(default_factory=list)  # targets of its unconditional jumps to local labels
     ends: bool = False  # an unconditional jump or a return: no fall-through
@@ -210,7 +211,7 @@ def parse_assembly(text: str) -> dict[str, AsmFunction]:
             function.loop_starts.add(loop_start.group(1))
         call = _CALL.search(code)
         if call:
-            block.calls.append(call.group(1) or call.group(2))
+            block.calls.append(call.group(1) or call.group(2) or f"*{call.group(3)}")
         block.jumps.extend(_ASM_BRANCH.findall(code))
         for slot in slots:
             mnemonic, *operands = slot.split(None, 1)
@@ -345,6 +346,34 @@ def successors(function: AsmFunction, loops: dict[int, AsmLoop]) -> list[list[tu
             return [[(index_of[block_id], numerator / PROBABILITY_ONE) for block_id, numerator in succs]
                     for succs in function.map_succs]
     return [[(index, None) for index in sorted(succs)] for succs in _jump_successors(function, loops)]
+
+
+def pipeliner_order(function: AsmFunction, loops: dict[int, AsmLoop]) -> list[int]:
+    """The loops (header numbers) in the order the pre-RA pipeliner visits them, that of its remarks: inner loops before
+    their outer loop, inner loops in reverse postorder of the CFG, top-level ones in postorder (llvm::LoopInfo)."""
+    succs = [[index for index, _ in succ] for succ in successors(function, loops)]
+    rank: dict[int, int] = {}  # layout index -> its position in the CFG's postorder
+    seen, stack = {0}, [(0, iter(succs[0]))] if succs else []
+    while stack:
+        block, rest = stack[-1]
+        following = next((succ for succ in rest if succ not in seen), None)
+        if following is None:
+            rank[block] = len(rank)
+            stack.pop()
+        else:
+            seen.add(following)
+            stack.append((following, iter(succs[following])))
+    order: list[int] = []
+
+    def visit(header: int) -> None:
+        for child in sorted(loops[header].children, key=lambda child: -rank.get(loops[child].index, -1)):
+            visit(child)
+        order.append(header)
+
+    top = [header for header, loop in loops.items() if loop.parent not in loops]
+    for header in sorted(top, key=lambda header: rank.get(loops[header].index, len(rank))):
+        visit(header)
+    return order
 
 
 def _block_entries(function: AsmFunction, loops: dict[int, AsmLoop]) -> list[dict[str, int | None]]:

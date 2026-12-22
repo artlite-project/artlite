@@ -1,17 +1,56 @@
 """The loop statements of the source files the remarks name: their location, extent and trip count."""
 
 import functools
+from collections.abc import Sequence
 from pathlib import Path
 
 from ..cxx_scan import Statement, loop_statements, tokenize
 from .report import SourceLoop
 from .trips import CACHED_SOURCES, parse_source_trip
 
+Chain = tuple[tuple[str, int], ...]  # a bundle's (file, line) and its call sites, innermost first (asm.inlining_chain)
+
 
 @functools.lru_cache(maxsize=CACHED_SOURCES)
 def _statements(text: str) -> list[Statement]:
     """A source's loop statements (by its text: each function's loops are located in the same files)."""
     return loop_statements(tokenize(text))
+
+
+class Sources:
+    """The files the remarks name, as the compile command spells them, and their loop statements."""
+
+    def __init__(self, source: Path) -> None:
+        self.source = source
+        self.known: dict[str, list[Statement] | None] = {}
+
+    def statements(self, path: str) -> list[Statement] | None:
+        """The loop statements of a file; None when it cannot be read."""
+        if path not in self.known:
+            try:
+                self.known[path] = _statements(self.resolve(path).read_text(errors="replace"))
+            except OSError:
+                self.known[path] = None
+        return self.known[path]
+
+    def resolve(self, path: str) -> Path:
+        """A DebugLoc file: the measured source when it names it relatively (as the compile command did). Clang writes a
+        file under its working directory relative to it: a header of the precompiled header (shared, built from
+        whichever directory came first: ``Artlite/src/artlite/include/kernel_lib.h``) resolves against the directories
+        around the source and Artlite's headers."""
+        candidate = Path(path)
+        if candidate.is_absolute():
+            return candidate
+        if candidate.name == self.source.name:
+            return self.source
+        if not candidate.exists():
+            for base in (*self.source.resolve().parents, *_INCLUDE.parents):
+                if (base / candidate).is_file():
+                    return base / candidate
+        return candidate
+
+
+_INCLUDE = Path(__file__).resolve().parents[1] / "include"
 
 
 def _loop_statement(statements: list[Statement], line: int, column: int) -> Statement | None:
@@ -30,79 +69,46 @@ def _loop_statement(statements: list[Statement], line: int, column: int) -> Stat
     return max(around, key=lambda statement: (statement.line, statement.column), default=None)
 
 
-def _around(statements: list[Statement], loop: SourceLoop) -> Statement | None:
-    """The innermost loop statement strictly around a located source loop."""
-    if loop.end_line is None:
-        return None
-    around = [
-        statement
-        for statement in statements
-        if (statement.line, statement.column) < (loop.line, loop.column) and statement.end_line >= loop.end_line
-    ]
-    return max(around, key=lambda statement: (statement.line, statement.column), default=None)
+def locate(loop: SourceLoop, statement: Statement, *, path: str, sources: Sources) -> None:
+    """Give a source loop its statement: keyword, last line, exits and constant trip count."""
+    loop.path, loop.line, loop.column, loop.end_line = path, statement.line, statement.column, statement.end_line
+    loop.exits, loop.min_count = statement.exits, statement.min_count
+    loop.trip = parse_source_trip(sources.resolve(path), statement.line)
 
 
-def locate(loop: SourceLoop, statement: Statement) -> None:
-    loop.line, loop.column, loop.end_line, loop.exits, loop.scope = (
-        statement.line,
-        statement.column,
-        statement.end_line,
-        statement.exits,
-        statement.scope,
-    )
-
-
-def read_statements(loops: list[SourceLoop], *, source: Path) -> None:
-    """Locate each source loop's statement: keyword, last line and constant trip count.
-
-    An outer loop whose body starts with an inner loop can report the inner loop
-    statement's location (its preheader's branch has it): of the loops at one
-    statement, one with more blocks encloses the others and takes the loop
-    statement around them (copies of one loop have the same block count)."""
-    statements_by_path: dict[str, list[Statement] | None] = {}
+def read_statements(loops: list[SourceLoop], *, sources: Sources) -> None:
+    """Locate the statement at each source loop's remark location."""
     for loop in loops:
-        if loop.path not in statements_by_path:
-            try:
-                text = _source_path(loop.path, source=source).read_text(errors="replace")
-                statements_by_path[loop.path] = _statements(text)
-            except OSError:
-                statements_by_path[loop.path] = None
-        statements = statements_by_path[loop.path]
+        statements = sources.statements(loop.path)
         statement = _loop_statement(statements, loop.line, loop.column) if statements is not None else None
         if statement is not None:
-            locate(loop, statement)
-    at_statement: dict[tuple[str, int, int], list[SourceLoop]] = {}
-    for loop in loops:
-        if loop.end_line is not None:
-            at_statement.setdefault((loop.path, loop.line, loop.column), []).append(loop)
-    for (path, _, _), group in at_statement.items():
-        sizes = sorted({loop.num_blocks or 1 for loop in group})
-        for loop in group:
-            for _ in range(sizes.index(loop.num_blocks or 1)):
-                around = _around(statements_by_path[path] or [], loop)
-                if around is None:
-                    break
-                locate(loop, around)
-    for loop in loops:
-        if statements_by_path[loop.path] is not None:
-            loop.trip = parse_source_trip(_source_path(loop.path, source=source), loop.line)
+            locate(loop, statement, path=loop.path, sources=sources)
 
 
-def _source_path(path: str, *, source: Path) -> Path:
-    """A DebugLoc file: the measured source when it names it relatively (as the compile command did). Clang writes a
-    file under its working directory relative to it: a header of the precompiled header (shared, built from whichever
-    directory came first: ``Artlite/src/artlite/include/kernel_lib.h``) resolves against the directories around the
-    source and Artlite's headers."""
-    candidate = Path(path)
-    if candidate.is_absolute():
-        return candidate
-    if candidate.name == source.name:
-        return source
-    if not candidate.exists():
-        for base in (*source.resolve().parents, *_INCLUDE.parents):
-            if (base / candidate).is_file():
-                return base / candidate
-    return candidate
+def _within(statement: Statement, line: int) -> bool:
+    return statement.line <= line <= statement.end_line
 
 
-_INCLUDE = Path(__file__).resolve().parents[1] / "include"
+def enclosing_statement(own: Sequence[Chain], inner: Sequence[tuple[SourceLoop, Sequence[Chain]]], *,
+                        sources: Sources) -> tuple[str, Statement] | None:
+    """The statement (and its file, as a remark spells it) of a loop whose remark has the location of a loop inside it:
+    of the statements around all the inner loops (each its statement and its bundles' chains; an inlined one lies in it
+    by a call site), the one most of the loop's own bundles are in, the innermost of equals; None when none is."""
+    paths = {Path(path).name: path for path in (*sources.known, str(sources.source))}
+
+    def around(file: str, statement: Statement, loop: SourceLoop, chains: Sequence[Chain]) -> bool:
+        if loop.file == file and loop.end_line is not None and _within(statement, loop.line):
+            return (statement.line, statement.column) < (loop.line, loop.column)
+        sites = [frame for chain in chains for frame in chain if frame != (loop.file, loop.line)]
+        return any(name == file and _within(statement, line) for name, line in sites)
+
+    best: tuple[tuple[int, int], str, Statement] | None = None
+    for file, path in paths.items():
+        for statement in sources.statements(path) or []:
+            if not all(around(file, statement, loop, chains) for loop, chains in inner):
+                continue
+            hits = sum(any(name == file and _within(statement, line) for name, line in chain) for chain in own)
+            rank = hits, statement.line - statement.end_line
+            if hits and (best is None or rank > best[0]):
+                best = rank, path, statement
+    return None if best is None else best[1:]

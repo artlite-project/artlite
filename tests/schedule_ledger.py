@@ -84,7 +84,7 @@ import pytest
 
 from artlite import cache, parallel_compile, planning, portable
 from artlite.elf_parser import SHF_EXECINSTR, read_object
-from artlite.measure_ii import call_cycles, count_slots, measure
+from artlite.measure_ii import call_cycles, measure
 from artlite.measure_ii.demangle import demangle, demangle_short
 from artlite.measure_ii.report import KernelReport, LoopReport, tree_order
 from artlite.operators import build, kernel_source, toolchain
@@ -118,12 +118,14 @@ def section_id(label: str, detail: str) -> str:
 
 @functools.cache
 def _tool_hash() -> str:
-    """measure_ii's sources and this module's extraction (``_EXTRACTION``): a change of either measures again."""
+    """measure_ii's sources with the tables and the scanner they read, and this module's extraction (``_EXTRACTION``): a
+    change of any measures again."""
     import artlite.measure_ii as mi
 
     h = hashlib.sha256()
     pkg = os.path.dirname(mi.__file__)
-    for path in sorted(os.path.join(pkg, f) for f in os.listdir(pkg) if f.endswith(".py")):
+    beside = [os.path.join(os.path.dirname(pkg), f) for f in ("aie2p_isa.py", "cxx_scan.py")]
+    for path in [*sorted(os.path.join(pkg, f) for f in os.listdir(pkg) if f.endswith(".py")), *beside]:
         with open(path, "rb") as f:
             h.update(f.read())
     for obj in _EXTRACTION:
@@ -217,7 +219,7 @@ def extract(report: KernelReport, source: str) -> dict:
         for lp in loops:
             at = _place(secs, lp.kernel_line) if lp.kernel_line is not None else lp.source_ref or "?"
             rows.append({"at": at, "parent": index.get(lp.parent, -1) if lp.parent else -1, "sched": lp.sched,
-                         "ii": lp.ii, "ns": lp.ns, "bound": count_slots(lp.asm_body).bound if lp.num_blocks == 1 else None,
+                         "ii": lp.ii, "ns": lp.ns, "bound": lp.slots.bound if lp.num_blocks == 1 else None,
                          "iters": lp.effective_iters(), "spills": lp.loop_spills + lp.loop_reloads,
                          "bytes": lp.body_bytes})
         cycles = call_cycles(report, f)

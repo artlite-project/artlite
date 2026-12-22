@@ -1,9 +1,12 @@
 """The report's data: loops, blocks, source loops, the kernel report, and how a loop is named and ordered."""
 
+import functools
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .demangle import block_label, demangle_short
+from .slots import SlotCounts, count_slots
 
 
 @dataclass
@@ -25,7 +28,6 @@ class LoopReport:
     # the prologue block is another loop's epilogue (the block between consecutive loops): its bundles count in
     # that loop's cost, not here; the loop as printed ("for.body @kernel.cc:40")
     prologue_of: str = ""
-    epilogue_of: str = ""  # the loop whose prologue is this loop's epilogue
     body_bundles: int | None = None  # the loop's own blocks (not its inner loops'), ground truth from aie-asm-printer
     body_bytes: int | None = None
     zol: bool | None = None
@@ -33,24 +35,19 @@ class LoopReport:
     kernel_line: int | None = None  # loop-statement line in the compiled source
     source_trip: int | None = None  # trip count parsed from the source for-header
     source_ref: str = ""  # "file:line" of the loop statement (also when in a header)
-    call_site: str = ""  # an inlined helper's loop of another file: "kernel.cc:L" of the call in the measured file
-    search_ii: int | None = None  # stale pre-RA search plan, for reference
-    prereject_reasons: list[str] = field(default_factory=list)
-    search_mii_note: str | None = None  # "MII too large: X > limit" if reported
+    call_site: str = ""  # an inlined helper's loop: "kernel.cc:L" of the call in the measured file
+    min_count: bool = False  # a pragma of the statement gives its minimum iteration count
+    search_ii: int | None = None  # the pre-RA pipeliner's plan (before code generation), for reference
+    prereject_reasons: list[str] = field(default_factory=list)  # why the pre-RA pipeliner left the loop
     # spill code in the loop's own blocks, as asm instructions: a spill of a
     # 2048-bit accumulator is four 64-byte stores (regalloc counts it once)
     loop_spills: int = 0
     loop_reloads: int = 0
     spill_bytes: int = 0
     reload_bytes: int = 0
-    # the register allocator's count for the loop statement, its inner loops included
-    regalloc_spills: int | None = None
-    regalloc_reloads: int | None = None
-    # callees of `jl` (and tail calls: `j` to a function) inside the loop block (soft-float helpers such as
-    # __mulsf3/__gtsf2, division, noinline functions): each costs a call,
-    # its body and the delay slots, none of which the II/bundle count shows
-    loop_calls: list[str] = field(default_factory=list)
-    callees: list[str] = field(default_factory=list)  # their symbols
+    # the calls of one iteration of its own blocks (a symbol each, "*p4": an indirect one; tail calls and soft-float
+    # helpers such as __mulsf3 included): their cycles are not in the bundle count
+    callees: list[str] = field(default_factory=list)
     header: str = ""  # asm label of the header block (".LBBf_n"); "" when not located in the assembly
     depth: int = 1  # nesting depth in the final code
     parent: str | None = None  # header label of the enclosing loop
@@ -65,6 +62,19 @@ class LoopReport:
     @property
     def key(self) -> tuple[str, str]:
         return self.function, self.block
+
+    @functools.cached_property
+    def slots(self) -> SlotCounts:
+        """The ops of the loop's own blocks per issue slot and shared port; its ``bound`` is what the II of a one-block
+        loop cannot go below."""
+        return count_slots(self.asm_body)
+
+    @property
+    def slack(self) -> int:
+        """The cycles of an iteration above the resource bound; 0 for a loop of several blocks or with calls."""
+        if self.num_blocks > 1 or self.ii is None or self.callees:
+            return 0
+        return max(0, self.ii - self.slots.bound)
 
     @property
     def trip_count(self) -> int | None:
@@ -96,29 +106,12 @@ class LoopReport:
         """The prologue's bundles in this loop's cost: 0 when they count as another loop's epilogue."""
         return 0 if self.prologue_of else self.prologue_bundles or 0
 
-    def estimated_cycles(self) -> int | None:
-        """P + iterations*II + E if every term is known (P: prologue_cycles)."""
-        iters = self.effective_iters()
-        if iters is None or self.ii is None:
-            return None
-        return self.prologue_cycles + iters * self.ii + (self.epilogue_bundles or 0)
-
-    def cost_formula(self) -> str:
-        prologue = prologue_text(self)
-        epilogue = "-" if self.epilogue_bundles is None else str(self.epilogue_bundles)
-        iters = self.effective_iters()
-        return f"{prologue} + {'iters' if iters is None else iters}*{self.ii} + {epilogue}"
-
 
 @dataclass
 class BlockInfo:
-    bundles: int
-    bytes: int
-    regions: int = 1
-    region_bundles: list[int] = field(default_factory=list)
-    region_bytes: list[int] = field(default_factory=list)
-    region_indices: set[int] = field(default_factory=set)
-    name: str = ""  # IR name of the block
+    name: str  # IR name of the block
+    bundles: int = 0
+    bytes: int = 0
     schedule: tuple[int, int] | None = None  # a loop block of the layout: the (II, NS) the post-RA scheduler committed
 
 
@@ -134,14 +127,6 @@ class FlowBlock:
     loop: str | None  # header label of the innermost loop that holds the block; None outside loops
 
 
-@dataclass
-class HardwareLoop:
-    function: str
-    block: str
-    loop_id: str = ""
-    zero_overhead: bool | None = None
-
-
 @dataclass(eq=False)
 class SourceLoop:
     """A loop of the pre-RA pipeliner remarks, known by its statement's source location."""
@@ -151,15 +136,13 @@ class SourceLoop:
     line: int
     column: int = 0
     end_line: int | None = None  # last line of the loop statement, parsed from the source
-    scope: tuple[int, int] | None = None  # lines of the function body around the statement
+    min_count: bool = False  # a pragma in front of it gives its minimum iteration count
     exits: bool = False  # a break, return or goto in its body: the header's trip count is a maximum
     trip: int | None = None  # constant trip count of its for-header
     num_blocks: int | None = None  # rejected as "Not a single basic block: N"
     reasons: list[str] = field(default_factory=list)  # pre-RA rejection reasons
     search_ii: int | None = None  # "Schedule found with Initiation Interval"
     search_block: str = ""  # IR name of the block that schedule is for
-    mii_note: str | None = None
-    regalloc: tuple[int, int] | None = None  # (spills, reloads) of registers, inner loops included
 
     @property
     def file(self) -> str:
@@ -173,65 +156,50 @@ class SourceLoop:
 @dataclass
 class KernelReport:
     source: Path
-    cmd: str | None = None
-    commands: list[str] = field(default_factory=list)
+    cmd: str = ""  # of the compile
     returncode: int = 0
     yaml_path: Path | None = None
     clean_assembly: Path | None = None
     annotated_assembly: Path | None = None
     loops: list[LoopReport] = field(default_factory=list)
-    blocks: dict[str, BlockInfo] = field(default_factory=dict)
     layout: dict[str, list[BlockInfo]] = field(default_factory=dict)  # per function: its blocks in layout order
     functions: list[str] = field(default_factory=list)  # in assembly order
-    hardware_loops: list[HardwareLoop] = field(default_factory=list)
     source_loops: dict[str, list[SourceLoop]] = field(default_factory=dict)
     unattributed_loops: list[LoopReport] = field(default_factory=list)  # source loops no final loop matched
     # per function, its blocks outside loops: (bundles, callee symbols, has conditional branches)
     outside_loops: dict[str, tuple[int, list[str], bool]] = field(default_factory=dict)
     flow: dict[str, list[FlowBlock]] = field(default_factory=dict)  # per function, its blocks in layout order
     stack_bytes: dict[str, int] = field(default_factory=dict)
-    regalloc_spill_notes: list[str] = field(default_factory=list)
-    missing_bank_annotations: int = 0
-    missing_bank_remarks: int = 0
-    warnings: list[str] = field(default_factory=list)
-    pass_failed_warnings: list[str] = field(default_factory=list)
-    diagnostics: list[str] = field(default_factory=list)
-    issues: list[str] = field(default_factory=list)
+    bankless_loads: Counter[str] = field(default_factory=Counter)  # per function: loads without a data-memory bank
+    diagnostics: list[str] = field(default_factory=list)  # the compiler's warnings and errors, a line each
+    issues: list[str] = field(default_factory=list)  # what no loop's own lines show; errors first
     parse_error: str | None = None
-    trip_count: int = 32  # fallback trip count for loops with unknown lc
+    trip_count: int = 32  # the trip count the slack ranking takes for a loop of unknown trip count
 
 
 def fmt_int(value: int | None) -> str:
     return "-" if value is None else str(value)
 
 
-def loop_where(report: KernelReport, loop: LoopReport) -> str:
-    """ @file:line of the loop statement (an inlined helper's loop of another file: and its call site), @?."""
-    if loop.kernel_line is not None:
-        return f" @{report.source.name}:{loop.kernel_line}"
-    if loop.source_ref:
-        return f" @{loop.source_ref}" + (f" via {loop.call_site}" if loop.call_site else "")
-    return " @?"
+def loop_where(loop: LoopReport) -> str:
+    """ @file:line of the loop statement (an inlined helper's loop: and its call site), @?."""
+    if not loop.source_ref:
+        return " @?"
+    return f" @{loop.source_ref}" + (f" via {loop.call_site}" if loop.call_site else "")
 
 
-def loop_name(report: KernelReport, loop: LoopReport) -> str:
-    return f"{block_label(loop.block)}{loop_where(report, loop)}"
+def loop_name(loop: LoopReport) -> str:
+    return f"{block_label(loop.block)}{loop_where(loop)}"
 
 
-def prologue_text(loop: LoopReport) -> str:
-    """The prologue term of a cost: (N) when it counts as another loop's epilogue."""
-    if loop.prologue_bundles is None:
-        return "-"
-    return f"({loop.prologue_bundles})" if loop.prologue_of else str(loop.prologue_bundles)
-
-
-def tree_order(loops: list[LoopReport]) -> list[LoopReport]:
-    """Loops as a depth-first walk of the nesting, siblings by source line."""
+def tree_order(loops: list[LoopReport], *, by_layout: bool = False) -> list[LoopReport]:
+    """Loops as a depth-first walk of the nesting, siblings by source line (which a schedule does not move) or, by_layout,
+    in the order of the code (``KernelReport.loops``'s)."""
     headers = {loop.header for loop in loops if loop.header}
     children: dict[str | None, list[LoopReport]] = {}
     for loop in loops:
         children.setdefault(loop.parent if loop.parent in headers else None, []).append(loop)
-    for siblings in children.values():
+    for siblings in children.values() if not by_layout else []:
         siblings.sort(key=lambda item: (item.kernel_line is None, item.kernel_line or 0, item.source_ref, item.mbb or 0))
     order: list[LoopReport] = []
     seen: set[int] = set()

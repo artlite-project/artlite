@@ -5,7 +5,7 @@ import re
 from collections.abc import Mapping
 from pathlib import Path
 
-from ..cxx_scan import Token, function_bodies, function_definitions, tokenize
+from ..cxx_scan import Definition, Token, function_bodies, function_definitions, tokenize
 from .demangle import demangle, function_name, unqualified
 
 # sources whose tokens and lines stay cached: more than the translation units measured at once (the ledger measures
@@ -21,9 +21,11 @@ _FOR_HEADER = re.compile(
 
 
 @functools.lru_cache(maxsize=CACHED_SOURCES)
-def _tokens(text: str) -> list[Token]:
-    """A source's tokens (by its text: a kernel's loops are looked up in the same file)."""
-    return tokenize(text)
+def _scan(text: str) -> tuple[list[Token], list[tuple[int, int]], list[Definition]]:
+    """A source's tokens, function bodies and definitions (by its text: a kernel's loops are looked up in the same
+    file)."""
+    tokens = tokenize(text)
+    return tokens, function_bodies(tokens), function_definitions(tokens, "")
 
 
 @functools.lru_cache(maxsize=CACHED_SOURCES)
@@ -50,23 +52,20 @@ def template_arguments(source: Path, line_no: int, function: str) -> dict[str, s
     are constants (function's own parameters substituted) and all the same."""
     name = function_name(demangle(function)) if function else ""
     try:
-        tokens = _tokens(source.read_text(errors="replace"))
+        tokens, spans, definitions = _scan(source.read_text(errors="replace"))
     except OSError:
         return {}
-    bodies = [body for body in function_bodies(tokens) if tokens[body[0]].line <= line_no <= tokens[body[1]].line]
+    bodies = [body for body in spans if tokens[body[0]].line <= line_no <= tokens[body[1]].line]
     if not bodies:
         return {}
     start = max(bodies)[0]
     parameters = _template_parameters(tokens, start)
     caller = unqualified(name)
-    definitions = {d.body: d for d in function_definitions(tokens, "")}
-    if start in definitions and definitions[start].name != caller:
-        own: dict[str, str] = {}
-        for d in definitions.values():
-            if d.name == caller:
-                own = _bind(_template_parameters(tokens, d.body), _instance_arguments(name))
-                break
-        arguments = _call_arguments(tokens, caller, definitions[start].name, own)
+    callee = next((d.name for d in definitions if d.body == start), caller)
+    if callee != caller:
+        callers = [d for d in definitions if d.name == caller]
+        own = _bind(_template_parameters(tokens, callers[0].body), _instance_arguments(name)) if callers else {}
+        arguments = _call_arguments(tokens, callers, callee, own)
     else:
         arguments = _instance_arguments(name)
     return _bind(parameters, arguments)
@@ -83,13 +82,11 @@ def _bind(parameters: list[str], arguments: list[str]) -> dict[str, str]:
     return {key: value for key, value in zip(parameters, arguments) if key and re.fullmatch(r"-?\d+[uUlL]*", value)}
 
 
-def _call_arguments(tokens: list[Token], caller: str, callee: str, own: Mapping[str, str]) -> list[str]:
-    """The constant template arguments of the calls `callee<...>(` in caller's definitions (own: caller's parameters'
+def _call_arguments(tokens: list[Token], callers: list[Definition], callee: str, own: Mapping[str, str]) -> list[str]:
+    """The constant template arguments of the calls `callee<...>(` in the callers' definitions (own: their parameters'
     values), when every call has the same ones; else []."""
     found: set[tuple[str, ...]] = set()
-    for d in function_definitions(tokens, caller):
-        if d.name != caller:
-            continue
+    for d in callers:
         for index in range(d.body, d.end - 1):
             if tokens[index].text != callee or tokens[index + 1].text != "<":
                 continue
