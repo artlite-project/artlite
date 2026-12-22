@@ -214,6 +214,32 @@ def test_place(reads: str, monkeypatch: pytest.MonkeyPatch) -> None:
             assert not out[at - 64:at].any() and not out[at + n:at + n + 64].any()
 
 
+def test_first_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A decode step's misses ask for their rows' pages ahead of the pack, in each of the layer's tensors and once an
+    expert: not again, nor after a prompt's pack read it. A prompt's packs ask for none."""
+    path = qwen4_gguf()
+    require(path)
+    g = GGUFFile(path)
+    pooled = QwenImage(g, QwenConfig.from_gguf(g), mtp=False, pool=128)
+    monkeypatch.setenv("ARTLITE_DIRECT_IO", "0")
+    pool = P.ExpertPool(pooled, g, np.zeros(0, np.uint8), 0)
+    log: list[object] = []
+    monkeypatch.setattr(P, "pack_tiles", lambda *a, **kw: log.append("pack"))
+    monkeypatch.setattr(g, "willneed", lambda name, parts, of: log.append((name, parts, of)))
+    L = pool.layers[1]
+    names = sorted({t for r in pooled.slabs if r.layer == L for b in r.blocks for t in b.tensors})
+
+    def asked(experts: list[int], step: bool) -> list[object]:
+        log.clear()
+        pool.pack(L, [(e, 0) for e in experts], step=step)
+        assert log[-1] == "pack"
+        return log[:-1]
+
+    assert len(names) > 1 and asked([3, 9], True) == [(n, [3, 9], pool.E) for n in names]
+    assert asked([9, 4], True) == [(n, [4], pool.E) for n in names]
+    assert asked([7, 8], False) == [] and asked([3, 8], True) == []
+
+
 def test_fit_slots() -> None:
     """``fit_slots`` gives the most slots whose pooled image fits beside the session's need: the resident image's E
     where it fits, C for exactly the room of the image of C, C - 1 for a byte less, ValueError below the least; with

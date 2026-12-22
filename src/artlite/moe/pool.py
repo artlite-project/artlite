@@ -148,6 +148,7 @@ class ExpertPool:
         self.missed = np.empty((self.C, 2), np.int64)  # (a step's misses: expert, slot)
         self._blocks: dict[int, list] = {}
         self._mapped: set[int] = set()  # (layers whose packs left the file's pages mapped: ``release``)
+        self._seen = {L: np.zeros(self.E, bool) for L in self.layers}  # (the experts read through the mapping so far)
         self._tensors = {L: sorted({t for r in image.slabs if r.layer == L for b in r.blocks for t in b.tensors})
                          for L in self.layers}
         # (the decode's expert uses, those missed, its packs' seconds; the prefill's experts packed into the ring, into
@@ -186,9 +187,9 @@ class ExpertPool:
              ahead: tuple[int, list[int]] | None = None, step: bool = False) -> float:
         """Pack layer L's experts (e, at) into the runs at byte ``at`` of the image (``few``: in ``PACK_THREADS``
         threads and items of ``PACK_ROWS``, else one thread a core), then give the file's pages they were read from back
-        (module docstring; ``release`` False: at the next ``release``). Read past the page cache (``reads``): ``ahead``, a
-        layer's experts packed next, whose reads start while these pack; ``step``, a decode step's misses (``_Reads``'
-        ``steps``). Returns its seconds."""
+        (module docstring; ``release`` False: at the next ``release``). ``step``: a decode step's misses, whose pages are
+        asked for ahead at an expert's first read. Read past the page cache (``reads``): ``ahead``, a layer's experts
+        packed next, whose reads start while these pack; ``step``'s, ``_Reads``' ``steps``. Returns its seconds."""
         if not experts:
             return 0.0
         t0 = time.perf_counter()
@@ -198,6 +199,12 @@ class ExpertPool:
         if self.reads is not None:
             self.reads.pack(L, experts, ahead, step=step, **kw)
             return time.perf_counter() - t0
+        ids = [e for e, _ in experts]
+        if step and (new := [e for e in ids if not self._seen[L][e]]):
+            for name in self._tensors[L]:  # (from the disk 2.3 ms an expert instead of 3.4, page fault by page fault, on
+                # an SSD that reads 0.9 GB/s; from the page cache 0.03 ms more, once)
+                self.gguf.willneed(name, new, self.E)
+        self._seen[L][ids] = True
         pack_tiles(self.out, self.img.place(self._blocks[L], experts), **kw)
         self._mapped.add(L)
         if release:

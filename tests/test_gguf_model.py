@@ -237,9 +237,10 @@ def test_pack_reads_own_views(tmp_path: Path) -> None:
     assert np.array_equal(got, want)
 
 
-def test_gguf_page_hints(tmp_path: Path) -> None:
+def test_gguf_page_hints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """``GGUFFile``'s page hints leave the file readable: the metadata and a tensor's rows after ``release``, after
-    ``willneed`` and ``populate`` of the tensor, and after a row prefetch."""
+    ``willneed`` and ``populate`` of the tensor, and after a row prefetch. ``willneed`` of some of a tensor's equal parts
+    asks for those rows."""
     path = tmp_path / "mini.gguf"
     raw = _write_gguf(path, 64, 256)
     g = GGUFFile(str(path))
@@ -253,3 +254,7 @@ def test_gguf_page_hints(tmp_path: Path) -> None:
     assert np.array_equal(g.rows("w.weight", [5, 3, 5, 60]), want[[5, 3, 5, 60]])
     with pytest.raises(_native.Error, match="outside the mapping"):
         _native.page_hint(g.data, "willneed", np.array([g.data.size], np.int64), 4096)
+    asked: list[np.ndarray] = []
+    monkeypatch.setattr(_native, "page_hint", lambda data, hint, at, n: asked.extend(data[a:a + n] for a in at))
+    g.willneed("w.weight", [3, 0], 4)
+    assert [a.tobytes() for a in asked] == [raw[48:].tobytes(), raw[:16].tobytes()]
