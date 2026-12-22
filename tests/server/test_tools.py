@@ -6,6 +6,7 @@ arguments. The call grammars: ``test_call_grammar``."""
 
 import json
 import os
+from collections.abc import Callable
 
 import pytest
 
@@ -21,6 +22,8 @@ from artlite.model_config import (
     qwen_gguf,
     spark_gguf,
 )
+from models.server.constraints import constraint_of
+from models.server.errors import ApiError
 from models.server.textflow import BlockSplitter
 from models.server.tools import (
     GEMMA4,
@@ -28,6 +31,7 @@ from models.server.tools import (
     INKLING,
     INPUT,
     LLAMA3,
+    MAX_DEPTH,
     MINICPM5,
     QWEN_XML,
     Custom,
@@ -636,3 +640,62 @@ def test_custom_tools() -> None:
         assert got == text, step
     assert custom_input(json.dumps({"input": text}, ensure_ascii=False)) == text
     assert custom_input("not json") == "not json"
+
+
+DEEP = "[" * 100_000 + "]" * 100_000  # (more than Python's json reads)
+# texts that Python's json reads, or fails on, and that no client can read back: NaN and Infinity (a number beyond a
+# float's range is one), half a surrogate pair, nesting past what writes a response
+NOT_JSON = ["NaN", "Infinity", "-Infinity", "1e999", "[1, NaN]", '{"a": -Infinity}', '["\\ud800"]', '{"\\udfff": 1}',
+            "[" * (MAX_DEPTH + 1) + "1" + "]" * (MAX_DEPTH + 1), DEEP]
+NOT_JSON_IDS = ["nan", "inf", "-inf", "overflow", "nan-inside", "inf-inside", "surrogate", "surrogate-key", "deep",
+                "deeper"]
+
+
+@pytest.mark.parametrize("value", NOT_JSON, ids=NOT_JSON_IDS)
+@pytest.mark.parametrize("syntax,call", [(QWEN_XML, qwen_call), (GLM45, glm_call), (MINICPM5, cpm_raw)],
+                         ids=["qwen", "glm", "minicpm5"])
+def test_values_without_json(syntax: Syntax, call: Callable[..., str], value: str) -> None:
+    """A value that no JSON text carries is its text, whatever the schema allows beside a string."""
+    for name, key in (("mixed", "any"), ("mixed", "n"), ("mixed", "items"), ("special_function", "arg1")):
+        text = call(name, **{key: value})
+        for step in (len(text),) if len(value) > 1000 else (len(text), 3, 1):
+            assert parse(syntax, text, step) == ("", [(name, {key: value})]), (name, key, step)
+
+
+def test_deepest_value() -> None:
+    value = "[" * MAX_DEPTH + "1" + "]" * MAX_DEPTH
+    assert parse(QWEN_XML, qwen_call("mixed", any=value), 3) == ("", [("mixed", {"any": json.loads(value)})])
+
+
+@pytest.mark.parametrize("value", NOT_JSON, ids=NOT_JSON_IDS)
+def test_whole_calls_without_json(value: str) -> None:
+    """A Gemma or Llama call goes out whole: a value of it that no JSON text carries leaves it content (a Llama 3
+    string that encodes one stays a string)."""
+    text = f'{{"name": "mixed", "parameters": {{"any": {value}}}}}'
+    check(LLAMA3, text, text, [])
+    quoted = json.dumps({"name": "mixed", "parameters": {"items": value}})
+    check(LLAMA3, quoted, "", [("mixed", {"items": value})])
+    if value in ("1e999", DEEP) or value.startswith("[["):  # (Gemma's syntax writes these as JSON does)
+        text = f"<|tool_call>call:mixed{{any:{value}}}"
+        check(GEMMA4, text + "<tool_call|>", text, [])  # (content as any call that does not parse: no end marker)
+    quoted = f'<|tool_call>call:mixed{{items:<|"|>{value}<|"|>}}<tool_call|>'
+    check(GEMMA4, quoted, "", [("mixed", {"items": value})])
+
+
+def test_llama_not_an_object() -> None:
+    """A message of calls with something else after them is content."""
+    for tail in ("1", "[1]", '"x"', "null"):
+        text = '{"name": "get_time", "parameters": {"city": "Rome"}}; ' + tail
+        check(LLAMA3, text, text, [])
+
+
+def test_requests_without_json() -> None:
+    """A request's own deeply nested JSON texts: refused (400), or a custom tool's input as it is."""
+    call = {"type": "function", "function": {"name": "f", "arguments": DEEP}}
+    with pytest.raises(ValueError, match="not JSON"):
+        call_arguments({"role": "assistant", "tool_calls": [call]})
+    assert custom_input(DEEP) == DEEP
+    for so in ({"json": DEEP}, {"structural_tag": DEEP}):
+        with pytest.raises(ApiError, match="not JSON"):
+            constraint_of({"structured_outputs": so})
+    assert typed("NaN", {"type": "number"}) == "NaN" and typed("1e999", {"type": "number"}) == "1e999"

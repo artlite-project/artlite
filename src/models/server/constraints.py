@@ -138,7 +138,7 @@ def _vllm(so: object) -> Constraint:
         if isinstance(value, str):
             try:
                 value = json.loads(value)
-            except ValueError as e:
+            except (ValueError, RecursionError) as e:
                 raise ConstraintError(f"json is not JSON: {e}") from None
         return Constraint.of_schema(value, name="json", **options)
     if kind == "json_object":
@@ -147,7 +147,7 @@ def _vllm(so: object) -> Constraint:
         if isinstance(value, str):
             try:
                 value = json.loads(value)
-            except ValueError as e:
+            except (ValueError, RecursionError) as e:
                 raise ConstraintError(f"structural_tag is not JSON: {e}") from None
         if not isinstance(value, Mapping):
             raise ConstraintError("structural_tag: {structures, triggers}")

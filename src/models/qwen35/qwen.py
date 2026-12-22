@@ -82,6 +82,7 @@ from ..readouts import READOUT_VOCAB, readout_model
 from ..sampling import Penalties, Sampling
 from ..sequence import MEDIA, Sequence, token_ids
 from ..spec_options import drafter_type
+from ..templating import switches
 from ..tokenizer import BpeTokenizer, chat_prompt
 from .draft import HeadTable, QwenDraft, draft_formats, draft_gate_up, draft_image
 from .drafting import MtpDrafting
@@ -745,8 +746,9 @@ class Qwen(Model):
     def chat_text(self, messages: list[dict[str, object]], *, think: bool = False,
                   tools: list[dict[str, object]] | None = None, preserve: bool = False,
                   variables: dict[str, object] | None = None) -> str:
+        think, preserve, variables = switches(variables, think=think, preserve=preserve)
         return chat_prompt(self.gguf, messages, enable_thinking=think, tools=tools, preserve_thinking=preserve,
-                           template=self.chat_template, **(variables or {}))
+                           template=self.chat_template, **variables)
 
     def chat_ids(self, text: str, messages: list[dict[str, object]]) -> list[int] | Sequence:
         return self.image_ids(text, messages, self._image_prompt)

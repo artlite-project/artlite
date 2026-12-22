@@ -4,10 +4,12 @@ inkling2: Inkling 2 Mini, its GPT-4o split's letter cases in ``TEXTS``' last lin
 digits split first in ``TEXTS``' last line, and the whole essay corpus and source files too): essays, code,
 Unicode (CJK runs between digits and Latin, full-width digits), special tokens, the chat template's
 prompts; a template in place of the file's and the template's variables; LFM3's template (its ``generation`` block,
-thinking, tool calls) as llama-server renders it (no NPU)."""
+thinking, tool calls) as llama-server renders it; the variables that name a model's own switches (no NPU)."""
 
+import importlib
 import os
 from pathlib import Path
+from typing import ClassVar
 
 import jinja2
 import pytest
@@ -25,7 +27,7 @@ from artlite.model_config import (
 )
 from models.detokenizer import DATA
 from models.model import QWEN_MARKERS
-from models.templating import chat_template, effort_levels, template_option, thought_end
+from models.templating import chat_template, effort_levels, template_option, template_variables, thought_end
 from models.tokenizer import BpeTokenizer, as_data, chat_prompt
 
 from .common import ESSAYS_DIR, essay, essays
@@ -274,3 +276,45 @@ def test_lfm3_template() -> None:
         ids = m.chat(calls, think=think, tools=LFM3_TOOLS, preserve=True)
         assert m.tokenizer.decode(ids, special=True) == want + ("<think>" if think else "<think></think>")
     assert m.encode("Hello") == llama_tokenize(path, "Hello")  # (no BOS: the file's add_bos_token)
+
+
+class _Metadata:
+    """What a ``Model.chat_text`` reads of its file when the template is given: a byte-split vocabulary's metadata."""
+
+    meta: ClassVar[dict[str, object]] = {"tokenizer.ggml.pre": "qwen35"}
+
+
+# the switches the template sees: whether the model thinks, whether earlier answers keep their thoughts, the thought
+# of an earlier answer in the messages, and a variable of its own
+PROBE = ("{{ enable_thinking }} {{ preserve_thinking }} "
+         "{{ messages | selectattr('reasoning_content') | list | length }} {{ preserve_reasoning }} {{ x }}")
+TURNS = [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "A", "reasoning_content": "T"},
+         {"role": "user", "content": "Q"}]
+
+
+@pytest.mark.parametrize("module,name,drops", [("models.qwen35.qwen", "Qwen", False),
+                                               ("models.minicpm5.minicpm5", "MiniCPM5", True)])
+def test_switch_variables(module: str, name: str, drops: bool) -> None:
+    """A template variable that names a switch of ``chat_text``'s arguments wins over the argument (``drops``: the model
+    leaves the thoughts out of the messages itself when they are not kept)."""
+    model = object.__new__(getattr(importlib.import_module(module), name))
+    model.gguf, model.chat_template, model.bos_token = _Metadata(), PROBE, "<s>"
+
+    def said(*, think: bool = False, preserve: bool = False, **variables: object) -> str:
+        return model.chat_text(TURNS, think=think, preserve=preserve, variables=variables)
+
+    kept = 0 if drops else 1
+    assert said() == f"False False {kept}  " and said(think=True, preserve=True) == "True True 1  "
+    assert said(enable_thinking=True, x=2) == f"True False {kept}  2"
+    assert said(think=True, enable_thinking=False) == f"False False {kept}  "
+    assert said(preserve_thinking=True) == "False True 1  " == said(preserve_reasoning=True)
+    assert said(preserve=True, preserve_thinking=False) == f"False False {kept}  "
+    assert said(preserve_reasoning=False, preserve_thinking=True) == "False True 1  "
+
+
+def test_reserved_variables() -> None:
+    """Names the renderers take as their own arguments are no template variables."""
+    given = {k: "x" for k in ("messages", "tools", "add_generation_prompt", "continue_final_message", "template",
+                              "gguf", "self")}
+    assert template_variables({**given, "a": 1}, None) == {"a": 1}
+    assert chat_prompt(_Metadata(), MESSAGES, template="{{ a }}", **template_variables({**given, "a": 1}, None)) == "1"

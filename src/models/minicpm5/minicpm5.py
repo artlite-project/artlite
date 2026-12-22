@@ -34,7 +34,7 @@ from artlite.overlay import WeightBuffer
 from ..model import Model
 from ..overlay_model import OverlayModel
 from ..sampling import TOP_K_ALL, Sampling
-from ..templating import drop_reasoning
+from ..templating import drop_reasoning, switches
 from ..tokenizer import BpeTokenizer, chat_prompt
 from .image import MiniCPM5Image
 from .overlay import MiniCPM5Overlay
@@ -127,12 +127,13 @@ class MiniCPM5(Model):
                   variables: dict[str, object] | None = None) -> str:
         """The chat template's text of a conversation up to the assistant's turn (``preserve``: the earlier replies keep
         their ``reasoning_content``; a continued last message keeps its own either way)."""
+        think, preserve, variables = switches(variables, think=think, preserve=preserve)
         if not preserve:
-            continued = (variables or {}).get("continue_final_message") is not None
+            continued = variables.get("continue_final_message") is not None
             messages = [*drop_reasoning(messages[:-1]), messages[-1]] if continued else drop_reasoning(messages)
         return chat_prompt(self.gguf, json_arguments(messages), enable_thinking=think, tools=tools,
                            preserve_thinking=preserve, template=self.chat_template,
-                           **{"bos_token": self.bos_token, **(variables or {})})
+                           **{"bos_token": self.bos_token, **variables})
 
     def sampling(self, *, think: bool = False) -> Sampling:
         """The file's sampling (general.sampling.*: temperature 1, top-p 0.95; top-k off)."""

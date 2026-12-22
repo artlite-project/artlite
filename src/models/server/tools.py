@@ -23,6 +23,10 @@ whole at its end, its arguments typed the same way (``typed``). An Inkling call'
 model may write none before the marker), its arguments the JSON as written, streamed. A call that does not parse is
 content.
 
+An argument that no JSON text carries to a client is not a value (``_json_value``: ``NaN``, ``Infinity``, half a
+surrogate pair, lists and objects nested more than ``MAX_DEPTH`` deep): a Qwen, GLM-4.5 or MiniCPM5 value is then its
+text, a Gemma or Llama call content. An Inkling call's arguments go out as written.
+
 A call is held to the request's functions by a grammar built from these parsers' texts (``call_grammar``): its name
 is one of theirs, its arguments follow the function's schema in this syntax. Without it a model invents names
 (``tool_choice`` required where no function fits: ``tool_call``, ``none``) and arguments.
@@ -35,6 +39,7 @@ from __future__ import annotations
 import ast
 import dataclasses
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -50,6 +55,10 @@ def call_id() -> str:
 
 
 INPUT = {"type": "object", "properties": {"input": {"type": "string"}}, "required": ["input"]}  # (a custom tool's)
+# the lists and objects around an argument's innermost value, at most (what reads a response back recurses: FastAPI
+# writes no more than 255)
+MAX_DEPTH = 128
+_SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 @dataclass(frozen=True)
@@ -118,7 +127,7 @@ def custom_input(arguments: str) -> str:
     """A custom tool's input from its call's arguments (``{"input": ...}``; others: their text)."""
     try:
         args = json.loads(arguments)
-    except ValueError:
+    except (ValueError, RecursionError):
         return arguments
     return args["input"] if isinstance(args, dict) and isinstance(args.get("input"), str) else arguments
 
@@ -170,7 +179,7 @@ def call_arguments(message: dict[str, Any]) -> dict[str, Any]:
         if isinstance(f, dict) and isinstance(f.get("arguments"), str):
             try:
                 args = json.loads(f["arguments"]) if f["arguments"].strip() else {}
-            except ValueError:
+            except (ValueError, RecursionError):
                 raise ValueError(f"tool call arguments are not JSON: {f['arguments']!r}") from None
             c = {**c, "function": {**f, "arguments": args}}
         out.append(c)
@@ -246,6 +255,22 @@ def _allows(value: object, types: set[str]) -> bool:
     return kind in types or (kind == "integer" and "number" in types)
 
 
+def _json_value(value: object) -> object:
+    """``value``, as ``json.loads`` gives it, where a client can read it back from JSON text. ValueError: ``NaN`` or
+    ``Infinity`` (no JSON, though Python reads both, and a number beyond a float's range as the latter), half a
+    surrogate pair (no UTF-8), or more than ``MAX_DEPTH`` lists and objects around a value."""
+    level = [value]
+    for _ in range(MAX_DEPTH + 1):
+        if any(isinstance(x, float) and not math.isfinite(x) or isinstance(x, str) and _SURROGATE.search(x)
+               for x in level):
+            raise ValueError("a value that JSON text cannot carry")
+        level = [y for x in level if isinstance(x, dict | list)
+                 for y in ((*x, *x.values()) if isinstance(x, dict) else x)]
+        if not level:
+            return value
+    raise ValueError(f"nested more than {MAX_DEPTH} deep")
+
+
 def typed(value: object, schema: object) -> object:
     """A value the model wrote as a string where its schema allows none (Llama 3 quotes numbers, booleans and lists):
     the value the string encodes when it is of an allowed type (JSON, else a Python literal), else the string."""
@@ -257,7 +282,7 @@ def _typed(value: object, types: set[str]) -> object:
         return value
     for parse in (json.loads, ast.literal_eval):
         try:
-            v = json.loads(json.dumps(parse(value)))  # (a literal's tuples as lists)
+            v = _json_value(json.loads(json.dumps(parse(value))))  # (a literal's tuples as lists)
         except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
             continue
         if _allows(v, types):
@@ -385,8 +410,8 @@ class ArgsParser(Parser):
         if types == {"string"}:
             return text
         try:
-            v = json.loads(text)
-        except ValueError:
+            v = _json_value(json.loads(text))
+        except (ValueError, RecursionError):
             return _typed(text, types)  # (Qwen writes True and False as Python does)
         if isinstance(v, str) or (types and "string" in types and not _allows(v, types)):
             return text
@@ -829,7 +854,8 @@ class GemmaParser(Parser):
             args = v.dict()
             if body[v.i:].strip():
                 raise ValueError("text after the arguments")
-        except ValueError:
+            _json_value(args)
+        except (ValueError, RecursionError):
             self._content(out, self.gap + self.OPEN + body)
             return
         out.append(("tool_call", self._begin(m.group(1), self._arguments(m.group(1), args))))
@@ -897,10 +923,10 @@ class LlamaParser(Parser):
             try:
                 obj, i = dec.raw_decode(s, i)
                 args = obj.get("parameters", obj.get("arguments")) if isinstance(obj, dict) else None
-                args = json.loads(args) if isinstance(args, str) else args
-            except ValueError:
+                args = _json_value(json.loads(args) if isinstance(args, str) else args)
+            except (ValueError, RecursionError):
                 return None
-            if not isinstance(obj.get("name"), str) or not isinstance(args, dict):
+            if not isinstance(args, dict) or not isinstance(obj.get("name"), str):  # (args: of an object alone)
                 return None
             calls.append((obj["name"], args))
             while i < len(s) and (s[i].isspace() or s[i] == ";"):

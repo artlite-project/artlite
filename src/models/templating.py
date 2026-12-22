@@ -86,9 +86,22 @@ def chat_template(template: str, messages: list[dict[str, object]], *, tools: li
     return text[:i]
 
 
-# (no variables: the conversation's, how it ends)
-TEMPLATE_RESERVED = frozenset({"messages", "tools", "add_generation_prompt", "continue_final_message"})
+# (no variables: the conversation's, how it ends, and the names the renderers take for themselves)
+TEMPLATE_RESERVED = frozenset({"messages", "tools", "add_generation_prompt", "continue_final_message", "template",
+                               "gguf", "self"})
 EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")  # (reasoning_effort levels clients send, lowest first)
+
+
+def switches(variables: dict[str, object] | None, *, think: bool, preserve: bool
+             ) -> tuple[bool, bool, dict[str, object]]:
+    """``think`` and ``preserve`` of a conversation and its other template variables: a variable that names a switch a
+    model takes as an argument (``enable_thinking``; ``preserve_thinking``, or llama-server's ``preserve_reasoning``)
+    wins over the argument and is not passed on beside it."""
+    rest = dict(variables or {})
+    think = bool(rest.pop("enable_thinking", think))
+    preserve = bool(rest.pop("preserve_reasoning", preserve))
+    preserve = bool(rest.pop("preserve_thinking", preserve))
+    return think, preserve, rest
 
 
 def drop_reasoning(messages: list[dict[str, object]]) -> list[dict[str, object]]:
