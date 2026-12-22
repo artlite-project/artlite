@@ -3223,7 +3223,7 @@
 {"fn": "dit_copy8", "in": "5d0373353d53", "apps": ["moss-image"], "cycles": null, "upper": null, "min": null, "bytes": 192, "stack": 0, "calls": [], "loops": [{"at": "dit_copy8+4", "parent": -1, "sched": "pre-RA", "ii": 5, "ns": 2, "bound": 1, "iters": null, "spills": 0, "bytes": 80}]}
 {"fn": "dit_cv_down", "in": "5d0373353d53", "apps": ["moss-image"], "cycles": 276, "upper": false, "min": 276, "bytes": 448, "stack": 0, "calls": [], "loops": [{"at": "dit_cv_down+5", "parent": -1, "sched": "post-RA", "ii": 11, "ns": 2, "bound": 3, "iters": 16, "spills": 0, "bytes": 80}]}
 {"fn": "dit_cv_init", "in": "5d0373353d53", "apps": ["moss-image"], "cycles": 623, "upper": false, "min": 623, "bytes": 288, "stack": 0, "calls": [], "loops": [{"at": "dit_cv_init+3", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 12, "spills": 0, "bytes": 114}, {"at": "dit_cv_init+7", "parent": 0, "sched": "post-RA", "ii": 8, "ns": 1, "bound": 8, "iters": 4, "spills": 0, "bytes": 112}]}
-{"fn": "dit_cv_kt", "in": "5d0373353d53", "apps": ["moss-image"], "cycles": 1021, "upper": false, "min": 1021, "bytes": 912, "stack": 0, "calls": [], "loops": [{"at": "dit_macc+13", "parent": -1, "sched": "post-RA", "ii": 41, "ns": 2, "bound": 34, "iters": 23, "spills": 0, "bytes": 368}]}
+{"fn": "dit_cv_kt", "in": "5d0373353d53", "apps": ["moss-image"], "cycles": 901, "upper": false, "min": 901, "bytes": 912, "stack": 64, "calls": [], "loops": [{"at": "dit_macc+14", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 23, "spills": 0, "bytes": 368}]}
 {"fn": "dit_cv_out", "in": "5d0373353d53", "apps": ["moss-image"], "cycles": 5131, "upper": true, "min": 3871, "bytes": 2064, "stack": 128, "calls": [], "loops": [{"at": "dit_cv_out+14", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 12, "spills": 0, "bytes": 172}, {"at": "dit_cv_out+16", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 178}, {"at": "dit_cv_out+17", "parent": 1, "sched": "pre-RA", "ii": 17, "ns": 2, "bound": 10, "iters": 1, "spills": 0, "bytes": 128}, {"at": "dit_cv_out+28", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 3, "spills": 0, "bytes": 112}, {"at": "dit_cv_out+32", "parent": 3, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 50}, {"at": "dit_cv_out+33", "parent": 4, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 158}, {"at": "dit_cv_out+34", "parent": 5, "sched": "pre-RA", "ii": 12, "ns": 2, "bound": 6, "iters": 1, "spills": 0, "bytes": 112}, {"at": "dit_cv_out+40", "parent": 3, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 240}, {"at": "dit_cv_out+41", "parent": 7, "sched": "pre-RA", "ii": 11, "ns": 3, "bound": 10, "iters": 2, "spills": 0, "bytes": 112}]}
 {"fn": "dit_cv_res", "in": "5d0373353d53", "apps": ["moss-image"], "cycles": 2372, "upper": false, "min": 2372, "bytes": 432, "stack": 0, "calls": [], "loops": [{"at": "dit_cv_res+5", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 66}, {"at": "dit_cv_res+6", "parent": 0, "sched": "none", "ii": 48, "ns": 1, "bound": 16, "iters": 12, "spills": 0, "bytes": 208}]}
 {"fn": "dit_cv_up", "in": "5d0373353d53", "apps": ["moss-image"], "cycles": 233, "upper": false, "min": 233, "bytes": 304, "stack": 0, "calls": [], "loops": [{"at": "dit_cv_up+4", "parent": -1, "sched": "post-RA", "ii": 12, "ns": 2, "bound": 3, "iters": 16, "spills": 0, "bytes": 80}]}
@@ -3246,7 +3246,7 @@
 {"fn": "dit_init<bfloat16>", "in": "5d0373353d53", "apps": ["moss-image"], "cycles": null, "upper": null, "min": null, "bytes": 336, "stack": 0, "calls": [], "loops": [{"at": "dit_init+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 226}, {"at": "dit_init+12", "parent": 0, "sched": "post-RA", "ii": 2, "ns": 1, "bound": 2, "iters": null, "spills": 0, "bytes": 32}]}
 {"fn": "dit_init<float>", "in": "5d0373353d53", "apps": ["moss-image"], "cycles": null, "upper": null, "min": null, "bytes": 352, "stack": 0, "calls": [], "loops": [{"at": "dit_init+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 16, "spills": 0, "bytes": 210}, {"at": "dit_init+12", "parent": 0, "sched": "post-RA", "ii": 4, "ns": 1, "bound": 4, "iters": null, "spills": 0, "bytes": 64}]}
 {"fn": "dit_junk", "in": "5d0373353d53", "apps": ["moss-image"], "cycles": null, "upper": null, "min": null, "bytes": 112, "stack": 0, "calls": [], "loops": [{"at": "dit_junk+3", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": null, "spills": 0, "bytes": 66}]}
-{"fn": "dit_ktn", "in": "5d0373353d53", "apps": ["moss-image"], "cycles": null, "upper": null, "min": null, "bytes": 1440, "stack": 64, "calls": [], "loops": [{"at": "dit_ktn+13", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": null, "spills": 4, "bytes": 566}, {"at": "dit_macf+13", "parent": 0, "sched": "post-RA", "ii": 40, "ns": 2, "bound": 34, "iters": null, "spills": 0, "bytes": 384}, {"at": "dit_ktn+23", "parent": -1, "sched": "none", "ii": 10, "ns": 1, "bound": 10, "iters": null, "spills": 0, "bytes": 112}]}
+{"fn": "dit_ktn", "in": "5d0373353d53", "apps": ["moss-image"], "cycles": null, "upper": null, "min": null, "bytes": 1408, "stack": 64, "calls": [], "loops": [{"at": "dit_ktn+13", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": null, "spills": 4, "bytes": 550}, {"at": "dit_macf+14", "parent": 0, "sched": "post-RA", "ii": 37, "ns": 2, "bound": 36, "iters": null, "spills": 0, "bytes": 368}, {"at": "dit_ktn+23", "parent": -1, "sched": "none", "ii": 10, "ns": 1, "bound": 10, "iters": null, "spills": 0, "bytes": 112}]}
 {"fn": "dit_kts", "in": "5d0373353d53", "apps": ["moss-image"], "cycles": null, "upper": null, "min": null, "bytes": 1168, "stack": 64, "calls": [], "loops": [{"at": "dit_kts+15", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": null, "spills": 4, "bytes": 542}, {"at": "dit_macb+14", "parent": 0, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": null, "spills": 0, "bytes": 336}]}
 {"fn": "dit_lsum", "in": "5d0373353d53", "apps": ["moss-image"], "cycles": 47, "upper": false, "min": 47, "bytes": 240, "stack": 0, "calls": [], "loops": []}
 {"fn": "dit_main", "in": "5d0373353d53", "apps": ["moss-image"], "cycles": null, "upper": null, "min": null, "bytes": 64, "stack": 64, "calls": [["5d0373353d53", "dit_run", 1]], "loops": []}
@@ -3738,17 +3738,17 @@
 {"fn": "gdsc_xy", "in": "136615d85b7c", "apps": ["occamy-1.0-APEX", "qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp", "qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp", "qwen4-35B-A3B-GSQ-IQ2_S", "qwen4-35B-A3B-GSQ-IQ3_S", "qwen4-35B-A3B-GSQ-Q3_K", "qwen4-35B-A3B-GSQ-Q3_K_XXS", "qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "cycles": 259, "upper": false, "min": 259, "bytes": 448, "stack": 0, "calls": [], "loops": [{"at": "gdsc_xy+14", "parent": -1, "sched": "post-RA", "ii": 14, "ns": 2, "bound": 13, "iters": 15, "spills": 0, "bytes": 144}]}
 {"fn": "gq_dq", "in": "dfc7e32bb3b8", "apps": ["qwen3.5-0.8B-PARO"], "cycles": 307, "upper": false, "min": 307, "bytes": 576, "stack": 128, "calls": [], "loops": [{"at": "gq_dq+17", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 7, "spills": 2, "bytes": 224}]}
 {"fn": "gq_mm", "in": "dfc7e32bb3b8", "apps": ["qwen3.5-0.8B-PARO"], "cycles": 284, "upper": false, "min": 284, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 7, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "dfc7e32bb3b8", "apps": ["qwen3.5-0.8B-PARO"], "cycles": 346, "upper": false, "min": 346, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 7, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "dfc7e32bb3b8", "apps": ["qwen3.5-0.8B-PARO"], "cycles": 322, "upper": false, "min": 322, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 7, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "dfc7e32bb3b8", "apps": ["qwen3.5-0.8B-PARO"], "cycles": 361, "upper": false, "min": 361, "bytes": 752, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 86, "ns": 1, "bound": 73, "iters": 4, "spills": 0, "bytes": 624}]}
 {"fn": "gq_zerof", "in": "dfc7e32bb3b8", "apps": ["qwen3.5-0.8B-PARO"], "cycles": 143, "upper": false, "min": 143, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 128, "spills": 0, "bytes": 16}]}
 {"fn": "gq_dq", "in": "8a24680420c1", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 307, "upper": false, "min": 307, "bytes": 576, "stack": 128, "calls": [], "loops": [{"at": "gq_dq+17", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 7, "spills": 2, "bytes": 224}]}
 {"fn": "gq_mm", "in": "8a24680420c1", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 284, "upper": false, "min": 284, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 7, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "8a24680420c1", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 346, "upper": false, "min": 346, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 7, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "8a24680420c1", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 322, "upper": false, "min": 322, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 7, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "8a24680420c1", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 361, "upper": false, "min": 361, "bytes": 752, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 86, "ns": 1, "bound": 73, "iters": 4, "spills": 0, "bytes": 624}]}
 {"fn": "gq_zerof", "in": "8a24680420c1", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 143, "upper": false, "min": 143, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 128, "spills": 0, "bytes": 16}]}
 {"fn": "gq_dq", "in": "c7463db056cf", "apps": ["occamy-1.0-APEX"], "cycles": 307, "upper": false, "min": 307, "bytes": 576, "stack": 128, "calls": [], "loops": [{"at": "gq_dq+17", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 7, "spills": 2, "bytes": 224}]}
 {"fn": "gq_mm", "in": "c7463db056cf", "apps": ["occamy-1.0-APEX"], "cycles": 284, "upper": false, "min": 284, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 7, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "c7463db056cf", "apps": ["occamy-1.0-APEX"], "cycles": 346, "upper": false, "min": 346, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 7, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "c7463db056cf", "apps": ["occamy-1.0-APEX"], "cycles": 322, "upper": false, "min": 322, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 7, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pace0", "in": "c7463db056cf", "apps": ["occamy-1.0-APEX"], "cycles": 7, "upper": false, "min": 7, "bytes": 32, "stack": 0, "calls": [], "loops": []}
 {"fn": "gq_pace1", "in": "c7463db056cf", "apps": ["occamy-1.0-APEX"], "cycles": null, "upper": null, "min": null, "bytes": 192, "stack": 0, "calls": [], "loops": [{"at": "gq_pace1+10", "parent": -1, "sched": "none", "ii": 9, "ns": 1, "bound": 3, "iters": null, "spills": 0, "bytes": 32}]}
 {"fn": "gq_pairs", "in": "c7463db056cf", "apps": ["occamy-1.0-APEX"], "cycles": 361, "upper": false, "min": 361, "bytes": 752, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 86, "ns": 1, "bound": 73, "iters": 4, "spills": 0, "bytes": 624}]}
@@ -3756,7 +3756,7 @@
 {"fn": "gq_zerof", "in": "c7463db056cf", "apps": ["occamy-1.0-APEX"], "cycles": 143, "upper": false, "min": 143, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 128, "spills": 0, "bytes": 16}]}
 {"fn": "gq_dq", "in": "497fa6a80e8b", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 307, "upper": false, "min": 307, "bytes": 576, "stack": 128, "calls": [], "loops": [{"at": "gq_dq+17", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 7, "spills": 2, "bytes": 224}]}
 {"fn": "gq_mm", "in": "497fa6a80e8b", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 284, "upper": false, "min": 284, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 7, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "497fa6a80e8b", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 346, "upper": false, "min": 346, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 7, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "497fa6a80e8b", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 322, "upper": false, "min": 322, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 7, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "497fa6a80e8b", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 361, "upper": false, "min": 361, "bytes": 752, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 86, "ns": 1, "bound": 73, "iters": 4, "spills": 0, "bytes": 624}]}
 {"fn": "gq_zerof", "in": "497fa6a80e8b", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 143, "upper": false, "min": 143, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 128, "spills": 0, "bytes": 16}]}
 {"fn": "gq_dq", "in": "920e17033442", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "cycles": 307, "upper": false, "min": 307, "bytes": 576, "stack": 128, "calls": [], "loops": [{"at": "gq_dq+17", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 7, "spills": 2, "bytes": 224}]}
@@ -3784,51 +3784,51 @@
 {"fn": "gq_silu", "in": "cb28946e96fe", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 770, "upper": false, "min": 770, "bytes": 1456, "stack": 192, "calls": [], "loops": [{"at": "km_silu_tanh_w2x128_i+17", "parent": -1, "sched": "post-RA", "ii": 10, "ns": 4, "bound": 7, "iters": 29, "spills": 0, "bytes": 96}, {"at": "km_silu_tanh_w2x128_i+36", "parent": -1, "sched": "post-RA", "ii": 9, "ns": 6, "bound": 8, "iters": 27, "spills": 0, "bytes": 96}, {"at": "gq_silu+13", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 6, "bound": 4, "iters": 11, "spills": 0, "bytes": 48}]}
 {"fn": "gq_dq", "in": "78f0848ea1a4", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "cycles": 307, "upper": false, "min": 307, "bytes": 576, "stack": 128, "calls": [], "loops": [{"at": "gq_dq+17", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 7, "spills": 2, "bytes": 224}]}
 {"fn": "gq_mm", "in": "78f0848ea1a4", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "cycles": 348, "upper": false, "min": 348, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 9, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "78f0848ea1a4", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "cycles": 424, "upper": false, "min": 424, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 9, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "78f0848ea1a4", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "cycles": 394, "upper": false, "min": 394, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 9, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "78f0848ea1a4", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "cycles": 462, "upper": false, "min": 462, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 111, "ns": 1, "bound": 97, "iters": 4, "spills": 0, "bytes": 816}]}
 {"fn": "gq_zero", "in": "78f0848ea1a4", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "cycles": 95, "upper": false, "min": 95, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 80, "spills": 0, "bytes": 16}]}
 {"fn": "gq_zerof", "in": "78f0848ea1a4", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "cycles": 175, "upper": false, "min": 175, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 160, "spills": 0, "bytes": 16}]}
 {"fn": "gq_mm", "in": "665ee84f5011", "apps": ["occamy-1.0-APEX"], "cycles": 348, "upper": false, "min": 348, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 9, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "665ee84f5011", "apps": ["occamy-1.0-APEX"], "cycles": 424, "upper": false, "min": 424, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 9, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "665ee84f5011", "apps": ["occamy-1.0-APEX"], "cycles": 394, "upper": false, "min": 394, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 9, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "665ee84f5011", "apps": ["occamy-1.0-APEX"], "cycles": 462, "upper": false, "min": 462, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 111, "ns": 1, "bound": 97, "iters": 4, "spills": 0, "bytes": 816}]}
 {"fn": "gq_zero", "in": "665ee84f5011", "apps": ["occamy-1.0-APEX"], "cycles": 95, "upper": false, "min": 95, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 80, "spills": 0, "bytes": 16}]}
 {"fn": "gq_zerof", "in": "665ee84f5011", "apps": ["occamy-1.0-APEX"], "cycles": 175, "upper": false, "min": 175, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 160, "spills": 0, "bytes": 16}]}
 {"fn": "gq_mm", "in": "25239cc850a2", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "cycles": 348, "upper": false, "min": 348, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 9, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "25239cc850a2", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "cycles": 424, "upper": false, "min": 424, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 9, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "25239cc850a2", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "cycles": 394, "upper": false, "min": 394, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 9, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "25239cc850a2", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "cycles": 462, "upper": false, "min": 462, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 111, "ns": 1, "bound": 97, "iters": 4, "spills": 0, "bytes": 816}]}
 {"fn": "gq_zero", "in": "25239cc850a2", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "cycles": 95, "upper": false, "min": 95, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 80, "spills": 0, "bytes": 16}]}
 {"fn": "gq_zerof", "in": "25239cc850a2", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "cycles": 175, "upper": false, "min": 175, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 160, "spills": 0, "bytes": 16}]}
 {"fn": "gq_mm", "in": "4eacba4f5ca4", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "cycles": 348, "upper": false, "min": 348, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 9, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "4eacba4f5ca4", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "cycles": 424, "upper": false, "min": 424, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 9, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "4eacba4f5ca4", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "cycles": 394, "upper": false, "min": 394, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 9, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "4eacba4f5ca4", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "cycles": 462, "upper": false, "min": 462, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 111, "ns": 1, "bound": 97, "iters": 4, "spills": 0, "bytes": 816}]}
 {"fn": "gq_zero", "in": "4eacba4f5ca4", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "cycles": 95, "upper": false, "min": 95, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 80, "spills": 0, "bytes": 16}]}
 {"fn": "gq_zerof", "in": "4eacba4f5ca4", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "cycles": 175, "upper": false, "min": 175, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 160, "spills": 0, "bytes": 16}]}
 {"fn": "gq_dq", "in": "b5098988d691", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "cycles": 307, "upper": false, "min": 307, "bytes": 576, "stack": 128, "calls": [], "loops": [{"at": "gq_dq+17", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 7, "spills": 2, "bytes": 224}]}
 {"fn": "gq_mm", "in": "b5098988d691", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "cycles": 348, "upper": false, "min": 348, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 9, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "b5098988d691", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "cycles": 424, "upper": false, "min": 424, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 9, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "b5098988d691", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "cycles": 394, "upper": false, "min": 394, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 9, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pace0", "in": "b5098988d691", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "cycles": 7, "upper": false, "min": 7, "bytes": 32, "stack": 0, "calls": [], "loops": []}
 {"fn": "gq_pace1", "in": "b5098988d691", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "cycles": null, "upper": null, "min": null, "bytes": 192, "stack": 0, "calls": [], "loops": [{"at": "gq_pace1+10", "parent": -1, "sched": "none", "ii": 9, "ns": 1, "bound": 3, "iters": null, "spills": 0, "bytes": 32}]}
 {"fn": "gq_pairs", "in": "b5098988d691", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "cycles": 462, "upper": false, "min": 462, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 111, "ns": 1, "bound": 97, "iters": 4, "spills": 0, "bytes": 816}]}
 {"fn": "gq_zero", "in": "b5098988d691", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "cycles": 95, "upper": false, "min": 95, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 80, "spills": 0, "bytes": 16}]}
 {"fn": "gq_zerof", "in": "b5098988d691", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "cycles": 175, "upper": false, "min": 175, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 160, "spills": 0, "bytes": 16}]}
 {"fn": "gq_mm", "in": "16e819398764", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "cycles": 348, "upper": false, "min": 348, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 9, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "16e819398764", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "cycles": 424, "upper": false, "min": 424, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 9, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "16e819398764", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "cycles": 394, "upper": false, "min": 394, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 9, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "16e819398764", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "cycles": 462, "upper": false, "min": 462, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 111, "ns": 1, "bound": 97, "iters": 4, "spills": 0, "bytes": 816}]}
 {"fn": "gq_zero", "in": "16e819398764", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "cycles": 95, "upper": false, "min": 95, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 80, "spills": 0, "bytes": 16}]}
 {"fn": "gq_zerof", "in": "16e819398764", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "cycles": 175, "upper": false, "min": 175, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 160, "spills": 0, "bytes": 16}]}
 {"fn": "gq_mm", "in": "703fcdcadc31", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "cycles": 348, "upper": false, "min": 348, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 9, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "703fcdcadc31", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "cycles": 424, "upper": false, "min": 424, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 9, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "703fcdcadc31", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "cycles": 394, "upper": false, "min": 394, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 9, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "703fcdcadc31", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "cycles": 462, "upper": false, "min": 462, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 111, "ns": 1, "bound": 97, "iters": 4, "spills": 0, "bytes": 816}]}
 {"fn": "gq_zero", "in": "703fcdcadc31", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "cycles": 95, "upper": false, "min": 95, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 80, "spills": 0, "bytes": 16}]}
 {"fn": "gq_zerof", "in": "703fcdcadc31", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "cycles": 175, "upper": false, "min": 175, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 160, "spills": 0, "bytes": 16}]}
 {"fn": "gq_mm", "in": "091b6f0f5033", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 348, "upper": false, "min": 348, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 9, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "091b6f0f5033", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 424, "upper": false, "min": 424, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 9, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "091b6f0f5033", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 394, "upper": false, "min": 394, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 9, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "091b6f0f5033", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 462, "upper": false, "min": 462, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 111, "ns": 1, "bound": 97, "iters": 4, "spills": 0, "bytes": 816}]}
 {"fn": "gq_zero", "in": "091b6f0f5033", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 95, "upper": false, "min": 95, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 80, "spills": 0, "bytes": 16}]}
 {"fn": "gq_zerof", "in": "091b6f0f5033", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 175, "upper": false, "min": 175, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 160, "spills": 0, "bytes": 16}]}
 {"fn": "gq_dq", "in": "92149e96798b", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "cycles": 307, "upper": false, "min": 307, "bytes": 576, "stack": 128, "calls": [], "loops": [{"at": "gq_dq+17", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 7, "spills": 2, "bytes": 224}]}
 {"fn": "gq_mm", "in": "92149e96798b", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "cycles": 284, "upper": false, "min": 284, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 7, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "92149e96798b", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "cycles": 346, "upper": false, "min": 346, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 7, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "92149e96798b", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "cycles": 322, "upper": false, "min": 322, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 7, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pace0", "in": "92149e96798b", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "cycles": 7, "upper": false, "min": 7, "bytes": 32, "stack": 0, "calls": [], "loops": []}
 {"fn": "gq_pace1", "in": "92149e96798b", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "cycles": null, "upper": null, "min": null, "bytes": 192, "stack": 0, "calls": [], "loops": [{"at": "gq_pace1+10", "parent": -1, "sched": "none", "ii": 9, "ns": 1, "bound": 3, "iters": null, "spills": 0, "bytes": 32}]}
 {"fn": "gq_pairs", "in": "92149e96798b", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "cycles": 361, "upper": false, "min": 361, "bytes": 752, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 86, "ns": 1, "bound": 73, "iters": 4, "spills": 0, "bytes": 624}]}
@@ -3849,17 +3849,17 @@
 {"fn": "gq_zero", "in": "67fee8e511eb", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 47, "upper": false, "min": 47, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 32, "spills": 0, "bytes": 16}]}
 {"fn": "gq_dq", "in": "0aee85342509", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "cycles": 307, "upper": false, "min": 307, "bytes": 576, "stack": 128, "calls": [], "loops": [{"at": "gq_dq+17", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 7, "spills": 2, "bytes": 224}]}
 {"fn": "gq_mm", "in": "0aee85342509", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "cycles": 284, "upper": false, "min": 284, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 7, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "0aee85342509", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "cycles": 346, "upper": false, "min": 346, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 7, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "0aee85342509", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "cycles": 322, "upper": false, "min": 322, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 7, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "0aee85342509", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "cycles": 361, "upper": false, "min": 361, "bytes": 752, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 86, "ns": 1, "bound": 73, "iters": 4, "spills": 0, "bytes": 624}]}
 {"fn": "gq_zerof", "in": "0aee85342509", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "cycles": 143, "upper": false, "min": 143, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 128, "spills": 0, "bytes": 16}]}
 {"fn": "gq_dq", "in": "67d54ad67f5f", "apps": ["swift-1.5-APEX"], "cycles": 307, "upper": false, "min": 307, "bytes": 576, "stack": 128, "calls": [], "loops": [{"at": "gq_dq+17", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 7, "spills": 2, "bytes": 224}]}
 {"fn": "gq_mm", "in": "67d54ad67f5f", "apps": ["swift-1.5-APEX"], "cycles": 284, "upper": false, "min": 284, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 7, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "67d54ad67f5f", "apps": ["swift-1.5-APEX"], "cycles": 346, "upper": false, "min": 346, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 7, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "67d54ad67f5f", "apps": ["swift-1.5-APEX"], "cycles": 322, "upper": false, "min": 322, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 7, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "67d54ad67f5f", "apps": ["swift-1.5-APEX"], "cycles": 361, "upper": false, "min": 361, "bytes": 752, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 86, "ns": 1, "bound": 73, "iters": 4, "spills": 0, "bytes": 624}]}
 {"fn": "gq_zerof", "in": "67d54ad67f5f", "apps": ["swift-1.5-APEX"], "cycles": 143, "upper": false, "min": 143, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 128, "spills": 0, "bytes": 16}]}
 {"fn": "gq_dq", "in": "d76e1cfaadc3", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "cycles": 307, "upper": false, "min": 307, "bytes": 576, "stack": 128, "calls": [], "loops": [{"at": "gq_dq+17", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 7, "spills": 2, "bytes": 224}]}
 {"fn": "gq_mm", "in": "d76e1cfaadc3", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "cycles": 284, "upper": false, "min": 284, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 7, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "d76e1cfaadc3", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "cycles": 346, "upper": false, "min": 346, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 7, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "d76e1cfaadc3", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "cycles": 322, "upper": false, "min": 322, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 7, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pace0", "in": "d76e1cfaadc3", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "cycles": 7, "upper": false, "min": 7, "bytes": 32, "stack": 0, "calls": [], "loops": []}
 {"fn": "gq_pace1", "in": "d76e1cfaadc3", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "cycles": null, "upper": null, "min": null, "bytes": 192, "stack": 0, "calls": [], "loops": [{"at": "gq_pace1+10", "parent": -1, "sched": "none", "ii": 9, "ns": 1, "bound": 3, "iters": null, "spills": 0, "bytes": 32}]}
 {"fn": "gq_pairs", "in": "d76e1cfaadc3", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "cycles": 361, "upper": false, "min": 361, "bytes": 752, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 86, "ns": 1, "bound": 73, "iters": 4, "spills": 0, "bytes": 624}]}
@@ -3868,15 +3868,15 @@
 {"fn": "gq_mm", "in": "8b59a258b63c", "apps": ["moss-image-text-encoder"], "cycles": 540, "upper": false, "min": 540, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 15, "spills": 0, "bytes": 320}]}
 {"fn": "gq_zero", "in": "8b59a258b63c", "apps": ["moss-image-text-encoder"], "cycles": 143, "upper": false, "min": 143, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 128, "spills": 0, "bytes": 16}]}
 {"fn": "gq_mm", "in": "3c48ad1a6b82", "apps": ["swift-1.5-APEX"], "cycles": 540, "upper": false, "min": 540, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 15, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "3c48ad1a6b82", "apps": ["swift-1.5-APEX"], "cycles": 658, "upper": false, "min": 658, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 15, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "3c48ad1a6b82", "apps": ["swift-1.5-APEX"], "cycles": 610, "upper": false, "min": 610, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 15, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "3c48ad1a6b82", "apps": ["swift-1.5-APEX"], "cycles": 705, "upper": false, "min": 705, "bytes": 752, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 86, "ns": 1, "bound": 73, "iters": 8, "spills": 0, "bytes": 624}]}
 {"fn": "gq_zerof", "in": "3c48ad1a6b82", "apps": ["swift-1.5-APEX"], "cycles": 271, "upper": false, "min": 271, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 256, "spills": 0, "bytes": 16}]}
 {"fn": "gq_mm", "in": "17649bb02c01", "apps": ["qwen3.5-0.8B-PARO"], "cycles": 540, "upper": false, "min": 540, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 15, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "17649bb02c01", "apps": ["qwen3.5-0.8B-PARO"], "cycles": 658, "upper": false, "min": 658, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 15, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "17649bb02c01", "apps": ["qwen3.5-0.8B-PARO"], "cycles": 610, "upper": false, "min": 610, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 15, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "17649bb02c01", "apps": ["qwen3.5-0.8B-PARO"], "cycles": 705, "upper": false, "min": 705, "bytes": 752, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 86, "ns": 1, "bound": 73, "iters": 8, "spills": 0, "bytes": 624}]}
 {"fn": "gq_zerof", "in": "17649bb02c01", "apps": ["qwen3.5-0.8B-PARO"], "cycles": 271, "upper": false, "min": 271, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 256, "spills": 0, "bytes": 16}]}
 {"fn": "gq_mm", "in": "27d1dce6c1c2", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 540, "upper": false, "min": 540, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 15, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "27d1dce6c1c2", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 658, "upper": false, "min": 658, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 15, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "27d1dce6c1c2", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 610, "upper": false, "min": 610, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 15, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "27d1dce6c1c2", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 705, "upper": false, "min": 705, "bytes": 752, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 86, "ns": 1, "bound": 73, "iters": 8, "spills": 0, "bytes": 624}]}
 {"fn": "gq_zerof", "in": "27d1dce6c1c2", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 271, "upper": false, "min": 271, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 256, "spills": 0, "bytes": 16}]}
 {"fn": "gq_mm", "in": "69971ff88f22", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "cycles": 540, "upper": false, "min": 540, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 15, "spills": 0, "bytes": 320}]}
@@ -3890,7 +3890,7 @@
 {"fn": "gq_mm", "in": "f1a8ffb5a8c6", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "cycles": 540, "upper": false, "min": 540, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 15, "spills": 0, "bytes": 320}]}
 {"fn": "gq_zero", "in": "f1a8ffb5a8c6", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "cycles": 143, "upper": false, "min": 143, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 128, "spills": 0, "bytes": 16}]}
 {"fn": "gq_mm", "in": "05f4ee983566", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "cycles": 540, "upper": false, "min": 540, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 15, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "05f4ee983566", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "cycles": 658, "upper": false, "min": 658, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 15, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "05f4ee983566", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "cycles": 610, "upper": false, "min": 610, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 15, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "05f4ee983566", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "cycles": 705, "upper": false, "min": 705, "bytes": 752, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 86, "ns": 1, "bound": 73, "iters": 8, "spills": 0, "bytes": 624}]}
 {"fn": "gq_zero", "in": "05f4ee983566", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "cycles": 143, "upper": false, "min": 143, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 128, "spills": 0, "bytes": 16}]}
 {"fn": "gq_zerof", "in": "05f4ee983566", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "cycles": 271, "upper": false, "min": 271, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 256, "spills": 0, "bytes": 16}]}
@@ -3898,63 +3898,63 @@
 {"fn": "gq_zero", "in": "a118b2cf5b88", "apps": ["spark-4B-Q4_K_M"], "cycles": 143, "upper": false, "min": 143, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 128, "spills": 0, "bytes": 16}]}
 {"fn": "gq_silu", "in": "e276abb416fa", "apps": ["moss-image-text-encoder"], "cycles": 1440, "upper": false, "min": 1440, "bytes": 1472, "stack": 192, "calls": [], "loops": [{"at": "km_silu_tanh_w2x128_i+17", "parent": -1, "sched": "post-RA", "ii": 10, "ns": 4, "bound": 7, "iters": 61, "spills": 0, "bytes": 96}, {"at": "km_silu_tanh_w2x128_i+36", "parent": -1, "sched": "post-RA", "ii": 9, "ns": 6, "bound": 8, "iters": 59, "spills": 0, "bytes": 96}, {"at": "gq_silu+14", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 6, "bound": 4, "iters": 27, "spills": 0, "bytes": 48}]}
 {"fn": "gq_mm", "in": "2d065eb1c2c1", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "cycles": 540, "upper": false, "min": 540, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 15, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "2d065eb1c2c1", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "cycles": 658, "upper": false, "min": 658, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 15, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "2d065eb1c2c1", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "cycles": 610, "upper": false, "min": 610, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 15, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "2d065eb1c2c1", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "cycles": 705, "upper": false, "min": 705, "bytes": 752, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 86, "ns": 1, "bound": 73, "iters": 8, "spills": 0, "bytes": 624}]}
 {"fn": "gq_zerof", "in": "2d065eb1c2c1", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "cycles": 271, "upper": false, "min": 271, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 256, "spills": 0, "bytes": 16}]}
 {"fn": "gq_mm", "in": "3aaa0a936376", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "cycles": 540, "upper": false, "min": 540, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 15, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "3aaa0a936376", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "cycles": 658, "upper": false, "min": 658, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 15, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "3aaa0a936376", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "cycles": 610, "upper": false, "min": 610, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 15, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "3aaa0a936376", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "cycles": 705, "upper": false, "min": 705, "bytes": 752, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 86, "ns": 1, "bound": 73, "iters": 8, "spills": 0, "bytes": 624}]}
 {"fn": "gq_zero", "in": "3aaa0a936376", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "cycles": 143, "upper": false, "min": 143, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 128, "spills": 0, "bytes": 16}]}
 {"fn": "gq_zerof", "in": "3aaa0a936376", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "cycles": 271, "upper": false, "min": 271, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 256, "spills": 0, "bytes": 16}]}
 {"fn": "gq_mm", "in": "47eb1a04d8ef", "apps": ["occamy-1.0-APEX"], "cycles": 540, "upper": false, "min": 540, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 15, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "47eb1a04d8ef", "apps": ["occamy-1.0-APEX"], "cycles": 658, "upper": false, "min": 658, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 15, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "47eb1a04d8ef", "apps": ["occamy-1.0-APEX"], "cycles": 610, "upper": false, "min": 610, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 15, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "47eb1a04d8ef", "apps": ["occamy-1.0-APEX"], "cycles": 705, "upper": false, "min": 705, "bytes": 752, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 86, "ns": 1, "bound": 73, "iters": 8, "spills": 0, "bytes": 624}]}
 {"fn": "gq_zero", "in": "47eb1a04d8ef", "apps": ["occamy-1.0-APEX"], "cycles": 143, "upper": false, "min": 143, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 128, "spills": 0, "bytes": 16}]}
 {"fn": "gq_zerof", "in": "47eb1a04d8ef", "apps": ["occamy-1.0-APEX"], "cycles": 271, "upper": false, "min": 271, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 256, "spills": 0, "bytes": 16}]}
 {"fn": "gq_silu", "in": "7b2676c3e9e0", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 1442, "upper": false, "min": 1442, "bytes": 1456, "stack": 192, "calls": [], "loops": [{"at": "km_silu_tanh_w2x128_i+17", "parent": -1, "sched": "post-RA", "ii": 10, "ns": 4, "bound": 7, "iters": 61, "spills": 0, "bytes": 96}, {"at": "km_silu_tanh_w2x128_i+36", "parent": -1, "sched": "post-RA", "ii": 9, "ns": 6, "bound": 8, "iters": 59, "spills": 0, "bytes": 96}, {"at": "gq_silu+13", "parent": -1, "sched": "post-RA", "ii": 4, "ns": 6, "bound": 4, "iters": 27, "spills": 0, "bytes": 48}]}
 {"fn": "gq_mm", "in": "96ea50aa8557", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "cycles": 668, "upper": false, "min": 668, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 19, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "96ea50aa8557", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "cycles": 814, "upper": false, "min": 814, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 19, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "96ea50aa8557", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "cycles": 754, "upper": false, "min": 754, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 19, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "96ea50aa8557", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "cycles": 906, "upper": false, "min": 906, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 111, "ns": 1, "bound": 97, "iters": 8, "spills": 0, "bytes": 816}]}
 {"fn": "gq_zero", "in": "96ea50aa8557", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "cycles": 175, "upper": false, "min": 175, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 160, "spills": 0, "bytes": 16}]}
 {"fn": "gq_zerof", "in": "96ea50aa8557", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "cycles": 335, "upper": false, "min": 335, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 320, "spills": 0, "bytes": 16}]}
 {"fn": "gq_mm", "in": "69453deac41e", "apps": ["occamy-1.0-APEX"], "cycles": 668, "upper": false, "min": 668, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 19, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "69453deac41e", "apps": ["occamy-1.0-APEX"], "cycles": 814, "upper": false, "min": 814, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 19, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "69453deac41e", "apps": ["occamy-1.0-APEX"], "cycles": 754, "upper": false, "min": 754, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 19, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "69453deac41e", "apps": ["occamy-1.0-APEX"], "cycles": 906, "upper": false, "min": 906, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 111, "ns": 1, "bound": 97, "iters": 8, "spills": 0, "bytes": 816}]}
 {"fn": "gq_zero", "in": "69453deac41e", "apps": ["occamy-1.0-APEX"], "cycles": 175, "upper": false, "min": 175, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 160, "spills": 0, "bytes": 16}]}
 {"fn": "gq_zerof", "in": "69453deac41e", "apps": ["occamy-1.0-APEX"], "cycles": 335, "upper": false, "min": 335, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 320, "spills": 0, "bytes": 16}]}
 {"fn": "gq_mm", "in": "963a11ba7011", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "cycles": 668, "upper": false, "min": 668, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 19, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "963a11ba7011", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "cycles": 814, "upper": false, "min": 814, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 19, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "963a11ba7011", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "cycles": 754, "upper": false, "min": 754, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 19, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "963a11ba7011", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "cycles": 906, "upper": false, "min": 906, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 111, "ns": 1, "bound": 97, "iters": 8, "spills": 0, "bytes": 816}]}
 {"fn": "gq_zero", "in": "963a11ba7011", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "cycles": 175, "upper": false, "min": 175, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 160, "spills": 0, "bytes": 16}]}
 {"fn": "gq_zerof", "in": "963a11ba7011", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "cycles": 335, "upper": false, "min": 335, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 320, "spills": 0, "bytes": 16}]}
 {"fn": "gq_mm", "in": "db8e1f85f1a7", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "cycles": 668, "upper": false, "min": 668, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 19, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "db8e1f85f1a7", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "cycles": 814, "upper": false, "min": 814, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 19, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "db8e1f85f1a7", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "cycles": 754, "upper": false, "min": 754, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 19, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "db8e1f85f1a7", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "cycles": 906, "upper": false, "min": 906, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 111, "ns": 1, "bound": 97, "iters": 8, "spills": 0, "bytes": 816}]}
 {"fn": "gq_zero", "in": "db8e1f85f1a7", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "cycles": 175, "upper": false, "min": 175, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 160, "spills": 0, "bytes": 16}]}
 {"fn": "gq_zerof", "in": "db8e1f85f1a7", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "cycles": 335, "upper": false, "min": 335, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 320, "spills": 0, "bytes": 16}]}
 {"fn": "gq_mm", "in": "71f7925241f4", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "cycles": 668, "upper": false, "min": 668, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 19, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "71f7925241f4", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "cycles": 814, "upper": false, "min": 814, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 19, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "71f7925241f4", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "cycles": 754, "upper": false, "min": 754, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 19, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "71f7925241f4", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "cycles": 906, "upper": false, "min": 906, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 111, "ns": 1, "bound": 97, "iters": 8, "spills": 0, "bytes": 816}]}
 {"fn": "gq_zero", "in": "71f7925241f4", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "cycles": 175, "upper": false, "min": 175, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 160, "spills": 0, "bytes": 16}]}
 {"fn": "gq_zerof", "in": "71f7925241f4", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "cycles": 335, "upper": false, "min": 335, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 320, "spills": 0, "bytes": 16}]}
 {"fn": "gq_mm", "in": "0d26e6ff6f8f", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "cycles": 668, "upper": false, "min": 668, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 19, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "0d26e6ff6f8f", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "cycles": 814, "upper": false, "min": 814, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 19, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "0d26e6ff6f8f", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "cycles": 754, "upper": false, "min": 754, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 19, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "0d26e6ff6f8f", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "cycles": 906, "upper": false, "min": 906, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 111, "ns": 1, "bound": 97, "iters": 8, "spills": 0, "bytes": 816}]}
 {"fn": "gq_zero", "in": "0d26e6ff6f8f", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "cycles": 175, "upper": false, "min": 175, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 160, "spills": 0, "bytes": 16}]}
 {"fn": "gq_zerof", "in": "0d26e6ff6f8f", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "cycles": 335, "upper": false, "min": 335, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 320, "spills": 0, "bytes": 16}]}
 {"fn": "gq_mm", "in": "eb18ac73256d", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "cycles": 668, "upper": false, "min": 668, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 19, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "eb18ac73256d", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "cycles": 814, "upper": false, "min": 814, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 19, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "eb18ac73256d", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "cycles": 754, "upper": false, "min": 754, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 19, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "eb18ac73256d", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "cycles": 906, "upper": false, "min": 906, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 111, "ns": 1, "bound": 97, "iters": 8, "spills": 0, "bytes": 816}]}
 {"fn": "gq_zero", "in": "eb18ac73256d", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "cycles": 175, "upper": false, "min": 175, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 160, "spills": 0, "bytes": 16}]}
 {"fn": "gq_zerof", "in": "eb18ac73256d", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "cycles": 335, "upper": false, "min": 335, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 320, "spills": 0, "bytes": 16}]}
 {"fn": "gq_mm", "in": "029a72faea49", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 668, "upper": false, "min": 668, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 19, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "029a72faea49", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 814, "upper": false, "min": 814, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 19, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "029a72faea49", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 754, "upper": false, "min": 754, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 19, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "029a72faea49", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 906, "upper": false, "min": 906, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 111, "ns": 1, "bound": 97, "iters": 8, "spills": 0, "bytes": 816}]}
 {"fn": "gq_zero", "in": "029a72faea49", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 175, "upper": false, "min": 175, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 160, "spills": 0, "bytes": 16}]}
 {"fn": "gq_zerof", "in": "029a72faea49", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 335, "upper": false, "min": 335, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 320, "spills": 0, "bytes": 16}]}
 {"fn": "gq_mm", "in": "b04ef73331d5", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "cycles": 284, "upper": false, "min": 284, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 7, "spills": 0, "bytes": 320}]}
 {"fn": "gq_mm", "in": "4b0b9663bb1c", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 540, "upper": false, "min": 540, "bytes": 768, "stack": 0, "calls": [], "loops": [{"at": "mac+15", "parent": -1, "sched": "post-RA", "ii": 32, "ns": 2, "bound": 32, "iters": 15, "spills": 0, "bytes": 320}]}
-{"fn": "gq_mmf", "in": "4b0b9663bb1c", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 658, "upper": false, "min": 658, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 39, "ns": 2, "bound": 34, "iters": 15, "spills": 0, "bytes": 368}]}
+{"fn": "gq_mmf", "in": "4b0b9663bb1c", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 610, "upper": false, "min": 610, "bytes": 944, "stack": 0, "calls": [], "loops": [{"at": "macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": 15, "spills": 0, "bytes": 400}]}
 {"fn": "gq_pairs", "in": "4b0b9663bb1c", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 705, "upper": false, "min": 705, "bytes": 752, "stack": 0, "calls": [], "loops": [{"at": "gq_pairs+8", "parent": -1, "sched": "none", "ii": 86, "ns": 1, "bound": 73, "iters": 8, "spills": 0, "bytes": 624}]}
 {"fn": "gq_zerof", "in": "4b0b9663bb1c", "apps": ["flint-int4", "flint-int4-dflash"], "cycles": 271, "upper": false, "min": 271, "bytes": 160, "stack": 0, "calls": [], "loops": [{"at": "kernel_lib.h:79", "parent": -1, "sched": "post-RA", "ii": 1, "ns": 1, "bound": 1, "iters": 256, "spills": 0, "bytes": 16}]}
 {"fn": "gq_dual", "in": "f579a9599520", "apps": ["qwen3-0.6B-PARO"], "cycles": 2117, "upper": true, "min": 1037, "bytes": 240, "stack": 0, "calls": [["19f87596bd5e", "km_silu_lut_t<4096>", 1]], "loops": [{"at": "gq_dual+14", "parent": -1, "sched": "post-RA", "ii": 16, "ns": 2, "bound": 3, "iters": 63, "spills": 0, "bytes": 112}]}
@@ -10193,7 +10193,7 @@
 {"fn": "vision_attn_fin", "in": "384421ae6f3e", "apps": ["sd15"], "cycles": null, "upper": null, "min": null, "bytes": 592, "stack": 0, "calls": [], "loops": [{"at": "vision_attn_fin+7", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": null, "spills": 0, "bytes": 432}, {"at": "vision_attn_fin+12", "parent": 0, "sched": "post-RA", "ii": 5, "ns": 5, "bound": 4, "iters": null, "spills": 0, "bytes": 80}]}
 {"fn": "vision_attn_fin_g", "in": "384421ae6f3e", "apps": ["sd15"], "cycles": null, "upper": null, "min": null, "bytes": 672, "stack": 0, "calls": [], "loops": [{"at": "vision_attn_fin_g+8", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 0, "bytes": 514}, {"at": "vision_attn_fin_g+16", "parent": 0, "sched": "post-RA", "ii": 5, "ns": 5, "bound": 4, "iters": null, "spills": 0, "bytes": 80}]}
 {"fn": "vision_attn_mm<4096>", "in": "384421ae6f3e", "apps": ["sd15"], "cycles": null, "upper": null, "min": null, "bytes": 352, "stack": 0, "calls": [], "loops": [{"at": "vision_attn_mm+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": null, "spills": 0, "bytes": 100}, {"at": "vision_attn_mm+8", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 156}]}
-{"fn": "vision_attn_pv", "in": "384421ae6f3e", "apps": ["sd15"], "cycles": null, "upper": null, "min": null, "bytes": 880, "stack": 0, "calls": [], "loops": [{"at": "vision_pvm+16", "parent": -1, "sched": "post-RA", "ii": 25, "ns": 3, "bound": 25, "iters": null, "spills": 0, "bytes": 240}]}
+{"fn": "vision_attn_pv", "in": "384421ae6f3e", "apps": ["sd15"], "cycles": null, "upper": null, "min": null, "bytes": 864, "stack": 0, "calls": [], "loops": [{"at": "vision_pvm+17", "parent": -1, "sched": "post-RA", "ii": 19, "ns": 3, "bound": 18, "iters": null, "spills": 0, "bytes": 240}]}
 {"fn": "vision_attn_qk80<4096>", "in": "384421ae6f3e", "apps": ["sd15"], "cycles": 303, "upper": false, "min": 303, "bytes": 480, "stack": 192, "calls": [], "loops": [{"at": "vision_attn_qk80+10", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 4, "bytes": 318}, {"at": "vision_attn_qk80+19", "parent": 0, "sched": "post-RA", "ii": 4, "ns": 4, "bound": 4, "iters": 6, "spills": 0, "bytes": 64}]}
 {"fn": "vision_attn_qk<4096>", "in": "384421ae6f3e", "apps": ["sd15"], "cycles": null, "upper": null, "min": null, "bytes": 512, "stack": 192, "calls": [], "loops": [{"at": "vision_attn_qk+9", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": null, "spills": 4, "bytes": 320}, {"at": "vision_attn_qk+19", "parent": 0, "sched": "post-RA", "ii": 4, "ns": 4, "bound": 4, "iters": null, "spills": 0, "bytes": 64}]}
 {"fn": "vision_attn_raise<4096>", "in": "384421ae6f3e", "apps": ["sd15"], "cycles": null, "upper": null, "min": null, "bytes": 896, "stack": 64, "calls": [], "loops": [{"at": "vision_attn_raise+9", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 8, "spills": 0, "bytes": 462}, {"at": "vision_attn_raise+14", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": null, "spills": 0, "bytes": 80}, {"at": "vision_attn_raise+29", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": null, "spills": 0, "bytes": 98}]}
@@ -10226,7 +10226,7 @@
 {"fn": "vision_gnc16", "in": "384421ae6f3e", "apps": ["sd15"], "cycles": null, "upper": null, "min": null, "bytes": 512, "stack": 0, "calls": [], "loops": [{"at": "vision_gnc16+10", "parent": -1, "sched": "none", "ii": 88, "ns": 1, "bound": 31, "iters": null, "spills": 0, "bytes": 416}]}
 {"fn": "vision_gnst", "in": "384421ae6f3e", "apps": ["sd15"], "cycles": null, "upper": null, "min": null, "bytes": 976, "stack": 192, "calls": [], "loops": [{"at": "vision_gnst+7", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 10, "spills": 0, "bytes": 146}, {"at": "vision_gnst+12", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 2, "bytes": 220}, {"at": "vision_gnst+14", "parent": 1, "sched": "post-RA", "ii": 11, "ns": 1, "bound": 2, "iters": null, "spills": 0, "bytes": 112}, {"at": "vision_gnst+19", "parent": 1, "sched": "none", "ii": 73, "ns": 1, "bound": 47, "iters": 2, "spills": 0, "bytes": 320}]}
 {"fn": "vision_isig", "in": "384421ae6f3e", "apps": ["sd15"], "cycles": null, "upper": null, "min": null, "bytes": 448, "stack": 0, "calls": [], "loops": [{"at": "vision_isig+5", "parent": -1, "sched": "none", "ii": 57, "ns": 1, "bound": 12, "iters": null, "spills": 0, "bytes": 208}]}
-{"fn": "vision_ktf", "in": "384421ae6f3e", "apps": ["sd15"], "cycles": null, "upper": null, "min": null, "bytes": 1040, "stack": 0, "calls": [], "loops": [{"at": "vision_macf+15", "parent": -1, "sched": "post-RA", "ii": 44, "ns": 2, "bound": 34, "iters": null, "spills": 0, "bytes": 416}]}
+{"fn": "vision_ktf", "in": "384421ae6f3e", "apps": ["sd15"], "cycles": null, "upper": null, "min": null, "bytes": 992, "stack": 0, "calls": [], "loops": [{"at": "vision_macf+16", "parent": -1, "sched": "post-RA", "ii": 36, "ns": 2, "bound": 36, "iters": null, "spills": 0, "bytes": 400}]}
 {"fn": "vision_ln_tok", "in": "384421ae6f3e", "apps": ["sd15"], "cycles": null, "upper": null, "min": null, "bytes": 928, "stack": 576, "calls": [["384421ae6f3e", "vision_mrstd", null]], "loops": [{"at": "vision_ln_tok+6", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": null, "spills": 15, "bytes": 316}, {"at": "vision_ln_tok+8", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 4, "spills": 0, "bytes": 104}, {"at": "vision_ln_tok+21", "parent": 0, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": 2, "spills": 2, "bytes": 270}]}
 {"fn": "vision_lnst", "in": "384421ae6f3e", "apps": ["sd15"], "cycles": null, "upper": null, "min": null, "bytes": 624, "stack": 0, "calls": [], "loops": [{"at": "vision_lnst+5", "parent": -1, "sched": "none", "ii": null, "ns": 1, "bound": null, "iters": null, "spills": 0, "bytes": 464}, {"at": "vision_lnst+7", "parent": 0, "sched": "post-RA", "ii": 3, "ns": 5, "bound": 2, "iters": 6, "spills": 0, "bytes": 48}]}
 {"fn": "vision_main", "in": "384421ae6f3e", "apps": ["sd15"], "cycles": null, "upper": null, "min": null, "bytes": 32, "stack": 64, "calls": [["384421ae6f3e", "vision_run", 1]], "loops": []}
@@ -10283,10 +10283,10 @@
 {"core": 3, "design": "", "entry": "a3c91cdf0cfb", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 12768, "slot": 7408, "pages": {"BFP16": 656, "Q8_0": 1568, "Q8_0H": 2128, "INK": 4976, "MIX": 5360}}
 {"core": 4, "design": "", "entry": "a3c91cdf0cfb", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 13936, "slot": 11840, "pages": {"BFP16": 656, "Q8_0": 1568, "Q8_0H": 2096}}
 {"core": 5, "design": "", "entry": "a3c91cdf0cfb", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 13360, "slot": 4288, "pages": {"prep": 4528, "main": 9072}}
-{"core": 2, "design": "", "entry": "5d0373353d53", "apps": ["moss-image"], "bytes": 11776, "slot": 1120, "pages": {"gemm": 5104, "gemmf": 7920, "qkv": 8208, "situ": 6080, "attn": 8160, "conv": 6592, "gna": 5712, "vatt": 10656}}
-{"core": 3, "design": "", "entry": "5d0373353d53", "apps": ["moss-image"], "bytes": 11776, "slot": 1120, "pages": {"gemm": 5104, "gemmf": 7920, "qkv": 8208, "situ": 6080, "attn": 8160, "conv": 6592, "gna": 5712, "vatt": 10656}}
-{"core": 4, "design": "", "entry": "5d0373353d53", "apps": ["moss-image"], "bytes": 11776, "slot": 1120, "pages": {"gemm": 5104, "gemmf": 7920, "qkv": 8208, "situ": 6080, "attn": 8160, "conv": 6592, "gna": 5712, "vatt": 10656}}
-{"core": 5, "design": "", "entry": "5d0373353d53", "apps": ["moss-image"], "bytes": 11776, "slot": 1120, "pages": {"gemm": 5104, "gemmf": 7920, "qkv": 8208, "situ": 6080, "attn": 8160, "conv": 6592, "gna": 5712, "vatt": 10656}}
+{"core": 2, "design": "", "entry": "5d0373353d53", "apps": ["moss-image"], "bytes": 11776, "slot": 1120, "pages": {"gemm": 5104, "gemmf": 7888, "qkv": 8208, "situ": 6080, "attn": 8160, "conv": 6592, "gna": 5712, "vatt": 10656}}
+{"core": 3, "design": "", "entry": "5d0373353d53", "apps": ["moss-image"], "bytes": 11776, "slot": 1120, "pages": {"gemm": 5104, "gemmf": 7888, "qkv": 8208, "situ": 6080, "attn": 8160, "conv": 6592, "gna": 5712, "vatt": 10656}}
+{"core": 4, "design": "", "entry": "5d0373353d53", "apps": ["moss-image"], "bytes": 11776, "slot": 1120, "pages": {"gemm": 5104, "gemmf": 7888, "qkv": 8208, "situ": 6080, "attn": 8160, "conv": 6592, "gna": 5712, "vatt": 10656}}
+{"core": 5, "design": "", "entry": "5d0373353d53", "apps": ["moss-image"], "bytes": 11776, "slot": 1120, "pages": {"gemm": 5104, "gemmf": 7888, "qkv": 8208, "situ": 6080, "attn": 8160, "conv": 6592, "gna": 5712, "vatt": 10656}}
 {"core": 3, "design": "", "entry": "ab3d202129d4", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 12896}
 {"core": 4, "design": "", "entry": "ab3d202129d4", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 12624}
 {"core": 5, "design": "", "entry": "ab3d202129d4", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 13344, "slot": 3856, "pages": {"prep": 6752, "main": 9488}}
@@ -10430,10 +10430,10 @@
 {"core": 3, "design": "", "entry": "28048ccdf7ff", "apps": ["spark-4B-Q4_K_M"], "bytes": 7856, "slot": 4832, "pages": {"BFP16": 336, "Q4_K": 1968, "Q6_K": 3024, "Q8_0": 1056}}
 {"core": 4, "design": "", "entry": "28048ccdf7ff", "apps": ["spark-4B-Q4_K_M"], "bytes": 13552, "slot": 10528, "pages": {"BFP16": 320, "Q4_K": 1936, "Q6_K": 3024, "Q8_0": 1040}}
 {"core": 5, "design": "", "entry": "28048ccdf7ff", "apps": ["spark-4B-Q4_K_M"], "bytes": 14064}
-{"core": 2, "design": "", "entry": "384421ae6f3e", "apps": ["sd15"], "bytes": 16144, "slot": 9088, "pages": {"a": 6112, "c": 5520, "v": 3184, "gn": 4512, "ln": 6864, "w": 3776, "r": 5184, "d": 5696, "s": 7056, "e": 2224, "g": 6928}}
-{"core": 3, "design": "", "entry": "384421ae6f3e", "apps": ["sd15"], "bytes": 16144, "slot": 9088, "pages": {"a": 6112, "c": 5520, "v": 3184, "gn": 4512, "ln": 6864, "w": 3776, "r": 5184, "d": 5696, "s": 7056, "e": 2224, "g": 6928}}
-{"core": 4, "design": "", "entry": "384421ae6f3e", "apps": ["sd15"], "bytes": 16144, "slot": 9088, "pages": {"a": 6112, "c": 5520, "v": 3184, "gn": 4512, "ln": 6864, "w": 3776, "r": 5184, "d": 5696, "s": 7056, "e": 2224, "g": 6928}}
-{"core": 5, "design": "", "entry": "384421ae6f3e", "apps": ["sd15"], "bytes": 16144, "slot": 9088, "pages": {"a": 6112, "c": 5520, "v": 3184, "gn": 4512, "ln": 6864, "w": 3776, "r": 5184, "d": 5696, "s": 7056, "e": 2224, "g": 6928}}
+{"core": 2, "design": "", "entry": "384421ae6f3e", "apps": ["sd15"], "bytes": 16080, "slot": 9040, "pages": {"a": 6112, "c": 5520, "v": 3184, "gn": 4512, "ln": 6864, "w": 3776, "r": 5184, "d": 5696, "s": 7040, "e": 2224, "g": 6912}}
+{"core": 3, "design": "", "entry": "384421ae6f3e", "apps": ["sd15"], "bytes": 16080, "slot": 9040, "pages": {"a": 6112, "c": 5520, "v": 3184, "gn": 4512, "ln": 6864, "w": 3776, "r": 5184, "d": 5696, "s": 7040, "e": 2224, "g": 6912}}
+{"core": 4, "design": "", "entry": "384421ae6f3e", "apps": ["sd15"], "bytes": 16080, "slot": 9040, "pages": {"a": 6112, "c": 5520, "v": 3184, "gn": 4512, "ln": 6864, "w": 3776, "r": 5184, "d": 5696, "s": 7040, "e": 2224, "g": 6912}}
+{"core": 5, "design": "", "entry": "384421ae6f3e", "apps": ["sd15"], "bytes": 16080, "slot": 9040, "pages": {"a": 6112, "c": 5520, "v": 3184, "gn": 4512, "ln": 6864, "w": 3776, "r": 5184, "d": 5696, "s": 7040, "e": 2224, "g": 6912}}
 {"core": 2, "design": "flint_prefill", "entry": "794e9c5e3a2e", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
 {"core": 3, "design": "flint_prefill", "entry": "794e9c5e3a2e", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
 {"core": 4, "design": "flint_prefill", "entry": "794e9c5e3a2e", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 9984}
@@ -10550,8 +10550,8 @@
 {"core": 4, "design": "flint_prefill", "entry": "041725626f98", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 5104}
 {"core": 5, "design": "flint_prefill", "entry": "041725626f98", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 5104}
 {"core": 2, "design": "flint_prefill", "entry": "4d3c23970a58", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2704}
-{"core": 2, "design": "flint_prefill", "entry": "bb8b0ea753b9", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 3408}
-{"core": 3, "design": "flint_prefill", "entry": "bb8b0ea753b9", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2512}
+{"core": 2, "design": "flint_prefill", "entry": "bb8b0ea753b9", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 3488}
+{"core": 3, "design": "flint_prefill", "entry": "bb8b0ea753b9", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2592}
 {"core": 2, "design": "flint_prefill", "entry": "9cb3eaa4889e", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 6304}
 {"core": 3, "design": "flint_prefill", "entry": "9cb3eaa4889e", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 4656}
 {"core": 2, "design": "flint_prefill", "entry": "e4725aa14c28", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 4784}
@@ -10568,14 +10568,14 @@
 {"core": 3, "design": "flint_prefill", "entry": "0ee96efb5076", "apps": ["flint-int4-dflash"], "bytes": 4144}
 {"core": 2, "design": "flint_prefill", "entry": "f3b93d19e008", "apps": ["flint-int4-dflash"], "bytes": 5792}
 {"core": 3, "design": "flint_prefill", "entry": "f3b93d19e008", "apps": ["flint-int4-dflash"], "bytes": 4144}
-{"core": 2, "design": "flint_prefill", "entry": "497fa6a80e8b", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 3408}
-{"core": 3, "design": "flint_prefill", "entry": "497fa6a80e8b", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2512}
-{"core": 4, "design": "flint_prefill", "entry": "497fa6a80e8b", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2512}
-{"core": 5, "design": "flint_prefill", "entry": "497fa6a80e8b", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2512}
-{"core": 2, "design": "flint_prefill", "entry": "73c5a65b760c", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 3632}
-{"core": 3, "design": "flint_prefill", "entry": "73c5a65b760c", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2608}
-{"core": 4, "design": "flint_prefill", "entry": "73c5a65b760c", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2608}
-{"core": 5, "design": "flint_prefill", "entry": "73c5a65b760c", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2608}
+{"core": 2, "design": "flint_prefill", "entry": "497fa6a80e8b", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 3488}
+{"core": 3, "design": "flint_prefill", "entry": "497fa6a80e8b", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2592}
+{"core": 4, "design": "flint_prefill", "entry": "497fa6a80e8b", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2592}
+{"core": 5, "design": "flint_prefill", "entry": "497fa6a80e8b", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2592}
+{"core": 2, "design": "flint_prefill", "entry": "73c5a65b760c", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 3712}
+{"core": 3, "design": "flint_prefill", "entry": "73c5a65b760c", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2688}
+{"core": 4, "design": "flint_prefill", "entry": "73c5a65b760c", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2688}
+{"core": 5, "design": "flint_prefill", "entry": "73c5a65b760c", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 2688}
 {"core": 2, "design": "flint_prefill", "entry": "9faf7d5aaa1b", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 6304}
 {"core": 3, "design": "flint_prefill", "entry": "9faf7d5aaa1b", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 4656}
 {"core": 4, "design": "flint_prefill", "entry": "9faf7d5aaa1b", "apps": ["flint-int4", "flint-int4-dflash"], "bytes": 4656}
@@ -11169,16 +11169,16 @@
 {"core": 4, "design": "inkling_prefill", "entry": "e81fa7400a6d", "apps": ["inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "bytes": 2816}
 {"core": 5, "design": "inkling_prefill", "entry": "e81fa7400a6d", "apps": ["inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "bytes": 2816}
 {"core": 2, "design": "inkling_prefill", "entry": "78158344b6ad", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "bytes": 2832}
-{"core": 2, "design": "inkling_prefill", "entry": "4322b2ebfd93", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "bytes": 3024}
-{"core": 3, "design": "inkling_prefill", "entry": "4322b2ebfd93", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "bytes": 2320}
-{"core": 2, "design": "inkling_prefill", "entry": "c1a6d07fa811", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "bytes": 3024}
-{"core": 3, "design": "inkling_prefill", "entry": "c1a6d07fa811", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "bytes": 2320}
-{"core": 4, "design": "inkling_prefill", "entry": "c1a6d07fa811", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "bytes": 2320}
-{"core": 5, "design": "inkling_prefill", "entry": "c1a6d07fa811", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "bytes": 2320}
-{"core": 2, "design": "inkling_prefill", "entry": "c4fb11a312be", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "bytes": 3024}
-{"core": 3, "design": "inkling_prefill", "entry": "c4fb11a312be", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "bytes": 2320}
-{"core": 4, "design": "inkling_prefill", "entry": "c4fb11a312be", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "bytes": 2320}
-{"core": 5, "design": "inkling_prefill", "entry": "c4fb11a312be", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "bytes": 2320}
+{"core": 2, "design": "inkling_prefill", "entry": "4322b2ebfd93", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "bytes": 3104}
+{"core": 3, "design": "inkling_prefill", "entry": "4322b2ebfd93", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "bytes": 2400}
+{"core": 2, "design": "inkling_prefill", "entry": "c1a6d07fa811", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "bytes": 3104}
+{"core": 3, "design": "inkling_prefill", "entry": "c1a6d07fa811", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "bytes": 2400}
+{"core": 4, "design": "inkling_prefill", "entry": "c1a6d07fa811", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "bytes": 2400}
+{"core": 5, "design": "inkling_prefill", "entry": "c1a6d07fa811", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "bytes": 2400}
+{"core": 2, "design": "inkling_prefill", "entry": "c4fb11a312be", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "bytes": 3104}
+{"core": 3, "design": "inkling_prefill", "entry": "c4fb11a312be", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "bytes": 2400}
+{"core": 4, "design": "inkling_prefill", "entry": "c4fb11a312be", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "bytes": 2400}
+{"core": 5, "design": "inkling_prefill", "entry": "c4fb11a312be", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "bytes": 2400}
 {"core": 2, "design": "inkling_prefill", "entry": "9e2e401bad53", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "bytes": 4320}
 {"core": 3, "design": "inkling_prefill", "entry": "9e2e401bad53", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL", "inkling2-UD-Q4_K_XL-np8"], "bytes": 2304}
 {"core": 2, "design": "inkling_prefill", "entry": "4f7db7209ad3", "apps": ["inkling2-UD-Q4_K_M", "inkling2-UD-Q4_K_XL"], "bytes": 4320}
@@ -13363,26 +13363,26 @@
 {"core": 3, "design": "qwen_prefill", "entry": "f50d6f711d79", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "bytes": 3216}
 {"core": 2, "design": "qwen_prefill", "entry": "c78cc1ca6159", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 3952}
 {"core": 3, "design": "qwen_prefill", "entry": "c78cc1ca6159", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 3216}
-{"core": 2, "design": "qwen_prefill", "entry": "7762be2265ee", "apps": ["occamy-1.0-APEX"], "bytes": 4800}
-{"core": 3, "design": "qwen_prefill", "entry": "7762be2265ee", "apps": ["occamy-1.0-APEX"], "bytes": 4080}
+{"core": 2, "design": "qwen_prefill", "entry": "7762be2265ee", "apps": ["occamy-1.0-APEX"], "bytes": 4880}
+{"core": 3, "design": "qwen_prefill", "entry": "7762be2265ee", "apps": ["occamy-1.0-APEX"], "bytes": 4160}
 {"core": 2, "design": "qwen_prefill", "entry": "9ca179aa9823", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 3952}
 {"core": 3, "design": "qwen_prefill", "entry": "9ca179aa9823", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 3216}
 {"core": 2, "design": "qwen_prefill", "entry": "93fde5073dbb", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "bytes": 3952}
 {"core": 3, "design": "qwen_prefill", "entry": "93fde5073dbb", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "bytes": 3216}
-{"core": 2, "design": "qwen_prefill", "entry": "5be41c0c8260", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 3600}
-{"core": 3, "design": "qwen_prefill", "entry": "5be41c0c8260", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 2704}
-{"core": 2, "design": "qwen_prefill", "entry": "3b2956a84603", "apps": ["occamy-1.0-APEX"], "bytes": 3600}
-{"core": 3, "design": "qwen_prefill", "entry": "3b2956a84603", "apps": ["occamy-1.0-APEX"], "bytes": 2704}
-{"core": 2, "design": "qwen_prefill", "entry": "9adb8ad6d838", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 3600}
-{"core": 3, "design": "qwen_prefill", "entry": "9adb8ad6d838", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 2704}
-{"core": 2, "design": "qwen_prefill", "entry": "27d8534923ed", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "bytes": 3600}
-{"core": 3, "design": "qwen_prefill", "entry": "27d8534923ed", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "bytes": 2704}
-{"core": 2, "design": "qwen_prefill", "entry": "349fbc195225", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 3600}
-{"core": 3, "design": "qwen_prefill", "entry": "349fbc195225", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 2704}
-{"core": 2, "design": "qwen_prefill", "entry": "4ffc04030928", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "bytes": 3600}
-{"core": 3, "design": "qwen_prefill", "entry": "4ffc04030928", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "bytes": 2704}
-{"core": 2, "design": "qwen_prefill", "entry": "19b69d64c383", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 3600}
-{"core": 3, "design": "qwen_prefill", "entry": "19b69d64c383", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 2704}
+{"core": 2, "design": "qwen_prefill", "entry": "5be41c0c8260", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 3680}
+{"core": 3, "design": "qwen_prefill", "entry": "5be41c0c8260", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 2784}
+{"core": 2, "design": "qwen_prefill", "entry": "3b2956a84603", "apps": ["occamy-1.0-APEX"], "bytes": 3680}
+{"core": 3, "design": "qwen_prefill", "entry": "3b2956a84603", "apps": ["occamy-1.0-APEX"], "bytes": 2784}
+{"core": 2, "design": "qwen_prefill", "entry": "9adb8ad6d838", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 3680}
+{"core": 3, "design": "qwen_prefill", "entry": "9adb8ad6d838", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 2784}
+{"core": 2, "design": "qwen_prefill", "entry": "27d8534923ed", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "bytes": 3680}
+{"core": 3, "design": "qwen_prefill", "entry": "27d8534923ed", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "bytes": 2784}
+{"core": 2, "design": "qwen_prefill", "entry": "349fbc195225", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 3680}
+{"core": 3, "design": "qwen_prefill", "entry": "349fbc195225", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 2784}
+{"core": 2, "design": "qwen_prefill", "entry": "4ffc04030928", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "bytes": 3680}
+{"core": 3, "design": "qwen_prefill", "entry": "4ffc04030928", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "bytes": 2784}
+{"core": 2, "design": "qwen_prefill", "entry": "19b69d64c383", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 3680}
+{"core": 3, "design": "qwen_prefill", "entry": "19b69d64c383", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 2784}
 {"core": 2, "design": "qwen_prefill", "entry": "d068940bd652", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 3952}
 {"core": 3, "design": "qwen_prefill", "entry": "d068940bd652", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 3216}
 {"core": 2, "design": "qwen_prefill", "entry": "dd6f2ef2ace7", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "bytes": 4096}
@@ -13397,8 +13397,8 @@
 {"core": 3, "design": "qwen_prefill", "entry": "8176aefbafbd", "apps": ["moss-image-text-encoder"], "bytes": 1488}
 {"core": 2, "design": "qwen_prefill", "entry": "8e50833d7961", "apps": ["moss-image-text-encoder"], "bytes": 2304}
 {"core": 3, "design": "qwen_prefill", "entry": "8e50833d7961", "apps": ["moss-image-text-encoder"], "bytes": 1488}
-{"core": 2, "design": "qwen_prefill", "entry": "470504685c9c", "apps": ["swift-1.5-APEX"], "bytes": 3024}
-{"core": 3, "design": "qwen_prefill", "entry": "470504685c9c", "apps": ["swift-1.5-APEX"], "bytes": 2320}
+{"core": 2, "design": "qwen_prefill", "entry": "470504685c9c", "apps": ["swift-1.5-APEX"], "bytes": 3104}
+{"core": 3, "design": "qwen_prefill", "entry": "470504685c9c", "apps": ["swift-1.5-APEX"], "bytes": 2400}
 {"core": 2, "design": "qwen_prefill", "entry": "b54c1082a074", "apps": ["qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 4608}
 {"core": 3, "design": "qwen_prefill", "entry": "b54c1082a074", "apps": ["qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 2992}
 {"core": 2, "design": "qwen_prefill", "entry": "2255da104288", "apps": ["qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 4608}
@@ -13553,10 +13553,10 @@
 {"core": 3, "design": "qwen_prefill", "entry": "7f783785cf01", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 2208}
 {"core": 4, "design": "qwen_prefill", "entry": "7f783785cf01", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 2208}
 {"core": 5, "design": "qwen_prefill", "entry": "7f783785cf01", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 2208}
-{"core": 2, "design": "qwen_prefill", "entry": "dfc7e32bb3b8", "apps": ["qwen3.5-0.8B-PARO"], "bytes": 4832}
-{"core": 3, "design": "qwen_prefill", "entry": "dfc7e32bb3b8", "apps": ["qwen3.5-0.8B-PARO"], "bytes": 3056}
-{"core": 4, "design": "qwen_prefill", "entry": "dfc7e32bb3b8", "apps": ["qwen3.5-0.8B-PARO"], "bytes": 3056}
-{"core": 5, "design": "qwen_prefill", "entry": "dfc7e32bb3b8", "apps": ["qwen3.5-0.8B-PARO"], "bytes": 3056}
+{"core": 2, "design": "qwen_prefill", "entry": "dfc7e32bb3b8", "apps": ["qwen3.5-0.8B-PARO"], "bytes": 4912}
+{"core": 3, "design": "qwen_prefill", "entry": "dfc7e32bb3b8", "apps": ["qwen3.5-0.8B-PARO"], "bytes": 3136}
+{"core": 4, "design": "qwen_prefill", "entry": "dfc7e32bb3b8", "apps": ["qwen3.5-0.8B-PARO"], "bytes": 3136}
+{"core": 5, "design": "qwen_prefill", "entry": "dfc7e32bb3b8", "apps": ["qwen3.5-0.8B-PARO"], "bytes": 3136}
 {"core": 2, "design": "qwen_prefill", "entry": "b5aea5fac923", "apps": ["moss-image-text-encoder"], "bytes": 2304}
 {"core": 3, "design": "qwen_prefill", "entry": "b5aea5fac923", "apps": ["moss-image-text-encoder"], "bytes": 1488}
 {"core": 4, "design": "qwen_prefill", "entry": "b5aea5fac923", "apps": ["moss-image-text-encoder"], "bytes": 1488}
@@ -13597,14 +13597,14 @@
 {"core": 3, "design": "qwen_prefill", "entry": "22aa1f6f575a", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 3216}
 {"core": 4, "design": "qwen_prefill", "entry": "22aa1f6f575a", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 3216}
 {"core": 5, "design": "qwen_prefill", "entry": "22aa1f6f575a", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 3216}
-{"core": 2, "design": "qwen_prefill", "entry": "8a24680420c1", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 4800}
-{"core": 3, "design": "qwen_prefill", "entry": "8a24680420c1", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 4080}
-{"core": 4, "design": "qwen_prefill", "entry": "8a24680420c1", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 4080}
-{"core": 5, "design": "qwen_prefill", "entry": "8a24680420c1", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 4080}
-{"core": 2, "design": "qwen_prefill", "entry": "c7463db056cf", "apps": ["occamy-1.0-APEX"], "bytes": 4800}
-{"core": 3, "design": "qwen_prefill", "entry": "c7463db056cf", "apps": ["occamy-1.0-APEX"], "bytes": 4080}
-{"core": 4, "design": "qwen_prefill", "entry": "c7463db056cf", "apps": ["occamy-1.0-APEX"], "bytes": 4080}
-{"core": 5, "design": "qwen_prefill", "entry": "c7463db056cf", "apps": ["occamy-1.0-APEX"], "bytes": 4080}
+{"core": 2, "design": "qwen_prefill", "entry": "8a24680420c1", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 4880}
+{"core": 3, "design": "qwen_prefill", "entry": "8a24680420c1", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 4160}
+{"core": 4, "design": "qwen_prefill", "entry": "8a24680420c1", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 4160}
+{"core": 5, "design": "qwen_prefill", "entry": "8a24680420c1", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 4160}
+{"core": 2, "design": "qwen_prefill", "entry": "c7463db056cf", "apps": ["occamy-1.0-APEX"], "bytes": 4880}
+{"core": 3, "design": "qwen_prefill", "entry": "c7463db056cf", "apps": ["occamy-1.0-APEX"], "bytes": 4160}
+{"core": 4, "design": "qwen_prefill", "entry": "c7463db056cf", "apps": ["occamy-1.0-APEX"], "bytes": 4160}
+{"core": 5, "design": "qwen_prefill", "entry": "c7463db056cf", "apps": ["occamy-1.0-APEX"], "bytes": 4160}
 {"core": 2, "design": "qwen_prefill", "entry": "a59f6b881073", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 3952}
 {"core": 3, "design": "qwen_prefill", "entry": "a59f6b881073", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 3216}
 {"core": 4, "design": "qwen_prefill", "entry": "a59f6b881073", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 3216}
@@ -13617,38 +13617,38 @@
 {"core": 3, "design": "qwen_prefill", "entry": "cb28946e96fe", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 4720}
 {"core": 4, "design": "qwen_prefill", "entry": "cb28946e96fe", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 4720}
 {"core": 5, "design": "qwen_prefill", "entry": "cb28946e96fe", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 4720}
-{"core": 2, "design": "qwen_prefill", "entry": "78f0848ea1a4", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 3600}
-{"core": 3, "design": "qwen_prefill", "entry": "78f0848ea1a4", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 2704}
-{"core": 4, "design": "qwen_prefill", "entry": "78f0848ea1a4", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 2704}
-{"core": 5, "design": "qwen_prefill", "entry": "78f0848ea1a4", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 2704}
-{"core": 2, "design": "qwen_prefill", "entry": "665ee84f5011", "apps": ["occamy-1.0-APEX"], "bytes": 3600}
-{"core": 3, "design": "qwen_prefill", "entry": "665ee84f5011", "apps": ["occamy-1.0-APEX"], "bytes": 2704}
-{"core": 4, "design": "qwen_prefill", "entry": "665ee84f5011", "apps": ["occamy-1.0-APEX"], "bytes": 2704}
-{"core": 5, "design": "qwen_prefill", "entry": "665ee84f5011", "apps": ["occamy-1.0-APEX"], "bytes": 2704}
-{"core": 2, "design": "qwen_prefill", "entry": "25239cc850a2", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 3600}
-{"core": 3, "design": "qwen_prefill", "entry": "25239cc850a2", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 2704}
-{"core": 4, "design": "qwen_prefill", "entry": "25239cc850a2", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 2704}
-{"core": 5, "design": "qwen_prefill", "entry": "25239cc850a2", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 2704}
-{"core": 2, "design": "qwen_prefill", "entry": "4eacba4f5ca4", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "bytes": 3600}
-{"core": 3, "design": "qwen_prefill", "entry": "4eacba4f5ca4", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "bytes": 2704}
-{"core": 4, "design": "qwen_prefill", "entry": "4eacba4f5ca4", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "bytes": 2704}
-{"core": 5, "design": "qwen_prefill", "entry": "4eacba4f5ca4", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "bytes": 2704}
-{"core": 2, "design": "qwen_prefill", "entry": "b5098988d691", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 3600}
-{"core": 3, "design": "qwen_prefill", "entry": "b5098988d691", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 2704}
-{"core": 4, "design": "qwen_prefill", "entry": "b5098988d691", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 2704}
-{"core": 5, "design": "qwen_prefill", "entry": "b5098988d691", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 2704}
-{"core": 2, "design": "qwen_prefill", "entry": "16e819398764", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "bytes": 3600}
-{"core": 3, "design": "qwen_prefill", "entry": "16e819398764", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "bytes": 2704}
-{"core": 4, "design": "qwen_prefill", "entry": "16e819398764", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "bytes": 2704}
-{"core": 5, "design": "qwen_prefill", "entry": "16e819398764", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "bytes": 2704}
-{"core": 2, "design": "qwen_prefill", "entry": "703fcdcadc31", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 3600}
-{"core": 3, "design": "qwen_prefill", "entry": "703fcdcadc31", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 2704}
-{"core": 4, "design": "qwen_prefill", "entry": "703fcdcadc31", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 2704}
-{"core": 5, "design": "qwen_prefill", "entry": "703fcdcadc31", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 2704}
-{"core": 2, "design": "qwen_prefill", "entry": "091b6f0f5033", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 3600}
-{"core": 3, "design": "qwen_prefill", "entry": "091b6f0f5033", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 2704}
-{"core": 4, "design": "qwen_prefill", "entry": "091b6f0f5033", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 2704}
-{"core": 5, "design": "qwen_prefill", "entry": "091b6f0f5033", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 2704}
+{"core": 2, "design": "qwen_prefill", "entry": "78f0848ea1a4", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 3680}
+{"core": 3, "design": "qwen_prefill", "entry": "78f0848ea1a4", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 2784}
+{"core": 4, "design": "qwen_prefill", "entry": "78f0848ea1a4", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 2784}
+{"core": 5, "design": "qwen_prefill", "entry": "78f0848ea1a4", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 2784}
+{"core": 2, "design": "qwen_prefill", "entry": "665ee84f5011", "apps": ["occamy-1.0-APEX"], "bytes": 3680}
+{"core": 3, "design": "qwen_prefill", "entry": "665ee84f5011", "apps": ["occamy-1.0-APEX"], "bytes": 2784}
+{"core": 4, "design": "qwen_prefill", "entry": "665ee84f5011", "apps": ["occamy-1.0-APEX"], "bytes": 2784}
+{"core": 5, "design": "qwen_prefill", "entry": "665ee84f5011", "apps": ["occamy-1.0-APEX"], "bytes": 2784}
+{"core": 2, "design": "qwen_prefill", "entry": "25239cc850a2", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 3680}
+{"core": 3, "design": "qwen_prefill", "entry": "25239cc850a2", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 2784}
+{"core": 4, "design": "qwen_prefill", "entry": "25239cc850a2", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 2784}
+{"core": 5, "design": "qwen_prefill", "entry": "25239cc850a2", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 2784}
+{"core": 2, "design": "qwen_prefill", "entry": "4eacba4f5ca4", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "bytes": 3680}
+{"core": 3, "design": "qwen_prefill", "entry": "4eacba4f5ca4", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "bytes": 2784}
+{"core": 4, "design": "qwen_prefill", "entry": "4eacba4f5ca4", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "bytes": 2784}
+{"core": 5, "design": "qwen_prefill", "entry": "4eacba4f5ca4", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "bytes": 2784}
+{"core": 2, "design": "qwen_prefill", "entry": "b5098988d691", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 3680}
+{"core": 3, "design": "qwen_prefill", "entry": "b5098988d691", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 2784}
+{"core": 4, "design": "qwen_prefill", "entry": "b5098988d691", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 2784}
+{"core": 5, "design": "qwen_prefill", "entry": "b5098988d691", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 2784}
+{"core": 2, "design": "qwen_prefill", "entry": "16e819398764", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "bytes": 3680}
+{"core": 3, "design": "qwen_prefill", "entry": "16e819398764", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "bytes": 2784}
+{"core": 4, "design": "qwen_prefill", "entry": "16e819398764", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "bytes": 2784}
+{"core": 5, "design": "qwen_prefill", "entry": "16e819398764", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "bytes": 2784}
+{"core": 2, "design": "qwen_prefill", "entry": "703fcdcadc31", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 3680}
+{"core": 3, "design": "qwen_prefill", "entry": "703fcdcadc31", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 2784}
+{"core": 4, "design": "qwen_prefill", "entry": "703fcdcadc31", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 2784}
+{"core": 5, "design": "qwen_prefill", "entry": "703fcdcadc31", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 2784}
+{"core": 2, "design": "qwen_prefill", "entry": "091b6f0f5033", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 3680}
+{"core": 3, "design": "qwen_prefill", "entry": "091b6f0f5033", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 2784}
+{"core": 4, "design": "qwen_prefill", "entry": "091b6f0f5033", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 2784}
+{"core": 5, "design": "qwen_prefill", "entry": "091b6f0f5033", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 2784}
 {"core": 2, "design": "qwen_prefill", "entry": "c33bf955f747", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 3952}
 {"core": 3, "design": "qwen_prefill", "entry": "c33bf955f747", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 3216}
 {"core": 4, "design": "qwen_prefill", "entry": "c33bf955f747", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 3216}
@@ -13681,18 +13681,18 @@
 {"core": 3, "design": "qwen_prefill", "entry": "67fee8e511eb", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 1696}
 {"core": 4, "design": "qwen_prefill", "entry": "67fee8e511eb", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 1696}
 {"core": 5, "design": "qwen_prefill", "entry": "67fee8e511eb", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 1696}
-{"core": 2, "design": "qwen_prefill", "entry": "0aee85342509", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "bytes": 3024}
-{"core": 3, "design": "qwen_prefill", "entry": "0aee85342509", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "bytes": 2320}
-{"core": 4, "design": "qwen_prefill", "entry": "0aee85342509", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "bytes": 2320}
-{"core": 5, "design": "qwen_prefill", "entry": "0aee85342509", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "bytes": 2320}
-{"core": 2, "design": "qwen_prefill", "entry": "67d54ad67f5f", "apps": ["swift-1.5-APEX"], "bytes": 3024}
-{"core": 3, "design": "qwen_prefill", "entry": "67d54ad67f5f", "apps": ["swift-1.5-APEX"], "bytes": 2320}
-{"core": 4, "design": "qwen_prefill", "entry": "67d54ad67f5f", "apps": ["swift-1.5-APEX"], "bytes": 2320}
-{"core": 5, "design": "qwen_prefill", "entry": "67d54ad67f5f", "apps": ["swift-1.5-APEX"], "bytes": 2320}
-{"core": 2, "design": "qwen_prefill", "entry": "d76e1cfaadc3", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "bytes": 3024}
-{"core": 3, "design": "qwen_prefill", "entry": "d76e1cfaadc3", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "bytes": 2320}
-{"core": 4, "design": "qwen_prefill", "entry": "d76e1cfaadc3", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "bytes": 2320}
-{"core": 5, "design": "qwen_prefill", "entry": "d76e1cfaadc3", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "bytes": 2320}
+{"core": 2, "design": "qwen_prefill", "entry": "0aee85342509", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "bytes": 3104}
+{"core": 3, "design": "qwen_prefill", "entry": "0aee85342509", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "bytes": 2400}
+{"core": 4, "design": "qwen_prefill", "entry": "0aee85342509", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "bytes": 2400}
+{"core": 5, "design": "qwen_prefill", "entry": "0aee85342509", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "bytes": 2400}
+{"core": 2, "design": "qwen_prefill", "entry": "67d54ad67f5f", "apps": ["swift-1.5-APEX"], "bytes": 3104}
+{"core": 3, "design": "qwen_prefill", "entry": "67d54ad67f5f", "apps": ["swift-1.5-APEX"], "bytes": 2400}
+{"core": 4, "design": "qwen_prefill", "entry": "67d54ad67f5f", "apps": ["swift-1.5-APEX"], "bytes": 2400}
+{"core": 5, "design": "qwen_prefill", "entry": "67d54ad67f5f", "apps": ["swift-1.5-APEX"], "bytes": 2400}
+{"core": 2, "design": "qwen_prefill", "entry": "d76e1cfaadc3", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "bytes": 3104}
+{"core": 3, "design": "qwen_prefill", "entry": "d76e1cfaadc3", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "bytes": 2400}
+{"core": 4, "design": "qwen_prefill", "entry": "d76e1cfaadc3", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "bytes": 2400}
+{"core": 5, "design": "qwen_prefill", "entry": "d76e1cfaadc3", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "bytes": 2400}
 {"core": 2, "design": "qwen_prefill", "entry": "5c092725eec1", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 4160}
 {"core": 3, "design": "qwen_prefill", "entry": "5c092725eec1", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 2208}
 {"core": 4, "design": "qwen_prefill", "entry": "5c092725eec1", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 2208}
@@ -13709,10 +13709,10 @@
 {"core": 3, "design": "qwen_prefill", "entry": "97c4b714c658", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 2208}
 {"core": 4, "design": "qwen_prefill", "entry": "97c4b714c658", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 2208}
 {"core": 5, "design": "qwen_prefill", "entry": "97c4b714c658", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 2208}
-{"core": 2, "design": "qwen_prefill", "entry": "17649bb02c01", "apps": ["qwen3.5-0.8B-PARO"], "bytes": 4832}
-{"core": 3, "design": "qwen_prefill", "entry": "17649bb02c01", "apps": ["qwen3.5-0.8B-PARO"], "bytes": 3056}
-{"core": 4, "design": "qwen_prefill", "entry": "17649bb02c01", "apps": ["qwen3.5-0.8B-PARO"], "bytes": 3056}
-{"core": 5, "design": "qwen_prefill", "entry": "17649bb02c01", "apps": ["qwen3.5-0.8B-PARO"], "bytes": 3056}
+{"core": 2, "design": "qwen_prefill", "entry": "17649bb02c01", "apps": ["qwen3.5-0.8B-PARO"], "bytes": 4912}
+{"core": 3, "design": "qwen_prefill", "entry": "17649bb02c01", "apps": ["qwen3.5-0.8B-PARO"], "bytes": 3136}
+{"core": 4, "design": "qwen_prefill", "entry": "17649bb02c01", "apps": ["qwen3.5-0.8B-PARO"], "bytes": 3136}
+{"core": 5, "design": "qwen_prefill", "entry": "17649bb02c01", "apps": ["qwen3.5-0.8B-PARO"], "bytes": 3136}
 {"core": 2, "design": "qwen_prefill", "entry": "53de2707b118", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 4096}
 {"core": 3, "design": "qwen_prefill", "entry": "53de2707b118", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 3232}
 {"core": 4, "design": "qwen_prefill", "entry": "53de2707b118", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 3232}
@@ -13749,14 +13749,14 @@
 {"core": 3, "design": "qwen_prefill", "entry": "220d4d81f8b8", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 3216}
 {"core": 4, "design": "qwen_prefill", "entry": "220d4d81f8b8", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 3216}
 {"core": 5, "design": "qwen_prefill", "entry": "220d4d81f8b8", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 3216}
-{"core": 2, "design": "qwen_prefill", "entry": "27d1dce6c1c2", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 4800}
-{"core": 3, "design": "qwen_prefill", "entry": "27d1dce6c1c2", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 4080}
-{"core": 4, "design": "qwen_prefill", "entry": "27d1dce6c1c2", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 4080}
-{"core": 5, "design": "qwen_prefill", "entry": "27d1dce6c1c2", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 4080}
-{"core": 2, "design": "qwen_prefill", "entry": "4fc189db4f08", "apps": ["occamy-1.0-APEX"], "bytes": 4800}
-{"core": 3, "design": "qwen_prefill", "entry": "4fc189db4f08", "apps": ["occamy-1.0-APEX"], "bytes": 4080}
-{"core": 4, "design": "qwen_prefill", "entry": "4fc189db4f08", "apps": ["occamy-1.0-APEX"], "bytes": 4080}
-{"core": 5, "design": "qwen_prefill", "entry": "4fc189db4f08", "apps": ["occamy-1.0-APEX"], "bytes": 4080}
+{"core": 2, "design": "qwen_prefill", "entry": "27d1dce6c1c2", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 4880}
+{"core": 3, "design": "qwen_prefill", "entry": "27d1dce6c1c2", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 4160}
+{"core": 4, "design": "qwen_prefill", "entry": "27d1dce6c1c2", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 4160}
+{"core": 5, "design": "qwen_prefill", "entry": "27d1dce6c1c2", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 4160}
+{"core": 2, "design": "qwen_prefill", "entry": "4fc189db4f08", "apps": ["occamy-1.0-APEX"], "bytes": 4880}
+{"core": 3, "design": "qwen_prefill", "entry": "4fc189db4f08", "apps": ["occamy-1.0-APEX"], "bytes": 4160}
+{"core": 4, "design": "qwen_prefill", "entry": "4fc189db4f08", "apps": ["occamy-1.0-APEX"], "bytes": 4160}
+{"core": 5, "design": "qwen_prefill", "entry": "4fc189db4f08", "apps": ["occamy-1.0-APEX"], "bytes": 4160}
 {"core": 2, "design": "qwen_prefill", "entry": "cef5b543ca71", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 3952}
 {"core": 3, "design": "qwen_prefill", "entry": "cef5b543ca71", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 3216}
 {"core": 4, "design": "qwen_prefill", "entry": "cef5b543ca71", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 3216}
@@ -13769,38 +13769,38 @@
 {"core": 3, "design": "qwen_prefill", "entry": "de2a8fd4989a", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 4832}
 {"core": 4, "design": "qwen_prefill", "entry": "de2a8fd4989a", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 4832}
 {"core": 5, "design": "qwen_prefill", "entry": "de2a8fd4989a", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 4832}
-{"core": 2, "design": "qwen_prefill", "entry": "85004135e220", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 3824}
-{"core": 3, "design": "qwen_prefill", "entry": "85004135e220", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 2800}
-{"core": 4, "design": "qwen_prefill", "entry": "85004135e220", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 2800}
-{"core": 5, "design": "qwen_prefill", "entry": "85004135e220", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 2800}
-{"core": 2, "design": "qwen_prefill", "entry": "37737b961757", "apps": ["occamy-1.0-APEX"], "bytes": 3824}
-{"core": 3, "design": "qwen_prefill", "entry": "37737b961757", "apps": ["occamy-1.0-APEX"], "bytes": 2800}
-{"core": 4, "design": "qwen_prefill", "entry": "37737b961757", "apps": ["occamy-1.0-APEX"], "bytes": 2800}
-{"core": 5, "design": "qwen_prefill", "entry": "37737b961757", "apps": ["occamy-1.0-APEX"], "bytes": 2800}
-{"core": 2, "design": "qwen_prefill", "entry": "a353464a2355", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 3824}
-{"core": 3, "design": "qwen_prefill", "entry": "a353464a2355", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 2800}
-{"core": 4, "design": "qwen_prefill", "entry": "a353464a2355", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 2800}
-{"core": 5, "design": "qwen_prefill", "entry": "a353464a2355", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 2800}
-{"core": 2, "design": "qwen_prefill", "entry": "ce8b0edf067f", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "bytes": 3824}
-{"core": 3, "design": "qwen_prefill", "entry": "ce8b0edf067f", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "bytes": 2800}
-{"core": 4, "design": "qwen_prefill", "entry": "ce8b0edf067f", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "bytes": 2800}
-{"core": 5, "design": "qwen_prefill", "entry": "ce8b0edf067f", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "bytes": 2800}
-{"core": 2, "design": "qwen_prefill", "entry": "f75be17a30b9", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 3824}
-{"core": 3, "design": "qwen_prefill", "entry": "f75be17a30b9", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 2800}
-{"core": 4, "design": "qwen_prefill", "entry": "f75be17a30b9", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 2800}
-{"core": 5, "design": "qwen_prefill", "entry": "f75be17a30b9", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 2800}
-{"core": 2, "design": "qwen_prefill", "entry": "550ba201bdee", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "bytes": 3824}
-{"core": 3, "design": "qwen_prefill", "entry": "550ba201bdee", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "bytes": 2800}
-{"core": 4, "design": "qwen_prefill", "entry": "550ba201bdee", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "bytes": 2800}
-{"core": 5, "design": "qwen_prefill", "entry": "550ba201bdee", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "bytes": 2800}
-{"core": 2, "design": "qwen_prefill", "entry": "57239d21f416", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 3824}
-{"core": 3, "design": "qwen_prefill", "entry": "57239d21f416", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 2800}
-{"core": 4, "design": "qwen_prefill", "entry": "57239d21f416", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 2800}
-{"core": 5, "design": "qwen_prefill", "entry": "57239d21f416", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 2800}
-{"core": 2, "design": "qwen_prefill", "entry": "289e4660f019", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 3824}
-{"core": 3, "design": "qwen_prefill", "entry": "289e4660f019", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 2800}
-{"core": 4, "design": "qwen_prefill", "entry": "289e4660f019", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 2800}
-{"core": 5, "design": "qwen_prefill", "entry": "289e4660f019", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 2800}
+{"core": 2, "design": "qwen_prefill", "entry": "85004135e220", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 3904}
+{"core": 3, "design": "qwen_prefill", "entry": "85004135e220", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 2880}
+{"core": 4, "design": "qwen_prefill", "entry": "85004135e220", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 2880}
+{"core": 5, "design": "qwen_prefill", "entry": "85004135e220", "apps": ["qwen-35B-A3B-Q4_K_M", "qwen-35B-A3B-Q4_K_M-mtp"], "bytes": 2880}
+{"core": 2, "design": "qwen_prefill", "entry": "37737b961757", "apps": ["occamy-1.0-APEX"], "bytes": 3904}
+{"core": 3, "design": "qwen_prefill", "entry": "37737b961757", "apps": ["occamy-1.0-APEX"], "bytes": 2880}
+{"core": 4, "design": "qwen_prefill", "entry": "37737b961757", "apps": ["occamy-1.0-APEX"], "bytes": 2880}
+{"core": 5, "design": "qwen_prefill", "entry": "37737b961757", "apps": ["occamy-1.0-APEX"], "bytes": 2880}
+{"core": 2, "design": "qwen_prefill", "entry": "a353464a2355", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 3904}
+{"core": 3, "design": "qwen_prefill", "entry": "a353464a2355", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 2880}
+{"core": 4, "design": "qwen_prefill", "entry": "a353464a2355", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 2880}
+{"core": 5, "design": "qwen_prefill", "entry": "a353464a2355", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 2880}
+{"core": 2, "design": "qwen_prefill", "entry": "ce8b0edf067f", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "bytes": 3904}
+{"core": 3, "design": "qwen_prefill", "entry": "ce8b0edf067f", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "bytes": 2880}
+{"core": 4, "design": "qwen_prefill", "entry": "ce8b0edf067f", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "bytes": 2880}
+{"core": 5, "design": "qwen_prefill", "entry": "ce8b0edf067f", "apps": ["qwen4-35B-A3B-GSQ-IQ2_S"], "bytes": 2880}
+{"core": 2, "design": "qwen_prefill", "entry": "f75be17a30b9", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 3904}
+{"core": 3, "design": "qwen_prefill", "entry": "f75be17a30b9", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 2880}
+{"core": 4, "design": "qwen_prefill", "entry": "f75be17a30b9", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 2880}
+{"core": 5, "design": "qwen_prefill", "entry": "f75be17a30b9", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 2880}
+{"core": 2, "design": "qwen_prefill", "entry": "550ba201bdee", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "bytes": 3904}
+{"core": 3, "design": "qwen_prefill", "entry": "550ba201bdee", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "bytes": 2880}
+{"core": 4, "design": "qwen_prefill", "entry": "550ba201bdee", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "bytes": 2880}
+{"core": 5, "design": "qwen_prefill", "entry": "550ba201bdee", "apps": ["qwen4-35B-A3B-GSQ-Q3_K"], "bytes": 2880}
+{"core": 2, "design": "qwen_prefill", "entry": "57239d21f416", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 3904}
+{"core": 3, "design": "qwen_prefill", "entry": "57239d21f416", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 2880}
+{"core": 4, "design": "qwen_prefill", "entry": "57239d21f416", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 2880}
+{"core": 5, "design": "qwen_prefill", "entry": "57239d21f416", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 2880}
+{"core": 2, "design": "qwen_prefill", "entry": "289e4660f019", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 3904}
+{"core": 3, "design": "qwen_prefill", "entry": "289e4660f019", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 2880}
+{"core": 4, "design": "qwen_prefill", "entry": "289e4660f019", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 2880}
+{"core": 5, "design": "qwen_prefill", "entry": "289e4660f019", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 2880}
 {"core": 2, "design": "qwen_prefill", "entry": "424cc2f59cb6", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 3952}
 {"core": 3, "design": "qwen_prefill", "entry": "424cc2f59cb6", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 3216}
 {"core": 4, "design": "qwen_prefill", "entry": "424cc2f59cb6", "apps": ["qwen4-35B-A3B-UD-IQ4_XS", "qwen4-35B-A3B-UD-IQ4_XS-dflash", "qwen4-35B-A3B-UD-IQ4_XS-none"], "bytes": 3216}
@@ -13837,18 +13837,18 @@
 {"core": 3, "design": "qwen_prefill", "entry": "15ea73c8d7e0", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 3392}
 {"core": 4, "design": "qwen_prefill", "entry": "15ea73c8d7e0", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 3392}
 {"core": 5, "design": "qwen_prefill", "entry": "15ea73c8d7e0", "apps": ["qwen3.6-35B-A3B-PARO", "qwen3.6-35B-A3B-PARO-mtp"], "bytes": 3392}
-{"core": 2, "design": "qwen_prefill", "entry": "2d065eb1c2c1", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "bytes": 3024}
-{"core": 3, "design": "qwen_prefill", "entry": "2d065eb1c2c1", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "bytes": 2320}
-{"core": 4, "design": "qwen_prefill", "entry": "2d065eb1c2c1", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "bytes": 2320}
-{"core": 5, "design": "qwen_prefill", "entry": "2d065eb1c2c1", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "bytes": 2320}
-{"core": 2, "design": "qwen_prefill", "entry": "114c76d75b0a", "apps": ["swift-1.5-APEX"], "bytes": 3024}
-{"core": 3, "design": "qwen_prefill", "entry": "114c76d75b0a", "apps": ["swift-1.5-APEX"], "bytes": 2320}
-{"core": 4, "design": "qwen_prefill", "entry": "114c76d75b0a", "apps": ["swift-1.5-APEX"], "bytes": 2320}
-{"core": 5, "design": "qwen_prefill", "entry": "114c76d75b0a", "apps": ["swift-1.5-APEX"], "bytes": 2320}
-{"core": 2, "design": "qwen_prefill", "entry": "3aaa0a936376", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "bytes": 3024}
-{"core": 3, "design": "qwen_prefill", "entry": "3aaa0a936376", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "bytes": 2320}
-{"core": 4, "design": "qwen_prefill", "entry": "3aaa0a936376", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "bytes": 2320}
-{"core": 5, "design": "qwen_prefill", "entry": "3aaa0a936376", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "bytes": 2320}
+{"core": 2, "design": "qwen_prefill", "entry": "2d065eb1c2c1", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "bytes": 3104}
+{"core": 3, "design": "qwen_prefill", "entry": "2d065eb1c2c1", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "bytes": 2400}
+{"core": 4, "design": "qwen_prefill", "entry": "2d065eb1c2c1", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "bytes": 2400}
+{"core": 5, "design": "qwen_prefill", "entry": "2d065eb1c2c1", "apps": ["qwen3.8-27B-PARO", "qwen3.8-27B-PARO-dflash"], "bytes": 2400}
+{"core": 2, "design": "qwen_prefill", "entry": "114c76d75b0a", "apps": ["swift-1.5-APEX"], "bytes": 3104}
+{"core": 3, "design": "qwen_prefill", "entry": "114c76d75b0a", "apps": ["swift-1.5-APEX"], "bytes": 2400}
+{"core": 4, "design": "qwen_prefill", "entry": "114c76d75b0a", "apps": ["swift-1.5-APEX"], "bytes": 2400}
+{"core": 5, "design": "qwen_prefill", "entry": "114c76d75b0a", "apps": ["swift-1.5-APEX"], "bytes": 2400}
+{"core": 2, "design": "qwen_prefill", "entry": "3aaa0a936376", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "bytes": 3104}
+{"core": 3, "design": "qwen_prefill", "entry": "3aaa0a936376", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "bytes": 2400}
+{"core": 4, "design": "qwen_prefill", "entry": "3aaa0a936376", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "bytes": 2400}
+{"core": 5, "design": "qwen_prefill", "entry": "3aaa0a936376", "apps": ["qwen3.8-27B-PARO-int5", "qwen3.8-27B-PARO-int5-dflash"], "bytes": 2400}
 {"core": 2, "design": "qwen_prefill", "entry": "5abd1b421312", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 4272}
 {"core": 3, "design": "qwen_prefill", "entry": "5abd1b421312", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 2336}
 {"core": 4, "design": "qwen_prefill", "entry": "5abd1b421312", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 2336}
@@ -13881,10 +13881,10 @@
 {"core": 3, "design": "qwen_prefill", "entry": "4fbe48585318", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 3344}
 {"core": 4, "design": "qwen_prefill", "entry": "4fbe48585318", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 3344}
 {"core": 5, "design": "qwen_prefill", "entry": "4fbe48585318", "apps": ["qwen4-35B-A3B-GSQ-Q3_K_XXS"], "bytes": 3344}
-{"core": 2, "design": "qwen_prefill", "entry": "77501c6f62d0", "apps": ["occamy-1.0-APEX"], "bytes": 5040}
-{"core": 3, "design": "qwen_prefill", "entry": "77501c6f62d0", "apps": ["occamy-1.0-APEX"], "bytes": 4192}
-{"core": 4, "design": "qwen_prefill", "entry": "77501c6f62d0", "apps": ["occamy-1.0-APEX"], "bytes": 4192}
-{"core": 5, "design": "qwen_prefill", "entry": "77501c6f62d0", "apps": ["occamy-1.0-APEX"], "bytes": 4192}
+{"core": 2, "design": "qwen_prefill", "entry": "77501c6f62d0", "apps": ["occamy-1.0-APEX"], "bytes": 5120}
+{"core": 3, "design": "qwen_prefill", "entry": "77501c6f62d0", "apps": ["occamy-1.0-APEX"], "bytes": 4272}
+{"core": 4, "design": "qwen_prefill", "entry": "77501c6f62d0", "apps": ["occamy-1.0-APEX"], "bytes": 4272}
+{"core": 5, "design": "qwen_prefill", "entry": "77501c6f62d0", "apps": ["occamy-1.0-APEX"], "bytes": 4272}
 {"core": 2, "design": "qwen_prefill", "entry": "b12ecf34a66f", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 4176}
 {"core": 3, "design": "qwen_prefill", "entry": "b12ecf34a66f", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 3344}
 {"core": 4, "design": "qwen_prefill", "entry": "b12ecf34a66f", "apps": ["qwen4-35B-A3B-GSQ-IQ3_S"], "bytes": 3344}
@@ -13917,10 +13917,10 @@
 {"core": 3, "design": "qwen_prefill", "entry": "ed933fc80b5a", "apps": ["moss-image-text-encoder"], "bytes": 1600}
 {"core": 4, "design": "qwen_prefill", "entry": "ed933fc80b5a", "apps": ["moss-image-text-encoder"], "bytes": 1600}
 {"core": 5, "design": "qwen_prefill", "entry": "ed933fc80b5a", "apps": ["moss-image-text-encoder"], "bytes": 1600}
-{"core": 2, "design": "qwen_prefill", "entry": "f467b6956c61", "apps": ["swift-1.5-APEX"], "bytes": 3248}
-{"core": 3, "design": "qwen_prefill", "entry": "f467b6956c61", "apps": ["swift-1.5-APEX"], "bytes": 2432}
-{"core": 4, "design": "qwen_prefill", "entry": "f467b6956c61", "apps": ["swift-1.5-APEX"], "bytes": 2432}
-{"core": 5, "design": "qwen_prefill", "entry": "f467b6956c61", "apps": ["swift-1.5-APEX"], "bytes": 2432}
+{"core": 2, "design": "qwen_prefill", "entry": "f467b6956c61", "apps": ["swift-1.5-APEX"], "bytes": 3328}
+{"core": 3, "design": "qwen_prefill", "entry": "f467b6956c61", "apps": ["swift-1.5-APEX"], "bytes": 2512}
+{"core": 4, "design": "qwen_prefill", "entry": "f467b6956c61", "apps": ["swift-1.5-APEX"], "bytes": 2512}
+{"core": 5, "design": "qwen_prefill", "entry": "f467b6956c61", "apps": ["swift-1.5-APEX"], "bytes": 2512}
 {"core": 2, "design": "qwen_prefill", "entry": "ad145d5984d1", "apps": ["qwen3.5-0.8B-PARO"], "bytes": 8528}
 {"core": 3, "design": "qwen_prefill", "entry": "ad145d5984d1", "apps": ["qwen3.5-0.8B-PARO"], "bytes": 5584}
 {"core": 4, "design": "qwen_prefill", "entry": "ad145d5984d1", "apps": ["qwen3.5-0.8B-PARO"], "bytes": 5584}

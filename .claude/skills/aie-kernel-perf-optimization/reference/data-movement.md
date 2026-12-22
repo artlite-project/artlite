@@ -99,9 +99,8 @@ The NPU path has no system cache: reuse distance is irrelevant, and every re-rea
   `core.shift_masks(joined)`), and the per-image statistics are summed (the GroupNorm apply's `C_JOIN`).
 - **Tokens per weight pass**: a weight-streaming GEMM re-reads all weights once per token chunk (raising GemmQ from 32
   to 64 tokens per core row cut GEMM time by 15-26%); L1 bounds the tokens per pass. This helps only where the stream is
-  the bottleneck: the vision overlay's m-64 GEMMs are core-bound (an fp32-C MAC call takes 1006 cycles per k-tile vs.
-  ~930 cycles of B stream, and with the MAC compiled out an op still takes 76% of its time), and a second fp32 C tile
-  does not fit in their L1 (rejected.md).
+  the bottleneck: the vision overlay's m-64 GEMMs take about as long for a k-tile's MAC as for its B stream (~900
+  cycles), and a second fp32 C tile does not fit in their L1 (rejected.md).
 - **Queries per pass over a KV cache**: a flash attention re-reads its KV head's history once per query block. In Llama
   3B prefill, 32-query blocks were DMA-bound on the re-reads (12.09 of 12.16 ms with the compute compiled out); 64-query
   blocks, with each of the 4 core rows taking 16 queries of the column's 3 heads, halved the re-reads: -25%, after which

@@ -161,7 +161,7 @@ def _macs() -> tuple[str, str, str]:
     from . import design as d
     return (render_mac(name=f"{P}_macb", k=d.KT, nbr_arg=True, pats=True, c_row=512),
             render_mac(name=f"{P}_macf", k=d.KT, f32=True, nbr_arg=True, pats=True, c_row=512),
-            render_mac(name=f"{P}_macc", k=d.KT, f32=True, nbr_arg=True, pats=True, c_row=128))
+            render_mac(name=f"{P}_macc", k=d.KT, f32=True, nbr_arg=True, pats=True, c_row=128, c2_bank="d"))
 
 
 def source(*, win: str = "") -> str:

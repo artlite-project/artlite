@@ -38,7 +38,7 @@ static inline __attribute__((always_inline)) void {{ name }}(
   using MMUL = aie::mmul<{{ r }}, {{ s }}, {{ t }}, bfp16ebs8>;
   static_assert(M % {{ 2 * r }} == 0 && N % {{ 2 * t }} == 0{{ " && N % " ~ 4 * t ~ " == 0" if split else "" }});
   constexpr int NB = N / {{ 2 * t }}, NBR = M / {{ 2 * r }};  // (16-col blocks, 16-row bands)
-  al::BInR<aie_dm_resource::a> a_stream(pA);
+  al::BInR<aie_dm_resource::{{ "b" if f32 else "a" }}> a_stream(pA);
   al::BInR<aie_dm_resource::b> b_stream(pB);
 {% if split %}
   constexpr int NBH = NB / 2;
@@ -63,13 +63,13 @@ static inline __attribute__((always_inline)) void {{ name }}(
   int cL = 0, cS = 0;
 {% endif %}
 {% endif %}
+{% if f32 %}
+  AIE_LOOP_NO_PRESCHEDULER  // (fp32 C: II 36-37 without spills; after the pre-RA scheduler 38-48 with up to 16)
+{% endif %}
 {% if nbr_arg %}
   AIE_LOOP_MIN_ITERATION_COUNT(NB)
   for (int it = 0; it < nbr * NB; it++) {
 {% else %}
-{% if f32 %}
-  AIE_LOOP_NO_PRESCHEDULER  // (fp32 C: II 39 without spills, 46 with 8 after the pre-RA scheduler)
-{% endif %}
   for (int it = 0; it < NBR * NB; it++) {
 {% endif %}
     MMUL acc0((aie::accum<accfloat, {{ r * t }}>(aie::load_v<{{ r * t }}>(pCld))));

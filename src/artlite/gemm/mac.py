@@ -49,13 +49,15 @@ def render_mac(*, name: str = MAC, k: int, split: bool = False, f32: bool = Fals
                pats: bool = False, c2_bank: str = "", c_row: int = 0) -> str:
     """C++ of the MAC helper ``name<M, N>(pA, pB, pCld, pCst)`` for an M x N stripe (a template: every stripe shape of
     a translation unit is one definition) and a k-tile of k
-    (``split``: ``name<M, N>(pA, pB, pB1, pCld, pCst, h)``, B in halves, the module docstring; ``f32``: an fp32 C stripe,
-    II 47 per 16x16 block at k 64 instead of 33; ``nbr_arg``: the stripe's 16-row bands a runtime argument ``nbr``
-    (M: their maximum), the same schedule; ``pats``: the walks of the 16-row bands' A (``seek_byte`` after each block:
-    rewind by the block's 2 k / 8 panels, at a band's end the move to the next band's first panel, wherever it is), of B (``seek_byte`` after each block: to the next block's panels) and of C
-    (``add_3d_ptr``; one iterator per pointer) are the caller's ``patA``, ``patB``, ``patL``, ``patS``: blocks in any
-    order, bands from several buffers); ``c2_bank``: the bank the second 8-row band's C loads are annotated with
-    (the scheduler's memory model only; the fp32 C at M = 64 with "b": II 41 instead of 43, the same code otherwise);
+    (``split``: ``name<M, N>(pA, pB, pB1, pCld, pCst, h)``, B in halves, the module docstring; ``f32``: an fp32 C
+    stripe, II 36-37 per 16x16 block at k 64 instead of 33: the accumulators' loads take load port a, both panel streams
+    port b; ``nbr_arg``: the stripe's 16-row bands a runtime argument ``nbr`` (M: their maximum), the same schedule;
+    ``pats``: the walks of the 16-row bands' A (``seek_byte`` after each block: rewind by the block's 2 k / 8 panels, at
+    a band's end the move to the next band's first panel, wherever it is), of B (``seek_byte`` after each block: to the
+    next block's panels) and of C (``add_3d_ptr``; one iterator per pointer) are the caller's ``patA``, ``patB``,
+    ``patL``, ``patS``: blocks in any order, bands from several buffers); ``c2_bank``: the bank the second 8-row band's C
+    loads are annotated with (the scheduler's memory model only: with "d" an fp32 C's loop runs at II 36 instead of
+    37-38, but the one of the DiT's C halves does not pipeline);
     ``c_row``: the elements between a block's two 8-row halves of C (default 8 N: the stripe's row-major sub-blocks;
     with ``pats`` a stripe of other layouts, e.g. the DiT's C halves)."""
     # (every block pops a multiple of 8 panels per stream)
