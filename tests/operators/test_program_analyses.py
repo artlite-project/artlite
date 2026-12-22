@@ -133,19 +133,21 @@ def test_piece_cache() -> None:
 
 def test_host_params() -> None:
     """A core's parameter sync (a write32 of 0 into its word, the firmware's add from the scratchpad) becomes one write32
-    whose value the host writes (its word and slot in ``params``; the BD address words after it moved); right after its
-    own design the RunOp leaves that write out (the lock write stays) and polls the queue before a shim push; a memory
-    tile BD left out moves the parameter words after it."""
+    whose value the host writes (its word and slot in ``params``; the BD address words after it moved); right after
+    itself the RunOp leaves that write out (the lock write stays) and polls the queue before a shim push, and right after
+    one of its design that wrote the word from another slot it keeps the write; a memory tile BD left out moves the
+    parameter words after it."""
     from artlite.operators.fused.bdelide import Run, host_params
 
     word, lock = core(0xEE00), core(CORE_TILE.locks[0] + 16 * 8)
 
-    def build(mem_bd: bool) -> tuple[Run, int, int]:  # (the RunOp, its shim BD's address word, its operations)
+    def build(mem_bd: bool, slot: int = 3) -> tuple[Run, int, int]:  # (the RunOp, its shim BD's address word, its
+        # operations)
         t = txn.Txn()
         if mem_bd:
             t.blockwrite(txn.tile_address(0, 1, MEM_TILE.bds[0]), [7, 0, 0, 0, 0, 0, 0, 0x8000])
         t.write32(word, 0)
-        t._add([txn.OP_UPDATE | 3 << 8 | txn.UPDATE_INCR << 16, 0, word])  # (slot 3)
+        t._add([txn.OP_UPDATE | slot << 8 | txn.UPDATE_INCR << 16, 0, word])
         t.write32(lock, 1)
         t.blockwrite(txn.tile_address(0, 0, txn.SHIM_BD0), [64, 0, 0, 0, 0, 0, 0, 0])
         t.write32(txn.tile_address(0, 0, txn.QUEUE[txn.MM2S][0]), 0)
@@ -158,10 +160,13 @@ def test_host_params() -> None:
     assert run.n_ops == n - 1 and run.bd_words[0] == bd - 3
     (v, slot), = run.params
     assert slot == 3 and v == 4 and run.words[v - 2] == word and [op for _, op in run.ops][:2] == [txn.OP_WRITE] * 2
-    again = run.guarded
+    again = run.again(run)
     assert len(again.params) == 0 and txn.OP_UPDATE not in [op for _, op in again.ops]
     assert next(int(again.words[p + 2]) for p, op in again.ops if op == txn.OP_WRITE) == lock
     assert again.n_ops == run.n_ops - 1 + 1 and again.bd_words[0] == run.bd_words[0] - 6
+    other = run.again(host_params(build(False, 4)[0]))  # (the word holds slot 4's value)
+    assert other.n_ops == run.n_ops + 1 and other.bd_words[0] == run.bd_words[0]
+    assert other.params.tolist() == [[v, 3]] and other.words[v - 2] == word and run.again(run) is again
     first = host_params(build(True)[0])
     state = np.full((64, 384), -1, np.int64)
     assert first.emit(state) is first

@@ -9,8 +9,8 @@ configuration only where the previous item is of another design:
   array reset, of the PDI it loaded last); a piece's first loads the other one first (skipped after the previous
   piece: 0.25 us), so that its own load resets whatever ran before (a piece assembled and never dispatched, one a
   TDR stopped, another context's, a fresh context: neither PDI loaded yet);
-- a RunOp again right after its own design: the form with a poll for a free task-queue slot before each shim task
-  push, without the scratchpad parameters' writes into the cores, which still hold them (``Run.guarded``);
+- a RunOp right after another of its design: the form with a poll for a free task-queue slot before each shim task
+  push, without the writes of the scratchpad parameters that the cores still hold (``Run.again``);
 - memory-tile BDs the registers already hold since the last configuration left out (``Run.emit``), and the shim
   channels' controller ids the program wrote since the last array reset (``Run.controller_ids``);
 - each configuration without its writes of values the stream switch ports, slots, shim mux and shim BDs hold after the
@@ -350,7 +350,7 @@ class Assembler:
                 state[:] = -1
                 conf = (e, True)
                 ids.clear()
-            run = blk.run if configure else blk.run.guarded
+            run = blk.run if configure else blk.run.again(self.blocks[prev].run)
             written, bare = run.controller_ids
             if written <= ids:
                 run = bare
@@ -386,7 +386,7 @@ class Assembler:
                 quiet = blk.quiet.config.size + self._before(prev, e)[0].size \
                     if self.reuse and blk.quiet is not None and self.blocks[prev].quiet else 0
                 return 4 * (max(blk.config.size, quiet) + blk.run.words.size)
-            return 4 * blk.run.guarded.words.size
+            return 4 * blk.run.again(self.blocks[prev].run).words.size
 
         empty = 4 * (4 + self.preamble.size)
         forced = set(splits) | {len(items)}

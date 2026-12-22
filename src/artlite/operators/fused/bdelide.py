@@ -1,7 +1,7 @@
 """The RunOp of a library entry (``Run``): its control code with the cores' parameter words written by the host
-(``host_params``), as it runs again right after its own design (``guarded``: task queue polls, no parameter writes),
-without its shim channels' controller-id writes (``controller_ids``) and without the memory-tile BD writes the
-registers already hold (``emit``)."""
+(``host_params``), as it runs right after another of its design (``again``: task queue polls, only the parameter words
+that change), without its shim channels' controller-id writes (``controller_ids``) and without the memory-tile BD
+writes the registers already hold (``emit``)."""
 
 from __future__ import annotations
 
@@ -41,21 +41,38 @@ class Run:
     def _without(self, keep: np.ndarray, n_ops: int) -> Run:
         """This RunOp with only the words of ``keep`` (whole operations; ``n_ops`` left)."""
         shift = np.cumsum(~keep)  # (words dropped up to each word: a kept word moves back by as many)
+        params = self.params[keep[self.params[:, 0]]]
         return Run(self.words[keep], n_ops, self.bd_words - shift[self.bd_words],
-                   np.stack([self.params[:, 0] - shift[self.params[:, 0]], self.params[:, 1]], axis=1))
+                   np.stack([params[:, 0] - shift[params[:, 0]], params[:, 1]], axis=1))
 
     @functools.cached_property
-    def guarded(self) -> Run:
-        """This RunOp as it runs again right after its own design: a poll for a free slot in the channel's task queue
-        before each shim task push (the previous run's unawaited tasks may still be queued, and a push onto a full
-        queue is dropped; aiecc inserts these polls where its queue model cannot rule that out), and without its writes
-        of the cores' parameter words (``params``), which hold a dispatch's one value per parameter since the
-        configuration. The parameter syncs' lock writes stay: a core that waits for its parameters per item takes one
-        per run."""
+    def slots(self) -> frozenset[tuple[int, int]]:
+        """The cores' parameter words (``params``): each one's address and its value's scratchpad slot."""
+        return frozenset((int(self.words[v - 2]), int(s)) for v, s in self.params)
+
+    @functools.cached_property
+    def _again(self) -> dict[frozenset[tuple[int, int]], Run]:
+        return {}
+
+    def again(self, before: Run) -> Run:
+        """This RunOp as it runs right after ``before``, a RunOp of the same design: a poll for a free slot in the
+        channel's task queue before each shim task push (the previous run's unawaited tasks may still be queued, and a
+        push onto a full queue is dropped; aiecc inserts these polls where its queue model cannot rule that out), and
+        without its writes of the cores' parameter words (``params``) that ``before`` left with the same slot's value: a
+        dispatch has one value per slot. Entries of one design may read different parameters into one word (the parts of
+        a chunk's attention: ``prefill.attn.GroupAttnOperator``). The parameter syncs' lock writes stay: a core that
+        waits for its parameters per item takes one per run."""
+        if (out := self._again.get(before.slots)) is None:
+            out = self._again[before.slots] = self._after(before.slots)
+        return out
+
+    def _after(self, held: frozenset[tuple[int, int]]) -> Run:
+        """``again`` where the cores' parameter words hold the values of ``held`` (``slots``)."""
         w, keep = self.words, np.ones(len(self.words), bool)
-        for v in self.params[:, 0]:
+        drop = [v for v, s in self.params if (int(w[v - 2]), int(s)) in held]
+        for v in drop:
             keep[v - 4:v + 2] = False  # (the write32: value at word 4 of 6)
-        run = self._without(keep, self.n_ops - len(self.params)) if len(self.params) else self
+        run = self._without(keep, self.n_ops - len(drop)) if drop else self
         w = run.words
         parts, at, last = [], [], 0
         for p, op in run.ops:
@@ -67,8 +84,12 @@ class Run:
             at.append(p)
             last = p
         parts.append(w[last:])
-        shift = 7 * np.searchsorted(np.asarray(at, np.int64), run.bd_words, side="right")
-        return Run(np.concatenate(parts), run.n_ops + len(at), run.bd_words + shift)
+
+        def moved(words: np.ndarray) -> np.ndarray:  # (past the polls put before them)
+            return words + 7 * np.searchsorted(np.asarray(at, np.int64), words, side="right")
+
+        return Run(np.concatenate(parts), run.n_ops + len(at), moved(run.bd_words),
+                   np.stack([moved(run.params[:, 0]), run.params[:, 1]], axis=1))
 
     @functools.cached_property
     def controller_ids(self) -> tuple[frozenset[tuple[int, int, int]], Run]:

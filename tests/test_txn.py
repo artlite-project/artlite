@@ -181,7 +181,7 @@ def test_verify_queue_model() -> None:
     with pytest.raises(HardwareLimitError, match=r"end: 2 tasks still queued on MM2S channel 0 of column 0"):
         txn.verify(pushes(2).words())
     txn.verify(pushes(2).words(), queues=False)
-    # a poll of the queue status (as ``Run.guarded`` puts before a push) retires the oldest tasks until fewer than 4
+    # a poll of the queue status (as ``Run.again`` puts before a push) retires the oldest tasks until fewer than 4
     # are queued behind the one the channel runs
     status = txn.tile_address(0, 0, txn.QUEUE_STATUS[txn.MM2S][0])
     t = pushes(4)
