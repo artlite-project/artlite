@@ -1,36 +1,40 @@
-"""Control streams of the MoE prefill's work-list operators (``expert_gemm``, ``gather``): a column's shim streams
-control packets from DDR into its own TileControl (the decode's mechanism, ``decode.route``; the ``aie2p-coding`` skill's
-``reference/dma.md``), here host-written per layer, so that one static operator runs any number of chunks, each at
-data-dependent addresses.
+"""Control streams of the MoE prefill's work-list operators (``expert_gemm``, ``gather``, ``slot_rot``): a column's shim
+streams control packets from DDR into its own TileControl (the decode's mechanism, ``decode.route``; the
+``aie2p-coding`` skill's ``reference/dma.md``), here host-written per layer, so that one static operator runs any number
+of chunks, each at data-dependent addresses.
 
 A column's packet-switched MM2S channel carries its control blocks (stream id ``CID``, routed to the shim's TileControl:
-``control_route``) between its data (id ``XID``). Block 0 is the runtime sequence's own fill of the control argument:
-its BD stamps the first stream header (the block's words begin with its first packet's control header) and IRON fills
-move whole objects of the channel's ObjectFifo (block 0 padded by idempotent rewrites, ``padding``). Block 0 starts
-block 1; block k >= 1 writes the BDs of its tasks (whole: two packets each, ``bd_packets``; or their address words),
-pushes them, then writes block k + 1's BD (no packet header: its words carry their stream headers) and pushes it
-(``assemble``). The channel's FIFO order makes block k + 1 run after the tasks block k queued on it.
+``ROUTE``) between its data (id ``XID``; ``PAIR``: data for two columns). Block 0 is the runtime sequence's own fill of
+the control argument: its BD stamps the first stream header (the block's words begin with its first packet's control
+header) and IRON fills move whole objects of the channel's ObjectFifo (block 0 padded by idempotent rewrites,
+``padding``). Block 0 starts block 1; block k >= 1 writes the BDs of its tasks (whole: two packets each,
+``bd_packets``; or their address words), pushes them, then writes block k + 1's BD (no packet header: its words carry
+their stream headers) and pushes it. The channel's FIFO order makes block k + 1 run after the tasks block k queued on it.
 
 BD words from a 4-dimensional tap [iteration, d2, d1, d0] (bf16 units, d0 contiguous: ``bd_words``), as the runtime
-sequence's BDs encode them (``txn.Txn.shim_bd``). A layer's streams are assembled in C++ (``assemble``) from block
-templates the operators keep."""
+sequence's BDs encode them (``txn.Txn.shim_bd``). A layer's streams, thousands of blocks, are written in C++
+(``_native.moe_*_streams``, ``ctl_stream``) from what is the same in all of them: each operator's block bodies
+(``template``), its block 0 and the packets that start the next block (``blocks``)."""
 
-import functools
 
 import numpy as np
 from aie.helpers.taplib import TensorAccessPattern
 
 from .. import _native, txn
+from ..decode.route import CTL_ARB, CTL_MSEL
 from ..npu_regs import SHIM_TILE
 from ..operators.fused.ctrlpkt import parity, slot
 
 CID, XID = 9, 3  # stream ids: control packets, the channel's data (as the decode overlay's: ``decode.route``)
-# the control route on a shim's MM2S1 (stream-switch slave South 7; the configuration's: slot 0, the data's id -> arbiter
-# 0 -> North; its control-packet overlay: arbiter 5): slot 1 (CID) -> arbiter 1 -> master Tile_Ctrl, packet mode, the
-# header kept (AM029 PL_MODULE Stream_Switch_*)
-SW_SOUTH7_SLOT1, SW_MASTER_TILE_CTRL, CTL_ARB = 0x3F294, SHIM_TILE.tile_ctrl_master, 1
-ROUTE = ((SW_SOUTH7_SLOT1, slot(CID, CTL_ARB)), (SW_MASTER_TILE_CTRL, 1 << 31 | 1 << 30 | 1 << 3 | CTL_ARB))
+PAIR = 4  # (``expert_gemm``) the channel's data for its column and the next one
+# the control route on a shim's MM2S1 (stream-switch slave South 7; the configuration's: slots 0 and 1, the data's ids ->
+# arbiters from 0 up, msels from 0 up -> North, East; its control-packet overlay: arbiter 5): slot 2 (CID) -> the decode
+# route's arbiter and msel -> master Tile_Ctrl, packet mode, the header kept (AM029 PL_MODULE Stream_Switch_*)
+SW_SOUTH7, SW_MASTER_TILE_CTRL = 0x3F290, SHIM_TILE.tile_ctrl_master
+ROUTE = ((SW_SOUTH7 + 8, slot(CID, CTL_ARB) | CTL_MSEL << 4),
+         (SW_MASTER_TILE_CTRL, 1 << 31 | 1 << 30 | 1 << (3 + CTL_MSEL) | CTL_ARB))
 NEXT_WORDS = 15  # (a block's tail: the next block's BD, whole, and its push)
+WORD_S = 0.717e-9  # (s a word of control packets takes on its way into the TileControl)
 CHANNEL = 1  # the packet-switched MM2S channel (the control route's: MM2S1)
 
 
@@ -92,41 +96,8 @@ def bd_words(address: int, tap: TensorAccessPattern, *, packet: int | None = Non
 
 
 # ----------------------------------------------------------------------
-# Streams (a layer's host step: thousands of blocks)
+# Streams
 # ----------------------------------------------------------------------
-
-_HDR = parity(CID)
-
-
-def _ctl_header(addr: int, n: int) -> int:
-    return parity(((n - 1) << 20) | (addr & 0xFFFFF))
-
-
-@functools.lru_cache(maxsize=16)
-def _tails(bds: tuple[int, int]) -> np.ndarray:
-    """The two tails (2 x NEXT_WORDS words): writing a next block's BD bds[i] whole (its length, address and lock bits
-    zero: ``_native.ctl_assemble`` fills them) and pushing it on MM2S ``CHANNEL``."""
-    out = np.zeros((2, NEXT_WORDS), np.uint32)
-    for i, bd in enumerate(bds):
-        reg = (txn.SHIM_BD0 + txn.BD_BYTES * bd) & 0xFFFFF
-        out[i, 0] = out[i, 6] = out[i, 12] = _HDR
-        out[i, 1] = parity((3 << 20) | reg)
-        out[i, 7] = parity((3 << 20) | (reg + 16))
-        out[i, 8], out[i, 9], out[i, 11] = txn.BD_BURST_512B, txn.BD_AXCACHE, txn.BD_VALID
-        out[i, 13] = _ctl_header(txn.QUEUE[txn.MM2S][CHANNEL], 1)
-        out[i, 14] = bd
-    return out.reshape(-1)
-
-
-@functools.lru_cache(maxsize=256)
-def _block0(b1: int, size1: int, b0_words: int, bd: int, acquire: tuple[int, int] | None) -> np.ndarray:
-    """Block 0 (b0_words, its first stream header the fill's): block 1's BD (at b1, size1 words) and its push, padded
-    (the same per column stream address and block 1's size: cached)."""
-    w = bd_words(b1, TensorAccessPattern((1, 2 * size1), 0, [1, 1, 1, 2 * size1], [0, 0, 0, 1]), acquire=acquire)
-    tail = bd_packets(bd, w) + push(txn.MM2S, CHANNEL, bd)
-    b = tail[:-3] + padding(txn.SHIM_BD0 + txn.BD_BYTES * bd, w, b0_words + 1 - len(tail)) + tail[-3:]
-    return np.array(b[1:], np.uint32)
-
 
 Template = tuple[np.ndarray, np.ndarray]  # (a block body's words: uint32; its address slots (S, 4) int64)
 
@@ -143,21 +114,49 @@ def template(words: list[int] | np.ndarray, slots: list[tuple[int, int, int, int
     return w, np.array(slots, np.int64).reshape(-1, 4)
 
 
-def assemble(out: np.ndarray, templates: list[Template], blocks: np.ndarray, bases: np.ndarray, *, base: int,
-             b0_words: int, bds: tuple[int, int], acquire: tuple[np.ndarray, np.ndarray] | None = None) -> int:
-    """A stream from device address ``base`` into out (uint32): block 0, then blocks 1 .. of templates[blocks[i]],
-    patched from bases[i] (uint64, (n, B)), each with its tail that writes and pushes the next (module docstring;
-    ``_native.ctl_assemble``). ``acquire``: (locks, values) per block 1 .. (int arrays; value 0: none), the lock its
-    BD acquires. Returns the stream's words."""
-    blocks = np.asarray(blocks, np.int32)
-    n = blocks.size
-    assert n >= 1
-    first = templates[blocks[0]][0].size + (NEXT_WORDS if n > 1 else 0)
-    bits, a0 = None, None
-    if acquire is not None:  # (shim_lock_bits: enable, -value, lock)
-        lk, v = (np.asarray(x, np.int64) for x in acquire)
-        bits = np.where(v > 0, 1 << 12 | ((-v) & 0x7F) << 5 | lk, 0).astype(np.uint32)
-        a0 = (int(lk[0]), int(v[0])) if v[0] else None
-    b0 = _block0(base + 4 * b0_words, first, b0_words, bds[1], a0)
-    return _native.ctl_assemble(out, base, b0, templates, blocks, np.ascontiguousarray(bases, np.uint64),
-                                _tails(tuple(bds)), bits)
+def blocks(bodies: list[Template], *, b0_words: int, bds: tuple[int, int],
+           wait_bd: int | None = None) -> _native.CtlBlocks:
+    """What an operator's streams consist of: block 0 (b0_words, its first stream header the fill's; it starts the first
+    block in BD bds[1]), the blocks' ``bodies``, and the two tails that start the next one, in bds[0] and bds[1] in turn
+    (the BD whole, its length, address and lock bits zero: the stream's own). ``wait_bd``: block 0 can also queue, before
+    the first block, a wait of any length: block 0's padding streamed again as often as the stream asks (``wait_words``,
+    ``WORD_S`` each), rewriting that BD, its own, as it is."""
+    own = (0, 1, 2, 7)  # (the BD's words that differ: ``_native.CtlBlocks``' fields 0 .. 3)
+    bd = [0, 0, 0, 0, txn.BD_BURST_512B, txn.BD_AXCACHE, 0, txn.BD_VALID]
+
+    def start(i: int) -> list[int]:
+        return bd_packets(bds[i], bd) + push(txn.MM2S, CHANNEL, bds[i])
+
+    first, wait = push(txn.MM2S, CHANNEL, bds[1]), None
+    n = wait_words(b0_words)
+    if wait_bd is not None:
+        head = 2 * 2 * len(ctl(0, [0] * 4))  # (the two BDs' packets)
+        wait = (head - 1, head + n, *ctl(txn.SHIM_BD0 + txn.BD_BYTES * wait_bd, [n])[1:])
+
+    def block0(w: list[int], at: tuple[int, int] = (0, 0)) -> np.ndarray:
+        if wait_bd is None:
+            pad = padding(txn.SHIM_BD0 + txn.BD_BYTES * bds[1], w, b0_words + 1 - NEXT_WORDS)
+            return np.array((bd_packets(bds[1], w) + pad + first)[1:], np.uint32)
+        d = [n, *at, *bd[3:]]
+        pad = padding(txn.SHIM_BD0 + txn.BD_BYTES * wait_bd, d, n)
+        words = bd_packets(bds[1], w) + bd_packets(wait_bd, d) + pad + push(txn.MM2S, CHANNEL, wait_bd) + first
+        return np.array(words[1:], np.uint32)
+
+    b0 = block0(bd)
+    fields = [(int(i), f) for f, q in enumerate(own)
+              for i in np.flatnonzero(block0([x ^ (k == q) for k, x in enumerate(bd)]) != b0)]
+    if wait_bd is not None:
+        fields += [(int(i), 4 + f) for f in (0, 1) for i in np.flatnonzero(block0(bd, (f == 0, f == 1)) != b0)]
+    return _native.CtlBlocks(b0, fields, bodies, np.array(start(0) + start(1), np.uint32), wait)
+
+
+def wait_words(b0_words: int) -> int:
+    """The words of a wait of block 0 (``blocks``): its padding."""
+    return b0_words + 1 - 2 * NEXT_WORDS
+
+
+def acquire(locks: np.ndarray, values: np.ndarray) -> np.ndarray:
+    """The acquire bits (uint32) of blocks that take ``values`` of the shim's ``locks`` (``txn.shim_lock_bits``'; a
+    value of 0: none), for ``_native.ctl_stream``."""
+    lk, v = np.asarray(locks, np.int64), np.asarray(values, np.int64)
+    return np.where(v > 0, 1 << 12 | ((-v) & 0x7F) << 5 | lk, 0).astype(np.uint32)

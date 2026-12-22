@@ -31,7 +31,7 @@ artlite-cache [list | clean -n]                  # the build cache: sizes, clean
   order, its few exceptions named in it.
 - **Weights**: every load converts them from the model's files on the fly with the native AVX-512 packers
   (`csrc/artlite/tile_pack.cpp`: the GGUF tile formats; `slot_pack.cpp`: the vision and DiT overlays' B slots; both
-  on `pack_run.h`'s threads and read-ahead, `memory.h`'s non-temporal stores). Preprocessing them (padding,
+  on `pack_run.h`'s threads and read-ahead, `memory.h`'s direct stores). Preprocessing them (padding,
   permutations, scales, folded normalizations) happens at load, never into a file. Caches keep only what the code
   builds: designs, transactions, and a vision network's commands, which carry its biases and norm parameters.
 - **Licenses**: Artlite is LGPL-2.1-or-later and its own files carry no license header. Code from another project
@@ -106,8 +106,8 @@ How they compile and load: [Design](design.md#kernel-compilation-pipeline); wher
   `al::concat`, `al::load_rows`; lanes repeated `al::rep8`, `al::rep4`; rows of 8 lanes `al::row8_max`,
   `al::row8_reduce`; the naming scheme in its header comment), `design.py` (`COLS`,
   `ROWS`, `range32`: Worker loops with an i32 induction variable, `linear_tap`), `bfp16.py` (host bfp16ebs8
-  conversions and panels), `l1_layout.py` (`pin_l1_buffers`), `util.py` (template `Attr`, workspace `regions` and
-  their C++ structs `region_struct`, bf16 constants, `arg_bytes`).
+  conversions and panels), `l1_layout.py` (`pin_l1_buffers`; a memtile object as a ring: `ring_pools`), `util.py`
+  (template `Attr`, workspace `regions` and their C++ structs `region_struct`, bf16 constants, `arg_bytes`).
   A kernel reads its buffers through types, never through byte offsets cast to pointers. A workspace is a
   `region_struct` (`ws->sc`), an object of mixed contents is a small struct or union (a record that holds its panels
   and then its gates), and a buffer of panels is an `al::panel` array. A parameter takes the type its buffer holds;

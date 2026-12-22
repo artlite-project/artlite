@@ -32,7 +32,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from .. import txn
+from .. import _native, txn
 from ..decode.route import centred_bias, quads
 from ..operators.design import COLS
 from ..prefill import gemm as PG
@@ -41,8 +41,9 @@ from ..prefill.norm import PrefillNormOperator
 from ..prefill.row_group import row_group_gemm
 from . import gemm as MG
 from . import plan as MP
-from .expert_gemm import CHUNK, N_GROUPS, N_ITEMS, N_PARAM, ExpertGemmOperator, M
-from .gather import CHAIN, CombineOperator, GatherNormOperator, ds_row, shared_w
+from .expert_gemm import N_GROUPS, N_ITEMS, N_PARAM, ExpertGemmOperator
+from .gather import CHAIN, CombineOperator, GatherNormOperator, ds_row, shared_w, wt_row
+from .plan import CHUNK
 from .pool import ExpertPool
 from .slot_rot import SlotRotOperator
 
@@ -81,6 +82,9 @@ class MoEPrefill:
         assert self.cap < 1 << N_GROUPS and self.cap * CHUNK // CHAIN < 1 << 12, (self.cap, self.K, max_t)
         assert CHUNK % CHAIN == 0 and self.K <= 16, self.K
         self.pitch = MG.shared_pitch(image, layers)
+        # (a layer's host step's arrays, written again by the next one's)
+        self._routing = np.empty((max_t, self.K), np.int32), np.empty((max_t, self.K), np.float32)
+        self._plan = MP.Plan.empty(cap=self.cap, T=max_t, K=self.K)
         self._gemms: dict = {}
         self._ops: dict = {}
         self.gnorm = GatherNormOperator(E=self.H, eps=eps, cap=self.cap, plain=self.plain)
@@ -187,86 +191,58 @@ class MoEPrefill:
     # The host step
     # ------------------------------------------------------------------
 
-    def host_route(self, L: int, *, n: int, T: int, dev: object, lib: object,
-                   pool: ExpertPool | None = None, bufs: dict[str, object] | None = None) -> MP.Plan:
+    def host_route(self, L: int, *, n: int, T: int, dev: object, lib: object, pool: ExpertPool | None = None,
+                   bufs: dict[str, object] | None = None) -> None:
         """Route the n valid tokens of a chunk of T from layer L's logits (LG) and write what the gathered norm needs:
         its control streams (CBG), the chunk counts (``lib``'s scratchpad parameters); ``host_streams`` writes the
         rest. ``pool``: the image's expert pool (``moe.pool``): the runs of the chunk's experts, in its slots or its
         ring (``ExpertPool.route``). ``bufs``: the device buffers the program's items address by name (default the
         device's: a chunk of a group, ``QwenPrefill.run_group``, reads its own residual)."""
         self._bufs = dev.buffers if bufs is None else bufs
-        rb = self.rows()
-        dev.fetch("LG", 0, T * rb["LG"])
-        lg = dev.view("LG")[:T * rb["LG"]].view(np.float32).reshape(T, -1)
-        pitch = lg.shape[1] // COLS
-        ids, wts = MP.route(lg[:n], self.K, E=self.E, per_col=self.E // COLS, pitch=pitch, gating=self.gating,
-                            bias=None if self.bias is None else self.bias[L], scale=self.scale, offsets=self.offsets)
-        sg = lg[:n, self.gate].astype(np.float64) if self.gated else None
-        plan = MP.Plan.of(ids, cap=self.cap, E=self.E)
-        px = self._addr(lib, "PXR" if self.plain else "PX") + 2 * self.H * np.arange(T, dtype=np.int64)
-        w = self.gnorm.cb_words
-        v = dev.view("CBG").view(np.uint32)
-        self.gnorm.streams([px[r] for r in plan.rows], plan.sizes,
-                           cb=[self._addr(lib, "CBG", 4 * c * w) for c in range(COLS)],
-                           xp=[self._addr(lib, "XP", 2 * c * self.cap * self.gnorm.slot) for c in range(COLS)],
-                           out=[v[c * w:(c + 1) * w] for c in range(COLS)])
-        dev.flush("CBG")
-        counts = plan.counts
-        groups = [int((-(-plan.sizes[c] // CHAIN)).sum()) for c in range(COLS)]  # (the gather norm's)
-        items = self.srot.items(plan.sizes) if self.srot else [0] * COLS
-        lib.set_params({f"{N_PARAM}{c}": counts[c] | groups[c] << N_GROUPS | items[c] << N_ITEMS for c in range(COLS)})
+        nb = n * self.rows()["LG"]
+        dev.fetch("LG", 0, nb)
+        lg = dev.view("LG")[:nb].view(np.float32).reshape(n, -1)
+        ids, wts = MP.route(lg, self.K, E=self.E, per_col=self.E // COLS, pitch=lg.shape[1] // COLS, gating=self.gating,
+                            bias=None if self.bias is None else self.bias[L], scale=self.scale, offsets=self.offsets,
+                            out=self._routing)
+        plan = MP.Plan.of(ids, cap=self.cap, E=self.E, out=self._plan)
+        self._streams("CBG", self.gnorm, plan, dev=dev, lib=lib, x=self._addr(lib, "PXR" if self.plain else "PX"),
+                      pitch=2 * self.H, xp=self._addr(lib, "XP"))
+        counts = plan.counts | self.gnorm.groups(plan) << N_GROUPS
+        if self.srot is not None:
+            counts |= self.srot.items(plan) << N_ITEMS
+        lib.set_params({f"{N_PARAM}{c}": int(v) for c, v in enumerate(counts)})
         runs = None if pool is None else pool.route(L, np.bincount(ids.reshape(-1), minlength=self.E))
-        self._routed = (L, n, plan, wts, sg, runs, pool)
-        return plan
+        self._routed = (L, n, plan, wts, lg.reshape(-1)[self.gate:] if self.gated else None, runs, pool)
 
     def host_streams(self, L: int, *, n: int, T: int, dev: object, lib: object) -> None:
         """The rest of layer L's routed work (after ``host_route``): the expert GEMMs' and the combine's control streams
         (CBU, CBD, CBC; PARO: the slot rotation's CBR), the weights (DS rows' last ``gather.wt_row(K)`` fp32: the shared
         down writes the rest of them); an expert pool's packs of the layer done (``ExpertPool.ready``)."""
-        L_, n_, plan, wts, sg, runs, pool = self._routed
+        L_, n_, plan, wts, gate, runs, pool = self._routed
         assert (L_, n_) == (L, n), (L_, L)
-
-        def addr(name: str, off: int = 0) -> int:
-            return self._addr(lib, name, off)
-
-        gu, dn = self.gu[L], self.dn[L]
-        cb = self.comb[T, dn.y_layout]
-        active = [sz > M for sz in plan.sizes]  # (chunks of more than one MAC row's tokens)
-        first = self.img.region(L, "exp_gu")
-        for name, op, region, a_buf, out in (("CBU", gu, first, "XP", "H"),
-                                             ("CBD", dn, self.img.region(L, "exp_down"), "H", "Y")):
-            v = dev.view(name).view(np.uint32)
-            w = op.cb_words
+        addr = functools.partial(self._addr, lib)
+        write = functools.partial(self._streams, dev=dev, lib=lib)
+        dn, first = self.dn[L], self.img.region(L, "exp_gu")
+        for name, op, region, a, c in (("CBU", self.gu[L], first, "XP", "H"),
+                                       ("CBD", dn, self.img.region(L, "exp_down"), "H", "Y")):
             # (an expert pool: each expert's run, from the image's first byte; the region's place in a run)
             slab = region.offset if runs is None else region.offset - first.offset
-            op.streams(plan.experts, active, cb=[addr(name, 4 * c * w) for c in range(COLS)],
-                       slab=addr("W", slab), slab_stride=region.col_stride,
-                       c_address=[addr(out, 2 * c * self.cap * op.c_slot) for c in range(COLS)],
-                       a_address=[addr(a_buf, 2 * c * self.cap * op.a_slot) for c in range(COLS)],
-                       out=[v[c * w:(c + 1) * w] for c in range(COLS)], runs=runs)
-        pos = np.zeros((T, self.K), np.int64)
-        pos[:n] = plan.pos
-        y = addr("Y") + 2 * dn.y_offset(pos)
-        v = dev.view("CBC").view(np.uint32)
-        tpc, w = T // COLS, cb.cb_words
-        for c in range(COLS):
-            cb.stream(y[c * tpc:(c + 1) * tpc], cb=addr("CBC", 4 * c * w), out=v[c * w:(c + 1) * w])
-        rb = self.rows()
-        wt = dev.view("DS")[:T * rb["DS"]].view(np.float32).reshape(T, -1)[:, COLS * self.pitch // 2:]
-        wt[:] = 0
-        wt[:n, :self.K] = wts
-        wt[:n, shared_w(self.K)] = 1 / (1 + np.exp(-sg)) if sg is not None else 1.0
+            write(name, op, plan, slab=addr("W", slab), half_bytes=region.col_stride, a=addr(a), c=addr(c), runs=runs)
+        write("CBC", self.comb[T, dn.y_layout], plan.pos, y=(addr("Y"),))
         if self.srot is not None:
-            sr = self.srot
-            v = dev.view("CBR").view(np.uint32)
-            sr.streams(plan.sizes, cb=[addr("CBR", 4 * c * sr.cb_words) for c in range(COLS)],
-                       h=[addr("H", 2 * c * self.cap * gu.c_slot) for c in range(COLS)],
-                       out=[v[c * sr.cb_words:(c + 1) * sr.cb_words] for c in range(COLS)])
-        for name in ("CBU", "CBD", "CBC", *(("CBR",) if self.srot else ())):
-            dev.flush(name)
-        dev.flush("DS", 0, T * rb["DS"])  # (the weights' lines: the host writes no other line of DS)
+            write("CBR", self.srot, plan, h=addr("H"))
+        row = self.rows()["DS"]
+        _native.moe_weights(wts, T, dev.view("DS")[2 * COLS * self.pitch:T * row].view(np.float32), row // 4,
+                            wt_row(self.K), shared_w(self.K), gate, self.rows()["LG"] // 4)
         if pool is not None:
             pool.ready()
+
+    def _streams(self, name: str, op: object, work: object, *, dev: object, lib: object, **kw: object) -> None:
+        """An operator's control streams (``op.streams`` of ``work``, the plan or its rows) into its buffer."""
+        out = dev.view(name)[:4 * COLS * op.cb_words].view(np.uint32).reshape(COLS, -1)
+        for offset, nbytes in op.streams(work, out=out, at=self._addr(lib, name), **kw):
+            dev.flush(name, offset, nbytes)
 
     def _addr(self, lib: object, name: str, off: int = 0) -> int:
         """A device buffer's device address (+ off bytes; ``host_route``'s buffers)."""

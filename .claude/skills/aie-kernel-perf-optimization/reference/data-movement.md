@@ -254,6 +254,17 @@ offsets), see aie2p-coding `reference/dma.md`. For speed:
   (the locks' largest value). The decode overlays' A FIFO fills the memtile below its page stores
   (`DecodeOverlayOperator.a_depth`): Qwen4-35B-A3B's step at 1K 51.19 -> 49.60 ms with 45 objects instead of 11 (32
   objects: the same), 14 instead of 8 took 0.6 ms off the 35B-A3B's 36 ms.
+- **A memtile object that serves many passes, then the next one** (a GEMM's A strip, resident and resent per pass): one
+  deep, the next strip comes in only after this one's last read, and the cores wait for all of it; two deep, it takes
+  the memory twice. `l1_layout.ring_pools` makes the object a ring of 4 pieces with locks of their own: the next
+  object's piece q comes in behind the last pass's read of piece q, and its first pass starts on piece 0 while the rest
+  arrives. The next object's fill has to be queued by then: where a chunk's inputs were pushed after the chunk before,
+  push them one chunk ahead (`moe.expert_gemm`). Dense GEMMs: Llama 3B's prefill at 1K-4K tokens +2% (Q4_0), +3.4%
+  (Q5_K_M); an MoE layer's gate / up GEMM (MiniCPM5, 4096 tokens): 13.2 -> 12.1 ms.
+- **Columns in step load at the same moment**: eight columns that start their chunks together also fetch their inputs
+  together, at the port's limit, and compute together while the port idles. Started a quarter of a chunk apart
+  (`moe.expert_gemm`'s `stagger`: a task of padding words repeated ahead of a column's first chunk) they load in turn:
+  the same GEMM 12.1 -> 10.9 ms. It needs enough full chunks per column to pay for the late start (from 12).
 - **Strided fills**: a pass that needs rows [r0, r0 + n) of every super-block of a tile reads them with one 4-D pattern
   (`(a // 8, 2 n, a // 8, n_sb * a // 4)`-style dims) instead of n_sb tasks.
 - **Runtime-variable lengths cost nothing**: the firmware applies a scratchpad `length_parameter` at dispatch (256 fills

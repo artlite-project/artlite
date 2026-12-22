@@ -26,11 +26,12 @@ from collections.abc import Callable
 
 import numpy as np
 
-from artlite import txn
+from artlite import _native, txn
 from artlite.decode.route import top_k_bias
 from artlite.moe import plan as MP
-from artlite.moe.expert_gemm import CHUNK, MARKER, MAX_REPEAT, N_GROUPS, N_PARAM, ExpertGemmOperator, M
-from artlite.moe.gather import CHAIN, CombineOperator, GatherNormOperator, ds_row
+from artlite.moe.expert_gemm import MAX_REPEAT, N_GROUPS, N_PARAM, ExpertGemmOperator
+from artlite.moe.gather import CombineOperator, GatherNormOperator, ds_row, wt_row
+from artlite.moe.plan import CHUNK
 from artlite.operators.design import COLS
 from artlite.prefill import gemm as PG
 
@@ -53,6 +54,9 @@ class InkMoE:
         self.img, self.cfg, self.layers, self.sub = image, cfg, list(layers), sub
         self.H, self.E, self.K = cfg.hidden_size, cfg.n_experts, cfg.n_experts_used
         self.cap = -(-(self.E + -(-max(sizes) * self.K // CHUNK)) // COLS)
+        # (a visit's host step's arrays, written again by the next one's)
+        self._routing = np.empty((max(sizes), self.K), np.int32), np.empty((max(sizes), self.K), np.float32)
+        self._plan = MP.Plan.empty(cap=self.cap, T=max(sizes), K=self.K)
         self._gemms: dict = {}
         self._ops: dict = {}
         self.gnorm = GatherNormOperator(E=self.H, eps=eps, cap=self.cap, scales=True)
@@ -182,68 +186,39 @@ class InkMoE:
         return rows, {"E": self.E, "per_col": self.E // COLS, "pitch": lay.pitch // 2, "col0": lay.off["router"] // 2}
 
     def host_route(self, L: int, *, n: int, T: int, t: int, xf: str, dev: object, lib: object,
-                   buf: Callable[[str], tuple[str, int]] | None = None) -> MP.Plan:
+                   buf: Callable[[str], tuple[str, int]] | None = None) -> None:
         """Route the n valid tokens of a chunk of T from layer L's logits (LG) and write the block's work (module
         docstring's step 2): the gathered norm reads XF's rows (``xf``: its buffer). ``buf``: a buffer name's device
         buffer and offset (the prefill's pooled buffers)."""
         bias, dsc, gsc = self.tab[L]
         (hi, lo), lay = self._router_rows(L, n=n, t=t, dev=dev)
-        ids, wts = top_k_bias(hi, self.K, bias, dsc, lo=lo, **lay)
-        plan = MP.Plan.of(ids, cap=self.cap, E=self.E)
+        ids, wts = top_k_bias(hi, self.K, bias, dsc, lo=lo, out=self._routing, **lay)
+        plan = MP.Plan.of(ids, cap=self.cap, E=self.E, out=self._plan)
 
         @functools.cache
-        def base(name: str) -> int:
+        def addr(name: str) -> int:
             b, o = buf(name) if buf is not None else (name, 0)
             return txn.device_address(dev.buffers[b], o, lib._ctx)
 
-        def addr(name: str, off: int = 0) -> int:
-            return base(name) + off
+        def write(name: str, op: object, work: object, **kw: object) -> None:  # (its streams, their bytes flushed: the
+            out = dev.view(name)[:4 * COLS * op.cb_words].view(np.uint32).reshape(COLS, -1)  # buffers hold the largest
+            for offset, nbytes in op.streams(work, out=out, at=addr(name), **kw):  # chunk's)
+                dev.flush(name, offset, nbytes)
 
         g = self.gnorm
-        px = addr(xf) + 2 * self.H * np.arange(T, dtype=np.int64)
-        w = g.cb_words
-        v = dev.view("CBG").view(np.uint32)
-        # (per buffer the ranges the host wrote, flushed alone: the buffers hold a 2048-token chunk's worst case)
-        dirty = [("CBG", 4 * c * w, 4 * len(x)) for c, x in enumerate(
-            g.streams([px[r] for r in plan.rows], plan.sizes, cb=[addr("CBG", 4 * c * w) for c in range(COLS)],
-                      xp=[addr("XP", 2 * c * self.cap * g.slot) for c in range(COLS)],
-                      out=[v[c * w:(c + 1) * w] for c in range(COLS)]))]
-        gs = g.group_scales(plan.sizes, [gsc[e] for e in plan.experts])
+        write("CBG", g, plan, x=addr(xf), pitch=2 * self.H, xp=addr("XP"))
+        gs = g.group_scales(plan, gsc)
         dev.view("GS")[:gs.nbytes] = gs.view(np.uint8).reshape(-1)
-        _, u = self.units[L]
-        uo = self.unit_offsets[L]
-        active = [sz > M for sz in plan.sizes]  # (chunks of more than one MAC row's tokens)
-        for name, op, slab, col0, a_buf, out in self.gemm_items[L]:
-            o = u[op]
-            v = dev.view(name).view(np.uint32)
-            w = o.cb_words
-            res = o.streams(plan.experts, active, cb=[addr(name, 4 * c * w) for c in range(COLS)],
-                            slab=addr("W", slab), slab_stride=uo[1], expert_stride=uo[3], col0=col0,
-                            c_address=[addr(out, 2 * c * self.cap * o.c_slot) for c in range(COLS)],
-                            a_address=[addr(a_buf, 2 * c * self.cap * o.a_slot) for c in range(COLS)],
-                            out=[v[c * w:(c + 1) * w] for c in range(COLS)])
-            for c, x in enumerate(res):  # (its words, and the marker panel at the column's end)
-                dirty += [(name, 4 * c * w, 4 * len(x)), (name, 4 * ((c + 1) * w - MARKER), 4 * MARKER)]
-        pos = np.full((T, self.K), plan.pos[0, 0], np.int64)  # (the padding tokens: a row the chunk's experts write,
-        pos[:n] = plan.pos  # weighted zero: a pooled buffer's other rows hold any bits, NaN among them)
-        rows = np.concatenate([addr("Y01") + 2 * u["dn01"].y_offset(pos), addr("Y2") + 2 * u["dn2"].y_offset(pos)], 1)
-        cb = self.comb[(T, u["dn01"].y_layout, u["dn2"].y_layout)]
-        v = dev.view("CBC").view(np.uint32)
-        tpc, w = T // COLS, cb.cb_words
-        for c in range(COLS):
-            x = cb.stream(rows[c * tpc:(c + 1) * tpc], cb=addr("CBC", 4 * c * w), out=v[c * w:(c + 1) * w])
-            dirty.append(("CBC", 4 * c * w, 4 * len(x)))
-        rb = 2 * ds_row(self.ds_pitch, self.K)
-        wt = dev.view("DS")[:T * rb].view(np.float32).reshape(T, -1)[:, COLS * self.ds_pitch // 2:]
-        wt[:] = 0
-        wt[:n, :self.K] = wts
-        for name, a, b in dirty:
-            dev.flush(name, a, b)
         dev.flush("GS", 0, gs.nbytes)
-        dev.flush_at("DS", rb * np.arange(T, dtype=np.int64) + 2 * COLS * self.ds_pitch)  # (the weights' lines alone)
-        groups = [int((-(-plan.sizes[c] // CHAIN)).sum()) for c in range(COLS)]  # (the gathered norm's)
-        lib.set_params({f"{N_PARAM}{c}": plan.counts[c] | groups[c] << N_GROUPS for c in range(COLS)})
-        return plan
+        u, uo = self.units[L][1], self.unit_offsets[L]
+        for name, op, slab, col0, a, c in self.gemm_items[L]:
+            write(name, u[op], plan, slab=addr("W") + slab, half_bytes=uo[1], stride=uo[3], col0=col0, a=addr(a), c=addr(c))
+        write("CBC", self.comb[(T, u["dn01"].y_layout, u["dn2"].y_layout)], plan.pos, y=(addr("Y01"), addr("Y2")))
+        row = 2 * ds_row(self.ds_pitch, self.K)
+        _native.moe_weights(wts, T, dev.view("DS")[2 * COLS * self.ds_pitch:T * row].view(np.float32), row // 4,
+                            wt_row(self.K))
+        counts = plan.counts | g.groups(plan) << N_GROUPS
+        lib.set_params({f"{N_PARAM}{c}": int(v) for c, v in enumerate(counts)})
 
 
 __all__ = ["InkMoE"]

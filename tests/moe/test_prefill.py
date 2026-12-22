@@ -11,6 +11,8 @@ inputs. The combine's sizes with ``t_param`` (its token loop from ``CHUNK_T``, M
 ``CHUNK_PARAM``) share one device (host only)."""
 
 
+import dataclasses
+
 import numpy as np
 import pytest
 import torch
@@ -41,6 +43,7 @@ from ..model_files import require
 from ..np_ops import sigmoid
 from ..numerics import rel_max, to_panels
 from . import ref
+from .plans import random_plan
 
 # (model, layer): the layers each image holds
 MODELS = {"35B-A3B": (lambda: qwen_gguf("Q4_K_M", "35B-A3B"), (3, 5)), "occamy": (occamy_gguf, (3, 13)),
@@ -260,30 +263,29 @@ def test_shared_down(model: str, L: int, T: int) -> None:
 @pytest.mark.parametrize(("model", "L"), EXPERTS)
 def test_expert_gemms(model: str, L: int) -> None:
     """The experts' gate / up and down (``moe.expert_gemm``: per column a work list of 192-token chunks, each of a
-    random expert, rows 64 .. 191 active or not; the weights, A strips and drains pushed by the column's control stream)
-    in one program: per chunk H = silu(gate) up within 3.5e-2 of fp64 on the chunk's A panels, the down within 3.4e-2
-    of the exact product of the NPU's H (both halves; the 35B's Q4_K gate / up, Q6_K / Q4_K downs; Occamy's Q3_K and
-    IQ3_XXS; the MTP block's Q8_0, gate / up in half SiLU groups: H 3.3e-2, the largest; the GSQ files' formats), on
-    the rows that move; an inactive chunk's rows 64 .. (but the column's last chunk's) untouched; columns of 1 .. cap
-    chunks."""
+    random expert, rows 64 .. 191 active or not, some of two columns' chunks pairs of one expert that read its weights
+    once (bit for bit as with weights of their own); the weights, A strips and drains pushed by the column's control
+    stream) in one program: per chunk H = silu(gate) up within 2.2e-2 rms of fp64 on the chunk's A panels (Q4_K the
+    most: 2.0e-2), the down within 1.2e-2 of the exact product of the NPU's H (both halves; the 35B's Q4_K gate / up,
+    Q6_K / Q4_K downs; Occamy's Q3_K and IQ3_XXS; the MTP block's Q8_0, gate / up in half SiLU groups; the GSQ files'
+    formats), the largest errors within 4.5e-2 and 2e-2 of the largest values, on the rows that move; an inactive
+    chunk's rows 64 .. (but the column's last chunk's) untouched; columns of 1 .. cap chunks."""
+    from artlite.moe import plan as MP
     from artlite.moe.expert_gemm import CHUNK, N_PARAM, ExpertGemmOperator, M
     from artlite.operators.fused import Library
     from artlite.txn import device_address
 
     g, img, W = _image(model)
     cfg = img.cfg
-    H, F, cap = cfg.hidden_size, cfg.expert_ffn, 3
+    H, F, cap = cfg.hidden_size, cfg.expert_ffn, 4
     gu_r, dn_r = img.region(L, "exp_gu"), img.region(L, "exp_down")
     gu = ExpertGemmOperator.of("gu", gu_r, cap=cap, out=F)
     dn = ExpertGemmOperator.of("down", dn_r, cap=cap, out=H)
     lib = Library(f"t_moe_eg_{model}{L}", [gu, dn]).compile().load()
     dev = lib.device
-    rng = np.random.default_rng(L)
-    ns = rng.integers(1, cap + 1, size=COLS)
-    ns[0] = cap
-    ex = [list(rng.integers(0, cfg.n_experts, size=int(n))) for n in ns]
-    act = [rng.random(int(n)) < 0.5 for n in ns]
-    act[1][:] = False  # (a column whose only rows 64 .. are its last chunk's)
+    plan = random_plan(np.random.default_rng(L), cap=cap, E=cfg.n_experts)
+    plan.sizes[1] = np.minimum(plan.sizes[1], M)  # (a column whose only rows 64 .. are its last chunk's)
+    ns = plan.counts
     Wd = artlite.empty((img.nbytes // 2,), dtype=bfloat16, device=dev)
     Wd._raw.map()[:] = W
     Wd._raw.sync_to_device()
@@ -291,46 +293,52 @@ def test_expert_gemms(model: str, L: int) -> None:
     pan = np.stack([np.stack([to_panels(to_numpy(A[c, k])) for k in range(cap)]) for c in range(COLS)])
     XP = artlite.from_numpy(pan.reshape(-1), dev)
     UNSET = 0x7FC1  # (what no drain writes)
-    Hb = artlite.from_numpy(np.full(COLS * cap * gu.c_slot, UNSET, np.int16).view(bfloat16), dev)
-    Yb = artlite.from_numpy(np.full(COLS * cap * dn.c_slot, UNSET, np.int16).view(bfloat16), dev)
-    cbs = {}
-    for op, name, region, a_in, out in ((gu, "gu", gu_r, XP, Hb), (dn, "dn", dn_r, Hb, Yb)):
-        cb = artlite.from_numpy(np.zeros(COLS * op.cb_words * 2, bfloat16), dev)
-        cbv, cw = cb._raw.map().view(np.uint32), op.cb_words
-        op.streams(list(ex), list(act), cb=[device_address(cb, 4 * c * cw, lib._ctx) for c in range(COLS)],
-                   slab=device_address(Wd, region.offset, lib._ctx), slab_stride=region.col_stride,
-                   c_address=[device_address(out, 2 * c * cap * op.c_slot, lib._ctx) for c in range(COLS)],
-                   a_address=[device_address(a_in, 2 * c * cap * op.a_slot, lib._ctx) for c in range(COLS)],
-                   out=[cbv[c * cw:(c + 1) * cw] for c in range(COLS)])
-        cb._raw.sync_to_device()
-        cbs[name] = cb
+    Hb = artlite.empty((COLS * cap * gu.c_slot,), dtype=bfloat16, device=dev)
+    Yb = artlite.empty((COLS * cap * dn.c_slot,), dtype=bfloat16, device=dev)
+    cbs = [artlite.empty((COLS * op.cb_words * 2,), dtype=bfloat16, device=dev) for op in (gu, dn)]
+    bufs = (*cbs, XP, Hb, Yb)
+    w, cgu, cdn, xp, h, y = (device_address(b, 0, lib._ctx) for b in (Wd, *bufs))
     lib.set_params({f"{N_PARAM}{c}": int(ns[c]) for c in range(COLS)})
-    a = {k: device_address(b, 0, lib._ctx) for k, b in (("gu", cbs["gu"]), ("dn", cbs["dn"]), ("xp", XP), ("h", Hb),
-                                                        ("y", Yb))}
-    lib.run([(0, [a["gu"], a["xp"], a["h"]]), (1, [a["dn"], a["h"], a["y"]])],
-            bufs=[b._raw for b in (Wd, cbs["gu"], cbs["dn"], XP, Hb, Yb)])
-    Hb.sync_from_device()
-    Yb.sync_from_device()
-    hv = Hb.numpy().reshape(COLS, cap, -1)
-    hr = hv.view(np.int16)
-    yr = dn.y_rows(Yb.numpy().view(np.int16).reshape(COLS, cap, -1))[..., :H]
+
+    def run(plan: MP.Plan) -> tuple[np.ndarray, np.ndarray]:  # (H, Y as int16)
+        for op, cb, at, region, a_in, out in ((gu, cbs[0], cgu, gu_r, xp, h), (dn, cbs[1], cdn, dn_r, h, y)):
+            op.streams(plan, slab=w + region.offset, half_bytes=region.col_stride, a=a_in, c=out, at=at,
+                       out=cb._raw.map().view(np.uint32).reshape(COLS, -1))
+            cb._raw.sync_to_device()
+        for b in (Hb, Yb):
+            b._raw.map().view(np.int16)[:] = UNSET
+            b._raw.sync_to_device()
+        lib.run([(0, [cgu, xp, h]), (1, [cdn, h, y])], bufs=[b._raw for b in (Wd, *bufs)])
+        for b in (Hb, Yb):
+            b.sync_from_device()
+        return tuple(b.numpy().view(np.int16).copy() for b in (Hb, Yb))
+
+    got = run(plan)
+    own = run(dataclasses.replace(plan, shared=np.zeros_like(plan.shared)))  # (every chunk with weights of its own)
+    assert all(np.array_equal(p, q) for p, q in zip(got, own))
+    hr = got[0].reshape(COLS, cap, -1)
+    hv = hr.view(bfloat16)
+    yr = dn.y_rows(got[1].reshape(COLS, cap, -1))[..., :H]
     yv = yr.view(bfloat16)
     ex_w = ref.experts(g, L)
-    errs_h, errs_y = [], []
+    errs: dict[str, list[tuple[float, float]]] = {"H": [], "down": []}  # (per chunk: largest, rms)
     for c in range(COLS):
         for k in range(int(ns[c])):
-            rows = CHUNK if act[c][k] or k == ns[c] - 1 else M
-            gate, up, down = (np.asarray(m, np.float64) for m in ex_w(int(ex[c][k])))
+            rows = CHUNK if plan.sizes[c, k] > M or k == ns[c] - 1 else M
+            gate, up, down = (np.asarray(m, np.float64) for m in ex_w(int(plan.experts[c, k])))
             aq = bfp16.from_panels(pan[c, k], CHUNK, H).astype(np.float64)[:rows]
             hg, hu = aq @ gate.T, aq @ up.T
             g = rows // 8 * F // 8 * 36  # (H: the rows' token groups' panels first)
             assert (hr[c, k, :g] != UNSET).any() and (hr[c, k, g:] == UNSET).all(), (c, k, rows)
             assert (yr[c, k, rows:] == UNSET).all() and not (yr[c, k, :rows] == UNSET).all(axis=1).any(), (c, k)
             got_h = bfp16.from_panels(hv[c, k], CHUNK, F).astype(np.float64)[:rows]
-            errs_h.append(rel_max(got_h, hg / (1 + np.exp(-hg)) * hu))
-            errs_y.append(rel_max(yv[c, k, :rows].astype(np.float64), got_h @ down.T))
-    print(f"layer {L}: chunks {ns.tolist()}; H err max {max(errs_h):.2e}, down err max {max(errs_y):.2e}")
-    assert max(errs_h) < 3.5e-2 and max(errs_y) < 1.35 * 2 ** -9 * (2048 / 64) ** 0.5
+            for name, x, want in (("H", got_h, hg / (1 + np.exp(-hg)) * hu),
+                                  ("down", yv[c, k, :rows].astype(np.float64), got_h @ down.T)):
+                errs[name].append((rel_max(x, want), np.sqrt(((x - want) ** 2).mean() / (want ** 2).mean())))
+    worst = {name: np.max(e, 0) for name, e in errs.items()}
+    print(f"layer {L}: chunks {ns.tolist()}, {plan.shared.tolist()} of pairs; "
+          + ", ".join(f"{name} err max {m:.2e}, rms {r:.2e}" for name, (m, r) in worst.items()))
+    assert (worst["H"] < (4.5e-2, 2.2e-2)).all() and (worst["down"] < (2e-2, 1.2e-2)).all()
 
 
 @pytest.mark.parametrize(("model", "L"), BLOCK)
@@ -342,8 +350,8 @@ def test_moe_block(model: str, L: int) -> None:
     the NPU's logits give) within 2.5e-2 of fp64 (the experts' bfp16 inputs and weights, bf16 H and y); the residual
     x + delta exactly the bf16 sum."""
     from artlite.moe import plan as MP
-    from artlite.moe.expert_gemm import N_PARAM, ExpertGemmOperator, M
-    from artlite.moe.gather import CHAIN, CombineOperator, GatherNormOperator, ds_row
+    from artlite.moe.expert_gemm import N_GROUPS, N_PARAM, ExpertGemmOperator
+    from artlite.moe.gather import CombineOperator, GatherNormOperator, ds_row
     from artlite.operators.fused import Library
     from artlite.txn import device_address
 
@@ -404,34 +412,21 @@ def test_moe_block(model: str, L: int) -> None:
     routing = _routing(model, g, L, cfg)
     ids, w = MP.route(logits, K, **routing)
     plan = MP.Plan.of(ids, cap=cap, E=E)
-    counts = plan.counts
     # the control streams, the weights, the counts
-    px_rows = a["PX"] + 2 * H * np.arange(T)
-    for name, op, region in (("CBU", gu, img.region(L, "exp_gu")), ("CBD", dn, img.region(L, "exp_down"))):
-        v, cw = bufs[name]._raw.map().view(np.uint32), op.cb_words
-        a_in, out = (a["XP"], a["H"]) if name == "CBU" else (a["H"], a["Y"])
-        op.streams(plan.experts, [s > M for s in plan.sizes], cb=[a[name] + 4 * c * cw for c in range(COLS)],
-                   slab=a["W"] + region.offset, slab_stride=region.col_stride,
-                   c_address=[out + 2 * c * cap * op.c_slot for c in range(COLS)],
-                   a_address=[a_in + 2 * c * cap * op.a_slot for c in range(COLS)],
-                   out=[v[c * cw:(c + 1) * cw] for c in range(COLS)])
-    v, cw = bufs["CBG"]._raw.map().view(np.uint32), gnorm.cb_words
-    gnorm.streams([px_rows[r] for r in plan.rows], plan.sizes, cb=[a["CBG"] + 4 * c * cw for c in range(COLS)],
-                  xp=[a["XP"] + 2 * c * cap * gnorm.slot for c in range(COLS)],
-                  out=[v[c * cw:(c + 1) * cw] for c in range(COLS)])
-    v = bufs["CBC"]._raw.map().view(np.uint32)
-    y_rows = a["Y"] + 2 * dn.y_offset(plan.pos)
-    tpc = T // COLS
-    for c in range(COLS):
-        words = comb.stream(y_rows[c * tpc:(c + 1) * tpc].reshape(-1), cb=a["CBC"] + 4 * c * comb.cb_words)
-        v[c * comb.cb_words:c * comb.cb_words + words.size] = words
+    for name, op, work, kw in (
+            ("CBG", gnorm, plan, {"x": a["PX"], "pitch": 2 * H, "xp": a["XP"]}),
+            ("CBU", gu, plan, {"slab": a["W"] + img.region(L, "exp_gu").offset, "a": a["XP"], "c": a["H"],
+                               "half_bytes": img.region(L, "exp_gu").col_stride}),
+            ("CBD", dn, plan, {"slab": a["W"] + img.region(L, "exp_down").offset, "a": a["H"], "c": a["Y"],
+                               "half_bytes": img.region(L, "exp_down").col_stride}),
+            ("CBC", comb, plan.pos, {"y": (a["Y"],)})):
+        op.streams(work, out=bufs[name]._raw.map().view(np.uint32).reshape(COLS, -1), at=a[name], **kw)
     wt = bufs["DS"]._raw.map().view(np.float32).reshape(sdown.op.M, -1)[:T, COLS * pitch // 2:]  # (a row's weights)
     wt[:, :K] = w
     wt[:, shared_w(K)] = 1 / (1 + np.exp(-sg.astype(np.float64))) if MG.gated(mi) else 1.0
     for k in ("CBG", "CBU", "CBD", "CBC", "DS"):
         bufs[k]._raw.sync_to_device()
-    groups = [int((-(-plan.sizes[c] // CHAIN)).sum()) for c in range(COLS)]
-    lib.set_params({f"{N_PARAM}{c}": counts[c] | groups[c] << 8 for c in range(COLS)})
+    lib.set_params({f"{N_PARAM}{c}": int(x) for c, x in enumerate(plan.counts | gnorm.groups(plan) << N_GROUPS)})
     lib.run([(4, [a["CBG"], a["WN"], a["XP"]]), (5, [a["CBU"], a["XP"], a["H"]]), (6, [a["CBD"], a["H"], a["Y"]]),
              (7, [a["CBC"], a["DS"], a["DL"]]), (8, [a["PX"], a["DL"], a["WN"], a["PX"], a["XN"]])], bufs=raw)
     for k in ("DL", "PX"):
@@ -450,7 +445,7 @@ def test_moe_block(model: str, L: int) -> None:
                                _f32(g, b + "ffn_gate_inp_shexp.weight")[0] if MG.gated(mi) else None)
     want = ref.moe_ffn(xr, ids, w, ref.experts(g, L)) + shared
     err, rms = rel_max(got, want), np.sqrt(((got - want) ** 2).mean() / (want ** 2).mean())
-    print(f"layer {L}: chunks per column {counts}; delta err max {err:.2e}, rms {rms:.2e}")
+    print(f"layer {L}: chunks per column {plan.counts.tolist()}; delta err max {err:.2e}, rms {rms:.2e}")
     assert err < 4e-2 and rms < 3e-2
     assert np.array_equal(bufs["PX"].numpy().reshape(T, H).view(np.uint16),
                           (x.astype(np.float32) + got.astype(np.float32)).astype(bfloat16).view(np.uint16))

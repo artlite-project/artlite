@@ -16,13 +16,12 @@
 #include <vector>
 
 #include "artlite/error.h"
+#include "artlite/memory.h"
 #include "platform.h"
 
 namespace artlite {
 
 namespace {
-
-constexpr size_t NEXT_WORDS = 15;  // (a block's tail: ``moe.ctl.NEXT_WORDS``)
 
 // numpy's pairwise sum of a short row (its order for n < 8 and 8 <= n <= 128)
 double row_sum(const double* a, int n) {
@@ -176,120 +175,150 @@ void route_rows_avx512(const float* logits, int64_t t0, int64_t t1, int64_t row,
   }
 }
 
-// moe_route_bias's tokens t0 .. t1 (false: one has a NaN logit): per token its E logits (16 a vector, lo's added),
-// sigmoid(l) in double (e = e^-|l| by exp_nonpos: 1 / (1 + e) or e / (1 + e)), the keys float(sigmoid) + bias, their k
-// largest as route_rows_avx512's (the k-th largest lane maximum bounds them, the keys >= it compressed in id order and
-// inserted in that order: ties to the lower id). kAt: expert e's logit at offsets[e] of a token's row (gathers: a
-// vector is 16 experts of consecutive ids), else in runs of per_col experts, pitch apart
-template <bool kAt>
+__m512d sigmoid(__m512d l) {
+  const __m512d one = _mm512_set1_pd(1.0), zero = _mm512_setzero_pd();
+  const __m512d e = exp_nonpos(_mm512_sub_pd(zero, _mm512_abs_pd(l)));
+  const __m512d r = _mm512_div_pd(one, _mm512_add_pd(one, e));
+  return _mm512_mask_mul_pd(r, _mm512_cmp_pd_mask(l, zero, _CMP_LT_OQ), r, e);
+}
+
+// sigmoid(l) of 16 fp32 within kSigmoidError: e^-|l| by a polynomial of degree 4, its reciprocal's estimate
+constexpr float kSigmoidError = 4.5e-5f;  // (measured: 4.22e-5 at most, over -100 .. 100)
+__m512 rough_sigmoid(__m512 l) {
+  const __m512 x = _mm512_max_ps(_mm512_or_ps(l, _mm512_set1_ps(-0.0f)), _mm512_set1_ps(-80.0f));  // (-|l|)
+  const __m512 n = _mm512_roundscale_ps(_mm512_mul_ps(x, _mm512_set1_ps(1.44269504f)),
+                                        _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+  const __m512 r = _mm512_fnmadd_ps(n, _mm512_set1_ps(0.693147181f), x);
+  __m512 p = _mm512_set1_ps(1.0f / 24);
+  for (const float c : {1.0f / 6, 0.5f, 1.0f, 1.0f}) p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(c));
+  const __m512 e = _mm512_scalef_ps(p, n), s = _mm512_rcp14_ps(_mm512_add_ps(_mm512_set1_ps(1.0f), e));
+  return _mm512_mask_mul_ps(s, _mm512_movepi32_mask(_mm512_castps_si512(l)), s, e);
+}
+
+__m512 rotated(__m512 x) {  // (lane i + 1's in lane i)
+  const __m512i v = _mm512_castps_si512(x);
+  return _mm512_castsi512_ps(_mm512_alignr_epi32(v, v, 1));
+}
+
+// Where a token's logits lie in its row, 16 experts of consecutive ids a vector: runs of per_col experts, a pitch
+// apart; quads of ids (``decode.route.column_experts``); anywhere
+enum class Rows { kRuns, kQuads, kAny };
+
+// moe_route_bias's tokens t0 .. t1 (false: one has a NaN logit). The keys of the k largest need sigmoid(l) in double,
+// but only ~18 of 160 experts can be among the 16 largest: those whose rough key (rough_sigmoid + bias, within ``err``
+// of the key) is not further below a rough key that k others reach. That one comes from the two largest rough keys of
+// each of the 16 lanes: of the first ones, the largest that k of the 32 reach. The candidates' keys then rank them (a
+// rank: how many keys are larger; equal ones: the earlier, a lower id, first), with no sort. In stages over a few
+// tokens, so that no stage loads what the one before has just stored in parts (compressed vectors, single lanes)
+template <Rows kRows, class W>
 bool route_bias_rows(const float* logits, const float* lo, int64_t t0, int64_t t1, int64_t row, int per_col,
                      int64_t pitch, const int32_t* offsets, int E, int k, const float* bias, const double* dscale,
-                     bool clamp, int32_t* ids, double* weights) {
+                     bool clamp, int32_t* ids, W* weights) {
+  constexpr int kTokens = 8, kExperts = 512;
   const int nv = E / 16, vpc = per_col / 16;
-  int64_t span = 0;  // (kAt: a row's floats up to its last logit)
-  if constexpr (kAt)
+  int64_t span = 0;  // (a row's floats up to its last logit)
+  if constexpr (kRows != Rows::kRuns)
     for (int x = 0; x < E; x++) span = std::max<int64_t>(span, offsets[x] + 1);
-  const __m512i lane = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
-  const __m512d one = _mm512_set1_pd(1.0), zero = _mm512_setzero_pd();
-  alignas(64) double sg[512];
-  alignas(64) float cv[512 + 16];
-  alignas(64) int32_t ci[512 + 16];
-  __m512 v[32];
-  constexpr int64_t kAhead = 8;  // (tokens prefetched ahead, as route_rows_avx512's)
-  for (int64_t t = t0; t < t1; t++) {
-    const float* p = logits + t * row;
-    const float* q = lo ? lo + t * row : nullptr;
-    if (t + kAhead < t1) {
-      const auto ahead = [&](int64_t o) {
-        _mm_prefetch(reinterpret_cast<const char*>(p + o), _MM_HINT_T0);
-        if (q) _mm_prefetch(reinterpret_cast<const char*>(q + o), _MM_HINT_T0);
-      };
-      if constexpr (kAt)
-        for (int64_t o = 0; o < span; o += 16) ahead(kAhead * row + o);
-      else
-        for (int j = 0; j < nv; j++) ahead(kAhead * row + (j / vpc) * pitch + (j % vpc) * 16);
+  float most = 1.0f;  // (the largest key's magnitude, for its rounding)
+  for (int x = 0; x < E; x++) most = std::max(most, 1.0f + std::abs(bias[x]));
+  const float err = kSigmoidError + most * std::numeric_limits<float>::epsilon();
+  const __m512i lane = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15),
+                one = _mm512_set1_epi32(1);
+  const __m512 none = _mm512_set1_ps(-std::numeric_limits<float>::infinity());
+  // the tokens' candidates, one token's after another's: logit, id, sigmoid, key; by rank: id, sigmoid
+  alignas(64) float cl[kTokens * kExperts + 16], key[kTokens * kExperts + 16];
+  alignas(64) int32_t ci[kTokens * kExperts + 16], ri[kTokens][kExperts];
+  alignas(64) double cs[kTokens * kExperts + 16], rs[kTokens][kExperts];
+  const auto load = [&](const float* p, int j) {
+    if constexpr (kRows == Rows::kRuns) {
+      return _mm512_loadu_ps(p + (j / vpc) * pitch + (j % vpc) * 16);
+    } else if constexpr (kRows == Rows::kQuads) {
+      const int32_t* o = offsets + 16 * j;
+      __m512 x = _mm512_castps128_ps512(_mm_loadu_ps(p + o[0]));
+      x = _mm512_insertf32x4(x, _mm_loadu_ps(p + o[4]), 1);
+      x = _mm512_insertf32x4(x, _mm_loadu_ps(p + o[8]), 2);
+      return _mm512_insertf32x4(x, _mm_loadu_ps(p + o[12]), 3);
+    } else {
+      return _mm512_i32gather_ps(_mm512_loadu_si512(offsets + 16 * j), p, 4);
     }
+  };
+  for (int64_t tb = t0; tb < t1; tb += kTokens) {
+    const int nb = int(std::min<int64_t>(kTokens, t1 - tb));
+    int at[kTokens + 1] = {};
     __mmask16 nan = 0;
-    for (int j = 0; j < nv; j++) {
-      __m512 l;
-      if constexpr (kAt) {
-        const __m512i at = _mm512_loadu_si512(offsets + 16 * j);
-        l = _mm512_i32gather_ps(at, p, 4);
-        if (q) l = _mm512_add_ps(l, _mm512_i32gather_ps(at, q, 4));
-      } else {
-        const int64_t o = (j / vpc) * pitch + (j % vpc) * 16;
-        l = q ? _mm512_add_ps(_mm512_loadu_ps(p + o), _mm512_loadu_ps(q + o)) : _mm512_loadu_ps(p + o);
+    for (int b = 0; b < nb; b++) {
+      const float* p = logits + (tb + b) * row;
+      const float* q = lo ? lo + (tb + b) * row : nullptr;
+      if (tb + b + kTokens < t1) {  // (the next tokens' prefetched: the logits come from DRAM, as route_rows_avx512's)
+        const auto ahead = [&](int64_t o) {
+          _mm_prefetch(reinterpret_cast<const char*>(p + kTokens * row + o), _MM_HINT_T0);
+          if (q) _mm_prefetch(reinterpret_cast<const char*>(q + kTokens * row + o), _MM_HINT_T0);
+        };
+        if constexpr (kRows == Rows::kRuns)
+          for (int j = 0; j < nv; j++) ahead((j / vpc) * pitch + (j % vpc) * 16);
+        else
+          for (int64_t o = 0; o < span; o += 16) ahead(o);
       }
-      nan |= _mm512_cmp_ps_mask(l, l, _CMP_UNORD_Q);
-      for (int h = 0; h < 2; h++) {  // (8 logits a step: sigmoid in double)
-        const __m512d d = _mm512_cvtps_pd(h ? _mm512_extractf32x8_ps(l, 1) : _mm512_castps512_ps256(l));
-        const __m512d e = exp_nonpos(_mm512_sub_pd(zero, _mm512_abs_pd(d)));
-        const __m512d r = _mm512_div_pd(one, _mm512_add_pd(one, e));
-        _mm512_store_pd(sg + 16 * j + 8 * h, _mm512_mask_mul_pd(r, _mm512_cmp_pd_mask(d, zero, _CMP_LT_OQ), r, e));
+      __m512 l[kExperts / 16], v[kExperts / 16], m1 = none, m2 = none;  // (m1, m2: a lane's two largest rough keys)
+      for (int j = 0; j < nv; j++) {
+        l[j] = load(p, j);
+        if (q) l[j] = _mm512_add_ps(l[j], load(q, j));
+        nan |= _mm512_cmp_ps_mask(l[j], l[j], _CMP_UNORD_Q);
+        v[j] = _mm512_add_ps(rough_sigmoid(l[j]), _mm512_loadu_ps(bias + 16 * j));
+        m2 = _mm512_max_ps(m2, _mm512_min_ps(m1, v[j]));
+        m1 = _mm512_max_ps(m1, v[j]);
       }
-      // (the keys; +0: -0 as +0)
-      const __m512 s = _mm512_castps256_ps512(_mm512_cvtpd_ps(_mm512_load_pd(sg + 16 * j)));
-      const __m512 key = _mm512_insertf32x8(s, _mm512_cvtpd_ps(_mm512_load_pd(sg + 16 * j + 8)), 1);
-      v[j] = _mm512_add_ps(_mm512_add_ps(key, _mm512_loadu_ps(bias + 16 * j)), _mm512_setzero_ps());
+      __m512i reach = _mm512_setzero_si512();  // (per lane of m1 how many of the 32 are as large; the least: 16 >= k)
+      __m512 r1 = m1, r2 = m2;
+      for (int r = 0; r < 16; r++, r1 = rotated(r1), r2 = rotated(r2)) {
+        reach = _mm512_mask_add_epi32(reach, _mm512_cmp_ps_mask(r1, m1, _CMP_GE_OQ), reach, one);
+        reach = _mm512_mask_add_epi32(reach, _mm512_cmp_ps_mask(r2, m1, _CMP_GE_OQ), reach, one);
+      }
+      const float kth = _mm512_mask_reduce_max_ps(_mm512_cmpge_epi32_mask(reach, _mm512_set1_epi32(k)), m1);
+      const __m512 least = _mm512_set1_ps(kth - 2.5f * err);
+      int n = at[b];
+      for (int j = 0; j < nv; j++) {
+        const __mmask16 ge = _mm512_cmp_ps_mask(v[j], least, _CMP_GE_OQ);
+        // (compresses into registers: a compress into memory is microcoded on Zen 4 / 5)
+        _mm512_storeu_ps(cl + n, _mm512_maskz_compress_ps(ge, l[j]));
+        _mm512_storeu_si512(ci + n, _mm512_maskz_compress_epi32(ge, _mm512_add_epi32(lane, _mm512_set1_epi32(16 * j))));
+        n += std::popcount(unsigned(ge));
+      }
+      at[b + 1] = n;
     }
     if (nan) return false;
-    __m512 m[32];  // (a max tree)
-    for (int j = 0; j < nv; j++) m[j] = v[j];
-    for (int w = nv; w > 1;) {
-      const int h = w / 2;
-      for (int j = 0; j < h; j++) m[j] = _mm512_max_ps(m[2 * j], m[2 * j + 1]);
-      if (w % 2) m[h] = m[w - 1];
-      w = h + w % 2;
+    for (int i = 0; i < at[nb]; i += 8) {
+      const __m512d s = sigmoid(_mm512_cvtps_pd(_mm256_load_ps(cl + i)));
+      const __m256 x = _mm256_i32gather_ps(bias, _mm256_load_si256(reinterpret_cast<const __m256i*>(ci + i)), 4);
+      _mm512_store_pd(cs + i, s);
+      _mm256_store_ps(key + i, _mm256_add_ps(_mm512_cvtpd_ps(s), x));
     }
-    const __m512 lm = m[0];
-    __m512i above = _mm512_setzero_si512();
-    for (int r = 1; r < 16; r++) {
-      const __m512 rot = _mm512_permutexvar_ps(_mm512_and_si512(_mm512_add_epi32(lane, _mm512_set1_epi32(r)),
-                                                                _mm512_set1_epi32(15)), lm);
-      above = _mm512_mask_add_epi32(above, _mm512_cmp_ps_mask(rot, lm, _CMP_GT_OQ), above, _mm512_set1_epi32(1));
-    }
-    const __mmask16 top = _mm512_cmplt_epi32_mask(above, _mm512_set1_epi32(k));
-    const __m512 th = _mm512_set1_ps(_mm512_mask_reduce_min_ps(top, lm));
-    int n = 0;
-    for (int j = 0; j < nv; j++) {
-      const __mmask16 ge = _mm512_cmp_ps_mask(v[j], th, _CMP_GE_OQ);
-      _mm512_storeu_ps(cv + n, _mm512_maskz_compress_ps(ge, v[j]));
-      _mm512_storeu_si512(ci + n, _mm512_maskz_compress_epi32(ge, _mm512_add_epi32(lane, _mm512_set1_epi32(16 * j))));
-      n += std::popcount(unsigned(ge));
-    }
-    // the k largest of the candidates, descending, into ti: x goes behind the keys >= it (a later equal key behind the
-    // earlier: ties to the lower id)
-    alignas(64) int32_t ti[16];
-    if (k <= 8) {  // (~10 candidates: an insertion sort)
-      float tv[16];
-      int nt = 0;
+    for (int b = 0; b < nb; b++) {
+      const float* x = key + at[b];
+      const int n = at[b + 1] - at[b], m = (n + 15) / 16;
+      __m512 c[kExperts / 16];
+      for (int j = 0; j < m; j++) c[j] = _mm512_loadu_ps(x + 16 * j);
+      c[m - 1] = _mm512_mask_mov_ps(none, __mmask16(0xFFFFu >> (16 * m - n)), c[m - 1]);
+      int rank[kExperts], sum = 0;
       for (int i = 0; i < n; i++) {
-        const float x = cv[i];
-        if (nt == k && !(x > tv[k - 1])) continue;
-        int j = nt < k ? nt++ : k - 1;
-        for (; j > 0 && tv[j - 1] < x; j--) tv[j] = tv[j - 1], ti[j] = ti[j - 1];
-        tv[j] = x, ti[j] = ci[i];
+        const __m512 y = _mm512_set1_ps(x[i]);
+        int r = std::popcount(unsigned(_mm512_cmp_ps_mask(c[0], y, _CMP_GT_OQ)));
+        for (int j = 1; j < m; j++) r += std::popcount(unsigned(_mm512_cmp_ps_mask(c[j], y, _CMP_GT_OQ)));
+        rank[i] = r, sum += r;
       }
-    } else {  // (~45 candidates of 160 for k 16, most of a token's time as a sort: the 16 largest held as two vectors
-              // and no branch, the smaller keys moving up a lane)
-      __m512 tk = _mm512_set1_ps(-std::numeric_limits<float>::infinity());
-      __m512i tx = _mm512_setzero_si512();
-      for (int i = 0; i < n; i++) {
-        const __m512 x = _mm512_set1_ps(cv[i]);
-        const uint32_t ge = _mm512_cmp_ps_mask(tk, x, _CMP_GE_OQ);  // (the lanes before x's)
-        const __mmask16 rest = __mmask16(~((ge + 1) & ~ge));        // (all but x's lane; 16 keys >= x: all)
-        tk = _mm512_mask_expand_ps(x, rest, tk);
-        tx = _mm512_mask_expand_epi32(_mm512_set1_epi32(ci[i]), rest, tx);
-      }
-      _mm512_store_si512(ti, tx);
+      if (sum != n * (n - 1) / 2) [[unlikely]]  // (equal keys among them)
+        for (int i = 0; i < n; i++)
+          for (int j = 0; j < i; j++) rank[i] += x[j] == x[i];
+      for (int i = 0; i < n; i++) ri[b][rank[i]] = ci[at[b] + i], rs[b][rank[i]] = cs[at[b] + i];
     }
-    double e[16];
-    for (int j = 0; j < k; j++) e[j] = sg[ti[j]];
-    const double sum = row_sum(e, k);
-    const double s = clamp ? std::max(sum, kMinWeightSum) : sum + 1e-20;
-    for (int j = 0; j < k; j++) {
-      ids[t * k + j] = ti[j];
-      weights[t * k + j] = e[j] / s * dscale[ti[j]];
+    for (int b = 0; b < nb; b++) {
+      const double sum = row_sum(rs[b], k), s = clamp ? std::max(sum, kMinWeightSum) : sum + 1e-20;
+      int32_t* id = ids + (tb + b) * k;
+      W* w = weights + (tb + b) * k;
+      for (int j = 0; j < k; j++) {
+        id[j] = ri[b][j];
+        w[j] = W(rs[b][j] / s * dscale[ri[b][j]]);
+      }
     }
   }
   return true;
@@ -324,96 +353,317 @@ void moe_route(const float* logits, int64_t n, int64_t row, int per_col, int64_t
   });
 }
 
+template <class W>
 void moe_route_bias(const float* logits, const float* lo, int64_t n, int64_t row, int per_col, int64_t pitch,
                     const int32_t* offsets, int E, int k, const float* bias, const double* dscale, bool clamp,
-                    int32_t* ids, double* weights) {
+                    int32_t* ids, W* weights) {
   if (k < 1 || k > 16 || k > E || E > 512 || E % 16 || (!offsets && (per_col < 16 || per_col % 16 || E % per_col)))
     throw Error(std::format("moe_route_bias: k {} of E {} ({} per column)", k, E, per_col));
-  const auto rows = offsets ? route_bias_rows<true> : route_bias_rows<false>;
+  bool quads = offsets != nullptr;
+  for (int x = 0; quads && x < E; x++) quads = offsets[x] == offsets[x & ~3] + (x & 3);
+  const auto rows = !offsets ? route_bias_rows<Rows::kRuns, W>
+                    : quads  ? route_bias_rows<Rows::kQuads, W>
+                             : route_bias_rows<Rows::kAny, W>;
   std::atomic<bool> nan = false;
-  // (threads of 1024 tokens at least: ~0.3 us a token whose logits come from DRAM; the threads overlap those reads:
-  // 8192 tokens took 2.6 ms in one thread, 0.6 ms in 8)
-  in_threads(n, 1024, [&](int64_t t0, int64_t t1) {
+  // (a token takes ~0.12 us, a thread's start on a sleeping core ~0.2 ms)
+  in_threads(n, 4096, [&](int64_t t0, int64_t t1) {
     if (!rows(logits, lo, t0, t1, row, per_col, pitch, offsets, E, k, bias, dscale, clamp, ids, weights)) nan = true;
   });
   if (nan) throw Error("moe_route_bias: a NaN logit");
 }
 
-void moe_plan(const int32_t* ids, int64_t n, int k, int E, int cols, int cap, int chunk, int32_t* experts,
-              int32_t* counts, int32_t* sizes, int32_t* rows, int64_t* pos) {
+template void moe_route_bias(const float*, const float*, int64_t, int64_t, int, int64_t, const int32_t*, int, int,
+                             const float*, const double*, bool, int32_t*, float*);
+template void moe_route_bias(const float*, const float*, int64_t, int64_t, int, int64_t, const int32_t*, int, int,
+                             const float*, const double*, bool, int32_t*, double*);
+
+void moe_plan(const int32_t* ids, int64_t n, int k, int E, const MoeChunks& p, int32_t* pos) {
+  const int cols = p.cols, cap = p.cap, chunk = p.chunk;
+  if (cols < 2 || cols % 2) throw Error(std::format("moe_plan: {} columns", cols));
   const int64_t pairs = n * k;
-  std::vector<int64_t> start(E + 1, 0);
-  for (int64_t p = 0; p < pairs; p++) {
-    const int32_t x = ids[p];
-    if (x < 0 || x >= E) throw Error(std::format("moe_plan: expert id {} of {}", x, E));
-    start[x + 1]++;
+  struct Expert {
+    int32_t pairs = 0, chunks = 0;  // (its pairs, and their chunks by twos)
+    int64_t first = 0, last = 0;    // (the places of its chunks by twos, of the chunk left over)
+    int32_t done = 0, left = 0;     // (its chunks begun, the rows left in the one being filled)
+    int32_t* rows = nullptr;        // (the next row in it, and its number)
+    int32_t at = 0;
+  };
+  std::vector<Expert> experts(E);
+  for (int64_t i = 0; i < pairs; i++) {
+    if (ids[i] < 0 || ids[i] >= E) throw Error(std::format("moe_plan: expert id {} of {}", ids[i], E));
+    experts[ids[i]].pairs++;
   }
-  for (int x = 0; x < E; x++) start[x + 1] += start[x];
-  std::vector<int64_t> by(pairs);  // (pairs by expert, in token order)
-  {
-    std::vector<int64_t> at(start.begin(), start.end() - 1);
-    for (int64_t p = 0; p < pairs; p++) by[at[ids[p]]++] = p;
+  // a chunk's place q: slot q / cols of column q % cols
+  int64_t q = 0;
+  for (Expert& e : experts) {
+    e.chunks = (e.pairs + chunk - 1) / chunk / 2 * 2;
+    e.first = q;
+    q += e.chunks;
   }
-  std::fill(counts, counts + cols, 0);
-  int64_t j = 0;  // (chunks dealt)
-  for (int x = 0; x < E; x++)
-    for (int64_t a = start[x]; a < start[x + 1]; a += chunk) {
-      const int64_t b = std::min(a + chunk, start[x + 1]);
-      const int c = int(j % cols);
-      const int kk = counts[c]++;
-      if (kk >= cap) throw Error(std::format("moe_plan: more than {} chunks in a column", cap));
-      experts[c * cap + kk] = x;
-      sizes[c * cap + kk] = int32_t(b - a);
-      int32_t* r = rows + (int64_t(c) * cap + kk) * chunk;
-      const int64_t base = (int64_t(c) * cap + kk) * chunk;
-      for (int64_t i = a; i < b; i++) {
-        r[i - a] = int32_t(by[i] / k);
-        pos[by[i]] = base + (i - a);
-      }
-      for (int64_t i = b - a; i < chunk; i++) r[i] = r[0];
-      j++;
+  const int64_t shared = q;
+  for (Expert& e : experts) {
+    e.last = q;
+    q += (e.pairs + chunk - 1) / chunk - e.chunks;
+  }
+  if (q > int64_t(cols) * cap) throw Error(std::format("moe_plan: more than {} chunks in a column", cap));
+  for (int c = 0; c < cols; c++) {
+    p.counts[c] = int32_t((q - c + cols - 1) / cols);
+    p.shared[c] = int32_t((shared - c + cols - 1) / cols);
+    std::fill(p.sizes + int64_t(c) * cap + p.counts[c], p.sizes + int64_t(c + 1) * cap, 0);
+  }
+  const auto begin = [&](Expert& e, int32_t x) {  // (its next chunk)
+    const int64_t place = e.done < e.chunks ? e.first + e.done : e.last;
+    const int64_t s = (place % cols) * cap + place / cols;
+    const int32_t size = std::min(chunk, e.pairs - e.done * chunk);
+    p.experts[s] = x;
+    p.sizes[s] = size;
+    e.done++;
+    e.left = size;
+    e.at = int32_t(s * chunk);
+    e.rows = p.rows + s * chunk;
+  };
+  for (int64_t t = 0, i = 0; t < n; t++)
+    for (int j = 0; j < k; j++, i++) {
+      Expert& e = experts[ids[i]];
+      if (!e.left) begin(e, ids[i]);
+      *e.rows++ = int32_t(t);
+      pos[i] = e.at++;
+      e.left--;
     }
+  for (int c = 0; c < cols && q; c++) {
+    if (!p.counts[c]) {  // (every stream has a chunk: its tokens end the column's work)
+      const int64_t s = int64_t(c) * cap;
+      p.counts[c] = 1;
+      p.experts[s] = p.experts[0];
+      p.sizes[s] = 1;
+      p.rows[s * chunk] = p.rows[0];
+    }
+    for (int64_t s = int64_t(c) * cap; s < int64_t(c) * cap + p.counts[c]; s++)
+      std::fill(p.rows + s * chunk + p.sizes[s], p.rows + (s + 1) * chunk, p.rows[s * chunk]);
+  }
 }
 
-size_t ctl_assemble(uint32_t* out, size_t capacity, uint64_t base, std::span<const uint32_t> block0,
-                    std::span<const CtlTemplate> templates, std::span<const int32_t> blocks, const uint64_t* bases,
-                    int n_bases, std::span<const uint32_t> tails, const uint32_t* lock_bits) {
-  if (tails.size() != 2 * NEXT_WORDS) throw Error("ctl_assemble: two tails of NEXT_WORDS");
-  const size_t n = blocks.size();
-  size_t total = block0.size();
-  for (size_t i = 0; i < n; i++) {
-    const int32_t t = blocks[i];
-    if (t < 0 || size_t(t) >= templates.size()) throw Error(std::format("ctl_assemble: template {}", t));
-    total += templates[t].words.size() + (i + 1 < n ? NEXT_WORDS : 0);
+CtlBlocks::CtlBlocks(std::vector<uint32_t> block0_, std::vector<std::pair<int32_t, int32_t>> fields_,
+                     std::vector<Body> bodies_, std::vector<uint32_t> tails_, Wait wait_)
+    : block0(std::move(block0_)), fields(std::move(fields_)), bodies(std::move(bodies_)), tails(std::move(tails_)),
+      wait(wait_) {
+  if (tails.size() != 2 * kTail) throw Error("CtlBlocks: two tails");
+  const auto inside = [](int64_t i, size_t n) { return i >= 0 && size_t(i) < n; };
+  for (const auto& [w, f] : fields)
+    if (!inside(w, block0.size()) || !inside(f, 6)) throw Error("CtlBlocks: a field outside block 0");
+  if (wait.push >= 0 && (!inside(wait.at, block0.size()) || !inside(wait.push + 1, block0.size())))
+    throw Error("CtlBlocks: a wait outside block 0");
+  for (const Body& b : bodies)
+    for (const Slot& s : b.slots)
+      if (!inside(s.lo, b.words.size()) || s.hi >= int64_t(b.words.size()) || s.base < 0)
+        throw Error("CtlBlocks: a slot outside its block");
+}
+
+CtlWriter::CtlWriter(const CtlBlocks& blocks, uint32_t* out, size_t capacity, uint64_t at, int waits)
+    : b_(blocks), out_(out), capacity_(capacity), at_(at) {
+  const CtlBlocks::Wait& wait = b_.wait;
+  if (waits < 0 || waits > 256 || (waits && wait.push < 0)) throw Error(std::format("control stream: {} waits", waits));
+  uint32_t* s = room(b_.block0.size());
+  std::copy(b_.block0.begin(), b_.block0.end(), s);
+  if (wait.push >= 0) {
+    const uint64_t pad = at_ + 4 * uint64_t(wait.at);
+    for (const auto& [w, f] : b_.fields)
+      if (f >= 4) s[w] |= uint32_t(f == 4 ? pad : pad >> 32);
+    if (waits)
+      s[wait.push + 1] |= uint32_t(waits - 1) << 16;
+    else
+      s[wait.push] = wait.idle.first, s[wait.push + 1] = wait.idle.second;
   }
-  if (total > capacity) throw Error(std::format("ctl_assemble: {} words, room for {}", total, capacity));
-  std::memcpy(out, block0.data(), 4 * block0.size());
-  size_t w = block0.size();
-  for (size_t i = 0; i < n; i++) {
-    const CtlTemplate& tp = templates[blocks[i]];
-    uint32_t* b = out + w;
-    std::memcpy(b, tp.words.data(), 4 * tp.words.size());
-    const uint64_t* bs = bases + i * n_bases;
-    for (size_t s = 0; s + 4 <= tp.slots.size(); s += 4) {
-      const int64_t lo = tp.slots[s], hi = tp.slots[s + 1], bi = tp.slots[s + 2], off = tp.slots[s + 3];
-      const uint64_t a = bs[bi] + uint64_t(off);
-      b[lo] = uint32_t(a);
-      if (hi >= 0) b[hi] |= uint32_t(a >> 32);
+}
+
+uint32_t* CtlWriter::room(size_t n) {
+  if (w_ + n > capacity_) throw Error(std::format("control stream: {} words, room for {}", w_ + n, capacity_));
+  uint32_t* s = out_ + w_;
+  w_ += n;
+  return s;
+}
+
+void CtlWriter::close(size_t tail) {  // (the block's length, now known, into the BD that starts it)
+  const uint32_t n = uint32_t(w_ - start_ + tail);
+  if (n_ > 1) {
+    bd_[2] = n;
+  } else {
+    for (const auto& [w, f] : b_.fields)
+      if (f == 0) bd_[w] |= n;
+  }
+}
+
+void CtlWriter::begin(uint32_t lock) {
+  if (n_) {
+    close(CtlBlocks::kTail);
+    bd_ = room(CtlBlocks::kTail);
+    std::copy_n(b_.tails.data() + (n_ - 1) % 2 * CtlBlocks::kTail, CtlBlocks::kTail, bd_);
+  } else {
+    bd_ = out_;
+  }
+  start_ = w_;
+  const uint64_t at = at_ + 4 * w_;
+  const uint32_t field[4] = {0, uint32_t(at), uint32_t(at >> 32), lock};
+  if (n_) {
+    bd_[3] = field[1], bd_[4] = field[2], bd_[11] |= field[3];
+  } else {
+    for (const auto& [w, f] : b_.fields)
+      if (f < 4) bd_[w] |= field[f];
+  }
+  n_++;
+}
+
+void CtlWriter::add(int32_t body, const uint64_t* bases) {
+  if (body < 0 || size_t(body) >= b_.bodies.size()) throw Error(std::format("control stream: block {}", body));
+  const CtlBlocks::Body& b = b_.bodies[body];
+  uint32_t* s = room(b.words.size());
+  std::copy(b.words.begin(), b.words.end(), s);
+  for (const CtlBlocks::Slot& x : b.slots) {
+    const uint64_t a = bases[x.base] + uint64_t(x.offset);
+    s[x.lo] = uint32_t(a);
+    if (x.hi >= 0) s[x.hi] |= uint32_t(a >> 32);
+  }
+}
+
+void CtlWriter::end() { close(0); }
+
+namespace {
+
+constexpr int kChain = 8;  // (rows a block: ``moe.gather.CHAIN``)
+
+void check(const CtlBlocks& b, size_t bodies, int bases) {
+  if (b.bodies.size() < bodies) throw Error(std::format("control streams: {} blocks", bodies));
+  for (const auto& body : b.bodies)
+    for (const auto& s : body.slots)
+      if (s.base >= bases) throw Error("control streams: a block's base");
+}
+
+void check(const MoeChunks& p) {
+  for (int c = 0; c < p.cols; c++) {
+    if (p.counts[c] < 1 || p.counts[c] > p.cap || p.shared[c] < 0 || p.shared[c] > p.counts[c])
+      throw Error(std::format("control streams: column {} of {} chunks", c, p.counts[c]));
+    for (int k = 0; k < p.counts[c]; k++)
+      if (const int32_t n = p.sizes[int64_t(c) * p.cap + k]; n < 1 || n > p.chunk)
+        throw Error(std::format("control streams: a chunk of {} rows", n));
+  }
+}
+
+}  // namespace
+
+void moe_gather_streams(const CtlBlocks& b, const MoeChunks& p, uint64_t x, int64_t pitch, uint64_t xp, int64_t slot,
+                        int64_t group, std::pair<int, int> locks, const CtlOut& o) {
+  check(b, 9, kChain + 2);
+  check(p);
+  const uint32_t acquire[2] = {ctl_acquire(locks.first, 1), ctl_acquire(locks.second, 1)};
+  for (int c = 0; c < p.cols; c++) {
+    CtlWriter w(b, o.out + c * o.words, o.words, o.at + 4 * c * o.words);
+    for (int k = 0; k < p.counts[c]; k++) {
+      const int64_t s = int64_t(c) * p.cap + k;
+      const int32_t* rows = p.rows + s * p.chunk;
+      const int groups = (p.sizes[s] + kChain - 1) / kChain;
+      const bool last = k + 1 == p.counts[c];
+      uint64_t bases[kChain + 2];
+      bases[kChain] = xp + s * slot;
+      bases[kChain + 1] = groups * group;
+      for (int j = 0; j < groups; j++) {
+        for (int i = 0; i < kChain; i++) bases[i] = x + pitch * rows[j * kChain + i];
+        w.put(j ? 0 : 1 + 4 * (k == 0) + 2 * (k % 2) + last, bases, j ? 0 : acquire[k % 2], last && j + 1 == groups);
+      }
     }
-    w += tp.words.size();
-    if (i + 1 == n) break;
-    const CtlTemplate& nx = templates[blocks[i + 1]];
-    const size_t next = nx.words.size() + (i + 2 < n ? NEXT_WORDS : 0);  // (the next block's length)
-    const uint64_t at = base + 4 * (w + NEXT_WORDS);
-    uint32_t* tl = out + w;
-    std::memcpy(tl, tails.data() + (i % 2) * NEXT_WORDS, 4 * NEXT_WORDS);
-    tl[2] = uint32_t(next);
-    tl[3] = uint32_t(at);
-    tl[4] = uint32_t(at >> 32);
-    if (lock_bits) tl[11] |= lock_bits[i + 1];
-    w += NEXT_WORDS;
+    o.used[c] = int64_t(w.words());
   }
-  return w;
+}
+
+void moe_expert_streams(const CtlBlocks& b, const MoeChunks& p, const ExpertStreams& e, const CtlOut& o) {
+  constexpr int kWeights = 0, kInputs = 2, kDrains = 6;  // (the first body of each kind)
+  check(b, kDrains + 8, 4);
+  check(p);
+  const int lock[2] = {e.locks.first, e.locks.second};
+  for (int c = 0; c < p.cols; c++) {
+    const int n = p.counts[c], shared = p.shared[c];
+    const int64_t s = int64_t(c) * p.cap;
+    uint32_t* out = o.out + c * o.words;
+    CtlWriter w(b, out, o.words - e.marker, o.at + 4 * c * o.words, c / 2 * e.waits);
+    const auto active = [&](int k) { return p.sizes[s + k] > e.m || k + 1 == n; };
+    // what chunk k's drains release their lock (chunks -2 and -1: its initial 1)
+    const auto drained = [&](int k) {
+      return ctl_acquire(lock[k & 1], k < 0 ? 1 : e.objects * (1 + active(k)));
+    };
+    const auto weights = [&](int k) { return k >= shared || c % 2 == 0; };
+    const auto inputs = [&](int k) {
+      const uint64_t bases[4] = {0, 0, e.a + (s + k) * e.a_slot, o.at + 4 * ((c + 1) * o.words - e.marker)};
+      const int set = e.ahead || !weights(k) ? k % 2 : 0;
+      w.add(kInputs + 2 * set + active(k), bases);
+    };
+    bool pushed = false;  // (chunk k's inputs, by the block before)
+    for (int k = 0; k < n; k++) {
+      const int32_t x = p.experts[s + k];
+      if (!e.runs.empty() && (x < 0 || size_t(x) >= e.runs.size() || e.runs[x] < 0))
+        throw Error(std::format("control streams: expert {} without a run", x));
+      const uint64_t bases[4] = {e.slab + uint64_t(e.runs.empty() ? x * e.stride : e.runs[x]), e.c + (s + k) * e.c_slot};
+      // block k waits for chunk k - 2's drains; an odd column's first own weights for all of the pairs' chunks (the
+      // last ones' weights come from the other column's channel), chunk k - 2's drains by an empty block before it:
+      // a lock holds one chunk's releases at most
+      uint32_t acquire = drained(k - 2);
+      if (c % 2 && shared && k == shared) {
+        w.begin(acquire);
+        acquire = drained(k - 1);
+      } else if (c % 2 && shared && k == shared + 1) {
+        acquire = 0;
+      }
+      w.begin(acquire);
+      if (weights(k)) w.add(kWeights + (k < shared), bases);
+      if (!pushed) inputs(k);
+      w.add(kDrains + 4 * (k % 2) + 2 * (k + 1 == n) + active(k), bases);
+      pushed = e.ahead && weights(k) && k + 1 < n;
+      if (pushed) inputs(k + 1);
+    }
+    w.end();
+    std::fill(out + o.words - e.marker, out + o.words, 0xFFFFFFFFu);
+    o.used[c] = int64_t(w.words());
+  }
+}
+
+void moe_combine_streams(const CtlBlocks& b, const int32_t* pos, int64_t n, int64_t T, int k, int cols, int chunk,
+                         std::span<const CombineRows> ys, const CtlOut& o) {
+  check(b, 0, kChain);
+  const int64_t tokens = T / cols, rows = tokens * k;  // (a column's)
+  if (n < 1 || n > T || T % cols || rows % kChain || (ys.size() != 1 && k % kChain))
+    throw Error(std::format("combine streams: {} tokens' {} rows", T, k));
+  const int64_t run = ys.size() == 1 ? rows : k;  // (the rows in a row of one Y)
+  for (int c = 0; c < cols; c++) {
+    CtlWriter w(b, o.out + c * o.words, o.words, o.at + 4 * c * o.words);
+    for (int64_t r0 = 0; r0 < rows; r0 += run)
+      for (size_t y = 0; y < ys.size(); y++)
+        for (int64_t r = r0; r < r0 + run; r += kChain) {
+          uint64_t bases[kChain];
+          for (int i = 0; i < kChain; i++) {
+            const int64_t at = c * rows + r + i;
+            const uint32_t place = uint32_t(pos[at < n * k ? at : 0]);
+            bases[i] = ys[y].y + int64_t(place / chunk) * ys[y].slot + int64_t(place % chunk) * ys[y].row;
+          }
+          w.put(r || y ? ys[y].later : ys[y].first, bases, 0, r + kChain == rows && y + 1 == ys.size());
+        }
+    o.used[c] = int64_t(w.words());
+  }
+}
+
+ARTLITE_STREAM_FN void moe_weights(const MoeWeights& m, int64_t T, float* out, int64_t pitch, int width) {
+  constexpr int kWidth = 64;
+  if (m.k < 1 || m.k + (m.shared > 0) > width || width > kWidth || width % 16 || pitch < width || m.n > T ||
+      (m.shared && (m.shared < m.k || m.shared >= width)) || reinterpret_cast<uintptr_t>(out) % 64 || pitch % 16)
+    throw Error(std::format("moe_weights: rows of {} at a pitch of {}, {} + 1 weights", width, pitch, m.k));
+  alignas(64) float row[kWidth] = {};
+  for (int64_t t = 0; t < T; t++) {
+    if (t < m.n) {
+      std::copy_n(m.w + t * m.k, m.k, row);
+      if (m.shared) row[m.shared] = m.gate ? float(1.0 / (1.0 + std::exp(-double(m.gate[t * m.row])))) : 1.0f;
+    } else if (t == m.n) {
+      std::fill_n(row, width, 0.0f);
+    }
+    memory::stream_copy(out + t * pitch, row, 4 * width);
+  }
+  _mm_sfence();
 }
 
 }  // namespace artlite

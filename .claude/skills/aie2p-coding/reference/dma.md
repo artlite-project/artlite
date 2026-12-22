@@ -69,6 +69,11 @@ BDs:
   `contiguous`, set on the resolved module by `l1_layout.walk_pools`) is one buffer that one iterating BD per end walks:
   any depth up to the locks' largest value (63) in two BDs. The pinned MLIR-AIE makes a pool contiguous by itself only
   where the tile's BDs fall short, without counting BDs the host writes (page stores): set it.
+- A pool's segments (`aie.objectfifo.segment`) can have locks of their own (`produceLock`, `consumeLock`), so a DMA fills
+  or drains an object piece by piece. MLIR-AIE repeats a drain's segments one by one (segment 0 `repeat` times, then
+  segment 1), so an object read in turn piece by piece many times needs a DMA program of its own
+  (`l1_layout.ring_pools`: `manualDrain` segments, `aie.route_endpoint` + `aie.dma_start` on its name, whose channel
+  MLIR-AIE picks; its own chains join the same `aie.memtile_dma`).
 - Shim BDs have 3 dims plus the outer repeat, and the innermost dimension holds at most 1023 words
   (`docs/development.md`, NPU pitfalls), so write long rows as `[n][512 words]`. An inner run of 1280 words fails
   lowering ("Do not include the highest dimension size in transfer length"); a longer one can instead make aiecc run
@@ -136,6 +141,9 @@ Transfers the array chooses (control packets into a shim) [measured]:
   the packets' MM2S BD acquires it (word 7), and both are pushed at once. From a core's release of the packets until
   the first 9 KB object of the BD they pushed arrives in its L1 takes ~2.6 us on 8 columns (~7.6 us with a TCT sync
   between drain and read).
+- A stream of control packets into the TileControl takes 0.72 ns a word (8192 words: 5.9 us). A delay between two
+  pushes of one channel is a task between them that repeats a BD of padding packets (`moe.ctl`'s wait); the padding
+  writes words that no running BD uses, or a running BD's own words as they are.
 - The packets may write whole BDs (two 4-word packets each, with no host template) and push them, chained behind one
   push. Validate them on the host: a BD id past 15 writes the channels' control and queue registers, and AxQoS 1 or 15
   hangs the NPU (8 does nothing: keep 0).

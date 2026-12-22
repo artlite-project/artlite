@@ -9,11 +9,12 @@ largest are of sigmoid(l) + bias, the weights still of sigmoid(l), times a scale
 ``render(bias=True)``).
 
 A chunk is up to ``CHUNK`` of one expert's (token, slot) pairs, in token order; an expert of r pairs takes ceil(r /
-CHUNK) chunks (its last one partial: the padding rows repeat its first token, their outputs never read). The chunks
-go to the columns in turn (expert by expert, each column at most one chunk more than another: every chunk streams one
-expert's weights, the work the columns share). Column c's chunk k reads its tokens' rows into its slot k of the
-gathered inputs (XP) and writes its slot k of H and of Y; the combine finds token t's slot i output at ``pos[t, i]``
-(chunk slots of Y, column-major: column c's slots after column c - 1's capacity; ``ExpertGemmOperator.y_offset``)."""
+CHUNK) chunks (its last one partial: the padding rows repeat its first token, their outputs never read). Two chunks of
+one expert are dealt as a pair, slot j of an even column and of the next one, whose weights are read once for both
+(``expert_gemm``): the pairs of all the experts first, in turn, then the chunks left over, each column at most one chunk
+more than another. Column c's chunk k reads its tokens' rows into its slot k of the gathered inputs (XP) and writes its
+slot k of H and of Y; the combine finds token t's slot i output at ``pos[t, i]`` (chunk slots of Y, column-major: column
+c's slots after column c - 1's capacity; ``ExpertGemmOperator.y_layout``)."""
 
 from dataclasses import dataclass
 
@@ -22,7 +23,8 @@ import numpy as np
 from .. import _native
 from ..decode.route import column_experts, top_k_bias
 from ..operators.design import COLS
-from .expert_gemm import CHUNK
+
+CHUNK = 192  # the pairs of a chunk (``expert_gemm``'s 3 MAC rows of 64 tokens)
 
 
 def router_offsets(E: int, pitch: int) -> np.ndarray:
@@ -35,27 +37,26 @@ def router_offsets(E: int, pitch: int) -> np.ndarray:
 
 
 def route(logits: np.ndarray, k: int, *, E: int = 0, per_col: int = 0, pitch: int = 0, gating: str = "softmax",
-          bias: np.ndarray | None = None, scale: float = 1.0,
-          offsets: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+          bias: np.ndarray | None = None, scale: float = 1.0, offsets: np.ndarray | None = None,
+          out: tuple[np.ndarray, np.ndarray] | None = None) -> tuple[np.ndarray, np.ndarray]:
     """(ids (T, k) int32, largest first, ties to the lower id; weights (T, k) float32 that add up to ``scale``) of fp32
     logits: (T, E), or rows of the router GEMM's layout (expert e at (e / per_col) pitch + e % per_col of its row)
     (``_native.moe_route``; ``gating`` "sigmoid": sigmoid(l) over their sum, at least 2^-14: less than ``scale`` where
     the sum is below that). ``bias`` (sigmoid gating: (E,) the experts' selection biases,
     ``decode.route.centred_bias``'s): the k largest of sigmoid(l) + bias, weighted as without it
     (``decode.route.top_k_bias``); its rows may give each expert's place by ``offsets`` (``router_offsets``) instead of
-    per_col and pitch."""
+    per_col and pitch. ``out``: the arrays they go into (at least T rows)."""
     assert gating in ("softmax", "sigmoid"), gating
     lg = np.ascontiguousarray(logits, np.float32)
-    T = lg.shape[0]
-    E = E or (lg.shape[1] if offsets is None else len(offsets))
+    T, row = lg.shape
+    E = E or (row if offsets is None else len(offsets))
+    ids, w = (np.empty((T, k), np.int32), np.empty((T, k), np.float32)) if out is None else (a[:T] for a in out)
     if bias is not None:
         assert gating == "sigmoid", gating
-        ids, w = top_k_bias(lg, k, bias, np.full(E, scale), E=E, per_col=per_col, pitch=pitch, offsets=offsets,
-                            clamp=True)
-        return ids, w.astype(np.float32)
+        return top_k_bias(lg, k, bias, np.full(E, scale), E=E, per_col=per_col, pitch=pitch, offsets=offsets, clamp=True,
+                          out=(ids, w))
     assert offsets is None, "offsets: the biased routing's"
-    ids, w = np.empty((T, k), np.int32), np.empty((T, k), np.float32)
-    _native.moe_route(lg.reshape(-1), T, lg.shape[1], per_col or E, pitch, E, ids, w, gating == "sigmoid")
+    _native.moe_route(lg.reshape(-1), T, row, per_col or E, pitch, E, ids, w, gating == "sigmoid")
     if scale != 1.0:
         w *= np.float32(scale)
     return ids, w
@@ -63,29 +64,37 @@ def route(logits: np.ndarray, k: int, *, E: int = 0, per_col: int = 0, pitch: in
 
 @dataclass
 class Plan:
-    """An MoE layer's chunks for T tokens' routing (``ids`` (T, k)), dealt to the columns of ``cap`` slots each:
-    ``experts[c]`` the experts of column c's chunks, ``sizes[c]`` their pairs, ``rows[c]`` (n_c, CHUNK) their tokens
-    (padding: the chunk's first), ``pos`` (T, k) the row (c cap CHUNK + k CHUNK + j) of each (token, slot). Every column
-    has a chunk (the streams end by its tokens): with fewer chunks than columns (k < COLS, tokens that choose the same
-    experts) the others take one row of the first chunk, its output never read."""
+    """An MoE layer's chunks for T tokens' routing (``ids`` (T, k)), dealt to the columns of ``cap`` slots each. Per
+    column c ``counts[c]`` chunks, the first ``shared[c]`` of them halves of pairs; its chunk k: its expert
+    ``experts[c, k]``, its pairs ``sizes[c, k]`` (0 past the counts) and their tokens ``rows[c, k]`` (CHUNK; past the
+    pairs: the first). ``pos`` (T, k) the row ((c cap + k) CHUNK + j) of each (token, slot). Every column has a chunk
+    (the streams end by its tokens): with fewer chunks than columns (k < COLS, tokens that choose the same experts) the
+    others take one row of the first chunk, its output never read. int32."""
 
-    experts: list[np.ndarray]
-    sizes: list[np.ndarray]
-    rows: list[np.ndarray]
+    experts: np.ndarray
+    counts: np.ndarray
+    shared: np.ndarray
+    sizes: np.ndarray
+    rows: np.ndarray
     pos: np.ndarray
 
     @classmethod
-    def of(cls, ids: np.ndarray, *, cap: int, E: int) -> "Plan":
-        """(``_native.moe_plan``: E experts)"""
+    def empty(cls, *, cap: int, T: int, K: int) -> "Plan":
+        """The arrays of a plan of up to T tokens' K experts, not set."""
+        return cls(*(np.empty(s, np.int32) for s in ((COLS, cap), COLS, COLS, (COLS, cap), (COLS, cap, CHUNK), (T, K))))
+
+    @classmethod
+    def of(cls, ids: np.ndarray, *, cap: int, E: int, out: "Plan | None" = None) -> "Plan":
+        """The plan of a routing of E experts (``_native.moe_plan``), in the arrays of ``out`` (``empty``: a layer's
+        after another's; fresh memory costs as much as the plan)."""
         ids = np.ascontiguousarray(ids, np.int32)
-        ex, counts, sizes = np.empty((COLS, cap), np.int32), np.empty(COLS, np.int32), np.empty((COLS, cap), np.int32)
-        rows, pos = np.empty((COLS, cap, CHUNK), np.int32), np.empty(ids.shape, np.int64)
-        _native.moe_plan(ids, E, CHUNK, ex, counts, sizes, rows, pos)
-        idle = counts == 0
-        ex[idle, 0], sizes[idle, 0], rows[idle, 0], counts[idle] = ex[0, 0], 1, rows[0, 0, 0], 1
-        return cls(*([a[c, :counts[c]] for c in range(COLS)] for a in (ex, sizes, rows)), pos)
+        p = cls.empty(cap=cap, T=ids.shape[0], K=ids.shape[1]) if out is None else out
+        assert p.experts.shape == (COLS, cap)
+        p = cls(p.experts, p.counts, p.shared, p.sizes, p.rows, p.pos[:ids.shape[0]])
+        _native.moe_plan(ids, E, p.chunks, p.pos)
+        return p
 
     @property
-    def counts(self) -> list[int]:
-        return [len(e) for e in self.experts]
-
+    def chunks(self) -> tuple[np.ndarray, ...]:
+        """The chunks' arrays (``_native``'s: artlite::MoeChunks)."""
+        return self.experts, self.counts, self.shared, self.sizes, self.rows

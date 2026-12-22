@@ -1,18 +1,15 @@
-"""The MoE prefill's host step (``artlite.moe``: ``plan``, ``ctl``; C++ in ``_native``, no NPU): the routing
-against the oracle, the plan's chunks, a control stream followed block by block as the shim runs it."""
-
-import itertools
+"""The MoE prefill's routing and its chunks (``artlite.moe.plan``; C++ in ``_native``, no NPU) against the oracle and by
+their definition."""
 
 import numpy as np
 import pytest
 
-from artlite import txn
+from artlite import _native
 from artlite.decode.route import centred_bias, column_experts
-from artlite.moe import ctl
 from artlite.moe import plan as MP
-from artlite.moe.expert_gemm import CHUNK, N_GROUPS
-from artlite.moe.gather import BLOCK_BDS as GATHER_BDS
-from artlite.moe.gather import CHAIN, ROW_BDS, CombineOperator, GatherNormOperator
+from artlite.moe.expert_gemm import N_GROUPS
+from artlite.moe.gather import GatherNormOperator
+from artlite.moe.plan import CHUNK
 from artlite.operators.design import COLS
 
 from ..np_ops import sigmoid
@@ -80,26 +77,39 @@ def test_route_bias(T: int) -> None:
 @pytest.mark.parametrize(("K", "E", "T"), [(8, 256, 24), (8, 256, 2048), (16, 160, 1), (16, 160, 24), (16, 160, 4096)])
 def test_plan(K: int, E: int, T: int) -> None:
     """A routing's chunks: every (token, slot) pair once, at its ``pos`` row of its expert's chunk; an expert's pairs in
-    token order, ceil(r / CHUNK) chunks; chunks dealt in turn (columns within one chunk of each other); padding rows the
-    chunk's first token. A column's chunks and gathered row groups within their fields of ``expert_gemm.N_PARAM``."""
+    token order, ceil(r / CHUNK) chunks; an even column's first ``shared`` chunks and the next column's of the same
+    experts, two whole chunks or a whole one and the expert's last, as many as there are; columns within one chunk of
+    each other; padding rows the chunk's first token. A column's chunks and gathered row groups within their fields of
+    ``expert_gemm.N_PARAM``. The same plan in the arrays of a larger one."""
     rng = np.random.default_rng(T)
     ids, _ = MP.route(rng.standard_normal((T, E)).astype(np.float32) + np.linspace(0, 3, E, dtype=np.float32), K)
     cap = -(-(E + -(-T * K // CHUNK)) // COLS)
     plan = MP.Plan.of(ids, cap=cap, E=E)
-    counts = plan.counts
-    assert cap < 1 << N_GROUPS and max(int((-(-z // CHAIN)).sum()) for z in plan.sizes) < 1 << 12
-    assert max(counts) - min(counts) <= 1 and sum(counts) == sum(-(-r // CHUNK) for r in np.bincount(ids.ravel()))
+    counts, pairs = plan.counts, np.bincount(ids.ravel(), minlength=E)
+    assert cap < 1 << N_GROUPS and GatherNormOperator.groups(plan).max() < 1 << 12
+    assert np.ptp(counts) <= 1 and counts.sum() == (-(-pairs // CHUNK)).sum()
+    assert plan.shared.sum() == (-(-pairs // CHUNK) // 2 * 2).sum() and (plan.shared <= counts).all()
+    assert (plan.shared[::2] == plan.shared[1::2]).all() and np.ptp(plan.shared) <= 1
     g, j = np.divmod(plan.pos, CHUNK)
     c, k = np.divmod(g, cap)
-    assert len(set(plan.pos.ravel().tolist())) == ids.size
-    for t in range(T):
-        for i in range(K):
-            assert plan.experts[c[t, i]][k[t, i]] == ids[t, i] and plan.rows[c[t, i]][k[t, i], j[t, i]] == t
-    for col in range(COLS):  # (padding rows: the chunk's first token; valid rows in token order)
-        for kk in range(counts[col]):
-            r = plan.rows[col][kk]
-            n = int(((c == col) & (k == kk)).sum())
-            assert (r[n:] == r[0]).all() and (np.diff(r[:n]) > 0).all()
+    assert np.unique(plan.pos).size == ids.size
+    assert (plan.experts[c, k] == ids).all() and (plan.rows[c, k, j] == np.arange(T)[:, None]).all()
+    filled = np.zeros((COLS, cap), np.int64)
+    np.add.at(filled, (c, k), 1)
+    assert (filled == plan.sizes).all()  # (0 past the counts)
+    for col, n in enumerate(counts):
+        assert (plan.sizes[col, :n] >= 1).all()
+        for kk in range(n):  # (padding rows: the chunk's first token; valid rows in token order)
+            r, size = plan.rows[col, kk], plan.sizes[col, kk]
+            assert (r[size:] == r[0]).all() and (np.diff(r[:size]) > 0).all()
+        if col % 2 == 0:
+            m = plan.shared[col]
+            assert (plan.experts[col, :m] == plan.experts[col + 1, :m]).all() and (plan.sizes[col, :m] == CHUNK).all()
+            assert (plan.rows[col, :m, -1] < plan.rows[col + 1, :m, 0]).all()
+    again = MP.Plan.of(ids, cap=cap, E=E, out=MP.Plan.empty(cap=cap, T=T + 7, K=K))
+    assert (again.pos == plan.pos).all() and (again.sizes == plan.sizes).all()
+    assert all((a[plan.sizes > 0] == b[plan.sizes > 0]).all() for a, b in ((again.experts, plan.experts),
+                                                                          (again.rows, plan.rows)))
 
 
 @pytest.mark.parametrize("T", [1, 9])
@@ -108,100 +118,20 @@ def test_plan_idle_columns(T: int) -> None:
     the first chunk, so that every column's streams have a chunk; the tokens' rows are the experts' own."""
     ids = np.tile(np.array([5, 9, 200, 3, 77, 14], np.int32), (T, 1))
     plan = MP.Plan.of(ids, cap=4, E=256)
-    assert plan.counts == [1] * COLS and [int(z[0]) for z in plan.sizes] == [T] * 6 + [1] * 2
-    assert [int(e[0]) for e in plan.experts] == [3, 5, 9, 14, 77, 200, 3, 3]
-    assert all((r == 0).all() for r in plan.rows[6:])
+    assert plan.counts.tolist() == [1] * COLS and plan.shared.tolist() == [0] * COLS
+    assert plan.sizes[:, 0].tolist() == [T] * 6 + [1] * 2 and not plan.sizes[:, 1:].any()
+    assert plan.experts[:, 0].tolist() == [3, 5, 9, 14, 77, 200, 3, 3]
+    assert (plan.rows[6:, 0] == 0).all()
     g, j = np.divmod(plan.pos, CHUNK)
     assert g[0].tolist() == [4 * c for c in (1, 2, 5, 0, 4, 3)]
     assert (g == g[0]).all() and (j == np.arange(T)[:, None]).all()
-    op = GatherNormOperator(E=2048, eps=1e-6, cap=4)
-    words = op.streams([4096 * r.astype(np.int64) for r in plan.rows], plan.sizes, cb=[1 << 32] * COLS,
-                       xp=[1 << 33] * COLS, out=[np.zeros(op.cb_words, np.uint32) for _ in range(COLS)])
-    assert all(w.size for w in words)
 
 
-def _walk(words: np.ndarray, base: int, bds: tuple[int, int]) -> list[tuple[int, int, dict]]:
-    """Follow a stream as the shim's TileControl runs it: block 0 (from word 0, its first stream header the fill's),
-    then the block each block's push of a block BD queues. Per block (its start, words, register writes)."""
-    blocks, regs = [], {}
-    start, length, first = 0, None, True
-    while start is not None:
-        i, writes, nxt = start, {}, None
-        end = start + length if length is not None else None
-        while (end is None and i < words.size) or (end is not None and i < end):
-            if first:
-                first = False
-            else:
-                assert words[i] & 0x1F == ctl.CID
-                i += 1
-            n, addr = ((int(words[i]) >> 20) & 3) + 1, int(words[i]) & 0xFFFFF
-            data = [int(x) for x in words[i + 1:i + 1 + n]]
-            for q, x in enumerate(data):
-                writes[addr + 4 * q] = x
-                regs[addr + 4 * q] = x
-            if addr == txn.QUEUE[txn.MM2S][1] and data[0] & 0xF in bds:  # (a block's push: the next block)
-                reg = txn.SHIM_BD0 + txn.BD_BYTES * (data[0] & 0xF)
-                a = regs[reg + 4] | (regs[reg + 8] & 0xFFFF) << 32
-                nxt = ((a - base) // 4, regs[reg])
-            i += 1 + n
-            if end is None and nxt is not None:  # (block 0 ends with its push)
-                end = i
-        blocks.append((start, i - start, writes))
-        start, length = nxt if nxt is not None else (None, None)
-    return blocks
-
-
-def test_assemble() -> None:
-    """A stream of two templates (block 1 one, then the other) with address slots and lock bits: block 0 fills a whole
-    object (b0_words) and queues block 1; every block's tail writes the next block's BD (alternating ``bds``, its
-    length and address the next block's, its lock bits) and pushes it; the slots' words hold bases + offsets; the
-    blocks cover the stream."""
-    base, bds = 0x8012_3450_0000, (5, 14)
-
-    def bd(i: int) -> int:
-        return txn.SHIM_BD0 + txn.BD_BYTES * i
-
-    t0 = ctl.template(ctl.ctl(bd(9), [64, 0, 0x4000_0000, 0]), [(3, 4, 0, 16)])  # (packets writing data BDs' words)
-    t1 = ctl.template(ctl.ctl(bd(10), [32, 0, 0, 0]) + ctl.ctl(bd(11), [8, 0, 0x4018_0000, 0]),
-                      [(3, 4, 1, -8), (9, 10, 0, 0)])
-    blocks = np.array([0, 1, 1, 0, 1], np.int32)
-    bases = np.array([[0xAB_0000_1000 * (i + 1), 0x12_3456_7000 + i] for i in range(blocks.size)], np.uint64)
-    acq = (np.array([2, 3, 2, 3, 2]), np.array([0, 4, 4, 0, 4]))
-    out = np.zeros(4096, np.uint32)
-    n = ctl.assemble(out, [t0, t1], blocks, bases, base=base, b0_words=40, bds=bds, acquire=acq)
-    walked = _walk(out[:n], base, bds)
-    assert walked[0][:2] == (0, 40) and len(walked) == blocks.size + 1
-    assert sum(w for _, w, _ in walked) == n and all(a + w == b for (a, w, _), (b, _, _) in itertools.pairwise(walked))
-    for i, (start, _, writes) in enumerate(walked[1:]):
-        body, slots = (t0, t1)[blocks[i]]
-        got = out[start:start + body.size]
-        for lo, hi, b, off in slots:
-            a = int(bases[i, b]) + int(off)
-            assert got[lo] == a & 0xFFFFFFFF and got[hi] == body[hi] | a >> 32
-        if i + 1 < blocks.size:  # (the tail: the next block's BD, its lock)
-            bd = bds[i % 2]
-            w7 = writes[txn.SHIM_BD0 + txn.BD_BYTES * bd + 28]
-            lk, v = int(acq[0][i + 1]), int(acq[1][i + 1])
-            assert w7 & 0x1FFF == (1 << 12 | ((-v) & 0x7F) << 5 | lk if v else 0)
-
-
-@pytest.mark.parametrize("K", [8, 16])
-def test_combine_stream(K: int) -> None:
-    """The combine's stream as the hardware runs it: the rows of Y that its blocks' chains push arrive token by token,
-    slot 0 .. K - 1 (the core weighs a token's i-th row with its i-th weight), each a whole row, within ``cb_words``."""
-    cb = CombineOperator(E=2048, T=256, ds_pitch=256, y_layout=(8, 2, 4, 32, 128), K=K)
-    slots = np.random.default_rng(K).permutation(1 << 16)[:32 * K].astype(np.int64)
-    rows = 0x8000_0000_0000 + 256 * slots.reshape(32, K)
-    base = 0x8001_2345_6000
-    regs: dict[int, int] = {}
-    got = []
-    for _, _, writes in _walk(cb.stream(rows, cb=base), base, GATHER_BDS):
-        regs |= writes
-        if txn.SHIM_BD0 + txn.BD_BYTES * ROW_BDS[0] + 4 not in writes:
-            continue  # (block 0: no rows)
-        for i, bd in enumerate(ROW_BDS):
-            w = [regs[txn.SHIM_BD0 + txn.BD_BYTES * bd + 4 * q] for q in range(8)]
-            assert w[0] == cb.row_n // 2 and bool(w[7] & txn.BD_USE_NEXT) == (i + 1 < CHAIN)
-            assert i + 1 == CHAIN or w[7] >> 27 & 15 == ROW_BDS[i + 1]
-            got.append(w[1] | (w[2] & 0xFFFF) << 32)
-    assert got == rows.ravel().tolist()
+def test_plan_refuses() -> None:
+    """More chunks than the columns' slots, an expert id past E, arrays of another shape."""
+    ids = np.arange(64, dtype=np.int32).reshape(4, 16)
+    assert MP.Plan.of(ids, cap=8, E=64).counts.tolist() == [8] * COLS
+    for bad, kw in ((ids, {"cap": 7, "E": 64}), (ids, {"cap": 8, "E": 63}),
+                    (ids, {"cap": 8, "E": 64, "out": MP.Plan.empty(cap=8, T=3, K=16)})):
+        with pytest.raises(_native.Error, match="moe_plan"):
+            MP.Plan.of(bad, **kw)

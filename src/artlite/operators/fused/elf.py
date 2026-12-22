@@ -117,6 +117,7 @@ class FusedElf:
         return BuildSpec(kind=BuildKind.FUSED, label=self.name,
                          source=translation_unit(sources.values()) if sources else None, mlir=mlir,
                          clang_flags=flags.pop() if flags else (), expand_load_pdis=self.expand_load_pdis,
+                         aiecc_flags=tuple(sorted({f for op in ops for f in op.AIECC_FLAGS})),
                          indirect_calls=tuple(sorted({c for op in ops for c in op.INDIRECT_CALLS})))
 
     def _arg(self, name: str) -> design.Arg:

@@ -15,6 +15,7 @@ from artlite.operators.design import COLS
 
 from ..common import sized, to_numpy
 from ..model_files import require
+from ..moe.plans import plan_of, random_plan
 from ..numerics import rel, rel_max, to_panels
 
 _state: dict[str, object] = {}
@@ -42,7 +43,8 @@ def _situ(g: np.ndarray, u: np.ndarray, lb: float) -> np.ndarray:
 @pytest.mark.parametrize(("quant", "L"), [("UD-Q4_K_XL", 0), ("UD-Q4_K_XL", 20), ("UD-Q4_K_M", 20)], ids=str)
 def test_expert_gemms(quant: str, L: int) -> None:
     """Inkling's expert GEMMs (``models.inkling2.moe.InkMoE``'s operators and items) in one program (per column a work
-    list of 192-token chunks of random experts, rows 64 .. 191 active or not): the units' gate / up (``Region.qt``
+    list of 192-token chunks of random experts, rows 64 .. 191 active or not, some of two columns' chunks pairs of one
+    expert that read its weights once): the units' gate / up (``Region.qt``
     inputs: passes of a tail group; units 0 and 1 one design into columns 0 and 512 of H01, UD-Q4_K_XL's layer 20 (Q8_0)
     in parts of 256 columns, UD-Q4_K_M's (Q5_K: 3 windows a group, the tail tile's header records moved) into an H01 of
     1040 columns), H = situ(gate, up) on the chunk's A panels (scaled by the expert's gate / up scale, as the gathered
@@ -62,12 +64,10 @@ def test_expert_gemms(quant: str, L: int) -> None:
     lib = Library(f"t_ink_eg{L}", list(ops.values())).compile().load()
     idx = {n: i for i, n in enumerate(ops)}
     dev = lib.device
-    rng = np.random.default_rng(5)
-    ns = rng.integers(1, cap + 1, size=COLS)
-    ns[0] = cap
-    ex = [list(rng.integers(0, cfg.n_experts, size=int(n))) for n in ns]
-    act = [rng.random(int(n)) < 0.5 for n in ns]
-    act[1][:] = False
+    few = random_plan(np.random.default_rng(5), cap=cap, E=cfg.n_experts)
+    few.sizes[1] = np.minimum(few.sizes[1], M)
+    ns, ex = few.counts, few.experts
+    plan = plan_of([e[:n] for e, n in zip(ex, ns)], [s[:n] for s, n in zip(few.sizes, ns)], cap=moe.cap, shared=few.shared)
     gsc = moe.tab[L][2].astype(np.float64)  # (the experts' gate / up scales: ones without NVFP4)
     Wd = artlite.empty((img.nbytes // 2,), dtype=bfloat16, device=dev)
     Wd._raw.map()[:] = W
@@ -88,12 +88,9 @@ def test_expert_gemms(quant: str, L: int) -> None:
     for _, name, slab, col0, a_in, out in moe.gemm_items[L]:
         op = ops[name]
         cb = artlite.from_numpy(np.zeros(COLS * op.cb_words * 2, bfloat16), dev)
-        cbv = cb._raw.map().view(np.uint32)
-        op.streams([np.asarray(e) for e in ex], act, cb=[device_address(cb, 4 * c * op.cb_words, lib._ctx) for c in range(COLS)],
-                   slab=device_address(Wd, slab, lib._ctx), slab_stride=uo[1], expert_stride=uo[3], col0=col0,
-                   c_address=[device_address(buf[out], 2 * c * moe.cap * op.c_slot, lib._ctx) for c in range(COLS)],
-                   a_address=[device_address(buf[a_in], 2 * c * moe.cap * op.a_slot, lib._ctx) for c in range(COLS)],
-                   out=[cbv[c * op.cb_words:(c + 1) * op.cb_words] for c in range(COLS)])
+        op.streams(plan, slab=device_address(Wd, slab, lib._ctx), half_bytes=uo[1], stride=uo[3], col0=col0,
+                   a=device_address(buf[a_in], 0, lib._ctx), c=device_address(buf[out], 0, lib._ctx),
+                   out=cb._raw.map().view(np.uint32).reshape(COLS, -1), at=device_address(cb, 0, lib._ctx))
         cb._raw.sync_to_device()
         cbs.append(cb)
         items.append((idx[name], [device_address(b, 0, lib._ctx) for b in (cb, buf[a_in], buf[out])]))
@@ -109,7 +106,7 @@ def test_expert_gemms(quant: str, L: int) -> None:
     for c in range(COLS):
         for k in range(int(ns[c])):
             e = int(ex[c][k])
-            rows = CHUNK if act[c][k] or k == ns[c] - 1 else M
+            rows = CHUNK if few.sizes[c, k] > M or k == ns[c] - 1 else M
             gu = np.asarray(g.rows(b + "ffn_gate_up_exps.weight", np.arange(2 * F * e, 2 * F * (e + 1))), np.float64)
             dn = np.asarray(g.rows(b + "ffn_down_exps.weight", np.arange(H * e, H * (e + 1))), np.float64)
             aq = bfp16.from_panels(pan[c, k], CHUNK, H).astype(np.float64)[:rows]
@@ -120,7 +117,7 @@ def test_expert_gemms(quant: str, L: int) -> None:
                 errs[name].append(rel_max(got, _situ(hg[:, lo:hi], hu[:, lo:hi], lb)))
                 y = yv["Y" + name[1:]][c, k, :rows].astype(np.float64)
                 errs["Y" + name[1:]].append(rel_max(y, got @ dn[:, lo:hi].T))
-    print(f"chunks {ns.tolist()}; " + ", ".join(f"{n} err max {max(v):.2e}" for n, v in errs.items()))
+    print(f"chunks {ns.tolist()}, {few.shared.tolist()} of pairs; " + ", ".join(f"{n} err max {max(v):.2e}" for n, v in errs.items()))
     # (Q8_0's weights lose more in bfp16 blocks than NVFP4's: H up to 3.8e-2 with the epilogue's bf16 situ, whose own
     # rms error is 0.8%; the downs up to 1.8e-2)
     assert max(errs["H01"] + errs["H2"]) < 4e-2 and max(errs["Y01"] + errs["Y2"]) < 2e-2

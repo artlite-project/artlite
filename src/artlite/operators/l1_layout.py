@@ -12,13 +12,19 @@ worker ``Buffer`` gets an ``address`` attribute. aiecc places everything else
 (stack, other buffers) in the gaps. The resulting addresses are in
 ``design.mlir.prj/checked_bank_placement.mlir`` of the RTC cache directory (kept with ``ARTLITE_PROFILE``, which
 makes aiecc keep its intermediates).
+
+The same pass gives the memtiles' pools other forms: one buffer for a deep pool (``walk_pools``), an object kept for many
+passes as a ring of pieces (``ring_pools``).
 """
 
+import contextlib
 import math
+import re
 from collections.abc import Callable
 
 from aie import ir
 from aie.dialects import aie
+from aie.dialects._aie_enum_gen import ObjectFifoRole
 from aie.passmanager import PassManager
 
 from ..txn import HardwareLimitError
@@ -97,6 +103,108 @@ def walk_pools(module: ir.Module, fifos: set[str]) -> int:
                 op.attributes["contiguous"] = ir.UnitAttr.get()
                 walked += 1
     return walked
+
+
+def ring_pools(module: ir.Module, fifos: set[str], pieces: int) -> int:
+    """Make the memtile pools of the FIFOs ``fifos`` (their names) of ``module`` rings: the pool's one object, split
+    between consumers that each read their part ``repeat_count`` times, in ``pieces`` pieces a part (its outermost walk
+    dimension divided; the stream that fills it: piece 0 of every part, then piece 1 of every part, ..). A piece has
+    locks of its own: the fill waits for that piece's last read alone, and the reads for that piece's fill. So the next
+    object comes in behind the last pass over this one, and its first pass follows the fill, in memory that holds no
+    second object. The drains are DMA programs of this function (a BD per piece, looping: MLIR-AIE repeats an object's
+    segments one by one, not in turn), their channels MLIR-AIE's choice. Returns the number of rings."""
+    rings = 0
+    with module.context, ir.Location.unknown():
+        PassManager.parse("builtin.module(aie-place-tiles,aie.device(aie-objectfifo-split))").run(module.operation)
+        ops = list(device_op(module).regions[0].blocks[0].operations)
+        pools = [op for op in ops if isinstance(op, aie.ObjectFifoPoolOp) and "fifoName" in op.attributes
+                 and op.tile.owner.opview.is_mem_tile() and _str(op, "fifoName") in fifos]
+        ends: dict[str, list[ir.Operation]] = {}  # (a pool's DMA ends)
+        for op in ops:
+            if isinstance(op, aie.ObjectFifoDmaEndpointOp):
+                ends.setdefault(ir.FlatSymbolRefAttr(op.attributes["pool"]).value, []).append(op)
+        for pool in pools:
+            name, ip = _str(pool, "sym_name"), ir.InsertionPoint(pool)
+            assert ir.IntegerAttr(pool.attributes["depth"]).value == 1, f"{name}: a ring of one object"
+            repeat = ir.IntegerAttr(pool.attributes["repeatCount"]).value if "repeatCount" in pool.attributes else 1
+            (fill,), drains = ([op for op in ends[name] if ir.IntegerAttr(op.attributes["role"]).value == role]
+                               for role in (ObjectFifoRole.Fill, ObjectFifoRole.Drain))
+            old = list(pool.regions[0].blocks[0].operations)
+            sizes = [ir.IntegerAttr(s.attributes["size"]).value for s in old]
+            walks = _walks(fill)
+            assert len(old) == len(drains) == len(walks) and all(z % pieces == 0 for z in sizes) and \
+                all(w[0][0] % pieces == 0 for w in walks), f"{name}: parts of {pieces} equal pieces"
+            parts = [_str(s, "sym_name") for s in old]
+            for s in old:
+                s.erase()
+            elems = ir.TypeAttr(pool.attributes["elemType"]).value
+            buf = aie.BufferOp(elems, pool.tile, sym_name=f"{name}__ring", ip=ip)
+            pool.attributes["buffers"] = ir.ArrayAttr.get([ir.FlatSymbolRefAttr.get(f"{name}__ring")])
+            cells, at = {}, 0  # (part, piece) -> offset, its locks
+            for q in range(pieces):
+                for r, z in enumerate(sizes):
+                    locks = [aie.LockOp(pool.tile, init=v, sym_name=f"{name}__{side}_{r}_{q}", ip=ip)
+                             for side, v in (("free", repeat), ("full", 0))]
+                    aie.ObjectFifoSegmentOp(f"{parts[r]}_{q}", at, z // pieces, produceLock=f"{name}__free_{r}_{q}",
+                                            consumeLock=f"{name}__full_{r}_{q}", manualDrain=True,
+                                            ip=ir.InsertionPoint(pool.regions[0].blocks[0]))
+                    cells[r, q] = at, *locks
+                    at += z // pieces
+            fill.attributes["segments"] = ir.ArrayAttr.get([ir.FlatSymbolRefAttr.get(f"{p}_{q}") for q in range(pieces)
+                                                            for p in parts])
+            fill.attributes["dimensions"] = _walks_attr([[(w[0][0] // pieces, w[0][1]), *w[1:]] for _ in range(pieces)
+                                                         for w in walks])
+            chains = []
+            for end in drains:
+                (part,) = [ir.FlatSymbolRefAttr(a).value for a in ir.ArrayAttr(end.attributes["segments"])] \
+                    if "segments" in end.attributes else parts  # (one consumer: the whole object)
+                assert "dimensions" not in end.attributes, f"{name}: parts read as they lie"
+                chains.append((_str(end, "sym_name"), parts.index(part)))
+                end.erase()
+                aie.RouteEndpointOp(chains[-1][0], pool.tile, aie.WireBundle.DMA, ip=ip)
+
+            with ir.InsertionPoint.at_block_terminator(device_op(module).regions[0].blocks[0]):
+                _drain_program(pool.tile, buf, chains, [[(*cells[r, q], sizes[r] // pieces) for q in range(pieces)]
+                                                        for _, r in chains])
+            rings += 1
+    return rings
+
+
+def _drain_program(tile: ir.Value, buffer: aie.BufferOp, channels: list[tuple[str, int]],
+                   cells: list[list[tuple[int, aie.LockOp, aie.LockOp, int]]]) -> None:
+    """A memtile's MM2S programs: per channel (its route endpoint's name first) its cells (offset, free lock, full lock,
+    elements) in turn, forever: a BD each, one unit of ``full`` taken and one of ``free`` given back."""
+
+    @aie.memtile_dma(tile)
+    def program(block: object) -> None:
+        n = len(cells[0]) + 1  # (blocks per channel: its start, its BDs)
+        for i, ((channel, _), bds) in enumerate(zip(channels, cells)):
+            with block[i * n] if i else contextlib.nullcontext():
+                aie.dma_start(aie.DMAChannelDir.MM2S, channel, dest=block[i * n + 1], chain=block[(i + 1) * n])
+            for q, (offset, free, full, size) in enumerate(bds):
+                with block[i * n + 1 + q]:
+                    aie.use_lock(full, aie.LockAction.AcquireGreaterEqual)
+                    aie.dma_bd(buffer, offset=offset, transfer_len=size)
+                    aie.use_lock(free, aie.LockAction.Release)
+                    aie.next_bd(block[i * n + 1 + (q + 1) % len(bds)])
+        with block[len(channels) * n]:
+            aie.EndOp()
+
+
+def _str(op: ir.Operation, attribute: str) -> str:
+    return ir.StringAttr(op.attributes[attribute]).value
+
+
+def _walks(end: ir.Operation) -> list[list[tuple[int, int]]]:
+    """The walks of a DMA endpoint, one per segment: (size, stride) pairs, outermost first."""
+    text = str(end.attributes["dimensions"])
+    walks = re.findall(r"\[([^\]]*)\]", text[text.index("[") + 1:text.rindex("]")])
+    return [[(int(a), int(b)) for a, b in re.findall(r"size = (\d+), stride = (\d+)", w)] for w in walks]
+
+
+def _walks_attr(walks: list[list[tuple[int, int]]]) -> ir.Attribute:
+    return ir.Attribute.parse("#aie<bd_dim_layout_array_array[" + ", ".join(
+        "[" + ", ".join(f"<size = {a}, stride = {b}>" for a, b in w) + "]" for w in walks) + "]>")
 
 
 def _tile(op: ir.Operation) -> tuple[int, int]:

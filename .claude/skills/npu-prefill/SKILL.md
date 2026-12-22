@@ -239,12 +239,20 @@ movement, **aie-kernel-perf-optimization**.
   projections at 4096 tokens: 4.74 ms per layer as sub-chunk items, 4.11 as one chunk-major item, 2.45 with `w_res`;
   Qwen4's 4096-token chunk 2.78 -> 2.66 s. A small-N GEMM (a router, a shared expert) per sub-chunk re-streams all its
   weights each time and runs far below its port (the router: 75 MB a layer at 4096 tokens).
-- An MoE layer's limits (Qwen3.6-35B-A3B, `moe.prefill`; a 4096-token chunk takes ~2.1 s, with the expert GEMMs at ~31%
-  and ~48 GB/s), for a design built from scratch:
-  - A work item of a fixed 192 pairs streams its expert's weights once, so hot experts stream their weights again:
-    1.45x the experts hit at 4096 tokens and 2.06x at 8192 (items of 384 pairs: 1.15x / 1.42x). Sizing the items to the
-    expert's pairs (more tokens per weight pass) would fix this, but GemmQd's L1 (A, D, C and the SiLU scratch at 64
-    tokens per MAC row) cannot hold them.
+- An MoE layer's limits (`moe.prefill`; Qwen3.6-35B-A3B's 4096-token chunk takes ~1.8 s, the expert GEMMs the largest
+  part), for a design built from scratch:
+  - A work item of a fixed 192 pairs streams its expert's weights once, so hot experts stream their weights again
+    (Qwen3.6-35B-A3B: 1.45x the experts hit at 4096 tokens). Items of an expert's size (more tokens per weight pass) do
+    not fit GemmQd's L1 (A, D, C and the SiLU scratch at 64 tokens per MAC row); two columns that run two items of one
+    expert at the same time read its weights once instead (`moe.plan`'s pairs: 31% of MiniCPM5's items at 1024 tokens,
+    75% at 4096).
+  - What the expert GEMMs wait for is each item's inputs, not the weights: every column loads its next item's rows at
+    once, while its MAC cores stand. MiniCPM5's gate / up at 4096 tokens, ms a layer: 13.2; 12.5 with the memtile's
+    strips as a ring; 12.1 with an item's inputs pushed one item early; 10.9 with the pairs of columns started a quarter
+    of an item apart (aie-kernel-perf-optimization `reference/data-movement.md`). The weights' bytes over the port's
+    speed had promised more than halving them gave: measure a GEMM with its streams emptied before planning by bytes.
+  - The host's step between a chunk's pieces (the routing, the work lists, the control streams) is C++ on one thread
+    (`csrc/artlite/moe_host.cpp`): what of it runs before the NPU can go on is dead time in every layer.
   - The down projection's outputs (bf16, 4 KB per pair) are ~40% of its bytes and ~80% of the combine's. Rows of bfp16
     blocks would halve them, if each C object's per-token run is made of whole blocks that the DMA can move (multiples
     of 32 values; Q6_K's 11-row tiles in pairs give runs of 88). The combine itself is not bound by them: reading each

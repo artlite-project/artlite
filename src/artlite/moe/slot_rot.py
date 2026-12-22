@@ -38,14 +38,15 @@ from aie.iron import (
 from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
-from .. import txn
+from .. import _native, txn
 from ..operators import templating
 from ..operators.base import ArgSpec, ArtcOperator
 from ..operators.design import COLS, range32
 from ..operators.kernel_source import kernel_prefix
 from ..prefill.rotate import GROUP, OBJ, row_floats
 from . import ctl
-from .expert_gemm import CHUNK, N_ITEMS, N_PARAM
+from .expert_gemm import N_ITEMS, N_PARAM
+from .plan import CHUNK, Plan
 
 TOK = row_floats(False)  # tokens of an item (4 token groups: the rotation kernel's full width)
 GROUPS = 4  # rotation groups of h (K 512), a core each
@@ -108,12 +109,12 @@ void {p}_ro(const int32_t *__restrict x, int32_t *__restrict ro)
         """Items of chunks of ``sizes`` valid rows."""
         return -(-np.asarray(sizes, np.int64) // TOK)
 
-    def items(self, sizes: list[np.ndarray]) -> list[int]:
-        """Per column the items of its chunks (sizes[c]: their valid rows): ``N_PARAM`` c's field from bit ``N_ITEMS``."""
-        return [int(self.items_of(s).sum()) for s in sizes]
+    def items(self, plan: Plan) -> np.ndarray:
+        """(COLS,) the items of each column's chunks (``N_PARAM``'s field from bit ``N_ITEMS``)."""
+        return self.items_of(plan.sizes).sum(1)
 
     @functools.cached_property
-    def _templates(self) -> list[ctl.Template]:
+    def _blocks(self) -> _native.CtlBlocks:
         """Per (items - 1, drain set, the last chunk's) a chunk's block (base 0: its slot's address): its drain's BD whole
         and push, then its fill's (the channel's packets), each repeated per item: [core][token group][16 panels]."""
         q = self.item // GROUPS // (TOK // 8) // 2  # (bf16 units of a core's part of a token group: 16 panels)
@@ -130,27 +131,23 @@ void {p}_ro(const int32_t *__restrict x, int32_t *__restrict ro)
                     words += ctl.bd_packets(FILL_BD, ctl.bd_words(0, tap, packet=ctl.XID))
                     words += ctl.push(txn.MM2S, 1, FILL_BD, repeat=items)
                     out.append(ctl.template(words, slots))
-        return out
+        return ctl.blocks(out, b0_words=self.b0_words, bds=BLOCK_BDS)
 
-    def streams(self, sizes: list[np.ndarray], *, cb: list[int], h: list[int], out: list[np.ndarray]) -> list[np.ndarray]:
-        """Per column the control stream (uint32 words at device address cb[c], into out[c]) of its chunks: sizes[c]
-        their valid rows, its H slots from device address h[c]: per chunk its items' drain and fill."""
+    def streams(self, plan: Plan, *, h: int, out: np.ndarray, at: int) -> list[tuple[int, int]]:
+        """The control streams of ``plan``'s chunks (their valid rows), column c's into out[c] (uint32, (COLS,
+        ``cb_words``): the first argument, at device address ``at``): per chunk its items' drain and fill in slot c cap +
+        k of H at ``h``. Returns the byte ranges of the argument it wrote (offset, bytes)."""
         res = []
-        for c in range(len(sizes)):
-            n = len(sizes[c])
-            assert 1 <= n <= self.cap
+        for c, n in enumerate(plan.counts.tolist()):
             k = np.arange(n)
-            items = self.items_of(sizes[c])
-            assert (items >= 1).all()
-            bases = (h[c] + 2 * self.slot * k)[:, None]
+            items = self.items_of(plan.sizes[c, :n])
+            assert n >= 1 and (items >= 1).all()
             blocks = (4 * (items - 1) + 2 * (k % 2) + (k == n - 1)).astype(np.int32)
-            locks = np.array(LOCKS, np.int64)[k % 2]
+            bases = (h + 2 * self.slot * (c * self.cap + k)).astype(np.uint64)[:, None]
             # (chunk k - 2's drain released its set's lock once per item; chunks 0, 1 the initial 1)
-            val = np.where(k >= 2, np.roll(items, 2), 1)
-            w = ctl.assemble(out[c], self._templates, blocks, bases, base=cb[c], b0_words=self.b0_words, bds=BLOCK_BDS,
-                             acquire=(locks, val))
-            assert w <= self.cb_words, (w, self.cb_words)
-            res.append(out[c][:w])
+            locks = ctl.acquire(np.array(LOCKS)[k % 2], np.where(k >= 2, np.roll(items, 2), 1))
+            offset = 4 * c * self.cb_words
+            res.append((offset, 4 * _native.ctl_stream(self._blocks, out[c], at + offset, blocks, bases, locks)))
         return res
 
     def get_arg_spec(self) -> list[ArgSpec]:

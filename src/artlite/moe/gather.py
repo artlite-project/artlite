@@ -5,12 +5,13 @@ straight into the column's core, one 4 KB row an object).
 - ``GatherNormOperator`` (the experts' inputs, XP): column c's chunks' rows of the residual x (bf16, its tokens per
   ``plan.Plan``) as RMSNorm(x) w panels, chunk k into the column's slot k: the post-attention norm's arithmetic
   (``prefill.norm``: bf16 x, 1 / rms as bf16 hi + lo) on each gathered token group of 8, so the panels match the
-  norm's own panels (those of the router and the shared expert) for the same token. Only a chunk's groups of valid rows (the last one padded
-  with the chunk's first token) are gathered and drained: the rest of its slot keeps finite panels of earlier layers,
-  whose outputs are never read. ``scales`` (Inkling's NVFP4 experts): each row group's panels times its chunk's
+  norm's own panels (those of the router and the shared expert) for the same token. Only a chunk's groups of valid rows
+  (the last one padded with the chunk's first token) are gathered and drained: the rest of its slot keeps finite panels
+  of earlier layers, whose outputs are never read. ``scales`` (Inkling's NVFP4 experts): each row group's panels times its chunk's
   expert's gate / up scale (``group_scales``: per column a table after the norm weight in the weight object, which the
-  core holds; 1 / rms times the scale before its hi + lo split). Chunk k's first block pushes its drain (BD set k % 2, released lock ``LOCKS`` k % 2;
-  its block waits for chunk k - 2's drain by that lock), the last one with a token the sequence waits for.
+  core holds; 1 / rms times the scale before its hi + lo split). Chunk k's first block pushes its drain (BD set k % 2,
+  released lock ``LOCKS`` k % 2; its block waits for chunk k - 2's drain by that lock), the last one with a token the
+  sequence waits for.
 - ``CombineOperator`` (the experts' outputs): per token t of the chunk (column c: tokens c T / COLS ..) the delta w_s
   ds_t + sum_i w_i y_(pos[t, i]) as bf16 (the routed experts' rows of Y, gathered, and the shared expert's down ds; the
   weights fp32, as bf16 hi + lo products into an fp32 sum, rounded once), for the residual norm that adds it. A row of Y
@@ -23,8 +24,8 @@ straight into the column's core, one 4 KB row an object).
   for up to 8 experts, 128 for up to 16, dedicated cache lines past the GEMM's outputs, which the host writes per
   layer): a column's input is one strided transfer.
 
-Both read their per-layer lists from the host (``plan``): the gather norm the column's row groups (bits 8 .. of the
-scratchpad parameter ``expert_gemm.N_PARAM`` c), the combine the weights.
+Both read their per-layer lists from the host (``plan``): the gather norm the column's row groups (``groups``: bits 8 ..
+of the scratchpad parameter ``expert_gemm.N_PARAM`` c), the combine the weights.
 """
 
 import functools
@@ -52,14 +53,15 @@ from aie.iron.controlflow import range_
 from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
-from .. import txn
+from .. import _native, txn
 from ..operators import templating
 from ..operators.base import ArgSpec, ArtcOperator
 from ..operators.chain import ChainPart, chained_fill
 from ..operators.design import COLS, ceildiv_i32, range32, stream_walk, times_i32
 from ..operators.kernel_source import kernel_prefix
 from . import ctl
-from .expert_gemm import CHUNK, N_GROUPS, N_PARAM
+from .expert_gemm import N_GROUPS, N_PARAM
+from .plan import CHUNK, Plan
 
 CHAIN = 8  # rows per block (a token group)
 ROW_BDS = (6, 7, 9, 10, 11, 12, 13, 15)  # a chain's row BDs (the sequences' own: 0 .. 2)
@@ -130,9 +132,8 @@ class _Gathered(ArtcOperator):
             first += ctl.bd_packets(ROW_BDS[j], self.row_bd_words(j))
         first += ctl.push(txn.MM2S, 1, ROW_BDS[0])
         later: list[int] = []
-        pk = txn.bd_packet_bits(ctl.XID)
         for j in range(CHAIN):
-            later += [ctl._HDR, ctl._ctl_header(txn.SHIM_BD0 + txn.BD_BYTES * ROW_BDS[j] + 4, 2), 0, pk]
+            later += ctl.ctl(txn.SHIM_BD0 + txn.BD_BYTES * ROW_BDS[j] + 4, [0, txn.bd_packet_bits(ctl.XID)])
         later += ctl.push(txn.MM2S, 1, ROW_BDS[0])
         return [ctl.template(first, slots), ctl.template(later, [(4 * j + 2, 4 * j + 3, j, 0) for j in range(CHAIN)])]
 
@@ -145,19 +146,9 @@ class _Gathered(ArtcOperator):
         chain (the last: none)."""
         return ctl.bd_words(0, self.row_tap(), packet=ctl.XID, next_bd=ROW_BDS[j + 1] if j + 1 < CHAIN else None)
 
-    def stream(self, rows: np.ndarray, *, cb: int, out: np.ndarray | None = None) -> np.ndarray:
-        """The control stream (uint32 words, at device address ``cb``; into ``out``, else a new array) gathering the
-        rows at device addresses ``rows`` (in order, a multiple of CHAIN): block 1 writes the chain's row BDs whole,
-        block k + 1 their address words for rows CHAIN k .. and pushes the chain (``ctl.assemble``)."""
-        rows = np.asarray(rows, np.int64).reshape(-1, CHAIN)
-        blocks = np.ones(rows.shape[0], np.int32)
-        blocks[0] = 0
-        out = np.empty(self.cb_words, np.uint32) if out is None else out
-        return out[:ctl.assemble(out, self._templates, blocks, rows, base=cb, b0_words=self.b0_words, bds=BLOCK_BDS)]
-
     @staticmethod
     def stream_words(rows: int) -> int:
-        """Words of a stream of ``rows`` rows at most (``stream``)."""
+        """Words of the blocks of ``rows`` rows at most."""
         blocks = -(-rows // CHAIN)
         return 2 * CHAIN * 6 + blocks * (CHAIN * 4 + 3 + ctl.NEXT_WORDS)
 
@@ -178,12 +169,17 @@ class GatherNormOperator(_Gathered):
         self.n_groups = cap * CHUNK // CHAIN if scales else 0
         super().__init__(E=E, eps=eps)
 
-    def group_scales(self, sizes: list[np.ndarray], scales: list[np.ndarray]) -> np.ndarray:
-        """(``scales``) The GS argument (COLS, n_groups) fp32: per column its chunks' row groups (ceil(size / CHAIN)
-        each) times the chunk's scale (sizes[c], scales[c]: per chunk of column c)."""
+    @staticmethod
+    def groups(plan: Plan) -> np.ndarray:
+        """(COLS,) the row groups of each column's chunks (``expert_gemm.N_PARAM``'s field from bit ``N_GROUPS``)."""
+        return (-(-plan.sizes // CHAIN)).sum(1)
+
+    def group_scales(self, plan: Plan, scales: np.ndarray) -> np.ndarray:
+        """(``scales``) The GS argument (COLS, n_groups) fp32: per column its chunks' row groups times the scale of the
+        chunk's expert (scales (E,))."""
         out = np.zeros((COLS, self.n_groups), np.float32)
-        for c in range(COLS):
-            g = np.repeat(np.asarray(scales[c], np.float32), -(-np.asarray(sizes[c], np.int64) // CHAIN))
+        for c, n in enumerate(plan.counts):
+            g = np.repeat(np.asarray(scales, np.float32)[plan.experts[c, :n]], -(-plan.sizes[c, :n] // CHAIN))
             out[c, :g.size] = g
         return out
 
@@ -202,11 +198,12 @@ class GatherNormOperator(_Gathered):
         return -(-(self.b0_words + self.stream_words(self.cap * CHUNK) + self.cap * DRAIN_WORDS) // 16) * 16
 
     @functools.cached_property
-    def _drain_templates(self) -> dict[tuple[bool, int, bool], ctl.Template]:
-        """(first block of the stream, drain set, the last chunk's) -> a chunk's first block (bases: its 8 rows, its
-        slot's address, its drain's words): the drain BD whole and its push, the rows' BDs (the stream's first block:
-        whole) and the chain's push."""
-        out = {}
+    def _blocks(self) -> _native.CtlBlocks:
+        """The streams' blocks (``_native.moe_gather_streams``): a chunk's later ones (``_templates``), then its first
+        ones, by (the stream's first block, drain set, the last chunk's), whose bases are its 8 rows, its slot's address
+        and its drain's words: the drain BD whole and its push, the rows' BDs (the stream's first block: whole) and the
+        chain's push."""
+        out = [self._templates[1]]
         for first in (False, True):
             for parity in (0, 1):
                 for last in (False, True):
@@ -221,41 +218,16 @@ class GatherNormOperator(_Gathered):
                     off = len(words)
                     words += base_t.tolist()
                     slots += [(lo + off, hi + off, b, o) for lo, hi, b, o in base_s.tolist()]
-                    out[first, parity, last] = ctl.template(words, slots)
-        return out
+                    out.append(ctl.template(words, slots))
+        return ctl.blocks(out, b0_words=self.b0_words, bds=BLOCK_BDS)
 
-    def streams(self, rows: list[np.ndarray], sizes: list[np.ndarray], *, cb: list[int], xp: list[int],
-                out: list[np.ndarray]) -> list[np.ndarray]:
-        """The columns' control streams (uint32 words; their blocks computed together): per column its chunks' rows
-        (n, CHUNK) (the device addresses of their rows; padding: the chunk's first), their valid rows ``sizes`` (n),
-        the stream's device address ``cb``, the column's XP slots from device address ``xp`` and its output array: per
-        chunk its groups of valid rows (``ctl.assemble``; its first block also pushes its drain); returns each column's
-        words."""
-        n = np.array([len(s) for s in sizes])
-        assert ((1 <= n) & (n <= self.cap)).all()
-        g = -(-np.concatenate(sizes).astype(np.int64) // CHAIN)  # (groups per chunk)
-        assert (g >= 1).all()
-        col = np.repeat(np.arange(len(n)), n)  # (per chunk: its column, its index there)
-        kk = np.arange(g.size) - np.repeat(np.cumsum(n) - n, n)
-        k = np.repeat(np.arange(g.size), g)  # (per block its chunk, its group in the chunk)
-        first = np.cumsum(g) - g
-        j = np.arange(k.size) - first[k]
-        bases = np.empty((k.size, CHAIN + 2), np.int64)
-        bases[:, :CHAIN] = np.concatenate([np.asarray(r, np.int64) for r in rows]).reshape(g.size, -1, CHAIN)[k, j]
-        bases[:, CHAIN] = (np.asarray(xp, np.int64)[col] + 2 * self.slot * kk)[k]
-        bases[:, CHAIN + 1] = g[k] * self.group // 2  # (the drain's words)
-        ts = [self._templates[1], *self._drain_templates.values()]  # (the drain templates by (first, parity, last))
-        blocks = np.zeros(k.size, np.int32)
-        blocks[first] = 1 + 4 * (kk == 0) + 2 * (kk % 2) + (kk == n[col] - 1)
-        lk, start = np.zeros(k.size, np.int64), np.zeros(k.size, np.int64)
-        lk[first], start[first] = np.array(LOCKS)[kk % 2], 1
-        ends = np.cumsum(np.bincount(col[k], minlength=len(n)))
-        res = []
-        for c, (a, b) in enumerate(zip([0, *ends[:-1]], ends)):
-            w = ctl.assemble(out[c], ts, blocks[a:b], bases[a:b], base=cb[c], b0_words=self.b0_words, bds=BLOCK_BDS,
-                             acquire=(lk[a:b], start[a:b]))
-            res.append(out[c][:w])
-        return res
+    def streams(self, plan: Plan, *, x: int, pitch: int, xp: int, out: np.ndarray, at: int) -> list[tuple[int, int]]:
+        """The control streams of ``plan``'s chunks, column c's into out[c] (uint32, (COLS, ``cb_words``): the first
+        argument, at device address ``at``): token t's row at device address x + t pitch, column c's chunk k into slot c
+        cap + k of XP at ``xp``. Returns the byte ranges of the argument it wrote (offset, bytes)."""
+        words = _native.moe_gather_streams(self._blocks, plan.chunks, x=x, pitch=pitch, xp=xp, slot=2 * self.slot,
+                                           group=self.group // 2, locks=LOCKS, out=out, at=at)
+        return [(4 * c * self.cb_words, 4 * n) for c, n in enumerate(words)]
 
     def get_arg_spec(self) -> list[ArgSpec]:
         gs = [ArgSpec("in", (2 * COLS * self.n_groups,), bfloat16)] if self.scales else []
@@ -402,14 +374,22 @@ class CombineOperator(_Gathered):
             out.append(ctl.template(words, slots))
         return out
 
-    def stream(self, rows: np.ndarray, *, cb: int, out: np.ndarray | None = None) -> np.ndarray:
-        """(``y2``: rows (tokens, 2 K): per token its K rows of the first Y, then its K of the second)"""
-        if self.y2 is None:
-            return super().stream(rows, cb=cb, out=out)
-        rows = np.asarray(rows, np.int64).reshape(-1, CHAIN)
-        blocks = (np.arange(rows.shape[0]) % 2).astype(np.int32)
-        out = np.empty(self.cb_words, np.uint32) if out is None else out
-        return out[:ctl.assemble(out, self._templates, blocks, rows, base=cb, b0_words=self.b0_words, bds=BLOCK_BDS)]
+    @functools.cached_property
+    def _blocks(self) -> _native.CtlBlocks:
+        return ctl.blocks(self._templates, b0_words=self.b0_words, bds=BLOCK_BDS)
+
+    def streams(self, pos: np.ndarray, *, y: tuple[int, ...], out: np.ndarray, at: int) -> list[tuple[int, int]]:
+        """The control streams that gather the rows ``pos`` (``plan.Plan.pos``: (n, K), n <= T tokens; the others read
+        the first token's first row, weighted zero) of Y (``y``: its device address; ``y2``: both), column c's into
+        out[c] (uint32, (COLS, ``cb_words``): the first argument, at device address ``at``). Returns the byte ranges of
+        the argument it wrote (offset, bytes)."""
+        layouts = (self.y_layout,) if self.y2 is None else (self.y_layout, self.y2)
+        assert len(y) == len(layouts)
+        ys = []  # (per Y its address, a chunk slot's and a row's bytes, its first block and its later ones)
+        for i, (address, (passes, vp, _, _, row)) in enumerate(zip(y, layouts)):
+            ys.append((address, 2 * passes * vp * CHUNK * row, 2 * row, *((0, 1) if self.y2 is None else (i, i))))
+        words = _native.moe_combine_streams(self._blocks, pos, T=self.T, chunk=CHUNK, ys=ys, out=out, at=at)
+        return [(4 * c * self.cb_words, 4 * n) for c, n in enumerate(words)]
 
     @property
     def cb_words(self) -> int:

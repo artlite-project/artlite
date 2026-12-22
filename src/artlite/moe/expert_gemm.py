@@ -7,21 +7,31 @@ up GEMM's H panels) and writes the k-th slot of C, and streams the weights of it
 column's control blocks hold (``ctl``: the host writes them per layer, ``plan``). Most chunks hold fewer valid rows than
 CHUNK (an expert's pairs: a median of ~20 at 2048 tokens), so the rows that move are a chunk's 64-row strips with valid
 rows: MAC row 0's always, rows 1 and 2's together when the chunk has more than 64 (``active``; the column's last chunk
-always: its drains carry the tokens the sequence waits for). The control stream's block k (``chunk_template``):
+always: its drains carry the tokens the sequence waits for). The control stream's block k (``bodies``):
 
 - the weights: the column's MM2S1 is packet-switched (``ctl.XID`` to the memtile; ``ctl.CID`` to the shim's
   TileControl); block k pushes chunk k's weight tasks (``w_chains``, at the expert's slab: "gu" a task per expert half,
-  "down" one task of both halves' tiles: the halves are the K chunks of its row-group tiles), then block k + 1;
-- A: one task of 3 BDs on MM2S0 (``A_BDS``), a strip each into the column's memtile (one object of the 3 strips:
-  resident for the chunk's passes, its parts resent per pass and slot to their rows): an inactive strip one marker
-  panel (``MARKER``: all ones, the column's control buffer's last words), which the memtile's S2MM, in finish-on-TLAST
-  mode, takes as the whole strip; a MAC core that finds the marker in its strip's first panel (``chk``) computes on
-  whatever the object holds and writes no C;
+  "down" one task of both halves' tiles: the halves are the K chunks of its row-group tiles), then block k + 1. A pair
+  of chunks of one expert (``plan``: the first of an even column and of the next one) reads them once: the even
+  column's go to both memtiles (``ctl.PAIR``), the odd column's blocks hold no weight tasks (with chunks of thousands
+  of pairs the weights are most of what the GEMMs read);
+- A: per chunk a task of 3 BDs on MM2S0 (``a_bds``), a strip each, run once per piece of the strips (``a_pieces``). The
+  column's memtile holds one chunk's strips, resident for its passes, each resent per pass and slot to its row, as a
+  ring (``l1_layout.ring_pools``): the memory of a strip's piece is free after its last pass, and its first pass waits
+  for that piece alone. A chunk's task is queued a chunk early (block k has chunk k + 1's: ``ahead``; a pair's odd
+  column gets each block a chunk early), so the strips come in behind the last pass of the chunk before instead of while
+  the MAC cores wait (MiniCPM5's gate / up: 31 us of a 200 us chunk, twice that when every column loads). An inactive
+  strip's piece is one marker panel (``MARKER``: all ones, the column's control buffer's last words), which the
+  memtile's S2MM, in finish-on-TLAST mode, takes as the whole piece; a MAC core that finds the marker in its strip's
+  first panel (``chk``) computes on whatever the ring holds and writes no C;
 - C: row 0's objects straight to the shim's S2MM0, rows 1 and 2's joined in the memtile to S2MM1; per chunk a drain
   task on each channel that has objects (``drain_taps``: a BD iterating over the chunk's C objects, BD set k % 2; block
-  k + 2 waits for chunk k's drains by a shim lock, ``LOCKS``, which their BDs release once per object), the last chunk's
-  with a token. The down's chunk slot is pass-major (``y_layout``): its C objects written whole, one after the other
-  (per token a C object holds ``vp`` runs of the pass's outputs).
+  k + 2 waits for chunk k's drains by a shim lock, ``LOCKS``, which their BDs release once per object; an odd column's
+  first block with weights of its own waits for all the chunks before it, whose weights came from the other column's
+  channel), the last chunk's with a token. The down's chunk slot is pass-major (``y_layout``): its C objects written
+  whole, one after the other (per token a C object holds ``vp`` runs of the pass's outputs).
+
+The pairs of columns start one after the other (``stagger``), so that they do not all load their strips at once.
 
 "gu": the halves' gate / up rows of the slab ("exp_gu": per half its SiLU groups of 8 x [8 gate | 8 up] rows in
 ``formats.gu_tiles`` tiles x 2 K chunks, ``decode.image.gate_up_rows``), passes of ``GU_ROWS`` rows (64 outputs; a
@@ -72,7 +82,7 @@ from aie.iron.controlflow import if_, range_
 from aie.iron.device import NPU2, Tile
 from ml_dtypes import bfloat16
 
-from .. import txn
+from .. import _native, txn
 from ..formats import KT, gu_tiles, slot
 from ..formats.common import table_copies
 from ..gemm.gemm_qd import D_DEPTH, DQ_ONLY, GemmQdOperator
@@ -80,20 +90,21 @@ from ..gemm.geometry import Geometry, gu_groups, planar
 from ..npu_regs import EVENT_LOCK_STALL, EVENT_MEMORY_STALL, window_counter_writes
 from ..operators import templating
 from ..operators.base import ArgSpec
-from ..operators.design import COLS, range32, stream_walk
-from ..operators.l1_layout import pin_l1_buffers
+from ..operators.design import COLS, packet_flow, range32, stream_walk
+from ..operators.l1_layout import pin_l1_buffers, ring_pools
 from . import ctl
+from .plan import CHUNK, Plan
 
 MAC_ROWS, M = 3, 64
-CHUNK = MAC_ROWS * M  # tokens of a chunk
+assert CHUNK == MAC_ROWS * M, "a chunk's tokens"
 N_PARAM = "eg_n"  # (+ the column: its chunks; bits 8 .. 19 its gathered row groups, from bit 20 PARO's slot items)
 N_GROUPS, N_ITEMS = 8, 20  # (the fields' first bits)
-BLOCK_BDS = (14, 15)  # the control blocks' shim BDs (the sequence's own, block 0's fill: the low ids)
+BLOCK_BDS = (14, 15)  # the control blocks' shim BDs (the sequence's own, block 0's fill: 0)
 W_BDS = (8, 9, 10, 11, 12, 13)  # the weight tasks' BDs (a down of two header units: 6, Q2_K's)
-A_BDS = (1, 2, 3)  # a chunk's A strips (MM2S0)
+A_BDS = (1, 2, 3)  # a chunk's A strips (MM2S0; the second set: ``ExpertGemmOperator.a_bds``)
 C_BDS = ((4, 5), (6, 7))  # per BD set (chunk parity): row 0's drain (S2MM0), rows 1 and 2's (S2MM1)
 LOCKS = (2, 3)  # the drain sets' shim locks
-A_CH = 0  # the A object's memtile S2MM channel (finish-on-TLAST)
+A_CH, B_CH = 0, 1  # the memtile's S2MM channels of the A object (finish-on-TLAST) and of the weights
 MEM_S2MM_CTRL = 0xA0600  # + 8 channel: a memtile's DMA_S2MM_<ch>_Ctrl (AM029; FoT_Mode bits 17:16, 1: no counts)
 MARKER = 32  # words of a column's control buffer at its end, all ones (a panel of them: an inactive strip)
 MEMTILE_BYTES = 512 * 1024
@@ -111,12 +122,20 @@ class ExpertGemmOperator(GemmQdOperator):
     rows ``N`` wide: whole passes, Q6_K's 47 tiles of 44 rows as 12 passes of 4: 2112, the last tile's rows the next
     half's bytes, never read). ``of``: from a layer's slab region."""
 
+    # The columns' chunks take the same time, so columns that start together load each chunk's A (442 KB of MiniCPM5's gate /
+    # up: 31 us of its shim channel) at the same time, more than the DDR gives; a quarter of a chunk between the pairs'
+    # starts (a pair's columns take their weights together) spreads the loads: MiniCPM5's gate / up at 4096 tokens 12.1 ->
+    # 10.9 ms a layer (+-15 us alike), its Q4_K down 6.9 -> 6.7. The last pair starts three quarters late: from this many
+    # chunks with all rows active in a column on (its 1024-token chunks: 16; at 512, 9, the waits cost what they save).
+    STAGGER_FROM = 12
     GU_ROWS = 128  # rows of a gate / up pass (128: its A strip resent half as often as at 64)
     # ablate "ev_dq" / "ev_mm" / "ev_kt" (GemmQOperator's event0 / 1 windows): the sequence programs the cores'
     # performance counters (``npu_regs.window_counter_writes``; values at ``CORE.address(k)``): 0: cycles in the
     # windows, 1: lock stall cycles ("memstall": memory stall), 2: all cycles, 3: windows; "mc_<event>" (one or two): the
     # memory modules' counters (``MEM.address(0 / 1)``) count those events (pulses) or their cycles (levels)
     mac_stack = 2048  # (the MAC cores' stack: GemmQdOperator's)
+    # (an odd column's memtile takes its weights from two flows, its own column's and a pair's: in turn, ``streams``)
+    AIECC_FLAGS = ("--allow-deadlock-prone-routing",)
 
     def __init__(self, *, kind: str, fmt: str, R: int, row_tiles: int, G: int, K: int, tile_bytes: int, kc: int,
                  kc_group: int, cap: int, out: int, expert_halves: int = 2, qt: int = 0, act: str = "silu",
@@ -127,7 +146,7 @@ class ExpertGemmOperator(GemmQdOperator):
         assert kind in ("gu", "down") and expert_halves in (1, 2) and (not qt or (kind == "gu" and expert_halves == 1))
         assert not a_pitch or kind == "down"
         self.kind, self.cap, self.eh, self.a_pitch = kind, cap, expert_halves, a_pitch
-        self._templates: dict[tuple, tuple[np.ndarray, list]] = {}
+        self._blocks: dict[tuple[int, int], _native.CtlBlocks] = {}
         eh = expert_halves
         if kind == "gu":
             if qt:  # (passes of one tail group's row tiles: their whole [8 gate | 8 up] windows, 64 rows, Q8_0's 8-row
@@ -232,12 +251,17 @@ class ExpertGemmOperator(GemmQdOperator):
     def cb_words(self) -> int:
         """32-bit words of a column's control stream at most (``plan``)."""
         per = (2 * len(W_BDS) + 2 * len(A_BDS) + 2 * 2) * 6 + 4 * 3 + ctl.NEXT_WORDS
-        return -(-(self.b0_words + self.cap * per + MARKER) // 16) * 16
+        return -(-(self.b0_words + self.cap * per + ctl.NEXT_WORDS + MARKER) // 16) * 16  # (+ an empty block)
 
     @property
     def a_strip(self) -> int:
         """bf16 units of a MAC row's A strip (its 64 tokens' panels; a chunk slot's group-major rows)."""
         return M * self.a_width * 9 // 16
+
+    @property
+    def a_pieces(self) -> int:
+        """Pieces of a strip in the memtile's ring (``ring_pools``): equal parts of its k-tiles."""
+        return next(n for n in (4, 2, 1) if self.KA // KT % n == 0)
 
     def get_arg_spec(self) -> list[ArgSpec]:
         return [ArgSpec("in", (COLS * self.cb_words * 2,), bfloat16),
@@ -285,11 +309,11 @@ class ExpertGemmOperator(GemmQdOperator):
                  for j in range(hu + self.G)]]
 
     def a_taps(self) -> list[TensorAccessPattern]:
-        """A chunk's A strips (bf16 units from its slot): MAC row r's 64 tokens, [k-tile, token group, 8 k-steps' panels]
-        (the memtile's walk lays them out in the MAC's pop order)."""
-        aK = self.KA
-        return [TensorAccessPattern((1, 1 << 30), r * self.a_strip, [1, aK // KT, M // 8, 8 * 36],
-                                    [0, 8 * 36, self.a_width // 8 * 36, 1]) for r in range(MAC_ROWS)]
+        """A chunk's A strips (bf16 units from its slot): MAC row r's 64 tokens, [piece, k-tile, token group, 8 k-steps'
+        panels] (the memtile's walk lays them out in the MAC's pop order)."""
+        n, kts = self.a_pieces, self.KA // KT
+        return [TensorAccessPattern((1, 1 << 30), r * self.a_strip, [n, kts // n, M // 8, 8 * 36],
+                                    [kts // n * 8 * 36, 8 * 36, self.a_width // 8 * 36, 1]) for r in range(MAC_ROWS)]
 
     def drain_taps(self, col0: int = 0) -> tuple[TensorAccessPattern, TensorAccessPattern]:
         """A chunk's C drains (bf16 units from its slot), row 0's and rows 1 and 2's: a BD iterating over the chunk's C
@@ -306,87 +330,93 @@ class ExpertGemmOperator(GemmQdOperator):
         return tuple(TensorAccessPattern((1, 1 << 30), t0 * self.n_c, [self.passes * self.vp, 1, 1, n * self.n_c],
                                          [obj, 0, 0, 1]) for t0, n in ((0, M), (M, 2 * M)))
 
-    def chunk_template(self, parity: int, last: bool, active: bool, half_bytes: int, col0: int = 0) -> ctl.Template:
-        """A chunk's block body (its packets) and its address slots (``ctl.template``; bases: 0 the expert's slab, 1
-        its C slot, 2 its A slot, 3 the marker panel): the weight tasks (``w_chains``), the A strips (rows 1 and 2's
-        the marker unless ``active``), the drains in set ``parity`` (rows 1 and 2's if ``active``; the last chunk's
-        pushes with a token)."""
-        key = (parity, last, active, half_bytes, col0)
-        if key in self._templates:
-            return self._templates[key]
-        out: list[int] = []
-        slots: list[tuple[int, int, int, int]] = []
+    @functools.cached_property
+    def a_bds(self) -> tuple[tuple[int, ...], tuple[int, ...], bool]:
+        """The A strips' two BD sets, and whether a chunk's strips can be pushed with the weights of the chunk before it
+        (``ahead``: they then follow that chunk's last pass into the memtile's ring). That takes a set beside the weight
+        tasks' BDs (``W_BDS`` they leave, and the sequence's own, free once block 0 ran), and chunks long enough that the
+        set's last chunk has its strips in the memtile once its weights have left the shim (the weights on their way: the
+        memtile's two objects of 4 k-tiles, the cores' FIFOs)."""
+        free = (*W_BDS[sum(map(len, self.w_chains(2))):], 0)[:len(A_BDS)]
+        ahead = len(free) == len(A_BDS) and (self.passes - 1) * (self.KA // KT) >= 2 * 4 + self.b_depth + 2 * D_DEPTH
+        return A_BDS, free if ahead else W_BDS[:len(A_BDS)], ahead
 
-        def bd(bd_id: int, words: list[int], base: int, offset: int) -> None:
-            slots.append((len(out) + 3, len(out) + 4, base, offset))
-            out.extend(ctl.bd_packets(bd_id, words))
+    def bodies(self, half_bytes: int, col0: int = 0) -> list[ctl.Template]:
+        """What the chunks' blocks are made of (``_native.moe_expert_streams``' order; ``ctl.template``; bases: 0 the
+        expert's slab, 1 the chunk's C slot, 2 its A slot, 3 the marker panel): the weight tasks (``w_chains``) to the
+        column, to both of a pair; the A strips in each set of ``a_bds``, rows 1 and 2's the marker or not; the drains in
+        set 0 and 1, not the column's last ones and its last ones (their pushes with a token), without rows 1 and 2's and
+        with them."""
 
-        ids_w = iter(W_BDS)
-        for chain in self.w_chains(half_bytes):
-            ids = [next(ids_w) for _ in chain]
-            for i, (tap, b) in enumerate(zip(chain, ids)):
-                bd(b, ctl.bd_words(0, tap, packet=ctl.XID, next_bd=ids[i + 1] if i + 1 < len(ids) else None), 0,
-                   2 * tap.offset - self.hdr_skip)
-            out.extend(ctl.push(txn.MM2S, 1, ids[0], repeat=chain[0].sizes[0]))
-        marker = TensorAccessPattern((1, 36), 0, [1, 1, 1, 36], [0, 0, 0, 1])
-        for r, tap in enumerate(self.a_taps()):
-            nxt = A_BDS[r + 1] if r + 1 < len(A_BDS) else None
-            if r == 0 or active:
-                bd(A_BDS[r], ctl.bd_words(0, tap, next_bd=nxt), 2, 2 * tap.offset)
-            else:
-                bd(A_BDS[r], ctl.bd_words(0, marker, next_bd=nxt), 3, 0)
-        out.extend(ctl.push(txn.MM2S, 0, A_BDS[0]))
-        for ch, tap in enumerate(self.drain_taps(col0)[:1 + active]):
-            bd(C_BDS[parity][ch], ctl.bd_words(0, tap, release=(LOCKS[parity], 1)), 1, 2 * tap.offset)
-            out.extend(ctl.push(txn.S2MM, ch, C_BDS[parity][ch], repeat=tap.sizes[0], token=last))
-        self._templates[key] = ctl.template(out, slots)
-        return self._templates[key]
+        def body(tasks: list[tuple[tuple[int, int], list[tuple[int, int, int, dict]], dict]]) -> ctl.Template:
+            """The packets of tasks: channel, chain of BDs (id, base, offset, ``ctl.bd_words``' arguments), the push's."""
+            out: list[int] = []
+            slots: list[tuple[int, int, int, int]] = []
+            for channel, chain, how in tasks:
+                for i, (bd, base, offset, kw) in enumerate(chain):
+                    slots.append((len(out) + 3, len(out) + 4, base, offset))
+                    after = chain[i + 1][0] if i + 1 < len(chain) else None
+                    out += ctl.bd_packets(bd, ctl.bd_words(0, next_bd=after, **kw))
+                out += ctl.push(*channel, chain[0][0], **how)
+            return ctl.template(out, slots)
 
-    def streams(self, experts: list[np.ndarray], active: list[np.ndarray], *, cb: list[int], slab: int,
-                slab_stride: int, c_address: list[int], a_address: list[int], out: list[np.ndarray],
-                expert_stride: int = 0, col0: int = 0, runs: np.ndarray | None = None) -> list[np.ndarray]:
-        """The columns' control streams (uint32 words; their blocks computed together): per column its chunks of
-        ``experts`` (chunk k: expert experts[k], its slab region's first half at slab + 2 e slab_stride; its C slot at
-        c_address + k slot, its A slot at a_address + k slot; ``active`` (n): rows 1 and 2 hold valid rows), the
-        stream's device address ``cb`` and its output array (the column's whole control buffer): the chunks'
-        templates (``chunk_template``) as the blocks of ``ctl.assemble`` (chunk k's drains in set k % 2, block k's BD
-        acquiring its set's lock for chunk k - 2's drains), the marker panel at the end; returns each column's words.
-        ``expert_stride``: bytes from an expert's slab to the next's (default 2 ``slab_stride``: its two halves;
-        Inkling's: the units' run); ``col0``: a gate / up's first column of H (``drain_taps``); ``runs``:
-        per expert its slab's bytes from ``slab`` instead (an image of an expert pool: its slot's or staging run,
-        ``moe.pool``)."""
-        n = np.array([len(e) for e in experts])
-        assert ((1 <= n) & (n <= self.cap)).all()
-        e = np.concatenate(experts).astype(np.int64)
-        col = np.repeat(np.arange(len(n)), n)
-        k = np.arange(e.size) - np.repeat(np.cumsum(n) - n, n)  # (a chunk's index in its column)
-        last = k == n[col] - 1
-        act = np.concatenate(active).astype(bool) | last
-        ts = [self.chunk_template(p, la, ac, slab_stride, col0) for p in (0, 1) for la in (False, True)
-              for ac in (False, True)]
-        blocks = (4 * (k % 2) + 2 * last + act).astype(np.int32)
-        marker = [x + 4 * (self.cb_words - MARKER) for x in cb]
-        at = e * (expert_stride or 2 * slab_stride) if runs is None else np.asarray(runs, np.int64)[e]
-        assert (at >= 0).all(), "an expert without a run"
-        bases = np.stack([slab + at, np.asarray(c_address, np.int64)[col] + 2 * self.c_slot * k,
-                          np.asarray(a_address, np.int64)[col] + 2 * self.a_slot * k,
-                          np.asarray(marker, np.int64)[col]], 1)
-        # (block k acquires its set's lock for chunk k - 2's drains: an object each of row 0's, of rows 1 and 2's if
-        # active; chunks 0 and 1 the lock's initial 1)
-        objs = self.passes * self.vp * self.halves  # (C objects per drain channel and chunk)
-        assert 2 * objs <= MAX_REPEAT, "a chunk's drains beyond its lock's range"
-        rel = objs * (1 + act)
-        val = np.where(k >= 2, np.roll(rel, 2), 1)
-        locks = np.array(LOCKS, np.int64)[k % 2]
-        ends = np.cumsum(n)
-        res = []
-        for c, (a, b) in enumerate(zip([0, *ends[:-1]], ends)):
-            w = ctl.assemble(out[c], ts, blocks[a:b], bases[a:b], base=cb[c], b0_words=self.b0_words, bds=BLOCK_BDS,
-                             acquire=(locks[a:b], val[a:b]))
-            assert w <= self.cb_words - MARKER, (w, self.cb_words)
-            out[c][self.cb_words - MARKER:self.cb_words] = 0xFFFFFFFF
-            res.append(out[c][:w])
-        return res
+        def weights(packet: int) -> ctl.Template:
+            ids = iter(W_BDS)
+            return body([((txn.MM2S, 1), [(next(ids), 0, 2 * tap.offset - self.hdr_skip, {"tap": tap, "packet": packet})
+                                          for tap in chain], {"repeat": chain[0].sizes[0]})
+                         for chain in self.w_chains(half_bytes)])
+
+        def inputs(ids: tuple[int, ...], active: bool) -> ctl.Template:
+            marker = TensorAccessPattern((1, 36), 0, [1, 1, 1, 36], [0, 0, 0, 1])
+            strips = [(bd, 2, 2 * tap.offset, {"tap": tap}) if r == 0 or active else (bd, 3, 0, {"tap": marker})
+                      for r, (bd, tap) in enumerate(zip(ids, self.a_taps()))]
+            return body([((txn.MM2S, 0), strips, {"repeat": self.a_pieces})])
+
+        def drains(i: int, last: bool, active: bool) -> ctl.Template:
+            return body([((txn.S2MM, ch), [(C_BDS[i][ch], 1, 2 * tap.offset, {"tap": tap, "release": (LOCKS[i], 1)})],
+                          {"repeat": tap.sizes[0], "token": last})
+                         for ch, tap in enumerate(self.drain_taps(col0)[:1 + active])])
+
+        no_yes = (False, True)
+        return [*(weights(x) for x in (ctl.XID, ctl.PAIR)), *(inputs(ids, ac) for ids in self.a_bds[:2] for ac in no_yes),
+                *(drains(i, la, ac) for i in (0, 1) for la in no_yes for ac in no_yes)]
+
+    def blocks(self, half_bytes: int, col0: int = 0) -> _native.CtlBlocks:
+        """What the streams are made of (``bodies``; a wait in the weights' first BD)."""
+        key = (half_bytes, col0)
+        if key not in self._blocks:
+            self._blocks[key] = ctl.blocks(self.bodies(half_bytes, col0), b0_words=self.b0_words, bds=BLOCK_BDS,
+                                           wait_bd=W_BDS[0])
+        return self._blocks[key]
+
+    def streams(self, plan: Plan, *, slab: int, half_bytes: int, a: int, c: int, out: np.ndarray, at: int,
+                stride: int = 0, runs: np.ndarray | None = None, col0: int = 0) -> list[tuple[int, int]]:
+        """The control streams of ``plan``'s chunks, column c's into out[c] (uint32, (COLS, ``cb_words``): the first
+        argument, at device address ``at``), the marker panel at each column's end; ``a``, ``c``: the device addresses
+        of the A and C arguments (column c's chunk k: slot c cap + k). Expert e's weights: at device address slab + e
+        stride, its second half ``half_bytes`` on (stride: default 2 ``half_bytes``; Inkling's: the units' run), or at
+        slab + runs[e] (an image of an expert pool: its slot's or staging run, ``moe.pool``). ``col0``: a gate / up's
+        first column of H (``drain_taps``). Returns the byte ranges of the argument it wrote (offset, bytes)."""
+        objects = self.passes * self.vp * self.halves  # (C objects per drain channel and chunk)
+        assert 2 * objects <= MAX_REPEAT, "a chunk's drains beyond its lock's range"
+        words = _native.moe_expert_streams(
+            self.blocks(half_bytes, col0), plan.chunks, slab=slab, stride=stride or 2 * half_bytes,
+            runs=None if runs is None else np.ascontiguousarray(runs, np.int64), a=a, a_slot=2 * self.a_slot, c=c,
+            c_slot=2 * self.c_slot, m=M, objects=objects, marker=MARKER, locks=LOCKS, ahead=self.a_bds[2],
+            waits=self.waits(plan), out=out, at=at)
+        n = 4 * self.cb_words
+        return [r for i, w in enumerate(words) for r in ((i * n, 4 * w), ((i + 1) * n - 4 * MARKER, 4 * MARKER))]
+
+    @functools.cached_property
+    def stagger(self) -> int:
+        """Block 0's waits (``ctl.blocks``) between the starts of two pairs of columns: about a quarter of a chunk (its D
+        tiles at the stream's 8 bytes a cycle, 14.4 GB/s, and a tenth)."""
+        tiles = self.passes * self.vp * self.slots * self.halves * self.KA // KT
+        return round(1.1 / 4 * tiles * self.nm * KT * 9 / 8 / 14.4e9 / (ctl.wait_words(self.b0_words) * ctl.WORD_S))
+
+    def waits(self, plan: Plan) -> int:
+        """``stagger``, or 0 for a plan of few chunks with all rows active (``STAGGER_FROM``)."""
+        return self.stagger if int((plan.sizes > M).sum(1).max()) >= self.STAGGER_FROM else 0
 
     # ------------------------------------------------------------------
     # The down's outputs (Y)
@@ -394,17 +424,12 @@ class ExpertGemmOperator(GemmQdOperator):
 
     @property
     def y_layout(self) -> tuple[int, int, int, int, int]:
-        """(down) A chunk slot of Y: (passes, vp, tiles, run, row): per pass p and C object v the chunk's tokens' rows
-        of ``row`` values (``n_c``), of which the first tiles x run (tile t: run values of the object's slots,
-        ``GemmQOperator.slots``); a token's output o = p tiles vp run + t vp run + v run + r is at ((p vp + v) CHUNK +
-        token) row + t run + r."""
+        """(down) A chunk slot of Y (passes vp CHUNK row values): (passes, vp, tiles, run, row): per pass p and C object
+        v the chunk's tokens' rows of ``row`` values (``n_c``), of which the first tiles x run (tile t: run values of
+        the object's slots, ``GemmQOperator.slots``); a token's output o = p tiles vp run + t vp run + v run + r is at
+        ((p vp + v) CHUNK + token) row + t run + r."""
         assert self.kind == "down"
         return self.passes, self.vp, self.tiles, self.slots * self.R, self.n_c
-
-    def y_offset(self, pos: np.ndarray) -> np.ndarray:
-        """bf16 offsets in Y of the outputs of rows ``pos`` (``plan.Plan.pos``: chunk slot CHUNK g + token j)."""
-        g, j = np.divmod(np.asarray(pos, np.int64), CHUNK)
-        return g * self.c_slot + j * self.n_c
 
     def y_rows(self, y: np.ndarray) -> np.ndarray:
         """(host) Chunk slots of Y (..., c_slot) -> their tokens' outputs in order (..., CHUNK, passes vp tiles run)."""
@@ -455,8 +480,8 @@ class ExpertGemmOperator(GemmQdOperator):
         # B: the column's packet-switched MM2S1 -> memtile -> the dequantizing core
         b_l3 = [ObjectFifo(B_l2_ty, name=f"egB_{c}", depth=2, from_stream_per_cons=df.b_wdims,
                            transport=Transport.dma(Packet(ctl.XID))) for c in range(COLS)]
-        b_l1 = [b_l3[c].cons().forward(obj_type=B_l1_ty, name=f"egB1_{c}", depth=self.b_depth, tile=Tile(c, 1),
-                                        to_stream=df.b_rdims) for c in range(COLS)]
+        b_l1 = [b_l3[c].cons(port=Port.dma(B_CH)).forward(obj_type=B_l1_ty, name=f"egB1_{c}", depth=self.b_depth,
+                                                          tile=Tile(c, 1), to_stream=df.b_rdims) for c in range(COLS)]
         d_f = [ObjectFifo(D_ty, name=f"egD_{c}", depth=D_DEPTH) for c in range(COLS)]
         # A: the column's 3 strips as one memtile object (the strips' panels re-laid per strip), split to the rows,
         # each part resent per pass and slot
@@ -707,4 +732,9 @@ class ExpertGemmOperator(GemmQdOperator):
                     layout.get(roles.get(name.split("_")[0], ""))
 
             pin_l1_buffers(module, fifo=fifo, buffer=worker_buffer)
+        else:  # (placed: ``packet_flow``)
+            pin_l1_buffers(module, fifo=lambda name, depth: None)
+        ring_pools(module, {f"egA_{c}" for c in range(COLS)}, self.a_pieces)
+        for c in range(0, COLS, 2):  # (a pair's weights)
+            packet_flow(module, ctl.PAIR, (c, 0), ctl.CHANNEL, [(c, 1, B_CH), (c + 1, 1, B_CH)])
         return module
