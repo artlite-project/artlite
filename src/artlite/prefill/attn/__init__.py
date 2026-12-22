@@ -53,17 +53,21 @@ compiled out); LFM3's broadcast design (``Shape.per`` 2) binds on its cores: 9.6
 record and core: scores 124, softmax 110, P V 180, the rest calls and locks), 8.2 with single P, 6.2 with the compute
 compiled out.
 
+``GroupAttnOperator``: two KV heads whose 16 query heads are on four columns (``Shape.per`` 4, MiniCPM5), a cache group
+of 64 positions at a time, with an output gate per value (``Shape.gp``: the prep's gate cores write them into QS).
+
 The package: ``shape`` (``Shape``, the scratchpad parameters, the cos / sin tables), ``prep`` (``PrepOperator``),
-``attention`` (``AttnOperator``) with its variants as one validated ``mode.AttnMode``, ``layout`` (the cores' L1) and
-``ring`` (the ring variant's memory tiles).
+``attention`` (``AttnOperator``) with its variants as one validated ``mode.AttnMode``, ``groups``
+(``GroupAttnOperator``), ``layout`` (the cores' L1) and ``ring`` (the ring variant's memory tiles).
 """
 
 from . import mode
 from .attention import AttnOperator
+from .groups import GroupAttnOperator
 from .mode import AttnMode, Kind
 from .prep import PrepOperator
 from .ring import ring_groups
 from .shape import P_CS, Shape, cs_rows, cs_table
 
-__all__ = ["P_CS", "AttnMode", "AttnOperator", "Kind", "PrepOperator", "Shape", "cs_rows", "cs_table", "mode",
-           "ring_groups"]
+__all__ = ["P_CS", "AttnMode", "AttnOperator", "GroupAttnOperator", "Kind", "PrepOperator", "Shape", "cs_rows",
+           "cs_table", "mode", "ring_groups"]

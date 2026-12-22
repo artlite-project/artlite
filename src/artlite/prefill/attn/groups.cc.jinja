@@ -1,0 +1,401 @@
+// The core's buffers, panels of 72 bytes: q (its 4 row blocks' Q panels, in pairs: [pair 2][d-block pair
+// {{ ND // 2 }}][row block 2] [d-block 2]), later the pass's gates in the same order; the objects of a cache group as
+// the memtile's walk sends them: K object kk = 0 .. 3 (records 2 kk, 2 kk + 1: [d-block pair {{ ND // 2 }}][record
+// 2][hi, lo][d-block 2]) and the two V objects (records 0 .. 3, 4 .. 7: [d-block pair {{ ND // 2 }}][record 4][d-block
+// 2]); a group's tiles (8 queries x 8 keys: the softmax's terms) [pair 2][kk / 2][record 2][row block 2] in two
+// buffers, those of kk = 0, 2 (ta) and of kk = 1, 3 (tb); pp: P's panels [pair 2][record 8][row block 2]; o [d-block
+// pair {{ ND // 2 }}][pair 2][row block 2][d-block 2][8 x 8] fp32; ws: bias [row block 4][64] (A = s + bias: a row's
+// reference is the score at A = {{ TOP }}), l [row block 4][64] (P's row sums, in every lane of their row), st.
+struct {{ p }}_tile {
+    bfloat16 v[64], g[64];  // (lane 8 q + k: v = bf16(A), an integer from A = 128 on; g = A - v + h)
+};
+struct {{ p }}_st {  // (what the rare part of a K object needs besides: ``init``)
+    int32_t qr;  // (the core's queries' record in the pass's last group)
+    const al::panel *q;
+    float *o;
+    {{ p }}_tile *ta, *tb;
+};
+{{ region_struct(p ~ "_ws", w, bias="float", l="float", inv="bfloat16", st=p ~ "_st") }}
+
+namespace {
+
+using {{ p }}_acc = aie::accum<accfloat, 64>;
+using {{ p }}_vec = aie::vector<bfloat16, 64>;
+
+// The scores of a K object for the four row blocks, in log2 units with the rows' bias, as the softmax's terms
+// ({{ p }}_tile) -> t (a pair's 4 tiles, the next pair's 8 further), the largest v per lane (0 where all are negative).
+// Per pair of row blocks four chains (row block x record), Q's d-block pairs against K hi, then K lo, from the bias on;
+// 2^f of f = A - v is c ((f + h)^2 + s^2) on [-1/2, 1/2] ({{ p }}_ppan; its largest error 0.19%, the constant c cancels
+// in o / l)
+__attribute__((always_inline)) inline {{ p }}_vec {{ p }}_qks(const al::panel *__restrict q,
+                                                         const al::panel *__restrict k, {{ p }}_tile *__restrict t,
+                                                         const float *__restrict bias)
+{
+    const {{ p }}_vec one = aie::broadcast<bfloat16, 64>(1.0f), h = aie::broadcast<bfloat16, 64>({{ H }}f);
+    {{ p }}_vec vm = aie::broadcast<bfloat16, 64>(0.0f);
+    al::BInR<aie_dm_resource::a> qs(q);
+    AIE_LOOP_UNROLL_FULL
+    for (int pr = 0; pr < 2; pr++) {
+        al::BInR<aie_dm_resource::b> ks(k);
+        const {{ p }}_acc b0(aie::load_v<64>(bias)), b1(aie::load_v<64>(bias + 64));
+        al::MM8 c00(b0), c01(b0), c10(b1), c11(b1);  // (row block, record)
+        AIE_PREPARE_FOR_POSTPIPELINING
+        for (int j = 0; j < {{ ND // 2 }}; j++) {
+            const al::BV q00 = qs.pop(), q01 = qs.pop(), q10 = qs.pop(), q11 = qs.pop();  // (row block, d-block)
+{% for r in (0, 1) %}
+{% for x in "hl" %}
+            const al::BV {{ x }}{{ r }}0 = ks.pop(), {{ x }}{{ r }}1 = ks.pop();
+{% endfor %}
+{% endfor %}
+{% for r in (0, 1) %}
+{% for x in "hl" %}
+{% for d in (0, 1) %}
+            c0{{ r }}.mac(q0{{ d }}, aie::op_transpose({{ x }}{{ r }}{{ d }}));
+            c1{{ r }}.mac(q1{{ d }}, aie::op_transpose({{ x }}{{ r }}{{ d }}));
+{% endfor %}
+{% endfor %}
+{% endfor %}
+        }
+{% for r in (0, 1) %}
+{% for b in (0, 1) %}
+        {
+            const {{ p }}_acc A = c{{ b }}{{ r }}.to_accum();
+            const {{ p }}_acc Ah = aie::mac(A, h, one);
+            const {{ p }}_vec v = A.template to_vector<bfloat16>();
+            aie::store_v(t[{{ 2 * r + b }}].v, v);
+            aie::store_v(t[{{ 2 * r + b }}].g, aie::msc(Ah, v, one).template to_vector<bfloat16>());
+            vm = aie::max(vm, v);
+        }
+{% endfor %}
+{% endfor %}
+        t += 8;
+        bias += 128;
+    }
+    return vm;
+}
+
+__attribute__((noinline)) void {{ p }}_scores(const al::panel *__restrict q, const al::panel *__restrict k,
+                                           {{ p }}_tile *__restrict t, const float *__restrict bias)
+{
+    {{ p }}_qks(q, k, t, bias);
+}
+
+// A group's tiles, 4 at a time from ta and from tb = ta + DT values -> P = 2^(v - {{ BASE }}) (g^2 + s^2) as bfp16
+// panels (vexp2 is exact at integers from 0 on, 2^-8 low at negative ones, 0 below -134: the masked lanes)
+template <int DT>
+__attribute__((noinline)) void {{ p }}_ppan(const bfloat16 *__restrict t, al::panel *__restrict pp)
+{
+    al::BOut<> po(pp);
+    const {{ p }}_vec c = aie::broadcast<bfloat16, 64>({{ BASE ** 0.5 }}f), s = aie::broadcast<bfloat16, 64>({{ S }}f);
+    int cnt = 0;
+    AIE_PREPARE_FOR_POSTPIPELINING
+    for (int i = 0; i < 8; i++) {
+{% for e in range(4) %}
+        {
+            const {{ p }}_vec P = al::exp2_acc<64>(aie::msc({{ p }}_acc(aie::load_v<64>(t + {{ 128 * e }})), c, c));
+            const {{ p }}_vec g = aie::load_v<64>(t + {{ 128 * e + 64 }});
+            const {{ p }}_vec q = aie::mac(aie::mul(s, s), g, g).template to_vector<bfloat16>();
+            po.push(aie::mul(P, q).template to_vector<bfp16ebs8>());
+        }
+{% endfor %}
+        t = add_2d_ptr(t, -DT + 512, 1, cnt, DT);
+    }
+}
+
+// l += P J of the group (J a ones panel: every lane of a row its row sum)
+__attribute__((noinline)) void {{ p }}_lsum(const al::panel *__restrict pp, const float *__restrict ll,
+                                         float *__restrict ls)
+{
+    const al::BV J = aie::accum<accfloat, 64>(aie::broadcast<float, 64>(1.0f)).template to_vector<bfp16ebs8>();
+    al::BInR<aie_dm_resource::a> ps(pp);
+    AIE_LOOP_UNROLL_FULL
+    for (int pr = 0; pr < 2; pr++) {
+        al::MM8 e0(aie::accum<accfloat, 64>(aie::load_v<64>(ll)));
+        al::MM8 e1(aie::accum<accfloat, 64>(aie::load_v<64>(ll + 64)));
+        AIE_LOOP_UNROLL_FULL
+        for (int k = 0; k < 8; k++) {
+            const al::BV P0 = ps.pop(), P1 = ps.pop();
+            e0.mac(P0, aie::op_transpose(J));
+            e1.mac(P1, aie::op_transpose(J));
+        }
+        aie::store_v(ls, e0.template to_vector<float>());
+        aie::store_v(ls + 64, e1.template to_vector<float>());
+        ll += 128;
+        ls += 128;
+    }
+}
+
+// o += P V of the group: v its first V object, the second DV + 8 panels on; per d-block pair and pair of row blocks
+// four chains (row block x d-block) over the 8 records (ol, os: o as distinct restrict parameters, each tile read
+// before it is written)
+template <int DV>
+__attribute__((noinline)) void {{ p }}_pvg(const al::panel *__restrict pp, const al::panel *__restrict v,
+                                         const float *__restrict ol_, float *__restrict os_)
+{
+    const float __aie_dm_resource_c *__restrict ol = al::bank<aie_dm_resource::c>(ol_);
+    float __aie_dm_resource_d *__restrict os = al::bank<aie_dm_resource::d>(os_);
+    al::BInR<aie_dm_resource::b> ps(pp);
+    al::BInR<aie_dm_resource::b> vs(v);
+    dims_2d_t pat_p(1, 0, -32);  // (both pairs' P per d-block pair)
+    dims_2d_t pat_v(1, -DV - 16, -DV - 8);  // (a d-block pair's V once per pair)
+    AIE_PREPARE_FOR_POSTPIPELINING
+    for (int it = 0; it < {{ ND }}; it++) {
+        al::MM8 c00(aie::accum<accfloat, 64>(aie::load_v<64>(ol)));
+        al::MM8 c01(aie::accum<accfloat, 64>(aie::load_v<64>(ol + 64)));
+        al::MM8 c10(aie::accum<accfloat, 64>(aie::load_v<64>(ol + 128)));
+        al::MM8 c11(aie::accum<accfloat, 64>(aie::load_v<64>(ol + 192)));
+{% for half in (0, 1) %}
+        AIE_LOOP_UNROLL_FULL
+        for (int k = 0; k < 4; k++) {
+            const al::BV P0 = ps.pop(), P1 = ps.pop(), V0 = vs.pop(), V1 = vs.pop();
+            c00.mac(P0, aie::op_transpose(V0));
+            c11.mac(P1, aie::op_transpose(V1));
+            c10.mac(P1, aie::op_transpose(V0));
+            c01.mac(P0, aie::op_transpose(V1));
+        }
+{% if half == 0 %}
+        vs.seek(DV);
+{% endif %}
+{% endfor %}
+        aie::store_v(os, c00.template to_vector<float>());
+        aie::store_v(os + 64, c01.template to_vector<float>());
+        aie::store_v(os + 128, c10.template to_vector<float>());
+        aie::store_v(os + 192, c11.template to_vector<float>());
+        ol += 256;
+        os += 256;
+        ps.seek(pat_p);
+        vs.seek(pat_v);
+    }
+}
+
+// K object kk's tiles of the pass's last group: the keys after a query masked (v = -65536: P 0)
+__attribute__((noinline, minsize)) void {{ p }}_mask({{ p }}_tile *__restrict t, int32_t kk, int32_t qr)
+{
+    for (int r = 0; r < 2; r++) {
+        const int32_t d = 2 * kk + r - qr;
+        if (d < 0)
+            continue;
+        const aie::mask<64> m = d ? aie::mask<64>::from_uint64(~0ull) : aie::mask<64>::from_uint64(0x{{ tri }}ull);
+        for (int b = 0; b < 4; b++) {
+            bfloat16 *__restrict v = t[8 * (b >> 1) + 2 * r + (b & 1)].v;
+            aie::store_v(v, aie::select(aie::load_v<64>(v), aie::broadcast<bfloat16, 64>(-65536.0f), m));
+        }
+    }
+}
+
+// The references of the rows whose largest v in K object kk's tiles asks for it moved to that key: with ``first`` (o, l
+// still zero) every row off {{ TOP }} by more than 16, else the rows from {{ RAISE }} on, by d = v - {{ TOP }}, an
+// integer; from |v| = 256 on, where v is A to 2^-9 of it, by 2^-6 less (at most: the maximum stays at {{ TOP }} or
+// above). Their bias -= d, o and l times 2^-d, the group's tiles before kk's v -= d. Returns whether a row moved (kk's
+// scores to compute again)
+__attribute__((noinline, minsize)) bool {{ p }}_refer({{ p }}_ws *__restrict ws, float *__restrict o,
+                                                   {{ p }}_tile *__restrict ta, {{ p }}_tile *__restrict tb, int32_t kk,
+                                                   int32_t first)
+{
+    using V = aie::vector<bfloat16, 32>;
+    using I = aie::vector<int16, 32>;
+    using F = aie::vector<float, 32>;
+    const V one = aie::broadcast<bfloat16, 32>(1.0f), zero = aie::broadcast<bfloat16, 32>(0.0f);
+    bool moved = false;
+    for (int b = 0; b < 8; b++) {  // (rows 4 (b & 1) .. + 3 of row block b / 2)
+        const int32_t rb = b >> 1, hf = 32 * (b & 1), at = 8 * (rb >> 1) + (rb & 1);
+        const {{ p }}_tile *__restrict t = (kk & 1 ? tb : ta) + 4 * (kk >> 1) + at;
+        const V m = al::row8_max(aie::max(aie::load_v<32>(t[0].v + hf), aie::load_v<32>(t[2].v + hf)));
+        const aie::mask<32> far = first ? aie::lt(m, aie::broadcast<bfloat16, 32>({{ TOP - 1 }}.0f)) |
+                                              aie::ge(m, aie::broadcast<bfloat16, 32>({{ TOP + 16 }}.0f))
+                                        : aie::ge(m, aie::broadcast<bfloat16, 32>({{ RAISE }}.0f));
+        if (far.empty())
+            continue;
+        moved = true;
+        // (|v|'s power of two times 2^-6 where |v| >= 256, else 0)
+        const I e = aie::bit_and(m.template cast_to<int16>(), aie::broadcast<int16, 32>(0x7F80));
+        const V slack = aie::select(aie::sub(e, aie::broadcast<int16, 32>(6 << 7)).template cast_to<bfloat16>(), zero,
+                                    aie::lt(e, aie::broadcast<int16, 32>(0x4380)));
+        aie::accum<accfloat, 32> x(m);
+        x = aie::msc(aie::msc(x, slack, one), aie::broadcast<bfloat16, 32>({{ TOP }}.0f), one);
+        const V d = aie::select(zero, x.template to_vector<bfloat16>(), far);
+        const F df = aie::accum<accfloat, 32>(d).template to_vector<float>();
+        float *__restrict pb = ws->bias + 64 * rb + hf;
+        aie::store_v(pb, aie::sub(aie::load_v<32>(pb), df));
+        if (first)
+            continue;
+        for (int i = 0; i < kk; i++) {
+            {{ p }}_tile *__restrict u = (i & 1 ? tb : ta) + 4 * (i >> 1) + at;
+            for (int r = 0; r < 2; r++) {
+                bfloat16 *__restrict v = u[2 * r].v + hf;
+                const aie::accum<accfloat, 32> w(aie::load_v<32>(v));
+                aie::store_v(v, aie::msc(w, d, one).template to_vector<bfloat16>());
+            }
+        }
+        // (2^-d = 2^(128 - d) 2^-64 2^-64, d from {{ RAISE - TOP }} on: vexp2 exact down to 2^-128)
+        const V c = aie::broadcast<bfloat16, 32>(0x1p-64f);
+        const aie::accum<accfloat, 32> up(aie::broadcast<bfloat16, 32>(128.0f));
+        const V a = aie::mul(al::exp2_acc<32>(aie::msc(up, d, one)), c).template to_vector<bfloat16>();
+        float *__restrict y = o + 256 * (rb >> 1) + 128 * (rb & 1) + hf;
+        for (int i = 0; i <= {{ ND }}; i++) {
+            const F z = aie::load_v<32>(y);
+            const F s = al::mulc<32>(al::mulc<32>(z, a).template to_vector<float>(), c).template to_vector<float>();
+            aie::store_v(y, aie::select(z, s, far));
+            y = i == {{ ND - 1 }} ? ws->l + 64 * rb + hf : y + (i & 1 ? 512 - 64 : 64);
+        }
+    }
+    return moved;
+}
+
+// The rare part of a pass's K object kk: the masks of its last group (``last``), the rows' references (``refer``;
+// ``first``: the pass's first object) unless no score asks for one (``high``)
+__attribute__((noinline, minsize)) void {{ p }}_rare(const al::panel *__restrict k, {{ p }}_ws *__restrict ws,
+                                                  int32_t kk, bool first, bool last, bool high)
+{
+    const {{ p }}_st *__restrict st = ws->st;
+    {{ p }}_tile *__restrict t = (kk & 1 ? st->tb : st->ta) + 4 * (kk >> 1);
+    for (int i = 0; i < 6; i++) {  // (a pass's first maximum is found to 2^-6 of it, then exactly: 3 rounds up to 10^5)
+        if (last)
+            {{ p }}_mask(t, kk, st->qr);
+        if (!high || !{{ p }}_refer(ws, st->o, st->ta, st->tb, kk, first))
+            break;
+        {{ p }}_scores(st->q, k, t, ws->bias);
+    }
+}
+
+// A pair's output panels: its o (from x, a d-block pair's 4 panels 512 values apart) times its row blocks' 1 / l (r:
+// their bf16 hi | lo parts, in every lane of their row){{ " times the gates of g" if GATE }}
+__attribute__((noinline)) void {{ p }}_quot(const float *__restrict x, const bfloat16 *__restrict r,
+                                         const al::panel *__restrict g, al::panel *__restrict out)
+{
+    const {{ p }}_vec one = aie::broadcast<bfloat16, 64>(1.0f);
+    al::BOut<> po(out);
+{% if GATE %}
+    const al::BV I = al::eye();
+    al::BInR<> gs(g);
+{% endif %}
+    int cx = 0, cr = 0;
+    AIE_PREPARE_FOR_POSTPIPELINING
+    for (int j = 0; j < {{ ND }}; j++) {  // (a d-block pair of a row block)
+{% for e in range(2) %}
+        {
+            const {{ p }}_acc X(aie::load_v<64>(x + {{ 64 * e }}));
+            const {{ p }}_vec rh = aie::load_v<64>(r), rl = aie::load_v<64>(r + 64);
+            const {{ p }}_vec xh = X.template to_vector<bfloat16>();
+            const {{ p }}_vec xl = aie::msc(X, xh, one).template to_vector<bfloat16>();
+            const {{ p }}_acc y = aie::mac(aie::mac(aie::mul(xh, rh), xh, rl), xl, rh);
+{% if GATE %}
+            al::MM8 t(aie::zeros<accfloat, 64>());
+            t.mac(gs.pop(), aie::op_transpose(I));  // (the gates' values, exact in bf16)
+            po.push(aie::mul(y.template to_vector<bfloat16>(), t.to_accum().template to_vector<bfloat16>())
+                        .template to_vector<bfp16ebs8>());
+{% else %}
+            po.push(y.template to_vector<bfp16ebs8>());
+{% endif %}
+        }
+{% endfor %}
+        x = add_2d_ptr(x, 512 - 128, 1, cx, 128);
+        r = add_2d_ptr(r, -128, 1, cr, 128);
+    }
+}
+
+}  // namespace
+
+extern "C" {
+
+// Object i = 0 .. 7 of the pass's Q units, or of its gates, of both streams (a, b): per column two of its half heads'
+// (pair 0, 1), of token groups 0, 1 and 2, 3, each [d-block pair {{ ND // 2 }}][token group 2][head 2][d-block 2]. The
+// core's own (of stream s, column and token groups me = 4 column + group / 2, group ``odd`` of the two) -> its pair of
+// dst [pair 2] [d-block pair {{ ND // 2 }}][row block 2][d-block 2]
+__attribute__((minsize)) void {{ p }}_qsel(const al::panel *__restrict a, const al::panel *__restrict b,
+                                           al::panel *__restrict dst, int32_t i, int32_t me, int32_t odd, int32_t s)
+{
+    if ((i & ~2) != me)
+        return;
+    const al::panel *__restrict u = (s ? b : a) + 4 * odd;
+    dst += {{ ND }} * (i & 2);
+    for (int j = 0; j < {{ ND // 2 }}; j++) {
+        al::copy_panels<4>(dst, u);
+        u += 8;
+        dst += 4;
+    }
+}
+
+// A pass's start (pass b of the chunk, the core's row r): o = 0, l = 0, the rows' bias {{ TOP }} (their references:
+// ``refer``)
+__attribute__((minsize)) void {{ p }}_init({{ p }}_ws *__restrict ws, float *__restrict o, const al::panel *q,
+                                           {{ p }}_tile *ta, {{ p }}_tile *tb, int32_t b, int32_t r)
+{
+    al::zero<{{ 4 * ND * 64 }}, 64>(o);
+    al::zero<256, 64>(ws->l);
+    for (int i = 0; i < 4; i++)
+        aie::store_v(ws->bias + 64 * i, aie::broadcast<float, 64>({{ TOP }}.0f));
+    {{ p }}_st *st = ws->st;
+    st->qr = 4 * (b & 1) + r;
+    st->q = q;
+    st->o = o;
+    st->ta = ta;
+    st->tb = tb;
+}
+
+// K object kk of group g of the pass, the last at left 0 (t: the tiles' buffer of kk's parity)
+void {{ p }}_qk(const al::panel *__restrict q, const al::panel *__restrict k, {{ p }}_ws *__restrict ws,
+                {{ p }}_tile *__restrict t, int32_t kk, int32_t g, int32_t left)
+{
+{% if "qk" in ablate %}
+    return;
+{% endif %}
+{% if "ev_qk" in ablate or "ev_group" in ablate %}
+    if ({{ "true" if "ev_qk" in ablate else "kk == 0" }})
+        event0();
+{% endif %}
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    const {{ p }}_vec vm = {{ p }}_qks(q, k, t + 4 * (kk >> 1), ws->bias);
+    // (positive bf16 compared as their bits: v from {{ RAISE }} on)
+    const aie::vector<int16, 64> top = aie::broadcast<int16, 64>(0x{{ "%04X" % RAISE_BITS }});
+    const bool high = !aie::lt(vm.template cast_to<int16>(), top).full();
+    const bool first = (kk | g) == 0, last = left == 0;
+    if (high | first | last) [[unlikely]]
+        {{ p }}_rare(k, ws, kk, first, last, high | first);
+{% if "ev_qk" in ablate %}
+    event1();
+{% endif %}
+}
+
+// The group's softmax and P V (va, vb: its V objects, {{ DV + 8 }} panels apart; ta: ``ppan``)
+void {{ p }}_pv(const al::panel *__restrict va, {{ p }}_ws *__restrict ws, float *__restrict o,
+                const {{ p }}_tile *__restrict ta, al::panel *__restrict pp)
+{
+{% if "ev_pv" in ablate %}
+    event0();
+{% endif %}
+    aie::set_rounding(aie::rounding_mode::conv_even);
+{% if "pv" not in ablate %}
+    {{ p }}_ppan<{{ DT }}>(ta->v, pp);
+    {{ p }}_lsum(pp, ws->l, ws->l);
+    {{ p }}_pvg<{{ DV }}>(pp, va, o, o);
+{% endif %}
+{% if "ev_pv" in ablate or "ev_group" in ablate %}
+    event1();
+{% endif %}
+}
+
+// The pass's end: o / l times the gates (g: ``qsel``'s order) as the O GEMM's A panels, in o's order: [pair 2]
+// [d-block pair {{ ND // 2 }}][row block 2][d-block 2]
+void {{ p }}_fin({{ p }}_ws *__restrict ws, const float *__restrict o, const al::panel *__restrict g,
+                 al::panel *__restrict out)
+{
+    aie::set_rounding(aie::rounding_mode::conv_even);
+    for (int pr = 0; pr < 2; pr++) {
+        const float *__restrict l = ws->l + 128 * pr;
+        // (8 l, each l in every lane of its row)
+        const aie::vector<float, 16> inv = aie::inv(aie::concat(al::row8_reduce<false>(aie::load_v<64>(l)),
+                                                                al::row8_reduce<false>(aie::load_v<64>(l + 64))));
+{% for b in (0, 1) %}
+        {
+            {{ p }}_vec hi, lo;
+            al::split2<64>(al::rep8_t(al::ldexp<3>(inv.template extract<8>({{ b }}))), hi, lo);
+            aie::store_v(ws->inv + {{ 128 * b }}, hi);
+            aie::store_v(ws->inv + {{ 128 * b + 64 }}, lo);
+        }
+{% endfor %}
+        {{ p }}_quot(o + 256 * pr, ws->inv, g + {{ 2 * ND }} * pr, out + {{ 2 * ND }} * pr);
+    }
+}
+
+}  // extern "C"

@@ -114,6 +114,7 @@ SMOKE = (
     "prefill/test_norm.py::test_prefill_norm[T64-add-E3072-dp396-c2]",
     "prefill/test_norm.py::test_residual_norm[post-E2560-d1-p320]",
     "prefill/test_attn256.py::test_attn_prefill[1B-192-2-False]",
+    "prefill/test_attn_groups.py::test_attn[bos-T256-p512]",
     "llama/test_decode.py::test_llama_decode_steps[1B_Q4_K_M-single]",
     "llama/test_decode.py::test_llama_decode_steps[3B_Q4_K_M-hilo]",
     "llama/test_prefill.py::test_attn[hd128-qh3-kp1-T256-p0]",

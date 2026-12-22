@@ -35,10 +35,11 @@ P_IF, P_IFQ, P_IFR, P_INO = "pa_if", "pa_ifq", "pa_ifr", "pa_ino"
 class Shape:
     """The attention's shapes: head_dim, query heads per column, K panels per record, the cache's object bytes, Q panels
     per row block (``qp``: 1 single bfp16, 2 hi + lo), P panels per row block and record (``pp``: 1, 2), columns per KV
-    head (``per``: 1, Llama's; 2, LFM3's and Flint's: the KV head's K and V halves in the two columns' G slices), a
-    sigmoid output gate per head (``gate``: its logits the G slices' block "g", per token group the column's heads' gates
-    after their Q units in QS), learned sinks (``sink``: per query head an extra logit with no value, the layer's sinks
-    the attention's SK argument)."""
+    head (``per``: 1, Llama's; 2, LFM3's and Flint's, 4, MiniCPM5's: the KV head's K and V in as many parts in its
+    columns' G slices), a sigmoid output gate per head (``gate``: its logits the G slices' block "g", per token group
+    the column's heads' gates after their Q units in QS) or per value of a head (``gp``: its bfp16 panels per row block
+    and d-block, 0 none), learned sinks (``sink``: per query head an extra logit with no value, the layer's sinks the
+    attention's SK argument)."""
 
     hd: int
     qh: int
@@ -49,14 +50,15 @@ class Shape:
     per: int = 1
     gate: bool = False
     sink: bool = False
+    gp: int = 0
 
     @cached_property
     def kvh(self) -> int:  # KV heads (of the array's columns)
         return COLS // self.per
 
     @cached_property
-    def gw(self) -> int:  # bytes of a token group's gates of a column (8 tokens x qh bf16)
-        return 16 * self.qh if self.gate else 0
+    def gw(self) -> int:  # bytes of a token group's gates of a column (8 tokens x qh bf16, or a gate per value: panels)
+        return 72 * self.nd * self.gp * self.qh if self.gp else 16 * self.qh if self.gate else 0
 
     @cached_property
     def tgu(self) -> int:  # bytes of a token group of a column in QS: its heads' Q units, its gates
