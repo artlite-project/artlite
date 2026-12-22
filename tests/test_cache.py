@@ -2,6 +2,7 @@
 cleaning removes, and what it never touches (files that are not Artlite's, links and what they point at, entries a
 build holds); packing. No NPU, no toolchain run: every cache is a temporary root."""
 
+import errno
 import os
 import threading
 import time
@@ -129,12 +130,14 @@ def test_rules(root: str) -> None:
     building = _build("fused_" + "4" * 16)
     _file(os.path.join(building, cache.IN_PROGRESS))
     leftover = _file(cache.toolchain_dir("pch", f"{HEX16}.tmp.pch"), age=2 * cache.TEMP_S)
+    work = os.path.dirname(_file(cache.toolchain_dir("ledger", "work", f"{HEX16}.ab_c1d2e", "kernel.cc")))
+    _age(work, 2 * cache.TEMP_S)  # (a killed ledger's measurement)
     young_leftover = _file(cache.toolchain_dir("render", f"{HEX16 * 2}.json.1.2.tmp"))
     trash = _file(cache.toolchain_dir("trash", "x.1.0", "f"))
     pace = _file(cache.common("pace.json"), "{}", age=OLD)
     fit = _file(cache.common("kmath", f"silu_{HEX16}.npy"), age=OLD)
     report = cache.clean(cache.Policy())
-    assert not any(os.path.exists(p) for p in (old, failed, leftover, trash, fit))
+    assert not any(os.path.exists(p) for p in (old, failed, leftover, work, trash, fit))
     assert all(os.path.exists(p) for p in (recent, building, young_leftover, pace))
     assert report.removed.keys() == {"unused", "failed build", "leftover", "trash"}
 
@@ -235,6 +238,29 @@ def test_interrupted_removal(root: str) -> None:
     _file(cache.toolchain_dir("trash", f"rtc_{HEX16}.1.0", "design.mlir.prj", "f"))
     cache.clean(cache.Policy())
     assert not os.path.exists(cache.toolchain_dir("trash"))
+
+
+def test_full_disk(root: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without room for the trash's directory a build and a file are deleted where they are; a directory that readers
+    open without a lock is left; once a build has gone there is room again."""
+    state = cache.toolchain_dir("vision", "vit", "0" * 12, HEX16)
+    _file(os.path.join(state, "f"))
+    cache.write_entry(state, "vision", "vit")
+    _age(os.path.join(state, cache.ENTRY_JSON), OLD + 3)
+    render = _file(cache.toolchain_dir("render", "a" * 32 + ".json"), age=OLD + 2)
+    first, second = _build(f"rtc_{HEX16}", OLD + 1), _build(f"fused_{HEX16}", OLD)
+    makedirs, refused = os.makedirs, []
+
+    def full(path: str, *a: object, **kw: object) -> None:
+        if os.path.basename(path) == "trash" and os.path.exists(first):
+            refused.append(path)
+            raise OSError(errno.ENOSPC, "No space left on device", path)
+        makedirs(path, *a, **kw)
+    monkeypatch.setattr(os, "makedirs", full)
+    report = cache.clean(cache.Policy())
+    assert len(refused) == 3 and not any(os.path.exists(p) for p in (render, first, second))
+    assert [p for p, _ in report.left] == [state] and os.path.exists(state) and not report.errors
+    assert cache.clean(cache.Policy()).entries == 1 and not os.path.exists(state)
 
 
 def test_discard(root: str, tmp_path: object) -> None:

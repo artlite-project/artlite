@@ -36,11 +36,13 @@ table ``KINDS``, and nothing else:
 - never a link: a link named like an entry is skipped, a link inside a removed entry is unlinked, not followed; nor an
   entry on another filesystem than its directory;
 - an entry with a writer's lock (a build) only when the lock is free, taken without waiting; the entry is renamed into
-  its owned directory's ``trash/`` under the lock, then deleted (an interrupted cleaning leaves only trash).
+  its owned directory's ``trash/`` under the lock, then deleted (an interrupted cleaning leaves only trash). A full disk
+  has no room for a ``trash/``: files and builds are then deleted where they are, until there is.
 """
 
 import atexit
 import contextlib
+import errno
 import functools
 import hashlib
 import itertools
@@ -248,7 +250,7 @@ KINDS = (
     Kind("temp", "tc", ("render", rf"{_H}{{32}}\.json\.\d+\.\d+\.tmp"), role="temp"),
     Kind("temp", "tc", ("vision", r"[a-z0-9_]+", rf"{_H}{{12}}", rf"{_H}{{16}}\.\d+"), True, role="temp"),
     Kind("temp", "tc", ("ledger", r"\w+\.json\.\d+\.tmp"), role="temp"),
-    Kind("temp", "tc", ("ledger", "work", rf"{_H}{{16}}"), True, role="temp"),
+    Kind("temp", "tc", ("ledger", "work", rf"{_H}{{16}}\.\w+"), True, role="temp"),
     Kind("temp", "tc", ("hangs", r"\d{8}-\d{6}-\d+\.npz\.tmp"), role="temp"),
     Kind("temp", "tc", (r"(CACHEDIR\.TAG|toolchain\.json)\.\d+\.\d+\.tmp",), role="temp"),
     Kind("lock", "tc", ("locks", r"[\w.-]+\.lock"), lock="locks/{name}", role="temp"),
@@ -675,42 +677,51 @@ def _delete(path: str, errors: list[str]) -> None:
         errors.append(f"{path}: {exc}")
 
 
-def _trash(e: Entry, found: Scan) -> str:
+def _to_trash(e: Entry, found: Scan) -> str:
+    """Rename an entry into its owned directory's trash; its path there."""
     base = e.base if e.kind.where != "legacy" else os.path.join(found.root, COMMON)
     if e.kind.where == "legacy":
         _own(base)
-    return os.path.join(base, "trash")
+    trash = os.path.join(base, "trash")
+    os.makedirs(trash, exist_ok=True)
+    dest = os.path.join(trash, f"{os.path.basename(e.path)}.{os.getpid()}.{next(_counter)}")
+    os.rename(e.path, dest)
+    return dest
 
 
 def _remove(e: Entry, found: Scan, report: Report) -> bool:
     """Remove an entry: under its writer's lock (held by a build: left), renamed into its owned directory's trash, then
-    deleted."""
+    deleted; without room for that, a file, or a build under its lock (one that lost outputs is built again), where it
+    is."""
     lock = e.lock_path
     if not os.path.lexists(e.path):
         return False
-    if lock is not None:
-        os.makedirs(os.path.dirname(lock), exist_ok=True)
-    with portable.file_lock(lock, wait=False) if lock else contextlib.nullcontext(True) as held:
-        if not held:
-            report.left.append((e.path, "in use"))
-            return False
-        if os.path.islink(e.path) or not os.path.lexists(e.path):
-            return False
-        if e.kind.role == "trash":
-            dest = e.path
-        else:
-            trash = _trash(e, found)
-            os.makedirs(trash, exist_ok=True)
-            dest = os.path.join(trash, f"{os.path.basename(e.path)}.{os.getpid()}.{next(_counter)}")
-            try:
-                os.rename(e.path, dest)
-            except OSError as exc:  # (Windows: a file in it is open)
-                report.left.append((e.path, str(exc)))
+    try:
+        if lock is not None:
+            os.makedirs(os.path.dirname(lock), exist_ok=True)
+        with portable.file_lock(lock, wait=False) if lock else contextlib.nullcontext(True) as held:
+            if not held:
+                report.left.append((e.path, "in use"))
                 return False
-        if lock is not None and lock != e.path:
-            with contextlib.suppress(OSError):
-                os.remove(lock)
-    _delete(dest, report.errors)
+            if os.path.islink(e.path) or not os.path.lexists(e.path):
+                return False
+            dest = e.path
+            if e.kind.role != "trash":
+                try:
+                    dest = _to_trash(e, found)
+                except OSError as exc:
+                    if exc.errno != errno.ENOSPC or not (lock or os.path.isfile(e.path)):
+                        raise
+            if dest == e.path:
+                _delete(dest, report.errors)
+            if lock is not None and lock != e.path:
+                with contextlib.suppress(OSError):
+                    os.remove(lock)
+    except OSError as exc:  # (Windows: a file in it is open; no room for its lock)
+        report.left.append((e.path, str(exc)))
+        return False
+    if dest != e.path:
+        _delete(dest, report.errors)
     return True
 
 
