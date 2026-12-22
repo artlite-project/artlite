@@ -475,6 +475,7 @@ class MtpView:
     column_major = False
     screen = False  # (the drafter reads its head's rows as they are: a PARO checkpoint's DFlash2 drafter its plane's)
     paro = False  # (a PARO checkpoint's drafters are separate GGUF files)
+    pool = 0  # (a dense model's: an MoE model's image leaves its block out, ``qwen.drafter_file``)
     taps: tuple[int, ...] = ()
 
     def __init__(self, image: QwenImage, cfg: QwenConfig):
