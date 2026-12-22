@@ -285,11 +285,47 @@ def test_shared_buffer(dit: NpuDit) -> None:
     assert all(np.array_equal(a, b) for a, b in zip(first, again, strict=True)) and np.array_equal(dit.c, c)
 
 
-VELOCITY = {  # (prompt, size, the run's steps, the gate step; bounds on pos / neg / guided)
+def test_layout_changes(dit: NpuDit, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Forwards of other branch sets and prompts between (``cfg_reuse``; a server's requests): the same velocities, bit
+    for bit, as after the inputs written from nothing (the text rows of the layout before must be gone); also after a
+    write that failed."""
+    rng = np.random.default_rng(6)
+    ctx = [(3 * rng.standard_normal((n, 4096))).astype(bfloat16).astype(np.float32) for n in (37, 10, 130)]
+    lat = rng.standard_normal((1, 128, 13, 24)).astype(np.float32)  # (312 image tokens: text from the middle of a block)
+    t = np.float32(700.0)
+    sets = [[Branch((ctx[0],)), Branch((ctx[1],), frozenset({1}))], [Branch((ctx[0],))], [Branch((ctx[2],))]]
+
+    def run(branches: list[Branch]) -> list[np.ndarray]:
+        dit.begin([t])
+        return dit(lat, t, branches)
+
+    want = []
+    for branches in sets:
+        dit._inputs_key = dit._rope_key = dit._lat_key = None
+        want.append(run(branches))
+    for k in (0, 1, 0, 2, 1, 2, 0):
+        assert all(np.array_equal(a, b) for a, b in zip(run(sets[k]), want[k], strict=True)), k
+
+    def fail(*_: object) -> None:
+        raise MemoryError
+
+    with monkeypatch.context() as m, pytest.raises(MemoryError):
+        m.setattr(dit.npu, "write", fail)
+        run(sets[2])
+    assert all(np.array_equal(a, b) for a, b in zip(run(sets[0]), want[0], strict=True))
+
+
+VELOCITY = {  # (prompt, size, the run's steps, the gate step; bounds on pos / neg / guided; "base...": MOSS-Image-Base)
     "fridge512": ("fridge", 512, 50, 25, (0.0292, 0.0305, 0.0849)),
     "poster1024": ("poster", 1024, 20, 10, (0.0225, 0.0226, 0.0666)),
     "poster2048": ("poster", 2048, 50, 0, (0.02, 0.018, 0.045)),
+    "base512": ("fridge", 512, 50, 0, (0.018, 0.018, 0.045)),
 }
+
+
+def checkpoint(name: str) -> str:
+    """The pipeline's directory of a ``VELOCITY`` case."""
+    return moss_image_dir("Base" if name.startswith("base") else "SFT")
 
 
 def official_step(name: str) -> dict[str, torch.Tensor]:
@@ -297,7 +333,7 @@ def official_step(name: str) -> dict[str, torch.Tensor]:
     latents of steps k - 1 and k, their timesteps, the official bf16 forward's velocities at k (cached in tests/refs:
     ~5 min at 512², ~12 at 1024², ~6 at 2048²'s step 0)."""
     prompt, size, steps, k, _ = VELOCITY[name]
-    path = moss_image_dir()
+    path = checkpoint(name)
 
     def compute() -> dict[str, torch.Tensor]:
         sched = Scheduler.from_config(os.path.join(path, "scheduler", "scheduler_config.json"))
@@ -327,8 +363,9 @@ def test_velocity(name: str) -> None:
     velocities within 1.05x the precision study's emulation of the adopted arithmetic (numerics.py's d8, measured on the
     official encoder's rows: 0.0278 / 0.0290 / 0.0809 at 512², 0.0214 / 0.0215 / 0.0634 at 1024²; the NPU 0.0275 /
     0.0265 / 0.0799 and 0.0220 / 0.0224 / 0.0618); 2048² at its first step (c = 0), a check of its token layout
-    (sequences of 256, the qkv GEMMs per segment; the NPU 0.0156 / 0.0132 / 0.0351)."""
-    path = moss_image_dir()
+    (sequences of 256, the qkv GEMMs per segment; the NPU 0.0156 / 0.0132 / 0.0351); MOSS-Image-Base at its first step
+    (the NPU 0.0155 / 0.0152 / 0.0386)."""
+    path = checkpoint(name)
     require(os.path.join(path, "transformer"))
     want = official_step(name)
     prompt, _, _, k, bounds = VELOCITY[name]

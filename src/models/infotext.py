@@ -5,10 +5,10 @@ The prompt, a ``Negative prompt:`` line when there is one, then one line of ``Ke
 a value with a comma, a colon or a newline quoted as a JSON string (A1111's ``create_infotext`` and ``quote``; its
 reader takes the last line as the pairs). The keys are A1111's where it has one. MOSS-Image adds its official options:
 ``Shift``; with classifier-free guidance ``Uncond skip layers`` ("none": the negative branch skips no block); with
-skip-layer guidance ``SLG layers`` and ``SLG scale``; and where a branch skips blocks in part of the run only,
-``SLG start`` and ``SLG stop``. ``TE`` (stable-diffusion.cpp's key) names a text encoder's file given in place of the
-pipeline's own. The images of a batch share the seed (one noise draw), so each names its place: ``Batch size`` and
-``Batch pos`` (from 0).
+skip-layer guidance ``SLG layers`` and ``SLG scale``; where a branch skips blocks in part of the run only,
+``SLG start`` and ``SLG stop``; and ``CFG reuse`` where the negative branch does not run in every step. ``TE``
+(stable-diffusion.cpp's key) names a text encoder's file given in place of the pipeline's own. The images of a batch
+share the seed (one noise draw), so each names its place: ``Batch size`` and ``Batch pos`` (from 0).
 """
 
 import json
@@ -47,6 +47,8 @@ def infotext(out: Txt2Img, *, prompt: str, model: str, index: int, text_encoder:
         if (slg or guidance and o["uncond_skip_layers"]) and (o["slg_start"], o["slg_stop"]) != (0, 1):
             values["SLG start"] = number(o["slg_start"])
             values["SLG stop"] = number(o["slg_stop"])
+        if guidance and o["cfg_reuse"] > 1:
+            values["CFG reuse"] = str(o["cfg_reuse"])
     if text_encoder is not None:
         values["TE"] = os.path.basename(text_encoder)
     if len(out.images) > 1:

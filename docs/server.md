@@ -518,7 +518,7 @@ as HTTP Basic authentication: on the `/sdapi/` routes it is accepted as the cred
 | `negative_prompt`, `steps`, `cfg_scale` | as [artlite-cli](cli.md#images)'s, with the pipeline's defaults (`steps` 1000 at most) |
 | `seed` | the first image's noise seed (default: the server's `--seed`, else random, as -1 is) |
 | `sampler` (OpenAI), `sampler_name` (txt2img) | Stable Diffusion 1.5: `Euler a`, `Euler`, `DDIM`; MOSS-Image: `Euler` only |
-| `shift`, `uncond_skip_layers`, `slg_layers`, `slg_scale`, `slg_start`, `slg_stop` | MOSS-Image's ([options](models/moss-image.md#options)); the block lists are JSON lists |
+| `shift`, `uncond_skip_layers`, `slg_layers`, `slg_scale`, `slg_start`, `slg_stop`, `cfg_reuse` | MOSS-Image's ([options](models/moss-image.md#options)); the block lists are JSON lists |
 
 - Requests run one at a time, in arrival order, and a response comes once all its images are made: a MOSS-Image
   image of 1024 x 1024 takes minutes ([speed](models/moss-image.md#speed-and-memory-strix-halo)), so give the client a
@@ -717,7 +717,7 @@ it; a `sd_model_checkpoint` that names no image model is a 400. The web chat's m
 but cannot chat with them: once one is loaded, it leaves it out.
 
 An image model is a model like the others: it loads when a request asks for it, and counts towards `--models-max`. It
-holds much memory, ~16 GB for MOSS-Image (20 GB at 2048 x 2048: [memory](models/moss-image.md#speed-and-memory-strix-halo))
+holds much memory, ~17 GB for MOSS-Image (19 GB at 2048 x 2048: [memory](models/moss-image.md#speed-and-memory-strix-halo))
 and ~5 GB for Stable Diffusion 1.5. With `--models-max 1` (the default), a chat request unloads the image model and an
 image request the chat model, and each change loads again (MOSS-Image: ~8 s with its files in the page cache, and its
 first image of each size builds that size's programs again). `--models-max 2` keeps both, if the RAM holds both.

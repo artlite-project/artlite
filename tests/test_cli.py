@@ -95,7 +95,7 @@ def test_official_defaults() -> None:
     assert (d["width"], d["height"], d["steps"], d["cfg_scale"], d["seed"], d["images"], d["negative_prompt"]) == \
         (1024, 1024, 50, 3.0, 42, 1, "")
     assert (d["shift"], tuple(d["uncond_skip_layers"]), d["slg_layers"], d["slg_scale"], d["slg_start"],
-            d["slg_stop"], d["sampler"]) == (None, (22,), None, 0.0, 0.0, 1.0, "euler")
+            d["slg_stop"], d["cfg_reuse"], d["sampler"]) == (None, (22,), None, 0.0, 0.0, 1.0, 1, "euler")
     assert moss.MAX_SEQUENCE_LENGTH == 4096
 
 
@@ -106,11 +106,11 @@ def test_options(tiny: tuple[str, list[dict]], tmp_path: Path, capsys: pytest.Ca
     out = str(tmp_path / "img.png")
     err = run(["-m", path, "-p", "a red fox", "--negative-prompt", "blurry", "--size", "64x48", "--steps", "3",
                "--cfg-scale", "4.5", "--flow-shift", "2.5", "-s", "7", "-b", "2", "--uncond-skip-layers", "3,22",
-               "--slg-layers", "5", "--slg-scale", "1.5", "--slg-start", "0.25", "--slg-stop", "0.75", "--sampler",
-               "Euler", "-o", out], capsys)
+               "--slg-layers", "5", "--slg-scale", "1.5", "--slg-start", "0.25", "--slg-stop", "0.75", "--cfg-reuse", "2",
+               "--sampler", "Euler", "-o", out], capsys)
     assert calls == [{"negative_prompt": "blurry", "steps": 3, "cfg_scale": 4.5, "sampler": "Euler", "shift": 2.5,
                       "seed": 7, "width": 64, "height": 48, "images": 2, "uncond_skip_layers": (3, 22),
-                      "slg_layers": (5,), "slg_scale": 1.5, "slg_start": 0.25, "slg_stop": 0.75}]
+                      "slg_layers": (5,), "slg_scale": 1.5, "slg_start": 0.25, "slg_stop": 0.75, "cfg_reuse": 2}]
     files = [str(tmp_path / "img_1.png"), str(tmp_path / "img_2.png")]
     assert not os.path.exists(out) and all(png(f).shape == (48, 64, 3) for f in files)
     pipe = moss.MossImage(path)
@@ -118,10 +118,11 @@ def test_options(tiny: tuple[str, list[dict]], tmp_path: Path, capsys: pytest.Ca
     assert all(np.array_equal(png(f), w) for f, w in zip(files, want.images, strict=True))
     steps = ('a red fox\nNegative prompt: blurry\nSteps: 3, Sampler: Euler, CFG scale: 4.5, Seed: 7, Size: 64x48, '
              f'Model: {os.path.basename(path)}, Shift: 2.5, Uncond skip layers: "3,22", SLG layers: 5, SLG scale: 1.5, '
-             'SLG start: 0.25, SLG stop: 0.75, Batch size: 2, Batch pos: ')
+             'SLG start: 0.25, SLG stop: 0.75, CFG reuse: 2, Batch size: 2, Batch pos: ')
     assert [parameters(f) for f in files] == [f"{steps}0", f"{steps}1"]
     assert "prompt: 6 tokens\n" in err and f"{files[0]}, {files[1]}: 64x48, seed 7" in err
-    assert "3 steps (euler, cfg scale 4.5, shift 2.5, skip-layer guidance 1.5 on 5)" in err
+    assert ("3 steps (euler, cfg scale 4.5, shift 2.5, skip-layer guidance 1.5 on 5, the negative branch every 2 "
+            "steps)") in err
     assert "loaded in" in err and "text encoder 0.0 s, DiT 0.0 s, VAE decoder 0.0 s" in err
 
 

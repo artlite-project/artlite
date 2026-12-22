@@ -14,7 +14,7 @@ PAIR = re.compile(r'(\w[\w ]+): ("(?:\\.|[^\\"])*"|[^,]*)(?:, |$)')
 
 MOSS = {"width": 1184, "height": 1776, "steps": 50, "sampler": "euler", "cfg_scale": 3.0, "shift": 5.0, "seed": 42,
         "images": 1, "negative_prompt": "", "uncond_skip_layers": [22], "slg_layers": [], "slg_scale": 0.0,
-        "slg_start": 0.0, "slg_stop": 1.0}
+        "slg_start": 0.0, "slg_stop": 1.0, "cfg_reuse": 1}
 SD = {"width": 512, "height": 512, "steps": 20, "sampler": "euler_a", "cfg_scale": 7.0, "seed": 1608560892,
       "negative_prompt": ""}
 
@@ -73,6 +73,14 @@ def test_skips() -> None:
     o = pairs(infotext(run(MOSS | {"cfg_scale": 1.0, "slg_layers": [5], "slg_scale": 1.0, "slg_start": 0.25}),
                        prompt="p", model="m", index=0))
     assert "Uncond skip layers" not in o and (o["SLG layers"], o["SLG start"], o["SLG stop"]) == ("5", "0.25", "1")
+
+
+def test_cfg_reuse() -> None:
+    """Named where the negative branch runs and not in every step."""
+    def key(**kw: object) -> str | None:
+        return pairs(infotext(run(MOSS | kw), prompt="p", model="m", index=0)).get("CFG reuse")
+
+    assert (key(), key(cfg_reuse=2), key(cfg_reuse=2, cfg_scale=1.0)) == (None, "2", None)
 
 
 def test_quoting_and_lines() -> None:

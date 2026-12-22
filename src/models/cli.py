@@ -57,7 +57,7 @@ IMAGE_OPTIONS = {"negative_prompt": "--negative-prompt", "steps": "--steps", "cf
                  "sampler": "--sampler", "shift": "--shift", "seed": "--seed", "width": "-W / --size",
                  "height": "-H / --size", "images": "-b", "uncond_skip_layers": "--uncond-skip-layers",
                  "slg_layers": "--slg-layers", "slg_scale": "--slg-scale", "slg_start": "--slg-start",
-                 "slg_stop": "--slg-stop"}
+                 "slg_stop": "--slg-stop", "cfg_reuse": "--cfg-reuse"}
 
 
 def image_size(text: str) -> tuple[int, int]:
@@ -190,6 +190,9 @@ def arg_parser() -> argparse.ArgumentParser:
                      "their blocks, as a fraction of the steps (MOSS-Image; default 0)")
     img.add_argument("--slg-stop", type=float, metavar="X",
                      help="the end of that window (MOSS-Image; default 1)")
+    img.add_argument("--cfg-reuse", type=int, metavar="N", help="run the negative branch in every N-th step only, its "
+                     "guidance reused between (MOSS-Image; 2: a quarter less time, details can differ; default 1: "
+                     "every step, the official pipeline's)")
     img.add_argument("--text-encoder", type=model_path, metavar="FILE",
                      help="a Qwen3.5-9B GGUF file as the text encoder (MOSS-Image; default: text_encoder/)")
     img.add_argument("-o", "--output", help="the PNG file to write (default: output.png; several images: "
@@ -230,7 +233,8 @@ def image_options(args: argparse.Namespace) -> dict[str, object]:
     given = {"negative_prompt": args.negative_prompt, "steps": args.steps, "cfg_scale": args.cfg_scale,
              "sampler": args.sampler, "shift": args.shift, "seed": args.seed, "width": width, "height": height,
              "images": args.batch_count, "uncond_skip_layers": args.uncond_skip_layers, "slg_layers": args.slg_layers,
-             "slg_scale": args.slg_scale, "slg_start": args.slg_start, "slg_stop": args.slg_stop}
+             "slg_scale": args.slg_scale, "slg_start": args.slg_start, "slg_stop": args.slg_stop,
+             "cfg_reuse": args.cfg_reuse}
     return {k: v for k, v in given.items() if v is not None}
 
 
@@ -292,6 +296,8 @@ def generate_image(args: argparse.Namespace) -> None:
         guide.append(f"shift {o['shift']:g}")
     if o.get("slg_layers") and o.get("slg_scale"):
         guide.append(f"skip-layer guidance {o['slg_scale']:g} on {','.join(map(str, o['slg_layers']))}")
+    if o["cfg_scale"] != 1 and o.get("cfg_reuse", 1) > 1:
+        guide.append(f"the negative branch every {o['cfg_reuse']} steps")
     per = (out.t_steps - out.t_first) / (out.steps - 1) if out.steps > 1 else out.t_steps
     sys.stderr.write(f"prompt: {total} tokens\n"
                      f"text encoder: {out.t_text:.2f} s; {out.steps} step{'s' * (out.steps > 1)} ({', '.join(guide)}{asked}): "

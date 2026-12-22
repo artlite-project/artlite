@@ -4,7 +4,8 @@ images' headers and reads the velocities.
 
 Tokens (``Layout``): a sequence per branch and sample, [image h w | text L | padding to 64 tokens], the branches in the
 order [negative, positive, the rest] (the call's [positive, negative, ...]), so that a block the negative branch skips
-(its ``uncond_skip_layers``) runs on one range that ends at the layout's end. A GEMM writes whole strips (bands of 128
+(its ``uncond_skip_layers``) runs on one range that ends at the layout's end (the call's second branch, whichever it is:
+skip-layer guidance's in a step that reuses the guidance, ``cfg_reuse``). A GEMM writes whole strips (bands of 128
 or 256 tokens) past its range's end, so where a range ends before the layout does (skip-layer guidance's third branch,
 a qkv GEMM split for V^T's rows) every sequence takes a multiple of 256. The GEMMs run on all of a block's tokens at
 once (each weight streamed once a step: D5), the attention per sequence, the qkv GEMM per range of at most
@@ -39,6 +40,7 @@ The official pipeline has neither; a forward split into several would lift the s
 from __future__ import annotations
 
 import collections
+import functools
 import hashlib
 import itertools
 import math
@@ -176,6 +178,7 @@ class Layout:
         return self.M + A.PASS_Q + ALIGN
 
 
+@functools.lru_cache(maxsize=4)
 def rope_rows(h: int, w: int, text: int, base: float = 10000.0) -> np.ndarray:
     """The official RoPE rows of a sequence (h w image tokens, then text): (h w + text, 128) [sin 64 | cos 64] as
     bf16 values (fp32), the official's fp32 phases (axes: 0, the text index or the text length, h and w centred)."""
@@ -186,8 +189,9 @@ def rope_rows(h: int, w: int, text: int, base: float = 10000.0) -> np.ndarray:
     words = np.zeros((text, 4), np.float32)
     words[:, 1] = np.arange(text)
     phase = (np.concatenate([image, words])[:, :, None] * bands).astype(np.float32).astype(np.float64)
-    out = np.concatenate([np.sin(phase), np.cos(phase)], 1).reshape(len(phase), -1).astype(np.float32)
-    return bf16(out)
+    out = bf16(np.concatenate([np.sin(phase), np.cos(phase)], 1).reshape(len(phase), -1).astype(np.float32))
+    out.setflags(write=False)  # (kept)
+    return out
 
 
 def check_layout(lay: Layout) -> None:
@@ -257,6 +261,7 @@ class NpuDit:
         self._v: dict[float, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
         self._texts: collections.OrderedDict[bytes, np.ndarray] = collections.OrderedDict()
         self._inputs_key: tuple | None = None
+        self._text_rows: list[tuple[int, int]] = []  # (xr0's bytes [a, b) that hold text rows; the others are zeros)
         self._rope_key: Layout | None = None
         self._lat_key: Layout | None = None
         self.c = np.zeros((self.depth, HEADS, HD), np.float32)  # (K smoothing: per block and head)
@@ -264,7 +269,7 @@ class NpuDit:
         self._hdr: dict[tuple, tuple] = {}  # (header item -> the (timestep, c version) its images hold)
         self._tsl: dict[float, dict] = {}  # (the header slots of the last timesteps that depend on them alone)
         self._run: list[float] = []  # (the run's timesteps: ``begin``)
-        self._ctx: tuple[tuple, tuple] | None = None  # (the last call's text rows and their keys: ``texts``)
+        self._ctx: list[tuple[np.ndarray, bytes]] = []  # (the last contexts and their keys: ``texts``)
         self._load()
 
     # -- weights
@@ -548,7 +553,9 @@ class NpuDit:
 
     # -- inputs
     def _write_inputs(self, lay: Layout, rows: list[list[np.ndarray]], key: tuple) -> None:
-        """The layout's residual start (zeros, each sequence's text rows) and its RoPE k-tiles in the block's panels."""
+        """The layout's residual start (zeros, each sequence's text rows) and its RoPE k-tiles in the block's panels. Of
+        the start only the row blocks of text are converted and written: with ``cfg_reuse`` the layout changes at every
+        step, and all of its rows take 0.1-0.2 s at 1024 x 1024."""
         T = lay.tokens()
         if self._rope_key != lay:
             sc = np.zeros((T, HD), np.float32)
@@ -557,10 +564,20 @@ class NpuDit:
             self._write_rope("p1", sc)
             self._rope_key = lay
         if self._inputs_key != key:
-            x = np.zeros((T, DIM), np.float32)
+            v = self.npu.view("xr0")
+            old = self._text_rows if self._inputs_key is not None else [(0, v.size)]
+            self._inputs_key = None  # (until all is written: an exception between leaves no key of half the rows)
+            for a, b in old:
+                v[a:b] = 0
+                self.npu.flush("xr0", a, b - a)
+            self._text_rows = []
+            rb = DIM // D.PASS * D.OCH * 2  # (the bytes of 8 tokens)
             for s in lay.seqs:
-                x[s.t0 + s.hw:s.t0 + s.s] = rows[s.branch][s.sample]
-            self.npu.write("xr0", G.xplanes(x))
+                r0 = (s.t0 + s.hw) // 8
+                x = np.zeros((-(-(s.t0 + s.s) // 8) * 8 - 8 * r0, DIM), np.float32)
+                x[s.t0 + s.hw - 8 * r0:][:s.text] = rows[s.branch][s.sample]
+                self.npu.write("xr0", G.xplanes(x), r0 * rb)
+                self._text_rows.append((r0 * rb, r0 * rb + len(x) // 8 * rb))
             self._inputs_key = key
 
     def _write_rope(self, name: str, sc: np.ndarray) -> None:
@@ -750,16 +767,15 @@ class NpuDit:
         return [rows[s.t0:s.t0 + s.text].copy() for s in lay.seqs]
 
     def texts(self, branches: Sequence[Branch]) -> tuple[list[list[np.ndarray]], tuple]:
-        """Each branch's samples' refined text rows (cached by the text encoder rows' bytes; the same arrays as the last
-        call's: by identity), and their keys."""
-        ctx = tuple(c for br in branches for c in br.contexts)
-        if self._ctx is not None and len(ctx) == len(self._ctx[0]) and all(
-                a is b for a, b in zip(ctx, self._ctx[0], strict=True)):
-            flat = self._ctx[1]
-        else:
-            flat = tuple(hashlib.blake2b(np.ascontiguousarray(c, np.float32).data, digest_size=16).digest()
-                         for c in ctx)
-            self._ctx = (ctx, flat)
+        """Each branch's samples' refined text rows (cached by the text encoder rows' bytes; arrays of the run's calls
+        before: by identity), and their keys."""
+        ctx = [c for br in branches for c in br.contexts]
+        held = {id(c): k for c, k in self._ctx}
+        if any(id(c) not in held for c in ctx):
+            self._ctx = [(c, hashlib.blake2b(np.ascontiguousarray(c, np.float32).data, digest_size=16).digest())
+                         for c in ctx]
+            held = {id(c): k for c, k in self._ctx}
+        flat = [held[id(c)] for c in ctx]
         keys, i = [], 0
         for br in branches:
             keys.append(list(flat[i:i + len(br.contexts)]))

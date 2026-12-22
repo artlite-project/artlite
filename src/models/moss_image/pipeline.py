@@ -8,7 +8,8 @@ guidance (``slg_layers``, ``slg_scale`` > 0) inside that window a third, the pos
 their fp32 combination and the Euler update on the scheduler's snapped grid (``sampling``); the final latents through
 the VAE decoder, clamped to [-1, 1], as 8-bit pixels the way diffusers' ``VaeImageProcessor`` makes them. The
 ``images`` images are one batch: sample k's initial noise the k-th of one draw of the batch's shape (the official's,
-with one CPU generator).
+with one CPU generator). Not the official's: with ``cfg_reuse`` N the negative branch runs in every N-th step, and the
+steps between take the guidance's direction (positive less negative velocity) of the last such step.
 
 A ``Backend`` runs the networks (``load_backend``: the text encoder, the DiT and the VAE's decoder on the NPU, loaded by
 ``MossImage.load`` or the first ``txt2img``; the tests set ``MossImage.backend`` to backends that run the official
@@ -172,7 +173,7 @@ class MossImage:
                       shift: float | None = None, seed: int = SEED, images: int = 1, sampler: str = SAMPLER,
                       uncond_skip_layers: Sequence[int] | None = UNCOND_SKIP_LAYERS,
                       slg_layers: Sequence[int] | None = None, slg_scale: float = 0.0, slg_start: float = 0.0,
-                      slg_stop: float = 1.0) -> None:
+                      slg_stop: float = 1.0, cfg_reuse: int = 1) -> None:
         """ValueError for what ``txt2img`` refuses with these options, before anything runs: the official pipeline's
         checks (its ``_validate_skip_layers``, the scheduler's), the sampler, the seed's range, and where the NPU runs
         it (``Backend.check``; not loaded yet: ``load_backend``'s) the NPU's limits (the prompt's tokens unknown here:
@@ -186,6 +187,8 @@ class MossImage:
         check_size(width, height)
         if images < 1 or not math.isfinite(cfg_scale) or cfg_scale < 0:
             raise ValueError("invalid image count or guidance scale")
+        if cfg_reuse < 1:
+            raise ValueError(f"cfg_reuse {cfg_reuse}: the steps from one negative branch to the next, 1 or more")
         if sampler.lower() != SAMPLER:
             raise ValueError(f"sampler {sampler!r}: {self.name} runs the official Euler sampler only")
         if not -1 <= seed < 2**64:
@@ -209,14 +212,16 @@ class MossImage:
                 steps: int = STEPS, cfg_scale: float = GUIDANCE, shift: float | None = None, seed: int = SEED,
                 images: int = 1, sampler: str = SAMPLER, uncond_skip_layers: Sequence[int] | None = UNCOND_SKIP_LAYERS,
                 slg_layers: Sequence[int] | None = None, slg_scale: float = 0.0, slg_start: float = 0.0,
-                slg_stop: float = 1.0, progress: Callable[[int, int], None] | None = None) -> Txt2Img:
+                slg_stop: float = 1.0, cfg_reuse: int = 1,
+                progress: Callable[[int, int], None] | None = None) -> Txt2Img:
         """``images`` images of ``prompt``: ``steps`` Euler steps (the snapped grid may run fewer; ``sampler``:
         "euler", the only one) of the scheduler at ``shift`` (None: its config's), guidance ``cfg_scale`` away from
-        ``negative_prompt``, the noise of ``seed`` (-1: a random one), the official's skip and SLG options (module
-        docstring); ``progress(step, steps)`` after each step."""
+        ``negative_prompt``, the noise of ``seed`` (-1: a random one), the official's skip and SLG options and
+        ``cfg_reuse`` (module docstring); ``progress(step, steps)`` after each step."""
         self.check_request(width=width, height=height, steps=steps, cfg_scale=cfg_scale, shift=shift, seed=seed,
                            images=images, sampler=sampler, uncond_skip_layers=uncond_skip_layers,
-                           slg_layers=slg_layers, slg_scale=slg_scale, slg_start=slg_start, slg_stop=slg_stop)
+                           slg_layers=slg_layers, slg_scale=slg_scale, slg_start=slg_start, slg_stop=slg_stop,
+                           cfg_reuse=cfg_reuse)
         uncond = skip_set(uncond_skip_layers, self.depth, "uncond_skip_layers")
         slg = skip_set(slg_layers, self.depth, "slg_layers")
         if seed == -1:
@@ -241,13 +246,17 @@ class MossImage:
         for i, t in enumerate(timesteps):
             active = skip_active(i, n, slg_start, slg_stop)
             branches = [Branch(pos)]
-            if guidance:
+            fresh = guidance and i % cfg_reuse == 0
+            if fresh:
                 branches.append(Branch(neg, uncond if uncond and active else frozenset()))
             slg_on = bool(slg) and slg_scale > 0 and active
             if slg_on:
                 branches.append(Branch(pos, slg))
             v = b.transformer(x, t, branches)
-            x = euler(x, guided(v[0], v[1] if guidance else None, v[-1] if slg_on else None, cfg_scale=cfg_scale,
+            if fresh:
+                away = v[0] - v[1] if cfg_reuse > 1 else None
+            neg_v = v[1] if fresh else v[0] - away if guidance else None
+            x = euler(x, guided(v[0], neg_v, v[-1] if slg_on else None, cfg_scale=cfg_scale,
                                 slg_scale=slg_scale), sigmas[i], sigmas[i + 1])
             if not i:
                 t_first = time.perf_counter() - t1
@@ -259,6 +268,6 @@ class MossImage:
         params = {"width": width, "height": height, "steps": steps, "sampler": SAMPLER, "cfg_scale": cfg_scale,
                   "shift": scheduler.shift, "seed": seed, "images": images, "negative_prompt": negative_prompt,
                   "uncond_skip_layers": sorted(uncond), "slg_layers": sorted(slg), "slg_scale": slg_scale,
-                  "slg_start": slg_start, "slg_stop": slg_stop}
+                  "slg_start": slg_start, "slg_stop": slg_stop, "cfg_reuse": cfg_reuse}
         return Txt2Img(images=out, latents=x, seed=seed, steps=n, tokens=tokens, params=params, t_text=t1 - t0,
                        t_first=t_first, t_steps=t2 - t1, t_vae=t3 - t2)

@@ -111,6 +111,38 @@ def test_official_latents(tiny: tuple[MossImage, ref.Memo], case: str) -> None:
     assert got.steps == len(seen) == seen[-1][1] and got.seed == o["seed"] and len(got.images) == o["images"]
 
 
+@pytest.mark.parametrize("slg", [False, True], ids=["cfg", "cfg_slg"])
+def test_cfg_reuse(tiny: tuple[MossImage, ref.Memo], slg: bool) -> None:
+    """With ``cfg_reuse`` 3 the negative branch runs in every third step, the steps between guided by its last
+    direction, and the skip-layer guidance's branch in each of its window; with 1 every step has it."""
+    pipe, model = tiny
+    calls: list[tuple[np.ndarray, float, list[Branch]]] = []
+    inner = pipe.backend
+
+    def spy(x: np.ndarray, t: float, branches: list[Branch]) -> list[np.ndarray]:
+        calls.append((x, t, branches))
+        return inner.transformer(x, t, branches)
+
+    b = ref.backend(model, texts=TEXTS)
+    b.transformer = spy
+    o = {"negative_prompt": "n3", "width": 32, "height": 48, "steps": 8, "cfg_scale": 3.0, "seed": 5} | \
+        ({"slg_layers": (5,), "slg_scale": 1.5} if slg else {})
+    got = pipeline(pipe.path, b).txt2img("p5", cfg_reuse=3, **o)
+    n = len(calls)
+    assert [len(c[2]) - slg for c in calls] == [2 if i % 3 == 0 else 1 for i in range(n)] and n > 4
+    sigmas = Scheduler().sigmas(o["steps"])
+    for i, (x, t, branches) in enumerate(calls):
+        v = inner.transformer(x, t, branches)
+        if i % 3 == 0:
+            away = v[0] - v[1]
+        want = v[0] - away + np.float32(3.0) * away + (np.float32(1.5) * (v[0] - v[-1]) if slg else 0)
+        want = x + np.float32(sigmas[i + 1] - sigmas[i]) * want
+        assert rel(calls[i + 1][0] if i + 1 < n else got.latents, want) < 1e-6
+    calls.clear()
+    pipeline(pipe.path, b).txt2img("p5", cfg_reuse=1, **o)
+    assert all(len(c[2]) == 2 + slg for c in calls)
+
+
 def test_pixels(tiny: tuple[MossImage, ref.Memo]) -> None:
     """The decoded images clamped and converted as diffusers' postprocessing (a stand-in decoder)."""
     rng = np.random.default_rng(0)
@@ -156,9 +188,10 @@ def test_prompts(tiny: tuple[MossImage, ref.Memo]) -> None:
     ({"cfg_scale": -1.0}, "guidance"),
     ({"cfg_scale": float("nan")}, "guidance"),
     ({"steps": 0}, "positive"),
+    ({"cfg_reuse": 0}, "cfg_reuse"),
 ])
 def test_refusals(tiny: tuple[MossImage, ref.Memo], options: dict, message: str) -> None:
-    """The official pipeline's ValueErrors (and the scheduler's)."""
+    """The official pipeline's ValueErrors (and the scheduler's), and ``cfg_reuse``'s."""
     pipe, _ = tiny
     with pytest.raises(ValueError, match=message):
         pipe.txt2img("p3", **({"negative_prompt": "n2", "width": 32, "height": 32} | options))

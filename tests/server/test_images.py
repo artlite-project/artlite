@@ -150,7 +150,7 @@ def direct(path: str, prompt: str, call: dict) -> Txt2Img:
 
 
 OPTIONS = {"negative_prompt": "blurry", "steps": 3, "cfg_scale": 4.5, "shift": 2.5, "uncond_skip_layers": [3, 22],
-           "slg_layers": [5], "slg_scale": 1.5, "slg_start": 0.25, "slg_stop": 0.75}
+           "slg_layers": [5], "slg_scale": 1.5, "slg_start": 0.25, "slg_stop": 0.75, "cfg_reuse": 2}
 
 
 def test_openai(tiny: tuple[str, list[dict]]) -> None:

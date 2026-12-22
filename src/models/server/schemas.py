@@ -129,6 +129,7 @@ class ImageRequest(BaseModel):
     slg_scale: float | None = None
     slg_start: float | None = None
     slg_stop: float | None = None
+    cfg_reuse: int | None = None
 
 
 class ImagesRequest(ImageRequest):
